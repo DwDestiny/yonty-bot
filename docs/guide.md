@@ -163,6 +163,7 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.4.1（2026-12-10）线上热修，按 CHANGELOG 5.4.1，没有人工步骤。`members.deliver` 起的一轮补全来源（`origin` 记主人私聊并标 `from_member`）；读来源统一走 `tasks.origin_place`，会话键按渠道登记表 `channels.key_parts` 拆分，登记表在第一次用到时才导入，导入失败按不认识的渠道处理；发不出去的任务事件在丢弃前转主人私聊一次（`drop_tell_owner`，幂等键带事件序号）；`member_say` 对临时成员直接接的一次性任务不再上交上级。
 - 5.4.0（2026-12-10）按 CHANGELOG 5.4.0。升级会等任务跑完：`UPGRADE.json` 的 `wait_below` 是 `5.4.0`。判断理由：任务树改了任务记录格式（任务记录新增 `kind`、`tree`、`need`、`adds`、`title_source`、`untitled`、`redo_of`、`superseded_by` 等；收件箱条目新增 `cls`），服务启动时虽会补迁移，但跑到一半的任务不能带着旧代码继续读写这套记录。没有人工步骤，`UPGRADE.json` 的 `notes` 不加这一版。
   - 任务树 MR1：`tasks.create_need_root` 建 `kind=需求` 的根，根只有 `open`、`closed` 两个状态，不进运行队列、不占成员串行名额、不开会话；根目录写 `rules-snap.json`（建根那一刻常驻提示词、共享守则节、实例守则、工作流的正文和哈希），`need.rules` 只留来源和哈希。工作节点带 `tree.root/parent/depth`，`adds` 存主人原话和上级指令，`need.origin` 只追加不改写。`check_title` 是一句话目标的唯一判法：一行、不超过 40 字、不是问句、不照抄主人原话或前 20 字、不带 `#数字`、不用“我看到”开头、不是占位名。`handoff --need new` 必须有标题；挂已有根不写标题；成员已有根却不写 `--need` 会被拒并列候选。直达没有根的成员会建空标题根和排队的对话轮，`/tasks` 写“还没写目标”；`need --do goal` 补题前根下不能 dispatch。根关闭用 `/task close`（`close_need_root`），再对它说话会重开并追加原话。
   - 任务树迁移：`tasks._migrate_tree_locked` 在 `tasks.migrate` 里跑，升级前的任务按 `dispatched_by.task` 补父子边，补不上的自根；自根任务补空 `need`（`origin_missing`），收件箱里主人发的旧指令按原编号补进 `adds`，授权材料只有和批准记录存下的正文逐字相同才补 `cls=材料`。迁移幂等，状态和 `updated` 不动；父任务已经不在的旧记录按自根处理。
