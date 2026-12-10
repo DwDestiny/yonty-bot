@@ -475,6 +475,124 @@ class AttachmentSaveTest(unittest.TestCase):
         self.assertEqual(1, len([a for a in calls if '+messages-mget' in a]), '直达：渠道对象自己取被回复的那一条，只取一次')
 
 
+class FeishuGatewayTest(unittest.TestCase):
+    """共享飞书网关：事件归一、命令折算、传输选择和钩子硬拦。开放平台协议本身由 app/channels/feishu_gateway 的 npm 测试用假服务测。"""
+
+    def test_gateway_event_normalization_covers_the_four_event_types(self):
+        e = Inst(self); b = e.b
+        raw_msg = {'app': 'main', 'event_type': 'im.message.receive_v1', 'event': {
+            'sender': {'sender_id': {'open_id': A.MATE}, 'sender_type': 'user'},
+            'message': {'message_id': 'om_g1', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_type': 'text',
+                        'content': json.dumps({'text': '你好'}), 'create_time': '1790000000000', 'thread_id': 'omt_1', 'root_id': 'omr_1'}}}
+        kind, ev = b.feishu_gateway_event(raw_msg)
+        self.assertEqual(('message', 'om_g1', 'oc_g', A.MATE, '你好', 'omt_1'), (kind, ev['message_id'], ev['chat_id'], ev['sender_id'], ev['content'], ev['thread_id']))
+
+        raw_card = {'app': 'main', 'event_type': 'card.action.trigger', 'event': {
+            'event_id': 'evt_c1', 'operator': {'open_id': OWNER}, 'token': 'tok_c1',
+            'action': {'value': {'perm': 'p1', 'c': 'once', '_fcb_rule': 'rule1'}},
+            'context': {'open_message_id': 'om_card1', 'open_chat_id': 'oc_p'}}}
+        kind, click = b.feishu_gateway_event(raw_card)
+        self.assertEqual('card', kind)
+        self.assertEqual(('evt_c1', OWNER, 'oc_p', 'om_card1'), (click['event_id'], click['operator_id'], click['chat_id'], click['message_id']))
+        self.assertEqual('rule1', json.loads(click['action_value'])['_fcb_rule'])
+        self.assertEqual('tok_c1', b.FEISHU_CARD_TOKENS['om_card1'], '回调 token 按卡片消息存下，处理完延时更新才不用再 PATCH')
+
+        kind, menu = b.feishu_gateway_event({'app': 'lead', 'event_type': 'application.bot.menu_v6', 'event': {'event_key': 'members', 'event_id': 'evt_m', 'operator': {'open_id': OWNER}}})
+        self.assertEqual(('menu', 'members', 'lead'), (kind, menu['event_key'], menu['feishu_app']))
+        kind, task = b.feishu_gateway_event({'app': 'lead', 'event_type': 'task.task.update_user_access_v2', 'event': {'task_guid': 'tg1', 'event_types': ['task_updated']}})
+        self.assertEqual(('task', 'tg1'), (kind, task['event']['task_guid']))
+
+    def test_send_reply_react_and_history_go_to_the_gateway_without_spawning_lark_cli(self):
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__; real_lark = g['lark']
+        calls = []
+        def gw(cmd, timeout=15):
+            calls.append(dict(cmd))
+            if cmd['op'] == 'history': return True, {'items': []}, ''
+            return True, {'data': {'message_id': 'om_gw'}}, ''
+        old_call, old_cli = b.feishu_gateway_call, b.channels.lark_cli
+        spawned = []
+        b.feishu_gateway_call = gw
+        b.channels.lark_cli = lambda args, stdin=None, timeout=60: spawned.append(list(args)) or types.SimpleNamespace(returncode=0, stdout='{}', stderr='')
+        try:
+            r = real_lark(['im', '+messages-send', '--as', 'bot', '--chat-id', 'oc_g', '--markdown', '-'], stdin='正文')
+            self.assertEqual((0, 'om_gw'), (r.returncode, json.loads(r.stdout)['data']['message_id']))
+            real_lark(['im', '+messages-reply', '--as', 'bot', '--message-id', 'om_src', '--markdown', '-'], stdin='回复')
+            real_lark(['im', 'reactions', 'create', '--as', 'bot', '--message-id', 'om_src', '--data', json.dumps({'reaction_type': {'emoji_type': 'OnIt'}})])
+            real_lark(['im', '+threads-messages-list', '--thread', 'omt_1', '--order', 'desc', '--page-size', '50'])
+            self.assertEqual(['send', 'reply', 'react', 'history'], [x['op'] for x in calls])
+            self.assertEqual('omt_1', calls[-1]['thread_id'])
+            self.assertEqual([], spawned, '网关能用时发送、回复、表情和取历史一次都不起 lark-cli')
+        finally:
+            b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
+
+    def test_gateway_absent_falls_back_to_lark_cli_only_when_configured(self):
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__; real_lark = g['lark']
+        old_call, old_cli = b.feishu_gateway_call, b.channels.lark_cli
+        b.feishu_gateway_call = lambda cmd, timeout=15: (False, None, 'not-running')
+        used = []
+        b.channels.lark_cli = lambda args, stdin=None, timeout=60: used.append(list(args)) or types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': 'om_old'}}), stderr='')
+        try:
+            r = real_lark(['im', '+messages-send', '--as', 'bot', '--chat-id', 'oc_g', '--text', '退回'])
+            self.assertEqual(('om_old', 1), (json.loads(r.stdout)['data']['message_id'], len(used)), '网关进程不在：默认退回旧传输')
+            b.CHANNELS['feishu']['gateway_fallback'] = False
+            r = real_lark(['im', '+messages-send', '--as', 'bot', '--chat-id', 'oc_g', '--text', '不退回'])
+            self.assertEqual((1, 1), (r.returncode, len(used)), '显式关掉退回：不起 lark-cli，错误回给调用方')
+        finally:
+            b.CHANNELS['feishu'].pop('gateway_fallback', None)
+            b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
+
+    def test_gateway_and_lark_cli_consumers_are_never_declared_together(self):
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        old = b.feishu_gateway_available
+        try:
+            b.feishu_gateway_available = lambda: True
+            self.assertEqual(['feishu_gateway_loop'], [f.__name__ for f in fe.loops()])
+            self.assertNotIn('card_loop', [f.__name__ for f, _ in fe.extras()], '网关收卡片时，旧的卡片 consume 不再声明')
+            self.assertNotIn('menu_loop', [f.__name__ for f, _ in fe.extras()])
+            b.feishu_gateway_available = lambda: False
+            self.assertEqual(['feishu_loop'], [f.__name__ for f in fe.loops()])
+            self.assertIn('card_loop', [f.__name__ for f, _ in fe.extras()], '退回旧传输时才起独立卡片 consume')
+            b.CHANNELS['feishu']['transport'] = 'lark-cli'
+            self.assertFalse(b.feishu_gateway_available(), 'transport=lark-cli 明确选旧方式')
+            b.CHANNELS['feishu']['transport'] = 'gateway'
+            self.assertEqual('gateway', b.feishu_transport())
+        finally:
+            b.feishu_gateway_available = old
+            b.CHANNELS['feishu'].pop('transport', None)
+
+    def test_card_rules_register_keyed_toast_and_processed_card(self):
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        calls = []
+        old_run, old_call = b.feishu_gateway_running, b.feishu_gateway_call
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_call = lambda cmd, timeout=15: calls.append(dict(cmd)) or (True, {}, '')
+        try:
+            card = {'schema': '2.0', 'body': {'elements': [fe.card_btn('批准', {'perm': 'p1', 'c': 'once', 'n': 'nonce'}, 'primary')]}}
+            fe._gateway_card_rules(card)
+            behavior = card['body']['elements'][0]['behaviors'][0]['value']
+            self.assertIn('_fcb_rule', behavior)
+            self.assertEqual('card_rule', calls[0]['op'])
+            self.assertEqual(behavior['_fcb_rule'], calls[0]['key'])
+            self.assertEqual('已批准', calls[0]['toast'])
+            self.assertNotIn('button', json.dumps(calls[0]['card']), '同步应答里的已处理卡片不再留按钮')
+            self.assertIn('已批准', json.dumps(calls[0]['card'], ensure_ascii=False))
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call = old_run, old_call
+
+    def test_hook_hard_blocks_lark_cli_event_consumers(self):
+        e = Inst(self)
+        for cmd in ('lark-cli event consume im.message.receive_v1 --as bot', 'lark-cli event _bus --as bot'):
+            r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
+            self.assertEqual(2, r.returncode, cmd)
+            self.assertIn('不自己跑 lark-cli event consume', r.stderr)
+        r = e.bash('lark_identity.py', 'lark-cli event consume --help', FCB_OWNER='1')
+        self.assertEqual(0, r.returncode, '看帮助不是起接收进程，不拦')
+
+
 class IdentityAndReceiveTest(unittest.TestCase):
     """渠道层 MR3：会话键、主人身份、收不收、读前文、闲置换新、钩子环境、消息头、@ 的写法问渠道对象，不按渠道名分支。"""
 

@@ -13,6 +13,7 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
 """
 import json, os, re, shlex, sys
 import hook_failclosed as _hook_failclosed
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     import i18n
 except Exception:

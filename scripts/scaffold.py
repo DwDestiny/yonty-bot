@@ -441,7 +441,7 @@ def build_release():
     name = f"{n:04d}-{head}"; d = os.path.join(rel, f".{name}.{os.getpid()}")
     os.makedirs(os.path.join(d, "hooks", "git"))
     for f in CODE: shutil.copy(os.path.join(T, f), os.path.join(d, f))
-    for f in CODE_DIRS: shutil.copytree(os.path.join(T, f), os.path.join(d, f), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for f in CODE_DIRS: shutil.copytree(os.path.join(T, f), os.path.join(d, f), ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules"))
     for f in HOOKS: shutil.copy(os.path.join(T, "hooks", f), os.path.join(d, "hooks", f))
     shutil.copytree(os.path.join(T, "workflows"), os.path.join(d, "workflows"))   # 内置工作流跟代码一起按版本放，回滚时一起回去
     shutil.copytree(os.path.join(T, "docs-agent"), os.path.join(d, "docs-agent"))   # 给智能体的产品说明（4.0），随版本走
