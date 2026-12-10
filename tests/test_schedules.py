@@ -13,6 +13,7 @@ from datetime import datetime
 from datetime import timedelta
 import re
 import shutil
+from pathlib import Path
 from bases import InstBase, V2Base  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 from test_accept_flow import MATE  # noqa: E402
@@ -582,6 +583,7 @@ class ScheduleTickTest(V2Base):
 
     def test_slow_tick_does_not_block(self):
         b, calls = self.e.b, []
+        os.makedirs(b.sch.DIR, exist_ok=True); (Path(b.sch.DIR) / '1.json').write_text('{}')   # 没有定时文件时 tick 按设计直接不走；这条测的是有定时时慢探针不挡线程
         b.CFG.setdefault('schedules', {})['tick_wait_s'] = 0.2
         b.sch.tick = lambda tk, upgrading=False: (calls.append(1), time.sleep(2), [])[-1]
         t0 = time.time(); b.schedules_tick(); b.schedules_tick()
