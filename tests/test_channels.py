@@ -898,6 +898,24 @@ class FeishuGatewayTest(unittest.TestCase):
                     self.assertEqual(1, r.returncode)
                     self.assertIn('JSON 参数要是对象', r.stderr)
 
+    def test_gateway_lark_data_nested_shapes_are_validated_before_forwarding(self):
+        """reaction_type 要是对象、emoji_type 要是非空字符串、消息更新 content 要是字符串；坏形状退出 1，不抛异常也不原样发给网关。"""
+        e = Inst(self); b = e.b
+        for payload in (
+            {'reaction_type': 'SMILE'}, {'reaction_type': ['SMILE']}, {'reaction_type': 123}, {},
+            {'reaction_type': {'emoji_type': ['SMILE']}}, {'reaction_type': {'emoji_type': {'x': 1}}},
+            {'reaction_type': {'emoji_type': 123}}, {'reaction_type': {}},
+        ):
+            with self.subTest(payload=payload):
+                r = b.feishu_gateway_lark(['im', 'reactions', 'create', '--as', 'bot', '--message-id', 'om_x', '--data', json.dumps(payload)])
+                self.assertEqual(1, r.returncode)
+                self.assertIn('reaction_type' if not isinstance(payload.get('reaction_type'), dict) else 'emoji_type', r.stderr)
+        for payload in ({'content': {'text': 'hi'}}, {'content': 123}, {'content': ['x']}, {}):
+            with self.subTest(payload=payload):
+                r = b.feishu_gateway_lark(['api', 'PATCH', '/open-apis/im/v1/messages/om_x', '--as', 'bot', '--data', json.dumps(payload)])
+                self.assertEqual(1, r.returncode)
+                self.assertIn('content 要是字符串', r.stderr)
+
     def test_proc_reaper_race_is_a_missing_process_not_a_receiver_thread_crash(self):
         """扫 /proc 时 open 和 read/readlink 之间进程被收尸会抛 ProcessLookupError：按读不到/已退出处理，不把异常送进接收循环。"""
         e = Inst(self); b = e.b

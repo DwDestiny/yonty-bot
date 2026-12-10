@@ -313,7 +313,10 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     elif args[:3] == ["im", "reactions", "create"] or ("reactions" in args and "create" in args):
         data, why = _data_object(args)
         if why: return _cp(args, 1, "", why)
-        emoji = (data.get("reaction_type") or {}).get("emoji_type") or ""
+        reaction = data.get("reaction_type")
+        if not isinstance(reaction, dict): return _cp(args, 1, "", tasks.tr("gateway.bad_reaction_type"))
+        emoji = reaction.get("emoji_type")
+        if not isinstance(emoji, str) or not emoji: return _cp(args, 1, "", tasks.tr("gateway.bad_emoji_type"))
         cmd = {"op": "react", "message_id": _after(args, "--message-id"), "emoji_type": emoji}
     elif len(args) >= 3 and args[0] == "api" and args[1] == "DELETE" and "/reactions/" in args[2]:
         mid, rid = "", ""
@@ -329,7 +332,8 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     elif len(args) >= 3 and args[0] == "api" and args[1] == "PATCH" and re.fullmatch(r"/open-apis/im/v1/messages/[^/]+", args[2]):
         data, why = _data_object(args)
         if why: return _cp(args, 1, "", why)
-        content = data.get("content") or ""
+        content = data.get("content")
+        if not isinstance(content, str): return _cp(args, 1, "", tasks.tr("gateway.bad_content_string"))
         cmd = {"op": "message_update", "message_id": args[2].rsplit("/", 1)[-1], "content": content}
     if cmd is None: return None
     ok, data, err = br.feishu_gateway_call(cmd, timeout=min(max(timeout, 5), 30))
