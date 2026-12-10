@@ -2876,16 +2876,17 @@ def _file_key(path):
     return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
 
 
-def _file_json(path, load):
+def _file_json(path, load, cache_fresh=False):
     """按文件状态缓存一份 JSON：键是 (inode, 修改时间, ctime, 大小)，变了才重新读、重新解析（load 读不出来返回 None，不缓存）。
-    ctime 也在键里：原地同尺寸快写、删掉重建正好复用 inode 也能认出来；不靠“新文件头两秒不缓存”兜底，免得一份大清单刚写好时每轮反复整读。
+    刚写过的文件默认不缓存（和 tasks.load 同一口径）：原子换新正好复用 inode、时间又落在同一格时，文件状态认不出来。cache_fresh=True 只给安装清单用：
+    服务自己写清单时会顺手清缓存，deps.json 随安装换，都不是 agent-versions 这种两秒内反复改的状态文件。
     读不到、读坏了不缓存：调用方照旧每回重试，等它出现。返回的是缓存里那一份，调用方只读、不改（要改先拷一份）。"""
     key = _file_key(path)
     if key is None: _FILE_MEMO.pop(path, None); return load()
     hit = _FILE_MEMO.get(path)
     if hit is not None and hit[0] == key: return hit[1]
     obj = load()
-    if obj is None: _FILE_MEMO.pop(path, None)
+    if obj is None or (not cache_fresh and time.time() - key[1] / 1e9 <= 2): _FILE_MEMO.pop(path, None)
     else: _FILE_MEMO[path] = (key, obj)
     return obj
 
@@ -2910,7 +2911,7 @@ def _cat_load():
         for k in ("agents", "defaults"):
             if not isinstance(d.get(k), dict): d[k] = {}
         return d
-    d = _file_json(_cat_path(), load)
+    d = _file_json(_cat_path(), load, cache_fresh=True)
     return dict(d, **{k: _Entries(d[k]) for k in ("agents", "defaults") if isinstance(d.get(k), dict)})
 
 
@@ -2931,7 +2932,7 @@ def _deps_rows():
         try:
             with open(_deps_path(), encoding="utf-8") as f: return json.load(f)
         except (OSError, ValueError): return None
-    return _file_json(_deps_path(), load)
+    return _file_json(_deps_path(), load, cache_fresh=True)
 
 
 def _deps_bin(name):
