@@ -230,6 +230,18 @@ with tk._Lock(os.path.join(tk.tdir(tid), '.lock')):
         with e.t.snapshot('task'):
             self.assertNotIn(x['id'], {t['id'] for t in e.t.round_tasks()}, '终态同步完下一轮不再跟着每轮走')
 
+    def test_index_changes_prune_with_the_cursors_that_exist(self):
+        """没开飞书任务同步的实例只有 task 游标：改动账按已有游标裁剪，不空等 ftask，轮次多了不一直涨。"""
+        e = Inst(self); x = e.task(status='running')
+        idx = e.t._task_index()
+        with e.t.snapshot('task'): e.t.round_tasks()
+        for i in range(5):
+            e.t.update(x['id'], _touch=False, wait_why=f'w{i}')
+            with e.t.snapshot('task'): e.t.round_tasks()
+            self.assertLessEqual(len(idx.changes), 1, f'第 {i + 1} 轮后旧账没裁掉')
+        self.assertEqual(list(idx.cursors), ['task'])
+        self.assertEqual(len(idx.changes), 0)
+
     def test_ended_tasks_do_not_add_reads(self):
         """200 件和 2000 件已结束的活各跑两个循环 20 轮：第 2 轮起每轮读盘不随活数量长，每个循环每轮都不到改前的百分之一
         （改前 task_loop 一轮 6.8MB：模型清单一轮整读 23 遍、deps.json 77 遍）；一轮里 tasks.load 的次数（第 2 轮起各轮的中位数）不超过活数的 1.2 倍

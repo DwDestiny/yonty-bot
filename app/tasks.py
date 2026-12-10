@@ -2624,8 +2624,8 @@ class _Round:
             if name is not None: idx.cursors[name] = idx.generation
             at = bisect.bisect_right(idx.changes, (prev, 10**18))
             self.watch = set(idx.live) | {tid for gen, tid in idx.changes[at:]}
-            if {"task", "ftask"} <= set(idx.cursors):   # 两条生产循环都看过这些代次后，旧账不再留在内存里逐轮增长
-                cutoff = min(idx.cursors["task"], idx.cursors["ftask"])
+            if idx.cursors:   # 已有游标都看过这些代次后，旧账不再留在内存里逐轮增长；没开飞书任务的实例没有 ftask 游标，不能空等它
+                cutoff = min(idx.cursors.values())
                 idx.changes = [x for x in idx.changes if x[0] > cutoff]
             self.unreadable = list(idx.unreadable)
         self.store, self.rows, self.order, self.on, self.index = STORE, {}, None, True, idx
