@@ -1070,7 +1070,9 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
     if rs is not None: br.TL.reply_stream = None
     if rs is not None and getattr(rs, "started", False):
         out_id = rs.finish(result)
-        if out_id is False: out_id = br.reply(ev, result, in_thread, key=None)
+        if out_id is False:
+            rs.abort()
+            out_id = br.reply(ev, result, in_thread, key=None)
     elif n and br.channels.of(ev).caps.typing == "stream":   # 流式“在想”的渠道（企微）第二条起改往会话发，不再引用回复
         out_id = br.channels.of(ev).send(ev["chat_id"], result, key=f"x{n}")
     else:

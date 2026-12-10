@@ -119,10 +119,10 @@ class FeishuCardStream:
         return self.message_id or True
 
     def abort(self):
-        """这一轮中止或出错：已经开了流式卡片就关掉，不让它一直转。"""
-        if self.started and not self.closed and not self.failed:
-            self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=5)
-            self.closed = True
+        """这一轮中止或出错：已经开了流式卡片就试着关掉，不让它一直转。刚才推失败不代表关流式也失败。"""
+        if self.started and not self.closed:
+            ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=5)
+            self.closed = bool(ok)
 
 
 class FeishuChannel(Channel):
