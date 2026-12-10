@@ -83,10 +83,10 @@ class atomic_writer:
 
     def _cleanup(self):
         try: os.unlink(self.tmp)
-        except FileNotFoundError: pass
         except OSError as e:
-            import logging
-            logging.getLogger("bridge").warning("atomic_writer cleanup failed: %s (%s)", self.tmp, type(e).__name__)
+            if not isinstance(e, FileNotFoundError):   # FileNotFoundError：已经没了就是收尾到位
+                import logging
+                logging.getLogger("bridge").warning("atomic_writer cleanup failed: %s (%s)", self.tmp, type(e).__name__)
 
     def __exit__(self, typ, value, tb):
         close_err = None
@@ -110,36 +110,39 @@ class atomic_writer:
     def close_pending(self):
         """缓冲落盘并关掉句柄，但不换到目标。close 失败时删掉临时名并抛错（和 with 用法同规矩）。"""
         if self.f is None: return
+        err = None
         try: self.f.close()
-        except BaseException:
-            self.f = None
+        except BaseException as e: err = e
+        self.f = None
+        if err is not None:
             self._cleanup()
             self.tmp = ""
-            raise
-        self.f = None
+            raise err
 
     def commit(self):
         """close_pending 之后把临时名原子换到目标；换入失败删掉临时名再抛。"""
         self.close_pending()
         if not self.tmp: raise ValueError("atomic_writer: nothing to commit")
+        err = None
         try: os.replace(self.tmp, self.path)
-        except BaseException:
-            tmp = self.tmp
+        except BaseException as e: err = e
+        if err is not None:
+            self._cleanup()
             self.tmp = ""
-            try: os.unlink(tmp)
-            except FileNotFoundError: pass
-            except OSError as e:
-                import logging
-                logging.getLogger("bridge").warning("atomic_writer cleanup failed: %s (%s)", tmp, type(e).__name__)
-            raise
+            raise err
         self.tmp = ""
 
     def rollback(self):
-        """放弃这份还没换入的临时文件：关句柄、删临时名，什么都不换。"""
+        """放弃这份还没换入的临时文件：关句柄、删临时名，什么都不换。放弃多半发生在另一个错误收尾中，
+        close 的二次失败不能再抛出去盖住原错，记警告（文件反正要删，这份失败不影响结果）。"""
         if self.f is not None:
+            err = None
             try: self.f.close()
-            except BaseException: pass
+            except BaseException as e: err = e
             self.f = None
+            if err is not None:
+                import logging
+                logging.getLogger("bridge").warning("atomic_writer rollback close failed: %s (%s)", self.tmp, type(err).__name__)
         self._cleanup()
         self.tmp = ""
 

@@ -676,8 +676,11 @@ def _stream_merged(old, rec):
 def stream_tmp_clean(tid):
     """清掉本任务目录里上一次压缩被杀留下的 stream.log.gz.<随机名>.tmp；只认这一个固定前缀，删除走 fsio 的安全入口。"""
     d = tdir(tid)
+    names = []
     try: names = os.listdir(d)
-    except OSError: return
+    except OSError as e:
+        import logging
+        logging.getLogger("bridge").warning("stream tmp cleanup cannot list %s: %s", d, type(e).__name__)
     for name in names:
         if not (name.startswith("stream.log.gz.") and name.endswith(fsio.TMP_TAIL)): continue
         p = os.path.join(d, name)
@@ -852,9 +855,13 @@ def stream_sweep(limit=2, now=None):
     游标轮换：每拍从上次停下的位置往后扫（扫完绕回开头），最多扫 SWEEP_SCAN_BUDGET 个目录，游标落在 state/stream-sweep.json，进程重启接着来；
     没有 stream.log 也没有 stream.log.gz 的目录两个 stat 就跳过——在跑的和还没到压缩的事不读任务记录，空转一整圈也只是几千个 stat。"""
     sp = os.path.join(ROOT, "state", "stream-sweep.json")
+    pos = 0
     try:
-        with open(sp, encoding="utf-8") as f: pos = (json.load(f) or {}).get("pos") or 0
-    except (OSError, ValueError): pos = 0
+        if os.path.exists(sp):
+            with open(sp, encoding="utf-8") as f: pos = (json.load(f) or {}).get("pos") or 0
+    except (OSError, ValueError) as e:   # 游标坏了从头扫：最多多空转一圈，原文和压缩包都不会坏
+        import logging
+        logging.getLogger("bridge").warning("stream sweep cursor unreadable, rescanning from start: %s (%s)", sp, type(e).__name__)
     if not os.path.isdir(STORE): return 0
     dirs = sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int)
     if not dirs: return 0
