@@ -98,9 +98,9 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
         if req_err: return tk.switch_refused(t, tk.agent_refusal_code(tk._me(), new_ag), req_err, new_ag)
         new_ag = canon
         if block := tk.may_switch_agent(t, new_ag): return tk.switch_refused(t, "EXPLICIT_AGENT", block, new_ag)   # /model 换到别家和交接同口径：这家是有人为这件任务点的就不换
-        if new_ag != "claude":   # 换家只看能力（P1b MR5 的原因码：没装、没选模型、规则装不下、带不上范围、shell 边界、续接……）
-            code, why_not = agents.switch_unfit(tk._me(), new_ag, t)
-            if why_not: return tk.switch_refused(t, code, why_not, new_ag)
+        code, why_not = agents.switch_unfit(tk._me(), new_ag, t)   # 换家只看能力（P1b MR5 的原因码：没装、没选模型、规则装不下、带不上范围、shell 边界、续接……）；Claude 也过同一张表，云端带不上成员范围时不能借它绕开
+        if why_not: return tk.switch_refused(t, code, why_not, new_ag)
+        if new_ag != "claude":
             info = agents.profile(tk._me(), new_ag, probe=False)
             if model and model != (info.get("model") or ""):
                 return tk.switch_refused(t, "MODEL_UNAVAILABLE", f"模型由主人定：{info.get('label') or new_ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。", new_ag)

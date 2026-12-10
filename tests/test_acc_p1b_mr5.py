@@ -369,10 +369,12 @@ class ReasonCodes(MR5):
                 self.configure_harnesses()
 
         with self.subTest(code="CLOUD_SCOPE_UNSUPPORTED"):
-            # 带范围的成员任务要云端执行时，Devin 云端不是本设计支持的权限中介。
+            # 带范围的成员任务要云端执行时，Devin 云端不是本设计支持的权限中介；换回 Claude 也不能借“内置兜底”绕过同一张表。
             self.configure_harnesses(devin_cloud=True)
             t = self.scoped_task(status="failed", exec="cloud")
             self.assert_reason(self.retier_out(t, "devin"), "CLOUD_SCOPE_UNSUPPORTED")
+            self.t.update(t["id"], agent="agy")
+            self.assert_reason(self.retier_out(self.t.load(t["id"]), "claude"), "CLOUD_SCOPE_UNSUPPORTED")
 
     def test_shell_boundary_matrix_for_five_harnesses(self):
         """句 1 的五家表驱动回归：有读边界又有 shell 时，只有 shell 真进沙箱的 Claude/Pi/ZCode 能接；
