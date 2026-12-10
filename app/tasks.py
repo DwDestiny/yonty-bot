@@ -2473,6 +2473,7 @@ class _TaskIndex:
     def __init__(self):
         self.store, self.rows, self.unreadable, self.live, self.gens = STORE, {}, [], set(), {}
         self.byplan, self.byproject, self.bymember, self.file_keys = {}, {}, {}, {}
+        self.byprojnum, self.bynum = {}, {}   # resolve 用的编号索引：不按任务总数逐个扫
         self.generation, self.cursors, self.changes, self.built = 0, {}, [], False   # changes 是 (代次, 任务号) 只追加的账：查“上一轮以来变过谁”用二分，不逐件扫 gens
         self.store_key, self.dirty_key, self.dirty_off = None, None, 0
 
@@ -2481,12 +2482,24 @@ class _TaskIndex:
         for root, key in ((self.byplan, (t.get("project") or "", t.get("plan") or "")), (self.byproject, t.get("project") or ""), (self.bymember, t.get("member") or "")):
             xs = root.get(key)
             if xs: xs.discard(tid)
+        for n in {t.get("num"), t.get("legacy")} - {None}:
+            xs = self.bynum.get(int(n))
+            if xs and tid in xs: xs.remove(tid)
+        if t.get("num") is not None:
+            xs = self.byprojnum.get((t.get("project") or "", int(t["num"])))
+            if xs and tid in xs: xs.remove(tid)
 
     def _index_parts(self, t):
         tid = t["id"]
         if t.get("plan"): self.byplan.setdefault((t.get("project") or "", t["plan"]), set()).add(tid)
         if t.get("project"): self.byproject.setdefault(t["project"], set()).add(tid)
         if t.get("member"): self.bymember.setdefault(t["member"], set()).add(tid)
+        for n in {t.get("num"), t.get("legacy")} - {None}:
+            xs = self.bynum.setdefault(int(n), [])
+            if tid not in xs: xs.append(tid)
+        if t.get("num") is not None:
+            xs = self.byprojnum.setdefault((t.get("project") or "", int(t["num"])), [])
+            if tid not in xs: xs.append(tid)
 
     def put(self, t, mark=True, file_key=None):
         if not isinstance(t, dict) or "id" not in t: return
@@ -2515,7 +2528,7 @@ class _TaskIndex:
 
     def build(self):
         self.rows.clear(); self.unreadable.clear(); self.live.clear(); self.gens.clear()
-        self.byplan.clear(); self.byproject.clear(); self.bymember.clear()
+        self.byplan.clear(); self.byproject.clear(); self.bymember.clear(); self.byprojnum.clear(); self.bynum.clear()
         if os.path.isdir(STORE):
             for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):
                 t = load(int(d))
@@ -2756,6 +2769,21 @@ def parse_ref(s):
     m = REF_RE.match((s or "").strip())
     if not m: return None
     return (short_name(m.group(1)) if m.group(1) else None), int(m.group(2) or m.group(3))
+
+def resolve_index(s):
+    """按编号在任务索引里找，含早已结束的；候选筛选口径和 resolve 一样。派活依赖不能只按本轮热集合猜。"""
+    p = parse_ref(s) if isinstance(s, str) else s
+    if not p: return None, []
+    proj, n = p
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        ids = list(idx.byprojnum.get((proj, n), [])) if proj else list(idx.bynum.get(n, []))
+        hit = [dict(idx.rows[i]) for i in ids if i in idx.rows]
+    if not proj and len(hit) > 1:
+        now = time.time()
+        live = [t for t in hit if t.get("status") in ACTIVE + ("pending",) or now - (t.get("updated") or 0) < LIVE_S]
+        hit = live or hit
+    return (hit[0] if len(hit) == 1 else None), hit
 
 def resolve(s, pool=None):
     """按编号找任务，返回 (任务或 None, 候选)。带短名的精确匹配；只写 #N 时，新编号和升级前的旧全局号（legacy）一起算，

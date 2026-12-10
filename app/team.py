@@ -586,8 +586,11 @@ def plan_tasks(t, pool):
 def dep_tasks(tk, t, pool=None):
     """[(依赖写法, 任务或 None)]：按标题在同一方案里找最新的一个，或按短名#N 找。收口还等方案里的全部小任务，除了等它的（如评审）。"""
     pool = pool if pool is not None else tk.all_tasks()
+    if t.get("plan") and hasattr(tk, "plan_pool"):
+        have = {x["id"] for x in pool}
+        pool = pool + [x for x in tk.plan_pool(t.get("project"), t.get("plan")) if x["id"] not in have]   # 只补同一方案，含已结束的依赖和取消记录
     by, out = plan_tasks(t, pool), []
-    for x in t.get("deps") or []: out.append((x, by.get(x) if x != t["title"] else None) if x in by else (x, tk.resolve(x, pool)[0]))
+    for x in t.get("deps") or []: out.append((x, by.get(x) if x != t["title"] else None) if x in by else (x, (tk.resolve_index(x) if hasattr(tk, "resolve_index") else tk.resolve(x, pool))[0]))
     if t.get("closing") or t.get("wait_all"):   # wait_all：一个负责人的版本里的评审，等齐负责人和另开的（不等别的评审），收口原来管的这件事归它
         ok = t.get("deps_ok") or []   # 失败后取消、还没重派的也要等；[改依赖] 收口之后不等
         skip = lambda y: t.get("wait_all") and y.get("role") == "评审"
