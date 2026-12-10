@@ -451,18 +451,18 @@ def progress_gate(tk, t, text, now=None):
 
 def progress_due(tk, now=None):
     """到点该补发的进展：[(任务号, 文字)]，取出即算发过。"""
-    c, now, out = conf(tk.CFG), now or time.time(), []
+    c, now, out, changed = conf(tk.CFG), now or time.time(), [], False
     with lock(tk):
         st = limits(tk)
         for k, p in st["progress"].items():
             t = tk.load(p["held"]["task"]) if p.get("held") else None
             if p.get("held") and (not t or t["status"] not in tk.ACTIVE):   # 任务已经结束：完成回报之后不再补发进展
-                tk.decide("进展作废", task=p["held"]["task"], why="任务已经结束，留着的进展不发了"); p["held"] = None
+                tk.decide("进展作废", task=p["held"]["task"], why="任务已经结束，留着的进展不发了"); p["held"] = None; changed = True
             elif p.get("held") and now - p["last"] >= c["progress_gap_min"] * 60:
                 if p["n"] < c["progress_max"]:
                     out.append((p["held"]["task"], p["held"]["text"])); p.update(n=p["n"] + 1, last=now)
-                p["held"] = None
-        limits_save(tk, st)
+                p["held"] = None; changed = True
+        if changed: limits_save(tk, st)   # 改了才写：原来每 5 秒把 limits.json 原样重写一遍（bot 空闲时也在写盘）
     return out
 
 
