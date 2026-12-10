@@ -357,6 +357,7 @@ def _pipe_consumer(toks, depth):
                 if producer not in ("echo", "printf", "cat"):
                     hint = _probe_shell_text("\n".join(src[1:])).lower()
                     if re.search(r"\blark-cli\b", hint) and re.search(r"\bevent\b", hint): return True   # awk/python/perl 这类输出没法静态求值；喂给 shell 且文本沾边就失败关闭
+                    continue   # 这类生产者的 argv 不是输出本身，不按空格/换行胡乱拼出来误拦；能静态展开的 echo/printf/cat 才细扫
                 for text in _producer_payloads(src):
                     if scans_event_consumer(text, depth + 1): return True
     return False
