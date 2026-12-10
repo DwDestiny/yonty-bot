@@ -387,12 +387,19 @@ class ReasonCodes(MR5):
             if not boundary:
                 path = Path(task["scope"])
                 sc = json.loads(path.read_text(encoding="utf-8"))
-                sc.pop("profile", None); sc.pop("enforce_read", None)   # 旧范围形状：只有工具能力，没有读边界标记
+                for k in ("scope_version", "caps_catalog", "profile", "caps", "freeze_id", "enforce_read"): sc.pop(k, None)   # 旧范围形状：只有旧工具名，没有读边界标记
                 path.write_text(json.dumps(sc, ensure_ascii=False), encoding="utf-8")
             return self.t.load(task["id"])
 
+        legacy = shell_task("旧边界壳", "Read Bash", True)
+        path = Path(legacy["scope"])
+        sc = json.loads(path.read_text(encoding="utf-8"))
+        for k in ("scope_version", "caps_catalog", "profile", "caps", "freeze_id", "enforce_read"): sc.pop(k, None)   # 旧范围形状：没有 v2 头，但 read 名单本身就是读边界
+        path.write_text(json.dumps(sc, ensure_ascii=False), encoding="utf-8")
+        legacy = self.t.load(legacy["id"])
         cases = (
             ("boundary+shell", shell_task("边界壳", "Read Bash", True), {"claude": "", "agy": "SHELL_BOUNDARY_UNSUPPORTED", "devin": "SHELL_BOUNDARY_UNSUPPORTED", "pi": "", "zcode": ""}),
+            ("legacy-boundary+shell", legacy, {"claude": "", "agy": "SHELL_BOUNDARY_UNSUPPORTED", "devin": "SHELL_BOUNDARY_UNSUPPORTED", "pi": "", "zcode": ""}),
             ("boundary-no-shell", shell_task("边界读", "Read", True), {n: "" for n in ("claude", "agy", "devin", "pi", "zcode")}),
             ("shell-no-boundary", shell_task("壳无界", "Read Bash", False), {n: "" for n in ("claude", "agy", "devin", "pi", "zcode")}),
         )

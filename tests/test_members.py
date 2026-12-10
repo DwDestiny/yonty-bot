@@ -789,8 +789,8 @@ class HandOverTest(Base):
         for target in ('agy', 'devin'):
             with self.subTest(boundary_no_shell=target):
                 self.assertEqual(ag.switch_unfit(me, target, read_only), ('', ''))
-        sc = json.loads(Path(shell['scope']).read_text())   # 旧范围形状：有 shell、没有读边界（没有 profile/enforce_read），不拦
-        sc.pop('profile', None); sc.pop('enforce_read', None)
+        sc = json.loads(Path(shell['scope']).read_text())   # 旧范围形状：有 shell、没有读边界（没有 v2 头，read 也是空），不拦
+        for k in ('scope_version', 'caps_catalog', 'profile', 'caps', 'freeze_id', 'enforce_read'): sc.pop(k, None)
         Path(shell['scope']).write_text(json.dumps(sc, ensure_ascii=False), encoding='utf-8')
         for target in ('agy', 'devin'):
             with self.subTest(no_boundary_shell=target):
