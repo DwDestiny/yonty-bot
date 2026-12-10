@@ -81,15 +81,28 @@ class atomic_writer:
         self.f = os.fdopen(fd, "wb" if self.binary else "w", **({} if self.binary else {"encoding": "utf-8"}))
         return self.f
 
+    def _cleanup(self):
+        try: os.unlink(self.tmp)
+        except FileNotFoundError: pass
+        except OSError as e:
+            import logging
+            logging.getLogger("bridge").warning("atomic_writer cleanup failed: %s (%s)", self.tmp, type(e).__name__)
+
     def __exit__(self, typ, value, tb):
-        self.f.close()
-        if typ is None:
-            os.replace(self.tmp, self.path)
+        close_err = None
+        try: self.f.close()
+        except BaseException as e: close_err = e   # 缓冲的数据可能到 close 才落盘：这也是写失败，不能换到目标，也不能留临时文件
+        if typ is None and close_err is None:
+            try: os.replace(self.tmp, self.path)
+            except BaseException:
+                self._cleanup()
+                raise
         else:
-            try: os.unlink(self.tmp)
-            except OSError as e:
+            self._cleanup()
+            if close_err is not None:
+                if typ is None: raise close_err
                 import logging
-                logging.getLogger("bridge").warning("atomic_writer cleanup failed: %s (%s)", self.tmp, type(e).__name__)
+                logging.getLogger("bridge").warning("atomic_writer close failed while handling another error: %s (%s)", self.tmp, type(close_err).__name__)
         return False
 
 
