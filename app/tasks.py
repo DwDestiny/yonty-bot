@@ -95,6 +95,8 @@ RECOVERY_CLS = i18n.label("tree_cls", "recovery", "zh")
 MATERIAL_CLS = i18n.label("tree_cls", "material", "zh")
 REDO_DO = i18n.tr("zh", "tree.do.redo")            # task --do 的两个新动作；命令里写的就是中文，不跟实例语言变（ops.CTL 同一份）
 REASSIGN_DO = i18n.tr("zh", "tree.do.reassign")
+INDEX_ROWS = 8                                        # 索引并成编号范围时每行放几条原话
+REPORT_MIN_CHARS = 40                                 # 重做报告的摘录至少给这么多字，再少就只留指路的一行
 CHAIN_CLS = (NEED_CLS, INSTRUCTION_CLS)            # 进需求链的两类：重做照带、收件箱转移照转；恢复、材料两类只留在那一个任务的收件箱里
 PRIOR_CHARS = 600                                  # 重做带上的上一份报告最多这么多字
 TREE_DEFAULT = {"head_chars": 2000, "cloud_chars": 4000, "cloud_rules_chars": 2400,
@@ -1524,28 +1526,34 @@ def _context_header(t, root):
     return tr("tree.ctx.self", root=ref(root), title=node_title(root))
 
 
-def _compressed_index_entries(rows):
-    """小预算下的索引行：连续的 o 编号合并成一段，段头给编号范围，后面按顺序给每条头 40 字。返回 (条目, 行)；同一段只有第一行有字。"""
-    rows = sorted(rows, key=lambda x: x.get("n") or 0)
-    out, group = [], []
-    def flush():
-        if not group: return
-        heads = "；".join(str(x.get("text") or "")[:40] for x in group)
-        if len(group) == 1: line = tr("tree.entry.index_one", n=group[0].get("n") or 0, head=heads)
-        else: line = tr("tree.entry.index_range", a=group[0].get("n") or 0, b=group[-1].get("n") or 0, heads=heads)
-        out.extend((x, line if i == 0 else "") for i, x in enumerate(group))
-        group.clear()
-    for row in rows:
-        if group and (row.get("n") or 0) != (group[-1].get("n") or 0) + 1: flush()
-        group.append(row)
-    flush()
+def _ctx_index_lines(rows, per=1):
+    """索引行。per=1 每条一行（oN 时间 谁 头 40 字）；per>1 连续 per 条并成一行（oA–oB 索引：头；头…）。每条原话只出现在一行里。"""
+    out = []
+    for i in range(0, len(rows), per):
+        grp = rows[i:i + per]
+        heads = [_cut_chars(x.get("text") or "", 40)[0] for x in grp]
+        if per == 1: out.append(tr("tree.entry.index_line", n=grp[0].get("n") or 0, time=_fmt_entry_time(grp[0].get("ts")), head=heads[0]))
+        elif len(grp) == 1: out.append(tr("tree.entry.index_one", n=grp[0].get("n") or 0, head=heads[0]))
+        else: out.append(tr("tree.entry.index_range", a=grp[0].get("n") or 0, b=grp[-1].get("n") or 0, heads="；".join(heads)))
     return out
+
+
+def _mask_local_paths(text, *local):
+    """云端内联的各段里，本机的绝对路径换成“<本机路径>”（主幕僚裁定，MR4 审查后 1）：家目录（~、$HOME、/home、/Users、/root）、实例目录、
+    这件活的仓库和工作树，加上常见的本机目录（/tmp、/var、/opt…）。工作树里的相对路径不动；接口路径（/api/…）不是本机文件，也不动。"""
+    roots = {os.path.abspath(str(x)) for x in (os.path.expanduser("~"), ROOT, *local) if x and str(x).strip("/") and os.path.isabs(str(x))}
+    pat = "|".join([r"(?<![\w./-])" + re.escape(x) + r"(?:/[\w.\-]+)*(?![\w.\-])" for x in sorted(roots, key=len, reverse=True) if len(x) > 1]
+                   + [r"(?<![\w./-])(?:~|\$HOME)(?:/[\w.\-]+)+", r"(?<![\w./-])/(?:home|Users|root|tmp|var|opt|srv|mnt|media|data)(?:/[\w.\-]+)+"])
+    word = tr("tree.ctx.local_path")
+    return re.compile(pat).sub(lambda m: word + "." * (len(m.group(0)) - len(m.group(0).rstrip("."))), str(text or ""))
 
 
 def need_context_block(t, cloud=False):
     """第一条提示或云端提示里的 [来龙去脉] 块。本地按 head_chars，云端原话部分按 cloud_chars；云端规矩节选另有 cloud_rules_chars，不互相挤占。
-    装法照约定 2.7：第一条全文优先，其余从最近的往前装（每条 200），装不下的折成索引行，末行写共几条、全文几条、截断几条、只列索引几条。
-    云端的三段规矩节选在块内“项目规矩”一节，但不占原话那份预算。"""
+    预算怎么分（主幕僚裁定，MR4 审查后 2）：主人首条原话优先全文，装不下才按上限截并写明全文见 need.txt；其次重做报告（report_chars）；
+    再其次沿途的追加（最多占余下的一半）和其余原话。其余原话从最近的往前每条 item_chars 字装到七成，再远的列索引到九成；索引装不下就并成编号范围，
+    还装不下把较旧的全文退成索引（保第一条和最近一条）、再从最远的索引行丢起，每退一步都重算，至少留一行“还有 N 条，见 need.txt”。
+    末行写共几条、全文几条、截断几条、只列索引几条，加起来是全部；一条原话只出现一次。云端各段里的本机路径换成“<本机路径>”（裁定 1）。"""
     cfg = tree_conf()
     budget = int(cfg.get("cloud_chars" if cloud else "head_chars") or 0)
     if budget <= 0: return ""   # 配成 0 就不带这一块（本地 head_chars、云端 cloud_chars 各自管）
@@ -1555,102 +1563,94 @@ def need_context_block(t, cloud=False):
     rows = sorted(chain["origin"], key=lambda x: x.get("n") or 0)
     pre = [_context_header(t, root)]
     if rows: pre.append(tr("tree.ctx.owner_words", hint="" if cloud else tr("tree.ctx.full_hint")))   # 一条原话都没有（升级前的根）就不摆这一节的空 header
-    tail = []   # [(文字, 算不算进预算)]，按约定顺序：缺原话说明、沿途追加、项目规矩、规矩更新、重做
+    pre_text = "\n".join(pre) + "\n"
+    lead, mid = [], []   # [(文字, 算不算进预算)]。lead：缺原话说明和任务书开头，排在追加前；mid：项目规矩、规矩更新，排在追加后
     if not rows and (root.get("tree_legacy") or (root.get("need") or {}).get("origin_missing")):
         brief = (root.get("brief") or t.get("brief") or "").strip()
-        tail.append((tr("tree.ctx.origin_missing"), True))
-        if brief: tail += [(tr("tree.ctx.brief_head"), True), (_flat_block_text(brief[:1000]), True)]
-    adds = chain["adds"]
-    if adds:
-        tail.append((tr("tree.ctx.path_adds"), True))
-        picked = adds[-int(cfg.get("path_items") or 10):]
-        for node, row in picked:
-            text, _c = _cut_chars(row.get("text") or "", 60)
-            tail.append((_add_line(node, row, text), True))
-        if len(adds) > len(picked): tail.append((tr("tree.ctx.adds_more", n=len(adds) - len(picked)), True))
+        lead = [(tr("tree.ctx.origin_missing"), True)]
+        if brief: lead += [(tr("tree.ctx.brief_head"), True), (_flat_block_text(brief[:1000]), True)]
     if cloud:
         rlines = _cloud_rules_lines(t, root, cfg)
-        if rlines: tail.append((tr("tree.ctx.rules") + "\n" + "\n".join(rlines), False))   # 规矩节选独立预算，不挤原话的 4000
+        if rlines: mid.append((tr("tree.ctx.rules") + "\n" + "\n".join(rlines), False))   # 规矩节选独立预算，不挤原话的 4000
     else:
         rule_lines = _local_rules_lines(root, t)
-        if rule_lines:
-            tail.append((tr("tree.ctx.rules"), True))
-            tail += [(x, True) for x in rule_lines]
+        if rule_lines: mid = [(tr("tree.ctx.rules"), True)] + [(x, True) for x in rule_lines]
     updates = rules_update_info(t, root)
     if updates:
         write_rules_new(t, updates)
         for row in updates:
-            tail.append((tr("tree.ctx.rules_updated", kind=tr("tree.rules.kind." + row["kind"]), old=row.get("old_hash") or "-", new=row.get("hash") or "-"), True))
-        if not cloud: tail.append((tr("tree.ctx.rules_new_file"), True))
-    prior = t.get("prior") or {}
-    if prior.get("text"):
-        report, _c = _cut_chars(prior.get("text") or "", int(cfg.get("report_chars") or 600))
-        report = _flat_block_text(report)
-        tail.append((tr("tree.ctx.redo_cloud" if cloud else "tree.ctx.redo", ref=prior.get("ref") or "", text=report), True))
-    summary_probe = tr("tree.ctx.summary", n=0, full=0, cut=0, indexed=0)
-    pre_text = "\n".join(pre) + "\n"
-    counted = "\n".join(x for x, c in tail if c)
-    room = max(120, budget - len(pre_text) - len(counted) - len(summary_probe) - 8)
-    item_chars = int(cfg.get("item_chars") or 200)
-    full, cut, indexed = [], [], []
-    used = 0
+            mid.append((tr("tree.ctx.rules_updated", kind=tr("tree.rules.kind." + row["kind"]), old=row.get("old_hash") or "-", new=row.get("hash") or "-"), True))
+        if not cloud: mid.append((tr("tree.ctx.rules_new_file"), True))
+    fixed = len(pre_text) + sum(len(x) + 1 for x, c in lead + mid if c) + len(tr("tree.ctx.summary", n=len(rows), full=0, cut=0, indexed=0) if rows else "") + 8   # 不参与分配的字数，末行多出来的位数留 8 字
+    soft, hard = int(budget * 0.7), int(budget * 0.9)
+    adds, prior = chain["adds"], t.get("prior") or {}
+    rest_text = lambda n: tr("tree.ctx.rest_cloud" if cloud else "tree.ctx.rest_need", n=n) if n > 0 else ""   # 索引降到底也要留的一行
+    add_more = lambda n: tr("tree.ctx.adds_more_cloud" if cloud else "tree.ctx.adds_more", n=n)
+    missing = tr("tree.ctx.redo_missing", ref=prior.get("ref") or "", hint="" if cloud else tr("tree.ctx.full_hint")) if prior.get("text") else ""
+    keep = sum(len(x) + 1 for x in (rest_text(len(rows) - 1), missing, tr("tree.ctx.path_adds") + add_more(len(adds)) if adds else "") if x)   # 怎么挤都留下的指路行
+    shown, idx, rest, add_out, report = [], [], 0, [], ""   # shown：[(原话, 行, full 还是截断)]；idx：[索引行]；rest：只剩指路行的条数
+    def used():   # 算进预算的字数；云端的规矩节选不算
+        return (fixed + sum(len(z[1]) + 1 for z in shown) + sum(len(x) + 1 for x in idx) + len(rest_text(rest)) + (1 if rest else 0)
+                + sum(len(x) + 1 for x in add_out) + (len(report) + 1 if report else 0))
     if rows:
         first = rows[0]
-        line = _owner_line(first)
-        if len(line) > room:   # 单条太长时给前一半并标明（约定 2.7 怎么装 1）
-            text, _c = _cut_chars(first.get("text") or "", max(40, room // 2))
-            line = _owner_line(first, text); cut.append((first, line))
-        else: full.append((first, line))
-        used += len(line) + 1
-        held = []
-        for row in sorted(rows[1:], key=lambda x: x.get("n") or 0, reverse=True):   # 从最近的往前装
-            text, truncated = _cut_chars(row.get("text") or "", item_chars)
-            line = _owner_line(row, text)
-            if used + len(line) + 1 <= room * 0.7:
-                (cut if truncated else full).append((row, line)); used += len(line) + 1
-            else: held.append(row)
-        for row in sorted(held, key=lambda x: x.get("n") or 0):   # 装不下的折成索引行
-            head, _c = _cut_chars(row.get("text") or "", 40)
-            line = tr("tree.entry.index_line", n=row.get("n") or 0, time=_fmt_entry_time(row.get("ts")), head=head)
-            if used + len(line) + 1 <= room * 0.9:
-                indexed.append((row, line)); used += len(line) + 1
-    if rows and len(rows) > 1 and all(rows[-1] is not x[0] for x in full + cut):   # 最近的至少接上一条；预算紧时下面用压缩索引腾地方
+        line, cap = _owner_line(first), max(0, hard - fixed - keep)
+        if len(line) <= cap: shown.append((first, line, "full"))
+        else:   # 单条装不下：按上限截，写明全文在哪（约定 2.7 怎么装 1、裁定 2）
+            mark = (lambda _k: tr("tree.ctx.first_cut")) if not cloud else (lambda k: "……（" + tr("tree.rules.truncated", n=len(first.get("text") or ""), m=k) + "）")
+            k = max(0, cap - len(_owner_line(first, "")) - len(mark(0)))
+            while k > 0 and len(_owner_line(first, str(first.get("text") or "")[:k] + mark(k))) > cap: k -= 1
+            shown.append((first, _owner_line(first, str(first.get("text") or "")[:k] + mark(k)), "cut"))
+    if prior.get("text"):   # 其次重做报告：结论行加开头，截断记号后面那句“全文在哪”不丢
+        ref = prior.get("ref") or ""
+        room = hard - used() - (keep - len(missing))   # 给其余指路行留的位置
+        cap = min(int(cfg.get("report_chars") or 600), room - len(tr("tree.ctx.redo_cloud" if cloud else "tree.ctx.redo", ref=ref, text="")) - 2)
+        if cap < REPORT_MIN_CHARS: report = missing   # 摘录放不下几行了：只留指路的一行
+        else:
+            excerpt, _c = _cut_chars(prior.get("text") or "", cap)
+            report = tr("tree.ctx.redo_cloud" if cloud else "tree.ctx.redo", ref=ref, text=_flat_block_text(excerpt))
+    if adds:   # 再其次沿途的追加：最多占余下的一半，另一半留给其余原话
+        share, kept = max(0, hard - used() - len(rest_text(len(rows) - 1))) // 2, 0
+        for node, row in reversed(adds[-int(cfg.get("path_items") or 10):]):   # 从最近的往前留
+            line = _add_line(node, row, _cut_chars(row.get("text") or "", 60)[0])
+            if kept + len(line) + 1 > share: break
+            add_out.insert(0, line); kept += len(line) + 1
+        add_out.insert(0, tr("tree.ctx.path_adds"))
+        if len(add_out) - 1 < len(adds): add_out.append(add_more(len(adds) - len(add_out) + 1))
+    item_chars = int(cfg.get("item_chars") or 200)
+    held = []
+    for row in sorted(rows[1:], key=lambda x: x.get("n") or 0, reverse=True):   # 其余原话：从最近的往前装，每条 item_chars 字，装到七成
+        text, truncated = _cut_chars(row.get("text") or "", item_chars)
+        if used() + len(_owner_line(row, text)) + 1 <= soft: shown.append((row, _owner_line(row, text), "cut" if truncated else "full"))
+        else: held.append(row)
+    if held and held[0] is rows[-1]:   # 最近的至少接上一条：九成里装得下就接上，装不下就只在索引里出现一次
         text, truncated = _cut_chars(rows[-1].get("text") or "", item_chars)
-        (cut if truncated else full).append((rows[-1], _owner_line(rows[-1], text)))
-    full_ids = {id(x[0]) for x in full}
-    shown = sorted(full + cut, key=lambda z: z[0].get("n") or 0)
-    idx = sorted(indexed, key=lambda z: z[0].get("n") or 0)
-    tail_counted = "\n".join(x for x, c in tail if c)
-    tail_full = "\n".join(x for x, _c in tail)
-
-    def assemble(shown, idx, final=False):
-        nf = sum(1 for x in shown if id(x[0]) in full_ids)
-        lines = [x[1] for x in shown] + [x[1] for x in idx if x[1]]
-        summary = tr("tree.ctx.summary", n=len(rows), full=nf, cut=len(shown) - nf, indexed=len(idx))
-        tl = tail_full if final else tail_counted
-        return pre_text + ("\n".join(lines) + "\n" if lines else "") + ((summary + "\n") if rows else "") + (tl if tl else "")
-
-    def compressed_idx():
-        ids = {id(x[0]) for x in shown}
-        return _compressed_index_entries([x for x in rows if id(x) not in ids])
-
-    measured = assemble(shown, idx)   # 预算只量原话、追加、报告这些算数的部分；云端规矩节选独立预算，不进来
-    if rows and len(shown) + len(idx) < len(rows):   # 原样索引行装不下时合并成编号范围；范围也装不下再少给几条近的全文
-        idx = compressed_idx()
-        measured = assemble(shown, idx)
-        while len(measured) > budget and len(shown) > 2:
-            shown.pop(1)
-            idx = compressed_idx()
-            measured = assemble(shown, idx)
-    while len(measured) > budget and idx:   # 尾巴特别大时先丢索引行
-        idx.pop()
-        measured = assemble(shown, idx)
-    while len(measured) > budget and len(shown) > 1:   # 再不够就把最旧的全文退掉（保第一条）
-        shown.pop(1)
-        measured = assemble(shown, idx)
-    if len(measured) > budget:   # 算数部分硬截到预算内（罕见：追加和规矩行特别多的小预算配置）
-        return measured[:max(0, budget - 1)] + "…\n"
-    return assemble(shown, idx, final=True) + "\n"   # 云端：规矩节选放回块内“项目规矩”一节，不占刚才量的预算
+        if used() + len(_owner_line(rows[-1], text)) + 1 <= hard:
+            shown.append((rows[-1], _owner_line(rows[-1], text), "cut" if truncated else "full")); held.pop(0)
+    shown.sort(key=lambda z: z[0].get("n") or 0); held.sort(key=lambda x: x.get("n") or 0)
+    per_row = _ctx_index_lines(held)
+    if used() + sum(len(x) + 1 for x in per_row) <= hard: idx = per_row   # 每条一行，装到九成
+    else:
+        while True:   # 装不下：并成编号范围；还超就把较旧的全文退成索引（保第一条和最近一条），每退一条重算
+            idx = _ctx_index_lines(held, INDEX_ROWS)
+            if used() <= budget or len(shown) <= 2: break
+            held.append(shown.pop(1)[0]); held.sort(key=lambda x: x.get("n") or 0)
+        if used() > budget:   # 原话特别多，范围也装不下：从最远的索引行丢起，末尾留“还有 N 条，见 need.txt”
+            lines, k = idx, len(idx)
+            for k in range(len(lines), -1, -1):
+                idx, rest = lines[len(lines) - k:], len(held) - k * INDEX_ROWS
+                if used() <= budget: break
+            for j in range(INDEX_ROWS - 1, 0, -1):   # 丢剩的那几条再按装得下的条数补一行
+                if len(held) - k * INDEX_ROWS - j < 0: continue
+                old, idx, rest = (idx, rest), _ctx_index_lines(held[len(held) - k * INDEX_ROWS - j:len(held) - k * INDEX_ROWS], INDEX_ROWS) + idx, rest - j
+                if used() <= budget: break
+                idx, rest = old
+    summary = tr("tree.ctx.summary", n=len(rows), full=sum(z[2] == "full" for z in shown), cut=sum(z[2] == "cut" for z in shown), indexed=len(held) - rest) if rows else ""
+    body = [z[1] for z in shown] + idx + ([rest_text(rest)] if rest else []) + ([summary] if summary else [])
+    counted = pre_text + "".join(x + "\n" for x in body + [x for x, c in lead + mid if c] + add_out + ([report] if report else []))
+    if len(counted) > budget: return counted[:max(0, budget - 1)] + "…\n"   # 算数部分硬截到预算内（罕见：固定行就超过预算的小配置）
+    text = pre_text + "".join(x + "\n" for x in body + [x for x, _c in lead] + add_out + [x for x, _c in mid] + ([report] if report else []))
+    return _mask_local_paths(text, t.get("repo"), t.get("worktree")) if cloud else text
 
 
 def need_package_text(t):
