@@ -294,6 +294,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                 raise br.AgentTrouble(feed.trouble)
             for o in objs:
                 if o.get("type") == "stream_event":
+                    if o.get("parent_tool_use_id"): continue   # 子代理的半截话不算主控要给这人的回复
                     se = o.get("event") or {}
                     if se.get("type") == "message_start": st["partial"] = ""
                     elif se.get("type") == "content_block_delta":
