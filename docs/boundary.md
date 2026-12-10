@@ -145,7 +145,7 @@ wecom-cli 带着主人的企微授权（读邮件、文档、日程、微盘）�
 
 - 整机只读（`--ro-bind / /`）。家目录、`/tmp`、`/run/user` 盖成空目录，`docker.sock` 盖掉。
 - 只读放回：仓库（连同它的 `.git`）、范围-读、`~/.claude`、git 配置、PATH 里的目录、每个 `claude` 的真实目录、Python 前缀、`tasks.sandbox_read`。
-- 实例目录盖成空目录，按白名单只读放回（`tasks.py` 的 `INST_KEEP`）：`*.py`、`hooks/`、`roles/`、`actions/`、`platforms/`（代码平台登记表，沙箱里的 `tasks.py mr` 要导入它）、守则、`config.json`、`claude-settings.json`、`yonty-bot.json`。`inbox/`（主人私聊的附件）、`logs/`、旁听名单、`_tmp/` 和以后新加的文件都看不到。`state` 只放回本任务目录和范围目录。盖上的目录最后变只读，放不进假模块。写在实例目录下的范围-读不放。
+- 实例目录盖成空目录，按白名单只读放回（`tasks.py` 的 `INST_KEEP`）：`*.py`、`hooks/`、`roles/`、`actions/`、`platforms/`（代码平台登记表，沙箱里的 `tasks.py mr` 要导入它）、守则、`config.json`（副本，见下面“沙箱里读得到 config.json”那条）、`claude-settings.json`、`yonty-bot.json`。`inbox/`（主人私聊的附件）、`logs/`、旁听名单、`_tmp/` 和以后新加的文件都看不到。`state` 只放回本任务目录和范围目录。盖上的目录最后变只读，放不进假模块。写在实例目录下的范围-读不放。
 - 可写：工作树；本任务的发件箱 `outbox.jsonl`；自己的会话记录目录；`tasks.sandbox_write`。`~/.claude.json` 换成本任务的副本。`state` 整个只读，锁文件盖成 `/dev/null`（只读文件也能加锁，看得见就能占着锁卡住服务）。进程号命名空间是单独的（`--unshare-pid`）。
 - 投递、动作、设备租约、收件箱回执都写进发件箱（`outbox.py`），服务在箱外办：归属只看是谁的发件箱，不信行里的字段；投递只能给范围里的 `发给`（和只进记录的），动作要在 `范围-动作`、参数合规，设备要在 `范围-设备`；定时运行的命令行投递一律不带主人身份。办完写回执 `outbox.ack.jsonl`（箱里只读），箱里的命令等到回执才说成功，等不到（`tasks.outbox_wait_s`，默认 60 秒）就说“不算办成”、非零退出。一行坏 JSON、类型不对、太长只跳过它自己；同一个请求重放不办两次，动作先记进 `outbox.claim` 再跑，同一拍写两行、跑到一半服务重启后重放都只跑一次。发件箱在单独线程里分批办：每个任务一拍最多 `tasks.outbox_batch_s` 秒（默认 3）、最多 4 个动作同时跑，没办完的留在发件箱里下一拍接着，投递和放行最多等它 1 秒。
 - 服务写状态文件都走 `fsio.py`：随机临时名加 `O_EXCL|O_NOFOLLOW`，再改名换上；追加和加锁也不跟软链接。它是实例状态原子写的唯一入口（要逐级确认父目录的用 `wfpath.write_atomic`）；入口之外自己拼临时名、自己换名的写法由 `tests/test_state_atomic_ratchet.py` 拦。
@@ -185,7 +185,7 @@ wecom-cli 带着主人的企微授权（读邮件、文档、日程、微盘）�
 - Claude 自己的登录凭据在沙箱里读得到（不然 Claude 跑不起来）。
 - 装在家目录里的 MCP 服务器要写进 `tasks.sandbox_read` 才看得到。
 - 没有 systemd 的机器（macOS）和测试实例按环境变量兜底认身份，主人身份一律不认。任务单元的 `InvocationID` 记在任务记录里，同一用户改得了（见“不防”）；记下之前的一瞬间，任务的命令行认不出。bridge 重启后，popen 起的任务 runner 的登记没了，这些任务的命令行只能走兜底。
-- 沙箱里读得到 `config.json`（钩子要用）：里面有主人和群的编号、私密路径的名字。外部事件的密钥写在 `state/webhook-secrets.json`，沙箱看不到；老写法写在 `config.json` 的，沙箱里拿到的是去掉密钥的副本（3.30）。
+- 沙箱里读得到 `config.json`（钩子和箱内的服务通道要用），读到的是副本，原文件不挂进箱（没配 webhook 密钥时也是副本）。副本只留钩子和箱内命令真读的策略字段（`app/tasks_box.py` 的 `BOX_KEYS`：语言、私密路径、凭据路径、身份策略、跨 IM 读取、命令规则、不可逆命令、设备命令正则、投递限额）。主人和机器人的编号、渠道配置、webhook 密钥、providers 的 apiKey、云端环境 ID、设备的 reset/release 命令都不进箱。外部事件的密钥照旧写在 `state/webhook-secrets.json`，沙箱看不到。根治（密钥类字段挪出 `config.json`、默认范围的任务也进箱）另开一个 MR。
 - 定时运行的 clone 读得到主仓库 `.git` 里的全部历史。
 - 实例目录里的状态文件（任务记录、投递记录等）同一用户写得进去，`private_guard` 按文字拦，`cd 实例目录` 后用相对路径挡不住。身份和投递的主人身份不再信这些文件，任务记录本身（派活人是不是主人）仍是信任基础。
 - 终端接手（`tasks.py attach`）只给服务核实过的主人私聊会话，命令行入口拒同事自设环境变量、群和任务会话、脱离会话的各种伪装。但同一用户能跑任意代码时，直接 `import tasks` 调内部函数、或把 `state/ident.sock` 换成假服务，仍拿得到工作树路径和会话号（2026-12-08 复审实测）；这和上一条同属“不防同一用户”，靠护栏不让同事会话跑任意代码，而不是靠 attach 自己。

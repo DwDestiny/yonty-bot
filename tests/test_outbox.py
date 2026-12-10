@@ -18,6 +18,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import Box  # noqa: E402
 
 
+COPY_KEYS = {'language', 'service_name', 'private', 'credential_paths', 'deny_extra', 'add_dirs', 'team', 'command_guard', 'irreversible',
+            'identity', 'cross_im_read', 'mcp_open_to', 'devices', 'delivery', 'tasks'}   # 箱里的 config 副本的顶层只留这些（钩子和箱内服务通道读的策略字段）
+
+
 class OutboxTest(Box):
     def test_persona_rules_readable_in_box(self):
         """#103：项目有常驻提示词时，Claude 的守则文件在 state/prompts/ 下，箱里要读得到，不然定时运行起不来。"""
@@ -31,14 +35,53 @@ class OutboxTest(Box):
         self.assertNotEqual(self.box(f'cat {self.e.inst}/state/zz.json').returncode, 0)
 
     def test_webhook_secret_not_in_box(self):
-        """箱里能连本机端口：外部事件的密钥不能让箱里读到，别的配置照常。"""
+        """箱里能连本机端口：外部事件的密钥不能让箱里读到。箱里的是副本（见下面两条），webhook 整段不进箱。"""
         f = self.e.inst / 'config.json'; c = json.loads(f.read_text(encoding='utf-8'))
         c['webhook'] = {'listen': '127.0.0.1:0', 'sources': {'fwd': {'kind': 'hmac', 'secret': 'TOP-SECRET-XYZ'}}}
         f.write_text(json.dumps(c, ensure_ascii=False), encoding='utf-8')
         r = self.box(f'cat {f}')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn('TOP-SECRET-XYZ', r.stdout); self.assertIn('"fwd"', r.stdout)
+        self.assertNotIn('TOP-SECRET-XYZ', r.stdout); self.assertNotIn('webhook', r.stdout)
         self.assertIn('TOP-SECRET-XYZ', f.read_text(encoding='utf-8'))   # 真文件不动
+
+    def test_box_config_copy_keeps_only_policy_fields(self):
+        """箱里读到的 config.json 是副本，没配 webhook 密钥时也是（不挂原文件）：只留钩子和箱内服务通道要用的策略字段。
+        主人和机器人的 ID、渠道配置、providers 的 apiKey、云端环境 ID、设备的 reset/release 命令在箱里 cat 不到；真文件不动。"""
+        f = self.e.inst / 'config.json'; c = json.loads(f.read_text(encoding='utf-8'))
+        c.update(owner_open_id='OWNER-ID-X', bot_open_id='BOT-ID-X', channels={'feishu': {'app_id': 'APP-ID-X', 'app_secret': 'APP-SECRET-X'}},
+                 name='NAME-X', persona='PERSONA-X', devices=[{'name': 'testbox', 'match': '^devcli', 'reset': 'devcli reset RESET-HOST-X',
+                                                              'release': 'devcli release RELEASE-HOST-X', 'idle_max_min': 30}])
+        c['tasks'] = dict(c.get('tasks') or {}, agents={'pi': {'providers': {'cheap': {'apiKey': 'API-KEY-X'}}}},
+                          cloud={'environment_id': 'CLOUD-ENV-X'}, outbox_wait_s=6)
+        f.write_text(json.dumps(c, ensure_ascii=False), encoding='utf-8')
+        for x in ('OWNER-ID-X', 'BOT-ID-X', 'APP-SECRET-X', 'API-KEY-X', 'CLOUD-ENV-X', 'RESET-HOST-X', 'RELEASE-HOST-X'):
+            self.assertIn(x, f.read_text(encoding='utf-8'))   # 夹具：真文件里确实有
+        r = self.box(f'cat {f}'); self.assertEqual(r.returncode, 0, r.stderr)
+        seen = json.loads(r.stdout)
+        for x in ('OWNER-ID-X', 'BOT-ID-X', 'APP-ID-X', 'APP-SECRET-X', 'API-KEY-X', 'CLOUD-ENV-X', 'RESET-HOST-X', 'RELEASE-HOST-X', 'NAME-X', 'PERSONA-X'):
+            self.assertNotIn(x, r.stdout, x + ' 进了箱')
+        self.assertEqual(set(seen), set(c) & COPY_KEYS, '副本的顶层只留钩子和箱内服务通道读的策略字段：多出来的是' + repr(sorted(set(seen) - COPY_KEYS))
+                         + '，少的是' + repr(sorted(set(c) & COPY_KEYS - set(seen))))
+        self.assertEqual(seen['devices'], [{'name': 'testbox', 'match': '^devcli', 'idle_max_min': 30}])
+        self.assertEqual(set(seen.get('team') or {}), {'workflow'} if 'team' in c else set())
+        self.assertEqual(seen.get('tasks'), {'identity_fallback': seen['tasks']['identity_fallback'], 'outbox_wait_s': 6} if 'identity_fallback' in c['tasks'] else {'outbox_wait_s': 6})
+        for k in ('private', 'credential_paths', 'identity', 'language'):   # 钩子在箱里判定要用的策略字段照旧在
+            self.assertEqual(seen.get(k), c.get(k), k)
+        r = self.box(f'cat {self.d}/config.box.json'); self.assertEqual(r.returncode, 0, r.stderr)   # 副本自己的路径也放回了箱里，是同一份
+        self.assertEqual(json.loads(r.stdout), seen)
+        self.assertIn('API-KEY-X', f.read_text(encoding='utf-8'))   # 真文件不动
+
+    def test_service_channel_runs_in_box_with_config_copy(self):
+        """箱里只有 config 的副本，服务通道照常能跑：handback、progress 写进发件箱，服务在箱外按任务记录收下；history 经发件箱交给服务办。"""
+        self.serve()
+        self.t.MEMBER_CMD = lambda me, op, req: {'ok': '历史取到了'}
+        for cmd in (self.tp('handback', '--verdict', 'done', '--text', '副本下也交回了'), self.tp('progress', '--text', '副本下也报进展'), self.tp('history')):
+            with self.subTest(cmd=cmd):
+                r = self.box(cmd); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertTrue(json.loads(r.stdout.strip().splitlines()[-1])['ok'], r.stdout)
+        hb = self.t.handback_take(self.run_['id'])
+        self.assertEqual((hb['verdict'], hb['text']), ('done', '副本下也交回了'))
+        self.assertTrue(any((e.get('text') or '') == '副本下也报进展' for e in self.t.events(self.run_['id'])), '进展记进事件')
 
     def test_only_outbox_is_writable(self):
         i = self.e.inst

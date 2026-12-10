@@ -9,6 +9,7 @@ Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局
         附件（attach_private、attach_stage）：任务记的附件每段开工拷进工作树的 _tmp/<附件目录>/。拷而不挂进沙箱：沙箱里工作树是每家智能体都有的一块可写目录，
         实例目录按白名单放回、inbox 不在里面，inbox 对别的会话、别的任务的隔离一点不动；读走 fsio，写从工作树根的句柄逐级确认父目录后原子落位（wfpath，_tmp 下有软链就不拷），
         开工时把 _tmp/<附件目录>/ 写进 info/exclude；私聊附件给不给按要记进去的那件任务自己的来源判（attach_allowed），成员派活的子任务沿用上级记的（attach_inherit）
+        箱里的 config.json 是副本（P1b MR6 止血，box_config）：只留钩子和箱内服务通道真读的策略字段（BOX_KEYS），主人和机器人的 ID、webhook 密钥、providers 的 apiKey 等不进箱
 """
 import importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time
 
@@ -24,7 +25,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -188,22 +189,35 @@ def transcript_dir(path):
 
 
 def _inst_files():
-    """沙箱里放回的实例文件（白名单）：新加的文件默认看不到，要放回就写进 INST_KEEP。"""
+    """沙箱里放回的实例文件（白名单）：新加的文件默认看不到，要放回就写进 INST_KEEP。config.json 在单子上，但放回的是副本（box_config），不是原件。"""
     ps = [os.path.join(tk.ROOT, n) for n in sorted(os.listdir(tk.ROOT)) if n.endswith(".py")] + [os.path.join(tk.ROOT, n) for n in tk.INST_KEEP] + [tk.RULES]
     return [p for p in ps if os.path.exists(p)]
 
 
+# 箱里的 config.json 副本只留这些键（P1b MR6 止血）：实例钩子和箱内的服务通道（tasks.py handback、send 这类）在箱里真读的策略字段，逐个读代码、在真 bwrap 里对过。
+# 新加的键默认不进箱，钩子或箱内命令要读新的配置先在这里登记；没登记的（主人和机器人的 ID、webhook 密钥、providers 的 apiKey、云端环境 ID、渠道配置……）一律不进箱
+BOX_KEYS = ("language", "service_name", "private", "credential_paths", "deny_extra", "add_dirs", "team", "command_guard", "irreversible",
+            "identity", "cross_im_read", "mcp_open_to", "devices", "delivery", "tasks")
+BOX_SUB = {"team": ("workflow",), "tasks": ("identity_fallback", "outbox_wait_s")}   # 这两个再往下只留点名的：tasks.agents（providers 的 apiKey）、tasks.cloud 不进箱
+BOX_DEVICE = ("name", "match", "mcp", "idle_max_min")   # 设备钩子判定用的：命令正则、名字、MCP 服务器、闲置时限；reset、release 的命令文本不进箱
+
+
+def box_policy(c):
+    """config 里箱里用得着的部分：顶层只留 BOX_KEYS，BOX_SUB 点名的再往下只留几项，设备每项只留判定用的字段。其余的丢掉。
+    c 是读出来的整份 config（顶层不是对象时 tasks.py 早就起不来，这里不兜底）。"""
+    out = {k: c[k] for k in BOX_KEYS if k in c}
+    for k, names in BOX_SUB.items():
+        if isinstance(out.get(k), dict): out[k] = {n: out[k][n] for n in names if n in out[k]}
+    if isinstance(out.get("devices"), list): out["devices"] = [{n: d[n] for n in BOX_DEVICE if n in d} for d in out["devices"] if isinstance(d, dict)]
+    return out
+
+
 def box_config(t):
-    """给沙箱看的 config.json：去掉 webhook 各来源的 secret。没有密钥要去的返回 ""（放回原文件）。"""
-    try:
-        with open(tk.CFG_PATH, encoding="utf-8") as f: c = json.load(f)
-    except (OSError, ValueError): return ""
-    srcs = (c.get("webhook") or {}).get("sources") or {}
-    if not any(isinstance(s, dict) and "secret" in s for s in srcs.values()): return ""
-    for s in srcs.values():
-        if isinstance(s, dict): s.pop("secret", None)
+    """给沙箱看的 config.json 副本：只留钩子和箱内服务通道要用的策略字段（box_policy），原文件不进箱，没配 webhook 密钥时也是副本。
+    返回副本的路径。读不了、写不成让错抛出去，sandbox 按搭不成处理（不挂原文件）。"""
+    with open(tk.CFG_PATH, encoding="utf-8") as f: c = json.load(f)
     p = os.path.join(tk.tdir(t["id"]), "config.box.json")
-    fsio.write(p, json.dumps(c, ensure_ascii=False, indent=1))
+    fsio.write(p, json.dumps(tk.box_policy(c), ensure_ascii=False, indent=1))
     return p
 
 
@@ -338,14 +352,14 @@ def _sandbox(t, inst=True):
         return a + sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover + ["--remount-ro", tk.ROOT]
     # 实例目录盖掉，按白名单放回：代码、钩子、角色、动作定义、守则、配置；别的（inbox 里的附件、logs、旁听名单、_tmp……）都看不到
     inside = [p for p in (repo if tk._rp(tk.ROOT) != repo else os.path.join(repo, ".git"), ) if tk._under(p, [tk._rp(tk.ROOT)]) and os.path.exists(p)]
-    a += ["--tmpfs", tk.ROOT] + sum((["--ro-bind", p, p] for p in tk._inst_files() + inside), [])
+    # config.json 不按白名单放回原件，下面挂副本（钩子和箱内服务通道读的策略字段以外的一律不进箱：ID、密钥、apiKey、云端环境 ID）
+    a += ["--tmpfs", tk.ROOT] + sum((["--ro-bind", p, p] for p in [*tk._inst_files(), *inside] if p != tk.CFG_PATH), [])
     hub = os.path.join(tk.ROOT, "skillhub")
     try:
         hfd = wfpath.open_dir_fd(hub); os.close(hfd); hub_safe = True
     except (OSError, ValueError): hub_safe = False
     if hub_safe: a += ["--ro-bind", hub, hub]
-    red = tk.box_config(t)
-    if red: a += ["--ro-bind", red, tk.CFG_PATH]   # 外部事件的密钥不进箱：箱里能连本机端口，拿到密钥就能伪造事件
+    a += ["--ro-bind", tk.box_config(t), tk.CFG_PATH]   # 外部事件的密钥不进箱：箱里能连本机端口，拿到密钥就能伪造事件
     a += ["--bind", wt, wt]   # 工作树是独立的 clone：只写它自己的 .git，主仓库的 .git 随仓库整个只读
     st = os.path.join(tk.ROOT, "state")
     fs = tk.box_files(t, ag.boxed)

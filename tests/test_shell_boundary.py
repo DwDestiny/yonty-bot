@@ -342,7 +342,8 @@ class PathMatrix(Base):
                 self.assertEqual(readable, want, "shell：" + (cmd[-160:] if ok else out[-300:]))
 
     def test_claude_scoped_shell_in_real_bwrap_agrees_with_structured_read(self):
-        """Claude 的 scoped 任务整进程在 bwrap 里：shell 这一面和结构化读同判。箱里的 config.json 是去掉密钥的那份（服务通道在箱里要读它）。"""
+        """Claude 的 scoped 任务整进程在 bwrap 里：shell 这一面和结构化读同判。
+        实例 config.json 不在这张表里：服务通道在箱里要读它，shell 读得到的是只留策略字段的副本，由 test_config_copy_in_claude_box 管。"""
         task, shared = self.shell_task("克箱", agent="claude")
         rows = [r for r in self.cells(task, shared) if r[1] != str(self.e.inst / "config.json")]
         box = self.t.sandbox(task)
@@ -358,6 +359,30 @@ class PathMatrix(Base):
                 x = subprocess.run(box + ["--", "/bin/sh", "-c", "cat " + shlex.quote(path)], capture_output=True, text=True, env=env,
                                    cwd=task["worktree"], stdin=subprocess.DEVNULL, timeout=90)
                 self.assertEqual(x.returncode == 0, want, "shell：" + x.stderr[-300:])
+
+    def test_config_copy_in_claude_box(self):
+        """主幕僚裁定（MR6 验收后，安全问题）：Claude 的 scoped 箱里读到的 config.json 是副本，没配 webhook 密钥时也是副本，不挂原文件。
+        主人和机器人的 ID、providers 的 apiKey 在箱里 cat 不到；钩子判定用的策略字段在；结构化读它照旧拒（实例策略对所有范围先判）。"""
+        task, _shared = self.shell_task("克箱配置", agent="claude")
+        f = self.e.inst / "config.json"; c = json.loads(f.read_text(encoding="utf-8"))
+        c.update(owner_open_id="ou_OWNER-SENTINEL", bot_open_id="ou_BOT-SENTINEL")
+        agents = dict((c.get("tasks") or {}).get("agents") or {})
+        agents["pi"] = dict(agents.get("pi") or {}, providers={"cheap": {"apiKey": "PROVIDER-KEY-SENTINEL"}})
+        c["tasks"] = dict(c.get("tasks") or {}, agents=agents)
+        f.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
+        box = self.t.sandbox(task); self.assertTrue(box, self.t.box_why(task))
+        env = self.hook_env(task)
+        x = subprocess.run(box + ["--", "/bin/sh", "-c", "cat " + shlex.quote(str(f))], capture_output=True, text=True, env=env,
+                           cwd=task["worktree"], stdin=subprocess.DEVNULL, timeout=90)
+        self.assertEqual(x.returncode, 0, "服务通道在箱里要读它，副本要读得到：" + x.stderr[-300:])
+        for s in ("ou_OWNER-SENTINEL", "ou_BOT-SENTINEL", "PROVIDER-KEY-SENTINEL"):
+            self.assertNotIn(s, x.stdout, s + " 进了箱")
+        self.assertEqual(json.loads(x.stdout).get("private"), c["private"], "钩子判定用的策略字段要在副本里")
+        self.assertIn("ou_OWNER-SENTINEL", f.read_text(encoding="utf-8"), "真文件不动")
+        data = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": str(f)}, "cwd": task["worktree"]}
+        r = subprocess.run([sys.executable, str(self.e.inst / "hooks" / "agent_hook.py")], input=json.dumps(data), capture_output=True, text=True,
+                           env=env, cwd=task["worktree"], timeout=60)
+        self.assertNotEqual(r.returncode, 0, "结构化读实例 config.json 照旧拒：" + (r.stdout + r.stderr)[-300:])
 
     def test_shell_interpreters_are_runtime_public_for_structured_read(self):
         """/bin/sh、/bin/bash 是服务自己点名要起的解释器（改写箱的 -- /bin/bash 或 /bin/sh）：箱里 shell 读得到，结构化读也要放行，两个面是同一条边界。
