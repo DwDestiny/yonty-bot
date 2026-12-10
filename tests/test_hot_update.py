@@ -121,6 +121,28 @@ class SwitchTest(Base):
         for st, kw, want in (('running', {}, False), ('running', {'waiting': True}, True), ('announce', {}, True), ('restarting', {}, True), ('done', {}, False)):
             self.state(status=st, updated=time.time(), **kw); self.assertEqual(bool(self.b.upgrading()), want, st)
 
+    def progress_notes(self):
+        return [x[2] for x in self.e.sent if x[0] == 'reply' and x[1] == 'om_up' and x[2].startswith('升级')]
+
+    def test_progress_report_is_throttled_to_latest_once_a_minute(self):
+        self.state(status='running', stage='跑测试', progress='1/4', updated=time.time(), requested=time.time(), origin={'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'})
+        self.b.upgrade_tick()
+        notes = self.progress_notes(); self.assertEqual(len(notes), 1); self.assertIn('跑测试 1/4', notes[0])
+        s = json.loads(self.f.read_text()); self.assertEqual((s['stage'], s['progress']), ('跑测试', '1/4'))
+        s['progress'] = '2/4'; self.f.write_text(json.dumps(s)); self.b.upgrade_tick()
+        self.assertEqual(len(self.progress_notes()), 1, '一分钟内的第二次进度先合并，不逐条刷屏')
+        s = json.loads(self.f.read_text()); s['progress_sent'] = time.time() - 61; self.f.write_text(json.dumps(s)); self.b.upgrade_tick()
+        notes = self.progress_notes(); self.assertEqual(len(notes), 2); self.assertIn('跑测试 2/4', notes[-1])
+
+    def test_same_stage_five_minutes_without_progress_says_what_it_waits_for(self):
+        now = time.time()
+        self.state(status='running', stage='跑测试', progress='12/40', updated=now, requested=now - 400,
+                   progress_sig='跑测试|12/40', progress_at=now - 301, progress_pending=False, progress_sent=now - 301, progress_wait_sent=0,
+                   origin={'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'})
+        self.b.upgrade_tick()
+        notes = self.progress_notes(); self.assertEqual(len(notes), 1)
+        self.assertIn('跑测试 12/40', notes[0]); self.assertIn('超过 5 分钟没有新进展', notes[0]); self.assertIn('正在等这一步完成', notes[0])
+
 
 class UpgradeRetryTest(Base):
     """升级跑测试：第一遍红的文件单独重跑；重跑绿就继续，两遍都红才失败。"""

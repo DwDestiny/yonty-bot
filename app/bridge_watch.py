@@ -232,6 +232,34 @@ def perms_cross_harness(limit=50):
     return sorted(out)[:limit], ""
 
 
+def _save_upgrade_progress(up, **kw):
+    """只并进度回报自己的几个键：升级单元同时还在写 stage/progress，别拿服务这一刻读到的旧整份盖回去。"""
+    cur = br.load(br.UPGRADE_FILE, {})
+    cur.update(kw)
+    br.save(br.UPGRADE_FILE, cur)
+    up.update(kw)
+
+
+def upgrade_progress_report(up, o):
+    """升级单元写 stage/progress，服务按这条链回报：新阶段立刻说；一分钟内多次变化只留最新一句；同一步 5 分钟没进展主动说还在等什么。"""
+    st = up.get("status")
+    if st in br.UP_FINAL or st == "announce" or not up.get("stage"): return
+    now = time.time()
+    stage, progress = str(up.get("stage") or ""), str(up.get("progress") or "")
+    sig, shown = stage + "|" + progress, (" " + progress) if progress else ""
+    kw = {}
+    if sig != up.get("progress_sig"):
+        kw.update(progress_sig=sig, progress_at=now, progress_pending=True)
+    sent_at = float(up.get("progress_sent") or 0)
+    if kw.get("progress_pending", up.get("progress_pending")) and now - sent_at >= 60:
+        br.say_origin(o, tasks.tr("upgrade.progress", stage=stage, progress=shown), "upp" + str(int(up.get("requested", 0)))[-6:] + str(int(now // 60)))
+        kw.update(progress_pending=False, progress_sent=now)
+    elif not kw.get("progress_pending", up.get("progress_pending")) and now - float(up.get("progress_at") or now) > 300 and now - float(up.get("progress_wait_sent") or 0) > 300:
+        br.say_origin(o, tasks.tr("upgrade.progress_waiting", stage=stage, progress=shown), "upw" + str(int(up.get("requested", 0)))[-6:] + str(int(now // 300)))
+        kw["progress_wait_sent"] = now
+    if kw: _save_upgrade_progress(up, **kw)
+
+
 def upgrade_tick():
     try: br.migrate_late()
     except Exception: br.log.exception("migrate_late failed")
@@ -243,6 +271,7 @@ def upgrade_tick():
         now_ = br.load(os.path.join(br.ROOT, "yonty-bot.json"), {})
         up.update(status="done" if up.get("to") and br.META.get("version") == up["to"] == now_.get("version") else "failed", detail="升级中途断了（升级单元没了）。", updated=time.time())
         br.save(br.UPGRADE_FILE, up); st = up["status"]
+    if st not in br.UP_FINAL: upgrade_progress_report(up, o)
     if st == "announce" and not up.get("announced"):
         with br.lock: busy = br.inflight
         if busy and time.time() - up.get("updated", 0) < 600: return   # 有对话在跑：等它说完再重启，最多等 10 分钟
