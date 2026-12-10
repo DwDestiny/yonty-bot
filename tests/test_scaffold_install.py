@@ -192,10 +192,29 @@ class NpmTest(Base):
         self.assertNotIn('还差', self.ok('--no-npm')); self.assertTrue((self.inst / 'wecom_gateway.mjs').exists())
 
     def test_npm_failure_tells_how_to_fix(self):
-        self.config(wecom=True); self.fake('npm', 'echo 断网了 >&2; exit 1'); out = self.ok()
+        self.config(wecom=True); self.fake('npm', 'case "$*" in *ci*) exit 0;; esac; echo 断网了 >&2; exit 1'); out = self.ok()
         self.assertIn('断网了', out); self.assertIn(f'cd {self.inst} && npm install', out.split('还差 1 样')[1])
         for f in ('rules.md', 'claude-settings.json', 'yonty-bot.json', 'fcb-demo.service'): self.assertTrue((self.inst / f).exists(), f)
         self.fake('npm'); self.assertIn('npm install: 成功', self.ok())
+
+    def test_feishu_gateway_npm_ci_failure_falls_back_with_clear_error(self):
+        log = self.d / 'npm-called'
+        self.fake('npm', 'echo "$PWD|$@" > ' + shlex.quote(str(log)) + '; echo 离线装不上 >&2; exit 1')
+        out = self.ok()
+        self.assertIn('feishu gateway npm ci: 失败', out); self.assertIn('离线装不上', out); self.assertIn('退回 lark-cli 传输', out)
+        self.assertIn('npm ci --omit=dev', out)
+        self.assertIn('channels/feishu_gateway', log.read_text()); self.assertIn('ci --omit=dev --no-audit --no-fund', log.read_text())
+        self.assertTrue((self.inst / 'channels' / 'feishu_gateway' / 'gateway.mjs').exists())
+
+    def test_lark_cli_transport_does_not_install_gateway_deps(self):
+        c = json.loads((self.inst / 'config.json').read_text(encoding='utf-8'))
+        c['channels']['feishu'] = dict(c['channels'].get('feishu') or {}, transport='lark-cli')
+        (self.inst / 'config.json').write_text(json.dumps(c, ensure_ascii=False), encoding='utf-8')
+        log = self.d / 'npm-called'
+        self.fake('npm', 'echo called > ' + shlex.quote(str(log)))
+        out = self.ok()
+        self.assertFalse(log.exists(), '明确选 lark-cli 时不装共享网关依赖')
+        self.assertNotIn('feishu gateway npm ci', out)
 
     def test_upgrade_without_npm_keeps_installed_sdk(self):
         self.config(wecom=True); self.fake('npm', f'/bin/mkdir -p {shlex.quote(str(self.inst))}/node_modules/@wecom/aibot-node-sdk'); self.ok()

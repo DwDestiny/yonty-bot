@@ -729,8 +729,6 @@ if DO_FEISHU_NPM:   # 官方 SDK 装在新 release 的 channels/feishu_gateway �
     except OSError as e: err = str(e)
     print("feishu gateway npm ci:", "失败\n" + err if err else "成功")
     if err: NOTES.append(f"飞书共享网关的依赖没装上，这次退回 lark-cli 传输（发消息仍可用，卡片没有同步应答）。补：{FEISHU_NPM_HINT}")
-elif FEISHU_GW and "--no-npm" in sys.argv:
-    NOTES.append(f"按 --no-npm 没装飞书共享网关依赖；运行时退回 lark-cli 传输。补：{FEISHU_NPM_HINT}")
 if HARNESS_LISTS_DROPPED:   # /upgrade 的回执另由服务从生成记录里取这一条（bridge_watch.upgrade_tick）
     print("智能体配置：" + _jt("upgrade.harness_lists_dropped", keys="、".join(HARNESS_LISTS_DROPPED)))
 if TZ_WRITE:
