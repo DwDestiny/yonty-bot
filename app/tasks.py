@@ -95,8 +95,14 @@ RECOVERY_CLS = i18n.label("tree_cls", "recovery", "zh")
 MATERIAL_CLS = i18n.label("tree_cls", "material", "zh")
 REDO_DO = i18n.tr("zh", "tree.do.redo")            # task --do 的两个新动作；命令里写的就是中文，不跟实例语言变（ops.CTL 同一份）
 REASSIGN_DO = i18n.tr("zh", "tree.do.reassign")
+INDEX_ROWS = 8                                        # 索引并成编号范围时每行放几条原话
+REPORT_MIN_CHARS = 40                                 # 重做报告的摘录至少给这么多字，再少就只留指路的一行
 CHAIN_CLS = (NEED_CLS, INSTRUCTION_CLS)            # 进需求链的两类：重做照带、收件箱转移照转；恢复、材料两类只留在那一个任务的收件箱里
 PRIOR_CHARS = 600                                  # 重做带上的上一份报告最多这么多字
+TREE_DEFAULT = {"head_chars": 2000, "cloud_chars": 4000, "cloud_rules_chars": 2400,
+                "rules_prompt_chars": 1200, "rules_shared_chars": 600, "rules_flow_chars": 600,
+                "item_chars": 200, "path_items": 10, "report_chars": 600, "entry_chars": 400,
+                "session_residue_chars": 6000}
 LABEL.update({k: present.status_word("task", k, LANG) for k in TASK_STATUSES})
 
 
@@ -1129,18 +1135,42 @@ def _hash_text(text):
     return hashlib.sha256((text or "").encode()).hexdigest()[:12]
 
 
+def tree_conf():
+    """任务树原件包的预算。config.json 的 tasks.tree 只写要改的几项，缺的用默认。"""
+    cfg = dict(TREE_DEFAULT)
+    extra = T.get("tree")
+    if isinstance(extra, dict): cfg.update({k: v for k, v in extra.items() if k in cfg})
+    return cfg
+
+
+def _workflow_default_builtin(project):
+    """项目和实例都没写 workflow 时，需求树里按内置“版本负责人”当项目规矩；项目明写“无”不算没写。"""
+    if not project: return False
+    e = members.pload(_me()).get(project) or {}   # 读不成时它自己回空档案；别的错照常抛出
+    if isinstance(e, dict) and "workflow" in e: return False
+    raw = (_mod("team").conf(CFG) or {}).get("workflow")
+    return raw is None or (isinstance(raw, str) and raw.strip() in ("", _mod("team").WF_DEFAULT))
+
+
+def current_rules(project=""):
+    """这个项目现在的三样规矩：常驻提示词、实例守则共享节、工作流。返回 [{kind, ref, hash, text}]，没有的不列。"""
+    rows = []
+    for _title, body in persona_parts(project=project):
+        if body: rows.append({"kind": "prompt", "ref": project, "hash": _hash_text(body), "text": body})
+    shared = shared_sections()
+    if shared: rows.append({"kind": "rules", "ref": ",".join(shared_titles()), "hash": _hash_text(shared), "text": shared})
+    tm = _mod("team")
+    gc = tm.gate_conf(_me(), project, tm.conf(CFG)) if project else tm.conf(CFG)
+    if gc is None and _workflow_default_builtin(project): gc = dict(tm.conf(CFG), workflow="")
+    if gc is not None and not tm.shape_error(gc):
+        wf = tm.workflow(gc, inst=ROOT, cfg=CFG)
+        if wf.get("body"): rows.append({"kind": "workflow", "ref": wf.get("name") or wf.get("path") or "", "hash": _hash_text(wf["body"]), "text": wf["body"]})
+    return rows
+
+
 def rules_snapshot(project=""):
     """建需求根那一刻项目规矩的清单和快照：正文原样放进快照，need.rules 里只留来源和哈希。"""
-    rows = []
-    for title, body in persona_parts(project=project):
-        if body: rows.append({"kind": "persona", "ref": project, "hash": _hash_text(body), "text": body})
-    shared = shared_sections()
-    if shared: rows.append({"kind": "shared", "ref": ",".join(shared_titles()), "hash": _hash_text(shared), "text": shared})
-    rules = _file_text(RULES)
-    if rules: rows.append({"kind": "rules", "ref": os.path.basename(RULES), "hash": _hash_text(rules), "text": rules})
-    wf = _mod("team").workflow(c=CFG, inst=ROOT, cfg=CFG)
-    if wf.get("body"): rows.append({"kind": "workflow", "ref": wf.get("name") or wf.get("path") or "", "hash": _hash_text(wf["body"]), "text": wf["body"]})
-    return rows
+    return current_rules(project)
 
 
 def _need_root_fields(repo, title, owner_words, src=None, idem="", requester=None, origin=None, title_source="command"):
@@ -1289,11 +1319,410 @@ def need_view(root, pool=None, node=None):
     if node is None: node = next((x for x in reversed(tree_nodes(root["id"], pool)) if not x.get("superseded_by") and not is_need_root(x)), None)
     path = _chain_path(node, pool)
     if not is_need_root(root) and not any(a["id"] == root["id"] for a in path): path.append(root)   # 升级前的自根工作节点：它自己的追加也列
-    rows = [(a, x) for a in path for x in need_adds(a)]
+    rows = [(a, x) for a in path for x in need_adds(a) if _chain_row(x)]   # 恢复、材料两类不进全貌（双写时就不进 adds；这里再拦一道）
     if rows:
         lines.append(tr("tree.view.adds"))
         lines += [f"{ref(a)} i{x.get('n')} {_marked(x)}" for a, x in rows[-40:]]
     return "\n".join(lines)
+
+
+def _fmt_entry_time(ts):
+    return tz.strftime("%m-%d %H:%M", CFG, ts) if ts else ""
+
+
+def _cut_chars(text, n):
+    """按字符数截一段，返回 (文字, 有没有截）。截断记号不算原文。"""
+    text = str(text or "")
+    if len(text) <= n: return text, False
+    return text[:max(0, n)] + "……", True
+
+
+def _chain_row(row):
+    cls = str(row.get("cls") or "")
+    return cls in CHAIN_CLS or (not cls and bool(row.get("owner")))
+
+
+def need_chain(t, pool=None):
+    """这个节点的需求链：根上的主人原话，加上从根到它路径上各节点的 adds。只读结构，不读 inbox.jsonl。"""
+    pool = all_tasks() if pool is None else pool
+    root = root_task(t, pool) or t
+    path = _chain_path(t, pool) if t else []
+    adds = []
+    for node in path:
+        for row in need_adds(node):
+            if _chain_row(row): adds.append((node, row))
+    origin = list(((root or {}).get("need") or {}).get("origin") or [])
+    return {"root": root, "origin": origin, "adds": adds, "path": path}
+
+
+def _owner_line(row, text=None):
+    """主人原话一条的展示行。text 是截过的正文时由调用方给，标记（作废、转走）照旧挂在末尾。"""
+    body = _marked(row) if text is None else str(text) + (f"（{_add_mark(row)}）" if _add_mark(row) else "")
+    return tr("tree.entry.owner_line", n=row.get("n") or 0, time=_fmt_entry_time(row.get("ts")), text=body)
+
+
+def _add_line(node, row, text=None):
+    body = _marked(row) if text is None else str(text) + (f"（{_add_mark(row)}）" if _add_mark(row) else "")
+    return tr("tree.entry.add_line", ref=ref(node), n=row.get("n") or 0, who=row.get("who") or "", time=_fmt_entry_time(row.get("ts")), text=body)
+
+
+def _context_relevant(t, root, chain):
+    """刚建的服务合成自根任务（评审、定时、触发器）没有需求链，不拼这一块；升级前的自根任务、需求根下的节点都有。"""
+    if not root: return False
+    return bool(is_need_root(root) or root.get("tree_legacy") or t.get("redo_of") or t.get("id") != root.get("id") or chain.get("origin") or chain.get("adds"))
+
+
+def _read_json_rows(path):
+    """读一份 JSON 清单。读不成不静默：回 (空清单, 异常的名字)，由调用处记进决策日志。"""
+    try: rows, why = json.loads(fsio.read(path).decode("utf-8")), ""
+    except (OSError, ValueError) as e: rows, why = [], type(e).__name__
+    return (rows if isinstance(rows, list) else []), why
+
+
+def _rules_snap_rows(root):
+    """根目录的规矩快照。升级前建的根没有这份文件（那时没有快照），按空清单算；读不成回空清单并记决策日志。"""
+    if not root: return []
+    path = os.path.join(tdir(root["id"]), "rules-snap.json")
+    if not os.path.isfile(path): return []
+    rows, why = _read_json_rows(path)
+    if why: decide("rules_snapshot_unreadable", root=ref(root), why=why)
+    return rows
+
+
+def _rules_by_kind(rows):
+    out = {}
+    for row in rows or []:
+        if isinstance(row, dict) and row.get("kind"): out[row["kind"]] = row
+    return out
+
+
+def rules_update_info(t, root=None):
+    """开工时的三样项目规矩和根上的快照逐样对哈希。返回更新了的 [{kind, ref, hash, old_hash, text}]。
+    升级前的根 need.rules 是空清单：按约定不提示更新、不写 rules-new.md（那时没有提出时的快照）。"""
+    root = root or root_task(t)
+    if not root or not is_need_root(root): return []
+    listed = (root.get("need") or {}).get("rules") or []
+    if not listed: return []
+    snap = _rules_by_kind(_rules_snap_rows(root))
+    cur = current_rules(t.get("project") or root.get("project") or "")
+    out = []
+    for row in cur:
+        old = snap.get(row.get("kind"))
+        if old and old.get("hash") == row.get("hash"): continue
+        out.append(dict(row, old_hash=(old or {}).get("hash") or ""))
+    return out
+
+
+def write_rules_new(t, updates):
+    """有更新过的规矩时，把新版全文写进本任务目录；返回文件路径，没更新是空串。全文只经 fsio 写。"""
+    if not updates: return ""
+    body = "\n\n".join("## " + tr("tree.rules.kind." + x["kind"]) + "\n" + (x.get("text") or "") for x in updates) + "\n"
+    path = os.path.join(tdir(t["id"]), "rules-new.md")
+    fsio.write(path, body)
+    return path
+
+
+def _rule_cap(kind, cfg):
+    return int(cfg.get({"prompt": "rules_prompt_chars", "rules": "rules_shared_chars", "workflow": "rules_flow_chars"}.get(kind, "rules_shared_chars")) or 0)
+
+
+def _flat_block_text(text):
+    """提示块里的节选排成连续行：空行去掉，正文逐行照旧。全文在 need.txt 和 rules-snap.json，块里只是有界节选。"""
+    return re.sub(r"\n[ \t]*\n+", "\n", str(text or "").strip())
+
+
+def _rule_excerpt(text, cap):
+    text = _flat_block_text(text)
+    if len(text) <= cap: return text
+    return text[:cap] + "\n" + tr("tree.rules.truncated", n=len(text), m=cap)
+
+
+def _shared_rules_excerpt(text, cap):
+    """守则共享节的节选：cap 按正文算。第一节先给全，后面的每节最多 100 字；标题照旧列出来，截了的写明总字数。"""
+    parts = [x for x in re.split(r"(?m)^(?=## )", str(text or "").strip()) if x.strip()]
+    if len(parts) <= 1: return _rule_excerpt(text, cap)
+    out, left = [], max(0, cap)
+    for i, part in enumerate(parts):
+        lines = part.strip().splitlines()
+        head, body = lines[0], _flat_block_text("\n".join(lines[1:]))
+        take = max(0, min(len(body), left if i == 0 else min(100, left)))
+        if i and take <= 0: break
+        piece = body[:take]
+        if take < len(body): piece += ("\n" if piece else "") + tr("tree.rules.truncated", n=len(body), m=take)
+        out.append(head + ("\n" + piece if piece else ""))
+        left -= take
+        if left <= 0: break
+    return "\n".join(out)
+
+
+def _workflow_cloud_excerpt(text, cap):
+    """云端的工作流节选：栏名已经写明是工作流，文档题头和版本行不重复进节选；节选中不带成员或主人的名字，名字出现前就截住（全文在快照里）。"""
+    lines = _flat_block_text(text).splitlines()
+    while lines and (lines[0].startswith("#") or lines[0].startswith(">")): lines.pop(0)
+    body = "\n".join(lines).strip()
+    try: names = members.names(_me()) + [OWNER_NAME]
+    except Exception: names = [OWNER_NAME]
+    hit = min((body.find(x) for x in names if len(str(x or "")) >= 2 and body.find(x) >= 0), default=-1)
+    return _rule_excerpt(body, min(cap, hit) if hit >= 0 else cap)
+
+
+def _rule_kind_excerpt(kind, text, cap):
+    if kind == "rules": return _shared_rules_excerpt(text, cap)
+    if kind == "workflow": return _workflow_cloud_excerpt(text, cap)
+    return _rule_excerpt(text, cap)
+
+
+def _is_project_lead_node(t):
+    proj = t.get("project") or ""
+    lead = members.lead_of(_me(), proj, t.get("repo") or "") if proj else None
+    return bool(lead and lead.get("name") == t.get("member") and not t.get("plan") and t.get("chat") and int((t.get("tree") or {}).get("depth") or 0) <= 1)
+
+
+def _cloud_rules_lines(t, root, cfg):
+    """云端包里的项目规矩节选。取建根时的快照；后来改了的那一样，提出时和现在各占这项预算的一半。"""
+    if not root or not is_need_root(root): return []
+    project = t.get("project") or root.get("project") or ""
+    snap = _rules_by_kind(_rules_snap_rows(root))
+    cur = _rules_by_kind(current_rules(project))
+    lines, total = [], 0
+    for kind in ("prompt", "rules", "workflow"):
+        old, new = snap.get(kind), cur.get(kind)
+        if not old and not new: continue
+        cap = min(_rule_cap(kind, cfg), max(0, int(cfg.get("cloud_rules_chars") or 0) - total))
+        if cap <= 0: break
+        label = tr("tree.rules.kind." + kind)
+        if kind == "workflow" and not _is_project_lead_node(t):
+            line = "## " + label + "\n" + tr("tree.rules.workflow_outer")
+            lines.append(line); total += len(line); continue
+        updated = bool(old and new and old.get("hash") != new.get("hash"))
+        if updated:
+            half = max(1, cap // 2)
+            old_part, new_part = _rule_kind_excerpt(kind, old.get("text") or "", half), _rule_kind_excerpt(kind, new.get("text") or "", cap - half)
+            body = tr("tree.rules.snapshot_part") + "\n" + old_part + "\n" + tr("tree.rules.current_part") + "\n" + new_part
+        else:
+            body = _rule_kind_excerpt(kind, (old or new or {}).get("text") or "", cap)
+        line = "## " + label + "\n" + body
+        lines.append(line); total += len(line)
+    return lines
+
+
+def _local_rules_lines(root, t=None):
+    """本地提示头里的项目规矩：只列清单和读取命令，正文照旧在系统提示里。主负责人自己的节点已经内联工作流，不再给一行命令。"""
+    rows = (root.get("need") or {}).get("rules") or [] if root else []
+    out = []
+    for row in rows[:5]:
+        kind = row.get("kind")
+        if kind == "prompt": out.append(tr("tree.ctx.rule_prompt"))
+        elif kind == "rules": out.append(tr("tree.ctx.rule_rules"))
+        elif kind == "workflow" and not (t and _is_project_lead_node(t)): out.append(tr("tree.ctx.rule_workflow", name=row.get("ref") or ""))
+    return out
+
+
+def _context_header(t, root):
+    parent = load((t.get("tree") or {}).get("parent")) if (t.get("tree") or {}).get("parent") else None
+    if parent:
+        return tr("tree.ctx.belongs", root=ref(root), title=node_title(root), depth=int((t.get("tree") or {}).get("depth") or 0) + 1,
+                  parent=ref(parent), parent_title=node_title(parent))
+    return tr("tree.ctx.self", root=ref(root), title=node_title(root))
+
+
+def _ctx_index_lines(rows, per=1):
+    """索引行。per=1 每条一行（oN 时间 谁 头 40 字）；per>1 连续 per 条并成一行（oA–oB 索引：头；头…）。每条原话只出现在一行里。"""
+    out = []
+    for i in range(0, len(rows), per):
+        grp = rows[i:i + per]
+        heads = [_cut_chars(x.get("text") or "", 40)[0] for x in grp]
+        if per == 1: out.append(tr("tree.entry.index_line", n=grp[0].get("n") or 0, time=_fmt_entry_time(grp[0].get("ts")), head=heads[0]))
+        elif len(grp) == 1: out.append(tr("tree.entry.index_one", n=grp[0].get("n") or 0, head=heads[0]))
+        else: out.append(tr("tree.entry.index_range", a=grp[0].get("n") or 0, b=grp[-1].get("n") or 0, heads="；".join(heads)))
+    return out
+
+
+def _mask_local_paths(text, *local):
+    """云端内联的各段里，本机的绝对路径换成“<本机路径>”（主幕僚裁定，MR4 审查后 1）：家目录（~、$HOME、/home、/Users、/root）、实例目录、
+    这件活的仓库和工作树，加上常见的本机目录（/tmp、/var、/opt…）。工作树里的相对路径不动；接口路径（/api/…）不是本机文件，也不动。"""
+    roots = {os.path.abspath(str(x)) for x in (os.path.expanduser("~"), ROOT, *local) if x and str(x).strip("/") and os.path.isabs(str(x))}
+    pat = "|".join([r"(?<![\w./-])" + re.escape(x) + r"(?:/[\w.\-]+)*(?![\w.\-])" for x in sorted(roots, key=len, reverse=True) if len(x) > 1]
+                   + [r"(?<![\w./-])(?:~|\$HOME)(?:/[\w.\-]+)+", r"(?<![\w./-])/(?:home|Users|root|tmp|var|opt|srv|mnt|media|data)(?:/[\w.\-]+)+"])
+    word = tr("tree.ctx.local_path")
+    return re.compile(pat).sub(lambda m: word + "." * (len(m.group(0)) - len(m.group(0).rstrip("."))), str(text or ""))
+
+
+def need_context_block(t, cloud=False):
+    """第一条提示或云端提示里的 [来龙去脉] 块。本地按 head_chars，云端原话部分按 cloud_chars；云端规矩节选另有 cloud_rules_chars，不互相挤占。
+    预算怎么分（主幕僚裁定，MR4 审查后 2）：主人首条原话优先全文，装不下才按上限截并写明全文见 need.txt；其次重做报告（report_chars）；
+    再其次沿途的追加（最多占余下的一半）和其余原话。其余原话从最近的往前每条 item_chars 字装到七成，再远的列索引到九成；索引装不下就并成编号范围，
+    还装不下把较旧的全文退成索引（保第一条和最近一条）、再从最远的索引行丢起，每退一步都重算，至少留一行“还有 N 条，见 need.txt”。
+    块的次序：原话、缺原话说明、沿途追加，然后云端是重做报告、规矩节选，本地是规矩清单、重做报告（末行）。
+    末行写共几条、全文几条、截断几条、只列索引几条，加起来是全部（只剩指路行“还有 N 条”的那些也算只列索引）；一条原话只出现一次。
+    云端各段里的本机路径换成“<本机路径>”（裁定 1）。"""
+    cfg = tree_conf()
+    budget = int(cfg.get("cloud_chars" if cloud else "head_chars") or 0)
+    if budget <= 0: return ""   # 配成 0 就不带这一块（本地 head_chars、云端 cloud_chars 各自管）
+    chain = need_chain(t)
+    root = chain["root"]
+    if not _context_relevant(t, root, chain): return ""
+    rows = sorted(chain["origin"], key=lambda x: x.get("n") or 0)
+    pre = [_context_header(t, root)]
+    if rows: pre.append(tr("tree.ctx.owner_words", hint="" if cloud else tr("tree.ctx.full_hint")))   # 一条原话都没有（升级前的根）就不摆这一节的空 header
+    pre_text = "\n".join(pre) + "\n"
+    lead, mid = [], []   # [(文字, 算不算进预算)]。lead：缺原话说明和任务书开头，排在追加前；mid：项目规矩、规矩更新，排在追加后
+    if not rows and (root.get("tree_legacy") or (root.get("need") or {}).get("origin_missing")):
+        brief = (root.get("brief") or t.get("brief") or "").strip()
+        lead = [(tr("tree.ctx.origin_missing"), True)]
+        if brief: lead += [(tr("tree.ctx.brief_head"), True), (_flat_block_text(brief[:1000]), True)]
+    if cloud:
+        rlines = _cloud_rules_lines(t, root, cfg)
+        if rlines: mid.append((tr("tree.ctx.rules") + "\n" + "\n".join(rlines), False))   # 规矩节选独立预算，不挤原话的 4000
+    else:
+        rule_lines = _local_rules_lines(root, t)
+        if rule_lines: mid = [(tr("tree.ctx.rules"), True)] + [(x, True) for x in rule_lines]
+    updates = rules_update_info(t, root)
+    if updates:
+        write_rules_new(t, updates)
+        for row in updates:
+            mid.append((tr("tree.ctx.rules_updated", kind=tr("tree.rules.kind." + row["kind"]), old=row.get("old_hash") or "-", new=row.get("hash") or "-"), True))
+        if not cloud: mid.append((tr("tree.ctx.rules_new_file"), True))
+    fixed = len(pre_text) + sum(len(x) + 1 for x, c in lead + mid if c) + len(tr("tree.ctx.summary", n=len(rows), full=0, cut=0, indexed=0) if rows else "") + 8   # 不参与分配的字数，末行多出来的位数留 8 字
+    soft, hard = int(budget * 0.7), int(budget * 0.9)
+    adds, prior = chain["adds"], t.get("prior") or {}
+    rest_text = lambda n: tr("tree.ctx.rest_cloud" if cloud else "tree.ctx.rest_need", n=n) if n > 0 else ""   # 索引降到底也要留的一行
+    add_more = lambda n: tr("tree.ctx.adds_more_cloud" if cloud else "tree.ctx.adds_more", n=n)
+    missing = tr("tree.ctx.redo_missing", ref=prior.get("ref") or "", hint="" if cloud else tr("tree.ctx.full_hint")) if prior.get("text") else ""
+    keep = sum(len(x) + 1 for x in (rest_text(len(rows) - 1), missing, tr("tree.ctx.path_adds") + add_more(len(adds)) if adds else "") if x)   # 怎么挤都留下的指路行
+    shown, idx, rest, add_out, report = [], [], 0, [], ""   # shown：[(原话, 行, full 还是截断)]；idx：[索引行]；rest：只剩指路行的条数
+    def used():   # 算进预算的字数；云端的规矩节选不算
+        return (fixed + sum(len(z[1]) + 1 for z in shown) + sum(len(x) + 1 for x in idx) + len(rest_text(rest)) + (1 if rest else 0)
+                + sum(len(x) + 1 for x in add_out) + (len(report) + 1 if report else 0))
+    if rows:
+        first = rows[0]
+        line, cap = _owner_line(first), max(0, hard - fixed - keep)
+        if len(line) <= cap: shown.append((first, line, "full"))
+        else:   # 单条装不下：按上限截，写明全文在哪（约定 2.7 怎么装 1、裁定 2）
+            mark = (lambda _k: tr("tree.ctx.first_cut")) if not cloud else (lambda k: "……（" + tr("tree.rules.truncated", n=len(first.get("text") or ""), m=k) + "）")
+            k = max(0, cap - len(_owner_line(first, "")) - len(mark(0)))
+            while k > 0 and len(_owner_line(first, str(first.get("text") or "")[:k] + mark(k))) > cap: k -= 1
+            shown.append((first, _owner_line(first, str(first.get("text") or "")[:k] + mark(k)), "cut"))
+    if prior.get("text"):   # 其次重做报告：结论行加开头，截断记号后面那句“全文在哪”不丢
+        ref = prior.get("ref") or ""
+        room = hard - used() - (keep - len(missing))   # 给其余指路行留的位置
+        cap = min(int(cfg.get("report_chars") or 600), room - len(tr("tree.ctx.redo_cloud" if cloud else "tree.ctx.redo", ref=ref, text="")) - 2)
+        if cap < REPORT_MIN_CHARS: report = missing   # 摘录放不下几行了：只留指路的一行
+        else:
+            excerpt, _c = _cut_chars(prior.get("text") or "", cap)
+            report = tr("tree.ctx.redo_cloud" if cloud else "tree.ctx.redo", ref=ref, text=_flat_block_text(excerpt))
+    if adds:   # 再其次沿途的追加：最多占余下的一半，另一半留给其余原话
+        share, kept = max(0, hard - used() - len(rest_text(len(rows) - 1))) // 2, 0
+        for node, row in reversed(adds[-int(cfg.get("path_items") or 10):]):   # 从最近的往前留
+            line = _add_line(node, row, _cut_chars(row.get("text") or "", 60)[0])
+            if kept + len(line) + 1 > share: break
+            add_out.insert(0, line); kept += len(line) + 1
+        add_out.insert(0, tr("tree.ctx.path_adds"))
+        if len(add_out) - 1 < len(adds): add_out.append(add_more(len(adds) - len(add_out) + 1))
+    item_chars = int(cfg.get("item_chars") or 200)
+    held = []
+    for row in sorted(rows[1:], key=lambda x: x.get("n") or 0, reverse=True):   # 其余原话：从最近的往前装，每条 item_chars 字，装到七成
+        text, truncated = _cut_chars(row.get("text") or "", item_chars)
+        if used() + len(_owner_line(row, text)) + 1 <= soft: shown.append((row, _owner_line(row, text), "cut" if truncated else "full"))
+        else: held.append(row)
+    if held and held[0] is rows[-1]:   # 最近的至少接上一条：九成里装得下就接上，装不下就只在索引里出现一次
+        text, truncated = _cut_chars(rows[-1].get("text") or "", item_chars)
+        if used() + len(_owner_line(rows[-1], text)) + 1 <= hard:
+            shown.append((rows[-1], _owner_line(rows[-1], text), "cut" if truncated else "full")); held.pop(0)
+    shown.sort(key=lambda z: z[0].get("n") or 0); held.sort(key=lambda x: x.get("n") or 0)
+    per_row = _ctx_index_lines(held)
+    if used() + sum(len(x) + 1 for x in per_row) <= hard: idx = per_row   # 每条一行，装到九成
+    else:
+        while True:   # 装不下：并成编号范围；还超就把较旧的全文退成索引（保第一条和最近一条），每退一条重算
+            idx = _ctx_index_lines(held, INDEX_ROWS)
+            if used() <= budget or len(shown) <= 2: break
+            held.append(shown.pop(1)[0]); held.sort(key=lambda x: x.get("n") or 0)
+        if used() > budget:   # 原话特别多，范围也装不下：从最远的索引行丢起，末尾留“还有 N 条，见 need.txt”
+            lines, n = idx, len(held)
+            last = n % INDEX_ROWS or INDEX_ROWS   # 并成范围后最后一行放几条（前面的行都是满的）
+            covered = lambda k: 0 if k == 0 else (k - 1) * INDEX_ROWS + last   # 留最近 k 行盖住多少条
+            for k in range(len(lines), -1, -1):
+                idx, rest = lines[len(lines) - k:], n - covered(k)
+                if used() <= budget: break
+            for j in range(INDEX_ROWS - 1, 0, -1):   # 丢剩的那些再按装得下的条数补一行
+                if rest - j < 0: continue
+                old, idx, rest = (idx, rest), _ctx_index_lines(held[rest - j:rest], INDEX_ROWS) + idx, rest - j
+                if used() <= budget: break
+                idx, rest = old
+    summary = tr("tree.ctx.summary", n=len(rows), full=sum(z[2] == "full" for z in shown), cut=sum(z[2] == "cut" for z in shown), indexed=len(held)) if rows else ""   # 只列索引含只剩指路行“还有 N 条”的那 rest 条：三项加起来是全部
+    body = [z[1] for z in shown] + idx + ([rest_text(rest)] if rest else []) + ([summary] if summary else [])
+    counted = pre_text + "".join(x + "\n" for x in body + [x for x, c in lead + mid if c] + add_out + ([report] if report else []))
+    if len(counted) > budget: return counted[:max(0, budget - 1)] + "…\n"   # 算数部分硬截到预算内（罕见：固定行就超过预算的小配置）
+    tail = [report] if report else []   # 重做报告算原话那一份预算：云端排在规矩节选之前（原话部分连成一段，规矩部分另成一段）；本地规矩只有几行清单，报告照旧垫底
+    text = pre_text + "".join(x + "\n" for x in body + [x for x, _c in lead] + add_out + (tail + [x for x, _c in mid] if cloud else [x for x, _c in mid] + tail))
+    return _mask_local_paths(text, t.get("repo"), t.get("worktree")) if cloud else text
+
+
+def need_package_text(t):
+    """这个任务的原件包全文：need.origin 和路径上的 adds 逐条全文，加上一份报告和规矩快照。全文不截、不轮转；绝不读 inbox.jsonl。"""
+    chain = need_chain(t)
+    root = chain["root"]
+    lines = [tr("tree.pkg.title", ref=ref(t)), _context_header(t, root) if root else ref(t)]
+    rows = chain["origin"]
+    lines.append(tr("tree.pkg.owner_words"))
+    if rows:
+        lines += [_owner_line(x) for x in rows]
+    elif root and ((root.get("need") or {}).get("origin_missing") or root.get("tree_legacy")):
+        lines.append(tr("tree.ctx.origin_missing"))
+        brief = (root.get("brief") or t.get("brief") or "").strip()
+        if brief: lines += [tr("tree.ctx.brief_head"), brief]
+    else: lines.append(tr("tree.pkg.none"))
+    if chain["adds"]:
+        lines.append(tr("tree.pkg.path_adds"))
+        lines += [_add_line(a, x) for a, x in chain["adds"]]
+    snap = _rules_snap_rows(root)
+    if snap:
+        lines.append(tr("tree.pkg.rules"))
+        for row in snap:
+            lines.append("## " + tr("tree.rules.kind." + str(row.get("kind") or "rules")) + f" {row.get('ref') or ''} {row.get('hash') or ''}".rstrip())
+            lines.append(row.get("text") or "")
+    updates = rules_update_info(t, root)
+    if updates:
+        write_rules_new(t, updates)
+        lines.append(tr("tree.pkg.rules_new"))
+        for row in updates:
+            lines.append("## " + tr("tree.rules.kind." + row["kind"]) + f" {row.get('hash') or ''}".rstrip())
+            lines.append(row.get("text") or "")
+    prior = t.get("prior") or {}
+    if prior.get("text"):
+        lines.append(tr("tree.pkg.report", ref=prior.get("ref") or ""))
+        lines.append(prior.get("text") or "")
+    return "\n".join(lines) + "\n"
+
+
+def write_need_file(t):
+    """开工时把这个任务的原件包写进它自己的目录。生成失败不拦开工（原件包是视图，不是状态的存放处）。"""
+    try:
+        path = os.path.join(tdir(t["id"]), "need.txt")
+        fsio.write(path, need_package_text(t))
+        return path
+    except Exception as e:
+        decide("need_package_failed", task=ref(t), why=type(e).__name__)
+    return ""
+
+
+def need_file_text(t):
+    path = os.path.join(tdir(t["id"]), "need.txt") if t else ""
+    try: return fsio.read(path).decode("utf-8")
+    except (OSError, UnicodeDecodeError): return need_package_text(t) if t else ""
+
+
+def need_entry_text(root, node, entry):
+    """单条打印：oN 是根上的主人原话，iN 是点到那个节点 adds 里的追加。全文，不截。"""
+    m = re.fullmatch(r"([oi])(\d+)", str(entry or "").strip())
+    if not m or not root: return ""
+    kind, n = m.group(1), int(m.group(2))
+    if kind == "o":
+        row = next((x for x in ((root.get("need") or {}).get("origin") or []) if int(x.get("n") or 0) == n), None)
+        return _owner_line(row) + "\n" if row else ""
+    node = node if node and not is_need_root(node) else root
+    row = next((x for x in need_adds(node) if int(x.get("n") or 0) == n), None)
+    return _add_line(node, row) + "\n" if row else ""
 
 
 def member_need_roots(member):
@@ -1335,19 +1764,6 @@ def tree_target(ref_text="", task=None):
         r = root_task(task)
         if r: return r, ""
     return None, tr("tree.usage.tree")
-
-
-def rules_update_note(t):
-    """根下新任务开工时核对项目常驻提示词：和建根快照不同，把新版全文写进任务目录并在提示里明说。"""
-    root = root_task(t)
-    if not root or not is_need_root(root) or root.get("id") == t.get("id"): return ""
-    saved = [x for x in (root.get("need") or {}).get("rules") or [] if x.get("kind") == "persona"]
-    if not saved: return ""
-    bodies = [body for _title, body in persona_parts(project=t.get("project") or "")]
-    current = {_hash_text(x) for x in bodies}
-    if all(x.get("hash") in current for x in saved): return ""
-    fsio.write(os.path.join(tdir(t["id"]), "rules-new.md"), "\n\n".join(bodies) + "\n")
-    return tr("tree.rules.updated")
 
 
 def close_need_root(root):
@@ -1800,10 +2216,17 @@ def tree_full_text(root, pool=None):
 
 
 def need_command(req, task=None):
-    """tasks.py need 的服务端实现：brief（缺省）、close、goal、origin、list-adds。返回 (ok, 文字)。"""
+    """tasks.py need 的服务端实现：brief（缺省）、close、goal、origin、list-adds、单条打印。返回 (ok, 文字)。
+    在任务里不带参数：打印这个任务目录里的原件包 need.txt 全文（开工时现生成的那一份；没有就现拼）。恢复类、材料类不进这份包。"""
+    explicit = bool(str(req.get("task") or "").strip())
+    if not explicit and task and str(req.get("do") or "") in ("", "brief", "show") and not req.get("entry"):
+        return True, need_file_text(task)
     root, err = tree_target(str(req.get("task") or ""), task)
     if not root: return False, err
     node = _viewed_node(str(req.get("task") or ""), task, root)   # 看的是根下某个工作节点：全貌带它沿途的追加
+    if req.get("entry"):
+        text = need_entry_text(root, node, str(req.get("entry")))
+        return (True, text) if text else (False, tr("tree.need.ref_bad"))
     do = str(req.get("do") or "brief")
     if do in ("brief", "show", ""): return True, need_view(root, node=node)
     if do == "close":
@@ -2654,6 +3077,7 @@ def op_cli(name, argv):
     if name == "diag" and argv and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # 老写法 tasks.py diag 短名#N
     if name == "attach" and len(argv) == 1 and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # tasks.py attach 短名#N
     if name in ("tree", "need") and argv and not argv[0].startswith("-"): argv = ["--task", argv[0]] + list(argv[1:])   # tasks.py tree/need 短名#R
+    if name == "need" and len(argv) >= 3 and argv[0] == "--task" and re.fullmatch(r"[oi]\d+", argv[2] or ""): argv = argv[:2] + ["--entry", argv[2]] + argv[3:]   # tasks.py need 短名#R oN / iN 单条打印
     try: a = ap.parse_args(argv)
     except SystemExit: return out(False, "参数不对", ops.usage(name))
     req = {k: v for k in list(o["args"]) + ["text"] if (v := getattr(a, k.replace("-", "_"), None)) is not None}
@@ -2677,6 +3101,13 @@ def op_cli(name, argv):
             if a0 is None: return out(False, ops._otr("ops.outbox_wait"))
             if not a0.get("ok"): return out(False, a0.get("msg") or "")
             return print_wire(a0.get("msg") or "")
+    if name == "need" and not any(req.get(k) for k in ("task", "do", "entry")):   # 不带参数就是读本任务自己的原件包：只读本地文件，不必经服务认一轮；沙箱里桥套接字被盖住也能读
+        t0 = box_task()
+        if not t0:
+            tid = os.environ.get("FCB_TASK_ID") or ""
+            cand = load(int(tid)) if tid.isdigit() else None
+            if cand and cand.get("scope") and os.path.isfile(os.path.join(tdir(cand["id"]), "need.txt")): t0 = cand
+        if t0: return out(True, need_file_text(t0))
     r = ask_bridge(dict(req, op=name))
     if r is not None:
         if r.get("wire") is not None: return print_wire(r.get("wire") or "")

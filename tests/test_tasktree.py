@@ -5,12 +5,15 @@ Output: unittest 结果
 Pos:    任务树的行为测试。TaskTreeTest 断言 MR1 的结构；TaskTreeMR2Test 断言 MR2（contract.frozen.md §4.4）：
         重做出来的新节点带什么、旧节点怎么折叠、取消时子节点和没取的收件箱条目去哪、换人换到哪。
         TaskTreeMR3Test 断言 MR3（contract.frozen.md §4.5）：单纯问进度照任务树答、不建任务；直达记到当前所在的根；移动和作废
+        TaskTreePackTest 断言 MR4 审查的必改 1–3 和主幕僚裁定（MR4 审查后 1、2）：提示头 [来龙去脉] 块的预算怎么分、末行加得平、云端不带本机路径
 """
 import os
+import re
 import sys
 import time
 import json
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_direct as TD  # noqa: E402
@@ -922,3 +925,165 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual(len([x for x in lines if self.t.ref(t) in x]), 1, out)
         self.assertIn('首页改完了', lines[-1], out)
 
+
+class TaskTreePackTest(TD.DirectBase):
+    """任务树 MR4 审查（必改 1–3）和主幕僚裁定（MR4 审查后 1、2）的回归：提示头 [来龙去脉] 块的预算怎么分、末行加得平、云端不带本机路径。
+    造景：Max 名下一件需求，根上若干条主人原话，负责人的那一轮带沿途追加，它下面那件活带着上一份报告（重做）。"""
+
+    CH = '乙丙丁戊己庚辛壬癸甲'
+    SUMMARY = re.compile(r'共 (\d+) 条：全文 (\d+) 条、截断 (\d+) 条、只列索引 (\d+) 条')
+    REST = re.compile(r'还有 (\d+) 条')
+
+    def lines(self, n, size, start=2):
+        """n 条主人原话，每条 size 字上下，开头 40 字互相认得出（带编号）。"""
+        return [f'第{start + i:03d}句：' + self.CH[(start + i) % 10] * (size - 8) for i in range(n)]
+
+    def pack(self, texts, adds=0, prior=None):
+        """造一棵树：第一句原话建需求根和负责人的那一轮，其余的追加在根上；那一轮带 adds 条沿途追加。返回它下面那件活的记录（重做时带上一份报告）。"""
+        self.say('Max：' + texts[0])
+        node = self.mine()[0]
+        root = self.t.load(node['tree']['parent'])
+        for i, x in enumerate(texts[1:]): self.t.append_need_origin(self.t.load(root['id']), x, {'message_id': f'om_pack{i}'}, f'om_pack{i}')
+        if adds: self.t.update(node['id'], adds=[{'n': i + 1, 'text': f'追加{i}：' + '丙' * 56, 'cls': self.t.NEED_CLS, 'owner': True, 'ts': time.time() + i} for i in range(adds)])
+        kid = self.t.create(title='改验证码', repo=self.repo, brief='把验证码接上', verify='true', role='开发', member=self.lead['name'], status='approved', chat=True, tree={'parent': node['id']})['id']
+        if prior: self.t.update(kid, prior=prior, _force=True)
+        return self.t.load(kid)
+
+    def where(self, blk, texts):
+        """每条原话在块里的状态：F 全文、C 截断（行以“oN（”开头）、I 只列索引（头 40 字在，但没有这样的行）、- 没带。"""
+        out = []
+        for i, x in enumerate(texts, 1):
+            if re.findall(rf'(?m)^o{i}（', blk): out.append('F' if x in blk else 'C')
+            else: out.append('I' if x[:40] in blk else '-')
+        return out
+
+    def tally(self, blk):
+        m = self.SUMMARY.search(blk)
+        return list(map(int, m.groups())) if m else None
+
+    def adds_up(self, blk, texts):
+        """末行写的共几条、全文几条、截断几条、只列索引几条和块里实际的一样；只列索引含只剩指路行“还有 N 条”的那些，三项加起来正好是全部。"""
+        st, got = self.where(blk, texts), self.tally(blk)
+        m = self.REST.search(blk)
+        rest = int(m.group(1)) if m else 0
+        self.assertEqual(got, [len(texts), st.count('F'), st.count('C'), st.count('I') + rest], blk[-400:])
+        self.assertEqual(got[1] + got[2] + got[3], len(texts), '全文、截断、只列索引三项加起来是全部：' + blk[-200:])
+
+    def test_a_hundred_long_lines_keep_the_first_and_fill_the_rest_with_index_rows(self):
+        """必改 1：100 条原话、每条 300 字。以前索引整段丢光，只剩第一条和最后一条、预算大半空着。现在第一条全文、最近的截到 200 字，
+        其余尽量多的列索引（头 40 字），再剩下的末尾写“还有 N 条”；块用到九成上下、不超过预算。本地（2000）和云端的原话部分（4000）都是。"""
+        texts = ['把登录改成手机号'] + self.lines(99, 300)
+        rec = self.pack(texts)
+        for cloud, cap in ((False, 2000), (True, 4000)):
+            blk = self.t.need_context_block(rec, cloud=cloud)
+            counted = blk.split('\n项目规矩（原件')[0]   # 云端的规矩节选另有一份预算
+            st = self.where(blk, texts)
+            self.assertEqual(st[0], 'F', f'cloud={cloud}：第一条全文')
+            self.assertGreaterEqual(st.count('I'), 20, f'cloud={cloud}：索引不整段丢光：{counted[-300:]}')
+            self.assertLessEqual(len(counted), cap, f'cloud={cloud}：不超过预算')
+            self.assertGreater(len(counted), cap * 0.85, f'cloud={cloud}：预算用到九成上下，不大半空着')
+            self.assertRegex(blk, r'还有 \d+ 条' + ('没带进来' if cloud else r'，见 need\.txt'), f'cloud={cloud}：带不下的末行写明还有几条')
+            self.adds_up(blk, texts)
+
+    def test_a_big_first_line_still_leaves_room_for_an_index(self):
+        """必改 1：第一条 1200 字（装得下）、后面 20 条各 100 字。以前只带第一条和最后一条。现在第一条照旧全文，其余的列索引，带不下的末行写明还有几条。"""
+        texts = ['需求说明：' + '甲' * 1195] + self.lines(20, 100)
+        rec = self.pack(texts)
+        for cloud in (False, True):
+            blk = self.t.need_context_block(rec, cloud=cloud)
+            self.assertEqual(self.where(blk, texts)[0], 'F', f'cloud={cloud}：第一条全文')
+            self.assertGreaterEqual(self.where(blk, texts).count('I'), 1, f'cloud={cloud}：其余的列索引：{blk[-300:]}')
+            self.adds_up(blk, texts)
+        self.assertLessEqual(len(self.t.need_context_block(rec)), 2000)
+
+    def test_the_latest_line_is_listed_once_and_the_summary_adds_up(self):
+        """必改 2：第一条 1200 字、后两条各 140 字。最近那条以前既在全文里又在索引里（末行 2+0+2=4）。现在每条只出现一次，末行加起来是 3。"""
+        self.assert_once(['第一条：' + '甲' * 1196], cloud=False)   # 本地 2000：第一条过预算一半、装得下
+
+    def test_the_latest_line_is_listed_once_and_the_summary_adds_up_in_the_cloud_block(self):
+        """必改 2 的云端形状（4000）：第一条 2500 字、后两条各 140 字。每条只出现一次，末行加起来是 3。"""
+        self.assert_once(['第一条：' + '甲' * 2496], cloud=True)
+
+    def assert_once(self, first, cloud):
+        texts = first + ['第二条：' + '乙' * 136, '第三条：' + '丙' * 136]   # 一个实例里只能建一棵需求：两种形状各用一条测试
+        rec = self.pack(texts)
+        blk = self.t.need_context_block(rec, cloud=cloud)
+        self.assertEqual(self.where(blk, texts), ['F', 'I', 'F'], '每条只出现一次：' + blk[-300:])
+        self.assertEqual(self.tally(blk), [3, 2, 0, 1], '末行加起来是 3')
+
+    def test_additions_and_the_redo_report_do_not_squeeze_the_first_owner_words(self):
+        """必改 3：沿途追加 10 条、重做报告 700 字。以前尾巴先占预算：主人第一条只剩前 60 字、其余原话不进索引、重做那一行被硬截。
+        现在首条全文优先；其次报告（不超过 600 字，截断记号后面“全文在 tasks.py need 的末尾”还在）；再其次追加和索引。"""
+        first = '把登录改成手机号，' + '验证码走阿里云、旧的账号密码入口都去掉，' * 5
+        texts = [first] + [f'第{i:03d}句：' + self.CH[i % 10] * 112 for i in range(2, 5)]
+        rec = self.pack(texts, adds=10, prior={'ref': 'proj#1', 'kind': 'done', 'head': '结论：上一份', 'text': '结论：上一份报告\n\n' + '长' * 700})
+        blk = self.t.need_context_block(rec)
+        self.assertIn(first, blk, '主人第一条全文，不被追加和报告挤成几十个字')
+        self.assertIn('长' * 590 + '……', blk, '报告摘录从头给到 600 字')
+        self.assertNotIn('长' * 591, blk, '上一份报告只带摘录')
+        self.assertTrue(blk.rstrip().endswith('全文在 tasks.py need 的末尾'), '重做那一行不被硬截：' + blk[-200:])
+        self.assertLess(blk.index(first), blk.index('重做自 '), '首条排在报告前面')
+        self.assertRegex(blk, r'其余 \d+ 条追加在 tasks\.py need 的全文里', '追加留不下时写明其余的在全文里')
+        self.assertLessEqual(blk.count('追加'), 9, '追加最多占余下的一半')
+        self.adds_up(blk, texts)
+        self.assertLessEqual(len(blk), 2000)
+
+    def test_first_words_longer_than_the_budget_are_cut_at_the_cap_and_point_to_the_full_text(self):
+        """裁定 2：第一条 5000 字，装不下。按上限截（不是只给几十个字），写明全文见 need.txt（云端写明共多少字、只给前多少字）；
+        其余原话带不下时索引至少留一行“还有 N 条，见 need.txt”；块不超过预算。"""
+        texts = ['需求文档：' + '甲' * 4995] + self.lines(60, 300)
+        rec = self.pack(texts)
+        blk = self.t.need_context_block(rec)
+        self.assertIn('甲' * 1500, blk, '首条按上限截')
+        self.assertRegex(blk, r'甲……（全文见 need\.txt）')
+        self.assertRegex(blk, r'还有 \d+ 条，见 need\.txt', blk[-200:])
+        self.adds_up(blk, texts)
+        self.assertLessEqual(len(blk), 2000)
+        cloud = self.t.need_context_block(rec, cloud=True)
+        self.assertRegex(cloud, r'甲……（共 5000 字，只给前 \d+ 字）')
+        self.assertNotIn('need.txt', cloud, '云端机器上没有这个文件')
+
+    def test_cloud_block_replaces_local_paths_and_keeps_relative_and_api_paths(self):
+        """裁定 1：云端内联的各段里，家目录、实例目录、仓库这类本机绝对路径换成“<本机路径>”；工作树里的相对路径、接口路径不动；本地的块不遮。"""
+        home, inst = os.path.expanduser('~'), str(self.e.inst)
+        texts = ['把登录改成手机号，配置在 ' + home + '/work/private-inst/prompts/x.md，接口路径 /api/v1/login 不动，改 src/login.py',
+                 '第002句：' + home + '/.claude/settings.json 里的键不要动，/src/root/main.go 前面有斜杠的不算',
+                 '第003句：报告在 ~/work/yb/state/tasks/9/need.txt，接口是 POST /api/v1/code。']
+        prior = {'ref': 'proj#1', 'kind': 'done', 'head': '结论', 'text': '结论：做完了\n证据在 ' + inst + '/state/tasks/9/need.txt 和 ' + self.repo + '/src/a.py。'}
+        rec = self.pack(texts, prior=prior)
+        cloud = self.t.need_context_block(rec, cloud=True)
+        for p in (home + '/', inst, self.repo): self.assertNotIn(p, cloud, '云端块里没有本机路径')
+        self.assertIn('配置在 <本机路径>，接口路径 /api/v1/login 不动，改 src/login.py', cloud)
+        self.assertIn('<本机路径> 里的键不要动，/src/root/main.go 前面有斜杠的不算', cloud)
+        self.assertIn('报告在 <本机路径>，接口是 POST /api/v1/code。', cloud)
+        self.assertIn('证据在 <本机路径> 和 <本机路径>。', cloud)
+        self.assertIn(home + '/work/private-inst/prompts/x.md', self.t.need_context_block(rec), '本地的块不遮')
+
+    def test_cloud_block_keeps_the_redo_report_before_the_rules_section(self):
+        """复审第二轮：云端块里重做报告那一行以前排在规矩节选后面，从“项目规矩”那一行切开以后它被算进规矩部分（验收句 13 在原话部分找不到“重做自”）。
+        上一份报告算原话那一份预算（约定 2.7）：云端排在规矩节选之前；本地照旧垫底，末行写明全文在哪。"""
+        rec = self.pack(['把登录改成手机号'], prior={'ref': 'proj#1', 'kind': 'done', 'head': '结论', 'text': '结论：上一份报告\n\n' + '长' * 300})
+        cloud = self.t.need_context_block(rec, cloud=True)
+        self.assertIn('重做自 proj#1', cloud.split('\n项目规矩')[0], '重做报告在规矩节选之前，算原话那部分：' + cloud[-400:])
+        self.assertNotIn('tasks.py need', cloud)
+        self.assertTrue(self.t.need_context_block(rec).rstrip().endswith('全文在 tasks.py need 的末尾'), '本地的重做那一行照旧垫底')
+
+    def test_cloud_block_with_more_additions_than_it_lists_never_names_the_local_need_command(self):
+        """云端机器上没有 tasks.py need：沿途追加超过列出的条数时，云端块里写“没带进来”，不写本机命令；本地照旧指向全文。"""
+        rec = self.pack(['把登录改成手机号'], adds=12)
+        cloud = self.t.need_context_block(rec, cloud=True)
+        self.assertNotIn('tasks.py need', cloud)
+        self.assertIn('其余 2 条追加没带进来', cloud)
+        self.assertRegex(self.t.need_context_block(rec), r'其余 \d+ 条追加在 tasks\.py need 的全文里')
+
+    def test_an_unreadable_rules_snapshot_or_a_failed_package_write_is_logged_not_swallowed(self):
+        """根上的规矩快照读不成（文件坏了）：原件包照出，原因记进决策日志，不静默当没有快照。原件包写不成也是这样（回空路径、不拦开工）。"""
+        rec = self.pack(['把登录改成手机号'])
+        root = self.t.load(self.t.root_task(rec)['id'])
+        with open(os.path.join(self.t.tdir(root['id']), 'rules-snap.json'), 'w', encoding='utf-8') as f: f.write('{bad')
+        self.assertIn('把登录改成手机号', self.t.need_package_text(rec))
+        with mock.patch.object(self.t, 'need_package_text', side_effect=OSError('disk full')):
+            self.assertEqual(self.t.write_need_file(rec), '')
+        kinds = [d.get('kind') for d in self.e.decisions()]
+        self.assertIn('rules_snapshot_unreadable', kinds)
+        self.assertIn('need_package_failed', kinds)

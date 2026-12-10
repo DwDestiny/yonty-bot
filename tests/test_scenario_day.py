@@ -74,6 +74,11 @@ class Im:
     def inbox_texts(self):
         return [i['text'] for t in self.t.all_tasks() for i in self.t.inbox_items(t['id'])]
 
+    def claude_prompts(self):
+        """假 Claude 每次被叫起来时收到的提示，按先后。任务真跑是起子进程，它的记录在 fake-state 的 call*.json 里；
+        e.streams 只记主控、负责人对话轮那类进程内的模型调用，任务的第一条提示不在其中。"""
+        return [json.loads(p.read_text(encoding='utf-8'))['prompt'] for p in sorted(self.e.fake_state.glob('call*.json'), key=lambda p: int(p.stem[4:]))]
+
     def beat(self, n=2):
         """后台节拍：任务收尾、放行、投递。"""
         for _ in range(n):
@@ -692,6 +697,67 @@ class NeedAttributionDay(Day):
         self.say(f'/tree {self.t.ref(new)}')
         shown = [x for x in self.owner_saw()[n1:] if '主人原话' in x]
         self.assertTrue(shown and '验证码改用阿里云的（已作废' in shown[-1] and '移自' in shown[-1], json.dumps(self.owner_saw()[n1:], ensure_ascii=False))
+
+# ================= 十二、主人原话很长、追加很多、任务重做以后，干活的成员第一条提示里看得到主人首条原话（任务树 MR4） =================
+class LongWordsRedoDay(Day):
+    def block(self, prompt):
+        """第一条提示里的 [来龙去脉] 块：从标记起，到第一个空行或下一行“仓库：”止。"""
+        i = prompt.find('[来龙去脉]')
+        self.assertGreaterEqual(i, 0, '第一条提示里要有这一块：' + prompt[:600])
+        ends = [j for j in (prompt.find('\n\n', i), prompt.find('\n仓库：', i)) if j > i]
+        return prompt[i:min(ends)] if ends else prompt[i:]
+
+    def test_after_many_appends_and_a_redo_the_worker_sees_the_owners_first_words_in_its_first_prompt(self):
+        """来自：任务树约定 2.6、2.7 和主幕僚裁定（MR4 审查后 2）。审查发现：原话很长、沿途追加很多、任务重做以后，第一条提示里的 [来龙去脉]
+        让追加和报告先占预算，主人首条原话只剩前几十个字。这里走主人看得到的全过程：主人对负责人说一句很长的需求、又对着这件活追加很多句；
+        负责人派一件活、做完；主人 /task redo。重做出来的那件真开工：第一条提示里主人首条原话一字不少、排在重做报告前面，报告后面写明全文在哪，
+        整块不超过 2000 字；全文在它任务目录的 need.txt 里。"""
+        first = '把登录改成手机号，' + '验证码走阿里云、旧的账号密码入口都去掉，' * 12
+        self.turns([('好，交给负责人。', [(['handoff', '--to', LEAD, '--title', '登录改用手机号'], '')])])
+        self.say(first)
+        lead = next(t for t in self.lead_rounds() if (t.get('tree') or {}).get('root'))   # 这次转交出来的那一轮（在需求根下）
+        adds = [f'追加第{i + 1}句：错误提示全部用中文，' + '丁' * 40 for i in range(8)]
+        for x in adds: self.say(f'{self.t.ref(lead)} {x}')
+        more = [f'注册页也要用手机号，第{i + 1}次补充。' for i in range(4)]
+        for x in more: self.say(f'{LEAD}：{x}')
+        root = self.t.root_task(lead)
+        self.assertEqual([o['text'] for o in root['need']['origin']], [first] + more, '前提：首条和后补的 4 句记在这件需求上：' + self.table())
+        self.assertEqual([a['text'] for a in self.t.load(lead['id']).get('adds') or []], adds, '前提：对着这件活追加的 8 句记在它那一轮的沿途追加里：' + self.table())
+        _head, outs = self.lead_speaks(dispatch(self.e.repo, '改验证码', '把验证码接上，旧的账号密码入口都去掉。'))
+        self.assertTrue(outs and all('ok' in o for o in outs), outs)
+        self.script_reply(lead['id'], '好，已经安排下去了。')
+        self.assertEqual(self.run_task(lead)['status'], 'done', self.t.events(lead['id']))
+        self.beat(3)
+        sub = [t for t in self.t.all_tasks() if t.get('title') == '改验证码' and t.get('member') and t['member'] != LEAD]   # 需求根不挂成员，不算
+        self.assertEqual(len(sub), 1, self.table())
+        sub = self.t.load(sub[0]['id'])
+        self.assertEqual(sub['status'], 'running', '派出去的活后台开工' + self.table())
+        self.script_reply(sub['id'], '验证码接好了，旧入口去掉了。')
+        self.assertEqual(self.run_task(sub)['status'], 'done', self.t.events(sub['id']))
+        self.beat(3)
+        for woke in [x for x in self.lead_rounds() if x['status'] == 'running']:   # 下级的完成叫醒负责人：让它收完，腾出名额
+            self.script_reply(woke['id'], '收到。')
+            self.assertEqual(self.run_task(woke)['status'], 'done', self.t.events(woke['id']))
+        self.say(f'/task redo {self.t.ref(sub)}')
+        made = [t for t in self.t.all_tasks() if t.get('redo_of') == sub['id']]
+        self.assertEqual(len(made), 1, self.table())
+        made = self.t.load(made[0]['id'])
+        self.beat(3)
+        self.assertEqual(self.t.load(made['id'])['status'], 'running', '重做出来的那件要真开工：' + self.table())
+        self.script_reply(made['id'], '重做完了，这次全接上了。')
+        self.assertEqual(self.run_task(self.t.load(made['id']))['status'], 'done', self.t.events(made['id']))
+        calls = self.claude_prompts()
+        prompts = [s for s in calls if f'[长任务 {self.t.ref(made)}]' in s[:200]]
+        self.assertEqual(len(prompts), 1, '假 Claude 要收到这一件的第一条提示：' + json.dumps([s[:80] for s in calls], ensure_ascii=False))
+        head = self.block(prompts[0])
+        self.assertIn(first, head, '主人首条原话一字不少：' + head[:900])
+        self.assertLess(head.index(first), head.index('重做自 '), '首条排在重做报告前面')
+        self.assertIn('重做自 ' + self.t.ref(sub), head)
+        self.assertTrue(head.rstrip().endswith('全文在 tasks.py need 的末尾'), '重做那一行后面写明全文在哪：' + head[-200:])
+        self.assertLessEqual(len(head), 2000, '整块不超过 2000 字')
+        body = (self.e.inst / 'state' / 'tasks' / str(made['id']) / 'need.txt').read_text(encoding='utf-8')
+        for x in [first] + more + adds: self.assertIn(x, body, 'need.txt 里全文都在：' + x[:12])
+
 
 if __name__ == '__main__':
     unittest.main()
