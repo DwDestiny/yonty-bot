@@ -76,18 +76,31 @@ def upgrade_cgroup_in_instance(cg):
 
 
 
+def _upgrade_proc_chain(pid, limit=64):
+    """accept 当场读 /proc：祖先链，以及链上每个 pid 当时的启动时间。读不到的进程不留启动时间，判定时按证据不全处理。"""
+    ancestors, starts = [], {}
+    st = tasks._stat(pid)
+    if len(st) > 19: starts[pid] = st[19]
+    for _ in range(limit):
+        if len(st) <= 1: break
+        pp = int(st[1])
+        if pp <= 1: break
+        st = tasks._stat(pp)
+        if len(st) <= 19: break
+        ancestors.append(pp)
+        starts[pp] = st[19]
+    return ancestors, starts
+
+
 def upgrade_probe(pid):
-    """accept 当场留下的来访进程证据：pid 启动时间、cgroup、祖先链，以及按这份证据判出的任务/会话身份。
-    发完请求立刻退出的进程，到读请求时 /proc 可能已经没了；升级入口只信这份当场证据和办之前的复核。"""
-    facts = {"pid": pid, "start": "", "state": "", "cgroup": "", "ancestors": [], "hit": False, "sender": None, "me": None, "box": None, "in_instance": False}
+    """accept 当场留下的来访进程 /proc 证据：pid 启动时间、cgroup、祖先链及各祖先启动时间。
+    systemctl 和任务/会话身份判定都在这条连接自己的线程里做，不能让 accept 线程等用户级 systemd。"""
+    facts = {"pid": pid, "start": "", "state": "", "cgroup": "", "ancestors": [], "starts": {}, "in_instance": False}
     if not pid: return facts
     st = tasks._stat(pid)
     if len(st) > 19: facts.update(start=st[19], state=st[0])
     facts["cgroup"] = tasks._cgroup(pid)
-    facts["ancestors"] = tasks._ancestors(pid)
-    facts["hit"], facts["sender"] = tasks.unit_sender(pid, facts)
-    facts["me"] = br.ident_of(pid, facts)
-    facts["box"] = br.box_of(pid, facts)
+    facts["ancestors"], facts["starts"] = _upgrade_proc_chain(pid)
     facts["in_instance"] = br.upgrade_cgroup_in_instance(facts["cgroup"])
     return facts
 
@@ -129,6 +142,15 @@ def _upgrade_conn_open(conn):
     except (OSError, ValueError): return False
 
 
+def _upgrade_resolve(pid, probe, me=None):
+    """在连接线程里按 accept 当场那份 /proc 快照判任务/会话身份；systemctl 只在这里等，不进 accept 线程。"""
+    facts = dict(probe or {})
+    facts["hit"], facts["sender"] = tasks.unit_sender(pid, facts)
+    facts["me"] = me if me is not None else br.ident_of(pid, facts)
+    facts["box"] = br.box_of(pid, facts)
+    return facts
+
+
 def upgrade_local(pid, me, probe=None, conn=None):
     """本机命令行的服务通道入口：认得出是实例属主的本机终端才放行。证据不全、进程已退、连接提前断开，一律失败关闭；
     任务单元校验不过、bot 会话、实例自己的 cgroup，一律按沙箱拒。"""
@@ -136,14 +158,13 @@ def upgrade_local(pid, me, probe=None, conn=None):
     except OSError: return {"err": tasks.tr("upgrade.cli_owner_only")}
     if not pid or os.getuid() != owner_uid: return {"err": tasks.tr("upgrade.cli_owner_only")}
     probe = dict(probe) if probe and probe.get("pid") == pid else br.upgrade_probe(pid)
-    if me: probe["me"] = me
+    probe = _upgrade_resolve(pid, probe, me)
     reason = _upgrade_probe_reason(probe)
     if not reason:
         if conn is not None and not _upgrade_conn_open(conn): reason = "unknown"
         elif not _upgrade_pid_same(pid, probe): reason = "unknown"
     if not reason:
-        cur = br.upgrade_probe(pid)
-        if me: cur["me"] = me
+        cur = _upgrade_resolve(pid, br.upgrade_probe(pid), me)
         reason = "unknown" if cur.get("start") != probe.get("start") else _upgrade_probe_reason(cur)
     if not reason and conn is not None and not _upgrade_conn_open(conn): reason = "unknown"
     if reason == "sandbox": return {"err": tasks.tr("upgrade.cli_sandbox")}

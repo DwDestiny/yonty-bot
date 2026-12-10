@@ -4,7 +4,7 @@ Input:  test_accept_flow 的临时实例（Claude、systemd 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import importlib.util, json, os, subprocess, sys, time, unittest, uuid
+import importlib.util, json, os, subprocess, sys, threading, time, unittest, uuid
 from unittest import mock
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -262,6 +262,45 @@ class LocalUpgradeCommandTest(Base):
         self.assertEqual(p.returncode, 0, err)
         self.assertEqual(launched, [])
         self.assertEqual(self.upgrade_state(), {})
+
+    def test_slow_unit_show_in_one_connection_does_not_block_next_connection(self):
+        """回归：用户级 systemd 卡住时，任务单元的一条连接只占住它自己的线程；accept 不当场等 systemctl，后面的连接照常进线程。"""
+        self.start_ident()
+        unit = f'{self.t.SLUG}-task-1-7.service'
+        path = '/user.slice/user-1000.slice/user@1000.service/' + unit
+        cg = '0::' + path
+        entered, release = threading.Event(), threading.Event()
+        calls, lock = [], threading.Lock()
+
+        def slow_show(name):
+            with lock:
+                calls.append(name)
+                first = len(calls) == 1
+            if first:
+                entered.set()
+                release.wait(5)
+            return {}
+
+        def ask(out):
+            out.append(self.t.ask_bridge({'op': 'whoami'}, timeout=5))
+
+        first, second = [], []
+        with mock.patch.object(self.t, '_cgroup', return_value=cg), mock.patch.object(self.t, 'unit_show', side_effect=slow_show):
+            t1 = threading.Thread(target=ask, args=(first,), daemon=True)
+            t1.start()
+            self.assertTrue(entered.wait(3), '第一条连接没有走到 unit_show')
+            t2 = threading.Thread(target=ask, args=(second,), daemon=True)
+            t2.start()
+            try:
+                t2.join(2.5)
+                self.assertFalse(t2.is_alive(), '第一条连接等 systemctl 时，第二条连接没能进自己的线程办完')
+                self.assertTrue(second and isinstance(second[0], dict), second)
+            finally:
+                release.set()
+                t1.join(5)
+                t2.join(5)
+        self.assertTrue(first and isinstance(first[0], dict), first)
+        self.assertGreaterEqual(len(calls), 2)
 
     def test_service_unit_fallback_uses_unit_name_service_is_running_under(self):
         """service_name 装完后改过：正在跑的服务单元名从服务进程自己的 cgroup 取，cgroup 兜底仍认得出。"""

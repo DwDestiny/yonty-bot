@@ -113,13 +113,21 @@ def box_quiet(pid):
     return True, "记下了：这一轮不回话，回复留空。之后写的字也不发（4.2.3 起）：要说话就别跑 quiet。"
 
 
+def _fact_start(facts, pid):
+    """accept 快照里这个 pid 当时的启动时间；快照带了 starts 而查不到就是它当时已经不在。旧调用没快照时照原样现读 /proc。"""
+    if facts and "starts" in facts:
+        starts = facts.get("starts") or {}
+        return starts.get(pid) or starts.get(str(pid)) or ""
+    st = tasks._stat(pid)
+    return st[19] if len(st) > 19 else ""
+
+
 def box_of(pid, facts=None):
-    """来访进程属于哪一轮：沿父进程找 bridge 起的那个 claude 的登记。facts 是 accept 当场留下的祖先链，防止发完即退的进程到判定时已经消失。"""
+    """来访进程属于哪一轮：沿父进程找 bridge 起的那个 claude 的登记。facts 是 accept 当场留下的祖先链和启动时间，防止发完即退的进程到判定时已经消失。"""
     ancestors = facts["ancestors"] if facts and "ancestors" in facts else tasks._ancestors(pid)
     for a in [pid] + ancestors:
         with br.GRANTS_LOCK: g = br.GRANTS.get(a)
-        st = tasks._stat(a) if g else []
-        if g and len(st) > 19 and st[19] == g[0]: return g[1].get("box")
+        if g and _fact_start(facts, a) == g[0]: return g[1].get("box")
     return None
 
 
@@ -369,8 +377,7 @@ def ident_of(pid, facts=None):
     ancestors = facts["ancestors"] if facts and "ancestors" in facts else tasks._ancestors(pid)
     for a in [pid] + ancestors:
         with br.GRANTS_LOCK: g = br.GRANTS.get(a)
-        st = tasks._stat(a) if g else []
-        if not g or len(st) <= 19 or st[19] != g[0]: continue
+        if not g or _fact_start(facts, a) != g[0]: continue
         info = g[1]
         if info.get("task"):
             t = tasks.load(int(info["task"]))
@@ -642,7 +649,7 @@ def ident_serve(conn, probe=None):
             if not x: break
             buf += x
         req = json.loads(buf.decode() or "{}")
-        me = br.ident_of(pid) if pid else None
+        me = br.ident_of(pid, probe) if pid and req.get("op") != "upgrade" else None   # upgrade 在 upgrade_local 里判，免得同一条连接多等一遍 systemctl
         if req.get("op") == "whoami": out = {"sender": me}
         elif req.get("op") == "do":
             ok, msg = br.box_put(pid, str(req.get("text") or ""))
