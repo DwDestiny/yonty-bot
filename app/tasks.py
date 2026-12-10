@@ -681,6 +681,9 @@ def stream_finalize(tid):
         have = _stream_round_key(rec) in {_stream_round_key(x) for x in old.get("rounds") or []}
         if not (have and os.path.exists(gzpath)):
             old_gz = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
+            pre = _stream_merged(old, rec)   # 先落摘要再压大文件：中途断电重试能认出同一轮，不会把同一个 gzip 成员再接一遍
+            pre["gz_total"] = old_gz
+            fsio.write_json(spath, pre, 1)
             with open(path, "rb") as src, fsio.atomic_writer(gzpath, binary=True) as dst:
                 if old_gz:
                     with open(gzpath, "rb") as prev: shutil.copyfileobj(prev, dst, 1024 * 1024)   # 重做多轮：gzip 多成员接在后面，旧轮原文不丢
