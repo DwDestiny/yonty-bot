@@ -13,13 +13,9 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
 """
 import json, os, re, shlex, sys
 import hook_failclosed as _hook_failclosed
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-try:
-    import i18n
-except Exception:
-    i18n = None
-
 _hook_failclosed.install()
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import i18n
 
 data = json.load(sys.stdin)
 cmd = (data.get("tool_input") or {}).get("command", "")
@@ -51,10 +47,7 @@ def block(msg):
 
 def no_event_consume():
     """同一个应用同时只能有一个长连接收事件：成员或任务自己 consume 会随机抢走 bot 网关/接收进程的事件。"""
-    if i18n:
-        try: return i18n.tr(cfg.get("language", "zh"), "hook.no_event_consume")
-        except Exception: pass
-    return "Bot rule: lark-cli event consume is managed by the bot; use the bot messaging capability instead."
+    return i18n.tr(cfg.get("language", "zh"), "hook.no_event_consume")
 
 def _lex_shell(text):
     """shell 文本切成词和运算符：引号里的 |、;、空白不当分隔符；反斜杠换行先接起来。只取词形，不求值。"""
@@ -179,8 +172,8 @@ if scans_event_consumer(cmd):
 
 try:
     segments = _shell_segments(_strip_heredocs(_lex_shell(cmd)))
-except ValueError:
-    segments = []
+except ValueError as e:
+    sys.stderr.write(i18n.tr(cfg.get("language", "zh"), "hook.bad_shell") + "\n"); sys.exit(2)
 if not segments:
     segments = [shlex.split(x) if x.strip() else [] for x in re.split(r"\|\||&&|[|;\n]", cmd)]
 for words in segments:

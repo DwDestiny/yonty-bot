@@ -22,24 +22,22 @@ def feishu_transport():
 
 def _proc_entries():
     """Linux /proc 里的命令行和 cwd，只读。别的平台返回空：切换清场做不成也不影响正常启动。"""
-    try: names = os.listdir("/proc")
-    except OSError: return []
+    if os.name != "posix" or not os.path.isdir("/proc"): return []
     rows = []
-    for name in names:
+    for name in os.listdir("/proc"):
         if not name.isdigit(): continue
         pid = int(name)
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f: argv = [x.decode("utf-8", "replace") for x in f.read().split(b"\0") if x]
             cwd = os.readlink(f"/proc/{pid}/cwd")
-        except (OSError, UnicodeError): continue
+        except (FileNotFoundError, PermissionError): continue
         rows.append({"pid": pid, "argv": argv, "cwd": cwd})
     return rows
 
 
 def _instance_proc(row):
-    try: return os.path.realpath(row.get("cwd") or "") == os.path.realpath(br.ROOT)
-    except OSError: return False
-
+    cwd = row.get("cwd") or ""
+    return bool(cwd) and os.path.realpath(cwd) == os.path.realpath(br.ROOT)
 
 def _lark_consumer(row):
     argv = row.get("argv") or []
@@ -59,7 +57,7 @@ def _gateway_consumer(row):
 def _pid_running(pid):
     try:
         with open(f"/proc/{pid}/stat") as f: return f.read().split()[2] != "Z"
-    except OSError: return False
+    except FileNotFoundError: return False
 
 
 def stop_stale_feishu_transport(selected):
@@ -76,7 +74,8 @@ def stop_stale_feishu_transport(selected):
         while _pid_running(pid) and time.time() < end: time.sleep(0.05)
         if _pid_running(pid):
             try: os.kill(pid, signal.SIGKILL)
-            except OSError: pass
+            except ProcessLookupError: pass
+            except OSError as e: br.log.warning("stale %s transport %s kill failed: %s", br.channels.FEISHU, pid, e)
     if pids: br.log.warning("stopped stale %s %s transport pids=%s before starting %s", br.channels.FEISHU, "lark-cli" if selected == "gateway" else "gateway", pids, selected)
     return pids
 
@@ -117,29 +116,42 @@ def feishu_gateway_apps(log_errors=True):
     return out
 
 
+def _node_version():
+    """node 的真实路径、--version 输出和错误原因。版本探测失败不是猜一个版本，调用方按不可用处理。"""
+    exe = br.tasks.agents._exe("node")
+    if not exe: return "", "", "node not found"
+    try: r = subprocess.run([exe, "--version"], capture_output=True, text=True)
+    except OSError as e: return exe, "", str(e) or type(e).__name__
+    if r.returncode: return exe, "", (r.stderr or r.stdout or "exit " + str(r.returncode)).strip()[-200:]
+    return exe, (r.stdout or "").strip(), ""
+
+
 def feishu_gateway_node():
     """能跑网关的 node：找得到，而且主版本至少 18。版本输出读不出来按不能用算。"""
-    exe = br.tasks.agents._exe("node")
+    exe, version, _why = _node_version()
     if not exe: return ""
     cache = getattr(br, "feishu_gw_node_cache", None)
     if cache is None: cache = br.feishu_gw_node_cache = {}
     if exe in cache: return exe if cache[exe] else ""
-    try: r = subprocess.run([exe, "--version"], capture_output=True, text=True)
-    except Exception: return ""
-    m = re.match(r"v(\d+)(?:\.|$)", (r.stdout or "").strip()) if r.returncode == 0 else None
+    m = re.match(r"v(\d+)(?:\.|$)", version)
     ok = bool(m and int(m.group(1)) >= 18)
     cache.update({exe: ok})
     return exe if ok else ""
 
 
+def _gateway_lock(d):
+    """gateway 的 package-lock 内容；读不到或不是合法 JSON 时把原因一起返回，调用方按依赖不完整处理。"""
+    try:
+        with open(os.path.join(d, "package-lock.json"), encoding="utf-8") as f: return json.load(f), ""
+    except (OSError, ValueError) as e: return None, str(e) or type(e).__name__
+
+
 def feishu_gateway_deps_complete(d):
     """node_modules 依 package-lock 核完整：包里登记的每个生产依赖目录都有 package.json。只看 SDK 目录会把半装的依赖当成可用。"""
-    try:
-        with open(os.path.join(d, "package-lock.json"), encoding="utf-8") as f: lock = json.load(f)
-    except Exception: return False
+    lock, _why = _gateway_lock(d)
+    if not isinstance(lock, dict): return False
     keys = [k for k in (lock.get("packages") or {}) if k.startswith("node_modules/")]
     return bool(keys) and all(os.path.isfile(os.path.join(d, k, "package.json")) for k in keys)
-
 
 def feishu_gateway_available():
     """这个实例现在能不能用共享网关。依赖没装上、node 太旧、凭据没配齐，或连续急退已经降级，都退回旧的 lark-cli 传输。"""
@@ -292,7 +304,7 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
         if _after(args, "--idempotency-key"): cmd["uuid"] = _after(args, "--idempotency-key")
     elif args[:3] == ["im", "reactions", "create"] or ("reactions" in args and "create" in args):
         try: emoji = (json.loads(_after(args, "--data") or "{}").get("reaction_type") or {}).get("emoji_type") or ""
-        except ValueError: emoji = ""
+        except ValueError as e: return _cp(args, 1, "", tasks.tr("gateway.bad_json", error=str(e)))
         cmd = {"op": "react", "message_id": _after(args, "--message-id"), "emoji_type": emoji}
     elif len(args) >= 3 and args[0] == "api" and args[1] == "DELETE" and "/reactions/" in args[2]:
         mid, rid = "", ""
@@ -307,7 +319,7 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
         cmd = {"op": "messages_get", "message_ids": _after(args, "--message-ids")}
     elif len(args) >= 3 and args[0] == "api" and args[1] == "PATCH" and re.fullmatch(r"/open-apis/im/v1/messages/[^/]+", args[2]):
         try: content = (json.loads(_after(args, "--data") or "{}").get("content") or "")
-        except ValueError: content = ""
+        except ValueError as e: return _cp(args, 1, "", tasks.tr("gateway.bad_json", error=str(e)))
         cmd = {"op": "message_update", "message_id": args[2].rsplit("/", 1)[-1], "content": content}
     if cmd is None: return None
     ok, data, err = br.feishu_gateway_call(cmd, timeout=min(max(timeout, 5), 30))
@@ -386,6 +398,12 @@ def _gateway_fallback_to_lark_cli(stopping):
     br.feishu_loop(stopping)
 
 
+def _gateway_json_line(line):
+    """网关 stdout 的一行 JSON；坏行把原因一起返回，调用方写日志后跳过，不悄悄当没收到。"""
+    try: return json.loads(line), ""
+    except ValueError as e: return None, str(e) or type(e).__name__
+
+
 def feishu_gateway_loop(stopping):
     """共享飞书网关常驻：一个 Node 进程连配置里的全部应用；退出就隔一会儿重启。
     stdout 的到达顺序先放进一个 FIFO，唯一处理线程再逐个分发：/cancel、引用回复和入队前的同步分支也按这个顺序，不每条事件开线程。"""
@@ -430,8 +448,10 @@ def feishu_gateway_loop(stopping):
         for line in p.stdout:
             line = line.strip()
             if not line: continue
-            try: raw = json.loads(line)
-            except ValueError: continue
+            raw, bad_json = _gateway_json_line(line)
+            if bad_json:
+                br.log.warning("%s gateway bad json line: %s", br.channels.FEISHU, line[:300])
+                continue
             typ = raw.get("type")
             if typ in ("result", "error") and feishu_gateway_complete(raw): continue
             if typ == "ready":
