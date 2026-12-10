@@ -1466,6 +1466,8 @@ TEXT = {
     "tasks.turn_timeout": {"zh": "一轮超时（超过 {duration}）", "en": "a turn timed out (over {duration})"},
     "tasks.no_session_command": {"zh": "{agent} 没有可压缩的固定会话命令", "en": "{agent} has no fixed session command for compaction"},
     "tasks.default_resolve_error": {"zh": "缺省智能体没解析成", "en": "default agent resolution failed"},
+    "tasks.decide.stream_archive": {"zh": "任务日志压缩失败", "en": "task log compression failed"},
+    "tasks.decide.stream_sweep": {"zh": "任务日志压缩批失败", "en": "task log compression batch failed"},
     "tasks.timeout_none": {"zh": "没有可以接手的智能体，重跑会按 BLOCKED 交回。", "en": "No agent can take over, so the rerun will come back as BLOCKED."},
     "tasks.accept_not_done_notice": {"zh": "\n（独立验收未做：{why}。任务照常做，回报会醒目写明；这不等于验收通过。）\n", "en": "\n(Independent acceptance was not done: {why}. The task will still run and the report will say so clearly; this is not an acceptance pass.)\n"},
     "tasks.accept_not_done_note": {"zh": "；独立验收未做（{why}）", "en": "; independent acceptance was not done ({why})"},

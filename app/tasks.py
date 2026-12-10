@@ -727,7 +727,7 @@ def stream_sweep(limit=2, now=None):
         try:
             if stream_finalize(t["id"]): n += 1
             stream_clean(t["id"], now)
-        except Exception as e: decide("任务日志压缩失败", task=ref(t), why=f"{type(e).__name__}: {e}"[:300])
+        except Exception as e: decide(tr("tasks.decide.stream_archive"), task=ref(t), why=f"{type(e).__name__}: {e}"[:300])
         if n >= limit: break
     return n
 
@@ -747,7 +747,7 @@ def stream_sweep_bg(limit=2):
         return False
     def go():
         try: stream_sweep(limit)
-        except Exception as e: decide("任务日志压缩批失败", why=f"{type(e).__name__}: {e}"[:300])
+        except Exception as e: decide(tr("tasks.decide.stream_sweep"), why=f"{type(e).__name__}: {e}"[:300])
         finally:
             try: fcntl.flock(lockf, fcntl.LOCK_UN)
             finally: lockf.close()
