@@ -515,6 +515,7 @@ class LoopTest(Base):
         end(x, '没测成'); self.lead(f"[任务指令] {n['实测']} 接着测", x); tick(); self.assertEqual(launched, ['打包', '实测', '实测'])   # 发版没开工
         end(x, '测过了'); replies[:] = ['看过证据']; tick(); self.assertEqual(launched[-1], '发版')
         t.update(c['id'], status='waiting'); t.event(c['id'], 'question', '前置没满足'); replies[:] = [f"[挂起] {n['发版']} 等 PR 合并\n有意不回"]; tick()
+        self.e.drain()   # 回报进主控队列是异步的：等这一轮真办完再断言，不靠固定三拍碰巧够
         self.assertTrue(t.load(c['id'])['hold']); b.wait_watch(t.load(c['id']), time.time() + 9000)
         self.assertFalse([s for s in said if '没定下来' in s])
 
