@@ -17,7 +17,7 @@
 | `channels.feishu.transport` | `gateway` | 飞书传输。`gateway`：一个共享 Node 长连接进程收所有配置的飞书应用，发消息、回复、表情、历史和卡片回调也走它；`lark-cli`：旧方式，每个事件键一个 `lark-cli event consume`。同一应用任一时刻只有一种在收：服务换传输前会停掉本实例另一种接收进程 |
 | `channels.feishu.gateway_fallback` | `true` | 共享网关不在或依赖没装好时，发消息等命令退回 `lark-cli`。写 `false` 时网关不可用就直接失败，方便暴露问题 |
 | `channels.feishu.stream_reply` | `true` | 飞书聊天回复用 CardKit 流式卡片边写边出：智能体给出文本增量时按累积文本推送（约 300 毫秒或 80 字），结束先写最终全文再关流式；最终文字和非流式回复走同一套去 `@所有人`、截断和续发规则。智能体不给文本增量、网关不在或这里写 `false` 时退回原来的一次性文字回复 |
-| `channels.feishu.apps` | 主应用 | 交给共享网关的应用清单。每项写 `name`，再给 `app_id`/`app_secret` 或 `credentials`（相对路径按实例目录）；没写时默认 `[{"name":"main","credentials":"state/feishu-credentials.json"}]`。负责人自己的机器人也放这里，成员档案用 `feishu_app` 绑它的 `name`；群里同时有多个本实例机器人时，次要应用再写 `bot_open_id`（`scripts/ids.sh` 查），服务才分得清 @ 的是哪一个。凭据只经标准输入给网关，不写日志；同一应用不要超过 50 条长连接 |
+| `channels.feishu.apps` | 主应用 | 交给共享网关的应用清单。每项写 `name`，再给 `app_id`/`app_secret` 或 `credentials`（相对路径按实例目录）；没写时默认 `[{"name":"main","credentials":"state/feishu-credentials.json"}]`。负责人自己的机器人也放这里，成员档案用 `feishu_app` 绑它的 `name`；群里同时有多个本实例机器人时，次要应用再写 `bot_open_id`（用该应用凭据调官方 `/open-apis/bot/v3/info` 查），服务才分得清 @ 的是哪一个。凭据只经标准输入给网关，不写日志；同一应用不要超过 50 条长连接 |
 | `channels.wecom.enabled` | `false` | 收企业微信消息，见 [wecom.md](wecom.md) |
 | `channels.wecom.owner_userid` | 启用企微时必填 | 主人的企微 userid，从日志 `recv` 行看 |
 | `channels.wecom.credentials` | `wecom-cli` | 机器人凭证来源：`wecom-cli`（读 `wecom-cli auth init` 存的）或 JSON 文件路径 |
