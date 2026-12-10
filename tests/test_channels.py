@@ -254,6 +254,7 @@ class ChannelsTest(unittest.TestCase):
         self.assertIsNotNone(rs)
         final = '汉' * 8000   # 24KB UTF-8，超过一张卡片的保守上限
         self.assertTrue(rs.push('汉' * 100))
+        self.assertTrue(rs.push(final), '累积文本超过单张卡片时流式更新不能失败')
         out = rs.finish(final)
         self.assertTrue(out)
         pushes = [x['content'] for x in ops if x['op'] == 'stream_push']

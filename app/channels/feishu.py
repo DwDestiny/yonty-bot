@@ -53,7 +53,7 @@ class FeishuCardStream:
         self.host = channel.host
         self.stream_id = self.message_id = ""
         self.started = self.closed = self.failed = False
-        self.text, self.last_push = "", 0.0
+        self.text, self.last_push, self.raw_len = "", 0.0, 0
 
     def _call(self, cmd, timeout=15):
         try:
@@ -77,17 +77,20 @@ class FeishuCardStream:
         return bool(self.stream_id)
 
     def push(self, text, force=False):
-        """推一段累积文本。节流：距上次不到 300ms 且新增不到 80 字就先不推；force 用于收尾。"""
+        """推一段累积文本。节流：距上次不到 300ms 且新增不到 80 字就先不推；force 用于收尾。
+        累积文本超过单张卡片的保守上限时，卡片里先停在上限前；剩余部分收尾时按原回复路径续发。"""
         text = self.channel.limit(text or "")
         if self.failed or self.closed or not text: return not self.failed
         if not self._start(): return False
-        if text == self.text: return True
         now = time.monotonic()
-        if not force and now - self.last_push < self.THROTTLE_SECONDS and len(text) - len(self.text) < self.THROTTLE_CHARS:
+        if not force and now - self.last_push < self.THROTTLE_SECONDS and len(text) - self.raw_len < self.THROTTLE_CHARS:
             return True
-        ok, _ = self._call({"op": "stream_push", "stream_id": self.stream_id, "content": text}, timeout=10)
+        visible = self.parts(text)[0]
+        self.raw_len = len(text)
+        if visible == self.text: return True
+        ok, _ = self._call({"op": "stream_push", "stream_id": self.stream_id, "content": visible}, timeout=10)
         if not ok: return False
-        self.text, self.last_push = text, now
+        self.text, self.last_push = visible, now
         return True
 
     @classmethod
