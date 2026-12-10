@@ -44,8 +44,22 @@ function scrub(value) {
   return value;
 }
 
+let outputQueue = Promise.resolve();
+
+function writeNow(obj) {
+  const line = JSON.stringify(scrub(obj)) + '\n';
+  return new Promise((resolve) => process.stdout.write(line, resolve));
+}
+
 function writeLine(obj) {
-  process.stdout.write(JSON.stringify(scrub(obj)) + '\n');
+  // stdout 也排队：卡片事件为等同步应答晚一点写时，后到的事件和命令结果仍排在它后面。
+  outputQueue = outputQueue.then(() => writeNow(obj));
+  return outputQueue;
+}
+
+function writeEventLineAfter(obj, after) {
+  outputQueue = outputQueue.then(() => after).then(() => writeNow(obj));
+  return outputQueue;
 }
 
 function writeError(error, extra = {}) {
@@ -191,7 +205,7 @@ function makeEventDispatcher(app) {
         const card = immediateCard(rule.card);
         if (card) response.card = card;
         // 先让同步应答出去，再把事件交给 bot：延时更新按官方要求必须发生在应答之后。
-        setTimeout(() => writeLine(line), 0);
+        writeEventLineAfter(line, new Promise((resolve) => setTimeout(resolve, 0)));
         return response;
       }
       writeLine(line);

@@ -321,6 +321,44 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
 });
 
 
+
+test('卡片点击和后到消息按事件到达顺序写出', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const app = { name: 'alpha', app_id: ('cli_' + 'e'.repeat(16)), app_secret: 'sec_order_不要外泄' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [app] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready');
+  await fake.waitConnected(app.app_id);
+
+  for (let i = 0; i < 20; i += 1) {
+    const cardPush = fake.sendEvent(app.app_id, eventV2('card.action.trigger', {
+      operator: { open_id: 'ou_user' }, token: `tok_order_${i}`,
+      action: { tag: 'button', value: { n: i } },
+      context: { open_message_id: `om_card_order_${i}`, open_chat_id: 'oc_order' },
+    }, app.app_id, `evt_card_order_${i}`));
+    const msgPush = fake.sendEvent(app.app_id, eventV2('im.message.receive_v1', {
+      sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+      message: {
+        message_id: `om_order_${i}`, chat_id: 'oc_order', chat_type: 'p2p', message_type: 'text',
+        content: JSON.stringify({ text: `消息${i}` }), create_time: '1700000000000',
+      },
+    }, app.app_id, `evt_msg_order_${i}`));
+    await Promise.all([cardPush.response, msgPush.response]);
+  }
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_order_19');
+  await gw.waitLine((x) => x.type === 'event' && x.event_type === 'card.action.trigger' && x.event?.token === 'tok_order_19');
+  for (let i = 0; i < 20; i += 1) {
+    const cardAt = gw.lines.findIndex((x) => x.type === 'event' && x.event_type === 'card.action.trigger' && x.event?.token === `tok_order_${i}`);
+    const msgAt = gw.lines.findIndex((x) => x.type === 'event' && x.event?.message?.message_id === `om_order_${i}`);
+    assert.ok(cardAt >= 0 && msgAt >= 0, `第 ${i} 对事件都写出`);
+    assert.ok(cardAt < msgAt, `第 ${i} 对事件乱序：卡片行 ${cardAt}，消息行 ${msgAt}`);
+  }
+});
+
 test('长连接端点拒绝时网关报错退出，不留在假 ready 状态', { timeout: 5000 }, async (t) => {
   const fake = new FakeOpenPlatform();
   await fake.start();
