@@ -61,7 +61,10 @@ for seg in re.split(r"\|\||&&|[|;\n]", cmd):
         continue
     if is_help(seg):   # 看帮助不算办事
         continue
-    if re.search(r"\bevent\s+(consume|_bus)\b", seg, re.I):
+    try: toks = shlex.split(seg)
+    except ValueError: toks = []
+    consumer = any(toks[i].lower() == "event" and i + 1 < len(toks) and toks[i + 1].lower() in ("consume", "_bus") for i in range(len(toks)))
+    if consumer or (not toks and re.search(r"\bevent\s+(consume|_bus)\b", seg, re.I)):
         sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)
     if re.search(r"--as[ =]bot\b", seg):
         continue

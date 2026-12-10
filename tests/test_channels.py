@@ -608,7 +608,7 @@ class FeishuGatewayTest(unittest.TestCase):
 
     def test_hook_hard_blocks_lark_cli_event_consumers(self):
         e = Inst(self)
-        for cmd in ('lark-cli event consume im.message.receive_v1 --as bot', 'lark-cli event _bus --as bot'):
+        for cmd in ('lark-cli event consume im.message.receive_v1 --as bot', 'lark-cli event _bus --as bot', "lark-cli event 'consume' --as bot"):
             r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
             self.assertEqual(2, r.returncode, cmd)
             self.assertIn('不自己跑 lark-cli event consume', r.stderr)
