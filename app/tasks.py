@@ -31,8 +31,8 @@ X = os.path.expanduser
 SLUG = CFG.get("service_name") or "fcb-" + os.path.basename(ROOT)
 OWNER_NAME = CFG.get("owner_name", "主人")
 T = dict({"enabled": True, "root": "~/work/.bot-tasks", "approval_hours": 24, "heartbeat_min": 30,
-          # 资源：任务检查点按同类任务的实际花费估，主控可改，到了交回主控定（不是硬停）；订阅额度用得快先提醒主人，到 quota_pause 暂停
-          "budget_default": 20, "budget_factor": 1.5, "quota_alert": {"five_hour": 0.85, "five_hour_pace": 1.5, "seven_day_pace": 1.1, "plan_usd": 30}, "quota_pause": 0.95,
+          # 资源：普通任务没明写预算时检查点一律 budget_default，主控可改，到了交回主控定（不是硬停）；订阅额度用得快先提醒主人，到 quota_pause 暂停
+          "budget_default": 20, "quota_alert": {"five_hour": 0.85, "five_hour_pace": 1.5, "seven_day_pace": 1.1, "plan_usd": 30}, "quota_pause": 0.95,
           # 质量：多久没动静算卡住（进程还在吃 CPU 不算）、验证没过最多返工几次
           "stuck_min": 40, "verify_retries": 2, "verify_timeout_min": 20,
           # 等回复的任务最多挡同一件事的排队多久（分钟）：过了让排队的先跑，并提醒主控一次
@@ -886,7 +886,8 @@ def _escalation_budget(t, up, why, cost=0):
     """换高一档时的预算：主控估过的不动，否则至少抬到升档预算那一档的底（xhigh 再乘系数）。escalate 接手旧会话的传已经花掉的 cost；重做的新节点没花过。"""
     if team_lead_task(t): return lead_budget_reset(t)
     if (t.get("budget_why") or "").startswith("主控估"): return {}
-    nb = round(max(t.get("budget") or 0, cost + budget_basis(t.get("role"), MP["escalation_budget"]["model"])[0] * (MP["escalation_budget"]["xhigh_factor"] if up["effort"] == "xhigh" else 1)), 1)
+    step = float(T["budget_default"]) * (MP["escalation_budget"]["xhigh_factor"] if up["effort"] == "xhigh" else 1)
+    nb = round(max(t.get("budget") or 0, cost + step), 1)
     return {"budget": nb, "budget_why": tr("budget.why.auto_upgrade", why=why[:80], amount=nb)}
 
 
@@ -1040,11 +1041,8 @@ def hand_over(tid, why, out, text, ask=True):
                     + (f"之前收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
                     + f"验证命令：{t.get('verify')}\n" + (f"最近一次输出末尾：\n{out[-1500:]}\n" if out else "") + f"它的交接摘要：\n{note}\n")
         if team_lead_task(t): kw = lead_budget_reset(t)
-        elif (t.get("budget_why") or "").startswith("主控估"):
-            kw = {}
-        else:
-            nb, basis = budget_basis(t.get("role"), back["model"])
-            kw = {"budget": nb, "budget_why": tr("budget.why.handover", amount=nb, basis=basis)}
+        elif t.get("budget"): kw = {}
+        else: kw = {"budget": float(T["budget_default"]), "budget_why": tr("budget.basis.default")}
         t = _update_now(tid, agent=nxt, agent_req="", agent_out=t.get("agent_out") or ("switched" if ask or "（模型请求" in why or "（一轮" in why else "infra"), agent_why=why,
                    auto_model=builtin, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
                    session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover,
@@ -2374,7 +2372,7 @@ def create(**fields):
     if team_lead_task(fields):
         fields.pop("budget", None); fields.pop("budget_why", None)
     elif not fields.get("budget"):
-        fields["budget"], fields["budget_why"] = budget_basis(fields.get("role"), fields.get("model"))
+        fields["budget"], fields["budget_why"] = float(T["budget_default"]), tr("budget.basis.default")
     if fields.get("repo") and fields.get("origin") and fields.get("requester"):
         fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
     if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示

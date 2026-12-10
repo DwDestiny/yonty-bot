@@ -59,7 +59,6 @@
       "escalation_budget": {"model": "opus", "xhigh_factor": 2}
     },
     "budget_default": 20,
-    "budget_factor": 1.5,
     "quota_alert": {
       "five_hour": 0.85,
       "five_hour_pace": 1.5,

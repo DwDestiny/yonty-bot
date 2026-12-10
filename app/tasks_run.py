@@ -1093,8 +1093,8 @@ def _run(tid):
             prev = tk.load(tid).get("cost") or 0
             if total > prev: tk.spend_add(tid, total - prev)
             cost = round(max(prev, total), 3)
-            tk.update(tid, cost=cost)
-            if not tk.team_lead_task(tk.load(tid)) and "budget" in (final.get("subtype") or ""):   # 被检查点截停：交回主控定加不加，不是失败
+            cur = tk.update(tid, cost=cost)
+            if not tk.team_lead_task(cur) and "budget" in (final.get("subtype") or ""):   # 被检查点截停：交回主控定加不加，不是失败
                 tk.update(tid, status="waiting", checkpoint=True); tk.event(tid, "question", tk.checkpoint_text(tk.load(tid), cost, text))
                 return
             olds = tk.old_marks(tid, text, notes)
@@ -1109,7 +1109,7 @@ def _run(tid):
             hb = tk.handback_take(tid)   # 用命令交回的结局：总结换成交回的那段，服务补的话接在后面
             if hb: text = tk.handback_text(hb, text)
             review_body = text   # 评审任务（9.2）：评审意见就是交回的正文，下面服务补的话不进评论
-            if not tk.team_lead_task(t) and cost > budget: text += f"\n\n（这一轮做完时已用 {cost} 美元当量，超过派活时的估计 {budget}。）"
+            if not tk.team_lead_task(cur) and cost > budget: text += f"\n\n（这一轮做完时已用 {cost} 美元当量，超过派活时的估计 {budget}。）"
             unf = tk.inbox_unfetched(tid, "指令")
             if unf:   # 收尾时还有没取的指令：不收“完成”，只带编号提示续跑（正文由任务自己取），最多 2 次
                 late += 1

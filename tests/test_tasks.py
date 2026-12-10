@@ -1286,15 +1286,14 @@ class TaskTest(unittest.TestCase):
         self.t.inbox_add(n, '小王', True, '继续，预算加到 50')
         self.assertNotIn('budget', self.t.load(n))
 
-    def test_budget_basis_from_history(self):
-        amt, why = self.t.budget_basis('排查', 'haiku')
-        self.assertEqual(amt, self.t.T['budget_default']); self.assertIn('默认', why)
-        for c in (4, 6, 8):
+    def test_default_checkpoint_does_not_follow_similar_history(self):
+        """没明写预算的普通任务一律用默认检查点：同类任务的历史花费不再抬高或压低它。"""
+        for c in (0.4, 0.7, 0.9):
             self.t.update(self.new_task(role='排查', model='haiku', status='done'), cost=c)
-        amt, why = self.t.budget_basis('排查', 'haiku')
-        self.assertEqual(amt, 9.0); self.assertIn('中位数 6.0', why)
-        n = self.new_task(role='排查', model='haiku')                   # 派活没写预算：按历史估
-        self.assertEqual(self.t.load(n)['budget'], 9.0)
+        n = self.new_task(role='排查', model='haiku')
+        t = self.t.load(n)
+        self.assertEqual(t['budget'], float(self.t.T['budget_default']))
+        self.assertIn('默认检查点', t['budget_why']); self.assertNotIn('中位数', t['budget_why'])
 
     def test_roles_and_directive_fields(self):
         rs = self.t.roles()
@@ -2574,9 +2573,10 @@ class ModelPolicyTest(unittest.TestCase):
         self.assertEqual(t.pick_model('', 'npm test', '', 'sonnet', 'high', True), {'model': 'sonnet', 'effort': 'high', 'auto_model': False})
 
     def test_escalation_budget_follows_the_configured_factor(self):
-        """MR-A2 句 5：升档到 xhigh 时预算按配置的倍数算；xhigh_factor 从 2 改成 1 后，不比普通的 opus 升档多乘 2。"""
+        """升档到 xhigh 时预算按配置的倍数算；同类旧活的花费中位数不再压低它。"""
         def budgets(factor):
             e = Inst(self, cfg_patch=None if factor is None else (lambda c: c['tasks'].update(model_policy={'escalation_budget': {'model': 'opus', 'xhigh_factor': factor}})))
+            for cost in (1, 2): e.task(title='便宜的同类旧活', status='done', cost=cost, role='开发', model='opus')
             out = []
             for model in ('opus', 'sonnet'):   # opus medium 升到 xhigh；sonnet medium 升到 opus medium
                 x = e.task(title=f'升档 {model} {factor}', budget=10, budget_why='测试', cost=9, model=model, effort='medium', verify='true')
@@ -2601,7 +2601,7 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         x = e.task(title='检查点说明')
         text = e.t.budget_snapshot_text(e.t.load(x['id']))
         self.assertIn('检查点：20 美元当量', text)
-        self.assertIn('还没有同类任务的记录，先用默认值', text)
+        self.assertIn('没人明确写预算，用默认检查点', text)
         self.assertIn('累计花费到这个数时停下', text)
         self.assertIn(f"{e.t.ref(x)} 预算加到 30", text)
         info = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
@@ -2609,6 +2609,17 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         approval = e.t.budget_snapshot_text(e.t.load(x['id']), approval=True)
         self.assertIn(text, approval)
         self.assertIn('形成花钱上限', approval)
+
+    def test_team_lead_snapshot_says_no_per_task_checkpoint(self):
+        """负责人任务的 /task info 和同事审批快照不给检查点金额：只说花费照记、账号级额度照管。"""
+        e = Inst(self)
+        lead = e.t.members.lead_of(e.t._me(), 'proj')
+        x = e.task(title='负责人检查点说明', member=lead['name'], thing='平台', budget=3, budget_why='测试')
+        text = e.t.budget_snapshot_text(e.t.load(x['id']))
+        self.assertIn('不设单任务检查点', text)
+        self.assertNotIn('检查点：', text); self.assertNotIn('预算加到', text)
+        info = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
+        self.assertIn(text, info)
 
     def test_legacy_empty_budget_why_is_reported_as_unrecorded(self):
         """旧任务的 budget_why 是空：/task info 不拿现在的历史现算一个和金额对不上的依据，照实写没记录。"""
@@ -2624,17 +2635,15 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         self.assertIn('这个检查点的依据没记录', info)
         self.assertNotIn('中位数', info)
 
-    def test_english_instance_budget_basis_is_english(self):
-        """英文实例：检查点依据（没记录的默认句、同类中位数句、没分角色的标签）都走 i18n，不露中文。"""
+    def test_english_instance_default_checkpoint_basis_is_english(self):
+        """英文实例：默认检查点依据走 i18n，不露中文，也不再提同类中位数。"""
         e = Inst(self, lambda c: c.__setitem__('language', 'en'))
-        n, basis = e.t.budget_basis('产品', 'sonnet')
-        self.assertIn('no record of similar tasks', basis)
-        self.assertNotRegex(basis, r'[\u4e00-\u9fff]')
         for c in (2.0, 4.0): e.task(title='done', status='done', cost=c, role='', model='sonnet')
-        n, basis = e.t.budget_basis('', 'sonnet')
+        x = e.task(title='checkpoint basis', role='', model='sonnet')
+        basis = e.t.load(x['id'])['budget_why']
+        self.assertIn('default checkpoint', basis)
         self.assertNotRegex(basis, r'[\u4e00-\u9fff]')
-        self.assertIn('median', basis)
-        self.assertIn('no role', basis)
+        self.assertNotIn('median', basis)
 
     def test_budget_why_identifies_manual_continue_and_escalation(self):
         e = Inst(self)
