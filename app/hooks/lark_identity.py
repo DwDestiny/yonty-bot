@@ -239,21 +239,87 @@ def _pipelines(toks):
     return pipes
 
 
+def _decode_backslash_escapes(text):
+    """printf 格式串和 echo -e 会解释的转义先还原；不认识的序列保留反斜杠。"""
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text):
+            esc, i = _ansi_c_escape(text, i + 1)
+            out.append(esc)
+        else:
+            out.append(text[i]); i += 1
+    return "".join(out)
+
+
+def _unwrap_command(words):
+    """timeout/env/nice/nohup/setsid/command/exec 这层包装剥掉，返回真正要执行的命令词。"""
+    w = list(words)
+    for _ in range(8):
+        while w and re.match(r"^[A-Za-z_]\w*=", w[0]): w.pop(0)
+        if not w: return []
+        base = os.path.basename(w[0])
+        if base in ("nohup", "setsid", "command", "exec"):
+            w.pop(0); continue
+        if base == "timeout":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-k", "-s", "--kill-after", "--signal") and rest: rest.pop(0)
+            if rest: rest.pop(0)   # timeout 的时长
+            w = rest; continue
+        if base == "env":
+            rest = w[1:]
+            while rest:
+                if rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string") and rest: rest.pop(0)
+                elif re.match(r"^[A-Za-z_]\w*=", rest[0]): rest.pop(0)
+                else: break
+            w = rest; continue
+        if base == "nice":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-n", "--adjustment") and rest: rest.pop(0)
+            w = rest; continue
+        break
+    return w
+
+
+def _shell_receiver(words):
+    """管道/进程替换接收端（可带包装词）是不是 bash/sh/dash。"""
+    w = _unwrap_command(words)
+    return bool(w) and os.path.basename(w[0]) in ("bash", "sh", "dash")
+
+
 def _producer_payloads(words):
-    """echo/printf/cat 这类生产者写进 stdout 的候选文本：空格和换行两种拼法都看，覆盖多个参数拼出一条命令。"""
+    """生产者写进 stdout 的候选文本。echo/printf 先按它们自己解释的转义还原；cat/here-string 保留两种拼法。"""
     if len(words) < 2: return []
     parts = [x for x in words[1:] if x]
+    if not parts: return []
+    cmd = os.path.basename(words[0])
+    if cmd == "echo":
+        args, decode = list(parts), False
+        while args and re.fullmatch(r"-[neE]+", args[0]):
+            decode = decode or "e" in args.pop(0)[1:]
+        text = " ".join(args) + "\n"
+        return [_decode_backslash_escapes(text) if decode else text]
+    if cmd == "printf":
+        return [_decode_backslash_escapes(" ".join(parts))]
     return [x for x in (" ".join(parts), "\n".join(parts)) if x]
 
 
 def _pipe_consumer(toks, depth):
     """stdout 喂给 bash/sh/dash 时，左边生产者的参数不是普通文字，是会执行的 shell 文本。"""
     if depth >= 8: return True
-    shells = ("bash", "sh", "dash")
     for pipe in _pipelines(toks):
         for idx, seg in enumerate(pipe):
-            if not seg or idx == 0 or os.path.basename(seg[0]) not in shells: continue
+            if not seg or idx == 0 or not _shell_receiver(seg): continue
             for src in pipe[:idx]:
+                producer = os.path.basename(src[0]) if src else ""
+                if producer not in ("echo", "printf", "cat"):
+                    hint = _probe_shell_text("\n".join(src[1:])).lower()
+                    if re.search(r"\blark-cli\b", hint) and re.search(r"\bevent\b", hint): return True   # awk/python/perl 这类输出没法静态求值；喂给 shell 且文本沾边就失败关闭
                 for text in _producer_payloads(src):
                     if scans_event_consumer(text, depth + 1): return True
     return False
@@ -263,14 +329,14 @@ def _process_substitution_consumer(toks, depth):
     """bash < <(echo '…') 把生产者输出当 bash 的标准输入；目标真是 shell 时扫生产者参数。"""
     if depth >= 8: return True
     shells = ("bash", "sh", "dash")
-    for i in range(len(toks) - 2):
-        if toks[i] != ("o", "<") or toks[i + 1] != ("o", "<") or toks[i + 2] != ("o", "("): continue
+    for i in range(len(toks) - 1):
+        if toks[i] != ("o", "<") or toks[i + 1] != ("o", "("): continue
         before = []
         for kind, text in reversed(toks[:i]):
             if kind == "o" and text in (";", "\n", "&", "|", "&&", "||", "|&", "(", ")", "{", "}"): break
             if kind == "w": before.append(text)
-        if not any(os.path.basename(x) in shells for x in before): continue
-        depth_par, inner, j = 1, [], i + 3
+        if not any(os.path.basename(x) in shells or x in ("source", ".") for x in before): continue
+        depth_par, inner, j = 1, [], i + 2
         while j < len(toks) and depth_par:
             kind, text = toks[j]
             if kind == "o" and text == "(": depth_par += 1
@@ -286,7 +352,7 @@ def _process_substitution_consumer(toks, depth):
 
 def _event_consumer(words):
     raw_low = [x.lower() for x in words]
-    low = [x.replace(_ARITH_MARK, "") for x in raw_low]
+    low = [_probe_shell_text(x.replace(_ARITH_MARK, "")).lower() for x in words]
     has_lark = any(os.path.basename(x) == "lark-cli" for x in low)
     if has_lark and any(low[i] == "event" and i + 1 < len(low) and low[i + 1] in ("consume", "_bus") for i in range(len(low))): return True
     return any(_ARITH_MARK + "$((" in raw and "lark-cli" in clean and re.search(r"\bevent\s+(consume|_bus)\b", clean)
