@@ -211,8 +211,13 @@ def _message_shape(m, history=False):
                message_type=m.get("message_type") or m.get("msg_type"), content=_content_text(content), create_time=ts,
                sender={"id": sid, "name": sender.get("name") or sid, "sender_type": sender.get("sender_type") or "user"})
     if isinstance(m.get("mentions"), list):
-        out["mentions"] = [{"id": (x.get("id") or (x.get("id") or {}).get("open_id") if isinstance(x.get("id"), dict) else x.get("id")) or x.get("open_id"),
-                            "name": x.get("name") or ""} for x in m["mentions"] if isinstance(x, dict)]
+        mentions = []
+        for x in m["mentions"]:
+            if not isinstance(x, dict): continue
+            mid = x.get("id")
+            if isinstance(mid, dict): mid = mid.get("open_id")
+            mentions.append({"id": mid or x.get("open_id"), "name": x.get("name") or ""})
+        out["mentions"] = mentions
     return out
 
 
