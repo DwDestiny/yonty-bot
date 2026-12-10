@@ -1065,6 +1065,7 @@ TEXT = {
     "members.feishu_app_owner_only": {"zh": "绑定飞书机器人只能主人改。", "en": "Only the owner can change the Feishu bot binding."},
     "members.feishu_app_unknown": {"zh": "没有飞书应用 {app}：config 里配的是 {apps}。", "en": "No Feishu app {app}: configured apps are {apps}."},
     "members.feishu_app_taken": {"zh": "飞书应用 {app} 已经绑给 {member}。", "en": "Feishu app {app} is already bound to {member}."},
+    "ops.member.feishu_app": {"zh": "绑定的飞书机器人应用名（config channels.feishu.apps 里的 name）；写 无/默认 解绑。只有主人这条链能改", "en": "Feishu bot app name to bind (a name in config channels.feishu.apps); use 无/默认 to unbind. Only the owner chain can change it"},
     "members.lead": {"zh": "，主负责人", "en": ", project lead"},
     "members.lines": {"zh": "，线：{lines}", "en": ", lines: {lines}"},
     "members.no_intro": {"zh": "（没写介绍）", "en": "(no introduction yet)"},
