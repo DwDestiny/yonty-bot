@@ -129,6 +129,8 @@ class RegistryTest(unittest.TestCase):
         got = p.commit_ci(ref, sha, '1.2.0', fetcher(red)); self.assertEqual((got['state'], got['source']), ('red', 'ci'))
         pending = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'ci', 'status': 'in_progress'}]})
         self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(pending))['state'], 'unknown')
+        legacy_pending = dict(green, status={'state': 'pending', 'statuses': [{'state': 'pending'}]})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(legacy_pending))['state'], 'unknown')
         rel = {'tags': [{'name': 'v1.2.0', 'commit': {'sha': sha}}], 'release': {'tag_name': 'v1.2.0'}, 'checks': {'total_count': 0, 'check_runs': []}, 'status': {}}
         got = p.commit_ci(ref, sha, '1.2.0', fetcher(rel)); self.assertEqual((got['state'], got['source']), ('green', 'release'))
         def broken(url): raise OSError('offline')

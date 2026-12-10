@@ -163,7 +163,9 @@ class GitHubPlatform(Platform):
         state = (combined or {}).get("state") if isinstance(combined, dict) else ""
         if state in ("failure", "error"): return {"state": "red", "detail": "commit status " + state, "source": "ci"}
         total = (checks or {}).get("total_count", len(runs)) if isinstance(checks, dict) else 0
-        if runs and total == len(runs) and all(x.get("status") == "completed" and x.get("conclusion") in ("success", "neutral", "skipped") for x in runs):
+        statuses = (combined or {}).get("statuses") if isinstance(combined, dict) else []
+        legacy_done = not statuses or state == "success"
+        if runs and total == len(runs) and legacy_done and all(x.get("status") == "completed" and x.get("conclusion") in ("success", "neutral", "skipped") for x in runs):
             return {"state": "green", "detail": str(len(runs)) + " check runs", "source": "ci"}
         if state == "success" and not runs: return {"state": "green", "detail": "commit status success", "source": "ci"}
         why = "; ".join(errors) or ("checks incomplete" if runs else "no successful CI or release proof")
