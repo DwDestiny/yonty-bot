@@ -822,8 +822,8 @@ def shell_box_env(t, sbox):
 
 def shell_boundary_gate(t):
     """开工前的 shell 边界闸门（P1b MR6）。返回 (说给主人的原因, 现在的任务记录, 交给钩子的改写箱)，原因是空串就通过。
-    带读边界又给了 shell 的权限范围、这家靠钩子改写 shell（agy、Devin）：先过 agents.shell_boundary_precheck——真 bwrap 按 shell_box（同一份范围派生、
-    不放实例目录）起一个壳；agy 这一轮是 ACP 时再核 stream-json 的启动面，过了这件任务从这一轮起走 stream-json（任务记录的 agy_transport）。
+    带读边界又给了 shell 的权限范围、这家靠钩子改写 shell（agy、Devin）：先过 agents.shell_boundary_precheck——真 bwrap 按这份范围在箱里跑一条命令，
+    改写箱（shell_box：同一份范围派生、不放实例目录）也要搭得出来；agy 这一轮是 ACP 时再核 stream-json 的启动面，过了这件任务从这一轮起走 stream-json（任务记录的 agy_transport）。
     预检不过：不开工、不起智能体进程，原因码 SHELL_BOUNDARY_UNSUPPORTED。默认范围、没有读边界的范围、进程本来就在沙箱里的家不过这道闸门。"""
     ag = tk.agent_of(t)
     if not getattr(ag, "shell_rewrite", False) or not tk.member_perm_scope(t) or not agents.shell_boundary_scope(tk._scope(t)): return "", t, None
@@ -831,7 +831,7 @@ def shell_boundary_gate(t):
     if not sbox:
         why = tk.tr("agents.shell_box_probe_failed", label=ag.label, why=tk.box_why(t))
         return tk.switch_refused(t, "SHELL_BOUNDARY_UNSUPPORTED", why, ag.name), t, None
-    why = agents.shell_boundary_precheck(tk._me(), ag, t, sbox, getattr(tk, "LANG", "zh"))
+    why = agents.shell_boundary_precheck(tk._me(), ag, t, getattr(tk, "LANG", "zh"))
     if why: return tk.switch_refused(t, "SHELL_BOUNDARY_UNSUPPORTED", why, ag.name), tk.load(t["id"]) or t, None
     return "", tk.load(t["id"]) or t, sbox
 

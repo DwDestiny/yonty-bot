@@ -705,7 +705,7 @@ def needs_shell_box():
     """这份范围要不要 shell 读边界（P1b MR6）：非 Claude、不是定时运行、带读边界并且给了 shell.exec。默认范围、只为搭沙箱的范围、形状不对的不要。"""
     if not harness or sched or sc.get("profile") == "default" or sc.get("caps") == "*": return False
     try: caps = set(scope_caps(sc))
-    except ValueError: return False
+    except ValueError: return True   # 范围的能力读不出：按要边界算（失败关闭），下面的能力白名单同样什么都不放
     return "shell.exec" in caps and bool(sc.get("profile") == "scoped" or sc.get("enforce_read") or sc.get("read"))
 
 

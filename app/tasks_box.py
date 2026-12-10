@@ -286,16 +286,16 @@ def attach_stage(t):
     finally: os.close(rfd)
 
 
-def sandbox(t):
+def sandbox(t, inst=True):
     """定时运行的沙箱，验证命令也在里面跑：整机只读，家目录、/tmp、/run/user 盖掉，只放回该看的（实例目录按白名单、仓库、
     范围-读、PATH、Claude 自己），可写的只有工作树（独立的 clone）、本任务的发件箱、本任务自己的会话记录目录（加 ~/.claude.json 的副本）。
     投递、动作、设备租约、收件箱回执都写进发件箱，服务在箱外按范围校验后执行。私密路径和凭据最后盖。
     不是定时任务返回 []；要沙箱却做不到返回 None，原因在 box_why(t)。
     沙箱开不开看范围种类，不只看有没有范围文件（P1b MR3）：默认成员的默认范围没有成员级读边界，在 Claude 下不套 bwrap（跟没有范围时一样）；
-    别家的智能体本来就在沙箱里跑，带着默认范围照样搭。"""
+    别家的智能体本来就在沙箱里跑，带着默认范围照样搭。inst=False 是钩子改写 shell 进的箱（shell_box）：不放实例目录。"""
     if not t.get("scope"): return []
     if not tk.agent_of(t).boxed and tk.default_scope(t): return []
-    try: return tk._sandbox(t)
+    try: return tk._sandbox(t, inst)
     except (RuntimeError, OSError, ValueError) as e:
         tk.BOX_WHY[t["id"]] = str(e); return None
 
@@ -306,10 +306,8 @@ def box_why(t): return tk.BOX_WHY.get(t["id"]) or "本机没有 bwrap 或范围�
 def shell_box(t):
     """钩子改写 shell 进的箱（P1b MR6）：和这一轮的沙箱由同一份范围派生（仓库、工作树、范围-读、PATH、运行时、私密路径和凭据照样盖），
     但不放实例目录：state、logs、config.json 在这个箱里一概看不到。跟服务说话的通道命令（tasks.py handback 这类）不改写，照旧在箱外跑。
-    搭不成返回 None，原因在 box_why(t)。"""
-    try: return tk._sandbox(t, inst=False)
-    except (RuntimeError, OSError, ValueError) as e:
-        tk.BOX_WHY[t["id"]] = str(e); return None
+    搭不成和 sandbox 走同一条失败路径：返回 None，原因在 box_why(t)。"""
+    return tk.sandbox(t, inst=False)
 
 
 def _sandbox(t, inst=True):

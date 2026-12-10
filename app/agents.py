@@ -1931,34 +1931,32 @@ AGY_STREAM_FLAGS = ("--input-format", "--output-format", "--dangerously-skip-per
 
 def scope_caps_of(sc):
     """一份范围文件给出的原子能力，跟钩子（scope_guard.scope_caps）同一个口径：v2 按冻结词表展开，旧的 tools 精确翻译。
-    默认范围和只为搭沙箱的范围返回 None（它们不是工具白名单）；形状不对、读不出是空列表。"""
-    if not isinstance(sc, dict): return []
+    默认范围和只为搭沙箱的范围返回 None（它们不是工具白名单）；范围形状不对、读不出能力就抛 ValueError，调用方按更窄处理，不换成空列表接着跑。"""
+    if not isinstance(sc, dict): raise ValueError("scope is not an object")
     if sc.get("profile") == "default" or sc.get("caps") == "*" or sc.get("box_only") is True: return None
     if sc == {"read": [], "actions": [], "devices": []}: return None
-    try:
-        if "caps" in sc: return permcaps.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
-        if "tools" in sc:
-            caps = permcaps.translate_legacy_tools(sc["tools"] if isinstance(sc["tools"], list) else [])
-            if sc.get("mcp") and "mcp.use" not in caps: caps.append("mcp.use")
-            return caps
-    except ValueError:
-        return []
-    return []
+    if "caps" in sc: return permcaps.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
+    if "tools" in sc:
+        caps = permcaps.translate_legacy_tools(sc["tools"])
+        if sc.get("mcp") and "mcp.use" not in caps: caps.append("mcp.use")
+        return caps
+    raise ValueError("permission scope has neither caps nor tools")
 
 
 def shell_boundary_scope(sc):
     """这份权限范围要不要 shell 读边界（P1b MR6）：带读边界（profile scoped、旧的 enforce_read、或 read 名单非空）并且给了 shell.exec。
-    默认范围没有成员级读边界，不算；只为搭沙箱的空范围不算；读不出、形状不对按不要算，由别的闸门（沙箱搭不成、钩子失败关闭）拦。"""
-    return isinstance(sc, dict) and "shell.exec" in (scope_caps_of(sc) or []) and bool(
-        sc.get("profile") == "scoped" or sc.get("enforce_read") or sc.get("read"))
+    默认范围没有成员级读边界，不算；只为搭沙箱的空范围不算；范围读不出能力按要算（失败关闭：钩子那边读到同样的范围也是什么都不放）。"""
+    try: caps = scope_caps_of(sc) or []
+    except ValueError: return isinstance(sc, dict)
+    return "shell.exec" in caps and bool(sc.get("profile") == "scoped" or sc.get("enforce_read") or sc.get("read"))
 
 
 def pi_launch_tools(sc):
     """Pi 启动参数 --tools 按范围编译（P1b MR6）。bash 永远在、在最前：它是服务通道（python3 实例/tasks.py handback 这类）的运输工具，
     不等于给了 shell，普通命令由钩子按范围拦；read/write/edit 只在范围给了对应能力时才给。
     没有范围、默认范围、只为搭沙箱的范围照旧四个（旧版本、文档和测试都按 bash,read,write,edit 认）。"""
-    if scope_caps_of(sc) is None: return list(PI_ORDER)
     caps = scope_caps_of(sc)
+    if caps is None: return list(PI_ORDER)
     return [n for n in PI_ORDER if n == "bash" or permcaps.capability_of("pi", n) in caps]
 
 
@@ -2132,8 +2130,8 @@ class Pi:
         if not t.get("scope") or t.get("box_scope") or t.get("scope_profile") == "default": return list(PI_ORDER)
         try:
             with open(t["scope"]) as f: sc = json.load(f)
-        except (OSError, ValueError): return ["bash"]
-        return pi_launch_tools(sc)
+            return pi_launch_tools(sc)
+        except (OSError, ValueError): return ["bash"]   # 范围读不出、形状不对：只给服务通道（钩子读到同样的范围也是什么都不放）
 
     def command(self, tk, t, prompt, resume, fork, box):
         """沙箱里跑 pi --mode json。提示走标准输入，不进命令行。同一个 --session-id：有就接着，没有就新开。"""
@@ -3727,25 +3725,21 @@ def shell_boundary_ok(cls, conf, lang="zh"):
     """这家能不能保证范围的 shell 边界（带读边界、又要跑 shell 的任务，shell 命令不能越出读边界）。能返回空串，不能返回原因。
     只认真实进程隔离：Claude 的 scoped 任务由服务沙箱给边界，Pi 整个进程进 bwrap，ZCode 按设计在沙箱内执行；agy 和 Devin 的本机进程不进 bwrap，
     P1b MR6 起它们的 shell 命令由钩子改写进服务按同一份范围搭的 bwrap（声明在 shell_rewrite；开工前还有一道真 bwrap 预检，tasks_run.shell_boundary_gate），
-    本机没有 bwrap 就保证不了。agy 配的是 ACP：它改不了参数，能不能接看 stream-json 启动面预检，过了的活开工时改走 stream-json（记在任务记录的 agy_transport），
+    本机没有 bwrap 时开工前的预检搭不出箱，同样不开工。agy 配的是 ACP：它改不了参数，能不能接看 stream-json 启动面预检，过了的活开工时改走 stream-json（记在任务记录的 agy_transport），
     过不了按 SHELL_BOUNDARY_UNSUPPORTED 拒。没声明 shell_rewrite 的新 harness 一律按不能接。"""
     if cls.name in ("claude", "pi", "zcode"): return ""
     if not getattr(cls, "shell_rewrite", False): return tr("agents.shell_boundary_unsupported", lang)
-    if not shutil.which("bwrap"): return tr("agents.shell_boundary_no_bwrap", lang)
     if cls.name == "agy" and (conf or {}).get("transport") == "acp": return agy_stream_precheck(cls(conf), lang)
     return ""
 
 
-def shell_boundary_precheck(tk, ag, t, box, lang="zh"):
-    """开工前的 shell 边界预检（P1b MR6）：带读边界又给了 shell 的权限范围在 agy/Devin 上，真 bwrap 按这一份范围起一个壳，起得来硬边界才算可用；
-    agy 这一轮是 ACP 时再核 stream-json 的启动面（agy_stream_precheck），过了就把这件任务改走 stream-json，记在任务记录的 agy_transport。
-    返回说给主人的原因，空串是通过。这里不起任何智能体任务。"""
+def shell_boundary_precheck(tk, ag, t, lang="zh"):
+    """开工前的 shell 边界预检（P1b MR6）：带读边界又给了 shell 的权限范围在 agy/Devin 上，真 bwrap 按这一份范围在箱里跑一条命令（clone_git：开工用的同一个
+    登记入口），跑不出来硬边界就不算可用；agy 这一轮是 ACP 时再核 stream-json 的启动面（agy_stream_precheck），过了就把这件任务改走 stream-json，
+    记在任务记录的 agy_transport。返回说给主人的原因，空串是通过。这里不起任何智能体任务。"""
     label = getattr(ag, "label", ag.name)
-    try:
-        r = subprocess.run(box + ["--", "/bin/sh", "-c", "exit 0"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
-        rc, err = r.returncode, (r.stderr or "").strip()[-300:]
-    except (OSError, ValueError) as e: rc, err = 1, f"{type(e).__name__}: {e}"
-    if rc: return tr("agents.shell_box_probe_failed", lang, label=label, why=err or tr("agents.probe_exit", lang, rc=rc))
+    if not str(tk.clone_git(t, "--version") or "").strip():
+        return tr("agents.shell_box_probe_failed", lang, label=label, why=tk.box_why(t) if tk.sandbox(t) is None else tr("agents.probe_exit", lang, rc=1))
     if ag.name == "agy" and ag.transport(t) == "acp":
         if why := agy_stream_precheck(ag, lang): return why
         tk.update(t["id"], _touch=False, agy_transport="stream-json")   # 预检通过：这一件任务从这一轮起走 stream-json
