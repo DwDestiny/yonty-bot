@@ -167,7 +167,13 @@ class LocalUpgradeCommandTest(Base):
         self.assertEqual((up['origin'].get('chat_type'), up['origin'].get('message_id')), ('p2p', ''))
         log = (self.e.base / 'systemd_run.log').read_text()
         self.assertIn('upgrade.py', log); self.assertIn('FCB_UPGRADE_TOKEN=' + up['token'], log)
-        up.update(status='done', **{'from': '1.0.0', 'to': '1.0.1'}, commit='abc123')
+        up.update(stage='跑测试', progress='1/4', updated=time.time())
+        Path(self.b.UPGRADE_FILE).write_text(json.dumps(up, ensure_ascii=False))
+        self.b.upgrade_tick()
+        rows = [(json.loads(x[1]), x[2]) for x in self.e.sent if x[0] == 'lark']
+        dm = [x for x in rows if '--user-id' in x[0] and x[0][x[0].index('--user-id') + 1] == A.OWNER]
+        self.assertTrue(any('本机命令行升级' in x[1] and '升级中：跑测试 1/4' in x[1] for x in dm), dm)
+        up = self.upgrade_state(); up.update(status='done', **{'from': '1.0.0', 'to': '1.0.1'}, commit='abc123')
         Path(self.b.UPGRADE_FILE).write_text(json.dumps(up, ensure_ascii=False))
         self.b.upgrade_tick()
         rows = [(json.loads(x[1]), x[2]) for x in self.e.sent if x[0] == 'lark']
