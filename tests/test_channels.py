@@ -867,6 +867,24 @@ class FeishuGatewayTest(unittest.TestCase):
         self.assertEqual([('tok_stale', original)], updates)
         self.assertEqual([(OWNER, '这张审批卡已经失效，请用最新的审批卡。')], notices)
 
+    def test_proc_reaper_race_is_a_missing_process_not_a_receiver_thread_crash(self):
+        """扫 /proc 时 open 和 read/readlink 之间进程被收尸会抛 ProcessLookupError：按读不到/已退出处理，不把异常送进接收循环。"""
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__
+        real_os = g['os']
+        fake_os = types.SimpleNamespace(name='posix', path=real_os.path, listdir=lambda path: ['123'], readlink=lambda path: (_ for _ in ()).throw(ProcessLookupError(3, 'No such process')))
+        def bad_open(*args, **kwargs): raise ProcessLookupError(3, 'No such process')
+        had_open = 'open' in g
+        old_open = g.get('open')
+        g['os'] = fake_os; g['open'] = bad_open
+        try:
+            self.assertEqual([], g['_proc_entries']())
+            self.assertFalse(g['_pid_running'](123))
+        finally:
+            g['os'] = real_os
+            if had_open: g['open'] = old_open
+            else: g.pop('open', None)
+
     def test_switch_clears_only_the_opposite_receiver_of_this_instance(self):
         e = Inst(self); b = e.b
         g = b._lark_post.__globals__

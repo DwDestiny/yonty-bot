@@ -30,7 +30,7 @@ def _proc_entries():
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f: argv = [x.decode("utf-8", "replace") for x in f.read().split(b"\0") if x]
             cwd = os.readlink(f"/proc/{pid}/cwd")
-        except (FileNotFoundError, PermissionError): continue
+        except OSError: continue   # 打开后进程刚被收尸会抛 ProcessLookupError；扫 /proc 时读不了就不当本实例进程
         rows.append({"pid": pid, "argv": argv, "cwd": cwd})
     return rows
 
@@ -57,7 +57,7 @@ def _gateway_consumer(row):
 def _pid_running(pid):
     try:
         with open(f"/proc/{pid}/stat") as f: return f.read().split()[2] != "Z"
-    except FileNotFoundError: return False
+    except OSError: return False   # stat 打开后进程刚被收尸也是已退出；清场目标已经达到
 
 
 def stop_stale_feishu_transport(selected):
