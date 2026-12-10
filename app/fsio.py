@@ -105,6 +105,44 @@ class atomic_writer:
                 logging.getLogger("bridge").warning("atomic_writer close failed while handling another error: %s (%s)", self.tmp, type(close_err).__name__)
         return False
 
+    # 两阶段写法（压缩这类“先写大文件、核完条件才换入”的）：with 块外自己掌握换入时机。close_pending 落盘关句柄但不换；
+    # 核实完 commit() 原子换到目标，放弃就 rollback() 删掉临时名。close 失败的语义和 with 用法一样：丢临时名并抛。
+    def close_pending(self):
+        """缓冲落盘并关掉句柄，但不换到目标。close 失败时删掉临时名并抛错（和 with 用法同规矩）。"""
+        if self.f is None: return
+        try: self.f.close()
+        except BaseException:
+            self.f = None
+            self._cleanup()
+            self.tmp = ""
+            raise
+        self.f = None
+
+    def commit(self):
+        """close_pending 之后把临时名原子换到目标；换入失败删掉临时名再抛。"""
+        self.close_pending()
+        if not self.tmp: raise ValueError("atomic_writer: nothing to commit")
+        try: os.replace(self.tmp, self.path)
+        except BaseException:
+            tmp = self.tmp
+            self.tmp = ""
+            try: os.unlink(tmp)
+            except FileNotFoundError: pass
+            except OSError as e:
+                import logging
+                logging.getLogger("bridge").warning("atomic_writer cleanup failed: %s (%s)", tmp, type(e).__name__)
+            raise
+        self.tmp = ""
+
+    def rollback(self):
+        """放弃这份还没换入的临时文件：关句柄、删临时名，什么都不换。"""
+        if self.f is not None:
+            try: self.f.close()
+            except BaseException: pass
+            self.f = None
+        self._cleanup()
+        self.tmp = ""
+
 
 def create(path, data):
     """独占新建一个文件并写满：O_CREAT|O_EXCL|O_NOFOLLOW。路径上已经有东西（普通文件、软链接都算）就报 FileExistsError，不覆盖、不跟着写。
