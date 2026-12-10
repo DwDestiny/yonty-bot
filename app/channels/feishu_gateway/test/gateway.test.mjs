@@ -333,6 +333,7 @@ test('卡片点击和后到消息按事件到达顺序写出', { timeout: 10000 
   });
   await gw.waitLine((x) => x.type === 'ready');
   await fake.waitConnected(app.app_id);
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 3000, 'ws_ready');
 
   for (let i = 0; i < 20; i += 1) {
     const cardPush = fake.sendEvent(app.app_id, eventV2('card.action.trigger', {
