@@ -359,6 +359,15 @@ class PathMatrix(Base):
                                    cwd=task["worktree"], stdin=subprocess.DEVNULL, timeout=90)
                 self.assertEqual(x.returncode == 0, want, "shell：" + x.stderr[-300:])
 
+    def test_shell_interpreters_are_runtime_public_for_structured_read(self):
+        """/bin/sh、/bin/bash 是服务自己点名要起的解释器（改写箱的 -- /bin/bash 或 /bin/sh）：箱里 shell 读得到，结构化读也要放行，两个面是同一条边界。
+        不进上面的矩阵表：那两张表用 cat 读，解释器是二进制，按文字解码会报错。"""
+        task, _shared = self.shell_task("解释器")
+        for path in ("/bin/sh", "/bin/bash"):
+            with self.subTest(path=path):
+                allowed, out = self.read_allowed(task, path)
+                self.assertTrue(allowed, "结构化读：" + out[-400:])
+
 
 if __name__ == "__main__":
     unittest.main()
