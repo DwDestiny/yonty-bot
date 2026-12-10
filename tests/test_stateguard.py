@@ -124,6 +124,8 @@ BOX_INVENTORY = {
     ('tasks.py', 'agent_unbox', 'sandbox'): '非 Claude 收尾移交检查（非会话）',
     ('tasks_box.py', 'clone_git', 'sandbox'): '独立克隆里的服务 git（非会话）',
     ('tasks_box.py', 'clone_fetch', 'sandbox'): '独立克隆里的服务 git（非会话）',
+    ('tasks_box.py', 'shell_box', 'sandbox'): 'agy/Devin 带读边界的 shell 命令经钩子改写进这个箱执行（模型会话里跑的工具命令，不是模型会话本身；不放实例目录）',
+    ('agents.py', 'shell_boundary_precheck', 'sandbox'): '开工前 shell 边界预检取搭不成的原因（非会话）',
     ('tasks_finish.py', 'run_verify', 'sandbox'): '带范围验证命令',
     ('tasks_run.py', 'compact_task', 'sandbox'): '带范围任务会话压缩',
     ('tasks_run.py', '_run', 'sandbox'): '带范围后台任务 / 成员会话',

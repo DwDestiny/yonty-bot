@@ -6,7 +6,7 @@ Output: 违规时 exit 2，stderr 写原因；否则 exit 0（给搜索带上排
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。原生工具名先归一成 permcaps 原子能力，再按
         TaskScope 能力、角色能力 deny、实例通用护栏同一条次序判定；映射表外的名字按未知工具拒绝。Claude 默认成员保持原行为。
 """
-import json, os, re, shlex, sys
+import json, os, re, shlex, sys, unicodedata
 import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
@@ -20,6 +20,11 @@ native_tool = str(data.get("yb_native_tool") or tool)
 
 def block(msg):
     sys.stderr.write(msg + " 被拦了不要绕路。\n"); sys.exit(2)
+
+
+def shell_has_bad_control(cmd):
+    """shell 命令里有没有 NUL 或别的控制字符：换行和制表符是 shell 本身的空白，其余 Cc 一律不当成能安全表达的输入。"""
+    return any(unicodedata.category(ch) == "Cc" and ch not in ("\n", "\t") for ch in str(cmd or ""))
 
 
 def is_box_spec(sc):
@@ -57,6 +62,21 @@ def _i18n():
             m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N.append(m)
         except Exception: _I18N.append(None)
     return _I18N[0]
+
+
+_WFPATH = []
+
+
+def _wfpath():
+    """实例根目录的 wfpath.py 按文件路径取一次；读不到返回 None，公共运行时名单按空处理（失败关闭）。"""
+    if not _WFPATH:
+        import importlib.util
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            spec = importlib.util.spec_from_file_location("fcb_wfpath_scope_guard", os.path.join(root, "wfpath.py"))
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _WFPATH.append(m)
+        except Exception: _WFPATH.append(None)
+    return _WFPATH[0]
 
 
 def tr(key, **kw):
@@ -694,14 +714,34 @@ def search_exclusion(harness, native_tool, ti, locked):
 UPDATED = []   # 带上排除后改过的参数：记在这里，最后放行时一起交回（中间的能力白名单、读边界照旧按原来的根判完）
 
 
-def ok():
-    """放行。带上了排除的，把改过的参数交回给智能体（PreToolUse 的 updatedInput）；带不了又必须带的在前面已经拦了。"""
+SERVICE_MARK = "yb-service-control"   # 放行时交给适配器的标记：这条命令是本实例的服务通道。agy、Devin 的适配器据此不把它改写进沙箱（P1b MR6）
+
+# ReadSpec 的 runtime_public（P1b MR6）：启动智能体和操作系统要用的公共运行文件，显式逐项列，不写整棵 /。
+# 结构化读检查放行它们，和沙箱同判：沙箱里这些本来就读得到，shell 能读、结构化工具却读不到就不是同一条边界。
+# 两个 shell 解释器是服务自己点名要起的那两个（改写箱的 -- /bin/bash 或 /bin/sh、假 shell 和最小命令都经它们跑），按真实路径比：
+# /bin 是 /usr/bin 的软链时，/bin/sh、/usr/bin/sh、dash 落到同一个真实路径。
+RUNTIME_PUBLIC = tuple(getattr(_wfpath(), "RUNTIME_PUBLIC", ()))
+
+
+def needs_shell_box():
+    """这份范围要不要 shell 读边界（P1b MR6）：非 Claude、不是定时运行、带读边界并且给了 shell.exec。默认范围、只为搭沙箱的范围、形状不对的不要。"""
+    if not harness or sched or sc.get("profile") == "default" or sc.get("caps") == "*": return False
+    try: caps = set(scope_caps(sc))
+    except ValueError: return True   # 范围的能力读不出：按要边界算（失败关闭），下面的能力白名单同样什么都不放
+    return "shell.exec" in caps and bool(sc.get("profile") == "scoped" or sc.get("enforce_read") or sc.get("read"))
+
+
+def ok(reason=""):
+    """放行。带上了排除的，把改过的参数交回给智能体（PreToolUse 的 updatedInput）；带不了又必须带的在前面已经拦了。
+    reason 非空是给适配器的标记（服务通道命令），只在要 shell 读边界的范围下写，别的范围照旧什么都不输出。"""
     if UPDATED: sys.stdout.write(json.dumps({"hookSpecificOutput": UPDATED[-1]}, ensure_ascii=False))
+    elif reason: sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecisionReason": reason}}))
     sys.exit(0)
 
 
 def read_boundary_ok(p, sc, cwd, cfg):
-    roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or [])
+    """读边界：工作目录、项目仓库、已批准的项目外读、实例级额外工作根（add_dirs），和登记的公共运行文件。私密、凭据、实例状态在前面已经拒了。"""
+    roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or []) + [os.path.realpath(x) for x in RUNTIME_PUBLIC]
     return any(under(p, x) for x in roots if isinstance(x, str) and x)
 
 
@@ -763,6 +803,10 @@ def instance_policy():
         if any(under(p, inst) for p in paths): block(tr("scope.instance_write"))
         if any(any(under(p, w) for w in workflow_roots(cfg, inst)) for p in paths): block(tr("scope.workflow_write"))
 
+
+# NUL 和控制字符先拒：钩子里的 shell 词法用 NUL 当内部哨兵，别的控制字符也不能保证拆开后和执行器看到的是同一条命令。
+if tool == "Bash" and shell_has_bad_control((data.get("tool_input") or {}).get("command", "")):
+    block(tr("scope.shell_control_chars"))
 
 # 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
 instance_policy()
@@ -830,7 +874,7 @@ def control_cmd(cmd, cwd):
 
 
 if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")):
-    ok()
+    ok(SERVICE_MARK if needs_shell_box() else "")
 
 if pc and cap == pc.SCOPE_EXPAND:
     if not request_scope_ok(sc, cwd, cfg): block(tr("scope.request_outside"))

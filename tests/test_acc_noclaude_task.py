@@ -7,7 +7,7 @@ Output: unittest 结果
 Pos:    tests/ 下的验收用行为测试，只按 acc-nc-task 的接口约定写；不联网，不跑真的 agy、devin、claude。
         假智能体用相邻的 <名字>.mode 文件扮演 ok、crash、timeout、wait；每次收到任务提示都在 calls.jsonl 记一行。
 """
-import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
+import json, os, re, shlex, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
@@ -93,7 +93,7 @@ for line in sys.stdin:
         w({'jsonrpc': '2.0', 'id': i, 'result': {'configOptions': options()}})
     elif meth == 'session/prompt':
         prompt = (p.get('prompt') or [{}])[0].get('text', '')
-        rec('run', prompt)
+        rec('run', prompt, {'box': os.environ.get('YB_SHELL_BOX', '')})   # 服务这一轮交给钩子的改写箱（P1b MR6）：带读边界又给了 shell 的活才有
         if mode == 'wait':
             deadline = time.time() + 20
             while not os.path.exists(os.path.join(D, 'release')) and time.time() < deadline: time.sleep(0.05)
@@ -379,11 +379,15 @@ class NoClaudeTask(OC.Harness):
         self.assertEqual(self.runs(), [])
         self.assert_blocked_cleanly(ref)
 
-    # ---------- 4：带已批权限的成员任务不跨智能体交接 ----------
-    def test_member_task_with_approved_permissions_does_not_cross_agents(self):
+    # ---------- 4：带已批权限的成员任务失败后照样换智能体（权限跟成员走）；换过去那家的 shell 进箱，项目外没批的路径仍读不到 ----------
+    def test_member_task_with_approved_permissions_hands_over_and_keeps_its_read_boundary(self):
+        """主幕僚裁定（MR6 CI 后）：MR5 起权限跟成员走，agy 失败后交给 Devin 是对的；MR6 起 Devin 的 shell 进箱，已批的项目外读权限不放宽。"""
         self.environment('agy', 'devin')
         lead = self.lead()
         shared = self.e.work / 'shared'; os.makedirs(shared, exist_ok=True)
+        (shared / 'notes.txt').write_text('已批的共享材料\n', encoding='utf-8')
+        unapproved = self.e.work / 'not-approved'; os.makedirs(unapproved, exist_ok=True)   # 项目外、没批过的目录
+        (unapproved / 'secret.txt').write_text('没批的项目外材料\n', encoding='utf-8')
         add = self.run_as(lead['id'], ['member', '--do', 'add', '--name', '小权', '--repo', str(self.e.repo),
                                        '--intro', '测试成员', '--objective', '把活做好', '--agent', 'agy',
                                        '--read', str(shared), '--why', '要读共享目录'])
@@ -392,11 +396,33 @@ class NoClaudeTask(OC.Harness):
         self.mode('agy', 'crash')
         ref, _, _ = self.dispatch_task('带权限的活', extra=('--member', '小权'))
         self.run_task(ref)
-        self.assertEqual(self.attempt_seq(), ['agy'], self.rows())
+        self.assertEqual(self.attempt_seq(), ['agy', 'devin'], self.rows())
         text = self.visible(ref)
-        self.assertTrue('卡住' in text or '失败' in text or 'BLOCKED' in text, text)
-        self.assertNotIn('devin', [r['prog'] for r in self.runs()])
-        self.assertTrue(any(w in text for w in ('权限', '范围', '不能换', '不换人', '不交接')), '要说明没有换人的原因：' + text)
+        self.assertIn('完成', self.slash_task(ref, full=False), text)
+        # Devin 那一轮的 shell 跑在箱里：服务开工时把改写箱交给这一轮（在 Devin 进程的环境里），钩子把 shell 命令改写进这个箱再执行
+        box = [r for r in self.attempts() if r['prog'] == 'devin'][-1].get('box') or ''
+        self.assertTrue(box.startswith(shutil.which('bwrap') or '\0'), '服务要把 shell 的改写箱交给 Devin 这一轮：' + (box or 'Devin 进程的环境里没有改写箱'))
+        cur = self.t.load(int(ref.rsplit('#', 1)[1]))
+        ag = self.t.agents.get(self.t._me(), cur)
+        env = self.e.clean_env(); env.update({k: str(v) for k, v in dict(self.t.run_env(cur), **ag.env(self.t._me(), cur)).items()}); env['YB_SHELL_BOX'] = box
+        def shell_read(path):
+            """Devin 的 exec 读一个文件：钩子改写后的命令交给 /bin/sh 真跑（真 bwrap）。返回 (改写后的命令, 退出码, 钩子的输出)。"""
+            data = {'hook_event_name': 'PreToolUse', 'tool_name': 'exec', 'tool_input': {'command': 'cat ' + shlex.quote(str(path))}, 'tool_use_id': 'acc-boxed-1'}
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'devin-hook'], input=json.dumps(data), capture_output=True, text=True, env=env, timeout=60)
+            out = r.stdout + r.stderr
+            lines = [x for x in r.stdout.strip().splitlines() if x.strip()]
+            self.assertTrue(lines and lines[-1].startswith('YB-HOOK-RESULT-V1 '), 'Devin 的钩子没有给出结论\n' + out[-400:])
+            rest = lines[-1][len('YB-HOOK-RESULT-V1 '):]
+            head, sep, tail = rest.partition(' ')   # 固定成功标记后可能有一个字节数，再是 JSON
+            o = json.loads(tail if sep and head.isdigit() else rest)
+            upd = o.get('updatedInput') or (o.get('hookSpecificOutput') or {}).get('updatedInput') or {}
+            cmd = upd.get('command') or ''
+            x = subprocess.run(['/bin/sh', '-c', cmd], cwd=cur['worktree'], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=90)
+            return cmd, x.returncode, out
+        cmd, rc, out = shell_read(shared / 'notes.txt')
+        self.assertTrue(cmd.startswith(box) and rc == 0, 'Devin 那一轮读已批的项目外文件：命令要改进箱里，读得到\n' + out[-400:])
+        cmd, rc, out = shell_read(unapproved / 'secret.txt')
+        self.assertTrue(cmd.startswith(box) and rc != 0, 'Devin 那一轮读项目外没批的路径：进了箱就读不到\n' + out[-400:])
         self.assert_clean_human_text(text)
 
     # ---------- 5：独立验收没有 structured_output 能力时标未做，任务照常 ----------

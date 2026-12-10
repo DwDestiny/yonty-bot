@@ -529,6 +529,8 @@ LEGACY = {
     ('app/tasks_cloud.py', 'cloud_launch', 'spawn', 'claude'): (1, CLAUDE),
     ('app/tasks_finish.py', '_gh', 'spawn', 'cmd'): (1, WRAP + '：cmd 是平台对象（app/platforms/github.py）给的 gh pr list，头是字面量 gh；' + BY_NAME),
     ('app/tasks_finish.py', 'create_mr', 'spawn', 'subprocess.run'): (1, WRAP + '：subprocess.run 当执行器交给平台对象，它拼的 gh pr create 头是字面量 gh（app/platforms/github.py）；' + BY_NAME),
+    ('app/tasks_run.py', 'shell_box_env', 'path', 'base.get("PATH")'): (1, '不是查程序：MR6 审查后裁定 2 只把原 PATH 作为白名单变量原样放进箱内环境'),
+    ('app/tasks_run.py', 'shell_box_env', 'path', '{"PATH": str(base.get("PATH") or "/usr/bin:/bin"), "HOME": home, "LANG": str(base.get("LANG") or "C.UTF-8"), "TERM": str(base.get("TERM") or "xterm")}'): (1, '同上一处：箱内环境字典显式只收 PATH/HOME/LANG/TERM 这四个白名单变量'),
     ('app/tasks_run.py', 'compact_task', 'spawn', 'box'): (1, BWRAP + '；不是定时任务时 box 是空列表，这时头是 cmd 的，也就是按名字起的 claude'),
     ('app/tasks_run.py', 'cpu_ns', 'spawn', 'systemctl'): (1, BY_NAME),
     ('app/tasks_run.py', 'check_repo', 'spawn', 'git'): (1, BY_NAME),
@@ -548,7 +550,7 @@ LEGACY = {
     ('app/upgrade.py', 'sh', 'spawn', 'cmd'): (1, WRAP + '：调用方按名字起 git，另有两处是 sys.executable'),
     ('app/upgrade.py', 'missing_deps', 'which', 'shutil.which'): (1, '依赖检查只问装没装，不起程序'),
 }
-COUNT = 86   # 登记的总处数，等于 LEGACY 里处数的和。只许减
+COUNT = 88   # 登记的总处数，等于 LEGACY 里处数的和。只许减
 
 
 class ScannerRulesTest(unittest.TestCase):

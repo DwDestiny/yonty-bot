@@ -23,6 +23,8 @@ Pos: tests/ 下的验收测试。只看约定（design-p1b/contract.frozen.md �
 
 判定口径（§5.1）：比较的是归一后的能力判定和放行/拒绝，不比较各家 stderr 文案。agy、Pi 的钩子用 JSON 回决定，这里统一折成 rc（放 0、拒 2）。
 范围文件夹具：成员经 E1 建，任务范围取任务记录里冻结的那一份（E5）；钩子按 E2/E3 起进程，不起真 harness。
+夹具按产品的起法给钩子（主幕僚裁定，MR6 CI 后）：带读边界又给了 shell 的范围，agy、Devin 的 shell 命令要有服务交出的改写箱（YB_SHELL_BOX）才放行，
+    所以起钩子前照开工那一轮先过 shell_boundary_gate、把 shell_box_env 交给它；agy 配成 stream-json（ACP 守不住的情形由 MR6 句 4 的测试管）。断言不变。
 """
 import json
 import os
@@ -73,7 +75,17 @@ class MR4(OC.Harness):
         A.vendor_fakes(self.e)   # 成员换 agy/Devin 的可用性检查要假程序报已登录、能列模型
         self.hook_log = self.e.base / "acc-p1b-mr4-hooks.log"
         self.hook_log.write_text("", encoding="utf-8")
-        self.added, self.scopes = set(), {}
+        self.added, self.scopes, self.tasks = set(), {}, {}
+        self.agy_stream_json()
+
+    def agy_stream_json(self):
+        """主幕僚裁定（MR6 CI 后）：agy 夹具配成 stream-json。新实例的 agy 缺省走 ACP，而 ACP 答不了 shell 改写，预检不过就拒；
+        ACP 守不住的情形由 MR6 句 4 的测试管，这里只验五家同判。进程内的配置（开工前的闸门按它选传输）和实例的 config.json 一起写。"""
+        cfg_path = self.e.inst / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["tasks"]["agents"]["agy"]["transport"] = "stream-json"
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        self.t.T.setdefault("agents", {}).setdefault("agy", {})["transport"] = "stream-json"
 
     # ---- E1：成员命令行走真的 tasks.py 子进程 ----
     def run_cmd(self, args, stdin=""):
@@ -137,6 +149,7 @@ class MR4(OC.Harness):
             self.assertEqual(sc.get("caps") if profile == "default" else sorted(sc.get("caps") or []), want,
                              f"夹具：{profile} 成员冻结的范围要是这份能力集合")
             self.scopes[key] = p
+            self.tasks[key] = t
         return self.scopes[key]
 
     def write_scope(self, name, obj):
@@ -156,6 +169,13 @@ class MR4(OC.Harness):
         if deny and harness in DENY_ENV:
             env[DENY_ENV[harness]] = deny
         env.update({k: str(v) for k, v in (extra_env or {}).items()})
+        # MR6 起带读边界的 shell 命令要有服务交出的改写箱（YB_SHELL_BOX）才放行：这里照开工那一轮由服务交给钩子（主幕僚裁定，MR6 CI 后）
+        task = next((v for k, v in self.tasks.items() if self.scopes.get(k) == scope), None)
+        if task and harness in ("agy", "devin"):
+            os.makedirs(task["worktree"], exist_ok=True)   # 改写箱的 --chdir 指向任务工作树，开工前它已经建好
+            gate, cur, sbox = self.t.shell_boundary_gate(self.t.load(task["id"]))
+            self.assertEqual(gate, "", "夹具自检：开工前的 shell 边界预检要过，钩子才拿得到改写箱\n" + json.dumps(self.t.load(task["id"]).get("switch_refusal") or {}, ensure_ascii=False))
+            env.update({k: str(v) for k, v in self.t.shell_box_env(cur, sbox).items()})
         if harness in ("claude", "zcode"):
             # ZCode 的钩子配置把事件直接给 agent_hook.py（E3）；Claude 的各条护栏由这个入口原样跑一遍，是同一条实例链
             data = {"hook_event_name": "PreToolUse", "tool_name": native, "tool_input": args, "cwd": str(self.e.repo)}
