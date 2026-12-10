@@ -782,9 +782,9 @@ class HandOverTest(Base):
             self.assertIn('RESUME_UNSUPPORTED', out); self.assertEqual(self.t.load(chat['id'])['switch_refusal']['code'], 'RESUME_UNSUPPORTED')
         finally: ag.AGENTS['devin'].caps = old
         shell = scoped('Shl', 'Read Bash')   # 带读边界、又要跑 shell；不带搜索能力，免得先撞上 CAPABILITY_MISSING
-        for target in ('agy', 'devin'):
+        for target in ('agy', 'devin'):   # MR6 起这两家的 shell 命令由钩子改写进 bwrap（agy 按 stream-json）：带读边界又能守 shell 边界，能接
             with self.subTest(boundary_shell=target):
-                self.assertEqual(ag.switch_unfit(me, target, shell)[0], 'SHELL_BOUNDARY_UNSUPPORTED', '这两家的本机进程不进服务沙箱')
+                self.assertEqual(ag.switch_unfit(me, target, shell), ('', ''), '改写进箱的家接得住带读边界的 shell')
         read_only = scoped('Shn', 'Read')   # 有读边界、没有 shell：shell 边界不拦
         for target in ('agy', 'devin'):
             with self.subTest(boundary_no_shell=target):
@@ -795,9 +795,19 @@ class HandOverTest(Base):
         for target in ('agy', 'devin'):
             with self.subTest(no_boundary_shell=target):
                 self.assertEqual(ag.switch_unfit(me, target, self.t.load(shell['id'])), ('', ''))
-        for name, want in (('claude', ''), ('agy', 'SHELL_BOUNDARY_UNSUPPORTED'), ('devin', 'SHELL_BOUNDARY_UNSUPPORTED'), ('pi', ''), ('zcode', '')):
-            with self.subTest(shell_boundary_harness=name):
-                self.assertEqual(bool(ag.shell_boundary_ok(ag.AGENTS[name], {})), bool(want), name)
+        acp = {'transport': 'acp'}   # agy 配 ACP：答不了 shell 改写，只能看 stream-json 启动面预检（夹具的假 agy 的 --help 没有那些参数）
+        for name, want in (('claude', ''), ('agy', ''), ('devin', ''), ('pi', ''), ('zcode', ''),
+                           ('agy', 'SHELL_BOUNDARY_UNSUPPORTED')):
+            with self.subTest(shell_boundary_harness=name, conf=acp if want else {}):
+                self.assertEqual(bool(ag.shell_boundary_ok(ag.AGENTS[name], acp if want else {})), bool(want), name)
+        acped = scoped('Acp', 'Read Bash')
+        self.t.T['agents']['agy'].update(transport='acp')
+        try:
+            code, why = ag.switch_unfit(me, 'agy', self.t.load(acped['id']))
+            self.assertEqual(code, 'SHELL_BOUNDARY_UNSUPPORTED', 'agy 配 ACP 且预检不过，带读边界又要跑 shell 的活换不过去')
+            out = self.t.switch_refused(self.t.load(acped['id']), code, why, 'agy')
+            self.assertIn('SHELL_BOUNDARY_UNSUPPORTED', out); self.assertEqual(self.t.load(acped['id'])['switch_refusal']['code'], 'SHELL_BOUNDARY_UNSUPPORTED')
+        finally: self.t.T['agents']['agy'].pop('transport', None)
         self.assertEqual(ag.switch_unfit(me, 'nobody', shell)[0], 'AGENT_NOT_INSTALLED', '没登记的家：没装')
 
     def test_scoped_member_that_hands_back_failed_is_swapped(self):
