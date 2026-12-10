@@ -116,7 +116,9 @@ class LeadHasNoCheckpoint(Staged, SD.Day):
         self.beat(2)
         self.finish(lead)
         big = self.lead_round()
-        self.stage(big['id'], cost=25, reply='已派出 5 件，等你定 2 件事')
+        # 这一轮分叉接着上一轮的会话，假 CLI 报的累计带着父会话花的 1.5：本轮自己花 25，报的累计是 26.5。
+        # 依据（主幕僚裁定）：负责人不设预算只表现为不挂单任务检查点，花费记法跟普通任务完全一样，记账时减父会话底数
+        self.stage(big['id'], cost=26.5, reply='已派出 5 件，等你定 2 件事')
         after = self.run_task(big)
         argvs = [a for a, _ in self.calls(big['id'])]
         self.assertTrue(argvs, self.table())
