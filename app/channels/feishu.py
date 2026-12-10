@@ -324,12 +324,14 @@ class FeishuChannel(Channel):
     def reply(self, msg, text, in_thread=False, key=None):
         host, text = self.host, self._text(text)
         if msg.get("reply_chat"):   # 5.0：卡片按钮合成的事件没有真消息 ID（card-xxx），回不了“回复”，按聊天 ID 发
-            return host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", msg["reply_chat"], "--markdown", "-",
-                                    "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]], text, **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
+            with host.use_feishu_app(msg.get("feishu_app")):
+                return host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", msg["reply_chat"], "--markdown", "-",
+                                        "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]], text)
         args = ["im", "+messages-reply", "--as", "bot", "--message-id", msg["message_id"], "--markdown", "-",
                 "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]]
         if in_thread: args.append("--reply-in-thread")
-        return host._lark_post(args, text, **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
+        with host.use_feishu_app(msg.get("feishu_app")):
+            return host._lark_post(args, text)
 
     def to_origin(self, o, chat, text, key):
         """任务来源会话：有原消息引用回复它（原消息在话题里就回在话题里）；没有原消息按聊天发，连聊天都没有就私聊主人。"""
@@ -338,15 +340,15 @@ class FeishuChannel(Channel):
         if not chat: return self.host.owner_post(self.name, text, key)[1]
         return self.host.reply({"channel": self.name, "message_id": "", "reply_chat": chat, "chat_id": chat, "feishu_app": o.get("feishu_app") or ""}, text, False, key=key)
 
-    def send(self, chat_id, text, key=None, app=None):
+    def send(self, chat_id, text, key=None):
         args = ["im", "+messages-send", "--as", "bot", "--chat-id", chat_id, "--markdown", "-"]
         if key: args += ["--idempotency-key", ("fcb-" + key)[:50]]
-        return self.host._lark_post(args, text, **({"app": app} if app else {}))
+        return self.host._lark_post(args, text)
 
-    def send_user(self, user_id, text, key=None, app=None):
+    def send_user(self, user_id, text, key=None):
         """私聊一个人（主人）：--user-id 发；key 是重发不重复的幂等键。返回值约定同 host.owner_post 的第二个值。"""
         args = ["im", "+messages-send", "--as", "bot", "--user-id", user_id, "--markdown", "-"] + (["--idempotency-key", ("fcb-" + key)[:50]] if key else [])
-        return self.host._lark_post(args, text, **({"app": app} if app else {}))
+        return self.host._lark_post(args, text)
 
     def thinking_on(self, msg):
         with self.host.use_feishu_app(msg.get("feishu_app")):

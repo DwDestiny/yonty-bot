@@ -133,7 +133,7 @@ def owner_post(channel, text, key=None, tries=0, app=None):
     if c is None: return None, False
     ch = br.channels.get(c)   # 发到这个渠道主人的私聊：飞书 --user-id，企微往 owner_userid 发
     with br.use_feishu_app(app):
-        return c, ch.send_user(ch.owner_id, text, key=key, **({"app": app} if c == br.channels.FEISHU else {}))
+        return c, ch.send_user(ch.owner_id, text, key=key)
 
 
 def same_chat(t, ev):
