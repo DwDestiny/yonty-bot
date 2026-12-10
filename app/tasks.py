@@ -1636,13 +1636,15 @@ def need_context_block(t, cloud=False):
             if used() <= budget or len(shown) <= 2: break
             held.append(shown.pop(1)[0]); held.sort(key=lambda x: x.get("n") or 0)
         if used() > budget:   # 原话特别多，范围也装不下：从最远的索引行丢起，末尾留“还有 N 条，见 need.txt”
-            lines, k = idx, len(idx)
+            lines, n = idx, len(held)
+            last = n % INDEX_ROWS or INDEX_ROWS   # 并成范围后最后一行放几条（前面的行都是满的）
+            covered = lambda k: 0 if k == 0 else (k - 1) * INDEX_ROWS + last   # 留最近 k 行盖住多少条
             for k in range(len(lines), -1, -1):
-                idx, rest = lines[len(lines) - k:], len(held) - k * INDEX_ROWS
+                idx, rest = lines[len(lines) - k:], n - covered(k)
                 if used() <= budget: break
-            for j in range(INDEX_ROWS - 1, 0, -1):   # 丢剩的那几条再按装得下的条数补一行
-                if len(held) - k * INDEX_ROWS - j < 0: continue
-                old, idx, rest = (idx, rest), _ctx_index_lines(held[len(held) - k * INDEX_ROWS - j:len(held) - k * INDEX_ROWS], INDEX_ROWS) + idx, rest - j
+            for j in range(INDEX_ROWS - 1, 0, -1):   # 丢剩的那些再按装得下的条数补一行
+                if rest - j < 0: continue
+                old, idx, rest = (idx, rest), _ctx_index_lines(held[rest - j:rest], INDEX_ROWS) + idx, rest - j
                 if used() <= budget: break
                 idx, rest = old
     summary = tr("tree.ctx.summary", n=len(rows), full=sum(z[2] == "full" for z in shown), cut=sum(z[2] == "cut" for z in shown), indexed=len(held) - rest) if rows else ""

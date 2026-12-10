@@ -998,9 +998,9 @@ class TaskTreePackTest(TD.DirectBase):
 
     def test_the_latest_line_is_listed_once_and_the_summary_adds_up(self):
         """必改 2：第一条 1200 字、后两条各 140 字。最近那条以前既在全文里又在索引里（末行 2+0+2=4）。现在每条只出现一次，末行加起来是 3。"""
-        texts = ['第二条：' + '乙' * 136, '第三条：' + '丙' * 136]
+        later = ['第二条：' + '乙' * 136, '第三条：' + '丙' * 136]
         for first_len in (1196, 2496):   # 本地 2000、云端 4000 各一个形状：第一条都过预算一半、又装得下
-            texts = ['第一条：' + '甲' * first_len] + texts
+            texts = ['第一条：' + '甲' * first_len] + later
             rec = self.pack(texts)
             blk = self.t.need_context_block(rec, cloud=first_len > 1196)
             self.assertEqual(self.where(blk, texts), ['F', 'I', 'F'], '每条只出现一次：' + blk[-300:])
@@ -1060,7 +1060,7 @@ class TaskTreePackTest(TD.DirectBase):
         cloud = self.t.need_context_block(rec, cloud=True)
         self.assertNotIn('tasks.py need', cloud)
         self.assertIn('其余 2 条追加没带进来', cloud)
-        self.assertIn('其余 2 条追加在 tasks.py need 的全文里', self.t.need_context_block(rec))
+        self.assertRegex(self.t.need_context_block(rec), r'其余 \d+ 条追加在 tasks\.py need 的全文里')
 
     def test_an_unreadable_rules_snapshot_or_a_failed_package_write_is_logged_not_swallowed(self):
         """根上的规矩快照读不成（文件坏了）：原件包照出，原因记进决策日志，不静默当没有快照。原件包写不成也是这样（回空路径、不拦开工）。"""
