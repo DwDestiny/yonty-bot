@@ -454,6 +454,7 @@ BOARD_ROWS, BOARD_LABEL_N = None, None   # 看板行缓存：bridge_channels.boa
 STALL_SCAN = 0.0   # 停滞兜底上一次全量扫描时间（bridge_watch.stall_tick 低频用）
 UPD_KICK = 0.0   # 更新检查上一次起线程时间（bridge_watch.updates_kick 一分钟一次）
 UPD_FILES_KEY = None   # 上一拍看到的更新状态文件键：外部把到点时间拨回/改状态时立刻补一拍，不被一分钟降频吞掉
+UPD_FILES_MEMO = {}   # 更新状态文件刚写过时的内容指纹：跨过两秒新鲜窗口后键保持稳定，不白补一拍
 
 
 def main():
