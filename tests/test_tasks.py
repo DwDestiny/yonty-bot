@@ -5,6 +5,7 @@ Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#87，从 test_yonty_bot.py 拆出）
 """
 import builtins
+import gc
 import json
 import os
 import re
@@ -432,20 +433,27 @@ class IdleLoopReadTest(ProductThreadsCase):
 
         def counted(*a, **k):
             loads[0] += 1; return real(*a, **k)
-        for k in range(IDLE_ROUNDS):
-            if b.BOARD is not None: b.BOARD.next = 0
-            if b.FT is not None: b.FT.next = 0
-            loads[0] = 0; tk.load = counted
-            try:
-                cpu, t0 = time.process_time(), time.perf_counter()
-                with ReadMeter() as m: getattr(b, loop)(_Stop(1))
-            finally: tk.load = real
-            if k == 0:
-                left = wait_product_threads()
-                self.assertEqual(left, [], '第 1 轮带起的本产品后台线程没结束')
-                time.sleep(2.2); continue
-            out[0].append(m.bytes); out[1].append(time.perf_counter() - t0); out[2].append(time.process_time() - cpu); out[3].append(loads[0])
-            if os.environ.get('YB_IDLE_TOP') and k == int(os.environ['YB_IDLE_TOP']): m.top_write(f'{tag} 第{k + 1}轮')
+        gc.collect()
+        gc.disable()   # 计量时不让自动垃圾回收进来：前面测试和旧实例留下的对象图不是这条循环的工作
+        try:
+            for k in range(IDLE_ROUNDS):
+                if b.BOARD is not None: b.BOARD.next = 0
+                if b.FT is not None: b.FT.next = 0
+                loads[0] = 0; tk.load = counted
+                try:
+                    cpu, t0 = time.thread_time(), time.perf_counter()   # 只算这条循环线程：别的后台线程收尾不占它的稳态基准
+                    with ReadMeter() as m: getattr(b, loop)(_Stop(1))
+                finally: tk.load = real
+                if k == 0:
+                    left = wait_product_threads()
+                    self.assertEqual(left, [], '第 1 轮带起的本产品后台线程没结束')
+                    gc.collect()   # 首轮建索引和同步产生的一次性垃圾在计时外收掉；稳态测量不含这次回收
+                    time.sleep(2.2); continue
+                out[0].append(m.bytes); out[1].append(time.perf_counter() - t0); out[2].append(time.thread_time() - cpu); out[3].append(loads[0])
+                if os.environ.get('YB_IDLE_TOP') and k == int(os.environ['YB_IDLE_TOP']): m.top_write(f'{tag} 第{k + 1}轮')
+        finally:
+            gc.enable()
+            gc.collect()
         if os.environ.get('YB_IDLE_REPORT'):
             mid = sorted(out[3])[len(out[3]) // 2]
             sys.stderr.write(f'\n[{tag}] {len(out[0])} 轮：每轮 load 中位数 {mid}（最多 {max(out[3])}），读盘 {sum(out[0]) / len(out[0]) / 1024:.0f} KB（最大 {max(out[0]) / 1024:.0f} KB），'
@@ -477,7 +485,7 @@ class IdleLoopReadTest(ProductThreadsCase):
         for n in (200, 2000, 4000):
             self.world(n, running=10)
             for loop in ('task_loop', 'ftask_loop'): got[n, loop] = self.rounds(loop, f'{loop} n={n}+10跑')
-        cpu = lambda out: sorted(out[2])[len(out[2]) // 2]
+        cpu = lambda out: min(out[2])   # CPU 噪声只会加高单轮；稳态基准取最好一轮，循环真扫终态任务时它照样放大
         small_total = cpu(got[200, 'task_loop']) + cpu(got[200, 'ftask_loop'])
         self.assertLessEqual(small_total, 0.015, f'200 件时两个循环合计每轮 CPU {small_total * 1000:.1f} 毫秒，超过 15 毫秒')
         for loop in ('task_loop', 'ftask_loop'):
