@@ -975,6 +975,7 @@ class FeishuGatewayTest(unittest.TestCase):
             "x=$(( (1 << 2) + 1 ))\nlark-cli im +messages-send --as bot --text hi",
             "bash <<'EOF'\necho hi\nEOF\nlark-cli im +messages-send --as bot --text hi",
             "cat <<< 'lark-cli event consume im.message.receive_v1 --as bot'",
+            "cat <<'EOF'\nbash<<<$'lark-cli event consume im.message.receive_v1 --as bot'\nEOF",
         )
         for cmd in allowed:
             r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')

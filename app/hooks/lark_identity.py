@@ -200,9 +200,8 @@ def _recursive_consumer(words, depth):
 def scans_event_consumer(cmd, depth=0):
     """整串 Bash 里有没有真的会起 lark-cli event consume/_bus 的命令。heredoc 正文先拿掉；分段按引号切。"""
     try:
-        raw_toks = _lex_shell(str(cmd or ""))
-        if _herestring_consumer(raw_toks, depth): return True
-        toks = _strip_heredocs(raw_toks)
+        toks = _strip_heredocs(_lex_shell(str(cmd or "")))
+        if _herestring_consumer(toks, depth): return True
     except ValueError:
         return bool(re.search(r"\blark-cli\b[^;&\n]*\bevent\s+(consume|_bus)\b", str(cmd or ""), re.I))
     for words in _shell_segments(toks):
