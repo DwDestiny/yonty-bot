@@ -87,7 +87,9 @@ class atomic_writer:
             os.replace(self.tmp, self.path)
         else:
             try: os.unlink(self.tmp)
-            except OSError: pass
+            except OSError as e:
+                import logging
+                logging.getLogger("bridge").warning("atomic_writer cleanup failed: %s (%s)", self.tmp, type(e).__name__)
         return False
 
 
@@ -401,6 +403,13 @@ def _delete_checked(target, root, why, what):
     return a_t, r_t
 
 
+def _delete_failed(what, target, err):
+    """删除动作本身没做成：原因记进服务日志，返回值照旧告诉调用方没删。"""
+    import logging
+    logging.getLogger("bridge").warning("%s failed (%s): %s", what, type(err).__name__, target)
+    return False
+
+
 def rmdir_under(target, root, why=""):
     """删目录只走这一个入口：target 必须严格在这个功能自己的根目录 root 之下才删，不然拒绝、记一条日志，不删。
     target 和 root 都先取真实路径（realpath）再比：target 的绝对路径和真实路径都要在 root 的下面（root 自己是软链接、target 隔着软链接指到外面的都不算）；
@@ -418,7 +427,7 @@ def rmdir_under(target, root, why=""):
     if not os.path.lexists(a_t): return True   # 本来就不在：没事可做
     if os.path.islink(a_t):   # 目标自己是软链接：os.unlink 只删这一个链接，不跟进去
         try: os.unlink(a_t)
-        except OSError: return False
+        except OSError as e: return _delete_failed("rmdir_under", a_t, e)
         return True
     shutil.rmtree(r_t, ignore_errors=True)   # 删核过的真实路径；shutil.rmtree 不跟软链接（按打开的目录逐项删，见到链接只删链接）
     return True
@@ -432,5 +441,5 @@ def remove_under(target, root, why=""):
     if not os.path.lexists(a_t): return True
     if os.path.isdir(a_t) and not os.path.islink(a_t): return False
     try: os.unlink(a_t)
-    except OSError: return False
+    except OSError as e: return _delete_failed("remove_under", a_t, e)
     return True
