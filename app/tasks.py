@@ -2615,7 +2615,7 @@ def _index_put(tid, t):
 class _Round:
     """一轮的任务视图：开头从内存索引取未结束任务和上一轮以来看见变过的任务。all_tasks 仍能给逻辑上的全部任务（调用方真要看历史时才付这份拷贝），
     热点循环用 watched()，不随早已结束的活数量增长。rows 只放这一轮开始以后本进程新写/新加进来的覆盖记录。
-    consume=False 是“照着这条循环上次看到的位置看一眼”：不移动游标。任务事件只有 task_tick 处理，投递等辅助节拍直接调用时不能替它把变化吃掉。"""
+    任务事件只有 task_tick 处理；投递等辅助节拍直接调用时用各自的游标，不能替它把变化吃掉。"""
     __slots__ = ("store", "rows", "unreadable", "order", "on", "index", "watch")
 
     def __init__(self, name=None):
