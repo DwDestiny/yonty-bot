@@ -1450,8 +1450,8 @@ class FeishuGatewayTest(unittest.TestCase):
         finally:
             b.feishu_gateway_call, b.lark, b.react = old, old_lark, old_react
 
-    def test_member_task_report_proactively_uses_the_members_bound_app(self):
-        """R7：成员主动回报给主人，不看来的消息是哪个应用，用它档案里绑定的 ops；没绑定的成员照旧主应用。"""
+    def test_member_proactive_report_uses_bound_app_but_task_report_stays_on_triggering_app(self):
+        """R7：成员主动发给主人用档案里绑定的 ops；一件任务自己的回报跟着触发会话走，主应用派来的不由 ops 回。"""
         e = self.multiapp_inst(); b = e.b
         t = e.task(member='B', owner=True, thing='运营')
         calls = []
@@ -1461,7 +1461,11 @@ class FeishuGatewayTest(unittest.TestCase):
         b.lark, b.reply = g['lark'], g['reply']
         try:
             b.task_say(t, '做完了', 'k1')
-            self.assertEqual(('reply', 'ops'), (calls[-1]['op'], calls[-1]['app']))
+            self.assertEqual(('reply', 'main'), (calls[-1]['op'], calls[-1]['app']), '测试造的旧来源没写应用名：按主应用，不换成成员绑定的 ops')
+            r = {'id': 987001, 'ts': time.time(), 'status': 'new', 'direct': True, 'full': '做完了', 'send_fail': 0,
+                 'from': {'type': 'member', 'member': 'B', 'tid': t['id'], 'label': 'B'}}
+            b.direct_out(r, time.time())
+            self.assertEqual(('send', 'ops'), (calls[-1]['op'], calls[-1]['app']))
         finally:
             b.feishu_gateway_call, b.lark, b.reply = old, old_lark, old_reply
 

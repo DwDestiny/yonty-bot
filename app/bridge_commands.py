@@ -87,7 +87,7 @@ def task_say(t, text, key):
     """往任务的原会话发一条，怎么发由来源渠道定（app/channels/）：飞书引用派活的那条消息，企微推到原会话；
     主控代建的定时任务、触发器没有可引用的消息（5.0.1），按聊天发，连聊天都没有就私聊主人。假 IM 实例里 host.reply 已整进程转进假传输。"""
     o = tasks.origin_place(t.get("origin"), t)
-    app = tasks.members.feishu_app_of(tasks._me(), t.get("member") or "") or o.get("feishu_app") or ""
+    app = o.get("feishu_app") or ""   # 任务回报跟着触发它的会话走；成员主动发主人才在投递出口换成它绑定的应用
     with br.use_feishu_app(app):
         return br.channels.of(o).to_origin(o, br.origin_chat(o), text, key)
 
