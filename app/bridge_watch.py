@@ -224,11 +224,11 @@ def perms_cross_harness(limit=50):
     """已批项目外权限的成员（项目外读、MCP、设备、动作任一项批过）的展示名，按名字排，返回 (名单, 读不了的原因)。
     批准记录里的 agent 从此只是审计：这些权限换智能体后照用。成员表读不出来时名单是空的、原因写明是什么错：升级回执据此说“列不出来”，不悄悄省略。"""
     try:
-        ms = (tasks.members.strict_load(tasks._me()) or {}).get("members") or {}
+        rows = tasks.members.rows(tasks._me(), strict=True)
     except Exception as e:
         br.log.exception("perms_cross_harness: members unreadable")
         return [], f"{type(e).__name__}: {e}"
-    out = [tasks.members.display(m) for m in ms.values() if isinstance(m, dict) and not tasks.members._empty(m.get("approved") or {})]
+    out = [tasks.members.display(m) for _key, m in rows if isinstance(m, dict) and not tasks.members._empty(m.get("approved") or {})]
     return sorted(out)[:limit], ""
 
 

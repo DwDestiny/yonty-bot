@@ -277,8 +277,8 @@ def note_switch_refusal(t, code, why="", nxt="", now=False):
     now：调用方已经拿着这个任务的锁（hand_over 在锁里挑下一家），走锁内部分。"""
     code = code if code in SWITCH_REASONS else "CAPABILITY_MISSING"
     if t and t.get("id"):
-        (update if not now else _update_now)(t["id"], switch_refusal={"code": code, "why": (why or "")[:300], "to": str(nxt or ""), "at": time.time()})
-    decide(plabel("decision", "switch_refused"), task=ref(t) if t else "", to=str(nxt or ""), code=code, why=(why or "")[:300])
+        (update if not now else _update_now)(t["id"], switch_refusal={"code": code, "why": (why or "")[:300], "target_agent": str(nxt or ""), "at": time.time()})
+    decide(plabel("decision", "switch_refused"), task=ref(t) if t else "", target_agent=str(nxt or ""), code=code, why=(why or "")[:300])
     return code
 
 

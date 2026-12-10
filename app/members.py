@@ -257,10 +257,11 @@ STATE_FIELDS = {"*": REF_FIELDS, "keyed.json": ()}   # 文件 → 成员引用�
 KEYED_BY_MEMBER = ("perms.json", "member-mail.json")   # 以成员为键的字典：权限规则的主体（rules）、成员的留言箱（顶层）
 
 
-def rows(tk, sort=False):
+def rows(tk, sort=False, strict=False):
     """整张成员表的 [(键, 记录)]，含退场的：给要遍历全表的地方用（#165 的派活撤临时成员、启动时逐个成员核规则文件）。
+    strict=True 用 strict_load 读：读不到、读坏、形状不对照常抛 ValueError（升级回执这类要知道列不出来的地方用）。
     app/ 里别处不自己 load(tk)["members"]；记录里的键是 m["name"]，给人看用 display(m)。"""
-    ms = load(tk)["members"]
+    ms = (strict_load(tk) if strict else load(tk))["members"]
     return sorted(ms.items()) if sort else list(ms.items())
 
 

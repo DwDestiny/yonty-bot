@@ -3619,7 +3619,7 @@ def shell_boundary_ok(cls, conf, lang="zh"):
     """这家能不能保证范围的 shell 边界（带读边界、又要跑 shell 的任务，shell 命令不能越出读边界）。能返回空串，不能返回原因。
     只认真实进程隔离：Claude 的 scoped 任务由服务沙箱给边界，Pi 整个进程进 bwrap，ZCode 按设计在沙箱内执行；agy 和 Devin 的本机进程不进 bwrap，
     钩子能改写参数不等于 shell 已经在沙箱里（适配器上的 boxed 只说服务的验证、git 在沙箱里跑）。新接进来的 harness 没证明自己进沙箱的一律按不能接。"""
-    return "" if getattr(cls, "name", "") in ("claude", "pi", "zcode") else tr("agents.shell_boundary_unsupported", lang)
+    return "" if cls.name in ("claude", "pi", "zcode") else tr("agents.shell_boundary_unsupported", lang)
 
 
 def scope_gap(cls, sc):
