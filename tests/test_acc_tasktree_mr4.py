@@ -8,22 +8,25 @@ Output: unittest 结果
 Pos:    tests/ 下的黑盒验收测试；先于实现写；不联网，不连 IM，不起任何智能体
 
 覆盖和不覆盖（都在各条的文件头句子后面点着）：
-- 写了：句 1–8、10、12、13、14（本地和云端）、15；MR3 挪来的那半（/task move 以后，目标根下的节点开工时第一条提示里有这句）。
+- 写了：句 1–16；MR3 挪来的那半（/task move 以后，目标根下的节点开工时第一条提示里有这句）。
 - 句 6 把 tasks.tree.session_residue_chars 配成 1000、原话写长，三件同线的活就把预算走完；默认的 6000 字要四件以上才到，不在验收里跑。
-- 句 9（带范围的定时运行进沙箱）只写“任务自己的目录里有原件包、不带参数的 tasks.py need 打印全文”这半，并进句 5；沙箱本身这里不搭。
+- 句 9 分两半：目录那半（任务自己的目录里有原件包、不带参数的 tasks.py need 打印全文）并进句 5；沙箱那半用假 bwrap——记下箱的挂载参数以后不隔离开工
+  （契约 §4.6 许的“假 bwrap 或真的本机沙箱”），看的是 state 盖掉以后放回了谁的目录。
 - 云端（T9）走实例自己的 run_cloud：取远端换成不联网的桩，起例程那一步交给夹具的假 claude（它报不出例程号，任务按失败收，只看落下来的 cloud-body.json）。
-- 没写：句 11（Devin cloud，T10）、句 16（云端包带项目规矩，要另配 1500 字的常驻提示词、守则两节和工作流）和句 5 的云端那半。
-  句 7 的方案正文那半由既有 CI 用例压着，这里只写工作流那半。
+- Devin 云端（T10）不起 Devin 进程：提示取 dcloud_prompt 的返回值（tasks_run.py:852 的调用处把它原样交给适配器的 session/prompt），仓库地址认成 GitHub 上的，不联网。
+- 句 16 没搭常驻提示词那一段（要往成员档案里写 1500 字，夹具没有现成的口子）：只写守则共享两节、工作流一段和三段的预算；工作流用内置的“版本负责人”。
 """
 import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_acc_noclaude_chat as NC  # noqa: E402
@@ -54,6 +57,14 @@ CLOUD_RULES_CHARS = 2400   # tasks.tree.cloud_rules_chars
 GH_REMOTE = 'https://github.com/acme/widgets.git'   # 只当远端地址用：取远端换成了不联网的桩
 MATERIAL_CLS = '材料'
 REPORT = '结论：上一份报告\n\n报告摘录开头 ' + '长' * 700 + ' 报告末尾不应全带'
+PLAN_BODY = '任务:\n- 改验证码 | src/v |\n- 甲 | src/a |\n- 乙 | src/b |\n- 丙 | src/c | 甲\n- 收口 | | 甲、乙、丙\n'   # 方案“整改”的任务单，经标准输入交
+PLAN_PIECES = ('src/a', 'src/b', '收口')                    # 方案正文里的几处
+RULE_A, RULE_B = '共享节甲', '共享节乙'
+RULE_A_TEXT = '甲' * 500                                   # 守则共享节第一节：500 字，要全文
+RULE_B_TEXT = '乙' * 500                                   # 第二节：500 字，云端只给开头 100 字
+WORKFLOW_OPEN = '接到新活，按顺序做'                        # 内置工作流“版本负责人”的开头
+GH_SLUG = 'acme/widgets'                                   # Devin 云端任务书记的仓库，只当名字用
+SCHEDULE = 'proj#S1'
 
 
 def bash(cmd): return {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': cmd}}]}}
@@ -413,7 +424,7 @@ class ResidueTest(Base):
 
 
 class RulesAndWorkflowTest(Base):
-    """句 7、8：系统提示不动；工作流只内联给主负责人自己的任务。【E12、E3、T8】"""
+    """句 7、8：系统提示不动；方案正文照旧带；工作流只内联给主负责人自己的任务。【E12、E3、T8】"""
 
     def test_rules_file_is_shared_by_two_needs_and_never_holds_the_context_block(self):
         """句 8：同一个成员、同一个项目的两件任务，需求原话不同，开工用的系统提示文件是同一个；[来龙去脉] 的文字不在那个文件里。"""
@@ -442,6 +453,26 @@ class RulesAndWorkflowTest(Base):
         _row, prompt = self.start_prompt(kid)
         self.assertTrue(COMMAND_LINE.findall(self.block(prompt)), '别的节点的那一块里有一行“命令：tasks.py docs …”：' + self.block(prompt)[-300:])
         self.assertNotIn('任务书写的验收就是全部标准', prompt, '工作流不内联给别的节点')
+
+    def test_a_task_from_the_plan_still_carries_the_plan_body_in_the_start_prompt(self):
+        """句 7 的方案正文那半：负责人在自己的任务里登记了方案“整改”（带任务单），照这个方案派的活开工：第一条提示里照旧带着方案正文（任务清单）；
+        [来龙去脉] 那一块也照旧在。【T1、T8】"""
+        self.agy()
+        _root, node = self.handoff_root()
+        node = self.start(node)
+        r = self.as_task(node['id'], 'plan', '--name', '整改', '--version', '1.0', input=PLAN_BODY)
+        rc = last_json(r)
+        self.assertTrue(rc.get('ok'), f'方案要先登记得成：{rc!r}；{(r.stdout + r.stderr)[-300:]}')
+        _head, outs = self.e.as_lead(block(self.e.repo, '改验证码'))   # 方案: 整改
+        self.assertTrue(outs and outs[0].get('ok'), f'负责人要派得成：{outs!r}')
+        kid, = [t for t in self.records().values() if t.get('title') == '改验证码']
+        self.assertEqual(kid.get('plan'), '整改', '前提：这件活在方案里')
+        self.finish(node)
+        _row, prompt = self.start_prompt(kid)
+        for piece in PLAN_PIECES: self.assertIn(piece, prompt, '方案正文照旧带')
+        head = self.block(prompt)
+        self.assertTrue(head, f'[来龙去脉] 那一块也照旧在：' + prompt[:800])
+        self.assertLessEqual(len(head), HEAD_CHARS, '本地块不超过 2000 字')
 
 
 class OriginMissingTest(Base):
@@ -503,7 +534,7 @@ class MaterialLeftOutTest(Base):
 
 
 class CloudPackTest(Base):
-    """句 10、12、13、14 的云端部分：Claude cloud 的原件包。【E12、T6、T9】"""
+    """句 5（云端那半）、10、11、12、13、14（云端部分）、16：云端的原件包和项目规矩。【E12、T6、T9、T10】"""
 
     def cloud_ready(self):
         """装上假 agy（任务缺省）和夹具的假 claude（起例程那一步点它），配一个云端环境号。"""
@@ -616,6 +647,154 @@ class CloudPackTest(Base):
         prompt = self.cloud_run(kid)
         self.assertTrue(self.block(prompt), '云端提示里要有一块 [来龙去脉]')
         for piece in self.leak_pieces(): self.assertNotIn(piece, self.block(prompt), '云端包里没有授权材料和恢复类条目')
+
+    def shared_rules(self):
+        """实例守则末尾添两节共享节（各 500 字），config 的 rules.shared 指到它们。要在建根之前调：规矩取的是建根时的快照。"""
+        with open(self.t.RULES, 'a', encoding='utf-8') as f:
+            f.write(f'\n\n## {RULE_A}\n\n{RULE_A_TEXT}\n\n## {RULE_B}\n\n{RULE_B_TEXT}\n')
+        self.t.CFG.setdefault('rules', {})['shared'] = [RULE_A, RULE_B]
+
+    def devin_prompt(self, task):
+        """Devin 云端的提示（T10）：这件活定了上云（仓库 acme/widgets、基准 main）以后 dcloud_prompt 的返回值——tasks_run.py:852 的调用处把它原样交给适配器。"""
+        self.t.update(task['id'], branch='yb-devin', _force=True,
+                      dcloud={'platform': 'linux', 'version': 'v', 'repos': [GH_SLUG], 'gpu': False, 'slug': GH_SLUG, 'base': 'main'})
+        return self.t.dcloud_prompt(self.records()[task['id']], 'main')
+
+    def test_cloud_pack_stays_within_both_budgets_with_a_hundred_origins_and_eighty_adds(self):
+        """句 5 的云端那半：100 条原话、80 条祖先追加（约 43800 字）。云端包里第一条原话全文在，原话那部分仍不超过 4000 字、规矩那部分不超过 2400 字。【T9】"""
+        self.cloud_ready(); repo = self.cloud_repo()
+        root, node = self.handoff_root()
+        texts = [S1] + [f'原话{i}：' + '乙' * 190 for i in range(99)]
+        for i, x in enumerate(texts[1:]): self.append_origin(root, x, f'om_cfull{i}')
+        self.t.update(node['id'], adds=[{'n': i + 1, 'text': f'追加{i}：' + '丙' * 290, 'cls': NEED_CLS, 'owner': True, 'ts': time.time() + i} for i in range(80)])
+        self.finish(node)
+        kid = self.child(node, title='云端活', brief='云端任务书正文', exec='cloud', repo=str(repo))
+        words, rules = self.parts(self.cloud_run(kid))
+        self.assertTrue(words, '云端提示里要有一块 [来龙去脉]')
+        self.assertIn(S1, words, '第一条原话全文在')
+        self.assertLessEqual(len(words), CLOUD_CHARS, '原话那部分仍不超过 4000 字')
+        self.assertLessEqual(len(rules), CLOUD_RULES_CHARS, '规矩那部分不超过 2400 字')
+        self.assertLessEqual(len(words) + len(rules), CLOUD_CHARS + CLOUD_RULES_CHARS, '云端包仍不超过 4000 加 2400 字')
+
+    def test_devin_cloud_prompt_has_the_block_with_the_first_words_and_no_local_path(self):
+        """句 11、句 16 的 Devin 那半：定了上云的 Devin 任务开跑，Devin 云端的提示里有一块 [来龙去脉]，内容同第 10 句——第一条原话逐字全文在、
+        不超过 4000 字、没有“tasks.py need”字样；里面没有本机路径；项目规矩（守则共享节）同样带。【T10】"""
+        repo = self.cloud_repo()
+        self.shared_rules()
+        root, node = self.handoff_root()
+        text = self.devin_prompt(self.child(root, title='云端活', brief='Devin 云端任务书正文'))
+        words, rules = self.parts(text)
+        self.assertTrue(words, f'Devin 云端的提示里要有一块 {HEAD}：' + text[:800])
+        self.assertIn(S1, words, '第一条原话逐字全文在')
+        self.assertIn(self.t.ref(root), words, '根的编号')
+        self.assertNotIn('tasks.py need', words + rules, '云端机器上没有这条命令')
+        self.assertLessEqual(len(words), CLOUD_CHARS, '这一块不超过 4000 字')
+        self.assertIn(RULE_A_TEXT, rules, 'Devin cloud 同样带项目规矩')
+        for p in (str(self.e.base), str(self.e.inst), str(self.e.repo), str(repo)): self.assertNotIn(p, text, '里面没有本机路径')
+
+    def test_cloud_pack_carries_the_project_rules_within_their_own_budget(self):
+        """句 16（守则两节、工作流一段）：exec=cloud 的任务开跑，项目守则里有共享两节各 500 字、工作流是内置的“版本负责人”。
+        cloud-body.json 的 [来龙去脉] 块的规矩部分：第一节全文在；第二节只给开头 100 字，并写明截了；主负责人自己的节点带工作流开头的节选，
+        别的节点不带节选；规矩部分不超过 2400 字，原话那部分照旧不超过 4000 字；规矩里没有人的名字。【T9】"""
+        self.cloud_ready(); repo = self.cloud_repo()
+        self.shared_rules()
+        root, node = self.handoff_root()
+        self.t.update(node['id'], exec='cloud', repo=str(repo), _force=True)   # 主负责人自己的节点上了云
+        node = self.records()[node['id']]
+        words, rules = self.parts(self.cloud_run(node))
+        self.assertTrue(words and rules, '云端包的 [来龙去脉] 块里要有原话和项目规矩两段')
+        self.assertIn(S1, words, '原话照旧带')
+        self.assertIn(RULE_A_TEXT, rules, '共享节第一节全文')
+        self.assertIn(RULE_B_TEXT[:100], rules, '第二节给到开头 100 字')
+        self.assertNotIn(RULE_B_TEXT[100:], rules, '第二节截到 100 字')
+        self.assertTrue(re.search(r'共\s*\d+\s*字', rules) and '100' in rules, '截断处写明共多少字、只给前多少字：' + rules[-300:])
+        self.assertIn(WORKFLOW_OPEN, rules, '主负责人自己的节点：工作流开头的节选')
+        self.assertNotIn(LEAD, rules, '规矩是原件，没有人的名字')
+        self.assertLessEqual(len(rules), CLOUD_RULES_CHARS, '三段合计不超过 2400 字')
+        self.assertLessEqual(len(words), CLOUD_CHARS, '原话那部分照旧不超过 4000 字，两份预算互不挤占')
+        self.finish(node)
+        kid = self.child(root, title='云端活', brief='云端任务书正文', exec='cloud', repo=str(repo))
+        _words, rules = self.parts(self.cloud_run(kid))
+        self.assertIn(RULE_A_TEXT, rules, '别的节点也带守则共享节')
+        self.assertNotIn(WORKFLOW_OPEN, rules, '别的节点：工作流只给一行，不给节选')
+        self.assertLessEqual(len(rules), CLOUD_RULES_CHARS, '别的节点的规矩部分也不超过 2400 字')
+
+
+class SandboxNeedTest(Base):
+    """句 9 的沙箱那半：带范围的运行进了沙箱，原件包在它自己的箱里读得到，别的任务的箱里读不到。【T3，假 bwrap】"""
+
+    def fake_box(self):
+        """假 bwrap：把箱的挂载参数记进 argv.jsonl，然后不隔离照常起。返回假程序的路径。"""
+        d = self.e.base / 'fakebox'; d.mkdir()
+        (d / 'box.py').write_text('import json, os, sys\n'
+                                  'a = sys.argv[1:]; i = a.index("--")\n'
+                                  'open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "argv.jsonl"), "a").write(json.dumps(a[:i]) + "\\n")\n'
+                                  'os.execv(a[i + 1], a[i + 1:])\n', encoding='utf-8')
+        bw = d / 'bwrap'
+        bw.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{d / "box.py"}" "$@"\n', encoding='utf-8'); bw.chmod(0o755)
+        real = shutil.which
+        patch = mock.patch.object(shutil, 'which', lambda name, *a, **k: str(bw) if name == 'bwrap' else real(name, *a, **k))
+        patch.start(); self.addCleanup(patch.stop)
+        return bw
+
+    def mounts(self, box):
+        """箱的挂载表 [(方式, 源, 目标)]；tmpfs 的源和目标是同一个。"""
+        out = []
+        for i, x in enumerate(box):
+            if x in ('--ro-bind', '--bind') and i + 2 < len(box): out.append((x, os.path.realpath(box[i + 1]), os.path.realpath(box[i + 2])))
+            elif x == '--tmpfs' and i + 1 < len(box): out.append((x, box[i + 1], box[i + 1]))
+        return out
+
+    def in_state(self, mounts, state):
+        """state 底下放回了哪些目录（目标在 state 下的挂载）。"""
+        return [dst for kind, _src, dst in mounts if kind != '--tmpfs' and (dst == state or dst.startswith(state + os.sep))]
+
+    def box_of(self, task):
+        """给这个节点挂上范围文件（造场景：带范围的定时运行），返回 (箱的参数, 挂载表)。"""
+        d = self.e.inst / 'state' / 'tasks' / str(task['id'])
+        (d / 'scope.json').write_text(json.dumps({'schedule': SCHEDULE, 'read': [], 'tools': ['Read']}), encoding='utf-8')
+        self.t.update(task['id'], scope=str(d / 'scope.json'), schedule=SCHEDULE, worktree=str(task.get('worktree') or self.e.repo), _force=True)
+        rec = self.records()[task['id']]
+        box = self.t.sandbox(rec)
+        self.assertTrue(box, f'带范围的运行要进沙箱：{self.t.box_why(rec)}')
+        return box, self.mounts(box)
+
+    def need_in_box(self, box, tid):
+        """经这个箱跑任务自己的、不带参数的 tasks.py need。"""
+        head = box[:box.index('--')] if '--' in box else box
+        self.b.grant(os.getpid(), {'task': tid})
+        try:
+            return subprocess.run([*head, '--', sys.executable, str(self.e.inst / 'tasks.py'), 'need'], input='', capture_output=True, text=True,
+                                  env=self.e.clean_env(FCB_TASK_ID=tid), cwd=str(self.e.inst), timeout=60)
+        finally: self.b.ungrant(os.getpid())
+
+    def test_a_scoped_run_reads_its_own_pack_in_the_box_and_no_other_tasks_dir_is_mounted(self):
+        """句 9 的沙箱那半：根下两件工作节点，各自带着范围文件进了沙箱（假 bwrap）。第一件的箱里：state 整个盖掉，底下只放回它自己的任务目录——
+        根的记录、兄弟节点的目录都没挂回来；经箱跑的不带参数的 tasks.py need 打印的是原件包全文（读不到根的记录也不要紧）；
+        兄弟节点的箱里也没有第一件的目录。"""
+        self.agy()
+        root, node = self.handoff_root()
+        texts = [S1, '第2句' + '丁' * 300, '第3句' + '戊' * 300]
+        for i, x in enumerate(texts[1:]): self.append_origin(root, x, f'om_box{i}')
+        _row, _prompt = self.start_prompt(node)   # 开工：原件包落在它自己的目录里
+        bw = self.fake_box()                      # 假 agy 本来就要真 bwrap 才起得来：建树、开工以后再换假的
+        sib = self.start(self.e.task(title='隔壁的活', member=LEAD, thing='成员-负责人', status='approved'))
+        box, mounts = self.box_of(node)
+        self.assertEqual(os.path.realpath(box[0]), os.path.realpath(str(bw)), '开工经 bwrap 进箱')
+        state = str(self.e.inst / 'state')
+        self.assertIn(('--tmpfs', state, state), mounts, 'state 整个盖掉')
+        tasks_dir, own = os.path.realpath(state + '/tasks'), os.path.realpath(self.e.inst / 'state' / 'tasks' / str(node['id']))
+        back = self.in_state(mounts, state)
+        self.assertIn(own, back, '放回它自己的任务目录')
+        self.assertTrue(all(x == own or x.startswith(own + os.sep) for x in back), f'state 底下只放回它自己目录里的东西：{back!r}')
+        inside = lambda p: p == own or p.startswith(own + os.sep)
+        self.assertFalse(any(dst.startswith(tasks_dir) and not inside(dst) for _k, _src, dst in mounts),
+                         f'根的记录、兄弟节点的目录不挂进这个箱：{[m for m in mounts if m[2].startswith(tasks_dir)]!r}')
+        r = self.need_in_box(box, node['id'])
+        out = r.stdout + '\n' + r.stderr
+        for x in texts: self.assertIn(x, out, '经箱跑的 tasks.py need 打印原件包全文：' + x[:6])
+        _box2, mounts2 = self.box_of(sib)
+        self.assertNotIn(os.path.realpath(own), self.in_state(mounts2, state), '兄弟节点的箱里读不到第一件的原件包')
 
 
 if __name__ == '__main__':
