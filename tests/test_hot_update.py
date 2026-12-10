@@ -227,6 +227,42 @@ class LocalUpgradeCommandTest(Base):
         self.assertEqual(launched, [])
         self.assertEqual(self.upgrade_state(), {})
 
+    def test_client_that_closes_socket_but_stays_alive_is_refused(self):
+        """进程还活着但提前关掉连接也不能办：它可以在 close 前多塞字节，不能靠偷看第一个字节把 EOF 盖住。"""
+        self.start_ident()
+        launched, done = [], []
+        orig_local = self.b.upgrade_local
+        def local(pid, me, probe=None, conn=None):
+            try: return orig_local(pid, me, probe=probe, conn=conn)
+            finally: done.append(pid)
+        client = (
+            "import json, socket, sys\n"
+            "d = {'op': 'upgrade', 'pad': ''}\n"
+            "base = json.dumps(d).encode()\n"
+            "d['pad'] = 'x' * (65535 - len(base))\n"
+            "line = (json.dumps(d) + '\\n').encode()\n"
+            "assert len(line) == 65536\n"
+            "c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "c.connect(sys.argv[1])\n"
+            "c.sendall(line + b'Z')\n"
+            "c.close()\n"
+            "sys.stdin.read()\n"
+        )
+        with mock.patch.object(self.b, 'upgrade_local', side_effect=local), \
+             mock.patch.object(self.b, 'upgrade_launch', side_effect=lambda ev, source: (launched.append((ev, source)) or (True, '开始升级'))):
+            p = subprocess.Popen([sys.executable, '-c', client, self.t.SOCK], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                wait_until(self, lambda: done, timeout=5, msg='身份套接字没有处理提前关连接的客户端')
+            finally:
+                if p.stdin and not p.stdin.closed: p.stdin.close()
+                p.wait(timeout=5)
+                err = p.stderr.read() if p.stderr else ''
+                for f in (p.stdout, p.stderr):
+                    if f and not f.closed: f.close()
+        self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(launched, [])
+        self.assertEqual(self.upgrade_state(), {})
+
     def test_service_unit_fallback_uses_unit_name_service_is_running_under(self):
         """service_name 装完后改过：正在跑的服务单元名从服务进程自己的 cgroup 取，cgroup 兜底仍认得出。"""
         path = '/user.slice/user-1000.slice/user@1000.service/installed-name.service'

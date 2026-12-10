@@ -115,13 +115,17 @@ def _upgrade_pid_same(pid, probe):
 
 
 def _upgrade_conn_open(conn):
-    """对端还连着才算数。EOF/半关都按断开；没数据可读的 BlockingIOError/TimeoutError 是连接还开着。"""
+    """对端还连着才算数。EOF/半关都按断开；没数据可读的 BlockingIOError/TimeoutError 是连接还开着。
+    对端可以多塞几个字节再关：只偷看第一个字节会错以为还连着，所以把积压在前的数据读掉找 EOF；
+    读 16 次还有数据不像一个等回执的正常客户端，也按断开。"""
     try:
-        ready, _w, _x = select.select([conn], [], [], 0)
-        if not ready: return True
-        flags = socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)
-        try: return conn.recv(1, flags) != b""
-        except (BlockingIOError, TimeoutError): return True
+        for _ in range(16):
+            ready, _w, _x = select.select([conn], [], [], 0)
+            if not ready: return True
+            try: data = conn.recv(65536, getattr(socket, "MSG_DONTWAIT", 0))
+            except (BlockingIOError, TimeoutError): return True
+            if not data: return False
+        return False
     except (OSError, ValueError): return False
 
 
