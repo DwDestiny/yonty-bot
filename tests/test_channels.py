@@ -498,8 +498,12 @@ class FeishuGatewayTest(unittest.TestCase):
         self.assertEqual('rule1', json.loads(click['action_value'])['_fcb_rule'])
         self.assertEqual('tok_c1', b.FEISHU_CARD_TOKENS['om_card1'], '回调 token 按卡片消息存下，处理完延时更新才不用再 PATCH')
 
-        kind, menu = b.feishu_gateway_event({'app': 'lead', 'event_type': 'application.bot.menu_v6', 'event': {'event_key': 'members', 'event_id': 'evt_m', 'operator': {'open_id': OWNER}}})
-        self.assertEqual(('menu', 'members', 'lead'), (kind, menu['event_key'], menu['feishu_app']))
+        official_operator = {'operator_name': '小王', 'operator_id': {'union_id': 'on_x', 'user_id': 'u_x', 'open_id': OWNER}}
+        kind, menu = b.feishu_gateway_event({'app': 'lead', 'event_type': 'application.bot.menu_v6', 'event': {'event_key': 'members', 'event_id': 'evt_m', 'operator': official_operator}})
+        self.assertEqual(('menu', 'members', 'lead', OWNER), (kind, menu['event_key'], menu['feishu_app'], menu['operator_id']), '官方事件体：operator.operator_id.open_id')
+        for op in ({'open_id': OWNER}, OWNER):
+            kind, menu = b.feishu_gateway_event({'app': 'lead', 'event_type': 'application.bot.menu_v6', 'event': {'event_key': 'members', 'event_id': 'evt_m', 'operator': op}})
+            self.assertEqual(OWNER, menu['operator_id'], '兼容旧抄写和字符串形状')
         kind, task = b.feishu_gateway_event({'app': 'lead', 'event_type': 'task.task.update_user_access_v2', 'event': {'task_guid': 'tg1', 'event_types': ['task_updated']}})
         self.assertEqual(('task', 'tg1'), (kind, task['event']['task_guid']))
 
@@ -524,6 +528,9 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertEqual(['send', 'reply', 'react', 'history'], [x['op'] for x in calls])
             self.assertEqual('omt_1', calls[-1]['thread_id'])
             self.assertEqual([], spawned, '网关能用时发送、回复、表情和取历史一次都不起 lark-cli')
+            real_lark(['im', '+messages-mget', '--message-ids', 'om_src', '--as', 'user', '--no-reactions'])
+            self.assertEqual(['send', 'reply', 'react', 'history'], [x['op'] for x in calls], '--as user 不折算进机器人身份的网关')
+            self.assertEqual(1, len(spawned), '--as user 照旧走 lark-cli')
         finally:
             b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
 

@@ -205,7 +205,7 @@ def _message_shape(m, history=False):
     content = m.get("content", body.get("content"))
     ts = str(m.get("create_time") or "")
     if history and ts.isdigit():
-        ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(ts) / 1000))
+        ts = tasks.tz.strftime("%Y-%m-%d %H:%M", br.CFG, int(ts) / 1000)
     out = dict(m)
     out.update(message_id=m.get("message_id"), chat_id=m.get("chat_id"), chat_type=m.get("chat_type"),
                message_type=m.get("message_type") or m.get("msg_type"), content=_content_text(content), create_time=ts,
@@ -226,6 +226,16 @@ def _messages_result(data, key="items"):
     return {"data": {"messages": [_message_shape(x, history=True) for x in items]}}
 
 
+def _operator_open_id(op):
+    """事件里的操作人 open_id：官方菜单事件是 operator.operator_id.open_id；兼容旧抄写（operator.open_id）和字符串形状。"""
+    if isinstance(op, str): return op
+    if not isinstance(op, dict): return ""
+    nested = op.get("operator_id")
+    if isinstance(nested, dict) and nested.get("open_id"): return str(nested.get("open_id"))
+    if isinstance(nested, str): return nested
+    return str(op.get("open_id") or "")
+
+
 def _post_content(text):
     return {"zh_cn": {"title": "", "content": [[{"tag": "text", "text": text}]]}}
 
@@ -238,6 +248,8 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     """把旧 lark-cli 的发送、回复、表情、取历史折算成共享网关命令。不支持的和网关不在返回 None，由调用处退回 lark-cli。"""
     if br.feishu_transport() != "gateway": return None
     args = list(args or [])
+    as_who = _after(args, "--as") or next((a.split("=", 1)[1] for a in args if a.startswith("--as=")), "")
+    if as_who and as_who != "bot": return None   # 网关只用机器人身份；--as user（读前文、下载）照旧走 lark-cli
     cmd = None
     if "+messages-send" in args or "+messages-reply" in args:
         reply = "+messages-reply" in args
@@ -310,7 +322,7 @@ def feishu_gateway_event(raw):
         value = action.get("value") or {}
         ctx = data.get("context") or {}
         ev = {"channel": br.channels.FEISHU, "feishu_app": app, "event_id": data.get("event_id") or ((data.get("header") or {}).get("event_id")) or "",
-              "operator_id": (data.get("operator") or {}).get("open_id") or data.get("operator_id") or "",
+              "operator_id": _operator_open_id(data.get("operator")) or data.get("operator_id") or "",
               "chat_id": ctx.get("open_chat_id") or data.get("open_chat_id") or "",
               "message_id": ctx.get("open_message_id") or data.get("open_message_id") or "",
               "action_value": json.dumps(value, ensure_ascii=False, sort_keys=True), "callback_token": data.get("token") or ""}
@@ -319,9 +331,8 @@ def feishu_gateway_event(raw):
             while len(br.FEISHU_CARD_TOKENS) > 500: br.FEISHU_CARD_TOKENS.pop(next(iter(br.FEISHU_CARD_TOKENS)))
         return "card", ev
     if typ == "application.bot.menu_v6":
-        op = data.get("operator") or {}
         return "menu", {"channel": br.channels.FEISHU, "feishu_app": app, "event_key": data.get("event_key"), "event_id": data.get("event_id") or "",
-                        "operator_id": op.get("open_id") or data.get("operator_id") or data.get("operator_open_id") or ""}
+                        "operator_id": _operator_open_id(data.get("operator")) or data.get("operator_id") or data.get("operator_open_id") or ""}
     if typ == "task.task.update_user_access_v2":
         return "task", {"event": data, "header": {"app_id": ""}}
     return "unknown", data

@@ -177,7 +177,12 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(restartedBody.card, undefined, '网关重启后登记的新卡片没了：至少按按钮自带的文案回 toast');
 
   fake.sendEvent(beta.app_id, eventV2('application.bot.menu_v6', {
-    event_key: 'menu_1', operator: { open_id: 'ou_user' }, chat_id: 'oc_beta',
+    event_key: 'menu_1',
+    operator: {
+      operator_name: '张三',
+      operator_id: { union_id: 'on_user', user_id: 'u_user', open_id: 'ou_user' },
+    },
+    timestamp: 1700000000,
   }, beta.app_id, 'evt_menu_1'));
   fake.sendEvent(beta.app_id, eventV2('task.task.update_user_access_v2', {
     task_guid: 'task_1', user_id: 'ou_user', access_role: 'viewer',

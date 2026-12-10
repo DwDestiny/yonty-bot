@@ -98,6 +98,7 @@ POPEN_INVENTORY = {
     ('bridge_turns.py', 'stream_claude'): '主控聊天 / 主控压缩等 Claude 流式会话',
     ('bridge_channels.py', 'wecom_loop'): '企微事件接收子进程（非模型）',
     ('bridge_channels.py', 'feishu_loop'): '飞书事件接收子进程（非模型）',
+    ('bridge_channels.py', 'feishu_gateway_loop'): '飞书共享网关子进程（非模型）',
     ('bridge_channels.py', 'feishu_task_loop'): '飞书任务事件子进程（非模型）',
     ('bridge_perms.py', 'event_loop'): '权限卡片事件子进程（非模型）',
     ('agent_updates.py', 'run_group'): '智能体更新后的护栏自检探针',
