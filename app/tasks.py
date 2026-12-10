@@ -1553,7 +1553,8 @@ def need_context_block(t, cloud=False):
     预算怎么分（主幕僚裁定，MR4 审查后 2）：主人首条原话优先全文，装不下才按上限截并写明全文见 need.txt；其次重做报告（report_chars）；
     再其次沿途的追加（最多占余下的一半）和其余原话。其余原话从最近的往前每条 item_chars 字装到七成，再远的列索引到九成；索引装不下就并成编号范围，
     还装不下把较旧的全文退成索引（保第一条和最近一条）、再从最远的索引行丢起，每退一步都重算，至少留一行“还有 N 条，见 need.txt”。
-    末行写共几条、全文几条、截断几条、只列索引几条，加起来是全部；一条原话只出现一次。云端各段里的本机路径换成“<本机路径>”（裁定 1）。"""
+    末行写共几条、全文几条、截断几条、只列索引几条，加起来是全部（只剩指路行“还有 N 条”的那些也算只列索引）；一条原话只出现一次。
+    云端各段里的本机路径换成“<本机路径>”（裁定 1）。"""
     cfg = tree_conf()
     budget = int(cfg.get("cloud_chars" if cloud else "head_chars") or 0)
     if budget <= 0: return ""   # 配成 0 就不带这一块（本地 head_chars、云端 cloud_chars 各自管）
@@ -1647,7 +1648,7 @@ def need_context_block(t, cloud=False):
                 old, idx, rest = (idx, rest), _ctx_index_lines(held[rest - j:rest], INDEX_ROWS) + idx, rest - j
                 if used() <= budget: break
                 idx, rest = old
-    summary = tr("tree.ctx.summary", n=len(rows), full=sum(z[2] == "full" for z in shown), cut=sum(z[2] == "cut" for z in shown), indexed=len(held) - rest) if rows else ""
+    summary = tr("tree.ctx.summary", n=len(rows), full=sum(z[2] == "full" for z in shown), cut=sum(z[2] == "cut" for z in shown), indexed=len(held)) if rows else ""   # 只列索引含只剩指路行“还有 N 条”的那 rest 条：三项加起来是全部
     body = [z[1] for z in shown] + idx + ([rest_text(rest)] if rest else []) + ([summary] if summary else [])
     counted = pre_text + "".join(x + "\n" for x in body + [x for x, c in lead + mid if c] + add_out + ([report] if report else []))
     if len(counted) > budget: return counted[:max(0, budget - 1)] + "…\n"   # 算数部分硬截到预算内（罕见：固定行就超过预算的小配置）

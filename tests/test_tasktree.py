@@ -962,12 +962,12 @@ class TaskTreePackTest(TD.DirectBase):
         return list(map(int, m.groups())) if m else None
 
     def adds_up(self, blk, texts):
-        """末行写的共几条、全文几条、截断几条、只列索引几条和块里实际的一样；加上“还有 N 条”没带的，正好是全部。"""
+        """末行写的共几条、全文几条、截断几条、只列索引几条和块里实际的一样；只列索引含只剩指路行“还有 N 条”的那些，三项加起来正好是全部。"""
         st, got = self.where(blk, texts), self.tally(blk)
         m = self.REST.search(blk)
         rest = int(m.group(1)) if m else 0
-        self.assertEqual(got, [len(texts), st.count('F'), st.count('C'), st.count('I')], blk[-400:])
-        self.assertEqual(got[1] + got[2] + got[3] + rest, len(texts), '全文、截断、只列索引、没带的加起来是全部：' + blk[-200:])
+        self.assertEqual(got, [len(texts), st.count('F'), st.count('C'), st.count('I') + rest], blk[-400:])
+        self.assertEqual(got[1] + got[2] + got[3], len(texts), '全文、截断、只列索引三项加起来是全部：' + blk[-200:])
 
     def test_a_hundred_long_lines_keep_the_first_and_fill_the_rest_with_index_rows(self):
         """必改 1：100 条原话、每条 300 字。以前索引整段丢光，只剩第一条和最后一条、预算大半空着。现在第一条全文、最近的截到 200 字，
