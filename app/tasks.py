@@ -690,40 +690,68 @@ def _stream_writer_alive(t):
     return callable(globals().get("alive")) and alive(t)
 
 
+def _stream_snap(path):
+    """原文的快照：inode、大小、_mtime_ns。压缩前记一份，换上压缩包前再核——三个都没变才算原文没被动过。"""
+    st = os.stat(path)
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def stream_finalize(tid):
-    """终态任务的 stream.log 取摘要、压进 stream.log.gz（多轮按 gzip 多成员接续），再删原文。返回有没有真压缩一份新原文。"""
+    """终态任务的 stream.log 取摘要、压进 stream.log.gz（多轮按 gzip 多成员接续），再删原文。返回有没有真压缩一份新原文。
+    压缩不占任务锁：锁里只核状态、快照原文（inode、大小、mtime）和写端活没活；扫原文、压缩大文件都在锁外做；
+    再拿锁核原文没动过、任务还是终态、写端没活，才把临时包原子换入并删原文。压缩期间原文被追加或任务被重做：
+    丢掉临时包下一拍重来，原文在换入前一个字节不动，不丢数据。原文是软链不压（跟着读会把别处的内容卷进压缩包），记日志。"""
     t = load(tid) or {}
     if t.get("status") not in STREAM_ENDED: return False
     path, gzpath, spath = stream_paths(tid)
-    if not os.path.exists(path): return False   # 已经压过的老任务不占进程查询，也不取任务锁
+    if not os.path.lexists(path): return False   # 已经压过的老任务不占进程查询，也不取任务锁
     if _stream_writer_alive(t): return False   # 取消、按失败收都是先置状态后停进程：等写端停了再压
-    with _Lock(os.path.join(tdir(tid), ".lock")):   # 和 tasks.update 同一把锁：重做改回运行要么发生在压缩前（这里看出不是终态），要么等压缩完再开新原文
+    lockpath = os.path.join(tdir(tid), ".lock")
+    with _Lock(lockpath):   # 第一拿锁只核状态、快照原文；扫原文和压缩都在锁外
         t = load(tid) or {}
         if t.get("status") not in STREAM_ENDED: return False
         if _stream_writer_alive(t): return False
-        if not os.path.exists(path): return False
-        stream_tmp_clean(tid)
-        old = stream_summary_read(tid)
-        rec = stream_scan(path)
-        key = _stream_round_key(rec)
-        rounds = [x for x in (old.get("rounds") or []) if isinstance(x, dict)]
-        have = key in {_stream_round_key(x) for x in rounds if _stream_archived(x)}
-        if not (have and os.path.exists(gzpath)):
-            gz_size = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
-            base = old.get("gz_total")
-            pending = next((x for x in rounds if key == _stream_round_key(x) and not _stream_archived(x)), None)
-            if pending and os.path.exists(gzpath) and isinstance(base, (int, float)) and not isinstance(base, bool) and gz_size > base:
-                rec["gz_bytes"] = gz_size - base   # 上次已经原子换上压缩包、还没落归档记号就断了：直接补记号，不把同一轮再接一遍
-            else:
-                old_gz = gz_size
-                pre = _stream_merged(old, rec)   # 先落摘要再压大文件：中途断电重试能认出同一轮；没有 gz_bytes 的半截摘要不等于已归档
-                pre["gz_total"] = old_gz
-                fsio.write_json(spath, pre, 1)
-                with open(path, "rb") as src, fsio.atomic_writer(gzpath, binary=True) as dst:
-                    if old_gz:
-                        with open(gzpath, "rb") as prev: shutil.copyfileobj(prev, dst, 1024 * 1024)   # 重做多轮：gzip 多成员接在后面，旧轮原文不丢
-                    with gzip.GzipFile(fileobj=dst, mode="wb") as gz: shutil.copyfileobj(src, gz, 1024 * 1024)
-                rec["gz_bytes"] = os.path.getsize(gzpath) - old_gz
+        if not os.path.lexists(path): return False
+        snap = _stream_snap(path)
+    stream_tmp_clean(tid)
+    old = stream_summary_read(tid)
+    rec = stream_scan(path)
+    key = _stream_round_key(rec)
+    rounds = [x for x in (old.get("rounds") or []) if isinstance(x, dict)]
+    have = key in {_stream_round_key(x) for x in rounds if _stream_archived(x)}
+    writer = None
+    if not (have and os.path.exists(gzpath)):
+        gz_size = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
+        base = old.get("gz_total")
+        pending = next((x for x in rounds if key == _stream_round_key(x) and not _stream_archived(x)), None)
+        if pending and os.path.exists(gzpath) and isinstance(base, (int, float)) and not isinstance(base, bool) and gz_size > base:
+            rec["gz_bytes"] = gz_size - base   # 上次已经原子换上压缩包、还没落归档记号就断了：直接补记号，不把同一轮再接一遍
+        else:
+            old_gz = gz_size
+            pre = _stream_merged(old, rec)   # 先落摘要再压大文件：中途断电重试能认出同一轮；没有 gz_bytes 的半截摘要不等于已归档
+            pre["gz_total"] = old_gz
+            fsio.write_json(spath, pre, 1)
+            writer = fsio.atomic_writer(gzpath, binary=True)
+            dst = writer.__enter__()
+            try:
+                if old_gz:
+                    with open(gzpath, "rb") as prev: shutil.copyfileobj(prev, dst, 1024 * 1024)   # 重做多轮：gzip 多成员接在后面，旧轮原文不丢
+                with open(path, "rb") as src, gzip.GzipFile(fileobj=dst, mode="wb") as gz: shutil.copyfileobj(src, gz, 1024 * 1024)
+                writer.close_pending()   # 落盘关句柄但先不换入：还没核原文变没变
+            except BaseException:
+                writer.rollback()
+                raise
+            rec["gz_bytes"] = os.path.getsize(writer.tmp) - old_gz
+    with _Lock(lockpath):   # 第二拿锁：核原文没动过、任务还是终态、写端没起来，才换入并删原文；tasks.update 只等这两小段
+        t = load(tid) or {}
+        bad = t.get("status") not in STREAM_ENDED or not os.path.lexists(path) or _stream_writer_alive(t)
+        if not bad:
+            try: bad = _stream_snap(path) != snap   # 压缩期间原文被追加或换过、任务被重做：丢掉临时包下拍重来；原文没动，数据不丢
+            except OSError: bad = True
+        if bad:
+            if writer is not None: writer.rollback()
+            return False
+        if writer is not None: writer.commit()
         summary = _stream_merged(old, rec)
         summary["gz_total"] = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
         fsio.write_json(spath, summary, 1)

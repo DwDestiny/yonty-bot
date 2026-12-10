@@ -12,6 +12,7 @@ import os
 import shutil
 import signal
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -295,6 +296,58 @@ class TaskStreamArchiveTest(unittest.TestCase):
         ratio = os.path.getsize(gz) / len(data)
         print(f"STREAM-RATIO raw={len(data)} gz={os.path.getsize(gz)} ratio={ratio:.4f}")
         self.assertLess(ratio, 0.2)
+
+
+    def slow_copy(self, started, release):
+        real = shutil.copyfileobj
+        def slow(src, dst, n):
+            started.set()
+            self.assertTrue(release.wait(15), '测试自己卡住了')
+            return real(src, dst, n)
+        return slow
+
+    def test_update_not_blocked_while_compressing(self):
+        """压缩在任务锁外做：压缩线程已经吃进大文件时，这件任务的 tasks.update 不等压缩完，照常立刻落锁返回。"""
+        e = Inst(self)
+        x = e.task(title="压的时候还要记账"); tid = x["id"]
+        self.write_stream(e, tid, [result(1000, 0.1), usage("m1")])
+        e.t.update(tid, status="done")
+        started, release = threading.Event(), threading.Event()
+        with mock.patch.object(shutil, "copyfileobj", self.slow_copy(started, release)):
+            th = threading.Thread(target=e.t.stream_finalize, args=(tid,), daemon=True)
+            th.start()
+            self.assertTrue(started.wait(5), "前提：压缩已经开始")
+            t0 = time.time()
+            e.t.update(tid, _touch=False, posted=1)   # 压缩还在半空：这一笔不该等它
+            dt = time.time() - t0
+            self.assertLess(dt, 2, f"压缩期间 tasks.update 被堵了 {dt:.1f} 秒")
+            release.set(); th.join(15)
+        self.assertFalse(th.is_alive(), "压缩线程没收尾")
+        self.assertTrue(os.path.exists(e.t.stream_paths(tid)[1]), "放开以后压缩照常完成")
+
+    def test_appended_during_compression_keeps_everything(self):
+        """压缩期间原文被追加：核对快照不一致，丢掉临时包、原文一个字节不动；下一拍重压缩，压缩包里原文和追加都在。"""
+        e = Inst(self)
+        x = e.task(title="压到一半又写了"); tid = x["id"]
+        first = self.write_stream(e, tid, [result(1000, 0.1), usage("m1")])
+        e.t.update(tid, status="done")
+        started, release = threading.Event(), threading.Event()
+        path = e.t.stream_paths(tid)[0]
+        with mock.patch.object(shutil, "copyfileobj", self.slow_copy(started, release)):
+            th = threading.Thread(target=e.t.stream_finalize, args=(tid,), daemon=True)
+            th.start()
+            self.assertTrue(started.wait(5), "前提：压缩已经开始")
+            with open(path, "ab") as f: f.write(json.dumps(result(2000, 0.2), ensure_ascii=False).encode() + b"\n")   # 压缩半空又追加一条
+            release.set(); th.join(15)
+        self.assertFalse(th.is_alive())
+        self.assertTrue(os.path.exists(path), "原文被追加过：临时包丢掉，原文不能删")
+        extra = os.path.getsize(path) - len(first)
+        self.assertGreater(extra, 0)
+        self.assertTrue(e.t.stream_finalize(tid), "下一拍重压缩")
+        text = self.gz_text(e, tid).decode()
+        self.assertIn('"duration_ms":1000', text.replace(" ", ""))
+        self.assertIn('"duration_ms": 2000', text, "追加进原文的那条也得在压缩包里")
+        self.assertEqual(len(gzip.decompress(Path(e.t.stream_paths(tid)[1]).read_bytes())), len(first) + extra, "一个字节都不丢")
 
 
 if __name__ == "__main__":
