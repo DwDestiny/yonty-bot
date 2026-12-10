@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import BOT, OWNER, TEMPLATES, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until, OWNER_ASKS_ADVERSARIAL, OWNER_ASKS_ALL, OWNER_ASKS_MATRIX  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, ProductThreadsCase, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until, OWNER_ASKS_ADVERSARIAL, OWNER_ASKS_ALL, OWNER_ASKS_MATRIX  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
@@ -377,7 +377,7 @@ IDLE_ROUNDS = 20
 IDLE_ROUND_BYTES_MAX = 64 * 1024   # 改前 task_loop 一轮 6.8MB（n=2000）的百分之一不到；现在的实测见报告
 
 
-class IdleLoopReadTest(unittest.TestCase):
+class IdleLoopReadTest(ProductThreadsCase):
     """资源 R1：空闲时两个 5 秒循环（task_loop、ftask_loop）读盘不随结束的活数量增长。
     合成 n 件已结束的活和一份 300KB 的模型清单，各跑 20 轮，数第 2 轮起每轮读盘的字节和耗时（ReadMeter）。
     第 1 轮会把“同步过没有”这类标记写回任务，写过的文件两秒内不进读缓存（和 git 判索引一样），所以等它过了再数。"""
