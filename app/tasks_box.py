@@ -621,9 +621,10 @@ def _outbox_ack(tid, r, ok, msg):
                                              "ok": ok, "msg": msg, "ts": time.time(), **(r.get("_receipt") or {})}, ensure_ascii=False) + "\n")
 
 
-def marks_drain(tid):
-    """runner 从输出里解析出的 [投递]：按任务记录的身份投（bridge 进程里调，记录带签名）。返回投了几条。"""
-    t = tk.load(tid)
+def marks_drain(tid, t=None):
+    """runner 从输出里解析出的 [投递]：按任务记录的身份投（bridge 进程里调，记录带签名）。返回投了几条。
+    t 是调用方手里这份任务记录（巡检一轮里已经读好的），没给才现读。"""
+    t = t if t is not None else tk.load(tid)
     try:
         if not t or os.lstat(os.path.join(tk.tdir(tid), "marks.jsonl")).st_size == (t.get("marks_off") or 0): return 0
     except OSError: return 0

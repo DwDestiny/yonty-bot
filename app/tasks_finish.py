@@ -59,7 +59,7 @@ def take_ctl(tid):
     if not (tk.load(tid) or {}).get("ctl"): return None
     with tk._Lock(os.path.join(tk.tdir(tid), ".lock")):
         t = tk.load(tid) or {}; c = t.pop("ctl", None)
-        if c: fsio.write_json(os.path.join(tk.tdir(tid), "task.json"), t, 1)
+        if c: fsio.write_json(os.path.join(tk.tdir(tid), "task.json"), t, 1); tk._snap_put(tid, t)   # 巡检正在跑的那一轮也当轮看得到
     return c
 
 

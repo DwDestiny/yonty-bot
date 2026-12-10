@@ -20,7 +20,7 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         成员任务开工时缺 TaskScope 的由 ensure_task_scope 补冻结；沙箱范围不交给钩子（run_env）。
         成员明确已退场、成员表读坏的成员任务失败关闭（scope_owner_gone）：不补范围、不建任务、不开工；成员表里没有记录的名字照原行为走，不新增拒绝
 """
-import copy, errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket
+import copy, errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -687,6 +687,7 @@ def _update_now(tid, _force=False, _touch=True, _from=None, _rehang=None, **kv):
     if new == "waiting" and old != "waiting": t.update(waiting_since=time.time(), wait_nudged=False, nudged=0)
     if _touch or not t.get("updated"): t["updated"] = time.time()
     fsio.write_json(os.path.join(tdir(tid), "task.json"), t, 1)
+    _snap_put(tid, t)
     return t
 
 
@@ -2440,9 +2441,66 @@ class UnreadableTask(RuntimeError):
     """一份任务记录在、读不出来（all_tasks(strict=True) 抛）。查“哪些目录被没结束的任务钉住”的时候它不是“没有这个任务”：那个任务可能正钉着一版，只是查不到。"""
 
 
+_SNAP = contextvars.ContextVar("tasks_round", default=None)   # 本线程正在跑的那一轮的任务快照：只有 task_loop、ftask_loop 的一轮里有
+_SNAPS = {}   # 本进程正在跑的各轮快照 {id(快照): 快照}。update 写完一份任务记录就写进每一份：别的线程里正在跑的那一轮也当轮看得到
+
+
+class _Round:
+    """一轮的任务快照：开头把全部任务读一遍（一件一次 load），这一轮里 all_tasks 都读它，不再一遍遍 stat。rows 是 {任务号: 记录}，读出来一律给浅拷贝。"""
+    __slots__ = ("store", "rows", "unreadable", "order", "on")
+
+    def __init__(self):
+        self.store, self.rows, self.unreadable, self.order, self.on = STORE, {}, [], None, True
+        if os.path.isdir(STORE):
+            for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):
+                t = load(int(d))
+                if t: self.rows[int(d)] = t
+                else: self.unreadable.append(int(d))   # 目录在、记录读不出来：strict 的查法照旧报，不当成没有这个任务
+
+    def put(self, tid, t):
+        if tid not in self.rows: self.order = None   # 新建的任务排到下一次读之前重排
+        self.rows[tid] = dict(t)
+        if tid in self.unreadable: self.unreadable.remove(tid)
+
+    def all(self, strict):
+        if strict:
+            for i in self.unreadable:
+                if os.path.lexists(os.path.join(self.store, str(i), "task.json")): raise UnreadableTask(f"task record #{i} is unreadable"[:200])
+        if self.order is None: self.order = sorted(self.rows)
+        return [dict(self.rows[i]) for i in self.order]
+
+
+@contextlib.contextmanager
+def snapshot():
+    """一轮一份任务快照：task_loop、ftask_loop 每轮开头进、轮末出。里面的 all_tasks 都读这一份（一轮开头读的，加上本进程经 update 写的改动）；
+    别的进程（tasks.py 命令行、在跑的任务单元）写的改动下一轮才看到，最多晚 5 秒。load 不走它：读单件任务照旧每次核对文件状态，
+    “放行、判丢之前现读一次”的地方靠的就是这个。检查模式（FCB_LOAD_CHECK）下不开，照旧一路核对缓存。"""
+    if _LOAD_CHECK: yield; return
+    s = _Round()
+    _SNAPS[id(s)] = s
+    tok = _SNAP.set(s)
+    try: yield
+    finally: _SNAP.reset(tok); _SNAPS.pop(id(s), None); s.on = False
+
+
+def carry(fn):
+    """把这一轮的任务快照带进另起的线程（上下文变量不跟线程走）：在一轮里调，返回给 Thread 的目标函数；不在一轮里就是 fn 自己。"""
+    if _SNAP.get() is None: return fn
+    ctx = contextvars.copy_context()
+    return lambda: ctx.run(fn)
+
+
+def _snap_put(tid, t):
+    """update 写完一份任务记录：写进本进程正在跑的各轮快照。"""
+    for s in list(_SNAPS.values()): s.put(tid, t)
+
+
 def all_tasks(strict=False):
     """全部任务，按编号。strict：有一份任务记录在（task.json 在）却读不出来就抛 UnreadableTask，不当成没有这个任务——
-    只给查钉住的目录用（bridge_watch.agents_pins、agent_updates.task_pins）：查不全就不删任何目录。别的查法照旧跳过读不出来的。"""
+    只给查钉住的目录用（bridge_watch.agents_pins、agent_updates.task_pins）：查不全就不删任何目录。别的查法照旧跳过读不出来的。
+    在 task_loop、ftask_loop 的一轮里读的是这一轮的快照（见 snapshot）。"""
+    s = _SNAP.get()
+    if s is not None and s.on and s.store == STORE: return s.all(strict)
     if not os.path.isdir(STORE): return []
     out = []
     for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):

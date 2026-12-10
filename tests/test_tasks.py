@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -105,6 +106,44 @@ class TaskLoadCacheTest(unittest.TestCase):
         self.aged(os.path.join(e.t.tdir(x['id']), 'task.json')); e.t.load(x['id'])
         shutil.rmtree(e.t.tdir(x['id']))
         self.assertIsNone(e.t.load(x['id'])); self.assertEqual(e.t.events(x['id']), [])
+
+
+class RoundSnapshotTest(unittest.TestCase):
+    """资源 R1 续：一轮一份任务快照（task_loop、ftask_loop 每轮开头取一次）。一轮里 all_tasks 读同一份、不再逐件读；本进程 update 写的立刻进快照；
+    别的进程写的下一轮才看到；load 不走快照，照旧现读。"""
+
+    def test_round_reads_one_snapshot(self):
+        e = Inst(self); a, b = e.task(title='甲'), e.task(title='乙')
+        Path(e.t.tdir(98), 'task.json').parent.mkdir(parents=True); Path(e.t.tdir(98), 'task.json').write_text('读不出来的')   # 目录在、记录读不出来
+        dirs = sorted(int(d) for d in os.listdir(e.t.STORE) if d.isdigit()); real, loads = e.t.load, []
+
+        def counted(tid, *x, **k):
+            loads.append(tid); return real(tid, *x, **k)
+        e.t.load = counted
+        titles = lambda: [t['title'] for t in e.t.all_tasks() if t['id'] in (a['id'], b['id'])]
+        self.assertIs(e.t.carry(titles), titles)   # 不在一轮里：原样交回
+        with e.t.snapshot():
+            first = e.t.all_tasks()
+            self.assertEqual((sorted(loads), titles()), (dirs, ['甲', '乙']))   # 进这一轮时每个目录读一次（读不出来的那件也试过）
+            loads.clear(); e.t.all_tasks(); self.assertEqual(loads, [])   # 一轮里再读不逐件读
+            first[0]['title'] = '改了'; self.assertEqual(titles(), ['甲', '乙'])   # 拿到的记录是拷贝：调用方改了不带坏快照
+            e.t.update(a['id'], _force=True, title='甲改')
+            self.assertEqual((titles(), e.t.load(a['id'])['title']), (['甲改', '乙'], '甲改'))   # 本进程写的：快照和现读都当轮看得到
+            th = threading.Thread(target=lambda: e.t.update(b['id'], _force=True, title='乙改')); th.start(); th.join()
+            self.assertEqual(titles(), ['甲改', '乙改'])   # 别的线程里写的也一样
+            loads.clear(); box = []
+            th = threading.Thread(target=e.t.carry(lambda: box.append(titles()))); th.start(); th.join()
+            self.assertEqual((box, loads), ([['甲改', '乙改']], []))   # 带着快照另起的线程读的还是这一份
+            p = os.path.join(e.t.tdir(b['id']), 'task.json'); mt = os.stat(p).st_mtime_ns
+            tmp = p + '.x'; Path(tmp).write_text(Path(p).read_text().replace('乙改', '乙外')); os.utime(tmp, ns=(mt, mt)); os.replace(tmp, p)   # 别的进程写的
+            self.assertEqual((e.t.load(b['id'])['title'], titles()), ('乙外', ['甲改', '乙改']))   # load 现读看得到；all_tasks 这一轮还是旧的
+            e.t._snap_put(a['id'] + 100, {'id': a['id'] + 100, 'title': '丁', 'status': 'open'})
+            self.assertEqual([t['id'] for t in e.t.all_tasks()], sorted([i for i in dirs if i != 98] + [a['id'] + 100]))   # 这一轮里新建的任务排进去
+            with self.assertRaises(e.t.UnreadableTask): e.t.all_tasks(strict=True)   # 读不出来的照旧报，不当成没有这个任务
+        self.assertIsNone(e.t._SNAP.get()); self.assertEqual(e.t._SNAPS, {})
+        loads.clear()
+        self.assertEqual((titles(), sorted(loads)), (['甲改', '乙外'], dirs))   # 出了这一轮：别的进程写的看到了，又逐件读
+        self.assertEqual([t['id'] for t in e.t.all_tasks()], [i for i in dirs if i != 98])   # 只写进快照的那件没有落盘，下一轮没有
 
 
 class _R:

@@ -863,7 +863,7 @@ def outbox_tick():
                 try: tasks.outbox_drain(t["id"], slow=lambda fn: br.threading.Thread(target=fn, daemon=True).start(), budget=float(tasks.T.get("outbox_batch_s", 3)))
                 except Exception: br.log.exception("outbox of task #%s failed", t["id"])
         finally: br.OUTBOX_BUSY.release()
-    br.start_locked(go, br.OUTBOX_BUSY).join(1)
+    br.start_locked(tasks.carry(go), br.OUTBOX_BUSY).join(1)   # 带上这一轮的任务快照：不在别的线程里再整扫一遍
 
 
 def how_to_answer(r, t, channel):
@@ -949,7 +949,7 @@ def delivery_tick():
     c = dl.conf(br.CFG)
     br.outbox_tick()
     for t in tasks.all_tasks():   # runner 从输出里解析出的 [投递]，按任务记录的身份投
-        try: tasks.marks_drain(t["id"])
+        try: tasks.marks_drain(t["id"], t)
         except Exception: br.log.exception("marks of task #%s failed", t["id"])
     for tid, text in dl.progress_due(tk, now):   # 进展留着的那条到点了
         t = tasks.load(tid)
