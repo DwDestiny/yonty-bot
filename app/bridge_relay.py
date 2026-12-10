@@ -420,7 +420,7 @@ def task_relay(ev):
     t = tasks.load(n)
     try:
         if not t or t.get("posted", 0) != idx: return   # 已经处理过（重启后重复排队）
-        if t.get("cancelled_from"): tasks.update(n, _touch=False, posted=idx + 1, relay_pending=None); return   # 排队时取消了
+        if t.get("cancelled_from"): tasks.update(n, _touch=False, posted=idx + 1, relay_pending=None, relay_wait=None); return   # 排队时取消了
         ref = tasks.ref(t)
         pend = t.get("relay_pending") or {}
         if pend.get("idx") == idx:                     # 主控已经回过，只是上次没发出去：直接重发，不再跑一轮
@@ -487,7 +487,7 @@ def relay_post(t, idx, text):
         tasks.update(n, post_fail=fails, relay_pending={"idx": idx, "text": text}); return
     if not ok: br.log.error("task #%s relay %s dropped after 20 tries", n, idx)
     if not ok: br.drop_tell_owner(t, None, text, idx=idx)   # 至少送到一次：丢弃前原样发到主人私聊
-    tasks.update(n, posted=idx + 1, last_post=time.time(), post_fail=0, relay_pending=None)
+    tasks.update(n, posted=idx + 1, last_post=time.time(), post_fail=0, relay_pending=None, relay_wait=None)
 
 
 def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):

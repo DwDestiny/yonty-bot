@@ -758,20 +758,22 @@ def _task_tick():
             if e.get("quiet"): t = tasks.update(n, _touch=False, posted=idx + 1); continue
             if t.get("cancelled_from") and e["kind"] in br.RELAY_KINDS:   # 失败后取消了：没处理的回报、催办都不再叫人
                 if (n, idx) in br.relaying: break
-                t = tasks.update(n, _touch=False, posted=idx + 1, relay_pending=None); continue
+                t = tasks.update(n, _touch=False, posted=idx + 1, relay_pending=None, relay_wait=None); continue
             if (e["kind"] in br.OVERDUE and not tasks.overdue_open(t)) or (e["kind"] == "blocked" and t["status"] != "approved"):   # 等到处理时已经过去了
                 if (n, idx) in br.relaying: break
-                t = tasks.update(n, posted=idx + 1); continue
+                t = tasks.update(n, posted=idx + 1, relay_wait=None); continue
             if e["kind"] == "failed" and t["status"] == "failed" and tasks.agent_of(t).name == "claude" and t.get("exec") != "cloud" and tasks.LIMIT_RE.match(e["text"]):   # 升级前开的单元撞了额度报的失败：当成暂停
-                t = tasks.update(n, posted=idx + 1, status="approved", quota_hold=now, quota_turn=(t.get("turn") or 0) + 1); continue
+                t = tasks.update(n, posted=idx + 1, status="approved", quota_hold=now, quota_turn=(t.get("turn") or 0) + 1, relay_wait=None); continue
             if br.RELAY_ON and e["kind"] in br.RELAY_KINDS:   # 5.0：完成、提问、失败、催办交给成员的上级（主人原样、成员进收件箱），主控只收抄送；送不到、任务中断才叫醒主控
                 if (n, idx) not in br.relaying and e["kind"] != "lost":
                     try: said = br.member_say(t, e, idx)
                     except Exception: br.log.exception("task #%s member say failed", n); said = False
-                    if said: t = tasks.update(n, _touch=False, posted=idx + 1, last_post=now, post_fail=0, relay_pending=None); continue
-                if (n, idx) not in br.relaying and not paused:
-                    br.relaying.add((n, idx))
-                    br.enqueue(br.origin_key(t), {"relay": True, "task": n, "idx": idx, "event": e})
+                    if said: t = tasks.update(n, _touch=False, posted=idx + 1, last_post=now, post_fail=0, relay_pending=None, relay_wait=None); continue
+                if (n, idx) not in br.relaying:
+                    if not t.get("relay_wait"): tasks.update(n, _touch=False, relay_wait=True)   # 回报进后台或等额度：终态任务也留在巡检里，交完才出去
+                    if not paused:
+                        br.relaying.add((n, idx))
+                        br.enqueue(br.origin_key(t), {"relay": True, "task": n, "idx": idx, "event": e})
                 break                                     # 后面的事件等这条处理完
             if e["kind"] == "notice" and e.get("owner"):   # 要主人亲自办的事（云端会话申请显卡要点同意、用到按需额度）：不管任务的上级是谁，直接私聊主人
                 try: ch, res = br.owner_post(br.channels.owner_default(), br.task_event_text(t, e), f"t{n}e{idx}")

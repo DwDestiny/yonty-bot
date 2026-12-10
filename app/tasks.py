@@ -2468,10 +2468,12 @@ def _mark_dirty(tid):
 
 class _TaskIndex:
     """本进程的任务索引：启动（第一次用）建一次，之后 update 当场更新；外部 tasks.py 命令行的改动经 .dirty 清单在下轮并入。
-    rows 是索引私有的 canonical 记录，永远只给拷贝；live 是未结束任务号，gens 是每件任务最后变化的代次，byplan/byproject/bymember 是给热点判断取子集用。"""
+    rows 是索引私有的 canonical 记录，永远只给拷贝；live 是未结束任务号，watching 是终态但回报还没交完、必须留在巡检里的任务号，
+    gens 是每件任务最后变化的代次，byplan/byproject/bymember 是给热点判断取子集用。"""
 
     def __init__(self):
         self.store, self.rows, self.unreadable, self.live, self.gens = STORE, {}, [], set(), {}
+        self.watching = set()
         self.byplan, self.byproject, self.bymember, self.file_keys = {}, {}, {}, {}
         self.byprojnum, self.bynum = {}, {}   # resolve 用的编号索引：不按任务总数逐个扫
         self.mempeaks = {}   # (仓库, 角色, 方案小任务) -> 前两个 (峰值, 任务号)；查的时候能排除任务自己
@@ -2519,8 +2521,12 @@ class _TaskIndex:
         if old: self._unindex(old)
         self.rows[tid] = dict(t)
         self._index_parts(self.rows[tid])
-        if self.rows[tid].get("status") in ENDED: self.live.discard(tid)
-        else: self.live.add(tid)
+        if self.rows[tid].get("status") in ENDED:
+            self.live.discard(tid)
+            if self.rows[tid].get("relay_wait"): self.watching.add(tid)   # 回报交给后台或等额度：终态也留在巡检里，交完才出去
+            else: self.watching.discard(tid)
+        else:
+            self.live.add(tid); self.watching.discard(tid)
         if tid in self.unreadable: self.unreadable.remove(tid)
         if mark:
             self.generation += 1
@@ -2530,14 +2536,14 @@ class _TaskIndex:
     def remove(self, tid, mark=True):
         old = self.rows.pop(tid, None)
         if old: self._unindex(old)
-        self.live.discard(tid)
+        self.live.discard(tid); self.watching.discard(tid)
         self.gens.pop(tid, None)
         if tid not in self.unreadable and mark:
             self.generation += 1
             self.changes.append((self.generation, tid))
 
     def build(self):
-        self.rows.clear(); self.unreadable.clear(); self.live.clear(); self.gens.clear()
+        self.rows.clear(); self.unreadable.clear(); self.live.clear(); self.watching.clear(); self.gens.clear()
         self.byplan.clear(); self.byproject.clear(); self.bymember.clear(); self.byprojnum.clear(); self.bynum.clear(); self.mempeaks.clear()
         if os.path.isdir(STORE):
             for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):
@@ -2559,7 +2565,7 @@ class _TaskIndex:
         """把外部改动并进来。未结束任务每轮 load 对账（没变只是一次 stat，升级前旧代码进程收尾不写 .dirty 也能看到）；终态任务的改动只看 STORE 目录本身（建/删任务目录）和 .dirty 这份清单。"""
         with _IDX_LOCK:
             if not self.built: self.build(); return
-            for tid in sorted(list(self.live)):   # 升级前还在跑、内存里是旧代码的任务进程收尾不写 .dirty：未结束的每件每轮对账；load 没变只是一次 stat
+            for tid in sorted(self.live | self.watching):   # 升级前还在跑、内存里是旧代码的任务进程收尾不写 .dirty：未结束和回报未交完的每件每轮对账；load 没变只是一次 stat
                 cur = load(tid)
                 if isinstance(cur, dict) and cur != self.rows.get(tid): self.put(cur, file_key=_task_file_key(tid))
             try: key = os.stat(STORE).st_mtime_ns
@@ -2595,7 +2601,7 @@ class _TaskIndex:
                 if isinstance(t, dict): self.put(t, file_key=key or _task_file_key(tid))
                 elif os.path.lexists(os.path.join(tdir(tid), "task.json")):
                     if tid not in self.unreadable: self.unreadable.append(tid)
-                    self.rows.pop(tid, None); self.live.discard(tid)
+                    self.rows.pop(tid, None); self.live.discard(tid); self.watching.discard(tid)
                     self.generation += 1; self.gens[tid] = self.generation
                 else: self.remove(tid)
 
@@ -2624,7 +2630,7 @@ class _Round:
             prev = 0 if name is None else idx.cursors.get(name, 0)
             if name is not None: idx.cursors[name] = idx.generation
             at = bisect.bisect_right(idx.changes, (prev, 10**18))
-            self.watch = set(idx.live) | {tid for gen, tid in idx.changes[at:]}
+            self.watch = set(idx.live) | set(idx.watching) | {tid for gen, tid in idx.changes[at:]}
             if idx.cursors:   # 已有游标都看过这些代次后，旧账不再留在内存里逐轮增长；没开飞书任务的实例没有 ftask 游标，不能空等它
                 cutoff = min(idx.cursors.values())
                 idx.changes = [x for x in idx.changes if x[0] > cutoff]
