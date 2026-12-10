@@ -372,7 +372,9 @@ def _process_substitution_consumer(toks, depth):
         for kind, text in reversed(toks[:i]):
             if kind == "o" and text in (";", "\n", "&", "|", "&&", "||", "|&", "(", ")", "{", "}"): break
             if kind == "w": before.append(text)
-        if not any(os.path.basename(x) in shells or x in ("source", ".") for x in before): continue
+        before.reverse()
+        target = _unwrap_command(before)
+        if not target or not (os.path.basename(target[0]) in shells or target[0] in ("source", ".")): continue
         depth_par, inner, j = 1, [], i + 2
         while j < len(toks) and depth_par:
             kind, text = toks[j]
