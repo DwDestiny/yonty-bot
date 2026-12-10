@@ -49,7 +49,7 @@
   "app/tasks_team.py": 78,
   "app/team.py": 240,
   "app/updates.py": 44,
-  "app/upgrade.py": 22,
+  "app/upgrade.py": 16,
   "app/webhook.py": 13,
   "app/wfpath.py": 56
 }

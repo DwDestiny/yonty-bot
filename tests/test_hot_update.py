@@ -125,15 +125,18 @@ class SwitchTest(Base):
 class UpgradeRetryTest(Base):
     """升级跑测试：第一遍红的文件单独重跑；重跑绿就继续，两遍都红才失败。"""
 
-    def make_case(self, body):
+    def make_case(self, body, ci=None):
         base = self.e.base / 'upgrade-case'; src, origin = base / 'src', base / 'origin.git'
         A.git_repo(src, origin)
         g = lambda *a, cwd=src: subprocess.run(['git', *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
         old = g('rev-parse', 'HEAD')
         marker = base / 'runs.txt'
+        up = load_up(self.inst)
         def w(path, text):
             p = src / path; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
         w('VERSION', '1.1.0\n'); w('UPGRADE.json', '{}\n'); w('app/deps.json', '[]\n')
+        for smoke in up.SMOKE_TESTS:
+            w('tests/' + smoke, 'import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n')
         w('scripts/scaffold.py',
           'import os, sys\nsrc = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n'
           'open(os.path.join(sys.argv[1], "gen.txt"), "w").write(open(os.path.join(src, "VERSION")).read())\n')
@@ -141,7 +144,8 @@ class UpgradeRetryTest(Base):
           f'm = Path({str(marker)!r})\nn = int(m.read_text() or "0") + 1 if m.exists() else 1\nm.write_text(str(n))\n'
           'class T(unittest.TestCase):\n    def test_x(self):\n' + body + '\n')
         g('add', '-A'); g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'target'); g('push', '-q', 'origin', 'main')
-        up = load_up(self.inst); restarts = []
+        restarts = []
+        if ci is not None: up.ci_state = lambda *a: dict(ci)
         up.restart = lambda slug: restarts.append(slug)
         up.healthy = lambda *a, **k: True
         up.task_units = lambda slug: []
@@ -170,6 +174,31 @@ class UpgradeRetryTest(Base):
         self.assertIn('test_flaky.py', s['detail']); self.assertIn('第一遍输出尾部', s['detail']); self.assertIn('第二遍输出尾部', s['detail'])
         self.assertIn('AssertionError: FIRST', s['detail']); self.assertIn('AssertionError: SECOND', s['detail'])
         self.assertEqual(marker.read_text(), '2'); self.assertEqual(restarts, [])
+
+    def test_ci_green_runs_only_smoke(self):
+        s, marker, restarts = self.make_case('        pass', ci={'state': 'green', 'detail': '1 check runs', 'source': 'ci'})
+        self.assertEqual((s['status'], s['test_mode'], s['ci_state']), ('done', 'smoke', 'green'), s)
+        self.assertEqual(set(s['test_files']), set(load_up(self.inst).SMOKE_TESTS)); self.assertNotIn('test_flaky.py', s['test_files'])
+        self.assertFalse(marker.exists(), 'CI 全绿时不再跑本机全量里的 test_flaky.py')
+        self.assertEqual(restarts, ['svc'])
+
+    def test_ci_red_refuses_upgrade(self):
+        s, marker, restarts = self.make_case('        pass', ci={'state': 'red', 'detail': 'check-run ci failure', 'source': 'ci'})
+        self.assertEqual((s['status'], s['ci_state']), ('failed', 'red'), s)
+        self.assertIn('CI 没有全绿', s['detail']); self.assertIn('check-run ci failure', s['detail'])
+        self.assertFalse(marker.exists()); self.assertEqual(restarts, [])
+
+    def test_ci_unknown_falls_back_to_full_local_tests(self):
+        s, marker, restarts = self.make_case('        pass', ci={'state': 'unknown', 'detail': 'offline', 'source': 'none'})
+        self.assertEqual((s['status'], s['test_mode'], s['ci_state']), ('done', 'full', 'unknown'), s)
+        self.assertIn('test_flaky.py', s['test_files']); self.assertEqual(marker.read_text(), '1'); self.assertEqual(restarts, ['svc'])
+
+    def test_run_tests_reports_progress_per_file(self):
+        up = load_up(self.inst); base = self.e.base / 'progress-case'; (base / 'tests').mkdir(parents=True)
+        for name in ('test_a.py', 'test_b.py'): (base / 'tests' / name).write_text('import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n')
+        seen = []
+        r = up.run_tests(str(base), progress=lambda done, total: seen.append((done, total)))
+        self.assertEqual(r.returncode, 0); self.assertEqual(seen, [(1, 2), (2, 2)])
 
 
 class ResumeTest(Base):
