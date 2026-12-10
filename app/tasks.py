@@ -2710,7 +2710,7 @@ def steer_block(x, body, auto_max):
     n = ref(x)
     if not body: return f"给 {n} 的指令是空的，没转。"
     raise_budget = bool(BUDGET_RE.search(body))
-    if x.get("checkpoint") and not team_lead_task(x) and not raise_budget: return f"{n} 停在检查点，要接着干请写“预算加到 X”，没转。"
+    if x.get("checkpoint") and not raise_budget: return f"{n} 停在检查点，要接着干请写“预算加到 X”，没转。"
     if x["status"] != "approved" and x.get("auto_follow", 0) >= auto_max and not raise_budget: return f"{n} 已经自动追加 {auto_max} 次了，下一步请人来定：{body}"
     if x["status"] in ("pending", "cancelled", "rejected", "expired"): return f"{n} {LABEL.get(x['status'])}，没转。"
     return ""
