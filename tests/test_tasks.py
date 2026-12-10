@@ -1298,7 +1298,35 @@ class TaskTest(unittest.TestCase):
         self.run_with(self.fake_bin(body2), n2)
         t2 = self.t.load(n2)
         self.assertTrue(t2.get('forked_from'), '夹具：第二轮要分叉接上前一轮负责人会话')
-        self.assertEqual(t2['cost'], 25, '负责人任务的 cost 照这一轮会话回报的数记，不为检查点减父会话底数')
+        self.assertEqual(t2['cost'], 23.8, '负责人任务的 cost 照普通任务同一口径：会话累计减父会话底数')
+
+    def test_team_lead_fork_cost_subtracts_parent_session_base(self):
+        """负责人分叉会话的花费照普通任务同一口径：累计 5/8/10 记 5/3/2，不重复记父会话。"""
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        self.t.T['sibling_warm_min'] = 55
+        self.addCleanup(self.t.T.__setitem__, 'sibling_warm_min', 0)
+        ids = [self.new_task(member=lead['name'], thing='平台记账', title=f'负责人记账{i}') for i in range(3)]
+        costs = {str(tid): c for tid, c in zip(ids, (5, 8, 10))}
+        body = ('sys.stdin.read()\n' + self.HB + 'hb("done", "做完了")\n'
+                f'cost = {costs!r}[os.environ.get("FCB_TASK_ID")]\n'
+                'sid = sys.argv[sys.argv.index("--session-id") + 1]\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": cost, "session_id": sid}))\n')
+        bindir = self.fake_bin(body)
+        for n in ids: self.run_with(bindir, n)
+        ts = [self.t.load(n) for n in ids]
+        self.assertFalse(ts[0].get('forked_from'))
+        self.assertTrue(all(x.get('forked_from') for x in ts[1:]), '夹具：后两件要分叉接上前一件的会话')
+        self.assertEqual([x['cost'] for x in ts], [5, 3, 2])
+        self.assertEqual([x.get('cost_base') for x in ts], [0, 5, 8])
+
+    def test_team_lead_acceptance_cost_is_in_cost(self):
+        """负责人任务的验收花费照普通任务同一口径进 cost：验收 0.5 + 主会话 1.0 记 1.5。"""
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        n = self.new_task(member=lead['name'], thing='平台验收', accept=True)
+        self.run_with(self.fake_bin(self.FAKE_ACCEPT), n)
+        t = self.t.load(n)
+        self.assertEqual(t['status'], 'done', self.t.events(n))
+        self.assertEqual((t['accept_cost'], t['cost']), (0.5, 1.5))
 
     def test_default_checkpoint_does_not_follow_similar_history(self):
         """没明写预算的普通任务一律用默认检查点：同类任务的历史花费不再抬高或压低它。"""
