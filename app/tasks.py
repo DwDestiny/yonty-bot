@@ -61,6 +61,29 @@ TITLE_SOURCES = ("command", "goal", "plan", "schedule", "trigger", "review", "le
 LABEL = {}
 CH_LABEL = {"feishu": "飞书", "wecom": "企微"}
 DEFAULT_CHANNEL = "feishu"   # 事件、origin、requester 没写渠道时的缺省：和桥上 channels.DEFAULT_CHANNEL 是同一个值，不看飞书开没开
+HOME = None   # bridge 设：主人私聊作为回报去处的 origin（渠道、聊天、会话键）。没有来源聊天的话起的任务、读缺字段的来源都从它取；命令行进程里没有，按缺省渠道的私聊
+_ORIGIN_TOLD = set()   # 哪件任务的来源缺字段已经记过决策（一个进程里每件只记一次）
+
+
+def owner_home():
+    """主人私聊作为一件任务的回报去处：服务进程里问 bridge 设的 HOME（取法照服务替主人私聊）；命令行进程里没有 bridge，按缺省渠道的私聊。"""
+    return dict(HOME()) if HOME else {"channel": DEFAULT_CHANNEL, "chat_id": "", "chat_type": "p2p"}
+
+
+def origin_place(o, task=None):
+    """一条记录的 origin（任务的回报去处）取齐全的渠道、聊天、私聊还是群。读 origin 的地方都从这里取，不抛 KeyError。
+    缺字段的按主人私聊补齐并记一条决策（成员之间交话没带聊天、升级前没记来源的定时和触发器）；齐全的原样给回，不记。
+    渠道和私聊还是群都记了的算齐全：私聊的聊天 ID 可以空着（服务替主人私聊的形状，发的时候按主人找私聊）。"""
+    if not isinstance(o, dict): o = {}
+    miss = [k for k in ("channel", "chat_type") if not o.get(k)]
+    if not miss: return o
+    home = owner_home()
+    filled = dict(o, **home) if len(miss) == 2 and not (o.get("chat_id") or o.get("key")) else dict(o, channel=o.get("channel") or DEFAULT_CHANNEL, chat_type=o.get("chat_type") or "p2p")
+    mark = ((task or {}).get("id"), tuple(miss))
+    if mark not in _ORIGIN_TOLD:
+        _ORIGIN_TOLD.add(mark)
+        decide(tr("origin.place.decide"), **({"task": ref(task)} if (task or {}).get("id") else {}), why=tr("origin.place.why", fields=tr("misc.join").join(miss)))
+    return filled
 # 派活时主控按活儿挑模型和思考档；不在名单里的值忽略，走全局默认
 MODELS = [m.lower() for m in T.get("models", ["haiku", "sonnet", "opus"])]
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]

@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -88,6 +88,14 @@ def task_say(t, text, key):
     主控代建的定时任务、触发器没有可引用的消息（5.0.1），按聊天发，连聊天都没有就私聊主人。假 IM 实例里 host.reply 已整进程转进假传输。"""
     o = t["origin"]
     return br.channels.of(o).to_origin(o, br.origin_chat(o), text, key)
+
+
+def owner_origin():
+    """主人私聊作为一件任务的回报去处：渠道问 owner_channel(owner_default())（没配主人私聊的渠道退回主人的缺省渠道），聊天 ID 和会话键问渠道对象
+    （企微的聊天 ID 就是主人 ID；飞书空着，发的时候按主人找私聊）。bridge 启动时把它交给 tasks.HOME。"""
+    ch = br.owner_channel(br.channels.owner_default()) or br.channels.owner_default()
+    c = br.channels.get(ch)
+    return {"channel": ch, "chat_id": c.owner_session_chat(), "chat_type": "p2p", "message_id": ""}   # 不带会话键：origin_chat 会把键里的主人 ID 当成聊天 ID，飞书就发不成了
 
 
 def owner_dm(channel, text):

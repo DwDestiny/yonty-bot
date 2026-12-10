@@ -2064,6 +2064,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if gate := lead_gate(tk, m.get("repo") or "", m.get("project") or ""):
         return fire_refused(tk, m, title, gate, lead_gate(tk, m.get("repo") or "", m.get("project") or "", to_owner=True))
     tpl = TEMPLATES.get(m.get("template") or "执行") or TEMPLATES["执行"]
+    origin = tk.origin_place(origin)   # 定时、触发器、评审从这建任务：升级前没记来源的也取齐全（缺的按主人私聊）
     req = {"channel": (origin or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "trigger", "name": f"{'定时任务 ' + schedule if schedule else '触发器'}（{display(m)}）", "owner": False}
     kw = dict(title=title[:FIRE_TITLE_MAX], repo=m["repo"], brief=brief, role=m.get("role") or tpl["role"], model=m.get("model") or "", effort=m.get("effort") or "",
               status="approved", requester=req, origin=origin or {}, member=m["name"], thing=m.get("line") or thing_of(m), v2=True, budget=0,
@@ -2284,7 +2285,8 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     idem = idem or (f"im-{mid}" if mid and kind == "指令" else "")
     files = [f for f in (ev.get("files") or []) if f]
     origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
-    origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)   # 服务自己的话（下级的汇报、催办、触发器）没有来源聊天，也要有渠道：别处按 origin["channel"] 取
+    if origin.get("chat_id") or origin.get("key"): origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)
+    else: origin = dict(tk.owner_home(), via="member" if ev.get("sender_name") else "service")   # 没有来源聊天（下级的汇报、成员的投递、服务自己的话）：回报去处是主人私聊；via 标明不是主人在这个聊天里说的（派活人不带主人身份）
     req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
 
     def _with_files(x):   # x：附件要记进去的那件任务（在跑的、接着的）；新起的按这一条消息的来源。附件按任务的来源登记，带不带由那件任务自己定，不看这条消息从哪个会话来
