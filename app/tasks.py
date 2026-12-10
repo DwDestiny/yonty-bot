@@ -3051,17 +3051,20 @@ def unit_show(unit):
 
 UNIT_CG = re.compile(r"^0::(/user\.slice/user-\d+\.slice/user@\d+\.service/(?:[\w.@\\-]+\.slice/)*" + re.escape(SLUG) + r"-task-(\d+)-(\d+)\.service)$", re.M)
 
-def unit_sender(pid):
+def unit_sender(pid, facts=None):
     """这个进程在不在本实例的任务单元里：(cgroup 像不像, 发送方或 None)。cgroup 只用来找是哪个单元，认要过四关：
     路径跟 systemd 报的单元路径一字不差；任务在跑、轮次对得上；InvocationID 是服务起这个单元时记下的那个；进程是 MainPID 或它的后代。
-    光写别的单元的 cgroup.procs、建同名的子 cgroup、单元退出后起同名的单元，都过不了。"""
-    m = UNIT_CG.search(_cgroup(pid))
+    光写别的单元的 cgroup.procs、建同名的子 cgroup、单元退出后起同名的单元，都过不了。facts 是调用方在 accept 当场留下的 cgroup/ancestors。"""
+    facts = facts or {}
+    cg = facts["cgroup"] if "cgroup" in facts else _cgroup(pid)
+    ancestors = facts["ancestors"] if "ancestors" in facts else _ancestors(pid)
+    m = UNIT_CG.search(cg)
     if not m: return False, None
     t, kv = load(int(m.group(2))), unit_show(os.path.basename(m.group(1)))
     main = int(kv["MainPID"]) if (kv.get("MainPID") or "").isdigit() else 0
     ok = (t and t.get("status") == "running" and str(t.get("turn")) == m.group(3) and t.get("invocation")
           and kv.get("InvocationID") == t["invocation"] and kv.get("ControlGroup") == m.group(1)
-          and main > 1 and (pid == main or main in _ancestors(pid)))
+          and main > 1 and (pid == main or main in ancestors))
     return True, (dict(dl.task_sender(_me(), t), owner=False) if ok else None)
 
 def _cgroup(pid="self"):

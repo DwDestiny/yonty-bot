@@ -204,6 +204,40 @@ class LocalUpgradeCommandTest(Base):
         self.assertTrue(dm, rows)
         self.assertIn('本机命令行升级', dm[-1][1]); self.assertIn('升级好了：1.0.0 → 1.0.1', dm[-1][1])
 
+    def test_client_that_exits_before_receipt_is_refused(self):
+        """回归：自定义客户端连上、发完 upgrade 立刻退出并被收尸；即使证据全落空，也不能起升级单元。"""
+        self.start_ident()
+        launched, done = [], []
+        orig_local = self.b.upgrade_local
+        def local(pid, me, probe=None, conn=None):
+            try: return orig_local(pid, me, probe=probe, conn=conn)
+            finally: done.append(pid)
+        client = (
+            "import os, socket, sys\n"
+            "c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "c.connect(sys.argv[1])\n"
+            "c.sendall(b'{\"op\": \"upgrade\"}\\n')\n"
+            "os._exit(0)\n"
+        )
+        with mock.patch.object(self.b, 'upgrade_local', side_effect=local), \
+             mock.patch.object(self.b, 'upgrade_launch', side_effect=lambda ev, source: (launched.append((ev, source)) or (True, '开始升级'))):
+            r = subprocess.run([sys.executable, '-c', client, self.t.SOCK], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            wait_until(self, lambda: done, timeout=5, msg='身份套接字没有处理发完即退的客户端')
+        self.assertEqual(launched, [])
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_service_unit_fallback_uses_unit_name_service_is_running_under(self):
+        """service_name 装完后改过：正在跑的服务单元名从服务进程自己的 cgroup 取，cgroup 兜底仍认得出。"""
+        path = '/user.slice/user-1000.slice/user@1000.service/installed-name.service'
+        cg = '0::' + path
+        with mock.patch.object(self.t, 'SLUG', 'renamed-name'), mock.patch.object(self.t, '_cgroup', return_value=cg):
+            self.assertIn('installed-name', self.b.upgrade_service_slugs())
+            self.assertTrue(self.b.upgrade_cgroup_in_instance(cg))
+            self.assertFalse(self.b.upgrade_cgroup_in_instance('0::/user.slice/user-1000.slice/user@1000.service/installed-name2.service'))
+            out = self.b.upgrade_local(os.getpid(), None)
+        self.assertIn('沙箱不能升级服务', out.get('err', '')); self.assertEqual(self.upgrade_state(), {})
+
     def test_chat_turn_leftover_process_in_instance_cgroup_is_refused(self):
         """复现 A：聊天一轮留下的后台进程即使已经 ungrant、box_of 认不出，cgroup 还在本实例服务单元里，照样拒。"""
         cg = '0::/user.slice/user-1000.slice/user@1000.service/' + self.t.SLUG + '.service'
