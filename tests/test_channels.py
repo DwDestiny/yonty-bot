@@ -490,12 +490,12 @@ class FeishuGatewayTest(unittest.TestCase):
 
         raw_card = {'app': 'main', 'event_type': 'card.action.trigger', 'event': {
             'event_id': 'evt_c1', 'operator': {'open_id': OWNER}, 'token': 'tok_c1',
-            'action': {'value': {'perm': 'p1', 'c': 'once', '_fcb_rule': 'rule1'}},
+            'action': {'value': {'perm': 'p1', 'c': 'once', 'n': 'nonce-1'}},
             'context': {'open_message_id': 'om_card1', 'open_chat_id': 'oc_p'}}}
         kind, click = b.feishu_gateway_event(raw_card)
         self.assertEqual('card', kind)
         self.assertEqual(('evt_c1', OWNER, 'oc_p', 'om_card1'), (click['event_id'], click['operator_id'], click['chat_id'], click['message_id']))
-        self.assertEqual('rule1', json.loads(click['action_value'])['_fcb_rule'])
+        self.assertEqual({'perm': 'p1', 'c': 'once', 'n': 'nonce-1'}, json.loads(click['action_value']))
         self.assertEqual('tok_c1', b.FEISHU_CARD_TOKENS['om_card1'], '回调 token 按卡片消息存下，处理完延时更新才不用再 PATCH')
 
         official_operator = {'operator_name': '小王', 'operator_id': {'union_id': 'on_x', 'user_id': 'u_x', 'open_id': OWNER}}
@@ -709,25 +709,83 @@ class FeishuGatewayTest(unittest.TestCase):
             b.feishu_gateway_available = old
             b.CHANNELS['feishu'].pop('transport', None)
 
-    def test_card_rules_register_keyed_toast_and_processed_card(self):
+    def test_card_rules_are_registered_by_message_id_and_button_values_stay_clean(self):
+        """按钮值只有业务字段；发出卡片拿到 message_id 后，规则按这个 ID 另存。同步应答中性，卡片只禁用按钮并标“正在处理”。"""
         e = Inst(self); b = e.b
         fe = b.channels.get('feishu')
-        calls = []
-        old_run, old_call = b.feishu_gateway_running, b.feishu_gateway_call
+        calls, sent = [], []
+        old_run, old_call, old_lark = b.feishu_gateway_running, b.feishu_gateway_call, b.lark
         b.feishu_gateway_running = lambda: True
         b.feishu_gateway_call = lambda cmd, timeout=15: calls.append(dict(cmd)) or (True, {}, '')
+        b.lark = lambda args, stdin=None, timeout=60: sent.append(list(args)) or types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': 'om_card1'}}), stderr='')
         try:
-            card = {'schema': '2.0', 'body': {'elements': [fe.card_btn('批准', {'perm': 'p1', 'c': 'once', 'n': 'nonce'}, 'primary')]}}
-            fe._gateway_card_rules(card)
+            value = {'perm': 'p1', 'c': 'once', 'n': 'nonce'}
+            card = {'schema': '2.0', 'body': {'elements': [fe.card_btn('允许一次', value, 'primary')]}}
+            self.assertEqual('om_card1', fe.card_send(card, open_id=OWNER))
             behavior = card['body']['elements'][0]['behaviors'][0]['value']
-            self.assertIn('_fcb_rule', behavior)
+            self.assertEqual(value, behavior, '按钮值不夹带 _fcb_toast 或规则键')
+            self.assertNotIn('_fcb', json.dumps(card))
             self.assertEqual('card_rule', calls[0]['op'])
-            self.assertEqual(behavior['_fcb_rule'], calls[0]['key'])
-            self.assertEqual('已批准', calls[0]['toast'])
-            self.assertNotIn('button', json.dumps(calls[0]['card']), '同步应答里的已处理卡片不再留按钮')
-            self.assertIn('已批准', json.dumps(calls[0]['card'], ensure_ascii=False))
+            self.assertEqual('om_card1', calls[0]['key'], '规则按消息 ID 另存，点击时不再从按钮值里取')
+            self.assertEqual('已收到，正在处理', calls[0]['toast'])
+            btn = calls[0]['card']['body']['elements'][0]
+            self.assertEqual((True, '已收到，正在处理'), (btn['disabled'], btn['disabled_tips']), '同步卡片只把按钮置为处理中')
+            self.assertEqual('允许一次', btn['text']['content'], '不预先写成批准或拒绝')
+            self.assertEqual(card, b.FEISHU_CARDS['om_card1'], '原件留下，核对不过的点击能延时更新回原样')
         finally:
-            b.feishu_gateway_running, b.feishu_gateway_call = old_run, old_call
+            b.feishu_gateway_running, b.feishu_gateway_call, b.lark = old_run, old_call, old_lark
+
+    def test_valid_permission_click_updates_the_result_card_with_the_callback_token(self):
+        """主人和随机码都核对过后，perm_decide 的结果卡片优先用这次回调 token 延时更新，不走普通 PATCH，也不预先在同步应答里写结果。"""
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        t = e.task(status='pending', title='办证书')
+        tk, P = b.tasks._me(), b.tasks._mod('perms')
+        st, pid = P.ask(tk, '改配置', '同事想改配置', ['要不要批'], {'type': 'task', 'ref': str(t['id'])}, subject='主控', can_always=True)
+        self.assertEqual('pending', st)
+        rules, updates = [], []
+        old = (b.lark, b.feishu_gateway_running, b.feishu_gateway_call, b.feishu_gateway_card_update, b.CARD_READY['at'])
+        b.lark = lambda args, stdin=None, timeout=60: types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': 'om_card1', 'chat_mode': 'p2p'}}), stderr='')
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_call = lambda cmd, timeout=15: rules.append(dict(cmd)) or (True, {}, '')
+        b.feishu_gateway_card_update = lambda token, card: updates.append((token, card)) or True
+        b.CARD_READY['at'] = time.time()
+        try:
+            self.assertTrue(b.perm_send(P.get(tk, pid)))
+            x = P.get(tk, pid)
+            self.assertEqual(('card', 'om_card1'), (x['how'], x['mid']))
+            self.assertEqual(('card_rule', 'om_card1', '已收到，正在处理'), (rules[0]['op'], rules[0]['key'], rules[0]['toast']))
+            b.card_handle({'channel': 'feishu', 'event_id': 'evt_ok', 'operator_id': OWNER, 'chat_id': 'oc_p', 'message_id': x['mid'],
+                           'callback_token': 'tok_click', 'action_value': json.dumps({'perm': pid, 'c': 'once', 'n': x['nonce']})})
+            self.assertEqual('allowed', P.get(tk, pid)['status'])
+        finally:
+            (b.lark, b.feishu_gateway_running, b.feishu_gateway_call, b.feishu_gateway_card_update, b.CARD_READY['at']) = old
+        self.assertEqual(1, len(updates), '结果卡片用回调 token 延时更新一次')
+        token, card = updates[0]
+        self.assertEqual('tok_click', token)
+        text = json.dumps(card, ensure_ascii=False)
+        self.assertIn('允许一次', text)
+        self.assertNotIn('"tag": "button"', text, '结果卡片去掉按钮')
+        self.assertNotIn('已批准', json.dumps(rules[0]['card'], ensure_ascii=False), '同步处理中卡片不能预先写结果')
+
+    def test_invalid_permission_click_restores_the_original_card_and_tells_the_clicker(self):
+        """非主人点权限卡：不办；用这次回调 token 延时更新回原样。官方延时更新接口没有 toast 字段，改用私聊文字说明。"""
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        original = {'schema': '2.0', 'body': {'elements': [fe.card_btn('允许一次', {'perm': 'p1', 'c': 'once', 'n': 'nonce'}, 'primary')]}}
+        b.FEISHU_CARDS['om_card1'] = original
+        updates, notices = [], []
+        old_run, old_update, old_send = b.feishu_gateway_running, b.feishu_gateway_card_update, fe.send_user
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_card_update = lambda token, card: updates.append((token, card)) or True
+        fe.send_user = lambda user, text, key=None: notices.append((user, text)) or 'om_notice'
+        try:
+            b.card_handle({'channel': 'feishu', 'event_id': 'evt_bad', 'operator_id': A.MATE, 'chat_id': 'oc_p', 'message_id': 'om_card1',
+                           'callback_token': 'tok_bad', 'action_value': json.dumps({'perm': 'p1', 'c': 'once', 'n': 'nonce'})})
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_card_update, fe.send_user = old_run, old_update, old_send
+        self.assertEqual([('tok_bad', original)], updates, '核对不过的点击把卡片延时更新回原样')
+        self.assertEqual([(A.MATE, '只有主人本人能批。')], notices)
 
     def test_switch_clears_only_the_opposite_receiver_of_this_instance(self):
         e = Inst(self); b = e.b

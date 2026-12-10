@@ -22,8 +22,8 @@ const apps = new Map();
 const histories = new Map();   // `${app}:${chat_id}` -> 最近 50 条收发
 const streams = new Map();     // stream_id -> 流式卡片状态
 const secrets = [];
-let cardRule = { toast: '已收到，处理中' };
-const cardRules = new Map();   // 按钮值里的 _fcb_rule -> 这张卡片点下去的同步应答
+let cardRule = { toast: '已收到，正在处理' };
+const cardRules = new Map();   // 卡片消息/实体 ID -> 这张卡片点下去的同步应答；按钮值里不夹带规则键
 let started = false;
 let queue = Promise.resolve();
 
@@ -146,12 +146,18 @@ function rememberIncoming(appName, eventType, data) {
 }
 
 function actionRule(data) {
-  const value = data?.action?.value;
-  const key = value && typeof value === 'object' ? value._fcb_rule : '';
-  const keyed = key && cardRules.get(key);
-  if (keyed) return keyed;
-  if (value && typeof value === 'object' && value._fcb_toast) {
-    return { ...cardRule, toast: value._fcb_toast, card: undefined };
+  const ctx = data?.context || {};
+  const ids = [
+    ctx.open_message_id,
+    data?.open_message_id,
+    ctx.card_id,
+    data?.card_id,
+    ctx.card_entity_id,
+    data?.card_entity_id,
+  ].filter(Boolean);
+  for (const id of ids) {
+    const keyed = cardRules.get(id);
+    if (keyed) return keyed;
   }
   return cardRule;
 }

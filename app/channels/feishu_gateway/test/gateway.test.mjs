@@ -112,7 +112,7 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
     domain: fake.domain,
     apps: [alpha, beta],
     card_response: {
-      toast: '已收到，处理中',
+      toast: '已收到，正在处理',
       card: {
         schema: '2.0',
         config: { update_multi: true },
@@ -160,32 +160,36 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   console.log(`card_ack_ms=${elapsed}`);
   assert.equal(cardAck.payload.code, 200);
   const ackBody = JSON.parse(Buffer.from(cardAck.payload.data, 'base64').toString('utf8'));
-  assert.equal(ackBody.toast.content, '已收到，处理中');
+  assert.equal(ackBody.toast.content, '已收到，正在处理');
   assert.equal(ackBody.card.type, 'raw');
   assert.equal(ackBody.card.data.schema, '2.0');
   await gw.waitLine((x) => x.type === 'event' && x.event_type === 'card.action.trigger' && x.app === 'alpha');
 
-  gw.send({ id: 'rule-1', op: 'card_rule', app: 'alpha', key: 'perm-yes', toast: '已批准', card: { schema: '2.0', body: { elements: [{ tag: 'markdown', content: '**已批准**' }] } } });
+  const processingCard = {
+    schema: '2.0',
+    body: { elements: [{ tag: 'button', text: { tag: 'plain_text', content: '允许一次' }, type: 'primary', disabled: true, disabled_tips: '已收到，正在处理' }] },
+  };
+  gw.send({ id: 'rule-1', op: 'card_rule', app: 'alpha', key: 'om_card_keyed', toast: '已收到，正在处理', card: processingCard });
   await gw.result('rule-1');
   const keyedEvent = eventV2('card.action.trigger', {
     operator: { open_id: 'ou_user' }, token: 'card-token-keyed',
-    action: { tag: 'button', value: { _fcb_rule: 'perm-yes', perm: 'p1', c: 'once' } },
+    action: { tag: 'button', value: { perm: 'p1', c: 'once', n: 'nonce-1' } },
     context: { open_message_id: 'om_card_keyed', open_chat_id: 'oc_chat_1' },
   }, alpha.app_id, 'evt_card_keyed');
   const keyedAck = await fake.sendEvent(alpha.app_id, keyedEvent).response;
   const keyedBody = JSON.parse(Buffer.from(keyedAck.payload.data, 'base64').toString('utf8'));
-  assert.equal(keyedBody.toast.content, '已批准');
-  assert.equal(keyedBody.card.data.body.elements[0].content, '**已批准**');
+  assert.equal(keyedBody.toast.content, '已收到，正在处理');
+  assert.equal(keyedBody.card.data.body.elements[0].disabled, true, '规则按消息 ID 另存并查到；同步卡片只把按钮置成处理中');
+  assert.equal(keyedBody.card.data.body.elements[0].text.content, '允许一次', '不预先写成批准或拒绝');
 
   const unregistered = eventV2('card.action.trigger', {
     operator: { open_id: 'ou_user' }, token: 'card-token-restarted',
-    action: { tag: 'button', value: { perm: 'p2', c: 'deny', _fcb_toast: '已拒绝' } },
+    action: { tag: 'button', value: { perm: 'p2', c: 'deny', _fcb_toast: '已拒绝', _fcb_rule: 'perm-yes' } },
     context: { open_message_id: 'om_card_restart', open_chat_id: 'oc_chat_1' },
   }, alpha.app_id, 'evt_card_restart');
   const restartedAck = await fake.sendEvent(alpha.app_id, unregistered).response;
   const restartedBody = JSON.parse(Buffer.from(restartedAck.payload.data, 'base64').toString('utf8'));
-  assert.equal(restartedBody.toast.content, '已拒绝');
-  assert.equal(restartedBody.card, undefined, '网关重启后登记的新卡片没了：至少按按钮自带的文案回 toast');
+  assert.equal(restartedBody.toast.content, '已收到，正在处理', '按钮值里就算夹带旧私有键也不信：结果只能由 bot 校验后延时更新');
 
   fake.sendEvent(beta.app_id, eventV2('application.bot.menu_v6', {
     event_key: 'menu_1',

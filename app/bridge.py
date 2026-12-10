@@ -436,6 +436,7 @@ feishu_gw_results = {}
 feishu_gw_seq = 0
 feishu_gw_fallback = False   # 共享网关连续急退后，本次运行固定退回 lark-cli 接收
 FEISHU_CARD_TOKENS = {}   # 卡片消息 ID -> 回调 token；延时更新必须在同步应答之后
+FEISHU_CARDS = {}   # 卡片消息 ID -> 发出去的原件；核对不过的点击延时更新回原样
 
 
 # ---------- 飞书任务：主人把任务指派给机器人 ----------
