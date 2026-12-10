@@ -292,10 +292,12 @@ def origin_key(t):
 
 
 def origin_chat(o):
-    """任务来源的聊天 ID。主控代建的定时任务、触发器，来源只记了会话键（p2p:<聊天>、grp:<聊天>[:话题]、wx:p2p:<人>），从键里取。"""
+    """任务来源的聊天 ID。主控代建的定时任务、触发器，来源只记了会话键（p2p:<聊天>、grp:<聊天>[:话题]、wx:p2p:<人>、fake:p2p:<人>），从键里取。"""
     if o.get("chat_id"): return o["chat_id"]
-    ps = (o.get("key") or "").split(":")
-    if ps[0] == "wx": ps = ps[1:]
+    key = o.get("key") or ""
+    prefix = br.channels.by_key(key).caps.key_prefix
+    if prefix and key.startswith(prefix): key = key[len(prefix):]
+    ps = key.split(":")
     return ps[1] if len(ps) > 1 and ps[0] in ("p2p", "grp") else ""
 
 

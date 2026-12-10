@@ -292,6 +292,7 @@ class DeliverTest(Base):
         self.assertEqual((grp2['channel'], grp2['chat_type']), ('feishu', 'group'))
         home = self.t.origin_place({'channel': 'wecom', 'chat_type': 'p2p'})
         self.assertEqual(home['chat_id'], 'boss', '企微私聊的聊天 ID 就是主人 ID，空着发不出去')
+        self.assertEqual(self.b.origin_chat({'key': 'fake:p2p:c1'}), 'c1', '假 IM 的键也照渠道前缀剥掉')
 
     def test_an_event_dropped_after_20_tries_is_sent_to_the_owner_private_chat_once(self):
         """来源会话发不出去、重试到头的一条：丢弃前原样发到主人私聊一次，并记一条决策（2026-12-10 线上：失败通知发不出去，重试 20 次后直接丢了）。
