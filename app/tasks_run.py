@@ -811,13 +811,23 @@ def run_env(t):
     return env
 
 
-def shell_box_env(t, sbox):
+def shell_box_env(t, sbox, env=None):
     """带读边界又给了 shell 的权限范围在 agy、Devin 上（P1b MR6）：这两家的本机进程不进 bwrap，这一轮每条 shell 命令由钩子改写进
     按同一份范围搭的 bwrap 再执行。这里把这一轮的沙箱命令行交给钩子（环境变量只由服务写，会话改不了）；--chdir 把命令放回任务工作树。
+    箱内环境按 MR6 审查后裁定 2 收敛：--clearenv 后只放 PATH、箱内 HOME、LANG、TERM 和本任务的 FCB_*/YB_*；LD_*、BASH_ENV、PYTHON* 这类启动注入口一律不进箱。
     默认范围、没有读边界的范围、进程本来就在沙箱里的 Claude/Pi/ZCode 不写：它们的 shell 命令不改写。"""
     ag = tk.agent_of(t)
     if not sbox or not getattr(ag, "shell_rewrite", False) or not tk.member_perm_scope(t) or not agents.shell_boundary_scope(tk._scope(t)): return {}
-    return {"YB_SHELL_BOX": shlex.join(list(sbox) + ["--chdir", tk._rp(t["worktree"]), "--", "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh", "-c"])}
+    base = dict(os.environ if env is None else env)
+    home = tk.shell_home(t)
+    inside = {"PATH": str(base.get("PATH") or "/usr/bin:/bin"), "HOME": home,
+              "LANG": str(base.get("LANG") or "C.UTF-8"), "TERM": str(base.get("TERM") or "xterm")}
+    for k, v in base.items():
+        if (k.startswith("FCB_") or k.startswith("YB_")) and k != "YB_SHELL_BOX" and isinstance(v, str): inside[k] = v
+    inside["YB_SHELL_HOME"] = home
+    argv = list(sbox) + ["--clearenv"] + sum((["--setenv", k, v] for k, v in inside.items()), [])
+    argv += ["--chdir", tk._rp(t["worktree"]), "--", "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh", "-c"]
+    return {"YB_SHELL_BOX": shlex.join(argv), "YB_SHELL_HOME": home}
 
 
 def shell_boundary_gate(t):
@@ -990,7 +1000,7 @@ def _run(tid):
                 return
             if t.get("agy_transport"):   # 预检把这一件任务改走 stream-json：环境按改后的传输重取
                 ag = tk.agent_of(t); env = dict(tk.run_env(t), **ag.env(tk._me(), t))
-            env.update(tk.shell_box_env(t, sbox))
+            env.update(tk.shell_box_env(t, sbox, env))
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
             skillhub_notices(tid, alerts)
             cmd, stdin = ag.command(tk._me(), t, prompt, resume, fork, box)

@@ -1972,6 +1972,24 @@ def shell_boundary_required(env):
     return shell_boundary_scope(sc)
 
 
+EXEC_ENV_KEEP = ("PATH", "HOME", "LANG", "TERM")
+
+
+def clean_exec_env(raw, box_home=""):
+    """Devin exec 自带的 env 按白名单收敛。updatedInput 在许多客户端里是浅合并：不在白名单里的键不能只是省略，要显式写成空串盖掉原值。"""
+    out = {}
+    if not isinstance(raw, dict): return out
+    for k, v in raw.items():
+        k = str(k)
+        if k in EXEC_ENV_KEEP or k.startswith("FCB_") or k.startswith("YB_"):
+            if isinstance(v, str): out[k] = v
+            else: out[k] = ""
+        else:
+            out[k] = ""
+    if box_home: out["HOME"] = box_home
+    return out
+
+
 def boxed_shell(env, cmd):
     """一条 shell 命令改写成“先进这一轮的 bwrap，再执行原命令”。前缀由服务写进环境（tasks_run.shell_box_env），钩子只在后面接上引号包住的原命令。"""
     return str(env["YB_SHELL_BOX"]).strip() + " " + shlex.quote(str(cmd or ""))
@@ -2427,6 +2445,9 @@ def devin_hook(stdin, env=None):
             if boxed:
                 if not isinstance((upd or args).get("command"), str): dec = no(tr("agents.shell_rewrite_unmappable")); return dec
                 upd = dict(upd or {}, command=boxed_shell(env, (upd or args).get("command") or ""))
+                if "env" in args:
+                    if not isinstance(args.get("env"), dict): dec = no(tr("agents.shell_rewrite_unmappable")); return dec
+                    upd["env"] = clean_exec_env(args.get("env"), env.get("YB_SHELL_HOME") or "")
             if not upd: dec = (0, ""); return dec
             dec = (0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": upd}}, ensure_ascii=False)); return dec
         finally:

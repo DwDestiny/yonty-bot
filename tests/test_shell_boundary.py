@@ -332,6 +332,54 @@ class WhitelistAndCleanEnv(Base):
                 if needle: self.assertIn(needle, so, label)
 
 
+    def test_rewritten_shell_clears_launcher_environment(self):
+        task, _shared = self.shell_task("净环境")
+        env = self.hook_env(task, self.t.shell_box(task))
+        outer = dict(env, LD_PRELOAD="/nonexistent/mr6.so", BASH_ENV="/nonexistent/bash-env", ENV="/nonexistent/env",
+                     PYTHONPATH="/nonexistent/pythonpath", PROMPT_COMMAND="echo outer")
+        rows = ["LD_PRELOAD", "BASH_ENV", "ENV", "PYTHONPATH", "PROMPT_COMMAND"]
+        for name in rows:
+            with self.subTest(clean_env=name):
+                cmd = 'test -z "${' + name + '}" && echo clean-' + name
+                allowed, rewritten, out = self.agy_shell(task, cmd, env)
+                self.assertTrue(allowed, out[-300:])
+                rc, so = self.run_shell(rewritten, task["worktree"], outer)
+                self.assertEqual((rc, so.strip()), (0, "clean-" + name), so[-300:])
+        allowed, rewritten, out = self.agy_shell(task, 'printf %s "$HOME"', env)
+        self.assertTrue(allowed, out[-300:])
+        rc, so = self.run_shell(rewritten, task["worktree"], outer)
+        self.assertEqual(so, os.path.join(self.t.tdir(task["id"]), "shell-home"), "箱内 HOME 是本任务空目录")
+
+    def test_devin_exec_env_is_whitelisted_and_dangerous_keys_are_blank_for_shallow_merge(self):
+        task, _shared = self.shell_task("Devin净环境", agent="devin")
+        env = self.hook_env(task, self.t.shell_box(task))
+        rows = [
+            ("LD_PRELOAD", "/tmp/evil.so", ""),
+            ("BASH_ENV", "/tmp/evil.sh", ""),
+            ("ENV", "/tmp/evil.sh", ""),
+            ("PYTHONPATH", "/tmp/evil-py", ""),
+            ("PROMPT_COMMAND", "echo evil", ""),
+            ("PATH", "/custom-bin:/usr/bin", "/custom-bin:/usr/bin"),
+            ("LANG", "C.UTF-8", "C.UTF-8"),
+            ("TERM", "xterm", "xterm"),
+            ("FCB_TASK_ID", str(task["id"]), str(task["id"])),
+        ]
+        raw_env = {k: v for k, v, _want in rows}
+        raw_env["HOME"] = str(self.e.home)
+        data = {"hook_event_name": "PreToolUse", "tool_name": "exec", "tool_input": {"command": "echo ok", "env": raw_env}, "tool_use_id": "mr6-env"}
+        r = subprocess.run([sys.executable, str(self.e.inst / "agents.py"), "devin-hook"], input=json.dumps(data), capture_output=True, text=True,
+                           env=env, cwd=task["worktree"], timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        payload = self.payload(r.stdout)
+        upd = payload.get("updatedInput") or (payload.get("hookSpecificOutput") or {}).get("updatedInput") or {}
+        self.assertIn("env", upd, "Devin exec 的 env 必须随 updatedInput 收敛")
+        box_home = os.path.join(self.t.tdir(task["id"]), "shell-home")
+        for key, _value, want in rows:
+            with self.subTest(devin_env=key):
+                self.assertEqual(upd["env"].get(key), want)
+        self.assertEqual(upd["env"].get("HOME"), box_home)
+
+
 class PathMatrix(Base):
     """句 6、7：六类路径在结构化读和 shell 里同判；没登记的 /tmp 路径两边都读不到。"""
 
