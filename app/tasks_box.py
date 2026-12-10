@@ -637,10 +637,8 @@ def marks_drain(tid, t=None):
                       {"idem": f"mk{tid}-{pos}"})
         except ValueError as e: tk.event(tid, "progress", f"投递没送出：{e}")
         except Exception:
-            try:
-                cur = tk.load(tid)
-                if isinstance(cur, dict): tk._index_put(tid, cur)   # 终态任务下一轮本来不再进遍历集合：投失败重新记账，下一拍接着重试
-            except Exception: pass
+            cur = tk.load(tid)
+            if isinstance(cur, dict): tk._index_put(tid, cur)   # 终态任务下一轮本来不再进遍历集合：投失败重新记账，下一拍接着重试；记账本身也失败就把这个错误交出去，不悄悄丢
             raise
         tk.update(tid, _touch=False, marks_off=pos)
     return len(rows)
