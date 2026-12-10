@@ -1289,6 +1289,17 @@ class TaskTest(unittest.TestCase):
         self.t.inbox_add(n, '小王', True, '继续，预算加到 50')
         self.assertNotIn('budget', self.t.load(n))
 
+        self.t.T['sibling_warm_min'] = 55
+        self.addCleanup(self.t.T.__setitem__, 'sibling_warm_min', 0)
+        body2 = ('sys.stdin.read()\n' + self.HB + 'hb("done", "做完了")\n'
+                 'sid = sys.argv[sys.argv.index("--session-id") + 1]\n'
+                 'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 25, "session_id": sid}))\n')
+        n2 = self.new_task(member=lead['name'], thing='平台')
+        self.run_with(self.fake_bin(body2), n2)
+        t2 = self.t.load(n2)
+        self.assertTrue(t2.get('forked_from'), '夹具：第二轮要分叉接上前一轮负责人会话')
+        self.assertEqual(t2['cost'], 25, '负责人任务的 cost 照这一轮会话回报的数记，不为检查点减父会话底数')
+
     def test_default_checkpoint_does_not_follow_similar_history(self):
         """没明写预算的普通任务一律用默认检查点：同类任务的历史花费不再抬高或压低它。"""
         for c in (0.4, 0.7, 0.9):
@@ -2657,6 +2668,8 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         adj = e.t.adjust_budget_for_instruction(x['id'], '主人', True, '继续，预算加到 40')
         self.assertEqual(adj['kind'], 'manual')
         self.assertIn('主人调到 40', e.t.load(x['id'])['budget_why'])
+        e.t.escalate(x['id'], '验证两次没过', '', '做完了')
+        self.assertEqual(e.t.load(x['id'])['budget'], 40, '主人明确加到的预算，升档不动')
         y = e.task(title='升档来源', budget=10, budget_why='测试', cost=9, model='sonnet', effort='medium', verify='true')
         e.t.escalate(y['id'], '验证两次没过', '', '做完了')
         why = e.t.load(y['id'])['budget_why']

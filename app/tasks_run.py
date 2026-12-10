@@ -962,8 +962,11 @@ def _run(tid):
             if tk.load(tid).get("status") != "running": return
             t = tk.load(tid)
             fork = tk.sibling_fork(t)
-            # 任务花费 = 会话累计 − 底数；验收的花费已记进任务，底数减掉它，负责人会话的累计才接得上
-            tk.update(tid, forked_from=fork, cost_base=(tk.sibling_head(t).get("total", 0) if fork else 0) - (t.get("accept_cost") or 0),
+            # 任务花费 = 会话累计 − 底数；验收的花费已记进任务，底数减掉它，负责人会话的累计才接得上。
+            # 负责人任务没有单任务检查点，cost 直接记这一轮会话回报的累计值，不减父会话底数（分叉底数是给普通任务的检查点隔离父会话花费用的）。
+            lead = tk.team_lead_task(t)
+            cost0 = 0 if lead else (tk.sibling_head(t).get("total", 0) if fork else 0) - (t.get("accept_cost") or 0)
+            tk.update(tid, forked_from=fork, cost_base=cost0,
                       ctx_head=len(tk.need_context_block(t) or ""))   # 提示头字数记进任务：收尾时累计进会话残留（任务树 MR4）
             tk.write_need_file(tk.load(tid))   # 原件包：开工时现生成全文，不轮转（任务树 MR4）
             prompt, resume = tk.first_prompt(tk.load(tid), base, bool(fork)) + (t.get("accept_notice") or ""), False

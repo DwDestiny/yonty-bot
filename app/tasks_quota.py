@@ -394,7 +394,7 @@ def adjust_budget_for_instruction(tid, who, owner, text, kind=None, upper=False,
     m = tk.BUDGET_RE.search(text or "")
     if m and (owner or upper):
         nb = float(m.group(1))
-        tk.update(tid, budget=nb, budget_why=tk.tr("budget.why.manual", who=who, amount=m.group(1)), checkpoint=False)
+        tk.update(tid, budget=nb, budget_why=tk.tr("budget.why.manual", who=who, amount=m.group(1)), budget_manual=True, checkpoint=False)
         return {"old": budget, "new": nb, "kind": "manual", "who": who} if nb != budget else None
     if not owner or upper: return None
     if t.get("checkpoint"):

@@ -65,7 +65,12 @@ def team_lead_task(t):
 
 def lead_budget_reset(t):
     """负责人任务不挂单任务检查点：升级前或换负责人前留下的 budget/checkpoint 一律清掉。不是负责人不改。"""
-    return {"budget": None, "budget_why": None, "checkpoint": False} if team_lead_task(t) else {}
+    return {"budget": None, "budget_why": None, "budget_manual": None, "checkpoint": False} if team_lead_task(t) else {}
+
+
+def explicit_budget(t):
+    """这条任务的检查点是不是人明确写下的：派活写了 --budget（记录以“主控估”开头），或主人、主控、有权上级写过“预算加到 X”（调整时记 budget_manual）。"""
+    return bool(isinstance(t, dict) and t.get("budget") and (t.get("budget_manual") or (t.get("budget_why") or "").startswith("主控估")))
 
 
 TASK_STATUSES = ("open", "closed", "pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
@@ -883,9 +888,9 @@ def sibling_drop(t, model):
         fsio.write_json(p, s, 1)
 
 def _escalation_budget(t, up, why, cost=0):
-    """换高一档时的预算：主控估过的不动，否则至少抬到升档预算那一档的底（xhigh 再乘系数）。escalate 接手旧会话的传已经花掉的 cost；重做的新节点没花过。"""
+    """换高一档时的预算：人明确写过的不动，否则至少抬到升档预算那一档的底（xhigh 再乘系数）。escalate 接手旧会话的传已经花掉的 cost；重做的新节点没花过。"""
     if team_lead_task(t): return lead_budget_reset(t)
-    if (t.get("budget_why") or "").startswith("主控估"): return {}
+    if explicit_budget(t): return {}
     step = float(T["budget_default"]) * (MP["escalation_budget"]["xhigh_factor"] if up["effort"] == "xhigh" else 1)
     nb = round(max(t.get("budget") or 0, cost + step), 1)
     return {"budget": nb, "budget_why": tr("budget.why.auto_upgrade", why=why[:80], amount=nb)}
@@ -2370,7 +2375,7 @@ def _agent_choice(fields):
 def create(**fields):
     _agent_choice(fields)
     if team_lead_task(fields):
-        fields.pop("budget", None); fields.pop("budget_why", None)
+        fields.pop("budget", None); fields.pop("budget_why", None); fields.pop("budget_manual", None)
     elif not fields.get("budget"):
         fields["budget"], fields["budget_why"] = float(T["budget_default"]), tr("budget.basis.default")
     if fields.get("repo") and fields.get("origin") and fields.get("requester"):
