@@ -1416,16 +1416,56 @@ def _rule_cap(kind, cfg):
     return int(cfg.get({"prompt": "rules_prompt_chars", "rules": "rules_shared_chars", "workflow": "rules_flow_chars"}.get(kind, "rules_shared_chars")) or 0)
 
 
+def _flat_block_text(text):
+    """提示块里的节选排成连续行：空行去掉，正文逐行照旧。全文在 need.txt 和 rules-snap.json，块里只是有界节选。"""
+    return re.sub(r"\n[ \t]*\n+", "\n", str(text or "").strip())
+
+
 def _rule_excerpt(text, cap):
-    text = str(text or "")
+    text = _flat_block_text(text)
     if len(text) <= cap: return text
     return text[:cap] + "\n" + tr("tree.rules.truncated", n=len(text), m=cap)
+
+
+def _shared_rules_excerpt(text, cap):
+    """守则共享节的节选：cap 按正文算。第一节先给全，后面的每节最多 100 字；标题照旧列出来，截了的写明总字数。"""
+    parts = [x for x in re.split(r"(?m)^(?=## )", str(text or "").strip()) if x.strip()]
+    if len(parts) <= 1: return _rule_excerpt(text, cap)
+    out, left = [], max(0, cap)
+    for i, part in enumerate(parts):
+        lines = part.strip().splitlines()
+        head, body = lines[0], _flat_block_text("\n".join(lines[1:]))
+        take = max(0, min(len(body), left if i == 0 else min(100, left)))
+        if i and take <= 0: break
+        piece = body[:take]
+        if take < len(body): piece += ("\n" if piece else "") + tr("tree.rules.truncated", n=len(body), m=take)
+        out.append(head + ("\n" + piece if piece else ""))
+        left -= take
+        if left <= 0: break
+    return "\n".join(out)
+
+
+def _workflow_cloud_excerpt(text, cap):
+    """云端的工作流节选：栏名已经写明是工作流，文档题头和版本行不重复进节选；节选中不带成员或主人的名字，名字出现前就截住（全文在快照里）。"""
+    lines = _flat_block_text(text).splitlines()
+    while lines and (lines[0].startswith("#") or lines[0].startswith(">")): lines.pop(0)
+    body = "\n".join(lines).strip()
+    try: names = members.names(_me()) + [OWNER_NAME]
+    except Exception: names = [OWNER_NAME]
+    hit = min((body.find(x) for x in names if len(str(x or "")) >= 2 and body.find(x) >= 0), default=-1)
+    return _rule_excerpt(body, min(cap, hit) if hit >= 0 else cap)
+
+
+def _rule_kind_excerpt(kind, text, cap):
+    if kind == "rules": return _shared_rules_excerpt(text, cap)
+    if kind == "workflow": return _workflow_cloud_excerpt(text, cap)
+    return _rule_excerpt(text, cap)
 
 
 def _is_project_lead_node(t):
     proj = t.get("project") or ""
     lead = members.lead_of(_me(), proj, t.get("repo") or "") if proj else None
-    return bool(lead and lead.get("name") == t.get("member") and not t.get("plan"))
+    return bool(lead and lead.get("name") == t.get("member") and not t.get("plan") and t.get("chat") and int((t.get("tree") or {}).get("depth") or 0) <= 1)
 
 
 def _cloud_rules_lines(t, root, cfg):
@@ -1447,24 +1487,24 @@ def _cloud_rules_lines(t, root, cfg):
         updated = bool(old and new and old.get("hash") != new.get("hash"))
         if updated:
             half = max(1, cap // 2)
-            old_part, new_part = _rule_excerpt(old.get("text") or "", half), _rule_excerpt(new.get("text") or "", cap - half)
+            old_part, new_part = _rule_kind_excerpt(kind, old.get("text") or "", half), _rule_kind_excerpt(kind, new.get("text") or "", cap - half)
             body = tr("tree.rules.snapshot_part") + "\n" + old_part + "\n" + tr("tree.rules.current_part") + "\n" + new_part
         else:
-            body = _rule_excerpt((old or new or {}).get("text") or "", cap)
+            body = _rule_kind_excerpt(kind, (old or new or {}).get("text") or "", cap)
         line = "## " + label + "\n" + body
         lines.append(line); total += len(line)
     return lines
 
 
-def _local_rules_lines(root):
-    """本地提示头里的项目规矩：只列清单和读取命令，正文照旧在系统提示里。"""
+def _local_rules_lines(root, t=None):
+    """本地提示头里的项目规矩：只列清单和读取命令，正文照旧在系统提示里。主负责人自己的节点已经内联工作流，不再给一行命令。"""
     rows = (root.get("need") or {}).get("rules") or [] if root else []
     out = []
     for row in rows[:5]:
         kind = row.get("kind")
         if kind == "prompt": out.append(tr("tree.ctx.rule_prompt"))
         elif kind == "rules": out.append(tr("tree.ctx.rule_rules"))
-        elif kind == "workflow": out.append(tr("tree.ctx.rule_workflow", name=row.get("ref") or ""))
+        elif kind == "workflow" and not (t and _is_project_lead_node(t)): out.append(tr("tree.ctx.rule_workflow", name=row.get("ref") or ""))
     return out
 
 
@@ -1493,7 +1533,7 @@ def need_context_block(t, cloud=False):
     if not rows and (root.get("tree_legacy") or (root.get("need") or {}).get("origin_missing")):
         brief = (root.get("brief") or t.get("brief") or "").strip()
         tail.append((tr("tree.ctx.origin_missing"), True))
-        if brief: tail += [(tr("tree.ctx.brief_head"), True), (brief[:1000], True)]
+        if brief: tail += [(tr("tree.ctx.brief_head"), True), (_flat_block_text(brief[:1000]), True)]
     adds = chain["adds"]
     if adds:
         tail.append((tr("tree.ctx.path_adds"), True))
@@ -1504,9 +1544,9 @@ def need_context_block(t, cloud=False):
         if len(adds) > len(picked): tail.append((tr("tree.ctx.adds_more", n=len(adds) - len(picked)), True))
     if cloud:
         rlines = _cloud_rules_lines(t, root, cfg)
-        if rlines: tail.append((tr("tree.ctx.rules") + "\n" + "\n\n".join(rlines), False))   # 规矩节选独立预算，不挤原话的 4000
+        if rlines: tail.append((tr("tree.ctx.rules") + "\n" + "\n".join(rlines), False))   # 规矩节选独立预算，不挤原话的 4000
     else:
-        rule_lines = _local_rules_lines(root)
+        rule_lines = _local_rules_lines(root, t)
         if rule_lines:
             tail.append((tr("tree.ctx.rules"), True))
             tail += [(x, True) for x in rule_lines]
@@ -1519,6 +1559,7 @@ def need_context_block(t, cloud=False):
     prior = t.get("prior") or {}
     if prior.get("text"):
         report, _c = _cut_chars(prior.get("text") or "", int(cfg.get("report_chars") or 600))
+        report = _flat_block_text(report)
         tail.append((tr("tree.ctx.redo_cloud" if cloud else "tree.ctx.redo", ref=prior.get("ref") or "", text=report), True))
     summary_probe = tr("tree.ctx.summary", n=0, full=0, cut=0, indexed=0)
     pre_text = "\n".join(pre) + "\n"
@@ -1558,7 +1599,7 @@ def need_context_block(t, cloud=False):
         lines = [x[1] for x in shown] + [x[1] for x in idx]
         summary = tr("tree.ctx.summary", n=len(rows), full=nf, cut=len(shown) - nf, indexed=len(idx))
         tl = tail_full if final else tail_counted
-        return pre_text + ("\n".join(lines) + "\n" if lines else "") + (summary if rows else "") + ("\n" + tl if tl else "")
+        return pre_text + ("\n".join(lines) + "\n" if lines else "") + ((summary + "\n") if rows else "") + (tl if tl else "")
 
     measured = assemble(shown, idx)   # 预算只量原话、追加、报告这些算数的部分；云端规矩节选独立预算，不进来
     while len(measured) > budget and idx:   # 尾巴特别大时先丢索引行
