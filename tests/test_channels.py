@@ -948,6 +948,8 @@ class FeishuGatewayTest(unittest.TestCase):
             "lark-cli $'event' $'consume' im.message.receive_v1 --as bot",
             "bash -c -- 'lark-cli event consume im.message.receive_v1'",
             "dash -c 'lark-cli event consume im.message.receive_v1'",
+            "x=$(( $(lark-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) + 1 ))",
+            "x=$(( $(lark-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) << 2 ))",
         )
         for cmd in blocked:
             for env in ({'FCB_OWNER': '1'}, {}):

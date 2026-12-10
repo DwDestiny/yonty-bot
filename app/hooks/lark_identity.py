@@ -162,7 +162,8 @@ def _shell_segments(toks):
 def _event_consumer(words):
     low = [x.lower() for x in words]
     has_lark = any(os.path.basename(x) == "lark-cli" for x in low)
-    return has_lark and any(low[i] == "event" and i + 1 < len(low) and low[i + 1] in ("consume", "_bus") for i in range(len(low)))
+    if has_lark and any(low[i] == "event" and i + 1 < len(low) and low[i + 1] in ("consume", "_bus") for i in range(len(low))): return True
+    return any("$((" in x and "lark-cli" in x for x in low)   # 算术展开不求值；里面出现 lark-cli 只可能藏在命令替换/反引号里，按消费进程失败关闭
 
 
 def _recursive_consumer(words, depth):
