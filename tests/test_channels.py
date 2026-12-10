@@ -1417,6 +1417,89 @@ class FeishuGatewayTest(unittest.TestCase):
             g['_proc_entries'], g['os'].kill = old_entries, old_kill
         self.assertTrue(kills and all(sig == signal.SIGTERM for _, sig in kills), '先 SIGTERM；/proc 里已经不活的测试 PID 不再补 SIGKILL')
 
+    def multiapp_inst(self):
+        def patch(c):
+            c['channels']['feishu']['apps'] = [
+                {'name': 'main', 'credentials': 'state/feishu-credentials.json'},
+                {'name': 'ops', 'credentials': 'state/feishu-ops.json', 'bot_open_id': 'ou_bot_ops'},
+            ]
+        e = Inst(self, cfg_patch=patch)
+        e.task(status='done')
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda x: None,
+               'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        ok, msg = e.t.members.command(e.t._me(), 'member', {'do': 'add', 'name': 'B', 'repo': str(e.repo), 'intro': '运营负责人', 'objective': '把活做好', 'feishu_app': 'ops'}, ctx)
+        self.assertTrue(ok, msg)
+        return e
+
+    def test_private_message_to_member_app_routes_to_member_and_replies_with_that_app(self):
+        """R7：私聊 B 应用等同直接对成员 B 说；同一轮回复、表情都带 ops 应用。主应用不绑成员，照旧进主控。"""
+        e = self.multiapp_inst(); b = e.b
+        ev = dict(e.ev('在吗'), feishu_app='ops')
+        self.assertEqual(('member', 'B'), b.route(ev))
+        self.assertIsNone(b.route(dict(e.ev('在吗'), feishu_app='main')), '主应用收到的照旧给主控')
+        calls = []
+        g = b._lark_post.__globals__
+        old, old_lark, old_react = b.feishu_gateway_call, b.lark, b.react
+        b.feishu_gateway_call = lambda cmd, timeout=15: calls.append(dict(cmd)) or (True, {'data': {'message_id': 'om_out', 'reaction_id': 'r1'}}, '')
+        b.lark, b.react = g['lark'], g['react']
+        try:
+            b.channels.get('feishu').reply(ev, '收到', False)
+            b.channels.get('feishu').thinking_on(ev)
+            self.assertEqual(['reply', 'react'], [x['op'] for x in calls])
+            self.assertEqual(['ops', 'ops'], [x['app'] for x in calls])
+        finally:
+            b.feishu_gateway_call, b.lark, b.react = old, old_lark, old_react
+
+    def test_member_task_report_proactively_uses_the_members_bound_app(self):
+        """R7：成员主动回报给主人，不看来的消息是哪个应用，用它档案里绑定的 ops；没绑定的成员照旧主应用。"""
+        e = self.multiapp_inst(); b = e.b
+        t = e.task(member='B', owner=True, thing='运营')
+        calls = []
+        g = b._lark_post.__globals__
+        old, old_lark, old_reply = b.feishu_gateway_call, b.lark, b.reply
+        b.feishu_gateway_call = lambda cmd, timeout=15: calls.append(dict(cmd)) or (True, {'data': {'message_id': 'om_out'}}, '')
+        b.lark, b.reply = g['lark'], g['reply']
+        try:
+            b.task_say(t, '做完了', 'k1')
+            self.assertEqual(('reply', 'ops'), (calls[-1]['op'], calls[-1]['app']))
+        finally:
+            b.feishu_gateway_call, b.lark, b.reply = old, old_lark, old_reply
+
+    def test_same_group_message_is_processed_once_on_the_mentioned_members_app(self):
+        """R7：群里多个本实例机器人同时收到同一条 message_id 只处理一次；@ 的是 B，主应用那次不抢，B 应用那次给成员 B。"""
+        e = self.multiapp_inst(); b = e.b
+        hits = []
+        old = b.member_turn
+        b.member_turn = lambda ev, name: hits.append((ev['message_id'], name, ev.get('feishu_app')))
+        ev = dict(e.ev('@机器人 看看', chat='oc_g', chat_type='group'), feishu_app='ops',
+                  mentions=[{'id': 'ou_bot_ops', 'name': 'B'}, {'id': b.BOT_OPEN_ID, 'name': '主'}])
+        try:
+            b.dispatch(dict(ev, feishu_app='main'))
+            self.assertEqual([], hits, '主应用收到同一条也不抢：这条 @ 的是 ops 机器人')
+            b.dispatch(ev)
+            b.dispatch(dict(ev))
+            self.assertEqual([(ev['message_id'], 'B', 'ops')], hits, '同一条 message_id 只在被 @ 的成员应用上处理一次')
+        finally:
+            b.member_turn = old
+
+    def test_card_callback_update_uses_the_app_that_sent_the_card(self):
+        """R7：ops 应用发出的权限卡片，回调 token 记下 ops；处理完延时更新还在 ops 上应答。"""
+        e = self.multiapp_inst(); b = e.b
+        kind, click = b.feishu_gateway_event({'app': 'ops', 'event_type': 'card.action.trigger', 'event': {
+            'event_id': 'evt_ops', 'operator': {'open_id': OWNER}, 'token': 'tok_ops',
+            'action': {'value': {'perm': 'p1', 'c': 'once'}}, 'context': {'open_message_id': 'om_card_ops', 'open_chat_id': 'oc_p'}}})
+        self.assertEqual('card', kind)
+        self.assertEqual('ops', b.FEISHU_CARD_TOKEN_APPS['om_card_ops'])
+        calls = []
+        old_run, old_call = b.feishu_gateway_running, b.feishu_gateway_call
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_call = lambda cmd, timeout=15: calls.append(dict(cmd)) or (True, {}, '')
+        try:
+            self.assertTrue(b.channels.get('feishu').card_update('om_card_ops', {'schema': '2.0'}))
+            self.assertEqual(('card_update', 'ops', 'tok_ops'), (calls[0]['op'], calls[0]['app'], calls[0]['token']))
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call = old_run, old_call
+
     def test_hook_hard_blocks_lark_cli_event_consumers(self):
         e = Inst(self)
         for cmd in ('lark-cli event consume im.message.receive_v1 --as bot', 'lark-cli event _bus --as bot', "lark-cli event 'consume' --as bot"):

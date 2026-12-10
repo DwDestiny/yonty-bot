@@ -118,6 +118,27 @@ class MemberTest(Base):
         ok, msg = self.cmd('member', do='retire', name='Max')
         self.assertFalse(ok); self.assertIn('没收的任务', msg)
 
+    def test_feishu_app_binding_is_owner_only_unique_visible_and_reversible(self):
+        """R7：成员档案绑一个飞书应用；/members 看得到。只有主人这条链能改，一个在岗成员不能抢别人绑着的应用，写 无 解绑。"""
+        apps = self.t.CFG['channels']['feishu'].setdefault('apps', [])
+        apps.append({'name': 'ops', 'credentials': 'state/feishu-ops.json', 'bot_open_id': 'ou_bot_ops'})
+        m = self.add('Max', line='L成员')
+        ok, msg = self.cmd('member', do='set', name='Max', feishu_app='ops')
+        self.assertTrue(ok, msg)
+        self.assertEqual('ops', self.M.get(self.me, 'Max').get('feishu_app'))
+        self.assertIn('飞书机器人 ops', self.cmd('member', do='list')[1])
+        other = self.add('Nina', parent='Max')
+        ok, msg = self.cmd('member', do='set', name='Nina', feishu_app='ops')
+        self.assertFalse(ok); self.assertIn('已经绑给 Max', msg)
+        ok, msg = self.cmd('member', do='set', name='Nina', feishu_app='nosuch')
+        self.assertFalse(ok); self.assertIn('没有飞书应用 nosuch', msg)
+        sub = dict(self.ctx, caller='Max')
+        ok, msg = self.cmd('member', sub, do='set', name='Nina', feishu_app='main')
+        self.assertFalse(ok); self.assertIn('只能主人改', msg)
+        ok, msg = self.cmd('member', do='set', name='Max', feishu_app='无')
+        self.assertTrue(ok, msg)
+        self.assertEqual('', self.M.get(self.me, 'Max').get('feishu_app'))
+
 
 class OnboardingCommandTest(Base):
     def test_projects_init_creates_member_and_project_lead(self):

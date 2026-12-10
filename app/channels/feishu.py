@@ -347,10 +347,12 @@ class FeishuChannel(Channel):
         return self.host._lark_post(args, text, **({"app": app} if app else {}))
 
     def thinking_on(self, msg):
-        return self.host.react(msg["message_id"], **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
+        with self.host.use_feishu_app(msg.get("feishu_app")):
+            return self.host.react(msg["message_id"])
 
     def thinking_off(self, msg, handle):
-        return self.host.unreact(msg["message_id"], handle, **({"app": msg.get("feishu_app")} if msg.get("feishu_app") else {}))
+        with self.host.use_feishu_app(msg.get("feishu_app")):
+            return self.host.unreact(msg["message_id"], handle)
 
     def limit(self, text):
         return self.host.no_at_all(text)
