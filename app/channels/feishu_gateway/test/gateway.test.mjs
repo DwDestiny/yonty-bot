@@ -166,6 +166,16 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(keyedBody.toast.content, '已批准');
   assert.equal(keyedBody.card.data.body.elements[0].content, '**已批准**');
 
+  const unregistered = eventV2('card.action.trigger', {
+    operator: { open_id: 'ou_user' }, token: 'card-token-restarted',
+    action: { tag: 'button', value: { perm: 'p2', c: 'deny', _fcb_toast: '已拒绝' } },
+    context: { open_message_id: 'om_card_restart', open_chat_id: 'oc_chat_1' },
+  }, alpha.app_id, 'evt_card_restart');
+  const restartedAck = await fake.sendEvent(alpha.app_id, unregistered).response;
+  const restartedBody = JSON.parse(Buffer.from(restartedAck.payload.data, 'base64').toString('utf8'));
+  assert.equal(restartedBody.toast.content, '已拒绝');
+  assert.equal(restartedBody.card, undefined, '网关重启后登记的新卡片没了：至少按按钮自带的文案回 toast');
+
   fake.sendEvent(beta.app_id, eventV2('application.bot.menu_v6', {
     event_key: 'menu_1', operator: { open_id: 'ou_user' }, chat_id: 'oc_beta',
   }, beta.app_id, 'evt_menu_1'));

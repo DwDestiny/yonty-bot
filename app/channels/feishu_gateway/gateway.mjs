@@ -110,7 +110,12 @@ function rememberIncoming(appName, eventType, data) {
 function actionRule(data) {
   const value = data?.action?.value;
   const key = value && typeof value === 'object' ? value._fcb_rule : '';
-  return (key && cardRules.get(key)) || cardRule;
+  const keyed = key && cardRules.get(key);
+  if (keyed) return keyed;
+  if (value && typeof value === 'object' && value._fcb_toast) {
+    return { ...cardRule, toast: value._fcb_toast, card: undefined };
+  }
+  return cardRule;
 }
 
 function immediateCard(card) {
