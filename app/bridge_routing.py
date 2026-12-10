@@ -18,7 +18,11 @@ def deps_missing():
     try:
         with open(os.path.join(br.ROOT, "deps.json"), encoding="utf-8") as f: man = json.load(f)
     except (OSError, ValueError): return []
-    return upg.missing_deps(man, br.CFG)
+    out = upg.missing_deps(man, br.CFG)
+    fs = br.CHANNELS.get(br.channels.FEISHU) or {}
+    if fs.get("gateway_fallback") is False:
+        out += br.feishu_gateway_missing()   # 主人显式关掉退回时，网关命令不能用就是实打实的功能缺失
+    return out
 
 
 def feishu_gateway_missing():

@@ -83,5 +83,16 @@ class GatewayDeps(unittest.TestCase):
             b.CHANNELS['feishu'].pop('transport', None)
 
 
+    def test_gateway_deps_are_todo_when_fallback_is_explicitly_disabled(self):
+        e = A.Inst(self); b = e.b
+        self.break_one_gateway_dep(e)
+        b.CHANNELS['feishu']['gateway_fallback'] = False
+        try:
+            self.assertIn('feishu-gateway-deps', [r['cmd'] for r in b.deps_missing()], '关掉退回后，缺网关依赖会让命令失败')
+            self.assertTrue(any('feishu-gateway-deps' in x for x in b.need_list()))
+        finally:
+            b.CHANNELS['feishu'].pop('gateway_fallback', None)
+
+
 if __name__ == "__main__":
     unittest.main()
