@@ -604,7 +604,13 @@ def note_agent_model(name, model):
         pass
 
 
-def tdir(tid): return os.path.join(STORE, str(tid))
+_DIRS = {}   # (STORE, 任务号) -> 任务目录。每轮巡检里 tdir 被调上万次（每件活的锁、事件、发件箱、日志都要拼路径），拼好的留着复用；STORE 被测试换掉时按新目录重拼
+
+def tdir(tid):
+    k = (STORE, tid)
+    d = _DIRS.get(k)
+    if d is None: d = _DIRS[k] = os.path.join(STORE, str(tid))
+    return d
 
 _LOADED = {}   # task.json 路径 -> ((inode, 修改时间, 大小), 解析好的任务)。#119：一轮巡检、一次飞书同步要把全部任务读好几遍，每遍都解析几 MB 的 JSON
 _LOAD_CHECK = os.environ.get("FCB_LOAD_CHECK") == "1"   # 测试用：缓存所有读过的，命中时核对缓存没被调用方原地改过
@@ -616,6 +622,7 @@ def load(tid):
     try: st = os.stat(p)
     except OSError: _LOADED.pop(p, None); return None
     key, hit = (st.st_ino, st.st_mtime_ns, st.st_size), _LOADED.get(p)
+    if hit is not None and hit[0] == key and not _LOAD_CHECK: return dict(hit[1])   # 没变：最快的一条路（每轮巡检走的就是它）
     if hit and hit[0] == key:
         if _LOAD_CHECK and json.dumps(hit[1], sort_keys=True) != hit[2]:
             with open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\n" + "".join(__import__("traceback").format_stack(limit=6)) + "\n")
