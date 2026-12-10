@@ -1141,6 +1141,16 @@ def tree_conf():
     return cfg
 
 
+def _workflow_default_builtin(project):
+    """项目和实例都没写 workflow 时，需求树里按内置“版本负责人”当项目规矩；项目明写“无”不算没写。"""
+    if not project: return False
+    try: e = members.pload(_me()).get(project) or {}
+    except Exception: return False
+    if isinstance(e, dict) and "workflow" in e: return False
+    raw = (_mod("team").conf(CFG) or {}).get("workflow")
+    return raw is None or (isinstance(raw, str) and raw.strip() in ("", _mod("team").WF_DEFAULT))
+
+
 def current_rules(project=""):
     """这个项目现在的三样规矩：常驻提示词、实例守则共享节、工作流。返回 [{kind, ref, hash, text}]，没有的不列。"""
     rows = []
@@ -1150,6 +1160,7 @@ def current_rules(project=""):
     if shared: rows.append({"kind": "rules", "ref": ",".join(shared_titles()), "hash": _hash_text(shared), "text": shared})
     tm = _mod("team")
     gc = tm.gate_conf(_me(), project, tm.conf(CFG)) if project else tm.conf(CFG)
+    if gc is None and _workflow_default_builtin(project): gc = dict(tm.conf(CFG), workflow="")
     if gc is not None and not tm.shape_error(gc):
         wf = tm.workflow(gc, inst=ROOT, cfg=CFG)
         if wf.get("body"): rows.append({"kind": "workflow", "ref": wf.get("name") or wf.get("path") or "", "hash": _hash_text(wf["body"]), "text": wf["body"]})

@@ -36,6 +36,7 @@ WF_DIR = os.path.join(wfpath.module_dir(__file__), "workflows")
 BUILTIN_WF = "版本负责人"
 WF_BUILTIN = ("内置", BUILTIN_WF)
 WF_OFF = "无"
+WF_DEFAULT = "默认"
 WF_SHAPE = "workflow_shape_error"
 WF_SOURCE = "workflow_source"
 WF_PROJECT = "workflow_project"
@@ -47,7 +48,7 @@ def _wf_text(v): return wfpath.workflow_text(v)
 def _team_wf(c):
     """实例缺省的工作流写法。team 里的“默认”没有别的可回，按没写算。非字符串形状由调用方按失败关闭处理。"""
     wf = _wf_text((c or {}).get("workflow"))
-    return "" if wf == "默认" else wf
+    return "" if wf == WF_DEFAULT else wf
 
 
 def builtin_wf(c):

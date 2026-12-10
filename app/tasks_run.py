@@ -730,7 +730,10 @@ def workflow_note(t):
     lead = tk.members.lead_of(me, proj, t.get("repo") or "") if proj else None
     if not lead or lead["name"] != t.get("member") or t.get("plan"): return ""   # 它派出去的方案任务（版本负责人、另开的）不带：只有它自己的对话轮和起的活带
     wf = tm.gate_conf(me, proj, tm.conf(tk.CFG))
-    if wf is None: return ""
+    if wf is None:
+        root = tk.root_task(t)
+        if not (root and tk.is_need_root(root) and tk._workflow_default_builtin(proj)): return ""
+        wf = dict(tm.conf(tk.CFG), workflow="")
     if tm.shape_error(wf): return f"\n## 工作流\n{tm.shape_error(wf)}。没有工作流正文，你自己定怎么干，服务的规矩照旧。\n"
     w = tm.workflow(wf, inst=tk.ROOT, cfg=tk.CFG)
     if w.get("error"): return f"\n## 工作流\n{w['error']}。没有工作流正文，你自己定怎么干，服务的规矩照旧。\n"
