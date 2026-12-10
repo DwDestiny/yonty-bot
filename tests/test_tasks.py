@@ -108,6 +108,29 @@ class TaskLoadCacheTest(unittest.TestCase):
         self.assertIsNone(e.t.load(x['id'])); self.assertEqual(e.t.events(x['id']), [])
 
 
+    def test_versions_and_deps_cached_by_file_state(self):
+        """资源 R1 续：agents-versions.json（agents.paused）、deps.json（agent_updates.entries）按文件状态缓存。没变不再读；换了、改了就重读；
+        读不到、读坏了不缓存，照旧重试；entries 每次给一份拷贝。"""
+        e = Inst(self); ag, au, tk = e.t.agents, e.b.agent_updates, e.t._me()
+
+        def swap(path, text):   # 换文件（不顺着软链写到别处）
+            Path(path + '.x').write_text(text, encoding='utf-8'); os.replace(path + '.x', path)
+        p = os.path.join(e.inst, 'state', 'agents-versions.json')
+        self.assertEqual(ag.paused(tk, 'claude'), '')   # 还没有这份文件
+        swap(p, json.dumps({'agents': {'claude': {'paused': '自检没过'}}})); self.assertEqual(ag.paused(tk, 'claude'), '暂停派活：自检没过')
+        swap(p, json.dumps({'agents': {'claude': {'updating': time.time()}}})); self.assertEqual(ag.paused(tk, 'claude'), '正在更新，先不派活')   # 换了文件就重读
+        swap(p, '坏的'); self.assertEqual(ag.paused(tk, 'claude'), '')   # 读坏了不崩，也不缓存
+        swap(p, json.dumps({'agents': {'claude': {'paused': '又没过'}}})); self.assertEqual(ag.paused(tk, 'claude'), '暂停派活：又没过')
+        orig = Path(au.MAN).read_text(encoding='utf-8'); ent = au.entries(); n, k = len(ent), next(iter(ent))
+        self.assertTrue(n); label = ent[k].get('label'); ent[k]['label'] = '改了'; ent.clear()   # 调用方改了返回值
+        self.assertEqual((len(au.entries()), au.entries()[k].get('label')), (n, label))   # 带不进缓存
+        swap(au.MAN, orig); self.assertEqual(len(au.entries()), n)   # 换了文件照样读得对
+        swap(au.MAN, '坏的'); self.assertEqual(au.entries(), {})
+        swap(au.MAN, orig); self.assertEqual(len(au.entries()), n)
+        mm = e.t.members; i18n = os.path.join(os.path.dirname(os.path.realpath(mm.__file__)), 'i18n.py')
+        self.assertIs(mm._i18n_mod(i18n), mm._i18n_mod(i18n))   # 落盘核对用的 i18n.py 加载一次留着用
+
+
 class RoundSnapshotTest(unittest.TestCase):
     """资源 R1 续：一轮一份任务快照（task_loop、ftask_loop 每轮开头取一次）。一轮里 all_tasks 读同一份、不再逐件读；本进程 update 写的立刻进快照；
     别的进程写的下一轮才看到；load 不走快照，照旧现读。"""

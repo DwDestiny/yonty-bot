@@ -933,13 +933,24 @@ SCOPE_LIST_KEYS = FIXED_SCOPE_KEYS + LIVE_SCOPE_KEYS + ("live",)
 SCOPE_STR_KEYS = ("member", "repo", "schedule", "to", "scope_kind", "scope_member")
 
 
+_I18N = []   # [(路径, i18n.py 的 inode、修改时间、大小), 按路径加载的那一份]。落盘核对（fsio.check_state）每回都要翻译文案：原来每回重新加载、重新校验整份 i18n.py，文件没变就用上次那一份
+
+
+def _i18n_mod(p):
+    """同目录的 i18n.py，按文件状态留着复用（换了版本、改了文件就重新加载）。"""
+    st = os.stat(p); key = (p, st.st_ino, st.st_mtime_ns, st.st_size)
+    if not _I18N or _I18N[0] != key:
+        spec = importlib.util.spec_from_file_location("yb_i18n_scope_" + str(abs(hash(p))), p)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        _I18N[:] = [key, m]
+    return _I18N[1]
+
+
 def _i18n_tr(tk, key, **kw):
-    """effective_scope 也给设备钩子这种独立进程用：没有 tasks 注入的 tr 时，按同目录的 i18n.py 现取。"""
+    """effective_scope 也给设备钩子这种独立进程用：没有 tasks 注入的 tr 时，按同目录的 i18n.py 现取（按文件状态缓存，见 _i18n_mod）。"""
     fn = getattr(tk, "tr", None)
     if callable(fn): return fn(key, **kw)
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "i18n.py")
-    spec = importlib.util.spec_from_file_location("yb_i18n_scope_" + str(abs(hash(p))), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    m = _i18n_mod(os.path.join(os.path.dirname(os.path.realpath(__file__)), "i18n.py"))
     try: lang = m.language()
     except Exception: lang = "zh"
     return m.tr(lang, key, **kw)

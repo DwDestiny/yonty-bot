@@ -3707,12 +3707,18 @@ def set_default(src, name, model, effort=""):
     return tr("agents.default_saved", label=info["label"], model=chosen, effort=(f"（思考 {effort}）" if effort else ""))
 
 
+def _read_json(path):
+    """整读一份 JSON；读不到、读坏了照常抛出去，怎么兜由调用方定（给 _file_json 当读取函数：抛了就不缓存，下一回重试）。"""
+    with open(path, encoding="utf-8") as f: return json.load(f)
+
+
 def paused(tk, name):
-    """这家 Agent 现在为什么不派活：更新后自检没过，或正在更新（state/agents-versions.json，agent_updates.py 写）。空串是能用。"""
+    """这家 Agent 现在为什么不派活：更新后自检没过，或正在更新（state/agents-versions.json，agent_updates.py 写）。空串是能用。
+    按文件状态缓存（_file_json）：每轮巡检每件活都来问，文件没变不再读、不再解析；agent_updates 换上去的是新文件，下一次就重读。读不到、读坏了不缓存，照旧每回重试。"""
     import time
     try:
-        root = getattr(tk, "ROOT", os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, "state", "agents-versions.json"), encoding="utf-8") as f: a = (json.load(f).get("agents") or {}).get(name) or {}
+        p = os.path.join(getattr(tk, "ROOT", os.path.dirname(os.path.abspath(__file__))), "state", "agents-versions.json")
+        a = (_file_json(p, lambda: _read_json(p)).get("agents") or {}).get(name) or {}
     except (OSError, ValueError): return ""
     if a.get("paused"): return "暂停派活：" + a["paused"]
     return "正在更新，先不派活" if a.get("updating") and time.time() - a["updating"] < 2 * 3600 else ""

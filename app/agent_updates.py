@@ -216,12 +216,20 @@ def record(name, old, now, ok, steps, kind=""):
 
 
 # ---------- 清单 ----------
+_ENTRIES = []   # [deps.json 的 (inode, 修改时间, 大小), 解析好的一份]。每轮巡检被问十几次：文件没变就不再读、不再解析
+
+
 def entries():
-    """deps.json 里带 agent 的项：名字 -> {label, bin, latest, update, probe, note}。这些项没有 cmd 键，老版本的 upgrade.py 不把它们当必装的系统依赖。"""
+    """deps.json 里带 agent 的项：名字 -> {label, bin, latest, update, probe, note}。这些项没有 cmd 键，老版本的 upgrade.py 不把它们当必装的系统依赖。
+    按文件状态缓存（文件换了、改了就重读），每次给一份浅拷贝的字典，条目也是拷贝：调用方改了带不进缓存。读不到、读坏了返回空，不缓存。"""
     try:
+        st = os.stat(MAN); key = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if _ENTRIES and _ENTRIES[0] == key: return {k: dict(v) for k, v in _ENTRIES[1].items()}
         with open(MAN, encoding="utf-8") as f: man = json.load(f)
     except (OSError, ValueError): return {}
-    return {r["agent"]: r for r in man if isinstance(r, dict) and r.get("agent")}
+    out = {r["agent"]: r for r in man if isinstance(r, dict) and r.get("agent")}
+    _ENTRIES[:] = [key, out]
+    return {k: dict(v) for k, v in out.items()}
 
 
 def configured(agents_conf):
