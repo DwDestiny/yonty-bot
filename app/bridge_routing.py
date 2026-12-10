@@ -21,9 +21,12 @@ def deps_missing():
     out = upg.missing_deps(man, br.CFG)
     fs = br.CHANNELS.get("feishu") or {}
     gw = os.path.join(br.ROOT, "channels", "feishu_gateway")
-    if br.FEISHU_ON and (fs.get("transport") or "gateway") == "gateway" and not os.path.isdir(os.path.join(gw, "node_modules", "@larksuiteoapi", "node-sdk")):
-        path = os.path.join(br.ROOT, "channels", "feishu_gateway")
-        out.append({"cmd": "feishu-gateway-deps", "why": tasks.tr("deps.feishu_gateway.why"), "install": tasks.tr("deps.feishu_gateway.install", path=path)})
+    if br.FEISHU_ON and (fs.get("transport") or "gateway") == "gateway":
+        if not br.tasks.agents._exe("node"):
+            out.append({"cmd": "node", "why": tasks.tr("deps.node.why"), "install": tasks.tr("deps.node.install")})
+        if not os.path.isdir(os.path.join(gw, "node_modules", "@larksuiteoapi", "node-sdk")):
+            path = os.path.join(br.ROOT, "channels", "feishu_gateway")
+            out.append({"cmd": "feishu-gateway-deps", "why": tasks.tr("deps.feishu_gateway.why"), "install": tasks.tr("deps.feishu_gateway.install", path=path)})
     return out
 
 
