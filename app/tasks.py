@@ -844,16 +844,35 @@ def stream_tail_usage(tid):
     return dict((stream_summary_read(tid).get("killed") or {}))
 
 
+SWEEP_SCAN_BUDGET = 300   # 每拍最多扫多少个任务目录（5 秒一拍）：2000 件的实例半分钟出头转满一圈；压缩是家务活，这个延迟够用
+
+
 def stream_sweep(limit=2, now=None):
-    """分批补做终态任务的日志压缩和过期清理；返回这一批真压缩了几份。"""
-    n = 0
-    for t in all_tasks():
-        if t.get("status") not in STREAM_ENDED: continue
+    """分批补做终态任务的日志压缩和过期清理；返回这一批真压缩了几份。
+    游标轮换：每拍从上次停下的位置往后扫（扫完绕回开头），最多扫 SWEEP_SCAN_BUDGET 个目录，游标落在 state/stream-sweep.json，进程重启接着来；
+    没有 stream.log 也没有 stream.log.gz 的目录两个 stat 就跳过——在跑的和还没到压缩的事不读任务记录，空转一整圈也只是几千个 stat。"""
+    sp = os.path.join(ROOT, "state", "stream-sweep.json")
+    try:
+        with open(sp, encoding="utf-8") as f: pos = (json.load(f) or {}).get("pos") or 0
+    except (OSError, ValueError): pos = 0
+    if not os.path.isdir(STORE): return 0
+    dirs = sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int)
+    if not dirs: return 0
+    ordered = [d for d in dirs if int(d) > pos] + [d for d in dirs if int(d) <= pos]   # 新任务编号最大、最可能新进入终态，先扫
+    n, scanned, last = 0, 0, pos
+    for d in ordered:
+        if scanned >= SWEEP_SCAN_BUDGET: break
+        scanned += 1; last = int(d)
+        tid = int(d)
+        path, gzpath, _ = stream_paths(tid)
+        if not os.path.lexists(path) and not os.path.lexists(gzpath): continue
+        t = load(tid)
+        if not t or t.get("status") not in STREAM_ENDED: continue
         try:
-            if stream_finalize(t["id"]): n += 1
-            stream_clean(t["id"], now)
+            if n < limit and stream_finalize(tid): n += 1
+            stream_clean(tid, now)
         except Exception as e: decide(tr("tasks.decide.stream_archive"), task=ref(t), why=f"{type(e).__name__}: {e}"[:300])
-        if n >= limit: break
+    if last != pos: fsio.write_json(sp, {"pos": last}, 1)
     return n
 
 

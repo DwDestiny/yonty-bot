@@ -363,5 +363,39 @@ class TaskStreamArchiveTest(unittest.TestCase):
         self.assertFalse(os.path.exists(e.t.stream_paths(tid)[1]), "不出压缩包")
 
 
+    def test_sweep_does_not_load_tasks_without_stream_files(self):
+        """游标轮换的空扫：目录里既没有 stream.log 也没有 stream.log.gz 的任务，两个 stat 就跳过，不读任务记录。"""
+        e = Inst(self)
+        xs = [e.task(title=f"没日志{i}") for i in range(3)]
+        for x in xs: e.t.update(x["id"], status="done")
+        real, loads = e.t.load, []
+        def counted(tid, *a, **k):
+            loads.append(tid); return real(tid, *a, **k)
+        e.t.load = counted
+        try: e.t.stream_sweep()
+        finally: e.t.load = real
+        self.assertEqual(loads, [], "没原文也没压缩包的任务不读任务记录")
+
+    def test_sweep_cursor_rotates_and_eventually_covers_all(self):
+        """游标不在每批从头扫：一批扫不完的，下一拍接着来；转满一圈前不会从头再来，最终老任务都补压上。"""
+        e = Inst(self)
+        xs = [e.task(title=f"轮换{i}") for i in range(4)]
+        for x in xs:
+            self.write_stream(e, x["id"], [result(1000, 0.1)])
+            e.t.update(x["id"], status="done")
+        real_budget = e.t.SWEEP_SCAN_BUDGET
+        e.t.SWEEP_SCAN_BUDGET = 2   # 每拍只扫两个目录，逼出轮换
+        try:
+            e.t.stream_sweep(limit=4)
+            sp = e.inst / 'state' / 'stream-sweep.json'
+            pos1 = json.loads(sp.read_text(encoding='utf-8'))['pos'] if sp.exists() else 0
+            self.assertTrue(pos1, '游标落下来')
+            compressed_after_first = sum(1 for x in xs if not os.path.exists(os.path.join(e.t.tdir(x["id"]), "stream.log")))
+            self.assertLessEqual(compressed_after_first, 2, '每拍只扫一小段')
+            for _ in range(4): e.t.stream_sweep(limit=4)
+        finally: e.t.SWEEP_SCAN_BUDGET = real_budget
+        self.assertTrue(all(not os.path.exists(os.path.join(e.t.tdir(x["id"]), "stream.log")) for x in xs), '转完都压上')
+
+
 if __name__ == "__main__":
     unittest.main()
