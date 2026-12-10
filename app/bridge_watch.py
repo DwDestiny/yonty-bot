@@ -27,6 +27,7 @@ def upgrade_launch(ev, source="chat"):
     token, requested = uuid.uuid4().hex, time.time()
     o = {k: ev.get(k) for k in ("channel", "chat_id", "chat_type", "message_id", "sender_id")}
     br.save(br.UPGRADE_FILE, {"status": "queued", "token": token, "origin": o, "source": source, "from": br.META.get("version"), "requested": requested})
+    br.save(br.UPGRADE_PROGRESS_FILE, {})
     env = [f"--setenv={k}={os.environ[k]}" for k in ("PATH", "HOME", "LANG", "USER") if k in os.environ]
     unit = f"{br.META.get('service', 'yonty')}-upgrade-{int(time.time())}"
     up = br.load(br.UPGRADE_FILE, {}); up["unit"] = unit; br.save(br.UPGRADE_FILE, up)
@@ -265,10 +266,10 @@ def perms_cross_harness(limit=50):
 
 
 def _save_upgrade_progress(up, **kw):
-    """只并进度回报自己的几个键：升级单元同时还在写 stage/progress，别拿服务这一刻读到的旧整份盖回去。"""
-    cur = br.load(br.UPGRADE_FILE, {})
+    """进度回报自己的键写单独文件：升级单元同时整份写 upgrade.json，服务不再读改写它，两个写入者不会互相盖。"""
+    cur = br.load(br.UPGRADE_PROGRESS_FILE, {})
     cur.update(kw)
-    br.save(br.UPGRADE_FILE, cur)
+    br.save(br.UPGRADE_PROGRESS_FILE, cur)
     up.update(kw)
 
 
@@ -279,14 +280,15 @@ def upgrade_progress_report(up, o):
     now = time.time()
     stage, progress = str(up.get("stage") or ""), str(up.get("progress") or "")
     sig, shown = stage + "|" + progress, (" " + progress) if progress else ""
+    prog = br.load(br.UPGRADE_PROGRESS_FILE, {})
     kw = {}
-    if sig != up.get("progress_sig"):
+    if sig != prog.get("progress_sig"):
         kw.update(progress_sig=sig, progress_at=now, progress_pending=True)
-    sent_at = float(up.get("progress_sent") or 0)
-    if kw.get("progress_pending", up.get("progress_pending")) and now - sent_at >= 60:
+    sent_at = float(prog.get("progress_sent") or 0)
+    if kw.get("progress_pending", prog.get("progress_pending")) and now - sent_at >= 60:
         br.say_origin(o, br.upgrade_report_text(up, tasks.tr("upgrade.progress", stage=stage, progress=shown)), "upp" + str(int(up.get("requested", 0)))[-6:] + str(int(now // 60)))
         kw.update(progress_pending=False, progress_sent=now)
-    elif not kw.get("progress_pending", up.get("progress_pending")) and now - float(up.get("progress_at") or now) > 300 and now - float(up.get("progress_wait_sent") or 0) > 300:
+    elif not kw.get("progress_pending", prog.get("progress_pending")) and now - float(prog.get("progress_at") or now) > 300 and now - float(prog.get("progress_wait_sent") or 0) > 300:
         br.say_origin(o, br.upgrade_report_text(up, tasks.tr("upgrade.progress_waiting", stage=stage, progress=shown)), "upw" + str(int(up.get("requested", 0)))[-6:] + str(int(now // 300)))
         kw["progress_wait_sent"] = now
     if kw: _save_upgrade_progress(up, **kw)

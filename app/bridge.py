@@ -280,8 +280,8 @@ FOLLOW_RE = re.compile(r"^([^\s#]*#\d+)\s+(.+)$", re.S)   # 短名#N 内容；�
 BT = chr(96)   # 反引号
 
 
-# ---------- /upgrade：服务起一个独立的升级单元（upgrade.py），自己不升自己；进度经 state/upgrade.json 回来 ----------
-UPGRADE_FILE, STARTED_FILE = os.path.join(STATE, "upgrade.json"), os.path.join(STATE, "started.json")
+# ---------- /upgrade：服务起一个独立的升级单元（upgrade.py），自己不升自己；状态经 state/upgrade.json 回来，服务自己的回报节流键写 state/upgrade-progress.json ----------
+UPGRADE_FILE, UPGRADE_PROGRESS_FILE, STARTED_FILE = os.path.join(STATE, "upgrade.json"), os.path.join(STATE, "upgrade-progress.json"), os.path.join(STATE, "started.json")
 META = load(os.path.join(ROOT, "yonty-bot.json"), {})   # 生成器写的：版本、源码仓库、服务名、生成参数
 UP_FINAL = ("done", "failed", "rolled_back", "uptodate")
 

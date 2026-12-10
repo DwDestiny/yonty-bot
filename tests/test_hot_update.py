@@ -125,6 +125,9 @@ class SwitchTest(Base):
     def progress_notes(self):
         return [x[2] for x in self.e.sent if x[0] == 'reply' and x[1] == 'om_up' and x[2].startswith('升级')]
 
+    def write_progress(self, **kw):
+        Path(self.b.UPGRADE_PROGRESS_FILE).write_text(json.dumps(kw))
+
     def test_progress_report_is_throttled_to_latest_once_a_minute(self):
         self.state(status='running', stage='跑测试', progress='1/4', updated=time.time(), requested=time.time(), origin={'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'})
         self.b.upgrade_tick()
@@ -132,14 +135,34 @@ class SwitchTest(Base):
         s = json.loads(self.f.read_text()); self.assertEqual((s['stage'], s['progress']), ('跑测试', '1/4'))
         s['progress'] = '2/4'; self.f.write_text(json.dumps(s)); self.b.upgrade_tick()
         self.assertEqual(len(self.progress_notes()), 1, '一分钟内的第二次进度先合并，不逐条刷屏')
-        s = json.loads(self.f.read_text()); s['progress_sent'] = time.time() - 61; self.f.write_text(json.dumps(s)); self.b.upgrade_tick()
+        self.write_progress(progress_sig='跑测试|2/4', progress_at=time.time() - 61, progress_pending=True, progress_sent=time.time() - 61); self.b.upgrade_tick()
         notes = self.progress_notes(); self.assertEqual(len(notes), 2); self.assertIn('跑测试 2/4', notes[-1])
+
+    def test_progress_report_write_cannot_cover_upgrade_unit_announce(self):
+        """确定性交错：服务写进度回报键的那一刻，升级单元恰好写入 announce；分文件后 announce/old/new/prev 必须原样留下。"""
+        now = time.time()
+        self.state(status='running', stage='备份', progress='', updated=now, requested=now - 120,
+                   origin={'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'})
+        self.write_progress(progress_sig='备份|', progress_at=now - 120, progress_pending=True, progress_sent=now - 61)
+        orig_save = self.b.save
+        def interleave(path, obj):
+            if path == self.b.UPGRADE_PROGRESS_FILE:
+                cur = json.loads(self.f.read_text())
+                cur.update(status='announce', old='old-sha', new='new-sha', prev='prev-release')
+                orig_save(self.f, cur)
+            return orig_save(path, obj)
+        with mock.patch.object(self.b, 'save', side_effect=interleave):
+            self.b.upgrade_tick()
+        got = json.loads(self.f.read_text())
+        self.assertEqual((got['status'], got['old'], got['new'], got['prev']), ('announce', 'old-sha', 'new-sha', 'prev-release'), got)
+        self.assertNotIn('progress_sig', got)
+        self.assertIn('progress_sig', json.loads(Path(self.b.UPGRADE_PROGRESS_FILE).read_text()))
 
     def test_same_stage_five_minutes_without_progress_says_what_it_waits_for(self):
         now = time.time()
         self.state(status='running', stage='跑测试', progress='12/40', updated=now, requested=now - 400,
-                   progress_sig='跑测试|12/40', progress_at=now - 301, progress_pending=False, progress_sent=now - 301, progress_wait_sent=0,
                    origin={'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'})
+        self.write_progress(progress_sig='跑测试|12/40', progress_at=now - 301, progress_pending=False, progress_sent=now - 301, progress_wait_sent=0)
         self.b.upgrade_tick()
         notes = self.progress_notes(); self.assertEqual(len(notes), 1)
         self.assertIn('跑测试 12/40', notes[0]); self.assertIn('超过 5 分钟没有新进展', notes[0]); self.assertIn('正在等这一步完成', notes[0])
