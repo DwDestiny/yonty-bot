@@ -427,7 +427,8 @@ class FeishuChannel(Channel):
     def card_send(self, card, open_id=None, chat_id=None, app=None):
         """发一张卡片，返回消息 ID；没发出去返回空。拿到消息 ID 后把原件留在内存里，并给网关登记这张卡片的同步应答。"""
         to = ["--chat-id", chat_id] if chat_id else ["--user-id", open_id or self.host.OWNER_OPEN_ID]
-        r = self.host.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)], **({"app": app} if app else {}))
+        with self.host.use_feishu_app(app):
+            r = self.host.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
         try: mid = json.loads(r.stdout)["data"]["message_id"]
         except Exception:
             self.host.log.warning("card not sent: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:]); return ""
