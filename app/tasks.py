@@ -2381,61 +2381,62 @@ def _agent_choice(fields):
 
 
 def create(**fields):
-    _agent_choice(fields)
-    if team_lead_task(fields):
-        fields.pop("budget", None); fields.pop("budget_why", None); fields.pop("budget_manual", None)
-    elif not fields.get("budget"):
-        fields["budget"], fields["budget_why"] = float(T["budget_default"]), tr("budget.basis.default")
-    if fields.get("repo") and fields.get("origin") and fields.get("requester"):
-        fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
-    if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
-        try: fields["profile"] = members.profile(_me(), fields["member"])
-        except Exception as e: raise ValueError(tr("task.profile_failed", name=fields["member"], err=type(e).__name__))   # 算不出档案就不建任务：存空档案的话开工时会现渲染，成员一改设定同一任务的开场提示就变了
-    if no := launch_refusal(fields): raise ValueError(no)   # 这份要建的任务，定下来的智能体装不下它开工要用的规则文件：不建任务（派活、触发器在进来之前已经问过；这里是别的入口的兜底）。放在档案渲染以后：算不出档案先按那个拒
-    if no := scope_owner_gone(fields): raise ValueError(no)   # 成员已退场、成员表读坏：不建它的任务，更不按成员档案发一份活的范围；成员表里没有记录的名字不拦
-    os.makedirs(STORE, exist_ok=True)
-    with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
-        n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
-        os.makedirs(tdir(n))
-        existing = all_tasks()
-        proj = project_of(fields.get("repo") or "", members.registered(_me()) + existing)   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
-        num = next_num(proj, existing)
-        fields["id"] = n
-        owner_texts = [x.get("text") or "" for r in existing if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")]
-        if fields.get("redo_of"): owner_texts = []   # 重做、换人的标题是从被顶替的节点逐字抄来的，不再当新标题查“照抄原话”
-        if fields.get("owner_text"): owner_texts.insert(0, fields["owner_text"])
-        bad = check_title(fields.get("title"), owner_texts[0] if owner_texts else "")
-        for words in owner_texts[1:]:
-            if bad: break
-            bad = check_title(fields.get("title"), words)
-        if fields.get("untitled"):
-            if "title" not in fields: fields["title"] = ""
-            elif fields.get("title") and bad: raise ValueError(title_error(bad))
-        elif bad == "tree.title.empty" or bad in ("tree.title.oneline", "tree.title.copy") or (bad and fields.get("strict_title")):
-            raise ValueError(title_error(bad))
-        fields.setdefault("title_source", "legacy" if fields.get("legacy") else ("plan" if fields.get("plan") else "schedule" if fields.get("schedule") else "review" if fields.get("role") == REVIEW else "command"))
-        if fields["title_source"] not in TITLE_SOURCES: raise ValueError("title_source")
-        tree = normalize_tree_fields(fields, existing)
-        if not tree["root"]: tree["root"] = n
-        fields["tree"] = tree
-        if tree["parent"] is None and fields.get("kind") == NEED_KIND:
-            fields.setdefault("need", empty_need(True))
-        fields.pop("owner_text", None); fields.pop("strict_title", None)
-        fields.update(project=proj, num=num, created=time.time(), posted=0, turn=0)
-        if fields.get("kind") != NEED_KIND:   # 需求根只存需求：不开会话、不建分支和工作树（MR1 句 17）
-            fields.update(session_id=str(uuid.uuid4()), branch=f"bot/{proj}-{num}-{tz.strftime('%m%d', CFG)}", worktree=os.path.join(TASK_ROOT, str(n)))
-        if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
-            mm = members; m = mm.get(_me(), fields["member"])
-            if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
-            elif isinstance(m, dict): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member", scope_profile="default")   # 默认成员也有 TaskScope：默认范围（P1b MR3）
-        if fields.get("scope") and not fields.get("scope_kind"):
-            fields["scope_kind"] = "task"   # 显式给任务的一份就是被批/强制的任务范围；成员底稿由上面的自动分支或 members.fire 明写 member
-        if fields.get("scope") and fields.get("scope_kind") not in ("member", "task"):
-            raise ValueError("task scope_kind must be member or task")
-        if fields.get("scope") and fields.get("scope_kind") == "task" and "scope_member" not in fields:
-            fields["scope_member"] = (fields.get("member") or "") if fields.get("member") and not fields.get("schedule") else ""
-        _freeze_scope(n, fields)
-        return update(n, **fields)
+    with _no_round():   # 建任务按盘上现在的任务定编号、认“同一件事”：这一轮的快照里没有别的进程刚建的任务，建任务不用它
+        _agent_choice(fields)
+        if team_lead_task(fields):
+            fields.pop("budget", None); fields.pop("budget_why", None); fields.pop("budget_manual", None)
+        elif not fields.get("budget"):
+            fields["budget"], fields["budget_why"] = float(T["budget_default"]), tr("budget.basis.default")
+        if fields.get("repo") and fields.get("origin") and fields.get("requester"):
+            fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
+        if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示
+            try: fields["profile"] = members.profile(_me(), fields["member"])
+            except Exception as e: raise ValueError(tr("task.profile_failed", name=fields["member"], err=type(e).__name__))   # 算不出档案就不建任务：存空档案的话开工时会现渲染，成员一改设定同一任务的开场提示就变了
+        if no := launch_refusal(fields): raise ValueError(no)   # 这份要建的任务，定下来的智能体装不下它开工要用的规则文件：不建任务（派活、触发器在进来之前已经问过；这里是别的入口的兜底）。放在档案渲染以后：算不出档案先按那个拒
+        if no := scope_owner_gone(fields): raise ValueError(no)   # 成员已退场、成员表读坏：不建它的任务，更不按成员档案发一份活的范围；成员表里没有记录的名字不拦
+        os.makedirs(STORE, exist_ok=True)
+        with _Lock(os.path.join(STORE, ".lock")):   # 内部 id 和项目内编号在同一把锁里定下并写盘，并发派活不会撞号
+            n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
+            os.makedirs(tdir(n))
+            existing = all_tasks()
+            proj = project_of(fields.get("repo") or "", members.registered(_me()) + existing)   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
+            num = next_num(proj, existing)
+            fields["id"] = n
+            owner_texts = [x.get("text") or "" for r in existing if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")]
+            if fields.get("redo_of"): owner_texts = []   # 重做、换人的标题是从被顶替的节点逐字抄来的，不再当新标题查“照抄原话”
+            if fields.get("owner_text"): owner_texts.insert(0, fields["owner_text"])
+            bad = check_title(fields.get("title"), owner_texts[0] if owner_texts else "")
+            for words in owner_texts[1:]:
+                if bad: break
+                bad = check_title(fields.get("title"), words)
+            if fields.get("untitled"):
+                if "title" not in fields: fields["title"] = ""
+                elif fields.get("title") and bad: raise ValueError(title_error(bad))
+            elif bad == "tree.title.empty" or bad in ("tree.title.oneline", "tree.title.copy") or (bad and fields.get("strict_title")):
+                raise ValueError(title_error(bad))
+            fields.setdefault("title_source", "legacy" if fields.get("legacy") else ("plan" if fields.get("plan") else "schedule" if fields.get("schedule") else "review" if fields.get("role") == REVIEW else "command"))
+            if fields["title_source"] not in TITLE_SOURCES: raise ValueError("title_source")
+            tree = normalize_tree_fields(fields, existing)
+            if not tree["root"]: tree["root"] = n
+            fields["tree"] = tree
+            if tree["parent"] is None and fields.get("kind") == NEED_KIND:
+                fields.setdefault("need", empty_need(True))
+            fields.pop("owner_text", None); fields.pop("strict_title", None)
+            fields.update(project=proj, num=num, created=time.time(), posted=0, turn=0)
+            if fields.get("kind") != NEED_KIND:   # 需求根只存需求：不开会话、不建分支和工作树（MR1 句 17）
+                fields.update(session_id=str(uuid.uuid4()), branch=f"bot/{proj}-{num}-{tz.strftime('%m%d', CFG)}", worktree=os.path.join(TASK_ROOT, str(n)))
+            if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
+                mm = members; m = mm.get(_me(), fields["member"])
+                if mm.scoped(m): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member")
+                elif isinstance(m, dict): fields.update(scope=mm.scope_file(_me(), m), scope_kind="member", scope_profile="default")   # 默认成员也有 TaskScope：默认范围（P1b MR3）
+            if fields.get("scope") and not fields.get("scope_kind"):
+                fields["scope_kind"] = "task"   # 显式给任务的一份就是被批/强制的任务范围；成员底稿由上面的自动分支或 members.fire 明写 member
+            if fields.get("scope") and fields.get("scope_kind") not in ("member", "task"):
+                raise ValueError("task scope_kind must be member or task")
+            if fields.get("scope") and fields.get("scope_kind") == "task" and "scope_member" not in fields:
+                fields["scope_member"] = (fields.get("member") or "") if fields.get("member") and not fields.get("schedule") else ""
+            _freeze_scope(n, fields)
+            return update(n, **fields)
 
 class UnreadableTask(RuntimeError):
     """一份任务记录在、读不出来（all_tasks(strict=True) 抛）。查“哪些目录被没结束的任务钉住”的时候它不是“没有这个任务”：那个任务可能正钉着一版，只是查不到。"""
@@ -2482,6 +2483,14 @@ def snapshot():
     tok = _SNAP.set(s)
     try: yield
     finally: _SNAP.reset(tok); _SNAPS.pop(id(s), None); s.on = False
+
+
+@contextlib.contextmanager
+def _no_round():
+    """这一段里不用这一轮的任务快照，all_tasks 照旧现读（建任务定编号、认“同一件事”用）。"""
+    tok = _SNAP.set(None)
+    try: yield
+    finally: _SNAP.reset(tok)
 
 
 def carry(fn):

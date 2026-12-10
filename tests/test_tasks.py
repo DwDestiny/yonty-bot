@@ -162,11 +162,21 @@ class RoundSnapshotTest(unittest.TestCase):
             self.assertEqual((e.t.load(b['id'])['title'], titles()), ('乙外', ['甲改', '乙改']))   # load 现读看得到；all_tasks 这一轮还是旧的
             e.t._snap_put(a['id'] + 100, {'id': a['id'] + 100, 'title': '丁', 'status': 'open'})
             self.assertEqual([t['id'] for t in e.t.all_tasks()], sorted([i for i in dirs if i != 98] + [a['id'] + 100]))   # 这一轮里新建的任务排进去
+            real_all, seen = e.t.all_tasks, []
+
+            def spy(strict=False):
+                seen.append(e.t._SNAP.get() is None); return real_all(strict)
+            e.t.all_tasks = spy
+            c = e.task(title='丙', status='pending'); e.t.all_tasks = real_all
+            self.assertTrue(seen and all(seen), seen)   # 一轮里建任务：定编号、认“同一件事”不用快照，照旧现读
+            self.assertEqual([t['title'] for t in e.t.all_tasks() if t['id'] == c['id']], ['丙'])   # 建好的这一轮就看得到
             with self.assertRaises(e.t.UnreadableTask): e.t.all_tasks(strict=True)   # 读不出来的照旧报，不当成没有这个任务
         self.assertIsNone(e.t._SNAP.get()); self.assertEqual(e.t._SNAPS, {})
         loads.clear()
+        dirs.append(c['id']); loads.clear()   # 刚建的那件也在盘上了
         self.assertEqual((titles(), sorted(loads)), (['甲改', '乙外'], dirs))   # 出了这一轮：别的进程写的看到了，又逐件读
         self.assertEqual([t['id'] for t in e.t.all_tasks()], [i for i in dirs if i != 98])   # 只写进快照的那件没有落盘，下一轮没有
+        e.t.load = real
 
 
 class _R:
