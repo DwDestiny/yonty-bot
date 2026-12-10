@@ -520,7 +520,7 @@ def fire(tk, sc, extra=""):
              f"结果投递给：{shown_to}" + (f"（{r['note']}）" if r.get("note") else "") + "（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。" + f"{pace}{extra}")
     req = {"channel": (sc["creator"].get("origin") or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "schedule", "name": f"定时任务 {sc['ref']}", "owner": False}
     kw = dict(title=f"{sc['ref']} {sc['title']}"[:80], repo=sc["repo"], brief=brief, role=sc.get("role") or "", model=sc.get("model") or "",
-              effort=sc.get("effort") or "", status="approved", requester=req, origin=sc["creator"].get("origin") or {}, schedule=sc["ref"],
+              effort=sc.get("effort") or "", status="approved", requester=req, origin=tk.origin_place(sc["creator"].get("origin")), schedule=sc["ref"],
               scope=sp, scope_kind="task", verify=tk.norm_verify(sc.get("verify")), v2=True, budget=0)   # 3.29 以前存下的记录里可能还是“无”
     kw["thing"] = f"定时-{sc['ref']}"   # 每个定时任务单独一件事：分叉、续接只接自己之前的运行，沙箱只放回这些运行的会话记录
     m = mm.get(tk, sc.get("member")) if sc.get("member") else None

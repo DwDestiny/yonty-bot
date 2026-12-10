@@ -201,6 +201,25 @@ class ChannelsTest(unittest.TestCase):
         self.assertFalse(e.b.reply({'channel': 'feishu', 'message_id': 'om_half', 'chat_id': 'oc_p'}, 'HALF-OPEN', False))
         self.assertEqual([], self.real_calls(e), '登记表导入失败也不许碰真 lark-cli')
 
+    def test_broken_registry_is_only_missed_where_it_is_used_and_keys_are_never_guessed(self):
+        """登记表导不进来：tasks 模块照常加载（不在模块加载时取登记表），第一次用到才试，失败不抛、结果缓存；
+        会话键里认不出的渠道原样留着，不猜成飞书；原因记一条决策，一个进程只记一次。"""
+        def broken(e):
+            (e.inst / 'channels' / 'fake.py').write_text('def broken(:\n', encoding='utf-8')
+
+        e = Inst(self, cfg_patch=fake_on, before_start=broken, lead=False)
+        e.t.HOME = None   # 按命令行进程的形状读（没绑服务）：半开的服务里连主人私聊都问不出来，那是服务失败关闭，不归这里
+        rows = lambda: [d for d in e.decisions() if d['kind'] == '渠道登记表导不进来']
+        self.assertIsNone(e.t._channels())
+        wx = e.t.origin_place({'key': 'wx:grp:g1'})
+        self.assertEqual(('wx', 'group'), (wx['channel'], wx['chat_type']), '键里那个词登记表不在时认不出：原样留着，不补成飞书')
+        plain = e.t.origin_place({'key': 'grp:oc_g'})
+        self.assertEqual(('feishu', 'group'), (plain['channel'], plain['chat_type']), '不带渠道词的键照旧是缺省渠道')
+        self.assertEqual(e.t._channels(), e.t._channels(), '加载结果缓存，不反复试')
+        self.assertEqual(1, len(rows()), '导不进来记一条决策，一个进程只记一次')
+        self.assertIn('invalid syntax', rows()[0]['why'])
+        self.assertIn('导入失败', e.b.CHANNELS_PROBLEM)   # 服务这一边照样报告、拒绝启动，见上一条
+
     def test_fake_instance_task_report_delivery_and_schedule_stay_in_outbox(self):
         e = self.inst(fake_on)
         b, t, fake = e.b, e.t, e.b.channels.get('fake')

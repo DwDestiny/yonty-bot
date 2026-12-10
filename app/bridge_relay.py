@@ -286,22 +286,24 @@ def ctl_deps(t, arg, _, who, told):
 
 
 def origin_key(t):
-    o = t["origin"]
+    o = tasks.origin_place(t["origin"], t)
     if o.get("key"): return o["key"]
     return br.session_key({"channel": o["channel"], "chat_id": o["chat_id"], "chat_type": o["chat_type"]})
 
 
 def origin_chat(o):
-    """任务来源的聊天 ID。主控代建的定时任务、触发器，来源只记了会话键（p2p:<聊天>、grp:<聊天>[:话题]、wx:p2p:<人>），从键里取。"""
+    """任务来源的聊天 ID。主控代建的定时任务、触发器，来源只记了会话键（p2p:<聊天>、grp:<聊天>[:话题]、wx:p2p:<人>、fake:p2p:<人>），从键里取。"""
     if o.get("chat_id"): return o["chat_id"]
-    ps = (o.get("key") or "").split(":")
-    if ps[0] == "wx": ps = ps[1:]
+    key = o.get("key") or ""
+    prefix = br.channels.by_key(key).caps.key_prefix
+    if prefix and key.startswith(prefix): key = key[len(prefix):]
+    ps = key.split(":")
     return ps[1] if len(ps) > 1 and ps[0] in ("p2p", "grp") else ""
 
 
 def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一节处理：能自己收尾的先办，再对派活人汇报 ---"):
     """briefed：这个会话已经见过任务书（它自己派的，或回报过一次），不再重复贴，省得每次回报都多读一两千字。"""
-    r, o = t["requester"], t["origin"]
+    r, o = t["requester"], tasks.origin_place(t["origin"], t)
     state = {"done": "完成", "question": "有提问，等回复", "failed": "失败", "lost": "中断（后台进程没了）",
              "overdue": "超时，还在跑，等你处置", "overdue2": "超时，还在跑，上级没处置，等你处置", "blocked": "排队，上游没成", "nudge": "要你处理"}[e["kind"]]
     if e["kind"] in br.OVERDUE:
@@ -346,8 +348,8 @@ def note_briefed(key, tid):
 
 def relay_ev(t):
     """主控这一轮按派活人的身份跑：派活人、会话都按原来的。"""
-    r, o = t["requester"], t["origin"]
-    return {"channel": br.channels.name_in(o), "chat_id": br.origin_chat(o), "chat_type": o.get("chat_type", "p2p"), "message_id": o.get("message_id", ""),
+    r, o = t["requester"], tasks.origin_place(t["origin"], t)
+    return {"channel": br.channels.name_in(o), "chat_id": br.origin_chat(o), "chat_type": o["chat_type"], "message_id": o.get("message_id", ""),
             "sender_id": r["id"], "sender_name": r["name"], "thread_id": o.get("thread_id"), "root_id": o.get("root_id")}
 
 
@@ -389,6 +391,7 @@ def member_say(t, e, idx):
     name = t.get("member")   # 任务记的是成员的键。没挂成员的不猜负责人：direct 要署成员的名，猜错了话会署到别人头上；交主控，至少送到一次
     m = M.get(tk, name) if name else None
     if not m or m.get("status") != "active" or e["kind"] not in MEMBER_KINDS: return False
+    if m.get("temp") and not ((t.get("dispatched_by") or {}).get("member")): return False   # 临时成员只是替一次性的直接派活执行：回报照原会话走；成员内部再派出去的才往上交
     ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
@@ -433,8 +436,8 @@ def task_relay(ev):
             with br.sem:
                 s = br.get_session(key)
                 briefed = n in (s.get("briefed") or [])
-                result = br.run_claude(key, s, br.relay_prompt(t, e, briefed), owner, owner and t["origin"].get("chat_type") == "p2p",
-                                    br.origin_chat(t["origin"]), quiet=True, on_extra=more, idem=f"t{n}e{idx}")
+                result = br.run_claude(key, s, br.relay_prompt(t, e, briefed), owner, owner and br.owner_dm_task(t),
+                                    br.origin_chat(tasks.origin_place(t.get("origin"), t)), quiet=True, on_extra=more, idem=f"t{n}e{idx}")
         except br.QuotaOut: return   # 没办，留着；恢复后再回报
         except Exception:
             br.log.exception("task #%s relay claude failed", n)
@@ -462,7 +465,7 @@ def relay_text(t, e, result, rev, idem=None):
             text = br.task_directive(dict(rev, idem=idem) if idem else rev, text)
     text = team.visible(text)
     if text.startswith(br.AMB_SILENT) or not text: return ""
-    r, o = t["requester"], t["origin"]
+    r, o = t["requester"], tasks.origin_place(t["origin"], t)
     at = (br.mention(o["channel"], r["id"], r["name"]) + " ") if o["chat_type"] != "p2p" else ""
     text = f"{at}{ref} {br.RELAY_HEAD[e['kind']]}：\n{text}"
     if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): text += f"\n{unread}"
@@ -481,6 +484,7 @@ def relay_post(t, idx, text):
     if not ok and fails < 20:            # 没发出去：存好主控的话，下一轮只重发
         tasks.update(n, post_fail=fails, relay_pending={"idx": idx, "text": text}); return
     if not ok: br.log.error("task #%s relay %s dropped after 20 tries", n, idx)
+    if not ok: br.drop_tell_owner(t, None, text, idx=idx)   # 至少送到一次：丢弃前原样发到主人私聊
     tasks.update(n, posted=idx + 1, last_post=time.time(), post_fail=0, relay_pending=None)
 
 

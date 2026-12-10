@@ -61,6 +61,43 @@ TITLE_SOURCES = ("command", "goal", "plan", "schedule", "trigger", "review", "le
 LABEL = {}
 CH_LABEL = {"feishu": "飞书", "wecom": "企微"}
 DEFAULT_CHANNEL = "feishu"   # 事件、origin、requester 没写渠道时的缺省：和桥上 channels.DEFAULT_CHANNEL 是同一个值，不看飞书开没开
+HOME = None   # bridge 设：主人私聊作为回报去处的 origin（渠道、聊天、会话键）。没有来源聊天的话起的任务、读缺字段的来源都从它取；命令行进程里没有，按缺省渠道的私聊
+_ORIGIN_TOLD = set()   # 哪件任务的来源缺字段已经记过决策（一个进程里每件只记一次）
+
+
+def owner_home():
+    """主人私聊作为一件任务的回报去处：服务进程里问 bridge 设的 HOME（取法照服务替主人私聊）；命令行进程里没有 bridge，按缺省渠道的私聊。"""
+    return dict(HOME()) if HOME else {"channel": DEFAULT_CHANNEL, "chat_id": "", "chat_type": "p2p"}
+
+
+def origin_place(o, task=None):
+    """一条记录的 origin（任务的回报去处）取齐全的渠道、聊天、私聊还是群。读 origin 的地方都从这里取，不抛 KeyError。
+    没有可投递的去处（聊天、会话键、可引用的消息都没有）按主人私聊补齐并记一条决策；只记得部分的去处保留着，缺渠道照老规矩补飞书，
+    会话键里写明渠道和私聊还是群的照键补；渠道登记表没装或导不进来时认不出的渠道原样留着，不猜成飞书（_key_parts）。齐全的原样给回，不记。"""
+    if not isinstance(o, dict): o = {}
+    home = owner_home()
+    key = o.get("key") or ""
+    key_channel, ps = _key_parts(key)
+    key_type = {"p2p": "p2p", "grp": "group"}.get(ps[0] if ps else "", "")
+    routed = bool(o.get("chat_id") or key or o.get("message_id"))
+    owner_shape = not routed and o.get("channel") == home.get("channel") and o.get("chat_type") == "p2p"
+    if owner_shape and (o.get("chat_id") or not home.get("chat_id")): return o   # 服务替主人私聊的形状：飞书空着也能按主人发
+    miss = [k for k in ("channel", "chat_type") if not o.get(k)]
+    if owner_shape:
+        filled, miss = dict(o, chat_id=home["chat_id"]), ["chat_id"]   # 企微私聊的聊天 ID 就是主人 ID，空着发不出去
+    elif not miss and routed: return o
+    elif not routed:
+        filled = dict(o, **home)   # 没有可投递的去处（线上那种只有渠道的）：整个按主人私聊
+        if not o.get("chat_id"): miss.append("chat_id")
+    else:
+        filled = dict(o)
+        if not filled.get("channel"): filled["channel"] = key_channel if key else DEFAULT_CHANNEL   # 没写渠道照老规矩是飞书；键带渠道前缀的照键，登记表不在时认不出的那个词原样留着
+        if not filled.get("chat_type"): filled["chat_type"] = key_type or "p2p"
+    mark = ((task or {}).get("id"), tuple(miss))
+    if mark not in _ORIGIN_TOLD:
+        _ORIGIN_TOLD.add(mark)
+        decide(tr("origin.place.decide"), **({"task": ref(task)} if (task or {}).get("id") else {}), why=tr("origin.place.why", fields=tr("misc.join").join(miss)))
+    return filled
 # 派活时主控按活儿挑模型和思考档；不在名单里的值忽略，走全局默认
 MODELS = [m.lower() for m in T.get("models", ["haiku", "sonnet", "opus"])]
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
@@ -80,6 +117,32 @@ def _pkg(name):
     mod = f"{SLUG}_{name}_{id(CFG)}"
     sp = importlib.util.spec_from_file_location(mod, path, submodule_search_locations=[os.path.dirname(path)])
     m = importlib.util.module_from_spec(sp); sys.modules[mod] = m; sp.loader.exec_module(m); return m
+
+_CHANNELS = []   # 渠道登记表的缓存：第一次用到才加载（_channels），结果留在这里
+
+
+def _channels():
+    """这个实例的渠道登记表（app/channels/），第一次用到才按路径加载并缓存。不在模块加载时取：登记表导不进来只影响要用它的地方，
+    不连累整个模块起不来（假 IM 实例下服务要能起来报告问题、失败关闭，见 bridge._load_channels）。
+    实例里没装返回 None；导入失败也返回 None，原因记一条决策（一个进程一条），两种结果都缓存：登记表修好之前这个进程里不再反复试。"""
+    if not _CHANNELS:
+        try: _CHANNELS.append(_pkg("channels"))
+        except Exception as e:
+            _CHANNELS.append(None)
+            decide(tr("origin.registry.decide"), why=tr("origin.registry.why", error=str(e)))
+    return _CHANNELS[0]
+
+
+def _key_parts(key):
+    """会话键 → (渠道名, 去掉渠道前缀后的分段)：来源会话键的渠道和前缀问登记表的能力表，命令行进程没绑服务也能取。
+    登记表没装或导不进来时只认键自己的形状：p2p:、grp: 开头的是缺省渠道，别的词开头的原样当渠道名留下。
+    这时认不出那个词指哪个渠道，就不猜：不按缺省渠道补成飞书（键里的词没登记，哪个渠道的对象都不认它，发不出去也不发错地方）。"""
+    ch = _channels()
+    if ch: return ch.key_parts(key)
+    ps = key.split(":") if key else []
+    name = DEFAULT_CHANNEL
+    if ps and ps[0] not in ("p2p", "grp"): name, ps = ps[0], ps[1:]
+    return name, ps
 
 fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub, present, tz = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub"), _mod("present"), _mod("tz")
 rules_size._exe = agents._exe   # 超限提示里“Claude 在不在”只认 PATH 的绝对项（rules_size 自己不查 PATH）

@@ -758,6 +758,43 @@ class LongWordsRedoDay(Day):
         body = (self.e.inst / 'state' / 'tasks' / str(made['id']) / 'need.txt').read_text(encoding='utf-8')
         for x in [first] + more + adds: self.assertIn(x, body, 'need.txt 里全文都在：' + x[:12])
 
+# ================= 十三、下级的定时日报完成 → 回报交给闲着的负责人 → 负责人起一轮 =================
+class ScheduledReportDay(Day):
+    def test_subordinate_daily_report_reaches_the_idle_lead_whose_round_runs_and_returns_to_the_owner(self):
+        """来自：2026-12-10 线上事故（termvia#113、callwan#19、#21、#25）。下级成员的定时日报跑完，回报交给闲着的项目负责人，负责人就起一轮：
+        这一轮的来源只记了渠道、没有聊天，一开跑就 KeyError 'chat_type'，服务再发失败通知又 KeyError，重试 20 次后丢弃，主人只看到“失败：'chat_type'”。
+        这里走全：定时日报真跑完 → 回报叫醒闲着的负责人、起一轮（来源是成员交来的话，回报去处是主人私聊）→ 这一轮正常跑完 → 它的话交到主人私聊。"""
+        ctx = {'by': '主人', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {'owner': True, 'private': True, 'name': '小王'}}
+        ok, msg = self.M.command(self.me, 'member', dict(do='add', name='日报员', repo=str(self.e.repo), intro='每天报一次进展', objective='写日报'), ctx)
+        self.assertTrue(ok, msg)
+        made = []
+        ev = self.e.ev('建个定时任务')
+        ok, msg = self.b.sch.create(self.me, {'仓库': str(self.e.repo), '时间表': '每天 18:00', '名字': '日报', '标题': '写日报', '任务书': '把今天的进展写成日报', '范围-工具': 'Read Grep'},
+                                    {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'chat_id': ev['chat_id'], 'chat_type': 'p2p', 'key': self.b.session_key(ev)}}, made)
+        self.assertTrue(ok, msg)
+        sc = made[-1]; sc['member'] = '日报员'; self.b.sch.save(sc)
+        sc = self.b.sch.by_ref(sc['ref']); sc['next'] = time.time() - 1; self.b.sch.save(sc)
+        self.b.sch.tick(self.me, now=time.time() + 5)
+        daily = [t for t in self.t.all_tasks() if t.get('member') == '日报员']
+        self.assertEqual(len(daily), 1, self.table())
+        daily = self.t.load(daily[0]['id'])
+        self.script_reply(daily['id'], '日报：今天改了三处，都验过了。')
+        self.assertEqual(self.run_task(daily)['status'], 'done', self.t.events(daily['id']))
+        self.assertEqual(len(self.lead_rounds()), 0, '负责人这时闲着')
+        n0 = len(self.owner_saw())
+        self.beat(3)
+        rounds = self.lead_rounds()
+        self.assertEqual(len(rounds), 1, '下级的完成交给闲着的负责人，起一轮' + self.table())
+        woke = self.t.load(rounds[0]['id'])
+        self.assertTrue(any('今天改了三处' in x['text'] for x in self.t.inbox_items(woke['id'])), self.table())
+        self.assertNotEqual(woke['status'], 'failed', '这一轮不能一开跑就失败：' + json.dumps(self.t.events(woke['id']), ensure_ascii=False) + self.table())
+        self.script_reply(woke['id'], '日报收到了：今天的三处改动都验过了，明天接着做剩下的。')
+        self.assertEqual(self.run_task(woke)['status'], 'done', json.dumps(self.t.events(woke['id']), ensure_ascii=False) + self.table())
+        self.beat(3)
+        seen = self.owner_saw()[n0:]
+        self.assertTrue(any(x.startswith(f'【{LEAD}】\n') and '明天接着做剩下的' in x for x in seen), '负责人的话交到主人私聊：' + json.dumps(seen, ensure_ascii=False) + self.table())
+        self.assertFalse(any("'chat_type'" in x for x in seen), json.dumps(seen, ensure_ascii=False))
+
 
 if __name__ == '__main__':
     unittest.main()

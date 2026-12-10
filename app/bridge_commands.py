@@ -1,7 +1,7 @@
 """人发的命令和派活：/tasks、/task、/status、/model、/help 这些，派活建任务、审批、停工复工。
 
 Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、状态、别的函数），用到时现取
-Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
+Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字。owner_origin（主人私聊作为回报去处的来源，bridge 交给 tasks.HOME）、drop_tell_owner（来源会话发不出去时丢弃前转主人私聊）也在其中
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
 import contextlib, hashlib, json, os, re, shlex, time
@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -86,8 +86,31 @@ def rules_refusal(agent, who, use=False):
 def task_say(t, text, key):
     """往任务的原会话发一条，怎么发由来源渠道定（app/channels/）：飞书引用派活的那条消息，企微推到原会话；
     主控代建的定时任务、触发器没有可引用的消息（5.0.1），按聊天发，连聊天都没有就私聊主人。假 IM 实例里 host.reply 已整进程转进假传输。"""
-    o = t["origin"]
+    o = tasks.origin_place(t.get("origin"), t)
     return br.channels.of(o).to_origin(o, br.origin_chat(o), text, key)
+
+
+def owner_origin():
+    """主人私聊作为一件任务的回报去处：渠道问 owner_channel(owner_default())（没配主人私聊的渠道退回主人的缺省渠道），聊天 ID 和会话键问渠道对象
+    （企微的聊天 ID 就是主人 ID；飞书空着，发的时候按主人找私聊）。bridge 启动时把它交给 tasks.HOME。"""
+    ch = br.owner_channel(br.channels.owner_default()) or br.channels.owner_default()
+    c = br.channels.get(ch)
+    return {"channel": ch, "chat_id": c.owner_session_chat(), "chat_type": "p2p", "message_id": ""}   # 不带会话键：origin_chat 会把键里的主人 ID 当成聊天 ID，飞书就发不成了
+
+
+def drop_tell_owner(t, e, text=None, idx=None):
+    """来源会话发不出去、重试到头的一条任务事件：丢弃前原样发到主人私聊一次（至少送到一次）。
+    text 没给就照事件拼；连字都拼不出来的（拼的时候出错）只发任务、事件和它的原话。主人私聊也没发出去就记一条决策：这一条真丢了。
+    幂等键带事件序号：同一任务后来又有事件发不出去，不能撞上前一条的键被渠道当成重复。"""
+    err = ""
+    if text is None:
+        try: text = br.task_event_text(t, e)
+        except Exception as x: text, err = f"{tasks.ref(t)} {e['kind']}\n{t['title']}\n{e['text']}", "task_event_text: " + type(x).__name__
+    suffix = str(idx) if idx is not None else hashlib.sha1((text or "").encode()).hexdigest()[:10]
+    try: said = br.owner_post(br.channels.owner_default(), text, f"t{t['id']}drop{suffix}")[1] is not False
+    except Exception as x: said, err = False, type(x).__name__
+    tasks.decide(tasks.tr("task.drop.tell" if said else "task.drop.tell_failed"), task=tasks.ref(t), why=" ".join(x for x in [e["kind"] if e else "", err] if x))
+    return said
 
 
 def owner_dm(channel, text):
@@ -111,7 +134,7 @@ def owner_post(channel, text, key=None, tries=0):
 
 
 def same_chat(t, ev):
-    o = t["origin"]
+    o = tasks.origin_place(t.get("origin"), t)
     return ev.get("channel") == o.get("channel") and ev.get("chat_id") == br.origin_chat(o)
 
 
@@ -1507,7 +1530,7 @@ def plan_thing(ev, d, plan=None):
 
 
 def owner_dm_task(t):
-    return tasks.by_owner(t) and t["origin"].get("chat_type") == "p2p"
+    return tasks.by_owner(t) and tasks.origin_place(t["origin"], t)["chat_type"] == "p2p"
 
 
 def thing_line(t):
@@ -1525,7 +1548,7 @@ def thing_line(t):
 
 
 def task_event_text(t, e):
-    n, k, r, o = tasks.ref(t), e["kind"], t["requester"], t["origin"]
+    n, k, r, o = tasks.ref(t), e["kind"], t["requester"], tasks.origin_place(t["origin"], t)
     at = (br.mention(o["channel"], r["id"], r["name"]) + " ") if o["chat_type"] != "p2p" else ""
     if k == "start":
         return f"{n} 开工：{t['title']}\n{tasks.model_label(t)}" + (("\n" + tasks.exec_request_text(t)) if tasks.exec_request_text(t) else "")

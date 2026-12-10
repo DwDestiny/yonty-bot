@@ -518,7 +518,7 @@ def plan_sync(now):
             if st in ("failed", "lost"): lines[-1] += "，" + br.short(next((e["text"] for e in reversed(evs) if e["kind"] == st), "").split("\n")[0], 100)
         if br.in_feishu_task(t): lines = []
         if lines or sig != seen["sig"] or len(evs) != seen["n"]:
-            o = t["origin"]; groups.setdefault((br.channels.name_in(o), br.origin_chat(o)), []).append((t, lines, {"sig": sig, "n": len(evs)}))
+            o = tasks.origin_place(t.get("origin"), t); groups.setdefault((br.channels.name_in(o), br.origin_chat(o)), []).append((t, lines, {"sig": sig, "n": len(evs)}))
     for k, g in groups.items():
         lines = [tasks.gate.SECRET_RE.sub(r"\1***", l) for _, ls, _ in g for l in ls]
         if lines:
@@ -580,6 +580,7 @@ def task_tick():
             if not ok and fails < 20:   # 没发出去：下一轮重试（幂等键不变，飞书不会重复）
                 tasks.update(n, post_fail=fails); break
             if not ok: br.log.error("task #%s event %s dropped after 20 tries", n, t.get("posted", 0))
+            if not ok: br.drop_tell_owner(t, e, idx=idx)   # 至少送到一次：丢弃前原样发到主人私聊
             t = tasks.update(n, posted=t.get("posted", 0) + 1, last_post=now, post_fail=0)   # 发完才记，重启后不丢不重
         st = t["status"]
         if st == "pending" and now - t["created"] > br.APPROVAL_S and not t.get("perm"):   # 4.1 起有权限请求的由 perm_tick 管超时
@@ -710,7 +711,7 @@ def owner_only(r, t):
 
 
 def asked_by(t):
-    o = t["origin"]
+    o = tasks.origin_place(t.get("origin"), t)
     where = br.channels.label(o.get("channel")) + ("私聊" if o.get("chat_type") == "p2p" else "群里")
     return " ".join(f"{t['requester']['name']} 在{where}派的任务 {tasks.ref(t)}《{t['title']}》".split()) + "：\n"
 
@@ -795,7 +796,7 @@ def delivery_tick():
             if r["kind"] == "进展" and t:
                 v = dl.progress_gate(tk, t, r["text"], now)
                 if v != "send": dl.update(tk, r["id"], status="held" if v == "hold" else "dropped"); continue
-            dest = "p2p:" + br.OWNER_OPEN_ID if br.owner_only(r, t) else dl.origin_key(t)
+            dest = "p2p:" + br.OWNER_OPEN_ID if br.owner_only(r, t) else dl.origin_key(t, tasks)
             if r.get("need"): groups[("one", r["id"])] = [r]; continue   # 要回复的不合并：每条有自己的编号和引用回复
             groups.setdefault(("chat", fr["ref"], to, dest), []).append(r)
         elif to == "主控":
@@ -815,7 +816,7 @@ def delivery_tick():
                 if len(rs) > 1: tasks.decide("合并", sender=fr["ref"], to=g[2], why=f"{len(rs)} 条合成一轮处理")
             else:
                 t = tasks.load(fr.get("task") or r.get("about")) if (fr.get("task") or r.get("about")) else None
-                to_owner = r["to"]["to"] == "主人" or br.owner_only(r, t) or (t["origin"].get("chat_type") == "p2p" and t["requester"].get("owner"))
+                to_owner = r["to"]["to"] == "主人" or br.owner_only(r, t) or br.owner_dm_task(t)
                 if to_owner and not dl.owner_room(tk, now):
                     if r.get("need"):
                         if not r.get("capped"):
@@ -825,7 +826,7 @@ def delivery_tick():
                         for x in rs: dl.digest_add(tk, x); dl.update(tk, x["id"], status="digest")
                     continue
                 dm, tries = br.owner_only(r, t), (r.get("send_fail") or 0) - (3 if br.origin_gone(r, t) else 0)   # 换私聊的从头轮渠道
-                ch = br.owner_channel(br.channels.name_in(t and t["origin"]), tries) if dm else t["origin"]["channel"]
+                ch = br.owner_channel(br.channels.name_in(t and t["origin"]), tries) if dm else tasks.origin_place(t["origin"], t)["channel"]
                 by = br.asked_by(t) if dm and t else ""   # 主人在自己私聊里看到的：写明哪个任务、谁派的
                 if len(rs) == 1: text = f"{dl.head(r)} {by}{r['text']}"
                 else:
@@ -844,7 +845,7 @@ def delivery_tick():
                 with br.SENT_LOCK:
                     for x in rs:
                         dl.update(tk, x["id"], status="open" if x.get("need") else "sent", sent_key=key, **told,
-                                  chat=br.channels.get(ch).owner_session_key() if dm else dl.origin_key(t))
+                                  chat=br.channels.get(ch).owner_session_key() if dm else dl.origin_key(t, tasks))
                     back = key in br.BOUNCED
                     if back: br.BOUNCED.discard(key); br.not_sent([dl.find(tk, x["id"]) for x in rs], now, "企微没发出去")
                 if back: continue
@@ -871,7 +872,7 @@ def direct_out(r, now):
     m = tasks.members.get(tk, name) or {}
     shown = tasks.members.display(m) if m else tasks.members.name_of(tk, name)
     head = "" if r.get("svc") else f"【{shown}" + (f" · {m['title']}" if m.get("title") else "") + "】"   # 服务自己的催办不署成员的名（12.2）
-    dm = (not t) or bool(t["requester"].get("owner") and t["origin"].get("chat_type") == "p2p")
+    dm = (not t) or br.owner_dm_task(t)
     mine = [x for x in dl.load(tk) if x.get("direct") and not x.get("svc") and x["from"].get("member") == name]
     over = dm and not r.get("svc") and len([x for x in mine if x["status"] in ("sent", "open") and now - (x.get("sent_at") or x["ts"]) < dl.DIRECT_WIN_S]) >= dl.DIRECT_MAX
     rs = [x for x in mine if x["status"] == "new" and dl.signed(x)] if over else [r]

@@ -522,6 +522,7 @@ _bind(_part("bridge_channels"))
 _bind(_part("bridge_turns"))
 _bind(_part("bridge_marks"))
 _bind(_part("bridge_commands"))
+tasks.HOME = owner_origin   # 没有来源聊天的话起的任务（下级的回报交闲着的上级）、缺字段的来源：回报去处按主人私聊
 _bind(_part("bridge_watch"))
 # 根下再起一轮时主人原话写进新节点的收件箱（/task move 挪过去的那一轮）：经 task_follow_put 已登记的那一处写，不另开写口
 tasks.FOLLOW_PUT = lambda tid, who, own, text, idem, src, out: task_follow_put(tid, who, own, text, idem, src, out)
