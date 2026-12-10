@@ -582,7 +582,7 @@ class CloudPackTest(Base):
         whole = self.block(prompt)
         i = prompt.find(HEAD)
         j = next((m.start() for m in re.finditer(r'^.*项目规矩.*$', whole, re.M)), -1)
-        return (whole, whole[j:]) if j >= 0 else (whole, '')
+        return (whole[:j], whole[j:]) if j >= 0 else (whole, '')
 
     def test_cloud_prompt_carries_the_block_with_the_first_words_on_both_the_first_and_the_next_run(self):
         """句 10：exec=cloud 的任务开跑，cloud-body.json 里那份提示有一块 [来龙去脉]——第一条原话逐字全文在；原话那部分不超过 4000 字（cloud_chars）；
