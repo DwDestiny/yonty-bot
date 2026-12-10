@@ -8,10 +8,11 @@ Output: unittest 结果
 Pos:    tests/ 下的黑盒验收测试；先于实现写；不联网，不连 IM，不起任何智能体
 
 覆盖和不覆盖（都在各条的文件头句子后面点着）：
-- 写了：句 1–8、14 的本地部分、15；MR3 挪来的那半（/task move 以后，目标根下的节点开工时第一条提示里有这句）。
+- 写了：句 1–8、10、12、13、14（本地和云端）、15；MR3 挪来的那半（/task move 以后，目标根下的节点开工时第一条提示里有这句）。
 - 句 6 把 tasks.tree.session_residue_chars 配成 1000、原话写长，三件同线的活就把预算走完；默认的 6000 字要四件以上才到，不在验收里跑。
 - 句 9（带范围的定时运行进沙箱）只写“任务自己的目录里有原件包、不带参数的 tasks.py need 打印全文”这半，并进句 5；沙箱本身这里不搭。
-- 没写：句 10–13、16（Claude cloud、Devin cloud 的 T9、T10）和句 5 的云端那半——云端例程要先取远端，这里不联网；句 14 的云端包同样没写。
+- 云端（T9）走实例自己的 run_cloud：取远端换成不联网的桩，起例程那一步交给夹具的假 claude（它报不出例程号，任务按失败收，只看落下来的 cloud-body.json）。
+- 没写：句 11（Devin cloud，T10）、句 16（云端包带项目规矩，要另配 1500 字的常驻提示词、守则两节和工作流）和句 5 的云端那半。
   句 7 的方案正文那半由既有 CI 用例压着，这里只写工作流那半。
 """
 import json
@@ -48,6 +49,11 @@ HEAD_CHARS = 2000          # tasks.tree.head_chars
 RESIDUE_CHARS = 1000       # tasks.tree.session_residue_chars，这条验收里调小
 PACK_LINE = re.compile(r'共 (\d+) 条：全文 (\d+) 条、截断 (\d+) 条、只列索引 (\d+) 条')
 COMMAND_LINE = re.compile(r'命令：tasks\.py docs \S+')
+CLOUD_CHARS = 4000         # tasks.tree.cloud_chars
+CLOUD_RULES_CHARS = 2400   # tasks.tree.cloud_rules_chars
+GH_REMOTE = 'https://github.com/acme/widgets.git'   # 只当远端地址用：取远端换成了不联网的桩
+MATERIAL_CLS = '材料'
+REPORT = '结论：上一份报告\n\n报告摘录开头 ' + '长' * 700 + ' 报告末尾不应全带'
 
 
 def bash(cmd): return {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {'command': cmd}}]}}
@@ -64,6 +70,19 @@ def prompt_text(row):
     s = row.get('prompt') or row.get('stdin') or ''
     try: return json.loads(s)['message']['content']
     except (ValueError, KeyError, TypeError): return s
+
+
+def cloud_text(body):
+    """cloud-body.json 里那份提示：例程事件里的第一条用户消息；结构变了就取整份文件里最长的一段文字。"""
+    try: return body['job_config']['ccr']['events'][0]['data']['message']['content']
+    except (KeyError, IndexError, TypeError):
+        out = []
+        def walk(x):
+            if isinstance(x, str): out.append(x)
+            elif isinstance(x, dict): [walk(v) for v in x.values()]
+            elif isinstance(x, list): [walk(v) for v in x]
+        walk(body)
+        return max(out, key=len) if out else ''
 
 
 class Base(NC.Base):
@@ -481,6 +500,122 @@ class MaterialLeftOutTest(Base):
         shown = [body, self.need_text(viewer['id'], self.t.ref(node)), self.ask(f'/task {self.t.ref(node)}')]
         for text in shown:
             for piece in self.leak_pieces(): self.assertNotIn(piece, text, '授权材料和恢复类条目不进原件包和全貌')
+
+
+class CloudPackTest(Base):
+    """句 10、12、13、14 的云端部分：Claude cloud 的原件包。【E12、T6、T9】"""
+
+    def cloud_ready(self):
+        """装上假 agy（任务缺省）和夹具的假 claude（起例程那一步点它），配一个云端环境号。"""
+        self.install('agy', claude=True); self.ready('agy')
+        self.t.CLOUD['environment_id'] = 'env_test'
+        self.addCleanup(self.t.CLOUD.pop, 'environment_id', None)
+
+    def cloud_repo(self):
+        """一个本地仓库，远端写成 GitHub 地址（不开网络也定得出开工基准）。"""
+        p = self.e.base / 'gh'; p.mkdir()
+        g = lambda *a: subprocess.run(['git', '-c', 'user.email=t@t', '-c', 'user.name=t', *a], cwd=p, capture_output=True, text=True, check=True)
+        g('init', '-q', '-b', 'main'); (p / 'a.txt').write_text('x', encoding='utf-8'); g('add', '.'); g('commit', '-qm', 'init')
+        g('remote', 'add', 'origin', GH_REMOTE)
+        self.head = g('rev-parse', 'HEAD').stdout.strip()
+        g('update-ref', 'refs/remotes/origin/main', self.head)
+        return p
+
+    def cloud_node(self, root, repo):
+        """根下一件主人派的云端任务（exec=cloud），排队。"""
+        return self.child(root, title='云端活', brief='云端任务书正文', exec='cloud', repo=str(repo))
+
+    def cloud_run(self, task, resumed=False):
+        """这个节点像放出去以后那样开一次云端例程（实例自己的 run_cloud，T9）：取远端换成不联网的桩，起例程那一步交给夹具的假 claude。
+        resumed：上一轮例程交了结果、分支头已经在，这一次是续做（第二个例程）。返回 cloud-body.json 里那份提示。"""
+        def no_net(*a, **k):
+            out = f'{self.head}\trefs/heads/{task["branch"]}' if list(a[1:2]) == ['ls-remote'] else ''
+            return subprocess.CompletedProcess(a, 0, out, '')
+        old_git, run = self.t.git, subprocess.run
+        def no_stdin(cmd, *a, **kw):   # 假 claude 读标准输入：别去读测试进程的
+            if cmd and os.path.basename(str(cmd[0])) == 'claude': kw['stdin'] = subprocess.DEVNULL
+            return run(cmd, *a, **kw)
+        fields = dict(status='running', _force=True)
+        if resumed: fields.update(session_started=True, turn=2, cloud={'trigger': 'trig', 'session': 's', 'after': self.head, 'since': time.time(), 'closed': True})
+        self.t.update(task['id'], **fields)
+        self.t.git, subprocess.run = no_net, no_stdin
+        try: self.t.run_cloud(task['id'])
+        finally: self.t.git, subprocess.run = old_git, run
+        p = self.e.inst / 'state' / 'tasks' / str(task['id']) / 'cloud-body.json'
+        events = [(e.get('kind'), str(e.get('text') or e.get('body') or '')[-200:]) for e in self.t.events(task['id'])][-2:]
+        self.assertTrue(p.exists(), f'开跑要在任务目录里落下 cloud-body.json：{events!r}')
+        return cloud_text(json.loads(p.read_text(encoding='utf-8')))
+
+    def parts(self, prompt):
+        """云端包的原话部分、规矩部分：整块从头到第一行带“项目规矩”的行之前是原话，从那一行起是规矩；没有规矩那一行时规矩部分是空。"""
+        whole = self.block(prompt)
+        i = prompt.find(HEAD)
+        j = next((m.start() for m in re.finditer(r'^.*项目规矩.*$', whole, re.M)), -1)
+        return (whole, whole[j:]) if j >= 0 else (whole, '')
+
+    def test_cloud_prompt_carries_the_block_with_the_first_words_on_both_the_first_and_the_next_run(self):
+        """句 10：exec=cloud 的任务开跑，cloud-body.json 里那份提示有一块 [来龙去脉]——第一条原话逐字全文在；原话那部分不超过 4000 字（cloud_chars）；
+        块里没有“tasks.py need”字样；续做（第二个例程）那份也带。"""
+        self.cloud_ready(); repo = self.cloud_repo()
+        root, node = self.handoff_root()
+        self.finish(node)
+        kid = self.cloud_node(root, repo)
+        words, rules = self.parts(self.cloud_run(kid))
+        self.assertTrue(words, '云端提示里要有一块 [来龙去脉]')
+        self.assertIn(S1, words, '第一条原话逐字全文在')
+        self.assertIn(self.t.ref(root), words, '根的编号')
+        self.assertNotIn('tasks.py need', words + rules, '云端机器上没有这条命令')
+        self.assertLessEqual(len(words), CLOUD_CHARS, '原话那部分不超过 4000 字')
+        self.assertLessEqual(len(rules), CLOUD_RULES_CHARS, '规矩那部分不超过 2400 字')
+        again, _rules = self.parts(self.cloud_run(kid, resumed=True))
+        self.assertTrue(again and S1 in again, '续做（第二个例程）那份也带')
+
+    def test_cloud_pack_keeps_the_first_words_full_cuts_recent_ones_and_lists_the_rest_as_index(self):
+        """句 12：原话超预算（第一条之后还有 30 条、每条 300 字）：云端包里保留第一条全文、最近几条（每条截到 200 字）、其余只列索引（头 40 字），原话那部分不超过 4000 字。"""
+        self.cloud_ready(); repo = self.cloud_repo()
+        root, node = self.handoff_root()
+        texts = [S1] + [f'第{i}句' + '乙' * 295 for i in range(30)]
+        for i, x in enumerate(texts[1:]): self.append_origin(root, x, f'om_cloud{i}')
+        self.finish(node)
+        kid = self.cloud_node(root, repo)
+        words, _rules = self.parts(self.cloud_run(kid))
+        self.assertTrue(words, '云端提示里要有一块 [来龙去脉]')
+        self.assertIn(S1, words, '第一条全文保留')
+        self.assertIn(texts[-1][:200], words, '最近几条的头 200 字')
+        self.assertNotIn(texts[-1], words, '每条截到 200 字')
+        listed = [x for x in texts[1:] if x[:40] in words and x[:200] not in words]
+        self.assertTrue(listed, f'其余只列索引（头 40 字）：{words[-500:]!r}')
+        self.assertLessEqual(len(words), CLOUD_CHARS, '整块不超过 4000 字')
+
+    def test_redone_cloud_task_carries_where_it_came_from_and_the_prior_report_excerpt(self):
+        """句 13：重做的任务在云端：云端包里带“重做自 短名#N”和上一份报告的摘录（不超过 600 字）。"""
+        self.cloud_ready(); repo = self.cloud_repo()
+        root, node = self.handoff_root()
+        self.finish(node)
+        kid = self.cloud_node(root, repo)
+        self.finish(kid, report=REPORT)
+        self.ask(f'/task redo {self.t.ref(kid)}', mid='om_cloud_redo')
+        made = [t for t in self.records().values() if t.get('redo_of') == kid['id']]
+        self.assertEqual(len(made), 1, f'要正好重做一个新节点：{self.records()!r}')
+        made = self.records()[made[0]['id']]
+        if made.get('exec') != 'cloud': self.t.update(made['id'], exec='cloud', _force=True)   # 这条只看云端包的内容
+        words, _rules = self.parts(self.cloud_run(made))
+        self.assertIn('重做自 ' + self.t.ref(kid), words)
+        self.assertIn('结论：上一份报告', words, '结论行')
+        self.assertIn('报告摘录开头', words, '摘录')
+        self.assertNotIn('报告末尾不应全带', words, '上一份报告只带不超过 600 字的摘录')
+
+    def test_cloud_pack_never_carries_material_or_recovery_rows(self):
+        """句 14 的云端部分：收件箱里有一条授权材料、一条恢复类指令，云端包里没有它们的任何一段。"""
+        self.cloud_ready(); repo = self.cloud_repo()
+        root, node = self.handoff_root()
+        self.finish(node)
+        kid = self.cloud_node(root, repo)
+        self.t.inbox_add(kid['id'], '服务', False, '[读权限 g9] ' + SECRET, cls=MATERIAL_CLS)
+        self.t.inbox_add(kid['id'], '服务', True, RECOVERY, upper=True, cls=RECOVERY_CLS)
+        prompt = self.cloud_run(kid)
+        self.assertTrue(self.block(prompt), '云端提示里要有一块 [来龙去脉]')
+        for piece in self.leak_pieces(): self.assertNotIn(piece, self.block(prompt), '云端包里没有授权材料和恢复类条目')
 
 
 if __name__ == '__main__':
