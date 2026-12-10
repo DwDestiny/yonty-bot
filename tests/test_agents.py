@@ -753,6 +753,14 @@ time.sleep(30)
         entry.write_text('print(' + repr('YB-HOOK-RESULT-V1 {"decision":"allow"}') + ')')
         shell = Path(self.t.agents.__file__).parent / 'hooks' / 'agy_hook.sh'
         p = subprocess.Popen(['/bin/sh', str(shell), sys.executable, str(entry), '0.5'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        def cleanup_wrapper():
+            if p.poll() is None:
+                p.kill(); p.wait()
+            for f in (p.stdin, p.stdout, p.stderr):
+                if f: f.close()
+
+        self.addCleanup(cleanup_wrapper)
         start = time.monotonic()
         while p.poll() is None and time.monotonic() - start < 2: time.sleep(0.02)
         elapsed = time.monotonic() - start
@@ -1533,6 +1541,14 @@ class DevinTest(OtherAgentBase):
                '--cloud', '--platform', 'linux', '--cversion', '9.3', '--repos', 'a/b', '--stderr', str(errlog)]
         env = dict(os.environ, DREC=str(rec))
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=root, env=env)
+
+        def cleanup_cloud_client():
+            if p.poll() is None:
+                p.kill(); p.wait()
+            for f in (p.stdin, p.stdout, p.stderr):
+                if f: f.close()
+
+        self.addCleanup(cleanup_cloud_client)
         p.stdin.write('cloud prompt'); p.stdin.close(); p.stdin = None
         end = time.time() + 8
         rows = lambda: [json.loads(x) for x in rec.read_text().splitlines()] if rec.exists() else []
@@ -1610,6 +1626,18 @@ class DevinTest(OtherAgentBase):
             pidf = self.e.base / f'pid{sig}'
             p = subprocess.Popen([sys.executable, str(self.e.inst / 'agents.py'), 'devin-acp', '--bin', str(hang), '--model', 'm', '--config', str(cfg), '--xdg', str(cfg.parent.parent)],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ, PIDF=str(pidf)))
+
+            def cleanup_devin(p=p, pidf=pidf):
+                if p.poll() is None:
+                    p.kill(); p.wait()
+                for f in (p.stdin, p.stdout, p.stderr):
+                    if f: f.close()
+                try: child = int(pidf.read_text())
+                except (OSError, ValueError): return
+                try: os.kill(child, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError): pass
+
+            self.addCleanup(cleanup_devin)
             p.stdin.write('hi'); p.stdin.close()
             for _ in range(100):
                 if pidf.exists() and pidf.read_text(): break
