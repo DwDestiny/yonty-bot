@@ -10,6 +10,9 @@ import errno, importlib.util, os, re, secrets, shlex, stat, unicodedata
 
 MAX_BYTES = 256 * 1024   # 工作流正文最多读多少；超过按不能用处理
 
+# 程序运行要读的公共系统文件（不是用户资料）：shell 边界钩子和白名单沙箱只用这一份。
+RUNTIME_PUBLIC = ("/bin/sh", "/bin/bash", "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/localtime", "/etc/ssl/certs", "/etc/ca-certificates")
+
 
 def safe_display(x, limit=240):
     """进回执或错误文字的不可信显示值：孤代理、控制字符、双向/零宽格式符都写成 ASCII 转义，输入先截到 limit 个字符。"""

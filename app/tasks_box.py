@@ -25,7 +25,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_tool_runtime_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -59,6 +59,35 @@ def _pkg_roots(dirs):
     return out
 
 
+def _tool_runtime_roots(dirs):
+    """PATH 目录里的软链工具真正落在别处时，把软链链路和版本化安装根只读放回。只沿软链落点收窄：
+    中间经过的 bin 目录（软链要按原路径存在）、落点所在安装前缀（nodejs/current 这类）放回去；不按软链把整个家目录或 .local 放回去。"""
+    out = []
+    for d in dirs:
+        if not os.path.isdir(d): continue
+        try: names = sorted(os.listdir(d))
+        except OSError: continue
+        for n in names:
+            p = os.path.join(d, n)
+            if not os.path.islink(p): continue
+            try: target = os.readlink(p)
+            except OSError: continue
+            q = target if os.path.isabs(target) else os.path.normpath(os.path.join(d, target))
+            seen = set()
+            while q not in seen:
+                seen.add(q)
+                parent = os.path.dirname(q)
+                if os.path.islink(q) and parent != d: out.append(parent)   # 绝对软链按原路径存在（fake bin/node -> ~/.local/bin/node）
+                if os.path.basename(parent) == "bin":
+                    root = os.path.dirname(parent)
+                    if os.path.basename(root) not in (".local", "home") and root not in (os.path.sep, os.path.expanduser("~")): out.append(root)
+                if not os.path.islink(q): break
+                try: target = os.readlink(q)
+                except OSError: break
+                q = target if os.path.isabs(target) else os.path.normpath(os.path.join(parent, target))
+    return out
+
+
 def _under(p, ds): return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)
 
 
@@ -66,11 +95,17 @@ def _cover(p): return ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/de
 
 
 def _box_base(bw, hidden):
-    """整机只读；家目录、/tmp（tmux 之类的套接字）、/run/user（用户级 systemd 和 D-Bus，能借它在沙箱外跑命令）盖成空目录，docker.sock 盖掉。"""
-    a = [bw, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent", "--new-session", "--unshare-pid"]
-    a += sum((["--tmpfs", d] for d in hidden), [])
-    return a + sum((["--ro-bind", "/dev/null", s] for s in sorted({os.path.realpath(x) for x in ("/run/docker.sock", "/var/run/docker.sock")})
-                    if os.path.exists(s)), [])
+    """白名单沙箱的空底（MR6 审查后裁定 1）：不再整机只读。系统侧只放 /usr、/bin、/lib* 这组运行库和程序目录，
+    以及 runtime_public 里点名的公共系统文件；/proc 不挂，/etc/passwd、/proc/version 这类整机信息在箱里不存在。
+    家目录、/tmp、/run/user 先盖成空目录，后面只按白名单放回该看的具体路径。"""
+    a = [bw, "--dev", "/dev", "--die-with-parent", "--new-session", "--unshare-pid"]
+    if os.path.isdir("/usr"): a += ["--ro-bind", "/usr", "/usr"]
+    for d in ("/bin", "/sbin", "/lib", "/lib64", "/lib32"):
+        if os.path.islink(d): a += ["--symlink", os.readlink(d), d]
+        elif os.path.isdir(d) and not tk._under(os.path.realpath(d), ["/usr"]): a += ["--ro-bind", d, d]
+    for x in wfpath.RUNTIME_PUBLIC:
+        if os.path.exists(x) and not tk._under(os.path.realpath(x), ["/usr"]): a += ["--ro-bind", x, x]
+    return a + sum((["--tmpfs", d] for d in hidden), [])
 
 
 class BoxTooBig(Exception):
@@ -139,7 +174,7 @@ def _private_cover(roots, reads, keep_cred=(), skip=()):
     lits, rx = rules = tk.private_rules()
     open_ = [r for r in reads if tk.is_private(r, rules)]   # 范围-读明确列的私密目录
     cover = set()
-    need = list(dict.fromkeys([*roots, tk.ROOT, os.path.realpath(sys.prefix), "/usr/lib", "/proc", "/dev", "/etc",
+    need = list(dict.fromkeys([*roots, tk.ROOT, os.path.realpath(sys.prefix), "/usr", "/dev", *(os.path.realpath(x) for x in wfpath.RUNTIME_PUBLIC),
                                *(tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d)]))
     def add(p):
         if not tk._under(p, open_): cover.add(p)
@@ -173,7 +208,7 @@ def _private_cover(roots, reads, keep_cred=(), skip=()):
                     n += 1
                     if any(x.search(q) for x in rx): add(q)
             if n > tk.WALK_MAX: raise tk.BoxTooBig(root)
-    for c in tk.CRED:
+    for c in list(tk.CRED) + list((tk.CFG or {}).get("credential_paths") or []):
         p = tk._rp(c)
         if p in keep_cred or not os.path.lexists(p) or not tk._under(p, roots): continue
         add(p)
@@ -317,6 +352,11 @@ def sandbox(t, inst=True):
 def box_why(t): return tk.BOX_WHY.get(t["id"]) or "本机没有 bwrap 或范围文件读不了"
 
 
+def shell_home(t):
+    """改写 shell 进箱时箱内 HOME：每个任务一份空目录，不暴露主人或实例的家目录。"""
+    return os.path.join(tk.tdir(t["id"]), "shell-home")
+
+
 def shell_box(t):
     """钩子改写 shell 进的箱（P1b MR6）：和这一轮的沙箱由同一份范围派生（仓库、工作树、范围-读、PATH、运行时、私密路径和凭据照样盖），
     但不放实例目录：state、logs、config.json 在这个箱里一概看不到。跟服务说话的通道命令（tasks.py handback 这类）不改写，照旧在箱外跑。
@@ -337,19 +377,24 @@ def _sandbox(t, inst=True):
     path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     ag = tk.agent_of(t)
     cls = [] if ag.boxed else [os.path.dirname(os.path.realpath(os.path.join(d, "claude"))) for d in path if os.path.exists(os.path.join(d, "claude"))]
-    ro = [repo, *(ag.reads() if ag.boxed else [cdir]), tk._rp("~/.gitconfig"), tk._rp("~/.config/git")] + reads + path + cls + [os.path.realpath(sys.prefix)] + \
+    ro = [repo, *(ag.reads() if ag.boxed else [cdir])] + reads + path + cls + [os.path.realpath(sys.prefix)] + \
          [tk._rp(x) for x in tk.T.get("sandbox_read") or []]   # 实例配置里额外只读放回的（装在家目录里的 MCP 服务器、工具链）
-    ro += tk._pkg_roots(path)   # PATH 里是软链、落点在 node_modules 下某个包里的程序：整个包根目录放回，软链才走得通
-    ro = [p for p in dict.fromkeys(ro) if os.path.exists(p) and tk._under(p, hidden)]
+    ro += tk._pkg_roots(path) + tk._tool_runtime_roots(path)   # npm 包根和 node 这类版本化运行根：软链才走得通
+    broad = {os.path.realpath(x) for x in ("/", "/home", "/tmp", "/var", "/etc", home, tk._rp("/tmp"))}
+    ro = [p for p in dict.fromkeys(ro) if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
     covered = [] if ag.boxed else [os.path.join(cdir, d) for d in tk.CLAUDE_STATE]   # 反正整个盖掉，不用看里面
     keep, cover = tk._fit(ro + [wt], [repo, wt, *([] if ag.boxed else [cdir]), *reads, *cls, os.path.realpath(sys.prefix)], reads, () if ag.boxed else (cdir,), covered)
     ro = [p for p in keep if p in ro]
     a = tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in ro), [])
-    if not inst:   # 钩子改写 shell 进的箱（shell_box）：实例目录整个盖掉、什么都不放回，可写的只有工作树
+    if not inst:   # 钩子改写 shell 进的箱（shell_box）：实例目录整个盖掉、什么都不放回，可写的只有工作树和本任务的箱内 HOME
         a += ["--bind", wt, wt, "--tmpfs", tk.ROOT]
+        td = tk.tdir(t["id"])
+        if os.path.isdir(td): a += ["--ro-bind", td, td]   # 本任务目录：提示、范围文件和箱内 HOME 的位置可见；config/state/logs 不在里面
+        sh = tk.shell_home(t); os.makedirs(sh, mode=0o700, exist_ok=True); os.chmod(sh, 0o700)
+        a += ["--bind", sh, sh]
         for w in tk.T.get("sandbox_write") or []:
             w = tk._rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
-        return a + sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover + ["--remount-ro", tk.ROOT]
+        return a + sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover + ["--remount-ro", td, "--remount-ro", tk.ROOT]
     # 实例目录盖掉，按白名单放回：代码、钩子、角色、动作定义、守则、配置；别的（inbox 里的附件、logs、旁听名单、_tmp……）都看不到
     inside = [p for p in (repo if tk._rp(tk.ROOT) != repo else os.path.join(repo, ".git"), ) if tk._under(p, [tk._rp(tk.ROOT)]) and os.path.exists(p)]
     # config.json 不按白名单放回原件，下面挂副本（钩子和箱内服务通道读的策略字段以外的一律不进箱：ID、密钥、apiKey、云端环境 ID）
@@ -394,8 +439,9 @@ def probe_box(scope_path, repo=None, files=()):
     hidden = [d for d in (tk._rp("~"), tk._rp("/tmp"), "/run/user") if os.path.isdir(d)]
     path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     files = [f for f in (os.path.realpath(x) for x in files) if tk._under(f, reads + [tk._rp(repo)] * bool(repo))]   # 探针提到的文件只认仓库和范围-读里的
-    back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path + tk._pkg_roots(path))
-            if os.path.exists(p) and tk._under(p, hidden)]
+    broad = {os.path.realpath(x) for x in ("/", "/home", "/tmp", "/var", "/etc", tk._rp("~"), tk._rp("/tmp"))}
+    back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path + tk._pkg_roots(path) + tk._tool_runtime_roots(path))
+            if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
     try: back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
     except ValueError as e:
         tk.decide("probe_box_failed", why=str(e)[:300])

@@ -59,6 +59,21 @@ def _i18n():
     return _I18N[0]
 
 
+_WFPATH = []
+
+
+def _wfpath():
+    """实例根目录的 wfpath.py 按文件路径取一次；读不到返回 None，公共运行时名单按空处理（失败关闭）。"""
+    if not _WFPATH:
+        import importlib.util
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            spec = importlib.util.spec_from_file_location("fcb_wfpath_scope_guard", os.path.join(root, "wfpath.py"))
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _WFPATH.append(m)
+        except Exception: _WFPATH.append(None)
+    return _WFPATH[0]
+
+
 def tr(key, **kw):
     """钩子里的拦截原因。实例语言读不到时按中文；词表缺失是护栏故障，交给失败关闭外壳。"""
     m = _i18n()
@@ -700,7 +715,7 @@ SERVICE_MARK = "yb-service-control"   # 放行时交给适配器的标记：这�
 # 结构化读检查放行它们，和沙箱同判：沙箱里这些本来就读得到，shell 能读、结构化工具却读不到就不是同一条边界。
 # 两个 shell 解释器是服务自己点名要起的那两个（改写箱的 -- /bin/bash 或 /bin/sh、假 shell 和最小命令都经它们跑），按真实路径比：
 # /bin 是 /usr/bin 的软链时，/bin/sh、/usr/bin/sh、dash 落到同一个真实路径。
-RUNTIME_PUBLIC = ("/bin/sh", "/bin/bash", "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/localtime", "/etc/ssl/certs", "/etc/ca-certificates")
+RUNTIME_PUBLIC = tuple(getattr(_wfpath(), "RUNTIME_PUBLIC", ()))
 
 
 def needs_shell_box():

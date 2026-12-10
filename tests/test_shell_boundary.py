@@ -303,6 +303,35 @@ class AcpPrecheck(Base):
         self.assertEqual((dec or {}).get("decision"), "deny", out)
 
 
+class WhitelistAndCleanEnv(Base):
+    """MR6 审查后裁定 1、2 的表驱动回归：白名单箱只看得见该看的；改写进箱的 shell 用干净环境。"""
+
+    def test_whitelist_box_path_matrix(self):
+        task, shared = self.shell_task("白名单")
+        env = self.hook_env(task, self.t.shell_box(task))
+        home_file = Path(self.e.home) / "ordinary-home.txt"
+        home_file.write_text("HOME-SENTINEL\n", encoding="utf-8")
+        rows = [
+            ("工作树文件可读", "cat in-tree.txt", 0, "工作树里的文件"),
+            ("已批项目外读可读", "cat " + shlex.quote(shared + "/approved.txt"), 0, "已批的项目外材料"),
+            ("/etc/passwd 不存在", "cd / && cat etc/passwd", 1, ""),
+            ("/proc/version 不存在", "cat /proc/version", 1, ""),
+            ("未批 home 文件不存在", "cd " + shlex.quote(str(self.e.home)) + " && cat ordinary-home.txt", 1, ""),
+            ("runtime_public 仍可读", "cat /etc/hosts >/dev/null && echo runtime-ok", 0, "runtime-ok"),
+            ("git 仍可跑", "git --version", 0, "git version"),
+            ("python3 仍可跑", "python3 --version", 0, "Python"),
+        ]
+        if shutil.which("node"): rows.append(("node 仍可跑", "node --version", 0, "v"))
+        if shutil.which("npm"): rows.append(("npm 仍可跑", "npm --version", 0, ""))
+        for label, cmd, want_rc, needle in rows:
+            with self.subTest(whitelist=label):
+                allowed, rewritten, out = self.agy_shell(task, cmd, env)
+                self.assertTrue(allowed, label + " 钩子不应靠文本判断兜底：" + out[-300:])
+                rc, so = self.run_shell(rewritten, task["worktree"], env)
+                self.assertEqual(rc, want_rc, label + "：" + so[-300:])
+                if needle: self.assertIn(needle, so, label)
+
+
 class PathMatrix(Base):
     """句 6、7：六类路径在结构化读和 shell 里同判；没登记的 /tmp 路径两边都读不到。"""
 
