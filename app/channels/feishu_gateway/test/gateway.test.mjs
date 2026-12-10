@@ -66,14 +66,25 @@ class GatewayProcess extends EventEmitter {
     this.child.stdin.write(JSON.stringify(obj) + '\n');
   }
 
+  waitExit(timeout = 2000) {
+    if (this.child.exitCode !== null) return Promise.resolve([this.child.exitCode, this.child.signalCode]);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('等网关进程退出超时')), timeout);
+      this.child.once('exit', (code, signal) => {
+        clearTimeout(timer);
+        resolve([code, signal]);
+      });
+    });
+  }
+
   async stop() {
-    if (this.child.killed) return;
+    if (this.child.exitCode !== null) return;
     this.child.kill('SIGTERM');
     await Promise.race([
       new Promise((resolve) => this.child.once('exit', resolve)),
       new Promise((resolve) => setTimeout(resolve, 1000)),
     ]);
-    if (!this.child.killed) this.child.kill('SIGKILL');
+    if (this.child.exitCode === null) this.child.kill('SIGKILL');
   }
 }
 
@@ -260,8 +271,54 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_1'), false);
   assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_55'), true);
 
+  const tenantToken = `t-${alpha.app_id}`;
+  fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+    sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+    message: {
+      message_id: 'om_secret_probe',
+      chat_id: 'oc_chat_1',
+      chat_type: 'p2p',
+      message_type: 'text',
+      content: JSON.stringify({ text: `secret=${alpha.app_secret} token=${tenantToken}` }),
+      create_time: '1700000001000',
+    },
+  }, alpha.app_id, 'evt_secret_probe'));
+  await gw.waitLine((x) => x.event?.message?.message_id === 'om_secret_probe');
+  fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+    sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+    message: {
+      message_id: 'om_appid_probe',
+      chat_id: 'oc_chat_1',
+      chat_type: 'p2p',
+      message_type: 'text',
+      content: JSON.stringify({ text: `app=${alpha.app_id}` }),
+      create_time: '1700000001001',
+    },
+  }, alpha.app_id, 'evt_appid_probe'));
+  const appIdLine = await gw.waitLine((x) => x.event?.message?.message_id === 'om_appid_probe');
+  assert.equal(JSON.stringify(appIdLine).includes(alpha.app_id), true, 'app_id 不是凭据，事件里出现原样传给 bot');
+
   const childOutput = gw.stdoutRaw + gw.stderrRaw;
-  for (const secret of [alpha.app_secret, beta.app_secret, alpha.app_id, beta.app_id]) {
+  for (const secret of [alpha.app_secret, beta.app_secret, tenantToken]) {
     assert.equal(childOutput.includes(secret), false, `输出泄漏凭据 ${secret.slice(0, 8)}…`);
   }
+});
+
+test('启动配置坏了立即退出，不留挂着 stdin 的孤儿', { timeout: 5000 }, async () => {
+  const gw = new GatewayProcess({ apps: [] });
+  await gw.waitLine((x) => x.type === 'error' && x.op === 'config');
+  const [code] = await gw.waitExit();
+  assert.equal(code, 1);
+});
+
+test('stdin 关掉以后网关自己退出', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  t.after(async () => { await fake.close(); });
+  const app = { name: 'alpha', app_id: ('cli_' + 'c'.repeat(16)), app_secret: 'sec_stdin_不要外泄' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [app] });
+  await gw.waitLine((x) => x.type === 'ready');
+  gw.child.stdin.end();
+  const [code] = await gw.waitExit();
+  assert.equal(code, 0);
 });

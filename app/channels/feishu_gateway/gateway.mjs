@@ -52,6 +52,44 @@ function writeError(error, extra = {}) {
   writeLine({ type: 'error', error: error?.message || String(error), ...extra });
 }
 
+let exiting = false;
+function fatalError(error, extra = {}) {
+  /** 启动失败要真的死掉：只置 exitCode 时 readline 还开着，服务看到的会是一个永远不 ready 的孤儿。 */
+  if (exiting) return;
+  exiting = true;
+  const line = JSON.stringify(scrub({ type: 'error', error: error?.message || String(error), ...extra })) + '\n';
+  process.stdout.write(line, () => process.exit(1));
+  setTimeout(() => process.exit(1), 200);
+}
+
+class SecretCache {
+  /** node-sdk 的令牌缓存，顺手把缓存进去的 tenant/app access token 登记进打码清单；app_id 不是秘密，不打。 */
+  constructor(remember) {
+    this.values = new Map();
+    this.remember = remember;
+  }
+
+  cacheKey(key, options) {
+    const ns = options && options.namespace;
+    return ns ? `${ns}/${String(key)}` : key;
+  }
+
+  async get(key, options) {
+    const k = this.cacheKey(key, options);
+    const data = this.values.get(k);
+    if (!data) return undefined;
+    if (!data.expiredTime || data.expiredTime - Date.now() > 0) return data.value;
+    this.values.delete(k);
+    return undefined;
+  }
+
+  async set(key, value, expiredTime, options) {
+    if (typeof value === 'string' && value.length >= 8) this.remember(value);
+    this.values.set(this.cacheKey(key, options), { value, expiredTime });
+    return true;
+  }
+}
+
 function needApp(cmd) {
   const app = apps.get(cmd.app);
   if (!app) throw new Error(`未知应用：${cmd.app || '(空)'}`);
@@ -162,13 +200,17 @@ async function startGateway(config) {
   for (const raw of config.apps) {
     if (!raw?.name || !raw?.app_id || !raw?.app_secret) throw new Error('每个应用要有 name、app_id、app_secret');
     if (apps.has(raw.name)) throw new Error(`应用名重复：${raw.name}`);
-    secrets.push(raw.app_id, raw.app_secret);
+    secrets.push(raw.app_secret);
     const domain = raw.domain || config.domain;
+    const cache = new SecretCache((x) => {
+      if (!secrets.includes(x)) secrets.push(x);
+    });
     const common = {
       appId: raw.app_id,
       appSecret: raw.app_secret,
       logger: silentLogger,
       loggerLevel: lark.LoggerLevel.error,
+      cache,
       ...(domain ? { domain } : {}),
     };
     const app = {
@@ -443,13 +485,19 @@ rl.on('line', (line) => {
       try {
         await startGateway(JSON.parse(line));
       } catch (e) {
-        writeError(e, { op: 'config' });
-        process.exitCode = 1;
+        fatalError(e, { op: 'config' });
       }
     })();
     return;
   }
   queue = queue.then(() => handleLine(line));
+});
+rl.on('close', () => {
+  // 服务被 kill -9 时 stdin 的读端先断；网关不退出会留下继续占长连接的孤儿。
+  if (!exiting) {
+    exiting = true;
+    process.exit(0);
+  }
 });
 
 process.on('unhandledRejection', (err) => writeError(err, { op: 'unhandled' }));
