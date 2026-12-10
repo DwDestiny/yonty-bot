@@ -19,14 +19,14 @@ def deps_missing():
         with open(os.path.join(br.ROOT, "deps.json"), encoding="utf-8") as f: man = json.load(f)
     except (OSError, ValueError): return []
     out = upg.missing_deps(man, br.CFG)
-    fs = br.CHANNELS.get("feishu") or {}
-    gw = os.path.join(br.ROOT, "channels", "feishu_gateway")
+    fs = br.CHANNELS.get(br.channels.FEISHU) or {}
+    gw = os.path.join(br.ROOT, "channels", br.channels.FEISHU + "_gateway")
     if br.FEISHU_ON and (fs.get("transport") or "gateway") == "gateway":
         if not br.tasks.agents._exe("node"):
             out.append({"cmd": "node", "why": tasks.tr("deps.node.why"), "install": tasks.tr("deps.node.install")})
         if not os.path.isdir(os.path.join(gw, "node_modules", "@larksuiteoapi", "node-sdk")):
-            path = os.path.join(br.ROOT, "channels", "feishu_gateway")
-            out.append({"cmd": "feishu-gateway-deps", "why": tasks.tr("deps.feishu_gateway.why"), "install": tasks.tr("deps.feishu_gateway.install", path=path)})
+            path = os.path.join(br.ROOT, "channels", br.channels.FEISHU + "_gateway")
+            out.append({"cmd": br.channels.FEISHU + "-gateway-deps", "why": tasks.tr("deps.feishu_gateway.why"), "install": tasks.tr("deps.feishu_gateway.install", path=path)})
     return out
 
 

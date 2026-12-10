@@ -16,7 +16,7 @@ __all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_ap
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
-    mode = ((br.CHANNELS.get("feishu") or {}).get("transport") or "gateway").strip()
+    mode = ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("transport") or "gateway").strip()
     return mode if mode in ("gateway", "lark-cli") else "gateway"
 
 
@@ -70,14 +70,14 @@ def stop_stale_feishu_transport(selected):
     for pid in pids:
         try: os.kill(pid, signal.SIGTERM)
         except ProcessLookupError: continue
-        except OSError as e: br.log.warning("stale feishu transport %s stop failed: %s", pid, e)
+        except OSError as e: br.log.warning("stale %s transport %s stop failed: %s", br.channels.FEISHU, pid, e)
     end = time.time() + 2
     for pid in pids:
         while _pid_running(pid) and time.time() < end: time.sleep(0.05)
         if _pid_running(pid):
             try: os.kill(pid, signal.SIGKILL)
             except OSError: pass
-    if pids: br.log.warning("stopped stale feishu %s transport pids=%s before starting %s", "lark-cli" if selected == "gateway" else "gateway", pids, selected)
+    if pids: br.log.warning("stopped stale %s %s transport pids=%s before starting %s", br.channels.FEISHU, "lark-cli" if selected == "gateway" else "gateway", pids, selected)
     return pids
 
 
@@ -86,12 +86,12 @@ def feishu_gateway_dir():
 
 
 def feishu_gateway_apps(log_errors=True):
-    """配置里的全部飞书应用。主应用缺省读实例 state/feishu-credentials.json；apps 里每项可给 app_id/app_secret，
+    """配置里的全部飞书应用。主应用缺省读实例 state/<渠道>-credentials.json；apps 里每项可给 app_id/app_secret，
     或 credentials（相对路径按实例目录）。凭据只读进内存、经 stdin 给网关，不写日志。"""
-    fs = br.CHANNELS.get("feishu") or {}
+    fs = br.CHANNELS.get(br.channels.FEISHU) or {}
     entries = fs.get("apps")
     if entries is None:
-        entries = [{"name": "main", "credentials": os.path.join("state", "feishu-credentials.json")}]
+        entries = [{"name": "main", "credentials": os.path.join("state", br.channels.FEISHU + "-credentials.json")}]
     elif isinstance(entries, dict):
         entries = [entries]
     out = []
@@ -109,11 +109,11 @@ def feishu_gateway_apps(log_errors=True):
                 secret = secret or str(c.get("app_secret") or c.get("secret") or "")
                 domain = domain or str(c.get("domain") or c.get("api_base") or "")
             except Exception as x:
-                if log_errors: br.log.warning("feishu gateway credentials %s unreadable: %s", name, type(x).__name__)
+                if log_errors: br.log.warning("%s gateway credentials %s unreadable: %s", br.channels.FEISHU, name, type(x).__name__)
         if app_id and secret:
             out.append({"name": name, "app_id": app_id, "app_secret": secret, **({"domain": domain} if domain else {})})
         elif log_errors:
-            br.log.warning("feishu gateway app %s has no usable credentials", name)
+            br.log.warning("%s gateway app %s has no usable credentials", br.channels.FEISHU, name)
     return out
 
 
@@ -138,7 +138,7 @@ def feishu_gateway_running():
 def feishu_gateway_default_app():
     apps = br.feishu_gateway_apps(log_errors=False)
     names = [x["name"] for x in apps]
-    return ((br.CHANNELS.get("feishu") or {}).get("default_app") or ("main" if "main" in names else (names[0] if names else "")))
+    return ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("default_app") or ("main" if "main" in names else (names[0] if names else "")))
 
 
 def feishu_gateway_call(cmd, timeout=15):
@@ -160,7 +160,7 @@ def feishu_gateway_call(cmd, timeout=15):
         with br.feishu_gw_cond:
             br.feishu_gw_pending.pop(gid, None)
             br.feishu_gw_cond.notify_all()
-        br.log.warning("feishu gateway command %s not written: %s", cmd.get("op"), e)
+        br.log.warning("%s gateway command %s not written: %s", br.channels.FEISHU, cmd.get("op"), e)
         return False, None, "not-running"
     end = time.time() + timeout
     with br.feishu_gw_cond:
@@ -291,11 +291,11 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     if cmd is None: return None
     ok, data, err = br.feishu_gateway_call(cmd, timeout=min(max(timeout, 5), 30))
     if err == "not-running":
-        if (br.CHANNELS.get("feishu") or {}).get("gateway_fallback", True): return None
-        return _cp(args, 1, "", "feishu gateway is not running")
+        if (br.CHANNELS.get(br.channels.FEISHU) or {}).get("gateway_fallback", True): return None
+        return _cp(args, 1, "", br.channels.FEISHU + " gateway is not running")
     if not ok:
-        br.log.warning("feishu gateway %s failed: %s", cmd.get("op"), err[:300])
-        return _cp(args, 1, "", "feishu gateway: " + err[:500])
+        br.log.warning("%s gateway %s failed: %s", br.channels.FEISHU, cmd.get("op"), err[:300])
+        return _cp(args, 1, "", br.channels.FEISHU + " gateway: " + err[:500])
     if cmd["op"] == "history": return _cp(args, 0, json.dumps(_messages_result(data), ensure_ascii=False), "")
     if cmd["op"] == "messages_get": return _cp(args, 0, json.dumps(_messages_result(data), ensure_ascii=False), "")
     return _cp(args, 0, json.dumps(data or {}, ensure_ascii=False), "")
@@ -357,16 +357,16 @@ def feishu_gateway_loop(stopping):
         node = br.tasks.agents._exe("node")
         script = os.path.join(feishu_gateway_dir(), "gateway.mjs")
         if not apps or not node or not os.path.isfile(script):
-            br.log.warning("feishu gateway not runnable (apps=%s node=%s script=%s)", bool(apps), bool(node), os.path.isfile(script))
+            br.log.warning("%s gateway not runnable (apps=%s node=%s script=%s)", br.channels.FEISHU, bool(apps), bool(node), os.path.isfile(script))
             stopping.wait(60); continue
         br.stop_stale_feishu_transport("gateway")
         p = subprocess.Popen([node, script], cwd=br.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             p.stdin.write(json.dumps({"apps": apps}, ensure_ascii=False) + "\n"); p.stdin.flush()
         except Exception as e:
-            br.log.warning("feishu gateway config write failed: %s", e)
+            br.log.warning("%s gateway config write failed: %s", br.channels.FEISHU, e)
         with br.feishu_gw_cond: br.feishu_gw_proc = p
-        br.threading.Thread(target=lambda p=p: [br.log.info("[feishu-gw] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
+        br.threading.Thread(target=lambda p=p: [br.log.info("[%s-gw] %s", br.channels.FEISHU, l.rstrip()) for l in p.stderr], daemon=True).start()
         def handle(raw):
             try:
                 kind, ev = br.feishu_gateway_event(raw)
@@ -375,8 +375,8 @@ def feishu_gateway_loop(stopping):
                 elif kind == "menu": br.menu_handle(ev)
                 elif kind == "task":
                     if br.FT: br.FT.on_event(ev)
-                else: br.log.warning("unknown feishu gateway event: %s", raw.get("event_type"))
-            except Exception: br.log.exception("bad feishu gateway event: %s", json.dumps(raw, ensure_ascii=False)[:300])
+                else: br.log.warning("unknown %s gateway event: %s", br.channels.FEISHU, raw.get("event_type"))
+            except Exception: br.log.exception("bad %s gateway event: %s", br.channels.FEISHU, json.dumps(raw, ensure_ascii=False)[:300])
         for line in p.stdout:
             line = line.strip()
             if not line: continue
@@ -386,8 +386,8 @@ def feishu_gateway_loop(stopping):
             if typ in ("result", "error") and feishu_gateway_complete(raw): continue
             if typ == "ready":
                 br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()
-                br.log.info("feishu gateway ready: %s", ",".join(raw.get("apps") or []))
-            elif typ == "error": br.log.warning("feishu gateway error: %s", str(raw.get("error"))[:300])
+                br.log.info("%s gateway ready: %s", br.channels.FEISHU, ",".join(raw.get("apps") or []))
+            elif typ == "error": br.log.warning("%s gateway error: %s", br.channels.FEISHU, str(raw.get("error"))[:300])
             elif typ == "event": br.threading.Thread(target=handle, args=(raw,), daemon=True).start()
         rc = p.wait()
         with br.feishu_gw_cond:
@@ -397,7 +397,7 @@ def feishu_gateway_loop(stopping):
             br.feishu_gw_cond.notify_all()
         if br.feishu_gw_proc is p: br.feishu_gw_proc = None
         br.CARD_READY["at"] = 0; br.MENU_READY["at"] = 0
-        br.log.warning("feishu gateway exited rc=%s", rc)
+        br.log.warning("%s gateway exited rc=%s", br.channels.FEISHU, rc)
         stopping.wait(10)
 
 
