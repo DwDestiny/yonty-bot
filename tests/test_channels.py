@@ -712,7 +712,7 @@ class FeishuGatewayTest(unittest.TestCase):
             b.CHANNELS['feishu'].pop('transport', None)
 
     def test_card_rules_are_registered_by_message_id_and_button_values_stay_clean(self):
-        """按钮值只有业务字段；发出卡片拿到 message_id 后，规则按这个 ID 另存。同步应答中性，卡片只禁用按钮并标“正在处理”。"""
+        """按钮值只有业务字段；发出卡片拿到 message_id 后，规则按这个 ID 另存。同步 toast 中性；只有权限卡带“处理中”卡片，其他卡不禁用按钮。"""
         e = Inst(self); b = e.b
         fe = b.channels.get('feishu')
         calls, sent = [], []
@@ -734,6 +734,19 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertEqual((True, '已收到，正在处理'), (btn['disabled'], btn['disabled_tips']), '同步卡片只把按钮置为处理中')
             self.assertEqual('允许一次', btn['text']['content'], '不预先写成批准或拒绝')
             self.assertEqual(card, b.FEISHU_CARDS['om_card1'], '原件留下，核对不过的点击能延时更新回原样')
+
+            samples = (
+                ('om_menu1', {'cmd': '/tasks'}, '更多和菜单命令'),
+                ('om_talk1', {'talk': '负责人'}, '成员对话'),
+                ('om_agent1', {'agent_update': 'agy'}, 'Agent 更新'),
+            )
+            for mid, value, label in samples:
+                with self.subTest(label=label):
+                    other = {'schema': '2.0', 'body': {'elements': fe.btn_rows([fe.card_btn('按钮', value)])}}
+                    fe._gateway_card_rules(mid, other)
+                    self.assertEqual(('card_rule', mid), (calls[-1]['op'], calls[-1]['key']))
+                    self.assertEqual('已收到，正在处理', calls[-1]['toast'])
+                    self.assertNotIn('card', calls[-1], '非权限卡没有后续延时更新，同步应答不能把按钮永久禁用')
         finally:
             b.feishu_gateway_running, b.feishu_gateway_call, b.lark = old_run, old_call, old_lark
 

@@ -281,11 +281,22 @@ class FeishuChannel(Channel):
             return x
         return repl(copy.deepcopy(card))
 
+    def _has_perm_button(self, x):
+        """这张卡片里有没有权限按钮。只有权限卡的同步应答把按钮置成处理中：菜单、对话和 Agent 更新卡没有后续延时更新，禁用了就恢复不回来。"""
+        if isinstance(x, list): return any(self._has_perm_button(y) for y in x)
+        if isinstance(x, dict):
+            v = x.get("value")
+            if isinstance(v, dict) and v.get("perm"): return True
+            return any(self._has_perm_button(y) for y in x.values())
+        return False
+
     def _gateway_card_rules(self, mid, card):
-        """这张卡片在网关里的同步应答，按消息 ID 另存：中性 toast，卡片只置成处理中。按钮值里不夹带规则键。"""
+        """这张卡片在网关里的同步应答，按消息 ID 另存：中性 toast；权限卡再把按钮置成处理中。按钮值里不夹带规则键。"""
         if not mid or not self.host.feishu_gateway_running(): return
         toast = self.host.tasks.tr("cardtoast.processing")
-        self.host.feishu_gateway_call({"op": "card_rule", "key": mid, "toast": toast, "card": self._processing_card(card)}, timeout=5)
+        cmd = {"op": "card_rule", "key": mid, "toast": toast}
+        if self._has_perm_button(card): cmd["card"] = self._processing_card(card)
+        self.host.feishu_gateway_call(cmd, timeout=5)
 
     def card_send(self, card, open_id=None, chat_id=None):
         """发一张卡片，返回消息 ID；没发出去返回空。拿到消息 ID 后把原件留在内存里，并给网关登记这张卡片的同步应答。"""

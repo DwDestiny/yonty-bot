@@ -182,6 +182,18 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(keyedBody.card.data.body.elements[0].disabled, true, '规则按消息 ID 另存并查到；同步卡片只把按钮置成处理中');
   assert.equal(keyedBody.card.data.body.elements[0].text.content, '允许一次', '不预先写成批准或拒绝');
 
+  gw.send({ id: 'rule-toast-only', op: 'card_rule', app: 'alpha', key: 'om_card_toast_only', toast: '已收到，正在处理' });
+  await gw.result('rule-toast-only');
+  const toastOnlyEvent = eventV2('card.action.trigger', {
+    operator: { open_id: 'ou_user' }, token: 'card-token-toast-only',
+    action: { tag: 'button', value: { cmd: '/tasks' } },
+    context: { open_message_id: 'om_card_toast_only', open_chat_id: 'oc_chat_1' },
+  }, alpha.app_id, 'evt_card_toast_only');
+  const toastOnlyAck = await fake.sendEvent(alpha.app_id, toastOnlyEvent).response;
+  const toastOnlyBody = JSON.parse(Buffer.from(toastOnlyAck.payload.data, 'base64').toString('utf8'));
+  assert.equal(toastOnlyBody.toast.content, '已收到，正在处理');
+  assert.equal(Object.hasOwn(toastOnlyBody, 'card'), false, '规则不带卡片时同步应答只回 toast，不禁用非权限卡的按钮');
+
   const unregistered = eventV2('card.action.trigger', {
     operator: { open_id: 'ou_user' }, token: 'card-token-restarted',
     action: { tag: 'button', value: { perm: 'p2', c: 'deny', _fcb_toast: '已拒绝', _fcb_rule: 'perm-yes' } },
