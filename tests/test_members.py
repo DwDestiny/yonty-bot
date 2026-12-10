@@ -123,7 +123,7 @@ class MemberTest(Base):
         apps = self.t.CFG['channels']['feishu'].setdefault('apps', [])
         apps.append({'name': 'ops', 'credentials': 'state/feishu-ops.json', 'bot_open_id': 'ou_bot_ops'})
         m = self.add('Max', line='L成员')
-        ok, msg = self.cmd('member', do='set', name='Max', feishu_app='ops')
+        ok, msg = self.cmd('member', do='set', name='Max', **{'feishu-app': 'ops'})
         self.assertTrue(ok, msg)
         self.assertEqual('ops', self.M.get(self.me, 'Max').get('feishu_app'))
         self.assertIn('飞书机器人 ops', self.cmd('member', do='list')[1])

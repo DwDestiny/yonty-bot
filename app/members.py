@@ -504,8 +504,9 @@ def feishu_app_member(tk, app):
 
 def _feishu_app_change(tk, req, m, ctx, ch):
     """member add/set 的 --feishu-app：写进 ch；解绑写 无/默认/空。只有主人这条链能改；一个在岗成员只能占一个应用，一个应用只能绑一个在岗成员。"""
-    if "feishu_app" not in req or req.get("feishu_app") is None: return ""
-    app = str(req.get("feishu_app") or "").strip()
+    raw = req.get("feishu_app", req.get("feishu-app"))
+    if raw is None: return ""
+    app = str(raw or "").strip()
     if ctx.get("caller") or not ctx.get("write"): return tk.tr("members.feishu_app_owner_only")
     if app in CLEAR_WORDS_PROTOCOL_ALIASES:
         ch["feishu_app"] = ""
