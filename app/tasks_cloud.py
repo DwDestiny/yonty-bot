@@ -53,9 +53,9 @@ def cloud_clone_url(repo):
 
 def cloud_ok(repo, owner):
     """不能上云的原因；能上云返回 None。云端没有本机的护栏钩子，所以只给主人本人派的、平台声明能云端克隆的仓库。"""
-    if not tk.CLOUD.get("environment_id"): return "实例没配云端环境（tasks.cloud.environment_id）"
+    if not tk.CLOUD.get("environment_id"): return tk.tr("cloud.no_environment")
     if not owner: return f"只有{tk.OWNER_NAME}本人派的活能上云（云端没有本机的护栏）"
-    if not _cloud_ref(repo)[0]: return "云端只能拉 GitHub 仓库"
+    if not _cloud_ref(repo)[0]: return tk.tr("cloud.only_github")
     return None
 
 
