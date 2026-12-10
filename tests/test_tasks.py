@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import BOT, OWNER, TEMPLATES, ProductThreadsCase, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until, OWNER_ASKS_ADVERSARIAL, OWNER_ASKS_ALL, OWNER_ASKS_MATRIX  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, ProductThreadsCase, copy_code_dirs, scaffold_code, scaffold_hooks, wait_until, wait_product_threads, OWNER_ASKS_ADVERSARIAL, OWNER_ASKS_ALL, OWNER_ASKS_MATRIX  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import legacy_marks  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
@@ -440,7 +440,10 @@ class IdleLoopReadTest(ProductThreadsCase):
                 cpu, t0 = time.process_time(), time.perf_counter()
                 with ReadMeter() as m: getattr(b, loop)(_Stop(1))
             finally: tk.load = real
-            if k == 0: time.sleep(2.2); continue
+            if k == 0:
+                left = wait_product_threads()
+                self.assertEqual(left, [], '第 1 轮带起的本产品后台线程没结束')
+                time.sleep(2.2); continue
             out[0].append(m.bytes); out[1].append(time.perf_counter() - t0); out[2].append(time.process_time() - cpu); out[3].append(loads[0])
             if os.environ.get('YB_IDLE_TOP') and k == int(os.environ['YB_IDLE_TOP']): m.top_write(f'{tag} 第{k + 1}轮')
         if os.environ.get('YB_IDLE_REPORT'):
