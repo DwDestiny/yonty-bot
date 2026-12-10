@@ -27,19 +27,35 @@ def shell_has_bad_control(cmd):
     return any(unicodedata.category(ch) == "Cc" and ch not in ("\n", "\t") for ch in str(cmd or ""))
 
 
+def _upgrade_text_words(text):
+    return [w for w in re.split(r"[\s'\"`\\;&|(){}<>\[\],=]+", str(text or "")) if w]
+
+
+def _upgrade_text_hit(cmd, segments=()):
+    """整条命令文字里有没有同时出现以 tasks.py 结尾的词和 upgrade 词。
+    只看词形，不执行；引号、-c 字符串、heredoc 正文都在同一份命令文字里扫。能拆开时连 shell 拼起来的词也扫。"""
+    words = _upgrade_text_words(cmd)
+    for ws in segments or ():
+        for w in ws: words.extend(_upgrade_text_words(w))
+    return any(w.endswith("tasks.py") for w in words) and "upgrade" in words
+
+
 def tasks_upgrade_command(cmd):
     """命令里有没有直接调 tasks.py upgrade。按词判断：只有命令位置是 python/python3、参数里连着 tasks.py upgrade 才拦；
-    引号里整段提到这句话只是 echo、commit、grep 的参数，不是命令。切不开、命令名由变量或命令替换拼出，都按可能藏着升级命令失败关闭。
-    返回 direct/unknown/空串，调用方按原因给提示。"""
+    引号里整段提到这句话只是 echo、commit、grep 的参数，不是命令。切不开、命令名由变量或命令替换拼出时，
+    只有整条命令文字里同时出现以 tasks.py 结尾的词和 upgrade 词，才按可能升级拒绝。返回 direct/unknown/空串，调用方按原因给提示。"""
     try: segments = shell_word_segments(cmd)
-    except ValueError: return "unknown"
+    except ValueError: return "unknown" if _upgrade_text_hit(cmd) else ""
+    unknown = False
     for words in segments:
         if not words: continue
-        if "\0" in words[0] or "$" in words[0]: return "unknown"
+        if "\0" in words[0] or "$" in words[0]:
+            unknown = True
+            continue
         if os.path.basename(words[0]) not in ("python", "python3"): continue
         for i, w in enumerate(words[1:-1], 1):
             if os.path.basename(w) == "tasks.py" and words[i + 1] == "upgrade": return "direct"
-    return ""
+    return "unknown" if unknown and _upgrade_text_hit(cmd, segments) else ""
 
 
 def is_box_spec(sc):

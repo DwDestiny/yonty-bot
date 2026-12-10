@@ -377,11 +377,17 @@ class LocalUpgradeCommandTest(Base):
         self.assertEqual(self.upgrade_state(), {})
 
     def test_upgrade_hook_matches_command_words_not_quoted_text(self):
-        """护栏按词认升级命令：引号里整段提到它只是参数；命令替换、sh/bash -c、递归外壳和认不出的命令名照样拦。"""
+        """护栏按词认升级命令：引号里整段提到它只是参数；命令替换、sh/bash -c、递归外壳照样拦。命令名认不出或切不开时，只有文字里同时有 tasks.py 结尾词和 upgrade 词才拦。"""
         allow = [
             'echo "python3 tasks.py upgrade"',
             'git commit -m "docs: 写明 python3 tasks.py upgrade"',
             "grep -n 'tasks.py upgrade' docs/*.md",
+            'PY=python3; $PY -m pytest -q',
+            '"$CC" -o a a.c',
+            '$(which python3) foo.py',
+            'echo $HOME',
+            '"$EDITOR" notes.md',
+            "python3 -c 'print(1)",
         ]
         block = [
             'python3 tasks.py upgrade',
@@ -426,6 +432,10 @@ class LocalUpgradeCommandTest(Base):
             'systemd-run --user python3 tasks.py upgrade',
             'systemd-run --scope python3 tasks.py upgrade',
             'PYTHON=python3; $PYTHON tasks.py upgrade',
+            '$(which python3) tasks.py upgrade',
+            '"$PY" /x/tasks.py upgrade',
+            "$SH <<'EOF'\nrun tasks.py upgrade\nEOF",
+            "python3 tasks.py upgrade '",
             'echo `echo \\`python3 tasks.py upgrade\\``',
         ]
         for cmd in allow:
