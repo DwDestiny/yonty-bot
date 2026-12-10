@@ -353,7 +353,7 @@ function streamCard(elementId, text, title) {
     ...(title ? { header: { title: { tag: 'plain_text', content: title } } } : {}),
     body: {
       elements: [
-        { tag: 'markdown', element_id: elementId, content: text || '' },
+        { tag: 'markdown', element_id: elementId, content: text || '…' },
       ],
     },
   };
