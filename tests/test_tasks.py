@@ -230,15 +230,15 @@ with tk._Lock(os.path.join(tk.tdir(tid), '.lock')):
         with e.t.snapshot('task'):
             self.assertNotIn(x['id'], {t['id'] for t in e.t.round_tasks()}, '终态同步完下一轮不再跟着每轮走')
 
-    def test_peek_snapshot_does_not_consume_task_cursor(self):
-        """投递等辅助节拍直接调用时只照 task 游标看一眼，不移动它：终态任务的新变化仍留给 task_tick 处理。"""
+    def test_auxiliary_tick_uses_its_own_cursor_not_task_events_cursor(self):
+        """投递等辅助节拍直接调用时用 task.aux 游标：自己能少扫，又不替 task_tick 吃掉终态任务的新变化。"""
         e = Inst(self); x = e.task(title='终态有回报', status='done')
         with e.t.snapshot('task'): e.t.round_tasks()   # 第一轮把已有终态同步掉
         e.t.update(x['id'], _touch=False, wait_why='变了')
-        idx = e.t._task_index(); before = dict(idx.cursors)
-        with e.t.snapshot('task', consume=False):
-            self.assertIn(x['id'], {t['id'] for t in e.t.round_tasks()})
-        self.assertEqual(dict(idx.cursors), before, '看一眼不能吃掉 task 游标')
+        idx = e.t._task_index(); before = idx.cursors.get('task')
+        e.b.delivery_tick()
+        self.assertEqual(idx.cursors.get('task'), before, '辅助节拍不能吃掉 task 游标')
+        self.assertIn('task.aux', idx.cursors)
         with e.t.snapshot('task'):
             self.assertIn(x['id'], {t['id'] for t in e.t.round_tasks()}, 'task_tick 那一拍仍看得到这件终态任务的变化')
 

@@ -877,9 +877,9 @@ def start_locked(fn, lk):
 
 
 def outbox_tick():
-    """沙箱发件箱一拍。生产循环已经带快照；直接调用时自己补同一张，游标口径和 task_loop 一致。"""
+    """沙箱发件箱一拍。生产循环已经带快照；直接调用时用辅助节拍自己的游标，不能替 task_tick 吃掉任务事件。"""
     if tasks.in_round(): return _outbox_tick()
-    with tasks.snapshot("task", consume=False): return _outbox_tick()
+    with tasks.snapshot("task.aux"): return _outbox_tick()
 
 
 def _outbox_tick():
@@ -972,9 +972,9 @@ def wecom_sent(raw):
 
 
 def delivery_tick():
-    """投递一拍。生产循环已经带快照；直接调用时自己补同一张，游标口径和 task_loop 一致。"""
+    """投递一拍。生产循环已经带快照；直接调用时用辅助节拍自己的游标，不能替 task_tick 吃掉任务事件。"""
     if tasks.in_round(): return _delivery_tick()
-    with tasks.snapshot("task", consume=False): return _delivery_tick()
+    with tasks.snapshot("task.aux"): return _delivery_tick()
 
 
 def _delivery_tick():
@@ -1117,9 +1117,9 @@ def scope_tick():
 
 
 def v2_tick():
-    """任务服务后半拍。生产循环已经带快照；直接调用时自己补同一张，游标口径和 task_loop 一致。"""
+    """任务服务后半拍。生产循环已经带快照；直接调用时用辅助节拍自己的游标，不能替 task_tick 吃掉任务事件。"""
     if tasks.in_round(): return _v2_tick()
-    with tasks.snapshot("task", consume=False): return _v2_tick()
+    with tasks.snapshot("task.aux"): return _v2_tick()
 
 
 def _v2_tick():
