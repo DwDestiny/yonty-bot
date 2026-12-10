@@ -21,6 +21,7 @@
     "4.0.0": "守则“常用参数”和“事是项目里长期有人管的一块”两行改了说法，改过的 roles/项目经理.md（--thing 那一句改成 --line）也要自己合，不合的话项目经理还用老写法派活（照收，但不会交给成员）；换成自己工作流 skill 的，把 --thing 改成 --line，并加上“先定是线还是任务”这一步。",
     "5.0.0": "要等任务跑完才升。成员加了介绍、行为目标（升级时目标先写“（待补）”，在成员列表里标出来，请补上）；每个项目有一个主负责人（升级时按规则选定或新建，用 tasks.py project --do list 看）；项目没有主负责人就不开工；派活不写线的小活由服务建临时成员。升级前会把成员、会话、团队状态备份到 state/backup-5.0/，升级失败回滚时放回去。想用飞书底部的菜单，要到开发者后台自己配（添加机器人菜单，订阅事件 application.bot.menu_v6，五个事件标识 members、projects、todo、tasks、more，发布后约等 5 分钟生效），步骤见 docs/feishu-menu.md；不配也行，用斜杠命令一样能用。卡片里的按钮这版起统一排版，手机上按钮名不再被省略。主控守则瘦身到 9KB 以内：命令写法、任务回报收尾、同事派活等细则挪进 tasks.py docs 主控，守则里“长任务”“其他办事”“任务回报”“留下记录”几节没了，你改过这几节里某行的合不进，会在升级说明里列出来；主控用的是 agy 而合并后的提示仍超过 24KB 时，升级说明和 /status 会列出各节字节数，请精简最大的几节。主控聊天也带系统准则了。 新功能要用才配，不配不影响别的：自动评审合并请求要建“评审”成员、挂 GitHub 的 webhook 来源，并把 actions/_pr-review.json 复制成 pr-review.json 登记动作（docs/webhook.md）；Devin 云端会话要在配置的 tasks.agents.devin.cloud 里打开并列出能上云的仓库（docs/members.md）；/agents 看各家 Agent 程序的版本，/agents update 名字 更新。",
     "5.1.0": "守则改过的实例，模板里“办事的命令”那张查表合不进时不会自动去掉；要把主控换成 agy 的，按 /status 或换主控时回执里给的各节字节数精简守则（命令写法在 tasks.py docs 主控）。",
-    "5.2.0": "老实例的 agy 仍走 stream-json，想换 ACP 在 config.json 的 tasks.agents.agy 写 \"transport\": \"acp\"，改完重启服务；配置里智能体的 repos、roles 升级时自动删掉，权限改看成员范围。原来靠这两张名单挡住某家的，改用成员的权限范围，或在 config.json 的 tasks.agents 里把那家写成 false 关掉。"
+    "5.2.0": "老实例的 agy 仍走 stream-json，想换 ACP 在 config.json 的 tasks.agents.agy 写 \"transport\": \"acp\"，改完重启服务；配置里智能体的 repos、roles 升级时自动删掉，权限改看成员范围。原来靠这两张名单挡住某家的，改用成员的权限范围，或在 config.json 的 tasks.agents 里把那家写成 false 关掉。",
+    "5.5.0": "tasks.budget_factor 已删除：旧 config.json 里留着这项不影响启动，可手动删掉。普通任务没明写预算时检查点固定用 tasks.budget_default；负责人任务不设单任务检查点。tasks.model_policy.escalation_budget 新写法只写 xhigh_factor，旧写法里的 model 键不报错但不再参与计算。"
   }
 }

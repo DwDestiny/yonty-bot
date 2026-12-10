@@ -715,7 +715,7 @@ MODEL_POLICY = {"tiers": ({"model": "sonnet", "effort": "medium"}, {"model": "op
                 "craft": {"model": "opus", "effort": "medium", "keep_efforts": ("xhigh", "max")},   # 画面活的起步；写明这几档的不盖掉
                 "craft_skip_roles": (REVIEW,),   # 画面活起步不对这些角色用：照它自己写的走
                 "auto_up_skip_roles": (REVIEW,),   # 这些角色验证没过、被退回也不自动升档
-                "escalation_budget": {"model": "opus", "xhigh_factor": 2}}   # 升档时预算按这个模型估，升到 xhigh 再乘几
+                "escalation_budget": {"xhigh_factor": 2}}   # 升档时检查点按 budget_default 续一段，升到 xhigh 再乘几
 AUTO_ASSIGN_KEYS = ("candidates", "roles", "front_pattern", "risk_pattern", "risk_above", "infra_stop", "lead")   # tasks.auto_assign 的键；自动选读它是下一步，现在只校验形状
 
 def _is_num(x, low=None, high=None, integer=False):
@@ -794,9 +794,9 @@ def _policy_problems(cfg):
                     if not isinstance(c["keep_efforts"], list) or not c["keep_efforts"] or not all(e in EFFORTS for e in c["keep_efforts"]): bad(K + ".craft.keep_efforts", "efforts")
             if "escalation_budget" in mp:
                 e = mp["escalation_budget"]
-                if not isinstance(e, dict) or set(e) != {"model", "xhigh_factor"}: bad(K + ".escalation_budget", "keys", keys="model, xhigh_factor")
+                keys = set(e) if isinstance(e, dict) else set()
+                if not isinstance(e, dict) or keys not in ({"xhigh_factor"}, {"model", "xhigh_factor"}): bad(K + ".escalation_budget", "keys", keys="xhigh_factor")
                 else:
-                    if str(e["model"]).lower() not in models: bad(K + ".escalation_budget.model", "model", got=e["model"])
                     if not _is_num(e["xhigh_factor"]) or e["xhigh_factor"] <= 0: bad(K + ".escalation_budget.xhigh_factor", "number", want="positive", got=e["xhigh_factor"])
     aa = t.get("auto_assign")
     if "auto_assign" in t:

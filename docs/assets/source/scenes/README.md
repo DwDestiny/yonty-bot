@@ -33,7 +33,7 @@
 
 - 仓库：写仓库的绝对路径，也就是 `tasks.check_repo` 返回的路径。图里用占位路径 `/home/dev/work/shop`。
 - 模型“sonnet · 思考 medium”：有验证命令、在本机跑的开发活，服务先用这一档（`tasks.pick_model`）。
-- 检查点：同类任务最近 10 个的花费中位数乘 1.5（`tasks.budget_basis`）。同类记录不到 2 个时，用默认值 20。
+- 检查点：没人明确写预算时用 `tasks.budget_default`（默认 20）。负责人任务不设单任务检查点。
 - 24 小时：`approval_hours` 的默认值（`app/config.example.json`）。
 
 干活这段没有“开工”消息，因为项目经理按方案派的任务，开工和进展记在看板上，不在群里逐条发（`app/bridge.py`）。

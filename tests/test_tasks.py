@@ -2427,7 +2427,7 @@ class ModelPolicyTest(unittest.TestCase):
                          'auto_roles': ['', '开发'], 'cap': {'sonnet': 'high', 'opus': 'medium'},
                          'opus_start': {'allow_roles': ['评审'], 'fallback': {'model': 'sonnet', 'effort': 'high'}},
                          'craft': {'model': 'opus', 'effort': 'medium', 'keep_efforts': ['xhigh', 'max']}, 'craft_skip_roles': ['评审'], 'auto_up_skip_roles': ['评审'],
-                         'escalation_budget': {'model': 'opus', 'xhigh_factor': 2}})
+                         'escalation_budget': {'xhigh_factor': 2}})
         self.assertEqual(set(policy_module(self).MODEL_POLICY), set(ex['tasks']['model_policy']) - {'_说明'})   # 样例把每个键都列全，缺省值和代码里的一份相同
         for k in ('craft_skip_roles', 'auto_up_skip_roles'): self.assertEqual(list(policy_module(self).MODEL_POLICY[k]), ex['tasks']['model_policy'][k])
         doc = (TEMPLATES.parent / 'docs' / 'config.md').read_text(encoding='utf-8')
@@ -2462,7 +2462,7 @@ class ModelPolicyTest(unittest.TestCase):
         nan, inf = float('nan'), float('inf')
         key = 'tasks.model_policy.escalation_budget.xhigh_factor'
         for value in (nan, inf, -inf, -1, 0):
-            cfg = {'tasks': {'model_policy': {'escalation_budget': {'model': 'opus', 'xhigh_factor': value}}}}
+            cfg = {'tasks': {'model_policy': {'escalation_budget': {'xhigh_factor': value}}}}
             t = policy_module(self, lambda c: c['tasks'].update(cfg['tasks']))
             lines = t.policy_problem_lines(cfg)
             self.assertTrue(any(key in x and 'xhigh_factor' in x for x in lines), (value, lines))
@@ -2578,7 +2578,7 @@ class ModelPolicyTest(unittest.TestCase):
     def test_escalation_budget_follows_the_configured_factor(self):
         """升档到 xhigh 时预算按配置的倍数算；同类旧活的花费中位数不再压低它。"""
         def budgets(factor):
-            e = Inst(self, cfg_patch=None if factor is None else (lambda c: c['tasks'].update(model_policy={'escalation_budget': {'model': 'opus', 'xhigh_factor': factor}})))
+            e = Inst(self, cfg_patch=None if factor is None else (lambda c: c['tasks'].update(model_policy={'escalation_budget': {'xhigh_factor': factor}})))
             for cost in (1, 2): e.task(title='便宜的同类旧活', status='done', cost=cost, role='开发', model='opus')
             out = []
             for model in ('opus', 'sonnet'):   # opus medium 升到 xhigh；sonnet medium 升到 opus medium

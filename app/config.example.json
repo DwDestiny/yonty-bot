@@ -56,7 +56,7 @@
       "craft": {"model": "opus", "effort": "medium", "keep_efforts": ["xhigh", "max"]},
       "craft_skip_roles": ["评审"],
       "auto_up_skip_roles": ["评审"],
-      "escalation_budget": {"model": "opus", "xhigh_factor": 2}
+      "escalation_budget": {"xhigh_factor": 2}
     },
     "budget_default": 20,
     "quota_alert": {
