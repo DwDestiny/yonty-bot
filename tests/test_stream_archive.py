@@ -49,6 +49,7 @@ class TaskStreamArchiveTest(unittest.TestCase):
         facts_before = e.b.retro.facts(e.t.load(tid), e.t.events(tid), e.t.inbox_items(tid), logp, {})
         tail_before = e.t.stream_tail_usage(tid)
         row_before = self.board_row(e, tid)
+        mtime_before = e.t.stream_mtime(tid)
 
         self.assertTrue(e.t.stream_finalize(tid))
         self.assertFalse(os.path.exists(logp))
@@ -58,6 +59,7 @@ class TaskStreamArchiveTest(unittest.TestCase):
         self.assertEqual(facts_before, e.b.retro.facts(e.t.load(tid), e.t.events(tid), e.t.inbox_items(tid), logp, {}))
         self.assertEqual(tail_before, e.t.stream_tail_usage(tid))
         self.assertEqual(row_before, self.board_row(e, tid))
+        self.assertEqual(mtime_before, e.t.stream_mtime(tid), "压缩动作本身不能变成任务的最近动静")
 
     def test_killed_cost_estimate_is_identical_after_compression(self):
         e = Inst(self)

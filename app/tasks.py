@@ -702,9 +702,13 @@ def stream_display_path(tid):
 
 
 def stream_mtime(tid):
-    """运行日志最近一次写入时间；已压缩的看压缩包，再没有看摘要。"""
-    for p in stream_paths(tid):
-        if os.path.exists(p): return os.path.getmtime(p)
+    """运行日志最近一次写入时间。压缩时间不算任务动静：原文压缩后看摘要里存下的原文 mtime，摘要不在才看压缩包。"""
+    path, gzpath, spath = stream_paths(tid)
+    if os.path.exists(path): return os.path.getmtime(path)
+    if os.path.exists(spath):
+        rounds = stream_summary_read(tid).get("rounds") or []
+        if rounds: return rounds[-1].get("mtime") or 0
+    if os.path.exists(gzpath): return os.path.getmtime(gzpath)
     return 0
 
 
