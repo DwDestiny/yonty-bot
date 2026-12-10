@@ -288,6 +288,12 @@ def status_text(ev):
     try: out += tasks.members.agent_warnings(tasks._me())
     except Exception: br.log.exception("member agent warnings failed")
     if br.MENU_OFF["at"]: out.append(br.channels.card_ui().menu_off_line())   # 菜单事件没订阅：接收进程不再重连，告诉主人去订阅
+    try:
+        fs_cfg = br.CHANNELS.get(br.channels.FEISHU) or {}
+        gw_node = [r for r in br.feishu_gateway_missing() if r.get("cmd") == "node"]
+        if gw_node and fs_cfg.get("gateway_fallback") is not False:
+            out.append(tasks.tr("status.gateway_node_missing", missing=upg.deps_text(gw_node)))   # 不进待办，但 /status 不能又是哑巴：node 太旧时主人要知道网关为什么没用上
+    except Exception: br.log.exception("gateway node status failed")
     n = tasks.recent_errors(3600)
     out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")
     if br.TASKS_ON and not run:

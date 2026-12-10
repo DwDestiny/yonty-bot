@@ -85,7 +85,9 @@ class GatewayDeps(unittest.TestCase):
             b.tasks.agents._exe = lambda n, real=real_exe: str(node17) if n == 'node' else real(n)
             self.assertIn('node', [r['cmd'] for r in b.feishu_gateway_missing()])
             self.assertFalse(any('node' in x for x in b.need_list()), '能退回 lark-cli 时仍不进 /todo')
-            self.assertNotIn('缺系统依赖：node', b.status_text(e.ev('/status')))
+            status = b.status_text(e.ev('/status'))
+            self.assertNotIn('缺系统依赖：node', status)
+            self.assertIn('飞书共享网关没启用', status); self.assertIn('node', status)
             said = []
             old_say = b.owner_say
             b.owner_say = lambda text, *a, **kw: said.append(text) or True
