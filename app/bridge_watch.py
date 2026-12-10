@@ -795,6 +795,10 @@ def _task_tick():
                 tasks.decide("启动中断重排", task=tasks.ref(cur), why="记了正在启动，单元没起来，重新排队")
             elif cur["status"] == "running":   # 进程没了，也没写结果
                 tasks.charge_killed(n); tasks.update(n, status="lost", launching=False); tasks.event(n, "lost", tasks.lost_text(t))
+                if br.RELAY_ON and not paused:   # 服务自己写下的中断回报同一拍进 relay：不靠下一轮再扫到这件终态任务
+                    evs = tasks.events(n); idx = len(evs) - 1
+                    if idx >= 0 and evs[idx].get("kind") == "lost" and (n, idx) not in br.relaying:
+                        br.relaying.add((n, idx)); br.enqueue(br.origin_key(t), {"relay": True, "task": n, "idx": idx, "event": evs[idx]})
         elif st == "running" and t.get("exec") == "cloud" and t.get("cloud"):
             if now - br.cloud_polled.get(n, 0) > br.CLOUD_POLL_S:   # 查分支头，不花 token
                 br.cloud_polled[n] = now
