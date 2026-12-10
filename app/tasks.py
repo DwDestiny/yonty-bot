@@ -1144,8 +1144,7 @@ def tree_conf():
 def _workflow_default_builtin(project):
     """项目和实例都没写 workflow 时，需求树里按内置“版本负责人”当项目规矩；项目明写“无”不算没写。"""
     if not project: return False
-    try: e = members.pload(_me()).get(project) or {}
-    except Exception: return False
+    e = members.pload(_me()).get(project) or {}   # 读不成时它自己回空档案；别的错照常抛出
     if isinstance(e, dict) and "workflow" in e: return False
     raw = (_mod("team").conf(CFG) or {}).get("workflow")
     return raw is None or (isinstance(raw, str) and raw.strip() in ("", _mod("team").WF_DEFAULT))
@@ -1371,12 +1370,21 @@ def _context_relevant(t, root, chain):
     return bool(is_need_root(root) or root.get("tree_legacy") or t.get("redo_of") or t.get("id") != root.get("id") or chain.get("origin") or chain.get("adds"))
 
 
+def _read_json_rows(path):
+    """读一份 JSON 清单。读不成不静默：回 (空清单, 异常的名字)，由调用处记进决策日志。"""
+    try: rows, why = json.loads(fsio.read(path).decode("utf-8")), ""
+    except (OSError, ValueError) as e: rows, why = [], type(e).__name__
+    return (rows if isinstance(rows, list) else []), why
+
+
 def _rules_snap_rows(root):
+    """根目录的规矩快照。升级前建的根没有这份文件（那时没有快照），按空清单算；读不成回空清单并记决策日志。"""
     if not root: return []
-    try:
-        rows = json.loads(fsio.read(os.path.join(tdir(root["id"]), "rules-snap.json")).decode("utf-8"))
-    except (OSError, ValueError, KeyError): return []
-    return rows if isinstance(rows, list) else []
+    path = os.path.join(tdir(root["id"]), "rules-snap.json")
+    if not os.path.isfile(path): return []
+    rows, why = _read_json_rows(path)
+    if why: decide("rules_snapshot_unreadable", root=ref(root), why=why)
+    return rows
 
 
 def _rules_by_kind(rows):
@@ -1690,7 +1698,7 @@ def write_need_file(t):
         return path
     except Exception as e:
         decide("need_package_failed", task=ref(t), why=type(e).__name__)
-        return ""
+    return ""
 
 
 def need_file_text(t):
