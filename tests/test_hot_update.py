@@ -377,7 +377,7 @@ class LocalUpgradeCommandTest(Base):
         self.assertEqual(self.upgrade_state(), {})
 
     def test_upgrade_hook_matches_command_words_not_quoted_text(self):
-        """护栏按词认升级命令：引号里整段提到它只是参数；命令替换和 sh/bash -c 里真会执行的照样拦。"""
+        """护栏按词认升级命令：引号里整段提到它只是参数；命令替换、sh/bash -c、递归外壳和认不出的命令名照样拦。"""
         allow = [
             'echo "python3 tasks.py upgrade"',
             'git commit -m "docs: 写明 python3 tasks.py upgrade"',
@@ -390,6 +390,43 @@ class LocalUpgradeCommandTest(Base):
             "bash -o pipefail -lc 'python3 tasks.py upgrade'",
             'echo $(python3 tasks.py upgrade)',
             'sh -c "cd x && python3 tasks.py upgrade"',
+            "nohup bash -c 'python3 tasks.py upgrade' &",
+            "timeout 5 bash -c 'python3 tasks.py upgrade'",
+            "time bash -c 'python3 tasks.py upgrade'",
+            "env bash -c 'python3 tasks.py upgrade'",
+            "env -i bash -c 'python3 tasks.py upgrade'",
+            "sudo bash -c 'python3 tasks.py upgrade'",
+            "sudo -u ubuntu bash -c 'python3 tasks.py upgrade'",
+            "xargs bash -c 'python3 tasks.py upgrade'",
+            "ls | xargs bash -c 'python3 tasks.py upgrade'",
+            "nohup sh -c 'python3 tasks.py upgrade' &",
+            "timeout 10 sh -c 'cd x && python3 tasks.py upgrade'",
+            "eval bash -c 'python3 tasks.py upgrade'",
+            'nohup eval python3 tasks.py upgrade &',
+            'env eval python3 tasks.py upgrade',
+            'nohup nohup python3 tasks.py upgrade &',
+            'setsid python3 tasks.py upgrade',
+            'nice -n 5 python3 tasks.py upgrade',
+            'ionice -c 2 -n 4 python3 tasks.py upgrade',
+            'stdbuf -oL python3 tasks.py upgrade',
+            'chrt -f 10 python3 tasks.py upgrade',
+            'chrt -d -T 100 -P 200 -D 300 10 python3 tasks.py upgrade',
+            'taskset -c 0 python3 tasks.py upgrade',
+            "env -S 'python3 tasks.py upgrade'",
+            'env - python3 tasks.py upgrade',
+            'env FOO=bar python3 tasks.py upgrade',
+            "xargs -i bash -c 'python3 tasks.py upgrade'",
+            'systemd-run -u x python3 tasks.py upgrade',
+            'exec python3 tasks.py upgrade',
+            'command python3 tasks.py upgrade',
+            'builtin eval python3 tasks.py upgrade',
+            r'find . -maxdepth 0 -exec python3 tasks.py upgrade \;',
+            r'find . -maxdepth 0 -execdir python3 tasks.py upgrade \;',
+            'ssh localhost python3 tasks.py upgrade',
+            'systemd-run --user python3 tasks.py upgrade',
+            'systemd-run --scope python3 tasks.py upgrade',
+            'PYTHON=python3; $PYTHON tasks.py upgrade',
+            'echo `echo \\`python3 tasks.py upgrade\\``',
         ]
         for cmd in allow:
             with self.subTest(cmd=cmd, want='allow'):
@@ -400,6 +437,8 @@ class LocalUpgradeCommandTest(Base):
                 r = self.e.bash('scope_guard.py', cmd)
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertIn('沙箱不能升级服务', r.stderr)
+        r = self.e.bash('scope_guard.py', 'PYTHON=python3; $PYTHON tasks.py upgrade')
+        self.assertIn('命令名由变量', r.stderr)
 
 
 class UpgradeRetryTest(Base):
