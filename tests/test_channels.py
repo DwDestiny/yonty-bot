@@ -845,6 +845,25 @@ class FeishuGatewayTest(unittest.TestCase):
         self.assertEqual([('tok_bad', original)], updates, '核对不过的点击把卡片延时更新回原样')
         self.assertEqual([(A.MATE, '只有主人本人能批。')], notices)
 
+    def test_owner_clicking_a_stale_permission_card_is_told_it_is_stale_not_owner_only(self):
+        """主人点随机码已经换过的旧卡/已处理卡：不能再收到“只有主人本人能批”，要说明卡片失效。"""
+        e = Inst(self); b = e.b
+        fe = b.channels.get('feishu')
+        original = {'schema': '2.0', 'body': {'elements': [fe.card_btn('允许一次', {'perm': 'p1', 'c': 'once', 'n': 'old-nonce'}, 'primary')]}}
+        b.FEISHU_CARDS['om_card1'] = original
+        updates, notices = [], []
+        old_run, old_update, old_send = b.feishu_gateway_running, b.feishu_gateway_card_update, fe.send_user
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_card_update = lambda token, card: updates.append((token, card)) or True
+        fe.send_user = lambda user, text, key=None: notices.append((user, text)) or 'om_notice'
+        try:
+            b.card_handle({'channel': 'feishu', 'event_id': 'evt_stale', 'operator_id': OWNER, 'chat_id': 'oc_p', 'message_id': 'om_card1',
+                           'callback_token': 'tok_stale', 'action_value': json.dumps({'perm': 'p1', 'c': 'once', 'n': 'old-nonce'})})
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_card_update, fe.send_user = old_run, old_update, old_send
+        self.assertEqual([('tok_stale', original)], updates)
+        self.assertEqual([(OWNER, '这张审批卡已经失效，请用最新的审批卡。')], notices)
+
     def test_switch_clears_only_the_opposite_receiver_of_this_instance(self):
         e = Inst(self); b = e.b
         g = b._lark_post.__globals__

@@ -536,7 +536,7 @@ class FeishuChannel(Channel):
         self._say_chat(chat, self.host.tasks.tr("talk.enter", name=name))
 
     # ---------- 按钮回调 ----------
-    def _restore_perm_click(self, ev, x, who):
+    def _restore_perm_click(self, ev, x, who, stale=False):
         """没通过主人/随机码核对的权限点击：有回调 token 就把卡片延时更新回原样。延时更新接口不能带 toast，改用私聊文字告诉点的人。"""
         if ev.get("channel") != self.name or not ev.get("callback_token"): return
         mid = ev.get("message_id") or ""
@@ -544,7 +544,7 @@ class FeishuChannel(Channel):
         if original is None and x: original = self.perm_card(x)
         if original is not None and self.host.feishu_gateway_running():
             self.host.feishu_gateway_card_update(ev["callback_token"], copy.deepcopy(original))
-        try: self.send_user(who, self.host.tasks.tr("cardtoast.owner_only"))
+        try: self.send_user(who, self.host.tasks.tr("cardtoast.perm_stale" if stale else "cardtoast.owner_only"))
         except Exception: self.host.log.exception("permission click notice failed")
 
     def card_handle(self, ev):
@@ -563,7 +563,7 @@ class FeishuChannel(Channel):
             x = self.host.tasks._mod("perms").get(tk, str(v["perm"]))
             if who != owner_id or not x or not x.get("nonce") or v.get("n") != x["nonce"] or v.get("c") not in self.host.tasks._mod("perms").CHOICES:
                 self.host.log.warning("card click ignored: %s by %s", v.get("perm"), who[-6:])
-                self._restore_perm_click(ev, x, who)
+                self._restore_perm_click(ev, x, who, stale=who == owner_id)
                 return
             msg = self.host.perm_decide(x["id"], v["c"], self.host.OWNER_NAME)
             self.host.owner_post(ch.name, msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])

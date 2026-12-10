@@ -23,6 +23,7 @@ TEXT = {
     "cardtoast.agent_update": {"zh": "已开始更新", "en": "Update started"},
     "cardtoast.processing": {"zh": "已收到，正在处理", "en": "Received, processing"},
     "cardtoast.owner_only": {"zh": "只有主人本人能批。", "en": "Only the owner can approve this."},
+    "cardtoast.perm_stale": {"zh": "这张审批卡已经失效，请用最新的审批卡。", "en": "This approval card is out of date. Use the latest approval card."},
     "hook.no_event_consume": {"zh": "机器人规则：成员和任务不自己跑 lark-cli event consume / event _bus；用 bot 已经接好的消息、卡片、菜单和任务事件能力。", "en": "Bot rule: members and tasks must not run lark-cli event consume / event _bus; use the bot's built-in message, card, menu, and task-event capability."},
     "deps.node.why": {"zh": "飞书共享网关的运行时（缺了退回 lark-cli 传输，长连接和卡片同步应答不可用）", "en": "Runtime for the shared Lark gateway; when missing, the bot falls back to lark-cli transport and long connections plus synchronous card replies are unavailable"},
     "deps.node.install": {"zh": "装 Node 18+（见 docs/setup.md），再重跑 scaffold 让服务 PATH 带上 node", "en": "Install Node 18+ (see docs/setup.md), then rerun scaffold so the service PATH includes node"},
