@@ -385,7 +385,9 @@ def serve(run):
             except OSError:
                 pass
             fake_bin = os.environ.get('PATH', '').split(os.pathsep)[0]
-            fake_ok = fake_bin.startswith(str(e.home.parent)) and os.path.exists(os.path.join(fake_bin, 'claude'))
+            root = os.path.realpath(str(e.base)) + os.sep
+            claude = shutil.which('claude') or ''
+            fake_ok = os.path.realpath(fake_bin).startswith(root) and os.path.realpath(claude).startswith(root)
             return {'pid': os.getpid(), 'instance': str(e.inst), 'home': str(e.home), 'repo': str(e.repo),
                     'fake_bin': fake_bin, 'fake_ok': fake_ok, 'version': ver,
                     'config_off': cfg_off, 'sent': len(e.sent)}
