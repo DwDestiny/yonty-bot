@@ -33,9 +33,14 @@ def load(p, d=None):
         with open(p) as f: return json.load(f)
     except Exception: return d
 
+def lang():
+    i18n = _app_mod("i18n")
+    return i18n.language(load(os.path.join(INST, "config.json"), {}))
+
+
 def tr(key, **kw):
     i18n = _app_mod("i18n")
-    return i18n.tr(i18n.language(load(os.path.join(INST, "config.json"), {})), key, **kw)
+    return i18n.tr(lang(), key, **kw)
 
 def errtext(e):
     return str(e) or tr("upgrade.error_unknown")
@@ -63,9 +68,14 @@ def run_file(src, f):
         out.seek(0); r.stdout, r.stderr = out.read(), ""
     return r
 
+def smoke_missing(src):
+    """目标版缺哪些固定冒烟文件。缺一个就不能说冒烟组跑全了，调用方退回本机全量。"""
+    return [f for f in SMOKE_TESTS if not os.path.isfile(os.path.join(src, "tests", f))]
+
+
 def run_tests(src, files=None, progress=None):
     """每个测试文件一个进程，最多 3 个一起跑（单进程全量要 7 分钟）。第一遍没过的文件逐个单独重跑；重跑过的文件名记在 retried_green。
-    files 给定时只跑这组冒烟；名单里的文件在目标版不存在就略过，全都不在则退回全量。"""
+    files 给定时只跑这组文件；目标版缺不缺冒烟文件由调用方先判（缺一个就传 None 跑全量）。"""
     if files:
         fs = [f for f in files if os.path.isfile(os.path.join(src, "tests", f))]
     else: fs = []
@@ -232,10 +242,12 @@ def main():
     while time.time() < end:   # 全机同时只有一份重测试，跟任务的验证闸门取同一把锁；等 45 分钟还没有就不等了
         try: fcntl.flock(hf, fcntl.LOCK_EX | fcntl.LOCK_NB); break
         except OSError: time.sleep(5)
-    smoke = ci.get("state") == "green"
+    missing_smoke = smoke_missing(src) if ci.get("state") == "green" else []
+    smoke = ci.get("state") == "green" and not missing_smoke
     test_key, test_files = ("smoke_tests", list(SMOKE_TESTS)) if smoke else ("full_tests", None)
-    put_stage(test_key, to=ver, commit=new[:10], progress="", ci_state=ci.get("state"), ci_detail=ci.get("detail") or "", test_mode="smoke" if smoke else "full")
-    r = run_tests(src, files=test_files, progress=lambda done, total: put_stage(test_key, progress=f"{done}/{total}"))
+    note = tr("upgrade.smoke_missing", files=("、" if lang() == "zh" else ", ").join(missing_smoke)) if missing_smoke else ""
+    put_stage(test_key, to=ver, commit=new[:10], progress=note, ci_state=ci.get("state"), ci_detail=ci.get("detail") or "", test_mode="smoke" if smoke else "full", smoke_missing=missing_smoke)
+    r = run_tests(src, files=test_files, progress=lambda done, total: put_stage(test_key, progress=f"{done}/{total}" + (("（" + note + "）") if note else "")))
     put(test_files=r.test_files)
     hf.close()
     if r.returncode:

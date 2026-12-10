@@ -257,7 +257,7 @@ class LocalUpgradeCommandTest(Base):
 class UpgradeRetryTest(Base):
     """升级跑测试：第一遍红的文件单独重跑；重跑绿就继续，两遍都红才失败。"""
 
-    def make_case(self, body, ci=None):
+    def make_case(self, body, ci=None, omit_smoke=(), hook=None):
         base = self.e.base / 'upgrade-case'; src, origin = base / 'src', base / 'origin.git'
         A.git_repo(src, origin)
         g = lambda *a, cwd=src: subprocess.run(['git', *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
@@ -268,7 +268,7 @@ class UpgradeRetryTest(Base):
             p = src / path; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
         w('VERSION', '1.1.0\n'); w('UPGRADE.json', '{}\n'); w('app/deps.json', '[]\n')
         for smoke in up.SMOKE_TESTS:
-            w('tests/' + smoke, 'import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n')
+            if smoke not in omit_smoke: w('tests/' + smoke, 'import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n')
         w('scripts/scaffold.py',
           'import os, sys\nsrc = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n'
           'open(os.path.join(sys.argv[1], "gen.txt"), "w").write(open(os.path.join(src, "VERSION")).read())\n')
@@ -287,6 +287,7 @@ class UpgradeRetryTest(Base):
         f = Path(self.b.UPGRADE_FILE); f.parent.mkdir(exist_ok=True)
         origin = {'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'}
         f.write_text(json.dumps({'status': 'queued', 'token': 'tk', 'announced': True, 'origin': origin}))
+        if hook: hook(up)
         os.environ['FCB_UPGRADE_TOKEN'] = 'tk'
         try: up.main()
         finally: os.environ.pop('FCB_UPGRADE_TOKEN')
@@ -319,6 +320,24 @@ class UpgradeRetryTest(Base):
         self.assertEqual((s['status'], s['ci_state']), ('failed', 'red'), s)
         self.assertIn('CI 没有全绿', s['detail']); self.assertIn('check-run ci failure', s['detail'])
         self.assertFalse(marker.exists()); self.assertEqual(restarts, [])
+
+    def test_ci_green_but_smoke_file_missing_falls_back_to_full_local_tests(self):
+        seen = {}
+        def hook(up):
+            orig = up.run_tests
+            def wrap(src, files=None, progress=None):
+                seen['initial'] = up.load(up.F, {}).get('progress')
+                def pg(done, total):
+                    progress(done, total)
+                    seen.setdefault('callbacks', []).append(up.load(up.F, {}).get('progress'))
+                return orig(src, files, progress=pg)
+            up.run_tests = wrap
+        s, marker, restarts = self.make_case('        pass', ci={'state': 'green', 'detail': 'ci-ok success', 'source': 'ci'}, omit_smoke=('test_deps.py',), hook=hook)
+        self.assertEqual((s['status'], s['test_mode'], s['ci_state']), ('done', 'full', 'green'), s)
+        self.assertEqual(s.get('smoke_missing'), ['test_deps.py'])
+        self.assertIn('test_flaky.py', s['test_files']); self.assertEqual(marker.read_text(), '1'); self.assertEqual(restarts, ['svc'])
+        self.assertIn('冒烟名单缺 test_deps.py', seen.get('initial') or '', seen)
+        self.assertTrue(any('退回本机全量' in x and '/' in x for x in seen.get('callbacks') or []), seen)
 
     def test_ci_unknown_falls_back_to_full_local_tests(self):
         s, marker, restarts = self.make_case('        pass', ci={'state': 'unknown', 'detail': 'offline', 'source': 'none'})

@@ -293,6 +293,7 @@ TEXT = {
     "upgrade.ci_red": {"zh": "目标提交 {commit} 的 CI 没有全绿（{detail}），这次不升。修好 CI，或等这个提交带 v 标签的 Release 出来后再发 /upgrade。", "en": "CI for target commit {commit} is not green ({detail}), so the upgrade is stopped. Fix CI, or wait until this commit has a Release tagged with v, then send /upgrade again."},
     "upgrade.progress": {"zh": "升级中：{stage}{progress}", "en": "Upgrading: {stage}{progress}"},
     "upgrade.progress_waiting": {"zh": "升级还在“{stage}{progress}”，已经超过 5 分钟没有新进展；正在等这一步完成。", "en": "The upgrade is still at “{stage}{progress}” and has made no progress for over 5 minutes; it is waiting for this step to finish."},
+    "upgrade.smoke_missing": {"zh": "冒烟名单缺 {files}，退回本机全量", "en": "smoke test list is missing {files}; falling back to full local tests"},
     "upgrade.cli_report": {"zh": "本机命令行升级：{text}", "en": "Local command-line upgrade: {text}"},
     "upgrade.cli_usage": {"zh": "用法：python3 tasks.py upgrade（在实例所在机器、由实例属主 Unix 用户运行）", "en": "Usage: python3 tasks.py upgrade (run on the instance host as the Unix user that owns the instance)"},
     "upgrade.cli_owner_only": {"zh": "只有实例属主 Unix 用户能在实例所在机器运行 tasks.py upgrade。", "en": "Only the Unix user that owns the instance may run tasks.py upgrade on the instance host."},
