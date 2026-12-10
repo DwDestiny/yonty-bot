@@ -168,10 +168,12 @@ def feishu_gateway_running():
 
 
 def feishu_gateway_default_app():
-    apps = br.feishu_gateway_apps(log_errors=False)
-    names = [x["name"] for x in apps]
-    return ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("default_app") or ("main" if "main" in names else (names[0] if names else "")))
-
+    fs = br.CHANNELS.get(br.channels.FEISHU) or {}
+    entries = fs.get("apps")
+    if entries is None: entries = [{"name": "main"}]
+    if isinstance(entries, dict): entries = [entries]
+    names = [str(x.get("name") or ("main" if i == 0 else f"app{i + 1}")) for i, x in enumerate(entries if isinstance(entries, list) else []) if isinstance(x, dict)]
+    return fs.get("default_app") or ("main" if "main" in names else (names[0] if names else ""))
 
 
 def feishu_app_current():
