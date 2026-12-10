@@ -256,8 +256,10 @@ def auto_upgrade():
 
 
 def updates_kick():
-    """查更新、装更新在单独线程里，不挡任务检查。"""
-    if tasks.quota_paused() or not br.upd_run.acquire(blocking=False): return
+    """查更新、装更新在单独线程里，不挡任务检查。本来就是一个分钟级节拍：什么都没到点时不每 5 秒白起一个线程。"""
+    now = time.time()
+    if now - br.UPD_KICK < 60 or tasks.quota_paused() or not br.upd_run.acquire(blocking=False): return
+    br.UPD_KICK = now
     def go():
         try: updates.tick(dict(br.CFG.get("updates") or {}), br.META, br.idle_now, br.owner_say, br.auto_upgrade, decide=tasks.decide, quiet=br.quiet_now)
         except Exception: br.log.exception("updates tick failed")
@@ -843,7 +845,8 @@ def _task_tick():
             if alert: br.owner_dm(br.channels.name_in(t["origin"]), alert)
     cands.sort(key=lambda t: not t.get("quota_hold"))   # 额度停下的先接着干
     for t in tasks.admit(cands):   # 按资源放行（方案第 5 节），不再按固定并发数
-        if tasks.thing_busy(tasks.load(t["id"])) or tasks.member_busy(tasks.load(t["id"])) or team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM): continue
+        live = tasks.live_tasks()
+        if tasks.thing_busy(tasks.load(t["id"]), live) or tasks.member_busy(tasks.load(t["id"]), live) or team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM, live): continue
         if t.get("quota_hold"): tasks.update(t["id"], _touch=False, quota_hold=None)
         br.log.info("task #%s launch turn %s", t["id"], t.get("turn", 0) + 1)
         tasks.launch(t["id"])

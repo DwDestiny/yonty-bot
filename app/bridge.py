@@ -452,6 +452,7 @@ MR_URL = re.compile(r"https?://[^\s)）]+/(?:pull|merge_requests|change)/\d+")
 BOARD = None
 BOARD_ROWS, BOARD_LABEL_N = None, None   # 看板行缓存：bridge_channels.board_rows 按任务索引增量维护
 STALL_SCAN = 0.0   # 停滞兜底上一次全量扫描时间（bridge_watch.stall_tick 低频用）
+UPD_KICK = 0.0   # 更新检查上一次起线程时间（bridge_watch.updates_kick 一分钟一次）
 
 
 def main():
