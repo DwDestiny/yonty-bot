@@ -130,16 +130,20 @@ def _upgrade_pid_same(pid, probe):
 def _upgrade_conn_open(conn):
     """对端还连着才算数。EOF/半关都按断开；没数据可读的 BlockingIOError/TimeoutError 是连接还开着。
     对端可以多塞几个字节再关：只偷看第一个字节会错以为还连着，所以把积压在前的数据读掉找 EOF；
-    读 16 次还有数据不像一个等回执的正常客户端，也按断开。"""
-    try:
-        for _ in range(16):
-            ready, _w, _x = select.select([conn], [], [], 0)
-            if not ready: return True
-            try: data = conn.recv(65536, getattr(socket, "MSG_DONTWAIT", 0))
-            except (BlockingIOError, TimeoutError): return True
-            if not data: return False
-        return False
-    except (OSError, ValueError): return False
+    读 16 次还有数据不像一个等回执的正常客户端，也按断开。套接字本身的核对错误原样上抛，调用方把原因写进拒绝回执。"""
+    for _ in range(16):
+        ready, _w, _x = select.select([conn], [], [], 0)
+        if not ready: return True
+        try: data = conn.recv(65536, getattr(socket, "MSG_DONTWAIT", 0))
+        except (BlockingIOError, TimeoutError): return True
+        if not data: return False
+    return False
+
+
+def _upgrade_conn_open_or_reason(conn):
+    """连接核对结果和核对异常原因；异常按认不出身份处理，但原因必须带到回执，不换成一个无话可说的 False。"""
+    try: return _upgrade_conn_open(conn), ""
+    except (OSError, ValueError) as e: return False, f"{type(e).__name__}: {e}"
 
 
 def _upgrade_resolve(pid, probe, me=None):
@@ -159,16 +163,22 @@ def upgrade_local(pid, me, probe=None, conn=None):
     if not pid or os.getuid() != owner_uid: return {"err": tasks.tr("upgrade.cli_owner_only")}
     probe = dict(probe) if probe and probe.get("pid") == pid else br.upgrade_probe(pid)
     probe = _upgrade_resolve(pid, probe, me)
-    reason = _upgrade_probe_reason(probe)
-    if not reason:
-        if conn is not None and not _upgrade_conn_open(conn): reason = "unknown"
-        elif not _upgrade_pid_same(pid, probe): reason = "unknown"
+    reason, detail = _upgrade_probe_reason(probe), ""
+    if not reason and conn is not None:
+        open_, detail = _upgrade_conn_open_or_reason(conn)
+        if not open_: reason = "unknown"
+    if not reason and not _upgrade_pid_same(pid, probe): reason = "unknown"
     if not reason:
         cur = _upgrade_resolve(pid, br.upgrade_probe(pid), me)
         reason = "unknown" if cur.get("start") != probe.get("start") else _upgrade_probe_reason(cur)
-    if not reason and conn is not None and not _upgrade_conn_open(conn): reason = "unknown"
+    if not reason and conn is not None:
+        open_, detail = _upgrade_conn_open_or_reason(conn)
+        if not open_: reason = "unknown"
     if reason == "sandbox": return {"err": tasks.tr("upgrade.cli_sandbox")}
-    if reason: return {"err": tasks.tr("upgrade.cli_unknown")}
+    if reason:
+        text = tasks.tr("upgrade.cli_unknown")
+        if detail: text += "\n" + tasks.tr("upgrade.cli_unknown_detail", detail=detail)
+        return {"err": text}
     ev = dict(br.owner_origin(), sender_id=br.OWNER_OPEN_ID)
     ok, msg = br.upgrade_launch(ev, "cli")
     return {"ok": msg} if ok else {"err": msg}

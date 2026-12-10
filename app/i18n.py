@@ -299,6 +299,7 @@ TEXT = {
     "upgrade.cli_owner_only": {"zh": "只有实例属主 Unix 用户能在实例所在机器运行 tasks.py upgrade。", "en": "Only the Unix user that owns the instance may run tasks.py upgrade on the instance host."},
     "upgrade.cli_sandbox": {"zh": "成员和任务的沙箱不能升级服务。要升级实例，由实例属主在本机终端运行 python3 <实例>/tasks.py upgrade。", "en": "Member and task sandboxes cannot upgrade the service. To upgrade the instance, the instance owner must run python3 <instance>/tasks.py upgrade in a host terminal."},
     "upgrade.cli_unknown": {"zh": "服务认不出这个命令行进程，或它没等回执就断开了：升级请求已拒绝。请在实例所在机器的终端运行 python3 <实例>/tasks.py upgrade，并等命令返回。", "en": "The service could not identify this command-line process, or it disconnected before the receipt; the upgrade request was refused. Run python3 <instance>/tasks.py upgrade in a host terminal and wait for the command to return."},
+    "upgrade.cli_unknown_detail": {"zh": "连接核对失败：{detail}", "en": "The connection check failed: {detail}"},
     "upgrade.cli_service_down": {"zh": "服务没在跑，没收下升级请求；先启动服务，再运行 tasks.py upgrade。", "en": "The service is not running, so the upgrade request was not accepted; start the service, then run tasks.py upgrade again."},
     "upgrade.cli_accepted": {"zh": "升级请求已收下。", "en": "The upgrade request was accepted."},
     "upgrade.tests_failed": {

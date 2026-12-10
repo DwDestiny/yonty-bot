@@ -4,7 +4,7 @@ Input:  test_accept_flow 的临时实例（Claude、systemd 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import importlib.util, json, os, subprocess, sys, threading, time, unittest, uuid
+import importlib.util, json, os, socket, subprocess, sys, threading, time, unittest, uuid
 from unittest import mock
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -261,6 +261,20 @@ class LocalUpgradeCommandTest(Base):
                     if f and not f.closed: f.close()
         self.assertEqual(p.returncode, 0, err)
         self.assertEqual(launched, [])
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_connection_check_error_is_refused_with_reason(self):
+        """连接核对本身出错也失败关闭，但回执必须带核对失败的原因，不能只剩一句认不出身份。"""
+        left, right = socket.socketpair()
+        try:
+            left.close()
+            out = self.b.upgrade_local(os.getpid(), None, conn=left)
+        finally:
+            right.close()
+        err = out.get('err', '')
+        self.assertIn('服务认不出这个命令行进程', err)
+        self.assertIn('连接核对失败', err)
+        self.assertIn('ValueError', err)
         self.assertEqual(self.upgrade_state(), {})
 
     def test_slow_unit_show_in_one_connection_does_not_block_next_connection(self):
