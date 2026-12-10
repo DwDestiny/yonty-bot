@@ -98,6 +98,25 @@ class TaskStreamArchiveTest(unittest.TestCase):
         gz = os.path.join(e.t.tdir(tid), "stream.log.gz")
         self.assertEqual(gzip.decompress(Path(gz).read_bytes()), first + second)
 
+    def test_identical_redo_logs_are_still_two_rounds(self):
+        e = Inst(self)
+        x = e.task(title="相同日志重做")
+        tid = x["id"]
+        objs = [result(1000, 0.1)]
+        first = self.write_stream(e, tid, objs)
+        os.utime(os.path.join(e.t.tdir(tid), "stream.log"), (1000000000, 1000000000))
+        e.t.update(tid, status="done")
+        self.assertTrue(e.t.stream_finalize(tid))
+        e.t.update(tid, status="approved"); e.t.update(tid, status="running")
+        second = self.write_stream(e, tid, objs)
+        self.assertEqual(first, second)
+        os.utime(os.path.join(e.t.tdir(tid), "stream.log"), (1000000100, 1000000100))
+        e.t.update(tid, status="done")
+        self.assertTrue(e.t.stream_finalize(tid))
+        s = e.t.stream_summary_read(tid)
+        self.assertEqual(len(s["rounds"]), 2)
+        self.assertEqual(s["results"], [[1000, 0.1], [1000, 0.1]])
+
     def test_expired_gzip_is_removed_but_summary_stays(self):
         e = Inst(self)
         x = e.task(title="过期清理")

@@ -647,9 +647,14 @@ def stream_summary_read(tid):
     return s if isinstance(s, dict) else {}
 
 
+def _stream_round_key(x):
+    """同一轮原文的幂等键：内容、大小和原文 mtime。两轮内容完全一样但时间不同仍是两轮。"""
+    return (x.get("sha256"), x.get("bytes"), x.get("mtime"))
+
+
 def _stream_merged(old, rec):
     rounds = [x for x in (old.get("rounds") or []) if isinstance(x, dict)]
-    if rec["sha256"] not in {x.get("sha256") for x in rounds}: rounds.append(rec)
+    if _stream_round_key(rec) not in {_stream_round_key(x) for x in rounds}: rounds.append(rec)
     results, killed = [], {}
     for x in rounds:
         xs = x.get("results") or []
@@ -669,7 +674,7 @@ def stream_finalize(tid):
     if not os.path.exists(path): return False
     old = stream_summary_read(tid)
     rec = stream_scan(path)
-    have = rec["sha256"] in {x.get("sha256") for x in old.get("rounds") or []}
+    have = _stream_round_key(rec) in {_stream_round_key(x) for x in old.get("rounds") or []}
     if not (have and os.path.exists(gzpath)):
         old_gz = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
         with open(path, "rb") as src, fsio.atomic_writer(gzpath, binary=True) as dst:
