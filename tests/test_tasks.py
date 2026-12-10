@@ -230,6 +230,18 @@ with tk._Lock(os.path.join(tk.tdir(tid), '.lock')):
         with e.t.snapshot('task'):
             self.assertNotIn(x['id'], {t['id'] for t in e.t.round_tasks()}, '终态同步完下一轮不再跟着每轮走')
 
+    def test_peek_snapshot_does_not_consume_task_cursor(self):
+        """投递等辅助节拍直接调用时只照 task 游标看一眼，不移动它：终态任务的新变化仍留给 task_tick 处理。"""
+        e = Inst(self); x = e.task(title='终态有回报', status='done')
+        with e.t.snapshot('task'): e.t.round_tasks()   # 第一轮把已有终态同步掉
+        e.t.update(x['id'], _touch=False, wait_why='变了')
+        idx = e.t._task_index(); before = dict(idx.cursors)
+        with e.t.snapshot('task', consume=False):
+            self.assertIn(x['id'], {t['id'] for t in e.t.round_tasks()})
+        self.assertEqual(dict(idx.cursors), before, '看一眼不能吃掉 task 游标')
+        with e.t.snapshot('task'):
+            self.assertIn(x['id'], {t['id'] for t in e.t.round_tasks()}, 'task_tick 那一拍仍看得到这件终态任务的变化')
+
     def test_index_changes_prune_with_the_cursors_that_exist(self):
         """没开飞书任务同步的实例只有 task 游标：改动账按已有游标裁剪，不空等 ftask，轮次多了不一直涨。"""
         e = Inst(self); x = e.task(status='running')
