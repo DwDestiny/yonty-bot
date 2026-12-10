@@ -72,15 +72,30 @@ def owner_home():
 
 def origin_place(o, task=None):
     """一条记录的 origin（任务的回报去处）取齐全的渠道、聊天、私聊还是群。读 origin 的地方都从这里取，不抛 KeyError。
-    缺字段的按主人私聊补齐并记一条决策（成员之间交话没带聊天、升级前没记来源的定时和触发器）；齐全的原样给回，不记。
-    渠道和私聊还是群都记了的算齐全：私聊的聊天 ID 可以空着（服务替主人私聊的形状，发的时候按主人找私聊）。"""
+    没有可投递的去处（聊天、会话键、可引用的消息都没有）按主人私聊补齐并记一条决策；只记得部分的去处保留着，缺渠道照老规矩补飞书，
+    会话键里写明渠道和私聊还是群的照键补。齐全的原样给回，不记。"""
     if not isinstance(o, dict): o = {}
-    miss = [k for k in ("channel", "chat_type") if not o.get(k)]
-    if not miss: return o
     home = owner_home()
-    if o.get("chat_type"): filled = dict(o, channel=home["channel"])   # 只缺渠道
-    elif o.get("chat_id") or o.get("key"): filled = dict(o, channel=home["channel"], chat_type="p2p")   # 记了聊天、没记私聊还是群
-    else: filled = dict(o, **home)   # 没记私聊还是群、也没记聊天（线上那种只有渠道的）：整个按主人私聊
+    key = o.get("key") or ""
+    ps = key.split(":") if key else []
+    prefix = ""
+    if ps and ps[0] in ("wx", "fake"): prefix, ps = ps[0], ps[1:]
+    key_channel = {"wx": "wecom", "fake": "fake"}.get(prefix, DEFAULT_CHANNEL)
+    key_type = {"p2p": "p2p", "grp": "group"}.get(ps[0] if ps else "", "")
+    routed = bool(o.get("chat_id") or key or o.get("message_id"))
+    owner_shape = not routed and o.get("channel") == home.get("channel") and o.get("chat_type") == "p2p"
+    if owner_shape and (o.get("chat_id") or not home.get("chat_id")): return o   # 服务替主人私聊的形状：飞书空着也能按主人发
+    miss = [k for k in ("channel", "chat_type") if not o.get(k)]
+    if owner_shape:
+        filled, miss = dict(o, chat_id=home["chat_id"]), ["chat_id"]   # 企微私聊的聊天 ID 就是主人 ID，空着发不出去
+    elif not miss and routed: return o
+    elif not routed:
+        filled = dict(o, **home)   # 没有可投递的去处（线上那种只有渠道的）：整个按主人私聊
+        if not o.get("chat_id"): miss.append("chat_id")
+    else:
+        filled = dict(o)
+        if not filled.get("channel"): filled["channel"] = key_channel if key else DEFAULT_CHANNEL   # 没写渠道照老规矩是飞书；键带 wx:/fake: 前缀的照键
+        if not filled.get("chat_type"): filled["chat_type"] = key_type or "p2p"
     mark = ((task or {}).get("id"), tuple(miss))
     if mark not in _ORIGIN_TOLD:
         _ORIGIN_TOLD.add(mark)

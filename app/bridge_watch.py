@@ -518,7 +518,7 @@ def plan_sync(now):
             if st in ("failed", "lost"): lines[-1] += "，" + br.short(next((e["text"] for e in reversed(evs) if e["kind"] == st), "").split("\n")[0], 100)
         if br.in_feishu_task(t): lines = []
         if lines or sig != seen["sig"] or len(evs) != seen["n"]:
-            o = t["origin"]; groups.setdefault((br.channels.name_in(o), br.origin_chat(o)), []).append((t, lines, {"sig": sig, "n": len(evs)}))
+            o = tasks.origin_place(t.get("origin"), t); groups.setdefault((br.channels.name_in(o), br.origin_chat(o)), []).append((t, lines, {"sig": sig, "n": len(evs)}))
     for k, g in groups.items():
         lines = [tasks.gate.SECRET_RE.sub(r"\1***", l) for _, ls, _ in g for l in ls]
         if lines:
@@ -580,7 +580,7 @@ def task_tick():
             if not ok and fails < 20:   # 没发出去：下一轮重试（幂等键不变，飞书不会重复）
                 tasks.update(n, post_fail=fails); break
             if not ok: br.log.error("task #%s event %s dropped after 20 tries", n, t.get("posted", 0))
-            if not ok: br.drop_tell_owner(t, e)   # 至少送到一次：丢弃前原样发到主人私聊
+            if not ok: br.drop_tell_owner(t, e, idx=idx)   # 至少送到一次：丢弃前原样发到主人私聊
             t = tasks.update(n, posted=t.get("posted", 0) + 1, last_post=now, post_fail=0)   # 发完才记，重启后不丢不重
         st = t["status"]
         if st == "pending" and now - t["created"] > br.APPROVAL_S and not t.get("perm"):   # 4.1 起有权限请求的由 perm_tick 管超时
@@ -711,7 +711,7 @@ def owner_only(r, t):
 
 
 def asked_by(t):
-    o = t["origin"]
+    o = tasks.origin_place(t.get("origin"), t)
     where = br.channels.label(o.get("channel")) + ("私聊" if o.get("chat_type") == "p2p" else "群里")
     return " ".join(f"{t['requester']['name']} 在{where}派的任务 {tasks.ref(t)}《{t['title']}》".split()) + "：\n"
 

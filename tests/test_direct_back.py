@@ -271,19 +271,43 @@ class DeliverTest(Base):
         self.assertIn(f"{self.t.ref(old)} 挂了：x\nBOOM-2", txt); self.assertNotIn('<at', txt, '私聊不 @ 人')
         self.assertTrue(self.b.origin_key(old).startswith('p2p:')); self.assertTrue(self.b.owner_dm_task(dict(old, requester={'owner': True})))
         rows = [d for d in self.e.decisions()[n0:] if d['kind'] == '来源缺字段']
-        self.assertEqual([(d.get('task'), d['why']) for d in rows], [(self.t.ref(old), '任务的来源缺 chat_type，按主人私聊处理')])
+        self.assertEqual([(d.get('task'), d['why']) for d in rows], [(self.t.ref(old), '任务的来源缺 chat_type、chat_id，按主人私聊处理')])
         self.assertIs(self.t.origin_place(self.seed['origin']), self.seed['origin']); self.assertEqual(len(self.e.decisions()), n0 + 1, '齐全的不记')
         bare = self.e.task(origin={})
         self.assertEqual(self.t.origin_place(bare['origin'], bare)['channel'], self.b.owner_origin()['channel'], '什么都没记的整个按主人私聊')
+        n1 = len(self.e.sent)
+        self.b.task_say(old, 'BOOM-SAY-1', 'boomsay1')
+        self.assertTrue([x for x in self.e.sent[n1:] if 'BOOM-SAY-1' in str(x) and '--user-id' in str(x)], 'task_say 也走补全后的来源：' + repr(self.e.sent[n1:]))
+
+    def test_origin_place_keeps_partial_chat_defaults_and_reads_key_shape(self):
+        """部分字段还在的来源不整个改成主人私聊：缺渠道照老规矩补飞书；会话键写了 wx/fake 和 grp/p2p 的照键补。服务替主人私聊的企微形状补出主人 ID。"""
+        old_home = self.t.HOME
+        self.t.HOME = lambda: {'channel': 'wecom', 'chat_id': 'boss', 'chat_type': 'p2p', 'message_id': ''}
+        self.addCleanup(setattr, self.t, 'HOME', old_home)
+        grp = self.t.origin_place({'chat_id': 'oc_g', 'chat_type': 'group'})
+        self.assertEqual((grp['channel'], grp['chat_type'], grp['chat_id']), ('feishu', 'group', 'oc_g'), '缺渠道但有聊天：照老规矩还是飞书，不改成主人现在的渠道')
+        wx = self.t.origin_place({'key': 'wx:grp:g1'})
+        self.assertEqual((wx['channel'], wx['chat_type']), ('wecom', 'group'))
+        grp2 = self.t.origin_place({'key': 'grp:oc_g'})
+        self.assertEqual((grp2['channel'], grp2['chat_type']), ('feishu', 'group'))
+        home = self.t.origin_place({'channel': 'wecom', 'chat_type': 'p2p'})
+        self.assertEqual(home['chat_id'], 'boss', '企微私聊的聊天 ID 就是主人 ID，空着发不出去')
 
     def test_an_event_dropped_after_20_tries_is_sent_to_the_owner_private_chat_once(self):
-        """来源会话发不出去、重试到头的一条：丢弃前原样发到主人私聊一次，并记一条决策（2026-12-10 线上：失败通知发不出去，重试 20 次后直接丢了）。"""
+        """来源会话发不出去、重试到头的一条：丢弃前原样发到主人私聊一次，并记一条决策（2026-12-10 线上：失败通知发不出去，重试 20 次后直接丢了）。
+        同一任务后面又有事件发不出去，幂等键不能撞上前一条：渠道的幂等去重不能把它吞掉。"""
         t = self.e.task(); self.t.update(t['id'], _touch=False, post_fail=19)
         with unittest.mock.patch.object(self.b, 'task_say', lambda *a: False):
             self.b.relay_post(self.t.load(t['id']), 0, f"{self.t.ref(t)} REF-DROP-1")
-        self.assertEqual(self.t.load(t['id'])['posted'], 1, '转给主人以后不再重试')
-        self.assertEqual([d['kind'] for d in self.e.decisions() if d.get('task') == self.t.ref(t)], ['来源会话发不出去，丢弃前转主人私聊'])
-        self.assertEqual([1 for c in self.e.sent if 'REF-DROP-1' in str(c) and '--user-id' in str(c)], [1], self.e.out()[-600:])
+            self.assertEqual(self.t.load(t['id'])['posted'], 1, '转给主人以后不再重试')
+            self.t.update(t['id'], _touch=False, post_fail=19)
+            self.b.relay_post(self.t.load(t['id']), 1, f"{self.t.ref(t)} REF-DROP-2")
+        self.assertEqual([d['kind'] for d in self.e.decisions() if d.get('task') == self.t.ref(t)], ['来源会话发不出去，丢弃前转主人私聊'] * 2)
+        drops = [c for c in self.e.sent if 'REF-DROP' in str(c) and '--user-id' in str(c)]
+        self.assertEqual(len(drops), 2, self.e.out()[-600:])
+        keys = [json.loads(c[1])[json.loads(c[1]).index('--idempotency-key') + 1] for c in drops]
+        self.assertEqual(len(set(keys)), 2, keys)
+        self.assertTrue(any(k.endswith('drop0') for k in keys) and any(k.endswith('drop1') for k in keys), keys)
 
     def test_mailbox_is_read_into_next_start_once(self):
         """留言箱里没读过的留言，在成员下一次开工的第一段提示里带上，带过就标已读，再开工不重复（规格 12.10）；别的成员的留言不串。"""

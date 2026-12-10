@@ -434,7 +434,7 @@ def task_relay(ev):
                 s = br.get_session(key)
                 briefed = n in (s.get("briefed") or [])
                 result = br.run_claude(key, s, br.relay_prompt(t, e, briefed), owner, owner and br.owner_dm_task(t),
-                                    br.origin_chat(t["origin"]), quiet=True, on_extra=more, idem=f"t{n}e{idx}")
+                                    br.origin_chat(tasks.origin_place(t.get("origin"), t)), quiet=True, on_extra=more, idem=f"t{n}e{idx}")
         except br.QuotaOut: return   # 没办，留着；恢复后再回报
         except Exception:
             br.log.exception("task #%s relay claude failed", n)
@@ -481,7 +481,7 @@ def relay_post(t, idx, text):
     if not ok and fails < 20:            # 没发出去：存好主控的话，下一轮只重发
         tasks.update(n, post_fail=fails, relay_pending={"idx": idx, "text": text}); return
     if not ok: br.log.error("task #%s relay %s dropped after 20 tries", n, idx)
-    if not ok: br.drop_tell_owner(t, None, text)   # 至少送到一次：丢弃前原样发到主人私聊
+    if not ok: br.drop_tell_owner(t, None, text, idx=idx)   # 至少送到一次：丢弃前原样发到主人私聊
     tasks.update(n, posted=idx + 1, last_post=time.time(), post_fail=0, relay_pending=None)
 
 

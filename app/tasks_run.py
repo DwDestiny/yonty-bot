@@ -161,7 +161,7 @@ def compact_task(tid, head=False):
     try:
         if t["status"] not in (("waiting", "failed", "done") if head else ("waiting", "failed")) or not t.get("session_started") or not tk.agent_of(t).compact: return
         cmd = tk.session_cmd(t) + ["--output-format", "json", "--resume", t["session_id"]]
-        o = t["origin"]
+        o = tk.origin_place(t.get("origin"), t)
         box = tk.sandbox(t)   # 定时运行的会话压缩也在沙箱里：Claude 一启动就会在工作树里跑 git、读项目设置
         if box is None: tk.decide("没压缩", task=tk.ref(t), why=f"沙箱没搭成：{tk.box_why(t)}"); return
         env = tk.run_env(t) if t.get("schedule") else tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, tid)
@@ -522,7 +522,7 @@ def run_accept(tid):
               + (f"派活时定的验证命令：{t['verify']}。\n" if t.get("verify") else "")
               + f"\n你的角色：{r['name']}。\n{r['body']}\n\n任务书：\n{t['brief']}")
     cmd = ag.accept_command(tk._me(), a, sid, max(0.5, (t.get("budget") or tk.T["budget_default"]) * 0.3))
-    o = t["origin"]
+    o = tk.origin_place(t.get("origin"), t)
     env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, tid)
     final = None
     with fsio.opened(os.path.join(tk.tdir(tid), "stream.log")) as raw:
@@ -802,7 +802,7 @@ def _mod_team():
 
 def run_env(t):
     """任务这一轮的环境：钩子按它判断。定时任务的一次运行按同事权限跑，范围文件交给钩子和沙箱（方案 6.6）。"""
-    o = t["origin"]
+    o = tk.origin_place(t.get("origin"), t)
     env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, t["id"])
     if tk.agent_of(t).boxed: env.update(tk.agent_of(t).env(tk._me(), t))
     if tk.agent_of(t).name != "claude": env["YB_HARNESS"] = tk.agent_of(t).name   # 钩子按这家的原生工具映射表判；Claude 不写，保持默认成员原行为
@@ -928,7 +928,7 @@ def _run(tid):
     if not agents.task_pin(t, ag0) and (pin := agents.pin_path(ag0)): t = tk.update(tid, prog={"agent": ag0.name, "path": pin})
     if tk.agent_of(t).name == "devin" and "dcloud" not in t and not t.get("session_started"): t = tk.dcloud_start(tid)   # Devin 云端会话（9.1）：第一次开工时定，以后每轮都认；要在下面写空范围之前定，不然带范围的活认不出来
     tk._mod_team()   # 一轮要用的代码开工时就读进来：跑着的时候服务换了版本，这一轮还用自己这份
-    o = t["origin"]
+    o = tk.origin_place(t.get("origin"), t)
     try:
         budget = t.get("budget") or tk.T["budget_default"]
         if t.get("checkpoint") and (t.get("cost") or 0) >= budget:   # 停在检查点、没人加预算就又被拉起来：再交回主控

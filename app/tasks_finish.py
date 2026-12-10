@@ -25,7 +25,7 @@ def guard_check(cmd, t):
     hooks = data.get("hooks") if isinstance(data, dict) else {}
     groups = hooks.get("PreToolUse") if isinstance(hooks, dict) else []
     if not isinstance(groups, list): groups = []
-    o = t["origin"]
+    o = tk.origin_place(t.get("origin"), t)
     env = tk.hook_env(owner, False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, t["id"])
     data = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": t["worktree"]})
     ran = False

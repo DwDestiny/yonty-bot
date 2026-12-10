@@ -86,7 +86,7 @@ def rules_refusal(agent, who, use=False):
 def task_say(t, text, key):
     """往任务的原会话发一条，怎么发由来源渠道定（app/channels/）：飞书引用派活的那条消息，企微推到原会话；
     主控代建的定时任务、触发器没有可引用的消息（5.0.1），按聊天发，连聊天都没有就私聊主人。假 IM 实例里 host.reply 已整进程转进假传输。"""
-    o = t["origin"]
+    o = tasks.origin_place(t.get("origin"), t)
     return br.channels.of(o).to_origin(o, br.origin_chat(o), text, key)
 
 
@@ -98,14 +98,16 @@ def owner_origin():
     return {"channel": ch, "chat_id": c.owner_session_chat(), "chat_type": "p2p", "message_id": ""}   # 不带会话键：origin_chat 会把键里的主人 ID 当成聊天 ID，飞书就发不成了
 
 
-def drop_tell_owner(t, e, text=None):
+def drop_tell_owner(t, e, text=None, idx=None):
     """来源会话发不出去、重试到头的一条任务事件：丢弃前原样发到主人私聊一次（至少送到一次）。
-    text 没给就照事件拼；连字都拼不出来的（拼的时候出错）只发任务、事件和它的原话。主人私聊也没发出去就记一条决策：这一条真丢了。"""
+    text 没给就照事件拼；连字都拼不出来的（拼的时候出错）只发任务、事件和它的原话。主人私聊也没发出去就记一条决策：这一条真丢了。
+    幂等键带事件序号：同一任务后来又有事件发不出去，不能撞上前一条的键被渠道当成重复。"""
     err = ""
     if text is None:
         try: text = br.task_event_text(t, e)
         except Exception as x: text, err = f"{tasks.ref(t)} {e['kind']}\n{t['title']}\n{e['text']}", "task_event_text: " + type(x).__name__
-    try: said = br.owner_post(br.channels.owner_default(), text, f"t{t['id']}drop")[1] is not False
+    suffix = str(idx) if idx is not None else hashlib.sha1((text or "").encode()).hexdigest()[:10]
+    try: said = br.owner_post(br.channels.owner_default(), text, f"t{t['id']}drop{suffix}")[1] is not False
     except Exception as x: said, err = False, type(x).__name__
     tasks.decide(tasks.tr("task.drop.tell" if said else "task.drop.tell_failed"), task=tasks.ref(t), why=" ".join(x for x in [e["kind"] if e else "", err] if x))
     return said
@@ -132,7 +134,7 @@ def owner_post(channel, text, key=None, tries=0):
 
 
 def same_chat(t, ev):
-    o = t["origin"]
+    o = tasks.origin_place(t.get("origin"), t)
     return ev.get("channel") == o.get("channel") and ev.get("chat_id") == br.origin_chat(o)
 
 
