@@ -1431,6 +1431,24 @@ class FeishuGatewayTest(unittest.TestCase):
         self.assertTrue(ok, msg)
         return e
 
+    def test_gateway_apps_read_app_secret_only_from_credential_files(self):
+        """R7：apps 里写 app_id 和凭据文件引用；config 里即使误写 app_secret 也不读，secret 只从凭据文件进内存。"""
+        def patch(c):
+            c['channels']['feishu']['apps'] = [
+                {'name': 'main', 'app_id': 'cli_main', 'credentials': 'state/feishu-credentials.json'},
+                {'name': 'ops', 'app_id': 'cli_ops', 'app_secret': 'sec_inline_not_allowed'},
+            ]
+        e = Inst(self, cfg_patch=patch)
+        (e.inst / 'state' / 'feishu-credentials.json').write_text(json.dumps({'app_id': 'cli_main', 'app_secret': 'sec_file'}), encoding='utf-8')
+        got = e.b.feishu_gateway_apps(log_errors=False)
+        self.assertEqual(['main'], [x['name'] for x in got], 'ops 只写明文 secret：这份应用不可用')
+        self.assertNotIn('sec_inline_not_allowed', json.dumps(got), 'config 里的明文 secret 不进网关配置')
+        (e.inst / 'state' / 'feishu-ops.json').write_text(json.dumps({'app_secret': 'sec_ops_file'}), encoding='utf-8')
+        e.b.CHANNELS['feishu']['apps'][1].pop('app_secret')
+        e.b.CHANNELS['feishu']['apps'][1]['credentials'] = 'state/feishu-ops.json'
+        got = e.b.feishu_gateway_apps(log_errors=False)
+        self.assertEqual('sec_ops_file', next(x['app_secret'] for x in got if x['name'] == 'ops'))
+
     def test_private_message_to_member_app_routes_to_member_and_replies_with_that_app(self):
         """R7：私聊 B 应用等同直接对成员 B 说；同一轮回复、表情都带 ops 应用。主应用不绑成员，照旧进主控。"""
         e = self.multiapp_inst(); b = e.b

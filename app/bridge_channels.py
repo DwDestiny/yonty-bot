@@ -95,7 +95,7 @@ def feishu_gateway_apps(log_errors=True):
     for i, e in enumerate(entries if isinstance(entries, list) else []):
         if not isinstance(e, dict): continue
         name = str(e.get("name") or ("main" if i == 0 else f"app{i + 1}"))
-        app_id, secret, domain = str(e.get("app_id") or ""), str(e.get("app_secret") or ""), str(e.get("domain") or e.get("api_base") or fs.get("domain") or fs.get("api_base") or "")
+        app_id, secret, domain = str(e.get("app_id") or ""), "", str(e.get("domain") or e.get("api_base") or fs.get("domain") or fs.get("api_base") or "")   # app_secret 不明文进 config：apps 里写了也不读，只认凭据文件
         cred = str(e.get("credentials") or e.get("credentials_file") or "")
         if cred and not (app_id and secret):
             path = os.path.expanduser(cred)
