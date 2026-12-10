@@ -807,6 +807,8 @@ TEXT = {
     "member.decide.direct_question": {"zh": "直达只问", "en": "direct question"},
     "origin.place.decide": {"zh": "来源缺字段", "en": "origin fields missing"},
     "origin.place.why": {"zh": "任务的来源缺 {fields}，按主人私聊处理", "en": "the task origin is missing {fields}; treated as the owner's private chat"},
+    "origin.registry.decide": {"zh": "渠道登记表导不进来", "en": "channels registry not importable"},
+    "origin.registry.why": {"zh": "读任务来源要用渠道登记表，但实例的 channels/ 导不进来（{error}）：认不出的会话键渠道原样留着，不猜成飞书。修好 channels/ 或重跑 scripts/scaffold.py", "en": "reading a task origin needs the channels registry, but the instance's channels/ could not be imported ({error}): a session key's channel that cannot be recognized is kept as written and is not guessed to be the default channel. Fix channels/ or rerun scripts/scaffold.py"},
     "task.drop.tell": {"zh": "来源会话发不出去，丢弃前转主人私聊", "en": "the origin chat could not be reached; forwarded to the owner's private chat before dropping"},
     "task.drop.tell_failed": {"zh": "主人私聊也没发出去，这一条丢了", "en": "the owner's private chat failed too; this one is dropped"},
     "member.decide.direct_hold": {"zh": "直达先别动", "en": "direct hold"},
