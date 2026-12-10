@@ -74,6 +74,18 @@ def by_key(key):
     return get(FEISHU)
 
 
+def key_parts(key):
+    """会话键 → (渠道名, 去掉渠道前缀后的分段)。只读登记表的能力表，不用绑定的服务：命令行进程也能取。"""
+    rest = key or ""
+    name = DEFAULT_CHANNEL
+    for n, cls in CHANNELS.items():
+        prefix = cls.caps.key_prefix
+        if prefix and rest.startswith(prefix):
+            name, rest = n, rest[len(prefix):]
+            break
+    return name, (rest.split(":") if rest else [])
+
+
 def label(name):
     """渠道名 → 给人看的名字（飞书 / 企微）；没登记的名字返回空串。"""
     ch = known(name)

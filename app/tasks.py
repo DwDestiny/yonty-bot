@@ -77,10 +77,7 @@ def origin_place(o, task=None):
     if not isinstance(o, dict): o = {}
     home = owner_home()
     key = o.get("key") or ""
-    ps = key.split(":") if key else []
-    prefix = ""
-    if ps and ps[0] in ("wx", "fake"): prefix, ps = ps[0], ps[1:]
-    key_channel = {"wx": "wecom", "fake": "fake"}.get(prefix, DEFAULT_CHANNEL)
+    key_channel, ps = channels.key_parts(key) if channels else (DEFAULT_CHANNEL, key.split(":") if key else [])
     key_type = {"p2p": "p2p", "grp": "group"}.get(ps[0] if ps else "", "")
     routed = bool(o.get("chat_id") or key or o.get("message_id"))
     owner_shape = not routed and o.get("channel") == home.get("channel") and o.get("chat_type") == "p2p"
@@ -125,6 +122,7 @@ fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub, present, t
 rules_size._exe = agents._exe   # 超限提示里“Claude 在不在”只认 PATH 的绝对项（rules_size 自己不查 PATH）
 LANG = i18n.language(CFG)
 platforms = _pkg("platforms")   # 代码平台登记表：建合并请求、查合并状态走它（tasks_finish）；实例里没装就是 None，那时哪个 host 都算不支持
+channels = _pkg("channels")   # 渠道登记表：来源会话键的渠道和前缀走能力表；命令行进程没绑服务也能取
 INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
 NOTE_KIND = i18n.label("inbox_kind", "note", "zh")
 NEED_KIND = i18n.label("tree_kind", "need", "zh")
