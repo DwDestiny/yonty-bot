@@ -2474,6 +2474,7 @@ class _TaskIndex:
         self.store, self.rows, self.unreadable, self.live, self.gens = STORE, {}, [], set(), {}
         self.byplan, self.byproject, self.bymember, self.file_keys = {}, {}, {}, {}
         self.byprojnum, self.bynum = {}, {}   # resolve 用的编号索引：不按任务总数逐个扫
+        self.mempeaks = {}   # (仓库, 角色, 方案小任务) -> 前两个 (峰值, 任务号)；查的时候能排除任务自己
         self.generation, self.cursors, self.changes, self.built = 0, {}, [], False   # changes 是 (代次, 任务号) 只追加的账：查“上一轮以来变过谁”用二分，不逐件扫 gens
         self.store_key, self.dirty_key, self.dirty_off = None, None, 0
 
@@ -2489,6 +2490,11 @@ class _TaskIndex:
             xs = self.byprojnum.get((t.get("project") or "", int(t["num"])))
             if xs and tid in xs: xs.remove(tid)
 
+    @staticmethod
+    def _mem_key(t):
+        small = bool(t.get("plan")) and not t.get("closing") and not t.get("lead")
+        return (t.get("repo") or "", t.get("role") or "", small)
+
     def _index_parts(self, t):
         tid = t["id"]
         if t.get("plan"): self.byplan.setdefault((t.get("project") or "", t["plan"]), set()).add(tid)
@@ -2500,6 +2506,10 @@ class _TaskIndex:
         if t.get("num") is not None:
             xs = self.byprojnum.setdefault((t.get("project") or "", int(t["num"])), [])
             if tid not in xs: xs.append(tid)
+        if t.get("mem_peak"):
+            key, pair = self._mem_key(t), (t.get("mem_peak") or 0, tid)
+            rows = [x for x in self.mempeaks.get(key, []) if x[1] != tid] + [pair]
+            self.mempeaks[key] = sorted(rows, reverse=True)[:2]
 
     def put(self, t, mark=True, file_key=None):
         if not isinstance(t, dict) or "id" not in t: return
@@ -2528,7 +2538,7 @@ class _TaskIndex:
 
     def build(self):
         self.rows.clear(); self.unreadable.clear(); self.live.clear(); self.gens.clear()
-        self.byplan.clear(); self.byproject.clear(); self.bymember.clear(); self.byprojnum.clear(); self.bynum.clear()
+        self.byplan.clear(); self.byproject.clear(); self.bymember.clear(); self.byprojnum.clear(); self.bynum.clear(); self.mempeaks.clear()
         if os.path.isdir(STORE):
             for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):
                 t = load(int(d))
@@ -2684,6 +2694,11 @@ def round_tasks():
     return all_tasks()
 
 
+def indexed_tasks():
+    """索引里的全部任务（含早已结束的）。只给低频全量兜底用；每拍热点用 round_tasks/live_tasks。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK: return [dict(idx.rows[i]) for i in sorted(idx.rows)]
+
 def live_tasks():
     """未结束的任务（open/pending/approved/running/waiting），从内存索引取；一轮里沿用这一轮的视图。"""
     if in_round(): return [t for t in round_tasks() if t.get("status") not in ENDED]
@@ -2769,6 +2784,12 @@ def parse_ref(s):
     m = REF_RE.match((s or "").strip())
     if not m: return None
     return (short_name(m.group(1)) if m.group(1) else None), int(m.group(2) or m.group(3))
+
+def mem_peak_like(t):
+    """同仓库、同角色、同一类（方案小任务/整仓任务）别的任务见过的内存峰值；索引进来就是聚合值，不逐件扫历史。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return next((v for v, i in idx.mempeaks.get(_TaskIndex._mem_key(t), []) if i != t.get("id")), 0)
 
 def resolve_index(s):
     """按编号在任务索引里找，含早已结束的；候选筛选口径和 resolve 一样。派活依赖不能只按本轮热集合猜。"""

@@ -505,7 +505,7 @@ def plan_watch(now):
     if now - br.plan_watched[0] < 300: return
     br.plan_watched[0] = now
     first, sent, by = not os.path.exists(br.PLAN_SENT), br.load(br.PLAN_SENT, {}), {}
-    for t in tasks.all_tasks():
+    for t in tasks.indexed_tasks():
         if t.get("plan") and t.get("project"): by.setdefault((t["project"], t["plan"]), []).append(t)
     new = dict(sent)
     for (proj, name), ts in by.items():
@@ -1121,7 +1121,7 @@ def stall_tick():
     now = time.time()
     if now - br.STALL_SCAN < 60: return   # 这处判断要看方案的全部任务（含终态）：从每拍一次降到一分钟一次
     br.STALL_SCAN = now
-    allt, told = tasks.all_tasks(), br.load(br.STALL_FILE, {})
+    allt, told = tasks.indexed_tasks(), br.load(br.STALL_FILE, {})   # 低频兜底：这里必须真的看全部，快照里的热集合不算
     moving = {x["to"].get("project") or x["from"].get("project") for x in tasks.dl.load(tasks._me()) if x["status"] in ("new", "handing")}
     for p, plans in (team.load().get("plans") or {}).items():
         if not plans: continue
@@ -1143,7 +1143,7 @@ def stall_tick():
 
 
 def retro_rows():
-    return [(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), os.path.join(tasks.tdir(t["id"]), "stream.log")) for t in tasks.all_tasks()]
+    return [(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), os.path.join(tasks.tdir(t["id"]), "stream.log")) for t in tasks.indexed_tasks()]
 
 
 class RetroNoAgent(Exception):

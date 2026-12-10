@@ -736,7 +736,7 @@ def ftask_unplanned(t, pool=None):
     """方案里还有没派出去的活。pool 是这一轮已经读好的全部任务（#119：原来每条活重读一遍全部任务）。"""
     p = team.plan_of(t.get("project"), t["plan"]) if t.get("plan") else None
     if not p or p.get("dropped"): return False
-    have = {x["title"] for x in (tasks.all_tasks() if pool is None else pool) if x.get("plan") == t["plan"]}
+    have = {x["title"] for x in (tasks.plan_pool(t.get("project"), t["plan"]) if pool is None else pool) if x.get("plan") == t["plan"]}
     return any(i not in have for i in p["items"])
 
 
@@ -786,7 +786,7 @@ def ftask_plan(ts):
     t0 = ts[0]
     if not t0.get("plan"): return []
     items = list((team.plan_of(t0.get("project"), t0["plan"]) or {}).get("items") or [])
-    by = {t["title"]: t for t in sorted((x for x in tasks.all_tasks() if x.get("plan") == t0["plan"] and x.get("project") == t0.get("project")), key=lambda x: x["id"])}
+    by = {t["title"]: t for t in sorted((x for x in tasks.plan_pool(t0.get("project"), t0["plan"]) if x.get("plan") == t0["plan"]), key=lambda x: x["id"])}
     cut = team.dropped(t0.get("project"), t0["plan"])
     if cut: items = [i for i in items if i in by]
     def state(t):
@@ -809,7 +809,7 @@ def board_rows():
         br.BOARD_LABEL_N = lsig
         br.BOARD.cache = {}
         rows.clear()
-        pool = tasks.all_tasks()   # 返工原因标注变了：行里的复盘字段全变，低频全量重算一次
+        pool = tasks.indexed_tasks()   # 返工原因标注变了：行里的复盘字段全变，低频全量重算一次
     else: pool = tasks.round_tasks()
     out = {}
     for t in pool:
