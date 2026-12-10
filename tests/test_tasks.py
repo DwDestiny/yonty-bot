@@ -178,13 +178,15 @@ class RoundSnapshotTest(unittest.TestCase):
         self.assertEqual([t['id'] for t in e.t.all_tasks()], [i for i in dirs if i != 98])   # 只写进快照的那件没有落盘，下一轮没有
         e.t.load = real
 
-    def test_task_loop_round_lands_its_own_writes(self):
-        """真跑一轮 task_loop：这一轮里巡检自己改的任务（等批超时作废）当轮改得了，轮末在盘上。"""
+    def test_task_round_lands_its_own_writes(self):
+        """一轮里巡检自己改的任务（等批超时作废）当轮就进了快照，轮末在盘上：快照照 task_loop 的包法包着 task_tick，里面有一件在等的活。
+        （整轮 task_loop 由空闲基准 IdleLoopReadTest 真跑；这儿不跑 updates_kick，它带起来的版本巡检线程会在测试收尾时还在写实例目录。）"""
         e = Inst(self); x = e.task(status='pending'); e.t.update(x['id'], _force=True, created=time.time() - 30 * 3600)   # 等批早超时了
-        e.b.task_loop(_Stop(1))
-        for q in list(e.b.workers.values()): q.join()   # 这一轮排出去的发送（作废通知）发完再收，别在夹具删实例时还在写
-        self.assertEqual(e.t.load(x['id'])['status'], 'expired')
-        self.assertEqual([t['status'] for t in e.t.all_tasks() if t['id'] == x['id']], ['expired'])
+        with e.t.snapshot():
+            e.b.task_tick()
+            for q in list(e.b.workers.values()): q.join()   # 这一轮排出去的发送（作废通知）发完再往下
+            self.assertEqual([t['status'] for t in e.t.all_tasks() if t['id'] == x['id']], ['expired'])   # 同一轮里读快照就看得到
+            self.assertEqual(e.t.load(x['id'])['status'], 'expired')
         self.assertEqual(e.t._SNAPS, {})   # 轮末快照收干净
 
 
