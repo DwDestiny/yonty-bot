@@ -950,6 +950,8 @@ class FeishuGatewayTest(unittest.TestCase):
             "dash -c 'lark-cli event consume im.message.receive_v1'",
             "x=$(( $(lark-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) + 1 ))",
             "x=$(( $(lark-cli event consume im.message.receive_v1 --as bot >/dev/null; echo 1) << 2 ))",
+            "bash<<<$'lark-cli event consume im.message.receive_v1 --as bot'",
+            "bash <<< 'lark-cli event consume im.message.receive_v1 --as bot'",
         )
         for cmd in blocked:
             for env in ({'FCB_OWNER': '1'}, {}):
@@ -959,6 +961,7 @@ class FeishuGatewayTest(unittest.TestCase):
         allowed = (
             "x=$(( (1 << 2) + 1 ))\nlark-cli im +messages-send --as bot --text hi",
             "bash <<'EOF'\necho hi\nEOF\nlark-cli im +messages-send --as bot --text hi",
+            "cat <<< 'lark-cli event consume im.message.receive_v1 --as bot'",
         )
         for cmd in allowed:
             r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')

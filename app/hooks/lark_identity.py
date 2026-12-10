@@ -93,6 +93,8 @@ def _lex_shell(text):
             j = text.find("\n", i + 1)
             i = len(text) if j < 0 else j
             continue
+        if text.startswith("<<<", i):
+            flush(); toks.append(("o", "<<<")); i += 3; continue
         two = text[i:i + 2]
         if two in ("&&", "||", "|&"):
             flush(); toks.append(("o", two)); i += 2; continue
@@ -166,6 +168,21 @@ def _event_consumer(words):
     return any("$((" in x and "lark-cli" in x for x in low)   # 算术展开不求值；里面出现 lark-cli 只可能藏在命令替换/反引号里，按消费进程失败关闭
 
 
+def _herestring_consumer(toks, depth):
+    """bash/sh <<< 'shell 文本' 的 here-string 会喂给 shell 执行；目标真是 shell 时把内容按 shell 递归扫。"""
+    if depth >= 8: return True
+    for i, (kind, text) in enumerate(toks):
+        if kind != "o" or text != "<<<" or i + 1 >= len(toks) or toks[i + 1][0] != "w": continue
+        words = []
+        for k, x in reversed(toks[:i]):
+            if k == "o" and x in (";", "\n", "&", "|", "&&", "||", "|&", "(", ")", "{", "}"): break
+            if k == "w": words.append(x)
+        words.reverse()
+        if any(os.path.basename(w) in ("bash", "sh", "dash", "eval", "source") for w in words):
+            if scans_event_consumer(toks[i + 1][1], depth + 1): return True
+    return False
+
+
 def _recursive_consumer(words, depth):
     """bash -c / sh -c / eval 的参数还是 shell 文本，递归按同一套规则看。变量和命令替换不求值（任务书接受这个盲区）。"""
     if depth >= 8: return True   # 包得太深切不清，按有消费进程处理（失败关闭）
@@ -183,7 +200,9 @@ def _recursive_consumer(words, depth):
 def scans_event_consumer(cmd, depth=0):
     """整串 Bash 里有没有真的会起 lark-cli event consume/_bus 的命令。heredoc 正文先拿掉；分段按引号切。"""
     try:
-        toks = _strip_heredocs(_lex_shell(str(cmd or "")))
+        raw_toks = _lex_shell(str(cmd or ""))
+        if _herestring_consumer(raw_toks, depth): return True
+        toks = _strip_heredocs(raw_toks)
     except ValueError:
         return bool(re.search(r"\blark-cli\b[^;&\n]*\bevent\s+(consume|_bus)\b", str(cmd or ""), re.I))
     for words in _shell_segments(toks):
