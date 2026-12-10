@@ -708,15 +708,16 @@ class LongWordsRedoDay(Day):
         负责人派一件活、做完；主人 /task redo。重做出来的那件真开工：第一条提示里主人首条原话一字不少、排在重做报告前面，报告后面写明全文在哪，
         整块不超过 2000 字；全文在它任务目录的 need.txt 里。"""
         first = '把登录改成手机号，' + '验证码走阿里云、旧的账号密码入口都去掉，' * 12
-        self.say(f'{LEAD}：{first}')
-        lead = self.lead_rounds()[-1]
+        self.turns([('好，交给负责人。', [(['handoff', '--to', LEAD, '--title', '登录改用手机号'], '')])])
+        self.say(first)
+        lead = next(t for t in self.lead_rounds() if (t.get('tree') or {}).get('root'))   # 这次转交出来的那一轮（在需求根下）
         adds = [f'追加第{i + 1}句：错误提示全部用中文，' + '丁' * 40 for i in range(8)]
         for x in adds: self.say(f'{self.t.ref(lead)} {x}')
         more = [f'注册页也要用手机号，第{i + 1}次补充。' for i in range(4)]
         for x in more: self.say(f'{LEAD}：{x}')
-        root = self.t.load(self.t.root_task(lead))
+        root = self.t.root_task(lead)
         self.assertEqual([o['text'] for o in root['need']['origin']], [first] + more, '前提：首条和后补的 4 句记在这件需求上：' + self.table())
-        self.assertEqual([a['text'] for a in self.t.load(lead['id']).get('adds') or []], adds, '前提：对着这件活追加的 8 句记在它那一轮的沿途追加里')
+        self.assertEqual([a['text'] for a in self.t.load(lead['id']).get('adds') or []], adds, '前提：对着这件活追加的 8 句记在它那一轮的沿途追加里：' + self.table())
         _head, outs = self.lead_speaks(dispatch(self.e.repo, '改验证码', '把验证码接上，旧的账号密码入口都去掉。'))
         self.assertTrue(outs and all('ok' in o for o in outs), outs)
         self.script_reply(lead['id'], '好，已经安排下去了。')
