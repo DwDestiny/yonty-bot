@@ -189,6 +189,25 @@ class RoundSnapshotTest(unittest.TestCase):
             self.assertEqual(e.t.load(x['id'])['status'], 'expired')
         self.assertEqual(e.t._SNAPS, {})   # 轮末快照收干净
 
+    def test_index_rounds_terminal_once_and_dirty_update_next_round(self):
+        """任务索引：稳态轮不带早已结束的活；别的进程经 tasks.update 写出的 dirty 账，下一轮只把那件变过的终态带进来。"""
+        e = Inst(self); old = e.task(title='旧终态', status='done'); live = e.task(title='还在跑', status='running')
+        with e.t.snapshot('task'): pass   # 第一条循环第一轮：已有终态同步过一次
+        with e.t.snapshot('task'):
+            ids = {x['id'] for x in e.t.round_tasks()}
+            self.assertIn(live['id'], ids); self.assertNotIn(old['id'], ids)   # 没变过的终态不再跟着每轮走
+        p = os.path.join(e.t.tdir(old['id']), 'task.json')
+        d = json.loads(Path(p).read_text()); d['title'] = '外部重做'; d['status'] = 'approved'
+        tmp = p + '.x'; Path(tmp).write_text(json.dumps(d, ensure_ascii=False)); os.replace(tmp, p)
+        e.t._mark_dirty(old['id'])   # 另一进程 tasks.update 写完后会追加同一本账；这里直接造账，不让本进程索引先吃进这版
+        idx = e.t._task_index()
+        with e.t._IDX_LOCK: idx.file_keys.pop(old['id'], None)
+        with e.t.snapshot('task'):
+            got = {x['id']: x for x in e.t.round_tasks()}
+            self.assertEqual(got[old['id']]['title'], '外部重做')   # 下一轮只 stat/read 账上这一件，不逐件扫全部
+            self.assertIn(live['id'], got)
+
+
 
 class _R:
     """读模式的文件对象包一层：read、readline、逐行读到的字节数给计数器，别的都交给原来的。"""
