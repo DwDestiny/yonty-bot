@@ -146,7 +146,8 @@ class GitHubPlatform(Platform):
         if version:
             try: tags = api("/tags?per_page=100")
             except Exception as e: tags, errors = [], errors + ["tags: " + type(e).__name__]
-            tag = next((x for x in tags if isinstance(x, dict) and x.get("name") == "v" + version and (x.get("commit") or {}).get("sha") == sha), None) if isinstance(tags, list) else None
+            want_tag = "v" + version
+            tag = next((x for x in tags if isinstance(x, dict) and x.get("name") == want_tag and (x.get("commit") or {}).get("sha") == sha), None) if isinstance(tags, list) else None
             if tag:
                 try:
                     rel = api("/releases/tags/" + urllib.parse.quote(tag["name"], safe=""))
