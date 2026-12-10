@@ -30,13 +30,19 @@ def mid_task_ref(ev, text):
     return refs[0] if at > 0 and text[:at].strip() and text[at + len(refs[0]):].strip() else ""
 
 
+MID_ENDED = ("done", "failed", "lost", "cancelled", "rejected", "expired")   # 结束了的任务接不了话：句中点到它不抢路由
+
+
 def mid_task(ev, text):
     """句中那个 短名#N 在本实例里解析得到的任务（需求根、成员的任务、不带成员的普通任务都算）；解析不到的（issue#12、bug#7 这类外部编号，
-    或者候选不止一个）返回 None：那是普通文字，照原来的去向走（主幕僚裁定，MR3 复审后 1）。"""
+    或者候选不止一个）返回 None：那是普通文字，照原来的去向走（主幕僚裁定，MR3 复审后 1）。
+    解析到的任务已经结束的（MID_ENDED）也返回 None：结束了的那件接不了话，服务不替人把它重新排队，整句照原来的去向走
+    （私聊里没点成员的交主控，由它用 instruct 带原因决定要不要重开；成员名前缀、/talk 的照旧送成员）。开头就写 短名#N 的不受影响。"""
     refid = br.mid_task_ref(ev, text)
     if not refid: return None
     t, cands = tasks.resolve(refid, [x for x in tasks.all_tasks() if br.can_see(x, ev)])
-    return t or None
+    if not t or (t.get("status") in MID_ENDED and not tasks.is_need_root(t)): return None
+    return t
 
 
 def mention(channel, uid, name):

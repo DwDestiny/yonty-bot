@@ -675,6 +675,23 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual([x['text'] for x in self.t.inbox_items(plain['id'])], words)
         self.assertEqual([x.get('text') for x in self.t.load(plain['id']).get('adds') or []], words)
 
+    def test_mid_sentence_ref_to_an_ended_task_keeps_its_route(self):
+        """句中编号解析到的任务已经结束（完成、失败、取消…）：不抢路由，服务不替人把它重新排队。结束了的那件接不了话，整句照原来的去向走：
+        私聊里没点成员的交主控，由它用 instruct 带原因决定要不要重开；带成员名前缀的照旧送成员。开头就写 短名#N 加话的照旧直接进那件。"""
+        done = self.e.task(title='做完的活', status='done')
+        ref = self.t.ref(done)
+        self.b.talk_clear('p2p:oc_p')
+        runs = len(self.e.streams)
+        self.say(f'让 {ref} 改按钮')
+        self.assertEqual(len(self.e.streams), runs + 1, '结束了的任务不按句中编号优先：这句交主控')
+        self.assertEqual(self.t.load(done['id'])['status'], 'done', '没被服务重新排队'); self.assertEqual(self.t.inbox_items(done['id']), [])
+        runs = len(self.e.streams)
+        self.say(f'Max：看下 {ref} 的 diff')
+        self.assertEqual(len(self.e.streams), runs, '带成员名前缀的照旧送成员，不起主控')
+        self.assertEqual(self.t.load(done['id'])['status'], 'done', '成员名前缀的也不动结束了的那件'); self.assertEqual(self.t.inbox_items(done['id']), [])
+        self.say(f'{ref} 再改一下按钮')
+        self.assertEqual(self.t.load(done['id'])['status'], 'approved', '开头就写 短名#N 加话：照旧直接进那件、接着干')
+
     def test_move_to_a_live_node_carries_the_full_owner_line(self):
         """move 到已有活节点：收件箱补的是主人原指令全文（不是截断的服务留言），带来源、主人身份并叫醒等答复的一轮。"""
         self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第一件事'], '')])])
