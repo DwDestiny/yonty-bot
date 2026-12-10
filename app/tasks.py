@@ -2498,7 +2498,7 @@ class _TaskIndex:
     def _index_parts(self, t):
         tid = t["id"]
         if t.get("plan"): self.byplan.setdefault((t.get("project") or "", t["plan"]), set()).add(tid)
-        if t.get("project"): self.byproject.setdefault(t["project"], set()).add(tid)
+        self.byproject.setdefault(t.get("project") or "", set()).add(tid)
         if t.get("member"): self.bymember.setdefault(t["member"], set()).add(tid)
         for n in {t.get("num"), t.get("legacy")} - {None}:
             xs = self.bynum.setdefault(int(n), [])

@@ -315,7 +315,7 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
     elif e["kind"] == "blocked":
         tail = f"--- 它的上级收不到这条，在你这里兜底。定一个：改依赖（{br.TASKS_CMD} task --do 改依赖 --task {tasks.ref(t)} --arg 标题或无）或取消（{br.TASKS_CMD} task --do 取消任务 --task {tasks.ref(t)} --arg 原因）；要成员办的事用 {br.TASKS_CMD} handoff --to 成员名；要主人定就直接告诉主人 ---"
     elif e["kind"] == "nudge": tail = f"--- 它的上级收不到这条，在你这里兜底。你的留言叫不醒在等答复的任务：把它在等什么用你自己的话告诉主人，主人的回答由主人直接发 {tasks.ref(t)} 加他的话；有意先不回、在等别的任务或条件的，{br.TASKS_CMD} task --do 挂起 --task {tasks.ref(t)} --arg 等什么（等某个任务写 短名#N，有结果了会叫你） ---"
-    down = team.waiting_on(tasks._me(), t, tasks.all_tasks()) if e["kind"] in ("done", "failed", "lost") else []
+    down = team.waiting_on(tasks._me(), t, tasks.project_pool(t.get("project"))) if e["kind"] in ("done", "failed", "lost") else []   # 只和同项目的排队任务比对：内存副索引取这层，不在回报线程里逐件读全部终态任务
     if e["kind"] == "done" and down: tail = f"--- 这条你收下（不改判、不叫它接着干），等它的就开工。任务自己说的完成不算数：任务书要的结果没拿到，{br.TASKS_CMD} task --do 处置 --task {tasks.ref(t)} --arg \"没达成 理由\"，要它接着干请主人直接发 {tasks.ref(t)} 加他的话（你的留言叫不醒它） ---\n" + tail
     brief = t["brief"] if len(t["brief"]) <= 1500 else t["brief"][:1500] + "……（后面省略）"
     brief_part = ("--- 任务书：这个会话前面已经有了，这里不再贴 ---\n" if briefed else f"--- 任务书（节选）---\n{brief}\n")
@@ -494,7 +494,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
     """主控回复里的 [任务指令] 短名#N 内容：转给任务接着跑。只能指挥派活人能指挥的任务，每个任务有上限。
     idem：这一轮的幂等键，同一轮重跑（529、服务重启）再出一次同一条指令不转两次。cli 见 turn_directives。"""
     owner = bool(t["requester"].get("owner")) and not cli
-    pool = [x for x in tasks.all_tasks() if x["requester"].get("id") == t["requester"].get("id") or owner] if not cli else [t]
+    pool = [x for x in tasks.indexed_tasks() if x["requester"].get("id") == t["requester"].get("id") or owner] if not cli else [t]   # 回报线程不在一轮里：用内存索引保持“全部任务”语义，不逐件读终态任务
     text, bad = br.apply_ctl(text, [] if cli else pool, who or f"主控（替{t['requester']['name']}）", idem or "", told=bool(who), own=owner)
     if bad: text += "\n\n" + br.ctl_said(bad)
     count = {}
