@@ -74,6 +74,11 @@ class Im:
     def inbox_texts(self):
         return [i['text'] for t in self.t.all_tasks() for i in self.t.inbox_items(t['id'])]
 
+    def claude_prompts(self):
+        """假 Claude 每次被叫起来时收到的提示，按先后。任务真跑是起子进程，它的记录在 fake-state 的 call*.json 里；
+        e.streams 只记主控、负责人对话轮那类进程内的模型调用，任务的第一条提示不在其中。"""
+        return [json.loads(p.read_text(encoding='utf-8'))['prompt'] for p in sorted(self.e.fake_state.glob('call*.json'), key=lambda p: int(p.stem[4:]))]
+
     def beat(self, n=2):
         """后台节拍：任务收尾、放行、投递。"""
         for _ in range(n):
@@ -741,8 +746,9 @@ class LongWordsRedoDay(Day):
         self.assertEqual(self.t.load(made['id'])['status'], 'running', '重做出来的那件要真开工：' + self.table())
         self.script_reply(made['id'], '重做完了，这次全接上了。')
         self.assertEqual(self.run_task(self.t.load(made['id']))['status'], 'done', self.t.events(made['id']))
-        prompts = [s['prompt'] for s in self.e.streams if f'[长任务 {self.t.ref(made)}]' in s['prompt'][:200]]
-        self.assertEqual(len(prompts), 1, '假 Claude 要收到这一件的第一条提示：' + json.dumps([s['prompt'][:80] for s in self.e.streams], ensure_ascii=False))
+        calls = self.claude_prompts()
+        prompts = [s for s in calls if f'[长任务 {self.t.ref(made)}]' in s[:200]]
+        self.assertEqual(len(prompts), 1, '假 Claude 要收到这一件的第一条提示：' + json.dumps([s[:80] for s in calls], ensure_ascii=False))
         head = self.block(prompts[0])
         self.assertIn(first, head, '主人首条原话一字不少：' + head[:900])
         self.assertLess(head.index(first), head.index('重做自 '), '首条排在重做报告前面')
