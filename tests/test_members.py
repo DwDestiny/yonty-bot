@@ -702,6 +702,14 @@ class HandOverTest(Base):
         self.assertEqual((sc.get('profile'), sc.get('caps')), ('default', '*'))
         self.assertEqual(t.get('scope_profile'), 'default')
 
+    def test_handover_keeps_the_existing_checkpoint(self):
+        """换智能体接手不再按同类中位数重估：已有的检查点不抬高、不压低。"""
+        self.add('NoLine', agent='agy')
+        t = self.e.task(member='NoLine', thing='一次性', agent='agy', model='gemini-4-neon-medium', status='failed', budget=37, budget_why='测试')
+        self.t.hand_over(t['id'], '模型请求超了', '', '')
+        x = self.t.load(t['id'])
+        self.assertEqual((x['budget'], x['budget_why']), (37, '测试'))
+
     def test_handover_freeze_failure_leaves_task_untouched_and_says_why(self):
         """句 5：冻结失败时任务不开工、scope 不被清空，失败原因写明是范围冻结失败。"""
         t = self.scoped_ann()

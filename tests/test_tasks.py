@@ -1269,15 +1269,73 @@ class TaskTest(unittest.TestCase):
         self.run_with(done, m)
         self.assertEqual(self.t.load(m)['status'], 'done'); self.assertIn('超过派活时的估计', self.t.events(m)[-1]['text'])
 
-    def test_budget_basis_from_history(self):
-        amt, why = self.t.budget_basis('排查', 'haiku')
-        self.assertEqual(amt, self.t.T['budget_default']); self.assertIn('默认', why)
-        for c in (4, 6, 8):
+    def test_team_lead_task_has_no_single_task_checkpoint(self):
+        """负责人（能带团队的成员）的任务不挂检查点：明写的预算也不存，启动命令不带 --max-budget-usd，花过 1 美元照样完成。"""
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        n = self.new_task(member=lead['name'], thing='平台', budget=1, budget_why='测试明写')
+        self.assertNotIn('budget', self.t.load(n))
+        prompt = self.t.first_prompt(self.t.load(n), 'origin/main')
+        self.assertNotIn('--max-budget-usd', prompt)
+        self.assertNotRegex(prompt, r'\$\s*\d|\d+(?:\.\d+)?\s*(?:美元|USD)')
+        body = ('sys.stdin.read()\nopen("args", "w").write(json.dumps(sys.argv[1:]))\n' + self.HB + 'hb("done", "做完了")\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 1.2, "session_id": "lead-no-budget"}))\n')
+        bindir = self.fake_bin(body)
+        self.run_with(bindir, n)
+        t = self.t.load(n)
+        args = json.loads((Path(t['worktree']) / 'args').read_text())
+        self.assertNotIn('--max-budget-usd', args)
+        self.assertEqual(t['status'], 'done'); self.assertGreaterEqual(t['cost'], 1.2); self.assertFalse(t.get('checkpoint'))
+        self.assertNotIn('超过派活时的估计', self.t.events(n)[-1]['text'])
+        self.t.inbox_add(n, '小王', True, '继续，预算加到 50')
+        self.assertNotIn('budget', self.t.load(n))
+
+        self.t.T['sibling_warm_min'] = 55
+        self.addCleanup(self.t.T.__setitem__, 'sibling_warm_min', 0)
+        body2 = ('sys.stdin.read()\n' + self.HB + 'hb("done", "做完了")\n'
+                 'sid = sys.argv[sys.argv.index("--session-id") + 1]\n'
+                 'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 25, "session_id": sid}))\n')
+        n2 = self.new_task(member=lead['name'], thing='平台')
+        self.run_with(self.fake_bin(body2), n2)
+        t2 = self.t.load(n2)
+        self.assertTrue(t2.get('forked_from'), '夹具：第二轮要分叉接上前一轮负责人会话')
+        self.assertEqual(t2['cost'], 23.8, '负责人任务的 cost 照普通任务同一口径：会话累计减父会话底数')
+
+    def test_team_lead_fork_cost_subtracts_parent_session_base(self):
+        """负责人分叉会话的花费照普通任务同一口径：累计 5/8/10 记 5/3/2，不重复记父会话。"""
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        self.t.T['sibling_warm_min'] = 55
+        self.addCleanup(self.t.T.__setitem__, 'sibling_warm_min', 0)
+        ids = [self.new_task(member=lead['name'], thing='平台记账', title=f'负责人记账{i}') for i in range(3)]
+        costs = {str(tid): c for tid, c in zip(ids, (5, 8, 10))}
+        body = ('sys.stdin.read()\n' + self.HB + 'hb("done", "做完了")\n'
+                f'cost = {costs!r}[os.environ.get("FCB_TASK_ID")]\n'
+                'sid = sys.argv[sys.argv.index("--session-id") + 1]\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": cost, "session_id": sid}))\n')
+        bindir = self.fake_bin(body)
+        for n in ids: self.run_with(bindir, n)
+        ts = [self.t.load(n) for n in ids]
+        self.assertFalse(ts[0].get('forked_from'))
+        self.assertTrue(all(x.get('forked_from') for x in ts[1:]), '夹具：后两件要分叉接上前一件的会话')
+        self.assertEqual([x['cost'] for x in ts], [5, 3, 2])
+        self.assertEqual([x.get('cost_base') for x in ts], [0, 5, 8])
+
+    def test_team_lead_acceptance_cost_is_in_cost(self):
+        """负责人任务的验收花费照普通任务同一口径进 cost：验收 0.5 + 主会话 1.0 记 1.5。"""
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        n = self.new_task(member=lead['name'], thing='平台验收', accept=True)
+        self.run_with(self.fake_bin(self.FAKE_ACCEPT), n)
+        t = self.t.load(n)
+        self.assertEqual(t['status'], 'done', self.t.events(n))
+        self.assertEqual((t['accept_cost'], t['cost']), (0.5, 1.5))
+
+    def test_default_checkpoint_does_not_follow_similar_history(self):
+        """没明写预算的普通任务一律用默认检查点：同类任务的历史花费不再抬高或压低它。"""
+        for c in (0.4, 0.7, 0.9):
             self.t.update(self.new_task(role='排查', model='haiku', status='done'), cost=c)
-        amt, why = self.t.budget_basis('排查', 'haiku')
-        self.assertEqual(amt, 9.0); self.assertIn('中位数 6.0', why)
-        n = self.new_task(role='排查', model='haiku')                   # 派活没写预算：按历史估
-        self.assertEqual(self.t.load(n)['budget'], 9.0)
+        n = self.new_task(role='排查', model='haiku')
+        t = self.t.load(n)
+        self.assertEqual(t['budget'], float(self.t.T['budget_default']))
+        self.assertIn('默认检查点', t['budget_why']); self.assertNotIn('中位数', t['budget_why'])
 
     def test_roles_and_directive_fields(self):
         rs = self.t.roles()
@@ -2408,7 +2466,7 @@ class ModelPolicyTest(unittest.TestCase):
                          'auto_roles': ['', '开发'], 'cap': {'sonnet': 'high', 'opus': 'medium'},
                          'opus_start': {'allow_roles': ['评审'], 'fallback': {'model': 'sonnet', 'effort': 'high'}},
                          'craft': {'model': 'opus', 'effort': 'medium', 'keep_efforts': ['xhigh', 'max']}, 'craft_skip_roles': ['评审'], 'auto_up_skip_roles': ['评审'],
-                         'escalation_budget': {'model': 'opus', 'xhigh_factor': 2}})
+                         'escalation_budget': {'xhigh_factor': 2}})
         self.assertEqual(set(policy_module(self).MODEL_POLICY), set(ex['tasks']['model_policy']) - {'_说明'})   # 样例把每个键都列全，缺省值和代码里的一份相同
         for k in ('craft_skip_roles', 'auto_up_skip_roles'): self.assertEqual(list(policy_module(self).MODEL_POLICY[k]), ex['tasks']['model_policy'][k])
         doc = (TEMPLATES.parent / 'docs' / 'config.md').read_text(encoding='utf-8')
@@ -2443,7 +2501,7 @@ class ModelPolicyTest(unittest.TestCase):
         nan, inf = float('nan'), float('inf')
         key = 'tasks.model_policy.escalation_budget.xhigh_factor'
         for value in (nan, inf, -inf, -1, 0):
-            cfg = {'tasks': {'model_policy': {'escalation_budget': {'model': 'opus', 'xhigh_factor': value}}}}
+            cfg = {'tasks': {'model_policy': {'escalation_budget': {'xhigh_factor': value}}}}
             t = policy_module(self, lambda c: c['tasks'].update(cfg['tasks']))
             lines = t.policy_problem_lines(cfg)
             self.assertTrue(any(key in x and 'xhigh_factor' in x for x in lines), (value, lines))
@@ -2557,9 +2615,10 @@ class ModelPolicyTest(unittest.TestCase):
         self.assertEqual(t.pick_model('', 'npm test', '', 'sonnet', 'high', True), {'model': 'sonnet', 'effort': 'high', 'auto_model': False})
 
     def test_escalation_budget_follows_the_configured_factor(self):
-        """MR-A2 句 5：升档到 xhigh 时预算按配置的倍数算；xhigh_factor 从 2 改成 1 后，不比普通的 opus 升档多乘 2。"""
+        """升档到 xhigh 时预算按配置的倍数算；同类旧活的花费中位数不再压低它。"""
         def budgets(factor):
-            e = Inst(self, cfg_patch=None if factor is None else (lambda c: c['tasks'].update(model_policy={'escalation_budget': {'model': 'opus', 'xhigh_factor': factor}})))
+            e = Inst(self, cfg_patch=None if factor is None else (lambda c: c['tasks'].update(model_policy={'escalation_budget': {'xhigh_factor': factor}})))
+            for cost in (1, 2): e.task(title='便宜的同类旧活', status='done', cost=cost, role='开发', model='opus')
             out = []
             for model in ('opus', 'sonnet'):   # opus medium 升到 xhigh；sonnet medium 升到 opus medium
                 x = e.task(title=f'升档 {model} {factor}', budget=10, budget_why='测试', cost=9, model=model, effort='medium', verify='true')
@@ -2584,7 +2643,7 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         x = e.task(title='检查点说明')
         text = e.t.budget_snapshot_text(e.t.load(x['id']))
         self.assertIn('检查点：20 美元当量', text)
-        self.assertIn('还没有同类任务的记录，先用默认值', text)
+        self.assertIn('没有同类任务的历史记录，先用默认检查点', text)
         self.assertIn('累计花费到这个数时停下', text)
         self.assertIn(f"{e.t.ref(x)} 预算加到 30", text)
         info = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
@@ -2592,6 +2651,17 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         approval = e.t.budget_snapshot_text(e.t.load(x['id']), approval=True)
         self.assertIn(text, approval)
         self.assertIn('形成花钱上限', approval)
+
+    def test_team_lead_snapshot_says_no_per_task_checkpoint(self):
+        """负责人任务的 /task info 和同事审批快照不给检查点金额：只说花费照记、账号级额度照管。"""
+        e = Inst(self)
+        lead = e.t.members.lead_of(e.t._me(), 'proj')
+        x = e.task(title='负责人检查点说明', member=lead['name'], thing='平台', budget=3, budget_why='测试')
+        text = e.t.budget_snapshot_text(e.t.load(x['id']))
+        self.assertIn('不设单任务检查点', text)
+        self.assertNotIn('检查点：', text); self.assertNotIn('预算加到', text)
+        info = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}"))
+        self.assertIn(text, info)
 
     def test_legacy_empty_budget_why_is_reported_as_unrecorded(self):
         """旧任务的 budget_why 是空：/task info 不拿现在的历史现算一个和金额对不上的依据，照实写没记录。"""
@@ -2607,17 +2677,15 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         self.assertIn('这个检查点的依据没记录', info)
         self.assertNotIn('中位数', info)
 
-    def test_english_instance_budget_basis_is_english(self):
-        """英文实例：检查点依据（没记录的默认句、同类中位数句、没分角色的标签）都走 i18n，不露中文。"""
+    def test_english_instance_default_checkpoint_basis_is_english(self):
+        """英文实例：默认检查点依据走 i18n，不露中文，也不再提同类中位数。"""
         e = Inst(self, lambda c: c.__setitem__('language', 'en'))
-        n, basis = e.t.budget_basis('产品', 'sonnet')
-        self.assertIn('no record of similar tasks', basis)
-        self.assertNotRegex(basis, r'[\u4e00-\u9fff]')
         for c in (2.0, 4.0): e.task(title='done', status='done', cost=c, role='', model='sonnet')
-        n, basis = e.t.budget_basis('', 'sonnet')
+        x = e.task(title='checkpoint basis', role='', model='sonnet')
+        basis = e.t.load(x['id'])['budget_why']
+        self.assertIn('default checkpoint', basis)
         self.assertNotRegex(basis, r'[\u4e00-\u9fff]')
-        self.assertIn('median', basis)
-        self.assertIn('no role', basis)
+        self.assertNotIn('median', basis)
 
     def test_budget_why_identifies_manual_continue_and_escalation(self):
         e = Inst(self)
@@ -2628,6 +2696,8 @@ class BudgetCheckpointNoticeTest(unittest.TestCase):
         adj = e.t.adjust_budget_for_instruction(x['id'], '主人', True, '继续，预算加到 40')
         self.assertEqual(adj['kind'], 'manual')
         self.assertIn('主人调到 40', e.t.load(x['id'])['budget_why'])
+        e.t.escalate(x['id'], '验证两次没过', '', '做完了')
+        self.assertEqual(e.t.load(x['id'])['budget'], 40, '主人明确加到的预算，升档不动')
         y = e.task(title='升档来源', budget=10, budget_why='测试', cost=9, model='sonnet', effort='medium', verify='true')
         e.t.escalate(y['id'], '验证两次没过', '', '做完了')
         why = e.t.load(y['id'])['budget_why']

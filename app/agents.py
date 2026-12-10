@@ -408,13 +408,15 @@ class Claude:
         return cmd
 
     def accept_command(self, tk, t, sid, budget):
-        return self.session_command(tk, t) + ["--output-format", "stream-json", "--verbose", "--session-id", sid, "--json-schema", tk.ACCEPT_SCHEMA,
-                                              "--max-budget-usd", f"{budget:.2f}"]
+        cmd = self.session_command(tk, t) + ["--output-format", "stream-json", "--verbose", "--session-id", sid, "--json-schema", tk.ACCEPT_SCHEMA]
+        if budget: cmd += ["--max-budget-usd", f"{budget:.2f}"]
+        return cmd
 
     def command(self, tk, t, prompt, resume, fork, box):
         cmd = tk.session_cmd(t) + ["--output-format", "stream-json", "--verbose"]
-        left = (t.get("budget") or tk.T["budget_default"]) - (t.get("cost") or 0)
-        cmd += ["--max-budget-usd", f"{max(0.5, left):.2f}"]   # 这一轮到检查点为止（CLI 按单次调用算）；停下后会话还在，加了预算接着跑
+        if not tk.team_lead_task(t):
+            left = (t.get("budget") or tk.T["budget_default"]) - (t.get("cost") or 0)
+            cmd += ["--max-budget-usd", f"{max(0.5, left):.2f}"]   # 这一轮到检查点为止（CLI 按单次调用算）；停下后会话还在，加了预算接着跑
         if resume: cmd += ["--resume", t["session_id"]]
         elif fork: cmd += ["--resume", fork, "--fork-session", "--session-id", t["session_id"]]
         else: cmd += ["--session-id", t["session_id"]]

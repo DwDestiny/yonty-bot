@@ -320,6 +320,9 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
     brief = t["brief"] if len(t["brief"]) <= 1500 else t["brief"][:1500] + "……（后面省略）"
     brief_part = ("--- 任务书：这个会话前面已经有了，这里不再贴 ---\n" if briefed else f"--- 任务书（节选）---\n{brief}\n")
     base = (t.get("base") or "").split("/", 1)[-1]
+    cost = tasks.money_text(t.get("cost") or 0)
+    cost_line = (tasks.tr("relay.cost.lead", cost=cost) if tasks.team_lead_task(t)
+                 else tasks.tr("relay.cost.checkpoint", cost=cost, budget=tasks.money_text(t.get("budget") or tasks.T["budget_default"]), why=t.get("budget_why", "")))
     return (f"[任务回报]\n任务 {tasks.ref(t)}：{t['title']}\n状态：{state}\n"
             + (f"等着它的：{'、'.join(tasks.ref(x) + ' ' + x['title'] for x in down[:6])}\n" if down else "") +
             f"派活人：{r['name']}（{'是' if r.get('owner') else '不是'}{br.OWNER_NAME}本人）；"
@@ -329,9 +332,8 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
             + ("定时运行的工作树是独立 clone，里面的 git 配置归任务写：别在它里面跑 git 或 Claude，分支已拉回主仓库，看改动、推送都在主仓库做\n" if t.get("clone") else "") +
             (f"这是方案“{t['plan']}”的{tasks.part_note(t)}\n" if tasks.part(t) else f"建草稿合并请求：{'跑' if t.get('clone') else '在工作树里跑'} {br.BT}{tasks.mr_cmd(t, t.get('base', ''), relay=True)}{br.BT}\n") +
                         f"本任务已自动追加指令 {t.get('auto_follow', 0)} 次（上限 {br.RELAY_MAX}，加预算不算）\n"
-            f"花费：已用 {t.get('cost') or 0} 美元当量，检查点 {t.get('budget') or tasks.T['budget_default']}（{t.get('budget_why', '')}）；"
-            f"同类参考：{tasks.budget_basis(t.get('role'), t.get('model'))[1]}\n"
-            f"这活属于“{t.get('thing') or tasks.MAIN_THING}”" + (f"（成员 {tasks.members.name_of(tasks._me(), t['member'])}）" if t.get("member") else "")
+            + cost_line
+            + f"这活属于“{t.get('thing') or tasks.MAIN_THING}”" + (f"（成员 {tasks.members.name_of(tasks._me(), t['member'])}）" if t.get("member") else "")
             + f"；这个项目开着的线：{'、'.join(s['thing'] + ('（' + tasks.members.name_of(tasks._me(), s['line']['member']) + '）' if s['line'].get('member') else '') for s in tasks.members.lines(tasks._me(), repo=t['repo'], open_only=True)) or '没有'}"
             + f"（接着做写 --line；一直要做的先开线、配成员"
             + ("" if br.owner_dm_task(t) else f"；名字可能是{br.OWNER_NAME}私下起的，不在这个聊天里说") + "）\n"

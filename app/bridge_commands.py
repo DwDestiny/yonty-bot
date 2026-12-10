@@ -429,7 +429,9 @@ def task_detail(t, owner, full=False, private=False):
     if todos: lines += [tasks.tr("task.plan")] + [f"{mark.get(x.get('status'), '·')} {x.get('content', '')}" for x in todos[:12]]
     prog = [e for e in evs if e["kind"] == "progress"]
     if prog: lines.append(tasks.tr("task.progress", text=prog[-1]["text"]))
-    if owner and t.get("started") and not tasks.is_chat_task(t): lines.append(tasks.tr("task.cost", cost=tasks.money_text(t.get("cost") or 0), budget=tasks.money_text(t.get("budget") or 0)))
+    if owner and t.get("started") and not tasks.is_chat_task(t):
+        if tasks.team_lead_task(t): lines.append(tasks.tr("task.cost.lead", cost=tasks.money_text(t.get("cost") or 0)))
+        else: lines.append(tasks.tr("task.cost", cost=tasks.money_text(t.get("cost") or 0), budget=tasks.money_text(t.get("budget") or tasks.T["budget_default"])))
     if t.get("branch") and br.started(t) and not tasks.is_chat_task(t): lines.append(tasks.tr("task.branch_line", branch=br.BT + t["branch"] + br.BT))
     if not full:
         root0 = tasks.root_task(t)

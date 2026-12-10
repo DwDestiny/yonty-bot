@@ -51,6 +51,7 @@ class Builtin(Flow):
         self.assertIn('## 工作流：版本负责人', p); self.assertIn('接到新活，按顺序做', p)
         self.assertLess(p.index('这是后台任务'), p.index('## 工作流：版本负责人'))   # 服务的话在前，工作流在后（接口在 docs-agent，tasks.py docs 读）
         self.assertIn('send --to 主人', p); self.assertNotIn('send --to 主控', p)   # 5.0：主负责人的话直达主人
+        self.assertIn('已派出 N 件，等你定 M 件事', p); self.assertIn('不把“建议开任务”当结论交回', p)
         self.assertNotIn('MINI-WORKFLOW-BODY', p)
 
     def test_builtin_checks_still_on(self):

@@ -31,8 +31,8 @@ X = os.path.expanduser
 SLUG = CFG.get("service_name") or "fcb-" + os.path.basename(ROOT)
 OWNER_NAME = CFG.get("owner_name", "主人")
 T = dict({"enabled": True, "root": "~/work/.bot-tasks", "approval_hours": 24, "heartbeat_min": 30,
-          # 资源：任务检查点按同类任务的实际花费估，主控可改，到了交回主控定（不是硬停）；订阅额度用得快先提醒主人，到 quota_pause 暂停
-          "budget_default": 20, "budget_factor": 1.5, "quota_alert": {"five_hour": 0.85, "five_hour_pace": 1.5, "seven_day_pace": 1.1, "plan_usd": 30}, "quota_pause": 0.95,
+          # 资源：普通任务没明写预算时检查点一律 budget_default，主控可改，到了交回主控定（不是硬停）；订阅额度用得快先提醒主人，到 quota_pause 暂停
+          "budget_default": 20, "quota_alert": {"five_hour": 0.85, "five_hour_pace": 1.5, "seven_day_pace": 1.1, "plan_usd": 30}, "quota_pause": 0.95,
           # 质量：多久没动静算卡住（进程还在吃 CPU 不算）、验证没过最多返工几次
           "stuck_min": 40, "verify_retries": 2, "verify_timeout_min": 20,
           # 等回复的任务最多挡同一件事的排队多久（分钟）：过了让排队的先跑，并提醒主控一次
@@ -54,6 +54,23 @@ ACTIVE = ("approved", "running", "waiting")
 def is_chat_task(t):
     """这条任务记录是不是成员对话的一轮。对话轮不是交付任务：展示、停工和分支处理都只认这一个判断。"""
     return bool(isinstance(t, dict) and t.get("chat"))
+
+
+def team_lead_task(t):
+    """这条任务是不是能带团队的负责人在做：项目主负责人，或名下有线的成员。全仓库判断负责人只有这里，成员级口径用 members.can_lead。"""
+    if not isinstance(t, dict) or not t.get("member"): return False
+    m = members.get(_me(), t["member"])
+    return members.can_lead(_me(), m)
+
+
+def lead_budget_reset(t):
+    """负责人任务不挂单任务检查点：升级前或换负责人前留下的 budget/checkpoint 一律清掉。不是负责人不改。"""
+    return {"budget": None, "budget_why": None, "budget_manual": None, "checkpoint": False} if team_lead_task(t) else {}
+
+
+def explicit_budget(t):
+    """这条任务的检查点是不是人明确写下的：派活写了 --budget（记录以“主控估”开头），或主人、主控、有权上级写过“预算加到 X”（调整时记 budget_manual）。"""
+    return bool(isinstance(t, dict) and t.get("budget") and (t.get("budget_manual") or (t.get("budget_why") or "").startswith("主控估")))
 
 
 TASK_STATUSES = ("open", "closed", "pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
@@ -703,7 +720,7 @@ MODEL_POLICY = {"tiers": ({"model": "sonnet", "effort": "medium"}, {"model": "op
                 "craft": {"model": "opus", "effort": "medium", "keep_efforts": ("xhigh", "max")},   # 画面活的起步；写明这几档的不盖掉
                 "craft_skip_roles": (REVIEW,),   # 画面活起步不对这些角色用：照它自己写的走
                 "auto_up_skip_roles": (REVIEW,),   # 这些角色验证没过、被退回也不自动升档
-                "escalation_budget": {"model": "opus", "xhigh_factor": 2}}   # 升档时预算按这个模型估，升到 xhigh 再乘几
+                "escalation_budget": {"xhigh_factor": 2}}   # 升档时检查点按 budget_default 续一段，升到 xhigh 再乘几
 AUTO_ASSIGN_KEYS = ("candidates", "roles", "front_pattern", "risk_pattern", "risk_above", "infra_stop", "lead")   # tasks.auto_assign 的键；自动选读它是下一步，现在只校验形状
 
 def _is_num(x, low=None, high=None, integer=False):
@@ -782,9 +799,9 @@ def _policy_problems(cfg):
                     if not isinstance(c["keep_efforts"], list) or not c["keep_efforts"] or not all(e in EFFORTS for e in c["keep_efforts"]): bad(K + ".craft.keep_efforts", "efforts")
             if "escalation_budget" in mp:
                 e = mp["escalation_budget"]
-                if not isinstance(e, dict) or set(e) != {"model", "xhigh_factor"}: bad(K + ".escalation_budget", "keys", keys="model, xhigh_factor")
+                keys = set(e) if isinstance(e, dict) else set()
+                if not isinstance(e, dict) or keys not in ({"xhigh_factor"}, {"model", "xhigh_factor"}): bad(K + ".escalation_budget", "keys", keys="xhigh_factor")
                 else:
-                    if str(e["model"]).lower() not in models: bad(K + ".escalation_budget.model", "model", got=e["model"])
                     if not _is_num(e["xhigh_factor"]) or e["xhigh_factor"] <= 0: bad(K + ".escalation_budget.xhigh_factor", "number", want="positive", got=e["xhigh_factor"])
     aa = t.get("auto_assign")
     if "auto_assign" in t:
@@ -871,9 +888,11 @@ def sibling_drop(t, model):
         fsio.write_json(p, s, 1)
 
 def _escalation_budget(t, up, why, cost=0):
-    """换高一档时的预算：主控估过的不动，否则至少抬到升档预算那一档的底（xhigh 再乘系数）。escalate 接手旧会话的传已经花掉的 cost；重做的新节点没花过。"""
-    if (t.get("budget_why") or "").startswith("主控估"): return {}
-    nb = round(max(t.get("budget") or 0, cost + budget_basis(t.get("role"), MP["escalation_budget"]["model"])[0] * (MP["escalation_budget"]["xhigh_factor"] if up["effort"] == "xhigh" else 1)), 1)
+    """换高一档时的预算：人明确写过的不动，否则至少抬到升档预算那一档的底（xhigh 再乘系数）。escalate 接手旧会话的传已经花掉的 cost；重做的新节点没花过。"""
+    if team_lead_task(t): return lead_budget_reset(t)
+    if explicit_budget(t): return {}
+    step = float(T["budget_default"]) * (MP["escalation_budget"]["xhigh_factor"] if up["effort"] == "xhigh" else 1)
+    nb = round(max(t.get("budget") or 0, cost + step), 1)
     return {"budget": nb, "budget_why": tr("budget.why.auto_upgrade", why=why[:80], amount=nb)}
 
 
@@ -1026,11 +1045,9 @@ def hand_over(tid, why, out, text, ask=True):
                     f"提交历史要干净就自己整理。先看 git log、git diff 再动手，方向不对就改掉重来。你不在它的沙箱里，推送和合并请求照任务说明自己做。\n"
                     + (f"之前收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
                     + f"验证命令：{t.get('verify')}\n" + (f"最近一次输出末尾：\n{out[-1500:]}\n" if out else "") + f"它的交接摘要：\n{note}\n")
-        if (t.get("budget_why") or "").startswith("主控估"):
-            kw = {}
-        else:
-            nb, basis = budget_basis(t.get("role"), back["model"])
-            kw = {"budget": nb, "budget_why": tr("budget.why.handover", amount=nb, basis=basis)}
+        if team_lead_task(t): kw = lead_budget_reset(t)
+        elif t.get("budget"): kw = {}
+        else: kw = {"budget": float(T["budget_default"]), "budget_why": tr("budget.basis.default")}
         t = _update_now(tid, agent=nxt, agent_req="", agent_out=t.get("agent_out") or ("switched" if ask or "（模型请求" in why or "（一轮" in why else "infra"), agent_why=why,
                    auto_model=builtin, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
                    session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover,
@@ -2357,8 +2374,10 @@ def _agent_choice(fields):
 
 def create(**fields):
     _agent_choice(fields)
-    if not fields.get("budget"):
-        fields["budget"], fields["budget_why"] = budget_basis(fields.get("role"), fields.get("model"))
+    if team_lead_task(fields):
+        fields.pop("budget", None); fields.pop("budget_why", None); fields.pop("budget_manual", None)
+    elif not fields.get("budget"):
+        fields["budget"], fields["budget_why"] = float(T["budget_default"]), tr("budget.basis.default")
     if fields.get("repo") and fields.get("origin") and fields.get("requester"):
         fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
     if fields.get("member") and not fields.get("profile"):   # 5.0：成员档案在任务建立时渲染一次存下来：续跑、压缩、沙箱用同一份，中途改下级也不换系统提示

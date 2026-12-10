@@ -13,7 +13,7 @@ INTENT_QUESTION = tk.i18n.label("intent", "question", "zh")
 INTENT_HOLD = tk.i18n.label("intent", "hold", "zh")
 INTENT_NEW = tk.i18n.label("intent", "new", "zh")
 
-__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "budget_basis", "adjust_budget_for_instruction", "budget_adjust_text", "budget_snapshot_text", "checkpoint_text", "owner_intent", "owner_progress_text", "pure_question", "tree_progress_text", "member_progress_text", "money_text" , "intent_question", "intent_hold", "owner_asks_progress"]
+__all__ = ["spend_add", "spent_since", "spent_today", "quota_note", "quota", "quota_hit", "quota_over", "quota_paused", "quota_park", "to_agent", "left_text", "quota_text", "quota_line", "quota_alerts", "adjust_budget_for_instruction", "budget_adjust_text", "budget_snapshot_text", "checkpoint_text", "owner_intent", "owner_progress_text", "pure_question", "tree_progress_text", "member_progress_text", "money_text" , "intent_question", "intent_hold", "owner_asks_progress"]
 
 
 def spend_add(tid, usd):
@@ -179,19 +179,6 @@ def quota_alerts(q=None, now=None):
             if elapsed > 0.05 and u >= 0.3 and u / elapsed >= a.get("seven_day_pace", 1.1):
                 out.append((k, u, reset, f"7 天额度剩 {max(0, round((1 - u) * 100))}%，时间才过 {elapsed:.0%}，照这个速度撑不到刷新"))
     return out
-
-
-def budget_basis(role, model):
-    done = [t for t in tk.all_tasks() if t.get("status") == "done" and (t.get("cost") or 0) > 0]
-    follow = tk.tr("budget.basis.follow_cc")
-    pools = ((lambda t: t.get("role") == role and t.get("model") == model, f"{role or tk.tr('budget.basis.no_role')}·{model or follow}"),
-             (lambda t: t.get("model") == model, model or follow))
-    for ok, what in pools:
-        c = sorted(t["cost"] for t in [t for t in done if ok(t)][-10:])
-        if len(c) >= 2:
-            med = c[len(c) // 2]
-            return max(1.0, round(med * tk.T["budget_factor"], 1)), tk.tr("budget.basis.median", what=what, n=len(c), med=f"{med:.1f}", factor=tk.T["budget_factor"])
-    return float(tk.T["budget_default"]), tk.tr("budget.basis.default")
 
 
 def _intent_re(ident):
@@ -400,11 +387,14 @@ def adjust_budget_for_instruction(tid, who, owner, text, kind=None, upper=False,
     if kind != tk.INSTRUCTION_KIND or keep_budget: return None
     t = tk.load(tid) or {}
     if not t: return None
+    if tk.team_lead_task(t):
+        if t.get("budget") or t.get("budget_why") or t.get("checkpoint"): tk.update(tid, **tk.lead_budget_reset(t))
+        return None
     cost, budget = t.get("cost") or 0, t.get("budget") or tk.T["budget_default"]
     m = tk.BUDGET_RE.search(text or "")
     if m and (owner or upper):
         nb = float(m.group(1))
-        tk.update(tid, budget=nb, budget_why=tk.tr("budget.why.manual", who=who, amount=m.group(1)), checkpoint=False)
+        tk.update(tid, budget=nb, budget_why=tk.tr("budget.why.manual", who=who, amount=m.group(1)), budget_manual=True, checkpoint=False)
         return {"old": budget, "new": nb, "kind": "manual", "who": who} if nb != budget else None
     if not owner or upper: return None
     if t.get("checkpoint"):
@@ -420,7 +410,8 @@ def adjust_budget_for_instruction(tid, who, owner, text, kind=None, upper=False,
 
 
 def budget_snapshot_text(t, approval=False):
-    """检查点同一份说明：/task info 和同事审批快照都用它。金额、估计依据、什么时候触发、怎么改在一处拼。"""
+    """检查点同一份说明：/task info 和同事审批快照都用它。金额、估计依据、什么时候触发、怎么改在一处拼。负责人任务没有单任务检查点，照实说。"""
+    if tk.team_lead_task(t): return tk.tr("budget.snapshot.lead")
     amount = t.get("budget") or tk.T["budget_default"]
     why = t.get("budget_why") or tk.tr("budget.basis.unrecorded")
     nxt = max(round(float(amount) + 5, 1), round(float(amount) * 1.5, 1))
