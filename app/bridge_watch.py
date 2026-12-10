@@ -1122,7 +1122,7 @@ def _v2_tick():
 def stall_tick():
     """兜底：主人私聊的项目，最近一个方案还有没派的活，又没有任务、投递、会话在动，15 分钟后告诉主人一句。不走模型，同一个状态只说一次。"""
     now = time.time()
-    if now - br.STALL_SCAN < 60: return   # 这处判断要看方案的全部任务（含终态）：从每拍一次降到一分钟一次
+    if br.STALL_AFTER_S >= 0 and now - br.STALL_SCAN < 60: return   # 这处判断要看方案的全部任务（含终态）：从每拍一次降到一分钟一次；负的测试口径仍是立即扫
     br.STALL_SCAN = now
     allt, told = tasks.indexed_tasks(), br.load(br.STALL_FILE, {})   # 低频兜底：这里必须真的看全部，快照里的热集合不算
     moving = {x["to"].get("project") or x["from"].get("project") for x in tasks.dl.load(tasks._me()) if x["status"] in ("new", "handing")}
