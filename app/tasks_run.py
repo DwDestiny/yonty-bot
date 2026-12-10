@@ -5,12 +5,12 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
-import importlib.util, json, os, platform, re, shutil, subprocess, sys, threading, time, uuid
+import importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, threading, time, uuid
 
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["shell_box_env", "shell_boundary_gate", "swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def attach_prompt(t):
@@ -811,6 +811,31 @@ def run_env(t):
     return env
 
 
+def shell_box_env(t, sbox):
+    """带读边界又给了 shell 的权限范围在 agy、Devin 上（P1b MR6）：这两家的本机进程不进 bwrap，这一轮每条 shell 命令由钩子改写进
+    按同一份范围搭的 bwrap 再执行。这里把这一轮的沙箱命令行交给钩子（环境变量只由服务写，会话改不了）；--chdir 把命令放回任务工作树。
+    默认范围、没有读边界的范围、进程本来就在沙箱里的 Claude/Pi/ZCode 不写：它们的 shell 命令不改写。"""
+    ag = tk.agent_of(t)
+    if not sbox or not getattr(ag, "shell_rewrite", False) or not tk.member_perm_scope(t) or not agents.shell_boundary_scope(tk._scope(t)): return {}
+    return {"YB_SHELL_BOX": shlex.join(list(sbox) + ["--chdir", tk._rp(t["worktree"]), "--", "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh", "-c"])}
+
+
+def shell_boundary_gate(t):
+    """开工前的 shell 边界闸门（P1b MR6）。返回 (说给主人的原因, 现在的任务记录, 交给钩子的改写箱)，原因是空串就通过。
+    带读边界又给了 shell 的权限范围、这家靠钩子改写 shell（agy、Devin）：先过 agents.shell_boundary_precheck——真 bwrap 按 shell_box（同一份范围派生、
+    不放实例目录）起一个壳；agy 这一轮是 ACP 时再核 stream-json 的启动面，过了这件任务从这一轮起走 stream-json（任务记录的 agy_transport）。
+    预检不过：不开工、不起智能体进程，原因码 SHELL_BOUNDARY_UNSUPPORTED。默认范围、没有读边界的范围、进程本来就在沙箱里的家不过这道闸门。"""
+    ag = tk.agent_of(t)
+    if not getattr(ag, "shell_rewrite", False) or not tk.member_perm_scope(t) or not agents.shell_boundary_scope(tk._scope(t)): return "", t, None
+    sbox = tk.shell_box(t)
+    if not sbox:
+        why = tk.tr("agents.shell_box_probe_failed", label=ag.label, why=tk.box_why(t))
+        return tk.switch_refused(t, "SHELL_BOUNDARY_UNSUPPORTED", why, ag.name), t, None
+    why = agents.shell_boundary_precheck(tk._me(), ag, t, sbox, getattr(tk, "LANG", "zh"))
+    if why: return tk.switch_refused(t, "SHELL_BOUNDARY_UNSUPPORTED", why, ag.name), tk.load(t["id"]) or t, None
+    return "", tk.load(t["id"]) or t, sbox
+
+
 def usage_add(tid, au):
     """别家 Agent 报的用量加进任务的累计（agent_usage）：一个任务里多次提示、返工、写交接摘要都算，只看不停（5.0：免费模型不按用量截停）。"""
     if au:
@@ -958,6 +983,14 @@ def _run(tid):
                 prompt, resume = tk.hand_over(tid, f"沙箱没搭成（{tk.box_why(t)}）", "", "", False), False
                 continue
             if box is None: raise RuntimeError(f"定时任务要在沙箱里跑，可沙箱没搭成：{tk.box_why(t)}。按失败交回，不降级成只写在提示里")
+            gate, t, sbox = tk.shell_boundary_gate(t)   # 带读边界又给了 shell 的活在 agy/Devin 上：硬边界预检不过就不开工（P1b MR6），没有进程启动记录
+            if gate:
+                tk.update(tid, status="failed")
+                tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=gate))
+                return
+            if t.get("agy_transport"):   # 预检把这一件任务改走 stream-json：环境按改后的传输重取
+                ag = tk.agent_of(t); env = dict(tk.run_env(t), **ag.env(tk._me(), t))
+            env.update(tk.shell_box_env(t, sbox))
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
             skillhub_notices(tid, alerts)
             cmd, stdin = ag.command(tk._me(), t, prompt, resume, fork, box)

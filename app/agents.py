@@ -1259,16 +1259,22 @@ def _agy_decide(name, args, cwd, model, sid, env):
         if fp == g or fp.startswith(g + os.sep): return out(no("agy 自己的目录（含登录凭据）不能碰"))
     if tool == "Bash" and _agy_bash_refs_config(cl.get("command")): return out(no(tr("agents.agy_config_dir")))
     if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): return out(no("不能碰 agy 的登录凭据"))
+    # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行就不放行，不退回只在护栏层判。
+    # 实例护栏照旧判原命令；ACP 答不了改写（agy_acp 的权限应答只在 allow 且不改写时放行），这类活开工前就改走 stream-json 或不开工。
+    boxed = tool == "Bash" and shell_boundary_required(env)
     ok, why, upd = _guard(tool, cl, cwd, sid or "", env, capability, name)
     if not ok: return out(no(why))
-    if not upd: return out({"decision": "allow"})
+    if boxed and guard_reason() == SERVICE_MARK: boxed = False   # 本实例的服务通道命令：形状精确、带不了别的命令，照旧在箱外跑（箱里写不了成员任务的状态）
+    if boxed and not str(env.get("YB_SHELL_BOX") or "").strip(): return out(no(tr("agents.shell_box_missing")))
     back = _agy_backmap(tool, args)
-    if any(k not in back and k not in args for k in upd): return out(no("护栏改了参数，换不回 agy 的写法"))
-    overwrite = {back.get(k, k): v for k, v in upd.items()}
+    if upd and any(k not in back and k not in args for k in upd): return out(no("护栏改了参数，换不回 agy 的写法"))
+    overwrite = {back.get(k, k): v for k, v in (upd or {}).items()}
+    if boxed: overwrite[back.get("command", "command")] = boxed_shell(env, (upd or {}).get("command") or cl.get("command") or "")
+    if not overwrite: return out({"decision": "allow"})
     dec = {"decision": "allow", "overwrite": overwrite}
     _finite_json(dec["overwrite"])
     raw_final.update(overwrite)
-    target = _hook_target_text(tool, dict(cl, **upd))
+    target = _hook_target_text(tool, dict(cl, **overwrite))
     return out(dec)
 
 
@@ -1614,7 +1620,13 @@ class Agy:
 
     def __init__(self, conf=None): self.conf, self.refused, self.workspace, self.config_digest = conf or {}, "", "", ""
 
-    def transport(self): return "acp" if self.conf.get("transport") == "acp" else "stream-json"
+    shell_rewrite = True   # 本机进程不进 bwrap：带读边界的 shell 命令由钩子改写进服务按同一份范围搭的 bwrap（P1b MR6）
+
+    def transport(self, t=None):
+        """这一轮走哪种传输：开工预检定下走 stream-json 的（任务记录的 agy_transport）以它为准，其余按配置。"""
+        forced = str((t or {}).get("agy_transport") or "")
+        if forced in ("stream-json", "acp"): return forced
+        return "acp" if self.conf.get("transport") == "acp" else "stream-json"
 
     def bin(self): return os.path.realpath(os.path.expanduser(_pinned(self) or live_bin("agy") or self.conf.get("bin") or _which_secure("agy") or "/nonexistent/agy"))
 
@@ -1701,7 +1713,7 @@ class Agy:
         n, m = g("user.name", "yonty-bot"), g("user.email", "yonty-bot@localhost")
         deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
         e = {"GIT_AUTHOR_NAME": n, "GIT_AUTHOR_EMAIL": m, "GIT_COMMITTER_NAME": n, "GIT_COMMITTER_EMAIL": m, "YB_HOOK_LOG": self.hook_log(tk, t), "YB_HOOK_LIMIT": "40",
-             "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TRANSPORT": self.transport()}
+             "YB_AGY_MODEL": self.model(t), "YB_AGY_DENY": ",".join(deny), "YB_AGY_TRANSPORT": self.transport(t)}
         out = dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
         out["YB_AGY_WORKSPACE"] = os.path.realpath(t["worktree"])   # 护栏核对工作区的基准只能由服务定，配置里额外带的 env 不能盖掉
         out.pop("YB_AGY_CONFIG_SHA256", None)
@@ -1717,12 +1729,12 @@ class Agy:
         tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
         self.refused = self.prepare(tk, t)
         if self.refused: return [sys.executable, "-c", ""], ""
-        cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else (fork or ""))
-        return cmd, self.stdin(prompt)
+        cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else (fork or ""), transport=self.transport(t))
+        return cmd, self.stdin(prompt, t)
 
-    def _cmd(self, model, effort, conv, skip_permissions=True, zero=False):
+    def _cmd(self, model, effort, conv, skip_permissions=True, zero=False, transport=None):
         """按传输拼命令。stream-json 沿用官方无头模式；ACP 起本文件的外壳，提示只经 stdin 里的 JSON-RPC 发给 agy，不进 argv。"""
-        if self.transport() == "acp":
+        if (transport or self.transport()) == "acp":
             cmd = [sys.executable, os.path.abspath(__file__), "agy-acp", "--bin", self.bin(), "--model", model]
             if effort in AGY_TIERS or agy_tiered(model): cmd += ["--effort", effort]
             if conv: cmd += ["--session", conv]
@@ -1735,8 +1747,8 @@ class Agy:
         if conv: cmd += ["--conversation", conv]
         return cmd
 
-    def stdin(self, prompt):
-        return prompt if self.transport() == "acp" else json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+    def stdin(self, prompt, t=None):
+        return prompt if self.transport(t) == "acp" else json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         """主控的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
@@ -1883,15 +1895,25 @@ class AgyStream:
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+SERVICE_MARK = "yb-service-control"   # 和 hooks/scope_guard.py 的标记一字不差：放行的是本实例的服务通道命令
+GUARD_REASON = []   # 最近一次 _guard 放行时护栏给的标记（permissionDecisionReason）；钩子入口都是单线程的独立进程
+
+
+def guard_reason(): return GUARD_REASON[-1] if GUARD_REASON else ""
+
+
 def _guard(tool, args, cwd, sid, env, capability="", native_tool=""):
-    """Claude 形状的一次工具调用交给 agent_hook.py。返回 (放行, 原因, 改过的参数或 None)。出错由调用方按拦下处理。"""
+    """Claude 形状的一次工具调用交给 agent_hook.py。返回 (放行, 原因, 改过的参数或 None)。出错由调用方按拦下处理。
+    护栏放行时给的标记（服务通道命令）留在 GUARD_REASON，调用方用 guard_reason() 取。"""
     data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": cwd, "session_id": sid}
     if capability: data["yb_capability"] = capability
     if native_tool: data["yb_native_tool"] = native_tool
     r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=_canonical(data), capture_output=True, text=True,
                        timeout=55, cwd=cwd or None, env=dict(env))
+    GUARD_REASON[:] = [""]
     if r.returncode: return False, r.stderr.strip() or f"护栏拦下（{r.returncode}）", None
     o = (_loads_strict(r.stdout).get("hookSpecificOutput") or {}) if r.stdout.strip() else {}
+    GUARD_REASON[:] = [str(o.get("permissionDecisionReason") or "")]
     return True, "", o.get("updatedInput")
 
 
@@ -1899,6 +1921,61 @@ def _abs(cwd, p): return os.path.realpath(os.path.join(cwd or "/", os.path.expan
 
 
 def _under(p, d): return bool(d) and (p == d or p.startswith(d.rstrip(os.sep) + os.sep))
+
+
+# ---------- P1b MR6：范围编译进启动面；shell.exec 边界 ----------
+# agy stream-json 的启动面要用到的全部参数。agy 配的是 ACP 时，带读边界又要跑 shell 的活先核这份启动面（--help）：缺一个就不能改走 stream-json。
+AGY_STREAM_FLAGS = ("--input-format", "--output-format", "--dangerously-skip-permissions", "--sandbox")
+
+
+def scope_caps_of(sc):
+    """一份范围文件给出的原子能力，跟钩子（scope_guard.scope_caps）同一个口径：v2 按冻结词表展开，旧的 tools 精确翻译。
+    默认范围和只为搭沙箱的范围返回 None（它们不是工具白名单）；形状不对、读不出是空列表。"""
+    if not isinstance(sc, dict): return []
+    if sc.get("profile") == "default" or sc.get("caps") == "*" or sc.get("box_only") is True: return None
+    if sc == {"read": [], "actions": [], "devices": []}: return None
+    try:
+        if "caps" in sc: return permcaps.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
+        if "tools" in sc:
+            caps = permcaps.translate_legacy_tools(sc["tools"] if isinstance(sc["tools"], list) else [])
+            if sc.get("mcp") and "mcp.use" not in caps: caps.append("mcp.use")
+            return caps
+    except ValueError:
+        return []
+    return []
+
+
+def shell_boundary_scope(sc):
+    """这份权限范围要不要 shell 读边界（P1b MR6）：带读边界（profile scoped、旧的 enforce_read、或 read 名单非空）并且给了 shell.exec。
+    默认范围没有成员级读边界，不算；只为搭沙箱的空范围不算；读不出、形状不对按不要算，由别的闸门（沙箱搭不成、钩子失败关闭）拦。"""
+    return isinstance(sc, dict) and "shell.exec" in (scope_caps_of(sc) or []) and bool(
+        sc.get("profile") == "scoped" or sc.get("enforce_read") or sc.get("read"))
+
+
+def pi_launch_tools(sc):
+    """Pi 启动参数 --tools 按范围编译（P1b MR6）。bash 永远在、在最前：它是服务通道（python3 实例/tasks.py handback 这类）的运输工具，
+    不等于给了 shell，普通命令由钩子按范围拦；read/write/edit 只在范围给了对应能力时才给。
+    没有范围、默认范围、只为搭沙箱的范围照旧四个（旧版本、文档和测试都按 bash,read,write,edit 认）。"""
+    if scope_caps_of(sc) is None: return list(PI_ORDER)
+    caps = scope_caps_of(sc)
+    return [n for n in PI_ORDER if n == "bash" or permcaps.capability_of("pi", n) in caps]
+
+
+def shell_boundary_required(env):
+    """这次钩子调用要不要 shell 读边界：服务把这一轮的沙箱命令行写进了环境（YB_SHELL_BOX）就是要；没写就看范围文件自己要不要。
+    没有范围文件（主控的对话轮）不要；范围文件读不出按要算，失败关闭。"""
+    if str(env.get("YB_SHELL_BOX") or "").strip(): return True
+    p = str(env.get("FCB_SCOPE") or "")
+    if not p: return False
+    try:
+        with open(p) as f: sc = json.load(f)
+    except (OSError, ValueError): return True
+    return shell_boundary_scope(sc)
+
+
+def boxed_shell(env, cmd):
+    """一条 shell 命令改写成“先进这一轮的 bwrap，再执行原命令”。前缀由服务写进环境（tasks_run.shell_box_env），钩子只在后面接上引号包住的原命令。"""
+    return str(env["YB_SHELL_BOX"]).strip() + " " + shlex.quote(str(cmd or ""))
 
 
 def _hooked_ids(log, tag):
@@ -1912,7 +1989,8 @@ def _hooked_ids(log, tag):
 # Pi 的内置工具 → Claude 的工具名；参数名 path → file_path。默认只给这四个（--tools），别的工具不在表里一律拦。
 PI_TOOLS = permcaps.native_tool_map("pi")
 # Pi 启动参数的顺序是它的稳定操作面：bash 在最前，旧版本、文档和测试都按 bash,read,write,edit 认。
-PI_TOOLS = {name: PI_TOOLS[name] for name in ("bash", "read", "write", "edit") if name in PI_TOOLS}
+PI_ORDER = ("bash", "read", "write", "edit")
+PI_TOOLS = {name: PI_TOOLS[name] for name in PI_ORDER if name in PI_TOOLS}
 
 
 def pi_hook(stdin, env=None):
@@ -2041,18 +2119,27 @@ class Pi:
         return dict(self._env(self.hook_log(tk, t), deny, [os.path.join(h, "agent"), os.path.join(h, "sessions")]),
                     GIT_AUTHOR_NAME=n, GIT_AUTHOR_EMAIL=m, GIT_COMMITTER_NAME=n, GIT_COMMITTER_EMAIL=m)   # 这份环境服务的验证、git 也用：HOME 只给 pi 进程（见 command）
 
-    def _cmd(self, agent_dir, sessions, sid, model, effort):
+    def _cmd(self, agent_dir, sessions, sid, model, effort, tools=None):
         cmd = self.argv0() + ["--mode", "json", "--agent-dir", agent_dir, "--session-dir", sessions, "--session-id", sid,
                               "-ne", "-e", os.path.join(HERE, "hooks", "pi_guard.mjs"), "--no-approve", "--no-mcp", "-ns", "-np",
-                              "--tools", ",".join(PI_TOOLS), "--model", model, "--append-system-prompt", os.path.join(agent_dir, "rules.md")]
+                              "--tools", ",".join(tools or PI_TOOLS), "--model", model, "--append-system-prompt", os.path.join(agent_dir, "rules.md")]
         return cmd + (["--thinking", effort] if effort in ("low", "medium", "high", "xhigh", "max") else [])
+
+    def launch_tools(self, t):
+        """这一轮的 --tools 按任务带的权限范围编译（P1b MR6，pi_launch_tools）。没有权限范围（只为搭沙箱的范围、默认范围）照旧四个；
+        带了范围读不出就只留服务通道 bash，钩子那边同样失败关闭，不放行任何普通命令。"""
+        if not t.get("scope") or t.get("box_scope") or t.get("scope_profile") == "default": return list(PI_ORDER)
+        try:
+            with open(t["scope"]) as f: sc = json.load(f)
+        except (OSError, ValueError): return ["bash"]
+        return pi_launch_tools(sc)
 
     def command(self, tk, t, prompt, resume, fork, box):
         """沙箱里跑 pi --mode json。提示走标准输入，不进命令行。同一个 --session-id：有就接着，没有就新开。"""
         if not box: raise RuntimeError(f"{self.label} 只在沙箱里跑，沙箱没搭成")
         tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
         h = self.home(tk, t)
-        return box + ["env", f"HOME={h}"] + self._cmd(os.path.join(h, "agent"), os.path.join(h, "sessions"), t["session_id"], self.model(t), t.get("effort") or ""), prompt
+        return box + ["env", f"HOME={h}"] + self._cmd(os.path.join(h, "agent"), os.path.join(h, "sessions"), t["session_id"], self.model(t), t.get("effort") or "", self.launch_tools(t)), prompt
 
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         """主控的一轮：不进沙箱（跟 agy 一样靠护栏），配置和会话放在钩子日志旁边（实例目录里，智能体改不了）。"""
@@ -2326,14 +2413,21 @@ def devin_hook(stdin, env=None):
                 args["file_path"] = fp
             if tool == "Bash" and any(x in str(args.get("command")) for x in ("credentials.toml", ".local/share/devin", env.get("XDG_CONFIG_HOME") or "\0")):
                 dec = no("不能碰 Devin 的配置和登录凭据"); return dec
+            # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行、或者改写表达不了，就不放行原命令。
+            boxed = tool == "Bash" and shell_boundary_required(env)
             ok, why, upd = _guard(tool, args, cwd, d.get("session_id") or "", env, capability, original_name)
             if not ok: dec = no(why); return dec
+            if boxed and guard_reason() == SERVICE_MARK: boxed = False   # 服务通道命令不改写，照旧在箱外跑
+            if boxed and not str(env.get("YB_SHELL_BOX") or "").strip(): dec = no(tr("agents.shell_box_missing")); return dec
             # 搜索带上排除（P1b MR5 裁定 1）会给 grep 加 glob_pattern：它是 Devin grep 自己的参数，换得回去；别的多出来的键换不回
             if upd and any(k not in args for k in upd) and not (name == "grep" and set(upd) - set(args) <= {"glob_pattern"}): dec = no("护栏改了参数，换不回 Devin 的写法"); return dec
             if tool == "Bash" and "YB_XDG_ORIG" in env:   # devin 进程的 XDG_CONFIG_HOME 是服务给的，它跑的命令换回主人原来的（git、gh 照常找配置）
                 import shlex
                 orig = env["YB_XDG_ORIG"]
                 upd = dict(upd or {}, command=("unset XDG_CONFIG_HOME; " if not orig else f"export XDG_CONFIG_HOME={shlex.quote(orig)}; ") + str((upd or args).get("command") or ""))
+            if boxed:
+                if not isinstance((upd or args).get("command"), str): dec = no(tr("agents.shell_rewrite_unmappable")); return dec
+                upd = dict(upd or {}, command=boxed_shell(env, (upd or args).get("command") or ""))
             if not upd: dec = (0, ""); return dec
             dec = (0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": upd}}, ensure_ascii=False)); return dec
         finally:
@@ -2525,6 +2619,7 @@ class Devin:
       云端机器自己从 GitHub 克隆、不过本机的钩子；结果是分支，服务拉回本机沙箱复验再收尾。每次显式设 platform、devin_version、repos 并核对，极速和免费档不开工。
     配置：bin、model、tools（额外放行的 Devin 工具名）、read/write（服务验证沙箱的目录）、env、max_min、max_requests。"""
     name, label = "devin", "Devin"
+    shell_rewrite = True   # 本机进程不进 bwrap：带读边界的 shell 命令由钩子改写进服务按同一份范围搭的 bwrap（P1b MR6）
     discover = True
     login_cmd = "devin auth login"   # devin auth status 不以 Logged in 开头时，它自己提示的就是这条
     billing = BILLING_PER_MODEL   # devin models list 里有 Free / $，按模型标价
@@ -3615,11 +3710,45 @@ def unfit(tk, z, d, owner, ex):
             else "本机没装好" if callable(getattr(z, "ready", None)) and not z.ready() else "")
 
 
+def agy_stream_precheck(ag, lang="zh"):
+    """agy 的 stream-json 启动面预检（只读 --help，不起任务）：--help 里要有 stream-json 无头模式用的每一个参数（AGY_STREAM_FLAGS）。
+    过了返回空串；程序起不来、缺参数返回说给主人的原因（主幕僚裁定的原话：agy ACP 不能改写 shell，stream-json 硬边界不可用）。"""
+    try: rc, out, tail, _tr = _cli_meta([ag.bin(), "--help"])
+    except Exception as e: rc, out, tail = 1, "", f"{type(e).__name__}: {e}"
+    missing = [f for f in AGY_STREAM_FLAGS if f not in (out or "")]
+    if rc or missing:
+        why = "、".join(missing) if missing else (tail or f"{tr('agents.probe_exit', lang, rc=rc)}")
+        return tr("agents.acp_shell_stream_unavailable", lang, why=why.strip()[-300:])
+    return ""
+
+
 def shell_boundary_ok(cls, conf, lang="zh"):
     """这家能不能保证范围的 shell 边界（带读边界、又要跑 shell 的任务，shell 命令不能越出读边界）。能返回空串，不能返回原因。
     只认真实进程隔离：Claude 的 scoped 任务由服务沙箱给边界，Pi 整个进程进 bwrap，ZCode 按设计在沙箱内执行；agy 和 Devin 的本机进程不进 bwrap，
-    钩子能改写参数不等于 shell 已经在沙箱里（适配器上的 boxed 只说服务的验证、git 在沙箱里跑）。新接进来的 harness 没证明自己进沙箱的一律按不能接。"""
-    return "" if cls.name in ("claude", "pi", "zcode") else tr("agents.shell_boundary_unsupported", lang)
+    P1b MR6 起它们的 shell 命令由钩子改写进服务按同一份范围搭的 bwrap（声明在 shell_rewrite；开工前还有一道真 bwrap 预检，tasks_run.shell_boundary_gate），
+    本机没有 bwrap 就保证不了。agy 配的是 ACP：它改不了参数，能不能接看 stream-json 启动面预检，过了的活开工时改走 stream-json（记在任务记录的 agy_transport），
+    过不了按 SHELL_BOUNDARY_UNSUPPORTED 拒。没声明 shell_rewrite 的新 harness 一律按不能接。"""
+    if cls.name in ("claude", "pi", "zcode"): return ""
+    if not getattr(cls, "shell_rewrite", False): return tr("agents.shell_boundary_unsupported", lang)
+    if not shutil.which("bwrap"): return tr("agents.shell_boundary_no_bwrap", lang)
+    if cls.name == "agy" and (conf or {}).get("transport") == "acp": return agy_stream_precheck(cls(conf), lang)
+    return ""
+
+
+def shell_boundary_precheck(tk, ag, t, box, lang="zh"):
+    """开工前的 shell 边界预检（P1b MR6）：带读边界又给了 shell 的权限范围在 agy/Devin 上，真 bwrap 按这一份范围起一个壳，起得来硬边界才算可用；
+    agy 这一轮是 ACP 时再核 stream-json 的启动面（agy_stream_precheck），过了就把这件任务改走 stream-json，记在任务记录的 agy_transport。
+    返回说给主人的原因，空串是通过。这里不起任何智能体任务。"""
+    label = getattr(ag, "label", ag.name)
+    try:
+        r = subprocess.run(box + ["--", "/bin/sh", "-c", "exit 0"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        rc, err = r.returncode, (r.stderr or "").strip()[-300:]
+    except (OSError, ValueError) as e: rc, err = 1, f"{type(e).__name__}: {e}"
+    if rc: return tr("agents.shell_box_probe_failed", lang, label=label, why=err or tr("agents.probe_exit", lang, rc=rc))
+    if ag.name == "agy" and ag.transport(t) == "acp":
+        if why := agy_stream_precheck(ag, lang): return why
+        tk.update(t["id"], _touch=False, agy_transport="stream-json")   # 预检通过：这一件任务从这一轮起走 stream-json
+    return ""
 
 
 def scope_gap(cls, sc):

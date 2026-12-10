@@ -24,7 +24,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -303,7 +303,16 @@ def sandbox(t):
 def box_why(t): return tk.BOX_WHY.get(t["id"]) or "本机没有 bwrap 或范围文件读不了"
 
 
-def _sandbox(t):
+def shell_box(t):
+    """钩子改写 shell 进的箱（P1b MR6）：和这一轮的沙箱由同一份范围派生（仓库、工作树、范围-读、PATH、运行时、私密路径和凭据照样盖），
+    但不放实例目录：state、logs、config.json 在这个箱里一概看不到。跟服务说话的通道命令（tasks.py handback 这类）不改写，照旧在箱外跑。
+    搭不成返回 None，原因在 box_why(t)。"""
+    try: return tk._sandbox(t, inst=False)
+    except (RuntimeError, OSError, ValueError) as e:
+        tk.BOX_WHY[t["id"]] = str(e); return None
+
+
+def _sandbox(t, inst=True):
     bw = shutil.which("bwrap")
     if not bw: raise RuntimeError("本机没有 bwrap（apt install bubblewrap）")
     try:
@@ -324,6 +333,11 @@ def _sandbox(t):
     keep, cover = tk._fit(ro + [wt], [repo, wt, *([] if ag.boxed else [cdir]), *reads, *cls, os.path.realpath(sys.prefix)], reads, () if ag.boxed else (cdir,), covered)
     ro = [p for p in keep if p in ro]
     a = tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in ro), [])
+    if not inst:   # 钩子改写 shell 进的箱（shell_box）：实例目录整个盖掉、什么都不放回，可写的只有工作树
+        a += ["--bind", wt, wt, "--tmpfs", tk.ROOT]
+        for w in tk.T.get("sandbox_write") or []:
+            w = tk._rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
+        return a + sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover + ["--remount-ro", tk.ROOT]
     # 实例目录盖掉，按白名单放回：代码、钩子、角色、动作定义、守则、配置；别的（inbox 里的附件、logs、旁听名单、_tmp……）都看不到
     inside = [p for p in (repo if tk._rp(tk.ROOT) != repo else os.path.join(repo, ".git"), ) if tk._under(p, [tk._rp(tk.ROOT)]) and os.path.exists(p)]
     a += ["--tmpfs", tk.ROOT] + sum((["--ro-bind", p, p] for p in tk._inst_files() + inside), [])

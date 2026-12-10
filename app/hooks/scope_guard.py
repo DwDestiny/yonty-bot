@@ -694,14 +694,32 @@ def search_exclusion(harness, native_tool, ti, locked):
 UPDATED = []   # 带上排除后改过的参数：记在这里，最后放行时一起交回（中间的能力白名单、读边界照旧按原来的根判完）
 
 
-def ok():
-    """放行。带上了排除的，把改过的参数交回给智能体（PreToolUse 的 updatedInput）；带不了又必须带的在前面已经拦了。"""
+SERVICE_MARK = "yb-service-control"   # 放行时交给适配器的标记：这条命令是本实例的服务通道。agy、Devin 的适配器据此不把它改写进沙箱（P1b MR6）
+
+# ReadSpec 的 runtime_public（P1b MR6）：启动智能体和操作系统要用的公共运行文件，显式逐项列，不写整棵 /。
+# 结构化读检查放行它们，和沙箱同判：沙箱里这些本来就读得到，shell 能读、结构化工具却读不到就不是同一条边界。
+RUNTIME_PUBLIC = ("/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/localtime", "/etc/ssl/certs", "/etc/ca-certificates")
+
+
+def needs_shell_box():
+    """这份范围要不要 shell 读边界（P1b MR6）：非 Claude、不是定时运行、带读边界并且给了 shell.exec。默认范围、只为搭沙箱的范围、形状不对的不要。"""
+    if not harness or sched or sc.get("profile") == "default" or sc.get("caps") == "*": return False
+    try: caps = set(scope_caps(sc))
+    except ValueError: return False
+    return "shell.exec" in caps and bool(sc.get("profile") == "scoped" or sc.get("enforce_read") or sc.get("read"))
+
+
+def ok(reason=""):
+    """放行。带上了排除的，把改过的参数交回给智能体（PreToolUse 的 updatedInput）；带不了又必须带的在前面已经拦了。
+    reason 非空是给适配器的标记（服务通道命令），只在要 shell 读边界的范围下写，别的范围照旧什么都不输出。"""
     if UPDATED: sys.stdout.write(json.dumps({"hookSpecificOutput": UPDATED[-1]}, ensure_ascii=False))
+    elif reason: sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": reason}}))
     sys.exit(0)
 
 
 def read_boundary_ok(p, sc, cwd, cfg):
-    roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or [])
+    """读边界：工作目录、项目仓库、已批准的项目外读、实例级额外工作根（add_dirs），和登记的公共运行文件。私密、凭据、实例状态在前面已经拒了。"""
+    roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or []) + [os.path.realpath(x) for x in RUNTIME_PUBLIC]
     return any(under(p, x) for x in roots if isinstance(x, str) and x)
 
 
@@ -830,7 +848,7 @@ def control_cmd(cmd, cwd):
 
 
 if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")):
-    ok()
+    ok(SERVICE_MARK if needs_shell_box() else "")
 
 if pc and cap == pc.SCOPE_EXPAND:
     if not request_scope_ok(sc, cwd, cfg): block(tr("scope.request_outside"))
