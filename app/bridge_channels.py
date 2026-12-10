@@ -6,7 +6,7 @@ Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全�
         回复、往会话发、私聊主人的做法在 app/channels/ 的渠道对象里；这里的 reply、wecom_reply 只是一行转发，
         lark、_lark_post、wecom_send、react、unreact 是两个渠道对象调的传输（起子进程和自己起锁的只有这里）
 """
-import json, os, re, signal, subprocess, time
+import json, os, queue, re, signal, subprocess, time
 
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -351,7 +351,29 @@ def feishu_gateway_complete(raw):
 
 
 def feishu_gateway_loop(stopping):
-    """共享飞书网关常驻：一个 Node 进程连配置里的全部应用；退出就隔一会儿重启。事件按类型分发给原来的处理函数。"""
+    """共享飞书网关常驻：一个 Node 进程连配置里的全部应用；退出就隔一会儿重启。
+    stdout 的到达顺序先放进一个 FIFO，唯一处理线程再逐个分发：/cancel、引用回复和入队前的同步分支也按这个顺序，不每条事件开线程。"""
+    events = queue.Queue()
+
+    def handle(raw):
+        try:
+            kind, ev = br.feishu_gateway_event(raw)
+            if kind == "message": br.dispatch(ev)
+            elif kind == "card": br.card_handle(ev)
+            elif kind == "menu": br.menu_handle(ev)
+            elif kind == "task":
+                if br.FT: br.FT.on_event(ev)
+            else: br.log.warning("unknown %s gateway event: %s", br.channels.FEISHU, raw.get("event_type"))
+        except Exception: br.log.exception("bad %s gateway event: %s", br.channels.FEISHU, json.dumps(raw, ensure_ascii=False)[:300])
+
+    def pump():
+        while not stopping.is_set():
+            try: raw = events.get(timeout=0.2)
+            except queue.Empty: continue
+            try: handle(raw)
+            finally: events.task_done()
+
+    br.threading.Thread(target=pump, daemon=True).start()
     while not stopping.is_set():
         apps = br.feishu_gateway_apps()
         node = br.tasks.agents._exe("node")
@@ -367,16 +389,6 @@ def feishu_gateway_loop(stopping):
             br.log.warning("%s gateway config write failed: %s", br.channels.FEISHU, e)
         with br.feishu_gw_cond: br.feishu_gw_proc = p
         br.threading.Thread(target=lambda p=p: [br.log.info("[%s-gw] %s", br.channels.FEISHU, l.rstrip()) for l in p.stderr], daemon=True).start()
-        def handle(raw):
-            try:
-                kind, ev = br.feishu_gateway_event(raw)
-                if kind == "message": br.dispatch(ev)
-                elif kind == "card": br.card_handle(ev)
-                elif kind == "menu": br.menu_handle(ev)
-                elif kind == "task":
-                    if br.FT: br.FT.on_event(ev)
-                else: br.log.warning("unknown %s gateway event: %s", br.channels.FEISHU, raw.get("event_type"))
-            except Exception: br.log.exception("bad %s gateway event: %s", br.channels.FEISHU, json.dumps(raw, ensure_ascii=False)[:300])
         for line in p.stdout:
             line = line.strip()
             if not line: continue
@@ -388,7 +400,7 @@ def feishu_gateway_loop(stopping):
                 br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()
                 br.log.info("%s gateway ready: %s", br.channels.FEISHU, ",".join(raw.get("apps") or []))
             elif typ == "error": br.log.warning("%s gateway error: %s", br.channels.FEISHU, str(raw.get("error"))[:300])
-            elif typ == "event": br.threading.Thread(target=handle, args=(raw,), daemon=True).start()
+            elif typ == "event": events.put(raw)
         rc = p.wait()
         with br.feishu_gw_cond:
             for gid in list(br.feishu_gw_pending):

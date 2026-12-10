@@ -534,6 +534,52 @@ class FeishuGatewayTest(unittest.TestCase):
         finally:
             b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
 
+    def test_gateway_events_keep_arrival_order_under_600_pair_pressure(self):
+        """审查压测：同一私聊先 A 后 B 一口气送 600 对；事件泵只有一个，dispatch 的调用顺序必须等于 stdout 到达顺序。"""
+        e = Inst(self); b = e.b
+        lines = []
+        for i in range(600):
+            for part in ('a', 'b'):
+                lines.append(json.dumps({'type': 'event', 'app': 'main', 'event_type': 'im.message.receive_v1', 'event': {
+                    'sender': {'sender_id': {'open_id': OWNER}, 'sender_type': 'user'},
+                    'message': {'message_id': f'om_{i}_{part}', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_type': 'text',
+                                'content': json.dumps({'text': f'{part}{i}'}), 'create_time': '1790000000000'}}}) + '\n')
+
+        class FakeProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stdout = list(lines)
+                self.stderr = []
+            def wait(self): return 1
+            def poll(self): return 1
+
+        g = b._lark_post.__globals__
+        stopping = threading.Event()
+        order = []
+        old_dispatch, old_apps, old_stale, old_subprocess = b.dispatch, b.feishu_gateway_apps, b.stop_stale_feishu_transport, g['subprocess']
+
+        def dispatch(ev):
+            if ev['message_id'].endswith('_a'): time.sleep(0.001)   # 旧写法每条一个线程时，B 会稳定排到还在睡的 A 前面
+            order.append(ev['message_id'])
+            if len(order) == 1200: stopping.set()
+
+        b.dispatch = dispatch
+        b.feishu_gateway_apps = lambda: [{'name': 'main', 'app_id': 'cli_x', 'app_secret': 'sec_x'}]
+        b.stop_stale_feishu_transport = lambda selected: []
+        g['subprocess'] = types.SimpleNamespace(Popen=lambda *a, **kw: FakeProc(), PIPE=subprocess.PIPE)
+        t = threading.Thread(target=b.feishu_gateway_loop, args=(stopping,), daemon=True)
+        try:
+            t.start(); t.join(8)
+        finally:
+            stopping.set()
+            b.dispatch = old_dispatch
+            b.feishu_gateway_apps = old_apps
+            b.stop_stale_feishu_transport = old_stale
+            g['subprocess'] = old_subprocess
+        self.assertFalse(t.is_alive(), '网关循环没收尾')
+        expected = [f'om_{i}_{part}' for i in range(600) for part in ('a', 'b')]
+        self.assertEqual(expected, order)
+
     def test_gateway_absent_falls_back_to_lark_cli_only_when_configured(self):
         e = Inst(self); b = e.b
         g = b._lark_post.__globals__; real_lark = g['lark']
