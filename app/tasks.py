@@ -3015,6 +3015,13 @@ def op_cli(name, argv):
             if a0 is None: return out(False, ops._otr("ops.outbox_wait"))
             if not a0.get("ok"): return out(False, a0.get("msg") or "")
             return print_wire(a0.get("msg") or "")
+    if name == "need" and not any(req.get(k) for k in ("task", "do", "entry")):   # 不带参数就是读本任务自己的原件包：只读本地文件，不必经服务认一轮；沙箱里桥套接字被盖住也能读
+        t0 = box_task()
+        if not t0:
+            tid = os.environ.get("FCB_TASK_ID") or ""
+            cand = load(int(tid)) if tid.isdigit() else None
+            if cand and cand.get("scope") and os.path.isfile(os.path.join(tdir(cand["id"]), "need.txt")): t0 = cand
+        if t0: return out(True, need_file_text(t0))
     r = ask_bridge(dict(req, op=name))
     if r is not None:
         if r.get("wire") is not None: return print_wire(r.get("wire") or "")
