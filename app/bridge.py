@@ -127,6 +127,7 @@ class Cancelled(Exception):
 ACTIVE = {}      # message_id -> {"chat","sender","cancel","p"}：正在跑的人发的一轮
 RECALLED = []    # 撤回过的消息 ID（撤回事件可能比消息先到）
 TL = threading.local()
+TURN_TIMES = []  # 最近完成的聊天轮次计时（内存里留最近 20 轮；/status 看中位数）
 
 def cancel_turn(a):
     """中止一轮：打标记，杀掉它的 claude 进程和所有后代。已经杀过或进程还没起都不报错。"""

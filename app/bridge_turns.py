@@ -5,12 +5,12 @@ Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处�
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
         附件落盘问渠道对象（handle 取完前文后调 save_files，build_prompt 把取不到的说明接在附件那行后面）：这里不写渠道字面量，也不拼 lark-cli 的下载命令
 """
-import contextlib, hashlib, inspect, json, os, queue, re, shlex, subprocess, time, uuid
+import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, subprocess, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
 
 
 def session_key(ev):
@@ -783,7 +783,9 @@ def handle(ev):
     br.TL.act = act
     if act and act["cancel"]: return br.turn_cancelled_end(ev, None, "撤回")
     stream = br.channels.of(ev).caps.typing == "stream"   # “在想”的做法问渠道的能力表：流式（企微）一轮必须有一条回复收尾，表情的撤掉就行
+    br.TL.turn_times = {"recv_at": ev.get("recv_at") or time.time()}
     rid = br.channels.of(ev).thinking_on(ev) if stream else br.react(ev["message_id"])
+    if not stream: br.turn_clock("react_at")
     sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
     try:
         if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
@@ -802,6 +804,7 @@ def handle(ev):
             if br.needs_attribution(ev): prompt += "\n\n" + tasks.tr("tree.need.service_line", owner=br.OWNER_NAME)   # 待归属的话走主控这一轮（约定 4.5 第 18 句）：提示末尾一行 [服务]
             result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
                                 on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), owner_text=ev.get("content") or "")
+            br.turn_clock("agent_end_at")
     except br.QuotaOut: result, stuck = None, True
     except br.Cancelled: result, cancelled = None, True
     except subprocess.TimeoutExpired:
@@ -885,6 +888,36 @@ def run_ordered(ev, result, errs=None, notes=None, follow=True):
 def process(ev, result):
     """拆出回复里的标记并执行，返回要说的话。命令交来的记录严格按写下的顺序执行（5.3.1）。"""
     return run_ordered(ev, result)
+
+
+def turn_clock(mark):
+    """这一轮的一个计时点。第一次到的才算：补发、重试不盖掉首个可见回复。"""
+    t = getattr(br.TL, "turn_times", None)
+    if t is not None and mark not in t: t[mark] = time.time()
+
+
+def finish_turn_timing(key):
+    """一轮最终回复真的发出后记账：recv→表情、recv→首字、智能体结束→发出，毫秒。内存里留最近 20 轮。"""
+    t = getattr(br.TL, "turn_times", None)
+    if not t or t.get("done") or not t.get("agent_end_at") or not t.get("first_at") or not t.get("sent_at"): return
+    recv = t.get("recv_at") or t["first_at"]
+    row = {
+        "react": max(0, round((t.get("react_at", recv) - recv) * 1000)),
+        "first": max(0, round((t["first_at"] - recv) * 1000)),
+        "send": max(0, round((t["sent_at"] - t["agent_end_at"]) * 1000)),
+    }
+    t["done"] = True
+    with br.lock:
+        br.TURN_TIMES.append(row); del br.TURN_TIMES[:-20]
+    br.log.info("turn-ms %s recv_react=%d recv_first=%d agent_send=%d", key, row["react"], row["first"], row["send"])
+
+
+def turn_timing_line():
+    """/status 里的回复速度行：最近 20 轮三个计时各自的中位数。还没有完整一轮时是空串。"""
+    rows = list(br.TURN_TIMES[-20:])
+    if not rows: return ""
+    med = lambda k: round(statistics.median(x[k] for x in rows))
+    return tasks.tr("status.turn_times", n=len(rows), react=med("react"), first=med("first"), send=med("send"))
 
 
 def needs_attribution(ev):
@@ -1015,6 +1048,10 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
         out_id = br.channels.of(ev).send(ev["chat_id"], result, key=f"x{n}")
     else:
         out_id = br.reply(ev, result, in_thread, key=f"x{n}" if n else None)
+    if out_id is not False:
+        br.turn_clock("first_at")
+        if getattr(br.TL, "turn_times", {}).get("agent_end_at"): br.turn_clock("sent_at")
+        br.finish_turn_timing(key)
     with br.lock: cur_s = br.sessions.get(key)
     if cur_s is not None and isinstance(out_id, str): br.mark_seen(cur_s, [out_id])
     if ev.get("ftask") and br.FT:
@@ -1125,6 +1162,7 @@ def should_handle(ev):
 
 
 def dispatch(ev):
+    ev = dict(ev, recv_at=time.time())
     if br.FAKE_ON and ev.get("sender_type") == "user" and ev.get("channel") != "fake":
         br.log.info("skip non-fake message in fake IM instance: %s", ev.get("message_id")); return
     if not br.should_handle(ev): return

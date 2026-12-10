@@ -1050,6 +1050,7 @@ TEXT = {
     "empty.team": {"zh": "还没有项目里的长期工作和版本负责人可显示。下一步：先派一件事；任务跑起来后再看 `/team`。", "en": "There is no long-running project work or version owner to show yet. Next step: assign one piece of work, then check `/team` after it starts."},
     "status.next_no_lead": {"zh": "下一步：先给一个仓库建主负责人，例如 `{example}`；建好后直接对负责人说要做的事。", "en": "Next step: create a project lead for a repository, for example `{example}`; then tell the lead what should be done."},
     "status.next_dispatch": {"zh": "下一步：直接说要做什么，例如 `{example}`。", "en": "Next step: say what should be done, for example `{example}`."},
+    "status.turn_times": {"zh": "回复速度（最近 {n} 轮中位数）：收到→表情 {react}ms，收到→首字 {first}ms，智能体结束→发出 {send}ms。", "en": "Reply latency (median of the last {n} turns): receive→reaction {react}ms, receive→first text {first}ms, agent done→sent {send}ms."},
     "members.header": {"zh": "成员：要直接跟某位成员说，发 “成员名：内容”，或 `/talk 成员名`。", "en": "Members: to talk to one directly, send “member-name: message” or `/talk member-name`."},
     "members.row": {"zh": "· {name}{title}：{intro}。{scope}；现在：{now}{goal}{hint}", "en": "· {name}{title}: {intro}. {scope}; now: {now}{goal}{hint}"},
     "members.hint_placeholder": {"zh": "；名字还是服务起的占位名，可以用 `/member rename` 起个名字", "en": "; this is still a placeholder name the service picked, use `/member rename` to give it a real one"},
