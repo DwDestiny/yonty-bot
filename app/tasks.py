@@ -3051,17 +3051,20 @@ def unit_show(unit):
 
 UNIT_CG = re.compile(r"^0::(/user\.slice/user-\d+\.slice/user@\d+\.service/(?:[\w.@\\-]+\.slice/)*" + re.escape(SLUG) + r"-task-(\d+)-(\d+)\.service)$", re.M)
 
-def unit_sender(pid):
+def unit_sender(pid, facts=None):
     """这个进程在不在本实例的任务单元里：(cgroup 像不像, 发送方或 None)。cgroup 只用来找是哪个单元，认要过四关：
     路径跟 systemd 报的单元路径一字不差；任务在跑、轮次对得上；InvocationID 是服务起这个单元时记下的那个；进程是 MainPID 或它的后代。
-    光写别的单元的 cgroup.procs、建同名的子 cgroup、单元退出后起同名的单元，都过不了。"""
-    m = UNIT_CG.search(_cgroup(pid))
+    光写别的单元的 cgroup.procs、建同名的子 cgroup、单元退出后起同名的单元，都过不了。facts 是调用方在 accept 当场留下的 cgroup/ancestors。"""
+    facts = facts or {}
+    cg = facts["cgroup"] if "cgroup" in facts else _cgroup(pid)
+    ancestors = facts["ancestors"] if "ancestors" in facts else _ancestors(pid)
+    m = UNIT_CG.search(cg)
     if not m: return False, None
     t, kv = load(int(m.group(2))), unit_show(os.path.basename(m.group(1)))
     main = int(kv["MainPID"]) if (kv.get("MainPID") or "").isdigit() else 0
     ok = (t and t.get("status") == "running" and str(t.get("turn")) == m.group(3) and t.get("invocation")
           and kv.get("InvocationID") == t["invocation"] and kv.get("ControlGroup") == m.group(1)
-          and main > 1 and (pid == main or main in _ancestors(pid)))
+          and main > 1 and (pid == main or main in ancestors))
     return True, (dict(dl.task_sender(_me(), t), owner=False) if ok else None)
 
 def _cgroup(pid="self"):
@@ -3105,6 +3108,30 @@ def box_task():
     tid = outbox.in_box(ROOT)
     t = load(tid) if tid else None
     return t if t and t.get("scope") else None
+
+
+def upgrade_in_sandbox():
+    """这条命令是不是从成员/任务里来：挂载沙箱、任务单元、任务环境三种任一命中都按沙箱拒。"""
+    if box_task() or os.environ.get("FCB_SCOPE"): return True
+    hit, _sender = unit_sender(os.getpid())
+    if hit: return True
+    tid = os.environ.get("FCB_TASK_ID") or ""
+    t = load(int(tid)) if tid.isdigit() else None
+    return bool(t and t.get("status") == "running")
+
+
+def upgrade_cli(argv):
+    """本机属主的实例升级入口。真正写令牌、起升级单元由服务经身份套接字做：结果和进度仍由服务回报主人私聊。"""
+    if argv: sys.exit(tr("upgrade.cli_usage"))
+    try: owner_uid = os.stat(ROOT).st_uid
+    except OSError: sys.exit(tr("upgrade.cli_owner_only"))
+    if os.getuid() != owner_uid: sys.exit(tr("upgrade.cli_owner_only"))
+    if upgrade_in_sandbox(): sys.exit(tr("upgrade.cli_sandbox"))
+    r = ask_bridge({"op": "upgrade"})
+    if r is None: sys.exit(tr("upgrade.cli_service_down"))
+    if r.get("err"): sys.exit(r["err"])
+    print(r.get("ok") or tr("upgrade.cli_accepted"), flush=True)
+
 
 def box_ask(t, req):
     """沙箱里的请求：写进发件箱等回执。只有服务真的记下、办成了才算成功。"""
@@ -3265,6 +3292,8 @@ def cli(cmd, argv):
         print(members.docs(_me(), (argv[argv.index("--topic") + 1] if "--topic" in argv[:-1] else w[0] if w else "")))
     elif cmd in ops.OPS:
         sys.exit(op_cli(cmd, argv))
+    elif cmd == "upgrade":
+        upgrade_cli(argv)
     elif cmd == "do":   # 办事的标记块从标准输入交给服务，这一轮收尾时执行（3.21）
         r = ask_bridge({"op": "do", "text": stdin_text()})
         if r is None: sys.exit("服务没在跑，没收下。")
@@ -3300,8 +3329,8 @@ if __name__ == "__main__":
         run(int(sys.argv[2]))
     elif len(sys.argv) >= 2 and sys.argv[1] == "mr":
         if not svc_turn("mr", sys.argv[2:]): print(create_mr(sys.argv[2:]))
-    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help", "docs") or sys.argv[1] in ops.OPS):
+    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help", "docs", "upgrade") or sys.argv[1] in ops.OPS):
         cli(sys.argv[1], sys.argv[2:])
     else:
         sys.exit("用法：python3 tasks.py run <id>（由 bridge 启动）；python3 tasks.py mr --title T [--body-file F] [--target 分支]；"
-                 "python3 tasks.py diag [短名#N]")
+                 "python3 tasks.py diag [短名#N]；python3 tasks.py upgrade（本机属主升级实例）")

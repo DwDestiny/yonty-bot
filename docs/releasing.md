@@ -79,8 +79,8 @@
 5. 有人工步骤、或需要等任务跑完：`UPGRADE.json` 已改，与 `CHANGELOG.md` 的标注一致。
 6. 改了 `app/rules/` 或启动参数：重跑 `--cache-check`。
 7. 场景回放全绿：`python3 -m unittest tests.test_scenario_day`。这个文件从主人视角把真实用法和线上出过的事故一条条走一遍（`tests/test_scenario_day.py` 文件头写了来历）。哪条是红的，就是真 bug：先修实现再发，不改场景、不改断言。线上每出一次事故，先在这个文件加一条复现它的场景，再修；修好了这条场景留着，以后每次发版都跑。
-8. 全量测试通过：`python3 -m unittest discover tests`。仓库有 CI 时，以 CI 全绿为准。
-9. 合并到 main 后，工作区干净，`git log -1` 是要打标签的那个提交。
+8. 全量测试通过：`python3 -m unittest discover tests`。仓库有 CI 时，以合进 main 的那个提交上的 `ci-ok` 为 `success` 为准；合并请求头或分支上的绿不是同一个提交时不算。
+9. 合并到 main 后，工作区干净，`git log -1` 是要打标签的那个提交；这次 main 提交的 CI 已结束后才打标签、发 Release。
 10. 通读 Release 正文，确认没有实例数据和敏感信息。
 
 ## 6. 发布步骤
@@ -92,7 +92,7 @@ gh release create v3.15.1 --title "v3.15.1 · 飞书子任务补齐字段" --not
 ```
 
 - `release-notes.md` 是临时文件，发完删掉，不进 Git。
-- 先建草稿也行：加 `--draft`，检查渲染后再 `gh release edit v3.15.1 --draft=false`。没发布的草稿可以直接删。
+- 先建草稿也行：加 `--draft`，检查渲染后再 `gh release edit v3.15.1 --draft=false`。没发布的草稿可以直接删。草稿和预发布都不算 `/upgrade` 的发版证明；只有 `v<版本>` 标签指向目标提交、且这条标签对应正式 Release（非草稿、非预发布）时，升级才按已经验证处理。
 - 发出去的 Release 不回改标题和正文。写错了在下一版的说明里更正，并在 `CHANGELOG.md` 里写明。
 - 标签打好推上去就不要重打：重打会让已经下载的人和 `CHANGELOG.md` 对不上。新标签用轻量标签（`git tag v<版本> <提交号>`）；只有 `v1.0.0` 是带说明的标签。
 

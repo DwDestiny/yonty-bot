@@ -112,6 +112,43 @@ class RegistryTest(unittest.TestCase):
         """host 和 scheme 大写（HTTPS://GITHUB.COM/<o>/<r>）照旧是 GitHub，归一成小写的 https 地址。"""
         self.assert_network_github('HTTPS://GITHUB.COM/a/b.git')
 
+    def test_github_commit_ci_green_red_unknown_and_release(self):
+        """升级前核 CI：check runs 全绿才 green；明确失败 red；接口/未完成是 unknown；v 标签对应的 Release 也算已验证。"""
+        p = platforms.get('github'); ref = p.parse_remote('https://github.com/a/b.git'); sha = 'c' * 40
+        def fetcher(rows):
+            def fetch(url):
+                if url.endswith('/tags?per_page=100'): return rows.get('tags', [])
+                if '/releases/tags/' in url: return rows.get('release', {})
+                if '/check-runs' in url: return rows.get('checks', {'total_count': 0, 'check_runs': []})
+                if url.endswith('/status'): return rows.get('status', {})
+                raise AssertionError(url)
+            return fetch
+        green = {'checks': {'total_count': 1, 'check_runs': [{'name': 'ci-ok', 'status': 'completed', 'conclusion': 'success'}]}, 'status': {'state': 'success'}}
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(green))['state'], 'green')
+        red = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'ci', 'status': 'completed', 'conclusion': 'failure'}]})
+        got = p.commit_ci(ref, sha, '1.2.0', fetcher(red)); self.assertEqual((got['state'], got['source']), ('red', 'ci'))
+        pending = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'ci', 'status': 'in_progress'}]})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(pending))['state'], 'unknown')
+        legacy_pending = dict(green, status={'state': 'pending', 'statuses': [{'state': 'pending'}]})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(legacy_pending))['state'], 'unknown')
+        rel = {'tags': [{'name': 'v1.2.0', 'commit': {'sha': sha}}], 'release': {'tag_name': 'v1.2.0', 'draft': False, 'prerelease': False}, 'checks': {'total_count': 0, 'check_runs': []}, 'status': {}}
+        got = p.commit_ci(ref, sha, '1.2.0', fetcher(rel)); self.assertEqual((got['state'], got['source']), ('green', 'release'))
+        pre = dict(rel, release={'tag_name': 'v1.2.0', 'draft': False, 'prerelease': True}, checks={'total_count': 1, 'check_runs': [{'name': 'ci-ok', 'status': 'completed', 'conclusion': 'failure'}]})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(pre))['state'], 'red', '预发布 Release 不能当正式发版证明')
+        draft = dict(pre, release={'tag_name': 'v1.2.0', 'draft': True, 'prerelease': False})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(draft))['state'], 'red', '草稿 Release 不能当发版证明')
+        legacy_only = {'checks': {'total_count': 0, 'check_runs': []}, 'status': {'state': 'success', 'statuses': [{'state': 'success', 'context': 'outside'}]}}
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(legacy_only))['state'], 'unknown', '没有 check run 时，任意外部 status success 不算绿')
+        for conclusion in ('skipped', 'neutral'):
+            rows = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'ci-ok', 'status': 'completed', 'conclusion': conclusion}]})
+            self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(rows))['state'], 'unknown', conclusion + ' 不算绿')
+        unrelated = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'lint', 'status': 'completed', 'conclusion': 'success'}]})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(unrelated))['state'], 'unknown', '无关检查 success 不算 ci-ok 绿')
+        custom = dict(green, checks={'total_count': 1, 'check_runs': [{'name': 'main-green', 'status': 'completed', 'conclusion': 'success'}]})
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', fetcher(custom), required_check='main-green')['state'], 'green')
+        def broken(url): raise OSError('offline')
+        self.assertEqual(p.commit_ci(ref, sha, '1.2.0', broken)['state'], 'unknown')
+
     def test_https_remote_with_username_is_github(self):
         """https://user:token@github.com/<o>/<r>：带用户名、令牌的也是 GitHub，归一后的地址里不带它们。"""
         r = self.assert_network_github('https://u:tok@github.com/a/b.git')

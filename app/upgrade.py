@@ -10,14 +10,16 @@ Pos:    实例目录的 upgrade.py，由 scaffold.py 从 app/upgrade.py 复制
       → 重启服务 → 新服务写出 state/started.json 且版本对上就算好，否则用备份回滚。
         已知存量（不归自动更新批）：5.0 之前的备份还原完、删备份目录那一步还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
 """
-from concurrent.futures import ThreadPoolExecutor
-import fcntl, importlib.util, json, os, shutil, subprocess, sys, tarfile, tempfile, time, uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import fcntl, importlib.util, json, os, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request, uuid
 
 INST = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(INST, "state")
 F = os.path.join(STATE, "upgrade.json")
 BACKUP = os.path.join(STATE, "upgrade-backup.tgz")
 SKIP = {"releases", "current", "state", "logs", "inbox", "node_modules", "_tmp", "__pycache__", "chat-ws"}
+# 冒烟只跑升级最怕撞坏、本机合计一分钟内的几类：拆出模块还能不能按原入口导入、给人看的文案齐不齐、生成/重装实例的关键路径、升级要读的依赖清单形状。
+SMOKE_TESTS = ("test_split_modules.py", "test_i18n_static.py", "test_scaffold_install.py", "test_deps.py")
 
 
 def _app_mod(name):
@@ -31,9 +33,14 @@ def load(p, d=None):
         with open(p) as f: return json.load(f)
     except Exception: return d
 
+def lang():
+    i18n = _app_mod("i18n")
+    return i18n.language(load(os.path.join(INST, "config.json"), {}))
+
+
 def tr(key, **kw):
     i18n = _app_mod("i18n")
-    return i18n.tr(i18n.language(load(os.path.join(INST, "config.json"), {})), key, **kw)
+    return i18n.tr(lang(), key, **kw)
 
 def errtext(e):
     return str(e) or tr("upgrade.error_unknown")
@@ -61,11 +68,27 @@ def run_file(src, f):
         out.seek(0); r.stdout, r.stderr = out.read(), ""
     return r
 
-def run_tests(src):
-    """每个测试文件一个进程，最多 3 个一起跑（单进程全量要 7 分钟）。第一遍没过的文件逐个单独重跑；重跑过的文件名记在 retried_green。"""
-    fs = sorted((f for f in os.listdir(os.path.join(src, "tests")) if f.startswith("test") and f.endswith(".py")), key=lambda f: -os.path.getsize(os.path.join(src, "tests", f)))
+def smoke_missing(src):
+    """目标版缺哪些固定冒烟文件。缺一个就不能说冒烟组跑全了，调用方退回本机全量。"""
+    return [f for f in SMOKE_TESTS if not os.path.isfile(os.path.join(src, "tests", f))]
+
+
+def run_tests(src, files=None, progress=None):
+    """每个测试文件一个进程，最多 3 个一起跑（单进程全量要 7 分钟）。第一遍没过的文件逐个单独重跑；重跑过的文件名记在 retried_green。
+    files 给定时只跑这组文件；目标版缺不缺冒烟文件由调用方先判（缺一个就传 None 跑全量）。"""
+    if files:
+        fs = [f for f in files if os.path.isfile(os.path.join(src, "tests", f))]
+    else: fs = []
+    if not fs: fs = sorted((f for f in os.listdir(os.path.join(src, "tests")) if f.startswith("test") and f.endswith(".py")), key=lambda f: -os.path.getsize(os.path.join(src, "tests", f)))
+    rs = []
     with ThreadPoolExecutor(3) as ex:
-        rs = list(ex.map(lambda f: (f, run_file(src, f)), fs))
+        waits = {ex.submit(run_file, src, f): f for f in fs}
+        done = 0
+        for fut in as_completed(waits):
+            f = waits[fut]
+            rs.append((f, fut.result()))
+            done += 1
+            if progress: progress(done, len(fs))
     retried_green, second_bad = [], []
     for f, r in [x for x in rs if x[1].returncode]:
         r2 = run_file(src, f)
@@ -79,9 +102,43 @@ def run_tests(src):
         good = next((r for _, r in rs if not r.returncode), None)
         res = good or (subprocess.CompletedProcess([], 0, "", "") if rs else sh(sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q", cwd=src))
     res.retried_green = retried_green
+    res.test_files = fs
     return res
 
+def fetch_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "yonty-bot-upgrade", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _platforms():
+    if INST not in sys.path: sys.path.insert(0, INST)
+    import platforms
+    return platforms
+
+
+def ci_state(src, sha, version):
+    """经代码平台适配器问目标提交 CI。答不了（离线、接口错、私有仓库没令牌、不是 GitHub）一律 unknown。"""
+    try: platforms = _platforms()
+    except Exception as e: return {"state": "unknown", "detail": "platform registry unavailable: " + type(e).__name__, "source": "none"}
+    ref = platforms.network_ref(src)
+    if ref is None: return {"state": "unknown", "detail": "no network platform remote", "source": "none"}
+    try: platform = platforms.get(ref.platform)
+    except KeyError: return {"state": "unknown", "detail": "unsupported platform " + ref.platform, "source": "none"}
+    cfg = load(os.path.join(INST, "config.json"), {}) or {}
+    required = str((cfg.get("updates") or {}).get("ci_check") or "")
+    kw = {"required_check": required} if required else {}
+    try: return platform.commit_ci(ref, sha, version, fetch=fetch_json, **kw)
+    except Exception as e: return {"state": "unknown", "detail": type(e).__name__ + ": " + str(e)[:200], "source": "none"}
+
+
+def put_stage(key, progress="", params=None, **kw):
+    """升级单元只写机器键和本地化的展示文字；服务直接展示 stage，不再自己猜旧版写的中文。"""
+    return put(stage=tr("upgrade.stage." + key, **(params or {})), stage_key=key, progress=progress, **kw)
+
+
 def task_units(slug):
+
     r = sh("systemctl", "--user", "list-units", "--type=service", "--state=active", "--plain", "--no-legend", f"{slug}-task-*")
     return [l.split()[0] for l in r.stdout.splitlines() if l.strip()]
 
@@ -160,12 +217,17 @@ def main():
     meta = load(os.path.join(INST, "yonty-bot.json"), {})
     src, slug, cur = meta.get("source"), meta.get("service"), meta.get("version")
     if not src or not os.path.isdir(os.path.join(src, ".git")): return put(status="failed", detail="找不到源码仓库（yonty-bot.json 的 source）")
-    put(status="running", stage="检查源码仓库")
+    put_stage("check_source", status="running")
     if git(src, "status", "--porcelain"): return put(status="failed", detail=f"源码仓库 {src} 有没提交的改动，不动它")
     if git(src, "branch", "--show-current") != "main": return put(status="failed", detail="源码仓库不在 main 分支")
     git(src, "fetch", "-q", "origin", "main")
     old, new = git(src, "rev-parse", "HEAD"), git(src, "rev-parse", "origin/main")
     if old == new and meta.get("commit") == old and load(os.path.join(STATE, "started.json"), {}).get("version", cur) == cur: return put(status="uptodate", to=cur)
+    target_ver = git(src, "show", new + ":VERSION").strip()
+    put_stage("check_ci", to=target_ver, commit=new[:10])
+    ci = ci_state(src, new, target_ver)
+    if ci.get("state") == "red":
+        return put(status="failed", detail=tr("upgrade.ci_red", commit=new[:10], detail=ci.get("detail") or "CI"), ci_state="red", ci_detail=ci.get("detail") or "")
     if old != new:
         if sh("git", "-C", src, "merge-base", "--is-ancestor", old, new).returncode:
             return put(status="failed", detail="本地 main 和远端分叉了，只做快进，不合并")
@@ -175,13 +237,18 @@ def main():
     if miss:
         if old != new: git(src, "reset", "-q", "--hard", old)
         return put(status="failed", detail=f"新版本 {ver} 要的系统依赖这台机器上没有，这次不升，当前版本不动：{deps_text(miss)}")
-    put(stage="等别的全量测试跑完", to=ver, commit=new[:10])
+    put_stage("wait_heavy", to=ver, commit=new[:10], progress="")
     hf, end = os.fdopen(os.open(os.path.join(STATE, "heavy.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "r+"), time.time() + 2700
     while time.time() < end:   # 全机同时只有一份重测试，跟任务的验证闸门取同一把锁；等 45 分钟还没有就不等了
         try: fcntl.flock(hf, fcntl.LOCK_EX | fcntl.LOCK_NB); break
         except OSError: time.sleep(5)
-    put(stage="跑测试", to=ver, commit=new[:10])
-    r = run_tests(src)
+    missing_smoke = smoke_missing(src) if ci.get("state") == "green" else []
+    smoke = ci.get("state") == "green" and not missing_smoke
+    test_key, test_files = ("smoke_tests", list(SMOKE_TESTS)) if smoke else ("full_tests", None)
+    note = tr("upgrade.smoke_missing", files=("、" if lang() == "zh" else ", ").join(missing_smoke)) if missing_smoke else ""
+    put_stage(test_key, to=ver, commit=new[:10], progress=note, ci_state=ci.get("state"), ci_detail=ci.get("detail") or "", test_mode="smoke" if smoke else "full", smoke_missing=missing_smoke)
+    r = run_tests(src, files=test_files, progress=lambda done, total: put_stage(test_key, progress=f"{done}/{total}" + (("（" + note + "）") if note else "")))
+    put(test_files=r.test_files)
     hf.close()
     if r.returncode:
         if old != new: git(src, "reset", "-q", "--hard", old)
@@ -191,9 +258,10 @@ def main():
         end = time.time() + 6 * 3600
         while task_units(slug):
             if time.time() > end: return put(status="failed", detail="等了 6 小时任务还没跑完，这次不升了")
-            put(stage="等任务跑完：" + "、".join(task_units(slug)), waiting=True); time.sleep(30)
+            put_stage("wait_tasks", params={"units": "、".join(task_units(slug))}, waiting=True); time.sleep(30)
+    put_stage("backup", progress="")
     backup()
-    put(status="announce", stage="通知后重启", waiting=False, rules_changed=bool(rules), old=old, new=new, prev=current(), flaky_tests=r.retried_green)
+    put_stage("announce", status="announce", waiting=False, rules_changed=bool(rules), old=old, new=new, prev=current(), flaky_tests=r.retried_green, progress="")
     switch(load(F, {}), meta)
 
 def switch(s, meta):
@@ -202,7 +270,7 @@ def switch(s, meta):
     if s["status"] == "announce":
         end = time.time() + 900   # 服务先等手上的对话说完再回一句（最多 10 分钟），这里多留些余量
         while time.time() < end and not load(F, {}).get("announced"): time.sleep(2)
-        put(status="restarting", stage="换版本")
+        put_stage("switch", status="restarting")
     if s["status"] != "rolling_back":
         if load(os.path.join(INST, "yonty-bot.json"), {}).get("commit") != s.get("new") or s["status"] == "restarting":
             r = sh(sys.executable, os.path.join(src, "scripts", "scaffold.py"), INST, *meta.get("flags", []), timeout=900)

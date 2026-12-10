@@ -381,6 +381,11 @@ REGISTRY.update({
     ('app/agents.py', 'implicit_model_effort', 'assign-default', 'stamp = 0'): 1,   # 程序文件 stat 失败只影响缓存键：按 0 让它失效重探，不把探测失败当成模型配置
 })
 
+# R8 升级护栏：命令切不开时，文字里有 tasks.py 和 upgrade 就按可能升级拒绝；没有就交给其它规则，不能因为切不开就拦掉所有命令
+REGISTRY.update({
+    ('app/hooks/scope_guard.py', 'tasks_upgrade_command', 'return-default', 'return "unknown" if _upgrade_text_hit(cmd) else ""'): 1,   # 空串表示“不是升级命令”，命令切不开本身不是错误；其余护栏照常判
+})
+
 # #134 成员引用的落盘核对（fsio.check_state → members.check_state）：原来盘上那份只用来分“哪些是新写的”，读不到时往严的方向办，不放行
 REGISTRY.update({
     ('app/members.py', '_read', 'return-default', 'return None'): 2,   # 这个文件还没建过，或盘上原来那份不是 JSON：分不出新旧，按“全是新写的”逐个核（更严）；要写的内容本身不是 JSON 的在 fsio 那边已经拒写

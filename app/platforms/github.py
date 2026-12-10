@@ -10,8 +10,9 @@ import hashlib
 import hmac
 import json
 import re
+import urllib.parse
 
-from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
+from .base import Caps, DEFAULT_CI_CHECK, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
 
 # GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
 REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
@@ -133,3 +134,42 @@ class GitHubPlatform(Platform):
     def ci_commands(self):
         return {"pr_checks": ["gh", "pr", "checks"], "run_view": ["gh", "run", "view"],
                 "run_list": ["gh", "run", "list"], "run_watch": ["gh", "run", "watch"]}
+
+    def commit_ci(self, repo, sha, version="", fetch=None, required_check=DEFAULT_CI_CHECK):
+        """GitHub 公开 API 查提交 CI：先看 v 标签对应 Release（已发版的提交不再重复证明），再看 check runs 和 legacy commit status。
+        fetch 由调用方注入；接口出错、私有仓库没令牌、分页看不全或还在跑都回 unknown，不猜。"""
+        ref = self.ensure_ref(repo)
+        if fetch is None: return {"state": "unknown", "detail": "no HTTP fetcher", "source": "none"}
+        def api(path):
+            return fetch("https://api.github.com/repos/" + ref.slug + path)
+        errors = []
+        if version:
+            try: tags = api("/tags?per_page=100")
+            except Exception as e: tags, errors = [], errors + ["tags: " + type(e).__name__]
+            want_tag = "v" + version
+            tag = next((x for x in tags if isinstance(x, dict) and x.get("name") == want_tag and (x.get("commit") or {}).get("sha") == sha), None) if isinstance(tags, list) else None
+            if tag:
+                try:
+                    rel = api("/releases/tags/" + urllib.parse.quote(tag["name"], safe=""))
+                    if isinstance(rel, dict) and rel.get("tag_name") == tag["name"] and not rel.get("draft") and not rel.get("prerelease"): return {"state": "green", "detail": "release " + tag["name"], "source": "release"}
+                except Exception as e: errors.append("release: " + type(e).__name__)
+        try: checks = api("/commits/" + sha + "/check-runs?per_page=100")
+        except Exception as e: checks, errors = None, errors + ["check-runs: " + type(e).__name__]
+        runs = (checks or {}).get("check_runs") if isinstance(checks, dict) else []
+        runs = [x for x in runs if isinstance(x, dict)] if isinstance(runs, list) else []
+        bad = [x for x in runs if x.get("conclusion") in ("failure", "cancelled", "timed_out", "action_required", "stale")]
+        if bad: return {"state": "red", "detail": "check-run " + (bad[0].get("name") or "") + " " + (bad[0].get("conclusion") or ""), "source": "ci"}
+        try: combined = api("/commits/" + sha + "/status")
+        except Exception as e: combined, errors = None, errors + ["status: " + type(e).__name__]
+        state = (combined or {}).get("state") if isinstance(combined, dict) else ""
+        if state in ("failure", "error"): return {"state": "red", "detail": "commit status " + state, "source": "ci"}
+        total = (checks or {}).get("total_count", len(runs)) if isinstance(checks, dict) else 0
+        statuses = (combined or {}).get("statuses") if isinstance(combined, dict) else []
+        legacy_done = not statuses or state == "success"
+        required = str(required_check or DEFAULT_CI_CHECK)
+        required_ok = any(x.get("name") == required and x.get("status") == "completed" and x.get("conclusion") == "success" for x in runs)
+        all_success = bool(runs) and all(x.get("status") == "completed" and x.get("conclusion") == "success" for x in runs)
+        if runs and total == len(runs) and legacy_done and all_success and required_ok:
+            return {"state": "green", "detail": required + " success", "source": "ci"}
+        why = "; ".join(errors) or (required + " not successful" if runs else required + " check run missing")
+        return {"state": "unknown", "detail": why, "source": "none"}

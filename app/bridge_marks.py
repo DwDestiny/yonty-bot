@@ -113,12 +113,21 @@ def box_quiet(pid):
     return True, "记下了：这一轮不回话，回复留空。之后写的字也不发（4.2.3 起）：要说话就别跑 quiet。"
 
 
-def box_of(pid):
-    """来访进程属于哪一轮：沿父进程找 bridge 起的那个 claude 的登记。"""
-    for a in [pid] + tasks._ancestors(pid):
+def _fact_start(facts, pid):
+    """accept 快照里这个 pid 当时的启动时间；快照带了 starts 而查不到就是它当时已经不在。旧调用没快照时照原样现读 /proc。"""
+    if facts and "starts" in facts:
+        starts = facts.get("starts") or {}
+        return starts.get(pid) or starts.get(str(pid)) or ""
+    st = tasks._stat(pid)
+    return st[19] if len(st) > 19 else ""
+
+
+def box_of(pid, facts=None):
+    """来访进程属于哪一轮：沿父进程找 bridge 起的那个 claude 的登记。facts 是 accept 当场留下的祖先链和启动时间，防止发完即退的进程到判定时已经消失。"""
+    ancestors = facts["ancestors"] if facts and "ancestors" in facts else tasks._ancestors(pid)
+    for a in [pid] + ancestors:
         with br.GRANTS_LOCK: g = br.GRANTS.get(a)
-        st = tasks._stat(a) if g else []
-        if g and len(st) > 19 and st[19] == g[0]: return g[1].get("box")
+        if g and _fact_start(facts, a) == g[0]: return g[1].get("box")
     return None
 
 
@@ -360,15 +369,15 @@ def reply_marks(text):
     return out
 
 
-def ident_of(pid):
+def ident_of(pid, facts=None):
     """来访进程是谁：本实例的任务单元按 MainPID 加 InvocationID 认；否则沿父进程在登记表里找。都没有返回 None，不看环境变量。
     只用来署名、找收件箱，不带主人身份：命令行来的请求谁都可能想办法混进来，主人权限只给 IM 消息和服务自己从 runner 输出里解析的。"""
-    hit, s = tasks.unit_sender(pid)
+    hit, s = tasks.unit_sender(pid, facts)
     if hit: return s
-    for a in [pid] + tasks._ancestors(pid):
+    ancestors = facts["ancestors"] if facts and "ancestors" in facts else tasks._ancestors(pid)
+    for a in [pid] + ancestors:
         with br.GRANTS_LOCK: g = br.GRANTS.get(a)
-        st = tasks._stat(a) if g else []
-        if not g or len(st) <= 19 or st[19] != g[0]: continue
+        if not g or _fact_start(facts, a) != g[0]: continue
         info = g[1]
         if info.get("task"):
             t = tasks.load(int(info["task"]))
@@ -631,7 +640,7 @@ def task_cmd(me, op, req):
     return {"err": f"不认识 {op}"}
 
 
-def ident_serve(conn):
+def ident_serve(conn, probe=None):
     try:
         conn.settimeout(10)
         pid, buf = br.peer_pid(conn), b""
@@ -640,7 +649,7 @@ def ident_serve(conn):
             if not x: break
             buf += x
         req = json.loads(buf.decode() or "{}")
-        me = br.ident_of(pid) if pid else None
+        me = br.ident_of(pid, probe) if pid and req.get("op") != "upgrade" else None   # upgrade 在 upgrade_local 里判，免得同一条连接多等一遍 systemctl
         if req.get("op") == "whoami": out = {"sender": me}
         elif req.get("op") == "do":
             ok, msg = br.box_put(pid, str(req.get("text") or ""))
@@ -654,6 +663,9 @@ def ident_serve(conn):
             ok, msg = br.box_quiet(pid)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "grant": out = br.grant_now(pid, me, req)
+        elif req.get("op") == "upgrade":
+            if not probe or probe.get("pid") != pid: probe = br.upgrade_probe(pid)
+            out = br.upgrade_local(pid, probe.get("me"), probe=probe, conn=conn)   # 本机命令行入口：属主、非沙箱在 upgrade_local 里核；证据用 accept 当场那份
         elif req.get("op") in TASK_CMDS and me and me.get("type") in ("task", "schedule") and not (br.box_of(pid) if pid else None):   # 5.0：成员的任务办 member、dispatch 这些
             e = tasks.ops.check(req["op"], {k: v for k, v in req.items() if k != "op"})
             out = {"err": e} if e else br.task_cmd(me, req["op"], req)
@@ -716,6 +728,7 @@ def ident_start():
         while True:
             try: c, _ = srv.accept()
             except OSError: return
-            br.threading.Thread(target=br.ident_serve, args=(c,), daemon=True).start()
+            probe = br.upgrade_probe_conn(c)   # 先留证据再交给线程：客户端发完即退时，读请求那一刻 /proc 可能已经没了
+            br.threading.Thread(target=br.ident_serve, args=(c, probe), daemon=True).start()
     br.threading.Thread(target=loop, daemon=True).start()
     return srv

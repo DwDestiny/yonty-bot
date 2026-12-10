@@ -52,6 +52,7 @@
 | `updates.enabled` | `true` | 每天查新版。主人私聊 `/updates` 看和控制；`/updates off` 之后底层 Agent 程序的新版也只提醒、不自动换（见下面“Agent 程序的版本和更新”） |
 | `updates.auto_patch` | `false` | Yonty Bot 自己的补丁版（只变 z）要不要空闲时自动升：开了才升，走的是 `/upgrade` 同一条路（先跑全量测试，新服务起不来就回滚），同一版只自动试一次，升完或没成都私聊你。有人工步骤的版本、小版本和大版本照旧只提醒。`lark-cli`、`wecom-cli`、`mcporter` 的补丁版不受这个键管，照旧自动装 |
 | `updates.issue_repo` | `DwDestiny/yonty-bot` | Agent 程序更新自测没过时，议题草稿提交到哪个仓库（`owner/repo`）。改成空串是不要仓库，只给草稿、主人自己贴 |
+| `updates.ci_check` | `ci-ok` | `/upgrade` 核目标提交 CI 时必须为 `success` 的汇总检查名；`skipped`、`neutral`、只有无关检查成功、或只有外部 commit status 成功都不算绿。目标提交若有 `v<版本>` 标签指向它，且该标签对应非草稿、非预发布的正式 Release，按已经验证处理 |
 | `decide` | 关 | 决策点。没写 `backend` 时 jev 钥匙在就用 jev、不在用 `rules`（本机规则，不联网）；字段、钥匙、退回和费用见下面“decide”一节 |
 | `tasks.stuck_min` | `40` | 本机任务多少分钟没有任何动作（没调工具、没输出、进程 CPU 平均不到 5%）算卡住：叫它的上级处置，15 分钟没动静再叫一次，120 分钟没人管才停；`0` 关闭 |
 | `tasks.relay_max` | `10` | 一个任务最多自动多跑几轮，任务回报转的指令、成员和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派 |

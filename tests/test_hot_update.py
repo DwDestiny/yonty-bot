@@ -4,7 +4,8 @@ Input:  test_accept_flow 的临时实例（Claude、systemd 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import importlib.util, json, os, subprocess, sys, time, unittest, uuid
+import importlib.util, json, os, socket, subprocess, sys, threading, time, unittest, uuid
+from unittest import mock
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import wait_until  # noqa: E402
@@ -121,19 +122,350 @@ class SwitchTest(Base):
         for st, kw, want in (('running', {}, False), ('running', {'waiting': True}, True), ('announce', {}, True), ('restarting', {}, True), ('done', {}, False)):
             self.state(status=st, updated=time.time(), **kw); self.assertEqual(bool(self.b.upgrading()), want, st)
 
+    def progress_notes(self):
+        return [x[2] for x in self.e.sent if x[0] == 'reply' and x[1] == 'om_up' and x[2].startswith('升级')]
+
+    def write_progress(self, **kw):
+        Path(self.b.UPGRADE_PROGRESS_FILE).write_text(json.dumps(kw))
+
+    def test_progress_report_is_throttled_to_latest_once_a_minute(self):
+        self.state(status='running', stage='跑测试', progress='1/4', updated=time.time(), requested=time.time(), origin={'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'})
+        self.b.upgrade_tick()
+        notes = self.progress_notes(); self.assertEqual(len(notes), 1); self.assertIn('跑测试 1/4', notes[0])
+        s = json.loads(self.f.read_text()); self.assertEqual((s['stage'], s['progress']), ('跑测试', '1/4'))
+        s['progress'] = '2/4'; self.f.write_text(json.dumps(s)); self.b.upgrade_tick()
+        self.assertEqual(len(self.progress_notes()), 1, '一分钟内的第二次进度先合并，不逐条刷屏')
+        self.write_progress(progress_sig='跑测试|2/4', progress_at=time.time() - 61, progress_pending=True, progress_sent=time.time() - 61); self.b.upgrade_tick()
+        notes = self.progress_notes(); self.assertEqual(len(notes), 2); self.assertIn('跑测试 2/4', notes[-1])
+
+    def test_progress_report_write_cannot_cover_upgrade_unit_announce(self):
+        """确定性交错：服务写进度回报键的那一刻，升级单元恰好写入 announce；分文件后 announce/old/new/prev 必须原样留下。"""
+        now = time.time()
+        self.state(status='running', stage='备份', progress='', updated=now, requested=now - 120,
+                   origin={'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'})
+        self.write_progress(progress_sig='备份|', progress_at=now - 120, progress_pending=True, progress_sent=now - 61)
+        orig_save = self.b.save
+        def interleave(path, obj):
+            if path == self.b.UPGRADE_PROGRESS_FILE:
+                cur = json.loads(self.f.read_text())
+                cur.update(status='announce', old='old-sha', new='new-sha', prev='prev-release')
+                orig_save(self.f, cur)
+            return orig_save(path, obj)
+        with mock.patch.object(self.b, 'save', side_effect=interleave):
+            self.b.upgrade_tick()
+        got = json.loads(self.f.read_text())
+        self.assertEqual((got['status'], got['old'], got['new'], got['prev']), ('announce', 'old-sha', 'new-sha', 'prev-release'), got)
+        self.assertNotIn('progress_sig', got)
+        self.assertIn('progress_sig', json.loads(Path(self.b.UPGRADE_PROGRESS_FILE).read_text()))
+
+    def test_same_stage_five_minutes_without_progress_says_what_it_waits_for(self):
+        now = time.time()
+        self.state(status='running', stage='跑测试', progress='12/40', updated=now, requested=now - 400,
+                   origin={'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'})
+        self.write_progress(progress_sig='跑测试|12/40', progress_at=now - 301, progress_pending=False, progress_sent=now - 301, progress_wait_sent=0)
+        self.b.upgrade_tick()
+        notes = self.progress_notes(); self.assertEqual(len(notes), 1)
+        self.assertIn('跑测试 12/40', notes[0]); self.assertIn('超过 5 分钟没有新进展', notes[0]); self.assertIn('正在等这一步完成', notes[0])
+
+
+class LocalUpgradeCommandTest(Base):
+    """本机命令行升级入口：属主能经服务通道起同一个升级单元；越权、沙箱和重复请求都拒。"""
+
+    def start_ident(self):
+        srv = self.b.ident_start()
+        self.addCleanup(srv.close)
+
+    def upgrade_state(self):
+        f = Path(self.b.UPGRADE_FILE)
+        return json.loads(f.read_text()) if f.exists() else {}
+
+    def test_owner_can_start_upgrade_and_result_goes_to_owner_dm_with_source(self):
+        self.start_ident()
+        r = self.e.cli('upgrade')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('本机命令行升级', r.stdout); self.assertIn('开始升级', r.stdout)
+        up = self.upgrade_state()
+        self.assertEqual((up['status'], up['source']), ('queued', 'cli'))
+        self.assertTrue(up.get('token')); self.assertTrue(up.get('unit'))
+        self.assertEqual((up['origin'].get('chat_type'), up['origin'].get('message_id')), ('p2p', ''))
+        log = (self.e.base / 'systemd_run.log').read_text()
+        self.assertIn('upgrade.py', log); self.assertIn('FCB_UPGRADE_TOKEN=' + up['token'], log)
+        up.update(stage='跑测试', progress='1/4', updated=time.time())
+        Path(self.b.UPGRADE_FILE).write_text(json.dumps(up, ensure_ascii=False))
+        self.b.upgrade_tick()
+        rows = [(json.loads(x[1]), x[2]) for x in self.e.sent if x[0] == 'lark']
+        dm = [x for x in rows if '--user-id' in x[0] and x[0][x[0].index('--user-id') + 1] == A.OWNER]
+        self.assertTrue(any('本机命令行升级' in x[1] and '升级中：跑测试 1/4' in x[1] for x in dm), dm)
+        up = self.upgrade_state(); up.update(status='done', **{'from': '1.0.0', 'to': '1.0.1'}, commit='abc123')
+        Path(self.b.UPGRADE_FILE).write_text(json.dumps(up, ensure_ascii=False))
+        self.b.upgrade_tick()
+        rows = [(json.loads(x[1]), x[2]) for x in self.e.sent if x[0] == 'lark']
+        dm = [x for x in rows if '--user-id' in x[0] and x[0][x[0].index('--user-id') + 1] == A.OWNER]
+        self.assertTrue(dm, rows)
+        self.assertIn('本机命令行升级', dm[-1][1]); self.assertIn('升级好了：1.0.0 → 1.0.1', dm[-1][1])
+
+    def test_client_that_exits_before_receipt_is_refused(self):
+        """回归：自定义客户端连上、发完 upgrade 立刻退出并被收尸；即使证据全落空，也不能起升级单元。"""
+        self.start_ident()
+        launched, done = [], []
+        orig_local = self.b.upgrade_local
+        def local(pid, me, probe=None, conn=None):
+            try: return orig_local(pid, me, probe=probe, conn=conn)
+            finally: done.append(pid)
+        client = (
+            "import os, socket, sys\n"
+            "c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "c.connect(sys.argv[1])\n"
+            "c.sendall(b'{\"op\": \"upgrade\"}\\n')\n"
+            "os._exit(0)\n"
+        )
+        with mock.patch.object(self.b, 'upgrade_local', side_effect=local), \
+             mock.patch.object(self.b, 'upgrade_launch', side_effect=lambda ev, source: (launched.append((ev, source)) or (True, '开始升级'))):
+            r = subprocess.run([sys.executable, '-c', client, self.t.SOCK], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            wait_until(self, lambda: done, timeout=5, msg='身份套接字没有处理发完即退的客户端')
+        self.assertEqual(launched, [])
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_client_that_closes_socket_but_stays_alive_is_refused(self):
+        """进程还活着但提前关掉连接也不能办：它可以在 close 前多塞字节，不能靠偷看第一个字节把 EOF 盖住。"""
+        self.start_ident()
+        launched, done = [], []
+        orig_local = self.b.upgrade_local
+        def local(pid, me, probe=None, conn=None):
+            try: return orig_local(pid, me, probe=probe, conn=conn)
+            finally: done.append(pid)
+        client = (
+            "import json, socket, sys\n"
+            "d = {'op': 'upgrade', 'pad': ''}\n"
+            "base = json.dumps(d).encode()\n"
+            "d['pad'] = 'x' * (65535 - len(base))\n"
+            "line = (json.dumps(d) + '\\n').encode()\n"
+            "assert len(line) == 65536\n"
+            "c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "c.connect(sys.argv[1])\n"
+            "c.sendall(line + b'Z')\n"
+            "c.close()\n"
+            "sys.stdin.read()\n"
+        )
+        with mock.patch.object(self.b, 'upgrade_local', side_effect=local), \
+             mock.patch.object(self.b, 'upgrade_launch', side_effect=lambda ev, source: (launched.append((ev, source)) or (True, '开始升级'))):
+            p = subprocess.Popen([sys.executable, '-c', client, self.t.SOCK], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                wait_until(self, lambda: done, timeout=5, msg='身份套接字没有处理提前关连接的客户端')
+            finally:
+                if p.stdin and not p.stdin.closed: p.stdin.close()
+                p.wait(timeout=5)
+                err = p.stderr.read() if p.stderr else ''
+                for f in (p.stdout, p.stderr):
+                    if f and not f.closed: f.close()
+        self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(launched, [])
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_connection_check_error_is_refused_with_reason(self):
+        """连接核对本身出错也失败关闭，但回执必须带核对失败的原因，不能只剩一句认不出身份。"""
+        left, right = socket.socketpair()
+        try:
+            left.close()
+            out = self.b.upgrade_local(os.getpid(), None, conn=left)
+        finally:
+            right.close()
+        err = out.get('err', '')
+        self.assertIn('服务认不出这个命令行进程', err)
+        self.assertIn('连接核对失败', err)
+        self.assertIn('ValueError', err)
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_slow_unit_show_in_one_connection_does_not_block_next_connection(self):
+        """回归：用户级 systemd 卡住时，任务单元的一条连接只占住它自己的线程；accept 不当场等 systemctl，后面的连接照常进线程。"""
+        self.start_ident()
+        unit = f'{self.t.SLUG}-task-1-7.service'
+        path = '/user.slice/user-1000.slice/user@1000.service/' + unit
+        cg = '0::' + path
+        entered, release = threading.Event(), threading.Event()
+        calls, lock = [], threading.Lock()
+
+        def slow_show(name):
+            with lock:
+                calls.append(name)
+                first = len(calls) == 1
+            if first:
+                entered.set()
+                release.wait(5)
+            return {}
+
+        def ask(out):
+            out.append(self.t.ask_bridge({'op': 'whoami'}, timeout=5))
+
+        first, second = [], []
+        with mock.patch.object(self.t, '_cgroup', return_value=cg), mock.patch.object(self.t, 'unit_show', side_effect=slow_show):
+            t1 = threading.Thread(target=ask, args=(first,), daemon=True)
+            t1.start()
+            self.assertTrue(entered.wait(3), '第一条连接没有走到 unit_show')
+            t2 = threading.Thread(target=ask, args=(second,), daemon=True)
+            t2.start()
+            try:
+                t2.join(2.5)
+                self.assertFalse(t2.is_alive(), '第一条连接等 systemctl 时，第二条连接没能进自己的线程办完')
+                self.assertTrue(second and isinstance(second[0], dict), second)
+            finally:
+                release.set()
+                t1.join(5)
+                t2.join(5)
+        self.assertTrue(first and isinstance(first[0], dict), first)
+        self.assertGreaterEqual(len(calls), 2)
+
+    def test_service_unit_fallback_uses_unit_name_service_is_running_under(self):
+        """service_name 装完后改过：正在跑的服务单元名从服务进程自己的 cgroup 取，cgroup 兜底仍认得出。"""
+        path = '/user.slice/user-1000.slice/user@1000.service/installed-name.service'
+        cg = '0::' + path
+        with mock.patch.object(self.t, 'SLUG', 'renamed-name'), mock.patch.object(self.t, '_cgroup', return_value=cg):
+            self.assertIn('installed-name', self.b.upgrade_service_slugs())
+            self.assertTrue(self.b.upgrade_cgroup_in_instance(cg))
+            self.assertFalse(self.b.upgrade_cgroup_in_instance('0::/user.slice/user-1000.slice/user@1000.service/installed-name2.service'))
+            out = self.b.upgrade_local(os.getpid(), None)
+        self.assertIn('沙箱不能升级服务', out.get('err', '')); self.assertEqual(self.upgrade_state(), {})
+
+    def test_chat_turn_leftover_process_in_instance_cgroup_is_refused(self):
+        """复现 A：聊天一轮留下的后台进程即使已经 ungrant、box_of 认不出，cgroup 还在本实例服务单元里，照样拒。"""
+        cg = '0::/user.slice/user-1000.slice/user@1000.service/' + self.t.SLUG + '.service'
+        with mock.patch.object(self.t, '_cgroup', return_value=cg):
+            out = self.b.upgrade_local(os.getpid(), None)
+        self.assertIn('沙箱不能升级服务', out.get('err', '')); self.assertEqual(self.upgrade_state(), {})
+
+    def test_task_unit_process_that_fails_mainpid_check_is_refused(self):
+        """复现 B：进程在本实例任务单元的 cgroup 里，但 MainPID 不在祖先链上导致认不出是谁；认不出也拒。"""
+        t = self.e.task(turn=7, invocation='inv-7')
+        unit = f'{self.t.SLUG}-task-{t["id"]}-7.service'
+        path = '/user.slice/user-1000.slice/user@1000.service/' + unit
+        cg = '0::' + path
+        shown = {'MainPID': '999999', 'InvocationID': 'inv-7', 'ControlGroup': path}
+        with mock.patch.object(self.t, '_cgroup', return_value=cg), mock.patch.object(self.t, 'unit_show', return_value=shown):
+            hit, sender = self.t.unit_sender(os.getpid())
+            self.assertEqual((hit, sender), (True, None))
+            out = self.b.upgrade_local(os.getpid(), sender)
+        self.assertIn('沙箱不能升级服务', out.get('err', '')); self.assertEqual(self.upgrade_state(), {})
+
+    def test_recognized_bot_session_is_refused_even_without_task_identity(self):
+        out = self.b.upgrade_local(os.getpid(), {'type': 'ctrl', 'key': 'grp:oc_g'})
+        self.assertIn('沙箱不能升级服务', out.get('err', '')); self.assertEqual(self.upgrade_state(), {})
+
+    def test_second_upgrade_while_running_is_refused(self):
+        self.start_ident()
+        first = self.e.cli('upgrade')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = self.e.cli('upgrade')
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn('已经在升级了', second.stderr)
+
+    def test_non_owner_unix_user_is_refused_before_service_request(self):
+        with mock.patch('os.getuid', return_value=os.getuid() + 1):
+            with self.assertRaises(SystemExit) as cm: self.t.upgrade_cli([])
+        self.assertIn('只有实例属主 Unix 用户', str(cm.exception))
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_sandbox_is_refused_by_cli_hook_and_service_channel(self):
+        with mock.patch.object(self.t, 'box_task', return_value={'id': 1, 'scope': {}}):
+            with self.assertRaises(SystemExit) as cm: self.t.upgrade_cli([])
+        self.assertIn('沙箱不能升级服务', str(cm.exception))
+        r = self.e.bash('scope_guard.py', f'python3 {self.inst}/tasks.py upgrade')
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('沙箱不能升级服务', r.stderr)
+        out = self.b.upgrade_local(os.getpid(), {'type': 'task'})
+        self.assertIn('沙箱不能升级服务', out.get('err', ''))
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_upgrade_hook_matches_command_words_not_quoted_text(self):
+        """护栏按词认升级命令：引号里整段提到它只是参数；命令替换、sh/bash -c、递归外壳照样拦。命令名认不出或切不开时，只有文字里同时有 tasks.py 结尾词和 upgrade 词才拦。"""
+        allow = [
+            'echo "python3 tasks.py upgrade"',
+            'git commit -m "docs: 写明 python3 tasks.py upgrade"',
+            "grep -n 'tasks.py upgrade' docs/*.md",
+            'PY=python3; $PY -m pytest -q',
+            '"$CC" -o a a.c',
+            '$(which python3) foo.py',
+            'echo $HOME',
+            '"$EDITOR" notes.md',
+            "python3 -c 'print(1)",
+        ]
+        block = [
+            'python3 tasks.py upgrade',
+            "bash -c 'python3 tasks.py upgrade'",
+            "bash -lc 'python3 tasks.py upgrade'",
+            "bash -o pipefail -lc 'python3 tasks.py upgrade'",
+            'echo $(python3 tasks.py upgrade)',
+            'sh -c "cd x && python3 tasks.py upgrade"',
+            "nohup bash -c 'python3 tasks.py upgrade' &",
+            "timeout 5 bash -c 'python3 tasks.py upgrade'",
+            "time bash -c 'python3 tasks.py upgrade'",
+            "env bash -c 'python3 tasks.py upgrade'",
+            "env -i bash -c 'python3 tasks.py upgrade'",
+            "sudo bash -c 'python3 tasks.py upgrade'",
+            "sudo -u ubuntu bash -c 'python3 tasks.py upgrade'",
+            "xargs bash -c 'python3 tasks.py upgrade'",
+            "ls | xargs bash -c 'python3 tasks.py upgrade'",
+            "nohup sh -c 'python3 tasks.py upgrade' &",
+            "timeout 10 sh -c 'cd x && python3 tasks.py upgrade'",
+            "eval bash -c 'python3 tasks.py upgrade'",
+            'nohup eval python3 tasks.py upgrade &',
+            'env eval python3 tasks.py upgrade',
+            'nohup nohup python3 tasks.py upgrade &',
+            'setsid python3 tasks.py upgrade',
+            'nice -n 5 python3 tasks.py upgrade',
+            'ionice -c 2 -n 4 python3 tasks.py upgrade',
+            'stdbuf -oL python3 tasks.py upgrade',
+            'chrt -f 10 python3 tasks.py upgrade',
+            'chrt -d -T 100 -P 200 -D 300 10 python3 tasks.py upgrade',
+            'taskset -c 0 python3 tasks.py upgrade',
+            "env -S 'python3 tasks.py upgrade'",
+            'env - python3 tasks.py upgrade',
+            'env FOO=bar python3 tasks.py upgrade',
+            "xargs -i bash -c 'python3 tasks.py upgrade'",
+            'systemd-run -u x python3 tasks.py upgrade',
+            'exec python3 tasks.py upgrade',
+            'command python3 tasks.py upgrade',
+            'builtin eval python3 tasks.py upgrade',
+            r'find . -maxdepth 0 -exec python3 tasks.py upgrade \;',
+            r'find . -maxdepth 0 -execdir python3 tasks.py upgrade \;',
+            'ssh localhost python3 tasks.py upgrade',
+            'systemd-run --user python3 tasks.py upgrade',
+            'systemd-run --scope python3 tasks.py upgrade',
+            'PYTHON=python3; $PYTHON tasks.py upgrade',
+            '$(which python3) tasks.py upgrade',
+            '"$PY" /x/tasks.py upgrade',
+            "$SH <<'EOF'\nrun tasks.py upgrade\nEOF",
+            "python3 tasks.py upgrade '",
+            'echo `echo \\`python3 tasks.py upgrade\\``',
+        ]
+        for cmd in allow:
+            with self.subTest(cmd=cmd, want='allow'):
+                r = self.e.bash('scope_guard.py', cmd)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        for cmd in block:
+            with self.subTest(cmd=cmd, want='block'):
+                r = self.e.bash('scope_guard.py', cmd)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn('沙箱不能升级服务', r.stderr)
+        r = self.e.bash('scope_guard.py', 'PYTHON=python3; $PYTHON tasks.py upgrade')
+        self.assertIn('命令名由变量', r.stderr)
+
 
 class UpgradeRetryTest(Base):
     """升级跑测试：第一遍红的文件单独重跑；重跑绿就继续，两遍都红才失败。"""
 
-    def make_case(self, body):
+    def make_case(self, body, ci=None, omit_smoke=(), hook=None):
         base = self.e.base / 'upgrade-case'; src, origin = base / 'src', base / 'origin.git'
         A.git_repo(src, origin)
         g = lambda *a, cwd=src: subprocess.run(['git', *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
         old = g('rev-parse', 'HEAD')
         marker = base / 'runs.txt'
+        up = load_up(self.inst)
         def w(path, text):
             p = src / path; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
         w('VERSION', '1.1.0\n'); w('UPGRADE.json', '{}\n'); w('app/deps.json', '[]\n')
+        for smoke in up.SMOKE_TESTS:
+            if smoke not in omit_smoke: w('tests/' + smoke, 'import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n')
         w('scripts/scaffold.py',
           'import os, sys\nsrc = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n'
           'open(os.path.join(sys.argv[1], "gen.txt"), "w").write(open(os.path.join(src, "VERSION")).read())\n')
@@ -141,7 +473,8 @@ class UpgradeRetryTest(Base):
           f'm = Path({str(marker)!r})\nn = int(m.read_text() or "0") + 1 if m.exists() else 1\nm.write_text(str(n))\n'
           'class T(unittest.TestCase):\n    def test_x(self):\n' + body + '\n')
         g('add', '-A'); g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'target'); g('push', '-q', 'origin', 'main')
-        up = load_up(self.inst); restarts = []
+        restarts = []
+        if ci is not None: up.ci_state = lambda *a: dict(ci)
         up.restart = lambda slug: restarts.append(slug)
         up.healthy = lambda *a, **k: True
         up.task_units = lambda slug: []
@@ -151,6 +484,7 @@ class UpgradeRetryTest(Base):
         f = Path(self.b.UPGRADE_FILE); f.parent.mkdir(exist_ok=True)
         origin = {'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'}
         f.write_text(json.dumps({'status': 'queued', 'token': 'tk', 'announced': True, 'origin': origin}))
+        if hook: hook(up)
         os.environ['FCB_UPGRADE_TOKEN'] = 'tk'
         try: up.main()
         finally: os.environ.pop('FCB_UPGRADE_TOKEN')
@@ -170,6 +504,67 @@ class UpgradeRetryTest(Base):
         self.assertIn('test_flaky.py', s['detail']); self.assertIn('第一遍输出尾部', s['detail']); self.assertIn('第二遍输出尾部', s['detail'])
         self.assertIn('AssertionError: FIRST', s['detail']); self.assertIn('AssertionError: SECOND', s['detail'])
         self.assertEqual(marker.read_text(), '2'); self.assertEqual(restarts, [])
+
+    def test_ci_green_runs_only_smoke(self):
+        s, marker, restarts = self.make_case('        pass', ci={'state': 'green', 'detail': '1 check runs', 'source': 'ci'})
+        self.assertEqual((s['status'], s['test_mode'], s['ci_state']), ('done', 'smoke', 'green'), s)
+        self.assertEqual(set(s['test_files']), set(load_up(self.inst).SMOKE_TESTS)); self.assertNotIn('test_flaky.py', s['test_files'])
+        self.assertFalse(marker.exists(), 'CI 全绿时不再跑本机全量里的 test_flaky.py')
+        self.assertEqual(restarts, ['svc'])
+
+    def test_ci_red_refuses_upgrade(self):
+        s, marker, restarts = self.make_case('        pass', ci={'state': 'red', 'detail': 'check-run ci failure', 'source': 'ci'})
+        self.assertEqual((s['status'], s['ci_state']), ('failed', 'red'), s)
+        self.assertIn('CI 没有全绿', s['detail']); self.assertIn('check-run ci failure', s['detail'])
+        self.assertFalse(marker.exists()); self.assertEqual(restarts, [])
+
+    def test_ci_green_but_smoke_file_missing_falls_back_to_full_local_tests(self):
+        seen = {}
+        def hook(up):
+            orig = up.run_tests
+            def wrap(src, files=None, progress=None):
+                seen['initial'] = up.load(up.F, {}).get('progress')
+                def pg(done, total):
+                    progress(done, total)
+                    seen.setdefault('callbacks', []).append(up.load(up.F, {}).get('progress'))
+                return orig(src, files, progress=pg)
+            up.run_tests = wrap
+        s, marker, restarts = self.make_case('        pass', ci={'state': 'green', 'detail': 'ci-ok success', 'source': 'ci'}, omit_smoke=('test_deps.py',), hook=hook)
+        self.assertEqual((s['status'], s['test_mode'], s['ci_state']), ('done', 'full', 'green'), s)
+        self.assertEqual(s.get('smoke_missing'), ['test_deps.py'])
+        self.assertIn('test_flaky.py', s['test_files']); self.assertEqual(marker.read_text(), '1'); self.assertEqual(restarts, ['svc'])
+        self.assertIn('冒烟名单缺 test_deps.py', seen.get('initial') or '', seen)
+        self.assertTrue(any('退回本机全量' in x and '/' in x for x in seen.get('callbacks') or []), seen)
+
+    def test_ci_unknown_falls_back_to_full_local_tests(self):
+        s, marker, restarts = self.make_case('        pass', ci={'state': 'unknown', 'detail': 'offline', 'source': 'none'})
+        self.assertEqual((s['status'], s['test_mode'], s['ci_state']), ('done', 'full', 'unknown'), s)
+        self.assertIn('test_flaky.py', s['test_files']); self.assertEqual(marker.read_text(), '1'); self.assertEqual(restarts, ['svc'])
+
+    def test_ci_check_name_comes_from_instance_config(self):
+        """升级单元把 updates.ci_check 传给平台适配器；没写时平台用默认 ci-ok。"""
+        up = load_up(self.inst)
+        cfg = json.loads((self.inst / 'config.json').read_text())
+        cfg.setdefault('updates', {})['ci_check'] = 'main-green'
+        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False))
+        seen = {}
+        class P:
+            def commit_ci(self, ref, sha, version='', fetch=None, required_check='ci-ok'):
+                seen['required_check'] = required_check
+                return {'state': 'unknown', 'detail': 'test', 'source': 'none'}
+        class Registry:
+            def network_ref(self, src): return type('Ref', (), {'platform': 'fake'})()
+            def get(self, name): return P()
+        up._platforms = lambda: Registry()
+        got = up.ci_state(str(self.e.base), 'a' * 40, '1.2.0')
+        self.assertEqual(got['state'], 'unknown'); self.assertEqual(seen.get('required_check'), 'main-green')
+
+    def test_run_tests_reports_progress_per_file(self):
+        up = load_up(self.inst); base = self.e.base / 'progress-case'; (base / 'tests').mkdir(parents=True)
+        for name in ('test_a.py', 'test_b.py'): (base / 'tests' / name).write_text('import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n')
+        seen = []
+        r = up.run_tests(str(base), progress=lambda done, total: seen.append((done, total)))
+        self.assertEqual(r.returncode, 0); self.assertEqual(seen, [(1, 2), (2, 2)])
 
 
 class ResumeTest(Base):
