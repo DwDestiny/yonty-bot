@@ -2867,37 +2867,84 @@ def _load_fsio():
 fsio = _load_fsio()
 
 
+_FILE_MEMO = {}   # 路径 -> ((inode, 修改时间, 大小), 解析好的 JSON)。清单、deps.json 每轮巡检被读几十遍（线上清单 289KB）：文件没变就不再读、不再解析
+
+
+def _file_key(path):
+    try: st = os.stat(path)
+    except OSError: return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _file_json(path, load):
+    """按文件状态缓存一份 JSON：键是 (inode, 修改时间, 大小)，变了才重新读、重新解析（load 读不出来返回 None，不缓存）。
+    读不到、读坏了不缓存：调用方照旧每回重试，等它出现。返回的是缓存里那一份，调用方只读、不改（要改先拷一份）。"""
+    key = _file_key(path)
+    if key is None: _FILE_MEMO.pop(path, None); return load()
+    hit = _FILE_MEMO.get(path)
+    if hit is None or hit[0] != key:
+        obj = load()
+        if obj is None: _FILE_MEMO.pop(path, None)
+        else: _FILE_MEMO[path] = (key, obj)
+        return obj
+    return hit[1]
+
+
+class _Entries(dict):
+    """清单里 agents、defaults 两栏：取到的条目给一份浅拷贝，调用方原地改了也带不进缓存。"""
+    def __getitem__(self, k): return dict(dict.__getitem__(self, k))
+    def get(self, k, default=None):
+        v = dict.get(self, k, default)
+        return dict(v) if isinstance(v, dict) and default is not v else v
+    def items(self): return [(k, dict(v) if isinstance(v, dict) else v) for k, v in dict.items(self)]
+
+
 def _cat_load():
-    """读清单文件。不是 JSON、形状不对（顶层不是字典、agents/defaults 不是字典）都按空的算：调用方就当没查过，重查。"""
-    try:
-        with open(_cat_path(), encoding="utf-8") as f: d = json.load(f)
-    except (OSError, ValueError): d = {}
-    if not isinstance(d, dict): d = {}
-    for k in ("agents", "defaults"):
-        if not isinstance(d.get(k), dict): d[k] = {}
-    return d
+    """读清单文件。不是 JSON、形状不对（顶层不是字典、agents/defaults 不是字典）都按空的算：调用方就当没查过，重查。
+    文件没变就用上次解析好的（_file_json），每次给一份新的顶层字典：调用方改顶层、换掉某一栏的条目再存，都碰不到缓存。"""
+    def load():
+        try:
+            with open(_cat_path(), encoding="utf-8") as f: d = json.load(f)
+        except (OSError, ValueError): d = {}
+        if not isinstance(d, dict): d = {}
+        for k in ("agents", "defaults"):
+            if not isinstance(d.get(k), dict): d[k] = {}
+        return d
+    d = _file_json(_cat_path(), load)
+    return dict(d, **{k: _Entries(d[k]) for k in ("agents", "defaults") if isinstance(d.get(k), dict)})
 
 
 def _cat_save(d):
-    """原子写（随机临时名再换上去）：两个请求同时触发重查，最多互相覆盖，文件不会写坏。"""
+    """原子写（随机临时名再换上去）：两个请求同时触发重查，最多互相覆盖，文件不会写坏。换上去的是新文件，下一次 _cat_load 按状态认出来重读。"""
     with _CAT_LOCK:
         os.makedirs(os.path.dirname(_cat_path()), exist_ok=True)
         fsio.write_json(_cat_path(), d, indent=1)
+        _FILE_MEMO.pop(_cat_path(), None)
+
+
+def _deps_path(): return os.path.join(os.path.dirname(os.path.abspath(__file__)), "deps.json")
+
+
+def _deps_rows():
+    """deps.json 解析好的一份，按文件状态缓存（每轮巡检里每件活都来问过程序名）；读不到、坏了返回 None。"""
+    def load():
+        try:
+            with open(_deps_path(), encoding="utf-8") as f: return json.load(f)
+        except (OSError, ValueError): return None
+    return _file_json(_deps_path(), load)
 
 
 def _deps_bin(name):
-    try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deps.json"), encoding="utf-8") as f:
-            return next((r.get("bin") or name for r in json.load(f) if isinstance(r, dict) and r.get("agent") == name), name)
-    except (OSError, ValueError):
-        return name
+    return next((r.get("bin") or name for r in _deps_rows() or [] if isinstance(r, dict) and r.get("agent") == name), name)
 
 
 def _deps_install(name):
     """deps.json 里按各家登记的装法（官方安装脚本、命令或文档指引）；没登记返回空串。
     deps.json 读不到、坏了就抛错，不当成没登记：原因由 how_to 写进回执。"""
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deps.json"), encoding="utf-8") as f:
-        return str(next((r.get("install") or "" for r in json.load(f) if isinstance(r, dict) and r.get("agent") == name), "") or "")
+    rows = _deps_rows()
+    if rows is None:   # 读不到、坏了：照旧抛错（原因由 how_to 写进回执）
+        with open(_deps_path(), encoding="utf-8") as f: json.load(f)
+    return str(next((r.get("install") or "" for r in rows or [] if isinstance(r, dict) and r.get("agent") == name), "") or "")
 
 
 def _exe(p, script_ok=False):
