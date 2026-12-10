@@ -670,23 +670,27 @@ def stream_finalize(tid):
     t = load(tid) or {}
     if t.get("status") not in STREAM_ENDED: return False
     if t.get("status") == "cancelled" and callable(globals().get("alive")) and alive(t): return False   # 取消先置状态后停进程：等写端停了再压
-    path, gzpath, spath = stream_paths(tid)
-    if not os.path.exists(path): return False
-    old = stream_summary_read(tid)
-    rec = stream_scan(path)
-    have = _stream_round_key(rec) in {_stream_round_key(x) for x in old.get("rounds") or []}
-    if not (have and os.path.exists(gzpath)):
-        old_gz = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
-        with open(path, "rb") as src, fsio.atomic_writer(gzpath, binary=True) as dst:
-            if old_gz:
-                with open(gzpath, "rb") as prev: shutil.copyfileobj(prev, dst, 1024 * 1024)   # 重做多轮：gzip 多成员接在后面，旧轮原文不丢
-            with gzip.GzipFile(fileobj=dst, mode="wb") as gz: shutil.copyfileobj(src, gz, 1024 * 1024)
-        rec["gz_bytes"] = os.path.getsize(gzpath) - old_gz
-    summary = _stream_merged(old, rec)
-    summary["gz_total"] = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
-    fsio.write_json(spath, summary, 1)
-    if not fsio.remove_under(path, STORE, "compressed task stream log"): raise OSError(f"refused to remove {path}")
-    return True
+    with _Lock(os.path.join(tdir(tid), ".lock")):   # 和 tasks.update 同一把锁：重做改回运行要么发生在压缩前（这里看出不是终态），要么等压缩完再开新原文
+        t = load(tid) or {}
+        if t.get("status") not in STREAM_ENDED: return False
+        if t.get("status") == "cancelled" and callable(globals().get("alive")) and alive(t): return False
+        path, gzpath, spath = stream_paths(tid)
+        if not os.path.exists(path): return False
+        old = stream_summary_read(tid)
+        rec = stream_scan(path)
+        have = _stream_round_key(rec) in {_stream_round_key(x) for x in old.get("rounds") or []}
+        if not (have and os.path.exists(gzpath)):
+            old_gz = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
+            with open(path, "rb") as src, fsio.atomic_writer(gzpath, binary=True) as dst:
+                if old_gz:
+                    with open(gzpath, "rb") as prev: shutil.copyfileobj(prev, dst, 1024 * 1024)   # 重做多轮：gzip 多成员接在后面，旧轮原文不丢
+                with gzip.GzipFile(fileobj=dst, mode="wb") as gz: shutil.copyfileobj(src, gz, 1024 * 1024)
+            rec["gz_bytes"] = os.path.getsize(gzpath) - old_gz
+        summary = _stream_merged(old, rec)
+        summary["gz_total"] = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
+        fsio.write_json(spath, summary, 1)
+        if not fsio.remove_under(path, STORE, "compressed task stream log"): raise OSError(f"refused to remove {path}")
+        return True
 
 
 def stream_clean(tid, now=None):
