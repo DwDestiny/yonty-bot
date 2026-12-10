@@ -73,6 +73,37 @@ class GatewayDeps(unittest.TestCase):
         finally:
             b.owner_say = old_say
 
+    def test_node_17_is_reported_as_missing_gateway_node(self):
+        """依赖核的是 feishu_gateway_node()：node 17 不是“有 node”，体检/禁用退回后的待办都要说出 node。"""
+        e = A.Inst(self); b = e.b
+        node17 = e.bin / 'node17'
+        node17.write_text('#!/bin/sh\necho v17.19.0\n', encoding='utf-8')
+        node17.chmod(0o755)
+        real_exe = b.tasks.agents._exe
+        try:
+            b.feishu_gw_node_cache = {}
+            b.tasks.agents._exe = lambda n, real=real_exe: str(node17) if n == 'node' else real(n)
+            self.assertIn('node', [r['cmd'] for r in b.feishu_gateway_missing()])
+            self.assertFalse(any('node' in x for x in b.need_list()), '能退回 lark-cli 时仍不进 /todo')
+            self.assertNotIn('缺系统依赖：node', b.status_text(e.ev('/status')))
+            said = []
+            old_say = b.owner_say
+            b.owner_say = lambda text, *a, **kw: said.append(text) or True
+            try:
+                b.startup_check()
+                hits = [x for x in said if '飞书共享网关的依赖没齐' in x]
+                self.assertEqual(1, len(hits)); self.assertIn('node', hits[0])
+            finally:
+                b.owner_say = old_say
+            b.CHANNELS['feishu']['gateway_fallback'] = False
+            try:
+                self.assertIn('node', [r['cmd'] for r in b.deps_missing()])
+                self.assertIn('缺系统依赖：node', b.status_text(e.ev('/status')))
+            finally:
+                b.CHANNELS['feishu'].pop('gateway_fallback', None)
+        finally:
+            b.tasks.agents._exe = real_exe
+
     def test_gateway_deps_are_not_reported_when_gateway_transport_is_not_selected(self):
         e = A.Inst(self); b = e.b
         self.break_one_gateway_dep(e)
