@@ -2618,11 +2618,11 @@ class _Round:
     consume=False 是“照着这条循环上次看到的位置看一眼”：不移动游标。任务事件只有 task_tick 处理，投递等辅助节拍直接调用时不能替它把变化吃掉。"""
     __slots__ = ("store", "rows", "unreadable", "order", "on", "index", "watch")
 
-    def __init__(self, name=None, consume=True):
+    def __init__(self, name=None):
         idx = _task_index(); idx.refresh()
         with _IDX_LOCK:
             prev = 0 if name is None else idx.cursors.get(name, 0)
-            if name is not None and consume: idx.cursors[name] = idx.generation
+            if name is not None: idx.cursors[name] = idx.generation
             at = bisect.bisect_right(idx.changes, (prev, 10**18))
             self.watch = set(idx.live) | {tid for gen, tid in idx.changes[at:]}
             if idx.cursors:   # 已有游标都看过这些代次后，旧账不再留在内存里逐轮增长；没开飞书任务的实例没有 ftask 游标，不能空等它
@@ -2655,12 +2655,11 @@ class _Round:
 
 
 @contextlib.contextmanager
-def snapshot(name=None, consume=True):
+def snapshot(name=None):
     """一轮一份任务视图：task_loop、ftask_loop 每轮开头进、轮末出。name 是这条循环自己的游标（同名相邻两轮之间变过的终态任务会进 watched）；
-    别的进程经 tasks.update 写的改动由 .dirty 在下轮并入。load 不走它：读单件任务照旧每次核对文件状态。检查模式下不开，照旧一路核对缓存。
-    consume=False 只按这个游标的当前位置取视图，不移动它：给同一轮里的辅助节拍用，别让它们替负责处理任务事件的那一拍吃掉变化。"""
+    别的进程经 tasks.update 写的改动由 .dirty 在下轮并入。load 不走它：读单件任务照旧每次核对文件状态。检查模式下不开，照旧一路核对缓存。"""
     if _LOAD_CHECK: yield; return
-    s = _Round(name, consume=consume)
+    s = _Round(name)
     _SNAPS[id(s)] = s
     tok = _SNAP.set(s)
     try: yield
