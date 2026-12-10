@@ -796,5 +796,62 @@ class ScheduledReportDay(Day):
         self.assertFalse(any("'chat_type'" in x for x in seen), json.dumps(seen, ensure_ascii=False))
 
 
+# ================= 十三、负责人任务不按单任务预算截停 =================
+class LeadBudgetDay(Day):
+    def cost_file(self, tid, usd):
+        """给这一件任务的假智能体排累计花费；它排到或超过命令行上限时会像真 CLI 一样截停。"""
+        self.e.fake_state.mkdir(parents=True, exist_ok=True)
+        (self.e.fake_state / f'cost-{tid}.txt').write_text(str(usd), encoding='utf-8')
+
+    def call_of(self, tid):
+        hits = []
+        for f in self.e.fake_state.glob('call*.json'):
+            c = json.loads(f.read_text(encoding='utf-8'))
+            if c.get('env', {}).get('FCB_TASK_ID') == str(tid): hits.append(c)
+        self.assertTrue(hits, f'夹具：没有 {tid} 的开工记录')
+        return hits[-1]
+
+    def test_lead_task_spends_past_the_old_one_dollar_estimate_and_member_tasks_keep_the_default_checkpoint(self):
+        """来自：2026-12-10 主人原话“我们之前就说了，预算这个东西是不是在负责人这个层级不应该设置或者设置的直接宽泛一些？”；
+        现场是 scrm 负责人接“SCRM 复工：旧问题核对 + 三个大缺口”，服务按同类中位数给了 1 美元，负责人交回 BLOCKED。
+        回放：同类旧活仍便宜、负责人这一轮花到 1 美元以上；它不能带 --max-budget-usd、不能进检查点；普通成员任务没明写预算时检查点仍是默认的 20。"""
+        quote = '我们之前就说了，预算这个东西是不是在负责人这个层级不应该设置或者设置的直接宽泛一些？'
+        words = quote + '\nSCRM 复工：旧问题核对 + 三个大缺口'
+        for i in range(2): self.e.task(title=f'便宜的同类旧活{i}', status='done', cost=0.6, model='sonnet', role='开发')
+        title = 'SCRM 复工：旧问题核对 + 三个大缺口'
+        self.turns([('好，交给负责人。', [(['handoff', '--to', LEAD, '--title', title], '')])])
+        self.say(words)
+        rounds = self.lead_rounds()
+        self.assertEqual(len(rounds), 1, self.table())
+        lead = self.t.load(rounds[0]['id'])
+        self.assertFalse(lead.get('budget')); self.assertFalse(lead.get('checkpoint'))
+        head, outs = self.lead_speaks(dispatch(self.e.repo, '核对旧问题', '核对旧问题清单，验证用 true 跑过就算成。'))
+        self.assertTrue(outs and all('ok' in o for o in outs), outs)
+        self.script_reply(lead['id'], '已派出 1 件，等你定 0 件事。')
+        self.cost_file(lead['id'], 1.2)
+        n0 = len(self.owner_saw())
+        done = self.run_task(lead)
+        self.assertEqual(done['status'], 'done', self.t.events(lead['id']))
+        self.assertGreater(done.get('cost') or 0, 1)
+        self.assertFalse(done.get('checkpoint'))
+        argv = self.call_of(lead['id'])['argv']
+        self.assertNotIn('--max-budget-usd', argv)
+        self.beat(3)
+        seen = self.owner_saw()[n0:]
+        self.assertTrue(any('已派出 1 件，等你定 0 件事。' in x for x in seen), json.dumps(seen, ensure_ascii=False))
+        self.assertFalse(any('BLOCKED' in x or '到检查点' in x for x in seen), json.dumps(seen, ensure_ascii=False))
+        sub = [t for t in self.t.all_tasks() if t.get('title') == '核对旧问题' and t.get('member') and t['member'] != LEAD]
+        self.assertEqual(len(sub), 1, self.table())
+        sub = self.t.load(sub[0]['id'])
+        self.assertEqual(sub.get('budget'), float(self.t.T['budget_default']))
+        self.assertIn('默认检查点', sub.get('budget_why') or '')
+        if sub['status'] in ('approved', 'running'):
+            sub = self.run_task(sub)
+            self.assertEqual(sub['status'], 'done', self.t.events(sub['id']))
+            a = self.call_of(sub['id'])['argv']
+            self.assertIn('--max-budget-usd', a)
+            self.assertEqual(a[a.index('--max-budget-usd') + 1], f"{float(self.t.T['budget_default']):.2f}")
+
+
 if __name__ == '__main__':
     unittest.main()

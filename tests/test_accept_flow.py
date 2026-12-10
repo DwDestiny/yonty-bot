@@ -68,6 +68,11 @@ json.dump({'argv': sys.argv[1:], 'prompt': prompt, 'cwd': os.getcwd(),
 text = '做完了'
 own = os.path.join(state, 'reply-' + os.environ.get('FCB_TASK_ID', '') + '.txt')   # 场景测试给这一件任务排的回话（没有这个文件就是“做完了”）
 if os.path.exists(own): text = open(own, encoding='utf-8').read().rstrip('\n')
+usd = 0.1
+costfile = os.path.join(state, 'cost-' + os.environ.get('FCB_TASK_ID', '') + '.txt')   # 场景测试给这一件任务排的累计花费
+if os.path.exists(costfile): usd = float(open(costfile, encoding='utf-8').read())
+cap = float(sys.argv[sys.argv.index('--max-budget-usd') + 1]) if '--max-budget-usd' in sys.argv else None
+hit_cap = cap is not None and usd >= cap   # 真 CLI 到花费上限就停，不交回结局
 if mode in ('late-never', 'late-fetch') and n == 0:
     sys.path.insert(0, inst)
     import tasks
@@ -76,11 +81,12 @@ if mode == 'late-fetch' and n == 1:
     r = subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'inbox', 'i1'], capture_output=True, text=True)
     open(os.path.join(state, 'fetched.txt'), 'w').write(r.stdout + r.stderr)
     text = '[收到 i1] 已按追加要求改完'
-if mode != 'no-handback':   # 3.23：结局用 tasks.py handback 交
+if mode != 'no-handback' and not hit_cap:   # 3.23：结局用 tasks.py handback 交；被上限截停时真 CLI 不会交
     subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'handback', '--verdict', 'done'], input=text, capture_output=True, text=True)
 p = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)
 p({'type': 'system', 'subtype': 'init'})
-res = {'type': 'result', 'result': text, 'is_error': False, 'total_cost_usd': 0.1, 'session_id': 'sess-' + str(n)}
+res = ({'type': 'result', 'subtype': 'error_max_budget_usd', 'result': '干了一半', 'is_error': True, 'total_cost_usd': usd, 'session_id': 'sess-' + str(n)} if hit_cap
+       else {'type': 'result', 'result': text, 'is_error': False, 'total_cost_usd': usd, 'session_id': 'sess-' + str(n)})
 deny = os.path.join(state, 'deny-' + os.environ.get('FCB_TASK_ID', '') + '.json')   # 场景测试排的：这一轮结果里带的被拦工具调用
 if os.path.exists(deny): res['permission_denials'] = json.load(open(deny))
 p(res)
