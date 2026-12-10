@@ -56,6 +56,7 @@ export class FakeOpenPlatform extends EventEmitter {
     this.port = 0;
     this.apiLog = [];
     this.endpointHits = new Map();
+    this.endpointErrors = new Map();
     this.tokenHits = new Map();
     this.wsByApp = new Map();
     this.pendingResponses = new Map();
@@ -165,6 +166,8 @@ export class FakeOpenPlatform extends EventEmitter {
       if (req.method === 'POST' && url.pathname === '/callback/ws/endpoint') {
         const appId = body.AppID;
         this.endpointHits.set(appId, (this.endpointHits.get(appId) || 0) + 1);
+        const endpointError = this.endpointErrors.get(appId);
+        if (endpointError) return writeJson(res, { code: endpointError.code, msg: endpointError.msg, data: {} });
         return writeJson(res, {
           code: 0,
           msg: 'ok',

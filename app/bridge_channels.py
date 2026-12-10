@@ -404,6 +404,9 @@ def _gateway_json_line(line):
     except ValueError as e: return None, str(e) or type(e).__name__
 
 
+GATEWAY_WS_READY_TIMEOUT = 60   # ready 后主应用还没 ws_ready：网关其实没连上，按一次急退杀掉重试
+
+
 def feishu_gateway_loop(stopping):
     """共享飞书网关常驻：一个 Node 进程连配置里的全部应用；退出就隔一会儿重启。
     stdout 的到达顺序先放进一个 FIFO，唯一处理线程再逐个分发：/cancel、引用回复和入队前的同步分支也按这个顺序，不每条事件开线程。"""
@@ -445,6 +448,23 @@ def feishu_gateway_loop(stopping):
             br.log.warning("%s gateway config write failed: %s", br.channels.FEISHU, e)
         with br.feishu_gw_cond: br.feishu_gw_proc = p
         br.threading.Thread(target=lambda p=p: [br.log.info("[%s-gw] %s", br.channels.FEISHU, l.rstrip()) for l in p.stderr], daemon=True).start()
+        app_names = [x.get("name") for x in apps]
+        main_app = ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("default_app")
+                    or ("main" if "main" in app_names else (app_names[0] if app_names else "")))
+        ws_ready = {"main": False, "timeout": False}
+
+        def ws_ready_watchdog(p=p, main_app=main_app, ws_ready=ws_ready):
+            end = time.time() + GATEWAY_WS_READY_TIMEOUT
+            while not stopping.is_set() and time.time() < end:
+                if ws_ready["main"] or p.poll() is not None: return
+                time.sleep(0.1)
+            if not ws_ready["main"] and p.poll() is None:
+                ws_ready["timeout"] = True
+                br.log.warning("%s gateway main app %s had no ws_ready within %ss; restarting it", br.channels.FEISHU, main_app, GATEWAY_WS_READY_TIMEOUT)
+                try: p.terminate()
+                except OSError as e: br.log.warning("%s gateway ws_ready timeout terminate failed: %s", br.channels.FEISHU, e)
+
+        br.threading.Thread(target=ws_ready_watchdog, daemon=True).start()
         for line in p.stdout:
             line = line.strip()
             if not line: continue
@@ -457,6 +477,8 @@ def feishu_gateway_loop(stopping):
             if typ == "ready":
                 br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()
                 br.log.info("%s gateway ready: %s", br.channels.FEISHU, ",".join(raw.get("apps") or []))
+            elif typ == "ws_ready":
+                if raw.get("app") == main_app: ws_ready["main"] = True
             elif typ == "error": br.log.warning("%s gateway error: %s", br.channels.FEISHU, str(raw.get("error"))[:300])
             elif typ == "event": events.put(raw)
         rc = p.wait()
@@ -468,7 +490,7 @@ def feishu_gateway_loop(stopping):
         if br.feishu_gw_proc is p: br.feishu_gw_proc = None
         br.CARD_READY["at"] = 0; br.MENU_READY["at"] = 0
         br.log.warning("%s gateway exited rc=%s", br.channels.FEISHU, rc)
-        quick_exits = quick_exits + 1 if time.time() - started_at < 60 else 0   # 一次活过一分钟就重新数：连续三次都是起来没多久就退才降级
+        quick_exits = quick_exits + 1 if ws_ready["timeout"] or time.time() - started_at < 60 else 0   # 没连上被 watchdog 杀掉也算一次；一次活过一分钟且有 ws_ready 才重新数
         if quick_exits >= 3:
             _gateway_fallback_to_lark_cli(stopping)
             return

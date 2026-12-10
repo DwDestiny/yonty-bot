@@ -230,7 +230,7 @@ async function startGateway(config) {
       autoReconnect: true,
       handshakeTimeoutMs: 5000,
       onReady: () => writeLine({ type: 'ws_ready', app: app.name }),
-      onError: (err) => writeError(err, { type: 'error', op: 'ws', app: app.name }),
+      onError: (err) => fatalError(err, { op: 'ws', app: app.name }),
     });
     apps.set(raw.name, app);
   }

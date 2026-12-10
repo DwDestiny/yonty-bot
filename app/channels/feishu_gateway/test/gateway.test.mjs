@@ -320,6 +320,19 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   }
 });
 
+
+test('长连接端点拒绝时网关报错退出，不留在假 ready 状态', { timeout: 5000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  t.after(async () => { await fake.close(); });
+  const app = { name: 'alpha', app_id: ('cli_' + 'd'.repeat(16)), app_secret: 'sec_ws_bad_不要外泄' };
+  fake.endpointErrors.set(app.app_id, { code: 10003, msg: 'invalid param' });
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [app] });
+  await gw.waitLine((x) => x.type === 'error' && x.op === 'ws', 3000, 'ws 错误');
+  const [code] = await gw.waitExit();
+  assert.equal(code, 1);
+});
+
 test('启动配置坏了立即退出，不留挂着 stdin 的孤儿', { timeout: 5000 }, async () => {
   const gw = new GatewayProcess({ apps: [] });
   await gw.waitLine((x) => x.type === 'error' && x.op === 'config');

@@ -682,6 +682,58 @@ class FeishuGatewayTest(unittest.TestCase):
         self.assertIn('已退回 lark-cli', notices[0])
         self.assertTrue(b.feishu_gw_fallback)
 
+    def test_ready_without_main_ws_ready_counts_as_quick_exit_and_falls_back(self):
+        """ready 只能说明进程起了，不说明长连接连上：主应用一直没有 ws_ready 时 watchdog 杀掉重试，连续三次退回旧传输。"""
+        e = Inst(self); b = e.b
+
+        class FastStop:
+            flag = False
+            def is_set(self): return self.flag
+            def wait(self, seconds): return self.flag
+
+        class HangingProc:
+            def __init__(self):
+                self.stdin = io.StringIO()
+                self.stderr = []
+                self.ended = None
+                self.stdout = self.lines()
+            def lines(self):
+                yield json.dumps({'type': 'ready', 'apps': ['main']}) + '\n'
+                while self.poll() is None: time.sleep(0.002)
+            def terminate(self): self.ended = -15
+            def poll(self): return self.ended
+            def wait(self): return self.ended
+
+        stop = FastStop()
+        starts, old_loops = [], []
+        g = b._lark_post.__globals__
+        old = (b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, b.owner_post,
+               b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess'], g['GATEWAY_WS_READY_TIMEOUT'])
+        b.feishu_gateway_apps = lambda log_errors=True: [{'name': 'main', 'app_id': 'cli_x', 'app_secret': 'sec_x'}]
+        b.feishu_gateway_available = lambda: not getattr(b, 'feishu_gw_fallback', False)
+        b.stop_stale_feishu_transport = lambda selected: []
+        b.owner_post = lambda channel, text, *a, **kw: ('fake', 'om_notice')
+        b.card_loop = lambda stopping: old_loops.append('card')
+        b.menu_loop = lambda stopping: old_loops.append('menu')
+        def old_receive(stopping):
+            old_loops.append('message')
+            stopping.flag = True
+        b.feishu_loop = old_receive
+        def popen(*a, **kw):
+            starts.append(list(a[0]))
+            return HangingProc()
+        g['subprocess'] = types.SimpleNamespace(Popen=popen, PIPE=subprocess.PIPE)
+        g['GATEWAY_WS_READY_TIMEOUT'] = 0.05
+        try:
+            b.feishu_gateway_loop(stop)
+        finally:
+            stop.flag = True
+            (b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, b.owner_post,
+             b.card_loop, b.menu_loop, b.feishu_loop, g['subprocess'], g['GATEWAY_WS_READY_TIMEOUT']) = old
+            b.feishu_gw_fallback = False
+        self.assertEqual(3, len(starts), '主应用一直不报 ws_ready：每次都按急退杀掉重试，第三次退回')
+        self.assertEqual(['card', 'menu', 'message'], sorted(old_loops))
+
     def test_gateway_and_lark_cli_consumers_are_never_declared_together(self):
         e = Inst(self); b = e.b
         fe = b.channels.get('feishu')
