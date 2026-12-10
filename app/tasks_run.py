@@ -1058,7 +1058,7 @@ def _run(tid):
                 oom = "killed by the OOM killer" in tk.unit_journal(tk.load(tid) or {})
                 raise RuntimeError(f"Claude 异常退出（rc={p.returncode}）" + (
                     f"：任务单元内存到了上限（{(tk.load(tid) or {}).get('mem_max', '')}），Claude 自己被系统杀了。多半是任务里跑的测试或构建失控，"
-                    "接着干之前先查是哪条命令吃满了内存" if oom else f"，详情看 state/tasks/{tid}/stream.log"))
+                    "接着干之前先查是哪条命令吃满了内存" if oom else f"，详情看 {tk.stream_display_path(tid)}"))
             tk.usage_add(tid, final.get("agent_usage"))
             if getattr(st, "cloud_use", None): tk.update(tid, _touch=False, cloud_usage=st.cloud_use)   # 云端累计用量（acu、按需额度）：事件里是累计值，记最新的，不相加
             raw_total = final.get("total_cost_usd") or 0

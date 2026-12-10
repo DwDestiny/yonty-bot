@@ -20,7 +20,7 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         成员任务开工时缺 TaskScope 的由 ensure_task_scope 补冻结；沙箱范围不交给钩子（run_env）。
         成员明确已退场、成员表读坏的成员任务失败关闭（scope_owner_gone）：不补范围、不建任务、不开工；成员表里没有记录的名字照原行为走，不新增拒绝
 """
-import bisect, copy, errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
+import bisect, copy, errno, gzip, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -40,6 +40,8 @@ T = dict({"enabled": True, "root": "~/work/.bot-tasks", "approval_hours": 24, "h
           # 事的负责人：同一件事上次用过多久以内（缓存还热）、上下文多大以内，新任务就分叉接着它的会话
           "sibling_warm_min": 55, "sibling_max_ctx": 150000,
           "compact": {"idle_min": 50, "min_ctx": 120000},
+          # 结束任务的原始运行日志 gzip 保留天数；摘要永久留
+          "stream_keep_days": 30,
           "cloud": {}},
          **CFG.get("tasks", {}))
 TASK_ROOT = os.path.join(X(T["root"]), SLUG)
@@ -612,6 +614,146 @@ def tdir(tid):
     d = _DIRS.get(k)
     if d is None: d = _DIRS[k] = os.path.join(STORE, str(tid))
     return d
+
+STREAM_ENDED = ("done", "failed", "lost", "cancelled", "rejected", "expired")
+
+
+def stream_paths(tid):
+    d = tdir(tid)
+    return (os.path.join(d, "stream.log"), os.path.join(d, "stream.log.gz"), os.path.join(d, "stream.summary.json"))
+
+
+def stream_scan(path):
+    """读一份 stream.log，取出后续还要用的数字：每次 result 的毫秒和累计花费、最后一个 result 之后带 usage 的 assistant 消息。"""
+    results, msgs, sha, size = [], {}, hashlib.sha256(), 0
+    with open(path, "rb") as f:
+        for b in f:
+            sha.update(b); size += len(b)
+            try: o = json.loads(b.decode("utf-8", "replace"))
+            except ValueError: continue
+            if o.get("type") == "result":
+                results.append([o.get("duration_ms") or 0, o.get("total_cost_usd") or 0]); msgs = {}
+                continue
+            m = o.get("message") if o.get("type") == "assistant" else None
+            if m and m.get("id") and m.get("usage"): msgs[m["id"]] = {"model": m.get("model") or "", "usage": m["usage"]}
+    st = os.stat(path)
+    return {"sha256": sha.hexdigest(), "bytes": size, "mtime": st.st_mtime, "results": results, "killed": msgs}
+
+
+def stream_summary_read(tid):
+    p = stream_paths(tid)[2]
+    if not os.path.exists(p): return {}
+    with open(p, encoding="utf-8") as f: s = json.load(f)
+    return s if isinstance(s, dict) else {}
+
+
+def _stream_merged(old, rec):
+    rounds = [x for x in (old.get("rounds") or []) if isinstance(x, dict)]
+    if rec["sha256"] not in {x.get("sha256") for x in rounds}: rounds.append(rec)
+    results, killed = [], {}
+    for x in rounds:
+        xs = x.get("results") or []
+        results.extend(xs)
+        km = x.get("killed") or {}
+        if xs: killed = dict(km)   # 新 result 之后，前一轮没结果的 usage 不再属于“尾部”
+        else: killed.update(km)
+    return {"version": 1, "updated": time.time(), "rounds": rounds, "results": results, "killed": killed}
+
+
+def stream_finalize(tid):
+    """终态任务的 stream.log 取摘要、压进 stream.log.gz（多轮按 gzip 多成员接续），再删原文。返回有没有真压缩一份新原文。"""
+    t = load(tid) or {}
+    if t.get("status") not in STREAM_ENDED: return False
+    if t.get("status") == "cancelled" and callable(globals().get("alive")) and alive(t): return False   # 取消先置状态后停进程：等写端停了再压
+    path, gzpath, spath = stream_paths(tid)
+    if not os.path.exists(path): return False
+    old = stream_summary_read(tid)
+    rec = stream_scan(path)
+    have = rec["sha256"] in {x.get("sha256") for x in old.get("rounds") or []}
+    if not (have and os.path.exists(gzpath)):
+        old_gz = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
+        with open(path, "rb") as src, fsio.atomic_writer(gzpath, binary=True) as dst:
+            if old_gz:
+                with open(gzpath, "rb") as prev: shutil.copyfileobj(prev, dst, 1024 * 1024)   # 重做多轮：gzip 多成员接在后面，旧轮原文不丢
+            with gzip.GzipFile(fileobj=dst, mode="wb") as gz: shutil.copyfileobj(src, gz, 1024 * 1024)
+        rec["gz_bytes"] = os.path.getsize(gzpath) - old_gz
+    summary = _stream_merged(old, rec)
+    summary["gz_total"] = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
+    fsio.write_json(spath, summary, 1)
+    if not fsio.remove_under(path, STORE, "compressed task stream log"): raise OSError(f"refused to remove {path}")
+    return True
+
+
+def stream_clean(tid, now=None):
+    """tasks.stream_keep_days 过期删 stream.log.gz；stream.summary.json 永久留。"""
+    gzpath = stream_paths(tid)[1]
+    if not os.path.exists(gzpath): return False
+    mt = os.path.getmtime(gzpath)
+    keep = float(T.get("stream_keep_days", 30) or 0)
+    if (now or time.time()) - mt <= keep * 86400: return False
+    return fsio.remove_under(gzpath, STORE, "expired task stream log archive")
+
+
+def stream_display_path(tid):
+    """排障提示里的日志路径：原文还在给原文，已经压缩给 .gz；实例目录里的按原提示写相对路径。"""
+    path, gzpath, _ = stream_paths(tid)
+    p = path if os.path.exists(path) else gzpath if os.path.exists(gzpath) else path
+    return os.path.relpath(p, ROOT) if os.path.abspath(p).startswith(os.path.abspath(ROOT) + os.sep) else p
+
+
+def stream_mtime(tid):
+    """运行日志最近一次写入时间；已压缩的看压缩包，再没有看摘要。"""
+    for p in stream_paths(tid):
+        if os.path.exists(p): return os.path.getmtime(p)
+    return 0
+
+
+def stream_tail_usage(tid):
+    """最后一个 result 之后带 usage 的 assistant 消息；原文不在时读摘要。"""
+    path = stream_paths(tid)[0]
+    if os.path.exists(path): return stream_scan(path)["killed"]
+    return dict((stream_summary_read(tid).get("killed") or {}))
+
+
+def stream_sweep(limit=2, now=None):
+    """分批补做终态任务的日志压缩和过期清理；返回这一批真压缩了几份。"""
+    n = 0
+    for t in all_tasks():
+        if t.get("status") not in STREAM_ENDED: continue
+        try:
+            if stream_finalize(t["id"]): n += 1
+            stream_clean(t["id"], now)
+        except Exception as e: decide("任务日志压缩失败", task=ref(t), why=f"{type(e).__name__}: {e}"[:300])
+        if n >= limit: break
+    return n
+
+
+def stream_sweep_bg(limit=2):
+    """后台跑一批日志压缩；跨进程文件锁挡着重入，上一批没完不叠加。启动后的老任务由任务节拍反复调它分批补做，不卡主线程。"""
+    os.makedirs(STORE, exist_ok=True)
+    lockf = fsio.opened(os.path.join(STORE, "stream-sweep.lock"))
+    try:
+        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        busy = False
+    except OSError as e:
+        if e.errno not in (errno.EACCES, errno.EAGAIN): raise
+        busy = True
+    if busy:
+        lockf.close()
+        return False
+    def go():
+        try: stream_sweep(limit)
+        except Exception as e: decide("任务日志压缩批失败", why=f"{type(e).__name__}: {e}"[:300])
+        finally:
+            try: fcntl.flock(lockf, fcntl.LOCK_UN)
+            finally: lockf.close()
+    try:
+        threading.Thread(target=go, daemon=True).start(); return True
+    except BaseException:
+        try: fcntl.flock(lockf, fcntl.LOCK_UN)
+        finally: lockf.close()
+        raise
+
 
 _LOADED = {}   # task.json 路径 -> ((inode, 修改时间, 大小), 解析好的任务)。#119：一轮巡检、一次飞书同步要把全部任务读好几遍，每遍都解析几 MB 的 JSON
 _LOAD_CHECK = os.environ.get("FCB_LOAD_CHECK") == "1"   # 测试用：缓存所有读过的，命中时核对缓存没被调用方原地改过

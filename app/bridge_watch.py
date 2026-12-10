@@ -492,8 +492,7 @@ def upgrade_tick():
 
 def last_activity(t):
     """任务最近一次动静：开这一轮、调工具、Claude 输出了东西（stream.log 变了）、进程在吃 CPU（长时间编译、跑测试）。"""
-    try: mt = os.path.getmtime(os.path.join(tasks.tdir(t["id"]), "stream.log"))
-    except OSError: mt = 0
+    mt = tasks.stream_mtime(t["id"])
     now, v = time.time(), tasks.cpu_ns(t)
     if v is not None:
         c = br.cpu_seen.setdefault(t["id"], [v, now, now])   # 刚开始看（含 bridge 重启后）先当它在忙，看满 5 分钟再判
@@ -751,6 +750,8 @@ def _task_tick():
     cands = []
     try: br.quota_tick(now)
     except Exception: br.log.exception("quota tick failed")
+    try: tasks.stream_sweep_bg()   # 终态日志压缩和过期清理由后台分批做；启动后的老任务也靠这几拍补上，不卡这里
+    except Exception: br.log.exception("stream sweep not started")
     paused = tasks.quota_paused()
     for t in tasks.round_tasks():
         n = t["id"]
