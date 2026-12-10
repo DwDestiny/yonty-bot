@@ -793,10 +793,10 @@ def handle(ev):
     if act and act["cancel"]: return br.turn_cancelled_end(ev, None, "撤回")
     stream = br.channels.of(ev).caps.typing == "stream"   # “在想”的做法问渠道的能力表：流式（企微）一轮必须有一条回复收尾，表情的撤掉就行
     br.TL.turn_times = {"recv_at": ev.get("recv_at") or time.time()}
-    make_stream = getattr(br.channels.of(ev), "stream_reply", None)
-    br.TL.reply_stream = make_stream(ev, in_thread) if callable(make_stream) else None
     rid = br.channels.of(ev).thinking_on(ev) if stream else br.react(ev["message_id"])
     if not stream: br.turn_clock("react_at")
+    make_stream = getattr(br.channels.of(ev), "stream_reply", None)
+    br.TL.reply_stream = make_stream(ev, in_thread) if callable(make_stream) else None
     sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
     try:
         if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
