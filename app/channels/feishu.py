@@ -63,7 +63,8 @@ class FeishuChannel(Channel):
 
     def using_gateway(self):
         """本实例这次启动用不用共享网关。依赖或凭据不齐时退回旧的 lark-cli consume。"""
-        return bool(self.host.feishu_gateway_available())
+        fn = getattr(self.host, "feishu_gateway_available", None)
+        return bool(fn and fn())
 
     def more_loops(self):
         """开了飞书任务（feishu_tasks）再收任务事件；排在各渠道的收消息线程之后。"""

@@ -124,13 +124,13 @@ function makeEventDispatcher(app) {
   for (const eventType of EVENT_TYPES) {
     handles[eventType] = async (data) => {
       rememberIncoming(app.name, eventType, data);
-      writeLine({
+      const line = {
         type: 'event',
         app: app.name,
         event_type: eventType,
         chat_id: eventChatId(eventType, data),
         event: data,
-      });
+      };
       if (eventType === 'card.action.trigger') {
         const rule = actionRule(data);
         const response = {
@@ -141,8 +141,11 @@ function makeEventDispatcher(app) {
         };
         const card = immediateCard(rule.card);
         if (card) response.card = card;
+        // 先让同步应答出去，再把事件交给 bot：延时更新按官方要求必须发生在应答之后。
+        setTimeout(() => writeLine(line), 0);
         return response;
       }
+      writeLine(line);
       return undefined;
     };
   }

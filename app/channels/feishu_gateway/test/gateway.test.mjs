@@ -154,6 +154,18 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(ackBody.card.data.schema, '2.0');
   await gw.waitLine((x) => x.type === 'event' && x.event_type === 'card.action.trigger' && x.app === 'alpha');
 
+  gw.send({ id: 'rule-1', op: 'card_rule', app: 'alpha', key: 'perm-yes', toast: '已批准', card: { schema: '2.0', body: { elements: [{ tag: 'markdown', content: '**已批准**' }] } } });
+  await gw.result('rule-1');
+  const keyedEvent = eventV2('card.action.trigger', {
+    operator: { open_id: 'ou_user' }, token: 'card-token-keyed',
+    action: { tag: 'button', value: { _fcb_rule: 'perm-yes', perm: 'p1', c: 'once' } },
+    context: { open_message_id: 'om_card_keyed', open_chat_id: 'oc_chat_1' },
+  }, alpha.app_id, 'evt_card_keyed');
+  const keyedAck = await fake.sendEvent(alpha.app_id, keyedEvent).response;
+  const keyedBody = JSON.parse(Buffer.from(keyedAck.payload.data, 'base64').toString('utf8'));
+  assert.equal(keyedBody.toast.content, '已批准');
+  assert.equal(keyedBody.card.data.body.elements[0].content, '**已批准**');
+
   fake.sendEvent(beta.app_id, eventV2('application.bot.menu_v6', {
     event_key: 'menu_1', operator: { open_id: 'ou_user' }, chat_id: 'oc_beta',
   }, beta.app_id, 'evt_menu_1'));
