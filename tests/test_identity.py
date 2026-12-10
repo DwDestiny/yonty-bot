@@ -106,7 +106,8 @@ class AuthTest(InstBase):
 
     def test_lead_instruct_cannot_raise_budget_of_coworker_task(self):
         """5.0（原“项目经理的标记能给同事的任务加预算”）：主负责人（成员）的指令不是主人亲口，不能加预算；文字指令照转，署负责人的名、不带主人身份。"""
-        t = self.task(owner=False, budget=10, member='负责人', thing='成员-负责人'); n = self.t.ref(t)   # 同事派给负责人线上的任务
+        req = {'channel': 'feishu', 'id': MATE, 'name': '同事甲', 'owner': False, 'member': '负责人'}
+        t = self.task(owner=False, budget=10, requester=req); n = self.t.ref(t)   # 负责人派出去的普通任务：负责人自己的任务现在没有预算，检查点守卫要在普通任务上测
         head, outs = self.e.as_lead(f'[任务指令] {n} 继续，预算加到 40')
         self.assertIn('err', outs[0]); self.assertIn('预算', outs[0]['err'])
         self.assertEqual(self.t.load(t['id'])['budget'], 10)
@@ -117,7 +118,8 @@ class AuthTest(InstBase):
 
     def test_lead_cannot_steer_owner_task_budget_or_accept(self):
         """5.0（原“同事会话里的项目经理那一轮动不了主人的任务”）：主负责人的话对主人派的任务也一样：不加预算、不放开验收，话只是留给任务的指令（上级成员的）。"""
-        t = self.task(owner=True, budget=10, member='负责人', thing='成员-负责人'); n = self.t.ref(t)
+        req = {'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True, 'member': '负责人'}
+        t = self.task(owner=True, budget=10, requester=req); n = self.t.ref(t)   # 普通任务才有检查点；负责人自己的任务现在不存预算
         for what in ('预算加到 40', '放开验收测试'):
             head, outs = self.e.as_lead(f'[任务指令] {n} {what}')
             self.assertIn('err', outs[0], (what, outs))
