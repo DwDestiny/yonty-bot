@@ -3669,13 +3669,16 @@ def switch_unfit(tk, name, t):
     return "", ""
 
 
-def movable(tk, t, name="zcode"):
-    """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条；能力边界和 /model、失败交接同问 switch_unfit。"""
+def movable(tk, t, name="zcode", coded=False):
+    """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条；能力边界和 /model、失败交接同问 switch_unfit。
+    coded=True 返回 (原因码, 原因)：换智能体被拒的机器可读码和 /model、失败交接同一张枚举；不是换家判定的（本来就不是 Claude 在做）原因码是空串，落账时按 CAPABILITY_MISSING 记。"""
+    out = lambda code, why: (code, why) if coded else why
     info = profile(tk, name, probe=False) if name in AGENTS else {"usable": False, "why": f"没配 {name}"}
-    if name != "zcode" or not info.get("configured"): return f"没配 {name}"
-    if get(tk, t).name != "claude": return "本来就不是 Claude 在做"
-    if t.get("schedule"): return "定时任务不换"
-    return switch_unfit(tk, name, t)[1]
+    if name != "zcode" or not info.get("configured"): return out(tk.agent_refusal_code(tk, name) if name in AGENTS else "AGENT_NOT_INSTALLED", f"没配 {name}")
+    if get(tk, t).name != "claude": return out("", "本来就不是 Claude 在做")
+    if t.get("schedule"): return out("CAPABILITY_MISSING", "定时任务不换")
+    code, why = switch_unfit(tk, name, t)
+    return out(code, why)
 
 def default_task_choice(tk, d, pm, skip=()):
     """没点名智能体的任务，按缺省链解析成要并进的任务字段。内置那家沿用原来的空 agent 写法，装了 Claude 的实例行为和事件不变。"""

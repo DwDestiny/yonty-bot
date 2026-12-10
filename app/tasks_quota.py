@@ -106,8 +106,8 @@ def to_agent(tid, name="zcode"):
     t = tk.load(tid)
     if block := tk.may_switch_agent(t, name):   # 不许换：原因码记在任务上，也跟着回执给主人（P1b MR5，只取 SWITCH_REASONS）
         return tk.switch_refused(t, "EXPLICIT_AGENT", block, name)
-    why = agents.movable(tk._me(), t, name)   # 能力边界和 /model、失败交接同一条判定（movable 里调 switch_unfit）
-    if why: return why
+    code, why = agents.movable(tk._me(), t, name, coded=True)   # 能力边界和 /model、失败交接同一条判定（movable 里调 switch_unfit）
+    if why: return tk.switch_refused(t, code, why, name)   # 原因码空串（本来就不是 Claude 在做）也落账：note_switch_refusal 按 CAPABILITY_MISSING 记
     if t["status"] != "approved": return "不在排队"
     if tk.alive(t):
         tk.stop(t)
@@ -132,7 +132,7 @@ def to_agent(tid, name="zcode"):
                 f"先看 git log、git diff 再动手。\n" + (f"之前收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
                 + "待办清单：" + "；".join(f"{x.get('content')}（{x.get('status')}）" for x in t.get("todos") or []) + f"\n分支上的改动：\n{note}\n") if t.get("session_started") else t.get("takeover", "")
     new_scope, scope_why, fid = tk.refreeze_scope(t, name, "quota")   # 换家不清范围（P1b MR5）：按成员重新冻结同一份，冻结不了就不挪
-    if scope_why: return tk.tr("tasks.handover_scope_failed", why=scope_why)
+    if scope_why: return tk.switch_refused(t, "CAPABILITY_MISSING", tk.tr("tasks.handover_scope_failed", why=scope_why), name)
     tk.update(tid, agent=name, model=conf.get("model"), effort=conf.get("effort", "high"), agent_back={"model": t.get("model"), "effort": t.get("effort")},
            moved=tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + b).returncode == 0, session_id=str(uuid.uuid4()), session_started=False, forked_from="", cost_base=-(t.get("cost") or 0),
            takeover=takeover, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), verify_round=0, next_prompt=None, quota_hold=None, wait_why="", auto_model=True, agent_auto=True)   # 额度不够系统挪过去的：接不了时 may_switch_agent 许换
