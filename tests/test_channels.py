@@ -556,7 +556,7 @@ class FeishuGatewayTest(unittest.TestCase):
         g = b._lark_post.__globals__
         stopping = threading.Event()
         order = []
-        old_dispatch, old_apps, old_stale, old_subprocess = b.dispatch, b.feishu_gateway_apps, b.stop_stale_feishu_transport, g['subprocess']
+        old_dispatch, old_apps, old_avail, old_stale, old_subprocess = b.dispatch, b.feishu_gateway_apps, b.feishu_gateway_available, b.stop_stale_feishu_transport, g['subprocess']
 
         def dispatch(ev):
             if ev['message_id'].endswith('_a'): time.sleep(0.001)   # 旧写法每条一个线程时，B 会稳定排到还在睡的 A 前面
@@ -565,6 +565,7 @@ class FeishuGatewayTest(unittest.TestCase):
 
         b.dispatch = dispatch
         b.feishu_gateway_apps = lambda: [{'name': 'main', 'app_id': 'cli_x', 'app_secret': 'sec_x'}]
+        b.feishu_gateway_available = lambda: True
         b.stop_stale_feishu_transport = lambda selected: []
         g['subprocess'] = types.SimpleNamespace(Popen=lambda *a, **kw: FakeProc(), PIPE=subprocess.PIPE)
         t = threading.Thread(target=b.feishu_gateway_loop, args=(stopping,), daemon=True)
@@ -574,6 +575,7 @@ class FeishuGatewayTest(unittest.TestCase):
             stopping.set()
             b.dispatch = old_dispatch
             b.feishu_gateway_apps = old_apps
+            b.feishu_gateway_available = old_avail
             b.stop_stale_feishu_transport = old_stale
             g['subprocess'] = old_subprocess
         self.assertFalse(t.is_alive(), '网关循环没收尾')
