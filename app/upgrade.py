@@ -103,17 +103,14 @@ def fetch_json(url):
 
 def _platforms():
     if INST not in sys.path: sys.path.insert(0, INST)
-    try:
-        import platforms
-        return platforms
-    except Exception:
-        return None
+    import platforms
+    return platforms
 
 
 def ci_state(src, sha, version):
     """经代码平台适配器问目标提交 CI。答不了（离线、接口错、私有仓库没令牌、不是 GitHub）一律 unknown。"""
-    platforms = _platforms()
-    if platforms is None: return {"state": "unknown", "detail": "platform registry unavailable", "source": "none"}
+    try: platforms = _platforms()
+    except Exception as e: return {"state": "unknown", "detail": "platform registry unavailable: " + type(e).__name__, "source": "none"}
     ref = platforms.network_ref(src)
     if ref is None: return {"state": "unknown", "detail": "no network platform remote", "source": "none"}
     try: platform = platforms.get(ref.platform)
@@ -213,8 +210,7 @@ def main():
     git(src, "fetch", "-q", "origin", "main")
     old, new = git(src, "rev-parse", "HEAD"), git(src, "rev-parse", "origin/main")
     if old == new and meta.get("commit") == old and load(os.path.join(STATE, "started.json"), {}).get("version", cur) == cur: return put(status="uptodate", to=cur)
-    try: target_ver = git(src, "show", new + ":VERSION").strip()
-    except RuntimeError: target_ver = ""
+    target_ver = git(src, "show", new + ":VERSION").strip()
     put_stage("check_ci", to=target_ver, commit=new[:10])
     ci = ci_state(src, new, target_ver)
     if ci.get("state") == "red":
