@@ -1274,6 +1274,9 @@ class TaskTest(unittest.TestCase):
         lead = self.t.members.lead_of(self.t._me(), 'proj')
         n = self.new_task(member=lead['name'], thing='平台', budget=1, budget_why='测试明写')
         self.assertNotIn('budget', self.t.load(n))
+        prompt = self.t.first_prompt(self.t.load(n), 'origin/main')
+        self.assertNotIn('--max-budget-usd', prompt)
+        self.assertNotRegex(prompt, r'\$\s*\d|\d+(?:\.\d+)?\s*(?:美元|USD)')
         body = ('sys.stdin.read()\nopen("args", "w").write(json.dumps(sys.argv[1:]))\n' + self.HB + 'hb("done", "做完了")\n'
                 'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 1.2, "session_id": "lead-no-budget"}))\n')
         bindir = self.fake_bin(body)
