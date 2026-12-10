@@ -478,14 +478,16 @@ class PathMatrix(Base):
                            env=env, cwd=task["worktree"], timeout=60)
         self.assertNotEqual(r.returncode, 0, "结构化读实例 config.json 照旧拒：" + (r.stdout + r.stderr)[-300:])
 
-    def test_box_config_copy_keeps_private_paths_without_devices_or_credential_paths(self):
-        """MR6 箱内配置副本裁定：副本保留 private.paths（箱内钩子判私密路径要用）；devices、credential_paths 和设备的命令文本不进箱。"""
+    def test_box_config_copy_keeps_private_paths_and_device_match_fields(self):
+        """MR6 箱内配置副本补充裁定：副本保留 private.paths（箱内钩子判私密路径要用）；devices 只留名字和命令匹配，
+        credential_paths、设备的主机、凭证、路径和 reset/release 命令文本不进箱。"""
         task, _shared = self.shell_task("副本私密", agent="claude")
         f = self.e.inst / "config.json"; c = json.loads(f.read_text(encoding="utf-8"))
         private_paths = list((c.get("private") or {}).get("paths") or []) + [str(self.e.work / "controlled-private")]
         c["private"] = dict(c.get("private") or {}, paths=private_paths)
         c["credential_paths"] = [str(self.e.work / "controlled-credential")]
-        c["devices"] = [{"name": "DEVICE-NAME-SENTINEL", "match": "DEVICE-MATCH-SENTINEL", "mcp": "DEVICE-MCP-SENTINEL", "idle_max_min": 3,
+        c["devices"] = [{"name": "boxdev", "match": "^boxcli\\b", "host": "DEVICE-HOST-SENTINEL", "token": "DEVICE-TOKEN-SENTINEL",
+                         "path": str(self.e.work / "controlled-device"), "mcp": "DEVICE-MCP-SENTINEL", "idle_max_min": 3,
                          "reset": "RESET-SENTINEL", "release": "RELEASE-SENTINEL"}]
         f.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
         box = self.t.sandbox(task); self.assertTrue(box, self.t.box_why(task))
@@ -495,11 +497,11 @@ class PathMatrix(Base):
         self.assertEqual(x.returncode, 0, x.stderr[-300:])
         copy = json.loads(x.stdout)
         self.assertEqual((copy.get("private") or {}).get("paths"), private_paths, "private.paths 是拒绝名单，要留在箱内副本里给钩子判")
-        self.assertNotIn("devices", copy)
+        self.assertEqual(copy.get("devices"), [{"name": "boxdev", "match": "^boxcli\\b"}], "箱内钩子只拿设备名和命令匹配来认设备命令")
         self.assertNotIn("credential_paths", copy)
         text = json.dumps(copy, ensure_ascii=False)
-        for sentinel in (str(self.e.work / "controlled-credential"), "DEVICE-NAME-SENTINEL", "DEVICE-MATCH-SENTINEL", "DEVICE-MCP-SENTINEL",
-                         "RESET-SENTINEL", "RELEASE-SENTINEL"):
+        for sentinel in (str(self.e.work / "controlled-credential"), str(self.e.work / "controlled-device"), "DEVICE-HOST-SENTINEL",
+                         "DEVICE-TOKEN-SENTINEL", "DEVICE-MCP-SENTINEL", "RESET-SENTINEL", "RELEASE-SENTINEL"):
             self.assertNotIn(sentinel, text, sentinel + " 进了箱")
         original = f.read_text(encoding="utf-8")
         self.assertIn("RESET-SENTINEL", original, "真文件不动")

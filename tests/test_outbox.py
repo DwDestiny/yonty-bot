@@ -19,7 +19,7 @@ from bases import Box  # noqa: E402
 
 
 COPY_KEYS = {'language', 'service_name', 'private', 'deny_extra', 'add_dirs', 'team', 'command_guard', 'irreversible',
-            'identity', 'cross_im_read', 'mcp_open_to', 'delivery', 'tasks'}   # 箱里的 config 副本的顶层只留这些（钩子和箱内服务通道读的策略字段）
+            'identity', 'cross_im_read', 'mcp_open_to', 'devices', 'delivery', 'tasks'}   # 箱里的 config 副本的顶层只留这些（钩子和箱内服务通道读的策略字段）
 
 
 class OutboxTest(Box):
@@ -62,7 +62,7 @@ class OutboxTest(Box):
             self.assertNotIn(x, r.stdout, x + ' 进了箱')
         self.assertEqual(set(seen), set(c) & COPY_KEYS, '副本的顶层只留钩子和箱内服务通道读的策略字段：多出来的是' + repr(sorted(set(seen) - COPY_KEYS))
                          + '，少的是' + repr(sorted(set(c) & COPY_KEYS - set(seen))))
-        self.assertNotIn('devices', seen, '设备配置整个不进箱')
+        self.assertEqual(seen.get('devices'), [{'name': 'testbox', 'match': '^devcli'}], '设备配置只留命令判定字段')
         self.assertNotIn('credential_paths', seen, '凭据路径名单不进箱')
         self.assertEqual(set(seen.get('team') or {}), {'workflow'} if 'team' in c else set())
         self.assertEqual(seen.get('tasks'), {'identity_fallback': seen['tasks']['identity_fallback'], 'outbox_wait_s': 6} if 'identity_fallback' in c['tasks'] else {'outbox_wait_s': 6})
@@ -71,6 +71,20 @@ class OutboxTest(Box):
         r = self.box(f'cat {self.d}/config.box.json'); self.assertEqual(r.returncode, 0, r.stderr)   # 副本自己的路径也放回了箱里，是同一份
         self.assertEqual(json.loads(r.stdout), seen)
         self.assertIn('API-KEY-X', f.read_text(encoding='utf-8'))   # 真文件不动
+
+    def test_box_config_devices_keep_only_decision_fields(self):
+        """箱内副本的 devices 只有“这是不是设备命令”的判定字段：名字和命令匹配；主机、凭证、路径、MCP、闲置时限和 reset/release 命令不进箱。"""
+        f = self.e.inst / 'config.json'; c = json.loads(f.read_text(encoding='utf-8'))
+        c['devices'] = [{'name': 'testbox', 'match': '^devcli', 'host': 'DEVICE-HOST-X', 'token': 'DEVICE-TOKEN-X', 'path': '/secret/device',
+                         'mcp': 'DEVICE-MCP-X', 'idle_max_min': 3, 'reset': 'devcli reset DEVICE-HOST-X', 'release': 'devcli release DEVICE-HOST-X'},
+                        {'name': 'otherbox', 'match': '^othercli', 'credential': 'DEVICE-CREDENTIAL-X', 'release': 'othercli release DEVICE-HOST-X'}]
+        f.write_text(json.dumps(c, ensure_ascii=False), encoding='utf-8')
+        r = self.box(f'cat {f}'); self.assertEqual(r.returncode, 0, r.stderr)
+        seen = json.loads(r.stdout)
+        self.assertEqual(seen.get('devices'), [{'name': 'testbox', 'match': '^devcli'}, {'name': 'otherbox', 'match': '^othercli'}])
+        for x in ('DEVICE-HOST-X', 'DEVICE-TOKEN-X', 'DEVICE-CREDENTIAL-X', '/secret/device', 'DEVICE-MCP-X'):
+            self.assertNotIn(x, r.stdout, x + ' 进了箱')
+        self.assertIn('DEVICE-HOST-X', f.read_text(encoding='utf-8'), '真文件不动')
 
     def test_service_channel_runs_in_box_with_config_copy(self):
         """箱里只有 config 的副本，服务通道照常能跑：handback、progress 写进发件箱，服务在箱外按任务记录收下；history 经发件箱交给服务办。"""
