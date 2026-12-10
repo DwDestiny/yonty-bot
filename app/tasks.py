@@ -56,6 +56,18 @@ def is_chat_task(t):
     return bool(isinstance(t, dict) and t.get("chat"))
 
 
+def team_lead_task(t):
+    """这条任务是不是能带团队的负责人在做：项目主负责人，或名下有线的成员。全仓库判断负责人只有这里，成员级口径用 members.can_lead。"""
+    if not isinstance(t, dict) or not t.get("member"): return False
+    m = members.get(_me(), t["member"])
+    return members.can_lead(_me(), m)
+
+
+def lead_budget_reset(t):
+    """负责人任务不挂单任务检查点：升级前或换负责人前留下的 budget/checkpoint 一律清掉。不是负责人不改。"""
+    return {"budget": None, "budget_why": None, "checkpoint": False} if team_lead_task(t) else {}
+
+
 TASK_STATUSES = ("open", "closed", "pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
 TITLE_SOURCES = ("command", "goal", "plan", "schedule", "trigger", "review", "legacy")
 LABEL = {}
@@ -872,6 +884,7 @@ def sibling_drop(t, model):
 
 def _escalation_budget(t, up, why, cost=0):
     """换高一档时的预算：主控估过的不动，否则至少抬到升档预算那一档的底（xhigh 再乘系数）。escalate 接手旧会话的传已经花掉的 cost；重做的新节点没花过。"""
+    if team_lead_task(t): return lead_budget_reset(t)
     if (t.get("budget_why") or "").startswith("主控估"): return {}
     nb = round(max(t.get("budget") or 0, cost + budget_basis(t.get("role"), MP["escalation_budget"]["model"])[0] * (MP["escalation_budget"]["xhigh_factor"] if up["effort"] == "xhigh" else 1)), 1)
     return {"budget": nb, "budget_why": tr("budget.why.auto_upgrade", why=why[:80], amount=nb)}
@@ -1026,7 +1039,8 @@ def hand_over(tid, why, out, text, ask=True):
                     f"提交历史要干净就自己整理。先看 git log、git diff 再动手，方向不对就改掉重来。你不在它的沙箱里，推送和合并请求照任务说明自己做。\n"
                     + (f"之前收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
                     + f"验证命令：{t.get('verify')}\n" + (f"最近一次输出末尾：\n{out[-1500:]}\n" if out else "") + f"它的交接摘要：\n{note}\n")
-        if (t.get("budget_why") or "").startswith("主控估"):
+        if team_lead_task(t): kw = lead_budget_reset(t)
+        elif (t.get("budget_why") or "").startswith("主控估"):
             kw = {}
         else:
             nb, basis = budget_basis(t.get("role"), back["model"])
@@ -2357,7 +2371,9 @@ def _agent_choice(fields):
 
 def create(**fields):
     _agent_choice(fields)
-    if not fields.get("budget"):
+    if team_lead_task(fields):
+        fields.pop("budget", None); fields.pop("budget_why", None)
+    elif not fields.get("budget"):
         fields["budget"], fields["budget_why"] = budget_basis(fields.get("role"), fields.get("model"))
     if fields.get("repo") and fields.get("origin") and fields.get("requester"):
         fields["thing"], fields["thing_new"] = (fields["thing"], False) if fields.get("plan") or fields.get("member") else resolve_thing(fields)
@@ -2691,7 +2707,7 @@ def steer_block(x, body, auto_max):
     n = ref(x)
     if not body: return f"给 {n} 的指令是空的，没转。"
     raise_budget = bool(BUDGET_RE.search(body))
-    if x.get("checkpoint") and not raise_budget: return f"{n} 停在检查点，要接着干请写“预算加到 X”，没转。"
+    if x.get("checkpoint") and not team_lead_task(x) and not raise_budget: return f"{n} 停在检查点，要接着干请写“预算加到 X”，没转。"
     if x["status"] != "approved" and x.get("auto_follow", 0) >= auto_max and not raise_budget: return f"{n} 已经自动追加 {auto_max} 次了，下一步请人来定：{body}"
     if x["status"] in ("pending", "cancelled", "rejected", "expired"): return f"{n} {LABEL.get(x['status'])}，没转。"
     return ""

@@ -1269,6 +1269,23 @@ class TaskTest(unittest.TestCase):
         self.run_with(done, m)
         self.assertEqual(self.t.load(m)['status'], 'done'); self.assertIn('超过派活时的估计', self.t.events(m)[-1]['text'])
 
+    def test_team_lead_task_has_no_single_task_checkpoint(self):
+        """负责人（能带团队的成员）的任务不挂检查点：明写的预算也不存，启动命令不带 --max-budget-usd，花过 1 美元照样完成。"""
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        n = self.new_task(member=lead['name'], thing='平台', budget=1, budget_why='测试明写')
+        self.assertNotIn('budget', self.t.load(n))
+        body = ('sys.stdin.read()\nopen("args", "w").write(json.dumps(sys.argv[1:]))\n' + self.HB + 'hb("done", "做完了")\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 1.2, "session_id": "lead-no-budget"}))\n')
+        bindir = self.fake_bin(body)
+        self.run_with(bindir, n)
+        t = self.t.load(n)
+        args = json.loads((Path(t['worktree']) / 'args').read_text())
+        self.assertNotIn('--max-budget-usd', args)
+        self.assertEqual(t['status'], 'done'); self.assertGreaterEqual(t['cost'], 1.2); self.assertFalse(t.get('checkpoint'))
+        self.assertNotIn('超过派活时的估计', self.t.events(n)[-1]['text'])
+        self.t.inbox_add(n, '小王', True, '继续，预算加到 50')
+        self.assertNotIn('budget', self.t.load(n))
+
     def test_budget_basis_from_history(self):
         amt, why = self.t.budget_basis('排查', 'haiku')
         self.assertEqual(amt, self.t.T['budget_default']); self.assertIn('默认', why)

@@ -400,6 +400,9 @@ def adjust_budget_for_instruction(tid, who, owner, text, kind=None, upper=False,
     if kind != tk.INSTRUCTION_KIND or keep_budget: return None
     t = tk.load(tid) or {}
     if not t: return None
+    if tk.team_lead_task(t):
+        if t.get("budget") or t.get("budget_why") or t.get("checkpoint"): tk.update(tid, **tk.lead_budget_reset(t))
+        return None
     cost, budget = t.get("cost") or 0, t.get("budget") or tk.T["budget_default"]
     m = tk.BUDGET_RE.search(text or "")
     if m and (owner or upper):

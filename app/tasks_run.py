@@ -521,7 +521,8 @@ def run_accept(tid):
     prompt = (f"[验收 {tk.ref(t)}] {t['title']}\n仓库：{t['repo']}。你在它的工作树 {wt} 里，分支 {t['branch']}（基于 {t.get('base')}）。\n"
               + (f"派活时定的验证命令：{t['verify']}。\n" if t.get("verify") else "")
               + f"\n你的角色：{r['name']}。\n{r['body']}\n\n任务书：\n{t['brief']}")
-    cmd = ag.accept_command(tk._me(), a, sid, max(0.5, (t.get("budget") or tk.T["budget_default"]) * 0.3))
+    cap = 0 if tk.team_lead_task(t) else max(0.5, (t.get("budget") or tk.T["budget_default"]) * 0.3)
+    cmd = ag.accept_command(tk._me(), a, sid, cap)
     o = tk.origin_place(t.get("origin"), t)
     env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, tid)
     final = None
@@ -930,8 +931,10 @@ def _run(tid):
     tk._mod_team()   # 一轮要用的代码开工时就读进来：跑着的时候服务换了版本，这一轮还用自己这份
     o = tk.origin_place(t.get("origin"), t)
     try:
+        if tk.team_lead_task(t) and (t.get("budget") or t.get("budget_why") or t.get("checkpoint")):
+            t = tk.update(tid, **tk.lead_budget_reset(t))
         budget = t.get("budget") or tk.T["budget_default"]
-        if t.get("checkpoint") and (t.get("cost") or 0) >= budget:   # 停在检查点、没人加预算就又被拉起来：再交回主控
+        if not tk.team_lead_task(t) and t.get("checkpoint") and (t.get("cost") or 0) >= budget:   # 停在检查点、没人加预算就又被拉起来：再交回主控
             tk.update(tid, status="waiting"); tk.event(tid, "question", tk.checkpoint_text(t, t.get("cost")))
             return
         if t.get("cleaned"):   # 工作树和分支已经按 tasks.py cleanup 删了：再起会从旧的起点切分支，丢掉合进去的改动
@@ -1091,7 +1094,7 @@ def _run(tid):
             if total > prev: tk.spend_add(tid, total - prev)
             cost = round(max(prev, total), 3)
             tk.update(tid, cost=cost)
-            if "budget" in (final.get("subtype") or ""):   # 被检查点截停：交回主控定加不加，不是失败
+            if not tk.team_lead_task(tk.load(tid)) and "budget" in (final.get("subtype") or ""):   # 被检查点截停：交回主控定加不加，不是失败
                 tk.update(tid, status="waiting", checkpoint=True); tk.event(tid, "question", tk.checkpoint_text(tk.load(tid), cost, text))
                 return
             olds = tk.old_marks(tid, text, notes)
@@ -1106,7 +1109,7 @@ def _run(tid):
             hb = tk.handback_take(tid)   # 用命令交回的结局：总结换成交回的那段，服务补的话接在后面
             if hb: text = tk.handback_text(hb, text)
             review_body = text   # 评审任务（9.2）：评审意见就是交回的正文，下面服务补的话不进评论
-            if cost > budget: text += f"\n\n（这一轮做完时已用 {cost} 美元当量，超过派活时的估计 {budget}。）"
+            if not tk.team_lead_task(t) and cost > budget: text += f"\n\n（这一轮做完时已用 {cost} 美元当量，超过派活时的估计 {budget}。）"
             unf = tk.inbox_unfetched(tid, "指令")
             if unf:   # 收尾时还有没取的指令：不收“完成”，只带编号提示续跑（正文由任务自己取），最多 2 次
                 late += 1
