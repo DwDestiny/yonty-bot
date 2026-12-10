@@ -430,7 +430,6 @@ wecom_lock = threading.Lock()
 # ---------- 飞书：共享网关，或旧的 lark-cli event consume ----------
 feishu_proc = None
 feishu_gw_proc = None
-feishu_gw_lock = threading.Lock()
 feishu_gw_cond = threading.Condition()
 feishu_gw_pending = {}
 feishu_gw_results = {}

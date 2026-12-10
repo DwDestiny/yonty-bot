@@ -10,6 +10,7 @@ import io
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -582,6 +583,28 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertIn('已批准', json.dumps(calls[0]['card'], ensure_ascii=False))
         finally:
             b.feishu_gateway_running, b.feishu_gateway_call = old_run, old_call
+
+    def test_switch_clears_only_the_opposite_receiver_of_this_instance(self):
+        e = Inst(self); b = e.b
+        g = b._lark_post.__globals__
+        root = str(e.inst)
+        gw_script = os.path.join(root, 'channels', 'feishu_gateway', 'gateway.mjs')
+        rows = [
+            {'pid': 4101, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'event', 'consume', 'im.message.receive_v1'], 'cwd': root},
+            {'pid': 4102, 'argv': ['/usr/bin/node', gw_script], 'cwd': root},
+            {'pid': 4103, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'event', 'consume', 'im.message.receive_v1'], 'cwd': '/tmp/other-instance'},
+            {'pid': 4104, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'im', '+messages-send'], 'cwd': root},
+        ]
+        old_entries, old_kill = g['_proc_entries'], g['os'].kill
+        kills = []
+        g['_proc_entries'] = lambda: rows
+        g['os'].kill = lambda pid, sig: kills.append((pid, sig))
+        try:
+            self.assertEqual([4101], b.stop_stale_feishu_transport('gateway'), '起网关前只清本实例的 lark-cli event consume，不清普通发送命令和别的实例')
+            self.assertEqual([4102], b.stop_stale_feishu_transport('lark-cli'), '起旧 consume 前只清本实例的共享网关')
+        finally:
+            g['_proc_entries'], g['os'].kill = old_entries, old_kill
+        self.assertTrue(kills and all(sig == signal.SIGTERM for _, sig in kills), '先 SIGTERM；/proc 里已经不活的测试 PID 不再补 SIGKILL')
 
     def test_hook_hard_blocks_lark_cli_event_consumers(self):
         e = Inst(self)

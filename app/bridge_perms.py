@@ -286,6 +286,7 @@ def event_loop(stopping, key, handler, ready, tag, off=None):
     fails = 0
     while not stopping.is_set():
         t0 = time.time()
+        br.stop_stale_feishu_transport("lark-cli")
         p = subprocess.Popen(["lark-cli", "event", "consume", key, "--as", "bot"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
         unsub = []   # 进程自己报的 UNSUBSCRIBED 行

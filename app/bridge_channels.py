@@ -6,18 +6,79 @@ Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全�
         回复、往会话发、私聊主人的做法在 app/channels/ 的渠道对象里；这里的 reply、wecom_reply 只是一行转发，
         lark、_lark_post、wecom_send、react、unreact 是两个渠道对象调的传输（起子进程和自己起锁的只有这里）
 """
-import json, os, re, subprocess, time
+import json, os, re, signal, subprocess, time
 
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "feishu_gateway_apps", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_call", "feishu_gateway_lark", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_call", "feishu_gateway_lark", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
     mode = ((br.CHANNELS.get("feishu") or {}).get("transport") or "gateway").strip()
     return mode if mode in ("gateway", "lark-cli") else "gateway"
+
+
+def _proc_entries():
+    """Linux /proc 里的命令行和 cwd，只读。别的平台返回空：切换清场做不成也不影响正常启动。"""
+    try: names = os.listdir("/proc")
+    except OSError: return []
+    rows = []
+    for name in names:
+        if not name.isdigit(): continue
+        pid = int(name)
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f: argv = [x.decode("utf-8", "replace") for x in f.read().split(b"\0") if x]
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+        except (OSError, UnicodeError): continue
+        rows.append({"pid": pid, "argv": argv, "cwd": cwd})
+    return rows
+
+
+def _instance_proc(row):
+    try: return os.path.realpath(row.get("cwd") or "") == os.path.realpath(br.ROOT)
+    except OSError: return False
+
+
+def _lark_consumer(row):
+    argv = row.get("argv") or []
+    names = [os.path.basename(a) for a in argv]
+    if "lark-cli" not in names or not _instance_proc(row): return False
+    i = names.index("lark-cli")
+    rest = argv[i + 1:]
+    return len(rest) >= 2 and rest[0] == "event" and rest[1] in ("consume", "_bus")
+
+
+def _gateway_consumer(row):
+    if not _instance_proc(row): return False
+    script = os.path.join(br.ROOT, "channels", "feishu_gateway", "gateway.mjs")
+    return any(os.path.realpath(a) == os.path.realpath(script) for a in row.get("argv") or [] if a.endswith("gateway.mjs"))
+
+
+def _pid_running(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f: return f.read().split()[2] != "Z"
+    except OSError: return False
+
+
+def stop_stale_feishu_transport(selected):
+    """切换传输时清掉另一种接收进程。长连接是集群模式，同一应用两边同时收会随机丢事件；
+    只认 cwd 是这个实例目录的进程，先 SIGTERM，2 秒还不退才 SIGKILL。返回清掉的 PID。"""
+    victim = _lark_consumer if selected == "gateway" else _gateway_consumer
+    pids = [row["pid"] for row in _proc_entries() if victim(row)]
+    for pid in pids:
+        try: os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError: continue
+        except OSError as e: br.log.warning("stale feishu transport %s stop failed: %s", pid, e)
+    end = time.time() + 2
+    for pid in pids:
+        while _pid_running(pid) and time.time() < end: time.sleep(0.05)
+        if _pid_running(pid):
+            try: os.kill(pid, signal.SIGKILL)
+            except OSError: pass
+    if pids: br.log.warning("stopped stale feishu %s transport pids=%s before starting %s", "lark-cli" if selected == "gateway" else "gateway", pids, selected)
+    return pids
 
 
 def feishu_gateway_dir():
@@ -91,7 +152,7 @@ def feishu_gateway_call(cmd, timeout=15):
     cmd = dict(cmd, id=gid)
     cmd.setdefault("app", feishu_gateway_default_app())
     try:
-        with br.feishu_gw_lock:
+        with br.feishu_gw_cond:
             p = br.feishu_gw_proc
             if not p or p.poll() is not None: raise BrokenPipeError("gateway not running")
             p.stdin.write(json.dumps(cmd, ensure_ascii=False) + "\n"); p.stdin.flush()
@@ -282,12 +343,13 @@ def feishu_gateway_loop(stopping):
         if not apps or not node or not os.path.isfile(script):
             br.log.warning("feishu gateway not runnable (apps=%s node=%s script=%s)", bool(apps), bool(node), os.path.isfile(script))
             stopping.wait(60); continue
+        br.stop_stale_feishu_transport("gateway")
         p = subprocess.Popen([node, script], cwd=br.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             p.stdin.write(json.dumps({"apps": apps}, ensure_ascii=False) + "\n"); p.stdin.flush()
         except Exception as e:
             br.log.warning("feishu gateway config write failed: %s", e)
-        with br.feishu_gw_lock: br.feishu_gw_proc = p
+        with br.feishu_gw_cond: br.feishu_gw_proc = p
         br.threading.Thread(target=lambda p=p: [br.log.info("[feishu-gw] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
         def handle(raw):
             try:
@@ -488,6 +550,7 @@ def wecom_loop(stopping):
 def feishu_loop(stopping):
     while not stopping.is_set():
         # stdin 用管道保持打开：lark-cli 在不限时运行时把 stdin EOF 当退出信号
+        br.stop_stale_feishu_transport("lark-cli")
         p = subprocess.Popen(["lark-cli", "event", "consume", "im.message.receive_v1", "--as", "bot"],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         br.feishu_proc = p
@@ -659,6 +722,7 @@ def feishu_task_loop(stopping):
         if br.feishu_gateway_available():
             while not stopping.wait(120): pass   # 注册和写回照常；任务事件由共享网关分发给 br.FT
             continue
+        br.stop_stale_feishu_transport("lark-cli")
         p = br.ftask_proc = subprocess.Popen(["lark-cli", "event", "consume", "task.task.update_user_access_v2", "--as", "bot"],
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         br.threading.Thread(target=lambda p=p: [br.log.info("[lark-task] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
