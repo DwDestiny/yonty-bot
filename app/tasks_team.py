@@ -105,7 +105,9 @@ def sibling_save(t, ctx, notes, total=0):
         ag = tk.agent_of(t)
         if (ag.fork or getattr(ag, "cont", False)) and tk.roles().get(t.get("role") or "", {}).get("resume", True):   # 会话头按模型分（缓存按模型分），换模型的活不挤掉原来的头
             heads = s.get("heads") or {}
-            heads[t.get("model") or ""] = {"head": t["session_id"], "ctx": ctx, "last_used": time.time(), "total": total, "task": t["id"]}
+            old_head = heads.get(t.get("model") or "") or {}
+            residue = (int(old_head.get("residue") or 0) if t.get("forked_from") else 0) + int(t.get("ctx_head") or 0)
+            heads[t.get("model") or ""] = {"head": t["session_id"], "ctx": ctx, "last_used": time.time(), "total": total, "task": t["id"], "residue": residue}
             s.update(heads=heads, head=t["session_id"], ctx=ctx, model=t.get("model") or "", last_used=time.time())
         for key in ("now", "todo"):
             if h.get(key): s[key] = tk.cut("\n".join(h[key]), 1500)
@@ -352,6 +354,9 @@ def sibling_fork(t):
     h = tk.sibling_head(t)
     if not h.get("head"): return ""
     if tk.members.keep_head(tk._me(), t, h): return ""
+    residue_budget = int(tk.tree_conf().get("session_residue_chars") or 0)
+    if residue_budget and int(h.get("residue") or 0) >= residue_budget: return ""   # 同一段会话里历次提示头累计到顶：下一件新开，不接着这段会话（任务树 MR4）
+
     if not ag.fork:   # 续接同一段对话：上一个用它的任务必须收完（同一件事同时只有一个在跑，thing_busy 管）
         last = tk.load(h["task"]) if str(h.get("task") or "").isdigit() else None
         return h["head"] if last and last["id"] != t["id"] and last.get("status") == "done" else ""

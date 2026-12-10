@@ -69,6 +69,7 @@ def cloud_prompt(t, start, extra="", mark=""):
     check = (f"- 验证命令（必须通过才算做完）：{v}\n" if v else "- 做完跑仓库自带的测试，命令和结果写进提交正文。\n")
     return (f"[长任务 {tk.ref(t)}] {t['title']}（云端执行，没人盯着，做完再说话）\n"
             f"派活人：{t['requester']['name']}（{tk.OWNER_NAME}本人）\n"
+            + tk.need_context_block(t, cloud=True) +
             f"开工：git fetch origin，然后 git checkout -B {t['branch']} {start}。只在这个分支上干。\n"
             "- 先列计划再做。能自己定的不要问；必须由人拍板的，写进最后一次提交的正文，按“做不下去”收尾。\n"
             "- 这台机器是新的，依赖自己装（npm ci、pip install 等）。\n" + check +
@@ -120,6 +121,7 @@ def run_cloud(tid):
         if not t.get("session_started") or not head:
             start = "origin/" + (t.get("base_branch") or tk.default_branch(repo, t.get("target")))
             if t["turn"] == 1: tk.event(tid, "start", "")
+            tk.write_need_file(t)
             prompt = tk.cloud_prompt(t, start, tk.format_inbox(tk.inbox_take(tid)), tk.cloud_mark(fence))
         else:   # 续做：例程跑完不能追加消息，新开一个例程，从分支头接着干
             start = "origin/" + br
@@ -279,6 +281,7 @@ def dcloud_prompt(t, start, extra=""):
     host = _dcloud_host(t)
     where = f"{host}/{c['slug']}" if host else str(c.get("slug") or "")
     return (gpu + f"[云端任务 {tk.ref(t)}] {t['title']}（在云端机器上跑，没人盯着，做完再说话）\n"
+            + tk.need_context_block(t, cloud=True) +
             f"仓库：{where}（云端自己克隆，这台机器上没有本机的任何文件，也没有 tasks.py 这类命令）\n"
             f"开工：git fetch origin，然后 git checkout -B {t['branch']} origin/{c['base']}。只在这个分支上干。\n"
             "- 先列计划再做。能自己定的不要问；必须由人拍板的，写进最后一次提交的正文和你的回复，按“做不下去”收尾。\n"

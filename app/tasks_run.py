@@ -682,9 +682,10 @@ def first_prompt(t, base, forked=False):
     src = ("私聊" if t["origin"]["chat_type"] == "p2p" else "群聊") + "（" + tk.CH_LABEL.get(t["origin"]["channel"], "") + "）"
     ok = f"，{tk.OWNER_NAME}已批准" if not who.get("owner") else ""
     tips = "".join(f"- {x}\n" for x in tk.agent_of(t).tips())   # 这个 Agent 才有的工具和拦截（Claude 三句，别家没有）
+    ctx = tk.need_context_block(t)
     return f"""[长任务 {tk.ref(t)}] {t['title']}
 派活人：{who['name']}（{'是' if who.get('owner') else '不是'}{tk.OWNER_NAME}本人）{ok}；来自{src}
-仓库：{t['repo']}。你在它的独立工作树 {t['worktree']} 里，分支 {t['branch']}（基于 {base}）。只改这个工作树。
+{ctx}仓库：{t['repo']}。你在它的独立工作树 {t['worktree']} 里，分支 {t['branch']}（基于 {base}）。只改这个工作树。
 
 这是后台任务，没人盯着，做完再说话：
 - 进展汇报：`{ops.usage('progress', tk.TASKS_CMD)}`，马上转发到派活人所在的{src}。只在重大节点报，整个任务一两条（准则的“汇报”一节）。
@@ -704,7 +705,7 @@ def first_prompt(t, base, forked=False):
   通知 某件事：你改了别的事负责的地方时，给它留一句话（可选）
   其他：摸清的坑、入口，随便写几行
   档案会给这件事以后所有的任务看，不管是谁从哪个聊天派的：只写工作上的事实，不写谁在哪个聊天里说了什么
-{role}{team}{tk.rules_update_note(t)}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), t.get("project") or "")}
+{role}{team}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), t.get("project") or "")}
 任务书：
 {t['brief']}{t.get('takeover', '')}{redo_note(t)}"""
 
@@ -920,7 +921,9 @@ def _run(tid):
             t = tk.load(tid)
             fork = tk.sibling_fork(t)
             # 任务花费 = 会话累计 − 底数；验收的花费已记进任务，底数减掉它，负责人会话的累计才接得上
-            tk.update(tid, forked_from=fork, cost_base=(tk.sibling_head(t).get("total", 0) if fork else 0) - (t.get("accept_cost") or 0))
+            tk.update(tid, forked_from=fork, cost_base=(tk.sibling_head(t).get("total", 0) if fork else 0) - (t.get("accept_cost") or 0),
+                      ctx_head=len(tk.need_context_block(t) or ""))   # 提示头字数记进任务：收尾时累计进会话残留（任务树 MR4）
+            tk.write_need_file(tk.load(tid))   # 原件包：开工时现生成全文，不轮转（任务树 MR4）
             prompt, resume = tk.first_prompt(tk.load(tid), base, bool(fork)) + (t.get("accept_notice") or ""), False
             if note := tk.attach_prompt(tk.load(tid)): prompt += "\n\n" + note   # 这一轮消息带的附件在工作树里的位置
             if (t.get("dcloud") or {}).get("slug") and tk.agent_of(t).name == "devin": prompt, fork = tk.dcloud_prompt(tk.load(tid), base), ""   # 云端会话：任务书照云端的写法，新开会话，不接本机的老会话
