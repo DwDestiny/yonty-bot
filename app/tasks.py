@@ -74,6 +74,7 @@ def explicit_budget(t):
 
 
 TASK_STATUSES = ("open", "closed", "pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
+ENDED = tuple(x for x in TASK_STATUSES if x not in ("open", "pending") + ACTIVE)   # 终态：closed、done、failed、lost、cancelled、rejected、expired
 TITLE_SOURCES = ("command", "goal", "plan", "schedule", "trigger", "review", "legacy")
 LABEL = {}
 CH_LABEL = {"feishu": "飞书", "wecom": "企微"}
@@ -687,6 +688,8 @@ def _update_now(tid, _force=False, _touch=True, _from=None, _rehang=None, **kv):
     if new == "waiting" and old != "waiting": t.update(waiting_since=time.time(), wait_nudged=False, nudged=0)
     if _touch or not t.get("updated"): t["updated"] = time.time()
     fsio.write_json(os.path.join(tdir(tid), "task.json"), t, 1)
+    _index_put(tid, t)
+    _mark_dirty(tid)
     _snap_put(tid, t)
     return t
 
@@ -2444,23 +2447,158 @@ class UnreadableTask(RuntimeError):
 
 _SNAP = contextvars.ContextVar("tasks_round", default=None)   # 本线程正在跑的那一轮的任务快照：只有 task_loop、ftask_loop 的一轮里有
 _SNAPS = {}   # 本进程正在跑的各轮快照 {id(快照): 快照}。update 写完一份任务记录就写进每一份：别的线程里正在跑的那一轮也当轮看得到
+_IDX_LOCK = threading.RLock()   # 只守本进程内存里的任务索引；任务记录本身的并发写照旧走各任务目录的跨进程 _Lock
+_IDX = None
 
 
-class _Round:
-    """一轮的任务快照：开头把全部任务读一遍（一件一次 load），这一轮里 all_tasks 都读它，不再一遍遍 stat。rows 是 {任务号: 记录}，读出来一律给浅拷贝。"""
-    __slots__ = ("store", "rows", "unreadable", "order", "on")
+def _dirty_path():
+    """跨进程任务改动清单：tasks.update 每写一份任务记录就追加一个任务号。服务一轮只 stat/读这一份，不逐件 stat。"""
+    return os.path.join(STORE, ".dirty")
+
+
+def _task_file_key(tid):
+    try: return os.stat(os.path.join(tdir(tid), "task.json")).st_mtime_ns
+    except OSError: return 0
+
+
+def _mark_dirty(tid):
+    """追加“哪件任务改到了哪个版本”。版本号用 task.json 的 mtime：本进程 update 已经并进索引的，服务下轮对账时不再重复 load。"""
+    fsio.append(_dirty_path(), f"{int(tid)} {_task_file_key(tid)}\n")
+
+
+class _TaskIndex:
+    """本进程的任务索引：启动（第一次用）建一次，之后 update 当场更新；外部 tasks.py 命令行的改动经 .dirty 清单在下轮并入。
+    rows 是索引私有的 canonical 记录，永远只给拷贝；live 是未结束任务号，gens 是每件任务最后变化的代次，byplan/byproject/bymember 是给热点判断取子集用。"""
 
     def __init__(self):
-        self.store, self.rows, self.unreadable, self.order, self.on = STORE, {}, [], None, True
+        self.store, self.rows, self.unreadable, self.live, self.gens = STORE, {}, [], set(), {}
+        self.byplan, self.byproject, self.bymember, self.file_keys = {}, {}, {}, {}
+        self.generation, self.cursors, self.built = 0, {}, False
+        self.store_key, self.dirty_key, self.dirty_off = None, None, 0
+
+    def _unindex(self, t):
+        tid = t.get("id")
+        for root, key in ((self.byplan, (t.get("project") or "", t.get("plan") or "")), (self.byproject, t.get("project") or ""), (self.bymember, t.get("member") or "")):
+            xs = root.get(key)
+            if xs: xs.discard(tid)
+
+    def _index_parts(self, t):
+        tid = t["id"]
+        if t.get("plan"): self.byplan.setdefault((t.get("project") or "", t["plan"]), set()).add(tid)
+        if t.get("project"): self.byproject.setdefault(t["project"], set()).add(tid)
+        if t.get("member"): self.bymember.setdefault(t["member"], set()).add(tid)
+
+    def put(self, t, mark=True, file_key=None):
+        if not isinstance(t, dict) or "id" not in t: return
+        tid = int(t["id"])
+        if file_key: self.file_keys[tid] = file_key
+        old = self.rows.get(tid)
+        if old: self._unindex(old)
+        self.rows[tid] = dict(t)
+        self._index_parts(self.rows[tid])
+        if self.rows[tid].get("status") in ENDED: self.live.discard(tid)
+        else: self.live.add(tid)
+        if tid in self.unreadable: self.unreadable.remove(tid)
+        if mark:
+            self.generation += 1
+            self.gens[tid] = self.generation
+
+    def remove(self, tid, mark=True):
+        old = self.rows.pop(tid, None)
+        if old: self._unindex(old)
+        self.live.discard(tid)
+        self.gens.pop(tid, None)
+        if tid not in self.unreadable and mark:
+            self.generation += 1
+
+    def build(self):
+        self.rows.clear(); self.unreadable.clear(); self.live.clear(); self.gens.clear()
+        self.byplan.clear(); self.byproject.clear(); self.bymember.clear()
         if os.path.isdir(STORE):
             for d in sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int):
                 t = load(int(d))
-                if t: self.rows[int(d)] = t
-                else: self.unreadable.append(int(d))   # 目录在、记录读不出来：strict 的查法照旧报，不当成没有这个任务
+                if isinstance(t, dict): self.put(t, mark=False)
+                else: self.unreadable.append(int(d))
+            try: self.store_key = os.stat(STORE).st_mtime_ns
+            except OSError: self.store_key = None
+        self.generation = 1
+        for tid in self.rows: self.gens[tid] = 1
+        try:
+            st = os.stat(_dirty_path())
+            self.dirty_key, self.dirty_off = (st.st_ino, st.st_mtime_ns, st.st_size), st.st_size   # 建索引已经看到盘上现状：旧账不再重放
+        except OSError: self.dirty_key, self.dirty_off = None, 0
+        self.built = True
+
+    def refresh(self):
+        """把外部改动并进来。只看 STORE 目录本身（建/删任务目录）和 .dirty 这份清单；没有变化时一轮只有两次 stat。"""
+        with _IDX_LOCK:
+            if not self.built: self.build(); return
+            try: key = os.stat(STORE).st_mtime_ns
+            except OSError: key = None
+            if key != self.store_key:
+                names = {int(d) for d in os.listdir(STORE) if d.isdigit()} if os.path.isdir(STORE) else set()
+                for tid in sorted(names - set(self.rows) - set(self.unreadable)):
+                    t = load(tid)
+                    if isinstance(t, dict): self.put(t)
+                    elif tid not in self.unreadable: self.unreadable.append(tid)
+                for tid in sorted(set(self.rows) - names): self.remove(tid)
+                self.store_key = key
+            try: st = os.stat(_dirty_path())
+            except OSError:
+                self.dirty_key, self.dirty_off = None, 0
+                return
+            key = (st.st_ino, st.st_mtime_ns, st.st_size)
+            if key == self.dirty_key: return
+            off = self.dirty_off if self.dirty_key and self.dirty_key[0] == st.st_ino and self.dirty_off <= st.st_size else 0
+            try:
+                with open(_dirty_path(), "rb") as f:
+                    f.seek(off); data = f.read()
+                self.dirty_off = off + len(data)
+            except OSError: data = b""
+            self.dirty_key = key
+            for line in data.splitlines():
+                try:
+                    part = line.split()
+                    tid, key = int(part[0]), int(part[1]) if len(part) > 1 else 0
+                except (ValueError, IndexError): continue
+                if key and self.file_keys.get(tid) == key: continue   # 本进程 update 已经把这一版并进索引：dirty 只是给别的进程看的账
+                t = load(tid)
+                if isinstance(t, dict): self.put(t, file_key=key or _task_file_key(tid))
+                elif os.path.lexists(os.path.join(tdir(tid), "task.json")):
+                    if tid not in self.unreadable: self.unreadable.append(tid)
+                    self.rows.pop(tid, None); self.live.discard(tid)
+                    self.generation += 1; self.gens[tid] = self.generation
+                else: self.remove(tid)
+
+
+def _task_index():
+    global _IDX
+    if _IDX is None or _IDX.store != STORE: _IDX = _TaskIndex()
+    return _IDX
+
+
+def _index_put(tid, t):
+    idx = _task_index()
+    with _IDX_LOCK:
+        if idx.built: idx.put(t, file_key=_task_file_key(tid))
+
+
+class _Round:
+    """一轮的任务视图：开头从内存索引取未结束任务和上一轮以来看见变过的任务。all_tasks 仍能给逻辑上的全部任务（调用方真要看历史时才付这份拷贝），
+    热点循环用 watched()，不随早已结束的活数量增长。rows 只放这一轮开始以后本进程新写/新加进来的覆盖记录。"""
+    __slots__ = ("store", "rows", "unreadable", "order", "on", "index", "watch")
+
+    def __init__(self, name=None):
+        idx = _task_index(); idx.refresh()
+        with _IDX_LOCK:
+            prev = 0 if name is None else idx.cursors.get(name, 0)
+            if name is not None: idx.cursors[name] = idx.generation
+            self.watch = set(idx.live) | {tid for tid, gen in idx.gens.items() if gen > prev}
+            self.unreadable = list(idx.unreadable)
+        self.store, self.rows, self.order, self.on, self.index = STORE, {}, None, True, idx
 
     def put(self, tid, t):
         if isinstance(tid, str) and tid.isdigit(): tid = int(tid)   # 任务号按目录名传来的，和快照里的编号对上
-        if tid not in self.rows: self.order = None   # 新建的任务排到下一次读之前重排
         self.rows[tid] = dict(t)
         if tid in self.unreadable: self.unreadable.remove(tid)
 
@@ -2468,17 +2606,26 @@ class _Round:
         if strict:
             for i in self.unreadable:
                 if os.path.lexists(os.path.join(self.store, str(i), "task.json")): raise UnreadableTask(f"task record #{i} is unreadable"[:200])
-        if self.order is None: self.order = sorted(self.rows)
-        return [dict(self.rows[i]) for i in self.order]
+        ids = set(self.index.rows) | set(self.rows)
+        if self.order is None: self.order = sorted(ids)
+        else: self.order = sorted(ids)   # 本进程轮里新建的任务也按编号排进去
+        out = []
+        for i in self.order:
+            t = self.rows.get(i) or self.index.rows.get(i)
+            if t is not None: out.append(dict(t))
+        return out
+
+    def watched(self):
+        ids = self.watch | set(self.rows)
+        return [dict(self.rows.get(i) or self.index.rows[i]) for i in sorted(ids) if i in self.rows or i in self.index.rows]
 
 
 @contextlib.contextmanager
-def snapshot():
-    """一轮一份任务快照：task_loop、ftask_loop 每轮开头进、轮末出。里面的 all_tasks 都读这一份（一轮开头读的，加上本进程经 update 写的改动）；
-    别的进程（tasks.py 命令行、在跑的任务单元）写的改动下一轮才看到，最多晚 5 秒。load 不走它：读单件任务照旧每次核对文件状态，
-    “放行、判丢之前现读一次”的地方靠的就是这个。检查模式（FCB_LOAD_CHECK）下不开，照旧一路核对缓存。"""
+def snapshot(name=None):
+    """一轮一份任务视图：task_loop、ftask_loop 每轮开头进、轮末出。name 是这条循环自己的游标（同名相邻两轮之间变过的终态任务会进 watched）；
+    别的进程经 tasks.update 写的改动由 .dirty 在下轮并入。load 不走它：读单件任务照旧每次核对文件状态。检查模式下不开，照旧一路核对缓存。"""
     if _LOAD_CHECK: yield; return
-    s = _Round()
+    s = _Round(name)
     _SNAPS[id(s)] = s
     tok = _SNAP.set(s)
     try: yield
@@ -2505,10 +2652,51 @@ def _snap_put(tid, t):
     for s in list(_SNAPS.values()): s.put(tid, t)
 
 
+def in_round():
+    s = _SNAP.get()
+    return s is not None and s.on and s.store == STORE
+
+
+def round_tasks():
+    """这一轮要看的任务：未结束的，加上这条循环上一轮以来看见变过的终态任务。不在一轮里时退回全部（命令行和低频调用保持原语义）。"""
+    s = _SNAP.get()
+    if s is not None and s.on and s.store == STORE: return s.watched()
+    return all_tasks()
+
+
+def live_tasks():
+    """未结束的任务（open/pending/approved/running/waiting），从内存索引取；一轮里沿用这一轮的视图。"""
+    if in_round(): return [t for t in round_tasks() if t.get("status") not in ENDED]
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return [dict(idx.rows[i]) for i in sorted(idx.live) if i in idx.rows]
+
+
+def member_pool(name):
+    """某个成员名下的任务，从内存索引按副索引取。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return [dict(idx.rows[i]) for i in sorted(idx.bymember.get(name or "", set())) if i in idx.rows]
+
+
+def plan_pool(project, plan):
+    """同一项目同一方案的任务，从内存索引按副索引取，不扫全部。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return [dict(idx.rows[i]) for i in sorted(idx.byplan.get((project or "", plan or ""), set())) if i in idx.rows]
+
+
+def project_pool(project):
+    """同一项目的任务，从内存索引按副索引取。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK:
+        return [dict(idx.rows[i]) for i in sorted(idx.byproject.get(project or "", set())) if i in idx.rows]
+
+
 def all_tasks(strict=False):
     """全部任务，按编号。strict：有一份任务记录在（task.json 在）却读不出来就抛 UnreadableTask，不当成没有这个任务——
     只给查钉住的目录用（bridge_watch.agents_pins、agent_updates.task_pins）：查不全就不删任何目录。别的查法照旧跳过读不出来的。
-    在 task_loop、ftask_loop 的一轮里读的是这一轮的快照（见 snapshot）。"""
+    在 task_loop、ftask_loop 的一轮里读的是这一轮的视图（见 snapshot）；热点循环应改用 round_tasks。"""
     s = _SNAP.get()
     if s is not None and s.on and s.store == STORE: return s.all(strict)
     if not os.path.isdir(STORE): return []

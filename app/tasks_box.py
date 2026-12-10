@@ -652,7 +652,7 @@ def freeze_tick(now=None):
     """紧急冻结（方案 5.4）：可用内存低于冻结线或内存压力过冻结线，冻结优先级最低的单元（先定时运行，再最晚开的任务）；
     回到底线以上、压力回到压力线以下，按后冻先解解冻。一拍最多动一个，冻结和解冻都记理由。返回 [(冻结|解冻, 任务, 理由)]。"""
     now, rc, snap = now or time.time(), res.conf(tk.T), res.snapshot()
-    ts = tk.all_tasks()
+    ts = tk.live_tasks()   # 冻结只看在跑/未结束的任务；终态任务不参与内存决策
     for x in ts:   # 冻着的时候被取消、结束了，不再算冻着
         if x.get("frozen") and x["status"] != "running": tk.update(x["id"], _touch=False, frozen=None, frozen_why="")
     run_ = [x for x in ts if x["status"] == "running" and x.get("exec") != "cloud" and (x.get("unit") or x.get("pid"))]

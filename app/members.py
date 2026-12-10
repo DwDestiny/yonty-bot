@@ -2432,7 +2432,7 @@ def heads_due(tk, now=None):
     """成员线上该趁热压缩的会话头（Claude）：空闲快到缓存过期（warm_min 前 6 分钟内）、上下文超过 cold_ctx、
     这个头的任务做完了、这条线没有在跑的活、这段空闲还没压过。返回任务号列表。"""
     now, out = now or time.time(), []
-    busy = {(x.get("member")) for x in tk.all_tasks() if x.get("member") and x["status"] in ("approved", "running", "waiting")}
+    busy = {(x.get("member")) for x in tk.live_tasks() if x.get("member") and x["status"] in ("approved", "running", "waiting")}
     for m in live(tk):
         if (m.get("agent") or "claude") != "claude" or m.get("session") == "新开" or not m.get("line") or m["name"] in busy: continue
         p = policy(tk, "claude", m)
@@ -2564,13 +2564,13 @@ def temp_member(tk, repo, proj, lead, d, perms=None):
 def sweep_temp(tk, now=None):
     """临时成员退场：名下没有在跑或待跑的任务，且最后一件任务动过之后满 10 分钟（给返工留余地）；退场满 30 天的档案清掉。返回退场的名字。"""
     now, gone = now or time.time(), []
-    busy, last = set(), {}
-    for t in tk.all_tasks():
-        n = t.get("member")
-        if not n: continue
-        if t["status"] in tk.ACTIVE + ("pending",): busy.add(n)
-        last[n] = max(last.get(n, 0), t.get("updated") or t.get("created") or 0)
     temps = [(n, m) for n, m in load(tk)["members"].items() if m.get("temp")]
+    busy, last = set(), {}
+    for n, m in temps:
+        if m.get("status") != "active": continue
+        pool = tk.member_pool(n)   # 后台一拍只看这个成员名下的索引子集，不扫全部终态任务
+        if any(t["status"] in tk.ACTIVE + ("pending",) for t in pool): busy.add(n)
+        last[n] = max([t.get("updated") or t.get("created") or 0 for t in pool] + [0])
     quitting = [n for n, m in temps if m.get("status") == "active" and n not in busy and now - max(last.get(n, 0), m.get("created") or 0) >= TEMP_GRACE_S]
     stale = [n for n, m in temps if m.get("status") == "retired" and now - (m.get("retired") or now) >= TEMP_KEEP_S]
     if quitting or stale:   # 没有要动的就不写文件（这一拍每几秒跑一次）

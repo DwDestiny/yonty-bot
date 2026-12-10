@@ -403,7 +403,8 @@ def quiet(t, now=None):
 
 def admit(cands):
     """这一拍哪些排队的任务能开（方案第 5 节）：按内存余量、压力和单元总数，不按固定并发数。放行都记决策日志，等待只在理由变了时记。"""
-    rc, snap, hist = res.conf(tk.T), res.snapshot(tk.ROOT), tk.all_tasks()
+    if not cands: return []   # 没有候选就不为排队判断扫历史；空闲轮什么也不算
+    rc, snap, hist = res.conf(tk.T), res.snapshot(tk.ROOT), tk.all_tasks()   # 真有候选时才需要历史任务估内存
     running = [x for x in hist if x["status"] == "running" and x.get("exec") != "cloud"]
     cur, idle = {x["id"]: tk.mem_current(x) for x in running}, {x["id"] for x in running if tk.quiet(x)}
     admitted, out = [], []

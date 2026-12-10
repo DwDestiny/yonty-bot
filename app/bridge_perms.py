@@ -10,7 +10,12 @@ import json, os, re, secrets, subprocess, time
 __all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
            "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "agents_view_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop"]
 
-def P(): return br.tasks._mod("perms")
+_P = None
+def P():
+    """权限模块按实例加载一次；每拍不再重新编译这份模块。"""
+    global _P
+    if _P is None or getattr(_P, "CFG", None) is not br.tasks.CFG: _P = br.tasks._mod("perms")
+    return _P
 
 
 # ---------- 执行器：权限请求定了以后真正去办的事 ----------

@@ -523,7 +523,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
 def task_loop(stopping):
     while not stopping.wait(5):
         try:
-            with tasks.snapshot():   # 一轮一份任务快照：这一轮里的 all_tasks 都读它（别的进程写的改动下一轮看到，最多晚 5 秒）
+            with tasks.snapshot("task"):   # 一轮一份任务视图：未结束的加这轮变过的；外部改动经 dirty 清单下轮并入
                 try:
                     if not br.TASKS_ON: br.service_unfinished()   # 任务开着的由 v2_tick 调
                 except Exception: br.log.exception("service acts check failed")

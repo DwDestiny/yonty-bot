@@ -679,7 +679,7 @@ def in_feishu_task(t):
 
 def plan_sync(now):
     """方案小任务的变更（开工、进展、完成、失败、等答复、停了）由服务直接发到主人私聊，不走模型；同一个私聊 20 秒合一条。飞书任务里有的不重复发。"""
-    groups, every = {}, tasks.all_tasks()
+    groups, every = {}, tasks.round_tasks()
     for t in every:
         if not t.get("plan") or t.get("schedule") or not br.owner_dm_task(t): continue
         evs = tasks.events(t["id"])
@@ -691,7 +691,7 @@ def plan_sync(now):
         for e in evs[seen["n"]:]:
             if e["kind"] == "progress": lines.append(f"{n} 进展：{br.short(e['text'], 150)}")
         if sig != seen["sig"] and not (st == "running" and t.get("quota_turn") == t.get("turn")) and st in ("running", "waiting", "done", "failed", "lost", "cancelled"):
-            mates = [x for x in every if x.get("plan") == t["plan"] and x.get("project") == t.get("project") and x["status"] not in team.DEAD]
+            mates = [x for x in tasks.plan_pool(t.get("project"), t["plan"]) if x["status"] not in team.DEAD]
             word = {"running": "开工" if (t.get("turn") or 0) <= 1 else "接着干", "waiting": "停工" if t.get("held") else "等答复"}.get(st) or tasks.LABEL.get(st, st)
             lines.append(f"{n} {word}：{t['title']}" + (f"（{t['plan']} {sum(x['status'] == 'done' for x in mates)}/{len(mates)}）" if st == "done" else ""))
             if st in ("failed", "lost"): lines[-1] += "，" + br.short(next((e["text"] for e in reversed(evs) if e["kind"] == st), "").split("\n")[0], 100)
@@ -713,12 +713,18 @@ def plan_sync(now):
 
 
 def task_tick():
+    """任务巡检一拍。生产循环已经带快照；测试或直接调用时自己补同一张，游标口径和 task_loop 一致。"""
+    if tasks.in_round(): return _task_tick()
+    with tasks.snapshot("task"): return _task_tick()
+
+
+def _task_tick():
     now = time.time()
     cands = []
     try: br.quota_tick(now)
     except Exception: br.log.exception("quota tick failed")
     paused = tasks.quota_paused()
-    for t in tasks.all_tasks():
+    for t in tasks.round_tasks():
         n = t["id"]
         for e in tasks.events(n, t.get("posted", 0)):
             idx = t.get("posted", 0)
@@ -791,7 +797,7 @@ def task_tick():
             br.task_say(t, br.heartbeat_text(t), f"t{n}h{int(now)}"); tasks.update(n, last_post=now)
     try: br.plan_sync(now)
     except Exception: br.log.exception("plan sync failed")
-    running = sum(1 for t in tasks.all_tasks() if t["status"] == "running" and t.get("exec") != "cloud")   # 云端的不占本机名额
+    running = sum(1 for t in tasks.round_tasks() if t["status"] == "running" and t.get("exec") != "cloud")   # 云端的不占本机名额
     br.quota_check(now)
     try: br.plan_watch(now)
     except Exception: br.log.exception("plan watch failed")
@@ -801,7 +807,7 @@ def task_tick():
                 tasks.update(tid, _touch=False, compacting=now)
                 br.threading.Thread(target=tasks.compact_task, args=(tid, True), daemon=True).start()
         except Exception: br.log.exception("member compact check failed")
-    pool = tasks.all_tasks()   # #119：下面判断排不排队、等不等依赖都用这一份，不再每个任务重读全部；真放行前再现读一次
+    pool = tasks.round_tasks()   # 排队、等依赖只看未结束和这轮变过的；真放行前再现读一次
     for t in pool:
         if t.get("compacting") and now - t["compacting"] < 1200: continue   # 正在压缩：压完再开工（超 20 分钟当它没了）
         try:
@@ -821,7 +827,7 @@ def task_tick():
             if not why: cands.append(t)
             elif t.get("wait_why") != why: tasks.update(t["id"], _touch=False, wait_why=why)
             if why and t.get("plan") and not team.held(t.get("project")):
-                try: br.blocked_watch(tasks.load(t["id"]), tasks.all_tasks())
+                try: br.blocked_watch(tasks.load(t["id"]), pool)
                 except Exception: br.log.exception("task #%s blocked check failed", t["id"])
         if paused: pass   # 上级这时候也跑不了，不催
         elif t.get("hold") and t["status"] in ("waiting", "approved"):
@@ -858,7 +864,7 @@ def outbox_tick():
     if not br.OUTBOX_BUSY.acquire(blocking=False): return
     def go():
         try:
-            for t in tasks.all_tasks():
+            for t in tasks.round_tasks():   # 沙箱发件箱只看未结束和这轮变过的任务；终态任务没有新输出时不逐件扫
                 if not t.get("scope"): continue
                 try: tasks.outbox_drain(t["id"], slow=lambda fn: br.threading.Thread(target=fn, daemon=True).start(), budget=float(tasks.T.get("outbox_batch_s", 3)))
                 except Exception: br.log.exception("outbox of task #%s failed", t["id"])
@@ -948,7 +954,7 @@ def delivery_tick():
     tk, dl, now = tasks._me(), tasks.dl, time.time()
     c = dl.conf(br.CFG)
     br.outbox_tick()
-    for t in tasks.all_tasks():   # runner 从输出里解析出的 [投递]，按任务记录的身份投
+    for t in tasks.round_tasks():   # runner 从输出里解析出的 [投递]，按任务记录的身份投；终态只留下没 drain 完的那一轮
         try: tasks.marks_drain(t["id"], t)
         except Exception: br.log.exception("marks of task #%s failed", t["id"])
     for tid, text in dl.progress_due(tk, now):   # 进展留着的那条到点了
@@ -1094,7 +1100,10 @@ def v2_tick():
 
 def stall_tick():
     """兜底：主人私聊的项目，最近一个方案还有没派的活，又没有任务、投递、会话在动，15 分钟后告诉主人一句。不走模型，同一个状态只说一次。"""
-    allt, now, told = tasks.all_tasks(), time.time(), br.load(br.STALL_FILE, {})
+    now = time.time()
+    if now - br.STALL_SCAN < 60: return   # 这处判断要看方案的全部任务（含终态）：从每拍一次降到一分钟一次
+    br.STALL_SCAN = now
+    allt, told = tasks.all_tasks(), br.load(br.STALL_FILE, {})
     moving = {x["to"].get("project") or x["from"].get("project") for x in tasks.dl.load(tasks._me()) if x["status"] in ("new", "handing")}
     for p, plans in (team.load().get("plans") or {}).items():
         if not plans: continue
