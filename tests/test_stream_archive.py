@@ -103,13 +103,13 @@ class TaskStreamArchiveTest(unittest.TestCase):
         x = e.task(title="过期清理")
         tid = x["id"]
         self.write_stream(e, tid, [result(1000, 0.1)])
+        old = time.time() - 31 * 86400
+        os.utime(os.path.join(e.t.tdir(tid), "stream.log"), (old, old))
         e.t.update(tid, status="done")
         self.assertTrue(e.t.stream_finalize(tid))
         gz = e.t.stream_paths(tid)[1]
         summary = os.path.join(e.t.tdir(tid), "stream.summary.json")
-        old = time.time() - 31 * 86400
-        os.utime(gz, (old, old))
-        self.assertTrue(e.t.stream_clean(tid, now=time.time()))
+        self.assertTrue(e.t.stream_clean(tid, now=time.time()), "补压缩一件早就结束的老任务，不能从压缩当天重新算 30 天")
         self.assertFalse(os.path.exists(gz))
         self.assertTrue(os.path.exists(summary))
 

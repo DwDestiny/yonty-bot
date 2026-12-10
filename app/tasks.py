@@ -688,7 +688,8 @@ def stream_clean(tid, now=None):
     """tasks.stream_keep_days 过期删 stream.log.gz；stream.summary.json 永久留。"""
     gzpath = stream_paths(tid)[1]
     if not os.path.exists(gzpath): return False
-    mt = os.path.getmtime(gzpath)
+    rounds = stream_summary_read(tid).get("rounds") or []
+    mt = (rounds[-1].get("mtime") if rounds else 0) or os.path.getmtime(gzpath)   # 保留期按原文最后写入算；补压缩老任务不能多留 30 天
     keep = float(T.get("stream_keep_days", 30) or 0)
     if (now or time.time()) - mt <= keep * 86400: return False
     return fsio.remove_under(gzpath, STORE, "expired task stream log archive")
