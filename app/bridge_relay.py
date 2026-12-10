@@ -391,6 +391,7 @@ def member_say(t, e, idx):
     name = t.get("member")   # 任务记的是成员的键。没挂成员的不猜负责人：direct 要署成员的名，猜错了话会署到别人头上；交主控，至少送到一次
     m = M.get(tk, name) if name else None
     if not m or m.get("status") != "active" or e["kind"] not in MEMBER_KINDS: return False
+    if m.get("temp") and not ((t.get("dispatched_by") or {}).get("member")): return False   # 临时成员只是替一次性的直接派活执行：回报照原会话走；成员内部再派出去的才往上交
     ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
