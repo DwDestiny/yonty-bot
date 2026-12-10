@@ -794,7 +794,7 @@ TEXT = {
     "budget.snapshot.approval": {"zh": "批准这条派活，就是认可它先按这个数形成花钱上限；到点仍会停下来等主人定。", "en": "Approving this dispatch accepts this amount as the initial spending cap; when it is reached the task still stops for the owner's decision."},
     "budget.receipt.continue": {"zh": "我已按“继续”把花费上限从 {old} 调到 {new} 美元当量；想定成别的数，直接发“{command}”。", "en": "I treated “continue” as approval to raise the spending cap from {old} to {new} USD-equivalent. To choose another amount, send “{command}”."},
     "budget.receipt.followup": {"zh": "这条追加会让任务继续跑，我已把花费上限从 {old} 调到 {new} 美元当量；想定成别的数，直接发“{command}”。", "en": "This follow-up keeps the task running, so I raised the spending cap from {old} to {new} USD-equivalent. To choose another amount, send “{command}”."},
-    "budget.basis.default": {"zh": "没人明确写预算，用默认检查点", "en": "no explicit budget was given, so the default checkpoint is used"},
+    "budget.basis.default": {"zh": "没有同类任务的历史记录，先用默认值", "en": "no history for similar tasks, using the default"},
     "budget.basis.unrecorded": {"zh": "这个检查点的依据没记录", "en": "the basis for this checkpoint was not recorded"},
     "budget.why.manual": {"zh": "{who}调到 {amount}", "en": "{who} set it to {amount}"},
     "budget.why.continue": {"zh": "{who}让接着干，自动加到 {amount}", "en": "{who} asked to continue, so it was automatically raised to {amount}"},
