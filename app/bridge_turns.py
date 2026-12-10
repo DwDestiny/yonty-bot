@@ -760,6 +760,7 @@ def compact_chat(key):
 
 
 def handle(ev):
+    br.TL.feishu_app = ev.get("feishu_app") or ""   # 这一轮所有飞书外发（表情、回复、流式卡片）默认跟着触发事件的应用走
     if ev.get("relay"): return br.task_relay(ev)
     if ev.get("compact"): return br.compact_chat(ev["key"])
     if ev.get("deliver"): return br.delivery_turn(ev)
