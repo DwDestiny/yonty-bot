@@ -9,7 +9,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
 
 
 def _box_file(idem):
@@ -148,13 +148,14 @@ def rec_check(r, owner_text=""):
         if m0:
             if need_ref and need_ref != "new" and goal_title: return tasks.tr("tree.handoff.title_with_need", what=what)
             if goal_title and (bad_title := tasks.check_title(goal_title, owner_text)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
-            if owner_text:   # 只有真在转主人这条原话，handoff 才会建需求根；服务自己发起的转交只送留言，不要求标题
+            if owner_text and not tasks.pure_question(owner_text):   # 单纯问进度排在归属之前（约定 4.5 第 2 句）：不建根，也就不查 --need 和标题
                 new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"]))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
                 if new_root and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
                 if not need_ref and to:
                     roots0 = tasks.member_need_roots(m0["name"])
                     if roots0:
                         cand0 = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in roots0[:5])
+                        r["_need_missing"] = m0["name"]   # 记在记录上：收件格拒收时据此记下这一轮该归属给谁（约定 2.8 硬的第 2、3 条）
                         return tasks.tr("tree.handoff.need_required", what=what, member=tasks.members.display(m0), candidates=cand0)
         if len((r.get("text") or "").strip()) > br.MEMO_MAX: return f"协调留言 {len((r.get('text') or '').strip())} 字，超过 {br.MEMO_MAX} 字：只补背景，不转述主人的话，写短一点"
     if op in ("dispatch", "schedule", "handover", "send") and not (r.get("text") or "").strip():
@@ -272,6 +273,14 @@ def box_now(pid, op, req):
         return {"err": f"出错了（{type(x).__name__}）"}
 
 
+def note_need_missing(key, member, words):
+    """记一次“转交没写 --need、成员名下有根，被拒”（约定 2.8 硬的第 2、3 条）：会话键 -> (该归属给谁的成员键, 主人这句, 这句被拒了几次)。
+    同一句每被拒一次加一，换了一句从头数；一批里几条都缺、一次只算一次（调用方一批只记一次）。收尾时（bridge_turns.with_retry）看次数：
+    同一句被拒两次还不定，服务按新根办；只拒一次、主控改口不交了，不建根（主幕僚裁定，MR3 合入盲验收后 5）。"""
+    before = br.NEED_MISSING.get(key)
+    br.NEED_MISSING[key] = (member, words, before[2] + 1 if before and len(before) > 2 and before[1] == words else 1)
+
+
 def box_rec(pid, recs):
     """套接字收到办事命令（一条或一批）：校验后放进这一轮的收件格，收尾时执行。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。"""
     tok = br.box_of(pid) if pid else None
@@ -285,7 +294,10 @@ def box_rec(pid, recs):
             if br._use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
                 owner_text = b.get("owner_text") or ""
                 e = "没有命令" if not recs else next((x + "。整批都没收，改好重新交。" for x in (br.rec_layer(r) or br.rec_check(r, owner_text) for r in recs) if x), "")
-                if e: return False, e
+                if e:
+                    miss = next((r for r in recs if r.get("_need_missing")), None)   # 转交没写 --need 而成员名下有根：记下该归属给谁，这一轮收尾时退回重写
+                    if miss: br.note_need_missing(b["key"], miss["_need_missing"], (owner_text or "").strip())
+                    return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
                 b["blocks"].extend(new)
                 f, data = br._box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": b.get("quiet", False)}
@@ -550,8 +562,16 @@ def task_cmd(me, op, req):
     if e: return {"err": e}
     rid = req.get("rid")
     if op in ("need", "tree"):
-        if op == "need" and str(req.get("do") or "brief") in ("close",):
+        if op == "need" and str(req.get("do") or "brief") in ("close", "void"):   # 作废主人原话只有主人能办；移动上级也能办，但只能动自己所在的那件根（下面一句）
             return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
+        if op == "need" and str(req.get("do") or "brief") == "move":
+            lead = M.lead_of(tk, m.get("project") or "", m.get("repo") or "")
+            allow = bool(lead and lead.get("name") == m.get("name"))   # 移动原话只有主人或该项目主负责人能办；成员越权挪到别人的根会扩散上下文
+            dst = str(req.get("to") or "")
+            if allow and dst != "new":
+                target, _cands = tasks.resolve(dst, tasks.all_tasks())
+                allow = bool(target and tasks.is_need_root(target) and any(x.get("member") == m.get("name") for x in tasks.all_tasks() if (x.get("tree") or {}).get("root") == target["id"]))   # 挪进已有的根：那件的执行也归它负责；否则只有主人能跨根并线
+            if not allow: return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
         cur = tasks.root_task(t)
         root, root_err = tasks.tree_target(str(req.get("task") or ""), t)
         if root and cur and root.get("id") != cur.get("id") and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", ""):

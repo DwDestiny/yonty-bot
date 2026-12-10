@@ -242,7 +242,7 @@ class TitleTest(Base):
     """句 6 后半、8、9、10：标题由派活方给。【E3、E12、T2、T4、T1】"""
 
     def test_handoff_to_a_member_with_roots_is_refused_without_need(self):
-        """句 6 后半：X 名下有根，主控交 handoff 不写 --need：拒收，回执列出候选。"""
+        """句 6 后半（按裁定）：X 名下有根，主控交 handoff 不写 --need：第一次拒收不多任务，回执列出候选；两次后的新根交 MR3 句 9、10 验。"""
         plan = [('好', [(['handoff', '--to', LEAD, '--title', TITLE], '')]), ('好', [(['handoff', '--to', LEAD, '--title', '另一件事'], '')])]
         self.script(plan)
         self.receive(S1, mid='om_a')

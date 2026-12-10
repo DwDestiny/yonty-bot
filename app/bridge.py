@@ -358,6 +358,7 @@ HEAD_RE = re.compile(r"^\s*(?:<@[^>]*>\s*)?\[(\S+) · \S+ · q(\d+)\]")
 
 
 HANDED = set()   # 已经转交过的（这一轮的幂等键, 成员, 协调留言摘要）
+NEED_MISSING = {}   # 这一轮里转交没写 --need 被拒的（会话键 -> (该归属给谁的成员键, 主人这句, 这句被拒了几次)）：收尾时退回重写；同一句被拒两次还不定，服务按新根办
 
 
 DL_INFLIGHT = set()   # 这个进程交给会话、还没处理完的投递；重启后不在这里的 handing 记录重新送
@@ -522,6 +523,8 @@ _bind(_part("bridge_turns"))
 _bind(_part("bridge_marks"))
 _bind(_part("bridge_commands"))
 _bind(_part("bridge_watch"))
+# 根下再起一轮时主人原话写进新节点的收件箱（/task move 挪过去的那一轮）：经 task_follow_put 已登记的那一处写，不另开写口
+tasks.FOLLOW_PUT = lambda tid, who, own, text, idem, src, out: task_follow_put(tid, who, own, text, idem, src, out)
 _bind(_part("bridge_routing"))
 _bind(_part("bridge_relay"))
 _bind(_part("bridge_ambient"))

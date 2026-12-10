@@ -3,10 +3,12 @@
 Input:  test_direct.DirectBase 生成的假 IM 临时实例
 Output: unittest 结果
 Pos:    任务树的行为测试。TaskTreeTest 断言 MR1 的结构；TaskTreeMR2Test 断言 MR2（contract.frozen.md §4.4）：
-        重做出来的新节点带什么、旧节点怎么折叠、取消时子节点和没取的收件箱条目去哪、换人换到哪；作废和移动是 MR3，不在这里
+        重做出来的新节点带什么、旧节点怎么折叠、取消时子节点和没取的收件箱条目去哪、换人换到哪。
+        TaskTreeMR3Test 断言 MR3（contract.frozen.md §4.5）：单纯问进度照任务树答、不建任务；直达记到当前所在的根；移动和作废
 """
 import os
 import sys
+import time
 import json
 import unittest
 
@@ -482,3 +484,441 @@ class TaskTreeMR2Test(TD.DirectBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TaskTreeMR3Test(TD.DirectBase):
+    """任务树 MR3（contract.frozen.md §4.5、主幕僚“MR3 开工前”裁定 1：什么算纯进度以 #213 为准，这里只改服务怎么答）。"""
+
+    def _done_long_ago(self, t, body='首页改完了\n验证命令都过了'):
+        self.t.event(t['id'], 'done', body.split('\n', 1)[0], body=body)
+        self.t.update(t['id'], _force=True, status='done', finished=time.time() - 26 * 3600)
+        self.t.update(t['id'], _force=True, _touch=False, updated=time.time() - 26 * 3600)
+
+    def _root_of(self, t):
+        return self.t.root_task(t)
+
+    def test_pure_progress_with_no_live_task_is_answered_by_the_tree_and_creates_nothing(self):
+        self.say('Max：把首页改版'); t = self.mine()[0]
+        self._done_long_ago(t)
+        n0, runs, inboxes = len(self.t.all_tasks()), len(self.e.streams), {x['id']: len(self.t.inbox_items(x['id'])) for x in self.t.all_tasks()}
+        for words in ('现在做到哪了？', '怎么样了', '怎么样了？', '进度如何', 'is it done?'):
+            self.e.sent.clear(); self.say('Max：' + words)
+            self.assertIn(self.t.ref(t), self.said(), words)
+            self.assertIn('首页改完了', self.said(), '末尾是最近一份报告的结论：' + words)
+        self.assertEqual(len(self.t.all_tasks()), n0, '问进度不建任务')
+        self.assertEqual(len(self.e.streams), runs, '主控的模型没被起')
+        self.assertEqual({x['id']: len(self.t.inbox_items(x['id'])) for x in self.t.all_tasks()}, inboxes, '没有任何收件箱多东西')
+
+    def test_member_with_no_task_at_all_is_told_so(self):
+        n0 = len(self.t.all_tasks())
+        self.say('Max：现在做到哪了？')
+        self.assertEqual(len(self.t.all_tasks()), n0)
+        self.assertIn('还没有任务', self.said())
+
+    def test_mixed_question_and_instruction_reach_the_member_whole(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把首页改版'); t = self.mine()[0]
+        self.t.update(t['id'], status='running')
+        n0 = len(self.t.inbox_items(t['id']))
+        # 约定第 24 句里不在主干 #213 封闭短句表的几句（做到哪了，现在／在吗）同样不放宽：整句送成员（主幕僚“MR3 开工前”裁定 1）
+        words_all = ['完成了？那把文案也改了', '进度如何，顺便把验证码改成阿里云', '之前我们聊了什么', '为什么这么改？', '做到哪了，现在', '在吗', '好了吗？好的']
+        for words in words_all:
+            self.say('Max：' + words)
+        got = self.t.inbox_items(t['id'])[n0:]
+        self.assertEqual([x['text'] for x in got], words_all, '整句逐字、不截不拆')
+        self.assertTrue(all(self.t.personal(x) for x in got))
+        self.assertEqual(len(self.mine()), 1, '没有另起任务')
+
+    def test_direct_words_to_a_member_on_a_root_are_recorded_on_that_root(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
+        root = self._root_of(t)
+        self.t.update(t['id'], status='running')
+        self.assertIn(f"记到 {self.t.ref(root)} o1", self.said(), '新根：回执末尾写记到了哪')
+        self.e.sent.clear()
+        ev = self.say('Max：验证码改用阿里云')
+        got = [x for x in self.t.inbox_items(t['id']) if x['kind'] == '指令'][-1]
+        self.assertEqual(got['text'], '验证码改用阿里云'); self.assertTrue(self.t.personal(got))
+        origin = self.t.load(root['id'])['need']['origin']
+        self.assertEqual([x['text'] for x in origin], ['把官网做成英文', '验证码改用阿里云'])
+        self.assertEqual(origin[1]['src']['message_id'], ev['message_id'])
+        self.assertTrue(got['src'].endswith(' o2'), got['src'])
+        self.assertNotIn('验证码改用阿里云', [x.get('text') for x in self.t.load(t['id']).get('adds') or []], '归属到根的原话只在根上存一份')
+        self.assertIn(f"记到 {self.t.ref(root)} o2", self.said())
+
+    def test_task_ref_progress_question_is_answered_by_the_tree(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把首页改版'); t = self.mine()[0]
+        root = self._root_of(t)
+        self.t.update(t['id'], status='running')
+        n0, runs = len(self.t.inbox_items(t['id'])), len(self.e.streams)
+        out = self.b.task_command(self.e.ev(f'{self.t.ref(t)} 怎么样了'))
+        self.assertTrue(out.startswith(f'{self.t.ref(t)} 现在'), '先说问到的那一件（#213 的矩阵用例钉着回答以它的编号开头）：' + out)
+        self.assertIn(self.t.ref(root), out, '再列它所在的件')
+        self.assertTrue(out.rstrip().endswith('。') and ('最近一份报告' in out or '最近没有报告' in out), out)
+        self.assertEqual(len(self.t.inbox_items(t['id'])), n0); self.assertEqual(len(self.e.streams), runs)
+
+    def test_handoff_of_a_pure_progress_question_builds_nothing_and_answers_the_owner(self):
+        n0 = len(self.t.all_tasks())
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '看看进度'], '背景')])])
+        self.say('现在做到哪了？')
+        self.assertEqual(len(self.t.all_tasks()), n0, '不建根、不建任务')
+        self.assertTrue(any('还没有任务' in c for a, _, c in self.e.sent if a == 'reply'), self.e.sent[-3:])
+
+    def test_move_and_void_keep_records_on_both_sides(self):
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        first = self.mine()[0]; r1 = self._root_of(first)
+        self.assertEqual(len(self.mine()), 1, 'handoff 建成一件根和它下面的第一件工作节点')
+        self._done_long_ago(first, '登录改好了')
+        self.say('Max：验证码用阿里云的')   # 跨天补一句：Max 当前不在任何根上，按新根办
+        r2node = self.mine()[-1]; r2 = self._root_of(r2node)
+        self.assertNotEqual(r2['id'], r1['id'])
+        self.assertIn(f"记到 {self.t.ref(r2)} o1", self.said())
+        out = self.b.task_command(self.e.ev(f'/task move {self.t.ref(r2)} o1 {self.t.ref(r1)}'))
+        self.assertIn('两处都留着记录', out, out)
+        r1, r2 = self.t.load(r1['id']), self.t.load(r2['id'])
+        o1, o2 = r1['need']['origin']
+        self.assertEqual((o1['text'], o2['text']), ('把登录改成手机号', '验证码用阿里云的'))
+        self.assertEqual(o2['moved_from'], f"{self.t.ref(r2)} o1")
+        self.assertEqual(r2['need']['origin'][0]['moved_to'], f"{self.t.ref(r1)} o2")
+        self.assertEqual(r2['need']['origin'][0]['text'], '验证码用阿里云的', '原处的文字还在')
+        self.assertTrue(r2node['id'] != first['id'])
+        rounds = [x for x in self.t.all_tasks() if (x.get('tree') or {}).get('root') == r1['id'] and x['id'] != r1['id']]
+        self.assertEqual(len(rounds), 2, 'R1 下起了一轮')
+        left = [x for x in self.t.inbox_items(r2node['id']) if x['kind'] == '留言']
+        self.assertTrue(any('别按它办' in x['text'] for x in left), left)
+        out = self.b.task_command(self.e.ev(f'/task void {self.t.ref(r1)} o2'))
+        self.assertIn('已作废', out, out)
+        o2 = self.t.load(r1['id'])['need']['origin'][1]
+        self.assertEqual(o2['text'], '验证码用阿里云的', '作废了原文还在'); self.assertEqual(o2['void']['by'], '小王')
+        tree = self.b.task_command(self.e.ev(f'/tree {self.t.ref(r1)}'))
+        self.assertIn('已作废', tree); self.assertIn('把登录改成手机号', tree); self.assertIn('移自', tree)
+
+    def test_move_new_splits_the_line_out_as_a_new_need(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
+        r1 = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：验证码改用阿里云')
+        ok, out = self.t.need_command({'task': self.t.ref(r1), 'do': 'move', 'n': 2, 'to': 'new'})   # 主控、上级成员走的那一条（tasks.py need --do move）
+        self.assertTrue(ok, out); self.assertIn('新需求', out, out)
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual(len(roots), 2)
+        r1 = self.t.load(r1['id']); r2 = [x for x in roots if x['id'] != r1['id']][0]
+        self.assertEqual(r2['title'], ''); self.assertEqual(r2['need']['origin'][0]['text'], '验证码改用阿里云')
+        self.assertEqual(r2['need']['origin'][0]['moved_from'], f"{self.t.ref(r1)} o2")
+        self.assertTrue(any('别按它办' in x['text'] for x in self.t.inbox_items(t['id'])), '原在跑的节点收一条“别按它办”')
+        self.assertEqual(self.t.load(t['id'])['status'], 'running', '它没有被叫醒、没有被打断')
+
+    def test_move_new_round_carries_the_owner_line_in_its_inbox(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
+        r1 = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：验证码改用阿里云')
+        out = self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o2 new'))
+        self.assertIn('新需求', out, out)
+        r2 = [x for x in self.t.all_tasks() if x.get('kind') == '需求' and x['id'] != r1['id']][0]
+        kids = [x for x in self.t.all_tasks() if (x.get('tree') or {}).get('parent') == r2['id']]
+        self.assertEqual(len(kids), 1, '新根下起了一轮')
+        rows = [x for x in self.t.inbox_items(kids[0]['id']) if x['text'] == '验证码改用阿里云']
+        self.assertTrue(rows and rows[-1]['owner'] and rows[-1]['cls'] == self.t.NEED_CLS, f'再起的那一轮收件箱里有带主人身份的这条指令（裁定 5）：{self.t.inbox_items(kids[0]["id"])}')
+        self.assertEqual(rows[-1]['src'], f"{self.t.ref(r2)} o1", '来源指着根的原话，节点上不另抄进 adds')
+        self.assertFalse([x for x in kids[0].get('adds') or [] if x.get('text') == '验证码改用阿里云'])
+
+    def test_mid_sentence_task_ref_wins_over_member_prefix_and_talk(self):
+        """句中 短名#N 优先于成员名前缀和 /talk：三种入口都进被点名的节点；成员名前缀仍按路由记号剥掉。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第一件事'], '')])])
+        self.say('先做第一件事')
+        first = self.mine()[0]
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第二件事'], '')])])
+        self.say('再做第二件事')
+        second = self.mine()[-1]
+        want = self.t.ref(second)
+        for mode, prefix, body in (
+            ('plain', '', '看下 {r} 的 diff'),
+            ('member_prefix', 'Max：', '再核对 {r} 的 diff'),
+            ('talk', '', '还要看 {r} 的 diff'),
+        ):
+            if mode == 'talk': self.b.talk_set('p2p:oc_p', 'Max')
+            words = body.format(r=want)
+            self.say(prefix + words)
+            rows = [x for x in self.t.inbox_items(second['id']) if x['text'] == words]
+            self.assertTrue(rows, f'{mode} 没进被点名的节点：{self.t.inbox_items(second["id"])!r}')
+            self.assertFalse([x for x in self.t.inbox_items(first['id']) if words in x['text']], mode)
+
+    def test_mid_sentence_external_number_is_plain_text_and_keeps_its_route(self):
+        """句中编号只在本实例里解析得到任务或需求根时才优先（主幕僚裁定，MR3 复审后 1）：issue#12、bug#7、订单号#123 这类解析不到的
+        是普通文字，成员名前缀、/talk 照旧整句送成员，不起主控、不叫主控挂根。"""
+        self.say('Max：先做第一件事')
+        t = self.mine()[0]; root = self._root_of(t)
+        self.t.update(t['id'], status='running')
+        n0 = len(self.t.inbox_items(t['id']))
+        cases = (('prefix', '帮我看下 issue#12 为什么没触发'), ('talk', '帮我看下 bug#7 为什么没触发'), ('prefix', '订单号#123 没发货，查一下'),
+                 ('talk', '再看下 bug#8 为什么没触发'), ('prefix', '帮我看下 issue 12 为什么没触发'), ('talk', '帮我看下 bug 7 为什么没触发'))
+        for mode, words in cases:
+            self.b.talk_clear('p2p:oc_p')
+            if mode == 'talk': self.b.talk_set('p2p:oc_p', 'Max')
+            runs = len(self.e.streams)
+            self.say(('Max：' if mode == 'prefix' else '') + words)
+            self.assertEqual(len(self.e.streams), runs, f'{mode} {words!r}：解析不到的编号不是点名任务，不起主控')
+        got = [x['text'] for x in self.t.inbox_items(t['id'])[n0:] if x['kind'] == '指令' and self.t.personal(x)]
+        self.assertEqual(got, [w for _, w in cases], '整句逐字进成员在做的那一轮（成员名前缀照旧只当路由记号）')
+        self.assertEqual([x['text'] for x in self.t.load(root['id'])['need']['origin']], ['先做第一件事'] + [w for _, w in cases], '都记在成员这件根上')
+
+    def test_mid_sentence_ref_to_a_task_without_a_member_goes_into_that_task(self):
+        """句中编号解析到不带成员的普通任务：整句也进那件任务（收件箱、adds 各一份），不交给主控。"""
+        plain = self.e.task(title='普通任务', status='running')
+        self.assertFalse(plain.get('member'))
+        runs, words = len(self.e.streams), [f'看下 {self.t.ref(plain)} 的 diff', f'再核对 {self.t.ref(plain)} 的 diff']
+        for line in words: self.say(line)
+        self.assertEqual(len(self.e.streams), runs, '解析得到的编号不进主控')
+        self.assertEqual([x['text'] for x in self.t.inbox_items(plain['id'])], words)
+        self.assertEqual([x.get('text') for x in self.t.load(plain['id']).get('adds') or []], words)
+
+    def test_mid_sentence_ref_to_an_ended_task_keeps_its_route(self):
+        """句中编号解析到的任务已经结束（完成、失败、取消…）：不抢路由，服务不替人把它重新排队。结束了的那件接不了话，整句照原来的去向走：
+        私聊里没点成员的交主控，由它用 instruct 带原因决定要不要重开；带成员名前缀的照旧送成员。开头就写 短名#N 加话的照旧直接进那件。"""
+        done = self.e.task(title='做完的活', status='done')
+        ref = self.t.ref(done)
+        self.b.talk_clear('p2p:oc_p')
+        runs = len(self.e.streams)
+        self.say(f'让 {ref} 改按钮')
+        self.assertEqual(len(self.e.streams), runs + 1, '结束了的任务不按句中编号优先：这句交主控')
+        self.assertEqual(self.t.load(done['id'])['status'], 'done', '没被服务重新排队'); self.assertEqual(self.t.inbox_items(done['id']), [])
+        runs = len(self.e.streams)
+        self.say(f'Max：看下 {ref} 的 diff')
+        self.assertEqual(len(self.e.streams), runs, '带成员名前缀的照旧送成员，不起主控')
+        self.assertEqual(self.t.load(done['id'])['status'], 'done', '成员名前缀的也不动结束了的那件'); self.assertEqual(self.t.inbox_items(done['id']), [])
+        self.say(f'{ref} 再改一下按钮')
+        self.assertEqual(self.t.load(done['id'])['status'], 'approved', '开头就写 短名#N 加话：照旧直接进那件、接着干')
+
+    def test_move_to_a_live_node_carries_the_full_owner_line(self):
+        """move 到已有活节点：收件箱补的是主人原指令全文（不是截断的服务留言），带来源、主人身份并叫醒等答复的一轮。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第一件事'], '')])])
+        self.say('先做第一件事')
+        first = self.mine()[0]; r1 = self._root_of(first)
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '第二件事'], '')])])
+        self.say('再做第二件事')
+        second = self.mine()[-1]; r2 = self._root_of(second)
+        self.t.update(second['id'], status='running'); self.t.update(second['id'], status='waiting')
+        words = '把按钮改成蓝色，' + '细节不要丢。' * 60
+        self.t.append_need_origin(r1, words, {'message_id': 'om_move_live'}, 'idem_move_live')
+        out = self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o2 {self.t.ref(r2)}'))
+        self.assertIn('两处都留着记录', out, out)
+        rows = [x for x in self.t.inbox_items(second['id']) if x.get('idem') == 'idem_move_live']
+        self.assertEqual(len(rows), 1, self.t.inbox_items(second['id']))
+        self.assertEqual(rows[0]['text'], words, '全文不截断')
+        self.assertTrue(rows[0]['owner']); self.assertEqual(rows[0]['cls'], self.t.NEED_CLS)
+        self.assertEqual(rows[0]['src'], f"{self.t.ref(r2)} o2")
+        self.assertEqual(self.t.load(second['id'])['status'], 'approved', '等答复的被叫醒')
+
+    def test_member_move_to_an_unrelated_root_is_refused(self):
+        """ops need move 的权限闸门：项目主负责人能把自己这件根分出去，不能把原话挪进不归它办的已有根。"""
+        self.say('Max：把官网做成英文')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        foreign = self.t.create_need_root(self.repo, '别的事', '别的事情原话', {'message_id': 'om_foreign'})
+        req = {'task': self.t.ref(root), 'do': 'move', 'n': '1', 'to': self.t.ref(foreign)}
+        out = self.b.task_cmd({'task': t['id'], 'type': 'task'}, 'need', dict(req))
+        self.assertIn('err', out, out)
+        self.assertEqual(len(self.t.load(foreign['id'])['need']['origin']), 1, '没挪进去')
+        ok = self.b.task_cmd({'task': t['id'], 'type': 'task'}, 'need', dict(req, to='new'))
+        self.assertIn('ok', ok, ok)
+        self.assertTrue(self.t.load(root['id'])['need']['origin'][0].get('moved_to'), '主负责人分出自己的根能办')
+
+    def test_undo_handoff_carries_only_the_owner_words(self):
+        """/undo 后改交主控：服务说明行只给主控看，handoff 建新根时 need.origin 和成员收件箱里只有主人的原话。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：验证码改用阿里云')
+        runs = len(self.e.streams)
+        self.turns([('明白了', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '改验证码登录'], '')])])
+        self.say('/undo')
+        self.assertEqual(len(self.e.streams), runs + 1, '作废后那一轮真的交给主控')
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual(len(roots), 2, '主控把这句话建成了新根')
+        new = next(x for x in roots if x['id'] != root['id'])
+        self.assertEqual([x['text'] for x in new['need']['origin']], ['验证码改用阿里云'])
+        same = [x for x in self.t.load(root['id'])['need']['origin'] if x['text'] == '验证码改用阿里云']
+        self.assertEqual(len(same), 1, '原话不重进原来的根')
+        kids = [x for x in self.t.all_tasks() if (x.get('tree') or {}).get('parent') == new['id']]
+        self.assertEqual(len(kids), 1)
+        rows = [x['text'] for x in self.t.inbox_items(kids[0]['id']) if x['kind'] == '指令']
+        self.assertEqual(rows, ['验证码改用阿里云'], rows)
+
+    def test_undo_voids_the_last_recorded_line_and_leaves_a_service_note(self):
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：验证码改用阿里云'); self.e.sent.clear()
+        self.turns([('收到', [])])
+        self.say('/undo')
+        self.assertIn('改给主控了', self.said())
+        row = self.t.load(root['id'])['need']['origin'][1]
+        self.assertEqual(row['text'], '验证码改用阿里云'); self.assertTrue(row.get('void'), row)
+        notes = [x for x in self.t.inbox_items(t['id']) if '别按它办' in x['text']]
+        self.assertTrue(notes and not notes[-1]['owner'] and '服务' in notes[-1]['who'], notes)
+        self.assertEqual(self.t.load(t['id'])['status'], 'running', '它没有被叫醒、也没有被停')
+        self.assertEqual(len([x for x in self.t.all_tasks() if x.get('kind') == '需求']), 1, '改交主控那一轮没有另建根')
+
+    def test_void_withdraws_unfetched_words_and_warns_fetched_rounds(self):
+        """void 后：没取的主人原话从收件箱公共读口撤掉；已经取到的，成员收到一条不叫醒的“别按它办”。"""
+        self.say('Max：把官网做成英文')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        self.say('Max：先加扫码登录'); self.say('Max：再改错误提示')
+        rows = [x for x in self.t.inbox_items(t['id']) if x['text'] in ('先加扫码登录', '再改错误提示')]
+        self.assertEqual(len(rows), 2, self.t.inbox_items(t['id']))
+        out = self.b.task_command(self.e.ev(f'/task void {self.t.ref(root)} o2'))
+        self.assertIn('已作废', out, out)
+        self.assertFalse([x for x in self.t.inbox_items(t['id']) if x['text'] == '先加扫码登录'], '没取的撤掉')
+        self.assertFalse([x for x in self.t.inbox_items(t['id']) if '先加扫码登录' in x['text'] and '别按它办' in x['text']], '没取的不另发停用通知')
+        hit = next(x for x in self.t.inbox_items(t['id']) if x['text'] == '再改错误提示')
+        self.t.inbox_fetch(t['id'], hit['n'])
+        out = self.b.task_command(self.e.ev(f'/task void {self.t.ref(root)} o3'))
+        self.assertIn('已作废', out, out)
+        notes = [x for x in self.t.inbox_items(t['id']) if '再改错误提示' in x['text'] and '别按它办' in x['text'] and x['kind'] == '留言']
+        self.assertTrue(notes and not notes[-1]['owner'], self.t.inbox_items(t['id']))
+
+    def test_move_and_void_refusals(self):
+        t = self.mine()[0] if self.mine() else None
+        if not t: self.say('Max：把官网做成英文'); t = self.mine()[0]
+        r1 = self._root_of(t)
+        self.assertIn('用法', self.b.task_command(self.e.ev('/task move')))
+        self.assertIn('用法', self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o9')))
+        self.assertNotIn('两处', self.b.task_command(self.e.ev(f'/task move {self.t.ref(r1)} o1 {self.t.ref(r1)}')))
+        self.assertIn('没有第 9 条', self.b.task_command(self.e.ev(f'/task void {self.t.ref(r1)} o9')))
+        self.assertIn('不是需求根', self.b.task_command(self.e.ev(f'/task void {self.t.ref(t)} o1')))
+
+    def test_controller_pushing_an_unattributed_message_back_to_the_owner_is_bounced(self):
+        self.turns([('请再说一遍，是指哪件事？', []), ('明白，你是要把首页改版。', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '首页改版'], '背景')])])
+        self.say('把首页改版')
+        said = self.said()
+        self.assertNotIn('请再说一遍', said, '推回给主人的那条回复没发出去：' + said)
+        self.assertIn('明白，你是要把首页改版', said)
+        self.assertNotIn('记到', said, '主控转交给主人的回复不加“记到”一行（主幕僚裁定，MR3 作者第一轮后 2）')
+        tail = '\n'.join(self.e.streams[0]['prompt'].splitlines()[-6:])
+        self.assertTrue(any(l.startswith('[服务]') for l in tail.splitlines()), '待归属的那一轮提示末尾有 [服务] 一行：' + tail)
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual([(x['title'], x['need']['origin'][0]['text']) for x in roots], [('首页改版', '把首页改版')])
+
+    def test_pushback_check_does_not_touch_rounds_without_unattributed_words(self):
+        self.turns([('请再说一遍，是指哪件事？', [])])
+        self.say('主控：请再说一遍，是指哪件事？')
+        self.assertIn('请再说一遍', self.said(), '“主控：”开头的一轮不退回')
+        self.e.sent.clear()
+        self.turns([('请再说一遍，是指哪件事？', [])])
+        self.say('Max：把首页改版')   # 点到了成员：不进主控
+        self.assertNotIn('请再说一遍', self.said())
+
+    def test_handoff_to_an_existing_root_goes_to_its_live_node(self):
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        t = self.mine()[0]; root = self._root_of(t); self.t.update(t['id'], status='running')
+        n0, k, r0 = len(self.t.inbox_items(t['id'])), len(self.mine()), len(self.t.all_tasks())
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '背景')])])
+        self.say('验证码改用阿里云的')
+        self.assertEqual(len(self.t.all_tasks()), r0, '根下有活节点：不另起一轮')
+        self.assertEqual([x['text'] for x in self.t.inbox_items(t['id']) if x['kind'] == '指令' and self.t.personal(x)][-1], '验证码改用阿里云的')
+        self.assertEqual([x['text'] for x in self.t.load(root['id'])['need']['origin']], ['把登录改成手机号', '验证码改用阿里云的'])
+        self.assertNotIn('记到', self.said(), '主控转交的回复不多这一行（#213 的场景回放钉着主人收到的那句）')
+
+    def test_controller_handoff_receipt_names_the_member_without_the_root(self):
+        """约定 4.5 第 18 句（主幕僚裁定，MR3 作者第一轮后 2）：待归属的话经主控 handoff --need 办成以后，主人回复末尾多一行“已交给 Max”，不带“记到 短名#R oN”。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        root = self._root_of(self.mine()[0])
+        self.e.sent.clear()
+        self.turns([('我理解你是要验证码改用阿里云', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '')])])
+        self.say('验证码改用阿里云的')
+        lines = [x for x in self.said().splitlines() if x.strip()]
+        self.assertEqual(lines[-1], '已交给 Max', lines)
+        self.assertIn('我理解你是要验证码改用阿里云', lines)
+
+    def test_controller_reply_claiming_a_handoff_that_never_happened_is_bounced(self):
+        """约定 2.8 硬的第 1 条（主幕僚裁定，MR3 合入盲验收后 6）：主控回复说“已经交给 Max 了”，这一轮却没交：回复不发，带着回执重写；真办成的那条才发。"""
+        self.turns([('已经交给 Max 了', []), ('已经转给负责人', []), ('我理解你是要把首页改版', [(['handoff', '--to', 'Max', '--need', 'new', '--title', '首页改版'], '')])])
+        self.say('把首页改版')
+        said = self.said()
+        self.assertNotIn('已经交给 Max 了', said); self.assertNotIn('已经转给负责人', said)
+        self.assertIn('我理解你是要把首页改版', said)
+        self.assertEqual(len(self.e.streams), 3, '退回两次')
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual([(x['title'], x['need']['origin'][0]['text']) for x in roots], [('首页改版', '把首页改版')])
+
+    def test_controller_direct_answer_to_small_talk_or_a_question_is_not_bounced(self):
+        """同一条裁定的另一半：主控没说交出去的（闲聊、问答的直接回答，包括提到以前交出去的那件）照发，不退回、不建根。"""
+        self.turns([('在的，你说。', [])]); self.say('在吗')
+        self.assertIn('在的，你说。', self.said()); self.assertEqual(len(self.e.streams), 1, '闲聊不退回')
+        self.e.sent.clear()
+        self.turns([('这件上次已经交给 Max 了，做完了。', [])]); runs = len(self.e.streams); self.say('之前那件首页的做完了吗')
+        self.assertIn('这件上次已经交给 Max 了', self.said()); self.assertEqual(len(self.e.streams), runs + 1, '问答不退回：只跑了这一轮')
+        self.assertEqual([x for x in self.t.all_tasks() if x.get('kind') == '需求'], [], '不建根')
+
+    def test_explanations_and_plain_answers_are_not_claims_or_pushback(self):
+        """收窄裁定 6：建议、解释、说明不退回；“已经交了”这种没有说交给谁的答句不算声称转交；内部退回回执不发给主人。"""
+        self.turns([('已经交了。', [])])
+        runs = len(self.e.streams); self.say('材料交了吗？')
+        self.assertIn('已经交了。', self.said()); self.assertEqual(len(self.e.streams), runs + 1, '直答不退回')
+        self.e.sent.clear()
+        self.turns([('这不是哪个任务的问题，而是整体策略。', [])])
+        runs = len(self.e.streams); self.say('为什么全都延期了？')
+        said = self.said()
+        self.assertIn('这不是哪个任务的问题，而是整体策略。', said)
+        self.assertEqual(len(self.e.streams), runs + 1, '解释说明不按推回给主人退回')
+        self.assertNotIn('tasks.py handoff', said); self.assertNotIn('[服务回执]', said)
+
+    def test_claim_needs_a_completed_phrase_and_a_real_member_name(self):
+        """“主控声称转交”只认完成态说法加本实例真实成员名（主幕僚裁定，MR3 复审后 2）。带着待归属的话：表里认的退回两次，回复照发并如实告诉主人没交成；
+        建议、可以、应该、should、could 这类建议，点了不是成员名的（法务、平台组）或者没点名的，都是直接回答：只跑一轮、照发。两种都不把内部回执发给主人。"""
+        claims = ('已经交给 Max 了', '已转给 Max。', '已派给Max', '已经转交给 Max', '交给 Max 了', '已经转给负责人了。',
+                  "I've assigned it to Max.", 'It was handed to Max.', 'I handed it to Max.', 'Forwarded to Max.', 'It has been assigned to Max.')
+        answers = ('建议转交给法务确认一下。', '可以交给 Max 处理。', '可以转交给 Max。', '应该交给 Max 才对。', '这事上次已经交给 Max 了。', '已经交给法务了。',
+                   '已经转给法务了。', '交给法务确认一下。', '已经交给 Max 了吗？', '已经交了。',
+                   'This should be assigned to the platform team.', 'This should be assigned to Max.', 'I recommend that this be assigned to Max.',
+                   'It could have been assigned to Max.', 'This needs to be handed to Max.', 'This was assigned to the platform team last week.',
+                   'Who should own this? Ask Max.', "Let's hand it to Max.")
+        for i, (line, rounds) in enumerate([(x, 3) for x in claims] + [(x, 1) for x in answers]):
+            self.e.sent.clear()
+            self.turns([(line, [])] * 3)
+            runs = len(self.e.streams)
+            self.say(f'把官网第{i}页改一下')
+            said = self.said()
+            self.assertEqual(len(self.e.streams), runs + rounds, f'{line!r}：声称却没交的退回两次，直接回答只跑一轮')
+            self.assertIn(line, said, f'{line!r}：真声称的第三次照发，直接回答照发')
+            self.assertEqual('没交给任何人' in said, rounds == 3, f'{line!r}：只有真声称没交成的才告诉主人没交成')
+            self.assertNotIn('tasks.py handoff', said); self.assertNotIn('[服务回执]', said); self.assertNotIn('没成的', said)
+            self.assertNotIn('。。', said, f'{line!r}：句末不多一个句号')
+        self.assertEqual([x for x in self.t.all_tasks() if x.get('kind') == '需求'], [], '这些轮都没真交，不建根')
+
+    def test_first_dispatch_without_need_adds_no_handed_line(self):
+        """句 18 的“已交给 X”一行不另加（主幕僚裁定，MR3 复审后 3）：成员名下没有根、首派不写 --need，主控的回复本身写了交给谁，服务不再补这一行。"""
+        self.turns([('好', [(['handoff', '--to', 'Max', '--title', '官网全换成英文版'], '')])])
+        self.say('把官网做成英文')
+        self.assertEqual(self.said().strip(), '好')
+        self.assertEqual(len(self.mine()), 1)
+        self.assertEqual([x['text'] for x in self.t.load(self._root_of(self.mine()[0])['id'])['need']['origin']], ['把官网做成英文'])
+
+    def test_service_fallback_waits_for_two_refusals_of_the_same_line(self):
+        """约定 2.8 硬的第 2、3 条（主幕僚裁定，MR3 合入盲验收后 5）：转交没写 --need 被拒一次、主控改口不交了：不建根、不多任务；
+        同一句被拒两次还不定：服务按新根办。"""
+        self.turns([('好', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '')]), ('好', [(['handoff', '--to', 'Max', '--title', '另一件事'], '')])])
+        self.say('把登录改成手机号')
+        n = len(self.t.all_tasks())
+        self.say('还有一件事')
+        self.assertEqual(len(self.t.all_tasks()), n, '只拒一次：不多任务')
+        self.e.sent.clear()
+        self.turns([('我理解了', [(['handoff', '--to', 'Max', '--title', '补扫码登录'], '')]), ('我理解了', [(['handoff', '--to', 'Max', '--title', '补扫码登录'], '')])])
+        self.say('再补一个扫码登录')
+        roots = [x for x in self.t.all_tasks() if x.get('kind') == '需求']
+        self.assertEqual([x['need']['origin'][0]['text'] for x in roots], ['把登录改成手机号', '再补一个扫码登录'], self.said())
+        self.assertIn('新需求', self.said())
+
+    def test_progress_answer_mentions_the_asked_node_once(self):
+        """约定 4.5 第 5 句（主幕僚裁定，MR3 作者第一轮后 1）：问到的就是出报告的那一件时，末行“最近一份报告”不再重复它的编号——回答里它只占一行。"""
+        self.say('Max：把首页改版'); t = self.mine()[0]
+        self._done_long_ago(t)
+        out = self.b.task_command(self.e.ev(f'{self.t.ref(t)} 怎么样了'))
+        lines = [x for x in out.splitlines() if x.strip()]
+        self.assertEqual(len([x for x in lines if self.t.ref(t) in x]), 1, out)
+        self.assertIn('首页改完了', lines[-1], out)
+

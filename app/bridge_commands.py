@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -19,6 +19,30 @@ def plain(ev):
     t = re.sub(r"^(@\S+\s*)+", "", (ev.get("content") or "").strip()).strip()   # 飞书是 @_user_1，企微群消息带“@机器人名”
     m = re.match(r"^(/[A-Za-z][A-Za-z0-9_-]*)(?=\s|$)", t)
     return m.group(1).lower() + t[m.end():] if m else t
+
+
+def mid_task_ref(ev, text):
+    """句子里任何位置恰好一个 短名#N、前后都有话时返回它：这是主人点名任务的明确信号（约定 2.8 的 A 行）。
+    只负责认形状，能不能记进去由 task_command 按任务形状判。"""
+    refs = list(dict.fromkeys(re.findall(r"(?<![\w#.-])([\w-]+#\d+)(?![\w#.-])", text or "")))
+    if len(refs) != 1 or not br.is_owner(ev) or (text or "").startswith("/") or ev.get("parent_id") or ev.get("no_route"): return ""
+    at = text.find(refs[0])
+    return refs[0] if at > 0 and text[:at].strip() and text[at + len(refs[0]):].strip() else ""
+
+
+MID_ENDED = ("done", "failed", "lost", "cancelled", "rejected", "expired")   # 结束了的任务接不了话：句中点到它不抢路由
+
+
+def mid_task(ev, text):
+    """句中那个 短名#N 在本实例里解析得到的任务（需求根、成员的任务、不带成员的普通任务都算）；解析不到的（issue#12、bug#7 这类外部编号，
+    或者候选不止一个）返回 None：那是普通文字，照原来的去向走（主幕僚裁定，MR3 复审后 1）。
+    解析到的任务已经结束的（MID_ENDED）也返回 None：结束了的那件接不了话，服务不替人把它重新排队，整句照原来的去向走
+    （私聊里没点成员的交主控，由它用 instruct 带原因决定要不要重开；成员名前缀、/talk 的照旧送成员）。开头就写 短名#N 的不受影响。"""
+    refid = br.mid_task_ref(ev, text)
+    if not refid: return None
+    t, cands = tasks.resolve(refid, [x for x in tasks.all_tasks() if br.can_see(x, ev)])
+    if not t or (t.get("status") in MID_ENDED and not tasks.is_need_root(t)): return None
+    return t
 
 
 def mention(channel, uid, name):
@@ -987,6 +1011,7 @@ def service_command(ev):
 
 def task_command(ev):
     """/tasks、/task …、/team、/approve、/reject、#N 补充。不是这些就返回 None，照常交给 Claude。"""
+    if ev.get("no_route"): return None   # 服务改交主控的话不照编号、斜杠再截一次：整轮给主控判
     text = br.plain(ev)
     owner = br.is_owner(ev)
     usage = tasks.tr("task.usage", bt=br.BT, clean=tasks.tr("task.usage.clean", bt=br.BT) if owner else "")
@@ -1001,9 +1026,11 @@ def task_command(ev):
         t, err = br.find_task(arg[0], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
         if not t: return err
         root = t if tasks.is_need_root(t) else tasks.root_task(t)
-        return tasks.tree_text(root) if root else tasks.tr("tree.usage.slash")
+        return tasks.tree_full_text(root) if root else tasks.tr("tree.usage.slash")   # 树加下面的原话和追加（约定 4.5 第 23 句）
+    if text == "/undo": return task_undo(ev, owner)   # /undo：撤回最近一次归属的那条原话，改交主控（约定 4.5 第 15 句）
     if text == "/task" or text.startswith("/task "):
         arg = text[len("/task"):].split()
+        if arg and arg[0] in ("move", "void"): return task_move_void(arg, ev, owner)   # /task move 短名#R oN 短名#K|new；/task void 短名#R oN [原因]
         if arg and arg[0] == "diff" and len(arg) >= 2 and tasks.parse_ref(arg[1]):   # /task diff 短名#N [文件]（#107）
             t, err = br.find_task(arg[1], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
             if not t: return err
@@ -1054,6 +1081,9 @@ def task_command(ev):
         t, cands = tasks.resolve(m.group(1), tasks.all_tasks())
         if t: return br.task_follow(ev, t, m.group(2).strip())
         if len(cands) > 1: return br.ambiguous(m.group(1), cands)
+    if t := br.mid_task(ev, text):   # 句中点名的 短名#N 在本实例里解析得到才优先于成员名前缀和 /talk 的当前根（约定 4.5 第 12 句、裁定 7、MR3 复审后 1）；解析不到的是普通文字
+        mp = br.member_prefix(ev)
+        return br.task_follow(ev, t, mp[1] if mp else text)   # 成员名前缀仍是路由记号，剥掉；/talk、无前缀的整句逐字进
     return br.unknown_command(ev, text)   # 不像已有命令的照旧交给主控：它决定转不转、怎么转（[任务指令]），见 chat_followups
 
 
@@ -1086,6 +1116,35 @@ def team_view():
         out.append(f"· {s['project'].rsplit('-', 1)[0]} · {thing}（{tasks.left_text(m * 60)}前，做过 {'、'.join(tasks.tref(x) for x in s.get('tasks', [])[-3:]) or '无'}）"
                    + (f"：{now_}" if now_ else "") + (f"；{len(s['inbound'])} 条留言没看" if s.get("inbound") else ""))
     return "\n".join(out)
+
+
+def task_undo(ev, owner):
+    """/undo：撤回最近一次归属（约定 4.5 第 15 句）。那条原话标 void，根下活着的节点收一条不叫醒的“别按它办”留言，
+    这句话改交主控定（同一条会话的队列里排在 /undo 后面，照“没送到、转主控”的写法带一行 [服务]）。只有主人。"""
+    if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
+    root, n, text, e = tasks.need_undo(ev.get("sender_name") or br.OWNER_NAME)
+    if e or not root: return e
+    br.enqueue(br.session_key(ev), dict(ev, no_route=True, handover_text=text, content=tasks.tr("tree.undo.hand", owner=br.OWNER_NAME, ref=tasks.ref(root), n=n) + "\n" + text))
+    return tasks.tr("tree.undo.done", ref=tasks.ref(root), n=n)
+
+
+def task_move_void(arg, ev, owner):
+    """/task move 短名#R oN 短名#K（或 new）、/task void 短名#R oN [原因]：记错了真的挪走、真的作废，两边的记录都留着（约定 2.8“挂错了怎么改”）。只有主人。"""
+    if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
+    mv = arg[0] == "move"
+    shape = (len(arg) >= 3 and bool(tasks.parse_ref(arg[1])) and bool(re.fullmatch(r"o\d+", arg[2]))
+             and ((len(arg) == 4 and (arg[3] == "new" or bool(tasks.parse_ref(arg[3])))) if mv else True))
+    if not shape: return tasks.tr("tree.move.usage" if mv else "tree.void.usage")
+    seen = [t for t in tasks.all_tasks() if br.can_see(t, ev)]
+    t, err = br.find_task(arg[1], seen)
+    if not t: return err
+    if not tasks.is_need_root(t): return f"{tasks.ref(t)} {tasks.tr('tree.move.root_only')}"
+    who = ev.get("sender_name") or br.OWNER_NAME
+    dst = arg[3] if mv else ""
+    t2, cands = (None, []) if dst in ("", "new") else tasks.resolve(dst, seen)
+    if mv and dst != "new" and not t2: return br.ambiguous(dst, cands) if len(cands) > 1 else f"{tasks.tr('tree.need.ref_bad')}"
+    msg, e = tasks.need_move(t, arg[2][1:], dst if dst == "new" else t2, who) if mv else tasks.need_void(t, arg[2][1:], who, " ".join(arg[3:]))
+    return f"{tasks.ref(t)} {e}" if e else msg
 
 
 def task_reassign(ref, to, ev, owner):
@@ -1141,6 +1200,8 @@ def task_follow(ev, t, text, idem=None, note=False):
     n, tid = tasks.ref(t), t["id"]
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     if not br.can_steer(t, ev): return f"{n} 不是你派的，有想法找{t['requester']['name']}或{br.owner_as(False)}。"
+    if br.is_owner(ev) and tasks.pure_question(text, None if tasks.is_need_root(t) else t):   # 单纯问进度（约定 2.9）：排在归属之前，照任务树答，不往下发
+        return tasks.tree_progress_text(tasks.root_task(t), None if tasks.is_need_root(t) else t)
     reopen, src, said = None, None, ""   # reopen：(根, 落到的节点, 原本就活着)。主人对需求根说的话落到它下面的一个节点：写收件箱那一步和直达共用下面同一处调用（约定 2.11 登记的是两处）
     if tasks.is_need_root(t):   # 主人对需求根再说话：原话续进原件链；关着的根重新打开，根下没有活节点就再起一轮
         words_src = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id")}
@@ -1154,16 +1215,8 @@ def task_follow(ev, t, text, idem=None, note=False):
         live = [x for x in kids if x.get("status") in tasks.ACTIVE]
         target = max(live or kids, key=lambda x: x.get("created") or 0, default=None)
         if not live:
-            member = (target or {}).get("member")
-            m = tasks.members.get(tasks._me(), member) if member else None
-            if not m: return said + tasks.tr("tree.reopen.no_member", ref=tasks.ref(root))
-            extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text}
-            origin = dict(root.get("origin") or {})
-            if root.get("title"):
-                nt = tasks.members.fire(tasks._me(), m, root["title"], text, origin, extra=extra)
-            else:
-                nt = tasks.members.fire(tasks._me(), m, "", text, origin, extra=extra, untitled=True)
-            if not nt: return said + tasks.tr("tree.reopen.fire_failed", ref=tasks.ref(root), why=getattr(nt, "why", ""))
+            nt, e = tasks._fire_under_root(root, text, (target or {}).get("member"))   # 根下再起一轮只有 tasks._fire_under_root 这一处（空标题的三处登记不变）
+            if not nt: return said + tasks.tr(e, ref=tasks.ref(root), why=getattr(nt, "why", ""))
             target, src = nt, {"ref": f"{tasks.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"}
         reopen = (root, target, bool(live))
         t, tid, n = target, target["id"], tasks.ref(target)
@@ -1177,8 +1230,6 @@ def task_follow(ev, t, text, idem=None, note=False):
         return f"{n} 已经{tasks.ended_label(st)}，留言放进收件箱了，没叫醒它；要它接着干，请{br.owner_as(False)}直接说 {n} 加他的话，或由它的上级成员下指令。"
     if not reopen and br.is_owner(ev):
         intent = tasks.owner_intent(text)
-        if tasks.owner_asks_progress(text, t):   # 只认问进度的；问内容、问历史的照下面送成员
-            return tasks.owner_progress_text(t)   # 只回答进度：不写指令、不续钱、不重跑、不重复发“有提问”
         if intent == tasks.intent_hold():
             tasks.inbox_add(tid, name, True, text, idem=idem, cls=tasks.NEED_CLS)
             br.close_requests(ev, t)
