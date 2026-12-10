@@ -65,13 +65,11 @@ def _tool_runtime_roots(dirs):
     out = []
     for d in dirs:
         if not os.path.isdir(d): continue
-        try: names = sorted(os.listdir(d))
-        except OSError: continue
+        names = sorted(os.listdir(d))
         for n in names:
             p = os.path.join(d, n)
             if not os.path.islink(p): continue
-            try: target = os.readlink(p)
-            except OSError: continue
+            target = os.readlink(p)
             q = target if os.path.isabs(target) else os.path.normpath(os.path.join(d, target))
             seen = set()
             while q not in seen:
@@ -82,8 +80,7 @@ def _tool_runtime_roots(dirs):
                     root = os.path.dirname(parent)
                     if os.path.basename(root) not in (".local", "home") and root not in (os.path.sep, os.path.expanduser("~")): out.append(root)
                 if not os.path.islink(q): break
-                try: target = os.readlink(q)
-                except OSError: break
+                target = os.readlink(q)
                 q = target if os.path.isabs(target) else os.path.normpath(os.path.join(parent, target))
     return out
 
