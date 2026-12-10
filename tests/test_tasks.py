@@ -426,6 +426,11 @@ class TaskTest(unittest.TestCase):
         import importlib.util
         cls.tmp = tempfile.TemporaryDirectory()
         base = Path(cls.tmp.name)
+        cls.fakebin = base / 'fakebin'; cls.fakebin.mkdir()
+        (cls.fakebin / 'claude').write_text('#!/bin/sh\necho claude-code-test 1.0.0\n', encoding='utf-8')
+        os.chmod(cls.fakebin / 'claude', 0o755)
+        cls.old_path = os.environ.get('PATH', '')
+        os.environ['PATH'] = str(cls.fakebin) + os.pathsep + cls.old_path   # 这个类手工搭实例，没有 Inst 的假程序夹具；可用性判断只要求找到假的 claude，不运行它
         cls.inst, cls.work = base / 'inst', base / 'work'
         cls.inst.mkdir(); cls.work.mkdir(); (cls.work / 'secret').mkdir()
         cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
@@ -483,6 +488,8 @@ class TaskTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        if cls.old_path: os.environ['PATH'] = cls.old_path
+        else: os.environ.pop('PATH', None)
         cls.tmp.cleanup()
 
     def setUp(self):
