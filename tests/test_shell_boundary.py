@@ -7,7 +7,7 @@ Pos:    tests/ 下的行为测试。逐句：
         1. Pi 的 --tools 按范围编译：bash 永远在（服务通道的运输工具），只读范围不给 write/edit；普通 bash 拒、精确通道命令放
         2. agy stream-json 的 run_command 在带读边界的 shell.exec 范围下改写进 bwrap：工作树里 echo ok 成，未批准的家目录文件 cat 失败
         3. Devin 的 exec 同样改写；没有改写箱、改写表达不了时拒绝，不放行原命令
-        4. agy 配 ACP：带读边界又给 shell 的活先做 stream-json 硬边界预检，过了任务记录改走 stream-json；不过 SHELL_BOUNDARY_UNSUPPORTED
+        4. agy 配 ACP：带读边界又给 shell 的活不信 --help 预检，没有显式配成 stream-json 就在开工前按 SHELL_BOUNDARY_UNSUPPORTED 拒
         5. 只读范围（没有 shell.exec）在 agy ACP 上照接，结构化读写的判定和 shell 边界无关
         6. 六类路径在结构化读和 shell 里同判（工作树、已批项目外、未批家目录、凭据、实例 state/logs/config.json、runtime_public）
         7. 没登记的 /tmp 路径两边都读不到
@@ -240,40 +240,33 @@ class Rewrite(Base):
 
 
 class AcpPrecheck(Base):
-    """句 4、5：agy 配 ACP 时的 stream-json 硬边界预检。"""
+    """句 4、5：agy 配 ACP 时的 shell 边界失败关闭。"""
 
-    def test_acp_task_with_boundary_and_shell_switches_to_stream_json_when_precheck_passes(self):
-        self.configure_harnesses(agy_transport="acp")
-        task, _shared = self.shell_task("预检过")
-        self.assertEqual(self.t.agents.get(self.t._me(), task).transport(task), "acp")
-        gate, t, sbox = self.t.shell_boundary_gate(task)
-        self.assertEqual(gate, "")
-        self.assertTrue(sbox, "预检通过要交出改写箱")
-        self.assertEqual(t.get("agy_transport"), "stream-json", "预检通过的任务记录使用 stream-json")
-        after = self.t.load(task["id"])
-        self.assertEqual(self.t.agents.get(self.t._me(), after).transport(after), "stream-json")
-        ag = self.t.agents.get(self.t._me(), after)
-        cmd = ag._cmd(ag.model(after), "", "", transport=ag.transport(after))
-        self.assertEqual(cmd[cmd.index("--input-format") + 1], "stream-json")
-        self.assertFalse(any("agy-acp" in x for x in cmd), cmd)   # 预检前是 ACP 外壳的命令行
-        self.assertIn('"event": "user"', ag.stdin("提示", after), "改走 stream-json 后提示按它的格式从标准输入给")
-        self.assertEqual(self.t.run_env(after).get("YB_AGY_TRANSPORT"), "stream-json")
-
-    def test_acp_task_with_boundary_and_shell_is_refused_when_precheck_fails(self):
-        restore = self.no_stream_agy()
-        try:
-            self.configure_harnesses(agy_transport="acp")
-            task, _shared = self.shell_task("预检不过")
-            code, why = self.t.agents.switch_unfit(self.t._me(), "agy", task)
-            self.assertEqual(code, "SHELL_BOUNDARY_UNSUPPORTED", why)
-            self.assertIn("agy ACP 不能改写 shell，stream-json 硬边界不可用", why)
-            gate, t, sbox = self.t.shell_boundary_gate(task)
-            self.assertIn("SHELL_BOUNDARY_UNSUPPORTED", gate)
-            self.assertEqual(sbox, None, "预检不过不交改写箱")
-            self.assertEqual((t.get("switch_refusal") or {}).get("code"), "SHELL_BOUNDARY_UNSUPPORTED")
-            self.assertNotIn("agy_transport", t, "预检不过不改传输")
-        finally:
-            restore()
+    def test_acp_task_with_boundary_and_shell_is_refused_even_when_help_advertises_stream_json(self):
+        """MR6 审查后裁定 4 的表驱动回归：ACP 的 --help 写得再全，也不证明 stream-json 真能跑；没有显式配成 stream-json 一律开工前拒。"""
+        rows = [
+            ("help 广告全部 stream-json 参数", False),
+            ("help 缺 stream-json 参数", True),
+        ]
+        for label, break_stream in rows:
+            with self.subTest(acp_precheck=label):
+                restore = self.no_stream_agy() if break_stream else (lambda: None)
+                try:
+                    self.configure_harnesses(agy_transport="acp")
+                    task, _shared = self.shell_task("预检" + ("缺" if break_stream else "全"))
+                    rec0 = len(self.fake_calls("agy")) if callable(getattr(self, "fake_calls", None)) else 0
+                    code, why = self.t.agents.switch_unfit(self.t._me(), "agy", task)
+                    self.assertEqual(code, "SHELL_BOUNDARY_UNSUPPORTED", why)
+                    self.assertIn("agy ACP 不能改写 shell", why)
+                    gate, cur, sbox = self.t.shell_boundary_gate(task)
+                    self.assertIn("SHELL_BOUNDARY_UNSUPPORTED", gate)
+                    self.assertIsNone(sbox, "ACP 不交改写箱")
+                    self.assertNotIn("agy_transport", cur, "ACP 不再按 --help 预检改传输")
+                    if callable(getattr(self, "fake_calls", None)):
+                        rows_now = self.fake_calls("agy")[rec0:]
+                        self.assertFalse(any("--input-format" in r.get("argv", []) for r in rows_now), "不再拿 --help 以外的 stream-json 启动当依据：" + repr(rows_now))
+                finally:
+                    restore()
 
     def test_readonly_scope_without_shell_is_still_accepted_on_acp(self):
         """句 5：只读范围不含 shell.exec 时 agy ACP 照接；结构化读写的判定不因 shell 边界缺失而变。"""

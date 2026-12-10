@@ -1925,8 +1925,6 @@ def _under(p, d): return bool(d) and (p == d or p.startswith(d.rstrip(os.sep) + 
 
 
 # ---------- P1b MR6：范围编译进启动面；shell.exec 边界 ----------
-# agy stream-json 的启动面要用到的全部参数。agy 配的是 ACP 时，带读边界又要跑 shell 的活先核这份启动面（--help）：缺一个就不能改走 stream-json。
-AGY_STREAM_FLAGS = ("--input-format", "--output-format", "--dangerously-skip-permissions", "--sandbox")
 
 
 def scope_caps_of(sc):
@@ -3730,40 +3728,27 @@ def unfit(tk, z, d, owner, ex):
             else "本机没装好" if callable(getattr(z, "ready", None)) and not z.ready() else "")
 
 
-def agy_stream_precheck(ag, lang="zh"):
-    """agy 的 stream-json 启动面预检（只读 --help，不起任务）：--help 里要有 stream-json 无头模式用的每一个参数（AGY_STREAM_FLAGS）。
-    过了返回空串；程序起不来、缺参数返回说给主人的原因（主幕僚裁定的原话：agy ACP 不能改写 shell，stream-json 硬边界不可用）。"""
-    try: rc, out, tail, _tr = _cli_meta([ag.bin(), "--help"])
-    except Exception as e: rc, out, tail = 1, "", f"{type(e).__name__}: {e}"
-    missing = [f for f in AGY_STREAM_FLAGS if f not in (out or "")]
-    if rc or missing:
-        why = "、".join(missing) if missing else (tail or f"{tr('agents.probe_exit', lang, rc=rc)}")
-        return tr("agents.acp_shell_stream_unavailable", lang, why=why.strip()[-300:])
-    return ""
-
-
 def shell_boundary_ok(cls, conf, lang="zh"):
     """这家能不能保证范围的 shell 边界（带读边界、又要跑 shell 的任务，shell 命令不能越出读边界）。能返回空串，不能返回原因。
     只认真实进程隔离：Claude 的 scoped 任务由服务沙箱给边界，Pi 整个进程进 bwrap，ZCode 按设计在沙箱内执行；agy 和 Devin 的本机进程不进 bwrap，
     P1b MR6 起它们的 shell 命令由钩子改写进服务按同一份范围搭的 bwrap（声明在 shell_rewrite；开工前还有一道真 bwrap 预检，tasks_run.shell_boundary_gate），
-    本机没有 bwrap 时开工前的预检搭不出箱，同样不开工。agy 配的是 ACP：它改不了参数，能不能接看 stream-json 启动面预检，过了的活开工时改走 stream-json（记在任务记录的 agy_transport），
-    过不了按 SHELL_BOUNDARY_UNSUPPORTED 拒。没声明 shell_rewrite 的新 harness 一律按不能接。"""
+    本机没有 bwrap 时开工前的预检搭不出箱，同样不开工。agy 配的是 ACP：它改不了参数；MR6 审查后裁定不再信 --help 预检，没有显式配成 stream-json 就按 SHELL_BOUNDARY_UNSUPPORTED 拒。没声明 shell_rewrite 的新 harness 一律按不能接。"""
     if cls.name in ("claude", "pi", "zcode"): return ""
     if not getattr(cls, "shell_rewrite", False): return tr("agents.shell_boundary_unsupported", lang)
-    if cls.name == "agy" and (conf or {}).get("transport") == "acp": return agy_stream_precheck(cls(conf), lang)
+    if cls.name == "agy" and (conf or {}).get("transport") == "acp":
+        return tr("agents.acp_shell_stream_unavailable", lang, why=tr("agents.acp_stream_not_configured", lang))
     return ""
 
 
 def shell_boundary_precheck(tk, ag, t, lang="zh"):
     """开工前的 shell 边界预检（P1b MR6）：带读边界又给了 shell 的权限范围在 agy/Devin 上，真 bwrap 按这一份范围在箱里跑一条命令（clone_git：开工用的同一个
-    登记入口），跑不出来硬边界就不算可用；agy 这一轮是 ACP 时再核 stream-json 的启动面（agy_stream_precheck），过了就把这件任务改走 stream-json，
-    记在任务记录的 agy_transport。返回说给主人的原因，空串是通过。这里不起任何智能体任务。"""
+    登记入口），跑不出来硬边界就不算可用；agy 这一轮是 ACP 时直接失败关闭（MR6 审查后裁定 4：--help 会撒谎，没有显式配成 stream-json 就不接）。
+    返回说给主人的原因，空串是通过。这里不起任何智能体任务。"""
     label = getattr(ag, "label", ag.name)
     if not str(tk.clone_git(t, "--version") or "").strip():
         return tr("agents.shell_box_probe_failed", lang, label=label, why=tk.box_why(t) if tk.sandbox(t) is None else tr("agents.probe_exit", lang, rc=1))
     if ag.name == "agy" and ag.transport(t) == "acp":
-        if why := agy_stream_precheck(ag, lang): return why
-        tk.update(t["id"], _touch=False, agy_transport="stream-json")   # 预检通过：这一件任务从这一轮起走 stream-json
+        return tr("agents.acp_shell_stream_unavailable", lang, why=tr("agents.acp_stream_not_configured", lang))
     return ""
 
 
