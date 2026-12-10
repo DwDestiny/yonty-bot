@@ -287,32 +287,46 @@ class IdleLoopReadTest(unittest.TestCase):
 
     def rounds(self, loop, tag, n=None):
         """跑 20 轮，每轮都把看板和飞书任务同步的间隔拨到点（最坏情况：每轮都同步）。第 1 轮不计，等它写过的文件出了两秒窗口再数。
-        返回 (每轮读盘字节, 每轮秒数, 每轮 CPU 秒)；环境变量 YB_IDLE_TOP 写出读得最多的路径。"""
-        b, out = self.b, [[], [], []]
+        返回 (每轮读盘字节, 每轮秒数, 每轮 CPU 秒, 每轮 tasks.load 次数)；环境变量 YB_IDLE_TOP 写出读得最多的路径。"""
+        b, out = self.b, [[], [], [], []]
+        tk, real, loads = b.tasks, b.tasks.load, [0]
+
+        def counted(*a, **k):
+            loads[0] += 1; return real(*a, **k)
         for k in range(IDLE_ROUNDS):
             if b.BOARD is not None: b.BOARD.next = 0
             if b.FT is not None: b.FT.next = 0
-            cpu, t0 = time.process_time(), time.perf_counter()
-            with ReadMeter() as m: getattr(b, loop)(_Stop(1))
+            loads[0] = 0; tk.load = counted
+            try:
+                cpu, t0 = time.process_time(), time.perf_counter()
+                with ReadMeter() as m: getattr(b, loop)(_Stop(1))
+            finally: tk.load = real
             if k == 0: time.sleep(2.2); continue
-            out[0].append(m.bytes); out[1].append(time.perf_counter() - t0); out[2].append(time.process_time() - cpu)
+            out[0].append(m.bytes); out[1].append(time.perf_counter() - t0); out[2].append(time.process_time() - cpu); out[3].append(loads[0])
             if os.environ.get('YB_IDLE_TOP') and k == int(os.environ['YB_IDLE_TOP']): m.top_write(f'{tag} 第{k + 1}轮')
-        if os.environ.get('YB_IDLE_REPORT'): sys.stderr.write(f'\n[{tag}] {len(out[0])} 轮：每轮读盘 {sum(out[0]) / len(out[0]) / 1024:.0f} KB（最大 {max(out[0]) / 1024:.0f} KB），'
-                         f'每轮 {1000 * sum(out[1]) / len(out[1]):.1f} 毫秒，CPU {1000 * sum(out[2]) / len(out[2]):.1f} 毫秒\n')
+        if os.environ.get('YB_IDLE_REPORT'):
+            mid = sorted(out[3])[len(out[3]) // 2]
+            sys.stderr.write(f'\n[{tag}] {len(out[0])} 轮：每轮 load 中位数 {mid}（最多 {max(out[3])}），读盘 {sum(out[0]) / len(out[0]) / 1024:.0f} KB（最大 {max(out[0]) / 1024:.0f} KB），'
+                             f'每轮 {1000 * sum(out[1]) / len(out[1]):.1f} 毫秒，CPU {1000 * sum(out[2]) / len(out[2]):.1f} 毫秒\n')
         return out
 
 
     def test_ended_tasks_do_not_add_reads(self):
         """200 件和 2000 件已结束的活各跑两个循环 20 轮：第 2 轮起每轮读盘不随活数量长，每个循环每轮都不到改前的百分之一
-        （改前 task_loop 一轮 6.8MB：模型清单一轮整读 23 遍、deps.json 77 遍）。"""
+        （改前 task_loop 一轮 6.8MB：模型清单一轮整读 23 遍、deps.json 77 遍）；一轮里 tasks.load 的次数（第 2 轮起各轮的中位数）不超过活数的 1.2 倍
+        （改前 2000 件一轮 24000 次：all_tasks 一轮调 11 次、marks_drain 再逐件读；现在只有每轮开头建快照时一件一次）。
+        头几轮可能有第 1 轮带起来的后台线程（智能体版本巡检）跨过来，所以取中位数。"""
         got = {}
         for n in (200, 2000):
             self.world(n)
-            for loop in ('task_loop', 'ftask_loop'): got[n, loop] = self.rounds(loop, f'{loop} n={n}')[0]
+            for loop in ('task_loop', 'ftask_loop'): got[n, loop] = self.rounds(loop, f'{loop} n={n}')
         for loop in ('task_loop', 'ftask_loop'):
             small, big = got[200, loop], got[2000, loop]
-            self.assertLess(sum(big) / len(big), IDLE_ROUND_BYTES_MAX, f'{loop} 每轮读盘没有比改前少 100 倍')
-            self.assertLess(sum(big) / len(big), 1.5 * sum(small) / len(small) + 64 * 1024, f'{loop} 每轮读盘随已结束的活数量长了')
+            self.assertLess(sum(big[0]) / len(big[0]), IDLE_ROUND_BYTES_MAX, f'{loop} 每轮读盘没有比改前少 100 倍')
+            self.assertLess(sum(big[0]) / len(big[0]), 1.5 * sum(small[0]) / len(small[0]) + 64 * 1024, f'{loop} 每轮读盘随已结束的活数量长了')
+            for n, out in ((200, small), (2000, big)):
+                loads = sorted(out[3])
+                self.assertLessEqual(loads[len(loads) // 2], n * 1.2, f'{loop} 一轮里 load 的次数没有降到一件一次（{n} 件）')
 
 
 class TaskTest(unittest.TestCase):
