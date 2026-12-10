@@ -2328,7 +2328,8 @@ def devin_hook(stdin, env=None):
                 dec = no("不能碰 Devin 的配置和登录凭据"); return dec
             ok, why, upd = _guard(tool, args, cwd, d.get("session_id") or "", env, capability, original_name)
             if not ok: dec = no(why); return dec
-            if upd and any(k not in args for k in upd): dec = no("护栏改了参数，换不回 Devin 的写法"); return dec
+            # 搜索带上排除（P1b MR5 裁定 1）会给 grep 加 glob_pattern：它是 Devin grep 自己的参数，换得回去；别的多出来的键换不回
+            if upd and any(k not in args for k in upd) and not (name == "grep" and set(upd) - set(args) <= {"glob_pattern"}): dec = no("护栏改了参数，换不回 Devin 的写法"); return dec
             if tool == "Bash" and "YB_XDG_ORIG" in env:   # devin 进程的 XDG_CONFIG_HOME 是服务给的，它跑的命令换回主人原来的（git、gh 照常找配置）
                 import shlex
                 orig = env["YB_XDG_ORIG"]
@@ -3607,19 +3608,77 @@ def unfit(tk, z, d, owner, ex):
     info = profile(tk, z.name, probe=False)
     if not info.get("usable"): return refusal(info)
     if why := tk.rules_fit(z.name, d): return why   # 它装不下这件活的规则文件（成员档案、常驻提示词、共享节都在 d 这份字段里）：派活、换智能体、挪任务时就说清，不等开工才发现；字节只在 rules_size 算
-    if d.get("member"):   # 成员（上级定了用它）：只看边界——不上云端、本机可用。定时、范围照接（读范围靠钩子按成员的范围文件核）
+    if d.get("member") or getattr(z, "builtin", False):   # 成员（上级定了用它）和内置 Claude 只看边界——不上云端、本机可用；定时、范围照接，验证、验收、收口这些只限制别家
         return "不上云端" if ex == "cloud" else ""
-    return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or d.get("scope")
+    return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or (d.get("scope") and not d.get("box_scope"))
             else "要有验证命令" if not d.get("verify") else "不配独立验收" if d.get("accept") else "收口的活不接" if d.get("closing")
-            else "本机没装好" if not z.ready() else "")
+            else "本机没装好" if callable(getattr(z, "ready", None)) and not z.ready() else "")
 
-def movable(tk, t, name="zcode"):
-    """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条，只看边界。"""
+
+def shell_boundary_ok(cls, conf, lang="zh"):
+    """这家能不能保证范围的 shell 边界（带读边界、又要跑 shell 的任务，shell 命令不能越出读边界）。能返回空串，不能返回原因。
+    只认真实进程隔离：Claude 的 scoped 任务由服务沙箱给边界，Pi 整个进程进 bwrap，ZCode 按设计在沙箱内执行；agy 和 Devin 的本机进程不进 bwrap，
+    钩子能改写参数不等于 shell 已经在沙箱里（适配器上的 boxed 只说服务的验证、git 在沙箱里跑）。新接进来的 harness 没证明自己进沙箱的一律按不能接。"""
+    return "" if cls.name in ("claude", "pi", "zcode") else tr("agents.shell_boundary_unsupported", lang)
+
+
+def scope_gap(cls, sc):
+    """这份权限范围里，这家没有对应原生工具的能力（映射表里确认没有的格子）。默认范围（caps 是 *）不算：各家都按能力缺口处理，不当权限拒绝；
+    待核的格子（没登记）也不算。"""
+    if sc.get("profile") == "default" or sc.get("caps") == "*": return []
+    caps = permcaps.expand_caps(sc["caps"], sc.get("caps_catalog")) if "caps" in sc else permcaps.translate_legacy_tools(sc.get("tools") or [])
+    return [c for c in caps if c in permcaps.CAPS_V1 and permcaps.mapping_state(cls.name, c) == "none"]
+
+
+def frozen_scope(tk, t):
+    """任务带着的权限范围文件读出来的那一份。读不出、形状不对时是 {"unresolved": 原因}：换家的能力判断跳过范围这几项，
+    交给后面的重新冻结（tasks.refreeze_scope）把原因报出去、不开工——不在这里把失败换成空值接着换家。"""
+    try: return tk.members._read_scope(tk._me(), t["scope"])
+    except ValueError as e: return {"unresolved": str(e)}
+
+
+def switch_unfit(tk, name, t):
+    """把任务 t 换给 name 这家，能力上的原因（P1b MR5）：返回 (原因码, 说给主人的话)。能换返回 ("", "")。
+    原因码只取 tasks.SWITCH_REASONS 里“这家是点名的”（EXPLICIT_AGENT）以外的 7 个，那一条由 tasks.may_switch_agent 判。交接、/model、额度挪都问这里：
+    没装、没配、没登录、更新没过、暂停是 AGENT_NOT_INSTALLED；没选模型是 MODEL_UNAVAILABLE；规则文件装不下是 RULES_TOO_LARGE；
+    要云端执行、云端带不上范围是 CLOUD_SCOPE_UNSUPPORTED；带着一份权限范围换家时，范围里这家没有对应工具的能力是 CAPABILITY_MISSING；
+    带读边界又要跑 shell、这家保证不了 shell 边界是 SHELL_BOUNDARY_UNSUPPORTED；在等人回话的成员对话轮、这家不能续接会话是 RESUME_UNSUPPORTED。
+    派活时的边界（unfit：谁点名都不放的那几条）成员任务在这里就问完了；不是成员的任务，unfit 剩下的几条都按能力缺口记。"""
+    cls = AGENTS.get(name)
+    info = profile(tk, name, probe=False) if cls else {"usable": False, "conf": {}}
+    conf, lang = info.get("conf") or {}, getattr(tk, "LANG", "zh")
+    label = info.get("label") or getattr(cls, "label", name)
+    if not cls or (not conf and not getattr(cls, "builtin", False)): return tk.agent_refusal_code(tk, name), (refusal(info) if info.get("why") else tr("agents.not_configured", lang, name=name))
+    if why := paused(tk, name): return "AGENT_NOT_INSTALLED", f"{cls.label} {why}"
+    if not info.get("usable"): return tk.agent_refusal_code(tk, name), refusal(info)
+    no = lambda code, why: (code, tr("model.cannot_switch", lang, name=name, why=why))   # 照原来的写法点名是哪一家（配置里的名字）
+    if why := tk.rules_fit(name, t): return no("RULES_TOO_LARGE", why)
+    if t.get("member"):
+        if t.get("exec") == "cloud": return no("CLOUD_SCOPE_UNSUPPORTED", tr("model.cloud_member_unsupported", lang))
+    elif why := unfit(tk, cls(conf), t, True, t.get("exec")):
+        return no("CLOUD_SCOPE_UNSUPPORTED" if t.get("exec") == "cloud" else "CAPABILITY_MISSING", why)
+    # 带着一份权限范围换家（只为搭沙箱的空范围不算）：范围跟成员走，可这家得接得住这份范围
+    if tk.member_perm_scope(t) and t.get("scope"):
+        sc = frozen_scope(tk, t)
+        if not sc.get("unresolved"):   # 旧范围读不出、形状不对：不按某一家接不住算，交给后面的重新冻结失败关闭（refreeze_scope）
+            if gap := scope_gap(cls, sc): return "CAPABILITY_MISSING", tr("model.scope_capability_missing", lang, label=label, caps="、".join(gap))
+            if "shell.exec" in tk.members.scope_caps(sc) and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sc.get("read")):
+                if why := shell_boundary_ok(cls, conf, lang): return no("SHELL_BOUNDARY_UNSUPPORTED", why)
+    if t.get("chat") and "resume" in missing_caps(cls, ("resume",), conf):
+        return "RESUME_UNSUPPORTED", tr("model.resume_unsupported", lang, label=label)
+    return "", ""
+
+
+def movable(tk, t, name="zcode", coded=False):
+    """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条；能力边界和 /model、失败交接同问 switch_unfit。
+    coded=True 返回 (原因码, 原因)：换智能体被拒的机器可读码和 /model、失败交接同一张枚举；不是换家判定的（本来就不是 Claude 在做）原因码是空串，落账时按 CAPABILITY_MISSING 记。"""
+    out = lambda code, why: (code, why) if coded else why
     info = profile(tk, name, probe=False) if name in AGENTS else {"usable": False, "why": f"没配 {name}"}
-    if name != "zcode" or not info.get("configured"): return f"没配 {name}"
-    if get(tk, t).name != "claude": return "本来就不是 Claude 在做"
-    if t.get("schedule"): return "定时任务不换"
-    return unfit(tk, ZCode(info.get("conf") or {}), t, bool((t.get("requester") or {}).get("owner")), t.get("exec"))
+    if name != "zcode" or not info.get("configured"): return out(tk.agent_refusal_code(tk, name) if name in AGENTS else "AGENT_NOT_INSTALLED", f"没配 {name}")
+    if get(tk, t).name != "claude": return out("", "本来就不是 Claude 在做")
+    if t.get("schedule"): return out("CAPABILITY_MISSING", "定时任务不换")
+    code, why = switch_unfit(tk, name, t)
+    return out(code, why)
 
 def default_task_choice(tk, d, pm, skip=()):
     """没点名智能体的任务，按缺省链解析成要并进的任务字段。内置那家沿用原来的空 agent 写法，装了 Claude 的实例行为和事件不变。"""

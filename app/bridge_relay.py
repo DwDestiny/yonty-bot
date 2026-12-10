@@ -176,7 +176,7 @@ def ctl_retier(t, arg, why, who, told):
     ag = kv.get("agent")
     if ag and ag != "claude":
         ai = tasks.agents.profile(tasks._me(), ag, probe=False)
-        if not ai["usable"]: return tasks.agents.refusal(ai)
+        if not ai["usable"]: return tasks.switch_refused(t, tasks.agent_refusal_code(tasks._me(), ag), tasks.agents.refusal(ai), ag)   # 拒绝的原因码跟着回执给主人（P1b MR5）
     return tasks.retier(t["id"], who, why or "上级换的", **kv)
 
 

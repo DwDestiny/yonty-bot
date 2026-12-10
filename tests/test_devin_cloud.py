@@ -380,7 +380,7 @@ class DevinCloudTest(CloudBase):
 
     def test_lightning_free_and_unlisted_versions_refused_before_prompt_and_handed_over_to_claude(self):
         """极速档、免费档、不在配置名单里的档（成员自己写的也算）：不起 devin、不发提示，换 Claude 做完；原因写在任务里。
-        成员没有已批的项目外权限，它的任务照交接链走；有权限范围的成员任务才不跨智能体（test_members.HandOverTest）。"""
+        成员的任务照交接链走，带不带权限范围都一样（P1b MR5：权限跟成员走，见 test_members.HandOverTest）。"""
         for ver, extra, why in (('devin-swe21-lightning-max', {'versions': ['devin-swe21-lightning-max']}, '极速'), ('devin-free-for-teams', {'versions': ['devin-free-for-teams']}, '免费'),
                                 ('devin-2-5', {}, '名单')):
             with self.subTest(ver=ver):

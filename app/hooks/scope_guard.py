@@ -2,7 +2,7 @@
 """PreToolUse 钩子：定时任务和带权限的成员的一次运行按中立能力判定。
 
 Input:  Claude Code 形状的 PreToolUse JSON（stdin）；环境变量 FCB_SCHEDULE、FCB_SCOPE（范围文件）、YB_HARNESS
-Output: 违规时 exit 2，stderr 写原因；否则 exit 0
+Output: 违规时 exit 2，stderr 写原因；否则 exit 0（给搜索带上排除时 exit 0，stdout 写 PreToolUse 的 updatedInput）
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。原生工具名先归一成 permcaps 原子能力，再按
         TaskScope 能力、角色能力 deny、实例通用护栏同一条次序判定；映射表外的名字按未知工具拒绝。Claude 默认成员保持原行为。
 """
@@ -639,6 +639,67 @@ def extra_denied(cap, ti, cwd, cfg, failclosed=True, strict_shell=False):
     return False
 
 
+SEARCH_CAPS = ("fs.search.content", "fs.search.path", "fs.search.list")
+# 非 Claude 搜索类工具的排除参数：带得了的写参数名（钩子给这次调用带上锁住的目录）；None 是带不了，只能拒。
+# 依据是真机工具定义（tests/fixtures/p1b_mr2）：Devin grep 只有 case_insensitive/context_lines/glob_pattern/max_results/output_mode/path/pattern，
+# find_file_by_name 只有 path/pattern；agy 的 grep_search/find_by_name/list_dir 只有名字、没登记到输入定义，按带不了算。没登记的一律按带不了。
+# Devin grep 的 glob_pattern 是排除参数：写 !**/目录名/** 就不搜这个目录（“MR5 开工前”裁定 1：能带排除就带，不整拒）。
+SEARCH_EXCLUDE_KEY = {
+    ("devin", "grep"): "glob_pattern", ("devin", "find_file_by_name"): None,
+    ("agy", "grep_search"): None, ("agy", "find_by_name"): None, ("agy", "list_dir"): None,
+    ("zcode", "Grep"): None, ("zcode", "Glob"): None,
+}
+
+
+def locked_dirs(cap, cfg):
+    """实例 deny_extra 里被这次搜索类能力盖到的“锁住的目录”：Read(目录) 或 Read(目录/**) 这种写死一个目录的规则，返回真实路径；
+    带通配的规则（**/.private/**）定不出是哪个目录，返回None，调用方按整个搜索都可能在锁住的目录里处理。"""
+    pc = _pc()
+    out, wild = [], False
+    for rule in cfg.get("deny_extra") or []:
+        if not isinstance(rule, str): continue
+        rcaps, spec = pc.permission_rule_caps(rule)
+        if cap not in rcaps or not spec: continue
+        d = os.path.expanduser(spec)
+        if d.startswith("//"): d = d[1:]
+        core = d[:-3] if d.endswith(os.sep + "**") else d   # 结尾的 /** 是“这个目录往下都锁”，不算定不出目录的通配
+        if any(c in core for c in "*?["):
+            wild = True   # 别处带通配，定不出锁的是哪个目录：按失败关闭，交给调用方整个拒
+            continue
+        out.append(os.path.realpath(core.rstrip(os.sep) or os.sep))
+    return sorted(set(out)), wild
+
+
+def search_hits_locked(cap, ti, cwd, cfg):
+    """这次搜索或列目录会不会露出锁住的目录里的东西：搜索根（或搜索根的上级）盖住了被锁的目录，或者规则带通配定不出目录。
+    返回 (盖住的锁住目录, 是不是带通配定不出)。"""
+    dirs, wild = locked_dirs(cap, cfg)
+    roots = event_paths(ti, cwd) or [os.path.realpath(cwd)]
+    return [d for d in dirs if any(under(d, r) for r in roots)], wild
+
+
+def search_exclusion(harness, native_tool, ti, locked):
+    """给这次搜索带上排除（能带就带）：这家这个工具有排除参数时返回改好的 tool_input，带不了返回 None。
+    调用方已经写了这个参数（自己挑了要搜哪些文件）时排除和它并不成一条：按带不了算，交给调用方拒。"""
+    key = SEARCH_EXCLUDE_KEY.get((harness, native_tool))
+    if not key or not locked: return None
+    upd = dict(ti or {})
+    if str(upd.get(key) or "").strip(): return None
+    names = [os.path.basename(d.rstrip(os.sep) or os.sep) for d in locked]
+    if any(not n or any(c in n for c in "*?[!") for n in names): return None   # 目录名里带通配符，排除写不准：不猜
+    upd[key] = " ".join("!**/" + n + "/**" for n in dict.fromkeys(names))
+    return upd
+
+
+UPDATED = []   # 带上排除后改过的参数：记在这里，最后放行时一起交回（中间的能力白名单、读边界照旧按原来的根判完）
+
+
+def ok():
+    """放行。带上了排除的，把改过的参数交回给智能体（PreToolUse 的 updatedInput）；带不了又必须带的在前面已经拦了。"""
+    if UPDATED: sys.stdout.write(json.dumps({"hookSpecificOutput": UPDATED[-1]}, ensure_ascii=False))
+    sys.exit(0)
+
+
 def read_boundary_ok(p, sc, cwd, cfg):
     roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or [])
     return any(under(p, x) for x in roots if isinstance(x, str) and x)
@@ -707,14 +768,25 @@ def instance_policy():
 instance_policy()
 if cap and extra_denied(cap, ti, cwd, cfg, failclosed=bool(harness), strict_shell=bool(harness)): block(tr("scope.deny_extra"))
 
+# 锁住的目录不能从上级目录露出来（P1b MR5 跟进项，只管非 Claude）：搜索、列目录的根盖住了被 deny_extra 锁住的目录时，能带排除就带上，带不了就拒。
+# 没有范围的非成员任务也照判：deny_extra 是实例级的硬边界。Claude 在钩子层保持主干行为。
+if harness and cap in SEARCH_CAPS:
+    locked, wild = search_hits_locked(cap, ti, cwd, cfg)
+    if locked or wild:
+        upd = search_exclusion(harness, native_tool, ti, locked) if locked else None
+        if upd is None:   # 带不了排除，或者规则带通配定不出锁的是哪个目录（失败关闭）：拒，并说清是哪些目录、哪条规则
+            block(tr("scope.search_locked", dirs="、".join(locked) or "、".join(str(x) for x in cfg.get("deny_extra") or [])))
+        UPDATED.append({"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": upd,
+                        "permissionDecisionReason": tr("scope.search_excluded", dirs="、".join(locked))})
+
 if not sched and not path:
-    sys.exit(0)
+    ok()
 if not sched and is_box_spec(sc):
-    sys.exit(0)
+    ok()
 
 if is_internal(cap):
     if not internal_shape_ok(): block(tr("scope.command_status_shape"))
-    sys.exit(0)
+    ok()
 
 # 服务通道命令在实例策略之后、能力白名单之前放行；形状差一点都不算。
 # 跟服务说话的命令不算“工具”（#98）：交回、进展、提问、交接、投递是服务自己的通道，范围里没有 Bash 也要能交，
@@ -758,21 +830,21 @@ def control_cmd(cmd, cwd):
 
 
 if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")):
-    sys.exit(0)
+    ok()
 
 if pc and cap == pc.SCOPE_EXPAND:
     if not request_scope_ok(sc, cwd, cfg): block(tr("scope.request_outside"))
-    sys.exit(0)
+    ok()
 
 # Claude 的默认成员保持升级前行为：默认范围不做成员级工具白名单和读边界。
 if not sched and is_default_scope(sc) and not harness:
-    sys.exit(0)
+    ok()
 
 if not sched and is_default_scope(sc):
     deny_src = os.environ.get("YB_ROLE_DENY") or os.environ.get(("YB_" + harness.upper() + "_DENY") if harness else "YB_ROLE_DENY") or ""
     if pc and cap and cap in pc._deny_capabilities(deny_src): block(tr("scope.role_deny", cap=cap))
     if not default_native_allowed(sc): block(tr("scope.unmapped_default", harness=harness, tool=native_tool))
-    sys.exit(0)
+    ok()
 
 if harness and cap:
     state = pc.mapping_state(harness, cap) if cap in pc.CAPS_V1 else "none"
@@ -791,7 +863,7 @@ if review_scope(sc) and cap not in ("fs.read.file", "fs.search.content", "fs.sea
 caps = set(scope_caps(sc))
 if cap == "mcp.use":
     if "mcp.use" not in caps: block(tr("scope.mcp_deny"))
-    sys.exit(0)   # 具体服务器仍由 mcp_guard 按范围名单判定
+    ok()   # 具体服务器仍由 mcp_guard 按范围名单判定
 
 if cap not in caps:
     who = f"定时任务 {sc['schedule']}" if sc.get("schedule") else f"成员 {sc.get('member_name') or sc['member']}" if sc.get("member") else "这个任务"
@@ -802,4 +874,4 @@ if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap i
     for p in paths:
         if not read_boundary_ok(p, sc, cwd, cfg): block(tr("scope.read_boundary"))
 
-sys.exit(0)
+ok()

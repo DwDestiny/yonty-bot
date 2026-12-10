@@ -1403,11 +1403,6 @@ def dispatch_one(ev, d, to_owner=None):
             req0, req_err = tasks.agents.explicit_agent_error(tasks._me(), req0, repo or ev.get("proj"))
             if req_err: return dispatch_failed(head, req_err)
             d["agent_req"] = req0
-            if mf.get("member") and how != "temp":
-                mm = tasks.members.get(tasks._me(), mf["member"]) or {}
-                mag = mm.get("agent") or "claude"
-                if req0 != mag and tasks.members.approved(tasks._me(), mm):
-                    return (head + "\n\n" + tasks.tr("bridge.member_agent_conflict", member=tasks.members.name_of(tasks._me(), mf['member']), mag=mag, req=req0)).strip()
         redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("proj") for x in tasks.all_tasks())
         exec_req = {"agent": req0, "model": d.get("model") or "", "effort": d.get("effort") or "", "exec": "cloud" if d.get("exec") == "cloud" else "",
                     **({"exec_why": cloud_why} if cloud_why else {})}
@@ -1431,7 +1426,7 @@ def dispatch_one(ev, d, to_owner=None):
             avail = "、".join(tasks.agents.task_agent_availability(tasks._me(), repo)) or tasks.tr("agents.none_available")
             return (head + "\n\n" + tasks.tr("bridge.explicit_reject", label=label, why=why, avail=avail)).strip()
         pref_note = None
-        if pref and not ag and ag_why:   # 偏好的那家接不了这件活：换不换家只问 may_switch_agent（带已批范围的成员在这里拒）
+        if pref and not ag and ag_why:   # 偏好的那家接不了这件活：换不换家只问 may_switch_agent（点名的任务在这里拒；带范围的成员 P1b MR5 起照样许换）
             if no := tasks.may_switch_agent(dict(pm, agent=d["agent"], member=mf.get("member")), why=ag_why): return dispatch_failed(head, no)
             d = dict(d, agent_req="")   # 档案里点过的那家这次也只是偏好：建任务时 agent_req 明写成空，create 不再按成员档案把它绑回点名
             pm.update(agent_first=d["agent"], agent_why=ag_why); pref_note = (tasks.agents.AGENTS[d["agent"]].label, ag_why.rstrip("\u3002"))   # 建任务时 agent_req 明写成空（档案里点过的这次也只是偏好）；建完任务在回执里写明换了谁、为什么

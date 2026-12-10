@@ -119,6 +119,23 @@ class QuotaPause(unittest.TestCase):
         self.t.make_worktree(t); self.assertTrue(os.path.exists(os.path.join(t['worktree'], 'half.txt')), '从分支接着做，不从主干重来')
         self.assertIn('half.txt', t['takeover']); self.tick(); self.assertEqual(self.e.launched, [x])
 
+    def test_switch_refusal_carries_reason_code_and_decision_log(self):
+        """P1b MR5 复审裁定：额度挪任务被同一条换家判定拒绝时，回执、任务记录和决策日志都带 8 枚举里的原因码。"""
+        self.t.T['agents'] = {'zcode': {'cmd': ['/bin/true'], 'repos': [str(self.e.repo)], 'model': 'GLM-5.4'}}
+        self.t.agents.ZCode.ready = lambda s: True
+        no = self.e.task(thing='n', role='开发')['id']   # 没有验证命令：统一换家判定按 CAPABILITY_MISSING 拒
+        self.use(0.96); self.tick()
+        ref = self.t.ref(self.t.load(no))
+        self.b.dispatch(self.e.ev(f'/quota zcode {ref}')); self.e.drain()
+        out = self.e.sent[-1][2]
+        self.assertIn('没换成', out); self.assertIn('CAPABILITY_MISSING', out)
+        x = self.t.load(no)
+        self.assertEqual((x.get('agent') or 'claude', x['status']), ('claude', 'approved'), '没换成：任务照旧等额度')
+        self.assertEqual((x['switch_refusal']['code'], x['switch_refusal']['target_agent']), ('CAPABILITY_MISSING', 'zcode'))
+        rows = [d for d in self.e.decisions() if d.get('kind') == '换智能体被拒' and d.get('task') == ref]
+        self.assertTrue(rows, self.e.decisions())
+        self.assertEqual((rows[-1].get('code'), rows[-1].get('target_agent')), ('CAPABILITY_MISSING', 'zcode'))
+
     def test_runner_parks_not_fails(self):
         """真跑一遍 tasks.run：撞限额退回排队、不写失败事件；暂停着就不开新一轮，提示留着。"""
         x = self.e.task()['id']

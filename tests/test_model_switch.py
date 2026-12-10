@@ -537,7 +537,7 @@ class ExactInput(TT.Base):
 
     def test_legacy_tasks_without_provenance_count_as_system_chosen(self):
         """升级场景：升级前建的任务记录上没有 agent_auto。按“没写来源 = 系统选的”算，交接、换人接手不拦；
-        除非智能体其实是有人定下来的——任务属于带已批权限范围的成员、成员档案上写着别家、主人给这家定过模型。"""
+        除非智能体其实是有人定下来的——主人给这家定过模型（任务属于带已批权限范围的成员，P1b MR5 起不再是理由：权限跟成员走）。"""
         self.ready_agy(); tk = self.t._me(); ctx = self.ctx()
         kw = dict(title='老的', repo=str(self.e.repo), brief='做', verify='true', thing='线', agent='agy', model='gemini-4-neon-medium', effort='high',
                   requester={'channel': 'feishu', 'id': 'u', 'name': '主人', 'owner': True}, origin={'channel': 'feishu'})
@@ -551,8 +551,10 @@ class ExactInput(TT.Base):
         self.assertTrue(pend, '夹具：项目外权限要主人批'); tk.members.approve(tk, pend[-1]['id'], True)
         self.assertTrue(tk.members.scoped(tk.members.get(tk, '有权')) and tk.members.get(tk, '有权').get('approved'), '夹具：这个成员带已批的权限范围')
         scoped = tk.create(**dict(kw, title='带权限的成员', member='有权'))
-        for w in ('已批的项目外权限', '不能跨智能体', '重新走权限批准'): self.assertIn(w, tk.may_switch_agent(scoped), w)   # #163 的措辞
-        self.assertIn('不能跨智能体到 devin', tk.may_switch_agent(scoped, 'devin'), '点名要换去哪一家也说清')
+        self.assertEqual(tk.may_switch_agent(scoped), '', '带已批的权限范围不再是换家的理由（P1b MR5）：权限跟成员走')
+        self.assertEqual(tk.may_switch_agent(scoped, 'devin'), '', '点名换去哪一家也照换')
+        for w in ('已批的项目外权限', '不能跨智能体', '重新走权限批准', '不跨智能体'):
+            self.assertNotIn(w, tk.may_switch_agent(scoped) + tk.may_switch_agent(scoped, 'devin'), w)   # 旧理由不再出现
         self.assertEqual(tk.may_switch_agent(scoped, 'agy'), '', '还是同一家：只换会话，不算换家')
         ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '档案', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, ctx); self.assertTrue(ok, msg)
         self.assertEqual(tk.may_switch_agent(tk.create(**dict(kw, title='成员档案写着别家', member='档案'))), '', '成员档案带出来的不算为这件任务点的：没有已批的项目外权限就照交接链走（#163）')
@@ -576,14 +578,15 @@ class ExactInput(TT.Base):
 
     def test_member_profile_agent_is_a_preference_when_rules_do_not_fit(self):
         """没有已批权限范围的成员，档案里写的智能体只算偏好（第四轮复审）：它装不下规则文件时，派活和触发器照 may_switch_agent 的许换分支把这件活
-        放到别家做，回执写明换了谁、为什么，任务上记下偏好和原因。只有派活时点名的、带已批范围的才拒绝。"""
+        放到别家做，回执写明换了谁、为什么，任务上记下偏好和原因。只有派活时点名的才拒绝（带已批范围 P1b MR5 起不再是理由）。"""
         self.ready_agy(); tk = self.t._me(); ctx = self.ctx()
         ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '目标', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, ctx); self.assertTrue(ok, msg)
         d = tk.members.load(tk); d['members']['目标'].pop('agent_req', None); tk.members.save(tk, d)   # 升级前已有的档案只有 agent，没有后来才补的 agent_req
         M = tk.members; m = M.get(tk, '目标')
         self.assertEqual(M.bound_agent_req(tk, m), '', '档案里只写了 agent、没有已批范围：不合成点名')
         self.assertEqual(M.bound_agent_req(tk, dict(m, agent_req='agy')), 'agy', '建成员、改成员时有人写下的 agent_req 才算档案里点名的')
-        self.assertEqual(M.bound_agent_req(tk, dict(m, perms={})), 'agy', '带范围的成员：它这一家也就是点名')
+        self.assertEqual(M.bound_agent_req(tk, dict(m, perms={}, agent_req='', approved={'read': ['/x']})), '', '带已批范围的成员也不再算点名（P1b MR5）：权限跟成员走，它这一家只是偏好')
+        self.assertEqual(M.bound_agent_req(tk, dict(m, agent_req='agy')), 'agy')
         self.long_project_prompt()
         out = self.b.dispatch_one(self.e.ev('派'), self.t.directive_of({'title': '偏好活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'member': '目标'}))
         made = [x for x in self.t.all_tasks() if x['title'] == '偏好活']
@@ -602,18 +605,28 @@ class ExactInput(TT.Base):
         self.assertIn('派活没成', out); self.assertIn('点名要 Antigravity', out, '派活块自己点名了：还是拒绝')
         self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '点名的活'], [])
 
-    def test_member_with_approved_permissions_is_still_refused(self):
-        """带已批项目外权限的成员：它偏好的那家装不下时，派活和触发器都拒绝，不换家（权限是按它现在这家批的）。"""
+    def test_member_with_approved_permissions_follows_the_member_when_dispatched(self):
+        """带已批项目外权限的成员（P1b MR5）：它偏好的那家装不下时，派活和触发器跟别的成员一样换别家做，已批的读范围原样带着走，
+        不用重新批；只有派活块自己点名的才拒绝。"""
         self.ready_agy(); tk = self.t._me()
         shared = self.e.work / 'shared'; shared.mkdir(exist_ok=True)
         octx = dict(self.ctx(), creator={'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}})
         ok, msg = tk.members.command(tk, 'member', {'do': 'add', 'name': '有权', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测', 'read': str(shared), 'tools': 'Read Bash'}, octx); self.assertTrue(ok, msg)
         pend = [x for x in tk.members.load(tk)['approvals'] if x.get('member') == '有权' and x.get('status') == 'pending']; tk.members.approve(tk, pend[-1]['id'], True)
+        want = tk.members.effective(tk, tk.members.get(tk, '有权'))['read']
         self.long_project_prompt()
         out = self.b.dispatch_one(self.e.ev('派'), self.t.directive_of({'title': '带权的活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'member': '有权'}))
-        self.assertIn('派活没成', out); self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '带权的活'], [], '不建任务')
+        made = [x for x in self.t.all_tasks() if x['title'] == '带权的活']
+        self.assertEqual(len(made), 1, out)
+        sc = json.loads(Path(made[0]['scope']).read_text())
+        self.assertEqual(sc['read'], want, '已批的项目外读逐项相同，不用重新批')
+        self.assertNotIn('派活没成', out); self.assertNotIn('已批的项目外权限', out)
         r = tk.members.fire(tk, tk.members.get(tk, '有权'), '带权的触发', '做', {'channel': 'feishu', 'chat_type': 'p2p'})
-        self.assertFalse(r, '触发器也不开工'); self.assertIn('已批的项目外权限', r.why)
+        self.assertTrue(isinstance(r, dict) and r.get('id'), '触发器也建了任务')
+        self.assertEqual(json.loads(Path(r['scope']).read_text())['read'], want)
+        out = self.b.dispatch_one(self.e.ev('派'), self.t.directive_of({'title': '点名的活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'member': '有权', 'agent': 'agy'}))
+        self.assertIn('派活没成', out); self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '点名的活'], [], '派活块自己点名了：还是拒绝')
+        self.assertEqual(tk.members.pending_ids(tk), [], '没有为同一份读重新审批')
 
     def test_legacy_schedule_whose_rules_do_not_fit_is_not_started(self):
         """老定时任务（没挂在成员身上，归项目主负责人）走 scheduler.fire：定时记录上定的智能体装不下规则文件时不建任务，记“触发器没开工”决策，
@@ -678,8 +691,8 @@ class ExactInput(TT.Base):
         self.assertEqual([d['kind'] for d in self.e.decisions()][-1], '换智能体接手', '/why 看得到为什么换家')
 
     def test_schedule_with_an_approved_scope_is_refused_and_webhook_falls_back(self):
-        """定时任务带着主人批过的工具范围：成员偏好的那家装不下规则文件也不开工（带已批范围的才拒），提醒主人时带真实原因，不再一律说成“没有主负责人”。
-        外部事件没有范围：换了别家照常开工，不用提醒。"""
+        """定时任务带着主人批过的工具范围：成员偏好的那家装不下规则文件就不开工，提醒主人时带真实原因（规则文件太大），
+        不再一律说成“没有主负责人”，也不再带“权限按哪家批”的说法（P1b MR5：带范围不再是拒的理由，拒是因为规则装不下）。外部事件没有范围：换了别家照常开工，不用提醒。"""
         self.ready_agy(); tk = self.t._me()
         ok, msg = self.t.members.command(tk, 'member', {'do': 'add', 'name': '定时员', 'repo': str(self.e.repo), 'agent': 'agy', 'intro': '测', 'objective': '测'}, self.ctx()); self.assertTrue(ok, msg)
         self.long_project_prompt()
@@ -690,7 +703,7 @@ class ExactInput(TT.Base):
         sc = made[-1]; sc['member'] = '定时员'; sch.save(sc); sc['next'] = time.time() - 1; sch.save(sc)
         alerts = sch.tick(tk, now=time.time() + 5)
         self.assertEqual(len(alerts), 1, alerts)
-        self.assertIn('定时任务 proj#S1 到点了，但不能开工：', alerts[0]); self.assertIn('已批的项目外权限', alerts[0]); self.assertIn('超过 agy 的', alerts[0]); self.assertNotIn('主负责人', alerts[0])
+        self.assertIn('定时任务 proj#S1 到点了，但不能开工：', alerts[0]); self.assertNotIn('已批的项目外权限', alerts[0]); self.assertIn('超过 agy 的', alerts[0]); self.assertNotIn('主负责人', alerts[0])
         self.assertEqual([x for x in self.t.all_tasks() if x.get('schedule') == 'proj#S1'], [], '没建任务')
         self.b.WATCH_NOLEAD.clear()
         self.b.watch_fire({'member': '定时员', 'ref': 'proj#W1', 'id': 424242, 'origin': {'channel': 'feishu', 'chat_type': 'p2p'}}, 'gh', {'delivery': 'd-1'}, b'{"text": "hi"}')

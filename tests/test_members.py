@@ -289,16 +289,67 @@ class PermTest(Base):
         self.assertIn(os.path.realpath(out), self.M.effective(self.me, self.M.get(self.me, 'Max'))['read'])
         self.assertIn('已经批过', self.M.approve(self.me, 'm1'))
 
-    def test_switch_to_vendor_agent_voids_approval(self):
+    def test_switch_to_vendor_agent_keeps_approval(self):
+        """P1b MR5 句 1：Claude 下批的项目外读，成员换到 agy 后有效读路径逐项相同，不用重新批；回执照旧提示内容发给哪家。"""
         out = self.shared
         self.add('Max', read=out)
         self.M.approve(self.me, 'm1')
-        self.assertTrue(self.M.effective(self.me, self.M.get(self.me, 'Max'))['read'])
+        before = self.M.effective(self.me, self.M.get(self.me, 'Max'))['read']
+        self.assertTrue(before)
         ok, msg = self.cmd('member', do='set', name='Max', agent='agy')
-        self.assertTrue(ok, msg); self.assertIn('重新批', msg)
+        self.assertTrue(ok, msg)
+        self.assertNotIn('要重新批', msg); self.assertIn('照旧有效', msg); self.assertIn('Google', msg)
         m = self.M.get(self.me, 'Max')
-        self.assertEqual(self.M.effective(self.me, m)['read'], [])
-        self.assertIn('Google', self.notes[-1])   # 审批单写明内容发给哪家
+        self.assertEqual(self.M.effective(self.me, m)['read'], before)
+        self.assertEqual(self.M.approved(self.me, m).get('agent'), 'claude', '批准记录里的 agent 只是当时的审计，留着')
+        self.assertEqual(len([x for x in self.M.load(self.me)['approvals'] if x['status'] == 'approved']), 1, '没有新的待批')
+
+    def test_switch_back_to_claude_keeps_approval_too(self):
+        """P1b MR5 句 2：反向从 agy 换回 Claude 也一样，没有“换 Claude 不失效、换别家失效”的不对称。"""
+        out = self.shared
+        self.add('Rex', read=out, agent='agy')
+        self.M.approve(self.me, 'm1')
+        on_agy = self.M.effective(self.me, self.M.get(self.me, 'Rex'))['read']
+        self.assertTrue(on_agy)
+        ok, msg = self.cmd('member', do='set', name='Rex', agent='claude')
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.M.effective(self.me, self.M.get(self.me, 'Rex'))['read'], on_agy)
+        ok, msg = self.cmd('member', do='set', name='Rex', agent='devin')
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.M.effective(self.me, self.M.get(self.me, 'Rex'))['read'], on_agy)
+        self.assertEqual(self.M.pending_ids(self.me), [], '同一份读没有重新审批')
+
+    def test_pending_request_survives_member_agent_switch(self):
+        """P1b MR5 句 7：申请以后成员换了智能体，待批的申请不作废；批准写入的是成员权限，不带 harness 条件。"""
+        out = self.shared
+        self.add('Max', read=out)
+        self.assertEqual(self.M.pending_ids(self.me), ['m1'])
+        ok, msg = self.cmd('member', do='set', name='Max', agent='agy')
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.M.pending_ids(self.me), ['m1'], '换了智能体，申请还在')
+        msg = self.M.approve(self.me, 'm1')
+        self.assertIn('批了', msg)
+        m = self.M.get(self.me, 'Max')
+        self.assertEqual(self.M.effective(self.me, m)['read'], [os.path.realpath(out)])
+        self.assertNotIn('harness', self.M.approved(self.me, m)); self.assertNotIn('condition', self.M.approved(self.me, m))
+
+    def test_revoked_permission_tightens_live_now_and_fixed_next_task(self):
+        """P1b MR5 句 8（旧语义逐字不变）：主人收回后，正在跑任务的 live 动作/设备下一次调用就收紧；读这种 fixed 的下一个任务才生效。"""
+        act = LiveScopeTest.act.__get__(self)
+        act('x-post'); act('x-other')
+        self.add('Max', read=self.shared, actions='x-post x-other', tools='Read Bash')
+        self.b.perm_decide('p1', 'once')
+        t = self.e.task(member='Max', thing='x')
+        frozen = json.loads(Path(t['scope']).read_text())['read']
+        self.assertIn('跑完了', LiveScopeTest.outbox_act(self, t, 'x-post'))
+        ok, msg = self.cmd('member', do='set', name='Max', actions='x-other', tools='Read')
+        self.assertTrue(ok, msg)
+        with self.assertRaisesRegex(ValueError, '不在.*权限范围'):
+            LiveScopeTest.outbox_act(self, t, 'x-post')   # 正在跑的任务下一次调用就收紧
+        self.assertIn('跑完了', LiveScopeTest.outbox_act(self, t, 'x-other'), '没收回的照用')
+        self.assertIn('下一个任务', msg, '改了的 fixed 说明从下一个任务起算')
+        self.assertEqual(json.loads(Path(t['scope']).read_text())['read'], frozen, '正在跑的这一轮读范围不动')
+        self.assertIn(os.path.realpath(self.shared), self.M.effective(self.me, self.M.get(self.me, 'Max'))['read'])
 
     def test_approved_parent_delegates_without_approval(self):
         out = self.shared
@@ -339,8 +390,6 @@ class PermTest(Base):
         sc = json.loads(Path(t['scope']).read_text())
         self.assertEqual((sc['read'], sc['member']), ([os.path.realpath(out)], 'Max'))
         self.assertEqual(self.t.run_env(t).get('FCB_SCOPE'), t['scope'])   # 聊天派的活也按成员范围拦工具
-        with self.assertRaises(RuntimeError):   # 成员的权限按 Agent 批的：不自动换别的智能体接手
-            self.t.hand_over(t['id'], '模型请求超了', '', '')
         plain = self.e.task(title='普通')
         self.assertFalse(plain.get('scope')); self.assertNotIn('FCB_SCOPE', self.t.run_env(plain))   # 不是成员的照旧
 
@@ -607,35 +656,155 @@ class EnglishLegacyReceiptTest(Base):
 
 
 class HandOverTest(Base):
-    def test_scoped_vendor_member_fails_with_reason_not_lost(self):
-        """带权限的 agy 成员沙箱没搭成：不换别的智能体接手，按失败收、写明原因，上级看得到。"""
-        self.add('Ann', agent='agy', line='L', tools='Read')
-        t = self.e.task(member='Ann', thing='L', agent='agy', agent_first='agy', model='gemini-4-neon-medium', status='running')
-        self.assertTrue(t.get('scope'))
+    """P1b MR5：权限跟成员走，换智能体不清权限。带权限范围的成员任务照样换家，交接时在任务锁里按成员重新冻结同一份范围。"""
+    OLD_WORDING = ('不跨智能体', '重新走权限批准', '按它现在这家批的', '按成员的智能体', 'PERM_AGENT_BOUND')
+
+    def scoped_ann(self, status='failed', name='Ann', **kw):
+        self.add(name, agent='agy', line='L', tools='Read', **kw)
+        return self.e.task(member=name, thing='L', agent='agy', agent_first='agy', model='gemini-4-neon-medium', status=status)
+
+    def read(self, t): return json.loads(Path(t['scope']).read_text())
+
+    def test_scoped_member_task_hands_over_and_refreezes_the_same_scope(self):
+        """句 4：交接后 scope 是非空的新路径、文件在；冻结号变了，profile/caps/read/mcp 和交接前逐项相同；live 动作按成员当前有效范围重算。"""
+        LiveScopeTest.act.__get__(self)('x-post')
+        t = self.scoped_ann(actions='x-post')
+        before, before_t = self.read(t), t
+        self.b.perm_decide('p1', 'once')   # 冻结以后才批下来的动作：交接后的 live 按成员现在的有效范围算
+        prompt = self.t.hand_over(t['id'], '模型请求超了', '', '')
+        t = self.t.load(t['id'])
+        self.assertTrue(prompt)
+        self.assertNotEqual(t.get('agent'), 'agy', '换了家')
+        self.assertTrue(t.get('scope'), 'scope 不是空串')
+        self.assertNotEqual(t['scope'], before_t['scope'], '不是旧文件路径复用')
+        self.assertTrue(os.path.isfile(t['scope']), '新文件存在')
+        after = self.read(t)
+        self.assertNotEqual(after['freeze_id'], before['freeze_id'])
+        self.assertEqual(t.get('scope_freeze'), after['freeze_id'])
+        for k in ('profile', 'caps', 'read', 'mcp', 'caps_catalog', 'scope_version', 'member', 'repo', 'scope_kind'):
+            self.assertEqual(after.get(k), before.get(k), k)
+        want_harness = t.get('agent') if t.get('agent') != 'claude' else None
+        self.assertEqual(after.get('harness'), want_harness, '新文件记的是换过去的那家')
+        live = self.M.effective_scope(self.me, t)
+        self.assertEqual(live['actions'], self.M.effective(self.me, self.M.get(self.me, 'Ann'))['actions'])
+        self.assertEqual(live['actions'], ['x-post'], '交接后才批的动作按成员当前有效范围带上了')
+        self.assertEqual(live['read'], before['read'])
+        self.assertEqual(self.M.effective_scope(self.me, dict(t, scope=before_t['scope']))['actions'], ['x-post'], 'live 只看成员现在，不看哪份快照')
+
+    def test_default_member_task_hands_over_with_a_default_scope(self):
+        """默认成员的默认范围也照换不误：交接后仍带一份默认范围（不是空串），能力面不变。"""
+        self.add('Bo', line='L')
+        t = self.e.task(member='Bo', thing='L', agent='agy', model='gemini-4-neon-medium', status='failed')
+        self.assertEqual(t.get('scope_profile'), 'default')
+        self.t.hand_over(t['id'], '模型请求超了', '', '')
+        t = self.t.load(t['id'])
+        self.assertTrue(t.get('scope')); sc = self.read(t)
+        self.assertEqual((sc.get('profile'), sc.get('caps')), ('default', '*'))
+        self.assertEqual(t.get('scope_profile'), 'default')
+
+    def test_handover_freeze_failure_leaves_task_untouched_and_says_why(self):
+        """句 5：冻结失败时任务不开工、scope 不被清空，失败原因写明是范围冻结失败。"""
+        t = self.scoped_ann()
+        Path(t['scope']).write_text('{broken', encoding='utf-8')
+        with self.assertRaises(RuntimeError) as cm:
+            self.t.hand_over(t['id'], '模型请求超了', '', '')
+        self.assertIn('重新冻结权限范围失败', str(cm.exception))
+        x = self.t.load(t['id'])
+        self.assertEqual((x['agent'], x['scope'], x['status']), (t['agent'], t['scope'], 'failed'))
+        self.assertIn('交接时冻结范围失败', Path(self.t.DECISIONS).read_text(encoding='utf-8'), '决策日志记下原因')
+
+    def test_handover_freeze_failure_goes_back_as_failed_with_the_reason(self):
+        """带范围的 agy 成员沙箱没搭成、范围又冻结不了：不换家开工，按失败收、写明原因，上级看得到。"""
+        t = self.scoped_ann(status='running')
+        Path(t['scope']).write_text('{broken', encoding='utf-8')
         self.t.sandbox = lambda x: None
         self.t.run(t['id'])
-        t = self.t.load(t['id'])
-        self.assertEqual((t['status'], t.get('agent')), ('failed', 'agy'))
-        last = self.t.events(t['id'])[-1]['text']
-        self.assertIn('不能跨智能体', last); self.assertIn('重新走权限批准', last)
+        x = self.t.load(t['id'])
+        self.assertEqual((x['status'], x.get('agent')), ('failed', 'agy'))
+        self.assertEqual(x['scope'], t['scope'], 'scope 没被清空，也没换')
+        last = self.t.events(x['id'])[-1]['text']
+        self.assertIn('重新冻结权限范围失败', last)
 
-    def test_owner_retier_cannot_cross_approved_member_permissions(self):
-        """主人 /model <任务> <智能体> 也不能让带已批权限的成员任务跨智能体；回执说正确做法。"""
-        self.add('Ann', agent='agy', line='L', tools='Read')
-        t = self.e.task(member='Ann', thing='L', agent='agy', agent_first='agy', model='gemini-4-neon-medium', status='failed')
+    def test_owner_retier_crosses_harness_and_keeps_the_frozen_scope(self):
+        """句 1、4 的 /model 这条：主人点名换家，带权限范围的成员任务照样换；范围按成员重新冻结，fixed 不变。"""
+        t = self.scoped_ann()
+        before = self.read(t)
         out = self.t.retier(t['id'], '主人', '主人用 /model 换的', agent='claude')
-        self.assertIn('重新走权限批准', out)
-        self.assertEqual(self.t.load(t['id']).get('agent'), 'agy')
+        self.assertEqual(out, '', out)
+        x = self.t.load(t['id'])
+        self.assertEqual((x.get('agent') or 'claude'), 'claude')
+        self.assertTrue(x['scope']); self.assertNotEqual(x['scope'], t['scope'])
+        after = self.read(x)
+        self.assertNotEqual(after['freeze_id'], before['freeze_id'])
+        for k in ('profile', 'caps', 'read', 'mcp'): self.assertEqual(after.get(k), before.get(k), k)
+        self.assertNotIn('harness', after)
 
-    def test_scoped_member_that_hands_back_failed_is_not_swapped(self):
-        """带权限的成员自己按失败交回：不走换智能体接手那条路（走了会报错，成员写的正文就丢了），原样交回上级（5.0.2）。"""
-        self.add('Ann', agent='agy', line='L', tools='Read')
-        t = self.e.task(member='Ann', thing='L', agent='agy', agent_first='agy', model='gemini-4-neon-medium', status='running')
-        self.assertTrue(t.get('scope'))
-        self.assertFalse(self.t.swap_plan(t, True)[0])
-        plain = self.e.task(title='普通', agent='agy')
-        can, how = self.t.swap_plan(plain, True)
-        self.assertTrue(can); self.assertEqual(how, self.t.hand_over)   # 不是成员的照旧换 Claude
+    def test_switch_refusals_carry_only_the_eight_reason_codes(self):
+        """句 3：交接、超时重跑、/model 被拒时，原因码只属于这 8 个；旧理由和旧文案不再出现。"""
+        t = self.scoped_ann()   # 派活时点名的（任务上记着 agent_auto=False）：系统不许换
+        self.t.update(t['id'], agent_auto=False)
+        with self.assertRaises(RuntimeError) as cm:
+            self.t.hand_over(t['id'], '模型请求超了', '', '')
+        texts = [str(cm.exception)]
+        x = self.t.load(t['id'])
+        self.assertEqual(x['switch_refusal']['code'], 'EXPLICIT_AGENT')
+        self.assertEqual(x['agent'], 'agy'); self.assertEqual(x['scope'], t['scope'])
+        t2 = self.scoped_ann(name='Ari')
+        self.t.update(t2['id'], agent_auto=False)
+        texts.append(self.t.retier(t2['id'], '主人', '主人用 /model 换的', agent='nonsense-agent'))
+        self.assertIn(self.t.load(t2['id'])['switch_refusal']['code'], self.t.SWITCH_REASONS)
+        t3 = self.scoped_ann(name='Amy')
+        texts.append(self.t.retier(t3['id'], '主人', '主人用 /model 换的', agent='claude'))
+        self.assertEqual(texts[-1], '', '点名换家只受“这家是点名的”管，带范围不再是理由')
+        for text in texts:
+            for w in self.OLD_WORDING: self.assertNotIn(w, text)
+        self.assertEqual(len(self.t.SWITCH_REASONS), 8)
+
+    def test_switch_reason_codes_come_from_real_situations(self):
+        """句 3：8 个原因码不是只在枚举里摆着，各在它对应的情形下发出（agents.switch_unfit），拒绝的话里带着原因码。"""
+        ag, me = self.t.agents, self.me
+        def scoped(name, tools, agent='devin', **kw):
+            self.add(name, agent='agy', line='L', tools=tools)
+            kw.setdefault('status', 'failed')
+            return self.e.task(member=name, thing='L-' + name, agent='agy', agent_first='agy', model='gemini-4-neon-medium', **kw)
+        read = scoped('Cap', 'Read LS')   # 范围里有 fs.search.list：Devin 没有列目录的原生工具
+        self.assertEqual(ag.switch_unfit(me, 'devin', read)[0], 'CAPABILITY_MISSING'); self.assertIn('fs.search.list', ag.switch_unfit(me, 'devin', read)[1])
+        self.assertEqual(ag.switch_unfit(me, 'agy', read), ('', ''), '同一家有这个工具：能换')
+        cloud = scoped('Cld', 'Read'); self.t.update(cloud['id'], exec='cloud', forced=True)
+        self.assertEqual(ag.switch_unfit(me, 'devin', self.t.load(cloud['id']))[0], 'CLOUD_SCOPE_UNSUPPORTED')
+        chat = scoped('Chat', 'Read', status='waiting'); self.t.update(chat['id'], chat=True, forced=True)
+        self.assertEqual(ag.switch_unfit(me, 'devin', self.t.load(chat['id'])), ('', ''), '能续接会话的照换')
+        old = dict(ag.AGENTS['devin'].caps); ag.AGENTS['devin'].caps = dict(old, resume=False)
+        try:
+            code, why = ag.switch_unfit(me, 'devin', self.t.load(chat['id']))
+            self.assertEqual(code, 'RESUME_UNSUPPORTED')
+            out = self.t.switch_refused(self.t.load(chat['id']), code, why, 'devin')
+            self.assertIn('RESUME_UNSUPPORTED', out); self.assertEqual(self.t.load(chat['id'])['switch_refusal']['code'], 'RESUME_UNSUPPORTED')
+        finally: ag.AGENTS['devin'].caps = old
+        shell = scoped('Shl', 'Read Bash')   # 带读边界、又要跑 shell；不带搜索能力，免得先撞上 CAPABILITY_MISSING
+        for target in ('agy', 'devin'):
+            with self.subTest(boundary_shell=target):
+                self.assertEqual(ag.switch_unfit(me, target, shell)[0], 'SHELL_BOUNDARY_UNSUPPORTED', '这两家的本机进程不进服务沙箱')
+        read_only = scoped('Shn', 'Read')   # 有读边界、没有 shell：shell 边界不拦
+        for target in ('agy', 'devin'):
+            with self.subTest(boundary_no_shell=target):
+                self.assertEqual(ag.switch_unfit(me, target, read_only), ('', ''))
+        sc = json.loads(Path(shell['scope']).read_text())   # 旧范围形状：有 shell、没有读边界（没有 v2 头，read 也是空），不拦
+        for k in ('scope_version', 'caps_catalog', 'profile', 'caps', 'freeze_id', 'enforce_read'): sc.pop(k, None)
+        Path(shell['scope']).write_text(json.dumps(sc, ensure_ascii=False), encoding='utf-8')
+        for target in ('agy', 'devin'):
+            with self.subTest(no_boundary_shell=target):
+                self.assertEqual(ag.switch_unfit(me, target, self.t.load(shell['id'])), ('', ''))
+        for name, want in (('claude', ''), ('agy', 'SHELL_BOUNDARY_UNSUPPORTED'), ('devin', 'SHELL_BOUNDARY_UNSUPPORTED'), ('pi', ''), ('zcode', '')):
+            with self.subTest(shell_boundary_harness=name):
+                self.assertEqual(bool(ag.shell_boundary_ok(ag.AGENTS[name], {})), bool(want), name)
+        self.assertEqual(ag.switch_unfit(me, 'nobody', shell)[0], 'AGENT_NOT_INSTALLED', '没登记的家：没装')
+
+    def test_scoped_member_that_hands_back_failed_is_swapped(self):
+        """带权限的成员按失败交回：跟别的任务一样走换智能体接手（权限跟成员走），原样换 Claude。"""
+        t = self.scoped_ann(status='running')
+        can, how = self.t.swap_plan(t, True)
+        self.assertTrue(can); self.assertEqual(how, self.t.hand_over)
 
 
 class TokenTest(Base):

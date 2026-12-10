@@ -73,9 +73,11 @@ def set_runtime(layer, who, why, **kv):
     return tk.runtime(layer)
 
 
+
+
 def retier(tid, who, why, agent=None, model=None, effort=None):
     """换一个任务的智能体、模型、思考档。模型和思考档下一轮生效，接着同一个会话；换智能体开新会话，在同一个工作树、分支上接手。
-    返回空串就是办成了，不然是没办成的原因。"""
+    返回空串就是办成了，不然是没办成的原因；换不了的那一次，原因码记在任务的 switch_refusal 和决策日志里（P1b MR5，只取 SWITCH_REASONS）。"""
     t = tk.load(tid)
     if not t: return "没有这个任务"
     if t["status"] not in tk.ACTIVE + ("pending", "failed", "lost", "done"): return f"已经{tk.ended_label(t['status'])}，不用换"
@@ -93,23 +95,24 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
     if new_ag is not None and new_ag != (t.get("agent") or "claude"):
         if t["status"] == "running": return "它正在跑，换智能体要等这一轮结束；模型和思考档可以现在换（下一轮生效）"
         canon, req_err = agents.explicit_agent_error(tk._me(), new_ag, t.get("repo") or t.get("project"))
-        if req_err: return req_err
+        if req_err: return tk.switch_refused(t, tk.agent_refusal_code(tk._me(), new_ag), req_err, new_ag)
         new_ag = canon
-        if block := tk.may_switch_agent(t, new_ag, named=True): return block   # /model 是有人点的下一家：只受权限范围那一条管
-        if new_ag != "claude":   # 边界照派活时的查：谁点名都不放（定时运行、云端……）
-            cls = agents.AGENTS.get(new_ag)
-            info = agents.profile(tk._me(), new_ag, probe=False) if cls else {"usable": False, "conf": {}}
-            conf = info.get("conf") or {}
-            if not cls or not conf: return agents.refusal(info) if info.get("why") else f"没配 {new_ag}"
+        if block := tk.may_switch_agent(t, new_ag): return tk.switch_refused(t, "EXPLICIT_AGENT", block, new_ag)   # /model 换到别家和交接同口径：这家是有人为这件任务点的就不换
+        code, why_not = agents.switch_unfit(tk._me(), new_ag, t)   # 换家只看能力（P1b MR5 的原因码：没装、没选模型、规则装不下、带不上范围、shell 边界、续接……）；Claude 也过同一张表，云端带不上成员范围时不能借它绕开
+        if why_not: return tk.switch_refused(t, code, why_not, new_ag)
+        if new_ag != "claude":
+            info = agents.profile(tk._me(), new_ag, probe=False)
             if model and model != (info.get("model") or ""):
-                return f"模型由主人定：{info.get('label') or new_ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。"
-            why_not = agents.unfit(tk._me(), cls(conf), t, True, t.get("exec"))
-            if why_not: return f"不能换给 {new_ag}：{why_not}"
+                return tk.switch_refused(t, "MODEL_UNAVAILABLE", f"模型由主人定：{info.get('label') or new_ag} 当前用 {info.get('model') or '（没选）'}。要换模型，主人发 /agents default。", new_ag)
+            conf = info.get("conf") or {}
         note = (f"\n[换人接手] 这个任务原来由 {tk.tier_label(t)} 做，{who} 让换成你：{why}。"
                 "分支上已有的提交和没提交的改动都在工作树里，先看 git log、git diff 再动手。\n")
         kv.update(agent="" if new_ag == "claude" else new_ag, agent_req=new_ag, agent_auto=False, session_id=str(uuid.uuid4()), session_started=False, forked_from="", takeover=note)   # 换智能体是有人点的：定下来的
         if new_ag != "claude" and model is None: kv["model"] = ""   # 原来的 Claude 模型名对别的智能体没意义
         if new_ag != "claude" and effort is None and not t.get("effort") and conf.get("effort"): kv["effort"] = str(conf["effort"])   # 这家配了思考档：没明说的按配置跑
+        new_scope, scope_why, fid = tk.refreeze_scope(t, new_ag, "model")   # 换家不清范围：按成员重新冻结同一份，冻结不了就不换
+        if scope_why: return tk.switch_refused(t, "CAPABILITY_MISSING", tk.tr("tasks.model_scope_failed", why=scope_why), new_ag)
+        if new_scope: kv.update(scope=new_scope, scope_freeze=fid)
     if not kv: return "要写换成什么"
     tk.update(tid, forced=True, **kv)
     tk.decide("换模型", task=tk.ref(t), why=f"{who}：{why}；{json.dumps({k: v for k, v in kv.items() if k in ('agent', 'model', 'effort')}, ensure_ascii=False)}"[:300])
@@ -841,8 +844,8 @@ def run(tid):
 
 def swap_plan(cur, boxed):
     """任务按失败交回后还能不能换人再来一次：(能不能, 怎么换)。便宜的智能体只给一次机会，不过就换 Claude；
-    带权限的成员例外：权限是按它的 Agent 批的，不换，它写的原样交回上级（5.0.2：原来走到 hand_over 才报错，成员写的正文丢了）。"""
-    if boxed: return not tk.member_perm_scope(cur), tk.hand_over
+    带权限的成员也换（P1b MR5：权限跟成员走，交接时按成员重新冻结同一份范围，不清、不重批）。"""
+    if boxed: return True, tk.hand_over
     return (cur.get("auto_model") or cur.get("auto_up")) and bool(tk.next_tier(cur)), tk.escalate
 
 
