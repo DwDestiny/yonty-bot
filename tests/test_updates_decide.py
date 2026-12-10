@@ -150,6 +150,18 @@ class UpdatesTest(Base):
         rows = [json.loads(x) for x in (self.e.inst / 'state' / 'decisions.jsonl').read_text(encoding='utf-8').splitlines() if x.strip()]
         self.assertEqual(rows[-1]['kind'], 'Yonty Bot 新版查不到', rows); self.assertIn('RuntimeError: 取不到源码仓库的更新', rows[-1]['why'])
 
+    def test_updates_kick_state_change_beats_the_minute_throttle(self):
+        """更新节拍一分钟一次是空闲降频；状态文件被改写（例如定时拨回 last）时不能被降频吞掉，要立刻补一拍。"""
+        calls = []
+        self.u.tick = lambda *a, **k: calls.append('u')
+        self.b.agent_updates.tick = lambda *a, **k: None
+        th = self.b.updates_kick(); self.assertIsNotNone(th); th.join(20); self.assertFalse(th.is_alive())
+        self.assertEqual(calls, ['u'])
+        self.assertIsNone(self.b.updates_kick(), '状态没变的一分钟内不白起线程')
+        self.u.put(last=0)
+        th = self.b.updates_kick(); self.assertIsNotNone(th, '状态变了不能等下一分钟'); th.join(20); self.assertFalse(th.is_alive())
+        self.assertEqual(calls, ['u', 'u'])
+
     def test_auto_patch_only_reminds_minor_manual_or_after_updates_off(self):
         self.bot('3.3.0'); self.tick(cfg=self.ON)                                        # 不是补丁版
         self.u.put(failed={}); self.bot('3.2.2', manual='先改配置'); self.tick(cfg=self.ON)   # 有人工步骤

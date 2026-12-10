@@ -255,17 +255,32 @@ def auto_upgrade():
     return r
 
 
+def _updates_files_key():
+    """更新两份状态文件的键。每轮只 stat：外部把 last 拨回、/updates 或自动检查改了状态，下一拍立刻补；没变才按一分钟降频。"""
+    out = []
+    for mod in (updates, br.agent_updates):
+        try: st = os.stat(mod.F)
+        except OSError: out.append(None)
+        else: out.append((st.st_ino, st.st_mtime_ns, st.st_size))
+    return tuple(out)
+
+
 def updates_kick():
-    """查更新、装更新在单独线程里，不挡任务检查。本来就是一个分钟级节拍：什么都没到点时不每 5 秒白起一个线程。"""
+    """查更新、装更新在单独线程里，不挡任务检查。本来就是一个分钟级节拍：状态没变时什么都不到点，不每 5 秒白起一个线程；
+    状态文件变了（定时被拨回、开关改过、上一拍记下新版）不等这一分钟，到期检查照样跑。"""
     now = time.time()
-    if now - br.UPD_KICK < 60 or tasks.quota_paused() or not br.upd_run.acquire(blocking=False): return
-    br.UPD_KICK = now
+    key = _updates_files_key()
+    changed = key != br.UPD_FILES_KEY
+    if (now - br.UPD_KICK < 60 and not changed) or tasks.quota_paused() or not br.upd_run.acquire(blocking=False): return
+    br.UPD_KICK, br.UPD_FILES_KEY = now, key
     def go():
         try: updates.tick(dict(br.CFG.get("updates") or {}), br.META, br.idle_now, br.owner_say, br.auto_upgrade, decide=tasks.decide, quiet=br.quiet_now)
         except Exception: br.log.exception("updates tick failed")
         try: br.agent_updates.tick(dict(br.CFG.get("updates") or {}), tasks.T.get("agents"), br.owner_say, tasks.decide, running=br.agents_running, meta=br.META, lang=tasks.LANG)   # 底层 Agent 程序每天查一次、有新版自己换（S8）
         except Exception: br.log.exception("agent versions tick failed")
-        finally: br.upd_run.release()
+        finally:
+            br.UPD_FILES_KEY = _updates_files_key()   # tick 自己记账造成的变化吃掉；别因为上一拍写了状态立刻白补一拍
+            br.upd_run.release()
     return tasks.agents.bg_start("yb-bg-bridge-updates-tick", go)
 
 
