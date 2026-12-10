@@ -467,6 +467,14 @@ class Cmds(Harness):
         self.b.box_expect(tok, bash('python3 tasks.py instruct --task proj#1'))
         p = subprocess.Popen([sys.executable, str(self.e.inst / 'tasks.py'), 'instruct', '--task', 'proj#1'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              text=True, env=self.e.clean_env())
+
+        def cleanup_instruct():
+            if p.poll() is None:
+                p.kill(); p.wait()
+            for f in (p.stdin, p.stdout, p.stderr):
+                if f: f.close()
+
+        self.addCleanup(cleanup_instruct)
         try: p.wait(timeout=20)
         except subprocess.TimeoutExpired: p.kill(); self.fail('卡住了')
         out = json.loads(p.stdout.read().strip().splitlines()[-1]); p.stdin.close(); p.stdout.close()

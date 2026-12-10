@@ -42,6 +42,14 @@ class CancelTest(unittest.TestCase):
             return real(cmd, prompt, env, on_extra)
         self.b.stream_claude = stream
         self.idem = None
+        self.addCleanup(self.stop_active)
+
+    def stop_active(self):
+        for a in list(self.b.ACTIVE.values()):
+            p = a.get('p')
+            if p and p.poll() is None:
+                self.b.kill_tree(p.pid)
+                p.wait()
 
     def say(self, text, **kw):
         ev = self.e.ev(text, **kw)

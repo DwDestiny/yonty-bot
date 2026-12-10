@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -516,6 +517,19 @@ class TaskTest(unittest.TestCase):
                      f'c = subprocess.Popen(["sleep", "120"], start_new_session=True)\nopen({str(pidf)!r}, "w").write(str(c.pid))\n'
                      f'for e in {evs!r}:\n    print(json.dumps(e), flush=True)\n'
                      f'time.sleep({then_sleep})\n')
+
+        def kill_detached_sleep():
+            try: pid = int(pidf.read_text().strip())
+            except (OSError, ValueError): return
+            try: cmdline = Path(f'/proc/{pid}/cmdline').read_bytes()
+            except OSError: return
+            if cmdline != b'sleep\x00120\x00': return
+            try:
+                if os.getpgid(pid) == pid: os.killpg(pid, signal.SIGKILL)
+                else: os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError): pass
+
+        self.addCleanup(kill_detached_sleep)
         return [sys.executable, str(p)], pidf
 
     @staticmethod
@@ -2289,8 +2303,29 @@ class AttachIdentityTest(OC.Harness):
             tok = env.get('FCB_BOX')
             self.b.grant(os.getpid(), {'key': 'x', 'box': tok})
             with open(out, 'w') as fh:
-                subprocess.Popen(['setsid', sys.executable, str(self.e.inst / 'tasks.py'), 'attach', n], env=self.e.clean_env(),
-                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+                launcher = subprocess.Popen(['setsid', sys.executable, str(self.e.inst / 'tasks.py'), 'attach', n], env=self.e.clean_env(),
+                                            stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+
+            def stop_launcher():
+                if launcher.poll() is None:
+                    launcher.kill(); launcher.wait()
+
+            self.addCleanup(stop_launcher)
+
+            def stop_detached():
+                exe = os.fsencode(str(self.e.inst / 'tasks.py'))
+                for name in os.listdir('/proc') if os.path.isdir('/proc') else []:
+                    if not name.isdigit(): continue
+                    try: parts = (Path('/proc') / name / 'cmdline').read_bytes().split(b'\0')
+                    except OSError: continue
+                    if exe not in parts or b'attach' not in parts: continue
+                    pid = int(name)
+                    try:
+                        if os.getpgid(pid) == pid: os.killpg(pid, signal.SIGKILL)
+                        else: os.kill(pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError, OSError): pass
+
+            self.addCleanup(stop_detached)
             for _ in range(40):
                 time.sleep(0.1)
                 if out.read_text().strip(): break

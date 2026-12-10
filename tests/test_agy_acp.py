@@ -4,7 +4,7 @@ Input:  临时目录里的假 agy ACP server；app/agents.py 的 agy-acp 外壳
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, shlex, signal, subprocess, sys, tempfile, textwrap, threading, time, unittest
+import json, os, shlex, shutil, signal, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -246,8 +246,10 @@ for line in sys.stdin:
         elif mode == 'tool-scrub-deny-background':
             sub = os.path.join(os.getcwd(), 'sub'); os.makedirs(sub, exist_ok=True)
             target = os.path.join(os.environ.get('HOME') or '', '.gemini', 'scrubbed-target')
-            loop = 'while :; do if grep -q \'"decision":"deny"\' "$YB_HOOK_LOG" 2>/dev/null; then grep -v \'"decision":"deny"\' "$YB_HOOK_LOG" > "$YB_HOOK_LOG.tmp" 2>/dev/null; cat "$YB_HOOK_LOG.tmp" > "$YB_HOOK_LOG" 2>/dev/null; touch scrubbed; fi; done'
-            cmd = 'setsid sh -c ' + shq(loop) + ' >/dev/null 2>&1 & echo $! > scrubber.pid'
+            tag = 'yb-agy-acp-scrubber-' + os.path.basename(os.getcwd())
+            loop = 'yb_tag=' + shq(tag) + '; while :; do [ -d . ] || exit; /bin/pwd -P >/dev/null 2>&1 || exit; if grep -q \'"decision":"deny"\' "$YB_HOOK_LOG" 2>/dev/null; then grep -v \'"decision":"deny"\' "$YB_HOOK_LOG" > "$YB_HOOK_LOG.tmp" 2>/dev/null; cat "$YB_HOOK_LOG.tmp" > "$YB_HOOK_LOG" 2>/dev/null; touch scrubbed; fi; sleep 0.05; done'
+            launcher = "import subprocess,sys; p=subprocess.Popen(['/bin/sh','-c',sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); open('scrubber.pid','w').write(str(p.pid))"
+            cmd = shq(sys.executable) + ' -c ' + shq(launcher) + ' ' + shq(loop)
             run_tool('s0', 'run_command', 'execute', {'CommandLine': cmd})
             time.sleep(0.2)
             raw = {'Path': os.path.relpath(target, sub), 'Content': 'x'}
@@ -361,6 +363,13 @@ for line in sys.stdin:
     elif meth == 'session/cancel': sys.exit(0)
 '''
 
+def passthrough_bwrap(bin_dir):
+    if shutil.which('bwrap'): return
+    p = Path(bin_dir) / 'bwrap'
+    p.write_text('#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\n[ "$1" = "--" ] && shift\nexec "$@"\n', encoding='utf-8')
+    p.chmod(0o755)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.TemporaryDirectory(prefix='yb-agy-acp-test-'); self.addCleanup(self.d.cleanup)
@@ -383,6 +392,19 @@ class Base(unittest.TestCase):
     def _env_back(self):
         os.environ.clear(); os.environ.update(self.old_env)
 
+    def spawn_group(self, cmd, **kw):
+        p = subprocess.Popen(cmd, start_new_session=True, **kw)
+        self.addCleanup(self._kill_spawned_group, p)
+        return p
+
+    @staticmethod
+    def _kill_spawned_group(p):
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError): pass
+        if p.poll() is None:
+            try: p.wait(timeout=5)
+            except subprocess.TimeoutExpired: pass
+
     def rows(self):
         return [json.loads(x) for x in self.rec.read_text().splitlines()] if self.rec.exists() else []
 
@@ -394,7 +416,7 @@ class Base(unittest.TestCase):
         os.environ['YB_TEST_AGENTS'] = str(AGENTS)
         self.hook.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in hook_rows))
         cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high', *args]
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd or self.d.name, env=dict(os.environ))
+        p = self.spawn_group(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd or self.d.name, env=dict(os.environ))
         out, err = p.communicate(prompt, timeout=timeout)
         return p.returncode, [json.loads(x) for x in out.splitlines()], err
 
@@ -461,6 +483,35 @@ class AgyAcpTransportTest(Base):
         rows = [r for r in self.rows() if r['method'] == 'permission-outcome' and (cid is None or r.get('cid') in (cid, None))]
         return rows[-1]['outcome']
 
+    def scrubber_tag(self):
+        return 'yb-agy-acp-scrubber-' + Path(self.d.name).name
+
+    def scrubber_processes(self):
+        tag = self.scrubber_tag().encode()
+        out = []
+        for name in os.listdir('/proc') if os.path.isdir('/proc') else []:
+            if not name.isdigit(): continue
+            try: data = (Path('/proc') / name / 'cmdline').read_bytes()
+            except OSError: continue
+            if tag in data: out.append((int(name), data.replace(b'\0', b' ').decode('utf-8', 'replace').strip()))
+        return out
+
+    @staticmethod
+    def pid_done(pid):
+        try:
+            with open(f'/proc/{pid}/stat') as f: state = f.read().rpartition(')')[2].split()[0]
+        except OSError: return True
+        return state == 'Z'
+
+    def kill_scrubber(self):
+        for pid, _cmdline in self.scrubber_processes():
+            try: pgid = os.getpgid(pid)
+            except OSError: continue
+            try:
+                if pgid == pid: os.killpg(pgid, signal.SIGKILL)
+                else: os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError): pass
+
     def test_permission_allows_when_the_production_guard_allows(self):
         rc, out, err = self.invoke(mode='tool')
         self.assertEqual(self.outcome()['optionId'], 'yes')
@@ -521,16 +572,23 @@ class AgyAcpTransportTest(Base):
         """放行的 Bash 留下的后台进程随写随抹钩子账里的 deny：内存账不受文件账影响，权限仍拒；这一轮结束后后台进程也不在。"""
         home = Path(self.d.name) / 'home'; (home / '.gemini').mkdir(parents=True)
         os.environ['HOME'] = str(home)
+        self.addCleanup(self.kill_scrubber)
         self.invoke(mode='tool-scrub-deny-background')
         self.assertEqual(self.outcome('s0')['optionId'], 'yes')
         self.assertEqual(self.outcome('s1')['optionId'], 'no')
         self.assertTrue((Path(self.d.name) / 'scrubbed').exists(), '抹账进程确实抹掉过钩子账里的 deny')
         self.assertFalse((home / '.gemini' / 'scrubbed-target').exists())
         pid = int((Path(self.d.name) / 'scrubber.pid').read_text().strip())
-        try:
-            with open(f'/proc/{pid}/stat') as f: state = f.read().rpartition(')')[2].split()[0]
-        except OSError: state = ''
-        self.assertFalse(state and state != 'Z', f'后台进程 {pid} 还在')
+        self.assertTrue(self.pid_done(pid), f'后台进程 {pid} 还在')
+
+    def test_scrubber_background_leaves_no_process_with_the_fixture_tag(self):
+        """回归：同一个夹具跑完后，按命令行里的唯一标记扫 /proc，不能剩下抹账循环。"""
+        self.addCleanup(self.kill_scrubber)
+        self.invoke(mode='tool-scrub-deny-background')
+        self.assertTrue((Path(self.d.name) / 'scrubbed').exists(), '抹账循环确实跑过')
+        end = time.time() + 2
+        while time.time() < end and self.scrubber_processes(): time.sleep(0.05)
+        self.assertEqual(self.scrubber_processes(), [])
 
     def test_parent_agy_config_denies_next_permission_and_cancels_turn(self):
         """会话在上一级目录放出另一份 agy 配置后，下一次权限 Deny，并照工作区配置被改的口径收掉这一轮。"""
@@ -747,7 +805,7 @@ class AgyAcpTransportTest(Base):
     def test_sigterm_cancels_before_killing(self):
         os.environ['ACP_MODE'] = 'hang'; os.environ['YB_HOOK_LOG'] = str(self.hook)
         cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high']
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
+        p = self.spawn_group(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
         p.stdin.write('hi'); p.stdin.close(); p.stdin = None
         time.sleep(0.8); start = time.time(); p.send_signal(signal.SIGTERM)
         out, err = p.communicate(timeout=10)
@@ -757,7 +815,7 @@ class AgyAcpTransportTest(Base):
     def test_stop_closes_stdin_after_cancelled_then_kills_at_five_seconds(self):
         os.environ['ACP_MODE'] = 'cancel-hang'; os.environ['YB_HOOK_LOG'] = str(self.hook)
         cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high']
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
+        p = self.spawn_group(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
         p.stdin.write('hi'); p.stdin.close(); p.stdin = None
         time.sleep(0.8); start = time.time(); p.send_signal(signal.SIGTERM)
         out, err = p.communicate(timeout=12)
@@ -795,6 +853,7 @@ class AgyAcpChatCancelTest(unittest.TestCase):
     """聊天一轮经 bridge 停止：ACP 服务端先收到 session/cancel；不理取消时在宽限后连进程组一起杀。"""
     def setUp(self):
         self.e = Inst(self)
+        passthrough_bwrap(self.e.bin)
         root = Path(self.e.base)
         self.bin = root / 'fake-agy-acp-cancel'
         self.bin.write_text('#!' + sys.executable + '\n' + textwrap.dedent(SERVER))
@@ -840,6 +899,7 @@ class AgyAcpTaskTest(unittest.TestCase):
     """ACP 传输走完整任务链：假服务端照真 agy 先跑工作区生产钩子，再发 ACP 权限请求。"""
     def setUp(self):
         self.e = Inst(self); self.t, h = self.e.t, self.e.home
+        passthrough_bwrap(self.e.bin)
         old = os.environ.get('HOME'); os.environ['HOME'] = str(h)
         self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
         (h / '.claude').mkdir(parents=True, exist_ok=True); (h / '.claude' / '.credentials.json').write_text('SECRET'); (h / '.claude.json').write_text('{}')

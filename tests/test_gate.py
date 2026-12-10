@@ -8,6 +8,7 @@ from unittest import mock
 import importlib.util
 import json
 import os
+import signal
 import sys
 import tempfile
 import threading
@@ -36,7 +37,15 @@ class GateRunTest(unittest.TestCase):
         d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup); self.d = d.name; self.log = self.d + '/g.log'
 
     def go(self, cmd, soft=60, ctl=lambda: None, ask=lambda *a: None, **kw):
-        return gate.run(cmd, [], self.d, dict(os.environ), self.log, kw.pop('mark', f'x{os.getpid()}-{time.time()}'), soft, ask, ctl, poll_s=0.1, **kw)
+        mark = kw.pop('mark', f'x{os.getpid()}-{time.time()}')
+        self.addCleanup(self.kill_family, mark)
+        return gate.run(cmd, [], self.d, dict(os.environ), self.log, mark, soft, ask, ctl, poll_s=0.1, **kw)
+
+    @staticmethod
+    def kill_family(mark):
+        for pid in gate.family(mark):
+            try: os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError): pass
 
     def test_output_is_clean_and_complete(self):
         r = self.go('echo out; echo err >&2; cd / && pwd')
