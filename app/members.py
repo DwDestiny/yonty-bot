@@ -2370,7 +2370,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     mid = ev.get("message_id")
     idem = idem or (f"im-{mid}" if mid and kind == "指令" else "")
     files = [f for f in (ev.get("files") or []) if f]
-    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
+    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key", "feishu_app") if ev.get(k)}
     if origin.get("chat_id") or origin.get("key"): origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)
     else: origin = dict(tk.owner_home(), via="member" if ev.get("sender_name") else "service")   # 没有来源聊天（下级的汇报、成员的投递、服务自己的话）：回报去处是主人私聊；via 标明不是主人在这个聊天里说的（派活人不带主人身份）
     req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}

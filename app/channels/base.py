@@ -19,7 +19,7 @@ MESSAGE_REQUIRED = (
 )
 MESSAGE_OPTIONAL = (
     "sender_name", "files", "quoted", "mentions", "thread_id", "root_id", "reply_to", "parent_id",
-    "reply_chat", "relay", "compact", "deliver", "task", "event", "ftask", "no_route", "idem", "resumed", "proj",
+    "reply_chat", "relay", "compact", "deliver", "task", "event", "ftask", "no_route", "idem", "resumed", "proj", "feishu_app",
 )
 CLICK_REQUIRED = ("event_id", "operator_id", "chat_id", "message_id", "action_value")
 IDENTITY_REQUIRED = ("channel", "id", "name", "owner")

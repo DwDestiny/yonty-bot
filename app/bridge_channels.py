@@ -11,8 +11,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_call", "feishu_gateway_lark", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
-
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -174,6 +173,18 @@ def feishu_gateway_default_app():
     return ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("default_app") or ("main" if "main" in names else (names[0] if names else "")))
 
 
+
+def feishu_app_bot_id(app):
+    """这个飞书应用的机器人 open_id。主应用用实例顶层 bot_open_id；别的应用可在 apps 里写 bot_open_id（没写时调用方只能按“有 @”宽判）。"""
+    app = str(app or "")
+    if not app or app == br.feishu_gateway_default_app(): return br.BOT_OPEN_ID
+    entries = ((br.CHANNELS.get("feishu") or {}).get("apps") or [])
+    if isinstance(entries, dict): entries = [entries]
+    for x in entries:
+        if isinstance(x, dict) and x.get("name") == app: return str(x.get("bot_open_id") or "")
+    return ""
+
+
 def feishu_gateway_call(cmd, timeout=15):
     """给共享网关发一条命令并等结果。返回 (ok, data, error)；进程不在/写不进去是 (False, None, 'not-running')。"""
     if br.feishu_transport() != "gateway" or not br.feishu_gateway_running(): return False, None, "not-running"
@@ -183,7 +194,7 @@ def feishu_gateway_call(cmd, timeout=15):
         gid = "py-" + str(seq)
         br.feishu_gw_pending[gid] = time.time()
     cmd = dict(cmd, id=gid)
-    cmd.setdefault("app", feishu_gateway_default_app())
+    cmd.setdefault("app", br.feishu_gateway_default_app())
     try:
         with br.feishu_gw_cond:
             p = br.feishu_gw_proc

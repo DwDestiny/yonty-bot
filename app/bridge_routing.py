@@ -9,8 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
-
+__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_bound_member", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -230,6 +229,7 @@ def member_info(ev):
     return {"message_id": ev.get("message_id"), "channel": br.channels.name_in(ev), "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
             "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id"), "key": br.session_key(ev), "sender_id": ev.get("sender_id", ""),
             "sender_name": br.OWNER_NAME if own else br.sender_name(ev.get("sender_id", "")), "owner": own and ev.get("chat_type") == "p2p",
+            "feishu_app": ev.get("feishu_app") or "",
             "files": ev.get("files") or [], "file_notes": list(ev.get("file_notes") or [])}   # 附件没取到、超了上限的说明：跟 files 一起走，deliver 写进原话下面
 
 
@@ -278,12 +278,21 @@ def member_turn(ev, name):
     br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句原本要直达 {shown}，没送到：{msg}。\n{ev.get('content') or ''}"))
 
 
+def feishu_bound_member(ev):
+    """这条飞书事件落在哪个成员自己的机器人应用上：主应用/没写应用不给成员；次要应用按成员档案的 feishu_app 反查在岗成员。"""
+    if br.channels.name_in(ev) != br.channels.FEISHU: return ""
+    app = str(ev.get("feishu_app") or "")
+    if not app or app == br.feishu_gateway_default_app(): return ""
+    return tasks.members.feishu_app_member(tasks._me(), app)
+
+
 def route(ev):
-    """一条人发的消息交给谁：引用回复和编号回复直接回给发送方；成员名开头、对话中、绑定的群直达成员（5.0）；其余主控。"""
+    """一条人发的消息交给谁：引用回复和编号回复直接回给发送方；成员自己的飞书机器人、成员名开头、对话中、绑定的群直达成员（5.0）；其余主控。"""
     if ev.get("no_route"): return None
     text, key = br.plain(ev), br.session_key(ev)
     br.owner_welcome(ev)   # 第一次私聊的固定欢迎在入口分发处发；欢迎不改写这句的去向
     if text.startswith("/"): return None
+    if bm := br.feishu_bound_member(ev): return ("member", bm)   # 主人私聊成员自己的机器人、在群里 @它：等同直接对这个成员说
     if br.FOLLOW_RE.match(text) and not (br.is_owner(ev) and br.member_prefix(ev)): return None   # 主人点了成员的（“成员名：订单号#123 …”这种外部编号紧贴前缀的也算）成员名前缀先认，不让开头的编号形状把它抢给主控（主幕僚裁定，MR3 复审后 1）；解析得到的句中编号由下面的 mid_task 接
     rec = br.quoted_rec(ev)
     if rec and br.can_answer(ev, rec): return ("answer", rec["id"])   # 别人引用回复审批请求：不算回答，按普通消息交给主控

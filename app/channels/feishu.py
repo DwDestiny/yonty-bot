@@ -165,6 +165,16 @@ class FeishuChannel(Channel):
         fn = getattr(self.host, "feishu_gateway_available", None)
         return bool(fn and fn())
 
+
+    def addressed_to_bot(self, msg):
+        """主应用照旧认实例的 bot_open_id；绑给成员的次要应用按它自己的 bot_open_id 认 @。次要应用没配 bot_open_id 时，群里只要有 @ 先算对它说的（多机器人同群要配齐，免得当旁听）。"""
+        if super().addressed_to_bot(msg): return True
+        app = msg.get("feishu_app") or ""
+        if msg.get("chat_type") == "p2p" or not app or not self.host.tasks.members.feishu_app_member(self.host.tasks._me(), app): return False
+        bot = self.host.feishu_app_bot_id(app)
+        ms = msg.get("mentions") or []
+        return any((m or {}).get("id") == bot for m in ms) if bot else bool(ms)
+
     def more_loops(self):
         """开了飞书任务（feishu_tasks）再收任务事件；排在各渠道的收消息线程之后。"""
         host = self.host
@@ -687,7 +697,7 @@ class FeishuChannel(Channel):
         cmd = v.get("cmd")
         if cmd in MENU and chat:
             if not ch.chat_is_private(chat): return   # 菜单卡片只发在私聊里；群里照旧 @我 打字
-            self.host.dispatch({"channel": ch.name, "chat_id": chat, "chat_type": "p2p", "message_id": "card-" + (ev.get("event_id") or secrets.token_hex(6)),
+            self.host.dispatch({"channel": ch.name, "feishu_app": ev.get("feishu_app") or "", "chat_id": chat, "chat_type": "p2p", "message_id": "card-" + (ev.get("event_id") or secrets.token_hex(6)),
                                 "reply_chat": chat,
                                 "message_type": "text", "content": cmd, "create_time": str(int(time.time() * 1000)), "sender_id": who, "sender_type": "user"})
 
