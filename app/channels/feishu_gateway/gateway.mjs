@@ -306,10 +306,11 @@ async function sendMessage(app, cmd) {
   }), '发送消息');
   const m = res?.data || {};
   remember(app.name, m.chat_id || receiveId, {
+    ...m,
     direction: 'out',
     message_id: m.message_id,
     chat_id: m.chat_id || receiveId,
-    create_time: String(Date.now()),
+    create_time: String(m.create_time || Date.now()),
     msg_type: cmd.msg_type || 'text',
     content: contentOf(cmd),
   });
@@ -330,10 +331,11 @@ async function replyMessage(app, cmd) {
   const m = res?.data || {};
   const container = memoryContainerFor(app.name, cmd.message_id) || cmd.chat_id || m.chat_id;
   remember(app.name, container, {
+    ...m,
     direction: 'out',
     message_id: m.message_id,
     chat_id: m.chat_id || cmd.chat_id,
-    create_time: String(Date.now()),
+    create_time: String(m.create_time || Date.now()),
     msg_type: cmd.msg_type || 'text',
     content: contentOf(cmd),
     reply_to: cmd.message_id,
@@ -396,10 +398,11 @@ async function streamStart(app, cmd) {
     sequence: 0,
   });
   remember(app.name, memoryContainerFor(app.name, cmd.message_id || '') || sent?.data?.chat_id || receiveId, {
+    ...(sent?.data || {}),
     direction: 'out',
     message_id: messageId,
     chat_id: sent?.data?.chat_id || receiveId,
-    create_time: String(Date.now()),
+    create_time: String(sent?.data?.create_time || Date.now()),
     msg_type: 'interactive',
     content: cardContent,
     stream_id: streamId,
