@@ -419,7 +419,7 @@ class ShellRewrite(MR6):
 
 
 class AgyAcpBoundary(MR6):
-    """MR6 句 4、5，以及 MR6 作者第一轮后裁定：ACP 靠预检失败关闭；stream-json/Devin 能守边界后五家都能接。"""
+    """MR6 句 4、5，以及 MR6 审查后裁定 4：agy 配 ACP 时带读边界又给 shell 的任务开工前拒（不靠 --help 预检）；显式 stream-json、Devin 能守边界后五家都能接。"""
 
     def break_agy_stream_json(self):
         p = self.fdir / "agy"
@@ -432,16 +432,37 @@ class AgyAcpBoundary(MR6):
         p.chmod(0o755)
         self.addCleanup(lambda: (p.write_text(original, encoding="utf-8"), p.chmod(0o755)))
 
-    def test_agy_acp_shell_scope_uses_stream_json_after_successful_precheck(self):
-        self.configure_harnesses(agy_transport="acp")
+    def test_agy_acp_shell_scope_is_refused_before_start_whatever_help_advertises(self):
+        """MR6 审查后裁定 4（以它为准，取代“先做 stream-json 预检”）：--help 写得再全也不证明 stream-json 真能硬执行。
+        agy 配的是 ACP 就是没有显式配成 stream-json：带读边界又给 shell 的任务一律开工前按 SHELL_BOUNDARY_UNSUPPORTED 拒；
+        不改走 stream-json、不交改写箱、不起任何 agy 进程（--help 探测、stream-json 试跑、任务进程都不行）。"""
+        for label, break_stream in (("help 广告全部 stream-json 参数", False), ("help 缺 stream-json 参数", True)):
+            with self.subTest(acp_help=label):
+                if break_stream: self.break_agy_stream_json()
+                self.configure_harnesses(agy_transport="acp")
+                _member, t, _approved, _shell = self.exec_member_task("agy", readonly=False)
+                rec0 = len(self.fake_calls("agy"))
+                code, why = self.t.agents.switch_unfit(self.t._me(), "agy", t)
+                self.assertEqual(code, "SHELL_BOUNDARY_UNSUPPORTED", "机器可读原因码要在第一个返回值里；人话是第二个：" + why)
+                gate, cur, sbox = self.t.shell_boundary_gate(self.t.load(t["id"]))   # 同开工那一轮（主幕僚裁定 MR6 验收后第 1 条）
+                self.assertIn("SHELL_BOUNDARY_UNSUPPORTED", gate, "开工闸门在起进程前拒：" + gate)
+                self.assertIsNone(sbox, "被拒的任务不交改写箱")
+                self.assertNotIn("agy_transport", cur, "不按 --help 预检把任务记录改成 stream-json")
+                ag = self.t.agent_of(cur)
+                env = dict(self.t.run_env(cur), **ag.env(self.t._me(), cur))
+                self.assertFalse(str(env.get("YB_SHELL_BOX") or "").strip(), "被拒的任务这一轮的钩子拿不到改写箱")
+                self.assertEqual(self.fake_calls("agy")[rec0:], [], "没有显式配成 stream-json 就不做预检：不能有任何 agy 进程启动记录：" + repr(self.fake_calls("agy")[rec0:]))
+
+    def test_agy_explicit_stream_json_shell_scope_launches_stream_json_with_rewrite_box(self):
+        """裁定 4 的另一半：显式配成 stream-json 的 agy 照接带读边界又给 shell 的任务，启动面是 stream-json（不走 ACP 外壳），
+        这一轮的钩子拿到服务给的改写箱。原 test_agy_acp_shell_scope_uses_stream_json_after_successful_precheck 的启动面断言搬到这里。"""
+        self.configure_harnesses(agy_transport="stream-json")
         _member, t, _approved, _shell = self.exec_member_task("agy", readonly=False)
         code, why = self.t.agents.switch_unfit(self.t._me(), "agy", t)
-        self.assertEqual((code, why), ("", ""), "stream-json 预检可用时，agy ACP 的带读边界 shell 任务不应在换家能力判定处被拒")
-        # 主幕僚裁定（MR6 验收后第 1 条）：ACP 转 stream-json 是开工闸门做的事，这条照开工那一轮走 shell_boundary_gate
+        self.assertEqual((code, why), ("", ""), "显式配成 stream-json 的 agy 能守 shell 边界，带读边界的 shell 任务要能接")
         gate, cur, sbox = self.t.shell_boundary_gate(self.t.load(t["id"]))
-        self.assertEqual(gate, "", "stream-json 预检可用时，带读边界的 shell 任务要过开工闸门\n" + gate)
-        self.assertTrue(sbox, "预检过了闸门要交出这一轮的改写箱")
-        self.assertEqual(cur.get("agy_transport"), "stream-json", "预检通过的任务记录使用 stream-json")
+        self.assertEqual(gate, "", "显式 stream-json 要过开工闸门\n" + gate)
+        self.assertTrue(sbox, "过了闸门要交出这一轮的改写箱")
         wtgit = Path(cur["worktree"])
         if not (wtgit / ".git").exists():
             r = subprocess.run(["git", "init", "-q", str(wtgit)], capture_output=True, text=True)
@@ -451,28 +472,17 @@ class AgyAcpBoundary(MR6):
         cmd, stdin = ag.command(self.t._me(), cur, "做", False, "", box)
         self.assertTrue(cmd, "启动 argv 不能为空")
         self.assertEqual(os.path.realpath(cmd[0]), os.path.realpath(str(self.fdir / "agy")),
-                         "预检通过后这一轮必须直接使用 stream-json 的 agy 启动面，不能继续走 ACP 外壳：" + repr(cmd[:5]))
+                         "显式 stream-json 的这一轮直接用 stream-json 的 agy 启动面，不走 ACP 外壳：" + repr(cmd[:5]))
         self.assertIn("--input-format", cmd)
         self.assertIn("stream-json", cmd)
         rec0 = len(self.fake_calls("agy"))
         env = dict(self.t.run_env(cur), **ag.env(self.t._me(), cur))
         env.update(self.t.shell_box_env(cur, sbox))   # 同开工那一轮：改写箱交给这一轮的钩子
-        self.assertTrue(str(env.get("YB_SHELL_BOX") or "").strip(), "预检过了闸门，这一轮的钩子要拿到服务给的改写箱")
+        self.assertTrue(str(env.get("YB_SHELL_BOX") or "").strip(), "过了闸门，这一轮的钩子要拿到服务给的改写箱")
         subprocess.run(cmd, input=stdin or "", capture_output=True, text=True, cwd=cur["worktree"], env=env, timeout=20)
         rows = self.fake_calls("agy")[rec0:]
         self.assertTrue(any("--input-format" in r.get("argv", []) and "stream-json" in r.get("argv", []) for r in rows),
                         "假 agy 的任务进程启动记录里要看到 stream-json：" + repr(rows))
-
-    def test_agy_acp_shell_scope_fails_before_start_when_precheck_fails(self):
-        self.break_agy_stream_json()
-        self.configure_harnesses(agy_transport="acp")
-        _member, t, _approved, _shell = self.exec_member_task("agy", readonly=False)
-        rec0 = len(self.fake_calls("agy"))
-        code, why = self.t.agents.switch_unfit(self.t._me(), "agy", t)
-        self.assertEqual(code, "SHELL_BOUNDARY_UNSUPPORTED", "机器可读原因码要在第一个返回值里；人话是第二个：" + why)
-        rows = self.fake_calls("agy")[rec0:]
-        self.assertFalse(any("做" in " ".join(r.get("argv", [])) or "-p" in r.get("argv", []) for r in rows),
-                         "预检失败时不能有 harness 任务进程启动记录：" + repr(rows))
 
     def test_agy_acp_readonly_scope_is_accepted_and_structured_verdicts_unchanged(self):
         self.configure_harnesses(agy_transport="acp")
