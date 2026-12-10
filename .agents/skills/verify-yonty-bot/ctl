@@ -384,12 +384,18 @@ def serve(run):
                     ver = f.read().strip()
             except OSError:
                 pass
-            fake_bin = os.environ.get('PATH', '').split(os.pathsep)[0]
-            root = os.path.realpath(str(e.base)) + os.sep
-            claude = shutil.which('claude') or ''
-            fake_ok = os.path.realpath(fake_bin).startswith(root) and os.path.realpath(claude).startswith(root)
+            base = os.path.realpath(str(e.base)) + os.sep
+            owned = []
+            for d in os.environ.get('PATH', '').split(os.pathsep):
+                real = os.path.realpath(d)
+                if not real.startswith(base): break
+                owned.append(d)
+            names = ('claude', 'lark-cli', 'wecom-cli', 'systemd-run', 'systemctl', 'journalctl')
+            found = {n: any(os.path.exists(os.path.join(d, n)) for d in owned) for n in names}
+            fake_ok = bool(owned) and all(found.values())
+            fake_bin = os.pathsep.join(owned)
             return {'pid': os.getpid(), 'instance': str(e.inst), 'home': str(e.home), 'repo': str(e.repo),
-                    'fake_bin': fake_bin, 'fake_ok': fake_ok, 'version': ver,
+                    'fake_bin': fake_bin, 'fake_ok': fake_ok, 'fake_commands': found, 'version': ver,
                     'config_off': cfg_off, 'sent': len(e.sent)}
         if cmd == 'say':
             before, st_before = len(e.sent), len(e.streams)
