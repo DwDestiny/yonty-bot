@@ -56,16 +56,139 @@ def no_event_consume():
         except Exception: pass
     return "Bot rule: lark-cli event consume is managed by the bot; use the bot messaging capability instead."
 
-for seg in re.split(r"\|\||&&|[|;\n]", cmd):
+def _lex_shell(text):
+    """shell 文本切成词和运算符：引号里的 |、;、空白不当分隔符；反斜杠换行先接起来。只取词形，不求值。"""
+    toks, buf, quote, started, i = [], [], "", False, 0
+
+    def flush():
+        nonlocal buf, started
+        if started or buf:
+            toks.append(("w", "".join(buf)))
+        buf, started = [], False
+
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            if c == "'": quote = ""
+            else: buf.append(c)
+            i += 1; continue
+        if quote == '"':
+            if c == '"': quote = ""; i += 1; continue
+            if c == "\\" and i + 1 < len(text) and text[i + 1] in '\\"$`\n':
+                if text[i + 1] != "\n": buf.append(text[i + 1])
+                i += 2; continue
+            buf.append(c); i += 1; continue
+        if c == "\\":
+            if i + 1 >= len(text): raise ValueError("dangling backslash")
+            if text[i + 1] == "\n": i += 2; continue   # 续行：两个字符合起来，不产生空白
+            buf.append(text[i + 1]); started = True; i += 2; continue
+        if c in ("'", '"'):
+            quote, started = c, True; i += 1; continue
+        if c in " \t\r": flush(); i += 1; continue
+        if c == "\n": flush(); toks.append(("o", "\n")); i += 1; continue
+        if c == "#" and not started:
+            j = text.find("\n", i + 1)
+            i = len(text) if j < 0 else j
+            continue
+        two = text[i:i + 2]
+        if two in ("&&", "||", "|&"):
+            flush(); toks.append(("o", two)); i += 2; continue
+        if two == "<<":
+            flush(); i += 2
+            if i < len(text) and text[i] == "-": toks.append(("o", "<<-")); i += 1
+            else: toks.append(("o", "<<"))
+            continue
+        if c in ";&|(){}": flush(); toks.append(("o", c)); i += 1; continue
+        if c in "<>": flush(); toks.append(("o", c)); i += 1; continue
+        buf.append(c); started = True; i += 1
+    if quote: raise ValueError("unclosed quote")
+    flush()
+    return toks
+
+
+def _strip_heredocs(toks):
+    """heredoc 的正文不是命令：按 <<EOF / <<-EOF / <<'EOF' 记下结束词，正文整段从命令扫描里拿掉。"""
+    out, pending, active, at_line_start, i = [], [], None, True, 0
+    while i < len(toks):
+        kind, text = toks[i]
+        if active is not None:
+            if kind == "w" and at_line_start and text == active and (i + 1 == len(toks) or toks[i + 1] == ("o", "\n")):
+                active = pending.pop(0) if pending else None
+                at_line_start = False
+            else:
+                at_line_start = kind == "o" and text == "\n"
+            i += 1; continue
+        out.append((kind, text))
+        if kind == "o" and text in ("<<", "<<-") and i + 1 < len(toks) and toks[i + 1][0] == "w":
+            pending.append(toks[i + 1][1])
+        if kind == "o" and text == "\n" and pending:
+            active = pending.pop(0)
+            at_line_start = True
+        i += 1
+    return out
+
+
+def _shell_segments(toks):
+    """按引号外真正的命令分隔符分段；返回每段的词。括号只是分组，本身不当命令内容。"""
+    out, cur = [], []
+
+    def flush():
+        nonlocal cur
+        if cur: out.append(cur)
+        cur = []
+
+    for kind, text in toks:
+        if kind == "o" and text in (";", "\n", "&", "|", "&&", "||", "|&", "(", ")", "{", "}"):
+            flush(); continue
+        if kind == "w": cur.append(text)
+    flush()
+    return out
+
+
+def _event_consumer(words):
+    low = [x.lower() for x in words]
+    has_lark = any(os.path.basename(x) == "lark-cli" for x in low)
+    return has_lark and any(low[i] == "event" and i + 1 < len(low) and low[i + 1] in ("consume", "_bus") for i in range(len(low)))
+
+
+def _recursive_consumer(words, depth):
+    """bash -c / sh -c / eval 的参数还是 shell 文本，递归按同一套规则看。变量和命令替换不求值（任务书接受这个盲区）。"""
+    if depth >= 8: return True   # 包得太深切不清，按有消费进程处理（失败关闭）
+    for i, w in enumerate(words):
+        base = os.path.basename(w)
+        if base in ("bash", "sh"):
+            for j in range(i + 1, len(words) - 1):
+                if re.fullmatch(r"-[A-Za-z]*c", words[j]) and scans_event_consumer(words[j + 1], depth + 1): return True
+        if base == "eval" and i + 1 < len(words) and scans_event_consumer(" ".join(words[i + 1:]), depth + 1): return True
+    return False
+
+
+def scans_event_consumer(cmd, depth=0):
+    """整串 Bash 里有没有真的会起 lark-cli event consume/_bus 的命令。heredoc 正文先拿掉；分段按引号切。"""
+    try:
+        toks = _strip_heredocs(_lex_shell(str(cmd or "")))
+    except ValueError:
+        return bool(re.search(r"\blark-cli\b[^;&\n]*\bevent\s+(consume|_bus)\b", str(cmd or ""), re.I))
+    for words in _shell_segments(toks):
+        direct = _event_consumer(words) and not is_help(" ".join(words))
+        if direct or _recursive_consumer(words, depth): return True
+    return False
+
+if scans_event_consumer(cmd):
+    sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)
+
+try:
+    segments = _shell_segments(_strip_heredocs(_lex_shell(cmd)))
+except ValueError:
+    segments = []
+if not segments:
+    segments = [shlex.split(x) if x.strip() else [] for x in re.split(r"\|\||&&|[|;\n]", cmd)]
+for words in segments:
+    seg = " ".join(words)
     if "lark-cli" not in seg:
         continue
     if is_help(seg):   # 看帮助不算办事
         continue
-    try: toks = shlex.split(seg)
-    except ValueError: toks = []
-    consumer = any(toks[i].lower() == "event" and i + 1 < len(toks) and toks[i + 1].lower() in ("consume", "_bus") for i in range(len(toks)))
-    if consumer or (not toks and re.search(r"\bevent\s+(consume|_bus)\b", seg, re.I)):
-        sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)
     if re.search(r"--as[ =]bot\b", seg):
         continue
     if not cross_ok and IM_READ.search(seg):

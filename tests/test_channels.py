@@ -622,6 +622,28 @@ class FeishuGatewayTest(unittest.TestCase):
         r = e.bash('lark_identity.py', 'lark-cli event consume --help', FCB_OWNER='1')
         self.assertEqual(0, r.returncode, '看帮助不是起接收进程，不拦')
 
+    def test_hook_shell_parsing_recurses_continuations_and_skips_heredocs(self):
+        e = Inst(self)
+        blocked = (
+            "bash -c 'lark-cli event consume im.message.receive_v1 --as bot'",
+            'sh -c "lark-cli event _bus"',
+            "eval 'lark-cli event consume'",
+            "bash -c 'echo x; eval \"lark-cli event consume\"'",
+            "lark-cli event \\\nconsume im.message.receive_v1 --as bot",
+            "bash -c 'cat <<EOF\necho hi\nEOF\nlark-cli event consume x'",
+        )
+        for cmd in blocked:
+            r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
+            self.assertEqual(2, r.returncode, cmd)
+            self.assertIn('不自己跑 lark-cli event consume', r.stderr)
+        allowed = (
+            "cat <<'EOF'\nlark-cli event consume im.message.receive_v1\nEOF\nlark-cli im +messages-send --as bot --text hi",
+            "bash -c 'cat <<EOF\nlark-cli event consume x\nEOF\n'",
+        )
+        for cmd in allowed:
+            r = e.bash('lark_identity.py', cmd, FCB_OWNER='1')
+            self.assertEqual(0, r.returncode, 'heredoc 正文不是命令，不该误拦：' + cmd)
+
 
 class IdentityAndReceiveTest(unittest.TestCase):
     """渠道层 MR3：会话键、主人身份、收不收、读前文、闲置换新、钩子环境、消息头、@ 的写法问渠道对象，不按渠道名分支。"""
