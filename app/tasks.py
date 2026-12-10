@@ -690,10 +690,20 @@ def _stream_writer_alive(t):
     return callable(globals().get("alive")) and alive(t)
 
 
+_STREAM_LINK_NOTED = set()   # 原文是软链的任务警告过一次就不再刷：巡检每拍都来
+
+
 def _stream_snap(path):
     """原文的快照：inode、大小、_mtime_ns。压缩前记一份，换上压缩包前再核——三个都没变才算原文没被动过。"""
     st = os.stat(path)
     return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _stream_link_note(tid, path):
+    if tid in _STREAM_LINK_NOTED: return
+    _STREAM_LINK_NOTED.add(tid)
+    import logging
+    logging.getLogger("bridge").warning("task %s stream.log is a symlink (%s), skipping compression", tid, os.readlink(path))
 
 
 def stream_finalize(tid):
@@ -705,13 +715,14 @@ def stream_finalize(tid):
     if t.get("status") not in STREAM_ENDED: return False
     path, gzpath, spath = stream_paths(tid)
     if not os.path.lexists(path): return False   # 已经压过的老任务不占进程查询，也不取任务锁
+    if os.path.islink(path): _stream_link_note(tid, path); return False
     if _stream_writer_alive(t): return False   # 取消、按失败收都是先置状态后停进程：等写端停了再压
     lockpath = os.path.join(tdir(tid), ".lock")
     with _Lock(lockpath):   # 第一拿锁只核状态、快照原文；扫原文和压缩都在锁外
         t = load(tid) or {}
         if t.get("status") not in STREAM_ENDED: return False
         if _stream_writer_alive(t): return False
-        if not os.path.lexists(path): return False
+        if not os.path.lexists(path) or os.path.islink(path): return False
         snap = _stream_snap(path)
     stream_tmp_clean(tid)
     old = stream_summary_read(tid)
@@ -744,7 +755,7 @@ def stream_finalize(tid):
             rec["gz_bytes"] = os.path.getsize(writer.tmp) - old_gz
     with _Lock(lockpath):   # 第二拿锁：核原文没动过、任务还是终态、写端没起来，才换入并删原文；tasks.update 只等这两小段
         t = load(tid) or {}
-        bad = t.get("status") not in STREAM_ENDED or not os.path.lexists(path) or _stream_writer_alive(t)
+        bad = t.get("status") not in STREAM_ENDED or not os.path.lexists(path) or os.path.islink(path) or _stream_writer_alive(t)
         if not bad:
             try: bad = _stream_snap(path) != snap   # 压缩期间原文被追加或换过、任务被重做：丢掉临时包下拍重来；原文没动，数据不丢
             except OSError: bad = True

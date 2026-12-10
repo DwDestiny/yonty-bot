@@ -350,5 +350,18 @@ class TaskStreamArchiveTest(unittest.TestCase):
         self.assertEqual(len(gzip.decompress(Path(e.t.stream_paths(tid)[1]).read_bytes())), len(first) + extra, "一个字节都不丢")
 
 
+    def test_symlink_stream_log_is_not_compressed(self):
+        """stream.log 是软链：不跟着压（会把别处内容卷进压缩包），原文原样留着，也不出压缩包。"""
+        e = Inst(self)
+        x = e.task(title="软链原文"); tid = x["id"]
+        target = Path(e.inst) / "elsewhere.log"
+        target.write_text(json.dumps(result(1000, 0.1)) + "\n", encoding="utf-8")
+        os.symlink(str(target), Path(e.t.tdir(tid)) / "stream.log")
+        e.t.update(tid, status="done")
+        self.assertFalse(e.t.stream_finalize(tid))
+        self.assertTrue(os.path.islink(Path(e.t.tdir(tid)) / "stream.log"), "软链原样留着")
+        self.assertFalse(os.path.exists(e.t.stream_paths(tid)[1]), "不出压缩包")
+
+
 if __name__ == "__main__":
     unittest.main()
