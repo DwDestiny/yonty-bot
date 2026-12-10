@@ -70,6 +70,7 @@ def cloud_prompt(t, start, extra="", mark=""):
     return (f"[长任务 {tk.ref(t)}] {t['title']}（云端执行，没人盯着，做完再说话）\n"
             f"派活人：{t['requester']['name']}（{tk.OWNER_NAME}本人）\n"
             + tk.need_context_block(t, cloud=True) +
+            "\n" +
             f"开工：git fetch origin，然后 git checkout -B {t['branch']} {start}。只在这个分支上干。\n"
             "- 先列计划再做。能自己定的不要问；必须由人拍板的，写进最后一次提交的正文，按“做不下去”收尾。\n"
             "- 这台机器是新的，依赖自己装（npm ci、pip install 等）。\n" + check +
