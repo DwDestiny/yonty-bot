@@ -1,0 +1,448 @@
+#!/usr/bin/env node
+// 飞书多应用网关：stdin 第一行配置、之后一行一个命令；stdout 一行一个 JSON 事件或结果。
+// 只用官方 @larksuiteoapi/node-sdk 和官方开放接口形状，不读文件、不连实例、不写凭据。
+
+import readline from 'node:readline';
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import * as lark from '@larksuiteoapi/node-sdk';
+
+const EVENT_TYPES = [
+  'im.message.receive_v1',
+  'card.action.trigger',
+  'application.bot.menu_v6',
+  'task.task.update_user_access_v2',
+];
+
+const silentLogger = {
+  trace() {}, debug() {}, info() {}, warn() {}, error() {},
+};
+
+const apps = new Map();
+const histories = new Map();   // `${app}:${chat_id}` -> 最近 50 条收发
+const streams = new Map();     // stream_id -> 流式卡片状态
+const secrets = [];
+let cardRule = { toast: '已收到，处理中' };
+const cardRules = new Map();   // 按钮值里的 _fcb_rule -> 这张卡片点下去的同步应答
+let started = false;
+let queue = Promise.resolve();
+
+function scrubString(s) {
+  let out = String(s);
+  for (const secret of secrets) {
+    if (secret) out = out.split(secret).join('***');
+  }
+  return out;
+}
+
+function scrub(value) {
+  if (typeof value === 'string') return scrubString(value);
+  if (Array.isArray(value)) return value.map(scrub);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)]));
+  }
+  return value;
+}
+
+function writeLine(obj) {
+  process.stdout.write(JSON.stringify(scrub(obj)) + '\n');
+}
+
+function writeError(error, extra = {}) {
+  writeLine({ type: 'error', error: error?.message || String(error), ...extra });
+}
+
+function needApp(cmd) {
+  const app = apps.get(cmd.app);
+  if (!app) throw new Error(`未知应用：${cmd.app || '(空)'}`);
+  return app;
+}
+
+function historyKey(appName, chatId) {
+  return `${appName}:${chatId}`;
+}
+
+function remember(appName, chatId, item) {
+  if (!chatId) return;
+  const key = historyKey(appName, chatId);
+  const list = histories.get(key) || [];
+  list.push({ at: Date.now(), ...item });
+  while (list.length > 50) list.shift();
+  histories.set(key, list);
+}
+
+function memoryHistory(appName, chatId) {
+  return histories.get(historyKey(appName, chatId)) || [];
+}
+
+function ensureOk(res, what) {
+  if (res && res.code !== undefined && Number(res.code) !== 0) {
+    throw new Error(`${what}失败：code=${res.code} ${res.msg || ''}`.trim());
+  }
+  return res;
+}
+
+function contentOf(cmd) {
+  if (cmd.content !== undefined) return typeof cmd.content === 'string' ? cmd.content : JSON.stringify(cmd.content);
+  if (cmd.text !== undefined) return JSON.stringify({ text: cmd.text });
+  return JSON.stringify({ text: '' });
+}
+
+function eventChatId(eventType, data) {
+  if (eventType === 'im.message.receive_v1') return data?.message?.chat_id;
+  if (eventType === 'card.action.trigger') return data?.context?.open_chat_id || data?.open_chat_id;
+  return data?.chat_id || data?.context?.open_chat_id;
+}
+
+function rememberIncoming(appName, eventType, data) {
+  if (eventType !== 'im.message.receive_v1') return;
+  const m = data?.message || {};
+  remember(appName, m.chat_id, {
+    direction: 'in',
+    message_id: m.message_id,
+    msg_type: m.message_type,
+    content: m.content,
+    sender: data?.sender,
+    event_id: data?.event_id,
+  });
+}
+
+function actionRule(data) {
+  const value = data?.action?.value;
+  const key = value && typeof value === 'object' ? value._fcb_rule : '';
+  return (key && cardRules.get(key)) || cardRule;
+}
+
+function immediateCard(card) {
+  if (!card) return undefined;
+  if (card.type && card.data !== undefined) return card;
+  return { type: 'raw', data: card };
+}
+
+function makeEventDispatcher(app) {
+  const handles = {};
+  for (const eventType of EVENT_TYPES) {
+    handles[eventType] = async (data) => {
+      rememberIncoming(app.name, eventType, data);
+      writeLine({
+        type: 'event',
+        app: app.name,
+        event_type: eventType,
+        chat_id: eventChatId(eventType, data),
+        event: data,
+      });
+      if (eventType === 'card.action.trigger') {
+        const rule = actionRule(data);
+        const response = {
+          toast: {
+            type: rule.type || 'info',
+            content: rule.toast || '已收到，处理中',
+          },
+        };
+        const card = immediateCard(rule.card);
+        if (card) response.card = card;
+        return response;
+      }
+      return undefined;
+    };
+  }
+  return new lark.EventDispatcher({ logger: silentLogger, loggerLevel: lark.LoggerLevel.error }).register(handles);
+}
+
+async function startGateway(config) {
+  if (!config || !Array.isArray(config.apps) || !config.apps.length) throw new Error('第一行配置要有 apps 数组');
+  for (const raw of config.apps) {
+    if (!raw?.name || !raw?.app_id || !raw?.app_secret) throw new Error('每个应用要有 name、app_id、app_secret');
+    if (apps.has(raw.name)) throw new Error(`应用名重复：${raw.name}`);
+    secrets.push(raw.app_id, raw.app_secret);
+    const domain = raw.domain || config.domain;
+    const common = {
+      appId: raw.app_id,
+      appSecret: raw.app_secret,
+      logger: silentLogger,
+      loggerLevel: lark.LoggerLevel.error,
+      ...(domain ? { domain } : {}),
+    };
+    const app = {
+      ...raw,
+      domain,
+      client: new lark.Client({ ...common, disableTokenCache: false }),
+      ws: null,
+    };
+    app.ws = new lark.WSClient({
+      ...common,
+      autoReconnect: true,
+      handshakeTimeoutMs: 5000,
+      onReady: () => writeLine({ type: 'ws_ready', app: app.name }),
+      onError: (err) => writeError(err, { type: 'error', op: 'ws', app: app.name }),
+    });
+    apps.set(raw.name, app);
+  }
+  if (config.card_response) cardRule = { ...cardRule, ...config.card_response };
+  await Promise.all([...apps.values()].map((app) => app.ws.start({ eventDispatcher: makeEventDispatcher(app) })));
+  writeLine({ type: 'ready', apps: [...apps.keys()] });
+}
+
+async function sendMessage(app, cmd) {
+  const receiveId = cmd.receive_id || cmd.chat_id;
+  if (!receiveId) throw new Error('send 要 receive_id 或 chat_id');
+  const res = ensureOk(await app.client.im.v1.message.create({
+    params: { receive_id_type: cmd.receive_id_type || 'chat_id' },
+    data: {
+      receive_id: receiveId,
+      msg_type: cmd.msg_type || 'text',
+      content: contentOf(cmd),
+      ...(cmd.uuid ? { uuid: String(cmd.uuid).slice(0, 50) } : {}),
+    },
+  }), '发送消息');
+  const m = res?.data || {};
+  remember(app.name, m.chat_id || receiveId, {
+    direction: 'out',
+    message_id: m.message_id,
+    msg_type: cmd.msg_type || 'text',
+    content: contentOf(cmd),
+  });
+  return res;
+}
+
+async function replyMessage(app, cmd) {
+  if (!cmd.message_id) throw new Error('reply 要 message_id');
+  const res = ensureOk(await app.client.im.v1.message.reply({
+    path: { message_id: cmd.message_id },
+    data: {
+      msg_type: cmd.msg_type || 'text',
+      content: contentOf(cmd),
+      ...(cmd.uuid ? { uuid: String(cmd.uuid).slice(0, 50) } : {}),
+      ...(cmd.reply_in_thread ? { reply_in_thread: true } : {}),
+    },
+  }), '回复消息');
+  const m = res?.data || {};
+  remember(app.name, cmd.chat_id || m.chat_id, {
+    direction: 'out',
+    message_id: m.message_id,
+    msg_type: cmd.msg_type || 'text',
+    content: contentOf(cmd),
+    reply_to: cmd.message_id,
+  });
+  return res;
+}
+
+function streamCard(elementId, text, title) {
+  return {
+    schema: '2.0',
+    config: { streaming_mode: true, update_multi: true },
+    ...(title ? { header: { title: { tag: 'plain_text', content: title } } } : {}),
+    body: {
+      elements: [
+        { tag: 'markdown', element_id: elementId, content: text || '' },
+      ],
+    },
+  };
+}
+
+async function streamStart(app, cmd) {
+  const receiveId = cmd.receive_id || cmd.chat_id;
+  if (!receiveId) throw new Error('stream_start 要 receive_id 或 chat_id');
+  const elementId = cmd.element_id || 'stream_text';
+  const initial = cmd.text || cmd.content || '';
+  const created = ensureOk(await app.client.cardkit.v1.card.create({
+    data: { type: 'card_json', data: JSON.stringify(streamCard(elementId, initial, cmd.title)) },
+  }), '创建卡片实体');
+  const cardId = created?.data?.card_id;
+  if (!cardId) throw new Error('创建卡片实体没回 card_id');
+  const sent = ensureOk(await app.client.im.v1.message.create({
+    params: { receive_id_type: cmd.receive_id_type || 'chat_id' },
+    data: {
+      receive_id: receiveId,
+      msg_type: 'interactive',
+      content: JSON.stringify({ type: 'card', data: { card_id: cardId } }),
+    },
+  }), '发送流式卡片');
+  const messageId = sent?.data?.message_id;
+  const streamId = cmd.stream_id || messageId || randomUUID();
+  streams.set(streamId, {
+    app: app.name,
+    card_id: cardId,
+    element_id: elementId,
+    message_id: messageId,
+    chat_id: sent?.data?.chat_id || receiveId,
+    text: initial,
+    sequence: 0,
+  });
+  remember(app.name, sent?.data?.chat_id || receiveId, {
+    direction: 'out',
+    message_id: messageId,
+    msg_type: 'interactive',
+    content: JSON.stringify({ type: 'card', data: { card_id: cardId } }),
+    stream_id: streamId,
+  });
+  return { stream_id: streamId, card_id: cardId, message_id: messageId, raw: sent };
+}
+
+function needStream(cmd) {
+  const stream = streams.get(cmd.stream_id);
+  if (!stream) throw new Error(`未知流式卡片：${cmd.stream_id || '(空)'}`);
+  return stream;
+}
+
+async function streamPush(cmd) {
+  const stream = needStream(cmd);
+  const app = needApp({ app: stream.app });
+  if (cmd.content !== undefined) stream.text = String(cmd.content);
+  else if (cmd.text !== undefined) stream.text = String(cmd.text);
+  else if (cmd.delta !== undefined) stream.text += String(cmd.delta);
+  else throw new Error('stream_push 要 content/text 全量文本或 delta 增量');
+  stream.sequence += 1;
+  return ensureOk(await app.client.cardkit.v1.cardElement.content({
+    path: { card_id: stream.card_id, element_id: stream.element_id },
+    data: {
+      uuid: `c_${stream.card_id}_${stream.sequence}`,
+      content: stream.text,
+      sequence: stream.sequence,
+    },
+  }), '流式更新文本');
+}
+
+async function streamEnd(cmd) {
+  const stream = needStream(cmd);
+  const app = needApp({ app: stream.app });
+  stream.sequence += 1;
+  const config = { streaming_mode: false };
+  if (cmd.summary) config.summary = { content: cmd.summary };
+  const res = ensureOk(await app.client.cardkit.v1.card.settings({
+    path: { card_id: stream.card_id },
+    data: {
+      uuid: `s_${stream.card_id}_${stream.sequence}`,
+      settings: JSON.stringify({ config }),
+      sequence: stream.sequence,
+    },
+  }), '关闭流式更新');
+  stream.closed = true;
+  return res;
+}
+
+async function history(app, cmd) {
+  const n = Math.min(Math.max(Number(cmd.n || 50), 1), 50);
+  const local = memoryHistory(app.name, cmd.chat_id);
+  if (local.length >= n) return { source: 'memory', items: local.slice(-n) };
+  const containerType = cmd.thread_id ? 'thread' : 'chat';
+  const containerId = cmd.thread_id || cmd.chat_id;
+  const res = ensureOk(await app.client.im.v1.message.list({
+    params: {
+      container_id_type: containerType,
+      container_id: containerId,
+      sort_type: 'ByCreateTimeDesc',
+      page_size: n,
+    },
+  }), '读取会话历史');
+  return { source: 'api', items: res?.data?.items || [], raw: res?.data || {} };
+}
+
+async function handleCommand(cmd) {
+  if (!cmd || typeof cmd !== 'object') throw new Error('命令要是一行 JSON 对象');
+  const op = cmd.op;
+  if (!op) throw new Error('命令缺 op');
+  if (op === 'card_rule') {
+    const rule = { ...cmd };
+    delete rule.op;
+    delete rule.id;
+    const key = rule.key;
+    delete rule.key;
+    if (key) cardRules.set(key, rule);
+    else cardRule = { ...cardRule, ...rule };
+    if (cardRules.size > 1000) cardRules.delete(cardRules.keys().next().value);
+    return { applied: true, keyed: Boolean(key) };
+  }
+  if (op === 'pss') {
+    const text = await readFile('/proc/self/smaps_rollup', 'utf8');
+    const pick = (key) => Number((text.match(new RegExp(`^${key}:\\s+(\\d+) kB`, 'm')) || [])[1] || 0);
+    return { pss_kb: pick('Pss'), rss_kb: pick('Rss') };
+  }
+  const app = needApp(cmd);
+  if (op === 'send') return sendMessage(app, cmd);
+  if (op === 'reply') return replyMessage(app, cmd);
+  if (op === 'react') {
+    if (!cmd.message_id || !cmd.emoji_type) throw new Error('react 要 message_id 和 emoji_type');
+    return ensureOk(await app.client.im.v1.messageReaction.create({
+      path: { message_id: cmd.message_id },
+      data: { reaction_type: { emoji_type: cmd.emoji_type } },
+    }), '添加表情');
+  }
+  if (op === 'message_update') {
+    if (!cmd.message_id || cmd.content === undefined) throw new Error('message_update 要 message_id 和 content');
+    return ensureOk(await app.client.im.v1.message.update({
+      path: { message_id: cmd.message_id },
+      data: { content: typeof cmd.content === 'string' ? cmd.content : JSON.stringify(cmd.content) },
+    }), '更新消息');
+  }
+  if (op === 'unreact') {
+    if (!cmd.message_id || !cmd.reaction_id) throw new Error('unreact 要 message_id 和 reaction_id');
+    return ensureOk(await app.client.im.v1.messageReaction.delete({
+      path: { message_id: cmd.message_id, reaction_id: cmd.reaction_id },
+    }), '删除表情');
+  }
+  if (op === 'messages_get') {
+    if (!cmd.message_ids) throw new Error('messages_get 要 message_ids');
+    const ids = Array.isArray(cmd.message_ids) ? cmd.message_ids : String(cmd.message_ids).split(',').filter(Boolean);
+    const items = [];
+    for (const messageId of ids) {
+      const res = ensureOk(await app.client.im.v1.message.get({ path: { message_id: messageId } }), '按编号取消息');
+      const got = res?.data?.items || res?.data?.messages || [];
+      if (got[0]) items.push(got[0]);
+    }
+    return { items };
+  }
+  if (op === 'stream_start') return streamStart(app, cmd);
+  if (op === 'stream_push') return streamPush(cmd);
+  if (op === 'stream_end') return streamEnd(cmd);
+  if (op === 'history') {
+    if (!cmd.chat_id && !cmd.thread_id) throw new Error('history 要 chat_id 或 thread_id');
+    return history(app, cmd);
+  }
+  if (op === 'card_update') {
+    if (!cmd.token || !cmd.card) throw new Error('card_update 要 token 和 card');
+    return ensureOk(await app.client.request({
+      method: 'POST',
+      url: '/open-apis/interactive/v1/card/update',
+      data: { token: cmd.token, card: cmd.card },
+    }), '延时更新卡片');
+  }
+  throw new Error(`未知 op：${op}`);
+}
+
+async function handleLine(line) {
+  let cmd;
+  try {
+    cmd = JSON.parse(line);
+  } catch (e) {
+    writeError(e, { op: 'parse' });
+    return;
+  }
+  try {
+    const data = await handleCommand(cmd);
+    if (cmd.id !== undefined) writeLine({ type: 'result', id: cmd.id, op: cmd.op, app: cmd.app, ok: true, data });
+  } catch (e) {
+    writeError(e, { id: cmd.id, op: cmd.op, app: cmd.app });
+  }
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  if (!started) {
+    started = true;
+    queue = (async () => {
+      try {
+        await startGateway(JSON.parse(line));
+      } catch (e) {
+        writeError(e, { op: 'config' });
+        process.exitCode = 1;
+      }
+    })();
+    return;
+  }
+  queue = queue.then(() => handleLine(line));
+});
+
+process.on('unhandledRejection', (err) => writeError(err, { op: 'unhandled' }));
+process.on('uncaughtException', (err) => writeError(err, { op: 'uncaught' }));

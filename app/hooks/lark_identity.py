@@ -13,6 +13,10 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
 """
 import json, os, re, shlex, sys
 import hook_failclosed as _hook_failclosed
+try:
+    import i18n
+except Exception:
+    i18n = None
 
 _hook_failclosed.install()
 
@@ -44,10 +48,21 @@ def is_help(seg):
 def block(msg):
     sys.stderr.write("机器人规则：" + msg + "\n"); sys.exit(2)
 
+def no_event_consume():
+    """同一个应用同时只能有一个长连接收事件：成员或任务自己 consume 会随机抢走 bot 网关/接收进程的事件。"""
+    if i18n:
+        try: return i18n.tr(cfg.get("language", "zh"), "hook.no_event_consume")
+        except Exception: pass
+    return "Bot rule: lark-cli event consume is managed by the bot; use the bot messaging capability instead."
+
 for seg in re.split(r"\|\||&&|[|;\n]", cmd):
     if "lark-cli" not in seg:
         continue
-    if re.search(r"--as[ =]bot\b", seg) or is_help(seg):   # 看帮助不算办事
+    if is_help(seg):   # 看帮助不算办事
+        continue
+    if re.search(r"\bevent\s+(consume|_bus)\b", seg, re.I):
+        sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)
+    if re.search(r"--as[ =]bot\b", seg):
         continue
     if not cross_ok and IM_READ.search(seg):
         block("跨 IM 读取已关闭：企业微信里的会话不能用主人身份读飞书聊天记录。")

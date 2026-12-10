@@ -11,6 +11,7 @@ Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、sh
         调用处给了前文里的被引用消息就用它，没给（成员直达这几条路）自己 mget 一次，只追这一层。被引用的有上限（QUOTED_MAX、ATTACH_MB），超了、没下到的写进 file_notes
 """
 
+import copy
 import json
 import os
 import re
@@ -57,7 +58,12 @@ class FeishuChannel(Channel):
         return getattr(self.host, "OWNER_OPEN_ID", "")
 
     def loops(self):
-        return [self.host.feishu_loop] if getattr(self.host, "FEISHU_ON", False) else []
+        if not getattr(self.host, "FEISHU_ON", False): return []
+        return [self.host.feishu_gateway_loop] if self.using_gateway() else [self.host.feishu_loop]
+
+    def using_gateway(self):
+        """本实例这次启动用不用共享网关。依赖或凭据不齐时退回旧的 lark-cli consume。"""
+        return bool(self.host.feishu_gateway_available())
 
     def more_loops(self):
         """开了飞书任务（feishu_tasks）再收任务事件；排在各渠道的收消息线程之后。"""
@@ -70,7 +76,7 @@ class FeishuChannel(Channel):
         host = self.host
         if not getattr(host, "FEISHU_ON", False): return []
         out = [(host.ambient_loop, False)] if host.AMB["enabled"] else []
-        if self.cfg.get("cards", True): out += [(host.card_loop, True), (host.menu_loop, True)]
+        if self.cfg.get("cards", True) and not self.using_gateway(): out += [(host.card_loop, True), (host.menu_loop, True)]
         return out
 
     def normalize(self, raw):
@@ -235,8 +241,20 @@ class FeishuChannel(Channel):
         """菜单事件没在开发者后台订阅：/status 里的一行提示，也是停止重连那条决策日志的理由。"""
         return self.host.tasks.tr("status.menu_unsubscribed", doc="docs/feishu-menu.md")
 
+    def card_toast(self, value):
+        """按钮点下去的同步 toast：发卡片时随按钮值带给网关，不等 bot 处理完。"""
+        tr = self.host.tasks.tr
+        if isinstance(value, dict) and value.get("perm"):
+            return tr({"once": "cardtoast.perm_once", "always": "cardtoast.perm_always", "deny": "cardtoast.perm_deny"}.get(value.get("c"), "cardtoast.processing"))
+        if isinstance(value, dict) and value.get("back"): return tr("cardtoast.back")
+        if isinstance(value, dict) and value.get("talk"): return tr("cardtoast.talk")
+        if isinstance(value, dict) and value.get("agent_update"): return tr("cardtoast.agent_update")
+        return tr("cardtoast.processing")
+
     def card_btn(self, text, value, kind="default"):
-        """一个回调按钮。名字最长 6 个汉字：窄屏上再长也会被截。"""
+        """一个回调按钮。名字最长 6 个汉字：窄屏上再长也会被截。按钮值里带同步应答文案，网关点击时能立刻回 toast。"""
+        value = dict(value or {})
+        value["_fcb_toast"] = self.card_toast(value)
         return {"tag": "button", "text": {"tag": "plain_text", "content": text}, "type": kind,
                 "behaviors": [{"type": "callback", "value": value}]}
 
@@ -259,8 +277,37 @@ class FeishuChannel(Channel):
     def _clip(self, text, n=TEXT_MAX):
         return text if len(text) <= n else text[:n] + "\n……（太长了，用文字命令看全部）"
 
+    def _clicked_card(self, card, toast):
+        """同步应答里的“已处理”卡片：按钮原位换成结果文案；bot 处理完还可再延时更新。"""
+        def repl(x):
+            if isinstance(x, list): return [repl(y) for y in x]
+            if isinstance(x, dict):
+                if x.get("tag") == "button": return {"tag": "markdown", "content": f"**{toast}**", "text_size": "notation"}
+                return {k: repl(v) for k, v in x.items()}
+            return x
+        return repl(copy.deepcopy(card))
+
+    def _gateway_card_rules(self, card):
+        """给这张卡片的每个回调按钮登记同步应答。键写进按钮值，点击时网关按键取 toast 和已处理卡片。"""
+        if not self.host.feishu_gateway_running(): return
+        def walk(x):
+            if isinstance(x, list):
+                for y in x: walk(y)
+            elif isinstance(x, dict):
+                if x.get("tag") == "button":
+                    for b in x.get("behaviors") or []:
+                        v = b.get("value")
+                        if isinstance(v, dict) and not v.get("_fcb_rule"):
+                            key = secrets.token_hex(8)
+                            v["_fcb_rule"] = key
+                            toast = v.get("_fcb_toast") or self.host.tasks.tr("cardtoast.processing")
+                            self.host.feishu_gateway_call({"op": "card_rule", "key": key, "toast": toast, "card": self._clicked_card(card, toast)}, timeout=5)
+                for y in x.values(): walk(y)
+        walk(card)
+
     def card_send(self, card, open_id=None, chat_id=None):
         """发一张卡片，返回消息 ID；没发出去返回空。"""
+        self._gateway_card_rules(card)
         to = ["--chat-id", chat_id] if chat_id else ["--user-id", open_id or self.host.OWNER_OPEN_ID]
         r = self.host.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
         try: return json.loads(r.stdout)["data"]["message_id"]
@@ -268,6 +315,8 @@ class FeishuChannel(Channel):
             self.host.log.warning("card not sent: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:]); return ""
 
     def card_update(self, mid, card):
+        token = (self.host.FEISHU_CARD_TOKENS or {}).get(mid) if getattr(self.host, "FEISHU_CARD_TOKENS", None) is not None else ""
+        if token and self.host.feishu_gateway_running() and self.host.feishu_gateway_card_update(token, card): return True
         r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)])
         ok = getattr(r, "returncode", 1) == 0
         if not ok: self.host.log.warning("card not updated: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:])

@@ -1,0 +1,240 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FakeOpenPlatform } from './fake-open-platform.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+class GatewayProcess extends EventEmitter {
+  constructor(config) {
+    super();
+    this.child = spawn(process.execPath, [path.join(ROOT, 'gateway.mjs')], {
+      cwd: ROOT,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.lines = [];
+    this.waiters = [];
+    this.stdoutRaw = '';
+    this.stderrRaw = '';
+    this.rest = '';
+    this.child.stdout.on('data', (buf) => {
+      this.stdoutRaw += buf.toString('utf8');
+      this.rest += buf.toString('utf8');
+      let at;
+      while ((at = this.rest.indexOf('\n')) >= 0) {
+        const line = this.rest.slice(0, at);
+        this.rest = this.rest.slice(at + 1);
+        if (!line.trim()) continue;
+        try {
+          const obj = JSON.parse(line);
+          this.lines.push(obj);
+          this.checkWaiters();
+        } catch {}
+      }
+    });
+    this.child.stderr.on('data', (buf) => { this.stderrRaw += buf.toString('utf8'); });
+    this.child.stdin.write(JSON.stringify(config) + '\n');
+  }
+
+  checkWaiters() {
+    this.waiters = this.waiters.filter((w) => {
+      const hit = this.lines.find(w.pred);
+      if (!hit) return true;
+      clearTimeout(w.timer);
+      w.resolve(hit);
+      return false;
+    });
+  }
+
+  waitLine(pred, timeout = 5000, label = '一行输出') {
+    const hit = this.lines.find(pred);
+    if (hit) return Promise.resolve(hit);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`等${label}超时；已见：${JSON.stringify(this.lines)}`)), timeout);
+      this.waiters.push({ pred, resolve, timer });
+    });
+  }
+
+  result(id, timeout = 5000) {
+    return this.waitLine((x) => x.type === 'result' && x.id === id, timeout, `结果 ${id}`);
+  }
+
+  send(obj) {
+    this.child.stdin.write(JSON.stringify(obj) + '\n');
+  }
+
+  async stop() {
+    if (this.child.killed) return;
+    this.child.kill('SIGTERM');
+    await Promise.race([
+      new Promise((resolve) => this.child.once('exit', resolve)),
+      new Promise((resolve) => setTimeout(resolve, 1000)),
+    ]);
+    if (!this.child.killed) this.child.kill('SIGKILL');
+  }
+}
+
+function eventV2(eventType, event, appId, eventId) {
+  return {
+    schema: '2.0',
+    header: {
+      event_id: eventId,
+      token: 'verification-token-in-fake-event',
+      create_time: '1700000000000000',
+      event_type: eventType,
+      tenant_key: 'tenant_fake',
+      app_id: appId,
+    },
+    event,
+  };
+}
+
+test('一个进程收发多个应用：事件、命令、卡片应答、流式、历史和打码', { timeout: 20000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: 'cli_aaaaaaaaaaaaaaaa', app_secret: 'sec_alpha_不要外泄' };
+  const beta = { name: 'beta', app_id: 'cli_bbbbbbbbbbbbbbbb', app_secret: 'sec_beta_不要外泄' };
+  const gw = new GatewayProcess({
+    domain: fake.domain,
+    apps: [alpha, beta],
+    card_response: {
+      toast: '已收到，处理中',
+      card: {
+        schema: '2.0',
+        config: { update_multi: true },
+        body: { elements: [{ tag: 'markdown', content: '立即更新的卡片' }] },
+      },
+    },
+  });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+
+  await gw.waitLine((x) => x.type === 'ready' && x.apps?.length === 2, 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+  await fake.waitConnected(beta.app_id);
+
+  const msgEvent = eventV2('im.message.receive_v1', {
+    sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+    message: {
+      message_id: 'om_in_1',
+      chat_id: 'oc_chat_1',
+      chat_type: 'p2p',
+      message_type: 'text',
+      content: JSON.stringify({ text: '主人消息' }),
+      create_time: '1700000000000',
+    },
+  }, alpha.app_id, 'evt_msg_1');
+  fake.sendEvent(alpha.app_id, msgEvent);
+  const msgLine = await gw.waitLine((x) => x.type === 'event' && x.event_type === 'im.message.receive_v1' && x.app === 'alpha');
+  assert.equal(msgLine.chat_id, 'oc_chat_1');
+  assert.equal(msgLine.event.message.message_id, 'om_in_1');
+
+  const cardEvent = eventV2('card.action.trigger', {
+    operator: { open_id: 'ou_user', user_id: 'u_user', tenant_key: 'tenant_fake' },
+    token: 'card-token-1',
+    action: { tag: 'button', value: { ok: 1 }, name: 'Button_1' },
+    host: 'im_message',
+    context: { open_message_id: 'om_card_1', open_chat_id: 'oc_chat_1' },
+  }, alpha.app_id, 'evt_card_1');
+  const cardStart = Date.now();
+  const cardPush = fake.sendEvent(alpha.app_id, cardEvent);
+  const cardAck = await cardPush.response;
+  const elapsed = Date.now() - cardStart;
+  assert.ok(elapsed < 3000, `卡片应答 ${elapsed}ms`);
+  console.log(`card_ack_ms=${elapsed}`);
+  assert.equal(cardAck.payload.code, 200);
+  const ackBody = JSON.parse(Buffer.from(cardAck.payload.data, 'base64').toString('utf8'));
+  assert.equal(ackBody.toast.content, '已收到，处理中');
+  assert.equal(ackBody.card.type, 'raw');
+  assert.equal(ackBody.card.data.schema, '2.0');
+  await gw.waitLine((x) => x.type === 'event' && x.event_type === 'card.action.trigger' && x.app === 'alpha');
+
+  fake.sendEvent(beta.app_id, eventV2('application.bot.menu_v6', {
+    event_key: 'menu_1', operator: { open_id: 'ou_user' }, chat_id: 'oc_beta',
+  }, beta.app_id, 'evt_menu_1'));
+  fake.sendEvent(beta.app_id, eventV2('task.task.update_user_access_v2', {
+    task_guid: 'task_1', user_id: 'ou_user', access_role: 'viewer',
+  }, beta.app_id, 'evt_task_1'));
+  const menuLine = await gw.waitLine((x) => x.type === 'event' && x.event_type === 'application.bot.menu_v6' && x.app === 'beta');
+  const taskLine = await gw.waitLine((x) => x.type === 'event' && x.event_type === 'task.task.update_user_access_v2' && x.app === 'beta');
+  assert.equal(menuLine.event.event_key, 'menu_1');
+  assert.equal(taskLine.event.task_guid, 'task_1');
+
+  assert.equal(fake.tokenCount(alpha.app_id), 0);
+  gw.send({ id: 'send-1', op: 'send', app: 'alpha', chat_id: 'oc_chat_1', text: '第一条外发' });
+  const send1 = await gw.result('send-1');
+  assert.equal(send1.ok, true);
+  gw.send({ id: 'send-2', op: 'send', app: 'alpha', chat_id: 'oc_chat_1', text: '第二条外发' });
+  await gw.result('send-2');
+  assert.equal(fake.tokenCount(alpha.app_id), 1, '同一应用多次发送复用缓存租户令牌');
+
+  const sentId = send1.data.data.message_id;
+  gw.send({ id: 'reply-1', op: 'reply', app: 'alpha', message_id: sentId, chat_id: 'oc_chat_1', text: '回复内容' });
+  await gw.result('reply-1');
+  gw.send({ id: 'react-1', op: 'react', app: 'alpha', message_id: sentId, emoji_type: 'THUMBSUP' });
+  await gw.result('react-1');
+  gw.send({ id: 'card-up-1', op: 'card_update', app: 'alpha', token: 'card-token-1', card: { schema: '2.0', body: { elements: [] } } });
+  await gw.result('card-up-1');
+  assert.ok(fake.apiLog.some((x) => x.method === 'POST' && x.path === '/open-apis/interactive/v1/card/update' && x.body.token === 'card-token-1'));
+
+  gw.send({ id: 'stream-start', op: 'stream_start', app: 'alpha', chat_id: 'oc_chat_1', title: '流式原型', text: '' });
+  const started = await gw.result('stream-start');
+  const streamId = started.data.stream_id;
+  assert.ok(started.data.card_id);
+  gw.send({ id: 'push-1', op: 'stream_push', app: 'alpha', stream_id: streamId, content: '你好' });
+  await gw.result('push-1');
+  gw.send({ id: 'push-2', op: 'stream_push', app: 'alpha', stream_id: streamId, content: '你好，世界' });
+  await gw.result('push-2');
+  gw.send({ id: 'end-1', op: 'stream_end', app: 'alpha', stream_id: streamId, summary: '你好，世界' });
+  await gw.result('end-1');
+
+  const pushes = fake.apiLog.filter((x) => x.method === 'PUT' && x.path.endsWith('/content'));
+  assert.deepEqual(pushes.map((x) => [x.body.sequence, x.body.content]), [[1, '你好'], [2, '你好，世界']]);
+  const settings = fake.apiLog.filter((x) => x.method === 'PATCH' && x.path.endsWith('/settings'));
+  assert.equal(settings.length, 1);
+  assert.equal(settings[0].body.sequence, 3);
+  assert.deepEqual(JSON.parse(settings[0].body.settings), { config: { streaming_mode: false, summary: { content: '你好，世界' } } });
+
+  gw.send({ id: 'hist-1', op: 'history', app: 'alpha', chat_id: 'oc_chat_1', n: 3 });
+  const hist = await gw.result('hist-1');
+  assert.equal(hist.data.source, 'memory');
+  assert.equal(hist.data.items.length, 3);
+  assert.equal(hist.data.items.at(-1).direction, 'out');
+  const apiGetsBefore = fake.apiLog.filter((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages').length;
+  assert.equal(apiGetsBefore, 0, '内存够用时历史不回落接口');
+  gw.send({ id: 'hist-2', op: 'history', app: 'alpha', chat_id: 'oc_missing', n: 2 });
+  const hist2 = await gw.result('hist-2');
+  assert.equal(hist2.data.source, 'api');
+  assert.equal(hist2.data.items[0].message_id, 'om_api_1');
+
+  for (let i = 1; i <= 55; i += 1) {
+    fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+      sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+      message: {
+        message_id: `om_cap_${i}`,
+        chat_id: 'oc_cap',
+        chat_type: 'p2p',
+        message_type: 'text',
+        content: JSON.stringify({ text: `第${i}条` }),
+        create_time: String(1700000000000 + i),
+      },
+    }, alpha.app_id, `evt_cap_${i}`));
+  }
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_cap_55');
+  gw.send({ id: 'hist-cap', op: 'history', app: 'alpha', chat_id: 'oc_cap', n: 50 });
+  const capHist = await gw.result('hist-cap');
+  assert.equal(capHist.data.source, 'memory');
+  assert.equal(capHist.data.items.length, 50);
+  assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_1'), false);
+  assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_55'), true);
+
+  const childOutput = gw.stdoutRaw + gw.stderrRaw;
+  for (const secret of [alpha.app_secret, beta.app_secret, alpha.app_id, beta.app_id]) {
+    assert.equal(childOutput.includes(secret), false, `输出泄漏凭据 ${secret.slice(0, 8)}…`);
+  }
+});

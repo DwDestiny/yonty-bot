@@ -11,7 +11,323 @@ import json, os, re, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "feishu_gateway_apps", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_call", "feishu_gateway_lark", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+
+
+def feishu_transport():
+    """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
+    mode = ((br.CHANNELS.get("feishu") or {}).get("transport") or "gateway").strip()
+    return mode if mode in ("gateway", "lark-cli") else "gateway"
+
+
+def feishu_gateway_dir():
+    return os.path.realpath(os.path.join(br.ROOT, "channels", "feishu_gateway"))
+
+
+def feishu_gateway_apps(log_errors=True):
+    """配置里的全部飞书应用。主应用缺省读实例 state/feishu-credentials.json；apps 里每项可给 app_id/app_secret，
+    或 credentials（相对路径按实例目录）。凭据只读进内存、经 stdin 给网关，不写日志。"""
+    fs = br.CHANNELS.get("feishu") or {}
+    entries = fs.get("apps")
+    if entries is None:
+        entries = [{"name": "main", "credentials": os.path.join("state", "feishu-credentials.json")}]
+    elif isinstance(entries, dict):
+        entries = [entries]
+    out = []
+    for i, e in enumerate(entries if isinstance(entries, list) else []):
+        if not isinstance(e, dict): continue
+        name = str(e.get("name") or ("main" if i == 0 else f"app{i + 1}"))
+        app_id, secret, domain = str(e.get("app_id") or ""), str(e.get("app_secret") or ""), str(e.get("domain") or e.get("api_base") or fs.get("domain") or fs.get("api_base") or "")
+        cred = str(e.get("credentials") or e.get("credentials_file") or "")
+        if cred and not (app_id and secret):
+            path = os.path.expanduser(cred)
+            if not os.path.isabs(path): path = os.path.join(br.ROOT, path)
+            try:
+                with open(path, encoding="utf-8") as f: c = json.load(f)
+                app_id = app_id or str(c.get("app_id") or "")
+                secret = secret or str(c.get("app_secret") or c.get("secret") or "")
+                domain = domain or str(c.get("domain") or c.get("api_base") or "")
+            except Exception as x:
+                if log_errors: br.log.warning("feishu gateway credentials %s unreadable: %s", name, type(x).__name__)
+        if app_id and secret:
+            out.append({"name": name, "app_id": app_id, "app_secret": secret, **({"domain": domain} if domain else {})})
+        elif log_errors:
+            br.log.warning("feishu gateway app %s has no usable credentials", name)
+    return out
+
+
+def feishu_gateway_node():
+    return br.tasks.agents._exe("node")
+
+
+def feishu_gateway_available():
+    """这个实例启动时能不能用共享网关。依赖没装上、凭据没配齐都退回旧的 lark-cli 传输。"""
+    if not br.FEISHU_ON or br.FAKE_ON or br.feishu_transport() != "gateway": return False
+    d = feishu_gateway_dir()
+    return bool(feishu_gateway_node() and os.path.isfile(os.path.join(d, "gateway.mjs"))
+                and os.path.isdir(os.path.join(d, "node_modules", "@larksuiteoapi", "node-sdk"))
+                and br.feishu_gateway_apps(log_errors=False))
+
+
+def feishu_gateway_running():
+    p = br.feishu_gw_proc
+    return bool(p and p.poll() is None)
+
+
+def feishu_gateway_default_app():
+    apps = br.feishu_gateway_apps(log_errors=False)
+    names = [x["name"] for x in apps]
+    return ((br.CHANNELS.get("feishu") or {}).get("default_app") or ("main" if "main" in names else (names[0] if names else "")))
+
+
+def feishu_gateway_call(cmd, timeout=15):
+    """给共享网关发一条命令并等结果。返回 (ok, data, error)；进程不在/写不进去是 (False, None, 'not-running')。"""
+    if br.feishu_transport() != "gateway" or not br.feishu_gateway_running(): return False, None, "not-running"
+    with br.feishu_gw_cond:
+        seq = br.feishu_gw_seq + 1
+        br.feishu_gw_seq = seq
+        gid = "py-" + str(seq)
+        br.feishu_gw_pending[gid] = time.time()
+    cmd = dict(cmd, id=gid)
+    cmd.setdefault("app", feishu_gateway_default_app())
+    try:
+        with br.feishu_gw_lock:
+            p = br.feishu_gw_proc
+            if not p or p.poll() is not None: raise BrokenPipeError("gateway not running")
+            p.stdin.write(json.dumps(cmd, ensure_ascii=False) + "\n"); p.stdin.flush()
+    except Exception as e:
+        with br.feishu_gw_cond:
+            br.feishu_gw_pending.pop(gid, None)
+            br.feishu_gw_cond.notify_all()
+        br.log.warning("feishu gateway command %s not written: %s", cmd.get("op"), e)
+        return False, None, "not-running"
+    end = time.time() + timeout
+    with br.feishu_gw_cond:
+        while gid not in br.feishu_gw_results:
+            left = end - time.time()
+            if left <= 0:
+                br.feishu_gw_pending.pop(gid, None)
+                return False, None, "timeout"
+            br.feishu_gw_cond.wait(left)
+        row = br.feishu_gw_results.pop(gid)
+    return bool(row.get("ok")), row.get("data"), str(row.get("error") or "")
+
+
+def _cp(args, rc=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess(args, rc, stdout, stderr)
+
+
+def _content_text(content):
+    """飞书消息正文 JSON -> 给主控看的纯文本。lark-cli 旧输出已经解成文字时原样返回。"""
+    if content is None: return ""
+    if isinstance(content, str):
+        try: content = json.loads(content)
+        except ValueError: return content
+    if isinstance(content, dict):
+        if isinstance(content.get("text"), str): return content["text"]
+        post = content.get("zh_cn") or content.get("en_us") or {}
+        parts = []
+        for row in post.get("content") or []:
+            for x in row if isinstance(row, list) else [row]:
+                if isinstance(x, dict): parts.append(str(x.get("text") or x.get("content") or ""))
+        if parts: return "".join(parts)
+        return json.dumps(content, ensure_ascii=False)
+    return str(content)
+
+
+def _message_shape(m, history=False):
+    """开放平台消息对象 -> 旧 lark-cli 归一形状；前文时间是系统本地格式，事件原文仍由调用处保留毫秒。"""
+    if not isinstance(m, dict): return {}
+    sender = m.get("sender") or {}
+    sid = sender.get("id") or (sender.get("sender_id") or {}).get("open_id") or sender.get("open_id") or ""
+    body = m.get("body") if isinstance(m.get("body"), dict) else {}
+    content = m.get("content", body.get("content"))
+    ts = str(m.get("create_time") or "")
+    if history and ts.isdigit():
+        ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(ts) / 1000))
+    out = dict(m)
+    out.update(message_id=m.get("message_id"), chat_id=m.get("chat_id"), chat_type=m.get("chat_type"),
+               message_type=m.get("message_type") or m.get("msg_type"), content=_content_text(content), create_time=ts,
+               sender={"id": sid, "name": sender.get("name") or sid, "sender_type": sender.get("sender_type") or "user"})
+    if isinstance(m.get("mentions"), list):
+        out["mentions"] = [{"id": (x.get("id") or (x.get("id") or {}).get("open_id") if isinstance(x.get("id"), dict) else x.get("id")) or x.get("open_id"),
+                            "name": x.get("name") or ""} for x in m["mentions"] if isinstance(x, dict)]
+    return out
+
+
+def _messages_result(data, key="items"):
+    items = ((data or {}).get(key) or ((data or {}).get("data") or {}).get(key) or [])
+    return {"data": {"messages": [_message_shape(x, history=True) for x in items]}}
+
+
+def _post_content(text):
+    return {"zh_cn": {"title": "", "content": [[{"tag": "text", "text": text}]]}}
+
+
+def _after(args, flag):
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else ""
+
+
+def feishu_gateway_lark(args, stdin=None, timeout=60):
+    """把旧 lark-cli 的发送、回复、表情、取历史折算成共享网关命令。不支持的和网关不在返回 None，由调用处退回 lark-cli。"""
+    if br.feishu_transport() != "gateway": return None
+    args = list(args or [])
+    cmd = None
+    if "+messages-send" in args or "+messages-reply" in args:
+        reply = "+messages-reply" in args
+        msg_type = _after(args, "--msg-type")
+        content = _after(args, "--content")
+        if not content:
+            if stdin is not None: content = _post_content(stdin) if "--markdown" in args else {"text": stdin}
+            elif "--text" in args: content = {"text": _after(args, "--text")}
+        if not msg_type: msg_type = "post" if "--markdown" in args else "text"
+        cmd = {"op": "reply" if reply else "send", "msg_type": msg_type, "content": content}
+        if reply:
+            cmd["message_id"] = _after(args, "--message-id")
+            if "--reply-in-thread" in args: cmd["reply_in_thread"] = True
+        else:
+            if "--user-id" in args:
+                cmd["receive_id"], cmd["receive_id_type"] = _after(args, "--user-id"), "open_id"
+            else:
+                cmd["receive_id"], cmd["receive_id_type"] = _after(args, "--chat-id"), "chat_id"
+        if _after(args, "--idempotency-key"): cmd["uuid"] = _after(args, "--idempotency-key")
+    elif args[:3] == ["im", "reactions", "create"] or ("reactions" in args and "create" in args):
+        try: emoji = (json.loads(_after(args, "--data") or "{}").get("reaction_type") or {}).get("emoji_type") or ""
+        except ValueError: emoji = ""
+        cmd = {"op": "react", "message_id": _after(args, "--message-id"), "emoji_type": emoji}
+    elif len(args) >= 3 and args[0] == "api" and args[1] == "DELETE" and "/reactions/" in args[2]:
+        mid, rid = "", ""
+        m = re.search(r"/messages/([^/]+)/reactions/([^/?]+)", args[2])
+        if m: mid, rid = m.group(1), m.group(2)
+        cmd = {"op": "unreact", "message_id": mid, "reaction_id": rid}
+    elif "+chat-messages-list" in args or "+threads-messages-list" in args:
+        cmd = {"op": "history", "n": int(_after(args, "--page-size") or 30)}
+        if "+threads-messages-list" in args: cmd["thread_id"] = _after(args, "--thread")
+        else: cmd["chat_id"] = _after(args, "--chat-id")
+    elif "+messages-mget" in args:
+        cmd = {"op": "messages_get", "message_ids": _after(args, "--message-ids")}
+    elif len(args) >= 3 and args[0] == "api" and args[1] == "PATCH" and re.fullmatch(r"/open-apis/im/v1/messages/[^/]+", args[2]):
+        try: content = (json.loads(_after(args, "--data") or "{}").get("content") or "")
+        except ValueError: content = ""
+        cmd = {"op": "message_update", "message_id": args[2].rsplit("/", 1)[-1], "content": content}
+    if cmd is None: return None
+    ok, data, err = br.feishu_gateway_call(cmd, timeout=min(max(timeout, 5), 30))
+    if err == "not-running":
+        if (br.CHANNELS.get("feishu") or {}).get("gateway_fallback", True): return None
+        return _cp(args, 1, "", "feishu gateway is not running")
+    if not ok:
+        br.log.warning("feishu gateway %s failed: %s", cmd.get("op"), err[:300])
+        return _cp(args, 1, "", "feishu gateway: " + err[:500])
+    if cmd["op"] == "history": return _cp(args, 0, json.dumps(_messages_result(data), ensure_ascii=False), "")
+    if cmd["op"] == "messages_get": return _cp(args, 0, json.dumps(_messages_result(data), ensure_ascii=False), "")
+    return _cp(args, 0, json.dumps(data or {}, ensure_ascii=False), "")
+
+
+def feishu_gateway_event(raw):
+    """共享网关事件 -> 原来的处理函数认的形状。返回 (种类, 事件)。"""
+    typ, app, data = raw.get("event_type"), raw.get("app") or "", raw.get("event") or {}
+    if isinstance(data.get("event"), dict): data = data["event"]
+    if typ == "im.message.receive_v1":
+        m, sender = data.get("message") or {}, data.get("sender") or {}
+        sid = (sender.get("sender_id") or {}).get("open_id") or sender.get("id") or ""
+        ev = {"channel": br.channels.FEISHU, "feishu_app": app, "message_id": m.get("message_id"), "chat_id": m.get("chat_id"),
+              "chat_type": m.get("chat_type"), "sender_id": sid, "sender_type": sender.get("sender_type") or "user",
+              "content": _content_text(m.get("content")), "message_type": m.get("message_type") or m.get("msg_type"),
+              "create_time": str(m.get("create_time") or ""), "thread_id": m.get("thread_id"), "root_id": m.get("root_id"),
+              "reply_to": m.get("parent_id") or m.get("reply_to"), "parent_id": m.get("parent_id")}
+        if isinstance(m.get("mentions"), list):
+            ev["mentions"] = [{"id": (x.get("id") or {}).get("open_id") if isinstance(x.get("id"), dict) else x.get("id"),
+                               "name": x.get("name") or ""} for x in m["mentions"] if isinstance(x, dict)]
+        return "message", ev
+    if typ == "card.action.trigger":
+        action = data.get("action") or {}
+        value = action.get("value") or {}
+        ctx = data.get("context") or {}
+        ev = {"channel": br.channels.FEISHU, "feishu_app": app, "event_id": data.get("event_id") or ((data.get("header") or {}).get("event_id")) or "",
+              "operator_id": (data.get("operator") or {}).get("open_id") or data.get("operator_id") or "",
+              "chat_id": ctx.get("open_chat_id") or data.get("open_chat_id") or "",
+              "message_id": ctx.get("open_message_id") or data.get("open_message_id") or "",
+              "action_value": json.dumps(value, ensure_ascii=False, sort_keys=True), "callback_token": data.get("token") or ""}
+        if ev["message_id"] and ev["callback_token"]:
+            br.FEISHU_CARD_TOKENS[ev["message_id"]] = ev["callback_token"]
+            while len(br.FEISHU_CARD_TOKENS) > 500: br.FEISHU_CARD_TOKENS.pop(next(iter(br.FEISHU_CARD_TOKENS)))
+        return "card", ev
+    if typ == "application.bot.menu_v6":
+        op = data.get("operator") or {}
+        return "menu", {"channel": br.channels.FEISHU, "feishu_app": app, "event_key": data.get("event_key"), "event_id": data.get("event_id") or "",
+                        "operator_id": op.get("open_id") or data.get("operator_id") or data.get("operator_open_id") or ""}
+    if typ == "task.task.update_user_access_v2":
+        return "task", {"event": data, "header": {"app_id": ""}}
+    return "unknown", data
+
+
+def feishu_gateway_complete(raw):
+    gid = raw.get("id")
+    if not gid: return False
+    with br.feishu_gw_cond:
+        if gid in br.feishu_gw_pending:
+            br.feishu_gw_pending.pop(gid, None)
+            br.feishu_gw_results[gid] = {"ok": raw.get("type") == "result" and raw.get("ok", True), "data": raw.get("data"), "error": raw.get("error") or ""}
+            br.feishu_gw_cond.notify_all()
+            return True
+    return False
+
+
+def feishu_gateway_loop(stopping):
+    """共享飞书网关常驻：一个 Node 进程连配置里的全部应用；退出就隔一会儿重启。事件按类型分发给原来的处理函数。"""
+    while not stopping.is_set():
+        apps = br.feishu_gateway_apps()
+        node = br.tasks.agents._exe("node")
+        script = os.path.join(feishu_gateway_dir(), "gateway.mjs")
+        if not apps or not node or not os.path.isfile(script):
+            br.log.warning("feishu gateway not runnable (apps=%s node=%s script=%s)", bool(apps), bool(node), os.path.isfile(script))
+            stopping.wait(60); continue
+        p = subprocess.Popen([node, script], cwd=br.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            p.stdin.write(json.dumps({"apps": apps}, ensure_ascii=False) + "\n"); p.stdin.flush()
+        except Exception as e:
+            br.log.warning("feishu gateway config write failed: %s", e)
+        with br.feishu_gw_lock: br.feishu_gw_proc = p
+        br.threading.Thread(target=lambda p=p: [br.log.info("[feishu-gw] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
+        def handle(raw):
+            try:
+                kind, ev = br.feishu_gateway_event(raw)
+                if kind == "message": br.dispatch(ev)
+                elif kind == "card": br.card_handle(ev)
+                elif kind == "menu": br.menu_handle(ev)
+                elif kind == "task":
+                    if br.FT: br.FT.on_event(ev)
+                else: br.log.warning("unknown feishu gateway event: %s", raw.get("event_type"))
+            except Exception: br.log.exception("bad feishu gateway event: %s", json.dumps(raw, ensure_ascii=False)[:300])
+        for line in p.stdout:
+            line = line.strip()
+            if not line: continue
+            try: raw = json.loads(line)
+            except ValueError: continue
+            typ = raw.get("type")
+            if typ in ("result", "error") and feishu_gateway_complete(raw): continue
+            if typ == "ready":
+                br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()
+                br.log.info("feishu gateway ready: %s", ",".join(raw.get("apps") or []))
+            elif typ == "error": br.log.warning("feishu gateway error: %s", str(raw.get("error"))[:300])
+            elif typ == "event": br.threading.Thread(target=handle, args=(raw,), daemon=True).start()
+        rc = p.wait()
+        with br.feishu_gw_cond:
+            for gid in list(br.feishu_gw_pending):
+                br.feishu_gw_results[gid] = {"ok": False, "data": None, "error": "gateway exited"}
+                br.feishu_gw_pending.pop(gid, None)
+            br.feishu_gw_cond.notify_all()
+        if br.feishu_gw_proc is p: br.feishu_gw_proc = None
+        br.CARD_READY["at"] = 0; br.MENU_READY["at"] = 0
+        br.log.warning("feishu gateway exited rc=%s", rc)
+        stopping.wait(10)
+
+
+def feishu_gateway_card_update(token, card):
+    """卡片回调后的延时更新：必须走回调 token；调用方拿不到 token 才退回普通消息更新。"""
+    ok, data, err = br.feishu_gateway_call({"op": "card_update", "token": token, "card": card}, timeout=10)
+    if not ok and err != "not-running": br.log.warning("callback card update failed: %s", err[:300])
+    return ok
 
 
 def lark(args, stdin=None, timeout=60):
@@ -19,6 +335,8 @@ def lark(args, stdin=None, timeout=60):
     if fake is not None: return fake._process_lark(args, stdin=stdin, timeout=timeout)
     if br.FAKE_ON:
         return subprocess.CompletedProcess(args, 1, "", getattr(br, "CHANNELS_PROBLEM", ""))   # 半开的假实例失败关闭：真 lark-cli 一次不起
+    gw = br.feishu_gateway_lark(args, stdin=stdin, timeout=timeout)
+    if gw is not None: return gw
     r = br.channels.lark_cli(args, stdin=stdin, timeout=timeout)   # 起真 lark-cli 的只有渠道层那一处
     if r.returncode != 0:
         br.log.warning("lark-cli %s failed: %s", args[:3], (r.stdout + r.stderr)[-500:])
@@ -338,6 +656,9 @@ def feishu_task_loop(stopping):
             if why != last: br.log.warning("tasks not ready: %s", str(e)[:300]); last = why
             stopping.wait(600); continue
         br.FT = ft
+        if br.feishu_gateway_available():
+            while not stopping.wait(120): pass   # 注册和写回照常；任务事件由共享网关分发给 br.FT
+            continue
         p = br.ftask_proc = subprocess.Popen(["lark-cli", "event", "consume", "task.task.update_user_access_v2", "--as", "bot"],
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         br.threading.Thread(target=lambda p=p: [br.log.info("[lark-task] %s", l.rstrip()) for l in p.stderr], daemon=True).start()

@@ -13,11 +13,18 @@ __all__ = ["deps_missing", "workflow_problem_lines", "hook_handle", "watch_fire"
 
 
 def deps_missing():
-    """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。"""
+    """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
+    飞书共享网关的 npm 依赖不是系统命令，按同一处补报；缺了服务退回 lark-cli 传输，不挡启动。"""
     try:
         with open(os.path.join(br.ROOT, "deps.json"), encoding="utf-8") as f: man = json.load(f)
     except (OSError, ValueError): return []
-    return upg.missing_deps(man, br.CFG)
+    out = upg.missing_deps(man, br.CFG)
+    fs = br.CHANNELS.get("feishu") or {}
+    gw = os.path.join(br.ROOT, "channels", "feishu_gateway")
+    if br.FEISHU_ON and (fs.get("transport") or "gateway") == "gateway" and not os.path.isdir(os.path.join(gw, "node_modules", "@larksuiteoapi", "node-sdk")):
+        path = os.path.join(br.ROOT, "channels", "feishu_gateway")
+        out.append({"cmd": "feishu-gateway-deps", "why": tasks.tr("deps.feishu_gateway.why"), "install": tasks.tr("deps.feishu_gateway.install", path=path)})
+    return out
 
 
 def workflow_problem_lines():
