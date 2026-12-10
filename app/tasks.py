@@ -20,7 +20,7 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         成员任务开工时缺 TaskScope 的由 ensure_task_scope 补冻结；沙箱范围不交给钩子（run_env）。
         成员明确已退场、成员表读坏的成员任务失败关闭（scope_owner_gone）：不补范围、不建任务、不开工；成员表里没有记录的名字照原行为走，不新增拒绝
 """
-import copy, errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
+import bisect, copy, errno, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -2473,7 +2473,7 @@ class _TaskIndex:
     def __init__(self):
         self.store, self.rows, self.unreadable, self.live, self.gens = STORE, {}, [], set(), {}
         self.byplan, self.byproject, self.bymember, self.file_keys = {}, {}, {}, {}
-        self.generation, self.cursors, self.built = 0, {}, False
+        self.generation, self.cursors, self.changes, self.built = 0, {}, [], False   # changes 是 (代次, 任务号) 只追加的账：查“上一轮以来变过谁”用二分，不逐件扫 gens
         self.store_key, self.dirty_key, self.dirty_off = None, None, 0
 
     def _unindex(self, t):
@@ -2502,6 +2502,7 @@ class _TaskIndex:
         if mark:
             self.generation += 1
             self.gens[tid] = self.generation
+            self.changes.append((self.generation, tid))
 
     def remove(self, tid, mark=True):
         old = self.rows.pop(tid, None)
@@ -2510,6 +2511,7 @@ class _TaskIndex:
         self.gens.pop(tid, None)
         if tid not in self.unreadable and mark:
             self.generation += 1
+            self.changes.append((self.generation, tid))
 
     def build(self):
         self.rows.clear(); self.unreadable.clear(); self.live.clear(); self.gens.clear()
@@ -2523,6 +2525,7 @@ class _TaskIndex:
             except OSError: self.store_key = None
         self.generation = 1
         for tid in self.rows: self.gens[tid] = 1
+        self.changes = [(1, tid) for tid in sorted(self.rows)]   # 第一条循环的第一轮把已有终态同步一次；之后靠游标 prune 掉
         try:
             st = os.stat(_dirty_path())
             self.dirty_key, self.dirty_off = (st.st_ino, st.st_mtime_ns, st.st_size), st.st_size   # 建索引已经看到盘上现状：旧账不再重放
@@ -2593,7 +2596,11 @@ class _Round:
         with _IDX_LOCK:
             prev = 0 if name is None else idx.cursors.get(name, 0)
             if name is not None: idx.cursors[name] = idx.generation
-            self.watch = set(idx.live) | {tid for tid, gen in idx.gens.items() if gen > prev}
+            at = bisect.bisect_right(idx.changes, (prev, 10**18))
+            self.watch = set(idx.live) | {tid for gen, tid in idx.changes[at:]}
+            if {"task", "ftask"} <= set(idx.cursors):   # 两条生产循环都看过这些代次后，旧账不再留在内存里逐轮增长
+                cutoff = min(idx.cursors["task"], idx.cursors["ftask"])
+                idx.changes = [x for x in idx.changes if x[0] > cutoff]
             self.unreadable = list(idx.unreadable)
         self.store, self.rows, self.order, self.on, self.index = STORE, {}, None, True, idx
 

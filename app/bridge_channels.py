@@ -811,13 +811,14 @@ def board_rows():
         rows.clear()
         pool = tasks.all_tasks()   # 返工原因标注变了：行里的复盘字段全变，低频全量重算一次
     else: pool = tasks.round_tasks()
+    out = {}
     for t in pool:
         if tasks.is_need_root(t): continue   # 需求根只存需求，不是一件活
         key = (len([k for k in br.BOARD.labels if k.startswith(f"{t['id']}:")]), t["status"], t.get("updated"), t.get("cost"), t.get("held"))
         live = t["status"] not in ("done", "failed", "lost", "cancelled", "rejected", "expired")
         hit = br.BOARD.cache.get(t["id"])
         if hit and hit[0] == key and not live:
-            rows[t["id"]] = hit[1]; continue
+            rows[t["id"]] = out[t["id"]] = hit[1]; continue
         s, e = br.ftask_span(t)
         st = "停工" if t.get("held") and live else {"done": "完成", "running": "进行中", "waiting": "等你答复", "cancelled": "已取消", "rejected": "已取消", "expired": "已取消", "failed": "没做成", "lost": "没做成"}.get(t["status"], "排队")
         stamp = lambda x: tasks.tz.strftime("%Y-%m-%d %H:%M", br.CFG, x) if x else None
@@ -830,8 +831,8 @@ def board_rows():
             f = retro.facts(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), os.path.join(tasks.tdir(t["id"]), "stream.log"), br.BOARD.labels)
             row.update({"思考": t.get("effort") or "默认", "轮数": f["rounds"], "返工轮数": f["redo"], "验证没过": f["verify_fails"], "提问次数": f["questions"], "执行分钟": f["run_min"],
                         "返工原因": "、".join(f["causes"]), "一次过": ("是" if f["clean"] else "否") if st in ("完成", "没做成") else ""})
-        br.BOARD.cache[t["id"]] = (key, row); rows[t["id"]] = row
-    return rows
+        br.BOARD.cache[t["id"]] = (key, row); rows[t["id"]] = out[t["id"]] = row
+    return out   # Board.tick 只核这一拍给的行；终态行没变时不参与每轮 diff
 
 
 def board_tick():

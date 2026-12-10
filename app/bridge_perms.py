@@ -14,7 +14,7 @@ _P = None
 def P():
     """权限模块按实例加载一次；每拍不再重新编译这份模块。"""
     global _P
-    if _P is None or getattr(_P, "CFG", None) is not br.tasks.CFG: _P = br.tasks._mod("perms")
+    if _P is None: _P = br.tasks._mod("perms")   # 本模块本身就是按实例加载的一份，缓存不会再串实例
     return _P
 
 

@@ -205,7 +205,7 @@ def idle_now():
     """自动更新只在没人用的时候：没有任务在跑、没有对话在跑、没有升级在做。"""
     with br.lock: busy = br.inflight
     up = br.load(br.UPGRADE_FILE, {})
-    return not busy and not br.pending and not any(t["status"] == "running" for t in (tasks.all_tasks() if br.TASKS_ON else [])) \
+    return not busy and not br.pending and not any(t["status"] == "running" for t in (tasks.live_tasks() if br.TASKS_ON else [])) \
         and (not up.get("status") or up["status"] in br.UP_FINAL)
 
 
@@ -269,7 +269,7 @@ def updates_kick():
 
 def agents_running(name):
     """这家 Agent 名下在跑的任务编号：更新它之前要等这些跑完（S8）。"""
-    return [tasks.ref(t) for t in tasks.all_tasks() if t["status"] == "running" and (t.get("agent") or "claude") == name] if br.TASKS_ON else []
+    return [tasks.ref(t) for t in tasks.live_tasks() if t["status"] == "running" and (t.get("agent") or "claude") == name] if br.TASKS_ON else []
 
 
 def agents_pins():
@@ -484,7 +484,7 @@ def quota_check(now):
     for k, u, reset, why in tasks.quota_alerts():
         key = f"{k}:{round(reset / 600)}:{int(u * 5 + 1e-9)}" if k == "five_hour_pace" else f"{k}:{reset}" + ("" if k == "five_hour" else f":{int(u * 10)}")
         if key in sent: continue
-        run = [t for t in tasks.all_tasks() if t["status"] == "running"]
+        run = [t for t in tasks.live_tasks() if t["status"] == "running"]
         lines = [f"额度提醒：{why}，{tasks.left_text(max(0, reset - now))}后刷新。"]
         if run: lines += [f"活先照常干，剩 {round((1 - float(tasks.T.get('quota_pause', 0.95))) * 100)}% 时自动暂停。在跑的：" if tasks.T.get("quota_pause", 0.95) else "活照常干。在跑的："] + [f"· {tasks.ref(t)} {br.short(t['title'])}（已用 {t.get('cost') or 0}）" for t in run] + [f"要省着用：{br.BT}/stop{br.BT} 停工，或 {br.BT}/task cancel 短名#N{br.BT} 取消一个"]
         if k != "seven_day" and (top := br.quota_top(reset - tasks.WINDOW_S["five_hour"])): lines.insert(1, top)
@@ -527,13 +527,13 @@ def plan_watch(now):
 
 def quota_targets():
     """暂停着、要用 Claude 的任务：(退回排队的, 能换给别的智能体的)。"""
-    ts = [t for t in tasks.all_tasks() if t["status"] == "approved" and tasks.agent_of(t).name == "claude" and not team.held(t.get("project")) and t.get("exec") != "cloud"]
+    ts = [t for t in tasks.live_tasks() if t["status"] == "approved" and tasks.agent_of(t).name == "claude" and not team.held(t.get("project")) and t.get("exec") != "cloud"]
     return [t for t in ts if t.get("quota_hold")], [t for t in ts if not tasks.agents.movable(tasks._me(), t)]
 
 
 def quota_stop(now):
     """在跑的 Claude 任务退回排队。正在跑验证命令的不停：验证不花额度，跑完要返工时它自己会停。"""
-    for t in tasks.all_tasks():
+    for t in tasks.live_tasks():
         if t["status"] != "running" or t.get("exec") == "cloud" or t.get("gate") or tasks.agent_of(t).name != "claude": continue
         if not tasks.quota_park(t["id"], **({"started": None} if t.get("schedule") else {})): continue   # 定时运行的总时长从恢复后重新算
         tasks.decide("额度暂停", task=tasks.ref(t), why="额度不够，退回排队")
@@ -546,7 +546,7 @@ def quota_stop(now):
 def quota_text(p, now):
     end, names = p["until"], "、".join(br.QUOTA_NAME.get(k, k) for k in p["keys"])
     parked, mov = br.quota_targets()
-    cloud = [t for t in tasks.all_tasks() if t["status"] == "running" and t.get("exec") == "cloud"]
+    cloud = [t for t in tasks.live_tasks() if t["status"] == "running" and t.get("exec") == "cloud"]
     out = [f"Claude {names}额度" + ("用完了" if p.get("out") else f"只剩 {max(0, round((1 - p['used']) * 100))}%") + f"，任务都暂停了，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复（还有 {tasks.left_text(max(0, end - now))}）。"]
     if parked: out.append(f"停下 {len(parked)} 个：" + "、".join(f"{tasks.ref(t)} {br.short(t['title'], 14)}" for t in parked[:10]) + (" 等" if len(parked) > 10 else ""))
     if cloud: out.append(f"云端的 {len(cloud)} 个停不了，照跑：" + "、".join(tasks.ref(t) for t in cloud))
@@ -859,13 +859,19 @@ def start_locked(fn, lk):
 
 
 def outbox_tick():
+    """沙箱发件箱一拍。生产循环已经带快照；直接调用时自己补同一张，游标口径和 task_loop 一致。"""
+    if tasks.in_round(): return _outbox_tick()
+    with tasks.snapshot("task"): return _outbox_tick()
+
+
+def _outbox_tick():
     """定时运行在沙箱里写进发件箱的请求，按范围校验后在箱外执行。放在单独线程里分批办，每个任务一拍最多办 tasks.outbox_batch_s 秒，
     没办完的下一拍接着（不丢，箱里等到回执才算数）；投递、放行最多等它 1 秒。"""
-    if not br.OUTBOX_BUSY.acquire(blocking=False): return
+    scoped = [t for t in tasks.round_tasks() if t.get("scope")]
+    if not scoped or not br.OUTBOX_BUSY.acquire(blocking=False): return   # 没有带范围的活就不起泵线程：空轮转什么都不算
     def go():
         try:
-            for t in tasks.round_tasks():   # 沙箱发件箱只看未结束和这轮变过的任务；终态任务没有新输出时不逐件扫
-                if not t.get("scope"): continue
+            for t in scoped:   # 沙箱发件箱只看未结束和这轮变过的任务；终态任务没有新输出时不逐件扫
                 try: tasks.outbox_drain(t["id"], slow=lambda fn: br.threading.Thread(target=fn, daemon=True).start(), budget=float(tasks.T.get("outbox_batch_s", 3)))
                 except Exception: br.log.exception("outbox of task #%s failed", t["id"])
         finally: br.OUTBOX_BUSY.release()
@@ -948,6 +954,12 @@ def wecom_sent(raw):
 
 
 def delivery_tick():
+    """投递一拍。生产循环已经带快照；直接调用时自己补同一张，游标口径和 task_loop 一致。"""
+    if tasks.in_round(): return _delivery_tick()
+    with tasks.snapshot("task"): return _delivery_tick()
+
+
+def _delivery_tick():
     """把新投递送出去（方案 7.5 防刷屏）：主人、派活人、聊天发到来源聊天（带编号），主控排进会话队列。
     同一发送方发给同一目标的，离上一次送不到 2 分钟就等着，到点合成一条（要回复的找主人请求不合并）；
     进展按任务限频；落到主人私聊的每 10 分钟最多 4 条、每小时最多 12 条，超出的不用回复的进摘要，要回复的接着排队。"""
@@ -1087,6 +1099,12 @@ def scope_tick():
 
 
 def v2_tick():
+    """任务服务后半拍。生产循环已经带快照；直接调用时自己补同一张，游标口径和 task_loop 一致。"""
+    if tasks.in_round(): return _v2_tick()
+    with tasks.snapshot("task"): return _v2_tick()
+
+
+def _v2_tick():
     try:
         os.makedirs(os.path.join(br.ROOT, "state"), exist_ok=True)
         tasks.fsio.write(os.path.join(br.ROOT, "state", "heartbeat"), str(int(time.time())))   # 看门狗读它
@@ -1217,7 +1235,7 @@ def retro_tick(now=None):
 def schedules_tick():
     """定时任务的到点处理放在单独线程：探针、开运行慢的时候不挡任务线程。最多等 tick_wait_s 秒，快的当拍做完；
     上一拍还没做完就跳过这一拍。"""
-    if tasks.quota_paused() or not br.SCH_BUSY.acquire(blocking=False): return
+    if tasks.quota_paused() or not os.path.isdir(sch.DIR) or not any(f.endswith(".json") for f in os.listdir(sch.DIR)) or not br.SCH_BUSY.acquire(blocking=False): return   # 一个定时任务都没有就不起线程
     def go():
         try: [br.owner_dm(br.channels.owner_default(), a) for a in sch.tick(tasks._me(), upgrading=br.upgrading())]
         except Exception: br.log.exception("schedules tick failed")
