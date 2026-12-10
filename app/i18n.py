@@ -293,6 +293,12 @@ TEXT = {
     "upgrade.ci_red": {"zh": "目标提交 {commit} 的 CI 没有全绿（{detail}），这次不升。修好 CI，或等这个提交带 v 标签的 Release 出来后再发 /upgrade。", "en": "CI for target commit {commit} is not green ({detail}), so the upgrade is stopped. Fix CI, or wait until this commit has a Release tagged with v, then send /upgrade again."},
     "upgrade.progress": {"zh": "升级中：{stage}{progress}", "en": "Upgrading: {stage}{progress}"},
     "upgrade.progress_waiting": {"zh": "升级还在“{stage}{progress}”，已经超过 5 分钟没有新进展；正在等这一步完成。", "en": "The upgrade is still at “{stage}{progress}” and has made no progress for over 5 minutes; it is waiting for this step to finish."},
+    "upgrade.cli_report": {"zh": "本机命令行升级：{text}", "en": "Local command-line upgrade: {text}"},
+    "upgrade.cli_usage": {"zh": "用法：python3 tasks.py upgrade（在实例所在机器、由实例属主 Unix 用户运行）", "en": "Usage: python3 tasks.py upgrade (run on the instance host as the Unix user that owns the instance)"},
+    "upgrade.cli_owner_only": {"zh": "只有实例属主 Unix 用户能在实例所在机器运行 tasks.py upgrade。", "en": "Only the Unix user that owns the instance may run tasks.py upgrade on the instance host."},
+    "upgrade.cli_sandbox": {"zh": "成员和任务的沙箱不能升级服务。要升级实例，由实例属主在本机终端运行 python3 <实例>/tasks.py upgrade。", "en": "Member and task sandboxes cannot upgrade the service. To upgrade the instance, the instance owner must run python3 <instance>/tasks.py upgrade in a host terminal."},
+    "upgrade.cli_service_down": {"zh": "服务没在跑，没收下升级请求；先启动服务，再运行 tasks.py upgrade。", "en": "The service is not running, so the upgrade request was not accepted; start the service, then run tasks.py upgrade again."},
+    "upgrade.cli_accepted": {"zh": "升级请求已收下。", "en": "The upgrade request was accepted."},
     "upgrade.tests_failed": {
         "zh": "测试没过，源码退回原来的版本：\n{detail}",
         "en": "Tests failed; the source tree was restored to the previous version:\n{detail}",

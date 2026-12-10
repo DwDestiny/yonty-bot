@@ -27,6 +27,15 @@ def shell_has_bad_control(cmd):
     return any(unicodedata.category(ch) == "Cc" and ch not in ("\n", "\t") for ch in str(cmd or ""))
 
 
+def tasks_upgrade_command(cmd):
+    """命令里有没有直接调 tasks.py upgrade。钩子按文字拦正常用法；绕法仍由服务通道按任务身份拒绝。"""
+    for part in re.split(r"[;&|\n]+", str(cmd or "")):
+        words = shlex.split(part)
+        for i, w in enumerate(words[:-1]):
+            if os.path.basename(w) == "tasks.py" and words[i + 1] == "upgrade": return True
+    return False
+
+
 def is_box_spec(sc):
     """只为搭沙箱写的范围（BoxSpec）：精确的旧空范围，或者新写法（box_only 为真、没有工具名单、三个名单都空）。形状差一点都不算，下面照权限范围判。"""
     if not isinstance(sc, dict): return False
@@ -807,6 +816,9 @@ def instance_policy():
 # NUL 和控制字符先拒：钩子里的 shell 词法用 NUL 当内部哨兵，别的控制字符也不能保证拆开后和执行器看到的是同一条命令。
 if tool == "Bash" and shell_has_bad_control((data.get("tool_input") or {}).get("command", "")):
     block(tr("scope.shell_control_chars"))
+
+if tool == "Bash" and tasks_upgrade_command((data.get("tool_input") or {}).get("command", "")):
+    block(tr("upgrade.cli_sandbox"))
 
 # 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
 instance_policy()

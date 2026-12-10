@@ -3106,6 +3106,30 @@ def box_task():
     t = load(tid) if tid else None
     return t if t and t.get("scope") else None
 
+
+def upgrade_in_sandbox():
+    """这条命令是不是从成员/任务里来：挂载沙箱、任务单元、任务环境三种任一命中都按沙箱拒。"""
+    if box_task() or os.environ.get("FCB_SCOPE"): return True
+    hit, _sender = unit_sender(os.getpid())
+    if hit: return True
+    tid = os.environ.get("FCB_TASK_ID") or ""
+    t = load(int(tid)) if tid.isdigit() else None
+    return bool(t and t.get("status") == "running")
+
+
+def upgrade_cli(argv):
+    """本机属主的实例升级入口。真正写令牌、起升级单元由服务经身份套接字做：结果和进度仍由服务回报主人私聊。"""
+    if argv: sys.exit(tr("upgrade.cli_usage"))
+    try: owner_uid = os.stat(ROOT).st_uid
+    except OSError: sys.exit(tr("upgrade.cli_owner_only"))
+    if os.getuid() != owner_uid: sys.exit(tr("upgrade.cli_owner_only"))
+    if upgrade_in_sandbox(): sys.exit(tr("upgrade.cli_sandbox"))
+    r = ask_bridge({"op": "upgrade"})
+    if r is None: sys.exit(tr("upgrade.cli_service_down"))
+    if r.get("err"): sys.exit(r["err"])
+    print(r.get("ok") or tr("upgrade.cli_accepted"), flush=True)
+
+
 def box_ask(t, req):
     """沙箱里的请求：写进发件箱等回执。只有服务真的记下、办成了才算成功。"""
     a = outbox.request(tdir(t["id"]), req, float(T.get("outbox_wait_s", 60)))
@@ -3265,6 +3289,8 @@ def cli(cmd, argv):
         print(members.docs(_me(), (argv[argv.index("--topic") + 1] if "--topic" in argv[:-1] else w[0] if w else "")))
     elif cmd in ops.OPS:
         sys.exit(op_cli(cmd, argv))
+    elif cmd == "upgrade":
+        upgrade_cli(argv)
     elif cmd == "do":   # 办事的标记块从标准输入交给服务，这一轮收尾时执行（3.21）
         r = ask_bridge({"op": "do", "text": stdin_text()})
         if r is None: sys.exit("服务没在跑，没收下。")
@@ -3300,8 +3326,8 @@ if __name__ == "__main__":
         run(int(sys.argv[2]))
     elif len(sys.argv) >= 2 and sys.argv[1] == "mr":
         if not svc_turn("mr", sys.argv[2:]): print(create_mr(sys.argv[2:]))
-    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help", "docs") or sys.argv[1] in ops.OPS):
+    elif len(sys.argv) >= 2 and (sys.argv[1] in ("inbox", "res", "act", "do", "help", "docs", "upgrade") or sys.argv[1] in ops.OPS):
         cli(sys.argv[1], sys.argv[2:])
     else:
         sys.exit("用法：python3 tasks.py run <id>（由 bridge 启动）；python3 tasks.py mr --title T [--body-file F] [--target 分支]；"
-                 "python3 tasks.py diag [短名#N]")
+                 "python3 tasks.py diag [短名#N]；python3 tasks.py upgrade（本机属主升级实例）")

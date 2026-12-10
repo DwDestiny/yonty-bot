@@ -5,6 +5,7 @@ Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
 import importlib.util, json, os, subprocess, sys, time, unittest, uuid
+from unittest import mock
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import wait_until  # noqa: E402
@@ -142,6 +143,62 @@ class SwitchTest(Base):
         self.b.upgrade_tick()
         notes = self.progress_notes(); self.assertEqual(len(notes), 1)
         self.assertIn('跑测试 12/40', notes[0]); self.assertIn('超过 5 分钟没有新进展', notes[0]); self.assertIn('正在等这一步完成', notes[0])
+
+
+class LocalUpgradeCommandTest(Base):
+    """本机命令行升级入口：属主能经服务通道起同一个升级单元；越权、沙箱和重复请求都拒。"""
+
+    def start_ident(self):
+        srv = self.b.ident_start()
+        self.addCleanup(srv.close)
+
+    def upgrade_state(self):
+        f = Path(self.b.UPGRADE_FILE)
+        return json.loads(f.read_text()) if f.exists() else {}
+
+    def test_owner_can_start_upgrade_and_result_goes_to_owner_dm_with_source(self):
+        self.start_ident()
+        r = self.e.cli('upgrade')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('本机命令行升级', r.stdout); self.assertIn('开始升级', r.stdout)
+        up = self.upgrade_state()
+        self.assertEqual((up['status'], up['source']), ('queued', 'cli'))
+        self.assertTrue(up.get('token')); self.assertTrue(up.get('unit'))
+        self.assertEqual((up['origin'].get('chat_type'), up['origin'].get('message_id')), ('p2p', ''))
+        log = (self.e.base / 'systemd_run.log').read_text()
+        self.assertIn('upgrade.py', log); self.assertIn('FCB_UPGRADE_TOKEN=' + up['token'], log)
+        up.update(status='done', **{'from': '1.0.0', 'to': '1.0.1'}, commit='abc123')
+        Path(self.b.UPGRADE_FILE).write_text(json.dumps(up, ensure_ascii=False))
+        self.b.upgrade_tick()
+        rows = [(json.loads(x[1]), x[2]) for x in self.e.sent if x[0] == 'lark']
+        dm = [x for x in rows if '--user-id' in x[0] and x[0][x[0].index('--user-id') + 1] == A.OWNER]
+        self.assertTrue(dm, rows)
+        self.assertIn('本机命令行升级', dm[-1][1]); self.assertIn('升级好了：1.0.0 → 1.0.1', dm[-1][1])
+
+    def test_second_upgrade_while_running_is_refused(self):
+        self.start_ident()
+        first = self.e.cli('upgrade')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = self.e.cli('upgrade')
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn('已经在升级了', second.stderr)
+
+    def test_non_owner_unix_user_is_refused_before_service_request(self):
+        with mock.patch('os.getuid', return_value=os.getuid() + 1):
+            with self.assertRaises(SystemExit) as cm: self.t.upgrade_cli([])
+        self.assertIn('只有实例属主 Unix 用户', str(cm.exception))
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_sandbox_is_refused_by_cli_hook_and_service_channel(self):
+        with mock.patch.object(self.t, 'box_task', return_value={'id': 1, 'scope': {}}):
+            with self.assertRaises(SystemExit) as cm: self.t.upgrade_cli([])
+        self.assertIn('沙箱不能升级服务', str(cm.exception))
+        r = self.e.bash('scope_guard.py', f'python3 {self.inst}/tasks.py upgrade')
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('沙箱不能升级服务', r.stderr)
+        out = self.b.upgrade_local(os.getpid(), {'type': 'task'})
+        self.assertIn('沙箱不能升级服务', out.get('err', ''))
+        self.assertEqual(self.upgrade_state(), {})
 
 
 class UpgradeRetryTest(Base):

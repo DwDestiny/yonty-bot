@@ -9,18 +9,24 @@ import hashlib, json, os, re, shutil, subprocess, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 devices, retro, sch, tasks, team, updates = br.devices, br.retro, br.sch, br.tasks, br.team, br.updates   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["direct_out", "upgrade_request", "say_origin", "upgrading", "unit_alive", "idle_now", "quiet_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_pins", "agents_command", "startup_check", "install_leftover_notice", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
+__all__ = ["direct_out", "upgrade_request", "upgrade_launch", "upgrade_local", "upgrade_report_text", "say_origin", "upgrading", "unit_alive", "idle_now", "quiet_now", "owner_say", "auto_upgrade", "updates_kick", "probation", "migrate_start", "migrate_late", "agents_running", "agents_pins", "agents_command", "startup_check", "install_leftover_notice", "agents_card", "agents_update", "upgrade_tick", "last_activity", "workflow_watch", "quota_check", "quota_top", "plan_watch", "quota_targets", "quota_stop", "quota_text", "quota_tick", "quota_command", "stuck_step", "wait_watch", "blocked_watch", "in_feishu_task", "plan_sync", "task_tick", "start_locked", "outbox_tick", "how_to_answer", "origin_gone", "owner_only", "asked_by", "not_sent", "tell_origin", "wecom_sent", "delivery_tick", "scope_tick", "v2_tick", "stall_tick", "retro_rows", "RetroNoAgent", "retro_agent_ask", "retro_ask", "retro_label", "retro_run", "retro_go", "retro_tick", "schedules_tick", "freeze_tick"]
 
 
-def upgrade_request(ev):
+def upgrade_report_text(up, text):
+    """本机命令行发起的升级，进度和结果都带来源标签；聊天发起的不加。"""
+    return tasks.tr("upgrade.cli_report", text=text) if (up or {}).get("source") == "cli" else text
+
+
+def upgrade_launch(ev, source="chat"):
+    """写令牌并起同一个 systemd-run 升级单元。返回 (是否收下, 给人看的回执)；聊天和本机命令行共用这一段。"""
     up = br.load(br.UPGRADE_FILE, {})
     if up.get("status") and up["status"] not in br.UP_FINAL and time.time() - up.get("updated", up.get("requested", 0)) < 7 * 3600:
-        return f"已经在升级了：{up.get('stage') or tasks.present.status_word('upgrade', up['status'], tasks.LANG)}。"
+        return False, f"已经在升级了：{up.get('stage') or tasks.present.status_word('upgrade', up['status'], tasks.LANG)}。"
     if not br.META.get("source") or not shutil.which("systemd-run"):
-        return "这台机器上没法自动升级（缺 yonty-bot.json 或 systemd），请回终端手动升级。"
-    token = uuid.uuid4().hex
+        return False, "这台机器上没法自动升级（缺 yonty-bot.json 或 systemd），请回终端手动升级。"
+    token, requested = uuid.uuid4().hex, time.time()
     o = {k: ev.get(k) for k in ("channel", "chat_id", "chat_type", "message_id", "sender_id")}
-    br.save(br.UPGRADE_FILE, {"status": "queued", "token": token, "origin": o, "from": br.META.get("version"), "requested": time.time()})
+    br.save(br.UPGRADE_FILE, {"status": "queued", "token": token, "origin": o, "source": source, "from": br.META.get("version"), "requested": requested})
     env = [f"--setenv={k}={os.environ[k]}" for k in ("PATH", "HOME", "LANG", "USER") if k in os.environ]
     unit = f"{br.META.get('service', 'yonty')}-upgrade-{int(time.time())}"
     up = br.load(br.UPGRADE_FILE, {}); up["unit"] = unit; br.save(br.UPGRADE_FILE, up)
@@ -28,13 +34,29 @@ def upgrade_request(ev):
                         f"--working-directory={br.ROOT}", f"--setenv=FCB_UPGRADE_TOKEN={token}", *env,
                         sys.executable, os.path.join(br.ROOT, "upgrade.py")], capture_output=True, text=True, timeout=30)
     if r.returncode:
-        br.save(br.UPGRADE_FILE, {"status": "failed", "origin": o, "detail": (r.stdout + r.stderr)[-300:], "reported": True})
+        br.save(br.UPGRADE_FILE, {"status": "failed", "origin": o, "source": source, "requested": requested, "detail": (r.stdout + r.stderr)[-300:], "reported": True})
         br.log.error("upgrade launch failed: %s", (r.stdout + r.stderr)[-500:])
-        return br.tasks.tr("upgrade.launch_failed", detail=clean_upgrade_detail((r.stdout + r.stderr).strip()[-300:]) or br.tasks.tr("upgrade.error_unknown"), version=br.META.get("version"))
+        return False, br.tasks.tr("upgrade.launch_failed", detail=clean_upgrade_detail((r.stdout + r.stderr).strip()[-300:]) or br.tasks.tr("upgrade.error_unknown"), version=br.META.get("version"))
     br.log.info("upgrade requested by owner, unit started")
     busy = [t for t in tasks.all_tasks() if t["status"] == "running"]
-    return (f"开始升级（现在 {br.META.get('version')}）：拉代码、跑测试，几分钟。重启前和重启后都会告诉你。"
+    text = (f"开始升级（现在 {br.META.get('version')}）：拉代码、跑测试，几分钟。重启前和重启后都会告诉你。"
             + (f"\n在跑的 {len(busy)} 个任务不受影响。" if busy and os.path.islink(os.path.join(br.ROOT, "current")) else f"\n有 {len(busy)} 个任务在跑，等它们跑完才重启。" if busy else ""))
+    return True, br.upgrade_report_text({"source": source}, text)
+
+
+def upgrade_request(ev):
+    return br.upgrade_launch(ev)[1]
+
+
+def upgrade_local(pid, me):
+    """本机命令行的服务通道入口：只收实例属主 Unix 用户从本机直接连过来的请求；成员、任务和沙箱里的会话一律拒。"""
+    try: owner_uid = os.stat(br.ROOT).st_uid
+    except OSError: return {"err": tasks.tr("upgrade.cli_owner_only")}
+    if not pid or os.getuid() != owner_uid: return {"err": tasks.tr("upgrade.cli_owner_only")}
+    if (me and me.get("type") in ("task", "schedule")) or br.box_of(pid): return {"err": tasks.tr("upgrade.cli_sandbox")}
+    ev = dict(br.owner_origin(), sender_id=br.OWNER_OPEN_ID)
+    ok, msg = br.upgrade_launch(ev, "cli")
+    return {"ok": msg} if ok else {"err": msg}
 
 
 def say_origin(o, text, key):
@@ -252,10 +274,10 @@ def upgrade_progress_report(up, o):
         kw.update(progress_sig=sig, progress_at=now, progress_pending=True)
     sent_at = float(up.get("progress_sent") or 0)
     if kw.get("progress_pending", up.get("progress_pending")) and now - sent_at >= 60:
-        br.say_origin(o, tasks.tr("upgrade.progress", stage=stage, progress=shown), "upp" + str(int(up.get("requested", 0)))[-6:] + str(int(now // 60)))
+        br.say_origin(o, br.upgrade_report_text(up, tasks.tr("upgrade.progress", stage=stage, progress=shown)), "upp" + str(int(up.get("requested", 0)))[-6:] + str(int(now // 60)))
         kw.update(progress_pending=False, progress_sent=now)
     elif not kw.get("progress_pending", up.get("progress_pending")) and now - float(up.get("progress_at") or now) > 300 and now - float(up.get("progress_wait_sent") or 0) > 300:
-        br.say_origin(o, tasks.tr("upgrade.progress_waiting", stage=stage, progress=shown), "upw" + str(int(up.get("requested", 0)))[-6:] + str(int(now // 300)))
+        br.say_origin(o, br.upgrade_report_text(up, tasks.tr("upgrade.progress_waiting", stage=stage, progress=shown)), "upw" + str(int(up.get("requested", 0)))[-6:] + str(int(now // 300)))
         kw["progress_wait_sent"] = now
     if kw: _save_upgrade_progress(up, **kw)
 
@@ -275,8 +297,8 @@ def upgrade_tick():
     if st == "announce" and not up.get("announced"):
         with br.lock: busy = br.inflight
         if busy and time.time() - up.get("updated", 0) < 600: return   # 有对话在跑：等它说完再重启，最多等 10 分钟
-        br.say_origin(o, f"测试过了，{up.get('from')} → {up.get('to')}，马上重启，起来后告诉你。"
-                      + ("\n还有对话没跑完，重启后接着说。" if busy else ""), "upa")
+        br.say_origin(o, br.upgrade_report_text(up, f"测试过了，{up.get('from')} → {up.get('to')}，马上重启，起来后告诉你。"
+                      + ("\n还有对话没跑完，重启后接着说。" if busy else "")), "upa")
         up["announced"] = True; br.save(br.UPGRADE_FILE, up); return
     if st not in br.UP_FINAL: return
     if st == "done":
@@ -305,7 +327,7 @@ def upgrade_tick():
     else: text = br.tasks.tr("upgrade.failed_current", version=br.META.get("version"), detail=clean_upgrade_detail(up.get("detail")) or br.tasks.tr("upgrade.error_unknown"))
     flaky = up.get("flaky_tests") or []
     if flaky: text += "\n" + tasks.tr("upgrade.flaky_tests", files=("、" if tasks.LANG == "zh" else ", ").join(flaky))
-    br.say_origin(o, text, "up" + st[:2] + str(int(up.get("requested", 0)))[-6:])
+    br.say_origin(o, br.upgrade_report_text(up, text), "up" + st[:2] + str(int(up.get("requested", 0)))[-6:])
     up["reported"] = True; up.pop("token", None); br.save(br.UPGRADE_FILE, up)
     if st == "done" and not up.get("agents_probed"):   # 升完、新服务起来了：对在用的各家 Agent 程序跑一遍适配自测（只报告，不换、不暂停）
         up["agents_probed"] = True; br.save(br.UPGRADE_FILE, up)

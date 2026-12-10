@@ -494,7 +494,7 @@ REGISTRY = (
      DEBT + '新会话的固定开场白，Claude 带工具，它起的 Bash 留下；没改'),
     ('P', 'app/bridge_turns.py', 'compact_chat', 'subprocess.run(br.base_cmd() + br.chat_tier() + ["--resume", sid]',
      DEBT + '主控会话的压缩，Claude 带工具，它起的 Bash 留下；没改'),
-    ('P', 'app/bridge_watch.py', 'upgrade_request', 'subprocess.run(["systemd-run", "--user", "--collect"',
+    ('P', 'app/bridge_watch.py', 'upgrade_launch', 'subprocess.run(["systemd-run", "--user", "--collect"',
      CLEAN + 'systemd-run 起完升级单元就返回'),
     ('P', 'app/bridge_watch.py', 'unit_alive', 'subprocess.run(["systemctl", "--user", "is-active", unit]',
      CLEAN + 'systemctl is-active，问一句就返回'),
