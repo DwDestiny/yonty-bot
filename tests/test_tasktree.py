@@ -998,13 +998,18 @@ class TaskTreePackTest(TD.DirectBase):
 
     def test_the_latest_line_is_listed_once_and_the_summary_adds_up(self):
         """必改 2：第一条 1200 字、后两条各 140 字。最近那条以前既在全文里又在索引里（末行 2+0+2=4）。现在每条只出现一次，末行加起来是 3。"""
-        later = ['第二条：' + '乙' * 136, '第三条：' + '丙' * 136]
-        for first_len in (1196, 2496):   # 本地 2000、云端 4000 各一个形状：第一条都过预算一半、又装得下
-            texts = ['第一条：' + '甲' * first_len] + later
-            rec = self.pack(texts)
-            blk = self.t.need_context_block(rec, cloud=first_len > 1196)
-            self.assertEqual(self.where(blk, texts), ['F', 'I', 'F'], '每条只出现一次：' + blk[-300:])
-            self.assertEqual(self.tally(blk), [3, 2, 0, 1], '末行加起来是 3')
+        self.assert_once(['第一条：' + '甲' * 1196], cloud=False)   # 本地 2000：第一条过预算一半、装得下
+
+    def test_the_latest_line_is_listed_once_and_the_summary_adds_up_in_the_cloud_block(self):
+        """必改 2 的云端形状（4000）：第一条 2500 字、后两条各 140 字。每条只出现一次，末行加起来是 3。"""
+        self.assert_once(['第一条：' + '甲' * 2496], cloud=True)
+
+    def assert_once(self, first, cloud):
+        texts = first + ['第二条：' + '乙' * 136, '第三条：' + '丙' * 136]   # 一个实例里只能建一棵需求：两种形状各用一条测试
+        rec = self.pack(texts)
+        blk = self.t.need_context_block(rec, cloud=cloud)
+        self.assertEqual(self.where(blk, texts), ['F', 'I', 'F'], '每条只出现一次：' + blk[-300:])
+        self.assertEqual(self.tally(blk), [3, 2, 0, 1], '末行加起来是 3')
 
     def test_additions_and_the_redo_report_do_not_squeeze_the_first_owner_words(self):
         """必改 3：沿途追加 10 条、重做报告 700 字。以前尾巴先占预算：主人第一条只剩前 60 字、其余原话不进索引、重做那一行被硬截。
