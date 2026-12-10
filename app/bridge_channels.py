@@ -83,8 +83,8 @@ def feishu_gateway_dir():
 
 
 def feishu_gateway_apps(log_errors=True):
-    """配置里的全部飞书应用。主应用缺省读实例 state/<渠道>-credentials.json；apps 里每项可给 app_id/app_secret，
-    或 credentials（相对路径按实例目录）。凭据只读进内存、经 stdin 给网关，不写日志。"""
+    """配置里的全部飞书应用。主应用缺省读实例 state/<渠道>-credentials.json；apps 里每项写 name、app_id 和
+    credentials 凭据文件引用（相对路径按实例目录）；app_secret 不明文进 config。凭据只读进内存、经 stdin 给网关，不写日志。"""
     fs = br.CHANNELS.get(br.channels.FEISHU) or {}
     entries = fs.get("apps")
     if entries is None:
