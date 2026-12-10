@@ -230,11 +230,11 @@ class LostDispatchTest(Base):
         self.layers(['[转交] proj 做'], [PLAN + block(self.e.repo, '甲', 'src/a')]); self.say('开工')
         t = self.by('甲'); self.t.update(t['id'], _force=True, status='done')
         posts = []; self.b.owner_post = lambda c, text, key=None, tries=0: (posts.append(text), ('feishu', True))[1]
-        self.b.STALL_AFTER_S = -1; self.b.stall_tick(); self.assertEqual(posts, [])
+        self.b.STALL_AFTER_S = -1; self.b.STALL_SCAN = 0; self.b.stall_tick(); self.assertEqual(posts, [])
         s = self.b.stall_seen['proj']; self.b.stall_seen['proj'] = (s[0], s[1] - 300)
-        self.b.stall_tick(); self.b.stall_tick()
+        self.b.STALL_SCAN = 0; self.b.stall_tick(); self.b.STALL_SCAN = 0; self.b.stall_tick()
         self.assertEqual(len(posts), 1); self.assertIn('乙', posts[0]); self.assertNotIn('甲', posts[0].split('没派')[1].split('）')[0])
-        self.t.update(t['id'], _force=True, status='running'); self.b.save(self.b.STALL_FILE, {}); self.b.stall_tick(); self.assertNotIn('proj', self.b.stall_seen)
+        self.t.update(t['id'], _force=True, status='running'); self.b.save(self.b.STALL_FILE, {}); self.b.STALL_SCAN = 0; self.b.stall_tick(); self.assertNotIn('proj', self.b.stall_seen)
 
 
 class BriefTest(Base):
