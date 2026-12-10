@@ -2867,24 +2867,25 @@ def _load_fsio():
 fsio = _load_fsio()
 
 
-_FILE_MEMO = {}   # 路径 -> ((inode, 修改时间, 大小), 解析好的 JSON)。清单、deps.json 每轮巡检被读几十遍（线上清单 289KB）：文件没变就不再读、不再解析
+_FILE_MEMO = {}   # 路径 -> ((inode, 修改时间, ctime, 大小), 解析好的 JSON)。清单、deps.json 每轮巡检被读几十遍（线上清单 289KB）：文件没变就不再读、不再解析
 
 
 def _file_key(path):
     try: st = os.stat(path)
     except OSError: return None
-    return (st.st_ino, st.st_mtime_ns, st.st_size)
+    return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
 
 
 def _file_json(path, load):
-    """按文件状态缓存一份 JSON：键是 (inode, 修改时间, 大小)，变了才重新读、重新解析（load 读不出来返回 None，不缓存）。
+    """按文件状态缓存一份 JSON：键是 (inode, 修改时间, ctime, 大小)，变了才重新读、重新解析（load 读不出来返回 None，不缓存）。
+    ctime 也在键里：原地同尺寸快写、删掉重建正好复用 inode 也能认出来；不靠“新文件头两秒不缓存”兜底，免得一份大清单刚写好时每轮反复整读。
     读不到、读坏了不缓存：调用方照旧每回重试，等它出现。返回的是缓存里那一份，调用方只读、不改（要改先拷一份）。"""
     key = _file_key(path)
     if key is None: _FILE_MEMO.pop(path, None); return load()
     hit = _FILE_MEMO.get(path)
     if hit is not None and hit[0] == key: return hit[1]
     obj = load()
-    if obj is None or time.time() - key[1] / 1e9 <= 2: _FILE_MEMO.pop(path, None)   # 刚写过的文件不缓存（和 tasks.load 同一口径）：inode 复用、同一时刻同大小连写也不会吃旧内容
+    if obj is None: _FILE_MEMO.pop(path, None)
     else: _FILE_MEMO[path] = (key, obj)
     return obj
 
