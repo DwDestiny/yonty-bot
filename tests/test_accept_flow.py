@@ -303,6 +303,12 @@ class Inst:
             w = self.inst / 'state' / 'owner-welcome.json'
             w.parent.mkdir(exist_ok=True)
             if not w.exists(): w.write_text(json.dumps({'done': True, 'at': time.time(), 'channel': 'fixture'}, ensure_ascii=False), encoding='utf-8')
+        # 测试不联网、不装真智能体：版本记录种成“今天刚查过、还没有哪家有新版”，第一拍 updates_kick 就不会查官方源、
+        # 不会自动开始滚 claude（真 npm install 几分钟起步，线程活过测试收尾，删实例目录时它还在写状态）。
+        # 专门测这条闭环的验收（test_acc_agent_autoupdate 等）每拍都自己 put_top(last=0) 或整张重写这份记录，不受这颗种子影响。
+        av = self.inst / 'state' / 'agents-versions.json'
+        av.parent.mkdir(exist_ok=True)
+        if not av.exists(): av.write_text(json.dumps({'agents': {}, 'history': [], 'last': time.time()}, ensure_ascii=False), encoding='utf-8')
 
     def seed_lead(self, repo=None, name='负责人'):
         """给项目种一个主负责人成员（走真的 members.add 和 project set）。返回成员名。"""
