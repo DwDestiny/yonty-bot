@@ -18,8 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import Box  # noqa: E402
 
 
-COPY_KEYS = {'language', 'service_name', 'private', 'credential_paths', 'deny_extra', 'add_dirs', 'team', 'command_guard', 'irreversible',
-            'identity', 'cross_im_read', 'mcp_open_to', 'devices', 'delivery', 'tasks'}   # 箱里的 config 副本的顶层只留这些（钩子和箱内服务通道读的策略字段）
+COPY_KEYS = {'language', 'service_name', 'private', 'deny_extra', 'add_dirs', 'team', 'command_guard', 'irreversible',
+            'identity', 'cross_im_read', 'mcp_open_to', 'delivery', 'tasks'}   # 箱里的 config 副本的顶层只留这些（钩子和箱内服务通道读的策略字段）
 
 
 class OutboxTest(Box):
@@ -62,10 +62,11 @@ class OutboxTest(Box):
             self.assertNotIn(x, r.stdout, x + ' 进了箱')
         self.assertEqual(set(seen), set(c) & COPY_KEYS, '副本的顶层只留钩子和箱内服务通道读的策略字段：多出来的是' + repr(sorted(set(seen) - COPY_KEYS))
                          + '，少的是' + repr(sorted(set(c) & COPY_KEYS - set(seen))))
-        self.assertEqual(seen['devices'], [{'name': 'testbox', 'match': '^devcli', 'idle_max_min': 30}])
+        self.assertNotIn('devices', seen, '设备配置整个不进箱')
+        self.assertNotIn('credential_paths', seen, '凭据路径名单不进箱')
         self.assertEqual(set(seen.get('team') or {}), {'workflow'} if 'team' in c else set())
         self.assertEqual(seen.get('tasks'), {'identity_fallback': seen['tasks']['identity_fallback'], 'outbox_wait_s': 6} if 'identity_fallback' in c['tasks'] else {'outbox_wait_s': 6})
-        for k in ('private', 'credential_paths', 'identity', 'language'):   # 钩子在箱里判定要用的策略字段照旧在
+        for k in ('private', 'identity', 'language'):   # 钩子在箱里判定要用的策略字段照旧在（含 private.paths）
             self.assertEqual(seen.get(k), c.get(k), k)
         r = self.box(f'cat {self.d}/config.box.json'); self.assertEqual(r.returncode, 0, r.stderr)   # 副本自己的路径也放回了箱里，是同一份
         self.assertEqual(json.loads(r.stdout), seen)
