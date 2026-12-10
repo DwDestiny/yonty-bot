@@ -362,6 +362,29 @@ class LocalUpgradeCommandTest(Base):
         self.assertIn('沙箱不能升级服务', out.get('err', ''))
         self.assertEqual(self.upgrade_state(), {})
 
+    def test_upgrade_hook_matches_command_words_not_quoted_text(self):
+        """护栏按词认升级命令：引号里整段提到它只是参数；命令替换和 sh/bash -c 里真会执行的照样拦。"""
+        allow = [
+            'echo "python3 tasks.py upgrade"',
+            'git commit -m "docs: 写明 python3 tasks.py upgrade"',
+            "grep -n 'tasks.py upgrade' docs/*.md",
+        ]
+        block = [
+            'python3 tasks.py upgrade',
+            "bash -c 'python3 tasks.py upgrade'",
+            'echo $(python3 tasks.py upgrade)',
+            'sh -c "cd x && python3 tasks.py upgrade"',
+        ]
+        for cmd in allow:
+            with self.subTest(cmd=cmd, want='allow'):
+                r = self.e.bash('scope_guard.py', cmd)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        for cmd in block:
+            with self.subTest(cmd=cmd, want='block'):
+                r = self.e.bash('scope_guard.py', cmd)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn('沙箱不能升级服务', r.stderr)
+
 
 class UpgradeRetryTest(Base):
     """升级跑测试：第一遍红的文件单独重跑；重跑绿就继续，两遍都红才失败。"""

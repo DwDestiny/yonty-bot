@@ -28,13 +28,13 @@ def shell_has_bad_control(cmd):
 
 
 def tasks_upgrade_command(cmd):
-    """命令里有没有直接调 tasks.py upgrade。钩子按文字拦正常用法；绕法仍由服务通道按任务身份拒绝。
-    拆分走下面同一份 shell 词法：引号里的分号是命令参数，不是分隔符；切不开按可能藏着升级命令失败关闭。"""
-    try: segments = shell_segments(cmd)
+    """命令里有没有直接调 tasks.py upgrade。按词判断：只有命令位置是 python/python3、参数里连着 tasks.py upgrade 才拦；
+    引号里整段提到这句话只是 echo、commit、grep 的参数，不是命令。切不开按可能藏着升级命令失败关闭。"""
+    try: segments = shell_word_segments(cmd)
     except ValueError: return True
-    for part in segments:
-        words = part.split()
-        for i, w in enumerate(words[:-1]):
+    for words in segments:
+        if not words or os.path.basename(words[0]) not in ("python", "python3"): continue
+        for i, w in enumerate(words[1:-1], 1):
             if os.path.basename(w) == "tasks.py" and words[i + 1] == "upgrade": return True
     return False
 
@@ -539,13 +539,15 @@ def _launcher_inner(words):
     return idx, nested
 
 
-def _command_variants(part):
-    """一个 shell 片段的候选命令头：原样、去掉复合命令保留字、去掉赋值前缀、去掉会再起命令的外壳。"""
-    out, nested = [], []
+def _command_word_variants(part):
+    """一个 shell 片段的候选命令词列：原样、去掉复合命令保留字、去掉赋值前缀、去掉会再起命令的外壳。
+    词列不再拼回去：引号包住的一个参数仍是一个词，句子里提到命令文字不会变成命令位置。"""
+    out, nested, seen = [], [], set()
 
     def add(words):
-        text = " ".join(words).strip()
-        if text and text not in out: out.append(text)
+        key = tuple(words)
+        if words and key not in seen:
+            seen.add(key); out.append(list(words))
 
     def launchers(words):
         idx, inner = _launcher_inner(words)
@@ -563,8 +565,18 @@ def _command_variants(part):
     return out, nested
 
 
-def shell_segments(cmd, depth=0):
-    """shell 命令拆成候选命令头。命令替换、sh -c 和 eval 的字面参数递归拆；切不开时报错，由调用方按命中处理。"""
+def _command_variants(part):
+    """一个 shell 片段的候选命令头：原样、去掉复合命令保留字、去掉赋值前缀、去掉会再起命令的外壳。"""
+    variants, nested = _command_word_variants(part)
+    out = []
+    for words in variants:
+        text = " ".join(words).strip()
+        if text and text not in out: out.append(text)
+    return out, nested
+
+
+def shell_word_segments(cmd, depth=0):
+    """shell 命令拆成候选命令词列。命令替换、sh -c 和 eval 的字面参数递归拆；切不开时报错，由调用方按命中处理。"""
     if depth > 8: raise ValueError("command substitution is nested too deeply")
     masked, substitutions = _extract_substitutions(cmd)
     try:
@@ -580,17 +592,28 @@ def shell_segments(cmd, depth=0):
         else:
             cur.append(tok)
     if cur: parts.append(cur)
-    out = []
+    out, seen = [], set()
 
-    def add(text):
-        if text and text not in out: out.append(text)
+    def add(words):
+        key = tuple(words)
+        if words and key not in seen:
+            seen.add(key); out.append(words)
 
     for part in parts:
-        variants, nested = _command_variants(part)
-        for text in variants: add(text)
+        variants, nested = _command_word_variants(part)
+        for words in variants: add(words)
         for text in nested + substitutions:
-            for x in shell_segments(text, depth + 1): add(x)
+            for x in shell_word_segments(text, depth + 1): add(x)
         substitutions = []
+    return out
+
+
+def shell_segments(cmd, depth=0):
+    """shell 命令拆成候选命令头。命令替换、sh -c 和 eval 的字面参数递归拆；切不开时报错，由调用方按命中处理。"""
+    out = []
+    for words in shell_word_segments(cmd, depth):
+        text = " ".join(words).strip()
+        if text and text not in out: out.append(text)
     return out
 
 
