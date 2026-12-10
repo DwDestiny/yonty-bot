@@ -255,24 +255,25 @@ def auto_upgrade():
     return r
 
 
+def _updates_file_key(mod, memo):
+    """一份更新状态文件的键。读不了不是按没变算：错误本身进键，下一拍仍按“状态不明”核对。"""
+    try: st = os.stat(mod.F)
+    except OSError as e: return ("error", "stat", type(e).__name__, str(e))
+    key = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    hit = memo.get(mod.F)
+    if time.time() - st.st_mtime <= 2:   # 新鲜文件每次都按内容核对：stat 键正好撞上时不能信缓存
+        try:
+            with open(mod.F, "rb") as f: digest = hashlib.sha256(f.read()).hexdigest()
+        except OSError as e: return ("error", "read", type(e).__name__, str(e))
+        memo[mod.F] = (key, digest)
+    elif hit and hit[0] == key: digest = hit[1]
+    else: digest = ""
+    return key + (digest,)
+
+
 def _updates_files_key():
     """更新两份状态文件的键。没变的旧文件每轮只 stat；刚写过的两秒内读一份内容指纹并记住——小状态文件同尺寸快写正好复用 inode、时间落在同一格时，光靠 stat 会认不出来。"""
-    memo = br.UPD_FILES_MEMO
-    out = []
-    for mod in (updates, br.agent_updates):
-        try: st = os.stat(mod.F)
-        except OSError: out.append(None); continue
-        key = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-        hit = memo.get(mod.F)
-        if time.time() - st.st_mtime <= 2:   # 新鲜文件每次都按内容核对：stat 键正好撞上时不能信缓存
-            try:
-                with open(mod.F, "rb") as f: digest = hashlib.sha256(f.read()).hexdigest()
-            except OSError: out.append(None); continue
-            memo[mod.F] = (key, digest)
-        elif hit and hit[0] == key: digest = hit[1]
-        else: digest = ""
-        out.append(key + (digest,))
-    return tuple(out)
+    return tuple(_updates_file_key(mod, br.UPD_FILES_MEMO) for mod in (updates, br.agent_updates))
 
 
 def updates_kick():
@@ -1134,17 +1135,18 @@ def scope_tick():
 
 def v2_tick():
     """任务服务后半拍。生产循环已经带快照；直接调用时用辅助节拍自己的游标，不能替 task_tick 吃掉任务事件。"""
-    if tasks.in_round(): return _v2_tick()
-    with tasks.snapshot("task.aux"): return _v2_tick()
+    device_note = lambda tid, m: tasks.inbox_add(tid, "服务", False, m, kind="留言")
+    if tasks.in_round(): return _v2_tick(device_note)
+    with tasks.snapshot("task.aux"): return _v2_tick(device_note)
 
 
-def _v2_tick():
+def _v2_tick(device_note):
     try:
         os.makedirs(os.path.join(br.ROOT, "state"), exist_ok=True)
         tasks.fsio.write(os.path.join(br.ROOT, "state", "heartbeat"), str(int(time.time())))   # 看门狗读它
     except OSError: pass
     for name, fn in (("service acts", br.service_unfinished), ("freeze", br.freeze_tick), ("scopes", br.scope_tick), ("delivery", br.delivery_tick),
-                     ("devices", lambda: devices.tick(lambda tid, m: tasks.inbox_add(tid, "服务", False, m, kind="留言"))),
+                     ("devices", lambda: devices.tick(device_note)),
                      ("schedules", br.schedules_tick), ("stall", br.stall_tick), ("retro", br.retro_tick)):
         try: fn()
         except Exception: br.log.exception("%s tick failed", name)
