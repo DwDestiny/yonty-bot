@@ -1471,7 +1471,7 @@ def need_context_block(t, cloud=False):
     云端的三段规矩节选在块内“项目规矩”一节，但不占原话那份预算。"""
     cfg = tree_conf()
     budget = int(cfg.get("cloud_chars" if cloud else "head_chars") or 0)
-    if budget <= 0 and not cloud: return ""
+    if budget <= 0: return ""   # 配成 0 就不带这一块（本地 head_chars、云端 cloud_chars 各自管）
     chain = need_chain(t)
     root = chain["root"]
     if not _context_relevant(t, root, chain): return ""
