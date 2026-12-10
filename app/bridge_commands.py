@@ -132,7 +132,8 @@ def owner_post(channel, text, key=None, tries=0, app=None):
     c = br.owner_channel(channel, tries)
     if c is None: return None, False
     ch = br.channels.get(c)   # 发到这个渠道主人的私聊：飞书 --user-id，企微往 owner_userid 发
-    with br.use_feishu_app(app):
+    pick = (app or br.feishu_gateway_default_app()) if app is not None else ""   # 调用方显式给了空串也是“回主应用”，不能沿用这一线程刚处理的那个应用
+    with br.use_feishu_app(pick):
         return c, ch.send_user(ch.owner_id, text, key=key)
 
 

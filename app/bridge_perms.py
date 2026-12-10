@@ -144,7 +144,7 @@ def perm_send(x):
         x = dict(x, nonce=nonce)
         q = _perm_question(x)
     app = br.tasks.members.feishu_app_of(tk, x.get("subject") or "")
-    with br.use_feishu_app(app):
+    with br.use_feishu_app(app or br.feishu_gateway_default_app()):
         ans = ch.ask(q, {"owner": True}, key="perm-" + x["id"])
     if ans.get("how") == "failed": return False
     P().mark_notified(tk, x["id"], ans.get("mid"), ans.get("how") or "", ans.get("channel") or cname, app=app)
