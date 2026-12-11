@@ -486,6 +486,8 @@ def main():
             if interrupted: log.warning("recovered interrupted permission executions: %s", ",".join(x["id"] for x in interrupted))
         except Exception: log.exception("interrupted permission recovery failed")
     channels.start(stopping)   # 各渠道的常驻线程：收事件，和只这个渠道有的功能（飞书的旁听、卡片按钮回调、菜单点击）
+    try: feishu_gateway_note_unavailable()   # 配置要共享网关但用不了：启动就说清原因（日志一行、私聊主人一次），不静默退回 lark-cli
+    except Exception: log.exception("gateway unavailable note failed")
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
     try: hook_reload()

@@ -1174,6 +1174,50 @@ class FeishuGatewayTest(unittest.TestCase):
         finally:
             b.feishu_transport = old_transport
 
+    def test_gateway_note_warns_and_tells_owner_once_per_reason(self):
+        """gw-cred 第 2 条回归：配置要 gateway 但没凭据——日志 WARNING 带原因和路径；私聊主人一次，同一原因不重复；明写 lark-cli 什么都不说。"""
+        e = Inst(self); b = e.b
+        state = e.inst / 'state'; state.mkdir(exist_ok=True)
+        A.fill_gateway_deps(e.inst)
+        posts = []
+        old_post = b.owner_post
+        b.owner_post = lambda ch, text, key=None, **kw: posts.append((ch, text, key)) or 'om_x'
+        import logging
+        records = []
+        handler = logging.Handler(); handler.emit = lambda r: records.append(r.getMessage())
+        b.log.addHandler(handler)
+        try:
+            b.feishu_gateway_note_unavailable()
+            self.assertEqual(1, len(posts))
+            self.assertIn('feishu-credentials.json', posts[0][1])
+            self.assertIn('lark-cli', posts[0][1])
+            self.assertEqual('gw-unavailable-no-credentials', posts[0][2], '幂等键带原因')
+            self.assertTrue(any('gateway unavailable' in x and 'feishu-credentials.json' in x for x in records), '日志 WARNING 带原因')
+            b.feishu_gateway_note_unavailable()
+            self.assertEqual(2, len(posts), '幂等键去重靠投递键：这里只核调用键不变，不核再次调用被吞')   # 键相同，飞书侧去重；调用照发
+            self.assertEqual(posts[0][2], posts[1][2])
+            posts.clear()
+            old_transport = b.feishu_transport
+            b.feishu_transport = lambda: 'lark-cli'
+            try:
+                b.feishu_gateway_note_unavailable()
+                self.assertEqual([], posts, '明写 lark-cli 什么都不说')
+            finally:
+                b.feishu_transport = old_transport
+        finally:
+            b.owner_post = old_post
+            b.log.removeHandler(handler)
+
+    def test_status_shows_gateway_unavailable_reason(self):
+        """gw-cred 第 2 条回归：/status 飞书那块有“共享网关没启用”一行，写清原因和怎么补。"""
+        e = Inst(self); b = e.b
+        state = e.inst / 'state'; state.mkdir(exist_ok=True)
+        A.fill_gateway_deps(e.inst)
+        text = b.status_text(e.ev('/status'))
+        self.assertIn('共享网关没启用', text)
+        self.assertIn('feishu-credentials.json', text)
+        self.assertIn('lark-cli', text)
+
     def test_three_quick_gateway_exits_fall_back_to_lark_cli_and_tell_owner_once(self):
         """一分钟内连续 3 次急退：网关不再重起，换回旧的消息/卡片/菜单接收，主人只收一条说明。"""
         e = Inst(self); b = e.b

@@ -10,7 +10,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_note_unavailable", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -175,6 +175,19 @@ def feishu_gateway_available():
     """这个实例现在能不能用共享网关。依赖没装上、node 太旧、凭据没配齐，或连续急退已经降级，都退回旧的 lark-cli 传输。"""
     return not br.feishu_gateway_unavailable_reason()[0]
 
+
+def feishu_gateway_note_unavailable():
+    """配置要 gateway 但用不了：日志 WARNING 一行带原因；私聊主人一次（幂等键带原因，同一原因不刷屏）。
+    transport 明写 lark-cli 时什么都不说——那是主人自己选的。"""
+    if br.feishu_transport() != "gateway": return
+    key, detail = br.feishu_gateway_unavailable_reason()
+    if not key or key in ("off", "not-gateway"): return
+    reason = tasks.tr(f"gateway.unavailable.{key}", path=detail)
+    br.log.warning("%s gateway unavailable, using lark-cli: %s", br.channels.FEISHU, reason)
+    err = None
+    try: br.owner_post(br.channels.owner_default(), tasks.tr("gateway.unavailable_dm", reason=reason), key=f"gw-unavailable-{key}")
+    except Exception as e: err = e
+    if err: br.log.warning("gateway unavailable notice failed: %s", err)
 
 
 def feishu_gateway_running():
