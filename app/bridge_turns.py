@@ -239,6 +239,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
     if yk and yield_to is None: yield_to = lambda: br.someone_waiting(yk)
     act = getattr(br.TL, "act", None)
     if act and act.get("cancel"): raise br.Cancelled()
+    br.turn_clock("spawn_at")
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          cwd=cwd or br.WORKDIR, env=env, start_new_session=bool(act))   # 人发的一轮自成进程组，撤回时连子进程一起杀
     if act:
@@ -294,6 +295,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                 raise br.AgentTrouble(feed.trouble)
             for o in objs:
                 if o.get("type") == "stream_event":
+                    br.turn_clock("model_at")   # 智能体吐出第一个事件：模型开始回话的时刻
                     if o.get("parent_tool_use_id"): continue   # 子代理的半截话不算主控要给这人的回复
                     se = o.get("event") or {}
                     if se.get("type") == "message_start": st["partial"] = ""
@@ -303,8 +305,9 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                             st["partial"] += delta["text"]
                             br.stream_progress(st["partial"])
                     continue
-                if o.get("type") == "system" and o.get("subtype") == "init" and feed is None:
-                    tasks.note_agent_model("claude", o.get("model"))
+                if o.get("type") == "system" and o.get("subtype") == "init":
+                    br.turn_clock("init_at")
+                    if feed is None: tasks.note_agent_model("claude", o.get("model"))
                 if o.get("type") == "rate_limit_event": tasks.quota_note(o.get("rate_limit_info"))
                 elif o.get("type") == "result" and tasks.quota_hit(o):
                     flush(); st["last"] = o   # 报错文字不当回复发
@@ -807,11 +810,13 @@ def handle(ev):
             with br.sem:
                 owner = br.is_owner(ev)
                 s = br.get_session(key)
+                br.turn_clock("ctx_start_at")
                 ctx, quoted = br.fetch_context(ev, s)
                 try: br.channels.of(ev).save_files(ev, quoted)   # 触发消息自己的附件、它回复的那一条的：落盘做法问渠道对象，取不到不影响这一轮
                 except Exception: br.log.exception("save files failed")
                 br.mark_seen(s, [m.get("message_id") for m in ctx] + [ev["message_id"], (quoted or {}).get("message_id")],
                           int(ev.get("create_time", "0")) / 1000 or time.time())
+                br.turn_clock("ctx_at")
                 br.log.info("context %s: %d msgs%s", key, len(ctx), " +quoted" if quoted else "")
                 prompt = br.build_prompt(ev, name, ctx, quoted)
                 if ev.get("resumed"): prompt += "\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）"
@@ -933,7 +938,8 @@ def turn_clock(mark, at=None):
 
 
 def finish_turn_timing(key):
-    """一轮最终回复真的发出后记账：recv→表情、recv→首字、智能体结束→发出，毫秒。内存里留最近 20 轮。"""
+    """一轮最终回复真的发出后记账：recv→表情、recv→首字、智能体结束→发出，毫秒。内存里留最近 20 轮。
+    日志里再多拆四段（/status 不看它们）：ctx 取前文、init 起进程到智能体报 init、model init 到第一个模型事件、card 首字到卡片可见；没有的段记 -1。"""
     t = getattr(br.TL, "turn_times", None)
     if not t or t.get("done") or not t.get("agent_end_at") or not t.get("first_at") or not t.get("sent_at"): return
     h = getattr(br.TL, "react_call", None)
@@ -944,10 +950,14 @@ def finish_turn_timing(key):
         "first": max(0, round((t["first_at"] - recv) * 1000)),
         "send": max(0, round((t["sent_at"] - t.get("send_start_at", t["agent_end_at"])) * 1000)),
     }
+    span = lambda a, b: max(0, round((t[b] - t[a]) * 1000)) if t.get(a) is not None and t.get(b) is not None else -1
+    fine = {"ctx": span("ctx_start_at", "ctx_at"), "init": span("spawn_at", "init_at"), "model": span("init_at" if t.get("init_at") is not None else "spawn_at", "model_at"),
+            "card": span("first_char_at", "first_at")}
     t["done"] = True
     with br.lock:
         br.TURN_TIMES.append(row); del br.TURN_TIMES[:-20]
-    br.log.info("turn-ms %s recv_react=%d recv_first=%d agent_send=%d", key, row["react"], row["first"], row["send"])
+    br.log.info("turn-ms %s recv_react=%d recv_first=%d agent_send=%d ctx=%d init=%d model=%d card=%d", key, row["react"], row["first"], row["send"],
+                fine["ctx"], fine["init"], fine["model"], fine["card"])
 
 
 def turn_timing_line():
@@ -961,6 +971,7 @@ def turn_timing_line():
 def stream_progress(text):
     """智能体流出的累积文本推给当前这一轮的流式回复；没有流式回复（别家智能体、网关不在、配置关掉）就什么都不做。"""
     rs = getattr(br.TL, "reply_stream", None)
+    if rs and text: br.turn_clock("first_char_at")   # 第一个字到了；推到卡片上、人看得见是 first_at
     if rs and rs.push(text) and getattr(rs, "text", ""): br.turn_clock("first_at")
 
 

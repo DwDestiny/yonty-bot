@@ -520,7 +520,23 @@ class ChannelsTest(unittest.TestCase):
         self.assertLess(row['send'], 300, 'send 只算发送本身，不含发送前的处理')
         self.assertGreaterEqual(row['send'], 150)
 
-    def test_pend_resume_restamps_recv_at(self):
+    def test_turn_ms_log_splits_context_init_model_and_card(self):
+        """turn-ms 日志多四段：取前文、起进程到 init、init 到首个模型事件、首字到卡片可见；真跑一轮、字推进卡片的都量得到。/status 那行不变。"""
+        e = self.inst()
+        b = e.b
+        chunks = ['先说', '后半句']
+        (e.bin / 'claude').write_text(self.stream_claude_script(''.join(chunks), chunks), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        self.use_stream_gateway(e)
+        with self.assertLogs(b.log, level='INFO') as logs:
+            b.dispatch(e.ev('你好'))
+            e.drain()
+        line = next(x.getMessage() for x in logs.records if 'turn-ms' in x.getMessage())
+        nums = {k: int(v) for k, v in (w.split('=') for w in line.split(' ')[2:] if '=' in w)}
+        for k in ('ctx', 'init', 'model', 'card'):
+            self.assertGreaterEqual(nums[k], 0, f'{k} 这一段量到了：{line}')
+        self.assertEqual(['first', 'react', 'send'], sorted(b.TURN_TIMES[-1]), '/status 看的那三个数不变')
         """第 7 条回归：续跑的一轮按续跑开始计时，不沿用重启前的收到时间（否则“收到→首字”等于停机时长）。"""
         e = self.inst()
         b = e.b
