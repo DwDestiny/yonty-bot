@@ -85,7 +85,7 @@ class ChatKeepTest(InstBase):
         b.stream_claude = self.e.real_stream   # 走真的读流；claude 是下面这个假程序
         self.program(FAKE)
         real = b.tasks.res.snapshot
-        self.mem = {'avail': 8 * 1024 * 1024}   # 机器可用内存（kB）：测试替身给，不看跑测试的机器
+        self.mem = {'avail': 8 * 1024 ** 3}   # 机器可用内存（字节，同 resources.snapshot()["avail"]）：测试替身给，不看跑测试的机器
         b.tasks.res.snapshot = lambda root=None: dict(real(root), avail=self.mem['avail'])
         self.old_mode = {k: os.environ.get(k) for k in ('FAKE_KEEP_MODE', 'FAKE_KEEP_STEPS')}
         self.addCleanup(self.restore); self.addCleanup(b.keep_close_all)
@@ -182,16 +182,37 @@ class ChatKeepTest(InstBase):
         self.assertNotEqual(rows[0]['pid'], rows[1]['pid']); self.assertNotIn('--input-format', rows[0]['argv'])
         self.assertIn('--max-turns', rows[0]['argv'], '一轮一个进程照旧让 CLI 数步')
         b.CHAT_KEEPALIVE_MIN, b.keep_banned[0] = 15, 0
-        self.mem['avail'] = 1024 * 1024   # 可用内存 1GB
+        self.mem['avail'] = 1024 ** 3   # 可用内存 1GB
         self.say('丙')
         self.assertNotIn('--input-format', self.turns()[-1]['argv'], '内存不足不留常驻进程')
-        self.mem['avail'] = 8 * 1024 * 1024
+        self.mem['avail'] = 8 * 1024 ** 3
         self.say('丁'); pid = self.turns()[-1]['pid']
         self.assertEqual(1, len(b.KEEPS))
-        self.mem['avail'] = 1024 * 1024
+        self.mem['avail'] = 1024 ** 3
         b.keep_sweep()
         self.assertEqual({}, b.KEEPS, '留着以后内存掉到 2GB 以下：巡检收掉'); self.assertTrue(self.dead(pid))
         self.assertEqual(4, len(self.replies()))
+
+    def test_the_memory_line_is_really_2gb(self):
+        """内存线是 2GB：resources.snapshot()["avail"] 已经是字节，不再乘 1024（乘了这条线就成了 2TB）。可用 1.5GB 不留，2.5GB 留。"""
+        b, gb = self.b, 1024 ** 3
+        self.mem['avail'] = int(1.5 * gb)
+        self.assertFalse(b.keep_on(), '可用 1.5GB：低于 2GB 不留')
+        self.say('甲')
+        self.assertNotIn('--input-format', self.turns()[-1]['argv'], '1.5GB：按一轮一个进程')
+        self.mem['avail'] = int(2.5 * gb)
+        self.assertTrue(b.keep_on(), '可用 2.5GB：留')
+        self.say('乙'); pid = self.turns()[-1]['pid']
+        self.assertIn('--input-format', self.turns()[-1]['argv'], '2.5GB：常驻进程'); self.assertFalse(self.dead(pid))
+        self.mem['avail'] = int(1.5 * gb)
+        b.keep_sweep()
+        self.assertTrue(self.dead(pid), '留着以后掉到 1.5GB：巡检收掉'); self.assertEqual({}, b.KEEPS)
+        self.mem['avail'] = int(2.5 * gb)
+        self.say('丙'); pid = self.turns()[-1]['pid']
+        self.assertIn('--input-format', self.turns()[-1]['argv'])
+        b.keep_sweep()
+        self.assertFalse(self.dead(pid), '2.5GB：巡检不收'); self.assertEqual([self.KEY], list(b.KEEPS))
+        self.assertEqual(3, len(self.replies()))
 
     def test_idle_service_stop_and_close_all_collect_it(self):
         b = self.b

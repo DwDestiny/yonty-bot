@@ -66,7 +66,7 @@ def _under(pid):
 
 def keep_on():
     """这次运行留不留常驻进程：开关（chat_keepalive_min，分钟，0 是关）、没在“程序不认流式输入”的禁用期里、机器可用内存不低于 2GB。"""
-    return br.CHAT_KEEPALIVE_MIN > 0 and time.time() >= br.keep_banned[0] and br.tasks.res.snapshot()["avail"] * 1024 >= KEEP_MIN_FREE
+    return br.CHAT_KEEPALIVE_MIN > 0 and time.time() >= br.keep_banned[0] and br.tasks.res.snapshot()["avail"] >= KEEP_MIN_FREE   # snapshot()["avail"] 已经是字节
 
 
 def keep_spec(key, owner, private, sid, cmd, env):
@@ -260,7 +260,7 @@ def keep_sweep(now=None):
     """巡检一拍：进程没了的销掉；闲置到点、会话换新了（/new、换模型、闲置轮换、出错丢了会话）、内存不足、开关关了、服务在停，都收掉。"""
     now = time.time() if now is None else now
     with br.lock: rows, sessions = list(br.KEEPS.items()), dict(br.sessions)
-    tight = br.CHAT_KEEPALIVE_MIN <= 0 or br.tasks.res.snapshot()["avail"] * 1024 < KEEP_MIN_FREE
+    tight = br.CHAT_KEEPALIVE_MIN <= 0 or br.tasks.res.snapshot()["avail"] < KEEP_MIN_FREE
     for key, k in rows:
         s = sessions.get(key) or {}
         why = ("service is stopping" if br.STOPPING.is_set() else "keepalive switched off or memory low" if tight else "idle limit reached" if now - k.last >= br.CHAT_KEEPALIVE_MIN * 60
