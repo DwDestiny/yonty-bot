@@ -104,6 +104,13 @@ class RulesTest(Base):
         self.assertIn('软链', self.fails('--rules')); self.assertEqual(real.read_text(), '我的')
         real.write_text(''); out = self.ok()                      # 装好过的：升级不失败，但说清楚、记下来
         self.assertIn('软链', out); self.assertIn('还差', out); self.assertIn('软链', self.meta()['rules_left'][0]); self.assertEqual(real.read_text(), '')
+        m = self.meta()   # 没合进的守则：全量留在生成记录里，另外记下这一次新出现的（升级回执只报这些）
+        self.assertEqual(m['rules_left_new'], m['rules_left'], '第一次出现：都是新的')
+        self.ok()   # 同一次升级里 scaffold 被重跑（升级中断后接着做）：新项还在，不清空，回执照样报
+        self.assertEqual(self.meta()['rules_left'], m['rules_left']); self.assertEqual(self.meta()['rules_left_new'], m['rules_left'])
+        m['commit'] = '0000000000000000000000000000000000000000'; (self.inst / 'yonty-bot.json').write_text(json.dumps(m, ensure_ascii=False), encoding='utf-8')
+        self.ok()   # 上一个版本留下的记录，这次升上来：同一处还在（基线不前移，还会再列出），全量照留，不再算新的，回执不重复报
+        self.assertEqual(self.meta()['rules_left'], m['rules_left']); self.assertEqual(self.meta()['rules_left_new'], [])
         self.rules.unlink(); self.rules.mkdir(); self.assertIn('不是普通文件', self.fails())
 
     @unittest.skipIf(os.geteuid() == 0, 'root 不受权限限制')

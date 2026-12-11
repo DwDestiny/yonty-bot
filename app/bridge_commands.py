@@ -319,6 +319,7 @@ def status_text(ev):
     if not w and eff.get("ok") and (why := tasks.rules_fit(eff["runtime"].get("agent") or "")):   # 没显式指定、按缺省那家当主控的：同样先说
         w = why + br.switch_hint(eff["runtime"]["agent"], to_owner=True)
     if w: out.append("注意：" + w)
+    if n_rules := len(br.META.get("rules_left") or []): out.append(tasks.tr("status.rules_left", n=n_rules))   # 没合进的守则：升级回执只报新出现的，这里常年数一行
     if eff.get("ok"):
         cn = eff["runtime"].get("agent") or ""
         cls = tasks.agents.AGENTS.get(cn)
@@ -1733,6 +1734,7 @@ def v2_command(ev, text, owner):
     if m: return tasks.members.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else "成员权限只有主人能批。"
     m = re.match(r"^/(approve|reject)\s+(\S+\.a\d+)\s*$", text)
     if m: return acts.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else "动作只有主人能批。"
+    if re.match(r"^/why(\s|$)", text) and not re.match(r"^/why\s+\S+(?:\s+\S+)?$", text): return tasks.tr("why.usage")   # 没写看哪个任务、写多了：当场回用法，不交给主控
     m = re.match(r"^/why\s+(\S+)(?:\s+(\S+))?$", text)
     if m: return br.why_text(m.group(1), ev, bool(m.group(2)) and m.group(2).lower() in {"all", "detail", "details"} | {tasks.tr("why.all").lower(), tasks.tr("why.detail").lower()})
     m = re.match(r"^/(bind|unbind)(?:\s+(\S+))?$", text)
@@ -1740,6 +1742,9 @@ def v2_command(ev, text, owner):
         if not owner: return "绑定只有主人能改。"
         if ev.get("chat_type") == "p2p": return "绑定是给群用的：在群里发 /bind 短名。"
         if m.group(1) == "unbind": br.bindings.pop(ev.get("chat_id", ""), None); br.save(br.BIND_FILE, br.bindings); return "解绑了，这个群的消息回到主控。"
+        if not m.group(2):   # 群里只发了 /bind：当场说要写项目短名、列出现有的，不交给主控
+            ps = sorted(br.projects())
+            return tasks.tr("bind.usage", projects="、".join(ps)) if ps else tasks.tr("bind.usage_no_project")
         if m.group(2) not in br.projects(): return f"没有项目 {m.group(2)}。"
         br.bindings[ev.get("chat_id", "")] = m.group(2); br.save(br.BIND_FILE, br.bindings)
         return f"绑好了：这个群的消息直接交给 {m.group(2)} 的主负责人。/unbind 解绑。"

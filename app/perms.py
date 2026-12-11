@@ -451,11 +451,32 @@ def _member_perm_subjects(tk):
     return out
 
 
+def _entries(tk, d=None):
+    """/perms 里按主体编号的清单：{主体: [(种类, 条)]}，“总是允许”的规则在前，成员已批的项目外权限在后。列表、收回、缺参数时回的用法都认这一份。"""
+    d = d if d is not None else load(tk)
+    entries = {s: [("rule", r) for r in rs] for s, rs in d["rules"].items()}
+    for s, rows in _member_perm_subjects(tk).items(): entries.setdefault(s, []).extend(("member", r) for r in rows)
+    return entries
+
+
+def _what(tk, typ, r):
+    """清单里一条写的是什么：规则写种类、键和当时那条请求的编号；成员已批的项目外权限写种类和值。"""
+    return (f"{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）" if typ == "rule"
+            else tk.tr("perms.member_item", kind=tk.plabel("sched_field", r["kind"]), value=r["shown"]))
+
+
+def _subject_key(tk, typed):
+    """/perms revoke 里写的主体换成键。主控照旧；写的是成员：现在的名字换成键（同名的几位：在岗的那个；退场的、改过名的写 =键）；
+    不是成员的（档案被清掉的临时成员留下的规则）照原样找。找不到返回空串。"""
+    if typed == CONTROLLER: return typed
+    return tk.members.resolve(tk, typed) or ("" if tk.members.get(tk, typed) else typed)
+
+
 def revoke(tk, subject, n, by):
     """撤一条“总是允许”或一项成员已批的项目外权限。n 从 1 数，按 /perms 里同一个主体的编号；规则在前，已批项目外权限在后。"""
-    if subject != CONTROLLER:   # 写的是成员：现在的名字换成键（同名的几位：在岗的那个；退场的、改过名的写 =键）；不是成员的（档案被清掉的临时成员留下的规则）照原样找
+    if subject != CONTROLLER:
         typed = subject
-        subject = tk.members.resolve(tk, typed) or ("" if tk.members.get(tk, typed) else typed)
+        subject = _subject_key(tk, typed)
         if not subject: return tk.members.missing(tk, typed)
     rule = None
     with _lock(tk):
@@ -474,7 +495,7 @@ def revoke(tk, subject, n, by):
     if row:
         kind = tk.plabel("sched_field", row["kind"])
         return tk.tr("perms.revoke_member_done", subject=shown, kind=kind, value=row["shown"], effect=tk.members.revoked_note(tk, subject, row["kind"]))
-    return tk.tr("perms.no_entry", subject=shown, n=n)
+    return tk.tr("perms.no_entry", subject=shown, n=n) + "\n" + revoke_usage(tk, typed)
 
 
 def _key_text(r): return (r["key"] or "（全部）").replace("\n", "、")[:120]
@@ -496,13 +517,32 @@ def list_text(tk, now=None):
     if uncertain:
         out.append(tk.tr("perms.list_uncertain_head"))
         for x in uncertain[-10:]: out.append(tk.tr("perms.list_uncertain_item", pid=x["id"], kind=x["kind"], title=x["title"][:80]))
-    entries = {s: [("rule", r) for r in rs] for s, rs in d["rules"].items()}
-    for s, rows in _member_perm_subjects(tk).items(): entries.setdefault(s, []).extend(("member", r) for r in rows)
-    out.append("总是允许的规则和成员已批的项目外权限：" if entries else "还没有总是允许的规则或成员已批的项目外权限。")
+    return "\n".join(out + _entries_text(tk, _entries(tk, d)))
+
+
+def _entry_line(tk, shown, i, what): return tk.tr("perms.entry_line", shown=shown, i=i, what=what)
+
+
+def _entries_text(tk, entries):
+    """/perms 里“总是允许的规则和成员已批的项目外权限”那一段，每人每条一行，编号从 1 数。"""
+    out = ["总是允许的规则和成员已批的项目外权限：" if entries else "还没有总是允许的规则或成员已批的项目外权限。"]
     for s, xs in entries.items():
         shown = subject_label(tk, s, entries)
         for i, (typ, r) in enumerate(xs, 1):
-            what = f"{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）" if typ == "rule" else tk.tr("perms.member_item", kind=tk.plabel("sched_field", r["kind"]), value=r["shown"])
-            out.append(f"- {shown} 第 {i} 条：{what}")
+            out.append("- " + _entry_line(tk, shown, i, _what(tk, typ, r)))
     if entries: out.append("撤一条：/perms revoke 主体 序号（主体写成员名或主控；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1）")
-    return "\n".join(out)
+    return out
+
+
+def revoke_usage(tk, typed=None):
+    """/perms revoke 缺参数时当场回的：写法，加上能收回的清单，一行一行跟 /perms 里的一样（编号照着抄就能收回）。
+    写了主体的只列它的；写了主体却查不到的，说怎么找人；什么都没有就说没有。不改任何东西。"""
+    entries = _entries(tk)
+    head = tk.tr("perms.revoke_usage")
+    if typed:
+        subject = _subject_key(tk, typed)
+        if not (subject in entries or subject == CONTROLLER or tk.members.resolve(tk, typed)): return tk.members.missing(tk, typed) + "\n" + head   # 没这个人、名下也没有规则
+        entries = {subject: entries.get(subject) or []}
+    if not any(entries.values()): return head + "\n" + tk.tr("perms.revoke_none")
+    return "\n".join([head, tk.tr("perms.revoke_list_head")] + ["- " + _entry_line(tk, subject_label(tk, s, entries), i, _what(tk, typ, r))
+                                                           for s, xs in entries.items() for i, (typ, r) in enumerate(xs, 1)])

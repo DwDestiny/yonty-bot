@@ -959,6 +959,16 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(it['text'], '群里的问题'); self.assertFalse(it['owner'])
         self.assertEqual((t['origin']['chat_id'], t['origin']['chat_type']), ('oc_g', 'group'))
 
+    def test_bind_and_why_without_their_argument_answer_usage_on_the_spot(self):
+        """缺参数当场回用法，不交给主控会话、不起模型：群里只发 /bind，回要写项目短名并列出 proj（不再是“没有项目 None”）；只发 /why，回写法。"""
+        said = self.e.b.task_command(self.e.ev('/bind', chat='oc_g', chat_type='group'))
+        self.assertIn('/bind 项目短名', said); self.assertIn('proj', said); self.assertNotIn('None', said)
+        for text in ('/why', '/why proj#1 too many words here'):
+            self.assertIn('/why 短名#N', self.e.b.task_command(self.e.ev(text)), text)
+        for text, kw in (('/bind', dict(chat='oc_g', chat_type='group')), ('/why', {})):
+            keys, streams = self.say(text, **kw)
+            self.assertFalse([k for k in keys if k.startswith('proj:')], (text, keys)); self.assertEqual(streams, [], text)   # 从真的入口进：服务自己回了，主控会话没被叫起来
+
 # ================= 六、会话底座和分发层不变（3 节、9 节）=================
 class FoundationUnchangedTest(unittest.TestCase):
     """这几条在改动前就该通过，是“不许动”的守卫。"""
