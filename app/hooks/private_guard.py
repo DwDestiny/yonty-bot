@@ -60,7 +60,7 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             if not isinstance(projects, dict): broken = "最外层不是对象"
         except FileNotFoundError: projects = {}   # 新实例还没有 projects.json：没有项目工作流，不拦
         except (OSError, ValueError, RecursionError) as e: broken = getattr(e, "strerror", None) or str(e)
-        if not broken and (bad_shape := wfpath.projects_error(projects)): broken = "形状不对（" + bad_shape + "）"
+        if not broken and (bad_shape := wfpath.projects_error(projects, full)): broken = "形状不对（" + bad_shape + "）"
         if broken:
             sys.stderr.write("机器人红线：state/projects.json 读不了或已经损坏（" + broken + "），没法判断哪些文件是项目工作流。这次写入先拦下；主人在终端修好它，或确认按新实例处理后删掉它。\n")
             sys.exit(2)

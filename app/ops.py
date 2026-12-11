@@ -257,11 +257,12 @@ OPS = {
     },
     "project": {
         "who": ("chat", "task"), "now": True,
-        "args": {"do": {"choices": ("list", "set", "show"), "required": True, "help": "list 列出项目和它们的主负责人；show 看一个项目；set 指定主负责人"},
+        "args": {"do": {"choices": ("list", "set", "show", "merge", "move-repo", "withdraw", "split"), "required": True, "help": "list 列出项目和它们的主负责人；show 看一个项目；set 指定主负责人；merge 合并项目；move-repo 挪仓库；withdraw 撤项目；split 把合进来的仓库和短名拆回去"},
                  "project": {"help": "项目短名；还没有任务的新仓库写路径"}, "member": {"help": "set：做主负责人的成员（在岗，是这个项目的）"},
+                 "source": {"list": True, "help": "i18n:ops.project.source"}, "repo": {"help": "i18n:ops.project.repo"}, "confirm": {"flag": True, "help": "i18n:ops.project.confirm"},
                  "workflow": {"help": "set：这个项目的派活闸门（方案、版本、任务书检查）。写 内置 用内置工作流，写路径用自己的工作流；写 无 是不要闸门，写 默认 回到实例缺省，不写不变"},
                  "accept-agent": {"help": "i18n:ops.project.accept_agent"}},
-        "help": "项目的主负责人和开关：每个项目有一个主负责人，没有就不开工。主负责人管整个项目：开线、派活、带下级。换人时，原来挂在旧负责人下的成员一并转到新负责人下。set 只在主人私聊这条链上用；成员的任务里只能 list、show。",
+        "help": "项目的主负责人和开关：每个项目有一个主负责人，没有就不开工。主负责人管整个项目：开线、派活、带下级。换人时，原来挂在旧负责人下的成员一并转到新负责人下。set、merge、move-repo、withdraw、split 只在主人私聊这条链上用；成员的任务里只能 list、show。merge/move-repo/withdraw/split 不带 --confirm 只预演，带了才执行。",
     },
     "skillhub": {
         "who": ("chat", "task"), "now": True,

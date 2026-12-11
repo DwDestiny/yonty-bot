@@ -178,7 +178,10 @@
 | `tasks.members.max_subs` | `8` | 一个成员名下在岗的下级最多几个（临时成员建的时候算，退场后不占） |
 | `tasks.members.max_total` | `40` | 整个实例在岗的成员最多几个 |
 
-派活闸门和独立验收用哪个 Agent 按项目设，存在 `state/projects.json`，用 `tasks.py project --do set --workflow …、--accept-agent …` 改（只有主人私聊这条链能改）。项目的 `workflow` 写“无”是不要闸门，写“默认”或留空回到 `team.workflow` 缺省；自定义路径保存时先解析成真实路径，再对真实路径做一次安全读取并保存真实路径；真实路径里任何一级软链接、硬链接、实例运行态、私密路径、凭据路径、系统目录，或不存在、不是文件、读不了，当场报错不保存。`tasks.accept_agent` 是实例的缺省，不写是 claude；实际验收按 `agents --do default --purpose accept` 选同时具备 `structured_output` 和 `no_tools` 的一家，派之前再核一遍；点名的这家没有声明 `no_tools` 时不派、也不换成别家；没有能派的一家时明确记为“未做”。
+派活闸门、独立验收用哪个 Agent、显式仓库集合和合并留下的旧短名按项目设，存在 `state/projects.json`，用 `tasks.py project --do set --workflow …、--accept-agent …` 改（只有主人私聊这条链能改）。项目的 `workflow` 写“无”是不要闸门，写“默认”或留空回到 `team.workflow` 缺省；自定义路径保存时先解析成真实路径，再对真实路径做一次安全读取并保存真实路径；真实路径里任何一级软链接、硬链接、实例运行态、私密路径、凭据路径、系统目录，或不存在、不是文件、读不了，当场报错不保存。
+`state/projects.json` 的项目条目形状：`lead` 是主负责人成员名；`repos` 是显式仓库集合（老条目可以只有单个 `repo`，读取时 `repo` 仍镜像第一个仓库）；`aliases` 是合并后保留的旧短名。`workflow`、`accept_agent` 是项目自己的派活闸门和验收 Agent。合并、挪仓库、撤销用 `tasks.py project --do merge/move-repo/withdraw`（主人私聊链；不带 `--confirm` 只预演），合并后任务、定时、外部触发记录里的项目名和编号不改写。
+
+`tasks.accept_agent` 是实例的缺省，不写是 claude；实际验收按 `agents --do default --purpose accept` 选同时具备 `structured_output` 和 `no_tools` 的一家，派之前再核一遍；点名的这家没有声明 `no_tools` 时不派、也不换成别家；没有能派的一家时明确记为“未做”。
 
 ## 成员的 token 策略（4.0）
 

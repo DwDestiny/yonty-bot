@@ -300,6 +300,18 @@ def add(root, project, source, task_id, match, note, by, member="", session="", 
         return (w, "created") if key else w
 
 
+def assign_member(root, ref, member):
+    """把一条盯着的工作转给另一个成员；只改负责人，project、编号、内容和启停状态一个字不动。重复写同一个成员是 no-op。"""
+    with _WLOCK, state_lock(root):
+        xs = watches(root)
+        w = next((x for x in xs if x["ref"] == ref or str(x["id"]) == ref), None)
+        if not w: return None
+        if w.get("member") != member:
+            w["member"] = member
+            _save(root, xs)
+        return w
+
+
 def set_status(root, ref, status, by="", why=""):
     with _WLOCK, state_lock(root):
         xs = watches(root)

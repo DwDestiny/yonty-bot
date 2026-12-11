@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -1088,6 +1088,10 @@ def with_retry(ev, key, result, redo, follow=True):
         pend = br.unassigned_lines(ev, key) if follow and not errs else []   # 转交没写 --need 被拒、这句还没归属（约定 2.8 硬的第 2 条）：退回重写
         errs.extend(pend)
         if not errs: break
+        fatal = list(dict.fromkeys(x for x in errs if getattr(x, "fatal", False)))
+        if fatal:   # 实例状态写坏一类：主控改写救不了，不退回重写（退回了，主控改口只说一句话，上一轮的原因就跟着丢了）；原因当场拼进给主人的回复
+            result = ((result or "").strip() + "\n\n" + "\n".join(f"（{x}。）" for x in fatal)).strip()
+            break
         tasks.decide("回执退回", session=key, why="；".join(errs)[:300])
         shown_errs = [x for x in errs if x not in pend and x not in claim and x not in push and not getattr(x, "internal", False)]   # 内部回执绝不拼进主人的回复：待归属的两次还不定由服务按新根办；写给主控的拒收、用法、候选（--need、--title）只进重写提示，主人只收主控最后说的话
         if claim: shown_errs.append(tasks.tr("tree.claim.owner_note"))   # 改了两次还说已经交了：回复照发，末尾照实告诉主人没交成
@@ -1166,10 +1170,19 @@ def with_board(s, prompt, pm, show):
 
 
 def hold_project(p, on):
-    """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。成员对话的一轮也停，只按数量写进回执。"""
+    """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。成员对话的一轮也停，只按数量写进回执。
+    按归属容器算：/stop 写被并掉的旧短名先归到新容器；停的是容器里全部仓库的活（旧编号的任务记录不改写，shop-admin#7 照停）。
+    没写进 aliases、也不是条目名的老短名不是容器别名：它只选中记录上本来就是这个短名的任务，免得把同仓库现在归属的项目一起停掉。"""
+    tk = tasks._me()
+    raw = str(p or "").strip()
+    entries = tasks.members.pload(tk)
+    container = tasks.members.container_of_name(tk, raw)
+    raw_only = raw not in entries and container == raw   # 条目名、别名按容器；两头都不是的老短名只按任务记录自己的 project 选
+    p = container
     team.set_held(p, on); n, chats = [], 0
     for t in tasks.all_tasks():
-        if t.get("project") != p or t.get("schedule"): continue
+        hit = t.get("project") == raw if raw_only else tasks.members.container_of_task(tk, t) == p
+        if not hit or t.get("schedule"): continue
         chat = tasks.is_chat_task(t)
         if on and t["status"] == "running" and t.get("exec") != "cloud":
             tasks.update(t["id"], status="waiting", held=True); tasks.stop(t)
@@ -1187,6 +1200,11 @@ def hold_project(p, on):
     return f"{p} {'停了' if on else '复工了'}" + (f"：{'、'.join(items)}" if items else "") + "。"
 
 
+def hold_all(arg):
+    """/stop、/resume 后面的词是协议词 scope/all（全部、all、full）或老写法“所有”，不分大小写：跟不带参数一个意思，对全部项目。"""
+    return str(arg or "").strip().lower() in {x.lower() for x in tasks.i18n.aliases("scope", "all")} | {"所有"}
+
+
 def hold_marks(ev, result):
     """主控替主人交的 tasks.py stop / resume：服务直接执行。"""
     if not any((team.rec_of(l) or {}).get("op") in ("stop", "resume") for l in (result or "").split("\n")): return result
@@ -1197,7 +1215,7 @@ def hold_marks(ev, result):
         what, p0 = ("停" if r["op"] == "stop" else "继续"), r["project"].strip()
         if ev.get("proj") or (what == "继续" and ev.get("idem")): out.append(f"（{what} {p0} 没执行：停工、复工要{br.OWNER_NAME}亲口说，由主控交。）"); continue
         if not br.is_owner(ev): out.append("（停工、复工只有主人能定，没执行。）"); continue
-        ps = sorted(br.projects()) if p0 in ("全部", "所有") else [p0]
+        ps = sorted(br.projects()) if br.hold_all(p0) else [p0]
         out += [br.hold_project(p, what == "停") if p in br.projects() else f"（没有项目 {p}，没执行。）" for p in ps]
     return "\n".join(out)
 

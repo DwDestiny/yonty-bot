@@ -708,7 +708,7 @@ def first_prompt(t, base, forked=False):
   通知 某件事：你改了别的事负责的地方时，给它留一句话（可选）
   其他：摸清的坑、入口，随便写几行
   档案会给这件事以后所有的任务看，不管是谁从哪个聊天派的：只写工作上的事实，不写谁在哪个聊天里说了什么
-{role}{team}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), t.get("project") or "")}
+{role}{team}{tk.workflow_note(t)}{tk.plan_note(t)}{tk.skillhub.prompt_section(tk._me(), tk.members.container_of_task(tk._me(), t))}
 任务书：
 {t['brief']}{t.get('takeover', '')}{redo_note(t)}"""
 
@@ -956,7 +956,7 @@ def _run(tid):
         elif not t.get("session_started"):
             base = tk.make_worktree(t)
             tk.update(tid, base=base)
-            rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
+            rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], tk.members.container_of_task(tk._me(), t))
             skillhub_notices(tid, alerts)
             if t["turn"] == 1 and not t.get("accept_commit"): tk.event(tid, "start", "")
             if t.get("accept") and not t.get("accept_commit") and not t.get("schedule"): tk.run_accept(tid)   # 验收做完才定分叉：验收跑得久，缓存可能已经凉了
@@ -1006,7 +1006,7 @@ def _run(tid):
             if t.get("agy_transport"):   # 旧任务记录里已有强制传输：环境按改后的传输重取
                 ag = tk.agent_of(t); env = dict(tk.run_env(t), **ag.env(tk._me(), t))
             env.update(tk.shell_box_env(t, sbox, env))
-            rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], t.get("project") or "")
+            rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], tk.members.container_of_task(tk._me(), t))
             skillhub_notices(tid, alerts)
             cmd, stdin = ag.command(tk._me(), t, prompt, resume, fork, box)
             if callable(getattr(ag, "prepared_env", None)): env.update(ag.prepared_env(tk._me(), t))   # 有的适配器写完工作区配置才有要钉进环境的值

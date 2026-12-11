@@ -48,6 +48,7 @@
 | `i18n.py` | 中英双语文案、协议词别名和实例语言地基 |
 | `keyed.py` | 稳定键内容的规范化代次登记 |
 | `members.py` | 成员、线、触发器、权限审批和 token 策略；成员范围文件（TaskScope：已批范围、默认范围；退场时作废） |
+| `projects.py` | 项目合并、挪仓库、撤销；projects.json 原子写和按 aliases 幂等对齐 |
 | `ops.py` | 智能体请服务办事的操作表 |
 | `outbox.py` | 沙箱发件箱 |
 | `perms.py` | 权限请求和超时拒绝 |

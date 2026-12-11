@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["OwnerMustSee", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -241,6 +241,12 @@ class ControllerNote(str):
     说得出转交给谁没成、为什么的说明不进这一类（照旧拼进回复）：主人看得到是哪件没办成、怎么回事。
     是 str：照旧当文字拼回执、记决策日志；收尾的地方（with_retry、handover 没有 errs 可写时）按 internal 认出来不外露。"""
     internal = True
+
+
+class OwnerMustSee(str):
+    """实例状态写坏一类的没办成：退回重写救不了（不是主控写错命令），不进重写提示，当场拼进给主人的回复（with_retry 认 fatal）。
+    是 str：照旧当文字拼回执、记决策日志。"""
+    fatal = True
 
 
 def sentence(text):
@@ -496,6 +502,7 @@ def handover(ev, result, errs=None):
         goal_title, need_ref = (r.get("title") or "").strip(), (r.get("need") or "").strip()
         what = to or proj or "（没写对象）"
         if not to and not proj: refuse("转交没成：要写 --to 成员名，或 --project 项目"); continue
+        if broken := tasks.members.projects_dispatch_problem(tk): bad.append(br.OwnerMustSee(tasks.tr("handoff.failed", what=what, why=broken))); continue   # 文件坏着：先不建任何东西，原因当场给主人
         if len(memo) > br.MEMO_MAX: bad.append(f"转交 {what} 没成：协调留言 {len(memo)} 字，超过 {br.MEMO_MAX} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交"); continue
         m, proj, target_err = br.handoff_target(tk, to, proj)
         if target_err: bad.append(f"转交 {what} 没成：{target_err}"); continue

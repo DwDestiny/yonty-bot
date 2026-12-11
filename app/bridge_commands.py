@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -196,12 +196,12 @@ def _tasks_row_prefix(t):
 def tasks_text(mine):
     """/tasks：交付任务和成员对话分两区。对话轮只在“对话中”，不混进交付、不显示分支。"""
     live_all = [t for t in mine if t["status"] in tasks.ACTIVE + ("pending",)]
-    chats = [t for t in live_all if tasks.is_chat_task(t) and not t.get("held") and not team.held(t.get("project") or "")]
+    chats = [t for t in live_all if tasks.is_chat_task(t) and not t.get("held") and not tasks.members.project_held(tasks._me(), t)]
     live = [t for t in live_all if not tasks.is_chat_task(t)]
     need = [t for t in live if t["status"] in ("waiting", "pending") and not t.get("held")]
     run = [t for t in live if t["status"] == "running"]
     rest = [t for t in live if t not in need and t not in run]
-    done = sorted((t for t in mine if t not in live_all and not tasks.is_chat_task(t)), key=lambda t: -(t.get("updated") or 0))[:3]
+    done = sorted((t for t in mine if t not in live_all and not tasks.is_chat_task(t) and not br.stale_task(t)), key=lambda t: -(t.get("updated") or 0))[:3]
     if not live and not chats and not done: return tasks.tr("empty.tasks")
     who = len({t["requester"]["name"] for t in live + chats}) > 1
     if live:
@@ -240,12 +240,17 @@ def need_list(act=None):
     """要主人处理的事，一条一行文字：等批的任务、等回复的任务、缺的系统依赖、别人问主人的问题。/status、/todo、待办卡片共用。act：已经取好的活跃任务。"""
     act = act if act is not None else ([t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else [])
     need = [f"{tasks.ref(t)} {'等你批' if t['status'] == 'pending' else '等回复'}：{br.short(t['title'])}" for t in act if t["status"] in ("waiting", "pending") and not t.get("held")]
-    live_ids = {t["id"] for t in act if not t.get("held") and not team.held(t.get("project") or "")}
+    live_ids = {t["id"] for t in act if not t.get("held") and not tasks.members.project_held(tasks._me(), t)}
     miss = br.deps_missing()
     if miss: need.insert(0, "缺系统依赖：" + upg.deps_text(miss))
     need = list(br.install_problem_lines_or_error()) + list(br.config_problem_lines_or_error()) + need   # 上次安装/升级没收尾排最前：实例里的文件可能是新旧混的
     try: need += br.workflow_problem_lines()
     except Exception: br.log.exception("workflow problems not listed")
+    try: need += br.project_conflict_lines()
+    except Exception: br.log.exception("project conflicts not listed")
+    try:
+        if pj := tasks.members.projects_file_problem(tasks._me()): need.insert(0, pj)
+    except Exception: br.log.exception("projects file problem not listed")
     who = lambda r: r["from"].get("label") if r["from"].get("type") == "member" else r["from"].get("ref") or r["from"].get("label")   # 成员发的写名字（记录里 ref 是键）
     try: need += [f"{who(r)} 问你：{br.short(r['text'], 40)}" for r in tasks.dl.load(tasks._me())
                   if r.get("status") == "open" and r.get("need") and r["to"]["to"] == "主人"
@@ -256,6 +261,19 @@ def need_list(act=None):
 
 def need_text(need):
     return "\n".join([f"要你处理 {len(need)} 件：" if need else "没有要你处理的事。"] + ["· " + x for x in need])
+
+
+_CONFLICT_LOGGED = set()
+
+
+def project_conflict_lines():
+    """projects.json 归属冲突的报告行：一个仓库被两条抢不失败关闭，按规矩赢，但 /status 摆一行、日志记一次（同一内容不重复）。"""
+    out = []
+    for x in tasks.members.projects_conflicts(tasks._me()):   # 列不出来让错误抛到调用处记日志，不换成空清单接着跑
+        out.append(x)
+        if x not in _CONFLICT_LOGGED:
+            _CONFLICT_LOGGED.add(x); br.log.warning("projects.json: %s", x)
+    return out
 
 
 def feishu_multibot_warnings():
@@ -284,6 +302,7 @@ def feishu_multibot_warnings():
 
 def status_text(ev):
     """/status：额度、在干的活、要主人处理的事、最近有没有问题。日志原文在 /status log。"""
+    pj_problem = tasks.members.projects_file_problem(tasks._me()) if br.TASKS_ON else ""
     act = [t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else []
     run = [t for t in act if t["status"] == "running"]
     out = [br.need_text(br.need_list(act))]
@@ -335,10 +354,11 @@ def status_text(ev):
             out.append(tasks.tr("status.gateway_unavailable", reason=tasks.tr(f"gateway.unavailable.{gw_key}", path=gw_detail)))   # 急退降级、依赖不全、主应用没凭据：node 那行管不着的原因在这里说
     except Exception: br.log.exception("gateway node status failed")
     n = tasks.recent_errors(3600)
-    out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")
-    if br.TASKS_ON and not run:
+    if n: out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文")
+    elif not pj_problem: out.append("服务正常。")
+    if br.TASKS_ON and not run and not pj_problem:
         tk, M = tasks._me(), tasks.members
-        ps = M.all_projects(tk)
+        ps = M.display_projects(tk)
         missing = [p for p in ps if not M.lead_of(tk, p)]
         if not ps or missing:
             out.append(tasks.tr("status.next_no_lead", example=br.help_usage("projects_init")))
@@ -389,13 +409,16 @@ def projects_facts():
     tk, M = tasks._me(), tasks.members
     run = {}
     for t in tasks.all_tasks():
-        if t["status"] == "running" and t.get("project"): run[t["project"]] = run.get(t["project"], 0) + 1
-    return [{"name": p, "lead_name": M.display(M.lead_of(tk, p)) if M.lead_of(tk, p) else "", "member_count": len(M.live(tk, p)), "running": run.get(p, 0),
-             "text": M.project_text(tk, p)} for p in M.all_projects(tk)]
+        if t["status"] == "running":
+            c = M.container_of_task(tk, t)
+            if c: run[c] = run.get(c, 0) + 1
+    return [{"name": p, "lead_name": M.display(M.lead_of(tk, p)) if M.lead_of(tk, p) else "", "member_count": len(M.live_in_container(tk, p)), "running": run.get(p, 0),
+             "text": M.project_text(tk, p)} for p in M.display_projects(tk)]
 
 
 def projects_text(facts=None):
     """/projects：所有项目和各自的主负责人、在跑几个。facts 是调用处已经取好的项目清单。"""
+    if bad := tasks.members.projects_file_problem(tasks._me()): return bad
     ps = br.projects_facts() if facts is None else facts
     if not ps: return tasks.tr("empty.projects")
     return "\n".join(["项目："] + [f"· {p['text']}；在跑 {p['running']} 个" for p in ps])
@@ -727,7 +750,7 @@ def welcome_next():
     """欢迎里的下一步按实例现状分：没项目先建负责人；有项目缺负责人先补；已有负责人就直接给对负责人说话的例子。"""
     try:
         M, tk = tasks.members, tasks._me()
-        ps = sorted(M.all_projects(tk))
+        ps = sorted(M.display_projects(tk))
         if not ps: return tasks.tr("welcome.next_no_project")
         missing = [p for p in ps if not M.lead_of(tk, p)]
         listed = tasks.tr("welcome.projects", projects=join_words(ps))
@@ -819,6 +842,8 @@ def project_init_command(ev, text, owner):
     proj = M.proj_of(tk, repo)
     if not proj or has_control_chars(proj): return usage
     if perr := M.projects_file_error(tk): return tasks.tr("project_init.project_file_bad", err=perr)
+    alias_owner = M._projects_cached(tk)[2].get(proj, "")
+    if alias_owner and proj not in M.pload(tk): return tasks.tr("project.cmd.alias_in_use", name=proj, project=alias_owner)
     lead = M.lead_of(tk, proj, repo)
     if lead: return tasks.tr("project_init.exists", project=proj, lead=M.display(lead))
     auto = len(parts) == 1
@@ -1020,7 +1045,7 @@ def service_command(ev):
             if analyze:
                 if not tasks.agents.default_for(tasks._me(), "retro").get("ok"): return br.retro_run(days)
                 return "在分析，几分钟后发你。" if br.retro_go(days, f"retro-{ev.get('message_id')}") else "正在分析，别重复发。"
-            out = retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days, full=full)
+            out = retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days, full=full, cont=lambda t: tasks.members.container_of_task(tasks._me(), t))
             return out if full else out + "\n" + tasks.tr("retro.summary_hint")
         return updates.command(text, br.META, br.owner_say, lambda: br.upgrade_request(ev))
     if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
@@ -1057,6 +1082,7 @@ def service_command(ev):
         if not private: return tasks.tr("owner.group_private", cmd=text)
         if full_list: return br.members_text()
         if text == "/todo": return br.need_text(br.need_list())
+        if text == "/projects" and (bad := tasks.members.projects_file_problem(tasks._me())): return bad
         ch = br.channels.of(ev)
         text_out = None
         if ch.caps.cards:   # 渠道有卡片就发卡片（成员卡片上有“对话”按钮），文字版给没卡片和卡片发不出去的时候
@@ -1155,11 +1181,40 @@ def task_command(ev):
     return br.unknown_command(ev, text)   # 不像已有命令的照旧交给主控：它决定转不转、怎么转（[任务指令]），见 chat_followups
 
 
+def sibling_container(s):
+    """一条事档案现在归哪个项目容器：线档案按线的仓库，普通事按最近任务的仓库和记录短名；找不到任务时退回档案键原来的仓库名。"""
+    tk, M = tasks._me(), tasks.members
+    repo = (s.get("line") or {}).get("repo") or ""
+    if repo:
+        c = M.container_of_repo(tk, repo)
+        if c: return c
+    last = next((x for x in (tasks.load(tid) for tid in reversed(s.get("tasks") or [])) if x), None)
+    if last:
+        c = M.container_of_task(tk, last)
+        if c: return c
+    return str(s.get("project") or "").rsplit("-", 1)[0]
+
+
+def stale_task(t):
+    """这条活是不是同名重建前老项目的（撤掉再同名重建）：它现在归的项目条目记着重建时间（at），活最后动得比它早就是。
+    /tasks、/team 共用这一条过滤（看板 team.board 里是同一条规矩）。"""
+    ent = tasks.members.pload(tasks._me()).get(tasks.members.container_of_task(tasks._me(), t) or "") or {}
+    return bool(ent.get("at")) and (t.get("updated") or 0) < float(ent["at"])
+
+
+def stale_sibling(s):
+    """一件事项档案是不是同名重建前老项目的：做过的活全是老的，或者一件没做过、最后动得比重建早。"""
+    ts = [x for x in (tasks.load(tid) for tid in s.get("tasks") or []) if x]
+    if ts: return all(br.stale_task(x) for x in ts)
+    ent = tasks.members.pload(tasks._me()).get(br.sibling_container(s) or "") or {}
+    return bool(ent.get("at")) and (s.get("last_used") or s.get("updated") or 0) < float(ent["at"])
+
+
 def team_view():
     """角色和各项目上的事：谁在负责、做到哪。"""
     rs = tasks.roles()
     out = ["角色：" + ("、".join(r["name"] for r in rs.values()) or "没有（实例的 roles/ 目录是空的）")]
-    sibs = tasks.all_siblings()
+    sibs = [s for s in tasks.all_siblings() if not br.stale_sibling(s)]   # 撤掉再同名重建：老项目的事不带进新项目，跟 /tasks 一个口径
     if not sibs: return tasks.tr("empty.team")
     out.append("各项目的事（最近动过的在前）：")
     for s in sorted(sibs, key=lambda s: -s.get("last_used", 0))[:15]:
@@ -1181,7 +1236,7 @@ def team_view():
                 thing = tasks.tr("team.temp_member", doing=br.short(doing or now_ or tasks.tr("chat.member_conversation"), 24))
             else:
                 thing = mm.get("name") or mn
-        out.append(f"· {s['project'].rsplit('-', 1)[0]} · {thing}（{tasks.left_text(m * 60)}前，做过 {'、'.join(tasks.tref(x) for x in s.get('tasks', [])[-3:]) or '无'}）"
+        out.append(f"· {br.sibling_container(s)} · {thing}（{tasks.left_text(m * 60)}前，做过 {'、'.join(tasks.tref(x) for x in s.get('tasks', [])[-3:]) or '无'}）"
                    + (f"：{now_}" if now_ else "") + (f"；{len(s['inbound'])} 条留言没看" if s.get("inbound") else ""))
     return "\n".join(out)
 
@@ -1365,21 +1420,27 @@ def unmarked_release(ev, result):
     return out
 
 
+def _to_owner(why, broken):
+    """派活没成的原因：projects.json 坏着时是主人必须当场看到的（不进退回重写），说法换成怎么修、活没派出去。"""
+    return br.OwnerMustSee(why.replace(tasks.members.projects_file_problem(tasks._me()), tasks.members.projects_dispatch_problem(tasks._me()), 1)) if broken else why
+
+
 def task_directive(ev, result, errs=None, notes=None):
     """回复里的每个 [派活] 块建一个任务，把块换成排期或审批的说明。errs、notes 给了就把没成的、成了的分开写进去。"""
     head, ds = br.directives(result)
     if not ds: return result
     out = [head]
+    broken = tasks.members.projects_file_problem(tasks._me())   # projects.json 坏着：派活没成不进退回重写（文件坏不是主控改得了的），原因当场给主人
     for i, d in enumerate(ds):
         # 重送去重的键：方案里的按标题认；别的按第几个办成的认，前一块没成时后面的不占它的键
         idem, i = ev.get("idem"), ev.get("made", i)
         e1 = dict(ev, idem=f"{idem}#{d['plan']}/{d['title']}" if d["plan"] and ev.get("proj") else f"{idem}#{i}") if idem and (i or d["plan"]) else ev
         sent = idem and any(x.get("idem") == e1["idem"] for x in tasks.all_tasks())
         bad = "" if sent else br.dispatch_block(ev, d)
-        if bad and errs is not None: errs.append("派活没成：" + bad); continue
+        if bad and errs is not None: errs.append(_to_owner("派活没成：" + bad, broken)); continue   # 闸门先查文件：文件坏着时拦下的原因就是它
         if not bad and "made" in ev: ev["made"] += 1
         txt = f"（派活没成：{bad}。）" if bad else br.dispatch_one(e1, d)   # 人自己在消息里写的块：回给写的人（主人自己对主人说“你”，to_owner 不写就按发消息的人定）
-        if errs is not None and txt.startswith("（派活没成："): errs.append(txt.strip("（）")); continue
+        if errs is not None and txt.startswith("（派活没成："): errs.append(_to_owner(txt.strip("（）"), broken and broken in txt)); continue
         if notes is not None and not bad: notes.append(txt)
         else: out.append(txt)
     return "\n\n".join(x for x in out if x.strip()).strip()
@@ -1387,18 +1448,19 @@ def task_directive(ev, result, errs=None, notes=None):
 
 def dispatch_block(ev, d):
     """3.0 的派活规矩。返回不放行的原因，空串放行。"""
+    if bad := tasks.members.projects_file_problem(tasks._me()): return bad
     proj = ev.get("proj")
     if proj:
         repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
         if err: return f"“{d['title']}”{err}"
         if g := tasks.members.lead_gate(tasks._me(), repo): return f"“{d['title']}”：{g}"
-        if proj != tasks.members.proj_of(tasks._me(), repo): return f"“{d['title']}”的仓库不是 {proj} 这个项目的"
+        if tasks.members.proj_of(tasks._me(), repo) not in {proj, tasks.members.container_of_name(tasks._me(), proj)}: return f"“{d['title']}”的仓库不是 {proj} 这个项目的"
         if not d["brief"]: return f"“{d['title']}”任务书是空的"
         vo = tasks.verify_outside(d.get("verify", ""), repo)
         if vo: return f"“{d['title']}”{vo}"
         wf = team.gate_conf(tasks._me(), proj, br.TEAM)   # 5.0：项目写了 workflow 用它，没写用 team.workflow 缺省；两处都没写或项目写“无”就不设
         if wf is None:
-            if team.held(proj): return f"{proj} 停工中，不派"
+            if tasks.members.project_held(tasks._me(), proj): return f"{proj} 停工中，不派"
             if d.get("plan") and not (team.plan_of(proj, d["plan"]) or {}) or team.dropped(proj, d.get("plan")): return f"没有登记过方案“{d['plan']}”（或已撤）：不写 --plan 也能派，要用方案先 tasks.py plan 登记"
             return "" if br.is_owner(ev) else team.limits(d)   # 没设闸门也守钱和发版：不是主人亲口发的派活（成员、同事）不自定预算、不发版
         return team.gate(tasks._me(), proj, d, wf) or ("" if br.is_owner(ev) else team.limits(d))
@@ -1439,6 +1501,7 @@ def dispatch_one(ev, d, to_owner=None):
         tasks.decide("派活去重", task=tasks.ref(done[0]), why=f"投递 {idem} 重送，这条投递已经派过")
         return f"（这条已经派过 {tasks.ref(done[0])}，不重复派。）"
     owner = br.is_owner(ev)
+    if bad := tasks.members.projects_file_problem(tasks._me()): return dispatch_failed(head, bad)
     repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, "没写仓库")
     if not err and not d["brief"]: err = "任务书是空的"
     if not err and d.get("agent_bad"): err = "智能体只能是 " + "、".join(tasks.agents.AGENTS)
@@ -1645,10 +1708,15 @@ def v2_command(ev, text, owner):
         m = re.match(r"^/(stop)(?:\s+(\S+))?$", "/stop")   # 主人只说了“停”：程序直接停，不等主控转话；复工发 /resume
     if m:
         if not owner: return br.owner_refusal("/" + m.group(1))
-        live = sorted(p for p in br.projects() if (team.held(p) if m.group(1) == "resume" else any(t.get("project") == p and t["status"] in tasks.ACTIVE for t in tasks.all_tasks())))
-        ps = [m.group(2)] if m.group(2) else live
+        live = sorted(p for p in br.projects() if (tasks.members.project_held(tasks._me(), p) if m.group(1) == "resume" else any(tasks.members.container_of_task(tasks._me(), t) == p and t["status"] in tasks.ACTIVE for t in tasks.all_tasks())))
+        ps = [m.group(2)] if m.group(2) and not br.hold_all(m.group(2)) else live   # 全部、所有、all：跟不带参数一样
         if not ps: return "现在没有在干的项目。" if m.group(1) == "stop" else "没有停工的项目。"
-        return "\n".join(br.hold_project(p, m.group(1) == "stop") if p in br.projects() else f"没有项目 {p}。" for p in ps)
+        seen, qs = set(), []
+        for p in ps:   # 同一个容器（合并后旧短名还留着停工键）只停、只复工一遍
+            c = tasks.members.container_of_name(tasks._me(), p) or p
+            if c in seen: continue
+            seen.add(c); qs.append(c)
+        return "\n".join(br.hold_project(p, m.group(1) == "stop") if p in br.projects() or tasks.members.container_of_name(tasks._me(), p) in br.projects() else f"没有项目 {p}。" for p in qs)
     if text == "/schedules": return sch.list_text(tasks._me())
     m = re.match(r"^/schedule\s+(pause|resume|stop|approve)\s+(\S+)$", text)
     if m:
@@ -1697,7 +1765,7 @@ def why_facts(t, ev):
     st, why, proj = t["status"], t.get("wait_why") or "", t.get("project") or ""
     cmd = lambda c: BT + c + BT
     acts = []
-    if t.get("held") or team.held(proj):
+    if t.get("held") or tasks.members.project_held(tasks._me(), t):
         concl = tasks.tr("why.held", ref=n, project=proj)
         if owner: acts.append(tasks.tr("why.do_resume", cmd=cmd(f"/resume {proj}")))
     elif st == "pending":

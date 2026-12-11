@@ -277,8 +277,12 @@ def box_now(pid, op, req):
             return {"wire": tasks.skillhub.wire(tasks._me(), {k: v for k, v in req.items() if k != "op"}, ctx)}
         if op in ("member", "line", "trigger", "project"):   # 4.0：成员、线、触发器；5.0：项目的主负责人。主人私聊这条链上的主控能改，别处只能看
             ch = br.channels.owner_default()
+            def binding_apply(changes):
+                for chat, proj in (changes or {}).items():
+                    if proj is None: br.bindings.pop(chat, None)
+                    else: br.bindings[chat] = proj
             ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud),
-                   "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
+                   "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]), "binding_update": binding_apply,
                    "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": tasks.origin(ch, "p2p", br.origin_chat({"key": key}), "", key=key)}}
             ok, msg = tasks.members.command(tasks._me(), op, {k: v for k, v in req.items() if k != "op"}, ctx)
             meta = ctx.pop("_receipt", {})
@@ -629,8 +633,12 @@ def task_cmd(me, op, req):
             d = tasks.directive_of(dict(req, repo=req.get("repo") or m["repo"], op="dispatch"))
             repo, err = tasks.check_repo(d["repo"])
             if err: return {"err": f"“{d['title']}”{err}"}
-            if M.proj_of(tk, repo) != proj: return {"err": f"“{d['title']}”的仓库不是 {proj} 这个项目的：成员只在自己的项目里派活"}
-            if team.held(proj): return {"err": f"{proj} 停工中，不派"}
+            if M.is_lead(tk, m):
+                allowed = {proj, M.container_of_name(tk, proj), M.container_of_repo(tk, m.get("repo") or "")}   # 主负责人可以在自己项目的任何仓库派活：项目按自己仓库的归属容器算（组织项目名可能还是合并前的旧短名）
+                if M.proj_of(tk, repo) not in allowed: return {"err": f"“{d['title']}”的仓库不是 {proj} 这个项目的：成员只在自己的项目里派活"}
+            elif os.path.realpath(os.path.expanduser(repo)) != os.path.realpath(os.path.expanduser(m.get("repo") or "")):
+                return {"err": tasks.tr("dispatch.plain_member_own_repo", title=d['title'])}
+            if M.project_held(tk, proj): return {"err": f"{proj} 停工中，不派"}
             for k, w in (("budget", "不能自己定预算，按默认检查点"), ("forced", "不能指定模型：模型是主人才能定的"), ("review_ok", "--review-again 成员派活不能带"), ("release", "--now 只有主人能用")):
                 if d.get(k): return {"err": f"“{d['title']}”{w}"}
             if team.LIVE_RELEASE.search(d["title"]): return {"err": f"“{d['title']}”是正式发布，要{br.OWNER_NAME}点头，成员派不了"}

@@ -391,6 +391,7 @@ REF_EXCEPTIONS = (
     ("app/tasks_run.py", 'return {"plan": (r.get("', "提示里带的成员：从任务记录里的键截短来的"),
     ("app/webhook.py", 'if member: old.update(me', "外部事件挂的成员的键（参数）"),
     ("app/webhook.py", '**({"member": member, "s', "外部事件挂的成员的键（参数）"),
+    ("app/webhook.py", 'w["member"] = member', "转挂的成员的键（参数；调用方传 lead['name']）"),
     ("app/agent_updates.py", 'history({"ts": time.time(), "agent": name, "from": old, "to": now,', "更新记录里的版本号（从哪个版本到哪个版本），不是收件人"),
     ("app/updates.py", 'put(doing={"tool": tool, "from": old, "to": v})', "更新进度里的版本号，不是收件人"),
     ("app/delivery.py", 'if s in ("主人", "派活人", "聊天", "主控", "记录"): return {"to": s}', "目标词本身就是写法（上一行刚核过是这五个词之一）"),

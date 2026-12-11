@@ -87,6 +87,29 @@ class Harness(TT.Base):
 
 
 class Cmds(Harness):
+    def test_project_merge_preview_and_confirm_from_owner_message(self):
+        """主人发一句话，主控当场敲 project merge：先预演不动状态，加 --confirm 的那次才真正合并。"""
+        shop = self.e.work / 'shop'; admin = self.e.work / 'shop-admin'
+        TT.A.git_repo(shop, self.e.base / 'shop.git'); TT.A.git_repo(admin, self.e.base / 'shop-admin.git')
+        self.e.seed_lead(str(shop), 'ShopLead'); self.e.seed_lead(str(admin), 'AdminLead')
+        state = self.e.inst / 'state' / 'projects.json'
+        before = state.read_bytes()
+        self.outs.clear()
+        self.turns([('预演好了', [(['project', '--do', 'merge', '--project', 'shop', '--source', 'shop-admin'], '')])])
+        self.say('把 shop-admin 并到 shop，先看看会动什么')
+        r = self.receipts()[-1]
+        self.assertTrue(r['ok'], r)
+        self.assertIn('--confirm', r.get('msg', ''))
+        self.assertEqual(state.read_bytes(), before)
+        self.turns([('已合并', [(['project', '--do', 'merge', '--project', 'shop', '--source', 'shop-admin', '--confirm'], '')])])
+        self.say('确认，就这样合并')
+        r = self.receipts()[-1]
+        self.assertTrue(r['ok'], r)
+        p = json.loads(state.read_text(encoding='utf-8'))
+        self.assertNotIn('shop-admin', p)
+        self.assertIn('shop-admin', p['shop']['aliases'])
+        self.assertEqual(self.t.members.get(self.t._me(), 'AdminLead')['status'], 'retired')
+
     def test_handoff_new_task_title_comes_from_handoff_memo(self):
         """handoff 新起一轮：标题取 handoff 带的协调内容摘要，不取触发这一轮的主人原话。"""
         self.turns([('好', [(['handoff', '--project', 'proj', '--title', '重开工具权限补齐后的修复'], '重开工具权限补齐后的修复')])])
