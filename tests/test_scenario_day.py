@@ -761,7 +761,7 @@ class LongWordsRedoDay(Day):
 # ================= 十三、下级的定时日报完成 → 回报交给闲着的负责人 → 负责人起一轮 =================
 class ScheduledReportDay(Day):
     def test_subordinate_daily_report_reaches_the_idle_lead_whose_round_runs_and_returns_to_the_owner(self):
-        """来自：2026-12-10 线上事故（termvia#113、callwan#19、#21、#25）。下级成员的定时日报跑完，回报交给闲着的项目负责人，负责人就起一轮：
+        """来自：2026-12-10 线上事故（两个项目里的 4 个任务）。下级成员的定时日报跑完，回报交给闲着的项目负责人，负责人就起一轮：
         这一轮的来源只记了渠道、没有聊天，一开跑就 KeyError 'chat_type'，服务再发失败通知又 KeyError，重试 20 次后丢弃，主人只看到“失败：'chat_type'”。
         这里走全：定时日报真跑完 → 回报叫醒闲着的负责人、起一轮（来源是成员交来的话，回报去处是主人私聊）→ 这一轮正常跑完 → 它的话交到主人私聊。"""
         ctx = {'by': '主人', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {'owner': True, 'private': True, 'name': '小王'}}

@@ -250,7 +250,7 @@ class DeliverTest(Base):
         self.assertEqual(st4, 'fired', '明说要叫醒的留言（下级回报、触发器、只带留言的转交）才在成员闲着时起一轮')
 
     def test_words_without_a_chat_start_a_round_whose_report_goes_to_the_owner_private_chat(self):
-        """来自：2026-12-10 线上事故（termvia#113、callwan#19、#21、#25）。成员之间交话（ev 里没有聊天）起的那一轮：来源记全——回报去处是主人私聊
+        """来自：2026-12-10 线上事故（两个项目里的 4 个任务）。成员之间交话（ev 里没有聊天）起的那一轮：来源记全——回报去处是主人私聊
         （渠道、聊天 ID 照服务替主人私聊的取法），via 标明是成员或服务交来的话，派活人不带主人身份。"""
         self.member('Newbie', parent='Max')
         st, t, msg = self.M.deliver(self.me, 'Newbie', '下级的回报 HELD-9', self.ev(message_id='', chat_id='', owner=False, sender_name='Old'), kind='留言', who='Old', wake=True)
