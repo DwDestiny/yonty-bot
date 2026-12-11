@@ -49,6 +49,7 @@ def load_app(name, unique=""):
 i18n = load_app("i18n")
 fsio = load_app("fsio")
 upgrade = load_app("upgrade")
+sysreq = load_app("sysreq")
 journal = load_app("setupjournal")
 wfpath = load_app("wfpath")   # 逐级 dir_fd 写入助手：向导直接写进实例的文件（凭据）和换入时的 rename 都从这里走，父目录任何一级是软链、现有文件有硬链接都拒
 
@@ -640,6 +641,8 @@ class Wizard:
             default = "en" if loc.startswith("en") else "zh"
         lang = self.ask("language", "language", "setup.language_prompt", default=default, choices=("zh", "en"))
         self.lang = lang.lower()
+        probs = [p for p in sysreq.problems(which=lambda c: self.which(c), run=lambda argv: self.run_cmd(argv)) if p.get("kind") in ("python_old", "no_tzdata")]
+        if probs: raise StepFailure(sysreq.sentence(self.lang, probs))
         self.data["language"] = self.lang
         self.data["steps"]["language"] = "done"
 
@@ -1721,11 +1724,13 @@ class Wizard:
         miss = upgrade.missing_deps(manifest, cfg, lambda c: self.which(c))
         self.data["health"] = {"missing": miss}
         if miss:
-            text = upgrade.deps_text(miss)
+            text = upgrade.deps_text(miss, self.lang, sysreq.os_id())
             self.say(self.T("setup.health_missing", missing=text), error=True)
             self.say(self.T("setup.health_missing_how"), error=True)
         else:
             self.say(self.T("setup.health_ok"))
+        note = sysreq.warning_sentence(self.lang, sysreq.node_warnings(which=lambda c: self.which(c), run=lambda argv: self.run_cmd(argv)))
+        if note: self.say(note)
         self.data["steps"]["health"] = "done"
 
     def step_next(self):

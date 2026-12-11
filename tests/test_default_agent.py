@@ -264,8 +264,8 @@ class DefaultCommandReceiptTest(DefaultAgentCase):
 
 
 # 摸底报告第 1 节把写死位置归成 19 类；这里把一类里分处几行/几个调用点的拆成可逐字匹配的 33 个位置，
-# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 26 处匹配（22 处写死名字，另 4 处 agent=""：语义上回落内置那家，单列在表尾），只许减少不许增加。
-HARDCODED_CLAUDE_BASELINE = 26
+# 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 25 处匹配（21 处写死名字，另 4 处 agent=""：语义上回落内置那家，单列在表尾），只许减少不许增加。
+HARDCODED_CLAUDE_BASELINE = 25
 HARDCODED_CLAUDE_POSITIONS = (
     ('接不了回落内置那家', 'app/tasks.py', 'update(t["id"], agent="", '),   # 下面四行是 agent=""：语义上的兜底，跟写死名字一样只许减
     ('换回内置那家写空', 'app/tasks_run.py', 'kv.update(agent="" if new_ag == "claude" else new_ag'),
@@ -287,7 +287,6 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('评审不写 agent 是 Claude', 'app/review.py', '不写 --agent 是 Claude'),
     ('额度保护只认 Claude', 'app/tasks_run.py', 'ag.name == "claude" and tk.quota_paused'),
     ('换回 Claude 文案', 'app/bridge_commands.py', '智能体换回 Claude'),
-    ('安装生成检查 Claude', 'scripts/scaffold.py', 'if not shutil.which("claude")'),
     ('服务 PATH 固定带 Claude 目录', 'scripts/scaffold.py', 'tool_dir("claude")'),
     ('实例写 Claude 设置文件', 'scripts/scaffold.py', '_st = os.path.join(INST, "claude-settings.json")'),
     ('服务名固定 Claude', 'scripts/scaffold.py', 'Description=Feishu Claude bot'),

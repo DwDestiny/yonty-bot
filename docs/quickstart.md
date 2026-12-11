@@ -23,7 +23,7 @@
 ```bash
 python3 --version         # 需要 3.9 以上
 git --version
-node --version            # 三样都装时直接用 Node 22 或更新
+node --version            # 共享网关要 18 或更新，推荐 22；没有也能退回 lark-cli
 npm --version
 claude --version
 lark-cli --version
@@ -34,10 +34,54 @@ systemd-run --version
 
 看到什么算成功：每条都打印版本号或状态；`systemctl` 打印 `running` 或 `degraded` 即可。`bwrap` 和 `systemd-run` 是 Linux 依赖，Mac 的差异见 [setup.md](setup.md) 第 1 节。
 
-缺什么补什么：
+### Linux 支持矩阵
+
+最低版本：Python **3.9**。Node.js **18** 只是飞书共享网关的前提（推荐直接装 Node.js 22 LTS）；Node.js 缺失或太旧不挡安装和升级，飞书会退回 lark-cli 传输。还要有 `git`、`bubblewrap`（命令名 `bwrap`）、`systemd-run`、系统时区数据 `tzdata` 和 CA 证书；真实服务器上用户级 systemd 要能用，并打开 linger。下面是容器和 freshly installed 系统里核过的组合：
+
+| 系统 | 系统自带 Python | 系统自带 Node.js | 支持情况 |
+| --- | --- | --- | --- |
+| Debian 12 | 3.11 | 18 | 支持 |
+| Debian 13 | 3.13 | 20 | 支持 |
+| Ubuntu 22.04 | 3.10 | 12 | 支持；最小系统还要装 `tzdata`，自带 Node.js 12 时退回 lark-cli，想用共享网关先装 Node.js 22 LTS |
+| Ubuntu 24.04 | 3.12 | 18 | 支持 |
+| Rocky Linux 9 | 3.9 | 16 | 支持；自带 Node.js 16 时退回 lark-cli，想用共享网关先装 Node.js 22 LTS |
+| Fedora 最新 | 3.13 或更新 | 20 或更新 | 支持 |
+
+Windows 和 Alpine 不在支持矩阵里。macOS 的差异仍见 [setup.md](setup.md) 第 1 节。
+
+Debian/Ubuntu 补系统包：
 
 ```bash
-sudo apt install git bubblewrap
+sudo apt update && sudo apt install git bubblewrap systemd tzdata ca-certificates curl xz-utils
+```
+
+Rocky/Fedora 补系统包（Rocky 镜像自带的 `curl-minimal` 已经提供 `curl` 命令，不要再点名安装 `curl` 包，否则会和它冲突）：
+
+```bash
+sudo dnf install git bubblewrap systemd tzdata ca-certificates xz
+```
+
+飞书共享网关要 Node.js 18 或更新，推荐直接装 Node.js 22 LTS；NodeSource 的 `nodejs` 包自带 `npm`。Debian/Ubuntu：
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install nodejs
+node --version && npm --version
+```
+
+Rocky/Fedora：
+
+```bash
+curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo bash -
+sudo dnf install nodejs
+node --version && npm --version
+```
+
+`lark-cli` 也是要用 `npm` 装的命令行：Node.js 太旧只是不挡向导和升级流程，不等于这台机器可以不用 Node.js；走飞书时先装好 Node.js/npm，再装 `lark-cli`。Linux 上系统目录通常归 root，全局 npm 目录先放到用户目录，避免 `npm install -g` 因权限失败或要求 sudo：
+
+```bash
+npm config set prefix ~/.local
+export PATH="$HOME/.local/bin:$PATH"   # 也写进 shell 的启动文件
 npm install -g @anthropic-ai/claude-code
 npm install -g @larksuite/cli
 ```
@@ -81,7 +125,7 @@ python3 scripts/setup.py
 
 向导按固定顺序走七步：
 
-1. 选语言（`zh`/`en`，缺省跟系统 locale）。
+1. 选语言（`zh`/`en`，缺省跟系统 locale），并做系统前提预检；Python 太旧、缺 `tzdata` 时，一开始就用一句话说清缺什么和怎么装；缺 `git`/`bwrap`/`systemd-run` 由第 6 步体检查出并带装法；Node.js 缺失或太旧只提示，不挡安装。
 2. 检测本机智能体，列出每家能不能用和原因；它不会替你执行登录命令。
 3. 选主控智能体，只能选可用的。
 4. 选飞书或企业微信，填凭据并向 IM 校验。交互输入 secret 不回显。

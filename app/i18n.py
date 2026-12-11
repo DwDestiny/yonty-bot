@@ -1669,7 +1669,22 @@ TEXT = {
     "setup.aborted": {"zh": '向导已中断；没有替你执行登录命令。', "en": 'Wizard aborted; no login command was run for you.'},
     "setup.abort_unchanged": {"zh": '这次没有改动任何东西：实例目录和 lark-cli 的全局配置都和运行前一样。', "en": 'Nothing was changed this time: the instance directory and the global lark-cli config are exactly as they were before the run.'},
     "setup.abort_rollback_incomplete": {"zh": '这次的改动已尽量撤掉，但有文件没能还原，见上面的回滚提示。', "en": "This run's changes were rolled back as far as possible, but some files could not be restored; see the rollback messages above."},
-
+    "sysreq.missing_cmd": {"zh": "缺命令 {cmd}", "en": "missing command {cmd}"},
+    "sysreq.python_old": {"zh": "Python 太旧（现在 {have}，最低 {need}）", "en": "Python is too old (current {have}, minimum {need})"},
+    "sysreq.node_old": {"zh": "Node.js 太旧（现在 {have}，最低 {need}）", "en": "Node.js is too old (current {have}, minimum {need})"},
+    "sysreq.node_unusable": {"zh": "Node.js 不能用（{detail}）", "en": "Node.js is unusable ({detail})"},
+    "sysreq.node_missing": {"zh": "缺 Node.js", "en": "Node.js is missing"},
+    "sysreq.no_tzdata": {"zh": "系统没有时区数据，先装 tzdata", "en": "the system has no timezone data; install tzdata first"},
+    "sysreq.fail": {"zh": "前提不满足：{problems}；{how}", "en": "Prerequisites are not met: {problems}; {how}"},
+    "sysreq.warning": {"zh": "提示：{problems}；{how}", "en": "Note: {problems}; {how}"},
+    "sysreq.node_how": {"zh": "这不挡安装和升级；没有可用的 Node.js 时飞书会退回 lark-cli 传输。要用共享网关，按 docs/quickstart.md 装 Node.js 22 LTS（最低 18）", "en": "this does not block installation or upgrade; without a usable Node.js, messages go through lark-cli instead. To use the shared gateway, install Node.js 22 LTS (minimum 18) as in docs/quickstart.md"},
+    "sysreq.how_python": {"zh": "Python 先装 {need} 或更新", "en": "install Python {need} or newer first"},
+    "sysreq.how_debian_pkgs": {"zh": "Debian/Ubuntu 先装 sudo apt update && sudo apt install {packages}", "en": "On Debian/Ubuntu run sudo apt update && sudo apt install {packages}"},
+    "sysreq.how_rhel_pkgs": {"zh": "Rocky/Fedora 先装 sudo dnf install {packages}", "en": "On Rocky/Fedora run sudo dnf install {packages}"},
+    "sysreq.how_linux_pkgs": {"zh": "先用系统包管理器装 {packages}", "en": "install {packages} with the system package manager first"},
+    "sysreq.how_retry": {"zh": "{steps}，装好后重跑", "en": "{steps}, then retry"},
+    "sysreq.how_macos": {"zh": "macOS 这套安装矩阵没验证过：请改用支持矩阵里的 Linux 机器，或自行装好 Python 3.9 或更新后重跑", "en": "macOS is not verified by this installation matrix: use a Linux machine from the support matrix, or install Python 3.9 or newer yourself and retry"},
+    "sysreq.how_generic": {"zh": "按 docs/quickstart.md 的支持矩阵补齐 Python 和运行依赖，装好后重跑", "en": "Install the Python and runtime dependencies from the support matrix in docs/quickstart.md, then retry"},
 }
 
 # 协议词只存稳定英文标识；中文现状、英文写法和遗留写法都是别名。legacy 留空也要有这一栏：旧状态里的写法永久认。

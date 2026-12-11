@@ -62,6 +62,7 @@
 | `skillhub.py` | SkillHub 登记、哈希、挂载和完整性 |
 | `scrub.py` | 议题草稿脱敏的兜底：私人路径、ID、密钥类的串换成记号或打码 |
 | `setupjournal.py` | 换入日志和回滚事务记录 |
+| `sysreq.py` | 安装和升级前的系统前提检查 |
 | `team.py` | 方案、看板、停工和派活闸门 |
 | `tz.py` | 实例时区入口 |
 | `updates.py` | 查更新、装更新；Yonty Bot 自己的新版提醒和补丁版自动升 |

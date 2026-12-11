@@ -123,8 +123,9 @@ class SetupWizardTest(unittest.TestCase):
         (self.root / "claude.loggedin").write_text("1", encoding="utf-8")
         exe(self.bin / "claude", CLAUDE % sys.executable)
         exe(self.bin / "lark-cli", LARK % sys.executable)
-        for name in ("git", "bwrap", "systemd-run", "node"):
+        for name in ("git", "bwrap", "systemd-run"):
             exe(self.bin / name, "#!/bin/sh\nexit 0\n")
+        exe(self.bin / "node", "#!/bin/sh\n[ \"$1\" = --version ] && echo v22.11.0 || true\n")
         (self.root / "calls.jsonl").write_text("", encoding="utf-8")
         self.env = {"PATH": str(self.bin), "HOME": str(self.home), "LANG": "zh_CN.UTF-8", "USER": "owner"}
         self.inst = self.root / "inst"

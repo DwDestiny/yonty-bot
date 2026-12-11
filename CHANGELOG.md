@@ -13,6 +13,7 @@
 ## [未发布]
 
 ### 修复
+- Linux 安装和升级先做系统前提预检：Python 低于 3.9、机器上已有的 Node.js 低于 18、缺 `git`/`bwrap`/`systemd-run`/`tzdata` 时，一开始就用一句话说清缺什么、按 Debian/Ubuntu 或 Rocky/Fedora 怎么装，不再生成到一半或升级后才坏。`docs/quickstart.md` 写明六个 Linux 系统的支持矩阵。Python 3.9 下渠道能力表不再因类型注解语法起不来；Debian 12 自带的 tarfile 没有 `filter` 参数时升级回滚也能用。生成实例执行 npm 时只认 PATH 绝对项解析出的真实路径，不再按名字落到相对目录里的程序。
 - 任务来源（origin）只有一个构造入口 `tasks.origin`：渠道、私聊还是群必填，类型不对当场报错。外面来的数据（事件、老记录、命令行、webhook）先经 `origin_place` 补齐并记决策再进构造（`origin_from`），缺字段不再丢话；`tasks.create` 落盘前一律补齐，定时任务 creator、盯着的工作、需求根同。读来源只经 `origin_place`。认不出的 chat_type（不是 p2p/group 的词）又不能从会话键看出是私聊的按群补，不按私聊——私聊意味着更大权限，认不出不能往宽处猜。来源点名的渠道没登记时按主人私聊投递并记决策。`tests/test_origin_ratchet.py` 用 AST 盯绕开漏斗直读来源字段、手拼来源字典的位置，登记只许减。
 
 ## [5.5.3] - 2026-12-11

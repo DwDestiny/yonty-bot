@@ -8,6 +8,8 @@ Pos:    app/channels/ 的地基。模型是字典不是类：字段会进实例�
         附件落盘（save_files）也问渠道对象：触发消息自己的附件、它回复/引用的那一条的（只这一层）。默认做法是网关下好的照用、引用的那条取不到就写一句说明（企微）；飞书自己下载
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 import json
 import subprocess

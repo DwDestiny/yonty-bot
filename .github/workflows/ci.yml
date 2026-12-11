@@ -1,13 +1,13 @@
 # GEB-L3
 # Input: tests/、scripts/ci/（分片脚本和耗时表）、docs/assets/source/<目录> 里的检查脚本。
-# Output: 每次触发都跑：全量测试（几片同时在 GitHub 自带机器上跑，各片相加等于全量，一条不跳）、文档检查和隐私扫描、页面检查、ci-ok 汇总结果。
-# Pos: 全仓唯一的 CI。只认本仓的 main、ci/** 推送和手动触发，别人 fork 的代码不上机；
+# Output: 每次触发都跑：全量测试（几片同时在 GitHub 自带机器上跑，各片相加等于全量，一条不跳）、文档检查和隐私扫描、页面检查、ci-ok 汇总结果；改到 app/、scripts/、UPGRADE.json、本文件，或在 release/** 分支上时，另跑 Linux 容器矩阵。
+# Pos: 全仓唯一的 CI。只认本仓的 main、ci/**、release/** 推送和手动触发，别人 fork 的代码不上机；
 #   不带任何外部凭证；只用 actions/cache 缓存安装包，不传产物。说明见 docs/ci.md。
 name: ci
 
 on:
   push:
-    branches: [main, "ci/**"]
+    branches: [main, "ci/**", "release/**"]
   workflow_dispatch:
 
 permissions:
@@ -674,11 +674,94 @@ jobs:
           SHARD_COUNT: ${{ fromJSON(needs.shards.outputs.plan).shard_count }}
         run: python3 scripts/ci/split_tests.py run "${{ matrix.shard }}" "$SHARD_COUNT"
 
+
+  matrix-decide:
+    name: linux-matrix-decide
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 判断要不要跑 Linux 容器矩阵
+        id: decide
+        env:
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=false; reason="这次没改 app/、scripts/、UPGRADE.json 或 CI 定义"
+          case "$REF_NAME" in release/*) run=true; reason="release/** 发版分支";; esac
+          if [ "$EVENT" = workflow_dispatch ]; then run=true; reason="手动触发"; fi
+          if [ "$EVENT" = push ] && [ "$run" = false ]; then
+            files=""
+            if [ "$REF_NAME" = main ]; then
+              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                files="$(git diff --name-only "$BEFORE" "$SHA")"
+              else
+                run=true; reason="main 上 BEFORE 取不到，直接跑"
+              fi
+            else
+              base="$(git merge-base origin/main "$SHA" 2>/dev/null || true)"
+              if [ -n "$base" ]; then
+                files="$(git diff --name-only "$base" "$SHA")"
+              else
+                run=true; reason="找不到和 origin/main 的 merge-base，直接跑"
+              fi
+            fi
+            if [ "$run" = false ] && printf '%s\n' "$files" | grep -E -q '^(app/|scripts/|UPGRADE\.json|\.github/workflows/ci\.yml)'; then
+              run=true; reason="改到 app/、scripts/、UPGRADE.json 或 CI 定义"
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          echo "Linux 容器矩阵：$reason（run=$run）"
+
+  linux-matrix:
+    name: linux-${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    needs: matrix-decide
+    if: ${{ needs.matrix-decide.outputs.run == 'true' }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: debian12, image: debian:12 }
+          - { name: debian13, image: debian:13 }
+          - { name: ubuntu2204, image: ubuntu:22.04 }
+          - { name: ubuntu2404, image: ubuntu:24.04 }
+          - { name: rocky9, image: rockylinux:9 }
+          - { name: fedora, image: fedora:latest }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 容器里从零装、升级、起服务自检
+        run: |
+          out="$RUNNER_TEMP/linux-matrix-${{ matrix.name }}"
+          mkdir -p "$out"
+          rc=0
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$out:/work" "${{ matrix.image }}" sh /src/scripts/ci/linux_matrix_container.sh /src /work || rc=$?
+          if [ -f "$out/m/result.json" ]; then cat "$out/m/result.json"; fi
+          if [ "$rc" != 0 ]; then
+            for f in "$out"/m/bridge-*.log; do [ -f "$f" ] && { echo "--- $f"; tail -80 "$f"; }; done
+            exit "$rc"
+          fi
+
   ci-ok:
     name: ci-ok
     runs-on: ubuntu-24.04
-    needs: [shards, docs, test]
-    if: ${{ !cancelled() }}
+    needs: [shards, docs, test, matrix-decide, linux-matrix]
+    if: ${{ always() && !cancelled() }}
     timeout-minutes: 5
     steps:
       - name: 汇总检查结果
@@ -686,14 +769,16 @@ jobs:
           SHARDS_RESULT: ${{ needs.shards.result }}
           DOCS_RESULT: ${{ needs.docs.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          MATRIX_RESULT: ${{ needs.linux-matrix.result }}
+          MATRIX_DECIDE_RESULT: ${{ needs.matrix-decide.result }}
           PLAN: ${{ needs.shards.outputs.plan }}
         run: |
           python3 - <<'PY'
           import json, os, sys
 
-          print(f"shards={os.environ['SHARDS_RESULT']} docs={os.environ['DOCS_RESULT']} tests={os.environ['TEST_RESULT']}")
+          print(f"shards={os.environ['SHARDS_RESULT']} docs={os.environ['DOCS_RESULT']} tests={os.environ['TEST_RESULT']} linux-matrix={os.environ['MATRIX_RESULT']}")
           bad = []
-          for name in ("SHARDS_RESULT", "DOCS_RESULT", "TEST_RESULT"):
+          for name in ("SHARDS_RESULT", "DOCS_RESULT", "TEST_RESULT", "MATRIX_DECIDE_RESULT"):
               if os.environ[name] != "success":
                   bad.append(f"{name}={os.environ[name]}，不是 success")
 
@@ -712,6 +797,9 @@ jobs:
               bad.append("自动片数输出缺失或不是正整数")
           elif shards != want or len(shards) != expected:
               bad.append(f"matrix 片号 {shards} 和自动片数 {expected} 不一致")
+          if os.environ["MATRIX_RESULT"] not in ("success", "skipped"):
+              bad.append(f"MATRIX_RESULT={os.environ['MATRIX_RESULT']}，不是 success 或 skipped")
+
           successful_shards = len(shards) if os.environ["TEST_RESULT"] == "success" else None
           if os.environ["TEST_RESULT"] == "success" and successful_shards != expected:
               bad.append(f"实际成功的测试作业数 {successful_shards} 不等于自动片数 {expected}")

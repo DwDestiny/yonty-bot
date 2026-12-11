@@ -116,13 +116,13 @@ lark-cli event consume im.message.receive_v1 --as bot
 | 依赖 | 什么时候要 | 装法 |
 |---|---|---|
 | Python 3.9 以上 | 一直 | 系统包管理器或 python.org |
-| `git` | 长任务要在独立分支上干 | `sudo apt install git` / `brew install git` |
+| `git` | 长任务要在独立分支上干 | Debian/Ubuntu：`sudo apt install git`；Rocky/Fedora：`sudo dnf install git`；macOS：`brew install git` |
 | `claude` | 主控、成员和任务会话一直用 | `npm install -g @anthropic-ai/claude-code`，装完运行 `claude` 登录 |
 | `lark-cli` | 开飞书渠道时 | `npm install -g @larksuite/cli`，装完按第 2 节登录 |
-| `bwrap` | Linux；沙箱、定时任务读取范围 | `sudo apt install bubblewrap` |
+| `bwrap` | Linux；沙箱、定时任务读取范围 | Debian/Ubuntu：`sudo apt install bubblewrap`；Rocky/Fedora：`sudo dnf install bubblewrap` |
 | `systemd-run` | Linux；后台任务和 `/upgrade` | systemd 系统自带；容器或精简镜像里没有就换完整系统环境 |
 
-`node` 和 `npm` 不在服务依赖清单里，但 `claude`、`lark-cli` 和企业微信网关要经它们安装或运行。三样都装时直接用 Node 22 或更新的。
+`node` 和 `npm` 不在服务依赖清单里，但 `claude`、`lark-cli` 和企业微信网关要经它们安装或运行。三样都装时直接用 Node 22 或更新的；各发行版的 Node.js 22/npm 命令见 [quickstart.md](quickstart.md) 的支持矩阵。
 
 ### 可选
 

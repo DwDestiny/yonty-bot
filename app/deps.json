@@ -2,12 +2,12 @@
  {
   "cmd": "git",
   "why": "任务的工作树、分支和合并",
-  "install": "apt install git"
+  "install": "Debian/Ubuntu 用 sudo apt update && sudo apt install git；Rocky/Fedora 用 sudo dnf install git"
  },
  {
   "cmd": "bwrap",
   "why": "定时任务的读取范围、探针、别的智能体都在沙箱里跑",
-  "install": "apt install bubblewrap",
+  "install": "Debian/Ubuntu 用 sudo apt update && sudo apt install bubblewrap；Rocky/Fedora 用 sudo dnf install bubblewrap",
   "os": "linux"
  },
  {

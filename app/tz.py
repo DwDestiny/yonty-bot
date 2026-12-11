@@ -50,6 +50,15 @@ def valid_name(name):
     return True
 
 
+def system_tzdata_error():
+    """本机时区数据不能用的原因；能用返回空串。"""
+    try:
+        ZoneInfo(UTC)
+    except Exception as e:
+        return str(e) or type(e).__name__
+    return ""
+
+
 def _zone_file(name):
     """IANA 名字在本机 tzdata 里的文件。"""
     if not name or name.startswith("/") or ".." in name.split("/"): return ""
@@ -327,4 +336,4 @@ def label(cfg, lang="zh"):
     return _fixed_label(n) or i18n.tr(lang, "timezone.other", name=n)
 
 
-__all__ = ["LOCALTIME", "UTC", "system_source", "system_name", "config_name", "canonical_name", "name", "valid_name", "zone", "at", "now", "strftime", "parse_naive", "parse_system_naive", "strftime_system", "label"]
+__all__ = ["LOCALTIME", "UTC", "system_source", "system_name", "config_name", "canonical_name", "name", "valid_name", "system_tzdata_error", "zone", "at", "now", "strftime", "parse_naive", "parse_system_naive", "strftime_system", "label"]
