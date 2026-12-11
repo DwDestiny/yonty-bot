@@ -929,7 +929,7 @@ def finish_turn_timing(key):
     row = {
         "react": max(0, round((t.get("react_at", recv) - recv) * 1000)),
         "first": max(0, round((t["first_at"] - recv) * 1000)),
-        "send": max(0, round((t["sent_at"] - t["agent_end_at"]) * 1000)),
+        "send": max(0, round((t["sent_at"] - t.get("send_start_at", t["agent_end_at"])) * 1000)),
     }
     t["done"] = True
     with br.lock:
@@ -1075,6 +1075,7 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
         if not sent and not ev.get("idem") and not ev.get("no_route") and br.channels.of(ev).caps.typing == "stream": result = "收到。"   # 流式的“在想”（企微）要有收尾
         else: return
     n = len(sent); sent.append(1)
+    if getattr(br.TL, "turn_times", {}).get("agent_end_at"): br.turn_clock("send_start_at")   # “智能体结束→发出”只计发送本身：进发送块才打点，前面的拆命令、补发重写不算
     rs = getattr(br.TL, "reply_stream", None) if n == 0 else None
     if rs is not None: br.TL.reply_stream = None
     if rs is not None and getattr(rs, "started", False):
@@ -1330,4 +1331,4 @@ def pend_resume():
                 try: br.reply(ev, "这条我处理到一半服务断了两次，没再接着试，请重新发一下。", br.in_topic(ev))
                 except Exception: br.log.exception("resume notice failed")
             continue
-        br.enqueue(p["key"], dict(ev, resumed=True) if p["started"] else ev)
+        br.enqueue(p["key"], dict(ev, resumed=True, recv_at=time.time()) if p["started"] else ev)   # 续跑按续跑开始计时：沿用重启前的收到时间会把停机时长记进“收到→首字”的中位数

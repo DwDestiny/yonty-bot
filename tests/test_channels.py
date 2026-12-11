@@ -307,6 +307,57 @@ class ChannelsTest(unittest.TestCase):
         ends = [x for x in ops if x['op'] == 'stream_end']
         self.assertEqual(2, len(ends), '关流式超时后重试一次')
 
+    def test_send_timing_measures_only_sending(self):
+        """第 7 条回归：“智能体结束→发出”只计发送本身，发送前的处理不算进去。"""
+        e = self.inst()
+        b = e.b
+        self.use_stream_gateway(e)
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        sent = []
+        b.TL.turn_times = {'recv_at': 100.0, 'agent_end_at': 200.0, 'first_at': 200.0}
+        clock = {'now': 200.0}
+        real_clock = b.turn_clock
+        def fake_clock(mark):
+            t = getattr(b.TL, 'turn_times', None)
+            if t is not None and mark not in t: t[mark] = clock['now']
+        b.turn_clock = fake_clock
+        try:
+            clock['now'] = 200.5   # 拆命令、补发重写用掉 0.5 秒
+            import types
+            orig_reply = b.reply
+            def slow_reply(*a, **kw):
+                clock['now'] += 0.2   # 发送本身 0.2 秒
+                return 'om_x'
+            b.reply = slow_reply
+            b.deliver(ev, key, '结果', False, sent)
+            b.reply = orig_reply
+        finally:
+            b.turn_clock = real_clock
+        row = b.TURN_TIMES[-1]
+        self.assertLess(row['send'], 300, 'send 只算发送本身，不含发送前的处理')
+        self.assertGreaterEqual(row['send'], 150)
+
+    def test_pend_resume_restamps_recv_at(self):
+        """第 7 条回归：续跑的一轮按续跑开始计时，不沿用重启前的收到时间（否则“收到→首字”等于停机时长）。"""
+        e = self.inst()
+        b = e.b
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        old = time.time() - 3600
+        ev2 = dict(ev, recv_at=old)
+        i = b.pend_id(key, ev2)
+        b.pending[i] = {'key': key, 'ev': ev2, 'at': time.time(), 'tries': 0, 'started': True}
+        import queue as queue_mod
+        q = queue_mod.Queue()
+        b.workers[key] = q   # 先占住队列：enqueue 不起真 worker，这轮不会真跑
+        before = time.time()
+        b.pend_resume()
+        got = q.get_nowait()
+        self.assertGreaterEqual(got.get('recv_at', 0), before, '续跑的轮次重盖收到时间')
+        self.assertTrue(got.get('resumed'))
+        b.workers.pop(key, None)
+
     def test_feishu_stream_falls_back_to_normal_reply_without_gateway(self):
         e = self.inst()
         b = e.b
