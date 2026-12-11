@@ -50,20 +50,13 @@ def _nosess(cmd):
     return tuple(out)
 
 
-def _ppid(d):
-    """/proc/<pid>/stat 里的父进程号。进程在读的间隙没了、这行读不懂，返回 0（没有进程的父进程号是 0）。"""
-    try:
-        with open(f"/proc/{d}/stat") as f: return int(f.read().rsplit(")", 1)[1].split()[1])
-    except (OSError, ValueError, IndexError): return 0
-
-
 def _under(pid):
-    """pid 现在的后代（不看它自己）。和 kill_tree 一样读一遍 /proc。"""
+    """pid 现在的后代（不看它自己）。和 kill_tree 一样读一遍 /proc；读的间隙没了的进程（_stat 给空表）不在树里就是没有。"""
     kids = {}
     for d in os.listdir("/proc"):
         if not d.isdigit(): continue
-        pp = _ppid(d)
-        if pp > 0: kids.setdefault(pp, []).append(int(d))
+        st = br.tasks._stat(d)
+        if len(st) > 1: kids.setdefault(int(st[1]), []).append(int(d))
     out, todo = set(), [pid]
     while todo:
         for c in kids.get(todo.pop(), []):
@@ -92,12 +85,12 @@ def keep_turn(spec, prompt, env, box, yield_to, act, on_extra):
         k = br.KEEPS.get(key)
         if k is not None and (k.busy or not k.alive() or k.sig != spec["sig"]):
             if k.busy: return None
-            gone, k = (k, "会话、命令、环境或规则文件变了，或者进程没了"), None
+            gone, k = (k, "session, command, environment or rules changed, or the process is gone"), None
             br.KEEPS.pop(key, None)
         if k is None:
             for old_key in sorted((x for x, v in br.KEEPS.items() if not v.busy), key=lambda x: br.KEEPS[x].last):   # 满了：收掉最久没用的
                 if len(br.KEEPS) < KEEP_MAX: break
-                gone = (br.KEEPS.pop(old_key), "常驻进程满了")
+                gone = (br.KEEPS.pop(old_key), "kept-process limit reached")
             if len(br.KEEPS) >= KEEP_MAX:
                 k = None
             else: k = br.KEEPS[key] = br.KeepProc(spec)
@@ -114,7 +107,8 @@ class KeepProc:
     def __init__(self, spec):
         self.key, self.sid, self.cmd, self.env, self.sig = spec["key"], spec["sid"], spec["cmd"], spec["env"], spec["sig"]
         self.p, self.q, self.err = None, queue.Queue(), []
-        self.busy, self.proved, self.last, self.base = False, False, time.time(), None   # base：init 那一刻它下面挂着哪些进程（MCP 服务器这些）
+        self.busy, self.proved, self.last = False, False, time.time()
+        self.base, self.base_set = set(), False   # init 那一刻它下面挂着哪些进程（MCP 服务器这些）；之后多出来的就是某一轮留下的
 
     def alive(self): return self.p is not None and self.p.poll() is None
 
@@ -124,13 +118,13 @@ class KeepProc:
         exe = br.tasks.agents._exe(self.cmd[0])
         if not exe:
             br.log.error("chat keepalive %s: %s not found on an absolute PATH entry; keeping one process per turn", self.key, self.cmd[0])
-            return "程序找不到"
+            return "program not found"
         try:
             self.p = br.tasks.agents._spawn_group([exe] + self.cmd[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                                   text=True, cwd=br.WORKDIR, env=self.env)
         except OSError as e:
             br.log.error("chat keepalive %s did not start: %s", self.key, e)
-            return "程序没起来"
+            return "the process did not start"
         br.threading.Thread(target=self._read_out, args=(self.p,), daemon=True).start()
         br.threading.Thread(target=self._read_err, args=(self.p,), daemon=True).start()
 
@@ -153,14 +147,14 @@ class KeepProc:
             self.p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}, ensure_ascii=False) + "\n")
             self.p.stdin.flush()
         except (OSError, ValueError) as e:
-            return f"写不进去（{e}）"
+            return f"could not write the message ({e})"
 
     def _hello(self):
         """还没证明认流式输入的进程：写进一条消息后等它吐出第一行（留在队列里给读流读）。返回 None 是有输出了，不然是原因
         （读到标准输入末尾才开工的程序就一直不吐）。"""
         with self.q.not_empty:
-            if not self.q.queue and not self.q.not_empty.wait(KEEP_HELLO): return f"写进消息后 {KEEP_HELLO} 秒一行都没吐"
-        if self.q.queue[0] is None: return "写进消息就退出了"
+            if not self.q.queue and not self.q.not_empty.wait(KEEP_HELLO): return f"no output {KEEP_HELLO}s after the message was written"
+        if self.q.queue[0] is None: return "the process exited right after the message was written"
 
     def _drain(self):
         """上一轮之后进程自己吐的行不算这一轮的：先收走。"""
@@ -203,19 +197,24 @@ class KeepProc:
                 out = dict(out[0], usage=dict(info["used"], iterations=[dict(info["lastu"])])), out[1], out[2], out[3]
             return out
         finally:
-            if pid is not None: br.ungrant(pid)
-            if act: act["p"] = None
-            self.last = time.time()
-            left = _under(pid) - (self.base or set()) if pid is not None and self.alive() else set()
-            with br.lock: self.busy = False
-            if left:
-                br.log.info("chat keepalive %s: %d process(es) this turn left are still under it; closing it", self.key, len(left))
-                self.close("这一轮留下了后台命令")
-            elif pid is not None and not self.alive(): self._drop()
+            self._end(pid, act)
+
+    def _end(self, pid, act):
+        """一轮收尾：撤销登记、记下用完的时刻；进程没了销掉它；这一轮留下了进程还挂在它下面，就关掉它。"""
+        if pid is not None: br.ungrant(pid)
+        if act: act["p"] = None
+        self.last = time.time()
+        left = set()
+        if pid is not None and self.alive(): left = _under(pid) - self.base
+        with br.lock: self.busy = False
+        if left:
+            br.log.info("chat keepalive %s: %d process(es) this turn left are still under it; closing it", self.key, len(left))
+            self.close("processes from this turn are still under it")
+        elif pid is not None and not self.alive(): self._drop()
 
     def on_init(self):
         """冷起后 init 那一刻它下面挂着的进程（MCP 服务器这些）记下来；之后多出来的就是某一轮留下的。"""
-        if self.base is None and self.p is not None: self.base = _under(self.p.pid)
+        if not self.base_set and self.p is not None: self.base, self.base_set = _under(self.p.pid), True
 
     def kill(self):
         """连后代一起杀掉这个进程（这条消息没被接下、要按一轮一个进程重跑的时候）。"""
@@ -239,7 +238,7 @@ class KeepProc:
             if br.KEEPS.get(self.key) is self: br.KEEPS.pop(self.key, None)
 
 
-def keep_close(key, why="别的进程要接着这个会话"):
+def keep_close(key, why="another process is about to resume this session"):
     """收掉这个会话的常驻进程：别的进程要 --resume 这个会话之前（压缩、轮数用完的收尾）叫。正在跑一轮的不动：那一轮结束时自己收。"""
     with br.lock:
         k = br.KEEPS.get(key)
@@ -255,12 +254,12 @@ def keep_sweep(now=None):
     tight = br.CHAT_KEEPALIVE_MIN <= 0 or br.tasks.res.snapshot()["avail"] * 1024 < KEEP_MIN_FREE
     for key, k in rows:
         s = sessions.get(key) or {}
-        why = ("服务在停" if br.STOPPING.is_set() else "不再留常驻进程" if tight else "闲置到点" if now - k.last >= br.CHAT_KEEPALIVE_MIN * 60
-               else "会话换新了" if not (s.get("started") and s.get("id") == k.sid) else "")
-        if why or not k.alive(): br.keep_close(key, why or "进程没了")
+        why = ("service is stopping" if br.STOPPING.is_set() else "keepalive switched off or memory low" if tight else "idle limit reached" if now - k.last >= br.CHAT_KEEPALIVE_MIN * 60
+               else "the session was renewed" if not (s.get("started") and s.get("id") == k.sid) else "")
+        if why or not k.alive(): br.keep_close(key, why or "the process is gone")
 
 
-def keep_close_all(why="服务在停"):
+def keep_close_all(why="service is stopping"):
     """服务停、重启、升级前：常驻进程全收掉，不留孤儿。"""
     with br.lock: keys = list(br.KEEPS)
     for key in keys: br.keep_close(key, why)
