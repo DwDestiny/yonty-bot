@@ -165,18 +165,26 @@ class ProjectCmdTest(Base):
         self.assertEqual(self.t.project_of(str(second), self.M.registered(self.me) + old), 'proj')   # 显式归属比这个仓库旧任务的短名优先
 
     def test_multirepo_repos_shape_is_checked(self):
-        """repos 是仓库字符串列表，重复、空项和跨项目重复都按 projects.json 形状不对失败关闭；不写 repos 的旧形状不受影响。"""
+        """repos 是仓库字符串列表：不是列表、空项按形状不对失败关闭。重复不再失败关闭（5.6 定稿）：
+        条目内重复归属解析去重，跨项目重复按规矩赢并报告，projects_file_error 都不拦。"""
         good = self.projects()
-        for bad_repos in ('not-a-list', [''], [str(self.repo), str(self.repo)]):
+        for bad_repos in ('not-a-list', ['']):
             d = json.loads(json.dumps(good, ensure_ascii=False))
             d['proj']['repos'] = bad_repos
             self.M.psave(self.me, d)
             self.assertIn('形状不对', self.M.projects_file_error(self.me), bad_repos)
         d = json.loads(json.dumps(good, ensure_ascii=False))
-        d['proj']['repos'] = [str(self.repo)]
-        d['other'] = {'repo': str(self.repo)}
+        d['proj']['repos'] = [str(self.repo), str(self.repo)]   # 条目内重复：不失败关闭，归属去重
         self.M.psave(self.me, d)
-        self.assertIn('形状不对', self.M.projects_file_error(self.me))
+        self.assertEqual(self.M.projects_file_error(self.me), '')
+        self.assertEqual(self.M.container_of_repo(self.me, str(self.repo)), 'proj')
+        d = json.loads(json.dumps(good, ensure_ascii=False))
+        d['proj']['repos'] = [str(self.repo)]
+        d['other'] = {'repo': str(self.repo)}   # 跨项目重复：不失败关闭，写了 repos 的 proj 赢，报一行
+        self.M.psave(self.me, d)
+        self.assertEqual(self.M.projects_file_error(self.me), '')
+        self.assertEqual(self.M.container_of_repo(self.me, str(self.repo)), 'proj')
+        self.assertTrue(self.M.projects_conflicts(self.me))
         self.M.psave(self.me, good)
         self.assertEqual(self.M.projects_file_error(self.me), '')
 
@@ -726,3 +734,149 @@ class ProjectTurnTest(OC.Harness):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MultiRepoContainerTest(Base):
+    """5.6 多仓库读侧：shop 的 repos 挂两个仓库、aliases 有 shop-admin；盘上有老任务 shop-admin# 在跑。
+    归属是算出来的，任务记录里的 project 和编号永不改写。"""
+
+    def merge(self):
+        """把 shop-admin 并进 shop：projects.json 重写为 shop 一条（repos 两个仓库、aliases 有 shop-admin），shop-admin 的条目直接删掉。"""
+        second = self.e.work / 'shop-admin'
+        d = {'shop': {'lead': '负责人', 'repo': str(self.repo), 'repos': [str(self.repo), str(second)], 'aliases': ['shop-admin']}}
+        self.M.psave(self.me, d)
+        return second
+
+    def test_container_resolution_and_active_projects(self):
+        second = self.merge()
+        M, tk = self.M, self.me
+        self.assertEqual(M.active_projects(tk), ['shop'])   # 没有墓碑没有 status：有条目的就是活的
+        self.assertEqual(M.container_of_repo(tk, str(second)), 'shop')
+        self.assertEqual(M.container_of_name(tk, 'shop-admin'), 'shop')   # 旧短名按别名归
+        t = {'repo': str(second), 'project': 'shop-admin'}
+        self.assertEqual(M.container_of_task(tk, t), 'shop')   # 先按仓库
+        self.assertEqual(M.container_of_task(tk, {'repo': '/nowhere', 'project': 'shop-admin'}), 'shop')   # 仓库没登记再按别名
+        self.assertEqual(M.container_of_task(tk, {'repo': '/nowhere', 'project': 'other'}), 'other')   # 都没有是它自己
+
+    def test_repo_conflict_no_fail_closed_and_reported(self):
+        """同一个仓库写在两条里不失败关闭：写了 repos 的那条赢，冲突报一行；都写了 repos 的文件里排前面的赢。"""
+        second = self.merge()
+        d = self.M.psave, None
+        p = json.loads((self.e.inst / 'state' / 'projects.json').read_text(encoding='utf-8'))
+        p['other'] = {'repo': str(second)}   # 只有 repo 镜像的输给写了 repos 的
+        self.M.psave(self.me, p)
+        self.assertEqual(self.M.container_of_repo(self.me, str(second)), 'shop')
+        self.assertTrue(any('shop' in x and 'other' in x for x in self.M.projects_conflicts(self.me)))
+        self.assertEqual(self.M.projects_file_error(self.me), '')   # 不失败关闭
+        p2 = {'a1': {'lead': '负责人', 'repos': [str(second)]}, 'a2': {'lead': '负责人', 'repos': [str(second), str(self.repo)]}}
+        self.M.psave(self.me, p2)
+        self.assertEqual(self.M.container_of_repo(self.me, str(second)), 'a1')   # 都写了 repos：排前面的赢
+
+    def test_stop_container_holds_aliased_tasks(self):
+        """主人 /stop shop：仓库归 shop 的老任务 shop-admin#N 真的变成 waiting 加 held；/stop 写旧短名 shop-admin 也停得住。"""
+        second = self.e.work / 'shop-admin'
+        t = self.e.task(project='shop-admin', repo=str(second), num=7)   # 合并前在跑的老任务
+        self.merge()
+        self.t.update(t['id'], status='running', _force=True)
+        self.b.hold_project('shop', True)
+        t = self.t.load(t['id'])
+        self.assertEqual((t['status'], t.get('held')), ('waiting', True))   # 断言任务状态，不只断言回执
+        self.b.hold_project('shop', False)
+        self.t.update(t['id'], status='running', _force=True)
+        self.b.hold_project('shop-admin', True)   # 旧短名也停得住（先归到容器再停）
+        t = self.t.load(t['id'])
+        self.assertEqual((t['status'], t.get('held')), ('waiting', True))
+        st = json.loads((self.e.inst / 'state' / 'team3.json').read_text(encoding='utf-8'))
+        self.assertIn('shop', st.get('held') or {})   # 停工记的是容器名
+
+    def test_report_finds_container_lead(self):
+        """shop-admin 成员的回报找 shop 的负责人：parent_of 经 lead_of 的别名解析归到容器的主负责人。"""
+        second = self.merge()
+        self.cmd('project', do='set', project='shop', member='负责人')   # 条目已写，换个真负责人名字挂上（幂等）
+        m = self.add('Amy')
+        d = json.loads((self.e.inst / 'state' / 'members.json').read_text(encoding='utf-8'))
+        for k, v in d['members'].items():
+            if v.get('name') == 'Amy': v['project'], v['repo'] = 'shop-admin', str(second)
+        (self.e.inst / 'state' / 'members.json').write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        m = self.M.get(self.me, 'Amy')
+        lead = self.M.lead_of(self.me, 'shop-admin')
+        self.assertIsNotNone(lead, '旧短名按别名归到 shop，找得到主负责人')
+        self.assertEqual(self.M.parent_of(self.me, m), lead['name'])   # 回报的上级是容器（shop）的负责人
+
+    def test_board_groups_under_container(self):
+        """看板展示按归属归组：shop-admin 的活归在 shop 下，不出现 shop-admin 的分组。"""
+        second = self.e.work / 'shop-admin'
+        self.e.task(project='shop-admin', repo=str(second), num=7, title='老活')
+        self.merge()
+        b = self.b.team.board(self.t)
+        self.assertIn('shop', b)
+        self.assertNotIn('shop-admin：', b)   # 分组行没有旧短名（任务编号的 ref 里 shop-admin#7 照旧出现，永不改写）
+        self.assertIn('shop-admin#', b)   # 编号永不改写，ref 照旧带旧短名
+
+    def test_task_ref_lookup_and_numbering(self):
+        """/task shop-admin#7 照原编号查得到（记录不改写）；新活在 shop-admin 的仓库派出来编号是 shop#N。"""
+        second = self.e.work / 'shop-admin'
+        A.git_repo(second, self.e.base / 'shop-admin.git')
+        t = self.e.task(project='shop-admin', repo=str(second))   # 合并前的老任务：编号永远不改写
+        self.assertTrue(self.t.ref(t).startswith('shop-admin#'), self.t.ref(t))
+        ref_before = self.t.ref(t)
+        self.merge()
+        self.assertEqual(self.t.ref(self.t.load(t['id'])), ref_before)   # 合并不改写编号
+        self.assertEqual(self.M.proj_of(self.me, str(second)), 'shop')   # 编号短名照条目（写了 repos）
+        n2 = self.e.task(project=None, repo=str(second), title='新活')
+        self.assertEqual(n2['project'], 'shop')
+        self.assertTrue(str(self.t.ref(n2)).startswith('shop#'))
+
+    def test_single_repo_instance_unchanged(self):
+        """单仓库老实例（没有 repos 没有 aliases）：归属、编号、负责人、停工全部照旧。"""
+        t = self.e.task()
+        self.assertEqual(self.M.container_of_task(self.me, t), t['project'])
+        self.assertEqual(self.M.container_of_repo(self.me, str(self.repo)), 'proj')   # 旧形状没有 repos 就是 [repo]，归属表照认
+        self.assertEqual(self.M.proj_of(self.me, str(self.repo)), 'proj')
+        self.assertEqual(self.M.lead_of(self.me, 'proj')['name'], '负责人')
+        self.b.hold_project('proj', True)
+        t = self.t.load(t['id'])
+        self.assertEqual((t['status'], t.get('held')), ('waiting', True))
+        self.b.hold_project('proj', False)
+
+class MultiRepoDispatchPermTest(Base):
+    """成员派活（bridge_marks dispatch）：项目主负责人可以在自己项目的任何仓库派活；普通成员照旧只能在自己的仓库派。"""
+
+    def merge(self):
+        second = self.e.work / 'shop-admin'
+        A.git_repo(second, self.e.base / 'shop-admin.git')
+        d = {'shop': {'lead': '负责人', 'repo': str(self.repo), 'repos': [str(self.repo), str(second)], 'aliases': ['shop-admin']}}
+        self.M.psave(self.me, d)
+        md = json.loads((self.e.inst / 'state' / 'members.json').read_text(encoding='utf-8'))
+        for v in md['members'].values():
+            if v.get('name') == '负责人': v['project'] = 'shop'   # 合并命令（写侧，下一块）本来就把成员的组织归属改写到容器；读侧测试用对齐后的真实状态
+        (self.e.inst / 'state' / 'members.json').write_text(json.dumps(md, ensure_ascii=False), encoding='utf-8')
+        return str(second)
+
+    def dispatch_block(self, repo, title='验证权限的活'):
+        return f"我这么派。\n\n[派活]\n仓库: {repo}\n标题: {title}\n角色: 工匠\n任务书:\n照做"
+
+    def test_lead_can_dispatch_in_any_repo_of_project(self):
+        second = self.merge()
+        self.e.wake_lead('shop')
+        head, outs = self.e.as_lead(self.dispatch_block(second), project='shop')
+        txt = '\n'.join(str(o.get('ok') or o.get('err') or '') for o in outs)
+        self.assertNotIn('不是', txt, f"主负责人在项目的第二个仓库派活不该被拦：{txt}")
+        self.assertIn('验证权限的活', '\n'.join(self.e.out()) + txt + str([x.get('title') for x in self.t.all_tasks()]))
+
+    def test_plain_member_only_own_repo(self):
+        """普通成员在项目的另一个仓库派活被拦：项目多仓库不等于成员能读写别的仓库（权限一处不放宽）。"""
+        second = self.merge()
+        self.add('Amy', line='文档')   # 普通成员（不是主负责人，名下有一条线才派得了活），仓库是自己的 self.repo
+        origin = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_x', 'key': 'p2p:oc_p'}
+        m = self.M.get(self.me, 'Amy')
+        t = self.t.members.fire(self.t, m, '（测试）', '做', origin, extra={'requester': {'channel': 'feishu', 'id': 'ou_x', 'name': '小王', 'owner': True}, 'chat': True})
+        self.t.update(t['id'], status='running', turn=1)
+        import legacy_marks
+        for repo, blocked in ((second, True), (str(self.repo), False)):
+            head, recs = legacy_marks.translate(self.dispatch_block(repo, '权限验证' + ('被拦' if blocked else '照派')), True, self.b)
+            outs = [self.b.task_cmd({'task': t['id'], 'type': 'task'}, r['op'], {k: v for k, v in r.items() if k != 'op'}) for r in recs]
+            txt = '\n'.join(str(o.get('ok') or o.get('err') or '') for o in outs)
+            if blocked: self.assertIn('自己的仓库', txt)
+            else: self.assertNotIn('自己的仓库', txt)   # 自己的仓库照派（多仓库没有收紧普通成员原有的能力）
+
