@@ -1,7 +1,8 @@
 """主控私聊的常驻进程（app/bridge_keep.py）：同一个会话接着用同一个 claude 进程，读流和一轮一个进程是同一份；
 身份每轮登记、结束撤销；设置、规则、会话变了冷起；上限、闲置、内存、服务停收掉；程序不认流式输入时退回一轮一个进程、不丢消息。
 
-Input:  test_accept_flow.Inst 的临时实例；claude 换成一个认流式输入的假程序（一次读一行用户消息，按轮回 init、text_delta、assistant、result），
+Input:  test_accept_flow.Inst 的临时实例；claude 换成一个认流式输入的假程序（一次读一行用户消息），流照 2026-12-11 实测的形状：每条消息前来一次 init、
+        一步一条回话在流里是 3 个同 id 的 assistant 事件、result 里的 usage 是这一条消息自己的、--max-turns 按每条消息数；
         不连 IM、不调真 Claude。机器可用内存由测试替身给（不看跑测试的机器）
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试
@@ -25,28 +26,44 @@ state, mode, argv = os.environ['FAKE_STATE'], os.environ.get('FAKE_KEEP_MODE', '
 os.makedirs(state, exist_ok=True)
 stream = '--input-format' in argv          # 常驻进程：一次读一行用户消息；不然是一轮一个进程：读到标准输入末尾才有整段提示
 sid = argv[argv.index('--session-id') + 1] if '--session-id' in argv else argv[argv.index('--resume') + 1] if '--resume' in argv else ''
+limit = int(argv[argv.index('--max-turns') + 1]) if '--max-turns' in argv else 0   # 和真 CLI 一样按每条消息数步，不在进程里累计
 def say(o): print(json.dumps(o, ensure_ascii=False), flush=True)
 def note(**kw):
     with open(os.path.join(state, 'keep-turns.jsonl'), 'a') as f: f.write(json.dumps(dict(pid=os.getpid(), argv=argv, sid=sid, **kw), ensure_ascii=False) + '\n')
+def steps():
+    """这一条消息模型要走几步：测试放了 steps-once 文件就按它（只管下一回），不然按 FAKE_KEEP_STEPS。"""
+    p = os.path.join(state, 'steps-once')
+    if os.path.exists(p): v = int(open(p).read()); os.remove(p); return v
+    return int(os.environ.get('FAKE_KEEP_STEPS', '2'))
 n = 0
 for line in sys.stdin if stream else [sys.stdin.read()]:
     text = json.loads(line)['message']['content'] if stream else line
+    need = steps()
     n += 1
-    note(n=n, text=text, env={k: v for k, v in os.environ.items() if k.startswith('FCB')})
+    note(n=n, text=text, steps=need, env={k: v for k, v in os.environ.items() if k.startswith('FCB')})
     if os.path.exists(os.path.join(state, 'die-once')):   # 写进去、一个字没说进程就断了（测试放下这个文件、只断一回）
         os.remove(os.path.join(state, 'die-once')); sys.exit(0)
     if stream and mode == 'silent' and n == 1: time.sleep(60)   # 收到消息不吭声（不认流式输入的程序就是这个样子）
-    if n == 1: say({'type': 'system', 'subtype': 'init', 'model': 'fake-keep'})
+    say({'type': 'system', 'subtype': 'init', 'model': 'fake-keep'})   # 每条消息前都来一次 init
     if mode == 'child':
         time.sleep(0.3)   # init 之后这一轮里才起的
         c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); note(child=c.pid)
     if mode == 'hang' and n == 1:
         say({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': '半截'}}}); time.sleep(60)
+    used = {'input_tokens': 1000 * n, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0, 'output_tokens': 5 * n}   # result 里的用量是这一条消息自己的
+    if mode == 'late-child' and n == 1:   # 结果发出去以后这一轮才起、还留着的进程（服务收尾那一眼还没起）
+        say({'type': 'result', 'result': '回了', 'is_error': False, 'session_id': sid, 'usage': used})
+        time.sleep(0.3); c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); note(child=c.pid); continue
+    if limit and need > limit:   # 这一条的步数不够：报 error_max_turns，进程还活着
+        say({'type': 'result', 'subtype': 'error_max_turns', 'is_error': True, 'result': '步数用完了', 'num_turns': limit + 1, 'session_id': sid,
+             'total_cost_usd': 0.5 * n, 'usage': used}); continue
     say({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': '回'}}})
-    for i in range(int(os.environ.get('FAKE_KEEP_STEPS', '1'))):
-        say({'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': '好'}], 'usage': {'input_tokens': n, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0, 'output_tokens': 10 * n}}})
-    say({'type': 'result', 'result': '回了', 'is_error': False, 'session_id': sid, 'total_cost_usd': 0.5 * n,
-         'usage': {'input_tokens': 1000 * n, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0, 'output_tokens': 5 * n}})
+    for i in range(need):   # 一步一条回话：文字加两个工具调用，在流里是 3 个同 id 的 assistant 事件，usage 相同，output_tokens 是半截数
+        mid, u = 'msg_%d_%d' % (n, i), {'input_tokens': n, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0, 'output_tokens': 10 * n}
+        for k, part in enumerate(('text', 'tool_use', 'tool_use')):
+            say({'type': 'assistant', 'message': {'id': mid, 'role': 'assistant', 'content': [{'type': part, 'id': mid + str(k), 'name': 'Read', 'input': {}, 'text': '好'}], 'usage': u}})
+        say({'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': mid + str(k), 'content': '好'} for k in (1, 2)]}})
+    say({'type': 'result', 'result': '回了', 'is_error': False, 'session_id': sid, 'total_cost_usd': 0.5 * n, 'usage': used})
 '''
 
 EOF_FAKE = r'''#!/usr/bin/env python3
@@ -106,7 +123,7 @@ class ChatKeepTest(InstBase):
         self.assertEqual(2, len(rows)); self.assertEqual(rows[0]['pid'], rows[1]['pid'], '同一个会话接着用同一个进程')
         first, second = rows[0]['argv'], rows[1]['argv']
         self.assertEqual('stream-json', first[first.index('--input-format') + 1], '常驻进程认流式输入')
-        self.assertNotIn('--max-turns', first, '步数不交给 CLI 数，由服务数')
+        self.assertEqual(['--max-turns', str(self.b.CHAT_MAX_TURNS), '--input-format', 'stream-json'], first[-4:], '命令行和一轮一个进程的一样带 --max-turns（CLI 按每条消息数步），只多 --input-format stream-json')
         self.assertEqual(1, second.count('--input-format'))
         self.assertEqual(rows[0]['argv'], second, '第二条没有另起进程：记下的还是同一个进程的命令行')
         self.assertEqual(rows[0]['sid'], rows[1]['sid'])
@@ -136,11 +153,13 @@ class ChatKeepTest(InstBase):
         self.assertNotIn(pid, b.GRANTS, '一轮结束就撤销')
         self.assertEqual(2, len(self.replies())); self.assertIn('投递叫起的', self.turns()[-1]['text'])
 
-    def test_turn_cost_comes_from_what_the_model_reported_this_turn(self):
-        """这一轮的用量按这一轮主代理报的算：result 里要是进程里累计的数，也不会把会话的花费记大。"""
-        self.say('第一句'); self.say('第二句')
-        cost = self.b.sessions[self.KEY]['cost']
-        self.assertEqual(2 + 5 * 20, cost, '第二条消息那轮：输入 2、输出 20 折成的当量')
+    def test_usage_is_what_the_cli_reported_for_this_message(self):
+        """一条回话在流里是 3 个同 id 的 assistant 事件，事件里的用量是半截数：服务不数事件，用量按 CLI 在 result 里报的，是这一条消息自己的。"""
+        self.say('第一句')
+        self.assertEqual(1000 + 5 * 5, self.b.sessions[self.KEY]['cost'], '第一条消息：result 里的输入 1000、输出 5 折成的当量，不是两个回话 6 个事件加起来的')
+        self.say('第二句')
+        self.assertEqual([2, 2], [x['steps'] for x in self.turns()], '每条消息 2 步，各拆成 3 个事件')
+        self.assertEqual(2000 + 5 * 10, self.b.sessions[self.KEY]['cost'], '第二条消息：result 里的用量是这一条自己的，不是进程里累计的')
 
     def test_changed_settings_rules_or_session_start_a_new_process(self):
         self.say('第一句'); old = self.turns()[0]['pid']
@@ -249,19 +268,46 @@ class ChatKeepTest(InstBase):
         self.say('乙')
         self.assertNotEqual(row['pid'], self.turns()[-1]['pid'])
 
-    def test_turns_are_counted_by_the_service_and_the_handoff_runs_on_its_own_process(self):
-        b = self.b
-        b.CHAT_MAX_TURNS = 2
-        self.mode(FAKE_KEEP_STEPS='3')
+    def test_init_before_every_message_does_not_adopt_what_the_last_turn_left(self):
+        """每条消息前都来一次 init：它下面挂着的进程只在第一次 init 记。结果发出去以后那一轮才起、还留着的进程不算自带的，下一轮结束就关掉它。"""
+        self.mode(FAKE_KEEP_MODE='late-child')
         self.say('甲')
+        end = time.monotonic() + 5
+        while not any('child' in x for x in self.turns()) and time.monotonic() < end: time.sleep(0.02)
+        row = next(x for x in self.turns() if 'child' in x); self.addCleanup(lambda: os.kill(row['child'], signal.SIGKILL))
+        self.assertTrue(self.b.KEEPS[self.KEY].alive(), '第一轮收尾那一眼它还没起：常驻进程留着')
+        self.say('乙')
+        self.assertEqual([row['pid']] * 2, [x['pid'] for x in self.turns() if 'n' in x], '第二条接着用常驻进程')
+        self.assertTrue(self.dead(row['pid']), '乙那一轮收尾：上一轮留下的进程还挂在它下面，关掉它'); self.assertEqual({}, self.b.KEEPS)
+        self.assertEqual(2, len(self.replies()))
+
+    def test_the_cli_counts_max_turns_per_message_and_the_handoff_runs_on_its_own_process(self):
+        """步数由 CLI 按每条消息数：一个进程连着四条消息、每条 2 步（各拆成 3 个事件）都没超 --max-turns 3，四条都在同一个进程里；
+        第五条要 5 步，它报 error_max_turns：常驻进程关掉，收尾另起一个进程接着这个会话；第六条冷起接着聊。"""
+        b = self.b
+        b.CHAT_MAX_TURNS = 3
+        for t in '一二三四': self.say(t)
         rows = self.turns()
-        self.assertEqual(2, len(rows))
-        self.assertNotEqual(rows[0]['pid'], rows[1]['pid'], '步数用完：常驻进程杀掉，收尾另起一个进程接着这个会话')
-        handoff = rows[1]['argv']
+        self.assertEqual([rows[0]['pid']] * 4, [x['pid'] for x in rows], '每条 2 步没超 --max-turns 3：步数不在进程里累计，也不按事件数')
+        self.assertEqual(4, len(self.replies()))
+        (self.e.fake_state / 'steps-once').write_text('5', encoding='utf-8')   # 第五条要 5 步
+        self.say('五')
+        rows = self.turns()
+        self.assertEqual(6, len(rows), '第五条写进了常驻进程，收尾另起一个进程')
+        self.assertEqual(rows[0]['pid'], rows[4]['pid'])
+        handoff = rows[5]['argv']
         self.assertEqual(['--max-turns', '4', '--resume'], [handoff[handoff.index('--max-turns')], handoff[handoff.index('--max-turns') + 1], handoff[handoff.index('--resume')]])
         self.assertNotIn('--input-format', handoff)
-        self.assertIn('dispatch', rows[1]['text'])
-        self.assertTrue(self.dead(rows[0]['pid'])); self.assertEqual({}, b.KEEPS)
+        self.assertEqual(rows[0]['sid'], rows[5]['sid'], '收尾接着同一个会话')
+        self.assertIn('dispatch', rows[5]['text'])
+        self.assertTrue(self.dead(rows[0]['pid']), '报了步数用完：常驻进程关掉了'); self.assertEqual({}, b.KEEPS)
+        self.assertEqual(5, len(self.replies()))
+        self.say('六')
+        sixth = self.turns()[6]
+        self.assertNotIn(sixth['pid'], (rows[0]['pid'], rows[5]['pid']), '收尾以后下一条冷起')
+        self.assertEqual(['--resume', rows[0]['sid']], [sixth['argv'][sixth['argv'].index('--resume')], sixth['argv'][sixth['argv'].index('--resume') + 1]], '冷起按 --resume 接着原来的会话聊')
+        self.assertIn('--input-format', sixth['argv'])
+        self.assertEqual(6, len(self.replies())); self.assertEqual([self.KEY], list(b.KEEPS), '冷起的那个留着')
 
     def test_cancel_kills_the_whole_tree_and_the_next_turn_starts_cold(self):
         b = self.b
