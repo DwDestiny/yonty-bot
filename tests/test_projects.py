@@ -772,6 +772,29 @@ class MultiRepoContainerTest(Base):
         self.M.psave(self.me, p2)
         self.assertEqual(self.M.container_of_repo(self.me, str(second)), 'a1')   # 都写了 repos：排前面的赢
 
+    def conflict_entries(self, explicit_first):
+        """同一个仓库由一条 repos 和一条只有 repo 的旧条目抢； explicit_first 控制文件顺序。返回仓库路径。"""
+        second = self.e.work / 'contested'
+        A.git_repo(second, self.e.base / 'contested.git')
+        strong = ('shop', {'lead': '负责人', 'repo': str(second), 'repos': [str(second)]})
+        weak = ('mirror', {'lead': '负责人', 'repo': str(second)})
+        self.M.psave(self.me, dict((strong, weak) if explicit_first else (weak, strong)))
+        return str(second)
+
+    def test_repo_conflict_explicit_first_numbering_follows_ownership_table(self):
+        """写了 repos 的排在前面时：归属、编号、新任务 project 都是它。"""
+        repo = self.conflict_entries(True)
+        self.assertEqual(self.M.container_of_repo(self.me, repo), 'shop')
+        self.assertEqual(self.M.proj_of(self.me, repo), 'shop')
+        self.assertEqual(self.e.task(repo=repo, title='冲突新活')['project'], 'shop')
+
+    def test_repo_conflict_explicit_last_numbering_still_follows_ownership_table(self):
+        """只有 repo 的旧条目排在前面、写了 repos 的排在后面时：编号和派活核对不许按文件顺序走错，仍是写了 repos 的赢。"""
+        repo = self.conflict_entries(False)
+        self.assertEqual(self.M.container_of_repo(self.me, repo), 'shop')
+        self.assertEqual(self.M.proj_of(self.me, repo), 'shop')
+        self.assertEqual(self.e.task(repo=repo, title='冲突新活')['project'], 'shop')
+
     def test_stop_container_holds_aliased_tasks(self):
         """主人 /stop shop：仓库归 shop 的老任务 shop-admin#N 真的变成 waiting 加 held；/stop 写旧短名 shop-admin 也停得住。"""
         second = self.e.work / 'shop-admin'
@@ -827,17 +850,34 @@ class MultiRepoContainerTest(Base):
         self.assertEqual(n2['project'], 'shop')
         self.assertTrue(str(self.t.ref(n2)).startswith('shop#'))
 
+    def legacy_entry_shape(self, alias=False):
+        """条目 proj、目录 dirrepo、任务历史 legacy、配置别名 shop 分开的老实例形状。返回 (仓库, 老任务)。"""
+        repo = self.e.work / 'dirrepo'
+        A.git_repo(repo, self.e.base / 'dirrepo.git')
+        old = self.e.task(repo=str(repo), title='老任务')
+        self.t.update(old['id'], project='legacy', num=2, status='running', _force=True)
+        self.M.psave(self.me, {'proj': {'lead': '负责人', 'repo': str(repo)}})   # 旧形状：只有 repo，没有 repos
+        if alias: self.t.ALIASES[os.path.realpath(str(repo))] = 'shop'
+        return str(repo), self.t.load(old['id'])
+
     def test_single_repo_instance_unchanged(self):
-        """单仓库老实例（没有 repos 没有 aliases）：归属、编号、负责人、停工全部照旧。"""
-        t = self.e.task()
-        self.assertEqual(self.M.container_of_task(self.me, t), t['project'])
-        self.assertEqual(self.M.container_of_repo(self.me, str(self.repo)), 'proj')   # 旧形状没有 repos 就是 [repo]，归属表照认
-        self.assertEqual(self.M.proj_of(self.me, str(self.repo)), 'proj')
-        self.assertEqual(self.M.lead_of(self.me, 'proj')['name'], '负责人')
-        self.b.hold_project('proj', True)
-        t = self.t.load(t['id'])
-        self.assertEqual((t['status'], t.get('held')), ('waiting', True))
-        self.b.hold_project('proj', False)
+        """单仓库老实例（没有 repos）：条目名不盖任务历史；origin/main 上核过的期望是 legacy#3、看板归 legacy、/stop legacy 停两件。"""
+        repo, old = self.legacy_entry_shape()
+        new = self.e.task(repo=repo, title='新任务')
+        self.assertEqual((new['project'], new['num'], self.t.ref(new)), ('legacy', 3, 'legacy#3'))
+        board = self.b.team.board(self.t)
+        self.assertIn('legacy：', board)
+        self.assertNotIn('proj：', board)
+        self.b.hold_project('legacy', True)
+        got = [(t['status'], t.get('held')) for t in self.t.all_tasks() if t.get('repo') == repo]
+        self.assertEqual(got, [('waiting', True), ('waiting', True)])
+        self.b.hold_project('legacy', False)
+
+    def test_single_repo_instance_config_alias_still_wins(self):
+        """同一老实例配了 tasks.project_alias：origin/main 上核过的期望是别名优先，新活 shop#1，条目 proj 不盖它。"""
+        repo, old = self.legacy_entry_shape(alias=True)
+        new = self.e.task(repo=repo, title='别名新任务')
+        self.assertEqual((new['project'], new['num'], self.t.ref(new)), ('shop', 1, 'shop#1'))
 
 class MultiRepoDispatchPermTest(Base):
     """成员派活（bridge_marks dispatch）：项目主负责人可以在自己项目的任何仓库派活；普通成员照旧只能在自己的仓库派。"""
