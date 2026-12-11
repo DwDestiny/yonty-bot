@@ -183,13 +183,12 @@ class FeishuChannel(Channel):
 
 
     def addressed_to_bot(self, msg):
-        """主应用照旧认实例的 bot_open_id；绑给成员的次要应用按它自己的 bot_open_id 认 @。次要应用没配 bot_open_id 时，群里只要有 @ 先算对它说的（多机器人同群要配齐，免得当旁听）。"""
+        """主应用照旧认实例的 bot_open_id；绑给成员的次要应用只按它自己的 bot_open_id 认 @。次要应用没配 bot_open_id 就认不出 @ 的是不是它，群里不进成员。"""
         if super().addressed_to_bot(msg): return True
         app = msg.get("feishu_app") or ""
         if msg.get("chat_type") == "p2p" or not app or not self.host.tasks.members.feishu_app_member(self.host.tasks._me(), app): return False
         bot = self.host.feishu_app_bot_id(app)
-        ms = msg.get("mentions") or []
-        return any((m or {}).get("id") == bot for m in ms) if bot else bool(ms)
+        return bool(bot) and any((m or {}).get("id") == bot for m in (msg.get("mentions") or []))
 
     def more_loops(self):
         """开了飞书任务（feishu_tasks）再收任务事件；排在各渠道的收消息线程之后。"""

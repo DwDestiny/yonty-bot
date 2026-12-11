@@ -1599,6 +1599,29 @@ class FeishuGatewayTest(unittest.TestCase):
         finally:
             b.feishu_gateway_call, b.lark, b.react = old, old_lark, old_react
 
+    def test_member_app_without_bot_open_id_does_not_enter_member_on_unknown_group_mentions(self):
+        """R7 修复：ops 没配 bot_open_id 时，群里 @ 人或 @ 别家机器人都认不出是不是 ops，不进成员；体检提示补 bot_open_id。"""
+        e = self.multiapp_inst(); b = e.b
+        for x in b.CHANNELS['feishu']['apps']:
+            if x.get('name') == 'ops': x.pop('bot_open_id', None)
+        hits = []
+        old = b.member_turn
+        b.member_turn = lambda ev, name: hits.append((ev['message_id'], name))
+        try:
+            for mentions in ({'id': 'ou_person', 'name': '张三'}, {'id': 'ou_other_bot', 'name': '别家'}):
+                ev = dict(e.ev('@某某 看看', sender='ou_mate', chat='oc_g', chat_type='group'), feishu_app='ops', mentions=[mentions])
+                self.assertFalse(b.should_handle(ev))
+                b.dispatch(ev)
+        finally:
+            b.member_turn = old
+        self.assertEqual([], hits)
+        warnings = b.feishu_multibot_warnings()
+        self.assertTrue(any('bot_open_id' in x and 'ops' in x for x in warnings), warnings)
+
+        ev = dict(e.ev('@B 看看', sender='ou_mate', chat='oc_g', chat_type='group'), feishu_app='ops', mentions=[{'id': 'ou_bot_ops', 'name': 'B'}])
+        b.CHANNELS['feishu']['apps'][1]['bot_open_id'] = 'ou_bot_ops'
+        self.assertTrue(b.should_handle(ev), '配上自己的 bot_open_id 后，@ 的确实是它才收')
+
     def test_member_proactive_report_uses_bound_app_but_task_report_stays_on_triggering_app(self):
         """R7：成员主动发给主人用档案里绑定的 ops；一件任务自己的回报跟着触发会话走，主应用派来的不由 ops 回。"""
         e = self.multiapp_inst(); b = e.b

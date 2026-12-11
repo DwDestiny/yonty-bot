@@ -273,6 +273,8 @@ def feishu_multibot_warnings():
         if not app or app == main: continue
         if not br.feishu_owner_open_id(app, lookup=False):
             out.append(tasks.tr("status.feishu_owner_open_id_missing", app=app))
+        if not br.feishu_app_bot_id(app):
+            out.append(tasks.tr("status.feishu_bot_open_id_missing", app=app))
     return out
 
 

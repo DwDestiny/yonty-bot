@@ -42,7 +42,7 @@ python3 tasks.py member --do set --name Max --feishu-app ops   # 绑定 apps 里
 python3 tasks.py member --do set --name Max --feishu-app 无    # 解绑
 ```
 
-`/members` 和成员卡片会显示绑定的机器人。一个在岗成员只能绑一个应用，一个应用也只能绑一个在岗成员；主应用始终留给主控。群里同时有多个本实例机器人时，每个次要应用要在 `channels.feishu.apps` 里写 `bot_open_id`（用该应用凭据调官方 `/open-apis/bot/v3/info` 查）：同一条群消息几个应用都会收到，服务按 `message_id` 去重，并只让被 @ 的那个应用处理，避免“A 机器人收的话 B 机器人回”。
+`/members` 和成员卡片会显示绑定的机器人。一个在岗成员只能绑一个应用，一个应用也只能绑一个在岗成员；主应用始终留给主控。群里同时有多个本实例机器人时，每个次要应用要在 `channels.feishu.apps` 里写 `bot_open_id`（用该应用凭据调官方 `/open-apis/bot/v3/info` 查）：同一条群消息几个应用都会收到，服务按 `message_id` 去重，并只让被 @ 的那个应用处理，避免“A 机器人收的话 B 机器人回”。没写的次要机器人在群里认不出 @ 的是不是它，不会把话送进成员。
 
 ## 3. 怎么用
 
