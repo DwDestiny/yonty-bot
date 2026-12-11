@@ -1110,6 +1110,7 @@ TEXT = {
     "projects.shape.repo": {"zh": "项目 {project} 的 repo 只能是字符串", "en": "project {project} repo must be a string"},
     "projects.shape.repos": {"zh": "项目 {project} 的 repos 只能是非空仓库路径字符串列表", "en": "project {project} repos must be a non-empty list of repository path strings"},
     "projects.shape.repo_dup": {"zh": "仓库 {repo} 同时挂在项目 {first} 和 {second}", "en": "repository {repo} is attached to both project {first} and project {second}"},
+    "projects.shape.repo_dup_same": {"zh": "仓库 {repo} 在项目 {project} 的 repos 里重复出现", "en": "repository {repo} appears more than once in project {project} repos"},
     "projects.line.no_lead": {"zh": "{project}：没有主负责人（成员 {count} 个）。先指定：tasks.py project --do set --project {project} --member 成员名", "en": "{project}: no project lead ({count} members). Assign one first: tasks.py project --do set --project {project} --member member-name"},
     "projects.line": {"zh": "{project}：主负责人 {lead}{title}；成员 {count} 个；仓库 {repos}{workflow}", "en": "{project}: lead {lead}{title}; {count} members; repositories {repos}{workflow}"},
     "projects.title_suffix": {"zh": "「{title}」", "en": " [{title}]"},

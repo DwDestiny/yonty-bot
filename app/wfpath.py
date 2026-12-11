@@ -252,6 +252,7 @@ def projects_error(projects, cfg=None):
         for repo in owned:
             real = os.path.realpath(X(repo))
             if real in seen:
+                if seen[real] == name: return tr_cfg("projects.shape.repo_dup_same", cfg, repo=repo, project=name)
                 return tr_cfg("projects.shape.repo_dup", cfg, repo=repo, first=seen[real], second=name)
             seen[real] = name
     return ""
