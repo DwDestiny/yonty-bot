@@ -6,6 +6,7 @@ Pos:    tests/ 下按功能放的测试
 """
 import copy
 import errno
+import fcntl
 import gzip
 import json
 import os
@@ -411,6 +412,61 @@ class TaskStreamArchiveTest(unittest.TestCase):
         e.t._STREAM_PENDING[tid] = True   # 恢复重试集（模拟它一直在集里）：再拍就压上
         e.t.stream_sweep()
         self.assertFalse(os.path.exists(os.path.join(e.t.tdir(tid), "stream.log")), "重试集在：下一拍压上")
+
+    def test_sweep_lock_busy_does_not_stall_cursor(self):
+        """任务锁被别的进程一直占着：压缩巡检短超时后放回重试集，stream 游标照常前进；锁放开后下一拍补压。"""
+        e = Inst(self)
+        a = e.task(title="锁被占的"); b = e.task(title="带动账的")
+        tid = a["id"]
+        self.write_stream(e, tid, [result(1000, 0.1)])
+        e.t.update(tid, status="done")
+        held = open(os.path.join(e.t.tdir(tid), ".lock"), "a")
+        fcntl.flock(held, fcntl.LOCK_EX)
+        idx = e.t._task_index()
+        th = threading.Thread(target=e.t.stream_sweep, kwargs={"limit": 2}, daemon=True)
+        try:
+            th.start(); th.join(2)
+            self.assertFalse(th.is_alive(), "拿不到任务锁时巡检线程不能一直卡住")
+            self.assertIn(tid, e.t._STREAM_PENDING, "锁被占：放回重试集")
+            first = idx.cursors.get("stream")
+            e.t.update(b["id"], _touch=False, posted=1)
+            t0 = time.time(); e.t.stream_sweep(limit=2); dt = time.time() - t0
+            self.assertLess(dt, 2, f"第二拍仍被锁占着，巡检花了 {dt:.1f} 秒")
+            self.assertGreater(idx.cursors.get("stream") or 0, first or 0, "锁被占不能挡住 stream 游标前进")
+            self.assertTrue(os.path.exists(e.t.stream_paths(tid)[0]))
+        finally:
+            fcntl.flock(held, fcntl.LOCK_UN); held.close()
+            if th.is_alive(): th.join(5)
+        e.t.stream_sweep(limit=2)
+        self.assertFalse(os.path.exists(e.t.stream_paths(tid)[0]), "锁放开后重试集下一拍补压")
+        self.assertTrue(os.path.exists(e.t.stream_paths(tid)[1]))
+
+    def test_commit_lock_busy_rolls_back_tmp_and_retries(self):
+        """压缩完、换入前拿不到任务锁：丢掉临时包、原文不动，下一拍重试还能完整压上。"""
+        e = Inst(self)
+        x = e.task(title="换入前锁被占"); tid = x["id"]
+        raw = self.write_stream(e, tid, [result(1000, 0.1)])
+        e.t.update(tid, status="done")
+        started, release, out = threading.Event(), threading.Event(), []
+        path, gzpath, _ = e.t.stream_paths(tid)
+        with mock.patch.object(shutil, "copyfileobj", self.slow_copy(started, release)):
+            th = threading.Thread(target=lambda: out.append(e.t.stream_finalize(tid)), daemon=True)
+            th.start()
+            self.assertTrue(started.wait(5), "前提：压缩已经开始")
+            held = open(os.path.join(e.t.tdir(tid), ".lock"), "a")
+            fcntl.flock(held, fcntl.LOCK_EX)
+            try:
+                release.set(); th.join(2)
+                self.assertFalse(th.is_alive(), "换入前拿不到任务锁时压缩线程不能一直卡住")
+            finally:
+                fcntl.flock(held, fcntl.LOCK_UN); held.close()
+                if th.is_alive(): th.join(5)
+        self.assertEqual(out, [False])
+        self.assertEqual(Path(path).read_bytes(), raw, "原文一个字节不动")
+        self.assertFalse(os.path.exists(gzpath), "没换入压缩包")
+        self.assertEqual(self.tmp_names(e, tid), [], "临时包已丢掉")
+        self.assertTrue(e.t.stream_finalize(tid))
+        self.assertEqual(gzip.decompress(Path(gzpath).read_bytes()), raw)
 
     def test_sweep_retry_backoff_cap_and_task_change(self):
         """压一次报一次错的毒任务：按任务指数退避，连续失败到顶后不再自动试；整段自动重试只记一行决策日志，任务再变化后才重新试。"""

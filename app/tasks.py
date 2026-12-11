@@ -568,11 +568,28 @@ def hook_env(owner, private, chat_id, channel=DEFAULT_CHANNEL, task_id=None):
     return env
 
 # ---------- 存储 ----------
+class LockBusy(Exception):
+    """文件锁在短超时里没拿到。"""
+
+
 class _Lock:
-    def __init__(self, path): self.path = path
+    def __init__(self, path, timeout=None): self.path, self.timeout = path, timeout
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        self.f = fsio.opened(self.path); fcntl.flock(self.f, fcntl.LOCK_EX); return self
+        self.f = fsio.opened(self.path)
+        if self.timeout is None:
+            fcntl.flock(self.f, fcntl.LOCK_EX); return self
+        end = time.monotonic() + self.timeout
+        while True:
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB); return self
+            except OSError as e:
+                if e.errno not in (errno.EACCES, errno.EAGAIN):
+                    self.f.close(); raise
+                left = end - time.monotonic()
+                if left <= 0:
+                    self.f.close(); raise LockBusy(self.path) from None
+                time.sleep(min(0.01, left))
     def __exit__(self, *a): fcntl.flock(self.f, fcntl.LOCK_UN); self.f.close()
 
 
@@ -616,6 +633,7 @@ def tdir(tid):
     return d
 
 STREAM_ENDED = ("done", "failed", "lost", "cancelled", "rejected", "expired")
+_STREAM_LOCK_WAIT_S = 0.2
 
 
 def stream_paths(tid):
@@ -721,12 +739,15 @@ def stream_finalize(tid):
     if os.path.islink(path): _stream_link_note(tid, path); return False
     if _stream_writer_alive(t): return False   # 取消、按失败收都是先置状态后停进程：等写端停了再压
     lockpath = os.path.join(tdir(tid), ".lock")
-    with _Lock(lockpath):   # 第一拿锁只核状态、快照原文；扫原文和压缩都在锁外
-        t = load(tid) or {}
-        if t.get("status") not in STREAM_ENDED: return False
-        if _stream_writer_alive(t): return False
-        if not os.path.lexists(path) or os.path.islink(path): return False
-        snap = _stream_snap(path)
+    try:
+        with _Lock(lockpath, timeout=_STREAM_LOCK_WAIT_S):   # 第一拿锁只核状态、快照原文；扫原文和压缩都在锁外
+            t = load(tid) or {}
+            if t.get("status") not in STREAM_ENDED: return False
+            if _stream_writer_alive(t): return False
+            if not os.path.lexists(path) or os.path.islink(path): return False
+            snap = _stream_snap(path)
+    except LockBusy:
+        return False
     stream_tmp_clean(tid)
     old = stream_summary_read(tid)
     rec = stream_scan(path)
@@ -756,21 +777,25 @@ def stream_finalize(tid):
                 writer.rollback()
                 raise
             rec["gz_bytes"] = os.path.getsize(writer.tmp) - old_gz
-    with _Lock(lockpath):   # 第二拿锁：核原文没动过、任务还是终态、写端没起来，才换入并删原文；tasks.update 只等这两小段
-        t = load(tid) or {}
-        bad = t.get("status") not in STREAM_ENDED or not os.path.lexists(path) or os.path.islink(path) or _stream_writer_alive(t)
-        if not bad:
-            try: bad = _stream_snap(path) != snap   # 压缩期间原文被追加或换过、任务被重做：丢掉临时包下拍重来；原文没动，数据不丢
-            except OSError: bad = True
-        if bad:
-            if writer is not None: writer.rollback()
-            return False
-        if writer is not None: writer.commit()
-        summary = _stream_merged(old, rec)
-        summary["gz_total"] = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
-        fsio.write_json(spath, summary, 1)
-        if not fsio.remove_under(path, STORE, "compressed task stream log"): raise OSError(f"refused to remove {path}")
-        return True
+    try:
+        with _Lock(lockpath, timeout=_STREAM_LOCK_WAIT_S):   # 第二拿锁：核原文没动过、任务还是终态、写端没起来，才换入并删原文；tasks.update 只等这两小段
+            t = load(tid) or {}
+            bad = t.get("status") not in STREAM_ENDED or not os.path.lexists(path) or os.path.islink(path) or _stream_writer_alive(t)
+            if not bad:
+                try: bad = _stream_snap(path) != snap   # 压缩期间原文被追加或换过、任务被重做：丢掉临时包下拍重来；原文没动，数据不丢
+                except OSError: bad = True
+            if bad:
+                if writer is not None: writer.rollback()
+                return False
+            if writer is not None: writer.commit()
+            summary = _stream_merged(old, rec)
+            summary["gz_total"] = os.path.getsize(gzpath) if os.path.exists(gzpath) else 0
+            fsio.write_json(spath, summary, 1)
+            if not fsio.remove_under(path, STORE, "compressed task stream log"): raise OSError(f"refused to remove {path}")
+            return True
+    except LockBusy:
+        if writer is not None: writer.rollback()
+        return False
 
 
 def _stream_archive_expected(rounds):
