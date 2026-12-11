@@ -134,14 +134,15 @@ function memoryHistory(appName, chatId) {
 }
 
 function markRecalled(appName, data) {
-  // 撤回事件：内存里那条标 deleted，取前文和引用时跳过（接口路径本来就跳过 deleted；内存不标的话那条一直带正文进智能体）
+  // 撤回事件：内存里那条标 deleted，取前文和引用时跳过（接口路径本来就跳过 deleted；内存不标的话那条一直带正文进智能体）。
+  // 话题里的内存按 thread_id 分容器，撤回事件只带 chat_id：聊天那一层找不到时扫这个应用的其余容器。
   const mid = data?.message_id || data?.message?.message_id || '';
   if (!mid) return;
   const chatId = data?.chat_id || data?.message?.chat_id || '';
-  const rows = [];
-  if (chatId) rows.push(memoryHistory(appName, chatId));
-  else for (const [key, list] of histories.entries()) if (key.startsWith(`${appName}:`)) rows.push(list);
-  for (const list of rows) {
+  const direct = chatId ? memoryHistory(appName, chatId).find((x) => x.message_id === mid) : undefined;
+  if (direct) { direct.deleted = true; return; }
+  for (const [key, list] of histories.entries()) {
+    if (!key.startsWith(`${appName}:`)) continue;
     const hit = list.find((x) => x.message_id === mid);
     if (hit) { hit.deleted = true; return; }
   }

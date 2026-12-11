@@ -571,6 +571,45 @@ test('撤回事件标 deleted：取前文跳过，接口路径对照', { timeout
   assert.equal(hist.data.items.some((x) => x.deleted), false);
 });
 
+test('话题里撤回的消息也标 deleted，不进话题前文', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + '3'.repeat(16)), app_secret: 'sec_alpha_thread_recall' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 5000, 'ws_ready');
+
+  for (let i = 1; i <= 2; i += 1) {
+    fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+      sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+      message: {
+        message_id: `om_t${i}`,
+        chat_id: 'oc_topic_parent',
+        thread_id: 'omt_topic',
+        chat_type: 'group',
+        message_type: 'text',
+        content: JSON.stringify({ text: `话题第${i}条` }),
+        create_time: String(1700000000000 + i),
+      },
+    }, alpha.app_id, `evt_t_${i}`));
+  }
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_t2');
+
+  fake.sendEvent(alpha.app_id, eventV2('im.message.recalled_v1', {
+    message_id: 'om_t1', chat_id: 'oc_topic_parent', recall_time: '1700000000100', recall_type: 'message_owner',
+  }, alpha.app_id, 'evt_recall_thread'));
+  await gw.waitLine((x) => x.type === 'event' && x.event_type === 'im.message.recalled_v1', 5000, '话题撤回事件照常转发');
+
+  gw.send({ id: 'thread-history', op: 'history', app: 'alpha', chat_id: 'oc_topic_parent', thread_id: 'omt_topic', n: 2 });
+  const hist = await gw.result('thread-history');
+  assert.deepEqual(hist.data.items.map((x) => x.message_id), ['om_t2'], '撤回事件只带 chat_id 时也要找到话题容器里的那条');
+});
+
 test('群聊内存判不完整：memory_only 回落，私聊照旧完整', { timeout: 10000 }, async (t) => {
   const fake = new FakeOpenPlatform();
   await fake.start();
