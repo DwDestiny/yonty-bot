@@ -338,6 +338,8 @@ def startup_check():
         lines.append(tasks.tr("rules.startup_ctrl", label=A.AGENTS[cur].label, why=why) + br.switch_hint(cur, to_owner=True))
     if (gw_missing := br.feishu_gateway_missing()) and (br.CHANNELS.get(br.channels.FEISHU) or {}).get("gateway_fallback") is not False:
         lines.append(tasks.tr("rules.startup_gateway_missing", missing=br.upg.deps_text(gw_missing)))   # 关掉退回的已经进系统依赖待办，不重复私聊两遍
+    try: lines += br.feishu_multibot_warnings()
+    except Exception: br.log.exception("feishu multibot startup warnings failed")
     for _, m in tasks.members.rows(tk, sort=True):
         agent = m.get("agent") or ""
         if m.get("status") != "active" or getattr(A.AGENTS.get(agent), "builtin", False): continue   # 只跳过内置的那家（它声明了 builtin = True）：它是底座，上面“没有一家能当主控”已经说到它
@@ -1066,11 +1068,11 @@ def _delivery_tick():
                 else:
                     text = "\n".join(f"{dl.head(x)} {by}{x['text']}" for x in rs)
                     tasks.decide("合并", sender=fr["ref"], why=f"{len(rs)} 条不用回复的合成一条")
-                if r["to"]["to"] == "主人" and not t: text = br.owner_ref(ch or br.channels.DEFAULT_CHANNEL) + " " + text
+                app = tasks.members.feishu_app_of(tasks._me(), fr.get("member") or "") if fr.get("type") == "member" else ""
+                if r["to"]["to"] == "主人" and not t: text = br.owner_ref(ch or br.channels.DEFAULT_CHANNEL, app) + " " + text
                 text += br.how_to_answer(r, t, ch)
                 key = f"dl{r['id']}-{int(r['ts'])}"   # 发出去的引用和记的 sent_key 是同一个：企微网关报没发出去时按它认
                 br.BOUNCED.discard(key)
-                app = tasks.members.feishu_app_of(tasks._me(), fr.get("member") or "") if fr.get("type") == "member" else ""
                 if dm: out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, tries, app=app)[1]
                 else: out = br.task_say(t, text, key)
                 if out is False: br.not_sent(rs, now, "没配主人的私聊" if dm and not ch else "发不出去", over=dm and not ch); continue

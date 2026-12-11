@@ -1421,7 +1421,7 @@ class FeishuGatewayTest(unittest.TestCase):
         def patch(c):
             c['channels']['feishu']['apps'] = [
                 {'name': 'main', 'credentials': 'state/feishu-credentials.json'},
-                {'name': 'ops', 'credentials': 'state/feishu-ops.json', 'bot_open_id': 'ou_bot_ops'},
+                {'name': 'ops', 'credentials': 'state/feishu-ops.json', 'bot_open_id': 'ou_bot_ops', 'owner_open_id': 'ou_owner_ops'},
             ]
         e = Inst(self, cfg_patch=patch)
         e.task(status='done')
@@ -1430,6 +1430,83 @@ class FeishuGatewayTest(unittest.TestCase):
         ok, msg = e.t.members.command(e.t._me(), 'member', {'do': 'add', 'name': 'B', 'repo': str(e.repo), 'intro': '运营负责人', 'objective': '把活做好', 'feishu_app': 'ops'}, ctx)
         self.assertTrue(ok, msg)
         return e
+
+    def test_owner_open_id_is_scoped_by_feishu_app(self):
+        """R7 修复：同一主人在 main/ops 下 open_id 不同；收发主人身份都按当前应用取，主应用编号在 ops 里不算主人。"""
+        e = self.multiapp_inst(); b = e.b
+        ch = b.channels.get('feishu')
+        self.assertEqual('ou_owner_ops', ch.owner_id_for_app('ops'))
+        self.assertTrue(ch.is_owner(dict(e.ev('在吗', sender='ou_owner_ops'), feishu_app='ops')))
+        self.assertFalse(ch.is_owner(dict(e.ev('在吗', sender=OWNER), feishu_app='ops')), '主应用 open_id 不能当成 ops 应用下的主人')
+        self.assertTrue(ch.is_owner(dict(e.ev('在吗', sender=OWNER), feishu_app='main')))
+        before = len(e.sent)
+        b.owner_post('feishu', '给主人', 'owner-scoped', app='ops')
+        row = e.sent[-1]
+        args = json.loads(row[1])
+        self.assertIn('ou_owner_ops', args)
+        self.assertGreater(len(e.sent), before)
+
+    def test_owner_open_id_lookup_uses_union_id_and_caches_per_app(self):
+        """R7 修复：ops 没配 owner_open_id 时，先用主应用按主应用 open_id 查 union_id，再用 ops 的租户凭据换 ops 下 open_id；结果缓存进实例状态。"""
+        e = self.multiapp_inst(); b = e.b
+        for x in b.CHANNELS['feishu']['apps']:
+            if x.get('name') == 'ops': x.pop('owner_open_id', None)
+        calls = []
+        old_running, old_call = b.feishu_gateway_running, b.feishu_gateway_call
+        b.feishu_gateway_running = lambda: True
+        def contact(cmd, timeout=15):
+            calls.append(dict(cmd))
+            if cmd['op'] == 'contact_get' and cmd['app'] == 'main' and cmd['user_id'] == OWNER:
+                return True, {'user': {'open_id': OWNER, 'union_id': 'on_owner', 'user_id': 'u_owner'}}, ''
+            if cmd['op'] == 'contact_get' and cmd['app'] == 'ops' and cmd['user_id'] == 'on_owner':
+                return True, {'user': {'open_id': 'ou_owner_ops_auto', 'union_id': 'on_owner', 'user_id': 'u_owner'}}, ''
+            return False, None, 'unexpected'
+        b.feishu_gateway_call = contact
+        try:
+            self.assertEqual('ou_owner_ops_auto', b.feishu_owner_open_id('ops'))
+            self.assertEqual('ou_owner_ops_auto', b.feishu_owner_open_id('ops'))
+            self.assertEqual(2, len(calls), '第二次读实例状态缓存，不再查接口')
+            cache = json.loads((e.inst / 'state' / 'feishu-owner-open-ids.json').read_text(encoding='utf-8'))
+            self.assertEqual('ou_owner_ops_auto', cache['apps']['ops']['open_id'])
+            self.assertEqual('on_owner', cache['source']['union_id'])
+            self.assertIn('ou_owner_ops_auto', b.owner_ref('feishu', 'ops'))
+            self.assertNotIn(OWNER, b.owner_ref('feishu', 'ops'))
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
+
+    def test_owner_lookup_does_not_use_main_app_as_a_substitute_for_unusable_app(self):
+        """R7 修复：ops 凭据不可用时不用主应用代查主人编号；否则会把主应用 open_id 错缓存成 ops 下的主人编号。"""
+        e = self.multiapp_inst(); b = e.b
+        for x in b.CHANNELS['feishu']['apps']:
+            if x.get('name') == 'ops': x.pop('owner_open_id', None)
+        (e.inst / 'state' / 'feishu-ops.json').unlink()
+        calls = []
+        old_running, old_call = b.feishu_gateway_running, b.feishu_gateway_call
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_call = lambda cmd, timeout=15: calls.append(dict(cmd)) or (True, {'user': {'open_id': OWNER, 'union_id': 'on_owner'}}, '')
+        try:
+            self.assertEqual('', b.feishu_owner_open_id('ops'))
+            self.assertEqual([], calls)
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
+
+    def test_owner_delivery_falls_back_to_main_when_app_owner_id_is_unknown(self):
+        """R7 修复：次要应用下主人编号查不到时，给主人的东西回主应用发给主应用 owner_open_id，不用主编号发到次要应用。"""
+        e = self.multiapp_inst(); b = e.b
+        for x in b.CHANNELS['feishu']['apps']:
+            if x.get('name') == 'ops': x.pop('owner_open_id', None)
+        old_running, old_call = b.feishu_gateway_running, b.feishu_gateway_call
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_call = lambda cmd, timeout=15: (False, None, 'no contact scope')
+        try:
+            self.assertEqual(('main', OWNER), b.feishu_owner_delivery('ops'))
+            self.assertIn(OWNER, b.owner_ref('feishu', 'ops'))
+            b.owner_post('feishu', '给主人', 'owner-fallback', app='ops')
+            args = json.loads(e.sent[-1][1])
+            self.assertIn(OWNER, args)
+            self.assertNotIn('ou_owner_ops', args)
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
 
     def test_gateway_apps_read_app_secret_only_from_credential_files(self):
         """R7：apps 里写 app_id 和凭据文件引用；config 里即使误写 app_secret 也不读，secret 只从凭据文件进内存。"""
@@ -1452,7 +1529,7 @@ class FeishuGatewayTest(unittest.TestCase):
     def test_private_message_to_member_app_routes_to_member_and_replies_with_that_app(self):
         """R7：私聊 B 应用等同直接对成员 B 说；同一轮回复、表情都带 ops 应用。主应用不绑成员，照旧进主控。"""
         e = self.multiapp_inst(); b = e.b
-        ev = dict(e.ev('在吗'), feishu_app='ops')
+        ev = dict(e.ev('在吗', sender='ou_owner_ops'), feishu_app='ops')
         self.assertEqual(('member', 'B'), b.route(ev))
         self.assertIsNone(b.route(dict(e.ev('在吗'), feishu_app='main')), '主应用收到的照旧给主控')
         got, replies = [], []
@@ -1521,7 +1598,7 @@ class FeishuGatewayTest(unittest.TestCase):
         """R7：ops 应用发出的权限卡片，回调 token 记下 ops；处理完延时更新还在 ops 上应答。"""
         e = self.multiapp_inst(); b = e.b
         kind, click = b.feishu_gateway_event({'app': 'ops', 'event_type': 'card.action.trigger', 'event': {
-            'event_id': 'evt_ops', 'operator': {'open_id': OWNER}, 'token': 'tok_ops',
+            'event_id': 'evt_ops', 'operator': {'open_id': 'ou_owner_ops'}, 'token': 'tok_ops',
             'action': {'value': {'perm': 'p1', 'c': 'once'}}, 'context': {'open_message_id': 'om_card_ops', 'open_chat_id': 'oc_p'}}})
         self.assertEqual('card', kind)
         self.assertEqual('ops', b.FEISHU_CARD_TOKEN_APPS['om_card_ops'])

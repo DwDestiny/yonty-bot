@@ -26,6 +26,7 @@ TEXT = {
     "deps.feishu_gateway.install": {"zh": "cd {path} && npm ci --omit=dev --no-audit --no-fund", "en": "cd {path} && npm ci --omit=dev --no-audit --no-fund"},
     "gateway.fallback": {"zh": "飞书共享网关连续几次刚启动就退出，这次运行已退回 lark-cli 接收；消息会继续收发，卡片同步应答暂时不可用。重启服务后会再试共享网关。", "en": "The shared Lark gateway exited repeatedly right after startup, so this run has fallen back to lark-cli receiving. Messages will continue, but synchronous card replies are unavailable for now. The gateway will be tried again after the service restarts."},
     "status.gateway_node_missing": {"zh": "提示：飞书共享网关没启用：{missing}。服务退回 lark-cli 传输，消息收发不受影响。", "en": "Note: the shared Lark gateway is not enabled: {missing}. The service falls back to lark-cli transport, so messaging still works."},
+    "status.feishu_owner_open_id_missing": {"zh": "提示：飞书机器人 {app} 还不知道主人在它下面的 open_id：在 channels.feishu.apps 的这项补 owner_open_id，或给这个应用开通讯录读取权限让服务自动查。", "en": "Note: Feishu bot {app} does not know the owner's open_id under that app yet: add owner_open_id to this channels.feishu.apps entry, or grant the app contact-read permission so the service can look it up."},
     "gateway.bad_json": {"zh": "命令里的 JSON 参数不是合法 JSON：{error}", "en": "The JSON parameter in the command is not valid JSON: {error}"},
     "gateway.bad_json_object": {"zh": "命令里的 JSON 参数要是对象。", "en": "The JSON parameter in the command must be an object."},
     "gateway.bad_reaction_type": {"zh": "命令里的 reaction_type 要是对象。", "en": "The reaction_type in the command must be an object."},

@@ -103,10 +103,10 @@ def mention(name, uid, user):
     return ch.mention(uid, user) if ch else f"<@{uid}>"
 
 
-def owner_ref(name):
-    """@ 主人：登记了的渠道问渠道对象。没登记的渠道名退回迁移前：不是飞书的渠道，都拿企微主人的 userid 写 <@id>。"""
+def owner_ref(name, app=""):
+    """@ 主人：登记了的渠道问渠道对象；飞书这类多应用渠道按 app 取主人编号。没登记的渠道名退回迁移前：不是飞书的渠道，都拿企微主人的 userid 写 <@id>。"""
     ch = known(name)
-    return ch.owner_ref() if ch else mention(name, get("wecom").owner_id, getattr(_host(), "OWNER_NAME", ""))
+    return ch.owner_ref(app) if ch else mention(name, get("wecom").owner_id, getattr(_host(), "OWNER_NAME", ""))
 
 
 def owner_default():

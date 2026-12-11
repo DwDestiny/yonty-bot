@@ -65,6 +65,11 @@ export class FakeOpenPlatform extends EventEmitter {
     this.nextMessage = 1;
     this.nextCard = 1;
     this.apiHistory = new Map();
+    this.users = [];
+  }
+
+  setUser(appId, user) {
+    this.users.push({ appId, user: { ...user } });
   }
 
   async start() {
@@ -183,6 +188,17 @@ export class FakeOpenPlatform extends EventEmitter {
       }
 
       this.recordApi(req, body);
+
+      const contactUser = url.pathname.match(/^\/open-apis\/contact\/v3\/users\/([^/]+)$/);
+      if (req.method === 'GET' && contactUser) {
+        const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+        const appId = token.startsWith('t-') ? token.slice(2) : '';
+        const idType = url.searchParams.get('user_id_type') || 'open_id';
+        const want = decodeURIComponent(contactUser[1]);
+        const hit = this.users.find((x) => x.appId === appId && String(x.user[idType] || '') === want);
+        if (!hit) return writeJson(res, { code: 40401, msg: 'user not found', data: {} }, 404);
+        return writeJson(res, { code: 0, msg: 'ok', data: { user: hit.user } });
+      }
 
       if (req.method === 'POST' && url.pathname === '/open-apis/im/v1/messages') {
         const id = `om_fake_${this.nextMessage++}`;

@@ -184,8 +184,8 @@ class Channel:
     def mention(self, user_id, name):
         return f"<@{user_id}>"
 
-    def owner_ref(self):
-        return self.mention(self.owner_id, getattr(self.host, "OWNER_NAME", self.owner_id))
+    def owner_ref(self, app=""):
+        return self.mention(self.owner_id_for_app(app), getattr(self.host, "OWNER_NAME", self.owner_id))
 
     def chat_is_private(self, chat_id):
         return bool(chat_id)
@@ -253,6 +253,10 @@ class Channel:
             if len(raw) > self.caps.max_bytes:
                 return raw[:self.caps.max_bytes].decode("utf-8", "ignore")
         return text
+
+    def owner_id_for_app(self, app=""):
+        """这个渠道某个应用/账号下的主人编号。单账号渠道忽略 app；飞书按应用有不同的 open_id。"""
+        return self.owner_id
 
     def _question_target(self, to):
         to = dict(to or {})

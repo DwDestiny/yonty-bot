@@ -11,7 +11,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = "智能体换回 Claude。"   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "team_view", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -50,9 +50,9 @@ def mention(channel, uid, name):
     return br.channels.mention(channel, uid, name)
 
 
-def owner_ref(channel):
-    """@ 主人：飞书用 owner_open_id，企微用 owner_userid，问渠道登记表；没登记的渠道名退回迁移前的写法。"""
-    return br.channels.owner_ref(channel)
+def owner_ref(channel, app=""):
+    """@ 主人：飞书按应用用对应的 owner_open_id，企微用 owner_userid，问渠道登记表；没登记的渠道名退回迁移前的写法。"""
+    return br.channels.owner_ref(channel, app)
 
 
 def owner_as(to_owner):
@@ -133,8 +133,14 @@ def owner_post(channel, text, key=None, tries=0, app=None):
     if c is None: return None, False
     ch = br.channels.get(c)   # 发到这个渠道主人的私聊：飞书 --user-id，企微往 owner_userid 发
     pick = (app or br.feishu_gateway_default_app()) if app is not None else ""   # 调用方显式给了空串也是“回主应用”，不能沿用这一线程刚处理的那个应用
+    if c == br.channels.FEISHU:
+        want = pick or br.feishu_app_current()
+        pick, open_id = br.feishu_owner_delivery(want)
+        if not open_id: return c, False
+    else:
+        open_id = ch.owner_id
     with br.use_feishu_app(pick):
-        return c, ch.send_user(ch.owner_id, text, key=key)
+        return c, ch.send_user(open_id, text, key=key)
 
 
 def same_chat(t, ev):
@@ -252,6 +258,24 @@ def need_text(need):
     return "\n".join([f"要你处理 {len(need)} 件：" if need else "没有要你处理的事。"] + ["· " + x for x in need])
 
 
+def feishu_multibot_warnings():
+    """多飞书机器人配置需要主人处理的缺口。/status 和启动体检共用；这里不触发网络查询，只看配置和已缓存结果。"""
+    if not br.FEISHU_ON: return []
+    fs = br.CHANNELS.get(br.channels.FEISHU) or {}
+    entries = fs.get("apps")
+    if isinstance(entries, dict): entries = [entries]
+    if not isinstance(entries, list): return []
+    main = br.feishu_gateway_default_app()
+    out = []
+    for i, x in enumerate(entries):
+        if not isinstance(x, dict): continue
+        app = str(x.get("name") or ("main" if i == 0 else f"app{i + 1}"))
+        if not app or app == main: continue
+        if not br.feishu_owner_open_id(app, lookup=False):
+            out.append(tasks.tr("status.feishu_owner_open_id_missing", app=app))
+    return out
+
+
 def status_text(ev):
     """/status：额度、在干的活、要主人处理的事、最近有没有问题。日志原文在 /status log。"""
     act = [t for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE + ("pending",)] if br.TASKS_ON else []
@@ -293,6 +317,8 @@ def status_text(ev):
     try: out += tasks.members.agent_warnings(tasks._me())
     except Exception: br.log.exception("member agent warnings failed")
     if br.MENU_OFF["at"]: out.append(br.channels.card_ui().menu_off_line())   # 菜单事件没订阅：接收进程不再重连，告诉主人去订阅
+    try: out += br.feishu_multibot_warnings()
+    except Exception: br.log.exception("feishu multibot warnings failed")
     try:
         fs_cfg = br.CHANNELS.get(br.channels.FEISHU) or {}
         gw_node = [r for r in br.feishu_gateway_missing() if r.get("cmd") == "node"]

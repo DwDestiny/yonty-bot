@@ -227,6 +227,15 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   await gw.result('send-2');
   assert.equal(fake.tokenCount(alpha.app_id), 1, '同一应用多次发送复用缓存租户令牌');
 
+  fake.setUser(alpha.app_id, { open_id: 'ou_owner_alpha', union_id: 'on_owner', user_id: 'u_owner', name: '主人' });
+  fake.setUser(beta.app_id, { open_id: 'ou_owner_beta', union_id: 'on_owner', user_id: 'u_owner', name: '主人' });
+  gw.send({ id: 'contact-main', op: 'contact_get', app: 'alpha', user_id: 'ou_owner_alpha', user_id_type: 'open_id' });
+  const contactMain = await gw.result('contact-main');
+  assert.equal(contactMain.data.user.union_id, 'on_owner');
+  gw.send({ id: 'contact-beta', op: 'contact_get', app: 'beta', user_id: 'on_owner', user_id_type: 'union_id' });
+  const contactBeta = await gw.result('contact-beta');
+  assert.equal(contactBeta.data.user.open_id, 'ou_owner_beta', '同一主人的 open_id 按应用不同，contact_get 用调用方指定的应用凭据查');
+
   const sentId = send1.data.data.message_id;
   gw.send({ id: 'reply-1', op: 'reply', app: 'alpha', message_id: sentId, chat_id: 'oc_chat_1', text: '回复内容' });
   await gw.result('reply-1');

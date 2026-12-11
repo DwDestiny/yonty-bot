@@ -10,7 +10,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -173,6 +173,101 @@ def feishu_gateway_default_app():
     if isinstance(entries, dict): entries = [entries]
     names = [str(x.get("name") or ("main" if i == 0 else f"app{i + 1}")) for i, x in enumerate(entries if isinstance(entries, list) else []) if isinstance(x, dict)]
     return fs.get("default_app") or ("main" if "main" in names else (names[0] if names else ""))
+
+
+def feishu_app_entry(app):
+    """配置 apps 里这个应用那一项；名字缺省规则和网关一致。找不到返回 {}。"""
+    app = str(app or "")
+    fs = br.CHANNELS.get(br.channels.FEISHU) or {}
+    entries = fs.get("apps")
+    if entries is None: entries = [{"name": "main"}]
+    if isinstance(entries, dict): entries = [entries]
+    for i, x in enumerate(entries if isinstance(entries, list) else []):
+        if isinstance(x, dict) and str(x.get("name") or ("main" if i == 0 else f"app{i + 1}")) == app: return x
+    return {}
+
+
+def _feishu_owner_cache_path():
+    return os.path.join(br.STATE, "feishu-owner-open-ids.json")
+
+
+def _feishu_owner_cache():
+    d = br.load(_feishu_owner_cache_path(), {})
+    return d if isinstance(d, dict) else {}
+
+
+def _feishu_owner_cache_save(d):
+    br.save(_feishu_owner_cache_path(), d)
+
+
+def _feishu_contact_get(app, user_id, user_id_type):
+    """用 app 的租户凭据读一个联系人。返回 (用户对象, 错误)；错误不带凭据。"""
+    if not user_id: return None, "empty user id"
+    ok, data, err = br.feishu_gateway_call({"op": "contact_get", "app": app, "user_id": user_id, "user_id_type": user_id_type}, timeout=10)
+    if not ok: return None, err or "lookup failed"
+    user = (data or {}).get("user") if isinstance(data, dict) else None
+    if not isinstance(user, dict) and isinstance(data, dict): user = data
+    return user if isinstance(user, dict) else None, "" if isinstance(user, dict) else "empty user"
+
+
+def _feishu_owner_source(cache):
+    """主人的跨应用身份：优先 union_id，其次 user_id。配置里可直接写 owner_union_id/owner_user_id；没写就用主应用按主应用 open_id 查一次并缓存。"""
+    union, user_id = str(br.CFG.get("owner_union_id") or ""), str(br.CFG.get("owner_user_id") or "")
+    if union or user_id: return {"open_id": br.OWNER_OPEN_ID, "union_id": union, "user_id": user_id}
+    old = cache.get("source") if isinstance(cache.get("source"), dict) else {}
+    if old.get("open_id") == br.OWNER_OPEN_ID and (old.get("union_id") or old.get("user_id")): return dict(old)
+    user, err = _feishu_contact_get(br.feishu_gateway_default_app(), br.OWNER_OPEN_ID, "open_id")
+    if not user: return None
+    out = {"open_id": br.OWNER_OPEN_ID, "union_id": str(user.get("union_id") or ""), "user_id": str(user.get("user_id") or ""), "at": time.time()}
+    if out["union_id"] or out["user_id"]:
+        cache["source"] = out
+        _feishu_owner_cache_save(cache)
+        return out
+    return None
+
+
+def feishu_owner_open_id(app="", lookup=True):
+    """主人在某个飞书应用下的 open_id。apps 这项可直接写 owner_open_id；没写时用它的租户凭据按主人的 union_id/user_id 换一次，成功缓存进实例状态。
+    主应用永远用顶层 owner_open_id。查不到返回空串：接收侧不能拿主应用编号冒充这个应用下的主人。"""
+    app = str(app or "") or br.feishu_gateway_default_app()
+    main = br.feishu_gateway_default_app()
+    if app == main: return br.OWNER_OPEN_ID
+    ent = br.feishu_app_entry(app)
+    configured = str(ent.get("owner_open_id") or "")
+    if configured: return configured
+    cache = _feishu_owner_cache()
+    hit = (cache.get("apps") or {}).get(app) if isinstance(cache.get("apps"), dict) else None
+    if isinstance(hit, dict) and hit.get("source_open_id") == br.OWNER_OPEN_ID and hit.get("open_id"): return str(hit["open_id"])
+    if not lookup or not br.feishu_gateway_running() or not br.feishu_app_usable(app): return ""
+    fails = getattr(br, "feishu_owner_lookup_failed", None)
+    if fails is None: fails = br.feishu_owner_lookup_failed = {}
+    if time.time() - float(fails.get(app) or 0) < 600: return ""
+    source = _feishu_owner_source(cache)
+    if not source:
+        fails[app] = time.time()
+        br.log.warning("%s owner identity lookup failed for %s: owner union/user id unavailable", br.channels.FEISHU, app)
+        return ""
+    ident, typ = (source.get("union_id"), "union_id") if source.get("union_id") else (source.get("user_id"), "user_id")
+    user, err = _feishu_contact_get(app, ident, typ)
+    open_id = str((user or {}).get("open_id") or "")
+    if not open_id:
+        fails[app] = time.time()
+        br.log.warning("%s owner open_id lookup failed for %s: %s", br.channels.FEISHU, app, err or "open_id missing")
+        return ""
+    fails.pop(app, None)
+    apps = cache.setdefault("apps", {})
+    apps[app] = {"open_id": open_id, "source_open_id": br.OWNER_OPEN_ID, "at": time.time()}
+    _feishu_owner_cache_save(cache)
+    return open_id
+
+
+def feishu_owner_delivery(app=""):
+    """给主人发东西该用哪个应用、哪个 open_id。次要应用下主人编号查不到时一律回主应用，不能发到错的人。"""
+    app = str(app or "") or br.feishu_app_current()
+    main = br.feishu_gateway_default_app()
+    if app == main: return main, br.OWNER_OPEN_ID
+    open_id = br.feishu_owner_open_id(app)
+    return (app, open_id) if open_id else (main, br.OWNER_OPEN_ID)
 
 
 def feishu_app_current():
