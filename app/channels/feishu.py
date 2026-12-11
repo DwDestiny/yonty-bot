@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import time
+import uuid
 
 from .base import Caps, Channel, question_text, im_cli
 
@@ -40,6 +41,104 @@ def lark_cli(args, stdin=None, timeout=60):
     """起一条真 lark-cli 命令，按名字起它的入口只有这里（实际起在 base.im_cli）：服务里的发送经 host 的 lark 转到这里，
     服务不在时的看门狗（单独的进程，没有 bridge）也用它。"""
     return im_cli("lark-cli", args, stdin, timeout)
+
+
+class FeishuCardStream:
+    """一条飞书 CardKit 流式回复：推着写累积文本，结束时先写最终全文再关流式。
+    只在共享网关开着时用；任何一步不成，调用方退回原来的整条文字回复。"""
+
+    THROTTLE_SECONDS, THROTTLE_CHARS, PART_BYTES = 0.3, 80, 22000
+
+    def __init__(self, channel, msg, in_thread=False):
+        self.channel, self.msg, self.in_thread = channel, msg, in_thread
+        self.host = channel.host
+        self.stream_id = self.message_id = self.card_id = ""
+        self.started = self.closed = self.failed = self.final_complete = False
+        self.text, self.last_push, self.raw_len = "", 0.0, 0
+
+    def _call(self, cmd, timeout=15):
+        try:
+            ok, data, err = self.host.feishu_gateway_call(cmd, timeout=timeout)
+        except Exception as e:
+            ok, data, err = False, None, str(e)
+        if not ok:
+            self.failed = True
+            self.host.log.warning("feishu stream %s failed: %s", cmd.get("op"), (err or "")[:200])
+        return ok, data or {}
+
+    def _start(self):
+        if self.started or self.failed: return not self.failed
+        cmd = {"op": "stream_start", "message_id": self.msg.get("message_id"), "chat_id": self.msg.get("chat_id"),
+               "reply_in_thread": bool(self.in_thread), "text": "", "uuid": ("fcbs-" + (self.msg.get("message_id") or "") + "-" + uuid.uuid4().hex[:6])[:50]}
+        ok, data = self._call(cmd, timeout=10)
+        if not ok: return False
+        self.started = True
+        self.stream_id = data.get("stream_id") or ""
+        self.message_id = data.get("message_id") or ""
+        self.card_id = data.get("card_id") or ""
+        note = getattr(self.host, "stream_note", None)   # 登记开着的卡：服务重启后续跑能找到旧卡先关掉；card_id 给重启后的网关按实体关
+        if callable(note) and self.stream_id: note(self.msg.get("message_id"), self.stream_id, self.msg.get("feishu_app") or "", card_id=self.card_id)
+        return bool(self.stream_id)
+
+    def push(self, text, force=False):
+        """推一段累积文本。节流：距上次不到 300ms 且新增不到 80 字就先不推；force 用于收尾。
+        累积文本超过单张卡片的保守上限时，卡片里先停在上限前；剩余部分收尾时按原回复路径续发。"""
+        text = self.channel.limit(text or "")
+        if self.failed or self.closed or not text: return not self.failed
+        if not self._start(): return False
+        now = time.monotonic()
+        if not force and now - self.last_push < self.THROTTLE_SECONDS and len(text) - self.raw_len < self.THROTTLE_CHARS:
+            return True
+        visible = self.parts(text)[0]
+        self.raw_len = len(text)
+        if visible == self.text: return True
+        ok, _ = self._call({"op": "stream_push", "stream_id": self.stream_id, "content": visible}, timeout=10)
+        if not ok: return False
+        self.text, self.last_push = visible, now
+        return True
+
+    @classmethod
+    def parts(cls, text):
+        """按 UTF-8 字节数拆续发卡片，不切开一个字符。22000 字节给卡片外壳和转义留余量（飞书卡片约 30KB）。"""
+        out, cur, size = [], [], 0
+        for ch in text:
+            n = len(ch.encode("utf-8"))
+            if cur and size + n > cls.PART_BYTES:
+                out.append("".join(cur)); cur, size = [], 0
+            cur.append(ch); size += n
+        out.append("".join(cur))
+        return [x for x in out if x] or [""]
+
+    def finish(self, result):
+        """收尾成最终全文：文字规范化、@所有人和长度截断都走原来的 _text；超长按字节拆，后续部分按原回复路径续发。
+        全文已推进卡片但关流式超时：重试关一次，关上了就算发出——卡片里已是全文，不能再整发一条。"""
+        if not self.started or self.failed or self.closed: return False
+        final = self.channel._text(result or "")
+        parts = self.parts(final)
+        if not self.push(parts[0], force=True): return False
+        self.final_complete = len(parts) == 1   # 只有单张卡片放得下全文时，关上以后才不用再按原路径补发
+        ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=10)
+        if not ok:
+            self.failed = False   # 关流式超时不代表没关上：重试一次，成了照样算收尾
+            ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=5)
+            if not ok: return False
+        self.closed = True
+        self._unnote()
+        for n, part in enumerate(parts[1:], 1):
+            if self.host.reply(self.msg, part, self.in_thread, key=f"stream{n}") is False: return False
+        return self.message_id or True
+
+    def abort(self):
+        """这一轮中止或出错：已经开了流式卡片就试着关掉，不让它一直转。刚才推失败不代表关流式也失败。返回最后是不是关上了。"""
+        if self.started and not self.closed:
+            ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=5)
+            self.closed = bool(ok)
+            if self.closed: self._unnote()
+        return bool(self.closed)
+
+    def _unnote(self):
+        note = getattr(self.host, "stream_unnote", None)
+        if callable(note): note(self.msg.get("message_id"), self.stream_id)
 
 
 class FeishuChannel(Channel):
@@ -196,6 +295,14 @@ class FeishuChannel(Channel):
         text = host.no_at_all(text)
         if len(text) > host.MAX_REPLY_CHARS: text = text[:host.MAX_REPLY_CHARS] + "\n\n" + host.tasks.tr("send.too_long")
         return text
+
+    def stream_reply(self, msg, in_thread=False):
+        """这条消息能不能用 CardKit 流式回复。网关不在、配置关掉、依赖不齐都返回 None，调用方走原路径。"""
+        host = self.host
+        enabled = self.cfg.get("stream_reply", True)
+        running = getattr(host, "feishu_gateway_running", None)
+        if not enabled or not self.using_gateway() or not (running and running()): return None
+        return FeishuCardStream(self, msg, in_thread)
 
     def reply(self, msg, text, in_thread=False, key=None):
         host, text = self.host, self._text(text)

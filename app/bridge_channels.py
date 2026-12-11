@@ -238,7 +238,7 @@ def _message_shape(m, history=False):
     content = m.get("content", body.get("content"))
     ts = str(m.get("create_time") or "")
     if history and ts.isdigit():
-        ts = tasks.tz.strftime("%Y-%m-%d %H:%M", br.CFG, int(ts) / 1000)
+        ts = tasks.tz.strftime_system("%Y-%m-%d %H:%M", int(ts) / 1000)   # 这里是在仿 lark-cli 的机器输入；_ts 也按系统本地时间解析，不能用实例展示时区
     out = dict(m)
     out.update(message_id=m.get("message_id"), chat_id=m.get("chat_id"), chat_type=m.get("chat_type"),
                message_type=m.get("message_type") or m.get("msg_type"), content=_content_text(content), create_time=ts,
@@ -251,6 +251,7 @@ def _message_shape(m, history=False):
             if isinstance(mid, dict): mid = mid.get("open_id")
             mentions.append({"id": mid or x.get("open_id"), "name": x.get("name") or ""})
         out["mentions"] = mentions
+    for k in ("direction", "at", "event_id", "stream_id"): out.pop(k, None)   # 网关内存的记账字段不进旧 lark-cli 形状
     return out
 
 
@@ -290,7 +291,6 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     if br.feishu_transport() != "gateway": return None
     args = list(args or [])
     as_who = _after(args, "--as") or next((a.split("=", 1)[1] for a in args if a.startswith("--as=")), "")
-    if as_who and as_who != "bot": return None   # 网关只用机器人身份；--as user（读前文、下载）照旧走 lark-cli
     cmd = None
     if "+messages-send" in args or "+messages-reply" in args:
         reply = "+messages-reply" in args
@@ -336,6 +336,9 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
         if not isinstance(content, str): return _cp(args, 1, "", tasks.tr("gateway.bad_content_string"))
         cmd = {"op": "message_update", "message_id": args[2].rsplit("/", 1)[-1], "content": content}
     if cmd is None: return None
+    if as_who and as_who != "bot":
+        if cmd["op"] not in ("history", "messages_get"): return None   # 网关只用机器人身份；--as user 的发送、下载等照旧走 lark-cli
+        cmd["memory_only"] = True   # 用户身份读前文：只吃网关已经看到的内存，不完整就退回 lark-cli 的用户身份 API
     ok, data, err = br.feishu_gateway_call(cmd, timeout=min(max(timeout, 5), 30))
     if err == "not-running":
         if (br.CHANNELS.get(br.channels.FEISHU) or {}).get("gateway_fallback", True): return None
@@ -343,6 +346,7 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     if not ok:
         br.log.warning("%s gateway %s failed: %s", br.channels.FEISHU, cmd.get("op"), err[:300])
         return _cp(args, 1, "", br.channels.FEISHU + " gateway: " + err[:500])
+    if cmd.get("memory_only") and not (data or {}).get("complete"): return None
     if cmd["op"] == "history": return _cp(args, 0, json.dumps(_messages_result(data), ensure_ascii=False), "")
     if cmd["op"] == "messages_get": return _cp(args, 0, json.dumps(_messages_result(data), ensure_ascii=False), "")
     return _cp(args, 0, json.dumps(data or {}, ensure_ascii=False), "")
@@ -364,6 +368,10 @@ def feishu_gateway_event(raw):
             ev["mentions"] = [{"id": (x.get("id") or {}).get("open_id") if isinstance(x.get("id"), dict) else x.get("id"),
                                "name": x.get("name") or ""} for x in m["mentions"] if isinstance(x, dict)]
         return "message", ev
+    if typ == "im.message.recalled_v1":
+        ev = {"channel": br.channels.FEISHU, "feishu_app": app, "message_id": data.get("message_id"), "chat_id": data.get("chat_id"),
+              "recall_type": data.get("recall_type") or "", "recall_time": str(data.get("recall_time") or "")}
+        return "recall", ev
     if typ == "card.action.trigger":
         action = data.get("action") or {}
         value = action.get("value") or {}
@@ -444,6 +452,7 @@ def feishu_gateway_loop(stopping):
             if kind == "message": br.dispatch(ev)
             elif kind == "card": br.card_handle(ev)
             elif kind == "menu": br.menu_handle(ev)
+            elif kind == "recall": br.recall(ev.get("message_id"), ev.get("recall_type"))
             elif kind == "task":
                 if br.FT: br.FT.on_event(ev)
             else: br.log.warning("unknown %s gateway event: %s", br.channels.FEISHU, raw.get("event_type"))
@@ -506,6 +515,8 @@ def feishu_gateway_loop(stopping):
                 if raw.get("app") == main_app:
                     ws_ready["main"] = True
                     br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()   # ready 只是进程起了；卡片和菜单能走网关，要等主应用的长连接真接上
+                    try: br.kick_stream_close_retry()   # 续跑开工那一下网关可能还没起：接上后把登记着的旧卡补关
+                    except Exception: br.log.exception("stream close retry not started")
             elif typ == "error": gateway_error_log(raw)
             elif typ == "event": events.put(raw)
         rc = p.wait()

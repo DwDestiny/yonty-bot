@@ -9,6 +9,7 @@ import * as lark from '@larksuiteoapi/node-sdk';
 
 const EVENT_TYPES = [
   'im.message.receive_v1',
+  'im.message.recalled_v1',
   'card.action.trigger',
   'application.bot.menu_v6',
   'task.task.update_user_access_v2',
@@ -19,8 +20,10 @@ const silentLogger = {
 };
 
 const apps = new Map();
-const histories = new Map();   // `${app}:${chat_id}` -> 最近 50 条收发
+const histories = new Map();   // `${app}:${chat_id 或 thread_id}` -> 最近 50 条收发
 const streams = new Map();     // stream_id -> 流式卡片状态
+const STREAMS_MAX = 200;       // 流式状态上限兜底：正常关闭即删，这张表只兜着漏掉的；超了丢最老的
+const closedStreams = new Map();  // stream_id -> true：关过的留着认门（重复 stream_end 幂等成功），先进先出限 500
 const secrets = [];
 let cardRule = { toast: '已收到，正在处理' };
 const cardRules = new Map();   // 卡片消息/实体 ID -> 这张卡片点下去的同步应答；按钮值里不夹带规则键
@@ -118,13 +121,45 @@ function remember(appName, chatId, item) {
   if (!chatId) return;
   const key = historyKey(appName, chatId);
   const list = histories.get(key) || [];
-  list.push({ at: Date.now(), ...item });
+  const row = { at: Date.now(), ...item };
+  const old = row.message_id ? list.findIndex((x) => x.message_id === row.message_id) : -1;
+  if (old >= 0) list[old] = row;
+  else list.push(row);
   while (list.length > 50) list.shift();
   histories.set(key, list);
 }
 
 function memoryHistory(appName, chatId) {
   return histories.get(historyKey(appName, chatId)) || [];
+}
+
+function markRecalled(appName, data) {
+  // 撤回事件：内存里那条标 deleted，取前文和引用时跳过（接口路径本来就跳过 deleted；内存不标的话那条一直带正文进智能体）。
+  // 话题里的内存按 thread_id 分容器，撤回事件只带 chat_id：聊天那一层找不到时扫这个应用的其余容器。
+  const mid = data?.message_id || data?.message?.message_id || '';
+  if (!mid) return;
+  const chatId = data?.chat_id || data?.message?.chat_id || '';
+  const direct = chatId ? memoryHistory(appName, chatId).find((x) => x.message_id === mid) : undefined;
+  if (direct) { direct.deleted = true; return; }
+  for (const [key, list] of histories.entries()) {
+    if (!key.startsWith(`${appName}:`)) continue;
+    const hit = list.find((x) => x.message_id === mid);
+    if (hit) { hit.deleted = true; return; }
+  }
+}
+
+function memoryMessage(appName, messageId) {
+  for (const [key, list] of histories.entries()) {
+    if (!key.startsWith(`${appName}:`)) continue;
+    const hit = [...list].reverse().find((x) => x.message_id === messageId);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function memoryContainerFor(appName, messageId) {
+  const hit = memoryMessage(appName, messageId);
+  return hit?.thread_id || hit?.chat_id || '';
 }
 
 function ensureOk(res, what) {
@@ -149,11 +184,10 @@ function eventChatId(eventType, data) {
 function rememberIncoming(appName, eventType, data) {
   if (eventType !== 'im.message.receive_v1') return;
   const m = data?.message || {};
-  remember(appName, m.chat_id, {
+  remember(appName, m.thread_id || m.chat_id, {
+    ...m,
     direction: 'in',
-    message_id: m.message_id,
     msg_type: m.message_type,
-    content: m.content,
     sender: data?.sender,
     event_id: data?.event_id,
   });
@@ -209,6 +243,7 @@ function makeEventDispatcher(app) {
   const handles = {};
   for (const eventType of EVENT_TYPES) {
     handles[eventType] = async (data) => {
+      if (eventType === 'im.message.recalled_v1') markRecalled(app.name, data);
       rememberIncoming(app.name, eventType, data);
       const line = {
         type: 'event',
@@ -293,8 +328,11 @@ async function sendMessage(app, cmd) {
   }), '发送消息');
   const m = res?.data || {};
   remember(app.name, m.chat_id || receiveId, {
+    ...m,
     direction: 'out',
     message_id: m.message_id,
+    chat_id: m.chat_id || receiveId,
+    create_time: String(m.create_time || Date.now()),
     msg_type: cmd.msg_type || 'text',
     content: contentOf(cmd),
   });
@@ -313,9 +351,13 @@ async function replyMessage(app, cmd) {
     },
   }), '回复消息');
   const m = res?.data || {};
-  remember(app.name, cmd.chat_id || m.chat_id, {
+  const container = memoryContainerFor(app.name, cmd.message_id) || cmd.chat_id || m.chat_id;
+  remember(app.name, container, {
+    ...m,
     direction: 'out',
     message_id: m.message_id,
+    chat_id: m.chat_id || cmd.chat_id,
+    create_time: String(m.create_time || Date.now()),
     msg_type: cmd.msg_type || 'text',
     content: contentOf(cmd),
     reply_to: cmd.message_id,
@@ -330,7 +372,7 @@ function streamCard(elementId, text, title) {
     ...(title ? { header: { title: { tag: 'plain_text', content: title } } } : {}),
     body: {
       elements: [
-        { tag: 'markdown', element_id: elementId, content: text || '' },
+        { tag: 'markdown', element_id: elementId, content: text || '…' },
       ],
     },
   };
@@ -338,7 +380,7 @@ function streamCard(elementId, text, title) {
 
 async function streamStart(app, cmd) {
   const receiveId = cmd.receive_id || cmd.chat_id;
-  if (!receiveId) throw new Error('stream_start 要 receive_id 或 chat_id');
+  if (!receiveId && !cmd.message_id) throw new Error('stream_start 要 receive_id、chat_id 或 message_id');
   const elementId = cmd.element_id || 'stream_text';
   const initial = cmd.text || cmd.content || '';
   const created = ensureOk(await app.client.cardkit.v1.card.create({
@@ -346,16 +388,29 @@ async function streamStart(app, cmd) {
   }), '创建卡片实体');
   const cardId = created?.data?.card_id;
   if (!cardId) throw new Error('创建卡片实体没回 card_id');
-  const sent = ensureOk(await app.client.im.v1.message.create({
-    params: { receive_id_type: cmd.receive_id_type || 'chat_id' },
-    data: {
-      receive_id: receiveId,
-      msg_type: 'interactive',
-      content: JSON.stringify({ type: 'card', data: { card_id: cardId } }),
-    },
-  }), '发送流式卡片');
+  const cardContent = JSON.stringify({ type: 'card', data: { card_id: cardId } });
+  const sent = cmd.message_id
+    ? ensureOk(await app.client.im.v1.message.reply({
+      path: { message_id: cmd.message_id },
+      data: {
+        msg_type: 'interactive',
+        content: cardContent,
+        ...(cmd.reply_in_thread ? { reply_in_thread: true } : {}),
+        ...(cmd.uuid ? { uuid: String(cmd.uuid).slice(0, 50) } : {}),
+      },
+    }), '回复流式卡片')
+    : ensureOk(await app.client.im.v1.message.create({
+      params: { receive_id_type: cmd.receive_id_type || 'chat_id' },
+      data: {
+        receive_id: receiveId,
+        msg_type: 'interactive',
+        content: cardContent,
+        ...(cmd.uuid ? { uuid: String(cmd.uuid).slice(0, 50) } : {}),
+      },
+    }), '发送流式卡片');
   const messageId = sent?.data?.message_id;
   const streamId = cmd.stream_id || messageId || randomUUID();
+  while (streams.size >= STREAMS_MAX) streams.delete(streams.keys().next().value);   // 上限兜底：有漏关的丢最老的，新卡照开
   streams.set(streamId, {
     app: app.name,
     card_id: cardId,
@@ -365,12 +420,16 @@ async function streamStart(app, cmd) {
     text: initial,
     sequence: 0,
   });
-  remember(app.name, sent?.data?.chat_id || receiveId, {
+  remember(app.name, memoryContainerFor(app.name, cmd.message_id || '') || sent?.data?.chat_id || receiveId, {
+    ...(sent?.data || {}),
     direction: 'out',
     message_id: messageId,
+    chat_id: sent?.data?.chat_id || receiveId,
+    create_time: String(sent?.data?.create_time || Date.now()),
     msg_type: 'interactive',
-    content: JSON.stringify({ type: 'card', data: { card_id: cardId } }),
+    content: cardContent,
     stream_id: streamId,
+    ...(cmd.message_id ? { reply_to: cmd.message_id } : {}),
   });
   return { stream_id: streamId, card_id: cardId, message_id: messageId, raw: sent };
 }
@@ -399,28 +458,69 @@ async function streamPush(cmd) {
   }), '流式更新文本');
 }
 
-async function streamEnd(cmd) {
-  const stream = needStream(cmd);
-  const app = needApp({ app: stream.app });
-  stream.sequence += 1;
+function streamCloseSettings(cmd, sequence) {
   const config = { streaming_mode: false };
   if (cmd.summary) config.summary = { content: cmd.summary };
+  return {
+    settings: JSON.stringify({ config }),
+    sequence,
+  };
+}
+
+async function streamEnd(cmd) {
+  const stream = streams.get(cmd.stream_id);
+  if (!stream) {
+    if (closedStreams.has(cmd.stream_id)) return { already_closed: true };   // 关过的重复关闭算成功：调用方超时重试不该再吃错
+    throw new Error(`未知流式卡片：${cmd.stream_id || '(空)'}`);
+  }
+  const app = needApp({ app: stream.app });
+  stream.sequence += 1;
   const res = ensureOk(await app.client.cardkit.v1.card.settings({
     path: { card_id: stream.card_id },
     data: {
       uuid: `s_${stream.card_id}_${stream.sequence}`,
-      settings: JSON.stringify({ config }),
-      sequence: stream.sequence,
+      ...streamCloseSettings(cmd, stream.sequence),
     },
   }), '关闭流式更新');
-  stream.closed = true;
+  streams.delete(cmd.stream_id);   // 关闭即删：最终全文不留在这张表里（每条十几 KB，只增不减会把网关撑大）
+  closedStreams.set(cmd.stream_id, true);
+  if (closedStreams.size > 500) closedStreams.delete(closedStreams.keys().next().value);
+  return res;
+}
+
+async function streamEndCard(cmd) {
+  /** 服务重启后新网关不认识旧 stream_id：卡片实体还在飞书那边，按 card_id 直接关 streaming_mode。
+      sequence 只需要严格大于这张卡之前的 OpenAPI 操作序号；旧序号随进程没了，用秒级时间戳兜底（小于 int32 上限，远大于正常推送次数）。 */
+  if (!cmd.card_id) throw new Error('stream_end_card 要 card_id');
+  const app = needApp(cmd);
+  let sequence = Number(cmd.sequence || 0);
+  if (!Number.isInteger(sequence) || sequence < 1 || sequence > 2147483647) sequence = Math.floor(Date.now() / 1000);
+  const res = ensureOk(await app.client.cardkit.v1.card.settings({
+    path: { card_id: cmd.card_id },
+    data: {
+      uuid: `s_${cmd.card_id}_${sequence}`,
+      ...streamCloseSettings(cmd, sequence),
+    },
+  }), '按卡片实体关闭流式更新');
+  for (const [streamId, stream] of streams.entries()) {
+    if (stream.card_id !== cmd.card_id) continue;
+    streams.delete(streamId);
+    closedStreams.set(streamId, true);
+    if (closedStreams.size > 500) closedStreams.delete(closedStreams.keys().next().value);
+  }
   return res;
 }
 
 async function history(app, cmd) {
   const n = Math.min(Math.max(Number(cmd.n || 50), 1), 50);
-  const local = memoryHistory(app.name, cmd.chat_id);
-  if (local.length >= n) return { source: 'memory', items: local.slice(-n) };
+  const local = memoryHistory(app.name, cmd.thread_id || cmd.chat_id);
+  // 完整按覆盖行数算（撤回的那行也算见证过），行内的 deleted 在切片后剔除：撤回的不再进前文
+  const slice = local.slice(-n).filter((x) => !x.deleted);
+  // 群聊内存永远不算完整：机器人没开“读取群内所有消息”时群里只收得到 @ 它的，
+  // 条数凑够也不等于用户视角的全部；判完整只认私聊，同时消掉机器人视角和主人视角的差
+  const groupish = local.some((x) => x.chat_type && x.chat_type !== 'p2p');
+  if (cmd.memory_only) return { source: 'memory', items: slice.reverse(), complete: !groupish && local.length >= n };
+  if (local.length >= n) return { source: 'memory', items: slice.reverse() };
   const containerType = cmd.thread_id ? 'thread' : 'chat';
   const containerId = cmd.thread_id || cmd.chat_id;
   const res = ensureOk(await app.client.im.v1.message.list({
@@ -481,16 +581,26 @@ async function handleCommand(cmd) {
     if (!cmd.message_ids) throw new Error('messages_get 要 message_ids');
     const ids = Array.isArray(cmd.message_ids) ? cmd.message_ids : String(cmd.message_ids).split(',').filter(Boolean);
     const items = [];
+    let source = 'memory';
     for (const messageId of ids) {
+      const hit = memoryMessage(app.name, messageId);
+      if (hit) {
+        items.push(hit);
+        continue;
+      }
+      if (cmd.memory_only) continue;
+      source = 'api';
       const res = ensureOk(await app.client.im.v1.message.get({ path: { message_id: messageId } }), '按编号取消息');
       const got = res?.data?.items || res?.data?.messages || [];
       if (got[0]) items.push(got[0]);
     }
-    return { items };
+    if (cmd.memory_only) return { source, items, complete: items.length === ids.length };
+    return { source, items };
   }
   if (op === 'stream_start') return streamStart(app, cmd);
   if (op === 'stream_push') return streamPush(cmd);
   if (op === 'stream_end') return streamEnd(cmd);
+  if (op === 'stream_end_card') return streamEndCard(cmd);
   if (op === 'history') {
     if (!cmd.chat_id && !cmd.thread_id) throw new Error('history 要 chat_id 或 thread_id');
     return history(app, cmd);

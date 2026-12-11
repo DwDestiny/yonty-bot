@@ -87,6 +87,462 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(('fake', 'reply', 'fake_p', '收到'), (row['channel'], row['op'], row['to'], row['text']))
         self.assertEqual(msg['message_id'], row['in_reply_to'])
 
+    def test_processing_reaction_goes_out_before_context_and_agent(self):
+        e = self.inst()
+        b, order, reacted = e.b, [], threading.Event()
+        b.react = lambda mid: (order.append('react'), reacted.set(), 'rx1')[-1]
+        def fetch(ev, s):
+            order.append('context'); return [], None
+        b.fetch_context = fetch
+        real_stream = b.stream_claude
+        def stream(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
+            order.append('agent')
+            return real_stream(cmd, prompt, env, on_extra, feed=feed, cwd=cwd)
+        b.stream_claude = stream
+        start = time.monotonic()
+        b.dispatch(e.ev('你好'))
+        self.assertTrue(reacted.wait(2), '处理表情没有在进智能体前发出')
+        e.drain()
+        self.assertEqual(['react', 'context', 'agent'], order[:3], '表情先于取上下文和起智能体')
+        self.assertLess(time.monotonic() - start, 0.3, '假传输下从收消息到表情请求在 0.3 秒内')
+
+    def test_gateway_memory_and_api_context_build_the_same_prompt(self):
+        e = self.inst()
+        b = e.b
+        now = int(time.time() * 1000)
+        def raw(mid, text, ts, sender=OWNER):
+            return {'message_id': mid, 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_type': 'text', 'create_time': str(ts),
+                    'sender': {'sender_id': {'open_id': sender}, 'sender_type': 'user', 'name': '小王'},
+                    'content': json.dumps({'text': text}, ensure_ascii=False)}
+        cur = raw('om_cur', '接着上面说', now)
+        older2 = raw('om_old2', '第二条前文', now - 2000)
+        older1 = raw('om_old1', '第一条前文', now - 3000)
+        quote = raw('om_quote', '被引用的原话', now - 4000)
+        ev = dict(cur, sender_id=OWNER, sender_type='user', content='接着上面说', parent_id='om_quote', mentions=[])
+        b.CTX['read_as'] = 'bot'   # 这一条只核网关内存和 API 消息的归一形状；用户身份只命中内存的行为在下一条核
+        calls, prompts = [], []
+        def lark(args, stdin=None, timeout=60):
+            return b.feishu_gateway_lark(args, stdin=stdin, timeout=timeout)
+        b.lark = lark
+        for source in ('memory', 'api'):
+            def gw(cmd, timeout=15, source=source):
+                calls.append((source, cmd['op']))
+                if cmd['op'] == 'history': return True, {'source': source, 'items': [cur, older2, older1]}, ''
+                if cmd['op'] == 'messages_get': return True, {'source': source, 'items': [quote]}, ''
+                return False, None, 'unexpected'
+            b.feishu_gateway_call = gw
+            ctx, quoted = b.fetch_context(ev, {'ctx_ids': []})
+            prompts.append(b.build_prompt(ev, '小王', ctx, quoted))
+        self.assertEqual(prompts[0], prompts[1], '缓存命中和接口取回给智能体的上下文逐字相同')
+        self.assertIn('第一条前文', prompts[0]); self.assertIn('被引用的原话', prompts[0])
+        self.assertEqual([('memory', 'history'), ('memory', 'messages_get'), ('api', 'history'), ('api', 'messages_get')], calls)
+
+    def test_gateway_user_context_uses_only_complete_memory(self):
+        e = self.inst()
+        b = e.b
+        row = {'message_id': 'om_mem', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_type': 'text',
+               'create_time': str(int(time.time() * 1000)), 'content': json.dumps({'text': '内存里的前文'}, ensure_ascii=False),
+               'sender': {'sender_id': {'open_id': OWNER}, 'sender_type': 'user', 'name': '小王'}}
+        calls, state = [], {'complete': True}
+        def gw(cmd, timeout=15):
+            calls.append(dict(cmd))
+            items = [row] if cmd['op'] in ('history', 'messages_get') else []
+            return True, {'source': 'memory', 'items': items, 'complete': state['complete']}, ''
+        b.feishu_gateway_call = gw
+        hist_args = ['im', '+chat-messages-list', '--chat-id', 'oc_p', '--order', 'desc', '--page-size', '30', '--as', 'user', '--no-reactions']
+        r = b.feishu_gateway_lark(hist_args)
+        self.assertEqual(0, r.returncode)
+        self.assertEqual('内存里的前文', json.loads(r.stdout)['data']['messages'][0]['content'])
+        self.assertEqual(True, calls[-1].get('memory_only'), '用户身份读历史只问网关内存')
+        state['complete'] = False
+        self.assertIsNone(b.feishu_gateway_lark(hist_args), '内存不完整时退回 lark-cli 的用户身份 API')
+        state['complete'] = True
+        mget_args = ['im', '+messages-mget', '--message-ids', 'om_mem', '--as', 'user', '--no-reactions']
+        self.assertEqual(0, b.feishu_gateway_lark(mget_args).returncode)
+        state['complete'] = False
+        self.assertIsNone(b.feishu_gateway_lark(mget_args), '引用消息只有一部分在内存里时也退回用户身份 API')
+        before = len(calls)
+        send_args = ['im', '+messages-send', '--as', 'user', '--chat-id', 'oc_p', '--text', 'hi']
+        self.assertIsNone(b.feishu_gateway_lark(send_args), '用户身份发送不借机器人网关')
+        self.assertEqual(before, len(calls))
+
+    def stream_claude_script(self, final, chunks):
+        """一个假 Claude：按 Claude stream-json 的形状先出 text_delta 流式事件，最后出同一个 result。"""
+        lines = ['#!/usr/bin/env python3', 'import json, sys', 'sys.stdin.read()',
+                 'print(json.dumps({"type":"system","subtype":"init"}, ensure_ascii=False), flush=True)',
+                 'print(json.dumps({"type":"stream_event","event":{"type":"message_start"}}, ensure_ascii=False), flush=True)']
+        for x in chunks:
+            ev = {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": x}}}
+            lines.append('print(' + repr(json.dumps(ev, ensure_ascii=False)) + ', flush=True)')
+        res = {"type": "result", "result": final, "is_error": False, "total_cost_usd": 0, "session_id": "sess-stream"}
+        lines.append('print(' + repr(json.dumps(res, ensure_ascii=False)) + ', flush=True)')
+        return '\n'.join(lines) + '\n'
+
+    def use_stream_gateway(self, e):
+        b, ops = e.b, []
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_start': return True, {'stream_id': 'st1', 'message_id': 'om_stream', 'card_id': 'card_stream'}, ''
+            return True, {}, ''
+        b.feishu_gateway_call = gw
+        b.feishu_gateway_running = lambda: True
+        ch = b.channels.get('feishu')
+        ch.using_gateway = lambda: True
+        return ops
+
+    def test_feishu_card_stream_pushes_throttled_and_finishes_exact_text(self):
+        e = self.inst()
+        b = e.b
+        chunks = ['<at user_id="all">所有人</at> 流式结果，', '@同事 看 ', 'https://example.com/' + 'x' * 90]
+        final = ''.join(chunks)
+        (e.bin / 'claude').write_text(self.stream_claude_script(final, chunks), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        ops = self.use_stream_gateway(e)
+        before = len([x for x in e.sent if x[0] == 'reply'])
+        b.dispatch(e.ev('你好'))
+        e.drain()
+        kinds = [x['op'] for x in ops]
+        self.assertEqual('stream_start', kinds[0]); self.assertEqual('stream_end', kinds[-1])
+        pushes = [x['content'] for x in ops if x['op'] == 'stream_push']
+        self.assertGreaterEqual(len(pushes), 2)
+        self.assertTrue(all(a != b and b.startswith(a) for a, b in zip(pushes, pushes[1:])), '流式推的是递增累积文本')
+        self.assertLess(len(pushes), len(chunks) + 1, '小增量被节流，不是每个增量一推')
+        ch = b.channels.get('feishu')
+        self.assertEqual(ch._text(final), pushes[-1], '最后一次写进卡片的全文和非流式回复逐字相同')
+        self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '开了流式卡片后不再另发一条整条文字回复')
+        end = ops[-1]
+        self.assertEqual('st1', end['stream_id'])
+
+    def test_stream_uuid_is_fresh_per_open(self):
+        """第 1 条回归：每次开流式 uuid 都换新的。服务重启后续跑再开卡不用旧键，不会被飞书去重吞掉。"""
+        e = self.inst()
+        b = e.b
+        ops = self.use_stream_gateway(e)
+        ch = b.channels.get('feishu')
+        ev = e.ev('你好')
+        rs1 = ch.stream_reply(ev, False)
+        rs1.push('第一段')
+        rs2 = ch.stream_reply(ev, False)
+        rs2.push('第二段')
+        uuids = [x['uuid'] for x in ops if x['op'] == 'stream_start']
+        self.assertEqual(2, len(uuids))
+        self.assertNotEqual(uuids[0], uuids[1], '同一消息第二次开卡必须是新幂等键')
+        self.assertTrue(all(x.startswith('fcbs-') and len(x) <= 50 for x in uuids))
+
+    def test_stream_open_is_noted_and_unnoted_on_close(self):
+        """第 1 条回归：开卡登记、关-card 销登记，重启后续跑凭登记找旧卡。"""
+        e = self.inst()
+        b = e.b
+        self.use_stream_gateway(e)
+        ch = b.channels.get('feishu')
+        ev = e.ev('你好')
+        rs = ch.stream_reply(ev, False)
+        rs.push('半截话')
+        mid = ev.get('message_id')
+        self.assertIn(mid, b.streams_open, '开了卡要登记')
+        self.assertEqual('st1', b.streams_open[mid]['stream_id'])
+        self.assertEqual('card_stream', b.streams_open[mid]['card_id'], '登记要带上卡片实体 ID：网关重启后按它关旧卡')
+        rs.finish('完了')
+        self.assertNotIn(mid, b.streams_open, '关掉要销登记')
+
+    def test_resumed_turn_closes_prior_stream_first(self):
+        """第 1 条回归：续跑的一轮开工前先关掉重启前那张卡，写“已中断，见下条”。"""
+        e = self.inst()
+        b = e.b
+        ops = self.use_stream_gateway(e)
+        ev = e.ev('你好')
+        b.streams_open[ev['message_id']] = {'stream_id': 'st_old', 'app': ''}
+        br_ev = dict(ev, resumed=True, channel='feishu')
+        b.close_prior_stream(br_ev)
+        ends = [x for x in ops if x['op'] == 'stream_end']
+        self.assertEqual(1, len(ends))
+        self.assertEqual('st_old', ends[0]['stream_id'])
+        self.assertIn('中断', ends[0].get('summary') or '')
+        self.assertNotIn(ev['message_id'], b.streams_open, '关完旧卡销登记')
+        ops.clear()
+        b.close_prior_stream(br_ev)
+        self.assertEqual([], [x for x in ops if x['op'] == 'stream_end'], '没有登记时不动')
+
+    def test_resumed_turn_closes_prior_stream_by_card_after_gateway_restart(self):
+        """第 1 条回归：网关也重启后已经不认识旧 stream_id；续跑按登记下来的 card_id 直接关旧卡。"""
+        e = self.inst()
+        b = e.b
+        ops = []
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_end': return False, None, '未知流式卡片：st_old'
+            if cmd['op'] == 'stream_end_card': return True, {}, ''
+            return False, None, 'unexpected'
+        b.feishu_gateway_call = gw
+        ev = e.ev('你好')
+        b.streams_open[ev['message_id']] = {'stream_id': 'st_old', 'card_id': 'card_old', 'app': 'alpha', 'boot': 0.0, 'close_tries': 0}
+        b.close_prior_stream(dict(ev, resumed=True))
+        kinds = [x['op'] for x in ops]
+        self.assertEqual(['stream_end_card'], kinds, '有 card_id 时不能再去问新网关不认识的旧 stream_id')
+        self.assertEqual('card_old', ops[0]['card_id'])
+        self.assertEqual('alpha', ops[0]['app'])
+        self.assertIn('中断', ops[0].get('summary') or '')
+        self.assertNotIn(ev['message_id'], b.streams_open)
+
+    def test_prior_stream_close_failure_is_retried_without_losing_old_or_new_card(self):
+        """第 1 条回归：补关失败留登记；同一消息的新卡开出来时旧登记挪成孤儿，网关接上后补关旧卡、不碰新卡；重试到上限才放弃。"""
+        e = self.inst()
+        b = e.b
+        ops, state = [], {'fail': True}
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_end_card' and not state['fail']: return True, {}, ''
+            return False, None, 'not-running'
+        b.feishu_gateway_call = gw
+        ev = e.ev('你好')
+        mid = ev['message_id']
+        old_reg = {'stream_id': 'st_old', 'card_id': 'card_old', 'app': 'alpha', 'boot': 0.0, 'close_tries': 0}
+        b.streams_open[mid] = dict(old_reg)
+        b.close_prior_stream(dict(ev, resumed=True))
+        self.assertIn(mid, b.streams_open, '关失败不能把登记销掉')
+        self.assertEqual(1, b.streams_open[mid]['close_tries'])
+
+        b.stream_note(mid, 'st_new', 'alpha', card_id='card_new')
+        self.assertEqual('st_new', b.streams_open[mid]['stream_id'], '主键位留给新卡')
+        orphan_keys = [k for k in b.streams_open if k != mid and str(k).startswith(mid + '|stream:')]
+        self.assertEqual(1, len(orphan_keys), '没关成的旧卡登记挪到旁边继续补关')
+        self.assertEqual('st_old', b.streams_open[orphan_keys[0]]['stream_id'])
+
+        state['fail'] = False
+        b.retry_stream_closes()
+        by_card = [x for x in ops if x['op'] == 'stream_end_card']
+        self.assertEqual(['card_old', 'card_old'], [x['card_id'] for x in by_card], '失败一次、补关成功一次，都是旧卡')
+        self.assertNotIn(orphan_keys[0], b.streams_open, '旧卡补关成功才销孤儿登记')
+        self.assertEqual('st_new', b.streams_open[mid]['stream_id'], '补关旧卡不能碰新卡登记')
+
+        max_tries = b.close_prior_stream.__globals__['STREAM_CLOSE_MAX_TRIES']
+        bad_key = mid + '|stream:st_bad'
+        b.streams_open[bad_key] = {'stream_id': 'st_bad', 'card_id': 'card_bad', 'app': 'alpha', 'boot': 0.0, 'close_tries': max_tries - 1}
+        state['fail'] = True
+        b.retry_stream_closes()
+        self.assertNotIn(bad_key, b.streams_open, '到重试上限才放弃并销登记，不让坏登记永久占着')
+
+    def test_abandoned_resume_closes_prior_stream(self):
+        """第 1 条同族回归：已经试过两次、不再续跑的一轮，放弃前也按 card_id 关旧卡。"""
+        e = self.inst()
+        b = e.b
+        ops = []
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            return (cmd['op'] == 'stream_end_card'), {}, ''
+        b.feishu_gateway_call = gw
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        b.streams_open[ev['message_id']] = {'stream_id': 'st_old', 'card_id': 'card_old', 'app': 'alpha', 'boot': 0.0, 'close_tries': 0}
+        i = b.pend_id(key, ev)
+        b.pending[i] = {'key': key, 'ev': ev, 'at': time.time(), 'tries': 2, 'started': True}
+        b.pend_resume()
+        ends = [x for x in ops if x['op'] == 'stream_end_card']
+        self.assertEqual(1, len(ends), '放弃续跑也要关旧卡')
+        self.assertEqual('card_old', ends[0]['card_id'])
+        self.assertNotIn(ev['message_id'], b.streams_open)
+
+    def test_silent_result_closes_stream_card(self):
+        """第 3 条回归：结果按规定不发（[不回] 被剥成空）时，开过的流式卡片也要关掉，不留半截话一直转。"""
+        e = self.inst()
+        b = e.b
+        chunks = ['半截话先推进卡片']
+        (e.bin / 'claude').write_text(self.stream_claude_script('[不回]', chunks), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        ops = self.use_stream_gateway(e)
+        before = len([x for x in e.sent if x[0] == 'reply'])
+        b.dispatch(e.ev('你好'))
+        e.drain()
+        kinds = [x['op'] for x in ops]
+        self.assertIn('stream_start', kinds)
+        self.assertIn('stream_end', kinds, '不回的一轮卡片也要关一次')
+        self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '不回就是什么都不发')
+
+    def test_end_timeout_after_final_push_does_not_resend(self):
+        """第 5 条回归：最终全文已推进卡片，关流式第一次超时、重试成功——卡片里已是全文，不再整发一条。"""
+        e = self.inst()
+        b = e.b
+        ops, state = [], {'end_calls': 0}
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_start': return True, {'stream_id': 'st1', 'message_id': 'om_stream'}, ''
+            if cmd['op'] == 'stream_end':
+                state['end_calls'] += 1
+                if state['end_calls'] == 1: return False, None, 'timeout'
+            return True, {}, ''
+        b.feishu_gateway_call = gw
+        b.feishu_gateway_running = lambda: True
+        ch = b.channels.get('feishu')
+        ch.using_gateway = lambda: True
+        ev = e.ev('你好')
+        rs = ch.stream_reply(ev, False)
+        rs.push('半截')
+        out = rs.finish('这是最终的完整回复')
+        self.assertTrue(out, '重试关上了就算发出')
+        before = len([x for x in e.sent if x[0] == 'reply'])
+        replies = [x for x in e.sent if x[0] == 'reply' and '这是最终的完整回复' in str(x)]
+        self.assertEqual([], replies, '全文已在卡片里，不再整发一条')
+        ends = [x for x in ops if x['op'] == 'stream_end']
+        self.assertEqual(2, len(ends), '关流式超时后重试一次')
+
+    def test_two_end_timeouts_then_already_closed_does_not_resend_full_text(self):
+        """第 4 条回归：关流式两次超时、第三次在 abort 里认到 already_closed；最终全文已在卡片里，不再整发一条。"""
+        e = self.inst()
+        b = e.b
+        ops, state = [], {'end_calls': 0}
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_start': return True, {'stream_id': 'st1', 'message_id': 'om_stream', 'card_id': 'card_stream'}, ''
+            if cmd['op'] == 'stream_end':
+                state['end_calls'] += 1
+                if state['end_calls'] <= 2: return False, None, 'timeout'
+                return True, {'already_closed': True}, ''
+            return True, {}, ''
+        b.feishu_gateway_call = gw
+        b.feishu_gateway_running = lambda: True
+        ch = b.channels.get('feishu')
+        ch.using_gateway = lambda: True
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        rs = ch.stream_reply(ev, False)
+        rs.push('半截')
+        b.TL.reply_stream = rs
+        before = len([x for x in e.sent if x[0] == 'reply'])
+        b.deliver(ev, key, '这是最终的完整回复', False, [])
+        self.assertEqual(3, state['end_calls'], 'finish 试两次，abort 第三次认到 already_closed')
+        replies = [x for x in e.sent[before:] if x[0] == 'reply' and '这是最终的完整回复' in str(x)]
+        self.assertEqual([], replies, '卡片里已是全文并且确认关上了，不再整发一条')
+        self.assertNotIn(ev['message_id'], b.streams_open, '确认关上后登记也要销掉')
+
+    def test_send_timing_measures_only_sending(self):
+        """第 7 条回归：“智能体结束→发出”只计发送本身，发送前的处理不算进去。"""
+        e = self.inst()
+        b = e.b
+        self.use_stream_gateway(e)
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        sent = []
+        b.TL.turn_times = {'recv_at': 100.0, 'agent_end_at': 200.0, 'first_at': 200.0}
+        clock = {'now': 200.0}
+        real_clock = b.turn_clock
+        def fake_clock(mark):
+            t = getattr(b.TL, 'turn_times', None)
+            if t is not None and mark not in t: t[mark] = clock['now']
+        b.turn_clock = fake_clock
+        try:
+            clock['now'] = 200.5   # 拆命令、补发重写用掉 0.5 秒
+            import types
+            orig_reply = b.reply
+            def slow_reply(*a, **kw):
+                clock['now'] += 0.2   # 发送本身 0.2 秒
+                return 'om_x'
+            b.reply = slow_reply
+            b.deliver(ev, key, '结果', False, sent)
+            b.reply = orig_reply
+        finally:
+            b.turn_clock = real_clock
+        row = b.TURN_TIMES[-1]
+        self.assertLess(row['send'], 300, 'send 只算发送本身，不含发送前的处理')
+        self.assertGreaterEqual(row['send'], 150)
+
+    def test_pend_resume_restamps_recv_at(self):
+        """第 7 条回归：续跑的一轮按续跑开始计时，不沿用重启前的收到时间（否则“收到→首字”等于停机时长）。"""
+        e = self.inst()
+        b = e.b
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        old = time.time() - 3600
+        ev2 = dict(ev, recv_at=old)
+        i = b.pend_id(key, ev2)
+        b.pending[i] = {'key': key, 'ev': ev2, 'at': time.time(), 'tries': 0, 'started': True}
+        import queue as queue_mod
+        q = queue_mod.Queue()
+        b.workers[key] = q   # 先占住队列：enqueue 不起真 worker，这轮不会真跑
+        before = time.time()
+        b.pend_resume()
+        got = q.get_nowait()
+        self.assertGreaterEqual(got.get('recv_at', 0), before, '续跑的轮次重盖收到时间')
+        self.assertTrue(got.get('resumed'))
+        b.workers.pop(key, None)
+
+    def test_pend_resume_restamps_recv_at_for_not_started_pending(self):
+        """第 5 条回归：重启时还没开工的排队轮次也重盖收到时间；它没开过工，不标续跑。"""
+        e = self.inst()
+        b = e.b
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        old = time.time() - 3600
+        ev2 = dict(ev, recv_at=old)
+        i = b.pend_id(key, ev2)
+        b.pending[i] = {'key': key, 'ev': ev2, 'at': time.time(), 'tries': 0, 'started': False}
+        import queue as queue_mod
+        q = queue_mod.Queue()
+        b.workers[key] = q   # 先占住队列：enqueue 不起真 worker，这轮不会真跑
+        before = time.time()
+        b.pend_resume()
+        got = q.get_nowait()
+        self.assertGreaterEqual(got.get('recv_at', 0), before, '没开工的排队轮次也不能沿用停机前的收到时间')
+        self.assertFalse(got.get('resumed'), '还没开工的一轮不是“接着做完”')
+        b.workers.pop(key, None)
+
+    def test_feishu_stream_falls_back_to_normal_reply_without_gateway(self):
+        e = self.inst()
+        b = e.b
+        final = '没有网关时的一次性回复'
+        (e.bin / 'claude').write_text(self.stream_claude_script(final, [final]), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        calls = []
+        b.feishu_gateway_call = lambda cmd, timeout=15: (calls.append(cmd), (False, None, 'not-running'))[1]
+        b.feishu_gateway_running = lambda: False
+        b.dispatch(e.ev('你好'))
+        e.drain()
+        self.assertEqual([], calls, '网关不在时不发流式命令')
+        rows = [x for x in e.sent if x[0] == 'reply']
+        self.assertEqual(final, rows[-1][2], '退回到原来的一次性文字回复')
+
+    def test_agent_without_text_deltas_uses_normal_reply_even_with_gateway(self):
+        e = self.inst()
+        b = e.b
+        final = '这家智能体不给增量，照旧整条发'
+        (e.bin / 'claude').write_text(self.stream_claude_script(final, []), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        ops = self.use_stream_gateway(e)
+        b.dispatch(e.ev('你好'))
+        e.drain()
+        self.assertEqual([], ops, '智能体没有文本增量时不创建流式卡片')
+        rows = [x for x in e.sent if x[0] == 'reply']
+        self.assertEqual(final, rows[-1][2])
+
+    def test_stream_card_overflow_continues_without_changing_text(self):
+        e = self.inst()
+        b = e.b
+        ops = self.use_stream_gateway(e)
+        ch = b.channels.get('feishu')
+        ev = e.ev('你好')
+        rs = ch.stream_reply(ev, False)
+        self.assertIsNotNone(rs)
+        final = '汉' * 8000   # 24KB UTF-8，超过一张卡片的保守上限
+        self.assertTrue(rs.push('汉' * 100))
+        self.assertTrue(rs.push(final), '累积文本超过单张卡片时流式更新不能失败')
+        out = rs.finish(final)
+        self.assertTrue(out)
+        pushes = [x['content'] for x in ops if x['op'] == 'stream_push']
+        replies = [x[2] for x in e.sent if x[0] == 'reply']
+        self.assertGreater(len(replies), 0, '超过单张卡片的部分按原回复路径续发')
+        self.assertEqual(ch._text(final), pushes[-1] + ''.join(replies), '首张卡片加续发拼回去逐字不变')
+        self.assertEqual('stream_end', ops[-1]['op'])
+
+    def test_status_shows_recent_turn_timing_medians(self):
+        e = self.inst()
+        b = e.b
+        b.TURN_TIMES[:] = [{'react': 100, 'first': 1000, 'send': 50}, {'react': 200, 'first': 2000, 'send': 100}]
+        out = b.status_text(e.ev('/status'))
+        self.assertIn('回复速度（最近 2 轮中位数）：收到→表情 150ms，收到→首字 1500ms，智能体结束→发出 75ms。', out)
+
     def test_fake_receive_and_click_require_the_channel_to_be_enabled(self):
         e = self.inst()
         fake = e.b.channels.get('fake')
@@ -479,7 +935,7 @@ class AttachmentSaveTest(unittest.TestCase):
 class FeishuGatewayTest(unittest.TestCase):
     """共享飞书网关：事件归一、命令折算、传输选择和钩子硬拦。开放平台协议本身由 app/channels/feishu_gateway 的 npm 测试用假服务测。"""
 
-    def test_gateway_event_normalization_covers_the_four_event_types(self):
+    def test_gateway_event_normalization_covers_the_event_types(self):
         e = Inst(self); b = e.b
         raw_msg = {'app': 'main', 'event_type': 'im.message.receive_v1', 'event': {
             'sender': {'sender_id': {'open_id': A.MATE}, 'sender_type': 'user'},
@@ -506,6 +962,10 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertEqual(OWNER, menu['operator_id'], '兼容旧抄写和字符串形状')
         kind, task = b.feishu_gateway_event({'app': 'lead', 'event_type': 'task.task.update_user_access_v2', 'event': {'task_guid': 'tg1', 'event_types': ['task_updated']}})
         self.assertEqual(('task', 'tg1'), (kind, task['event']['task_guid']))
+        kind, recall = b.feishu_gateway_event({'app': 'lead', 'event_type': 'im.message.recalled_v1', 'event': {
+            'message_id': 'om_recalled', 'chat_id': 'oc_p', 'recall_time': '1700000000000', 'recall_type': 'message_owner'}})
+        self.assertEqual('recall', kind, '撤回事件要认识，不能落 unknown')
+        self.assertEqual(('om_recalled', 'oc_p', 'message_owner'), (recall['message_id'], recall['chat_id'], recall['recall_type']))
 
     def test_send_reply_react_and_history_go_to_the_gateway_without_spawning_lark_cli(self):
         e = Inst(self); b = e.b
@@ -529,8 +989,9 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertEqual('omt_1', calls[-1]['thread_id'])
             self.assertEqual([], spawned, '网关能用时发送、回复、表情和取历史一次都不起 lark-cli')
             real_lark(['im', '+messages-mget', '--message-ids', 'om_src', '--as', 'user', '--no-reactions'])
-            self.assertEqual(['send', 'reply', 'react', 'history'], [x['op'] for x in calls], '--as user 不折算进机器人身份的网关')
-            self.assertEqual(1, len(spawned), '--as user 照旧走 lark-cli')
+            self.assertEqual(['send', 'reply', 'react', 'history', 'messages_get'], [x['op'] for x in calls], '--as user 只先问网关内存，不折算机器人接口')
+            self.assertEqual(True, calls[-1].get('memory_only'))
+            self.assertEqual(1, len(spawned), '--as user 的内存命中不完整时照旧走 lark-cli')
         finally:
             b.feishu_gateway_call, b.channels.lark_cli = old_call, old_cli
 

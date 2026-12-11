@@ -260,6 +260,7 @@ def status_text(ev):
     p = tasks.quota_paused()
     if p: out.append(f"额度暂停中，{tasks.tzfmt('%m-%d %H:%M', p['until'])} 恢复，{br.BT}/quota{br.BT} 看能不能换人干")
     out.append(tasks.quota_text() or "额度：还没有数据（任务跑起来后才有）。")
+    if line := br.turn_timing_line(): out.append(line)
     w = tasks.rules_overrun()   # 主控是 agy 而守则太长：agy 会拒绝开工，别等它出事才发现
     eff = br.ctrl_effective()
     if not w and eff.get("ok") and (why := tasks.rules_fit(eff["runtime"].get("agent") or "")):   # 没显式指定、按缺省那家当主控的：同样先说

@@ -5,12 +5,12 @@ Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处�
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
         附件落盘问渠道对象（handle 取完前文后调 save_files，build_prompt 把取不到的说明接在附件那行后面）：这里不写渠道字面量，也不拼 lark-cli 的下载命令
 """
-import contextlib, hashlib, inspect, json, os, queue, re, shlex, subprocess, time, uuid
+import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, subprocess, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -149,7 +149,7 @@ def base_cmd(stream=False):
     # 它跑完会再出一个结果。只看最后一个结果的话，中间写给人的话就丢了（2026-11-22：三条任务回报没送到）。
     # 三种会话的系统提示（5.0）：这里是主控聊天和旁听，都是 kind="chat"（准则 + 总览 + 守则全文 + 常驻提示词）；成员和任务走 tasks.rules_for_task，别在这里传 kind="task"
     rules = tasks.rules_for()
-    return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"])
+    return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose", "--include-partial-messages"] if stream else ["--output-format", "json"])
 
 
 def _builtin_agent_name():
@@ -262,7 +262,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
         try: p.stdin.write(prompt)
         finally: p.stdin.close()
     except OSError: pass
-    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None}
+    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": ""}
     tail = []
     def flush():   # 留着的那句发出去
         h, st["held"] = st["held"], None
@@ -293,6 +293,16 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                 (br.kill_tree(p.pid, term_first=True) if term_first else p.kill()); p.wait(); flush()
                 raise br.AgentTrouble(feed.trouble)
             for o in objs:
+                if o.get("type") == "stream_event":
+                    if o.get("parent_tool_use_id"): continue   # 子代理的半截话不算主控要给这人的回复
+                    se = o.get("event") or {}
+                    if se.get("type") == "message_start": st["partial"] = ""
+                    elif se.get("type") == "content_block_delta":
+                        delta = se.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            st["partial"] += delta["text"]
+                            br.stream_progress(st["partial"])
+                    continue
                 if o.get("type") == "system" and o.get("subtype") == "init" and feed is None:
                     tasks.note_agent_model("claude", o.get("model"))
                 if o.get("type") == "rate_limit_event": tasks.quota_note(o.get("rate_limit_info"))
@@ -783,7 +793,12 @@ def handle(ev):
     br.TL.act = act
     if act and act["cancel"]: return br.turn_cancelled_end(ev, None, "撤回")
     stream = br.channels.of(ev).caps.typing == "stream"   # “在想”的做法问渠道的能力表：流式（企微）一轮必须有一条回复收尾，表情的撤掉就行
+    br.TL.turn_times = {"recv_at": ev.get("recv_at") or time.time()}
     rid = br.channels.of(ev).thinking_on(ev) if stream else br.react(ev["message_id"])
+    if not stream: br.turn_clock("react_at")
+    if ev.get("resumed"): br.close_prior_stream(ev)   # 续跑：先关掉重启前那张还开着的卡，再开新卡
+    make_stream = getattr(br.channels.of(ev), "stream_reply", None)
+    br.TL.reply_stream = make_stream(ev, in_thread) if callable(make_stream) else None
     sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
     try:
         if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
@@ -802,18 +817,22 @@ def handle(ev):
             if br.needs_attribution(ev): prompt += "\n\n" + tasks.tr("tree.need.service_line", owner=br.OWNER_NAME)   # 待归属的话走主控这一轮（约定 4.5 第 18 句）：提示末尾一行 [服务]
             result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
                                 on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), owner_text=ev.get("content") or "")
+            br.turn_clock("agent_end_at")
     except br.QuotaOut: result, stuck = None, True
     except br.Cancelled: result, cancelled = None, True
     except subprocess.TimeoutExpired:
+        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
         result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
     except Exception as e:
+        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
         br.log.exception("handle failed")
         result = br.internal_error(ev, "controller")
     if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
     cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
     if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
     if stuck:
+        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()   # 额度用完这轮不发了：开着的卡片也要关掉，不留半截话一直转
         if not stream: br.unreact(ev["message_id"], rid)
         if not ev.get("quota_told"):
             end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
@@ -826,11 +845,20 @@ def handle(ev):
         except br.QuotaOut: br.log.warning("redo skipped: quota out")
         except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
     if not stream: br.unreact(ev["message_id"], rid)
+    br.close_turn_stream()
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
+
+
+def close_turn_stream():
+    """一轮收尾：还开着的流式卡片关一次。不回、空结果、补发时额度被吞这些走不到 deliver 收尾的路径也盖到；对已关的是空操作。"""
+    rs = getattr(br.TL, "reply_stream", None)
+    br.TL.reply_stream = None
+    if rs is not None and getattr(rs, "started", False): rs.abort()
 
 
 def turn_cancelled_end(ev, rid, why, said=False):
     """被撤回、被 /cancel 中止的一轮收尾：不回复，收掉“思考中”，记成处理完。会话映射不动，下一条照常 --resume。"""
+    if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
     if br.channels.of(ev).caps.typing == "stream":   # 流式的“在想”（企微）停了会一直转，中止也要有一条回复收尾
         if not said: br.channels.of(ev).reply(ev, "（这一轮已中止，没有回复。）")
@@ -885,6 +913,42 @@ def run_ordered(ev, result, errs=None, notes=None, follow=True):
 def process(ev, result):
     """拆出回复里的标记并执行，返回要说的话。命令交来的记录严格按写下的顺序执行（5.3.1）。"""
     return run_ordered(ev, result)
+
+
+def turn_clock(mark):
+    """这一轮的一个计时点。第一次到的才算：补发、重试不盖掉首个可见回复。"""
+    t = getattr(br.TL, "turn_times", None)
+    if t is not None and mark not in t: t[mark] = time.time()
+
+
+def finish_turn_timing(key):
+    """一轮最终回复真的发出后记账：recv→表情、recv→首字、智能体结束→发出，毫秒。内存里留最近 20 轮。"""
+    t = getattr(br.TL, "turn_times", None)
+    if not t or t.get("done") or not t.get("agent_end_at") or not t.get("first_at") or not t.get("sent_at"): return
+    recv = t.get("recv_at") or t["first_at"]
+    row = {
+        "react": max(0, round((t.get("react_at", recv) - recv) * 1000)),
+        "first": max(0, round((t["first_at"] - recv) * 1000)),
+        "send": max(0, round((t["sent_at"] - t.get("send_start_at", t["agent_end_at"])) * 1000)),
+    }
+    t["done"] = True
+    with br.lock:
+        br.TURN_TIMES.append(row); del br.TURN_TIMES[:-20]
+    br.log.info("turn-ms %s recv_react=%d recv_first=%d agent_send=%d", key, row["react"], row["first"], row["send"])
+
+
+def turn_timing_line():
+    """/status 里的回复速度行：最近 20 轮三个计时各自的中位数。还没有完整一轮时是空串。"""
+    rows = list(br.TURN_TIMES[-20:])
+    if not rows: return ""
+    med = lambda k: round(statistics.median(x[k] for x in rows))
+    return tasks.tr("status.turn_times", n=len(rows), react=med("react"), first=med("first"), send=med("send"))
+
+
+def stream_progress(text):
+    """智能体流出的累积文本推给当前这一轮的流式回复；没有流式回复（别家智能体、网关不在、配置关掉）就什么都不做。"""
+    rs = getattr(br.TL, "reply_stream", None)
+    if rs and rs.push(text) and getattr(rs, "text", ""): br.turn_clock("first_at")
 
 
 def needs_attribution(ev):
@@ -1011,10 +1075,25 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
         if not sent and not ev.get("idem") and not ev.get("no_route") and br.channels.of(ev).caps.typing == "stream": result = "收到。"   # 流式的“在想”（企微）要有收尾
         else: return
     n = len(sent); sent.append(1)
-    if n and br.channels.of(ev).caps.typing == "stream":   # 流式“在想”的渠道（企微）第二条起改往会话发，不再引用回复
+    if getattr(br.TL, "turn_times", {}).get("agent_end_at"): br.turn_clock("send_start_at")   # “智能体结束→发出”只计发送本身：进发送块才打点，前面的拆命令、补发重写不算
+    rs = getattr(br.TL, "reply_stream", None) if n == 0 else None
+    if rs is not None: br.TL.reply_stream = None
+    if rs is not None and getattr(rs, "started", False):
+        out_id = rs.finish(result)
+        if out_id is False:
+            closed = rs.abort()
+            if closed and getattr(rs, "final_complete", False):
+                out_id = rs.message_id or True   # 最终全文已在卡片里，第三次关闭认到 already_closed：不能再整发一条
+            else:
+                out_id = br.reply(ev, result, in_thread, key=None)
+    elif n and br.channels.of(ev).caps.typing == "stream":   # 流式“在想”的渠道（企微）第二条起改往会话发，不再引用回复
         out_id = br.channels.of(ev).send(ev["chat_id"], result, key=f"x{n}")
     else:
         out_id = br.reply(ev, result, in_thread, key=f"x{n}" if n else None)
+    if out_id is not False:
+        br.turn_clock("first_at")
+        if getattr(br.TL, "turn_times", {}).get("agent_end_at"): br.turn_clock("sent_at")
+        br.finish_turn_timing(key)
     with br.lock: cur_s = br.sessions.get(key)
     if cur_s is not None and isinstance(out_id, str): br.mark_seen(cur_s, [out_id])
     if ev.get("ftask") and br.FT:
@@ -1125,6 +1204,7 @@ def should_handle(ev):
 
 
 def dispatch(ev):
+    ev = dict(ev, recv_at=time.time())
     if br.FAKE_ON and ev.get("sender_type") == "user" and ev.get("channel") != "fake":
         br.log.info("skip non-fake message in fake IM instance: %s", ev.get("message_id")); return
     if not br.should_handle(ev): return
@@ -1208,14 +1288,139 @@ def pend_mark(key, ev, done=False):
         br.save(br.PEND_FILE, br.pending)
 
 
+def _stream_orphan_key(message_id, reg):
+    """同一触发消息的旧卡没关成、新卡又开出来时，旧登记挪到旁边接着补关；主键位留给新卡。"""
+    suffix = reg.get("stream_id") or reg.get("card_id") or "old"
+    return f"{message_id}|stream:{suffix}"
+
+
+def stream_note(message_id, stream_id, app="", card_id=""):
+    """一张流式卡片开出：按触发消息编号登记。重启后续跑凭它找到旧卡先关掉；重启丢掉的只是登记，不挡新卡。
+    登记卡片实体 ID：网关也重启后进程内的流式 ID 已经没人认识，仍可拿 card_id 直接关卡片实体。"""
+    if not message_id or not stream_id: return
+    with br.lock:
+        cur = br.streams_open.get(message_id)
+        if cur and cur.get("stream_id") != stream_id:
+            br.streams_open.setdefault(_stream_orphan_key(message_id, cur), cur)   # 旧卡没关成也不能丢登记；和新卡并存，补扫只认同一条流
+        br.streams_open[message_id] = {"stream_id": stream_id, "app": app, "card_id": card_id, "boot": br.BOOT, "close_tries": 0}
+        while len(br.streams_open) > 200: br.streams_open.pop(next(iter(br.streams_open)))
+        br.save(br.STREAMS_FILE, br.streams_open)
+
+
+def stream_unnote(message_id, stream_id=""):
+    """卡片关掉了销登记。只销同一条流的：续跑的新卡已登记时，旧卡的迟到的关闭不顶掉它。"""
+    if not message_id: return
+    with br.lock:
+        cur = br.streams_open.get(message_id)
+        if cur and (not stream_id or cur.get("stream_id") == stream_id):
+            br.streams_open.pop(message_id, None)
+            br.save(br.STREAMS_FILE, br.streams_open)
+
+
+STREAM_CLOSE_MAX_TRIES = 3   # 一张旧卡最多试关几次；到顶销登记，不让坏登记永久占着
+
+
+def _same_stream_registration(cur, prior):
+    """补关落地前后登记可能已被新卡换掉：只按同一条流的 stream/card 对照，拿不到的不参与对照。"""
+    if not cur or not prior: return False
+    for k in ("stream_id", "card_id"):
+        if prior.get(k) and cur.get(k) != prior.get(k): return False
+    return bool(prior.get("stream_id") or prior.get("card_id"))
+
+
+def _stream_close_cmd(prior):
+    """旧卡的关闭命令：有卡片实体 ID 走按实体关闭（网关重启后也认）；老版本登记没有它，退回按流式 ID。"""
+    summary = tasks.tr("chat.stream_interrupted")
+    if prior.get("card_id"):
+        cmd = {"op": "stream_end_card", "card_id": prior.get("card_id"), "summary": summary}
+    else:
+        cmd = {"op": "stream_end", "stream_id": prior.get("stream_id"), "summary": summary}
+    if prior.get("app"): cmd["app"] = prior.get("app")
+    return cmd
+
+
+def _stream_close_tries(reg):
+    raw = reg.get("close_tries")
+    return raw if isinstance(raw, int) and raw >= 0 else 0
+
+
+def _close_stream_registration(key, prior):
+    """试关一条登记着的流式卡。成功了销登记；失败留登记下次再试，到上限放弃并销登记。返回这次关没关上。"""
+    tries = _stream_close_tries(prior)
+    if tries >= STREAM_CLOSE_MAX_TRIES:
+        with br.lock:
+            if _same_stream_registration(br.streams_open.get(key), prior):
+                br.streams_open.pop(key, None); br.save(br.STREAMS_FILE, br.streams_open)
+        br.log.warning("close prior stream %s gave up after %s tries", prior.get("stream_id") or prior.get("card_id"), tries)
+        return False
+    cmd = _stream_close_cmd(prior)
+    try:
+        ok, data, err = br.feishu_gateway_call(cmd, timeout=5)
+    except Exception as e:
+        ok, err = False, str(e)
+    if not ok: br.log.warning("close prior stream %s failed: %s", prior.get("stream_id") or prior.get("card_id"), (err or "")[:120])
+    with br.lock:
+        cur = br.streams_open.get(key)
+        if not _same_stream_registration(cur, prior): return bool(ok)   # 新卡已经占了位：这张旧卡的登记另有孤儿键，别动新卡
+        if ok:
+            br.streams_open.pop(key, None)
+        else:
+            cur["close_tries"] = tries + 1
+            if cur["close_tries"] >= STREAM_CLOSE_MAX_TRIES:
+                br.streams_open.pop(key, None)
+                br.log.warning("close prior stream %s gave up after %s tries", prior.get("stream_id") or prior.get("card_id"), cur["close_tries"])
+        br.save(br.STREAMS_FILE, br.streams_open)
+    return bool(ok)
+
+
+def close_prior_stream(ev):
+    """续跑的一轮开工前：上一次（重启前）那条流式卡片还登记着就先关掉，写“已中断，见下条”，再开新卡。
+    网关也重启过的话按卡片实体 ID 直接关；这次关不上登记留着，网关接上后再补，不挡这一轮。"""
+    mid = ev.get("message_id")
+    if not mid or (ev.get("channel") or br.channels.FEISHU) != br.channels.FEISHU: return
+    with br.lock:
+        cur = br.streams_open.get(mid)
+        prior = dict(cur) if cur else None
+    if prior: _close_stream_registration(mid, prior)
+
+
+def _stream_close_due(key, reg):
+    """网关接上后哪些登记要补关：上个进程留下的、被新卡挤成孤儿的，或这个进程已经关失败过一次的。当前进程正常开着的不动。"""
+    return bool("|stream:" in key or reg.get("boot") != br.BOOT or _stream_close_tries(reg) > 0)
+
+
+def retry_stream_closes():
+    """补关还登记着、该关没关掉的流式卡。网关长连接接上后叫一次；逐条走关闭的重试上限。"""
+    with br.lock: rows = [(k, dict(v)) for k, v in br.streams_open.items() if isinstance(v, dict) and _stream_close_due(k, v)]
+    for key, prior in rows:
+        try: _close_stream_registration(key, prior)
+        except Exception: br.log.exception("retry stream close failed")
+
+
+def kick_stream_close_retry():
+    """网关线程里不能同步等网关结果（结果也要它读）：补关扫描另起一个线程，同一时间只跑一个。"""
+    with br.lock:
+        if br.stream_close_scanning: return
+        br.stream_close_scanning = True
+    def scan():
+        try: br.retry_stream_closes()
+        finally:
+            with br.lock: br.stream_close_scanning = False
+    br.threading.Thread(target=scan, daemon=True).start()
+
+
 def pend_resume():
     """启动时：上次没处理完的重新排队。开了头的带上说明接着原会话做；重来过一次还没成的不再试，告诉发的人。"""
     for i, p in list(br.pending.items()):
         ev = p["ev"]
         if (time.time() - p["at"] > 6 * 3600 and not p.get("quota")) or p["tries"] >= 2:
+            try: br.close_prior_stream(ev)   # 放弃续跑的一轮也一样：旧卡不能留着一直转
+            except Exception: br.log.exception("close abandoned prior stream failed")
             with br.lock: br.pending.pop(i, None); br.save(br.PEND_FILE, br.pending)
             if p["tries"] >= 2:
                 try: br.reply(ev, "这条我处理到一半服务断了两次，没再接着试，请重新发一下。", br.in_topic(ev))
                 except Exception: br.log.exception("resume notice failed")
             continue
-        br.enqueue(p["key"], dict(ev, resumed=True) if p["started"] else ev)
+        ev = dict(ev, recv_at=time.time())   # 重启后重新排队都按重新开工计时：沿用重启前的收到时间会把停机时长记进“收到→首字”
+        if p["started"]: ev["resumed"] = True
+        br.enqueue(p["key"], ev)

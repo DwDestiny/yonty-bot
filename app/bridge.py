@@ -127,6 +127,7 @@ class Cancelled(Exception):
 ACTIVE = {}      # message_id -> {"chat","sender","cancel","p"}：正在跑的人发的一轮
 RECALLED = []    # 撤回过的消息 ID（撤回事件可能比消息先到）
 TL = threading.local()
+TURN_TIMES = []  # 最近完成的聊天轮次计时（内存里留最近 20 轮；/status 看中位数）
 
 def cancel_turn(a):
     """中止一轮：打标记，杀掉它的 claude 进程和所有后代。已经杀过或进程还没起都不报错。"""
@@ -266,6 +267,9 @@ CANCEL_RE = re.compile(r"^(/cancel|算了)\s*[。.!！]?$")
 # 人发的、还没处理完的消息记在盘上：服务重启（升级、崩溃）后接着原会话处理，不丢也不从头来
 PEND_FILE = os.path.join(STATE, "pending.json")
 pending = load(PEND_FILE, {})
+STREAMS_FILE = os.path.join(STATE, "streams.json")   # 开着的流式卡片：消息编号 -> 网关流式 ID、卡片实体 ID；服务重启后续跑凭它关旧卡
+streams_open = load(STREAMS_FILE, {})
+stream_close_scanning = False   # 网关接上后的补关扫描同一时间只跑一个
 STOPPING = threading.Event()
 
 

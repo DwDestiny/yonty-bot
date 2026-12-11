@@ -254,6 +254,13 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(settings[0].body.sequence, 3);
   assert.deepEqual(JSON.parse(settings[0].body.settings), { config: { streaming_mode: false, summary: { content: '你好，世界' } } });
 
+  gw.send({ id: 'stream-reply', op: 'stream_start', app: 'alpha', message_id: sentId, reply_in_thread: true, text: '' });
+  const replyStream = await gw.result('stream-reply');
+  assert.equal(replyStream.ok, true);
+  assert.ok(fake.apiLog.some((x) => x.method === 'POST' && x.path === `/open-apis/im/v1/messages/${sentId}/reply` && x.body.msg_type === 'interactive' && x.body.reply_in_thread === true), '流式卡片可以按原消息引用回复并进话题');
+  gw.send({ id: 'stream-reply-end', op: 'stream_end', app: 'alpha', stream_id: replyStream.data.stream_id });
+  await gw.result('stream-reply-end');
+
   gw.send({ id: 'hist-1', op: 'history', app: 'alpha', chat_id: 'oc_chat_1', n: 3 });
   const hist = await gw.result('hist-1');
   assert.equal(hist.data.source, 'memory');
@@ -286,6 +293,32 @@ test('一个进程收发多个应用：事件、命令、卡片应答、流式�
   assert.equal(capHist.data.items.length, 50);
   assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_1'), false);
   assert.equal(capHist.data.items.some((x) => x.message_id === 'om_cap_55'), true);
+  assert.equal(capHist.data.items[0].message_id, 'om_cap_55', '内存历史按接口同样的新到旧顺序返回');
+
+  gw.send({ id: 'mget-mem', op: 'messages_get', app: 'alpha', message_ids: 'om_cap_55' });
+  const mgetMem = await gw.result('mget-mem');
+  assert.equal(mgetMem.ok, true);
+  assert.equal(mgetMem.data.source, 'memory');
+  assert.equal(mgetMem.data.items[0].message_id, 'om_cap_55');
+  assert.equal(fake.apiLog.some((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages/om_cap_55'), false, '引用消息在内存里时不调单条接口');
+
+  gw.send({ id: 'hist-mem-only', op: 'history', app: 'alpha', chat_id: 'oc_cap', n: 50, memory_only: true });
+  const histMemOnly = await gw.result('hist-mem-only');
+  assert.equal(histMemOnly.data.source, 'memory');
+  assert.equal(histMemOnly.data.complete, true);
+  assert.equal(histMemOnly.data.items[0].message_id, 'om_cap_55');
+  const apiListsBefore = fake.apiLog.filter((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages').length;
+  gw.send({ id: 'hist-mem-only-short', op: 'history', app: 'alpha', chat_id: 'oc_missing', n: 2, memory_only: true });
+  const histMemOnlyShort = await gw.result('hist-mem-only-short');
+  assert.equal(histMemOnlyShort.data.source, 'memory');
+  assert.equal(histMemOnlyShort.data.complete, false);
+  assert.equal(fake.apiLog.filter((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages').length, apiListsBefore, 'memory_only 不完整时不回落机器人接口');
+  const missingGetsBefore = fake.apiLog.filter((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages/om_missing').length;
+  gw.send({ id: 'mget-mem-only-missing', op: 'messages_get', app: 'alpha', message_ids: 'om_missing', memory_only: true });
+  const mgetMissing = await gw.result('mget-mem-only-missing');
+  assert.equal(mgetMissing.data.complete, false);
+  assert.equal(mgetMissing.data.items.length, 0);
+  assert.equal(fake.apiLog.filter((x) => x.method === 'GET' && x.path === '/open-apis/im/v1/messages/om_missing').length, missingGetsBefore, 'messages_get memory_only 缺消息时不调单条接口');
 
   const tenantToken = `t-${alpha.app_id}`;
   fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
@@ -427,4 +460,190 @@ test('stdin 关掉以后网关自己退出', { timeout: 10000 }, async (t) => {
   gw.child.stdin.end();
   const [code] = await gw.waitExit();
   assert.equal(code, 0);
+});
+
+test('流式状态关闭即删：重复关闭幂等成功，未知卡片报错', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + 'a'.repeat(16)), app_secret: 'sec_alpha' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+
+  gw.send({ id: 'ss', op: 'stream_start', app: 'alpha', chat_id: 'oc_c', text: '' });
+  const started = await gw.result('ss');
+  const sid = started.data.stream_id;
+  gw.send({ id: 'sp', op: 'stream_push', app: 'alpha', stream_id: sid, content: '半' });
+  await gw.result('sp');
+  gw.send({ id: 'se', op: 'stream_end', app: 'alpha', stream_id: sid });
+  const ended = await gw.result('se');
+  assert.equal(ended.ok, true);
+
+  gw.send({ id: 'se2', op: 'stream_end', app: 'alpha', stream_id: sid });
+  const again = await gw.result('se2');
+  assert.equal(again.ok, true, '重复关闭幂等成功：调用方超时重试不该吃错');
+
+  const settingsBefore = fake.apiLog.filter((x) => x.method === 'PATCH' && x.path.endsWith('/settings')).length;
+  assert.equal(settingsBefore, 1, '重复关闭不再调接口');
+
+  gw.send({ id: 'sp2', op: 'stream_push', app: 'alpha', stream_id: sid, content: '关掉以后还推' });
+  const pushAfter = await gw.waitLine((x) => x.type === 'error' && x.id === 'sp2');
+  assert.ok(pushAfter.error.includes('未知流式卡片'), '关掉以后状态已删：再推报错而不是写到没人看的卡上');
+
+  gw.send({ id: 'se3', op: 'stream_end', app: 'alpha', stream_id: 'stream_不存在的' });
+  const missing = await gw.waitLine((x) => x.type === 'error' && x.id === 'se3');
+  assert.ok(missing.error.includes('未知流式卡片'), '没开过的卡片关闭照旧报错');
+});
+
+test('网关重启后不认识旧流：按 card_id 直接关卡片实体', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + '2'.repeat(16)), app_secret: 'sec_alpha_restart' };
+  let gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+
+  gw.send({ id: 'restart-stream-start', op: 'stream_start', app: 'alpha', chat_id: 'oc_restart', text: '' });
+  const started = await gw.result('restart-stream-start');
+  const cardId = started.data.card_id;
+  const streamId = started.data.stream_id;
+  gw.send({ id: 'restart-stream-push', op: 'stream_push', app: 'alpha', stream_id: streamId, content: '重启前推到一半的话' });
+  await gw.result('restart-stream-push');
+  const settingsBefore = fake.apiLog.filter((x) => x.method === 'PATCH' && x.path.endsWith('/settings')).length;
+  await gw.stop();
+
+  gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  await gw.waitLine((x) => x.type === 'ready', 5000, '重启后的 ready');
+  gw.send({ id: 'close-by-card', op: 'stream_end_card', app: 'alpha', card_id: cardId, summary: '已中断，见下条' });
+  const closed = await gw.result('close-by-card');
+  assert.equal(closed.ok, true, '新网关不认识旧 stream_id，也要能按 card_id 关旧卡');
+  const settings = fake.apiLog.filter((x) => x.method === 'PATCH' && x.path.endsWith('/settings'));
+  assert.equal(settings.length, settingsBefore + 1);
+  assert.deepEqual(JSON.parse(settings.at(-1).body.settings), { config: { streaming_mode: false, summary: { content: '已中断，见下条' } } });
+  assert.ok(settings.at(-1).path.includes(`/${cardId}/settings`));
+});
+
+test('撤回事件标 deleted：取前文跳过，接口路径对照', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + 'a'.repeat(16)), app_secret: 'sec_alpha' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 5000, 'ws_ready');
+
+  for (let i = 1; i <= 3; i += 1) {
+    fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+      sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+      message: {
+        message_id: `om_r_${i}`,
+        chat_id: 'oc_r',
+        chat_type: 'p2p',
+        message_type: 'text',
+        content: JSON.stringify({ text: `第${i}条` }),
+        create_time: String(1700000000000 + i),
+      },
+    }, alpha.app_id, `evt_r_${i}`));
+  }
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_r_3');
+
+  fake.sendEvent(alpha.app_id, eventV2('im.message.recalled_v1', {
+    message_id: 'om_r_2', chat_id: 'oc_r', recall_time: '1700000000100',
+  }, alpha.app_id, 'evt_recall_1'));
+  await gw.waitLine((x) => x.type === 'event' && x.event_type === 'im.message.recalled_v1', 5000, '撤回事件照常转发');
+
+  gw.send({ id: 'h1', op: 'history', app: 'alpha', chat_id: 'oc_r', n: 3 });
+  const hist = await gw.result('h1');
+  const ids = hist.data.items.map((x) => x.message_id);
+  assert.deepEqual(ids.sort(), ['om_r_1', 'om_r_3'], '撤回的那条不进前文');
+  assert.equal(hist.data.items.some((x) => x.deleted), false);
+});
+
+test('话题里撤回的消息也标 deleted，不进话题前文', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + '3'.repeat(16)), app_secret: 'sec_alpha_thread_recall' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 5000, 'ws_ready');
+
+  for (let i = 1; i <= 2; i += 1) {
+    fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+      sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+      message: {
+        message_id: `om_t${i}`,
+        chat_id: 'oc_topic_parent',
+        thread_id: 'omt_topic',
+        chat_type: 'group',
+        message_type: 'text',
+        content: JSON.stringify({ text: `话题第${i}条` }),
+        create_time: String(1700000000000 + i),
+      },
+    }, alpha.app_id, `evt_t_${i}`));
+  }
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_t2');
+
+  fake.sendEvent(alpha.app_id, eventV2('im.message.recalled_v1', {
+    message_id: 'om_t1', chat_id: 'oc_topic_parent', recall_time: '1700000000100', recall_type: 'message_owner',
+  }, alpha.app_id, 'evt_recall_thread'));
+  await gw.waitLine((x) => x.type === 'event' && x.event_type === 'im.message.recalled_v1', 5000, '话题撤回事件照常转发');
+
+  gw.send({ id: 'thread-history', op: 'history', app: 'alpha', chat_id: 'oc_topic_parent', thread_id: 'omt_topic', n: 2 });
+  const hist = await gw.result('thread-history');
+  assert.deepEqual(hist.data.items.map((x) => x.message_id), ['om_t2'], '撤回事件只带 chat_id 时也要找到话题容器里的那条');
+});
+
+test('群聊内存判不完整：memory_only 回落，私聊照旧完整', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + 'a'.repeat(16)), app_secret: 'sec_alpha' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 5000, 'ws_ready');
+
+  for (const [chat, chatType, tag] of [['oc_grp', 'group', 'g'], ['oc_p2p', 'p2p', 'p']]) {
+    for (let i = 1; i <= 3; i += 1) {
+      fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+        sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+        message: {
+          message_id: `om_${tag}_${i}`,
+          chat_id: chat,
+          chat_type: chatType,
+          message_type: 'text',
+          content: JSON.stringify({ text: `${tag}${i}` }),
+          create_time: String(1700000000000 + i),
+        },
+      }, alpha.app_id, `evt_${tag}_${i}`));
+    }
+  }
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_p_3');
+
+  gw.send({ id: 'hg', op: 'history', app: 'alpha', chat_id: 'oc_grp', n: 3, memory_only: true });
+  const grp = await gw.result('hg');
+  assert.equal(grp.data.complete, false, '群聊条数凑够也不算完整：read_as=user 要回落用户身份接口');
+  gw.send({ id: 'hp', op: 'history', app: 'alpha', chat_id: 'oc_p2p', n: 3, memory_only: true });
+  const p2p = await gw.result('hp');
+  assert.equal(p2p.data.complete, true, '私聊内存照旧完整');
 });
