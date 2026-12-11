@@ -500,7 +500,7 @@ def service_unfinished():
 def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, idem=None, owner_text="", interactive=True, grant=""):
     """跑一轮，返回回复；这一轮用命令交来的记录拼在回复后面，调用方交给管线执行。
     回复里还写着老写法的标记：退回一次改用命令；还写就去掉，回复末尾写明没办（3.27 起不执行写在文字里的标记）。"""
-    aud = ((f"{br.OWNER_NAME}{tasks.tr('grant.aud.private_suffix')}" if tasks.LANG == "zh" else tasks.tr("grant.aud.owner_private")) if owner and private
+    aud = (br.owner_private_aud() if owner and private
            else tasks.tr("grant.aud.coworker_private") if private else tasks.tr("grant.aud.group"))
     tok = None if key.startswith("amb:") else br.box_open(key, idem, bool(owner and private),   # 旁听只决定插不插话，不办事
                                                        aud, grant=grant)

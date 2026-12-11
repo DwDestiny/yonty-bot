@@ -9,7 +9,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
 
 
 def _box_file(idem):
@@ -213,7 +213,12 @@ def rec_layer(r):
 
 def owner_chain_write(key, svc, aud):
     """主人私聊链上的主控能不能写：只认这一轮启动时服务写进收件格的 svc 和 audience 证明；不查任何可被任务记录伪造的历史字段。"""
-    return bool(svc) and aud == f"{br.OWNER_NAME}私聊"
+    return bool(svc) and aud == br.owner_private_aud()
+
+
+def owner_private_aud():
+    """主人私聊那一轮写进收件格的 audience。run_claude 开格和 owner_chain_write 核对都用它，按实例语言写，两边永远一致。"""
+    return f"{br.OWNER_NAME}{tasks.tr('grant.aud.private_suffix')}" if tasks.LANG == "zh" else tasks.tr("grant.aud.owner_private")
 
 
 def box_now(pid, op, req):
