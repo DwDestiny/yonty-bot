@@ -1134,6 +1134,46 @@ class FeishuGatewayTest(unittest.TestCase):
         finally:
             b.tasks.agents._exe = real_exe
 
+    def gateway_ready_inst(self):
+        """依赖和凭据都齐、可用共享网关的假实例。"""
+        e = Inst(self)
+        state = e.inst / 'state'; state.mkdir(exist_ok=True)
+        (state / 'feishu-credentials.json').write_text(json.dumps({'app_id': 'cli_x', 'app_secret': 'sec_x'}))
+        A.fill_gateway_deps(e.inst)
+        return e
+
+    def test_gateway_unavailable_reason_order_and_credentials_path(self):
+        """gw-cred 第 1 条回归：原因按顺序给第一个；主应用没凭据时给出应在的路径，路径不含凭据内容。"""
+        e = self.gateway_ready_inst(); b = e.b
+        self.assertEqual(('', ''), b.feishu_gateway_unavailable_reason())
+        self.assertTrue(b.feishu_gateway_available())
+
+        (e.inst / 'state' / 'feishu-credentials.json').unlink()
+        key, detail = b.feishu_gateway_unavailable_reason()
+        self.assertEqual('no-credentials', key)
+        self.assertIn('feishu-credentials.json', detail)
+        self.assertNotIn('sec', detail, '细节里不许带凭据')
+        self.assertFalse(b.feishu_gateway_available())
+
+        (e.inst / 'state' / 'feishu-credentials.json').write_text(json.dumps({'app_id': 'cli_x', 'app_secret': 'sec_x'}))
+        victim = e.inst / 'channels' / 'feishu_gateway' / 'node_modules'
+        import shutil as sh
+        renamed = e.inst / 'channels' / 'feishu_gateway' / 'node_modules_away'
+        sh.move(str(victim), str(renamed))
+        self.assertEqual('files', b.feishu_gateway_unavailable_reason()[0], '凭据齐了但依赖不全：先报依赖')
+        sh.move(str(renamed), str(victim))
+
+        b.feishu_gw_fallback = True
+        self.assertEqual('fallback', b.feishu_gateway_unavailable_reason()[0], '急退降级排在依赖和凭据前面')
+        b.feishu_gw_fallback = False
+
+        old_transport = b.feishu_transport
+        b.feishu_transport = lambda: 'lark-cli'
+        try:
+            self.assertEqual('not-gateway', b.feishu_gateway_unavailable_reason()[0])
+        finally:
+            b.feishu_transport = old_transport
+
     def test_three_quick_gateway_exits_fall_back_to_lark_cli_and_tell_owner_once(self):
         """一分钟内连续 3 次急退：网关不再重起，换回旧的消息/卡片/菜单接收，主人只收一条说明。"""
         e = Inst(self); b = e.b

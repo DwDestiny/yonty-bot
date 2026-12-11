@@ -10,7 +10,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -153,14 +153,28 @@ def feishu_gateway_deps_complete(d):
     keys = [k for k in (lock.get("packages") or {}) if k.startswith("node_modules/")]
     return bool(keys) and all(os.path.isfile(os.path.join(d, k, "package.json")) for k in keys)
 
+def feishu_gateway_unavailable_reason():
+    """共享网关为什么用不了：按顺序给第一个原因。返回 (原因键, 细节)；能用返回 ("", "")。
+    细节是给人看的路径（凭据应在的路径、网关目录），不是凭据本身；transport 明写 lark-cli 也算一种原因，调用方按需要过滤。"""
+    if not br.FEISHU_ON or br.FAKE_ON: return "off", ""
+    if br.feishu_transport() != "gateway": return "not-gateway", ""
+    if getattr(br, "feishu_gw_fallback", False): return "fallback", ""
+    if not br.feishu_gateway_node(): return "no-node", ""
+    d = feishu_gateway_dir()
+    if not os.path.isfile(os.path.join(d, "gateway.mjs")) or not br.feishu_gateway_deps_complete(d): return "files", d
+    if not br.feishu_gateway_apps(log_errors=False):
+        entries = (br.CHANNELS.get(br.channels.FEISHU) or {}).get("apps")
+        first = entries[0] if isinstance(entries, list) and entries and isinstance(entries[0], dict) else {}
+        cred = str(first.get("credentials") or first.get("credentials_file") or os.path.join("state", br.channels.FEISHU + "-credentials.json"))
+        path = cred if os.path.isabs(cred) else os.path.join(br.ROOT, cred)
+        return "no-credentials", path
+    return "", ""
+
+
 def feishu_gateway_available():
     """这个实例现在能不能用共享网关。依赖没装上、node 太旧、凭据没配齐，或连续急退已经降级，都退回旧的 lark-cli 传输。"""
-    if getattr(br, "feishu_gw_fallback", False): return False
-    if not br.FEISHU_ON or br.FAKE_ON or br.feishu_transport() != "gateway": return False
-    d = feishu_gateway_dir()
-    return bool(br.feishu_gateway_node() and os.path.isfile(os.path.join(d, "gateway.mjs"))
-                and br.feishu_gateway_deps_complete(d)
-                and br.feishu_gateway_apps(log_errors=False))
+    return not br.feishu_gateway_unavailable_reason()[0]
+
 
 
 def feishu_gateway_running():
