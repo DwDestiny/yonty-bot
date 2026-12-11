@@ -214,6 +214,55 @@ class ChannelsTest(unittest.TestCase):
         end = ops[-1]
         self.assertEqual('st1', end['stream_id'])
 
+    def test_stream_uuid_is_fresh_per_open(self):
+        """第 1 条回归：每次开流式 uuid 都换新的。服务重启后续跑再开卡不用旧键，不会被飞书去重吞掉。"""
+        e = self.inst()
+        b = e.b
+        ops = self.use_stream_gateway(e)
+        ch = b.channels.get('feishu')
+        ev = e.ev('你好')
+        rs1 = ch.stream_reply(ev, False)
+        rs1.push('第一段')
+        rs2 = ch.stream_reply(ev, False)
+        rs2.push('第二段')
+        uuids = [x['uuid'] for x in ops if x['op'] == 'stream_start']
+        self.assertEqual(2, len(uuids))
+        self.assertNotEqual(uuids[0], uuids[1], '同一消息第二次开卡必须是新幂等键')
+        self.assertTrue(all(x.startswith('fcbs-') and len(x) <= 50 for x in uuids))
+
+    def test_stream_open_is_noted_and_unnoted_on_close(self):
+        """第 1 条回归：开卡登记、关-card 销登记，重启后续跑凭登记找旧卡。"""
+        e = self.inst()
+        b = e.b
+        self.use_stream_gateway(e)
+        ch = b.channels.get('feishu')
+        ev = e.ev('你好')
+        rs = ch.stream_reply(ev, False)
+        rs.push('半截话')
+        mid = ev.get('message_id')
+        self.assertIn(mid, b.streams_open, '开了卡要登记')
+        self.assertEqual('st1', b.streams_open[mid]['stream_id'])
+        rs.finish('完了')
+        self.assertNotIn(mid, b.streams_open, '关掉要销登记')
+
+    def test_resumed_turn_closes_prior_stream_first(self):
+        """第 1 条回归：续跑的一轮开工前先关掉重启前那张卡，写“已中断，见下条”。"""
+        e = self.inst()
+        b = e.b
+        ops = self.use_stream_gateway(e)
+        ev = e.ev('你好')
+        b.streams_open[ev['message_id']] = {'stream_id': 'st_old', 'app': ''}
+        br_ev = dict(ev, resumed=True, channel='feishu')
+        b.close_prior_stream(br_ev)
+        ends = [x for x in ops if x['op'] == 'stream_end']
+        self.assertEqual(1, len(ends))
+        self.assertEqual('st_old', ends[0]['stream_id'])
+        self.assertIn('中断', ends[0].get('summary') or '')
+        self.assertNotIn(ev['message_id'], b.streams_open, '关完旧卡销登记')
+        ops.clear()
+        b.close_prior_stream(br_ev)
+        self.assertEqual([], [x for x in ops if x['op'] == 'stream_end'], '没有登记时不动')
+
     def test_feishu_stream_falls_back_to_normal_reply_without_gateway(self):
         e = self.inst()
         b = e.b

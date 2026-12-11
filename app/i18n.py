@@ -443,6 +443,7 @@ TEXT = {
     },
     "chat.active": {"zh": "对话中", "en": "in conversation"},
     "chat.empty_acks": {"zh": "收到|好的|好|嗯|行", "en": "ok|okay|got it|received|sure"},
+    "chat.stream_interrupted": {"zh": "已中断，见下条", "en": "Interrupted; continued in the next message"},
     "chat.member_conversation": {"zh": "成员对话", "en": "member conversation"},
     "hold.chat_count": {"zh": "对话 {count} 个", "en": "{count} chat turns"},
     "tasks.delivery_head": {"zh": "交付任务", "en": "Delivery tasks"},

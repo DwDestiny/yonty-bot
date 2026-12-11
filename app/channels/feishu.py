@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import time
+import uuid
 
 from .base import Caps, Channel, question_text, im_cli
 
@@ -68,12 +69,14 @@ class FeishuCardStream:
     def _start(self):
         if self.started or self.failed: return not self.failed
         cmd = {"op": "stream_start", "message_id": self.msg.get("message_id"), "chat_id": self.msg.get("chat_id"),
-               "reply_in_thread": bool(self.in_thread), "text": "", "uuid": ("fcbs-" + (self.msg.get("message_id") or ""))[:50]}
+               "reply_in_thread": bool(self.in_thread), "text": "", "uuid": ("fcbs-" + (self.msg.get("message_id") or "") + "-" + uuid.uuid4().hex[:6])[:50]}
         ok, data = self._call(cmd, timeout=10)
         if not ok: return False
         self.started = True
         self.stream_id = data.get("stream_id") or ""
         self.message_id = data.get("message_id") or ""
+        note = getattr(self.host, "stream_note", None)   # 登记开着的卡：服务重启后续跑能找到旧卡先关掉
+        if callable(note) and self.stream_id: note(self.msg.get("message_id"), self.stream_id, self.msg.get("feishu_app") or "")
         return bool(self.stream_id)
 
     def push(self, text, force=False):
@@ -106,7 +109,8 @@ class FeishuCardStream:
         return [x for x in out if x] or [""]
 
     def finish(self, result):
-        """收尾成最终全文：文字规范化、@所有人和长度截断都走原来的 _text；超长按字节拆，后续部分按原回复路径续发。"""
+        """收尾成最终全文：文字规范化、@所有人和长度截断都走原来的 _text；超长按字节拆，后续部分按原回复路径续发。
+        全文已推进卡片但关流式超时：重试关一次，关上了就算发出——卡片里已是全文，不能再整发一条。"""
         if not self.started or self.failed or self.closed: return False
         final = self.channel._text(result or "")
         parts = self.parts(final)
@@ -114,6 +118,7 @@ class FeishuCardStream:
         ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=10)
         if not ok: return False
         self.closed = True
+        self._unnote()
         for n, part in enumerate(parts[1:], 1):
             if self.host.reply(self.msg, part, self.in_thread, key=f"stream{n}") is False: return False
         return self.message_id or True
@@ -123,6 +128,11 @@ class FeishuCardStream:
         if self.started and not self.closed:
             ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=5)
             self.closed = bool(ok)
+            if self.closed: self._unnote()
+
+    def _unnote(self):
+        note = getattr(self.host, "stream_unnote", None)
+        if callable(note): note(self.msg.get("message_id"), self.stream_id)
 
 
 class FeishuChannel(Channel):
