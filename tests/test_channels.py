@@ -263,6 +263,23 @@ class ChannelsTest(unittest.TestCase):
         b.close_prior_stream(br_ev)
         self.assertEqual([], [x for x in ops if x['op'] == 'stream_end'], '没有登记时不动')
 
+    def test_silent_result_closes_stream_card(self):
+        """第 3 条回归：结果按规定不发（[不回] 被剥成空）时，开过的流式卡片也要关掉，不留半截话一直转。"""
+        e = self.inst()
+        b = e.b
+        chunks = ['半截话先推进卡片']
+        (e.bin / 'claude').write_text(self.stream_claude_script('[不回]', chunks), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        ops = self.use_stream_gateway(e)
+        before = len([x for x in e.sent if x[0] == 'reply'])
+        b.dispatch(e.ev('你好'))
+        e.drain()
+        kinds = [x['op'] for x in ops]
+        self.assertIn('stream_start', kinds)
+        self.assertIn('stream_end', kinds, '不回的一轮卡片也要关一次')
+        self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '不回就是什么都不发')
+
     def test_feishu_stream_falls_back_to_normal_reply_without_gateway(self):
         e = self.inst()
         b = e.b

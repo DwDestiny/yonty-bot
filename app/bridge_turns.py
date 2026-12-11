@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -832,6 +832,7 @@ def handle(ev):
     cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
     if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
     if stuck:
+        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()   # 额度用完这轮不发了：开着的卡片也要关掉，不留半截话一直转
         if not stream: br.unreact(ev["message_id"], rid)
         if not ev.get("quota_told"):
             end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
@@ -844,8 +845,15 @@ def handle(ev):
         except br.QuotaOut: br.log.warning("redo skipped: quota out")
         except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
     if not stream: br.unreact(ev["message_id"], rid)
-    br.TL.reply_stream = None
+    close_turn_stream()
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
+
+
+def close_turn_stream():
+    """一轮收尾：还开着的流式卡片关一次。不回、空结果、补发时额度被吞这些走不到 deliver 收尾的路径也盖到；对已关的是空操作。"""
+    rs = getattr(br.TL, "reply_stream", None)
+    br.TL.reply_stream = None
+    if rs is not None and getattr(rs, "started", False): rs.abort()
 
 
 def turn_cancelled_end(ev, rid, why, said=False):
