@@ -552,8 +552,8 @@ def docs_oneliner(path):
 def skill_list():
     """成员和任务会话带的产品说明清单：主题名 + 一句话，正文用 tasks.py docs 读。函数本身不截断；600 字节上限由 tests.test_projects 的门禁检查，新增主题靠 MASTER_ONLY 和一句话长度守住。没有 docs-agent 就是空串。"""
     d = os.path.join(ROOT, "docs-agent")
-    master_only = set(members.MASTER_ONLY) | {i18n.PACK_TOPIC}
-    names = [n for n in members.topics(_me()) if n not in master_only]   # 主控专用的细则不进成员和任务的清单（清单有 600 字节的上限）
+    master_only = set(members.MASTER_ONLY)
+    names = [n for n in members.topics(_me()) if n not in master_only and not n.startswith("recipes/")]   # 主控专用的细则和菜谱不进成员和任务的清单（清单有 600 字节的上限）
     if not names: return ""
     rows = []
     for n in names:
@@ -3972,7 +3972,6 @@ def op_cli(name, argv):
     except SystemExit: return out(False, "参数不对", ops.usage(name))
     req = {k: v for k in list(o["args"]) + ["text"] if (v := getattr(a, k.replace("-", "_"), None)) is not None}
     if o.get("stdin") and "text" not in req:
-        if name == "pack": setattr(sys.stdin, "_yb_char_cap", 64 * 1024)
         req["text"] = stdin_text()
     err = ops.check(name, req)
     if err: return out(False, err, ops.usage(name))

@@ -16,7 +16,7 @@ Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约
   - 跨行拆开的字面量；用 %、.format、"".join、变量拼出来的 "members"、"display"；转成 bytes、反转、编码以后再当键
   - 把成员表转存到别的文件再读，或经 JSON 来回一趟；exec、importlib 动态取模块；函数指针中转（g = M.get; g(tk, x)）
   - 语法树只看同一个函数里和它外层的直接赋值：a = b = …、三元、在容器里转一手、当参数传进另一个函数再回来，都不追
-  - 入口段（members.py 两行标记之间）里的代码不查：那里本来就要下标成员表。别的字典碰巧也有 members 这个键（飞书任务、模式包），
+  - 入口段（members.py 两行标记之间）里的代码不查：那里本来就要下标成员表。别的字典碰巧也有 members 这个键（飞书任务），
     所以 .get("members") 只认得出历的：连着调用写的、load 的结果存进变量的；来历认不出的（参数、飞书任务的对象）不查
   - 标记要完好：两行标记被注掉，入口段的代码就按入口外查，会报一片；少了一行标记，守标记的那条测试先红。标记被人挪到别的位置，靠人审
 
@@ -367,7 +367,6 @@ REF_EXCEPTIONS = (
     ("app/team.py", 'keep = {"lead": lead,', "项目状态文件里的主负责人：lead 是成员的键（lead_of 给的）"),
     ("app/members.py", 'ch["parent"] = par', "par 是换模型时算出来的上级的键"),
     ("app/members.py", 'x["parent"] = name', "name 是迁移时这个成员的键"),
-    ("app/pack.py", 'if project.get("lead"): pargs["member"] = project.get("lead")', "包里项目的主负责人：从包里的项目原样读（包内按键写）"),
     # 下面是成员的键，只是静态看不出来（变量、参数）：登记在案，只许减
     ("app/actions.py", 'tk.fsio.append(_lp(tk), ', "权限请求的主体 subject：who() 给的成员键，参数传进来"),
     ("app/actions.py", 'xs.append({"id": aid, "n', "权限请求的主体 subject：who() 给的成员键，参数传进来"),
@@ -385,7 +384,6 @@ REF_EXCEPTIONS = (
     ("app/members.py", '**({"creator": dict(crea', "caller 是挂触发器的成员的键，to_member 是它认过的上级的键"),
     ("app/members.py", 'return tk.update(t["id"], member=m', "mn 是临时成员的键"),
     ("app/members.py", 'if owner: tk.update(t["i', "owner 是升级时按定时任务建的成员的键"),
-    ("app/pack.py", 'base = {"member": key, "', "包里成员的键（key）；同一个字典的 name 是包清单里的键"),
     ("app/perms.py", 'kw = dict(subject=subjec', "权限请求的主体 subject：成员的键，参数传进来"),
     ("app/perms.py", 'd["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300], "lines": [str(v', "权限请求的主体 subject：成员的键，参数传进来"),
     ("app/scheduler.py", 'if key: sc.update(key=ke', "key_member 是挂触发器的成员的键"),
@@ -400,8 +398,6 @@ REF_EXCEPTIONS = (
     ("app/grants.py", 'xs.append({"id": gid, "paths": real, "why": why, "ttl": ttl, "by": sender.get("ref"), "to": to,', "读私密申请发给谁去批（叫醒对象：任务编号或会话），不是成员的引用"),
     ("app/perms.py", '"lines": [str(x)[:2000] for x in lines][:30], "exec": exec_,', "权限请求超时挂起、补批时叫醒的对象（任务编号或会话），不是成员的引用"),
     ("app/members.py", 'perms=_perms_of(tk, {"to": req.get("to") or "主控"}, m.get("template") or "执行")) or m', "只是把命令里的 --to 交给 _perms_of，存下去的是 ref_key 换好的键"),
-    ("app/pack.py", '"to": perm.get("to") or L.owner,', "模式包里成员权限的收件人：从包里的权限原样读，默认是包词表里的“主人”"),
-    ("app/pack.py", '"to": tg.get("to") or member_to.get(tg.get("member"), L.owner),', "模式包里触发器的收件人：从包里的触发器原样读，默认按键查表或包词表里的“主人”"),
 )
 
 

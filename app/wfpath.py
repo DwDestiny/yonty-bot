@@ -2,7 +2,7 @@
 
 Input:  实例目录、config.json 的 private.paths 和 credential_paths、正则驱动的护栏配置、工作流设置里写的原始值
 Output: 私密路径规则和配置正则校验结果；工作流正文和逐级打开确认过的路径，或不能用的原因；dir_fd 安全打开、原子写和安全删除助手
-Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py、pack.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
+Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
         判断包括软链接/硬链接和私密/凭据/系统目录；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
 """
@@ -291,7 +291,7 @@ def forbidden(p, inst, cfg):
 
 
 class TreeForbid:
-    """目录制品（SkillHub 来源、模式包）的禁区：wfpath 的凭据/私密/系统目录，加实例目录及其上级；家目录本身也不许当制品根。
+    """目录制品（SkillHub 来源）的禁区：wfpath 的凭据/私密/系统目录，加实例目录及其上级；家目录本身也不许当制品根。
     判断只认打开后的 fd：每一级都必须拿到真实路径（fd_path：读 /proc/self/fd 并和 inode 核对，拿不到一律拒绝），最后一级按 (st_dev, st_ino) 和真实路径判；
     调用方写什么样拼法都不参与判断。
     路径不存在时另走 missing_why：按规范化后的路径前缀和已打开的最近一级祖先目录的真实身份判，在禁区的先报禁区，不报不存在。"""
@@ -416,7 +416,7 @@ def workflow_forbidden(where, why):
 
 
 def zone_why(fb, fd, where):
-    """已经打开的目录 fd 本身是不是整个子树都在禁区里的地方（系统目录、凭据路径、私密路径、实例运行态；模式包和 SkillHub 另加实例目录自己）。
+    """已经打开的目录 fd 本身是不是整个子树都在禁区里的地方（系统目录、凭据路径、私密路径、实例运行态；SkillHub 另加实例目录自己）。
     先按 (st_dev, st_ino) 查禁区的身份表，再按它的真实路径查；身份和真实路径拿不到一律拒绝。返回原因；不在禁区是空串。"""
     try: st = os.fstat(fd)
     except OSError as e: raise fb.cannot_confirm(where, e.strerror or type(e).__name__) from None
@@ -802,7 +802,7 @@ def _open_one(fd, part, flags, stack, missing, forbid=None, whole=""):
 
 
 def open_secure_path(raw, inst, cfg, missing, final_dir, forbid=None, workflow_style=False):
-    """工作流/SkillHub/模式包入口的唯一判法：从根目录逐级安全打开，用打开后的 fd 真实身份判禁区；哪一级不存在，按规范化后的路径前缀和最近一级已打开祖先的真实身份判。
+    """工作流/SkillHub 入口的唯一判法：从根目录逐级安全打开，用打开后的 fd 真实身份判禁区；哪一级不存在，按规范化后的路径前缀和最近一级已打开祖先的真实身份判。
     相对路径按实例目录拼；调用方传绝对路径时原样用。返回（最后一级句柄, 逐级确认过的路径, 禁区判官）。"""
     fb = forbid or _Forbid(inst, cfg or {})
     p = _absolute(str(raw or ""), inst)

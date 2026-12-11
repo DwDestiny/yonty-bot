@@ -244,7 +244,7 @@
   - 工作流读取：`wfpath` 从根目录起逐级 `os.open(..., O_NOFOLLOW, dir_fd=...)`，正文和 `fstat` 用同一个文件句柄；硬链接、非普通文件、超过 256KB、实例运行态和配置、私密、凭据、系统目录都拒。保存项目 `workflow` 时按真实路径校验并保存，`projects.json` 损坏或 `workflow` 形状不对失败关闭；单个路径读不了只按读不了处理，并在 `/status` 给真实路径改法。
   - 触发器稳定键：`app/keyed.py` 规范化内容指纹，`trigger --key` 同键幂等更新，保留编号、已跑次数、失败计数和启停状态；待批权限请求内容不可变，换内容作废旧请求另发新编号。候选和请求在同一临界区落盘，指纹比较把字符串按 Unicode NFC 归一，整数和它的浮点写法视为相同。
   - 上手和展示：第一次主人私聊由服务发固定欢迎并记 `state/owner-welcome.json`；`/projects init` 一步建成员并指定项目主负责人，`/help` 分组。`app/present.py` 统一状态词、实例时区时间、时长、路径短写和批准、拒绝命令的拼法，定时任务和触发器回执按主人视角写。
-  - SkillHub 和模式包：`app/skillhub.py` 登记项目 skill、按哈希校验完整性，任务工作树只放 `.claude/skills/<名字>` 软链接并把精确路径写进 git exclude。`app/pack.py` 实现 yonty.pack/v1 的逐级 `O_NOFOLLOW` 安全读取、校验、答案解析和带 digest 的只读启用计划。
+  - SkillHub：`app/skillhub.py` 登记项目 skill、按哈希校验完整性，任务工作树只放 `.claude/skills/<名字>` 软链接并把精确路径写进 git exclude。
   - 双语和文案闸门：实例配置 `language` 只许 `zh` / `en`，`app/i18n.py` 集中双语文案和协议词别名；`tests/test_i18n_static.py` 用 `tests/i18n_baseline.json` 卡住 `app/` 中文字面量，只许减少。
   - 状态和程序路径棘轮：`tests/test_state_atomic_ratchet.py` 把实例状态写入口收敛到 fsio 和 wfpath，自己开写句柄、临时名、锁和带 `timeout` 的子进程逐处登记、只许减；`tests/test_exec_path_ratchet.py` 登记按 PATH 找程序的存量，新代码只走 `agents._exe()` 返回的真实路径。
   - 测试基准和 CI：`tests/bases.py` 的 `previous_release_ref` 从 HEAD 往回选最近且不指向 HEAD 的 `v<版本>` tag，退回和兼容测试不再把 `origin/main` 当上一版。`scripts/ci/split_tests.py` 按 `test-durations.txt` 估时自动算片数：目标 120 秒、上限 150 秒、新文件每条按 5 秒，超重单文件独占一片，`matrix`、`run`、`ci-ok` 读同一次输出。

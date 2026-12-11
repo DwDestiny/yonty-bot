@@ -112,6 +112,15 @@ class MemberTest(Base):
         other = dict(self.ctx, project='别的项目', by='别的项目 的负责人')
         self.assertIn('只能建自己项目', self.cmd('member', other, do='add', name='Max', repo=self.repo, intro='x', objective='y')[1])
 
+    def test_line_failure_and_perm_sections_are_separate_sentences(self):
+        """回执分段：线没开成这句自己结束，“权限：”不粘在它尾巴上。"""
+        self.add('Max', line='X运营')
+        ok, msg = self.cmd('member', do='add', name='Min', repo=self.repo, intro='x', objective='y', line='X运营', mcp='gmail', why='要读邮件')
+        self.assertTrue(ok, msg)
+        self.assertIn('线没开成：', msg)
+        seg, _, _rest = msg.partition('权限：')
+        self.assertTrue(seg.rstrip().endswith('。'), f'线没开成这句要自己成句：{seg!r}')
+
     def test_retire_refuses_while_busy(self):
         self.add('Max', line='L1')
         self.e.task(member='Max', thing='L1', status='running')
@@ -1112,6 +1121,109 @@ class TriggerTest(Base):
         self.assertFalse(cur.get('pending_update'))
         self.assertFalse((cur.get('creator') or {}).get('owner'), '成员链提交的待批更新，批准后也不能借主人身份')
 
+    def schedule_scope(self, sc, candidate=False):
+        if candidate:
+            scope = sc['pending_update']['candidate'].get('scope')
+            if isinstance(scope, dict): return scope
+        path = sc.get('scope') if isinstance(sc.get('scope'), str) else ''
+        path = path or os.path.join(self.t._mod('scheduler').DIR, str(sc['id']), 'scope.json')
+        return json.loads(Path(path).read_text(encoding='utf-8'))
+
+    def fire_scope_refresh(self, ref):
+        """模拟一次开火：scheduler 在开工那一刻按成员当下有效权限现算范围写回 scope.json。"""
+        sch = self.t._mod('scheduler')
+        sc = sch.by_ref(ref)
+        sch.refresh_at_fire(self.me, sc)
+        return self.schedule_scope(sch.by_ref(ref))
+
+    def add_keyed_schedule(self, member='Max', key='recipe.scope', verify=''):
+        sch = self.t._mod('scheduler')
+        ctx = dict(self.ctx)
+        kw = dict(do='add', member=member, when='每 30 分钟', session='新开', key=key, text='看一遍')
+        if verify: kw['verify'] = verify
+        ok, msg = self.cmd('trigger', ctx, **kw)
+        self.assertTrue(ok, msg)
+        return sch.by_ref(ctx['_receipt']['ref'])
+
+    def approve_next_member_perm(self):
+        aid = self.M.pending_ids(self.me)[-1]
+        out = self.M.approve(self.me, aid)
+        self.assertIn('批了', out)
+        return aid
+
+    def test_owner_approval_recomputes_schedule_trigger_scope(self):
+        """主人后来批 MCP：这个成员名下在用的定时触发器范围当场重算；别的成员的触发器不动。"""
+        self.add('Max', line='运营'); self.add('Min', line='运营')
+        sc = self.add_keyed_schedule('Max', 'recipe.max')
+        other = self.add_keyed_schedule('Min', 'recipe.min')
+        self.assertEqual(self.schedule_scope(sc).get('mcp'), [])
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail', why='要读邮件')
+        self.assertTrue(ok, msg)
+        self.approve_next_member_perm()
+        self.assertEqual(self.schedule_scope(sc).get('mcp'), [], '批准本身不改 scope.json：范围在每次开火那一刻现算')
+        self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), ['gmail'], '批准后下一次触发带上')
+        self.assertEqual(self.fire_scope_refresh(other['ref']).get('mcp'), [], '别的成员的触发器不变')
+
+    def test_parent_delegation_recomputes_schedule_trigger_scope(self):
+        """上级已获批的范围直接下放给下级时，也同样重算下级名下在用的定时触发器。"""
+        self.add('Parent', line='运营')
+        ok, msg = self.cmd('member', do='set', name='Parent', mcp='gmail', why='上级先获批')
+        self.assertTrue(ok, msg); self.approve_next_member_perm()
+        self.add('Kid', parent='Parent', line='运营')
+        sc = self.add_keyed_schedule('Kid', 'recipe.kid')
+        self.assertEqual(self.schedule_scope(sc).get('mcp'), [])
+        ok, msg = self.cmd('member', do='set', name='Kid', mcp='gmail', why='下级也要读邮件')
+        self.assertTrue(ok, msg); self.assertIn('下放', msg)
+        self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), ['gmail'], '下放后下一次触发带上')
+
+    def test_approval_recomputes_pending_keyed_update_scope_too(self):
+        """带键定时更新还在等主人批时，候选内容里的范围也跟着换：后批的更新不把旧的空范围写回去。"""
+        self.add('Max', line='运营')
+        sc = self.add_keyed_schedule('Max', 'recipe.pending')
+        ctx = dict(self.ctx, caller='Max')
+        ok, msg = self.cmd('trigger', ctx, do='add', member='Max', when='每 30 分钟', session='新开', key='recipe.pending', text='新任务', verify='echo ok')
+        self.assertTrue(ok, msg)
+        cur = self.t._mod('scheduler').by_ref(sc['ref'])
+        self.assertTrue(cur.get('pending_update'), '夹具：候选更新还没等批')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail', why='要读邮件')
+        self.assertTrue(ok, msg); self.approve_next_member_perm()
+        cur = self.t._mod('scheduler').by_ref(sc['ref'])
+        self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), ['gmail'], '开火那一刻按成员当下有效权限现算')
+        self.assertEqual(self.schedule_scope(cur, candidate=True).get('mcp'), [], '候选里写的是登记时的快照，开火现算不看它')
+
+    def test_approval_of_outside_read_path_recomputes_schedule_trigger_scope(self):
+        """项目外的读权限后来才批也一样：重算后范围里多出这条路径，别的项和投递目标还是触发器原来定下的。"""
+        self.add('Max', line='运营')
+        sc = self.add_keyed_schedule('Max', 'recipe.read')
+        before = self.schedule_scope(sc)
+        self.assertNotIn(os.path.realpath(self.shared), before.get('read'))
+        ok, msg = self.cmd('member', do='set', name='Max', read=self.shared, why='要看对照材料')
+        self.assertTrue(ok, msg); self.approve_next_member_perm()
+        after = self.fire_scope_refresh(sc['ref'])
+        self.assertIn(os.path.realpath(self.shared), after.get('read'))
+        self.assertEqual(after.get('to'), before.get('to'), '投递目标不是权限，不跟着变')
+        self.assertEqual({k: v for k, v in after.items() if k != 'read'}, {k: v for k, v in before.items() if k != 'read'})
+
+    def test_scope_refresh_keeps_pending_candidates_own_recipient(self):
+        """待批的候选更新自己定了别的投递目标时，重算只换它的权限，目标照候选自己定的留。"""
+        self.add('Max', line='运营'); self.add('Min', line='运营')
+        sc = self.add_keyed_schedule('Max', 'recipe.candto')
+        sch = self.t._mod('scheduler')
+        cur = sch.by_ref(sc['ref'])
+        cand = json.loads(json.dumps(cur, ensure_ascii=False))
+        cand['to'] = self.t.members.ref_text(self.me, 'Min')
+        cand['scope'] = dict(self.schedule_scope(cur), to=cand['to'])
+        cur['pending_update'] = {'spec': {}, 'candidate': cand, 'by': 'Max', 'at': 0, 'perm': '', 'fp': '', 'gen': 0, 'fields': ['verify']}
+        sch.save(cur)
+        self.assertNotEqual(cand['to'], cur.get('to'), '夹具：候选的投递目标要和在用的那条不同')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail', why='要读邮件')
+        self.assertTrue(ok, msg); self.approve_next_member_perm()
+        cur = sch.by_ref(sc['ref'])
+        self.assertEqual(self.schedule_scope(cur, candidate=True).get('to'), cand['to'], '候选整个不被批准动作碰')
+        after = self.fire_scope_refresh(sc['ref'])
+        self.assertEqual(after.get('mcp'), ['gmail'])
+        self.assertEqual(after.get('to'), sc.get('to'), '开火现算不动投递目标：它不是权限')
+
     def test_keyed_update_perm_text_short_writes_read_paths(self):
         """keyed 定时更新审批的读范围同样走短写：发给主人的审批文字不露机器内的绝对路径。"""
         self.add('Max', read=self.shared, line='运营')
@@ -1130,6 +1242,87 @@ class TriggerTest(Base):
         self.assertNotEqual(short, raw, '夹具：这个路径在实例里要能短写')
         self.assertIn(short, text)
         self.assertNotIn(raw, text)
+
+    def test_fire_time_scope_shrinks_when_member_perms_narrow(self):
+        """成员收窄权限（已获批的范围里直接返回，不走批准）后：下一次触发开工那一刻现算，旧范围里的项不再带上。"""
+        self.add('Max', line='运营')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail x', why='先要两个')
+        self.assertTrue(ok, msg); self.approve_next_member_perm()
+        sc = self.add_keyed_schedule('Max', 'recipe.narrow')
+        self.assertEqual(sorted(self.fire_scope_refresh(sc['ref']).get('mcp')), ['gmail', 'x'], '夹具：两个都带')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail', why='收窄成只要 gmail')
+        self.assertTrue(ok, msg)
+        after = self.fire_scope_refresh(sc['ref'])
+        self.assertEqual(after.get('mcp'), ['gmail'], '收窄后下一次触发没有 x 了')
+
+    def owner_msg(self, text):
+        """主人发消息的入口：斜杠命令经 perm_command 进服务。"""
+        return self.b.perm_command(self.e.ev(text, sender=OWNER), text, True)
+
+    def test_owner_revokes_approved_member_perm_via_perms_message(self):
+        """主人发消息入口走全程：/allow 批给成员的 MCP 在 /perms 里看得见、/perms revoke 认得它，收回后下一次定时真没有；别的成员不受影响。"""
+        self.add('Max', line='运营'); self.add('Min', line='运营')
+        sc = self.add_keyed_schedule('Max', 'recipe.rvown')
+        other = self.add_keyed_schedule('Min', 'recipe.rvoth')
+        for name in ('Max', 'Min'):
+            ok, msg = self.cmd('member', do='set', name=name, mcp='gmail', why='要读邮件')
+            self.assertTrue(ok, msg)
+        for name in ('Max', 'Min'):
+            pid = self.pending_member_pid(name)
+            self.owner_msg(f'/allow {pid}')
+        self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), ['gmail'], '夹具：批准后下一次触发带上')
+        listing = self.owner_msg('/perms')
+        self.assertIn('Max', listing); self.assertIn('gmail', listing)
+        self.assertIn('撤了', self.owner_msg('/perms revoke Max 1'))
+        self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), [], '收回后下一次触发真没有')
+        self.assertEqual(self.fire_scope_refresh(other['ref']).get('mcp'), ['gmail'], '别的成员不受影响')
+        self.assertEqual(self.M.approved_items(self.me, 'Max'), [], '成员档案里这项已批也收掉了')
+
+    def test_owner_chain_clears_member_perm_kind_with_clear_word(self):
+        """主控（主人私聊链）member --do set --mcp 无 把这一类清空：不再回“没写要改什么”，下一次定时真没有。"""
+        self.add('Max', line='运营')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail', why='要读邮件')
+        self.assertTrue(ok, msg); self.approve_next_member_perm()
+        sc = self.add_keyed_schedule('Max', 'recipe.clr')
+        self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), ['gmail'], '夹具')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='无', why='不用读了')
+        self.assertTrue(ok, msg); self.assertNotIn('没写要改什么', msg)
+        self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), [], '清空后下一次触发真没有')
+
+    def test_member_self_set_only_narrows(self):
+        """普通成员只能收窄自己的权限：收窄成子集可以，加宽、动别的字段、改投递目标都拒绝。"""
+        self.add('Max', line='运营')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail x', why='先要两个')
+        self.assertTrue(ok, msg); self.approve_next_member_perm()
+        c2 = dict(self.ctx, caller='Max')
+        ok, msg = self.cmd('member', c2, do='set', name='Max', mcp='gmail', why='收窄')
+        self.assertTrue(ok, msg)
+        self.assertFalse(self.cmd('member', c2, do='set', name='Max', mcp='gmail y', why='加宽')[0])
+        self.assertFalse(self.cmd('member', c2, do='set', name='Max', intro='换介绍')[0])
+        self.assertFalse(self.cmd('member', c2, do='set', name='Max', mcp='gmail', to='Min')[0])
+
+    def test_fire_time_scope_empty_when_member_perms_revoked(self):
+        """成员权限整项撤掉：下一次触发开工那一刻现算，MCP 一个都不带。"""
+        self.add('Max', line='运营')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail', why='要读邮件')
+        self.assertTrue(ok, msg); self.approve_next_member_perm()
+        sc = self.add_keyed_schedule('Max', 'recipe.revoke')
+        self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), ['gmail'], '夹具')
+        m = self.M.get(self.me, 'Max')
+        self.M.patch(self.me, 'Max', perms=dict(m.get('perms') or {}, mcp=[]))
+        self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), [], '撤销整项后下一次触发没有')
+
+    def test_fire_time_scope_never_exceeds_current_effective(self):
+        """scope.json 里被写进了超出成员当下有效权限的项（旧范围残留、手改）：开火现算不放宽，一律按当下有效权限重写。"""
+        self.add('Max', line='运营')
+        sc = self.add_keyed_schedule('Max', 'recipe.nowiden')
+        sch = self.t._mod('scheduler')
+        path = os.path.join(sch.DIR, str(sc['id']), 'scope.json')
+        stale = self.schedule_scope(sc)
+        stale['mcp'] = ['gmail', 'x']   # 成员从没批过 x：残留或手改都不能生效
+        Path(path).write_text(json.dumps(stale, ensure_ascii=False), encoding='utf-8')
+        after = self.fire_scope_refresh(sc['ref'])
+        self.assertEqual(after.get('mcp'), [], '越出当下有效权限的一律不放宽')
 
     def test_stop_paused_trigger_is_idempotent_and_keeps_pause(self):
         """暂停着的触发器再 stop 回 ok，但状态、暂停原因和暂停信息不被覆写成停用。"""

@@ -226,7 +226,6 @@ def box_now(pid, op, req):
                "watch": f"盯着的工作只在{br.OWNER_NAME}私聊里由主控挂。",
                "hook": f"外部事件来源和公网入口只在{br.OWNER_NAME}私聊里由主控配。",
                "persona": f"常驻提示词只在{br.OWNER_NAME}私聊里由主控交。",
-               "pack": tasks.tr("pack.owner_only", owner=br.OWNER_NAME),
                "attach": tasks.tr("attach.refused"),   # 没核出来是哪一轮（终端、任务会话、脱离了会话的进程）：不给
                "sched": "认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。",
                **{x: f"认不出是哪一轮：tasks.py {x} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。" for x in ("member", "line", "trigger", "project")}}.get(op, "认不出是哪一轮")
@@ -276,9 +275,6 @@ def box_now(pid, op, req):
         if op == "skillhub":
             ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud), "caller": ""}
             return {"wire": tasks.skillhub.wire(tasks._me(), {k: v for k, v in req.items() if k != "op"}, ctx)}
-        if op == "pack":   # 模式包第 4 步：只读校验/计划；回执本身就是一行 JSON，别再包一层。身份判法和 project --do set 同一个函数
-            if not br.owner_chain_write(key, svc, aud): return {"err": tasks.tr("pack.owner_only", owner=br.OWNER_NAME)}
-            return {"wire": tasks._mod("pack").command(tasks._me(), {k: v for k, v in req.items() if k != "op"})}
         if op in ("member", "line", "trigger", "project"):   # 4.0：成员、线、触发器；5.0：项目的主负责人。主人私聊这条链上的主控能改，别处只能看
             ch = br.channels.owner_default()
             ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud),
