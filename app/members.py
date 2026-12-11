@@ -479,6 +479,16 @@ def _taken_msg(tk, hit, name):
 def taken(tk, name, me=None): return _taken(load(tk)["members"], name, me) is not None
 
 
+def feishu_default_app_name(tk):
+    """主控使用的飞书应用名：配置 default_app；没写时有 main 用 main，否则第一个。绑定成员时这个应用始终拒绝。"""
+    fs = ((tk.CFG.get("channels") or {}).get("feishu") or {})
+    entries = fs.get("apps")
+    if entries is None: entries = [{"name": "main"}]
+    if isinstance(entries, dict): entries = [entries]
+    names = [str(x.get("name") or ("main" if i == 0 else f"app{i + 1}")) for i, x in enumerate(entries if isinstance(entries, list) else []) if isinstance(x, dict)]
+    return str(fs.get("default_app") or ("main" if "main" in names else (names[0] if names else "main")))
+
+
 def feishu_app_names(tk):
     """配置里交给共享网关的飞书应用名。没写 apps 时照网关的缺省：只有 main。"""
     fs = ((tk.CFG.get("channels") or {}).get("feishu") or {})
@@ -511,6 +521,7 @@ def _feishu_app_change(tk, req, m, ctx, ch):
     if app in CLEAR_WORDS_PROTOCOL_ALIASES:
         ch["feishu_app"] = ""
         return ""
+    if app == "main" or app == feishu_default_app_name(tk): return tk.tr("members.feishu_app_main", app=app)
     if app not in feishu_app_names(tk): return tk.tr("members.feishu_app_unknown", app=app, apps="、".join(feishu_app_names(tk)))
     hit = next((x for x in live(tk) if x["name"] != (m or {}).get("name") and feishu_app_of(tk, x) == app), None)
     if hit: return tk.tr("members.feishu_app_taken", app=app, member=display(hit))
