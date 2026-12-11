@@ -17,10 +17,10 @@
 {"shop": {"lead": "=成员键", "repo": "/abs/shop", "repos": ["/abs/shop", "/abs/shop-admin"], "aliases": ["shop-admin"], "workflow": "可选", "accept_agent": "可选"}}
 ```
 
-- `repos` 是这个项目的全部仓库，第一个是主仓库；`repo` 是给旧版看的镜像，永远等于 `repos[0]`。没有 `repos` 就是旧形状，等于 `[repo]`。
+- `repos` 是这个项目的全部仓库，第一个是主仓库；`repo` 是给旧版看的镜像，永远等于 `repos[0]`。没有 `repos` 就是旧形状：仓库清单读取等于 `[repo]`，但它不是显式归属，不盖任务历史和配置别名。
 - `aliases` 是并进来的项目的旧短名。被并掉、撤掉的项目**直接删条目，没有墓碑、没有 status**。
 - 任务、定时、盯着的工作记录里的 project 和编号**永不改写**，“shop-admin#7”永远能查能回。
-- “这件活现在归哪个项目”另算：先按任务的仓库在谁的 `repos` 里，再按 project 名在谁的 `aliases` 里，都没有就是它自己的 project。
+- “这件活现在归哪个项目”另算：先按任务的仓库在谁的显式 `repos` 归属里，再按 project 名在谁的 `aliases` 里，都没有就是它自己的 project。
 
 ## 3. 冲突不失败关闭
 
@@ -31,7 +31,7 @@
 
 ## 4. 读的入口（members.py，已实现）
 
-- `container_of_repo(tk, repo)`：仓库归哪个项目，没登记空串。
+- `container_of_repo(tk, repo)`：仓库归哪个项目（只认写了 `repos` 的显式归属），没登记空串。
 - `container_of_name(tk, name)`：短名（含旧短名）归到哪个项目，别名赢，都不是是它自己。
 - `container_of_task(tk, t)`：先仓库后别名再记录自身。
 - `active_projects(tk)`：有条目的就是活的。
@@ -51,7 +51,7 @@
 |---|---|
 | 停工（hold_project、/stop、/resume） | 先归别名再停容器；停的是容器全部仓库的活，held 键是容器名 |
 | team.held 各核对点（排队、额度、催办、停滞、/tasks、待办） | 一律 project_held / container_of_task |
-| 找负责人（lead_of） | 短名先过别名；仓库对账本来就看 entry_repos |
+| 找负责人（lead_of） | 短名先过别名；仓库对账走同一张归属表 |
 | 看板 team.board | 展示按容器归组；方案、笔记按原始名汇总 |
 | 复盘 retro“按项目” | report 加 cont 参数，调用处传 container_of_task |
 | 飞书任务分组段 | section 按容器 |
