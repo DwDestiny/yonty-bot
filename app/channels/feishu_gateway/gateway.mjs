@@ -9,6 +9,7 @@ import * as lark from '@larksuiteoapi/node-sdk';
 
 const EVENT_TYPES = [
   'im.message.receive_v1',
+  'im.message.recalled_v1',
   'card.action.trigger',
   'application.bot.menu_v6',
   'task.task.update_user_access_v2',
@@ -132,6 +133,20 @@ function memoryHistory(appName, chatId) {
   return histories.get(historyKey(appName, chatId)) || [];
 }
 
+function markRecalled(appName, data) {
+  // 撤回事件：内存里那条标 deleted，取前文和引用时跳过（接口路径本来就跳过 deleted；内存不标的话那条一直带正文进智能体）
+  const mid = data?.message_id || data?.message?.message_id || '';
+  if (!mid) return;
+  const chatId = data?.chat_id || data?.message?.chat_id || '';
+  const rows = [];
+  if (chatId) rows.push(memoryHistory(appName, chatId));
+  else for (const [key, list] of histories.entries()) if (key.startsWith(`${appName}:`)) rows.push(list);
+  for (const list of rows) {
+    const hit = list.find((x) => x.message_id === mid);
+    if (hit) { hit.deleted = true; return; }
+  }
+}
+
 function memoryMessage(appName, messageId) {
   for (const [key, list] of histories.entries()) {
     if (!key.startsWith(`${appName}:`)) continue;
@@ -227,6 +242,7 @@ function makeEventDispatcher(app) {
   const handles = {};
   for (const eventType of EVENT_TYPES) {
     handles[eventType] = async (data) => {
+      if (eventType === 'im.message.recalled_v1') markRecalled(app.name, data);
       rememberIncoming(app.name, eventType, data);
       const line = {
         type: 'event',
@@ -468,8 +484,10 @@ async function streamEnd(cmd) {
 async function history(app, cmd) {
   const n = Math.min(Math.max(Number(cmd.n || 50), 1), 50);
   const local = memoryHistory(app.name, cmd.thread_id || cmd.chat_id);
-  if (cmd.memory_only) return { source: 'memory', items: local.slice(-n).reverse(), complete: local.length >= n };
-  if (local.length >= n) return { source: 'memory', items: local.slice(-n).reverse() };
+  // 完整按覆盖行数算（撤回的那行也算见证过），行内的 deleted 在切片后剔除：撤回的不再进前文
+  const slice = local.slice(-n).filter((x) => !x.deleted);
+  if (cmd.memory_only) return { source: 'memory', items: slice.reverse(), complete: local.length >= n };
+  if (local.length >= n) return { source: 'memory', items: slice.reverse() };
   const containerType = cmd.thread_id ? 'thread' : 'chat';
   const containerId = cmd.thread_id || cmd.chat_id;
   const res = ensureOk(await app.client.im.v1.message.list({

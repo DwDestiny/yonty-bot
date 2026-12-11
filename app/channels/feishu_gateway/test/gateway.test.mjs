@@ -498,3 +498,42 @@ test('流式状态关闭即删：重复关闭幂等成功，未知卡片报错',
   const missing = await gw.waitLine((x) => x.type === 'error' && x.id === 'se3');
   assert.ok(missing.error.includes('未知流式卡片'), '没开过的卡片关闭照旧报错');
 });
+
+test('撤回事件标 deleted：取前文跳过，接口路径对照', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + 'a'.repeat(16)), app_secret: 'sec_alpha' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+
+  for (let i = 1; i <= 3; i += 1) {
+    fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+      sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+      message: {
+        message_id: `om_r_${i}`,
+        chat_id: 'oc_r',
+        chat_type: 'p2p',
+        message_type: 'text',
+        content: JSON.stringify({ text: `第${i}条` }),
+        create_time: String(1700000000000 + i),
+      },
+    }, alpha.app_id, `evt_r_${i}`));
+  }
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_r_3');
+
+  fake.sendEvent(alpha.app_id, eventV2('im.message.recalled_v1', {
+    message_id: 'om_r_2', chat_id: 'oc_r', recall_time: '1700000000100',
+  }, alpha.app_id, 'evt_recall_1'));
+  await gw.waitLine((x) => x.type === 'event' && x.event_type === 'im.message.recalled_v1', 5000, '撤回事件照常转发');
+
+  gw.send({ id: 'h1', op: 'history', app: 'alpha', chat_id: 'oc_r', n: 3 });
+  const hist = await gw.result('h1');
+  const ids = hist.data.items.map((x) => x.message_id);
+  assert.deepEqual(ids.sort(), ['om_r_1', 'om_r_3'], '撤回的那条不进前文');
+  assert.equal(hist.data.items.some((x) => x.deleted), false);
+});
