@@ -235,7 +235,7 @@ SCHED_FIELDS = {"repo": "仓库", "when": "时间表", "name": "名字", "title"
 
 
 inflight = 0   # 正在跑的聊天类会话数：/upgrade 重启前等它归零。闲置等着的常驻进程不算（它没在跑一轮）
-CHAT_KEEPALIVE_MIN = int(CFG.get("chat_keepalive_min", 15) or 0)   # 主控私聊的常驻进程闲置几分钟收掉（bridge_keep）；0 是不留常驻进程
+CHAT_KEEPALIVE_MIN = tasks.keepalive_min(CFG)   # 主控私聊的常驻进程闲置几分钟收掉（bridge_keep）；0 是不留常驻进程，写错了按缺省 15 用（不让服务起不来）
 KEEPS = {}   # 主控私聊的常驻进程：会话键 -> KeepProc（bridge_keep）
 keep_banned = [0.0]   # 到这个时刻之前不起常驻进程：刚认出一个不认流式输入的程序
 

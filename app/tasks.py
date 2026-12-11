@@ -1127,7 +1127,7 @@ def _norm_policy(mp):
     return out
 
 def _policy_problems(cfg):
-    """tasks.model_policy、tasks.auto_assign 的形状错误，一条一个 (配置键, 文案键, 参数)；空列表是没问题。只看传进来的这份配置，不读盘。"""
+    """tasks.model_policy、tasks.auto_assign 的形状错误和顶上的 chat_keepalive_min，一条一个 (配置键, 文案键, 参数)；空列表是没问题。只看传进来的这份配置，不读盘。"""
     t = cfg.get("tasks") if isinstance(cfg, dict) else None
     t = t if isinstance(t, dict) else {}
     models = [str(m).lower() for m in t["models"]] if isinstance(t.get("models"), list) and t["models"] else ["haiku", "sonnet", "opus"]
@@ -1200,6 +1200,8 @@ def _policy_problems(cfg):
             if "risk_above" in aa and not _is_num(aa["risk_above"], low=0, high=1): bad(K + ".risk_above", "number", want="rate", got=aa["risk_above"])
             if "infra_stop" in aa and not _is_num(aa["infra_stop"], low=1, integer=True): bad(K + ".infra_stop", "number", want="int1", got=aa["infra_stop"])
             if "lead" in aa and aa["lead"] != "builtin": bad(K + ".lead", "enum", allowed="builtin", got=aa["lead"])
+    x = cfg.get("chat_keepalive_min") if isinstance(cfg, dict) else None
+    if not keepalive_ok(x): bad("chat_keepalive_min", "number", want="int0", got=x)   # 写错了按缺省走（keepalive_min），不让服务起不来
     return out
 
 def policy_problem_lines(cfg, lang=None):
@@ -1207,6 +1209,21 @@ def policy_problem_lines(cfg, lang=None):
     lang = lang or LANG
     return [i18n.tr(lang, "policy.line", cfgkey=key, error=i18n.tr(lang, "policy.err." + ident, **{k: i18n.tr(lang, "policy.want." + v) if k == "want" else v for k, v in kw.items()}))
             for key, ident, kw in _policy_problems(cfg)]
+
+KEEPALIVE_MIN = 15   # 主人和主控私聊的常驻进程闲置几分钟收掉（chat_keepalive_min）的缺省值
+
+
+def keepalive_ok(x):
+    """chat_keepalive_min 写得对不对：不小于 0 的数字（0 是不留常驻进程）；写 null 当不留，和原来一样，不算写错。"""
+    return x is None or _is_num(x, low=0)
+
+
+def keepalive_min(cfg):
+    """chat_keepalive_min 生效的分钟数（bridge.CHAT_KEEPALIVE_MIN）：写错了（字符串、负数、列表、布尔、NaN、无穷大）按缺省 15，不让服务起不来；
+    /status 和启动体检同别的写错的配置报一行（_policy_problems）。"""
+    x = cfg.get("chat_keepalive_min", KEEPALIVE_MIN)
+    return KEEPALIVE_MIN if not keepalive_ok(x) else int(x or 0)
+
 
 def _effective_policy(t):
     """生效的模型策略：tasks.model_policy 没写、或有一处形状不对，整段用缺省；写了就盖在缺省上，没写的项还是缺省。模型别名先统一小写（_norm_policy）；下划线开头的键是注释，不带上。"""

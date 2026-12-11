@@ -407,6 +407,18 @@ class ChatKeepTest(InstBase):
         self.assertEqual(2, len(self.replies())); self.assertNotEqual(first, self.turns()[-1]['pid'])
         self.assertEqual([self.KEY], list(b.KEEPS), '下一条冷起的那个留着')
 
+    def test_wrong_chat_keepalive_min_does_not_stop_the_service_from_starting(self):
+        """chat_keepalive_min 写错（字符串、负数、列表、布尔、nan）：服务照样起，按默认 15 用；
+        /status 报一行、启动日志记一条，同别的写错的配置（config_problem_lines）。写得对的照写的用：0 是不留，没写是 15。"""
+        for bad in ('abc', -5, [15], True, float('nan')):
+            with self.subTest(bad=bad):
+                e = A.Inst(self, cfg_patch=lambda c, v=bad: c.update(chat_keepalive_min=v))
+                self.assertEqual(15, e.b.CHAT_KEEPALIVE_MIN, '写错了按默认 15 用')
+                self.assertTrue(any('chat_keepalive_min' in x and str(bad) in x for x in e.b.config_problem_lines()), '/status 和启动日志共用的那几行里有它')
+        km = self.b.tasks.keepalive_min
+        self.assertEqual((0, 7, 2, 15, 0), (km({'chat_keepalive_min': 0}), km({'chat_keepalive_min': 7}), km({'chat_keepalive_min': 2.5}), km({}), km({'chat_keepalive_min': None})))
+        self.assertEqual([], [x for x in self.b.config_problem_lines() if 'chat_keepalive_min' in x], '样例配置没写错')
+
 
 if __name__ == '__main__':
     unittest.main()
