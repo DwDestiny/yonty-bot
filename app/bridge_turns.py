@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -795,59 +795,69 @@ def handle(ev):
     if act and act["cancel"]: return br.turn_cancelled_end(ev, None, "撤回")
     stream = br.channels.of(ev).caps.typing == "stream"   # “在想”的做法问渠道的能力表：流式（企微）一轮必须有一条回复收尾，表情的撤掉就行
     br.TL.turn_times = {"recv_at": ev.get("recv_at") or time.time()}
-    rid = br.channels.of(ev).thinking_on(ev) if stream else br.react(ev["message_id"])
-    if not stream: br.turn_clock("react_at")
-    if ev.get("resumed"): br.close_prior_stream(ev)   # 续跑：先关掉重启前那张还开着的卡，再开新卡
-    make_stream = getattr(br.channels.of(ev), "stream_reply", None)
-    br.TL.reply_stream = make_stream(ev, in_thread) if callable(make_stream) else None
+    rid = br.channels.of(ev).thinking_on(ev) if stream else br.react_bg(ev["message_id"])   # 表情在后台线程里发，不等它返回
+    br.TL.react_call = None if stream else rid
     sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
     try:
-        if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
-        with br.sem:
-            owner = br.is_owner(ev)
-            s = br.get_session(key)
-            ctx, quoted = br.fetch_context(ev, s)
-            try: br.channels.of(ev).save_files(ev, quoted)   # 触发消息自己的附件、它回复的那一条的：落盘做法问渠道对象，取不到不影响这一轮
-            except Exception: br.log.exception("save files failed")
-            br.mark_seen(s, [m.get("message_id") for m in ctx] + [ev["message_id"], (quoted or {}).get("message_id")],
-                      int(ev.get("create_time", "0")) / 1000 or time.time())
-            br.log.info("context %s: %d msgs%s", key, len(ctx), " +quoted" if quoted else "")
-            prompt = br.build_prompt(ev, name, ctx, quoted)
-            if ev.get("resumed"): prompt += "\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）"
-            prompt = br.with_board(s, prompt, None, owner and ev.get("chat_type") == "p2p")   # 5.0：看板和成员往来的抄送接在末尾，主控只看不用回
-            if br.needs_attribution(ev): prompt += "\n\n" + tasks.tr("tree.need.service_line", owner=br.OWNER_NAME)   # 待归属的话走主控这一轮（约定 4.5 第 18 句）：提示末尾一行 [服务]
-            result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
-                                on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), owner_text=ev.get("content") or "")
-            br.turn_clock("agent_end_at")
-    except br.QuotaOut: result, stuck = None, True
-    except br.Cancelled: result, cancelled = None, True
-    except subprocess.TimeoutExpired:
-        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
-        with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
-        result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
-    except Exception as e:
-        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
-        br.log.exception("handle failed")
-        result = br.internal_error(ev, "controller")
-    if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
-    cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
-    if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
-    if stuck:
-        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()   # 额度用完这轮不发了：开着的卡片也要关掉，不留半截话一直转
-        if not stream: br.unreact(ev["message_id"], rid)
-        if not ev.get("quota_told"):
-            end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
-            br.reply(ev, "Claude 额度用完了" + (f"，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
+        if ev.get("resumed"): br.close_prior_stream(ev)   # 续跑：先关掉重启前那张还开着的卡，再开新卡
+        make_stream = getattr(br.channels.of(ev), "stream_reply", None)
+        br.TL.reply_stream = make_stream(ev, in_thread) if callable(make_stream) else None
+        try:
+            if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
+            with br.sem:
+                owner = br.is_owner(ev)
+                s = br.get_session(key)
+                ctx, quoted = br.fetch_context(ev, s)
+                try: br.channels.of(ev).save_files(ev, quoted)   # 触发消息自己的附件、它回复的那一条的：落盘做法问渠道对象，取不到不影响这一轮
+                except Exception: br.log.exception("save files failed")
+                br.mark_seen(s, [m.get("message_id") for m in ctx] + [ev["message_id"], (quoted or {}).get("message_id")],
+                          int(ev.get("create_time", "0")) / 1000 or time.time())
+                br.log.info("context %s: %d msgs%s", key, len(ctx), " +quoted" if quoted else "")
+                prompt = br.build_prompt(ev, name, ctx, quoted)
+                if ev.get("resumed"): prompt += "\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）"
+                prompt = br.with_board(s, prompt, None, owner and ev.get("chat_type") == "p2p")   # 5.0：看板和成员往来的抄送接在末尾，主控只看不用回
+                if br.needs_attribution(ev): prompt += "\n\n" + tasks.tr("tree.need.service_line", owner=br.OWNER_NAME)   # 待归属的话走主控这一轮（约定 4.5 第 18 句）：提示末尾一行 [服务]
+                result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
+                                    on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), owner_text=ev.get("content") or "")
+                br.turn_clock("agent_end_at")
+        except br.QuotaOut: result, stuck = None, True
+        except br.Cancelled: result, cancelled = None, True
+        except subprocess.TimeoutExpired:
+            if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
+            with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+            result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
+        except Exception as e:
+            if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
+            br.log.exception("handle failed")
+            result = br.internal_error(ev, "controller")
+        if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
+        cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
+        if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
+        if stuck:
+            if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()   # 额度用完这轮不发了：开着的卡片也要关掉，不留半截话一直转
+            if not stream: br.react_off(ev["message_id"], rid)
+            if not ev.get("quota_told"):
+                end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
+                br.reply(ev, "Claude 额度用完了" + (f"，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
+            br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
+            raise br.QuotaOut()
+        if result or (not sent and not ev.get("proj") and not ev.get("no_route")):
+            redo = None if ev.get("proj") else lambda note: br.run_claude(key, br.get_session(key), note, br.is_owner(ev), br.is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
+            try: br.deliver(ev, key, result, in_thread, sent, redo)
+            except br.QuotaOut: br.log.warning("redo skipped: quota out")
+            except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
+        br.close_turn_stream()
         br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
-        raise br.QuotaOut()
-    if result or (not sent and not ev.get("proj") and not ev.get("no_route")):
-        redo = None if ev.get("proj") else lambda note: br.run_claude(key, br.get_session(key), note, br.is_owner(ev), br.is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
-        try: br.deliver(ev, key, result, in_thread, sent, redo)
-        except br.QuotaOut: br.log.warning("redo skipped: quota out")
-        except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
-    if not stream: br.unreact(ev["message_id"], rid)
-    br.close_turn_stream()
-    br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
+    finally:
+        br.TL.react_call = None
+        if not stream: br.react_off(ev["message_id"], rid)   # 这一轮到此都要撤表情：上面每条路都撤过了这里是空操作；异常冒出去、续跑也走到这里，不留表情
+
+
+def react_off(mid, rid):
+    """撤这一轮的“在想”。后台发的表情（ReactCall）先等它的请求返回、记下“收到→表情”，再撤；流式渠道没撤过就不动。"""
+    if isinstance(rid, br.ReactCall):
+        rid.wait(); br.turn_clock("react_at", rid.at); rid.off()
+    elif rid: br.unreact(mid, rid)
 
 
 def close_turn_stream():
@@ -863,7 +873,7 @@ def turn_cancelled_end(ev, rid, why, said=False):
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
     if br.channels.of(ev).caps.typing == "stream":   # 流式的“在想”（企微）停了会一直转，中止也要有一条回复收尾
         if not said: br.channels.of(ev).reply(ev, "（这一轮已中止，没有回复。）")
-    elif rid: br.unreact(ev["message_id"], rid)
+    elif rid: br.react_off(ev["message_id"], rid)
     tasks.decide("聊天中止", session=br.session_key(ev), why=f"{why}：{ev.get('message_id')}")
     return None
 
@@ -916,16 +926,18 @@ def process(ev, result):
     return run_ordered(ev, result)
 
 
-def turn_clock(mark):
-    """这一轮的一个计时点。第一次到的才算：补发、重试不盖掉首个可见回复。"""
+def turn_clock(mark, at=None):
+    """这一轮的一个计时点。第一次到的才算：补发、重试不盖掉首个可见回复。at 是别处记下的时刻（表情请求是在后台线程里返回的）。"""
     t = getattr(br.TL, "turn_times", None)
-    if t is not None and mark not in t: t[mark] = time.time()
+    if t is not None and mark not in t: t[mark] = at or time.time()
 
 
 def finish_turn_timing(key):
     """一轮最终回复真的发出后记账：recv→表情、recv→首字、智能体结束→发出，毫秒。内存里留最近 20 轮。"""
     t = getattr(br.TL, "turn_times", None)
     if not t or t.get("done") or not t.get("agent_end_at") or not t.get("first_at") or not t.get("sent_at"): return
+    h = getattr(br.TL, "react_call", None)
+    if h is not None: h.wait(); br.turn_clock("react_at", h.at)   # 表情在后台发：它还没返回就等到返回，这一段计的是请求真回来的时刻
     recv = t.get("recv_at") or t["first_at"]
     row = {
         "react": max(0, round((t.get("react_at", recv) - recv) * 1000)),

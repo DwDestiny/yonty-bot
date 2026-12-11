@@ -106,6 +106,79 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(['react', 'context', 'agent'], order[:3], '表情先于取上下文和起智能体')
         self.assertLess(time.monotonic() - start, 0.3, '假传输下从收消息到表情请求在 0.3 秒内')
 
+    def reaction_turn(self, gate, **evkw):
+        """一个表情请求卡在半路的一轮：react 一进来就等 gate 放行。返回 (实例, 顺序记录, 事件, 这一轮的线程, 冒出这一轮的异常)。"""
+        e = self.inst()
+        b, order, out = e.b, [], {}
+        entered = threading.Event()
+        def react(mid):
+            order.append(('app', b.feishu_app_current())); entered.set(); gate.wait(5); order.append('react-back'); return 'rx-bg'
+        def unreact(mid, rid, app=None): order.append(('unreact', mid, rid, app))
+        b.react, b.unreact = react, unreact
+        def fetch(ev, s): order.append('context'); return [], None
+        b.fetch_context = fetch
+        ev = e.ev('你好'); ev.update(evkw)
+        def turn():
+            try: b.handle(ev)
+            except Exception as x: out['err'] = x
+        th = threading.Thread(target=turn)
+        th.start(); self.addCleanup(th.join, 5); self.addCleanup(gate.set)
+        self.assertTrue(entered.wait(2), '表情请求交出去了')
+        return e, order, ev, th, out
+
+    def wait_order(self, order, mark):
+        end = time.monotonic() + 2
+        while mark not in order and time.monotonic() < end: time.sleep(0.01)
+        return mark in order
+
+    def test_processing_reaction_request_does_not_block_context_or_agent(self):
+        """表情请求在后台线程里发：取前文、起智能体不等它回来；撤表情等它的结果，撤的就是它给的那个表情。"""
+        gate = threading.Event()
+        e, order, ev, th, out = self.reaction_turn(gate)
+        e.b.run_claude = lambda *a, **k: (order.append('agent'), '回话')[-1]
+        self.assertTrue(self.wait_order(order, 'agent'), '表情请求还没回来，前文和智能体已经在跑了')
+        self.assertNotIn('react-back', order)
+        gate.set(); th.join(5)
+        self.assertEqual({}, out)
+        self.assertEqual(['context', 'agent', 'react-back'], [x for x in order if isinstance(x, str)], '表情请求回来之前前文和智能体已经跑过了')
+        self.assertEqual([('unreact', ev['message_id'], 'rx-bg', '')], [x for x in order if isinstance(x, tuple) and x[0] == 'unreact'], '等到结果才撤，撤的是这一次的表情，只撤一次')
+
+    def test_processing_reaction_time_is_when_the_request_came_back(self):
+        """“收到→表情”记的是请求真回来的时刻：表情比智能体还慢时，这一轮的计时等它回来再记，不记成 0。"""
+        gate, t0 = threading.Event(), time.time() - 5   # 这条消息 5 秒前收到
+        e, order, ev, th, out = self.reaction_turn(gate, recv_at=t0)
+        e.b.run_claude = lambda *a, **k: (order.append('agent'), '回话')[-1]
+        self.assertTrue(self.wait_order(order, 'agent'))
+        self.assertEqual([], e.b.TURN_TIMES, '表情还没回来，这一轮的计时先不记')
+        t_release = time.time(); gate.set(); th.join(5)
+        self.assertEqual(1, len(e.b.TURN_TIMES))
+        self.assertGreaterEqual(e.b.TURN_TIMES[-1]['react'], int((t_release - t0) * 1000) - 1, '记的是请求回来的时刻')
+
+    def test_processing_reaction_is_removed_on_every_exit(self):
+        """中止、额度用完、异常冒出去：每条结束路径都撤表情，而且只撤一次。"""
+        def raising(err):
+            def run(*a, **k): raise err
+            return run
+        for how, exc in (('cancelled', 'Cancelled'), ('quota', 'QuotaOut'), ('crash', RuntimeError('boom'))):
+            with self.subTest(how=how):
+                gate = threading.Event()
+                e, order, ev, th, out = self.reaction_turn(gate)
+                e.b.run_claude = raising(getattr(e.b, exc)() if isinstance(exc, str) else exc)
+                if how == 'crash': e.b.internal_error = e.b.run_claude   # 收尾自己也炸了：异常冒出这一轮
+                gate.set(); th.join(5)
+                self.assertEqual([('unreact', ev['message_id'], 'rx-bg', '')], [x for x in order if isinstance(x, tuple) and x[0] == 'unreact'], how)
+                self.assertEqual(how == 'quota', isinstance(out.get('err'), e.b.QuotaOut), how)
+                self.assertEqual(how == 'crash', isinstance(out.get('err'), RuntimeError), how)
+
+    def test_processing_reaction_carries_the_turn_feishu_app(self):
+        """飞书应用是线程本地的：后台线程发表情、撤表情都用发这一轮的线程当时的应用。"""
+        gate = threading.Event()
+        e, order, ev, th, out = self.reaction_turn(gate, feishu_app='ops')
+        e.b.run_claude = lambda *a, **k: '回话'
+        gate.set(); th.join(5)
+        self.assertEqual(('app', 'ops'), order[0], '后台线程里看到的当前应用是这一轮的')
+        self.assertEqual(('unreact', ev['message_id'], 'rx-bg', 'ops'), order[-1])
+
     def test_gateway_memory_and_api_context_build_the_same_prompt(self):
         e = self.inst()
         b = e.b
