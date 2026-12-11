@@ -1575,6 +1575,63 @@ class FeishuGatewayTest(unittest.TestCase):
         finally:
             b.feishu_gw_proc, b.feishu_gateway_running, b.feishu_transport = old
 
+    def lookup_harness(self, e):
+        """ops 不配 owner_open_id 的查询夹具：主应用查 union、ops 换 open_id，调用记进 calls。"""
+        b = e.b
+        for x in b.CHANNELS['feishu']['apps']:
+            if x.get('name') == 'ops': x.pop('owner_open_id', None)
+        calls = []
+        old_running, old_call = b.feishu_gateway_running, b.feishu_gateway_call
+        b.feishu_gateway_running = lambda: True
+        def contact(cmd, timeout=15):
+            calls.append(dict(cmd))
+            if cmd['op'] == 'contact_get' and cmd['app'] == 'main':
+                return True, {'user': {'open_id': OWNER, 'union_id': str(b.CFG.get('owner_union_id') or 'on_owner'), 'user_id': 'u_owner'}}, ''
+            if cmd['op'] == 'contact_get' and cmd['app'] == 'ops':
+                return True, {'user': {'open_id': 'ou_owner_ops_auto', 'union_id': 'on_owner', 'user_id': 'u_owner'}}, ''
+            return False, None, 'unexpected'
+        b.feishu_gateway_call = contact
+        return calls, old_running, old_call
+
+    def test_owner_cache_invalidates_when_app_id_changes(self):
+        """r7-fix2 第 2 条回归：apps 底下换成另一个飞书应用（app_id 变了），缓存失效重查；另有 7 天过期。"""
+        e = self.multiapp_inst(); b = e.b
+        calls, old_running, old_call = self.lookup_harness(e)
+        try:
+            self.assertEqual('ou_owner_ops_auto', b.feishu_owner_open_id('ops'))
+            n = len(calls)
+            self.assertEqual('ou_owner_ops_auto', b.feishu_owner_open_id('ops'))
+            self.assertEqual(n, len(calls), '没变时读缓存不查')
+            (e.inst / 'state' / 'feishu-ops.json').write_text(json.dumps({'app_id': 'cli_ops_new', 'app_secret': 'sec_ops'}), encoding='utf-8')
+            b.CHANNELS['feishu']['apps'][1]['app_id'] = 'cli_ops_new'
+            self.assertEqual('ou_owner_ops_auto', b.feishu_owner_open_id('ops'))
+            self.assertGreater(len(calls), n, 'app_id 变了缓存失效重查')
+            cache = json.loads((e.inst / 'state' / 'feishu-owner-open-ids.json').read_text(encoding='utf-8'))
+            cache['apps']['ops']['at'] = cache['apps']['ops']['at'] - 8 * 86400
+            (e.inst / 'state' / 'feishu-owner-open-ids.json').write_text(json.dumps(cache), encoding='utf-8')
+            n = len(calls)
+            b.feishu_owner_open_id('ops')
+            self.assertGreater(len(calls), n, '缓存超 7 天过期重查')
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
+
+    def test_owner_cache_invalidates_when_owner_ids_change(self):
+        """r7-fix2 第 2、3 条回归：owner_union_id 写错改对后缓存立即失效重查；失败后配置变了也不等 600 秒。"""
+        e = self.multiapp_inst(); b = e.b
+        b.CFG['owner_union_id'] = 'on_wrong'
+        calls, old_running, old_call = self.lookup_harness(e)
+        try:
+            self.assertEqual('ou_owner_ops_auto', b.feishu_owner_open_id('ops'))
+            n = len(calls)
+            b.feishu_owner_open_id('ops')
+            self.assertEqual(n, len(calls), '配置没变时读缓存')
+            b.CFG['owner_union_id'] = 'on_owner'   # 改对配置
+            b.feishu_owner_open_id('ops')
+            self.assertGreater(len(calls), n, 'owner_union_id 变了缓存失效重查')
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
+            b.CFG.pop('owner_union_id', None)
+
     def test_gateway_apps_read_app_secret_only_from_credential_files(self):
         """R7：apps 里写 app_id 和凭据文件引用；config 里即使误写 app_secret 也不读，secret 只从凭据文件进内存。"""
         def patch(c):

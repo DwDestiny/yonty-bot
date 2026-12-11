@@ -193,6 +193,30 @@ def _feishu_owner_cache_path():
     return os.path.join(br.STATE, br.channels.FEISHU + "-owner-open-ids.json")
 
 
+FEISHU_OWNER_CACHE_TTL = 7 * 86400   # 主人编号缓存 7 天过期：飞书侧换了应用主体、重建应用，缓存再久也不该信
+
+
+def _feishu_owner_fp(app=""):
+    """主人编号缓存认的配置指纹：app_id、owner_open_id、owner_union_id、owner_user_id 任一变了缓存就失效重查。
+    指纹即原文拼接（不是密钥，不怕读）；空值和没写区分开。"""
+    app_id = ""
+    for x in br.feishu_gateway_apps(log_errors=False):
+        if x.get("name") == app: app_id = str(x.get("app_id") or ""); break   # 有效 app_id 按凭据文件解析后的算：apps 底下换成另一个应用（app_id 变了）缓存即失效
+    parts = [app_id, str(br.CFG.get("owner_open_id") or ""),
+             str(br.CFG.get("owner_union_id") or ""), str(br.CFG.get("owner_user_id") or "")]
+    return "\x1f".join(parts)
+
+
+def _feishu_owner_hit(row, fp):
+    """一条缓存还能不能用：形状对、指纹对得上、没过期。"""
+    if not isinstance(row, dict) or not row.get("open_id"): return None
+    if row.get("fp") != fp: return None
+    at = row.get("at")
+    age = time.time() - at if isinstance(at, (int, float)) else float("inf")   # at 坏了当过期：重查一遍，不当命中也不当永久失效
+    if age > FEISHU_OWNER_CACHE_TTL: return None
+    return row
+
+
 def _feishu_owner_cache():
     d = br.load(_feishu_owner_cache_path(), {})
     return d if isinstance(d, dict) else {}
@@ -216,11 +240,16 @@ def _feishu_owner_source(cache):
     """主人的跨应用身份：优先 union_id，其次 user_id。配置里可直接写 owner_union_id/owner_user_id；没写就用主应用按主应用 open_id 查一次并缓存。"""
     union, user_id = str(br.CFG.get("owner_union_id") or ""), str(br.CFG.get("owner_user_id") or "")
     if union or user_id: return {"open_id": br.OWNER_OPEN_ID, "union_id": union, "user_id": user_id}
+    fp = _feishu_owner_fp(br.feishu_gateway_default_app())
     old = cache.get("source") if isinstance(cache.get("source"), dict) else {}
-    if old.get("open_id") == br.OWNER_OPEN_ID and (old.get("union_id") or old.get("user_id")): return dict(old)
+    at = old.get("at")
+    fresh = isinstance(at, (int, float)) and time.time() - at <= FEISHU_OWNER_CACHE_TTL   # at 坏了当过期，重查
+    if old.get("open_id") == br.OWNER_OPEN_ID and (old.get("union_id") or old.get("user_id")) and old.get("fp") == fp and fresh: return dict(old)
     user, err = _feishu_contact_get(br.feishu_gateway_default_app(), br.OWNER_OPEN_ID, "open_id")
-    if not user: return None
-    out = {"open_id": br.OWNER_OPEN_ID, "union_id": str(user.get("union_id") or ""), "user_id": str(user.get("user_id") or ""), "at": time.time()}
+    if not user:
+        br.log.warning("%s owner identity lookup with main app credentials failed: %s", br.channels.FEISHU, err or "empty user")   # 第一次查询用的是主应用凭据：日志写明是哪个应用查失败
+        return None
+    out = {"open_id": br.OWNER_OPEN_ID, "union_id": str(user.get("union_id") or ""), "user_id": str(user.get("user_id") or ""), "at": time.time(), "fp": fp}
     if out["union_id"] or out["user_id"]:
         cache["source"] = out
         _feishu_owner_cache_save(cache)
@@ -238,27 +267,30 @@ def feishu_owner_open_id(app="", lookup=True):
     configured = str(ent.get("owner_open_id") or "")
     if configured: return configured
     cache = _feishu_owner_cache()
+    fp = _feishu_owner_fp(app)
     hit = (cache.get("apps") or {}).get(app) if isinstance(cache.get("apps"), dict) else None
-    if isinstance(hit, dict) and hit.get("source_open_id") == br.OWNER_OPEN_ID and hit.get("open_id"): return str(hit["open_id"])
+    hit = _feishu_owner_hit(hit, fp)
+    if hit and hit.get("source_open_id") == br.OWNER_OPEN_ID: return str(hit["open_id"])
     if not lookup or not br.feishu_gateway_running() or not br.feishu_app_usable(app): return ""
     fails = getattr(br, "feishu_owner_lookup_failed", None)
     if fails is None: fails = br.feishu_owner_lookup_failed = {}
-    if time.time() - float(fails.get(app) or 0) < 600: return ""
+    fail = fails.get(app) if isinstance(fails.get(app), dict) else {}
+    if fail.get("fp") == fp and time.time() - float(fail.get("at") or 0) < 600: return ""   # 配置变了（指纹不同）立即重查，不等 600 秒
     source = _feishu_owner_source(cache)
     if not source:
-        fails[app] = time.time()
-        br.log.warning("%s owner identity lookup failed for %s: owner union/user id unavailable", br.channels.FEISHU, app)
+        fails[app] = {"at": time.time(), "fp": fp}
+        br.log.warning("%s owner identity lookup failed for %s: owner union/user id unavailable (main app query)", br.channels.FEISHU, app)
         return ""
     ident, typ = (source.get("union_id"), "union_id") if source.get("union_id") else (source.get("user_id"), "user_id")
     user, err = _feishu_contact_get(app, ident, typ)
     open_id = str((user or {}).get("open_id") or "")
     if not open_id:
-        fails[app] = time.time()
+        fails[app] = {"at": time.time(), "fp": fp}
         br.log.warning("%s owner open_id lookup failed for %s: %s", br.channels.FEISHU, app, err or "open_id missing")
         return ""
     fails.pop(app, None)
     apps = cache.setdefault("apps", {})
-    apps[app] = {"open_id": open_id, "source_open_id": br.OWNER_OPEN_ID, "at": time.time()}
+    apps[app] = {"open_id": open_id, "source_open_id": br.OWNER_OPEN_ID, "at": time.time(), "fp": fp}
     _feishu_owner_cache_save(cache)
     return open_id
 
