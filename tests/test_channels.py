@@ -1600,6 +1600,32 @@ class FeishuGatewayTest(unittest.TestCase):
         finally:
             b.feishu_gateway_call, b.lark, b.react = old, old_lark, old_react
 
+    def test_member_app_stream_and_recall_close_use_that_app(self):
+        """R7 变基适配：ops 会话的流式开卡、推文本、撤回收尾都带 ops；开卡登记也带 ops，供重启后按 card_id 关旧卡。"""
+        e = self.multiapp_inst(); b = e.b
+        ops = []
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_start': return True, {'stream_id': 'st1', 'message_id': 'om_stream', 'card_id': 'card_stream'}, ''
+            return True, {}, ''
+        b.feishu_gateway_call = gw
+        b.feishu_gateway_running = lambda: True
+        ch = b.channels.get('feishu')
+        ch.using_gateway = lambda: True
+        ev = dict(e.ev('在吗', sender='ou_owner_ops'), feishu_app='ops')
+        rs = ch.stream_reply(ev, False)
+        rs.push('半截话')
+        self.assertEqual(['stream_start', 'stream_push'], [x['op'] for x in ops])
+        self.assertEqual(['ops', 'ops'], [x['app'] for x in ops])
+        mid = ev['message_id']
+        self.assertEqual('ops', b.streams_open[mid]['app'])
+        b.TL.reply_stream = rs
+        b.turn_cancelled_end(ev, None, '撤回')
+        end = [x for x in ops if x['op'] == 'stream_end']
+        self.assertEqual(1, len(end), '撤回收尾要关掉开着的流式卡片')
+        self.assertEqual('ops', end[0]['app'])
+        self.assertNotIn(mid, b.streams_open)
+
     def test_member_app_without_bot_open_id_does_not_enter_member_on_unknown_group_mentions(self):
         """R7 修复：ops 没配 bot_open_id 时，群里 @ 人或 @ 别家机器人都认不出是不是 ops，不进成员；体检提示补 bot_open_id。"""
         e = self.multiapp_inst(); b = e.b
