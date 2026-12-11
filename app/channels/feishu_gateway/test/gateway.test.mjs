@@ -499,6 +499,38 @@ test('流式状态关闭即删：重复关闭幂等成功，未知卡片报错',
   assert.ok(missing.error.includes('未知流式卡片'), '没开过的卡片关闭照旧报错');
 });
 
+test('网关重启后不认识旧流：按 card_id 直接关卡片实体', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + '2'.repeat(16)), app_secret: 'sec_alpha_restart' };
+  let gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+
+  gw.send({ id: 'restart-stream-start', op: 'stream_start', app: 'alpha', chat_id: 'oc_restart', text: '' });
+  const started = await gw.result('restart-stream-start');
+  const cardId = started.data.card_id;
+  const streamId = started.data.stream_id;
+  gw.send({ id: 'restart-stream-push', op: 'stream_push', app: 'alpha', stream_id: streamId, content: '重启前推到一半的话' });
+  await gw.result('restart-stream-push');
+  const settingsBefore = fake.apiLog.filter((x) => x.method === 'PATCH' && x.path.endsWith('/settings')).length;
+  await gw.stop();
+
+  gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  await gw.waitLine((x) => x.type === 'ready', 5000, '重启后的 ready');
+  gw.send({ id: 'close-by-card', op: 'stream_end_card', app: 'alpha', card_id: cardId, summary: '已中断，见下条' });
+  const closed = await gw.result('close-by-card');
+  assert.equal(closed.ok, true, '新网关不认识旧 stream_id，也要能按 card_id 关旧卡');
+  const settings = fake.apiLog.filter((x) => x.method === 'PATCH' && x.path.endsWith('/settings'));
+  assert.equal(settings.length, settingsBefore + 1);
+  assert.deepEqual(JSON.parse(settings.at(-1).body.settings), { config: { streaming_mode: false, summary: { content: '已中断，见下条' } } });
+  assert.ok(settings.at(-1).path.includes(`/${cardId}/settings`));
+});
+
 test('撤回事件标 deleted：取前文跳过，接口路径对照', { timeout: 10000 }, async (t) => {
   const fake = new FakeOpenPlatform();
   await fake.start();

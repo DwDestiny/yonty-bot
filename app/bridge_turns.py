@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -1285,11 +1285,21 @@ def pend_mark(key, ev, done=False):
         br.save(br.PEND_FILE, br.pending)
 
 
-def stream_note(message_id, stream_id, app=""):
-    """一张流式卡片开出：按触发消息编号登记。重启后续跑凭它找到旧卡先关掉；重启丢掉的只是登记，不挡新卡。"""
+def _stream_orphan_key(message_id, reg):
+    """同一触发消息的旧卡没关成、新卡又开出来时，旧登记挪到旁边接着补关；主键位留给新卡。"""
+    suffix = reg.get("stream_id") or reg.get("card_id") or "old"
+    return f"{message_id}|stream:{suffix}"
+
+
+def stream_note(message_id, stream_id, app="", card_id=""):
+    """一张流式卡片开出：按触发消息编号登记。重启后续跑凭它找到旧卡先关掉；重启丢掉的只是登记，不挡新卡。
+    登记卡片实体 ID：网关也重启后进程内的流式 ID 已经没人认识，仍可拿 card_id 直接关卡片实体。"""
     if not message_id or not stream_id: return
     with br.lock:
-        br.streams_open[message_id] = {"stream_id": stream_id, "app": app}
+        cur = br.streams_open.get(message_id)
+        if cur and cur.get("stream_id") != stream_id:
+            br.streams_open.setdefault(_stream_orphan_key(message_id, cur), cur)   # 旧卡没关成也不能丢登记；和新卡并存，补扫只认同一条流
+        br.streams_open[message_id] = {"stream_id": stream_id, "app": app, "card_id": card_id, "boot": br.BOOT, "close_tries": 0}
         while len(br.streams_open) > 200: br.streams_open.pop(next(iter(br.streams_open)))
         br.save(br.STREAMS_FILE, br.streams_open)
 
@@ -1304,21 +1314,96 @@ def stream_unnote(message_id, stream_id=""):
             br.save(br.STREAMS_FILE, br.streams_open)
 
 
+STREAM_CLOSE_MAX_TRIES = 3   # 一张旧卡最多试关几次；到顶销登记，不让坏登记永久占着
+
+
+def _same_stream_registration(cur, prior):
+    """补关落地前后登记可能已被新卡换掉：只按同一条流的 stream/card 对照，拿不到的不参与对照。"""
+    if not cur or not prior: return False
+    for k in ("stream_id", "card_id"):
+        if prior.get(k) and cur.get(k) != prior.get(k): return False
+    return bool(prior.get("stream_id") or prior.get("card_id"))
+
+
+def _stream_close_cmd(prior):
+    """旧卡的关闭命令：有卡片实体 ID 走按实体关闭（网关重启后也认）；老版本登记没有它，退回按流式 ID。"""
+    summary = tasks.tr("chat.stream_interrupted")
+    if prior.get("card_id"):
+        cmd = {"op": "stream_end_card", "card_id": prior.get("card_id"), "summary": summary}
+    else:
+        cmd = {"op": "stream_end", "stream_id": prior.get("stream_id"), "summary": summary}
+    if prior.get("app"): cmd["app"] = prior.get("app")
+    return cmd
+
+
+def _stream_close_tries(reg):
+    raw = reg.get("close_tries")
+    return raw if isinstance(raw, int) and raw >= 0 else 0
+
+
+def _close_stream_registration(key, prior):
+    """试关一条登记着的流式卡。成功了销登记；失败留登记下次再试，到上限放弃并销登记。返回这次关没关上。"""
+    tries = _stream_close_tries(prior)
+    if tries >= STREAM_CLOSE_MAX_TRIES:
+        with br.lock:
+            if _same_stream_registration(br.streams_open.get(key), prior):
+                br.streams_open.pop(key, None); br.save(br.STREAMS_FILE, br.streams_open)
+        br.log.warning("close prior stream %s gave up after %s tries", prior.get("stream_id") or prior.get("card_id"), tries)
+        return False
+    cmd = _stream_close_cmd(prior)
+    try:
+        ok, data, err = br.feishu_gateway_call(cmd, timeout=5)
+    except Exception as e:
+        ok, err = False, str(e)
+    if not ok: br.log.warning("close prior stream %s failed: %s", prior.get("stream_id") or prior.get("card_id"), (err or "")[:120])
+    with br.lock:
+        cur = br.streams_open.get(key)
+        if not _same_stream_registration(cur, prior): return bool(ok)   # 新卡已经占了位：这张旧卡的登记另有孤儿键，别动新卡
+        if ok:
+            br.streams_open.pop(key, None)
+        else:
+            cur["close_tries"] = tries + 1
+            if cur["close_tries"] >= STREAM_CLOSE_MAX_TRIES:
+                br.streams_open.pop(key, None)
+                br.log.warning("close prior stream %s gave up after %s tries", prior.get("stream_id") or prior.get("card_id"), cur["close_tries"])
+        br.save(br.STREAMS_FILE, br.streams_open)
+    return bool(ok)
+
+
 def close_prior_stream(ev):
     """续跑的一轮开工前：上一次（重启前）那条流式卡片还登记着就先关掉，写“已中断，见下条”，再开新卡。
-    网关也重启过的话旧流早没了，调用报错只记日志，不挡这一轮。"""
+    网关也重启过的话按卡片实体 ID 直接关；这次关不上登记留着，网关接上后再补，不挡这一轮。"""
     mid = ev.get("message_id")
-    if not mid or ev.get("channel") != br.channels.FEISHU: return
-    with br.lock: prior = br.streams_open.pop(mid, None); br.save(br.STREAMS_FILE, br.streams_open) if prior else None
-    if not prior: return
-    try:
-        ch = br.channels.of(ev)
-        host = getattr(ch, "host", None)
-        call = getattr(host, "feishu_gateway_call", None)
-        if callable(call):
-            ok, data, err = call({"op": "stream_end", "stream_id": prior.get("stream_id"), "summary": tasks.tr("chat.stream_interrupted")}, timeout=5)
-            if not ok: br.log.warning("close prior stream %s failed: %s", prior.get("stream_id"), (err or "")[:120])
-    except Exception: br.log.exception("close prior stream failed")
+    if not mid or (ev.get("channel") or br.channels.FEISHU) != br.channels.FEISHU: return
+    with br.lock:
+        cur = br.streams_open.get(mid)
+        prior = dict(cur) if cur else None
+    if prior: _close_stream_registration(mid, prior)
+
+
+def _stream_close_due(key, reg):
+    """网关接上后哪些登记要补关：上个进程留下的、被新卡挤成孤儿的，或这个进程已经关失败过一次的。当前进程正常开着的不动。"""
+    return bool("|stream:" in key or reg.get("boot") != br.BOOT or _stream_close_tries(reg) > 0)
+
+
+def retry_stream_closes():
+    """补关还登记着、该关没关掉的流式卡。网关长连接接上后叫一次；逐条走关闭的重试上限。"""
+    with br.lock: rows = [(k, dict(v)) for k, v in br.streams_open.items() if isinstance(v, dict) and _stream_close_due(k, v)]
+    for key, prior in rows:
+        try: _close_stream_registration(key, prior)
+        except Exception: br.log.exception("retry stream close failed")
+
+
+def kick_stream_close_retry():
+    """网关线程里不能同步等网关结果（结果也要它读）：补关扫描另起一个线程，同一时间只跑一个。"""
+    with br.lock:
+        if br.stream_close_scanning: return
+        br.stream_close_scanning = True
+    def scan():
+        try: br.retry_stream_closes()
+        finally:
+            with br.lock: br.stream_close_scanning = False
+    br.threading.Thread(target=scan, daemon=True).start()
 
 
 def pend_resume():
@@ -1326,6 +1411,8 @@ def pend_resume():
     for i, p in list(br.pending.items()):
         ev = p["ev"]
         if (time.time() - p["at"] > 6 * 3600 and not p.get("quota")) or p["tries"] >= 2:
+            try: br.close_prior_stream(ev)   # 放弃续跑的一轮也一样：旧卡不能留着一直转
+            except Exception: br.log.exception("close abandoned prior stream failed")
             with br.lock: br.pending.pop(i, None); br.save(br.PEND_FILE, br.pending)
             if p["tries"] >= 2:
                 try: br.reply(ev, "这条我处理到一半服务断了两次，没再接着试，请重新发一下。", br.in_topic(ev))

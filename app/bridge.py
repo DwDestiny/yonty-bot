@@ -267,8 +267,9 @@ CANCEL_RE = re.compile(r"^(/cancel|算了)\s*[。.!！]?$")
 # 人发的、还没处理完的消息记在盘上：服务重启（升级、崩溃）后接着原会话处理，不丢也不从头来
 PEND_FILE = os.path.join(STATE, "pending.json")
 pending = load(PEND_FILE, {})
-STREAMS_FILE = os.path.join(STATE, "streams.json")   # 开着的流式卡片：消息编号 -> 网关流式 ID；服务重启后续跑凭它关旧卡
+STREAMS_FILE = os.path.join(STATE, "streams.json")   # 开着的流式卡片：消息编号 -> 网关流式 ID、卡片实体 ID；服务重启后续跑凭它关旧卡
 streams_open = load(STREAMS_FILE, {})
+stream_close_scanning = False   # 网关接上后的补关扫描同一时间只跑一个
 STOPPING = threading.Event()
 
 

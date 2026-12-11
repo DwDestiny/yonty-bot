@@ -52,7 +52,7 @@ class FeishuCardStream:
     def __init__(self, channel, msg, in_thread=False):
         self.channel, self.msg, self.in_thread = channel, msg, in_thread
         self.host = channel.host
-        self.stream_id = self.message_id = ""
+        self.stream_id = self.message_id = self.card_id = ""
         self.started = self.closed = self.failed = False
         self.text, self.last_push, self.raw_len = "", 0.0, 0
 
@@ -75,8 +75,9 @@ class FeishuCardStream:
         self.started = True
         self.stream_id = data.get("stream_id") or ""
         self.message_id = data.get("message_id") or ""
-        note = getattr(self.host, "stream_note", None)   # 登记开着的卡：服务重启后续跑能找到旧卡先关掉
-        if callable(note) and self.stream_id: note(self.msg.get("message_id"), self.stream_id, self.msg.get("feishu_app") or "")
+        self.card_id = data.get("card_id") or ""
+        note = getattr(self.host, "stream_note", None)   # 登记开着的卡：服务重启后续跑能找到旧卡先关掉；card_id 给重启后的网关按实体关
+        if callable(note) and self.stream_id: note(self.msg.get("message_id"), self.stream_id, self.msg.get("feishu_app") or "", card_id=self.card_id)
         return bool(self.stream_id)
 
     def push(self, text, force=False):

@@ -182,7 +182,7 @@ class ChannelsTest(unittest.TestCase):
         b, ops = e.b, []
         def gw(cmd, timeout=15):
             ops.append(dict(cmd))
-            if cmd['op'] == 'stream_start': return True, {'stream_id': 'st1', 'message_id': 'om_stream'}, ''
+            if cmd['op'] == 'stream_start': return True, {'stream_id': 'st1', 'message_id': 'om_stream', 'card_id': 'card_stream'}, ''
             return True, {}, ''
         b.feishu_gateway_call = gw
         b.feishu_gateway_running = lambda: True
@@ -242,6 +242,7 @@ class ChannelsTest(unittest.TestCase):
         mid = ev.get('message_id')
         self.assertIn(mid, b.streams_open, '开了卡要登记')
         self.assertEqual('st1', b.streams_open[mid]['stream_id'])
+        self.assertEqual('card_stream', b.streams_open[mid]['card_id'], '登记要带上卡片实体 ID：网关重启后按它关旧卡')
         rs.finish('完了')
         self.assertNotIn(mid, b.streams_open, '关掉要销登记')
 
@@ -262,6 +263,85 @@ class ChannelsTest(unittest.TestCase):
         ops.clear()
         b.close_prior_stream(br_ev)
         self.assertEqual([], [x for x in ops if x['op'] == 'stream_end'], '没有登记时不动')
+
+    def test_resumed_turn_closes_prior_stream_by_card_after_gateway_restart(self):
+        """第 1 条回归：网关也重启后已经不认识旧 stream_id；续跑按登记下来的 card_id 直接关旧卡。"""
+        e = self.inst()
+        b = e.b
+        ops = []
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_end': return False, None, '未知流式卡片：st_old'
+            if cmd['op'] == 'stream_end_card': return True, {}, ''
+            return False, None, 'unexpected'
+        b.feishu_gateway_call = gw
+        ev = e.ev('你好')
+        b.streams_open[ev['message_id']] = {'stream_id': 'st_old', 'card_id': 'card_old', 'app': 'alpha', 'boot': 0.0, 'close_tries': 0}
+        b.close_prior_stream(dict(ev, resumed=True))
+        kinds = [x['op'] for x in ops]
+        self.assertEqual(['stream_end_card'], kinds, '有 card_id 时不能再去问新网关不认识的旧 stream_id')
+        self.assertEqual('card_old', ops[0]['card_id'])
+        self.assertEqual('alpha', ops[0]['app'])
+        self.assertIn('中断', ops[0].get('summary') or '')
+        self.assertNotIn(ev['message_id'], b.streams_open)
+
+    def test_prior_stream_close_failure_is_retried_without_losing_old_or_new_card(self):
+        """第 1 条回归：补关失败留登记；同一消息的新卡开出来时旧登记挪成孤儿，网关接上后补关旧卡、不碰新卡；重试到上限才放弃。"""
+        e = self.inst()
+        b = e.b
+        ops, state = [], {'fail': True}
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_end_card' and not state['fail']: return True, {}, ''
+            return False, None, 'not-running'
+        b.feishu_gateway_call = gw
+        ev = e.ev('你好')
+        mid = ev['message_id']
+        old_reg = {'stream_id': 'st_old', 'card_id': 'card_old', 'app': 'alpha', 'boot': 0.0, 'close_tries': 0}
+        b.streams_open[mid] = dict(old_reg)
+        b.close_prior_stream(dict(ev, resumed=True))
+        self.assertIn(mid, b.streams_open, '关失败不能把登记销掉')
+        self.assertEqual(1, b.streams_open[mid]['close_tries'])
+
+        b.stream_note(mid, 'st_new', 'alpha', card_id='card_new')
+        self.assertEqual('st_new', b.streams_open[mid]['stream_id'], '主键位留给新卡')
+        orphan_keys = [k for k in b.streams_open if k != mid and str(k).startswith(mid + '|stream:')]
+        self.assertEqual(1, len(orphan_keys), '没关成的旧卡登记挪到旁边继续补关')
+        self.assertEqual('st_old', b.streams_open[orphan_keys[0]]['stream_id'])
+
+        state['fail'] = False
+        b.retry_stream_closes()
+        by_card = [x for x in ops if x['op'] == 'stream_end_card']
+        self.assertEqual(['card_old', 'card_old'], [x['card_id'] for x in by_card], '失败一次、补关成功一次，都是旧卡')
+        self.assertNotIn(orphan_keys[0], b.streams_open, '旧卡补关成功才销孤儿登记')
+        self.assertEqual('st_new', b.streams_open[mid]['stream_id'], '补关旧卡不能碰新卡登记')
+
+        max_tries = b.close_prior_stream.__globals__['STREAM_CLOSE_MAX_TRIES']
+        bad_key = mid + '|stream:st_bad'
+        b.streams_open[bad_key] = {'stream_id': 'st_bad', 'card_id': 'card_bad', 'app': 'alpha', 'boot': 0.0, 'close_tries': max_tries - 1}
+        state['fail'] = True
+        b.retry_stream_closes()
+        self.assertNotIn(bad_key, b.streams_open, '到重试上限才放弃并销登记，不让坏登记永久占着')
+
+    def test_abandoned_resume_closes_prior_stream(self):
+        """第 1 条同族回归：已经试过两次、不再续跑的一轮，放弃前也按 card_id 关旧卡。"""
+        e = self.inst()
+        b = e.b
+        ops = []
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            return (cmd['op'] == 'stream_end_card'), {}, ''
+        b.feishu_gateway_call = gw
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        b.streams_open[ev['message_id']] = {'stream_id': 'st_old', 'card_id': 'card_old', 'app': 'alpha', 'boot': 0.0, 'close_tries': 0}
+        i = b.pend_id(key, ev)
+        b.pending[i] = {'key': key, 'ev': ev, 'at': time.time(), 'tries': 2, 'started': True}
+        b.pend_resume()
+        ends = [x for x in ops if x['op'] == 'stream_end_card']
+        self.assertEqual(1, len(ends), '放弃续跑也要关旧卡')
+        self.assertEqual('card_old', ends[0]['card_id'])
+        self.assertNotIn(ev['message_id'], b.streams_open)
 
     def test_silent_result_closes_stream_card(self):
         """第 3 条回归：结果按规定不发（[不回] 被剥成空）时，开过的流式卡片也要关掉，不留半截话一直转。"""

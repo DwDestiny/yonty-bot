@@ -510,6 +510,8 @@ def feishu_gateway_loop(stopping):
                 if raw.get("app") == main_app:
                     ws_ready["main"] = True
                     br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()   # ready 只是进程起了；卡片和菜单能走网关，要等主应用的长连接真接上
+                    try: br.kick_stream_close_retry()   # 续跑开工那一下网关可能还没起：接上后把登记着的旧卡补关
+                    except Exception: br.log.exception("stream close retry not started")
             elif typ == "error": gateway_error_log(raw)
             elif typ == "event": events.put(raw)
         rc = p.wait()

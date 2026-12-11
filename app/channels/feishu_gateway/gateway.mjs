@@ -457,6 +457,15 @@ async function streamPush(cmd) {
   }), '流式更新文本');
 }
 
+function streamCloseSettings(cmd, sequence) {
+  const config = { streaming_mode: false };
+  if (cmd.summary) config.summary = { content: cmd.summary };
+  return {
+    settings: JSON.stringify({ config }),
+    sequence,
+  };
+}
+
 async function streamEnd(cmd) {
   const stream = streams.get(cmd.stream_id);
   if (!stream) {
@@ -465,19 +474,39 @@ async function streamEnd(cmd) {
   }
   const app = needApp({ app: stream.app });
   stream.sequence += 1;
-  const config = { streaming_mode: false };
-  if (cmd.summary) config.summary = { content: cmd.summary };
   const res = ensureOk(await app.client.cardkit.v1.card.settings({
     path: { card_id: stream.card_id },
     data: {
       uuid: `s_${stream.card_id}_${stream.sequence}`,
-      settings: JSON.stringify({ config }),
-      sequence: stream.sequence,
+      ...streamCloseSettings(cmd, stream.sequence),
     },
   }), '关闭流式更新');
   streams.delete(cmd.stream_id);   // 关闭即删：最终全文不留在这张表里（每条十几 KB，只增不减会把网关撑大）
   closedStreams.set(cmd.stream_id, true);
   if (closedStreams.size > 500) closedStreams.delete(closedStreams.keys().next().value);
+  return res;
+}
+
+async function streamEndCard(cmd) {
+  /** 服务重启后新网关不认识旧 stream_id：卡片实体还在飞书那边，按 card_id 直接关 streaming_mode。
+      sequence 只需要严格大于这张卡之前的 OpenAPI 操作序号；旧序号随进程没了，用秒级时间戳兜底（小于 int32 上限，远大于正常推送次数）。 */
+  if (!cmd.card_id) throw new Error('stream_end_card 要 card_id');
+  const app = needApp(cmd);
+  let sequence = Number(cmd.sequence || 0);
+  if (!Number.isInteger(sequence) || sequence < 1 || sequence > 2147483647) sequence = Math.floor(Date.now() / 1000);
+  const res = ensureOk(await app.client.cardkit.v1.card.settings({
+    path: { card_id: cmd.card_id },
+    data: {
+      uuid: `s_${cmd.card_id}_${sequence}`,
+      ...streamCloseSettings(cmd, sequence),
+    },
+  }), '按卡片实体关闭流式更新');
+  for (const [streamId, stream] of streams.entries()) {
+    if (stream.card_id !== cmd.card_id) continue;
+    streams.delete(streamId);
+    closedStreams.set(streamId, true);
+    if (closedStreams.size > 500) closedStreams.delete(closedStreams.keys().next().value);
+  }
   return res;
 }
 
@@ -570,6 +599,7 @@ async function handleCommand(cmd) {
   if (op === 'stream_start') return streamStart(app, cmd);
   if (op === 'stream_push') return streamPush(cmd);
   if (op === 'stream_end') return streamEnd(cmd);
+  if (op === 'stream_end_card') return streamEndCard(cmd);
   if (op === 'history') {
     if (!cmd.chat_id && !cmd.thread_id) throw new Error('history 要 chat_id 或 thread_id');
     return history(app, cmd);
