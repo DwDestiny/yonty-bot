@@ -210,7 +210,15 @@ class KeepProc:
         if left:
             br.log.info("chat keepalive %s: %d process(es) this turn left are still under it; closing it", self.key, len(left))
             self.close("processes from this turn are still under it")
-        elif pid is not None and not self.alive(): self._drop()
+        elif pid is not None and not self.alive():
+            if self.p is not None: self._shut(self.p)
+            self._drop()
+
+    def _shut(self, p):
+        """进程已经没了：关掉它标准输入的写端，不留打开的文件。"""
+        if p.stdin is not None and not p.stdin.closed:
+            try: p.stdin.close()
+            except OSError as e: br.log.debug("chat keepalive %s: stdin already closed: %s", self.key, e)
 
     def on_init(self):
         """冷起后 init 那一刻它下面挂着的进程（MCP 服务器这些）记下来；之后多出来的就是某一轮留下的。"""
@@ -221,6 +229,7 @@ class KeepProc:
         p, self.p = self.p, None
         self._drop()
         if p is not None and p.poll() is None: br.kill_tree(p.pid); p.wait()
+        if p is not None: self._shut(p)
 
     def close(self, why):
         """关掉这个进程：先关标准输入让它自己退（流式输入读到末尾就结束），2 秒不退连后代一起杀。关过的再关是空操作。"""
