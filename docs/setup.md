@@ -1,5 +1,7 @@
 # 安装：上手向导、运行位置、飞书应用、后台配置
 
+[中文](setup.md) | [English](en/setup.md)
+
 > 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
 
 ## 0. 先跑命令行上手向导
@@ -30,6 +32,8 @@ python3 scripts/setup.py
 
 **不防**：同一个系统用户在向导运行中间改实例目录，比如抢在检查之后把某一级换成软链接、往 `releases/` 里放东西，或者直接改写换入日志。向导查的是开工前和动手前那一刻的布局，不是把目录锁到结束；这类事在 [boundary.md](boundary.md) 第 1.1 节「不防」里是一条“同一个系统用户直接改实例目录”，要防得换系统用户。另外 `scripts/scaffold.py` 自己往实例里写文件时还没有逐级检查（另行在做）：向导这一路是先生成到暂存目录、检查过再换入的，直接跑 `scripts/scaffold.py`（bot 里的 `/upgrade` 也是）不走这层检查，实例里有上面这些布局时先别升级，修好再跑。
 
+## 1. 跑在哪里
+
 | | 服务器（Linux VPS） | 本机（Mac 笔记本） |
 |---|---|---|
 | 在线 | 常驻。用 systemd 用户服务，加 `loginctl enable-linger` 后不登录也跑 | 合盖或睡眠就收不到消息；醒来后 10 分钟以前的消息直接跳过 |
@@ -38,7 +42,7 @@ python3 scripts/setup.py
 | Linux 依赖 | `systemd-run`、`bwrap` | 没有，也不在依赖清单里 |
 | 功能差异 | 全部功能可用 | `/upgrade` 依赖 `systemd-run`，Mac 上不可用；定时任务里带读取范围的要 `bwrap`，Mac 上跑不了 |
 
-推荐服务器。本机适合先试一试。
+推荐服务器。本机适合先试一试。受支持的 Linux 是 Debian 12/13、Ubuntu 22.04/24.04、Rocky Linux 9、Fedora 最新（CI 在这六个官方容器镜像里真装、真升级、起服务自检）；Windows 和 Alpine 不支持。各发行版的 Python、自带 Node 和系统包矩阵见 [quickstart.md](quickstart.md) 第 1 节。
 
 条款：Yonty Bot 是驱动本机官方 CLI（Claude Code、lark-cli、wecom-cli）的连接工具，不抽取、不转发登录令牌。使用者自行遵守所用服务的条款，Anthropic 的条款见 <https://www.anthropic.com/legal/consumer-terms>、<https://code.claude.com/docs/en/legal-and-compliance>。
 

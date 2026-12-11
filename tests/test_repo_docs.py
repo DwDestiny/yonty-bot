@@ -112,6 +112,26 @@ class RepoDocsTest(unittest.TestCase):
             for rel in re.findall(r'\]\(([^)#:]+)\)', text):
                 self.assertTrue((doc.parent / rel).exists(), f'{doc.name} 链接失效：{rel}')
 
+    def test_docs_en_pairs_mutual_links_and_relative_targets(self):
+        """docs/en 的每篇英文用户文档都有同名中文原文；两篇顶上互链；英文页里的相对链接都能解析到文件。"""
+        en_dir = ROOT / 'docs' / 'en'
+        ens = sorted(en_dir.glob('*.md'))
+        self.assertGreaterEqual({p.name for p in ens}, {'quickstart.md', 'setup.md', 'usage.md', 'troubleshooting.md',
+                                                          'members.md', 'schedules.md', 'wecom.md', 'feishu-menu.md'})
+        link_re = re.compile(r'\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+[^)]*)?\)')
+        for en in ens:
+            name = en.name
+            zh = ROOT / 'docs' / name
+            self.assertTrue(zh.is_file(), f'docs/en/{name} 没有对应中文原文')
+            en_text = en.read_text(encoding='utf-8')
+            zh_text = zh.read_text(encoding='utf-8')
+            self.assertIn(f'[中文](../{name})', en_text, f'docs/en/{name} 没有指回中文原文')
+            self.assertIn(f'[English](en/{name})', zh_text, f'docs/{name} 没有指向英文版')
+            for raw in link_re.findall(en_text):
+                target = raw.strip('<>').split('#', 1)[0]
+                if not target or re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', raw.strip('<>')): continue
+                self.assertTrue((en.parent / target).exists(), f'docs/en/{name} 链接失效：{raw}')
+
     def test_agents_md_names_no_test_file(self):
         """L1 不随单个测试文件变（棘轮）：AGENTS.md 不写具体的测试文件（test_x.py、tests.test_x、不带后缀的 test_x），只写分法和规矩。
         每条并行分支加测试都来改这一行，变基次次冲突；tests/ 用文件头代替清单，某个测试是干什么的写在它自己的文件头。"""

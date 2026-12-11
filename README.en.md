@@ -45,11 +45,11 @@ The steps from start to finish:
 
 **"Done" doesn't count.** For a task that has a verify command, the service runs that command again when the task says it is done. If it fails, the task goes back for rework, up to 2 times by default. If it still fails, the task comes back as BLOCKED. For a task without a verify command, the result says "no verify command set, not re-checked by the service".
 
-**One job in, one draft pull request out.** The project lead sets the version, splits the work and accepts the results. A project job gets one plan, one lead and one pull request per version. When the lead must read a lot, it starts subagents in its own session instead of splitting the job into many tasks. Only independent checks, blocks that need another machine or toolset, and the review run as separate tasks. The pull request is a draft, and you decide whether to merge. See [docs/tasks.md](docs/tasks.md).
+**One job in, one draft pull request out.** The project lead sets the version, splits the work and accepts the results. A project job gets one plan, one lead and one pull request per version. When the lead must read a lot, it starts subagents in its own session instead of splitting the job into many tasks. Only independent checks, blocks that need another machine or toolset, and the review run as separate tasks. The pull request is a draft, and you decide whether to merge. See [docs/tasks.md](docs/tasks.md) (Chinese).
 
 **Use it together in a group.** A teammate @-mentions it with a code question. It looks and answers, with no approval from you. When a teammate wants a code change, it writes a task brief and waits for your approval before it starts. An approval that nobody gives expires after 24 hours by default. Who you are comes only from the sender ID that Feishu or WeCom provides. A message that claims "I'm the owner" counts for nothing.
 
-**Progress shows up in Feishu Tasks.** With Feishu Tasks sync on, each job you give it in a direct message becomes a Feishu task: one per plan, with the bot as the assignee and you as a follower. Each finished subtask adds a line. The service, not the model, writes the time, models, cost and pull requests into the task description, and checks the task off when the work is done. Assigning a Feishu task to the bot also counts as giving it a job. Sync is off by default, and the app needs extra task permissions. See [docs/usage.md](docs/usage.md#10-飞书任务同步).
+**Progress shows up in Feishu Tasks.** With Feishu Tasks sync on, each job you give it in a direct message becomes a Feishu task: one per plan, with the bot as the assignee and you as a follower. Each finished subtask adds a line. The service, not the model, writes the time, models, cost and pull requests into the task description, and checks the task off when the work is done. Assigning a Feishu task to the bot also counts as giving it a job. Sync is off by default, and the app needs extra task permissions. See [docs/en/usage.md](docs/en/usage.md#10-feishu-tasks-sync).
 
 ## Group chat examples
 
@@ -63,7 +63,7 @@ The steps from start to finish:
 - **Banter (left).** Login keeps timing out, and Lao Chen and Xiao Lin blame each other. The bot checks the commits and finds who changed the timeout. Listen mode is on in this group, so the bot adds a joke without being @-mentioned. Xiao Lin asks it to change the timeout back. It writes a task brief and @-mentions you in the group, and the work starts only after you approve.
 - **Work (right).** You give a job in the group. The bot hands your words, unchanged, to the project lead bound to that group (a standing team member), which replies in the group (the message that starts with "【shop】" in the picture) and assigns one lead. While the lead works, a teammate asks the bot about an API, and it answers on the spot. When the lead is done, the service re-runs `npm test`, the review passes, and the bot reports under your message with the pull request link.
 
-Both pictures are staged. The names, the group and the dialogue are made up. The interface is Feishu on the web, and everything is in Chinese, because the service's own messages are in Chinese. 周宇 (Zhou Yu, blue bubbles) is you, and 小助理 (the dark "Y" avatar) is the bot. In the bot's messages, the task brief that waits for your approval, "批了，……排上了" (approved, queued), the "【shop】" prefix and the "派了 ……" (assigned …) line are the service's fixed wording, copied from the code. The other bot lines are made-up examples. In real use, the model writes them. For each line and where it comes from in the code, see [docs/assets/source/scenes/README.md](docs/assets/source/scenes/README.md).
+Both pictures are staged. The names, the group and the dialogue are made up. The interface is Feishu on the web, and everything is in Chinese because the staged example uses a Chinese instance. 周宇 (Zhou Yu, blue bubbles) is you, and 小助理 (the dark "Y" avatar) is the bot. In the bot's messages, the task brief that waits for your approval, "批了，……排上了" (approved, queued), the "【shop】" prefix and the "派了 ……" (assigned …) line are the service's fixed wording, copied from the code. The other bot lines are made-up examples. In real use, the model writes them. For each line and where it comes from in the code, see [docs/assets/source/scenes/README.md](docs/assets/source/scenes/README.md).
 
 ## Where it fits
 
@@ -103,16 +103,16 @@ Prepare an always-on machine (a Linux server is recommended), Claude Code and `l
 <details>
 <summary><b>Prerequisites</b>: machine, command-line tools, Feishu app, Node.js versions, optional parts</summary>
 
-- **An always-on machine:** A Linux server with systemd is recommended. To keep running after you log out, run `sudo loginctl enable-linger`. A Mac can work, but some features are missing, and it misses messages while the lid is closed.
+- **An always-on machine:** A Linux server with systemd is recommended. Supported Linux systems are Debian 12/13, Ubuntu 22.04/24.04, Rocky Linux 9 and the latest Fedora (CI really installs, upgrades and starts the service in these six official container images); Windows and Alpine are not supported. To keep running after you log out, run `sudo loginctl enable-linger`. A Mac can work, but some features are missing, and it misses messages while the lid is closed.
 - **Claude Code:** Install and sign in as described in the [official guide](https://code.claude.com/docs/en/setup). The bot uses its account and quota. npm package 2.1.332 needs Node 22 or later.
 - **`lark-cli`:** The npm package [`@larksuite/cli`](https://www.npmjs.com/package/@larksuite/cli), needs Node 16 or later. Install it and sign in.
-- **A Feishu custom app:** Turn on the bot capability, add permissions, subscribe to events and publish a version. A person has to do all four in the console. See [docs/setup.md](docs/setup.md). It uses a long connection, so no public callback URL is needed.
+- **A Feishu custom app:** Turn on the bot capability, add permissions, subscribe to events and publish a version. A person has to do all four in the console. See [docs/en/setup.md](docs/en/setup.md). It uses a long connection, so no public callback URL is needed.
 - **Node.js:** The three npm packages differ. `lark-cli` needs 16 or later, `wecom-cli` 18 or later, and the Claude Code npm package 22 or later. If you install all three, use 22 or newer.
 - **Python 3.9 or later, git**
-- **Other agents (optional):** Antigravity (`agy`), Devin, Pi and ZCode need to be installed and signed in by you, and set up under `tasks.agents`. See [docs/config.md](docs/config.md).
+- **Other agents (optional):** Antigravity (`agy`), Devin, Pi and ZCode need to be installed and signed in by you, and set up under `tasks.agents`. See [docs/config.md](docs/config.md) (Chinese).
 - **`gh` (optional):** Needed to open draft pull requests on GitHub.
-- **bwrap** (required on Linux, `apt install bubblewrap`): Needed for scheduled tasks with a limited read scope, and for ZCode tasks. On Linux, `/upgrade` refuses to upgrade without it.
-- **WeCom (optional):** `wecom-cli` 1.3.4 needs Node 18 or later. You scan a QR code to create a smart bot. One bot can have only one long connection. See [docs/wecom.md](docs/wecom.md).
+- **bwrap** (required on Linux; Debian/Ubuntu: `sudo apt install bubblewrap`, Rocky/Fedora: `sudo dnf install bubblewrap`): Needed for scheduled tasks with a limited read scope, and for ZCode tasks. On Linux, `/upgrade` refuses to upgrade without it.
+- **WeCom (optional):** `wecom-cli` 1.3.4 needs Node 18 or later. You scan a QR code to create a smart bot. One bot can have only one long connection. See [docs/en/wecom.md](docs/en/wecom.md).
 
 </details>
 
@@ -135,11 +135,11 @@ When the prerequisites are ready:
 
    It detects installed and signed-in agents, validates Feishu or WeCom credentials, generates the instance and checks runtime dependencies. It never signs in for you; it only prints the login command you should run yourself.
 3. Install the service with the commands printed by the wizard. The wizard only generates files and prints commands. It does not start the service for you.
-4. Send the first message printed by the wizard, then follow [docs/quickstart.md](docs/quickstart.md) to verify the setup in a real chat.
+4. Send the first message printed by the wizard, then follow [docs/en/quickstart.md](docs/en/quickstart.md) to verify the setup in a real chat.
 
 The wizard, cloning and instance generation have been run in an isolated environment. Real Feishu and WeCom message flow has not yet been re-tested end to end from the wizard.
 
-The full steps, the non-interactive `--answers` mode and manual troubleshooting are in [docs/quickstart.md](docs/quickstart.md). Install and sign in to the agents you want first. If you change a CLI install location, generate the instance again. Claude Code can also follow [docs/guide.md](docs/guide.md) and install it with you.
+The full steps, the non-interactive `--answers` mode and manual troubleshooting are in [docs/en/quickstart.md](docs/en/quickstart.md). Install and sign in to the agents you want first. If you change a CLI install location, generate the instance again. Claude Code can also follow [docs/guide.md](docs/guide.md) (Chinese) and install it with you.
 
 **Patch versions install automatically by default.** `lark-cli`, `wecom-cli` and `mcporter` update on their own for patch versions. Claude Code switches to a new version on its own when it has no running tasks (installed into its own directory and switched over only if the self-tests pass); for other non-patch versions it asks you first. Set `updates.enabled` to `false` to turn this off. A new Yonty Bot version only gets a private reminder; send `/upgrade` to upgrade, or turn on `updates.auto_patch` to let it upgrade patch versions by itself.
 
@@ -188,16 +188,16 @@ How jobs move and report back:
 
 ## More features
 
-- **Feishu menu and cards.** After you set up a custom menu in the Feishu developer console, one tap shows the member roster, the projects, what waits for you and the tasks. A member card also has a button that starts a direct conversation with that member (`/talk <member>`, and `/back` returns to the coordinator). Card buttons wrap on a phone. You set up the menu yourself in the console. See [docs/feishu-menu.md](docs/feishu-menu.md).
-- **Several agents.** Members and tasks can use Claude Code, Antigravity (agy), Devin, Pi or ZCode, and the service applies the same guards to each. `/agents` shows each agent program's installed version and whether a newer one exists. Claude Code, agy, Devin and Pi switch over on their own when they have no running tasks (installed into their own directory, switched over only if every self-test passes; otherwise nothing is switched and you get the `skip` and `issue` options), and running tasks keep the program they started with. For the others you tap to update in place, and if the self-check after an update fails, the service stops giving that agent new work. See [docs/config.md](docs/config.md).
-- **Devin cloud sessions (optional, off by default).** Jobs that need macOS, Windows or a GPU can run on a Devin cloud machine. Only the GitHub repos you list can go to the cloud, the cloud does not pass the local hooks, and it counts against your Devin plan quota. See [docs/config.md](docs/config.md).
-- **Automatic pull request review.** When a GitHub pull request is opened or gets new pushes, a read-only review member reviews it and posts its comments on the pull request. You set up the webhook yourself. See [docs/webhook.md](docs/webhook.md).
-- **Fixed leads and records.** A long-running area of work (for example login, or payment reconciliation) has a fixed lead. If it can continue the last session, it does. With a new session, it first reads the record: current status, open items and what was decided last time. See [docs/tasks.md](docs/tasks.md).
-- **Acceptance tests written first.** Write `验收: 独立` (independent acceptance) when you give the task. Before work starts, another role reads the task brief and the existing code and writes tests. If a developer changes these new tests and the task has a verify command, the task is sent back, and you can lift that rule. If the tests could not be written, work starts as usual and the result says so. See [docs/tasks.md](docs/tasks.md).
-- **Scheduled tasks.** Each scheduled task has its own permission scope, never wider than its creator's. By default it pauses after 3 failures in a row. A task with a limited read scope needs bwrap, and does not run without it. See [docs/schedules.md](docs/schedules.md).
-- **Start only when memory allows.** The service looks at free memory and pressure to decide whether to start a new task. Send `/why shop#3` to see the reason (`shop#3` is a task ID). See [docs/tasks.md](docs/tasks.md).
-- **Listen mode.** About every 40 seconds it pulls group messages with your Feishu identity, and handles them with the permissions of "not the owner". After it speaks, it cools down for 10 minutes. See [docs/boundary.md](docs/boundary.md).
-- **Saving tokens.** A fixed prompt prefix, continuing sessions that have not expired, compacting before the cache expires, and cheaper models for cheap jobs. See [docs/cache.md](docs/cache.md).
+- **Feishu menu and cards.** After you set up a custom menu in the Feishu developer console, one tap shows the member roster, the projects, what waits for you and the tasks. A member card also has a button that starts a direct conversation with that member (`/talk <member>`, and `/back` returns to the coordinator). Card buttons wrap on a phone. You set up the menu yourself in the console. See [docs/en/feishu-menu.md](docs/en/feishu-menu.md).
+- **Several agents.** Members and tasks can use Claude Code, Antigravity (agy), Devin, Pi or ZCode, and the service applies the same guards to each. `/agents` shows each agent program's installed version and whether a newer one exists. Claude Code, agy, Devin and Pi switch over on their own when they have no running tasks (installed into their own directory, switched over only if every self-test passes; otherwise nothing is switched and you get the `skip` and `issue` options), and running tasks keep the program they started with. For the others you tap to update in place, and if the self-check after an update fails, the service stops giving that agent new work. See [docs/config.md](docs/config.md) (Chinese).
+- **Devin cloud sessions (optional, off by default).** Jobs that need macOS, Windows or a GPU can run on a Devin cloud machine. Only the GitHub repos you list can go to the cloud, the cloud does not pass the local hooks, and it counts against your Devin plan quota. See [docs/config.md](docs/config.md) (Chinese).
+- **Automatic pull request review.** When a GitHub pull request is opened or gets new pushes, a read-only review member reviews it and posts its comments on the pull request. You set up the webhook yourself. See [docs/webhook.md](docs/webhook.md) (Chinese).
+- **Fixed leads and records.** A long-running area of work (for example login, or payment reconciliation) has a fixed lead. If it can continue the last session, it does. With a new session, it first reads the record: current status, open items and what was decided last time. See [docs/tasks.md](docs/tasks.md) (Chinese).
+- **Acceptance tests written first.** Write `验收: 独立` (independent acceptance) when you give the task. Before work starts, another role reads the task brief and the existing code and writes tests. If a developer changes these new tests and the task has a verify command, the task is sent back, and you can lift that rule. If the tests could not be written, work starts as usual and the result says so. See [docs/tasks.md](docs/tasks.md) (Chinese).
+- **Scheduled tasks.** Each scheduled task has its own permission scope, never wider than its creator's. By default it pauses after 3 failures in a row. A task with a limited read scope needs bwrap, and does not run without it. See [docs/en/schedules.md](docs/en/schedules.md).
+- **Start only when memory allows.** The service looks at free memory and pressure to decide whether to start a new task. Send `/why shop#3` to see the reason (`shop#3` is a task ID). See [docs/tasks.md](docs/tasks.md) (Chinese).
+- **Listen mode.** About every 40 seconds it pulls group messages with your Feishu identity, and handles them with the permissions of "not the owner". After it speaks, it cools down for 10 minutes. See [docs/boundary.md](docs/boundary.md) (Chinese).
+- **Saving tokens.** A fixed prompt prefix, continuing sessions that have not expired, compacting before the cache expires, and cheaper models for cheap jobs. See [docs/cache.md](docs/cache.md) (Chinese).
 
 ## Cost and subscription
 
@@ -257,18 +257,18 @@ Yonty Bot is an independent project and has no link to Anthropic. It is a connec
 
 You read and follow the terms of the services you use, for example [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) and the [Anthropic consumer terms](https://www.anthropic.com/legal/consumer-terms).
 
-Details are in [docs/boundary.md](docs/boundary.md). Config, chat state and task data live in the instance folder, not in this repo.
+Details are in [docs/boundary.md](docs/boundary.md) (Chinese). Config, chat state and task data live in the instance folder, not in this repo.
 
 ## Current limits
 
-- Claude Code is the main line. Antigravity (agy), Devin and Pi can act as the agent of a member or task; see [docs/config.md](docs/config.md). ZCode is off by default, and you have to supply the launcher. Codex is not implemented yet.
+- Claude Code is the main line. Antigravity (agy), Devin and Pi can act as the agent of a member or task; see [docs/config.md](docs/config.md) (Chinese). ZCode is off by default, and you have to supply the launcher. Codex is not implemented yet.
 - Devin cloud sessions (optional) count against the plan quota and do not pass the local hooks. The free cloud mode is not available to sessions that the service starts, because Devin does not allow it.
 - A task with no verify command is not re-checked by the service. A read-only role that made no commit also gets no verification run.
 - Data from real projects on fixed-lead records and on writing acceptance tests first is still being collected.
 - The Mac is not tested in practice. The alert when the service dies and the `/upgrade` command rely on systemd, which a Mac does not have.
 - There is no web console.
-- The service's own messages are in Chinese only, for example approval requests, queue confirmations and the first line of task reports.
-- The docs are mostly in Chinese.
+- Service-composed messages are Chinese by default. With `language: en`, the interface text and receipts already moved into `app/i18n.py` are in English; text not yet migrated remains Chinese. Text written by the model follows the model.
+- The docs are mostly in Chinese; eight user docs already have English versions under `docs/en/` (quickstart, setup, usage, troubleshooting, members, schedules, wecom and feishu-menu).
 
 ## How it compares
 
@@ -281,20 +281,20 @@ This covers only projects whose README was read on 2026-11-25. A feature missing
 
 ## Docs
 
-Most docs are in Chinese.
+The eight main user docs have English versions. The rest are in Chinese and are marked below.
 
-- Set it up step by step, run the acceptance checklist, operate it: [docs/guide.md](docs/guide.md)
-- Install by hand, from zero to the first reply: [docs/quickstart.md](docs/quickstart.md)
-- Set up the Feishu console: [docs/setup.md](docs/setup.md)
-- Connect WeCom: [docs/wecom.md](docs/wecom.md)
-- Learn how to ask, assign, approve and check progress, with a command table: [docs/usage.md](docs/usage.md)
-- Understand background tasks, IDs, approval and the verify re-run: [docs/tasks.md](docs/tasks.md)
-- Create scheduled tasks and set permission scopes: [docs/schedules.md](docs/schedules.md)
-- Check identity, private content and permission boundaries: [docs/boundary.md](docs/boundary.md)
-- Look up every setting: [docs/config.md](docs/config.md)
-- Read the architecture and roadmap: [docs/architecture.md](docs/architecture.md)
-- See how caching saves tokens and how to check it: [docs/cache.md](docs/cache.md)
-- Look up a problem by symptom: [docs/troubleshooting.md](docs/troubleshooting.md)
-- Browse the index of all docs: [docs/README.md](docs/README.md)
+- Set it up step by step, run the acceptance checklist, operate it: [docs/guide.md](docs/guide.md) (Chinese)
+- Install by hand, from zero to the first reply: [docs/en/quickstart.md](docs/en/quickstart.md)
+- Set up the Feishu console: [docs/en/setup.md](docs/en/setup.md)
+- Connect WeCom: [docs/en/wecom.md](docs/en/wecom.md)
+- Learn how to ask, assign, approve and check progress, with a command table: [docs/en/usage.md](docs/en/usage.md)
+- Understand background tasks, IDs, approval and the verify re-run: [docs/tasks.md](docs/tasks.md) (Chinese)
+- Create scheduled tasks and set permission scopes: [docs/en/schedules.md](docs/en/schedules.md)
+- Check identity, private content and permission boundaries: [docs/boundary.md](docs/boundary.md) (Chinese)
+- Look up every setting: [docs/config.md](docs/config.md) (Chinese)
+- Read the architecture and roadmap: [docs/architecture.md](docs/architecture.md) (Chinese)
+- See how caching saves tokens and how to check it: [docs/cache.md](docs/cache.md) (Chinese)
+- Look up a problem by symptom: [docs/en/troubleshooting.md](docs/en/troubleshooting.md)
+- Browse the index of all docs: [docs/README.md](docs/README.md) (mostly Chinese)
 
 For contributing, see [CONTRIBUTING.md](CONTRIBUTING.md). For security problems, see [SECURITY.md](SECURITY.md). For changes between versions, see [CHANGELOG.md](CHANGELOG.md). License: [MIT](LICENSE). The hero image and diagrams in this README are AI-generated and are not covered by the MIT license; see [docs/assets/README.md](docs/assets/README.md#来源与许可).

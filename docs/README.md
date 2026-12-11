@@ -2,7 +2,7 @@
 
 > 4.0.0 · 2026-12-05 · 维护：Yonty Bot contributors
 
-**English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Most pages are written in Chinese. The English entry point is the [English README](../README.en.md).
+**English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Eight user docs have English versions under `en/` with the same filenames: quickstart, setup, usage, troubleshooting, members, schedules, wecom, and feishu-menu; start with [en/quickstart.md](en/quickstart.md). The other pages are written in Chinese. The English entry point is the [English README](../README.en.md).
 
 先看哪一类：第一次用，从“上手”开始；想知道能拿它干什么，看“场景”；想知道它为什么这样设计，看“原理”；查字段、命令、版本和协作规矩，看“参考”；出了问题看“排障”。
 

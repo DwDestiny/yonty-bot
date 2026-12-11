@@ -101,7 +101,7 @@
 <details>
 <summary><b>前置清单</b>：机器、命令行工具、飞书应用、Node.js 版本、可选组件</summary>
 
-- **一台常开的机器**：推荐有 systemd 的 Linux 服务器。退出登录后还要跑，需执行 `sudo loginctl enable-linger`。Mac 可以试，部分功能没有，合上盖子收不到消息。
+- **一台常开的机器**：推荐有 systemd 的 Linux 服务器。受支持的 Linux 是 Debian 12/13、Ubuntu 22.04/24.04、Rocky Linux 9、Fedora 最新（CI 在这六个官方容器镜像里真装、真升级、起服务自检）；Windows 和 Alpine 不支持。退出登录后还要跑，需执行 `sudo loginctl enable-linger`。Mac 可以试，部分功能没有，合上盖子收不到消息。
 - **Claude Code**：照[官方说明](https://code.claude.com/docs/en/setup)装好并登录。机器人用它的账号和额度。npm 包 2.1.332 要求 Node 22 以上。
 - **`lark-cli`**：npm 包 [`@larksuite/cli`](https://www.npmjs.com/package/@larksuite/cli)，要 Node 16 以上。装好并登录。
 - **飞书自建应用**：开机器人能力、加权限、订阅事件、发布版本，四项都要人在后台做，见 [docs/setup.md](docs/setup.md)。用长连接，不需要公网回调地址。
@@ -109,7 +109,7 @@
 - **Python 3.9 以上、git**
 - **其他智能体（可选）**：Antigravity（`agy`）、Devin、Pi、ZCode 要自己装并登录，在 `tasks.agents` 里配，见 [docs/config.md](docs/config.md)。
 - **`gh`（可选）**：在 GitHub 上建草稿合并请求要用。
-- **bwrap**（Linux 必装，`apt install bubblewrap`）：限定了读取范围的定时任务、ZCode 任务要用；Linux 上缺了它 `/upgrade` 不升。
+- **bwrap**（Linux 必装；Debian/Ubuntu：`sudo apt install bubblewrap`，Rocky/Fedora：`sudo dnf install bubblewrap`）：限定了读取范围的定时任务、ZCode 任务要用；Linux 上缺了它 `/upgrade` 不升。
 - **企业微信（可选）**：`wecom-cli` 1.3.4 要 Node 18 以上。扫码建智能机器人，同一个机器人只能有一条长连接，见 [docs/wecom.md](docs/wecom.md)。
 
 </details>
@@ -265,8 +265,8 @@ Yonty Bot 是独立项目，与 Anthropic 无关。它是驱动本机官方命�
 - 固定负责人的记录、先写验收测试，在真实项目上的数据还在积累。
 - Mac 没有实测，服务挂掉后的报警和 `/upgrade` 升级命令靠 systemd，Mac 上没有。
 - 没有网页后台。
-- 服务自己拼的话只有中文，比如审批请求、派活回执和任务回报的开头。
-- 文档以中文为主。
+- 服务固定回执默认中文；`language: en` 时，已迁入 `app/i18n.py` 的界面和回执用英文，还没迁移完的仍是中文。模型自己写的话跟模型走。
+- 文档以中文为主；quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu 这 8 篇用户文档已有英文版（`docs/en/`）。
 
 ## 跟同类的关系
 

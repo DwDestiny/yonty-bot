@@ -1,5 +1,7 @@
 # 企业微信渠道
 
+[中文](wecom.md) | [English](en/wecom.md)
+
 > 2026-11-20 在一台 Linux 服务器上实测：wecom-cli 1.3.4、@wecom/aibot-node-sdk 1.0.7。
 
 ## 1. 为什么要一个网关子进程
@@ -10,9 +12,9 @@
 
 ```
 企微 ──长连接── wecom_gateway.mjs ──NDJSON──┐
-飞书 ──lark-cli event consume ──NDJSON──────┤
+飞书 ──共享网关 / lark-cli ──NDJSON─────────┤
                                             ▼
-                                  bridge.py（统一事件 → 会话排队 → claude -p）
+                                  bridge.py（统一事件 → 会话排队 → 智能体会话）
                                             │
               回复按 ev["channel"] 走原渠道 ◄┘
 ```

@@ -1,5 +1,7 @@
 # 怎么用：按场景
 
+[中文](usage.md) | [English](en/usage.md)
+
 > 5.5.0 · 2026-12-11 · 维护：Yonty Bot contributors
 
 装好以后怎么跟它说话、它会做什么、什么情况下停下来等你。每个场景给一句可以直接复制的话，示例里的仓库和人名都是虚构的。还没装好，先看 [quickstart.md](quickstart.md)。
@@ -213,12 +215,12 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 
 ## 12. 额度和预算
 
-- 费用：Yonty Bot 免费（MIT）。用的是这台机器上登录的 Claude 账号和额度，谁 @ 它都一样。官方目前把 `claude -p` 计入订阅额度，规则可能变，用词是 “For now”，以[官方说明](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)为准。
-- 任务里的“美元当量”是命令行按 API 标价算的，只用来比较任务大小，订阅不按它收费。
-- 任务到预估花费会停下交回，由主控或你决定续不续（`短名#N 继续，预算加到 X`）。聊天没有这个上限。
+- 费用：Yonty Bot 免费（MIT）。成员或任务用哪一家智能体，就用你在这台机器上登录的那家账号和额度，谁 @ 它都一样；Claude 任务用 Claude 账号和额度。官方目前把 `claude -p` 计入订阅额度，规则可能变，用词是 “For now”，以[官方说明](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)为准。
+- Claude 任务里的“美元当量”是命令行按 API 标价算的，只用来比较任务大小，订阅不按它收费；别家智能体报的用量记在 `agent_usage`、云端用量记在 `cloud_usage`，不是同一把价格尺。
+- Claude 任务到预估花费会停下交回，由主控或你决定续不续（`短名#N 继续，预算加到 X`）；别家智能体不按花费截停，由各自的时间和调用次数上限兜底。聊天没有这个上限。
 - 订阅额度用得比时间快会私聊提醒你，只提醒。
 - 额度用到 95%（`tasks.quota_pause`）或撞限额时，服务把在跑的 Claude 任务退回排队，只私聊你一条，等刷新后自动接着干。你可以回“换 ZCode”换人干，或 `/quota go` 把剩下的用完，`/quota` 看状态。
-- lark-cli、wecom-cli、mcporter 的补丁版默认自动装（`updates.enabled: true`）。Claude Code 和非补丁版先问你。要关设 `false`。
+- lark-cli、wecom-cli、mcporter 的补丁版默认自动装（`updates.enabled: true`）。写了独立目录装法的 Claude Code、agy、Devin、Pi 有新版、这家没有任务在跑时，也自动装进独立目录，自测过了才换；其余新版先提醒你。要关设 `false`。
 - Yonty Bot 自己有新版（每天查一次源码仓库）默认只私聊提醒你一次：从哪版到哪版、这一版的前几条要点、升级等不等在跑的任务、有没有人工步骤，发 `/upgrade` 升。`/status` 里也有一行。在实例所在机器上，实例属主 Unix 用户也可以运行 `python3 <实例目录>/tasks.py upgrade`：和 `/upgrade` 走同一条升级单元，进度和结果回报到你的私聊并标明“本机命令行”；成员和任务的沙箱不能用这条命令升级服务，已经有升级在跑时会拒绝。升级前会核目标提交：`updates.ci_check`（默认 `ci-ok`）必须是 `success` 才只跑冒烟；如果 `v<版本>` 标签正好指向这个目标提交，且标签对应非草稿、非预发布的正式 Release，就按已经验证处理。要它自己升补丁版，在配置里开 `updates.auto_patch`：只在补丁版、没有人工步骤、`UPGRADE.json` 不要求等任务（或者已经没有在跑的任务）、没有对话在用时自动走 `/upgrade` 同一条路，同一版只自动试一次。
 
 ## 13. 限制
@@ -231,7 +233,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 - Claude Code 是主线。agy、Devin、Pi 能当成员和任务的智能体（见 [config.md](config.md)）；ZCode 默认关闭，Codex 还没有实现。
 - 企业微信没有前文和旁听。收发在 2026-11-20 的实测里通过，本期没复测。
 - Mac 可以试，合盖就收不到消息；看门狗和 `/upgrade` 依赖 systemd，Mac 上没有。没实测。
-- 没有网页后台，文档以中文为主。
+- 没有网页后台。文档以中文为主；8 篇用户文档已有英文版（`docs/en/`）。服务固定回执默认中文，`language: en` 时已迁入 `app/i18n.py` 的部分用英文。
 - “读档案接手”和“独立验收”已有自动化测试，真实项目上的数据还在积累。云端执行和自动选没有成绩数据。
 
 ## 14. 命令表
