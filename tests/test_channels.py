@@ -913,6 +913,39 @@ class ChannelsTest(unittest.TestCase):
             self.assertTrue((TEMPLATES / f).is_file(), f'CODE 清单里放了目录，老夹具逐个 read_text 会炸：{f}')
 
 
+class ReactionThreadTest(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.e = Inst(self); self.b = self.e.b
+
+    def stuck(self, raises=False):
+        """把线程换成一个一直不干活的：start() 什么都不做（raises=True 时抛错），里面的活永远不开始。返回真的 Thread。"""
+        real = self.b.threading.Thread
+        class Stuck:
+            def __init__(self, target=None, daemon=False): pass
+            def start(self):
+                if raises: raise RuntimeError("can't start new thread")
+        self.b.threading.Thread = Stuck; self.addCleanup(setattr, self.b.threading, 'Thread', real)
+        return real
+
+    def test_unreact_does_not_wait_forever_when_the_background_thread_never_runs(self):
+        """“在想”表情的后台线程一直不干活：发这一轮的线程最多等 REACT_START_WAIT 就往下走，撤表情那边也不再等它。
+        原来只有 start() 抛错才把 done 置上；start() 没抛错、里面的活一直没开始时 off() 里的 done.wait() 没有期限，这一轮永远收不了尾。"""
+        b, g = self.b, self.b.react_bg.__globals__
+        old = g['REACT_START_WAIT']; g['REACT_START_WAIT'] = 0.2; self.addCleanup(g.__setitem__, 'REACT_START_WAIT', old)
+        for raises in (False, True):
+            with self.subTest(start_raises=raises):
+                real = self.stuck(raises)
+                t0 = time.monotonic(); h = b.react_bg('om_x'); took = time.monotonic() - t0
+                b.threading.Thread = real
+                self.assertLess(took, 3, '没有一直等')
+                if not raises: self.assertGreaterEqual(took, 0.2, '活一直没开始：等满 REACT_START_WAIT 才往下走')
+                out, t = [], real(target=lambda: out.append(h.off()), daemon=True)
+                t.start(); t.join(3)
+                self.assertFalse(t.is_alive(), '撤表情那边不等它：off() 返回了')
+                self.assertEqual([None], out, '没发成就没有可撤的')
+
+
 class AttachmentSaveTest(unittest.TestCase):
     """附件交给任务（线上热修）：触发消息自己的附件、它回复的那一条的附件怎么落盘问渠道对象。飞书起 lark-cli 下载（假 lark 记下调用、往 --output 里写文件），
     企微取不到被引用消息的附件时退成一句文字说明。不连网。"""

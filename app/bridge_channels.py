@@ -843,11 +843,12 @@ class ReactCall:
 
 def react_bg(message_id):
     """“在想”的表情在后台线程里发（2026-12-11 实测这个请求 0.6 秒，原来挡在取前文前面）：请求一交出去这一轮就往下走。
-    表情请求仍然先于取前文、起智能体交出去：这里只等后台线程开始发，不等它返回。线程起不来就当没发成，不挡这一轮。"""
+    表情请求仍然先于取前文、起智能体交出去：这里只等后台线程开始发，不等它返回。线程起不来（start 抛错，或者一直没开始发）就当没发成，不挡这一轮，
+    撤表情那边也不再等它。"""
     h = br.ReactCall(message_id)
     try:
         br.threading.Thread(target=h._run, daemon=True).start()
-        h.started.wait(REACT_START_WAIT)
+        if not h.started.wait(REACT_START_WAIT): h.done.set()   # 等满了还没开始发：不等它了
     except Exception as e:
         br.log.warning("processing reaction thread for %s not started: %s", message_id, e)
         h.done.set()
