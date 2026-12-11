@@ -796,7 +796,7 @@ def handle(ev):
     br.TL.turn_times = {"recv_at": ev.get("recv_at") or time.time()}
     rid = br.channels.of(ev).thinking_on(ev) if stream else br.react(ev["message_id"])
     if not stream: br.turn_clock("react_at")
-    if ev.get("resumed"): close_prior_stream(ev)   # 续跑：先关掉重启前那张还开着的卡，再开新卡
+    if ev.get("resumed"): br.close_prior_stream(ev)   # 续跑：先关掉重启前那张还开着的卡，再开新卡
     make_stream = getattr(br.channels.of(ev), "stream_reply", None)
     br.TL.reply_stream = make_stream(ev, in_thread) if callable(make_stream) else None
     sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
@@ -845,7 +845,7 @@ def handle(ev):
         except br.QuotaOut: br.log.warning("redo skipped: quota out")
         except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
     if not stream: br.unreact(ev["message_id"], rid)
-    close_turn_stream()
+    br.close_turn_stream()
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
 
 
