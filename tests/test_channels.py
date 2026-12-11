@@ -886,7 +886,7 @@ class AttachmentSaveTest(unittest.TestCase):
 class FeishuGatewayTest(unittest.TestCase):
     """共享飞书网关：事件归一、命令折算、传输选择和钩子硬拦。开放平台协议本身由 app/channels/feishu_gateway 的 npm 测试用假服务测。"""
 
-    def test_gateway_event_normalization_covers_the_four_event_types(self):
+    def test_gateway_event_normalization_covers_the_event_types(self):
         e = Inst(self); b = e.b
         raw_msg = {'app': 'main', 'event_type': 'im.message.receive_v1', 'event': {
             'sender': {'sender_id': {'open_id': A.MATE}, 'sender_type': 'user'},
@@ -913,6 +913,10 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertEqual(OWNER, menu['operator_id'], '兼容旧抄写和字符串形状')
         kind, task = b.feishu_gateway_event({'app': 'lead', 'event_type': 'task.task.update_user_access_v2', 'event': {'task_guid': 'tg1', 'event_types': ['task_updated']}})
         self.assertEqual(('task', 'tg1'), (kind, task['event']['task_guid']))
+        kind, recall = b.feishu_gateway_event({'app': 'lead', 'event_type': 'im.message.recalled_v1', 'event': {
+            'message_id': 'om_recalled', 'chat_id': 'oc_p', 'recall_time': '1700000000000', 'recall_type': 'message_owner'}})
+        self.assertEqual('recall', kind, '撤回事件要认识，不能落 unknown')
+        self.assertEqual(('om_recalled', 'oc_p', 'message_owner'), (recall['message_id'], recall['chat_id'], recall['recall_type']))
 
     def test_send_reply_react_and_history_go_to_the_gateway_without_spawning_lark_cli(self):
         e = Inst(self); b = e.b

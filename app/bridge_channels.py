@@ -368,6 +368,10 @@ def feishu_gateway_event(raw):
             ev["mentions"] = [{"id": (x.get("id") or {}).get("open_id") if isinstance(x.get("id"), dict) else x.get("id"),
                                "name": x.get("name") or ""} for x in m["mentions"] if isinstance(x, dict)]
         return "message", ev
+    if typ == "im.message.recalled_v1":
+        ev = {"channel": br.channels.FEISHU, "feishu_app": app, "message_id": data.get("message_id"), "chat_id": data.get("chat_id"),
+              "recall_type": data.get("recall_type") or "", "recall_time": str(data.get("recall_time") or "")}
+        return "recall", ev
     if typ == "card.action.trigger":
         action = data.get("action") or {}
         value = action.get("value") or {}
@@ -448,6 +452,7 @@ def feishu_gateway_loop(stopping):
             if kind == "message": br.dispatch(ev)
             elif kind == "card": br.card_handle(ev)
             elif kind == "menu": br.menu_handle(ev)
+            elif kind == "recall": br.recall(ev.get("message_id"), ev.get("recall_type"))
             elif kind == "task":
                 if br.FT: br.FT.on_event(ev)
             else: br.log.warning("unknown %s gateway event: %s", br.channels.FEISHU, raw.get("event_type"))
