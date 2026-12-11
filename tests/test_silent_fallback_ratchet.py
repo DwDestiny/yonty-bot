@@ -218,6 +218,7 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/tasks_box.py', '_scope', 'return-default', 'return {}'): 1,
  ('app/tasks_box.py', 'alive', 'pass', 'pass'): 1,
  ('app/tasks_box.py', 'alive', 'return-default', 'return False'): 1,
+ ('app/tasks.py', 'stream_finalize', 'return-default', 'return False'): 2,   # 压缩是后台巡检的幂等补做：任务锁被占时 False 只表示这一拍没做，任务留在重试集下一拍再来；不是真实失败，不占失败退避也不该刷决策日志
  ('app/tasks.py', 'stream_scan', 'continue', 'continue'): 1,   # stream.log 混着智能体 stderr 的普通文本；不是 JSON 的一行本来就不是用量事件，逐行记日志会把排障日志淹没
  ('app/tasks_box.py', 'charge_killed', 'pass', 'pass'): 1,
  ('app/tasks_box.py', 'marks_drain', 'return-default', 'return 0'): 1,
