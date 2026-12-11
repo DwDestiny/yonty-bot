@@ -692,7 +692,7 @@ def registered(tk):
 
 def proj_of(tk, repo):
     """仓库的项目短名：同 tasks.project_of，另外把成员和主负责人登记过的名字也算占用的（目录名相同的仓库第二个得 -2）。"""
-    return tk.project_of(repo, registered(tk) + tk.all_tasks())   # 任务的短名排后面：同一仓库以任务里写下的为准
+    return tk.project_of(repo, registered(tk) + tk.all_tasks())   # registered 在前且带 fixed：projects.json 的显式归属优先；没登记的仓库才沿用任务里写下的短名
 
 
 def lead_of(tk, project="", repo=""):

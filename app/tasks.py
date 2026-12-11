@@ -3137,7 +3137,8 @@ def short_name(s):
 def _real(p): return os.path.realpath(X(p)) if p else ""
 
 def project_of(repo, existing=None):
-    """仓库的短名：配了别名用别名；否则沿用这个仓库已有任务的短名，再否则取目录名。
+    """仓库的短名：projects.json 里登记了归属用登记的（显式现状，合并/挪仓库后不再沿用旧任务的短名）；
+    否则配了别名用别名，否则沿用这个仓库已有任务的短名，再否则取目录名。
     不同仓库撞了名（两个 app 目录）就在后面加 -2、-3，写进任务里不再变。"""
     real = _real(repo)
     existing = all_tasks() if existing is None else existing
