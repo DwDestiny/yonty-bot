@@ -364,37 +364,56 @@ class TaskStreamArchiveTest(unittest.TestCase):
 
 
     def test_sweep_does_not_load_tasks_without_stream_files(self):
-        """游标轮换的空扫：目录里既没有 stream.log 也没有 stream.log.gz 的任务，两个 stat 就跳过，不读任务记录。"""
+        """索引驱动后稳态巡检不读任务记录：新进入终态的任务靠改动账进视野，没原文可压的两三个 stat 就完事；
+        过期轮换在内存索引里挑，也不 load。"""
         e = Inst(self)
         xs = [e.task(title=f"没日志{i}") for i in range(3)]
         for x in xs: e.t.update(x["id"], status="done")
+        e.t.stream_sweep()   # 首轮建索引（这一遍本来就要全量），暖完再数
         real, loads = e.t.load, []
         def counted(tid, *a, **k):
             loads.append(tid); return real(tid, *a, **k)
         e.t.load = counted
         try: e.t.stream_sweep()
         finally: e.t.load = real
-        self.assertEqual(loads, [], "没原文也没压缩包的任务不读任务记录")
+        self.assertEqual(loads, [], "稳态巡检不读任务记录")
 
-    def test_sweep_cursor_rotates_and_eventually_covers_all(self):
-        """游标不在每批从头扫：一批扫不完的，下一拍接着来；转满一圈前不会从头再来，最终老任务都补压上。"""
+    def test_sweep_retries_pending_without_new_changes(self):
+        """压缩一拍没压成（写端还在）：任务本身没再变，下一拍巡检照Pending接着压，不靠再改一次状态。"""
         e = Inst(self)
-        xs = [e.task(title=f"轮换{i}") for i in range(4)]
+        x = e.task(title="写端还没收"); tid = x["id"]
+        self.write_stream(e, tid, [result(1000, 0.1)])
+        e.t.update(tid, status="done")
+        real_alive = e.t._stream_writer_alive
+        e.t._stream_writer_alive = lambda t: True   # 第一拍写端还活着：压缩不动手
+        try: e.t.stream_sweep()
+        finally: e.t._stream_writer_alive = real_alive
+        self.assertTrue(os.path.exists(os.path.join(e.t.tdir(tid), "stream.log")), "写端活着不能压")
+        self.assertIn(tid, e.t._STREAM_PENDING, "没压完要进重试集")
+        e.t._STREAM_PENDING.clear()   # 验证重试靠重试集而不是靠再扫到：清掉就不补（这一拍任务没再变）
+        e.t.stream_sweep()
+        self.assertTrue(os.path.exists(os.path.join(e.t.tdir(tid), "stream.log")), "重试集被清、任务没变：不该被扫到")
+        e.t._STREAM_PENDING[tid] = True   # 恢复重试集（模拟它一直在集里）：再拍就压上
+        e.t.stream_sweep()
+        self.assertFalse(os.path.exists(os.path.join(e.t.tdir(tid), "stream.log")), "重试集在：下一拍压上")
+
+    def test_sweep_clean_rotates_through_ended_tasks(self):
+        """过期清理是时间活：压缩完的任务再没变化，巡检按轮换逐件看到，过期压缩包照样清掉。"""
+        e = Inst(self)
+        xs = [e.task(title=f"过期{i}") for i in range(2)]
         for x in xs:
-            self.write_stream(e, x["id"], [result(1000, 0.1)])
-            e.t.update(x["id"], status="done")
-        real_budget = e.t.SWEEP_SCAN_BUDGET
-        e.t.SWEEP_SCAN_BUDGET = 2   # 每拍只扫两个目录，逼出轮换
-        try:
-            e.t.stream_sweep(limit=4)
-            sp = e.inst / 'state' / 'stream-sweep.json'
-            pos1 = json.loads(sp.read_text(encoding='utf-8'))['pos'] if sp.exists() else 0
-            self.assertTrue(pos1, '游标落下来')
-            compressed_after_first = sum(1 for x in xs if not os.path.exists(os.path.join(e.t.tdir(x["id"]), "stream.log")))
-            self.assertLessEqual(compressed_after_first, 2, '每拍只扫一小段')
-            for _ in range(4): e.t.stream_sweep(limit=4)
-        finally: e.t.SWEEP_SCAN_BUDGET = real_budget
-        self.assertTrue(all(not os.path.exists(os.path.join(e.t.tdir(x["id"]), "stream.log")) for x in xs), '转完都压上')
+            tid = x["id"]
+            self.write_stream(e, tid, [result(1000, 0.1)])
+            old = time.time() - 31 * 86400
+            os.utime(os.path.join(e.t.tdir(tid), "stream.log"), (old, old))
+            e.t.update(tid, status="done")
+            self.assertTrue(e.t.stream_finalize(tid))
+        for x in xs:   # 前提：压缩包还在；任务不再有任何变化
+            self.assertTrue(os.path.exists(e.t.stream_paths(x["id"])[1]))
+        for _ in range(4): e.t.stream_sweep()   # 每拍轮换一件，几拍内两件都该轮到
+        for x in xs:
+            self.assertFalse(os.path.exists(e.t.stream_paths(x["id"])[1]), "过期压缩包靠轮换清掉，不靠任务再变")
+
 
 
 if __name__ == "__main__":

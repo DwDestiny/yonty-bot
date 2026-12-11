@@ -847,39 +847,59 @@ def stream_tail_usage(tid):
     return dict((stream_summary_read(tid).get("killed") or {}))
 
 
-SWEEP_SCAN_BUDGET = 300   # 每拍最多扫多少个任务目录（5 秒一拍）：2000 件的实例半分钟出头转满一圈；压缩是家务活，这个延迟够用
+_STREAM_PENDING = {}   # 原文还没压完的任务号（dict 当有序集用，值占位 True）：压缩半途被撞（写端还在、快照对不上、临时包被丢）下一拍接着压，不靠任务再变一次；重启后首轮全扫重建
+_STREAM_CLEAN_POS = [0]   # 过期清理在索引终态任务里轮换到的编号（列表装着免 global 声明）；每拍只清一件，空闲代价恒定
 
 
 def stream_sweep(limit=2, now=None):
     """分批补做终态任务的日志压缩和过期清理；返回这一批真压缩了几份。
-    游标轮换：每拍从上次停下的位置往后扫（扫完绕回开头），最多扫 SWEEP_SCAN_BUDGET 个目录，游标落在 state/stream-sweep.json，进程重启接着来；
-    没有 stream.log 也没有 stream.log.gz 的目录两个 stat 就跳过——在跑的和还没到压缩的事不读任务记录，空转一整圈也只是几千个 stat。"""
-    sp = os.path.join(ROOT, "state", "stream-sweep.json")
-    pos = 0
-    try:
-        if os.path.exists(sp):
-            with open(sp, encoding="utf-8") as f: pos = (json.load(f) or {}).get("pos") or 0
-    except (OSError, ValueError) as e:   # 游标坏了从头扫：最多多空转一圈，原文和压缩包都不会坏
-        import logging
-        logging.getLogger("bridge").warning("stream sweep cursor unreadable, rescanning from start: %s (%s)", sp, type(e).__name__)
-    if not os.path.isdir(STORE): return 0
-    dirs = sorted((d for d in os.listdir(STORE) if d.isdigit()), key=int)
-    if not dirs: return 0
-    ordered = [d for d in dirs if int(d) > pos] + [d for d in dirs if int(d) <= pos]   # 新任务编号最大、最可能新进入终态，先扫
-    n, scanned, last = 0, 0, pos
-    for d in ordered:
-        if scanned >= SWEEP_SCAN_BUDGET: break
-        scanned += 1; last = int(d)
-        tid = int(d)
-        path, gzpath, _ = stream_paths(tid)
-        if not os.path.lexists(path) and not os.path.lexists(gzpath): continue
-        t = load(tid)
-        if not t or t.get("status") not in STREAM_ENDED: continue
-        try:
-            if n < limit and stream_finalize(tid): n += 1
-            stream_clean(tid, now)
-        except Exception as e: decide(tr("tasks.decide.stream_archive"), task=ref(t), why=f"{type(e).__name__}: {e}"[:300])
-    if last != pos: fsio.write_json(sp, {"pos": last}, 1)
+    压缩改动驱动：只看内存任务索引里这一轮以来变过、新进入终态的任务（snapshot("stream") 自己的游标；索引首轮全量，兼做重启后补压和断档恢复），
+    加上还没压完的重试集——不轮扫任务目录、不按编号重读任务记录。重试集限流轮换：每拍最多再看 limit 件，压不动的排尾下拍再来；
+    空闲时每拍代价恒定，不随已结束任务数增长。
+    过期清理是时间活不是变化活：每拍在索引的终态任务里按编号轮换一件做（内存里挑，不读任务记录），代价恒定、一天转得完一万七千件。"""
+    now = now or time.time()
+    n = 0
+
+    def press(tid):
+        """压一件（够数就跳过）；返回这篇文章还要不要留在重试集。"""
+        nonlocal n
+        path = stream_paths(tid)[0]
+        if os.path.islink(path): return False   # 软链永不压：首次进终态那拍已经记过日志，不留重试
+        if not os.path.lexists(path): return False
+        if n < limit:
+            try:
+                if stream_finalize(tid): n += 1
+            except Exception as e:
+                decide(tr("tasks.decide.stream_archive"), task=ref(load(tid) or {"id": tid}), why=f"{type(e).__name__}: {e}"[:300])
+        return os.path.lexists(path) and not os.path.islink(path)
+
+    with snapshot("stream"):
+        rows = round_tasks()
+    seen = sorted({t["id"] for t in rows if isinstance(t.get("id"), int) and t.get("status") in STREAM_ENDED})
+    for tid in seen:
+        if press(tid): _STREAM_PENDING[tid] = True
+        else: _STREAM_PENDING.pop(tid, None)
+    examined = 0
+    for tid in list(_STREAM_PENDING):
+        if examined >= limit: break   # 重试集每拍限流轮换：没轮到的下拍来
+        if tid in seen: continue   # 本拍刚看过的跳过
+        examined += 1
+        _STREAM_PENDING.pop(tid, None)   # 先摘出来：还要再来就重加到排尾
+        if press(tid): _STREAM_PENDING[tid] = True
+    idx = _task_index()
+    with _IDX_LOCK:   # 内存索引里线性挑下一件（不排序不读盘）：严格说扫一遍是 O(终态数)，但全部在内存、一拍不到一毫秒的零头
+        pos = _STREAM_CLEAN_POS[0]
+        best = wrap = None
+        for x, row in idx.rows.items():
+            if row.get("status") not in STREAM_ENDED: continue
+            if wrap is None or x < wrap: wrap = x
+            if x > pos and (best is None or x < best): best = x
+        pick = best if best is not None else wrap
+    if pick is not None:
+        _STREAM_CLEAN_POS[0] = pick
+        try: stream_clean(pick, now)
+        except Exception as e:
+            decide(tr("tasks.decide.stream_archive"), task=ref(load(pick) or {"id": pick}), why=f"{type(e).__name__}: {e}"[:300])
     return n
 
 
