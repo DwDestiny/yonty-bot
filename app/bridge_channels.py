@@ -7,12 +7,10 @@ Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全�
         lark、_lark_post、wecom_send、react、unreact 是两个渠道对象调的传输（起子进程和自己起锁的只有这里）
 """
 import json, os, queue, re, signal, subprocess, time
-
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_call", "feishu_gateway_lark", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
-
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -85,8 +83,8 @@ def feishu_gateway_dir():
 
 
 def feishu_gateway_apps(log_errors=True):
-    """配置里的全部飞书应用。主应用缺省读实例 state/<渠道>-credentials.json；apps 里每项可给 app_id/app_secret，
-    或 credentials（相对路径按实例目录）。凭据只读进内存、经 stdin 给网关，不写日志。"""
+    """配置里的全部飞书应用。主应用缺省读实例 state/<渠道>-credentials.json；apps 里每项写 name、app_id 和
+    credentials 凭据文件引用（相对路径按实例目录）；app_secret 不明文进 config。凭据只读进内存、经 stdin 给网关，不写日志。"""
     fs = br.CHANNELS.get(br.channels.FEISHU) or {}
     entries = fs.get("apps")
     if entries is None:
@@ -97,8 +95,9 @@ def feishu_gateway_apps(log_errors=True):
     for i, e in enumerate(entries if isinstance(entries, list) else []):
         if not isinstance(e, dict): continue
         name = str(e.get("name") or ("main" if i == 0 else f"app{i + 1}"))
-        app_id, secret, domain = str(e.get("app_id") or ""), str(e.get("app_secret") or ""), str(e.get("domain") or e.get("api_base") or fs.get("domain") or fs.get("api_base") or "")
+        app_id, secret, domain = str(e.get("app_id") or ""), "", str(e.get("domain") or e.get("api_base") or fs.get("domain") or fs.get("api_base") or "")   # app_secret 不明文进 config：apps 里写了也不读，只认凭据文件
         cred = str(e.get("credentials") or e.get("credentials_file") or "")
+        path = ""
         if cred and not (app_id and secret):
             path = os.path.expanduser(cred)
             if not os.path.isabs(path): path = os.path.join(br.ROOT, path)
@@ -108,11 +107,12 @@ def feishu_gateway_apps(log_errors=True):
                 secret = secret or str(c.get("app_secret") or c.get("secret") or "")
                 domain = domain or str(c.get("domain") or c.get("api_base") or "")
             except Exception as x:
-                if log_errors: br.log.warning("%s gateway credentials %s unreadable: %s", br.channels.FEISHU, name, type(x).__name__)
+                if log_errors: br.log.warning("%s gateway credentials %s unreadable at %s: %s", br.channels.FEISHU, name, path, type(x).__name__)
         if app_id and secret:
             out.append({"name": name, "app_id": app_id, "app_secret": secret, **({"domain": domain} if domain else {})})
         elif log_errors:
-            br.log.warning("%s gateway app %s has no usable credentials", br.channels.FEISHU, name)
+            where = f" at {path}" if cred and path else ""
+            br.log.warning("%s gateway app %s has no usable credentials%s", br.channels.FEISHU, name, where)
     return out
 
 
@@ -169,13 +169,190 @@ def feishu_gateway_running():
 
 
 def feishu_gateway_default_app():
-    apps = br.feishu_gateway_apps(log_errors=False)
-    names = [x["name"] for x in apps]
-    return ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("default_app") or ("main" if "main" in names else (names[0] if names else "")))
+    fs = br.CHANNELS.get(br.channels.FEISHU) or {}
+    entries = fs.get("apps")
+    if entries is None: entries = [{"name": "main"}]
+    if isinstance(entries, dict): entries = [entries]
+    names = [str(x.get("name") or ("main" if i == 0 else f"app{i + 1}")) for i, x in enumerate(entries if isinstance(entries, list) else []) if isinstance(x, dict)]
+    return fs.get("default_app") or ("main" if "main" in names else (names[0] if names else ""))
+
+
+def feishu_app_entry(app):
+    """配置 apps 里这个应用那一项；名字缺省规则和网关一致。找不到返回 {}。"""
+    app = str(app or "")
+    fs = br.CHANNELS.get(br.channels.FEISHU) or {}
+    entries = fs.get("apps")
+    if entries is None: entries = [{"name": "main"}]
+    if isinstance(entries, dict): entries = [entries]
+    for i, x in enumerate(entries if isinstance(entries, list) else []):
+        if isinstance(x, dict) and str(x.get("name") or ("main" if i == 0 else f"app{i + 1}")) == app: return x
+    return {}
+
+
+def _feishu_owner_cache_path():
+    return os.path.join(br.STATE, br.channels.FEISHU + "-owner-open-ids.json")
+
+
+FEISHU_OWNER_CACHE_TTL = 7 * 86400   # 主人编号缓存 7 天过期：飞书侧换了应用主体、重建应用，缓存再久也不该信
+
+
+def _feishu_owner_fp(app=""):
+    """主人编号缓存认的配置指纹：app_id、owner_open_id、owner_union_id、owner_user_id 任一变了缓存就失效重查。
+    指纹即原文拼接（不是密钥，不怕读）；空值和没写区分开。"""
+    app_id = ""
+    for x in br.feishu_gateway_apps(log_errors=False):
+        if x.get("name") == app: app_id = str(x.get("app_id") or ""); break   # 有效 app_id 按凭据文件解析后的算：apps 底下换成另一个应用（app_id 变了）缓存即失效
+    parts = [app_id, str(br.CFG.get("owner_open_id") or ""),
+             str(br.CFG.get("owner_union_id") or ""), str(br.CFG.get("owner_user_id") or "")]
+    return "\x1f".join(parts)
+
+
+def _feishu_owner_hit(row, fp):
+    """一条缓存还能不能用：形状对、指纹对得上、没过期。"""
+    if not isinstance(row, dict) or not row.get("open_id"): return None
+    if row.get("fp") != fp: return None
+    at = row.get("at")
+    age = time.time() - at if isinstance(at, (int, float)) else float("inf")   # at 坏了当过期：重查一遍，不当命中也不当永久失效
+    if age > FEISHU_OWNER_CACHE_TTL: return None
+    return row
+
+
+def _feishu_owner_cache():
+    d = br.load(_feishu_owner_cache_path(), {})
+    return d if isinstance(d, dict) else {}
+
+
+def _feishu_owner_cache_save(d):
+    br.save(_feishu_owner_cache_path(), d)
+
+
+def _feishu_contact_get(app, user_id, user_id_type):
+    """用 app 的租户凭据读一个联系人。返回 (用户对象, 错误)；错误不带凭据。"""
+    if not user_id: return None, "empty user id"
+    ok, data, err = br.feishu_gateway_call({"op": "contact_get", "app": app, "user_id": user_id, "user_id_type": user_id_type, "strict_app": True}, timeout=10)   # 不改派：查询进行中凭据失效也不能拿回主应用的编号
+    if not ok: return None, err or "lookup failed"
+    user = (data or {}).get("user") if isinstance(data, dict) else None
+    if not isinstance(user, dict) and isinstance(data, dict): user = data
+    return user if isinstance(user, dict) else None, "" if isinstance(user, dict) else "empty user"
+
+
+def _feishu_owner_source(cache):
+    """主人的跨应用身份：优先 union_id，其次 user_id。配置里可直接写 owner_union_id/owner_user_id；没写就用主应用按主应用 open_id 查一次并缓存。"""
+    union, user_id = str(br.CFG.get("owner_union_id") or ""), str(br.CFG.get("owner_user_id") or "")
+    if union or user_id: return {"open_id": br.OWNER_OPEN_ID, "union_id": union, "user_id": user_id}
+    fp = _feishu_owner_fp(br.feishu_gateway_default_app())
+    old = cache.get("source") if isinstance(cache.get("source"), dict) else {}
+    at = old.get("at")
+    fresh = isinstance(at, (int, float)) and time.time() - at <= FEISHU_OWNER_CACHE_TTL   # at 坏了当过期，重查
+    if old.get("open_id") == br.OWNER_OPEN_ID and (old.get("union_id") or old.get("user_id")) and old.get("fp") == fp and fresh: return dict(old)
+    user, err = _feishu_contact_get(br.feishu_gateway_default_app(), br.OWNER_OPEN_ID, "open_id")
+    if not user:
+        br.log.warning("%s owner identity lookup with main app credentials failed: %s", br.channels.FEISHU, err or "empty user")   # 第一次查询用的是主应用凭据：日志写明是哪个应用查失败
+        return None
+    out = {"open_id": br.OWNER_OPEN_ID, "union_id": str(user.get("union_id") or ""), "user_id": str(user.get("user_id") or ""), "at": time.time(), "fp": fp}
+    if out["union_id"] or out["user_id"]:
+        cache["source"] = out
+        _feishu_owner_cache_save(cache)
+        return out
+    return None
+
+
+def feishu_owner_open_id(app="", lookup=True):
+    """主人在某个飞书应用下的 open_id。apps 这项可直接写 owner_open_id；没写时用它的租户凭据按主人的 union_id/user_id 换一次，成功缓存进实例状态。
+    主应用永远用顶层 owner_open_id。查不到返回空串：接收侧不能拿主应用编号冒充这个应用下的主人。"""
+    app = str(app or "") or br.feishu_gateway_default_app()
+    main = br.feishu_gateway_default_app()
+    if app == main: return br.OWNER_OPEN_ID
+    ent = br.feishu_app_entry(app)
+    configured = str(ent.get("owner_open_id") or "")
+    if configured: return configured
+    cache = _feishu_owner_cache()
+    fp = _feishu_owner_fp(app)
+    hit = (cache.get("apps") or {}).get(app) if isinstance(cache.get("apps"), dict) else None
+    hit = _feishu_owner_hit(hit, fp)
+    if hit and hit.get("source_open_id") == br.OWNER_OPEN_ID: return str(hit["open_id"])
+    if not lookup or not br.feishu_gateway_running() or not br.feishu_app_usable(app): return ""
+    fails = getattr(br, "feishu_owner_lookup_failed", None)
+    if fails is None: fails = br.feishu_owner_lookup_failed = {}
+    fail = fails.get(app) if isinstance(fails.get(app), dict) else {}
+    if fail.get("fp") == fp and time.time() - float(fail.get("at") or 0) < 600: return ""   # 配置变了（指纹不同）立即重查，不等 600 秒
+    source = _feishu_owner_source(cache)
+    if not source:
+        fails[app] = {"at": time.time(), "fp": fp}
+        br.log.warning("%s owner identity lookup failed for %s: owner union/user id unavailable (main app query)", br.channels.FEISHU, app)
+        return ""
+    ident, typ = (source.get("union_id"), "union_id") if source.get("union_id") else (source.get("user_id"), "user_id")
+    user, err = _feishu_contact_get(app, ident, typ)
+    open_id = str((user or {}).get("open_id") or "")
+    if not open_id:
+        fails[app] = {"at": time.time(), "fp": fp}
+        br.log.warning("%s owner open_id lookup failed for %s: %s", br.channels.FEISHU, app, err or "open_id missing")
+        return ""
+    fails.pop(app, None)
+    apps = cache.setdefault("apps", {})
+    apps[app] = {"open_id": open_id, "source_open_id": br.OWNER_OPEN_ID, "at": time.time(), "fp": fp}
+    _feishu_owner_cache_save(cache)
+    return open_id
+
+
+def feishu_app_usable(app):
+    """这个次要飞书应用现在能不能交给共享网关用：传输是 gateway，而且凭据文件读得出 app_id/secret。主应用是回退目标，始终算可用。"""
+    app = str(app or "")
+    if not app: return False
+    if app == br.feishu_gateway_default_app(): return True
+    if br.feishu_transport() != "gateway": return False
+    return any(x.get("name") == app for x in br.feishu_gateway_apps(log_errors=False))
+
+
+def feishu_out_app(app):
+    """外发实际该用的应用：绑定的次要应用凭据不可用就回主应用，和配置撤掉一致。"""
+    app = str(app or "") or br.feishu_gateway_default_app()
+    return app if br.feishu_app_usable(app) else br.feishu_gateway_default_app()
+
+
+def feishu_owner_delivery(app=""):
+    """给主人发东西该用哪个应用、哪个 open_id。次要应用下主人编号查不到时一律回主应用，不能发到错的人。"""
+    app = br.feishu_out_app(str(app or "") or br.feishu_app_current())
+    main = br.feishu_gateway_default_app()
+    if app == main: return main, br.OWNER_OPEN_ID
+    open_id = br.feishu_owner_open_id(app)
+    return (app, open_id) if open_id else (main, br.OWNER_OPEN_ID)
+
+
+def feishu_app_current():
+    """当前这一线程该用哪个飞书应用外发。处理事件时写成事件来源应用；成员主动回报由调用处临时写成它绑定的应用；都没写用主应用。"""
+    return str(getattr(br.TL, "feishu_app", "") or "") or br.feishu_gateway_default_app()
+
+
+class use_feishu_app:
+    """在这一段里把飞书外发切到 app；空串不切。线程本地，事情办完恢复。"""
+    def __init__(self, app):
+        self.app, self.old, self.active = str(app or ""), "", False
+    def __enter__(self):
+        if not self.app: return self
+        self.old = getattr(br.TL, "feishu_app", "")
+        br.TL.feishu_app = self.app
+        self.active = True
+        return self
+    def __exit__(self, exc, val, tb):
+        if self.active: br.TL.feishu_app = self.old
+        return False
+
+
+def feishu_app_bot_id(app):
+    """这个飞书应用的机器人 open_id。主应用用实例顶层 bot_open_id；别的应用可在 apps 里写 bot_open_id（没写时调用方只能按“有 @”宽判）。"""
+    app = str(app or "")
+    if not app or app == br.feishu_gateway_default_app(): return br.BOT_OPEN_ID
+    entries = ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("apps") or [])
+    if isinstance(entries, dict): entries = [entries]
+    for x in entries:
+        if isinstance(x, dict) and x.get("name") == app: return str(x.get("bot_open_id") or "")
+    return ""
 
 
 def feishu_gateway_call(cmd, timeout=15):
-    """给共享网关发一条命令并等结果。返回 (ok, data, error)；进程不在/写不进去是 (False, None, 'not-running')。"""
+    """给共享网关发一条命令并等结果。返回 (ok, data, error)；进程不在/写不进去是 (False, None, 'not-running')。
+    命令带 strict_app 时不许改派主应用：应用不可用直接失败——联系人查询改派会拿到主应用编号写进次要应用的主人缓存。"""
     if br.feishu_transport() != "gateway" or not br.feishu_gateway_running(): return False, None, "not-running"
     with br.feishu_gw_cond:
         seq = br.feishu_gw_seq + 1
@@ -183,7 +360,12 @@ def feishu_gateway_call(cmd, timeout=15):
         gid = "py-" + str(seq)
         br.feishu_gw_pending[gid] = time.time()
     cmd = dict(cmd, id=gid)
-    cmd.setdefault("app", feishu_gateway_default_app())
+    cmd.setdefault("app", br.feishu_app_current())
+    if cmd.pop("strict_app", False) and str(cmd.get("app") or "") != br.feishu_gateway_default_app() and not br.feishu_app_usable(cmd.get("app")):
+        with br.feishu_gw_cond:
+            br.feishu_gw_pending.pop(gid, None)
+        return False, None, "app-unusable"
+    cmd["app"] = br.feishu_out_app(cmd.get("app"))
     try:
         with br.feishu_gw_cond:
             p = br.feishu_gw_proc
@@ -286,7 +468,7 @@ def _data_object(args):
     return data, ""
 
 
-def feishu_gateway_lark(args, stdin=None, timeout=60):
+def feishu_gateway_lark(args, stdin=None, timeout=60, app=None):
     """把旧 lark-cli 的发送、回复、表情、取历史折算成共享网关命令。不支持的和网关不在返回 None，由调用处退回 lark-cli。"""
     if br.feishu_transport() != "gateway": return None
     args = list(args or [])
@@ -339,6 +521,7 @@ def feishu_gateway_lark(args, stdin=None, timeout=60):
     if as_who and as_who != "bot":
         if cmd["op"] not in ("history", "messages_get"): return None   # 网关只用机器人身份；--as user 的发送、下载等照旧走 lark-cli
         cmd["memory_only"] = True   # 用户身份读前文：只吃网关已经看到的内存，不完整就退回 lark-cli 的用户身份 API
+    cmd.setdefault("app", str(app or "") or br.feishu_app_current())
     ok, data, err = br.feishu_gateway_call(cmd, timeout=min(max(timeout, 5), 30))
     if err == "not-running":
         if (br.CHANNELS.get(br.channels.FEISHU) or {}).get("gateway_fallback", True): return None
@@ -383,7 +566,10 @@ def feishu_gateway_event(raw):
               "action_value": json.dumps(value, ensure_ascii=False, sort_keys=True), "callback_token": data.get("token") or ""}
         if ev["message_id"] and ev["callback_token"]:
             br.FEISHU_CARD_TOKENS[ev["message_id"]] = ev["callback_token"]
-            while len(br.FEISHU_CARD_TOKENS) > 500: br.FEISHU_CARD_TOKENS.pop(next(iter(br.FEISHU_CARD_TOKENS)))
+            br.FEISHU_CARD_TOKEN_APPS[ev["message_id"]] = app
+            while len(br.FEISHU_CARD_TOKENS) > 500:
+                old = next(iter(br.FEISHU_CARD_TOKENS))
+                br.FEISHU_CARD_TOKENS.pop(old); br.FEISHU_CARD_TOKEN_APPS.pop(old, None)
         return "card", ev
     if typ == "application.bot.menu_v6":
         return "menu", {"channel": br.channels.FEISHU, "feishu_app": app, "event_key": data.get("event_key"), "event_id": data.get("event_id") or "",
@@ -535,19 +721,19 @@ def feishu_gateway_loop(stopping):
         stopping.wait(10)
 
 
-def feishu_gateway_card_update(token, card):
+def feishu_gateway_card_update(token, card, app=None):
     """卡片回调后的延时更新：必须走回调 token；调用方拿不到 token 才退回普通消息更新。"""
-    ok, data, err = br.feishu_gateway_call({"op": "card_update", "token": token, "card": card}, timeout=10)
+    ok, data, err = br.feishu_gateway_call({"op": "card_update", "token": token, "card": card, "app": str(app or "") or br.feishu_app_current()}, timeout=10)
     if not ok and err != "not-running": br.log.warning("callback card update failed: %s", err[:300])
     return ok
 
 
-def lark(args, stdin=None, timeout=60):
+def lark(args, stdin=None, timeout=60, app=None):
     fake = br.fake_im() if hasattr(br, "fake_im") else None
     if fake is not None: return fake._process_lark(args, stdin=stdin, timeout=timeout)
     if br.FAKE_ON:
         return subprocess.CompletedProcess(args, 1, "", getattr(br, "CHANNELS_PROBLEM", ""))   # 半开的假实例失败关闭：真 lark-cli 一次不起
-    gw = br.feishu_gateway_lark(args, stdin=stdin, timeout=timeout)
+    gw = br.feishu_gateway_lark(args, stdin=stdin, timeout=timeout, app=app)
     if gw is not None: return gw
     r = br.channels.lark_cli(args, stdin=stdin, timeout=timeout)   # 起真 lark-cli 的只有渠道层那一处
     if r.returncode != 0:
@@ -568,9 +754,10 @@ def sender_name(open_id):
     return name
 
 
-def react(message_id, emoji=None):
-    r = br.lark(["im", "reactions", "create", "--as", "bot", "--message-id", message_id,
-              "--data", json.dumps({"reaction_type": {"emoji_type": emoji or br.EMOJI}})])
+def react(message_id, emoji=None, app=None):
+    with br.use_feishu_app(app):
+        r = br.lark(["im", "reactions", "create", "--as", "bot", "--message-id", message_id,
+                  "--data", json.dumps({"reaction_type": {"emoji_type": emoji or br.EMOJI}})])
     try: return json.loads(r.stdout)["data"]["reaction_id"]
     except Exception: return None
 
@@ -578,12 +765,13 @@ def react(message_id, emoji=None):
 def delivered_mark(ev):
     """“送到了”的回执：给人发的那条消息加一个表情回应（5.0 规格 13.1），不回文字。渠道不支持表情回应、没有消息 ID、回应没加上，都返回 False，调用方改回文字。"""
     if not br.channels.of(ev).caps.reactions or not ev.get("message_id") or not br.FEISHU_ON: return False
-    return bool(br.react(ev["message_id"], br.DELIVERED_EMOJI))
+    return bool(br.react(ev["message_id"], br.DELIVERED_EMOJI, app=ev.get("feishu_app")))
 
 
-def unreact(message_id, reaction_id):
+def unreact(message_id, reaction_id, app=None):
     if reaction_id:
-        br.lark(["api", "DELETE", f"/open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}", "--as", "bot"])
+        with br.use_feishu_app(app):
+            br.lark(["api", "DELETE", f"/open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}", "--as", "bot"])
 
 
 def no_at_all(text):
@@ -599,12 +787,14 @@ def reply(ev, text, in_thread, key=None):
     return br.channels.of(ev).reply(ev, text, in_thread, key=key)
 
 
-def _lark_post(args, text):
+def _lark_post(args, text, app=None):
     """发一条飞书消息，返回消息 ID；发出去了但拿不到 ID 返回 None，没发出去返回 False。"""
-    r = br.lark(args, stdin=text)
+    with br.use_feishu_app(app):
+        r = br.lark(args, stdin=text)
     if getattr(r, "returncode", 0) != 0:   # markdown 失败时退回纯文本
         args = ["--text" if a == "--markdown" else a for a in args]
-        r = br.lark(args, stdin=text)
+        with br.use_feishu_app(app):
+            r = br.lark(args, stdin=text)
     where = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--message-id", "--chat-id", "--user-id")), "?")
     if getattr(r, "returncode", 0) != 0:   # 发没发出去要在日志里一眼看到（2026-11-28：两次“没回”只能翻会话记录才分清）
         br.log.warning("send to %s failed (%d chars): %s", where, len(text), ((r.stdout or "") + (r.stderr or ""))[-300:]); return False

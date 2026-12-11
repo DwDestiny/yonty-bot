@@ -143,9 +143,11 @@ def perm_send(x):
             P().save(tk, d)
         x = dict(x, nonce=nonce)
         q = _perm_question(x)
-    ans = ch.ask(q, {"owner": True}, key="perm-" + x["id"])
+    app = br.tasks.members.feishu_app_of(tk, x.get("subject") or "")
+    with br.use_feishu_app(app or br.feishu_gateway_default_app()):
+        ans = ch.ask(q, {"owner": True}, key="perm-" + x["id"])
     if ans.get("how") == "failed": return False
-    P().mark_notified(tk, x["id"], ans.get("mid"), ans.get("how") or "", ans.get("channel") or cname)
+    P().mark_notified(tk, x["id"], ans.get("mid"), ans.get("how") or "", ans.get("channel") or cname, app=app)
     return True
 
 
@@ -192,7 +194,7 @@ def perm_tick():
             if x.get("how") == "card": br.perm_card_done(x, line)
             else:
                 preferred = x.get("notified_channel") or x.get("channel") or br.channels.owner_default()
-                br.owner_post(preferred, f"{x['id']} {line}回 {br.tasks.present.approval_cmd('allow', x['id'])} 补批。", "perm-x-" + x["id"])
+                br.owner_post(preferred, f"{x['id']} {line}回 {br.tasks.present.approval_cmd('allow', x['id'])} 补批。", "perm-x-" + x["id"], app=x.get("notified_app") or "")
         except Exception: br.log.exception("perm %s expire follow-up failed", x["id"])
 
 

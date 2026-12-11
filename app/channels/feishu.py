@@ -58,6 +58,8 @@ class FeishuCardStream:
 
     def _call(self, cmd, timeout=15):
         try:
+            cmd = dict(cmd)
+            cmd.setdefault("app", self.msg.get("feishu_app") or self.host.feishu_app_current())
             ok, data, err = self.host.feishu_gateway_call(cmd, timeout=timeout)
         except Exception as e:
             ok, data, err = False, None, str(e)
@@ -156,6 +158,20 @@ class FeishuChannel(Channel):
     def owner_id(self):
         return getattr(self.host, "OWNER_OPEN_ID", "")
 
+    def owner_id_for_app(self, app=""):
+        """飞书 open_id 按应用隔离：主应用用顶层配置，次要应用用这项的 owner_open_id 或自动查到的缓存；查不到返回空。"""
+        fn = getattr(self.host, "feishu_owner_open_id", None)
+        return fn(app) if fn else self.owner_id
+
+    def owner_ref(self, app=""):
+        """@ 主人用的编号和实际投递同一条规则：次要应用下主人编号查不到时回主应用编号，不在文本里写空编号或错编号。"""
+        fn = getattr(self.host, "feishu_owner_delivery", None)
+        if fn:
+            _app, open_id = fn(app or self.host.feishu_app_current())
+        else:
+            open_id = self.owner_id
+        return self.mention(open_id, getattr(self.host, "OWNER_NAME", open_id))
+
     def loops(self):
         if not getattr(self.host, "FEISHU_ON", False): return []
         return [self.host.feishu_gateway_loop] if self.using_gateway() else [self.host.feishu_loop]
@@ -164,6 +180,15 @@ class FeishuChannel(Channel):
         """本实例这次启动用不用共享网关。依赖或凭据不齐时退回旧的 lark-cli consume。"""
         fn = getattr(self.host, "feishu_gateway_available", None)
         return bool(fn and fn())
+
+
+    def addressed_to_bot(self, msg):
+        """主应用照旧认实例的 bot_open_id；绑给成员的次要应用只按它自己的 bot_open_id 认 @。次要应用没配 bot_open_id 就认不出 @ 的是不是它，群里不进成员。"""
+        if super().addressed_to_bot(msg): return True
+        app = msg.get("feishu_app") or ""
+        if msg.get("chat_type") == "p2p" or not app or not self.host.tasks.members.feishu_app_member(self.host.tasks._me(), app): return False
+        bot = self.host.feishu_app_bot_id(app)
+        return bool(bot) and any((m or {}).get("id") == bot for m in (msg.get("mentions") or []))
 
     def more_loops(self):
         """开了飞书任务（feishu_tasks）再收任务事件；排在各渠道的收消息线程之后。"""
@@ -190,7 +215,7 @@ class FeishuChannel(Channel):
         return "grp:" + msg["chat_id"]
 
     def is_owner(self, msg):
-        return msg.get("sender_id") == self.owner_id   # 迁移前 bridge_turns.is_owner 的飞书分支原样
+        return bool(msg.get("sender_id")) and msg.get("sender_id") == self.owner_id_for_app(msg.get("feishu_app") or "")
 
     def fetch_context(self, msg, session):
         return self.host.fetch_context(msg, session)
@@ -216,7 +241,8 @@ class FeishuChannel(Channel):
         qid = msg.get("reply_to") or msg.get("parent_id")
         if not qid: return None, ""
         try:
-            r = self.host.lark(["im", "+messages-mget", "--message-ids", qid, "--as", self.host.CTX["read_as"], "--no-reactions"], timeout=30)
+            with self.host.use_feishu_app(msg.get("feishu_app")):
+                r = self.host.lark(["im", "+messages-mget", "--message-ids", qid, "--as", self.host.CTX["read_as"], "--no-reactions"], timeout=30)
             got = json.loads(r.stdout)["data"].get("messages") or []
             return (got[0] if got else None), ("" if got else "message not found: " + str(qid))
         except Exception as e: return None, str(e)[:200]
@@ -226,7 +252,7 @@ class FeishuChannel(Channel):
         try: (os.rmdir if rmdir else os.remove)(path); return ""
         except OSError as e: return str(e)
 
-    def _download(self, mid, ref, private, n, tag):
+    def _download(self, mid, ref, private, n, tag, app=""):
         """起 lark-cli 把一个资源下到实例 inbox（主人私聊里的下到 inbox/private/，钩子会挡住别的会话去读），文件名前带上消息 ID，3 天后随 inbox 一起清。
         下到自己的子目录里再挪出来：同一条消息被两个人同时回复时不互相盖。机器人身份下不了换主人的用户身份再试一次。
         返回 (落盘路径, 没下到的原因)。"""
@@ -239,9 +265,10 @@ class FeishuChannel(Channel):
             box = os.path.join(d, f".dl-{tag}-{n}"); os.makedirs(box)
         except OSError as e: return "", str(e)
         args = ["im", "+messages-resources-download", "--message-id", mid, "--file-key", ref[0], "--type", ref[2], "--output", box]
-        r = host.lark(args + ["--as", "bot"], timeout=180)
-        if getattr(r, "returncode", 0) != 0 and (host.CTX or {}).get("read_as") not in ("", "bot"):
-            r = host.lark(args + ["--as", host.CTX["read_as"]], timeout=180)
+        with host.use_feishu_app(app):
+            r = host.lark(args + ["--as", "bot"], timeout=180)
+            if getattr(r, "returncode", 0) != 0 and (host.CTX or {}).get("read_as") not in ("", "bot"):
+                r = host.lark(args + ["--as", host.CTX["read_as"]], timeout=180)
         try: new = [p for p in os.listdir(box) if os.path.isfile(os.path.join(box, p))]
         except OSError as e: return "", str(e)
         if getattr(r, "returncode", 0) != 0 or not new:
@@ -257,6 +284,7 @@ class FeishuChannel(Channel):
         """触发消息自己的附件、它回复/引用的那一条的附件（只这一层）都下到实例 inbox，和触发消息自己的一样登记进 msg["files"]。
         被引用的那条有上限：最多 QUOTED_MAX 个、其中一个不超过 ATTACH_MB MB；超了的、没下到的在 msg["file_notes"] 里写明，不悄悄少。"""
         tr, notes = self.host.tasks.tr, msg.setdefault("file_notes", [])
+        files_app = msg.get("feishu_app") or ""
         q, why = (quoted, "") if quoted is not None else (msg["quoted"], "") if msg.get("quoted") else self._quoted(msg)
         own, why_own = self.file_refs(msg)
         refs, why_q = self.file_refs(q) if q else ([], "")
@@ -269,7 +297,7 @@ class FeishuChannel(Channel):
         private = msg.get("chat_type") == "p2p" and self.is_owner(msg)   # 主人私聊里的附件和触发消息落在同一个地方：都在 inbox/private/
         limit = self.ATTACH_MB * 1024 * 1024
         for i, (mid, ref, mine) in enumerate([(msg["message_id"], r, True) for r in own] + [(q["message_id"], r, False) for r in refs]):
-            path, why = self._download(mid, ref, private, i, msg["message_id"])
+            path, why = self._download(mid, ref, private, i, msg["message_id"], app=files_app)
             if not path: notes.append(tr("files.own_failed" if mine else "files.quoted_failed", name=ref[1], why=why)); continue
             size = os.path.getsize(path)
             if not mine and size > limit:
@@ -307,19 +335,21 @@ class FeishuChannel(Channel):
     def reply(self, msg, text, in_thread=False, key=None):
         host, text = self.host, self._text(text)
         if msg.get("reply_chat"):   # 5.0：卡片按钮合成的事件没有真消息 ID（card-xxx），回不了“回复”，按聊天 ID 发
-            return host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", msg["reply_chat"], "--markdown", "-",
-                                    "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]], text)
+            with host.use_feishu_app(msg.get("feishu_app")):
+                return host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", msg["reply_chat"], "--markdown", "-",
+                                        "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]], text)
         args = ["im", "+messages-reply", "--as", "bot", "--message-id", msg["message_id"], "--markdown", "-",
                 "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]]
         if in_thread: args.append("--reply-in-thread")
-        return host._lark_post(args, text)
+        with host.use_feishu_app(msg.get("feishu_app")):
+            return host._lark_post(args, text)
 
     def to_origin(self, o, chat, text, key):
         """任务来源会话：有原消息引用回复它（原消息在话题里就回在话题里）；没有原消息按聊天发，连聊天都没有就私聊主人。"""
         if o.get("message_id"):
-            return self.host.reply({"channel": self.name, "message_id": o["message_id"], "chat_id": chat}, text, o.get("thread", False), key=key)
+            return self.host.reply({"channel": self.name, "message_id": o["message_id"], "chat_id": chat, "feishu_app": o.get("feishu_app") or ""}, text, o.get("thread", False), key=key)
         if not chat: return self.host.owner_post(self.name, text, key)[1]
-        return self.host.reply({"channel": self.name, "message_id": "", "reply_chat": chat, "chat_id": chat}, text, False, key=key)
+        return self.host.reply({"channel": self.name, "message_id": "", "reply_chat": chat, "chat_id": chat, "feishu_app": o.get("feishu_app") or ""}, text, False, key=key)
 
     def send(self, chat_id, text, key=None):
         args = ["im", "+messages-send", "--as", "bot", "--chat-id", chat_id, "--markdown", "-"]
@@ -332,10 +362,12 @@ class FeishuChannel(Channel):
         return self.host._lark_post(args, text)
 
     def thinking_on(self, msg):
-        return self.host.react(msg["message_id"])
+        with self.host.use_feishu_app(msg.get("feishu_app")):
+            return self.host.react(msg["message_id"])
 
     def thinking_off(self, msg, handle):
-        return self.host.unreact(msg["message_id"], handle)
+        with self.host.use_feishu_app(msg.get("feishu_app")):
+            return self.host.unreact(msg["message_id"], handle)
 
     def limit(self, text):
         return self.host.no_at_all(text)
@@ -405,10 +437,15 @@ class FeishuChannel(Channel):
         if self._has_perm_button(card): cmd["card"] = self._processing_card(card)
         self.host.feishu_gateway_call(cmd, timeout=5)
 
-    def card_send(self, card, open_id=None, chat_id=None):
+    def card_send(self, card, open_id=None, chat_id=None, app=None):
         """发一张卡片，返回消息 ID；没发出去返回空。拿到消息 ID 后把原件留在内存里，并给网关登记这张卡片的同步应答。"""
-        to = ["--chat-id", chat_id] if chat_id else ["--user-id", open_id or self.host.OWNER_OPEN_ID]
-        r = self.host.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
+        send_app = app
+        if not chat_id and not open_id:
+            send_app, open_id = self.host.feishu_owner_delivery(app or self.host.feishu_app_current())
+            if not open_id: return ""
+        to = ["--chat-id", chat_id] if chat_id else ["--user-id", open_id]
+        with self.host.use_feishu_app(send_app):
+            r = self.host.lark(["im", "+messages-send", "--as", "bot", *to, "--msg-type", "interactive", "--content", json.dumps(card, ensure_ascii=False)])
         try: mid = json.loads(r.stdout)["data"]["message_id"]
         except Exception:
             self.host.log.warning("card not sent: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:]); return ""
@@ -422,10 +459,12 @@ class FeishuChannel(Channel):
 
     def card_update(self, mid, card):
         token = (self.host.FEISHU_CARD_TOKENS or {}).get(mid) if getattr(self.host, "FEISHU_CARD_TOKENS", None) is not None else ""
-        if token and self.host.feishu_gateway_running() and self.host.feishu_gateway_card_update(token, card):
+        app = ((self.host.FEISHU_CARD_TOKEN_APPS or {}).get(mid) if getattr(self.host, "FEISHU_CARD_TOKEN_APPS", None) is not None else "")
+        if token and self.host.feishu_gateway_running() and self.host.feishu_gateway_card_update(token, card, **({"app": app} if app else {})):
             ok = True
         else:
-            r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)])
+            with self.host.use_feishu_app(app):
+                r = self.host.lark(["api", "PATCH", f"/open-apis/im/v1/messages/{mid}", "--as", "bot", "--data", json.dumps({"content": json.dumps(card, ensure_ascii=False)}, ensure_ascii=False)])
             ok = getattr(r, "returncode", 1) == 0
             if not ok: self.host.log.warning("card not updated: %s", (getattr(r, "stdout", "") + getattr(r, "stderr", ""))[-300:])
         if ok and getattr(self.host, "FEISHU_CARDS", None) is not None: self.host.FEISHU_CARDS[mid] = copy.deepcopy(card)   # “原样”跟着最近一次成功更新走：定完以后再被误点，恢复的是结果卡，不退回待批卡
@@ -483,6 +522,11 @@ class FeishuChannel(Channel):
         return True
 
     def ask(self, q, to, key=None):
+        if (to or {}).get("owner"):
+            app, open_id = self.host.feishu_owner_delivery(self.host.feishu_app_current())
+            if not open_id: return {"how": "failed", "mid": None, "channel": self.name}
+            with self.host.use_feishu_app(app):
+                return self.ask(q, dict(to or {}, owner=False, user_id=open_id), key=key)
         to = self._question_target(to)
         if self.can_card(q):
             mid = self.card_send(self._card(q), open_id=to.get("user_id"), chat_id=to.get("chat_id"))
@@ -551,7 +595,8 @@ class FeishuChannel(Channel):
             if f["project"] != proj: proj = f["project"]; els.append(self._md(f"**项目 {proj or '（没挂项目）'}**"))
             head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
             hint = (f["hint_card"] or "") if full and f.get("hint_card") else ("\n" + f["hint_card"].strip() if f.get("hint_card") else "")
-            els.append(self._md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "") + hint))
+            bot = ("\n" + self.host.tasks.tr("members.bot_line" if f.get("feishu_app_available") else "members.bot_line_unavailable", app=f["feishu_app"])) if f.get("feishu_app") and full else ""
+            els.append(self._md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + bot + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "") + hint))
             o = opts[f["name"]]
             els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
         els.append(self._md(self.host.tasks.tr("menu.members_footer") + ("" if full else self.host.tasks.tr("menu.members_full")), True))
@@ -576,15 +621,15 @@ class FeishuChannel(Channel):
         return self._frame(f"待办（{len(need)}）" if need else "待办", [self._md(self._clip(self.host.need_text(need)))] + self.btn_rows([self.card_btn("权限请求", {"cmd": "/perms"}), self.card_btn("任务", {"cmd": "/tasks"})]),
                            "orange" if need else "green")
 
-    def menu_tasks(self, who):
+    def menu_tasks(self, who, app=""):
         """这个人能看的任务：主人看全部；别人只看自己在这个渠道派的。"""
-        ev = {"channel": self.name, "chat_id": "", "sender_id": who}
+        ev = {"channel": self.name, "chat_id": "", "sender_id": who, "feishu_app": app}
         return [t for t in self.host.tasks.all_tasks() if self.host.is_owner(ev) or (self.owns(t.get("requester")) and (t.get("requester") or {}).get("id") == who)]
 
-    def tasks_card(self, who):
-        owner = who == self.owner_id
+    def tasks_card(self, who, app=""):
+        owner = bool(who) and who == self.owner_id_for_app(app)
         btns = ([self.card_btn("待办", {"cmd": "/todo"}), self.card_btn("定时任务", {"cmd": "/schedules"})] if owner else []) + [self.card_btn("全部命令", {"cmd": "/help"})]
-        return self._frame("任务", [self._md(self._clip(self.host.tasks_text(self.menu_tasks(who))))] + self.btn_rows(btns))
+        return self._frame("任务", [self._md(self._clip(self.host.tasks_text(self.menu_tasks(who, app))))] + self.btn_rows(btns))
 
     def talk_card(self, name, until=None, title=""):
         """点了“对话”以后的确认卡片：对话对象、几点前不说话就过期、“回到主控”按钮。"""
@@ -606,16 +651,18 @@ class FeishuChannel(Channel):
 
     def menu_handle(self, ev):
         """一次菜单点击。同一个 event_id 只办一次；不认识的 event_key 记日志不回；别人只回他自己能看的任务。"""
+        self.host.TL.feishu_app = ev.get("feishu_app") or ""
         key, who, eid = ev.get("event_key") or "", ev.get("operator_id") or ev.get("operator_open_id") or "", ev.get("event_id") or ""
         if not key or not who: return
         if eid:
             if eid in self.host.MENU_SEEN: return
             self.host.MENU_SEEN.append(eid); del self.host.MENU_SEEN[:-200]
         if key not in MENU_KEYS: self.host.log.warning("menu key ignored: %r", key); return
-        owner = who == self.owner_id
+        app = ev.get("feishu_app") or ""
+        owner = bool(who) and who == self.owner_id_for_app(app)
         if key == "more": return self.menu_send(who, self.more_card(owner), self.host.help_text({"channel": self.name, "chat_type": "p2p", "sender_id": who}, owner))
         if not owner or key == "tasks":
-            return self.menu_send(who, self.tasks_card(who), self.host.tasks_text(self.menu_tasks(who)))
+            return self.menu_send(who, self.tasks_card(who, app), self.host.tasks_text(self.menu_tasks(who, app)))
         if key == "members":
             fs = self.host.members_facts()
             return self.menu_send(who, self.members_card(fs), self.host.members_text(fs))
@@ -656,6 +703,7 @@ class FeishuChannel(Channel):
 
     def card_handle(self, ev):
         """一次按钮点击。权限按钮只认主人本人按的、随机码对得上的；菜单按钮按点的人的身份、在卡片所在的聊天里当作他发了那条命令。"""
+        self.host.TL.feishu_app = ev.get("feishu_app") or ""
         try: v = json.loads(ev.get("action_value") or "{}")
         except ValueError: return
         who, chat = ev.get("operator_id") or "", ev.get("chat_id") or ""
@@ -664,7 +712,7 @@ class FeishuChannel(Channel):
             self.host.FEISHU_CARD_TOKENS[ev["message_id"]] = ev["callback_token"]
             while len(self.host.FEISHU_CARD_TOKENS) > 500: self.host.FEISHU_CARD_TOKENS.pop(next(iter(self.host.FEISHU_CARD_TOKENS)))
         ch = self.host.channels.of(ev) if getattr(self.host, "channels", None) is not None else self
-        owner_id = ch.owner_id
+        owner_id = ch.owner_id_for_app(ev.get("feishu_app") or "")
         if v.get("perm"):
             tk = self.host.tasks._me()
             x = self.host.tasks._mod("perms").get(tk, str(v["perm"]))
@@ -673,7 +721,7 @@ class FeishuChannel(Channel):
                 self._restore_perm_click(ev, x, who, stale=who == owner_id)
                 return
             msg = self.host.perm_decide(x["id"], v["c"], self.host.OWNER_NAME)
-            self.host.owner_post(ch.name, msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])
+            self.host.owner_post(ch.name, msg, "perm-c-" + x["id"] + v["c"] + "-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:], **({"app": ev.get("feishu_app")} if ev.get("feishu_app") else {}))
             return
         if v.get("talk") or v.get("back"):
             if who != owner_id or not chat or not ch.chat_is_private(chat): self.host.log.warning("talk click ignored by %s", who[-6:]); return
@@ -681,12 +729,12 @@ class FeishuChannel(Channel):
         if v.get("agent_update"):
             if who != owner_id or not chat or not ch.chat_is_private(chat): self.host.log.warning("agent update click ignored by %s", who[-6:]); return
             _, msg = self.host.agents_update(str(v["agent_update"]))
-            self.host.owner_post(ch.name, msg, "agents-c-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:])
+            self.host.owner_post(ch.name, msg, "agents-c-" + str(ev.get("event_id") or secrets.token_hex(6))[-12:], **({"app": ev.get("feishu_app")} if ev.get("feishu_app") else {}))
             return
         cmd = v.get("cmd")
         if cmd in MENU and chat:
             if not ch.chat_is_private(chat): return   # 菜单卡片只发在私聊里；群里照旧 @我 打字
-            self.host.dispatch({"channel": ch.name, "chat_id": chat, "chat_type": "p2p", "message_id": "card-" + (ev.get("event_id") or secrets.token_hex(6)),
+            self.host.dispatch({"channel": ch.name, "feishu_app": ev.get("feishu_app") or "", "chat_id": chat, "chat_type": "p2p", "message_id": "card-" + (ev.get("event_id") or secrets.token_hex(6)),
                                 "reply_chat": chat,
                                 "message_type": "text", "content": cmd, "create_time": str(int(time.time() * 1000)), "sender_id": who, "sender_type": "user"})
 

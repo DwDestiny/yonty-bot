@@ -557,6 +557,14 @@ async function handleCommand(cmd) {
   const app = needApp(cmd);
   if (op === 'send') return sendMessage(app, cmd);
   if (op === 'reply') return replyMessage(app, cmd);
+  if (op === 'contact_get') {
+    if (!cmd.user_id) throw new Error('contact_get 要 user_id');
+    const res = ensureOk(await app.client.contact.v3.user.get({
+      path: { user_id: cmd.user_id },
+      params: { user_id_type: cmd.user_id_type || 'open_id' },
+    }), '读取用户信息');
+    return { user: res?.data?.user || res?.data || {} };
+  }
   if (op === 'react') {
     if (!cmd.message_id || !cmd.emoji_type) throw new Error('react 要 message_id 和 emoji_type');
     return ensureOk(await app.client.im.v1.messageReaction.create({

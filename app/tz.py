@@ -327,4 +327,4 @@ def label(cfg, lang="zh"):
     return _fixed_label(n) or i18n.tr(lang, "timezone.other", name=n)
 
 
-__all__ = ["LOCALTIME", "UTC", "system_source", "system_name", "config_name", "canonical_name", "name", "valid_name", "zone", "at", "now", "strftime", "parse_naive", "parse_system_naive", "label"]
+__all__ = ["LOCALTIME", "UTC", "system_source", "system_name", "config_name", "canonical_name", "name", "valid_name", "zone", "at", "now", "strftime", "parse_naive", "parse_system_naive", "strftime_system", "label"]

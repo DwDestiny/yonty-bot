@@ -479,6 +479,62 @@ def _taken_msg(tk, hit, name):
 def taken(tk, name, me=None): return _taken(load(tk)["members"], name, me) is not None
 
 
+def _feishu_channel(tk):
+    """飞书渠道键，问渠道登记表；登记表导不进来时退回 tasks 的默认渠道。"""
+    ch = tk._channels()
+    return ch.FEISHU if ch else tk.DEFAULT_CHANNEL
+
+
+def feishu_default_app_name(tk):
+    """主控使用的飞书应用名：配置 default_app；没写时有 main 用 main，否则第一个。绑定成员时这个应用始终拒绝。"""
+    fs = ((tk.CFG.get("channels") or {}).get(_feishu_channel(tk)) or {})
+    entries = fs.get("apps")
+    if entries is None: entries = [{"name": "main"}]
+    if isinstance(entries, dict): entries = [entries]
+    names = [str(x.get("name") or ("main" if i == 0 else f"app{i + 1}")) for i, x in enumerate(entries if isinstance(entries, list) else []) if isinstance(x, dict)]
+    return str(fs.get("default_app") or ("main" if "main" in names else (names[0] if names else "main")))
+
+
+def feishu_app_names(tk):
+    """配置里交给共享网关的飞书应用名。没写 apps 时照网关的缺省：只有 main。"""
+    fs = ((tk.CFG.get("channels") or {}).get(_feishu_channel(tk)) or {})
+    entries = fs.get("apps")
+    if entries is None: return ["main"]
+    if isinstance(entries, dict): entries = [entries]
+    return [str(x.get("name") or ("main" if i == 0 else f"app{i + 1}")) for i, x in enumerate(entries if isinstance(entries, list) else []) if isinstance(x, dict)]
+
+
+def feishu_app_of(tk, who):
+    """成员绑定、而且现在配置里还有的飞书应用名；没绑、绑的应用撤了都返回空串（调用方回主应用）。who 是键或记录。"""
+    m = who if isinstance(who, dict) else get(tk, who)
+    app = str((m or {}).get("feishu_app") or "").strip()
+    return app if app and app in feishu_app_names(tk) else ""
+
+
+def feishu_app_member(tk, app):
+    """这个飞书应用绑给哪个在岗成员，返回成员的键；没绑返回空串。绑定是成员档案里的 feishu_app。"""
+    app = str(app or "").strip()
+    if not app: return ""
+    return next((m["name"] for m in live(tk) if feishu_app_of(tk, m) == app), "")
+
+
+def _feishu_app_change(tk, req, m, ctx, ch):
+    """member add/set 的应用绑定参数：写进 ch；解绑写 无/默认/空。只有主人这条链能改；一个在岗成员只能占一个应用，一个应用只能绑一个在岗成员。"""
+    raw = req.get("feishu_app", req.get("feishu-app"))
+    if raw is None: return ""
+    app = str(raw or "").strip()
+    if ctx.get("caller") or not ctx.get("write"): return tk.tr("members.feishu_app_owner_only")
+    if app in CLEAR_WORDS_PROTOCOL_ALIASES:
+        ch["feishu_app"] = ""
+        return ""
+    if app == "main" or app == feishu_default_app_name(tk): return tk.tr("members.feishu_app_main", app=app)
+    if app not in feishu_app_names(tk): return tk.tr("members.feishu_app_unknown", app=app, apps="、".join(feishu_app_names(tk)))
+    hit = next((x for x in live(tk) if x["name"] != (m or {}).get("name") and feishu_app_of(tk, x) == app), None)
+    if hit: return tk.tr("members.feishu_app_taken", app=app, member=display(hit))
+    ch["feishu_app"] = app
+    return ""
+
+
 def _key(ms, want):
     """新成员的键：想用的串没被任何成员占着（含退场的）就是它；被占了（退场的同名成员、改过名留下的旧键）加 -2、-3……取第一个空着的。"""
     if want not in ms: return want
@@ -1438,6 +1494,8 @@ def add(tk, req, ctx):
         if err: return False, err
     cloud, err = _cloud_of(tk, req, ag, ctx)
     if err: return False, err
+    app_ch = {}
+    if err := _feishu_app_change(tk, req, None, ctx, app_ch): return False, err
     ok, msg, owner_choice = _check_member_model(tk, ag, req.get("model") or "", ctx)
     if not ok: return False, msg
     t = TEMPLATES[tpl]
@@ -1448,7 +1506,7 @@ def add(tk, req, ctx):
          "effort": req.get("effort") or t["effort"], "repo": repo, "project": proj, "line": "", "parent": par, **({"model_owner": True} if owner_choice else {}),
          "perms": perms, "session": sess, "token": token, "status": "active", "created": time.time(), "by": ctx.get("by", ""),
          "intro": intro[:200], "goal": goal[:300], "persona": (req.get("persona") or "").strip()[:500], "title": (req.get("title") or "").strip()[:20],
-         "about": intro[:200]}   # about 留着：升级回滚后 4.x 还读它
+         "about": intro[:200], **app_ch}   # about 留着：升级回滚后 4.x 还读它
     if m["model"] and m["model"] not in tk.MODELS and ag == "claude": return False, f"Claude 的模型只能是 {'、'.join(tk.MODELS)}"
     if cloud is not None: m["cloud"] = cloud
     if ag != "claude" and (why := _rules_refusal(tk, ag, dict(m, **({"line": req["line"]} if req.get("line") else {})), adding=True)):
@@ -1656,6 +1714,7 @@ def set_(tk, req, ctx):
     for k, key, lim in (("intro", "intro", 200), ("about", "intro", 200), ("objective", "goal", 300), ("persona", "persona", 500), ("title", "title", 20)):
         if req.get(k) and (k != "about" or not req.get("intro")): ch[key] = req[k].strip()[:lim]
     if "intro" in ch: ch["about"] = ch["intro"]
+    if err := _feishu_app_change(tk, req, m, ctx, ch): return False, err
     if req.get("parent"):
         par, err = _check_parent(tk, req["parent"].strip(), m.get("project"), m["name"])
         if err: return False, err
@@ -1720,7 +1779,8 @@ def show(tk, m):
     kids = children(tk, m["name"])
     return (f"{display(m)}{'「' + m['title'] + '」' if m.get('title') else ''}（{tk.present.status_word('member', m.get('status'), tk.LANG)}）：{m.get('project')} · {m.get('template')} · {label(tk, m)} · 上级 {name_of(tk, parent_of(tk, m))}"
             + ("（项目主负责人）" if is_lead(tk, m) else "") + "\n"
-            f"介绍：{m.get('intro') or m.get('about') or '（没写）'}；目标：{m.get('goal') or '（待补）'}" + (f"；设定：{m['persona']}" if m.get("persona") else "") + "\n"
+            f"介绍：{m.get('intro') or m.get('about') or '（没写）'}；目标：{m.get('goal') or '（待补）'}" + (f"；设定：{m['persona']}" if m.get("persona") else "") + "\n" +
+            (tk.tr("members.bot_line", app=feishu_app_of(tk, m)) + "\n" if feishu_app_of(tk, m) else "") +
             f"线：{'、'.join(owned_lines(tk, m)) or '没有'}；下级：{_join(tk, (name_of(tk, k) for k in kids)) or '没有'}；会话：{m.get('session')}；token：" + "、".join(f"{k}={v}" for k, v in p.items()) + "\n"
             f"权限：{perms}" + (f"；已获批的项目外：{'、'.join(sum((ok.get(k) or [] for k in ('read', 'mcp', 'devices', 'actions')), [])) or '无'}" if ok else "") + "\n"
             f"触发器：{'、'.join(trig) or '无'}"
@@ -1732,6 +1792,7 @@ def listing(tk, project=None):
     ms = sorted(live(tk, project), key=lambda m: (m.get("project") or "", display(m)))
     if not ms: return "还没有成员。" + (f"用 tasks.py member --do add 建" if True else "")
     return "\n".join(f"- {display(m)}{'「' + m['title'] + '」' if m.get('title') else ''}：{m.get('project')} · {m.get('template')} · {label(tk, m)} · 线 {'、'.join(owned_lines(tk, m)) or '无'} · 会话{m.get('session')}"
+                     + (tk.tr("members.bot", app=feishu_app_of(tk, m)) if feishu_app_of(tk, m) else "")
                      + (" · 主负责人" if is_lead(tk, m) else "") + (" · 带权限" if scoped(m) else "") + (" · 目标待补" if todo_goal(m) else "") for m in ms)
 
 
@@ -2327,7 +2388,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     mid = ev.get("message_id")
     idem = idem or (f"im-{mid}" if mid and kind == "指令" else "")
     files = [f for f in (ev.get("files") or []) if f]
-    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key") if ev.get(k)}
+    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key", "feishu_app") if ev.get(k)}
     if origin.get("chat_id") or origin.get("key"): origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)
     else: origin = dict(tk.owner_home(), via="member" if ev.get("sender_name") else "service")   # 没有来源聊天（下级的汇报、成员的投递、服务自己的话）：回报去处是主人私聊；via 标明不是主人在这个聊天里说的（派活人不带主人身份）
     req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
