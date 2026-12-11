@@ -331,11 +331,11 @@ class Inst:
         spec = importlib.util.spec_from_file_location('fcb_acc_' + uuid.uuid4().hex[:8], self.inst / 'bridge.py')
         b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
         real_box_open = b.box_open
-        def injected_box_open(key, idem, svc=False, aud=""):
-            # 只在测试实例里存在的主人链显式注入：直接开 p2p:oc_p 的内存收件格，等价于主人私聊那一轮。
+        def injected_box_open(key, idem, svc=False, aud="", **rest):
+            # 只在测试实例里存在的主人链显式注入：直接开 p2p:oc_p 的内存收件格，等价于主人私聊那一轮。别的参数（interactive、grant）原样传下去。
             if key == 'p2p:oc_p' and not svc and not aud:
                 svc, aud = True, '小王私聊'
-            return real_box_open(key, idem, svc=svc, aud=aud)
+            return real_box_open(key, idem, svc=svc, aud=aud, **rest)
         b.box_open = injected_box_open
         self.b, self.t = legacy_marks.install(b), b.tasks
 

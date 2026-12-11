@@ -31,7 +31,8 @@ def conf(cfg): return dict(DEFAULTS, **(cfg.get("delivery") or {}))
 
 def _mac(rec):
     body = json.dumps([rec["id"], rec["ts"], rec["from"], rec["to"], rec["kind"], rec.get("text"), rec.get("full"),
-                       rec.get("hop"), rec.get("need"), rec.get("about"), rec.get("im"), rec.get("src_im"), rec.get("direct"), rec.get("note"), rec.get("svc")],
+                       rec.get("hop"), rec.get("need"), rec.get("about"), rec.get("im"), rec.get("src_im"), rec.get("direct"), rec.get("note"), rec.get("svc"),
+                       rec.get("via"), rec.get("grant")],
                       ensure_ascii=False, sort_keys=True)
     return hmac.new(KEY, body.encode(), hashlib.sha256).hexdigest()
 

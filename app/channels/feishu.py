@@ -482,14 +482,15 @@ class FeishuChannel(Channel):
         if state: body.append({"tag": "markdown", "content": f"**{state}**"})
         if not state or x["status"] == "expired":
             v = lambda c: {"perm": x["id"], "c": c, "n": x.get("nonce", "")}
-            btns = [self.card_btn("允许一次", v("once"), "primary")] + ([self.card_btn("总是允许", v("always"))] if x["can_always"] else []) + [self.card_btn("拒绝", v("deny"), "danger")]
+            P, tk = self.host.tasks._mod('perms'), self.host.tasks._me()
+            btns = [self.card_btn(P.choice_label(tk, "once"), v("once"), "primary")] + ([self.card_btn(P.choice_label(tk, "always"), v("always"))] if x["can_always"] else []) + [self.card_btn(P.choice_label(tk, "deny"), v("deny"), "danger")]
             body.extend(self.btn_rows(btns))
-            tip = f"总是允许：{self.host.tasks._mod('perms').subject_label(self.host.tasks._me(), x['subject'])}以后同类的不再问，/perms 能撤。" if x["can_always"] else ""
+            tip = self.host.tasks.tr("perms.card_always_tip", subject=P.subject_label(tk, x['subject'])) if x["can_always"] else ""
             cmd = lambda verb: self.host.tasks.present.approval_cmd(verb, x["id"])
-            tip += f"按钮没反应就回 {cmd('allow')}" + (f"、{cmd('always')}" if x["can_always"] else "") + f" 或 {cmd('deny')}。"
+            tip += self.host.tasks.tr("perms.card_button_fallback", allow=cmd('allow'), always=(self.host.tasks.tr("perms.card_always_cmd", always=cmd('always')) if x["can_always"] else ""), deny=cmd('deny'))
             body.append({"tag": "markdown", "content": tip, "text_size": "notation"})
         return {"schema": "2.0", "config": {"update_multi": True},
-                "header": {"title": {"tag": "plain_text", "content": f"权限请求 {x['id']} · {x['kind']}"}, "subtitle": {"tag": "plain_text", "content": x["title"][:60]},
+                "header": {"title": {"tag": "plain_text", "content": self.host.tasks.tr("perms.card_title", id=x["id"], kind=self.host.tasks._mod('perms').kind_label(self.host.tasks._me(), x["kind"]))}, "subtitle": {"tag": "plain_text", "content": x["title"][:60]},
                            "template": tmpl},
                 "body": {"elements": body}}
 

@@ -1087,3 +1087,21 @@ class TaskTreePackTest(TD.DirectBase):
         kinds = [d.get('kind') for d in self.e.decisions()]
         self.assertIn('rules_snapshot_unreadable', kinds)
         self.assertIn('need_package_failed', kinds)
+
+
+class PushbackPhraseTest(TD.DirectBase):
+    """“再发一遍”硬拦只拦让对方重发；主控说自己会重发不是把话推回主人。"""
+
+    def hits(self, text):
+        with mock.patch.object(self.b, 'needs_attribution', return_value=True):
+            return self.b.pushback_lines({}, text)
+
+    def test_requesting_the_owner_to_send_again_is_blocked_in_chinese_and_english(self):
+        for text in ('请主人再发一遍', '麻烦你把全文重新发一遍', '能把全文再发一遍吗？',
+                     'please send it again', 'could you send it again', 'can you resend it?'):
+            self.assertTrue(self.hits(text), text)
+
+    def test_the_controller_sending_it_again_itself_is_not_blocked_in_chinese_and_english(self):
+        for text in ('我把全文再发一遍', '我现在重新发一遍', '由我来重发一遍',
+                     'I will send it again', 'I am going to resend it', 'let me send it again'):
+            self.assertFalse(self.hits(text), text)

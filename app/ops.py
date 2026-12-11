@@ -301,10 +301,14 @@ OPS = {
     },
     "grant": {
         "who": ("chat", "task"), "now": True,
-        "args": {"read": {"required": True, "help": "要读的绝对路径，几个用空格分开（最多 10 个；文件或目录）"},
-                 "why": {"required": True, "help": "做什么用（主人看着这一句决定批不批）"},
-                 "ttl": {"help": "多少分钟内批有效，默认 60，最长 1440"}},
-        "help": "读一个被拦的路径：申请发给主人，主人批了服务替你读，内容交给你（聊天会话在下一轮开头，任务在收件箱）。凭据、实例的配置和运行态申请不了。",
+        "args": {"do": {"choices": ("read",), "help": _otr("ops.grant.arg.do")},
+                 "id": {"help": _otr("ops.grant.arg.id")}, "file": {"help": _otr("ops.grant.arg.file")},
+                 "offset": {"help": _otr("ops.grant.arg.offset")}, "limit": {"help": _otr("ops.grant.arg.limit")},
+                 "grep": {"help": _otr("ops.grant.arg.grep")}, "since": {"help": _otr("ops.grant.arg.since")}, "view": {"help": _otr("ops.grant.arg.view")},
+                 "read": {"help": _otr("ops.grant.arg.read")},
+                 "why": {"help": _otr("ops.grant.arg.why")},
+                 "ttl": {"help": _otr("ops.grant.arg.ttl")}},
+        "help": _otr("ops.grant.help"),
     },
     "batch": {
         "who": ("chat",), "stdin": "JSON 数组，每项是一条命令：{\"op\": \"instruct\", \"task\": \"短名#N\", \"text\": \"…\"}，字段跟单条命令的参数同名",

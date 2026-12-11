@@ -9,22 +9,23 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
 
 
 def _box_file(idem):
     return os.path.join(br.BOX_DIR, hashlib.sha1(idem.encode()).hexdigest()[:20] + ".json") if idem else None
 
 
-def box_open(key, idem, svc=False, aud=""):
-    """开这一轮的收件格。同一个 idem 重跑时带上上次收下、还没执行的块。svc：主人私聊里主控那一轮，diag、act、mr 按主人身份当场办。"""
+def box_open(key, idem, svc=False, aud="", interactive=True, grant=""):
+    """开这一轮的收件格。同一个 idem 重跑时带上上次收下、还没执行的块。svc：主人私聊里主控那一轮，diag、act、mr 按主人身份当场办。
+    grant：这一轮是服务为某次读批准发的叫醒时，读得动的那个批准编号（grants.wake_of 认出来的）。"""
     br.box_sweep()
     tok, f = uuid.uuid4().hex, br._box_file(idem)
     d = br.load(f, {}) if f else {}
     old = d.get("blocks") or []
     olds = [x for x in old if not isinstance(x, dict)]   # 3.24–3.26 用 tasks.py do 交的文字块：不执行，这一轮开头告诉会话改用命令重交
     with br.BOX_LOCK: br.BOXES[tok] = {"key": key, "idem": idem, "blocks": [x for x in old if isinstance(x, dict)], "olds": olds, "expect": 0, "slots": {},
-                                 "quiet": bool(d.get("quiet")), "svc": svc, "used": {}, "aud": aud}
+                                 "quiet": bool(d.get("quiet")), "svc": svc, "used": {}, "aud": aud, "interactive": interactive, "grant": grant}
     return tok
 
 
@@ -212,7 +213,12 @@ def rec_layer(r):
 
 def owner_chain_write(key, svc, aud):
     """主人私聊链上的主控能不能写：只认这一轮启动时服务写进收件格的 svc 和 audience 证明；不查任何可被任务记录伪造的历史字段。"""
-    return bool(svc) and aud == f"{br.OWNER_NAME}私聊"
+    return bool(svc) and aud == br.owner_private_aud()
+
+
+def owner_private_aud():
+    """主人私聊那一轮写进收件格的 audience。run_claude 开格和 owner_chain_write 核对都用它，按实例语言写，两边永远一致。"""
+    return f"{br.OWNER_NAME}{tasks.tr('grant.aud.private_suffix')}" if tasks.LANG == "zh" else tasks.tr("grant.aud.owner_private")
 
 
 def box_now(pid, op, req):
@@ -421,31 +427,38 @@ def grant_now(pid, me, req):
         with br.BOX_LOCK:
             b = dict(br.BOXES.get(tok) or {})
             ok = bool(b) and br._use_slot(br.BOXES[tok])
-        if not ok: return {"err": "没收下：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。"}
-        if b["key"].startswith("amb:"): return {"err": "旁听这一轮不办事。"}
-        if not me: return {"err": "认不出调用方。"}
-        who = "主控"
-        where = f"{b.get('aud') or '这个'}会话里的{who}" + ("" if b.get("aud") == f"{br.OWNER_NAME}私聊" else "（那里的人看得到它之后说的话）")
-        to = {"key": b["key"], "label": who, "sender": dict(me, key=b["key"])}   # 叫醒按这一轮的会话键找回来
-    elif me and me.get("type") == "task":
+        if not ok: return {"err": tasks.tr("grant.err.no_slot")}
+        if b["key"].startswith("amb:"): return {"err": tasks.tr("grant.err.ambient")}
+        if not me: return {"err": tasks.tr("grant.err.unknown_caller")}
+        who = grants.actor_label(tasks._me(), tasks.plabel("layer", "ctrl", "zh"))
+        where = tasks.tr("grant.where.chat", aud=b.get('aud') or tasks.tr("grant.aud.this"), actor=who)
+        if not b.get("svc"): where += tasks.tr("grant.where.visible_suffix")
+        to = {"key": b["key"], "label": who, "sender": dict(me, key=b["key"]),
+              "owner_private": bool(b.get("svc")), "interactive": bool(b.get("interactive", True)), "aud": b.get("aud") or ""}   # 叫醒按这一轮的会话键找回来；批准后也按这份上下文认
+        ctx = {"kind": "chat", "key": b["key"], "svc": bool(b.get("svc")), "interactive": bool(b.get("interactive", True)), "grant": b.get("grant") or ""}
+    elif me and me.get("type") in ("task", "schedule"):
         t = tasks.load(int(me["task"]))
-        if not t or t["status"] != "running": return {"err": "任务不在跑。"}
+        if not t or t["status"] != "running": return {"err": tasks.tr("grant.err.task_not_running")}
         rq = t.get("requester") or {}
-        where = f"任务 {tasks.ref(t)} 的收件箱（{rq.get('name') or '某人'}派的" + ("" if rq.get("owner") else "，不是你派的") + "）"
+        where = tasks.tr("grant.where.task", ref=tasks.ref(t), name=rq.get('name') or tasks.tr("grant.someone"),
+                         owner_part="" if rq.get("owner") else tasks.tr("grant.where.task_not_owner"))
         to = {"task": t["id"], "label": tasks.ref(t)}
-    else: return {"err": "认不出调用方：tasks.py grant 只在聊天那一轮和任务里用；定时运行能读什么由建它的人定。"}
+        ctx = {"kind": "task", "task": t["id"]}
+    else: return {"err": tasks.tr("grant.err.unknown_caller_grant")}
     tk = tasks._me()
+    if req.get("do") == "read": return grants.read_command(tk, me, req, ctx)
     try: gid, text, receipt = grants.request(tk, me, req, to, where)
     except ValueError as x: return {"err": str(x)}
     g = next((y for y in grants._load(tk) if y["id"] == gid), {})
     subject, _, agent, _ = br.acts.who(tk, me)
     P = tasks._mod("perms")   # 4.1：读申请是“读私密”类的权限请求；主体有“总是允许”这些路径的直接给
-    st, pid = P.ask(tk, "读私密", f"{me.get('label') or me.get('ref')} 要读 {len(g.get('paths') or [])} 个路径（{gid}）", text.split("\n")[1:],
+    st, pid = P.ask(tk, "读私密", tk.tr("grant.perm_title", actor=grants.actor_label(tk, me.get('label') or me.get('ref')), n=len(g.get('paths') or []), id=gid), text.split("\n")[1:],
                     {"type": "grant", "ref": gid}, subject=subject, key="\n".join(g.get("paths") or []), to=to, agent=agent,
                     ttl_s=int(g.get("ttl") or 60) * 60, by=me.get("ref") or "")
     if st == "auto":
         br.grant_decide(gid, True, why="总是允许")
-        return {"ok": f"{br.OWNER_NAME}对这些路径设了“总是允许”，服务已经替你读好，内容在" + ("你的收件箱" if to.get("task") else "你这个会话的下一轮开头") + "。"}
+        dest = tk.tr("grant.dest.inbox" if to.get("task") else "grant.dest.chat")
+        return {"ok": tk.tr("grant.auto_receipt", dest=dest)}
     x = P.get(tk, pid)
     if not x or not br.perm_send(x):
         grants.unsent(tk, gid)
@@ -454,13 +467,18 @@ def grant_now(pid, me, req):
             for y in d["reqs"]:
                 if y["id"] == pid: y["status"] = "denied"; y["result"] = "没发到主人"
             P.save(tk, d)
-        return {"err": f"申请没发到{br.OWNER_NAME}的私聊（渠道没配好或发送失败），作废了，过一会儿再申请。"}
-    return {"ok": receipt.replace("申请已发给主人，编号 " + gid, f"申请已发给主人（权限请求 {pid}，读申请 {gid}）")}
+        return {"err": tasks.tr("grant.err.unsent")}
+    perm = tasks.tr("grant.perm_clause", pid=pid, id=gid)
+    return {"ok": grants.receipt_text(tk, gid, int(g.get("ttl") or 60), to, perm)}
 
 
 def grant_decide(gid, yes, late=False, why=""):
-    """权限请求定了（4.1 起老的 /approve gN 也走这里）：服务替它读（或不读），叫醒申请的那个会话或任务。"""
+    """权限请求定了（4.1 起老的 /approve gN 也走这里）：服务替它读（或不读），叫醒申请的那个会话或任务。批了以后主人再 /reject gN 是收回授权。
+    批了的叫醒投递记着批准编号并签进签名：被叫醒的那一轮读得动它（grants.wake_of），不用等主人再说话。"""
     tk = tasks._me()
+    if not yes:
+        cur = next((x for x in grants._load(tk) if x["id"] == gid), None)
+        if cur and cur.get("status") in ("approved", "given"): return grants.revoke(tk, gid, br.OWNER_NAME)
     msg, x = grants.approve(tk, gid, yes, late=late, why=why)
     if not x: return msg
     to = x["to"]
@@ -468,8 +486,13 @@ def grant_decide(gid, yes, late=False, why=""):
         t = tasks.load(to["task"])
         if t and t["status"] == "waiting": tasks.update(t["id"], status="approved")   # 停在提问等它：接着跑
     else:
-        try: tasks.dl.submit(tk, dict(to["sender"], owner=False, hop=0), "主控", "授权",
-                             f"{br.OWNER_NAME}{'批' if yes else '没批'}了读取申请 {gid}，" + ("内容放在你这个会话里了（这一轮或上一轮开头）。" if yes else "说明在这一轮或上一轮开头。"), None, False, {"via": "grant"}, trusted=True)
+        try:
+            tasks.dl.submit(tk, dict(to["sender"], owner=False, hop=0), "主控", "授权",
+                            tasks.tr("grant.wake_yes" if yes else "grant.wake_no", id=gid), None, False,
+                            {"via": "grant", **({"grant": gid} if yes else {})}, trusted=True)   # 批了的叫醒记下叫的是哪个批准（签名盖住）：被叫醒的那一轮读得动它
+            if yes:
+                rec = max((r for r in tasks.dl.load(tk) if r.get("via") == "grant" and r.get("grant") == gid), key=lambda r: r["id"], default=None)
+                if rec and grants.wake_seal(x, rec): tasks.dl.update(tk, rec["id"], wake_seal=grants.wake_seal(x, rec))   # 重启后内存签名钥匙换了，也认得出这一条原样叫醒
         except ValueError as e: br.log.warning("grant wake %s: %s", gid, e)
     return msg
 
@@ -579,6 +602,7 @@ def task_cmd(me, op, req):
         except ValueError: wo = {}
         if isinstance(wo, dict) and not wo.get("ok"): return {"err": str(wo.get("error") or "skillhub operation failed")}
         return {"wire": w}
+    if op == "grant": return br.grant_now(0, me, req)   # 沙箱里的任务经发件箱来：服务进程里按任务号认人，申请和分页读走同一张表
     if not m or m.get("status") != "active": return {"err": f"这个任务不属于在岗的成员，不能用 {op}：member、line、dispatch 这些只给成员的任务（项目主负责人、名下有线的成员）。"}
     shown = M.display(m)   # 给人看的写名字；认团队、记创建者身份用键（caller、member）
     req = {k: v for k, v in req.items() if k != "op"}

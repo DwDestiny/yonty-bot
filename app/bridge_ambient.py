@@ -142,7 +142,7 @@ def ambient_flush(chat_id, msgs):
     with br.amb_lock:
         try:   # 旁听一律按非主人权限跑，即使这批里有主人的发言
             out = br.run_claude(key, s, prompt, False, False, chat_id, quiet=True,
-                             on_extra=lambda x: br.ambient_say(chat_id, msgs, st, x))
+                             on_extra=lambda x: br.ambient_say(chat_id, msgs, st, x), interactive=False)
         except Exception:
             br.log.exception("ambient claude failed"); return
     st["turns"] = st.get("turns", 0) + 1

@@ -95,9 +95,9 @@ def perm_execs():
 def _perm_question(x):
     """一条权限请求的中立提问。data 是权限请求本身：飞书靠它拼出和迁移前逐字节相同的卡片；文字版用perms.py迁移前的全文。"""
     value = lambda c: {"perm": x["id"], "c": c, "n": x.get("nonce", "")}
-    options = [{"label": P().CHOICES["once"], "kind": "primary", "value": value("once")}]
-    if x.get("can_always"): options.append({"label": P().CHOICES["always"], "kind": "default", "value": value("always")})
-    options.append({"label": P().CHOICES["deny"], "kind": "danger", "value": value("deny")})
+    options = [{"label": P().choice_label(br.tasks._me(), "once"), "kind": "primary", "value": value("once")}]
+    if x.get("can_always"): options.append({"label": P().choice_label(br.tasks._me(), "always"), "kind": "default", "value": value("always")})
+    options.append({"label": P().choice_label(br.tasks._me(), "deny"), "kind": "danger", "value": value("deny")})
     return {"id": x["id"], "kind": "perm", "title": x["title"], "body": list(x["lines"]), "tone": "warn",
             "options": options, "hint": "", "text": P().text_of(br.tasks._me(), x), "data": dict(x)}
 
@@ -200,10 +200,12 @@ def perm_tick():
 
 def perm_decide(pid, choice, by="主人"):
     x0 = P().get(br.tasks._me(), pid)
+    if choice == "deny" and x0 and x0.get("status") == "allowed" and (x0.get("exec") or {}).get("type") == "grant":
+        return br.grant_decide(x0["exec"]["ref"], False)   # 读权限批准以后是一段时间的能力：再点拒绝就是收回，不是重复拒绝原请求
     msg, x = P().decide(br.tasks._me(), pid, choice, by, br.perm_execs())
     if x:
         if x0 and x0["status"] == "expired" and choice != "deny": br.perm_wake(x)
-        br.perm_card_done(x, f"{P().CHOICES[choice]}（{by} {br.tasks.tzfmt('%m-%d %H:%M')}）")
+        br.perm_card_done(x, f"{P().choice_label(br.tasks._me(), choice)}（{by} {br.tasks.tzfmt('%m-%d %H:%M')}）")
     return msg
 
 

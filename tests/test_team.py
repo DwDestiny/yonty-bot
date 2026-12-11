@@ -37,9 +37,10 @@ def legacy(b, test):
 
 class Base(unittest.TestCase):
     LEGACY = False   # True：这个类测的是 3.19 以前登记的老方案，见 legacy()
+    CFG_PATCH = None   # 临时实例配置要额外改的类放这里（比如 language）
 
     def setUp(self):
-        self.e = A.Inst(self)
+        self.e = A.Inst(self, cfg_patch=self.CFG_PATCH)
         self.e.open_gate()   # 5.0：派活闸门按项目开，默认不设；这里测的是闸门，显式打开
         self.b, self.t = self.e.b, self.e.t
         self.wrap_lead()

@@ -3797,7 +3797,7 @@ SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
 MEMBER_CMD = None   # bridge 设：成员的任务办 member、line、trigger、dispatch、instruct、plan、board（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
 FOLLOW_PUT = None   # bridge 设：根下再起一轮时把主人原话写进新节点收件箱：(任务号, 谁, 是不是主人, 原话, 幂等键, 来源, 预算回执)。写口是 bridge_commands.task_follow_put 已登记的那一处
-MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "history")
+MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "history", "grant")
 
 def _stat(pid):
     try:
@@ -4005,7 +4005,7 @@ def op_cli(name, argv):
     if r is not None:
         if r.get("wire") is not None: return print_wire(r.get("wire") or "")
         return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
-    if "task" not in o["who"] or name == "grant": return out(False, "服务没在跑，没收下。")
+    if "task" not in o["who"]: return out(False, "服务没在跑，没收下。")
     t = box_task()
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
         a2 = outbox.request(tdir(t["id"]), dict(req, op=name), float(T.get("outbox_wait_s", 60)))
