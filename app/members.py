@@ -70,6 +70,17 @@ def _load_tz():
 tzone = _load_tz()
 
 
+def _load_team():
+    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team.py")
+    try:
+        spec = importlib.util.spec_from_file_location("team_members_" + os.path.abspath(p), p)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    except (OSError, ImportError): return None   # 命令行在实例模板的仓库目录里跑时没有 team.py：归属解析不依赖停工表，用到才取
+
+
+team_mod = _load_team()
+
+
 # ---------- 存储 ----------
 def _p(tk): return os.path.join(tk.ROOT, "state", "members.json")
 def _lock(tk): return tk._Lock(os.path.join(tk.ROOT, "state", ".members.lock"))
@@ -652,6 +663,92 @@ def pload(tk):
         with open(_pp(tk), encoding="utf-8") as f: d = json.load(f)
     except (OSError, ValueError): d = {}
     return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+
+
+def psave(tk, d):
+    os.makedirs(os.path.dirname(_pp(tk)), exist_ok=True)
+    tk.fsio.write_json(_pp(tk), d, 1)
+
+
+_PCACHE = {}   # projects.json 路径 -> (文件状态键, 内容, 归属表, 别名表, 冲突行)。写盘经 fsio 原子写，mtime 一定变，缓存自然失效
+
+
+def _projects_cached(tk):
+    """projects.json 的内容和归属解析表，按文件状态缓存（和 tasks 任务索引一个写法：st_ino+st_mtime_ns+st_size）：
+    每件任务每拍读归属不许多读盘，文件没变就零读盘。归属表：(repo realpath -> 项目, 别名 -> 项目, 冲突行)。
+    同一个仓库出现在两条里不失败关闭：写了 repos 的那条赢，都写了 repos 的文件里排前面的赢，冲突记一行给日志和 /status。"""
+    p = _pp(tk)
+    try:
+        st = os.stat(p); key = (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError: key = ("missing",)
+    hit = _PCACHE.get(p)
+    if hit and hit[0] == key: return hit[1:]
+    d = pload(tk)
+    repos, aliases, conflicts = {}, {}, []
+    for want_explicit in (True, False):   # 写了 repos 的先登记：它们赢过只有 repo 镜像的；同类里文件排前面的先占位即赢
+        for name, e in d.items():
+            explicit = isinstance(e.get("repos"), list) and bool(e.get("repos"))
+            if explicit != want_explicit: continue
+            for r in entry_repos(e):
+                real = _rp(r)
+                if real in repos:
+                    if repos[real] != name: conflicts.append((r, repos[real], name))
+                    continue
+                repos[real] = name
+    for name, e in d.items():
+        for a in entry_aliases(e):
+            if a not in aliases: aliases[a] = name
+    out = (d, repos, aliases, conflicts)
+    _PCACHE[p] = (key,) + out
+    return out
+
+
+def entry_aliases(e):
+    """一条 projects.json 记录里并进来的项目的旧短名。形状不对当没有（形状核对在 projects_error）。"""
+    if not isinstance(e, dict): return []
+    a = e.get("aliases")
+    return [x.strip() for x in a if isinstance(x, str) and x.strip()] if isinstance(a, list) else []
+
+
+def container_of_repo(tk, repo):
+    """这个仓库现在归哪个项目管：projects.json 的归属表。没登记是空串。冲突不失败关闭，按规矩赢的那条算。"""
+    if not repo: return ""
+    return _projects_cached(tk)[1].get(_rp(repo), "")
+
+
+def container_of_name(tk, name):
+    """项目短名（含被并掉的旧短名）归到哪个项目：别名赢（名字既有自己的条目又是别人的别名时也按别名）；都不是是它自己。"""
+    if not name: return ""
+    return _projects_cached(tk)[2].get(name, name)
+
+
+def container_of_task(tk, t):
+    """这件活现在归哪个项目：先按任务的仓库在谁的 repos 里，再按记录短名是谁的别名，都没有是记录自己的 project。
+    任务记录里的 project 和编号永不改写（shop-admin#7 永远能查能回），归属只是算出来的。"""
+    c = container_of_repo(tk, (t or {}).get("repo") or "")
+    if c: return c
+    p = (t or {}).get("project") or ""
+    return _projects_cached(tk)[2].get(p, p)
+
+
+def active_projects(tk):
+    """活着的项目：projects.json 里有条目的（被并掉、撤掉的直接删条目，没有墓碑没有 status）。"""
+    return sorted(_projects_cached(tk)[0])
+
+
+def project_held(tk, x):
+    """停工核对走归属容器：x 是任务字典按 container_of_task，是短名按 container_of_name。team 没加载（命令行模板目录）时当没停工。"""
+    if team_mod is None: return False
+    c = container_of_task(tk, x) if isinstance(x, dict) else container_of_name(tk, x or "")
+    return team_mod.held(c)
+
+
+def projects_conflicts(tk):
+    """归属冲突的报告行（日志、/status 用）：一个仓库被两条抢，按规矩赢的那条算，但不许无声。"""
+    out = []
+    for repo, winner, loser in _projects_cached(tk)[3]:
+        out.append(tk.tr("projects.repo_conflict", repo=repo, winner=winner, loser=loser))
+    return out
 
 
 def psave(tk, d):
