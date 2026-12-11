@@ -190,7 +190,7 @@ def feishu_app_entry(app):
 
 
 def _feishu_owner_cache_path():
-    return os.path.join(br.STATE, "feishu-owner-open-ids.json")
+    return os.path.join(br.STATE, br.channels.FEISHU + "-owner-open-ids.json")
 
 
 def _feishu_owner_cache():
@@ -311,7 +311,7 @@ def feishu_app_bot_id(app):
     """这个飞书应用的机器人 open_id。主应用用实例顶层 bot_open_id；别的应用可在 apps 里写 bot_open_id（没写时调用方只能按“有 @”宽判）。"""
     app = str(app or "")
     if not app or app == br.feishu_gateway_default_app(): return br.BOT_OPEN_ID
-    entries = ((br.CHANNELS.get("feishu") or {}).get("apps") or [])
+    entries = ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("apps") or [])
     if isinstance(entries, dict): entries = [entries]
     for x in entries:
         if isinstance(x, dict) and x.get("name") == app: return str(x.get("bot_open_id") or "")

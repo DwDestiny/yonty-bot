@@ -305,7 +305,7 @@ def feishu_mentioned_app(ev):
     if br.channels.name_in(ev) != br.channels.FEISHU or ev.get("chat_type") == "p2p": return ""
     ids = [(m or {}).get("id") for m in (ev.get("mentions") or []) if isinstance(m, dict)]
     if not ids: return ""
-    entries = ((br.CHANNELS.get("feishu") or {}).get("apps") or [])
+    entries = ((br.CHANNELS.get(br.channels.FEISHU) or {}).get("apps") or [])
     if isinstance(entries, dict): entries = [entries]
     pairs = [(str(x.get("name") or ""), str(x.get("bot_open_id") or "")) for x in entries if isinstance(x, dict)]
     main = br.feishu_gateway_default_app()

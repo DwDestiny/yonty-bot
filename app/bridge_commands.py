@@ -324,7 +324,7 @@ def status_text(ev):
     except Exception: br.log.exception("member agent warnings failed")
     if br.MENU_OFF["at"]: out.append(br.channels.card_ui().menu_off_line())   # 菜单事件没订阅：接收进程不再重连，告诉主人去订阅
     try: out += br.feishu_multibot_warnings()
-    except Exception: br.log.exception("feishu multibot warnings failed")
+    except Exception: br.log.exception("%s multibot warnings failed", br.channels.FEISHU)
     try:
         fs_cfg = br.CHANNELS.get(br.channels.FEISHU) or {}
         gw_node = [r for r in br.feishu_gateway_missing() if r.get("cmd") == "node"]

@@ -339,7 +339,7 @@ def startup_check():
     if (gw_missing := br.feishu_gateway_missing()) and (br.CHANNELS.get(br.channels.FEISHU) or {}).get("gateway_fallback") is not False:
         lines.append(tasks.tr("rules.startup_gateway_missing", missing=br.upg.deps_text(gw_missing)))   # 关掉退回的已经进系统依赖待办，不重复私聊两遍
     try: lines += br.feishu_multibot_warnings()
-    except Exception: br.log.exception("feishu multibot startup warnings failed")
+    except Exception: br.log.exception("%s multibot startup warnings failed", br.channels.FEISHU)
     for _, m in tasks.members.rows(tk, sort=True):
         agent = m.get("agent") or ""
         if m.get("status") != "active" or getattr(A.AGENTS.get(agent), "builtin", False): continue   # 只跳过内置的那家（它声明了 builtin = True）：它是底座，上面“没有一家能当主控”已经说到它

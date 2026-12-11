@@ -479,9 +479,15 @@ def _taken_msg(tk, hit, name):
 def taken(tk, name, me=None): return _taken(load(tk)["members"], name, me) is not None
 
 
+def _feishu_channel(tk):
+    """飞书渠道键，问渠道登记表；登记表导不进来时退回 tasks 的默认渠道。"""
+    ch = tk._channels()
+    return ch.FEISHU if ch else tk.DEFAULT_CHANNEL
+
+
 def feishu_default_app_name(tk):
     """主控使用的飞书应用名：配置 default_app；没写时有 main 用 main，否则第一个。绑定成员时这个应用始终拒绝。"""
-    fs = ((tk.CFG.get("channels") or {}).get("feishu") or {})
+    fs = ((tk.CFG.get("channels") or {}).get(_feishu_channel(tk)) or {})
     entries = fs.get("apps")
     if entries is None: entries = [{"name": "main"}]
     if isinstance(entries, dict): entries = [entries]
@@ -491,7 +497,7 @@ def feishu_default_app_name(tk):
 
 def feishu_app_names(tk):
     """配置里交给共享网关的飞书应用名。没写 apps 时照网关的缺省：只有 main。"""
-    fs = ((tk.CFG.get("channels") or {}).get("feishu") or {})
+    fs = ((tk.CFG.get("channels") or {}).get(_feishu_channel(tk)) or {})
     entries = fs.get("apps")
     if entries is None: return ["main"]
     if isinstance(entries, dict): entries = [entries]
@@ -513,7 +519,7 @@ def feishu_app_member(tk, app):
 
 
 def _feishu_app_change(tk, req, m, ctx, ch):
-    """member add/set 的 --feishu-app：写进 ch；解绑写 无/默认/空。只有主人这条链能改；一个在岗成员只能占一个应用，一个应用只能绑一个在岗成员。"""
+    """member add/set 的应用绑定参数：写进 ch；解绑写 无/默认/空。只有主人这条链能改；一个在岗成员只能占一个应用，一个应用只能绑一个在岗成员。"""
     raw = req.get("feishu_app", req.get("feishu-app"))
     if raw is None: return ""
     app = str(raw or "").strip()
