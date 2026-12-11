@@ -9,5 +9,9 @@
 3. [成员直达 /talk](talk.md)：主人直接跟成员说话，/back 回主控
 4. [权限请求三选项](perms.md)：允许一次、总是允许、拒绝
 5. [定时任务](schedules.md)：[定时] 块建任务、/schedules、开关
+6. [主控私聊的常驻进程](keepalive.md)：同一个会话接着用同一个模型进程，turn-ms 日志的 reuse=1；不认流式输入退回一轮一个
+7. [任务来源缺字段时的回报去处](origin.md)：origin 漏斗补齐、认不出按群补、渠道没登记按主人私聊并记决策
+8. [安装和升级前的系统前提预检](sysreq.md)：缺 tzdata/bwrap 一开始就拦，Node 只警告
+9. [菜谱（个人场景）](recipes.md)：主控照 recipes/ 建成员挂定时；收回权限下一轮生效
 
-还没写进地图的功能（改到它们时先补地图再验）：/upgrade 升级、旁听、webhook、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、动作、复盘。
+还没写进地图的功能（改到它们时先补地图再验）：/upgrade 升级、旁听、webhook、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、动作、复盘。/stop /resume /why /allow /todo /perms 的操作写在[斜杠命令](slash-commands.md)，/perms revoke 写在[权限请求三选项](perms.md)。

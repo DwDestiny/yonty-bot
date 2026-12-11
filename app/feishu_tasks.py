@@ -57,7 +57,11 @@ class FeishuTasks:
         if data is not None: args += ["--data", json.dumps(data, ensure_ascii=False)]
         r = self.lark(args)
         if r.returncode: raise RuntimeError((r.stdout + r.stderr)[-300:])
-        o = json.loads(r.stdout or "{}")
+        o = json.loads(r.stdout or "{}")   # 成功又没有输出的照旧当空结果
+        if not isinstance(o, dict):
+            head = (r.stdout or "")[:120]
+            self.log.warning("lark api %s %s output is not an object: %s", method, path, head)
+            raise RuntimeError(f"lark api {method} {path} output is not an object: {head[:80]}")
         return o.get("data") if isinstance(o.get("data"), dict) else o
 
     def register(self): self.app = (self.api("POST", "/agent/register_agent", {}).get("agent") or {}).get("app_id") or self.app
@@ -483,7 +487,12 @@ class Board:
     def call(self, cmd, *args):
         r = self.lark(["base", cmd, "--as", "bot", "--base-token", self.base, "--table-id", self.table, *args])
         if r.returncode: raise RuntimeError((r.stdout + r.stderr)[-300:])
-        return json.loads(r.stdout).get("data") or {}
+        o = json.loads(r.stdout or "null")
+        if not isinstance(o, dict):
+            head = (r.stdout or "")[:120] or "(empty)"
+            self.log.warning("lark base %s output is not an object: %s", cmd, head)
+            raise RuntimeError(f"lark base {cmd} output is not an object: {head[:80]}")
+        return o.get("data") or {}
 
     def load(self):
         recs, off = {}, 0

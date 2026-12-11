@@ -57,3 +57,17 @@ EOF2
 - 主人自己派的活、自己建的定时任务不进权限请求（不用自己批自己），别拿主人身份验这条。
 - 转交链上主负责人派的活不用主人批（它是项目的负责人，回执里写明「不用小王批」）；要验同事请求，就让主控直接 [派活]，别走 [转交]。
 - 超时自动拒绝要等 24 小时量级，本地图不验；改状态文件里的时间戳不是用户走的路。
+
+## 收回已批的权限（/perms revoke）
+
+- `/perms` 除了等批的请求，还列出每个成员已批的项目外权限（MCP、项目外读、设备、动作），每项带序号
+- 收回：主人在私聊敲 `/perms revoke 成员 序号`；下一次定时和触发器运行就没有了（每次开火按成员当下权限现算范围，5.7 起）。正在跑的那一轮按它开工时定下的范围跑完
+- ctl 验证（在上面_allow 流程之后，或任何空实例上）：
+
+```bash
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/perms' --out _tmp/verify/evidence/revoke-0-list.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/perms revoke 邮差 1' --out _tmp/verify/evidence/revoke-1-missing.json
+```
+
+- 空实例上 `/perms` 回「还没有总是允许的规则或成员已批的项目外权限。」；`/perms revoke 邮差 1` 由服务直接答（`model_calls_added` 是 0），没有这项就明说「没有第 1 条权限」，不抛给模型
+- 建成员要主人批 MCP 这条链靠模型在任务里敲 `tasks.py member`，ctl 的假模型不真执行命令， ctl 表面走不通整条「批了又收」；全链行为测试在 tests/test_members.py、tests/test_schedules.py（批准→下一次触发带上；收窄→下一次没有；撤销整项→没有；触发器自己收窄的不放宽）
