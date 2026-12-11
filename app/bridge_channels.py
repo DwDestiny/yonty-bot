@@ -10,7 +10,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_note_unavailable", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_note_unavailable", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "ReactCall", "react_bg", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -805,6 +805,54 @@ def unreact(message_id, reaction_id, app=None):
     if reaction_id:
         with br.use_feishu_app(app):
             br.lark(["api", "DELETE", f"/open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}", "--as", "bot"])
+
+
+REACT_START_WAIT = 5   # 发这一轮的线程最多等“表情请求交出去了”这么久；等不到也照常往下走
+
+
+class ReactCall:
+    """一次在后台线程里发的“在想”表情。wait() 等请求返回、给 reaction_id（没发成是 None）；off() 等到结果再撤，只撤一次。
+    飞书应用是线程本地的（TL.feishu_app）：发这一轮的线程在 here 记下它，带进后台线程，撤的时候也用它。"""
+
+    def __init__(self, message_id):
+        self.mid, self.app = message_id, str(getattr(br.TL, "feishu_app", "") or "")
+        self.at, self.rid, self.off_done = None, None, False
+        self.started, self.done = br.threading.Event(), br.threading.Event()
+
+    def _run(self):
+        self.started.set()   # 请求马上交出去：发这一轮的线程只等到这里，不等它返回
+        try:
+            with br.use_feishu_app(self.app): self.rid = br.react(self.mid)
+        except Exception as e:
+            br.log.warning("processing reaction for %s failed: %s", self.mid, e)
+        finally:
+            self.at = time.time()
+            self.done.set()
+
+    def wait(self):
+        """等请求返回。撤表情、记“收到→表情”之前都要等。返回 reaction_id。"""
+        self.done.wait()
+        return self.rid
+
+    def off(self):
+        """等到结果再撤。这一轮的每条结束路径都会叫它，只撤第一次。"""
+        with br.lock:
+            first = not self.off_done; self.off_done = True
+        if first and self.wait(): br.unreact(self.mid, self.rid, app=self.app)
+
+
+def react_bg(message_id):
+    """“在想”的表情在后台线程里发（2026-12-11 实测这个请求 0.6 秒，原来挡在取前文前面）：请求一交出去这一轮就往下走。
+    表情请求仍然先于取前文、起智能体交出去：这里只等后台线程开始发，不等它返回。线程起不来（start 抛错，或者一直没开始发）就当没发成，不挡这一轮，
+    撤表情那边也不再等它。"""
+    h = br.ReactCall(message_id)
+    try:
+        br.threading.Thread(target=h._run, daemon=True).start()
+        if not h.started.wait(REACT_START_WAIT): h.done.set()   # 等满了还没开始发：不等它了
+    except Exception as e:
+        br.log.warning("processing reaction thread for %s not started: %s", message_id, e)
+        h.done.set()
+    return h
 
 
 def no_at_all(text):

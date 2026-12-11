@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -227,18 +227,23 @@ def _session_can_compact(s):
 class AgentTrouble(Exception): pass
 
 
-def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to=None, term_first=False):
+def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to=None, term_first=False, keep=None):
     """跑一轮，读流式输出。返回 (最后一个结果, 还没发出去的话, 退出码, 输出尾巴)。
     一轮里每出一个结果：后面还有后台任务没跑完，就马上交给 on_extra 发出去，不等这一轮结束；
     否则先留着，后面又有动静再发，到结束都没有就作为返回值（已经发过的不再返回）。超时杀掉进程，抛 TimeoutExpired。
     yield_to：结果已经发出、只剩后台任务在跑时，它返回真（同一会话有人发来新消息）就连后台命令一起停掉这一轮，
     最后一个结果里记上 yielded（停掉的后台任务说明），让出会话（#110）。
-    Claude Code 在空回复后会插一句“[Your previous response had no visible output…]”逼模型再说话：这一轮已经跑过 tasks.py quiet 的，逼出来的话不发。"""
+    Claude Code 在空回复后会插一句“[Your previous response had no visible output…]”逼模型再说话：这一轮已经跑过 tasks.py quiet 的，逼出来的话不发。
+    keep：这一轮能常驻时“起进程时的样子”（br.keep_spec）；常驻进程接得下就由它跑这一轮（bridge_keep），读流是同一份（_read_turn）。"""
     env = dict(env); box = env.pop("FCB_BOX", None)   # 这一轮的收件格（tasks.py do），不传给子进程
     yk = env.pop("FCB_YIELD", None)
     if yk and yield_to is None: yield_to = lambda: br.someone_waiting(yk)
     act = getattr(br.TL, "act", None)
     if act and act.get("cancel"): raise br.Cancelled()
+    if keep is not None:
+        out = br.keep_turn(keep, prompt, env, box, yield_to, act, on_extra)
+        if out is not None: return out   # None：这条消息没被接下，下面按一轮一个进程重跑
+    br.turn_clock("spawn_at")
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          cwd=cwd or br.WORKDIR, env=env, start_new_session=bool(act))   # 人发的一轮自成进程组，撤回时连子进程一起杀
     if act:
@@ -262,7 +267,16 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
         try: p.stdin.write(prompt)
         finally: p.stdin.close()
     except OSError: pass
-    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": ""}
+    return br._read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed)
+
+
+def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, spoke=None, on_init=None):
+    """一轮的读流（stream_claude 和常驻进程 bridge_keep 共用）：进程起好了、登记好了、提示写进去了，读到这一轮的 result；后面还有后台任务就接着读。
+    结束时撤销登记。spoke 不是 None 时这一轮跑在常驻进程上：读到这一轮的 result、后面没有后台任务就结束，进程留着等下一条；主代理说过话记进 spoke。
+    步数和用量这里都不数，信 CLI 报的：--max-turns 它按每条消息算，result 里的 usage 是这一条消息自己的（一条回话在流里是几个同 id 的 assistant 事件）。
+    on_init：见到 init 叫一声（常驻进程只记第一次 init 时它下面挂着谁）。"""
+    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": "",
+                 "done": False}
     tail = []
     def flush():   # 留着的那句发出去
         h, st["held"] = st["held"], None
@@ -294,6 +308,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                 raise br.AgentTrouble(feed.trouble)
             for o in objs:
                 if o.get("type") == "stream_event":
+                    br.turn_clock("model_at")   # 智能体吐出第一个事件：模型开始回话的时刻
                     if o.get("parent_tool_use_id"): continue   # 子代理的半截话不算主控要给这人的回复
                     se = o.get("event") or {}
                     if se.get("type") == "message_start": st["partial"] = ""
@@ -303,8 +318,10 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                             st["partial"] += delta["text"]
                             br.stream_progress(st["partial"])
                     continue
-                if o.get("type") == "system" and o.get("subtype") == "init" and feed is None:
-                    tasks.note_agent_model("claude", o.get("model"))
+                if o.get("type") == "system" and o.get("subtype") == "init":
+                    br.turn_clock("init_at")
+                    if feed is None: tasks.note_agent_model("claude", o.get("model"))
+                    if on_init is not None: on_init()
                 if o.get("type") == "rate_limit_event": tasks.quota_note(o.get("rate_limit_info"))
                 elif o.get("type") == "result" and tasks.quota_hit(o):
                     flush(); st["last"] = o   # 报错文字不当回复发
@@ -315,6 +332,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                     if st["mute"]: o, st["mute"] = dict(o, result=""), False   # 说了不回又被命令行逼出来的话：不发
                     flush(); st["held"] = st["last"] = br.with_hooked(o, st["hooked"]); st["said"], st["hooked"] = "", []
                     if st["bg"]: flush(); st["idle"] = True   # 后台还有活：这句先发，不等后台跑完
+                    elif spoke is not None: st["done"] = True   # 常驻进程：读到这一轮的 result、后面没有后台任务，这一轮就结束了，进程留着等下一条
                 elif br.hook_stop(o):                 # Stop 钩子拦下了收尾：拦下前写的那段就是它要说的话，不能被后面的收尾盖掉
                     if st["said"].strip(): st["hooked"].append(st["said"])
                     st["said"] = ""
@@ -327,7 +345,9 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                     br.box_expect(box, o)
                     if said: st["said"] = said
                     if st["held"] is not None: flush()   # 又开了一轮：上一个结果不是最后一个
-        rc = p.wait()
+                    if spoke is not None and not o.get("parent_tool_use_id"): spoke[0] = True   # 常驻进程：主代理说过话了，之后断掉的这条不能按一轮一个进程重跑
+            if st["done"]: break
+        rc = p.wait() if spoke is None else (p.poll() or 0)   # 常驻进程这一轮结束了还在：不在这儿等它退出
     finally:
         br.ungrant(p.pid)
         with br.lock: br.inflight -= 1
@@ -535,6 +555,15 @@ def _run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=N
     return br.run_claude_once(key, s, prompt, owner, private, chat_id, quiet, on_extra, hop, box=box)
 
 
+def chat_stream(cmd, prompt, env, on_extra, keep=None):
+    """主控这一轮交给读流。keep 是“起进程时的样子”（br.keep_spec 给的，能常驻的轮才有）：真的 stream_claude 拿它接着用常驻进程或冷起；
+    换成了假的 stream_claude（测试）不认这个参数，照旧一轮一个进程。"""
+    if keep is None: return br.stream_claude(cmd, prompt, env, on_extra)
+    params = inspect.signature(br.stream_claude).parameters
+    if "keep" in params or any(x.kind == inspect.Parameter.VAR_KEYWORD for x in params.values()): return br.stream_claude(cmd, prompt, env, on_extra, keep=keep)
+    return br.stream_claude(cmd, prompt, env, on_extra)
+
+
 def chat_tier():
     """主人用 /model 给主控定的模型和思考档；没定就不加参数，用 Claude 的默认。这一层换成了别家智能体，Claude 的轮（旁听）用默认。"""
     r = tasks.runtime("ctrl")
@@ -577,14 +606,15 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     env = br.hook_env(owner, private, chat_id, channel)
     env["FCB_SESSION_KEY"] = key   # tasks.py send 用它认出发送方是哪个会话；环境变量不进提示词，不动缓存前缀
     env["FCB_HOP"] = str(hop or 0)  # 这一轮是被第几跳的投递叫起来的：人发的消息是 0，tasks.py send 在它上面加一
-    if br.CHAT_MAX_TURNS: cmd += ["--max-turns", str(br.CHAT_MAX_TURNS)]
     cmd += br.chat_tier()
     if box: env["FCB_BOX"] = box
     with br.lock: cut = s.pop("bg_cut", None)
     if cut: prompt = br.CUT_NOTE.format("；".join(cut)) + prompt
     env["FCB_YIELD"] = key   # 只剩后台任务时给这个会话的新消息让路；stream_claude 取走，不传给子进程（假 stream_claude 的签名不用改）
+    if br.CHAT_MAX_TURNS: cmd += ["--max-turns", str(br.CHAT_MAX_TURNS)]
+    keep = br.keep_spec(key, owner, private, sid, cmd + ["--input-format", "stream-json"], env)   # 常驻进程的命令行和一轮一个进程的一样，只多 --input-format stream-json
     try:
-        out, text, rc, tail = br.stream_claude(cmd, prompt, env, on_extra)
+        out, text, rc, tail = br.chat_stream(cmd, prompt, env, on_extra, keep)
     except OSError as e:
         br.log.error("claude %s did not start: %s", key, e)
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
@@ -604,6 +634,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     if tasks.quota_hit(out): raise br.QuotaOut()
     if out and out.get("subtype") == "error_max_turns" and not quiet:
         br.log.warning("claude %s hit max turns, asking it to hand off", key)
+        br.keep_close(key)   # 收尾另起进程接着这个会话：同一个会话不许两个进程同时写
         out, text, rc, tail = br.stream_claude(br.base_cmd(stream=True) + br.chat_tier() + ["--max-turns", "4", "--resume", out.get("session_id") or sid],
                                             br.TURNS_NUDGE, env, on_extra)
     if not out or (out.get("is_error") and not out.get("result")):
@@ -745,6 +776,7 @@ def compact_chat(key):
     try:
         if not br._session_can_compact(s): return   # 排队期间换了家、或这家已经不可用：不压，也不报启动错误
         if not tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), None): return   # 排队期间来过消息、已经不够条件：不压了
+        br.keep_close(key)   # 压缩另起进程接着这个会话：同一个会话不许两个进程同时写；压完下一条冷起 --resume
         with br.amb_lock if key.startswith("amb:") else contextlib.nullcontext():   # 旁听轮不走这个队列，靠这把锁不同时 --resume
             if key.startswith("amb:"):
                 with br.lock: cur = br.sessions.get(key)
@@ -795,59 +827,71 @@ def handle(ev):
     if act and act["cancel"]: return br.turn_cancelled_end(ev, None, "撤回")
     stream = br.channels.of(ev).caps.typing == "stream"   # “在想”的做法问渠道的能力表：流式（企微）一轮必须有一条回复收尾，表情的撤掉就行
     br.TL.turn_times = {"recv_at": ev.get("recv_at") or time.time()}
-    rid = br.channels.of(ev).thinking_on(ev) if stream else br.react(ev["message_id"])
-    if not stream: br.turn_clock("react_at")
-    if ev.get("resumed"): br.close_prior_stream(ev)   # 续跑：先关掉重启前那张还开着的卡，再开新卡
-    make_stream = getattr(br.channels.of(ev), "stream_reply", None)
-    br.TL.reply_stream = make_stream(ev, in_thread) if callable(make_stream) else None
+    rid = br.channels.of(ev).thinking_on(ev) if stream else br.react_bg(ev["message_id"])   # 表情在后台线程里发，不等它返回
+    br.TL.react_call = None if stream else rid
     sent, stuck, cancelled = [], False, False   # sent：这条消息已经回了几次：每次用不同的幂等键，免得被飞书当重复丢掉
     try:
-        if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
-        with br.sem:
-            owner = br.is_owner(ev)
-            s = br.get_session(key)
-            ctx, quoted = br.fetch_context(ev, s)
-            try: br.channels.of(ev).save_files(ev, quoted)   # 触发消息自己的附件、它回复的那一条的：落盘做法问渠道对象，取不到不影响这一轮
-            except Exception: br.log.exception("save files failed")
-            br.mark_seen(s, [m.get("message_id") for m in ctx] + [ev["message_id"], (quoted or {}).get("message_id")],
-                      int(ev.get("create_time", "0")) / 1000 or time.time())
-            br.log.info("context %s: %d msgs%s", key, len(ctx), " +quoted" if quoted else "")
-            prompt = br.build_prompt(ev, name, ctx, quoted)
-            if ev.get("resumed"): prompt += "\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）"
-            prompt = br.with_board(s, prompt, None, owner and ev.get("chat_type") == "p2p")   # 5.0：看板和成员往来的抄送接在末尾，主控只看不用回
-            if br.needs_attribution(ev): prompt += "\n\n" + tasks.tr("tree.need.service_line", owner=br.OWNER_NAME)   # 待归属的话走主控这一轮（约定 4.5 第 18 句）：提示末尾一行 [服务]
-            result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
-                                on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), owner_text=ev.get("content") or "")
-            br.turn_clock("agent_end_at")
-    except br.QuotaOut: result, stuck = None, True
-    except br.Cancelled: result, cancelled = None, True
-    except subprocess.TimeoutExpired:
-        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
-        with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
-        result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
-    except Exception as e:
-        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
-        br.log.exception("handle failed")
-        result = br.internal_error(ev, "controller")
-    if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
-    cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
-    if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
-    if stuck:
-        if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()   # 额度用完这轮不发了：开着的卡片也要关掉，不留半截话一直转
-        if not stream: br.unreact(ev["message_id"], rid)
-        if not ev.get("quota_told"):
-            end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
-            br.reply(ev, "Claude 额度用完了" + (f"，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
+        if ev.get("resumed"): br.close_prior_stream(ev)   # 续跑：先关掉重启前那张还开着的卡，再开新卡
+        make_stream = getattr(br.channels.of(ev), "stream_reply", None)
+        br.TL.reply_stream = make_stream(ev, in_thread) if callable(make_stream) else None
+        try:
+            if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()   # 额度用完：先不取前文，恢复后整条重来
+            with br.sem:
+                owner = br.is_owner(ev)
+                s = br.get_session(key)
+                br.turn_clock("ctx_start_at")
+                ctx, quoted = br.fetch_context(ev, s)
+                try: br.channels.of(ev).save_files(ev, quoted)   # 触发消息自己的附件、它回复的那一条的：落盘做法问渠道对象，取不到不影响这一轮
+                except Exception: br.log.exception("save files failed")
+                br.mark_seen(s, [m.get("message_id") for m in ctx] + [ev["message_id"], (quoted or {}).get("message_id")],
+                          int(ev.get("create_time", "0")) / 1000 or time.time())
+                br.turn_clock("ctx_at")
+                br.log.info("context %s: %d msgs%s", key, len(ctx), " +quoted" if quoted else "")
+                prompt = br.build_prompt(ev, name, ctx, quoted)
+                if ev.get("resumed"): prompt += "\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）"
+                prompt = br.with_board(s, prompt, None, owner and ev.get("chat_type") == "p2p")   # 5.0：看板和成员往来的抄送接在末尾，主控只看不用回
+                if br.needs_attribution(ev): prompt += "\n\n" + tasks.tr("tree.need.service_line", owner=br.OWNER_NAME)   # 待归属的话走主控这一轮（约定 4.5 第 18 句）：提示末尾一行 [服务]
+                result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
+                                    on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), owner_text=ev.get("content") or "")
+                br.turn_clock("agent_end_at")
+        except br.QuotaOut: result, stuck = None, True
+        except br.Cancelled: result, cancelled = None, True
+        except subprocess.TimeoutExpired:
+            if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
+            with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+            result = "这活儿超时了，我先停了。太大的活儿请回终端开个会话来做。"
+        except Exception as e:
+            if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
+            br.log.exception("handle failed")
+            result = br.internal_error(ev, "controller")
+        if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
+        cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
+        if cancelled: return br.turn_cancelled_end(ev, rid, "中止")
+        if stuck:
+            if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()   # 额度用完这轮不发了：开着的卡片也要关掉，不留半截话一直转
+            if not stream: br.react_off(ev["message_id"], rid)
+            if not ev.get("quota_told"):
+                end = max([x[1] for x in tasks.quota_over() if x[2]] or [0])
+                br.reply(ev, "Claude 额度用完了" + (f"，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复" if end else "") + "。这条我记下了，恢复后自动回你。", in_thread, key="quota")
+            br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
+            raise br.QuotaOut()
+        if result or (not sent and not ev.get("proj") and not ev.get("no_route")):
+            redo = None if ev.get("proj") else lambda note: br.run_claude(key, br.get_session(key), note, br.is_owner(ev), br.is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
+            try: br.deliver(ev, key, result, in_thread, sent, redo)
+            except br.QuotaOut: br.log.warning("redo skipped: quota out")
+            except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
+        br.close_turn_stream()
         br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
-        raise br.QuotaOut()
-    if result or (not sent and not ev.get("proj") and not ev.get("no_route")):
-        redo = None if ev.get("proj") else lambda note: br.run_claude(key, br.get_session(key), note, br.is_owner(ev), br.is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
-        try: br.deliver(ev, key, result, in_thread, sent, redo)
-        except br.QuotaOut: br.log.warning("redo skipped: quota out")
-        except br.Cancelled: return br.turn_cancelled_end(ev, rid, "中止", bool(sent))   # 补发时重跑被撤回
-    if not stream: br.unreact(ev["message_id"], rid)
-    br.close_turn_stream()
-    br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
+    finally:
+        br.TL.react_call = None
+        if not stream: br.react_off(ev["message_id"], rid)   # 这一轮到此都要撤表情：上面每条路都撤过了这里是空操作；异常冒出去、续跑也走到这里，不留表情
+
+
+def react_off(mid, rid):
+    """撤这一轮的“在想”。后台发的表情（ReactCall）先等它的请求返回、记下“收到→表情”，再撤；流式渠道没撤过就不动。"""
+    if isinstance(rid, br.ReactCall):
+        rid.wait(); br.turn_clock("react_at", rid.at); rid.off()
+    elif rid: br.unreact(mid, rid)
 
 
 def close_turn_stream():
@@ -863,7 +907,7 @@ def turn_cancelled_end(ev, rid, why, said=False):
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
     if br.channels.of(ev).caps.typing == "stream":   # 流式的“在想”（企微）停了会一直转，中止也要有一条回复收尾
         if not said: br.channels.of(ev).reply(ev, "（这一轮已中止，没有回复。）")
-    elif rid: br.unreact(ev["message_id"], rid)
+    elif rid: br.react_off(ev["message_id"], rid)
     tasks.decide("聊天中止", session=br.session_key(ev), why=f"{why}：{ev.get('message_id')}")
     return None
 
@@ -916,26 +960,33 @@ def process(ev, result):
     return run_ordered(ev, result)
 
 
-def turn_clock(mark):
-    """这一轮的一个计时点。第一次到的才算：补发、重试不盖掉首个可见回复。"""
+def turn_clock(mark, at=None):
+    """这一轮的一个计时点。第一次到的才算：补发、重试不盖掉首个可见回复。at 是别处记下的时刻（表情请求是在后台线程里返回的）。"""
     t = getattr(br.TL, "turn_times", None)
-    if t is not None and mark not in t: t[mark] = time.time()
+    if t is not None and mark not in t: t[mark] = at or time.time()
 
 
 def finish_turn_timing(key):
-    """一轮最终回复真的发出后记账：recv→表情、recv→首字、智能体结束→发出，毫秒。内存里留最近 20 轮。"""
+    """一轮最终回复真的发出后记账：recv→表情、recv→首字、智能体结束→发出，毫秒。内存里留最近 20 轮。
+    日志里再多拆四段（/status 不看它们）：ctx 取前文、init 起进程到智能体报 init、model init 到第一个模型事件、card 首字到卡片可见；没有的段记 -1。"""
     t = getattr(br.TL, "turn_times", None)
     if not t or t.get("done") or not t.get("agent_end_at") or not t.get("first_at") or not t.get("sent_at"): return
+    h = getattr(br.TL, "react_call", None)
+    if h is not None: h.wait(); br.turn_clock("react_at", h.at)   # 表情在后台发：它还没返回就等到返回，这一段计的是请求真回来的时刻
     recv = t.get("recv_at") or t["first_at"]
     row = {
         "react": max(0, round((t.get("react_at", recv) - recv) * 1000)),
         "first": max(0, round((t["first_at"] - recv) * 1000)),
         "send": max(0, round((t["sent_at"] - t.get("send_start_at", t["agent_end_at"])) * 1000)),
     }
+    span = lambda a, b: max(0, round((t[b] - t[a]) * 1000)) if t.get(a) is not None and t.get(b) is not None else -1
+    fine = {"ctx": span("ctx_start_at", "ctx_at"), "init": span("spawn_at", "init_at"), "model": span("init_at" if t.get("init_at") is not None else "spawn_at", "model_at"),
+            "card": span("first_char_at", "first_at"), "reuse": 1 if t.get("keep_reuse") else 0}
     t["done"] = True
     with br.lock:
         br.TURN_TIMES.append(row); del br.TURN_TIMES[:-20]
-    br.log.info("turn-ms %s recv_react=%d recv_first=%d agent_send=%d", key, row["react"], row["first"], row["send"])
+    br.log.info("turn-ms %s recv_react=%d recv_first=%d agent_send=%d ctx=%d init=%d model=%d card=%d reuse=%d", key, row["react"], row["first"], row["send"],
+                fine["ctx"], fine["init"], fine["model"], fine["card"], fine["reuse"])
 
 
 def turn_timing_line():
@@ -949,6 +1000,7 @@ def turn_timing_line():
 def stream_progress(text):
     """智能体流出的累积文本推给当前这一轮的流式回复；没有流式回复（别家智能体、网关不在、配置关掉）就什么都不做。"""
     rs = getattr(br.TL, "reply_stream", None)
+    if rs and text: br.turn_clock("first_char_at")   # 第一个字到了；推到卡片上、人看得见是 first_at
     if rs and rs.push(text) and getattr(rs, "text", ""): br.turn_clock("first_at")
 
 

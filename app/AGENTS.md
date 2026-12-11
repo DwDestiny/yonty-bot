@@ -11,6 +11,7 @@
 | `bridge.py` | 配置、状态和入口 |
 | `bridge_channels.py` | 通道的底层传输：lark-cli、飞书共享网关和企微网关子进程、飞书任务和看板；回复转发给渠道对象 |
 | `bridge_turns.py` | 聊天一轮 |
+| `bridge_keep.py` | 主控私聊的常驻进程：一个会话的进程（起、写一轮、读到 result、关、能不能接着用）和全实例的池子 |
 | `bridge_marks.py` | 命令记录和身份套接字 |
 | `bridge_commands.py` | 人发的命令和派活 |
 | `bridge_watch.py` | 后台定时看的事 |

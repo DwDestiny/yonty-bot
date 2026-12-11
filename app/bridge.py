@@ -234,7 +234,10 @@ SCHED_FIELDS = {"repo": "仓库", "when": "时间表", "name": "名字", "title"
 
 
 
-inflight = 0   # 正在跑的聊天类会话数：/upgrade 重启前等它归零
+inflight = 0   # 正在跑的聊天类会话数：/upgrade 重启前等它归零。闲置等着的常驻进程不算（它没在跑一轮）
+CHAT_KEEPALIVE_MIN = tasks.keepalive_min(CFG)   # 主控私聊的常驻进程闲置几分钟收掉（bridge_keep）；0 是不留常驻进程，写错了按缺省 15 用（不让服务起不来）
+KEEPS = {}   # 主控私聊的常驻进程：会话键 -> KeepProc（bridge_keep）
+keep_banned = [0.0]   # 到这个时刻之前不起常驻进程：刚认出一个不认流式输入的程序
 
 
 SVC_FILE, SVC_LOCK = os.path.join(ROOT, "state", "service_acts.json"), threading.Lock()
@@ -470,6 +473,7 @@ def main():
     stopping = threading.Event()
     def stop(*_):
         stopping.set(); STOPPING.set()
+        keep_close_all()   # 主控私聊的常驻进程跟着服务收掉，不留孤儿
         for p in [feishu_proc, feishu_gw_proc, wecom_proc, ftask_proc]:   # SIGTERM，让子进程正常收尾；不要 kill -9
             if p and p.poll() is None: p.terminate()
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
@@ -541,6 +545,7 @@ def _bind(m):
 
 _bind(_part("bridge_channels"))
 _bind(_part("bridge_turns"))
+_bind(_part("bridge_keep"))
 _bind(_part("bridge_marks"))
 _bind(_part("bridge_commands"))
 tasks.HOME = owner_origin   # 没有来源聊天的话起的任务（下级的回报交闲着的上级）、缺字段的来源：回报去处按主人私聊

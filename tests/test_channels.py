@@ -106,6 +106,79 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(['react', 'context', 'agent'], order[:3], '表情先于取上下文和起智能体')
         self.assertLess(time.monotonic() - start, 0.3, '假传输下从收消息到表情请求在 0.3 秒内')
 
+    def reaction_turn(self, gate, **evkw):
+        """一个表情请求卡在半路的一轮：react 一进来就等 gate 放行。返回 (实例, 顺序记录, 事件, 这一轮的线程, 冒出这一轮的异常)。"""
+        e = self.inst()
+        b, order, out = e.b, [], {}
+        entered = threading.Event()
+        def react(mid):
+            order.append(('app', b.feishu_app_current())); entered.set(); gate.wait(5); order.append('react-back'); return 'rx-bg'
+        def unreact(mid, rid, app=None): order.append(('unreact', mid, rid, app))
+        b.react, b.unreact = react, unreact
+        def fetch(ev, s): order.append('context'); return [], None
+        b.fetch_context = fetch
+        ev = e.ev('你好'); ev.update(evkw)
+        def turn():
+            try: b.handle(ev)
+            except Exception as x: out['err'] = x
+        th = threading.Thread(target=turn)
+        th.start(); self.addCleanup(th.join, 5); self.addCleanup(gate.set)
+        self.assertTrue(entered.wait(2), '表情请求交出去了')
+        return e, order, ev, th, out
+
+    def wait_order(self, order, mark):
+        end = time.monotonic() + 2
+        while mark not in order and time.monotonic() < end: time.sleep(0.01)
+        return mark in order
+
+    def test_processing_reaction_request_does_not_block_context_or_agent(self):
+        """表情请求在后台线程里发：取前文、起智能体不等它回来；撤表情等它的结果，撤的就是它给的那个表情。"""
+        gate = threading.Event()
+        e, order, ev, th, out = self.reaction_turn(gate)
+        e.b.run_claude = lambda *a, **k: (order.append('agent'), '回话')[-1]
+        self.assertTrue(self.wait_order(order, 'agent'), '表情请求还没回来，前文和智能体已经在跑了')
+        self.assertNotIn('react-back', order)
+        gate.set(); th.join(5)
+        self.assertEqual({}, out)
+        self.assertEqual(['context', 'agent', 'react-back'], [x for x in order if isinstance(x, str)], '表情请求回来之前前文和智能体已经跑过了')
+        self.assertEqual([('unreact', ev['message_id'], 'rx-bg', '')], [x for x in order if isinstance(x, tuple) and x[0] == 'unreact'], '等到结果才撤，撤的是这一次的表情，只撤一次')
+
+    def test_processing_reaction_time_is_when_the_request_came_back(self):
+        """“收到→表情”记的是请求真回来的时刻：表情比智能体还慢时，这一轮的计时等它回来再记，不记成 0。"""
+        gate, t0 = threading.Event(), time.time() - 5   # 这条消息 5 秒前收到
+        e, order, ev, th, out = self.reaction_turn(gate, recv_at=t0)
+        e.b.run_claude = lambda *a, **k: (order.append('agent'), '回话')[-1]
+        self.assertTrue(self.wait_order(order, 'agent'))
+        self.assertEqual([], e.b.TURN_TIMES, '表情还没回来，这一轮的计时先不记')
+        t_release = time.time(); gate.set(); th.join(5)
+        self.assertEqual(1, len(e.b.TURN_TIMES))
+        self.assertGreaterEqual(e.b.TURN_TIMES[-1]['react'], int((t_release - t0) * 1000) - 1, '记的是请求回来的时刻')
+
+    def test_processing_reaction_is_removed_on_every_exit(self):
+        """中止、额度用完、异常冒出去：每条结束路径都撤表情，而且只撤一次。"""
+        def raising(err):
+            def run(*a, **k): raise err
+            return run
+        for how, exc in (('cancelled', 'Cancelled'), ('quota', 'QuotaOut'), ('crash', RuntimeError('boom'))):
+            with self.subTest(how=how):
+                gate = threading.Event()
+                e, order, ev, th, out = self.reaction_turn(gate)
+                e.b.run_claude = raising(getattr(e.b, exc)() if isinstance(exc, str) else exc)
+                if how == 'crash': e.b.internal_error = e.b.run_claude   # 收尾自己也炸了：异常冒出这一轮
+                gate.set(); th.join(5)
+                self.assertEqual([('unreact', ev['message_id'], 'rx-bg', '')], [x for x in order if isinstance(x, tuple) and x[0] == 'unreact'], how)
+                self.assertEqual(how == 'quota', isinstance(out.get('err'), e.b.QuotaOut), how)
+                self.assertEqual(how == 'crash', isinstance(out.get('err'), RuntimeError), how)
+
+    def test_processing_reaction_carries_the_turn_feishu_app(self):
+        """飞书应用是线程本地的：后台线程发表情、撤表情都用发这一轮的线程当时的应用。"""
+        gate = threading.Event()
+        e, order, ev, th, out = self.reaction_turn(gate, feishu_app='ops')
+        e.b.run_claude = lambda *a, **k: '回话'
+        gate.set(); th.join(5)
+        self.assertEqual(('app', 'ops'), order[0], '后台线程里看到的当前应用是这一轮的')
+        self.assertEqual(('unreact', ev['message_id'], 'rx-bg', 'ops'), order[-1])
+
     def test_gateway_memory_and_api_context_build_the_same_prompt(self):
         e = self.inst()
         b = e.b
@@ -191,7 +264,7 @@ class ChannelsTest(unittest.TestCase):
         return ops
 
     def test_feishu_card_stream_pushes_throttled_and_finishes_exact_text(self):
-        e = self.inst()
+        e = self.inst(lambda c: c.update(chat_keepalive_min=0))   # 假程序读到标准输入末尾才开工：不留常驻进程
         b = e.b
         chunks = ['<at user_id="all">所有人</at> 流式结果，', '@同事 看 ', 'https://example.com/' + 'x' * 90]
         final = ''.join(chunks)
@@ -345,7 +418,7 @@ class ChannelsTest(unittest.TestCase):
 
     def test_silent_result_closes_stream_card(self):
         """第 3 条回归：结果按规定不发（[不回] 被剥成空）时，开过的流式卡片也要关掉，不留半截话一直转。"""
-        e = self.inst()
+        e = self.inst(lambda c: c.update(chat_keepalive_min=0))   # 假程序读到标准输入末尾才开工：不留常驻进程
         b = e.b
         chunks = ['半截话先推进卡片']
         (e.bin / 'claude').write_text(self.stream_claude_script('[不回]', chunks), encoding='utf-8')
@@ -447,7 +520,23 @@ class ChannelsTest(unittest.TestCase):
         self.assertLess(row['send'], 300, 'send 只算发送本身，不含发送前的处理')
         self.assertGreaterEqual(row['send'], 150)
 
-    def test_pend_resume_restamps_recv_at(self):
+    def test_turn_ms_log_splits_context_init_model_and_card(self):
+        """turn-ms 日志多四段：取前文、起进程到 init、init 到首个模型事件、首字到卡片可见；真跑一轮、字推进卡片的都量得到。/status 那行不变。"""
+        e = self.inst(lambda c: c.update(chat_keepalive_min=0))   # 假程序读到标准输入末尾才开工：不留常驻进程
+        b = e.b
+        chunks = ['先说', '后半句']
+        (e.bin / 'claude').write_text(self.stream_claude_script(''.join(chunks), chunks), encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        b.stream_claude = e.real_stream
+        self.use_stream_gateway(e)
+        with self.assertLogs(b.log, level='INFO') as logs:
+            b.dispatch(e.ev('你好'))
+            e.drain()
+        line = next(x.getMessage() for x in logs.records if 'turn-ms' in x.getMessage())
+        nums = {k: int(v) for k, v in (w.split('=') for w in line.split(' ')[2:] if '=' in w)}
+        for k in ('ctx', 'init', 'model', 'card'):
+            self.assertGreaterEqual(nums[k], 0, f'{k} 这一段量到了：{line}')
+        self.assertEqual(['first', 'react', 'send'], sorted(b.TURN_TIMES[-1]), '/status 看的那三个数不变')
         """第 7 条回归：续跑的一轮按续跑开始计时，不沿用重启前的收到时间（否则“收到→首字”等于停机时长）。"""
         e = self.inst()
         b = e.b
@@ -488,7 +577,7 @@ class ChannelsTest(unittest.TestCase):
         b.workers.pop(key, None)
 
     def test_feishu_stream_falls_back_to_normal_reply_without_gateway(self):
-        e = self.inst()
+        e = self.inst(lambda c: c.update(chat_keepalive_min=0))   # 假程序读到标准输入末尾才开工：不留常驻进程
         b = e.b
         final = '没有网关时的一次性回复'
         (e.bin / 'claude').write_text(self.stream_claude_script(final, [final]), encoding='utf-8')
@@ -822,6 +911,39 @@ class ChannelsTest(unittest.TestCase):
     def test_scaffold_code_manifest_contains_only_files(self):
         for f in scaffold_code():
             self.assertTrue((TEMPLATES / f).is_file(), f'CODE 清单里放了目录，老夹具逐个 read_text 会炸：{f}')
+
+
+class ReactionThreadTest(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.e = Inst(self); self.b = self.e.b
+
+    def stuck(self, raises=False):
+        """把线程换成一个一直不干活的：start() 什么都不做（raises=True 时抛错），里面的活永远不开始。返回真的 Thread。"""
+        real = self.b.threading.Thread
+        class Stuck:
+            def __init__(self, target=None, daemon=False): pass
+            def start(self):
+                if raises: raise RuntimeError("can't start new thread")
+        self.b.threading.Thread = Stuck; self.addCleanup(setattr, self.b.threading, 'Thread', real)
+        return real
+
+    def test_unreact_does_not_wait_forever_when_the_background_thread_never_runs(self):
+        """“在想”表情的后台线程一直不干活：发这一轮的线程最多等 REACT_START_WAIT 就往下走，撤表情那边也不再等它。
+        原来只有 start() 抛错才把 done 置上；start() 没抛错、里面的活一直没开始时 off() 里的 done.wait() 没有期限，这一轮永远收不了尾。"""
+        b, g = self.b, self.b.react_bg.__globals__
+        old = g['REACT_START_WAIT']; g['REACT_START_WAIT'] = 0.2; self.addCleanup(g.__setitem__, 'REACT_START_WAIT', old)
+        for raises in (False, True):
+            with self.subTest(start_raises=raises):
+                real = self.stuck(raises)
+                t0 = time.monotonic(); h = b.react_bg('om_x'); took = time.monotonic() - t0
+                b.threading.Thread = real
+                self.assertLess(took, 3, '没有一直等')
+                if not raises: self.assertGreaterEqual(took, 0.2, '活一直没开始：等满 REACT_START_WAIT 才往下走')
+                out, t = [], real(target=lambda: out.append(h.off()), daemon=True)
+                t.start(); t.join(3)
+                self.assertFalse(t.is_alive(), '撤表情那边不等它：off() 返回了')
+                self.assertEqual([None], out, '没发成就没有可撤的')
 
 
 class AttachmentSaveTest(unittest.TestCase):
