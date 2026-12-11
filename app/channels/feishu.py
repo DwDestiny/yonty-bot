@@ -53,7 +53,7 @@ class FeishuCardStream:
         self.channel, self.msg, self.in_thread = channel, msg, in_thread
         self.host = channel.host
         self.stream_id = self.message_id = self.card_id = ""
-        self.started = self.closed = self.failed = False
+        self.started = self.closed = self.failed = self.final_complete = False
         self.text, self.last_push, self.raw_len = "", 0.0, 0
 
     def _call(self, cmd, timeout=15):
@@ -116,6 +116,7 @@ class FeishuCardStream:
         final = self.channel._text(result or "")
         parts = self.parts(final)
         if not self.push(parts[0], force=True): return False
+        self.final_complete = len(parts) == 1   # 只有单张卡片放得下全文时，关上以后才不用再按原路径补发
         ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=10)
         if not ok:
             self.failed = False   # 关流式超时不代表没关上：重试一次，成了照样算收尾
@@ -128,11 +129,12 @@ class FeishuCardStream:
         return self.message_id or True
 
     def abort(self):
-        """这一轮中止或出错：已经开了流式卡片就试着关掉，不让它一直转。刚才推失败不代表关流式也失败。"""
+        """这一轮中止或出错：已经开了流式卡片就试着关掉，不让它一直转。刚才推失败不代表关流式也失败。返回最后是不是关上了。"""
         if self.started and not self.closed:
             ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=5)
             self.closed = bool(ok)
             if self.closed: self._unnote()
+        return bool(self.closed)
 
     def _unnote(self):
         note = getattr(self.host, "stream_unnote", None)

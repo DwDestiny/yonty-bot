@@ -387,6 +387,35 @@ class ChannelsTest(unittest.TestCase):
         ends = [x for x in ops if x['op'] == 'stream_end']
         self.assertEqual(2, len(ends), '关流式超时后重试一次')
 
+    def test_two_end_timeouts_then_already_closed_does_not_resend_full_text(self):
+        """第 4 条回归：关流式两次超时、第三次在 abort 里认到 already_closed；最终全文已在卡片里，不再整发一条。"""
+        e = self.inst()
+        b = e.b
+        ops, state = [], {'end_calls': 0}
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_start': return True, {'stream_id': 'st1', 'message_id': 'om_stream', 'card_id': 'card_stream'}, ''
+            if cmd['op'] == 'stream_end':
+                state['end_calls'] += 1
+                if state['end_calls'] <= 2: return False, None, 'timeout'
+                return True, {'already_closed': True}, ''
+            return True, {}, ''
+        b.feishu_gateway_call = gw
+        b.feishu_gateway_running = lambda: True
+        ch = b.channels.get('feishu')
+        ch.using_gateway = lambda: True
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        rs = ch.stream_reply(ev, False)
+        rs.push('半截')
+        b.TL.reply_stream = rs
+        before = len([x for x in e.sent if x[0] == 'reply'])
+        b.deliver(ev, key, '这是最终的完整回复', False, [])
+        self.assertEqual(3, state['end_calls'], 'finish 试两次，abort 第三次认到 already_closed')
+        replies = [x for x in e.sent[before:] if x[0] == 'reply' and '这是最终的完整回复' in str(x)]
+        self.assertEqual([], replies, '卡片里已是全文并且确认关上了，不再整发一条')
+        self.assertNotIn(ev['message_id'], b.streams_open, '确认关上后登记也要销掉')
+
     def test_send_timing_measures_only_sending(self):
         """第 7 条回归：“智能体结束→发出”只计发送本身，发送前的处理不算进去。"""
         e = self.inst()
