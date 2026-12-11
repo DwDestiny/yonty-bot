@@ -556,7 +556,6 @@ HELP_COMMANDS = {
     "resume": {"usage": "help.usage.resume", "desc": "help.cmd.resume", "owner": True, "tasks": True},
     "upgrade": {"usage": "help.usage.upgrade", "desc": "help.cmd.upgrade", "owner": True, "private": True},
     "updates": {"usage": "help.usage.updates", "desc": "help.cmd.updates", "owner": True, "private": True},
-    "packs": {"usage": "help.usage.packs", "desc": "help.cmd.packs", "owner": True, "private": True},
     "retro": {"usage": "help.usage.retro", "desc": "help.cmd.retro", "owner": True, "private": True},
     "decide": {"usage": "help.usage.decide", "desc": "help.cmd.decide", "owner": True, "private": True, "decide": True},
     "persona": {"usage": "help.usage.persona", "desc": "help.cmd.persona", "owner": True},
@@ -568,7 +567,7 @@ HELP_GROUPS = {
     "automation": ("schedules", "schedule", "webhook"),
     "perms": ("perms", "perm_decide"),
     "agents": ("model", "agents", "usage", "quota"),
-    "system": ("cancel", "new", "stop", "resume", "upgrade", "updates", "packs", "retro", "decide", "persona", "help"),
+    "system": ("cancel", "new", "stop", "resume", "upgrade", "updates", "retro", "decide", "persona", "help"),
 }
 
 
@@ -1024,10 +1023,6 @@ def service_command(ev):
             out = retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days, full=full)
             return out if full else out + "\n" + tasks.tr("retro.summary_hint")
         return updates.command(text, br.META, br.owner_say, lambda: br.upgrade_request(ev))
-    if text == "/packs" or text.startswith("/packs "):   # 模式包的上游有没有新版（自动更新批 B）：只有主人私聊
-        if not owner: return tasks.tr("packs.owner_only", owner=br.OWNER_NAME)
-        if not private: return tasks.tr("packs.private")
-        return updates.packs_command(text, br.META, br.owner_say, br.CFG)
     if text == "/agents" or text.startswith("/agents "):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
         if not owner: return br.owner_refusal("/agents")
         if not private: return "请在私聊里发。"

@@ -2,7 +2,7 @@
 两条命令都只读，回执一行 JSON；只有主人私聊这条链上的主控能调。
 
 Input:  test_ops_cmds.Harness 的临时实例；测试用的包在临时目录里现造（full_pack 是各节都写了的合规包，tiny_pack 只有必填项，再逐项改坏）；
-        app/packs/ 下四个样例只测“校验通过、能出计划”；假的 agy、devin 是临时目录里的脚本，每次被执行都在 calls.jsonl 记一行；命令走真的 tasks.py 子进程
+        app/packs/ 下三个样例只测“校验通过、能出计划”；假的 agy、devin 是临时目录里的脚本，每次被执行都在 calls.jsonl 记一行；命令走真的 tasks.py 子进程
 Output: unittest 结果
 Pos:    tests/ 下的验收用行为测试，只按规范写、只走这两条命令，不 import 实现；每条测试的文档串带对应的规则编号；内容全是虚构的，不联网
 """
@@ -324,9 +324,6 @@ class Validate(PackBase):
         """规范文末“样例按本规范校验通过”、P-250、P-251：样例 pr-morning-summary 校验通过、能出计划，触发器键是 pack:pr-morning-summary:morning。"""
         plan = self.sample('pr-morning-summary')
         self.assertEqual([a['key'] for a in self.args_of(plan, 'trigger_upsert')], ['pack:pr-morning-summary:morning'])
-    def test_sample_software_factory(self):
-        """规范文末“样例按本规范校验通过”、P-250：样例 software-factory 校验通过、能出计划。"""
-        self.sample('software-factory')
 
     def test_boundary_values_are_accepted(self):
         """P-021、P-110、P-143、P-130、P-095、P-003、P-004：卡在上限上的值是合规的：id 40 字符、pack:<id>:<key> 正好 64 字符、rate 1 和 600、

@@ -63,7 +63,7 @@
 | `setupjournal.py` | 换入日志和回滚事务记录 |
 | `team.py` | 方案、看板、停工和派活闸门 |
 | `tz.py` | 实例时区入口 |
-| `updates.py` | 查更新、装更新；Yonty Bot 自己的新版提醒和补丁版自动升；模式包的上游有没有新版 |
+| `updates.py` | 查更新、装更新；Yonty Bot 自己的新版提醒和补丁版自动升 |
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关 |

@@ -75,7 +75,6 @@
 | `policy` | object | 否 | 默认运行策略，见 8.2 | P-037 |
 | `healthcheck` | array | 否 | 见第 13 节，默认 `[]` | P-038 |
 | `uninstall` | object | 否 | 见 11.4 | P-039 |
-| `upstream` | object | 否 | 这个包改写自哪个上游项目，见 4.4 | P-305 |
 
 ### 4.1 source
 
@@ -95,26 +94,6 @@
 | --- | --- | --- | --- | --- |
 | `min_bot` | string | 否 | 语义版本。实例版本低于它时计划报错 `E_FEATURE` | P-044 |
 | `features` | array | 否 | 受控词列表，元素唯一。本版词表：`skillhub/v1`、`webhook/v1`、`actions/v1`、`review/v1`。SkillHub 已实现；计划阶段仍只检查词表，不探测运行时状态；不在词表里的报错 `E_FEATURE` | P-045 |
-
-### 4.4 upstream
-
-包的内容改写自别的项目时记下出处，服务每天拿它查上游有没有新版本（见 [config.md](config.md) 的“模式包的上游”）。校验器只查写法，不取这些地址联网。
-
-| 字段 | 类型 | 必填 | 规则 | 编号 |
-| --- | --- | --- | --- | --- |
-| `name` | string | 是 | 上游的名字，1–40 字符，提醒里用它 | P-306 |
-| `repo` | string | 是 | 上游仓库地址，`http://` 或 `https://` 开头，最长 200 字符 | P-307 |
-| `dir` | string | 是 | 上游仓库里这个包依据的目录，包内引用路径的写法（不以 `/` 开头、不含 `..`），最长 200 字符 | P-308 |
-| `version` | string | 是 | 这个包依据的上游版本，语义版本 | P-309 |
-| `version_url` | string | 否 | 只读的公开地址，取回来的必须是不超过 256 KB 的 JSON、`version` 写成 `x.y.z`，别的（错误页、纯文本、超大的响应）都当查不到；最长 500 字符 | P-310 |
-| `raw_url` | string | 否 | 只读的公开地址的前缀，后面接依据文件的路径取回文件内容；最长 500 字符 | P-310 |
-| `files` | object | 是 | 依据的上游文件：键是上游目录里的相对路径，值是它的哈希 `sha256:<64 位十六进制>`，或者空串（还没记）。最多 200 项 | P-311 |
-
-写错了分别报 `E_MISSING_FIELD`、`E_TYPE`、`E_VALUE`、`E_FILE`、`E_UNKNOWN_FIELD`、`E_LIMIT`。空串的意思是“这一份依据的文件还没记哈希”：查上游时服务不说“依据的文件没变”，只提醒主人先补上。
-
-服务每天查一次上游有没有新版本，跟上以后记在实例的状态里（源码仓库里的 `upstream.version` 不动），有变化时给主人 `/packs skip`、`/packs issue` 两个命令，见 [config.md](config.md) 的“Yonty Bot 自己的新版和模式包的上游”。
-
-服务读清单时还认下面这些写法，给校验器不查的清单用（`pack.json` 的 `upstream` 仍按上表写，多出的键校验器会报 `E_UNKNOWN_FIELD`；比如放在包目录里 `NOTICE.md` 旁的 `upstream.json`）：仓库地址写成 `repository`、目录写成 `directory`；没有 `version_url` 时用 `version_file`（或 `version_path`）写版本号文件在仓库里的路径；`files` 也可以写成数组，每项是 `{"path": 仓库相对路径, "sha256": …}`（或 `hash`）；没写 `raw_url` 时按仓库地址加仓库相对路径，从打得开的本地仓库（`file://` 或绝对路径，带工作树）里读，别的地址要写 `raw_url`。
 
 ## 5. setup_questions 项
 

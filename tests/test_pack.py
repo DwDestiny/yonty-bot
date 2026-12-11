@@ -191,40 +191,6 @@ class ValidationTest(PackBase):
         self.assertNotIn("OUTSIDE-SECRET", data)
 
 
-class UpstreamTest(PackBase):
-    """自动更新批 B 第 4 条：pack.json 的 upstream 记下改写自哪个上游、依据的版本和依据的文件（带哈希）。"""
-
-    GOOD = {"name": "pstack", "repo": "https://github.com/cursor/plugins", "dir": "pstack", "version": "0.15.51",
-            "version_url": "https://example.invalid/pstack/package.json", "raw_url": "https://example.invalid/pstack/",
-            "files": {"workflow/plan.md": "sha256:" + "a" * 64, "kit/context.md": ""}}
-
-    def with_upstream(self, **edit):
-        up = dict(self.GOOD, **edit)
-        return self.make_pack(lambda m, p: m.__setitem__("upstream", up))
-
-    def test_valid_upstream_passes_and_the_sample_records_pstack(self):
-        out = self.validate(self.with_upstream()); self.assertTrue(out["ok"], out)
-        up = json.loads((Path(__file__).resolve().parents[1] / "app" / "packs" / "software-factory" / "pack.json").read_text(encoding="utf-8"))["upstream"]
-        self.assertEqual((up["name"], up["repo"], up["dir"], up["version"]), ("pstack", "https://github.com/cursor/plugins", "pstack", "0.15.51"))
-        for key in ("version_url", "raw_url", "files"): self.assertIn(key, up)
-
-    def test_bad_upstream_is_reported_by_path_and_code(self):
-        def bad(**edit):
-            out = self.validate(self.with_upstream(**edit))
-            return {(x["path"], x["code"]) for x in out["errors"]}
-        self.assertIn(("upstream.repo", "E_MISSING_FIELD"), bad(repo=None))
-        self.assertIn(("upstream.version", "E_VALUE"), bad(version="0.15"))
-        self.assertIn(("upstream.repo", "E_VALUE"), bad(repo="cursor/plugins"))
-        self.assertIn(("upstream.dir", "E_FILE"), bad(dir="../pstack"))
-        self.assertIn(("upstream.raw_url", "E_VALUE"), bad(raw_url="file:///etc/passwd"))
-        self.assertIn(("upstream.files", "E_VALUE"), bad(files={"a.md": "md5:abc"}))
-        self.assertIn(("upstream.files", "E_FILE"), bad(files={"/abs/a.md": ""}))
-        self.assertIn(("upstream.files", "E_TYPE"), bad(files=["a.md"]))
-        self.assertIn(("upstream.extra", "E_UNKNOWN_FIELD"), bad(extra=1))
-        out = self.validate(self.make_pack(lambda m, p: m.__setitem__("upstream", [])))
-        self.assertEqual([(x["path"], x["code"]) for x in out["errors"]], [("upstream", "E_TYPE")])
-
-
 class PlanTest(PackBase):
     def good_plan(self, answers=None):
         p = self.make_pack()
@@ -591,12 +557,11 @@ class HardeningTest(PackBase):
 
 
 class SamplePackTest(PackBase):
-    def test_four_samples_validate_and_plan_match_golden_digests(self):
+    def test_three_samples_validate_and_plan_match_golden_digests(self):
         golden = {
             "default-division": "sha256:56e8d8ebca218fba802128b9ce03607a06e7de8b55070b5e7fa02b425339aef1",
             "gmail-summary": "sha256:8dd776a4ae47bbb1a7218113ce8a6dbd16399b98c5edc3161e6250f1aba3649f",
             "pr-morning-summary": "sha256:15d589410c78906842b8a7e318b28d963a34485f9909ee8f7f8e5d63fd93234b",
-            "software-factory": "sha256:1302f453ae06b41f2da05d8ebdf9cfe37efe1be11846075a8aca6bd9f5bc5ede",
         }
         root = Path(__file__).resolve().parents[1] / "app" / "packs"
         for name in sorted(golden):
@@ -605,20 +570,11 @@ class SamplePackTest(PackBase):
                 out = self.validate(p)
                 self.assertTrue(out["ok"], out)
                 answers = {"repo": "/repo/alpha"}
-                if name == "software-factory": answers.update(factory_goal="把重复劳动工厂化", acceptance="测试通过")
                 plan = self.plan(p, answers)
                 self.assertTrue(plan["ok"], plan)
                 self.assertRegex(plan["plan"]["digest"], r"^sha256:[0-9a-f]{64}$")
                 self.assertEqual(plan["plan"]["digest"], golden[name])
 
-    def test_notice_names_the_directories_the_pack_really_has(self):
-        """自动更新批 B 第 6 条：NOTICE.md 里点名的目录跟包里实际的顶层目录对得上。"""
-        p = Path(__file__).resolve().parents[1] / "app" / "packs" / "software-factory"
-        have = sorted(x.name for x in p.iterdir() if x.is_dir())
-        self.assertEqual(have, ["briefs", "members", "prompts", "seed", "skills"])
-        line = next(x for x in (p / "NOTICE.md").read_text(encoding="utf-8").splitlines() if x.startswith("这个包里"))
-        named = re.findall(r"`([a-z]+)/`", line.split("改写自")[0])   # 只看“这个包里 …”那一段，不看后面说的上游目录 pstack/
-        self.assertEqual(sorted(set(named)), have)
 
 
 if __name__ == "__main__":
