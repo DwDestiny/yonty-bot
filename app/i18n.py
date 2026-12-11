@@ -370,7 +370,6 @@ TEXT = {
     "upd.status_new": {"zh": "有新版 {v}，发 /upgrade 升", "en": "New version {v}: send /upgrade to upgrade"},
     "upd.decide_bot": {"zh": "Yonty Bot 新版查不到", "en": "Yonty Bot update check failed"},
     "upd.decide_tool": {"zh": "工具新版查不到", "en": "Tool update check failed"},
-    "upd.decide_pack": {"zh": "模式包上游查不到", "en": "Pack upstream check failed"},
     "upd.bot_auto": {"zh": "Yonty Bot {cur} → {new} 是补丁版、没有人工步骤、现在空闲，自动升级（跟 /upgrade 同一条路：先跑全量测试，新服务起不来就回滚），升完告诉你。", "en": "Yonty Bot {cur} → {new} is a patch version with no manual steps and the bot is idle, so it is upgrading automatically (same path as /upgrade: full tests first, rolls back if the new service does not start). You will be told when it finishes."},
     "upd.bot_auto_failed": {"zh": "Yonty Bot {cur} → {new} 自动升级没启动成：{why}。这一版不再自动试，要升发 /upgrade。", "en": "The automatic upgrade of Yonty Bot {cur} → {new} did not start: {why}. This version will not be retried automatically; send /upgrade to upgrade."},
     "scrub.url_ph": {"zh": "<链接>", "en": "<URL>"},

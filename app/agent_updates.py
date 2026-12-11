@@ -47,7 +47,7 @@ def _scrub():
     m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
 
 
-scrubber = _scrub()   # 议题草稿脱敏的兜底：和模式包的议题草稿（updates.scrub）共用 app/scrub.py 这一份
+scrubber = _scrub()   # 议题草稿脱敏的兜底：统一用 app/scrub.py 这一份
 
 
 def inst_cfg():
@@ -1153,7 +1153,7 @@ def skip(name, agents_conf, lang="zh"):
 
 
 def scrub(text, lang="zh"):
-    """议题草稿的一格过脱敏兜底（约定 9；说明本来只由写死的句子和安全参数拼）：和模式包的议题草稿共用 app/scrub.py 那一份——网址、飞书群和用户的 ID、
+    """议题草稿的一格过脱敏兜底（约定 9；说明本来只由写死的句子和安全参数拼），统一用 app/scrub.py 那一份——网址、飞书群和用户的 ID、
     @用户名换成记号，实例目录、家目录换成记号（后面的相对部分照留），别的绝对路径整段换成记号，密钥类的串打码到行尾。
     演练命令那一行不过这里（/agents drill 家 本来就要带斜杠）。"""
     return scrubber.scrub(text, lang, ROOT)

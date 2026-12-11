@@ -5,7 +5,7 @@ Input:  一格文字；实例语言；要换成记号的目录（实例目录、
 Output: 换好的文字。网址、飞书的 ID、@用户名换成记号；实例目录、源码目录连同后面的段整段换成各自的记号；以家目录、/home/、/Users/、/root/、/tmp/、~ 开头的路径
         整段换成 <家目录>，不留后半段（第四轮审查：批 A 的草稿曾带出 <家目录>/.aws/credentials）；别的绝对路径整段换成 <路径>。路径带空格、冒号、括号的也整段吃掉；
         token= / key: / Authorization: 后面的值遮到行尾，单独的 Bearer / Basic 也是；单独出现的常见令牌（sk-…、ghp_…、github_pat_…、AKIA…、xox?-… 这些）和私钥块打码
-Pos:    纯函数，只认形状：不读盘、不联网、不写文件。updates.scrub 调它；批 A 合并后 agent_updates 的议题草稿也调它。
+Pos:    纯函数，只认形状：不读盘、不联网、不写文件。agent_updates 的议题草稿调它。
         认不出的一律不归它管：没有固定形状的原文（聊天内容、主人名字、任务内容）本来就不进草稿，不靠这里挡
 """
 import importlib.util, os, re
