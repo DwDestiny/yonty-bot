@@ -1111,6 +1111,7 @@ TEXT = {
     "projects.shape.repos": {"zh": "项目 {project} 的 repos 只能是非空仓库路径字符串列表", "en": "project {project} repos must be a non-empty list of repository path strings"},
     "projects.shape.aliases": {"zh": "项目 {project} 的 aliases 只能是短名字符串列表", "en": "project {project} aliases must be a list of short-name strings"},
     "projects.repo_conflict": {"zh": "仓库 {repo} 同时写在项目 {winner} 和 {loser} 里，按规矩归 {winner}：主人在终端改 projects.json，一个仓库只能归一个项目", "en": "repository {repo} is listed in both project {winner} and project {loser}; {winner} wins by rule: the owner should fix projects.json in the terminal so a repository belongs to exactly one project"},
+    "dispatch.plain_member_own_repo": {"zh": "“{title}”的仓库不是你自己的仓库：普通成员只能在自己的仓库派活，项目挂多个仓库不等于成员能读写别的仓库", "en": "The repo for '{title}' is not your own repository: plain members dispatch only in their own repository — a project having multiple repos does not widen what a member may read or write"},
     "projects.line.no_lead": {"zh": "{project}：没有主负责人（成员 {count} 个）。先指定：tasks.py project --do set --project {project} --member 成员名", "en": "{project}: no project lead ({count} members). Assign one first: tasks.py project --do set --project {project} --member member-name"},
     "projects.line": {"zh": "{project}：主负责人 {lead}{title}；成员 {count} 个；仓库 {repos}{workflow}", "en": "{project}: lead {lead}{title}; {count} members; repositories {repos}{workflow}"},
     "projects.title_suffix": {"zh": "「{title}」", "en": " [{title}]"},

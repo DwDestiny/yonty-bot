@@ -246,7 +246,8 @@ def need_list(act=None):
     need = list(br.install_problem_lines_or_error()) + list(br.config_problem_lines_or_error()) + need   # 上次安装/升级没收尾排最前：实例里的文件可能是新旧混的
     try: need += br.workflow_problem_lines()
     except Exception: br.log.exception("workflow problems not listed")
-    need += br.project_conflict_lines()
+    try: need += br.project_conflict_lines()
+    except Exception: br.log.exception("project conflicts not listed")
     who = lambda r: r["from"].get("label") if r["from"].get("type") == "member" else r["from"].get("ref") or r["from"].get("label")   # 成员发的写名字（记录里 ref 是键）
     try: need += [f"{who(r)} 问你：{br.short(r['text'], 40)}" for r in tasks.dl.load(tasks._me())
                   if r.get("status") == "open" and r.get("need") and r["to"]["to"] == "主人"
@@ -265,9 +266,7 @@ _CONFLICT_LOGGED = set()
 def project_conflict_lines():
     """projects.json 归属冲突的报告行：一个仓库被两条抢不失败关闭，按规矩赢，但 /status 摆一行、日志记一次（同一内容不重复）。"""
     out = []
-    try: lines = tasks.members.projects_conflicts(tasks._me())
-    except Exception: br.log.exception("project conflicts not listed"); return []
-    for x in lines:
+    for x in tasks.members.projects_conflicts(tasks._me()):   # 列不出来让错误抛到调用处记日志，不换成空清单接着跑
         out.append(x)
         if x not in _CONFLICT_LOGGED:
             _CONFLICT_LOGGED.add(x); br.log.warning("projects.json: %s", x)

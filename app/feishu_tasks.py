@@ -57,10 +57,6 @@ class FeishuTasks:
         notify(文字) 私聊主人，返回 (message_id, chat_id)；submit(guid, message_id, chat_id, 文字) 排进主控会话。
         synced(任务的来源) 这个来源在不在同步飞书任务的渠道上：服务接上渠道扩展 task_sync（核心不按渠道名判断）；单独加载本模块时没有登记表，只认来源本身。"""
         self.lark, self.owner, self.path, self.save, self.log, self.notify, self.submit = lark, owner, path, save, log, notify, submit
-
-    def _root(self):
-        """实例根目录：self.path 在 ROOT/state/ 下。"""
-        return os.path.dirname(os.path.dirname(os.path.abspath(self.path)))
         self.synced = synced or (lambda origin: True)
         self.post, self.lists_path, self.lists_at = post, path[:-5] + "_sections.json", 0
         self.tr = tr or _tr
@@ -71,6 +67,10 @@ class FeishuTasks:
         try:
             with open(path, encoding="utf-8") as f: self.st = json.load(f)
         except (OSError, ValueError): self.st = {}
+
+    def _root(self):
+        """实例根目录：self.path 在 ROOT/state/ 下。"""
+        return os.path.dirname(os.path.dirname(os.path.abspath(self.path)))
 
     # ---------- 接口 ----------
     def api(self, method, path, data=None, **params):

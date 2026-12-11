@@ -72,10 +72,9 @@ tzone = _load_tz()
 
 def _load_team():
     p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team.py")
-    try:
-        spec = importlib.util.spec_from_file_location("team_members_" + os.path.abspath(p), p)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
-    except (OSError, ImportError): return None   # 命令行在实例模板的仓库目录里跑时没有 team.py：归属解析不依赖停工表，用到才取
+    if not os.path.exists(p): return None   # 命令行在实例模板的仓库目录里跑时旁边没有 team.py，这是布局事实不是异常：归属解析不依赖停工表，project_held 按没停工算
+    spec = importlib.util.spec_from_file_location("team_members_" + os.path.abspath(p), p)   # 文件在却坏了：不兜，让错误抛出来
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 
 team_mod = _load_team()
