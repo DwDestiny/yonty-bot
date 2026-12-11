@@ -467,6 +467,26 @@ class ChannelsTest(unittest.TestCase):
         self.assertTrue(got.get('resumed'))
         b.workers.pop(key, None)
 
+    def test_pend_resume_restamps_recv_at_for_not_started_pending(self):
+        """第 5 条回归：重启时还没开工的排队轮次也重盖收到时间；它没开过工，不标续跑。"""
+        e = self.inst()
+        b = e.b
+        ev = e.ev('你好')
+        key = b.session_key(ev)
+        old = time.time() - 3600
+        ev2 = dict(ev, recv_at=old)
+        i = b.pend_id(key, ev2)
+        b.pending[i] = {'key': key, 'ev': ev2, 'at': time.time(), 'tries': 0, 'started': False}
+        import queue as queue_mod
+        q = queue_mod.Queue()
+        b.workers[key] = q   # 先占住队列：enqueue 不起真 worker，这轮不会真跑
+        before = time.time()
+        b.pend_resume()
+        got = q.get_nowait()
+        self.assertGreaterEqual(got.get('recv_at', 0), before, '没开工的排队轮次也不能沿用停机前的收到时间')
+        self.assertFalse(got.get('resumed'), '还没开工的一轮不是“接着做完”')
+        b.workers.pop(key, None)
+
     def test_feishu_stream_falls_back_to_normal_reply_without_gateway(self):
         e = self.inst()
         b = e.b

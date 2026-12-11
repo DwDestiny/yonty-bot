@@ -1421,4 +1421,6 @@ def pend_resume():
                 try: br.reply(ev, "这条我处理到一半服务断了两次，没再接着试，请重新发一下。", br.in_topic(ev))
                 except Exception: br.log.exception("resume notice failed")
             continue
-        br.enqueue(p["key"], dict(ev, resumed=True, recv_at=time.time()) if p["started"] else ev)   # 续跑按续跑开始计时：沿用重启前的收到时间会把停机时长记进“收到→首字”的中位数
+        ev = dict(ev, recv_at=time.time())   # 重启后重新排队都按重新开工计时：沿用重启前的收到时间会把停机时长记进“收到→首字”
+        if p["started"]: ev["resumed"] = True
+        br.enqueue(p["key"], ev)
