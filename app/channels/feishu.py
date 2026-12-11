@@ -116,7 +116,10 @@ class FeishuCardStream:
         parts = self.parts(final)
         if not self.push(parts[0], force=True): return False
         ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=10)
-        if not ok: return False
+        if not ok:
+            self.failed = False   # 关流式超时不代表没关上：重试一次，成了照样算收尾
+            ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=5)
+            if not ok: return False
         self.closed = True
         self._unnote()
         for n, part in enumerate(parts[1:], 1):

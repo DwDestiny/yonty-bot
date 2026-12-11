@@ -280,6 +280,33 @@ class ChannelsTest(unittest.TestCase):
         self.assertIn('stream_end', kinds, '不回的一轮卡片也要关一次')
         self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '不回就是什么都不发')
 
+    def test_end_timeout_after_final_push_does_not_resend(self):
+        """第 5 条回归：最终全文已推进卡片，关流式第一次超时、重试成功——卡片里已是全文，不再整发一条。"""
+        e = self.inst()
+        b = e.b
+        ops, state = [], {'end_calls': 0}
+        def gw(cmd, timeout=15):
+            ops.append(dict(cmd))
+            if cmd['op'] == 'stream_start': return True, {'stream_id': 'st1', 'message_id': 'om_stream'}, ''
+            if cmd['op'] == 'stream_end':
+                state['end_calls'] += 1
+                if state['end_calls'] == 1: return False, None, 'timeout'
+            return True, {}, ''
+        b.feishu_gateway_call = gw
+        b.feishu_gateway_running = lambda: True
+        ch = b.channels.get('feishu')
+        ch.using_gateway = lambda: True
+        ev = e.ev('你好')
+        rs = ch.stream_reply(ev, False)
+        rs.push('半截')
+        out = rs.finish('这是最终的完整回复')
+        self.assertTrue(out, '重试关上了就算发出')
+        before = len([x for x in e.sent if x[0] == 'reply'])
+        replies = [x for x in e.sent if x[0] == 'reply' and '这是最终的完整回复' in str(x)]
+        self.assertEqual([], replies, '全文已在卡片里，不再整发一条')
+        ends = [x for x in ops if x['op'] == 'stream_end']
+        self.assertEqual(2, len(ends), '关流式超时后重试一次')
+
     def test_feishu_stream_falls_back_to_normal_reply_without_gateway(self):
         e = self.inst()
         b = e.b
