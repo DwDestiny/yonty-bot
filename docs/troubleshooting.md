@@ -1,5 +1,7 @@
 # 排障：看到什么、为什么、怎么办
 
+[中文](troubleshooting.md) | [English](en/troubleshooting.md)
+
 > 3.31.0 · 2026-12-03 · 维护：Yonty Bot contributors
 
 按“看到什么 → 为什么 → 怎么办”排。依据是 2026-11-25 在无 systemd、无 bwrap 的干净沙箱里的安装实测，和对应的代码。没实测的：真实飞书和企微、真实 Claude 登录、真实 systemd 启动、Mac；这些地方写的是读代码得出的判断，会标明。搭建步骤见 [guide.md](guide.md)。
@@ -11,7 +13,7 @@
 | `lark-cli: command not found` | 还没装。guide 以前没写安装 | `npm install -g @larksuite/cli`（要 Node ≥16），再 `lark-cli auth login` |
 | `claude: command not found`，或 `--cache-check` 报“找不到 claude 命令” | 没装，或装到的目录不在服务的 PATH 里 | `npm install -g @anthropic-ai/claude-code`（2.1.332 的 npm 包声明 Node ≥22），登录后 `which claude` 确认 |
 | 装好了，服务里仍找不到 | 服务的 PATH 在 scaffold 生成时写死。先生成、后装到 `~/.local/bin`，PATH 里就没有它 | 装好后重跑 `python3 scripts/scaffold.py <实例目录>`，再重启服务（Linux 和 Mac 都一样；看门狗单元也带这份 PATH） |
-| `git: command not found`（裸 Ubuntu） | 系统没装 git | `apt install git` |
+| `git: command not found`（裸 Ubuntu） | 系统没装 git | Debian/Ubuntu 用 `sudo apt install git`，Rocky/Fedora 用 `sudo dnf install git` |
 | 换不了某家智能体，回执说“没装（PATH 里找不到 agy）”或“装了但没登录”，先不换 | 这台机器上没装它的程序，或装了没登录。服务换之前先核对，不能用就不换，原来的照旧 | 照回执里的办法做：没装的按回执里的装法装（各家的装法登记在 `app/deps.json`），没登录的在终端里跑回执给的登录命令（Devin 是 `devin auth login`）；好了发 `/agents refresh` 重查，再发一次 `/model` |
 
 装完 Node 后用 `node --version` 看版本：三个包要求不同，`@wecom/cli` 要 ≥18。
@@ -29,6 +31,9 @@
 ## 3. 启用企微但没装 npm
 
 - 看到：scaffold 报“启用了企微，但没找到 npm”，什么都不写（实例没动）。旧版本（实测时的 3.15.1）会抛 `Traceback ... 'npm'`，还留下缺 `rules.md`、服务文件的半成品实例。
+- 为什么：企微网关要 `npm install` 官方 SDK，没有 Node 就没有 npm。
+- 怎么办：装好 Node 18+ 再重跑；或加 `--no-npm` 先生成，之后在实例目录跑 `npm install --omit=dev --no-audit --no-fund`。`npm install` 本身失败时，scaffold 结尾会打印补装命令，并在“还差 N 样”里列出。旧版留下的半成品，装好 npm 后重跑 scaffold 即可补全（实测用关掉企微的方式验证过）。
+
 ## 飞书共享网关没启用（/status 和私聊说在用 lark-cli）
 
 - 现象：升级 5.5 后日志、`/status` 或主人私聊说“共享网关没启用……现在用 lark-cli”。消息收发照旧，但流式卡片和按钮即时应答没开。
@@ -38,9 +43,6 @@
   - 主应用没有可用凭据：早于 setup.py 向导的老实例常见——lark-cli 把 secret 放在它自己的密钥存储里，实例没有 `state/feishu-credentials.json`。在源码目录运行 `python3 scripts/setup.py` 重填飞书 App Secret，或自己写这个文件（内容 `{"app_id": "cli_xxx", "app_secret": "..."}`，权限 600），然后重启服务。
   - 连续急退降级：看日志里网关的报错，修好重启服务会再试。
 - 不想用共享网关：在 `channels.feishu.transport` 明写 `lark-cli`，服务不再提示。
-
-- 为什么：企微网关要 `npm install` 官方 SDK，没有 Node 就没有 npm。
-- 怎么办：装好 Node 18+ 再重跑；或加 `--no-npm` 先生成，之后在实例目录跑 `npm install --omit=dev --no-audit --no-fund`。`npm install` 本身失败时，scaffold 结尾会打印补装命令，并在“还差 N 样”里列出。旧版留下的半成品，装好 npm 后重跑 scaffold 即可补全（实测用关掉企微的方式验证过）。
 
 ## 4. 服务没起来
 
@@ -60,7 +62,7 @@
 1. 服务在跑吗？见第 4 节。
 2. 日志里有 `recv` 吗？没有，是消息没到：
    - 事件 `im.message.receive_v1` 订阅了吗，应用发布了吗（权限、事件、名字每次改动都要重新发布）。
-   - 有别的程序在用同一个飞书应用收事件吗：`ps aux | grep "event consume"`。同一应用的事件只推给一个接收方，另一方静悄悄丢消息。
+   - 有别的程序在用同一个飞书应用收事件吗：`ps aux | grep -E "event consume|feishu_gateway/gateway.mjs"`。同一应用的事件只推给一个接收方，另一方静悄悄丢消息。
    - 群里没 @ 机器人：默认只收 @ 它的消息。
    - 机器人不在应用的可用范围内。
    - 用 setup.md 第 4 节的 `lark-cli event consume ... --max-events 1` 单独试。
@@ -80,7 +82,7 @@
 
 - 看到：带读范围的定时任务不跑，按失败交回，不降级（schedules.md）；跑 `tests/test_sandbox.py`、`tests/test_outbox.py`、`tests/test_agents.py` 一类用例时，一片失败，输出写“本机没有 bwrap”。
 - 为什么：读范围由 bwrap 沙箱落实。
-- 怎么办：`apt install bubblewrap`。Mac 没有 bwrap。
+- 怎么办：Debian/Ubuntu 用 `sudo apt install bubblewrap`，Rocky/Fedora 用 `sudo dnf install bubblewrap`。Mac 没有 bwrap。
 - 3.30 起 Linux 上没有 bwrap 时，启动和 `/status` 会报缺依赖，`/upgrade` 在跑测试之前就停下、不升，见第 11 节。先装好 bwrap 再发 `/upgrade`。
 - 另：没有 systemd、journalctl 的环境里，`test_tasks` 有 3 条测试会报错（找不到 systemctl、journalctl），不是代码问题；有 systemd 的机器上会不会过，没验证。
 
