@@ -1,6 +1,6 @@
 # config.json 字段
 
-> 4.0.1 · 2026-12-08 · 维护：Yonty Bot contributors
+> 5.5.0 · 2026-12-11 · 维护：Yonty Bot contributors
 
 本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`decide`、`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 

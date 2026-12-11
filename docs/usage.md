@@ -1,6 +1,6 @@
 # 怎么用：按场景
 
-> 5.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 5.5.0 · 2026-12-11 · 维护：Yonty Bot contributors
 
 装好以后怎么跟它说话、它会做什么、什么情况下停下来等你。每个场景给一句可以直接复制的话，示例里的仓库和人名都是虚构的。还没装好，先看 [quickstart.md](quickstart.md)。
 
