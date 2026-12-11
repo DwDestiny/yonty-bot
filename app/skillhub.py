@@ -547,6 +547,7 @@ def list_payload(tk):
 
 
 def project_repo(tk, project):
+    project = tk.members.container_of_name(tk, project)
     if project not in tk.members.all_projects(tk): return None, ""
     repo = tk.members.repo_of_project(tk, project)   # 成员表只在 members.py 里碰（名字入口的棘轮）
     return project, os.path.realpath(os.path.expanduser(repo)) if repo else ""

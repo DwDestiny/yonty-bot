@@ -35,11 +35,12 @@ def _tr(key, **kw):
 
 
 class FeishuTasks:
-    def __init__(self, lark, owner, path, save, log, notify, submit, post=None, synced=None, tr=None):
+    def __init__(self, lark, owner, path, save, log, notify, submit, post=None, synced=None, tr=None, cont=None):
         """post(chat_id, 富文本, 键) 发一条消息，返回消息 ID。
         notify(文字) 私聊主人，返回 (message_id, chat_id)；submit(guid, message_id, chat_id, 文字) 排进主控会话。
         synced(任务的来源) 这个来源在不在同步飞书任务的渠道上：服务接上渠道扩展 task_sync（核心不按渠道名判断）；单独加载本模块时没有登记表，只认来源本身。"""
         self.lark, self.owner, self.path, self.save, self.log, self.notify, self.submit = lark, owner, path, save, log, notify, submit
+        self.cont = cont or (lambda t: t.get("project"))   # 给任务、回它现在归哪个项目（多仓库归属容器）；生产由 bridge 传 members.container_of_task，单独加载按记录自己的 project
         self.synced = synced or (lambda origin: True)
         self.post, self.lists_path, self.lists_at = post, path[:-5] + "_sections.json", 0
         self.tr = tr or _tr
@@ -292,8 +293,9 @@ class FeishuTasks:
             fields = list(task) + (["due"] if cur.get("due") and "due" not in task else [])   # 又叫回去的：清掉旧的截止时间
             self.api("PATCH", f"/tasks/{cur['g']}", {"task": task, "update_fields": fields})
             cur["due"] = "due" in task
-            if lst and t.get("project") and cur.get("sect") != t["project"]:
-                try: self.api("POST", f"/tasks/{cur['g']}/add_tasklist", {"tasklist_guid": lst, "section_guid": self.section(lst, t["project"])}); cur["sect"] = t["project"]
+            sect = self.cont(t) if t.get("project") else ""
+            if lst and sect and cur.get("sect") != sect:
+                try: self.api("POST", f"/tasks/{cur['g']}/add_tasklist", {"tasklist_guid": lst, "section_guid": self.section(lst, sect)}); cur["sect"] = sect
                 except Exception as e: self.log.warning("subtask section not ready: %s", str(e)[:200])
             cur["f"] = sig; cur.pop("bad", None)
         except Exception as e:

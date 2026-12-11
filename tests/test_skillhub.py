@@ -40,6 +40,7 @@ class Lock:
 class Members:
     def __init__(self, repo): self.repo = str(repo)
     def all_projects(self, tk): return ['proj']
+    def container_of_name(self, tk, name): return name   # 替身没有别名表：名字是什么就是什么
     def pload(self, tk): return {'proj': {'repo': self.repo}}
     def load(self, tk): return {'members': {}}
     def repo_of_project(self, tk, proj): return self.pload(tk).get(proj, {}).get('repo') or ''

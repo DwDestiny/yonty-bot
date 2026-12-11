@@ -139,7 +139,7 @@ def gate_conf(tk, project, c):
     """项目的派活闸门（5.0）：项目自己写了 workflow 用它；没写就用实例配置 team.workflow 当缺省；项目写“无”就是不要闸门；两处都没写也不设。
     返回给 gate、plan_check 用的配置；不设闸门返回 None。workflow 写 内置 或内置工作流的名字就是内置那套检查，写别的是用户自己的工作流。"""
     if pj_bad := tk.members.projects_file_error(tk):
-        return dict(c or DEFAULTS, workflow="", **{WF_SHAPE: f"projects.json 形状不对或损坏：{pj_bad}；主人在终端修好它再派活"})
+        return dict(c or DEFAULTS, workflow="", **{WF_SHAPE: tk.tr("team.gate.projects_bad", err=pj_bad)})
     e = tk.members.pload(tk).get(project) or {}
     if isinstance(e, dict) and "workflow" in e:
         try: wfpath.workflow_text(e.get("workflow"))
@@ -260,6 +260,12 @@ def _change(fn):
         return r
 
 def note(project, text): _change(lambda st: st.setdefault("notes", {}).__setitem__(project, text.strip()[:200]))
+def clear_project(project):
+    """撤项目的收尾：停工键和看板笔记一起抹掉——/stop 后撤掉、同名重建，新活不被旧的“项目停工”卡住。"""
+    def f(st):
+        if "held" in st: st["held"].pop(project, None)
+        if "notes" in st: st["notes"].pop(project, None)
+    _change(f)
 def handoff(key, text): _change(lambda st: st.setdefault("handoff", {}).__setitem__(key, text.strip()[-3000:]))
 def last_handoff(key): return (load().get("handoff") or {}).get(key, "")
 def held(project): return project in (load().get("held") or {})
@@ -636,7 +642,7 @@ def opened_on(tk, y, pool):
 
 def waits(tk, t, c, pool=None):
     """这个任务现在为什么先别开；空串就是可以开。pool 是调用方这一轮已经读好的全部任务，不传就现读。"""
-    if held(t.get("project")): return "项目停工"
+    if tk.members.project_held(tk, t): return "项目停工"
     if t.get("hold"): return f"挂起：{t['hold']['why'][:80]}"
     if not t.get("plan"): return ""
     pool = tk.all_tasks() if pool is None else pool
@@ -655,25 +661,38 @@ def waits(tk, t, c, pool=None):
 
 # ---------- 看板 ----------
 def board(tk, project=None, limit=1800):
-    """按任务状态生成，主控和项目主负责人照它汇报。"""
+    """按任务状态生成，主控和项目主负责人照它汇报。只有看板展示按归属容器归组（shop-admin 的活归在 shop 下）；
+    方案、笔记、编号仍按任务记录里的原始 project 查，不搬不换——容器组里的方案行汇总所有归进这个容器的原始短名。"""
+    cont = lambda t: tk.members.container_of_task(tk, t)
+    ent_at = {}
+    def recreated_after(t):   # 撤掉再同名重建：老项目的“最近结束”不算新项目的（任务结束时间早于条目重建时间）
+        c = cont(t)
+        if c not in ent_at: ent_at[c] = float((tk.members.pload(tk).get(c) or {}).get("at") or 0)
+        return ent_at[c] and (t.get("updated") or 0) < ent_at[c]
     st, now, by, pool = load(), time.time(), {}, tk.all_tasks()
+    orig_names = {}   # 容器 -> 归进它的原始 project 短名（方案、笔记按原始名查）
     for t in pool:
-        if t.get("schedule") or (project and t.get("project") != project) or t.get("cancelled_from") or t.get("superseded_by") or left_over(t): continue   # 被顶替的旧尝试不占看板的行
-        if t["status"] in tk.ACTIVE + ("pending",) or (t["status"] in ("done", "failed", "lost", "cancelled") and now - (t.get("updated") or 0) < 12 * 3600):
-            by.setdefault(t.get("project") or "task", []).append(t)
+        orig_names.setdefault(cont(t), set()).add(t.get("project") or "task")
+        if t.get("schedule") or (project and cont(t) != project) or t.get("cancelled_from") or t.get("superseded_by") or left_over(t): continue   # 被顶替的旧尝试不占看板的行
+        if t["status"] in tk.ACTIVE + ("pending",) or (t["status"] in ("done", "failed", "lost", "cancelled") and now - (t.get("updated") or 0) < 12 * 3600 and not recreated_after(t)):
+            by.setdefault(cont(t), []).append(t)
     for p in st.get("held") or {}:
         if not project or p == project: by.setdefault(p, [])
     out = []
     for p, ts in sorted(by.items()):
         out.append(f"{p}" + ("（停工中）" if p in (st.get("held") or {}) else "") + "：" + ((st.get("notes") or {}).get(p) or ""))
-        rest = {n: [i for i in x["items"] if not any(t.get("plan") == n and t["title"] == i for t in pool if t.get("project") == p)]
-                for n, x in ((st.get("plans") or {}).get(p) or {}).items() if now - x["at"] < 7 * 86400 and not x.get("dropped")}
+        names = orig_names.get(p) or {p}
+        rest = {}
+        for on in names:
+            for n, x in ((st.get("plans") or {}).get(on) or {}).items():
+                if now - x["at"] < 7 * 86400 and not x.get("dropped"):
+                    rest[n] = [i for i in x["items"] if not any(t.get("plan") == n and t["title"] == i for t in pool if t.get("project") == on)]
         act = [t for t in ts if t["status"] in tk.ACTIVE + ("pending",)]
         for t in act + sorted((t for t in ts if t not in act), key=lambda t: -(t.get("updated") or 0))[:4]:
             why = t.get("wait_why") if t["status"] == "approved" else tk.gate_text(t)
             out.append(f"· {tk.ref(t)} {tk.LABEL.get(t['status'], t['status'])} {t['title'][:30]}" + (f"（{why}）" if why else ""))
         for n, items in rest.items():
             if items: out.append(f"· 方案“{n}”还没派：{'、'.join(items)[:120]}")
-        old = [n for n, x in ((st.get("plans") or {}).get(p) or {}).items() if "lead" not in x and x.get("version") != ADHOC and not x.get("dropped") and plan_open(tk, p, n)]
+        old = [n for on in names for n, x in ((st.get("plans") or {}).get(on) or {}).items() if "lead" not in x and x.get("version") != ADHOC and not x.get("dropped") and plan_open(tk, on, n)]
         if old: out.append(f"· 老规矩的方案（3.19 升级前登记的，照原来的办法收完，不用改成一个负责人；新需求另登一个新版本）：{'、'.join(old)[:120]}")
     return "\n".join(out)[:limit]

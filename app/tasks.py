@@ -490,7 +490,7 @@ def task_rules_input(t):
     project 没写的（建任务之前的字段）按 repo 现算，跟 create 里同一个算法。"""
     prof = t.get("profile")
     if not prof and t.get("member") and getattr(members, "profile", None): prof = members.profile(_me(), t.get("member"))
-    proj = t.get("project") or (project_of(t.get("repo") or "", members.registered(_me()) + all_tasks()) if t.get("repo") else "")
+    proj = t.get("project") or (project_of(t.get("repo") or "", members.project_pool(_me())) if t.get("repo") else "")
     return proj, t.get("role") or "", prof
 
 def _task_rules(t):
@@ -1707,7 +1707,7 @@ def rules_snapshot(project=""):
 
 
 def _need_root_fields(repo, title, owner_words, src=None, idem="", requester=None, origin=None, title_source="command"):
-    rows = rules_snapshot(project_of(repo or "", members.registered(_me()) + all_tasks()))
+    rows = rules_snapshot(project_of(repo or "", members.project_pool(_me())))
     need = empty_need(origin_missing=not bool(owner_words))
     if owner_words: need["origin"] = [dict(need_origin(owner_words, src, idem), n=1)]
     need["rules"] = [{"kind": x["kind"], "ref": x["ref"], "hash": x["hash"]} for x in rows]
@@ -2442,9 +2442,10 @@ def redo_root(old, why="", who=""):
 
 
 def _same_project(m, t):
-    """成员 m 是不是这件任务所在项目的人：仓库路径或项目短名对上一个就算。"""
-    repo = os.path.realpath(X(m.get("repo") or "")) if m.get("repo") else ""
-    return bool((repo and t.get("repo") and repo == os.path.realpath(X(t["repo"]))) or (m.get("project") and m.get("project") == t.get("project")))
+    """成员 m 是不是这件任务所在项目的人：按现在的归属容器比；任务记录里的旧短名不直接当归属。"""
+    mc = members.container_of_repo(_me(), m.get("repo") or "") or members.container_of_name(_me(), m.get("project") or "")
+    tc = members.container_of_task(_me(), t)
+    return bool(mc and tc and mc == tc)
 
 
 def _member_fields(key):
@@ -2845,7 +2846,7 @@ def create(**fields):
             n = 1 + max([int(d) for d in os.listdir(STORE) if d.isdigit()] or [0])
             os.makedirs(tdir(n))
             existing = all_tasks()
-            proj = project_of(fields.get("repo") or "", members.registered(_me()) + existing)   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
+            proj = project_of(fields.get("repo") or "", members.project_pool(_me(), existing))   # 成员和主负责人登记过的短名也算占用（同名目录的仓库分得开）
             num = next_num(proj, existing)
             fields["id"] = n
             owner_texts = [x.get("text") or "" for r in existing if is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")]
@@ -3216,10 +3217,13 @@ def short_name(s):
 def _real(p): return os.path.realpath(X(p)) if p else ""
 
 def project_of(repo, existing=None):
-    """仓库的短名：配了别名用别名；否则沿用这个仓库已有任务的短名，再否则取目录名。
+    """仓库的短名：projects.json 里登记了归属用登记的（显式现状，合并/挪仓库后不再沿用旧任务的短名）；
+    否则配了别名用别名，否则沿用这个仓库已有任务的短名，再否则取目录名。
     不同仓库撞了名（两个 app 目录）就在后面加 -2、-3，写进任务里不再变。"""
     real = _real(repo)
     existing = all_tasks() if existing is None else existing
+    fixed = [x.get("project") for x in existing if x.get("fixed") and x.get("project") and _real(x.get("repo")) == real]
+    if fixed: return fixed[0]   # projects.json 里登记的仓库归属是显式现状：合并、挪仓库以后，新任务不再沿用这个仓库旧任务的短名
     same = [x.get("project") for x in existing if x.get("project") and _real(x.get("repo")) == real]
     base = short_name(ALIASES[real]) if real in ALIASES else (same[-1] if same else short_name(os.path.basename(real)))
     if base in same: return base

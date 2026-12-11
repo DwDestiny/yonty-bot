@@ -28,6 +28,7 @@
 | `en/` | 8 篇用户文档的英文版，文件名同中文原文：quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu；命令、配置键和中文协议词不改写 | 现行 |
 | `plan-protocol.md` | 跳转页：结构化调用方案已实现（3.23–3.27），正文在 `archive/plan-protocol.md` | 跳转 |
 | `plan-2.0.md` | 跳转页，指向 `archive/plan-2.0.md`，保住旧链接 | 跳转 |
+| `plan-multirepo.md` | 方案：一个项目挂多个仓库，合并项目、挪仓库、撤项目（5.6 设计，读侧骨架已落） | 方案 |
 | `archive/` | 已实现的方案，只读归档。现有：`plan-2.0.md`（2.0 方案：三层智能体、投递、资源放行、定时任务和权限范围；对话原文和真实场景已改成转述）、`plan-protocol.md`（结构化调用：操作表、JSON 回执、交回、读权限申请、删文字解析，3.23–3.27）、`plan-5.0.md`（5.0 实施规格：主控只协调、项目主负责人、直达通道、系统提示分层、飞书菜单、Devin 适配和云端、自动评审、Agent 程序更新） | 归档 |
 | `assets/` | 图片、示意图、截图、群聊场景，以及它们的记录，成员见 [assets/README.md](assets/README.md) | 素材 |
 

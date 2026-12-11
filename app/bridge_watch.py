@@ -380,9 +380,21 @@ def _migrate(steps):
         except Exception: br.log.exception("%s failed", what)
 
 
+def projects_align_start(tk):
+    """服务启动时的多仓库对齐；群绑定的内存表跟着 state 文件一起改。"""
+    def bindings(changes):
+        for chat, proj in (changes or {}).items():
+            if proj is None: br.bindings.pop(chat, None)
+            else: br.bindings[chat] = proj
+    ch = br.channels.owner_default()
+    hooks = {"binding_update": bindings, "notify": lambda txt: br.owner_post(ch, txt, "project-align-" + str(abs(hash(txt)))[:10])}
+    return tasks._mod("projects").align(tk, hooks)
+
+
 def migrate_start():
     """服务起来时做的迁移。4.0 的（定时任务建成成员）照做；5.0 的（定主负责人、改成员的上级）在升级的观察期里先不做，由 migrate_late 补。
     成员的重名（退回上一版、它又建了同名的成员，再升级）每次起来都理一遍：没有重名不写文件，不用等观察期。"""
+    _migrate([(projects_align_start, "projects align")])   # 对齐排在所有会写 projects.json 的迁移前面：migrate5 看见的还是合并后的世界
     _migrate([(tasks.members.migrate, "members migrate"), (tasks.members.settle, "members settle")])
     if br.probation(): br.log.info("members migrate5: 升级还在观察期，等坐稳了再迁移")
     else: _migrate([(tasks.members.migrate5, "members migrate5"), (tasks.members.settle, "members settle")])
@@ -391,7 +403,7 @@ def migrate_start():
 def migrate_late():
     """每分钟看一眼：5.0 的迁移还没做、升级已经坐稳，就补上。"""
     if not br.TASKS_ON or br.probation() or tasks.members.load(tasks._me()).get("migrated5"): return
-    _migrate([(tasks.members.migrate5, "members migrate5")])
+    _migrate([(projects_align_start, "projects align"), (tasks.members.migrate5, "members migrate5")])
 
 
 def clean_upgrade_detail(text):
@@ -557,7 +569,7 @@ def plan_watch(now):
 
 def quota_targets():
     """暂停着、要用 Claude 的任务：(退回排队的, 能换给别的智能体的)。"""
-    ts = [t for t in tasks.live_tasks() if t["status"] == "approved" and tasks.agent_of(t).name == "claude" and not team.held(t.get("project")) and t.get("exec") != "cloud"]
+    ts = [t for t in tasks.live_tasks() if t["status"] == "approved" and tasks.agent_of(t).name == "claude" and not tasks.members.project_held(tasks._me(), t) and t.get("exec") != "cloud"]
     return [t for t in ts if t.get("quota_hold")], [t for t in ts if not tasks.agents.movable(tasks._me(), t)]
 
 
@@ -676,7 +688,7 @@ def stuck_step(t, now):
 def wait_watch(t, now):
     """等上级答复的任务：15 分钟没动静催一次上级，30 分钟还没有就告诉派活人一次。已经在等人的不催。"""
     n, since = t["id"], t.get("waiting_since") or now
-    if not t.get("v2") or t.get("held") or t.get("hold") or t.get("checkpoint") or now - since < br.NUDGE_S or (t.get("nudged") or 0) >= 2 or team.held(t.get("project")): return
+    if not t.get("v2") or t.get("held") or t.get("hold") or t.get("checkpoint") or now - since < br.NUDGE_S or (t.get("nudged") or 0) >= 2 or tasks.members.project_held(tasks._me(), t): return
     if len(tasks.events(n)) > (t.get("posted") or 0): return   # 提问还排着没处理
     if any((r["from"].get("task") == n or r.get("about") == n) and r.get("ts", 0) >= since - 60 and (r.get("need") or r["kind"] == "问题") for r in tasks.dl.load(tasks._me())): return
     if not t.get("nudged"):
@@ -873,7 +885,7 @@ def _task_tick():
                 why = team.waits(tasks._me(), t, br.TEAM, pool)
                 if not why: cands.append(t)
                 elif t.get("wait_why") != why: tasks.update(t["id"], _touch=False, wait_why=why)
-                if why and t.get("plan") and not team.held(t.get("project")):
+                if why and t.get("plan") and not tasks.members.project_held(tasks._me(), t):
                     try: br.blocked_watch(tasks.load(t["id"]), pool)
                     except Exception: br.log.exception("task #%s blocked check failed", t["id"])
             if paused: pass   # 上级这时候也跑不了，不催
@@ -1197,7 +1209,7 @@ def stall_tick():
         mine = [t for t in ts if br.owner_dm_task(t)]
         idle = now - max([pl.get("at") or 0] + [t.get("updated") or 0 for t in ts])
         sig = f"{name}|{'、'.join(left)}"
-        if (not left or not mine or team.held(p) or p in moving or idle < br.STALL_AFTER_S or idle > 2 * 86400
+        if (not left or not mine or tasks.members.project_held(tasks._me(), p) or p in moving or idle < br.STALL_AFTER_S or idle > 2 * 86400
                 or any(t["status"] in ("pending", "approved", "running", "waiting") for t in ts) or told.get(p) == sig): br.stall_seen.pop(p, None); continue
         if br.stall_seen.setdefault(p, (sig, now))[0] != sig or now - br.stall_seen[p][1] < 120: continue   # 连着看到两分钟才算，错开刚收尾那一下
         if br.owner_post(br.channels.owner_default(), f"{p}：方案“{name}”还有 {len(left)} 条没派（{'、'.join(left[:6])}），已经 {int(idle / 60)} 分钟没有任务在跑。要接着就回“继续 {p}”。", f"stall{int(pl.get('at') or 0)}-{len(left)}")[1] is not False:
@@ -1247,7 +1259,7 @@ def retro_label(rows):
 def _retro_data_only(rows, days):
     """没有能做分析的智能体：只给数据统计，开头写明原因和下一步。"""
     labels = br.load(br.RETRO_LABELS, {})
-    head = retro.report(retro.pick(rows, labels, days), days, full=True)
+    head = retro.report(retro.pick(rows, labels, days), days, full=True, cont=lambda t: tasks.members.container_of_task(tasks._me(), t))
     return f"{tasks.tr('retro.no_agent')}\n\n{head}"
 
 
@@ -1260,7 +1272,7 @@ def retro_run(days):
     now = time.time()
     xs, prev = retro.pick(rows, labels, days, now), retro.pick([r for r in rows], labels, days, now - days * 86400)
     prev = [x for x in prev if x[1]["end"] <= now - days * 86400]
-    head = retro.report(xs, days, full=True)
+    head = retro.report(xs, days, full=True, cont=lambda t: tasks.members.container_of_task(tasks._me(), t))
     if not xs: return head
     ids = {t["id"] for t, _ in xs}
     ex = [f"{tasks.ref(t)}（{t.get('role')}·{t.get('model')}·{t.get('effort')}）{t['title']}｜原因 {retro.cause_of(t['id'], i, labels) or '没标'}｜{br.short(i.get('text') or '', 300)}"
