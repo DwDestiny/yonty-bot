@@ -281,6 +281,21 @@ class TaskStreamArchiveTest(unittest.TestCase):
         self.assertEqual(e.t.stream_sweep(limit=2), 1)
         self.assertTrue(all(not os.path.exists(os.path.join(e.t.tdir(x["id"]), "stream.log")) for x in xs))
 
+    def test_sweep_first_round_after_task_cursor_backfills_preexisting_tasks(self):
+        """重启后先开 task 轮、压缩巡检的 stream 游标才第一次开轮：第一轮不依赖已被剪掉的改动账，照样补压盘上已有的终态原文。"""
+        e = Inst(self)
+        xs = [e.task(title=f"重启前老任务{i}") for i in range(3)]
+        for x in xs:
+            self.write_stream(e, x["id"], [result(1000, 0.1)])
+            e.t.update(x["id"], status="done")
+        e.t._IDX = None; e.t._STREAM_PENDING.clear()   # 服务重启：内存索引、游标和重试集都重建
+        with e.t.snapshot("task"): pass   # 生产里 task 循环先开轮；第一代改动账到这里就被剪掉
+        self.assertEqual(e.t.stream_sweep(limit=2), 2)
+        self.assertEqual(e.t.stream_sweep(limit=2), 1)
+        for x in xs:
+            self.assertFalse(os.path.exists(os.path.join(e.t.tdir(x["id"]), "stream.log")), "后开轮的 stream 第一轮要看到重启前已有的终态任务")
+            self.assertTrue(os.path.exists(os.path.join(e.t.tdir(x["id"]), "stream.log.gz")))
+
     def test_large_log_compresses_below_one_fifth(self):
         e = Inst(self)
         x = e.task(title="大日志")

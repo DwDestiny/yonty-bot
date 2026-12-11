@@ -2944,10 +2944,11 @@ class _Round:
     def __init__(self, name=None):
         idx = _task_index(); idx.refresh()
         with _IDX_LOCK:
+            first = name is not None and name not in idx.cursors
             prev = 0 if name is None else idx.cursors.get(name, 0)
             if name is not None: idx.cursors[name] = idx.generation
             at = bisect.bisect_right(idx.changes, (prev, 10**18))
-            self.watch = set(idx.live) | set(idx.watching) | {tid for gen, tid in idx.changes[at:]}
+            self.watch = set(idx.rows) if first else set(idx.live) | set(idx.watching) | {tid for gen, tid in idx.changes[at:]}
             if idx.cursors:   # 已有游标都看过这些代次后，旧账不再留在内存里逐轮增长；没开飞书任务的实例没有 ftask 游标，不能空等它
                 cutoff = min(idx.cursors.values())
                 idx.changes = [x for x in idx.changes if x[0] > cutoff]
