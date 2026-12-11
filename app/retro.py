@@ -43,7 +43,7 @@ DEFAULTS = {"enabled": False, "weekday": 6, "hour": 20, "days": 7, "min_tasks": 
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("retro") or {}))
 
 def results(path):
-    """stream.log 里每次调用的 (毫秒, 会话累计花费)。"""
+    """stream.log 里每次调用的 (毫秒, 会话累计花费)；原文压缩后读同目录 stream.summary.json。"""
     out = []
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -52,8 +52,12 @@ def results(path):
                 try: o = json.loads(l)
                 except ValueError: continue
                 if o.get("type") == "result": out.append((o.get("duration_ms") or 0, o.get("total_cost_usd") or 0))
+        return out
     except OSError: pass
-    return out
+    sp = os.path.join(os.path.dirname(path), "stream.summary.json")
+    if not os.path.exists(sp): return []
+    with open(sp, encoding="utf-8") as f: s = json.load(f)
+    return [(a or 0, b or 0) for a, b in (s.get("results") or [])]
 
 def cause_of(tid, item, labels):
     m = LINE.search(item.get("text") or "")

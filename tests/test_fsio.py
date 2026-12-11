@@ -96,6 +96,75 @@ class WriteTest(unittest.TestCase):
         intact()
 
 
+class AtomicWriterTest(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.dir, self.p = Path(d.name), Path(d.name) / 'stream.log.gz'
+
+    def test_close_failure_raises_and_leaves_no_temp_file(self):
+        """大文件流式写的缓冲数据可能到 close 才落盘：这时报错也算写失败，临时文件要删掉，不能留半截。"""
+        real_fdopen = os.fdopen
+
+        class CloseFails:
+            def __init__(self, f): self.f = f
+            def write(self, data): return self.f.write(data)
+            def close(self):
+                self.f.close()
+                raise OSError(errno.ENOSPC, 'No space left on device')
+
+        with mock.patch.object(F.os, 'fdopen', side_effect=lambda fd, *a, **k: CloseFails(real_fdopen(fd, *a, **k))):
+            with self.assertRaises(OSError) as caught:
+                with F.atomic_writer(self.p) as f: f.write(b'x' * 200)
+            self.assertEqual(caught.exception.errno, errno.ENOSPC)
+        self.assertEqual(os.listdir(self.dir), [], 'close 抛错时临时文件也要删掉')
+        self.assertFalse(self.p.exists(), '没写成的内容不能换到目标路径')
+
+
+class AtomicWriterTwoPhaseTest(unittest.TestCase):
+    """两阶段写（close_pending/commit/rollback）：先写大文件、核完条件才换入；放弃就什么都不换。"""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.dir, self.p = Path(d.name), Path(d.name) / 'stream.log.gz'
+
+    def writer(self):
+        w = F.atomic_writer(self.p)
+        f = w.__enter__()
+        return w, f
+
+    def test_close_pending_then_commit_lands_content(self):
+        w, f = self.writer()
+        f.write(b'x' * 200); w.close_pending()
+        self.assertFalse(self.p.exists(), 'close_pending 不换入')
+        w.commit()
+        self.assertEqual(self.p.read_bytes(), b'x' * 200)
+        self.assertEqual([x for x in os.listdir(self.dir) if x.endswith('.tmp')], [], '换入后不留临时名')
+
+    def test_rollback_leaves_nothing(self):
+        w, f = self.writer()
+        f.write(b'x' * 200); w.close_pending()
+        w.rollback()
+        self.assertFalse(self.p.exists())
+        self.assertEqual(os.listdir(self.dir), [], '放弃连临时名也不留')
+
+    def test_close_failure_in_close_pending_cleans_up(self):
+        real_fdopen = os.fdopen
+
+        class CloseFails:
+            def __init__(self, f): self.f = f
+            def write(self, data): return self.f.write(data)
+            def close(self):
+                self.f.close()
+                raise OSError(errno.ENOSPC, 'No space left on device')
+
+        with mock.patch.object(F.os, 'fdopen', side_effect=lambda fd, *a, **k: CloseFails(real_fdopen(fd, *a, **k))):
+            w, f = self.writer()
+            f.write(b'x' * 200)
+            with self.assertRaises(OSError): w.close_pending()
+        self.assertEqual(os.listdir(self.dir), [], 'close 失败照样删临时名')
+        self.assertFalse(self.p.exists())
+
+
 class BumpTest(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)

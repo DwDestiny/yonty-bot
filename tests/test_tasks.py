@@ -255,6 +255,44 @@ with tk._Lock(os.path.join(tk.tdir(tid), '.lock')):
         self.assertEqual(list(idx.cursors), ['task'])
         self.assertEqual(len(idx.changes), 0)
 
+    def test_late_cursor_first_round_uses_full_index(self):
+        """任何一个游标在进程里的第一轮都直接看索引全量：task 轮先开后，ftask 第一轮仍看得到盘上已有的终态任务。"""
+        e = Inst(self); x = e.task(title='重启前终态', status='done')
+        e.t._IDX = None
+        with e.t.snapshot('task'): pass
+        with e.t.snapshot('ftask'):
+            self.assertIn(x['id'], {t['id'] for t in e.t.round_tasks()})
+        with e.t.snapshot('ftask'):
+            self.assertNotIn(x['id'], {t['id'] for t in e.t.round_tasks()}, '第一轮同步完后，没再变的终态任务不跟着每轮走')
+
+    def test_board_first_sync_after_task_round_includes_preexisting_ended(self):
+        """看板首次同步走 ftask 游标：即使 task 轮先开，第一批行里也要有重启前已经终态的任务。"""
+        e = Inst(self); x = e.task(title='看板重启前终态', status='done')
+        e.t._IDX = None
+        with e.t.snapshot('task'): pass
+
+        class FakeBoard:
+            instances = []
+            def __init__(self, *args):
+                self.cache = {}; self.rows = None; FakeBoard.instances.append(self)
+            def tick(self, rows):
+                self.rows = rows()
+
+        real_mod = e.b._mod
+        def patched_mod(name):
+            m = real_mod(name)
+            if name == 'feishu_tasks': m.Board = FakeBoard
+            return m
+        e.b._mod = patched_mod
+        e.b.CFG['feishu_tasks'] = {'board': {'base': 'base', 'table': 'table'}}
+        e.b.BOARD = None; e.b.BOARD_ROWS = None; e.b.BOARD_LABEL_N = None
+        try:
+            with e.t.snapshot('ftask'): e.b.board_tick()
+        finally:
+            e.b._mod = real_mod
+        self.assertTrue(FakeBoard.instances, '前提：看板同步真的发起')
+        self.assertIn(x['id'], FakeBoard.instances[0].rows)
+
     def test_terminal_marks_retry_after_submit_failure(self):
         """终态任务的投递标记投失败：重新记进索引改动账，下一轮还在 round_tasks 里，恢复后 marks_off 接着走完。"""
         e = Inst(self); x = e.task(status='running')

@@ -6,8 +6,8 @@ Output: write() 原子换掉目标文件（mode 是新文件的权限，默认�
         rmdir_under() 删目录（只删严格在该功能自己的根目录下的：目标、根目录都取真实路径再比，绝对路径和真实路径里带 .git、目标是仓库根、工作树根、裸仓库根、家目录的都拒绝、记一条日志、不删；
         目标自己是软链接时只删链接、不跟进去）
 Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载。
-        实例状态的原子写只有这一个入口（要逐级确认父目录的用 wfpath.write_atomic）：自己拼临时名、自己 os.replace 的写法由 tests/test_state_atomic_ratchet.py 拦
-        自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py）；别的模块还有直接 shutil.rmtree 的存量，各在自己文件头里写着
+        实例状态的原子写只有这一个入口（要逐级确认父目录的用 wfpath.write_atomic；大文件流式写用 atomic_writer）：自己拼临时名、自己 os.replace 的写法由 tests/test_state_atomic_ratchet.py 拦
+        自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py）；删普通文件经 remove_under；别的模块还有直接 shutil.rmtree 的存量，各在自己文件头里写着
 """
 import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, threading, types
 
@@ -66,6 +66,85 @@ def write_json(path, obj, indent=None):
     p = str(path).replace(os.sep, "/")
     if p.endswith((".json", ".jsonl")) and ("/state/" in p or p.startswith("state/")): check_state(path, obj)   # 直接给内容，不用再解析一遍
     write(path, json.dumps(obj, ensure_ascii=False, indent=indent), _checked=True)
+
+
+class atomic_writer:
+    """大文件的原子写句柄：调用方往同目录随机临时名里流式写，正常收尾才换到目标；异常删掉没写完的临时名。"""
+
+    def __init__(self, path, binary=True, mode=0o666):
+        self.path, self.binary, self.mode = os.fspath(path), binary, mode
+        self.tmp, self.f = "", None
+
+    def __enter__(self):
+        self.tmp = f"{self.path}.{secrets.token_hex(8)}{TMP_TAIL}"
+        fd = os.open(self.tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, self.mode)
+        self.f = os.fdopen(fd, "wb" if self.binary else "w", **({} if self.binary else {"encoding": "utf-8"}))
+        return self.f
+
+    def _cleanup(self):
+        try: os.unlink(self.tmp)
+        except OSError as e:
+            if not isinstance(e, FileNotFoundError):   # FileNotFoundError：已经没了就是收尾到位
+                import logging
+                logging.getLogger("bridge").warning("atomic_writer cleanup failed: %s (%s)", self.tmp, type(e).__name__)
+
+    def __exit__(self, typ, value, tb):
+        close_err = None
+        try: self.f.close()
+        except BaseException as e: close_err = e   # 缓冲的数据可能到 close 才落盘：这也是写失败，不能换到目标，也不能留临时文件
+        if typ is None and close_err is None:
+            try: os.replace(self.tmp, self.path)
+            except BaseException:
+                self._cleanup()
+                raise
+        else:
+            self._cleanup()
+            if close_err is not None:
+                if typ is None: raise close_err
+                import logging
+                logging.getLogger("bridge").warning("atomic_writer close failed while handling another error: %s (%s)", self.tmp, type(close_err).__name__)
+        return False
+
+    # 两阶段写法（压缩这类“先写大文件、核完条件才换入”的）：with 块外自己掌握换入时机。close_pending 落盘关句柄但不换；
+    # 核实完 commit() 原子换到目标，放弃就 rollback() 删掉临时名。close 失败的语义和 with 用法一样：丢临时名并抛。
+    def close_pending(self):
+        """缓冲落盘并关掉句柄，但不换到目标。close 失败时删掉临时名并抛错（和 with 用法同规矩）。"""
+        if self.f is None: return
+        err = None
+        try: self.f.close()
+        except BaseException as e: err = e
+        self.f = None
+        if err is not None:
+            self._cleanup()
+            self.tmp = ""
+            raise err
+
+    def commit(self):
+        """close_pending 之后把临时名原子换到目标；换入失败删掉临时名再抛。"""
+        self.close_pending()
+        if not self.tmp: raise ValueError("atomic_writer: nothing to commit")
+        err = None
+        try: os.replace(self.tmp, self.path)
+        except BaseException as e: err = e
+        if err is not None:
+            self._cleanup()
+            self.tmp = ""
+            raise err
+        self.tmp = ""
+
+    def rollback(self):
+        """放弃这份还没换入的临时文件：关句柄、删临时名，什么都不换。放弃多半发生在另一个错误收尾中，
+        close 的二次失败不能再抛出去盖住原错，记警告（文件反正要删，这份失败不影响结果）。"""
+        if self.f is not None:
+            err = None
+            try: self.f.close()
+            except BaseException as e: err = e
+            self.f = None
+            if err is not None:
+                import logging
+                logging.getLogger("bridge").warning("atomic_writer rollback close failed: %s (%s)", self.tmp, type(err).__name__)
+        self._cleanup()
+        self.tmp = ""
 
 
 def create(path, data):
@@ -355,20 +434,12 @@ def repo_root(path):
     return os.path.isfile(os.path.join(path, BARE_REPO[0])) and all(os.path.isdir(os.path.join(path, x)) for x in BARE_REPO[1:])
 
 
-def rmdir_under(target, root, why=""):
-    """删目录只走这一个入口：target 必须严格在这个功能自己的根目录 root 之下才删，不然拒绝、记一条日志，不删。
-    target 和 root 都先取真实路径（realpath）再比：target 的绝对路径和真实路径都要在 root 的下面（root 自己是软链接、target 隔着软链接指到外面的都不算）；
-    四条路径里都不许有 .git，target（绝对路径和真实路径）自己也不许是仓库根、工作树根、裸仓库的根；
-    root 和 target 都不许是根目录、家目录、应用目录、应用目录的上一级（仓库根、工作树根、实例目录）、当前目录，target 也不许把它们套在里面——
-    版本根目录的缺省值没换成临时目录的测试、从记下的程序路径往上取出来的目录，都在这里拦下。
-    target 自己是软链接的：只删这一个链接，不跟进去删它指的东西。里面的内容用 shutil.rmtree 按核过的真实路径删：它不跟软链接（目录里指向别处的链接只删链接本身）。
-    返回 True 是删了（本来就不在也算），False 是拒绝了。
-    来历：上一轮按记下的程序路径往上取父目录当版本目录再 rmtree，把工作树根和主仓库 .git 删空了；之后只查传入的绝对路径，
-    版本根下一个软链接把目标隔进 .git 照样删（drop_ready 会删掉 .git/objects），所以现在核的四条路径里有两条是真实路径。"""
-    import logging, shutil
+def _delete_checked(target, root, why, what):
+    """rmdir_under/remove_under 共用的路径核：通过返回 (绝对目标, 真实目标)，拒绝记日志返回 None。"""
+    import logging
     def no(reason):
-        logging.getLogger("bridge").warning("rmdir_under refused (%s): %s under %s%s", reason, target, root, " for " + why if why else "")
-        return False
+        logging.getLogger("bridge").warning("%s refused (%s): %s under %s%s", what, reason, target, root, " for " + why if why else "")
+        return None
     if not isinstance(target, str) or not isinstance(root, str) or not target.strip() or not root.strip(): return no("empty path")
     a_t, a_r = os.path.abspath(target), os.path.abspath(root)
     r_t, r_r = os.path.realpath(a_t), os.path.realpath(a_r)
@@ -383,10 +454,46 @@ def rmdir_under(target, root, why=""):
         if anchor == r_r: return no("root is a protected directory")
         if anchor == r_t or anchor.startswith(r_t + os.sep): return no("target is (or contains) a protected directory")
     if repo_root(a_t) or repo_root(r_t): return no("target looks like a repository or worktree root")
+    return a_t, r_t
+
+
+def _delete_failed(what, target, err):
+    """删除动作本身没做成：原因记进服务日志，返回值照旧告诉调用方没删。"""
+    import logging
+    logging.getLogger("bridge").warning("%s failed (%s): %s", what, type(err).__name__, target)
+    return False
+
+
+def rmdir_under(target, root, why=""):
+    """删目录只走这一个入口：target 必须严格在这个功能自己的根目录 root 之下才删，不然拒绝、记一条日志，不删。
+    target 和 root 都先取真实路径（realpath）再比：target 的绝对路径和真实路径都要在 root 的下面（root 自己是软链接、target 隔着软链接指到外面的都不算）；
+    四条路径里都不许有 .git，target（绝对路径和真实路径）自己也不许是仓库根、工作树根、裸仓库的根；
+    root 和 target 都不许是根目录、家目录、应用目录、应用目录的上一级（仓库根、工作树根、实例目录）、当前目录，target 也不许把它们套在里面——
+    版本根目录的缺省值没换成临时目录的测试、从记下的程序路径往上取出来的目录，都在这里拦下。
+    target 自己是软链接的：只删这一个链接，不跟进去删它指的东西。里面的内容用 shutil.rmtree 按核过的真实路径删：它不跟软链接（目录里指向别处的链接只删链接本身）。
+    返回 True 是删了（本来就不在也算），False 是拒绝了。
+    来历：上一轮按记下的程序路径往上取父目录当版本目录再 rmtree，把工作树根和主仓库 .git 删空了；之后只查传入的绝对路径，
+    版本根下一个软链接把目标隔进 .git 照样删（drop_ready 会删掉 .git/objects），所以现在核的四条路径里有两条是真实路径。"""
+    import shutil
+    chk = _delete_checked(target, root, why, "rmdir_under")
+    if not chk: return False
+    a_t, r_t = chk
     if not os.path.lexists(a_t): return True   # 本来就不在：没事可做
     if os.path.islink(a_t):   # 目标自己是软链接：os.unlink 只删这一个链接，不跟进去
         try: os.unlink(a_t)
-        except OSError as e: return no("link could not be removed (" + type(e).__name__ + ")")
+        except OSError as e: return _delete_failed("rmdir_under", a_t, e)
         return True
     shutil.rmtree(r_t, ignore_errors=True)   # 删核过的真实路径；shutil.rmtree 不跟软链接（按打开的目录逐项删，见到链接只删链接）
+    return True
+
+
+def remove_under(target, root, why=""):
+    """删一个普通文件或软链接，路径核和 rmdir_under 同一份；目录不删（删目录用 rmdir_under）。返回 True 是删了或本来就不在。"""
+    chk = _delete_checked(target, root, why, "remove_under")
+    if not chk: return False
+    a_t, _ = chk
+    if not os.path.lexists(a_t): return True
+    if os.path.isdir(a_t) and not os.path.islink(a_t): return False
+    try: os.unlink(a_t)
+    except OSError as e: return _delete_failed("remove_under", a_t, e)
     return True

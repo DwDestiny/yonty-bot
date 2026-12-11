@@ -34,6 +34,7 @@
   "tasks": {
     "enabled": true,
     "root": "~/work/.bot-tasks",
+    "stream_keep_days": 30,
     "approval_hours": 24,
     "heartbeat_min": 30,
     "models": [

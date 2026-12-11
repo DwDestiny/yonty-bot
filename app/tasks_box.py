@@ -751,14 +751,7 @@ def charge_killed(tid):
     顾问的花费和没写完的输出不在里面，是下限。之后续接时 CLI 报的累计跟 cost 取大，不会重复算；累计里没含这一轮时会少记，不会多记。"""
     try:
         t = tk.load(tid) or {}
-        msgs, seen = {}, t.get("killed_ids") or []
-        with open(os.path.join(tk.tdir(tid), "stream.log"), encoding="utf-8", errors="replace") as f:
-            for l in f:
-                try: o = json.loads(l)
-                except ValueError: continue
-                if o.get("type") == "result": msgs = {}
-                m = o.get("message") if o.get("type") == "assistant" else None
-                if m and m.get("id") and m.get("usage"): msgs[m["id"]] = m
+        msgs, seen = tk.stream_tail_usage(tid), t.get("killed_ids") or []
         usd, ids = 0.0, []
         for i, m in msgs.items():
             p = next((v for k, v in tk.KILL_PRICE.items() if k in (m.get("model") or "")), None)
