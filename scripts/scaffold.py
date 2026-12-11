@@ -168,7 +168,7 @@ def read_project_workflows():
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e:
         ERRORS.append(f"{path} 读不了或已经损坏（{getattr(e, 'strerror', None) or e}）：没法知道哪些项目设了工作流；修好它，或确认按新实例处理后删掉它")
         return {}
-    if bad_shape := wfpath.projects_error(d):
+    if bad_shape := wfpath.projects_error(d, CFG):
         ERRORS.append(f"{path} 形状不对（{bad_shape}）：没法知道哪些项目设了工作流；修好它，或确认按新实例处理后删掉它")
         return {}
     return {name: wfpath.workflow_text(e.get("workflow")) for name, e in d.items()}

@@ -3141,6 +3141,8 @@ def project_of(repo, existing=None):
     不同仓库撞了名（两个 app 目录）就在后面加 -2、-3，写进任务里不再变。"""
     real = _real(repo)
     existing = all_tasks() if existing is None else existing
+    fixed = [x.get("project") for x in existing if x.get("fixed") and x.get("project") and _real(x.get("repo")) == real]
+    if fixed: return fixed[0]   # projects.json 里登记的仓库归属是显式现状：合并、挪仓库以后，新任务不再沿用这个仓库旧任务的短名
     same = [x.get("project") for x in existing if x.get("project") and _real(x.get("repo")) == real]
     base = short_name(ALIASES[real]) if real in ALIASES else (same[-1] if same else short_name(os.path.basename(real)))
     if base in same: return base

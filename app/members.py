@@ -665,13 +665,27 @@ def projects_file_error(tk):
         with open(_pp(tk), encoding="utf-8") as f: d = json.load(f)
     except FileNotFoundError: return ""
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e: return tk.tr("projects.file_unreadable", err=getattr(e, 'strerror', None) or e)
-    bad = wfpath.projects_error(d)
+    bad = wfpath.projects_error(d, tk.CFG)
     return tk.tr("projects.file_shape", err=bad) if bad else ""
+
+
+def entry_repos(e):
+    """一条 projects.json 记录里登记的仓库（按声明顺序，去重）。不写 repos 的旧形状就是 repo 单值；形状不对时不猜，交给 projects_file_error 失败关闭。"""
+    if not isinstance(e, dict): return []
+    rs = e.get("repos")
+    if isinstance(rs, list) and rs and all(isinstance(x, str) and x.strip() for x in rs):
+        out, seen = [], set()
+        for r in rs:
+            real = _rp(r)
+            if real not in seen: out.append(r); seen.add(real)
+        return out
+    r = e.get("repo")
+    return [r] if isinstance(r, str) and r.strip() else []
 
 
 def registered(tk):
     """projects.json 和成员档案里登记过的 (项目短名, 仓库)：给 tasks.project_of 当“已占用的名字”，两个同名目录的仓库还没有任务时也分得开。"""
-    out = [{"project": k, "repo": v.get("repo")} for k, v in pload(tk).items() if v.get("repo")]
+    out = [{"project": k, "repo": r, "fixed": True} for k, v in pload(tk).items() for r in entry_repos(v)]
     out += [{"project": m.get("project"), "repo": m.get("repo")} for m in load(tk)["members"].values() if m.get("project") and m.get("repo")]
     return out
 
@@ -687,7 +701,7 @@ def lead_of(tk, project="", repo=""):
     e = p.get(project) if project else None
     if not e and repo:
         rr = _rp(repo)
-        e = next((v for v in p.values() if v.get("repo") and _rp(v["repo"]) == rr), None)
+        e = next((v for v in p.values() if any(_rp(x) == rr for x in entry_repos(v))), None)
     m = get(tk, (e or {}).get("lead"))
     return m if m and m.get("status") == "active" else None
 
@@ -1870,7 +1884,7 @@ def _proj_of_req(tk, v):
         if err: return "", "", f"仓库不对：{err}"
         return proj_of(tk, repo), repo, ""
     if v not in all_projects(tk): return "", "", f"没有项目 {v}，有：{'、'.join(all_projects(tk)) or '没有'}；新仓库写路径"
-    return v, (pload(tk).get(v) or {}).get("repo") or next((m["repo"] for m in load(tk)["members"].values() if m.get("project") == v), ""), ""
+    return v, repo_of_project(tk, v), ""
 
 
 def set_lead(tk, proj, repo, m, by=""):
@@ -1885,7 +1899,9 @@ def set_lead(tk, proj, repo, m, by=""):
                 x["parent"] = m["name"]; moved.append(x["name"])
         ms[m["name"]]["parent"] = OWNER_PARENT
     with _plock(tk):
-        p = pload(tk); p[proj] = dict(p.get(proj) or {}, lead=m["name"], repo=m["repo"], by=by, at=time.time()); psave(tk, p)
+        p = pload(tk); cur = p.get(proj) or {}
+        repos = entry_repos(cur)
+        p[proj] = dict(cur, lead=m["name"], repo=(repos[0] if repos else m["repo"]), by=by, at=time.time()); psave(tk, p)
     tk.decide("指定主负责人", project=proj, member=m["name"], was=old, by=by)
     return f"项目 {proj} 的主负责人是 {display(m)} 了" + (f"（原来是 {name_of(tk, old)}）" if old and old != m["name"] else "") + (f"；{_join(tk, (name_of(tk, x) for x in moved))} 转到它下面" if moved else "") + "。"
 
@@ -1911,7 +1927,7 @@ def set_switches(tk, proj, sw, by=""):
     if bad: return False, f"{bad[0]} 只能是 {'、'.join(tk.agents.AGENTS)}，没改。"
     for k, v in sw.items():
         if k.endswith("_agent") and v not in CLEAR_WORDS_PROTOCOL_ALIASES:
-            repo = (pload(tk).get(proj) or {}).get("repo") or (lead_of(tk, proj) or {}).get("repo") or ""
+            repo = repo_of_project(tk, proj) or (lead_of(tk, proj) or {}).get("repo") or ""
             canon, req_err = tk.agents.explicit_agent_error(tk._me(), v, repo or proj)
             if req_err: return False, req_err
             sw[k] = canon
@@ -1951,9 +1967,12 @@ def path_text(tk, path):
 def project_text(tk, proj):
     e, lead = pload(tk).get(proj) or {}, lead_of(tk, proj)
     ms = [m for m in live(tk, proj)]
-    if not lead: return f"{proj}：没有主负责人（成员 {len(ms)} 个）。先指定：tasks.py project --do set --project {proj} --member 成员名"
-    return f"{proj}：主负责人 {display(lead)}" + (f"「{lead['title']}」" if lead.get("title") else "") + f"；成员 {len(ms)} 个；仓库 {path_text(tk, e.get('repo') or lead.get('repo'))}" \
-        + (f"；工作流 {e['workflow']}" if e.get("workflow") else "")
+    if not lead: return tk.tr("projects.line.no_lead", project=proj, count=len(ms))
+    repos = repos_of_project(tk, proj) or ([lead.get("repo")] if lead.get("repo") else [])
+    shown = tk.tr("misc.join").join(path_text(tk, r) for r in repos)
+    return tk.tr("projects.line", project=proj, lead=display(lead), count=len(ms), repos=shown,
+                 title=tk.tr("projects.title_suffix", title=lead["title"]) if lead.get("title") else "",
+                 workflow=tk.tr("projects.workflow_suffix", workflow=e["workflow"]) if e.get("workflow") else "")
 
 
 def project_command(tk, req, ctx):
@@ -2567,11 +2586,22 @@ def fire_coord(tk, m, text, ref):
     return None
 
 
+def repos_of_project(tk, proj):
+    """项目短名对应的仓库清单：projects.json 写了 repos/repo 以它为准；没写（升级前或手工登记不全）照旧取这个项目成员、任务里见到的仓库。"""
+    rs = entry_repos(pload(tk).get(proj) or {})
+    if rs: return rs
+    out, seen = [], set()
+    for r in [m.get("repo") for m in load(tk)["members"].values() if m.get("project") == proj and m.get("repo")] + \
+             [t.get("repo") for t in tk.all_tasks() if t.get("project") == proj and t.get("repo")]:
+        real = _rp(r)
+        if real not in seen: out.append(r); seen.add(real)
+    return out
+
+
 def repo_of_project(tk, proj):
-    """项目短名对应的仓库：projects.json 记的，没有就取这个项目任何一个成员、任务的仓库。"""
-    r = (pload(tk).get(proj) or {}).get("repo")
-    return r or next((m["repo"] for m in load(tk)["members"].values() if m.get("project") == proj and m.get("repo")), "") \
-        or next((t["repo"] for t in tk.all_tasks() if t.get("project") == proj and t.get("repo")), "")
+    """项目的主仓库：多仓库读侧形状里 repos 的第一个；只需要一个仓库的旧调用方继续用它。"""
+    rs = repos_of_project(tk, proj)
+    return rs[0] if rs else ""
 
 
 def _member_fields(tk, m, d):

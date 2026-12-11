@@ -231,14 +231,29 @@ def workflow_text(v):
     raise ShapeError(f"workflow 只能写字符串或 null，现在是 {type(v).__name__}")
 
 
-def projects_error(projects):
-    """projects.json 的 workflow 形状问题；没有问题是空串。损坏以外的形状不对也按失败关闭处理。"""
+def projects_error(projects, cfg=None):
+    """projects.json 的 workflow 和仓库清单形状问题；没有问题是空串。损坏以外的形状不对也按失败关闭处理。
+    repos 是 5.6 的多仓库读侧形状；不写时就是 5.5 的 repo 单仓库旧形状。repo 只是旧读者兼容镜像：
+    有 repos 时新版本以 repos 的顺序和内容为准，不用镜像参与仓库唯一性判断（旧版本改主负责人可能重写镜像）。"""
     if not isinstance(projects, dict): return "最外层不是对象"
+    seen = {}
     for name, e in projects.items():
         if not isinstance(e, dict): return f"项目 {name} 不是对象"
         if "workflow" in e:
             try: workflow_text(e.get("workflow"))
             except ShapeError as x: return f"项目 {name} 的 {x}"
+        if "repo" in e and not isinstance(e.get("repo"), str):
+            return tr_cfg("projects.shape.repo", cfg, project=name)
+        rs = e.get("repos")
+        if rs is not None:
+            if not isinstance(rs, list) or not rs or any(not isinstance(x, str) or not x.strip() for x in rs):
+                return tr_cfg("projects.shape.repos", cfg, project=name)
+        owned = rs if isinstance(rs, list) and rs else ([e.get("repo")] if isinstance(e.get("repo"), str) and e.get("repo").strip() else [])
+        for repo in owned:
+            real = os.path.realpath(X(repo))
+            if real in seen:
+                return tr_cfg("projects.shape.repo_dup", cfg, repo=repo, first=seen[real], second=name)
+            seen[real] = name
     return ""
 
 
