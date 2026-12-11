@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -279,6 +279,27 @@ def member_turn(ev, name):
     br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句原本要直达 {shown}，没送到：{msg}。\n{ev.get('content') or ''}"))
 
 
+OWNER_HINT_COOLDOWN = 3600   # “认不出你是主人”的提示同一个会话最多一小时一句，别刷屏
+
+
+def feishu_owner_unrecognized_hint(ev, app):
+    """主人私聊成员机器人、但服务查不到主人在这个应用下的编号时，会被当成同事——回一句提示怎么配。
+    认不出主人和陌生人本来分不开，所以这句陌生人也可能看到：不重复发、不带内部信息，可以接受。"""
+    try:
+        ent = br.feishu_app_entry(app)
+        if str(ent.get("owner_open_id") or ""): return   # 配了编号还认不出，那是真的陌生人，不提示
+        if br.feishu_owner_open_id(app, lookup=False): return   # 缓存里查到了还认不出，同理
+        key = br.session_key(ev)
+        now = time.time()
+        hints = getattr(br, "feishu_owner_hinted", None)
+        if hints is None: hints = br.feishu_owner_hinted = {}
+        if now - float(hints.get(key) or 0) < OWNER_HINT_COOLDOWN: return
+        hints[key] = now
+        while len(hints) > 200: hints.pop(next(iter(hints)))
+        br.reply(ev, tasks.tr("chat.owner_unrecognized_member_bot"), br.in_topic(ev), key="ownerhint")
+    except Exception: br.log.exception("owner unrecognized hint failed")
+
+
 def feishu_bound_member(ev):
     """这条飞书事件落在哪个成员自己的机器人应用上：主应用/没写应用不给成员；次要应用按成员档案的 feishu_app 反查在岗成员。
     私聊只有主人本人直达成员；非主人私聊成员机器人和非主人私聊主机器人走同一套主控规则。"""
@@ -286,7 +307,9 @@ def feishu_bound_member(ev):
     app = str(ev.get("feishu_app") or "")
     if not app or app == br.feishu_gateway_default_app(): return ""
     member = tasks.members.feishu_app_member(tasks._me(), app)
-    if member and ev.get("chat_type") == "p2p" and not br.is_owner(ev): return ""
+    if member and ev.get("chat_type") == "p2p" and not br.is_owner(ev):
+        br.feishu_owner_unrecognized_hint(ev, app)
+        return ""
     return member
 
 

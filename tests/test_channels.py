@@ -1632,6 +1632,27 @@ class FeishuGatewayTest(unittest.TestCase):
             b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
             b.CFG.pop('owner_union_id', None)
 
+    def test_owner_private_chatting_member_bot_gets_hint_when_unrecognized(self):
+        """r7-fix2 第 4 条回归：主人私聊成员机器人但编号查不到时，回一句怎么配的提示；一小时只一句。"""
+        e = self.multiapp_inst(); b = e.b
+        for x in b.CHANNELS['feishu']['apps']:
+            if x.get('name') == 'ops': x.pop('owner_open_id', None)
+        old_running, old_call = b.feishu_gateway_running, b.feishu_gateway_call
+        b.feishu_gateway_running = lambda: True
+        b.feishu_gateway_call = lambda cmd, timeout=15: (False, None, 'no contact scope')
+        try:
+            ev = dict(e.ev('在吗', sender='ou_stranger_or_owner'), feishu_app='ops', chat_type='p2p', channel='feishu')
+            before = len([x for x in e.sent if x[0] == 'reply'])
+            member = b.feishu_bound_member(ev)
+            self.assertEqual('', member, '认不出主人私聊不进成员')
+            hint = [x for x in e.sent[before:] if '认不出你是主人' in str(x) or 'owner_open_id' in str(x)]
+            self.assertTrue(hint, '要有提示怎么配')
+            before = len([x for x in e.sent if x[0] == 'reply'])
+            b.feishu_bound_member(dict(ev, message_id='om_another'))
+            self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '冷却期内不重复提示')
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
+
     def test_gateway_apps_read_app_secret_only_from_credential_files(self):
         """R7：apps 里写 app_id 和凭据文件引用；config 里即使误写 app_secret 也不读，secret 只从凭据文件进内存。"""
         def patch(c):
