@@ -364,6 +364,35 @@ class EntryTest(Base):
         self.b.dispatch(self.e.ev('/allow p3', sender=MATE, chat='oc_m')); self.e.drain()
         self.assertEqual(self.req('p3')['status'], 'denied'); self.assertEqual(len(self.lines()), 2)
 
+    def test_revoke_with_missing_args_answers_usage_and_lists_what_can_be_revoked(self):
+        """/perms revoke 缺主体、缺序号、序号不是数、多写了东西，/perms 后面跟了不认识的小命令：服务当场回写法和能收回的编号（跟 /perms 里的一样），
+        不交给主控会话、不起模型。写了主体的只列它的；写了主体却查不到的说怎么找人。"""
+        self.act('post', script='echo POSTED >> posted.txt', danger='对外')
+        self.fake_members(('Max', 'Kid'))
+        me = self.t.dl.task_sender(self.tk, self.e.task(owner=True, member='Max', thing='主线'))
+        self.acts.request(self.tk, 'post', {}, me); self.owner('/always p1')
+        rows = {who: x for who in ('Max', 'Kid') for x in self.owner('/perms').split('\n') if x.startswith(f'- 成员 {who} 第 1 条：')}   # /perms 里两人第一条原样
+        self.assertEqual(sorted(rows), ['Kid', 'Max'], '夹具：两位都有能收回的')
+        for text in ('/perms revoke', '/perms revoke Max', '/perms revoke Max x', '/perms revoke Max 1 2', '/perms revoke 主控', '/perms foo', '/perms foo bar'):
+            with self.subTest(text):
+                n, s0 = len(self.e.sent), len(self.e.streams)
+                self.b.dispatch(self.e.ev(text)); self.e.drain()
+                self.assertGreater(len(self.e.sent), n, '服务当场回了，没交给主控会话')
+                said = '\n'.join(str(c) for _, a, c in self.e.sent[n:])
+                self.assertIn('/perms revoke 主体 序号', said)
+                self.assertEqual(len(self.e.streams), s0, '不起模型')
+        said = self.b.perm_command(self.e.ev('/perms revoke'), '/perms revoke', True)
+        self.assertIn(rows['Max'], said); self.assertIn(rows['Kid'], said)
+        said = self.b.perm_command(self.e.ev('/perms revoke Max'), '/perms revoke Max', True)
+        self.assertIn(rows['Max'], said); self.assertNotIn(rows['Kid'], said)
+        said = self.b.perm_command(self.e.ev('/perms revoke Nobody'), '/perms revoke Nobody', True)
+        self.assertIn('Nobody', said); self.assertIn('/perms revoke 主体 序号', said); self.assertNotIn(rows['Max'], said)
+        said = self.b.perm_command(self.e.ev('/perms revoke 主控'), '/perms revoke 主控', True)
+        self.assertIn('没有能收回的', said); self.assertIn('/perms revoke 主体 序号', said)
+        said = self.b.perm_command(self.e.ev('/perms revoke Max 99'), '/perms revoke Max 99', True)   # 编号越界：说没有这条，再给写法和能收回的
+        self.assertIn('99', said); self.assertIn('/perms revoke 主体 序号', said); self.assertIn(rows['Max'], said)
+        self.assertEqual(self.req('p1')['status'], 'allowed'); self.assertIn(rows['Max'], self.owner('/perms'))   # 只是回了用法：什么都没撤
+
 
 class LegacyTest(Base):
     """4.1 以前就在等批的同事派活（没有权限请求）：/approve 照老路办，过期照老规矩。"""

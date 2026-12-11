@@ -882,7 +882,25 @@ class EntryRules(WithMembers):
         for n, want in (("proj负责人", True), ("proj负责人2", True), ("proj-S3", True), ("proj-lead", True), ("proj-lead2", True), ("负责人", True),
                         ("Max", False), ("小林", False), ("林", False), ("宣发经理", False)):
             with self.subTest(n):
-                self.assertIs(self.M.placeholder({"name": n, "status": "active"}), want)
+                self.assertIs(self.M.placeholder({"name": n, "status": "active", "project": "proj"}), want)
+                self.assertIs(self.M.name_hint({"name": n, "status": "active", "project": "proj"}) == "placeholder", want)
+
+    def test_owner_picked_names_that_only_look_like_a_placeholder_get_no_hint(self):
+        """占位名只认服务自动起的那几种拼法：<项目>负责人、<项目>-S<N>、<项目>-lead，<项目>是成员自己项目的短名（服务替方案起的负责人是它那条线的名字）。
+        主人自己起的名字只是长得像（主力负责人、运营-S2、销售-lead、交付负责人3）：不是占位名，/members 的文字名单和卡片里都不提示起名。"""
+        for n in ("主力负责人", "运营-S2", "销售-lead", "交付负责人3"):
+            self.assertIs(self.add(n, intro="正经成员")["ok"], True, n)
+            self.assertIs(self.M.placeholder(TB.member(self.t, n)), False, n)
+            self.assertEqual(self.M.name_hint(TB.member(self.t, n)), "", n)
+            self.assertIsNone(AN.HINT.search(self.row(n)), f"{n} 是主人起的名字，名单里不该提示起名")
+        card, _ = self.card()
+        mine = [x.get('content', '') for x in AN.walk(card) if x.get('tag') == 'markdown' and str(x.get('content', '')).replace('**', '').startswith('主力负责人')]
+        self.assertEqual(len(mine), 1, '夹具：卡片上有主力负责人这一块')
+        self.assertIsNone(AN.HINT.search(mine[0]), '卡片上也不提示')
+        for rec in ({"name": "proj负责人", "project": "proj"}, {"name": "proj-S3", "project": "proj"}, {"name": "proj-lead2", "project": "proj"},
+                    {"name": "登录重构负责人", "project": "proj", "line": "登录重构"}):
+            self.assertIs(self.M.placeholder(dict(rec, status="active")), True, rec)   # 服务起的照旧认
+            self.assertIs(self.M.placeholder(dict(rec, status="active", temp=True)), False, rec)   # 临时成员不带
         self.assertIs(self.M.placeholder({"name": "临时-proj-1", "temp": True}), False)
         self.assertIs(self.M.placeholder(None), False)
         for n in ("Max", "Kid"):

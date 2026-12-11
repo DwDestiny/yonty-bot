@@ -257,11 +257,15 @@ def perm_command(ev, text, owner):
             return f"写法：/{verb} pN（权限请求的编号）。"
         if not owner: return "权限请求只有主人能定。"
         return br.perm_decide(pid, choice, br.OWNER_NAME)
-    m = re.match(r"^/perms(?:\s+revoke\s+(\S+)\s+(\d+))?\s*$", text)
+    m = re.match(r"^/perms(?:\s+(.*))?$", text)
     if m:
         if not owner: return "只有主人能看、能撤。"
         tk = br.tasks._me()
-        if m.group(1): return P().revoke(tk, m.group(1), int(m.group(2)), br.OWNER_NAME)
+        arg = (m.group(1) or "").split()
+        # /perms 后面只有 revoke 一个小命令；revoke 要写全“主体 序号”。少写、多写、序号不是数、写错小命令：服务当场回用法（并列出能收回的编号），不交给主控会话
+        if arg and arg[0] != "revoke": return tk.tr("perms.usage")
+        if len(arg) == 3 and arg[2].isdigit() and int(arg[2]) > 0: return P().revoke(tk, arg[1], int(arg[2]), br.OWNER_NAME)
+        if arg: return P().revoke_usage(tk, arg[1] if len(arg) > 1 else None)
         if br.cards_on() and ev.get("chat_type") == "p2p":
             for x in [y for y in P().load(tk)["reqs"] if y["status"] in ("pending", "expired")][:10]:
                 if not x.get("mid") or x.get("how") != "card": br.perm_send(x)

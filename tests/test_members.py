@@ -1278,6 +1278,32 @@ class TriggerTest(Base):
         self.assertEqual(self.fire_scope_refresh(other['ref']).get('mcp'), ['gmail'], '别的成员不受影响')
         self.assertEqual(self.M.approved_items(self.me, 'Max'), [], '成员档案里这项已批也收掉了')
 
+    def test_perm_lists_say_only_what_is_effective_now_and_flag_wanted_but_unapproved(self):
+        """/perms 和成员档案（member show）跟有效权限一个口径。
+        批过 gmail、x 以后成员把范围改小到只剩 gmail：有效权限里没有 x 了，/perms 不再列 x（编号跟着变，第 1 条就是 gmail），档案里“已获批的项目外”也没有 x。
+        /perms revoke 收掉 gmail：档案里仍记着它想要 gmail，但写明是“想要、没批”（不生效），不混进已获批；/perms 里也没有了。"""
+        self.add('Max', line='运营')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail x', why='要读邮件')
+        self.assertTrue(ok, msg)
+        self.owner_msg(f"/allow {self.pending_member_pid('Max')}")
+        line = lambda: [x for x in self.cmd('member', do='show', name='Max')[1].split('\n') if x.startswith('权限：')][0]
+        self.assertIn('第 1 条：项目外权限 范围-MCP：gmail', self.owner_msg('/perms')); self.assertIn('第 2 条：项目外权限 范围-MCP：x', self.owner_msg('/perms'))
+        self.assertIn('已获批的项目外：gmail、x', line()); self.assertNotIn('没批', line(), '都批了：不说没批')
+        ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail')
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.M.effective(self.me, self.M.get(self.me, 'Max'))['mcp'], ['gmail'])
+        listing = self.owner_msg('/perms')
+        self.assertIn('第 1 条：项目外权限 范围-MCP：gmail', listing); self.assertNotIn('gmail、x', listing); self.assertNotIn('MCP：x', listing, '范围改小以后，批过但不再生效的 x 不列')
+        self.assertIn('已获批的项目外：gmail', line()); self.assertRegex(line(), r'已获批的项目外：gmail$')
+        self.assertIn('撤了', self.owner_msg('/perms revoke Max 1'))   # 编号跟列表一致：第 1 条就是 gmail
+        self.assertEqual(self.M.effective(self.me, self.M.get(self.me, 'Max'))['mcp'], [], '收回了')
+        after = line()
+        self.assertIn('gmail', after, '档案里仍记着它想要 gmail')
+        self.assertIn('没批', after, '写明是没批')
+        self.assertNotRegex(after, r'已获批的项目外：[^；]*gmail', '不混进已获批')
+        self.assertEqual(self.owner_msg('/perms').count('gmail'), 0, '/perms 里没有了')
+        self.assertNotIn('第 1 条：项目外权限 范围-MCP：x', self.owner_msg('/perms revoke Max 2'), 'x 批过但不再要：没有它的编号可撤')
+
     def test_owner_chain_clears_member_perm_kind_with_clear_word(self):
         """主控（主人私聊链）member --do set --mcp 无 把这一类清空：不再回“没写要改什么”，下一次定时真没有。"""
         self.add('Max', line='运营')

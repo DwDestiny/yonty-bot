@@ -1167,6 +1167,38 @@ class TaskTest(unittest.TestCase):
             self.assertIn('已经在升级', self.b.service_command(self.ev('/upgrade', chat_type='p2p')))
         finally: f.unlink(missing_ok=True)
 
+    def test_upgrade_receipt_reports_only_newly_unmerged_rules_and_status_counts_them(self):
+        """守则没合进的那几处基线不前移，每次升级都会重新列出同一批：回执只报这一次新出现的（rules_left_new），以前报过的不再重复；
+        没有新出现的、这次有模板改动：说能合的都合了，不再说“已合进”。全量留在生成记录里，/status 里一行“守则还有 N 处没合”。
+        第一次带这条的升级跑的是旧 upgrade.py，记录里没有 rules_left_new：新服务起来后看生成记录（yonty-bot.json）里的。"""
+        f = Path(self.b.UPGRADE_FILE)
+        o = {'channel': 'feishu', 'chat_id': 'oc_u', 'message_id': 'om_up'}
+        base = {'status': 'done', 'origin': o, 'from': '1.2.1', 'to': '1.3.0', 'commit': 'abc', 'rules_changed': True, 'agents_probed': True}
+        meta, self.b.META = self.b.META, {}
+        def done(rec):
+            f.write_text(json.dumps(dict(base, **rec))); n = len(self.sent)
+            self.b.upgrade_tick(); self.b.upgrade_tick()
+            return '\n'.join(s[1] for s in self.sent[n:] if s[0] == 'om_up')
+        try:
+            said = done({'rules_left': ['甲处', '乙处'], 'rules_left_new': ['乙处']})
+            self.assertIn('1 处新', said); self.assertIn('乙处', said); self.assertNotIn('甲处', said); self.assertIn('不重复', said); self.assertNotIn('已合进', said)
+            said = done({'rules_left': ['甲处', '乙处'], 'rules_left_new': []})
+            for word in ('甲处', '乙处', '已合进', '处新'): self.assertNotIn(word, said)
+            self.assertIn('能合的都合了', said); self.assertIn('2 处', said)
+            self.assertIn('已合进', done({'rules_left': [], 'rules_left_new': []}))
+            self.b.META = {'rules_left': ['甲处', '乙处'], 'rules_left_new': ['乙处']}
+            said = done({'rules_left': ['甲处', '乙处']})   # 旧 upgrade.py 写的记录：没有 rules_left_new
+            self.assertIn('乙处', said); self.assertNotIn('甲处', said)
+            self.b.META = {'rules_left': ['甲处', '乙处']}
+            said = done({'rules_left': ['甲处', '乙处']})   # 生成记录里也没有（更老的实例）：没人报过，都当新的报
+            self.assertIn('甲处', said); self.assertIn('乙处', said)
+            status = self.b.status_text(self.ev('/status', chat_type='p2p'))
+            self.assertIn('守则还有 2 处没合', status)
+            self.b.META = {'rules_left': []}
+            self.assertNotIn('处没合', self.b.status_text(self.ev('/status', chat_type='p2p')))
+        finally:
+            self.b.META = meta; f.unlink(missing_ok=True)
+
     def test_invalid_private_regex_is_visible_and_repo_check_refuses(self):
         """private.paths 的正则写错：/status 明说怎么改，仓库检查失败关闭，不把这条规则当不存在。"""
         bp, tp = list(self.b.CFG.get('private', {}).get('paths', [])), list(self.t.CFG.get('private', {}).get('paths', []))

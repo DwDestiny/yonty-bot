@@ -460,8 +460,9 @@ def build_release():
     os.rename(d, os.path.join(rel, name))
     return name
 
-def write_meta(rules_commit="", rules_left=(), rules_oversize="", harness_lists_dropped=()):
-    write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "rules_oversize": rules_oversize, "service": SLUG,
+def write_meta(rules_commit="", rules_left=(), rules_oversize="", harness_lists_dropped=(), rules_left_new=()):
+    """生成记录。rules_left：守则里没合进的全量（每次升级都会重新列出来，/status 里数一行）；rules_left_new：这一次比上一次记的多出来的，升级回执只报这些。"""
+    write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "rules_left_new": list(rules_left_new), "rules_oversize": rules_oversize, "service": SLUG,
                                         "timezone_follows_system": True, "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)],
                                         "harness_lists_dropped": list(harness_lists_dropped)}, ensure_ascii=False, indent=1))
 
@@ -477,7 +478,7 @@ for f in RETIRED:   # 退役的顶层软链：只删确实是指向 current/<同
     p = os.path.join(INST, f)
     if os.path.islink(p) and os.readlink(p) == os.path.join("current", f): os.remove(p)
 # current 和 scaffold-meta 同步换到新 release：后面任何一步中断，回读到的版本指针都是一致的
-write_meta(META.get("rules_commit", META.get("commit")) or HEAD, META.get("rules_left") or (), META.get("rules_oversize") or "", HARNESS_LISTS_DROPPED)
+write_meta(META.get("rules_commit", META.get("commit")) or HEAD, META.get("rules_left") or (), META.get("rules_oversize") or "", HARNESS_LISTS_DROPPED, META.get("rules_left_new") or [])
 # 旧版本留最近 3 个：任务进程的代码开工时已读进内存，钩子总用当前版本（安全修复立即生效），不会再读旧目录
 _rels = sorted(os.listdir(os.path.join(INST, "releases")))   # 以点开头的是没做完的半成品，排最前
 for x in _rels[:-3] + [x for x in _rels[-3:] if x.startswith(".")]:
@@ -718,7 +719,11 @@ if not IS_MAC:
                 f"WorkingDirectory={INST}\nEnvironment=PATH={path_env}\nExecStart={PY} {os.path.join(INST, 'scheduler.py')} watchdog\n")
     with open(os.path.join(INST, f"{SLUG}-yb-watchdog.timer"), "w") as f:
         f.write(f"[Unit]\nDescription={SLUG} 看门狗定时器（每 2 分钟）\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
-write_meta(rules_commit, rules_left, RULES_OVERSIZE, HARNESS_LISTS_DROPPED)
+# 没合进的守则基线不前移，下次升级还会列出同一批：回执只报这一次新出现的（跟上一次记的 rules_left 比），以前报过的不再重复，全量照留。
+# 同一次升级里 scaffold 被重跑（升级中断后接着做）：版本和全量都没变，沿用上次算出的新项，不清空
+_rules_new = [x for x in rules_left if x not in (META.get("rules_left") or [])]
+if META.get("commit") == HEAD and (META.get("rules_left") or []) == list(rules_left): _rules_new = list(META.get("rules_left_new") or [])
+write_meta(rules_commit, rules_left, RULES_OVERSIZE, HARNESS_LISTS_DROPPED, _rules_new)
 open(os.path.join(INST, ".gitignore"), "w").write("releases/\ncurrent\nstate/\nlogs/\ninbox/\nnode_modules/\n_tmp/\n__pycache__/\nchat-ws/\n")
 if DO_NPM:   # 放最后：装不上也不留半成品
     try:

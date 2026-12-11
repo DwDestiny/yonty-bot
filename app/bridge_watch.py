@@ -475,8 +475,15 @@ def upgrade_tick():
     if st == "done":
         text = f"升级好了：{up.get('from')} → {up.get('to')}（{up.get('commit')}）。"
         left = up.get("rules_left") or []
-        if left: text += f"\n守则模板有 {len(left)} 处跟你改过的地方撞了，没合，其余已合：\n" + "\n".join(f"- {x}" for x in left[:5])
-        elif up.get("rules_changed"): text += "\n守则模板有改动，已合进你的守则，你自己改过的都保留。"
+        # 没合进的守则基线不前移，下次升级还会列出同一批：回执只报这一次新出现的，以前报过的不再重复；全量留在生成记录里，/status 里数一行。
+        # 第一次带这条的升级跑的是旧 upgrade.py，记录里没有 rules_left_new：新服务起来后看生成记录（scaffold 写的）；那里也没有就都当新的
+        fresh = [x for x in (up["rules_left_new"] if "rules_left_new" in up else br.META.get("rules_left_new") if "rules_left_new" in br.META else left) if x in left]
+        if fresh:
+            text += "\n" + tasks.tr("upgrade.rules_left_new", n=len(fresh), items="\n".join(f"- {x}" for x in fresh[:5])) \
+                    + (tasks.tr("upgrade.rules_left_old", n=len(left) - len(fresh)) if len(left) > len(fresh) else "")
+        elif left:
+            if up.get("rules_changed"): text += "\n" + tasks.tr("upgrade.rules_merged_with_left", n=len(left))
+        elif up.get("rules_changed"): text += "\n" + tasks.tr("upgrade.rules_merged")
         # 4.2.3 升 5.0 这一跳跑的是升级前装好的旧 upgrade.py，记录里没有 rules_oversize 这个键：新服务起来后自己再算一遍
         over = up["rules_oversize"] if "rules_oversize" in up else tasks.rules_overrun()
         if over: text += "\n" + over

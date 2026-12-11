@@ -108,7 +108,7 @@ def load(tk):
 DISPLAY = "display"
 CLASH = "name_clash"   # 记录里：这个名字是服务为了区分重名临时加的，值是它原本的名字；/members 里提示主人给它改名
 NAME_MAX = 12   # 新名字最多几个字；升级前的长名字原样可用
-PLACEHOLDER = re.compile(r"负责人\d*$|-S\d+$|-lead\d*$")   # 服务以前起的占位名：<项目>负责人、<项目>-S<N>（老定时）、<项目>-lead
+PLACEHOLDER = re.compile(r"负责人\d*$|-S\d+$|-lead\d*$")   # 服务以前起的占位名的尾巴：<项目>负责人、<项目>-S<N>（老定时）、<项目>-lead。前面是不是项目短名，见 placeholder()
 RESERVED = ("主人", "主控", "项目经理", "上级", "派活人", "成员", "聊天", "记录", "owner", "controller")   # 上级、投递目标这些写法里另有含义的词，不能当名字
 UPWARD = ("", "主控", "上级", "派活人", "项目经理")   # “发给”写成这些的，都按成员的上级算
 MEMBER_REF = re.compile(r"成员\s+(\S+)$")        # 投递目标里写给成员的写法：“成员 X”
@@ -448,13 +448,23 @@ def missing(tk, name):
     return tk.tr("member.not_found", name=name, suggest=suggest + extra)
 
 
-def placeholder(m): return bool(m) and not m.get("temp") and bool(PLACEHOLDER.search(display(m)))
+def _auto_base(s): return re.sub(r"[\s#/\\:：,，、;；'\"]", "", s or "")   # 服务起占位名时项目（线）短名的写法：去掉空格和标点
+
+
+def placeholder(m):
+    """名字是不是服务以前自动起的占位名：<项目>负责人、<项目>负责人<N>、<项目>-S<N>（老定时）、<项目>-lead。<项目>是成员自己项目的短名（服务替方案起的负责人
+    用它那条线的名字），光一个“负责人”也算。只认这几种拼法：主人自己起的名字只是带了“负责人”“-S2”“-lead”（主力负责人、销售-lead）不算占位名。"""
+    if not m or m.get("temp"): return False
+    hit = PLACEHOLDER.search(display(m))
+    if not hit: return False
+    stem = display(m)[:hit.start()]   # 尾巴前面那段：得是它自己的项目或线的短名
+    return stem == "" or any(b.startswith(stem) for b in map(_auto_base, (m.get("project"), m.get("line"))) if b)
 
 
 def name_hint(m):
     """这个名字要不要在 /members 里提醒主人起个名字，提醒哪一种：重名区分时临时加的（clash）、服务以前起的占位名（placeholder）；不用提醒返回空串。"""
     if not m or m.get("temp"): return ""
-    return "clash" if m.get(CLASH) else "placeholder" if PLACEHOLDER.search(display(m)) else ""
+    return "clash" if m.get(CLASH) else "placeholder" if placeholder(m) else ""
 
 
 def thing_of(m):
@@ -1155,14 +1165,22 @@ def approved(tk, m):
 APPROVED_PERM_KINDS = ("read", "mcp", "devices", "actions")
 
 
+def _in_use(kind, value, eff):
+    """已批的一项是不是落在一份范围里（eff 是成员的有效范围，或它申请的范围）：读看范围里有没有一条路径在它下面，别的看名字在不在。"""
+    return any(_under(r, [_rp(value)]) for r in eff.get("read") or []) if kind == "read" else value in (eff.get(kind) or [])
+
+
 def _approved_rows(tk, m):
-    """一个成员已获批的项目外权限，按固定顺序拆成一行一项：/perms 的编号和收回都按这份清单。"""
+    """一个成员已获批的项目外权限，按固定顺序拆成一行一项：/perms 的编号和收回都按这份清单。
+    跟有效权限一个口径：在岗成员只列现在真生效的（已批、它当下的范围也还要），批过但范围改小以后不再要的不列，也就没有编号可撤。"""
     a = approved(tk, m or {})
+    eff = effective(tk, m) if m and m.get("status") == "active" else None   # 在岗成员：只列现在真生效的；不在岗的没有生效一说，照档案全列
     out = []
     for kind in APPROVED_PERM_KINDS:
         vals = a.get(kind) or []
         if not isinstance(vals, list): continue
         for value in vals:
+            if eff is not None and not _in_use(kind, value, eff): continue
             shown = path_text(tk, value) if kind == "read" else str(value)
             out.append({"kind": kind, "value": value, "shown": shown})
     return out
@@ -1189,6 +1207,12 @@ def revoke_approved(tk, key, n, by):
             m["approved"] = a
     if row: tk.decide(AUDIT_PERM_APPROVAL, member=key, approved=False, revoked=True, perm=row["kind"], value=str(row["value"])[:200], by=by)
     return row, total
+
+
+def _wanted_approved(tk, m):
+    """照成员写下的一份范围，已批的项目外权限里它还要用的那几项（四个类别都给，用不到的是空清单）。"""
+    a, want = approved(tk, m), outside(tk, m)
+    return {k: [v for v in a.get(k) or [] if _in_use(k, v, want)] if isinstance(a.get(k) or [], list) else [] for k in APPROVED_PERM_KINDS}
 
 
 def effective(tk, m):
@@ -1966,6 +1990,9 @@ def set_(tk, req, ctx):
             perms, err = _cap_perms(tk, cm, perms, m.get("template") or "执行")
             if err: return False, err
         ch["perms"] = perms
+        # 把范围改小就是收回：批过、新范围里不再要的项目外权限跟着作废（以后再要得重新批），档案里不留“批过却没生效”的项
+        was, keep = approved(tk, m), _wanted_approved(tk, dict(m, perms=perms))
+        if any((was.get(k) or []) != keep[k] for k in APPROVED_PERM_KINDS): ch["approved"] = keep
     elif self_narrow:
         return False, tk.tr("members.perm.self_narrow_only")
     for k, key, lim in (("intro", "intro", 200), ("about", "intro", 200), ("objective", "goal", 300), ("persona", "persona", 500), ("title", "title", 20)):
@@ -2028,7 +2055,7 @@ def label(tk, m):
 
 def show(tk, m):
     p = policy(tk, m.get("agent"), m)
-    ok = approved(tk, m)
+    granted = [r["value"] for r in _approved_rows(tk, m)]   # 现在真生效的已批项，跟 /perms 一个口径
     perms = "默认（照普通任务跑）" if m.get("perms") is None else "；".join(
         (f"to 成员 {name_of(tk, v)}" if k == "to" and get(tk, v) else f"{k} {'、'.join(v) if isinstance(v, list) else v}") for k, v in effective(tk, m).items() if v)
     trig = [f"{x['ref']} {x['when']}" for x in _sched(tk) if x.get("member") == m["name"] and x["status"] in ("active", "paused", "proposed")] + \
@@ -2039,10 +2066,18 @@ def show(tk, m):
             f"介绍：{m.get('intro') or m.get('about') or '（没写）'}；目标：{m.get('goal') or '（待补）'}" + (f"；设定：{m['persona']}" if m.get("persona") else "") + "\n" +
             (tk.tr("members.bot_line", app=feishu_app_of(tk, m)) + "\n" if feishu_app_of(tk, m) else "") +
             f"线：{'、'.join(owned_lines(tk, m)) or '没有'}；下级：{_join(tk, (name_of(tk, k) for k in kids)) or '没有'}；会话：{m.get('session')}；token：" + "、".join(f"{k}={v}" for k, v in p.items()) + "\n"
-            f"权限：{perms}" + (f"；已获批的项目外：{'、'.join(sum((ok.get(k) or [] for k in ('read', 'mcp', 'devices', 'actions')), [])) or '无'}" if ok else "") + "\n"
+            f"权限：{perms}" + (f"；已获批的项目外：{'、'.join(granted)}" if granted else "") + wanted_note(tk, m) + "\n"
             f"触发器：{'、'.join(trig) or '无'}"
             + (f"\n云端：{'开' if m['cloud'].get('on') else '关'}" + "".join(f"；{k} {m['cloud'][k]}" for k in ("platform", "version", "repos", "gpu") if k in m["cloud"]) if m.get("cloud")
                else f"\n云端：开（实例总开关 tasks.agents.devin.cloud.on）；platform {cloud_on(tk, m)}" if cloud_on(tk, m) else ""))
+
+
+def wanted_note(tk, m):
+    """成员档案里“想要但没批”的那一句：它申请的项目外权限里现在没生效的那几项，写明是没批、不生效，不混进已获批。没有返回空串。"""
+    if not m or m.get("perms") is None or m.get("status") != "active": return ""
+    eff, want = effective(tk, m), outside(tk, m)
+    items = [(k, v) for k in ("mcp", "devices", "actions") for v in want[k] if v not in eff[k]] + [("read", r) for r in want["read"] if r not in eff["read"]]
+    return tk.tr("members.perm.wanted_unapproved", items="；".join(f"{k} {v}" for k, v in items)) if items else ""
 
 
 def listing(tk, project=None):
@@ -2779,7 +2814,7 @@ def lead_member(tk, t):
     s = line_get(tk, t["repo"], name)
     if s and s["line"].get("member") and (get(tk, s["line"]["member"]) or {}).get("status") == "active":
         return tk.update(t["id"], member=s["line"]["member"])
-    base = re.sub(r"[\s#/\\:：,，、;；'\"]", "", name)[:16] or "版本"
+    base = _auto_base(name)[:16] or "版本"
     d = load(tk)
     if guard(tk, (lead_of(tk, t.get("project") or "", t["repo"]) or {}).get("name") or OWNER_PARENT): return None   # 超过上限：不自建，任务没挂成员，由上级定
     mn = next(n for n in (base + "负责人", *(f"{base}负责人{i}" for i in range(2, 99))) if n[:20] not in d["members"])[:20]   # 键照老样子生成；名字从名字表里取，不再是占位名
@@ -3243,7 +3278,7 @@ def migrate5(tk):
                      and not str(m.get("by") or "").startswith(("服务", "升级"))]   # 服务替某个版本的方案自动建的负责人只管那一条线，不升成项目主负责人（实例演练：它会挤掉主人自己建的成员）
             if len(cands) == 1: lead = cands[0]
             else:
-                base = re.sub(r"[\s#/\\:：,，、;；'\"]", "", proj)[:17] + "负责人"   # 键照老样子生成；名字从名字表里取
+                base = _auto_base(proj)[:17] + "负责人"   # 键照老样子生成；名字从名字表里取
                 name = next(n for n in (base, *(f"{base[:18]}{i}" for i in range(2, 99))) if n not in d["members"])
                 new = {"template": "执行", "role": "", "agent": "claude", "model": "", "effort": "", "repo": repo, "project": proj, "line": "", "parent": OWNER_PARENT,
                        "perms": None, "session": "接着", "token": {}, "status": "active", "created": time.time(), "by": "升级（5.0）", "title": "项目负责人",
