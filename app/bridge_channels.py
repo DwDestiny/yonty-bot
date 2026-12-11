@@ -10,7 +10,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_available", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -97,6 +97,7 @@ def feishu_gateway_apps(log_errors=True):
         name = str(e.get("name") or ("main" if i == 0 else f"app{i + 1}"))
         app_id, secret, domain = str(e.get("app_id") or ""), "", str(e.get("domain") or e.get("api_base") or fs.get("domain") or fs.get("api_base") or "")   # app_secret 不明文进 config：apps 里写了也不读，只认凭据文件
         cred = str(e.get("credentials") or e.get("credentials_file") or "")
+        path = ""
         if cred and not (app_id and secret):
             path = os.path.expanduser(cred)
             if not os.path.isabs(path): path = os.path.join(br.ROOT, path)
@@ -106,11 +107,12 @@ def feishu_gateway_apps(log_errors=True):
                 secret = secret or str(c.get("app_secret") or c.get("secret") or "")
                 domain = domain or str(c.get("domain") or c.get("api_base") or "")
             except Exception as x:
-                if log_errors: br.log.warning("%s gateway credentials %s unreadable: %s", br.channels.FEISHU, name, type(x).__name__)
+                if log_errors: br.log.warning("%s gateway credentials %s unreadable at %s: %s", br.channels.FEISHU, name, path, type(x).__name__)
         if app_id and secret:
             out.append({"name": name, "app_id": app_id, "app_secret": secret, **({"domain": domain} if domain else {})})
         elif log_errors:
-            br.log.warning("%s gateway app %s has no usable credentials", br.channels.FEISHU, name)
+            where = f" at {path}" if cred and path else ""
+            br.log.warning("%s gateway app %s has no usable credentials%s", br.channels.FEISHU, name, where)
     return out
 
 
@@ -261,9 +263,24 @@ def feishu_owner_open_id(app="", lookup=True):
     return open_id
 
 
+def feishu_app_usable(app):
+    """这个次要飞书应用现在能不能交给共享网关用：传输是 gateway，而且凭据文件读得出 app_id/secret。主应用是回退目标，始终算可用。"""
+    app = str(app or "")
+    if not app: return False
+    if app == br.feishu_gateway_default_app(): return True
+    if br.feishu_transport() != "gateway": return False
+    return any(x.get("name") == app for x in br.feishu_gateway_apps(log_errors=False))
+
+
+def feishu_out_app(app):
+    """外发实际该用的应用：绑定的次要应用凭据不可用就回主应用，和配置撤掉一致。"""
+    app = str(app or "") or br.feishu_gateway_default_app()
+    return app if br.feishu_app_usable(app) else br.feishu_gateway_default_app()
+
+
 def feishu_owner_delivery(app=""):
     """给主人发东西该用哪个应用、哪个 open_id。次要应用下主人编号查不到时一律回主应用，不能发到错的人。"""
-    app = str(app or "") or br.feishu_app_current()
+    app = br.feishu_out_app(str(app or "") or br.feishu_app_current())
     main = br.feishu_gateway_default_app()
     if app == main: return main, br.OWNER_OPEN_ID
     open_id = br.feishu_owner_open_id(app)
@@ -311,6 +328,7 @@ def feishu_gateway_call(cmd, timeout=15):
         br.feishu_gw_pending[gid] = time.time()
     cmd = dict(cmd, id=gid)
     cmd.setdefault("app", br.feishu_app_current())
+    cmd["app"] = br.feishu_out_app(cmd.get("app"))
     try:
         with br.feishu_gw_cond:
             p = br.feishu_gw_proc

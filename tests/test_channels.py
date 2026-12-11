@@ -1465,6 +1465,7 @@ class FeishuGatewayTest(unittest.TestCase):
                 {'name': 'ops', 'credentials': 'state/feishu-ops.json', 'bot_open_id': 'ou_bot_ops', 'owner_open_id': 'ou_owner_ops'},
             ]
         e = Inst(self, cfg_patch=patch)
+        (e.inst / 'state' / 'feishu-ops.json').write_text(json.dumps({'app_id': 'cli_ops', 'app_secret': 'sec_ops'}), encoding='utf-8')
         e.task(status='done')
         ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda x: None,
                'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
@@ -1640,6 +1641,48 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertEqual(('send', 'ops'), (calls[-1]['op'], calls[-1]['app']))
         finally:
             b.feishu_gateway_call, b.lark, b.reply = old, old_lark, old_reply
+
+    def test_unusable_bound_app_falls_back_to_main_and_is_shown_unavailable(self):
+        """R7 修复：ops 凭据读不到时它不在网关能起的应用里；成员主动回报回主应用，/members 和 /status 说绑定的机器人当前不可用。"""
+        e = self.multiapp_inst(); b = e.b
+        cred = e.inst / 'state' / 'feishu-ops.json'
+        text = cred.read_text(encoding='utf-8')
+        cred.unlink()
+        self.assertFalse(b.feishu_app_usable('ops'))
+        self.assertEqual('main', b.feishu_out_app('ops'))
+        facts = next(x for x in b.members_facts() if x['name'] == 'B')
+        self.assertEqual(('ops', False), (facts['feishu_app'], facts['feishu_app_available']))
+        self.assertIn('飞书机器人 ops（当前不可用）', b.members_text())
+        self.assertTrue(any('当前不可用' in x and 'ops' in x for x in b.feishu_multibot_warnings()))
+        card = b.channels.get('feishu').members_card()
+        self.assertIn('当前不可用', json.dumps(card, ensure_ascii=False))
+
+        calls = []
+        g = b._lark_post.__globals__
+        old_call, old_lark, old_reply = b.feishu_gateway_call, b.lark, b.reply
+        b.feishu_gateway_call = lambda cmd, timeout=15: calls.append(dict(cmd)) or (True, {'data': {'message_id': 'om_out'}}, '')
+        b.lark, b.reply = g['lark'], g['reply']
+        try:
+            t = e.task(member='B', owner=True, thing='运营')
+            r = {'id': 987002, 'ts': time.time(), 'status': 'new', 'direct': True, 'full': '做完了', 'send_fail': 0,
+                 'from': {'type': 'member', 'member': 'B', 'tid': t['id'], 'label': 'B'}}
+            b.direct_out(r, time.time())
+            self.assertEqual(('send', 'main'), (calls[-1]['op'], calls[-1]['app']), 'ops 不可用：成员主动回报回主应用')
+        finally:
+            b.feishu_gateway_call, b.lark, b.reply = old_call, old_lark, old_reply
+            cred.write_text(text, encoding='utf-8')
+
+    def test_credential_read_error_log_has_path_without_file_contents(self):
+        """R7 修复：凭据文件读不到/缺字段的日志带文件路径，不带文件内容或 secret。"""
+        e = self.multiapp_inst(); b = e.b
+        cred = e.inst / 'state' / 'feishu-ops.json'
+        cred.write_text(json.dumps({'app_id': 'cli_ops', 'secret_note': 'sec_should_not_leak'}), encoding='utf-8')
+        with self.assertLogs(b.log, level='WARNING') as rows:
+            got = b.feishu_gateway_apps()
+        self.assertNotIn('ops', [x['name'] for x in got])
+        text = '\n'.join(rows.output)
+        self.assertIn(str(cred), text)
+        self.assertNotIn('sec_should_not_leak', text)
 
     def test_same_group_message_is_processed_once_on_the_mentioned_members_app(self):
         """R7：群里多个本实例机器人同时收到同一条 message_id 只处理一次；@ 的是 B，主应用那次不抢，B 应用那次给成员 B。"""

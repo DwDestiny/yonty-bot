@@ -595,7 +595,7 @@ class FeishuChannel(Channel):
             if f["project"] != proj: proj = f["project"]; els.append(self._md(f"**项目 {proj or '（没挂项目）'}**"))
             head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
             hint = (f["hint_card"] or "") if full and f.get("hint_card") else ("\n" + f["hint_card"].strip() if f.get("hint_card") else "")
-            bot = ("\n" + self.host.tasks.tr("members.bot_line", app=f["feishu_app"])) if f.get("feishu_app") and full else ""
+            bot = ("\n" + self.host.tasks.tr("members.bot_line" if f.get("feishu_app_available") else "members.bot_line_unavailable", app=f["feishu_app"])) if f.get("feishu_app") and full else ""
             els.append(self._md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + bot + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "") + hint))
             o = opts[f["name"]]
             els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])

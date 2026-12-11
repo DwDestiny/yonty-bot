@@ -275,6 +275,10 @@ def feishu_multibot_warnings():
             out.append(tasks.tr("status.feishu_owner_open_id_missing", app=app))
         if not br.feishu_app_bot_id(app):
             out.append(tasks.tr("status.feishu_bot_open_id_missing", app=app))
+    for m in tasks.members.live(tasks._me()):
+        app = tasks.members.feishu_app_of(tasks._me(), m)
+        if app and not br.feishu_app_usable(app):
+            out.append(tasks.tr("status.feishu_bound_app_unavailable", member=tasks.members.display(m), app=app))
     return out
 
 
@@ -350,8 +354,10 @@ def member_facts(tk, m, running):
     scope = tasks.tr("members.scope", project=m.get("project"), lead=tasks.tr("members.lead") if M.is_lead(tk, m) else "",
                      lines=tasks.tr("members.lines", lines="、".join(ls[:4])) if ls else "")
     t = running.get(m["name"]); h = M.name_hint(m)
+    app = M.feishu_app_of(tk, m)
     return {"name": M.display(m), "title": (m.get("title") or "").strip(), "intro": (m.get("intro") or m.get("about") or "").strip() or tasks.tr("members.no_intro"),
-            "scope": scope, "now": f"{tasks.ref(t)} {br.short(t['title'], 24)}" if t else tasks.tr("members.idle"), "goal_todo": M.todo_goal(m), "project": m.get("project") or "", "feishu_app": M.feishu_app_of(tk, m),
+            "scope": scope, "now": f"{tasks.ref(t)} {br.short(t['title'], 24)}" if t else tasks.tr("members.idle"), "goal_todo": M.todo_goal(m), "project": m.get("project") or "", "feishu_app": app,
+            "feishu_app_available": bool(app and br.feishu_app_usable(app)),
             "hint": tasks.tr("members.hint_" + h) if h else "", "hint_card": tasks.tr("members.hint_card_" + h) if h else ""}
 
 
@@ -371,7 +377,7 @@ def members_text(facts=None):
     for f in fs:
         if f["project"] != proj: proj = f["project"]; out.append(tasks.tr("members.project_head", project=proj or tasks.tr("members.none_project")))
         out.append(tasks.tr("members.row", name=f["name"], title=tasks.tr("members.title", title=f["title"]) if f["title"] else "",
-                            intro=f["intro"], scope=f["scope"], now=f["now"], goal=tasks.tr("members.goal_todo") if f["goal_todo"] else "", bot=tasks.tr("members.bot", app=f["feishu_app"]) if f.get("feishu_app") else "", hint=f.get("hint") or ""))
+                            intro=f["intro"], scope=f["scope"], now=f["now"], goal=tasks.tr("members.goal_todo") if f["goal_todo"] else "", bot=tasks.tr("members.bot" if f.get("feishu_app_available") else "members.bot_unavailable", app=f["feishu_app"]) if f.get("feishu_app") else "", hint=f.get("hint") or ""))
     return "\n".join(out)
 
 
