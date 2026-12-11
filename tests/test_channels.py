@@ -1134,6 +1134,90 @@ class FeishuGatewayTest(unittest.TestCase):
         finally:
             b.tasks.agents._exe = real_exe
 
+    def gateway_ready_inst(self):
+        """依赖和凭据都齐、可用共享网关的假实例。"""
+        e = Inst(self)
+        state = e.inst / 'state'; state.mkdir(exist_ok=True)
+        (state / 'feishu-credentials.json').write_text(json.dumps({'app_id': 'cli_x', 'app_secret': 'sec_x'}))
+        A.fill_gateway_deps(e.inst)
+        return e
+
+    def test_gateway_unavailable_reason_order_and_credentials_path(self):
+        """gw-cred 第 1 条回归：原因按顺序给第一个；主应用没凭据时给出应在的路径，路径不含凭据内容。"""
+        e = self.gateway_ready_inst(); b = e.b
+        self.assertEqual(('', ''), b.feishu_gateway_unavailable_reason())
+        self.assertTrue(b.feishu_gateway_available())
+
+        (e.inst / 'state' / 'feishu-credentials.json').unlink()
+        key, detail = b.feishu_gateway_unavailable_reason()
+        self.assertEqual('no-credentials', key)
+        self.assertIn('feishu-credentials.json', detail)
+        self.assertNotIn('sec', detail, '细节里不许带凭据')
+        self.assertFalse(b.feishu_gateway_available())
+
+        (e.inst / 'state' / 'feishu-credentials.json').write_text(json.dumps({'app_id': 'cli_x', 'app_secret': 'sec_x'}))
+        victim = e.inst / 'channels' / 'feishu_gateway' / 'node_modules'
+        import shutil as sh
+        renamed = e.inst / 'channels' / 'feishu_gateway' / 'node_modules_away'
+        sh.move(str(victim), str(renamed))
+        self.assertEqual('files', b.feishu_gateway_unavailable_reason()[0], '凭据齐了但依赖不全：先报依赖')
+        sh.move(str(renamed), str(victim))
+
+        b.feishu_gw_fallback = True
+        self.assertEqual('fallback', b.feishu_gateway_unavailable_reason()[0], '急退降级排在依赖和凭据前面')
+        b.feishu_gw_fallback = False
+
+        old_transport = b.feishu_transport
+        b.feishu_transport = lambda: 'lark-cli'
+        try:
+            self.assertEqual('not-gateway', b.feishu_gateway_unavailable_reason()[0])
+        finally:
+            b.feishu_transport = old_transport
+
+    def test_gateway_note_warns_and_tells_owner_once_per_reason(self):
+        """gw-cred 第 2 条回归：配置要 gateway 但没凭据——日志 WARNING 带原因和路径；私聊主人一次，同一原因不重复；明写 lark-cli 什么都不说。"""
+        e = Inst(self); b = e.b
+        state = e.inst / 'state'; state.mkdir(exist_ok=True)
+        A.fill_gateway_deps(e.inst)
+        posts = []
+        old_post = b.owner_post
+        b.owner_post = lambda ch, text, key=None, **kw: posts.append((ch, text, key)) or 'om_x'
+        import logging
+        records = []
+        handler = logging.Handler(); handler.emit = lambda r: records.append(r.getMessage())
+        b.log.addHandler(handler)
+        try:
+            b.feishu_gateway_note_unavailable()
+            self.assertEqual(1, len(posts))
+            self.assertIn('feishu-credentials.json', posts[0][1])
+            self.assertIn('lark-cli', posts[0][1])
+            self.assertEqual('gw-unavailable-no-credentials', posts[0][2], '幂等键带原因')
+            self.assertTrue(any('gateway unavailable' in x and 'feishu-credentials.json' in x for x in records), '日志 WARNING 带原因')
+            b.feishu_gateway_note_unavailable()
+            self.assertEqual(1, len(posts), '同一原因记在实例状态里：重启、升级后再调也不再私聊')
+            self.assertTrue(any('gateway unavailable' in x for x in records[1:]), '不再私聊，日志照写')
+            posts.clear()
+            old_transport = b.feishu_transport
+            b.feishu_transport = lambda: 'lark-cli'
+            try:
+                b.feishu_gateway_note_unavailable()
+                self.assertEqual([], posts, '明写 lark-cli 什么都不说')
+            finally:
+                b.feishu_transport = old_transport
+        finally:
+            b.owner_post = old_post
+            b.log.removeHandler(handler)
+
+    def test_status_shows_gateway_unavailable_reason(self):
+        """gw-cred 第 2 条回归：/status 飞书那块有“共享网关没启用”一行，写清原因和怎么补。"""
+        e = Inst(self); b = e.b
+        state = e.inst / 'state'; state.mkdir(exist_ok=True)
+        A.fill_gateway_deps(e.inst)
+        text = b.status_text(e.ev('/status'))
+        self.assertIn('共享网关没启用', text)
+        self.assertIn('feishu-credentials.json', text)
+        self.assertIn('lark-cli', text)
+
     def test_three_quick_gateway_exits_fall_back_to_lark_cli_and_tell_owner_once(self):
         """一分钟内连续 3 次急退：网关不再重起，换回旧的消息/卡片/菜单接收，主人只收一条说明。"""
         e = Inst(self); b = e.b

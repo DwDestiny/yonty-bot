@@ -486,6 +486,8 @@ def main():
             if interrupted: log.warning("recovered interrupted permission executions: %s", ",".join(x["id"] for x in interrupted))
         except Exception: log.exception("interrupted permission recovery failed")
     channels.start(stopping)   # 各渠道的常驻线程：收事件，和只这个渠道有的功能（飞书的旁听、卡片按钮回调、菜单点击）
+    try: feishu_gateway_note_unavailable()   # 配置要共享网关但用不了：启动就说清原因（日志一行、私聊主人一次），不静默退回 lark-cli
+    except Exception: log.exception("gateway unavailable note failed")
     # 定时检查：长任务的状态和进度回报（任务本身在独立单元里跑，不随本进程退出）、聊天会话快过期时压缩
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
     try: hook_reload()
@@ -514,7 +516,7 @@ def main():
     except Exception: log.exception("workflow watch failed")
     try: startup_check()   # 启动体检：在用的主控、成员的规则文件装不装得下、现在能不能用：不行先告诉主人，不悄悄换智能体
     except Exception: log.exception("rules startup check failed")
-    mode = "+".join(f.__name__.split("_")[0] for f in loops) or "fake"
+    mode = "+".join(f.__name__.removesuffix("_loop") for f in loops) or "fake"   # feishu_task_loop 记成 feishu_task，不和 feishu 重名
     log.info("bridge started: %s v%s (%s)%s", NAME, META.get("version", "?"), mode, " " + tasks.tr("fakeim.log_tag") if FAKE_ON else "")
     save(STARTED_FILE, {"version": META.get("version"), "at": time.time(), "pid": os.getpid()})   # 升级单元靠它判断新服务起来了
     while not stopping.wait(3600): pass

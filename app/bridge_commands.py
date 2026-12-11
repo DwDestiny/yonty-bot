@@ -330,6 +330,9 @@ def status_text(ev):
         gw_node = [r for r in br.feishu_gateway_missing() if r.get("cmd") == "node"]
         if gw_node and fs_cfg.get("gateway_fallback") is not False:
             out.append(tasks.tr("status.gateway_node_missing", missing=upg.deps_text(gw_node)))   # 不进待办，但 /status 不能又是哑巴：node 太旧时主人要知道网关为什么没用上
+        gw_key, gw_detail = br.feishu_gateway_unavailable_reason()
+        if gw_key not in ("", "off", "not-gateway", "no-node") and br.feishu_transport() == "gateway":
+            out.append(tasks.tr("status.gateway_unavailable", reason=tasks.tr(f"gateway.unavailable.{gw_key}", path=gw_detail)))   # 急退降级、依赖不全、主应用没凭据：node 那行管不着的原因在这里说
     except Exception: br.log.exception("gateway node status failed")
     n = tasks.recent_errors(3600)
     out.append(f"最近一小时服务报错 {n} 条，{br.BT}/status log{br.BT} 看原文" if n else "服务正常。")
