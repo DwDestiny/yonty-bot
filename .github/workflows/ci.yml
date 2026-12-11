@@ -103,6 +103,13 @@ jobs:
           }
           # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
           apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
+          # 机器自带的第三方源（packages.microsoft.com）会整个 403，让 apt-get update 退出 100；这里用不到它，先停用。
+          for f in /etc/apt/sources.list.d/*microsoft*; do
+            [ -e "$f" ] || continue
+            case "$f" in *.disabled) continue;; esac
+            echo "停用用不到的第三方源：$f" >&2
+            sudo mv "$f" "$f.disabled"
+          done
           retry_once sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq
           # 镜像偶尔没同步全：update 成功了却查不到包。查不到就等 10 秒重拉索引再查，最多 3 次。
           cand() {
@@ -379,6 +386,13 @@ jobs:
           }
           # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
           apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
+          # 机器自带的第三方源（packages.microsoft.com）会整个 403，让 apt-get update 退出 100；这里用不到它，先停用。
+          for f in /etc/apt/sources.list.d/*microsoft*; do
+            [ -e "$f" ] || continue
+            case "$f" in *.disabled) continue;; esac
+            echo "停用用不到的第三方源：$f" >&2
+            sudo mv "$f" "$f.disabled"
+          done
           retry_once sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq
           # 镜像偶尔没同步全：update 成功了却查不到包。查不到就等 10 秒重拉索引再查，最多 3 次。
           cand() {
