@@ -1632,6 +1632,33 @@ class FeishuGatewayTest(unittest.TestCase):
             b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
             b.CFG.pop('owner_union_id', None)
 
+    def test_owner_lookup_retry_respects_cooldown_but_config_change_retries_now(self):
+        """r7-fix2 第 5 条回归：查询失败 600 秒内不重查；配置指纹变了立即重查。"""
+        e = self.multiapp_inst(); b = e.b
+        for x in b.CHANNELS['feishu']['apps']:
+            if x.get('name') == 'ops': x.pop('owner_open_id', None)
+        calls = []
+        old_running, old_call = b.feishu_gateway_running, b.feishu_gateway_call
+        b.feishu_gateway_running = lambda: True
+        state = {'fail': True}
+        def contact(cmd, timeout=15):
+            calls.append(dict(cmd))
+            if state['fail']: return False, None, 'no contact scope'
+            return True, {'user': {'open_id': 'ou_x', 'union_id': 'on_owner', 'user_id': 'u'}}, ''
+        b.feishu_gateway_call = contact
+        try:
+            self.assertEqual('', b.feishu_owner_open_id('ops'))
+            n = len(calls)
+            state['fail'] = False
+            self.assertEqual('', b.feishu_owner_open_id('ops'))
+            self.assertEqual(n, len(calls), '600 秒内不重查')
+            b.CFG['owner_union_id'] = 'on_owner'   # 配置变了：立即重查
+            b.feishu_owner_open_id('ops')
+            self.assertGreater(len(calls), n, '配置变了立即重查')
+        finally:
+            b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
+            b.CFG.pop('owner_union_id', None)
+
     def test_owner_private_chatting_member_bot_gets_hint_when_unrecognized(self):
         """r7-fix2 第 4 条回归：主人私聊成员机器人但编号查不到时，回一句怎么配的提示；一小时只一句。"""
         e = self.multiapp_inst(); b = e.b
