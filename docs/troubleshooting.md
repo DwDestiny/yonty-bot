@@ -29,6 +29,16 @@
 ## 3. 启用企微但没装 npm
 
 - 看到：scaffold 报“启用了企微，但没找到 npm”，什么都不写（实例没动）。旧版本（实测时的 3.15.1）会抛 `Traceback ... 'npm'`，还留下缺 `rules.md`、服务文件的半成品实例。
+## 飞书共享网关没启用（/status 和私聊说在用 lark-cli）
+
+- 现象：升级 5.5 后日志、`/status` 或主人私聊说“共享网关没启用……现在用 lark-cli”。消息收发照旧，但流式卡片和按钮即时应答没开。
+- 按提示里的原因补：
+  - 没有能用的 node：装 Node 18 以上后重启服务。
+  - 网关文件或依赖不完整：在实例 `channels/feishu_gateway` 里 `npm ci --omit=dev --no-audit --no-fund` 后重启。
+  - 主应用没有可用凭据：早于 setup.py 向导的老实例常见——lark-cli 把 secret 放在它自己的密钥存储里，实例没有 `state/feishu-credentials.json`。在源码目录运行 `python3 scripts/setup.py` 重填飞书 App Secret，或自己写这个文件（内容 `{"app_id": "cli_xxx", "app_secret": "..."}`，权限 600），然后重启服务。
+  - 连续急退降级：看日志里网关的报错，修好重启服务会再试。
+- 不想用共享网关：在 `channels.feishu.transport` 明写 `lark-cli`，服务不再提示。
+
 - 为什么：企微网关要 `npm install` 官方 SDK，没有 Node 就没有 npm。
 - 怎么办：装好 Node 18+ 再重跑；或加 `--no-npm` 先生成，之后在实例目录跑 `npm install --omit=dev --no-audit --no-fund`。`npm install` 本身失败时，scaffold 结尾会打印补装命令，并在“还差 N 样”里列出。旧版留下的半成品，装好 npm 后重跑 scaffold 即可补全（实测用关掉企微的方式验证过）。
 
