@@ -55,7 +55,6 @@ X = os.path.expanduser
 NAME = CFG.get("name", "AI 助手")
 CHANNELS = CFG.get("channels", {})
 FEISHU_ON = CHANNELS.get("feishu", {}).get("enabled", True)
-FEISHU_STREAM_REPLY = (CHANNELS.get("feishu") or {}).get("stream_reply", True)
 CARD_READY = {"at": 0}   # 4.1：卡片回调的接收进程起来了才发卡片，不然发文字（按了没人收）
 MENU_READY = {"at": 0}   # 5.0：菜单事件（application.bot.menu_v6）的接收进程；独立于 CARD_READY，一个退出不清另一个
 MENU_OFF = {"at": 0}     # 5.3.1：菜单事件没在开发者后台订阅，接收进程不再重连（记下的时间；0 是没停）；配置只在启动时读，服务重启才清

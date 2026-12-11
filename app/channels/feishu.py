@@ -283,7 +283,7 @@ class FeishuChannel(Channel):
     def stream_reply(self, msg, in_thread=False):
         """这条消息能不能用 CardKit 流式回复。网关不在、配置关掉、依赖不齐都返回 None，调用方走原路径。"""
         host = self.host
-        enabled = self.cfg.get("stream_reply", getattr(host, "FEISHU_STREAM_REPLY", True))
+        enabled = self.cfg.get("stream_reply", True)
         running = getattr(host, "feishu_gateway_running", None)
         if not enabled or not self.using_gateway() or not (running and running()): return None
         return FeishuCardStream(self, msg, in_thread)
