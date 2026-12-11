@@ -10,7 +10,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -227,18 +227,22 @@ def _session_can_compact(s):
 class AgentTrouble(Exception): pass
 
 
-def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to=None, term_first=False):
+def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to=None, term_first=False, keep=None):
     """跑一轮，读流式输出。返回 (最后一个结果, 还没发出去的话, 退出码, 输出尾巴)。
     一轮里每出一个结果：后面还有后台任务没跑完，就马上交给 on_extra 发出去，不等这一轮结束；
     否则先留着，后面又有动静再发，到结束都没有就作为返回值（已经发过的不再返回）。超时杀掉进程，抛 TimeoutExpired。
     yield_to：结果已经发出、只剩后台任务在跑时，它返回真（同一会话有人发来新消息）就连后台命令一起停掉这一轮，
     最后一个结果里记上 yielded（停掉的后台任务说明），让出会话（#110）。
-    Claude Code 在空回复后会插一句“[Your previous response had no visible output…]”逼模型再说话：这一轮已经跑过 tasks.py quiet 的，逼出来的话不发。"""
+    Claude Code 在空回复后会插一句“[Your previous response had no visible output…]”逼模型再说话：这一轮已经跑过 tasks.py quiet 的，逼出来的话不发。
+    keep：这一轮能常驻时“起进程时的样子”（br.keep_spec）；常驻进程接得下就由它跑这一轮（bridge_keep），读流是同一份（_read_turn）。"""
     env = dict(env); box = env.pop("FCB_BOX", None)   # 这一轮的收件格（tasks.py do），不传给子进程
     yk = env.pop("FCB_YIELD", None)
     if yk and yield_to is None: yield_to = lambda: br.someone_waiting(yk)
     act = getattr(br.TL, "act", None)
     if act and act.get("cancel"): raise br.Cancelled()
+    if keep is not None:
+        out = br.keep_turn(keep, prompt, env, box, yield_to, act, on_extra)
+        if out is not None: return out   # None：这条消息没被接下，下面按一轮一个进程重跑
     br.turn_clock("spawn_at")
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          cwd=cwd or br.WORKDIR, env=env, start_new_session=bool(act))   # 人发的一轮自成进程组，撤回时连子进程一起杀
@@ -263,7 +267,17 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
         try: p.stdin.write(prompt)
         finally: p.stdin.close()
     except OSError: pass
-    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": ""}
+    return br._read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed)
+
+USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+
+
+def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, info=None, max_turns=None, on_init=None):
+    """一轮的读流（stream_claude 和常驻进程 bridge_keep 共用）：进程起好了、登记好了、提示写进去了，读到这一轮的 result；后面还有后台任务就接着读。
+    结束时撤销登记。info 不是 None 时收这一轮主代理的步数、它报的用量（used 合计、lastu 最后一条）和步数有没有用完（maxed）；
+    那时步数由这里数（max_turns）：常驻进程一个进程跑多条消息，CLI 自己的 --max-turns 怎么数靠不住。on_init：见到 init 叫一声（常驻进程记下这时它下面挂着谁）。"""
+    deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": "",
+                 "turns": 0, "used": None, "lastu": None, "maxed": False, "done": False}
     tail = []
     def flush():   # 留着的那句发出去
         h, st["held"] = st["held"], None
@@ -308,6 +322,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                 if o.get("type") == "system" and o.get("subtype") == "init":
                     br.turn_clock("init_at")
                     if feed is None: tasks.note_agent_model("claude", o.get("model"))
+                    if on_init is not None: on_init()
                 if o.get("type") == "rate_limit_event": tasks.quota_note(o.get("rate_limit_info"))
                 elif o.get("type") == "result" and tasks.quota_hit(o):
                     flush(); st["last"] = o   # 报错文字不当回复发
@@ -318,6 +333,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                     if st["mute"]: o, st["mute"] = dict(o, result=""), False   # 说了不回又被命令行逼出来的话：不发
                     flush(); st["held"] = st["last"] = br.with_hooked(o, st["hooked"]); st["said"], st["hooked"] = "", []
                     if st["bg"]: flush(); st["idle"] = True   # 后台还有活：这句先发，不等后台跑完
+                    elif info is not None: st["done"] = True   # 常驻进程：读到这一轮的 result、后面没有后台任务，这一轮就结束了，进程留着等下一条
                 elif br.hook_stop(o):                 # Stop 钩子拦下了收尾：拦下前写的那段就是它要说的话，不能被后面的收尾盖掉
                     if st["said"].strip(): st["hooked"].append(st["said"])
                     st["said"] = ""
@@ -330,12 +346,20 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
                     br.box_expect(box, o)
                     if said: st["said"] = said
                     if st["held"] is not None: flush()   # 又开了一轮：上一个结果不是最后一个
-        rc = p.wait()
+                    if info is not None and not o.get("parent_tool_use_id"):   # 常驻进程的轮在这里数步、算这一轮的用量（bridge_keep）
+                        st["turns"] += 1
+                        u = (o.get("message") or {}).get("usage")
+                        if isinstance(u, dict): st["used"], st["lastu"] = {k: (st["used"] or {}).get(k, 0) + (u.get(k) or 0) for k in USAGE_KEYS}, u
+                        if max_turns and st["turns"] > max_turns:   # 步数用完：杀掉整个进程树，和 CLI 自己到 --max-turns 一样交给调用方收尾
+                            br.kill_tree(p.pid); p.wait(); st["maxed"] = True; break
+            if st["maxed"] or st["done"]: break
+        rc = p.wait() if info is None else (p.poll() or 0)   # 常驻进程这一轮结束了还在：不在这儿等它退出
     finally:
         br.ungrant(p.pid)
         with br.lock: br.inflight -= 1
         if act: act["p"] = None
     if act and act.get("cancel"): raise br.Cancelled()
+    if info is not None: info.update(turns=st["turns"], used=st["used"], lastu=st["lastu"], maxed=st["maxed"])
     h = st["held"]
     last = dict(st["last"], yielded=st["cut"]) if st["cut"] and st["last"] else st["last"]
     return last, (h.get("result") or "") if h else "", rc, "".join(tail) + "".join(err)[-1500:]
@@ -538,6 +562,15 @@ def _run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=N
     return br.run_claude_once(key, s, prompt, owner, private, chat_id, quiet, on_extra, hop, box=box)
 
 
+def chat_stream(cmd, prompt, env, on_extra, keep=None):
+    """主控这一轮交给读流。keep 是“起进程时的样子”（br.keep_spec 给的，能常驻的轮才有）：真的 stream_claude 拿它接着用常驻进程或冷起；
+    换成了假的 stream_claude（测试）不认这个参数，照旧一轮一个进程。"""
+    if keep is None: return br.stream_claude(cmd, prompt, env, on_extra)
+    params = inspect.signature(br.stream_claude).parameters
+    if "keep" in params or any(x.kind == inspect.Parameter.VAR_KEYWORD for x in params.values()): return br.stream_claude(cmd, prompt, env, on_extra, keep=keep)
+    return br.stream_claude(cmd, prompt, env, on_extra)
+
+
 def chat_tier():
     """主人用 /model 给主控定的模型和思考档；没定就不加参数，用 Claude 的默认。这一层换成了别家智能体，Claude 的轮（旁听）用默认。"""
     r = tasks.runtime("ctrl")
@@ -580,14 +613,15 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     env = br.hook_env(owner, private, chat_id, channel)
     env["FCB_SESSION_KEY"] = key   # tasks.py send 用它认出发送方是哪个会话；环境变量不进提示词，不动缓存前缀
     env["FCB_HOP"] = str(hop or 0)  # 这一轮是被第几跳的投递叫起来的：人发的消息是 0，tasks.py send 在它上面加一
-    if br.CHAT_MAX_TURNS: cmd += ["--max-turns", str(br.CHAT_MAX_TURNS)]
     cmd += br.chat_tier()
     if box: env["FCB_BOX"] = box
     with br.lock: cut = s.pop("bg_cut", None)
     if cut: prompt = br.CUT_NOTE.format("；".join(cut)) + prompt
     env["FCB_YIELD"] = key   # 只剩后台任务时给这个会话的新消息让路；stream_claude 取走，不传给子进程（假 stream_claude 的签名不用改）
+    keep = br.keep_spec(key, owner, private, sid, cmd + ["--input-format", "stream-json"], env)   # 常驻进程不靠 CLI 数步：不带 --max-turns
+    if br.CHAT_MAX_TURNS: cmd += ["--max-turns", str(br.CHAT_MAX_TURNS)]
     try:
-        out, text, rc, tail = br.stream_claude(cmd, prompt, env, on_extra)
+        out, text, rc, tail = br.chat_stream(cmd, prompt, env, on_extra, keep)
     except OSError as e:
         br.log.error("claude %s did not start: %s", key, e)
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
@@ -607,6 +641,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     if tasks.quota_hit(out): raise br.QuotaOut()
     if out and out.get("subtype") == "error_max_turns" and not quiet:
         br.log.warning("claude %s hit max turns, asking it to hand off", key)
+        br.keep_close(key)   # 收尾另起进程接着这个会话：同一个会话不许两个进程同时写
         out, text, rc, tail = br.stream_claude(br.base_cmd(stream=True) + br.chat_tier() + ["--max-turns", "4", "--resume", out.get("session_id") or sid],
                                             br.TURNS_NUDGE, env, on_extra)
     if not out or (out.get("is_error") and not out.get("result")):
@@ -748,6 +783,7 @@ def compact_chat(key):
     try:
         if not br._session_can_compact(s): return   # 排队期间换了家、或这家已经不可用：不压，也不报启动错误
         if not tasks.compact_due(s.get("ctx"), s.get("last"), s.get("compacted"), None): return   # 排队期间来过消息、已经不够条件：不压了
+        br.keep_close(key)   # 压缩另起进程接着这个会话：同一个会话不许两个进程同时写；压完下一条冷起 --resume
         with br.amb_lock if key.startswith("amb:") else contextlib.nullcontext():   # 旁听轮不走这个队列，靠这把锁不同时 --resume
             if key.startswith("amb:"):
                 with br.lock: cur = br.sessions.get(key)
@@ -952,12 +988,12 @@ def finish_turn_timing(key):
     }
     span = lambda a, b: max(0, round((t[b] - t[a]) * 1000)) if t.get(a) is not None and t.get(b) is not None else -1
     fine = {"ctx": span("ctx_start_at", "ctx_at"), "init": span("spawn_at", "init_at"), "model": span("init_at" if t.get("init_at") is not None else "spawn_at", "model_at"),
-            "card": span("first_char_at", "first_at")}
+            "card": span("first_char_at", "first_at"), "reuse": 1 if t.get("keep_reuse") else 0}
     t["done"] = True
     with br.lock:
         br.TURN_TIMES.append(row); del br.TURN_TIMES[:-20]
-    br.log.info("turn-ms %s recv_react=%d recv_first=%d agent_send=%d ctx=%d init=%d model=%d card=%d", key, row["react"], row["first"], row["send"],
-                fine["ctx"], fine["init"], fine["model"], fine["card"])
+    br.log.info("turn-ms %s recv_react=%d recv_first=%d agent_send=%d ctx=%d init=%d model=%d card=%d reuse=%d", key, row["react"], row["first"], row["send"],
+                fine["ctx"], fine["init"], fine["model"], fine["card"], fine["reuse"])
 
 
 def turn_timing_line():

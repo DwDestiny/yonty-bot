@@ -264,7 +264,7 @@ class ChannelsTest(unittest.TestCase):
         return ops
 
     def test_feishu_card_stream_pushes_throttled_and_finishes_exact_text(self):
-        e = self.inst()
+        e = self.inst(lambda c: c.update(chat_keepalive_min=0))   # 假程序读到标准输入末尾才开工：不留常驻进程
         b = e.b
         chunks = ['<at user_id="all">所有人</at> 流式结果，', '@同事 看 ', 'https://example.com/' + 'x' * 90]
         final = ''.join(chunks)
@@ -418,7 +418,7 @@ class ChannelsTest(unittest.TestCase):
 
     def test_silent_result_closes_stream_card(self):
         """第 3 条回归：结果按规定不发（[不回] 被剥成空）时，开过的流式卡片也要关掉，不留半截话一直转。"""
-        e = self.inst()
+        e = self.inst(lambda c: c.update(chat_keepalive_min=0))   # 假程序读到标准输入末尾才开工：不留常驻进程
         b = e.b
         chunks = ['半截话先推进卡片']
         (e.bin / 'claude').write_text(self.stream_claude_script('[不回]', chunks), encoding='utf-8')
@@ -522,7 +522,7 @@ class ChannelsTest(unittest.TestCase):
 
     def test_turn_ms_log_splits_context_init_model_and_card(self):
         """turn-ms 日志多四段：取前文、起进程到 init、init 到首个模型事件、首字到卡片可见；真跑一轮、字推进卡片的都量得到。/status 那行不变。"""
-        e = self.inst()
+        e = self.inst(lambda c: c.update(chat_keepalive_min=0))   # 假程序读到标准输入末尾才开工：不留常驻进程
         b = e.b
         chunks = ['先说', '后半句']
         (e.bin / 'claude').write_text(self.stream_claude_script(''.join(chunks), chunks), encoding='utf-8')
@@ -577,7 +577,7 @@ class ChannelsTest(unittest.TestCase):
         b.workers.pop(key, None)
 
     def test_feishu_stream_falls_back_to_normal_reply_without_gateway(self):
-        e = self.inst()
+        e = self.inst(lambda c: c.update(chat_keepalive_min=0))   # 假程序读到标准输入末尾才开工：不留常驻进程
         b = e.b
         final = '没有网关时的一次性回复'
         (e.bin / 'claude').write_text(self.stream_claude_script(final, [final]), encoding='utf-8')

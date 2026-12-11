@@ -750,6 +750,8 @@ def task_tick():
 def _task_tick():
     now = time.time()
     cands = []
+    try: br.keep_sweep(now)
+    except Exception: br.log.exception("keep sweep failed")
     try: br.quota_tick(now)
     except Exception: br.log.exception("quota tick failed")
     try: tasks.stream_sweep_bg()   # 终态日志压缩和过期清理由后台分批做；启动后的老任务也靠这几拍补上，不卡这里

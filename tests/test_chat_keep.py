@@ -1,0 +1,283 @@
+"""主控私聊的常驻进程（app/bridge_keep.py）：同一个会话接着用同一个 claude 进程，读流和一轮一个进程是同一份；
+身份每轮登记、结束撤销；设置、规则、会话变了冷起；上限、闲置、内存、服务停收掉；程序不认流式输入时退回一轮一个进程、不丢消息。
+
+Input:  test_accept_flow.Inst 的临时实例；claude 换成一个认流式输入的假程序（一次读一行用户消息，按轮回 init、text_delta、assistant、result），
+        不连 IM、不调真 Claude。机器可用内存由测试替身给（不看跑测试的机器）
+Output: unittest 结果
+Pos:    tests/ 下按功能放的测试
+"""
+import json
+import os
+import signal
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_accept_flow as A  # noqa: E402
+from bases import InstBase  # noqa: E402
+
+FAKE = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+if '--version' in sys.argv[1:]:
+    print('claude-code 2.1.0'); sys.exit(0)
+state, mode, argv = os.environ['FAKE_STATE'], os.environ.get('FAKE_KEEP_MODE', ''), sys.argv[1:]
+os.makedirs(state, exist_ok=True)
+stream = '--input-format' in argv          # 常驻进程：一次读一行用户消息；不然是一轮一个进程：读到标准输入末尾才有整段提示
+sid = argv[argv.index('--session-id') + 1] if '--session-id' in argv else argv[argv.index('--resume') + 1] if '--resume' in argv else ''
+def say(o): print(json.dumps(o, ensure_ascii=False), flush=True)
+def note(**kw):
+    with open(os.path.join(state, 'keep-turns.jsonl'), 'a') as f: f.write(json.dumps(dict(pid=os.getpid(), argv=argv, sid=sid, **kw), ensure_ascii=False) + '\n')
+n = 0
+for line in sys.stdin if stream else [sys.stdin.read()]:
+    text = json.loads(line)['message']['content'] if stream else line
+    n += 1
+    note(n=n, text=text, env={k: v for k, v in os.environ.items() if k.startswith('FCB')})
+    if os.path.exists(os.path.join(state, 'die-once')):   # 写进去、一个字没说进程就断了（测试放下这个文件、只断一回）
+        os.remove(os.path.join(state, 'die-once')); sys.exit(0)
+    if stream and mode == 'silent' and n == 1: time.sleep(60)   # 收到消息不吭声（不认流式输入的程序就是这个样子）
+    if n == 1: say({'type': 'system', 'subtype': 'init', 'model': 'fake-keep'})
+    if mode == 'child':
+        time.sleep(0.3)   # init 之后这一轮里才起的
+        c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); note(child=c.pid)
+    if mode == 'hang' and n == 1:
+        say({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': '半截'}}}); time.sleep(60)
+    say({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': '回'}}})
+    for i in range(int(os.environ.get('FAKE_KEEP_STEPS', '1'))):
+        say({'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': '好'}], 'usage': {'input_tokens': n, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0, 'output_tokens': 10 * n}}})
+    say({'type': 'result', 'result': '回了', 'is_error': False, 'session_id': sid, 'total_cost_usd': 0.5 * n,
+         'usage': {'input_tokens': 1000 * n, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0, 'output_tokens': 5 * n}})
+'''
+
+EOF_FAKE = r'''#!/usr/bin/env python3
+import json, os, sys
+prompt = sys.stdin.read()
+os.makedirs(os.environ['FAKE_STATE'], exist_ok=True)
+with open(os.path.join(os.environ['FAKE_STATE'], 'keep-turns.jsonl'), 'a') as f: f.write(json.dumps({'pid': os.getpid(), 'argv': sys.argv[1:], 'text': prompt}) + '\n')
+print(json.dumps({'type': 'system', 'subtype': 'init'}), flush=True)
+print(json.dumps({'type': 'result', 'result': '回了', 'is_error': False, 'session_id': 's-eof'}), flush=True)
+'''
+
+
+class ChatKeepTest(InstBase):
+    KEY = 'p2p:oc_p'
+
+    def setUp(self):
+        super().setUp()
+        b = self.b = self.e.b
+        b.stream_claude = self.e.real_stream   # 走真的读流；claude 是下面这个假程序
+        self.program(FAKE)
+        real = b.tasks.res.snapshot
+        self.mem = {'avail': 8 * 1024 * 1024}   # 机器可用内存（kB）：测试替身给，不看跑测试的机器
+        b.tasks.res.snapshot = lambda root=None: dict(real(root), avail=self.mem['avail'])
+        self.old_mode = {k: os.environ.get(k) for k in ('FAKE_KEEP_MODE', 'FAKE_KEEP_STEPS')}
+        self.addCleanup(self.restore); self.addCleanup(b.keep_close_all)
+
+    def restore(self):
+        for k, v in self.old_mode.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+
+    def program(self, text):
+        (self.e.bin / 'claude').write_text(text, encoding='utf-8'); (self.e.bin / 'claude').chmod(0o755)
+
+    def mode(self, **env):
+        for k, v in env.items(): os.environ[k] = v
+
+    def say(self, text, **kw):
+        ev = self.e.ev(text, **kw); self.b.dispatch(ev); self.e.drain(); return ev
+
+    def turns(self):
+        """假程序记下的每一次调用。"""
+        p = self.e.fake_state / 'keep-turns.jsonl'
+        return [json.loads(x) for x in p.read_text(encoding='utf-8').splitlines()] if p.exists() else []
+
+    def replies(self): return [x[2] for x in self.e.sent if x[0] == 'reply']
+
+    @staticmethod
+    def dead(pid):
+        try: os.kill(pid, 0); return False
+        except ProcessLookupError: return True
+
+    def test_owner_private_chat_keeps_one_process_for_the_same_session(self):
+        self.say('第一句'); self.say('第二句')
+        rows = self.turns()
+        self.assertEqual(2, len(self.replies())); self.assertEqual(['第一句', '第二句'], [x['text'].split("外部输入）---\n")[1].split("\n")[0] for x in rows])
+        self.assertEqual(2, len(rows)); self.assertEqual(rows[0]['pid'], rows[1]['pid'], '同一个会话接着用同一个进程')
+        first, second = rows[0]['argv'], rows[1]['argv']
+        self.assertEqual('stream-json', first[first.index('--input-format') + 1], '常驻进程认流式输入')
+        self.assertNotIn('--max-turns', first, '步数不交给 CLI 数，由服务数')
+        self.assertEqual(1, second.count('--input-format'))
+        self.assertEqual(rows[0]['argv'], second, '第二条没有另起进程：记下的还是同一个进程的命令行')
+        self.assertEqual(rows[0]['sid'], rows[1]['sid'])
+        for k in ('FCB_HOP', 'FCB_SESSION_KEY', 'FCB_BOX', 'FCB_YIELD'): self.assertNotIn(k, rows[0]['env'], f'{k} 每轮会变，不进进程的环境变量')
+        self.assertEqual(('1', '1'), (rows[0]['env']['FCB_OWNER'], rows[0]['env']['FCB_PRIVATE']))
+        self.assertNotIn(rows[0]['pid'], self.b.GRANTS, '两轮之间这个进程没有身份')
+        self.assertEqual([self.KEY], list(self.b.KEEPS))
+        self.assertTrue(self.b.KEEPS[self.KEY].alive())
+        with self.assertLogs(self.b.log, level='INFO') as logs: self.say('第三句')
+        line = next(x.getMessage() for x in logs.records if 'turn-ms' in x.getMessage())
+        self.assertTrue(line.endswith('reuse=1'), f'第三条接着用了常驻进程：{line}')
+        self.assertEqual(-1, int(line.split(' init=')[1].split()[0]), '没有起进程，这一段记 -1')
+
+    def test_identity_is_registered_at_turn_start_and_revoked_at_turn_end(self):
+        b, grants, pid_of = self.b, [], {}
+        real = b.grant
+        def grant(pid, info): grants.append((pid, dict(info))); pid_of['p'] = pid; return real(pid, info)
+        b.grant = grant
+        self.say('第一句')
+        self.say('第二句')
+        s = b.sessions[self.KEY]
+        b.run_claude(self.KEY, s, '投递叫起的', True, True, 'oc_p', quiet=True, hop=2)   # 投递叫起的一轮：第几跳是 2，还是同一个进程
+        pid = pid_of['p']
+        self.assertEqual([self.KEY] * 3, [g[1]['key'] for g in grants], '每轮开始都登记到同一个进程号上')
+        self.assertEqual([0, 0, 2], [g[1]['hop'] for g in grants], '第几跳跟着这一轮走')
+        self.assertEqual([pid] * 3, [g[0] for g in grants])
+        self.assertNotIn(pid, b.GRANTS, '一轮结束就撤销')
+        self.assertEqual(2, len(self.replies())); self.assertIn('投递叫起的', self.turns()[-1]['text'])
+
+    def test_turn_cost_comes_from_what_the_model_reported_this_turn(self):
+        """这一轮的用量按这一轮主代理报的算：result 里要是进程里累计的数，也不会把会话的花费记大。"""
+        self.say('第一句'); self.say('第二句')
+        cost = self.b.sessions[self.KEY]['cost']
+        self.assertEqual(2 + 5 * 20, cost, '第二条消息那轮：输入 2、输出 20 折成的当量')
+
+    def test_changed_settings_rules_or_session_start_a_new_process(self):
+        self.say('第一句'); old = self.turns()[0]['pid']
+        (self.e.inst / 'claude-settings.json').write_text('{"model": "changed"}', encoding='utf-8')   # 设置文件变了
+        self.say('第二句')
+        self.assertNotEqual(old, self.turns()[-1]['pid'], '设置变了关掉旧的、冷起'); self.assertTrue(self.dead(old))
+        second = self.turns()[-1]['pid']
+        self.say('/new')   # 会话换新：旧会话的进程收掉
+        self.b.keep_sweep()
+        self.assertTrue(self.dead(second)); self.assertEqual({}, self.b.KEEPS)
+        self.say('第三句')
+        self.assertNotIn(self.turns()[-1]['pid'], (old, second))
+        self.assertEqual(4, len(self.replies())); self.assertIn('第三句', self.turns()[-1]['text'])
+
+    def test_switch_off_or_low_memory_keeps_one_process_per_turn(self):
+        b = self.b
+        b.CHAT_KEEPALIVE_MIN = 0
+        self.say('甲'); self.say('乙')
+        rows = self.turns()
+        self.assertNotEqual(rows[0]['pid'], rows[1]['pid']); self.assertNotIn('--input-format', rows[0]['argv'])
+        self.assertIn('--max-turns', rows[0]['argv'], '一轮一个进程照旧让 CLI 数步')
+        b.CHAT_KEEPALIVE_MIN, b.keep_banned[0] = 15, 0
+        self.mem['avail'] = 1024 * 1024   # 可用内存 1GB
+        self.say('丙')
+        self.assertNotIn('--input-format', self.turns()[-1]['argv'], '内存不足不留常驻进程')
+        self.mem['avail'] = 8 * 1024 * 1024
+        self.say('丁'); pid = self.turns()[-1]['pid']
+        self.assertEqual(1, len(b.KEEPS))
+        self.mem['avail'] = 1024 * 1024
+        b.keep_sweep()
+        self.assertEqual({}, b.KEEPS, '留着以后内存掉到 2GB 以下：巡检收掉'); self.assertTrue(self.dead(pid))
+        self.assertEqual(4, len(self.replies()))
+
+    def test_idle_service_stop_and_close_all_collect_it(self):
+        b = self.b
+        self.say('甲'); pid = self.turns()[0]['pid']
+        b.keep_sweep(time.time() + 14 * 60)
+        self.assertFalse(self.dead(pid), '没到 chat_keepalive_min 不收')
+        b.keep_sweep(time.time() + 15 * 60)
+        self.assertEqual({}, b.KEEPS, '闲置到点收掉，下一条按 --resume 冷起'); self.assertTrue(self.dead(pid))
+        self.say('乙'); pid = self.turns()[-1]['pid']
+        self.assertIn('--resume', self.turns()[-1]['argv'])
+        b.STOPPING.set(); b.keep_sweep()
+        self.assertEqual({}, b.KEEPS, '服务在停：收掉，不留孤儿'); self.assertTrue(self.dead(pid))
+        b.STOPPING.clear()
+        self.say('丙'); pid = self.turns()[-1]['pid']
+        b.keep_close_all()
+        self.assertEqual({}, b.KEEPS); self.assertTrue(self.dead(pid))
+
+    def test_only_the_owner_private_chat_is_kept(self):
+        self.say('群里的', chat='oc_g', chat_type='group'); self.say('同事的', sender=A.MATE)
+        rows = self.turns()
+        self.assertEqual(2, len(rows))
+        self.assertTrue(all('--input-format' not in x['argv'] for x in rows), '群聊、同事私聊照旧一轮一个进程')
+        self.assertNotEqual(rows[0]['pid'], rows[1]['pid']); self.assertEqual({}, self.b.KEEPS)
+
+    def test_at_most_two_processes_and_the_longest_idle_one_goes_first(self):
+        b = self.b
+        b.sessions['p2p:two'] = {'id': 'sess-two', 'started': True, 'last': time.time(), 'ctx_ids': []}
+        b.sessions['p2p:three'] = {'id': 'sess-three', 'started': True, 'last': time.time(), 'ctx_ids': []}
+        self.say('甲'); a = self.turns()[-1]['pid']
+        b.run_claude('p2p:two', b.sessions['p2p:two'], '另一个私聊', True, True, 'two', quiet=True)
+        b.run_claude('p2p:three', b.sessions['p2p:three'], '第三个私聊', True, True, 'three', quiet=True)
+        self.assertEqual({'p2p:two', 'p2p:three'}, set(b.KEEPS), '全实例最多两个：最久没用的那个让位')
+        self.assertTrue(self.dead(a))
+        self.assertIn('--input-format', self.turns()[-1]['argv'], '第三个私聊的轮也是常驻进程')
+        self.assertEqual(3, len(self.turns()), '三个会话各起了一个进程，没有谁的轮被重跑')
+
+    def test_program_that_waits_for_eof_still_gets_every_message_answered(self):
+        """不认流式输入的程序（读到标准输入末尾才开工）：写进消息后一行不吐，就关掉它、这条按一轮一个进程重跑，之后不再等。"""
+        self.program(EOF_FAKE)
+        g = self.b.keep_turn.__globals__
+        old = g['KEEP_HELLO']; g['KEEP_HELLO'] = 0.5
+        try:
+            self.say('甲')
+            self.assertEqual(1, len(self.replies()), '这条消息没丢')
+            self.assertGreater(self.b.keep_banned[0], time.time(), '认出来了：一段时间内不再试常驻')
+            t0 = time.monotonic(); self.say('乙')
+            self.assertLess(time.monotonic() - t0, 0.4, '下一条不再干等')
+            self.assertEqual(2, len(self.replies()))
+            rows = self.turns()
+            self.assertTrue(all('--input-format' not in x['argv'] for x in rows)); self.assertNotEqual(rows[0]['pid'], rows[1]['pid'])
+            self.assertEqual({}, self.b.KEEPS)
+        finally: g['KEEP_HELLO'] = old
+
+    def test_process_dying_while_idle_or_right_after_the_message_costs_only_a_cold_start(self):
+        self.say('甲'); first = self.turns()[0]['pid']
+        os.kill(first, signal.SIGKILL)   # 等的时候死了
+        self.say('乙')
+        self.assertEqual(2, len(self.replies())); second = self.turns()[-1]['pid']
+        self.assertNotEqual(first, second); self.assertIn('--resume', self.turns()[-1]['argv'], '下一条冷起接着原会话')
+        (self.e.fake_state / 'die-once').write_text('x', encoding='utf-8')
+        self.say('丙')   # 写进去、模型没说话进程就断了：这条按没接下重跑
+        self.assertEqual(3, len(self.replies()))
+        last = self.turns()[-2:]
+        self.assertTrue(all('丙' in x['text'] for x in last) and [second, self.turns()[-1]['pid']] == [x['pid'] for x in last], '丙先写进常驻进程（没接下），再按一轮一个进程重跑')
+        self.assertNotEqual(second, self.turns()[-1]['pid'])
+
+    def test_processes_left_under_it_after_a_turn_close_it(self):
+        """一轮跑完它下面还挂着这一轮留下的进程：关掉它，下一条冷起（一轮一个进程时那些进程这时已经没了身份）。"""
+        self.mode(FAKE_KEEP_MODE='child')
+        self.say('甲')
+        row = self.turns()[-1]; self.addCleanup(lambda: os.kill(row['child'], signal.SIGKILL))
+        self.assertTrue(self.dead(row['pid']), '常驻进程关掉了'); self.assertNotIn(row['pid'], self.b.GRANTS, '它留下的进程没了身份')
+        self.assertEqual({}, self.b.KEEPS)
+        self.say('乙')
+        self.assertNotEqual(row['pid'], self.turns()[-1]['pid'])
+
+    def test_turns_are_counted_by_the_service_and_the_handoff_runs_on_its_own_process(self):
+        b = self.b
+        b.CHAT_MAX_TURNS = 2
+        self.mode(FAKE_KEEP_STEPS='3')
+        self.say('甲')
+        rows = self.turns()
+        self.assertEqual(2, len(rows))
+        self.assertNotEqual(rows[0]['pid'], rows[1]['pid'], '步数用完：常驻进程杀掉，收尾另起一个进程接着这个会话')
+        handoff = rows[1]['argv']
+        self.assertEqual(['--max-turns', '4', '--resume'], [handoff[handoff.index('--max-turns')], handoff[handoff.index('--max-turns') + 1], handoff[handoff.index('--resume')]])
+        self.assertNotIn('--input-format', handoff)
+        self.assertIn('dispatch', rows[1]['text'])
+        self.assertTrue(self.dead(rows[0]['pid'])); self.assertEqual({}, b.KEEPS)
+
+    def test_cancel_kills_the_whole_tree_and_the_next_turn_starts_cold(self):
+        b = self.b
+        self.say('甲'); first = self.turns()[0]['pid']
+        self.mode(FAKE_KEEP_MODE='hang')
+        ev = self.e.ev('乙'); b.enqueue(self.KEY, ev)
+        end = time.monotonic() + 5
+        while len(self.turns()) < 2 and time.monotonic() < end: time.sleep(0.02)
+        b.cancel_turn(b.ACTIVE[ev['message_id']])
+        self.e.drain()
+        self.assertTrue(self.dead(first), '中止照旧杀掉整个进程组')
+        self.mode(FAKE_KEEP_MODE='')
+        self.say('丙')
+        self.assertEqual(2, len(self.replies())); self.assertNotEqual(first, self.turns()[-1]['pid'])
+        self.assertEqual([self.KEY], list(b.KEEPS), '下一条冷起的那个留着')
+
+
+if __name__ == '__main__':
+    unittest.main()
