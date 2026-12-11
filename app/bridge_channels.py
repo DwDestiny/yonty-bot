@@ -181,7 +181,7 @@ def feishu_gateway_note_unavailable():
     transport 明写 lark-cli 时什么都不说——那是主人自己选的。"""
     if br.feishu_transport() != "gateway": return
     key, detail = br.feishu_gateway_unavailable_reason()
-    note_file = os.path.join(br.STATE, "feishu-gateway-note.json")   # 已私聊过的原因：重启、升级后同一原因不再私聊；网关恢复后清掉，下次出问题再说
+    note_file = os.path.join(br.STATE, br.channels.FEISHU + "-gateway-note.json")   # 已私聊过的原因：重启、升级后同一原因不再私聊；网关恢复后清掉，下次出问题再说
     if not key:
         if br.load(note_file, {}).get("key"): br.save(note_file, {})
         return
