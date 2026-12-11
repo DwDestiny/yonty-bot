@@ -489,6 +489,20 @@ class ChatKeepTest(InstBase):
         self.assertNotIn('--input-format', self.turns()[-1]['argv'], '同一轮一个进程'); self.assertEqual({}, b.KEEPS)
         self.assertEqual(1, len(self.replies()))
 
+    def test_sweep_does_not_read_memory_when_nothing_is_kept(self):
+        """一个常驻进程都没有：巡检直接返回，不读内存快照（巡检每一拍都叫）。"""
+        b, real = self.b, self.b.tasks.res.snapshot
+        def boom(root=None): raise AssertionError('没有常驻进程也读了内存快照')
+        b.tasks.res.snapshot = boom
+        try: b.keep_sweep()
+        finally: b.tasks.res.snapshot = real
+        self.say('甲'); pid = self.turns()[-1]['pid']; calls = []
+        def counting(root=None): calls.append(1); return dict(real(root), avail=8 * 1024 ** 3)
+        b.tasks.res.snapshot = counting
+        try: b.keep_sweep()
+        finally: b.tasks.res.snapshot = real
+        self.assertEqual([1], calls, '有常驻进程：巡检照旧看内存'); self.assertFalse(self.dead(pid), '够用：不收')
+
     def test_wrong_chat_keepalive_min_does_not_stop_the_service_from_starting(self):
         """chat_keepalive_min 写错（字符串、负数、列表、布尔、nan）：服务照样起，按默认 15 用；
         /status 报一行、启动日志记一条，同别的写错的配置（config_problem_lines）。写得对的照写的用：0 是不留，没写是 15。"""

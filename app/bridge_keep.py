@@ -283,6 +283,7 @@ def keep_sweep(now=None):
     """巡检一拍：进程没了的销掉；闲置到点、会话换新了（/new、换模型、闲置轮换、出错丢了会话）、内存不足、开关关了、服务在停，都收掉。"""
     now = time.time() if now is None else now
     with br.lock: rows, sessions = list(br.KEEPS.items()), dict(br.sessions)
+    if not rows: return   # 一个常驻进程都没有：不读内存快照
     tight = br.CHAT_KEEPALIVE_MIN <= 0 or br.tasks.res.snapshot()["avail"] < KEEP_MIN_FREE
     for key, k in rows:
         s = sessions.get(key) or {}
