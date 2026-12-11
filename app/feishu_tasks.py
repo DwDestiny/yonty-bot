@@ -140,7 +140,7 @@ class FeishuTasks:
     def show(self, guid, rec, ts):
         """私聊里发一行带标题的任务链接，只发一次：这样才进会话侧栏的“任务”（卡片进不去）。进度看侧栏里的任务，不改消息（几分钟后就不让改了）。"""
         if not self.post or not rec.get("own") or rec.get("post"): return
-        chat = next((t["origin"].get("chat_id") for t in ts if self.synced(t.get("origin") or {})), "")
+        chat = next(((t.get("origin") or {}).get("chat_id") for t in ts if self.synced(t.get("origin") or {})), "")
         url = chat and ((self.api("GET", f"/tasks/{guid}").get("task") or {}).get("url") or "")
         if not url: return
         mid = self.post(chat, {"zh_cn": {"title": "", "content": [[{"tag": "text", "text": "任务　"}, {"tag": "a", "text": rec["title"], "href": url}]]}}, guid)
@@ -209,7 +209,7 @@ class FeishuTasks:
                                             "members": [{"id": self.app, "type": "app", "role": "assignee"}, {"id": self.owner, "type": "user", "role": "follower"}]}).get("task") or {}
             if not d.get("guid"): raise RuntimeError("建飞书任务没返回 guid")
             self.st[d["guid"]] = {"at": now, "title": (title + word)[:120], "mids": [], "seen": [], "steps": {}, "keys": [k], "own": True, "closed": True, "hist": ts[-1].get("project") or "", "url": d.get("url"),
-                                  "chat": next((t["origin"].get("chat_id") for t in ts if self.synced(t.get("origin") or {})), "")}; self._save()
+                                  "chat": next(((t.get("origin") or {}).get("chat_id") for t in ts if self.synced(t.get("origin") or {})), "")}; self._save()
             self.api("PATCH", f"/tasks/{d['guid']}", {"task": {"agent_task_status": FINISHED, "agent_task_progress": f"{done}/{len(ts)}"}, "update_fields": ["agent_task_status", "agent_task_progress"]})
             self.put_in_section(d["guid"], self.st[d["guid"]], ts[-1].get("project"), now)
         if n: return self.save(self.lists_path, self.lists)

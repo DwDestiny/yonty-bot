@@ -85,38 +85,99 @@ HOME = None   # bridge 设：主人私聊作为回报去处的 origin（渠道�
 _ORIGIN_TOLD = set()   # 哪件任务的来源缺字段已经记过决策（一个进程里每件只记一次）
 
 
+ORIGIN_KEYS = ("channel", "chat_type", "chat_id", "message_id", "key")
+
+
 def owner_home():
     """主人私聊作为一件任务的回报去处：服务进程里问 bridge 设的 HOME（取法照服务替主人私聊）；命令行进程里没有 bridge，按缺省渠道的私聊。"""
-    return dict(HOME()) if HOME else {"channel": DEFAULT_CHANNEL, "chat_id": "", "chat_type": "p2p"}
+    home = dict(HOME()) if HOME else {"channel": DEFAULT_CHANNEL, "chat_id": "", "chat_type": "p2p"}
+    home.setdefault("message_id", "")
+    home.setdefault("key", "")
+    return home
+
+
+def origin(channel, chat_type, chat_id="", message_id="", key="", **extra):
+    """任务来源（origin）的唯一构造入口：渠道、私聊还是群必填，缺了或类型不对当场报错——
+    来源形状只有一个地方拼，谁随手拼个缺字段的字典，线上就不会隔几天换个键 KeyError。
+    读只经 origin_place；老任务记录缺字段的照旧能读，不迁移。extra 收 thread/thread_id/root_id/feishu_app/via 这类附带键，空值不进。"""
+    if not isinstance(channel, str) or not channel: raise ValueError(tr("origin.make.channel"))
+    if chat_type not in ("p2p", "group"): raise ValueError(tr("origin.make.chat_type"))
+    for k, v in (("chat_id", chat_id), ("message_id", message_id), ("key", key)):
+        if v is not None and not isinstance(v, str): raise ValueError(tr("origin.make.type", field=k))
+    o = {"channel": channel, "chat_type": chat_type, "chat_id": chat_id or "", "message_id": message_id or "", "key": key or ""}
+    for k, v in extra.items():
+        if v not in (None, ""): o[k] = v
+    return o
+
+
+def _origin_full_shape(o):
+    """来源字典的固定形状：五个基本键都在，缺键或值不是字符串的补空串；已经齐全的原件直接给回。"""
+    if all(isinstance(o.get(k), str) for k in ORIGIN_KEYS): return o
+    filled = dict(o)
+    for k in ORIGIN_KEYS:
+        if not isinstance(filled.get(k), str): filled[k] = ""
+    return filled
+
+
+def origin_from(d, task=None):
+    """外面来的数据（事件、老记录、命令行、webhook）拼任务来源：先经 origin_place 补齐（缺什么记一条决策），再进构造入口。
+    chat_type 写了但认不出时按 origin_place 的同一规矩归一；只有代码自己拼错（直接调 origin）才报错。"""
+    f = origin_place(dict(d or {}), task)
+    extra = {k: v for k, v in f.items() if k not in ("channel", "chat_type", "chat_id", "message_id", "key")}
+    return origin(f.get("channel"), f.get("chat_type"), f.get("chat_id"), f.get("message_id"), key=f.get("key") or "", **extra)
 
 
 def origin_place(o, task=None):
     """一条记录的 origin（任务的回报去处）取齐全的渠道、聊天、私聊还是群。读 origin 的地方都从这里取，不抛 KeyError。
     没有可投递的去处（聊天、会话键、可引用的消息都没有）按主人私聊补齐并记一条决策；只记得部分的去处保留着，缺渠道照老规矩补飞书，
-    会话键里写明渠道和私聊还是群的照键补；渠道登记表没装或导不进来时认不出的渠道原样留着，不猜成飞书（_key_parts）。齐全的原样给回，不记。"""
+    会话键里写明渠道和私聊还是群的照键补。渠道登记表在而来源点名的渠道没登记：整个按主人私聊补齐并记一条决策；登记表没装或导不进来时
+    认不出的渠道原样留着，不猜成飞书（_key_parts）。chat_type 写了但不是 p2p/group（含空串）时，会话键看得出的照键，看不出的按 group；
+    完全没写这个键、有聊天号又不是主人私聊的也按 group，别的照缺字段的老规矩。返回的固定形状有 channel、chat_type、chat_id、message_id、key 五个键，缺的补空串；已经齐全的原样给回，不记。"""
     if not isinstance(o, dict): o = {}
     home = owner_home()
     key = o.get("key") or ""
     key_channel, ps = _key_parts(key)
     key_type = {"p2p": "p2p", "grp": "group"}.get(ps[0] if ps else "", "")
+    bad_type = o.get("chat_type") is not None and o.get("chat_type") not in ("p2p", "group")
+    if bad_type: o = dict(o, chat_type="")   # 认不出的词和空串不是没写：其它去处照补，类型最后归成键里的私聊，否则成群
+    registry = _channels()
+    unknown_channel = bool(registry and isinstance(o.get("channel"), str) and o.get("channel") and o.get("channel") not in registry.CHANNELS)
     routed = bool(o.get("chat_id") or key or o.get("message_id"))
     owner_shape = not routed and o.get("channel") == home.get("channel") and o.get("chat_type") == "p2p"
-    if owner_shape and (o.get("chat_id") or not home.get("chat_id")): return o   # 服务替主人私聊的形状：飞书空着也能按主人发
+    if not unknown_channel and owner_shape and (o.get("chat_id") or not home.get("chat_id")): return _origin_full_shape(o)   # 服务替主人私聊的形状：飞书空着也能按主人发
     miss = [k for k in ("channel", "chat_type") if not o.get(k)]
-    if owner_shape:
-        filled, miss = dict(o, chat_id=home["chat_id"]), ["chat_id"]   # 企微私聊的聊天 ID 就是主人 ID，空着发不出去
-    elif not miss and routed: return o
+    how = ""
+    if unknown_channel:
+        filled, how = dict(o, **home), "unknown_channel"   # 哪个渠道对象都不认这个名字：整个按主人私聊投，不猜成飞书
+    elif owner_shape:
+        filled, miss, how = dict(o, chat_id=home["chat_id"]), ["chat_id"], "owner"   # 企微私聊的聊天 ID 就是主人 ID，空着发不出去
     elif not routed:
         filled = dict(o, **home)   # 没有可投递的去处（线上那种只有渠道的）：整个按主人私聊
         if not o.get("chat_id"): miss.append("chat_id")
+        how = "owner"
     else:
         filled = dict(o)
         if not filled.get("channel"): filled["channel"] = key_channel if key else DEFAULT_CHANNEL   # 没写渠道照老规矩是飞书；键带渠道前缀的照键，登记表不在时认不出的那个词原样留着
-        if not filled.get("chat_type"): filled["chat_type"] = key_type or "p2p"
-    mark = ((task or {}).get("id"), tuple(miss))
-    if mark not in _ORIGIN_TOLD:
-        _ORIGIN_TOLD.add(mark)
-        decide(tr("origin.place.decide"), **({"task": ref(task)} if (task or {}).get("id") else {}), why=tr("origin.place.why", fields=tr("misc.join").join(miss)))
+        if not filled.get("chat_type"):   # 键里看不出来：写着聊天号又不是主人私聊的按群，认不出不往宽处猜
+            filled["chat_type"] = key_type or ("group" if o.get("chat_id") and o.get("chat_id") != home.get("chat_id") else "p2p")
+        if not o.get("chat_id") and not key and o.get("message_id"):
+            miss.append("chat_id")   # 只有消息号：能引用回复的渠道回那条消息，不能的转主人私聊
+            how = "message"
+        elif miss: how = "partial"
+    if bad_type: filled["chat_type"] = key_type or "group"   # 私聊等于更大权限：认不出的类型零证据不能往宽处猜
+    filled = _origin_full_shape(filled)
+    if not miss and filled == o: return o   # 已经齐全的原件直接给回：调用方靠对象身份认“没补过”
+    if how == "unknown_channel":
+        mark = ((task or {}).get("id"), o.get("channel"), how)
+        if mark not in _ORIGIN_TOLD:
+            _ORIGIN_TOLD.add(mark)
+            decide(tr("origin.channel_unknown"), **({"task": ref(task)} if (task or {}).get("id") else {}), why=o.get("channel"))
+    elif miss:
+        mark = ((task or {}).get("id"), tuple(miss), how)
+        if mark not in _ORIGIN_TOLD:
+            _ORIGIN_TOLD.add(mark)
+            why = {"owner": "origin.place.why", "message": "origin.place.why_message"}.get(how, "origin.place.why_partial")
+            decide(tr("origin.place.decide"), **({"task": ref(task)} if (task or {}).get("id") else {}), why=tr(why, fields=tr("misc.join").join(miss)))
     return filled
 # 派活时主控按活儿挑模型和思考档；不在名单里的值忽略，走全局默认
 MODELS = [m.lower() for m in T.get("models", ["haiku", "sonnet", "opus"])]
@@ -2766,6 +2827,7 @@ def _agent_choice(fields):
 
 def create(**fields):
     with _no_round():   # 建任务按盘上现在的任务定编号、认“同一件事”：这一轮的快照里没有别的进程刚建的任务，建任务不用它
+        if fields.get("origin"): fields["origin"] = dict(origin_place(fields.get("origin")))   # 建任务的总入口：写了来源的落盘前一律补齐（补，不抛），存进去的都是齐的；空来源是没有去处，读的时候 origin_place 照样按主人私聊补
         _agent_choice(fields)
         if team_lead_task(fields):
             fields.pop("budget", None); fields.pop("budget_why", None); fields.pop("budget_manual", None)

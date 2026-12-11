@@ -286,9 +286,9 @@ def ctl_deps(t, arg, _, who, told):
 
 
 def origin_key(t):
-    o = tasks.origin_place(t["origin"], t)
+    o = tasks.origin_place(t.get("origin"), t)
     if o.get("key"): return o["key"]
-    return br.session_key({"channel": o["channel"], "chat_id": o["chat_id"], "chat_type": o["chat_type"]})
+    return br.session_key(o)   # session_key 只读渠道/聊天/私群三个键，补齐后的来源直接给它
 
 
 def origin_chat(o):
@@ -303,7 +303,7 @@ def origin_chat(o):
 
 def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一节处理：能自己收尾的先办，再对派活人汇报 ---"):
     """briefed：这个会话已经见过任务书（它自己派的，或回报过一次），不再重复贴，省得每次回报都多读一两千字。"""
-    r, o = t["requester"], tasks.origin_place(t["origin"], t)
+    r, o = t["requester"], tasks.origin_place(t.get("origin"), t)
     state = {"done": "完成", "question": "有提问，等回复", "failed": "失败", "lost": "中断（后台进程没了）",
              "overdue": "超时，还在跑，等你处置", "overdue2": "超时，还在跑，上级没处置，等你处置", "blocked": "排队，上游没成", "nudge": "要你处理"}[e["kind"]]
     if e["kind"] in br.OVERDUE:
@@ -350,7 +350,7 @@ def note_briefed(key, tid):
 
 def relay_ev(t):
     """主控这一轮按派活人的身份跑：派活人、会话都按原来的。"""
-    r, o = t["requester"], tasks.origin_place(t["origin"], t)
+    r, o = t["requester"], tasks.origin_place(t.get("origin"), t)
     return {"channel": br.channels.name_in(o), "chat_id": br.origin_chat(o), "chat_type": o["chat_type"], "message_id": o.get("message_id", ""),
             "sender_id": r["id"], "sender_name": r["name"], "thread_id": o.get("thread_id"), "root_id": o.get("root_id")}
 
@@ -467,7 +467,7 @@ def relay_text(t, e, result, rev, idem=None):
             text = br.task_directive(dict(rev, idem=idem) if idem else rev, text)
     text = team.visible(text)
     if text.startswith(br.AMB_SILENT) or not text: return ""
-    r, o = t["requester"], tasks.origin_place(t["origin"], t)
+    r, o = t["requester"], tasks.origin_place(t.get("origin"), t)
     at = (br.mention(o["channel"], r["id"], r["name"]) + " ") if o["chat_type"] != "p2p" else ""
     text = f"{at}{ref} {br.RELAY_HEAD[e['kind']]}：\n{text}"
     if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): text += f"\n{unread}"

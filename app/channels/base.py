@@ -228,16 +228,21 @@ class Channel:
         raise NotImplementedError
 
     def to_origin(self, o, chat, text, key):
-        """往一条记录（任务的 origin）指的会话发一句：有原消息就回它，没有就往会话发（定时任务、触发器），连会话都没有就私聊主人。"""
-        if o.get("message_id"):
-            return self.reply({"channel": self.name, "message_id": o["message_id"], "chat_id": chat}, text, o.get("thread", False), key=key)
+        """往一条记录（任务的 origin）指的会话发一句：渠道能按消息号回、又有原消息就回它，没有就往会话发（定时任务、触发器），连会话都没有就私聊主人。"""
+        if o.get("message_id") and self.caps.quote_by_id:
+            return self.reply({"channel": self.name, "message_id": o.get("message_id", ""), "chat_id": chat}, text, o.get("thread", False), key=key)
         if chat: return self.send(chat, text, key=key)
-        return self.host.owner_post(self.name, text, key)[1]
+        return self.to_owner(text, key)
+
+    def to_owner(self, text, key):
+        """私聊主人。host.owner_post 的 None 是发出去了但没有消息 ID：这里换成 True，免得调用方当没发出去反复重发。"""
+        out = self.host.owner_post(self.name, text, key)[1]
+        return True if out is None else out
 
     def say_origin(self, o, text, key):
         """服务替自己起头的一句收尾（自动更新的回话）：有原消息回在原处，没有就私聊主人。"""
         if not o.get("message_id"): return self.host.owner_dm(self.name, text)
-        return self.host.reply({"channel": self.name, "message_id": o["message_id"]}, text, False, key=key)
+        return self.host.reply({"channel": self.name, "message_id": o.get("message_id", "")}, text, False, key=key)
 
     def thinking_on(self, msg):
         return None
@@ -266,7 +271,7 @@ class Channel:
 
     def _send_text(self, text, to, key=None):
         to = self._question_target(to)
-        if to.get("chat_id"): return self.send(to["chat_id"], text, key=key)
+        if to.get("chat_id"): return self.send(to.get("chat_id", ""), text, key=key)
         if to.get("user_id"): return self.send_user(to["user_id"], text, key=key)
         if self.owner_id: return self.send_user(self.owner_id, text, key=key)
         return False

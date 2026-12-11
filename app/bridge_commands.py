@@ -826,7 +826,7 @@ def project_init_command(ev, text, owner):
     if not name: return tasks.tr("member.names_used_up")
     if M.name_problem(tk, name): return tasks.tr("project_init.bad_name")
     if M.taken(tk, name): return tasks.tr("project_init.name_taken", name=name)
-    origin = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "chat_type": ev.get("chat_type"), "message_id": ev.get("message_id"), "key": br.session_key(ev)}
+    origin = tasks.origin_from({"channel": ev.get("channel"), "chat_type": ev.get("chat_type"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id"), "key": br.session_key(ev)})
     ctx = {"by": br.OWNER_NAME, "project": "", "write": True, "notify": lambda x: None,
            "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": origin}}
     ok, msg = M.command(tk, "member", {"do": "add", "name": name, "repo": repo, "intro": tasks.tr("project_init.intro", project=proj), "objective": tasks.tr("project_init.objective")}, ctx)
@@ -1518,9 +1518,9 @@ def dispatch_one(ev, d, to_owner=None):
                              **({"adhoc": True} if (team.plan_of(ev["proj"], d["plan"]) or {}).get("version") == team.ADHOC else {})}
                             if ev.get("proj") else {}),
                          requester={"channel": ev["channel"], "id": ev["sender_id"], "name": name, "owner": owner, **({"member": bym} if bym else {})},
-                         origin={"channel": ev["channel"], "chat_id": ev["chat_id"], "chat_type": ev["chat_type"],
-                                 "message_id": ev["message_id"], "thread": br.in_topic(ev), "key": br.session_key(ev), "feishu_app": ev.get("feishu_app") or "",
-                                 "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id")}, target=d["target"], base_branch=d.get("base_branch", ""))
+                         origin=dict(tasks.origin_from({"channel": ev.get("channel"), "chat_type": ev.get("chat_type"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id"), "key": br.session_key(ev)}),
+                                     **{k: v for k, v in (("thread", br.in_topic(ev)), ("feishu_app", ev.get("feishu_app")), ("thread_id", ev.get("thread_id")), ("root_id", ev.get("root_id"))) if v}),
+                         target=d["target"], base_branch=d.get("base_branch", ""))
             inherited = tasks.attach_inherit(tasks.load(ev["by_task"]) or {}, ckw) if bym and ev.get("by_task") else []   # 负责人再派活：子任务沿用上级任务记的附件（私聊附件在上级那边已经按来源判过），开工时拷进自己的工作树、写进提示
             if keep := list(dict.fromkeys([f for f in ev.get("files") or [] if f and tasks.attach_allowed(ckw, f)] + inherited)):
                 ckw["attachments"] = keep   # 这一轮消息带的附件记到任务上，开工时拷进工作树；带不带按这件任务自己的来源判，主人私聊里的只给主人私聊发起的
@@ -1575,7 +1575,7 @@ def plan_thing(ev, d, plan=None):
 
 
 def owner_dm_task(t):
-    return tasks.by_owner(t) and tasks.origin_place(t["origin"], t)["chat_type"] == "p2p"
+    return tasks.by_owner(t) and tasks.origin_place(t.get("origin"), t)["chat_type"] == "p2p"
 
 
 def thing_line(t):
@@ -1593,7 +1593,7 @@ def thing_line(t):
 
 
 def task_event_text(t, e):
-    n, k, r, o = tasks.ref(t), e["kind"], t["requester"], tasks.origin_place(t["origin"], t)
+    n, k, r, o = tasks.ref(t), e["kind"], t["requester"], tasks.origin_place(t.get("origin"), t)
     at = (br.mention(o["channel"], r["id"], r["name"]) + " ") if o["chat_type"] != "p2p" else ""
     if k == "start":
         return f"{n} 开工：{t['title']}\n{tasks.model_label(t)}" + (("\n" + tasks.exec_request_text(t)) if tasks.exec_request_text(t) else "")

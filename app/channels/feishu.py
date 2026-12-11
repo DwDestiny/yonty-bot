@@ -209,10 +209,11 @@ class FeishuChannel(Channel):
         return dict(raw, channel=self.name)
 
     def session_key(self, msg):
-        if msg.get("chat_type") == "p2p": return "p2p:" + msg["chat_id"]
+        chat = msg.get("chat_id", "")
+        if msg.get("chat_type") == "p2p": return "p2p:" + chat
         if msg.get("thread_id") and msg.get("root_id"):
-            return "grp:" + msg["chat_id"] + ":" + msg["thread_id"]
-        return "grp:" + msg["chat_id"]
+            return "grp:" + chat + ":" + str(msg.get("thread_id") or "")
+        return "grp:" + chat
 
     def is_owner(self, msg):
         return bool(msg.get("sender_id")) and msg.get("sender_id") == self.owner_id_for_app(msg.get("feishu_app") or "")
@@ -285,7 +286,7 @@ class FeishuChannel(Channel):
         被引用的那条有上限：最多 QUOTED_MAX 个、其中一个不超过 ATTACH_MB MB；超了的、没下到的在 msg["file_notes"] 里写明，不悄悄少。"""
         tr, notes = self.host.tasks.tr, msg.setdefault("file_notes", [])
         files_app = msg.get("feishu_app") or ""
-        q, why = (quoted, "") if quoted is not None else (msg["quoted"], "") if msg.get("quoted") else self._quoted(msg)
+        q, why = (quoted, "") if quoted is not None else (msg.get("quoted"), "") if msg.get("quoted") else self._quoted(msg)
         own, why_own = self.file_refs(msg)
         refs, why_q = self.file_refs(q) if q else ([], "")
         files = list(msg.get("files") or [])
@@ -296,8 +297,9 @@ class FeishuChannel(Channel):
             notes.append(tr("files.quoted_over", n=len(refs), max=self.QUOTED_MAX)); refs = refs[:self.QUOTED_MAX]
         private = msg.get("chat_type") == "p2p" and self.is_owner(msg)   # 主人私聊里的附件和触发消息落在同一个地方：都在 inbox/private/
         limit = self.ATTACH_MB * 1024 * 1024
-        for i, (mid, ref, mine) in enumerate([(msg["message_id"], r, True) for r in own] + [(q["message_id"], r, False) for r in refs]):
-            path, why = self._download(mid, ref, private, i, msg["message_id"], app=files_app)
+        own_mid = msg.get("message_id", "")
+        for i, (mid, ref, mine) in enumerate([(own_mid, r, True) for r in own] + [(q.get("message_id", ""), r, False) for r in refs]):
+            path, why = self._download(mid, ref, private, i, own_mid, app=files_app)
             if not path: notes.append(tr("files.own_failed" if mine else "files.quoted_failed", name=ref[1], why=why)); continue
             size = os.path.getsize(path)
             if not mine and size > limit:
@@ -334,12 +336,14 @@ class FeishuChannel(Channel):
 
     def reply(self, msg, text, in_thread=False, key=None):
         host, text = self.host, self._text(text)
+        mid = msg.get("message_id") or ""
         if msg.get("reply_chat"):   # 5.0：卡片按钮合成的事件没有真消息 ID（card-xxx），回不了“回复”，按聊天 ID 发
             with host.use_feishu_app(msg.get("feishu_app")):
-                return host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", msg["reply_chat"], "--markdown", "-",
-                                        "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]], text)
-        args = ["im", "+messages-reply", "--as", "bot", "--message-id", msg["message_id"], "--markdown", "-",
-                "--idempotency-key", ("fcb-" + (key or "") + msg["message_id"])[:50]]
+                return host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", msg.get("reply_chat", ""), "--markdown", "-",
+                                        "--idempotency-key", ("fcb-" + (key or "") + mid)[:50]], text)
+        if not mid: return False   # 没有原消息号时不能走“回复”接口；往会话发由 to_origin 选 reply_chat
+        args = ["im", "+messages-reply", "--as", "bot", "--message-id", mid, "--markdown", "-",
+                "--idempotency-key", ("fcb-" + (key or "") + mid)[:50]]
         if in_thread: args.append("--reply-in-thread")
         with host.use_feishu_app(msg.get("feishu_app")):
             return host._lark_post(args, text)
@@ -347,8 +351,8 @@ class FeishuChannel(Channel):
     def to_origin(self, o, chat, text, key):
         """任务来源会话：有原消息引用回复它（原消息在话题里就回在话题里）；没有原消息按聊天发，连聊天都没有就私聊主人。"""
         if o.get("message_id"):
-            return self.host.reply({"channel": self.name, "message_id": o["message_id"], "chat_id": chat, "feishu_app": o.get("feishu_app") or ""}, text, o.get("thread", False), key=key)
-        if not chat: return self.host.owner_post(self.name, text, key)[1]
+            return self.host.reply({"channel": self.name, "message_id": o.get("message_id", ""), "chat_id": chat, "feishu_app": o.get("feishu_app") or ""}, text, o.get("thread", False), key=key)
+        if not chat: return self.to_owner(text, key)
         return self.host.reply({"channel": self.name, "message_id": "", "reply_chat": chat, "chat_id": chat, "feishu_app": o.get("feishu_app") or ""}, text, False, key=key)
 
     def send(self, chat_id, text, key=None):
@@ -363,11 +367,11 @@ class FeishuChannel(Channel):
 
     def thinking_on(self, msg):
         with self.host.use_feishu_app(msg.get("feishu_app")):
-            return self.host.react(msg["message_id"])
+            return self.host.react(msg.get("message_id", ""))
 
     def thinking_off(self, msg, handle):
         with self.host.use_feishu_app(msg.get("feishu_app")):
-            return self.host.unreact(msg["message_id"], handle)
+            return self.host.unreact(msg.get("message_id", ""), handle)
 
     def limit(self, text):
         return self.host.no_at_all(text)
@@ -677,7 +681,7 @@ class FeishuChannel(Channel):
         if v.get("back"):
             was = self.host.talk_get(key); self.host.talk_clear(key)
             line = self.host.tasks.tr("talk.back", name=self.host.tasks.members.name_of(self.host.tasks._me(), was)) if was else self.host.tasks.tr("talk.back_none")
-            if ev.get("message_id") and self.cards_on() and self.card_update(ev["message_id"], self.talk_done_card(line)): return
+            if ev.get("message_id") and self.cards_on() and self.card_update(ev.get("message_id", ""), self.talk_done_card(line)): return
             self._say_chat(chat, line)
             return
         name = str(v.get("talk") or "")
@@ -709,7 +713,7 @@ class FeishuChannel(Channel):
         who, chat = ev.get("operator_id") or "", ev.get("chat_id") or ""
         if not isinstance(v, dict) or not who: return
         if ev.get("message_id") and ev.get("callback_token") and getattr(self.host, "FEISHU_CARD_TOKENS", None) is not None:
-            self.host.FEISHU_CARD_TOKENS[ev["message_id"]] = ev["callback_token"]
+            self.host.FEISHU_CARD_TOKENS[ev.get("message_id", "")] = ev["callback_token"]
             while len(self.host.FEISHU_CARD_TOKENS) > 500: self.host.FEISHU_CARD_TOKENS.pop(next(iter(self.host.FEISHU_CARD_TOKENS)))
         ch = self.host.channels.of(ev) if getattr(self.host, "channels", None) is not None else self
         owner_id = ch.owner_id_for_app(ev.get("feishu_app") or "")

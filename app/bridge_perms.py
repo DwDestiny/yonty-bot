@@ -225,7 +225,7 @@ def perm_task_ask(t, name, snap):
 def perm_sched_ask(sc, creator, msg):
     tk = br.tasks._me()
     st, res = P().ask(tk, "同事请求", f"{creator.get('name')} 建了一个定时任务 {sc['ref']}", [msg] + br.sch.scope_text(sc, tk).split("\n")[:15],
-                      {"type": "sched", "ref": sc["ref"]}, subject=sc.get("member") or "", key=f"同事:{(creator.get('origin') or {}).get('channel')}:{creator.get('name')}",
+                      {"type": "sched", "ref": sc["ref"]}, subject=sc.get("member") or "", key=f"同事:{br.tasks.origin_place(creator.get('origin')).get('channel')}:{creator.get('name')}",
                       by=creator.get("name") or "")
     if st == "auto":
         br.sch.command(tk, "approve", sc["ref"], True, _perm_exec=True)

@@ -84,7 +84,7 @@ def watch_fire(w, name, info, body):
         body_t = (f"每次来了要做的：{w['note']}\n" if w.get("note") else "") + wh.event_text(name, info, body)
         if m.get("template") == "协调": mm.fire_coord(tasks._me(), m, body_t, w["ref"])
         else:
-            o = w.get("origin") or {"channel": br.channels.owner_default(), "chat_id": "", "chat_type": "p2p", "message_id": "", "key": ""}
+            o = w.get("origin") or dict(tasks.owner_home(), channel=br.channels.owner_default())   # 缺省形状只有 owner_home 一份，渠道照主人缺省
             t = mm.fire(tasks._me(), m, f"{w['ref']} {name} 事件", body_t, o, session=w.get("session") or "", extra={"idem": idem})
             if not t:   # 开不了工（项目没有主负责人、成员的智能体现在不能用、规则文件装不下……原因在 FireRefusal 里，9.4 第 4 条）：同一条盯着的工作 1 小时内只提醒主人一次
                 if time.time() - br.WATCH_NOLEAD.get(w["ref"], 0) > 3600:
@@ -579,8 +579,7 @@ def schedule_directive(ev, result):
     """建定时任务：命令交来的可以有好几条，老写法的 [定时] 块一条回复一个。"""
     owner, out = br.is_owner(ev), []
     creator = {"owner": owner, "private": owner and ev.get("chat_type") == "p2p", "name": br.sender_name(ev.get("sender_id", "")),
-               "origin": {"channel": br.channels.name_in(ev), "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
-                          "message_id": ev.get("message_id", ""), "key": br.session_key(ev)}}
+               "origin": tasks.origin_from({"channel": br.channels.name_in(ev), "chat_type": ev.get("chat_type"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id"), "key": br.session_key(ev)})}
     for _ in range(20):
         head, f = br.sched_block(result)
         if not f: break
@@ -708,7 +707,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
             held = list(dict.fromkeys(f"给 {s} 的指令" for s, _ in br.split_taskcmds(result) if s)) + ([f"派活“{d1.get('title') or '未命名'}”"] if d1 else [])
             result = "\n".join(b for s, b in br.split_taskcmds(br.directive1(result)[0]) if s is None)
             if br.owner_dm_task(t):   # 服务写的摘要（#77）：停在哪、哪些没转出去，不让主人猜要回什么
-                br.owner_dm(br.channels.name_in(t["origin"]), f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
+                br.owner_dm(br.channels.name_in(t.get("origin")), f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
                          f"没转出去的：{'、'.join(held) or '派活和指令'}。任务现在{tasks.LABEL.get(t['status'], t['status'])}。要接着办，直接说要它做什么。")
         return result
     text = br.relay_followups(t, result, f"{who}（替{t['requester']['name']}）", hop, idem, cli)

@@ -268,7 +268,7 @@ SCHED_VERBS = {"pause": "暂停", "resume": "恢复", "stop": "停掉", "approve
 
 def actor_of(creator):
     """建、改定时任务的那一轮当作谁：主人本人说话的那一轮算主人当面；否则按会话键认是哪条链。"""
-    return {"owner_live": bool(creator.get("owner")), "key": (creator.get("origin") or {}).get("key", "")}
+    return {"owner_live": bool(creator.get("owner")), "key": (creator.get("origin") or {}).get("key", "")}   # 键身份配对按原始值：这条链是不是建它的那个聊天
 
 
 def can_ctl(sc, actor, verb):
@@ -278,7 +278,7 @@ def can_ctl(sc, actor, verb):
     if actor.get("owner_live"): return ""
     key = actor.get("key") or ""
     cr = sc.get("creator") or {}
-    home = (cr.get("origin") or {}).get("key") or ""
+    home = (cr.get("origin") or {}).get("key") or ""   # 同上：身份配对按原始会话键
     if not key or key != home: return f"{sc['ref']} 不是这个聊天建的，只有建它的那个聊天（或主人本人）能动"
     if verb in ("approve", "resume", "replace") and not cr.get("owner"): return f"{sc['ref']} 是同事建的，{SCHED_VERBS.get(verb, '改')}要主人本人来"
     return ""
@@ -314,6 +314,7 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
     key：成员触发器的稳定键；同成员同键在锁里查建/改，outcome 记 changed 和 ref。
     同一个项目里名字不能重（#91：每次想改就再建一个，一个项目攒了 6 个同时开工的日常运营任务）：重名的退回，改它写 替换: 短名#SN，
     内容整份换掉，编号、跑过的次数不变，失败计数清零。made：传个列表进来，建好或改好的那条放进去。"""
+    creator = dict(creator, origin=dict(tk.origin_place(creator.get("origin")))) if creator.get("origin") is not None else creator   # creator.origin 落盘那一刻补齐（补，不抛）
     cfg = tk.CFG
     repo, err = tk.check_repo(f.get("仓库", ""))
     if err: return False, f"定时任务没建：{err}"
@@ -518,7 +519,7 @@ def fire(tk, sc, extra=""):
     r = mm.ref_dest(tk, who, sc.get("to") or "", at=sc.get("created")) if who else {}
     brief = (f"{sc['brief']}\n\n这是定时任务 {sc['ref']}「{sc['name']}」的一次运行（{sc['when']}）。权限只到范围文件为止。"
              f"结果投递给：{shown_to}" + (f"（{r['note']}）" if r.get("note") else "") + "（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。" + f"{pace}{extra}")
-    req = {"channel": (sc["creator"].get("origin") or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "schedule", "name": f"定时任务 {sc['ref']}", "owner": False}
+    req = {"channel": (sc["creator"].get("origin") or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "schedule", "name": f"定时任务 {sc['ref']}", "owner": False}   # 请求者来源指纹按原始记录；模块级函数没有 tk，登记在棘轮
     kw = dict(title=f"{sc['ref']} {sc['title']}"[:80], repo=sc["repo"], brief=brief, role=sc.get("role") or "", model=sc.get("model") or "",
               effort=sc.get("effort") or "", status="approved", requester=req, origin=tk.origin_place(sc["creator"].get("origin")), schedule=sc["ref"],
               scope=sp, scope_kind="task", verify=tk.norm_verify(sc.get("verify")), v2=True, budget=0)   # 3.29 以前存下的记录里可能还是“无”
@@ -526,7 +527,7 @@ def fire(tk, sc, extra=""):
     m = mm.get(tk, sc.get("member")) if sc.get("member") else None
     if m and m.get("status") == "active":   # 4.0：挂在成员身上的定时任务，按成员的身份、Agent、权限跑；会话接着成员的线，或每次新开
         if m.get("template") == "协调": return mm.fire_coord(tk, m, brief, sc["ref"])
-        return mm.fire(tk, m, kw["title"], brief, kw["origin"], schedule=sc["ref"], to=sc.get("to") or "", session=sc.get("session") or "",
+        return mm.fire(tk, m, kw["title"], brief, kw.get("origin"), schedule=sc["ref"], to=sc.get("to") or "", session=sc.get("session") or "",
                        extra={"verify": kw.get("verify") or "", "requester": req, "scope": sp, "scope_kind": "task", "scope_member": m["name"]})
     if not owner_m: return False   # 5.0：项目没有主负责人，也没有升级时建的成员：不开工（_run 记一笔并提醒主人）
     kw["member"] = owner_m["name"]   # 5.0：每个任务都属于一个成员：4.0 升级时按它建的成员，没有就是项目的主负责人（thing 仍是 定时-编号，会话照旧接）

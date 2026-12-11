@@ -186,6 +186,7 @@ def upgrade_local(pid, me, probe=None, conn=None):
 
 def say_origin(o, text, key):
     """回升级请求来的地方，怎么发由那个渠道定：有原消息回原处；自动更新没有原消息，私聊主人。"""
+    o = tasks.origin_place(o)
     return br.channels.of(o).say_origin(o, text, key)
 
 
@@ -703,7 +704,7 @@ def blocked_watch(t, pool):
 
 def in_feishu_task(t):
     """这个任务的开工、进展已经在飞书任务里（会话侧栏看得到）：不再另发消息。同步没开、没权限、出错时照旧发。"""
-    return bool(br.FT and br.FT.covers() and not t.get("schedule") and br.channels.has_ext(t["origin"], "task_sync") and br.owner_dm_task(t))
+    return bool(br.FT and br.FT.covers() and not t.get("schedule") and br.channels.has_ext(t.get("origin"), "task_sync") and br.owner_dm_task(t))
 
 
 def plan_sync(now):
@@ -758,83 +759,88 @@ def _task_tick():
     except Exception: br.log.exception("stream sweep not started")
     paused = tasks.quota_paused()
     for t in tasks.round_tasks():
-        n = t["id"]
-        for e in tasks.events(n, t.get("posted", 0)):
-            idx = t.get("posted", 0)
-            if e.get("quiet"): t = tasks.update(n, _touch=False, posted=idx + 1); continue
-            if t.get("cancelled_from") and e["kind"] in br.RELAY_KINDS:   # 失败后取消了：没处理的回报、催办都不再叫人
-                if (n, idx) in br.relaying: break
-                t = tasks.update(n, _touch=False, posted=idx + 1, relay_pending=None, relay_wait=None); continue
-            if (e["kind"] in br.OVERDUE and not tasks.overdue_open(t)) or (e["kind"] == "blocked" and t["status"] != "approved"):   # 等到处理时已经过去了
-                if (n, idx) in br.relaying: break
-                t = tasks.update(n, posted=idx + 1, relay_wait=None); continue
-            if e["kind"] == "failed" and t["status"] == "failed" and tasks.agent_of(t).name == "claude" and t.get("exec") != "cloud" and tasks.LIMIT_RE.match(e["text"]):   # 升级前开的单元撞了额度报的失败：当成暂停
-                t = tasks.update(n, posted=idx + 1, status="approved", quota_hold=now, quota_turn=(t.get("turn") or 0) + 1, relay_wait=None); continue
-            if br.RELAY_ON and e["kind"] in br.RELAY_KINDS:   # 5.0：完成、提问、失败、催办交给成员的上级（主人原样、成员进收件箱），主控只收抄送；送不到、任务中断才叫醒主控
-                if (n, idx) not in br.relaying and e["kind"] != "lost":
-                    try: said = br.member_say(t, e, idx)
-                    except Exception: br.log.exception("task #%s member say failed", n); said = False
-                    if said: t = tasks.update(n, _touch=False, posted=idx + 1, last_post=now, post_fail=0, relay_pending=None, relay_wait=None); continue
-                if (n, idx) not in br.relaying:
-                    if not t.get("relay_wait"): tasks.update(n, _touch=False, relay_wait=True)   # 回报进后台或等额度：终态任务也留在巡检里，交完才出去
-                    if not paused:
-                        br.relaying.add((n, idx))
-                        br.enqueue(br.origin_key(t), {"relay": True, "task": n, "idx": idx, "event": e})
-                break                                     # 后面的事件等这条处理完
-            if e["kind"] == "notice" and e.get("owner"):   # 要主人亲自办的事（云端会话申请显卡要点同意、用到按需额度）：不管任务的上级是谁，直接私聊主人
-                try: ch, res = br.owner_post(br.channels.owner_default(), br.task_event_text(t, e), f"t{n}e{idx}")
-                except Exception: br.log.exception("task #%s owner notice failed", n); ch, res = "x", False
-                if ch is not None and res is False and t.get("post_fail", 0) < 20: tasks.update(n, post_fail=t.get("post_fail", 0) + 1); break
-                sa = e.get("skillhub_alert") if isinstance(e.get("skillhub_alert"), dict) else None
-                if sa:
-                    if ch is not None and res is not False: tasks.skillhub.mark_alert(tasks._me(), str(sa.get("name") or ""), str(sa.get("sha256") or ""))
-                    else: tasks.skillhub.release_alert_pending(tasks._me(), str(sa.get("name") or ""), str(sa.get("sha256") or ""))
-                t = tasks.update(n, posted=idx + 1, last_post=now, post_fail=0); continue
-            if e["kind"] in ("start", "progress") and (t.get("plan") or br.in_feishu_task(t)):   # 小任务的开工、进展进看板，不逐条刷屏
-                t = tasks.update(n, posted=t.get("posted", 0) + 1); continue
-            if e["kind"] == "progress" and t.get("v2") and tasks.dl.progress_gate(tasks._me(), t, e["text"]) != "send":
-                t = tasks.update(n, posted=t.get("posted", 0) + 1); continue   # 没到间隔留着到点再发，到了条数上限只进记录（7.5）
-            try: ok = br.task_say(t, br.task_event_text(t, e), f"t{n}e{t.get('posted', 0)}")
-            except Exception: br.log.exception("task #%s post failed", n); ok = False
-            fails = 0 if ok else t.get("post_fail", 0) + 1
-            if not ok and fails < 20:   # 没发出去：下一轮重试（幂等键不变，飞书不会重复）
-                tasks.update(n, post_fail=fails); break
-            if not ok: br.log.error("task #%s event %s dropped after 20 tries", n, t.get("posted", 0))
-            if not ok: br.drop_tell_owner(t, e, idx=idx)   # 至少送到一次：丢弃前原样发到主人私聊
-            t = tasks.update(n, posted=t.get("posted", 0) + 1, last_post=now, post_fail=0)   # 发完才记，重启后不丢不重
-        st = t["status"]
-        if st == "pending" and now - t["created"] > br.APPROVAL_S and not t.get("perm"):   # 4.1 起有权限请求的由 perm_tick 管超时
-            t = tasks.update(n, status="expired")
-            br.task_say(t, f"{tasks.ref(t)} 等了 {tasks.T['approval_hours']} 小时没人批，作废了。", f"t{n}x")
-        elif st == "running" and now - (t.get("launched") or now) > 20 and not tasks.alive(t):
-            cur = tasks.load(n)
-            if cur["status"] == "running" and cur.get("launching") and (cur.get("relaunched") or 0) < 2:   # 记了“正在启动”、单元没起来（服务半路重启）：重新排队（#80）
-                tasks.update(n, status="approved", launching=False, relaunched=(cur.get("relaunched") or 0) + 1)
-                tasks.decide("启动中断重排", task=tasks.ref(cur), why="记了正在启动，单元没起来，重新排队")
-            elif cur["status"] == "running":   # 进程没了，也没写结果
-                tasks.charge_killed(n); tasks.update(n, status="lost", launching=False); tasks.event(n, "lost", tasks.lost_text(t))
-                if br.RELAY_ON and not paused:   # 服务自己写下的中断回报同一拍进 relay：不靠下一轮再扫到这件终态任务
-                    evs = tasks.events(n); idx = len(evs) - 1
-                    if idx >= 0 and evs[idx].get("kind") == "lost" and (n, idx) not in br.relaying:
-                        tasks.update(n, _touch=False, relay_wait=True)   # 同拍进后台也记账：撞额度从 relaying 摘掉后，终态任务仍留在巡检里
-                        br.relaying.add((n, idx)); br.enqueue(br.origin_key(t), {"relay": True, "task": n, "idx": idx, "event": evs[idx]})
-        elif st == "running" and t.get("exec") == "cloud" and t.get("cloud"):
-            if now - br.cloud_polled.get(n, 0) > br.CLOUD_POLL_S:   # 查分支头，不花 token
-                br.cloud_polled[n] = now
-                try: tasks.cloud_poll(n)
-                except Exception: br.log.exception("task #%s cloud poll failed", n)
-        elif (st == "running" and t.get("schedule") and t.get("launched") and t.get("exec") != "cloud"
-              and now - (t.get("started") or t["launched"]) > float((br.CFG.get("schedules") or {}).get("max_run_min", 120)) * 60):
-            if tasks.load(n)["status"] == "running":   # 定时任务的一次运行（含续跑，从 started 算）超过 schedules.max_run_min：停掉按失败交回
-                tasks.stop(t); tasks.update(n, status="failed")
-                tasks.event(n, "failed", f"结论：BLOCKED（定时运行超过 schedules.max_run_min "
-                                         f"{(br.CFG.get('schedules') or {}).get('max_run_min', 120)} 分钟，已停）")
-        elif st == "running" and br.STUCK_S and t.get("exec") != "cloud" and not t.get("frozen") and not t.get("gate") and not t.get("turn_over") and now - br.last_activity(t) > br.STUCK_S:
-            if tasks.load(n)["status"] == "running": br.stuck_step(tasks.load(n), now)
-        elif st == "running" and t.get("stuck"): tasks.update(n, _touch=False, stuck=None)   # 又动起来了
-        elif (st == "running" and not t.get("plan") and not br.in_feishu_task(t) and br.channels.has_ext(t["origin"], "heartbeat") and br.HEARTBEAT_S
-              and now - max(t.get("last_post") or 0, t.get("launched") or 0) > br.HEARTBEAT_S):
-            br.task_say(t, br.heartbeat_text(t), f"t{n}h{int(now)}"); tasks.update(n, last_post=now)
+        try:
+            n = t["id"]
+            for e in tasks.events(n, t.get("posted", 0)):
+                idx = t.get("posted", 0)
+                if e.get("quiet"): t = tasks.update(n, _touch=False, posted=idx + 1); continue
+                if t.get("cancelled_from") and e["kind"] in br.RELAY_KINDS:   # 失败后取消了：没处理的回报、催办都不再叫人
+                    if (n, idx) in br.relaying: break
+                    t = tasks.update(n, _touch=False, posted=idx + 1, relay_pending=None, relay_wait=None); continue
+                if (e["kind"] in br.OVERDUE and not tasks.overdue_open(t)) or (e["kind"] == "blocked" and t["status"] != "approved"):   # 等到处理时已经过去了
+                    if (n, idx) in br.relaying: break
+                    t = tasks.update(n, posted=idx + 1, relay_wait=None); continue
+                if e["kind"] == "failed" and t["status"] == "failed" and tasks.agent_of(t).name == "claude" and t.get("exec") != "cloud" and tasks.LIMIT_RE.match(e["text"]):   # 升级前开的单元撞了额度报的失败：当成暂停
+                    t = tasks.update(n, posted=idx + 1, status="approved", quota_hold=now, quota_turn=(t.get("turn") or 0) + 1, relay_wait=None); continue
+                if br.RELAY_ON and e["kind"] in br.RELAY_KINDS:   # 5.0：完成、提问、失败、催办交给成员的上级（主人原样、成员进收件箱），主控只收抄送；送不到、任务中断才叫醒主控
+                    if (n, idx) not in br.relaying and e["kind"] != "lost":
+                        try: said = br.member_say(t, e, idx)
+                        except Exception: br.log.exception("task #%s member say failed", n); said = False
+                        if said: t = tasks.update(n, _touch=False, posted=idx + 1, last_post=now, post_fail=0, relay_pending=None, relay_wait=None); continue
+                    if (n, idx) not in br.relaying:
+                        if not t.get("relay_wait"): tasks.update(n, _touch=False, relay_wait=True)   # 回报进后台或等额度：终态任务也留在巡检里，交完才出去
+                        if not paused:
+                            key = br.origin_key(t)   # 先算会话键：算不出来这一拍报错重试，不能先把事件记进回报中卡死
+                            br.relaying.add((n, idx))
+                            br.enqueue(key, {"relay": True, "task": n, "idx": idx, "event": e})
+                    break                                     # 后面的事件等这条处理完
+                if e["kind"] == "notice" and e.get("owner"):   # 要主人亲自办的事（云端会话申请显卡要点同意、用到按需额度）：不管任务的上级是谁，直接私聊主人
+                    try: ch, res = br.owner_post(br.channels.owner_default(), br.task_event_text(t, e), f"t{n}e{idx}")
+                    except Exception: br.log.exception("task #%s owner notice failed", n); ch, res = "x", False
+                    if ch is not None and res is False and t.get("post_fail", 0) < 20: tasks.update(n, post_fail=t.get("post_fail", 0) + 1); break
+                    sa = e.get("skillhub_alert") if isinstance(e.get("skillhub_alert"), dict) else None
+                    if sa:
+                        if ch is not None and res is not False: tasks.skillhub.mark_alert(tasks._me(), str(sa.get("name") or ""), str(sa.get("sha256") or ""))
+                        else: tasks.skillhub.release_alert_pending(tasks._me(), str(sa.get("name") or ""), str(sa.get("sha256") or ""))
+                    t = tasks.update(n, posted=idx + 1, last_post=now, post_fail=0); continue
+                if e["kind"] in ("start", "progress") and (t.get("plan") or br.in_feishu_task(t)):   # 小任务的开工、进展进看板，不逐条刷屏
+                    t = tasks.update(n, posted=t.get("posted", 0) + 1); continue
+                if e["kind"] == "progress" and t.get("v2") and tasks.dl.progress_gate(tasks._me(), t, e["text"]) != "send":
+                    t = tasks.update(n, posted=t.get("posted", 0) + 1); continue   # 没到间隔留着到点再发，到了条数上限只进记录（7.5）
+                try: ok = br.task_say(t, br.task_event_text(t, e), f"t{n}e{t.get('posted', 0)}")
+                except Exception: br.log.exception("task #%s post failed", n); ok = False
+                fails = 0 if ok else t.get("post_fail", 0) + 1
+                if not ok and fails < 20:   # 没发出去：下一轮重试（幂等键不变，飞书不会重复）
+                    tasks.update(n, post_fail=fails); break
+                if not ok: br.log.error("task #%s event %s dropped after 20 tries", n, t.get("posted", 0))
+                if not ok: br.drop_tell_owner(t, e, idx=idx)   # 至少送到一次：丢弃前原样发到主人私聊
+                t = tasks.update(n, posted=t.get("posted", 0) + 1, last_post=now, post_fail=0)   # 发完才记，重启后不丢不重
+            st = t["status"]
+            if st == "pending" and now - t["created"] > br.APPROVAL_S and not t.get("perm"):   # 4.1 起有权限请求的由 perm_tick 管超时
+                t = tasks.update(n, status="expired")
+                br.task_say(t, f"{tasks.ref(t)} 等了 {tasks.T['approval_hours']} 小时没人批，作废了。", f"t{n}x")
+            elif st == "running" and now - (t.get("launched") or now) > 20 and not tasks.alive(t):
+                cur = tasks.load(n)
+                if cur["status"] == "running" and cur.get("launching") and (cur.get("relaunched") or 0) < 2:   # 记了“正在启动”、单元没起来（服务半路重启）：重新排队（#80）
+                    tasks.update(n, status="approved", launching=False, relaunched=(cur.get("relaunched") or 0) + 1)
+                    tasks.decide("启动中断重排", task=tasks.ref(cur), why="记了正在启动，单元没起来，重新排队")
+                elif cur["status"] == "running":   # 进程没了，也没写结果
+                    tasks.charge_killed(n); tasks.update(n, status="lost", launching=False); tasks.event(n, "lost", tasks.lost_text(t))
+                    if br.RELAY_ON and not paused:   # 服务自己写下的中断回报同一拍进 relay：不靠下一轮再扫到这件终态任务
+                        evs = tasks.events(n); idx = len(evs) - 1
+                        if idx >= 0 and evs[idx].get("kind") == "lost" and (n, idx) not in br.relaying:
+                            tasks.update(n, _touch=False, relay_wait=True)   # 同拍进后台也记账：撞额度从 relaying 摘掉后，终态任务仍留在巡检里
+                            key = br.origin_key(t)   # 同上报进回报中之前先算会话键
+                            br.relaying.add((n, idx)); br.enqueue(key, {"relay": True, "task": n, "idx": idx, "event": evs[idx]})
+            elif st == "running" and t.get("exec") == "cloud" and t.get("cloud"):
+                if now - br.cloud_polled.get(n, 0) > br.CLOUD_POLL_S:   # 查分支头，不花 token
+                    br.cloud_polled[n] = now
+                    try: tasks.cloud_poll(n)
+                    except Exception: br.log.exception("task #%s cloud poll failed", n)
+            elif (st == "running" and t.get("schedule") and t.get("launched") and t.get("exec") != "cloud"
+                  and now - (t.get("started") or t["launched"]) > float((br.CFG.get("schedules") or {}).get("max_run_min", 120)) * 60):
+                if tasks.load(n)["status"] == "running":   # 定时任务的一次运行（含续跑，从 started 算）超过 schedules.max_run_min：停掉按失败交回
+                    tasks.stop(t); tasks.update(n, status="failed")
+                    tasks.event(n, "failed", f"结论：BLOCKED（定时运行超过 schedules.max_run_min "
+                                             f"{(br.CFG.get('schedules') or {}).get('max_run_min', 120)} 分钟，已停）")
+            elif st == "running" and br.STUCK_S and t.get("exec") != "cloud" and not t.get("frozen") and not t.get("gate") and not t.get("turn_over") and now - br.last_activity(t) > br.STUCK_S:
+                if tasks.load(n)["status"] == "running": br.stuck_step(tasks.load(n), now)
+            elif st == "running" and t.get("stuck"): tasks.update(n, _touch=False, stuck=None)   # 又动起来了
+            elif (st == "running" and not t.get("plan") and not br.in_feishu_task(t) and br.channels.has_ext(t.get("origin"), "heartbeat") and br.HEARTBEAT_S
+                  and now - max(t.get("last_post") or 0, t.get("launched") or 0) > br.HEARTBEAT_S):
+                br.task_say(t, br.heartbeat_text(t), f"t{n}h{int(now)}"); tasks.update(n, last_post=now)
+        except Exception:
+            br.log.exception("task #%s tick failed", t.get("id"))
     try: br.plan_sync(now)
     except Exception: br.log.exception("plan sync failed")
     running = sum(1 for t in tasks.round_tasks() if t["status"] == "running" and t.get("exec") != "cloud")   # 云端的不占本机名额
@@ -849,45 +855,51 @@ def _task_tick():
         except Exception: br.log.exception("member compact check failed")
     pool = tasks.round_tasks()   # 排队、等依赖只看未结束和这轮变过的；真放行前再现读一次
     for t in pool:
-        if t.get("compacting") and now - t["compacting"] < 1200: continue   # 正在压缩：压完再开工（超 20 分钟当它没了）
         try:
-            if (t["status"] in ("waiting", "failed") and t.get("exec") != "cloud" and not paused
-                    and tasks.compact_due(t.get("ctx"), t.get("idle_since"), t.get("compacted"), now)):
-                tasks.update(t["id"], compacting=now)
-                try: br.threading.Thread(target=tasks.compact_task, args=(t["id"],), daemon=True).start()
-                except RuntimeError: tasks.update(t["id"], compacting=None); raise
-                continue
-        except Exception: br.log.exception("task #%s compact check failed", t["id"])
-        if t["status"] == "approved" and t.get("exec") != "cloud" and br.upgrading(): continue   # 升级要等本机任务单元都停下：先不开新的
-        if t["status"] == "approved" and paused and tasks.agent_of(t).name == "claude":
-            if t.get("wait_why") != "等额度恢复": tasks.update(t["id"], _touch=False, wait_why="等额度恢复")
-        elif t["status"] == "approved" and t.get("quota_hold") and tasks.alive(t): pass   # 上一轮还没停干净
-        elif t["status"] == "approved" and not tasks.thing_busy(t, pool) and not tasks.member_busy(t, pool):
-            why = team.waits(tasks._me(), t, br.TEAM, pool)
-            if not why: cands.append(t)
-            elif t.get("wait_why") != why: tasks.update(t["id"], _touch=False, wait_why=why)
-            if why and t.get("plan") and not team.held(t.get("project")):
-                try: br.blocked_watch(tasks.load(t["id"]), pool)
-                except Exception: br.log.exception("task #%s blocked check failed", t["id"])
-        if paused: pass   # 上级这时候也跑不了，不催
-        elif t.get("hold") and t["status"] in ("waiting", "approved"):
-            try: br.hold_watch(tasks.load(t["id"]), now)
-            except Exception: br.log.exception("task #%s hold check failed", t["id"])
-        elif t["status"] == "waiting":
-            try: br.wait_watch(t, now)
-            except Exception: br.log.exception("task #%s wait check failed", t["id"])
-        if t.get("schedule") and (t["status"] in ("done", "failed", "lost") or t.get("cancelled_from")) and not t.get("sched_after"):
-            tasks.update(t["id"], _touch=False, sched_after=True)
-            done = [e["text"] for e in tasks.events(t["id"]) if e["kind"] in ("done", "failed")]
-            alert = sch.after_run(tasks._me(), tasks.load(t["id"]), done[-1] if done else "")
-            if alert: br.owner_dm(br.channels.name_in(t["origin"]), alert)
+            if t.get("compacting") and now - t["compacting"] < 1200: continue   # 正在压缩：压完再开工（超 20 分钟当它没了）
+            try:
+                if (t["status"] in ("waiting", "failed") and t.get("exec") != "cloud" and not paused
+                        and tasks.compact_due(t.get("ctx"), t.get("idle_since"), t.get("compacted"), now)):
+                    tasks.update(t["id"], compacting=now)
+                    try: br.threading.Thread(target=tasks.compact_task, args=(t["id"],), daemon=True).start()
+                    except RuntimeError: tasks.update(t["id"], compacting=None); raise
+                    continue
+            except Exception: br.log.exception("task #%s compact check failed", t["id"])
+            if t["status"] == "approved" and t.get("exec") != "cloud" and br.upgrading(): continue   # 升级要等本机任务单元都停下：先不开新的
+            if t["status"] == "approved" and paused and tasks.agent_of(t).name == "claude":
+                if t.get("wait_why") != "等额度恢复": tasks.update(t["id"], _touch=False, wait_why="等额度恢复")
+            elif t["status"] == "approved" and t.get("quota_hold") and tasks.alive(t): pass   # 上一轮还没停干净
+            elif t["status"] == "approved" and not tasks.thing_busy(t, pool) and not tasks.member_busy(t, pool):
+                why = team.waits(tasks._me(), t, br.TEAM, pool)
+                if not why: cands.append(t)
+                elif t.get("wait_why") != why: tasks.update(t["id"], _touch=False, wait_why=why)
+                if why and t.get("plan") and not team.held(t.get("project")):
+                    try: br.blocked_watch(tasks.load(t["id"]), pool)
+                    except Exception: br.log.exception("task #%s blocked check failed", t["id"])
+            if paused: pass   # 上级这时候也跑不了，不催
+            elif t.get("hold") and t["status"] in ("waiting", "approved"):
+                try: br.hold_watch(tasks.load(t["id"]), now)
+                except Exception: br.log.exception("task #%s hold check failed", t["id"])
+            elif t["status"] == "waiting":
+                try: br.wait_watch(t, now)
+                except Exception: br.log.exception("task #%s wait check failed", t["id"])
+            if t.get("schedule") and (t["status"] in ("done", "failed", "lost") or t.get("cancelled_from")) and not t.get("sched_after"):
+                tasks.update(t["id"], _touch=False, sched_after=True)
+                done = [e["text"] for e in tasks.events(t["id"]) if e["kind"] in ("done", "failed")]
+                alert = sch.after_run(tasks._me(), tasks.load(t["id"]), done[-1] if done else "")
+                if alert: br.owner_dm(br.channels.name_in(t.get("origin")), alert)
+        except Exception:
+            br.log.exception("task #%s admission check failed", t.get("id"))
     cands.sort(key=lambda t: not t.get("quota_hold"))   # 额度停下的先接着干
     for t in tasks.admit(cands):   # 按资源放行（方案第 5 节），不再按固定并发数
-        live = tasks.live_tasks()
-        if tasks.thing_busy(tasks.load(t["id"]), live) or tasks.member_busy(tasks.load(t["id"]), live) or team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM, live): continue
-        if t.get("quota_hold"): tasks.update(t["id"], _touch=False, quota_hold=None)
-        br.log.info("task #%s launch turn %s", t["id"], t.get("turn", 0) + 1)
-        tasks.launch(t["id"])
+        try:
+            live = tasks.live_tasks()
+            if tasks.thing_busy(tasks.load(t["id"]), live) or tasks.member_busy(tasks.load(t["id"]), live) or team.waits(tasks._me(), tasks.load(t["id"]), br.TEAM, live): continue
+            if t.get("quota_hold"): tasks.update(t["id"], _touch=False, quota_hold=None)
+            br.log.info("task #%s launch turn %s", t["id"], t.get("turn", 0) + 1)
+            tasks.launch(t["id"])
+        except Exception:
+            br.log.exception("task #%s launch failed", t.get("id"))
     br.v2_tick()
 
 
@@ -932,7 +944,7 @@ def how_to_answer(r, t, channel):
 def origin_gone(r, t):
     """主人自己派的、来源靠原消息回的渠道（飞书）上的任务，发给主人、派活人的，来源消息连着 3 次回不了（撤回了、群没了）：换主人私聊。
     按渠道能力问（quote_by_id），不写渠道名；没配主人私聊就接着试来源。"""
-    och = br.channels.known(t["origin"].get("channel")) if t else None
+    och = br.channels.known((t.get("origin") or {}).get("channel")) if t else None   # 认“原来是不是靠原消息回的渠道”按原始值：没写渠道的老记录不能被 origin_place 补成飞书后改投递去处
     return bool(t and t["requester"].get("owner") and och and och.caps.quote_by_id and r["to"]["to"] in ("主人", "派活人")
                 and (r.get("send_fail") or 0) >= 3 and br.owner_channel(och.name))
 
@@ -973,14 +985,17 @@ def tell_origin(late=False):
     企微的发送结果要等网关回，“已转给主人”放到下一拍开头再说（late）。"""
     tk, dl = tasks._me(), tasks.dl
     for r in dl.load(tk):
-        m = r.get("tell")
-        t = tasks.load(r["from"]["task"]) if m and r["from"].get("task") else None
-        if not t or (m.get("wait") and not late): continue
-        try: ok = br.task_say(t, m["text"], f"dl{r['id']}t{r.get('send_fail') or 0}") is not False
-        except Exception: br.log.exception("notice of delivery %s failed", r["id"]); ok = False
-        n = (m.get("fail") or 0) + 1
-        if not ok and n >= 20: tasks.decide("没发出去", sender=r["from"]["ref"], why="给派活人会话的一句话 20 次都没发出去，不再发")
-        dl.update(tk, r["id"], tell=None if ok or n >= 20 else dict(m, fail=n))
+        try:
+            m = r.get("tell")
+            t = tasks.load(r["from"]["task"]) if m and r["from"].get("task") else None
+            if not t or (m.get("wait") and not late): continue
+            try: ok = br.task_say(t, m["text"], f"dl{r['id']}t{r.get('send_fail') or 0}") is not False
+            except Exception: br.log.exception("notice of delivery %s failed", r["id"]); ok = False
+            n = (m.get("fail") or 0) + 1
+            if not ok and n >= 20: tasks.decide("没发出去", sender=r["from"]["ref"], why="给派活人会话的一句话 20 次都没发出去，不再发")
+            dl.update(tk, r["id"], tell=None if ok or n >= 20 else dict(m, fail=n))
+        except Exception:
+            br.log.exception("notice of delivery %s failed", r.get("id") if isinstance(r, dict) else "?")
 
 
 def wecom_sent(raw):
@@ -1011,35 +1026,38 @@ def _delivery_tick():
         try: tasks.marks_drain(t["id"], t)
         except Exception: br.log.exception("marks of task #%s failed", t["id"])
     for tid, text in dl.progress_due(tk, now):   # 进展留着的那条到点了
-        t = tasks.load(tid)
-        if t:
-            try: br.task_say(t, br.task_event_text(t, {"kind": "progress", "text": text}), f"pg{tid}_{int(now)}")
-            except Exception: br.log.exception("held progress for task #%s failed", tid)
+        try:
+            t = tasks.load(tid)
+            if t: br.task_say(t, br.task_event_text(t, {"kind": "progress", "text": text}), f"pg{tid}_{int(now)}")
+        except Exception: br.log.exception("held progress for task #%s failed", tid)
     br.tell_origin(True)
     dl.close_ended(tk)
     dl.release(tk)
     groups, handled = {}, set()
     for r in dl.load(tk):
-        if r["status"] == "handing" and r["id"] not in br.DL_INFLIGHT:   # 交给会话后服务重启了或那一轮出错：重新送，最多 3 次
-            n = (r.get("retried") or 0) + 1
-            if n > 3:
-                dl.update(tk, r["id"], status="dropped"); tasks.decide("投递放弃", sender=r["from"].get("ref"), why="交给会话 3 次都没处理完")
-                continue
-            dl.update(tk, r["id"], status="new", retried=n); r = dict(r, status="new", retried=n)
-        if r["status"] != "new" or r.get("send_at", 0) > now or r["id"] in handled: continue
-        if r.get("direct") and dl.signed(r): handled |= br.direct_out(r, now); continue   # 5.0：成员的话原样直达，不合并、不限额、不改投
-        to, fr = r["to"]["to"], r["from"]
-        t = tasks.load(fr.get("task") or r.get("about")) if (fr.get("task") or r.get("about")) else None
-        if to in ("主人", "派活人", "聊天"):
-            if r["kind"] == "进展" and t:
-                v = dl.progress_gate(tk, t, r["text"], now)
-                if v != "send": dl.update(tk, r["id"], status="held" if v == "hold" else "dropped"); continue
-            dest = "p2p:" + br.OWNER_OPEN_ID if br.owner_only(r, t) else dl.origin_key(t, tasks)
-            if r.get("need"): groups[("one", r["id"])] = [r]; continue   # 要回复的不合并：每条有自己的编号和引用回复
-            groups.setdefault(("chat", fr["ref"], to, dest), []).append(r)
-        elif to == "主控":
-            k = fr.get("key") or ("p2p:" + br.OWNER_OPEN_ID)
-            groups.setdefault(("sess", fr["ref"], k), []).append(r)
+        try:
+            if r["status"] == "handing" and r["id"] not in br.DL_INFLIGHT:   # 交给会话后服务重启了或那一轮出错：重新送，最多 3 次
+                n = (r.get("retried") or 0) + 1
+                if n > 3:
+                    dl.update(tk, r["id"], status="dropped"); tasks.decide("投递放弃", sender=r["from"].get("ref"), why="交给会话 3 次都没处理完")
+                    continue
+                dl.update(tk, r["id"], status="new", retried=n); r = dict(r, status="new", retried=n)
+            if r["status"] != "new" or r.get("send_at", 0) > now or r["id"] in handled: continue
+            if r.get("direct") and dl.signed(r): handled |= br.direct_out(r, now); continue   # 5.0：成员的话原样直达，不合并、不限额、不改投
+            to, fr = r["to"]["to"], r["from"]
+            t = tasks.load(fr.get("task") or r.get("about")) if (fr.get("task") or r.get("about")) else None
+            if to in ("主人", "派活人", "聊天"):
+                if r["kind"] == "进展" and t:
+                    v = dl.progress_gate(tk, t, r["text"], now)
+                    if v != "send": dl.update(tk, r["id"], status="held" if v == "hold" else "dropped"); continue
+                dest = "p2p:" + br.OWNER_OPEN_ID if br.owner_only(r, t) else dl.origin_key(t, tasks)
+                if r.get("need"): groups[("one", r["id"])] = [r]; continue   # 要回复的不合并：每条有自己的编号和引用回复
+                groups.setdefault(("chat", fr["ref"], to, dest), []).append(r)
+            elif to == "主控":
+                k = fr.get("key") or ("p2p:" + br.OWNER_OPEN_ID)
+                groups.setdefault(("sess", fr["ref"], k), []).append(r)
+        except Exception:
+            br.log.exception("delivery %s prepare failed", r.get("id") if isinstance(r, dict) else "?")
     st = dl.limits(tk)
     for g, rs in groups.items():
         r, fr = rs[0], rs[0]["from"]
@@ -1064,7 +1082,7 @@ def _delivery_tick():
                         for x in rs: dl.digest_add(tk, x); dl.update(tk, x["id"], status="digest")
                     continue
                 dm, tries = br.owner_only(r, t), (r.get("send_fail") or 0) - (3 if br.origin_gone(r, t) else 0)   # 换私聊的从头轮渠道
-                ch = br.owner_channel(br.channels.name_in(t and t["origin"]), tries) if dm else tasks.origin_place(t["origin"], t)["channel"]
+                ch = br.owner_channel(br.channels.name_in(t and t.get("origin")), tries) if dm else tasks.origin_place(t.get("origin"), t)["channel"]
                 by = br.asked_by(t) if dm and t else ""   # 主人在自己私聊里看到的：写明哪个任务、谁派的
                 if len(rs) == 1: text = f"{dl.head(r)} {by}{r['text']}"
                 else:
@@ -1075,7 +1093,7 @@ def _delivery_tick():
                 text += br.how_to_answer(r, t, ch)
                 key = f"dl{r['id']}-{int(r['ts'])}"   # 发出去的引用和记的 sent_key 是同一个：企微网关报没发出去时按它认
                 br.BOUNCED.discard(key)
-                if dm: out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, tries, app=app)[1]
+                if dm: out = br.owner_post(br.channels.name_in(t and t.get("origin")), text, key, tries, app=app)[1]
                 else: out = br.task_say(t, text, key)
                 if out is False: br.not_sent(rs, now, "没配主人的私聊" if dm and not ch else "发不出去", over=dm and not ch); continue
                 if to_owner: dl.owner_sent(tk, now)
@@ -1120,7 +1138,7 @@ def direct_out(r, now):
     key = f"dl{r['id']}-{int(r['ts'])}"
     try:
         app = tasks.members.feishu_app_of(tasks._me(), name)
-        out = br.owner_post(br.channels.name_in(t and t["origin"]), text, key, r.get("send_fail") or 0, app=app)[1] if dm else br.task_say(t, text, key)
+        out = br.owner_post(br.channels.name_in(t and t.get("origin")), text, key, r.get("send_fail") or 0, app=app)[1] if dm else br.task_say(t, text, key)
     except Exception: br.log.exception("direct %s failed", r["id"]); out = False
     if out is False: br.not_sent([r], now, "发不出去"); return {r["id"]}
     if isinstance(out, str): br.post_note(out, r["id"])
@@ -1292,4 +1310,4 @@ def freeze_tick():
     for act, t, why in tasks.freeze_tick():
         msg = {"冻结": f"内存紧，冻结了 {tasks.ref(t)}（{t['title'][:30]}）：{why}。缓过来自动解冻。",
                "停掉": f"{tasks.ref(t)}（{t['title'][:30]}）{why}，按中断交回。"}.get(act, f"解冻了 {tasks.ref(t)}（{t['title'][:30]}）：{why}。")
-        br.owner_dm(br.channels.name_in(t["origin"]), msg)
+        br.owner_dm(br.channels.name_in(t.get("origin")), msg)

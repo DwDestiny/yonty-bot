@@ -98,3 +98,5 @@ test_setup_wizard 3 15
 test_acc_setup_wizard 47 22
 # test_scenario_day（场景回放，13 条，每条一个临时实例、真 bwrap）取自 2026-12-09 本机单跑：机器空时 64 秒 12 条，有别的测试在跑时 100 秒 13 条，取大的。
 test_scenario_day 100 13
+# test_acc_origin_legacy 取自 2026-12-11 本机单跑（不足 1 秒按 1 秒记）。
+test_acc_origin_legacy 6 1

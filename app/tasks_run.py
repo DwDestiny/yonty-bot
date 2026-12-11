@@ -681,7 +681,7 @@ def first_prompt(t, base, forked=False):
         rec = tk.record_text(t)
         team = (f"\n你是 {proj.rsplit('-', 1)[0]} 上“{thing}”这件事的负责人。下面是这件事的档案（以前的你留下的；和代码对不上时以代码为准，并在交接里改正）：\n{rec}\n"
                 if rec else f"\n你是 {proj.rsplit('-', 1)[0]} 上“{thing}”这件事的负责人，这是它的第一个任务。\n")
-    org = tk.origin_place(t["origin"], t)
+    org = tk.origin_place(t.get("origin"), t)
     src = ("私聊" if org["chat_type"] == "p2p" else "群聊") + "（" + tk.CH_LABEL.get(org["channel"], "") + "）"
     ok = f"，{tk.OWNER_NAME}已批准" if not who.get("owner") else ""
     tips = "".join(f"- {x}\n" for x in tk.agent_of(t).tips())   # 这个 Agent 才有的工具和拦截（Claude 三句，别家没有）
