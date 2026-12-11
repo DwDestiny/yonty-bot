@@ -1194,8 +1194,8 @@ class FeishuGatewayTest(unittest.TestCase):
             self.assertEqual('gw-unavailable-no-credentials', posts[0][2], '幂等键带原因')
             self.assertTrue(any('gateway unavailable' in x and 'feishu-credentials.json' in x for x in records), '日志 WARNING 带原因')
             b.feishu_gateway_note_unavailable()
-            self.assertEqual(2, len(posts), '幂等键去重靠投递键：这里只核调用键不变，不核再次调用被吞')   # 键相同，飞书侧去重；调用照发
-            self.assertEqual(posts[0][2], posts[1][2])
+            self.assertEqual(1, len(posts), '同一原因记在实例状态里：重启、升级后再调也不再私聊')
+            self.assertTrue(any('gateway unavailable' in x for x in records[1:]), '不再私聊，日志照写')
             posts.clear()
             old_transport = b.feishu_transport
             b.feishu_transport = lambda: 'lark-cli'

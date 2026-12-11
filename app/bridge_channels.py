@@ -181,9 +181,15 @@ def feishu_gateway_note_unavailable():
     transport 明写 lark-cli 时什么都不说——那是主人自己选的。"""
     if br.feishu_transport() != "gateway": return
     key, detail = br.feishu_gateway_unavailable_reason()
-    if not key or key in ("off", "not-gateway"): return
+    note_file = os.path.join(br.STATE, "feishu-gateway-note.json")   # 已私聊过的原因：重启、升级后同一原因不再私聊；网关恢复后清掉，下次出问题再说
+    if not key:
+        if br.load(note_file, {}).get("key"): br.save(note_file, {})
+        return
+    if key in ("off", "not-gateway"): return
     reason = tasks.tr(f"gateway.unavailable.{key}", path=detail)
     br.log.warning("%s gateway unavailable, using lark-cli: %s", br.channels.FEISHU, reason)
+    if br.load(note_file, {}).get("key") == key: return
+    br.save(note_file, {"key": key, "at": time.time()})
     err = None
     try: br.owner_post(br.channels.owner_default(), tasks.tr("gateway.unavailable_dm", reason=reason), key=f"gw-unavailable-{key}")
     except Exception as e: err = e

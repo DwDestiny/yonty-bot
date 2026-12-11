@@ -12,9 +12,11 @@
 
 ## [未发布]
 
+## [5.5.1] - 2026-12-11 **需要人工步骤**
+
 ### 修复
 - 配置要用飞书共享网关但用不了时（没有 Node 18+、依赖或凭据不齐、连续急退），不再静默退回 `lark-cli`：启动日志写一行 WARNING、`/status` 多一行、同一原因私聊主人一次，都说清原因和怎么补。早于 setup.py 向导的老实例升 5.5 后缺主应用凭据文件 `state/feishu-credentials.json` 的情形，按提示在源码目录运行 `python3 scripts/setup.py` 重填飞书 App Secret 或自己写该文件即可；`channels.feishu.transport` 明写 `lark-cli` 时不提示。
-
+- 启动日志里的渠道清单不再把飞书写两遍（飞书任务同步线程记成 `feishu_task`）。
 
 ## [5.5.0] - 2026-12-11 **需要人工步骤**
 
