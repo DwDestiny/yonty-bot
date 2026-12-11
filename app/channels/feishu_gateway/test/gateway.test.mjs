@@ -510,6 +510,7 @@ test('撤回事件标 deleted：取前文跳过，接口路径对照', { timeout
   });
   await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
   await fake.waitConnected(alpha.app_id);
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 5000, 'ws_ready');
 
   for (let i = 1; i <= 3; i += 1) {
     fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
@@ -536,4 +537,42 @@ test('撤回事件标 deleted：取前文跳过，接口路径对照', { timeout
   const ids = hist.data.items.map((x) => x.message_id);
   assert.deepEqual(ids.sort(), ['om_r_1', 'om_r_3'], '撤回的那条不进前文');
   assert.equal(hist.data.items.some((x) => x.deleted), false);
+});
+
+test('群聊内存判不完整：memory_only 回落，私聊照旧完整', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + 'a'.repeat(16)), app_secret: 'sec_alpha' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 5000, 'ws_ready');
+
+  for (const [chat, chatType, tag] of [['oc_grp', 'group', 'g'], ['oc_p2p', 'p2p', 'p']]) {
+    for (let i = 1; i <= 3; i += 1) {
+      fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+        sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+        message: {
+          message_id: `om_${tag}_${i}`,
+          chat_id: chat,
+          chat_type: chatType,
+          message_type: 'text',
+          content: JSON.stringify({ text: `${tag}${i}` }),
+          create_time: String(1700000000000 + i),
+        },
+      }, alpha.app_id, `evt_${tag}_${i}`));
+    }
+  }
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_p_3');
+
+  gw.send({ id: 'hg', op: 'history', app: 'alpha', chat_id: 'oc_grp', n: 3, memory_only: true });
+  const grp = await gw.result('hg');
+  assert.equal(grp.data.complete, false, '群聊条数凑够也不算完整：read_as=user 要回落用户身份接口');
+  gw.send({ id: 'hp', op: 'history', app: 'alpha', chat_id: 'oc_p2p', n: 3, memory_only: true });
+  const p2p = await gw.result('hp');
+  assert.equal(p2p.data.complete, true, '私聊内存照旧完整');
 });

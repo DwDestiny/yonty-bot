@@ -486,7 +486,10 @@ async function history(app, cmd) {
   const local = memoryHistory(app.name, cmd.thread_id || cmd.chat_id);
   // 完整按覆盖行数算（撤回的那行也算见证过），行内的 deleted 在切片后剔除：撤回的不再进前文
   const slice = local.slice(-n).filter((x) => !x.deleted);
-  if (cmd.memory_only) return { source: 'memory', items: slice.reverse(), complete: local.length >= n };
+  // 群聊内存永远不算完整：机器人没开“读取群内所有消息”时群里只收得到 @ 它的，
+  // 条数凑够也不等于用户视角的全部；判完整只认私聊，同时消掉机器人视角和主人视角的差
+  const groupish = local.some((x) => x.chat_type && x.chat_type !== 'p2p');
+  if (cmd.memory_only) return { source: 'memory', items: slice.reverse(), complete: !groupish && local.length >= n };
   if (local.length >= n) return { source: 'memory', items: slice.reverse() };
   const containerType = cmd.thread_id ? 'thread' : 'chat';
   const containerId = cmd.thread_id || cmd.chat_id;
