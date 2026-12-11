@@ -370,7 +370,9 @@ class FeishuTasks:
         if full is not None:
             keys = {self.key(t) for t in tasks}
             for rec in self.st.values():
-                if not rec.get("skipped") and not rec.get("closed"): keys.update(rec.get("keys") or [])
+                open_ = not rec.get("closed") and now - rec.get("at", 0) <= 30 * 86400
+                unfilled = rec.get("own") and rec.get("closed") and not (rec.get("filled") and (not rec.get("user_closed") or rec["filled"] == "1"))   # refill 还要补字段的
+                if not rec.get("skipped") and (open_ or unfilled): keys.update(rec.get("keys") or [])
             have, extra = {t["id"] for t in tasks}, []
             for k in keys:
                 for t in full(k) or []:

@@ -667,6 +667,21 @@ class FeishuTaskTest(unittest.TestCase):
             tick([], full=lambda k: full_pool + [dict(live, status='done')])
         self.assertEqual(writes2, len(self.sent('/tasks/g')), '已收尾的方案重启后不再写')
 
+    def test_single_task_closes_after_leaving_the_round_pool(self):
+        """5.5.2：不在方案里的单个任务做完，等后续的几分钟里已经不在这一轮的池里了，照样收尾成“执行完成”，不变成“正在处理”。"""
+        def tick(ts, full):
+            self.f.next = 0
+            self.f.tick(ts, lambda t: t['status'], lambda t: f"p#{t['id']}", lambda t: '结论', lambda t: False, lambda t: True, lambda t: (t['title'], ''), full=full)
+        t = {'id': 1, 'status': 'running', 'turn': 1, 'title': 't', 'project': 'a', 'origin': {'channel': 'feishu', 'chat_id': 'oc1'}, 'updated': time.time()}
+        tick([t], lambda k: [])
+        fresh = dict(t, status='done')
+        tick([fresh], lambda k: [])
+        rec = next(iter(self.f.st.values()))
+        self.assertFalse(rec.get('closed'), '刚做完先等后续')
+        old = dict(fresh, updated=time.time() - 3600)
+        tick([], lambda k: [old] if k == '#1' else [])
+        self.assertEqual(4, rec['want'][0]); self.assertTrue(rec.get('closed'))
+
     def test_own_result_not_commented(self):
         t = {'id': 1, 'status': 'running', 'turn': 1, 'title': 't', 'project': 'a', 'plan': 'A', 'origin': {'channel': 'feishu', 'chat_id': 'oc1'}, 'updated': 1}
         self.tick([t]); self.tick([dict(t, status='done')])

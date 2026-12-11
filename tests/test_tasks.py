@@ -463,6 +463,26 @@ class IdleLoopReadTest(ProductThreadsCase):
         b.FT = ft
         return e
 
+    def test_feishu_sync_still_reaches_ended_tasks(self):
+        """5.5.2：稳态里结束的活不进这一轮的池，飞书任务同步要汇总时仍从索引取得到：方案的整组、单个任务；“还有没派的活”也按整组判。"""
+        e = self.world(10); b, t = e.b, e.t
+        got = []
+        class FT:
+            def tick(self, pool, *a, **kw): got.append((pool, a, kw))
+        b.FT = FT()
+        for _ in range(3):
+            with t.snapshot('ftask'): b.ftask_tick()
+        pool, a, kw = got[-1]
+        self.assertNotIn(10, [x['id'] for x in pool], '稳态池里没有早就结束的')
+        self.assertEqual([1], [x['id'] for x in kw['full']('#1')])
+        proj = t.load(10)['project']
+        self.assertEqual([10], [x['id'] for x in kw['full'](f'{proj}/方案甲')])
+        self.assertEqual([], kw['full']('#x'))
+        old = b.team.plan_of; b.team.plan_of = lambda *x: {'items': ['活 10']}
+        try:
+            with t.snapshot('ftask'): self.assertFalse(a[3](t.load(10)), '都派过、都做完了：不算还有没派的')
+        finally: b.team.plan_of = old
+
     def rounds(self, loop, tag, n=None):
         """跑 20 轮，每轮都把看板和飞书任务同步的间隔拨到点（最坏情况：每轮都同步）。第 1 轮不计，等它写过的文件出了两秒窗口再数。
         返回 (每轮读盘字节, 每轮秒数, 每轮 CPU 秒, 每轮 tasks.load 次数)；环境变量 YB_IDLE_TOP 写出读得最多的路径。"""
