@@ -72,7 +72,7 @@
 | `tasks.cloud.environment_id` | 空 | Claude 云端环境 ID（`RemoteTrigger` 列出的 `env_…`）。空着就没有云端执行 |
 | `tasks.cloud.timeout_min` | `180` | 云端任务多久没交结果算中断 |
 | `tasks.cloud.models` | 内置 | 别名到云端模型 ID 的映射，默认 haiku/sonnet/opus 5.5 |
-| `chat_max_turns` | `60` | 聊天一轮最多走多少步。到了不硬停，再给 4 步让它把剩下的派成任务；`0` 不限 |
+| `chat_max_turns` | `60` | 聊天一轮最多走多少步。到了不硬停，再给 4 步让它把剩下的派成任务；`0` 不限。步数由 Claude Code 自己数，按每条消息算（主控私聊的常驻进程里也一样，见 `chat_keepalive_min`）；到了就关掉常驻进程，收尾另起一个进程接着这个会话 |
 | `service_name` | `fcb-<目录名>` | systemd 服务名 / launchd 标签后缀 |
 | `persona` | `work` | `work` 工作分身 / `personal` 私人助理 |
 | `style` | `veteran` | `veteran` / `tsundere` / `warm` / `minimal`，对应 `assets/templates/rules/style-*.md` |
@@ -106,7 +106,7 @@
 | `group_idle_hours` | 2 | 群里（不在话题中）闲置多久开新会话 |
 | `max_parallel` | 3 | 同时跑几个 Claude 会话 |
 | `claude_timeout_min` | 40 | 单条消息最长处理时间 |
-| `chat_keepalive_min` | 15 | 主人和主控的私聊里常驻一个 Claude 进程：来一条消息往它的标准输入写一条，读完这一轮的结果进程留着等下一条，省掉每轮冷启动；闲置这么多分钟收掉，下一条按 `--resume` 冷起。只做主人私聊，群聊、旁听、别家智能体照旧一轮一个进程；全实例最多 2 个，机器可用内存低于 2GB 不留。会话换新（`/new`、换模型、压缩、闲置轮换）、守则或设置文件变了、服务停或升级时都会收掉；进程在等的时候死了、写不进去、程序不认流式输入，这一条按一轮一个进程重跑，不丢消息。写 `0` 关掉 |
+| `chat_keepalive_min` | 15 | 主人和主控的私聊里常驻一个 Claude 进程：来一条消息往它的标准输入写一条，读完这一轮的结果进程留着等下一条，省掉每轮冷启动；闲置这么多分钟收掉，下一条按 `--resume` 冷起。只做主人私聊，群聊、旁听、别家智能体照旧一轮一个进程；全实例最多 2 个，机器可用内存低于 2GB 不留。会话换新（`/new`、换模型、压缩、闲置轮换）、守则或设置文件变了、服务停或升级时都会收掉；进程在等的时候死了、写不进去、程序不认流式输入，这一条按一轮一个进程重跑，不丢消息。写 `0` 关掉。每轮的步数上限（`chat_max_turns`）和用量都照 Claude Code 自己报的记：一个进程连着跑多条消息，步数按每条消息算，不累计 |
 | `processing_emoji` | `OnIt` | 处理中表情 |
 | `delivered_emoji` | `DONE` | 直达送到了：给你那条消息加的表情回应（飞书的 emoji_type） |
 | `new_session_commands` | `["/new"]` | 私聊里发这些词开新会话 |
