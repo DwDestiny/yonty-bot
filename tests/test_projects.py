@@ -134,6 +134,50 @@ class ProjectCmdTest(Base):
         show = self.cmd('project', do='show', project='proj')[1]
         self.assertIn('主负责人 Amy', show); self.assertIn('Kid', show)
 
+    def test_multirepo_shape_reads_and_list_show(self):
+        """读侧骨架：projects.json 新形状 repos 列表和旧形状 repo 单值都能读；list/show 把一个项目的多个仓库都显示出来。"""
+        second = self.e.work / 'shop-admin'
+        d = self.projects()
+        d['proj']['repos'] = [str(self.repo), str(second)]
+        self.M.psave(self.me, d)
+        self.assertEqual(self.M.repos_of_project(self.me, 'proj'), [str(self.repo), str(second)])
+        self.assertEqual(self.M.repo_of_project(self.me, 'proj'), str(self.repo))   # 兼容旧读者：单仓库入口仍取主仓库
+        for do in ('list', 'show'):
+            out = self.cmd('project', do=do, project='proj')[1]
+            self.assertIn(str(self.repo), out); self.assertIn(str(second), out)
+
+        d['proj'].pop('repos')
+        self.M.psave(self.me, d)
+        self.assertEqual(self.M.repos_of_project(self.me, 'proj'), [str(self.repo)])
+        self.assertIn(str(self.repo), self.cmd('project', do='show', project='proj')[1])
+
+    def test_multirepo_secondary_repo_resolves_to_project_and_lead(self):
+        """挂在同一个项目下的第二个仓库，读的时候不再推成 shop-admin 自己的项目：编号候选和负责人查找都归到主项目。"""
+        second = self.e.work / 'shop-admin'
+        A.git_repo(second, self.e.base / 'shop-admin.git')
+        d = self.projects()
+        d['proj']['repos'] = [str(self.repo), str(second)]
+        self.M.psave(self.me, d)
+        self.assertEqual(self.M.proj_of(self.me, str(second)), 'proj')
+        self.assertEqual(self.M.lead_of(self.me, '', str(second))['name'], '负责人')
+        self.assertIn({'project': 'proj', 'repo': str(second)}, self.M.registered(self.me))
+
+    def test_multirepo_repos_shape_is_checked(self):
+        """repos 是仓库字符串列表，重复、空项和跨项目重复都按 projects.json 形状不对失败关闭；不写 repos 的旧形状不受影响。"""
+        good = self.projects()
+        for bad_repos in ('not-a-list', [''], [str(self.repo), str(self.repo)]):
+            d = json.loads(json.dumps(good, ensure_ascii=False))
+            d['proj']['repos'] = bad_repos
+            self.M.psave(self.me, d)
+            self.assertIn('形状不对', self.M.projects_file_error(self.me), bad_repos)
+        d = json.loads(json.dumps(good, ensure_ascii=False))
+        d['proj']['repos'] = [str(self.repo)]
+        d['other'] = {'repo': str(self.repo)}
+        self.M.psave(self.me, d)
+        self.assertIn('形状不对', self.M.projects_file_error(self.me))
+        self.M.psave(self.me, good)
+        self.assertEqual(self.M.projects_file_error(self.me), '')
+
     def test_set_only_on_owner_chain_and_checks_member(self):
         self.add('Amy')
         ok, msg = self.cmd('project', dict(self.ctx, write=False), do='set', project='proj', member='Amy')
