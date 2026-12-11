@@ -675,36 +675,46 @@ def psave(tk, d):
     tk.fsio.write_json(_pp(tk), d, 1)
 
 
-_PCACHE = {}   # projects.json 路径 -> (文件状态键, 内容, 归属表, 别名表, 冲突行)。写盘经 fsio 原子写，mtime 一定变，缓存自然失效
+_PCACHE = {}   # projects.json 路径 -> (文件状态键, 内容, 显式归属表, 别名表, 冲突行, 负责人对账表)。写盘经 fsio 原子写，mtime 一定变，缓存自然失效
 
 
 def _projects_cached(tk):
     """projects.json 的内容和归属解析表，按文件状态缓存（和 tasks 任务索引一个写法：st_ino+st_mtime_ns+st_size）：
-    每件任务每拍读归属不许多读盘，文件没变就零读盘。归属表：(repo realpath -> 项目, 别名 -> 项目, 冲突行)。
-    同一个仓库出现在两条里不失败关闭：写了 repos 的那条赢，都写了 repos 的文件里排前面的赢，冲突记一行给日志和 /status。"""
+    每件任务每拍读归属不许多读盘，文件没变就零读盘。返回：(内容, repo realpath -> 显式归属项目, 别名 -> 项目, 冲突行, repo realpath -> 负责人对账项目)。
+    只有写了 repos 的条目进显式归属表：没写 repos 的旧形状不盖任务历史和配置别名。冲突不失败关闭：写了 repos 的赢，
+    都写了 repos 的文件里排前面的赢；只有 repo 的旧条目不参与归属，只按文件顺序给负责人对账兜底，重复也报一行。"""
     p = _pp(tk)
     try:
         st = os.stat(p); key = (st.st_ino, st.st_mtime_ns, st.st_size)
     except OSError: key = ("missing",)
     hit = _PCACHE.get(p)
-    if hit and hit[0] == key: return copy.deepcopy(hit[1]), dict(hit[2]), dict(hit[3]), list(hit[4])
+    if hit and hit[0] == key: return copy.deepcopy(hit[1]), dict(hit[2]), dict(hit[3]), list(hit[4]), dict(hit[5])
     d = pload(tk)
-    repos, aliases, conflicts = {}, {}, []
-    for want_explicit in (True, False):   # 写了 repos 的先登记：它们赢过只有 repo 镜像的；同类里文件排前面的先占位即赢
-        for name, e in d.items():
-            explicit = isinstance(e.get("repos"), list) and bool(e.get("repos"))
-            if explicit != want_explicit: continue
-            for r in entry_repos(e):
-                real = _rp(r)
-                if real in repos:
-                    if repos[real] != name: conflicts.append((r, repos[real], name))
-                    continue
-                repos[real] = name
+    repos, weak, aliases, conflicts = {}, {}, {}, []
+    for name, e in d.items():   # 显式归属先算：写了 repos 的赢；都写了时排前面的先占位即赢
+        if not (isinstance(e.get("repos"), list) and bool(e.get("repos"))): continue
+        for r in entry_repos(e):
+            real = _rp(r)
+            if real in repos:
+                if repos[real] != name: conflicts.append((r, repos[real], name))
+                continue
+            repos[real] = name
+    for name, e in d.items():   # 只有 repo 的旧形状不当显式归属；负责人对账沿用主干“文件里第一条”的口径，重复不静默
+        if isinstance(e.get("repos"), list) and bool(e.get("repos")): continue
+        for r in entry_repos(e):
+            real = _rp(r)
+            if real in repos:
+                if repos[real] != name: conflicts.append((r, repos[real], name))
+            elif real in weak:
+                if weak[real] != name: conflicts.append((r, weak[real], name))
+            else:
+                weak[real] = name
+    lead_repos = dict(weak); lead_repos.update(repos)
     for name, e in d.items():
         for a in entry_aliases(e):
             if a not in aliases: aliases[a] = name
-    _PCACHE[p] = (key, d, repos, aliases, conflicts)
-    return copy.deepcopy(d), dict(repos), dict(aliases), list(conflicts)   # 缓存的是模块私有的那份；给调用方的是拷贝，外面改不坏缓存
+    _PCACHE[p] = (key, d, repos, aliases, conflicts, lead_repos)
+    return copy.deepcopy(d), dict(repos), dict(aliases), list(conflicts), dict(lead_repos)   # 缓存的是模块私有的那份；给调用方的是拷贝，外面改不坏缓存
 
 
 def entry_aliases(e):
@@ -715,7 +725,7 @@ def entry_aliases(e):
 
 
 def container_of_repo(tk, repo):
-    """这个仓库现在归哪个项目管：projects.json 的归属表。没登记是空串。冲突不失败关闭，按规矩赢的那条算。"""
+    """这个仓库现在归哪个项目管：projects.json 的显式归属表（只认写了 repos 的条目）。没登记是空串。冲突不失败关闭，按规矩赢的那条算。"""
     if not repo: return ""
     return _projects_cached(tk)[1].get(_rp(repo), "")
 
@@ -786,25 +796,32 @@ def entry_repos(e):
 
 
 def registered(tk):
-    """projects.json 和成员档案里登记过的 (项目短名, 仓库)：给 tasks.project_of 当“已占用的名字”，两个同名目录的仓库还没有任务时也分得开。"""
-    out = [{"project": k, "repo": r, "fixed": True} for k, v in pload(tk).items() for r in entry_repos(v)]
+    """projects.json 和成员档案里登记过的 (项目短名, 仓库)：给 tasks.project_of 当“已占用的名字”。
+    显式归属只做一份，全部从 _projects_cached 的归属表取；没写 repos 的旧条目只登记占用，不标 fixed，任务历史和配置别名照旧优先。"""
+    d, owners = _projects_cached(tk)[:2]
+    out = [{"project": proj, "repo": repo, "fixed": True} for repo, proj in owners.items()]
+    for k, v in d.items():
+        explicit = isinstance(v.get("repos"), list) and bool(v.get("repos"))
+        for r in entry_repos(v):
+            if explicit and owners.get(_rp(r)) == k: continue   # 赢的那条已经在归属表里写成 fixed；输家和不写 repos 的一样只占名
+            out.append({"project": k, "repo": r})
     out += [{"project": m.get("project"), "repo": m.get("repo")} for m in load(tk)["members"].values() if m.get("project") and m.get("repo")]
     return out
 
 
 def proj_of(tk, repo):
     """仓库的项目短名：同 tasks.project_of，另外把成员和主负责人登记过的名字也算占用的（目录名相同的仓库第二个得 -2）。"""
-    return tk.project_of(repo, registered(tk) + tk.all_tasks())   # registered 在前且带 fixed：projects.json 的显式归属优先；没登记的仓库才沿用任务里写下的短名
+    return tk.project_of(repo, registered(tk) + tk.all_tasks())   # registered 前头只有归属表赢家的 fixed；不写 repos 的旧条目和成员档案只算占用，没登记的仓库才沿用任务里写下的短名
 
 
 def lead_of(tk, project="", repo=""):
-    """项目的主负责人（在岗的成员），没有返回 None。按短名找（旧短名先过别名归到新容器）；找不到再按仓库路径对账（别名变了不丢）。"""
-    p = pload(tk)
+    """项目的主负责人（在岗的成员），没有返回 None。按短名找（旧短名先过别名归到新容器）；找不到再按同一张仓库归属表对账（别名变了不丢）。"""
+    cached = _projects_cached(tk)
+    p = cached[0]
     if project and project not in p: project = container_of_name(tk, project)
     e = p.get(project) if project else None
     if not e and repo:
-        rr = _rp(repo)
-        e = next((v for v in p.values() if any(_rp(x) == rr for x in entry_repos(v))), None)
+        e = p.get(cached[4].get(_rp(repo), ""))
     m = get(tk, (e or {}).get("lead"))
     return m if m and m.get("status") == "active" else None
 

@@ -931,7 +931,7 @@ class MultiRepoCacheAndCorruptTest(Base):
         got = self.M.container_of_repo(self.me, str(second))
         self.assertEqual(got, 'shop')
         # 调用方改坏拿到手的东西：直接改缓存暴露面（借 container_of_task 走的内部缓存）
-        d2, _, _, _ = self.M._projects_cached(self.me)
+        d2 = self.M._projects_cached(self.me)[0]
         d2['shop']['repos'] = []
         d2['evil'] = {'repos': [str(second)]}
         self.assertEqual(self.M.container_of_repo(self.me, str(second)), 'shop', '调用方改坏拿到手的缓存不影响下一次解析')
