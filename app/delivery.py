@@ -82,7 +82,7 @@ def _next_id(tk, recs):
 
 
 def origin_key(t, tk):
-    o = tk.origin_place(t["origin"], t)
+    o = tk.origin_place(t.get("origin"), t)
     return o.get("key") or (("p2p:" if o.get("chat_type") == "p2p" else "grp:") + o.get("chat_id", ""))
 
 

@@ -283,7 +283,7 @@ def box_now(pid, op, req):
             ch = br.channels.owner_default()
             ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud),
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]),
-                   "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": {"channel": ch, "key": key, "chat_type": "p2p", "chat_id": br.origin_chat({"key": key}), "message_id": ""}}}
+                   "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": tasks.origin(ch, "p2p", br.origin_chat({"key": key}), "", key=key)}}
             ok, msg = tasks.members.command(tasks._me(), op, {k: v for k, v in req.items() if k != "op"}, ctx)
             meta = ctx.pop("_receipt", {})
             return {"ok": msg, **meta} if ok else {"err": msg}

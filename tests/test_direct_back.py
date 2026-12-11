@@ -265,7 +265,10 @@ class DeliverTest(Base):
 
     def test_reading_an_origin_with_missing_fields_treats_it_as_private_chat_and_logs_once(self):
         """升级前记下的来源缺字段（线上那种只有渠道的）：读它的地方不抛 KeyError，按私聊处理，一件任务只记一条决策；齐全的原样给回、不记。"""
-        old = self.e.task(origin={'channel': 'feishu'})
+        old = self.e.task()
+        rec = dict(self.t.load(old['id']), origin={'channel': 'feishu'})   # 升级前就在盘上的老记录：建的时候还没有补齐这道工序
+        self.t.fsio.write_json(os.path.join(self.t.tdir(old['id']), 'task.json'), rec, 1)
+        old = self.t.load(old['id'])
         n0 = len(self.e.decisions())
         for _ in range(3): txt = self.b.task_event_text(old, {'kind': 'failed', 'text': 'BOOM-2'})
         self.assertIn(f"{self.t.ref(old)} 挂了：x\nBOOM-2", txt); self.assertNotIn('<at', txt, '私聊不 @ 人')

@@ -57,7 +57,7 @@ class WecomChannel(Channel):
 
     def session_key(self, msg):
         kind = "p2p" if msg.get("chat_type") == "p2p" else "grp"
-        return "wx:" + kind + ":" + msg["chat_id"]
+        return "wx:" + kind + ":" + msg.get("chat_id", "")
 
     def owner_session_chat(self):
         return self.owner_id   # 企微私聊的聊天 ID 就是 userid
@@ -79,7 +79,7 @@ class WecomChannel(Channel):
         host = self.host
         text = (text or "").strip() or host.tasks.tr("send.empty")
         text = re.sub(r"<@all>|@all\b", host.tasks.tr("send.at_all"), text)   # 不许 @所有人：换成普通文字
-        host.wecom_send({"op": "reply", "msgid": msg["message_id"], "content": self.limit(text)})
+        host.wecom_send({"op": "reply", "msgid": msg.get("message_id", ""), "content": self.limit(text)})
         return None
 
     def send(self, chat_id, text, key=None):
@@ -90,14 +90,16 @@ class WecomChannel(Channel):
         return self.host.wecom_send({"op": "send", "chatid": user_id, "content": self.limit(text), "ref": key or "approve"})
 
     def to_origin(self, o, chat, text, key):
-        """任务来源会话：企微不引用回复，一律往会话里发。"""
+        """任务来源会话：企微不引用回复，一律往会话里发；连会话都没有就私聊主人。"""
+        if not chat: return self.to_owner(text, key)
         return self.host.wecom_send({"op": "send", "chatid": chat, "content": self.limit(text), "ref": key})
 
     def say_origin(self, o, text, key):
-        return self.host.wecom_send({"op": "send", "chatid": o["chat_id"], "content": self.limit(text), "ref": key})
+        if not o.get("chat_id"): return self.host.owner_dm(self.name, text)
+        return self.host.wecom_send({"op": "send", "chatid": o.get("chat_id", ""), "content": self.limit(text), "ref": key})
 
     def thinking_on(self, msg):
-        return self.host.wecom_send({"op": "thinking", "msgid": msg["message_id"]})
+        return self.host.wecom_send({"op": "thinking", "msgid": msg.get("message_id", "")})
 
     def thinking_off(self, msg, handle):
         return None

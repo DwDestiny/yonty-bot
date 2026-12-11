@@ -2052,7 +2052,7 @@ def trigger_add(tk, req, ctx, creator):
             kind = srcs[req["source"]].get("kind") or ""
             platform = tk.platforms.get(kind) if tk.platforms and kind in tk.platforms.PLATFORMS else None
             if not platform or not platform.caps.review_events: return False, "评审成员只接 GitHub 的来源（来源的 kind 写 github）：它按合并请求事件的形状挑要评的"
-        kw = dict(member=m["name"], session=sess, origin=dict({"chat_id": "", "chat_type": "p2p", "message_id": ""}, **(creator.get("origin") or {})))
+        kw = dict(member=m["name"], session=sess, origin=dict(tk.origin_place(dict(tk.owner_home(), **(creator.get("origin") or {})))))   # 缺省形状只有 owner_home 一份；落盘那一刻补齐
         if key:
             spec = {"kind": "source", "member": m["name"], "project": m.get("project") or "w", "source": req["source"],
                     "match": req.get("match") or "", "note": brief[:500], "session": sess}
@@ -2388,8 +2388,9 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     mid = ev.get("message_id")
     idem = idem or (f"im-{mid}" if mid and kind == "指令" else "")
     files = [f for f in (ev.get("files") or []) if f]
-    origin = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "thread_id", "root_id", "key", "feishu_app") if ev.get(k)}
-    if origin.get("chat_id") or origin.get("key"): origin.setdefault("channel", ev.get("channel") or tk.DEFAULT_CHANNEL)
+    routed = ev.get("chat_id") or ev.get("key")
+    if routed:
+        origin = tk.origin_from({k: ev.get(k) for k in ("channel", "chat_id", "chat_type", "message_id", "key", "thread_id", "root_id", "feishu_app") if ev.get(k)})   # 外面来的数据先补齐记决策，不丢话
     else: origin = dict(tk.owner_home(), via="member" if ev.get("sender_name") else "service")   # 没有来源聊天（下级的汇报、成员的投递、服务自己的话）：回报去处是主人私聊；via 标明不是主人在这个聊天里说的（派活人不带主人身份）
     req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
 
