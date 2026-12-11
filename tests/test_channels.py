@@ -1550,6 +1550,31 @@ class FeishuGatewayTest(unittest.TestCase):
         finally:
             b.feishu_gateway_running, b.feishu_gateway_call = old_running, old_call
 
+    def test_strict_app_contact_get_never_reassigned_to_main(self):
+        """r7-fix2 第 1 条回归：contact_get 带不改派标记，应用不可用直接失败，绝不改派主应用把主应用编号写进次要应用缓存。"""
+        e = self.multiapp_inst(); b = e.b
+        (e.inst / 'state' / 'feishu-ops.json').unlink()   # 查询进行中凭据失效的场景：ops 已不可用
+        written = []
+        class FakeProc:
+            class stdin:
+                @staticmethod
+                def write(x): written.append(x)
+                @staticmethod
+                def flush(): pass
+            def poll(self): return None
+        old = (b.feishu_gw_proc, b.feishu_gateway_running, b.feishu_transport)
+        b.feishu_gw_proc, b.feishu_gateway_running, b.feishu_transport = FakeProc(), lambda: True, lambda: 'gateway'
+        try:
+            ok, data, err = b.feishu_gateway_call({'op': 'contact_get', 'app': 'ops', 'user_id': 'x', 'user_id_type': 'union_id', 'strict_app': True}, timeout=1)
+            self.assertFalse(ok)
+            self.assertEqual('app-unusable', err)
+            self.assertEqual([], written, '不可用的应用一个字节也不许发出去')
+            ok2, _, _ = b.feishu_gateway_call({'op': 'send', 'app': 'ops', 'text': 'x'}, timeout=0.2)
+            self.assertTrue(written, '不带标记的外发照旧改派主应用')
+            self.assertEqual('main', json.loads(written[-1])['app'])
+        finally:
+            b.feishu_gw_proc, b.feishu_gateway_running, b.feishu_transport = old
+
     def test_gateway_apps_read_app_secret_only_from_credential_files(self):
         """R7：apps 里写 app_id 和凭据文件引用；config 里即使误写 app_secret 也不读，secret 只从凭据文件进内存。"""
         def patch(c):

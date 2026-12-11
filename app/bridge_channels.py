@@ -205,7 +205,7 @@ def _feishu_owner_cache_save(d):
 def _feishu_contact_get(app, user_id, user_id_type):
     """用 app 的租户凭据读一个联系人。返回 (用户对象, 错误)；错误不带凭据。"""
     if not user_id: return None, "empty user id"
-    ok, data, err = br.feishu_gateway_call({"op": "contact_get", "app": app, "user_id": user_id, "user_id_type": user_id_type}, timeout=10)
+    ok, data, err = br.feishu_gateway_call({"op": "contact_get", "app": app, "user_id": user_id, "user_id_type": user_id_type, "strict_app": True}, timeout=10)   # 不改派：查询进行中凭据失效也不能拿回主应用的编号
     if not ok: return None, err or "lookup failed"
     user = (data or {}).get("user") if isinstance(data, dict) else None
     if not isinstance(user, dict) and isinstance(data, dict): user = data
@@ -319,7 +319,8 @@ def feishu_app_bot_id(app):
 
 
 def feishu_gateway_call(cmd, timeout=15):
-    """给共享网关发一条命令并等结果。返回 (ok, data, error)；进程不在/写不进去是 (False, None, 'not-running')。"""
+    """给共享网关发一条命令并等结果。返回 (ok, data, error)；进程不在/写不进去是 (False, None, 'not-running')。
+    命令带 strict_app 时不许改派主应用：应用不可用直接失败——联系人查询改派会拿到主应用编号写进次要应用的主人缓存。"""
     if br.feishu_transport() != "gateway" or not br.feishu_gateway_running(): return False, None, "not-running"
     with br.feishu_gw_cond:
         seq = br.feishu_gw_seq + 1
@@ -328,6 +329,10 @@ def feishu_gateway_call(cmd, timeout=15):
         br.feishu_gw_pending[gid] = time.time()
     cmd = dict(cmd, id=gid)
     cmd.setdefault("app", br.feishu_app_current())
+    if cmd.pop("strict_app", False) and str(cmd.get("app") or "") != br.feishu_gateway_default_app() and not br.feishu_app_usable(cmd.get("app")):
+        with br.feishu_gw_cond:
+            br.feishu_gw_pending.pop(gid, None)
+        return False, None, "app-unusable"
     cmd["app"] = br.feishu_out_app(cmd.get("app"))
     try:
         with br.feishu_gw_cond:
