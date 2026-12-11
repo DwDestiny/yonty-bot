@@ -912,15 +912,20 @@ def stream_sweep(limit=2, now=None):
 
     with snapshot("stream"):
         rows = round_tasks()
+        snap = _SNAP.get()
     seen = sorted({t["id"] for t in rows if isinstance(t.get("id"), int) and t.get("status") in STREAM_ENDED})
+    fresh = set(seen) if snap is None or getattr(snap, "first", False) else set(getattr(snap, "changed", ()))
+    pressed = set()
     for tid in seen:
-        keep, meta = press(tid, fresh=True)
+        if tid not in fresh and tid in _STREAM_PENDING: continue   # 终态回报还没交完的任务每轮都在视野里：这不是“任务又变了”，仍按重试状态排队
+        keep, meta = press(tid, fresh=tid in fresh)
+        pressed.add(tid)
         if keep: _STREAM_PENDING[tid] = meta
         else: _STREAM_PENDING.pop(tid, None)
     examined = 0
     for tid in list(_STREAM_PENDING):
         if examined >= limit: break   # 重试集每拍限流轮换：没轮到的下拍来
-        if tid in seen: continue   # 本拍刚看过的跳过
+        if tid in pressed: continue   # 本拍刚看过的跳过
         meta = _stream_pending_meta(_STREAM_PENDING.get(tid))
         _STREAM_PENDING[tid] = meta
         if int(meta.get("fails") or 0) >= _STREAM_RETRY_MAX or float(meta.get("next") or 0) > now: continue   # 连续失败到顶或还在退避：不自动试
@@ -2981,7 +2986,7 @@ class _Round:
     """一轮的任务视图：开头从内存索引取未结束任务和上一轮以来看见变过的任务。all_tasks 仍能给逻辑上的全部任务（调用方真要看历史时才付这份拷贝），
     热点循环用 watched()，不随早已结束的活数量增长。rows 只放这一轮开始以后本进程新写/新加进来的覆盖记录。
     任务事件只有 task_tick 处理；投递等辅助节拍直接调用时用各自的游标，不能替它把变化吃掉。"""
-    __slots__ = ("store", "rows", "unreadable", "order", "on", "index", "watch")
+    __slots__ = ("store", "rows", "unreadable", "order", "on", "index", "watch", "first", "changed")
 
     def __init__(self, name=None):
         idx = _task_index(); idx.refresh()
@@ -2990,7 +2995,9 @@ class _Round:
             prev = 0 if name is None else idx.cursors.get(name, 0)
             if name is not None: idx.cursors[name] = idx.generation
             at = bisect.bisect_right(idx.changes, (prev, 10**18))
-            self.watch = set(idx.rows) if first else set(idx.live) | set(idx.watching) | {tid for gen, tid in idx.changes[at:]}
+            self.first = first
+            self.changed = {tid for gen, tid in idx.changes[at:]}
+            self.watch = set(idx.rows) if first else set(idx.live) | set(idx.watching) | self.changed
             if idx.cursors:   # 已有游标都看过这些代次后，旧账不再留在内存里逐轮增长；没开飞书任务的实例没有 ftask 游标，不能空等它
                 cutoff = min(idx.cursors.values())
                 idx.changes = [x for x in idx.changes if x[0] > cutoff]

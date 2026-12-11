@@ -516,6 +516,35 @@ class TaskStreamArchiveTest(unittest.TestCase):
         finally:
             e.t.stream_finalize = real_finalize
 
+    def test_watching_terminal_task_still_obeys_retry_backoff(self):
+        """终态但回报没交完的任务每轮都在 round_tasks 里：这只是还在看，不是任务又变了，压缩报错后照样按退避来。"""
+        e = Inst(self)
+        x = e.task(title="回报没交完的毒原文"); tid = x["id"]
+        logp = e.t.stream_paths(tid)[0]
+        self.write_stream(e, tid, [result(1000, 0.1)])
+        e.t.update(tid, status="done", relay_wait={"kind": "done"})
+        os.chmod(logp, 0)
+        self.addCleanup(lambda: os.path.exists(logp) and os.chmod(logp, 0o644))
+        idx = e.t._task_index(); idx.refresh()
+        self.assertIn(tid, idx.watching, "前提：这件终态任务每轮都在视野里")
+        real_finalize, calls = e.t.stream_finalize, []
+        def counted(tid):
+            calls.append(tid); return real_finalize(tid)
+        e.t.stream_finalize = counted
+        try:
+            t0 = time.time()
+            e.t.stream_sweep(limit=2, now=t0)
+            meta = e.t._STREAM_PENDING[tid]
+            first_next = meta["next"]
+            self.assertEqual((len(calls), meta["fails"]), (1, 1))
+            e.t.stream_sweep(limit=2, now=t0 + 1)
+            meta = e.t._STREAM_PENDING[tid]
+            self.assertEqual((len(calls), meta["fails"], meta["next"]), (1, 1, first_next), "还在 watching 不能当成任务变化而绕过退避")
+            e.t.stream_sweep(limit=2, now=first_next)
+            self.assertEqual((len(calls), e.t._STREAM_PENDING[tid]["fails"]), (2, 2), "退避时间到了照常再试")
+        finally:
+            e.t.stream_finalize = real_finalize
+
     def test_sweep_clean_rotates_through_ended_tasks(self):
         """过期清理是时间活：压缩完的任务再没变化，巡检按轮换逐件看到，过期压缩包照样清掉。"""
         e = Inst(self)
