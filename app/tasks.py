@@ -847,8 +847,15 @@ def stream_tail_usage(tid):
     return dict((stream_summary_read(tid).get("killed") or {}))
 
 
-_STREAM_PENDING = {}   # 原文还没压完的任务号（dict 当有序集用，值占位 True）：压缩半途被撞（写端还在、快照对不上、临时包被丢）下一拍接着压，不靠任务再变一次；重启后首轮全扫重建
+_STREAM_PENDING = {}   # 原文还没压完的任务号 → 重试状态（dict 当有序集用）：压缩半途被撞（写端还在、快照对不上、临时包被丢）下一拍接着压，不靠任务再变一次；重启后首轮全扫重建
 _STREAM_CLEAN_POS = [0]   # 过期清理在索引终态任务里轮换到的编号（列表装着免 global 声明）；每拍只清一件，空闲代价恒定
+_STREAM_RETRY_BASE_S = 300   # 压缩真报错后的指数退避起点；写端还在、锁被占这类“等一等”不算失败，不占退避
+_STREAM_RETRY_CAP_S = 3600
+_STREAM_RETRY_MAX = 5   # 连续报错这么多次就不再自动试；任务再变或进程重启后重新算
+
+
+def _stream_pending_meta(v):
+    return v if isinstance(v, dict) else {"fails": 0, "next": 0, "noted": False}
 
 
 def stream_sweep(limit=2, now=None):
@@ -860,32 +867,42 @@ def stream_sweep(limit=2, now=None):
     now = now or time.time()
     n = 0
 
-    def press(tid):
-        """压一件（够数就跳过）；返回这篇文章还要不要留在重试集。"""
+    def press(tid, fresh=False, meta=None):
+        """压一件（够数就跳过）；返回 (还要不要留在重试集, 重试状态)。fresh：任务刚变过，上一轮连续失败重新算。"""
         nonlocal n
+        if fresh or meta is None: meta = {"fails": 0, "next": 0, "noted": False} if fresh else _stream_pending_meta(_STREAM_PENDING.get(tid))
         path = stream_paths(tid)[0]
-        if os.path.islink(path): return False   # 软链永不压：首次进终态那拍已经记过日志，不留重试
-        if not os.path.lexists(path): return False
+        if os.path.islink(path): return False, meta   # 软链永不压：首次进终态那拍已经记过日志，不留重试
+        if not os.path.lexists(path): return False, meta
         if n < limit:
             try:
                 if stream_finalize(tid): n += 1
             except Exception as e:
-                decide(tr("tasks.decide.stream_archive"), task=ref(load(tid) or {"id": tid}), why=f"{type(e).__name__}: {e}"[:300])
-        return os.path.lexists(path) and not os.path.islink(path)
+                meta["fails"] = int(meta.get("fails") or 0) + 1
+                meta["next"] = now + min(_STREAM_RETRY_CAP_S, _STREAM_RETRY_BASE_S * (2 ** (meta["fails"] - 1)))
+                if not meta.get("noted"):
+                    decide(tr("tasks.decide.stream_archive"), task=ref(load(tid) or {"id": tid}), why=f"{type(e).__name__}: {e}"[:300], fails=meta["fails"])
+                    meta["noted"] = True
+        return os.path.lexists(path) and not os.path.islink(path), meta
 
     with snapshot("stream"):
         rows = round_tasks()
     seen = sorted({t["id"] for t in rows if isinstance(t.get("id"), int) and t.get("status") in STREAM_ENDED})
     for tid in seen:
-        if press(tid): _STREAM_PENDING[tid] = True
+        keep, meta = press(tid, fresh=True)
+        if keep: _STREAM_PENDING[tid] = meta
         else: _STREAM_PENDING.pop(tid, None)
     examined = 0
     for tid in list(_STREAM_PENDING):
         if examined >= limit: break   # 重试集每拍限流轮换：没轮到的下拍来
         if tid in seen: continue   # 本拍刚看过的跳过
+        meta = _stream_pending_meta(_STREAM_PENDING.get(tid))
+        _STREAM_PENDING[tid] = meta
+        if int(meta.get("fails") or 0) >= _STREAM_RETRY_MAX or float(meta.get("next") or 0) > now: continue   # 连续失败到顶或还在退避：不自动试
         examined += 1
         _STREAM_PENDING.pop(tid, None)   # 先摘出来：还要再来就重加到排尾
-        if press(tid): _STREAM_PENDING[tid] = True
+        keep, meta = press(tid, meta=meta)
+        if keep: _STREAM_PENDING[tid] = meta
     idx = _task_index()
     with _IDX_LOCK:   # 内存索引里线性挑下一件（不排序不读盘）：严格说扫一遍是 O(终态数)，但全部在内存、一拍不到一毫秒的零头
         pos = _STREAM_CLEAN_POS[0]

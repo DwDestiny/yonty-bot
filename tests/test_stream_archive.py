@@ -412,6 +412,54 @@ class TaskStreamArchiveTest(unittest.TestCase):
         e.t.stream_sweep()
         self.assertFalse(os.path.exists(os.path.join(e.t.tdir(tid), "stream.log")), "重试集在：下一拍压上")
 
+    def test_sweep_retry_backoff_cap_and_task_change(self):
+        """压一次报一次错的毒任务：按任务指数退避，连续失败到顶后不再自动试；整段自动重试只记一行决策日志，任务再变化后才重新试。"""
+        e = Inst(self)
+        x = e.task(title="毒原文"); tid = x["id"]
+        logp = e.t.stream_paths(tid)[0]
+        self.write_stream(e, tid, [result(1000, 0.1)])
+        e.t.update(tid, status="done")
+        os.chmod(logp, 0)
+        self.addCleanup(lambda: os.path.exists(logp) and os.chmod(logp, 0o644))
+        dec = Path(e.t.DECISIONS)
+        lines = lambda: len(dec.read_text().splitlines()) if dec.exists() else 0
+        real_finalize, calls = e.t.stream_finalize, []
+        def counted(tid):
+            calls.append(tid); return real_finalize(tid)
+        e.t.stream_finalize = counted
+        try:
+            t0 = time.time(); base = lines()
+            self.assertEqual(e.t.stream_sweep(limit=2, now=t0), 0)
+            e.t.stream_sweep(limit=2, now=t0 + 1)
+            self.assertEqual(len(calls), 1, "刚报错完下一秒不能又试")
+            meta = e.t._STREAM_PENDING[tid]
+            self.assertEqual((len(calls), meta["fails"], lines() - base), (1, 1, 1))
+            self.assertAlmostEqual(meta["next"], t0 + e.t._STREAM_RETRY_BASE_S, places=3)
+
+            e.t.stream_sweep(limit=2, now=meta["next"] - 0.01)
+            self.assertEqual((len(calls), e.t._STREAM_PENDING[tid]["fails"]), (1, 1), "退避时间没到不能再试")
+            e.t.stream_sweep(limit=2, now=meta["next"])
+            meta = e.t._STREAM_PENDING[tid]
+            self.assertEqual((len(calls), meta["fails"]), (2, 2), "退避时间到了再试一次")
+            self.assertEqual(lines() - base, 1, "同一轮连续失败不重复记决策日志")
+
+            for want in range(3, e.t._STREAM_RETRY_MAX + 1):
+                due = meta["next"]
+                e.t.stream_sweep(limit=2, now=due)
+                meta = e.t._STREAM_PENDING[tid]
+                self.assertEqual((len(calls), meta["fails"]), (want, want))
+            self.assertEqual(meta["next"] - due, e.t._STREAM_RETRY_CAP_S, "指数退避到封顶值")
+            e.t.stream_sweep(limit=2, now=meta["next"] + e.t._STREAM_RETRY_CAP_S)
+            self.assertEqual(len(calls), e.t._STREAM_RETRY_MAX, "连续失败到顶后不再自动试")
+            self.assertEqual(lines() - base, 1)
+
+            e.t.update(tid, _touch=False, posted=1)
+            e.t.stream_sweep(limit=2, now=meta["next"] + e.t._STREAM_RETRY_CAP_S)
+            self.assertEqual(len(calls), e.t._STREAM_RETRY_MAX + 1, "任务再变化后要重新试")
+            self.assertEqual(e.t._STREAM_PENDING[tid]["fails"], 1, "新的变化后连续失败重新算")
+        finally:
+            e.t.stream_finalize = real_finalize
+
     def test_sweep_clean_rotates_through_ended_tasks(self):
         """过期清理是时间活：压缩完的任务再没变化，巡检按轮换逐件看到，过期压缩包照样清掉。"""
         e = Inst(self)
