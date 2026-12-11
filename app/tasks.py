@@ -3098,6 +3098,12 @@ def plan_pool(project, plan):
         return [dict(idx.rows[i]) for i in sorted(idx.byplan.get((project or "", plan or ""), set())) if i in idx.rows]
 
 
+def ids_pool(ids):
+    """按编号取任务，从内存索引取，不读盘；没有的跳过。"""
+    idx = _task_index(); idx.refresh()
+    with _IDX_LOCK: return [dict(idx.rows[i]) for i in ids if i in idx.rows]
+
+
 def project_pool(project):
     """同一项目的任务，从内存索引按副索引取。"""
     idx = _task_index(); idx.refresh()

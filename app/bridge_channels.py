@@ -1086,8 +1086,9 @@ def _ftask_tick():
     br.board_tick()
     if not br.FT: return
     pool = tasks.round_tasks()
-    br.FT.tick(pool, lambda t: tasks.gate_text(t) or tasks.LABEL.get(t["status"], t["status"]), tasks.ref, br.ftask_result, lambda t: br.ftask_unplanned(t, pool),
-                   br.owner_dm_task, br.ftask_text, lambda t: [e["text"] for e in tasks.events(t["id"]) if e["kind"] == "progress"], br.ftask_meta, br.ftask_plan, team.left_over)
+    br.FT.tick(pool, lambda t: tasks.gate_text(t) or tasks.LABEL.get(t["status"], t["status"]), tasks.ref, br.ftask_result, br.ftask_unplanned,
+                   br.owner_dm_task, br.ftask_text, lambda t: [e["text"] for e in tasks.events(t["id"]) if e["kind"] == "progress"], br.ftask_meta, br.ftask_plan, team.left_over,
+                   full=lambda k: tasks.plan_pool(*k.split("/", 1)) if "/" in k else tasks.ids_pool([int(k[1:])]) if k[1:].isdigit() else [])   # 汇总按整组算：终态任务从内存索引补（方案走副索引，单个任务按编号），不扫盘，每拍成本不随已结束总数
 
 
 def ftask_loop(stopping):
