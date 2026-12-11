@@ -21,6 +21,8 @@ const silentLogger = {
 const apps = new Map();
 const histories = new Map();   // `${app}:${chat_id 或 thread_id}` -> 最近 50 条收发
 const streams = new Map();     // stream_id -> 流式卡片状态
+const STREAMS_MAX = 200;       // 流式状态上限兜底：正常关闭即删，这张表只兜着漏掉的；超了丢最老的
+const closedStreams = new Map();  // stream_id -> true：关过的留着认门（重复 stream_end 幂等成功），先进先出限 500
 const secrets = [];
 let cardRule = { toast: '已收到，正在处理' };
 const cardRules = new Map();   // 卡片消息/实体 ID -> 这张卡片点下去的同步应答；按钮值里不夹带规则键
@@ -391,6 +393,7 @@ async function streamStart(app, cmd) {
     }), '发送流式卡片');
   const messageId = sent?.data?.message_id;
   const streamId = cmd.stream_id || messageId || randomUUID();
+  while (streams.size >= STREAMS_MAX) streams.delete(streams.keys().next().value);   // 上限兜底：有漏关的丢最老的，新卡照开
   streams.set(streamId, {
     app: app.name,
     card_id: cardId,
@@ -439,7 +442,11 @@ async function streamPush(cmd) {
 }
 
 async function streamEnd(cmd) {
-  const stream = needStream(cmd);
+  const stream = streams.get(cmd.stream_id);
+  if (!stream) {
+    if (closedStreams.has(cmd.stream_id)) return { already_closed: true };   // 关过的重复关闭算成功：调用方超时重试不该再吃错
+    throw new Error(`未知流式卡片：${cmd.stream_id || '(空)'}`);
+  }
   const app = needApp({ app: stream.app });
   stream.sequence += 1;
   const config = { streaming_mode: false };
@@ -452,7 +459,9 @@ async function streamEnd(cmd) {
       sequence: stream.sequence,
     },
   }), '关闭流式更新');
-  stream.closed = true;
+  streams.delete(cmd.stream_id);   // 关闭即删：最终全文不留在这张表里（每条十几 KB，只增不减会把网关撑大）
+  closedStreams.set(cmd.stream_id, true);
+  if (closedStreams.size > 500) closedStreams.delete(closedStreams.keys().next().value);
   return res;
 }
 

@@ -461,3 +461,40 @@ test('stdin 关掉以后网关自己退出', { timeout: 10000 }, async (t) => {
   const [code] = await gw.waitExit();
   assert.equal(code, 0);
 });
+
+test('流式状态关闭即删：重复关闭幂等成功，未知卡片报错', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + 'a'.repeat(16)), app_secret: 'sec_alpha' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+
+  gw.send({ id: 'ss', op: 'stream_start', app: 'alpha', chat_id: 'oc_c', text: '' });
+  const started = await gw.result('ss');
+  const sid = started.data.stream_id;
+  gw.send({ id: 'sp', op: 'stream_push', app: 'alpha', stream_id: sid, content: '半' });
+  await gw.result('sp');
+  gw.send({ id: 'se', op: 'stream_end', app: 'alpha', stream_id: sid });
+  const ended = await gw.result('se');
+  assert.equal(ended.ok, true);
+
+  gw.send({ id: 'se2', op: 'stream_end', app: 'alpha', stream_id: sid });
+  const again = await gw.result('se2');
+  assert.equal(again.ok, true, '重复关闭幂等成功：调用方超时重试不该吃错');
+
+  const settingsBefore = fake.apiLog.filter((x) => x.method === 'PATCH' && x.path.endsWith('/settings')).length;
+  assert.equal(settingsBefore, 1, '重复关闭不再调接口');
+
+  gw.send({ id: 'sp2', op: 'stream_push', app: 'alpha', stream_id: sid, content: '关掉以后还推' });
+  const pushAfter = await gw.waitLine((x) => x.type === 'error' && x.id === 'sp2');
+  assert.ok(pushAfter.error.includes('未知流式卡片'), '关掉以后状态已删：再推报错而不是写到没人看的卡上');
+
+  gw.send({ id: 'se3', op: 'stream_end', app: 'alpha', stream_id: 'stream_不存在的' });
+  const missing = await gw.waitLine((x) => x.type === 'error' && x.id === 'se3');
+  assert.ok(missing.error.includes('未知流式卡片'), '没开过的卡片关闭照旧报错');
+});
