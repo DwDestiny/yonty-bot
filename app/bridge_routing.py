@@ -9,7 +9,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_bound_member", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -285,6 +285,16 @@ def feishu_bound_member(ev):
     app = str(ev.get("feishu_app") or "")
     if not app or app == br.feishu_gateway_default_app(): return ""
     return tasks.members.feishu_app_member(tasks._me(), app)
+
+
+def feishu_unbound_bot_mention(ev):
+    """群里 @ 的是本实例一个没绑成员的次要机器人时返回这个应用名；认不出、已绑成员、主应用都返回空串。"""
+    if br.channels.name_in(ev) != br.channels.FEISHU or ev.get("chat_type") == "p2p": return ""
+    app = str(ev.get("feishu_app") or "")
+    if not app or app == br.feishu_gateway_default_app() or tasks.members.feishu_app_member(tasks._me(), app): return ""
+    bot = br.feishu_app_bot_id(app)
+    if not bot: return ""
+    return app if any((m or {}).get("id") == bot for m in (ev.get("mentions") or [])) else ""
 
 
 def feishu_mentioned_app(ev):

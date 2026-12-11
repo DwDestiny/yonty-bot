@@ -1623,6 +1623,23 @@ class FeishuGatewayTest(unittest.TestCase):
         b.CHANNELS['feishu']['apps'][1]['bot_open_id'] = 'ou_bot_ops'
         self.assertTrue(b.should_handle(ev), '配上自己的 bot_open_id 后，@ 的确实是它才收')
 
+    def test_unbound_secondary_bot_group_mention_is_logged_and_private_chat_goes_to_controller(self):
+        """R7 修复：@ 到没绑成员的次要机器人，群里记一条日志仍没人处理；这个应用的私聊不管主人还是非主人都交主控。"""
+        def patch(c):
+            c['channels']['feishu']['apps'] = [
+                {'name': 'main', 'credentials': 'state/feishu-credentials.json'},
+                {'name': 'ops', 'credentials': 'state/feishu-ops.json', 'bot_open_id': 'ou_bot_ops', 'owner_open_id': 'ou_owner_ops'},
+            ]
+        e = Inst(self, cfg_patch=patch); b = e.b
+        ev = dict(e.ev('@ops 看看', sender='ou_mate', chat='oc_g', chat_type='group'), feishu_app='ops', mentions=[{'id': 'ou_bot_ops', 'name': 'ops'}])
+        self.assertEqual('ops', b.feishu_unbound_bot_mention(ev))
+        self.assertFalse(b.should_handle(ev))
+        with self.assertLogs(b.log, level='INFO') as rows:
+            b.dispatch(ev)
+        self.assertTrue(any('mentioned unbound feishu app ops' in x for x in rows.output), rows.output)
+        self.assertIsNone(b.route(dict(e.ev('在吗', sender='ou_owner_ops'), feishu_app='ops')), '没绑成员：主人私聊次要机器人也交主控')
+        self.assertIsNone(b.route(dict(e.ev('在吗', sender='ou_mate'), feishu_app='ops')))
+
     def test_member_proactive_report_uses_bound_app_but_task_report_stays_on_triggering_app(self):
         """R7：成员主动发给主人用档案里绑定的 ops；一件任务自己的回报跟着触发会话走，主应用派来的不由 ops 回。"""
         e = self.multiapp_inst(); b = e.b

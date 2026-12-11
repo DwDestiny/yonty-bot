@@ -1208,6 +1208,8 @@ def dispatch(ev):
     ev = dict(ev, recv_at=time.time())
     if br.FAKE_ON and ev.get("sender_type") == "user" and ev.get("channel") != "fake":
         br.log.info("skip non-fake message in fake IM instance: %s", ev.get("message_id")); return
+    if unbound := br.feishu_unbound_bot_mention(ev):
+        br.log.info("group message %s mentioned unbound feishu app %s; no member handles it", ev.get("message_id"), unbound)
     if not br.should_handle(ev): return
     want_app = br.feishu_mentioned_app(ev)
     if want_app and want_app != (ev.get("feishu_app") or br.feishu_gateway_default_app()):
