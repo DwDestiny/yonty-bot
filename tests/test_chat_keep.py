@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 import time
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +42,10 @@ for line in sys.stdin if stream else [sys.stdin.read()]:
     need = steps()
     n += 1
     note(n=n, text=text, steps=need, env={k: v for k, v in os.environ.items() if k.startswith('FCB')})
+    hold = os.path.join(state, 'hold-once')   # 测试放了 hold-once 文件：这一条消息记下以后先不办，等测试放 go-on（最多 5 秒），只管一回
+    if os.path.exists(hold):
+        os.remove(hold); end = time.time() + 5
+        while not os.path.exists(os.path.join(state, 'go-on')) and time.time() < end: time.sleep(0.02)
     if os.path.exists(os.path.join(state, 'die-once')):   # 写进去、一个字没说进程就断了（测试放下这个文件、只断一回）
         os.remove(os.path.join(state, 'die-once')); sys.exit(0)
     if stream and mode == 'silent' and n == 1: time.sleep(60)   # 收到消息不吭声（不认流式输入的程序就是这个样子）
@@ -51,7 +56,7 @@ for line in sys.stdin if stream else [sys.stdin.read()]:
     if mode == 'hang' and n == 1:
         say({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': '半截'}}}); time.sleep(60)
     used = {'input_tokens': 1000 * n, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0, 'output_tokens': 5 * n}   # result 里的用量是这一条消息自己的
-    if mode == 'late-child' and n == 1:   # 结果发出去以后这一轮才起、还留着的进程（服务收尾那一眼还没起）
+    if mode == 'late-child' and n == 1 and '--session-id' in argv:   # 结果发出去以后这一轮才起、还留着的进程（服务收尾那一眼还没起）；只有新会话冷起的头一个进程会这样
         say({'type': 'result', 'result': '回了', 'is_error': False, 'session_id': sid, 'usage': used})
         time.sleep(0.3); c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); note(child=c.pid); continue
     if limit and need > limit:   # 这一条的步数不够：报 error_max_turns，进程还活着
@@ -88,12 +93,32 @@ class ChatKeepTest(InstBase):
         self.mem = {'avail': 8 * 1024 ** 3}   # 机器可用内存（字节，同 resources.snapshot()["avail"]）：测试替身给，不看跑测试的机器
         b.tasks.res.snapshot = lambda root=None: dict(real(root), avail=self.mem['avail'])
         self.old_mode = {k: os.environ.get(k) for k in ('FAKE_KEEP_MODE', 'FAKE_KEEP_STEPS')}
-        self.addCleanup(self.restore); self.addCleanup(b.keep_close_all)
+        self.addCleanup(self.restore); self.addCleanup(b.keep_close_all); self.addCleanup(self.reap_kids)
 
     def restore(self):
         for k, v in self.old_mode.items():
             if v is None: os.environ.pop(k, None)
             else: os.environ[k] = v
+
+    def reap_kids(self):
+        """假程序记下的子进程都收掉（没杀干净的也不留到别的测试）。"""
+        for x in self.turns():
+            if 'child' in x and not self.dead(x['child']):
+                try: os.kill(x['child'], signal.SIGKILL)
+                except ProcessLookupError: pass
+
+    def wait_child(self, text):
+        """办 text 这一条的进程留下的子进程：等到它记下了（结果发出去 0.3 秒后才起）。"""
+        pid = next(x['pid'] for x in self.turns() if 'text' in x and text in x['text'])
+        end = time.monotonic() + 5
+        while not any('child' in x and x['pid'] == pid for x in self.turns()) and time.monotonic() < end: time.sleep(0.02)
+        return next(x for x in self.turns() if 'child' in x and x['pid'] == pid)
+
+    def gone(self, pid, s=3):
+        """最多等 s 秒进程真的没了（连后代一起杀了以后，子进程要等 init 收尸）。"""
+        end = time.monotonic() + s
+        while not self.dead(pid) and time.monotonic() < end: time.sleep(0.02)
+        return self.dead(pid)
 
     def program(self, text):
         (self.e.bin / 'claude').write_text(text, encoding='utf-8'); (self.e.bin / 'claude').chmod(0o755)
@@ -289,18 +314,55 @@ class ChatKeepTest(InstBase):
         self.say('乙')
         self.assertNotEqual(row['pid'], self.turns()[-1]['pid'])
 
-    def test_init_before_every_message_does_not_adopt_what_the_last_turn_left(self):
-        """每条消息前都来一次 init：它下面挂着的进程只在第一次 init 记。结果发出去以后那一轮才起、还留着的进程不算自带的，下一轮结束就关掉它。"""
+    def test_process_spawned_after_the_turn_end_check_is_killed_and_the_next_turn_starts_cold(self):
+        """结果发出去以后那一轮才起、还留着的进程：上一轮收尾那一眼还没起，常驻进程留着；下一条登记身份之前再核一次，
+        核出来就连后代一起杀掉、按同一条路（--resume）冷起，不接着用它。"""
         self.mode(FAKE_KEEP_MODE='late-child')
-        self.say('甲')
-        end = time.monotonic() + 5
-        while not any('child' in x for x in self.turns()) and time.monotonic() < end: time.sleep(0.02)
-        row = next(x for x in self.turns() if 'child' in x); self.addCleanup(lambda: os.kill(row['child'], signal.SIGKILL))
+        self.say('甲'); row = self.wait_child('甲')
         self.assertTrue(self.b.KEEPS[self.KEY].alive(), '第一轮收尾那一眼它还没起：常驻进程留着')
+        self.assertFalse(self.dead(row['child']))
         self.say('乙')
-        self.assertEqual([row['pid']] * 2, [x['pid'] for x in self.turns() if 'n' in x], '第二条接着用常驻进程')
-        self.assertTrue(self.dead(row['pid']), '乙那一轮收尾：上一轮留下的进程还挂在它下面，关掉它'); self.assertEqual({}, self.b.KEEPS)
+        self.assertTrue(self.gone(row['child']), '上一轮留下的进程连后代一起杀掉')
+        self.assertTrue(self.dead(row['pid']), '没有接着用带着它的那个进程'); self.assertNotIn(row['pid'], self.b.GRANTS)
+        second = next(x for x in self.turns() if 'text' in x and '乙' in x['text'])
+        self.assertNotEqual(row['pid'], second['pid'], '下一条冷起'); self.assertIn('--resume', second['argv'])
         self.assertEqual(2, len(self.replies()))
+
+    def test_process_spawned_after_the_turn_end_check_never_gets_the_next_turns_identity(self):
+        """上一轮收尾那一眼之后它才生的子进程：下一条登记身份之前再核一次，核出来就连后代一起杀掉、按同一条路冷起，绝不给它登记。
+        旧写法是下一条接着用这个进程：那一轮里子进程沿父进程链命中当轮的身份和收件格。"""
+        b = self.b
+        self.mode(FAKE_KEEP_MODE='late-child')
+        self.say('甲'); row = self.wait_child('甲'); child = row['child']
+        self.assertFalse(self.dead(child)); self.assertIsNone(b.ident_of(child), '两轮之间没有身份'); self.assertIsNone(b.box_of(child))
+        (self.e.fake_state / 'hold-once').write_text('x', encoding='utf-8')   # 乙 这一条记下以后先不办
+        ev = self.e.ev('乙'); b.enqueue(self.KEY, ev)
+        end = time.monotonic() + 5
+        while not any('text' in x and '乙' in x['text'] for x in self.turns()) and time.monotonic() < end: time.sleep(0.02)
+        second = next(x for x in self.turns() if 'text' in x and '乙' in x['text'])
+        self.assertIn(b.KEEPS[self.KEY].p.pid, b.GRANTS, '乙 这一轮正跑着：跑它的进程登记着')
+        self.assertIsNone(b.ident_of(child), '上一轮留下的子进程认不出身份')
+        self.assertIsNone(b.box_of(child), '也认不出收件格')
+        self.assertTrue(self.gone(child), '登记之前核出来：连后代一起杀掉')
+        self.assertNotEqual(row['pid'], second['pid'], '下一条没有交给带着它的那个进程')
+        (self.e.fake_state / 'go-on').write_text('x', encoding='utf-8')
+        self.e.drain()
+        self.assertEqual(2, len(self.replies()))
+        self.assertTrue(self.dead(row['pid'])); self.assertIn('--resume', second['argv'], '按同一条路冷起')
+
+    def test_what_init_brought_is_matched_by_pid_and_start_time(self):
+        """init 时自带的那些（base）按“进程号加启动时间”认：它退了、进程号被后来留下的进程复用了，不算自带的。"""
+        b = self.b
+        k = b.KeepProc({"key": self.KEY, "sid": "s", "cmd": [], "env": {}, "sig": ()})
+        k.p = types.SimpleNamespace(pid=424242, poll=lambda: None); k.base, k.base_set = {(777, "T0"), (778, "T0")}, True   # init 那一刻 777、778 是自带的
+        row = lambda ppid, start: ["S", str(ppid)] + ["0"] * 17 + [start]   # 和 tasks._stat 一样：第 2 项是父进程号，第 20 项是启动时间
+        rows = {"777": row(424242, "T1"), "778": row(424242, "T0")}   # 777 的进程号被别的进程复用了（启动时间变了），778 还是原来那个
+        g = b.keep_turn.__globals__; real_os, real_stat = g["os"], b.tasks._stat
+        g["os"], b.tasks._stat = types.SimpleNamespace(listdir=lambda _p: list(rows)), (lambda pid: rows.get(pid, []))
+        self.addCleanup(lambda: (g.__setitem__("os", real_os), setattr(b.tasks, "_stat", real_stat)))
+        self.assertEqual({(777, "T1")}, k.left(), '进程号复用不算自带的；778 还是原来那个进程，算')
+        k.base = {(777, "T1"), (778, "T0")}
+        self.assertEqual(set(), k.left(), '进程号加启动时间都对得上才算')
 
     def test_the_cli_counts_max_turns_per_message_and_the_handoff_runs_on_its_own_process(self):
         """步数由 CLI 按每条消息数：一个进程连着四条消息、每条 2 步（各拆成 3 个事件）都没超 --max-turns 3，四条都在同一个进程里；

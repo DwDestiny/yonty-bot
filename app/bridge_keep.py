@@ -9,6 +9,7 @@ Pos:    bridge.py 拆出来的一块。只放代码不放状态：池子在 br.K
         任何一项不同就关掉旧的、按同一条路冷起。宁可冷起，不带错身份或权限。
         每轮会变的不进进程的环境变量：第几跳（FCB_HOP）和收件格每轮开始登记在 br.grant（服务内存里按 pid），结束撤销；
         两轮之间这个进程和它下面的进程没有身份。一轮跑完它下面还挂着这一轮留下的进程，就关掉它（一轮一个进程时它这时已经退出，那些进程跟着没了身份）。
+        收尾那一眼之后才生出来的，下一条登记身份之前再核一次（keep_turn）：有就连后代一起杀掉、按同一条路冷起，不给它登记（KeepProc.left）。
         命令行和一轮一个进程的一样带 --max-turns，只多 --input-format stream-json。步数和用量都信 CLI 报的，服务不数（2026-12-11 实测）：--max-turns 它按每条消息算，
         result 里的 usage、num_turns 是这一条消息自己的（一条回话在流里是几个同 id 的 assistant 事件，事件里的用量是半截数）；
         total_cost_usd 是进程里累计的，和 --resume 的累计同一个性质。它报了步数用完（error_max_turns）就关掉它：收尾照旧另起一个进程接着这个会话。
@@ -51,16 +52,17 @@ def _nosess(cmd):
 
 
 def _under(pid):
-    """pid 现在的后代（不看它自己）。和 kill_tree 一样读一遍 /proc；读的间隙没了的进程（_stat 给空表）不在树里就是没有。"""
+    """pid 现在的后代（不看它自己），每个是 (进程号, 启动时间)：光进程号对上不算，复用了这个进程号的是别的进程。
+    和 kill_tree 一样读一遍 /proc；读的间隙没了的进程（_stat 给的太短）不在树里就是没有。"""
     kids = {}
     for d in os.listdir("/proc"):
         if not d.isdigit(): continue
         st = br.tasks._stat(d)
-        if len(st) > 1: kids.setdefault(int(st[1]), []).append(int(d))
+        if len(st) > 19: kids.setdefault(int(st[1]), []).append((int(d), st[19]))
     out, todo = set(), [pid]
     while todo:
         for c in kids.get(todo.pop(), []):
-            if c not in out: out.add(c); todo.append(c)
+            if c not in out: out.add(c); todo.append(c[0])
     return out
 
 
@@ -78,14 +80,15 @@ def keep_spec(key, owner, private, sid, cmd, env):
 
 
 def keep_turn(spec, prompt, env, box, yield_to, act, on_extra):
-    """把这一轮交给这个会话的常驻进程：进程在、还合用就接着用；不在、不合用就关掉旧的、按同一条路冷起。返回值同 stream_claude。
-    返回 None 是这条消息没被接下（进程在等的时候死了、写不进去、程序不认流式输入、写进去后模型还没说话就断了）：调用方按一轮一个进程重跑，不丢这条消息。"""
-    key, gone = spec["key"], None
+    """把这一轮交给这个会话的常驻进程：进程在、还合用、底下没有不该在的进程就接着用；不在、不合用、底下有上一轮留下的进程，就关掉旧的、按同一条路冷起。
+    返回值同 stream_claude。返回 None 是这条消息没被接下（进程在等的时候死了、写不进去、程序不认流式输入、写进去后模型还没说话就断了）：调用方按一轮一个进程重跑，不丢这条消息。"""
+    key, gone, stray = spec["key"], None, False
     with br.lock:
         k = br.KEEPS.get(key)
-        if k is not None and (k.busy or not k.alive() or k.sig != spec["sig"]):
+        stray = k is not None and not k.busy and k.alive() and k.sig == spec["sig"] and bool(k.left())   # 上一轮收尾那一眼之后它又生出来的
+        if stray or (k is not None and (k.busy or not k.alive() or k.sig != spec["sig"])):
             if k.busy: return None
-            gone, k = (k, "session, command, environment or rules changed, or the process is gone"), None
+            gone, k = (k, "processes an earlier turn left are still under it" if stray else "session, command, environment or rules changed, or the process is gone"), None
             br.KEEPS.pop(key, None)
         if k is None:
             for old_key in sorted((x for x, v in br.KEEPS.items() if not v.busy), key=lambda x: br.KEEPS[x].last):   # 满了：收掉最久没用的
@@ -94,7 +97,8 @@ def keep_turn(spec, prompt, env, box, yield_to, act, on_extra):
             if len(br.KEEPS) >= KEEP_MAX:
                 k = None
             else: k = br.KEEPS[key] = br.KeepProc(spec)
-    if gone: gone[0].close(gone[1])
+    if stray: gone[0].kill(gone[1])   # 连后代一起杀掉：带着上一轮留下的进程登记，它们沿父进程链就领到这一轮的身份和收件格
+    elif gone: gone[0].close(gone[1])
     if k is None:
         br.log.info("chat keepalive %s: %d kept processes are busy; keeping one process per turn", key, KEEP_MAX)
         return None
@@ -108,9 +112,13 @@ class KeepProc:
         self.key, self.sid, self.cmd, self.env, self.sig = spec["key"], spec["sid"], spec["cmd"], spec["env"], spec["sig"]
         self.p, self.q, self.err = None, queue.Queue(), []
         self.busy, self.proved, self.last = False, False, time.time()
-        self.base, self.base_set = set(), False   # init 那一刻它下面挂着哪些进程（MCP 服务器这些）；之后多出来的就是某一轮留下的
+        self.base, self.base_set = set(), False   # init 那一刻它下面挂着哪些进程（MCP 服务器这些）：(进程号, 启动时间)；之后多出来的就是某一轮留下的
 
     def alive(self): return self.p is not None and self.p.poll() is None
+
+    def left(self):
+        """它底下不该在的进程：(进程号, 启动时间)。init 时自带的（base）按“进程号加启动时间”认，进程号被后来留下的进程复用了不算自带的。进程没了是空集。"""
+        return _under(self.p.pid) - self.base if self.alive() else set()
 
     def start(self):
         """冷起。程序只认绝对真实路径（agents._exe），自成进程组。返回 None 是起来了，不然是起不来的原因。"""
@@ -202,8 +210,7 @@ class KeepProc:
         if pid is not None: br.ungrant(pid)
         if act: act["p"] = None
         self.last = time.time()
-        left = set()
-        if pid is not None and self.alive(): left = _under(pid) - self.base
+        left = self.left()
         with br.lock: self.busy = False
         if left:
             br.log.info("chat keepalive %s: %d process(es) this turn left are still under it; closing it", self.key, len(left))
@@ -223,11 +230,13 @@ class KeepProc:
         重记会把上一轮留下的进程当成自带的。"""
         if not self.base_set and self.p is not None: self.base, self.base_set = _under(self.p.pid), True
 
-    def kill(self):
-        """连后代一起杀掉这个进程（这条消息没被接下、要按一轮一个进程重跑的时候）。"""
+    def kill(self, why=None):
+        """连后代一起杀掉这个进程（这条消息没被接下、要按一轮一个进程重跑的时候；底下还挂着上一轮留下的进程、不能接着用的时候）。"""
         p, self.p = self.p, None
         self._drop()
-        if p is not None and p.poll() is None: br.kill_tree(p.pid); p.wait()
+        if p is not None and p.poll() is None:
+            if why: br.log.info("chat keepalive %s killed with everything under it: %s", self.key, why)
+            br.kill_tree(p.pid); p.wait()
         if p is not None: self._shut(p)
 
     def close(self, why):
