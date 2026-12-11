@@ -248,7 +248,7 @@ tasks.py project --do withdraw  --project shop-plugin [--why 一句话]
 | `app/feishu_tasks.py:455` | 镜像按 `t.project` 分 section | 改按 container 归组（bridge_channels 的展示同理，但本件不动该文件，留给写侧 MR） |
 | `app/members.py:2037/2181` `trigger_add`/`fire`、`:2389` `deliver` | 触发器归属、fire、回报按成员/项目 | fire/回报找主负责人走 container；转挂和暂停逻辑在写侧命令里 |
 | `app/retro.py:138` `report` | 复盘按项目聚合 | 聚合键换 container |
-| `app/tasks_quota.py:262`、app/tasks_finish.py:212`、`app/delivery.py:156/181` | 额度前缀、收尾、投递按项目 | 逐处把 `t.project` 过滤换成 container 或确认编号语义本来就对 |
+| `app/tasks_quota.py:262`、`app/tasks_finish.py:212`、`app/delivery.py:156/181` | 额度前缀、收尾、投递按项目 | 逐处把 `t.project` 过滤换成 container 或确认编号语义本来就对 |
 | `app/pack.py:634/1285`、app/tasks_run.py:461` | 模式包条件、验收 agent 按项目取 | `accept_agent` 读目标项目条目即可（container 反查）；pack 条件值维持任务自身字段 |
 | `app/hooks/scope_guard.py:863/869` | 读边界/放权钩按范围文件 | 不变：范围冻结在单仓库，多仓库不自动放宽（5.4 硬规矩） |
 | `app/wfpath.py:234` `projects_error` | MR-1 已加 repos 形状校验 | 写侧补墓碑字段形状校验 |
@@ -296,3 +296,5 @@ MR-2 到 MR-6 全部以本文为准；实现中如发现事实与本文冲突，
   4. `lead_of('shop')` 命中；按第二仓库反查负责人在旧版本查不到（退化语义，符合预期）；
   5. 用旧版本 `project --do set` 换负责人之后，`repos`、`status`、`into`、`op` 等未知键原样保留，
      `repo` 镜像被重写为新负责人仓库（这正是 2.1 说的“镜像可能偏离、新版本以 repos 为准”的现实来源）。
+- IM 主链路实证（verify-yonty-bot，假 IM 假 Claude 实例）：把运行中实例的 projects.json 加成双仓库形状后发 `/projects`，
+  bot 回复“仓库 <工作目录>/proj、<工作目录>/shop-plugin”两个仓库都在，证据 `_tmp/verify/evidence/projects-multirepo.json`。
