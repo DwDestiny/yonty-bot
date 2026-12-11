@@ -352,20 +352,32 @@ class FeishuTasks:
         """飞书任务同步正常：开工、进展这些不用再另发消息。"""
         return bool(self.app) and (now or time.time()) >= getattr(self, "mirror_at", 0)
 
-    def tick(self, tasks, label, ref, result, unplanned, mine=lambda t: False, text=None, progress=lambda t: [], meta=None, plan=None, dropped=lambda t: False):
-        """把长任务的状态写回飞书任务。result(t) 取完成时的结论；unplanned(t) 方案里还有没派的；mine(t) 要不要同步出去；progress(t) 任务自己写的 [进展]；dropped(t) 方案撤了、不用再管的失败任务。"""
+    def tick(self, tasks, label, ref, result, unplanned, mine=lambda t: False, text=None, progress=lambda t: [], meta=None, plan=None, dropped=lambda t: False, full=None):
+        """把长任务的状态写回飞书任务。result(t) 取完成时的结论；unplanned(t) 方案里还有没派的；mine(t) 要不要同步出去；progress(t) 任务自己写的 [进展]；dropped(t) 方案撤了、不用再管的失败任务。
+        full：按组键取整组任务（含早就结束的）的可调，生产接内存任务索引的方案副索引，成本只随组大小。给了就把还开着的记录那一组扩全——
+        汇总（最早开始、任务数、都结束没有、filled 签名）按整组算，调用方只递这一轮的任务池也不会来回改、刷通知。"""
         now = time.time()
         if now < self.next: return
         self.next = now + 20
         need_kinds = set(_i18n().aliases("tree_kind", "need"))
         tasks = [t for t in tasks if t.get("kind") not in need_kinds]   # need roots only store the need: no mirror, not an unfinished piece of work
+        if full is not None:
+            keys = {self.key(t) for t in tasks}
+            for rec in self.st.values():
+                if not rec.get("skipped") and not rec.get("closed"): keys.update(rec.get("keys") or [])
+            have, extra = {t["id"] for t in tasks}, []
+            for k in keys:
+                for t in full(k) or []:
+                    if t["id"] not in have and self.key(t) in keys: extra.append(t); have.add(t["id"])
+            pool, tasks = tasks, tasks + extra   # 内存索引按组（方案的副索引）补全终态，不扫全盘：每拍成本只随开着的组的大小，不随已结束任务总数
+        else: pool = tasks
         self.progress, self.meta, self.plan, self.dropped = progress, meta, plan, dropped
         with self.lock:
             for rec in self.st.values():   # 从指派的飞书任务里派出来的方案，后面补的活也归它，不另建
                 got = {self.key(t) for t in tasks if (t.get("origin") or {}).get("message_id") in (rec.get("mids") or []) and not rec.get("own")} - set(rec.get("keys") or [])
                 if got: rec["keys"] = (rec.get("keys") or []) + sorted(got)
             if self.app and text and now >= getattr(self, "mirror_at", 0):
-                try: self.mirror(tasks, mine, text)
+                try: self.mirror(pool, mine, text)   # 镜子只照这一轮的池：扩出来的终态任务属于已收尾的记录，不能再建一张
                 except Exception as e: self.mirror_at = now + 300; self.log.warning("task not created: %s", str(e)[:200])
             if self.app and text and now >= getattr(self, "hist_at", 0):
                 try: self.refill(tasks); self.history([t for t in tasks if mine(t) and not t.get("schedule")], text, label, ref, now)

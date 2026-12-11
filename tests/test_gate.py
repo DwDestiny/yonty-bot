@@ -630,6 +630,43 @@ class FeishuTaskTest(unittest.TestCase):
         tick([dict(t, status='done'), h]); self.assertTrue(self.f.st['g1']['closed'])
         self.assertEqual(sum('completed_at' in (d.get('task') or {}) for d in self.sent('/tasks/g1')), 1)
 
+    def test_mixed_plan_group_keeps_full_aggregate_after_restart(self):
+        """ftask-flap 回归：一个方案里有已完成和未完成的任务，第一拍全量、后几拍稳态（终态不在池里）——
+        不许再有第二次写飞书；任务数、开始时间都按整个方案算；全部做完后正常收尾“执行完成”。"""
+        self.lark.task['tasklists'] = [{'tasklist_guid': 'L'}]
+        meta = lambda ts: {'start': min((t.get('started') or 0 for t in ts), default=0),
+                           'end': 0 if any(t['status'] not in ('done', 'cancelled', 'failed', 'lost') for t in ts) else max(t.get('ended') or 0 for t in ts),
+                           'desc': 'x', 'custom': {'任务数': f"{sum(t['status'] == 'done' for t in ts)}/{len(ts)}"}}
+        plan = 'FLAP'
+        done1 = {'id': 1, 'status': 'done', 'turn': 1, 'title': '早做完', 'project': 'a', 'plan': plan, 'origin': {'channel': 'feishu', 'chat_id': 'oc1'}, 'updated': 1, 'started': 1000, 'ended': 2000}
+        done2 = dict(done1, id=2, title='也做完', started=1100)
+        live = dict(done1, id=3, title='还在跑', status='running', started=1200)
+        def tick(ts, full=None):
+            self.f.next = 0
+            self.f.tick(ts, lambda t: t['status'], lambda t: f"p#{t['id']}", lambda t: '结论', lambda t: False, lambda t: True, lambda t: (t['title'], ''), lambda t: [], meta, full=full)
+        full_pool = [done1, done2, live]
+        tick(full_pool, full=lambda k: full_pool)   # 第一拍全量：建卡写字段
+        writes1 = len(self.sent('/tasks/g'))
+        self.assertTrue(writes1 > 0)
+        # 后几拍稳态：池里只剩没结束的，全量索引照样给得出整组
+        for _ in range(3):
+            tick([live], full=lambda k: full_pool)
+        self.assertEqual(writes1, len(self.sent('/tasks/g')), '稳态不许再写：签名和汇总都按整组算，不因终态不在池里变')
+        # 任务数按整个方案算：2/3，不是 0/1
+        desc_writes = [d for d in self.sent('/tasks/g') if (d.get('task') or {}).get('custom_fields')]
+        cf = json.dumps(desc_writes, ensure_ascii=False)
+        self.assertIn('2/3', cf, '任务数按整组算')
+        # 全部做完：收尾“执行完成”
+        tick([dict(live, status='done')], full=lambda k: full_pool + [dict(live, status='done')])
+        rec = next(iter(self.f.st.values()))
+        self.assertEqual(4, (rec.get('want') or [None])[0], '收尾成执行完成')
+        self.assertTrue(rec.get('closed'), '服务自己建的做完勾掉')
+        # 全部结束很久的方案：重启后再拍也不再写
+        writes2 = len(self.sent('/tasks/g'))
+        for _ in range(2):
+            tick([], full=lambda k: full_pool + [dict(live, status='done')])
+        self.assertEqual(writes2, len(self.sent('/tasks/g')), '已收尾的方案重启后不再写')
+
     def test_own_result_not_commented(self):
         t = {'id': 1, 'status': 'running', 'turn': 1, 'title': 't', 'project': 'a', 'plan': 'A', 'origin': {'channel': 'feishu', 'chat_id': 'oc1'}, 'updated': 1}
         self.tick([t]); self.tick([dict(t, status='done')])
