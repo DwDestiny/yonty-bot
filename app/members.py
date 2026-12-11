@@ -766,11 +766,6 @@ def projects_conflicts(tk):
     return out
 
 
-def psave(tk, d):
-    os.makedirs(os.path.dirname(_pp(tk)), exist_ok=True)
-    tk.fsio.write_json(_pp(tk), d, 1)
-
-
 def projects_file_error(tk):
     """projects.json 的损坏或 workflow 形状问题；文件不存在是新实例，没有问题返回空串。"""
     try:
