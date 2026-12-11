@@ -104,13 +104,26 @@ jobs:
           # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
           apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
           retry_once sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq
+          # 镜像偶尔没同步全：update 成功了却查不到包。查不到就等 10 秒重拉索引再查，最多 3 次。
+          cand() {
+            local v i
+            for i in 1 2 3; do
+              v="$(apt-cache policy "$1" | awk '/Candidate:/ { v = $2 } END { print v }')"
+              if [ -n "$v" ] && [ "$v" != "(none)" ]; then printf '%s' "$v"; return 0; fi
+              [ "$i" = 3 ] && break
+              echo "apt 索引里查不到 $1，10 秒后重拉索引再查（第 $i 次）" >&2
+              sleep 10
+              sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq >&2 || echo "重拉索引没过" >&2
+            done
+            return 1
+          }
           fp=""
           for pkg in python3-venv; do
-            v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { v = $2 } END { print v }')"
+            v="$(cand "$pkg")" || v=""
             if [ -z "$v" ] || [ "$v" = "(none)" ]; then echo "apt 里没有 $pkg" >&2; exit 1; fi
             fp="$fp$pkg=$v;"
           done
-          fv="$(apt-cache policy fonts-noto-cjk | awk '/Candidate:/ { v = $2 } END { print v }')"
+          fv="$(cand fonts-noto-cjk)" || fv=""
           if [ -z "$fv" ] || [ "$fv" = "(none)" ]; then echo "apt 里没有 fonts-noto-cjk" >&2; exit 1; fi
           week="$(date -u +%G-W%V)"
           sysd="$(printf '%s' "$fp" | sha256sum | cut -c1-16)"
@@ -367,13 +380,26 @@ jobs:
           # 走网络的 apt 命令都带上：镜像卡住 20 秒算一次失败，重试 3 次。
           apt_net=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3)
           retry_once sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq
+          # 镜像偶尔没同步全：update 成功了却查不到包。查不到就等 10 秒重拉索引再查，最多 3 次。
+          cand() {
+            local v i
+            for i in 1 2 3; do
+              v="$(apt-cache policy "$1" | awk '/Candidate:/ { v = $2 } END { print v }')"
+              if [ -n "$v" ] && [ "$v" != "(none)" ]; then printf '%s' "$v"; return 0; fi
+              [ "$i" = 3 ] && break
+              echo "apt 索引里查不到 $1，10 秒后重拉索引再查（第 $i 次）" >&2
+              sleep 10
+              sudo apt-get -o DPkg::Lock::Timeout=60 "${apt_net[@]}" update -qq >&2 || echo "重拉索引没过" >&2
+            done
+            return 1
+          }
           fp=""
           for pkg in bubblewrap ripgrep python3-venv; do
-            v="$(apt-cache policy "$pkg" | awk '/Candidate:/ { v = $2 } END { print v }')"
+            v="$(cand "$pkg")" || v=""
             if [ -z "$v" ] || [ "$v" = "(none)" ]; then echo "apt 里没有 $pkg" >&2; exit 1; fi
             fp="$fp$pkg=$v;"
           done
-          fv="$(apt-cache policy fonts-noto-cjk | awk '/Candidate:/ { v = $2 } END { print v }')"
+          fv="$(cand fonts-noto-cjk)" || fv=""
           if [ -z "$fv" ] || [ "$fv" = "(none)" ]; then echo "apt 里没有 fonts-noto-cjk" >&2; exit 1; fi
           week="$(date -u +%G-W%V)"
           sysd="$(printf '%s' "$fp" | sha256sum | cut -c1-16)"
