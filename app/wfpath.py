@@ -234,9 +234,8 @@ def workflow_text(v):
 def projects_error(projects, cfg=None):
     """projects.json 的 workflow 和仓库清单形状问题；没有问题是空串。损坏以外的形状不对也按失败关闭处理。
     repos 是 5.6 的多仓库读侧形状；不写时就是 5.5 的 repo 单仓库旧形状。repo 只是旧读者兼容镜像：
-    有 repos 时新版本以 repos 的顺序和内容为准，不用镜像参与仓库唯一性判断（旧版本改主负责人可能重写镜像）。"""
+    有 repos 时新版本以 repos 为准。仓库重复出现不再失败关闭（5.6 起）：赢法在 members 的归属解析，冲突上报不静默。"""
     if not isinstance(projects, dict): return "最外层不是对象"
-    seen = {}
     for name, e in projects.items():
         if not isinstance(e, dict): return f"项目 {name} 不是对象"
         if "workflow" in e:
@@ -248,14 +247,10 @@ def projects_error(projects, cfg=None):
         if rs is not None:
             if not isinstance(rs, list) or not rs or any(not isinstance(x, str) or not x.strip() for x in rs):
                 return tr_cfg("projects.shape.repos", cfg, project=name)
-        owned = rs if isinstance(rs, list) and rs else ([e.get("repo")] if isinstance(e.get("repo"), str) and e.get("repo").strip() else [])
-        for repo in owned:
-            real = os.path.realpath(X(repo))
-            if real in seen:
-                if seen[real] == name: return tr_cfg("projects.shape.repo_dup_same", cfg, repo=repo, project=name)
-                return tr_cfg("projects.shape.repo_dup", cfg, repo=repo, first=seen[real], second=name)
-            seen[real] = name
-    return ""
+        al = e.get("aliases")
+        if al is not None and (not isinstance(al, list) or any(not isinstance(x, str) or not x.strip() for x in al)):
+            return tr_cfg("projects.shape.aliases", cfg, project=name)
+    return ""   # 仓库重复出现不失败关闭：归属解析按“写了 repos 的赢、都写了排前面的赢”，冲突在日志和 /status 报一行（members.projects_conflicts）
 
 
 def _absolute(v, inst):
