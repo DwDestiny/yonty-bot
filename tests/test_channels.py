@@ -909,6 +909,47 @@ class AttachmentSaveTest(unittest.TestCase):
         self.assertEqual(1, len(ev['file_notes'])); self.assertIn('说明.pdf', ev['file_notes'][0]); self.assertIn('no permission', ev['file_notes'][0])
         self.assertNotIn('files', ev)
 
+    def test_feishu_download_app_is_per_call_under_concurrent_saves(self):
+        """R7 修复：两个线程同时下附件时各用自己的触发消息应用；应用名当参数传，不经渠道对象属性互相覆盖。"""
+        e = self.inst(); b = e.b
+        a_first, a_second, b_started = threading.Event(), threading.Event(), threading.Event()
+        seen, errors = [], []
+
+        def lark(args, stdin=None, timeout=60):
+            args = list(args)
+            if '+messages-resources-download' in args:
+                key = args[args.index('--file-key') + 1]
+                seen.append((key, getattr(b.TL, 'feishu_app', '')))
+                if key == 'a_own':
+                    a_first.set()
+                    if not b_started.wait(2): raise RuntimeError('B 没进来')
+                if key == 'a_quote': a_second.set()
+                if key == 'b_file':
+                    b_started.set()
+                    if not a_second.wait(2): raise RuntimeError('A 第二个下载没开始')
+                d = args[args.index('--output') + 1]; os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, key), 'wb') as f: f.write(b'x')
+            return types.SimpleNamespace(returncode=0, stdout='{}', stderr='')
+        b.lark = lark
+        ch = b.channels.get('feishu')
+        quoted = {'message_id': 'om_aq', 'message_type': 'file', 'content': json.dumps({'file_key': 'a_quote', 'file_name': '引用.pdf'})}
+        eva = e.ev(json.dumps({'file_key': 'a_own', 'file_name': '自己.pdf'}), message_type='file', message_id='om_aa', feishu_app='main')
+        evb = e.ev(json.dumps({'file_key': 'b_file', 'file_name': '乙.pdf'}), sender='ou_mate', message_type='file', message_id='om_bb', feishu_app='ops')
+
+        def save(ev, q=None):
+            try: ch.save_files(ev, q)
+            except Exception as x: errors.append(x)
+        ta = threading.Thread(target=save, args=(eva, quoted))
+        tb = threading.Thread(target=save, args=(evb, None))
+        ta.start()
+        self.assertTrue(a_first.wait(2), 'A 第一个下载没开始')
+        tb.start()
+        ta.join(3); tb.join(3)
+        self.assertFalse(ta.is_alive() or tb.is_alive(), '两个附件线程都收尾')
+        self.assertEqual([], errors)
+        got = {k: app for k, app in seen}
+        self.assertEqual({'a_own': 'main', 'a_quote': 'main', 'b_file': 'ops'}, got)
+
     def test_wecom_without_the_ability_degrades_to_a_note(self):
         """企微：触发消息自己的附件是网关下好的，照用；被引用的那条带附件取不到，写一句文字说明让人把文件直接发来。引用的是文字就不写。"""
         e = self.inst(); b = e.b; b.WECOM = dict(b.WECOM, enabled=True, owner_userid='boss')

@@ -253,7 +253,7 @@ class FeishuChannel(Channel):
         try: (os.rmdir if rmdir else os.remove)(path); return ""
         except OSError as e: return str(e)
 
-    def _download(self, mid, ref, private, n, tag):
+    def _download(self, mid, ref, private, n, tag, app=""):
         """起 lark-cli 把一个资源下到实例 inbox（主人私聊里的下到 inbox/private/，钩子会挡住别的会话去读），文件名前带上消息 ID，3 天后随 inbox 一起清。
         下到自己的子目录里再挪出来：同一条消息被两个人同时回复时不互相盖。机器人身份下不了换主人的用户身份再试一次。
         返回 (落盘路径, 没下到的原因)。"""
@@ -266,7 +266,7 @@ class FeishuChannel(Channel):
             box = os.path.join(d, f".dl-{tag}-{n}"); os.makedirs(box)
         except OSError as e: return "", str(e)
         args = ["im", "+messages-resources-download", "--message-id", mid, "--file-key", ref[0], "--type", ref[2], "--output", box]
-        with host.use_feishu_app(getattr(self, "_files_app", "")):
+        with host.use_feishu_app(app):
             r = host.lark(args + ["--as", "bot"], timeout=180)
             if getattr(r, "returncode", 0) != 0 and (host.CTX or {}).get("read_as") not in ("", "bot"):
                 r = host.lark(args + ["--as", host.CTX["read_as"]], timeout=180)
@@ -285,8 +285,7 @@ class FeishuChannel(Channel):
         """触发消息自己的附件、它回复/引用的那一条的附件（只这一层）都下到实例 inbox，和触发消息自己的一样登记进 msg["files"]。
         被引用的那条有上限：最多 QUOTED_MAX 个、其中一个不超过 ATTACH_MB MB；超了的、没下到的在 msg["file_notes"] 里写明，不悄悄少。"""
         tr, notes = self.host.tasks.tr, msg.setdefault("file_notes", [])
-        old_app = getattr(self, "_files_app", "")
-        self._files_app = msg.get("feishu_app") or ""
+        files_app = msg.get("feishu_app") or ""
         q, why = (quoted, "") if quoted is not None else (msg["quoted"], "") if msg.get("quoted") else self._quoted(msg)
         own, why_own = self.file_refs(msg)
         refs, why_q = self.file_refs(q) if q else ([], "")
@@ -299,7 +298,7 @@ class FeishuChannel(Channel):
         private = msg.get("chat_type") == "p2p" and self.is_owner(msg)   # 主人私聊里的附件和触发消息落在同一个地方：都在 inbox/private/
         limit = self.ATTACH_MB * 1024 * 1024
         for i, (mid, ref, mine) in enumerate([(msg["message_id"], r, True) for r in own] + [(q["message_id"], r, False) for r in refs]):
-            path, why = self._download(mid, ref, private, i, msg["message_id"])
+            path, why = self._download(mid, ref, private, i, msg["message_id"], app=files_app)
             if not path: notes.append(tr("files.own_failed" if mine else "files.quoted_failed", name=ref[1], why=why)); continue
             size = os.path.getsize(path)
             if not mine and size > limit:
@@ -307,7 +306,6 @@ class FeishuChannel(Channel):
                              + (tr("files.not_removed", why=left) if (left := self._drop(path)) else "")); continue
             files.append(path)
         if files: msg["files"] = files
-        self._files_app = old_app
         return files
 
     def mention(self, user_id, name):
