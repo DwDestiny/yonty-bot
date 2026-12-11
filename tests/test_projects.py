@@ -144,12 +144,12 @@ class ProjectCmdTest(Base):
         self.assertEqual(self.M.repo_of_project(self.me, 'proj'), str(self.repo))   # 兼容旧读者：单仓库入口仍取主仓库
         for do in ('list', 'show'):
             out = self.cmd('project', do=do, project='proj')[1]
-            self.assertIn(str(self.repo), out); self.assertIn(str(second), out)
+            self.assertIn(self.M.path_text(self.me, str(self.repo)), out); self.assertIn(self.M.path_text(self.me, str(second)), out)
 
         d['proj'].pop('repos')
         self.M.psave(self.me, d)
         self.assertEqual(self.M.repos_of_project(self.me, 'proj'), [str(self.repo)])
-        self.assertIn(str(self.repo), self.cmd('project', do='show', project='proj')[1])
+        self.assertIn(self.M.path_text(self.me, str(self.repo)), self.cmd('project', do='show', project='proj')[1])
 
     def test_multirepo_secondary_repo_resolves_to_project_and_lead(self):
         """挂在同一个项目下的第二个仓库，读的时候不再推成 shop-admin 自己的项目：编号候选和负责人查找都归到主项目。"""
@@ -160,7 +160,9 @@ class ProjectCmdTest(Base):
         self.M.psave(self.me, d)
         self.assertEqual(self.M.proj_of(self.me, str(second)), 'proj')
         self.assertEqual(self.M.lead_of(self.me, '', str(second))['name'], '负责人')
-        self.assertIn({'project': 'proj', 'repo': str(second)}, self.M.registered(self.me))
+        self.assertTrue(any(x.get('project') == 'proj' and x.get('repo') == str(second) for x in self.M.registered(self.me)))
+        old = [{'project': 'shop-admin', 'repo': str(second)}]
+        self.assertEqual(self.t.project_of(str(second), self.M.registered(self.me) + old), 'proj')   # 显式归属比这个仓库旧任务的短名优先
 
     def test_multirepo_repos_shape_is_checked(self):
         """repos 是仓库字符串列表，重复、空项和跨项目重复都按 projects.json 形状不对失败关闭；不写 repos 的旧形状不受影响。"""
