@@ -269,15 +269,14 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
     except OSError: pass
     return br._read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed)
 
-USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 
-
-def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, info=None, max_turns=None, on_init=None):
+def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, spoke=None, on_init=None):
     """一轮的读流（stream_claude 和常驻进程 bridge_keep 共用）：进程起好了、登记好了、提示写进去了，读到这一轮的 result；后面还有后台任务就接着读。
-    结束时撤销登记。info 不是 None 时收这一轮主代理的步数、它报的用量（used 合计、lastu 最后一条）和步数有没有用完（maxed）；
-    那时步数由这里数（max_turns）：常驻进程一个进程跑多条消息，CLI 自己的 --max-turns 怎么数靠不住。on_init：见到 init 叫一声（常驻进程记下这时它下面挂着谁）。"""
+    结束时撤销登记。spoke 不是 None 时这一轮跑在常驻进程上：读到这一轮的 result、后面没有后台任务就结束，进程留着等下一条；主代理说过话记进 spoke。
+    步数和用量这里都不数，信 CLI 报的：--max-turns 它按每条消息算，result 里的 usage 是这一条消息自己的（一条回话在流里是几个同 id 的 assistant 事件）。
+    on_init：见到 init 叫一声（常驻进程只记第一次 init 时它下面挂着谁）。"""
     deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": "",
-                 "turns": 0, "used": None, "lastu": None, "maxed": False, "done": False}
+                 "done": False}
     tail = []
     def flush():   # 留着的那句发出去
         h, st["held"] = st["held"], None
@@ -333,7 +332,7 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, i
                     if st["mute"]: o, st["mute"] = dict(o, result=""), False   # 说了不回又被命令行逼出来的话：不发
                     flush(); st["held"] = st["last"] = br.with_hooked(o, st["hooked"]); st["said"], st["hooked"] = "", []
                     if st["bg"]: flush(); st["idle"] = True   # 后台还有活：这句先发，不等后台跑完
-                    elif info is not None: st["done"] = True   # 常驻进程：读到这一轮的 result、后面没有后台任务，这一轮就结束了，进程留着等下一条
+                    elif spoke is not None: st["done"] = True   # 常驻进程：读到这一轮的 result、后面没有后台任务，这一轮就结束了，进程留着等下一条
                 elif br.hook_stop(o):                 # Stop 钩子拦下了收尾：拦下前写的那段就是它要说的话，不能被后面的收尾盖掉
                     if st["said"].strip(): st["hooked"].append(st["said"])
                     st["said"] = ""
@@ -346,20 +345,14 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, i
                     br.box_expect(box, o)
                     if said: st["said"] = said
                     if st["held"] is not None: flush()   # 又开了一轮：上一个结果不是最后一个
-                    if info is not None and not o.get("parent_tool_use_id"):   # 常驻进程的轮在这里数步、算这一轮的用量（bridge_keep）
-                        st["turns"] += 1
-                        u = (o.get("message") or {}).get("usage")
-                        if isinstance(u, dict): st["used"], st["lastu"] = {k: (st["used"] or {}).get(k, 0) + (u.get(k) or 0) for k in USAGE_KEYS}, u
-                        if max_turns and st["turns"] > max_turns:   # 步数用完：杀掉整个进程树，和 CLI 自己到 --max-turns 一样交给调用方收尾
-                            br.kill_tree(p.pid); p.wait(); st["maxed"] = True; break
-            if st["maxed"] or st["done"]: break
-        rc = p.wait() if info is None else (p.poll() or 0)   # 常驻进程这一轮结束了还在：不在这儿等它退出
+                    if spoke is not None and not o.get("parent_tool_use_id"): spoke[0] = True   # 常驻进程：主代理说过话了，之后断掉的这条不能按一轮一个进程重跑
+            if st["done"]: break
+        rc = p.wait() if spoke is None else (p.poll() or 0)   # 常驻进程这一轮结束了还在：不在这儿等它退出
     finally:
         br.ungrant(p.pid)
         with br.lock: br.inflight -= 1
         if act: act["p"] = None
     if act and act.get("cancel"): raise br.Cancelled()
-    if info is not None: info.update(turns=st["turns"], used=st["used"], lastu=st["lastu"], maxed=st["maxed"])
     h = st["held"]
     last = dict(st["last"], yielded=st["cut"]) if st["cut"] and st["last"] else st["last"]
     return last, (h.get("result") or "") if h else "", rc, "".join(tail) + "".join(err)[-1500:]
@@ -618,8 +611,8 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     with br.lock: cut = s.pop("bg_cut", None)
     if cut: prompt = br.CUT_NOTE.format("；".join(cut)) + prompt
     env["FCB_YIELD"] = key   # 只剩后台任务时给这个会话的新消息让路；stream_claude 取走，不传给子进程（假 stream_claude 的签名不用改）
-    keep = br.keep_spec(key, owner, private, sid, cmd + ["--input-format", "stream-json"], env)   # 常驻进程不靠 CLI 数步：不带 --max-turns
     if br.CHAT_MAX_TURNS: cmd += ["--max-turns", str(br.CHAT_MAX_TURNS)]
+    keep = br.keep_spec(key, owner, private, sid, cmd + ["--input-format", "stream-json"], env)   # 常驻进程的命令行和一轮一个进程的一样，只多 --input-format stream-json
     try:
         out, text, rc, tail = br.chat_stream(cmd, prompt, env, on_extra, keep)
     except OSError as e:

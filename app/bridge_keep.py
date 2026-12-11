@@ -9,8 +9,9 @@ Pos:    bridge.py 拆出来的一块。只放代码不放状态：池子在 br.K
         任何一项不同就关掉旧的、按同一条路冷起。宁可冷起，不带错身份或权限。
         每轮会变的不进进程的环境变量：第几跳（FCB_HOP）和收件格每轮开始登记在 br.grant（服务内存里按 pid），结束撤销；
         两轮之间这个进程和它下面的进程没有身份。一轮跑完它下面还挂着这一轮留下的进程，就关掉它（一轮一个进程时它这时已经退出，那些进程跟着没了身份）。
-        --max-turns 不交给 CLI：一个进程跑多条消息时它怎么数靠不住。步数由读流数（_read_turn 的 max_turns），这一轮的用量按这一轮主代理报的算，
-        不看 result 里可能是累计的字段。
+        命令行和一轮一个进程的一样带 --max-turns，只多 --input-format stream-json。步数和用量都信 CLI 报的，服务不数（2026-12-11 实测）：--max-turns 它按每条消息算，
+        result 里的 usage、num_turns 是这一条消息自己的（一条回话在流里是几个同 id 的 assistant 事件，事件里的用量是半截数）；
+        total_cost_usd 是进程里累计的，和 --resume 的累计同一个性质。它报了步数用完（error_max_turns）就关掉它：收尾照旧另起一个进程接着这个会话。
 """
 import hashlib, json, os, queue, subprocess, time
 
@@ -23,7 +24,6 @@ KEEP_MIN_FREE = 2 * 1024 ** 3     # 机器可用内存低于这个不留（常�
 KEEP_HELLO = 15                   # 新起的进程写进一条消息后，这么久还一行都不吐：它不认流式输入（读到标准输入末尾才开工的程序）
 KEEP_BAN_S = 600                  # 认出一个不认流式输入的程序后，这么久之内不再试常驻
 PER_TURN = ("FCB_HOP", "FCB_SESSION_KEY", "FCB_BOX", "FCB_YIELD")   # 每轮会变的：只进这一轮的登记，不进常驻进程的环境变量
-USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 
 
 def _env_sig(env):
@@ -161,11 +161,12 @@ class KeepProc:
         while not self.q.empty(): self.q.get()
 
     def turn(self, prompt, env, box, yield_to, act, on_extra):
-        """跑一轮：接着用或冷起，写一条消息，读流读到这一轮的 result（_read_turn，里面结束撤销登记）。返回值同 stream_claude，None 同 keep_turn。"""
+        """跑一轮：接着用或冷起，写一条消息，读流读到这一轮的 result（_read_turn，里面结束撤销登记）。返回值同 stream_claude，None 同 keep_turn。
+        CLI 报了步数用完（error_max_turns）就关掉这个进程：收尾由调用方另起一个进程接着跑，这个会话不能两个进程同时写。"""
         with br.lock:
             if self.busy: return None
             self.busy = True
-        info, pid, reused = {"turns": 0, "used": None, "lastu": None, "maxed": False}, None, self.alive()
+        spoke, pid, reused = [False], None, self.alive()   # spoke：这一轮主代理说没说过话（_read_turn 记）
         try:
             why = None if reused else self.start()
             if why or not self.alive():
@@ -186,15 +187,12 @@ class KeepProc:
             self.proved = True
             if act: act["p"], act["term_first"] = self.p, False
             if act and act.get("cancel"): br.cancel_turn(act)
-            out = br._read_turn(self.p, self.q, self.err, self.cmd, box, yield_to, act, False, on_extra, None, info=info,
-                                max_turns=br.CHAT_MAX_TURNS or None, on_init=self.on_init)
-            if info["maxed"]:
-                return {"type": "result", "subtype": "error_max_turns", "is_error": True, "result": "", "num_turns": info["turns"], "session_id": self.sid}, "", 0, out[3]
-            if out[0] is None and not info["turns"]:
+            out = br._read_turn(self.p, self.q, self.err, self.cmd, box, yield_to, act, False, on_extra, None, spoke, on_init=self.on_init)
+            if out[0] is not None and out[0].get("subtype") == "error_max_turns":
+                self.close("it used up its turns for this message; the handoff runs on a process of its own")
+            if out[0] is None and not spoke[0]:   # 没说到 result 就断了、模型也没说过话：这条按一轮一个进程重跑，不会重复办事
                 br.log.info("chat keepalive %s: the process ended before the model said anything; keeping one process per turn", self.key)
                 return None
-            if info["used"] is not None and out[0] is not None:   # 这一轮的用量按这一轮主代理报的算
-                out = dict(out[0], usage=dict(info["used"], iterations=[dict(info["lastu"])])), out[1], out[2], out[3]
             return out
         finally:
             self._end(pid, act)
@@ -221,7 +219,8 @@ class KeepProc:
             except OSError as e: br.log.debug("chat keepalive %s: stdin already closed: %s", self.key, e)
 
     def on_init(self):
-        """冷起后 init 那一刻它下面挂着的进程（MCP 服务器这些）记下来；之后多出来的就是某一轮留下的。"""
+        """只在第一次 init 记下它下面挂着的进程（MCP 服务器这些）；之后多出来的就是某一轮留下的。CLI 每条消息前都来一次 init，后面的不重记：
+        重记会把上一轮留下的进程当成自带的。"""
         if not self.base_set and self.p is not None: self.base, self.base_set = _under(self.p.pid), True
 
     def kill(self):
