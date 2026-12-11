@@ -234,7 +234,8 @@ class KeepProc:
         """关掉这个进程：先关标准输入让它自己退（流式输入读到末尾就结束），2 秒不退连后代一起杀。关过的再关是空操作。"""
         p, self.p = self.p, None
         self._drop()
-        if p is None or p.poll() is not None: return
+        if p is None: return
+        if p.poll() is not None: self._shut(p); return   # 已经没了（等的时候被杀）：只关标准输入的写端
         br.log.info("chat keepalive %s closed: %s", self.key, why)
         try: p.stdin.close()
         except OSError as e: br.log.debug("chat keepalive %s: stdin already closed: %s", self.key, e)
