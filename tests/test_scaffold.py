@@ -52,6 +52,40 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual((self.inst / 'platforms' / '__init__.py').read_text(encoding='utf-8'),
                          (ROOT / 'app' / 'platforms' / '__init__.py').read_text(encoding='utf-8'))
 
+    def test_retired_top_level_symlink_cleaned_on_upgrade(self):
+        """老实例顶层留着退役软链 pack.py -> current/pack.py（模式包删掉后成断链）：升级清掉它；
+        同名的实文件、指向别处的软链不碰。"""
+        with tempfile.TemporaryDirectory() as d:
+            home, inst = Path(d) / 'home', Path(d) / 'home' / 'bots' / 'retired'
+            inst.mkdir(parents=True); (home / 'work').mkdir()
+            cfg = json.loads((self.inst / 'config.json').read_text(encoding='utf-8'))
+            (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+            env = dict(os.environ, HOME=str(home))
+            r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst), '--no-npm'],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            os.symlink('current/pack.py', inst / 'pack.py')   # 老实例留下的退役软链（断链）
+            (inst / 'notes.txt').write_text('主人自己的', encoding='utf-8')
+            r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst), '--no-npm'],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse((inst / 'pack.py').is_symlink(), '退役软链升级后清掉')
+            self.assertFalse(os.path.lexists(str(inst / 'pack.py')), '断链整个不在')
+            # 同名实文件不碰
+            (inst / 'pack.py').write_text('主人自己写的 pack.py', encoding='utf-8')
+            r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst), '--no-npm'],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((inst / 'pack.py').read_text(encoding='utf-8'), '主人自己写的 pack.py', '实文件不动')
+            os.remove(inst / 'pack.py')
+            # 指向别处的软链不碰
+            os.symlink('current/bridge.py', inst / 'pack.py')
+            r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst), '--no-npm'],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue((inst / 'pack.py').is_symlink(), '指向别处的软链不动')
+            self.assertEqual(os.readlink(inst / 'pack.py'), 'current/bridge.py')
+
     def test_plain_directories_with_same_names_are_moved_aside_not_deleted(self):
         """实例顶层已经有主人自己放的 platforms/、hooks/ 普通目录：换成软链前挪到 <名字>.before-<时间戳>/，内容保留，输出说清挪到了哪。"""
         with tempfile.TemporaryDirectory() as d:

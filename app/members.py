@@ -451,11 +451,11 @@ def any_member(tk):
     return bool(load(tk)["members"])
 
 
-def member_name_error(tk, name): return name_problem(tk, name)   # #158 的模式包校验成员名也走这一条规矩（同一个入口，别处不再各写一套判法）
+def member_name_error(tk, name): return name_problem(tk, name)   # 成员名的唯一判法入口：别处不再各写一套
 
 
 def name_problem(tk, name):
-    """一个新起的名字（建成员、改名、模式包里写的成员名）合不合规矩，不管有没有被占：返回退回的话，合规返回空串。升级前就有的名字不受这条管。"""
+    """一个新起的名字（建成员、改名）合不合规矩，不管有没有被占：返回退回的话，合规返回空串。升级前就有的名字不受这条管。"""
     name = (name or "").strip()
     if not 1 <= len(name) <= NAME_MAX or any(not (c.isalnum() or c in "._-") for c in name): return tk.tr("member.bad_name")
     if _norm(name) in {_norm(w) for w in RESERVED}: return tk.tr("member.name_reserved", name=name)
@@ -634,6 +634,7 @@ def _join(tk, xs): return tk.tr("misc.join").join(str(x) for x in xs)
 
 # ---------- 项目和主负责人（5.0）：state/projects.json  {项目短名: {"lead": 成员名, "repo": 路径, "workflow": 可选, "accept_agent": 可选}} ----------
 CLEAR_WORDS_PROTOCOL_ALIASES = ("", "无", "默认")
+AUDIT_PERM_APPROVAL = "成员权限审批"   # 决策日志类别：批、不批、收回成员的项目外权限都是这一类
 OLD_PARENTS = ("主控", "项目经理", "")   # 4.x 的上级写法：读到按项目主负责人算
 OWNER_PARENT = "主人"
 MEMBER_THING_PREFIX = "成员-"
@@ -969,6 +970,45 @@ def approved(tk, m):
     记录里的 agent 只是批准当时写下的审计（批的时候成员用的是哪家），不参与判定。形状不对（不是对象）的按没有算，判定处失败关闭。"""
     a = m.get("approved") or {}
     return a if isinstance(a, dict) else {}
+
+
+APPROVED_PERM_KINDS = ("read", "mcp", "devices", "actions")
+
+
+def _approved_rows(tk, m):
+    """一个成员已获批的项目外权限，按固定顺序拆成一行一项：/perms 的编号和收回都按这份清单。"""
+    a = approved(tk, m or {})
+    out = []
+    for kind in APPROVED_PERM_KINDS:
+        vals = a.get(kind) or []
+        if not isinstance(vals, list): continue
+        for value in vals:
+            shown = path_text(tk, value) if kind == "read" else str(value)
+            out.append({"kind": kind, "value": value, "shown": shown})
+    return out
+
+
+def approved_items(tk, key):
+    """按成员的键取已批项目外权限清单（退场成员的也能看）；没有成员或没有已批项是空清单。"""
+    m = get(tk, key)
+    return _approved_rows(tk, m) if m else []
+
+
+def revoke_approved(tk, key, n, by):
+    """收回成员已批项目外权限的第 n 项（顺序同 approved_items）。返回 (那一项, 总数)；没有这项返回 (None, 总数)。
+    只改 approved，不改成员写下的 want：成员档案仍记着它想要这项，之后再申请要重新批；当前有效范围立即少这一项。"""
+    row, total = None, 0
+    with editing(tk) as (ms, d):
+        m = at(d, key)
+        rows = _approved_rows(tk, m) if m else []
+        total = len(rows)
+        if m and 1 <= n <= total:
+            row = dict(rows[n - 1])
+            a = dict(m.get("approved") or {})
+            a[row["kind"]] = [v for v in a.get(row["kind"]) or [] if v != row["value"]]
+            m["approved"] = a
+    if row: tk.decide(AUDIT_PERM_APPROVAL, member=key, approved=False, revoked=True, perm=row["kind"], value=str(row["value"])[:200], by=by)
+    return row, total
 
 
 def effective(tk, m):
@@ -1359,6 +1399,15 @@ def fixed_next_note(tk, member, fixed):
     return tk.tr("members.perm.fixed_next", fixed=names, running=tail) + "。"
 
 
+def revoked_note(tk, member, kind):
+    """收回成员已批权限后的生效说明：动作、设备马上收紧；读、MCP、工具从下一个任务起不再给，正在跑的还按开工快照。"""
+    label = tk.plabel("sched_field", kind)
+    if kind in LIVE_SCOPE_KEYS: return tk.tr("members.perm.live_now", live=label)
+    running = [tk.ref(t) for t in tk.all_tasks() if t.get("member") == member and t.get("status") in tk.ACTIVE]
+    key = "members.perm.revoked_fixed_running" if running else "members.perm.revoked_fixed_next"
+    return tk.tr(key, kind=label, items=_names(running))
+
+
 def legacy_frozen_note(tk, member):
     """升级时冻结了旧范围的在跑任务（scope_legacy）：这次批的权限这一轮到不了它们。批准回执里点名是哪几个、说清怎么办；没有这样的任务返回空串。"""
     frozen = [tk.ref(t) for t in tk.all_tasks() if t.get("member") == member and t.get("scope_legacy") and t.get("status") in tk.ACTIVE]
@@ -1380,7 +1429,7 @@ def approve(tk, aid, yes=True, late=False, why=""):
         x["status"] = "approved" if yes else "expired" if why == "超时自动拒绝" else "rejected"; x["done"] = time.time()
         if yes: m["approved"] = _merge(approved(tk, m), x["want"], agent=m.get("agent") or "claude", by=f"主人批 {aid}")
         save(tk, d)
-    tk.decide("成员权限审批", id=aid, member=x["member"], approved=yes)
+    tk.decide(AUDIT_PERM_APPROVAL, id=aid, member=x["member"], approved=yes)
     if not yes: return f"没批 {aid}，{name_of(tk, x['member'])} 照旧只用项目内的权限。"
     msg = tk.tr("members.perm.approved", aid=aid, member=name_of(tk, x["member"]))
     fixed = [k for k in FIXED_SCOPE_KEYS if (x.get("want") or {}).get(k)]
@@ -1518,7 +1567,8 @@ def add(tk, req, ctx):
     msg = f"成员 {name} 建好了：{proj} · {tpl} · {label(tk, m)} · 会话{sess}。" + (tk.tr("member.auto_named", name=name) if auto else "")
     if req.get("line"):
         ok, lm = bind_line(tk, m, req["line"], req.get("kind") or "常驻", req.get("goal") or "")
-        msg += lm if ok else f"线没开成：{lm}"
+        seg = lm if ok else f"线没开成：{lm}"
+        msg += seg if seg.endswith(("。", "！", "？", ".", "!", "?")) else seg + "。"   # 开线这句自己成句：后面的“权限：”不粘在它尾巴上
     if perms is not None:
         st, pm = request(tk, get(tk, m["name"]), perms, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
         msg += f"权限：{pm}。"
@@ -1593,13 +1643,33 @@ def _check_parent(tk, par, proj, me):
     return pm["name"], ""   # 上级记的是键
 
 
+def _perm_given(req, key):
+    """这个权限字段有没有明写：空串也算明写（清空），没传这个键才不算。"""
+    return key in req and req.get(key) is not None
+
+
+def _perm_values(req, key):
+    """权限名单参数拆成清单；无/默认/空串是清空这一类。"""
+    raw = str(req.get(key) or "").strip()
+    return [] if raw in CLEAR_WORDS_PROTOCOL_ALIASES else _split(req.get(key))
+
+
 def _perms_of(tk, req, tpl):
     """命令里写了任何权限字段，成员就带范围跑（沙箱和钩子按它守）；都没写就是“默认”：照原来的任务那样跑。
     “发给谁”（to）是成员的存键不存名字（名字入口的 ref_key）：以后这个名字给了别人，这条还指着原来那个成员。"""
     keys = ("read", "tools", "mcp", "devices", "actions", "to")
-    if not any(req.get(k) for k in keys): return None
-    return {"read": _split(req.get("read")), "tools": _split(req.get("tools")) or list(TEMPLATES[tpl]["tools"] or ["Read", "Grep", "Glob"]),
-            "mcp": _split(req.get("mcp")), "devices": _split(req.get("devices")), "actions": _split(req.get("actions")), "to": ref_key(tk, req.get("to") or "主控")}
+    if not any(_perm_given(req, k) for k in keys): return None
+    default_tools = list(TEMPLATES[tpl]["tools"] or ["Read", "Grep", "Glob"])
+    return {"read": _perm_values(req, "read"), "tools": _perm_values(req, "tools") if _perm_given(req, "tools") else default_tools,
+            "mcp": _perm_values(req, "mcp"), "devices": _perm_values(req, "devices"), "actions": _perm_values(req, "actions"), "to": ref_key(tk, req.get("to") or "主控")}
+
+
+def _narrowed_perms(tk, old, new):
+    """new 是不是只比 old 窄：名单逐项不增；读路径允许换成已批目录下面的更窄路径。"""
+    for k in ("tools", "mcp", "devices", "actions"):
+        if not set(new.get(k) or []) <= set(old.get(k) or []): return False
+    roots = [_rp(x) for x in old.get("read") or []]
+    return all(any(_under(_rp(x), [r]) for r in roots) for x in new.get("read") or [])
 
 
 def bind_line(tk, m, line, kind, goal=""):
@@ -1675,7 +1745,8 @@ def set_(tk, req, ctx):
     if ctx.get("project") and m.get("project") != ctx["project"]: return False, f"{display(m)} 不是 {ctx['project']} 的成员"
     caller = (ctx.get("caller") or "").strip()
     cm = get(tk, caller) if caller else None
-    if caller and not (can_lead(tk, cm) and in_scope(tk, caller, m["name"])): return False, f"{display(m)} 不是你的下级（只能改自己建的下级和它们的下级）"
+    self_narrow = bool(caller and caller == m["name"])
+    if caller and not self_narrow and not (can_lead(tk, cm) and in_scope(tk, caller, m["name"])): return False, f"{display(m)} 不是你的下级（只能改自己建的下级和它们的下级）"
     ch, notes = {}, []
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
@@ -1706,11 +1777,17 @@ def set_(tk, req, ctx):
     perms = _perms_of(tk, req, m.get("template") or "执行")
     if perms is not None:
         old = m.get("perms") or {}
-        perms = {k: (perms[k] if req.get(k) else old.get(k, perms[k])) for k in perms}
-        if cm:
+        perms = {k: (perms[k] if _perm_given(req, k) else old.get(k, perms[k])) for k in perms}
+        if self_narrow:
+            extra = set(req) - {"do", "name", "why", "read", "tools", "mcp", "devices", "actions", "to"}
+            if extra or not old or not _narrowed_perms(tk, old, perms) or _perm_given(req, "to"):
+                return False, tk.tr("members.perm.self_narrow_only")
+        elif cm:
             perms, err = _cap_perms(tk, cm, perms, m.get("template") or "执行")
             if err: return False, err
         ch["perms"] = perms
+    elif self_narrow:
+        return False, tk.tr("members.perm.self_narrow_only")
     for k, key, lim in (("intro", "intro", 200), ("about", "intro", 200), ("objective", "goal", 300), ("persona", "persona", 500), ("title", "title", 20)):
         if req.get(k) and (k != "about" or not req.get("intro")): ch[key] = req[k].strip()[:lim]
     if "intro" in ch: ch["about"] = ch["intro"]
@@ -2794,9 +2871,20 @@ def docs_dir(tk):
 MASTER_ONLY = ("主控", "SkillHub")   # 只给主控读的主题：成员和任务的 skill 清单里不列（tasks.skill_list），tasks.py docs 照常能读
 
 
+def recipe_name(name):
+    """recipes/ 下一层的合法篇名：只允许这一层，不许点、斜杠和 .. 拼出去。"""
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name or "")) and ".." not in name
+
+
+def recipe_topics(tk):
+    d = os.path.join(docs_dir(tk), "recipes")
+    return sorted("recipes/" + f[:-3] for f in os.listdir(d) if f.endswith(".md") and recipe_name(f[:-3])) if os.path.isdir(d) else []
+
+
 def topics(tk):
     d = docs_dir(tk)
-    return sorted(f[:-3] for f in os.listdir(d) if f.endswith(".md") and f[:-3] != "准则") if os.path.isdir(d) else []   # 准则每个会话都带，不当主题列
+    top = sorted(f[:-3] for f in os.listdir(d) if f.endswith(".md") and f[:-3] != "准则") if os.path.isdir(d) else []   # 准则每个会话都带，不当主题列
+    return sorted(top + recipe_topics(tk))
 
 
 def docs(tk, what=""):
@@ -2813,7 +2901,14 @@ def docs(tk, what=""):
     d = docs_dir(tk)
     names = {f[:-3] for f in os.listdir(d) if f.endswith(".md")} if os.path.isdir(d) else set()   # 只认 docs-agent 里现有的篇名：what 不当路径用（绝对路径、../ 都读不到别处的 .md）
     p = os.path.join(d, what + ".md")
-    if what in names and os.path.isfile(p):
+    if what.startswith("recipes/"):
+        one = what[len("recipes/"):]
+        rd = os.path.join(d, "recipes")
+        rnames = {f[:-3] for f in os.listdir(rd) if f.endswith(".md")} if os.path.isdir(rd) else set()
+        p = os.path.join(rd, one + ".md")
+        if "/" not in one and recipe_name(one) and one in rnames and os.path.isfile(p):
+            with open(p, encoding="utf-8") as f: return f.read().strip()
+    elif what in names and os.path.isfile(p):
         with open(p, encoding="utf-8") as f: return f.read().strip()
     return f"没有“{what}”。主题有：{'、'.join(topics(tk))}；命令有：{'、'.join(ops.OPS)}"
 

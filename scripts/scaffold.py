@@ -40,6 +40,7 @@ def _load_manifest():
 
 manifest = _load_manifest()
 CODE, CODE_DIRS, HOOKS, INSTANCE_LINKS = manifest.CODE, manifest.CODE_DIRS, manifest.HOOKS, manifest.INSTANCE_LINKS
+RETIRED = manifest.RETIRED
 
 
 def _load_platforms():
@@ -472,6 +473,9 @@ swap_link(os.path.join("releases", RELEASE), os.path.join(INST, "current"))
 for f in INSTANCE_LINKS:
     p = os.path.join(INST, f)
     if not (os.path.islink(p) and os.readlink(p) == os.path.join("current", f)): swap_link(os.path.join("current", f), p)
+for f in RETIRED:   # 退役的顶层软链：只删确实是指向 current/<同名> 的软链；实文件和指向别处的不碰
+    p = os.path.join(INST, f)
+    if os.path.islink(p) and os.readlink(p) == os.path.join("current", f): os.remove(p)
 # current 和 scaffold-meta 同步换到新 release：后面任何一步中断，回读到的版本指针都是一致的
 write_meta(META.get("rules_commit", META.get("commit")) or HEAD, META.get("rules_left") or (), META.get("rules_oversize") or "", HARNESS_LISTS_DROPPED)
 # 旧版本留最近 3 个：任务进程的代码开工时已读进内存，钩子总用当前版本（安全修复立即生效），不会再读旧目录
@@ -599,7 +603,7 @@ if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_keep.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "permcaps.py", "review.py", "i18n.py", "present.py", "sysreq.py", "tz.py", "scrub.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json", "channels", "channels/**", "platforms", "platforms/**", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_keep.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "permcaps.py", "review.py", "i18n.py", "present.py", "sysreq.py", "tz.py", "scrub.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json", "channels", "channels/**", "platforms", "platforms/**", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "skillhub", "skillhub/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]

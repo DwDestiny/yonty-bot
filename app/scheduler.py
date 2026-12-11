@@ -309,6 +309,13 @@ def carry_runtime(sc, old, keyed=False):
         if k in old: sc[k] = old[k]
 
 
+def member_trigger_scope(sc, eff):
+    """按成员当下有效权限重算一份定时触发器范围；投递目标不是权限，照触发器记录原来定下的留。"""
+    one = lambda k: list(dict.fromkeys(eff.get(k) or []))
+    return {"schedule": sc.get("ref") or "", "read": one("read"), "tools": one("tools"), "mcp": one("mcp"),
+            "devices": one("devices"), "actions": one("actions"), "to": sc.get("to") or eff.get("to") or ""}
+
+
 def create(tk, f, creator, made=None, key="", key_member="", key_session="", key_spec=None, outcome=None, keyed_perm=None, keyed_withdraw=None):
     """creator：{"owner", "private", "name", "origin", "requester"}。范围不能超过创建者（6.6）。返回 (ok, 给人看的文字)。
     key：成员触发器的稳定键；同成员同键在锁里查建/改，outcome 记 changed 和 ref。
@@ -507,7 +514,22 @@ def scope_text(sc, tk):
             f"探针：{sc.get('probe') or '无'}\n验证：{sc.get('verify') or '无'}")
 
 
+def refresh_at_fire(tk, sc):
+    """每次触发开工那一刻，按成员当下的有效权限现算这一轮的范围，写进这轮的 scope.json（6.6 根治：收回权限后旧范围不能继续放行）。
+    范围里从成员权限来的字段（读、工具、MCP、设备、动作）全部重算；投递目标不是权限，照触发器记录原来定下的留。
+    成员不在岗了不重算（开火路径会按成员不在另作处理）；成员档案只读盘上最新的。"""
+    name = sc.get("member") or ""
+    if not name: return
+    mm = tk.members
+    m = mm.get(tk, name)
+    if not m or m.get("status") != "active" or not m.get("perms"): return
+    eff = mm.effective(tk, m)
+    scope = member_trigger_scope(sc, eff)
+    fsio.write_json(os.path.join(DIR, str(sc["id"]), "scope.json"), scope, 1)
+
+
 def fire(tk, sc, extra=""):
+    refresh_at_fire(tk, sc)
     sp = os.path.join(DIR, str(sc["id"]), "scope.json")
     pace = (f"\n最后单独起一行“[下次 N 分钟]”（或小时、天）说多久后再跑，服务夹在 {sc['spec']['min'] // 60} 分钟到 {sc['spec']['max'] // 60} 分钟之间；"
             "想更快要主人同意，慢下来随时可以。") if sc["spec"]["kind"] == "self" else ""
@@ -580,6 +602,7 @@ def clean(v, n):
 def probe(tk, sc, alerts, now):
     """在沙箱里跑探针（方案 6.3、6.6）。返回读数 {"wake","level","summary","data"}；内容变了、坏了、跑不了返回 None。"""
     c = tk.CFG.get("schedules") or {}
+    refresh_at_fire(tk, sc)
     if probe_sig(sc["probe"], sc["repo"]) != sc.get("probe_sig"):
         sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "probe_sig"; sc["paused_at"] = now
         tk.decide("停用探针", schedule=sc["ref"], why="探针内容哈希变了，视为没批过")

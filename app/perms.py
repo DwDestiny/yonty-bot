@@ -442,22 +442,39 @@ def mark_notified(tk, pid, mid=None, how="", channel="", app=""):
 def unnotified(tk): return [x for x in load(tk)["reqs"] if x["status"] == "pending" and not x.get("notified")]
 
 
+def _member_perm_subjects(tk):
+    """成员已批项目外权限，按成员键列出来：/perms 的编号接在“总是允许”规则后面。"""
+    out = {}
+    for key, _ in tk.members.rows(tk):
+        rows = tk.members.approved_items(tk, key)
+        if rows: out[key] = rows
+    return out
+
+
 def revoke(tk, subject, n, by):
-    """撤一条“总是允许”。n 从 1 数。subject 是主人写的：主控，或成员的名字（经名字入口换成键，规则是按键存的）。"""
+    """撤一条“总是允许”或一项成员已批的项目外权限。n 从 1 数，按 /perms 里同一个主体的编号；规则在前，已批项目外权限在后。"""
     if subject != CONTROLLER:   # 写的是成员：现在的名字换成键（同名的几位：在岗的那个；退场的、改过名的写 =键）；不是成员的（档案被清掉的临时成员留下的规则）照原样找
         typed = subject
         subject = tk.members.resolve(tk, typed) or ("" if tk.members.get(tk, typed) else typed)
         if not subject: return tk.members.missing(tk, typed)
+    rule = None
     with _lock(tk):
         d = load(tk)
         shown = subject_label(tk, subject, d["rules"])
         rs = d["rules"].get(subject) or []
-        if not 1 <= n <= len(rs): return f"{shown}没有第 {n} 条规则。"
-        r = rs.pop(n - 1)
-        if not rs: d["rules"].pop(subject, None)
-        save(tk, d)
-    tk.decide("撤总是允许", subject=subject, category=r["kind"], key=r["key"][:200], by=by)
-    return f"撤了：{shown}的“{r['kind']}：{_key_text(r)}”，以后同类的又要问你。"
+        rules_count = len(rs)
+        if 1 <= n <= rules_count:
+            rule = rs.pop(n - 1)
+            if not rs: d["rules"].pop(subject, None)
+            save(tk, d)
+    if rule:
+        tk.decide("撤总是允许", subject=subject, category=rule["kind"], key=rule["key"][:200], by=by)
+        return f"撤了：{shown}的“{rule['kind']}：{_key_text(rule)}”，以后同类的又要问你。"
+    row, _total = tk.members.revoke_approved(tk, subject, n - rules_count, by) if subject != CONTROLLER else (None, 0)
+    if row:
+        kind = tk.plabel("sched_field", row["kind"])
+        return tk.tr("perms.revoke_member_done", subject=shown, kind=kind, value=row["shown"], effect=tk.members.revoked_note(tk, subject, row["kind"]))
+    return tk.tr("perms.no_entry", subject=shown, n=n)
 
 
 def _key_text(r): return (r["key"] or "（全部）").replace("\n", "、")[:120]
@@ -479,8 +496,13 @@ def list_text(tk, now=None):
     if uncertain:
         out.append(tk.tr("perms.list_uncertain_head"))
         for x in uncertain[-10:]: out.append(tk.tr("perms.list_uncertain_item", pid=x["id"], kind=x["kind"], title=x["title"][:80]))
-    out.append("总是允许的规则：" if d["rules"] else "还没有总是允许的规则。")
-    for s, rs in d["rules"].items():
-        for i, r in enumerate(rs, 1): out.append(f"- {subject_label(tk, s, d['rules'])} 第 {i} 条：{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）")
-    if d["rules"]: out.append("撤一条：/perms revoke 主体 序号（主体写成员名或主控；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1）")
+    entries = {s: [("rule", r) for r in rs] for s, rs in d["rules"].items()}
+    for s, rows in _member_perm_subjects(tk).items(): entries.setdefault(s, []).extend(("member", r) for r in rows)
+    out.append("总是允许的规则和成员已批的项目外权限：" if entries else "还没有总是允许的规则或成员已批的项目外权限。")
+    for s, xs in entries.items():
+        shown = subject_label(tk, s, entries)
+        for i, (typ, r) in enumerate(xs, 1):
+            what = f"{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）" if typ == "rule" else tk.tr("perms.member_item", kind=tk.plabel("sched_field", r["kind"]), value=r["shown"])
+            out.append(f"- {shown} 第 {i} 条：{what}")
+    if entries: out.append("撤一条：/perms revoke 主体 序号（主体写成员名或主控；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1）")
     return "\n".join(out)
