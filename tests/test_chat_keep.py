@@ -14,6 +14,7 @@ import sys
 import time
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
@@ -472,6 +473,21 @@ class ChatKeepTest(InstBase):
         self.say('丙')
         self.assertEqual(2, len(self.replies())); self.assertNotEqual(first, self.turns()[-1]['pid'])
         self.assertEqual([self.KEY], list(b.KEEPS), '下一条冷起的那个留着')
+
+    def test_no_proc_means_no_kept_process(self):
+        """没有 /proc 的机器（macOS）不留常驻进程，同一轮一个进程：常驻进程靠 /proc 看底下挂着谁、量登记的那一刻。"""
+        b, g = self.b, self.b.keep_on.__globals__
+        self.assertTrue(g["_has_proc"](), '这台机器有 /proc：留')
+        for p in (mock.patch("os.path.isdir", return_value=False), mock.patch("os.path.exists", return_value=False), mock.patch.object(sys, "platform", "darwin")):
+            with self.subTest(patch=p), p: self.assertFalse(b.keep_on(), '没有 /proc：不留')
+        g["_has_proc"], real = lambda: False, g["_has_proc"]
+        try:
+            self.assertFalse(b.keep_on(), '没有 /proc：不留')
+            self.assertIsNone(b.keep_spec(self.KEY, True, True, 's', ['claude'], {}), '这一轮不交给常驻进程')
+            self.say('甲')
+        finally: g["_has_proc"] = real
+        self.assertNotIn('--input-format', self.turns()[-1]['argv'], '同一轮一个进程'); self.assertEqual({}, b.KEEPS)
+        self.assertEqual(1, len(self.replies()))
 
     def test_wrong_chat_keepalive_min_does_not_stop_the_service_from_starting(self):
         """chat_keepalive_min 写错（字符串、负数、列表、布尔、nan）：服务照样起，按默认 15 用；
