@@ -1640,6 +1640,13 @@ class FeishuGatewayTest(unittest.TestCase):
         self.assertIsNone(b.route(dict(e.ev('在吗', sender='ou_owner_ops'), feishu_app='ops')), '没绑成员：主人私聊次要机器人也交主控')
         self.assertIsNone(b.route(dict(e.ev('在吗', sender='ou_mate'), feishu_app='ops')))
 
+    def test_only_owner_private_message_to_member_app_routes_directly_to_member(self):
+        """R7 修复：非主人私聊成员机器人不直达成员，和私聊主机器人一样交主控；主人按 ops 下自己的 open_id 识别后才直达。"""
+        e = self.multiapp_inst(); b = e.b
+        self.assertIsNone(b.route(dict(e.ev('在吗', sender='ou_mate'), feishu_app='ops')), '非主人私聊成员机器人：交主控')
+        self.assertIsNone(b.route(dict(e.ev('在吗', sender=OWNER), feishu_app='ops')), '主应用编号在 ops 里不是主人，也不直达成员')
+        self.assertEqual(('member', 'B'), b.route(dict(e.ev('在吗', sender='ou_owner_ops'), feishu_app='ops')), '主人私聊才直达成员')
+
     def test_member_proactive_report_uses_bound_app_but_task_report_stays_on_triggering_app(self):
         """R7：成员主动发给主人用档案里绑定的 ops；一件任务自己的回报跟着触发会话走，主应用派来的不由 ops 回。"""
         e = self.multiapp_inst(); b = e.b

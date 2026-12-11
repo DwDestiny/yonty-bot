@@ -280,11 +280,14 @@ def member_turn(ev, name):
 
 
 def feishu_bound_member(ev):
-    """这条飞书事件落在哪个成员自己的机器人应用上：主应用/没写应用不给成员；次要应用按成员档案的 feishu_app 反查在岗成员。"""
+    """这条飞书事件落在哪个成员自己的机器人应用上：主应用/没写应用不给成员；次要应用按成员档案的 feishu_app 反查在岗成员。
+    私聊只有主人本人直达成员；非主人私聊成员机器人和非主人私聊主机器人走同一套主控规则。"""
     if br.channels.name_in(ev) != br.channels.FEISHU: return ""
     app = str(ev.get("feishu_app") or "")
     if not app or app == br.feishu_gateway_default_app(): return ""
-    return tasks.members.feishu_app_member(tasks._me(), app)
+    member = tasks.members.feishu_app_member(tasks._me(), app)
+    if member and ev.get("chat_type") == "p2p" and not br.is_owner(ev): return ""
+    return member
 
 
 def feishu_unbound_bot_mention(ev):
