@@ -34,29 +34,13 @@ def _tr(key, **kw):
     return m.tr(lang, key, **kw)
 
 
-_MEMBERS = {}
-
-
-def _members(root):
-    """同目录 members.py 按实例加载（一个进程可能有几个实例）；归属分组只用到它读 projects.json 的解析。"""
-    if root not in _MEMBERS:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "members.py")
-        spec = importlib.util.spec_from_file_location("yb_members_feishu_" + str(abs(hash(path))), path)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _MEMBERS[root] = m
-    return _MEMBERS[root]
-
-
-class _RootShim:
-    """members 的归属解析只碰 tk.ROOT（projects.json 的位置）：给个只有 ROOT 的 shim，不装整个 tasks。"""
-    def __init__(self, root): self.ROOT = root
-
-
 class FeishuTasks:
-    def __init__(self, lark, owner, path, save, log, notify, submit, post=None, synced=None, tr=None):
+    def __init__(self, lark, owner, path, save, log, notify, submit, post=None, synced=None, tr=None, cont=None):
         """post(chat_id, 富文本, 键) 发一条消息，返回消息 ID。
         notify(文字) 私聊主人，返回 (message_id, chat_id)；submit(guid, message_id, chat_id, 文字) 排进主控会话。
         synced(任务的来源) 这个来源在不在同步飞书任务的渠道上：服务接上渠道扩展 task_sync（核心不按渠道名判断）；单独加载本模块时没有登记表，只认来源本身。"""
         self.lark, self.owner, self.path, self.save, self.log, self.notify, self.submit = lark, owner, path, save, log, notify, submit
+        self.cont = cont or (lambda t: t.get("project"))   # 给任务、回它现在归哪个项目（多仓库归属容器）；生产由 bridge 传 members.container_of_task，单独加载按记录自己的 project
         self.synced = synced or (lambda origin: True)
         self.post, self.lists_path, self.lists_at = post, path[:-5] + "_sections.json", 0
         self.tr = tr or _tr
@@ -67,10 +51,6 @@ class FeishuTasks:
         try:
             with open(path, encoding="utf-8") as f: self.st = json.load(f)
         except (OSError, ValueError): self.st = {}
-
-    def _root(self):
-        """实例根目录：self.path 在 ROOT/state/ 下。"""
-        return os.path.dirname(os.path.dirname(os.path.abspath(self.path)))
 
     # ---------- 接口 ----------
     def api(self, method, path, data=None, **params):
@@ -309,7 +289,7 @@ class FeishuTasks:
             fields = list(task) + (["due"] if cur.get("due") and "due" not in task else [])   # 又叫回去的：清掉旧的截止时间
             self.api("PATCH", f"/tasks/{cur['g']}", {"task": task, "update_fields": fields})
             cur["due"] = "due" in task
-            sect = _members(self._root()).container_of_task(_RootShim(self._root()), t) if t.get("project") else ""
+            sect = self.cont(t) if t.get("project") else ""
             if lst and sect and cur.get("sect") != sect:
                 try: self.api("POST", f"/tasks/{cur['g']}/add_tasklist", {"tasklist_guid": lst, "section_guid": self.section(lst, sect)}); cur["sect"] = sect
                 except Exception as e: self.log.warning("subtask section not ready: %s", str(e)[:200])

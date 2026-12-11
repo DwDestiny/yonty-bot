@@ -1103,7 +1103,7 @@ def ftask_loop(stopping):
 def feishu_task_loop(stopping):
     """注册成任务智能体，收任务事件。权限没开通就每 10 分钟再试，开通了不用重启。"""
     ft, last = br._mod("feishu_tasks").FeishuTasks(br.lark, br.OWNER_OPEN_ID, os.path.join(br.STATE, "feishu_tasks.json"), br.save, br.log, br.ftask_notify, br.ftask_submit, br.ftask_post,
-                                                        lambda o: br.channels.has_ext(o, "task_sync"), tasks.tr), ""   # 任务的来源在同步飞书任务的渠道上（渠道扩展）才往它的会话发
+                                                        lambda o: br.channels.has_ext(o, "task_sync"), tasks.tr, cont=lambda t: tasks.members.container_of_task(tasks._me(), t)), ""   # 任务的来源在同步飞书任务的渠道上（渠道扩展）才往它的会话发
     br.threading.Thread(target=br.ftask_loop, args=(stopping,), daemon=True).start()
     while not stopping.is_set():
         try: ft.register()
