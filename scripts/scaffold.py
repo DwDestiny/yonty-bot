@@ -249,17 +249,18 @@ def service_python():
 PY = service_python()
 _GIT_HOOK = open(os.path.join(T, "hooks", "git", "fcb-githook"), encoding="utf-8").read()
 if not _GIT_HOOK.startswith("#!/usr/bin/env python3\n"): die(f"app/hooks/git/fcb-githook 的第一行是 {_GIT_HOOK.split(chr(10), 1)[0]!r}，不是 #!/usr/bin/env python3，换不成绝对路径的解释器")
-if not shutil.which("claude"): NOTES.append("没找到 claude（Claude Code）：装好并登录，" + _again)
-if FEISHU_ON and not shutil.which("lark-cli"): NOTES.append("没找到 lark-cli：装好并登录，" + _again)
-NPM = ["npm", "install", "--omit=dev", "--no-audit", "--no-fund"]
-NPM_HINT = f"cd {shlex.quote(INST)} && {' '.join(NPM)}"
+if not which_abs("claude"): NOTES.append("没找到 claude（Claude Code）：装好并登录，" + _again)
+if FEISHU_ON and not which_abs("lark-cli"): NOTES.append("没找到 lark-cli：装好并登录，" + _again)
+NPM_EXE = which_abs("npm")
+NPM = [NPM_EXE or "npm", "install", "--omit=dev", "--no-audit", "--no-fund"]
+NPM_HINT = f"cd {shlex.quote(INST)} && npm install --omit=dev --no-audit --no-fund"
 FEISHU_GW = FEISHU_ON and (_fs.get("transport") or "gateway") == "gateway"
 FEISHU_GW_DIR = os.path.join(INST, "channels", "feishu_gateway")
-FEISHU_NPM = ["npm", "ci", "--omit=dev", "--no-audit", "--no-fund"]
-FEISHU_NPM_HINT = f"cd {shlex.quote(FEISHU_GW_DIR)} && {' '.join(FEISHU_NPM)}"
+FEISHU_NPM = [NPM_EXE or "npm", "ci", "--omit=dev", "--no-audit", "--no-fund"]
+FEISHU_NPM_HINT = f"cd {shlex.quote(FEISHU_GW_DIR)} && npm ci --omit=dev --no-audit --no-fund"
 DO_NPM = WECOM_ON and "--no-npm" not in sys.argv
 DO_FEISHU_NPM = FEISHU_GW and "--no-npm" not in sys.argv
-if (DO_NPM or DO_FEISHU_NPM) and not shutil.which("npm"):
+if (DO_NPM or DO_FEISHU_NPM) and not NPM_EXE:
     if DO_NPM:
         if INSTALLED and os.path.isdir(os.path.join(INST, "node_modules", "@wecom", "aibot-node-sdk")):   # 以前装好过，升级不因此失败
             DO_NPM = False; NOTES.append(f"没找到 npm，企微的依赖沿用已装的。装好 Node 18+ 后补：{NPM_HINT}")
@@ -598,7 +599,7 @@ if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_keep.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "permcaps.py", "review.py", "i18n.py", "present.py", "tz.py", "scrub.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json", "channels", "channels/**", "platforms", "platforms/**", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_keep.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "pack.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "perms.py", "permcaps.py", "review.py", "i18n.py", "present.py", "sysreq.py", "tz.py", "scrub.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json", "channels", "channels/**", "platforms", "platforms/**", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "skillhub", "skillhub/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]

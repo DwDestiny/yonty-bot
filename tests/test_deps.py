@@ -36,7 +36,10 @@ class Missing(unittest.TestCase):
         for cfg in ({"channels": {"feishu": {"cards": True}}}, {"channels": {"feishu": {}}}, {"channels": {"wecom": {"enabled": True}}}, {"channels": {}}):
             self.assertIn("lark-cli", [r["cmd"] for r in U.missing_deps(MAN, cfg, none, "linux")], f"{cfg}：飞书的节在但没写 enabled（或整个没写），按飞书缺省开算，照旧报缺 lark-cli")
         self.assertEqual(U.missing_deps(MAN, {}, lambda c: "/usr/bin/" + c, "linux"), [])
-        self.assertIn("apt install bubblewrap", U.deps_text([r for r in MAN if r.get("cmd") == "bwrap"]))
+        rows = [r for r in MAN if r.get("cmd") == "bwrap"]
+        self.assertIn("apt install bubblewrap", U.deps_text(rows, distro="debian"))
+        self.assertIn("dnf install bubblewrap", U.deps_text(rows, distro="rocky"))
+        self.assertNotIn("apt install bubblewrap", U.deps_text(rows, distro="rocky"))
 
 
 class Status(unittest.TestCase):

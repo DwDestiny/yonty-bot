@@ -2,7 +2,7 @@
 
 > 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
 
-工作流只有一个：`.github/workflows/ci.yml`。每次触发都跑全量测试、文档检查、隐私扫描和页面检查。全量测试按预估时长自动切片，各片同时在 GitHub 自带的 `ubuntu-24.04` 机器上跑。CI 不部署，不带外部凭证，不使用专用机。
+工作流只有一个：`.github/workflows/ci.yml`。每次触发都跑全量测试、文档检查、隐私扫描和页面检查；改到 `app/`、`scripts/`、`UPGRADE.json`、`.github/workflows/ci.yml`，在 `release/**` 分支上或手动触发时，另跑 Linux 容器矩阵。全量测试按预估时长自动切片，各片同时在 GitHub 自带的 `ubuntu-24.04` 机器上跑。CI 不部署，不带外部凭证，不使用专用机。
 
 全量各片同时跑，最慢的一片决定总时长。公开仓库用 GitHub 标准规格机器不计费。因此 CI 不判断“纯文档”，也不查 main 上同一份代码是否已通过。没有“跳过全量”。
 
@@ -12,6 +12,7 @@
 | --- | --- |
 | 推送到 `main` | 合并后自动跑 |
 | 推送到 `ci/<名字>` 分支 | 合并前验一个提交 |
+| 推送到 `release/<名字>` 分支 | 发版前验安装和升级矩阵 |
 | 手动触发 | 重跑一个分支 |
 
 合并请求本身不触发。平时的开发分支也不触发。要验某个提交：
@@ -28,7 +29,7 @@ git push origin --delete ci/<名字>    # 验完删掉
 gh workflow run ci --ref <分支>
 ```
 
-检查结果挂在提交上。`ci-ok` 是汇总检查。它绿色，表示文档检查、隐私扫描、页面检查和每一片测试都成功。任何一项显示 skipped 都不算成功。合并请求的头是同一个提交，页面上就能看到。又加了提交就要重新验。
+检查结果挂在提交上。`ci-ok` 是汇总检查。它绿色，表示文档检查、隐私扫描、页面检查和每一片测试都成功；Linux 容器矩阵该跑时也必须成功。除按条件不跑的 Linux 容器矩阵外，任何一项显示 skipped 都不算成功。合并请求的头是同一个提交，页面上就能看到。又加了提交就要重新验。
 
 ## 外部贡献者的合并请求
 
@@ -44,7 +45,8 @@ gh workflow run ci --ref <分支>
 | `shards` | GitHub 自带的 `ubuntu-24.04` | 核对测试分法，生成测试 matrix 用的分片输出 |
 | `docs` | GitHub 自带的 `ubuntu-24.04` | `tests/test_repo_docs.py`、`tests/test_secret_scan.py`、页面检查 |
 | `tests-1` 到 `tests-N` | GitHub 自带的 `ubuntu-24.04` | 全量测试的 N 片，一个 matrix 作业并行跑；N 由本次分片自动算出 |
-| `ci-ok` | GitHub 自带的 `ubuntu-24.04` | 汇总 `shards`、`docs` 和测试 matrix 的结果 |
+| `linux-matrix` | GitHub 自带的 `ubuntu-24.04` 里的 Docker | 六个 Linux 容器并行跑“从零装一次、从上一发布标签升级、起服务自检”；单作业上限 12 分钟；只在改到 `app/`、`scripts/`、`UPGRADE.json`、`.github/workflows/ci.yml`、在 `release/` 分支或手动触发时跑 |
+| `ci-ok` | GitHub 自带的 `ubuntu-24.04` | 汇总 `shards`、`docs`、测试 matrix 和 Linux 容器矩阵的结果 |
 
 - 每个作业一台新的 Ubuntu 24.04 虚拟机，作业结束即删。只用 `actions/cache` 缓存安装包，缓存目录都在 `~/.cache/yonty-ci`；不传产物。
 - 仓库是公开仓库，GitHub 自带的标准规格机器不计费。专用机 `instabox-medium` 不再用于 CI。
@@ -206,15 +208,21 @@ python3 scripts/ci/split_tests.py run 1          # 跑第 1 片
 - 浏览器用 `CHROME_BIN`，镜像自带的 Chrome，没有才装缓存或下载的 Google Chrome。Node 22，`fonttools` 4.46.0，字体是 Ubuntu 官方源的 `fonts-noto-cjk`；字体和浏览器的 `.deb` 缓存见“安装包缓存和重试”。
 - 截图不上传。
 
+## Linux 容器矩阵
+
+`linux-matrix` 用 Debian 12、Debian 13、Ubuntu 22.04、Ubuntu 24.04、Rocky Linux 9、Fedora 最新六个官方镜像并行跑 `scripts/ci/linux_matrix_container.sh`。每条容器先按 [quickstart.md](quickstart.md) 的支持矩阵装系统包，Node.js 低于 18 时补 Node.js 22 LTS；再用仓库里的假 Claude、假 IM 和假 npm 从上一发布标签全新安装，升级到这个提交，最后直接起实例服务核对 `state/started.json`。不登录智能体，不连真 IM。单作业上限 12 分钟，六条并行。
+
+触发条件是：推送改到 `app/`、`scripts/`、`UPGRADE.json` 或 `.github/workflows/ci.yml`；推送 `release/**` 分支；或手动触发。非 main 分支按 `git merge-base origin/main <提交>` 到本次提交的差异判断，main 按推送前后两个提交判断；main 上前一个提交取不到时直接跑。普通 `main`/`ci/` 提交没改这些文件时整个 matrix 跳过，不占平时合并请求的时间。
+
 ## 汇总检查
 
-`ci-ok` 依赖 `shards`、`docs` 和测试 matrix。它按下面的规则算结果：
+`ci-ok` 依赖 `shards`、`docs`、测试 matrix 和 Linux 容器矩阵。它按下面的规则算结果：
 
 - `shards` 不是 success：`ci-ok` 红。
 - `docs` 不是 success：`ci-ok` 红。
 - 测试 matrix 不是 success：`ci-ok` 红。
 - matrix 输出的片号不等于 `1` 到自动片数：`ci-ok` 红。
-- skipped、cancelled、failure 都不是 success，没有例外。
+- Linux 容器矩阵跑了但不是 success：`ci-ok` 红；按条件没跑、显示 skipped 不算失败。其他作业的 skipped、cancelled、failure 都不是 success，没有例外。
 
 分支保护的必过检查只认 `ci-ok`。不要把单独的测试片或 `docs` 设成必过检查。
 

@@ -24,6 +24,10 @@ SMOKE_TESTS = ("test_split_modules.py", "test_i18n_static.py", "test_scaffold_in
 
 def _app_mod(name):
     p = os.path.join(INST, name + ".py")
+    return _mod_path(name, p)
+
+
+def _mod_path(name, p):
     spec = importlib.util.spec_from_file_location("upgrade_" + name + "_" + os.path.abspath(p), p)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
@@ -156,7 +160,12 @@ def restore(target=""):
     if target and os.path.isdir(os.path.join(INST, target)):
         tmp = os.path.join(INST, f"current.{uuid.uuid4().hex}.lnk")
         os.symlink(target, tmp); os.replace(tmp, os.path.join(INST, "current"))
-    with tarfile.open(BACKUP) as tf: tf.extractall(INST, filter="tar")
+    with tarfile.open(BACKUP) as tf:
+        try:
+            tf.extractall(INST, filter="tar")
+        except TypeError as e:
+            if "filter" not in str(e): raise
+            tf.extractall(INST)
 
 def ver_tuple(v): return tuple(int(x) for x in (v or "0").split(".")[:3] if x.isdigit())
 
@@ -189,8 +198,18 @@ def missing_deps(manifest, cfg, which=shutil.which, plat=None):
         if not which(r["cmd"]): out.append(r)
     return out
 
-def deps_text(miss):
-    return "；".join(f"{r['cmd']}（{r.get('why', '')}，装：{r.get('install', '')}）" for r in miss)
+def deps_text(miss, lang="zh", distro=""):
+    """缺的依赖拼成一行。git/bwrap/systemd-run 的装法不写死 apt：和开工前预检共用 sysreq 的发行版判断；其余行仍用清单自己的说明。"""
+    sysreq = _app_mod("sysreq")
+    out = []
+    for r in miss:
+        install = r.get("install", "")
+        cmd = r.get("cmd", "")
+        if cmd in ("git", "bwrap", "systemd-run"):
+            steps = sysreq.install_steps(lang, distro, [{"kind": "missing_cmd", "cmd": cmd}])
+            if steps: install = "；".join(steps) if lang == "zh" else "; ".join(steps)
+        out.append(f"{r['cmd']}（{r.get('why', '')}，装：{install}）")
+    return "；".join(out)
 
 def must_wait(src, cur):
     """这次要不要等任务跑完：实例还没有 releases（3.1 之前），或发布说明写了低于某版要等。"""
@@ -233,7 +252,17 @@ def main():
             return put(status="failed", detail="本地 main 和远端分叉了，只做快进，不合并")
         git(src, "merge", "-q", "--ff-only", "origin/main")
     with open(os.path.join(src, "VERSION")) as f: ver = f.read().strip()
-    miss = missing_deps(load(os.path.join(src, "app", "deps.json"), []), load(os.path.join(INST, "config.json"), {}))   # 新版本要的系统依赖，缺了不升（#67）
+    req = ""
+    syspath = os.path.join(src, "app", "sysreq.py")
+    if os.path.exists(syspath):   # 5.5.x 实例本身没有 sysreq.py；前提按目标版本的检查器算
+        sysreq = _mod_path("sysreq_target", syspath)
+        note = sysreq.warning_sentence(lang(), sysreq.node_warnings())
+        if note: print(note, flush=True)   # 升级单元的 stdout 进 systemd 日志；Node 只提示不挡
+        req = sysreq.sentence(lang(), sysreq.problems())
+    if req:
+        if old != new: git(src, "reset", "-q", "--hard", old)
+        return put(status="failed", detail=req)
+    miss = missing_deps(load(os.path.join(src, "app", "deps.json"), []), load(os.path.join(INST, "config.json"), {}), _app_mod("agents")._exe)   # 新版本要的系统依赖，缺了不升（#67）
     if miss:
         if old != new: git(src, "reset", "-q", "--hard", old)
         return put(status="failed", detail=f"新版本 {ver} 要的系统依赖这台机器上没有，这次不升，当前版本不动：{deps_text(miss)}")
