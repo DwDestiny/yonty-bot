@@ -793,8 +793,9 @@ def proj_of(tk, repo):
 
 
 def lead_of(tk, project="", repo=""):
-    """项目的主负责人（在岗的成员），没有返回 None。按短名找；找不到再按仓库路径对账（别名变了不丢）。"""
+    """项目的主负责人（在岗的成员），没有返回 None。按短名找（旧短名先过别名归到新容器）；找不到再按仓库路径对账（别名变了不丢）。"""
     p = pload(tk)
+    if project and project not in p: project = container_of_name(tk, project)
     e = p.get(project) if project else None
     if not e and repo:
         rr = _rp(repo)

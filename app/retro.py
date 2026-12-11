@@ -135,7 +135,7 @@ def noteworthy(xs, causes):
     return tr("retro.note.clean_few" if len(xs) < 5 else "retro.note.clean", n=len(xs))
 
 
-def report(xs, days, full=False):
+def report(xs, days, full=False, cont=None):
     if not xs: return tr("retro.no_finished", days=days)
     c = Counter()
     for _, f in xs: c.update(f["causes"])
@@ -149,7 +149,7 @@ def report(xs, days, full=False):
             tr("retro.note", text=noteworthy(xs, c))]
     if not full: return "\n".join(head)
     return "\n".join(head + ["按角色、模型、思考等级："] + table(xs, lambda t: f"{t.get('role') or '没写角色'}·{t.get('model') or '默认'}·{t.get('effort') or '默认'}")
-                     + ["按方案里的分工："] + table(xs, part_of) + ["按项目："] + table(xs, lambda t: t.get("project") or "（无）"))
+                     + ["按方案里的分工："] + table(xs, part_of) + ["按项目："] + table(xs, lambda t: (cont(t) if cont else t.get("project")) or "（无）"))
 
 def review_prompt(now_text, prev_text, samples):
     return ("你在给一个多智能体开发团队做每周复盘：主控把主人的话原样交给项目主负责人，负责人定做法、带下级，派一个负责人做完整个版本（另开的只有独立检查和换机器、换工具的块，再加评审），写任务书、选模型和思考等级。"

@@ -134,7 +134,7 @@ def ctl_resume(t, arg, why, who, told):
 def hold_watch(t, now):
     """挂起的任务：等的任务都有结果了叫醒上级一次；挂久了提醒两次，12 小时告诉派活人。"""
     n, h = t["id"], t["hold"]
-    if t.get("held") or team.held(t.get("project")) or len(tasks.events(n)) > (t.get("posted") or 0): return
+    if t.get("held") or tasks.members.project_held(tasks._me(), t) or len(tasks.events(n)) > (t.get("posted") or 0): return
     ys = [tasks.load(i) for i in h.get("on") or []]
     if ys and not h.get("woke") and all(br.settled(y) for y in ys):
         tasks.update(n, _touch=False, hold=dict(h, woke=True))

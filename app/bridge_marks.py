@@ -618,8 +618,12 @@ def task_cmd(me, op, req):
             d = tasks.directive_of(dict(req, repo=req.get("repo") or m["repo"], op="dispatch"))
             repo, err = tasks.check_repo(d["repo"])
             if err: return {"err": f"“{d['title']}”{err}"}
-            if M.proj_of(tk, repo) != proj: return {"err": f"“{d['title']}”的仓库不是 {proj} 这个项目的：成员只在自己的项目里派活"}
-            if team.held(proj): return {"err": f"{proj} 停工中，不派"}
+            if M.is_lead(tk, m):
+                allowed = {proj, M.container_of_name(tk, proj), M.container_of_repo(tk, m.get("repo") or "")}   # 主负责人可以在自己项目的任何仓库派活：项目按自己仓库的归属容器算（组织项目名可能还是合并前的旧短名）
+                if M.proj_of(tk, repo) not in allowed: return {"err": f"“{d['title']}”的仓库不是 {proj} 这个项目的：成员只在自己的项目里派活"}
+            elif os.path.realpath(os.path.expanduser(repo)) != os.path.realpath(os.path.expanduser(m.get("repo") or "")):
+                return {"err": f"“{d['title']}”的仓库不是你自己的仓库：普通成员只能在自己的仓库派活，项目挂多个仓库不等于成员能读写别的仓库"}
+            if M.project_held(tk, proj): return {"err": f"{proj} 停工中，不派"}
             for k, w in (("budget", "不能自己定预算，按默认检查点"), ("forced", "不能指定模型：模型是主人才能定的"), ("review_ok", "--review-again 成员派活不能带"), ("release", "--now 只有主人能用")):
                 if d.get(k): return {"err": f"“{d['title']}”{w}"}
             if team.LIVE_RELEASE.search(d["title"]): return {"err": f"“{d['title']}”是正式发布，要{br.OWNER_NAME}点头，成员派不了"}

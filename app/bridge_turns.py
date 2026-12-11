@@ -1114,10 +1114,12 @@ def with_board(s, prompt, pm, show):
 
 
 def hold_project(p, on):
-    """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。成员对话的一轮也停，只按数量写进回执。"""
+    """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。成员对话的一轮也停，只按数量写进回执。
+    按归属容器算：/stop 写被并掉的旧短名先归到新容器；停的是容器里全部仓库的活（旧编号的任务记录不改写，shop-admin#7 照停）。"""
+    p = tasks.members.container_of_name(tasks._me(), p)
     team.set_held(p, on); n, chats = [], 0
     for t in tasks.all_tasks():
-        if t.get("project") != p or t.get("schedule"): continue
+        if tasks.members.container_of_task(tasks._me(), t) != p or t.get("schedule"): continue
         chat = tasks.is_chat_task(t)
         if on and t["status"] == "running" and t.get("exec") != "cloud":
             tasks.update(t["id"], status="waiting", held=True); tasks.stop(t)
