@@ -4,10 +4,13 @@ Input:  git index 里 app/ 和 scripts/ 的文件内容
 Output: unittest 结果
 Pos:    tests/ 下的静态棘轮，不是行为测试；本检查自己是允许出现这些名字的例外
 """
+import os
 import re
+import sys
 import unittest
 
-import bases as TB
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bases as TB  # noqa: E402
 
 TERMS = re.compile(r"software-factory|软件工厂|工厂模式|pstack|poteto", re.I)
 
