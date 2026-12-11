@@ -238,7 +238,7 @@ def _message_shape(m, history=False):
     content = m.get("content", body.get("content"))
     ts = str(m.get("create_time") or "")
     if history and ts.isdigit():
-        ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(ts) / 1000))   # 这里是在仿 lark-cli 的机器输入；_ts 也按系统本地时间解析，不能用实例展示时区
+        ts = tasks.tz.strftime_system("%Y-%m-%d %H:%M", int(ts) / 1000)   # 这里是在仿 lark-cli 的机器输入；_ts 也按系统本地时间解析，不能用实例展示时区
     out = dict(m)
     out.update(message_id=m.get("message_id"), chat_id=m.get("chat_id"), chat_type=m.get("chat_type"),
                message_type=m.get("message_type") or m.get("msg_type"), content=_content_text(content), create_time=ts,

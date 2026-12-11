@@ -305,6 +305,12 @@ def parse_system_naive(text, fmt):
     return datetime.strptime(text, fmt).timestamp()
 
 
+def strftime_system(fmt, ts):
+    """按运行机器的系统本地时间格式化一个时刻：只给仿外部命令（lark-cli）机器输入的形状用，
+    解析那头的 parse_system_naive 也按系统本地时间，两边才合得上。给人看的一律用 strftime。"""
+    return time.strftime(fmt, time.localtime(ts))
+
+
 def _fixed_label(n):
     """固定偏移时区写给主人看的偏移；Etc/GMT 的正负号和 UTC 偏移相反。"""
     m = _FIXED_RE.match(n or "")
