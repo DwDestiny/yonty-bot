@@ -31,6 +31,17 @@ KINDS = ("花钱", "对外", "读私密", "不可逆", "改配置", "同事请�
 ACT_DANGER = ("花钱", "对外", "读私密", "不可逆", "改配置")   # 动作能声明的危险类别；空 = 不危险，主控这条链直接办
 LATE_S = 7 * 86400   # 超时自动拒绝以后，这么久之内主人还能补批
 CHOICES = {"once": "允许一次", "always": "总是允许", "deny": "拒绝"}
+KIND_IDS = {"花钱": "cost", "对外": "external", "读私密": "private_read", "不可逆": "irreversible", "改配置": "config", "同事请求": "coworker", "项目外权限": "outside_project"}
+
+
+def kind_label(tk, kind):
+    """内部危险类别（老状态里仍是中文）写给这个语言的界面看。"""
+    ident = KIND_IDS.get(kind)
+    return tk.plabel("perm", ident) if ident else kind
+
+
+def choice_label(tk, choice):
+    return tk.plabel("perm_choice", choice)
 
 
 def canonical(v):
@@ -119,7 +130,7 @@ CONTROLLER = "主控"   # “总是允许”的主体：主控，或成员的键
 
 def subject_label(tk, s, keys=()):
     """主体给人看的写法：“主控”，或成员现在的名字；光写名字找不到这个主体时（退场的同名成员、改过名的、档案不在了的）带怎么按内部标识撤销。写法从名字入口出。"""
-    return CONTROLLER if s == CONTROLLER else tk.members.subject_text(tk, s, keys)
+    return tk.plabel("layer", "ctrl") if s == CONTROLLER else tk.members.subject_text(tk, s, keys)
 
 
 def _covers(rule, kind, key):
@@ -274,10 +285,11 @@ def keyed_stale(tk, x):
 def text_of(tk, x, owner="主人"):
     """发给主人的文字版（没开卡片、企业微信、卡片发不出去时用）。"""
     h = tk.present.fmt_duration(x["ttl"], tk.LANG)
-    head = f"【权限请求 {x['id']} · {x['kind']}】{x['title']}"
+    head = tk.tr("perms.text.head", id=x["id"], kind=kind_label(tk, x["kind"]), title=x["title"])
     cmd = lambda verb: tk.present.approval_cmd(verb, x["id"])
-    how = (f"回 {cmd('allow')} 允许一次" + (f"，{cmd('always')} 总是允许（{subject_label(tk, x['subject'])}以后同类的不再问）" if x["can_always"] else "")
-           + f"，{cmd('deny')} 拒绝。{h}内没回自动拒绝并挂起，之后还能补批。")
+    how = (tk.tr("perms.text.how_start", allow=cmd('allow'))
+           + (tk.tr("perms.text.how_always", always=cmd('always'), subject=subject_label(tk, x['subject'])) if x["can_always"] else "")
+           + tk.tr("perms.text.how_end", deny=cmd('deny'), h=h))
     return "\n".join([head, how] + x["lines"])   # 怎么回放在第二行：长的申请也一眼看到
 
 
@@ -403,8 +415,8 @@ def decide(tk, pid, choice, by, execs):
         tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_err[:200])
         return tk.tr("perms.exec_uncertain", pid=pid, why=save_err), y
     tk.decide("权限请求定了", id=pid, choice=choice, by=by, late=x["was"] == "expired")
-    tail = f"以后{subject_label(tk, x['subject'])}同类的不再问，/perms 里能撤。" if rule else ""
-    return f"{pid} {CHOICES[choice]}。{msg}{tail}".strip(), y
+    tail = tk.tr("perms.always_tail", subject=subject_label(tk, x['subject'])) if rule else ""
+    return tk.tr("perms.choice_reply", pid=pid, choice=choice_label(tk, choice), msg=msg, tail=tail).strip(), y
 
 def tick(tk, execs, now=None):
     """超时的：自动拒绝并挂起（主人 2026-12-05 定）。执行器按“不批”走；挂起请求方由调用方按返回的请求办。返回这一拍超时的请求。"""

@@ -497,11 +497,16 @@ def service_unfinished():
         br.save(br.SVC_FILE, st)
 
 
-def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, idem=None, owner_text=""):
+def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, idem=None, owner_text="", interactive=True, grant=""):
     """跑一轮，返回回复；这一轮用命令交来的记录拼在回复后面，调用方交给管线执行。
     回复里还写着老写法的标记：退回一次改用命令；还写就去掉，回复末尾写明没办（3.27 起不执行写在文字里的标记）。"""
+    aud = ((f"{br.OWNER_NAME}{tasks.tr('grant.aud.private_suffix')}" if tasks.LANG == "zh" else tasks.tr("grant.aud.owner_private")) if owner and private
+           else tasks.tr("grant.aud.coworker_private") if private else tasks.tr("grant.aud.group"))
     tok = None if key.startswith("amb:") else br.box_open(key, idem, bool(owner and private),   # 旁听只决定插不插话，不办事
-                                                       f"{br.OWNER_NAME}私聊" if owner and private else "同事私聊" if private else "群聊")
+                                                       aud, grant=grant)
+    if tok:
+        with br.BOX_LOCK:
+            if tok in br.BOXES: br.BOXES[tok]["interactive"] = interactive
     if tok and owner_text:
         with br.BOX_LOCK:
             if tok in br.BOXES: br.BOXES[tok]["owner_text"] = owner_text
@@ -1021,7 +1026,23 @@ def pushback_lines(ev, result):
     只对带着待归属的话的那一轮；返回要退回的原因，空表就是照发。"""
     if not br.needs_attribution(ev): return []
     said = br.talk_only(result or "")
-    hit = next((w for w in tasks.i18n.aliases("tree_pushback", "phrase") + tasks.i18n.aliases("tree_pushback", "phrase", "en") if w and w.lower() in said.lower()), None)
+    low = said.lower()
+    hit = ""
+    for w in tasks.i18n.aliases("tree_pushback", "phrase") + tasks.i18n.aliases("tree_pushback", "phrase", "en"):
+        if not w: continue
+        i = low.find(w.lower())
+        if i < 0: continue
+        before, after, word = low[:i], low[i + len(w):], w.lower()
+        zh_marks = tasks.i18n.aliases("tree_pushback", "ask_zh", "zh")
+        en_marks = sorted(tasks.i18n.aliases("tree_pushback", "ask_en", "en"), key=len, reverse=True)
+        q_marks = tasks.i18n.aliases("tree_pushback", "question_end", "zh")
+        zh_re = "|".join(re.escape(x) for x in zh_marks)
+        en_re = "|".join(re.escape(x) for x in en_marks)
+        asks_zh = (word and word[0] in zh_marks) or re.search(r"(" + zh_re + r")[^。！?!]{0,20}$", before)
+        asks_en = word.startswith("please") or re.search(r"(" + en_re + r")\s*$", before) or re.match(r"\s*[,，]?\s*please\b", after)
+        question = "?" in after or any(x in after for x in q_marks)
+        if asks_zh or asks_en or question:
+            hit = w; break
     return [tasks.tr("tree.pushback.receipt", phrase=hit, owner=br.OWNER_NAME)] if hit else []
 
 

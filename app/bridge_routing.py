@@ -612,10 +612,12 @@ def delivery_turn(ev):
     except br.QuotaOut: out = True
     finally:
         tk = tasks._me()
+        wake = br.grants.wake_of(tk, batch, ev.get("key") or "")
         for x in batch:
             r = tasks.dl.find(tk, x["id"])
             if not r or r.get("status") != "handing": continue
             if ok:
+                if wake and x.get("grant") == wake: br.grants.consume_wake(tk, wake, x["id"])
                 if x.get("sig"): tasks.dl.USED.add(x["sig"])
                 tasks.dl.update(tk, x["id"], status="sent"); continue
             if out: tasks.dl.update(tk, x["id"], status="new"); continue   # 额度用完：不算一次重送
@@ -647,12 +649,13 @@ def _delivery_turn(ev):
            if fr.get("task") else f"\n（你的回复会发给{fr.get('label')}；还要问主人就用 tasks.py send --to {br.reply_target(fr)} …；不用回就跑 tasks.py quiet，回复留空）"
            if im else f"\n（你的回复会发给{br.OWNER_NAME}；要交给成员办就用 {br.TASKS_CMD} handoff --to 成员名（或 --project 项目）；没有要说的就跑 tasks.py quiet，回复留空）"
            if rec.get("src_im") else f"\n（要回它就用 tasks.py send --to {br.reply_target(fr)} …；不用回就跑 tasks.py quiet，回复留空）")
-    with br.sem: result = br.run_claude(key, s, prompt, o_owner, o_priv, chat_id, quiet=True, hop=hop, idem=f"dl{rec['id']}-{int(rec['ts'])}")
+    wake = br.grants.wake_of(tasks._me(), batch, bk)   # 本服务为某次读批准发的叫醒：这一轮读得动这一个编号；合成一批的算不出来
+    with br.sem: result = br.run_claude(key, s, prompt, o_owner, o_priv, chat_id, quiet=True, hop=hop, idem=f"dl{rec['id']}-{int(rec['ts'])}", interactive=False, grant=wake)
     if result is None: return False   # 这一轮没成：调用方退回重送
     idem = f"dl{rec['id']}-{int(rec['ts'])}"
     if rec.get("src_im") and not t and not im:   # 转述：发回原来那条消息的聊天
         ev2 = dict(rec["src_im"], idem=idem, hop=hop + 1, no_handover=hop >= 2, **({} if o_owner else {"sender_id": ""}))
-        redo = lambda note: br.run_claude(key, s, note, o_owner, o_priv, chat_id, quiet=True, hop=hop)
+        redo = lambda note: br.run_claude(key, s, note, o_owner, o_priv, chat_id, quiet=True, hop=hop, interactive=False)
         br.deliver(ev2, key, result, br.in_topic(ev2), [1], redo); return
     if im and not t and len(batch) == 1 and result.strip() and result.strip() != br.AMB_SILENT:   # 人答复请求叫起来的那一轮：回在人答复的那个聊天里
         if br.session_key(im) == bk or (tasks.dl.signed(rec) and im.get("chat_type") == "p2p"):   # 本会话自己的聊天，或者主人的私聊

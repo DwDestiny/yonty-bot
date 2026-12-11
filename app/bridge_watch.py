@@ -1074,16 +1074,17 @@ def _delivery_tick():
                 groups.setdefault(("chat", fr["ref"], to, dest), []).append(r)
             elif to == "主控":
                 k = fr.get("key") or ("p2p:" + br.OWNER_OPEN_ID)
-                groups.setdefault(("sess", fr["ref"], k), []).append(r)
+                if br.grants.wake_of(tk, [r], k): groups[("wake", fr["ref"], k, r["id"])] = [r]   # 读批准的叫醒单独一轮、不等合并：跟别的投递合成一批就读不了
+                else: groups.setdefault(("sess", fr["ref"], k), []).append(r)
         except Exception:
             br.log.exception("delivery %s prepare failed", r.get("id") if isinstance(r, dict) else "?")
     st = dl.limits(tk)
     for g, rs in groups.items():
         r, fr = rs[0], rs[0]["from"]
         gk = "|".join(map(str, g))
-        if g[0] != "one" and now - (st.get("merge") or {}).get(gk, 0) < c["merge_s"]: continue   # 等着合并
+        if g[0] not in ("one", "wake") and now - (st.get("merge") or {}).get(gk, 0) < c["merge_s"]: continue   # 等着合并
         try:
-            if g[0] == "sess":
+            if g[0] in ("sess", "wake"):
                 if tasks.quota_paused() and not (any(br.human_made(x) for x in rs) and not any(x[2] for x in tasks.quota_over())): continue
                 for x in rs: dl.update(tk, x["id"], status="handing")   # 先落盘：会话那一轮处理完才标已送
                 br.DL_INFLIGHT.update(x["id"] for x in rs)

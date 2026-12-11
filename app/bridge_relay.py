@@ -439,7 +439,7 @@ def task_relay(ev):
                 s = br.get_session(key)
                 briefed = n in (s.get("briefed") or [])
                 result = br.run_claude(key, s, br.relay_prompt(t, e, briefed), owner, owner and br.owner_dm_task(t),
-                                    br.origin_chat(tasks.origin_place(t.get("origin"), t)), quiet=True, on_extra=more, idem=f"t{n}e{idx}")
+                                    br.origin_chat(tasks.origin_place(t.get("origin"), t)), quiet=True, on_extra=more, idem=f"t{n}e{idx}", interactive=False)
         except br.QuotaOut: return   # 没办，留着；恢复后再回报
         except Exception:
             br.log.exception("task #%s relay claude failed", n)
