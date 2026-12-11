@@ -20,7 +20,7 @@ import test_accept_flow as A  # noqa: E402
 from bases import InstBase  # noqa: E402
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, subprocess, sys, time
+import json, os, subprocess, sys, threading, time
 if '--version' in sys.argv[1:]:
     print('claude-code 2.1.0'); sys.exit(0)
 state, mode, argv = os.environ['FAKE_STATE'], os.environ.get('FAKE_KEEP_MODE', ''), sys.argv[1:]
@@ -36,6 +36,21 @@ def steps():
     p = os.path.join(state, 'steps-once')
     if os.path.exists(p): v = int(open(p).read()); os.remove(p); return v
     return int(os.environ.get('FAKE_KEEP_STEPS', '2'))
+if argv == ['--kid']:   # 测试里塞进去的、或者这一轮里正常生的子进程：再生一个孙进程，都记下，等着
+    c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); note(child=os.getpid(), grand=c.pid, tag=os.environ.get('FAKE_KEEP_TAG', '')); time.sleep(60); sys.exit(0)
+kid = [sys.executable, os.path.abspath(__file__), '--kid']   # 子进程都是这个程序自己，只是多一个 --kid
+if mode == 'inject':   # 起进程时就自带的（MCP 服务器这些），和等口令生子的一个线程
+    c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); note(base=c.pid)
+    fifo = os.path.join(state, 'spawn.fifo')
+    if not os.path.exists(fifo): os.mkfifo(fifo)
+    def watch():   # 测试打开一回管道的写端，就生一个子进程（FAKE_KEEP_TAG=late）
+        while True:
+            try:
+                with open(fifo, 'rb'): pass
+                subprocess.Popen(kid, env=dict(os.environ, FAKE_KEEP_TAG='late'))
+            except Exception as e: note(watch_error=str(e))
+    threading.Thread(target=watch, daemon=True).start()
+own = os.path.join(state, 'own-once')   # 测试放了 own-once：init 之后这一轮里生一个子进程（它再生孙进程），然后等测试放 go-on（最多 5 秒），只管一回
 n = 0
 for line in sys.stdin if stream else [sys.stdin.read()]:
     text = json.loads(line)['message']['content'] if stream else line
@@ -53,6 +68,10 @@ for line in sys.stdin if stream else [sys.stdin.read()]:
     if mode == 'child':
         time.sleep(0.3)   # init 之后这一轮里才起的
         c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); note(child=c.pid)
+    if os.path.exists(own):
+        os.remove(own); time.sleep(0.3); subprocess.Popen(kid, env=dict(os.environ, FAKE_KEEP_TAG='own'))
+        end = time.time() + 5
+        while not os.path.exists(os.path.join(state, 'go-on')) and time.time() < end: time.sleep(0.02)
     if mode == 'hang' and n == 1:
         say({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': '半截'}}}); time.sleep(60)
     used = {'input_tokens': 1000 * n, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0, 'output_tokens': 5 * n}   # result 里的用量是这一条消息自己的
@@ -103,9 +122,10 @@ class ChatKeepTest(InstBase):
     def reap_kids(self):
         """假程序记下的子进程都收掉（没杀干净的也不留到别的测试）。"""
         for x in self.turns():
-            if 'child' in x and not self.dead(x['child']):
-                try: os.kill(x['child'], signal.SIGKILL)
-                except ProcessLookupError: pass
+            for k in ('child', 'grand', 'base'):
+                if x.get(k) and not self.dead(x[k]):
+                    try: os.kill(x[k], signal.SIGKILL)
+                    except ProcessLookupError: pass
 
     def wait_child(self, text):
         """办 text 这一条的进程留下的子进程：等到它记下了（结果发出去 0.3 秒后才起）。"""
@@ -314,23 +334,9 @@ class ChatKeepTest(InstBase):
         self.say('乙')
         self.assertNotEqual(row['pid'], self.turns()[-1]['pid'])
 
-    def test_process_spawned_after_the_turn_end_check_is_killed_and_the_next_turn_starts_cold(self):
-        """结果发出去以后那一轮才起、还留着的进程：上一轮收尾那一眼还没起，常驻进程留着；下一条登记身份之前再核一次，
-        核出来就连后代一起杀掉、按同一条路（--resume）冷起，不接着用它。"""
-        self.mode(FAKE_KEEP_MODE='late-child')
-        self.say('甲'); row = self.wait_child('甲')
-        self.assertTrue(self.b.KEEPS[self.KEY].alive(), '第一轮收尾那一眼它还没起：常驻进程留着')
-        self.assertFalse(self.dead(row['child']))
-        self.say('乙')
-        self.assertTrue(self.gone(row['child']), '上一轮留下的进程连后代一起杀掉')
-        self.assertTrue(self.dead(row['pid']), '没有接着用带着它的那个进程'); self.assertNotIn(row['pid'], self.b.GRANTS)
-        second = next(x for x in self.turns() if 'text' in x and '乙' in x['text'])
-        self.assertNotEqual(row['pid'], second['pid'], '下一条冷起'); self.assertIn('--resume', second['argv'])
-        self.assertEqual(2, len(self.replies()))
-
     def test_process_spawned_after_the_turn_end_check_never_gets_the_next_turns_identity(self):
-        """上一轮收尾那一眼之后它才生的子进程：下一条登记身份之前再核一次，核出来就连后代一起杀掉、按同一条路冷起，绝不给它登记。
-        旧写法是下一条接着用这个进程：那一轮里子进程沿父进程链命中当轮的身份和收件格。"""
+        """上一轮收尾那一眼之后它才生的子进程：下一条照旧接着用这个进程，登记按“登记那一刻”算，子进程领不到这一轮的身份和收件格。
+        这一轮跑完它还挂在下面：常驻进程关掉（它没了身份，不一定跟着死），再下一条冷起。"""
         b = self.b
         self.mode(FAKE_KEEP_MODE='late-child')
         self.say('甲'); row = self.wait_child('甲'); child = row['child']
@@ -340,15 +346,75 @@ class ChatKeepTest(InstBase):
         end = time.monotonic() + 5
         while not any('text' in x and '乙' in x['text'] for x in self.turns()) and time.monotonic() < end: time.sleep(0.02)
         second = next(x for x in self.turns() if 'text' in x and '乙' in x['text'])
-        self.assertIn(b.KEEPS[self.KEY].p.pid, b.GRANTS, '乙 这一轮正跑着：跑它的进程登记着')
+        self.assertEqual((row['pid'], row['pid']), (second['pid'], b.KEEPS[self.KEY].p.pid), '登记之前没查出它：乙 还是交给这个进程')
+        self.assertIn(row['pid'], b.GRANTS, '乙 这一轮正跑着：跑它的进程登记着')
         self.assertIsNone(b.ident_of(child), '上一轮留下的子进程认不出身份')
         self.assertIsNone(b.box_of(child), '也认不出收件格')
-        self.assertTrue(self.gone(child), '登记之前核出来：连后代一起杀掉')
-        self.assertNotEqual(row['pid'], second['pid'], '下一条没有交给带着它的那个进程')
         (self.e.fake_state / 'go-on').write_text('x', encoding='utf-8')
         self.e.drain()
         self.assertEqual(2, len(self.replies()))
-        self.assertTrue(self.dead(row['pid'])); self.assertIn('--resume', second['argv'], '按同一条路冷起')
+        self.assertTrue(self.dead(row['pid']), '乙 跑完它还挂在下面：常驻进程关掉')
+        self.assertNotIn(row['pid'], b.GRANTS); self.assertEqual({}, b.KEEPS); self.assertIsNone(b.ident_of(child), '乙 跑完它还是没有身份')
+        self.say('丙'); third = self.turns()[-1]
+        self.assertNotIn(third['pid'], (row['pid'],)); self.assertIn('--resume', third['argv'], '再下一条按同一条路冷起')
+        self.assertEqual(3, len(self.replies()))
+
+    def test_process_spawned_after_the_last_check_and_before_the_registration_never_gets_this_turns_identity(self):
+        """收尾那一眼之后、这一轮登记之前才生出来的子进程（查完和登记之间，用注入点塞进去，不靠睡）：登记带 since 和 base，
+        它和它再生的孙进程都认不出这一轮的身份和收件格；这一轮登记之后 claude 正常生的子进程、孙进程，和 init 时自带的（base）认得出。"""
+        b = self.b
+        self.mode(FAKE_KEEP_MODE='inject')
+        self.say('甲'); first = next(x for x in self.turns() if 'text' in x and '甲' in x['text']); base = next(x['base'] for x in self.turns() if 'base' in x)
+        self.assertIn(base, {p for p, _ in b.KEEPS[self.KEY].base}, 'init 时自带的记进了 base')
+        (self.e.fake_state / 'own-once').write_text('x', encoding='utf-8')   # 乙 这一条 init 之后正常生一个子进程（它再生孙进程），然后等 go-on
+        real, late, calls = b.grant, [], []
+        def grant(pid, info):   # 注入点：登记之前叫假程序生一个子进程，等它记下了再登记
+            calls.append(pid)
+            n0 = len(self.turns())
+            with open(self.e.fake_state / 'spawn.fifo', 'wb'): pass
+            end = time.monotonic() + 5
+            while len(self.turns()) == n0 and time.monotonic() < end: time.sleep(0.01)
+            late.extend(x for x in self.turns()[n0:] if x.get('tag') == 'late')
+            return real(pid, info)
+        b.grant = grant
+        ev = self.e.ev('乙'); b.enqueue(self.KEY, ev)
+        end = time.monotonic() + 5
+        while not any(x.get('tag') == 'own' for x in self.turns()) and time.monotonic() < end: time.sleep(0.02)
+        self.assertEqual(1, len(late), '子进程是在登记之前生的'); self.assertEqual([first['pid']], calls, '乙 接着用甲 那个进程')
+        self.assertIn(first['pid'], b.GRANTS, '乙 这一轮正跑着：跑它的进程登记着')
+        own = next(x for x in self.turns() if x.get('tag') == 'own')
+        k = b.GRANTS[first['pid']][1]
+        self.assertLessEqual(int(b.tasks._stat(late[0]['child'])[19]), k['since'], '它不晚于登记启动（同一个滴答里也算之前）')
+        self.assertIn((base, b.tasks._stat(base)[19]), k['base'])
+        for pid, ok in ((late[0]['child'], False), (late[0]['grand'], False), (own['child'], True), (own['grand'], True), (base, True)):
+            self.assertEqual(ok, b.ident_of(pid) is not None, f'{pid} 认不认得出身份'); self.assertEqual(ok, b.box_of(pid) is not None, f'{pid} 认不认得出收件格')
+        self.assertEqual([self.KEY] * 3, [b.ident_of(x)['key'] for x in (own['child'], own['grand'], base)], '这一轮正常生的和 init 自带的：按这一轮的会话认')
+        tok = b.box_of(base); self.assertIn(tok, b.BOXES, '收件格是乙 这一轮的')
+        self.assertEqual([tok] * 3, [b.box_of(x) for x in (own['child'], own['grand'], base)])
+        (self.e.fake_state / 'go-on').write_text('x', encoding='utf-8')
+        self.e.drain()
+        self.assertEqual(2, len(self.replies()))
+        self.assertTrue(self.dead(first['pid']), '乙 跑完它底下还挂着进程：常驻进程关掉'); self.assertNotIn(first['pid'], b.GRANTS); self.assertEqual({}, b.KEEPS)
+        self.assertTrue(all(b.ident_of(x) is None and b.box_of(x) is None for x in (late[0]['child'], late[0]['grand'], own['child'], own['grand'])), '乙 收尾以后它们都没有身份')
+
+    def test_identity_follows_the_registration_moment_and_what_init_brought(self):
+        """登记带 since（登记那一刻的启动后时钟滴答）和 base（init 时自带的进程，进程号加启动时间）：从来访进程到常驻进程之间的每一个进程
+        都得启动时间严格晚于 since，或者在 base 里；有一个不是、或者查不到启动时间，就当没找到。一轮一个进程的登记没有 since，照旧只认进程号加启动时间。"""
+        b, K = self.b, 424242   # 常驻进程
+        def facts(*chain): return {"cgroup": "", "ancestors": [p for p, _ in chain] + [K], "starts": {K: "50", **dict(chain)}}   # 来访进程在头，启动时间写 "" 是查不到
+        b.GRANTS[K] = ("50", {"key": self.KEY, "hop": 1, "box": "tok", "since": 1000, "base": {(7, "900"), (8, "900")}})
+        self.addCleanup(b.GRANTS.pop, K, None)
+        yes = lambda f: (b.ident_of(900, f), b.box_of(900, f))
+        self.assertEqual(({"type": "ctrl", "ref": "主控", "label": "主控", "key": self.KEY, "owner": False, "hop": 1}, "tok"), yes(facts((900, "1001"))), '登记之后才启动的')
+        for chain in (((900, "1000"),), ((900, "999"),), ((900, "1001"), (901, "999")), ((900, "1201"), (901, "1200"), (902, "900")),
+                      ((900, "1201"), (7, "901")), ((900, "1201"), (77, "900")), ((900, ""),), ((900, "1201"), (901, ""))):
+            with self.subTest(chain=chain):
+                f = facts(*chain)
+                self.assertEqual((None, None), (b.ident_of(900, f), b.box_of(900, f)), '严格晚于 since 或在 base 里：差一个滴答、上一轮留下的进程后面再生的、只有进程号对得上 base 的、查不到启动时间，都不行')
+        self.assertEqual(("tok", {"type": "ctrl", "key": self.KEY, "owner": False, "hop": 1, "ref": "主控", "label": "主控"}),
+                         (b.box_of(900, facts((900, "1201"), (8, "900"))), b.ident_of(900, facts((900, "1201"), (7, "900")))), 'base 里的进程（按进程号加启动时间）后面再生的是这一轮的')
+        b.GRANTS[K] = ("50", {"key": self.KEY, "hop": 0, "box": "tok"})
+        self.assertEqual(({"type": "ctrl", "key": self.KEY, "owner": False, "hop": 0, "ref": "主控", "label": "主控"}, "tok"), yes(facts((900, "3"))), '一轮一个进程的登记没有 since：照旧')
 
     def test_what_init_brought_is_matched_by_pid_and_start_time(self):
         """init 时自带的那些（base）按“进程号加启动时间”认：它退了、进程号被后来留下的进程复用了，不算自带的。"""

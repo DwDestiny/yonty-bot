@@ -9,12 +9,13 @@ Pos:    bridge.py 拆出来的一块。只放代码不放状态：池子在 br.K
         任何一项不同就关掉旧的、按同一条路冷起。宁可冷起，不带错身份或权限。
         每轮会变的不进进程的环境变量：第几跳（FCB_HOP）和收件格每轮开始登记在 br.grant（服务内存里按 pid），结束撤销；
         两轮之间这个进程和它下面的进程没有身份。一轮跑完它下面还挂着这一轮留下的进程，就关掉它（一轮一个进程时它这时已经退出，那些进程跟着没了身份）。
-        收尾那一眼之后才生出来的，下一条登记身份之前再核一次（keep_turn）：有就连后代一起杀掉、按同一条路冷起，不给它登记（KeepProc.left）。
+        身份按登记那一刻算（bridge_marks._grant_of）：每轮登记带上 since（登记那一刻系统启动后的时钟滴答）和 base（init 时自带的进程），
+        来访进程到它之间的每一个进程都得是登记之后才启动的、或者在 base 里才认得出。收尾那一眼（_end）之后才生出来的进程领不到下一轮的身份，所以登记之前不查。
         命令行和一轮一个进程的一样带 --max-turns，只多 --input-format stream-json。步数和用量都信 CLI 报的，服务不数（2026-12-11 实测）：--max-turns 它按每条消息算，
         result 里的 usage、num_turns 是这一条消息自己的（一条回话在流里是几个同 id 的 assistant 事件，事件里的用量是半截数）；
         total_cost_usd 是进程里累计的，和 --resume 的累计同一个性质。它报了步数用完（error_max_turns）就关掉它：收尾照旧另起一个进程接着这个会话。
 """
-import hashlib, json, os, queue, subprocess, time
+import hashlib, json, os, queue, subprocess, sys, time
 
 br: object   # bridge.py 加载本模块前放进来
 
@@ -66,8 +67,23 @@ def _under(pid):
     return out
 
 
+def _has_proc():
+    """这台机器有没有 /proc（Linux 有，macOS 没有）。常驻进程靠 /proc/<pid>/stat 看底下挂着谁、靠 /proc/uptime 量登记的那一刻，没有它上一轮留下的进程就拦不住。"""
+    return sys.platform != "darwin" and os.path.isdir("/proc") and os.path.exists("/proc/uptime")
+
+
+def _boot_ticks():
+    """现在离系统启动过了多少个时钟滴答，和 /proc/<pid>/stat 第 22 列（启动时间）同一把尺子：/proc/uptime 的秒数乘 CLK_TCK，只按整数算。
+    读不到就抛出去（keep_on 先确认过它在）：量不出“登记之后才启动的”，不能悄悄登记成一个拦不住的。"""
+    with open("/proc/uptime") as f: up = f.read().split()[0]
+    hz = os.sysconf("SC_CLK_TCK")
+    sec, _, frac = up.partition(".")
+    return int(sec) * hz + int(frac or 0) * hz // 10 ** len(frac)
+
+
 def keep_on():
-    """这次运行留不留常驻进程：开关（chat_keepalive_min，分钟，0 是关）、没在“程序不认流式输入”的禁用期里、机器可用内存不低于 2GB。"""
+    """这次运行留不留常驻进程：有 /proc（macOS 没有就不留，同一轮一个进程）、开关（chat_keepalive_min，分钟，0 是关）、没在“程序不认流式输入”的禁用期里、机器可用内存不低于 2GB。"""
+    if not _has_proc(): return False
     return br.CHAT_KEEPALIVE_MIN > 0 and time.time() >= br.keep_banned[0] and br.tasks.res.snapshot()["avail"] >= KEEP_MIN_FREE   # snapshot()["avail"] 已经是字节
 
 
@@ -80,15 +96,14 @@ def keep_spec(key, owner, private, sid, cmd, env):
 
 
 def keep_turn(spec, prompt, env, box, yield_to, act, on_extra):
-    """把这一轮交给这个会话的常驻进程：进程在、还合用、底下没有不该在的进程就接着用；不在、不合用、底下有上一轮留下的进程，就关掉旧的、按同一条路冷起。
+    """把这一轮交给这个会话的常驻进程：进程在、还合用就接着用；不在、不合用，就关掉旧的、按同一条路冷起。底下挂着上一轮留下的进程不影响接着用：它们领不到这一轮的身份（登记带 since 和 base），这一轮跑完 _end 看到它们还挂着，照旧把常驻进程关掉。
     返回值同 stream_claude。返回 None 是这条消息没被接下（进程在等的时候死了、写不进去、程序不认流式输入、写进去后模型还没说话就断了）：调用方按一轮一个进程重跑，不丢这条消息。"""
-    key, gone, stray = spec["key"], None, False
+    key, gone = spec["key"], None
     with br.lock:
         k = br.KEEPS.get(key)
-        stray = k is not None and not k.busy and k.alive() and k.sig == spec["sig"] and bool(k.left())   # 上一轮收尾那一眼之后它又生出来的
-        if stray or (k is not None and (k.busy or not k.alive() or k.sig != spec["sig"])):
+        if k is not None and (k.busy or not k.alive() or k.sig != spec["sig"]):
             if k.busy: return None
-            gone, k = (k, "processes an earlier turn left are still under it" if stray else "session, command, environment or rules changed, or the process is gone"), None
+            gone, k = (k, "session, command, environment or rules changed, or the process is gone"), None
             br.KEEPS.pop(key, None)
         if k is None:
             for old_key in sorted((x for x, v in br.KEEPS.items() if not v.busy), key=lambda x: br.KEEPS[x].last):   # 满了：收掉最久没用的
@@ -97,8 +112,7 @@ def keep_turn(spec, prompt, env, box, yield_to, act, on_extra):
             if len(br.KEEPS) >= KEEP_MAX:
                 k = None
             else: k = br.KEEPS[key] = br.KeepProc(spec)
-    if stray: gone[0].kill(gone[1])   # 连后代一起杀掉：带着上一轮留下的进程登记，它们沿父进程链就领到这一轮的身份和收件格
-    elif gone: gone[0].close(gone[1])
+    if gone: gone[0].close(gone[1])
     if k is None:
         br.log.info("chat keepalive %s: %d kept processes are busy; keeping one process per turn", key, KEEP_MAX)
         return None
@@ -112,7 +126,7 @@ class KeepProc:
         self.key, self.sid, self.cmd, self.env, self.sig = spec["key"], spec["sid"], spec["cmd"], spec["env"], spec["sig"]
         self.p, self.q, self.err = None, queue.Queue(), []
         self.busy, self.proved, self.last = False, False, time.time()
-        self.base, self.base_set = set(), False   # init 那一刻它下面挂着哪些进程（MCP 服务器这些）：(进程号, 启动时间)；之后多出来的就是某一轮留下的
+        self.base, self.base_set = set(), False   # init 那一刻它下面挂着哪些进程（MCP 服务器这些）：(进程号, 启动时间)；之后多出来的就是某一轮留下的。每轮登记时带上，它们照旧领得到身份
 
     def alive(self): return self.p is not None and self.p.poll() is None
 
@@ -181,7 +195,7 @@ class KeepProc:
                 br.log.info("chat keepalive %s: %s; keeping one process per turn", self.key, why)
                 return None
             pid = self.p.pid
-            br.grant(pid, {"key": self.key, "hop": int(env.get("FCB_HOP") or 0), "box": box})   # 每轮开始登记：这一轮的会话、第几跳、收件格
+            br.grant(pid, {"key": self.key, "hop": int(env.get("FCB_HOP") or 0), "box": box, "since": _boot_ticks(), "base": set(self.base)})   # 每轮开始登记：这一轮的会话、第几跳、收件格；登记之后才启动的、init 时自带的进程才领得到
             self._drain()
             why = self._write(prompt)
             if why is None and not self.proved: why = self._hello()
@@ -231,7 +245,7 @@ class KeepProc:
         if not self.base_set and self.p is not None: self.base, self.base_set = _under(self.p.pid), True
 
     def kill(self, why=None):
-        """连后代一起杀掉这个进程（这条消息没被接下、要按一轮一个进程重跑的时候；底下还挂着上一轮留下的进程、不能接着用的时候）。"""
+        """连后代一起杀掉这个进程（这条消息没被接下、要按一轮一个进程重跑的时候）。"""
         p, self.p = self.p, None
         self._drop()
         if p is not None and p.poll() is None:

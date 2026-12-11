@@ -122,13 +122,31 @@ def _fact_start(facts, pid):
     return st[19] if len(st) > 19 else ""
 
 
-def box_of(pid, facts=None):
-    """来访进程属于哪一轮：沿父进程找 bridge 起的那个 claude 的登记。facts 是 accept 当场留下的祖先链和启动时间，防止发完即退的进程到判定时已经消失。"""
-    ancestors = facts["ancestors"] if facts and "ancestors" in facts else tasks._ancestors(pid)
-    for a in [pid] + ancestors:
+def _grant_of(pid, facts=None):
+    """来访进程沿父进程链对上的那条登记（bridge 自己起的那个进程），对不上返回 None。box_of、ident_of 都走这里。
+    facts 是 accept 当场留下的祖先链和启动时间，防止发完即退的进程到判定时已经消失。
+    登记的进程号、启动时间都要对得上：进程号被复用了的是别的进程。
+    常驻进程的登记带 since（登记那一刻系统启动后的时钟滴答，和 /proc/<pid>/stat 的启动时间同一把尺子）和 base（init 时自带的进程，进程号加启动时间）：
+    从来访进程到它之间的每一个进程（来访进程自己算、它自己不算）都必须启动时间严格晚于 since，或者在 base 里；
+    有一个不是、或者查不到启动时间，就当没找到。上一轮留下的进程领不到这一轮的身份，它生的也领不到。
+    一轮一个进程的登记没有 since：只按进程号加启动时间认。"""
+    chain = [pid] + (facts["ancestors"] if facts and "ancestors" in facts else tasks._ancestors(pid))
+    for i, a in enumerate(chain):
         with br.GRANTS_LOCK: g = br.GRANTS.get(a)
-        if g and _fact_start(facts, a) == g[0]: return g[1].get("box")
+        if not g or _fact_start(facts, a) != g[0]: continue
+        since, base = g[1].get("since"), g[1].get("base") or ()
+        if since is not None:
+            for x in chain[:i]:
+                st = _fact_start(facts, x)
+                if not st or not (int(st) > since or (x, st) in base): return None
+        return g
     return None
+
+
+def box_of(pid, facts=None):
+    """来访进程属于哪一轮：沿父进程找 bridge 起的那个 claude 的登记（_grant_of）。"""
+    g = _grant_of(pid, facts)
+    return g[1].get("box") if g else None
 
 
 def box_put(pid, text):
@@ -374,16 +392,13 @@ def ident_of(pid, facts=None):
     只用来署名、找收件箱，不带主人身份：命令行来的请求谁都可能想办法混进来，主人权限只给 IM 消息和服务自己从 runner 输出里解析的。"""
     hit, s = tasks.unit_sender(pid, facts)
     if hit: return s
-    ancestors = facts["ancestors"] if facts and "ancestors" in facts else tasks._ancestors(pid)
-    for a in [pid] + ancestors:
-        with br.GRANTS_LOCK: g = br.GRANTS.get(a)
-        if not g or _fact_start(facts, a) != g[0]: continue
-        info = g[1]
-        if info.get("task"):
-            t = tasks.load(int(info["task"]))
-            return dict(tasks.dl.task_sender(tasks._me(), t), owner=False) if t and t.get("status") == "running" else None
-        return tasks._sess_sender(info)
-    return None
+    g = _grant_of(pid, facts)
+    if not g: return None
+    info = g[1]
+    if info.get("task"):
+        t = tasks.load(int(info["task"]))
+        return dict(tasks.dl.task_sender(tasks._me(), t), owner=False) if t and t.get("status") == "running" else None
+    return tasks._sess_sender(info)
 
 
 def peer_pid(conn):
