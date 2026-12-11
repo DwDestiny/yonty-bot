@@ -6,7 +6,7 @@ Input:  bridge 的服务线程每分钟调 tick()；主人私聊的 /updates；/
 Output: 装好的工具、state/updates.json 里的记录（info）、给主人的提醒、决策日志
 Pos:    只由服务进程用，没有命令行入口；会话和任务触发不了，也改不了（代码和 state 都锁着）。不碰守则、凭据、登录态。
 """
-import importlib.util, json, logging, os, re, secrets, shutil, subprocess, sys, threading, time, urllib.request
+import importlib.util, json, logging, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "updates.json")
@@ -283,7 +283,7 @@ def up_claude(v, meta, pre=None, tested=False):
         env.update(PATH=claude_exe(v) + os.pathsep + env.get("PATH", ""), DISABLE_AUTOUPDATER="1")
         src = meta.get("source") or ROOT
         tmp = scratch_dir()
-        try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 同 pack_selfcheck：不往源码仓库里写
+        try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 不往源码仓库里写
         finally: fsio.rmdir_under(tmp, scratch_root(), "selfcheck scratch directory")
         if rc: return False, "新版 Claude Code 下测试没过，没换。" + out.strip()[-300:]
         rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
@@ -368,6 +368,20 @@ def tick(cfg, meta, idle, tell, upgrade, decide=None, quiet=None):
         ok, text = apply(name, v, meta)
         tell(("自动更新：" if ok else "自动更新没成：") + text)
         if not idle(): return
+
+# ---------- 自检临时目录（产品升级和包自检曾共用；包跟踪删了，产品升级仍在用） ----------
+def scratch_root(): return os.path.join(ROOT, "state")
+
+
+def scratch_dir():
+    """实例状态目录下一个一次性的目录（名字随机），在源码仓库里跑测试时临时文件放这里；用完由调用方经 fsio.rmdir_under 删。"""
+    return tempfile.mkdtemp(prefix="selfcheck-", dir=scratch_root())
+
+def run_env(tmp, base=None):
+    """在源码仓库里跑测试用的环境变量：从 base（缺省是服务自己的，不带 FCB*）取，加上两项不许被盖掉的：不写 .pyc、临时文件不放系统临时目录，放 tmp。"""
+    env = {k: x for k, x in (base or os.environ).items() if not k.startswith("FCB")}
+    env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=tmp)
+    return env
 
 # ---------- /status ----------
 def status_line(meta):
