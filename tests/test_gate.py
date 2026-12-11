@@ -554,6 +554,36 @@ class FakeLark:
         return types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': out}), stderr='')
 
 
+class FeishuApiShapeTest(unittest.TestCase):
+    """lark-cli 输出不是字典（null、数组、空串）：api() 和 Board.call 按失败处理，调用方拿到说得清的 RuntimeError，不是 .get 崩出来的 AttributeError。"""
+    def _f(self, stdout):
+        import logging, tempfile
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        lark = lambda args, stdin=None, timeout=60: types.SimpleNamespace(returncode=0, stdout=stdout, stderr='')
+        return mod('feishu_tasks').FeishuTasks(lark, 'ou_me', d.name + '/s.json', lambda p, o: None, logging.getLogger('x'),
+                                               lambda t: ('om1', 'oc1'), lambda *a: None, lambda *a: 'om')
+
+    def test_non_dict_output_is_clear_failure(self):
+        for bad in ('null', '[]', '"str"'):
+            f = self._f(bad)
+            try: f.api('GET', '/tasks/g1')
+            except RuntimeError as e:
+                self.assertIn('GET', str(e)); self.assertIn('/tasks/g1', str(e)), str(e)
+            else: self.fail(f'输出 {bad!r} 没有报错')
+            # 不许是 AttributeError 这种崩
+            try: f.api('GET', '/tasks/g1')
+            except Exception as e: self.assertIs(type(e), RuntimeError, (bad, type(e)))
+        self.assertEqual(self._f('').api('GET', '/tasks/g1'), {})   # 退出码 0、没有输出：当成功的空结果，不误报失败
+
+    def test_board_call_non_dict_is_clear_failure(self):
+        import logging
+        lark = lambda args, stdin=None, timeout=60: types.SimpleNamespace(returncode=0, stdout='null', stderr='')
+        b = mod('feishu_tasks').Board(lark, 'ba', 'ta', logging.getLogger('x'))
+        try: b.call('+record-list')
+        except RuntimeError as e: self.assertIn('+record-list', str(e))
+        else: self.fail('输出 null 没有报错')
+
+
 class FeishuTaskTest(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)

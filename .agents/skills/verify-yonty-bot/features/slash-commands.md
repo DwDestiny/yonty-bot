@@ -12,6 +12,12 @@
 - `/tasks`：任务列表
 - 共同规矩：斜杠命令由服务直接回答，不调模型（不花额度）；多数主人命令只在主人私聊里算数
 
+- `/stop [项目]`、`/resume [项目]`：停工和复工。不带项目名停全部；在跑的停在原地，排队的不开，复工接着干
+- `/why 短名#N`：这条任务在等什么、预计何时轮到，以及这个人真能发的下一步命令
+- `/allow pN`（/always、/deny）：权限请求三选项，见 [perms.md](perms.md)
+- `/todo`：要主人处理的事，一条一行（等批的任务、等回复的、缺的系统依赖、别人问主人的问题）
+- `/perms`：等你定的权限请求、总是允许的规则、成员已批的项目外权限；收回用 `/perms revoke 成员 序号`，见 [perms.md](perms.md)
+
 ## 怎么到这里（用户的角度）
 
 - 飞书里打开和 bot 的私聊，输入框敲 `/help` 发出去；其他命令同理
@@ -29,6 +35,14 @@
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/agents' --out _tmp/verify/evidence/agents.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/members' --out _tmp/verify/evidence/members.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/tasks' --out _tmp/verify/evidence/tasks.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/todo' --out _tmp/verify/evidence/todo.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/perms' --out _tmp/verify/evidence/perms-list.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/why proj#1' --out _tmp/verify/evidence/why.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/allow p1' --out _tmp/verify/evidence/allow-none.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/stop proj' --out _tmp/verify/evidence/stop.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/resume proj' --out _tmp/verify/evidence/resume.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/stop' --out _tmp/verify/evidence/stop-all.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/resume' --out _tmp/verify/evidence/resume-all.json
 ```
 
 看到这些才算好的：
@@ -38,6 +52,7 @@
 - `/model` 的回执第一行以「主控：」开头（没固定模型时是「主控：Claude Code · 模型和思考档未固定，由 Claude Code 当场决定」），后面有换法（`/model 主控 opus xhigh`）
 - `/status` 的回执里有「服务正常。」；没有待办时写「没有要你处理的事。」
 - `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务
+- 这六条也都是服务直接答（`model_calls_added` 是 0）：`/todo` 没有待办时回「没有要你处理的事。」；`/perms` 回「没有等你定的权限请求。」；`/why proj#1` 回「proj#1 已经开着，没在排队。」；`/allow p1` 没有这条请求时回「没有 p1 这条请求。」（不是报错出去给模型）；`/stop proj` 回「proj 停了。」、`/resume proj` 回「proj 复工了。」；不带项目名的 `/stop`、`/resume` 逐个项目停和复工
 
 ### 判断后端缺 Claude Code 时的 `/status`
 
@@ -68,3 +83,8 @@ chmod a-x "$CLAUDE_DIR/claude"   # 假 Claude 还在原处但不可执行：对�
 - 刚启动的实例按第一次上手算：主人的第一句私聊（哪怕是斜杠命令）会先多一条固定欢迎（「已就位」），只此一次，不算命令的答案。要回执干净，先发一句「在吗」把它用掉。
 - 同事身份发 `/model` 会被拒（「/model 只有主人能用。」）；主人但在群里发只限私聊的命令会被要求挪到私聊（`/updates`、`/decide`、`/retro` 回「请在私聊里发。」，`/status` 回「为避免发到群里，请移步私聊。」）。这两个不算 bug，是设计。
 - `/tasks` 在刚启动的实例里也可能列出主负责人的对话轮——那是成员会话不是派出去的活，看 `chat` 字段区分。
+
+## 容易看错的地方
+
+- `/why`、`/allow` 不带参数不是服务命令：会当普通的话发给主控（回的是模型的话，`model_calls_added` 不是 0）。验服务直接答要带上编号：`/why proj#1`、`/allow p1`。
+- 没有 p1 这条请求时 `/allow p1` 也走服务直接答（「没有 p1 这条请求。」），这不是失败：它在告诉你编号过期或没建过。
