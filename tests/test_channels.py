@@ -1647,19 +1647,19 @@ class FeishuGatewayTest(unittest.TestCase):
         g = b._lark_post.__globals__
         root = str(e.inst)
         gw_script = os.path.join(root, 'channels', 'feishu_gateway', 'gateway.mjs')
-        rows = [
-            {'pid': 4101, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'event', 'consume', 'im.message.receive_v1'], 'cwd': root},
-            {'pid': 4102, 'argv': ['/usr/bin/node', gw_script], 'cwd': root},
-            {'pid': 4103, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'event', 'consume', 'im.message.receive_v1'], 'cwd': '/tmp/other-instance'},
-            {'pid': 4104, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'im', '+messages-send'], 'cwd': root},
+        rows = [   # 进程号超出 pid_max：CI 机器上不会真有，免得撞上真进程被补 SIGKILL
+            {'pid': 99994101, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'event', 'consume', 'im.message.receive_v1'], 'cwd': root},
+            {'pid': 99994102, 'argv': ['/usr/bin/node', gw_script], 'cwd': root},
+            {'pid': 99994103, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'event', 'consume', 'im.message.receive_v1'], 'cwd': '/tmp/other-instance'},
+            {'pid': 99994104, 'argv': ['/usr/bin/python3', '/opt/bin/lark-cli', 'im', '+messages-send'], 'cwd': root},
         ]
         old_entries, old_kill = g['_proc_entries'], g['os'].kill
         kills = []
         g['_proc_entries'] = lambda: rows
         g['os'].kill = lambda pid, sig: kills.append((pid, sig))
         try:
-            self.assertEqual([4101], b.stop_stale_feishu_transport('gateway'), '起网关前只清本实例的 lark-cli event consume，不清普通发送命令和别的实例')
-            self.assertEqual([4102], b.stop_stale_feishu_transport('lark-cli'), '起旧 consume 前只清本实例的共享网关')
+            self.assertEqual([99994101], b.stop_stale_feishu_transport('gateway'), '起网关前只清本实例的 lark-cli event consume，不清普通发送命令和别的实例')
+            self.assertEqual([99994102], b.stop_stale_feishu_transport('lark-cli'), '起旧 consume 前只清本实例的共享网关')
         finally:
             g['_proc_entries'], g['os'].kill = old_entries, old_kill
         self.assertTrue(kills and all(sig == signal.SIGTERM for _, sig in kills), '先 SIGTERM；/proc 里已经不活的测试 PID 不再补 SIGKILL')
