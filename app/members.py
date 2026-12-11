@@ -16,7 +16,7 @@ Pos:    tasks.py、bridge.py 用 _mod("members") 加载。只新增文件和新�
         建成员、改成员、给成员定模型按改完以后的那份档案核对（rules_input），装不下或算不出就整条拒绝；
         成员的名字（#134）：成员表的键是永久的内部标识，别的状态都记键；名字是记录里的 display 字段，改名只改它。按键取、按名字找、给人看的名字都在下面的“名字入口”一段里
 """
-import contextlib, difflib, hashlib, importlib.util, json, logging, os, re, time, unicodedata, uuid
+import contextlib, copy, difflib, hashlib, importlib.util, json, logging, os, re, time, unicodedata, uuid
 
 log = logging.getLogger("bridge")
 
@@ -687,7 +687,7 @@ def _projects_cached(tk):
         st = os.stat(p); key = (st.st_ino, st.st_mtime_ns, st.st_size)
     except OSError: key = ("missing",)
     hit = _PCACHE.get(p)
-    if hit and hit[0] == key: return hit[1:]
+    if hit and hit[0] == key: return copy.deepcopy(hit[1]), dict(hit[2]), dict(hit[3]), list(hit[4])
     d = pload(tk)
     repos, aliases, conflicts = {}, {}, []
     for want_explicit in (True, False):   # 写了 repos 的先登记：它们赢过只有 repo 镜像的；同类里文件排前面的先占位即赢
@@ -703,9 +703,8 @@ def _projects_cached(tk):
     for name, e in d.items():
         for a in entry_aliases(e):
             if a not in aliases: aliases[a] = name
-    out = (d, repos, aliases, conflicts)
-    _PCACHE[p] = (key,) + out
-    return out
+    _PCACHE[p] = (key, d, repos, aliases, conflicts)
+    return copy.deepcopy(d), dict(repos), dict(aliases), list(conflicts)   # 缓存的是模块私有的那份；给调用方的是拷贝，外面改不坏缓存
 
 
 def entry_aliases(e):

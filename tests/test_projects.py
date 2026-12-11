@@ -880,3 +880,37 @@ class MultiRepoDispatchPermTest(Base):
             if blocked: self.assertIn('自己的仓库', txt)
             else: self.assertNotIn('自己的仓库', txt)   # 自己的仓库照派（多仓库没有收紧普通成员原有的能力）
 
+class MultiRepoCacheAndCorruptTest(Base):
+    """缓存防御和损坏失败关闭（5.6 返工第 3 条）。"""
+
+    def test_cache_result_not_corruptible_by_caller(self):
+        """缓存返回的东西调用方改不坏：改了拿到手的字典和清单，下一次读还是文件的真相。"""
+        second = self.e.work / 'shop-admin'
+        d = {'shop': {'lead': '负责人', 'repo': str(self.repo), 'repos': [str(self.repo), str(second)], 'aliases': ['shop-admin']}}
+        self.M.psave(self.me, d)
+        got = self.M.container_of_repo(self.me, str(second))
+        self.assertEqual(got, 'shop')
+        # 调用方改坏拿到手的东西：直接改缓存暴露面（借 container_of_task 走的内部缓存）
+        d2, _, _, _ = self.M._projects_cached(self.me)
+        d2['shop']['repos'] = []
+        d2['evil'] = {'repos': [str(second)]}
+        self.assertEqual(self.M.container_of_repo(self.me, str(second)), 'shop', '调用方改坏拿到手的缓存不影响下一次解析')
+        names = self.M.active_projects(self.me)
+        names.append('evil')
+        self.assertNotIn('evil', self.M.active_projects(self.me))
+
+    def test_corrupt_projects_file_fails_closed(self):
+        """projects.json 读不出来（损坏）照旧失败关闭：projects_file_error 报得出；归属解析不往宽处走——
+        不认出的容器退回记录自己的 project，派活闸门照旧拦，不因为读不出就把别名的、容器的权限放宽。"""
+        good = (self.e.inst / 'state' / 'projects.json').read_text(encoding='utf-8')
+        (self.e.inst / 'state' / 'projects.json').write_text('{损坏的 json', encoding='utf-8')
+        try:
+            self.assertIn('损坏', self.M.projects_file_error(self.me))   # 损坏报得出（照旧失败关闭，不静默当空文件）
+            t = {'repo': str(self.repo), 'project': 'shop-admin'}
+            self.assertEqual(self.M.container_of_task(self.me, t), 'shop-admin')   # 退回记录自己，不往宽处猜容器
+            self.assertEqual(self.M.container_of_repo(self.me, str(self.repo)), '')   # 读不出来不认归属，宁可退回窄处
+            self.assertIs(self.M.project_held(self.me, 'proj'), False)   # 损坏时不崩、按没停工算（停工键和 projects.json 无关）
+        finally:
+            (self.e.inst / 'state' / 'projects.json').write_text(good, encoding='utf-8')
+        self.assertEqual(self.M.projects_file_error(self.me), '')
+
