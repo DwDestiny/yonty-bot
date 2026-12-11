@@ -309,11 +309,17 @@ class FeishuTasks:
         if done and final:
             if rec.get("hist"): self.api("PATCH", f"/tasks/{guid}", {"task": {"completed_at": "0"}, "update_fields": ["completed_at"]})
             else: task.pop("completed_at")   # 主人关注着的不来回勾，免得提醒
-        try: self.api("PATCH", f"/tasks/{guid}", {"task": task, "update_fields": list(task)})
+        fkey = "fill_fp_final" if final else "fill_fp_live"
+        def write(task):
+            fp = hashlib.sha1(json.dumps(task, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            if rec.get(fkey) == fp: return   # 同一个值不重复写飞书：签名别处算错也不会刷通知
+            self.api("PATCH", f"/tasks/{guid}", {"task": task, "update_fields": list(task)})
+            rec[fkey] = fp
+        try: write(task)
         except RuntimeError as e:
             if "completed_at" not in task or "1470400" not in str(e): raise   # 报错只留末尾 300 字，认错误码
             task.pop("completed_at")   # 标成“执行完成”时飞书已经自己勾掉了，再写完成时间会报错：只补别的字段
-            self.api("PATCH", f"/tasks/{guid}", {"task": task, "update_fields": list(task)})
+            write(task)
 
     def subs(self, guid, rec, rows):
         """方案里每个任务一条子任务：一登记就全部建好，状态变了改标题，做完勾掉。一拍最多写 8 次，剩下的下一拍接着。返回写完没有。"""
