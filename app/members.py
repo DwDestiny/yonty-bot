@@ -70,14 +70,20 @@ def _load_tz():
 tzone = _load_tz()
 
 
-def _load_team():
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team.py")
-    if not os.path.exists(p): return None   # 命令行在实例模板的仓库目录里跑时旁边没有 team.py，这是布局事实不是异常：归属解析不依赖停工表，project_held 按没停工算
-    spec = importlib.util.spec_from_file_location("team_members_" + os.path.abspath(p), p)   # 文件在却坏了：不兜，让错误抛出来
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+_TEAM = {}   # 实例根 -> team 模块。team.py 的 state 按它自己 __file__ 的目录算：必须按实例根的路径装（不 realpath），realpath 会解到发布目录、读写错的 team3.json
 
 
-team_mod = _load_team()
+def _team(tk):
+    """team 模块按实例根加载（和 bridge _mod 一个路径语义）：实例根没有 team.py（命令行在仓库模板目录跑）是布局事实，返回 None；
+    文件在却坏了不兜，让错误抛出来。模块级缓存按根记，一个进程几个实例各用各的。"""
+    root = os.path.abspath(str(tk.ROOT))
+    if root not in _TEAM:
+        p = os.path.join(root, "team.py")
+        if not os.path.exists(p): _TEAM[root] = None
+        else:
+            spec = importlib.util.spec_from_file_location("team_members_" + root, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _TEAM[root] = m
+    return _TEAM[root]
 
 
 # ---------- 存储 ----------
@@ -737,9 +743,10 @@ def active_projects(tk):
 
 def project_held(tk, x):
     """停工核对走归属容器：x 是任务字典按 container_of_task，是短名按 container_of_name。team 没加载（命令行模板目录）时当没停工。"""
-    if team_mod is None: return False
+    tm = _team(tk)
+    if tm is None: return False
     c = container_of_task(tk, x) if isinstance(x, dict) else container_of_name(tk, x or "")
-    return team_mod.held(c)
+    return tm.held(c)
 
 
 def projects_conflicts(tk):
