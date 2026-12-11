@@ -920,6 +920,26 @@ class MultiRepoDispatchPermTest(Base):
             if blocked: self.assertIn('自己的仓库', txt)
             else: self.assertNotIn('自己的仓库', txt)   # 自己的仓库照派（多仓库没有收紧普通成员原有的能力）
 
+    def test_plain_member_registered_second_repo_can_dispatch(self):
+        """第二个仓库只登记在成员档案里（projects.json 没写）：普通成员照主干能在自己的这个仓库派活，不多收紧。"""
+        second = self.e.work / 'memberrepo'
+        A.git_repo(second, self.e.base / 'memberrepo.git')
+        ok, msg = self.cmd('member', do='add', name='Amy', repo=str(second), intro='测试成员', objective='把活做好', line='文档')
+        self.assertTrue(ok, msg)
+        TB.edit_member(self.t, 'Amy', project='proj')   # 老档案：组织上已经归 proj，仓库是 projects.json 没写的第二个
+        origin = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_x', 'key': 'p2p:oc_p'}
+        m = self.M.get(self.me, 'Amy')
+        t = self.t.members.fire(self.t, m, '（测试）', '做', origin, extra={'requester': {'channel': 'feishu', 'id': 'ou_x', 'name': '小王', 'owner': True}, 'chat': True})
+        self.assertTrue(t, getattr(t, 'why', ''))
+        self.assertEqual((t['project'], t['repo']), ('proj', str(second)))
+        self.t.update(t['id'], status='running', turn=1)
+        import legacy_marks
+        head, recs = legacy_marks.translate(self.dispatch_block(str(second), '档案仓库照派'), True, self.b)
+        outs = [self.b.task_cmd({'task': t['id'], 'type': 'task'}, r['op'], {k: v for k, v in r.items() if k != 'op'}) for r in recs]
+        txt = '\n'.join(str(o.get('ok') or o.get('err') or '') for o in outs)
+        self.assertNotIn('自己的仓库', txt)
+        self.assertNotIn('不是 proj 这个项目', txt)
+
 class MultiRepoCacheAndCorruptTest(Base):
     """缓存防御和损坏失败关闭（5.6 返工第 3 条）。"""
 
