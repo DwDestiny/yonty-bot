@@ -19,7 +19,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = T('智能体换回 Claude。')   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "slash_token", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -1006,7 +1006,7 @@ def service_command(ev):
         if not owner: return br.owner_refusal(text.split()[0])
         ls = tasks.persona_list()
         return (T('常驻提示词：\n') + "\n".join("· " + x for x in ls) if ls else T('还没有常驻提示词。')) + T('\n文件在实例的 prompts/ 下（角色/名字.md、项目/短名.md），也可以直接让我改。')
-    if slash_matches(text, "model"):
+    if br.slash_matches(text, "model"):
         if not owner: return br.owner_refusal(text.split()[0])
         return br.model_command(text[len(slash_token("model")):].split(), private)
     if slash_exact(text, "usage"):
@@ -1014,7 +1014,7 @@ def service_command(ev):
         return br.usage_text()
     qr = br.quota_command(ev, text)
     if qr is not None: return qr
-    news_cid = next((c for c in ("updates", "decide", "retro") if slash_matches(text, c)), "")
+    news_cid = next((c for c in ("updates", "decide", "retro") if br.slash_matches(text, c)), "")
     if news_cid:
         if not owner: return br.owner_refusal(text.split()[0])
         if ev.get("chat_type") != "p2p": return T('请在私聊里发。')
@@ -1048,7 +1048,7 @@ def service_command(ev):
             out = retro.report(retro.pick(br.retro_rows(), br.load(br.RETRO_LABELS, {}), days), days, full=full, cont=lambda t: tasks.members.container_of_task(tasks._me(), t))
             return out if full else out + "\n" + tasks.tr("retro.summary_hint")
         return updates.command(text, br.META, br.owner_say, lambda: br.upgrade_request(ev))
-    if slash_matches(text, "agents"):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
+    if br.slash_matches(text, "agents"):   # 底层 Agent 程序的版本和一键更新（S8）：只有主人
         if not owner: return br.owner_refusal("/agents")
         if not private: return T('请在私聊里发。')
         out = br.agents_command(text, owner)
@@ -1061,7 +1061,7 @@ def service_command(ev):
                     if ch.can_card(q): ch.ask(q, {"chat_id": ev.get("chat_id")})
             except Exception: br.log.exception("agents card not sent")
         return out
-    if slash_matches(text, "status"):
+    if br.slash_matches(text, "status"):
         if not owner: return br.owner_refusal("/status", "view")
         if not private: return tasks.tr("owner.group_private", cmd="/status")
         arg = text[len(slash_token("status")):].strip()
@@ -1075,7 +1075,7 @@ def service_command(ev):
     parts = text.split()
     full_list = len(parts) == 2 and parts[0] == slash_token("members") and tasks.i18n.canon("scope", parts[1]) == "all"   # 文字版的全部介绍（成员多时卡片每人只写一行）
     if full_list: text = slash_token("members")
-    if slash_matches(text, "member_rename"):   # /member rename 旧名字 新名字：主人给成员改名（#134）；/member alias、/member unalias 加删别名，服务直接办，不经模型
+    if br.slash_matches(text, "member_rename"):   # /member rename 旧名字 新名字：主人给成员改名（#134）；/member alias、/member unalias 加删别名，服务直接办，不经模型
         if re.match(r"^/member\s+(?:alias|unalias)(?:\s|$)", text):
             if not owner or not private: return tasks.tr("member.alias_owner", owner=br.owner_as(False))
             m = re.match(r"^/member\s+(alias|unalias)\s+(\S+)\s+(\S+)\s*$", text)
@@ -1106,7 +1106,7 @@ def service_command(ev):
             except Exception: br.log.exception("%s card failed", text)
             if text_out is not None: return text_out
         return br.members_text() if text == "/members" else br.projects_text()
-    if slash_matches(text, "upgrade"):
+    if br.slash_matches(text, "upgrade"):
         if not owner: return br.owner_refusal("/upgrade")
         if not private: return T('升级请在私聊里发。')
         return br.upgrade_request(ev)
@@ -1124,7 +1124,7 @@ def task_command(ev):
     if slash_exact(text, "tasks"):
         mine = [t for t in tasks.all_tasks() if br.can_see(t, ev) and not t.get("superseded_by")]   # 被顶替的旧尝试不列成一行：看 /task、/tree 里折叠的那一行
         return br.tasks_text(mine)
-    if slash_matches(text, "tree"):
+    if br.slash_matches(text, "tree"):
         arg = text[len(slash_token("tree")):].split()
         if len(arg) != 1 or not tasks.parse_ref(arg[0]): return tasks.tr("tree.usage.slash")
         t, err = br.find_task(arg[0], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
@@ -1132,7 +1132,7 @@ def task_command(ev):
         root = t if tasks.is_need_root(t) else tasks.root_task(t)
         return tasks.tree_full_text(root) if root else tasks.tr("tree.usage.slash")   # 树加下面的原话和追加（约定 4.5 第 23 句）
     if slash_exact(text, "undo"): return task_undo(ev, owner)   # /undo：撤回最近一次归属的那条原话，改交主控（约定 4.5 第 15 句）
-    if slash_matches(text, "task"):
+    if br.slash_matches(text, "task"):
         arg = text[len(slash_token("task")):].split()
         if arg and arg[0] in ("move", "void"): return task_move_void(arg, ev, owner)   # /task move 短名#R oN 短名#K|new；/task void 短名#R oN [原因]
         if arg and arg[0] == "diff" and len(arg) >= 2 and tasks.parse_ref(arg[1]):   # /task diff 短名#N [文件]（#107）
@@ -1711,7 +1711,7 @@ def heartbeat_text(t):
 
 def talk_command(ev, text, owner):
     """/talk 成员名、/back：设置和退出“对话中”（5.0 直达）。只对主人私聊生效：群里不开，同事不能用。不是这两条返回 None。"""
-    if not any(slash_matches(text, c) for c in ("talk", "back")): return None
+    if not any(br.slash_matches(text, c) for c in ("talk", "back")): return None
     m = re.match(r"^/(talk|back)(?:\s+(\S+))?\s*$", text)
     if not m: return None
     if not owner: return br.owner_refusal("/" + m.group(1))
@@ -1736,7 +1736,7 @@ def talk_command(ev, text, owner):
 
 def v2_command(ev, text, owner):
     if (r := br.talk_command(ev, text, owner)) is not None: return r
-    m = re.match(r"^/(stop|resume)(?:\s+(\S+))?$", text) if any(slash_matches(text, c) for c in ("stop", "resume")) else None
+    m = re.match(r"^/(stop|resume)(?:\s+(\S+))?$", text) if any(br.slash_matches(text, c) for c in ("stop", "resume")) else None
     if owner and ev.get("chat_type") == "p2p" and br.STOP_WORDS.match(text) and any(t["status"] in tasks.ACTIVE and not t.get("schedule") for t in tasks.all_tasks()):
         m = re.match(r"^/(stop)(?:\s+(\S+))?$", "/stop")   # 主人只说了“停”：程序直接停，不等主控转话；复工发 /resume
     if m:
@@ -1751,11 +1751,11 @@ def v2_command(ev, text, owner):
             seen.add(c); qs.append(c)
         return "\n".join(br.hold_project(p, m.group(1) == "stop") if p in br.projects() or tasks.members.container_of_name(tasks._me(), p) in br.projects() else T('没有项目 {0}。', p) for p in qs)
     if slash_exact(text, "schedules"): return sch.list_text(tasks._me())
-    m = re.match(r"^/schedule\s+(pause|resume|stop|approve)\s+(\S+)$", text) if slash_matches(text, "schedule") else None
+    m = re.match(r"^/schedule\s+(pause|resume|stop|approve)\s+(\S+)$", text) if br.slash_matches(text, "schedule") else None
     if m:
         decider = (lambda pid: br.perm_decide(pid, "once", br.OWNER_NAME)) if owner else None
         return sch.command(tasks._me(), m.group(1), m.group(2), owner, {"key": br.session_key(ev)}, perm_decide=decider)[1]
-    if slash_matches(text, "schedule"):
+    if br.slash_matches(text, "schedule"):
         bad = re.match(r"^/schedule\s+(\S+)", text)
         if bad and bad.group(1) not in ("pause", "resume", "stop", "approve"):
             return sch.unknown_verb(tasks._me(), bad.group(1)) + "\n" + sch.usage(tasks._me())
@@ -1767,10 +1767,10 @@ def v2_command(ev, text, owner):
     if m: return tasks.members.approve(tasks._me(), m.group(2), m.group(1) == br.APPROVE_CMD) if owner else T('成员权限只有主人能批。')
     m = re.match(r"^" + approve_pat + r"\s+(\S+\.a\d+)\s*$", text)
     if m: return acts.approve(tasks._me(), m.group(2), m.group(1) == br.APPROVE_CMD) if owner else T('动作只有主人能批。')
-    if slash_matches(text, "why") and not re.match(r"^/why\s+\S+(?:\s+\S+)?$", text): return tasks.tr("why.usage")   # 没写看哪个任务、写多了：当场回用法，不交给主控
-    m = re.match(r"^/why\s+(\S+)(?:\s+(\S+))?$", text) if slash_matches(text, "why") else None
+    if br.slash_matches(text, "why") and not re.match(r"^/why\s+\S+(?:\s+\S+)?$", text): return tasks.tr("why.usage")   # 没写看哪个任务、写多了：当场回用法，不交给主控
+    m = re.match(r"^/why\s+(\S+)(?:\s+(\S+))?$", text) if br.slash_matches(text, "why") else None
     if m: return br.why_text(m.group(1), ev, bool(m.group(2)) and m.group(2).lower() in {"all", "detail", "details"} | {tasks.tr("why.all").lower(), tasks.tr("why.detail").lower()})
-    m = re.match(r"^/(bind|unbind)(?:\s+(\S+))?$", text) if any(slash_matches(text, c) for c in ("bind", "unbind")) else None
+    m = re.match(r"^/(bind|unbind)(?:\s+(\S+))?$", text) if any(br.slash_matches(text, c) for c in ("bind", "unbind")) else None
     if m:
         if not owner: return T('绑定只有主人能改。')
         if ev.get("chat_type") == "p2p": return T('绑定是给群用的：在群里发 /bind 短名。')
