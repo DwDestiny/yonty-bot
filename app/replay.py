@@ -126,16 +126,22 @@ def sanitize_event(raw, salt=None):
     return ShapeSanitizer(salt or b"yonty-event-shape-fixed-test-salt").sanitize(raw)
 
 
+_SALTS = {}
+
+
 def _salt(root, fsio):
+    """录制数据集的盐：一份实例一份，坏了不悄悄换（换了以前录的引用就对不上）。只经 fsio 读写。"""
+    if root in _SALTS: return _SALTS[root]
     path = os.path.join(root, "state", KEY_FILE)
     try:
         data = json.loads(fsio.read(path).decode("utf-8"))
-        if isinstance(data.get("key"), str) and len(data["key"]) >= 32: return bytes.fromhex(data["key"])
-    except Exception:
-        pass
-    key = secrets.token_bytes(32)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fsio.write(path, json.dumps({"key": key.hex()}, ensure_ascii=False), 0o600)
+        if not isinstance(data.get("key"), str) or len(data["key"]) < 64: raise ValueError("bad key")
+        key = bytes.fromhex(data["key"])
+    except FileNotFoundError:
+        key = secrets.token_bytes(32)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fsio.write(path, json.dumps({"key": key.hex()}, ensure_ascii=False), 0o600)
+    _SALTS[root] = key
     return key
 
 
