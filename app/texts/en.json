@@ -16,6 +16,7 @@
   "\n\n（有些操作被权限拦下了：": "\n\n(some operations were blocked by permissions: ",
   "\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）": "\n\n(The service just restarted, and your last turn on this message was cut off halfway. Finish the work, then reply. Don't repeat actions that are already done.)",
   "\n\n（服务注：{0}）": "\n\n(Service note: {0})",
+  "\n\n（服务注：交回时工作树里还有没提交的改动，服务在独立 clone 里代交没成。改动还在这个 clone 的工作区里，没进任务分支；不要直接清理。要取出，请主人发 /task clean {0} 存档后清，服务会先存成存档提交再删 clone。）": "\n\n(Service note: there were uncommitted changes in the worktree when handing back, but the service could not commit them inside the independent clone. The changes are still in that clone workspace and are not on the task branch; do not clean it directly. To retrieve them, ask the owner to send /task clean {0} archive: the service will save them as an archive commit before deleting the clone.)",
   "\n\n（服务注：交回时工作树里还有没提交的改动，服务已替你提交进任务分支。下次自己提交：服务代交的提交信息说不清每处改动是为什么。）": "\n\n(Service note: there were uncommitted changes in the worktree when you handed back; the service has committed them into the task branch for you. Commit them yourself next time: a service-made commit message cannot say why each change was made.)",
   "\n\n（服务注：成员带着权限，不自动换别的智能体接手，交回上级定。）": "\n\n(service note: the member carries permissions, so the service does not automatically switch to another agent; it is handed back for the superior to decide.)",
   "\n\n（派活没成：{0}。）": "\n\n(Assignment failed: {0}.)",

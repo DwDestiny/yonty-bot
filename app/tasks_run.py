@@ -1145,13 +1145,28 @@ def _run(tid):
             else:
                 t = tk.load(tid)
                 wt = t.get("worktree", "")
-                if not tk.is_chat_task(t) and not t.get("clone") and os.path.isdir(wt) and tk.git(wt, "status", "--porcelain").stdout.strip():   # 交回时还有没提交的改动：服务代交进任务分支，不然合并就丢（验收会话同做法，en-real 真机撞过）
+                dirty = ""
+                if not tk.is_chat_task(t) and os.path.isdir(wt):
+                    dirty = tk.clone_git(t, "status", "--porcelain").strip() if t.get("clone") else tk.git(wt, "status", "--porcelain").stdout.strip()
+                if dirty:   # 交回时还有没提交的改动：服务代交进任务分支，不然合并就丢（验收会话同做法，en-real 真机撞过）。独立 clone 里的 git 只在沙箱里跑
                     locked = [f for f in (t.get("accept_files") or []) if not t.get("accept_unlocked")]   # 锁着的验收测试文件例外：成员不许改，代交把它们收进分支会把篡改钉死（验收锁就再解不开了）
-                    tk.git(wt, "add", "-A", "--", ".", *[":(exclude)" + f for f in locked])
-                    if tk.git(wt, "diff", "--cached", "--quiet").returncode:   # 剔完锁着的验收文件还有剩才代交；只剩它们的话是闸门管的事，不是待交的活
-                        tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-q", "-m", T('交回时还没提交的改动（服务代交）'))
-                        add_note(T('\n\n（服务注：交回时工作树里还有没提交的改动，服务已替你提交进任务分支。下次自己提交：服务代交的提交信息说不清每处改动是为什么。）'),
-                                 '\n\n' + T('成员没提交的改动服务已代为提交（提交 {0}）。', tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip()))
+                    if t.get("clone"):
+                        before = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
+                        tk.clone_git(t, "add", "-A", "--", ".", *[":(exclude)" + f for f in locked])
+                        if tk.clone_git(t, "diff", "--cached", "--name-only").strip():   # 剔完锁着的验收文件还有剩才代交；只剩它们的话是闸门管的事，不是待交的活
+                            tk.clone_git(t, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-q", "--no-verify", "-m", T('交回时还没提交的改动（服务代交）'))
+                            short = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
+                            if short and short != before:
+                                add_note(T('\n\n（服务注：交回时工作树里还有没提交的改动，服务已替你提交进任务分支。下次自己提交：服务代交的提交信息说不清每处改动是为什么。）'),
+                                         '\n\n' + T('成员没提交的改动服务已代为提交（提交 {0}）。', short))
+                            else:
+                                add_note(T('\n\n（服务注：交回时工作树里还有没提交的改动，服务在独立 clone 里代交没成。改动还在这个 clone 的工作区里，没进任务分支；不要直接清理。要取出，请主人发 /task clean {0} 存档后清，服务会先存成存档提交再删 clone。）', tk.ref(t)))
+                    else:
+                        tk.git(wt, "add", "-A", "--", ".", *[":(exclude)" + f for f in locked])
+                        if tk.git(wt, "diff", "--cached", "--quiet").returncode:
+                            tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-q", "-m", T('交回时还没提交的改动（服务代交）'))
+                            add_note(T('\n\n（服务注：交回时工作树里还有没提交的改动，服务已替你提交进任务分支。下次自己提交：服务代交的提交信息说不清每处改动是为什么。）'),
+                                     '\n\n' + T('成员没提交的改动服务已代为提交（提交 {0}）。', tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip()))
                 readonly = "Edit" in (tk.roles().get(t.get("role") or "", {}).get("deny") or [])
                 if readonly and t.get("verify") and not tk.committed(t):   # 只读角色不改代码，验证命令只会在基线上跑，基线已知挂的测试会让闸门一挂到底
                     text = T('结论：只读角色，服务没跑验证闸门（{0}）\n\n{1}', t['verify'], text)
@@ -1196,9 +1211,11 @@ def _run(tid):
                     text = T('结论：PASS（服务复跑验证命令通过：{0}）', t['verify']) + (T('（验证命令中途换过，原来是 {0}）', t['verify_was']) if t.get("verify_was") else "") + tk.accept_note(t) + f"\n\n{hand}{text}"
                 else:
                     text = T('结论：没定验证命令，服务没复核') + tk.accept_note(t) + "\n\n" + handover_note(tk.load(tid)) + text
+                cur = tk.load(tid)
+                clone_why = tk.clone_fetch(cur) if cur.get("clone") else ""
+                if clone_why: text += "\n\n" + T('分支没拉回主仓库：{0}', clone_why)
                 if ag.boxed:
-                    why = tk.clone_fetch(tk.load(tid))
-                    pub = T('分支没拉回主仓库：{0}', why) if why else tk.agent_publish(tk.load(tid), text)
+                    pub = "" if clone_why else tk.agent_publish(tk.load(tid), text)
                     if pub: text += "\n\n" + pub
                     if not tk.load(tid).get("agent_out"): tk.update(tid, agent_out="pass")
                 if (tk.load(tid) or {}).get("review"): add_note("\n\n" + tk._mod("review").post(tk._me(), tk.load(tid), review_body))   # 评审意见由服务用登记过的动作贴到合并请求上
