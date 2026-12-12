@@ -191,6 +191,35 @@ class FeatureMapRatchet(unittest.TestCase):
                 missing.append(f'{label}：写进 .agents/skills/verify-yonty-bot/features/{target} 的“## 子功能”，条目里带 {marker}')
         self.assertEqual([], missing, '功能地图缺这些条目：\n' + '\n'.join(missing))
 
+
+    def test_documented_commands_exist_in_code(self):
+        """反向对账：地图里写进反引号的 tasks.py 子命令、--do 动词和斜杠命令，代码里没有也要红，并报文件和行号。"""
+        self.assertEqual([], reverse_mismatches())
+
+    def test_reverse_check_catches_removed_split_with_file_and_line(self):
+        """模拟代码里删掉 project --do split：地图还活着的这一条要被点出文件和行号。"""
+        import tempfile
+        entries = [x for x in ops_command_inventory() if x[:2] != ('project', 'split')]
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'projects.md').write_text((FEATURES / 'projects.md').read_text(encoding='utf-8'), encoding='utf-8')
+            bad = reverse_mismatches(root, entries)
+        self.assertTrue(any('projects.md:' in x and '--do split' in x for x in bad), '要点出 projects.md 里的 split 死条目：' + repr(bad))
+
+    def test_schedule_marker_keeps_operand(self):
+        """/schedule 的地图条目要保留操作数写法；覆盖规则认带操作数的反引号标记。"""
+        body = subject_section(FEATURES / 'schedules.md')
+        self.assertIn('`/schedule 短名#SN`', body)
+        self.assertTrue(has_marker(body, '/schedule'), '带操作数的 `/schedule 短名#SN` 要算覆盖了 /schedule')
+
+    def test_ops_without_do_join_reconciliation_by_command_name(self):
+        """没有 --do 的 tasks.py 子命令也是服务命令面：低成本按子命令名纳入对账，不再靠口头清单。"""
+        ops = load_module('featmap_ops', ROOT / 'app' / 'ops.py')
+        plain = sorted(name for name, spec in ops.OPS.items() if 'do' not in spec['args'])
+        self.assertEqual(23, len(plain), '无 --do 子命令数量变了：先看该不该进对账，再改这个断言')
+        covered = {key.split(':', 1)[1] for key, _label, _target, _marker in coverage_rows() if key.startswith('plain:')}
+        self.assertEqual(set(plain), covered, '无 --do 子命令要按命令名进对账；缺：' + ', '.join(sorted(set(plain) - covered)))
+
     def test_exemptions_shrink_only(self):
         ops_verbs = {op for op, _verb, _label in ops_inventory()}
         unknown = sorted(set(OPS_EXEMPT) - ops_verbs)
