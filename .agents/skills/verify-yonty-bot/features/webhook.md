@@ -35,6 +35,18 @@ python3 "$R"/tmp/*/home/bots/demo/tasks.py help watch | head -20
 - 帮助里写清 hook add 会发改配置的权限请求，watch 是把外部推送给既有任务接着办
 - 验签、端口监听、权限请求和触发投递的完整行为在 tests/test_webhook.py、tests/test_ops_cmds*.py；不要在 ctl 里伪造网络事件冒充真实推送
 
+
+
+### 用户可改的配置键
+
+以下键在 `config.json` 里用户可改，属本文件功能的调参；改它们影响上面链路的期待（超时、重试、上限）。说明照 [docs/config.md](../../../../docs/config.md)：
+
+- `webhook.listen`：监听地址，写 `127.0.0.1:8787` 这样的“主机:端口”。只写 `:8787` 也只听本机。公网地址由主人用反向代理或隧道转进来，不要直接开在公网上
+- `webhook.max_bytes`：正文上限（256 KB），超了回 413
+- `webhook.rate_per_min`：各来源的默认限流
+- `webhook.sources`：来源表：`{"来源名": {"kind": …, "secret": …}}`。来源名是路径 `/hook/<来源名>` 的最后一段
+- `webhook.window_s`：`hmac` 验法的时间窗：时间戳和服务器时间差超过这么多秒就拒收
+
 ## 容易看错的地方
 
 - `hook` 是来源和密钥，`watch` 是“哪件工作盯着它”；两者不是一回事。

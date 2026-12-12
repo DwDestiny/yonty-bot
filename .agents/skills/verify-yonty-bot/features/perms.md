@@ -52,6 +52,28 @@ EOF2
 - `/allow p1` 的回执是「p1 允许一次。proj#S1…现在是：在跑。」；批准后 `perms-6-after.json` 里请求变 allowed、定时任务变 active
 - 拒绝走 `/deny`：请求变 denied，定时任务不跑（另起实例验这条，别跟允许混在一份里）
 
+
+
+### 用户可改的配置键
+
+以下键在 `config.json` 里用户可改，属本文件功能的调参；改它们影响上面链路的期待（超时、重试、上限）。说明照 [docs/config.md](../../../../docs/config.md)：
+
+- `permission_mode`：无头会话的权限模式
+- `private`：私密路径和搜索排除
+- `credential_paths`：代码平台凭据。机器人的所有会话（含主人的）都不能直接读，Read 进拒绝表，Bash 由 `git_guard` 拦；建合并请求只能走 `tasks.py mr`
+- `add_dirs`：额外可读写的目录（`--add-dir`），例如知识库
+- `allow_extra`：额外的放行规则，只写进实例的 `claude-settings.json`，不碰用户级配置。auto 模式下命中的命令不再交给自动判断（用于机器人该自己做、却总被自动判断拦的窄操作，例如删草稿 Release）。括号里 `*` 前至少 8 个字符，太宽的规则生成时直接报错；拒绝规则仍然优先。放行对所有会话生效，按人限制靠钩子。规则按字面匹配命令：用 shell 变量或循环拼出来的命令匹配不上，要逐条写全
+- `deny_extra`：额外的权限拒绝规则，格式同 Claude Code settings
+- `irreversible`：不可逆命令的正则。有没取的追加指令时 `irreversible_gate` 拦它们
+- `cross_im_read`：两个渠道都启用时：会话能不能读另一个 IM 的聊天记录。打开要主人确认，见 boundary.md
+- `command_guard`：按命令文字限制哪些会话能跑某类 Bash 命令（`hooks/command_guard.py`）。每条 `{"match": 正则, "allow": [...], "why": 原因}`，`allow` 可写 `owner_private`、`owner`、`owner_task`、`task`、`anyone`。用于把 MCP 换成命令行（如 `mcporter`）后照样按人限制。只挡正常使用，挡不住存心绕过；凭据文件另放进 `credential_paths`
+- `rules.shared`：守则里哪些 `##` 节要带进成员和任务会话（5.0 起它们不再带守则全文）。按标题原样取，运行时抽，改了守则下一个会话就变；一节都没抽到时只带准则，决策日志记一条“守则共享节”。和 `rules_file` 并存，老实例没写照默认
+- `rules_file`：守则文件名
+- `workdir`：Claude 会话的工作目录，不能是实例目录
+- `openai`：`key_file`，还要配 `url` 和 `model`
+- `jev`：`key_file`
+- `mcp_open_to`：哪些 MCP 服务器同事触发的会话也能用。默认全部只给主人本人触发的会话（`hooks/mcp_guard.py` 拦）
+
 ## 容易看错的地方
 
 - 同事建定时任务会先建权限请求 pN；同事看到的回执只写“已请主人批准”，批准入口写在主人收到的请求里。验「权限请求三选项」用 `/allow pN`：它执行批准动作并把 pN 记成 allowed。`/schedule approve proj#S1` 仍保留给主人用；只要这条定时任务有待批 pN，它必须转进同一个 perms 决定入口，不能绕过账本。
