@@ -2013,6 +2013,18 @@ class AliasTest(Base):
         self.assertTrue(ok, msg)
         self.assertIsNone(self.M.resolve(self.me, '小马'), '退场以后别名一起失效')
 
+    def test_alias_on_retired_member_has_alias_specific_receipt(self):
+        """给已退场成员加别名：回执说“别名”，不借改名的说法。"""
+        self.add('Max')
+        ok, msg = self.cmd('member', do='retire', name='Max', why='不要了')
+        self.assertTrue(ok, msg)
+        ok, msg = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertFalse(ok)
+        if self.LANG == 'en':
+            self.assertIn('alias', msg.lower()); self.assertNotIn('renamed', msg.lower())
+        else:
+            self.assertIn('别名', msg); self.assertNotIn('改名', msg)
+
     def test_alias_same_member_twice_and_unknown_member(self):
         self.add('Max')
         ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')

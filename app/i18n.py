@@ -1198,6 +1198,7 @@ TEXT = {
     "member.rename_usage": {"zh": "用法：/member rename 旧名字 新名字（新名字 1–12 个字，全实例唯一）。", "en": "Usage: /member rename old-name new-name (the new name is 1-12 characters and unique across the instance)."},
     "member.rename_owner": {"zh": "/member rename 只有{owner}能在私聊里用。", "en": "Only {owner} can use /member rename, in a direct message."},
     "member.rename_retired": {"zh": "{name} 已经退场了，不改名。", "en": "{name} is retired, so it is not renamed."},
+    "member.alias_retired": {"zh": "{name} 已经退场了，不加别名。", "en": "{name} is retired, so no alias is added."},
     "member.bad_repo": {"zh": "仓库不对：{err}", "en": "Invalid repository: {err}"},
     "repo.outside_workdir": {"zh": "仓库要在工作目录 {workdir} 里", "en": "the repository must be inside the work directory {workdir}"},
     "repo.inside_bot": {"zh": "不能在机器人自己的目录里干活", "en": "work cannot be done inside the bot's own directory"},

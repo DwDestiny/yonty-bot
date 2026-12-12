@@ -665,14 +665,14 @@ def alias_add(tk, name, alias, by=""):
     key = resolve(tk, name)
     if not key: return False, missing(tk, name)
     m = get(tk, key)
-    if m.get("status") != "active": return False, tk.tr("member.rename_retired", name=display(m))
+    if m.get("status") != "active": return False, tk.tr("member.alias_retired", name=display(m))
     alias = (alias or "").strip()
     err = name_problem(tk, alias)
     if err: return False, err
     if _norm(alias) == _norm(display(m)): return False, tk.tr("member.alias_is_name", name=display(m))
     with editing(tk) as (ms, _d):
         cur = ms.get(key)
-        if not cur or cur.get("status") != "active": return False, tk.tr("member.rename_retired", name=display(m))
+        if not cur or cur.get("status") != "active": return False, tk.tr("member.alias_retired", name=display(m))
         have = aliases_of(cur)
         if alias in have: return False, tk.tr("member.alias_already", name=display(cur), alias=alias)
         if (hit := _taken(ms, alias, me=key)): return False, tk.tr("member.alias_taken_name", alias=alias, who=display(hit))
