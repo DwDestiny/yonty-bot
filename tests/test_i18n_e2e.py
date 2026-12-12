@@ -781,6 +781,86 @@ class MachineValueTest(Inst2):
         self.assertEqual((r['thing']), '支付 对账', '中文事名带空格也认')
 
 
+class KeyScenarioTest(Inst2):
+    """同一套关键场景 zh、en 参数化各跑一遍：断言行为、状态变化和结果字段，不只扫文字。"""
+
+    LANG = 'en'
+    OWNER_NAME = 'Boss'
+
+    def dispatch_input(self, title='Write the FAQ page', brief='Write one page and make true pass.', **kw):
+        d = {'repo': str(self.e.repo), 'title': title, 'role': 'developer' if self.LANG == 'en' else '开发',
+             'verify': 'true', 'text': brief, 'brief': brief, 'plan': '', 'model': '', 'effort': ''}
+        d.update(kw)
+        return self.t.directive_of(d)
+
+    def test_dispatch_success_behavior_is_the_same(self):
+        before = len(self.t.all_tasks())
+        ev = self.e.ev('dispatch please')
+        out = self.b.dispatch_one(ev, self.dispatch_input())
+        self.assertNotIsInstance(out, self.b.FailText, out)
+        self.assertTrue(str(out).strip(), '成功回执要有给人看的话')
+        rows = self.t.all_tasks()
+        self.assertEqual(len(rows), before + 1)
+        t = rows[-1]
+        self.assertEqual((t['title'], t['status']), ('Write the FAQ page', 'approved'))
+        self.assertTrue(t['requester'].get('owner'), '主人私聊派活带主人身份')
+
+    def test_dispatch_failure_returns_result_fields_without_creating_task(self):
+        before = len(self.t.all_tasks())
+        ev = self.e.ev('dispatch please')
+        out = self.b.dispatch_one(ev, self.dispatch_input(repo='', title='Bad job'))
+        self.assertIsInstance(out, self.b.FailText, type(out))
+        self.assertIs(out.ok, False)
+        self.assertTrue(out.reason)
+        self.assertTrue(out.text.strip(), '失败结果要带给人看的话')
+        self.assertEqual(len(self.t.all_tasks()), before, '失败不能落任务')
+
+    def test_permission_interception_denies_without_changing_state(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('perm_keyscan', str(self.e.inst / 'perms.py'))
+        perms = importlib.util.module_from_spec(spec); spec.loader.exec_module(perms)
+        before = json.dumps(perms.load(self.t._me()), sort_keys=True, ensure_ascii=False)
+        ev = self.e.ev('/perms', sender=A.MATE)
+        out = self.b.perm_command(ev, '/perms', False)
+        self.assertTrue((out or '').strip(), '越权要当场拒，不许静默')
+        after = json.dumps(perms.load(self.t._me()), sort_keys=True, ensure_ascii=False)
+        self.assertEqual(before, after, '越权不能改权限状态')
+        self.assert_no_fw([out], allow=(str(self.e.base),), what='越权拦截')
+
+    def test_project_merge_failure_is_refused_without_changing_state(self):
+        second = self.e.work / 'shop-admin'
+        A.git_repo(second, self.e.base / 'shop-admin.git')
+        me = self.t._me()
+        before = json.dumps(self.t.members.pload(me), sort_keys=True, ensure_ascii=False)
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None,
+               'creator': {'owner': True, 'private': True, 'name': self.OWNER_NAME, 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        ok, msg = self.t.members.command(me, 'project', {'do': 'merge', 'project': 'proj', 'source': 'shop-admin'}, ctx)
+        self.assertIs(ok, False, msg)
+        self.assertTrue((msg or '').strip(), '合并失败要说明原因')
+        after = json.dumps(self.t.members.pload(me), sort_keys=True, ensure_ascii=False)
+        self.assertEqual(before, after, '失败的合并不能改 projects.json')
+        self.assert_no_fw([msg], allow=(str(self.e.base), 'proj', 'shop-admin', self.OWNER_NAME), what='项目合并失败')
+
+    def test_tasks_queued_rows_have_the_same_behavior(self):
+        t1 = self.e.task(status='approved', title='Write the FAQ page', wait_why='waiting for budget')
+        t2 = self.e.task(status='approved', title='Write the install notes', wait_why='waiting for budget')
+        for tid, who in ((t1['id'], '负责人'), (t2['id'], self.OWNER_NAME)):
+            x = self.t.load(tid); x['requester']['name'] = who
+            self.t.update(tid, requester=x['requester'])
+        n = len(self.owner_texts())
+        self.say('/tasks')
+        rows = self.owner_texts()[n:]
+        self.assertTrue(any('Write the FAQ page' in x for x in rows), '/tasks 没列出排队任务：' + json.dumps(rows, ensure_ascii=False)[:300])
+        self.assertTrue(any('Write the install notes' in x for x in rows), '/tasks 没列出第二条排队任务：' + json.dumps(rows, ensure_ascii=False)[:300])
+        self.assertFalse(any('internal service error' in x for x in rows), '/tasks 内部错误：' + json.dumps(rows, ensure_ascii=False)[:300])
+        self.assert_no_fw(rows, allow=(str(self.e.base), self.OWNER_NAME, '负责人'), what='/tasks 排队行')
+
+
+class ZhKeyScenarioTest(KeyScenarioTest):
+    LANG = 'zh'
+    OWNER_NAME = '小王'
+
+
 class ZhMachineValueTest(MachineValueTest):
     LANG = 'zh'
     OWNER_NAME = '小王'
