@@ -141,10 +141,13 @@ class RecordingTest(unittest.TestCase):
         inst = Inst(self, cfg_patch=on, lead=False)
         inst.b.feishu_lark_message_event({'chat_id': 'oc_x', 'chat_type': 'p2p', 'sender_id': 'ou_x', 'sender_type': 'user', 'content': 'xx'})
         inst.b.wecom_message_event({'type': 'message', 'msgid': 'wx_x', 'chattype': 'single', 'userid': 'wx_u', 'text': '', 'msgtype': 'text'})
+        inst.b.feishu_lark_kind_event({'operator': 'ou_x', 'action': {'value': {'cmd': '/help'}}}, 'card')
+        inst.b.feishu_lark_kind_event({'operator': 'ou_x', 'event_key': 'secret-menu'}, 'menu')
         inst.b.feishu_gateway_receive({'type': 'event', 'app': 'main', 'event_type': 'unknown.shape', 'event': {'x': 'secret'}})
         rows = [json.loads(x) for x in (inst.inst / 'state' / 'event-shapes.jsonl').read_text(encoding='utf-8').splitlines()]
-        self.assertEqual(['feishu-lark-message', 'wecom', 'feishu-gateway'], [x['source'] for x in rows])
+        self.assertEqual(['feishu-lark-message', 'wecom', 'feishu-lark-card', 'feishu-lark-menu', 'feishu-gateway'], [x['source'] for x in rows])
         self.assertNotIn('secret', json.dumps(rows, ensure_ascii=False))
+        self.assertNotIn('secret-menu', json.dumps(rows, ensure_ascii=False))
 
 
 class ExportTest(unittest.TestCase):
