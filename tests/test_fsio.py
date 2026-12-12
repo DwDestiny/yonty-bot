@@ -481,6 +481,21 @@ class RemoveUnderTest(unittest.TestCase):
         self.assertEqual(victim.read_text(encoding='utf-8'), 'outside', 'rmdir_under 跟了根上级的换链，根外目录被删了')
 
 
+    def test_intermediate_symlink_inside_root_is_refused_and_documented(self):
+        """中间目录是指向根内的软链时，真实路径没有出根；删除入口仍按更安全的口径拒删，函数说明要写清这个口径。"""
+        root = self.d / 'root'; real = root / 'real'
+        (real / 'doomed').mkdir(parents=True)
+        victim = real / 'doomed' / 'victim.txt'; victim.write_text('inside', encoding='utf-8')
+        os.symlink(real, root / 'alias')
+        self.assertFalse(F.remove_under(str(root / 'alias' / 'doomed' / 'victim.txt'), str(root), '根内中间软链'))
+        self.assertFalse(F.rmdir_under(str(root / 'alias' / 'doomed'), str(root), '根内中间软链'))
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'inside', '中间软链指向根内也不能删')
+        self.assertTrue((root / 'alias').is_symlink(), '中间软链自己也不被动')
+        for fn in (F.rmdir_under, F.remove_under):
+            doc = fn.__doc__ or ''
+            self.assertIn('中间任何一级是软链接都拒绝', doc, fn.__name__ + ' 的说明没写清现在的口径')
+            self.assertIn('仍指向根内', doc, fn.__name__ + ' 的说明没写清根内软链也拒')
+
     def test_realpath_resolution_race_returns_failure_instead_of_raising(self):
         """真实竞态的同一时间窗：realpath 的 lstat 看见软链后，另一个进程在 readlink 前把它删掉。
         路径解析抛 FileNotFoundError 时，删除入口要失败关闭（返回 False），不能把异常抛给调用方。"""

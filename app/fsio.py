@@ -4,7 +4,7 @@
 Input:  目标路径和内容
 Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；patch_json() 只改 JSON 里点名的键，原排版和权限留下；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；create() 独占新建一个文件，路径上已经有东西就报错、不覆盖；read() 读一个普通文件的内容，是软链接就报错；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错；
         rmdir_under() 删目录（只删严格在该功能自己的根目录下的：目标、根目录都取真实路径再比，绝对路径和真实路径里带 .git、目标是仓库根、工作树根、裸仓库根、家目录的都拒绝、记一条日志、不删；
-        目标自己是软链接时只删链接、不跟进去）
+        目标路径中间任何一级是软链接都拒绝（即使仍指向根内）；目标自己是软链接时只删链接、不跟进去）
 Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载。
         实例状态的原子写只有这一个入口（要逐级确认父目录的用 wfpath.write_atomic；大文件流式写用 atomic_writer）：自己拼临时名、自己 os.replace 的写法由 tests/test_state_atomic_ratchet.py 拦
         自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py）；删普通文件经 remove_under；别的模块还有直接 shutil.rmtree 的存量，各在自己文件头里写着
@@ -496,7 +496,8 @@ def rmdir_under(target, root, why=""):
     四条路径里都不许有 .git，target（绝对路径和真实路径）自己也不许是仓库根、工作树根、裸仓库的根；
     root 和 target 都不许是根目录、家目录、应用目录、应用目录的上一级（仓库根、工作树根、实例目录）、当前目录，target 也不许把它们套在里面——
     版本根目录的缺省值没换成临时目录的测试、从记下的程序路径往上取出来的目录，都在这里拦下。
-    核对时的真实根用目录句柄钉住，删除全程 dir_fd/unlinkat：核对后 root 的上级或目标路径中间一级被换成软链，也不会跟到根外。
+    核对时的真实根用目录句柄钉住，删除全程 dir_fd/unlinkat；root 自己按调用方给的信任起点解开后钉住，
+    目标路径的中间任何一级是软链接都拒绝（即使它仍指向根内），核对后 root 的上级或目标路径中间一级被换成软链也不会跟到根外。
     target 自己是软链接的：只删这一个链接，不跟进去删它指的东西。返回 True 是删了（本来就不在也算），False 是拒绝了。"""
     chk = _delete_checked(target, root, why, "rmdir_under")
     if not chk: return False
@@ -529,7 +530,8 @@ def _wfpath():
 
 def remove_under(target, root, why=""):
     """删一个普通文件或软链接，路径核和 rmdir_under 同一份；目录不删（删目录用 rmdir_under）。返回 True 是删了或本来就不在。
-    核对时的真实根用目录句柄钉住，逐级 openat 进父目录，最后 unlinkat 删目标本身；中间任何一级变成软链都拒绝。"""
+    核对时的真实根用目录句柄钉住，逐级 openat 进父目录，最后 unlinkat 删目标本身；root 自己按调用方给的信任起点解开后钉住，
+    目标路径的中间任何一级是软链接都拒绝（即使它仍指向根内），核对后中间一级被换成软链也不会跟到根外。"""
     chk = _delete_checked(target, root, why, "remove_under")
     if not chk: return False
     a_t = chk[0]
