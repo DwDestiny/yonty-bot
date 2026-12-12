@@ -182,13 +182,35 @@ def wait_product_threads(timeout=THREAD_WAIT_S):
             if t is not threading.current_thread(): t.join(min(0.1, max(0.01, left)))
 
 
+
+def stop_worker_threads(timeout=5):
+    """给现在还活着的会话工作线程（yb-bg-worker-）逐个发停止信号并等它退出，返回超时还活着的线程名。
+    线程按模块副本归属（worker 目标的 __globals__ 里有本模块的 stop_workers）：有的测试除了实例那份还另外
+    加载 bridge 副本派活（渠道验收 Outbound），只停实例那份叫不醒副本的线程，所以按活着的线程反查逐份都停。"""
+    deadline = time.time() + timeout
+    mods, seen = [], set()
+    for th in threading.enumerate():
+        gl = getattr(getattr(th, '_target', None), '__globals__', None)
+        if gl and callable(gl.get('stop_workers')) and 'worker' in gl and id(gl['stop_workers']) not in seen:
+            seen.add(id(gl['stop_workers'])); mods.append(gl['stop_workers'])
+    left = []
+    for stop in mods:
+        try: left += stop(max(0.1, deadline - time.time()))
+        except Exception: pass
+    return sorted(set(left))
+
+
 def require_no_product_threads(test, msg):
     test.assertEqual([], product_threads(), msg)
 
 
 def finish_product_threads(test, timeout=THREAD_WAIT_S):
-    """tearDown 里跑：它在 addCleanup 删临时实例、撤假 CLI 之前执行，先等完再核对。"""
-    left = wait_product_threads(timeout)
+    """tearDown 里跑：它在 addCleanup 删临时实例、撤假 CLI 之前执行。会话工作线程不先发停止信号永远等不到头，
+    所以先停后等再核对（停不进去的有限线程照旧只等）。"""
+    deadline = time.time() + timeout
+    left = stop_worker_threads(max(0.1, timeout / 2))
+    remain = max(0.1, deadline - time.time())
+    left = sorted(set(left + wait_product_threads(remain)))
     test.assertEqual([], left, '夹具收尾等待后还有本产品后台线程存活：' + ','.join(left))
 
 
@@ -202,24 +224,9 @@ def finish_instance_threads(test, inst, timeout=THREAD_WAIT_S):
         for a in list(getattr(b, 'ACTIVE', {}).values()):
             try: b.cancel_turn(a)
             except Exception: pass
-    # 会话工作线程按模块副本停：有的测试（如渠道验收 Outbound）除了实例那份还另外加载一份 bridge 副本派活，
-    # worker 挂在副本的 workers 表上，只停实例那份永远叫不醒它。按活着的 worker 线程反查它属于哪份模块（线程目标的 __globals__），逐份发停止信号。
-    seen = set()
-    bridges = []
-    if b is not None: bridges.append(b)
-    for th in threading.enumerate():
-        gl = getattr(getattr(th, '_target', None), '__globals__', None)
-        if gl and callable(gl.get('stop_workers')) and gl.get('__name__', '').endswith('bridge_turns') or (gl and callable(gl.get('stop_workers')) and 'worker' in gl):
-            key = id(gl['stop_workers'])
-            if key not in seen:
-                seen.add(key)
-                class _M: pass
-                m = _M(); m.stop_workers = gl['stop_workers']
-                bridges.append(m)
-    for bb in bridges:
-        if hasattr(bb, 'stop_workers'):
-            try: left += bb.stop_workers(max(0.1, deadline - time.time()))
-            except Exception as e: test.fail('停会话工作线程失败：%s: %s' % (type(e).__name__, e))
+    # 会话工作线程按活着的线程反查所属模块副本逐份停（含实例这份和测试另外加载的副本，见 stop_worker_threads）。
+    try: left += stop_worker_threads(max(0.1, deadline - time.time()))
+    except Exception as e: test.fail('停会话工作线程失败：%s: %s' % (type(e).__name__, e))
     remain = max(0, deadline - time.time())
     agents = getattr(getattr(inst, 't', None), 'agents', None)
     if agents is not None and remain:
