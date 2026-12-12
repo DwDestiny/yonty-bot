@@ -132,33 +132,42 @@ def event_recording_enabled():
     return EVENT_RECORDING.get("enabled") is True
 
 
+def event_recording_status():
+    """/status 用的录制状态：优先看入口正在用的那份 replay 模块，内存里的写失败/运行失败标记才不会在另载一份模块后丢掉。"""
+    replay = _REPLAY[0] if _REPLAY else tasks._mod("replay")
+    return {"write_error": replay.recording_write_error(ROOT), "runtime_error": replay.recording_runtime_error(ROOT), "full": replay.recording_full(ROOT)}
+
+
 def event_recording_roles(source, raw):
-    """录制时按实例配置认出的角色真 ID，只交给 replay 立刻散列；这里不落盘。次要飞书应用不联网补查，查不到就空。"""
+    """录制时按实例配置认出的角色真 ID，只交给 replay 立刻散列；这里不落盘。次要飞书应用不联网补查；查询失败交给录制收口停录并报告。"""
     raw = raw if isinstance(raw, dict) else {}
-    try:
-        if str(source).startswith("feishu"):
-            app = str(raw.get("app") or raw.get("feishu_app") or "")
-            return {"owner": feishu_owner_open_id(app, lookup=False), "bot": feishu_app_bot_id(app)}
-        if source == "wecom": return {"owner": WECOM.get("owner_userid") or ""}
-    except Exception:
-        return {}
+    if str(source).startswith("feishu"):
+        app = str(raw.get("app") or raw.get("feishu_app") or "")
+        return {"owner": feishu_owner_open_id(app, lookup=False), "bot": feishu_app_bot_id(app)}
+    if source == "wecom": return {"owner": WECOM.get("owner_userid") or ""}
     return {}
 
 
 def record_channel_event(source, raw):
-    """配置打开时在渠道入口录一份脱敏形状。写失败停录并只记一行不带事件内容的日志；任何录制失败都不挡住正常收发。"""
+    """配置打开时在渠道入口录一份脱敏形状。写失败停录并只记一行不带事件内容的日志；任何录制失败都不挡住正常收发，失败种类进日志和 /status。"""
     if not event_recording_enabled(): return None
-    try:
-        with lock:   # 入口线程不止一条：一起写同一本 jsonl，也一起过第一次造盐的小窗
-            if not _REPLAY: _REPLAY.append(tasks._mod("replay"))
-            replay = _REPLAY[0]
-            failed_before = replay.recording_write_error(ROOT)
+    row, error = None, ""
+    with lock:   # 入口线程不止一条：一起写同一本 jsonl，也一起过第一次造盐的小窗
+        if not _REPLAY: _REPLAY.append(tasks._mod("replay"))
+        replay = _REPLAY[0]
+        if replay.recording_runtime_error(ROOT): return None
+        failed_before = replay.recording_write_error(ROOT)
+        try:
             row = replay.record_event(ROOT, tasks.fsio, source, raw, EVENT_RECORDING, event_recording_roles(source, raw))
-            if not failed_before and replay.recording_write_error(ROOT):
-                log.error("event shape recording write failed; recording stopped")
-            return row
-    except Exception:
-        return None
+        except Exception as e:
+            error = type(e).__name__
+            if replay.recording_write_error(ROOT):
+                if not failed_before: log.error("event shape recording write failed; recording stopped")
+            else:
+                replay.mark_recording_runtime_error(ROOT, e)
+                log.error("event shape recording failed: %s; recording stopped", error)
+    if error: return None
+    return row
 
 sessions = load(SESS_FILE, {})    # 会话 key：飞书 p2p:/grp:/amb: 开头，企微 wx:p2p:/wx:grp: 开头
 for _s in sessions.values(): _s.pop("compacting", None)   # 上次退出时排着的压缩已经丢了，标记一起清掉

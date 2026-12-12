@@ -8,6 +8,7 @@ Pos:    纯形状处理模块：正文和名字换成等长占位，ID 用加盐
 import copy
 import hashlib
 import hmac
+import inspect
 import json
 import os
 import re
@@ -47,6 +48,14 @@ SERIALIZED_CONTENT_KEYS = {   # 消息 content 这类序列化 JSON 里平台和
     "image_key", "file_key", "file_name", "media_id", "video_key", "duration", "format", "width", "height", "size",
     "chat_id", "message_id", "latitude", "longitude", "address", "name", "code", "language", "markdown",
 }
+
+
+def _json_maybe(text):
+    """试着按 JSON 读一个字符串，结果显式写成 ok/error；坏 JSON 由调用方按普通正文处理，不把异常换成含混的 None。"""
+    try:
+        return {"ok": True, "value": json.loads(text)}
+    except ValueError as e:
+        return {"ok": False, "error": type(e).__name__}
 
 
 def _key_name(key):
@@ -137,12 +146,9 @@ class ShapeSanitizer:
             if is_time_key(key): return "0"
             stripped = value.strip()
             if stripped.startswith(("{", "[")):
-                try:
-                    inner = json.loads(value)
-                except ValueError:
-                    inner = None
-                else:
-                    return json.dumps(self.sanitize(inner, key_mode=mode or "content"), ensure_ascii=False, separators=(",", ":"))
+                parsed = _json_maybe(value)
+                if parsed["ok"]:
+                    return json.dumps(self.sanitize(parsed["value"], key_mode=mode or "content"), ensure_ascii=False, separators=(",", ":"))
             if is_id_key(key) or re.fullmatch(r"(?:ou|oc|om|on|omt|cli|evt)_[A-Za-z0-9_-]{4,}", value, re.I):
                 return self.fake_id(value, key)
             return self.placeholder(value)
@@ -189,10 +195,14 @@ def _note_path(root):
 
 
 def recording_state(root):
+    """录制停录状态。文件不存在是正常空账；读不出来或形状不对时把错误显式放进返回值，调用方失败关闭并在 /status 说明。"""
+    path = _note_path(root)
+    if not os.path.lexists(path): return {}
     try:
-        with open(_note_path(root), encoding="utf-8") as f: state = json.load(f)
-    except (OSError, ValueError): return {}
-    return state if isinstance(state, dict) else {}
+        with open(path, encoding="utf-8") as f: state = json.load(f)
+    except (OSError, ValueError) as e:
+        return {"state_error": type(e).__name__}
+    return state if isinstance(state, dict) else {"state_error": "bad-shape"}
 
 
 def recording_full(root):
@@ -204,8 +214,23 @@ _WRITE_ERROR_ROOTS = set()
 
 
 def recording_write_error(root):
-    """上一次写失败时记下的停录状态。状态文件自己也写不进去时，内存标记至少保住这个进程里的 /status。"""
-    return root in _WRITE_ERROR_ROOTS or bool(recording_state(root).get("write_error"))
+    """上一次写失败时记下的停录状态。状态文件自己也写不进去或读不出来时，内存标记至少保住这个进程里的 /status。"""
+    state = recording_state(root)
+    return root in _WRITE_ERROR_ROOTS or bool(state.get("write_error") or state.get("state_error"))
+
+
+_RUNTIME_ERROR_ROOTS = {}
+
+
+def recording_runtime_error(root):
+    """本进程里最近一次非写盘类录制失败。重启后重试；失败原因只有异常类型，不带事件内容。"""
+    return _RUNTIME_ERROR_ROOTS.get(root, "")
+
+
+def mark_recording_runtime_error(root, err):
+    """把非写盘类录制失败记成停录：消息入口不受影响，/status 能看到已经停下。返回给人看的错误种类。"""
+    _RUNTIME_ERROR_ROOTS[root] = type(err).__name__
+    return _RUNTIME_ERROR_ROOTS[root]
 
 
 def _save_recording_state(root, fsio, state):
@@ -224,14 +249,19 @@ def _clear_full(root, fsio, state):
 
 
 def _mark_write_error(root, fsio, state, err):
+    """记下写失败。返回 (状态文件有没有写进去, 没写进去的错误种类)：内存标记已经保住 /status，调用方不用靠再抛错盖住原来的失败。"""
     _WRITE_ERROR_ROOTS.add(root)
+    state.pop("state_error", None)
     state.update(write_error=True, reason=type(err).__name__, at=time.time())
-    try: _save_recording_state(root, fsio, state)
-    except OSError: pass   # state 也写不进时内存标记已经留下；不能因为记标记再抛回消息入口
+    try:
+        _save_recording_state(root, fsio, state)
+    except OSError as e:
+        return False, type(e).__name__
+    return True, ""
 
 
 def _clear_write_error(root, fsio, state):
-    for key in ("write_error", "reason", "at"): state.pop(key, None)
+    for key in ("write_error", "reason", "at", "state_error"): state.pop(key, None)
     _save_recording_state(root, fsio, state)
     _WRITE_ERROR_ROOTS.discard(root)
 
@@ -240,33 +270,41 @@ def _write_target_ready(path):
     """停录后用户有没有把写入位置修好：只看不写。修好后的下一条事件照常被录，写不进去会再停下。"""
     try:
         st = os.lstat(path)
-        return stat.S_ISREG(st.st_mode) and os.access(path, os.W_OK)
     except FileNotFoundError:
         return os.access(os.path.dirname(path), os.W_OK | os.X_OK)
-    except OSError:
-        return False
+    return stat.S_ISREG(st.st_mode) and os.access(path, os.W_OK)
 
 
 def _file_size(path):
-    try: return os.lstat(path).st_size
-    except OSError: return 0
+    """录制活动文件现在多大。文件还没有是 0；stat 失败继续抛出，按写失败停录，不把不可读当成空文件接着写。"""
+    if not os.path.lexists(path): return 0
+    return os.lstat(path).st_size
 
 
 def _can_rotate(path, keep):
     return keep > 0 and not os.path.lexists(path + "." + str(keep))
 
 
+def _raise_recording_state_error(state):
+    """停录状态本身读不出来时按写失败停下。错误由外层统一记进内存和状态文件，不用空状态继续录。"""
+    if not state.get("state_error"): return
+    raise OSError("recording state unreadable")
+
+
 def record_event(root, fsio, source, raw, opts=None, role_ids=None):
     """把一条入口事件的形状追加进实例 state。只在配置打开时由服务调；内容已经全换成假值。
     role_ids 里是实例配置认出的主人/机器人真 ID：这里只写同一份盐散列后的假 ID，真值不落盘。
     单个文件到 max_bytes 就顺次轮转，轮转份数也满了就停录；不覆盖旧轮转文件，免得已录下的形状被悄悄丢掉。
-    写不进去也停录：消息入口不受影响；用户把写入位置修好后，下一条事件自动继续。"""
+    写不进去也停录：消息入口不受影响；用户把写入位置修好后，下一条事件自动继续。写失败先记状态再抛给入口收口。"""
     path = os.path.join(root, "state", STATE_FILE)
     state = recording_state(root)
     try:
+        _raise_recording_state_error(state)
         if recording_write_error(root):
-            if not _write_target_ready(path): return None
+            if not _write_target_ready(path) or not _write_target_ready(_note_path(root)): return None
             _clear_write_error(root, fsio, state)
+            state = recording_state(root)
+            _raise_recording_state_error(state)
         sanitizer = ShapeSanitizer(_salt(root, fsio))
         shape = sanitizer.sanitize(raw)
         row = {"schema": SCHEMA, "source": str(source), "shape": shape}
@@ -288,9 +326,7 @@ def record_event(root, fsio, source, raw, opts=None, role_ids=None):
             return None
         if size + need > max_bytes:
             rotated = False
-            if _can_rotate(path, keep):
-                try: rotated = fsio.rotate_file(path, keep)
-                except OSError: rotated = False
+            if _can_rotate(path, keep): rotated = fsio.rotate_file(path, keep)
             if not rotated:
                 _mark_full(root, fsio, state, max_bytes, keep, "size_limit")
                 return None
@@ -298,7 +334,7 @@ def record_event(root, fsio, source, raw, opts=None, role_ids=None):
         return row
     except OSError as e:
         _mark_write_error(root, fsio, state, e)
-        return None
+        raise
 
 
 def _pattern_key_hit(text):
@@ -361,9 +397,8 @@ def shape_signature(value, key=""):
         if _key_name(key) in PRESERVE_VALUE_KEYS: return ["text", value]
         stripped = value.strip()
         if stripped.startswith(("{", "[")):
-            try: inner = json.loads(value)
-            except ValueError: inner = None
-            else: return ["json", shape_signature(inner)]
+            parsed = _json_maybe(value)
+            if parsed["ok"]: return ["json", shape_signature(parsed["value"])]
         if value == "": return ["str-empty"]
         cmd = COMMAND.match(value)
         if cmd: return ["cmd", cmd.group(1).strip().lower()]
@@ -462,17 +497,17 @@ def export_rows(inputs):
                         raise ValueError("roles")
                 except (ValueError, TypeError) as e:
                     bad.append(f"{name}:{lineno}: {type(e).__name__}")
-                    continue
-                hits = sensitive_hits({"shape": row.get("shape"), "roles": roles or {}})
-                if hits:
-                    bad.extend(f"{name}:{lineno}:{path}: {kind}" for path, kind in hits)
-                    continue
-                key = canonical(row)
-                if key not in seen:
-                    seen.add(key)
-                    out = {"schema": SCHEMA, "source": row["source"], "shape": row["shape"]}
-                    if roles: out["roles"] = dict(roles)
-                    rows.append(out)
+                else:
+                    hits = sensitive_hits({"shape": row.get("shape"), "roles": roles or {}})
+                    if hits:
+                        bad.extend(f"{name}:{lineno}:{path}: {kind}" for path, kind in hits)
+                        continue
+                    key = canonical(row)
+                    if key not in seen:
+                        seen.add(key)
+                        out = {"schema": SCHEMA, "source": row["source"], "shape": row["shape"]}
+                        if roles: out["roles"] = dict(roles)
+                        rows.append(out)
     return rows, bad
 
 
@@ -500,24 +535,23 @@ def _replace_role_ids(value, mapping):
 
 
 def _call_owner_lookup(fn, app):
-    try: return str(fn(app, lookup=False) or "")
-    except TypeError: return str(fn(app) or "")
-    except Exception: return ""
+    """按函数真实签名决定带不带 lookup=False；函数自己出错继续抛给回放结果，不把查不到主人悄悄当成没有这个角色。"""
+    params = inspect.signature(fn).parameters
+    if "lookup" in params: return str(fn(app, lookup=False) or "")
+    return str(fn(app) or "")
 
 
 def _role_targets(host, source, raw):
-    """回放实例里主人和机器人现在的 ID。次要飞书应用查不到主人时不能拿主应用的 ID 顶替。"""
+    """回放实例里主人和机器人现在的 ID。次要飞书应用查不到主人时不能拿主应用的 ID 顶替；查询失败继续抛出让回放变红。"""
     out = {"owner": "", "bot": ""}
     if str(source).startswith("feishu"):
         app = str((raw or {}).get("app") or (raw or {}).get("feishu_app") or "")
-        try: main = str(host.feishu_gateway_default_app()) if hasattr(host, "feishu_gateway_default_app") else ""
-        except Exception: main = ""
+        main = str(host.feishu_gateway_default_app()) if hasattr(host, "feishu_gateway_default_app") else ""
         if hasattr(host, "feishu_owner_open_id"):
             out["owner"] = _call_owner_lookup(host.feishu_owner_open_id, app)
         if not out["owner"] and (not app or app == main): out["owner"] = str(getattr(host, "OWNER_OPEN_ID", "") or "")
         if hasattr(host, "feishu_app_bot_id"):
-            try: out["bot"] = str(host.feishu_app_bot_id(app) or "")
-            except Exception: out["bot"] = ""
+            out["bot"] = str(host.feishu_app_bot_id(app) or "")
         if not out["bot"] and (not app or app == main): out["bot"] = str(getattr(host, "BOT_OPEN_ID", "") or "")
     elif source == "wecom":
         out["owner"] = str(((getattr(host, "WECOM", None) or {}).get("owner_userid")) or "")

@@ -330,11 +330,10 @@ def status_text(ev):
     out = [br.need_text(br.need_list(act))]
     if br.FAKE_ON: out.insert(0, tasks.tr("fakeim.status"))
     if br.event_recording_enabled():
-        replay = tasks._mod("replay")
-        write_error = replay.recording_write_error(br.ROOT)
-        full = replay.recording_full(br.ROOT)
-        key = "status.event_recording_write_error" if write_error else "status.event_recording_full" if full else "status.event_recording"
-        out.append(tasks.tr(key))
+        rec = br.event_recording_status()
+        write_error, runtime_error, full = rec["write_error"], rec["runtime_error"], rec["full"]
+        key = "status.event_recording_write_error" if write_error else "status.event_recording_runtime_error" if runtime_error else "status.event_recording_full" if full else "status.event_recording"
+        out.append(tasks.tr(key, reason=runtime_error) if runtime_error and not write_error else tasks.tr(key))
     out.append(T('在跑的任务：') + (T('{0} 个', len(run)) if run else T('没有'))); out += ["· " + br.task_line(t) for t in run]
     held = sorted(team.load().get("held") or {})
     if held: out.append(T('停工中：') + ("、" if tasks.LANG == "zh" else ", ").join(held) + T('，{0}/resume{1} 复工', br.BT, br.BT))
