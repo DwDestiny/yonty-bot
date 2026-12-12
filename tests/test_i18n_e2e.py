@@ -930,12 +930,23 @@ class KeyScenarioTest(Inst2):
         self.assertIn('no-such-project', plain, '原因里要点名对象：' + plain)
 
     def test_owner_failure_reason_has_no_tasks_py_command(self):
-        """给主人看的失败原因不写 tasks.py 绝对路径命令行（那是写给主控的）：只说原因和主人能做什么（验收 tclose 第 4 条）。"""
-        line = self.b.team.rec_line({'op': 'handoff', 'project': 'no-such-project', 'to': '', 'text': '', 'title': ''})
-        ev = {'idem': 'omh2', 'message_id': 'omh2', 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
-        ack = 'Got it.' if self.LANG == 'en' else '收到。'
-        out = str(self.b.with_retry(ev, 'k3', line, lambda prompt: ack))
+        """给主人看的失败原因不写 tasks.py 绝对路径命令行（那是写给主控的）：只说原因和主人能做什么（验收 tclose 第 4 条）。
+        项目还在、主负责人没了：转交没成的回执里，主人看到"你先指定负责人"和能发的命令，不是主控的 tasks.py 命令行。"""
+        me = self.t._me()
+        saved = self.t.members.pload(me)
+        try:
+            self.t.members.psave(me, {k: dict(v, lead='') for k, v in saved.items()})   # 项目还在，主负责人没了
+            line = self.b.team.rec_line({'op': 'handoff', 'project': next(iter(saved), 'proj'), 'to': '', 'text': '', 'title': ''})
+            ev = {'idem': 'omh2', 'message_id': 'omh2', 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
+            ack = 'Got it.' if self.LANG == 'en' else '收到。'
+            out = str(self.b.with_retry(ev, 'k3', line, lambda prompt: ack))
+        finally:
+            self.t.members.psave(me, saved)
         self.assertNotIn('tasks.py', out, '主人看到的话里有命令行：' + out)
+        if self.LANG == 'en':
+            self.assertIn('assign a lead', out, '要告诉主人他能做什么：' + out)
+        else:
+            self.assertIn('指定负责人', out, '要告诉主人他能做什么：' + out)
 
 
 class ZhKeyScenarioTest(KeyScenarioTest):

@@ -483,9 +483,10 @@ def answer(ev, rid):
     br.reply(ev, base + (("\n" + note) if note else ""), br.in_topic(ev))
 
 
-def handoff_target(tk, to, proj):
+def handoff_target(tk, to, proj, to_owner=False):
     """handoff 的对象解析成在岗成员。返回 (成员, 归一后的项目短名, 错误原因)；对象是成员时项目短名原样带回。
-    对象本身不存在（或项目还没有能接的主负责人）时，错误原因留给执行那一层报：命令先进这一轮，退回重写的热修路径才走得到。"""
+    对象本身不存在（或项目还没有能接的主负责人）时，错误原因留给执行那一层报：命令先进这一轮，退回重写的热修路径才走得到。
+    to_owner：错误原因是说给主人听的——写主人能做的事，不写主控的 tasks.py 命令行。"""
     if to:
         m = tasks.members.by_name(tk, to)
         if not m or m.get("status") != "active": return None, proj, tasks.members.missing(tk, to)
@@ -496,7 +497,7 @@ def handoff_target(tk, to, proj):
         proj = tasks.members.proj_of(tk, repo)
     m = tasks.members.lead_of(tk, proj, tasks.members.repo_of_project(tk, proj))
     if not m and proj not in tasks.members.all_projects(tk): return None, proj, T('没有项目 {0}，有：{1}；写项目短名，或仓库路径', proj, T('、').join(tasks.members.all_projects(tk)) or T('（还没有）'))   # 写错的项目名不说成“没有负责人”
-    if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): return None, proj, g
+    if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj, to_owner=to_owner)): return None, proj, g
     if not m or m.get("status") != "active": return None, proj, T('没有项目 {0}', proj)
     return m, proj, ""
 
@@ -516,7 +517,7 @@ def handover(ev, result, errs=None):
         if not to and not proj: refuse(T('转交没成：要写 --to 成员名，或 --project 项目')); continue
         if broken := tasks.members.projects_dispatch_problem(tk): bad.append(br.OwnerMustSee(tasks.tr("handoff.failed", what=what, why=broken), reason="projects_corrupt")); continue   # 文件坏着：先不建任何东西，原因当场给主人
         if len(memo) > br.MEMO_MAX: bad.append(T('转交 {0} 没成：协调留言 {1} 字，超过 {2} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交', what, len(memo), br.MEMO_MAX)); continue
-        m, proj, target_err = br.handoff_target(tk, to, proj)
+        m, proj, target_err = br.handoff_target(tk, to, proj, to_owner=True)   # 转交没成的话要拼进给主人的回执：原因用主人版
         if target_err: bad.append(T('转交 {0} 没成：{1}', what, target_err)); continue
         if need_ref and need_ref != "new" and goal_title:
             refuse(tasks.tr("tree.handoff.title_with_need", what=what)); continue
