@@ -1114,7 +1114,7 @@ def _reason_terms(x):
     if re.search(r"[\u4e00-\u9fff]", x):
         core = re.sub(r"[^\u4e00-\u9fff]+", "", x)
         return "bigram", {core[i:i + 2] for i in range(len(core) - 1)}
-    stop = {"already", "this", "step", "failed", "failure", "cannot", "cant", "could", "would", "should", "have", "has", "been", "with", "from", "that", "there", "project", "task", "because"}
+    stop = {"already", "this", "step", "failed", "failure", "cannot", "cant", "could", "would", "should", "have", "has", "been", "with", "from", "that", "there", "because"}
     def stem(w):
         w = re.sub(r"ies$", "y", w)
         return re.sub(r"(ing|ed|es|s)$", "", w)
