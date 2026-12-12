@@ -143,7 +143,7 @@ wecom-cli 带着主人的企微授权（读邮件、文档、日程、微盘）�
 
 ### 定时运行的沙箱（评审修复 2、3，2026-11-23）
 
-- 整机只读（`--ro-bind / /`）。家目录、`/tmp`、`/run/user` 盖成空目录，`docker.sock` 盖掉。
+- 不再整机只读：系统侧只放 `/usr`、`/bin`、`/lib*` 这组运行库和程序目录，以及点名的公共系统文件。家目录、`/tmp`、`/run/user` 盖成空目录，`docker.sock` 盖掉。
 - 只读放回：仓库（连同它的 `.git`）、范围-读、`~/.claude`、git 配置、PATH 里的目录、每个 `claude` 的真实目录、Python 前缀、`tasks.sandbox_read`。
 - 实例目录盖成空目录，按白名单只读放回（`tasks.py` 的 `INST_KEEP`）：`*.py`、`hooks/`、`roles/`、`actions/`、`platforms/`（代码平台登记表，沙箱里的 `tasks.py mr` 要导入它）、守则、`config.json`（副本，见下面“沙箱里读得到 config.json”那条）、`claude-settings.json`、`yonty-bot.json`。`inbox/`（主人私聊的附件）、`logs/`、旁听名单、`_tmp/` 和以后新加的文件都看不到。`state` 只放回本任务目录和范围目录。盖上的目录最后变只读，放不进假模块。写在实例目录下的范围-读不放。
 - 可写：工作树；本任务的发件箱 `outbox.jsonl`；自己的会话记录目录；`tasks.sandbox_write`。`~/.claude.json` 换成本任务的副本。`state` 整个只读，锁文件盖成 `/dev/null`（只读文件也能加锁，看得见就能占着锁卡住服务）。进程号命名空间是单独的（`--unshare-pid`），`/proc` 是这个新名字空间里新挂的一份（`--proc /proc`）：箱里只看得到自己的进程，Node 系程序靠 `/proc/self` 找工作目录和自身路径；`/proc/version`、`/proc/cpuinfo` 这两个整机指纹用 `/dev/null` 盖掉。

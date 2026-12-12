@@ -17,6 +17,7 @@
 - `tasks.py trigger --do list`：列触发器
 - 建好后 state/schedules/ 下有记录和 scope.json；同一个项目里同名不另建，要改用 --replace
 - 同事建的定时任务是「同事请求」权限请求，主人批了才跑；触发器每次开火按成员当下权限现算，收回的权限下一轮就没有
+- 定时和带权限范围的成员任务在独立 clone 加 bwrap 沙箱里跑：箱里 `--proc /proc` 是新 pid 名字空间里新挂的一份（只看得到自己的进程，Node 程序靠 `/proc/self` 找工作目录），`/proc/version`、`/proc/cpuinfo` 两个整机指纹被盖住
 
 ## 怎么到这里（用户的角度）
 
