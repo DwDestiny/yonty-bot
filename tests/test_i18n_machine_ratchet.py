@@ -211,6 +211,63 @@ class _TaintScan(ast.NodeVisitor):
         return self.hits
 
 
+def repo_py_files():
+    for d in SCAN_DIRS:
+        base = os.path.join(ROOT, d)
+        for dirpath, _dirs, files in os.walk(base):
+            for fn in sorted(files):
+                if fn.endswith(".py"):
+                    path = os.path.join(dirpath, fn)
+                    yield path, os.path.relpath(path, ROOT)
+
+
+def parse_file(path):
+    with open(path, encoding="utf-8") as f:
+        src = f.read()
+    try:
+        return src, ast.parse(src)
+    except SyntaxError:
+        return src, None
+
+
+def scan_structural_marker_substrings():
+    """带括号的中文类型标记不许靠子串认：谁替谁、换智能体的原因类型都该走结构化字段。
+    扫描所有 “（类型” 形的中文常量进 in/not in 的位置；兼容旧存盘的唯一解析点另由行为测试钉住。"""
+    hits = []
+    for path, rel in repo_py_files():
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Compare) or not any(isinstance(o, (ast.In, ast.NotIn)) for o in n.ops):
+                continue
+            for x in [n.left] + list(n.comparators):
+                if isinstance(x, ast.Constant) and isinstance(x.value, str) and len(x.value) > 1 and x.value.startswith("（"):
+                    try:
+                        seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                    except Exception:
+                        seg = ""
+                    hits.append((rel, n.lineno, x.value, seg))
+    return hits
+
+
+def scan_direct_protocol_table_use():
+    """PROTOCOL_ALIASES 是词表数据，不是解析入口：表外只许调 i18n.canon()/aliases()/label()。"""
+    hits = []
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and n.id == "PROTOCOL_ALIASES":
+                hits.append((rel, n.lineno, "PROTOCOL_ALIASES"))
+            elif isinstance(n, ast.Attribute) and n.attr == "PROTOCOL_ALIASES":
+                hits.append((rel, n.lineno, ".PROTOCOL_ALIASES"))
+    return hits
+
+
 def scan_repo():
     hits = []
     for d in SCAN_DIRS:
@@ -253,6 +310,28 @@ class MachineValueRatchet(unittest.TestCase):
             lines.extend("  - " + k for k in sorted(dead))
         if lines:
             self.fail("\n".join(lines))
+
+    def test_result_markers_are_result_objects_not_str(self):
+        """FailText、OwnerMustSee 是结果对象，不是 str 子类：类型标记不能被 strip/拼接/JSON 一类字符串操作抹掉。"""
+        bad = []
+        for path, rel in repo_py_files():
+            src, tree = parse_file(path)
+            if tree is None:
+                continue
+            for n in ast.walk(tree):
+                if isinstance(n, ast.ClassDef) and n.name in ("FailText", "OwnerMustSee"):
+                    if any(isinstance(b, ast.Name) and b.id == "str" for b in n.bases):
+                        bad.append(f"{rel}:{n.lineno} {n.name}(str)")
+        self.assertEqual([], bad, "结果标记还是 str 子类：\n" + "\n".join(bad))
+
+    def test_protocol_aliases_parse_only_through_canon(self):
+        hits = scan_direct_protocol_table_use()
+        self.assertEqual([], hits, "协议词表被绕过 i18n.canon 直接翻：\n" + "\n".join(f"{r}:{n} {x}" for r, n, x in hits))
+
+    def test_structural_type_markers_are_not_matched_by_substring(self):
+        hits = scan_structural_marker_substrings()
+        self.assertEqual([], hits, "中文类型标记还在靠子串认（要改成结构化字段；旧数据只在唯一兼容解析点认）：\n" +
+                         "\n".join(f"{r}:{n} {x}：{seg}" for r, n, x, seg in hits))
 
     def test_registry_entries_have_reasons(self):
         with open(REGISTRY, encoding="utf-8") as f:
