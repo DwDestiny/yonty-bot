@@ -188,7 +188,7 @@ def disp_word(s):
     """存盘的中文机器词（负责人、主控这类）显示成实例语言；人名和认不出的原样。deliver_target、actor 两个词表，加 budget_intent 里的 progress_prefix 一族。
     只在英文实例译：中文实例大小写不同的写法照原样显示，盘面一字不变。"""
     s = s or ""
-    if '（替' in s: return tasks.disp_inbox_who(s)   # “谁（替谁）”的存盘机器形拆开译（中文实例译回原文，一字不变）
+    if tasks.inbox_proxy_parts(s)[0]: return tasks.disp_inbox_who(s)   # 旧存盘写法只在 tasks 的兼容解析点认
     if tasks.LANG != "en": return s
     for ns in ("deliver_target", "actor"):
         ident = tasks.i18n.canon(ns, s)
@@ -203,7 +203,7 @@ def task_line(t, who=False):
     chat = tasks.is_chat_task(t)
     st = tasks.tr("chat.active") if chat else tasks.LABEL.get(t["status"], t["status"]) + (f" {br.age_text(t)}" if t["status"] == "running" else "")
     g = tasks.gate_text(t, True)
-    why = "" if chat else T('：') + t['wait_why'] if t["status"] == "approved" and t.get("wait_why") else T('：') + g if g else ""
+    why = "" if chat else T('：') + tasks.disp_wait_why(t['wait_why']) if t["status"] == "approved" and t.get("wait_why") else T('：') + g if g else ""
     bn = "" if chat else f" · {br.BT}{t['branch']}{br.BT}" if t.get("branch") and (t.get("session_started") or t["status"] == "running") else ""   # #106：开工了才有分支
     shown_title = t.get("title") or (tasks.tr("tree.goal.missing") if t.get("untitled") else "")
     return f"{tasks.ref(t)} {st} · {br.short(shown_title, 16 if bn else 28)}" + why + bn + (T('（') + disp_word(t['requester']['name']) + T('）') if who else "")   # 括号按语言；存盘的中文机器词照实例语言显示   # 带分支时标题截短，一行还在 60 字以内
@@ -489,7 +489,7 @@ def diff_text(t, path=""):
     if rows is None: return T('{0} 的工作树和分支都不在了，看不了改动。', n)
     if not rows: return T('{0} 还没有改动（对比开工时的 {1}）。', n, (t.get('base') or '').split('/', 1)[-1] or T('起点'))
     lab = {"A": T('新增'), "M": T('修改'), "D": T('删除'), "R": T('改名')}
-    body = [f"{lab.get(s, s)} {p}" + (T('（') + f"+{a} −{d}" + T('）') if a not in ("-", "新") and d != "" else T('（新文件，没提交）') if a == "新" else "") for s, p, a, d in rows[:40]]
+    body = [f"{lab.get(s, s)} {p}" + (T('（') + f"+{a} −{d}" + T('）') if a not in ("-", "new") and d != "" else T('（新文件，没提交）') if a == "new" else "") for s, p, a, d in rows[:40]]
     more = T('\n…还有 {0} 个文件', len(rows) - 40) if len(rows) > 40 else ""
     return T('{0} 改了 {1} 个文件：\n', n, len(rows)) + "\n".join(body) + more + T('\n看某个文件：{0}/task diff {1} 路径{2}', br.BT, n, br.BT)
 
@@ -499,7 +499,7 @@ def task_detail(t, owner, full=False, private=False):
     private：这句话是不是主人在私聊里问的。终端接手的真命令（完整路径、会话号）只在这时候给；同事和群里只说主人能在私聊里拿到。"""
     n = tasks.ref(t)
     st = tasks.tr("chat.active") if tasks.is_chat_task(t) else tasks.LABEL.get(t["status"], t["status"])
-    if t["status"] == "approved" and t.get("wait_why"): st += tasks.tr("task.wait_why", why=t["wait_why"])
+    if t["status"] == "approved" and t.get("wait_why"): st += tasks.tr("task.wait_why", why=tasks.disp_wait_why(t["wait_why"]))
     lines = ([tasks.tr("chat.not_delivery")] if tasks.is_chat_task(t) else []) + [f"{n} {t['title']}", st + (tasks.tr("task.elapsed", age=br.age_text(t)) if t.get("started") and t["status"] in tasks.ACTIVE else "")]
     if t.get("superseded_by"): lines.append(tasks.tr("tree.superseded.by", ref=tasks.tref(t["superseded_by"])))   # 旧尝试只留一行：被谁顶替
     if t.get("redo_of"): lines.append(tasks.tr("tree.redo.from", ref=tasks.tref(t["redo_of"])))
@@ -1356,7 +1356,7 @@ def task_follow_put(tid, who, own, text, idem=None, src=None, budget_out=None, m
     """短名#N 的话写进收件箱的那一处（约定 2.11 登记）：自己发的按是不是主人记需求；主控替人转的留言（memo，聊天轮 task_follow 和投递轮 relay_followups 都经这里）
     署主控的名、不带主人身份、是留言：不改任务状态、不叫醒、不进 adds；标 cls=指令（MR2 审查后裁定 1）：取消时随主人话转给下一轮。"""
     return tasks.inbox_add(tid, "主控" if memo else who, False if memo else own, text, idem=idem, src=None if memo else src, budget_out=None if memo else budget_out,
-                           cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), **({"kind": "留言"} if memo else {}))
+                           cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), proxy=memo, **({"kind": "留言"} if memo else {}))
 
 
 def task_follow(ev, t, text, idem=None, note=False):
@@ -1463,7 +1463,9 @@ def unmarked_release(ev, result):
 
 def _to_owner(why, broken):
     """派活没成的原因：projects.json 坏着时是主人必须当场看到的（不进退回重写），说法换成怎么修、活没派出去。"""
-    return br.OwnerMustSee(why.replace(tasks.members.projects_file_problem(tasks._me()), tasks.members.projects_dispatch_problem(tasks._me()), 1)) if broken else why
+    if not broken: return why
+    text = str(why)   # 失败结果对象先取显式文本，不对对象本身做字符串方法
+    return br.OwnerMustSee(text.replace(tasks.members.projects_file_problem(tasks._me()), tasks.members.projects_dispatch_problem(tasks._me()), 1), reason="projects_corrupt")
 
 
 def task_directive(ev, result, errs=None, notes=None):
@@ -1478,12 +1480,17 @@ def task_directive(ev, result, errs=None, notes=None):
         e1 = dict(ev, idem=f"{idem}#{d['plan']}/{d['title']}" if d["plan"] and ev.get("proj") else f"{idem}#{i}") if idem and (i or d["plan"]) else ev
         sent = idem and any(x.get("idem") == e1["idem"] for x in tasks.all_tasks())
         bad = "" if sent else br.dispatch_block(ev, d)
-        if bad and errs is not None: errs.append(_to_owner(T('派活没成：') + bad, broken)); continue   # 闸门先查文件：文件坏着时拦下的原因就是它
+        owner_bad = tasks.tr("dispatch.owner_relay_only") if bad and not broken and br.is_owner(ev) and not ev.get("proj") else bad   # 这条只在主控越权直接派活时出：按入口条件认，不按文案认
+        if bad and errs is not None:
+            ctrl_why = T('派活没成：') + bad
+            why = br.DualNote(ctrl_why, T('派活没成：') + owner_bad, reason="dispatch_failed") if owner_bad != bad else ctrl_why   # 命令行是写给主控的；给主人看的换主人版
+            errs.append(_to_owner(why, broken)); continue   # 闸门先查文件：文件坏着时拦下的原因就是它
         if not bad and "made" in ev: ev["made"] += 1
-        txt = br.FailText(T('（派活没成：{0}。）', bad)) if bad else br.dispatch_one(e1, d)   # 人自己在消息里写的块：回给写的人（主人自己对主人说“你”，to_owner 不写就按发消息的人定）
-        if errs is not None and isinstance(txt, br.FailText): errs.append(_to_owner(txt.strip("（）()"), broken and broken in txt)); continue
-        if notes is not None and not bad: notes.append(txt)
-        else: out.append(txt)
+        shown_bad = owner_bad if br.is_owner(ev) else bad   # 不重写的直发回执直接给主人看：同样不带主控命令行
+        txt = br.FailText(T('（派活没成：{0}。）', shown_bad), reason="projects_corrupt" if broken and bad else "dispatch_failed") if bad else br.dispatch_one(e1, d)   # 人自己在消息里写的块：回给写的人（主人自己对主人说“你”，to_owner 不写就按发消息的人定）
+        if errs is not None and isinstance(txt, br.FailText): errs.append(_to_owner(txt.text.strip("（）()"), txt.reason == "projects_corrupt")); continue   # 是不是状态写坏按结果对象的原因码，不在给人看的文本里找子串
+        if notes is not None and not bad: notes.append(str(txt))
+        else: out.append(str(txt))
     return "\n\n".join(x for x in out if x.strip()).strip()
 
 
@@ -1509,8 +1516,11 @@ def dispatch_block(ev, d):
     return ""
 
 
-class FailText(str):
-    """派活没成的回执文字：是不是失败看类型，不拼翻译后的字面（英文实例里括号、前缀都变）。str 的用法都不受影响。"""
+class FailText(tasks.TurnReceipt):
+    """派活没成的结果：是不是失败看类型和 ok 字段，给人看的话在 text，机器原因码在 reason。"""
+
+    def __init__(self, text, reason="dispatch_failed"):
+        super().__init__(text, reason=reason, ok=False)
 
 
 class OkText(str):
@@ -1604,14 +1614,14 @@ def dispatch_one(ev, d, to_owner=None):
             label = tasks.agents.AGENTS.get(d["agent_req"], tasks.agents.AGENTS.get("claude")).label if d.get("agent_req") in tasks.agents.AGENTS else d["agent_req"]
             why = ag_why or tasks.tr("agents.task_out_of_scope")
             avail = T('、').join(tasks.agents.task_agent_availability(tasks._me(), repo)) or tasks.tr("agents.none_available")
-            return br.FailText((head + "\n\n" + tasks.tr("bridge.explicit_reject", label=label, why=why, avail=avail)).strip())   # 失败回执要带类型标记：下游按 FailText 判成败，不拼翻译后的字面
+            return br.FailText((head + "\n\n" + tasks.tr("bridge.explicit_reject", label=label, why=why, avail=avail)).strip(), reason="explicit_agent_rejected")   # 失败回执要带类型标记：下游按 FailText 判成败，不拼翻译后的字面
         pref_note = None
         if pref and not ag and ag_why:   # 偏好的那家接不了这件活：换不换家只问 may_switch_agent（点名的任务在这里拒；带范围的成员 P1b MR5 起照样许换）
             if no := tasks.may_switch_agent(dict(pm, agent=d["agent"], member=mf.get("member")), why=ag_why): return dispatch_failed(head, no)
             d = dict(d, agent_req="")   # 档案里点过的那家这次也只是偏好：建任务时 agent_req 明写成空，create 不再按成员档案把它绑回点名
             pm.update(agent_first=d["agent"], agent_why=ag_why); pref_note = (tasks.agents.AGENTS[d["agent"]].label, ag_why.rstrip("\u3002"))   # 建任务时 agent_req 明写成空（档案里点过的这次也只是偏好）；建完任务在回执里写明换了谁、为什么
         with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
-            if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return br.FailText((head + T('\n\n（派活没成：方案“{0}”已撤。）', d['plan'])).strip())   # 同上：失败要 FailText
+            if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return br.FailText((head + T('\n\n（派活没成：方案“{0}”已撤。）', d['plan'])).strip(), reason="plan_dropped")   # 同上：失败要 FailText
             tree_kw = {}
             if d.get("need"):
                 need_root, need_why = tasks.need_root_ref(d.get("need"), repo)
@@ -1833,7 +1843,7 @@ def why_facts(t, ev):
             if owner: acts += [tasks.tr("why.do_quota", cmd=cmd(f"/quota zcode {n}")), tasks.tr("why.do_quota_status", cmd=cmd("/quota"))]
             else: acts.append(tasks.tr("why.do_ask_owner", owner=br.owner_as(False), cmd=cmd("/quota")))
         else:
-            concl = tasks.tr("why.waiting", ref=n, why=why) if why else tasks.tr("why.queued", ref=n)
+            concl = tasks.tr("why.waiting", ref=n, why=tasks.disp_wait_why(why)) if why else tasks.tr("why.queued", ref=n)
             others = [tasks.ref(x) for x in tasks.all_tasks() if x["status"] == "running" and x["id"] != t["id"] and not tasks.is_chat_task(x) and br.can_steer(x, ev)][:3]
             acts.append(tasks.tr("why.do_cancel", cmds=join_words(cmd(f"/task cancel {x}") for x in others)) if others else tasks.tr("why.do_nothing"))
     elif st == "running":

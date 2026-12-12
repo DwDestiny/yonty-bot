@@ -91,6 +91,24 @@ def explicit_budget(t):
     return bool(isinstance(t, dict) and t.get("budget") and (t.get("budget_manual") or (t.get("budget_why") or "").startswith("主控估")))
 
 
+class TurnReceipt:
+    """一轮办事的结果对象：成没成、给人看的话、机器原因码分开带。
+    不是 str 子类：字符串拼接、strip、JSON 序列化不会把类型和字段抹掉；要拼回执必须显式取 text 或 str()。"""
+    fatal = False
+    internal = False
+
+    def __init__(self, text, reason="", ok=False):
+        self.text = str(text)
+        self.reason = str(reason or "")
+        self.ok = bool(ok)
+
+    def __str__(self):
+        return self.text
+
+    def __repr__(self):
+        return f"{type(self).__name__}(ok={self.ok!r}, reason={self.reason!r}, text={self.text[:80]!r})"
+
+
 TASK_STATUSES = ("open", "closed", "pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
 ENDED = tuple(x for x in TASK_STATUSES if x not in ("open", "pending") + ACTIVE)   # 终态：closed、done、failed、lost、cancelled、rejected、expired
 TITLE_SOURCES = ("command", "goal", "plan", "schedule", "trigger", "review", "legacy")
@@ -330,6 +348,12 @@ def settings_problem_lines(path=SETTINGS):
                     else: return []
     return [tr("hooksettings.line", path=path, problem=problem)]
 def plabel(ns, ident, lang=None): return i18n.label(ns, ident, lang or LANG)
+
+
+def disp_wait_why(why):
+    """排队原因给人看：服务写死的类别经 wait_why 词表按实例语言翻；动态说明文字原样。"""
+    ident = i18n.canon("wait_why", why or "")
+    return plabel("wait_why", ident) if ident else (why or "")
 
 ops.agent_names = lambda agents=agents: tuple(agents.AGENTS)
 ops.translate = tr
@@ -1349,7 +1373,7 @@ def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
 def craft_of(v):
     """派活里“画面:”写的：要看质感的是什么画面。没写、写了不是、照抄了模板的返回空串。"""
     v = re.sub(r"\s+", " ", v or "").strip()[:80]
-    return "" if not v or v.startswith(("<", "不", "否", "无", "没", "-", "—", "什么画面")) or "要看质感" in v else v
+    return "" if not v or v.startswith(("<", "不", "否", "无", "没", "-", "—", "什么画面")) or CRAFT_QUALITY_ZH in v else v
 
 def sibling_drop(t, model):
     """验证没过、换了人的会话不再拿来分叉。"""
@@ -1466,11 +1490,12 @@ def refreeze_scope(t, new_agent="", tag="ho"):
     return dst, "", fid
 
 
-def hand_over(tid, why, out, text, ask=True):
+def hand_over(tid, why, out, text, ask=True, out_kind=""):
     """换智能体：读当前智能体和试过的、选下一家、记下来、改任务，连同工作树拆建都在任务锁里一次做完。
     并发的第二次看到刚刚已经交接，按幂等返回同一份接手提示，不再拆第二次工作树。
     权限范围跟成员走（P1b MR5）：带范围的成员任务照样换家，不清范围；在同一个任务锁里按成员重新冻结同一份 TaskScope（refreeze_scope），
-    冻结不了就交接失败，任务不改、范围不动，不许无范围开工。这家是有人为这件任务点的、系统不许换的，先判，不去要摘要、不拆工作树。"""
+    冻结不了就交接失败，任务不改、范围不动，不许无范围开工。这家是有人为这件任务点的、系统不许换的，先判，不去要摘要、不拆工作树。
+    out_kind 是这次换家的机器结果（switched/infra）：调用方按结构化原因给，服务不从给人看的原因文字里认。"""
     first = load(tid)
     if not first: raise RuntimeError(tr("tasks.no_such_task"))
     cur0 = agent_of(first).name
@@ -1521,7 +1546,8 @@ def hand_over(tid, why, out, text, ask=True):
         if team_lead_task(t): kw = lead_budget_reset(t)
         elif t.get("budget"): kw = {}
         else: kw = {"budget": float(T["budget_default"]), "budget_why": tr("budget.basis.default")}
-        t = _update_now(tid, agent=nxt, agent_req="", agent_out=t.get("agent_out") or ("switched" if ask or "（模型请求" in why or "（一轮" in why else "infra"), agent_why=why,
+        outcome = out_kind or ("switched" if ask else "infra")   # 机器结果由调用方按字段给，不从给人看的原因文字里认
+        t = _update_now(tid, agent=nxt, agent_req="", agent_out=t.get("agent_out") or outcome, agent_why=why,
                    auto_model=builtin, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
                    session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover,
                    handover={"from": cur, "to": nxt, "at": time.time(), "why": why[:200]}, **back, **kw)
@@ -1828,7 +1854,7 @@ def attempts_of(x, pool=None):
 def _add_mark(x):
     """adds、原话一条的标记文字：作废、转走的、移进来的；几样都有（移过来又作废的）就都写，去向和来路都看得到。"""
     out = []
-    if x.get("void"): out.append(tr("tree.adds.void") + (f"（{(x.get('void') or {}).get('why')}）" if (x.get("void") or {}).get("why") else ""))
+    if x.get("void"): out.append(tr("tree.adds.void") + (_T('（{0}）', (x.get('void') or {}).get('why')) if (x.get("void") or {}).get("why") else ""))
     if x.get("moved_to"): out.append(tr("tree.adds.moved_to", ref=x["moved_to"]))
     if x.get("moved_from"): out.append(tr("tree.adds.moved_from", ref=x["moved_from"]))
     return tr("misc.join").join(out)
@@ -3473,7 +3499,7 @@ def events(tid, start=0): return _read(tid, "events.jsonl")[start:]
 
 BUDGET_RE = re.compile(r"(?:预算\s*(?:加到|调到|改成|改为|提到|放到|到)|budget\s+(?:up\s+)?(?:to|increase\s+to|raise\s+to))\s*(\d+(?:\.\d+)?)", re.I)
 
-def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False, budget_out=None, budget_text=None, moves=0, cls="", notes=None):
+def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False, budget_out=None, budget_text=None, moves=0, cls="", notes=None, proxy=False):
     """收件箱加一条。kind：指令（主人、主控、上级成员发的）或留言（别的任务投来的、命令行投来的，当材料）。返回编号 n（iN）。
     upper：bridge 核过的上级（上级成员替派活人转的）。只有指令会动预算和验收：主人或 upper 写“预算加到 N”、“放开验收”才算；
     留言一律不动预算、不放开验收、不叫醒停在检查点的任务。权限只由调用方显式给，不按 who 的文字认。
@@ -3483,7 +3509,7 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
     adj = adjust_budget_for_instruction(tid, who, owner, budget_text if budget_text is not None else text, kind=kind, upper=upper, keep_budget=keep_budget)
     if adj and budget_out is not None: budget_out.append(adj)
     rec = getattr(text, "rec", None) or {}   # 命令交来的指令带结构化字段：控制尾行随语言翻，认放开只看字段和手写的全中文行（机器值不随语言变）
-    if kind == "指令" and ("放开验收" in text or rec.get("unlock-accept")) and (owner or upper) and t.get("accept_files"):   # 验收测试确实写错了：主人或上级放开
+    if kind == "指令" and (UNLOCK_ACCEPT_ZH in text or rec.get("unlock-accept")) and (owner or upper) and t.get("accept_files"):   # 验收测试确实写错了：主人或上级放开
         update(tid, accept_unlocked=True)
     if kind == "指令" and t.get("hold"): update(tid, _touch=False, hold=None)   # 上级或人发了指令：不再挂着
     with _Lock(os.path.join(tdir(tid), ".lock")):
@@ -3491,6 +3517,7 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
         row = {"n": n, "who": who, "owner": owner, "text": text, "ts": time.time(), "kind": kind,
                "src": (src or {}).get("ref", "")}
         if cls: row["cls"] = cls
+        if proxy: row["proxy"] = True
         fsio.append(os.path.join(tdir(tid), "inbox.jsonl"),
                     json.dumps(dict(row, **({"idem": idem} if idem else {}), **({"upper": True} if upper else {}), **({"moves": moves} if moves else {}),
                                     **({"notes": list(notes)} if notes else {})), ensure_ascii=False) + "\n")
@@ -3660,25 +3687,34 @@ def inbox_hint(items, gate=False):
     return (_T('[收件箱] 有新指令 {0}，正文没附：用 `python3 {1} inbox iN` 取，取了在回复里写 [收到 iN] 或 [存疑 iN 理由]。', ns, os.path.join(ROOT, 'tasks.py'))
             + (_T('这一轮结束时它们还没取，所以不算做完：先取出来处理，再结束。') if gate else ""))
 
+PROXY_MARK = "（替"   # 升级前收件箱 who 里的代理标记；新数据用 proxy 字段
+
+
+def inbox_proxy_parts(who):
+    """旧收件箱写法 “谁（替谁）”的唯一兼容解析点：新数据用 proxy 字段，不再从显示名字里认类型。"""
+    m = re.fullmatch(r"(.*)" + re.escape(PROXY_MARK) + r"(.*)", str(who or ""))
+    return (m.group(1), m.group(2)) if m else ("", "")
+
+
 def personal(x):
-    """主人亲手发的：主人发的，不是服务、主控替人转的（转的 who 带“（替”，服务、上级记的是 upper，投递来的记着 src）。
+    """主人亲手发的：主人发的，不是服务、主控替人转的（新数据看 proxy 字段，旧数据只经 inbox_proxy_parts 兼容；服务、上级记的是 upper，投递来的记着 src）。
     负责人凭它认主人亲自叫它发版（3.19.7；src 那条管 3.19.7 以前没记 upper 的投递，3.19.8）。"""
     root_src = re.fullmatch(r"[^\s#]+#\d+ o\d+", str(x.get("src") or ""))
-    return bool(x.get("owner")) and not x.get("upper") and (not x.get("src") or root_src) and "（替" not in (x.get("who") or "")
+    proxied = bool(x.get("proxy")) if "proxy" in x else bool(inbox_proxy_parts(x.get("who"))[0])
+    return bool(x.get("owner")) and not x.get("upper") and (not x.get("src") or root_src) and not proxied
 
 def notes_tail(x):
     """服务写在原话下面的说明（notes，每条已经是写给人看的一行，自带括号）：各另起一行接在原话后面。原话（text）一个字不动。"""
     return "".join("\n" + n for n in x.get("notes") or [])
 
 def disp_inbox_who(s):
-    """收件箱条目里的 who 显示成实例语言：服务按 actor 词表；“主控（替谁）”“谁（替谁）”的存盘机器形（中文）拆开译，
-    存盘一个字不改（personal() 按“（替”子串认，两处语言都认得出）。认不出的名字原样。"""
+    """收件箱条目里的 who 显示成实例语言：服务按 actor 词表；旧存盘写法“谁（替谁）”只经 inbox_proxy_parts 拆开译。认不出的名字原样。"""
     if not s: return s
     if s == SERVICE_WHO: return plabel("actor", "service")
-    m = re.match(r"^(.*)（替(.*)）$", s)
-    if m:
-        outer = plabel("deliver_target", "ctrl") if m.group(1) == '主控' else m.group(1)
-        return _T('{0}（替{1}）', outer, m.group(2))
+    outer0, inner = inbox_proxy_parts(s)
+    if outer0:
+        outer = plabel("deliver_target", "ctrl") if outer0 == '主控' else outer0
+        return _T('{0}（替{1}）', outer, inner)
     ident = i18n.canon("deliver_target", s) if LANG == 'en' else None   # 主控/主人这类机器目标词按语言；中文实例原样
     return i18n.label("deliver_target", ident, LANG) if ident else s
 
@@ -3764,11 +3800,25 @@ def thing_label(thing):
     return thing
 
 
-RECORD_KEYS = {"现状": "now", "待办": "todo", "决定": "decisions", "约定": "conventions"}
+RECORD_HEAD_ALT = i18n.alt("record_field", "now", "todo", "decisions", "conventions", "other")
+RECORD_NOTICE_ALT = i18n.alt("record_field", "notice")
+
+
+def canon_record_field(word):
+    """交接档案栏名只经协议词表归一；other 是自由笔记栏，不是存盘键。"""
+    ident = i18n.canon("record_field", word or "")
+    return "notes" if ident == "other" else ident
 
 
 # ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/archive/plan-protocol.md 第 1 步） ----------
 NO_VERIFY = ("无", "没有", "不用", "-", "—")   # 机器停用词固定中文和符号：认输入时大小写不敏感、英文 none/no need 也认（norm_verify），存盘和比较不随语言变
+def is_none_word(word):
+    """“没有/无/none”这类空值写法只经 value_misc 协议词表认；机器结果是 none 标识。"""
+    return i18n.canon("value_misc", word or "") == "none"
+
+
+UNLOCK_ACCEPT_ZH = i18n.label("body_control", "unlock_accept", "zh")   # 旧手写放行语的固定中文机器词；新数据看结构化 unlock-accept 字段
+CRAFT_QUALITY_ZH = i18n.label("tree_placeholder", "craft_quality", "zh")
 
 
 TASKS_CMD = f"python3 {os.path.join(ROOT, 'tasks.py')}"   # 提示里用绝对路径，不 cd：任务的 shell 留在工作树里
@@ -4152,7 +4202,7 @@ def cli(cmd, argv):
     elif cmd == "res":
         ts = all_tasks()
         run_ = [_T('{0}（估 {1}）', ref(x), res.gb(x.get('mem_admit') or 0)) for x in ts if x["status"] == "running"]
-        q = [ref(x) + _T('（') + (x.get('wait_why') or _T('排队')) + _T('）') for x in ts if x["status"] == "approved"]
+        q = [ref(x) + _T('（') + (disp_wait_why(x.get('wait_why')) or _T('排队')) + _T('）') for x in ts if x["status"] == "approved"]
         try: ql = quota_line()
         except Exception: ql = ""
         print(res.line(res.snapshot(ROOT), run_, q, ql))

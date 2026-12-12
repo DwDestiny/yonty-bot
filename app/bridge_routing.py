@@ -17,7 +17,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["OwnerMustSee", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -253,10 +253,20 @@ class ControllerNote(str):
     internal = True
 
 
-class OwnerMustSee(str):
-    """实例状态写坏一类的没办成：退回重写救不了（不是主控写错命令），不进重写提示，当场拼进给主人的回复（with_retry 认 fatal）。
-    是 str：照旧当文字拼回执、记决策日志。"""
+class DualNote(tasks.TurnReceipt):
+    """转交没成一类两头话不一样的失败：退回重写给主控看的（text，带 tasks.py 命令行，主控照着改）和给主人看的（owner_text，只说原因和主人能做的事）分开带。
+    str() 是主控版：重写提示、决策日志照旧；收尾拼给主人的话（with_retry 的 sticky、handover 没 errs 可写时的直拼）要用 owner_text。"""
+    def __init__(self, text, owner_text, reason="handoff_failed"):
+        super().__init__(text, reason=reason, ok=False)
+        self.owner_text = str(owner_text)
+
+
+class OwnerMustSee(tasks.TurnReceipt):
+    """实例状态写坏一类、主人必须当场看到的失败：退回重写救不了，重试层只能原样带出（with_retry 认 fatal）。"""
     fatal = True
+
+    def __init__(self, text, reason="owner_must_see"):
+        super().__init__(text, reason=reason, ok=False)
 
 
 def sentence(text):
@@ -481,9 +491,10 @@ def answer(ev, rid):
     br.reply(ev, base + (("\n" + note) if note else ""), br.in_topic(ev))
 
 
-def handoff_target(tk, to, proj):
+def handoff_target(tk, to, proj, to_owner=False):
     """handoff 的对象解析成在岗成员。返回 (成员, 归一后的项目短名, 错误原因)；对象是成员时项目短名原样带回。
-    对象本身不存在（或项目还没有能接的主负责人）时，错误原因留给执行那一层报：命令先进这一轮，退回重写的热修路径才走得到。"""
+    对象本身不存在（或项目还没有能接的主负责人）时，错误原因留给执行那一层报：命令先进这一轮，退回重写的热修路径才走得到。
+    to_owner：错误原因是说给主人听的——写主人能做的事，不写主控的 tasks.py 命令行。"""
     if to:
         m = tasks.members.by_name(tk, to)
         if not m or m.get("status") != "active": return None, proj, tasks.members.missing(tk, to)
@@ -494,7 +505,7 @@ def handoff_target(tk, to, proj):
         proj = tasks.members.proj_of(tk, repo)
     m = tasks.members.lead_of(tk, proj, tasks.members.repo_of_project(tk, proj))
     if not m and proj not in tasks.members.all_projects(tk): return None, proj, T('没有项目 {0}，有：{1}；写项目短名，或仓库路径', proj, T('、').join(tasks.members.all_projects(tk)) or T('（还没有）'))   # 写错的项目名不说成“没有负责人”
-    if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): return None, proj, g
+    if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj, to_owner=to_owner)): return None, proj, g
     if not m or m.get("status") != "active": return None, proj, T('没有项目 {0}', proj)
     return m, proj, ""
 
@@ -512,10 +523,14 @@ def handover(ev, result, errs=None):
         goal_title, need_ref = (r.get("title") or "").strip(), (r.get("need") or "").strip()
         what = to or proj or T('（没写对象）')
         if not to and not proj: refuse(T('转交没成：要写 --to 成员名，或 --project 项目')); continue
-        if broken := tasks.members.projects_dispatch_problem(tk): bad.append(br.OwnerMustSee(tasks.tr("handoff.failed", what=what, why=broken))); continue   # 文件坏着：先不建任何东西，原因当场给主人
+        if broken := tasks.members.projects_dispatch_problem(tk): bad.append(br.OwnerMustSee(tasks.tr("handoff.failed", what=what, why=broken), reason="projects_corrupt")); continue   # 文件坏着：先不建任何东西，原因当场给主人
         if len(memo) > br.MEMO_MAX: bad.append(T('转交 {0} 没成：协调留言 {1} 字，超过 {2} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交', what, len(memo), br.MEMO_MAX)); continue
-        m, proj, target_err = br.handoff_target(tk, to, proj)
-        if target_err: bad.append(T('转交 {0} 没成：{1}', what, target_err)); continue
+        m, proj, target_err = br.handoff_target(tk, to, proj)   # 主控版进重写提示：带 tasks.py 命令，主控照着改
+        if target_err:
+            owner_err = br.handoff_target(tk, to, proj, to_owner=True)[2]   # 主人版（没有命令行、说主人能做的事）：两头不一样才包 DualNote，一样的照原样
+            err = T('转交 {0} 没成：{1}', what, target_err)
+            bad.append(br.DualNote(err, T('转交 {0} 没成：{1}', what, owner_err)) if owner_err != target_err else err)
+            continue
         if need_ref and need_ref != "new" and goal_title:
             refuse(tasks.tr("tree.handoff.title_with_need", what=what)); continue
         mid = ev.get("message_id")
@@ -566,7 +581,7 @@ def handover(ev, result, errs=None):
     else:
         if any(getattr(x, "internal", False) for x in bad): br.log.info("handoff refusal not shown (no retry prompt): %s", " | ".join(str(x) for x in bad)[:300])
         shown = [x for x in bad if not getattr(x, "internal", False)]
-        if shown: result += "\n\n" + "\n".join(T('（') + x + T('。') + T('）') for x in shown)
+        if shown: result += "\n\n" + "\n".join(T('（') + getattr(x, "owner_text", str(x)) + T('。') + T('）') for x in shown)   # 两头话不一样的用主人版
     return result.strip()
 
 
@@ -729,7 +744,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
             if br.owner_dm_task(t):   # 服务写的摘要（#77）：停在哪、哪些没转出去，不让主人猜要回什么
                 br.owner_dm(br.channels.name_in(t.get("origin")), T('{0}（{1}）这条链在智能体之间转了 {2} 次，服务按上限停下，防止来回转圈。没转出去的：{3}。任务现在{4}。要接着办，直接说要它做什么。', tasks.ref(t), t['title'][:40], hop, T('、').join(held) or T('派活和指令'), tasks.LABEL.get(t['status'], t['status'])))
         return result
-    text = br.relay_followups(t, result, who + '（替' + t['requester']['name'] + '）', hop, idem, cli)
+    text = br.relay_followups(t, result, T('{0}（替{1}）', who, t['requester']['name']), hop, idem, cli)   # 写死全角改走 i18n
     if br.TASKS_ON and br.directive1(text)[1]:
         rev = br.relay_ev(t)
         if cli and t["requester"].get("owner"): rev.update(sender_id="", sender_name=T('{0}（命令行投递）', tasks.ref(t)))

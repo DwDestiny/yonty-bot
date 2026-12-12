@@ -28,6 +28,15 @@ import contextlib, copy, difflib, hashlib, importlib.util, json, logging, os, re
 
 log = logging.getLogger("bridge")
 
+
+def _load_i18n():
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+    spec = importlib.util.spec_from_file_location("i18n_members_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+i18n = _load_i18n()   # 只取协议词表；给人看的文案照旧走 T
+
 VENDOR = {"agy": "Google", "pi": T('Pi 配的模型厂商'), "devin": "Cognition", "zcode": T('智谱')}   # 这些 Agent 读到的内容会发给各自的厂商
 KINDS = ("版本", "常驻")   # 存盘值是中文系统词；用户输入两种语言都认，进校验前先归一（canon_line_kind）
 SESSIONS = ("接着", "新开")   # 存盘值是中文系统词；输入两种语言都认，用前 canon_session 归一
@@ -2115,7 +2124,7 @@ def set_(tk, req, ctx):
     if "perms" in ch:   # 只换智能体不重新申请（P1b MR5）：已批的、待批的权限都跟成员走，换 harness 不作废也不重发
         st, pm = request(tk, m, m.get("perms") or {}, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
         msg += T('权限：{0}。', pm)
-    return True, msg + "".join(f"（{x}。）" for x in notes)
+    return True, msg + "".join(T('（{0}。）', x) for x in notes)
 
 
 def retire(tk, name, ctx, why=""):
@@ -2178,7 +2187,7 @@ def listing(tk, project=None):
 def title_text(m):
     """成员头衔给人看：临时成员的机器称谓（临时）按实例语言译；修复前英文实例存的 Temporary 也按它译；人起的头衔原样。"""
     t = (m.get("title") or "").strip()
-    return T('临时') if t in ("临时", "Temporary") else t
+    return T('临时') if i18n.canon("member_title", t) == "temporary" else t
 
 
 def intro_text(m):
@@ -2244,7 +2253,7 @@ def profile(tk, who):
     kids = children(tk, m["name"])
     ls = owned_lines(tk, m)
     clip = lambda s, n: (s or "").strip()[:n]
-    rows = [T('## 你是谁'), T('名字：{0}', display(m)) + (f"（{clip(title_text(m), 20)}）" if title_text(m) else ""),
+    rows = [T('## 你是谁'), T('名字：{0}', display(m)) + (T('（{0}）', clip(title_text(m), 20)) if title_text(m) else ""),
             T('介绍：{0}', clip(intro_text(m), 200) or T('（没写）'))]
     if m.get("persona"): rows.append(T('设定：{0}', clip(m['persona'], 400)))
     g = clip(m.get("goal"), 300)
@@ -2837,7 +2846,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         names = lambda fs: T('、').join(os.path.basename(f) for f in fs)
         lines = ([tk.tr("files.task_line", dir=tk.tr("files.dir"), names=names(keep))] if keep else [])   # 附件在工作树的哪里
         lines += [tk.tr("files.private_withheld", names=names(held))] if held else []                    # 哪个没带
-        lines += ["（" + note + "）" for note in ev.get("file_notes") or []]   # 哪个没取到：都是服务写的、自带括号的说明行，跟着这一条走，不往原话里拼
+        lines += [T('（{0}）', note) for note in ev.get("file_notes") or []]   # 哪个没取到：都是服务写的、自带括号的说明行，跟着这一条走，不往原话里拼
         return keep, text, lines   # 原话逐字送达是主线的约定：附件没取到、下载失败只多一条说明，不改发话人的字，也不影响这句话送到谁
     if idem:
         for x in tk.all_tasks():
@@ -3256,7 +3265,7 @@ def recipe_topics(tk):
 
 def topics(tk):
     d = docs_dir(tk)
-    top = sorted(f[:-3] for f in os.listdir(d) if f.endswith(".md") and f[:-3] != "准则") if os.path.isdir(d) else []   # 准则每个会话都带，不当主题列
+    top = sorted(f[:-3] for f in os.listdir(d) if f.endswith(".md") and f[:-3] + ".md" != tk.i18n.DOC_CHARTER) if os.path.isdir(d) else []   # 准则每个会话都带，不当主题列
     return sorted(top + recipe_topics(tk))
 
 

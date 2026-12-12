@@ -188,6 +188,24 @@ class PrivateDispatchDay(Day):
         self.assertFalse(any(words in x for x in seen), '主人的原话不当成回报发回主人')
 
 
+class DispatchRewriteDay(Day):
+    def test_false_dispatch_claim_still_carries_why_nothing_was_sent(self):
+        """来自：tclose-acc3 的线上回放下沉（主控说 “Already dispatched, I will tell you the result.”，主人看不到没派出去的原因）。
+        主人私聊派活 → 主控越权直接 [派活] 被服务退回 → 重写只说已经派了、会告诉结果 → 主人收到的同一条后面仍带“派活没成”和主人能做的事。"""
+        cmd = (['dispatch', '--repo', str(self.e.repo), '--title', '写使用说明', '--verify', 'true'], '写一页使用说明')
+        self.turns([('好，我来安排。', [cmd]), ('Already dispatched, I will tell you the result.', [])])
+        n0 = len(self.owner_saw())
+        before = len(self.t.all_tasks())
+        self.say('帮我写一页使用说明')
+        seen = self.owner_saw()[n0:]
+        self.assertEqual(len(seen), 1, json.dumps(seen, ensure_ascii=False))
+        self.assertIn('Already dispatched, I will tell you the result.', seen[0])
+        self.assertIn('派活没成', seen[0], seen[0])
+        self.assertIn('还没有派出去', seen[0], seen[0])
+        self.assertIn('直接说交给谁或哪个项目', seen[0], '主人要知道下一步能做什么：' + seen[0])
+        self.assertEqual(len(self.t.all_tasks()), before, '越权直接派活不能真的建任务：' + self.table())
+
+
 # ================= 二、/talk 某负责人 =================
 class TalkDay(Day):
     def test_talk_lead_then_words_go_straight_to_it_and_back_returns_to_controller(self):

@@ -275,8 +275,8 @@ class RegistryTest(unittest.TestCase):
         self.addCleanup(lambda: (t.agents.AGENTS.pop('demo', None), t.agents.ALIAS.pop('demo', None)))
         d = t.directive_of({'title': '试', 'repo': str(e.repo), 'text': '做', 'verify': 'true', 'agent': 'nosuch'})
         out = e.b.dispatch_one({}, d)
-        self.assertIn('智能体只能是', out)
-        for n in t.agents.AGENTS: self.assertIn(n, out)
+        self.assertIn('智能体只能是', str(out))
+        for n in t.agents.AGENTS: self.assertIn(n, str(out))   # 失败是结果对象：str() 判内容
         self.assertEqual(t.all_tasks(), [])
 
 

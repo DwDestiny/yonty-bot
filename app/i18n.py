@@ -264,6 +264,7 @@ TEXT = {
     "tree.decide.list": {"zh": "这句先没记进去：它名下有在等你答复的，怕记错是答哪一条。\n{rows}\n引用回复那一条，或者回 短名#N.q编号。", "en": "This message was not recorded yet: some of its tasks are waiting for your answer, and the service will not guess which one.\n{rows}\nQuote-reply to that message, or answer with short-name#N.q<number>."},
     "tree.claim.receipt": {"zh": "回复里说已经转交、派了活（“{phrase}”），但这一轮没有办成任何转交：{owner}这句还没定属于哪件需求。要交出去就用一条 tasks.py handoff --to 成员 --need 短名#R 真办（新需求写 --need new --title 一句话目标）；只是闲聊、问答，照实直接回答，别写成已经交了", "en": "The reply says it was handed off or dispatched (\"{phrase}\"), but no handoff went through this round: this message from the {owner} is still unattributed. To hand it off, actually run one tasks.py handoff --to member --need short-name#R (a new need: --need new --title one-sentence goal); for small talk or questions, answer directly and do not say it was handed off"},
     "tree.claim.owner_note": {"zh": "上面说的转交、派活没有办成：这句还没交给任何人", "en": "The handoff or dispatch mentioned above did not go through: this message has not been handed to anyone yet"},
+    "dispatch.owner_relay_only": {"zh": "主控不能直接派任务：这件要交给项目成员办，还没有派出去；你直接说交给谁或哪个项目，我再转过去", "en": "The coordinator cannot assign this directly: it must be handed to a project member, and it has not been assigned yet; tell me who or which project should take it, and I will hand it over"},
     "tree.unassigned.receipt": {"zh": "转交 {member} 没写 --need、被拒收，{owner}这句还没定属于哪件需求。候选：{candidates}。用 tasks.py handoff --to {member} --need 短名#R 挂到其中一件（不带 --title），或者 --need new --title 一句话目标 开新需求；不要把事推回给{owner}", "en": "The handoff to {member} was refused for missing --need, and this message from the {owner} is still unattributed. Candidates: {candidates}. Hand it off with tasks.py handoff --to {member} --need short-name#R (no --title), or --need new --title one-sentence goal for a new need; do not push it back to the {owner}"},
     "tree.fallback.done": {"zh": "已交给 {member}，记到 {ref} o{n}（新需求）；要并进别的发 /task move {ref} o{n} 短名#K", "en": "Handed to {member} and recorded at {ref} o{n} (new need); to merge it into another need, send /task move {ref} o{n} short-name#K"},
     "tree.fallback.failed": {"zh": "{member} 没收到这句（{why}）；这句属于哪件需求还没定", "en": "{member} did not receive this message ({why}); which need it belongs to is still undecided"},
@@ -1699,6 +1700,8 @@ TEXT = {
     "tasks.agent_field_mismatch": {"zh": "点名的智能体是 {req}，任务字段却写的是 {agent}", "en": "the requested agent is {req}, but the task field says {agent}"},
     "tasks.agent_model_bad": {"zh": "点名智能体的模型不可用", "en": "the requested agent's model is unavailable"},
     "bridge.explicit_reject": {"zh": "（派活没成：点名要 {label}，但 {why}。现在可用于这个项目的有：{avail}。）", "en": "(Dispatch failed: {label} was explicitly requested, but {why}. Available for this project: {avail}.)"},
+    "bridge.fatal_note": {"zh": "（{why}。）", "en": "({why}.)"},
+    "bridge.err_note": {"zh": "（{why}。）", "en": "({why}.)"},
     "bridge.dispatch_fallback": {"zh": "（{label} 接不了：{why}，改用 {fallback}。）", "en": "({label} cannot take it: {why}; using {fallback} instead.)"},
     "bridge.dispatch_no_default": {"zh": "（{label} 接不了：{why}；也没有可改用的缺省智能体：{fallback_why}）", "en": "({label} cannot take it: {why}; and there is no default agent to use instead: {fallback_why})"},
     "rules.too_big": {"zh": "规则文件 {total} 字节，超过 {name} 的 {limit}上限（{name} 按字节截断后面的，超了就不开工）。", "en": "The rules file is {total} bytes, over the {limit} limit for {name} ({name} truncates by bytes and will not start beyond it)."},
@@ -1987,6 +1990,7 @@ PROTOCOL_ALIASES = {
     },
     "docs_topic": {
         "overview": {"zh": ["总览"], "en": ["overview"], "legacy": []},
+        "charter": {"zh": ["准则"], "en": ["charter"], "legacy": []},
         "ctrl_doc": {"zh": ["主控"], "en": ["coordinator", "coordinator"], "legacy": []},
         "members_doc": {"zh": ["成员"], "en": ["members",], "legacy": []},   # 尾逗号：["members"] 这个写法跟成员表下标撞静态棘轮，词表行为不变
         "agents_doc": {"zh": ["智能体"], "en": ["agents"], "legacy": []},
@@ -2020,15 +2024,16 @@ PROTOCOL_ALIASES = {
         "note": {"zh": ["留言"], "en": ["note", "message"], "legacy": []},
     },
     "reason": {
-        "brief_gap": {"zh": ["任务书漏"], "en": ["brief gap", "brief-gap"], "legacy": []},
-        "done_wrong": {"zh": ["做错"], "en": ["done wrong", "wrong"], "legacy": []},
-        "incomplete": {"zh": ["没做全"], "en": ["incomplete"], "legacy": []},
-        "false_report": {"zh": ["交回不实"], "en": ["false report", "false-report"], "legacy": []},
+        "brief_gap": {"zh": ["任务书漏"], "en": ["brief gap", "brief-gap"], "legacy": ["spec-gap"]},
+        "done_wrong": {"zh": ["做错"], "en": ["done wrong", "wrong"], "legacy": [], "quality": True},
+        "incomplete": {"zh": ["没做全"], "en": ["incomplete"], "legacy": [], "quality": True},
+        "false_report": {"zh": ["交回不实"], "en": ["false report", "false-report"], "legacy": ["dishonest"], "quality": True},
         "review_required": {"zh": ["评审必修"], "en": ["review required", "review-required"], "legacy": []},
         "ci_failed": {"zh": ["CI没过"], "en": ["ci failed", "ci-failed"], "legacy": []},
         "environment": {"zh": ["环境"], "en": ["environment", "env"], "legacy": []},
-        "requirements_changed": {"zh": ["需求变"], "en": ["requirements changed", "requirements-changed"], "legacy": []},
+        "requirements_changed": {"zh": ["需求变"], "en": ["requirements changed", "requirements-changed"], "legacy": ["scope-change"]},
         "next_step": {"zh": ["下一步"], "en": ["next step", "next-step"], "legacy": []},
+        "unmarked": {"zh": ["没标"], "en": ["unmarked"], "legacy": []},
     },
     "deliver_target": {
         "owner": {"zh": ["主人"], "en": ["owner"], "legacy": []},
@@ -2043,7 +2048,7 @@ PROTOCOL_ALIASES = {
     },
     "value_misc": {
         "all": {"zh": ["全部"], "en": ["all"], "legacy": []},
-        "none": {"zh": ["无"], "en": ["none"], "legacy": []},
+        "none": {"zh": ["无", "没有", "不用", "-", "—"], "en": ["none", "no need"], "legacy": []},
         "default": {"zh": ["默认"], "en": ["default"], "legacy": []},
         "builtin": {"zh": ["内置"], "en": ["builtin", "built-in"], "legacy": []},
         "release_owner_wf": {"zh": ["版本负责人"], "en": ["release-owner"], "legacy": []},
@@ -2081,9 +2086,15 @@ PROTOCOL_ALIASES = {
                    "en": ["should", "could", "would", "might", "may", "maybe", "perhaps", "please", "suggest", "suggested", "suggesting", "recommend", "recommended", "advise", "advised", "consider", "considered", "ought", "ideally", "preferably", "can be", "will be", "to be", "let's", "lets"], "legacy": []},
         "verb": {"zh": ["交给", "转给", "转交给", "派给"], "en": [], "legacy": []},   # 动词、成员名、句尾词连着写（“交给 Max 了”）也是完成态；动词单独出现不算
         "end": {"zh": ["了"], "en": [], "legacy": []},
-    },    "tree_placeholder": {
+    },
+    "tree_placeholder": {
         "need": {"zh": ["需求 短名#N"], "en": ["Need short-name#N"], "legacy": []},
         "chat": {"zh": ["和 X 的对话"], "en": ["Conversation with X"], "legacy": []},
+        "omit": {"zh": ["不写"], "en": ["do not write"], "legacy": []},
+        "craft_quality": {"zh": ["要看质感"], "en": ["requires craft", "quality matters"], "legacy": []},
+    },
+    "body_control": {
+        "unlock_accept": {"zh": ["放开验收", "放开验收测试"], "en": ["release acceptance tests", "unlock acceptance", "waive-acceptance"], "legacy": []},
     },
 
 
@@ -2114,6 +2125,9 @@ PROTOCOL_ALIASES = {
         "effort": {"zh": ["思考"], "en": ["effort"], "legacy": []},
         "verify": {"zh": ["验证"], "en": ["verify"], "legacy": []},
         "to": {"zh": ["发给"], "en": ["to"], "legacy": []},
+        "repo": {"zh": ["仓库"], "en": ["repo", "repository"], "legacy": []},
+        "schedule": {"zh": ["时间表"], "en": ["schedule", "timetable"], "legacy": []},
+        "replace": {"zh": ["替换"], "en": ["replace"], "legacy": []},
         "read": {"zh": ["范围-读"], "en": ["read scope"], "legacy": []},
         "tools": {"zh": ["范围-工具"], "en": ["tool scope"], "legacy": []},
         "mcp": {"zh": ["范围-MCP"], "en": ["MCP scope"], "legacy": []},
@@ -2121,6 +2135,24 @@ PROTOCOL_ALIASES = {
         "actions": {"zh": ["范围-动作"], "en": ["action scope"], "legacy": []},
         "probe": {"zh": ["探针"], "en": ["probe"], "legacy": []},
         "probe_every": {"zh": ["探针频率"], "en": ["probe frequency"], "legacy": []},
+    },
+    "member_title": {
+        "temporary": {"zh": ["临时"], "en": ["temporary"], "legacy": []},
+    },
+    "schedule_name": {
+        "unnamed": {"zh": ["未命名"], "en": ["untitled"], "legacy": []},
+    },
+    "setup_choice": {
+        "retry": {"zh": ["继续", "重试"], "en": ["c", "continue", "y", "yes", "r", "retry"], "legacy": []},
+        "abort": {"zh": ["放弃"], "en": ["q", "quit", "abort"], "legacy": []},
+    },
+    "board_outcome": {
+        "unassigned": {"zh": ["未派"], "en": ["not dispatched"], "legacy": []},
+        "dropped": {"zh": ["不做了"], "en": ["dropped"], "legacy": []},
+        "held": {"zh": ["停工"], "en": ["paused"], "legacy": []},
+        "done": {"zh": ["完成"], "en": ["completed"], "legacy": []},
+        "not_done": {"zh": ["没做成"], "en": ["did not succeed"], "legacy": []},
+        "queued": {"zh": ["排队"], "en": ["queued"], "legacy": []},
     },
     "status_task": {
         "open": {"zh": ["开着"], "en": ["open"], "legacy": []},
@@ -2287,7 +2319,7 @@ PROTOCOL_ALIASES = {
         "board": {"zh": ["看板"], "en": ["board"], "legacy": []},
         "handover": {"zh": ["交接"], "en": ["handover"], "legacy": []},
         "deliver": {"zh": ["投递"], "en": ["deliver"], "legacy": []},
-        "silent": {"zh": ["不回"], "en": ["no reply", "no-reply"], "legacy": []},
+        "silent": {"zh": ["不回", "[不回]"], "en": ["no reply", "no-reply", "[no reply]"], "legacy": []},
         "service_cmd": {"zh": ["服务命令"], "en": ["service command"], "legacy": []},
         "ack": {"zh": ["收到"], "en": ["ack", "received"], "legacy": []},
         "doubt": {"zh": ["存疑"], "en": ["doubt", "uncertain"], "legacy": []},
@@ -2315,6 +2347,68 @@ PROTOCOL_ALIASES = {
         "评审": {"zh": ["评审"], "en": ["review", "reviewer"], "legacy": []},
         "需求": {"zh": ["需求"], "en": ["requirements", "analyst"], "legacy": []},
         "验收": {"zh": ["验收"], "en": ["acceptance"], "legacy": []},
+        "项目经理": {"zh": ["项目经理"], "en": ["project manager"], "legacy": []},
+    },
+    # 上级处置卡点任务的动作：手写中英文都经 canon 归一，存盘仍是固定中文词
+    "ctl_act": {
+        "wait": {"zh": ["继续等"], "en": ["keep-waiting", "keep waiting", "wait"], "legacy": []},
+        "rerun": {"zh": ["重跑"], "en": ["rerun"], "legacy": []},
+        "fail": {"zh": ["按失败收"], "en": ["fail"], "legacy": []},
+        "unmet": {"zh": ["没达成"], "en": ["not-achieved", "not achieved"], "legacy": []},
+    },
+    # 排队原因里由服务写死的机器类别；动态资源原因照旧是说明文字，显示层只翻登记的机器类别
+    "wait_why": {
+        "quota_reset": {"zh": ["等额度恢复"], "en": ["waiting for quota reset", "waiting for quota to reset"], "legacy": []},
+        "memory": {"zh": ["等内存"], "en": ["waiting for memory"], "legacy": []},
+        "units": {"zh": ["等名额"], "en": ["waiting for a slot"], "legacy": []},
+    },
+    "time_unit": {
+        "minute": {"zh": ["分钟"], "en": ["minute", "minutes", "min", "mins"], "legacy": []},
+        "hour": {"zh": ["小时"], "en": ["hour", "hours"], "legacy": ["hr", "hrs"]},
+        "day": {"zh": ["天"], "en": ["day", "days"], "legacy": []},
+    },
+    # 机器键和稳定类别。它们不随实例语言换写法；英文别名只用于把人和智能体写的话归一到固定键
+    "action_cat": {
+        "repair": {"zh": ["修补"], "en": ["repair", "fix"], "legacy": []},
+    },
+    "plan_field": {
+        "version": {"zh": ["版本"], "en": ["version"], "legacy": []},
+        "another": {"zh": ["另开"], "en": ["another", "separate"], "legacy": []},
+        "budget": {"zh": ["预算"], "en": ["budget"], "legacy": []},
+        "remove": {"zh": ["去掉"], "en": ["remove", "drop"], "legacy": []},
+    },
+    "record_field": {
+        "now": {"zh": ["现状"], "en": ["current state", "now"], "legacy": ["status"]},
+        "todo": {"zh": ["待办"], "en": ["todo", "to do", "next actions"], "legacy": []},
+        "decisions": {"zh": ["决定"], "en": ["decisions", "decision"], "legacy": []},
+        "conventions": {"zh": ["约定"], "en": ["conventions", "agreements"], "legacy": []},
+        "other": {"zh": ["其他"], "en": ["other", "others"], "legacy": []},
+        "notice": {"zh": ["通知"], "en": ["notice"], "legacy": []},
+    },
+    "freeze_act": {
+        "freeze": {"zh": ["冻结"], "en": ["freeze"], "legacy": []},
+        "stop": {"zh": ["停掉"], "en": ["stop"], "legacy": []},
+    },
+    "handback_mark": {
+        "question": {"zh": ["提问"], "en": ["question"], "legacy": []},
+        "conclusion": {"zh": ["结论"], "en": ["conclusion"], "legacy": []},
+    },
+    "board_field": {
+        "task_id": {"zh": ["任务ID"], "en": ["task ID"], "legacy": []},
+        "task_count": {"zh": ["任务数"], "en": ["task count"], "legacy": []},
+        "mr": {"zh": ["合并请求"], "en": ["merge request"], "legacy": []},
+        "cost_usd": {"zh": ["花费（美元当量）"], "en": ["cost (USD equivalent)"], "legacy": []},
+        "elapsed_min": {"zh": ["用时（分钟）"], "en": ["elapsed minutes"], "legacy": []},
+        "started": {"zh": ["开始"], "en": ["started"], "legacy": []},
+        "ended": {"zh": ["结束"], "en": ["ended"], "legacy": []},
+        "done_day": {"zh": ["完成日"], "en": ["completion day"], "legacy": []},
+        "rounds": {"zh": ["轮数"], "en": ["rounds"], "legacy": []},
+        "rework_rounds": {"zh": ["返工轮数"], "en": ["rework rounds"], "legacy": []},
+        "verify_failures": {"zh": ["验证没过"], "en": ["verification failures"], "legacy": []},
+        "question_count": {"zh": ["提问次数"], "en": ["question count"], "legacy": []},
+        "execution_min": {"zh": ["执行分钟"], "en": ["execution minutes"], "legacy": []},
+        "rework_reason": {"zh": ["返工原因"], "en": ["rework reason"], "legacy": []},
+        "first_pass": {"zh": ["一次过"], "en": ["first-pass"], "legacy": []},
     },
 }
 
@@ -2355,6 +2449,16 @@ def word_en(zh):
         for row in PROTOCOL_ALIASES[ns].values():
             if (row.get("zh") or [None])[0] == zh: return row["en"][0]
     return zh
+
+
+def idents(ns):
+    """一张协议词表里的稳定标识清单：遍历词表只经这个入口，表外不直接翻 PROTOCOL_ALIASES。"""
+    return tuple(PROTOCOL_ALIASES[ns])
+
+
+def protocol_row(ns, ident):
+    """一个协议词登记行的只读拷贝：别名之外的机器属性（如 quality）也只经这个入口取。"""
+    return dict(PROTOCOL_ALIASES[ns][ident])
 
 
 def canon(ns, value):

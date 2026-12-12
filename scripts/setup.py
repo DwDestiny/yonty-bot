@@ -517,8 +517,9 @@ class Wizard:
         if not self.interactive: return
         while True:
             val = str(self.readline(self.T("setup.retry_prompt") + " ")).strip().lower()
-            if val in ("", "c", "continue", "y", "yes", "继续", "r", "retry", "重试"): return
-            if val in ("q", "quit", "abort", "放弃"): raise StepAbort()
+            choice = i18n.canon("setup_choice", val)
+            if not val or choice == "retry": return
+            if choice == "abort": raise StepAbort()
             self.say(self.T("setup.bad_choice", choices="Enter/q"), error=True)
 
     def run_cmd(self, argv, input_text=None, timeout=30, cwd=None, pass_fds=()):

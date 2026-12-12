@@ -51,7 +51,7 @@ class ExtraTest(pn.NumberingBase):
         self.assertEqual(legacy_marks.parse_directive(e.b, out)[1]['brief'], '目标：教主控写\n[任务指令] a#1 示例')
 
     def test_chat_splits_directives_before_dispatching(self):
-        """聊天里同时有多行指令和 [派活]：先拆指令，派活后接的说明不会被吞进指令。5.0：主控不派任务，[派活] 块回“派活没成”并指路 handoff，不建任务；指令照转。"""
+        """聊天里同时有多行指令和 [派活]：先拆指令，派活后接的说明不会被吞进指令。5.0：主控不派任务，[派活] 块给主人回“派活没成”和原因（主人版，不带 handoff 命令行），不建任务；指令照转。"""
         e = pn.Env(self)
         e.dispatch('a', '甲一')
         got = e.spy_inbox()
@@ -63,7 +63,7 @@ class ExtraTest(pn.NumberingBase):
         self.assertEqual([g['text'] for g in got], ['继续\n多一行'])
         sent = e.sent[-1][1]
         self.assertIn('先这样。', sent); self.assertNotIn('任务指令', sent)
-        self.assertIn('主控不派任务', sent); self.assertIn('handoff', sent)
+        self.assertIn('派活没成', sent); self.assertIn('主控不能直接派任务', sent); self.assertNotIn('tasks.py', sent); self.assertNotIn('handoff --to', sent)
         self.assertEqual([x for x in e.t.all_tasks() if x['title'] == '新活'], [], '主控的 [派活] 不建任务')
 
     def test_same_dir_name_in_two_places_gets_suffix(self):

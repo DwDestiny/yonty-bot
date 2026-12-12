@@ -578,6 +578,13 @@ class MachineValueTest(Inst2):
     LANG = 'en'
     OWNER_NAME = 'Boss'
 
+    def test_empty_dependency_marker_uses_protocol_table(self):
+        """依赖清单写 none/无 都归一成“没有依赖”：空值词不当依赖名存进去。"""
+        word = 'none' if self.LANG == 'en' else '无'
+        d = self.t.directive_of({'title': 'x', 'repo': str(self.e.repo), 'text': 'do x', 'deps': word, 'files': word})
+        self.assertEqual(d['deps'], [], d)
+        self.assertEqual(d['files'], [], d)
+
     def test_norm_verify_accepts_none_forms(self):
         for w in ('none', 'None', 'NONE', 'no need', 'No need', 'NO NEED', '无', '没有', '不用', '-', '—'):
             self.assertEqual(self.t.norm_verify(w), '', w)
@@ -738,6 +745,60 @@ class MachineValueTest(Inst2):
         self.assertTrue(self.t.ack_label('收到 冲突').startswith('ack' if self.LANG == 'en' else '收到'), self.t.ack_label('收到 冲突'))
         self.assertTrue(self.t.ack_label('存疑 不对').startswith('doubt' if self.LANG == 'en' else '存疑'), self.t.ack_label('存疑 不对'))
 
+    def test_handover_record_headings_parse_through_protocol_table(self):
+        """交接档案的栏名按实例语言写都进同一批机器键：英文实例写 current state/todo/decision/notice 不该散进 notes。"""
+        if self.LANG == 'en':
+            text = 'current state: halfway\ntodo: none\ndecision: use x\nconventions: keep y\nnotice payment: check z\nother: a note\n'
+        else:
+            text = '现状: halfway\n待办: none\n决定: use x\n约定: keep y\n通知 payment: check z\n其他: a note\n'
+        out = self.t.parse_handoff(text)
+        self.assertEqual(out.get('now'), ['halfway'], out)
+        self.assertEqual(out.get('todo'), ['none'], out)
+        self.assertEqual(out.get('decisions'), ['use x'], out)
+        self.assertEqual(out.get('conventions'), ['keep y'], out)
+        self.assertEqual(out.get('notify'), [('payment', 'check z')], out)
+        self.assertEqual(out.get('notes'), ['a note'], out)
+
+    def test_plan_body_parameter_words_parse_through_protocol_table(self):
+        """方案正文里误写的参数行按协议词表认：英文实例写 budget: 也退回成 --budget，不认文字不存在。"""
+        word = 'budget' if self.LANG == 'en' else '预算'
+        err = self.b.rec_check({'op': 'plan', 'name': 'x', 'text': word + ': 3\n任务:\n- x | a |\n'})
+        self.assertIn('--budget', err or '', word + ' 参数行没认出来：' + repr(err))
+
+    def test_failtext_is_a_result_object_with_fields(self):
+        """派活失败结果是带字段的对象：成没成、给人看的话、原因码；不是 str 子类，调用处按字段判。"""
+        r = self.b.FailText('bad input')
+        self.assertFalse(isinstance(r, str), 'FailText 还是 str 子类：' + type(r).__name__)
+        self.assertIs(r.ok, False)
+        self.assertTrue(r.reason, '失败结果要带孩子原因码')
+        self.assertIn('bad input', r.text)
+        self.assertIn('bad input', str(r), '拼回执时 str() 仍取给人看的话')
+
+    def test_owner_must_see_result_object_passes_retry_without_rewrite(self):
+        """主人必须看到的失败是 fatal 结果对象：重试层不重写、不吞掉，原话当场进给主人的回复。"""
+        obj = self.b.OwnerMustSee('state is broken', reason='projects_corrupt')
+        self.assertFalse(isinstance(obj, str), 'OwnerMustSee 还是 str 子类：' + type(obj).__name__)
+        self.assertIs(obj.ok, False)
+        self.assertEqual(obj.reason, 'projects_corrupt')
+        self.assertTrue(obj.fatal)
+        calls, orig = [], self.b.task_directive
+
+        def fake_dispatch(ev, line, errs=None, notes=None):
+            if errs is not None: errs.append(obj)
+            return ''
+
+        self.b.task_directive = fake_dispatch
+        try:
+            line = self.b.team.rec_line({'op': 'dispatch'})
+            out = self.b.with_retry({'idem': 'oms1'}, 'k1', line, lambda prompt: calls.append(prompt) or 'rewritten', follow=False)
+        finally:
+            self.b.task_directive = orig
+        self.assertEqual([], calls, 'fatal 不该退回重写')
+        self.assertIn('state is broken', out)
+        self.assertEqual(out.count('state is broken'), 1, '原因只带一遍，不重写不改字')
+        self.assert_no_fw([out], what='主人必看失败透传')
+
+
     def test_delivery_thing_target_allows_spaces(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('dlv_probe_mv', 'app/delivery.py')
@@ -746,6 +807,204 @@ class MachineValueTest(Inst2):
         self.assertEqual((r['to'], r['project'], r['thing']), ('事', 'proj', 'main line'), '事名带空格能投')
         r = m.parse_target('事 proj/支付 对账', None)
         self.assertEqual((r['thing']), '支付 对账', '中文事名带空格也认')
+
+
+class KeyScenarioTest(Inst2):
+    """同一套关键场景 zh、en 参数化各跑一遍：断言行为、状态变化和结果字段，不只扫文字。"""
+
+    LANG = 'en'
+    OWNER_NAME = 'Boss'
+
+    def dispatch_input(self, title='Write the FAQ page', brief='Write one page and make true pass.', **kw):
+        d = {'repo': str(self.e.repo), 'title': title, 'role': 'developer' if self.LANG == 'en' else '开发',
+             'verify': 'true', 'text': brief, 'brief': brief, 'plan': '', 'model': '', 'effort': ''}
+        d.update(kw)
+        return self.t.directive_of(d)
+
+    def test_dispatch_success_behavior_is_the_same(self):
+        before = len(self.t.all_tasks())
+        ev = self.e.ev('dispatch please')
+        out = self.b.dispatch_one(ev, self.dispatch_input())
+        self.assertNotIsInstance(out, self.b.FailText, out)
+        self.assertTrue(str(out).strip(), '成功回执要有给人看的话')
+        rows = self.t.all_tasks()
+        self.assertEqual(len(rows), before + 1)
+        t = rows[-1]
+        self.assertEqual((t['title'], t['status']), ('Write the FAQ page', 'approved'))
+        self.assertTrue(t['requester'].get('owner'), '主人私聊派活带主人身份')
+
+    def test_dispatch_failure_returns_result_fields_without_creating_task(self):
+        before = len(self.t.all_tasks())
+        ev = self.e.ev('dispatch please')
+        out = self.b.dispatch_one(ev, self.dispatch_input(repo='', title='Bad job'))
+        self.assertIsInstance(out, self.b.FailText, type(out))
+        self.assertIs(out.ok, False)
+        self.assertTrue(out.reason)
+        self.assertTrue(out.text.strip(), '失败结果要带给人看的话')
+        self.assertEqual(len(self.t.all_tasks()), before, '失败不能落任务')
+
+    def test_permission_interception_denies_without_changing_state(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('perm_keyscan', str(self.e.inst / 'perms.py'))
+        perms = importlib.util.module_from_spec(spec); spec.loader.exec_module(perms)
+        before = json.dumps(perms.load(self.t._me()), sort_keys=True, ensure_ascii=False)
+        ev = self.e.ev('/perms', sender=A.MATE)
+        out = self.b.perm_command(ev, '/perms', False)
+        self.assertTrue((out or '').strip(), '越权要当场拒，不许静默')
+        after = json.dumps(perms.load(self.t._me()), sort_keys=True, ensure_ascii=False)
+        self.assertEqual(before, after, '越权不能改权限状态')
+        self.assert_no_fw([out], allow=(str(self.e.base),), what='越权拦截')
+
+    def test_project_merge_failure_is_refused_without_changing_state(self):
+        second = self.e.work / 'shop-admin'
+        A.git_repo(second, self.e.base / 'shop-admin.git')
+        me = self.t._me()
+        before = json.dumps(self.t.members.pload(me), sort_keys=True, ensure_ascii=False)
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None,
+               'creator': {'owner': True, 'private': True, 'name': self.OWNER_NAME, 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        ok, msg = self.t.members.command(me, 'project', {'do': 'merge', 'project': 'proj', 'source': 'shop-admin'}, ctx)
+        self.assertIs(ok, False, msg)
+        self.assertTrue((msg or '').strip(), '合并失败要说明原因')
+        after = json.dumps(self.t.members.pload(me), sort_keys=True, ensure_ascii=False)
+        self.assertEqual(before, after, '失败的合并不能改 projects.json')
+        self.assert_no_fw([msg], allow=(str(self.e.base), 'proj', 'shop-admin', self.OWNER_NAME), what='项目合并失败')
+
+    def test_board_terminal_status_display_uses_labels(self):
+        """看板终态是显示词不是机器值：英文实例不能摆“完成/没做成”，判断一次过也不拿显示词回比。"""
+        done = self.e.task(status='done', title='Board finished')
+        failed = self.e.task(status='failed', title='Board failed')
+        class Board: pass
+        old_board = self.b.BOARD
+        self.b.BOARD = Board(); self.b.BOARD.cache = {}
+        try: rows = self.b.board_rows()
+        finally: self.b.BOARD = old_board
+        if self.LANG == 'en':
+            self.assertEqual(rows[done['id']]['状态'], ['completed'], rows[done['id']])
+            self.assertEqual(rows[failed['id']]['状态'], ['did not succeed'], rows[failed['id']])
+        else:
+            self.assertEqual(rows[done['id']]['状态'], ['完成'], rows[done['id']])
+            self.assertEqual(rows[failed['id']]['状态'], ['没做成'], rows[failed['id']])
+
+    def test_quota_wait_reason_displays_as_machine_label(self):
+        """服务写进 wait_why 的固定类别（等额度恢复）在英文实例按英文显示；中文实例不变。"""
+        t = self.e.task(status='approved', title='Wait for quota', wait_why='等额度恢复')
+        n = len(self.owner_texts())
+        self.say('/tasks')
+        rows = self.owner_texts()[n:]
+        line = next((x for x in rows if 'Wait for quota' in x), '')
+        self.assertTrue(line, '/tasks 没列出排队任务：' + json.dumps(rows, ensure_ascii=False)[:300])
+        if self.LANG == 'en':
+            self.assertIn('waiting for quota reset', line, '英文实例不能把机器类别中文原样摆出：' + line)
+            self.assertNotIn('等额度恢复', line)
+        else:
+            self.assertIn('等额度恢复', line)
+
+    def test_memory_wait_reason_is_machine_word_shown_in_human_words(self):
+        """内存不够排队：wait_why 存的是机器类别（等内存），跟实例语言无关；给主人看的两种语言都是人话，数字只在详情里（验收 tclose 第 3 条）。"""
+        import time as _time
+        hog = self.e.task(status='running', title='memory hog', started=_time.time() - 600, launched=_time.time())
+        queued = self.e.task(status='approved', title='Write the FAQ page', turn=0)
+        self.e.meminfo(8, 6)
+        self.addCleanup(self.e.unpatch_mem)
+        self.t.admit([self.t.load(queued['id'])])
+        stored = self.t.load(queued['id']).get('wait_why') or ''
+        self.assertEqual(stored, '等内存', 'wait_why 要存机器类别，不是渲染后的人话（英文实例修复前存进一长串内存数字）：' + stored)
+        n = len(self.owner_texts())
+        self.say('/tasks')
+        rows = self.owner_texts()[n:]
+        line = next((x for x in rows if 'Write the FAQ page' in x), '')
+        self.assertTrue(line, '/tasks 没列出排队任务')
+        if self.LANG == 'en':
+            self.assertIn('waiting for memory', line, '英文也是人话：' + line)
+            self.assertNotRegex(line, r'\d+\.\d+G', '内存数字只在详情里，不上首屏：' + line)
+        else:
+            self.assertIn('等内存', line)
+
+    def test_tasks_queued_rows_have_the_same_behavior(self):
+        t1 = self.e.task(status='approved', title='Write the FAQ page', wait_why='waiting for budget')
+        t2 = self.e.task(status='approved', title='Write the install notes', wait_why='waiting for budget')
+        for tid, who in ((t1['id'], '负责人'), (t2['id'], self.OWNER_NAME)):
+            x = self.t.load(tid); x['requester']['name'] = who
+            self.t.update(tid, requester=x['requester'])
+        n = len(self.owner_texts())
+        self.say('/tasks')
+        rows = self.owner_texts()[n:]
+        self.assertTrue(any('Write the FAQ page' in x for x in rows), '/tasks 没列出排队任务：' + json.dumps(rows, ensure_ascii=False)[:300])
+        self.assertTrue(any('Write the install notes' in x for x in rows), '/tasks 没列出第二条排队任务：' + json.dumps(rows, ensure_ascii=False)[:300])
+        self.assertFalse(any('internal service error' in x for x in rows), '/tasks 内部错误：' + json.dumps(rows, ensure_ascii=False)[:300])
+        self.assert_no_fw(rows, allow=(str(self.e.base), self.OWNER_NAME, '负责人'), what='/tasks 排队行')
+
+
+    def test_handoff_failure_reaches_owner_despite_rewrite(self):
+        """主控转交到不存在的项目被退回重写，重写改口只回一句"收到"：主人收到的照样带失败和原因（验收 tclose 第 1 条）。"""
+        line = self.b.team.rec_line({'op': 'handoff', 'project': 'no-such-project', 'to': '', 'text': '', 'title': ''})
+        ev = {'idem': 'omh1', 'message_id': 'omh1', 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
+        calls = []
+        ack = 'Got it.' if self.LANG == 'en' else '收到。'
+        out = self.b.with_retry(ev, 'k2', line, lambda prompt: calls.append(prompt) or ack)
+        self.assertTrue(calls, '第一次没办成要退回重写')
+        plain = str(out)
+        if self.LANG == 'en':
+            self.assertIn('failed', plain, '英文实例主人要看到失败：' + plain)
+        else:
+            self.assertIn('没成', plain, '主人要看到失败：' + plain)
+        self.assertIn('no-such-project', plain, '原因里要点名对象：' + plain)
+
+    def test_every_uninformative_rewrite_gets_the_failure_reason(self):
+        """主控越权直接派活被退回后，重写给主人的话只要没逐字带上主人版原因，服务就附在后面；
+        tell/will/received/I'll check/明白了/好的 这类说法不算转述；原样贴了主人版原因的不重复附。"""
+        line = self.b.team.rec_line({'op': 'dispatch', 'repo': str(self.e.repo), 'title': 'Write the FAQ page', 'text': 'Write one page.', 'verify': 'true'})
+        reason = self.t.tr('dispatch.owner_relay_only')
+        acks = ['Already dispatched, I will tell you the result.', 'I will check it.', 'Received.', "I'll check."] if self.LANG == 'en' else ['明白了。', '好的。']
+        for i, ack in enumerate(acks):
+            with self.subTest(ack=ack):
+                ev = dict(self.e.ev('帮忙看下这个'), idem='omv' + str(i))
+                out = str(self.b.with_retry(ev, 'kv' + str(i), line, lambda prompt: ack))
+                self.assertIn('Assignment failed' if self.LANG == 'en' else '派活没成', out, ack + ' 也要附失败：' + out)
+                self.assertIn(reason, out, ack + ' 也要附主人版原因：' + out)
+        ev = dict(self.e.ev('帮忙看下这个'), idem='omvP')
+        out = str(self.b.with_retry(ev, 'kvP', line, lambda prompt: reason))
+        self.assertEqual(out.count(reason), 2, '只贴原因正文、没逐字带整句主人版原因也要附：' + out)
+        faithful = ('Assignment failed: ' if self.LANG == 'en' else '派活没成：') + reason
+        ev = dict(self.e.ev('帮忙看下这个'), idem='omvT')
+        out = str(self.b.with_retry(ev, 'kvT', line, lambda prompt: faithful))
+        self.assertEqual(out.count(reason), 1, '原样贴了主人版原因不能重复附：' + out)
+
+    def test_repeated_false_dispatch_claim_owner_reason_has_no_command_line(self):
+        """主控自己交 dispatch 被退回，三次仍坚称已派活：主人看到的失败原因不带 tasks.py handoff 命令行（中英同样）。"""
+        line = self.b.team.rec_line({'op': 'dispatch', 'repo': str(self.e.repo), 'title': 'Write the FAQ page', 'text': 'Write one page.', 'verify': 'true'})
+        ev = dict(self.e.ev('帮忙看下这个'), idem='omdc')
+        claim = 'Handed to 负责人.' if self.LANG == 'en' else '已交给负责人。'
+        out = str(self.b.with_retry(ev, 'kdc', line, lambda prompt: claim))
+        self.assertNotIn('tasks.py', out, '主人看到的话里有主控命令行：' + out)
+        self.assertNotIn('handoff --to', out, '主人看到的话里有 handoff 用法：' + out)
+        direct = str(self.b.process(dict(ev, idem='omdc-direct'), line))
+        self.assertNotIn('tasks.py', direct, '不重写直发的主人回执里有主控命令行：' + direct)
+        self.assertNotIn('handoff --to', direct, '不重写直发的主人回执里有 handoff 用法：' + direct)
+
+    def test_owner_failure_reason_has_no_tasks_py_command(self):
+        """给主人看的失败原因不写 tasks.py 绝对路径命令行（那是写给主控的）：只说原因和主人能做什么（验收 tclose 第 4 条）。
+        项目还在、主负责人没了：转交没成的回执里，主人看到"你先指定负责人"和能发的命令，不是主控的 tasks.py 命令行。"""
+        me = self.t._me()
+        saved = self.t.members.pload(me)
+        try:
+            self.t.members.psave(me, {k: dict(v, lead='') for k, v in saved.items()})   # 项目还在，主负责人没了
+            line = self.b.team.rec_line({'op': 'handoff', 'project': next(iter(saved), 'proj'), 'to': '', 'text': '', 'title': ''})
+            ev = {'idem': 'omh2', 'message_id': 'omh2', 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
+            ack = 'Got it.' if self.LANG == 'en' else '收到。'
+            out = str(self.b.with_retry(ev, 'k3', line, lambda prompt: ack))
+        finally:
+            self.t.members.psave(me, saved)
+        self.assertNotIn('tasks.py', out, '主人看到的话里有命令行：' + out)
+        if self.LANG == 'en':
+            self.assertIn('assign a lead', out, '要告诉主人他能做什么：' + out)
+        else:
+            self.assertIn('指定负责人', out, '要告诉主人他能做什么：' + out)
+
+
+class ZhKeyScenarioTest(KeyScenarioTest):
+    LANG = 'zh'
+    OWNER_NAME = '小王'
 
 
 class ZhMachineValueTest(MachineValueTest):
