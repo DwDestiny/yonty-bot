@@ -58,7 +58,7 @@
 - `/model` 的回执第一行以「主控：」开头（没固定模型时是「主控：Claude Code · 模型和思考档未固定，由 Claude Code 当场决定」），后面有换法（`/model 主控 opus xhigh`）
 - `/status` 的回执里有「服务正常。」；没有待办时写「没有要你处理的事。」
 - `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务
-- 这六条也都是服务直接答（`model_calls_added` 是 0）：`/todo` 没有待办时回「没有要你处理的事。」；`/perms` 回「没有等你定的权限请求。」；`/why proj#1` 回「proj#1 已经开着，没在排队。」；`/allow p1` 没有这条请求时回「没有 p1 这条请求。」（不是报错出去给模型）；`/stop proj` 回「proj 停了。」、`/resume proj` 回「proj 复工了。」；不带项目名的 `/stop`、`/resume` 逐个项目停和复工；`/stop 全部`、`/resume 全部` 回执同样
+- 这六条也都是服务直接答（`model_calls_added` 是 0）：`/todo` 没有待办时回「没有要你处理的事。」；`/perms` 回「没有等你定的权限请求。」；`/why proj#1` 没有决策记录时回「proj#1 还没有决策记录（放行、改投、去重、排队都会记）。」；`/allow p1` 没有这条请求时回「没有 p1 这条请求。」（不是报错出去给模型）；`/stop proj` 回「proj 停了。」、`/resume proj` 回「proj 复工了。」；不带项目名的 `/stop`、`/resume` 逐个项目停和复工；`/stop 全部`、`/resume 全部` 回执同样
 
 ### 判断后端缺 Claude Code 时的 `/status`
 
