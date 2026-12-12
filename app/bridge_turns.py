@@ -1108,9 +1108,22 @@ def _reason_norm(x):
     return re.sub(r"[\W_]+", "", str(x or "").lower(), flags=re.UNICODE)
 
 
+def _reason_terms(x):
+    """原因正文里的内容词/字组：用来认“已经做完、不用改依赖”这种照实转述；去掉 step failed / 这一步没做成 这类所有失败都有的尾巴。"""
+    x = str(x or "").replace(T('，这一步没做成'), "")
+    if re.search(r"[\u4e00-\u9fff]", x):
+        core = re.sub(r"[^\u4e00-\u9fff]+", "", x)
+        return "bigram", {core[i:i + 2] for i in range(len(core) - 1)}
+    stop = {"already", "this", "step", "failed", "failure", "cannot", "cant", "could", "would", "should", "have", "has", "been", "with", "from", "that", "there", "project", "task", "because"}
+    def stem(w):
+        w = re.sub(r"ies$", "y", w)
+        return re.sub(r"(ing|ed|es|s)$", "", w)
+    return "word", {stem(w) for w in re.findall(r"[A-Za-z]{4,}", x.lower())} - stop
+
+
 def failure_reason_said(result, err):
-    """主控最后的话有没有照实带出这条失败：按结果对象的原因码、主人版正文、冒号后的原因正文认；不认“收到”这类固定词形。
-    原因正文太长时，第一句或第一段也算说出原因（后面常接写给主控的下一步写法）。"""
+    """主控最后的话有没有照实带出这条失败：先按结果对象的原因码、主人版正文、冒号后的原因正文认；不认“收到”这类固定词形。
+    原因正文太长时，第一句或第一段也算说出原因（后面常接写给主控的下一步写法）。转述换了字面的，按原因正文的内容词/字组重叠认。"""
     said = _reason_norm(result)
     if not said: return False
     owner = str(getattr(err, "owner_text", str(err)) or "")
@@ -1120,7 +1133,10 @@ def failure_reason_said(result, err):
     bits.append(body)
     first = re.split(r"[。；;.!！?？]", body, 1)[0].strip()
     if first != body: bits.append(first)
-    return any((n := _reason_norm(x)) and len(n) >= 3 and n in said for x in bits)
+    if any((n := _reason_norm(x)) and len(n) >= 3 and n in said for x in bits): return True
+    _kind, need_terms = _reason_terms(body)
+    _got_kind, got = _reason_terms(result)
+    return bool(need_terms) and len(need_terms & got) >= (2 if len(need_terms) >= 2 else 1)
 
 
 def with_retry(ev, key, result, redo, follow=True):
