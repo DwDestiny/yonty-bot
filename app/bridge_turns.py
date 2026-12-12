@@ -1530,7 +1530,7 @@ def kick_stream_close_retry():
         try: br.retry_stream_closes()
         finally:
             with br.lock: br.stream_close_scanning = False
-    br.threading.Thread(target=scan, daemon=True).start()
+    tasks.agents.bg_start("yb-bg-stream-close-scan", scan)
 
 
 def pend_resume():
