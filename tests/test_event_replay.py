@@ -71,10 +71,10 @@ class ShapeTest(unittest.TestCase):
 
     def test_sensitive_scanner_reports_real_ids_mail_phone_and_url(self):
         replay = load_app('replay')
-        bad = {'a': 'ou_' + '0123456789abcdef', 'b': 'a@example.com', 'c': '13912345678', 'd': 'https://example.com/x', 'e': 'evt_' + '0123456789abcdef', 'f': '+1 415-555-0132', 'g': '0912345678'}
+        bad = {'a': 'ou_' + '0123456789abcdef', 'b': 'a@example.com', 'c': '13912345678', 'd': 'https://example.com/x', 'e': 'evt_' + '0123456789abcdef', 'f': '+1 415-555-0132', 'g': '0912345678', 'h': 'OU_' + 'ABCDEF0123456789'}
         hits = replay.sensitive_hits(bad)
         self.assertEqual({'id', 'email', 'phone', 'url'}, {x[1] for x in hits})
-        self.assertEqual(7, len(hits))
+        self.assertEqual(8, len(hits))
         self.assertEqual([], replay.sensitive_hits({'a': 'ou_fake_gghij', 'b': 'xxxx', 'message_id': '', 'app': 'main'}))
         self.assertEqual(['id'], [x[1] for x in replay.sensitive_hits({'userid': 'zhangsan'})])
 

@@ -27,7 +27,7 @@ ID_EXACT = {
     "message_id", "messageid", "event_id", "eventid", "parent_id", "parentid", "root_id", "rootid", "thread_id", "threadid",
     "msgid", "token", "secret", "file_key", "filekey", "image_key", "imagekey", "callback_token", "callbacktoken", "tenant_key",
 }
-REAL_ID = re.compile(r"\b(?:ou|oc|om|on|omt|cli|evt)_[0-9a-f]{12,}\b")
+REAL_ID = re.compile(r"\b(?:ou|oc|om|on|omt|cli|evt)_[0-9a-f]{12,}\b", re.I)
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?(?:1[3-9]\d{9}|09\d{8})(?!\d)")
 INTL_PHONE = re.compile(r"(?<!\w)\+\d[\d\s().-]{7,}\d(?!\w)")
