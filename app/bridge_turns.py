@@ -1119,7 +1119,7 @@ def _reason_terms(x):
         w = re.sub(r"ies$", "y", w)
         w = re.sub(r"(ing|ed|es|s)$", "", w)
         return re.sub(r"e$", "", w)
-    return "word", {stem(w) for w in re.findall(r"[A-Za-z]{4,}", x.lower())} - stop
+    return "word", {stem(w) for w in re.findall(r"[A-Za-z]{4,}", x.lower()) if w not in stop}
 
 
 def failure_reason_said(result, err):
