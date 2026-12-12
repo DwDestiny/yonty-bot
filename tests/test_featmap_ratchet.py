@@ -202,6 +202,8 @@ class FeatureMapRatchet(unittest.TestCase):
         self.assertTrue(ops_inventory(), 'app/ops.py 的 OPS 没读出任何 --do 动词')
         self.assertTrue(slash_inventory(), 'help 表、批准命令拼法和实现扫描都没读出任何斜杠命令')
         self.assertIn('/help', slash_inventory())
+        self.assertIn('/allow', slash_inventory())
+        self.assertIn(default_listen_command(), slash_inventory())
         self.assertIn('/tree', slash_inventory())
         self.assertIn('/undo', slash_inventory())
         self.assertNotIn('/webhook', slash_inventory())
