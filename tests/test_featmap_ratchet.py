@@ -189,13 +189,6 @@ OPS_FEATURE_FILES = {
 PLAIN_OPS_FEATURE_FILES = {'schedule': 'schedules.md'}
 PLAIN_OPS_DEFAULT_FILE = 'agent-ops.md'
 
-SLASH_FEATURE_FILES = {
-    '/projects': 'projects.md',
-    '/talk': 'talk.md', '/back': 'talk.md',
-    '/schedules': 'schedules.md', '/schedule': 'schedules.md',
-    '/perms': 'perms.md', '/allow': 'perms.md', '/always': 'perms.md', '/deny': 'perms.md', '/approve': 'perms.md', '/reject': 'perms.md',
-}
-
 # EXTRA_REQUIRED 只登记“命令登记表的 token 收不进去、但主人地图必须单独验”的变体或结果。
 # 它不是第二张命令表：每条都要写清为什么普通 `/命令` 覆盖行挡不住。加普通命令请改 app/slash_registry.py，不要加这里。
 EXTRA_REQUIRED = {
