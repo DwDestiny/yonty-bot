@@ -35,6 +35,14 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
     CFG = json.load(f)
+
+
+def config_section(cfg, key):
+    """一个对象配置节：写 null（或写坏成非对象）按没写算，调用方继续用默认值。"""
+    v = (cfg or {}).get(key)
+    return v if isinstance(v, dict) else {}
+
+
 X = os.path.expanduser
 SLUG = CFG.get("service_name") or "fcb-" + os.path.basename(ROOT)
 OWNER_NAME = CFG.get("owner_name", "主人")
@@ -51,7 +59,7 @@ T = dict({"enabled": True, "root": "~/work/.bot-tasks", "approval_hours": 24, "h
           # 结束任务的原始运行日志 gzip 保留天数；摘要永久留
           "stream_keep_days": 30,
           "cloud": {}},
-         **CFG.get("tasks", {}))
+         **config_section(CFG, "tasks"))
 TASK_ROOT = os.path.join(X(T["root"]), SLUG)
 STORE = os.path.join(ROOT, "state", "tasks")
 WORKDIR = os.path.realpath(X(CFG.get("workdir", "~")))

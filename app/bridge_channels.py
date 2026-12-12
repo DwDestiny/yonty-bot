@@ -18,7 +18,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_note_unavailable", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "ReactCall", "react_bg", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_note_unavailable", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_receive", "feishu_lark_message_event", "feishu_lark_kind_event", "wecom_message_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "ReactCall", "react_bg", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -583,8 +583,8 @@ def feishu_gateway_event(raw):
     if typ == "im.message.receive_v1":
         m, sender = data.get("message") or {}, data.get("sender") or {}
         sid = (sender.get("sender_id") or {}).get("open_id") or sender.get("id") or ""
-        ev = {"channel": br.channels.FEISHU, "feishu_app": app, "message_id": m.get("message_id"), "chat_id": m.get("chat_id"),
-              "chat_type": m.get("chat_type"), "sender_id": sid, "sender_type": sender.get("sender_type") or "user",
+        ev = {"channel": br.channels.FEISHU, "feishu_app": app, "message_id": m.get("message_id") or "", "chat_id": m.get("chat_id") or "",
+              "chat_type": m.get("chat_type") or "", "sender_id": sid, "sender_type": sender.get("sender_type") or "user",
               "content": _content_text(m.get("content")), "message_type": m.get("message_type") or m.get("msg_type"),
               "create_time": str(m.get("create_time") or ""), "thread_id": m.get("thread_id"), "root_id": m.get("root_id"),
               "reply_to": m.get("parent_id") or m.get("reply_to"), "parent_id": m.get("parent_id")}
@@ -668,22 +668,79 @@ def gateway_error_log(raw):
         br.log.warning("%s gateway error%s: %s", br.channels.FEISHU, where, msg)
 
 
+def _entry_exception(what):
+    br.log.exception("bad %s event", what)
+    return {"status": "error", "reason": "exception"}
+
+
+def feishu_gateway_receive(raw):
+    """共享网关一条 type=event 的真实入口：先录形状，再按事件种类分发。返回入口结果，异常只落成 error，不抛给接收线程。"""
+    source = br.channels.event_source(br.channels.FEISHU, "gateway")
+    br.record_channel_event(source, raw)
+    try:
+        kind, ev = br.feishu_gateway_event(raw)
+        if kind == "message": return br.dispatch_event(ev)
+        if kind == "card":
+            br.card_handle(ev); return {"status": "handled", "reason": "card"}
+        if kind == "menu":
+            br.menu_handle(ev); return {"status": "handled", "reason": "menu"}
+        if kind == "recall":
+            br.recall(ev.get("message_id"), ev.get("recall_type")); return {"status": "handled", "reason": "recall"}
+        if kind == "task":
+            if br.FT:
+                br.FT.on_event(ev); return {"status": "handled", "reason": "task"}
+            return {"status": "skipped", "reason": "no-task-sync"}
+        br.log.warning("unknown %s gateway event: %s", br.channels.FEISHU, raw.get("event_type"))
+        return {"status": "skipped", "reason": "unknown-gateway-event"}
+    except Exception:
+        return _entry_exception(source)
+
+
+def feishu_lark_message_event(raw):
+    """lark-cli 的 im.message.receive_v1 一行进服务的真实入口。"""
+    source = br.channels.event_source(br.channels.FEISHU, "message")
+    br.record_channel_event(source, raw)
+    try:
+        return br.dispatch_event(dict(raw, channel=br.channels.FEISHU))
+    except Exception:
+        return _entry_exception(source)
+
+
+def feishu_lark_kind_event(raw, kind):
+    """lark-cli 的卡片、菜单、任务事件入口。kind 只认这三类，别的按明确不收。"""
+    kind = str(kind)
+    known = set(br.channels.get(br.channels.FEISHU).event_sources().values())
+    source = br.channels.event_source(br.channels.FEISHU, kind) if kind in known else ""
+    if source: br.record_channel_event(source, raw)
+    try:
+        if kind == "card": br.card_handle(raw)
+        elif kind == "menu": br.menu_handle(raw)
+        elif kind == "task":
+            if not br.FT: return {"status": "skipped", "reason": "no-task-sync"}
+            br.FT.on_event(raw)
+        else: return {"status": "skipped", "reason": "unknown-lark-event"}
+        return {"status": "handled", "reason": kind}
+    except Exception:
+        return _entry_exception(source or kind)
+
+
+def wecom_message_event(raw):
+    """企微网关一条 message 的真实入口：先按企微形状归一成中立消息，再进统一 dispatch。"""
+    source = br.channels.event_source(br.channels.WECOM, "message")
+    br.record_channel_event(source, raw)
+    try:
+        return br.dispatch_event(br.wecom_event(raw))
+    except Exception:
+        return _entry_exception(source)
+
+
 def feishu_gateway_loop(stopping):
     """共享飞书网关常驻：一个 Node 进程连配置里的全部应用；退出就隔一会儿重启。
     stdout 的到达顺序先放进一个 FIFO，唯一处理线程再逐个分发：/cancel、引用回复和入队前的同步分支也按这个顺序，不每条事件开线程。"""
     events = queue.Queue()
 
     def handle(raw):
-        try:
-            kind, ev = br.feishu_gateway_event(raw)
-            if kind == "message": br.dispatch(ev)
-            elif kind == "card": br.card_handle(ev)
-            elif kind == "menu": br.menu_handle(ev)
-            elif kind == "recall": br.recall(ev.get("message_id"), ev.get("recall_type"))
-            elif kind == "task":
-                if br.FT: br.FT.on_event(ev)
-            else: br.log.warning("unknown %s gateway event: %s", br.channels.FEISHU, raw.get("event_type"))
-        except Exception: br.log.exception("bad %s gateway event: %s", br.channels.FEISHU, json.dumps(raw, ensure_ascii=False)[:300])
+        br.feishu_gateway_receive(raw)
 
     def pump():
         while not stopping.is_set():
@@ -969,8 +1026,7 @@ def wecom_loop(stopping):
                 try: br.wecom_sent(raw)
                 except Exception: br.log.exception("bad gateway sent: %s", line[:300])
             elif raw.get("type") == "message":
-                try: br.dispatch(br.wecom_event(raw))
-                except Exception: br.log.exception("bad gateway event: %s", line[:300])
+                br.wecom_message_event(raw)
         rc = p.wait()
         br.log.warning("gateway exited rc=%s", rc)
         stopping.wait(300 if rc == 3 else 10)
@@ -987,7 +1043,7 @@ def feishu_loop(stopping):
         for line in p.stdout:
             line = line.strip()
             if not line: continue
-            try: br.dispatch(dict(json.loads(line), channel=br.channels.FEISHU))
+            try: br.feishu_lark_message_event(json.loads(line))
             except Exception: br.log.exception("bad event: %s", line[:300])
         rc = p.wait()
         br.log.warning("lark-cli exited rc=%s", rc)
@@ -1177,7 +1233,7 @@ def feishu_task_loop(stopping):
         br.threading.Thread(target=lambda p=p: [br.log.info("[lark-task] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
         for line in p.stdout:
             if not line.strip(): continue
-            try: ft.on_event(json.loads(line))
+            try: br.feishu_lark_kind_event(json.loads(line), "task")
             except Exception: br.log.exception("bad task event: %s", line[:300])
         br.log.warning("task events exited rc=%s", p.wait())
         stopping.wait(120)

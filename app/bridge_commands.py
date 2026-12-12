@@ -329,6 +329,11 @@ def status_text(ev):
     run = [t for t in act if t["status"] == "running"]
     out = [br.need_text(br.need_list(act))]
     if br.FAKE_ON: out.insert(0, tasks.tr("fakeim.status"))
+    if br.event_recording_enabled():
+        rec = br.event_recording_status()
+        write_error, runtime_error, full = rec["write_error"], rec["runtime_error"], rec["full"]
+        key = "status.event_recording_write_error" if write_error else "status.event_recording_runtime_error" if runtime_error else "status.event_recording_full" if full else "status.event_recording"
+        out.append(tasks.tr(key, reason=runtime_error) if runtime_error and not write_error else tasks.tr(key))
     out.append(T('在跑的任务：') + (T('{0} 个', len(run)) if run else T('没有'))); out += ["· " + br.task_line(t) for t in run]
     held = sorted(team.load().get("held") or {})
     if held: out.append(T('停工中：') + ("、" if tasks.LANG == "zh" else ", ").join(held) + T('，{0}/resume{1} 复工', br.BT, br.BT))
@@ -1666,7 +1671,7 @@ def dispatch_one(ev, d, to_owner=None):
                 + (T('独立验收：先由验收角色写测试，负责人不能改\n') if t.get("accept") else "")
                 + T('归到：“{0}”', tasks.thing_label(t.get('thing') or tasks.MAIN_THING)) + (T('（新开的事）') if t.get("thing_new") else T('（已有的事，接着它的负责人干）'))
                 + T('\n任务书：\n{0}', brief))
-        st, pid = br.perm_task_ask(t, name + T('（') + (T('群里') if ev['chat_type'] != 'p2p' else br.CHANNEL_LABEL[ev['channel']] + T('私聊')) + T('）'), snap)   # 4.1：同事请求走权限请求
+        st, pid = br.perm_task_ask(t, name + T('（') + (T('群里') if ev.get('chat_type') != 'p2p' else br.CHANNEL_LABEL[ev['channel']] + T('私聊')) + T('）'), snap)   # 4.1：同事请求走权限请求
         if st == "auto": return (head + T('\n\n{0} 有{1}的“总是允许”，排上了，任务 {2}。', tasks.members.name_of(tasks._me(), t.get('member') or ''), br.owner_as(False), n)).strip()
         return (head + "\n\n" + tasks.tr("task.coworker.pending", owner=br.owner_as(False), pid=pid, ref=n)).strip()
 

@@ -1,7 +1,7 @@
 """渠道层的中立模型、能力表和 Channel 基类。
 
 Input:  实例配置和 bridge 模块（host）；渠道对象用到 host 的名字时现取
-Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问、附件落盘的默认实现；ext 问渠道扩展）、im_cli
+Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问、附件落盘、事件来源和回放角色的默认实现；ext 问渠道扩展）、im_cli
 Pos:    app/channels/ 的地基。模型是字典不是类：字段会进实例状态和测试手拼事件，名字不按实现改。
         发送的路径规则（有原消息回原处、没有往会话发、连会话都没有私聊主人）写在渠道里，上层只问渠道对象。
         起真 IM 命令行（lark-cli、wecom-cli）的只有 im_cli 一处：各渠道模块的 lark_cli、wecom_cli 经它，不在服务里的看门狗用得上
@@ -143,6 +143,29 @@ class Channel:
         msg = dict(raw)
         msg.setdefault("channel", self.name)
         return msg
+
+    @classmethod
+    def event_sources(cls):
+        """这个渠道的事件形状来源名 → 入口种类。来源名是导出文件的稳定协议，由渠道类用 cls.name 拼，核心层不写渠道名。"""
+        return {}
+
+    def event_source(self, kind):
+        """按入口种类取录制/回放用的来源名；这个渠道没有这种入口时抛 KeyError，不悄悄拼一个。"""
+        for source, got in type(self).event_sources().items():
+            if got == kind: return source
+        raise KeyError(kind)
+
+    def replay_entry(self, source):
+        """一个录制来源在回放时进哪个公开入口。不认识的来源返回 None，调用方按 unknown-source 明确跳过。"""
+        return None
+
+    def recording_roles(self, source, raw):
+        """录制时要散列进 roles 的真 ID。默认只有主人；多应用、机器人另有编号的渠道自己改写。"""
+        return {"owner": self.owner_id}
+
+    def replay_role_targets(self, raw):
+        """回放实例里 owner/bot 两个角色现在的真 ID。默认单账号渠道只有主人；机器人另有编号的渠道自己改写。"""
+        return {"owner": self.owner_id, "bot": ""}
 
     def session_key(self, msg):
         kind = "p2p" if msg.get("chat_type") == "p2p" else "grp"

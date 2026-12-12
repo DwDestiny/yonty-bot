@@ -216,6 +216,7 @@
       "max_chars": 20
     }
   },
+  "event_recording": {"enabled": false, "max_bytes": 8388608, "rotate_files": 1},
   "delivery": {
     "max_hops": 3,
     "owner_max_chars": 300,
