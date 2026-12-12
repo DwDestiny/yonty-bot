@@ -34,8 +34,14 @@ def ops_inventory():
     return rows
 
 
+def plain_ops_names():
+    """没有固定 --do 动词表的子命令名：OPS 现算，测试和覆盖行用同一份。"""
+    ops = load_module('featmap_ops', ROOT / 'app' / 'ops.py')
+    return sorted(name for name, spec in ops.OPS.items() if not ops.choices(spec['args'].get('do', {})))
+
+
 def ops_command_inventory():
-    """tasks.py 命令面：有 --do 的按动词一行；没有 --do 的按子命令名一行。OPS 仍是唯一来源。"""
+    """tasks.py 命令面：有 --do 的按动词一行；没有固定 --do 动词表的按子命令名一行。OPS 仍是唯一来源。"""
     ops = load_module('featmap_ops', ROOT / 'app' / 'ops.py')
     rows = []
     for name, spec in ops.OPS.items():
@@ -245,8 +251,7 @@ def coverage_rows():
         if op in OPS_EXEMPT: continue
         target = OPS_FEATURE_FILES.get(op)
         rows.append((f'op:{op}:{verb}', label, target, f'`{label}`'))
-    ops = load_module('featmap_ops', ROOT / 'app' / 'ops.py')
-    for op in sorted(name for name, spec in ops.OPS.items() if 'do' not in spec['args']):
+    for op in plain_ops_names():
         label = f'tasks.py {op}'
         target = PLAIN_OPS_FEATURE_FILES.get(op, PLAIN_OPS_DEFAULT_FILE)
         rows.append((f'plain:{op}', label, target, f'`{label}`'))
@@ -317,8 +322,7 @@ class FeatureMapRatchet(unittest.TestCase):
 
     def test_ops_without_do_join_reconciliation_by_command_name(self):
         """没有 --do 的 tasks.py 子命令也是服务命令面：低成本按子命令名纳入对账，不再靠口头清单。"""
-        ops = load_module('featmap_ops', ROOT / 'app' / 'ops.py')
-        plain = sorted(name for name, spec in ops.OPS.items() if 'do' not in spec['args'])
+        plain = plain_ops_names()
         self.assertEqual(23, len(plain), '无 --do 子命令数量变了：先看该不该进对账，再改这个断言')
         covered = {key.split(':', 1)[1] for key, _label, _target, _marker in coverage_rows() if key.startswith('plain:')}
         self.assertEqual(set(plain), covered, '无 --do 子命令要按命令名进对账；缺：' + ', '.join(sorted(set(plain) - covered)))
