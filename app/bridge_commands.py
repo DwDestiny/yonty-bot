@@ -1464,7 +1464,7 @@ def task_directive(ev, result, errs=None, notes=None):
         e1 = dict(ev, idem=f"{idem}#{d['plan']}/{d['title']}" if d["plan"] and ev.get("proj") else f"{idem}#{i}") if idem and (i or d["plan"]) else ev
         sent = idem and any(x.get("idem") == e1["idem"] for x in tasks.all_tasks())
         bad = "" if sent else br.dispatch_block(ev, d)
-        owner_bad = tasks.tr("dispatch.owner_relay_only") if bad and "handoff --to" in bad else bad
+        owner_bad = tasks.tr("dispatch.owner_relay_only") if bad and not broken and br.is_owner(ev) and not ev.get("proj") else bad   # 这条只在主控越权直接派活时出：按入口条件认，不按文案认
         if bad and errs is not None:
             ctrl_why = T('派活没成：') + bad
             why = br.DualNote(ctrl_why, T('派活没成：') + owner_bad, reason="dispatch_failed") if owner_bad != bad else ctrl_why   # 命令行是写给主控的；给主人看的换主人版
