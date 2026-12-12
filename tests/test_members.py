@@ -2165,3 +2165,26 @@ class AliasEnTest(AliasTest):
 
     def test_owner_slash_command_adds_and_removes_alias(self):
         super().test_owner_slash_command_adds_and_removes_alias()
+
+
+class EmptyNeedRootTest(Base):
+    """en-real 真机问题：派活中途失败（fire 抛错，如档案渲染不出、范围装不下）不该留下 open 的空需求根——
+    根下一件活都没建成，根开着就永远是一件没人干的空任务，负责人还以为这件事有人在跟。"""
+
+    def test_fire_crash_does_not_leave_open_empty_need_root(self):
+        self.add('Max')
+        real_fire = self.M.fire
+        def boom(*a, **kw):
+            raise ValueError('装不下规则文件')
+        self.M.fire = boom
+        try:
+            ev = {'message_id': 'm1', 'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'sender_id': 'u1',
+                  'sender_name': '小王', 'owner': True, 'files': [], 'key': 'p2p:oc_p'}
+            with self.assertRaises(ValueError):
+                self.M.deliver(self.t, 'Max', '把报表做出来', ev)
+        finally:
+            self.M.fire = real_fire
+        roots = [x for x in self.t.all_tasks() if self.t.is_need_root(x)]
+        self.assertTrue(roots, '直达应该建过需求根')
+        for r in roots:
+            self.assertNotEqual('open', r.get('status'), 'fire 抛错、一件活都没建成，空需求根不该留在 open：' + str(r.get('id')))

@@ -2930,7 +2930,13 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text, **({"attachments": keep} if keep else {})}   # 附件记在根下的工作节点上：需求根不进运行队列，不干活
     if root: extra["tree"] = {"parent": root["id"]}
     if not work_title: extra["untitled"] = True   # 直达建根时根下的第一轮也没有派活方标题；登记在 deliver 这一入口
-    t = fire(tk, m, work_title, body, origin, extra=extra, untitled=True) if not work_title else fire(tk, m, work_title, body, origin, extra=extra)
+    try:
+        t = fire(tk, m, work_title, body, origin, extra=extra, untitled=True) if not work_title else fire(tk, m, work_title, body, origin, extra=extra)
+    except Exception:   # 建活中途抛错（档案渲染不出、范围装不下等）：刚建的空需求根不能留在 open——它底下一件活都没有，开着就是永远没人跟的空任务（en-real 真机撞过）
+        if root and root.get("status") == "open" and not [x for x in tk.all_tasks() if (x.get("tree") or {}).get("root") == root["id"] and x["id"] != root["id"]]:
+            try: tk.update(root["id"], status="closed")
+            except Exception: pass
+        raise
     if not t:
         if root and root.get("status") == "open": tk.update(root["id"], status="closed")
         why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or T('项目现在不能开工')
