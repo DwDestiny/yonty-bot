@@ -3746,8 +3746,13 @@ def canon_thing(v):
 
 
 def thing_label(thing):
-    """事名给人看：默认事（主线）按实例语言译，用户起的事名原样（人起的名字不翻）。"""
-    return _T('主线') if thing in (MAIN_THING, LEGACY_MAIN_THING_EN) else thing
+    """事名给人看：默认事（主线）按实例语言译，用户起的事名原样（人起的名字不翻）。
+    成员名下的事存的是“成员-键”（键不随改名变），给人看换成成员现在的名字：主人改过名后，列表里不再露出旧名。"""
+    if thing in (MAIN_THING, LEGACY_MAIN_THING_EN): return _T('主线')
+    if isinstance(thing, str) and thing.startswith(members.MEMBER_THING_PREFIX):
+        m = members.get(_me(), thing[len(members.MEMBER_THING_PREFIX):])
+        if m: return members.MEMBER_THING_PREFIX + members.display(m)
+    return thing
 
 
 RECORD_KEYS = {"现状": "now", "待办": "todo", "决定": "decisions", "约定": "conventions"}
