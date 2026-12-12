@@ -44,8 +44,8 @@ class TextTest(unittest.TestCase):
     def test_tr_renders_both_languages(self):
         kw = dict(who='主控', agent='claude', model='opus', effort='')
         self.assertEqual(self.m.tr('zh', 'model.changed', **kw), '主控换成 claude · opus，下一轮生效。')
-        self.assertEqual(self.m.tr('en', 'model.changed', **dict(kw, who='controller')),
-                         'controller now uses claude · opus; it takes effect on the next turn.')
+        self.assertEqual(self.m.tr('en', 'model.changed', **dict(kw, who='coordinator')),
+                         'coordinator now uses claude · opus; it takes effect on the next turn.')
 
     def test_missing_key_language_and_param_are_errors(self):
         for call, word in ((lambda: self.m.tr('zh', 'model.missing'), '文案键'),
@@ -66,7 +66,7 @@ class TextTest(unittest.TestCase):
         with self.assertRaises(KeyError): self.m.canon('no-such-ns', 'ctrl')
 
     def test_label_uses_current_language_and_errors_on_bad_ids(self):
-        self.assertEqual((self.m.label('layer', 'ctrl', 'zh'), self.m.label('layer', 'ctrl', 'en')), ('主控', 'controller'))
+        self.assertEqual((self.m.label('layer', 'ctrl', 'zh'), self.m.label('layer', 'ctrl', 'en')), ('主控', 'coordinator'))   # 术语统一（5.8.0 english-e）：controller 旧词在别名表里照样认，见上面 canon 一行
         self.assertEqual((self.m.label('reset', 'reset', 'zh'), self.m.label('reset', 'reset', 'en')), ('默认', 'default'))
         for args in (('layer', 'missing', 'zh'), ('layer', 'ctrl', 'fr')):
             with self.subTest(args):
@@ -90,7 +90,7 @@ print(lang)
 print(i18n.tr(lang, "model.changed", who=who, agent="claude", model="opus", effort=""))'''
         r = subprocess.run([sys.executable, '-c', code], cwd=str(e.inst), env=e.clean_env(), capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ['en', 'controller now uses claude · opus; it takes effect on the next turn.'])
+        self.assertEqual(r.stdout.splitlines(), ['en', 'coordinator now uses claude · opus; it takes effect on the next turn.'])
         self.assertTrue((e.inst / 'i18n.py').exists(), 'scaffold 没把 i18n.py 放进实例')
         deny = json.loads((e.inst / 'claude-settings.json').read_text(encoding='utf-8'))['permissions']['deny']
         self.assertIn(f'Edit(/{e.inst}/i18n.py)', deny)

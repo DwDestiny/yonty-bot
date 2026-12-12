@@ -6,7 +6,21 @@ Output: request() 给箱里用：写一行，等服务的回执（outbox.ack.jso
         tail()、acked()、ack() 给服务用：按字节偏移读新行（偏移存在箱里写不到的 outbox.off），不截断、不加锁，箱里卡不住服务
 Pos:    tasks.py（命令行、outbox_drain）和 devices.py（设备租约）按文件路径加载。归属只看是哪个任务的发件箱，不信行里的字段
 """
-import json, os, re, time, uuid
+import importlib.util, json, os, re, time, uuid
+
+
+def _i18n():
+    """同目录的 i18n.py 按路径加载（本模块按文件路径加载，不能假定 tasks 已放进 sys.modules）。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+    spec = importlib.util.spec_from_file_location("yb_outbox_i18n_" + str(abs(hash(path))), path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+def _tr(key, **kw):
+    m = _i18n()
+    try: lang = m.language()
+    except (OSError, ValueError): lang = "zh"   # 沙箱里读不到实例配置时退回中文，不许崩
+    return m.tr(lang, key, **kw)
 
 LINE_MAX, READ_MAX = 64 * 1024, 512 * 1024   # 一行、一拍最多读多少
 
@@ -79,14 +93,14 @@ def tail(path, off):
 
 def parse(line):
     """一行请求。坏 JSON、不是对象、字段类型不对，抛 ValueError。"""
-    if line is None: raise ValueError("一行太长")
+    if line is None: raise ValueError(_tr("outbox.parse.line_too_long"))
     try: r = json.loads(line.decode("utf-8"))
-    except (ValueError, RecursionError): raise ValueError("不是 JSON")
-    if not isinstance(r, dict): raise ValueError("不是对象")
+    except (ValueError, RecursionError): raise ValueError(_tr("outbox.parse.not_json"))
+    if not isinstance(r, dict): raise ValueError(_tr("outbox.parse.not_object"))
     for k in ("op", "to", "kind", "text", "name", "device", "rid", "undo"):
-        if k in r and not isinstance(r[k], str): raise ValueError(f"{k} 要是文字")
-    if r.get("rid") and not re.fullmatch(r"[0-9a-f]{32}", r["rid"]): raise ValueError("rid 不对")
-    if r.get("reply") not in (None, True, False): raise ValueError("reply 要是真假")
-    if "params" in r and not (isinstance(r["params"], dict) and all(isinstance(x, str) for kv in r["params"].items() for x in kv)): raise ValueError("params 要是文字对文字")
-    if "n" in r and not (isinstance(r["n"], int) and not isinstance(r["n"], bool)): raise ValueError("n 要是整数")
+        if k in r and not isinstance(r[k], str): raise ValueError(_tr("outbox.parse.field_string", field=k))
+    if r.get("rid") and not re.fullmatch(r"[0-9a-f]{32}", r["rid"]): raise ValueError(_tr("outbox.parse.rid_bad"))
+    if r.get("reply") not in (None, True, False): raise ValueError(_tr("outbox.parse.reply_bool"))
+    if "params" in r and not (isinstance(r["params"], dict) and all(isinstance(x, str) for kv in r["params"].items() for x in kv)): raise ValueError(_tr("outbox.parse.params_strmap"))
+    if "n" in r and not (isinstance(r["n"], int) and not isinstance(r["n"], bool)): raise ValueError(_tr("outbox.parse.n_int"))
     return r

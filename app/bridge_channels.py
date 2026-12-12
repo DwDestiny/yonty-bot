@@ -6,6 +6,14 @@ Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全�
         回复、往会话发、私聊主人的做法在 app/channels/ 的渠道对象里；这里的 reply、wecom_reply 只是一行转发，
         lark、_lark_post、wecom_send、react、unreact 是两个渠道对象调的传输（起子进程和自己起锁的只有这里）
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -1051,16 +1059,16 @@ def ftask_meta(ts, sub=False):
     t0, mins_ = ts[0], int(((end or time.time()) - start) / 60) if start else 0
     plan = team.plan_of(t0.get("project"), t0["plan"]) if t0.get("plan") else None
     who = list(dict.fromkeys(tasks.members.name_of(tasks._me(), t["member"]) for t in ts if t.get("member")))   # 任务记的是成员的键，这里要名字
-    lines = [f"项目：{t0.get('project')}" + (f"　方案：{t0['plan']}" if t0.get("plan") else "") + (f"　成员：{'、'.join(who)}" if who else ""), f"派活人：{t0['requester'].get('name')}",
-             f"时间（{tasks.tz.label(br.CFG, tasks.LANG)}）：" + (f"{br.cst(start)} 开始" if start else "还没开工") + (f"，{br.cst(end)} 结束，共 {mins_} 分钟" if end else "，还在进行" if start else ""),
-             f"模型：{'、'.join(models)}", f"花费：{cost:.2f} 美元当量", f"仓库：{os.path.basename(t0.get('repo') or '')}　目标分支：{t0.get('target') or (t0.get('base') or '').split('/', 1)[-1] or '默认'}"]
-    if mrs: lines.append("合并请求：" + " ".join(mrs[:5]))
-    lines += ["", "任务："] + [f"{tasks.ref(t)} {tasks.LABEL.get(t['status'], t['status'])}　{t['title']}　{br.cst(s)}" + (f"–{br.cst(e)}" if e else "") + (f"　{t['branch']}" if t.get("branch") else "") for t, (s, e) in zip(ts, spans)]
+    lines = [T('项目：{0}', t0.get('project')) + (T('\u3000方案：{0}', t0['plan']) if t0.get("plan") else "") + (T('\u3000成员：{0}', T('、').join(who)) if who else ""), T('派活人：{0}', t0['requester'].get('name')),
+             T('时间（{0}）：', tasks.tz.label(br.CFG, tasks.LANG)) + (T('{0} 开始', br.cst(start)) if start else T('还没开工')) + (T('，{0} 结束，共 {1} 分钟', br.cst(end), mins_) if end else T('，还在进行') if start else ""),
+             T('模型：{0}', T('、').join(models)), T('花费：{0} 美元当量', f"{cost:.2f}"), T('仓库：{0}\u3000目标分支：{1}', os.path.basename(t0.get('repo') or ''), t0.get('target') or (t0.get('base') or '').split('/', 1)[-1] or '默认')]
+    if mrs: lines.append(T('合并请求：') + " ".join(mrs[:5]))
+    lines += ["", T('任务：')] + [f"{tasks.ref(t)} {tasks.LABEL.get(t['status'], t['status'])}　{t['title']}　{br.cst(s)}" + (f"–{br.cst(e)}" if e else "") + (f"　{t['branch']}" if t.get("branch") else "") for t, (s, e) in zip(ts, spans)]
     body = (not sub and (plan or {}).get("text")) or t0.get("brief") or ""
     desc = "\n".join(lines) + ("\n\n" + br.short(body, 1200) if body else "")
     return {"start": start, "end": end, "desc": tasks.gate.SECRET_RE.sub(r"\1***", desc),
-            "custom": {"项目": t0.get("project") or "", "模型": "、".join(models), "花费（美元当量）": float(cost), "用时（分钟）": float(mins_), "任务数": f"{sum(t['status'] == 'done' for t in ts)}/{len(ts)}", "合并请求": " ".join(mrs[:5]),
-                       "成员": "、".join(dict.fromkeys(tasks.members.name_of(tasks._me(), t["member"]) for t in ts if t.get("member")))}}
+            "custom": {"项目": t0.get("project") or "", "模型": T('、').join(models), "花费（美元当量）": float(cost), "用时（分钟）": float(mins_), "任务数": f"{sum(t['status'] == 'done' for t in ts)}/{len(ts)}", "合并请求": " ".join(mrs[:5]),
+                       "成员": T('、').join(dict.fromkeys(tasks.members.name_of(tasks._me(), t["member"]) for t in ts if t.get("member")))}}
 
 
 def ftask_plan(ts):
@@ -1072,12 +1080,12 @@ def ftask_plan(ts):
     cut = team.dropped(t0.get("project"), t0["plan"])
     if cut: items = [i for i in items if i in by]
     def state(t):
-        if not t: return "未派"
+        if not t: return T('未派')
         s = t["status"]
-        if cut and s in ("failed", "lost"): return "不做了"
+        if cut and s in ("failed", "lost"): return T('不做了')
         if t.get("held") and s in tasks.ACTIVE: return "停工"
-        if s == "done": return "完成" if tasks.accepted(t) else "待验收"
-        return {"running": "进行中", "waiting": "等答复", "approved": "排队", "pending": "排队", "failed": "没做成", "lost": "没做成"}.get(s, "已取消")
+        if s == "done": return "完成" if tasks.accepted(t) else T('待验收')
+        return {"running": T('进行中'), "waiting": T('等答复'), "approved": T('排队'), "pending": T('排队'), "failed": "没做成", "lost": "没做成"}.get(s, T('已取消'))
     return [(i, state(by.get(i)), tasks.ref(by[i]) if i in by else "", by.get(i)) for i in items + [k for k in by if k not in items]]
 
 
@@ -1102,17 +1110,17 @@ def board_rows():
         if hit and hit[0] == key and not live:
             rows[t["id"]] = out[t["id"]] = hit[1]; continue
         s, e = br.ftask_span(t)
-        st = "停工" if t.get("held") and live else {"done": "完成", "running": "进行中", "waiting": "等你答复", "cancelled": "已取消", "rejected": "已取消", "expired": "已取消", "failed": "没做成", "lost": "没做成"}.get(t["status"], "排队")
+        st = "停工" if t.get("held") and live else {"done": "完成", "running": T('进行中'), "waiting": T('等你答复'), "cancelled": T('已取消'), "rejected": T('已取消'), "expired": T('已取消'), "failed": "没做成", "lost": "没做成"}.get(t["status"], T('排队'))
         stamp = lambda x: tasks.tz.strftime("%Y-%m-%d %H:%M", br.CFG, x) if x else None
         mrs = list(dict.fromkeys(u for x in tasks.events(t["id"]) if x["kind"] == "done" for u in br.MR_URL.findall(x["text"])))
-        row = {"任务ID": t["id"], "任务": tasks.gate.SECRET_RE.sub(r"\1***", f"{tasks.ref(t)} {t['title']}")[:200], "项目": t.get("project") or "（无）", "状态": [st],
-               "模型": t.get("model") or "默认", "角色": t.get("role") or "（无）", "方案": t.get("plan") or "", "开始": stamp(s), "结束": stamp(e),
+        row = {"任务ID": t["id"], "任务": tasks.gate.SECRET_RE.sub(r"\1***", f"{tasks.ref(t)} {t['title']}")[:200], "项目": t.get("project") or T('（无）'), "状态": [st],
+               "模型": t.get("model") or "默认", "角色": t.get("role") or T('（无）'), "方案": t.get("plan") or "", "开始": stamp(s), "结束": stamp(e),
                "完成日": tasks.tz.strftime("%m-%d", br.CFG, e) if e and st == "完成" else "",
                "花费（美元当量）": round(t.get("cost") or 0, 2), "用时（分钟）": int((e - s) / 60) if e and s else None, "合并请求": " ".join(mrs[:5])}
         if ((br.CFG.get("feishu_tasks") or {}).get("board") or {}).get("retro"):
             f = retro.facts(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), "" if live else os.path.join(tasks.tdir(t["id"]), "stream.log"), br.BOARD.labels)
             row.update({"思考": t.get("effort") or "默认", "轮数": f["rounds"], "返工轮数": f["redo"], "验证没过": f["verify_fails"], "提问次数": f["questions"], "执行分钟": f["run_min"],
-                        "返工原因": "、".join(f["causes"]), "一次过": ("是" if f["clean"] else "否") if st in ("完成", "没做成") else ""})
+                        "返工原因": T('、').join(f["causes"]), "一次过": ("是" if f["clean"] else "否") if st in ("完成", "没做成") else ""})
         br.BOARD.cache[t["id"]] = (key, row); rows[t["id"]] = out[t["id"]] = row
     return out   # Board.tick 只核这一拍给的行；终态行没变时不参与每轮 diff
 

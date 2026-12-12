@@ -1,0 +1,74 @@
+{
+ "devices.owner_only_task": {
+  "zh": "设备只给主人发消息触发的会话和主人派的任务用；同事派的活不能用设备。",
+  "en": "Devices are only for sessions triggered by the owner's messages and tasks dispatched by the owner; work dispatched by teammates cannot use devices."
+ },
+ "devices.owner_chat_label": {
+  "zh": "主人私聊里的聊天会话",
+  "en": "chat session in the owner's DM"
+ },
+ "devices.owner_only_chat": {
+  "zh": "设备只给主人私聊里的聊天会话和主人派的任务用。这件事请对方找主人。",
+  "en": "Devices are only for chat sessions in the owner's DM and tasks dispatched by the owner. Please ask the owner about this."
+ },
+ "devices.cmd_too_long": {
+  "zh": "命令太长（{n} 个字符，上限 {max}），设备钩子查不过来，按拦处理。写文件用 Write，命令拆短了再跑。",
+  "en": "Command too long ({n} characters, limit {max}); the device guard cannot inspect it, so it is blocked. Use Write for files, or split the command into shorter ones."
+ },
+ "devices.redline_indirect": {
+  "zh": "红线：命令里有 claude，又用变量或命令替换间接调用别的命令，分不清是不是在设备上跑，按红线拦下。要用设备就直接写设备命令，被拦了不要绕路。",
+  "en": "Red line: the command mentions claude and also invokes other commands indirectly through variables or command substitution, so the guard cannot tell whether it runs on a device; blocked as a red-line violation. To use a device, write the device command directly; do not work around a block."
+ },
+ "devices.redline_claude": {
+  "zh": "红线：任何设备上都不运行 claude、不打开或登录 claude.ai（{name}）。Claude 的登录态只在运行机上，主人来源也一样，被拦了不要绕路。",
+  "en": "Red line: never run claude, open, or log into claude.ai on any device ({name}). Claude login state lives only on the host machine, and so does the owner identity; do not work around a block."
+ },
+ "devices.redline_dynamic": {
+  "zh": "红线：设备命令里有算不出结果的变量或命令替换（{name}），分不清最终在设备上跑的是什么。把值直接写出来，或在同一条命令里用 X=值 赋好再用，被拦了不要绕路。",
+  "en": "Red line: the device command contains variables or command substitution whose result cannot be determined ({name}), so the guard cannot tell what would finally run on the device. Write the values literally, or assign them with X=value in the same command; do not work around a block."
+ },
+ "devices.lease_write_failed": {
+  "zh": "{name} 的租约请求写不进发件箱：{err}",
+  "en": "the lease request for {name} could not be written to the outbox: {err}"
+ },
+ "devices.lease_no_ack": {
+  "zh": "{name} 的租约请求还没等到服务的回执，先不放行；先做别的，过一会儿再试。",
+  "en": "the lease request for {name} has no reply from the service yet, so it is not allowed for now; do something else and retry in a while."
+ },
+ "devices.lease_denied": {
+  "zh": "没拿到租约",
+  "en": "lease not granted"
+ },
+ "devices.no_such": {
+  "zh": "没有设备 {name}",
+  "en": "no device named {name}"
+ },
+ "devices.out_of_scope": {
+  "zh": "{name} 不在这个定时任务的权限范围里。",
+  "en": "{name} is not within this scheduled task's permission scope."
+ },
+ "devices.busy_queue": {
+  "zh": "{name} 被 {label} 占着，你排第 {n}。",
+  "en": "{name} is held by {label}; you are number {n} in line."
+ },
+ "devices.busy_chat": {
+  "zh": "这台设备现在不能用，换个时间或派成任务。",
+  "en": "This device is unavailable right now; try later or dispatch a task instead."
+ },
+ "devices.busy_task": {
+  "zh": "先做别的；空出来会往你的收件箱留言。要等就结束这一轮说明在等设备。",
+  "en": "Do something else first; a message will be left in your inbox when it is free. If you must wait, end this turn saying you are waiting for the device."
+ },
+ "devices.chat_cap": {
+  "zh": "聊天里一轮最多用设备 {calls} 次、{mins} 分钟。剩下的派成任务（tasks.py dispatch），任务能独占设备、等人时不占资源。",
+  "en": "A chat turn may use a device at most {calls} times and {mins} minutes. Dispatch the rest as a task (tasks.py dispatch); a task can hold the device exclusively and does not consume resources while waiting for people."
+ },
+ "devices.redline_mcp": {
+  "zh": "红线：任何设备上都不运行 claude、不打开或登录 claude.ai（{name} 的 MCP）。被拦了不要绕路。",
+  "en": "Red line: never run claude, open, or log into claude.ai on any device (the MCP of {name}). Do not work around a block."
+ },
+ "devices.free_notice": {
+  "zh": "设备 {name} 空了，要用就接着用。",
+  "en": "Device {name} is free now; feel free to use it."
+ }
+}

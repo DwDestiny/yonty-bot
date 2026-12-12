@@ -34,6 +34,7 @@ REGISTRY = {
     ('app/scheduler.py', 'can_ctl', 'read', 'key'): 1,   # 同 actor_of
     ('app/scheduler.py', 'fire', 'read', 'channel'): 1,   # 请求者指纹按原始记录的渠道词；模块级函数没有 tk
     ('app/bridge_watch.py', 'origin_gone', 'read', 'channel'): 1,   # 投递去处的旧规矩按原始渠道词认：没写渠道的老记录不能被补齐成飞书后改投
+    ('app/i18n.py', '<module>', 'write', 'dict 字面量含 chat_type'): 1,   # 不是任务来源：协议词表的命名空间键（chat_type 词表：私聊/direct message 的中英写法归一），词表本身不落盘进 origin
 }
 
 FIELDS = {'chat_id', 'chat_type', 'message_id', 'channel', 'key'}

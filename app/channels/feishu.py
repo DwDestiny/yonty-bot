@@ -11,6 +11,14 @@ Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、sh
         调用处给了前文里的被引用消息就用它，没给（成员直达这几条路）自己 mget 一次，只追这一层。被引用的有上限（QUOTED_MAX、ATTACH_MB），超了、没下到的写进 file_notes
 """
 
+import importlib.util, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
+
 import copy
 import json
 import os
@@ -23,9 +31,9 @@ from .base import Caps, Channel, question_text, im_cli
 
 # “更多”卡片的按钮：只放不带参数、可撤回的命令；带参数的和不可逆的不做按钮。
 # 白名单写死在代码里，按钮回调只认这里有的命令，不信按钮值。按钮名最长 6 个汉字。
-MENU_GROUPS = (("看事情", {"/todo": "待办", "/tasks": "任务", "/schedules": "定时任务", "/status": "状态"}),
-               ("看人和项目", {"/members": "成员", "/projects": "项目", "/team": "团队"}),
-               ("其他", {"/perms": "权限请求", "/usage": "额度", "/model": "模型", "/agents": "程序版本", "/help": "全部命令"}))
+MENU_GROUPS = ((T('看事情'), {"/todo": "待办", "/tasks": "任务", "/schedules": T('定时任务'), "/status": "状态"}),
+               (T('看人和项目'), {"/members": "成员", "/projects": "项目", "/team": T('团队')}),
+               (T('其他'), {"/perms": T('权限请求'), "/usage": T('额度'), "/model": "模型", "/agents": T('程序版本'), "/help": T('全部命令')}))
 MENU = {k: v for _, g in MENU_GROUPS for k, v in g.items()}
 MENU_OTHERS = ("/tasks", "/help")   # 不是主人看到的
 MENU_KEYS = ("members", "projects", "todo", "tasks", "more")
@@ -407,7 +415,7 @@ class FeishuChannel(Channel):
         return dict({"tag": "markdown", "content": text}, **({"text_size": "notation"} if small else {}))
 
     def _clip(self, text, n=TEXT_MAX):
-        return text if len(text) <= n else text[:n] + "\n……（太长了，用文字命令看全部）"
+        return text if len(text) <= n else text[:n] + T('\n……（太长了，用文字命令看全部）')
 
     def _processing_card(self, card):
         """同步应答里的“处理中”卡片：内容和原件一样，只把所有按钮禁用并标明处理中；不预先写成批准或拒绝。"""
@@ -558,10 +566,10 @@ class FeishuChannel(Channel):
                     for r in rows if r["button"]]
         if kind == "members":
             rows = self.host.members_facts() if rows is None else rows
-            return [{"label": "对话", "kind": "primary", "value": {"talk": f["name"]}} for f in rows]
+            return [{"label": T('对话'), "kind": "primary", "value": {"talk": f["name"]}} for f in rows]
         if kind == "projects":
             rows = self.host.projects_facts() if rows is None else rows
-            return [{"label": "找负责人", "kind": "default", "value": {"talk": p["lead_name"]}}
+            return [{"label": T('找负责人'), "kind": "default", "value": {"talk": p["lead_name"]}}
                     for p in rows if p["lead_name"]]
         return []
 
@@ -572,8 +580,8 @@ class FeishuChannel(Channel):
             btns = [self.card_btn(v, {"cmd": k}) for k, v in g.items() if owner or k in MENU_OTHERS]
             if btns: els += [{"tag": "markdown", "content": f"**{name}**"}] + self.btn_rows(btns)
         return {"schema": "2.0", "config": {"update_multi": True},
-                "header": {"title": {"tag": "plain_text", "content": "常用命令"}, "template": "blue"},
-                "body": {"elements": els + [{"tag": "markdown", "content": "也可以直接打字发命令，/help 看全部。", "text_size": "notation"}]}}
+                "header": {"title": {"tag": "plain_text", "content": T('常用命令')}, "template": "blue"},
+                "body": {"elements": els + [{"tag": "markdown", "content": T('也可以直接打字发命令，/help 看全部。'), "text_size": "notation"}]}}
 
     def agents_view_card(self, rows=None):
         """“Agent 程序”卡片：有新版、能更新的那家下面带一个“更新”按钮。没有哪家能更新就返回 None。rows 是调用处已经取好的程序清单。"""
@@ -587,8 +595,8 @@ class FeishuChannel(Channel):
                 o = opts[r["name"]]
                 els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
         return {"schema": "2.0", "config": {"update_multi": True},
-                "header": {"title": {"tag": "plain_text", "content": "Agent 程序有新版"}, "template": "blue"},
-                "body": {"elements": els + [{"tag": "markdown", "content": "点“更新”就装，装完自动自检；也可以发 /agents update 名字。", "text_size": "notation"}]}}
+                "header": {"title": {"tag": "plain_text", "content": T('Agent 程序有新版')}, "template": "blue"},
+                "body": {"elements": els + [{"tag": "markdown", "content": T('点“更新”就装，装完自动自检；也可以发 /agents update 名字。'), "text_size": "notation"}]}}
 
     def members_card(self, fs=None):
         """成员卡片：按项目分组，每人一块和一个“对话”按钮。没有成员、超过上限或卡片太大返回 None。fs 是调用处已经取好的名单。"""
@@ -597,15 +605,15 @@ class FeishuChannel(Channel):
         els, proj, full = [], None, len(fs) <= ROSTER_FULL
         opts = {o["value"]["talk"]: o for o in self.question_options("members", {"rows": fs})}
         for f in fs:
-            if f["project"] != proj: proj = f["project"]; els.append(self._md(f"**项目 {proj or '（没挂项目）'}**"))
+            if f["project"] != proj: proj = f["project"]; els.append(self._md(T('**项目 {0}**', proj or T('（没挂项目）'))))
             head = f"**{f['name']}**" + (f"「{f['title']}」" if f["title"] else "")
             hint = (f["hint_card"] or "") if full and f.get("hint_card") else ("\n" + f["hint_card"].strip() if f.get("hint_card") else "")
             bot = ("\n" + self.host.tasks.tr("members.bot_line" if f.get("feishu_app_available") else "members.bot_line_unavailable", app=f["feishu_app"])) if f.get("feishu_app") and full else ""
-            els.append(self._md(head + (f"\n{f['intro']}\n{f['scope']}\n现在：{f['now']}" if full else f" · {f['now']}") + bot + (("\n" if full else " · ") + "目标待补" if f["goal_todo"] else "") + hint))
+            els.append(self._md(head + (T('\n{0}\n{1}\n现在：{2}', f['intro'], f['scope'], f['now']) if full else f" · {f['now']}") + bot + (("\n" if full else " · ") + T('目标待补') if f["goal_todo"] else "") + hint))
             o = opts[f["name"]]
             els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
         els.append(self._md(self.host.tasks.tr("menu.members_footer") + ("" if full else self.host.tasks.tr("menu.members_full")), True))
-        return self._fits(self._frame(f"成员（{len(fs)}）", els))
+        return self._fits(self._frame(T('成员（{0}）', len(fs)), els))
 
     def projects_card(self, ps=None):
         """项目卡片：每个项目的主负责人、成员数、在跑几个；有主负责人的带“找负责人”按钮。ps 是调用处已经取好的项目清单。"""
@@ -614,16 +622,16 @@ class FeishuChannel(Channel):
         els = []
         opts = {o["value"]["talk"]: o for o in self.question_options("projects", {"rows": ps})}
         for p in ps:
-            els.append(self._md(f"**{p['name']}**\n" + (f"主负责人：{p['lead_name']}" if p["lead_name"] else "还没有主负责人") + f"；成员 {p['member_count']} 个；在跑 {p['running']} 个"))
+            els.append(self._md(f"**{p['name']}**\n" + (T('主负责人：{0}', p['lead_name']) if p["lead_name"] else T('还没有主负责人')) + T('；成员 {0} 个；在跑 {1} 个', p['member_count'], p['running'])))
             if p["lead_name"]:
                 o = opts[p["lead_name"]]
                 els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
-        return self._fits(self._frame(f"项目（{len(ps)}）", els))
+        return self._fits(self._frame(T('项目（{0}）', len(ps)), els))
 
     def todo_card(self):
         """等我处理的事，带 /perms、/tasks 两个跳转按钮。"""
         need = self.host.need_list()
-        return self._frame(f"待办（{len(need)}）" if need else "待办", [self._md(self._clip(self.host.need_text(need)))] + self.btn_rows([self.card_btn("权限请求", {"cmd": "/perms"}), self.card_btn("任务", {"cmd": "/tasks"})]),
+        return self._frame(T('待办（{0}）', len(need)) if need else "待办", [self._md(self._clip(self.host.need_text(need)))] + self.btn_rows([self.card_btn(T('权限请求'), {"cmd": "/perms"}), self.card_btn("任务", {"cmd": "/tasks"})]),
                            "orange" if need else "green")
 
     def menu_tasks(self, who, app=""):
@@ -633,18 +641,18 @@ class FeishuChannel(Channel):
 
     def tasks_card(self, who, app=""):
         owner = bool(who) and who == self.owner_id_for_app(app)
-        btns = ([self.card_btn("待办", {"cmd": "/todo"}), self.card_btn("定时任务", {"cmd": "/schedules"})] if owner else []) + [self.card_btn("全部命令", {"cmd": "/help"})]
+        btns = ([self.card_btn("待办", {"cmd": "/todo"}), self.card_btn(T('定时任务'), {"cmd": "/schedules"})] if owner else []) + [self.card_btn(T('全部命令'), {"cmd": "/help"})]
         return self._frame("任务", [self._md(self._clip(self.host.tasks_text(self.menu_tasks(who, app))))] + self.btn_rows(btns))
 
     def talk_card(self, name, until=None, title=""):
         """点了“对话”以后的确认卡片：对话对象、几点前不说话就过期、“回到主控”按钮。"""
         t = f"{name}" + (f"（{title}）" if title else "")
         tail = self.host.tasks.tr("menu.talk_until", until=self.host.tasks.present.fmt_time(until, self.host.tasks.LANG, cfg=self.host.tasks.CFG)) if until else ""
-        return self._frame("对话中", [self._md(self.host.tasks.tr("menu.talk_card", name=t, until=tail))]
-                           + self.btn_rows([self.card_btn("回到主控", {"back": 1}, "primary")]), "green")
+        return self._frame(T('对话中'), [self._md(self.host.tasks.tr("menu.talk_card", name=t, until=tail))]
+                           + self.btn_rows([self.card_btn(T('回到主控'), {"back": 1}, "primary")]), "green")
 
     def talk_done_card(self, line):
-        return self._frame("对话中", [self._md(line)], "grey")
+        return self._frame(T('对话中'), [self._md(line)], "grey")
 
     def _say_chat(self, chat, text):
         return self.host._lark_post(["im", "+messages-send", "--as", "bot", "--chat-id", chat, "--markdown", "-"], text)
@@ -687,9 +695,9 @@ class FeishuChannel(Channel):
             return
         name = str(v.get("talk") or "")
         err = self.host.talk_set(key, name)
-        if err: self._say_chat(chat, f"没设成：{err}。"); return
+        if err: self._say_chat(chat, T('没设成：{0}。', err)); return
         who = self.host.talk_get(key)
-        self.host.tasks.decide("对话中", member=who, why="卡片按钮")
+        self.host.tasks.decide(T('对话中'), member=who, why=T('卡片按钮'))
         m = self.host.tasks.members.get(self.host.tasks._me(), who) or {}
         if self.cards_on() and self.card_send(self.talk_card(name, self.host.talk_until(key), m.get("title") or ""), chat_id=chat): return
         self._say_chat(chat, self.host.tasks.tr("talk.enter", name=name))

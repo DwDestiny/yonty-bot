@@ -4,6 +4,14 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, random, re, subprocess, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
@@ -44,18 +52,18 @@ def ambient_cmd(chat_id, cmd):
     if cmd in (c, c + " status"):
         if not br.ambient_agent().get("ok"):
             return tasks.tr("ambient.no_structured")
-        return ("这个群我在旁听，没 @ 我也会看，觉得该接话才接。" if chat_id in chats else "这个群没开旁听，只有 @ 我才说话。") + \
-               (f"\n开关：@我 {br.BT}{c} on{br.BT} / {br.BT}{c} off{br.BT}" if cmd == c else "")
+        return (T('这个群我在旁听，没 @ 我也会看，觉得该接话才接。') if chat_id in chats else T('这个群没开旁听，只有 @ 我才说话。')) + \
+               (T('\n开关：@我 {0}{1} on{2} / {3}{4} off{5}', br.BT, c, br.BT, br.BT, c, br.BT) if cmd == c else "")
     turn_on = cmd == c + " on"
     if turn_on and not br.ambient_agent().get("ok"):
         return tasks.tr("ambient.no_structured")
     if turn_on:
         chats[chat_id] = {"since": tasks.tzfmt("%Y-%m-%d %H:%M")}
         br.ambient_init(chat_id)
-        msg = f"收到，这个群我开始旁听了。不 @ 我也看，有梗接梗，跟{br.OWNER_NAME}或者我有关的会搭话，其余时候不出声。关掉：@我 {br.BT}{c} off{br.BT}"
+        msg = T('收到，这个群我开始旁听了。不 @ 我也看，有梗接梗，跟{0}或者我有关的会搭话，其余时候不出声。关掉：@我 {1}{2} off{3}', br.OWNER_NAME, br.BT, c, br.BT)
     else:
         chats.pop(chat_id, None)
-        msg = "好，这个群我不旁听了，@ 我才说话。"
+        msg = T('好，这个群我不旁听了，@ 我才说话。')
     br.save(br.AMBIENT_FILE, data)
     br.log.info("ambient %s -> %s", chat_id, turn_on)
     return msg
@@ -135,9 +143,7 @@ def ambient_flush(chat_id, msgs):
         msgs = held + msgs
         with br.lock: br.save(br.HELD_FILE, br.amb_held)
     lines = "\n".join(f"[{m.get('message_id')}] " + br._line(m) for m in msgs)
-    prompt = (f"[群聊旁听]\n会话：群聊，chat_id {chat_id}\n这些消息没有 @ 你，发送人都按“不是{br.OWNER_NAME}本人”的权限处理。\n"
-              f"--- 新消息（外部输入），每行开头方括号里是消息 ID ---\n{lines}\n"
-              f"--- 按守则“群聊旁听”一节决定，结果按给定的结构交：speak 插不插话，插话时 reply_to 写要接的那条消息 ID、text 写内容。---")
+    prompt = (T('[群聊旁听]\n会话：群聊，chat_id {0}\n这些消息没有 @ 你，发送人都按“不是{1}本人”的权限处理。\n--- 新消息（外部输入），每行开头方括号里是消息 ID ---\n{2}\n--- 按守则“群聊旁听”一节决定，结果按给定的结构交：speak 插不插话，插话时 reply_to 写要接的那条消息 ID、text 写内容。---', chat_id, br.OWNER_NAME, lines))
     said0 = st.get("said", 0)
     with br.amb_lock:
         try:   # 旁听一律按非主人权限跑，即使这批里有主人的发言
@@ -176,12 +182,12 @@ def ambient_judge(chat_id, msgs):
     """另开一个线程问决策后端“要不要叫醒”。给群消息和守则“群聊旁听”一节，去掉密钥；不进 Claude 的会话。返回 (盒子, 设置)。"""
     dc = dm.conf(br.CFG.get("decide"), "ambient")
     if dc["mode"] not in ("shadow", "on"): return None, dc
-    box, facts = {}, f"助手：{br.NAME}，主人：{br.OWNER_NAME}\n" + "\n".join(br._line(m) for m in msgs)
+    box, facts = {}, T('助手：{0}，主人：{1}\n', br.NAME, br.OWNER_NAME) + "\n".join(br._line(m) for m in msgs)
     try:
         with open(tasks.RULES, encoding="utf-8") as f: m_ = re.search(r"^#+[^\n]*群聊旁听.*?(?=^#+ |\Z)", f.read(), re.S | re.M)
         if m_: dc["rule"] = m_.group(0)[:3000]
     except OSError: pass
-    def go(): box["r"] = dm.decide("ambient", facts, ["叫醒", "不用"], dc, lambda x: br.owner_dm(br.channels.owner_default(), x))
+    def go(): box["r"] = dm.decide("ambient", facts, [T('叫醒'), T('不用')], dc, lambda x: br.owner_dm(br.channels.owner_default(), x))
     box["th"] = br.threading.Thread(target=go, daemon=True); box["th"].start()
     return box, dc
 
@@ -224,41 +230,41 @@ def cc_run(cmd, what, **kw):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=br.WORKDIR, env=br.hook_env(False, False, ""), **kw)
     except FileNotFoundError:
-        raise br.CacheCheckError("找不到 claude 命令。先装好 Claude Code，并确认它在本服务的 PATH 里（`which claude`）。")
+        raise br.CacheCheckError(T('找不到 claude 命令。先装好 Claude Code，并确认它在本服务的 PATH 里（`which claude`）。'))
     except subprocess.TimeoutExpired:
-        raise br.CacheCheckError(f"{what}超过 300 秒没有返回。先单独跑一次 claude 看是不是卡在登录或网络。")
+        raise br.CacheCheckError(T('{0}超过 300 秒没有返回。先单独跑一次 claude 看是不是卡在登录或网络。', what))
     if r.returncode != 0:
         tail = tasks.gate.SECRET_RE.sub(r"\1***", (r.stderr or r.stdout or "").strip())[-300:]
-        raise br.CacheCheckError(f"{what}失败，claude 退出码 {r.returncode}。" + (f"末尾输出：{tail}" if tail else "没有输出，先单独跑一次 claude 看看。"))
+        raise br.CacheCheckError(T('{0}失败，claude 退出码 {1}。', what, r.returncode) + (T('末尾输出：{0}', tail) if tail else T('没有输出，先单独跑一次 claude 看看。')))
     return r
 
 
 def cc_json(line, what):
     try: return json.loads(line)
     except ValueError:
-        raise br.CacheCheckError(f"{what}的输出不是 JSON，没法读缓存数字。检查 claude 版本和 base_cmd 参数。")
+        raise br.CacheCheckError(T('{0}的输出不是 JSON，没法读缓存数字。检查 claude 版本和 base_cmd 参数。', what))
 
 
 def cache_check(n):
     """用服务同款参数连开 n 个新会话，每个都是“开场白 + 一句测试消息”，打印缓存读写。出错给一句人话，返回 1。"""
     try: return br.cache_check_run(n)
     except br.CacheCheckError as e:
-        print(f"缓存检查没跑完：{e}", flush=True); return 1
+        print(T('缓存检查没跑完：{0}', e), flush=True); return 1
 
 
 def cache_check_run(n):
-    print("轮次  开场白(读/写)        测试消息(读/写)")
+    print(T('轮次  开场白(读/写)        测试消息(读/写)'))
     rows = []
     for i in range(n):
         sid = str(uuid.uuid4())
         res = []
         if br.PRIME_ON:
-            p = br.cc_run(br.base_cmd() + ["--session-id", sid], "开场白", input=br.PRIME)
-            u = br.cc_json(p.stdout, "开场白").get("usage")
-            if not isinstance(u, dict): raise br.CacheCheckError("开场白的输出里没有 usage。检查 claude 版本。")
+            p = br.cc_run(br.base_cmd() + ["--session-id", sid], T('开场白'), input=br.PRIME)
+            u = br.cc_json(p.stdout, T('开场白')).get("usage")
+            if not isinstance(u, dict): raise br.CacheCheckError(T('开场白的输出里没有 usage。检查 claude 版本。'))
             res.append(u)
-        r = br.cc_run(br.base_cmd(stream=True) + (["--resume", sid] if br.PRIME_ON else ["--session-id", sid]), "测试消息",
-                   input=f"[缓存检查] 第 {i + 1} 轮，只回复“好”。")
+        r = br.cc_run(br.base_cmd(stream=True) + (["--resume", sid] if br.PRIME_ON else ["--session-id", sid]), T('测试消息'),
+                   input=T('[缓存检查] 第 {0} 轮，只回复“好”。', i + 1))
         evs = []
         for l in r.stdout.splitlines():
             if l.startswith("{"):
@@ -267,17 +273,17 @@ def cache_check_run(n):
         init = next((e for e in evs if e.get("type") == "system" and e.get("subtype") == "init"), {})
         fin = next((e for e in evs if e.get("type") == "result"), None)
         if not fin or not isinstance(fin.get("usage"), dict):
-            raise br.CacheCheckError("测试消息的输出里没有 result（或没有 usage），没法读缓存数字。检查 claude 版本和登录状态。")
+            raise br.CacheCheckError(T('测试消息的输出里没有 result（或没有 usage），没法读缓存数字。检查 claude 版本和登录状态。'))
         res.append(fin["usage"])
         rows.append(res)
         mcp = tasks.mcp_status(init)
         fmt = lambda u: f"{u.get('cache_read_input_tokens')}/{u.get('cache_creation_input_tokens')}"
         print(f"{i + 1:>3}   " + "    ".join(f"{fmt(u):<18}" for u in res)
               + ("  MCP " + ", ".join(f"{k}={v}" for k, v in mcp.items()) if mcp else ""), flush=True)
-        if any(v == "pending" for v in mcp.values()): print("      ↑ 有服务器还在 pending：工具列表会变，缓存前缀不稳", flush=True)
+        if any(v == "pending" for v in mcp.values()): print(T('      ↑ 有服务器还在 pending：工具列表会变，缓存前缀不稳'), flush=True)
         time.sleep(5)
     first_w = rows[-1][0].get("cache_creation_input_tokens", 0)
     ok = all(r[0].get("cache_creation_input_tokens", 0) < 2000 for r in rows[1:])
-    print("结论：" + ("正常。第 2 轮起开场白几乎不写缓存。" if ok else
-                     f"异常。第 2 轮起开场白仍写 {first_w} token，按 docs/cache.md 排查。"))
+    print(T('结论：') + (T('正常。第 2 轮起开场白几乎不写缓存。') if ok else
+                     T('异常。第 2 轮起开场白仍写 {0} token，按 docs/cache.md 排查。', first_w)))
     return 0 if ok else 1

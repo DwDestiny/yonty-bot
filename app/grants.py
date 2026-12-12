@@ -7,6 +7,14 @@ Input:  tk 是调用方加载的 tasks 模块；sender 由 bridge 按来访进�
 Output: state/grants.json（编号 gN：待批、批了、没批、过期、收回）；初次交付存 state/grants/gN.txt；读取审计在 state/grants/audit.jsonl（过了 AUDIT_MAX 只留后面一半）
 Pos:    tasks.py grant 经套接字到 bridge.grant_now → request()；主人 /approve gN → approve()；聊天会话下一轮开头 take() 取走初次交付，任务进收件箱；tasks.py grant --do read → read_command()
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import hashlib, hmac, json, os, re, secrets, shlex, stat, time
 from datetime import datetime, timezone
 
@@ -114,7 +122,7 @@ def request(tk, sender, req, to, where):
     text = (tk.tr("grant.card_head", id=gid, ttl=ttl, approve=tk.present.approval_cmd('approve', gid), reject=tk.present.approval_cmd('reject', gid), requester=requester) + "\n" + "\n".join(lines)
             + tk.tr("grant.card_detail", why=why, where=where, reject=tk.present.approval_cmd('reject', gid))
             + tk.tr("grant.full_paths") + "\n" + "\n".join(f"- {p}" for p in real))
-    tk.decide("读权限申请", id=gid, by=sender.get("ref"), why=why, text="；".join(real)[:300])
+    tk.decide(T('读权限申请'), id=gid, by=sender.get("ref"), why=why, text="；".join(real)[:300])
     return gid, text, receipt_text(tk, gid, ttl, to, tk.tr("grant.id_clause", id=gid))
 
 
@@ -215,7 +223,7 @@ def approve(tk, gid, yes=True, now=None, late=False, why=""):
             x.pop("wake_used", None)
         if why == "超时自动拒绝": x["timeout"] = True
         _save(tk, xs)
-    tk.decide("读权限审批", id=gid, approved=yes, by=x["by"])
+    tk.decide(T('读权限审批'), id=gid, approved=yes, by=x["by"])
     if not yes:
         body = (tk.tr("grant.reject_timeout_body", id=gid, why=x['why']) if why == "超时自动拒绝"
                 else tk.tr("grant.rejected_body", id=gid, why=x['why']))
@@ -240,7 +248,7 @@ def revoke(tk, gid, by=""):
         if not x or x["status"] not in ("approved", "given"): return tk.tr("grant.revoke_none", id=gid)
         x.update(status="revoked", revoked_at=time.time(), revoked_by=by)
         _save(tk, xs)
-    tk.decide("读权限收回", id=gid, by=by)
+    tk.decide(T('读权限收回'), id=gid, by=by)
     return tk.tr("grant.revoke_done", id=gid)
 
 
@@ -530,7 +538,7 @@ def _audit(tk, x, who, path, result, **kw):
 def _active_grant(tk, gid):
     xs = _load(tk)
     x = next((x for x in xs if x["id"] == gid), None)
-    if not x: return None, tk.tr("grant.no_such", id=gid)
+    if not x: return None, tk.tr("grant.no_such", id=gid) if gid else tk.tr("grant.no_such_none")
     if x["status"] == "revoked": return None, tk.tr("grant.revoked", id=gid)
     if x["status"] not in ("approved", "given"): return None, tk.tr("grant.not_approved", id=gid)
     until = float(x.get("until") or (x.get("at") or x.get("ts") or 0) + x.get("ttl", TTL_DEF) * 60)

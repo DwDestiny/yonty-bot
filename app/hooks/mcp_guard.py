@@ -10,6 +10,14 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用（ma
 带权限范围的运行（FCB_SCHEDULE，或 FCB_SCOPE 指着成员的已批范围）只放“范围-MCP”里列的服务器；FCB_SCOPE 指着默认成员的默认范围
 （profile:"default"，P1b MR3）时按普通任务的规则判，主人触发的例外照旧。不是 MCP 的调用直接放行，不读范围文件；MCP 调用遇上读不了的范围文件照旧拦（失败关闭）。
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, os, sys
 import hook_failclosed as _hook_failclosed
 
@@ -53,8 +61,8 @@ if scoped:   # 带权限范围的运行（定时任务、带范围的成员）�
     except Exception:
         allow = []
     if server in allow: sys.exit(0)
-    sys.stderr.write(f"机器人规则：MCP 服务器 {server} 不在这个定时任务的权限范围里。\n"); sys.exit(2)
+    sys.stderr.write(T('机器人规则：MCP 服务器 {0} 不在这个定时任务的权限范围里。\n', server)); sys.exit(2)
 if server in (cfg.get("mcp_open_to") or []):
     sys.exit(0)
-sys.stderr.write(f"机器人规则：MCP 工具（{server}）只给主人本人触发的会话用。这件事请对方找主人。\n")
+sys.stderr.write(T('机器人规则：MCP 工具（{0}）只给主人本人触发的会话用。这件事请对方找主人。\n', server))
 sys.exit(2)

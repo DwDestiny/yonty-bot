@@ -9,6 +9,14 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
   search_roots: [{"root": "~/notes", "exclude": ["**/private/**"]}]
                 对这些目录的全库 rg/grep 自动加排除规则；Grep/Glob 工具和 find 等不能对整个目录用
 """
+
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import importlib.util, json, os, sys
 import hook_failclosed as _hook_failclosed
 
@@ -24,7 +32,7 @@ def _load_wfpath():
 
 
 wfpath = _load_wfpath()
-REDLINE_PREFIX = "机器人红线："
+REDLINE_PREFIX = T('机器人红线：')
 try:
     with open(os.environ["FCB_CONFIG"]) as f: full = json.load(f)
 except Exception as e:
@@ -47,7 +55,7 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         if fp == rules and PRIVATE:
             sys.exit(0)
         if not fp.startswith(os.path.join(ri, "_tmp") + os.sep):
-            sys.stderr.write("机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n")
+            sys.stderr.write(T('机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)
 
 # 用户自己的工作流 skill（实例缺省和各项目自己设的）会进成员和任务的提示词：机器人会话谁都不能改，跟角色文件一样，要改主人在终端里改
@@ -57,16 +65,16 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         pj = os.path.join(inst, "state", "projects.json")
         try:
             with open(pj, encoding="utf-8") as f: projects = json.load(f)
-            if not isinstance(projects, dict): broken = "最外层不是对象"
+            if not isinstance(projects, dict): broken = T('最外层不是对象')
         except FileNotFoundError: projects = {}   # 新实例还没有 projects.json：没有项目工作流，不拦
         except (OSError, ValueError, RecursionError) as e: broken = getattr(e, "strerror", None) or str(e)
-        if not broken and (bad_shape := wfpath.projects_error(projects, full)): broken = "形状不对（" + bad_shape + "）"
+        if not broken and (bad_shape := wfpath.projects_error(projects, full)): broken = T('形状不对（') + bad_shape + "）"
         if broken:
-            sys.stderr.write("机器人红线：state/projects.json 读不了或已经损坏（" + broken + "），没法判断哪些文件是项目工作流。这次写入先拦下；主人在终端修好它，或确认按新实例处理后删掉它。\n")
+            sys.stderr.write(T('机器人红线：state/projects.json 读不了或已经损坏（') + broken + T('），没法判断哪些文件是项目工作流。这次写入先拦下；主人在终端修好它，或确认按新实例处理后删掉它。\n'))
             sys.exit(2)
     try: vals = [wfpath.workflow_text((full.get("team") or {}).get("workflow"))]
     except wfpath.ShapeError as x:
-        sys.stderr.write("机器人红线：config.json 的 team.workflow 形状不对（" + str(x) + "），没法判断哪些文件是工作流。这次写入先拦下；主人在终端修好它。\n")
+        sys.stderr.write(T('机器人红线：config.json 的 team.workflow 形状不对（') + str(x) + T('），没法判断哪些文件是工作流。这次写入先拦下；主人在终端修好它。\n'))
         sys.exit(2)
     vals += [wfpath.workflow_text(e.get("workflow")) for e in projects.values()]
     fp = os.path.realpath(os.path.expanduser(str(ti.get("file_path") or ti.get("notebook_path") or "")))
@@ -75,7 +83,7 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         w = wfpath.absolute(wf, inst or os.sep)   # 老数据里的相对路径按实例目录解释，跟钩子进程的 cwd 无关；保护范围不做 realpath
         w = os.path.dirname(w) if w.endswith(".md") else w
         if fp == w or fp.startswith(w + os.sep):
-            sys.stderr.write("机器人红线：工作流 skill 只能主人在终端里改，被拦了不要绕路。\n")
+            sys.stderr.write(T('机器人红线：工作流 skill 只能主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)
 
 if PRIVATE:
@@ -111,20 +119,20 @@ except Exception:
 
 
 def block(msg):
-    sys.stderr.write(REDLINE_PREFIX + msg + " 私密资料只在主人私聊里能碰，被拦了不要绕路。确实要读，用 python3 " + os.path.join(inst or ".", "tasks.py")
-                     + " grant --read 绝对路径 --why 做什么用 申请，主人批了服务替你读。\n"); sys.exit(2)
+    sys.stderr.write(REDLINE_PREFIX + msg + T(' 私密资料只在主人私聊里能碰，被拦了不要绕路。确实要读，用 python3 ') + os.path.join(inst or ".", "tasks.py")
+                     + T(' grant --read 绝对路径 --why 做什么用 申请，主人批了服务替你读。\n')); sys.exit(2)
 
 
 # 按路径规则拦不拦只有一份判法（wfpath.private_hit）：入参里写到私密路径（config 的 private.paths、实例自己的运行态和主人私聊收到的附件），
 # 或者对搜索根目录整个翻、整个搜。失败回执的服务注（tasks_run.private_denied）用同一个函数分清是隐私规则拦的还是权限范围拦的，不另写一套。
 kind, hit = wfpath.private_hit(tool, ti, cfg, inst, HOME, SCOPE_READ)
 if kind == "path":
-    block("这个路径在当前场景不能读。")
+    block(T('这个路径在当前场景不能读。'))
 if kind == "root":
-    block(f"对 {hit['root']} 整个目录只能用 rg 或 grep 搜索（会自动跳过私密目录），或者指定子目录。" if tool == "Bash"
-          else f"不能用 {tool} 对 {hit['root']} 整个目录搜索。改用 Bash 的 rg（会自动跳过私密目录），或者指定子目录。")
+    block(T('对 {0} 整个目录只能用 rg 或 grep 搜索（会自动跳过私密目录），或者指定子目录。', hit['root']) if tool == "Bash"
+          else T('不能用 {0} 对 {1} 整个目录搜索。改用 Bash 的 rg（会自动跳过私密目录），或者指定子目录。', tool, hit['root']))
 if kind == "rewrite":   # 搜根目录的 rg/grep：改成自动跳过私密目录以后放行
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-                      "permissionDecisionReason": "搜索已自动跳过私密目录",
+                      "permissionDecisionReason": T('搜索已自动跳过私密目录'),
                       "updatedInput": dict(ti, command=hit)}}, ensure_ascii=False))
 sys.exit(0)

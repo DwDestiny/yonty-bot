@@ -1,0 +1,262 @@
+"""app/texts/ 词表的行为测试：并入 TEXT 后占位符一致、英文不带中文字、实例和钩子沙箱里都读得到；tr.py 是 T 的唯一实现。
+
+Input:  app/i18n.py、app/tr.py、app/texts/*.json、scripts/scaffold.py
+Output: unittest 结果
+Pos:    英文版第一批（5.8.0）的词表基建验收。i18n.validate() 载入时已查占位符一致；这里补英文质量和两处部署形态。
+"""
+import ast, importlib.util, json, os, re, subprocess, sys, tempfile, unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "app"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import i18n  # noqa: E402
+from test_i18n_static import _docstring_constants  # noqa: E402
+from bases import repo_files  # noqa: E402
+
+CJK = re.compile(r'[㐀-䶿一-鿿豈-﫿]')
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+class TextsTableTest(unittest.TestCase):
+    def test_en_has_no_chinese(self):
+        """texts/ 词表英文行一个中文字都不许有：行式文件（{zh,en} 行）查 TEXT 里的英文；en.json 是 tr.py 的平表（中文原文 -> 英文），直接查值。内置 TEXT 里别的批次文件的存量不在这一批的范围。"""
+        d = os.path.join(ROOT, "app", "texts")
+        bad = []
+        for name in os.listdir(d):
+            if not name.endswith(".json"): continue
+            rows = json.load(open(os.path.join(d, name), encoding="utf-8"))
+            if name == "en.json":   # tr.py 平表：键是中文原文，值是英文；协议词在英文实例里就是英文写法（english-e）
+                bad += [k for k, v in rows.items() if isinstance(v, str) and CJK.search(v)]
+            else:
+                bad += [k for k in rows if k in i18n.TEXT and CJK.search(i18n.TEXT[k]["en"])]
+        self.assertEqual([], bad)
+
+    def test_placeholders_match(self):
+        """中英命名占位符一致（validate 载入时已拦；这里再钉一条显式行为断言）。"""
+        bad = []
+        for k, row in i18n.TEXT.items():
+            if i18n._fields(row["zh"]) != i18n._fields(row["en"]): bad.append(k)
+        self.assertEqual([], bad)
+
+    def test_texts_files_shape(self):
+        """texts/*.json 每个文件最外层是对象：行式词表的值是 zh/en 两个字符串；en.json 是 tr.py 的平表，值是英文字符串。"""
+        d = os.path.join(ROOT, "app", "texts")
+        names = sorted(x for x in os.listdir(d) if x.endswith(".json"))
+        self.assertTrue(names, "texts/ 下要有词表文件")
+        for name in names:
+            with open(os.path.join(d, name), encoding="utf-8") as f: rows = json.load(f)
+            for k, row in rows.items():
+                if name == "en.json":
+                    self.assertIsInstance(row, str, f"{name}:{k} 平表的值是英文字符串")
+                else:
+                    self.assertEqual({"zh", "en"}, set(row), f"{name}:{k}")
+
+    def test_duplicate_key_raises(self):
+        """键重了当场报错：造一个和内置 TEXT 撞键的 texts 目录，加载 i18n 要抛。"""
+        with tempfile.TemporaryDirectory() as td:
+            for name in ("i18n.py",):
+                with open(os.path.join(td, name), "w", encoding="utf-8") as f:
+                    f.write(open(os.path.join(ROOT, "app", name), encoding="utf-8").read())
+            os.mkdir(os.path.join(td, "texts"))
+            dup = next(iter(i18n.TEXT))
+            with open(os.path.join(td, "texts", "x.json"), "w", encoding="utf-8") as f:
+                json.dump({dup: {"zh": "x", "en": "y"}}, f)
+            with self.assertRaises(ValueError):
+                _load(os.path.join(td, "i18n.py"), "yb_i18n_dup_test")
+
+    def test_missing_texts_dir_falls_back(self):
+        """texts 目录不在（钩子沙箱、升级中的老实例）：i18n 照常加载，内置词表可用，不崩。"""
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "i18n.py"), "w", encoding="utf-8") as f:
+                f.write(open(os.path.join(ROOT, "app", "i18n.py"), encoding="utf-8").read())
+            m = _load(os.path.join(td, "i18n.py"), "yb_i18n_fallback_test")
+            self.assertTrue(m.tr("zh", dup_key_probe()))
+
+
+def dup_key_probe():
+    return next(iter(i18n.TEXT))
+
+
+class EnglishOutputTest(unittest.TestCase):
+    """语言 en 时抽 10 处真实输出不含中文：权限请求、拦截说明、资源状态、更新提醒、设备报错等。"""
+
+    SAMPLES = [
+        ("outbox.parse.line_too_long", {}),
+        ("outbox.parse.not_json", {}),
+        ("outbox.parse.field_string", {"field": "op"}),
+        ("upgrade.no_source", {}),
+        ("upgrade.repo_dirty", {"src": "/x"}),
+        ("upgrade.diverged", {}),
+        ("upgrade.wait_timeout", {}),
+        ("devices.redline_claude", {"name": "dev1"}),
+        ("devices.redline_dynamic", {"name": "dev1"}),
+        ("devices.busy_queue", {"name": "dev1", "label": "x", "n": 2}),
+        ("devices.chat_cap", {"calls": 30, "mins": 3}),
+        ("devices.free_notice", {"name": "dev1"}),
+    ]
+
+    def test_ten_real_outputs_have_no_chinese(self):
+        for key, kw in self.SAMPLES:
+            out = i18n.tr("en", key, **kw)
+            self.assertFalse(CJK.search(out), f"{key}: {out}")
+
+    def test_zh_unchanged_shape(self):
+        """中文行还是中文（抽几条新词表）。"""
+        for key, kw in self.SAMPLES[:4]:
+            self.assertTrue(CJK.search(i18n.tr("zh", key, **kw)), key)
+
+
+class ScaffoldCarriesTextsTest(unittest.TestCase):
+    def test_manifest_and_locked(self):
+        """共享清单和脚手架锁定清单都带 texts，实例里能读到。"""
+        man = open(os.path.join(ROOT, "scripts", "scaffold_manifest.py"), encoding="utf-8").read()
+        self.assertIn('"texts"', man)
+        scaf = open(os.path.join(ROOT, "scripts", "scaffold.py"), encoding="utf-8").read()
+        self.assertIn('"texts/**"', scaf)
+
+    def test_scaffolded_instance_reads_texts(self):
+        """照共享清单摆出的实例形态（i18n.py 和 texts/ 并排）：按路径加载能读到 texts 里的键。"""
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "i18n.py"), "w", encoding="utf-8") as f:
+                f.write(open(os.path.join(ROOT, "app", "i18n.py"), encoding="utf-8").read())
+            os.mkdir(os.path.join(td, "texts"))
+            for p in repo_files('app/texts'):
+                with open(p, encoding="utf-8") as src, \
+                     open(os.path.join(td, "texts", p.name), "w", encoding="utf-8") as dst:
+                    dst.write(src.read())
+            m = _load(os.path.join(td, "i18n.py"), "yb_i18n_inst_test")
+            self.assertEqual(m.tr("en", "outbox.parse.not_json"), "not JSON")
+            self.assertIn("装", m.tr("zh", "upgrade.dep_item", cmd="c", why="w", install="i"))
+
+
+class TWrapperInstanceTest(unittest.TestCase):
+    """英文实例：假 en.json 取得到英文、缺的退回中文、钩子沙箱（单文件、旁边没 tr.py）也取得到/不崩。"""
+
+    def _make(self, td, en_rows, language):
+        for name in ("i18n.py", "tr.py"):   # 实例形态照共享清单：i18n.py 和 tr.py 并排
+            with open(os.path.join(ROOT, "app", name), encoding="utf-8") as f: src = f.read()
+            open(os.path.join(td, name), "w", encoding="utf-8").write(src)
+        os.makedirs(os.path.join(td, "texts"), exist_ok=True)
+        with open(os.path.join(td, "texts", "en.json"), "w", encoding="utf-8") as f: json.dump(en_rows, f, ensure_ascii=False)
+        with open(os.path.join(td, "config.json"), "w", encoding="utf-8") as f: json.dump({"language": language}, f)
+
+    def test_en_lookup_and_fallback(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._make(td, {"中文句子": "English sentence", "带{0}参数": "with {0} param"}, "en")
+            m = _load(os.path.join(td, "i18n.py"), "yb_en_inst_test")
+            self.assertEqual("English sentence", m.T("中文句子"))
+            self.assertEqual("with 7 param", m.T("带{0}参数", 7))
+            self.assertEqual("没翻过的", m.T("没翻过的"))   # 缺的退回中文
+
+    def test_zh_byte_identical(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            self._make(td, {"中文句子": "English sentence"}, "zh")
+            m = _load(os.path.join(td, "i18n.py"), "yb_zh_inst_test")
+            self.assertEqual("中文句子", m.T("中文句子"))
+            self.assertEqual("带{0}参数".format(9), m.T("带{0}参数", 9))
+
+    def test_hook_sandbox_single_file(self):
+        """钩子沙箱形态：单文件拷出、旁边没 i18n.py：注入的 T 助手退回中文原文不崩。"""
+        import tempfile
+        src = open(os.path.join(ROOT, "app", "decide.py"), encoding="utf-8").read()
+        if "def T(zh, *args)" not in src: self.skipTest("decide 未注入助手")
+        with tempfile.TemporaryDirectory() as td:
+            solo = os.path.join(td, "decide_solo.py")
+            open(solo, "w", encoding="utf-8").write(src)
+            m = _load(solo, "yb_outbox_solo_test")
+            self.assertEqual("中文原文", m.T("中文原文"))
+            self.assertEqual("带5参数", m.T("带{0}参数", 5))
+
+
+class TrModuleTest(unittest.TestCase):
+    """tr.py 是 T 的唯一实现：小、只用标准库、中文实例只读一次 config.json；i18n.T 和它走同一个模块。"""
+
+    def setUp(self):
+        self.keys = [k for k in sys.modules if k.startswith("yb_tr:")]
+
+    def tearDown(self):
+        for k in list(sys.modules):
+            if k.startswith("yb_tr:") and k not in self.keys: del sys.modules[k]
+
+    def _inst(self, td, language=None, en_rows=None, tr=True):
+        app = os.path.join(td, "app"); os.makedirs(app)
+        if tr:
+            with open(os.path.join(ROOT, "app", "tr.py"), encoding="utf-8") as f: src = f.read()
+            open(os.path.join(app, "tr.py"), "w", encoding="utf-8").write(src)
+        if language is not None:
+            with open(os.path.join(app, "config.json"), "w", encoding="utf-8") as f: json.dump({"language": language}, f)
+        if en_rows is not None:
+            os.makedirs(os.path.join(app, "texts"))
+            with open(os.path.join(app, "texts", "en.json"), "w", encoding="utf-8") as f: json.dump(en_rows, f, ensure_ascii=False)
+        return app
+
+    def test_tr_small_stdlib_only_no_chinese_literal(self):
+        """40 行以内；只 import 标准库；没有中文字面量（机器改写它会让 T 转调自己）。"""
+        p = os.path.join(ROOT, "app", "tr.py"); src = open(p, encoding="utf-8").read()
+        self.assertLessEqual(len(src.splitlines()), 40)
+        tree = ast.parse(src)
+        mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        self.assertTrue(mods <= {"json", "os"}, mods)
+        docs = _docstring_constants(tree)   # docstring 不算字面量
+        self.assertEqual([], [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and CJK.search(n.value)])
+
+    def test_zh_instance_reads_only_config(self):
+        """中文实例：texts/en.json 是个读不了的目录也照常出中文，词表从头到尾没载（_EN 一直是 None）。"""
+        with tempfile.TemporaryDirectory() as td:
+            app = self._inst(td, language="zh", en_rows=None)
+            os.makedirs(os.path.join(app, "texts", "en.json"))   # 在却读不了：中文实例不该碰它
+            m = _load(os.path.join(app, "tr.py"), "yb_tr_zh_only")
+            self.assertEqual("中文原文", m.T("中文原文"))
+            self.assertEqual("带5参数", m.T("带{0}参数", 5))
+            self.assertIsNone(m._EN[0])
+
+    def test_config_missing_or_broken_is_chinese(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = self._inst(td)
+            self.assertEqual("中文", _load(os.path.join(app, "tr.py"), "yb_tr_nocfg").T("中文"))
+            with open(os.path.join(app, "config.json"), "w", encoding="utf-8") as f: f.write("{ 坏掉的")
+            os.mkdir(os.path.join(app, "x"))   # 换个加载名，避开上一份的缓存
+            self.assertEqual("中文", _load(os.path.join(app, "tr.py"), "yb_tr_badcfg").T("中文"))
+
+    def test_en_lookup_fallback_and_broken_table_raises(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = self._inst(td, language="en", en_rows={"中文句子": "English sentence", "带{0}参数": "with {0} param", "空的": ""})
+            m = _load(os.path.join(app, "tr.py"), "yb_tr_en")
+            self.assertEqual("English sentence", m.T("中文句子"))
+            self.assertEqual("with 7 param", m.T("带{0}参数", 7))
+            self.assertEqual("没翻过的", m.T("没翻过的"))   # 缺的退回中文
+            self.assertEqual("空的", m.T("空的"))            # 英文是空串也退回中文
+        with tempfile.TemporaryDirectory() as td:
+            app = self._inst(td, language="en")
+            os.makedirs(os.path.join(app, "texts"))
+            with open(os.path.join(app, "texts", "en.json"), "w", encoding="utf-8") as f: f.write("[1, 2]")
+            m = _load(os.path.join(app, "tr.py"), "yb_tr_badtable")
+            with self.assertRaises(ValueError): m.T("中文")
+
+    def test_i18n_T_goes_through_same_tr(self):
+        """i18n.T 转调 tr.T：结果一致，走的是按目录记在 sys.modules 里的那一份。"""
+        with tempfile.TemporaryDirectory() as td:
+            for name in ("i18n.py", "tr.py"):
+                with open(os.path.join(ROOT, "app", name), encoding="utf-8") as f: src = f.read()
+                open(os.path.join(td, name), "w", encoding="utf-8").write(src)
+            with open(os.path.join(td, "config.json"), "w", encoding="utf-8") as f: json.dump({"language": "en"}, f)
+            os.makedirs(os.path.join(td, "texts"))
+            with open(os.path.join(td, "texts", "en.json"), "w", encoding="utf-8") as f: json.dump({"中文句子": "English sentence"}, f, ensure_ascii=False)
+            m = _load(os.path.join(td, "i18n.py"), "yb_i18n_delegates")
+            self.assertEqual("English sentence", m.T("中文句子"))
+            k = "yb_tr:" + os.path.abspath(td)
+            self.assertIn(k, sys.modules)
+            self.assertEqual("English sentence", sys.modules[k].T("中文句子"))
+            sys.modules[k].marker = 1
+            m.T("中文句子")
+            self.assertEqual(1, getattr(sys.modules[k], "marker", None))
+
+
+if __name__ == "__main__":
+    unittest.main()

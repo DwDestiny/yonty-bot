@@ -351,7 +351,8 @@ def redact(text, secrets):
     forms = set()
     for sec in secrets:
         if str(sec or ""): forms |= secret_forms(str(sec))
-    for sec in sorted(forms, key=len, reverse=True): out = out.replace(sec, "******")
+    for sec in sorted(forms, key=len, reverse=True):
+        if len(sec) >= 8: out = out.replace(sec, "******")   # 太短的口令（测试夹具的 1 个字符那种）不打码：会把正常单词打烂
     return out
 
 
@@ -630,6 +631,12 @@ class Wizard:
                 else: os.environ[k] = v
         return rows
 
+    def locale_lang(self):
+        """还没问到语言时先按哪种语言显示：--answers 里写了就按它，没写按系统语言（英文系统的人第一行就不该是中文）。"""
+        if str(self.answers.peek("language", "language") or "").lower() in ("zh", "en"): return str(self.answers.peek("language", "language")).lower()
+        loc = str(self.env.get("LC_ALL") or self.env.get("LC_MESSAGES") or self.env.get("LANG") or "").lower()
+        return "en" if loc.startswith("en") else "zh"
+
     def step_language(self):
         loc = str(self.answers.peek("language", "language") or "")
         probe = self.read_existing_config(self.probable_instance_dir())
@@ -639,6 +646,7 @@ class Wizard:
             if not loc:
                 loc = str(self.env.get("LC_ALL") or self.env.get("LC_MESSAGES") or self.env.get("LANG") or locale.getlocale()[0] or "").lower()
             default = "en" if loc.startswith("en") else "zh"
+        self.lang = default   # 这一步没答对时，报错也按缺省语言（英文系统的人看英文）
         lang = self.ask("language", "language", "setup.language_prompt", default=default, choices=("zh", "en"))
         self.lang = lang.lower()
         probs = [p for p in sysreq.problems(which=lambda c: self.which(c), run=lambda argv: self.run_cmd(argv)) if p.get("kind") in ("python_old", "no_tzdata")]
@@ -1757,7 +1765,7 @@ class Wizard:
         }[step]
         while True:
             try:
-                self.say(self.T("setup.step", step=step))
+                self.say(tr(self.locale_lang() if step == "language" else self.lang, "setup.step", step=step))   # 问语言那一步还没定语言：横幅按系统语言显示
                 fn()
                 return True
             except StepFailure as e:

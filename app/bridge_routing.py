@@ -4,6 +4,14 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import hashlib, json, os, re, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
@@ -54,14 +62,14 @@ def hook_handle(name, method, headers, body, query):
     per = int(src.get("rate_per_min") or br.WH["rate_per_min"])
     r, x = wh.verify(src, method, headers, body, query, window=int(br.WH["window_s"]))
     if r == "bad":   # 没过验签的不占正常事件的名额；拒收记录也限流，免得被灌满决策日志
-        if br.WH_GATE.rate_ok(name + ":bad", per): tasks.decide("外部事件拒收", why=f"{name}：{x}")
+        if br.WH_GATE.rate_ok(name + ":bad", per): tasks.decide(T('外部事件拒收'), why=f"{name}：{x}")
         return 401, "rejected"
     if not br.WH_GATE.rate_ok(name, per): return 429, "slow down"
     if r == "crc": return 200, x
     if not br.WH_GATE.first(f"{name}:{x['delivery']}"): return 200, "duplicate"
     text = body.decode("utf-8", errors="replace")
     hs = wh.hits(br.ROOT, name, text)
-    if not hs: tasks.decide("外部事件没人盯", why=f"{name} 投递 {x['delivery']}"); return 200, "ok"
+    if not hs: tasks.decide(T('外部事件没人盯'), why=T('{0} 投递 {1}', name, x['delivery'])); return 200, "ok"
     for w in hs:
         try: br.watch_fire(w, name, x, body)
         except Exception: br.log.exception("watch %s fire failed", w.get("ref"))
@@ -75,54 +83,54 @@ def watch_fire(w, name, info, body):
         mm = tasks.members; m = mm.get(tasks._me(), w["member"])
         if not m or m.get("status") != "active":
             wh.set_status(br.ROOT, w["ref"], "stopped")
-            br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {tasks.members.name_of(tasks._me(), w['member'])} 已经不在岗，先停了这条。"); return
+            br.owner_dm(br.channels.owner_default(), T('盯着的工作 {0}（{1}）来了事件，但成员 {2} 已经不在岗，先停了这条。', w['ref'], name, tasks.members.name_of(tasks._me(), w['member']))); return
         idem = f"wh:{info['delivery']}:{w['id']}"
         if any(x.get("idem") == idem for x in tasks.all_tasks()): return
         if m.get("template") == "评审":   # 9.2：GitHub 的合并请求事件交给评审模块挑（草稿、机器人、不在评的动作跳过，新推送只评增量）
             if tasks._mod("review").fire(tasks._me(), w, m, name, info, body, idem, alert=lambda x: br.owner_dm(br.channels.owner_default(), x)): wh.fired(br.ROOT, w["id"])
             return
-        body_t = (f"每次来了要做的：{w['note']}\n" if w.get("note") else "") + wh.event_text(name, info, body)
+        body_t = (T('每次来了要做的：{0}\n', w['note']) if w.get("note") else "") + wh.event_text(name, info, body)
         if m.get("template") == "协调": mm.fire_coord(tasks._me(), m, body_t, w["ref"])
         else:
             o = w.get("origin") or dict(tasks.owner_home(), channel=br.channels.owner_default())   # 缺省形状只有 owner_home 一份，渠道照主人缺省
-            t = mm.fire(tasks._me(), m, f"{w['ref']} {name} 事件", body_t, o, session=w.get("session") or "", extra={"idem": idem})
+            t = mm.fire(tasks._me(), m, T('{0} {1} 事件', w['ref'], name), body_t, o, session=w.get("session") or "", extra={"idem": idem})
             if not t:   # 开不了工（项目没有主负责人、成员的智能体现在不能用、规则文件装不下……原因在 FireRefusal 里，9.4 第 4 条）：同一条盯着的工作 1 小时内只提醒主人一次
                 if time.time() - br.WATCH_NOLEAD.get(w["ref"], 0) > 3600:
                     br.WATCH_NOLEAD[w["ref"]] = time.time()
                     why = getattr(t, "owner_why", "") or getattr(t, "why", "") or tasks.tr("members.no_lead_owner", project=m.get("project") or "")   # 发给主人：对主人说“你”
-                    br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但成员 {tasks.members.display(m)} 没开工：{why}")
+                    br.owner_dm(br.channels.owner_default(), T('盯着的工作 {0}（{1}）来了事件，但成员 {2} 没开工：{3}', w['ref'], name, tasks.members.display(m), why))
                 return
-            tasks.decide("外部事件交给成员", task=tasks.ref(t), member=m["name"], why=f"{w['ref']}：{name} 投递 {info['delivery']}")
+            tasks.decide(T('外部事件交给成员'), task=tasks.ref(t), member=m["name"], why=T('{0}：{1} 投递 {2}', w['ref'], name, info['delivery']))
         wh.fired(br.ROOT, w["id"]); return
     t = tasks.load(w["task"])
     if not t or t["status"] in ("cancelled", "rejected", "expired"):
         wh.set_status(br.ROOT, w["ref"], "stopped")
-        br.owner_dm(br.channels.owner_default(), f"盯着的工作 {w['ref']}（{name}）来了事件，但接它的任务{'没了' if not t else '已经' + tasks.ended_label(t['status'])}，先停了这条。要接着盯，换个任务重挂。")
+        br.owner_dm(br.channels.owner_default(), T('盯着的工作 {0}（{1}）来了事件，但接它的任务{2}，先停了这条。要接着盯，换个任务重挂。', w['ref'], name, T('没了') if not t else T('已经') + tasks.ended_label(t['status'])))
         return
     idem = f"wh:{info['delivery']}:{w['id']}"
     if tasks.inbox_seen(t["id"], idem): return
-    tasks.inbox_add(t["id"], f"外部事件 {name}（{w['ref']}）", False, (f"盯着的工作：{w['note']}\n" if w.get("note") else "") + wh.event_text(name, info, body), kind="留言", idem=idem)
+    tasks.inbox_add(t["id"], T('外部事件 {0}（{1}）', name, w['ref']), False, (T('盯着的工作：{0}\n', w['note']) if w.get("note") else "") + wh.event_text(name, info, body), kind="留言", idem=idem)
     if t["status"] in ("done", "failed", "lost", "waiting"): tasks.update(t["id"], status="approved")
     wh.fired(br.ROOT, w["id"])
-    tasks.decide("外部事件交给任务", task=tasks.ref(t), why=f"{w['ref']}：{name} 投递 {info['delivery']}")
+    tasks.decide(T('外部事件交给任务'), task=tasks.ref(t), why=T('{0}：{1} 投递 {2}', w['ref'], name, info['delivery']))
 
 
 def watch_command(do, task="", source="", match="", note=""):
     """盯着的工作：add（挂到一个任务上）、stop、list。只在主人私聊里办。返回 (成没成, 说明)。"""
     if do == "list":
         xs = wh.watches(br.ROOT)
-        if not xs: return True, "没有盯着的工作。"
-        return True, "\n".join(f"{x['ref']}｜{x['source']}" + (f"｜含“{x['match']}”" if x.get("match") else "") + f"｜交给 {tasks.ref(tasks.load(x['task']) or {'id': x['task']})}｜{tasks.present.status_word('trigger', x['status'], tasks.LANG)}｜来过 {x.get('fired', 0)} 次"
+        if not xs: return True, T('没有盯着的工作。')
+        return True, "\n".join(f"{x['ref']}｜{x['source']}" + (T('｜含“{0}”', x['match']) if x.get("match") else "") + T('｜交给 {0}｜{1}｜来过 {2} 次', tasks.ref(tasks.load(x['task']) or {'id': x['task']}), tasks.present.status_word('trigger', x['status'], tasks.LANG), x.get('fired', 0))
                                 for x in xs)
     if do == "stop":
         w = wh.set_status(br.ROOT, task, "stopped")
-        return (True, f"{w['ref']} 停了。") if w else (False, f"没有 {task}（--task 写 短名#W编号）")
-    if source not in br.WH["sources"]: return False, f"没有来源 {source}：现在有 {'、'.join(br.WH['sources']) or '（还没有，用 tasks.py hook --do add 提）'}"
+        return (True, T('{0} 停了。', w['ref'])) if w else (False, T('没有 {0}（--task 写 短名#W编号）', task))
+    if source not in br.WH["sources"]: return False, T('没有来源 {0}：现在有 {1}', source, T('、').join(br.WH['sources']) or T('（还没有，用 tasks.py hook --do add 提）'))
     t, cands = tasks.resolve(task)
-    if not t: return False, br.ambiguous(task, cands) if len(cands) > 1 else f"没有 {task} 这个任务"
-    if t["status"] in ("cancelled", "rejected", "expired"): return False, f"{tasks.ref(t)} 已经{tasks.ended_label(t['status'])}"
+    if not t: return False, br.ambiguous(task, cands) if len(cands) > 1 else T('没有 {0} 这个任务', task)
+    if t["status"] in ("cancelled", "rejected", "expired"): return False, T('{0} 已经{1}', tasks.ref(t), tasks.ended_label(t['status']))
     w = wh.add(br.ROOT, t.get("project") or "w", source, t["id"], match, note, br.OWNER_NAME)
-    return True, f"{w['ref']} 挂上了：{source} 来了事件" + (f"（含“{match}”）" if match else "") + f"就交给 {tasks.ref(t)}，照它原来的权限办。" + ("" if br.WH.get("listen") else "注意：webhook.listen 还没配，服务没在收。")
+    return True, T('{0} 挂上了：{1} 来了事件', w['ref'], source) + (T('（含“{0}”）', match) if match else "") + T('就交给 {0}，照它原来的权限办。', tasks.ref(t)) + ("" if br.WH.get("listen") else T('注意：webhook.listen 还没配，服务没在收。'))
 
 
 def post_note(mid, rid):
@@ -141,10 +149,12 @@ def quoted_rec(ev):
     tk, rid = tasks._me(), br.posted.get(ev.get("parent_id") or "")
     if rid: return tasks.dl.find(tk, rid)
     if br.channels.of(ev).caps.quote_by_id or ev.get("chat_type") != "p2p" or not br.is_owner(ev): return None   # 引用带原消息 ID 的渠道（飞书）不按开头认
-    mh = re.match(r"^【([^\s·】]+)", (ev.get("quoted") or {}).get("content") or "")   # 5.0：成员直达的消息，头是 【名字 · 头衔】
-    if mh:   # 按发出时记下的署名和内部标识找那条记录（delivery.by_head），不拿现在的名单去认这个名字：成员改过名、名字给了别人，会对不上人
-        body = (ev.get("quoted") or {}).get("content") or ""
-        return tasks.dl.by_head(tk, mh.group(1), body.split("\n", 1)[1] if "\n" in body else "")
+    content0 = (ev.get("quoted") or {}).get("content") or ""
+    mh = re.match(r"^(?:【([^\s·】]+)|\[([^\s·\]]+))", content0)   # 5.0：成员直达的消息，头是【名字 · 头衔】（英文实例用方括号）
+    if mh and not br.HEAD_RE.match(content0):   # 英文实例成员话头和提问头都是方括号：形如 [谁 · 类别 · qN] 的是提问，不当成员话头
+        # 按发出时记下的署名和内部标识找那条记录（delivery.by_head），不拿现在的名单去认这个名字：成员改过名、名字给了别人，会对不上人
+        hit = tasks.dl.by_head(tk, mh.group(1) or mh.group(2), content0.split("\n", 1)[1] if "\n" in content0 else "")
+        if hit: return hit   # 认不出是成员的话头就往下走，别把它吃掉
     m = br.HEAD_RE.match((ev.get("quoted") or {}).get("content") or "")
     rec = tasks.dl.by_qid(tk, f"{m.group(1)}.q{m.group(2)}") if m else None
     return rec if rec and rec["status"] == "open" else None
@@ -181,7 +191,7 @@ def talk_set(key, name, now=None):
     tk = tasks._me()
     k = tasks.members.resolve(tk, name)
     m = tasks.members.get(tk, k) if k else None
-    if not m or m.get("status") != "active": return f"没有在岗的成员 {name}"
+    if not m or m.get("status") != "active": return T('没有在岗的成员 {0}', name)
     if g := tasks.members.lead_gate(tk, m.get("repo") or "", m.get("project") or ""): return g
     d = br.talk_load(); d[key] = {"member": k, "ts": now or time.time()}
     br.save(br.TALK_FILE, d); return ""
@@ -233,7 +243,7 @@ def member_info(ev):
             "files": ev.get("files") or [], "file_notes": list(ev.get("file_notes") or [])}   # 附件没取到、超了上限的说明：跟 files 一起走，deliver 写进原话下面
 
 
-CC_OWNER_MEMBER = "主人→成员"
+CC_OWNER_MEMBER = T('主人→成员')
 
 
 class ControllerNote(str):
@@ -251,7 +261,7 @@ class OwnerMustSee(str):
 
 def sentence(text):
     """服务回执补句读：消息本身已经是完整句子就不再加句号。"""
-    return text if str(text).endswith(("。", ".", "！", "!", "？", "?")) else str(text) + "。"
+    return text if str(text).endswith(("。", ".", "！", "!", "？", "?")) else str(text) + T('。')
 
 
 def member_turn(ev, name):
@@ -263,8 +273,8 @@ def member_turn(ev, name):
     text, removed = br.member_text(ev, name)
     shown = tasks.members.name_of(tasks._me(), name)
     if not text and not ev.get("files"):
-        return br.reply(ev, f"要对 {shown} 说什么？写在名字后面。", br.in_topic(ev))
-    if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
+        return br.reply(ev, T('要对 {0} 说什么？写在名字后面。', shown), br.in_topic(ev))
+    if removed: tasks.decide(T('直达去前缀'), member=name, why=T('去掉了“{0}”，其余原样', removed.strip()))
     meta, info = {}, br.member_info(ev)
     try: st, t, msg = tasks.members.deliver(tasks._me(), name, text, info, meta=meta)
     except Exception as e:
@@ -281,8 +291,8 @@ def member_turn(ev, name):
                 br.owner_post(info.get("channel"), meta["record_note"], key=f"needrec-{ev.get('message_id')}-{(t or {}).get('id')}")   # 排队中的连续几句不重复回“已送到”；归属记录作为服务通知另发，主人仍知道记到了哪
             return None
         return br.reply(ev, sentence(msg), br.in_topic(ev))
-    tasks.decide("直达没送到", member=name, why=msg)
-    br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句原本要直达 {shown}，没送到：{msg}。\n{ev.get('content') or ''}"))
+    tasks.decide(T('直达没送到'), member=name, why=msg)
+    br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=T('[服务] 这句原本要直达 {0}，没送到：{1}。\n{2}', shown, msg, ev.get('content') or '')))
 
 
 OWNER_HINT_COOLDOWN = 3600   # “认不出你是主人”的提示同一个会话最多一小时一句，别刷屏
@@ -405,7 +415,7 @@ def answer(ev, rid):
     cur = tasks.dl.find(tk, rid)
     if not cur or not br.can_answer(ev, cur): return
     who, text, fr = br.sender_name(ev.get("sender_id", "")), br.plain(ev), cur["from"]
-    retry = "这句没记下来，你再回一次。"
+    retry = T('这句没记下来，你再回一次。')
     idem = f"im-{ev['message_id']}" if ev.get("message_id") else None
     if fr.get("type") == "member":   # 5.0：成员发出的消息被引用回复：原话（不加“回复 xxx：”）送回那个成员，成员已退场、任务已结束也能起新一轮
         try: br.channels.of(ev).save_files(ev)
@@ -424,23 +434,23 @@ def answer(ev, rid):
                 if meta.get("budget_adjusted"): return br.reply(ev, sentence(msg), br.in_topic(ev))
                 return None   # 同直达：送到了只加表情回应
             return br.reply(ev, sentence(msg), br.in_topic(ev))
-        tasks.decide("直达没送到", member=fr["member"], why=msg)
-        return br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=f"[服务] 这句是引用 {shown} 的消息回的，没送到：{msg}。\n{ev.get('content') or ''}"))
+        tasks.decide(T('直达没送到'), member=fr["member"], why=msg)
+        return br.enqueue(br.session_key(ev), dict(ev, no_route=True, content=T('[服务] 这句是引用 {0} 的消息回的，没送到：{1}。\n{2}', shown, msg, ev.get('content') or '')))
     if not fr.get("task"):   # 会话发的请求：这次答复新建一条投递（bridge 签名），落盘了才把原请求标成已回；出错照投递的规矩重送
         # 主人身份只给一种：请求是主人自己的私聊会话发的（bridge 写的，签名对得上），又在同一个私聊里答复。别的会话只收答复文字
-        me = {"type": "im", "ref": f"答复:{tasks.dl.head(cur)}:{ev.get('message_id')}", "label": who, "key": fr.get("key") or br.session_key(ev),
+        me = {"type": "im", "ref": '答复:{0}:{1}'.format(tasks.dl.head(cur), ev.get('message_id')), "label": who, "key": fr.get("key") or br.session_key(ev),
               "owner": tasks.dl.signed(cur) and br.own_private(ev, fr.get("key")), "hop": 0}
         im = {k: ev[k] for k in ("channel", "chat_id", "chat_type", "message_id", "sender_id", "thread_id", "root_id", "content", "create_time") if ev.get(k)}
         try:
             tasks.dl.submit(tk, me, "主控", "留言",
-                            f"{who} 回复了你的 {tasks.dl.head(cur)}：{text}", None, False, {"im": im, "auto": True, "idem": idem or f"im-{time.time()}"})
+                            T('{0} 回复了你的 {1}：{2}', who, tasks.dl.head(cur), text), None, False, {"im": im, "auto": True, "idem": idem or f"im-{time.time()}"})
         except Exception:
             br.log.exception("answer to delivery %s not recorded", rid)
             br.reply(ev, retry, br.in_topic(ev)); return
         tasks.dl.answered(tk, rid)
-        br.reply(ev, "转过去了。", br.in_topic(ev)); return
+        br.reply(ev, T('转过去了。'), br.in_topic(ev)); return
     t = tasks.load(fr["task"])
-    reply_head = "回复 " + tasks.dl.head(cur) + "："
+    reply_head = T('回复 ') + tasks.dl.head(cur) + T('：')
     if br.is_owner(ev):
         intent = tasks.owner_intent(text)
         if tasks.owner_asks_progress(text, t):   # 只认问进度的；问内容、问历史的照下面送成员
@@ -465,8 +475,8 @@ def answer(ev, rid):
     if t["status"] == "waiting": tasks.update(t["id"], status="approved")
     tasks.dl.answered(tk, rid)
     st, rf = t["status"], tasks.ref(t)
-    base = (f"交给 {rf} 了（i{n}）。" if st in tasks.ACTIVE else
-            f"记进 {rf} 的收件箱了（i{n}），但它已经{tasks.ended_label(st)}，不会自己看。要它接着干，发 {rf} 加你的话。")
+    base = (T('交给 {0} 了（i{1}）。', rf, n) if st in tasks.ACTIVE else
+            T('记进 {0} 的收件箱了（i{1}），但它已经{2}，不会自己看。要它接着干，发 {3} 加你的话。', rf, n, tasks.ended_label(st), rf))
     note = tasks.budget_adjust_text(adjusted[-1], rf) if adjusted else ""
     br.reply(ev, base + (("\n" + note) if note else ""), br.in_topic(ev))
 
@@ -483,9 +493,9 @@ def handoff_target(tk, to, proj):
         if e: return None, proj, e
         proj = tasks.members.proj_of(tk, repo)
     m = tasks.members.lead_of(tk, proj, tasks.members.repo_of_project(tk, proj))
-    if not m and proj not in tasks.members.all_projects(tk): return None, proj, f"没有项目 {proj}，有：{'、'.join(tasks.members.all_projects(tk)) or '（还没有）'}；写项目短名，或仓库路径"   # 写错的项目名不说成“没有负责人”
+    if not m and proj not in tasks.members.all_projects(tk): return None, proj, T('没有项目 {0}，有：{1}；写项目短名，或仓库路径', proj, T('、').join(tasks.members.all_projects(tk)) or T('（还没有）'))   # 写错的项目名不说成“没有负责人”
     if not m and (g := tasks.members.lead_gate(tk, tasks.members.repo_of_project(tk, proj), proj)): return None, proj, g
-    if not m or m.get("status") != "active": return None, proj, f"没有项目 {proj}"
+    if not m or m.get("status") != "active": return None, proj, T('没有项目 {0}', proj)
     return m, proj, ""
 
 
@@ -500,12 +510,12 @@ def handover(ev, result, errs=None):
     for r in recs:
         to, proj, memo = (r.get("to") or "").strip(), (r.get("project") or "").strip(), (r.get("text") or "").strip()
         goal_title, need_ref = (r.get("title") or "").strip(), (r.get("need") or "").strip()
-        what = to or proj or "（没写对象）"
-        if not to and not proj: refuse("转交没成：要写 --to 成员名，或 --project 项目"); continue
+        what = to or proj or T('（没写对象）')
+        if not to and not proj: refuse(T('转交没成：要写 --to 成员名，或 --project 项目')); continue
         if broken := tasks.members.projects_dispatch_problem(tk): bad.append(br.OwnerMustSee(tasks.tr("handoff.failed", what=what, why=broken))); continue   # 文件坏着：先不建任何东西，原因当场给主人
-        if len(memo) > br.MEMO_MAX: bad.append(f"转交 {what} 没成：协调留言 {len(memo)} 字，超过 {br.MEMO_MAX} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交"); continue
+        if len(memo) > br.MEMO_MAX: bad.append(T('转交 {0} 没成：协调留言 {1} 字，超过 {2} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交', what, len(memo), br.MEMO_MAX)); continue
         m, proj, target_err = br.handoff_target(tk, to, proj)
-        if target_err: bad.append(f"转交 {what} 没成：{target_err}"); continue
+        if target_err: bad.append(T('转交 {0} 没成：{1}', what, target_err)); continue
         if need_ref and need_ref != "new" and goal_title:
             refuse(tasks.tr("tree.handoff.title_with_need", what=what)); continue
         mid = ev.get("message_id")
@@ -518,7 +528,7 @@ def handover(ev, result, errs=None):
             existing_roots = tasks.member_need_roots(m["name"])
             if existing_roots and not need_ref and not just_asking:
                 if has_owner_words and not noted: noted = True; br.note_need_missing(br.session_key(ev), m["name"], (ev.get("content") or "").strip())   # 重写的那几轮收件格没有主人原话、拦不到，在这里拒：同样记一次被拒（一批只记一次）
-                cand = "、".join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
+                cand = T('、').join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
                 refuse(tasks.tr("tree.handoff.need_required", what=what, member=shown if (shown := tasks.members.display(m)) else m["name"], candidates=cand)); continue
         name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
         memo_h = hashlib.sha256(memo.encode()).hexdigest()[:12]
@@ -529,25 +539,25 @@ def handover(ev, result, errs=None):
         if has_owner_words:   # 有主人这一条消息：原话直达
             text, removed = br.member_text(ev, name)
             if ev.get("handover_text"): text, removed = str(ev.get("handover_text") or ""), ""   # 服务改交主控的：need.origin 里存下的主人原话逐字带，不带服务说明行
-            if removed: tasks.decide("直达去前缀", member=name, why=f"去掉了“{removed.strip()}”，其余原样")
-            if not text.strip(): bad.append(f"转交 {what} 没成：这条消息没有内容可转"); continue
+            if removed: tasks.decide(T('直达去前缀'), member=name, why=T('去掉了“{0}”，其余原样', removed.strip()))
+            if not text.strip(): bad.append(T('转交 {0} 没成：这条消息没有内容可转', what)); continue
             if goal_title and not just_asking and (bad_title := tasks.check_title(goal_title, text)):
                 refuse(tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))); continue
             meta = {}
             try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, need="" if just_asking else need_ref, goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
-            if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(f"转交 {what} 没成：{msg}"); continue
+            if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(T('转交 {0} 没成：{1}', what, msg)); continue
             if st == "answered": budget_notes.append(msg); continue   # 单纯问进度（约定 4.5 第 2 句）：不建根、不建任务，进度答回给主人，不往下发
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
-            tasks.decide("转交", to=name, why=f"原话直达（{st}）：{text[:80]}")
-            br.cc_note(shown, "主控转交", text)
+            tasks.decide("转交", to=name, why=T('原话直达（{0}）：{1}', st, text[:80]))
+            br.cc_note(shown, T('主控转交'), text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
             try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id="", files=[]), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}", goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff memo failed"); bad.append(br.internal_error(ev, "handoff")); continue
-            if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(f"转交 {what} 没成：{msg2}"); continue
-            br.cc_note(shown, "主控留言", memo)
+            if st2 not in ("inbox", "resumed", "fired", "dup", "boxed"): bad.append(T('转交 {0} 没成：{1}', what, msg2)); continue
+            br.cc_note(shown, T('主控留言'), memo)
         elif t2 is None:
-            bad.append(f"转交 {what} 没成：这一轮没有{br.owner_as(False)}的消息可转，只能写协调留言（标准输入）"); continue
+            bad.append(T('转交 {0} 没成：这一轮没有{1}的消息可转，只能写协调留言（标准输入）', what, br.owner_as(False))); continue
         if idem0: br.HANDED.add(hand_key)
         if "handed" in ev: ev["handed"].add(name)
         if need_ref and "handed_need" in ev: ev["handed_need"].add(name)   # 约定 4.5 第 18 句只认 --need 的待归属转交；普通首派不补归属行
@@ -556,7 +566,7 @@ def handover(ev, result, errs=None):
     else:
         if any(getattr(x, "internal", False) for x in bad): br.log.info("handoff refusal not shown (no retry prompt): %s", " | ".join(str(x) for x in bad)[:300])
         shown = [x for x in bad if not getattr(x, "internal", False)]
-        if shown: result += "\n\n" + "\n".join(f"（{x}。）" for x in shown)
+        if shown: result += "\n\n" + "\n".join(T('（') + x + T('。') + T('）') for x in shown)
     return result.strip()
 
 
@@ -565,7 +575,7 @@ def handed_line(ev):
     （主幕僚裁定，MR3 作者第一轮后 2：主人看不懂、也用不上；直达回执那行照旧）。没有转交成的返回空串。"""
     tk = tasks._me()
     names = [tasks.members.name_of(tk, x) or x for x in sorted(ev.get("handed") or ())]
-    return tasks.tr("tree.handoff.given", member="、".join(names)) if names else ""
+    return tasks.tr("tree.handoff.given", member=T('、').join(names)) if names else ""
 
 
 def need_fallback(ev, name):
@@ -624,7 +634,7 @@ def delivery_turn(ev):
             n = (r.get("retried") or 0) + 1   # 这一轮没成（Claude 报错、出异常）：退回 new 重送，最多 3 次；不留在 handing，免得下一拍再加一次
             if n > 3:
                 tasks.dl.update(tk, x["id"], status="dropped", retried=n)
-                tasks.decide("投递放弃", sender=r["from"].get("ref"), why="交给会话 3 次都没处理成")
+                tasks.decide(T('投递放弃'), sender=r["from"].get("ref"), why=T('交给会话 3 次都没处理成'))
             else: tasks.dl.update(tk, x["id"], status="new", retried=n)
         br.DL_INFLIGHT.difference_update(x["id"] for x in batch)
 
@@ -643,12 +653,12 @@ def _delivery_turn(ev):
     o_priv, chat_id = o_owner and (bool(im) or bk.startswith("p2p:")), im["chat_id"] if im and o_owner else (br.origin_chat(tasks.origin_place(t.get("origin"), t)) if t else (rec.get("src_im") or {}).get("chat_id") or bk.split(":", 1)[-1])
     hop = max(r.get("hop") or 0 for r in batch)
     prompt = "\n\n".join(
-        f"[投递 来自 {r['from'].get('label', r['from'].get('ref'))} · {r['kind']}{' · 要回复' if r.get('need') else ''}]\n{r['text']}"
-        for r in batch) + (f"\n（你的回复会发到 {tasks.ref(t)} 派活的那个聊天；完成、失败要对派活人汇报）" if t and rec["kind"] in ("完成", "问题") else "") \
-        + (f"\n（你给 {fr.get('ref')} 的话只算留言（{br.TASKS_CMD} instruct --task {fr.get('ref')} 也一样），不叫醒它；要它接着干请主人直接发 {fr.get('ref')} 加他的话。不用回就跑 tasks.py quiet，回复留空）"
-           if fr.get("task") else f"\n（你的回复会发给{fr.get('label')}；还要问主人就用 tasks.py send --to {br.reply_target(fr)} …；不用回就跑 tasks.py quiet，回复留空）"
-           if im else f"\n（你的回复会发给{br.OWNER_NAME}；要交给成员办就用 {br.TASKS_CMD} handoff --to 成员名（或 --project 项目）；没有要说的就跑 tasks.py quiet，回复留空）"
-           if rec.get("src_im") else f"\n（要回它就用 tasks.py send --to {br.reply_target(fr)} …；不用回就跑 tasks.py quiet，回复留空）")
+        T('[投递 来自 {0} · {1}{2}]\n{3}', r['from'].get('label', r['from'].get('ref')), r['kind'], T(' · 要回复') if r.get('need') else '', r['text'])
+        for r in batch) + (T('\n（你的回复会发到 {0} 派活的那个聊天；完成、失败要对派活人汇报）', tasks.ref(t)) if t and rec["kind"] in ("完成", "问题") else "") \
+        + (T('\n（你给 {0} 的话只算留言（{1} instruct --task {2} 也一样），不叫醒它；要它接着干请主人直接发 {3} 加他的话。不用回就跑 tasks.py quiet，回复留空）', fr.get('ref'), br.TASKS_CMD, fr.get('ref'), fr.get('ref'))
+           if fr.get("task") else T('\n（你的回复会发给{0}；还要问主人就用 tasks.py send --to {1} …；不用回就跑 tasks.py quiet，回复留空）', fr.get('label'), br.reply_target(fr))
+           if im else T('\n（你的回复会发给{0}；要交给成员办就用 {1} handoff --to 成员名（或 --project 项目）；没有要说的就跑 tasks.py quiet，回复留空）', br.OWNER_NAME, br.TASKS_CMD)
+           if rec.get("src_im") else T('\n（要回它就用 tasks.py send --to {0} …；不用回就跑 tasks.py quiet，回复留空）', br.reply_target(fr)))
     wake = br.grants.wake_of(tasks._me(), batch, bk)   # 本服务为某次读批准发的叫醒：这一轮读得动这一个编号；合成一批的算不出来
     with br.sem: result = br.run_claude(key, s, prompt, o_owner, o_priv, chat_id, quiet=True, hop=hop, idem=f"dl{rec['id']}-{int(rec['ts'])}", interactive=False, grant=wake)
     if result is None: return False   # 这一轮没成：调用方退回重送
@@ -659,12 +669,12 @@ def _delivery_turn(ev):
         br.deliver(ev2, key, result, br.in_topic(ev2), [1], redo); return
     if im and not t and len(batch) == 1 and result.strip() and result.strip() != br.AMB_SILENT:   # 人答复请求叫起来的那一轮：回在人答复的那个聊天里
         if br.session_key(im) == bk or (tasks.dl.signed(rec) and im.get("chat_type") == "p2p"):   # 本会话自己的聊天，或者主人的私聊
-            ev2 = dict(im, idem=idem, hop=hop, **({} if o_owner else {"sender_id": "", "sender_name": f"{fr.get('label')}（答复请求，按非主人）"}))   # 不带主人身份的那一轮：里面的 [派活]、[任务指令] 也不算主人的
+            ev2 = dict(im, idem=idem, hop=hop, **({} if o_owner else {"sender_id": "", "sender_name": T('{0}（答复请求，按非主人）', fr.get('label'))}))   # 不带主人身份的那一轮：里面的 [派活]、[任务指令] 也不算主人的
             br.deliver(ev2, key, result, br.in_topic(ev2), [1])
         else:   # 在群里答复了别的会话的请求：那个会话的话不发进群，改发主人私聊；里面的派活、指令不执行
             said = br.talk_only(result)
-            br.owner_dm(br.channels.name_in(im), f"【主控 对你答复的回应】\n{said}"
-                     + ("\n（里面的派活、任务指令没执行：不是在它自己的私聊里答复的。）" if said != result.strip() else ""))
+            br.owner_dm(br.channels.name_in(im), T('【主控 对你答复的回应】\n{0}', said)
+                     + (T('\n（里面的派活、任务指令没执行：不是在它自己的私聊里答复的。）') if said != result.strip() else ""))
     if t and result.strip() and result.strip() != br.AMB_SILENT:
         try: result = br.handover(dict(br.relay_ev(t), idem=idem, deliver=rec, message_id="", content=""), result)   # 这一轮没有主人的消息：handoff 只送协调留言（kind=留言、署主控、不带主人身份），记录标签不外露
         except Exception: br.log.exception("delivery turn handover failed")
@@ -675,7 +685,7 @@ def _delivery_turn(ev):
 
 def pending_marks(result):
     """回复里要执行才算数的命令记录：派活、任务指令、转交、定时、管任务、停工复工。返回名字列表。"""
-    names, out = {"dispatch": "[派活]", "instruct": "[任务指令]", "handoff": "[转交]", "schedule": "[定时]", "stop": "[停]", "resume": "[继续]", "drop-plan": "[撤方案]"}, []
+    names, out = {"dispatch": T('[派活]'), "instruct": T('[任务指令]'), "handoff": T('[转交]'), "schedule": T('[定时]'), "stop": T('[停]'), "resume": T('[继续]'), "drop-plan": T('[撤方案]')}, []
     for l in (result or "").split("\n"):
         r = team.rec_of(l)
         n = (f"[{r['do']}]" if r.get("op") == "task" else names.get(r.get("op"))) if r else None
@@ -712,20 +722,19 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
         if bad: result += "\n\n" + br.ctl_said(bad)
     if hop >= mx:
         if [s for s, _ in br.split_taskcmds(result) if s] or br.directive1(result)[1]:
-            tasks.decide("超跳不转", task=tasks.ref(t), why=f"这一轮是第 {hop} 跳，到了上限 {mx}，里面的任务指令和派活不转")
+            tasks.decide(T('超跳不转'), task=tasks.ref(t), why=T('这一轮是第 {0} 跳，到了上限 {1}，里面的任务指令和派活不转', hop, mx))
             d1 = br.directive1(result)[1]
-            held = list(dict.fromkeys(f"给 {s} 的指令" for s, _ in br.split_taskcmds(result) if s)) + ([f"派活“{d1.get('title') or '未命名'}”"] if d1 else [])
+            held = list(dict.fromkeys(T('给 {0} 的指令', s) for s, _ in br.split_taskcmds(result) if s)) + ([T('派活“{0}”', d1.get('title') or T('未命名'))] if d1 else [])
             result = "\n".join(b for s, b in br.split_taskcmds(br.directive1(result)[0]) if s is None)
             if br.owner_dm_task(t):   # 服务写的摘要（#77）：停在哪、哪些没转出去，不让主人猜要回什么
-                br.owner_dm(br.channels.name_in(t.get("origin")), f"{tasks.ref(t)}（{t['title'][:40]}）这条链在智能体之间转了 {hop} 次，服务按上限停下，防止来回转圈。"
-                         f"没转出去的：{'、'.join(held) or '派活和指令'}。任务现在{tasks.LABEL.get(t['status'], t['status'])}。要接着办，直接说要它做什么。")
+                br.owner_dm(br.channels.name_in(t.get("origin")), T('{0}（{1}）这条链在智能体之间转了 {2} 次，服务按上限停下，防止来回转圈。没转出去的：{3}。任务现在{4}。要接着办，直接说要它做什么。', tasks.ref(t), t['title'][:40], hop, T('、').join(held) or T('派活和指令'), tasks.LABEL.get(t['status'], t['status'])))
         return result
-    text = br.relay_followups(t, result, f"{who}（替{t['requester']['name']}）", hop, idem, cli)
+    text = br.relay_followups(t, result, who + '（替' + t['requester']['name'] + '）', hop, idem, cli)
     if br.TASKS_ON and br.directive1(text)[1]:
         rev = br.relay_ev(t)
-        if cli and t["requester"].get("owner"): rev.update(sender_id="", sender_name=f"{tasks.ref(t)}（命令行投递）")
+        if cli and t["requester"].get("owner"): rev.update(sender_id="", sender_name=T('{0}（命令行投递）', tasks.ref(t)))
         if tasks.load(t["id"]).get("auto_follow", 0) >= br.RELAY_MAX:
-            text = br.directive1(text)[0] + f"\n\n（{tasks.ref(t)} 已经自动追加 {br.RELAY_MAX} 次，新活儿请人来派。）"
+            text = br.directive1(text)[0] + T('\n\n（{0} 已经自动追加 {1} 次，新活儿请人来派。）', tasks.ref(t), br.RELAY_MAX)
         else:
             tasks.update(t["id"], auto_follow=tasks.load(t["id"]).get("auto_follow", 0) + 1)
             text = br.task_directive(dict(rev, idem=idem) if idem else rev, text)
@@ -736,10 +745,10 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
 def _hook_file(path, cap):
     """主控交来的密钥、令牌文件：绝对路径、普通文件、不大；不在机器人目录和私密目录里。读出来去掉首尾空白。"""
     raw = os.path.expanduser(str(path or ""))
-    if not os.path.isabs(raw): raise ValueError("要写绝对路径")
+    if not os.path.isabs(raw): raise ValueError(T('要写绝对路径'))
     p = os.path.realpath(raw)
-    if p.startswith(os.path.realpath(br.ROOT) + os.sep) or tasks.named_private(p): raise ValueError("文件不能在机器人目录或私密目录里")
-    if not os.path.isfile(p) or os.path.getsize(p) > cap: raise ValueError(f"要是 {cap} 字节以内的普通文件")
+    if p.startswith(os.path.realpath(br.ROOT) + os.sep) or tasks.named_private(p): raise ValueError(T('文件不能在机器人目录或私密目录里'))
+    if not os.path.isfile(p) or os.path.getsize(p) > cap: raise ValueError(T('要是 {0} 字节以内的普通文件', cap))
     with open(p, encoding="utf-8") as f: return f.read().strip()
 
 
@@ -773,7 +782,7 @@ def hook_reload():
             br.WH_SRV = wh.serve(dict(br.WH, listen="127.0.0.1:0"), br.hook_handle)   # 默认端口被别的程序占了：换一个空的，记下来，下次照用
             m = wh.managed(br.ROOT); m["listen"] = br.WH["listen"] = f"127.0.0.1:{br.WH_SRV.server_address[1]}"; wh.managed_save(br.ROOT, m)
             br.log.warning("webhook default port busy, listening on %s instead", br.WH["listen"])
-        if br.WH_SRV: br.log.info("webhook listening on %s (%s)", br.WH["listen"], "、".join(br.WH["sources"]))
+        if br.WH_SRV: br.log.info("webhook listening on %s (%s)", br.WH["listen"], T('、').join(br.WH["sources"]))
     return br.WH_SRV
 
 
@@ -797,20 +806,20 @@ def hook_command(do, req, by="主控"):
         listen = br.WH.get('listen') or tasks.tr("hook.listen.none")
         out.append(tasks.tr("hook.listen", listen=listen, state=tasks.tr("hook.listen.state", state=listen_state)))
         return True, (tasks.tr("hook.list.head") if names else tasks.tr("hook.list.none")) + "\n" + "\n".join(out)
-    if do == "add" and not why: return False, "要写 --why：接它做什么用（主人看这个决定）"
+    if do == "add" and not why: return False, T('要写 --why：接它做什么用（主人看这个决定）')
     if do == "add":
-        if not wh.valid_source_name(name): return False, "--name 只用字母、数字、短横线：它就是地址里 /hook/ 后面那一段"
-        if name in cfg_src or name in m["sources"] or name in wh.secrets_load(root): return False, f"来源 {name} 已经有了。要换密钥，先 --do remove 再加"
+        if not wh.valid_source_name(name): return False, T('--name 只用字母、数字、短横线：它就是地址里 /hook/ 后面那一段')
+        if name in cfg_src or name in m["sources"] or name in wh.secrets_load(root): return False, T('来源 {0} 已经有了。要换密钥，先 --do remove 再加', name)
         kind = str(req.get("kind") or "hmac")
-        if kind not in wh.KINDS: return False, f"--kind 只能是 {'、'.join(wh.KINDS)}"
+        if kind not in wh.KINDS: return False, T('--kind 只能是 {0}', T('、').join(wh.KINDS))
         try: rate = int(req.get("rate") or 60)
         except ValueError: rate = 0
-        if not 1 <= rate <= 600: return False, "--rate 写每分钟最多收几次，1 到 600"
-        if not req.get("secret_file"): return False, "要 --secret-file：hmac、github 写你生成、同时填给对方的随机串；x 写 X 应用的 API Secret"
+        if not 1 <= rate <= 600: return False, T('--rate 写每分钟最多收几次，1 到 600')
+        if not req.get("secret_file"): return False, T('要 --secret-file：hmac、github 写你生成、同时填给对方的随机串；x 写 X 应用的 API Secret')
         try: sec = _hook_file(req["secret_file"], 4096)
-        except ValueError as e: return False, f"密钥文件：{e}"
+        except ValueError as e: return False, T('密钥文件：{0}', e)
         if re.search(r"\s", sec) or len(sec) < (16 if kind == "x" else 32):
-            return False, "密钥不能带空白；hmac、github 至少 32 个字符（python3 -c \"import secrets; print(secrets.token_hex(32))\"）"
+            return False, T('密钥不能带空白；hmac、github 至少 32 个字符（python3 -c "import secrets; print(secrets.token_hex(32))"）')
         sid = _stage(sec)
         kind_label = tasks.tr(f"hook.kind.{kind}")
         cfg_listen = (br.CFG.get("webhook") or {}).get("listen")
@@ -828,39 +837,39 @@ def hook_command(do, req, by="主控"):
                  tasks.tr("hook.perm.why", why=why),
                  tasks.tr("hook.perm.detail", kind=kind, xnote=xnote, fingerprint=_fp(sec)),
                  tasks.tr("hook.perm.next")]
-        st, pid = P.ask(tk, "改配置", f"{by} 要接外部事件来源 {name}", lines, {"type": "hook", "ref": sid, "spec": {"do": "add", "name": name, "kind": kind, "rate": rate}},
+        st, pid = P.ask(tk, "改配置", T('{0} 要接外部事件来源 {1}', by, name), lines, {"type": "hook", "ref": sid, "spec": {"do": "add", "name": name, "kind": kind, "rate": rate}},
                         subject="主控", can_always=False, by=by)
-        return True, f"交给{br.OWNER_NAME}了（权限请求 {pid}），允许了服务当场开始收，不用重启。密钥你那份留着填给对方。"
+        return True, T('交给{0}了（权限请求 {1}），允许了服务当场开始收，不用重启。密钥你那份留着填给对方。', br.OWNER_NAME, pid)
     if do == "remove":
-        if name in cfg_src: return False, f"{name} 写在 config.json 里，只能{br.OWNER_NAME}自己改"
-        if name not in m["sources"]: return False, f"没有服务管的来源 {name}"
+        if name in cfg_src: return False, T('{0} 写在 config.json 里，只能{1}自己改', name, br.OWNER_NAME)
+        if name not in m["sources"]: return False, T('没有服务管的来源 {0}', name)
         m["sources"].pop(name); wh.managed_save(root, m)
         s = wh.secrets_load(root); s.pop(name, None); wh.secrets_save(root, s)
-        br.hook_reload(); tasks.decide("撤外部来源", name=name, by=by)
-        return True, f"来源 {name} 撤了，/hook/{name} 不再收。"
-    return False, "--do 只能是 list、add、remove"
+        br.hook_reload(); tasks.decide(T('撤外部来源'), name=name, by=by)
+        return True, T('来源 {0} 撤了，/hook/{1} 不再收。', name, name)
+    return False, T('--do 只能是 list、add、remove')
 
 
 def hook_apply(sid, sp, pid):
     """主人允许了：把等着的密钥落到 state/，当场生效。出错抛异常，请求退回等主人再定（密钥还留着）。"""
     root, text = br.ROOT, br.hook_staged(sid)
-    if text is None: raise RuntimeError("交来的密钥不在了，让主控重新提")
+    if text is None: raise RuntimeError(T('交来的密钥不在了，让主控重新提'))
     m = wh.managed(root)
     if sp["do"] == "add":
         name = sp["name"]
         if name in ((br.CFG.get("webhook") or {}).get("sources") or {}) or name in m["sources"] or name in wh.secrets_load(root):
-            br.hook_staged(sid, drop=True); return f"来源 {name} 在这期间已经有了，没动它。"
+            br.hook_staged(sid, drop=True); return T('来源 {0} 在这期间已经有了，没动它。', name)
         s0, m0 = wh.secrets_load(root), json.loads(json.dumps(m))
         s = dict(s0, **{name: text}); wh.secrets_save(root, s)
         m["sources"][name] = {"kind": sp["kind"], "rate_per_min": sp["rate"], "perm": pid, "at": time.time()}; wh.managed_save(root, m)
         try: br.hook_reload()
         except OSError:
             wh.secrets_save(root, s0); wh.managed_save(root, m0); br.WH = wh.conf(br.CFG, root); raise
-        br.hook_staged(sid, drop=True); tasks.decide("接外部来源", name=name, verify=sp["kind"], perm=pid)
+        br.hook_staged(sid, drop=True); tasks.decide(T('接外部来源'), name=name, verify=sp["kind"], perm=pid)
         kind = sp["kind"] or ""
         platform = tasks.platforms.get(kind) if tasks.platforms and kind in tasks.platforms.PLATFORMS else None
         example_key = "hook.apply.example_github" if platform and platform.caps.review_events else "hook.apply.example_other"
         example = tasks.tr(example_key, name=name)
         return (tasks.tr("hook.apply.connected", name=name, url=f"http://{br.WH['listen']}/hook/{name}")
                 + "\n" + tasks.tr("hook.apply.next", name=name, example=example))
-    raise ValueError(f"不认识的配置：{sp.get('do')}")
+    raise ValueError(T('不认识的配置：{0}', sp.get('do')))

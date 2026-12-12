@@ -5,6 +5,14 @@ Output: 方案登记和闸门结论、看板文字、哪些任务先别开
 Pos:    bridge.py 用。结构：主人 ⇄ 成员（项目主负责人定版本、拆活、验收；一个版本一个负责人，从头做到尾；独立检查、换机器换工具的块另开，评审另派）；主控只协调。
         项目类的活一个版本一个方案、一个合并请求。3.19 以前登记的老方案（没有 lead）照老规矩：开发任务并行，各改各的文件，收口合到一起。看板按任务状态生成，不靠模型回忆
 """
+
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import importlib.util, json, os, re, secrets, subprocess, threading, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -17,16 +25,34 @@ def _load_wfpath():
 
 
 wfpath = _load_wfpath()
+
+
+def _load_i18n():
+    p = os.path.join(ROOT, "i18n.py")
+    spec = importlib.util.spec_from_file_location("i18n_team_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+i18n = _load_i18n()   # 只取协议词表（标记词、小标题的中英写法）；给人看的文案照旧走 T
 F = os.path.join(ROOT, "state", "team3.json")
 LK = threading.RLock()
 DEFAULTS = {"max_parallel": 4, "max_tasks": 8, "max_reviews": 2, "brief_check": True, "workflow": ""}   # max_tasks：一个版本最多几项（负责人加另开的，做完的也算，不含评审）；老方案按没做完的开发任务数算，另加收口、评审两个
 def brief_part(brief, h):
-    """任务书里“h:”这一段有没有内容：同一行，或者到下一个小标题之前。"""
-    heads = "|".join(BRIEF_HEADS)
-    m = re.search(r"^[ \t]*(?:[-*#]+[ \t]*)?(?:\*\*)?" + h + r"(?:\*\*)?[ \t]*[:：](.*?)(?=^[ \t]*(?:[-*#]+[ \t]*)?(?:\*\*)?(?:" + heads + r")(?:\*\*)?[ \t]*[:：]|\Z)", brief or "", re.M | re.S)
+    """任务书里“h:”这一段有没有内容：同一行，或者到下一个小标题之前。h 是中文小标题；英文实例里它的英文写法（Verified、Boundaries……）照样算。"""
+    heads = "|".join([re.escape(x) for x in BRIEF_HEADS] + [x for v in HEAD_EN.values() for x in v])
+    m = re.search(r"^[ \t]*(?:[-*#]+[ \t]*)?(?:\*\*)?(?:" + "|".join([re.escape(h)] + HEAD_EN.get(h, [])) + r")(?:\*\*)?[ \t]*[:：](.*?)(?=^[ \t]*(?:[-*#]+[ \t]*)?(?:\*\*)?(?:" + heads + r")(?:\*\*)?[ \t]*[:：]|\Z)", brief or "", re.M | re.S | HEAD_FLAG)
     return m.group(1).strip(" *\n\t") if m else ""
 
-BRIEF_HEADS = {"已核实": "你自己确认过的事实和文件行", "边界": "失败、空、重复、并发、旧数据、别的入口要怎么处理", "验收": "能判断对错的条目，走查要写环境、账号、数据", "交回": "要哪些证据"}
+BRIEF_HEADS = {"已核实": T('你自己确认过的事实和文件行'), "边界": T('失败、空、重复、并发、旧数据、别的入口要怎么处理'), "验收": T('能判断对错的条目，走查要写环境、账号、数据'), "交回": T('要哪些证据')}
+BRIEF_IDS = {"已核实": "verified", "边界": "boundary", "验收": "acceptance", "交回": "hand_back"}   # 小标题 -> 协议词表里的词（英文写法从那里取）
+# 英文实例：任务书小标题、方案第四栏的种类、评审标题也认英文写法（英文会话照英文说明书写的）；中文实例只认中文，行为不变
+EN = os.path.isfile(os.path.join(ROOT, "config.json")) and i18n.language() == "en"
+HEAD_EN = {h: [re.escape(x) for x in i18n.aliases("mark", i, "en")] for h, i in BRIEF_IDS.items()} if EN else {}
+HEAD_FLAG = re.I if EN else 0
+
+def brief_head(h):
+    """小标题给人看的写法：英文实例是英文，中文实例就是中文。"""
+    return i18n.label("mark", BRIEF_IDS[h], "en") if EN else h
 
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("team") or {}))
 
@@ -51,6 +77,11 @@ def _team_wf(c):
     return "" if wf == WF_DEFAULT else wf
 
 
+def builtin_wf_dir(cfg=None):
+    """内置工作流读哪个目录：英文实例读它下面 en/ 里的英文版（SKILL.md 同名），没有退回中文原件；选法只有 wfpath.doc_path 一处。"""
+    return os.path.dirname(wfpath.doc_path(os.path.join(WF_DIR, BUILTIN_WF), "SKILL.md", cfg))
+
+
 def builtin_wf(c):
     """用的是不是内置工作流：配置里不写或写内置的名字。只有内置的才开它自己的检查（版本、任务书几段、评审轮数）。"""
     try: return _team_wf(c) in ("",) + WF_BUILTIN
@@ -62,14 +93,14 @@ def workflow(c=None, inst=None, cfg=None):
     返回 {name, body, builtin, path}，读不到或路径不安全时 body 为空、多一个 error。内置的和自定义的同走 wfpath 这一个读取入口。"""
     try: v = _team_wf(c)
     except wfpath.ShapeError as x:
-        return {"name": "", "body": "", "builtin": False, "path": "", "error": f"config.json 的 team.workflow 形状不对（{x}）"}
+        return {"name": "", "body": "", "builtin": False, "path": "", "error": T('config.json 的 team.workflow 形状不对（{0}）', x)}
     on = builtin_wf(c)
     if v == WF_OFF: return {"name": v, "body": "", "builtin": False, "path": ""}
     try:
-        r = wfpath.read_secure(os.path.join(WF_DIR, BUILTIN_WF) if on else v, inst or ROOT, cfg or {})
+        r = wfpath.read_secure(builtin_wf_dir(cfg) if on else v, inst or ROOT, cfg or {})
         txt, f, err = r.body, r.content_path, ""
     except (wfpath.WorkflowError, ValueError) as e:
-        txt, f, err = "", wfpath.content_file(os.path.join(WF_DIR, BUILTIN_WF) if on else str(v)), str(e)
+        txt, f, err = "", wfpath.content_file(builtin_wf_dir(cfg) if on else str(v)), str(e)
     if err and v and v not in WF_BUILTIN and v != WF_OFF:
         err = workflow_error_remedy(v, err, inst or ROOT, (c or {}).get(WF_PROJECT, "") if (c or {}).get(WF_SOURCE) == "project" else "")
     if err:
@@ -93,8 +124,8 @@ def workflow_error_remedy(v, err, inst, project=""):
     rp = wfpath.resolved_path(v, inst)
     rem = wfpath.symlink_remedy(v, inst)
     if not rp or not rem: return err
-    how = "改法：" + wfpath.project_set_command(project, rp) if project else f"改法：把 config.json 的 team.workflow 改成 {rp}（改完重启服务）"
-    return err + ("" if rem in err else "。" + rem) + "。" + how
+    how = T('改法：') + wfpath.project_set_command(project, rp) if project else T('改法：把 config.json 的 team.workflow 改成 {0}（改完重启服务）', rp)
+    return err + ("" if rem in err else T('。') + rem) + T('。') + how
 
 
 def _custom_wf(v):
@@ -120,13 +151,13 @@ def workflow_issues(tk, c, inst, cfg):
         except wfpath.ShapeError: continue   # 形状错误由失败关闭那套说明，不在这里混进路径问题
         if ev in ("", "默认"): follow_team.append(name)
     if _custom_wf(team_wf) and (err := read_err(team_wf, "team")):
-        rows.append("缺省工作流 team.workflow 读不了" + (f"（影响项目 {'、'.join(sorted(follow_team))}）" if follow_team else "") + f"：{err}")
+        rows.append(T('缺省工作流 team.workflow 读不了') + (T('（影响项目 {0}）', T('、').join(sorted(follow_team))) if follow_team else "") + f"：{err}")
     for name, e in sorted(projects.items()):
         if not isinstance(e, dict) or "workflow" not in e: continue
         try: ev = wfpath.workflow_text(e.get("workflow"))
         except wfpath.ShapeError: continue
         if _custom_wf(ev) and (err := read_err(ev, "project", name)):
-            rows.append(f"项目 {name} 的工作流读不了：{err}")
+            rows.append(T('项目 {0} 的工作流读不了：{1}', name, err))
     return rows
 
 
@@ -144,10 +175,10 @@ def gate_conf(tk, project, c):
     if isinstance(e, dict) and "workflow" in e:
         try: wfpath.workflow_text(e.get("workflow"))
         except wfpath.ShapeError as x:
-            return dict(c or DEFAULTS, workflow="", **{WF_SHAPE: f"projects.json 形状不对：项目 {project} 的 {x}；主人在终端修好它再派活"})
+            return dict(c or DEFAULTS, workflow="", **{WF_SHAPE: T('projects.json 形状不对：项目 {0} 的 {1}；主人在终端修好它再派活', project, x)})
     try: wf = effective_workflow(e, c, tk.ROOT)
     except wfpath.ShapeError as x:
-        return dict(c or DEFAULTS, workflow="", **{WF_SHAPE: f"config.json 的 team.workflow 形状不对（{x}）；主人在终端修好它再派活"})
+        return dict(c or DEFAULTS, workflow="", **{WF_SHAPE: T('config.json 的 team.workflow 形状不对（{0}）；主人在终端修好它再派活', x)})
     if not wf or wf == WF_OFF: return None
     raw_project = ""
     if isinstance(e, dict) and "workflow" in e:
@@ -158,10 +189,18 @@ def gate_conf(tk, project, c):
 
 # ---------- 回复里的标记 ----------
 # 老写法的标记行（3.27 起不执行）：只用来认出来、从给人看的话里去掉，回复里还写着的退回。
-END = re.compile(r"^(?:\u2063OP:|\s*\[(?:/?派活|转交|看板|交接|投递|定时|/?方案|停|继续|不回|/?任务指令|处置|改验证|取消任务|改依赖|挂起|撤方案)(?:\s[^\]]*)?\])")   # 命令交来的记录行也断开块
-DROP = re.compile(r"^\s*\[撤方案\][ \t]*(.*)$")
-REASON = re.compile(r"^\s*理由\s*[:：]\s*(.*)$")
-SILENT = re.compile(r"^\s*\[不回\][\s。.!！~～]*$")
+# 标记词的中英写法取自 i18n 的协议词表（mark、task_do）：英文实例里英文会话写 [dispatch]、[no reply]，中文照旧认，不分大小写
+_M = lambda *ids: i18n.alt("mark", *ids)
+END = re.compile(r"^(?:\u2063OP:|\s*\[(?:/?(?:" + _M("dispatch", "instruct", "plan") + r")|" + _M("handoff", "board", "handover", "deliver", "schedule", "stop", "resume", "silent", "drop_plan", "task_do.handle", "task_do.reverify", "task_do.cancel", "task_do.redeps", "task_do.suspend") + r")(?:\s[^\]]*)?\])", re.I)   # 命令交来的记录行也断开块
+DROP = re.compile(r"^\s*\[(?:" + _M("drop_plan") + r")\][ \t]*(.*)$", re.I)
+REASON = re.compile(r"^\s*(?:" + _M("reason") + r")\s*[:：]\s*(.*)$", re.I)
+SILENT = re.compile(r"^\s*\[(?:" + _M("silent") + r")\][\s。.!！~～]*$", re.I)
+SILENT_OPEN = re.compile(r"^\s*\[(?:" + _M("silent") + r")\]", re.I)   # [不回] 开头，后面还写了几句
+# 给人看的话里去掉的：一行就完的标记、收尾行、开了块的标记（投递后面带参数）
+MARK_LINE = re.compile(r"^\s*\[(?:" + _M("board", "stop", "resume", "task_do.handle", "task_do.reverify", "task_do.cancel", "task_do.redeps", "task_do.suspend") + r")\]", re.I)
+MARK_CLOSE = re.compile(r"^\s*\[/(?:" + _M("dispatch", "plan", "instruct") + r")\]\s*$", re.I)
+MARK_OPEN = re.compile(r"^\s*\[(?:" + _M("handover", "plan", "handoff") + "|" + _M("deliver") + r"[^\]]*)\]", re.I)
+MARK_HEAD = r"\[(?:" + _M("deliver") + r"[^\]]*|" + _M("schedule", "dispatch", "service_cmd") + r")\]"   # 还写着的老标记行（bridge_marks.reply_marks 退回给会话），调用处加 re.I
 FENCE = re.compile(r"^\s*(?:`{3,}|~{3,})")
 
 def fenced(lines):
@@ -222,10 +261,10 @@ class RecBody(str):
 
 def rec_body(r):
     body = (r.get("text") or "").strip()
-    tail = [f"原因: {r['reason']}"] if r.get("reason") else []
-    if r.get("release"): tail.append(f"发版: {r['release']}")
-    if r.get("budget"): tail.append(f"预算加到 {str(r['budget']).strip().lstrip('$')}")   # 服务按字段写的，下游照这两句认（正文里写的已经退回过）
-    if r.get("unlock-accept"): tail.append("放开验收测试")
+    tail = [T('原因: {0}', r['reason'])] if r.get("reason") else []
+    if r.get("release"): tail.append(T('发版: {0}', r['release']))
+    if r.get("budget"): tail.append(T('预算加到 {0}', str(r['budget']).strip().lstrip('$')))   # 服务按字段写的，下游照这两句认（正文里写的已经退回过）
+    if r.get("unlock-accept"): tail.append(T('放开验收测试'))
     b = RecBody("\n".join([body] + tail).strip()); b.rec = r
     return b
 
@@ -239,8 +278,8 @@ def visible(text):
         if why and REASON.match(l): why = False; continue   # [撤方案] 的理由行跟着标记走
         why = bool(DROP.match(l))
         if why: skip = False; continue
-        if SILENT.match(l) or re.match(r"^\s*\[(?:看板|停|继续|处置|改验证|取消任务|改依赖|挂起)\]", l) or re.match(r"^\s*\[/(?:派活|方案|任务指令)\]\s*$", l): skip = False; continue
-        if re.match(r"^\s*\[(?:交接|方案|转交|投递[^\]]*)\]", l): skip = True; continue
+        if SILENT.match(l) or MARK_LINE.match(l) or MARK_CLOSE.match(l): skip = False; continue
+        if MARK_OPEN.match(l): skip = True; continue
         if skip and END.match(l): skip = False
         if not skip: keep.append(l)
     return "\n".join(keep).strip()
@@ -280,7 +319,7 @@ def set_held(project, on):
 ITEM = re.compile(r"^\s*[-*]\s+(.+)$")
 
 LIVE_RELEASE = re.compile(r"stable|正式|生产|production|prod\b|上线", re.I)
-RELEASE_LINE = re.compile(r"^[ \t]*发版[ \t]*[:：]", re.M)   # 负责人只认这一行发版，主人点过头的那一轮写（3.19.7）
+RELEASE_LINE = re.compile(r"^[ \t]*(?:发版|release)[ \t]*[:：]", re.M | re.I)   # 负责人只认这一行发版，主人点过头的那一轮写（3.19.7）
 RELEASE_ASK = re.compile(   # 明说发版的动作。只提到发版、标签、正式的不算：3.19.5 的词表把发版说明、打标签功能这类普通返修也拦了（3.19.7）
     r"发[ \t]*(?:到|一个|个|一版)?[ \t]*(?:GitHub[ \t]*)?(?:release|beta|stable|正式版)"
     r"|(?:建|创建|新建)[ \t]*(?:一个|个)?[ \t]*(?:GitHub[ \t]*)?release"
@@ -289,13 +328,13 @@ RELEASE_ASK = re.compile(   # 明说发版的动作。只提到发版、标签�
     r"|\bgh[ \t]+release[ \t]+(?:create|upload|edit)\b|\bgit[ \t]+tag\b|\bgit[ \t]+push\b[^\n]*(?:--tags|[ \t]v\d+\.\d|refs/tags)|\bpublish\b", re.I)
 CLAUSE = re.compile(r"[，,。；;！!？?：:\n]")
 NOT_DO = re.compile(r"不|别|勿|禁|免")
-RELEASE_HOW = "负责人只认正文里单独一行 发版: 发到哪一步（比如 发版: 只发 beta），加上这一行再写；不是发版就换个说法"
+RELEASE_HOW = T('负责人只认正文里单独一行 发版: 发到哪一步（比如 发版: 只发 beta），加上这一行再写；不是发版就换个说法')
 
 def asks_release(body):
     """指令要发版：有一行“发版:”，或明说发版的动作，而且这一小句里没有不、别（“先不要打 v3.21.0 标签和发 Release”不算）。
     返回认出来的那段，不要发版返回空串（3.19.7）。命令交来的只看 --release 字段（3.24）。"""
     r = getattr(body, "rec", None)
-    if r is not None: return f"发版: {r['release']}" if r.get("release") else ""
+    if r is not None: return T('发版: {0}', r['release']) if r.get("release") else ""
     body = body or ""
     m = RELEASE_LINE.search(body)
     if m: return m.group(0).strip()
@@ -315,9 +354,9 @@ def release_unmarked(x, body):
 
 def limits(d):
     """不是主人亲口发的派活（成员派的、同事派的），不管项目设没设闸门，正式发布、自定预算、强行重派都要主人点头。返回不放行的原因，空串放行。"""
-    if LIVE_RELEASE.search(d["title"]): return f"“{d['title']}”是正式发布，要主人点头"
-    if d.get("budget"): return f"“{d['title']}”写了预算：接着派不能自己定预算，去掉 --budget 按默认，要加预算找主人"
-    if d.get("review_ok") or d.get("forced"): return f"“{d['title']}”带了 --review-again 或 --forced：这是主人才能定的"
+    if LIVE_RELEASE.search(d["title"]): return T('“{0}”是正式发布，要主人点头', d['title'])
+    if d.get("budget"): return T('“{0}”写了预算：接着派不能自己定预算，去掉 --budget 按默认，要加预算找主人', d['title'])
+    if d.get("review_ok") or d.get("forced"): return T('“{0}”带了 --review-again 或 --forced：这是主人才能定的', d['title'])
     return ""
 
 def plan_of(project, name): return ((load().get("plans") or {}).get(project) or {}).get(name)
@@ -334,14 +373,19 @@ def titles(body):
 
 # ---------- 一个版本一个负责人（2026-11-26 主人定）----------
 # 负责人从头做到尾：调研、定性、写、自测、建合并请求都归它，要大量读的它开子代理。另开的只有这两种，评审另算
-KINDS = {"检查": "独立检查：扫描密钥和隐私、干净环境照文档装一遍、独立验收测试", "独立": "真正互不相干的块：换一台机器、换一整套工具"}
+KINDS = {"检查": T('独立检查：扫描密钥和隐私、干净环境照文档装一遍、独立验收测试'), "独立": T('真正互不相干的块：换一台机器、换一整套工具')}
+KIND_ALT = "|".join([re.escape(k) for k in KINDS] + ([i18n.alt("mark", "check", "separate")] if EN else []))
+ANOTHER = "|".join([re.escape(i18n.aliases("mark", "another", "zh")[0])] + ([i18n.alt("mark", "another")] if EN else []))   # 第四栏前头的“另开:”
+KIND_WORD = re.compile(r"^\s*(?:(?:" + ANOTHER + r")\s*[:：]\s*)?((?:" + KIND_ALT + r"))\s*(?:[:：，,、]\s*|\s+)(\S.*)$", HEAD_FLAG)
 
-def is_review(title): return "评审" in (title or "")
+def is_review(title, lang="zh"):
+    """任务单里标题带“评审”的当成评审；英文实例里英文标题带 review 这个词（Review login flow、Code review）也算，中文实例不认英文（行为不变）。"""
+    return "评审" in (title or "") or (lang == "en" and bool(re.search(r"\breviews?\b", title or "", re.I)))
 
 def kind_of(col):
     """第四栏：(种类, 理由)；不是“检查：理由”“独立：理由”的，种类是空串。"""
-    m = re.match(r"^\s*(?:另开\s*[:：]\s*)?(检查|独立)\s*(?:[:：，,、]\s*|\s+)(\S.*)$", col or "")
-    return (m.group(1), m.group(2).strip()) if m else ("", (col or "").strip())
+    m = KIND_WORD.match(col or "")
+    return (i18n.label("mark", i18n.canon("mark", m.group(1)), "zh"), m.group(2).strip()) if m else ("", (col or "").strip())
 
 def lead_task(tk, project, name, pool=None):
     """一个负责人的版本里，负责人那个任务（最新派的、没作废的）；没派或老方案返回 None。"""
@@ -349,9 +393,8 @@ def lead_task(tk, project, name, pool=None):
     xs = [t for t in (pool if pool is not None else tk.all_tasks()) if ld and t.get("project") == project and t.get("plan") == name and t["title"] == ld and t["status"] not in DEAD]
     return max(xs, key=lambda t: t["id"]) if xs else None
 
-NEXT = "返修、发版也不另列任务，到时候用 tasks.py instruct 叫负责人接着做（返修加 --reason 评审必修；发版要主人点过头，那一轮加 --release 发到哪一步 --reason 下一步）"   # 一个负责人的版本没有单列的发版任务（3.19.4）
-ONE_LEAD = ("一个版本只派一个负责人任务：调研、定性、写、自测、跑全量、建合并请求都归它，要大量读的它在自己会话里开子代理，同一件事的几个阶段、几个方向都算它的。"
-            "真要另开的只有两种，第四栏写“检查：理由”（" + KINDS["检查"] + "）或“独立：理由”（" + KINDS["独立"] + "）；评审照写。不派收口：负责人自己合、自己建合并请求。" + NEXT)
+NEXT = T('返修、发版也不另列任务，到时候用 tasks.py instruct 叫负责人接着做（返修加 --reason 评审必修；发版要主人点过头，那一轮加 --release 发到哪一步 --reason 下一步）')   # 一个负责人的版本没有单列的发版任务（3.19.4）
+ONE_LEAD = (T('一个版本只派一个负责人任务：调研、定性、写、自测、跑全量、建合并请求都归它，要大量读的它在自己会话里开子代理，同一件事的几个阶段、几个方向都算它的。真要另开的只有两种，第四栏写“检查：理由”（') + KINDS["检查"] + T('）或“独立：理由”（') + KINDS["独立"] + T('）；评审照写。不派收口：负责人自己合、自己建合并请求。') + NEXT)
 
 def register_plan(tk, project, name, body, c):
     """登记方案：项目有闸门（自己的 workflow，或没单独设时的 team.workflow 缺省）按工作流的规矩查、登记；没设就只登记任务单。返回出错说明，空串就是登记好了。"""
@@ -364,11 +407,11 @@ def save_plan(project, name, body, tk=None, c=None, loose=False):
     新登记的版本是一个负责人的（记下 lead）：任务单里一个不写第四栏的任务是负责人，评审照写，另开的第四栏写“检查：理由”“独立：理由”，一个版本最多 max_tasks 项（做完的也算，不含评审）。
     3.19 以前登记的老方案（没有 lead）照老规矩往里补：没做完的开发任务最多 max_tasks 个，另加收口、评审。"""
     name = name.strip()
-    if not name: return "方案没写名称（--name）"
+    if not name: return T('方案没写名称（--name）')
     items, old, text = titles(body), plan_of(project, name) or {}, body
     if old.get("dropped"): old = {}   # 撤掉的重登当新登记：没派的旧任务、旧正文不带回来，撤之前失败的也不算
-    if not items and not (old and _line(body, "去掉", 600)): return f"方案“{name}”没有任务单：正文写一行“任务:”，下面一行一个任务，- 标题 | 文件 | 依赖"
-    if len(set(items)) != len(items): return f"方案“{name}”里有重名的任务"
+    if not items and not (old and _line(body, "去掉", 600)): return T('方案“{0}”没有任务单：正文写一行“任务:”，下面一行一个任务，- 标题 | 文件 | 依赖', name)
+    if len(set(items)) != len(items): return T('方案“{0}”里有重名的任务', name)
     mine = [t for t in tk.all_tasks() if t.get("project") == project and t.get("plan") == name and t["status"] not in DEAD] if tk else []
     mine = [t for t in mine if t["status"] not in ("failed", "lost") or t["title"] in (old.get("items") or [])]
     done, sent = {t["title"] for t in mine if t["status"] == "done"}, [t["title"] for t in mine]
@@ -377,55 +420,62 @@ def save_plan(project, name, body, tk=None, c=None, loose=False):
         new = re.sub(r"(^|[,，、;；])\s*" + re.escape(i) + r"\s*(?=$|[,，、;；])", r"\1", cut)
         if new != cut: drop.add(i); cut = new
     left = [x.strip() for x in re.split(r"[,，、;；]+", cut) if x.strip()]
-    if left: return f"要去掉的“{'、'.join(left)}”不在方案“{name}”的任务单里（有：{'、'.join(old.get('items') or [])}），标题要一样"
-    if drop & set(sent): return f"“{'、'.join(i for i in sent if i in drop)}”已经派出去了，从任务单里去不掉：不做了先用 tasks.py task --do 取消任务，再发一次"
+    if left: return T('要去掉的“{0}”不在方案“{1}”的任务单里（有：{2}），标题要一样', T('、').join(left), name, T('、').join(old.get('items') or []))
+    if drop & set(sent): return T('“{0}”已经派出去了，从任务单里去不掉：不做了先用 tasks.py task --do 取消任务，再发一次', T('、').join(i for i in sent if i in drop))
     need = [(t, x) for t in mine if t["status"] not in ("done", "failed", "lost") for x in t.get("deps") or [] if x in drop]
-    if need: return f"“{need[0][1]}”还有 {tk.ref(need[0][0])} 等着它，去不掉：先用 tasks.py task --do 取消任务 收掉它，改好依赖再派"
+    if need: return T('“{0}”还有 {1} 等着它，去不掉：先用 tasks.py task --do 取消任务 收掉它，改好依赖再派', need[0][1], tk.ref(need[0][0]))
     had = [i for i in old.get("items") or [] if i not in drop]
     if set(had) - set(items):   # 没列全：往里补
         items = had + [i for i in items if i not in had]
         head = (old.get("text") or "")[:max(1500, PLAN_TEXT - len(body) - 20)].rstrip()
-        text = f"{head}\n\n[补充]\n{body}"
+        text = T('{0}\n\n[补充]\n{1}', head, body)
     items = [i for i in items if i not in drop]
     items += [i for i in dict.fromkeys(sent) if i not in items]
     new, c = [i for i in items if i not in done], c or DEFAULTS
-    ver = version_of(body) or old.get("version") or ""
+    ver = version_of(body) or canon_ver(old.get("version")) or ""
     keep = {}
     if loose:   # 项目没设闸门：只登记任务单，不查版本、负责人、个数这些工作流的规矩
         _change(lambda st: st.setdefault("plans", {}).setdefault(project, {}).__setitem__(
             name, {"items": items, "text": text[:PLAN_TEXT], "at": time.time(), "version": ver, **({"budget": b} if (b := budget_of(body) or old.get("budget")) else {})}))
         return ""
+    lg = getattr(tk, "LANG", "zh")
     if ver != ADHOC and (not old or "lead" in old):   # 一个负责人的版本：新登记的都是；老方案照老规矩收完
         lead = old.get("lead") if old.get("lead") in items else ""
         extra, cols, heads = {k: v for k, v in (old.get("extra") or {}).items() if k in items}, dict(rows(body)), []
         for i in items:
-            if i == lead or i in extra or is_review(i): continue
+            if i == lead or i in extra or is_review(i, lg): continue
             k, why = kind_of(cols.get(i, ""))
-            if k and len(why) >= 2: extra[i] = f"{k}：{why}"[:200]; continue
-            if cols.get(i): return f"“{i}”第四栏写的是“{cols[i][:40]}”：另开的只有两种，写“检查：理由”（{KINDS['检查']}）或“独立：理由”（{KINDS['独立']}）；同一件事的几个阶段、几个方向归负责人，不写第四栏就是负责人"
+            if k and len(why) >= 2: extra[i] = (k + T('：') + why)[:200]; continue
+            if cols.get(i): return T('“{0}”第四栏写的是“{1}”：另开的只有两种，写“检查：理由”（{2}）或“独立：理由”（{3}）；同一件事的几个阶段、几个方向归负责人，不写第四栏就是负责人', i, cols[i][:40], KINDS['检查'], KINDS['独立'])
             heads.append(i)
         if lead and heads:
             lt = next((tk.ref(t) for t in sorted(mine, key=lambda t: -t["id"]) if t["title"] == lead), "") if tk else ""
-            return (f"这个版本的负责人是“{lead}”{lt}：新需求点交给它，已经派出去的用 tasks.py instruct --task {lt or '短名#N'} --reason 需求变 补，还没派的写进它的任务书。"
-                    f"“{'、'.join(heads)[:120]}”要是检查或互不相干的块，第四栏写“检查：理由”或“独立：理由”再发；" + NEXT)
+            return (T('这个版本的负责人是“{0}”{1}：新需求点交给它，已经派出去的用 tasks.py instruct --task {2} --reason 需求变 补，还没派的写进它的任务书。“{3}”要是检查或互不相干的块，第四栏写“检查：理由”或“独立：理由”再发；', lead, lt, lt or T('短名#N'), T('、').join(heads)[:120]) + NEXT)
         if not lead:
             if not heads:
-                rv = [i for i in items if is_review(i)]
-                return (f"方案“{name}”没有负责人任务：任务单里写一个不带第四栏的任务，这个版本由它从头做到尾"
-                        + (f"（标题带“评审”的都当成评审了：{'、'.join(rv)[:80]}；负责人的标题别带这两个字）" if rv else "") + f"。{ONE_LEAD}")
-            if len(heads) > 1: return f"方案“{name}”有 {len(heads)} 个负责人任务（{'、'.join(heads)[:120]}）。{ONE_LEAD}"
+                rv = [i for i in items if is_review(i, lg)]
+                return (T('方案“{0}”没有负责人任务：任务单里写一个不带第四栏的任务，这个版本由它从头做到尾', name)
+                        + (T('（标题带“评审”的都当成评审了：{0}；负责人的标题别带这两个字）', T('、').join(rv)[:80]) if rv else "") + f"。{ONE_LEAD}")
+            if len(heads) > 1: return T('方案“{0}”有 {1} 个负责人任务（{2}）。{3}', name, len(heads), T('、').join(heads)[:120], ONE_LEAD)
             lead = heads[0]
-        n = len([i for i in items if not is_review(i)])
-        if n > c["max_tasks"]: return f"方案“{name}”有 {n} 项（负责人加另开的，做完的也算，不含评审），一个版本最多 {c['max_tasks']} 项：同一件事的几个阶段、几个方向都归负责人；还是太多，这个版本先做最要紧的，其余放下一个版本"
+        n = len([i for i in items if not is_review(i, lg)])
+        if n > c["max_tasks"]: return T('方案“{0}”有 {1} 项（负责人加另开的，做完的也算，不含评审），一个版本最多 {2} 项：同一件事的几个阶段、几个方向都归负责人；还是太多，这个版本先做最要紧的，其余放下一个版本', name, n, c['max_tasks'])
         keep = {"lead": lead, **({"extra": extra} if extra else {})}
     elif len(new) > c["max_tasks"] + 2:
-        return f"方案“{name}”没做完的有 {len(new)} 个，太多（开发任务最多 {c['max_tasks']} 个，另加收口、评审）：同一类页面、同一套文件、一个接一个的活合成一个任务；还是太多，这个版本先做最要紧的，其余放下一个版本"
+        return T('方案“{0}”没做完的有 {1} 个，太多（开发任务最多 {2} 个，另加收口、评审）：同一类页面、同一套文件、一个接一个的活合成一个任务；还是太多，这个版本先做最要紧的，其余放下一个版本', name, len(new), c['max_tasks'])
     _change(lambda st: st.setdefault("plans", {}).setdefault(project, {}).__setitem__(
         name, {"items": items, "text": text[:PLAN_TEXT], "at": time.time(), "version": ver, **keep, **({"budget": b} if (b := budget_of(body) or old.get("budget")) else {})}))
     return ""
 
 # ---------- 版本：项目类的活一个版本一个方案、一个合并请求，测试、CI、评审、发版每个版本只做一次（2026-11-25 主人定）----------
-ADHOC = "临时"   # 一个任务就做完的小活：不派收口，自己测、自己建合并请求；改动要合并的后面跟一个评审
+ADHOC = "临时"   # 机器值固定中文：存进 plans.json 的 version、比较都按它，不随语言变；给人看时才译（T('临时')），认输入中英两种（canon_ver）。一个任务就做完的小活：不派收口，自己测、自己建合并请求；改动要合并的后面跟一个评审
+ADHOC_EN = "temporary"   # 英文写法的认词（小写归一后比）；修复前英文实例存进 plans.json 的 Temporary 也照它归一
+
+def canon_ver(v):
+    """版本号的机器归一：临时活的中英写法（和修复前英文实例存的 Temporary）都归一成固定中文 临时；其余版本号原样（版本号是人起的，不翻）。"""
+    s = (v or "").strip()
+    return ADHOC if s.startswith(ADHOC) or s.lower().startswith(ADHOC_EN) else s
+
 ADHOC_DAY = 3    # 一个项目一天最多几个临时活，再多就该攒成一个版本
 PLAN_TEXT = 6000   # 方案正文留多少字，派出去的任务都带着
 
@@ -435,7 +485,7 @@ def _line(body, name, n=60):
 
 def version_of(body):
     v = re.split(r"[（(]", _line(body, "版本"), maxsplit=1)[0].strip(" *`")
-    return ADHOC if v.startswith(ADHOC) else v
+    return canon_ver(v)   # 版本行写 临时（…）/temporary… 都归一成机器值
 
 SEMVER = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
@@ -455,8 +505,8 @@ def shipped(repo, ver):
     if not tags: return ""
     me, top = tuple(map(int, m.groups())), max(tags)
     hit = next((s for v, s in tags if v == me), "")
-    if hit: return f"版本 {ver} 已经发过（标签 {hit}）"
-    return f"版本 {ver} 比已经发的 {top[1]} 旧" if me < top[0] else ""
+    if hit: return T('版本 {0} 已经发过（标签 {1}）', ver, hit)
+    return T('版本 {0} 比已经发的 {1} 旧', ver, top[1]) if me < top[0] else ""
 
 def budget_of(body):
     m = re.match(r"\$?\s*(\d+(?:\.\d+)?)", _line(body, "预算"))
@@ -478,40 +528,39 @@ def plan_check(tk, project, name, body, c=None):
     name, plans = name.strip(), {n: p for n, p in ((load().get("plans") or {}).get(project) or {}).items() if not p.get("dropped")}   # 撤掉的不占版本、不挡新方案；同名重登照新方案查
     ver, why, small = version_of(body), _line(body, "另开", 600), [x for x in titles(body) if "评审" not in x]
     if name in plans:   # 重发已有的方案就是往里补；收口过的方案名不拿来做新版本，临时的不变成版本、版本的不变成临时
-        was, on = plans[name].get("version"), plan_open(tk, project, name)
+        was, on = canon_ver(plans[name].get("version")), plan_open(tk, project, name)
         if was == ADHOC:
             more = [x for x in small if x not in plans[name]["items"]]
-            if not on and (more or (ver and ver != was)): return f"方案“{name}”是做完的临时活，不往里加：再有小活另起一个方案名加 --version {ADHOC}，几个点一起做就写版本号"
-            if more and [x for x in plans[name]["items"] if "评审" not in x] or ver and ver != was: return f"方案“{name}”是临时活，只装一个任务：几个点一起做，另起一个方案写版本号"
+            if not on and (more or (ver and ver != was)): return T('方案“{0}”是做完的临时活，不往里加：再有小活另起一个方案名加 --version {1}，几个点一起做就写版本号', name, T('临时'))
+            if more and [x for x in plans[name]["items"] if "评审" not in x] or ver and ver != was: return T('方案“{0}”是临时活，只装一个任务：几个点一起做，另起一个方案写版本号', name)
             return ""
-        if ver == ADHOC: return f"方案“{name}”不是临时活，不能改成 --version {ADHOC}：小活另起一个方案名"
-        if ver and was and ver != was and not on: return f"方案“{name}”是版本 {was} 用过的，已经收口：新版本 {ver} 换个方案名"
-        same = next((n for n, p in plans.items() if n != name and ver and ver != was and p.get("version") == ver), "")
-        if same: return f"版本 {ver} 已经有方案“{same}”：一个版本只用一个方案"
+        if ver == ADHOC: return T('方案“{0}”不是临时活，不能改成 --version {1}：小活另起一个方案名', name, T('临时'))
+        if ver and was and ver != was and not on: return T('方案“{0}”是版本 {1} 用过的，已经收口：新版本 {2} 换个方案名', name, was, ver)
+        same = next((n for n, p in plans.items() if n != name and ver and ver != was and canon_ver(p.get("version")) == ver), "")
+        if same: return T('版本 {0} 已经有方案“{1}”：一个版本只用一个方案', ver, same)
         s = shipped(repo_of(tk, project), ver or was) if on and not why else ""   # 记着旧版本号重发的、别的版本先发了的：改成没发过的新版本号
-        return f"{s}：方案“{name}”改成一个没发过、比它新的版本号再发（--version x.y.z）；真要补发旧版本，加 --another 理由" if s else ""
+        return T('{0}：方案“{1}”改成一个没发过、比它新的版本号再发（--version x.y.z）；真要补发旧版本，加 --another 理由', s, name) if s else ""
     if not name: return ""
-    if not ver: return f"方案“{name}”没写版本：加 --version x.y.z（没有版本号写 日期-主题）；一个任务就做完的小活写 --version {ADHOC}"
+    if not ver: return T('方案“{0}”没写版本：加 --version x.y.z（没有版本号写 日期-主题）；一个任务就做完的小活写 --version {1}', name, T('临时'))
     if ver == ADHOC:
-        if len(small) > 1: return f"--version {ADHOC} 的方案只装一个任务（要合并的再加一个评审），这里有 {len(small)} 个：按版本做，写版本号"
-        day = sum(1 for p in plans.values() if p.get("version") == ADHOC and time.time() - (p.get("at") or 0) < 86400)
-        return f"{project} 一天里已经有 {day} 个临时活：攒成一个版本做；真要单独做，加 --another 理由" if day >= ADHOC_DAY and not why else ""
-    same = next((n for n, p in plans.items() if p.get("version") == ver), "")
+        if len(small) > 1: return T('--version {0} 的方案只装一个任务（要合并的再加一个评审），这里有 {1} 个：按版本做，写版本号', T('临时'), len(small))
+        day = sum(1 for p in plans.values() if canon_ver(p.get("version")) == ADHOC and time.time() - (p.get("at") or 0) < 86400)
+        return T('{0} 一天里已经有 {1} 个临时活：攒成一个版本做；真要单独做，加 --another 理由', project, day) if day >= ADHOC_DAY and not why else ""
+    same = next((n for n, p in plans.items() if canon_ver(p.get("version")) == ver), "")
     if same and not why:
-        if "lead" not in plans[same]: return f"版本 {ver} 已经有方案“{same}”：这个版本的活（返修、预发、发版也算）都写进它的任务单，再交一次 tasks.py plan --name {same}；要做下一个版本就换版本号"
+        if "lead" not in plans[same]: return T('版本 {0} 已经有方案“{1}”：这个版本的活（返修、预发、发版也算）都写进它的任务单，再交一次 tasks.py plan --name {2}；要做下一个版本就换版本号', ver, same, same)
         ld, lt = plans[same]["lead"], (lead_task(tk, project, same) if tk else None)   # 一个负责人的版本：写进任务单会被当成第二个负责人退回（3.19.4）
-        how = f"用 tasks.py instruct --task {tk.ref(lt)} --reason X 叫它接着做（发版要主人点过头，那一轮加 --release 发到哪一步 --reason 下一步）" if lt else "它还没派，写进它的任务书"
-        return (f"版本 {ver} 已经有方案“{same}”，这个版本的活都归它的负责人“{ld}”：返修、发版不另列任务，{how}；"
-                f"要跟负责人分开的检查、互不相干的块加进方案 {same}（再交一次 tasks.py plan --name {same}），第四栏写理由；要做下一个版本就换版本号")
+        how = T('用 tasks.py instruct --task {0} --reason X 叫它接着做（发版要主人点过头，那一轮加 --release 发到哪一步 --reason 下一步）', tk.ref(lt)) if lt else T('它还没派，写进它的任务书')
+        return (T('版本 {0} 已经有方案“{1}”，这个版本的活都归它的负责人“{2}”：返修、发版不另列任务，{3}；要跟负责人分开的检查、互不相干的块加进方案 {4}（再交一次 tasks.py plan --name {5}），第四栏写理由；要做下一个版本就换版本号', ver, same, ld, how, same, same))
     s = "" if why else shipped(repo_of(tk, project), ver)
-    if s: return f"{s}：换一个没发过、比它新的版本号；真要补发旧版本，加 --another 理由"
-    op = sorted((p.get("at") or 0, n) for n, p in plans.items() if p.get("version") != ADHOC and "lead" in p and plan_open(tk, project, n))
+    if s: return T('{0}：换一个没发过、比它新的版本号；真要补发旧版本，加 --another 理由', s)
+    op = sorted((p.get("at") or 0, n) for n, p in plans.items() if canon_ver(p.get("version")) != ADHOC and "lead" in p and plan_open(tk, project, n))
     if not op or why: return ""   # 开着的只有 3.19 以前登记的老方案：新需求另登一个负责人的版本，老方案照老规矩收完（3.19.2）
     o = op[-1][1]
     v, lt = plans[o].get("version"), lead_task(tk, project, o)
-    return (f"{project} 的方案“{o}”{f'（版本 {v}）' if v else ''}还没做完，同一个项目一次只做一个版本：新需求点交给它的负责人"
-            + (f" {tk.ref(lt)}，用 tasks.py instruct --task {tk.ref(lt)} --reason 需求变 补" if lt else f"“{plans[o]['lead']}”，写进它的任务书再派")
-            + f"；是检查、互不相干的块，就加进方案 {o}（再交一次 tasks.py plan --name {o}），第四栏写理由。一个任务就做完的小活写 --version {ADHOC}；真要另开一个版本（线上急修、互不相干的仓库）加 --another 理由”")
+    return (T('{0} 的方案“{1}”{2}还没做完，同一个项目一次只做一个版本：新需求点交给它的负责人', project, o, T('（版本 {0}）', v) if v else '')
+            + (T(' {0}，用 tasks.py instruct --task {1} --reason 需求变 补', tk.ref(lt), tk.ref(lt)) if lt else T('“{0}”，写进它的任务书再派', plans[o]['lead']))
+            + T('；是检查、互不相干的块，就加进方案 {0}（再交一次 tasks.py plan --name {1}），第四栏写理由。一个任务就做完的小活写 --version {2}；真要另开一个版本（线上急修、互不相干的仓库）加 --another 理由”', o, o, T('临时')))
 
 def drop_plan(tk, project, name, why, who, key=""):
     """[撤方案]：打上已撤标记，文字和任务都不动；同名重登就恢复。返回 (没办成的原因, 是不是重送)。"""
@@ -519,10 +568,10 @@ def drop_plan(tk, project, name, why, who, key=""):
         seen = st.setdefault("drop_seen", [])
         if key and key in seen: return "", True
         p = ((st.get("plans") or {}).get(project) or {}).get(name)
-        if not p: return f"没有登记过方案“{name}”（名称要跟登记的一字不差）", False
-        if p.get("dropped"): return f"方案“{name}”已经撤过了", False
+        if not p: return T('没有登记过方案“{0}”（名称要跟登记的一字不差）', name), False
+        if p.get("dropped"): return T('方案“{0}”已经撤过了', name), False
         live = [t for t in tk.all_tasks() if t.get("project") == project and t.get("plan") == name and t["status"] in tk.ACTIVE + ("pending",)]
-        if live: return f"方案“{name}”还有没完的任务：" + "、".join(f"{tk.ref(t)}（{tk.LABEL.get(t['status'], t['status'])}）" for t in live) + "，先收掉再撤", False
+        if live: return T('方案“{0}”还有没完的任务：', name) + T('、').join(f"{tk.ref(t)}（{tk.LABEL.get(t['status'], t['status'])}）" for t in live) + T('，先收掉再撤'), False
         p["dropped"] = {"at": time.time(), "who": who[:80], "why": why[:300]}
         if key: st["drop_seen"] = (seen + [key])[-200:]
         return "", False
@@ -547,38 +596,38 @@ def overlap(a, b):
 def gate(tk, project, d, c):
     """派活前的闸门。返回不放行的原因，空串就是放行。"""
     if shape_error(c): return f"“{d['title']}”{shape_error(c)}"
-    if not d.get("plan"): return f"“{d['title']}”没写 --plan：先用 tasks.py plan 登记任务单，再照着派"
+    if not d.get("plan"): return T('“{0}”没写 --plan：先用 tasks.py plan 登记任务单，再照着派', d['title'])
     p = plan_of(project, d["plan"])
-    if not p: return f"没有登记过方案“{d['plan']}”：先用 tasks.py plan --name {d['plan']} 登记"
-    if p.get("dropped"): return f"方案“{d['plan']}”已撤（{p['dropped'].get('why', '')[:80]}），不派；要接着做就重新登记（tasks.py plan --name {d['plan']}）"
-    v = p.get("version") or ""
+    if not p: return T('没有登记过方案“{0}”：先用 tasks.py plan --name {1} 登记', d['plan'], d['plan'])
+    if p.get("dropped"): return T('方案“{0}”已撤（{1}），不派；要接着做就重新登记（tasks.py plan --name {2}）', d['plan'], p['dropped'].get('why', '')[:80], d['plan'])
+    v = canon_ver(p.get("version")) or ""   # 修复前英文实例存的 Temporary 归一成机器值再比
     if builtin_wf(c) and v != ADHOC and not _line(p.get("text"), "另开", 600) and plan_open(tk, project, d["plan"]) and (s := shipped(d.get("repo") or repo_of(tk, project), v)):   # 收口过的不查：版本号改不了，评审复核、返修照派（3.19.3）
-        return f"{s}：方案“{d['plan']}”先改成一个没发过、比它新的版本号（重交 tasks.py plan --name {d['plan']} --version x.y.z），再派；真要用这个版本号，方案加 --another 理由"
+        return T('{0}：方案“{1}”先改成一个没发过、比它新的版本号（重交 tasks.py plan --name {2} --version x.y.z），再派；真要用这个版本号，方案加 --another 理由', s, d['plan'], d['plan'])
     raw, got = d.get("deps_raw") or "", []
     for it in sorted((i for i in p["items"] if re.search(r"[,，、;；]", i)), key=len, reverse=True):   # 标题里带顿号、逗号的先整条认出来，再拆剩下的
         if it in raw: got.append(it); raw = raw.replace(it, "、")
     if got: d["deps"] = got + [x.strip() for x in re.split(r"[,，、;；]+", raw) if x.strip() and x.strip() not in ("无", "没有", "-")]
-    if d["title"] not in p["items"]: return f"“{d['title']}”不在方案“{d['plan']}”的任务单里（有：{'、'.join(p['items'])}），标题要一样；要加活先更新方案"
+    if d["title"] not in p["items"]: return T('“{0}”不在方案“{1}”的任务单里（有：{2}），标题要一样；要加活先更新方案', d['title'], d['plan'], T('、').join(p['items']))
     if "lead" in p:   # 任务单没有角色栏，登记时按标题分了类：派的时候角色、收口要跟登记的对得上，不能换个写法绕过一个负责人
-        if d.get("closing"): return f"方案“{d['plan']}”是一个负责人的版本，不派收口：负责人“{p['lead']}”自己合进另开任务的分支、跑全量、建合并请求；派活里去掉“收口: 是”"
-        if is_review(d["title"]) and d.get("role") != "评审": return f"“{d['title']}”在任务单里登记的是评审，角色写“评审”"
-        if not is_review(d["title"]) and d.get("role") == "评审": return f"“{d['title']}”在任务单里登记的不是评审，角色不能写“评审”：评审的标题里要有“评审”两个字，先用 tasks.py plan 补进任务单"
+        if d.get("closing"): return T('方案“{0}”是一个负责人的版本，不派收口：负责人“{1}”自己合进另开任务的分支、跑全量、建合并请求；派活里去掉“收口: 是”', d['plan'], p['lead'])
+        if is_review(d["title"], getattr(tk, "LANG", "zh")) and d.get("role") != "评审": return T('“{0}”在任务单里登记的是评审，角色写“评审”', d['title'])
+        if not is_review(d["title"], getattr(tk, "LANG", "zh")) and d.get("role") == "评审": return T('“{0}”在任务单里登记的不是评审，角色不能写“评审”：评审的标题里要有“评审”两个字，先用 tasks.py plan 补进任务单', d['title'])
     mine = [t for t in tk.all_tasks() if t.get("project") == project and t.get("plan") == d["plan"]]
-    if any(t["title"] == d["title"] and t["status"] not in ("cancelled", "rejected", "expired", "failed") for t in mine): return f"“{d['title']}”已经派过了"
-    if len([t for t in mine if t["status"] not in DEAD]) >= c["max_tasks"] * 3: return f"方案“{d['plan']}”已经派了 {len(mine)} 个任务，先把这个版本收尾，剩下的放下一个版本"
+    if any(t["title"] == d["title"] and t["status"] not in ("cancelled", "rejected", "expired", "failed") for t in mine): return T('“{0}”已经派过了', d['title'])
+    if len([t for t in mine if t["status"] not in DEAD]) >= c["max_tasks"] * 3: return T('方案“{0}”已经派了 {1} 个任务，先把这个版本收尾，剩下的放下一个版本', d['plan'], len(mine))
     if builtin_wf(c) and d.get("role") == "评审" and not d.get("review_ok"):   # 一轮全面看、一轮复核必修就够；再多是花钱磨，要人定
         n = sum(t.get("role") == "评审" and t["status"] not in DEAD + ("failed", "lost") for t in mine)
-        if n >= c["max_reviews"]: return f"方案“{d['plan']}”已经评审过 {n} 轮，不自动开下一轮：剩下的必修项自己核对修没修好就收，拿不准用 tasks.py send --to 主人 --kind 问题 请主人定；要不要再审由主人另行安排，成员派活不能带 --review-again"
+        if n >= c["max_reviews"]: return T('方案“{0}”已经评审过 {1} 轮，不自动开下一轮：剩下的必修项自己核对修没修好就收，拿不准用 tasks.py send --to 主人 --kind 问题 请主人定；要不要再审由主人另行安排，成员派活不能带 --review-again', d['plan'], n)
     if builtin_wf(c) and c["brief_check"] and d.get("role") in ("开发", "排查") and not d.get("closing"):   # 2026-11-24 逐条看过 28 次返工：约四成主要是任务书没核实、没列边界、没给验收办法
         miss = [h for h in BRIEF_HEADS if not brief_part(d.get("brief"), h)]
-        if miss: return f"“{d['title']}”的任务书缺“{'、'.join(miss)}”：各写一行开头，内容写实。{'；'.join(h + '＝' + BRIEF_HEADS[h] for h in miss)}"
-    if d.get("role") == "开发" and not d.get("verify") and not d.get("verify_said"): return f"“{d['title']}”没写“验证:”：写一条能判断做没做成的命令，实在没有写 无"
+        if miss: return T('“{0}”的任务书缺“{1}”：各写一行开头，内容写实。{2}', d['title'], T('、').join(brief_head(h) for h in miss), T('；').join(brief_head(h) + '＝' + BRIEF_HEADS[h] for h in miss))
+    if d.get("role") == "开发" and not d.get("verify") and not d.get("verify_said"): return T('“{0}”没写“验证:”：写一条能判断做没做成的命令，实在没有写 无', d['title'])
     fs = d.get("files") or []
     if not d.get("closing") and d.get("role") != "评审":
-        if not fs: return f"“{d['title']}”没写“文件:”：写它独占改的文件或目录"
-        if any(_stem(x) in ("", ".") for x in fs): return f"“{d['title']}”的文件范围是整个仓库，要拆小"
+        if not fs: return T('“{0}”没写“文件:”：写它独占改的文件或目录', d['title'])
+        if any(_stem(x) in ("", ".") for x in fs): return T('“{0}”的文件范围是整个仓库，要拆小', d['title'])
     bad = [x for x in d.get("deps") or [] if not x in p["items"] and not tk.resolve(x)[0]]
-    return f"“{d['title']}”依赖的 {'、'.join(bad)} 不在任务单里" if bad else ""
+    return T('“{0}”依赖的 {1} 不在任务单里', d['title'], T('、').join(bad)) if bad else ""
 
 DEAD = ("cancelled", "rejected", "expired")
 
@@ -627,7 +676,7 @@ def blockers(tk, t, pool):
             y = dead[-1] if dead else None
         if not y: continue
         if y["status"] in DEAD or (y["status"] in ("failed", "lost") and now - (y.get("updated") or 0) > 180):
-            out.append((f"{y['id']}:{y['status']}:{y.get('turn') or 0}", y, f"{tk.ref(y)} {tk.LABEL.get(y['status'])}：{y['title']}"))
+            out.append((f"{y['id']}:{y['status']}:{y.get('turn') or 0}", y, f"{tk.ref(y)} {tk.LABEL.get(y['status'])}" + T('：') + y['title']))
     return out
 
 def waiting_on(tk, y, pool):
@@ -642,21 +691,21 @@ def opened_on(tk, y, pool):
 
 def waits(tk, t, c, pool=None):
     """这个任务现在为什么先别开；空串就是可以开。pool 是调用方这一轮已经读好的全部任务，不传就现读。"""
-    if tk.members.project_held(tk, t): return "项目停工"
-    if t.get("hold"): return f"挂起：{t['hold']['why'][:80]}"
+    if tk.members.project_held(tk, t): return T('项目停工')
+    if t.get("hold"): return T('挂起：{0}', t['hold']['why'][:80])
     if not t.get("plan"): return ""
     pool = tk.all_tasks() if pool is None else pool
     for x, y in dep_tasks(tk, t, pool):
-        if not y: return f"等依赖“{x}”派出来"
-        if not tk.accepted(y): return f"等 {tk.ref(y)}" + ("（做完了，它的上级还没收）" if y["status"] == "done" else "")
+        if not y: return T('等依赖“{0}”派出来', x)
+        if not tk.accepted(y): return T('等 {0}', tk.ref(y)) + (T('（做完了，它的上级还没收）') if y["status"] == "done" else "")
     mine = [x for x in pool if x.get("project") == t.get("project") and x["id"] != t["id"] and x.get("plan")]
     for x in mine:
         if not overlap(t.get("files") or [], x.get("files") or []): continue
         # 排在前面、自己也能开的才让；它还在等依赖就不让，免得绕一圈互相等
         if x["status"] in ("running", "waiting") or (x["status"] == "approved" and x["id"] < t["id"]
                                                      and not x.get("hold") and all(tk.accepted(y) for _, y in dep_tasks(tk, x, pool))):
-            return f"跟 {tk.ref(x)} 改同一块文件，等它"
-    if sum(x["status"] == "running" for x in mine) >= c["max_parallel"]: return f"等名额：项目同时最多 {c['max_parallel']} 个"
+            return T('跟 {0} 改同一块文件，等它', tk.ref(x))
+    if sum(x["status"] == "running" for x in mine) >= c["max_parallel"]: return T('等名额：项目同时最多 {0} 个', c['max_parallel'])
     return ""
 
 # ---------- 看板 ----------
@@ -680,7 +729,7 @@ def board(tk, project=None, limit=1800):
         if not project or p == project: by.setdefault(p, [])
     out = []
     for p, ts in sorted(by.items()):
-        out.append(f"{p}" + ("（停工中）" if p in (st.get("held") or {}) else "") + "：" + ((st.get("notes") or {}).get(p) or ""))
+        out.append(f"{p}" + (T('（停工中）') if p in (st.get("held") or {}) else "") + ("：" if tk.LANG == "zh" else ": ") + ((st.get("notes") or {}).get(p) or ""))
         names = orig_names.get(p) or {p}
         rest = {}
         for on in names:
@@ -690,9 +739,9 @@ def board(tk, project=None, limit=1800):
         act = [t for t in ts if t["status"] in tk.ACTIVE + ("pending",)]
         for t in act + sorted((t for t in ts if t not in act), key=lambda t: -(t.get("updated") or 0))[:4]:
             why = t.get("wait_why") if t["status"] == "approved" else tk.gate_text(t)
-            out.append(f"· {tk.ref(t)} {tk.LABEL.get(t['status'], t['status'])} {t['title'][:30]}" + (f"（{why}）" if why else ""))
+            out.append(f"· {tk.ref(t)} {tk.LABEL.get(t['status'], t['status'])} {t['title'][:30]}" + (T('（') + why + T('）') if why else ""))
         for n, items in rest.items():
-            if items: out.append(f"· 方案“{n}”还没派：{'、'.join(items)[:120]}")
-        old = [n for on in names for n, x in ((st.get("plans") or {}).get(on) or {}).items() if "lead" not in x and x.get("version") != ADHOC and not x.get("dropped") and plan_open(tk, on, n)]
-        if old: out.append(f"· 老规矩的方案（3.19 升级前登记的，照原来的办法收完，不用改成一个负责人；新需求另登一个新版本）：{'、'.join(old)[:120]}")
+            if items: out.append(T('· 方案“{0}”还没派：{1}', n, T('、').join(items)[:120]))
+        old = [n for on in names for n, x in ((st.get("plans") or {}).get(on) or {}).items() if "lead" not in x and canon_ver(x.get("version")) != ADHOC and not x.get("dropped") and plan_open(tk, on, n)]
+        if old: out.append(T('· 老规矩的方案（3.19 升级前登记的，照原来的办法收完，不用改成一个负责人；新需求另登一个新版本）：{0}', T('、').join(old)[:120]))
     return "\n".join(out)[:limit]

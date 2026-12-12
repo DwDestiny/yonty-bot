@@ -586,7 +586,7 @@ def plan_merge(tk, target_raw, source_raw, kind="merge"):
     plan["roster"] = [M.display(m) for m in M.live(tk, source)]
     plan["active"] = [tk.ref(t) for t in _project_tasks(tk, source, unfinished=True)]
     for key in ("workflow", "accept_agent"):
-        if src_e.get(key): plan["discard"].append(f"{key}={src_e[key]}")
+        if src_e.get(key): plan["discard"].append(f"{key}={tk.members._shown_misc(tk, src_e[key])}")   # 存盘机器词（内置/默认）显示按语言
     plan["held"] = bool(tk._mod("team").held(source))
     for s in _open_lines(tk, source):
         name = s.get("thing") or ""

@@ -6,6 +6,14 @@ Output: 违规时 exit 2，stderr 写原因；否则 exit 0（给搜索带上排
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。原生工具名先归一成 permcaps 原子能力，再按
         TaskScope 能力、角色能力 deny、实例通用护栏同一条次序判定；映射表外的名字按未知工具拒绝。Claude 默认成员保持原行为。
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, os, re, shlex, sys, unicodedata
 import hook_failclosed as _hook_failclosed
 
@@ -19,7 +27,7 @@ native_tool = str(data.get("yb_native_tool") or tool)
 
 
 def block(msg):
-    sys.stderr.write(msg + " 被拦了不要绕路。\n"); sys.exit(2)
+    sys.stderr.write(msg + T(' 被拦了不要绕路。\n')); sys.exit(2)
 
 
 def shell_has_bad_control(cmd):
@@ -902,7 +910,7 @@ if sched or path:
     try:
         with open(path) as f: sc = json.load(f)
     except Exception:
-        block("定时任务的范围文件读不了，这一轮什么工具都不放。")
+        block(T('定时任务的范围文件读不了，这一轮什么工具都不放。'))
 
 pc = _pc()
 harness = scope_harness(sc)
@@ -1035,9 +1043,8 @@ if cap == "mcp.use":
     ok()   # 具体服务器仍由 mcp_guard 按范围名单判定
 
 if cap not in caps:
-    who = f"定时任务 {sc['schedule']}" if sc.get("schedule") else f"成员 {sc.get('member_name') or sc['member']}" if sc.get("member") else "这个任务"
-    block(f"{who} 的权限范围里没有 {tool}（范围-工具：{' '.join(sorted(caps)) or '空'}）。"
-          "要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。")
+    who = T('定时任务 {0}', sc['schedule']) if sc.get("schedule") else T('成员 {0}', sc.get('member_name') or sc['member']) if sc.get("member") else T('这个任务')
+    block(T('{0} 的权限范围里没有 {1}（范围-工具：{2}）。要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。', who, tool, ' '.join(sorted(caps)) or T('空')))
 
 if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
     for p in paths:

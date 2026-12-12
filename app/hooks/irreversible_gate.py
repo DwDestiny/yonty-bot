@@ -6,6 +6,14 @@ Output: 命中不可逆命令且收件箱有没取的指令时 exit 2，stderr �
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher Bash）引用；聊天会话没有 FCB_TASK_ID，不管（方案 4.6.7）
         内置的判断按参数解析（is_irreversible），配置里的正则合并进来（老实例自己加的）
 """
+
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import importlib.util, json, os, re, shlex, sys
 import hook_failclosed as _hook_failclosed
 
@@ -243,7 +251,6 @@ if __name__ == "__main__":
     unf = tasks.inbox_unfetched(int(tid), "指令")
     if unf:
         ns = "、".join(f"i{x['n']}" for x in unf)
-        sys.stderr.write(f"有没取的指令 {ns}：不可逆的命令先停。先取出来看：python3 {os.path.join(root, 'tasks.py')} inbox {ns.split('、')[0]}，"
-                         "处理完再决定要不要跑这条。\n")
+        sys.stderr.write(T('有没取的指令 {0}：不可逆的命令先停。先取出来看：python3 {1} inbox {2}，处理完再决定要不要跑这条。\n', ns, os.path.join(root, 'tasks.py'), ns.split('、')[0]))
         sys.exit(2)
     sys.exit(0)

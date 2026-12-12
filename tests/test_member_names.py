@@ -363,7 +363,7 @@ REF_HOW = ("成员引用字段写键：成员的键用 m[\"name\"]、parent_of�
 # 登记的例外：这个字段不是找人的引用，或者值到了名字入口才换成键。只许减少（下面有测试守着）
 REF_EXCEPTIONS = (
     ("app/tasks.py", 'if kind == "task": return _task_rules({"project": project, "role": role, "member": member, "profile": profile})', "拼规则文件的输入：member 是任务的成员键，参数传进来；这里不落盘"),
-    ("app/members.py", 'lead=name, repo=repo, by="升级（5.0）"', "迁移时按项目定主负责人：name 是成员的键"),
+    ("app/members.py", "lead=name, repo=repo, by=T('升级（5.0）')", "迁移时按项目定主负责人：name 是成员的键"),
     ("app/team.py", 'keep = {"lead": lead,', "项目状态文件里的主负责人：lead 是成员的键（lead_of 给的）"),
     ("app/members.py", 'ch["parent"] = par', "par 是换模型时算出来的上级的键"),
     ("app/members.py", 'x["parent"] = name', "name 是迁移时这个成员的键"),

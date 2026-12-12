@@ -138,7 +138,7 @@ FILL = {"name": "机器人的名字", "owner_name": "主人的名字", "owner_op
 for k in ["name", "owner_name"] + (["owner_open_id", "bot_open_id"] if FEISHU_ON else []):
     if not CFG.get(k) or "（" in str(CFG[k]): bad(k, f"还没填：填{FILL[k]}")
     elif not isinstance(CFG[k], str): soft(f"{CFG_FILE} 的 {k} 要写成字符串（加引号）")
-if CFG.get("language", "zh") not in ("zh", "en"): bad("language", '要写成 "zh" 或 "en"')
+if CFG.get("language", "zh") not in ("zh", "en"): bad("language", '要写成 "zh" 或 "en" / must be "zh" or "en"')   # 语言还读不出来，提示双语写死
 _tzcfg = CFG.get("timezone")
 if _tzcfg is not None and not isinstance(_tzcfg, str): bad("timezone", '要写成 IANA 时区名（例如 Asia/Shanghai），或不写按运行机器的系统时区')
 elif isinstance(_tzcfg, str) and _tzcfg.strip() and not tzone.valid_name(_tzcfg.strip()): bad("timezone", f'写了 {_tzcfg!r}，本机 tzdata 里没有这个 IANA 时区；改成 Asia/Shanghai、UTC 这类名字，或不写按系统时区')
@@ -187,6 +187,9 @@ for r in CFG.get("allow_extra", []):
         bad("allow_extra", f"里的 {r!r} 太宽：括号里 * 前至少写 8 个字符，例如 Bash(gh release delete build-*)")
     caps, _spec = permcaps.permission_rule_caps(r)
     if not caps: bad("allow_extra", f"里的 {r!r} 翻译不成中立能力，不能用")
+EN = CFG.get("language") == "en"   # 英文实例：写进实例、给智能体读的文件（守则、角色模板、产品说明）用 en/ 里的英文版，文件名不变；scaffold 自己的提示仍是中文
+say = lambda en, zh: en if EN else zh
+
 STYLE_BAD = []   # 人设、风格认不出：守则没法按模板渲染
 for k, d in (("persona", "work"), ("style", "veteran")):
     names = sorted(f[len(k) + 1:-3] for f in os.listdir(os.path.join(T, "rules")) if f.startswith(k + "-") and f.endswith(".md"))
@@ -358,30 +361,31 @@ def drop_harness_lists():
 HEAD = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 def render(read, version):
-    persona = open(os.path.join(T, "rules", f"persona-{CFG.get('persona', 'work')}.md"), encoding="utf-8").read()
-    style_raw = open(os.path.join(T, "rules", f"style-{CFG.get('style', 'veteran')}.md"), encoding="utf-8").read()
+    persona = read(f"persona-{CFG.get('persona', 'work')}.md")
+    style_raw = read(f"style-{CFG.get('style', 'veteran')}.md")
     label = style_raw.split("label:", 1)[1].split("-->", 1)[0].strip()
     style = style_raw.split("-->", 1)[1].strip()
     body = read("base.md")
     body = body.replace("{{PERSONA}}", persona.strip()).replace("{{STYLE}}", style)
-    names = [n for n, on in (("飞书", FEISHU_ON), ("企业微信", WECOM_ON)) if on]
-    heads = [h for h, on in (("`[飞书消息]`", FEISHU_ON), ("`[企微消息]`", WECOM_ON)) if on]
+    names = [n for n, on in ((say("Feishu", "飞书"), FEISHU_ON), (say("WeCom", "企业微信"), WECOM_ON)) if on]
+    heads = [h for h, on in ((say("`[Feishu message]`", "`[飞书消息]`"), FEISHU_ON), (say("`[WeCom message]`", "`[企微消息]`"), WECOM_ON)) if on]   # 和服务写出的消息头同语言（bridge_turns 的头按实例语言译）
     wecom_sec = read("channel-wecom.md") if WECOM_ON else ""
     if FEISHU_ON:
         dm = f"`lark-cli im +messages-send --as bot --user-id {CFG['owner_open_id']} --text ...`"
     else:
-        dm = "先用 `wecom-cli message aibot sessions list` 找到和主人的单聊，再 `wecom-cli message aibot send`"
-    body = (body.replace("{{CHANNELS}}", "和".join(names)).replace("{{HEADS}}", "、".join(heads))
+        dm = say(f"First find the direct chat with {CFG['owner_name']} using `wecom-cli message aibot sessions list`, then `wecom-cli message aibot send`",
+                 "先用 `wecom-cli message aibot sessions list` 找到和主人的单聊，再 `wecom-cli message aibot send`")
+    body = (body.replace("{{CHANNELS}}", say(" and ", "和").join(names)).replace("{{HEADS}}", say(", ", "、").join(heads))
                 .replace("{{WECOM_SECTION}}", wecom_sec).replace("{{OWNER_DM}}", dm.replace("主人", CFG["owner_name"]))
                 )
     body = "\n".join(l.replace("{{FEISHU_ONLY}}", "") for l in body.split("\n") if FEISHU_ON or "{{FEISHU_ONLY}}" not in l)
-    body = body.replace("{{PERSONA_LABEL}}", {"work": "工作分身", "personal": "私人助理"}[CFG.get("persona", "work")])
+    body = body.replace("{{PERSONA_LABEL}}", {"work": say("work stand-in", "工作分身"), "personal": say("personal assistant", "私人助理")}[CFG.get("persona", "work")])
     body = body.replace("{{STYLE_LABEL}}", label).replace("{{DATE}}", tzone.now(CFG).date().isoformat()).replace("{{VERSION}}", VERSION)
     body = body.replace("{{NAME}}", CFG["name"]).replace("{{OWNER}}", CFG["owner_name"]).replace("{{OWNER_OPEN_ID}}", CFG.get("owner_open_id", "")).replace("{{INSTANCE}}", INST)
     return body
 
 def tpl_now(n):
-    with open(os.path.join(T, "rules", n), encoding="utf-8") as f: return f.read()
+    with open(wfpath.doc_path(os.path.join(T, "rules"), n, CFG), encoding="utf-8") as f: return f.read()   # 英文实例读 rules/en/ 里的同名英文件，没有退回中文原件
 
 # 守则要整份写的，先在内存里渲染好；渲染不出来就什么都不写
 RULES_NEW = None
@@ -491,29 +495,33 @@ if WECOM_ON:
                   open(pkg, "w"), indent=2)
 
 def role_stock(f):
-    """实例里的角色文件是不是某一版模板原样（没被主人改过）：跟仓库历史里的每一版比。"""
+    """实例里的角色文件是不是某一版模板原样（没被主人改过）：跟仓库历史里的每一版比，中文原件和 en/ 里的英文版都比
+    （英文实例升级前装的是中文的原样模板，也算没改过，换成英文版）。"""
     try: mine = open(os.path.join(INST, "roles", f), encoding="utf-8").read()
     except OSError: return False
-    repo, rel = os.path.dirname(T), os.path.join(os.path.basename(T), "roles", f)
-    r = subprocess.run(["git", "-C", repo, "log", "--format=%H", "--", rel], capture_output=True, text=True)
-    for c in r.stdout.split():
-        if subprocess.run(["git", "-C", repo, "show", f"{c}:{rel}"], capture_output=True, text=True).stdout == mine: return True
+    repo, base = os.path.dirname(T), os.path.join(os.path.basename(T), "roles")
+    for rel in (os.path.join(base, f), os.path.join(base, "en", f)):
+        r = subprocess.run(["git", "-C", repo, "log", "--format=%H", "--", rel], capture_output=True, text=True)
+        for c in r.stdout.split():
+            if subprocess.run(["git", "-C", repo, "show", f"{c}:{rel}"], capture_output=True, text=True).stdout == mine: return True
     return False
 
 # 1.5 角色模板：缺哪个补哪个；没改过的跟着模板更新；主人改过的不动，列出来
 os.makedirs(os.path.join(INST, "roles"), exist_ok=True)
 for f in sorted(os.listdir(os.path.join(T, "roles"))):
+    src = wfpath.doc_path(os.path.join(T, "roles"), f, CFG) if f.endswith(".md") else ""   # 英文实例装 en/ 里的英文版（文件名不变），没有的篇退回中文原件
     if f.endswith(".md") and not os.path.exists(os.path.join(INST, "roles", f)):
-        shutil.copy(os.path.join(T, "roles", f), os.path.join(INST, "roles", f))
-    elif f.endswith(".md") and open(os.path.join(T, "roles", f), encoding="utf-8").read() != open(os.path.join(INST, "roles", f), encoding="utf-8").read():
-        if role_stock(f): shutil.copy(os.path.join(T, "roles", f), os.path.join(INST, "roles", f)); print("角色模板更新：", f)
+        shutil.copy(src, os.path.join(INST, "roles", f))
+    elif f.endswith(".md") and open(src, encoding="utf-8").read() != open(os.path.join(INST, "roles", f), encoding="utf-8").read():
+        if role_stock(f): shutil.copy(src, os.path.join(INST, "roles", f)); print("角色模板更新：", f)
         else: print("角色模板改了，实例的这份你改过，没动，请手工合：", f)
 
 # 2. 守则：没有或带 --rules 就按模板写；已有就把模板的改动逐处合进去，实例自己改过的那一处不动并列出来
 
 
 def tpl_at(commit):
-    return lambda n: subprocess.run(["git", "-C", ROOT, "show", f"{commit}:app/rules/{n}"], capture_output=True, text=True, check=True).stdout
+    rel = lambda n: os.path.join("app", "rules", "en", n) if EN else os.path.join("app", "rules", n)   # 英文实例只跟英文模板的历史比：那个提交还没有英文件时取不到，整份不合（merge_rules 报出来）
+    return lambda n: subprocess.run(["git", "-C", ROOT, "show", f"{commit}:{rel(n)}"], capture_output=True, text=True, check=True).stdout
 
 def find_block(lines, block):
     n = len(block)
@@ -594,7 +602,7 @@ def rules_oversize():
         with open(os.path.join(INST, "state", "runtime.json"), encoding="utf-8") as f: ctrl = (json.load(f).get("ctrl") or {}).get("agent")
         if ctrl != "agy": return ""
         with open(rules, encoding="utf-8") as f: mine = f.read()
-        doc = lambda n: open(os.path.join(T, "docs-agent", n), encoding="utf-8").read().replace("{{OWNER}}", CFG.get("owner_name", "主人")).replace("{{INSTANCE}}", INST)
+        doc = lambda n: open(wfpath.doc_path(os.path.join(T, "docs-agent"), n, CFG), encoding="utf-8").read().replace("{{OWNER}}", CFG.get("owner_name", "主人")).replace("{{INSTANCE}}", INST)
         rs, ag = load_app("rules_size"), load_app("agents")
         rs._exe = which_abs   # 超限提示里“Claude 在不在”只认 PATH 的绝对项，跟服务里一样走同一个规矩
         return rs.overrun(rs.join_chat(doc("准则.md"), doc("总览.md"), mine), mine, ag.AGY_RULES_MAX, ag.AGY_RULES_HEAD)
@@ -604,7 +612,7 @@ if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(
 
 # 3. Claude 设置：权限拒绝表 + 钩子
 # 实例目录里只有守则（行为偏好）机器人能改，且只在主人私聊里（private_guard 再按场景拦）；代码、钩子、配置、运行态一律不能改
-INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_keep.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "projects.py", "perms.py", "permcaps.py", "review.py", "i18n.py", "present.py", "sysreq.py", "tz.py", "scrub.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json", "channels", "channels/**", "platforms", "platforms/**", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
+INST_LOCKED = ["releases/**", "current", "current/**", "bridge.py", "tasks.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_keep.py", "bridge_marks.py", "bridge_commands.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "projects.py", "perms.py", "permcaps.py", "review.py", "i18n.py", "tr.py", "present.py", "sysreq.py", "tz.py", "scrub.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json", "channels", "channels/**", "texts", "texts/**", "platforms", "platforms/**", "docs-agent", "docs-agent/**", "prompts/**", "actions/**", "yonty-bot.json", "hooks/**", "workflows", "workflows/**", "claude-settings.json", "config.json", "ambient.json", "wecom_gateway.mjs",
                "package.json", "package-lock.json", "node_modules/**", "state/**", "logs/**", "inbox/**", "skillhub", "skillhub/**", "AGENTS.md", "CLAUDE.md",
                "*.service", "*.plist"]
 deny = [f"Read({X(p)}/**)" for p in CFG.get("private", {}).get("paths", []) if p.startswith(("~", "/")) and "(" not in p and "\\" not in p]
@@ -715,10 +723,10 @@ if _ra:
 # 只写文件不启用（Mac 没有 systemd，不写）：systemctl --user link 这两个文件再 enable --now 定时器，见 docs/guide.md
 if not IS_MAC:
     with open(os.path.join(INST, f"{SLUG}-yb-watchdog.service"), "w") as f:
-        f.write(f"[Unit]\nDescription={SLUG} 看门狗：heartbeat 超过 300 秒没更新就私聊主人\n\n[Service]\nType=oneshot\n"
+        f.write(f"[Unit]\nDescription={SLUG} {say('watchdog: messages the owner directly when heartbeat is over 300 seconds stale', '看门狗：heartbeat 超过 300 秒没更新就私聊主人')}\n\n[Service]\nType=oneshot\n"
                 f"WorkingDirectory={INST}\nEnvironment=PATH={path_env}\nExecStart={PY} {os.path.join(INST, 'scheduler.py')} watchdog\n")
     with open(os.path.join(INST, f"{SLUG}-yb-watchdog.timer"), "w") as f:
-        f.write(f"[Unit]\nDescription={SLUG} 看门狗定时器（每 2 分钟）\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
+        f.write(f"[Unit]\nDescription={SLUG} {say('watchdog timer (every 2 minutes)', '看门狗定时器（每 2 分钟）')}\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
 # 没合进的守则基线不前移，下次升级还会列出同一批：回执只报这一次新出现的（跟上一次记的 rules_left 比），以前报过的不再重复，全量照留。
 # 同一次升级里 scaffold 被重跑（升级中断后接着做）：版本和全量都没变，沿用上次算出的新项，不清空
 _rules_new = [x for x in rules_left if x not in (META.get("rules_left") or [])]

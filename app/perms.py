@@ -6,6 +6,14 @@ Input:  tk 是调用方加载的 tasks 模块；ask() 由各处的申请方调�
 Output: state/perms.json：{"seq", "reqs": [请求], "rules": {主体: [规则]}, "superseded": [被取代的请求]}。请求的状态：pending 等主人、deciding 正在定、executing 执行中（服务中断留下的终态，不再自动执行）、uncertain 结果不确定、failed、allowed、denied、expired（超时自动拒绝并挂起，还能补批）、superseded（被同键新内容取代，只留审计，不能执行）
 Pos:    “总是允许”绑在主体上（成员名；主控记“主控”）。危险清单见 KINDS；红线由各申请方在 ask 之前拦掉，不进这里
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import errno, hashlib, json, logging, os, re, time, unicodedata
 
 log = logging.getLogger("bridge")
@@ -30,7 +38,7 @@ def error_reason(tk, e, where="execution"):
 KINDS = ("花钱", "对外", "读私密", "不可逆", "改配置", "同事请求", "项目外权限")   # 主人 2026-12-05 定的危险清单（项目外权限是成员范围，单列）
 ACT_DANGER = ("花钱", "对外", "读私密", "不可逆", "改配置")   # 动作能声明的危险类别；空 = 不危险，主控这条链直接办
 LATE_S = 7 * 86400   # 超时自动拒绝以后，这么久之内主人还能补批
-CHOICES = {"once": "允许一次", "always": "总是允许", "deny": "拒绝"}
+CHOICES = {"once": T('允许一次'), "always": T('总是允许'), "deny": T('拒绝')}
 KIND_IDS = {"花钱": "cost", "对外": "external", "读私密": "private_read", "不可逆": "irreversible", "改配置": "config", "同事请求": "coworker", "项目外权限": "outside_project"}
 
 
@@ -170,7 +178,7 @@ def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=N
     if can_always:
         r = rule_for(tk, subject, kind, key, agent)
         if r and (r.get("fp") or "") == fp and act_scope_ok(tk, exec_, to, key):
-            tk.decide("权限自动允许", subject=subject, category=kind, key=key[:200], rule=r.get("pid"), title=title[:200])
+            tk.decide(T('权限自动允许'), subject=subject, category=kind, key=key[:200], rule=r.get("pid"), title=title[:200])
             return "auto", r
         if r: tk.decide(tk.plabel("decision", "perm_rule_skipped", "zh"), subject=subject, category=kind, key=key[:200], rule=r.get("pid"), why=tk.plabel("decision", "perm_fingerprint_changed", "zh"))
     ttl = int(ttl_s or float(tk.T.get("approval_hours", 24)) * 3600)
@@ -181,7 +189,7 @@ def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=N
                           "subject": subject, "key": key, "agent": agent, "can_always": can_always, "to": to or {}, "by": by, "fp": fp,
                           "status": "pending", "ts": time.time(), "ttl": ttl, "notified": False, **({"channel": channel} if channel else {})})
         save(tk, d)
-    tk.decide("权限请求", id=pid, category=kind, subject=subject, by=by, title=title[:200])
+    tk.decide(T('权限请求'), id=pid, category=kind, subject=subject, by=by, title=title[:200])
     return "pending", pid
 
 
@@ -298,14 +306,14 @@ def _claim(tk, pid, now):
     with _lock(tk):
         d = load(tk)
         x = next((y for y in d["reqs"] + d.get("superseded", []) if y["id"] == pid), None)
-        if not x: return None, f"没有 {pid} 这条请求。"
+        if not x: return None, T('没有 {0} 这条请求。', pid)
         if x["status"] == SUPERSEDED: return None, superseded_text(tk)
-        if x["status"] == "deciding": return None, f"{pid}{tk.present.status_word('perm', x['status'], tk.LANG)}，稍等。"
-        if x["status"] in ("allowed", "denied"): return None, f"{pid}{tk.present.status_word('perm', x['status'], tk.LANG)}，不用再办。"
+        if x["status"] == "deciding": return None, T('{0}{1}，稍等。', pid, tk.present.status_word('perm', x['status'], tk.LANG))
+        if x["status"] in ("allowed", "denied"): return None, T('{0}{1}，不用再办。', pid, tk.present.status_word('perm', x['status'], tk.LANG))
         if x["status"] == "executing": return None, tk.tr("perms.executing_reply", pid=pid)
         if x["status"] == "uncertain": return None, tk.tr("perms.uncertain_reply", pid=pid)
         if x["status"] == "failed": return None, tk.tr("perms.already_processed", pid=pid)
-        if x["status"] == "expired" and now - x.get("at", x["ts"]) > LATE_S: return None, f"{pid} 超时太久了，作废，要的话让它重新申请。"
+        if x["status"] == "expired" and now - x.get("at", x["ts"]) > LATE_S: return None, T('{0} 超时太久了，作废，要的话让它重新申请。', pid)
         was = x["status"]; x["status"] = "deciding"; x["was"] = was; x["claimed"] = now
         save(tk, d)
         return dict(x), ""
@@ -350,7 +358,7 @@ def _save_outcome(tk, pid, **kv):
 
 def decide(tk, pid, choice, by, execs):
     """主人选了。先把请求从等着改成“正在定”（双击只有一个办得成）；真要执行前再把“执行中”落盘。返回 (给主人的话, 请求)。"""
-    if choice not in CHOICES: return f"选项只有 {'、'.join(CHOICES)}。", None
+    if choice not in CHOICES: return T('选项只有 {0}。', T('、').join(CHOICES)), None
     now = time.time()
     x, err = _claim(tk, pid, now)
     if not x: return err, None
@@ -382,7 +390,7 @@ def decide(tk, pid, choice, by, execs):
                 return superseded_text(tk), None
             why_text = error_reason(tk, e, "executor")
             y, save_err = _save_outcome(tk, pid, status=x["was"], result=why_text[:500])
-            tk.decide("权限请求办失败", id=pid, why=f"{type(e).__name__}: {e}"[:200])
+            tk.decide(T('权限请求办失败'), id=pid, why=f"{type(e).__name__}: {e}"[:200])
             if save_err:
                 tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_err[:200])
                 return tk.tr("perms.exec_uncertain", pid=pid, why=save_err), y
@@ -399,7 +407,7 @@ def decide(tk, pid, choice, by, execs):
         if save_err:
             tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_err[:200])
             return tk.tr("perms.exec_uncertain", pid=pid, why=save_err), y
-        tk.decide("权限请求办失败", id=pid, why=why_text[:200])
+        tk.decide(T('权限请求办失败'), id=pid, why=why_text[:200])
         return tk.tr("perms.exec_failed", pid=pid, why=why_text, next=str(msg.get("next") or tk.tr("perms.next_resubmit", deny=tk.present.approval_cmd("deny", pid)))), y
     if isinstance(msg, dict) and msg.get("superseded"):
         y, save_err = _save_outcome(tk, pid, status=SUPERSEDED, choice=choice, decided_by=by, at=now, result=str(msg.get("msg") or superseded_text(tk))[:500], superseded_at=now)
@@ -414,7 +422,7 @@ def decide(tk, pid, choice, by, execs):
     if save_err:
         tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=save_err[:200])
         return tk.tr("perms.exec_uncertain", pid=pid, why=save_err), y
-    tk.decide("权限请求定了", id=pid, choice=choice, by=by, late=x["was"] == "expired")
+    tk.decide(T('权限请求定了'), id=pid, choice=choice, by=by, late=x["was"] == "expired")
     tail = tk.tr("perms.always_tail", subject=subject_label(tk, x['subject'])) if rule else ""
     return tk.tr("perms.choice_reply", pid=pid, choice=choice_label(tk, choice), msg=msg, tail=tail).strip(), y
 
@@ -434,9 +442,9 @@ def tick(tk, execs, now=None):
         if not c: continue
         fn = execs.get(c["exec"]["type"])
         try: msg = fn(tk, c, False, "超时自动拒绝") if fn else ""
-        except Exception as e: msg = f"执行器出错：{e}"
+        except Exception as e: msg = T('执行器出错：{0}', e)
         out.append(_finish(tk, c["id"], status="expired", at=now, result=str(msg)[:500]))
-        tk.decide("权限请求超时", id=c["id"], category=c["kind"], subject=c["subject"])
+        tk.decide(T('权限请求超时'), id=c["id"], category=c["kind"], subject=c["subject"])
     return out
 
 
@@ -473,23 +481,22 @@ def _entries(tk, d=None):
 
 def _what(tk, typ, r):
     """清单里一条写的是什么：规则写种类、键和当时那条请求的编号；成员已批的项目外权限写种类和值。"""
-    return (f"{r['kind']}：{_key_text(r)}（{r.get('pid') or ''}）" if typ == "rule"
+    return (kind_label(tk, r['kind']) + T('：') + str(_key_text(r)) + T('（') + str(r.get('pid') or '') + T('）') if typ == "rule"
             else tk.tr("perms.member_item", kind=tk.plabel("sched_field", r["kind"]), value=r["shown"]))
 
 
 def _subject_key(tk, typed):
     """/perms revoke 里写的主体换成键。主控照旧；写的是成员：现在的名字换成键（同名的几位：在岗的那个；退场的、改过名的写 =键）；
     不是成员的（档案被清掉的临时成员留下的规则）照原样找。找不到返回空串。"""
-    if typed == CONTROLLER: return typed
+    if typed == CONTROLLER or tk.i18n.canon("layer", typed) == "ctrl": return CONTROLLER   # 英文写法（coordinator、controller）也认
     return tk.members.resolve(tk, typed) or ("" if tk.members.get(tk, typed) else typed)
 
 
 def revoke(tk, subject, n, by):
     """撤一条“总是允许”或一项成员已批的项目外权限。n 从 1 数，按 /perms 里同一个主体的编号；规则在前，已批项目外权限在后。"""
-    if subject != CONTROLLER:
-        typed = subject
-        subject = _subject_key(tk, typed)
-        if not subject: return tk.members.missing(tk, typed)
+    typed = subject
+    subject = _subject_key(tk, typed)
+    if not subject: return tk.members.missing(tk, typed)
     rule = None
     with _lock(tk):
         d = load(tk)
@@ -501,8 +508,8 @@ def revoke(tk, subject, n, by):
             if not rs: d["rules"].pop(subject, None)
             save(tk, d)
     if rule:
-        tk.decide("撤总是允许", subject=subject, category=rule["kind"], key=rule["key"][:200], by=by)
-        return f"撤了：{shown}的“{rule['kind']}：{_key_text(rule)}”，以后同类的又要问你。"
+        tk.decide(T('撤总是允许'), subject=subject, category=rule["kind"], key=rule["key"][:200], by=by)
+        return T('撤了：{0}的“{1}：{2}”，以后同类的又要问你。', shown, kind_label(tk, rule['kind']), _key_text(rule))
     row, _total = tk.members.revoke_approved(tk, subject, n - rules_count, by) if subject != CONTROLLER else (None, 0)
     if row:
         kind = tk.plabel("sched_field", row["kind"])
@@ -510,7 +517,7 @@ def revoke(tk, subject, n, by):
     return tk.tr("perms.no_entry", subject=shown, n=n) + "\n" + revoke_usage(tk, typed)
 
 
-def _key_text(r): return (r["key"] or "（全部）").replace("\n", "、")[:120]
+def _key_text(r): return (r["key"] or T('（全部）')).replace("\n", "、")[:120]
 
 
 def subjects(tk): return list(load(tk)["rules"])
@@ -522,13 +529,13 @@ def list_text(tk, now=None):
     d = load(tk)
     wait = [x for x in d["reqs"] if x["status"] in ("pending", "expired")]
     uncertain = [x for x in d["reqs"] if x["status"] == "uncertain"]
-    out = ["等你定的权限请求：" if wait else "没有等你定的权限请求。"]
+    out = [T('等你定的权限请求：') if wait else T('没有等你定的权限请求。')]
     for x in wait:
         left = x["ttl"] - (now - x["ts"])
-        out.append(f"- {x['id']} {x['kind']}：{x['title'][:80]}（" + (f"还剩 {tk.present.fmt_duration(left, tk.LANG)}" if x["status"] == "pending" else "超时已拒绝并挂起，还能补批") + "）")
+        out.append(f"- {x['id']} {kind_label(tk, x['kind'])}" + T('：') + x['title'][:80] + T('（') + (T('还剩 {0}', tk.present.fmt_duration(left, tk.LANG)) if x["status"] == "pending" else T('超时已拒绝并挂起，还能补批')) + T('）'))
     if uncertain:
         out.append(tk.tr("perms.list_uncertain_head"))
-        for x in uncertain[-10:]: out.append(tk.tr("perms.list_uncertain_item", pid=x["id"], kind=x["kind"], title=x["title"][:80]))
+        for x in uncertain[-10:]: out.append(tk.tr("perms.list_uncertain_item", pid=x["id"], kind=kind_label(tk, x["kind"]), title=x["title"][:80]))
     return "\n".join(out + _entries_text(tk, _entries(tk, d)))
 
 
@@ -537,12 +544,12 @@ def _entry_line(tk, shown, i, what): return tk.tr("perms.entry_line", shown=show
 
 def _entries_text(tk, entries):
     """/perms 里“总是允许的规则和成员已批的项目外权限”那一段，每人每条一行，编号从 1 数。"""
-    out = ["总是允许的规则和成员已批的项目外权限：" if entries else "还没有总是允许的规则或成员已批的项目外权限。"]
+    out = [T('总是允许的规则和成员已批的项目外权限：') if entries else T('还没有总是允许的规则或成员已批的项目外权限。')]
     for s, xs in entries.items():
         shown = subject_label(tk, s, entries)
         for i, (typ, r) in enumerate(xs, 1):
             out.append("- " + _entry_line(tk, shown, i, _what(tk, typ, r)))
-    if entries: out.append("撤一条：/perms revoke 主体 序号（主体写成员名或主控；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1）")
+    if entries: out.append(T('撤一条：/perms revoke 主体 序号（主体写成员名或主控；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1）'))
     return out
 
 

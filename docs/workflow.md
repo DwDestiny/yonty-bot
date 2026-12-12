@@ -59,7 +59,7 @@ tasks.py project --do show --project shop
 
 ## 3. 内置工作流“版本负责人”管什么
 
-文件在仓库的 `app/workflows/版本负责人/SKILL.md`；生成后的实例在 `<实例>/workflows/版本负责人/SKILL.md`。服务升级时 scaffold 会同步这份内置文件。
+文件在仓库的 `app/workflows/版本负责人/SKILL.md`；生成后的实例在 `<实例>/workflows/版本负责人/SKILL.md`。英文实例读同目录下 `en/SKILL.md`（同名文件的英文版，没有就退回中文原件）。服务升级时 scaffold 会同步这份内置文件。
 
 | 规矩 | 服务会不会退回 |
 |---|---|

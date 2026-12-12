@@ -1,0 +1,13 @@
+{
+ "registered": {
+  "app/tasks_team.py:meta.get(T('名称'))": "角色模板（app/roles/，含 en/ 英文版）的 frontmatter 键是人按实例语言写的：中文模板写 名称/模型/续接，英文模板写 name/model/resume，按实例语言读是设计本身；读出的值入 canon 归一，键不落盘",
+  "app/tasks_team.py:meta.get(T('模型'))": "角色模板（app/roles/，含 en/ 英文版）的 frontmatter 键是人按实例语言写的：中文模板写 名称/模型/续接，英文模板写 name/model/resume，按实例语言读是设计本身；读出的值入 canon 归一，键不落盘",
+  "app/tasks_team.py:meta.get(T('思考'))": "角色模板（app/roles/，含 en/ 英文版）的 frontmatter 键是人按实例语言写的：中文模板写 名称/模型/续接，英文模板写 name/model/resume，按实例语言读是设计本身；读出的值入 canon 归一，键不落盘",
+  "app/tasks_team.py:meta.get(T('续接'))": "角色模板（app/roles/，含 en/ 英文版）的 frontmatter 键是人按实例语言写的：中文模板写 名称/模型/续接，英文模板写 name/model/resume，按实例语言读是设计本身；读出的值入 canon 归一，键不落盘",
+  "app/tasks_team.py:meta.get(T('适合'))": "角色模板（app/roles/，含 en/ 英文版）的 frontmatter 键是人按实例语言写的：中文模板写 名称/模型/续接，英文模板写 name/model/resume，按实例语言读是设计本身；读出的值入 canon 归一，键不落盘",
+  "app/tasks_team.py:meta.get(T('不带顾问'))": "角色模板（app/roles/，含 en/ 英文版）的 frontmatter 键是人按实例语言写的：中文模板写 名称/模型/续接，英文模板写 name/model/resume，按实例语言读是设计本身；读出的值入 canon 归一，键不落盘",
+  "app/tasks_team.py:meta.get(T('禁用工具'))": "角色模板（app/roles/，含 en/ 英文版）的 frontmatter 键是人按实例语言写的：中文模板写 名称/模型/续接，英文模板写 name/model/resume，按实例语言读是设计本身；读出的值入 canon 归一，键不落盘",
+  "app/tasks_team.py:meta.get(T('工作流'))": "角色模板（app/roles/，含 en/ 英文版）的 frontmatter 键是人按实例语言写的：中文模板写 名称/模型/续接，英文模板写 name/model/resume，按实例语言读是设计本身；读出的值入 canon 归一，键不落盘",
+  "app/tasks.py:want == list(SHARED_DEFAULT)": "rules.shared 的缺省节名按实例语言选：实例守则本身按实例语言渲染（英文实例的 ## 节是英文标题），缺省值不落盘、只当内存默认；比较处中英两种标题都认（rules_size.RULES_HARD_PROTOCOL_ALIASES），用户配什么语言的标题都照字面用"
+ }
+}

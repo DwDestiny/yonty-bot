@@ -4,12 +4,20 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, os, re, shlex, time
 
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, ops = tk.dl, tk.fsio, tk.ops   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["roles", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "history_wire", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
+__all__ = ["roles", "role_of", "role_names", "role_label", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "history_wire", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
 
 
 def roles():
@@ -19,14 +27,32 @@ def roles():
         with open(os.path.join(tk.ROLES_DIR, f), encoding="utf-8") as fh: txt = fh.read()
         m = re.match(r"---\n(.*?)\n---\n?(.*)", txt, re.S)
         meta = dict((k, v.strip()) for k, v in re.findall(r"^(\S+?)[ \t]*[:：][ \t]*(.*)$", m.group(1), re.M)) if m else {}
-        name = meta.get("名称") or f[:-3]
-        out[name] = {"name": name, "model": meta.get("模型", "").lower(), "effort": meta.get("思考", "").lower(),
-                     "resume": meta.get("续接", "是") != "否", "when": meta.get("适合", ""),
-                     "no_advisor": [x for x in re.split(r"[\s,，]+", meta.get("不带顾问", "").lower()) if x],
-                     "deny": [x for x in re.split(r"[\s,，]+", meta.get("禁用工具", "")) if x], "workflow": meta.get("工作流", ""),
+        # 模板的键按实例语言读：中文模板写 名称、模型……，英文模板写 name、model……；续接写 是/否 或 yes/no，没写是接着
+        name = (meta.get(T('名称')) or "").strip() or f[:-3]
+        out[name] = {"name": name, "model": (meta.get(T('模型')) or "").strip().lower(), "effort": (meta.get(T('思考')) or "").strip().lower(),
+                     "resume": tk.i18n.canon("yesno", (meta.get(T('续接')) or "").strip()) != "no", "when": (meta.get(T('适合')) or "").strip(),
+                     "no_advisor": [x for x in re.split(r"[\s,，]+", (meta.get(T('不带顾问')) or "").strip().lower()) if x],
+                     "deny": [x for x in re.split(r"[\s,，]+", (meta.get(T('禁用工具')) or "").strip()) if x], "workflow": (meta.get(T('工作流')) or "").strip(),
                      "body": (m.group(2) if m else txt).strip()}
     return out
 
+
+def role_of(v):
+    """命令里写的角色名：模板名（中文），或它的英文写法（英文实例的会话照英文说明书写 developer、review），归一成模板名；不是模板名返回空串。"""
+    v = (v or "").strip()
+    if not v: return ""
+    names = tk.roles()
+    if v in names: return v
+    c = tk.i18n.canon("role", v)
+    return c if c and c in names else ""
+
+def role_label(role, lang=""):
+    """角色名给人看的写法：英文实例里内置的七个角色显示英文（developer、review……），自己加的角色文件原样；中文实例原样。"""
+    return tk.i18n.label("role", role, lang or tk.LANG) if role and tk.i18n.canon("role", role) == role else role or ""
+
+def role_names(lang=""):
+    """模板名给人看的写法：英文实例是英文（developer、review……），中文实例就是模板名。"""
+    return [tk.i18n.label("role", n, lang) if lang == "en" and tk.i18n.canon("role", n) == n else n for n in tk.roles()]
 
 def by_owner(t):
     """派活人是不是主人本人（服务按 IM 身份填的）。负责人不分聊天、不分派活人，会话照样接着用；
@@ -35,9 +61,9 @@ def by_owner(t):
 
 
 def thing_name(v):
-    """[派活] 里“事情:”写的名字。没写或照抄了模板就归到这个项目的主线。"""
+    """[派活] 里“事情:”写的名字。没写或照抄了模板就归到这个项目的主线。英文实例照显示写的 main line 归一成机器词。"""
     v = re.sub(r"\s+", " ", (v or "")).strip()[:40]
-    return "" if not v or v.startswith("<") or "不写" in v or v in (tk.MAIN_THING, "无", "-") else v
+    return "" if not v or v.startswith("<") or "不写" in v or v in (tk.MAIN_THING, tk.LEGACY_MAIN_THING_EN, "无", "-") else tk.canon_thing(v)
 
 
 def sibling_key(t):
@@ -45,7 +71,7 @@ def sibling_key(t):
     import hashlib
     real = os.path.realpath(tk.X(t["repo"]))
     proj = re.sub(r"[^\w.-]", "_", os.path.basename(real)) + "-" + hashlib.sha1(real.encode()).hexdigest()[:6]   # 同名仓库不撞
-    thing = t.get("thing") or tk.MAIN_THING
+    thing = tk.canon_thing(t.get("thing") or tk.MAIN_THING)
     slug = re.sub(r"[^\w-]", "_", thing)[:24] + "-" + hashlib.sha1(thing.encode()).hexdigest()[:4]
     return proj, slug
 
@@ -55,10 +81,29 @@ def _sib_path(t, ext):
     return os.path.join(tk.TEAM, proj, k + ext)
 
 
+def _legacy_sib_path(t, ext):
+    """5.8.0 机器值修复前英文实例默认事的档案路径（事名 hash 按 main line 算）：读到时归并。"""
+    proj, _ = tk.sibling_key(t)
+    import hashlib, re as _re
+    thing = tk.LEGACY_MAIN_THING_EN
+    slug = _re.sub(r"[^\w-]", "_", thing)[:24] + "-" + hashlib.sha1(thing.encode()).hexdigest()[:4]
+    return os.path.join(tk.TEAM, proj, slug + ext)
+
+
 def sibling(t):
-    try:
-        with open(tk._sib_path(t, ".json")) as f: return json.load(f)
-    except (FileNotFoundError, ValueError): return {}
+    p = tk._sib_path(t, ".json")
+    if os.path.isfile(p):
+        with open(p, encoding="utf-8") as f: return json.load(f)   # 文件在却读不了、是坏 JSON 就当场抛：档案坏了要看得见，不悄悄当成没有
+    if tk.canon_thing(t.get("thing") or tk.MAIN_THING) == tk.MAIN_THING:
+        lp = _legacy_sib_path(t, ".json")
+        if os.path.isfile(lp):   # 修复前英文实例的默认事档案：读到就归并搬正（.md 笔记一起搬）；读不了、搬不动当场抛
+            with open(lp, encoding="utf-8") as f: s = json.load(f)
+            for ext in (".json", ".md"):
+                src, dst = _legacy_sib_path(t, ext), tk._sib_path(t, ext)
+                if os.path.isfile(src): os.replace(src, dst)
+            if s.get("thing"): s["thing"] = tk.MAIN_THING
+            return s
+    return {}
 
 
 def sibling_notes(t, limit=6000):
@@ -88,7 +133,7 @@ def _sib_write(p, s):
 
 def _conv_path(t):
     proj, _ = tk.sibling_key(t)
-    return os.path.join(tk.TEAM, proj, "_约定.md")
+    return os.path.join(tk.TEAM, proj, '_约定.md')
 
 
 def sibling_save(t, ctx, notes, total=0):
@@ -100,7 +145,7 @@ def sibling_save(t, ctx, notes, total=0):
     with tk._Lock(os.path.join(os.path.dirname(p), ".lock")):
         s = tk.sibling(t); proj, k = tk.sibling_key(t)
         done = [x for x in (s.get("tasks") or []) if x != t["id"]][-19:] + [t["id"]]
-        s.update(project=proj, thing=t.get("thing") or tk.MAIN_THING, tasks=done,
+        s.update(project=proj, thing=tk.canon_thing(t.get("thing") or tk.MAIN_THING), tasks=done,
                  goal=s.get("goal") or t.get("title", ""), updated=time.time())
         ag = tk.agent_of(t)
         if (ag.fork or getattr(ag, "cont", False)) and tk.roles().get(t.get("role") or "", {}).get("resume", True):   # 会话头按模型分（缓存按模型分），换模型的活不挤掉原来的头
@@ -118,21 +163,21 @@ def sibling_save(t, ctx, notes, total=0):
             s["decisions"] = ((s.get("decisions") or []) + [d for d in new if d["text"] and d["text"] not in seen])[-40:]
         tk._sib_write(p, s)
         if h.get("conventions") and not tk.by_owner(t):   # 同事任务提的约定不直接管整个项目，留在笔记里等主人的任务确认
-            h["notes"] += [f"（{t['requester'].get('name', '同事')}派的任务提议的项目约定，没确认）{x}" for x in h.pop("conventions")]
+            h["notes"] += [T('（{0}派的任务提议的项目约定，没确认）{1}', t['requester'].get('name', T('同事')), x) for x in h.pop("conventions")]
         if h["notes"]:
             with fsio.opened(tk._sib_path(t, ".md")) as f:
-                f.write(f"\n## {tk.ref(t)} {t['title']}（{tk.tzfmt('%Y-%m-%d')}）\n" + "\n".join(h["notes"]) + "\n")
+                f.write(f"\n## {tk.ref(t)} {t['title']}" + T('（') + tk.tzfmt('%Y-%m-%d') + T('）') + "\n" + "\n".join(h["notes"]) + "\n")
         if h.get("conventions"):
             with fsio.opened(tk._conv_path(t)) as f:
-                f.write("".join(f"- {x.lstrip('-· ').strip()}（{tk.ref(t)}）\n" for x in h["conventions"]))
+                f.write("".join("- " + x.lstrip('-· ').strip() + T('（') + tk.ref(t) + T('）') + "\n" for x in h["conventions"]))
     for name, text in h["notify"]:   # 跨事的改动：一个人改完，给受影响的那件事留话，它下次开工时会看到
         o = dict(t, thing=name); q = tk._sib_path(o, ".json")
-        if name == (t.get("thing") or tk.MAIN_THING) or not os.path.exists(q):   # 只给已有的事留话；“通知用户：”这类不算
-            fsio.append(tk._sib_path(t, ".md"), f"通知 {name}：{text}\n")
+        if name == tk.canon_thing(t.get("thing") or tk.MAIN_THING) or not os.path.exists(q):   # 只给已有的事留话；“通知用户：”这类不算
+            fsio.append(tk._sib_path(t, ".md"), T('通知 {0}：{1}\n', name, text))
             continue
         with tk._Lock(os.path.join(os.path.dirname(q), ".lock")):
             s2 = tk.sibling(o)
-            s2["inbound"] = ((s2.get("inbound") or []) + [{"from": t.get("thing") or tk.MAIN_THING, "task": t["id"], "text": tk.cut(text, tk.NOTE_MAX), "at": time.time()}])[-20:]
+            s2["inbound"] = ((s2.get("inbound") or []) + [{"from": tk.canon_thing(t.get("thing") or tk.MAIN_THING), "task": t["id"], "text": tk.cut(text, tk.NOTE_MAX), "at": time.time()}])[-20:]
             tk._sib_write(q, s2)
 
 
@@ -140,23 +185,23 @@ def record_text(t, limit=6000):
     """新开会话时给负责人看的档案：目标、现状、待办、决定、别处来的通知、项目约定、最近的笔记。"""
     s = tk.sibling(t)
     parts = []
-    if s.get("goal"): parts.append("目标：" + s["goal"])
-    if s.get("now"): parts.append("现状：\n" + s["now"])
-    if s.get("todo"): parts.append("待办：\n" + s["todo"])
-    if s.get("decisions"): parts.append("已定的决定（不要推翻，除非任务书要求）：\n" + "\n".join(
-        f"- {d['text']}（{tk.tref(d['task'])}" + (f"，{d['guest']}派的任务定的，{tk.OWNER_NAME}没确认，有更好的做法可以改" if d.get("guest") else "") + "）"
+    if s.get("goal"): parts.append(T('目标：') + s["goal"])
+    if s.get("now"): parts.append(T('现状：\n') + s["now"])
+    if s.get("todo"): parts.append(T('待办：\n') + s["todo"])
+    if s.get("decisions"): parts.append(T('已定的决定（不要推翻，除非任务书要求）：\n') + "\n".join(
+        "- " + d['text'] + T('（') + tk.tref(d['task']) + (T('，{0}派的任务定的，{1}没确认，有更好的做法可以改', d['guest'], tk.OWNER_NAME) if d.get("guest") else "") + T('）')
         for d in s["decisions"][-15:]))
-    if s.get("inbound"): parts.append("别的事改动后给你留的话：\n" + "\n".join(f"- 来自“{x['from']}” {tk.tref(x['task'])}：{x['text']}" for x in s["inbound"][-8:]))
+    if s.get("inbound"): parts.append(T('别的事改动后给你留的话：\n') + "\n".join(T('- 来自“{0}” {1}：{2}', x['from'], tk.tref(x['task']), x['text']) for x in s["inbound"][-8:]))
     try: conv = open(tk._conv_path(t), encoding="utf-8").read()[-2000:].strip()
     except FileNotFoundError: conv = ""
-    if conv: parts.append("项目约定（这个项目的所有事都遵守）：\n" + conv)
+    if conv: parts.append(T('项目约定（这个项目的所有事都遵守）：\n') + conv)
     notes = tk.sibling_notes(t, 3000)
-    if notes: parts.append("以前的交接笔记：\n" + notes)
+    if notes: parts.append(T('以前的交接笔记：\n') + notes)
     out = []   # 按重要程度装：目标、现状、待办、决定在前，装不下时先丢后面的笔记和约定
     for p in parts:
         room = limit - sum(len(x) + 2 for x in out)
         if room <= 200: break
-        out.append(p if len(p) <= room else p[:room - 20] + "\n……（后面省略）")
+        out.append(p if len(p) <= room else p[:room - 20] + T('\n……（后面省略）'))
     return "\n\n".join(out)
 
 
@@ -168,8 +213,8 @@ def things_of(t):
 
 def resolve_thing(t):
     """派活写的名字和现有的事对一下：一样的，或一个包含另一个的（“支付”和“支付对账”），归到现有的那件，少开重复的事。"""
-    name = t.get("thing") or tk.MAIN_THING
-    names = [s["thing"] for s in tk.things_of(t)]
+    name = tk.canon_thing(t.get("thing") or tk.MAIN_THING)
+    names = [tk.canon_thing(s["thing"]) for s in tk.things_of(t)]
     if name in names or name == tk.MAIN_THING: return name, False
     near = [n for n in names if n != tk.MAIN_THING and (n in name or name in n)]
     return (near[0], False) if len(near) == 1 else (name, True)
@@ -188,8 +233,7 @@ def thing_busy(t, pool=None):
             if now - since < tk.T["wait_block_min"] * 60: busy = True
             elif not x.get("wait_nudged"):
                 tk.update(x["id"], _touch=False, wait_nudged=True)
-                tk.event(x["id"], "question", f"（提醒）{tk.ref(x)} 等回复 {int((now - since) // 60)} 分钟了，同一件事排队的 {tk.ref(t)} 先跑了。"
-                                           "还要它接着干就回答它的问题；不要了就取消。")
+                tk.event(x["id"], "question", T('（提醒）{0} 等回复 {1} 分钟了，同一件事排队的 {2} 先跑了。还要它接着干就回答它的问题；不要了就取消。', tk.ref(x), int((now - since) // 60), tk.ref(t)))
     return busy
 
 
@@ -220,14 +264,17 @@ def verify_outside(cmd, repo):
             if p == root or p.startswith(root + os.sep): bad.append((part, os.path.relpath(p, root)))
     if not bad: return ""
     part, rel = bad[0]
-    return (f"验证命令里的 {part} 指向主仓目录。任务在自己的工作树里干活，主仓里看不到它的产出，这条验证必然判失败。"
-            f"改成相对路径（这里是 {rel}）再交")
+    return (T('验证命令里的 {0} 指向主仓目录。任务在自己的工作树里干活，主仓里看不到它的产出，这条验证必然判失败。改成相对路径（这里是 {1}）再交', part, rel))
+
+
+NO_VERIFY_INPUTS = frozenset(w.lower() for w in ("无", "没有", "不用", "-", "—", "none", "no need"))   # 机器停用词（ tk.NO_VERIFY 的中文和符号 + 英文帮助里让写的 none/no need ），认输入用，不分大小写
 
 
 def norm_verify(v):
-    """验证命令的归一：派活、定时任务都走这里。写“无”这类就是没有验证命令（#92：定时任务原来把“无”当命令跑）。"""
+    """验证命令的归一：派活、定时任务都走这里。写“无”这类就是没有验证命令（#92：定时任务原来把“无”当命令跑）。
+    停用词是机器值：大小写不敏感，英文实例照帮助写的 none/no need 也认（任何语言都认，存盘词不变）。"""
     v = (v or "").strip()
-    return "" if v in tk.NO_VERIFY else v
+    return "" if v.lower() in NO_VERIFY_INPUTS else v
 
 
 def task_op(t, name, req):
@@ -248,27 +295,27 @@ def task_op(t, name, req):
         ok, msg = tk.need_command(req, task=t)
         if not ok: raise ValueError(msg)
         return msg
-    if name in tk.MEMBER_OPS: raise ValueError(f"服务没在跑，{name} 没办：这条命令要服务按任务记录认人再办，等它起来再交")
-    if name not in ("handback", "ask", "progress", "handover", "send"): raise ValueError(f"{name} 不在任务里用")
-    if not t or t.get("status") != "running": raise ValueError("任务不在跑：交回、提问、进展、交接、投递只在任务自己的这一轮里用")
+    if name in tk.MEMBER_OPS: raise ValueError(T('服务没在跑，{0} 没办：这条命令要服务按任务记录认人再办，等它起来再交', name))
+    if name not in ("handback", "ask", "progress", "handover", "send"): raise ValueError(T('{0} 不在任务里用', name))
+    if not t or t.get("status") != "running": raise ValueError(T('任务不在跑：交回、提问、进展、交接、投递只在任务自己的这一轮里用'))
     text = str(req.get("text") or "").strip()
     if name == "send":
-        if not text: raise ValueError("要说的话是空的：从标准输入交，或写 --text")
+        if not text: raise ValueError(T('要说的话是空的：从标准输入交，或写 --text'))
         to = tk._to_ok(t, req.get("to", ""))
         rp = req.get("reply")
         return dl.submit(tk._me(), dict(dl.task_sender(tk._me(), t), owner=False), to or req.get("to", ""), req.get("kind", ""), text, None,
                          None if rp is None else rp in (True, "是"), {"via": "cli", **({"idem": "ob-" + req["rid"]} if req.get("rid") else {})})
     if name == "handover":
-        if not text: raise ValueError("交接是空的：从标准输入交")
+        if not text: raise ValueError(T('交接是空的：从标准输入交'))
         fsio.write(os.path.join(tk.tdir(t["id"]), "handover.json"), json.dumps({"text": text[:20000], "turn": t.get("turn")}, ensure_ascii=False))
-        return "收下了。这一轮收尾时收进这件事的档案，不发给派活人；一轮只算最后一次。"
+        return T('收下了。这一轮收尾时收进这件事的档案，不发给派活人；一轮只算最后一次。')
     if name == "progress":
-        tk.event(t["id"], "progress", tk.cut(text, 500)); return "转发了"
+        tk.event(t["id"], "progress", tk.cut(text, 500)); return T('转发了')
     rec = {"verdict": "question" if name == "ask" else req["verdict"], "text": text[:20000],
            "evidence": [str(x)[:300] for x in (req.get("evidence") or [])][:10], "turn": t.get("turn"), "at": time.time()}
     fsio.write(os.path.join(tk.tdir(t["id"]), "handback.json"), json.dumps(rec, ensure_ascii=False))
-    return ("收下了，一轮只算最后一次。写完回复就结束这一轮，服务按这个结局收尾。" if name == "handback"
-            else "收下了。结束这一轮等回复。")
+    return (T('收下了，一轮只算最后一次。写完回复就结束这一轮，服务按这个结局收尾。') if name == "handback"
+            else T('收下了。结束这一轮等回复。'))
 
 
 def handover_take(tid):
@@ -300,7 +347,7 @@ def handback_text(rec, text):
     body = (rec.get("text") or "").strip() or text
     if rec["verdict"] == "question" and text and tk._flat(rec.get("text") or "") not in tk._flat(text): body = f"{body}\n\n{text}"
     ev = rec.get("evidence") or []
-    return "\n\n".join(x for x in (tk.HB_HEAD.get(rec["verdict"], ""), body, ("证据：" + "、".join(ev)) if ev else "") if x)
+    return "\n\n".join(x for x in (tk.HB_HEAD.get(rec["verdict"], ""), body, (T('证据：') + T('、').join(ev)) if ev else "") if x)
 
 
 def _flat(s): return re.sub(r"\s+", "", s or "")
@@ -321,15 +368,14 @@ def old_marks(tid, text, handed):
 
 
 def old_nudge(olds):
-    how = {"提问": f"要上级答的事：{ops.usage('ask', tk.TASKS_CMD)}", "交接": f"交接：{ops.usage('handover', tk.TASKS_CMD)}",
-           "投递": f"给人发消息：{ops.usage('send', tk.TASKS_CMD)}", "结论": f"结局：{ops.usage('handback', tk.TASKS_CMD)}"}
-    return (f"[服务回执] 你的回复里写了 {'、'.join(olds)}，3.27 起写在文字里的这些服务不执行，这一轮还没收尾。改用命令交（运行）：\n"
-            + "\n".join("- " + how[w] for w in olds) + "\n交完再写一句总结结束这一轮。")
+    how = {"提问": T('要上级答的事：{0}', ops.usage('ask', tk.TASKS_CMD)), "交接": T('交接：{0}', ops.usage('handover', tk.TASKS_CMD)),
+           "投递": T('给人发消息：{0}', ops.usage('send', tk.TASKS_CMD)), "结论": T('结局：{0}', ops.usage('handback', tk.TASKS_CMD))}
+    return (T('[服务回执] 你的回复里写了 {0}，3.27 起写在文字里的这些服务不执行，这一轮还没收尾。改用命令交（运行）：\n', T('、').join(olds))
+            + "\n".join("- " + how[w] for w in olds) + T('\n交完再写一句总结结束这一轮。'))
 
 
 def hb_nudge():
-    return (f"[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。运行：{ops.usage('handback', tk.TASKS_CMD)}\n"
-            f"做成了写 done，前置没满足、卡住了写 blocked，做不成写 failed。要上级答的事改用：{ops.usage('ask', tk.TASKS_CMD)}。交完再写一句总结结束这一轮。")
+    return (T('[交回] 这一轮结束了，但没交回结局，服务不知道算做成还是没做成。运行：{0}\n做成了写 done，前置没满足、卡住了写 blocked，做不成写 failed。要上级答的事改用：{1}。交完再写一句总结结束这一轮。', ops.usage('handback', tk.TASKS_CMD), ops.usage('ask', tk.TASKS_CMD)))
 
 
 def all_siblings():
@@ -391,7 +437,7 @@ def role_check(t):
         out = tk.git(t["worktree"], "diff", "--name-status", base + "...HEAD").stdout + tk.git(t["worktree"], "status", "--porcelain", "--untracked-files=no").stdout
     rows = [l.split(None, 1) for l in out.splitlines() if l.strip()]
     bad = [p for s, p in rows if "Write" in deny or not s.startswith(("A", "??"))]
-    return f"（角色检查：{t['role']}不该改已有文件，但这些有改动：{'、'.join(sorted(set(bad))[:8])}）" if bad else ""
+    return T('（角色检查：{0}不该改已有文件，但这些有改动：{1}）', tk.role_label(t['role']), T('、').join(sorted(set(bad))[:8])) if bad else ""
 
 
 def _change_src(t):
@@ -433,22 +479,22 @@ def changes(t):
 def change_diff(t, path, limit=3500):
     """一个文件的改动（#107），太长截断。返回 (文字, 出错)。"""
     src = tk._change_src(t)
-    if not src: return "", "工作树和分支都不在了，看不了"
+    if not src: return "", T('工作树和分支都不在了，看不了')
     g, a, b = src
-    if path not in {p for _, p, _, _ in tk.changes(t) or []}: return "", f"{path} 没有改动（文件名照 /task diff 列的写）"
+    if path not in {p for _, p, _, _ in tk.changes(t) or []}: return "", T('{0} 没有改动（文件名照 /task diff 列的写）', path)
     wt = t.get("worktree") or ""
     top = wt if os.path.isdir(wt) else t["repo"]
     full = os.path.join(top, path)
     fp = os.path.realpath(full)
-    if not fp.startswith(os.path.realpath(top) + os.sep): return "", "路径指到工作树外面了，不给看"
-    why = ("私密路径" if tk.named_private(full) else "") or tk._mod("grants").never(tk._me(), fp) or ("名字像凭据" if tk._mod("grants").SECRET_NAME.search(os.path.basename(path)) else "")
-    if why: return "", f"这个文件不给看（{why}）"   # 服务替人读文件，跟智能体读一样守私密和凭据
+    if not fp.startswith(os.path.realpath(top) + os.sep): return "", T('路径指到工作树外面了，不给看')
+    why = (T('私密路径') if tk.named_private(full) else "") or tk._mod("grants").never(tk._me(), fp) or (T('名字像凭据') if tk._mod("grants").SECRET_NAME.search(os.path.basename(path)) else "")
+    if why: return "", T('这个文件不给看（{0}）', why)   # 服务替人读文件，跟智能体读一样守私密和凭据
     d = g("diff", "--no-renames", a, *([b] if b else []), "--", path)
     if not d.strip():   # 新建没提交的
         try:
-            with open(fp, encoding="utf-8", errors="replace") as f: d = "新文件（没提交）：\n" + "".join("+" + x for x in f.readlines()[:400])
-        except OSError: return "", f"读不了 {path}"
-    return (d if len(d) <= limit else d[:limit] + f"\n…（还有 {len(d) - limit} 字，完整的在终端看：cd {t.get('worktree') or t['repo']} && git diff）"), ""
+            with open(fp, encoding="utf-8", errors="replace") as f: d = T('新文件（没提交）：\n') + "".join("+" + x for x in f.readlines()[:400])
+        except OSError: return "", T('读不了 {0}', path)
+    return (d if len(d) <= limit else d[:limit] + T('\n…（还有 {0} 字，完整的在终端看：cd {1} && git diff）', len(d) - limit, t.get('worktree') or t['repo'])), ""
 
 
 # ---------- 任务历史（tasks.py history） ----------
@@ -464,7 +510,7 @@ def _h_agent(tk, t):
     """这件任务当时用的智能体：现在记的那家；中途换过的（tried_agents 不止一家）把先后写出来。"""
     cur = t.get("agent") or "claude"
     used = list(dict.fromkeys([*(t.get("tried_agents") or []), cur]))
-    return tk.tr("history.agent_switched", agent=_h_label(tk, cur), all="、".join(_h_label(tk, n) for n in used)) if len(used) > 1 else _h_label(tk, cur)
+    return tk.tr("history.agent_switched", agent=_h_label(tk, cur), all=T('、').join(_h_label(tk, n) for n in used)) if len(used) > 1 else _h_label(tk, cur)
 
 
 def _h_head(tk, t):
@@ -499,7 +545,7 @@ def history_wire(tk, key, req):
         return {"ok": "\n".join([tk.tr("history.head", n=min(last, len(mine)), cmd=tk.TASKS_CMD + " history"), *(tk.tr("history.row", **_h_head(tk, x)) for x in mine[:last])])}
     x, cands = tk.resolve(ref, mine)
     if not x:
-        return {"err": tk.tr("history.ambiguous", cands="、".join(tk.ref(c) for c in cands)) if len(cands) > 1 else tk.tr("history.not_yours", ref=ref)}
+        return {"err": tk.tr("history.ambiguous", cands=T('、').join(tk.ref(c) for c in cands)) if len(cands) > 1 else tk.tr("history.not_yours", ref=ref)}
     at = lambda ts: tk.tzfmt("%m-%d %H:%M", ts)
     out = [tk.tr("history.detail", **_h_head(tk, x))]
     words = [tk.tr("history.owner_item", n=i["n"], at=at(i.get("ts")), personal=tk.tr("history.personal") if tk.personal(i) else "", text=tk.cut(str(i.get("text") or ""), 600))

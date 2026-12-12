@@ -13,6 +13,14 @@ Pos:    机器人实例的硬限制，由 claude-settings.json 引用。推送�
   - 其他人（含主人批准过的同事任务）：git push 不能强推、删分支、推标签、--mirror/--all；不能删工作树（worktree remove/prune）和本地分支；
     gh 只能建草稿合并请求、看合并请求/issue/CI、提 issue 和评论、只读的 gh api。合并、发版、改仓库设置一律不行。
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, os, re, sys
 import hook_failclosed as _hook_failclosed
 
@@ -24,12 +32,10 @@ owner = os.environ.get("FCB_OWNER") == "1"
 chat = os.environ.get("FCB_CHAT") == "1"
 
 def block(msg):
-    sys.stderr.write("机器人规则：" + msg + "\n"); sys.exit(2)
+    sys.stderr.write(T('机器人规则：') + msg + "\n"); sys.exit(2)
 
 # 拦凭据时说清楚：整条命令都没跑；拉代码不用碰令牌（2026-12-03：主控一条命令里夹了读凭据，整条被拦，就以为 Codeup 拉不了，叫主人自己去克隆）
-CRED_HINT = ("这一整条命令都没跑，里面别的命令要单独再跑。拉代码、看远端直接 git clone / git fetch / git ls-remote，"
-             "本机的 git 凭据助手会自动带令牌，不用读令牌；报 could not read Username 说明这个仓库所在的代码组没放行，"
-             "告诉主人是哪个仓库、哪个组，请主人放行。凭据文件也不能申请读（tasks.py grant 一律退回）。建合并请求用 python3 tasks.py mr。")
+CRED_HINT = (T('这一整条命令都没跑，里面别的命令要单独再跑。拉代码、看远端直接 git clone / git fetch / git ls-remote，本机的 git 凭据助手会自动带令牌，不用读令牌；报 could not read Username 说明这个仓库所在的代码组没放行，告诉主人是哪个仓库、哪个组，请主人放行。凭据文件也不能申请读（tasks.py grant 一律退回）。建合并请求用 python3 tasks.py mr。'))
 
 # 代码平台凭据：谁触发的会话都不能直接读或拿去调接口（主人的令牌能合并、能删仓，同事任务拿到就越过了“只建草稿”）
 HOME = os.path.expanduser("~")
@@ -41,22 +47,22 @@ norm = re.sub(r"(?<![\w/])~(?=/)", HOME, cmd.replace("${HOME}", HOME).replace("$
 for p in cred:
     p = os.path.expanduser(p).rstrip("/")
     if p and p in norm:
-        block("不能直接读代码平台凭据。" + CRED_HINT)
+        block(T('不能直接读代码平台凭据。') + CRED_HINT)
 if re.search(r"git-credential-\S+\s+(get|fill)|\bgit\s+credential\b|credential\.helper\s*=|x-yunxiao-token|PRIVATE-TOKEN", cmd, re.I):
-    block("不能直接取用代码平台凭据。" + CRED_HINT)
+    block(T('不能直接取用代码平台凭据。') + CRED_HINT)
 
 if chat and re.search(r"\bgit\b[^|;&\n]*\bpush\b|\bgh\s+pr\s+(create|ready)\b|\btasks\.py\s+mr\b|\benv\s+(-\S*[iu]|--ignore-environment|--unset)|\bunset\s+\S*(GIT|FCB)", cmd):
-    block("这一轮是跟人说话（对话），不是交付：不能推分支、不能建合并请求，也不能改写运行环境绕开这条。要交付改动，请对方派一个任务。")
+    block(T('这一轮是跟人说话（对话），不是交付：不能推分支、不能建合并请求，也不能改写运行环境绕开这条。要交付改动，请对方派一个任务。'))
 
 if not re.search(r"\b(git|gh)\b", cmd):
     sys.exit(0)
 
 if re.search(r"--no-verify|hookspath|GIT_CONFIG_|--config-env", cmd, re.I):
-    block("不能绕过或改写 git 钩子。")
+    block(T('不能绕过或改写 git 钩子。'))
 if not owner and re.search(r"\benv\s+(-\S*[iu]|--ignore-environment|--unset)|\bunset\s+\S*(GIT|FCB)|\bsetsid\b|systemd-run|\bsudo\b", cmd):
-    block("这个会话不是主人本人触发的：不能清掉或改写运行环境。")
+    block(T('这个会话不是主人本人触发的：不能清掉或改写运行环境。'))
 if re.search(r"\bgh\s+auth\s+(token|status\s+.*--show-token)|\.config/gh|git\s+credential", cmd):
-    block("不能读 GitHub 登录凭证。")
+    block(T('不能读 GitHub 登录凭证。'))
 
 segs = re.split(r"\|\||&&|[|;\n]|\$\(|\x60", cmd)
 for seg in segs:
@@ -67,19 +73,19 @@ for seg in segs:
         force = re.search(r"(^|\s)(-f|--force\S*|--mirror|--delete|-d|--prune)(\s|$)|(^|\s)\+\S+|(^|\s):\S+", args)
         if owner:
             if force and re.search(r"\b(main|master)\b", args):
-                block("不能强推或删除 main/master。")
+                block(T('不能强推或删除 main/master。'))
         else:
             if force or re.search(r"(^|\s)(--tags|--all|--follow-tags)(\s|$)", args):
-                block("这个会话不是主人本人触发的：只能普通推送 bot/ 开头的分支，不能强推、删分支、推标签。")
+                block(T('这个会话不是主人本人触发的：只能普通推送 bot/ 开头的分支，不能强推、删分支、推标签。'))
             for ref in re.findall(r"(?:^|\s)(?!-)(\S*:\S+)", args):   # 写明了推到哪：目标必须是 bot/ 分支
                 if "@" in ref.split(":", 1)[0] or "://" in ref: continue   # 远端地址，不是 refspec
                 dst = ref.split(":", 1)[1].replace("refs/heads/", "")
                 if not dst.startswith("bot/"):
-                    block(f"这个会话不是主人本人触发的：只能推 bot/ 开头的分支，{dst} 不行。")
+                    block(T('这个会话不是主人本人触发的：只能推 bot/ 开头的分支，{0} 不行。', dst))
     if owner:
         continue
     if re.search(r"(?:^|[\s/])git\s+(?:-C\s+\S+\s+)?(worktree\s+(remove|prune)|branch\s+.*(-D|-d|--delete)(\s|$))", s):
-        block("这个会话不是主人本人触发的：不能删工作树和分支（可能是别的任务正在用的）。清理请主人来。")
+        block(T('这个会话不是主人本人触发的：不能删工作树和分支（可能是别的任务正在用的）。清理请主人来。'))
     for g in re.finditer(r"(?:^|[\s/])gh\s+(\S+)\s*(\S*)(.*)", s):
         sub, act, rest = g.group(1), g.group(2), g.group(3)
         ok = (sub == "pr" and act in ("view", "list", "diff", "checks", "status")) \
@@ -90,5 +96,5 @@ for seg in segs:
             or (sub == "search") \
             or (sub == "api" and not re.search(r"(-X|--method)\s*(?!GET\b)\S+|(^|\s)(-f|-F|--field|--raw-field|--input)(\s|=)", act + " " + rest))
         if not ok:
-            block("这个会话不是主人本人触发的：gh 只能建草稿合并请求（gh pr create --draft）、看合并请求/issue/CI、提 issue 和评论。合并、发版、改设置请主人来。")
+            block(T('这个会话不是主人本人触发的：gh 只能建草稿合并请求（gh pr create --draft）、看合并请求/issue/CI、提 issue 和评论。合并、发版、改设置请主人来。'))
 sys.exit(0)

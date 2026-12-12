@@ -53,7 +53,7 @@ def template_hits():
 
 def rules_hits():
     out = []
-    for p in (x for x in repo_files('app/rules') if x.parent == APP / 'rules' and x.suffix == '.md'):
+    for p in (x for x in repo_files('app/rules') if x.parent in (APP / 'rules', APP / 'rules' / 'en') and x.suffix == '.md'):   # 中文原件和 en/ 里的英文版都扫
         hits(p.read_text(encoding="utf-8"), p.relative_to(ROOT).as_posix(), out)
     return out
 

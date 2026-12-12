@@ -14,8 +14,10 @@ _exe = None   # 按名字找程序的入口，tasks.py 和 scaffold.py 加载后
 KB = 1024
 RESERVE = 2 * KB        # 默认实例的文件离硬上限留这么多，给主人自己加的常驻提示词
 TEMPLATE_MAX = 22 * KB  # 默认实例（scaffold 生成、没改守则）每家智能体的规则文件都不超过它，tests.test_rules_layers 守着
-HARD_TITLES = ("隐私和安全", "安全底线")   # 实例守则里这些 ## 节是硬规矩
-HARD_PREFIX = "红线"                       # 标题以它开头的也是（人设里的“红线：私下的东西不外露”）
+RULES_HARD_PROTOCOL_ALIASES = {"hard_titles": ("隐私和安全", "安全底线"), "hard_prefix": ("红线",),
+                               "hard_titles_en": ("Privacy and security", "Safety baseline"), "hard_prefix_en": ("Red line",)}   # 内部协议词：和守则模板文件（中文原件、en/ 里的英文版）的 ## 标题逐字比对，存的值和比对不随实例语言变
+HARD_TITLES = RULES_HARD_PROTOCOL_ALIASES["hard_titles"] + RULES_HARD_PROTOCOL_ALIASES["hard_titles_en"]   # 实例守则里这些 ## 节是硬规矩（两种语言的标题）
+HARD_PREFIX = RULES_HARD_PROTOCOL_ALIASES["hard_prefix"] + RULES_HARD_PROTOCOL_ALIASES["hard_prefix_en"]   # 标题以它们开头的也是（人设里的“红线：私下的东西不外露”）
 
 
 def _i18n():
@@ -38,7 +40,7 @@ def split_rules(rules):
 
 
 def is_hard(title):
-    return title.startswith(HARD_PREFIX) or title in HARD_TITLES
+    return any(title.startswith(p) for p in HARD_PREFIX) or title in HARD_TITLES
 
 
 def hard_first(rules):

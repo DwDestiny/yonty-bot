@@ -1580,7 +1580,7 @@ class DocsTest(Base):
         """说明里写到的 tasks.py 命令和参数，操作表里必须有：改了命令忘了改说明，这里就失败。"""
         ops = self.t.ops.OPS
         bad = []
-        for f in (p for p in TB.repo_files('app/docs-agent') if p.parent == ROOT / 'app' / 'docs-agent' and p.suffix == '.md'):
+        for f in (p for p in TB.repo_files('app/docs-agent') if p.parent in (ROOT / 'app' / 'docs-agent', ROOT / 'app' / 'docs-agent' / 'en') and p.suffix == '.md'):   # 中文原件和 en/ 里的英文版都查
             for m in re.finditer(r"tasks\.py ([a-z-]+)((?:\s+--[a-z-]+(?:\s+(?!--)[^\s\x60]+)?)*)", f.read_text(encoding='utf-8')):
                 op = m.group(1)
                 if op in ('docs', 'help', 'inbox', 'act', 'mr'): continue   # act、mr 由服务单独办（不在操作表里），参数是它们自己的

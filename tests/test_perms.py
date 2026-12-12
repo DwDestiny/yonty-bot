@@ -364,6 +364,15 @@ class EntryTest(Base):
         self.b.dispatch(self.e.ev('/allow p3', sender=MATE, chat='oc_m')); self.e.drain()
         self.assertEqual(self.req('p3')['status'], 'denied'); self.assertEqual(len(self.lines()), 2)
 
+    def test_controller_rule_revokes_by_english_word_too(self):
+        """主控的“总是允许”用英文写法（coordinator、controller）也收得回；没有规则时收主控不报内部错误。"""
+        self.assertIn('1', self.P.revoke(self.tk, '主控', 1, 'owner'))   # 空的时候：说没有这条
+        for word in ('coordinator', 'controller', '主控'):
+            with self.subTest(word):
+                d = self.P.load(self.tk); d['rules']['主控'] = [{'kind': '读私密', 'key': '/x/report.md', 'pid': 'p9'}]; self.P.save(self.tk, d)
+                self.P.revoke(self.tk, word, 1, 'owner')
+                self.assertNotIn('主控', self.P.load(self.tk)['rules'])
+
     def test_revoke_with_missing_args_answers_usage_and_lists_what_can_be_revoked(self):
         """/perms revoke 缺主体、缺序号、序号不是数、多写了东西，/perms 后面跟了不认识的小命令：服务当场回写法和能收回的编号（跟 /perms 里的一样），
         不交给主控会话、不起模型。写了主体的只列它的；写了主体却查不到的说怎么找人。"""

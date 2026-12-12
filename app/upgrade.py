@@ -11,6 +11,13 @@ Pos:    实例目录的 upgrade.py，由 scaffold.py 从 app/upgrade.py 复制
         已知存量（不归自动更新批）：5.0 之前的备份还原完、删备份目录那一步还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import fcntl, importlib.util, json, os, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request, uuid
 
 INST = os.path.dirname(os.path.abspath(__file__))
@@ -61,7 +68,7 @@ def sh(*cmd, cwd=None, timeout=300):
 
 def git(src, *a, timeout=120):
     r = sh("git", "-C", src, *a, timeout=timeout)
-    if r.returncode: raise RuntimeError(f"git {' '.join(a)}：{(r.stdout + r.stderr).strip()[-400:]}")
+    if r.returncode: raise RuntimeError(f"git {' '.join(a)}" + ('：' if lang() == 'zh' else ': ') + (r.stdout + r.stderr).strip()[-400:])   # upgrade 没有 T 包装：按语言现算
     return r.stdout.strip()
 
 def tail(r, n=1200): return (r.stdout + r.stderr).strip()[-n:]
@@ -208,7 +215,7 @@ def deps_text(miss, lang="zh", distro=""):
         if cmd in ("git", "bwrap", "systemd-run"):
             steps = sysreq.install_steps(lang, distro, [{"kind": "missing_cmd", "cmd": cmd}])
             if steps: install = "；".join(steps) if lang == "zh" else "; ".join(steps)
-        out.append(f"{r['cmd']}（{r.get('why', '')}，装：{install}）")
+        out.append(T('{0}（{1}，装：{2}）', r['cmd'], r.get('why', ''), install))
     return "；".join(out)
 
 def must_wait(src, cur):
@@ -232,13 +239,13 @@ def restart(slug):
 
 def main():
     s = load(F, {})
-    if not s.get("token") or os.environ.get("FCB_UPGRADE_TOKEN") != s["token"]: sys.exit("没有有效的升级请求")
+    if not s.get("token") or os.environ.get("FCB_UPGRADE_TOKEN") != s["token"]: sys.exit(tr("upgrade.no_request"))
     meta = load(os.path.join(INST, "yonty-bot.json"), {})
     src, slug, cur = meta.get("source"), meta.get("service"), meta.get("version")
-    if not src or not os.path.isdir(os.path.join(src, ".git")): return put(status="failed", detail="找不到源码仓库（yonty-bot.json 的 source）")
+    if not src or not os.path.isdir(os.path.join(src, ".git")): return put(status="failed", detail=tr("upgrade.no_source"))
     put_stage("check_source", status="running")
-    if git(src, "status", "--porcelain"): return put(status="failed", detail=f"源码仓库 {src} 有没提交的改动，不动它")
-    if git(src, "branch", "--show-current") != "main": return put(status="failed", detail="源码仓库不在 main 分支")
+    if git(src, "status", "--porcelain"): return put(status="failed", detail=tr("upgrade.repo_dirty", src=src))
+    if git(src, "branch", "--show-current") != "main": return put(status="failed", detail=tr("upgrade.not_main"))
     git(src, "fetch", "-q", "origin", "main")
     old, new = git(src, "rev-parse", "HEAD"), git(src, "rev-parse", "origin/main")
     if old == new and meta.get("commit") == old and load(os.path.join(STATE, "started.json"), {}).get("version", cur) == cur: return put(status="uptodate", to=cur)
@@ -249,7 +256,7 @@ def main():
         return put(status="failed", detail=tr("upgrade.ci_red", commit=new[:10], detail=ci.get("detail") or "CI"), ci_state="red", ci_detail=ci.get("detail") or "")
     if old != new:
         if sh("git", "-C", src, "merge-base", "--is-ancestor", old, new).returncode:
-            return put(status="failed", detail="本地 main 和远端分叉了，只做快进，不合并")
+            return put(status="failed", detail=tr("upgrade.diverged"))
         git(src, "merge", "-q", "--ff-only", "origin/main")
     with open(os.path.join(src, "VERSION")) as f: ver = f.read().strip()
     req = ""
@@ -265,7 +272,7 @@ def main():
     miss = missing_deps(load(os.path.join(src, "app", "deps.json"), []), load(os.path.join(INST, "config.json"), {}), _app_mod("agents")._exe)   # 新版本要的系统依赖，缺了不升（#67）
     if miss:
         if old != new: git(src, "reset", "-q", "--hard", old)
-        return put(status="failed", detail=f"新版本 {ver} 要的系统依赖这台机器上没有，这次不升，当前版本不动：{deps_text(miss)}")
+        return put(status="failed", detail=tr("upgrade.deps_missing", ver=ver, deps=deps_text(miss)))
     put_stage("wait_heavy", to=ver, commit=new[:10], progress="")
     hf, end = os.fdopen(os.open(os.path.join(STATE, "heavy.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "r+"), time.time() + 2700
     while time.time() < end:   # 全机同时只有一份重测试，跟任务的验证闸门取同一把锁；等 45 分钟还没有就不等了
@@ -286,8 +293,8 @@ def main():
     if must_wait(src, cur):
         end = time.time() + 6 * 3600
         while task_units(slug):
-            if time.time() > end: return put(status="failed", detail="等了 6 小时任务还没跑完，这次不升了")
-            put_stage("wait_tasks", params={"units": "、".join(task_units(slug))}, waiting=True); time.sleep(30)
+            if time.time() > end: return put(status="failed", detail=tr("upgrade.wait_timeout"))
+            put_stage("wait_tasks", params={"units": ('、' if lang() == 'zh' else ', ').join(task_units(slug))}, waiting=True); time.sleep(30)
     put_stage("backup", progress="")
     backup()
     put_stage("announce", status="announce", waiting=False, rules_changed=bool(rules), old=old, new=new, prev=current(), flaky_tests=r.retried_green, progress="")
@@ -303,23 +310,23 @@ def switch(s, meta):
     if s["status"] != "rolling_back":
         if load(os.path.join(INST, "yonty-bot.json"), {}).get("commit") != s.get("new") or s["status"] == "restarting":
             r = sh(sys.executable, os.path.join(src, "scripts", "scaffold.py"), INST, *meta.get("flags", []), timeout=900)
-            if r.returncode: return rollback(s, meta, "重新生成失败，已恢复原来的文件：\n" + tail(r))
+            if r.returncode: return rollback(s, meta, tr("upgrade.regen_failed", tail=tail(r)))
         nm = load(os.path.join(INST, "yonty-bot.json"), {})   # 没合进守则的模板改动
         put(rules_left=nm.get("rules_left") or [], rules_left_new=nm.get("rules_left_new") or [], rules_oversize=nm.get("rules_oversize") or "", harness_lists_dropped=nm.get("harness_lists_dropped") or [])
         t0 = time.time()
         restart(slug)
         if healthy(slug, ver, t0): return put(status="done")
         j = sh("journalctl", "--user", "-u", slug, "-n", "15", "-o", "cat", "--no-pager", "--since", f"@{int(t0)}")
-        return rollback(s, meta, "新版本起不来，已回到原来的版本。\n" + tail(j, 1500))
-    rollback(s, meta, s.get("detail") or "升级中途断了，已回到原来的版本。")
+        return rollback(s, meta, tr("upgrade.new_version_dead", tail=tail(j, 1500)))
+    rollback(s, meta, s.get("detail") or tr("upgrade.interrupted"))
 
 def rollback(s, meta, why):
     put(status="rolling_back", detail=why)
     restore(s.get("prev") or "")
     try:
         back = restore_state(s.get("from") or meta.get("version"), s.get("to"))
-        if back: why += "\n成员、会话、团队状态已按 state/backup-5.0/ 还原：" + "、".join(back)
-    except Exception as e: why += f"\n还原 state/backup-5.0/ 失败（{errtext(e)}）"
+        if back: why += tr("upgrade.state_restored", items=('、' if lang() == 'zh' else ', ').join(back))
+    except Exception as e: why += tr("upgrade.state_restore_failed", err=errtext(e))
     if s.get("old") and s.get("old") != s.get("new"): sh("git", "-C", meta["source"], "reset", "-q", "--hard", s["old"])
     t1 = time.time(); restart(meta["service"])
     ok = healthy(meta["service"], s.get("from") or meta.get("version"), t1)
@@ -334,5 +341,5 @@ if __name__ == "__main__":
     except Exception as e:
         s1 = load(F, {})
         if s1.get("status") in ("announce", "restarting", "rolling_back") and os.path.exists(BACKUP):   # 已经动了实例：恢复
-            rollback(s1, load(os.path.join(INST, "yonty-bot.json"), {}), f"升级中途出错，已恢复原来的文件：{errtext(e)}")
+            rollback(s1, load(os.path.join(INST, "yonty-bot.json"), {}), tr("upgrade.error_restored", err=errtext(e)))
         else: put(status="failed", detail=errtext(e))

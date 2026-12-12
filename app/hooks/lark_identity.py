@@ -11,6 +11,14 @@ Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
   others: "bot_read_im"（默认）读聊天记录可用主人身份，其余只能用机器人身份
           "bot"           只能用机器人身份
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, os, re, shlex, sys
 import hook_failclosed as _hook_failclosed
 _hook_failclosed.install()
@@ -56,7 +64,7 @@ def is_help(seg):
     return len(tok) >= 2 and tok[-1] in ("--help", "-h") and not tok[-2].startswith("-")
 
 def block(msg):
-    sys.stderr.write("机器人规则：" + msg + "\n"); sys.exit(2)
+    sys.stderr.write(T('机器人规则：') + msg + "\n"); sys.exit(2)
 
 def no_event_consume():
     """同一个应用同时只能有一个长连接收事件：成员或任务自己 consume 会随机抢走 bot 网关/接收进程的事件。"""
@@ -465,14 +473,14 @@ for words in segments:
     if re.search(r"--as[ =]bot\b", seg):
         continue
     if not cross_ok and IM_READ.search(seg):
-        block("跨 IM 读取已关闭：企业微信里的会话不能用主人身份读飞书聊天记录。")
+        block(T('跨 IM 读取已关闭：企业微信里的会话不能用主人身份读飞书聊天记录。'))
     if mode == "user":
         continue
     if mode == "user_no_speak":
         if IM_SPEAK.search(seg):
-            block("不能以主人的名义在飞书发、改、撤消息。要发消息用 --as bot，或者请主人自己发。")
+            block(T('不能以主人的名义在飞书发、改、撤消息。要发消息用 --as bot，或者请主人自己发。'))
         continue
     if mode == "bot_read_im" and IM_READ.search(seg):
         continue
-    block("这个场景只能用机器人身份。lark-cli 命令要显式加 --as bot，做不到的事请对方找主人。")
+    block(T('这个场景只能用机器人身份。lark-cli 命令要显式加 --as bot，做不到的事请对方找主人。'))
 sys.exit(0)

@@ -12,6 +12,14 @@ Pos:    实例目录里唯一的服务进程，由 systemd 用户服务或 launc
 用法:   python3 bridge.py                 # 常驻服务
         python3 bridge.py --cache-check 3 # 用服务同款参数开 3 个新会话，检查缓存是否跨会话命中
 """
+
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import contextlib, hashlib, json, os, random, re, shlex, shutil, subprocess, sys, threading, time, uuid, queue, logging, signal, socket, struct, secrets
 import importlib.machinery, importlib.util
 # 长任务层（同目录 tasks.py），同时提供聊天和任务共用的 Claude 参数、钩子环境。按文件路径加载，不走 sys.path 缓存
@@ -52,7 +60,7 @@ def install_problem_lines_or_error():
         log.exception("install journal check failed")
         return [tasks.tr("setupjournal.check_error")]
 X = os.path.expanduser
-NAME = CFG.get("name", "AI 助手")
+NAME = CFG.get("name", T('AI 助手'))
 CHANNELS = CFG.get("channels", {})
 FEISHU_ON = CHANNELS.get("feishu", {}).get("enabled", True)
 CARD_READY = {"at": 0}   # 4.1：卡片回调的接收进程起来了才发卡片，不然发文字（按了没人收）
@@ -83,16 +91,16 @@ STATE, LOGS = os.path.join(ROOT, "state"), os.path.join(ROOT, "logs")
 MAX_REPLY_CHARS = 18000           # 飞书
 WECOM_MAX_BYTES = 20000           # 企微 Markdown 上限 20480 字节（UTF-8），中文一个字 3 字节
 MEDIA_DIR = os.path.join(ROOT, "inbox")   # 企微图片、文件落盘处（下载地址 5 分钟失效），3 天后删
-CHANNEL_LABEL = {"feishu": "飞书", "wecom": "企微"}
+CHANNEL_LABEL = {"feishu": T('飞书'), "wecom": T('企微')}
 STALE_SECONDS = 10 * 60           # 重启时补投的旧消息不处理
 AMB = dict({"enabled": True, "poll_seconds": 40, "quiet_seconds": 25, "max_wait_seconds": 180, "max_batch": 30,
             "cooldown_min": 10, "rotate_turns": 40, "command": "/listen"}, **CFG.get("ambient", {}))
 AMBIENT_FILE = os.path.join(ROOT, "ambient.json")   # 旁听白名单：主人在群里用命令开关，默认空
 AMB_SILENT = "[不回]"
-AMB_SCHEMA = json.dumps({"type": "object", "properties": {"speak": {"type": "boolean", "description": "插不插话"},   # 旁听的结果按结构交（3.27），不从文字里认
-                                                          "reply_to": {"type": "string", "description": "要接的那条消息 ID"},
-                                                          "text": {"type": "string", "description": "插话的内容"}}, "required": ["speak"]}, ensure_ascii=False)
-PRIME = f"[会话开始] 这是{NAME}新会话的固定开场，不用做任何事，只回复“好”。"   # 改动会让缓存重写一次
+AMB_SCHEMA = json.dumps({"type": "object", "properties": {"speak": {"type": "boolean", "description": T('插不插话')},   # 旁听的结果按结构交（3.27），不从文字里认
+                                                          "reply_to": {"type": "string", "description": T('要接的那条消息 ID')},
+                                                          "text": {"type": "string", "description": T('插话的内容')}}, "required": ["speak"]}, ensure_ascii=False)
+PRIME = T('[会话开始] 这是{0}新会话的固定开场，不用做任何事，只回复“好”。', NAME)   # 改动会让缓存重写一次
 
 os.makedirs(STATE, exist_ok=True); os.makedirs(LOGS, exist_ok=True)
 logging.basicConfig(filename=os.path.join(LOGS, "bridge.log"), level=logging.INFO,
@@ -180,8 +188,7 @@ following = {}                    # 会话 key -> 排着、正在处理的“短
 # 聊天一轮最多走多少步（工具调用来回）。超了不硬停在半路：再给它几步，把剩下的活儿写成 [派活] 交给后台任务。
 CHAT_MAX_TURNS = int(CFG.get("chat_max_turns", 60) or 0)
 TASKS_CMD_ = "python3 " + os.path.join(ROOT, "tasks.py")
-TURNS_NUDGE = (f"[系统] 这一轮已经用满 {CHAT_MAX_TURNS} 步，聊天里不再接着干。把做到哪、还剩什么用 " + TASKS_CMD_ + " dispatch 交给后台任务"
-               "（任务书从标准输入交、写全），再给发消息的人一两句说明。")
+TURNS_NUDGE = (T('[系统] 这一轮已经用满 {0} 步，聊天里不再接着干。把做到哪、还剩什么用 ', CHAT_MAX_TURNS) + TASKS_CMD_ + T(' dispatch 交给后台任务（任务书从标准输入交、写全），再给发消息的人一两句说明。'))
 
 hook_env = tasks.hook_env
 
@@ -218,7 +225,7 @@ OLD_CMD_NEW = {"转交": "handoff", "任务指令": "instruct", "停": "stop", "
                "派活": "dispatch", "方案": "plan", "定时": "schedule", "看板": "board", "交接": "handover", "投递": "send",
                "服务命令": "diag、act、mr"}
 TASKS_CMD = tasks.TASKS_CMD   # 提示里给的命令写全路径，照抄就能跑
-REC_ONLY_LINE = re.compile(r"^\s*(原因|发版)\s*[:：]", re.M)
+REC_ONLY_LINE = re.compile(r"^\s*(原因|发版|reason|release)\s*[:：]", re.M | re.I)   # 英文实例写的是 reason:/release:
 
 
 PLAN_FIELD = {"版本": "version", "另开": "another", "预算": "budget", "去掉": "remove"}
@@ -229,7 +236,7 @@ PLAN_ONLY_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(版本|另开|预算|去
 
 
 SCHED_FIELDS = {"repo": "仓库", "when": "时间表", "name": "名字", "title": "标题", "role": "角色", "model": "模型", "effort": "思考", "verify": "验证",
-                "probe": "探针", "probe-every": "探针频率", "to": "发给", "read": "范围-读", "tools": "范围-工具", "mcp": "范围-MCP", "devices": "范围-设备", "actions": "范围-动作", "replace": "替换"}
+                "probe": "探针", "probe-every": "探针频率", "to": "发给", "read": "范围-读", "tools": "范围-工具", "mcp": "范围-MCP", "devices": "范围-设备", "actions": "范围-动作", "replace": "替换"}   # 机器键固定中文：英文写法 replace 归一成它，存盘不随语言变
 
 
 
@@ -246,19 +253,15 @@ SVC_FILE, SVC_LOCK = os.path.join(ROOT, "state", "service_acts.json"), threading
 BOOT = time.time()
 
 
-MARKS_NUDGE = ("[服务回执] 这一条还没发出去：回复里写了标记行（{}）。3.27 起写在回复里的标记一律不执行，改用命令交给服务（python3 " + os.path.join(ROOT, "tasks.py")
-               + " help 看全部）：转交用 handoff，任务指令用 instruct，处置、改验证、取消任务、改依赖、挂起用 task，撤方案用 drop-plan，停工复工用 stop、resume，"
-               "派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，诊断用 diag，动作用 act，合并请求用 mr。"
-               "回复只写给人的话，会原样发出。前面已经交过的不要再交。重写整条回复。")
+MARKS_NUDGE = (T('[服务回执] 这一条还没发出去：回复里写了标记行（{}）。3.27 起写在回复里的标记一律不执行，改用命令交给服务（python3 ') + os.path.join(ROOT, "tasks.py")
+               + T(' help 看全部）：转交用 handoff，任务指令用 instruct，处置、改验证、取消任务、改依赖、挂起用 task，撤方案用 drop-plan，停工复工用 stop、resume，派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，诊断用 diag，动作用 act，合并请求用 mr。回复只写给人的话，会原样发出。前面已经交过的不要再交。重写整条回复。'))
 
-EMPTY_NUDGE = ("[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，运行 python3 " + os.path.join(ROOT, "tasks.py")
-               + " quiet，回复留空。")
+EMPTY_NUDGE = (T('[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，运行 python3 ') + os.path.join(ROOT, "tasks.py")
+               + T(' quiet，回复留空。'))
 
-CUT_NOTE = ("[服务回执] 上一轮你的回复发出去以后，还有后台命令在跑；这时这个会话来了新消息，服务把它们停了，没有结果：{}。"
-            "还要结果就重跑；要跑很久的派成任务，别在聊天里等。\n\n")
+CUT_NOTE = (T('[服务回执] 上一轮你的回复发出去以后，还有后台命令在跑；这时这个会话来了新消息，服务把它们停了，没有结果：{}。还要结果就重跑；要跑很久的派成任务，别在聊天里等。\n\n'))
 
-OLDS_NOTE = ("[服务回执] 这一轮上次没跑完。上次用 tasks.py do 交的这些块没执行（3.27 起不收标记块）：\n{}\n要办的改用命令重新交"
-             "（" + TASKS_CMD + " help 看全部），再接着回下面这条。\n\n")
+OLDS_NOTE = (T('[服务回执] 这一轮上次没跑完。上次用 tasks.py do 交的这些块没执行（3.27 起不收标记块）：\n{}\n要办的改用命令重新交（') + TASKS_CMD + T(' help 看全部），再接着回下面这条。\n\n'))
 
 
 quota_queue = []   # 额度用完时人发来的消息：恢复后接着处理（盘上的 pending.json 也留着，重启不丢）
@@ -315,7 +318,7 @@ PLAN_STEPS = (1, 1.5, 2, 3, 4, 6, 8)
 plan_watched = [0]
 
 
-QUOTA_NAME = {"five_hour": "5 小时", "seven_day": "7 天"}
+QUOTA_NAME = {"five_hour": T('5 小时'), "seven_day": T('7 天')}
 
 
 quota_try = [0]
@@ -358,7 +361,7 @@ POSTED_FILE, BIND_FILE = os.path.join(ROOT, "state", "posted.json"), os.path.joi
 TALK_FILE, CC_FILE = os.path.join(ROOT, "state", "talking.json"), os.path.join(ROOT, "state", "cc.jsonl")   # 5.0：对话中；主控的抄送
 posted, bindings = load(POSTED_FILE, {}), load(BIND_FILE, {})
 if {"max_running", "memory_max"} & set(CFG.get("tasks", {})):
-    log.warning("config.json 的 tasks.max_running、memory_max 是 1.x 的配置，2.0 按资源放行，已不再生效")
+    log.warning("%s", T('config.json 的 tasks.max_running、memory_max 是 1.x 的配置，2.0 按资源放行，已不再生效'))   # 日志按实例语言写：英文实例运维看英文，/status log 给主人看的也是这份
 
 
 HEAD_RE = re.compile(r"^\s*(?:<@[^>]*>\s*)?\[(\S+) · \S+ · q(\d+)\]")
@@ -398,14 +401,14 @@ STOP_WORDS = re.compile(r"^(?:先|都|全部|全|赶紧)?(?:停|停下|停下来
 # ---------- 任务回报交给主控：后台任务的完成、提问、失败先进派活的那个会话，主控自己收尾，再对人汇报 ----------
 RELAY_ON = tasks.T.get("relay", True)
 OVERDUE = ("overdue", "overdue2")   # 跑太久，没停，等上级处置：先上级成员，没动静再升一级
-NOT_REDO = re.compile(r"^\s*原因\s*[:：]\s*(?:任务书漏|评审必修|CI没过|环境|需求变|下一步)", re.M)   # 写了这些不算没做好；没写原因的按没做好算
+NOT_REDO = re.compile(r"^\s*(?:原因|reason)\s*[:：]\s*(?:任务书漏|评审必修|CI没过|环境|需求变|下一步|spec-gap|review-required|ci-failed|environment|scope-change|next-step)", re.M | re.I)   # 写了这些不算没做好；没写原因的按没做好算
 RELAY_KINDS = ("question", "done", "failed", "lost", "blocked", "nudge") + OVERDUE
-RELAY_HEAD = {"done": "完成", "question": "有提问", "failed": "失败", "lost": "中断", "blocked": "上游没成", "nudge": "要处理", "overdue": "超时，等处置", "overdue2": "超时，等处置"}
+RELAY_HEAD = {"done": "完成", "question": T('有提问'), "failed": T('失败'), "lost": T('中断'), "blocked": T('上游没成'), "nudge": T('要处理'), "overdue": T('超时，等处置'), "overdue2": T('超时，等处置')}
 RELAY_MAX = int((CFG.get("tasks") or {}).get("relay_max") or 10)   # 防没人看着时智能体之间无限返工：每个任务最多自动多跑这么多轮，主人说句话就重新数
 relaying = set()                  # (任务号, 事件序号)：已排进会话队列，还没处理完
 
 
-CTL_MOOT = ("没有在等处置的超时",)
+CTL_MOOT = (T('没有在等处置的超时'),)
 
 
 HOLD_REF = re.compile(r"[A-Za-z0-9_.-]+#\d+")
@@ -478,7 +481,7 @@ def main():
             if p and p.poll() is None: p.terminate()
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
     loops = [] if FAKE_ON else channels.loops()   # 各渠道收事件的线程由渠道声明（app/channels/）；飞书撤回监听去掉了（#81）：lark-cli 没有撤回事件，连不上一直重试；中止一轮用 /cancel 或“算了”
-    if not loops and not FAKE_ON: sys.exit("config.json 里没有启用任何渠道")
+    if not loops and not FAKE_ON: sys.exit(T('config.json 里没有启用任何渠道'))
     if TASKS_ON:   # 4.0：第一次起来时把在跑的定时任务建成成员、有负责人的方案标成版本线；5.0：每个项目定主负责人、成员补档案字段。都在起渠道线程之前做：第一条消息进来时路由和闸门看到的就是迁移后的
         try:
             heal_err = tasks.skillhub.self_heal(tasks._me())
@@ -511,10 +514,10 @@ def main():
     miss = deps_missing()
     if miss:
         log.warning("missing deps: %s", upg.deps_text(miss))
-        owner_say(f"这台机器缺系统依赖，相关功能会失败：{upg.deps_text(miss)}")
+        owner_say(T('这台机器缺系统依赖，相关功能会失败：{0}', upg.deps_text(miss)))
     cfg_bad = config_problem_lines_or_error()
     if cfg_bad:
-        log.warning("config regex problems: %s", "；".join(cfg_bad))
+        log.warning("config regex problems: %s", T('；').join(cfg_bad))
         owner_say(tasks.tr("configproblems.startup", lines="\n".join("· " + x for x in cfg_bad)))
     try: workflow_watch(force=True)
     except Exception: log.exception("workflow watch failed")
