@@ -216,6 +216,7 @@
       "max_chars": 20
     }
   },
+  "event_recording": {"enabled": false},
   "delivery": {
     "max_hops": 3,
     "owner_max_chars": 300,

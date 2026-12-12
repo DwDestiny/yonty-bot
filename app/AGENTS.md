@@ -55,6 +55,7 @@
 | `permcaps.py` | 成员权限的中立能力词表、harness 工具映射、真机探针证据编号和旧工具名兼容翻译 |
 | `present.py` | 回执展示地基 |
 | `resources.py` | 按资源放行 |
+| `replay.py` | 渠道事件形状的脱敏录制、导出检查和离线回放入口 |
 | `retro.py` | 复盘数据 |
 | `review.py` | PR 自动评审 |
 | `rules_size.py` | 规则文件拼法和字节核对 |

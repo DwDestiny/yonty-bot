@@ -93,6 +93,7 @@ WECOM_MAX_BYTES = 20000           # 企微 Markdown 上限 20480 字节（UTF-8�
 MEDIA_DIR = os.path.join(ROOT, "inbox")   # 企微图片、文件落盘处（下载地址 5 分钟失效），3 天后删
 CHANNEL_LABEL = {"feishu": T('飞书'), "wecom": T('企微')}
 STALE_SECONDS = 10 * 60           # 重启时补投的旧消息不处理
+EVENT_RECORDING = dict({"enabled": False}, **CFG.get("event_recording", {}))
 AMB = dict({"enabled": True, "poll_seconds": 40, "quiet_seconds": 25, "max_wait_seconds": 180, "max_batch": 30,
             "cooldown_min": 10, "rotate_turns": 40, "command": "/listen"}, **CFG.get("ambient", {}))
 AMBIENT_FILE = os.path.join(ROOT, "ambient.json")   # 旁听白名单：主人在群里用命令开关，默认空
@@ -122,6 +123,19 @@ def load(path, default):
 
 def save(path, obj):
     tasks.fsio.write_json(path, obj, 1)
+
+
+_REPLAY = []
+
+def record_channel_event(source, raw):
+    """配置打开时在渠道入口录一份脱敏形状。录制失败只记异常类型，不记事件内容，也不挡住正常收发。"""
+    if not EVENT_RECORDING.get("enabled"): return None
+    try:
+        if not _REPLAY: _REPLAY.append(tasks._mod("replay"))
+        return _REPLAY[0].record_event(ROOT, tasks.fsio, source, raw)
+    except Exception as e:
+        log.warning("event shape recording failed: %s", type(e).__name__)
+        return None
 
 sessions = load(SESS_FILE, {})    # 会话 key：飞书 p2p:/grp:/amb: 开头，企微 wx:p2p:/wx:grp: 开头
 for _s in sessions.values(): _s.pop("compacting", None)   # 上次退出时排着的压缩已经丢了，标记一起清掉

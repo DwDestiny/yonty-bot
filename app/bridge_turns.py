@@ -18,7 +18,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "dispatch_event", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -1304,35 +1304,50 @@ def should_handle(ev):
 
 
 def dispatch(ev):
+    """收一条中立消息。返回入口结果词：queued/answered/member/cancelled 是处理了，skipped:<原因> 是明确不收；调用方忽略返回值时行为和原来一样。"""
     ev = dict(ev, recv_at=time.time())
     if br.FAKE_ON and ev.get("sender_type") == "user" and ev.get("channel") != "fake":
-        br.log.info("skip non-fake message in fake IM instance: %s", ev.get("message_id")); return
+        br.log.info("skip non-fake message in fake IM instance: %s", ev.get("message_id")); return "skipped:non-fake-in-fake-instance"
     if unbound := br.feishu_unbound_bot_mention(ev):
         br.log.info("group message %s mentioned unbound %s app %s; no member handles it", ev.get("message_id"), br.channels.FEISHU, unbound)
-    if not br.should_handle(ev): return
+    if not br.should_handle(ev): return "skipped:not-addressed"
     want_app = br.feishu_mentioned_app(ev)
     if want_app and want_app != (ev.get("feishu_app") or br.feishu_gateway_default_app()):
-        br.log.info("skip %s on %s: mention belongs to %s", ev.get("message_id"), ev.get("feishu_app") or "main", want_app); return   # 同一条会由被 @ 的那个应用再送一次；不让主应用抢先收又由成员应用回
+        br.log.info("skip %s on %s: mention belongs to %s", ev.get("message_id"), ev.get("feishu_app") or "main", want_app); return "skipped:mention-other-app"   # 同一条会由被 @ 的那个应用再送一次；不让主应用抢先收又由成员应用回
     mid = ev.get("message_id")
-    if not mid: return
-    if mid in br.RECALLED: return   # 撤回事件比消息先到
+    if not mid: return "skipped:missing-message-id"
+    if mid in br.RECALLED: return "skipped:recalled"   # 撤回事件比消息先到
     with br.lock:
-        if mid in br.seen: return
+        if mid in br.seen: return "skipped:duplicate"
         br.seen.append(mid); del br.seen[:-500]; br.save(br.SEEN_FILE, br.seen)
     try:
         if time.time() - int(ev.get("create_time", "0")) / 1000 > br.STALE_SECONDS:
-            br.log.info("skip stale %s", mid); return
+            br.log.info("skip stale %s", mid); return "skipped:stale"
     except ValueError: pass
     key = br.session_key(ev)
     br.log.info("recv %s from %s in %s", mid, ev.get("sender_id"), key)
     m = br.CANCEL_RE.match(br.plain(ev))
-    if m and (br.cancel_cmd(ev, m.group(1) == "/cancel") or m.group(1) == "/cancel"): return   # 在进队列之前处理：排在被它中止的那一轮后面就没用了；“算了”没命中在跑的就当普通消息（可能是在答提问）
+    if m and (br.cancel_cmd(ev, m.group(1) == "/cancel") or m.group(1) == "/cancel"): return "cancelled"   # 在进队列之前处理：排在被它中止的那一轮后面就没用了；“算了”没命中在跑的就当普通消息（可能是在答提问）
     try: r = br.route(ev)
     except Exception:
         br.log.exception("route failed"); r = None
-    if r and r[0] == "answer": return br.answer(ev, r[1])
-    if r and r[0] == "member": return br.member_turn(ev, r[1])
+    if r and r[0] == "answer":
+        br.answer(ev, r[1]); return "answered"
+    if r and r[0] == "member":
+        br.member_turn(ev, r[1]); return "member"
     br.enqueue(key, ev)
+    return "queued"
+
+
+def dispatch_event(ev):
+    """渠道线程用的一层收口：入口异常记日志并变成明确 error 结果，回放测试能把它和普通的不收分开。"""
+    try:
+        out = br.dispatch(ev)
+    except Exception as e:
+        br.log.exception("dispatch failed")
+        return {"status": "error", "reason": type(e).__name__}
+    status, _, why = (out or "queued").partition(":")
+    return {"status": "skipped" if status == "skipped" else status, "reason": why or status}
 
 
 def cancel_cmd(ev, say=True):

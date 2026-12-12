@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""渠道事件形状的脱敏录制、导出检查和离线回放入口。
+
+Input:  入口处的原始渠道事件（飞书共享网关、lark-cli、企微网关）；实例 state 下的 event-shapes.jsonl
+Output: 只含形状和假值的 JSONL；导出前的敏感形状检查；测试回放时的入口结果
+Pos:    纯形状处理模块：正文和名字换成等长占位，ID 用加盐散列换成稳定假值；不存真值、不写事件内容日志
+"""
+import copy
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+
+SCHEMA = 1
+STATE_FILE = "event-shapes.jsonl"
+KEY_FILE = "event-shapes-key.json"
+PRESERVE_VALUE_KEYS = {
+    "type", "event_type", "message_type", "msgtype", "chat_type", "chattype", "sender_type",
+    "recall_type", "action_type", "kind", "sub_type", "scene", "status",
+}
+TIME_KEYS = {"create_time", "recall_time", "update_time", "timestamp", "time"}
+ID_EXACT = {
+    "id", "app", "app_id", "open_id", "union_id", "user_id", "userid", "chatid", "msgid", "token",
+    "secret", "file_key", "image_key", "callback_token", "tenant_key",
+}
+REAL_ID = re.compile(r"\b(?:ou|oc|om|on|cli)_[0-9a-f]{12,}\b")
+EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
+URL = re.compile(r"https?://", re.I)
+CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
+COMMAND = re.compile(r"^(\s*/[A-Za-z][A-Za-z0-9_-]*)")
+TOKEN = re.compile(r"(<at\s+user_id\s*=\s*\"?([^\">\s]+)\"?\s*>)([\s\S]*?)(</at>)|(@_user_\d+|@_all|@所有人|#\d+|[A-Za-z][A-Za-z0-9_-]*#\d+)")
+FAKE_ALPHABET = "ghijklmnopqrstuvwxyz"
+
+
+def _key_name(key):
+    return str(key or "").lower()
+
+
+def is_id_key(key):
+    k = _key_name(key)
+    return k in ID_EXACT or k.endswith("_id") or k.endswith("_key") or k.endswith("_token")
+
+
+def is_time_key(key):
+    return _key_name(key) in TIME_KEYS or _key_name(key).endswith("_time")
+
+
+def _digest_text(digest, n=14):
+    x = int.from_bytes(digest, "big")
+    out = ""
+    for _ in range(n):
+        out = FAKE_ALPHABET[x % len(FAKE_ALPHABET)] + out
+        x //= len(FAKE_ALPHABET)
+    return out
+
+
+class ShapeSanitizer:
+    """一份录制数据集用的稳定假值映射。映射本身不落盘：用实例state里的随机盐做 HMAC，同一个真值总是同一个假值。"""
+
+    def __init__(self, salt=b"yonty-event-shape-fixed-test-salt"):
+        self.salt = salt if isinstance(salt, bytes) else str(salt).encode("utf-8")
+
+    def fake_id(self, value, key=""):
+        text = str(value)
+        if not text: return text
+        digest = hmac.new(self.salt, (_key_name(key) + "\0" + text).encode("utf-8"), hashlib.sha256).digest()
+        prefix = text.split("_", 1)[0] + "_" if "_" in text and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,8}", text.split("_", 1)[0]) else "id_"
+        return prefix + "fake_" + _digest_text(digest)
+
+    def placeholder(self, text):
+        """正文和名字的等长占位：空白留着，其余字符换掉；服务要认的命令词、@ 标记和编号写法留住。"""
+        text = str(text)
+        slash = COMMAND.match(text)
+        head = slash.group(1) if slash else ""
+        rest_pos = len(head)
+
+        def mask_plain(part):
+            return "".join(ch if ch.isspace() else ("文" if CJK.match(ch) else "x") for ch in part)
+
+        def replace_at(match):
+            if match.group(1):
+                inner = mask_plain(match.group(3))
+                return '<at user_id="' + self.fake_id(match.group(2), "user_id") + '">' + inner + "</at>"
+            return match.group(5)
+
+        out = head
+        pos = rest_pos
+        for m in TOKEN.finditer(text, rest_pos):
+            out += mask_plain(text[pos:m.start()])
+            out += replace_at(m)
+            pos = m.end()
+        out += mask_plain(text[pos:])
+        return out
+
+    def sanitize(self, value, key=""):
+        if isinstance(value, dict):
+            return {str(k): self.sanitize(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.sanitize(v, key) for v in value]
+        if isinstance(value, str):
+            if _key_name(key) in PRESERVE_VALUE_KEYS: return value
+            if is_time_key(key): return "0"
+            stripped = value.strip()
+            if stripped.startswith(("{", "[")):
+                try:
+                    inner = json.loads(value)
+                except ValueError:
+                    inner = None
+                else:
+                    return json.dumps(self.sanitize(inner), ensure_ascii=False, separators=(",", ":"))
+            if is_id_key(key): return self.fake_id(value, key)
+            return self.placeholder(value)
+        if isinstance(value, bool) or value is None: return value
+        if isinstance(value, (int, float)): return 0
+        return self.placeholder(str(value))
+
+
+def sanitize_event(raw, salt=None):
+    return ShapeSanitizer(salt or b"yonty-event-shape-fixed-test-salt").sanitize(raw)
+
+
+def _salt(root, fsio):
+    path = os.path.join(root, "state", KEY_FILE)
+    try:
+        data = json.loads(fsio.read(path).decode("utf-8"))
+        if isinstance(data.get("key"), str) and len(data["key"]) >= 32: return bytes.fromhex(data["key"])
+    except Exception:
+        pass
+    key = secrets.token_bytes(32)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fsio.write(path, json.dumps({"key": key.hex()}, ensure_ascii=False), 0o600)
+    return key
+
+
+def record_event(root, fsio, source, raw):
+    """把一条入口事件的形状追加进实例 state。只在配置打开时由服务调；内容已经全换成假值。"""
+    shape = ShapeSanitizer(_salt(root, fsio)).sanitize(raw)
+    row = {"schema": SCHEMA, "source": str(source), "shape": shape}
+    path = os.path.join(root, "state", STATE_FILE)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fsio.append(path, json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+    return row
+
+
+def walk_strings(value, path="$"):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from walk_strings(v, path + "." + str(k))
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from walk_strings(v, path + "[" + str(i) + "]")
+    elif isinstance(value, str):
+        yield path, value
+
+
+def sensitive_hits(value):
+    """导出前的最后一遍扫描。返回 [(路径, 种类)]；不报原值，免得扫描输出本身泄密。"""
+    hits = []
+    for path, text in walk_strings(value):
+        if REAL_ID.search(text): hits.append((path, "id"))
+        if EMAIL.search(text): hits.append((path, "email"))
+        if PHONE.search(text): hits.append((path, "phone"))
+        if URL.search(text): hits.append((path, "url"))
+    return hits
+
+
+def canonical(row):
+    return json.dumps({"source": row.get("source"), "shape": row.get("shape")}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def export_rows(inputs):
+    """读若干 state jsonl，按 source+shape 去重。返回 (行, 敏感命中, 结构错误)。"""
+    rows, bad, seen = [], [], set()
+    for name in inputs:
+        with open(name, encoding="utf-8") as f:
+            for lineno, line in enumerate(f, 1):
+                if not line.strip(): continue
+                try:
+                    row = json.loads(line)
+                    if row.get("schema") != SCHEMA or not isinstance(row.get("shape"), (dict, list)) or not row.get("source"):
+                        raise ValueError("schema/source/shape")
+                except (ValueError, TypeError) as e:
+                    bad.append(f"{name}:{lineno}: {type(e).__name__}")
+                    continue
+                hits = sensitive_hits(row.get("shape"))
+                if hits:
+                    bad.extend(f"{name}:{lineno}:{path}: {kind}" for path, kind in hits)
+                    continue
+                key = canonical(row)
+                if key not in seen:
+                    seen.add(key)
+                    rows.append({"schema": SCHEMA, "source": row["source"], "shape": row["shape"]})
+    return rows, bad
+
+
+def freshen_times(value, key=""):
+    """回放时把时间字段换成现在：静态 fixtures 不会因为变旧而被陈旧消息闸门外提前丢掉，形状和类型不变。"""
+    if isinstance(value, dict): return {k: freshen_times(v, k) for k, v in value.items()}
+    if isinstance(value, list): return [freshen_times(v, key) for v in value]
+    if is_time_key(key) and isinstance(value, (str, int, float)): return str(int(time.time() * 1000))
+    return value
+
+
+def replay_row(host, row):
+    """把一条导出形状喂回服务的真实入口。入口函数返回同一个 outcome 形状，测试只看状态和原因，不碰真网络。"""
+    raw = freshen_times(copy.deepcopy(row.get("shape")))
+    source = row.get("source")
+    if source == "feishu-gateway": return host.feishu_gateway_receive(raw)
+    if source == "feishu-lark-message": return host.feishu_lark_message_event(raw)
+    if source == "feishu-lark-card": return host.feishu_lark_kind_event(raw, "card")
+    if source == "feishu-lark-menu": return host.feishu_lark_kind_event(raw, "menu")
+    if source == "feishu-lark-task": return host.feishu_lark_kind_event(raw, "task")
+    if source == "wecom": return host.wecom_message_event(raw)
+    return {"status": "skipped", "reason": "unknown-source:" + str(source)}

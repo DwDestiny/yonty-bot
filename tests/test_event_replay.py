@@ -102,7 +102,7 @@ class ExportTest(unittest.TestCase):
 
     def test_export_dedupes_by_shape(self):
         shape = {'message_id': 'om_fake_a', 'content': 'xx', 'message_type': 'text'}
-        rows = [{'source': 'feishu-lark-message', 'shape': shape}, {'source': 'feishu-lark-message', 'shape': dict(shape)}]
+        rows = [{'schema': 1, 'source': 'feishu-lark-message', 'shape': shape}, {'schema': 1, 'source': 'feishu-lark-message', 'shape': dict(shape)}]
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / 'out.jsonl'
             r = self.run_export(rows, out)
@@ -110,7 +110,7 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(1, len(out.read_text(encoding='utf-8').splitlines()))
 
     def test_export_rejects_realistic_secret_shapes_without_writing(self):
-        rows = [{'source': 'feishu-lark-message', 'shape': {'message_id': 'ou_0123456789abcdef', 'x': 'a@example.com'}}]
+        rows = [{'schema': 1, 'source': 'feishu-lark-message', 'shape': {'message_id': 'ou_0123456789abcdef', 'x': 'a@example.com'}}]
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / 'out.jsonl'
             r = self.run_export(rows, out)
@@ -128,8 +128,6 @@ class FixtureReplayTest(unittest.TestCase):
             cfg['owner_open_id'] = 'ou_owner_fake'
             cfg['bot_open_id'] = 'ou_bot_fake'
         inst = Inst(self, cfg_patch=ids, lead=False)
-        enqueued = []
-        inst.b.enqueue = lambda key, ev: enqueued.append((key, dict(ev)))
         replay = load_app('replay')
         outcomes = []
         for row in rows:
@@ -139,10 +137,16 @@ class FixtureReplayTest(unittest.TestCase):
                 self.assertIsInstance(outcome, dict)
                 self.assertNotEqual(outcome.get('status'), 'error', outcome)
                 self.assertTrue(outcome.get('reason'), outcome)
-                if outcome.get('status') == 'queued':
-                    self.assertTrue(enqueued, outcome)
-        self.assertTrue(any(x[1].get('status') == 'queued' for x in outcomes), outcomes)
+        inst.drain()
+        queued = [x for x in outcomes if x[1].get('status') == 'queued']
+        self.assertTrue(queued, outcomes)
         self.assertTrue(any(x[1].get('status') == 'skipped' for x in outcomes), outcomes)
+        self.assertEqual(len(queued), len(inst.streams), (outcomes, inst.streams))
+        log_path = inst.inst / 'logs' / 'bridge.log'
+        log_text = log_path.read_text(encoding='utf-8') if log_path.exists() else ''
+        self.assertNotIn('worker error', log_text)
+        self.assertNotIn('Traceback', log_text)
+        self.assertTrue(inst.sent, '收下的事件要有回复或服务直接答的话')
 
 
 if __name__ == '__main__':
