@@ -1107,6 +1107,13 @@ def with_retry(ev, key, result, redo, follow=True):
     """[方案]、[转交]、[派活] 没办成时，回复先不发：把回执交回同一个会话重写，最多两次。人看到的“已派、已转”都是真办成的。
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
     ev, notes = dict(ev, handed=set(), handed_need=set(), made=0, ctl_done={}, ctl_try=-1), []
+    sticky = []   # 这一轮里主人必须看到的失败（跨轮累计）：主控重写改口、把没成的命令整个丢掉，失败和原因照样附在给主人的话后面
+    def sticky_add(xs):
+        for x in xs:
+            if str(x) not in [str(y) for y in sticky]: sticky.append(x)
+    def sticky_text(exclude=()):
+        excl = [str(x) for x in exclude]
+        return "\n".join(tasks.tr("bridge.err_note", why=str(x)) for x in sticky if str(x) not in excl)
     for i in range(3):
         errs = []
         result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
@@ -1117,14 +1124,18 @@ def with_retry(ev, key, result, redo, follow=True):
         errs.extend(claim)
         pend = br.unassigned_lines(ev, key) if follow and not errs else []   # 转交没写 --need 被拒、这句还没归属（约定 2.8 硬的第 2 条）：退回重写
         errs.extend(pend)
-        if not errs: break
+        if not errs:
+            if sticky: result = ((result or "").strip() + "\n\n" + sticky_text()).strip()   # 重写改口也丢不掉：没成的照实带给主人
+            break
         fatal = list(dict.fromkeys(x for x in errs if getattr(x, "fatal", False)))
         if fatal:   # 实例状态写坏一类：主控改写救不了，不退回重写（退回了，主控改口只说一句话，上一轮的原因就跟着丢了）；原因当场拼进给主人的回复
-            result = ((result or "").strip() + "\n\n" + "\n".join(tasks.tr("bridge.fatal_note", why=str(x)) for x in fatal)).strip()
+            extra = sticky_text(exclude=fatal)
+            result = ((result or "").strip() + "\n\n" + "\n".join([tasks.tr("bridge.fatal_note", why=str(x)) for x in fatal] + ([extra] if extra else []))).strip()
             break
         tasks.decide(T('回执退回'), session=key, why=T('；').join(str(x) for x in errs)[:300])
         shown_errs = [x for x in errs if x not in pend and x not in claim and x not in push and not getattr(x, "internal", False)]   # 内部回执绝不拼进主人的回复：待归属的两次还不定由服务按新根办；写给主控的拒收、用法、候选（--need、--title）只进重写提示，主人只收主控最后说的话
         if claim: shown_errs.append(tasks.tr("tree.claim.owner_note"))   # 改了两次还说已经交了：回复照发，末尾照实告诉主人没交成
+        sticky_add(shown_errs)
         done = notes + [T('转交 {0}', p) for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())
         again = None
         if i < 2:
@@ -1133,7 +1144,7 @@ def with_retry(ev, key, result, redo, follow=True):
                               + T('\n没列在没成里的命令已经按写下的顺序执行过，不要再交；没成的改好后用命令重新交，再重写整条回复。没法办就照实说没办成。'))
             except Exception: br.log.exception("receipt redo failed")
         if again is None:
-            result = (result + "\n\n" + "\n".join(f"（{x}。）" for x in shown_errs)).strip() if shown_errs else result; break
+            result = (result + "\n\n" + sticky_text()).strip() if sticky else result; break   # 写死全角标点改走 i18n：英文实例是半角带空格
         result = again
     miss = br.NEED_MISSING.pop(key, None)
     fallback = i == 2 and redo is not None and bool(miss and len(miss) > 2 and miss[2] >= 2)   # 三次都没办成，而且这句被拒过两次（只拒一次、后面改口不交了的不算）

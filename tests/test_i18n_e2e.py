@@ -914,6 +914,30 @@ class KeyScenarioTest(Inst2):
         self.assert_no_fw(rows, allow=(str(self.e.base), self.OWNER_NAME, '负责人'), what='/tasks 排队行')
 
 
+    def test_handoff_failure_reaches_owner_despite_rewrite(self):
+        """主控转交到不存在的项目被退回重写，重写改口只回一句"收到"：主人收到的照样带失败和原因（验收 tclose 第 1 条）。"""
+        line = self.b.team.rec_line({'op': 'handoff', 'project': 'no-such-project', 'to': '', 'text': '', 'title': ''})
+        ev = {'idem': 'omh1', 'message_id': 'omh1', 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
+        calls = []
+        ack = 'Got it.' if self.LANG == 'en' else '收到。'
+        out = self.b.with_retry(ev, 'k2', line, lambda prompt: calls.append(prompt) or ack)
+        self.assertTrue(calls, '第一次没办成要退回重写')
+        plain = str(out)
+        if self.LANG == 'en':
+            self.assertIn('failed', plain, '英文实例主人要看到失败：' + plain)
+        else:
+            self.assertIn('没成', plain, '主人要看到失败：' + plain)
+        self.assertIn('no-such-project', plain, '原因里要点名对象：' + plain)
+
+    def test_owner_failure_reason_has_no_tasks_py_command(self):
+        """给主人看的失败原因不写 tasks.py 绝对路径命令行（那是写给主控的）：只说原因和主人能做什么（验收 tclose 第 4 条）。"""
+        line = self.b.team.rec_line({'op': 'handoff', 'project': 'no-such-project', 'to': '', 'text': '', 'title': ''})
+        ev = {'idem': 'omh2', 'message_id': 'omh2', 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
+        ack = 'Got it.' if self.LANG == 'en' else '收到。'
+        out = str(self.b.with_retry(ev, 'k3', line, lambda prompt: ack))
+        self.assertNotIn('tasks.py', out, '主人看到的话里有命令行：' + out)
+
+
 class ZhKeyScenarioTest(KeyScenarioTest):
     LANG = 'zh'
     OWNER_NAME = '小王'
