@@ -14,6 +14,7 @@
 | `bridge_keep.py` | 主控私聊的常驻进程：一个会话的进程（起、写一轮、读到 result、关、能不能接着用）和全实例的池子 |
 | `bridge_marks.py` | 命令记录和身份套接字 |
 | `bridge_commands.py` | 人发的命令和派活 |
+| `slash_registry.py` | 斜杠命令唯一登记表 |
 | `bridge_watch.py` | 后台定时看的事 |
 | `bridge_routing.py` | 路由和成员直达 |
 | `bridge_relay.py` | 任务回报交上级 |

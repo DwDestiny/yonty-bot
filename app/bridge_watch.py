@@ -649,7 +649,9 @@ def quota_tick(now):
 
 def quota_command(ev, text):
     """/quota 和暂停时主人的回答：服务自己办，不花额度。不是就返回 None。"""
-    m, p = re.match(r"^/quota(?:\s+(.+))?$", text, re.S), tasks.quota_paused()
+    sreg = tasks._mod("slash_registry")
+    quota_tok = sreg.token(sreg.COMMAND_REGISTRY["quota"], tasks.present.approval_cmd)
+    m, p = re.match(r"^" + re.escape(quota_tok) + r"(?:\s+(.+))?$", text, re.S), tasks.quota_paused()
     arg = (m.group(1) or "").strip() if m else None
     if not m:
         if not p or not br.is_owner(ev) or ev.get("chat_type") != "p2p": return None
