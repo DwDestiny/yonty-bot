@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_accept_flow import Inst, OWNER, BOT  # noqa: E402
+from test_accept_flow import Inst  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'app'
