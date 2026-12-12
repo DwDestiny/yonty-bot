@@ -2846,7 +2846,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         names = lambda fs: T('、').join(os.path.basename(f) for f in fs)
         lines = ([tk.tr("files.task_line", dir=tk.tr("files.dir"), names=names(keep))] if keep else [])   # 附件在工作树的哪里
         lines += [tk.tr("files.private_withheld", names=names(held))] if held else []                    # 哪个没带
-        lines += [T('（{0}）', note).strip() for note in ev.get("file_notes") or []]   # 哪个没取到：都是服务写的、自带括号的说明行，跟着这一条走，不往原话里拼
+        lines += [T('（{0}）', note) for note in ev.get("file_notes") or []]   # 哪个没取到：都是服务写的、自带括号的说明行，跟着这一条走，不往原话里拼
         return keep, text, lines   # 原话逐字送达是主线的约定：附件没取到、下载失败只多一条说明，不改发话人的字，也不影响这句话送到谁
     if idem:
         for x in tk.all_tasks():

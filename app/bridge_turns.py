@@ -110,7 +110,7 @@ def build_prompt(ev, name, ctx=(), quoted=None):
     parts = [T('[{0}消息]\n发送人：{1}（{2} {3}）\n是{4}本人：{5}\n会话：{6}，chat_id {7}\n消息 ID：{8}；类型：{9}\n', ch.label, name, ch.id_kind, ev.get('sender_id'), br.OWNER_NAME, br.tasks.plabel("yesno", "yes" if br.is_owner(ev) else "no", br.tasks.LANG), chat, ev.get('chat_id'), ev.get('message_id'), ev.get('message_type'))]
     if ev.get("files"):
         parts.append(T('附件已存到本机：') + T('、').join(ev["files"]) + T('（图片可直接用 Read 看）\n'))
-    if ev.get("file_notes"): parts.append(T("（{0}）", T('；').join(ev["file_notes"])).strip() + "\n")
+    if ev.get("file_notes"): parts.append(T("（{0}）", T('；').join(ev["file_notes"])) + "\n")
     others = [m for m in ev.get("mentions") or [] if (m or {}).get("id") != br.BOT_OPEN_ID]
     if others:
         parts.append(T('这条消息 @ 了：') + T('、').join(f"{m.get('name')}({m.get('id')})" for m in others) + "\n")
