@@ -59,7 +59,7 @@
 - `/help` 的回执里有「派活」「看进度」「管成员」「定时和外部事件」「权限」「智能体和模型」「系统」七个组名，有 `/projects init <仓库路径> [成员名]`、`/tasks`、`/schedules` 这些例子；每行不超过 48 个字符（`python3 -c "import json;print(all(len(l)<=48 for m in json.load(open('_tmp/verify/evidence/help.json'))['messages'] if m.get('text') for l in m['text'].splitlines()))"` 是 True）。`/talk 成员名`、`/back` 在首屏看不到，发 `/help 管成员` 才有
 - `/model` 的回执第一行以「主控：」开头（没固定模型时是「主控：Claude Code · 模型和思考档未固定，由 Claude Code 当场决定」），后面有换法（`/model 主控 opus xhigh`）
 - `/status` 的回执里有「服务正常。」；没有待办时写「没有要你处理的事。」
-- `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务；`/team` 服务直接答（`model_calls_added` 是 0），初始实例里有主负责人「负责人」名下的事
+- `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务；`/team` 服务直接答（`model_calls_added` 是 0）；初始实例还没有长期工作，回“还没有…可显示”的空状态，任务跑完后列出正在做事的成员（含临时成员）
 - 这六条也都是服务直接答（`model_calls_added` 是 0）：`/todo` 没有待办时回「没有要你处理的事。」；`/perms` 回「没有等你定的权限请求。」；`/why proj#1` 没有决策记录时回「proj#1 还没有决策记录（放行、改投、去重、排队都会记）。」；`/allow p1` 没有这条请求时回「没有 p1 这条请求。」（不是报错出去给模型）；`/stop proj` 回「proj 停了。」、`/resume proj` 回「proj 复工了。」；不带项目名的 `/stop`、`/resume` 逐个项目停和复工；`/stop 全部`、`/resume 全部` 回执同样
 
 ### 判断后端缺 Claude Code 时的 `/status`
