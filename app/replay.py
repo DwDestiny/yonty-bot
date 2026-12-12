@@ -114,7 +114,7 @@ class ShapeSanitizer:
                     inner = None
                 else:
                     return json.dumps(self.sanitize(inner), ensure_ascii=False, separators=(",", ":"))
-            if is_id_key(key) or re.fullmatch(r"(?:ou|oc|om|on|omt|cli|evt)_[A-Za-z0-9_-]{4,}", value):
+            if is_id_key(key) or re.fullmatch(r"(?:ou|oc|om|on|omt|cli|evt)_[A-Za-z0-9_-]{4,}", value, re.I):
                 return self.fake_id(value, key)
             return self.placeholder(value)
         if isinstance(value, bool) or value is None: return value
