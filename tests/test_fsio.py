@@ -4,7 +4,7 @@ Input:  app/ 下被测模块（按文件路径加载）；全是假数据，不�
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。write 是实例状态原子写的唯一入口，tests/test_state_atomic_ratchet.py 只看写法，这里的几条钉住它实际做对了什么
 """
-import errno, importlib.util, json, os, stat, sys, tempfile, unittest
+import errno, importlib.util, json, multiprocessing, os, stat, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -379,6 +379,17 @@ class PatchJsonTest(unittest.TestCase):
         self.assertEqual(json.loads(self.p.read_text(encoding='utf-8')), {})
 
 
+def _swap_root_holder_once(holder, outside, go, done):
+    """竞争探针：另一个进程等核对完成后，把 holder 真目录挪走并换成指向 outside 的软链。"""
+    go.wait(5)
+    try:
+        os.rename(str(holder) + '-real-fixture', str(holder)) if os.path.exists(str(holder) + '-real-fixture') else None
+        os.rename(holder, str(holder) + '-real')
+        os.symlink(outside, holder)
+    finally:
+        done.set()
+
+
 class RemoveUnderTest(unittest.TestCase):
     """remove_under：核对完到删除之间，上级目录被换成软链接也不许跟出去删。"""
 
@@ -456,6 +467,34 @@ class RemoveUnderTest(unittest.TestCase):
         with mock.patch.object(F, '_delete_checked', side_effect=swap_after_check):
             self.assertFalse(F.rmdir_under(str(root / 'target'), str(root), '测试目录根换链'))
         self.assertEqual(victim.read_text(encoding='utf-8'), 'outside', 'rmdir_under 跟了根上级的换链，根外目录被删了')
+
+
+    def test_other_process_swapping_root_ancestor_after_check_cannot_delete_outside(self):
+        """另一个进程真换链：核对完成的瞬间把 root 的上级换成软链；删除仍不许跟到根外。"""
+        holder, root, outside = self._root_ancestor_swap()
+        victim = outside / 'root' / 'target' / 'victim.txt'; victim.write_text('outside', encoding='utf-8')
+        target = root / 'target' / 'victim.txt'; target.write_text('inside', encoding='utf-8')
+        ctx = multiprocessing.get_context('fork')
+        go, done = ctx.Event(), ctx.Event()
+        proc = ctx.Process(target=_swap_root_holder_once, args=(str(holder), str(outside), go, done))
+        proc.start()
+        real_check = F._delete_checked
+
+        def swap_after_check(*args, **kw):
+            out = real_check(*args, **kw)
+            if out:
+                go.set()
+                if not done.wait(3): raise RuntimeError('换链探针没动')
+            return out
+
+        try:
+            with mock.patch.object(F, '_delete_checked', side_effect=swap_after_check):
+                self.assertFalse(F.remove_under(str(target), str(root), '另一个进程换链'))
+        finally:
+            go.set(); proc.join(3)
+            if proc.is_alive(): proc.terminate(); proc.join(2)
+        self.assertEqual(proc.exitcode, 0, '换链探针进程自己出错')
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'outside', '另一个进程换根上级时删到了根外')
 
 
 if __name__ == '__main__': unittest.main()
