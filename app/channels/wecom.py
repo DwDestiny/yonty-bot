@@ -57,7 +57,7 @@ class WecomChannel(Channel):
 
     def session_key(self, msg):
         kind = "p2p" if msg.get("chat_type") == "p2p" else "grp"
-        return "wx:" + kind + ":" + msg.get("chat_id", "")
+        return "wx:" + kind + ":" + (msg.get("chat_id") or "")
 
     def owner_session_chat(self):
         return self.owner_id   # 企微私聊的聊天 ID 就是 userid

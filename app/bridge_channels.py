@@ -583,8 +583,8 @@ def feishu_gateway_event(raw):
     if typ == "im.message.receive_v1":
         m, sender = data.get("message") or {}, data.get("sender") or {}
         sid = (sender.get("sender_id") or {}).get("open_id") or sender.get("id") or ""
-        ev = {"channel": br.channels.FEISHU, "feishu_app": app, "message_id": m.get("message_id"), "chat_id": m.get("chat_id"),
-              "chat_type": m.get("chat_type"), "sender_id": sid, "sender_type": sender.get("sender_type") or "user",
+        ev = {"channel": br.channels.FEISHU, "feishu_app": app, "message_id": m.get("message_id") or "", "chat_id": m.get("chat_id") or "",
+              "chat_type": m.get("chat_type") or "", "sender_id": sid, "sender_type": sender.get("sender_type") or "user",
               "content": _content_text(m.get("content")), "message_type": m.get("message_type") or m.get("msg_type"),
               "create_time": str(m.get("create_time") or ""), "thread_id": m.get("thread_id"), "root_id": m.get("root_id"),
               "reply_to": m.get("parent_id") or m.get("reply_to"), "parent_id": m.get("parent_id")}

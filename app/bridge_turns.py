@@ -876,7 +876,7 @@ def handle(ev):
             if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
             br.log.exception("handle failed")
             result = br.internal_error(ev, "controller")
-        if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + ev.get("chat_id", ""))   # 聊天一轮结束就还设备
+        if ev.get("chat_type") == "p2p": devices.release_holder("chat:" + (ev.get("chat_id") or ""))   # 聊天一轮结束就还设备
         cancelled = cancelled or br.turn_cancelled()   # 回复拼好了才撤回：也不发，里面交给服务的命令随回复一起不办
         if cancelled: return br.turn_cancelled_end(ev, rid, T('中止'))
         if stuck:
