@@ -31,9 +31,9 @@ def doc_stem(topic, lang):
     if lang == "en" and topic in DOC_TOPIC_EN.values(): return next(k for k, v in DOC_TOPIC_EN.items() if v == topic)
     return topic
 TEXT = {
+    "grant.view_user": {"zh": "用户", "en": "User"},
     "ctrl.command_timeout": {"zh": "这条聊天轮里有命令跑了超过 {minutes} 分钟还没结束，服务已停掉这一轮。要跑这么久的活请让我转交后台任务。", "en": "The command ran for more than {minutes} minute(s) in this chat turn without finishing, so the service stopped the turn. For work that takes this long, hand it off to a background task."},
     "board.progress_correction": {"zh": "更正：{refs} 不在当前看板上，不能按“在做”说。", "en": "Correction: {refs} is not on the current board, so it cannot be reported as in progress."},
-    "grant.view_user": {"zh": "用户", "en": "User"},
     "grant.view_assistant": {"zh": "助手", "en": "Assistant"},
     "grant.usage": {"zh": "这段时间里可以分页读。先列清单：{cmd} grant --do read --id {id}；读一页加 --file 路径 --offset 行号 --limit 行数，也可加 --grep 正则、--since 时间、--view 对话。", "en": "During this period you can read by pages. List first: {cmd} grant --do read --id {id}; read a page with --file PATH --offset LINE --limit LINES, optionally with --grep REGEX, --since TIME, or --view conversation."},
     "grant.first_list": {"zh": "批准的路径（大文件不直接塞进这里，照上面的命令翻页读）：", "en": "Approved paths (large content is not embedded here; page through it with the command above):"},
