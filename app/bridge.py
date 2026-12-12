@@ -128,13 +128,12 @@ def save(path, obj):
 _REPLAY = []
 
 def record_channel_event(source, raw):
-    """配置打开时在渠道入口录一份脱敏形状。录制失败只记异常类型，不记事件内容，也不挡住正常收发。"""
+    """配置打开时在渠道入口录一份脱敏形状。录制不写日志：失败也不挡住正常收发，免得事件内容有机会进日志。"""
     if not EVENT_RECORDING.get("enabled"): return None
     try:
         if not _REPLAY: _REPLAY.append(tasks._mod("replay"))
         return _REPLAY[0].record_event(ROOT, tasks.fsio, source, raw)
-    except Exception as e:
-        log.warning("event shape recording failed: %s", type(e).__name__)
+    except Exception:
         return None
 
 sessions = load(SESS_FILE, {})    # 会话 key：飞书 p2p:/grp:/amb: 开头，企微 wx:p2p:/wx:grp: 开头

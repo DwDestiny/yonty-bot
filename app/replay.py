@@ -18,7 +18,7 @@ SCHEMA = 1
 STATE_FILE = "event-shapes.jsonl"
 KEY_FILE = "event-shapes-key.json"
 PRESERVE_VALUE_KEYS = {
-    "type", "event_type", "message_type", "msgtype", "chat_type", "chattype", "sender_type",
+    "type", "event_type", "message_type", "msg_type", "msgtype", "chat_type", "chattype", "sender_type",
     "recall_type", "action_type", "kind", "sub_type", "scene", "status",
 }
 TIME_KEYS = {"create_time", "recall_time", "update_time", "timestamp", "time"}
