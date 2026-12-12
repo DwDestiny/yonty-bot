@@ -100,10 +100,13 @@ def _cover(p): return ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/de
 
 
 def _box_base(bw, hidden):
-    """白名单沙箱的空底（MR6 审查后裁定 1）：不再整机只读。系统侧只放 /usr、/bin、/lib* 这组运行库和程序目录，
-    以及 runtime_public 里点名的公共系统文件；/proc 不挂，/etc/passwd、/proc/version 这类整机信息在箱里不存在。
+    """白名单沙箱的空底（MR6 审查后裁定 1，后按真机修正）：不再整机只读。系统侧只放 /usr、/bin、/lib* 这组运行库和程序目录，
+    以及 runtime_public 里点名的公共系统文件。/proc 挂一个新的：Node 系程序靠 /proc/self 找工作目录和自身路径，不挂会起不来；
+    配合 --unshare-pid，箱里的 proc 只看得到自己的进程，不放回宿主 /proc。/proc/version、/proc/cpuinfo 这两个整机指纹用 /dev/null 盖掉
+    （新 proc 是 nodev，读成 Permission denied）；别的 /proc 条目是进程本身要用的运行面，不按整机信息再逐个盖。/etc/passwd 仍不存在。
     家目录、/tmp、/run/user 先盖成空目录，后面只按白名单放回该看的具体路径。"""
-    a = [bw, "--dev", "/dev", "--die-with-parent", "--new-session", "--unshare-pid"]
+    a = [bw, "--dev", "/dev", "--die-with-parent", "--new-session", "--unshare-pid", "--proc", "/proc",
+         "--ro-bind", "/dev/null", "/proc/version", "--ro-bind", "/dev/null", "/proc/cpuinfo"]
     if os.path.isdir("/usr"): a += ["--ro-bind", "/usr", "/usr"]
     for d in ("/bin", "/sbin", "/lib", "/lib64", "/lib32"):
         if os.path.islink(d): a += ["--symlink", os.readlink(d), d]
