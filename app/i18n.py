@@ -1988,6 +1988,9 @@ PROTOCOL_ALIASES = {
         "yes": {"zh": ["是"], "en": ["yes", "y"], "legacy": []},
         "no": {"zh": ["否"], "en": ["no", "n"], "legacy": []},
     },
+    "chat_cancel": {
+        "cancel_turn": {"zh": ["算了"], "en": [], "legacy": []},
+    },
     "docs_topic": {
         "overview": {"zh": ["总览"], "en": ["overview"], "legacy": []},
         "charter": {"zh": ["准则"], "en": ["charter"], "legacy": []},
