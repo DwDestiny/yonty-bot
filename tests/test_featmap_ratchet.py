@@ -413,5 +413,128 @@ class FeatureMapRatchet(unittest.TestCase):
         self.assertEqual([], stale_slash, '斜杠登记表的 feature 里有已不存在命令的死登记：' + ', '.join(stale_slash))
 
 
+# ---------- 功能层对账：配置键、CHANGELOG 未发布段、ctl 子命令 ----------
+
+def features_full_text():
+    """功能地图全文（所有文件所有节，不只子功能）：关键词对账在全文里找，覆盖行仍只看子功能。"""
+    return '\n'.join(p.read_text(encoding='utf-8') for p in sorted(FEATURES.glob('*.md')))
+
+
+def ctl_subcommands():
+    """ctl 的子命令面：argparse 登记表是唯一来源，测试不抄一份。"""
+    src = (ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'ctl').read_text(encoding='utf-8')
+    return sorted(set(re.findall(r"add_parser\('([a-z][a-z0-9-]*)'", src)))
+
+
+def config_doc_keys():
+    """docs/config.md 表格第一列里用户能改的配置键（一节一个键；一行多键都收）。"""
+    keys = []
+    for line in (ROOT / 'docs' / 'config.md').read_text(encoding='utf-8').splitlines():
+        if not line.startswith('|'): continue
+        cells = line.split('|')
+        if len(cells) < 3: continue
+        keys += re.findall(r'`([^`]+)`', cells[1])
+    return sorted(set(k for k in keys if re.fullmatch(r'[A-Za-z0-9_.*-]+', k) and k not in ('键',)))
+
+
+def changelog_unreleased_entries():
+    """CHANGELOG [未发布] 段的条目（- 开头的行）。"""
+    text = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+    m = re.search(r'## \[未发布\].*?\n(.*?)\n## \[', text, re.S)
+    if not m: return []
+    return [l.strip()[2:].strip() for l in m.group(1).splitlines() if l.strip().startswith('- ')]
+
+
+# 配置键例外：用户能改但不该进主人功能地图的键，每条写清为什么，条数只许减。新键默认要进地图，不该进才登记。
+CONFIG_KEY_EXEMPT = {
+    # 旁听整块还没写进功能地图（features/README.md「还没写进地图」已列旁听），键随功能进图时撤掉对应行
+    'ambient.command': '旁听未进地图（features/README.md 已列）', 'ambient.cooldown_min': '旁听未进地图（features/README.md 已列）',
+    'ambient.enabled': '旁听未进地图（features/README.md 已列）', 'ambient.max_batch': '旁听未进地图（features/README.md 已列）',
+    'ambient.poll_seconds': '旁听未进地图（features/README.md 已列）', 'ambient.quiet_seconds': '旁听未进地图（features/README.md 已列）',
+    'ambient.rotate_turns': '旁听未进地图（features/README.md 已列）',
+    # 渠道接入与卡片渲染整块还没写进功能地图：企微通道 README 已列；飞书渠道接入属安装部署面（docs/setup.md 管）
+    'channels.feishu.apps': '渠道接入与卡片渲染整块未进地图', 'channels.feishu.cards': '渠道接入与卡片渲染整块未进地图',
+    'channels.feishu.enabled': '渠道接入与卡片渲染整块未进地图', 'channels.feishu.gateway_fallback': '渠道接入与卡片渲染整块未进地图',
+    'channels.feishu.stream_reply': '渠道接入与卡片渲染整块未进地图', 'channels.feishu.transport': '渠道接入与卡片渲染整块未进地图',
+    'channels.wecom.credentials': '企微通道未进地图（features/README.md 已列）', 'channels.wecom.enabled': '企微通道未进地图（features/README.md 已列）',
+    'channels.wecom.owner_userid': '企微通道未进地图（features/README.md 已列）',
+    # 设备租约、飞书任务同步、云端执行、PR 自动评审、复盘：features/README.md「还没写进地图」已列的整块，键随功能进图
+    'devices': '设备租约未进地图（features/README.md 已列）', 'gpu': 'gpu 调度随设备租约整块未进地图（features/README.md 已列）',
+    'feishu_tasks.board.retro': '飞书任务同步未进地图（features/README.md 已列）', 'feishu_tasks.enabled': '飞书任务同步未进地图（features/README.md 已列）',
+    'tasks.cloud.environment_id': '云端执行未进地图（features/README.md 已列）', 'tasks.cloud.models': '云端执行未进地图（features/README.md 已列）',
+    'tasks.cloud.timeout_min': '云端执行未进地图（features/README.md 已列）',
+    'tasks.review.skip_bots': 'PR 自动评审未进地图（features/README.md 已列）', 'tasks.review.skip_drafts': 'PR 自动评审未进地图（features/README.md 已列）',
+    'retro.causes': '复盘未进地图（features/README.md 已列）',
+}
+CONFIG_KEY_EXEMPT_BASELINE = len(CONFIG_KEY_EXEMPT)   # 只许减
+
+# CHANGELOG 条目的关键词锚：条目本身没有反引号锚（命令、配置键）时，按条目开头登记一个地图里必须找得到的关键词。
+# 锚必须在功能地图全文里真的出现，所以这不是自证：地图没写这个功能，锚就跟着红。
+CHANGELOG_ANCHORS = {
+    '成员交回时工作树里还有没提交的改动': '服务代交',
+    '派活建需求根后建活中途失败': '空需求根',
+    '主控回复里的 @所有人、Markdown 表格和小标题在投递时改成纯文字': '纯文字投递',
+    '主控把当前看板没有的任务说成': '看板更正',
+    '成员交回写“测试/验证通过”': '未经服务复跑',
+}
+
+# CHANGELOG 条目例外：确实不改用户可见行为、又不便在条目里写明（极少见），登记理由，条数只许减。
+CHANGELOG_EXEMPT = {}
+CHANGELOG_EXEMPT_BASELINE = 0   # 只许减
+
+# ctl 子命令例外：不该写进 SKILL.md 的子命令（暂无）；登记理由，条数只许减。
+CTL_EXEMPT = {}
+CTL_EXEMPT_BASELINE = 0   # 只许减
+
+
+class FeatureLayerRatchet(unittest.TestCase):
+    def test_config_keys_in_feature_map_or_exempt(self):
+        """docs/config.md 里用户能改的配置键：要么出现在功能地图（全文），要么登记例外写明为什么。"""
+        body = features_full_text()
+        missing, stale = [], sorted(set(CONFIG_KEY_EXEMPT) - set(config_doc_keys()))
+        for key in config_doc_keys():
+            if key in body or key in CONFIG_KEY_EXEMPT: continue
+            missing.append(f'{key}：写进 .agents/skills/verify-yonty-bot/features/ 某份功能文件，或在该键不该进地图时登记进 tests/test_featmap_ratchet.py 的 CONFIG_KEY_EXEMPT 并写清为什么')
+        self.assertEqual([], missing, 'config.json 用户配置键缺地图或例外登记：\n' + '\n'.join(missing))
+        self.assertEqual([], stale, 'CONFIG_KEY_EXEMPT 里有 docs/config.md 已经没有的死登记：' + ', '.join(stale))
+        self.assertLessEqual(len(CONFIG_KEY_EXEMPT), CONFIG_KEY_EXEMPT_BASELINE, '配置键例外只许减：变多说明在靠豁免绕开补地图')
+
+    def test_changelog_unreleased_entries_traceable(self):
+        """CHANGELOG [未发布] 每一条：反引号锚或登记锚至少一个能在功能地图全文找到；不改用户可见行为的条目写明这句话或登记例外。"""
+        body = features_full_text()
+        missing = []
+        for entry in changelog_unreleased_entries():
+            if '不改用户可见行为' in entry: continue
+            toks = [t for t in re.findall(r'`([^`]+)`', entry) if len(t) >= 2]
+            hit = any(t in body for t in toks)
+            if not hit:
+                for prefix, anchor in CHANGELOG_ANCHORS.items():
+                    if entry.startswith(prefix) and anchor in body: hit = True; break
+            if not hit and entry in CHANGELOG_EXEMPT: continue
+            if not hit:
+                missing.append(f'{entry[:60]}：把这项功能的条目（带反引号命令或配置键）写进 features/ 对应文件；条目没有反引号锚时在 CHANGELOG_ANCHORS 按开头登记地图里有的关键词；确不改用户可见行为的在条目里写明或登记 CHANGELOG_EXEMPT')
+        self.assertEqual([], missing, 'CHANGELOG 未发布段有找不到功能地图出处的条目：\n' + '\n'.join(missing))
+        live = changelog_unreleased_entries()
+        stale = sorted(k for k in CHANGELOG_EXEMPT if k not in live)
+        self.assertEqual([], stale, 'CHANGELOG_EXEMPT 里有未发布段已经没有的死登记')
+        self.assertLessEqual(len(CHANGELOG_EXEMPT), CHANGELOG_EXEMPT_BASELINE, 'CHANGELOG 例外只许减')
+        stale_a = sorted(k for k in CHANGELOG_ANCHORS if not any(e.startswith(k) for e in live))
+        self.assertEqual([], stale_a, 'CHANGELOG_ANCHORS 里有对不上未发布段条目的死登记：' + ', '.join(stale_a))
+
+    def test_ctl_subcommands_documented(self):
+        """ctl 的每个子命令都要在 SKILL.md 里写得能照抄（ctl <子命令> 字样）；例外登记理由、只许减。"""
+        doc = (ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'SKILL.md').read_text(encoding='utf-8')
+        missing = []
+        for sub in ctl_subcommands():
+            if sub in CTL_EXEMPT: continue
+            if not re.search(r'ctl\s+' + re.escape(sub) + r'\b', doc):
+                missing.append(f'ctl {sub}：在 .agents/skills/verify-yonty-bot/SKILL.md 补可照抄的用法（参数、回执里看什么）')
+        self.assertEqual([], missing, 'ctl 子命令缺 SKILL.md 文档：\n' + '\n'.join(missing))
+        stale = sorted(set(CTL_EXEMPT) - set(ctl_subcommands()))
+        self.assertEqual([], stale, 'CTL_EXEMPT 里有 ctl 已经没有的死登记：' + ', '.join(stale))
+        self.assertLessEqual(len(CTL_EXEMPT), CTL_EXEMPT_BASELINE, 'ctl 例外只许减')
+
+
+
 if __name__ == '__main__':
     unittest.main()
