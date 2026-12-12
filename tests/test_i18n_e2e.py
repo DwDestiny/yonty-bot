@@ -747,6 +747,29 @@ class MachineValueTest(Inst2):
         self.assertIn('bad input', r.text)
         self.assertIn('bad input', str(r), '拼回执时 str() 仍取给人看的话')
 
+    def test_owner_must_see_result_object_passes_retry_without_rewrite(self):
+        """主人必须看到的失败是 fatal 结果对象：重试层不重写、不吞掉，原话当场进给主人的回复。"""
+        obj = self.b.OwnerMustSee('state is broken', reason='projects_corrupt')
+        self.assertFalse(isinstance(obj, str), 'OwnerMustSee 还是 str 子类：' + type(obj).__name__)
+        self.assertIs(obj.ok, False)
+        self.assertEqual(obj.reason, 'projects_corrupt')
+        self.assertTrue(obj.fatal)
+        calls, orig = [], self.b.task_directive
+
+        def fake_dispatch(ev, line, errs=None, notes=None):
+            if errs is not None: errs.append(obj)
+            return ''
+
+        self.b.task_directive = fake_dispatch
+        try:
+            line = self.b.team.rec_line({'op': 'dispatch'})
+            out = self.b.with_retry({'idem': 'oms1'}, 'k1', line, lambda prompt: calls.append(prompt) or 'rewritten', follow=False)
+        finally:
+            self.b.task_directive = orig
+        self.assertEqual([], calls, 'fatal 不该退回重写')
+        self.assertIn('state is broken', out)
+        self.assertEqual(out.count('state is broken'), 1, '原因只带一遍，不重写不改字')
+
 
     def test_delivery_thing_target_allows_spaces(self):
         import importlib.util

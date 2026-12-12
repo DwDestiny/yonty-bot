@@ -514,7 +514,7 @@ def handover(ev, result, errs=None):
         goal_title, need_ref = (r.get("title") or "").strip(), (r.get("need") or "").strip()
         what = to or proj or T('（没写对象）')
         if not to and not proj: refuse(T('转交没成：要写 --to 成员名，或 --project 项目')); continue
-        if broken := tasks.members.projects_dispatch_problem(tk): bad.append(br.OwnerMustSee(tasks.tr("handoff.failed", what=what, why=broken))); continue   # 文件坏着：先不建任何东西，原因当场给主人
+        if broken := tasks.members.projects_dispatch_problem(tk): bad.append(br.OwnerMustSee(tasks.tr("handoff.failed", what=what, why=broken), reason="projects_corrupt")); continue   # 文件坏着：先不建任何东西，原因当场给主人
         if len(memo) > br.MEMO_MAX: bad.append(T('转交 {0} 没成：协调留言 {1} 字，超过 {2} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交', what, len(memo), br.MEMO_MAX)); continue
         m, proj, target_err = br.handoff_target(tk, to, proj)
         if target_err: bad.append(T('转交 {0} 没成：{1}', what, target_err)); continue

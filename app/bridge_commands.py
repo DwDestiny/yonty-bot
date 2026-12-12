@@ -1449,7 +1449,7 @@ def unmarked_release(ev, result):
 
 def _to_owner(why, broken):
     """派活没成的原因：projects.json 坏着时是主人必须当场看到的（不进退回重写），说法换成怎么修、活没派出去。"""
-    return br.OwnerMustSee(why.replace(tasks.members.projects_file_problem(tasks._me()), tasks.members.projects_dispatch_problem(tasks._me()), 1)) if broken else why
+    return br.OwnerMustSee(why.replace(tasks.members.projects_file_problem(tasks._me()), tasks.members.projects_dispatch_problem(tasks._me()), 1), reason="projects_corrupt") if broken else why
 
 
 def task_directive(ev, result, errs=None, notes=None):
