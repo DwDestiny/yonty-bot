@@ -1101,7 +1101,7 @@ def service_command(ev):
         m = re.match(r"^/member\s+(alias|unalias)\s+(\S+)\s+(\S+)\s*$", text)
         if m:
             if not owner: return tasks.tr("member.alias_owner", owner=br.owner_as(False))
-            if not private: return tasks.tr("member.rename_private")
+            if not private: return tasks.tr("member.alias_owner", owner=br.owner_as(False))
             fn = tasks.members.alias_add if m.group(1) == "alias" else tasks.members.alias_remove
             return fn(tasks._me(), m.group(2), m.group(3), by=br.OWNER_NAME)[1]
         if not owner: return tasks.tr("member.rename_owner", owner=br.owner_as(False))
