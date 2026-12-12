@@ -2064,9 +2064,15 @@ PROTOCOL_ALIASES = {
                    "en": ["should", "could", "would", "might", "may", "maybe", "perhaps", "please", "suggest", "suggested", "suggesting", "recommend", "recommended", "advise", "advised", "consider", "considered", "ought", "ideally", "preferably", "can be", "will be", "to be", "let's", "lets"], "legacy": []},
         "verb": {"zh": ["交给", "转给", "转交给", "派给"], "en": [], "legacy": []},   # 动词、成员名、句尾词连着写（“交给 Max 了”）也是完成态；动词单独出现不算
         "end": {"zh": ["了"], "en": [], "legacy": []},
-    },    "tree_placeholder": {
+    },
+    "tree_placeholder": {
         "need": {"zh": ["需求 短名#N"], "en": ["Need short-name#N"], "legacy": []},
         "chat": {"zh": ["和 X 的对话"], "en": ["Conversation with X"], "legacy": []},
+        "omit": {"zh": ["不写"], "en": ["do not write"], "legacy": []},
+        "craft_quality": {"zh": ["要看质感"], "en": ["requires craft", "quality matters"], "legacy": []},
+    },
+    "body_control": {
+        "unlock_accept": {"zh": ["放开验收", "放开验收测试"], "en": ["release acceptance tests", "unlock acceptance", "waive-acceptance"], "legacy": []},
     },
 
 

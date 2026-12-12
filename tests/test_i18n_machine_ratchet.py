@@ -306,6 +306,28 @@ def scan_unregistered_equality_words():
     return hits
 
 
+def scan_unregistered_membership_words():
+    """in/not in 里的中文常量必须在协议词表登记。
+    存盘后按子串认类型正是漏法之一；能改结构字段的改结构字段，确是固定模板/兼容词的登记进词表。"""
+    registered = protocol_registered_words()
+    hits = []
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Compare) or not any(isinstance(o, (ast.In, ast.NotIn)) for o in n.ops):
+                continue
+            for x in [n.left] + list(n.comparators):
+                if isinstance(x, ast.Constant) and isinstance(x.value, str) and len(x.value) > 1 and re.search(r"[\u3400-\u9fff]", x.value) and x.value not in registered:
+                    try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                    except Exception: seg = ""
+                    hits.append((rel, n.lineno, x.value, seg))
+    return hits
+
+
 def scan_unregistered_machine_key_words():
     """字典键、下标键、get/setdefault/pop 的键里的中文常量必须在协议词表登记。
     这些键进命令载荷、状态文件或外部表结构；没登记的词不许散写成机器键。"""
@@ -437,6 +459,11 @@ class MachineValueRatchet(unittest.TestCase):
     def test_machine_word_constants_in_equality_are_registered(self):
         hits = scan_unregistered_equality_words()
         self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在相等比较里当机器值：\n" +
+                         "\n".join(f"{r}:{n} {x}：{seg}" for r, n, x, seg in hits))
+
+    def test_machine_word_constants_in_membership_are_registered(self):
+        hits = scan_unregistered_membership_words()
+        self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在按子串当机器值：\n" +
                          "\n".join(f"{r}:{n} {x}：{seg}" for r, n, x, seg in hits))
 
     def test_machine_word_constants_in_keys_are_registered(self):

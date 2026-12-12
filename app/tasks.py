@@ -1364,7 +1364,7 @@ def pick_model(role, verify, ex, model="", effort="", forced=False, craft=""):
 def craft_of(v):
     """派活里“画面:”写的：要看质感的是什么画面。没写、写了不是、照抄了模板的返回空串。"""
     v = re.sub(r"\s+", " ", v or "").strip()[:80]
-    return "" if not v or v.startswith(("<", "不", "否", "无", "没", "-", "—", "什么画面")) or "要看质感" in v else v
+    return "" if not v or v.startswith(("<", "不", "否", "无", "没", "-", "—", "什么画面")) or CRAFT_QUALITY_ZH in v else v
 
 def sibling_drop(t, model):
     """验证没过、换了人的会话不再拿来分叉。"""
@@ -3500,7 +3500,7 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
     adj = adjust_budget_for_instruction(tid, who, owner, budget_text if budget_text is not None else text, kind=kind, upper=upper, keep_budget=keep_budget)
     if adj and budget_out is not None: budget_out.append(adj)
     rec = getattr(text, "rec", None) or {}   # 命令交来的指令带结构化字段：控制尾行随语言翻，认放开只看字段和手写的全中文行（机器值不随语言变）
-    if kind == "指令" and ("放开验收" in text or rec.get("unlock-accept")) and (owner or upper) and t.get("accept_files"):   # 验收测试确实写错了：主人或上级放开
+    if kind == "指令" and (UNLOCK_ACCEPT_ZH in text or rec.get("unlock-accept")) and (owner or upper) and t.get("accept_files"):   # 验收测试确实写错了：主人或上级放开
         update(tid, accept_unlocked=True)
     if kind == "指令" and t.get("hold"): update(tid, _touch=False, hold=None)   # 上级或人发了指令：不再挂着
     with _Lock(os.path.join(tdir(tid), ".lock")):
@@ -3803,6 +3803,8 @@ def canon_record_field(word):
 
 # ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/archive/plan-protocol.md 第 1 步） ----------
 NO_VERIFY = ("无", "没有", "不用", "-", "—")   # 机器停用词固定中文和符号：认输入时大小写不敏感、英文 none/no need 也认（norm_verify），存盘和比较不随语言变
+UNLOCK_ACCEPT_ZH = i18n.label("body_control", "unlock_accept", "zh")   # 旧手写放行语的固定中文机器词；新数据看结构化 unlock-accept 字段
+CRAFT_QUALITY_ZH = i18n.label("tree_placeholder", "craft_quality", "zh")
 
 
 TASKS_CMD = f"python3 {os.path.join(ROOT, 'tasks.py')}"   # 提示里用绝对路径，不 cd：任务的 shell 留在工作树里

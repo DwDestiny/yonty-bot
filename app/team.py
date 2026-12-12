@@ -96,13 +96,14 @@ def workflow(c=None, inst=None, cfg=None):
         return {"name": "", "body": "", "builtin": False, "path": "", "error": T('config.json 的 team.workflow 形状不对（{0}）', x)}
     on = builtin_wf(c)
     if v == WF_OFF: return {"name": v, "body": "", "builtin": False, "path": ""}
+    err_code = ""
     try:
         r = wfpath.read_secure(builtin_wf_dir(cfg) if on else v, inst or ROOT, cfg or {})
         txt, f, err = r.body, r.content_path, ""
     except (wfpath.WorkflowError, ValueError) as e:
-        txt, f, err = "", wfpath.content_file(builtin_wf_dir(cfg) if on else str(v)), str(e)
+        txt, f, err, err_code = "", wfpath.content_file(builtin_wf_dir(cfg) if on else str(v)), str(e), getattr(e, "code", "")
     if err and v and v not in WF_BUILTIN and v != WF_OFF:
-        err = workflow_error_remedy(v, err, inst or ROOT, (c or {}).get(WF_PROJECT, "") if (c or {}).get(WF_SOURCE) == "project" else "")
+        err = workflow_error_remedy(v, err, inst or ROOT, (c or {}).get(WF_PROJECT, "") if (c or {}).get(WF_SOURCE) == "project" else "", err_code)
     if err:
         return {"name": v or BUILTIN_WF, "body": "", "builtin": on, "path": f, "error": err}
     m = re.match(r"---\n(.*?)\n---\n?(.*)", txt, re.S)
@@ -118,9 +119,9 @@ def effective_workflow(e, c, inst):
     return wf
 
 
-def workflow_error_remedy(v, err, inst, project=""):
-    """软链接错误的改法：项目的写完整 project set 命令；实例缺省写改 config.json 哪一项。"""
-    if "软链接" not in err: return err
+def workflow_error_remedy(v, err, inst, project="", code=""):
+    """软链接错误的改法：项目的写完整 project set 命令；实例缺省写改 config.json 哪一项。是不是软链接只看机器原因码。"""
+    if code not in ("symlink", "symlink-advised"): return err
     rp = wfpath.resolved_path(v, inst)
     rem = wfpath.symlink_remedy(v, inst)
     if not rp or not rem: return err

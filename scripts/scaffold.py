@@ -286,10 +286,10 @@ def workflow_values():
 _TEAM_WF, _WF_ALL = workflow_values()
 for _raw in dict.fromkeys(_WF_ALL):
     if _raw in WF_SPECIAL: continue
-    try: _p, _err = wfpath.validate(_raw, INST, CFG)
-    except ValueError as e: _p, _err = "", str(e)   # 私密正则已经在前面的配置错误里列出；这里不抛 Traceback
+    try: _p, _err, _code = wfpath.validate_detail(_raw, INST, CFG)
+    except ValueError as e: _p, _err, _code = "", str(e), ""   # 私密正则已经在前面的配置错误里列出；这里不抛 Traceback
     if _err:
-        _rp = wfpath.resolved_path(_raw, INST) if "软链接" in _err else ""
+        _rp = wfpath.resolved_path(_raw, INST) if _code in ("symlink", "symlink-advised") else ""
         _rem = wfpath.symlink_remedy(_raw, INST) if _rp else ""
         _base = ("" if _rem in _err else "。" + _rem) if _rem else ""
         if _raw == _TEAM_WF:

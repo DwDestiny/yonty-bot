@@ -173,7 +173,7 @@ def rec_check(r, owner_text=""):
     if e: return e
     if op == "instruct" and br.REC_ONLY_LINE.search(r.get("text") or ""): return T('正文里单独起一行写了“原因:”或“发版:”：写成 --reason、--release 参数')
     if op == "instruct" and not (r.get("text") or "").strip(): return T('指令正文是空的：从标准输入交')
-    if op == "instruct" and (tasks.BUDGET_RE.search(r.get("text") or "") or "放开验收" in (r.get("text") or "")): return T('正文里写了“预算加到 N”或“放开验收”：写成 --budget N、--unlock-accept 参数')
+    if op == "instruct" and (tasks.BUDGET_RE.search(r.get("text") or "") or tasks.UNLOCK_ACCEPT_ZH in (r.get("text") or "")): return T('正文里写了“预算加到 N”或“放开验收”：写成 --budget N、--unlock-accept 参数')
     if op == "instruct" and r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?\s*$", str(r["budget"])): return T('--budget 只写美元数字')
     if op == "handoff":
         if not (r.get("to") or r.get("project")): return T('handoff 要写 --to 成员名，或 --project 项目')

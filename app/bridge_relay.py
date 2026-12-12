@@ -510,7 +510,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
         key = br.idem_key(idem, tid, count, body)
         if tasks.inbox_seen(tid, key):
             tasks.decide(T('指令去重'), task=n, why=T('{0} 已经转过，这一轮是重送', key)); return ""
-        if cli and (tasks.BUDGET_RE.search(body) or "放开验收" in body): return T('（命令行投递叫起来的这一轮不改预算、不放开验收，没转。）')
+        if cli and (tasks.BUDGET_RE.search(body) or tasks.UNLOCK_ACCEPT_ZH in body): return T('（命令行投递叫起来的这一轮不改预算、不放开验收，没转。）')
         if w := team.release_held(x, body):   # 任务回报、提问、告警这一轮主人没说过话：负责人的发版指令不转（3.19.6）
             msg = (T('给 {0} 的指令要发版（{1}），没转：这一轮{2}没说过话，发版要{3}点头。先用 {4} send --to 主控 --kind 问题 问{5}，{6}点过头的那一轮再用 {7} instruct --task {8} --release 发到哪一步；不是发版就去掉 --release 再交', n, w, br.OWNER_NAME, br.OWNER_NAME, br.TASKS_CMD, br.OWNER_NAME, br.OWNER_NAME, br.TASKS_CMD, n))
             return T('（') + msg + T('。') + T('）')

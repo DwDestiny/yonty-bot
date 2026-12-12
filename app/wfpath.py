@@ -941,11 +941,17 @@ def module_dir(file):
     return os.path.dirname(os.path.realpath(file))
 
 
+def validate_detail(v, inst, cfg):
+    """保存和安装时的同源校验。返回（逐级确认过的设置路径，错误文字，机器原因码）；错误为空就是能用。"""
+    try: return read_secure(v, inst, cfg).setting_path, "", ""
+    except ShapeError as e: return "", str(e), "shape"
+    except (WorkflowError, ValueError) as e: return os.path.normpath(_absolute(v, inst)), str(e), getattr(e, "code", "")
+
+
 def validate(v, inst, cfg):
     """保存和安装时的同源校验。返回（逐级确认过的设置路径，错误文字）；错误为空就是能用。"""
-    try: return read_secure(v, inst, cfg).setting_path, ""
-    except ShapeError as e: return "", str(e)
-    except (WorkflowError, ValueError) as e: return os.path.normpath(_absolute(v, inst)), str(e)
+    p, err, _code = validate_detail(v, inst, cfg)
+    return p, err
 
 
 def control_cmd(ops, cmd, base, tasks_py):

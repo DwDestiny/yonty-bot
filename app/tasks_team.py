@@ -63,7 +63,7 @@ def by_owner(t):
 def thing_name(v):
     """[派活] 里“事情:”写的名字。没写或照抄了模板就归到这个项目的主线。英文实例照显示写的 main line 归一成机器词。"""
     v = re.sub(r"\s+", " ", (v or "")).strip()[:40]
-    return "" if not v or v.startswith("<") or "不写" in v or v in (tk.MAIN_THING, tk.LEGACY_MAIN_THING_EN, "无", "-") else tk.canon_thing(v)
+    return "" if not v or v.startswith("<") or tk.i18n.label("tree_placeholder", "omit", "zh") in v or v in (tk.MAIN_THING, tk.LEGACY_MAIN_THING_EN, "无", "-") else tk.canon_thing(v)
 
 
 def sibling_key(t):
