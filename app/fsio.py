@@ -6,10 +6,12 @@ Output: write() 原子换掉目标文件（mode 是新文件的权限，默认�
         rmdir_under() 删目录（只删严格在该功能自己的根目录下的：目标、根目录都取真实路径再比，绝对路径和真实路径里带 .git、目标是仓库根、工作树根、裸仓库根、家目录的都拒绝、记一条日志、不删；
         目标路径中间任何一级是软链接都拒绝（即使仍指向根内）；目标自己是软链接时只删链接、不跟进去）；
         rmdir_owned() 只多放行“服务自己建的一次性工作区”：建的时候 mark_owned 在它顶上写了归属标记，带着标记的仓库根才删（探针工作区里服务自己 git init 过），
-        没有标记的仓库根照旧拒，rmdir_under 对仓库根的拒删一点没松
+        没有标记的仓库根照旧拒，rmdir_under 对仓库根的拒删一点没松；
+        rmdir_tree_under() 删任务的工作区（git 工作树、独立 clone，也是仓库根）：只删专属父目录的下一级，路径里有 .git 的、要删的再往下一级的照旧拒
 Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载。
         实例状态的原子写只有这一个入口（要逐级确认父目录的用 wfpath.write_atomic；大文件流式写用 atomic_writer）：自己拼临时名、自己 os.replace 的写法由 tests/test_state_atomic_ratchet.py 拦
-        自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py），探针工作区经 rmdir_owned；删普通文件经 remove_under；别的模块还有直接 shutil.rmtree 的存量，各在自己文件头里写着
+        自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py），探针工作区经 rmdir_owned，任务工作区经 rmdir_tree_under；删普通文件经 remove_under；
+        app/ 里剩下的直接递归删除（升级单元、换入日志回滚、skillhub 按目录句柄删）确实不能走这里，逐处登记在 tests/test_agent_updates.py 的删目录棘轮里
 """
 import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, threading, types
 
@@ -582,6 +584,19 @@ def rmdir_owned(target, root, why=""):
     rmdir_under 对仓库根的拒删一点没松：别处的仓库根、工作树根它还是不删。返回 True 是删了（本来就不在也算），False 是拒绝了。"""
     chk = _delete_checked(target, root, why, "rmdir_owned", repo_roots=True)
     return _rmdir_checked(chk, "rmdir_owned", _owned) if chk else False
+
+
+def rmdir_tree_under(target, root, why=""):
+    """删服务自己建的 git 工作树、独立 clone（任务的工作区）：它们自己是仓库根、工作树根，rmdir_under 不删，只经这里。
+    root 是只放服务自己建的工作区的专属父目录，target 只能是它的下一级（绝对路径、真实路径都算）：路径核跟 rmdir_under 同一份，只少“目标是仓库根”这一条，
+    别的目录当根、要删的再往下一级（工作区里面的子目录）、根目录外的一律拒，记一条日志；路径里有 .git 的照旧拒（.git 自己、子模块不在这里删）。
+    返回 True 是删了（本来就不在也算），False 是拒绝了。"""
+    chk = _delete_checked(target, root, why, "rmdir_tree_under", repo_roots=True)
+    if not chk: return False
+    a_t, r_t, a_r, r_r = chk
+    if os.path.dirname(a_t) != a_r or os.path.dirname(r_t) != r_r:
+        _refusal("rmdir_tree_under", "not a direct child of its root", target, root, why); return False
+    return _rmdir_checked(chk, "rmdir_tree_under")
 
 
 def _wfpath():

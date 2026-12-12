@@ -4,7 +4,7 @@
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
-        已知存量（不归自动更新批）：删云端任务的独立 clone 和闸门目录还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
+        删目录只经 fsio 的安全入口：云端任务的独立 clone（仓库根）走 rmdir_tree_under，闸门目录走 rmdir_under
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -14,7 +14,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, os, re, secrets, shutil, subprocess, sys, time, uuid
+import json, os, re, secrets, subprocess, sys, time, uuid
 
 tk: object   # tasks.py 加载本模块前放进来
 fsio = tk.fsio   # tasks 里一次绑好、不再换的模块
@@ -204,12 +204,12 @@ def remove_worktree(t):
     if os.path.isdir((t.get("worktree") or "") + ".claude"):   # 换人前留的那份
         r = tk.git(t["repo"], "worktree", "remove", t["worktree"] + ".claude")
         if r.returncode: return False, r.stderr.strip()[-200:]
-    if t.get("clone"):   # 独立的 clone：先把分支拉回主仓库，再直接删目录（不在它里面跑 git）
+    if t.get("clone"):   # 独立的 clone：先把分支拉回主仓库，再删目录（不在它里面跑 git）。它是仓库根，走 fsio.rmdir_tree_under：只删 TASK_ROOT 的下一级
         why = tk.clone_fetch(t)
         if why: return False, T('分支没拉回主仓库，先不删：') + why
-        shutil.rmtree(t["worktree"], ignore_errors=True)
+        fsio.rmdir_tree_under(t["worktree"], tk.TASK_ROOT, "task clone")
         return not os.path.isdir(t["worktree"]), T('目录删不掉')
-    shutil.rmtree(os.path.join(tk.TASK_ROOT, "gates", str(t["id"])), ignore_errors=True)
+    fsio.rmdir_under(os.path.join(tk.TASK_ROOT, "gates", str(t["id"])), tk.TASK_ROOT, "verification gate directory")
     r = tk.git(t["repo"], "worktree", "remove", t["worktree"])
     return r.returncode == 0, r.stderr.strip()[-200:]
 

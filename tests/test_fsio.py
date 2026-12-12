@@ -447,7 +447,9 @@ class OwnedRmdirTest(unittest.TestCase):
         for bad in (os.sep, ''):
             self.assertFalse(F.rmdir_owned(str(p), bad), bad)
         self.assertFalse(F.rmdir_owned(str(p / '.git'), str(self.root)), '路径里有 .git')
-        self.assertFalse(F.rmdir_owned(str(self.root), str(self.d)), '要删的就是根目录自己')
+        self.assertFalse(F.rmdir_owned(str(self.root), str(self.root)), '要删的就是根目录自己')
+        self.assertFalse(F.rmdir_owned(str(self.root), str(self.d)), '根给得再宽，顶上没有归属标记的也不删')
+        self.assertTrue(self.root.is_dir())
         outside = self.repo('yb-guard-9', mark=True, parent=self.d)
         self.assertFalse(F.rmdir_owned(str(outside), str(self.root)), '根目录外的不删')
         alias = self.root / 'alias'; os.symlink(p, alias)
@@ -457,6 +459,47 @@ class OwnedRmdirTest(unittest.TestCase):
     def test_symlink_target_removes_only_the_link(self):
         real = self.repo('yb-guard-1', mark=True); link = self.root / 'yb-guard-link'; os.symlink(real, link)
         self.assertTrue(F.rmdir_owned(str(link), str(self.root))); self.assertFalse(link.is_symlink()); self.assertTrue(real.is_dir(), '只删链接')
+
+
+class TreeRmdirTest(unittest.TestCase):
+    """fsio.rmdir_tree_under：删服务自己建的 git 工作树、独立 clone（任务的工作区 TASK_ROOT/<任务号>）——它们自己是仓库根，rmdir_under 不删。
+    只删专属父目录的下一级；rmdir_under 对仓库根的拒删没动。"""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.d = Path(d.name); self.root = self.d / 'tasks'; self.root.mkdir()
+
+    def clone(self, rel, worktree=False, parent=None):
+        """任务工作区的样子：独立 clone（.git 是目录）或 git 工作树（.git 是文件）。"""
+        p = (parent or self.root) / rel; (p / 'src').mkdir(parents=True)
+        if worktree: (p / '.git').write_text('gitdir: ../.git/worktrees/7\n', encoding='utf-8')
+        else: (p / '.git').mkdir()
+        return p
+
+    def test_deletes_clone_and_worktree_roots_right_under_the_root(self):
+        for name, worktree in (('7', False), ('7.claude', True)):
+            p = self.clone(name, worktree)
+            self.assertFalse(F.rmdir_under(str(p), str(self.root)), '仓库根：rmdir_under 照旧不删'); self.assertTrue(p.is_dir())
+            self.assertTrue(F.rmdir_tree_under(str(p), str(self.root)), name); self.assertFalse(p.exists(), name)
+            self.assertTrue(F.rmdir_tree_under(str(p), str(self.root)), '本来就不在：没事可做')
+
+    def test_only_the_level_right_under_the_root(self):
+        """工作区里面的子目录（再往下一级，哪怕是仓库根）、闸门目录这样的隔层目录都不在这里删。"""
+        inner = self.clone('7' + os.sep + 'nested'); gates = self.root / 'gates' / '7'; gates.mkdir(parents=True)
+        for p in (inner, gates):
+            self.assertFalse(F.rmdir_tree_under(str(p), str(self.root)), str(p))
+        self.assertTrue((inner / '.git').is_dir()); self.assertTrue(gates.is_dir())
+
+    def test_every_other_rmdir_under_refusal_still_applies(self):
+        """rmdir_tree_under 只比 rmdir_under 多放行“下一级的仓库根”这一条：根目录不对、路径里有 .git、根目录自己、根目录外的，照旧拒、不删。"""
+        p = self.clone('7')
+        for bad in (os.sep, ''):
+            self.assertFalse(F.rmdir_tree_under(str(p), bad), bad)
+        self.assertFalse(F.rmdir_tree_under(str(p / '.git'), str(self.root)), '路径里有 .git')
+        self.assertFalse(F.rmdir_tree_under(str(self.root), str(self.root)), '要删的就是根目录自己')
+        outside = self.clone('7', parent=self.d)
+        self.assertFalse(F.rmdir_tree_under(str(outside), str(self.root)), '根目录外的不删')
+        self.assertTrue((p / '.git').is_dir()); self.assertTrue(outside.is_dir())
 
 
 class RemoveUnderTest(unittest.TestCase):

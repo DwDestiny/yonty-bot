@@ -2000,6 +2000,26 @@ class SaveFormatTest(unittest.TestCase):
         self.assertEqual(text, '{\n "agents": {\n  "devin": {\n   "paused": "更新后自检没过：探针"\n  }\n },\n "history": []\n}')
 
 
+JOURNAL_WHY = '换入日志回滚要删的目录就在实例目录这一级（final 就是它），或是主人自定义的实例外路径：实例目录、家目录是安全入口明令不许当根的（真实实例里 fsio 和它同在实例目录），改走它这些条目就还原不了；日志先过白名单校验和 through_links 逐级查软链，回滚时拿着实例锁'
+# app/ 里确实不能走 fsio 安全入口的递归删除：(文件, 所在函数, 调的函数) -> 次数，原因见 STILL_WHY。新写的不许加；哪一处改走安全入口了就删掉它。
+STILL_DIRECT = {
+    ('app/wfpath.py', 'remove_tree_at', 'remove_tree_at'): 1,
+    ('app/skillhub.py', '_remove_at', 'remove_tree_at'): 1,
+    ('app/setupjournal.py', 'drop', 'rmtree'): 1,
+    ('app/setupjournal.py', 'rollback', 'rmtree'): 1,
+    ('app/upgrade.py', 'restore_state', 'rmtree'): 1,
+}
+REGISTERED_COUNT = 5   # 2026-12-12 棘轮从 3 个模块扩到整个 app/ 时按现状登记，任务工作区那 4 处同批改走了 rmdir_tree_under；之后只许减
+STILL_WHY = {
+    ('app/wfpath.py', 'remove_tree_at', 'remove_tree_at'): '递归删除的底层动作自己：remove_tree_at 里按目录句柄一层层往下删，调的是它自己；它只被 fsio 的安全入口调',
+    ('app/skillhub.py', '_remove_at', 'remove_tree_at'): 'Hub 里的删除全程按钉住的目录句柄走：名字只在这个句柄下解析、不跟软链接；fsio 的安全入口按路径核对，换成它就丢了“认的就是打开时那个目录”',
+    ('app/setupjournal.py', 'drop', 'rmtree'): JOURNAL_WHY,
+    ('app/setupjournal.py', 'rollback', 'rmtree'): JOURNAL_WHY,
+    ('app/upgrade.py', 'restore_state', 'rmtree'): '升级单元跑的时候实例文件正被换，不能依赖 fsio（fsio.py 自己可能正被换一半，见 tests/test_state_atomic_ratchet.py）；删的是 state/backup-5.0/ 这一个定死的名字',
+}
+assert set(STILL_WHY) == set(STILL_DIRECT)   # 登记的每一处都得写明为什么
+
+
 class SafeRmdirTest(Base):
     """安全删除入口 fsio.rmdir_under（第四轮重做第 0 条）：产品代码删目录只走它。目标真实路径必须严格在这个功能自己的根目录下，路径里不许有 .git，
     不许是家目录、仓库根、工作树根；不满足就拒绝、不删。上一轮新代码从记下的程序路径往上取父目录当版本目录再 rmtree，把工作树根和主仓库 .git 删空了。
@@ -2117,19 +2137,55 @@ class SafeRmdirTest(Base):
         self.assertTrue(self.rmd(plain, self.root)); self.assertFalse(os.path.exists(plain), '只有一个叫 HEAD 的文件不算仓库')
 
     def test_product_modules_delete_directories_only_through_it(self):
-        """递归删除的底层动作只在安全入口里出现一次：调用方模块不自己 rmtree，也不绕过 rmdir_under 直接调 remove_tree_at。"""
-        def recursive_delete_calls(src):
-            out = []
-            for n in ast.walk(ast.parse(src)):
-                if not isinstance(n, ast.Call): continue
-                f = n.func
-                called = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ''
-                if called in ('rmtree', 'remove_tree_at'): out.append(called)
-            return out
+        """递归删除的底层动作只在安全入口里出现一次：app/ 下每个 Python 源码文件（扫盘上的文件，不只 git index）里直接调 rmtree、remove_tree_at 的，
+        除了 fsio 里那一次，都得在登记表里写明为什么确实不能走安全入口。新写的不许加登记；哪一处改走安全入口了就把登记删掉，条数只许减。"""
+        hits = {('app/' + k[0].replace(os.sep, '/'), k[1], k[2]): n for k, n in recursive_delete_hits(APP).items()}
+        self.assertEqual([(k, n) for k, n in hits.items() if k[0] == 'app/fsio.py'], [(('app/fsio.py', '_rmdir_checked', 'remove_tree_at'), 1)],
+                         'fsio 里递归删除的底层动作只在 _rmdir_checked 里出现一次')
+        direct = {k: n for k, n in hits.items() if k[0] != 'app/fsio.py'}
+        self.assertLessEqual(sum(direct.values()), REGISTERED_COUNT, '直接递归删除的条数只许减：新写的删目录走 fsio 的安全入口')
+        self.assertEqual(direct, {k: n for k, n in STILL_DIRECT.items()}, '登记和现状不一致：改走安全入口了就删掉登记（文件头里的“已知存量”也一并删）；确实不能走的才写明原因登记')
 
-        for name in ('agent_updates.py', 'updates.py', 'fsio.py'):
-            calls = recursive_delete_calls((APP / name).read_text(encoding='utf-8'))
-            self.assertEqual(calls, ['remove_tree_at'] if name == 'fsio.py' else [], name + ' 里还有绕开安全删除入口的递归删除')
+    def test_recursive_delete_scan_reads_what_is_on_disk(self):
+        """扫的是盘上的文件，不是 git index：没 git add 的新 .py、没后缀但 shebang 是 Python 的脚本都算（这个临时目录根本不是 git 仓库）；
+        先 import 再调的也认得出；__pycache__ 里的、不是 Python 的文件不算。"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); (root / 'sub').mkdir(); (root / '__pycache__').mkdir()
+            (root / 'new.py').write_text('import shutil\ndef a(p):\n    shutil.rmtree(p)\n', encoding='utf-8')
+            (root / 'sub' / 'hook').write_text('#!/usr/bin/env python3\nfrom shutil import rmtree\nrmtree("x")\n', encoding='utf-8')
+            (root / '__pycache__' / 'x.py').write_text('import shutil\nshutil.rmtree("x")\n', encoding='utf-8')
+            (root / 'notes.txt').write_text('import shutil\nshutil.rmtree("x")\n', encoding='utf-8')
+            self.assertEqual(recursive_delete_hits(root), {('new.py', 'a', 'rmtree'): 1, (os.path.join('sub', 'hook'), '', 'rmtree'): 1})
+
+
+def python_sources_on_disk(root):
+    """root 下盘上的 Python 源码：*.py，和第一行 shebang 认得出是 Python 的脚本（没 .py 后缀的钩子）。读的是文件，不是 git index；__pycache__ 里的不算。"""
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d != '__pycache__']
+        for n in fns:
+            p = os.path.join(dp, n)
+            if n.endswith('.py'): yield p; continue
+            with open(p, 'rb') as f: head = f.read(120)
+            if re.match(rb'^#!.*\bpython', head): yield p
+
+
+def recursive_delete_hits(root):
+    """root 下每个 Python 源码文件里直接调 rmtree、remove_tree_at 的地方：(相对 root 的路径, 所在函数, 调的函数) -> 次数。"""
+    out = {}
+    for p in python_sources_on_disk(root):
+        with open(p, encoding='utf-8') as f: tree = ast.parse(f.read())
+        owner = {}
+        for n in ast.walk(tree):
+            for c in ast.iter_child_nodes(n):
+                owner[id(c)] = getattr(n, 'name', '<lambda>') if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) else owner.get(id(n), '')
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Call): continue
+            f = n.func
+            called = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ''
+            if called not in ('rmtree', 'remove_tree_at'): continue
+            k = (os.path.relpath(p, root), owner.get(id(n), ''), called)
+            out[k] = out.get(k, 0) + 1
+    return out
 
 
 if __name__ == '__main__':
