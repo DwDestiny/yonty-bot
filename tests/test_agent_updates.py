@@ -4,6 +4,7 @@ Input:  test_accept_flow 的临时实例；各家程序的 --version、--help、
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
+import ast
 import hashlib
 import importlib.util
 import json
@@ -2104,9 +2105,19 @@ class SafeRmdirTest(Base):
         self.assertTrue(self.rmd(plain, self.root)); self.assertFalse(os.path.exists(plain), '只有一个叫 HEAD 的文件不算仓库')
 
     def test_product_modules_delete_directories_only_through_it(self):
+        """递归删除的底层动作只在安全入口里出现一次：调用方模块不自己 rmtree，也不绕过 rmdir_under 直接调 remove_tree_at。"""
+        def recursive_delete_calls(src):
+            out = []
+            for n in ast.walk(ast.parse(src)):
+                if not isinstance(n, ast.Call): continue
+                f = n.func
+                called = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ''
+                if called in ('rmtree', 'remove_tree_at'): out.append(called)
+            return out
+
         for name in ('agent_updates.py', 'updates.py', 'fsio.py'):
-            src = (APP / name).read_text(encoding='utf-8')
-            self.assertEqual(src.count('rmtree('), 1 if name == 'fsio.py' else 0, name + ' 里还有绕开安全删除入口的 rmtree')
+            calls = recursive_delete_calls((APP / name).read_text(encoding='utf-8'))
+            self.assertEqual(calls, ['remove_tree_at'] if name == 'fsio.py' else [], name + ' 里还有绕开安全删除入口的递归删除')
 
 
 if __name__ == '__main__':
