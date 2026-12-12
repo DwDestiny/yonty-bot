@@ -602,9 +602,9 @@ def _table_names(tk): return tk.tr("member.names").split()
 
 
 def pick_name(tk):
-    """没给名字的新成员叫什么：内置名字表里按顺序取第一个没被在岗成员占用的（中文实例中文名，英文实例英文名）。都占用了返回空串。"""
+    """没给名字的新成员叫什么：内置名字表里按顺序取第一个没被在岗成员的名字或别名占用的（中文实例中文名，英文实例英文名）。都占用了返回空串。"""
     ms = load(tk)["members"]
-    return next((n for n in _table_names(tk) if not _taken(ms, n)), "")
+    return next((n for n in _table_names(tk) if not _taken(ms, n) and not _alias_hit(ms, n)), "")
 
 
 def create(tk, rec, name, auto=False, key=""):
