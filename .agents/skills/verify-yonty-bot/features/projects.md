@@ -35,6 +35,17 @@
 - 合并、挪仓库、撤销、拆回的完整链是智能体在那一轮真跑 `tasks.py project`；ctl 的假模型只会说写好的话，不替它执行 Bash，所以这条链用 tests/test_projects.py 的行为测试核，不在 ctl 表面假装跑通
 - 验中断补完用测试夹具按真实写序杀在执行进程，不靠手编一个写序走不到的盘面
 
+
+
+### 用户可改的配置键
+
+以下键在 `config.json` 里用户可改，属本文件功能的调参；改它们影响上面链路的期待（超时、重试、上限）。说明照 [docs/config.md](../../../../docs/config.md)：
+
+- `repos`：见 docs/config.md
+- `platform`：见 docs/config.md
+- `platforms.codeup.token`：`tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件（新键）：写了它就不再看旧键 `tasks.codeup_token`。`platforms.codeup.api` 同理，不写是云效 OpenAPI 的地址
+- `tasks.codeup_token`：旧键，等价于 `platforms.codeup.token`；两处都写时新键优先
+
 ## 容易看错的地方
 
 - 预演的回执写会动什么，但 `state/projects.json` 一个字节不应变；只有带 `--confirm` 的那次才执行。

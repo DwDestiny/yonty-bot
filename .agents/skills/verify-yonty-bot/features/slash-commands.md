@@ -15,7 +15,7 @@
 - `/bind`、`/unbind`：把群绑到一个项目或解绑；绑了以后这个群的消息直接交给项目主负责人
 - `/schedules`、`/schedule`：定时任务清单和开关，见 [schedules.md](schedules.md)
 - `/perms`、`/allow`、`/always`、`/deny`：权限请求，见 [perms.md](perms.md)
-- `/model`、`/agents`：看或换智能体、模型、思考档；看各家 Agent 程序版本
+- `/model`、`/agents`：看或换智能体、模型、思考档；看各家 Agent 程序版本；查版本时建的探针工作区（`yb-guard-*`）用完即删，普通仓库根不碰
 - `/usage`、`/quota`：看花费和额度；额度暂停时按回执换后端或继续
 - `/cancel`：中止这个会话里正在跑的那一轮；`/new`：结束当前话题，下一条开新会话
 - `/stop`、`/resume`：停工和复工；不带项目名是全部，`/stop 全部`、`/resume 全部` 同义。在跑的停在原地，排队的不开，复工接着干
@@ -63,6 +63,25 @@
 - `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务；`/team` 服务直接答（`model_calls_added` 是 0）；初始实例还没有长期工作，回“还没有…可显示”的空状态，任务跑完后列出正在做事的成员（含临时成员）
 - 这六条也都是服务直接答（`model_calls_added` 是 0）：`/todo` 没有待办时回「没有要你处理的事。」；`/perms` 回「没有等你定的权限请求。」；`/why proj#1` 没有决策记录时回「proj#1 还没有决策记录（放行、改投、去重、排队都会记）。」；`/allow p1` 没有这条请求时回「没有 p1 这条请求。」（不是报错出去给模型）；`/stop proj` 回「proj 停了。」、`/resume proj` 回「proj 复工了。」；不带项目名的 `/stop`、`/resume` 逐个项目停和复工；`/stop 全部`、`/resume 全部` 回执同样
 
+### `/task clean` 存档后清
+
+先派一件活跑完（照 [dispatch-report.md](dispatch-report.md) 的链到 proj#3 done）。工作树路径从任务记录里读出来（只读，找目录用），弄脏它——成员干活本来就可能留下没提交的文件，直接从文件系统写：
+
+```bash
+INST=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['instance'])" <起实例时存下的 start JSON 或回执路径>)
+WT=$(python3 -c "import json; print(json.load(open('$INST/state/tasks/3/task.json'))['worktree'])")
+echo 没提交的改动 > "$WT/dirty-notes.txt"
+mkdir -p "$WT/scratch" && echo x > "$WT/scratch/todo.txt"
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/task clean proj#3' --out _tmp/verify/evidence/clean-1-dirty.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/task clean proj#3 存档后清' --out _tmp/verify/evidence/clean-2-archive.json
+```
+
+看到这些才算好的（本文件维护时逐条在实例上实测过）：
+
+- `clean-1-dirty.json`：拒删回执列出 `dirty-notes.txt` 和 `scratch/`、给两条路（让负责人提交，或发存档后清），没有 git 原话（`use --force` 一类）
+- `clean-2-archive.json`：回执写「proj#3 的改动存成了存档提交 <短哈希>，工作树删了，分支 bot/proj-3-… 留着。」；工作树目录不在了，任务分支还在，存档提交里 dirty-notes.txt 和没跟踪的 scratch/todo.txt 都在
+- 存档后清只有主人能用：同事身份（`--as mate`）发同一条被拒
+
 ### 判断后端缺 Claude Code 时的 `/status`
 
 主人在实例配置里选 `decide.backend: haiku`；机器上没有可执行的 Claude Code 时，本次判断退回本机规则，`/status` 要写清。判断结果本身由 `tests/test_acc_decide_default.py` 验收；这里走 `/status` 这条真实用户路径。`--cfg` 是启动验证实例前的配置补丁，和主人改完 `config.json` 再启动等价：
@@ -85,6 +104,20 @@ chmod a-x "$CLAUDE_DIR/claude"   # 假 Claude 还在原处但不可执行：对�
 - `/status` 的回执 `model_calls_added` 是 0，文字里有「判断后端 haiku 没找到 Claude Code，现在用本机规则」。
 - 同一处不写「没配钥匙」，也不写异常类名。
 - `stop` 的回执里 `pid_exited`、`instance_dir_deleted`、`run_dir_deleted` 都是 true。
+
+
+
+### 用户可改的配置键
+
+以下键在 `config.json` 里用户可改，属本文件功能的调参；改它们影响上面链路的期待（超时、重试、上限）。说明照 [docs/config.md](../../../../docs/config.md)：
+
+- `updates.auto_patch`：Yonty Bot 自己的补丁版（只变 z）要不要空闲时自动升：开了才升，走的是 `/upgrade` 同一条路（先跑全量测试，新服务起不来就回滚），同一版只自动试一次，升完或没成都私聊你。有人工步骤的版本、小版本和大版本照旧只提醒。`lark-cli`、`wecom-cli`、`mcporter` 的补丁版不受这个键管，照旧自动装
+- `updates.ci_check`：`/upgrade` 核目标提交 CI 时必须为 `success` 的汇总检查名；`skipped`、`neutral`、只有无关检查成功、或只有外部 commit status 成功都不算绿。目标提交若有 `v<版本>` 标签指向它，且该标签对应非草稿、非预发布的正式 Release，按已经验证处理
+- `updates.enabled`：每天查新版。主人私聊 `/updates` 看和控制；`/updates off` 之后底层 Agent 程序的新版也只提醒、不自动换（见下面“Agent 程序的版本和更新”）
+- `updates.issue_repo`：Agent 程序更新自测没过时，议题草稿提交到哪个仓库（`owner/repo`）。改成空串是不要仓库，只给草稿、主人自己贴
+- `version`：见 docs/config.md
+- `versions`：见 docs/config.md
+- `service_name`：systemd 服务名 / launchd 标签后缀
 
 ## 容易看错的地方
 

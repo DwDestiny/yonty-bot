@@ -58,6 +58,14 @@ EOF2
 - `/schedule pause proj#S1` 之后 state 里变 paused，`/schedule resume proj#S1` 变回 active
 - 实例目录 state/schedules/ 下有 1.json 和 1/scope.json（范围-读、范围-工具写进去了；收尾前才看得到，默认收尾会删运行目录）
 
+
+
+### 用户可改的配置键
+
+以下键在 `config.json` 里用户可改，属本文件功能的调参；改它们影响上面链路的期待（超时、重试、上限）。说明照 [docs/config.md](../../../../docs/config.md)：
+
+- `timezone`：定时任务、时间显示和交给智能体的 `TZ` 用的 IANA 时区，如 `Asia/Shanghai`、`UTC`。新建实例时 scaffold 会把探测到的系统时区写进来；不写或写空才按系统，取不到用 `UTC`
+
 ## 容易看错的地方
 
 - [定时] 块是主控（模型）写的，不是用户写的——所以先 `script` 排好再 say。直接发「[定时]…」当用户消息不算数。

@@ -37,6 +37,29 @@ grep turn-ms "$R"/tmp/*/home/bots/demo/logs/bridge.log | tail -3
 python3 -m unittest tests.test_chat_keep -v
 ```
 
+
+
+### 用户可改的配置键
+
+以下键在 `config.json` 里用户可改，属本文件功能的调参；改它们影响上面链路的期待（超时、重试、上限）。说明照 [docs/config.md](../../../../docs/config.md)：
+
+- `chat_max_turns`：聊天一轮最多走多少步。到了不硬停，再给 4 步让它把剩下的派成任务；`0` 不限。步数由 Claude Code 自己数，按每条消息算（主控私聊的常驻进程里也一样，见 `chat_keepalive_min`）；到了就关掉常驻进程，收尾另起一个进程接着这个会话
+- `claude_timeout_min`：单条消息最长处理时间
+- `cold_ctx`：缓存凉了，上下文不超过它的照样接着
+- `compact_window`：传给 Claude Code 的 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`，最小 `100000`
+- `max_ctx`：上下文超过它就不接，带着档案新开
+- `warm_compact`：线空闲快到缓存过期、上下文大于 `cold_ctx` 时，服务趁热压一次
+- `warm_min`：上次用过多少分钟以内算缓存还热，接着用
+- `cache_ttl`：传给 Claude Code 的 `CLAUDE_CODE_PROMPT_CACHE_TTL`：`5m` 或 `1h`
+- `prime`：固定开场白，见 cache.md
+- `new_session_commands`：私聊里发这些词开新会话
+- `p2p_idle_hours`：私聊闲置多久开新会话
+- `p2p_window_h`：只取这段时间内的消息
+- `group_idle_hours`：群里（不在话题中）闲置多久开新会话
+- `topic_max`：群聊或私聊最多几条；话题里最多几条
+- `tasks.sibling_max_ctx`：上个会话的上下文超过这么多 token 就不再接着，新开会话读档案
+- `tasks.sibling_warm_min`：同一件事的负责人会话多少分钟内用过（提示缓存 1 小时内还热），新任务就分叉接着它
+
 ## 容易看错的地方
 
 - `turn-ms` 只在需要模型的轮次写：斜杠命令由服务直接答，日志里不会有行。验的时候先发一句普通的话再找。

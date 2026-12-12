@@ -43,6 +43,21 @@
 - 建、改、退成员和开线由智能体在那一轮真跑 `tasks.py member`、`tasks.py line`；ctl 的假模型不执行 Bash，完整链用 tests/test_members.py、tests/test_team.py 核
 - 权限收回要看下一次定时或触发器运行不再带这项，不只看回执
 
+
+
+### 用户可改的配置键
+
+以下键在 `config.json` 里用户可改，属本文件功能的调参；改它们影响上面链路的期待（超时、重试、上限）。说明照 [docs/config.md](../../../../docs/config.md)：
+
+- `identity`：lark-cli 身份策略
+- `owner_name`：主人的名字
+- `owner_union_id`：主人的跨应用身份，多机器人时用来换各应用下的 open_id；没写就用主应用按 `owner_open_id` 查一次并缓存
+- `owner_user_id`：主人的跨应用身份，多机器人时用来换各应用下的 open_id；没写就用主应用按 `owner_open_id` 查一次并缓存
+- `tasks.members.max_depth`：团队最多几层，项目主负责人是第 1 层
+- `tasks.members.max_subs`：一个成员名下在岗的下级最多几个（临时成员建的时候算，退场后不占）
+- `tasks.members.max_total`：整个实例在岗的成员最多几个
+- `style`：`veteran` / `tsundere` / `warm` / `minimal`，对应 `assets/templates/rules/style-*.md`
+
 ## 容易看错的地方
 
 - 成员名是给人叫的，档案键不随改名变；改名后老名字不该再出现在 `/team` 和已批权限里。
