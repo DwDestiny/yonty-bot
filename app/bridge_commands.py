@@ -1464,12 +1464,14 @@ def task_directive(ev, result, errs=None, notes=None):
         e1 = dict(ev, idem=f"{idem}#{d['plan']}/{d['title']}" if d["plan"] and ev.get("proj") else f"{idem}#{i}") if idem and (i or d["plan"]) else ev
         sent = idem and any(x.get("idem") == e1["idem"] for x in tasks.all_tasks())
         bad = "" if sent else br.dispatch_block(ev, d)
+        owner_bad = tasks.tr("dispatch.owner_relay_only") if bad and "handoff --to" in bad else bad
         if bad and errs is not None:
-            ctrl_why, owner_bad = T('派活没成：') + bad, (tasks.tr("dispatch.owner_relay_only") if "handoff --to" in bad else bad)
+            ctrl_why = T('派活没成：') + bad
             why = br.DualNote(ctrl_why, T('派活没成：') + owner_bad, reason="dispatch_failed") if owner_bad != bad else ctrl_why   # 命令行是写给主控的；给主人看的换主人版
             errs.append(_to_owner(why, broken)); continue   # 闸门先查文件：文件坏着时拦下的原因就是它
         if not bad and "made" in ev: ev["made"] += 1
-        txt = br.FailText(T('（派活没成：{0}。）', bad)) if bad else br.dispatch_one(e1, d)   # 人自己在消息里写的块：回给写的人（主人自己对主人说“你”，to_owner 不写就按发消息的人定）
+        shown_bad = owner_bad if br.is_owner(ev) else bad   # 不重写的直发回执直接给主人看：同样不带主控命令行
+        txt = br.FailText(T('（派活没成：{0}。）', shown_bad)) if bad else br.dispatch_one(e1, d)   # 人自己在消息里写的块：回给写的人（主人自己对主人说“你”，to_owner 不写就按发消息的人定）
         if errs is not None and isinstance(txt, br.FailText): errs.append(_to_owner(txt.text.strip("（）()"), broken and broken in txt.text)); continue
         if notes is not None and not bad: notes.append(str(txt))
         else: out.append(str(txt))

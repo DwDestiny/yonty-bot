@@ -975,6 +975,9 @@ class KeyScenarioTest(Inst2):
         out = str(self.b.with_retry(ev, 'kdc', line, lambda prompt: claim))
         self.assertNotIn('tasks.py', out, '主人看到的话里有主控命令行：' + out)
         self.assertNotIn('handoff --to', out, '主人看到的话里有 handoff 用法：' + out)
+        direct = str(self.b.process(dict(ev, idem='omdc-direct'), line))
+        self.assertNotIn('tasks.py', direct, '不重写直发的主人回执里有主控命令行：' + direct)
+        self.assertNotIn('handoff --to', direct, '不重写直发的主人回执里有 handoff 用法：' + direct)
 
     def test_owner_failure_reason_has_no_tasks_py_command(self):
         """给主人看的失败原因不写 tasks.py 绝对路径命令行（那是写给主控的）：只说原因和主人能做什么（验收 tclose 第 4 条）。
