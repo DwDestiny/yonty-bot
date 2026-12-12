@@ -738,6 +738,12 @@ class MachineValueTest(Inst2):
         self.assertTrue(self.t.ack_label('收到 冲突').startswith('ack' if self.LANG == 'en' else '收到'), self.t.ack_label('收到 冲突'))
         self.assertTrue(self.t.ack_label('存疑 不对').startswith('doubt' if self.LANG == 'en' else '存疑'), self.t.ack_label('存疑 不对'))
 
+    def test_plan_body_parameter_words_parse_through_protocol_table(self):
+        """方案正文里误写的参数行按协议词表认：英文实例写 budget: 也退回成 --budget，不认文字不存在。"""
+        word = 'budget' if self.LANG == 'en' else '预算'
+        err = self.b.rec_check({'op': 'plan', 'name': 'x', 'text': word + ': 3\n任务:\n- x | a |\n'})
+        self.assertIn('--budget', err or '', word + ' 参数行没认出来：' + repr(err))
+
     def test_failtext_is_a_result_object_with_fields(self):
         """派活失败结果是带字段的对象：成没成、给人看的话、原因码；不是 str 子类，调用处按字段判。"""
         r = self.b.FailText('bad input')

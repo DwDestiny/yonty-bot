@@ -228,8 +228,7 @@ TASKS_CMD = tasks.TASKS_CMD   # 提示里给的命令写全路径，照抄就能
 REC_ONLY_LINE = re.compile(r"^\s*(原因|发版|reason|release)\s*[:：]", re.M | re.I)   # 英文实例写的是 reason:/release:
 
 
-PLAN_FIELD = {"版本": "version", "另开": "another", "预算": "budget", "去掉": "remove"}
-PLAN_ONLY_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(版本|另开|预算|去掉)(?:\*\*)?\s*[:：]", re.M)   # 方案的这几项只认参数（3.25）
+PLAN_ONLY_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(" + tasks.i18n.alt("plan_field", "version", "another", "budget", "remove") + r")(?:\*\*)?\s*[:：]", re.M | re.I)   # 方案的这几项只认参数（3.25）；词形只经协议词表
 
 
 # ---------- 命令交来的记录和老写法的块，一起交给原来的管线（3.25：派活、定时、投递） ----------

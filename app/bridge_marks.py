@@ -199,7 +199,7 @@ def rec_check(r, owner_text=""):
     if op == "plan":
         if not (r.get("text") or "").strip() and not r.get("remove"): return T('方案正文是空的：定性和任务单从标准输入交')
         m = br.PLAN_ONLY_LINE.search(r.get("text") or "")
-        if m: return T('正文里单独起一行写了“{0}:”：写成 --{1} 参数', m.group(1), br.PLAN_FIELD[m.group(1)])
+        if m: return T('正文里单独起一行写了“{0}:”：写成 --{1} 参数', m.group(1), tasks.i18n.canon("plan_field", m.group(1)))
     if op == "dispatch":
         if bad_title := tasks.check_title(r.get("title") or ""): return tasks.title_error(bad_title)
         ag = tasks.agents.ALIAS.get((r.get("agent") or "").lower(), "")
