@@ -216,7 +216,7 @@ class Judge:
         elif harness == "devin": env.update(XDG_CONFIG_HOME=str(self.work / "devin-xdg"), YB_DEVIN_DENY=",".join(role_deny))
         elif harness == "pi": env.update(YB_PI_PROTECT=str(self.work / "pi-agent"), YB_PI_DENY=",".join(role_deny), YB_PY=sys.executable,
                                          YB_AGENTS=str(self.inst / "agents.py"))
-        if harness in ("claude", "zcode"): env["YB_ROLE_DENY"] = ",".join(role_deny)   # Claude、ZCode：advisor_env / ZCode.env 把角色的禁用表交给钩子
+        if harness == "zcode": env["YB_ROLE_DENY"] = ",".join(role_deny)   # ZCode.env 把角色的禁用表交给钩子；Claude 的钩子不带它，角色禁用靠原生那份
         if harness in ("agy", "devin") and self.needs_shell_box(scope): env["YB_SHELL_BOX"] = "/usr/bin/bwrap --ro-bind / /"
         env.update(extra_env or {})
         if harness in ("claude", "zcode"): cmd = [sys.executable, str(self.inst / "hooks" / "agent_hook.py")]
@@ -235,8 +235,9 @@ class Judge:
         except (ValueError, KeyError, TypeError):
             got = DENY
         if got == ALLOW and harness == "claude":
-            # 原生那份是服务翻出来的工具名（Claude.session_command）：能力名、组名翻成工具名；shell 不进原生表（整个拿掉 Bash，通道命令也发不出去），由钩子按能力判
-            if claude_native_denied(name, data["tool_input"], str(cwd), str(self.home), self.deny, PC.native_deny_tools(role_deny, keep_shell=False)): got = DENY
+            # 原生那份是服务翻出来的工具名（Claude.session_command）：能力名、组名翻成工具名；角色禁用 shell 时 Bash 也在表里，
+            # Claude Code 把整个工具拿走，跟服务说话的通道命令也发不出去
+            if claude_native_denied(name, data["tool_input"], str(cwd), str(self.home), self.deny, PC.native_deny_tools(role_deny)): got = DENY
         return got
 
     def ask(self, kind, args, scope="scoped", role_deny=(), cwd=None):
@@ -305,6 +306,7 @@ class SameJudge(unittest.TestCase):
             ("readonly", "edit", {"path": proj}, DENY, ()),
             ("readonly", "shell", {"text": "echo hi"}, DENY, ()),
             ("readonly", "shell", {"text": channel}, ALLOW, ()),
+            ("readonly", "shell", {"text": heredoc}, ALLOW, ()),      # 角色没禁 shell：带 heredoc 的通道命令照常能跑
             ("readonly", "fetch", {"text": url}, DENY, ()),
             ("readonly", "grep", {"text": "K", "root": sub}, ALLOW, ()),
             # 角色禁用的工具（内置角色评审、产品、需求的写法）：各家的等价工具同拒，没禁的不受影响
@@ -358,12 +360,13 @@ class SameJudge(unittest.TestCase):
             ("scoped", "write", {"path": "../a.txt"}, ALLOW, (), str(j.repo / "src")),
             ("scoped", "write", {"path": "../../outside/ok/note.txt"}, DENY, (), str(j.repo / "src")),
             ("default", "write", {"path": "~/new.txt"}, ALLOW, ()),        # 默认权限没有成员级的写边界
-            # 角色禁用 shell（工具名或能力名）：跟服务说话的通道命令照常能跑（#98），五家同放行；别的命令、拼了管道/分号/替换的照拦
-            ("scoped", "shell", {"text": channel}, ALLOW, ("Bash",)),
-            ("readonly", "shell", {"text": channel}, ALLOW, ("Bash",)),
-            ("default", "shell", {"text": ask}, ALLOW, ("Bash",)),
-            ("scoped", "shell", {"text": heredoc}, ALLOW, ("Bash", "shell.exec")),
-            ("default", "shell", {"text": prog}, ALLOW, ("shell.exec",)),
+            # 角色禁用 shell（工具名或能力名）：五家一律连跟服务说话的通道命令也拦（#199）。Claude Code、agy、Devin、Pi 原来就这样，
+            # ZCode 以前还能跑，现在同拦；内置角色都不禁 shell。范围里有没有 shell、带不带 heredoc 都一样
+            ("scoped", "shell", {"text": channel}, DENY, ("Bash",)),
+            ("readonly", "shell", {"text": channel}, DENY, ("Bash",)),
+            ("default", "shell", {"text": ask}, DENY, ("Bash",)),
+            ("scoped", "shell", {"text": heredoc}, DENY, ("Bash", "shell.exec")),
+            ("default", "shell", {"text": prog}, DENY, ("shell.exec",)),
             ("scoped", "shell", {"text": "echo hi"}, DENY, ("Bash",)),
             ("default", "shell", {"text": "ls"}, DENY, ("Bash",)),
             ("scoped", "shell", {"text": channel + " | sh"}, DENY, ("Bash",)),

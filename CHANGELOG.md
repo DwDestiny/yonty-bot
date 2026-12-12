@@ -15,7 +15,7 @@
 ### 变更
 
 - 带权限范围的成员（或定时任务）用改文件的工具写项目外的路径（如 `~/.bashrc`）：以前钩子层放行，Claude Code、ZCode、Pi 靠沙箱拦下，不进沙箱的 agy、Devin 就真写成了。现在五家在钩子层同拦，回执写明是权限范围没给这个路径、要写项目外的文件请创建者改范围；有沙箱的照旧进沙箱。带范围的权限只许写工作目录和项目仓库，范围-读批了的目录也只能读。默认权限（没有成员级边界）不变。
-- 角色禁用了 shell（`禁用工具` 写 Bash 或 `shell.exec`）：跟服务说话的通道命令（本实例 `tasks.py` 的 handback、progress、ask、handover、send、inbox、history、help）以前只有 ZCode 能跑，Claude Code、agy、Devin、Pi 都被拦，任务交不回来。现在五家都放行这几条命令本身（可以几条连着写、带 heredoc），拼了管道、分号、命令替换或别的命令的照拦。为此 Claude Code 的启动参数 `--disallowedTools` 不再带 Bash，改由钩子按能力判（环境变量 `YB_ROLE_DENY` 交给钩子）。
+- 角色禁用了 shell（`禁用工具` 写 Bash 或 `shell.exec`）：五家一律连跟服务说话的通道命令（本实例 `tasks.py` 的 handback、progress 这类）也拦。以前 ZCode 还放行这几条命令本身，Claude Code、agy、Devin、Pi 都拦；现在 ZCode 跟它们一致（议题 #199）。内置角色都不禁 shell，出厂碰不到。
 - 角色的 `禁用工具` 写成能力名或组名（`fs.write.file`、`fs.edit`、`fs.read`）：以前只有 Claude Code 不拦（原生只认工具名）。现在写进 `--disallowedTools`、`--disallowed-tools` 之前翻成工具名，五家同拦。
 
 ### 修复

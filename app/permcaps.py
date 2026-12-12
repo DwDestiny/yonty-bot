@@ -346,17 +346,14 @@ def _deny_capabilities(values):
     return out
 
 
-def native_deny_tools(values, keep_shell=True):
+def native_deny_tools(values):
     """角色禁用的条目翻成 Claude 形状的原生工具名（Claude Code 的 --disallowedTools、ZCode 的 --disallowed-tools 只认工具名，能力名和组名它不认）。
-    能力名、组名、旧工具名都收，组名展开成它的全部工具；没登记的名字原样留着交给原生（TodoWrite 这类内部工具的原名只有原生认得）。
-    keep_shell=False 时 shell.exec 不在结果里：Claude Code 的原生禁用把 Bash 整个从工具表里拿走，跟服务说话的通道命令（tasks.py handback）也发不出去，
-    角色禁用 shell 改由钩子按能力判（hooks/scope_guard.py，通道命令除外）。"""
+    能力名、组名、旧工具名都收，组名展开成它的全部工具；没登记的名字原样留着交给原生（TodoWrite 这类内部工具的原名只有原生认得）。"""
     out = []
     items = re_split_commas(values) if isinstance(values, str) else list(values or [])
     for item in items:
         caps = _capability_name(str(item)) or [str(item)]
         for cap in caps:
-            if cap == "shell.exec" and not keep_shell: continue
             for name in (HARNESS_MAP["claude"].get(cap) if cap in CAPS_V1 else (cap,)):
                 if name and name not in out: out.append(name)
     return out

@@ -139,10 +139,7 @@ def advisor_env(t):
     顾问是全局设置，CLI 只有这个环境变量能按会话关。续跑和压缩都要用同一套，工具变了缓存前缀就变。"""
     off = tk.roles().get(t.get("role") or "开发", {}).get("no_advisor") or []
     env = tk.members.claude_env(tk._me(), t) if t.get("member") else {}   # 成员的压缩窗口、缓存时长（4.0）：开工、续接、压缩同一套
-    extra = {"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"} if off and (t.get("model") or "") in off else {}
-    deny = tk.roles().get(t.get("role") or "开发", {}).get("deny") or []
-    if deny: extra["YB_ROLE_DENY"] = ",".join(deny)   # 角色的禁用表交给钩子（#199）：原生 --disallowedTools 只留非 shell 的工具，角色禁用 shell 由 scope_guard 判
-    return dict(env, **extra)
+    return dict(env, **({"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"} if off and (t.get("model") or "") in off else {}))
 
 
 def compact_min(c=None):

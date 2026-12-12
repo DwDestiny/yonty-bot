@@ -69,7 +69,7 @@
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关 |
-| `wfpath.py` | 工作流安全读取、形状归一和 dir_fd 原子写助手；隐私钩子按路径规则的判定（钩子和失败回执的服务注共用）；服务通道命令（tasks.py handback 这类）的认法（scope_guard 和 agents.py 的适配器共用） |
+| `wfpath.py` | 工作流安全读取、形状归一和 dir_fd 原子写助手；隐私钩子按路径规则的判定（钩子和失败回执的服务注共用） |
 
 ## 子目录
 

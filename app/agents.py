@@ -50,7 +50,7 @@ def _load_permcaps():
             def mapping_state(self, harness, capability): return "none"
             def _deny_capabilities(self, values): return []
             def permission_rule(self, rule): return "", ""
-            def native_deny_tools(self, values, keep_shell=True): return [x for x in (values or []) if isinstance(x, str) and x]   # 词表读不出时钩子判不了角色禁用：照旧原样交给原生
+            def native_deny_tools(self, values): return [x for x in (values or []) if isinstance(x, str) and x]   # 词表读不出时翻不了工具名：照旧原样交给原生
             def expand_caps(self, caps, catalog=None): return []
             def translate_legacy_tools(self, tools, strict=False): return []
         return MissingPermcaps()
@@ -415,9 +415,7 @@ class Claude:
         if (b := self.bin()): cmd[0] = b
         if t.get("model"): cmd += ["--model", t["model"]]
         if t.get("effort"): cmd += ["--effort", t["effort"]]
-        # 原生只留非 shell 的工具：Claude Code 把 Bash 整个从工具表里拿走，跟服务说话的通道命令也发不出去；角色禁用 shell 由钩子判（#199）。
-        # 能力名、组名翻成工具名，原生才认。
-        deny = permcaps.native_deny_tools(tk.roles().get(t.get("role") or "", {}).get("deny") or [], keep_shell=False)
+        deny = permcaps.native_deny_tools(tk.roles().get(t.get("role") or "", {}).get("deny") or [])   # 能力名、组名翻成工具名，原生才认
         if deny: cmd += ["--disallowedTools"] + deny
         return cmd
 
@@ -1266,7 +1264,7 @@ def _agy_decide(name, args, cwd, model, sid, env):
     cl, conflict = _merge_aliases(args, _agy_keymap(tool))
     if conflict: return out(no(T('参数有两种写法且内容不一致：') + T('、').join(conflict)))
     target = _hook_target_text(tool, cl)
-    if role_denied(capability, env.get("YB_AGY_DENY") or env.get("YB_ROLE_DENY"), tool, cl.get("command"), cwd): return out(no(T('这个角色不能用 {0}', tool)))
+    if capability and capability in permcaps._deny_capabilities(env.get("YB_AGY_DENY") or env.get("YB_ROLE_DENY")): return out(no(T('这个角色不能用 {0}', tool)))
     if tool in ("Read", "Write", "Edit"):
         if not cl.get("file_path"): return out(no(T('认不出要读写的路径，按拦下处理')))
         fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
@@ -1912,29 +1910,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 SERVICE_MARK = "yb-service-control"   # 和 hooks/scope_guard.py 的标记一字不差：放行的是本实例的服务通道命令
-
-_WFPATH = []
-
-
-def _wfpath():
-    """实例根目录的 wfpath.py 按文件路径取（实例是拷出来的文件树，不是包）。读不到就让错抛出去：钩子入口按拦下处理，不退回“什么都当通道命令”。"""
-    if not _WFPATH:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
-        spec = importlib.util.spec_from_file_location("yb_wfpath_agents_" + str(abs(hash(path))), path)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _WFPATH.append(m)
-    return _WFPATH[0]
-
-
-def service_channel(cmd, cwd):
-    """这条 shell 命令是不是只由本实例 tasks.py 的通道命令组成。判法和 hooks/scope_guard.py 是同一个函数（wfpath.service_channel_cmd）。"""
-    return _wfpath().service_channel_cmd(cmd, cwd, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tasks.py"))
-
-
-def role_denied(capability, deny, tool, cmd, cwd):
-    """角色禁用的能力盖住这次调用。唯一的例外是本实例 tasks.py 的通道命令：跟服务说话不算用工具（#98），角色禁用 shell 也要能交回。
-    以前适配器在进护栏之前就按角色拒了 shell，护栏里给通道命令留的口子够不着（#199 差分测试）；现在先认出通道命令，其余照拒，护栏随后照常判。"""
-    if not capability or capability not in permcaps._deny_capabilities(deny): return False
-    return not (tool == "Bash" and service_channel(cmd, cwd))
 GUARD_REASON = []   # 最近一次 _guard 放行时护栏给的标记（permissionDecisionReason）；钩子入口都是单线程的独立进程
 
 
@@ -2059,7 +2034,7 @@ def pi_hook(stdin, env=None):
             tool = PI_TOOLS.get(name, "")
             if not tool: dec = no(T('{0} 不在放行的工具里', name)); return dec
             capability = permcaps.capability_of("pi", name)
-            if role_denied(capability, env.get("YB_PI_DENY") or env.get("YB_ROLE_DENY"), tool, args.get("command"), cwd): dec = no(T('这个角色不能用 {0}', tool)); return dec   # Pi 的命令就是入参里的 command（cl 在这之后才拼）
+            if capability and capability in permcaps._deny_capabilities(env.get("YB_PI_DENY") or env.get("YB_ROLE_DENY")): dec = no(T('这个角色不能用 {0}', tool)); return dec
             if tool == "Bash": cl = {"command": str(args.get("command") or "")}
             else:
                 if not args.get("path"): dec = no(T('认不出要读写的路径，按拦下处理')); return dec
@@ -2458,7 +2433,7 @@ def devin_hook(stdin, env=None):
             tool = DEVIN_TOOLS.get(name, "")
             if not tool: dec = no(T('{0} 不在放行的工具里', name)); return dec
             if not capability and name == "glob": capability = permcaps.capability_of("devin", "find_file_by_name")
-            if role_denied(capability, env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY"), tool, args.get("command"), cwd): dec = no(T('这个角色不能用 {0}', tool)); return dec
+            if capability and capability in permcaps._deny_capabilities(env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY")): dec = no(T('这个角色不能用 {0}', tool)); return dec
             own = [os.path.realpath(x) for x in (env.get("XDG_CONFIG_HOME"), os.path.join(env.get("HOME") or "/nonexistent", ".local", "share", "devin")) if x]
             if tool in ("Read", "Write", "Edit"):
                 if not args.get("file_path"): dec = no(T('认不出要读写的路径，按拦下处理')); return dec

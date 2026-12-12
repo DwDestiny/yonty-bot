@@ -961,35 +961,6 @@ def control_cmd(ops, cmd, base, tasks_py):
     return os.path.basename(p) == "tasks.py" and os.path.realpath(os.path.join(base, p)) == os.path.realpath(tasks_py)
 
 
-CTRL_OPS = ("handback", "progress", "ask", "handover", "send", "inbox", "history", "help")   # 跟服务说话的子命令
-# 不加引号的词：第一个字符不能是 #，后面可以带（任务编号写成 短名#N；bash 里词中间的 # 不是注释，词首的才是，所以词首的照旧不认）
-_CTRL_WORD = r"""(?:'[^'\n]*'|"[^"$`\\\n]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#](?:[^\s'"$`\\;&|<>(){}*?\[\]!]|#)*)"""
-_CTRL_HEAD = re.compile(r"\s*(?:cd\s+(" + _CTRL_WORD + r")\s*&&\s*)?python3\s+(" + _CTRL_WORD + r")\s+(" + "|".join(CTRL_OPS) + r")((?:\s+" + _CTRL_WORD + r")*)"
-                        r"(?:\s*<<(-?)\s*(['\"])(\w+)\6)?\s*")
-_CTRL_UNQ = lambda w: w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
-
-
-def service_channel_cmd(cmd, cwd, tasks_py):
-    """cmd 是不是只由本实例 tasks.py 的通道命令组成（可以几条连着写，各带各的 heredoc；实测模型常把交回和交接写在同一次里）。
-    一行一条：可以带前面的 cd … &&，标准输入只认引号包住结束标记的 heredoc（不展开），不许接别的命令、管道、替换；跟 bash 一样，
-    结束标记得独占一整行，只有 <<- 能在前面有制表符。hooks/scope_guard.py 在能力白名单之前放行它，agents.py 的适配器在角色禁用 shell 时放行它，
-    两处共用这一份判法。tasks_py 是本实例 tasks.py 的路径。"""
-    lines, i, n, cwd = (cmd or "").split("\n"), 0, 0, cwd or os.getcwd()
-    while i < len(lines):
-        if not lines[i].strip(): i += 1; continue
-        m = _CTRL_HEAD.fullmatch(lines[i])
-        if not m: return False
-        base = os.path.join(cwd, os.path.expanduser(_CTRL_UNQ(m.group(1)))) if m.group(1) else cwd   # cd 之后的行在新目录里跑
-        p = os.path.expanduser(_CTRL_UNQ(m.group(2)))
-        if os.path.basename(p) != "tasks.py" or os.path.realpath(os.path.join(base, p)) != os.path.realpath(tasks_py): return False
-        term, dash, cwd, n, i = m.group(7) or "", bool(m.group(5)), base, n + 1, i + 1
-        if term:
-            while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != term: i += 1
-            if i == len(lines): return False   # 没有结束标记：后面的都会被当成标准输入以外的东西，不认
-            i += 1
-    return n > 0
-
-
 def _rx_hit(p, text):
     try: return bool(re.search(p, text))
     except re.error: return True   # 配置里的正则写错了：钩子见什么都拦，照拦下的算
