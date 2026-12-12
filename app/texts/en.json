@@ -2526,5 +2526,8 @@
  "总是允许的规则和成员已批的项目外权限：": "Always-allow rules and member permissions granted outside their projects: ",
  "读权限收回": "read permission revoked",
  "还没有总是允许的规则或成员已批的项目外权限。": "No always-allow rules or member permissions granted outside their projects yet.",
- "项目的主负责人和开关：每个项目有一个主负责人，没有就不开工。主负责人管整个项目：开线、派活、带下级。换人时，原来挂在旧负责人下的成员一并转到新负责人下。set、merge、move-repo、withdraw、split 只在主人私聊这条链上用；成员的任务里只能 list、show。merge/move-repo/withdraw/split 不带 --confirm 只预演，带了才执行。": "Projects' leads and switches: every project has one lead, and without one no work starts. The lead runs the whole project: opening lines, assigning work, supervising members. When the lead is replaced, members under the old lead move to the new one. set, merge, move-repo, withdraw and split only work on the owner's private-chat chain; members tasks can only use list and show. merge/move-repo/withdraw/split without --confirm only rehearse; with it they execute."
+ "项目的主负责人和开关：每个项目有一个主负责人，没有就不开工。主负责人管整个项目：开线、派活、带下级。换人时，原来挂在旧负责人下的成员一并转到新负责人下。set、merge、move-repo、withdraw、split 只在主人私聊这条链上用；成员的任务里只能 list、show。merge/move-repo/withdraw/split 不带 --confirm 只预演，带了才执行。": "Projects' leads and switches: every project has one lead, and without one no work starts. The lead runs the whole project: opening lines, assigning work, supervising members. When the lead is replaced, members under the old lead move to the new one. set, merge, move-repo, withdraw and split only work on the owner's private-chat chain; members tasks can only use list and show. merge/move-repo/withdraw/split without --confirm only rehearse; with it they execute.",
+ "fmt.paren": " ({0})",
+ "fmt.paren_dot": " ({0}.)",
+ "fmt.relay_for": "{0} (for {1})"
 }

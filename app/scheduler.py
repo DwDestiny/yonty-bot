@@ -574,7 +574,7 @@ def fire(tk, sc, extra=""):
     who = mm.get(tk, sc.get("member")) if sc.get("member") else None
     who = who if who and who.get("status") == "active" else owner_m   # 这次运行算谁的：它投递时“上级”是按它算的
     r = mm.ref_dest(tk, who, sc.get("to") or "", at=sc.get("created")) if who else {}
-    brief = (T('{0}\n\n这是定时任务 {1}「{2}」的一次运行（{3}）。权限只到范围文件为止。结果投递给：{4}', sc['brief'], sc['ref'], disp_name(sc['name']), sc['when'], shown_to) + (f"（{r['note']}）" if r.get("note") else "") + T('（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。') + f"{pace}{extra}")
+    brief = (T('{0}\n\n这是定时任务 {1}「{2}」的一次运行（{3}）。权限只到范围文件为止。结果投递给：{4}', sc['brief'], sc['ref'], disp_name(sc['name']), sc['when'], shown_to) + (T('fmt.paren', r['note']) if r.get("note") else "") + T('（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。') + f"{pace}{extra}")
     req = {"channel": (sc["creator"].get("origin") or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "schedule", "name": T('定时任务 {0}', sc['ref']), "owner": False}   # 请求者来源指纹按原始记录；模块级函数没有 tk，登记在棘轮
     kw = dict(title=f"{sc['ref']} {sc['title']}"[:80], repo=sc["repo"], brief=brief, role=sc.get("role") or "", model=sc.get("model") or "",
               effort=sc.get("effort") or "", status="approved", requester=req, origin=tk.origin_place(sc["creator"].get("origin")), schedule=sc["ref"],

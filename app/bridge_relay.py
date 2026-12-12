@@ -339,7 +339,7 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
                         T('本任务已自动追加指令 {0} 次（上限 {1}，加预算不算）\n', t.get('auto_follow', 0), br.RELAY_MAX)
             + cost_line
             + T('这活属于“{0}”', tasks.thing_label(t.get('thing') or tasks.MAIN_THING)) + (T('（成员 {0}）', tasks.members.name_of(tasks._me(), t['member'])) if t.get("member") else "")
-            + T('；这个项目开着的线：{0}', T('、').join(s['thing'] + ('（' + tasks.members.name_of(tasks._me(), s['line']['member']) + '）' if s['line'].get('member') else '') for s in tasks.members.lines(tasks._me(), repo=t['repo'], open_only=True)) or '没有')
+            + T('；这个项目开着的线：{0}', T('、').join(s['thing'] + (tasks.tr('fmt.paren', tasks.members.name_of(tasks._me(), s['line']['member'])).strip() if s['line'].get('member') else '') for s in tasks.members.lines(tasks._me(), repo=t['repo'], open_only=True)) or '没有')
             + T('（接着做写 --line；一直要做的先开线、配成员')
             + ("" if br.owner_dm_task(t) else T('；名字可能是{0}私下起的，不在这个聊天里说', br.OWNER_NAME)) + "）\n"
             + brief_part +

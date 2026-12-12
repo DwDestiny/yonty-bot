@@ -109,7 +109,7 @@ def build_prompt(ev, name, ctx=(), quoted=None):
     parts = [T('[{0}消息]\n发送人：{1}（{2} {3}）\n是{4}本人：{5}\n会话：{6}，chat_id {7}\n消息 ID：{8}；类型：{9}\n', ch.label, name, ch.id_kind, ev.get('sender_id'), br.OWNER_NAME, br.tasks.plabel("yesno", "yes" if br.is_owner(ev) else "no", br.tasks.LANG), chat, ev.get('chat_id'), ev.get('message_id'), ev.get('message_type'))]
     if ev.get("files"):
         parts.append(T('附件已存到本机：') + T('、').join(ev["files"]) + T('（图片可直接用 Read 看）\n'))
-    if ev.get("file_notes"): parts.append("（" + T('；').join(ev["file_notes"]) + "）\n")
+    if ev.get("file_notes"): parts.append(T("fmt.paren", T('；').join(ev["file_notes"])).strip() + "\n")
     others = [m for m in ev.get("mentions") or [] if (m or {}).get("id") != br.BOT_OPEN_ID]
     if others:
         parts.append(T('这条消息 @ 了：') + T('、').join(f"{m.get('name')}({m.get('id')})" for m in others) + "\n")
@@ -1126,7 +1126,8 @@ def with_retry(ev, key, result, redo, follow=True):
         pend = br.unassigned_lines(ev, key) if follow and not errs else []   # 转交没写 --need 被拒、这句还没归属（约定 2.8 硬的第 2 条）：退回重写
         errs.extend(pend)
         if not errs:
-            if sticky: result = ((result or "").strip() + "\n\n" + sticky_text()).strip()   # 重写改口也丢不掉：没成的照实带给主人
+            if sticky and (empty_ack(result) or not (result or "").strip()):   # 重写是空泛短回（收到、好的这类）或干脆没话：失败照实附给主人；重写自己照实说了的不重复贴（test_rewrite_does_not_redo_succeeded_command）
+                result = ((result or "").strip() + "\n\n" + sticky_text()).strip()
             break
         fatal = list(dict.fromkeys(x for x in errs if getattr(x, "fatal", False)))
         if fatal:   # 实例状态写坏一类：主控改写救不了，不退回重写（退回了，主控改口只说一句话，上一轮的原因就跟着丢了）；原因当场拼进给主人的回复

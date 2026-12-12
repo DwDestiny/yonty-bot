@@ -682,7 +682,7 @@ def quota_command(ev, text):
         except Exception:
             br.log.exception("switch agent failed")
             why = tasks.tr("error.internal_short")
-        (bad if why else ok).append(tasks.ref(t) + (f"（{why}）" if why else ""))
+        (bad if why else ok).append(tasks.ref(t) + (tasks.tr("fmt.paren", why) if why else ""))
     return "\n".join(([T('换好了，ZCode 接着干：') + T('、').join(ok) + T('。它的结果等额度恢复后由主负责人收。')] if ok else []) + ([tasks.tr("quota.switch_failed", bad=T('、').join(bad), next=tasks.tr("quota.switch_next"))] if bad else []))
 
 
@@ -750,7 +750,7 @@ def plan_sync(now):
         if sig != seen["sig"] and not (st == "running" and t.get("quota_turn") == t.get("turn")) and st in ("running", "waiting", "done", "failed", "lost", "cancelled"):
             mates = [x for x in tasks.plan_pool(t.get("project"), t["plan"]) if x["status"] not in team.DEAD]
             word = {"running": T('开工') if (t.get("turn") or 0) <= 1 else T('接着干'), "waiting": "停工" if t.get("held") else T('等答复')}.get(st) or tasks.LABEL.get(st, st)
-            lines.append(f"{n} {word}：{t['title']}" + (f"（{t['plan']} {sum(x['status'] == 'done' for x in mates)}/{len(mates)}）" if st == "done" else ""))
+            lines.append(f"{n} {word}：{t['title']}" + (tasks.tr("fmt.paren", f"{t['plan']} {sum(x['status'] == 'done' for x in mates)}/{len(mates)}") if st == "done" else ""))
             if st in ("failed", "lost"): lines[-1] += "，" + br.short(next((e["text"] for e in reversed(evs) if e["kind"] == st), "").split("\n")[0], 100)
         if br.in_feishu_task(t): lines = []
         if lines or sig != seen["sig"] or len(evs) != seen["n"]:
