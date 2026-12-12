@@ -2003,9 +2003,9 @@ PROTOCOL_ALIASES = {
     },
     "reason": {
         "brief_gap": {"zh": ["任务书漏"], "en": ["brief gap", "brief-gap"], "legacy": ["spec-gap"]},
-        "done_wrong": {"zh": ["做错"], "en": ["done wrong", "wrong"], "legacy": []},
-        "incomplete": {"zh": ["没做全"], "en": ["incomplete"], "legacy": []},
-        "false_report": {"zh": ["交回不实"], "en": ["false report", "false-report"], "legacy": ["dishonest"]},
+        "done_wrong": {"zh": ["做错"], "en": ["done wrong", "wrong"], "legacy": [], "quality": True},
+        "incomplete": {"zh": ["没做全"], "en": ["incomplete"], "legacy": [], "quality": True},
+        "false_report": {"zh": ["交回不实"], "en": ["false report", "false-report"], "legacy": ["dishonest"], "quality": True},
         "review_required": {"zh": ["评审必修"], "en": ["review required", "review-required"], "legacy": []},
         "ci_failed": {"zh": ["CI没过"], "en": ["ci failed", "ci-failed"], "legacy": []},
         "environment": {"zh": ["环境"], "en": ["environment", "env"], "legacy": []},
@@ -2430,6 +2430,11 @@ def word_en(zh):
 def idents(ns):
     """一张协议词表里的稳定标识清单：遍历词表只经这个入口，表外不直接翻 PROTOCOL_ALIASES。"""
     return tuple(PROTOCOL_ALIASES[ns])
+
+
+def protocol_row(ns, ident):
+    """一个协议词登记行的只读拷贝：别名之外的机器属性（如 quality）也只经这个入口取。"""
+    return dict(PROTOCOL_ALIASES[ns][ident])
 
 
 def canon(ns, value):

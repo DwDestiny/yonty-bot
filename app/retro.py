@@ -52,15 +52,23 @@ def canon_reason(word):
     return i18n.label("reason", ident, "zh") if ident else str(word or "")
 
 
-def _reason_words():
-    words = set(CAUSES)
+def _reason_words(quality=None):
+    """返工原因词形。quality=False 只取不算质感返工的原因；自定义分类没有质感标记，保守按非质感算。"""
+    words = set(CAUSES) if quality is None else (set(CAUSES) - set(DEFAULT_CAUSES) if quality is False else set())
     for ident in PROTOCOL_REASON_IDS:
-        words.update(i18n.aliases("reason", ident))
+        row = i18n.protocol_row("reason", ident)
+        if quality is None or bool(row.get("quality")) == quality:
+            words.update(i18n.aliases("reason", ident))
     return sorted(words, key=lambda w: (-len(w), w))
 
 
+def _reason_line(quality=None):
+    return re.compile(r"^\s*(?:原因|reason)\s*[:：]\s*(" + "|".join(map(re.escape, _reason_words(quality))) + r")", re.M | re.I)
+
+
 PROTOCOL_REASON_IDS = i18n.idents("reason")
-LINE = re.compile(r"^\s*(?:原因|reason)\s*[:：]\s*(" + "|".join(map(re.escape, _reason_words())) + r")", re.M | re.I)
+LINE = _reason_line()
+NOT_QUALITY_LINE = _reason_line(False)   # 质感退回判断只用非质感原因豁免；做错、没做全、交回不实仍然算质感返工
 DEFAULTS = {"enabled": False, "weekday": 6, "hour": 20, "days": 7, "min_tasks": 5}
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("retro") or {}))
 
