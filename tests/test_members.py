@@ -263,10 +263,10 @@ class LineTest(Base):
         self.assertEqual((t['member'], t['thing'], t['model'], t['effort']), ('Max', '文档', 'opus', 'high'))
         self.assertIn('交给 Max', out)
         d = self.t.directive_of({'title': '乱派', 'repo': self.repo, 'text': 'x', 'verify': '无', 'line': '不存在'})
-        self.assertIn('派活没成', self.b.dispatch_one(self.e.ev('x'), d))
+        self.assertIn('派活没成', str(self.b.dispatch_one(self.e.ev('x'), d)))   # 失败是 FailText 结果对象：取 str() 判内容
         self.assertFalse([x for x in self.t.all_tasks() if x['title'] == '乱派'])
         d = self.t.directive_of({'title': '老写法', 'repo': self.repo, 'text': 'x', 'verify': '无', 'thing': '杂事'})
-        self.assertIn('--thing 是老写法', self.b.dispatch_one(self.e.ev('x'), d))
+        self.assertIn('--thing 是老写法', str(self.b.dispatch_one(self.e.ev('x'), d)))
 
     def test_dispatch_block_carries_this_rounds_attachments(self):
         """[派活] 块建的任务也记下这一轮消息带的附件（开工时拷进工作树）；主人私聊里的附件不给同事发起的。"""

@@ -45,10 +45,10 @@ class Branches(unittest.TestCase):
         self.assertNotIn('--target', self.t.mr_cmd(self.t.load(t['id']), self.t.load(t['id']).get('base') or ''))   # 合并请求指向默认分支，不指向基准
         for kw, why in (({'base': 'nope'}, '开工基准分支 nope'), ({'target': 'nope'}, '目标分支 nope 远端没有')):
             out = self.b.dispatch_one(self.e.ev('派'), self.d(title='乙', **kw))
-            self.assertIn('派活没成', out); self.assertIn(why, out)
-        self.assertIn('不合规矩', self.b.dispatch_one(self.e.ev('派'), self.d(title='乙', target='-x')))   # 不合规矩的名字不悄悄当没写
+            self.assertIn('派活没成', str(out)); self.assertIn(why, str(out))   # 失败结果对象：显式取 str()
+        self.assertIn('不合规矩', str(self.b.dispatch_one(self.e.ev('派'), self.d(title='乙', target='-x'))))   # 不合规矩的名字不悄悄当没写
         self.t.cloud_ok = lambda *a: ''
-        self.assertIn('只在本机，云端看不到', self.b.dispatch_one(self.e.ev('派'), self.d(title='乙', base='feat-x', cloud=True)))
+        self.assertIn('只在本机，云端看不到', str(self.b.dispatch_one(self.e.ev('派'), self.d(title='乙', base='feat-x', cloud=True))))
         self.assertFalse([x for x in self.t.all_tasks() if x['title'] == '乙'])
         t3 = self.e.task(title='戊', target='gone', status='approved', moved=True, base='origin/main')
         self.t.make_worktree(t3)                                            # 换人接手：起点分支没了也照样从任务分支接着做
