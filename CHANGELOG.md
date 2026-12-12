@@ -1,6 +1,6 @@
 # 更新日志
 
-> 5.7.0 · 2026-12-12 · 维护：Yonty Bot contributors
+> 5.7.1 · 2026-12-12 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,10 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [5.7.1] - 2026-12-12
+
+这一版只修一处显示：主人给成员改名后，列表里不再露出旧名字。升级不用等任务跑完，没有人工步骤。
 
 ### 修复
 

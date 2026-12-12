@@ -163,6 +163,7 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 5.7.1（2026-12-12）按 CHANGELOG 5.7.1，没有人工步骤，不用等任务跑完：成员名下的事存“成员-键”，`tasks.thing_label` 和 `/team` 显示时换成 `members.display` 给的现在名字；退场成员名下的事不进 `/team`。
 - 5.7.0（2026-12-12）按 CHANGELOG 5.7.0，没有人工步骤，不用等任务跑完：给人看的中文字面量由 `scripts/ci/i18n_wrap.py` 包成 `T("中文")`，中文原文当键，英文在 `app/texts/en.json`；存盘的机器词不翻，显示走各自的 label 函数；`tests/test_i18n_machine_ratchet.py` 盯译文流进比较、键、正则和可选值，`test_i18n_e2e` 的全命令扫描盯英文实例回复里的汉字、全角标点和粘连。
 - 5.6.0（2026-12-12）按 CHANGELOG 5.6.0，没有人工步骤，不用等任务跑完（`UPGRADE.json` 的 `wait_below` 仍是 `5.4.0`）：多仓库项目只改 `state/projects.json` 的条目（加 `repos`、`aliases`），老任务、定时、触发记录的项目名永不改写，归属按别名现算；合并中途断了，服务启动和 `project` 命令开头都跑 `projects.align` 补齐，退场标记先于 projects.json 落盘、合并没发生的标记一分钟后作废。读权限的分页读在 `app/grants.py`：批准生成持久的叫醒校验，重启后补送的叫醒轮只认原样那一条；主人私聊那一轮的 audience 由 `bridge_marks.owner_private_aud` 统一给出。
 - 5.5.3（2026-12-11）按 CHANGELOG 5.5.3，没有人工步骤，不用等任务跑完。常驻进程在 `app/bridge_keep.py`，身份登记在 `app/bridge_marks.py`：授权带 `since`（这一轮开始的时刻）和 `base`，来访的命令和常驻 claude 之间的每个进程都要晚于 `since` 起，上一轮留下的后台子进程拿不到下一轮的身份。回滚：`chat_keepalive_min` 写 `0`。
