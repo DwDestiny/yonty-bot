@@ -202,8 +202,23 @@ def finish_instance_threads(test, inst, timeout=THREAD_WAIT_S):
         for a in list(getattr(b, 'ACTIVE', {}).values()):
             try: b.cancel_turn(a)
             except Exception: pass
-        if hasattr(b, 'stop_workers'):
-            try: left += b.stop_workers(max(0.1, deadline - time.time()))
+    # 会话工作线程按模块副本停：有的测试（如渠道验收 Outbound）除了实例那份还另外加载一份 bridge 副本派活，
+    # worker 挂在副本的 workers 表上，只停实例那份永远叫不醒它。按活着的 worker 线程反查它属于哪份模块（线程目标的 __globals__），逐份发停止信号。
+    seen = set()
+    bridges = []
+    if b is not None: bridges.append(b)
+    for th in threading.enumerate():
+        gl = getattr(getattr(th, '_target', None), '__globals__', None)
+        if gl and callable(gl.get('stop_workers')) and gl.get('__name__', '').endswith('bridge_turns') or (gl and callable(gl.get('stop_workers')) and 'worker' in gl):
+            key = id(gl['stop_workers'])
+            if key not in seen:
+                seen.add(key)
+                class _M: pass
+                m = _M(); m.stop_workers = gl['stop_workers']
+                bridges.append(m)
+    for bb in bridges:
+        if hasattr(bb, 'stop_workers'):
+            try: left += bb.stop_workers(max(0.1, deadline - time.time()))
             except Exception as e: test.fail('停会话工作线程失败：%s: %s' % (type(e).__name__, e))
     remain = max(0, deadline - time.time())
     agents = getattr(getattr(inst, 't', None), 'agents', None)
