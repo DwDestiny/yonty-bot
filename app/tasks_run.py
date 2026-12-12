@@ -999,7 +999,7 @@ def _run(tid):
                 p.stdin.write(stdin); p.stdin.close()
                 if ag.conf.get("max_min"):
                     timer = threading.Event()   # 到点不直接停：叫上级看，等处置
-                    threading.Thread(target=tk.watch_turn, args=(tid, p, st, float(ag.conf["max_min"]) * 60, timer), daemon=True).start()
+                    agents.bg_start(f"yb-bg-watch-turn-{tid}", tk.watch_turn, args=(tid, p, st, float(ag.conf["max_min"]) * 60, timer))
                 for obj in tk.agent_events(p, st, raw):
                     if obj.get("type") == "system" and obj.get("subtype") == "init":
                         tk.note_agent_model(ag.name, obj.get("model"))

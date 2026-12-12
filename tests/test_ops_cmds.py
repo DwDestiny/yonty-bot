@@ -48,8 +48,9 @@ class Harness(TT.Base):
         self.e.respond = respond
 
     def tearDown(self):
-        """先等本产品后台线程完（tearDown 早于 addCleanup 删实例）；再核对服务的记录标签从不外露。"""
-        TB.finish_product_threads(self)
+        """先停并等本产品后台线程完（tearDown 早于 addCleanup 删实例）；再核对服务的记录标签从不外露。
+        会话工作线程有停止信号，收尾唯一入口是 finish_instance_threads：只等不停的 finish_product_threads 等不来它们退出。"""
+        TB.finish_instance_threads(self, self.e)
         mark = self.b.team.REC_MARK
         self.assertFalse([c for *_, c in self.e.sent if mark in str(c)])
         self.assertFalse([s['prompt'][:200] for s in self.e.streams if mark in s['prompt']])

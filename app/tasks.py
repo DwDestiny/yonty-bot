@@ -1052,7 +1052,8 @@ def stream_sweep_bg(limit=2):
             try: fcntl.flock(lockf, fcntl.LOCK_UN)
             finally: lockf.close()
     try:
-        threading.Thread(target=go, daemon=True).start(); return True
+        agents.bg_start("yb-bg-stream-sweep-" + uuid.uuid4().hex[:8], go)
+        return True
     except BaseException:
         try: fcntl.flock(lockf, fcntl.LOCK_UN)
         finally: lockf.close()

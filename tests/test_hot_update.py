@@ -52,7 +52,7 @@ class ReleaseTest(Base):
         i = self.inst
         for f in ('bridge.py', 'tasks.py'):
             s = (i / f).read_text(); (i / f).unlink(); (i / f).write_text(s)
-        s = i / 'hooks'; real = os.path.realpath(s); s.unlink(); shutil.copytree(real, s, symlinks=True); shutil.rmtree(i / 'releases'); (i / 'current').unlink()
+        s = i / 'hooks'; real = os.path.realpath(s); s.unlink(); shutil.copytree(real, s, symlinks=True); os.rename(i / 'releases', i.parent / 'old-releases-away'); (i / 'current').unlink()
         s = (A.ROOT / 'app' / 'upgrade.py').read_text(); (i / 'upgrade.py').unlink(); (i / 'upgrade.py').write_text(s)
         self.assertTrue(load_up(i).must_wait(str(A.ROOT), '3.1.0'), '还没有 releases：要等任务跑完')
         self.scaffold()
