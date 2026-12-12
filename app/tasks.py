@@ -28,7 +28,7 @@ def _T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import bisect, copy, errno, gzip, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
+import bisect, copy, difflib, errno, gzip, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -1670,6 +1670,8 @@ def freeze_legacy_scope(t):
 
 # ---------- 任务树（MR1）：节点就是任务记录；tree 是结构，need 只在需求根上 ----------
 TITLE_LEN_MIN, TITLE_LEN_MAX = 2, 40
+TITLE_COPY_SIM_MIN_ZH, TITLE_COPY_SIM_MIN_EN = 40, 80   # 主人原话够长才查模糊重合：中文按字、英文按字符
+TITLE_COPY_VERBATIM_MIN = 12   # 短原话也拦“大段逐字搬进标题”；几个字的重合不算
 TITLE_BAD_PREFIX = tuple(i18n.aliases("tree_bad_prefix", "dispatch") + i18n.aliases("tree_bad_prefix", "instruction")) + ("[PLAN]", "[TODO]")
 
 
@@ -1687,7 +1689,13 @@ def check_title(title, owner_text=""):
     if x.startswith(TITLE_BAD_PREFIX): return "tree.title.prefix"
     if any(x.startswith(w) for w in i18n.aliases("tree_bad_start", "seen")): return "tree.title.copy"
     if x.endswith(("?", "？")): return "tree.title.question"
-    if owner_text and (title_text(owner_text) == x or x == title_text(owner_text)[:20]): return "tree.title.copy"
+    if owner_text:
+        y = title_text(owner_text)
+        if y == x or x == y[:20]: return "tree.title.copy"
+        xl, yl = x.lower(), y.lower()
+        if len(x) >= TITLE_COPY_VERBATIM_MIN and xl in yl and len(x) * 5 >= len(y) * 3: return "tree.title.copy"   # 六成以上原话逐字搬进标题
+        sim_min = TITLE_COPY_SIM_MIN_ZH if any(0x4E00 <= ord(c) <= 0x9FFF for c in y) else TITLE_COPY_SIM_MIN_EN
+        if len(y) > sim_min and len(x) >= 8 and difflib.SequenceMatcher(None, xl, yl).ratio() >= 0.85: return "tree.title.copy"
     for ph in i18n.aliases("tree_placeholder", "need") + i18n.aliases("tree_placeholder", "chat"):
         pat = re.sub(r"[^\s\\]+\\#N", lambda _m: r"\S+#\d+", re.escape(ph)).replace(re.escape("X"), r"\S+")
         if re.fullmatch(pat, x): return "tree.title.copy"

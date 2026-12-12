@@ -10,8 +10,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prompt_size  # noqa: E402
 
-# 基线（slim 第一轮后实测，瘦身前 zh 7553/4145/3974、en 20811/11404/10935）：zh ctrl 6759 lead 3741 member 3570；en ctrl 18574 lead 10399 member 9930。主幕僚补回旁听“涉及私密、拿不准的不插”和“里面有主人的发言也一样”（没有代码拦，不能删），ctrl 基线随之调到 zh 6811、en 18789。只许减。
-BASELINE = {"zh": {"ctrl": 6811, "lead": 3741, "member": 3570}, "en": {"ctrl": 18789, "lead": 10399, "member": 9930}}
+# 基线（slim2 后实测；slim 第一轮后 zh 6811/3741/3570、en 18789/10399/9930，瘦身前 zh 7553/4145/3974、en 20811/11404/10935）。只许减。
+BASELINE = {"zh": {"ctrl": 6665, "lead": 3670, "member": 3499}, "en": {"ctrl": 18203, "lead": 10139, "member": 9670}}
 
 
 class PromptSizeRatchet(unittest.TestCase):

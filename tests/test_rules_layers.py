@@ -124,7 +124,7 @@ class Layers(unittest.TestCase):
         self.t.set_runtime('ctrl', '主人', '测试', agent='agy')
         w = self.t.rules_overrun()
         self.assertIn('超过 agy', w); self.assertIn('“主人加的大节”', w); self.assertIn('字节', w)
-        self.assertLess(w.index('“主人加的大节”'), w.index('“怎么回”'), '大的节排前面')
+        self.assertLess(w.index('“主人加的大节”'), w.index('“办事的命令”'), '大的节排前面')
         self.assertIn('/model 主控 claude', w)
         f.write_text('## 小\n\n短\n', encoding='utf-8'); self.assertEqual(self.t.rules_overrun(), '')
 
@@ -399,7 +399,7 @@ class SingleEntry(unittest.TestCase):
         why = rs.check(rs.join_chat(self.t.charter(), self.t.overview(), rules + pad), rules + pad, cls)
         for w in ('规则文件', '字节', '超过 agy 的', '24KB', '24576 字节', '不开工', '“主人加的大节”', '准则、总览、常驻提示词和文件头共', 'tasks.py docs 主控'):
             self.assertIn(w, why, w)
-        self.assertLess(why.index('“主人加的大节”'), why.index('“怎么回”'), '最大的节排前面')
+        self.assertLess(why.index('“主人加的大节”'), why.index('“办事的命令”'), '最大的节排前面')
         self.assertTrue(why.endswith('。'), why)
         self.assertNotIn('/model', why, '换哪家由调用方按当时谁能用接上，这里只说为什么、精简哪里')
         self.assertEqual(rs.size(text, cls), len(self.ag.AGY_RULES_HEAD.encode()) + len(text.encode()))

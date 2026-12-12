@@ -964,6 +964,7 @@ def _run(tid):
                 prompt, resume = tk.escalate(tid, why, "", last) + "\n\n" + prompt, False
                 tk.update(tid, bump=None, redone=0)
         late, hb_asked, old_asked = 0, False, False
+        shell_cmds, shell_pending = [], {}
         while True:
             t = tk.load(tid)
             ag = tk.agent_of(t)
@@ -1001,6 +1002,10 @@ def _run(tid):
                     timer = threading.Event()   # 到点不直接停：叫上级看，等处置
                     agents.bg_start(f"yb-bg-watch-turn-{tid}", tk.watch_turn, args=(tid, p, st, float(ag.conf["max_min"]) * 60, timer))
                 for obj in tk.agent_events(p, st, raw):
+                    if obj.get("type") == "user":
+                        for x in (obj.get("message") or {}).get("content") or []:
+                            if isinstance(x, dict) and x.get("type") == "tool_result" and x.get("tool_use_id") in shell_pending:
+                                shell_cmds.append(shell_pending.pop(x.get("tool_use_id")))
                     if obj.get("type") == "system" and obj.get("subtype") == "init":
                         tk.note_agent_model(ag.name, obj.get("model"))
                         if not tk.load(tid).get("session_started"):
@@ -1011,6 +1016,7 @@ def _run(tid):
                         for b in (obj.get("message") or {}).get("content") or []:
                             if b.get("type") == "tool_use":
                                 tools_n += 1
+                                if cmd0 := tk.shell_command_text(b): shell_pending[b.get("id") or uuid.uuid4().hex] = cmd0
                                 kv = {"tools": tools_n, "last_tool": b.get("name"), "last_tool_at": time.time()}
                                 if b.get("name") == "TodoWrite":
                                     kv["todos"] = (b.get("input") or {}).get("todos") or []
@@ -1087,7 +1093,7 @@ def _run(tid):
                 tk.decide(T('老写法没执行'), task=tid, why=T('退回一次还写着：') + T('、').join(olds))
                 text += T('\n\n（任务回复里写了 {0} 这类老写法，3.27 起不执行，退回一次还是没改用命令。）', T('、').join(olds))
             hb = tk.handback_take(tid)   # 用命令交回的结局：总结换成交回的那段，服务补的话接在后面
-            if hb: text = tk.handback_text(hb, text)
+            if hb: text = tk.handback_text(hb, text, shell_cmds, (tk.load(tid) or {}).get("verify") or "")
             review_body = text   # 评审任务（9.2）：评审意见就是交回的正文，下面服务补的话不进评论
             if not tk.team_lead_task(cur) and cost > budget: text += T('\n\n（这一轮做完时已用 {0} 美元当量，超过派活时的估计 {1}。）', cost, budget)
             unf = tk.inbox_unfetched(tid, "指令")

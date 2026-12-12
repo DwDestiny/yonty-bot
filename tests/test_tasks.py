@@ -643,6 +643,55 @@ class TaskTest(unittest.TestCase):
     def directive(self, title='加个功能', repo=None):
         return f"我准备这么干。\n\n[派活]\n仓库: {repo or self.repo}\n标题: {title}\n任务书:\n目标：加个功能\n验收：测试通过"
 
+    def test_handoff_title_validation_long_and_copy_messages_zh_en(self):
+        """⑤：标题长度和照抄原话的硬拦回执教怎么写；规则本身语言无关，回执中英各守住。"""
+        tasks = self.t
+        old = tasks.LANG
+        try:
+            for lang, long_part, copy_part in (
+                    ('zh', '标题太长', '标题别照抄整句原话'),
+                    ('en', 'title is too long', 'do not copy the whole original message')):
+                tasks.LANG = lang
+                self.assertEqual('tree.title.long', tasks.check_title('做' * 41))
+                self.assertIn(long_part, tasks.title_error('tree.title.long'))
+                words = 'Please rewrite the whole onboarding flow carefully'
+                self.assertEqual('tree.title.copy', tasks.check_title(words, words))
+                self.assertIn(copy_part, tasks.title_error('tree.title.copy'))
+                near = 'Rewrite the whole onboarding flow carefully'
+                self.assertEqual('tree.title.copy', tasks.check_title(near, words), '高度重合也算照抄')
+                self.assertEqual('tree.title.copy', tasks.check_title('把登录页的扫码登录补上，顺手补测试', '请把登录页的扫码登录补上，顺手补测试'), '中文高度重合也算照抄')
+                self.assertEqual('', tasks.check_title('修登录失败的问题', '修一下登录失败的问题'), '短请求只重合几个字不误伤')
+                short_en = 'Fix the login flow carefully'
+                self.assertEqual('', tasks.check_title('Fix the login flow carefuly', short_en), '英文短原话不查模糊重合')
+                self.assertEqual((40, 80), (tasks.TITLE_COPY_SIM_MIN_ZH, tasks.TITLE_COPY_SIM_MIN_EN))
+                owner = 'Please rewrite the onboarding flow, keep SSO unchanged, and add regression tests for the first-login path'
+                self.assertEqual('', tasks.check_title('Rewrite onboarding flow', owner), '压出来的一句话目标不误伤')
+        finally:
+            tasks.LANG = old
+
+
+    def lead_dispatch_receipt(self, lang, title):
+        def patch(c):
+            c['language'] = lang
+            if lang == 'en': c['owner_name'] = 'Boss'
+        e = Inst(self, cfg_patch=patch)
+        e.respond = lambda prompt, env, cmd: '[转交] proj 做'
+        e.b.dispatch(e.ev('请把登录页的扫码登录补上，顺手补测试'))
+        e.drain()
+        if not e.lead_task(): e.wake_lead(); e.drain()
+        text = f'[派活]\n仓库: {e.repo}\n标题: {title}\n角色: 开发\n验证: true\n任务书:\n把这件事做完。\n[/派活]'
+        _head, outs = e.as_lead(text)
+        return outs[0].get('err', '')
+
+    def test_lead_dispatch_title_refusal_receipt_teaches_zh_en(self):
+        for lang, copy_part, long_part in (
+                ('zh', '标题别照抄整句原话', '标题太长'),
+                ('en', 'do not copy the whole original message', 'title is too long')):
+            copy_err = self.lead_dispatch_receipt(lang, '请把登录页的扫码登录补上，顺手补测试')
+            self.assertIn(copy_part, copy_err)
+            long_err = self.lead_dispatch_receipt(lang, '做' * 41)
+            self.assertIn(long_part, long_err)
+
     def test_parse_directive(self):
         head, d = legacy_marks.parse_directive(self.b, self.directive())
         self.assertEqual(head, '我准备这么干。')
@@ -1451,6 +1500,38 @@ class TaskTest(unittest.TestCase):
                     origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'p2p', 'message_id': 'om_s'})
         base.update(kw)
         return self.t.create(**base)['id']
+
+    def handback_claim_result(self, lang, command, claim):
+        import test_accept_flow as A
+        def patch(c):
+            c['language'] = lang
+            if lang == 'en': c['owner_name'] = 'Boss'
+        e = A.Inst(self, cfg_patch=patch)
+        body = ('import subprocess\n'
+                'prompt = sys.stdin.read()\n'
+                'p = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)\n'
+                'p({"type": "system", "subtype": "init", "model": "claude-task-test-9"})\n'
+                f'p({{"type": "assistant", "parent_tool_use_id": None, "message": {{"content": [{{"type": "tool_use", "id": "sh1", "name": "Bash", "input": {{"command": {command!r}}}}}]}}}})\n'
+                'p({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "sh1"}]}})\n'
+                f'subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "handback", "--verdict", "done"], input={claim!r}, text=True, capture_output=True)\n'
+                f'p({{"type": "result", "result": {claim!r}, "is_error": False, "total_cost_usd": 0.1}})\n')
+        (e.bin / 'claude').write_text('#!/usr/bin/env python3\nimport json, sys, os\n' + body, encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        n = e.t.create(title='x', repo=str(e.repo), brief='b', status='running', turn=1,
+                       requester={'channel': 'feishu', 'id': A.OWNER, 'name': '小王', 'owner': True},
+                       origin={'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_s'})['id']
+        e.t.run(n)
+        return e.t.events(n)[-1]['text']
+
+    def test_handback_pass_claim_without_verify_command_record_is_marked_zh_en(self):
+        zh = self.handback_claim_result('zh', 'echo hi', '测试通过，已做完')
+        self.assertIn('未经服务复跑', zh)
+        en = self.handback_claim_result('en', 'echo hi', 'Tests passed; done')
+        self.assertIn('not re-run by the service', en)
+
+    def test_handback_pass_claim_with_test_command_record_is_not_marked(self):
+        zh = self.handback_claim_result('zh', 'python3 -m unittest discover tests', '测试通过，已做完')
+        self.assertNotIn('未经服务复跑', zh)
 
     def test_parse_verify_and_exec(self):
         d = legacy_marks.parse_directive(self.b, "x\n[派活]\n仓库: ~/w\n标题: t\n验证: npm test\n执行: 云端\n任务书:\n验证: 不算\n")[1]

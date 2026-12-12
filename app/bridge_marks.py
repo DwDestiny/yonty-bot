@@ -323,6 +323,10 @@ def _box_now_impl(pid, op, req):
         line = req["line"] if op in ("act", "mr") else ("diag " + str(req.get("task") or "")).strip()
         tasks.decide("服务命令", session=key, text=line[:300])
         return {"ok": br.service_once(line, key, idem or uuid.uuid4().hex, used)}
+    except ValueError as x:
+        br.log.exception("box_now %s refused", op)
+        if str(x): return {"err": str(x)}
+        return {"err": T('出错了（{0}）', type(x).__name__)}
     except Exception as x:
         br.log.exception("box_now %s failed", op)
         return {"err": T('出错了（{0}）', type(x).__name__)}
@@ -700,6 +704,10 @@ def task_cmd(me, op, req):
             if bad: return {"err": bad}
             txt = br.dispatch_one(ev, d, to_owner=False)   # 回给主控的回执：点名让主人来定，不对主人说“你”。先判类型再 strip：str 子类的 strip 返回的是 str，子类标记会掉
             return {"err": txt.text.strip().strip("（）()。"), "reason": txt.reason} if isinstance(txt, br.FailText) else {"ok": txt.strip()}
+    except ValueError as x:
+        br.log.exception("task_cmd %s refused", op)
+        if str(x): return {"err": str(x)}
+        return {"err": T('出错了（{0}）', type(x).__name__)}
     except Exception as x:
         br.log.exception("task_cmd %s failed", op)
         return {"err": T('出错了（{0}）', type(x).__name__)}

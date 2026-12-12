@@ -269,6 +269,54 @@ def rec_body(r):
     b = RecBody("\n".join([body] + tail).strip()); b.rec = r
     return b
 
+AT_ALL = re.compile(r'<at\s+(?:user_)?ids?\s*=\s*"?all"?\s*>.*?</at>|<@all>|(?<![\w@])@all\b', re.I)
+HEADING = re.compile(r'^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$')
+TABLE_SEP = re.compile(r'^:?-{3,}:?$')
+
+
+def _table_cells(line):
+    s = line.strip()
+    if not (s.startswith('|') and s.endswith('|')): return None
+    cells = [x.strip() for x in s.strip('|').split('|')]
+    return cells if any(cells) else None
+
+
+def _table_sep(line):
+    cells = _table_cells(line)
+    return bool(cells) and all(TABLE_SEP.fullmatch(x.replace(' ', '')) for x in cells)
+
+
+def plain_reply(text):
+    """回复里不许真的 @ 所有人，也不许用表格和小标题：代码块外的这些 Markdown 改成纯文字列表。返回 (改后的文字, 改没改)。"""
+    lines, fence, out, changed, i = (text or '').splitlines(), set(), [], False, 0
+    if lines: fence = fenced(lines)
+    label = i18n.tr(i18n.language(), 'send.at_all')
+    while i < len(lines):
+        line = lines[i]
+        if i in fence:
+            out.append(line); i += 1; continue
+        line, n = AT_ALL.subn(label, line)
+        changed = changed or bool(n)
+        m = HEADING.match(line)
+        if m:
+            out.append('- ' + m.group(1).strip()); changed = True; i += 1; continue
+        head = _table_cells(line)
+        if head and i + 1 < len(lines) and i + 1 not in fence and _table_sep(lines[i + 1]):
+            rows, j = [], i + 2
+            while j < len(lines) and j not in fence and _table_cells(lines[j]):
+                rows.append(_table_cells(lines[j])); j += 1
+            if rows:
+                for row in rows:
+                    cells = []
+                    for k, cell in enumerate(row):
+                        name = head[k] if k < len(head) else ''
+                        cells.append((name + T('：') if name else '') + cell)
+                    out.append('- ' + T('；').join(x for x in cells if x))
+                changed = True; i = j; continue
+        out.append(line); i += 1
+    return '\n'.join(out), changed
+
+
 def visible(text):
     """要发给人的话：去掉内部标记行和块。返回空串就是不用发。正文里提到、代码块里写着的不动。"""
     keep, skip, fence, why = [], False, False, False
@@ -283,7 +331,9 @@ def visible(text):
         if MARK_OPEN.match(l): skip = True; continue
         if skip and END.match(l): skip = False
         if not skip: keep.append(l)
-    return "\n".join(keep).strip()
+    out = "\n".join(keep).strip()
+    out, changed = plain_reply(out)
+    return (out + "\n\n" + T('回复里的 @所有人、表格和小标题已由服务改成纯文字。')) if changed and out else out
 
 # ---------- 状态 ----------
 def load():
