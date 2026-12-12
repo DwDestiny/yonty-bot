@@ -1853,7 +1853,7 @@ def attempts_of(x, pool=None):
 def _add_mark(x):
     """adds、原话一条的标记文字：作废、转走的、移进来的；几样都有（移过来又作废的）就都写，去向和来路都看得到。"""
     out = []
-    if x.get("void"): out.append(tr("tree.adds.void") + (T('（{0}）', (x.get('void') or {}).get('why')) if (x.get("void") or {}).get("why") else ""))
+    if x.get("void"): out.append(tr("tree.adds.void") + (_T('（{0}）', (x.get('void') or {}).get('why')) if (x.get("void") or {}).get("why") else ""))
     if x.get("moved_to"): out.append(tr("tree.adds.moved_to", ref=x["moved_to"]))
     if x.get("moved_from"): out.append(tr("tree.adds.moved_from", ref=x["moved_from"]))
     return tr("misc.join").join(out)
