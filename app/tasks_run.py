@@ -217,7 +217,7 @@ def check_repo(path):
 
 def directive_of(r):
     """命令交来的派活（tasks.py dispatch，3.25）：字段全按参数，不从文字里认，跟 _directive 出一样的 dict。"""
-    lst = lambda v: [x.strip() for x in re.split(r"[,，、;；]+", v or "") if x.strip() and x.strip() not in ("无", "没有", "-")]
+    lst = lambda v: [x.strip() for x in re.split(r"[,，、;；]+", v or "") if x.strip() and not tk.is_none_word(x)]
     bm2 = re.match(r"\s*(\d+(?:\.\d+)?)\s*[（(,，:：]?\s*(.*?)[）)]?\s*$", r.get("budget") or "")
     budget = float(bm2.group(1)) if bm2 and float(bm2.group(1)) > 0 else 0
     target, base_branch = (r.get("target") or "").strip(), (r.get("base") or "").strip()
@@ -423,14 +423,14 @@ def admit(cands):
     frozen = [tk.ref(x) for x in running if x.get("frozen")]
     for t in cands:
         if t.get("exec") == "cloud": out.append(t); continue
-        ok, why, est = res.admit(t, snap, running, admitted, rc, hist, lambda r: cur.get(r["id"], 0), idle)
-        if frozen: ok, why = False, T('等内存：{0} 因为内存紧冻着，解冻前不开新单元', T('、').join(frozen))
+        ok, why, est, cat = res.admit(t, snap, running, admitted, rc, hist, lambda r: cur.get(r["id"], 0), idle)
+        if frozen: ok, why, cat = False, T('等内存：{0} 因为内存紧冻着，解冻前不开新单元', T('、').join(frozen)), '等内存'
         if ok:
             admitted.append(est); out.append(t)
             tk.update(t["id"], _touch=False, mem_admit=est, wait_why="")
             tk.decide(T('放行'), task=tk.ref(t), why=why)
-        elif (t.get("wait_why") or "") != why.split("：")[0]:
-            tk.update(t["id"], _touch=False, wait_why=why.split("：")[0])
+        elif (t.get("wait_why") or "") != cat:
+            tk.update(t["id"], _touch=False, wait_why=cat)   # 存机器类别不存人话：英文实例不再把一长串内存数字当类别存；详情留在决策日志
             tk.decide(T('等待'), task=tk.ref(t), why=why)
     return out
 
@@ -1033,7 +1033,7 @@ def _run(tid):
                 tk.usage_add(tid, getattr(st, "spent", None))   # 没跑成的这一轮 Devin 已经报了的用量也算
                 if (tk.load(tid) or {}).get("status") != "running": return   # 被取消或判卡死停掉的，状态和事件已经写过
                 if ag.boxed and "killed by the OOM killer" not in tk.unit_journal(tk.load(tid) or {}):
-                    prompt, resume = tk.hand_over(tid, T('{0} 没跑完（{1}）', ag.label, st.trouble or T('多半是模型拥堵，重试用完了')), "", "", False), False
+                    prompt, resume = tk.hand_over(tid, T('{0} 没跑完（{1}）', ag.label, st.trouble or T('多半是模型拥堵，重试用完了')), "", "", False, out_kind="switched" if getattr(st, "trouble_kind", "") == "agent" else "infra"), False   # 没跑完多半是基础设施（钩子、模型不对、崩了、配置被拒）：不算这家的成绩；只有请求跑超算它没出息
                     continue
                 oom = "killed by the OOM killer" in tk.unit_journal(tk.load(tid) or {})
                 raise RuntimeError(T('Claude 异常退出（rc={0}）', p.returncode) + (

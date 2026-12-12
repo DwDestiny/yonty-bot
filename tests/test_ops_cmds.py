@@ -111,6 +111,21 @@ class Cmds(Harness):
         self.assertIn('shop-admin', p['shop']['aliases'])
         self.assertEqual(self.t.members.get(self.t._me(), 'AdminLead')['status'], 'retired')
 
+    def test_merge_preview_refusal_reaches_owner_despite_ack(self):
+        """项目合并预演被拒、主控改口只回"收到"：主人照样看到真实的拒绝原因，不是一句空回（验收 tclose 第 5 条）。"""
+        shop = self.e.work / 'shop'
+        TT.A.git_repo(shop, self.e.base / 'shop.git')
+        self.e.seed_lead(str(shop), 'ShopLead')
+        self.turns([('收到', [(['project', '--do', 'merge', '--project', 'shop', '--source', 'not-exist'], '')])])
+        self.say('把 not-exist 并到 shop，先看看会动什么')
+        r = self.receipts()[-1]
+        self.assertFalse(r['ok'], r)   # 夹具：预演确实被拒
+        err = r.get('error') or r.get('err') or ''
+        self.assertTrue(err, r)
+        seen = self.said()
+        self.assertNotEqual(seen.strip(), '收到', '主人不能只看到空回：' + seen)
+        self.assertIn('not-exist', seen, '主人要看到真实原因（点名对象）：' + seen)
+
     def test_handoff_new_task_title_comes_from_handoff_memo(self):
         """handoff 新起一轮：标题取 handoff 带的协调内容摘要，不取触发这一轮的主人原话。"""
         self.turns([('好', [(['handoff', '--project', 'proj', '--title', '重开工具权限补齐后的修复'], '重开工具权限补齐后的修复')])])
@@ -306,7 +321,7 @@ class Cmds(Harness):
         self.assertNotIn('[改依赖]', said); self.assertIn('这一步没做成', said)
 
     def test_rewrite_does_not_redo_succeeded_command(self):
-        """#88：一条办成、一条没成，退回重写时两条都再交：办成的不再办，也不报“没做成”。"""
+        """#88：一条办成、一条没成，退回重写时两条都再交：办成的不再办；没成的即使用相近的话说到，没逐字带主人版原因也照附。"""
         a = self.e.task(status='approved', title='甲'); b = self.e.task(status='done', title='乙')
         ra, rb = (self.t.ref(self.t.load(i['id'])) for i in (a, b))
         both = [(['task', '--do', '取消任务', '--task', ra, '--arg', '不做了'], ''), (['task', '--do', '改依赖', '--task', rb, '--arg', '无'], '')]
@@ -314,7 +329,9 @@ class Cmds(Harness):
         self.say('甲不做了，乙别等')
         said = self.said()
         self.assertEqual(self.t.load(a['id'])['status'], 'cancelled')
-        self.assertIn('甲取消了', said); self.assertNotIn('没做成', said)
+        self.assertIn('甲取消了', said)
+        self.assertIn('已经完成，依赖改不了', said, '没逐字带主人版原因也要附：' + said)
+        self.assertEqual(said.count('这一步没做成'), 1, '同一条失败只附一遍：' + said)
         redo = [s['prompt'] for s in self.e.streams if '[服务回执]' in s['prompt']]
         self.assertTrue(redo and f'取消任务 {ra}' in redo[0], redo)
 

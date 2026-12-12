@@ -96,13 +96,14 @@ def workflow(c=None, inst=None, cfg=None):
         return {"name": "", "body": "", "builtin": False, "path": "", "error": T('config.json 的 team.workflow 形状不对（{0}）', x)}
     on = builtin_wf(c)
     if v == WF_OFF: return {"name": v, "body": "", "builtin": False, "path": ""}
+    err_code = ""
     try:
         r = wfpath.read_secure(builtin_wf_dir(cfg) if on else v, inst or ROOT, cfg or {})
         txt, f, err = r.body, r.content_path, ""
     except (wfpath.WorkflowError, ValueError) as e:
-        txt, f, err = "", wfpath.content_file(builtin_wf_dir(cfg) if on else str(v)), str(e)
+        txt, f, err, err_code = "", wfpath.content_file(builtin_wf_dir(cfg) if on else str(v)), str(e), getattr(e, "code", "")
     if err and v and v not in WF_BUILTIN and v != WF_OFF:
-        err = workflow_error_remedy(v, err, inst or ROOT, (c or {}).get(WF_PROJECT, "") if (c or {}).get(WF_SOURCE) == "project" else "")
+        err = workflow_error_remedy(v, err, inst or ROOT, (c or {}).get(WF_PROJECT, "") if (c or {}).get(WF_SOURCE) == "project" else "", err_code)
     if err:
         return {"name": v or BUILTIN_WF, "body": "", "builtin": on, "path": f, "error": err}
     m = re.match(r"---\n(.*?)\n---\n?(.*)", txt, re.S)
@@ -118,9 +119,9 @@ def effective_workflow(e, c, inst):
     return wf
 
 
-def workflow_error_remedy(v, err, inst, project=""):
-    """软链接错误的改法：项目的写完整 project set 命令；实例缺省写改 config.json 哪一项。"""
-    if "软链接" not in err: return err
+def workflow_error_remedy(v, err, inst, project="", code=""):
+    """软链接错误的改法：项目的写完整 project set 命令；实例缺省写改 config.json 哪一项。是不是软链接只看机器原因码。"""
+    if code not in ("symlink", "symlink-advised"): return err
     rp = wfpath.resolved_path(v, inst)
     rem = wfpath.symlink_remedy(v, inst)
     if not rp or not rem: return err
@@ -606,7 +607,7 @@ def gate(tk, project, d, c):
     raw, got = d.get("deps_raw") or "", []
     for it in sorted((i for i in p["items"] if re.search(r"[,，、;；]", i)), key=len, reverse=True):   # 标题里带顿号、逗号的先整条认出来，再拆剩下的
         if it in raw: got.append(it); raw = raw.replace(it, "、")
-    if got: d["deps"] = got + [x.strip() for x in re.split(r"[,，、;；]+", raw) if x.strip() and x.strip() not in ("无", "没有", "-")]
+    if got: d["deps"] = got + [x.strip() for x in re.split(r"[,，、;；]+", raw) if x.strip() and not tk.is_none_word(x)]
     if d["title"] not in p["items"]: return T('“{0}”不在方案“{1}”的任务单里（有：{2}），标题要一样；要加活先更新方案', d['title'], d['plan'], T('、').join(p['items']))
     if "lead" in p:   # 任务单没有角色栏，登记时按标题分了类：派的时候角色、收口要跟登记的对得上，不能换个写法绕过一个负责人
         if d.get("closing"): return T('方案“{0}”是一个负责人的版本，不派收口：负责人“{1}”自己合进另开任务的分支、跑全量、建合并请求；派活里去掉“收口: 是”', d['plan'], p['lead'])
@@ -738,7 +739,7 @@ def board(tk, project=None, limit=1800):
                     rest[n] = [i for i in x["items"] if not any(t.get("plan") == n and t["title"] == i for t in pool if t.get("project") == on)]
         act = [t for t in ts if t["status"] in tk.ACTIVE + ("pending",)]
         for t in act + sorted((t for t in ts if t not in act), key=lambda t: -(t.get("updated") or 0))[:4]:
-            why = t.get("wait_why") if t["status"] == "approved" else tk.gate_text(t)
+            why = tk.disp_wait_why(t.get("wait_why")) if t["status"] == "approved" else tk.gate_text(t)
             out.append(f"· {tk.ref(t)} {tk.LABEL.get(t['status'], t['status'])} {t['title'][:30]}" + (T('（') + why + T('）') if why else ""))
         for n, items in rest.items():
             if items: out.append(T('· 方案“{0}”还没派：{1}', n, T('、').join(items)[:120]))

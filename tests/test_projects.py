@@ -359,7 +359,7 @@ class DispatchTest(Base):
     def test_no_lead_no_dispatch(self):
         e = A.Inst(self, lead=False)
         out = e.b.dispatch_one(e.ev('x'), e.t.directive_of({'title': '小活', 'repo': str(e.repo), 'text': '做', 'verify': '无'}))
-        self.assertIn('派活没成', out); self.assertIn('你先指定负责人', out); self.assertNotIn('小王', out)   # 主人自己发的派活回给主人：对主人说“你”，不说主人的名字
+        self.assertIn('派活没成', str(out)); self.assertIn('你先指定负责人', str(out)); self.assertNotIn('小王', str(out))   # 失败是结果对象：str() 判内容   # 主人自己发的派活回给主人：对主人说“你”，不说主人的名字
         self.assertEqual(e.t.all_tasks(), [])   # 没开工，也没留下临时成员
         self.assertEqual(e.t.members.load(e.t._me())['members'], {})
         e.seed_lead()
@@ -391,7 +391,7 @@ class DispatchTest(Base):
         self.assertEqual((t['member'], t['thing']), ('Amy', '成员-Amy'))
         for kw, word in (({'member': '没这人'}, '没有在岗的成员'), ({'member': 'Amy', 'line': 'K线'}, 'line --do assign')):
             out = self.b.dispatch_one(self.e.ev('x'), self.d('乱派', **kw))
-            self.assertIn('派活没成', out); self.assertIn(word, out)
+            self.assertIn('派活没成', str(out)); self.assertIn(word, str(out))
         self.assertFalse([x for x in self.t.all_tasks() if x['title'] == '乱派'])
         self.b.dispatch_one(self.e.ev('x'), self.d('给K线', member='Kid', line='K线'))   # 线和成员对得上就行
         self.assertEqual(self.made('给K线')['member'], 'Kid')
@@ -401,7 +401,7 @@ class DispatchTest(Base):
     def test_member_of_other_project_refused(self):
         other = self.e.work / 'other'; A.git_repo(other, self.e.base / 'other.git'); self.e.seed_lead(other, '乙负责人')
         out = self.b.dispatch_one(self.e.ev('x'), self.d('串了项目', member='乙负责人'))
-        self.assertIn('不是 proj 的', out)
+        self.assertIn('不是 proj 的', str(out))
 
     def test_line_without_live_member_goes_to_lead(self):
         self.cmd('line', do='open', name='无人线', repo=self.repo)
@@ -410,7 +410,7 @@ class DispatchTest(Base):
 
     def test_old_thing_and_plan_tasks_keep_old_path(self):
         out = self.b.dispatch_one(self.e.ev('x'), self.d('老写法', thing='杂事'))
-        self.assertIn('--thing 是老写法', out); self.assertFalse(self.made('老写法').get('member'))
+        self.assertIn('--thing 是老写法', str(out)); self.assertFalse(self.made('老写法').get('member'))
 
     def test_sweep_temp_members(self):
         self.b.dispatch_one(self.e.ev('x'), self.d('一次活'))

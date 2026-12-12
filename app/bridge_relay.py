@@ -156,10 +156,11 @@ def hold_watch(t, now):
 
 
 def ctl_dispose(t, arg, why, who, told):
-    m = re.match(r"^(继续等|重跑|按失败收|没达成|keep-waiting|keep waiting|wait|rerun|fail|not-achieved|not achieved)\s*[:：,，]?\s*(\d+)?\s*(?:分钟|minutes?|mins?)?\s*(.*)$", arg, re.I)
+    m = re.match(r"^(" + tasks.i18n.alt("ctl_act", "wait", "rerun", "fail", "unmet") + r")\s*[:：,，]?\s*(\d+)?\s*(?:" + tasks.i18n.alt("time_unit", "minute") + r")?\s*(.*)$", arg, re.I)
     if not m: return T('写法是 继续等 分钟数｜重跑｜按失败收 理由｜没达成 理由')
-    act, mins, why = m.group(1), int(m.group(2) or 30), m.group(3).strip()
-    act = {"keep-waiting": "继续等", "keep waiting": "继续等", "wait": "继续等", "rerun": "重跑", "fail": "按失败收", "not-achieved": "没达成", "not achieved": "没达成"}.get(act.lower(), act)   # 英文写法归一成中文存盘词
+    act0, mins, why = m.group(1), int(m.group(2) or 30), m.group(3).strip()
+    ident = tasks.i18n.canon("ctl_act", act0)   # 手写中英文只经词表归一；存盘仍是固定中文机器词
+    act = tasks.i18n.label("ctl_act", ident, "zh") if ident else act0
     if act in ("按失败收", "没达成") and not why: return T('{0}要写理由', act)
     if act == "继续等" and not 1 <= mins <= 240: return T('继续等最多 240 分钟')
     t = tasks.load(t["id"])
@@ -273,8 +274,8 @@ def ctl_deps(t, arg, _, who, told):
     if t.get("wait_all"):   # #83：评审等的是这个版本的全部活，按任务单算，只有一个来源；换人接手用原标题重派，评审自动跟过去
         ld = (team.plan_of(t.get("project"), t["plan"]) or {}).get("lead") or T('负责人')
         return T('评审等这个版本的全部活，依赖不单独改；负责人失败要换人接手，就用原来的标题“{0}”重新派（tasks.py dispatch --plan {1} --title {2}），评审会跟到新派的任务上', ld, t['plan'], ld)
-    ds = [] if arg in ("无", "没有") else [x.strip() for x in re.split(r"[、,，]", arg) if x.strip()]
-    if not ds and arg not in ("无", "没有"): return T('写新的依赖，没有就写 无')
+    ds = [] if tasks.is_none_word(arg) else [x.strip() for x in re.split(r"[、,，]", arg) if x.strip()]
+    if not ds and not tasks.is_none_word(arg): return T('写新的依赖，没有就写 无')
     p = team.plan_of(t.get("project"), t["plan"]) or {}
     bad = [x for x in ds if x not in p.get("items", []) and not tasks.resolve(x)[0]]
     if bad: return T('{0} 不在任务单里', T('、').join(bad))
@@ -338,7 +339,7 @@ def relay_prompt(t, e, briefed=False, tail="--- 按守则“任务回报”一�
                         T('本任务已自动追加指令 {0} 次（上限 {1}，加预算不算）\n', t.get('auto_follow', 0), br.RELAY_MAX)
             + cost_line
             + T('这活属于“{0}”', tasks.thing_label(t.get('thing') or tasks.MAIN_THING)) + (T('（成员 {0}）', tasks.members.name_of(tasks._me(), t['member'])) if t.get("member") else "")
-            + T('；这个项目开着的线：{0}', T('、').join(s['thing'] + ('（' + tasks.members.name_of(tasks._me(), s['line']['member']) + '）' if s['line'].get('member') else '') for s in tasks.members.lines(tasks._me(), repo=t['repo'], open_only=True)) or '没有')
+            + T('；这个项目开着的线：{0}', T('、').join(s['thing'] + (T('（{0}）', tasks.members.name_of(tasks._me(), s['line']['member'])) if s['line'].get('member') else '') for s in tasks.members.lines(tasks._me(), repo=t['repo'], open_only=True)) or '没有')
             + T('（接着做写 --line；一直要做的先开线、配成员')
             + ("" if br.owner_dm_task(t) else T('；名字可能是{0}私下起的，不在这个聊天里说', br.OWNER_NAME)) + "）\n"
             + brief_part +
@@ -509,7 +510,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
         key = br.idem_key(idem, tid, count, body)
         if tasks.inbox_seen(tid, key):
             tasks.decide(T('指令去重'), task=n, why=T('{0} 已经转过，这一轮是重送', key)); return ""
-        if cli and (tasks.BUDGET_RE.search(body) or "放开验收" in body): return T('（命令行投递叫起来的这一轮不改预算、不放开验收，没转。）')
+        if cli and (tasks.BUDGET_RE.search(body) or tasks.UNLOCK_ACCEPT_ZH in body): return T('（命令行投递叫起来的这一轮不改预算、不放开验收，没转。）')
         if w := team.release_held(x, body):   # 任务回报、提问、告警这一轮主人没说过话：负责人的发版指令不转（3.19.6）
             msg = (T('给 {0} 的指令要发版（{1}），没转：这一轮{2}没说过话，发版要{3}点头。先用 {4} send --to 主控 --kind 问题 问{5}，{6}点过头的那一轮再用 {7} instruct --task {8} --release 发到哪一步；不是发版就去掉 --release 再交', n, w, br.OWNER_NAME, br.OWNER_NAME, br.TASKS_CMD, br.OWNER_NAME, br.OWNER_NAME, br.TASKS_CMD, n))
             return T('（') + msg + T('。') + T('）')

@@ -12,6 +12,7 @@
 import ast
 import json
 import os
+import re
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -211,6 +212,199 @@ class _TaintScan(ast.NodeVisitor):
         return self.hits
 
 
+def repo_py_files():
+    for d in SCAN_DIRS:
+        base = os.path.join(ROOT, d)
+        for dirpath, _dirs, files in os.walk(base):
+            for fn in sorted(files):
+                if fn.endswith(".py"):
+                    path = os.path.join(dirpath, fn)
+                    yield path, os.path.relpath(path, ROOT)
+
+
+def parse_file(path):
+    with open(path, encoding="utf-8") as f:
+        src = f.read()
+    try:
+        return src, ast.parse(src)
+    except SyntaxError:
+        return src, None
+
+
+def scan_structural_marker_substrings():
+    """带括号的中文类型标记不许靠子串认：谁替谁、换智能体的原因类型都该走结构化字段。
+    扫描所有 “（类型” 形的中文常量进 in/not in 的位置；兼容旧存盘的唯一解析点另由行为测试钉住。"""
+    hits = []
+    for path, rel in repo_py_files():
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Compare) or not any(isinstance(o, (ast.In, ast.NotIn)) for o in n.ops):
+                continue
+            for x in [n.left] + list(n.comparators):
+                if isinstance(x, ast.Constant) and isinstance(x.value, str) and len(x.value) > 1 and x.value.startswith("（"):
+                    try:
+                        seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                    except Exception:
+                        seg = ""
+                    hits.append((rel, n.lineno, x.value, seg))
+    return hits
+
+
+def scan_direct_protocol_table_use():
+    """PROTOCOL_ALIASES 是词表数据，不是解析入口：表外只许调 i18n.canon()/aliases()/label()。"""
+    hits = []
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and n.id == "PROTOCOL_ALIASES":
+                hits.append((rel, n.lineno, "PROTOCOL_ALIASES"))
+            elif isinstance(n, ast.Attribute) and n.attr == "PROTOCOL_ALIASES":
+                hits.append((rel, n.lineno, ".PROTOCOL_ALIASES"))
+    return hits
+
+
+
+
+def protocol_registered_words():
+    """协议词表登记的所有写法：稳定标识、中文存盘词、英文别名、遗留别名。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("i18n_ratchet_scan", os.path.join(ROOT, "app", "i18n.py"))
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    registered = set()
+    for table in mod.PROTOCOL_ALIASES.values():
+        for ident, row in table.items():
+            registered.add(ident)
+            registered.update(row.get("zh", [])); registered.update(row.get("en", [])); registered.update(row.get("legacy", []))
+    return registered
+
+
+def scan_unregistered_equality_words():
+    """机器位置（相等/不等）里的中文常量必须在协议词表登记。
+    词表没收的词不许直接当类别、种类、主体词比较；模板占位和自然语言碎片不在相等比较里扫。"""
+    registered = protocol_registered_words()
+    hits = []
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Compare) or not any(isinstance(o, (ast.Eq, ast.NotEq)) for o in n.ops):
+                continue
+            def words(x):
+                if isinstance(x, ast.Constant) and isinstance(x.value, str):
+                    yield x.value
+                elif isinstance(x, (ast.Tuple, ast.List, ast.Set)):
+                    for y in x.elts:
+                        if isinstance(y, ast.Constant) and isinstance(y.value, str): yield y.value
+            for x in [n.left] + list(n.comparators):
+                for word in words(x):
+                    if len(word) > 1 and re.search(r"[\u3400-\u9fff]", word) and word not in registered:
+                        try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                        except Exception: seg = ""
+                        hits.append((rel, n.lineno, word, seg))
+    return hits
+
+
+def scan_unregistered_membership_words():
+    """in/not in 里的中文常量必须在协议词表登记。
+    存盘后按子串认类型正是漏法之一；能改结构字段的改结构字段，确是固定模板/兼容词的登记进词表。"""
+    registered = protocol_registered_words()
+    hits = []
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Compare) or not any(isinstance(o, (ast.In, ast.NotIn)) for o in n.ops):
+                continue
+            def words(x):
+                if isinstance(x, ast.Constant) and isinstance(x.value, str):
+                    yield x.value
+                elif isinstance(x, (ast.Tuple, ast.List, ast.Set)):
+                    for y in x.elts:
+                        if isinstance(y, ast.Constant) and isinstance(y.value, str): yield y.value
+            for x in [n.left] + list(n.comparators):
+                for word in words(x):
+                    if len(word) > 1 and re.search(r"[\u3400-\u9fff]", word) and word not in registered:
+                        try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                        except Exception: seg = ""
+                        hits.append((rel, n.lineno, word, seg))
+    return hits
+
+
+def scan_unregistered_machine_key_words():
+    """字典键、下标键、get/setdefault/pop 的键里的中文常量必须在协议词表登记。
+    这些键进命令载荷、状态文件或外部表结构；没登记的词不许散写成机器键。"""
+    registered = protocol_registered_words()
+    hits = []
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            vals, kind = [], ""
+            if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str):
+                vals, kind = [n.slice.value], "下标键"
+            elif isinstance(n, ast.Dict):
+                vals, kind = [k.value for k in n.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)], "字典键"
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("get", "setdefault", "pop") and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str):
+                vals, kind = [n.args[0].value], n.func.attr + " 键"
+            for v in vals:
+                if len(v) > 1 and re.search(r"[\u3400-\u9fff]", v) and v not in registered:
+                    try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                    except Exception: seg = ""
+                    hits.append((rel, n.lineno, v, kind, seg))
+    return hits
+
+
+MACHINE_VALUE_FIELDS = {"kind", "op", "cls", "act", "role", "danger", "wait_why", "type", "status", "session", "category"}
+
+
+def scan_unregistered_machine_storage_values():
+    """写进机器字段的中文字面量必须在协议词表登记。
+    扫三类直接写法：字典字段值、调用关键字值、x["字段"] = 值。动态文本不算；固定类别不许散写。"""
+    registered = protocol_registered_words()
+    hits = []
+
+    def bad(v):
+        return isinstance(v, ast.Constant) and isinstance(v.value, str) and len(v.value) > 1 and re.search(r"[\u3400-\u9fff]", v.value) and v.value not in registered
+
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            found = []
+            if isinstance(n, ast.Dict):
+                found += [(k.value, v) for k, v in zip(n.keys, n.values)
+                          if isinstance(k, ast.Constant) and k.value in MACHINE_VALUE_FIELDS and bad(v)]
+            elif isinstance(n, ast.Call):
+                found += [(kw.arg, kw.value) for kw in n.keywords if kw.arg in MACHINE_VALUE_FIELDS and bad(kw.value)]
+            elif isinstance(n, (ast.Assign, ast.AnnAssign)) and bad(n.value):
+                targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                found += [(t.slice.value, n.value) for t in targets
+                          if isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and t.slice.value in MACHINE_VALUE_FIELDS]
+            for field, v in found:
+                try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                except Exception: seg = ""
+                hits.append((rel, n.lineno, field, v.value, seg))
+    return hits
+
+
 def scan_repo():
     hits = []
     for d in SCAN_DIRS:
@@ -253,6 +447,57 @@ class MachineValueRatchet(unittest.TestCase):
             lines.extend("  - " + k for k in sorted(dead))
         if lines:
             self.fail("\n".join(lines))
+
+    def test_result_markers_are_result_objects_not_str(self):
+        """FailText、OwnerMustSee 是结果对象，不是 str 子类：类型标记不能被 strip/拼接/JSON 一类字符串操作抹掉。"""
+        bad = []
+        for path, rel in repo_py_files():
+            src, tree = parse_file(path)
+            if tree is None:
+                continue
+            for n in ast.walk(tree):
+                if isinstance(n, ast.ClassDef) and n.name in ("FailText", "OwnerMustSee"):
+                    if any(isinstance(b, ast.Name) and b.id == "str" for b in n.bases):
+                        bad.append(f"{rel}:{n.lineno} {n.name}(str)")
+        self.assertEqual([], bad, "结果标记还是 str 子类：\n" + "\n".join(bad))
+
+    def test_protocol_aliases_parse_only_through_canon(self):
+        hits = scan_direct_protocol_table_use()
+        self.assertEqual([], hits, "协议词表被绕过 i18n.canon 直接翻：\n" + "\n".join(f"{r}:{n} {x}" for r, n, x in hits))
+
+    def test_structural_type_markers_are_not_matched_by_substring(self):
+        hits = scan_structural_marker_substrings()
+        self.assertEqual([], hits, "中文类型标记还在靠子串认（要改成结构化字段；旧数据只在唯一兼容解析点认）：\n" +
+                         "\n".join(f"{r}:{n} {x}：{seg}" for r, n, x, seg in hits))
+
+    def test_machine_word_constants_in_equality_are_registered(self):
+        hits = scan_unregistered_equality_words()
+        self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在相等比较里当机器值：\n" +
+                         "\n".join(f"{r}:{n} {x}：{seg}" for r, n, x, seg in hits))
+
+    def test_machine_word_constants_in_membership_are_registered(self):
+        hits = scan_unregistered_membership_words()
+        self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在按子串当机器值：\n" +
+                         "\n".join(f"{r}:{n} {x}：{seg}" for r, n, x, seg in hits))
+
+    def test_machine_word_constants_in_keys_are_registered(self):
+        hits = scan_unregistered_machine_key_words()
+        self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在当机器键：\n" +
+                         "\n".join(f"{r}:{n} {x}（{kind}）：{seg}" for r, n, x, kind, seg in hits))
+
+    def test_machine_storage_value_constants_are_registered(self):
+        hits = scan_unregistered_machine_storage_values()
+        self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在写进机器字段：\n" +
+                         "\n".join(f"{r}:{n} {field}={x}：{seg}" for r, n, field, x, seg in hits))
+
+    def test_schedule_machine_fields_are_registered(self):
+        """定时任务交给 create() 的机器键（仓库、时间表、替换）也登记进 sched_field：键名不能只靠中文散写。"""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("i18n_ratchet_sched", os.path.join(ROOT, "app", "i18n.py"))
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        words = {w for row in mod.PROTOCOL_ALIASES["sched_field"].values() for w in row.get("zh", [])}
+        missing = [x for x in ("仓库", "时间表", "替换") if x not in words]
+        self.assertEqual([], missing, "sched_field 词表缺机器键：" + "、".join(missing))
 
     def test_registry_entries_have_reasons(self):
         with open(REGISTRY, encoding="utf-8") as f:

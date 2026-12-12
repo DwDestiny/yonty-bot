@@ -13,7 +13,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, subprocess, time, uuid
+import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, subprocess, time, unicodedata, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -110,7 +110,7 @@ def build_prompt(ev, name, ctx=(), quoted=None):
     parts = [T('[{0}消息]\n发送人：{1}（{2} {3}）\n是{4}本人：{5}\n会话：{6}，chat_id {7}\n消息 ID：{8}；类型：{9}\n', ch.label, name, ch.id_kind, ev.get('sender_id'), br.OWNER_NAME, br.tasks.plabel("yesno", "yes" if br.is_owner(ev) else "no", br.tasks.LANG), chat, ev.get('chat_id'), ev.get('message_id'), ev.get('message_type'))]
     if ev.get("files"):
         parts.append(T('附件已存到本机：') + T('、').join(ev["files"]) + T('（图片可直接用 Read 看）\n'))
-    if ev.get("file_notes"): parts.append("（" + T('；').join(ev["file_notes"]) + "）\n")
+    if ev.get("file_notes"): parts.append(T("（{0}）", T('；').join(ev["file_notes"])) + "\n")
     others = [m for m in ev.get("mentions") or [] if (m or {}).get("id") != br.BOT_OPEN_ID]
     if others:
         parts.append(T('这条消息 @ 了：') + T('、').join(f"{m.get('name')}({m.get('id')})" for m in others) + "\n")
@@ -556,9 +556,9 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
         with br.BOX_LOCK: br.BOXES.pop(tok, None)
         return None
     blocks, quiet = br.box_take(tok)
-    if quiet and text.strip() and text.strip() != "[不回]":   # 跑了 quiet 又顺手写一句（“Nothing new for 某某 here.”）：不发，记一笔
+    if quiet and text.strip() and text.strip() != br.AMB_SILENT:   # 跑了 quiet 又顺手写一句（“Nothing new for 某某 here.”）：不发，记一笔
         tasks.decide(T('不回话那一轮写的字没发'), session=key, text=text.strip()[:300])
-    if quiet: text = "[不回]"
+    if quiet: text = br.AMB_SILENT
     return br.with_blocks(text, blocks)
 
 
@@ -932,9 +932,12 @@ def run_marks(ev, result, steps):
     return result
 
 
+EXEC_TASKCTL, EXEC_HOLD = "taskctl", "holdpause"   # 一轮里的执行器类别是内存里的固定标识，不是给人看的中文词
+
+
 def command_op(r):
     """一条命令记录归哪个执行器。task/drop-plan 都是管任务，stop/resume 都是停工复工。"""
-    return {"task": "管任务", "drop-plan": "管任务", "stop": "停工", "resume": "停工"}.get((r or {}).get("op"), (r or {}).get("op"))
+    return {"task": EXEC_TASKCTL, "drop-plan": EXEC_TASKCTL, "stop": EXEC_HOLD, "resume": EXEC_HOLD}.get((r or {}).get("op"), (r or {}).get("op"))
 
 
 def run_ordered(ev, result, errs=None, notes=None, follow=True):
@@ -946,13 +949,13 @@ def run_ordered(ev, result, errs=None, notes=None, follow=True):
     for line in lines:
         r = team.rec_of(line)
         op = command_op(r)
-        if r is None or op not in ("instruct", "handoff", "dispatch", "schedule", "管任务", "停工") or (not follow and op in ("instruct", "管任务")):
+        if r is None or op not in ("instruct", "handoff", "dispatch", "schedule", EXEC_TASKCTL, EXEC_HOLD) or (not follow and op in ("instruct", EXEC_TASKCTL)):
             out.append(line); continue
         changed = True
         saw_handoff = saw_handoff or op == "handoff"
         try:
             if op == "instruct": piece = br.chat_followups(ev, line, instruct_count)
-            elif op == "停工": piece = br.hold_marks(ev, line)
+            elif op == EXEC_HOLD: piece = br.hold_marks(ev, line)
             elif op == "handoff": piece = br.handover(ev, line, errs)
             elif op == "schedule": piece = br.schedule_directive(ev, line)
             elif op == "dispatch": piece = br.task_directive(ev, line, errs, notes)
@@ -1101,10 +1104,44 @@ def unassigned_lines(ev, key):
     return [tasks.tr("tree.unassigned.receipt", member=tasks.members.name_of(tasks._me(), miss[0]) or miss[0], candidates=cand, owner=br.OWNER_NAME)]
 
 
+def owner_reason_text(err):
+    """这条失败给主人看的版本：DualNote 用 owner_text（不带主控命令行），别的失败就是它自己的文字。"""
+    return str(getattr(err, "owner_text", str(err)) or "")
+
+
+def _edgeless(x):
+    """逐字核对前去掉头尾的空白和标点；中间的一个字、一个空格都不替主控改。"""
+    s = str(x or "")
+    edge = lambda ch: ch.isspace() or unicodedata.category(ch).startswith("P")
+    a, b = 0, len(s)
+    while a < b and edge(s[a]): a += 1
+    while b > a and edge(s[b - 1]): b -= 1
+    return s[a:b]
+
+
+def failure_reason_said(result, err):
+    """主控最后的话里有没有逐字包含这条失败的主人版原因。只认原样子串（头尾空白和标点不算差别）：
+    不按原因码、片段或词重叠猜“转述过”——猜宽了会把没派出去的原因吞掉。"""
+    owner = _edgeless(owner_reason_text(err))
+    return bool(owner) and owner in str(result or "")
+
+
 def with_retry(ev, key, result, redo, follow=True):
     """[方案]、[转交]、[派活] 没办成时，回复先不发：把回执交回同一个会话重写，最多两次。人看到的“已派、已转”都是真办成的。
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
     ev, notes = dict(ev, handed=set(), handed_need=set(), made=0, ctl_done={}, ctl_try=-1), []
+    sticky = []   # 这一轮里主人必须看到的失败（跨轮累计）：主控重写改口、把没成的命令整个丢掉，失败和原因照样附在给主人的话后面
+    def sticky_add(xs):
+        for x in xs:
+            if str(x) not in [str(y) for y in sticky]: sticky.append(x)
+    def sticky_text(exclude=(), result=None):
+        excl = [str(x) for x in exclude]
+        rows = []
+        for x in sticky:
+            if str(x) in excl or (result is not None and failure_reason_said(result, x)): continue
+            rows.append(tasks.tr("bridge.err_note", why=owner_reason_text(x)))   # 给主人看的用主人版（没有命令行）；主控版只进重写提示
+        return "\n".join(rows)
+    sticky_add(br.TURN_FAILS.get(key) or [])   # 第一轮里主控当场敲、没办成的服务命令（合并预演被拒这类）：原因先记进来，重写改口也丢不掉
     for i in range(3):
         errs = []
         result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
@@ -1115,24 +1152,34 @@ def with_retry(ev, key, result, redo, follow=True):
         errs.extend(claim)
         pend = br.unassigned_lines(ev, key) if follow and not errs else []   # 转交没写 --need 被拒、这句还没归属（约定 2.8 硬的第 2 条）：退回重写
         errs.extend(pend)
-        if not errs: break
+        if not errs:
+            extra = sticky_text(result=result) if sticky else ""
+            if extra: result = ((result or "").strip() + "\n\n" + extra).strip()   # 不猜转述：最后的话没有逐字带上这条主人版原因就附；逐字带过的不再重复贴
+            break
         fatal = list(dict.fromkeys(x for x in errs if getattr(x, "fatal", False)))
         if fatal:   # 实例状态写坏一类：主控改写救不了，不退回重写（退回了，主控改口只说一句话，上一轮的原因就跟着丢了）；原因当场拼进给主人的回复
-            result = ((result or "").strip() + "\n\n" + "\n".join(f"（{x}。）" for x in fatal)).strip()
+            extra = sticky_text(exclude=fatal, result=result)
+            rows = [tasks.tr("bridge.fatal_note", why=owner_reason_text(x)) for x in fatal if not failure_reason_said(result, x)]
+            if extra: rows.append(extra)
+            if rows: result = ((result or "").strip() + "\n\n" + "\n".join(rows)).strip()
             break
-        tasks.decide(T('回执退回'), session=key, why=T('；').join(errs)[:300])
+        tasks.decide(T('回执退回'), session=key, why=T('；').join(str(x) for x in errs)[:300])
         shown_errs = [x for x in errs if x not in pend and x not in claim and x not in push and not getattr(x, "internal", False)]   # 内部回执绝不拼进主人的回复：待归属的两次还不定由服务按新根办；写给主控的拒收、用法、候选（--need、--title）只进重写提示，主人只收主控最后说的话
         if claim: shown_errs.append(tasks.tr("tree.claim.owner_note"))   # 改了两次还说已经交了：回复照发，末尾照实告诉主人没交成
+        sticky_add(shown_errs)
         done = notes + [T('转交 {0}', p) for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())
         again = None
         if i < 2:
-            try: again = redo(T('[服务回执] 你上一条回复没发出去。\n没成的：\n') + "\n".join("- " + x for x in errs)
+            try: again = redo(T('[服务回执] 你上一条回复没发出去。\n没成的：\n') + "\n".join("- " + str(x) for x in errs)
                               + (T('\n已经办成的（不要再写）：\n') + "\n".join("- " + x for x in done) if done else "")
                               + T('\n没列在没成里的命令已经按写下的顺序执行过，不要再交；没成的改好后用命令重新交，再重写整条回复。没法办就照实说没办成。'))
             except Exception: br.log.exception("receipt redo failed")
         if again is None:
-            result = (result + "\n\n" + "\n".join(f"（{x}。）" for x in shown_errs)).strip() if shown_errs else result; break
+            extra = sticky_text(result=result) if sticky else ""
+            result = (result + "\n\n" + extra).strip() if extra else result; break   # 写死全角标点改走 i18n：英文实例是半角带空格
         result = again
+        sticky_add(br.TURN_FAILS.get(key) or [])   # 重写这一轮里又敲了没办成的命令：一并带上
+    br.TURN_FAILS.pop(key, None)
     miss = br.NEED_MISSING.pop(key, None)
     fallback = i == 2 and redo is not None and bool(miss and len(miss) > 2 and miss[2] >= 2)   # 三次都没办成，而且这句被拒过两次（只拒一次、后面改口不交了的不算）
     if follow and fallback and miss and miss[1] == (ev.get("content") or "").strip() and not tasks.words_attributed(ev.get("message_id")):
@@ -1146,7 +1193,7 @@ def with_retry(ev, key, result, redo, follow=True):
 def empty_ack(text):
     """主控的空泛短回：收到、好的、OK 这类没有信息量的一句。"""
     x = re.sub(r"[\s。\.，,！!？?～~]+", "", (text or "").strip()).lower()
-    return x in {w.lower() for w in tasks.tr("chat.empty_acks").split("|") if w}
+    return bool(x) and x in {re.sub(r"\s+", "", w.lower()) for w in tasks.tr("chat.empty_acks").split("|") if w}   # 词表里的词也压掉空白再比：got it 对得上 Got it.
 
 
 def deliver(ev, key, result, in_thread, sent, redo=None):
