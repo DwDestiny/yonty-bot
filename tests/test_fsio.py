@@ -450,6 +450,12 @@ class RemoveUnderTest(unittest.TestCase):
         self.assertTrue(F.remove_under(str(link_root / 'victim.txt'), str(link_root), '根软链正常删'))
         self.assertFalse(target.exists())
 
+    def test_rmdir_root_itself_may_be_a_symlink_at_the_trusted_start(self):
+        real_root = self.d / 'real-root'; (real_root / 'doomed').mkdir(parents=True)
+        link_root = self.d / 'link-root'; os.symlink(real_root, link_root)
+        self.assertTrue(F.rmdir_under(str(link_root / 'doomed'), str(link_root), '根软链正常删目录'))
+        self.assertFalse((real_root / 'doomed').exists())
+
     def test_rmdir_root_ancestor_swapped_to_symlink_after_check_cannot_delete_outside(self):
         holder, root, outside = self._root_ancestor_swap()
         victim = outside / 'root' / 'target' / 'victim.txt'; victim.write_text('outside', encoding='utf-8')
