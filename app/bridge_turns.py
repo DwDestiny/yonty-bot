@@ -267,8 +267,8 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
     def read_stderr():
         try: err.extend(p.stderr)
         finally: p.stderr.close()
-    br.threading.Thread(target=read_stdout, daemon=True).start()
-    br.threading.Thread(target=read_stderr, daemon=True).start()
+    tasks.agents.bg_start("yb-bg-turn-stdout-" + uuid.uuid4().hex[:8], read_stdout)
+    tasks.agents.bg_start("yb-bg-turn-stderr-" + uuid.uuid4().hex[:8], read_stderr)
     try:
         try: p.stdin.write(prompt)
         finally: p.stdin.close()
