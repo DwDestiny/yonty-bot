@@ -201,6 +201,10 @@ def stop_worker_threads(timeout=5):
 
 
 def require_no_product_threads(test, msg):
+    """开工前核对没有遗留线程。先停后查：测试体内重入 setUp 换实例的写法（参数化 subTest）里，
+    上一个实例还没轮到 tearDown，它的会话工作线程活着是正常中间态——这里发停止信号做卫生；
+    硬检测在 tearDown 的收尾断言，不受影响。"""
+    stop_worker_threads(2)
     test.assertEqual([], product_threads(), msg)
 
 
