@@ -79,6 +79,7 @@ P2P_IDLE = CFG.get("p2p_idle_hours", 6) * 3600
 GROUP_IDLE = CFG.get("group_idle_hours", 2) * 3600   # 群里（不在话题中）闲置多久开新会话
 MAX_PARALLEL = CFG.get("max_parallel", 3)
 CLAUDE_TIMEOUT = CFG.get("claude_timeout_min", 40) * 60
+CHAT_COMMAND_TIMEOUT = CFG.get("chat_command_timeout_min", 5) * 60
 CTX = dict({"enabled": True, "max": 20, "topic_max": 50, "group_window_h": 2, "p2p_window_h": 24,
             "max_chars": 400, "read_as": "user"}, **tasks.config_section(CFG, "context"))
 PRIME_ON = CFG.get("prime", True)

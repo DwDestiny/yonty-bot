@@ -31,6 +31,7 @@ def doc_stem(topic, lang):
     if lang == "en" and topic in DOC_TOPIC_EN.values(): return next(k for k, v in DOC_TOPIC_EN.items() if v == topic)
     return topic
 TEXT = {
+    "ctrl.command_timeout": {"zh": "这条聊天轮里有命令跑了超过 {minutes} 分钟还没结束，服务已停掉这一轮。要跑这么久的活请让我转交后台任务。", "en": "The command ran for more than {minutes} minute(s) in this chat turn without finishing, so the service stopped the turn. For work that takes this long, hand it off to a background task."},
     "board.progress_correction": {"zh": "更正：{refs} 不在当前看板上，不能按“在做”说。", "en": "Correction: {refs} is not on the current board, so it cannot be reported as in progress."},
     "grant.view_user": {"zh": "用户", "en": "User"},
     "grant.view_assistant": {"zh": "助手", "en": "Assistant"},

@@ -234,6 +234,13 @@ def _session_can_compact(s):
 class AgentTrouble(Exception): pass
 
 
+class CommandTimeout(Exception):
+    """聊天轮里单个 shell 命令跑太久：服务停掉这一轮，提示把长活转交后台任务。"""
+    def __init__(self, command, timeout):
+        super().__init__(command)
+        self.command, self.timeout = command, timeout
+
+
 def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to=None, term_first=False, keep=None):
     """跑一轮，读流式输出。返回 (最后一个结果, 还没发出去的话, 退出码, 输出尾巴)。
     一轮里每出一个结果：后面还有后台任务没跑完，就马上交给 on_extra 发出去，不等这一轮结束；
@@ -284,6 +291,7 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
     on_init：见到 init 叫一声（常驻进程只记第一次 init 时它下面挂着谁）。"""
     deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": "",
                  "done": False}
+    shell_pending = {}
     tail = []
     def flush():   # 留着的那句发出去
         h, st["held"] = st["held"], None
@@ -293,11 +301,19 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
     with br.lock: br.inflight += 1
     try:
         while True:
-            wait = deadline - time.time()
+            now = time.time()
+            shell_deadline = min((at + br.CHAT_COMMAND_TIMEOUT for _cmd, at in shell_pending.values()), default=deadline)
+            wait = min(deadline, shell_deadline) - now
             if st["idle"] and yield_to: wait = min(wait, 1)   # 只剩后台任务：每秒看一眼有没有人在等
             try: line = q.get(timeout=max(0.1, wait))
             except queue.Empty: line = ""
-            if line == "" and time.time() >= deadline:
+            now = time.time()
+            if line == "" and shell_pending and now >= shell_deadline:
+                slow = min(shell_pending, key=lambda k: shell_pending[k][1])
+                command = shell_pending[slow][0]
+                (br.kill_tree(p.pid, term_first=True) if term_first else p.kill()); p.wait(); flush()
+                raise CommandTimeout(command, br.CHAT_COMMAND_TIMEOUT)
+            if line == "" and now >= deadline:
                 (br.kill_tree(p.pid, term_first=True) if term_first else p.kill()); p.wait(); flush()
                 raise subprocess.TimeoutExpired(cmd, br.CLAUDE_TIMEOUT)
             if line is None: break
@@ -344,11 +360,16 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
                     if st["said"].strip(): st["hooked"].append(st["said"])
                     st["said"] = ""
                 elif o.get("type") == "user":
+                    for x in (o.get("message") or {}).get("content") or []:
+                        if isinstance(x, dict) and x.get("type") == "tool_result": shell_pending.pop(x.get("tool_use_id"), None)
                     if box and not o.get("parent_tool_use_id") and br.empty_push(o) and br.box_peek(box)[1]: st["mute"] = True
                     br.box_expect(box, o)   # Bash 的结果回来了：这次调用没用掉的名额作废
                 elif o.get("type") == "assistant":
                     if not o.get("parent_tool_use_id"): st["idle"] = False   # 又开了一轮（后台任务回来了）：不再是干等
                     said = "" if o.get("parent_tool_use_id") else br.said_text(o)   # 子代理的话不算主控说的
+                    for x in (o.get("message") or {}).get("content") or []:
+                        if isinstance(x, dict) and x.get("type") == "tool_use":
+                            if cmd0 := tasks.shell_command_text(x): shell_pending[x.get("id") or uuid.uuid4().hex] = (cmd0, time.time())
                     br.box_expect(box, o)
                     if said: st["said"] = said
                     if st["held"] is not None: flush()   # 又开了一轮：上一个结果不是最后一个
@@ -868,6 +889,10 @@ def handle(ev):
                 br.turn_clock("agent_end_at")
         except br.QuotaOut: result, stuck = None, True
         except br.Cancelled: result, cancelled = None, True
+        except CommandTimeout as x:
+            if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
+            with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+            result = tasks.tr("ctrl.command_timeout", minutes=max(1, round(x.timeout / 60)))
         except subprocess.TimeoutExpired:
             if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
             with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)

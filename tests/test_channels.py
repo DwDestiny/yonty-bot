@@ -100,6 +100,33 @@ class ChannelsTest(unittest.TestCase):
         no = self.board_progress_case('zh', 'proj#99 没在做')
         self.assertNotIn('更正：', no)
 
+    def long_command_case(self, lang):
+        def patch(c):
+            fake_on(c)
+            c['language'] = lang
+            c['chat_keepalive_min'] = 0
+            if lang == 'en': c['owner_name'] = 'Boss'
+        e = self.inst(patch)
+        script = ('#!/usr/bin/env python3\nimport json, sys, time\n'
+                  'sys.stdin.read()\n'
+                  'print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "id": "sh1", "name": "Bash", "input": {"command": "sleep 30"}}]}}), flush=True)\n'
+                  'time.sleep(30)\n')
+        (e.bin / 'claude').write_text(script, encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        e.b.stream_claude = e.real_stream
+        e.b.CHAT_COMMAND_TIMEOUT = 0.2
+        e.b.dispatch(e.ev('等一下'))
+        e.drain()
+        return e.sent[-1][2]
+
+    def test_long_running_chat_command_is_stopped_with_handoff_hint_zh_en(self):
+        zh = self.long_command_case('zh')
+        self.assertIn('命令跑了', zh)
+        self.assertIn('转交后台任务', zh)
+        en = self.long_command_case('en')
+        self.assertIn('command ran for', en)
+        self.assertIn('hand it off to a background task', en)
+
     def test_neutral_models_are_plain_dicts_with_field_checks(self):
         e = self.inst()
         base = e.b.channels.get('fake').__class__.__mro__[1].__module__
