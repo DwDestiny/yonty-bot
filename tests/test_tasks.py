@@ -661,6 +661,9 @@ class TaskTest(unittest.TestCase):
                 self.assertEqual('tree.title.copy', tasks.check_title(near, words), '高度重合也算照抄')
                 self.assertEqual('tree.title.copy', tasks.check_title('把登录页的扫码登录补上，顺手补测试', '请把登录页的扫码登录补上，顺手补测试'), '中文高度重合也算照抄')
                 self.assertEqual('', tasks.check_title('修登录失败的问题', '修一下登录失败的问题'), '短请求只重合几个字不误伤')
+                short_en = 'Fix the login flow carefully'
+                self.assertEqual('', tasks.check_title('Fix the login flow carefuly', short_en), '英文短原话不查模糊重合')
+                self.assertEqual((40, 80), (tasks.TITLE_COPY_SIM_MIN_ZH, tasks.TITLE_COPY_SIM_MIN_EN))
                 owner = 'Please rewrite the onboarding flow, keep SSO unchanged, and add regression tests for the first-login path'
                 self.assertEqual('', tasks.check_title('Rewrite onboarding flow', owner), '压出来的一句话目标不误伤')
         finally:
