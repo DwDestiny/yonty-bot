@@ -37,4 +37,13 @@ class InstanceCleanupTest(unittest.TestCase):
         self.assertEqual(target.read_text(encoding='utf-8'), 'done')
 
 
+    def test_timeout_reports_live_thread_name(self):
+        e = A.Inst(self)
+        th = e.t.agents.bg_start('yb-bg-test-timeout-report', lambda: time.sleep(0.6))
+        with self.assertRaises(AssertionError) as caught:
+            bases.finish_instance_threads(self, e, timeout=0.1)
+        self.assertIn('yb-bg-test-timeout-report', str(caught.exception))
+        th.join(2)
+
+
 if __name__ == '__main__': unittest.main()
