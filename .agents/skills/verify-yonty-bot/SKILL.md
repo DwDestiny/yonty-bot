@@ -56,6 +56,14 @@ PID=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.st
 ./.agents/skills/verify-yonty-bot/ctl tasks --run "$R"        # 全部任务和收件箱
 ./.agents/skills/verify-yonty-bot/ctl tick --run "$R"         # 推一拍后台节拍：任务收尾、投递、定时任务、权限超时，和真实服务每拍一样
 ./.agents/skills/verify-yonty-bot/ctl run-task --run "$R" --task proj#2    # 真的跑一个任务（假成员会干活并交回）
+
+# event：走真渠道入口注入一条事件——先经 event_recording 录形状、再分发。
+# say 是假 IM 直投的捷径；验渠道层（形状录制、卡片按钮回调、群 @ 判定、菜单事件）要用 event
+./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind message --text '在吗'
+./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind message --as mate --chat oc_g --chat-type group --text '大家好'
+./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind card --text '/status'        # 卡片按钮回调，--text 是按钮 value 里的 cmd
+./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind menu --text 'status'          # 菜单事件，--text 是 event_key
+./.agents/skills/verify-yonty-bot/ctl wait --run "$R" --timeout 600    # 反复推拍子直到没有 approved/running 的任务，settled: true 才算落定
 ```
 
 模型是假的，要它说什么得先排好（这是操作的一部分，不是内部接口——真服务里这些话是模型想的）：

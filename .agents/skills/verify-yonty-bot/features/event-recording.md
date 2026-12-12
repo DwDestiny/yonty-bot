@@ -16,13 +16,14 @@
 
 ## 用 ctl 怎么操作
 
-ctl 的假 IM 直接进分发，不经过真实渠道入口，所以这里只验打开开关后的 `/status` 提示；形状落盘、脱敏、导出和回放由 `tests/test_acc_replay_shapes.py` 离线验收。不连真飞书或企微。先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`：
+`ctl say` 的假 IM 直投不经过渠道入口，但 `ctl event` 走真渠道入口注入——先经 `event_recording` 录形状、再分发，所以形状落盘这条链上能验到；脱敏细节、大小上限轮转、导出和回放由 `tests/test_acc_replay_shapes.py` 离线验收（注入的形状是ctl 自己构造的，真实渠道形状的采集仍在真环境做）。不连真飞书或企微。先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`：
 
 ```bash
 START=$(./.agents/skills/verify-yonty-bot/ctl start --name event-recording --cfg '{"event_recording":{"enabled":true,"max_bytes":1048576}}' --out _tmp/verify/evidence/event-recording-0-start.json)
 R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
 ./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/event-recording-1-doctor.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '在吗' --out _tmp/verify/evidence/event-recording-2-say.json
+./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind message --text '再发一句' --out _tmp/verify/evidence/event-recording-2b-event.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/status' --out _tmp/verify/evidence/event-recording-3-status.json
 ./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/event-recording-4-stop.json
 ```
@@ -30,7 +31,7 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 看到这些才算好的：
 
 - `/status` 回执里有事件形状录制打开中的提示；录制写不下或轮转满时改成停录原因，消息收发仍正常
-- 这条 ctl 链只看 `/status` 提示；`state/event-shapes.jsonl` 里没有假 IM 事件不代表录制漏了，因为假 IM 不经过渠道入口
+- `ctl event` 注入的那句（event-recording-2b-event.json 的 '再发一句'）过了渠道入口：实例 `state/event-shapes.jsonl` 里应多出一条 message 形状（正文是等长占位不是原文）。`ctl say` 的那句不在里面是对的——say 是假 IM 直投捷径，不经过渠道入口
 - 形状文件里只有结构、键、等长占位和稳定假 ID；没有正文真值、真用户 ID、真群 ID。导出脚本去重后再次扫疑似真实值；回放 fixtures 的测试不联网、不连真渠道
 
 ## 容易看错的地方
