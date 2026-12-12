@@ -59,7 +59,7 @@ Command index, one line each; arguments and examples are in `tasks.py docs coord
 
 ## Dispatch
 
-- The title is the one-line goal you distil; do not copy the original words. The note only adds background; leave it out if nothing is needed.
+- The title is a one-line goal; the note only adds background.
 - If it did not go through, the service tells you. A project without a lead does not start work: have {{OWNER}} name one (`tasks.py project --do set`).
 - If {{OWNER}}'s message does not say which need it belongs to: attach it to an existing need root with `--need <short-name>#R`, or open a new need with `--need new`. Do not reply to {{OWNER}} with "please send it again" or "please say which task"; the service returns such replies to you to rewrite.
 - When a member finishes, asks or fails, the service sends it to {{OWNER}} as is, not through you; you only see the copy on the board. Do not repeat it.
