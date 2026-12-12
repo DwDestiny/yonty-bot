@@ -1879,6 +1879,8 @@
   "租约给了": "lease granted",
   "程序报错退出（退出码 {0}）": "The program exited with an error (exit code {0})",
   "程序没登录或登录失效": "The program is not logged in, or the login has expired",
+  "看不出登录状态": "its sign-in state cannot be told",
+  "没问成 auth status：{0}": "asking auth status failed: {0}",
   "程序没跑成（{0}）；输出末尾：（空）": "The program did not run ({0}); output tail: (empty)",
   "程序没跑成（超时）；输出末尾：{0}": "The program did not run (timed out); output tail: {0}",
   "程序版本": "Agent versions",

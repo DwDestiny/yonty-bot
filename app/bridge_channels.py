@@ -1037,7 +1037,7 @@ def feishu_loop(stopping):
         # stdin 用管道保持打开：lark-cli 在不限时运行时把 stdin EOF 当退出信号
         br.stop_stale_feishu_transport("lark-cli")
         p = subprocess.Popen(["lark-cli", "event", "consume", "im.message.receive_v1", "--as", "bot"],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=br.channels.lark_env())
         br.feishu_proc = p
         br.threading.Thread(target=lambda: [br.log.info("[lark] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
         for line in p.stdout:
@@ -1237,7 +1237,7 @@ def feishu_task_loop(stopping):
             if br.feishu_gateway_available(): continue
         br.stop_stale_feishu_transport("lark-cli")
         p = br.ftask_proc = subprocess.Popen(["lark-cli", "event", "consume", "task.task.update_user_access_v2", "--as", "bot"],
-                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=br.channels.lark_env())
         br.threading.Thread(target=lambda p=p: [br.log.info("[lark-task] %s", l.rstrip()) for l in p.stderr], daemon=True).start()
         for line in p.stdout:
             if not line.strip(): continue

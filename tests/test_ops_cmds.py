@@ -126,6 +126,26 @@ class Cmds(Harness):
         self.assertNotEqual(seen.strip(), '收到', '主人不能只看到空回：' + seen)
         self.assertIn('not-exist', seen, '主人要看到真实原因（点名对象）：' + seen)
 
+    def test_notes_for_the_controller_alone_are_not_appended_to_the_owner_message(self):
+        """主控当场敲的服务命令没办成、原因只说给主控自己听的，不附给主人（按结果上的结构化标记 usage、ctl 认，不按文字猜）：
+        用法写错的 tasks.py tree（主控自己在命令输出里看用法）；不是主会话自己用 Bash 跑的、这一轮已经收尾的（命令根本没进这一轮）。
+        真要主人看的（合并预演被拒这类）照旧附。"""
+        self.turns([('收到', [(['tree'], '')])])
+        self.say('把需求树发我看看')
+        r = self.receipts()[-1]
+        err = r.get('error') or r.get('err') or ''
+        self.assertFalse(r['ok'], r); self.assertIn('用法：tasks.py tree', err, r)   # 主控自己在命令输出里看得到
+        seen = self.said()
+        self.assertNotIn('tasks.py tree', seen, '主控自己的用法错不附给主人：' + seen)
+        self.assertNotIn('用法', seen, seen)
+        must = self.b.owner_must_see
+        self.assertFalse(must({"err": "没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。", "ctl": True}))
+        self.assertFalse(must({"err": "这一轮已经收尾了，没办。", "ctl": True}))
+        self.assertFalse(must({"err": "认不出是哪一轮", "unowned": True}))
+        self.assertFalse(must({"err": "用法：tasks.py need", "usage": True}))
+        self.assertFalse(must({"ok": "办好了"}))
+        self.assertTrue(must({"err": "合并预演被拒：没有 not-exist 这个分支"}), "主人要看的失败照旧算")
+
     def test_handoff_new_task_title_comes_from_handoff_memo(self):
         """handoff 新起一轮：标题取 handoff 带的协调内容摘要，不取触发这一轮的主人原话。"""
         self.turns([('好', [(['handoff', '--project', 'proj', '--title', '重开工具权限补齐后的修复'], '重开工具权限补齐后的修复')])])

@@ -16,7 +16,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import codecs, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
 
@@ -240,8 +240,23 @@ def _spawn_group(argv, **kw):
     return subprocess.Popen(argv, start_new_session=True, **kw)
 
 
+def _spawn_why(e):
+    """起进程的 OSError 是哪一种，返回 (种类, 原文)：找不到程序（文件不在，或者 #! 里写的解释器不在——内核报的都是 ENOENT）、没有执行权限、别的（带上错的原文）。"""
+    if isinstance(e, FileNotFoundError) or e.errno == errno.ENOENT: return "not_found", ""
+    if isinstance(e, PermissionError) or e.errno in (errno.EACCES, errno.EPERM): return "no_exec", ""
+    return "spawn", f"{type(e).__name__}: {e}"[:200]
+
+
+def _cannot_start_why(no_start, cmd, lang=""):
+    """"起不来"的原因那半句（接在“<程序> 起不来：”后面）：没在时限里回话、找不到程序、没有执行权限、起进程的别的错。"""
+    kind, raw = no_start
+    return tr("agents.timeout", lang, secs=raw, cmd=cmd) if kind == "timeout" else raw if kind == "spawn" else tr("agents.cannot_start." + kind, lang)
+
+
 def _cli_meta(argv, timeout=None, cap=None):
-    """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾, 是不是被 cap 截断)。
+    """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾, 是不是被 cap 截断, 起不来的原因)。
+    第五项 None 是程序起来了、退出了：退出码和输出是它的。不是 None 就是根本没问到——程序起不来（找不到、没有执行权限、起进程的别的错）或者没在时限里回话
+    （("timeout", 秒数)）：这时前三项只是凑数的（退出码 1、输出空或者一句超时），调用方要照第五项说“<程序> 起不来：原因”，不能拿空的输出去判“认不出”。
     输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；截断时丢掉最后一条不完整的行。超过 timeout 秒算用不了，说明里写清是超时。"""
     import tempfile
     timeout = timeout if timeout is not None else (globals().get("PROBE_TIMEOUT") or 30)   # 读的时候现取，测试能换小
@@ -250,15 +265,17 @@ def _cli_meta(argv, timeout=None, cap=None):
         with tempfile.TemporaryFile() as outf, tempfile.TemporaryFile() as errf:
             try:
                 p = _spawn_group(argv, stdout=outf, stderr=errf, stdin=subprocess.DEVNULL)
-                try:
-                    rc = p.wait(timeout)
-                except subprocess.TimeoutExpired:
-                    try: os.killpg(p.pid, 9)   # 进程组整个杀掉：子进程又拉起的孙子也不能活
-                    except (ProcessLookupError, PermissionError, OSError): pass
-                    p.wait()
-                    return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else ""))), False
+            except OSError as e:
+                return 1, "", f"{type(e).__name__}: {e}", False, _spawn_why(e)
+            try:
+                rc = p.wait(timeout)
+            except subprocess.TimeoutExpired:
+                try: os.killpg(p.pid, 9)   # 进程组整个杀掉：子进程又拉起的孙子也不能活
+                except (ProcessLookupError, PermissionError, OSError): pass
+                p.wait()
+                return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else ""))), False, ("timeout", timeout)
             except subprocess.SubprocessError:
-                return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else ""))), False
+                return 1, "", tr("agents.timeout", secs=timeout, cmd=os.path.basename(str(argv[0] if argv else ""))), False, ("timeout", timeout)
             outf.seek(0); errf.seek(0)
             raw = outf.read(cap + 1)
             truncated = len(raw) > cap
@@ -267,15 +284,108 @@ def _cli_meta(argv, timeout=None, cap=None):
                 cut = out.rfind("\n")
                 out = out[:cut + 1] if cut >= 0 else ""   # 最后半条不是完整行：整条不解析，并在探测结果里标 truncated
             err = errf.read(64000).decode("utf-8", errors="replace")
-        return rc, out, _tail((out or "") + (err or "")), truncated
+        return rc, out, _tail((out or "") + (err or "")), truncated, None
     except OSError as e:
-        return 1, "", f"{type(e).__name__}: {e}", False
+        return 1, "", f"{type(e).__name__}: {e}", False, None
 
 
 def _cli(argv, timeout=None, cap=None):
-    """兼容旧的调用和测试：只要前三项。探测清单用 _cli_meta，好把 truncated 写进结果。"""
-    rc, out, tail, _truncated = _cli_meta(argv, timeout, cap)
+    """兼容旧的调用和测试：只要前三项。探测清单用 _cli_meta，好把 truncated 和“起不来”写进结果。"""
+    rc, out, tail, _truncated, _no_start = _cli_meta(argv, timeout, cap)
     return rc, out, tail
+
+
+def _run_failed(argv, tail, no_start):
+    """子命令没跑成时给主人看的一句：程序起不来就说“<程序> 起不来：原因”（起进程的错的原文主人看不懂），起来了但报错退出就给输出末尾。"""
+    cmd = os.path.basename(str(argv[0] if argv else ""))
+    return tr("agents.cannot_start", cmd=cmd, why=_cannot_start_why(no_start, cmd)) if no_start else tail
+
+
+# 登录判定的证据只有两类，别的一律“看不出”：JSON 对象里的布尔键、状态词；文本的首行。键名比之前去掉空格、下划线和横线、不分大小写。
+LOGIN_BOOL_KEYS = ("loggedin", "signedin", "isloggedin", "issignedin", "authenticated", "isauthenticated")
+LOGIN_STATE_WORDS = {"loggedin": True, "signedin": True, "authenticated": True,
+                     "notloggedin": False, "notsignedin": False, "notauthenticated": False, "unauthenticated": False, "unauthorized": False,
+                     "loggedout": False, "signedout": False, "loginrequired": False}
+LOGIN_NONE_WORDS = ("none", "nologin", "notloggedin", "notsignedin", "loggedout", "signedout", "")   # authMethod 这类键的值：没登录
+LOGIN_OUT_WORDS = ("not logged in", "not signed in", "logged out", "signed out", "not authenticated", "unauthenticated", "unauthorized",
+                   "login required", "please login", "please log in", "authentication")   # 文本里出现就是没登录或登录失效
+
+
+def _norm_key(x):
+    return re.sub(r"[\s_-]", "", str(x or "").lower())
+
+
+def _json_login(obj, depth=0):
+    """JSON 对象里的登录证据：先看这层的布尔键（Claude Code 的 loggedIn），再看状态词（status、state、authMethod 的值），都没有才进嵌套的对象里找。"""
+    if not isinstance(obj, dict) or depth > 4: return None
+    items = [(_norm_key(k), v) for k, v in obj.items()]
+    for k, v in items:
+        if k in LOGIN_BOOL_KEYS and isinstance(v, bool): return v
+    for k, v in items:
+        if isinstance(v, str) and k in ("status", "state") and _norm_key(v) in LOGIN_STATE_WORDS: return LOGIN_STATE_WORDS[_norm_key(v)]
+    for k, v in items:
+        if isinstance(v, str) and k in ("authmethod", "authtype", "logintype") and _norm_key(v) in LOGIN_NONE_WORDS: return False
+    for _k, v in items:
+        got = _json_login(v, depth + 1)
+        if got is not None: return got
+    return None
+
+
+def _first_json(text):
+    """输出里第一个 JSON 对象（数组取它的第一个对象）和它从哪个字开始：程序在 JSON 前面打了一行提示也认。找不到返回 (None, 0)。"""
+    dec, pos = json.JSONDecoder(), 0
+    for _ in range(50):
+        spots = [x for x in (text.find("{", pos), text.find("[", pos)) if x >= 0]
+        if not spots: return None, 0
+        i = min(spots)
+        try: obj, _end = dec.raw_decode(text, i)
+        except ValueError: pos = i + 1   # 这个括号不是 JSON 的开头（提示文字里的括号）：往后找下一个括号。找遍了都没有就是认不出，调用方照实说“看不出”
+        else:
+            if isinstance(obj, list): obj = next((x for x in obj if isinstance(x, dict)), None)
+            return (obj, i) if isinstance(obj, dict) else (None, i)
+    return None, 0
+
+
+def _text_login(text):
+    """文本兜底：首个非空行 Logged in / Signed in / Authenticated 才算登录（行首的勾、星号这类符号不算）；行首或全文里是没登录的说法才算没登录。"""
+    line = next((x.strip() for x in text.splitlines() if x.strip()), "")
+    word = re.sub(r"^[^a-z]+", "", line.lower())
+    if word.startswith(("not logged in", "not signed in", "logged out", "signed out", "not authenticated", "unauthenticated", "unauthorized",
+                        "login required", "please login", "please log in")): return False
+    if word.startswith(("logged in", "signed in", "authenticated")): return True
+    low = text.lower()
+    if any(x in low for x in LOGIN_OUT_WORDS): return False
+    return None
+
+
+def auth_verdict(rc, out, tail=""):
+    """<程序> auth status 的输出判登录，五家共用这一个口径：返回 (True 已登录 / False 没登录 / None 看不出, 原文)。
+    JSON 优先（Claude Code 给 {"loggedIn": true, ...}），文本兜底（devin 的首行 Logged in / Not logged in）。
+    None 只表示看不出：这家没有这个只读命令，或者输出格式认不出——调用方要说“看不出登录状态”，不能说“没登录”；
+    支持自动发现的（agy）拿模型清单佐证。退出码不单独当证据：以输出为准。"""
+    text = ((out or "") + "\n" + (tail or "")).strip()
+    obj, at = _first_json(text)
+    if obj is not None:
+        got = _json_login(obj)
+        if got is not None: return got, text
+        return _text_login(text[:at]), text   # JSON 里没有登录的证据：JSON 前面那几行文字再兜一次底
+    return _text_login(text), text
+
+
+def auth_probe(argv, timeout=8, lang=""):
+    """跑一次 <程序> auth status 并判登录（auth_verdict），上手向导、Devin 的自动发现、护栏自检共用这一个口径。返回 (结论, 原文, 没问成的原因)。
+    结论 True 已登录、False 没登录、None 看不出；原因是空串就是问到了（认不出的由调用方说“看不出登录状态”）。
+    程序起不来时结论 None、原因写清是哪一种（找不到、没有执行权限、没在时限里回话）；起来了但没说出登录不登录就报错退出、被信号结束的也算没问成，
+    原因带退出码和它自己的输出末尾。这些都不是“回答认不出”，不能并成“看不出登录状态”。只读探测，不登录、不起会话。"""
+    cmd = os.path.basename(str(argv[0] if argv else ""))
+    rc, out, tail, _truncated, no_start = _cli_meta(argv, timeout=timeout)
+    if no_start: return None, tail, tr("agents.cannot_start", lang, cmd=cmd, why=_cannot_start_why(no_start, cmd, lang))
+    login, text = auth_verdict(rc, out, tail)
+    if login is None and rc:   # 没答成：退出码不是 0，输出里也没有登录不登录的说法
+        why = tr("agents.cannot_start.exit" if rc > 0 else "agents.cannot_start.signal", lang, rc=rc, sig=-rc)
+        if _clean(tail): why += tr("agents.output_tail", lang, tail=_tail(tail, 160))
+        return None, text, tr("agents.cannot_start", lang, cmd=cmd, why=why)
+    return login, text, ""
 
 
 def _parse_tab_models(out):
@@ -1650,8 +1760,9 @@ class Agy:
 
     def probe_models(self):
         """agy 的自动发现：agy models 成功才算能用；退出码非 0 时把输出末尾给主人。"""
-        rc, out, tail, truncated = _cli_meta([self.bin(), "models"])
-        if rc: return {"ok": False, "login": None, "models": [], "efforts": list(AGY_TIERS), "error": tail}
+        argv = [self.bin(), "models"]
+        rc, out, tail, truncated, no_start = _cli_meta(argv)
+        if rc: return {"ok": False, "login": None, "models": [], "efforts": list(AGY_TIERS), "error": _run_failed(argv, tail, no_start)}
         rows, dropped = _parse_tab_models(out)
         return {"ok": True, "login": None, "models": rows, "dropped": dropped, "truncated": truncated, "efforts": list(AGY_TIERS), "error": ""}
 
@@ -2687,12 +2798,16 @@ class Devin:
     def ready(self): return bool(self.conf.get("model")) and os.access(self.bin(), os.X_OK) and bool(shutil.which("bwrap"))
 
     def probe_models(self):
-        """Devin 的自动发现：devin auth status 以 Logged in 开头才列模型；模型清单解析 devin models list。"""
-        rc, out, tail = _cli([self.bin(), "auth", "status"])
-        if rc or not out.startswith("Logged in"):
-            return {"ok": False, "login": False, "models": [], "efforts": list(DEVIN_THOUGHTS), "error": "" if rc else tail}
-        rc, out, tail, truncated = _cli_meta([self.bin(), "models", "list"])
-        if rc: return {"ok": False, "login": True, "models": [], "efforts": list(DEVIN_THOUGHTS), "error": tail}
+        """Devin 的自动发现：devin auth status 判登录（agents.auth_verdict：JSON 优先、文本兜底，真机是首行 Logged in）才列模型；模型清单解析 devin models list。
+        auth status 的输出认不出时 login 记 None、带上 login_unknown：原因说“看不出登录状态”，不说“没登录”；
+        程序起不来、没答成就报错退出时带上 cannot_start：原因说“devin 起不来：…”，不并成看不出。"""
+        login, text, failed = auth_probe([self.bin(), "auth", "status"])
+        if login is not True:
+            return {"ok": False, "login": login, "login_unknown": login is None and not failed, "cannot_start": bool(failed), "models": [], "efforts": list(DEVIN_THOUGHTS),
+                    "error": failed or (_tail(text) if login is None else "")}
+        argv = [self.bin(), "models", "list"]
+        rc, out, tail, truncated, no_start = _cli_meta(argv)
+        if rc: return {"ok": False, "login": True, "models": [], "efforts": list(DEVIN_THOUGHTS), "error": _run_failed(argv, tail, no_start)}
         rows, dropped = _parse_devin_models(out)
         return {"ok": True, "login": True, "models": rows, "dropped": dropped, "truncated": truncated, "efforts": list(DEVIN_THOUGHTS), "error": ""}
 
@@ -3162,7 +3277,7 @@ def implicit_model_effort(name, program=""):
     hit = _IMPLICIT_MODEL_CACHE.get(key)
     if hit and now - hit[0] < _IMPLICIT_MODEL_TTL: return hit[1], hit[2]
     if exe:
-        rc, out, _tail, truncated = _cli_meta([exe, "--version"], timeout=2, cap=4096)
+        rc, out, _tail, truncated, _no_start = _cli_meta([exe, "--version"], timeout=2, cap=4096)
         if rc == 0 and not truncated:
             model = model or _model_token(out)
             effort = effort or _effort_token(out)
@@ -3246,7 +3361,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
             status, why = "not_logged_in", tr("agents.not_logged_in")
         elif not entry.get("ok"):
             tail = (entry.get("error") or "").strip()
-            status, why = "unusable", tr("agents.unusable", tail=("：" + tail) if tail else "")
+            status, why = "unusable", tr("agents.login_unknown" if entry.get("login_unknown") else "agents.unusable", tail=("：" + tail) if tail else "")
         elif default_bad:
             status, why = "no_model", default_bad + T('；请重新 /agents default')
         elif not model:

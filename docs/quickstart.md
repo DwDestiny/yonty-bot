@@ -108,13 +108,9 @@ lark-cli config init --new
 
 然后在飞书开发者后台完成四件事：开机器人能力、加三项消息权限、订阅 `im.message.receive_v1`（长连接）、发布版本。逐项清单见 [setup.md](setup.md) 第 3 节。不要开“读取群内所有消息”。
 
-已经有应用时，拿到它的 App ID 和 App Secret 即可；向导会把它们写进 `lark-cli` 并先向飞书校验。主人用户登录态也建议先建好：
+已经有应用时，拿到它的 App ID 和 App Secret 即可；向导会把它们写进实例自己的 `lark-cli` 配置（用户级的 `~/.lark-cli` 不动）并先向飞书校验。
 
-```bash
-lark-cli auth login
-```
-
-这条登录命令同样由你自己跑。没有它时向导会提示；它拿不到主人 `open_id` 时，你可以按 `bash scripts/ids.sh` 或开发者后台的信息手工填。
+向导还会问主人的 `open_id`：按 `bash scripts/ids.sh` 或开发者后台的信息拿到，手工填。实例建完后，向导会打出一条 `lark-cli auth login` 命令（带着实例自己的配置目录），照抄执行一次，主人用户登录态才在实例里；这条登录命令同样由你自己跑。细节见 [setup.md](setup.md) 第 4 节。
 
 企业微信改用 [wecom.md](wecom.md) 的智能机器人 Bot ID 和 Secret。向导写实例自己的 JSON 凭据文件，权限是 `0600`。
 

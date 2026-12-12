@@ -56,10 +56,12 @@ LARK = r'''#!%s
 import json, os, sys
 from pathlib import Path
 root = Path(sys.argv[0]).resolve().parent.parent
-with open(root / "calls.jsonl", "a", encoding="utf-8") as f: f.write(json.dumps({"cmd": "lark-cli", "args": sys.argv[1:]}) + "\n")
+env = {k: os.environ.get(k, "") for k in ("LARKSUITE_CLI_CONFIG_DIR", "LARKSUITE_CLI_DATA_DIR")}
+with open(root / "calls.jsonl", "a", encoding="utf-8") as f: f.write(json.dumps({"cmd": "lark-cli", "args": sys.argv[1:], "env": env}) + "\n")
 args = sys.argv[1:]
 home = Path(os.environ.get("HOME", str(root / "home")))
-cf = home / ".lark-cli" / "config.json"
+cf = (Path(env["LARKSUITE_CLI_CONFIG_DIR"]) if env["LARKSUITE_CLI_CONFIG_DIR"] else home / ".lark-cli") / "config.json"
+if os.environ.get("FAIL_INIT") and args[:2] == ["config", "init"]: sys.stderr.write("lark-cli refused on purpose"); sys.exit(3)
 if args[:2] == ["config", "init"]:
     app = ""
     for i, x in enumerate(args):
@@ -88,6 +90,21 @@ if args and args[0] == "api":
 raise SystemExit(0)
 '''
 
+
+CLAUDE_JSON_YES = '{\n  "loggedIn": true,\n  "authMethod": "claude_ai",\n  "apiProvider": "firstParty",\n  "email": "owner@example.invalid"\n}\n'   # 真机上 claude auth status 的写法：JSON
+CLAUDE_JSON_NO = '{"loggedIn": false, "authMethod": "NONE", "apiProvider": "firstParty"}\n'
+CLAUDE_JSON = r'''#!%s
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[0]).resolve().parent.parent
+with open(root / "calls.jsonl", "a", encoding="utf-8") as f: f.write(json.dumps({"cmd": "claude", "args": sys.argv[1:]}) + "\n")
+if sys.argv[1:] == ["auth", "status"]:
+    print(Path(sys.argv[0]).with_suffix(".auth").read_text(encoding="utf-8")); raise SystemExit(0)
+if sys.argv[1:] == ["auth", "login"]:
+    print("wizard must not run this", file=sys.stderr)
+    raise SystemExit(99)
+raise SystemExit(0)
+'''
 
 AGY_TWO_MODELS = r'''#!%s
 import sys
@@ -141,7 +158,7 @@ class SetupWizardTest(unittest.TestCase):
             "language": "zh", "agent": "claude", "im": "feishu",
             "app_id": "cli_test", "app_secret": "feishu-secret-1",
             "instance_dir": str(self.inst), "workdir": str(self.work),
-            "name": "测试助手", "owner_name": "主人",
+            "name": "测试助手", "owner_name": "主人", "owner_open_id": "ou_owner",
         }
         d.update(extra)
         return d
@@ -1332,7 +1349,7 @@ class SetupWizardTest(unittest.TestCase):
 
     def test_eof_at_any_input_point_aborts_kindly_with_a_fixed_exit_code(self):
         """Ctrl-D（输入到头）落在任何一个输入点——主控、secret、实例目录、名字，或者某一步没过后的“回车重试”——都是友好中止：
-        退出码固定 1，说清没改任何东西，不报“意外错误”，实例和 lark-cli 全局配置都没被写。"""
+        退出码固定 1，说清没改任何东西，不报“意外错误”，已有实例没被动，用户级的 lark-cli 配置从头到尾没被写。"""
         def run(nth, validator, scaffold=None):
             err, seen = io.StringIO(), []
             def typed(prompt):
@@ -1370,10 +1387,11 @@ class SetupWizardTest(unittest.TestCase):
                 self.assertFalse(self.inst.exists(), "EOF 之后留下了实例")
                 self.assertEqual((tree(self.root / "inst"), lark_now()), (built, lark_built), "EOF 之后已有的实例或 lark-cli 全局配置变了")
                 self.assertEqual(len(self.scaffold_calls), calls, "EOF 之后不该走到生成")
+        built_inst = self.root / "inst"   # 上面建成的实例：App ID 的缺省来自它自己的凭据文件（不再来自用户级的 lark-cli 配置）
         for word in ("选主控智能体", "App Secret"):
             def typed(prompt):
                 if word in prompt: raise EOFError()
-                if "实例目录" in prompt: return str(self.inst)
+                if "实例目录" in prompt: return str(built_inst)
                 return "" if "选主控智能体" not in prompt else ""
             wiz = S.Wizard(answers={}, interactive=True, input_func=typed, secret_func=typed, out=self.out, err=self.err,
                            env=dict(self.env), im_validator=self.validator, scaffold_runner=self.scaffold)
@@ -1511,7 +1529,7 @@ class SetupWizardTest(unittest.TestCase):
                 "language": {"language": "zh"},
                 "controller": {"agent": "claude"},
                 "im": {"channel": "feishu", "credentials": {"app_id": "cli_test", "app_secret": "feishu-secret-1"}},
-                "generate": {"instance_dir": str(self.inst), "workdir": str(self.work), "name": "测试助手", "owner_name": "主人"},
+                "generate": {"instance_dir": str(self.inst), "workdir": str(self.work), "name": "测试助手", "owner_name": "主人", "owner_open_id": "ou_owner"},
             }
         }
         got = self.run_wizard(nested)
@@ -1525,22 +1543,147 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(S.load_answers(str(p))["app_id"], "cli_test")
         self.assertEqual(S.load_answers(json.dumps({"language": "en"}))["language"], "en")
 
-    def test_lark_config_restore_leaves_no_new_config_dir(self):
-        wiz = S.Wizard(answers={"language": "zh"}, interactive=False, env=dict(self.env), im_validator=self.validator)
-        cf = self.home / ".lark-cli" / "config.json"
-        wiz.snapshot_lark_config()
-        cf.parent.mkdir(parents=True)
-        cf.write_text('{"appId":"new"}', encoding="utf-8")
-        self.assertEqual(wiz.restore_lark_config(), "")
-        self.assertFalse(cf.parent.exists(), "中断回滚后，lark-cli 这次新建的 .lark-cli 目录也不能留下")
+    # ---- 登录判定：按各家 auth status 的实际输出，JSON 优先、文本兜底；认不出说“看不出”，不说“没登录” ----
+    def auth_rows(self, **replies):
+        """五家都装上（假的 <程序>，按 <程序>.auth 文件的内容回答 auth status，别的子命令都成功），跑一次发现，返回 登记名 -> 这一行。"""
+        body = "#!%s\nimport os, sys\nfrom pathlib import Path\np = Path(sys.argv[0]).with_suffix('.auth')\n" \
+               "if sys.argv[1:] == ['auth', 'status']:\n    sys.stdout.write(p.read_text(encoding='utf-8') if p.exists() else ''); sys.exit(0)\n" \
+               "if sys.argv[1:] == ['models']:\n    sys.stdout.write('gemini-a\\tGemini A\\n'); sys.exit(0)\n" \
+               "if sys.argv[1:] == ['models', 'list']:\n    sys.stdout.write('Available models (1 families)\\n\\nSWE-2.1 (swe-2.1)\\n  swe-2-1-max   SWE-2.1 Max  [262K context, Free]\\n'); sys.exit(0)\nsys.exit(0)\n"
+        for name in ("claude", "zcode", "agy", "pi", "devin"):
+            exe(self.bin / name, body % sys.executable)
+            (self.bin / f"{name}.auth").write_text(replies.get(name, ""), encoding="utf-8")
+        wiz = S.Wizard(answers={}, interactive=False, out=self.out, err=self.err, env=dict(self.env))
+        try: return {r["name"]: r for r in wiz.detect_agents()}
+        finally: wiz.close()
 
-    def test_rerun_with_same_secret_does_not_run_lark_config_init(self):
-        answers = self.answers()
-        self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
+    def test_claude_code_json_login_counts_as_logged_in(self):
+        """真机：claude auth status 给 JSON（loggedIn: true）。向导要认成已登录、选得上当主控；loggedIn: false 才是没登录。"""
+        rows = self.auth_rows(claude=CLAUDE_JSON_YES)
+        self.assertEqual((rows["claude"]["login"], rows["claude"]["usable"]), (True, True), json.dumps(rows["claude"], ensure_ascii=False))
+        exe(self.bin / "claude", CLAUDE_JSON % sys.executable)
+        (self.bin / "claude.auth").write_text(CLAUDE_JSON_YES, encoding="utf-8")
+        got = self.run_wizard()
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertEqual(got["controller"]["agent"], "claude")
+        rows = self.auth_rows(claude=CLAUDE_JSON_NO)
+        self.assertEqual((rows["claude"]["login"], rows["claude"]["usable"]), (False, False))
+        self.assertIn("没登录", rows["claude"]["why"])
+
+    def test_login_verdict_covers_all_five_families(self):
+        """五家过一遍：JSON 布尔键、首行 Logged in / Not logged in 这些实际写法都认；pi、zcode 没有自动发现，登录了也只报状态。"""
+        yes = {"claude": '{"loggedIn": true}', "zcode": '{"loggedIn": true, "email": "o@example.invalid"}', "agy": "Logged in as owner@google.example.invalid\n",
+               "pi": "Signed in to provider", "devin": "Logged in as someone@example.com\n"}
+        rows = self.auth_rows(**yes)
+        self.assertEqual({n: r["login"] for n, r in rows.items()}, {n: True for n in yes})
+        self.assertEqual(sorted(n for n, r in rows.items() if r["usable"]), ["agy", "claude", "devin"], "claude、agy、devin 登录了就能用；pi、zcode 要先写配置")
+        no = {"claude": '{"loggedIn": false, "authMethod": "NONE"}', "zcode": "Not logged in, run zcode auth login", "agy": "Not logged in\n",
+              "pi": "not signed in", "devin": "Not logged in. Run devin auth login\n"}
+        rows = self.auth_rows(**no)
+        self.assertEqual({n: r["login"] for n, r in rows.items()}, {n: False for n in no})
+        self.assertTrue(all("没登录" in r["why"] for r in rows.values()), json.dumps(rows, ensure_ascii=False))
+
+    def test_unrecognised_login_output_is_reported_as_unknown_not_logged_out(self):
+        """输出格式认不出（JSON 里没有登录的键、首行也不是约定写法）：说“看不出登录状态”，不说“没登录”，也不叫人去登录。"""
+        for reply in ('account: owner@example.invalid (prod)\n', '{"ok": false, "error": "boom"}\n', 'unknown command "auth" for "zcode"\n', ''):
+            with self.subTest(reply=reply):
+                self.out, self.err = io.StringIO(), io.StringIO()
+                rows = self.auth_rows(claude=reply)
+                self.assertIsNone(rows["claude"]["login"])
+                self.assertFalse(rows["claude"]["usable"])
+                self.assertIn("看不出登录状态", rows["claude"]["why"], rows["claude"]["why"])
+                self.assertNotIn("没登录", rows["claude"]["why"])
+                wiz = S.Wizard(answers=self.answers(agent="claude"), interactive=False, out=self.out, err=self.err, env=dict(self.env), im_validator=self.validator, scaffold_runner=self.scaffold)
+                try: wiz.step_detect()
+                finally: wiz.close()
+                self.assertNotIn("claude auth login", self.out.getvalue() + self.err.getvalue(), "看不出登录状态时不叫人去登录")
+        # 认不出时 agy 靠模型清单佐证：清单列得出来就算能用
+        rows = self.auth_rows(agy='{"user": "owner@google.example.invalid"}\n')
+        self.assertEqual((rows["agy"]["login"], rows["agy"]["usable"]), (None, True))
+
+    def test_program_that_cannot_start_is_reported_with_its_reason(self):
+        """探测程序起不来（没有执行权限、解释器不在、一起就报错退出）：这一行写“<程序> 起不来：原因”，选不上；
+        不说“看不出登录状态”（那是回答认不出才说的），不说“没登录”，也不叫人去登录。"""
+        self.auth_rows()
+        real = self.bin / "claude"
+        for how, body, mode, want in (("noexec", None, 0o644, "没有执行权限"), ("badinterp", "#!/nonexistent/python3\n", 0o755, "找不到程序"),
+                                      ("crash", f"#!{sys.executable}\nimport sys\nsys.stderr.write('boom: libnode.so missing'); sys.exit(3)\n", 0o755, "报错退出（退出码 3）")):
+            with self.subTest(how=how):
+                if body is not None: real.write_text(body, encoding="utf-8")
+                real.chmod(mode)
+                self.out, self.err = io.StringIO(), io.StringIO()
+                wiz = S.Wizard(answers={}, interactive=False, out=self.out, err=self.err, env=dict(self.env))
+                try: rows = {r["name"]: r for r in wiz.detect_agents()}
+                finally: wiz.close()
+                self.assertEqual((rows["claude"]["login"], rows["claude"]["usable"]), (None, False), json.dumps(rows["claude"], ensure_ascii=False))
+                self.assertIn("claude 起不来：", rows["claude"]["why"]); self.assertIn(want, rows["claude"]["why"])
+                self.assertNotIn("看不出登录状态", rows["claude"]["why"]); self.assertNotIn("没登录", rows["claude"]["why"])
+                real.chmod(0o755)
+
+    # ---- 飞书的应用配置：写进实例自己的 lark-cli 目录，用户级的 ~/.lark-cli 不读不写 ----
+    def bare_wizard(self, **kw):
+        """不注入假 IM 校验的向导（照真规矩起 PATH 上的假 lark-cli）。"""
+        wiz = S.Wizard(answers={"language": "zh"}, interactive=False, out=self.out, err=self.err, env=dict(self.env, **kw.pop("extra_env", {})))
+        self.addCleanup(wiz.close)
+        return wiz
+
+    def test_feishu_config_is_written_inside_the_instance_never_in_the_home_directory(self):
+        """飞书应用配置写进实例自己的 lark-cli 目录（state/lark-cli/，用 LARKSUITE_CLI_CONFIG_DIR、LARKSUITE_CLI_DATA_DIR 指过去），
+        用户级的 ~/.lark-cli 一个字节不动；应用密钥经标准输入给，不进命令行；配置文件 0600；主人登录态也从实例这份里读。"""
+        os.makedirs(self.inst / "state")
+        wiz = self.bare_wizard()
+        got = wiz.configure_feishu({"app_id": "cli_inst", "app_secret": "inst-secret-1"}, str(self.inst))
+        init = [c for c in self.calls() if c["cmd"] == "lark-cli" and c["args"][:2] == ["config", "init"]]
+        self.assertEqual(len(init), 1, self.calls())
+        d = os.path.join(str(self.inst), "state", "lark-cli")
+        self.assertEqual((init[0]["env"]["LARKSUITE_CLI_CONFIG_DIR"], init[0]["env"]["LARKSUITE_CLI_DATA_DIR"]), (os.path.join(d, "config"), os.path.join(d, "data")))
+        self.assertNotIn("inst-secret-1", init[0]["args"], "密钥不许进命令行")
+        cf = Path(d, "config", "config.json")
+        self.assertEqual(json.loads(cf.read_text(encoding="utf-8")), {"appId": "cli_inst", "appSecret": "inst-secret-1"})
+        self.assertEqual(stat.S_IMODE(cf.stat().st_mode), 0o600)
+        self.assertFalse((self.home / ".lark-cli").exists(), "用户级的 ~/.lark-cli 不许被写")
+        self.assertEqual(got["owner_open_id"], "ou_owner")
+        status = [c for c in self.calls() if c["cmd"] == "lark-cli" and c["args"][:2] == ["auth", "status"]]
+        self.assertTrue(status and all(c["env"]["LARKSUITE_CLI_CONFIG_DIR"] == os.path.join(d, "config") for c in status), "读主人登录态也要带上实例自己的配置目录")
+        self.assertNotIn("inst-secret-1", self.out.getvalue() + self.err.getvalue() + json.dumps(self.calls()))
+
+    def test_home_lark_cli_config_of_other_apps_is_left_alone_when_generate_fails(self):
+        """用户本机的 ~/.lark-cli 可能正给别的应用用着：向导写不进实例自己的配置而失败时，它原样留着，不用改、不用恢复。"""
+        other = self.home / ".lark-cli" / "config.json"
+        other.parent.mkdir(parents=True)
+        other.write_text('{"appId": "cli_someone_else", "appSecret": "theirs"}', encoding="utf-8")
+        os.makedirs(self.inst / "state")
+        wiz = self.bare_wizard(extra_env={"FAIL_INIT": "1"})
+        with self.assertRaises(S.StepFailure):
+            wiz.configure_feishu({"app_id": "cli_inst", "app_secret": "inst-secret-1"}, str(self.inst))
+        self.assertEqual(other.read_text(encoding="utf-8"), '{"appId": "cli_someone_else", "appSecret": "theirs"}')
+        self.assertNotIn("theirs", self.out.getvalue() + self.err.getvalue())
+
+    def test_rerun_with_the_same_secret_does_not_rewrite_the_instance_lark_config(self):
+        """重跑沿用原 secret（实例凭据文件里那一份）时不许再写 lark-cli 配置；不填 secret 时什么都不写。"""
+        os.makedirs(self.inst / "state")
+        wiz = self.bare_wizard()
+        wiz.configure_feishu({"app_id": "cli_inst", "app_secret": "inst-secret-1"}, str(self.inst))
         before = len(self.calls())
+        wiz.configure_feishu({"app_id": "cli_inst", "app_secret": "inst-secret-1", "secret_reused": True}, str(self.inst))
+        wiz.configure_feishu({"app_id": "cli_inst"}, str(self.inst))
+        self.assertFalse(any(c["cmd"] == "lark-cli" and c["args"][:2] == ["config", "init"] for c in self.calls()[before:]), self.calls()[before:])
+
+    def test_injected_im_checker_never_calls_lark_cli(self):
+        """注入了假 IM 校验（im_validator 参数、YB_SETUP_IM_CHECK、validate_im 替身这些测试开关）：凭据由它验，向导从头到尾不起 lark-cli，
+        生成这一步也不触达真 IM 的接口；实例里不建 lark-cli 配置，用户级的 ~/.lark-cli 更不动。"""
+        answers = self.answers(owner_open_id="ou_owner")
         self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())
-        later = self.calls()[before:]
-        self.assertFalse(any(c["cmd"] == "lark-cli" and c["args"][:2] == ["config", "init"] for c in later), "M1：重跑沿用原 secret 时不许再写 lark-cli 全局配置")
+        self.assertTrue(self.run_wizard(answers)["ok"], self.err.getvalue())   # 再跑一遍
+        self.assertEqual([c for c in self.calls() if c["cmd"] == "lark-cli"], [])
+        self.assertFalse((self.inst / "state" / "lark-cli").exists())
+        self.assertFalse((self.home / ".lark-cli").exists())
+        fake = self.root / "fake_im.py"
+        fake.write_text("def check(im, creds):\n    return True, ''\n", encoding="utf-8")
+        with mock.patch.object(S, "validate_im", lambda ch, creds, ctx: True):
+            self.assertTrue(S.Wizard(answers={}, interactive=False, env=dict(self.env)).im_injected())
+            self.assertTrue(S.Wizard(answers={}, interactive=False, env=dict(self.env, YB_SETUP_IM_CHECK=f"{fake}:check")).im_injected())
+        self.assertFalse(S.Wizard(answers={}, interactive=False, env=dict(self.env)).im_injected(), "没注入就是真规矩")
 
     def test_failed_rerun_restores_existing_config_bytes(self):
         answers = self.answers()
@@ -1575,9 +1718,9 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual(cfg.read_bytes(), before, "换渠道生成失败时，新渠道加进 config.json 的键也必须撤掉")
         self.assertFalse((self.inst / "state" / "wecom-credentials.json").exists())
 
-    def test_interactive_feishu_writes_lark_config_only_after_the_last_question(self):
-        """交互式飞书：lark-cli 的全局配置要等最后一问答完才写（M14）。问答中途（比如用户在最后一问上走人），
-        用户机器上的 lark-cli 全局配置不能已经被动过；生成之前它必须已经写好。"""
+    def test_interactive_feishu_with_an_injected_checker_writes_no_lark_config_at_all(self):
+        """交互式飞书、注入了假 IM 校验：从第一问到最后一路问下来、生成前后，用户机器上的 lark-cli 配置（用户级的 ~/.lark-cli）都没被碰，
+        实例里也不建 lark-cli 配置。"""
         cf = self.home / ".lark-cli" / "config.json"
         asked, written_at_scaffold = [], []
 
@@ -1598,9 +1741,10 @@ class SetupWizardTest(unittest.TestCase):
         got = wiz.run()
         self.assertTrue(got["ok"], self.err.getvalue())
         self.assertTrue(any("机器人 open_id" in p for p, _ in asked), "该一路问到最后一问：\n" + "\n".join(p for p, _ in asked))
-        self.assertEqual([p for p, written in asked if written], [], "还有问题没答完，lark-cli 的全局配置就已经写上了")
-        self.assertEqual(written_at_scaffold, [True], "生成之前该已经写好 lark-cli 的全局配置")
-        self.assertEqual(json.loads(cf.read_text(encoding="utf-8"))["appId"], "cli_late")
+        self.assertEqual([p for p, written in asked if written], [], "问答中途用户机器上的 lark-cli 配置就被碰了")
+        self.assertEqual(written_at_scaffold, [False], "生成的时候用户机器上的 lark-cli 配置也被碰了")
+        self.assertFalse(cf.parent.exists(), "用户级的 .lark-cli 不许留下")
+        self.assertFalse((self.inst / "state" / "lark-cli").exists())
         self.assertNotIn("late-secret", self.out.getvalue() + self.err.getvalue())
 
     def test_failed_rerun_restores_the_current_symlink(self):

@@ -69,6 +69,8 @@ lark-cli config init --new
 lark-cli auth login
 ```
 
+这里登的是 lark-cli 用户级的那份配置（建应用、查 ID 用）。实例用的是它自己的一份：向导建完实例后会给出在实例里登录的命令，见第 4 节。
+
 装好后发给同事前，先在开发者后台收窄可用范围。机器人群里 @ 就收、私聊全收，没有发送人名单。
 
 ## 3. 开发者后台清单
@@ -110,6 +112,18 @@ lark-cli event consume im.message.receive_v1 --as bot
 | 发布状态 | 改完配置后创建了版本并发布，审核已通过 |
 | 占用 | 没有别的程序在用同一个应用收事件 |
 | 网络 | 这台机器能访问飞书；走代理的话 `lark-cli` 也走同一个代理 |
+
+### 实例自己的 lark-cli 配置
+
+上手向导把飞书应用配置写进实例目录（`<实例>/state/lark-cli/`，只有本用户能读），服务起 `lark-cli` 时用 `LARKSUITE_CLI_CONFIG_DIR`、`LARKSUITE_CLI_DATA_DIR` 两个环境变量指过去。用户级的 `~/.lark-cli` 向导不读不写，服务也不碰：本机的 `lark-cli` 可以照常给别的程序用。
+
+- 新实例：向导建完实例后，如果实例里还没有主人的用户登录态，会提醒一次，命令带着实例自己的两个变量，照抄执行即可：
+
+  ```bash
+  LARKSUITE_CLI_CONFIG_DIR=<实例>/state/lark-cli/config LARKSUITE_CLI_DATA_DIR=<实例>/state/lark-cli/data lark-cli auth login
+  ```
+
+- 老实例（升级前应用配置在用户级的 `~/.lark-cli`）：`/upgrade` 不动它。实例里没有自己的配置时，服务起 `lark-cli` 什么都不带，照旧用 lark-cli 的缺省，行为不变。要迁到实例里：重跑 `python3 scripts/setup.py`（实例目录答现有实例，应用密钥留空沿用），向导把应用配置补写进实例，用户级的文件一个字不改；再按上面那条命令在实例里登一次主人用户，然后重启服务。迁完确认收发正常后，用户级的 `~/.lark-cli` 留给别的程序用，不用删。
 
 ## 5. 系统依赖
 

@@ -2177,9 +2177,10 @@ def wanted_note(tk, m):
 
 
 def listing(tk, project=None):
+    """在岗成员一行一个（tasks.py member --do list 的回执，主控和成员照它认人）。名字后面带上主人加的别名：主人叫别名时主控知道是谁；没有别名的不多写。"""
     ms = sorted(live(tk, project), key=lambda m: (m.get("project") or "", display(m)))
     if not ms: return T('还没有成员。') + (T('用 tasks.py member --do add 建') if True else "")
-    return "\n".join(T('- {0}{1}：{2} · {3} · {4} · 线 {5} · 会话{6}', display(m), '「' + title_text(m) + '」' if title_text(m) else '', m.get('project'), m.get('template'), label(tk, m), ('、' if tk.LANG == 'zh' else ', ').join(owned_lines(tk, m)) or T('无'), m.get('session'))
+    return "\n".join(T('- {0}{1}：{2} · {3} · {4} · 线 {5} · 会话{6}', display(m) + (tk.tr("members.aliases_inline", aliases=_join(tk, aliases_of(m))) if aliases_of(m) else ""), '「' + title_text(m) + '」' if title_text(m) else '', m.get('project'), m.get('template'), label(tk, m), ('、' if tk.LANG == 'zh' else ', ').join(owned_lines(tk, m)) or T('无'), m.get('session'))
                      + (tk.tr("members.bot", app=feishu_app_of(tk, m)) if feishu_app_of(tk, m) else "")
                      + (T(' · 主负责人') if is_lead(tk, m) else "") + (T(' · 带权限') if scoped(m) else "") + (T(' · 目标待补') if todo_goal(m) else "") for m in ms)
 

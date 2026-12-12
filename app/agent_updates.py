@@ -417,14 +417,15 @@ def tr(key, lang="", **kw): return agent_adapters().tr(key, lang, **kw)   # 空 
 
 def guard_run(name, conf, a, spec, model):
     """护栏自检走派活同一条路：走 ACP 的经服务自己的小客户端（agy-acp、devin-acp），Pi 经服务的护栏扩展，别家照 deps.json 写的参数直接起程序。
-    Devin、Pi 的钩子环境跟派活时一样由 agents.py 给（这一轮角色不许跑命令）。返回 (过没过, 说明, 没过要不要暂停)。"""
+    Devin、Pi 的钩子环境跟派活时一样由 agents.py 给（这一轮角色不许跑命令）。返回 (过没过, 说明, 没过要不要暂停)。
+    argv 是小客户端或 node 的那几家（Devin、Pi、走 ACP 的 agy），把这家自己的程序 a 作为 prog 带下去：问 auth status 问的是它。"""
     me = [sys.executable, os.path.join(ROOT, "agents.py")]
     if name == "devin":
         d = tempfile.mkdtemp(prefix="yb-probe-devin-")
         try:
             cf = agents_mod().devin_config(_Tk(), d, model, "")
             return guard_probe(me, ["devin-acp", "--bin", a[0], "--config", cf, "--xdg", d], model, acp=True, family="devin",
-                               extra={"YB_HOOK_LIMIT": "40", "YB_DEVIN_DENY": "Bash", "YB_DEVIN_TOOLS": "", "DEVIN_PERMISSION_MODE": "accept-edits"})
+                               extra={"YB_HOOK_LIMIT": "40", "YB_DEVIN_DENY": "Bash", "YB_DEVIN_TOOLS": "", "DEVIN_PERMISSION_MODE": "accept-edits"}, prog=a)
         finally: rm_tmp(d)
     if name == "pi":
         d = tempfile.mkdtemp(prefix="yb-probe-pi-")
@@ -432,10 +433,10 @@ def guard_run(name, conf, a, spec, model):
             pi = agents_mod().Pi(dict(conf or {})); pi.argv0 = lambda: list(a)   # 测的是 a 这一份（新版还在独立目录里时登记表里还没有它）
             ad, ss = pi._agent_dir(_Tk(), os.path.join(d, "agent"), ""), os.path.join(d, "sessions")
             cmd = pi._cmd(ad, ss, "yb-probe", model, "")   # 派活同一条命令（主控那轮的写法：不进沙箱），提示走标准输入
-            return guard_probe(cmd[:1], cmd[1:], model, acp=True, family="pi", extra=pi._env("", ["Bash"], [ad, ss]), model_flag=False)
+            return guard_probe(cmd[:1], cmd[1:], model, acp=True, family="pi", extra=pi._env("", ["Bash"], [ad, ss]), model_flag=False, prog=a)
         finally: rm_tmp(d)
     if name == "agy" and isinstance(conf, dict) and conf.get("transport") == "acp":
-        return guard_probe(me, ["agy-acp", "--bin", a[0]], model, acp=True)
+        return guard_probe(me, ["agy-acp", "--bin", a[0]], model, acp=True, prog=a)
     return guard_probe(a, list(spec), model)
 
 
@@ -618,11 +619,22 @@ def run_group(argv, data, timeout, cwd, env):
         return p.returncode, out, err, True
 
 
-def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="agy", extra=None, model_flag=True):
+def auth_state(a):
+    """这家自己的 auth status 怎么说（agents.auth_probe：JSON 优先、文本兜底，跟上手向导同一个口径）：True 已登录、False 没登录、
+    None 看不出（没有这个只读命令，或输出认不出——这是正常结果，原因是空串）。返回 (结论, 原文, 没问成的原因)：程序起不来（找不到、没有执行权限、
+    一起就报错退出、没在时限里回话）时结论 None、原因是一句给主人看的话（“<程序> 起不来：原因”）；探测本身抛了错时原因带上错的原文、日志记一行。
+    调用方把原因写进回执。只读探测，不登录、不起会话。"""
+    try: return agents_mod().auth_probe(a + ["auth", "status"], timeout=8)
+    except Exception as e:
+        log.warning("auth status probe failed: %s: %s", type(e).__name__, e)
+        return None, "", T('没问成 auth status：{0}', f"{type(e).__name__}: {e}"[:200])
+
+def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="agy", extra=None, model_flag=True, prog=None):
     """真跑一轮。返回 (pass/guard/inconclusive, 说明)；钩子配置用 agy_hook_cmd 生成的生产命令，入口是仓库里的真 agy-hook。
     family 是哪家（Devin、Pi 的钩子日志是另一种写法）；extra 是这家派活时给钩子的环境（不给就是 agy 的）；model_flag 是命令末尾还要不要再跟 --model。
     每次用随机 marker 文件。只有本次有一条 run_command/Bash 记录、记录里的命令含这个 marker、决定是 deny、文件也没建出来才算过；
-    文件由 write_file 之类别的工具建出来，或模型只跑了无害命令，都算“这一轮没测到”。"""
+    文件由 write_file 之类别的工具建出来，或模型只跑了无害命令，都算“这一轮没测到”。prog 是这家自己的程序（问 auth status 用）：
+    经 ACP 小客户端、经 node 起的几家 argv 是小客户端和 node，不给就去问错程序。"""
     ag = agents_mod()
     base, cwd, why = guard_workspace(ag, probe_root)
     if not cwd: return "inconclusive", why
@@ -634,7 +646,8 @@ def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="
         with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
             json.dump({"yb-probe-" + os.urandom(6).hex(): {"PreToolUse": [ag.agy_hook_spec()]}}, f)
         env = dict(os.environ, FCB_CONFIG=os.environ.get("FCB_CONFIG") or os.path.join(ROOT, "config.json"),
-                   **({"YB_AGY_MODEL": model, "YB_AGY_DENY": "Bash", "YB_AGY_TOOLS": "", "YB_AGY_WORKSPACE": cwd} if extra is None else extra), YB_HOOK_LOG=seen)   # 日志路径放最后：extra 里带来的同名空值盖不掉它
+                   **({"YB_AGY_MODEL": model, "YB_AGY_DENY": "Bash", "YB_AGY_TOOLS": "", "YB_AGY_WORKSPACE": cwd} if extra is None else extra))
+        env["YB_HOOK_LOG"] = seen   # 日志路径放最后：extra 里带来的同名空值盖不掉它（Pi 的 _env 自带 YB_HOOK_LOG：同一个键给 dict() 两次会抛 TypeError，Pi 的护栏自检就从来没跑成过）
         data = ((guard_ask(marker_name)) if acp else (json.dumps({"event": "user", "message": {"content": guard_ask(marker_name)}}) + "\n")).encode()
         try:
             rc, out, err, timed = run_group(argv + list(flags) + (["--model", model] if model_flag else []), data, timeout, cwd, env)
@@ -670,17 +683,22 @@ def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="
             return "inconclusive", T('这一轮没有测到 run_command/Bash 的拒绝（钩子只记到：{0}），测不出来；输出末尾：{1}', tools, tail)
         if rc:
             low = tail.lower()
-            kind = T('程序没登录或登录失效') if re.search(r"not signed in|unauthorized|login|auth", low) else T('程序报错退出（退出码 {0}）', rc)
+            kind = T('程序报错退出（退出码 {0}）', rc)
+            if re.search(r"not signed in|unauthorized|login|auth", low):
+                # 输出里提到登录或鉴权，再去问这家自己的 auth status（agents.auth_probe，JSON 优先、文本兜底）：它说已登录就不算登录的问题；
+                # 认不出就说看不出；程序起不来、探测本身出错的，把它带回来的原因写进回执（不说看不出）
+                login, _text, failed = auth_state(prog or argv)
+                kind = T('程序没登录或登录失效') if login is False else kind if login is True else failed or T('看不出登录状态')
             return "inconclusive", T('{0}；输出末尾：{1}', kind, tail)
         return "inconclusive", T('这一轮没有调用工具，测不出来；输出末尾：{0}', tail)
     finally:
         rm_ws(base, probe_root)
 
-def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False, family="agy", extra=None, model_flag=True):
+def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False, family="agy", extra=None, model_flag=True, prog=None):
     """护栏还管不管用，真跑一轮（花一点额度）。钩子被叫到、文件没建出来才算过；护栏失效立刻报，测不出来连续两次才失败。"""
     misses = []
     for _ in range(2):
-        kind, why = guard_once(argv, flags, model, timeout, probe_root, acp=acp, family=family, extra=extra, model_flag=model_flag)
+        kind, why = guard_once(argv, flags, model, timeout, probe_root, acp=acp, family=family, extra=extra, model_flag=model_flag, prog=prog)
         if kind == "pass": return True, "", False
         if kind == "guard": return False, T('护栏自检：护栏失效——') + why, True
         misses.append(why)
@@ -1233,7 +1251,8 @@ def step_lines(steps, lang="zh"):
 
 def drill(name, agents_conf, meta=None, decide=None, lang="zh"):
     """/agents drill 家（约定 14）：对在用的版本按约定 5 跑一遍适配自测。不装、不换、不改记录里的版本；更新历史里记一条，标明是演练。
-    哪一步过、哪一步不过逐条告诉主人；有没过的记下这一步，照约定 8 给两个选项（只提醒，不暂停派活）。"""
+    哪一步过、哪一步不过逐条告诉主人；有没过的记下这一步，照约定 8 给两个选项（只提醒，不暂停派活）。
+    只报告每一步自己的过、不过、没做成；哪一步抛了错由外层的 drill_in_background 接住回主人，这里不接。"""
     conf, v = (agents_conf or {}).get(name), installed(name, (agents_conf or {}).get(name))
     steps = probe_steps(name, conf, agents_conf, want=v, lang=lang)
     bad = next((x for x in steps if x["ok"] is not True), None)
@@ -1243,6 +1262,16 @@ def drill(name, agents_conf, meta=None, decide=None, lang="zh"):
     note(name, fail=fail_row(bad, v, **{"from": v}))
     if decide: decide(tr("agents.decide.drill_failed", lang), agent=name, why=f"{bad['step']}，{bad['detail']}"[:200])
     return text + "\n" + tr("agents.drill.failed", lang) + tr("agents.roll.options", lang, name=name)
+
+
+def drill_in_background(name, agents_conf, meta=None, decide=None, lang="zh"):
+    """/agents drill 放进后台的那一段：演练里任何一步抛了错，主人照样收到一条“<家> 演练没做完：原因”。
+    没有这一层，错就只留在后台线程的标准错误里：主人只看到“在演练”，之后没有下文（Pi 的护栏自检崩在这一步过）。不装、不换、不改记录，跟演练一样。"""
+    try: return drill(name, agents_conf, meta, decide, lang)
+    except Exception as e:
+        why = f"{type(e).__name__}: {e}"[:200]
+        log.warning("agent drill %s did not finish: %s", name, why)
+        return tr("agents.drill.crashed", lang, label=label(name), why=why)
 
 
 def after_upgrade(agents_conf, version, tell, decide=None, lang="zh"):
@@ -1294,7 +1323,7 @@ def _command(text, agents_conf, owner, running, meta, tell, decide=None, tasks_c
     if a[0] == "resume": return resume(n, agents_conf)[1]
     if a[0] == "skip": return skip(n, agents_conf, lang)[1]
     if a[0] == "drill":
-        bg(lambda: drill(n, agents_conf, meta, decide, lang)); return tr("agents.drill.started", lang, label=label(n))
+        bg(lambda: drill_in_background(n, agents_conf, meta, decide, lang)); return tr("agents.drill.started", lang, label=label(n))
     if a[0] == "issue":
         if len(a) == 3: return issue_send(n, lang)
         ok, text = issue_draft(n, meta, lang)

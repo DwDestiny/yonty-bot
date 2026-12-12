@@ -17,7 +17,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
 
 
 def _box_file(idem):
@@ -229,11 +229,19 @@ def owner_private_aud():
     return f"{br.OWNER_NAME}{tasks.tr('grant.aud.private_suffix')}" if tasks.LANG == "zh" else tasks.tr("grant.aud.owner_private")
 
 
+def owner_must_see(out):
+    """当场办的命令没办成（结果带 err），原因要不要附给主人看：只说给主控自己听的注记不算，按结果上的结构化标记认，不按文字猜——
+    usage：参数写法错（主控自己看用法改了再敲）；ctl：命令根本没进这一轮（不是主会话自己用 Bash 跑的、这一轮已经收尾了）；
+    unowned：认不出是哪一轮。其余没办成的（合并预演被拒这类）主人要看。"""
+    if not (isinstance(out, dict) and out.get("err")): return False
+    return not (out.get("usage") or out.get("ctl") or out.get("unowned"))
+
+
 def box_now(pid, op, req):
     """当场办的命令见 _box_now_impl。这里包一层：主人私聊那一轮（svc）里执行没办成的，登记进 TURN_FAILS——主控自己在 Bash 输出里见过这条错，
-    它改口不说主人就不知道；收尾时服务把原因附给主人（验收 tclose：合并预演被拒不能只回“收到”）。参数写法错（usage）、认不出哪一轮（unowned）不算。"""
+    它改口不说主人就不知道；收尾时服务把原因附给主人（验收 tclose：合并预演被拒不能只回“收到”）。只说给主控自己听的注记不算（owner_must_see）。"""
     out = _box_now_impl(pid, op, req)
-    if isinstance(out, dict) and out.get("err") and not out.get("unowned") and not out.get("usage"):
+    if br.owner_must_see(out):
         tok = br.box_of(pid) if pid else None
         with br.BOX_LOCK:
             b = br.BOXES.get(tok) or {}
@@ -264,13 +272,13 @@ def _box_now_impl(pid, op, req):
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
-            if not b: return {"err": T('这一轮已经收尾了，没办。')}
+            if not b: return {"err": T('这一轮已经收尾了，没办。'), "ctl": True}   # 只说给主控自己听：命令没进这一轮
             if b["key"].startswith("amb:"): return {"err": T('旁听这一轮不办事，只决定插不插话。')}
             if op in ("act", "mr") and not b.get("svc"): return {"pass": True}   # 别的会话：照命令行的老规矩（不带主人身份）
             if op == "diag" and not b.get("svc"): return {"err": T('诊断只在{0}私聊里由主控用。', br.OWNER_NAME)}
             if br._use_slot(b): key, idem, used, svc, aud = b["key"], b["idem"], b["used"], bool(b.get("svc")), b.get("aud") or ""; break
         time.sleep(0.1)
-    else: return {"err": T('没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。')}
+    else: return {"err": T('没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。'), "ctl": True}   # 只说给主控自己听：命令没进这一轮
     try:
         if op == "attach":   # 终端接手的命令里有完整路径和会话号：只给主人私聊这一轮的主控（这一轮启动时服务写下的 svc），别的会话一律拒。身份只按来访进程认，不看环境变量
             if not svc: return {"err": tasks.tr("attach.refused")}
@@ -298,7 +306,7 @@ def _box_now_impl(pid, op, req):
             if op == "need" and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", "") and not br.owner_chain_write(key, svc, aud):
                 return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
             ok, msg = fn({k: v for k, v in req.items() if k != "op"})
-            return {"ok": msg} if ok else {"err": msg}
+            return {"ok": msg} if ok else {"err": msg, "usage": isinstance(msg, tasks.Usage)}   # 用法写错：主控自己的事，不进主人必看
         ctl_by = "主控"
         if op == "skillhub":
             ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud), "caller": ""}
@@ -652,7 +660,7 @@ def task_cmd(me, op, req):
             return {"err": tasks.tr("tree.need.not_root", ref=tasks.ref(root))}
         fn = tasks.need_command if op == "need" else tasks.tree_command
         ok, msg = fn(req, t)
-        return {"ok": msg} if ok else {"err": msg}
+        return {"ok": msg} if ok else {"err": msg, "usage": isinstance(msg, tasks.Usage)}
     if (req.get("do") or "list") in READ_DO.get(op, ()):
         ok, msg = M.command(tk, op, req, {"by": shown, "project": m.get("project") or "", "write": False, "caller": m["name"]})
         return {"ok": msg} if ok else {"err": msg}

@@ -1744,6 +1744,67 @@ class ProfileMatrixTest(DiscoverBase):
         self.assertEqual((info['status'], info['usable']), ('not_logged_in', False))
         self.assertIn('登录', info['why'])
 
+    def test_unrecognised_login_reply_says_it_cannot_tell(self):
+        """devin auth status 的输出认不出（真机各家写法不一）：status 是 unusable，原因说“看不出登录状态”而不是“没登录”，输出末尾带给主人。"""
+        (self.dir / 'devin.auth').write_text('account: someone@example.invalid (team)\n')
+        info = self.profile('devin')
+        self.assertEqual((info['status'], info['usable']), ('unusable', False))
+        self.assertIn('看不出登录状态', info['why']); self.assertNotIn('没登录', info['why'])
+        self.assertIn('account: someone@example.invalid', info['why'])
+        self.assertIsNone(info['catalog'].get('login'))
+
+    def test_program_that_cannot_start_is_not_reported_as_an_unreadable_reply(self):
+        """问 auth status 的程序起不来（不存在、没有执行权限、解释器不在、一起就报错退出、没在时限里回话）：auth_probe 说“<程序> 起不来：原因”，
+        不并成“看不出登录状态”——那是回答认不出（程序好好答了、读不出登录不登录）才说的，这时原因是空串。认出的照旧；英文实例给英文。"""
+        A = self.t.agents
+        bodies = {'noexec': '#!/bin/sh\necho "Logged in"\n', 'badinterp': '#!/nonexistent/interp\n', 'crash': '#!/bin/sh\necho "boom: libnode.so missing" >&2; exit 3\n',
+                  'timeout': '#!/bin/sh\nsleep 5\n'}
+        for how, want in (('missing', '找不到程序'), ('noexec', '没有执行权限'), ('badinterp', '找不到程序'), ('crash', '报错退出（退出码 3）'), ('timeout', '没回话')):
+            with self.subTest(how=how):
+                d = Path(tempfile.mkdtemp(prefix='yb-cannot-start-')); self.addCleanup(shutil.rmtree, d, True)
+                p = d / how
+                if how in bodies: p.write_text(bodies[how]); p.chmod(0o644 if how == 'noexec' else 0o755)
+                login, text, why = A.auth_probe([str(p), 'auth', 'status'], timeout=1 if how == 'timeout' else 5)
+                self.assertIsNone(login, why); self.assertTrue(why.startswith(how + ' 起不来：'), why); self.assertIn(want, why)
+                if how == 'crash': self.assertIn('boom: libnode.so missing', why, '一起就崩的带上它自己的输出末尾')
+                login, text, why = A.auth_probe([str(p), 'auth', 'status'], timeout=1 if how == 'timeout' else 5, lang='en')
+                self.assertIn('could not start:', why)
+        (self.dir / 'devin.auth').write_text('account: someone@example.invalid (team)\n')
+        login, text, why = A.auth_probe([str(self.dir / 'devin'), 'auth', 'status'])
+        self.assertEqual((login, why), (None, '')); self.assertIn('account: someone@example.invalid', text)
+        (self.dir / 'devin.auth').write_text('Logged in as someone@example.com\n')
+        self.assertEqual(A.auth_probe([str(self.dir / 'devin'), 'auth', 'status'])[::2], (True, ''))
+        (self.dir / 'devin.auth').write_text('Not logged in\n')
+        self.assertEqual(A.auth_probe([str(self.dir / 'devin'), 'auth', 'status'])[::2], (False, ''))
+        (self.dir / 'devin').write_text('#!/nonexistent/interp\n')   # 有执行位、解释器不在：_exe 认它是装了，起的时候才失败
+        try:
+            info = self.profile('devin', refresh=True)
+            self.assertEqual((info['status'], info['usable']), ('unusable', False))
+            self.assertIn('devin 起不来：找不到程序', info['why']); self.assertNotIn('看不出登录状态', info['why'])
+        finally: (self.dir / 'devin').write_text(DISC_FAKE)
+
+    def test_json_login_reply_counts(self):
+        """auth status 给 JSON（Claude Code 的写法）：loggedIn 这类布尔键说了算；JSON 里没有登录的键、输出也不是约定写法的，看不出（None），不算没登录。"""
+        A = self.t.agents
+        yes = '{\n  "loggedIn": true,\n  "authMethod": "claude_ai",\n  "apiProvider": "firstParty"\n}\n'
+        self.assertEqual(A.auth_verdict(0, yes, '')[:1], (True,))
+        self.assertEqual(A.auth_verdict(0, '{"loggedIn": false, "authMethod": "NONE"}', '')[:1], (False,))
+        self.assertEqual(A.auth_verdict(0, '{"identities": {"user": {"authenticated": true}}}', '')[:1], (True,))
+        self.assertEqual(A.auth_verdict(0, '{"status": "logged_out"}', '')[:1], (False,))
+        self.assertEqual(A.auth_verdict(0, '{"ok": false, "error": "boom"}', '')[:1], (None,))
+        self.assertEqual(A.auth_verdict(1, '', 'unknown command "auth" for "devin"')[:1], (None,))
+        self.assertEqual(A.auth_verdict(0, '', '')[:1], (None,))
+        self.assertEqual(A.auth_verdict(0, 'Logged in as someone@example.com', '')[:1], (True,))
+        self.assertEqual(A.auth_verdict(0, '', 'Not logged in. Run devin auth login')[:1], (False,))
+
+    def test_json_login_reply_after_hint_text_with_brackets_is_still_found(self):
+        """auth status 在 JSON 前面打了提示、提示里还带着括号：括号处解不出 JSON 就往后找，第一个 JSON 对象照样认；全是解不出的括号才看不出。"""
+        A = self.t.agents
+        self.assertEqual(A.auth_verdict(0, 'tip: use {token} to sign in\n{"loggedIn": true}', '')[:1], (True,))
+        self.assertEqual(A.auth_verdict(0, '[beta] on\n[{"signedIn": false}]', '')[:1], (False,))
+        self.assertEqual(A.auth_verdict(0, '{not json [also not', '')[:1], (None,))
+        self.assertEqual(A._first_json('[beta] on\n[{"a": 1}, {"b": 2}]'), ({"a": 1}, 10))   # 第二个数组从第 10 个字开始
+
     def test_unusable_when_models_command_fails(self):
         """装了列不出模型：agy models 退出码非 0，status 是 unusable，输出末尾带给主人。"""
         (self.dir / 'agy.fail').write_text('error: quota zz-tail-3\n')

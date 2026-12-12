@@ -3,6 +3,8 @@
 
 Input:  答案 JSON、终端输入、PATH 里的智能体和 IM 命令行；测试可注入 im_validator、scaffold_runner、dep_which
 Output: 实例目录里的 config.json、凭据文件（0600，经 app/fsio.py）、scaffold 生成的实例、state/runtime.json 的主控选择；
+        飞书的应用配置在实例自己的 lark-cli 目录里（state/lark-cli/，起 lark-cli 时用 LARKSUITE_CLI_CONFIG_DIR、LARKSUITE_CLI_DATA_DIR 指过去，lark-cli 自己写、
+        换入之后才写），用户级的 ~/.lark-cli 不读不写；IM 校验是注入的（im_validator、YB_SETUP_IM_CHECK、validate_im 替身）时向导不起 lark-cli；
         这些都先生成到实例旁的暂存目录（0700，凭据不进去），全部成功再逐个换进实例：先在实例里写换入日志，current 留到最后才原子地切，
         中途失败或被杀都按日志只用 rename 还原；服务每次启动前也按它回滚（scripts/recover_install.py）；
         已有实例在换入之前一个字节不动。向导不处理软链接：除了 scaffold 自己建的（current、指向 current/… 的代码和钩子），实例里有别的软链接就在开工前拒掉；
@@ -458,7 +460,6 @@ class Wizard:
         collect_secrets(answers or {})
         self._wecom_secret = ""
         self._feishu_secret = ""
-        self._lark_snap = MISSING
         self.answer_explicit = {}
         self.data = {"steps": {}}
         self.stage, self.outside, self.rollback_left = "", [], []    # 暂存目录、实例外的待换入文件、没还原回去的说明
@@ -522,10 +523,11 @@ class Wizard:
             if choice == "abort": raise StepAbort()
             self.say(self.T("setup.bad_choice", choices="Enter/q"), error=True)
 
-    def run_cmd(self, argv, input_text=None, timeout=30, cwd=None, pass_fds=()):
-        if self.command_runner: return self.command_runner(argv, input_text=input_text, timeout=timeout, env=dict(self.env), cwd=cwd)
+    def run_cmd(self, argv, input_text=None, timeout=30, cwd=None, pass_fds=(), env=None):
+        env = dict(self.env, **(env or {}))   # env 是在这一份上多给的变量（起 lark-cli 时带实例自己的配置目录）
+        if self.command_runner: return self.command_runner(argv, input_text=input_text, timeout=timeout, env=env, cwd=cwd)
         try:
-            kw = {"capture_output": True, "text": True, "timeout": timeout, "env": dict(self.env), "cwd": cwd, "pass_fds": tuple(pass_fds)}
+            kw = {"capture_output": True, "text": True, "timeout": timeout, "env": env, "cwd": cwd, "pass_fds": tuple(pass_fds)}
             if input_text is not None:
                 return subprocess.run(argv, input=input_text, **kw)
             return subprocess.run(argv, stdin=subprocess.DEVNULL, **kw)
@@ -538,6 +540,16 @@ class Wizard:
         if callable(self.dep_which): return self.dep_which(cmd)
         if isinstance(self.dep_which, dict): return self.dep_which.get(cmd)
         return shutil.which(cmd, path=self.env.get("PATH"))
+
+    def no_exec_on_path(self, name):
+        """PATH 的绝对项里有这个名字的文件、只是没有执行权限：返回它的路径，没有返回空串。_exe 只认有执行位的，这样的一道“没装”，
+        可文件明明在：向导要说“<程序> 起不来：没有执行权限”。只查文件在不在，不起它。"""
+        if not name or os.sep in name: return ""
+        for d in (self.env.get("PATH") or "").split(os.pathsep):
+            if d and os.path.isabs(d):
+                p = os.path.join(d, name)
+                if os.path.isfile(p) and not os.access(p, os.X_OK): return p
+        return ""
 
     def expand(self, path):
         """按注入的 HOME 展开 ~，测试不碰真 home；运行时 self.env 就是 os.environ。"""
@@ -560,6 +572,7 @@ class Wizard:
         status = str(info.get("status") or "")
         if status == "not_installed": return self.T("setup.agent_not_installed", bin=info.get("name") or "")
         if status == "not_logged_in": return self.T("setup.agent_not_logged_in")
+        if status == "login_unknown": return self.T("setup.agent_login_unknown")
         if status == "not_configured": return self.T("setup.agent_not_configured")
         if status == "missing_config": return self.T("setup.agent_missing_config", missing=", ".join(info.get("missing") or []))
         if status == "no_model": return self.T("setup.agent_no_model")
@@ -568,18 +581,12 @@ class Wizard:
         return str(info.get("why") or "")
 
     @staticmethod
-    def auth_state(agents, program):
-        """<程序> auth status 的约定结果：首行 Logged in / Signed in 才算登录；Not logged in 或输出取不到都算没登录。
-        返回 (True/False/None, 原文)。None 只表示这家没有这个只读状态命令，支持自动发现的还能用模型清单佐证。"""
-        rc, out, tail = agents._cli([program, "auth", "status"], timeout=8)
-        text = ((out or "") + "\n" + (tail or "")).strip()
-        first = next((l.strip().lower() for l in text.splitlines() if l.strip()), "")
-        if first.startswith("logged in") or first.startswith("signed in"): return True, text
-        low = text.lower()
-        if any(x in low for x in ("not logged in", "not signed in", "login required", "please login", "please log in", "unauthorized", "authentication")):
-            return False, text
-        if first: return False, text
-        return None, text
+    def auth_state(agents, program, lang=""):
+        """<程序> auth status 的登录判定，跟 app/agents.py 同一个口径（agents.auth_probe）：JSON 优先（Claude Code 给 {"loggedIn": true}），
+        文本兜底（首行 Logged in / Signed in）。返回 (True 已登录 / False 没登录 / None 看不出, 原文, 程序起不来的原因)。
+        看不出只表示这家没有这个只读命令或输出格式认不出：不算没登录，支持自动发现的还能用模型清单佐证，其余的说“看不出登录状态”。
+        程序起不来（找不到、没有执行权限、一起就报错退出）时原因是按向导语言写的一句“<程序> 起不来：…”，这一行照它说。"""
+        return agents.auth_probe([program, "auth", "status"], timeout=8, lang=lang)
 
     def detect_agents(self):
         agents = self.load_agents()
@@ -598,23 +605,33 @@ class Wizard:
                 entry = info.get("catalog") or {}
                 program = info.get("program") or agents._exe(agents._deps_bin(name))
                 installed = bool(program)
-                login, auth_text = (None, "")
-                if installed: login, auth_text = self.auth_state(agents, program)
+                login, auth_text, cannot_start = (None, "", "")
+                if installed: login, auth_text, cannot_start = self.auth_state(agents, program, self.lang)
                 models = list(info.get("models") or entry.get("models") or [])
                 why, usable = "", False
                 if not installed:
                     why = self.T("setup.agent_not_installed", bin=agents._deps_bin(name))
+                    if self.no_exec_on_path(agents._deps_bin(name)):   # 文件在、只是没有执行权限：不是没装，说程序起不来
+                        why = self.T("agents.cannot_start", cmd=agents._deps_bin(name), why=self.T("agents.cannot_start.no_exec"))
                 elif login is False:
                     why = self.T("setup.agent_not_logged_in")
+                elif cannot_start and getattr(cls, "discover", False) and entry.get("cannot_start") and not (entry.get("ok") and models):
+                    # 这家靠 auth status 判可用（Devin），程序起不来：说清是哪一种，不说“看不出登录状态”（那是回答认不出才说的）
+                    usable = False
+                    why = cannot_start
                 elif getattr(cls, "builtin", False):
                     usable = login is True
-                    if not usable: why = self.T("setup.agent_not_logged_in")
+                    if not usable: why = cannot_start or self.localized_agent_why(dict(info, status="not_logged_in" if login is False else "login_unknown"))
                 elif getattr(cls, "discover", False):
                     # auth status 不明（None）时，自动发现的模型清单成功也能证明这家可用；明确 Not logged in 已在上面挡住。
                     usable = bool(entry.get("ok") and models)
                     if not usable:
                         if not entry.get("ok"):
-                            why = self.localized_agent_why(info) or str(entry.get("error") or self.T("setup.agent_unusable"))
+                            tail = str(entry.get("error") or "").strip()
+                            if entry.get("login_unknown"):   # auth status 的输出认不出：说看不出，不说没登录
+                                why = self.T("setup.agent_login_unknown") + ("：" + tail if tail else "")
+                            else:
+                                why = self.localized_agent_why(info) or str(entry.get("error") or self.T("setup.agent_unusable"))
                         elif not models:
                             why = self.T("setup.agent_no_model")
                         else:
@@ -723,8 +740,8 @@ class Wizard:
         self.data["steps"]["controller"] = "done"
 
     # ---------- 步骤 4：IM 凭据 ----------
-    def json_cmd(self, argv, input_text=None):
-        r = self.run_cmd(argv, input_text=input_text)
+    def json_cmd(self, argv, input_text=None, env=None):
+        r = self.run_cmd(argv, input_text=input_text, env=env)
         if r.returncode: return None, redact((r.stdout or "") + (r.stderr or ""), self.secrets).strip()
         try:
             obj, _end = json.JSONDecoder().raw_decode((r.stdout or "").lstrip())
@@ -747,11 +764,27 @@ class Wizard:
                 if got: return got
         return ""
 
-    def feishu_existing_app(self):
-        obj, _ = self.json_cmd(["lark-cli", "config", "show"])
+    def feishu_existing_app(self, inst):
+        if self.im_injected(): return ""   # 校验是注入的：不碰 lark-cli
+        obj, _ = self.json_cmd(["lark-cli", "config", "show"], env=self.lark_env(inst))
         return self.deep_find(obj, ("appId", "app_id"))
 
-    def validate_feishu(self, creds):
+    LARK_ENV = ("LARKSUITE_CLI_CONFIG_DIR", "LARKSUITE_CLI_DATA_DIR")   # lark-cli 认的两个环境变量：配置目录、数据目录（应用密钥的加密文件和主密钥在数据目录里）
+
+    def lark_dirs(self, inst):
+        """实例自己的 lark-cli 配置目录、数据目录（都在实例 state/lark-cli/ 下）。实例带着它自己这一份，用户级的 ~/.lark-cli 不读、不写：
+        用户本机的 lark-cli 可能正给别的应用用着。两个环境变量指过去后 lark-cli 把缺的目录自己建出来（0700）。"""
+        d = os.path.join(inst, "state", "lark-cli")
+        return os.path.join(d, "config"), os.path.join(d, "data")
+
+    def lark_env(self, inst):
+        return dict(zip(self.LARK_ENV, self.lark_dirs(inst)))
+
+    def im_injected(self):
+        """IM 校验是注入的（测试开关：im_validator 参数、YB_SETUP_IM_CHECK、validate_im 替身）：凭据由它验，向导不起 lark-cli、不触达真 IM 的接口。"""
+        return callable(self.im_validator) or validate_im is not None
+
+    def validate_feishu(self, creds, inst=""):
         fn = self.im_validator or validate_im
         if self.im_checker_error and not fn: return False, self.im_checker_error, {}
         if fn:
@@ -760,7 +793,7 @@ class Wizard:
             except Exception as e:
                 return False, redact(plain_error(e), self.secrets), {}
         if not creds.get("app_secret"):
-            r = self.run_cmd(["lark-cli", "api", "GET", "/open-apis/bot/v3/info", "--as", "bot", "--jq", ".data.open_id"], timeout=30)
+            r = self.run_cmd(["lark-cli", "api", "GET", "/open-apis/bot/v3/info", "--as", "bot", "--jq", ".data.open_id"], timeout=30, env=self.lark_env(inst))
             if r.returncode or not (r.stdout or "").strip() or "null" in (r.stdout or "").strip().lower():
                 return False, redact((r.stdout or "") + (r.stderr or ""), self.secrets).strip(), {}
             return True, "", {"bot_open_id": (r.stdout or "").strip()}
@@ -780,42 +813,10 @@ class Wizard:
         except Exception as e:
             return False, plain_error(e), {}
 
-    def lark_config_file(self):
-        return os.path.join(os.path.expanduser(self.env.get("HOME", "~")), ".lark-cli", "config.json")
-
-    def snapshot_lark_config(self):
-        if self._lark_snap is not MISSING: return
-        cf = self.lark_config_file()
-        parent_existed = os.path.isdir(os.path.dirname(cf))
-        try:
-            with open(cf, "rb") as f: data = f.read()
-            self._lark_snap = (parent_existed, data, os.stat(cf).st_mode & 0o7777)
-        except OSError:
-            self._lark_snap = (parent_existed, None, 0)
-
-    def restore_lark_config(self):
-        if self._lark_snap is MISSING: return ""
-        cf, snap = self.lark_config_file(), self._lark_snap
-        self._lark_snap = MISSING
-        parent_existed, data, mode = snap
-        try:
-            if data is None:
-                try: os.unlink(cf)
-                except FileNotFoundError: pass
-                if not parent_existed:
-                    try: os.rmdir(os.path.dirname(cf))
-                    except OSError: pass
-            else:
-                os.makedirs(os.path.dirname(cf), exist_ok=True)
-                fsio.write(cf, data.decode("utf-8", errors="replace"), mode=mode or 0o600)
-                try: os.chmod(cf, mode)
-                except OSError: pass
-            return ""
-        except OSError as e:
-            return plain_error(e)
-
-    def read_feishu_user(self):
-        obj, _ = self.json_cmd(["lark-cli", "auth", "status", "--json"])
+    def read_feishu_user(self, inst):
+        """主人的用户登录态：从实例自己那份 lark-cli 配置里读（老实例、新实例里主人还没登过就是没有）。"""
+        if self.im_injected(): return {"owner_open_id": "", "owner_name": "", "user_login_missing": True}   # 校验是注入的：不碰 lark-cli
+        obj, _ = self.json_cmd(["lark-cli", "auth", "status", "--json"], env=self.lark_env(inst))
         user = (((obj or {}).get("identities") or {}).get("user") or {})
         if user.get("available") or user.get("openId") or user.get("open_id"):
             return {"owner_open_id": user.get("openId") or user.get("open_id") or "", "owner_name": user.get("userName") or user.get("name") or ""}
@@ -824,20 +825,34 @@ class Wizard:
             return {"owner_open_id": oid, "owner_name": self.deep_find(obj, ("userName", "user_name", "name"))}
         return {"owner_open_id": "", "owner_name": "", "user_login_missing": True}
 
-    def configure_feishu(self, creds):
-        """外部全局配置最后才写；写前快照，生成失败或中断时由事务回滚。"""
-        if creds.get("app_secret") and not creds.get("secret_reused"):
-            self.snapshot_lark_config()
+    def configure_feishu(self, creds, inst):
+        """飞书的应用配置写进实例自己的 lark-cli 目录（state/lark-cli/，两个环境变量指过去），用户级的 ~/.lark-cli 不读不写。
+        只在换入之后调（它和凭据文件一样带着密钥，不进暂存目录）。重跑沿用原 secret、实例里已经有这一份时不重写；
+        实例里还没有（老实例的 lark-cli 配置在用户级；或者上次没写成）才用沿用的 secret 补写——这就是老实例的迁移，用户级的文件不动。
+        IM 校验是注入的就不碰 lark-cli。"""
+        if self.im_injected(): return dict((self.data.get("im") or {}).get("hints") or {})
+        have = os.path.exists(os.path.join(self.lark_dirs(inst)[0], "config.json"))
+        if creds.get("app_secret") and not (creds.get("secret_reused") and have):
             argv = ["lark-cli", "config", "init", "--app-id", creds["app_id"], "--app-secret-stdin", "--brand", "feishu"]
-            r = self.run_cmd(argv, input_text=creds["app_secret"] + "\n", timeout=30)
+            r = self.run_cmd(argv, input_text=creds["app_secret"] + "\n", timeout=30, env=self.lark_env(inst))
             if r.returncode:
                 raise StepFailure(self.T("setup.im_config_failed", im="feishu"), redact((r.stdout or "") + (r.stderr or ""), self.secrets).strip())
-            cf = self.lark_config_file()
             try:
+                cf = os.path.join(self.lark_dirs(inst)[0], "config.json")
                 if os.path.exists(cf): os.chmod(cf, 0o600)
             except OSError as e:
                 raise StepFailure(self.T("setup.im_config_failed", im="feishu"), self.T("setup.im_config_mode_how", why=plain_error(e))) from e
-        return self.read_feishu_user()
+        return self.read_feishu_user(inst)
+
+    def lark_login_command(self, inst):
+        config_dir, data_dir = self.lark_dirs(inst)
+        return f"LARKSUITE_CLI_CONFIG_DIR={config_dir} LARKSUITE_CLI_DATA_DIR={data_dir} lark-cli auth login"
+
+    def note_lark_login(self, inst, hints):
+        """实例有了自己的 lark-cli 配置、里面还没有主人的用户登录态：说清怎么在实例这一份里登一次（老实例迁移过来也要再登一次）。"""
+        if hints.get("owner_open_id") or not os.path.exists(os.path.join(self.lark_dirs(inst)[0], "config.json")): return
+        self.say(self.T("setup.user_login_missing"))
+        self.say(self.T("setup.user_login_missing_how", command=self.lark_login_command(inst)))
 
     def validate_wecom(self, creds):
         fn = self.im_validator or validate_im
@@ -1019,7 +1034,7 @@ class Wizard:
         self.data["im"] = {"channel": im, "credentials": {}, "validation": {}, "hints": {}, "explicit": im_explicit}
         if im == "feishu":
             old_creds, _old_path = self.existing_feishu_credentials(inst, existing)
-            lark_app = self.feishu_existing_app()
+            lark_app = self.feishu_existing_app(inst)
             old_app = str(old_creds.get("app_id") or lark_app or "")
             old_secret = str(old_creds.get("app_secret") or old_creds.get("secret") or "")
             while True:
@@ -1032,7 +1047,7 @@ class Wizard:
                 creds = {"app_id": app_id, "app_secret": secret, "api_base": self.answers.get("api_base", "im", "", "feishu") or "",
                          "reuse_existing": bool(lark_app and lark_app == app_id), "secret_reused": reused}
                 self.say(self.T("setup.validating", im="feishu"))
-                ok, msg, extra = self.validate_feishu(creds)
+                ok, msg, extra = self.validate_feishu(creds, inst)
                 msg, extra = redact(msg, self.secrets), redact_obj(extra, self.secrets)
                 if ok: break
                 why = self.T("setup.im_invalid", im="feishu", why=msg or self.T("setup.no_detail"))
@@ -1040,7 +1055,7 @@ class Wizard:
             if isinstance(extra, dict):
                 extra.setdefault("bot_open_id", extra.get("open_id") or extra.get("bot_openid") or "")
                 extra.setdefault("bot_name", extra.get("app_name") or extra.get("name") or "")
-            hints = self.read_feishu_user()
+            hints = self.read_feishu_user(inst)
             self._feishu_secret = secret
             self._feishu_creds = dict(creds)
             creds_public = {"app_id": app_id, "secret_reused": reused}
@@ -1482,12 +1497,8 @@ class Wizard:
         self.say(why, error=True)
 
     def after_failed_generate(self, holder, workdir, workdir_preexisted):
-        """生成没成：实例没动过。撤掉暂存目录和这次新建的工作目录，lark-cli 的全局配置回到原样；
+        """生成没成：实例没动过。撤掉暂存目录和这次新建的工作目录；
         有没还原回去的（换入中途失败又没写回）才留下暂存目录里的备份，好让人找回。"""
-        lark_err = self.restore_lark_config()
-        if lark_err:
-            self.say(self.T("setup.rollback_lark_failed", why=lark_err), error=True)
-            self.rollback_left.append(lark_err)
         if not workdir_preexisted:
             try: os.rmdir(workdir)
             except OSError: pass
@@ -1592,16 +1603,10 @@ class Wizard:
         existing = self.read_existing_config(inst)
         # 凭据路径预检和写入用同一个字面（下面 vals 里放的、最后写凭据的都是它），不各自化简：带 . 或 .. 的在 link_check 里开工前就拒
         credential = self.credential_path(inst, channel, existing)
-        # 开工前（下面要写 lark-cli 的全局配置、建工作目录和暂存）：实例里有 scaffold 没建的软链接就拒，实例一个字节不动
+        # 开工前（下面要建工作目录和暂存）：实例里有 scaffold 没建的软链接就拒，实例一个字节不动
         self.link_check(inst, [credential])
         validation = imd.get("validation") or {}
         hints = imd.get("hints") or {}
-        # 非交互模式没有真正待确认的人手输入；为了沿用原来的 owner_open_id 发现，允许先写全局配置。
-        # 交互模式仍严格等所有答案问完之后才写。任何后续失败都会把它恢复回去。
-        if channel == "feishu" and not self.interactive and not hints.get("owner_open_id"):
-            hints = self.configure_feishu(getattr(self, "_feishu_creds", {}) or {})
-            imd["hints"] = hints
-            self._feishu_configured = True
         try:
             bot_name = existing.get("name") or validation.get("bot_name") or ("Assistant" if self.lang == "en" else "小助理")
             owner_name = existing.get("owner_name") or hints.get("owner_name") or self.env.get("USER") or ("Owner" if self.lang == "en" else "主人")
@@ -1623,15 +1628,11 @@ class Wizard:
                 vals["owner_userid"] = self.ask("owner_userid", "generate", "setup.owner_userid_prompt", default=existing.get("channels", {}).get("wecom", {}).get("owner_userid") or "")
                 vals["credentials_file"] = credential
         except BaseException:
-            lark_err = self.restore_lark_config()
-            if lark_err: self.say(self.T("setup.rollback_lark_failed", why=lark_err), error=True)
             raise
 
         workdir_preexisted = os.path.isdir(vals["workdir"])
         holder, committed = "", False
         try:
-            # 所有输入都已确认；到这里才写 lark-cli 的全局配置。
-            if channel == "feishu" and not getattr(self, "_feishu_configured", False): self.configure_feishu(getattr(self, "_feishu_creds", {}) or {})
             try:
                 os.makedirs(vals["workdir"], exist_ok=True)
             except OSError as e:
@@ -1695,7 +1696,8 @@ class Wizard:
             except (OSError, ValueError) as e:
                 raise StepFailure(self.T("setup.commit_failed", path=getattr(e, "filename", "") or inst, why=self.write_why(e, inst) if isinstance(e, ValueError) else plain_error(e)), self.T("setup.commit_failed_how")) from e
             committed = True
-            # 凭据不进暂存目录（暂存里不留明文）：换入完成后直接写进实例，一创建就是 0600
+            # 凭据不进暂存目录（暂存里不留明文）：换入完成后直接写进实例，一创建就是 0600。
+            # 飞书的应用配置（实例自己的 lark-cli 目录，带着密钥）也在换入之后才写；写不成按生成失败报，实例其余部分已经换好
             credential_path = vals.get("feishu_credentials_file") if channel == "feishu" else vals.get("credentials_file")
             creds = imd.get("credentials") or {}
             obj = ({"app_id": creds.get("app_id"), "app_secret": getattr(self, "_feishu_secret", "")} if channel == "feishu"
@@ -1706,6 +1708,7 @@ class Wizard:
             except OSError as e:
                 raise StepFailure(self.T("setup.credentials_failed", path=credential_path, why=plain_error(e)),
                                   self.T("setup.credentials_failed_how")) from e
+            if channel == "feishu": self.note_lark_login(inst, self.configure_feishu(getattr(self, "_feishu_creds", {}) or {}, inst))
         except KeyboardInterrupt:
             if not committed:
                 self.after_failed_generate(holder, vals["workdir"], workdir_preexisted)

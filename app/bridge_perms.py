@@ -313,7 +313,7 @@ def event_loop(stopping, key, handler, ready, tag, off=None):
         t0 = time.time()
         br.stop_stale_feishu_transport("lark-cli")
         p = subprocess.Popen(["lark-cli", "event", "consume", key, "--as", "bot"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True)
+                             stderr=subprocess.PIPE, text=True, env=br.channels.lark_env())   # 带上实例自己的 lark-cli 配置目录（有才带）
         unsub = []   # 进程自己报的 UNSUBSCRIBED 行
         def err(p=p):
             for l in p.stderr:
