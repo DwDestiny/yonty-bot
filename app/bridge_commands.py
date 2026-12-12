@@ -1463,7 +1463,9 @@ def unmarked_release(ev, result):
 
 def _to_owner(why, broken):
     """派活没成的原因：projects.json 坏着时是主人必须当场看到的（不进退回重写），说法换成怎么修、活没派出去。"""
-    return br.OwnerMustSee(why.replace(tasks.members.projects_file_problem(tasks._me()), tasks.members.projects_dispatch_problem(tasks._me()), 1), reason="projects_corrupt") if broken else why
+    if not broken: return why
+    text = str(why)   # 失败结果对象先取显式文本，不对对象本身做字符串方法
+    return br.OwnerMustSee(text.replace(tasks.members.projects_file_problem(tasks._me()), tasks.members.projects_dispatch_problem(tasks._me()), 1), reason="projects_corrupt")
 
 
 def task_directive(ev, result, errs=None, notes=None):
@@ -1485,8 +1487,8 @@ def task_directive(ev, result, errs=None, notes=None):
             errs.append(_to_owner(why, broken)); continue   # 闸门先查文件：文件坏着时拦下的原因就是它
         if not bad and "made" in ev: ev["made"] += 1
         shown_bad = owner_bad if br.is_owner(ev) else bad   # 不重写的直发回执直接给主人看：同样不带主控命令行
-        txt = br.FailText(T('（派活没成：{0}。）', shown_bad)) if bad else br.dispatch_one(e1, d)   # 人自己在消息里写的块：回给写的人（主人自己对主人说“你”，to_owner 不写就按发消息的人定）
-        if errs is not None and isinstance(txt, br.FailText): errs.append(_to_owner(txt.text.strip("（）()"), broken and broken in txt.text)); continue
+        txt = br.FailText(T('（派活没成：{0}。）', shown_bad), reason="projects_corrupt" if broken and bad else "dispatch_failed") if bad else br.dispatch_one(e1, d)   # 人自己在消息里写的块：回给写的人（主人自己对主人说“你”，to_owner 不写就按发消息的人定）
+        if errs is not None and isinstance(txt, br.FailText): errs.append(_to_owner(txt.text.strip("（）()"), txt.reason == "projects_corrupt")); continue   # 是不是状态写坏按结果对象的原因码，不在给人看的文本里找子串
         if notes is not None and not bad: notes.append(str(txt))
         else: out.append(str(txt))
     return "\n\n".join(x for x in out if x.strip()).strip()
