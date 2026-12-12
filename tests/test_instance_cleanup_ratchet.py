@@ -144,9 +144,7 @@ def rmtree_hits():
         text = p.read_text(encoding='utf-8')
         try: hits = rmtree_hits_text(text)
         except SyntaxError: continue
-        for compact in hits:
-            if 'inst' in compact or compact in ('box', 'root', 'p'):
-                out.append((str(p.relative_to(ROOT)), compact))
+        for compact in hits: out.append((str(p.relative_to(ROOT)), compact))
     return collections.Counter(out)
 
 
