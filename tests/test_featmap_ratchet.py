@@ -57,6 +57,46 @@ def approval_slash_tokens():
     return {present.approval_cmd(v) for v in ('allow', 'always', 'deny', 'approve', 'reject')}
 
 
+def implementation_slash_tokens():
+    """service_command/task_command 里真的截住的 slash。补 KNOWN 登记表没写进去的隐藏命令（现在只有 /undo）。"""
+    tree = ast.parse((ROOT / 'app' / 'bridge_commands.py').read_text(encoding='utf-8'), 'app/bridge_commands.py')
+    out = set()
+
+    def slash_const(node):
+        return isinstance(node, ast.Constant) and isinstance(node.value, str) and re.fullmatch(r'/[a-z][a-z0-9_-]*', node.value)
+
+    def is_text(node):
+        return isinstance(node, ast.Name) and node.id == 'text'
+
+    class Scan(ast.NodeVisitor):
+        def visit_Compare(self, node):
+            if any(isinstance(op, ast.Eq) for op in node.ops):
+                vals = [node.left] + node.comparators
+                if any(is_text(x) for x in vals):
+                    for x in vals:
+                        if slash_const(x): out.add(x.value)
+            if any(isinstance(op, ast.In) for op in node.ops) and is_text(node.left):
+                for comp in node.comparators:
+                    if isinstance(comp, (ast.Tuple, ast.List)):
+                        for x in comp.elts:
+                            if slash_const(x): out.add(x.value)
+            self.generic_visit(node)
+
+        def visit_Call(self, node):
+            if (isinstance(node.func, ast.Attribute) and node.func.attr == 'startswith'
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == 'text'):
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        m = re.fullmatch(r'(/[a-z][a-z0-9_-]*)\s*', arg.value)
+                        if m: out.add(m.group(1))
+            self.generic_visit(node)
+
+    for fn in tree.body:
+        if isinstance(fn, ast.FunctionDef) and fn.name in ('service_command', 'task_command'):
+            Scan().visit(fn)
+    return out
+
+
 # KNOWN_SLASH_TOKENS 里留着的非命令：它只用于写错时的识别，不是服务直接答的功能，不进地图。
 SLASH_EXEMPT = {
     '/webhook': 'help 里的 webhook 是“来源 的事件交给 成员名”这句自然语言；/webhook 没有 service_command/task_command 实现，只在已知词登记里避免写错参数时被当成陌生命令，不是服务直接答的功能',
@@ -65,8 +105,8 @@ SLASH_EXEMPT_BASELINE = 1   # 只许减
 
 
 def slash_inventory():
-    """主人能发的斜杠命令：bridge 的 KNOWN_SLASH_TOKENS 是命令登记面；help 和批准命令拼法在下面核对它不漏。"""
-    return sorted(set(bridge_literal('KNOWN_SLASH_TOKENS')) - set(SLASH_EXEMPT))
+    """主人能发的斜杠命令：bridge 的 KNOWN_SLASH_TOKENS 是命令登记面；实现扫出来的隐藏命令也进来，help 和批准命令拼法在下面核对登记面不漏。"""
+    return sorted((set(bridge_literal('KNOWN_SLASH_TOKENS')) - set(SLASH_EXEMPT)) | implementation_slash_tokens())
 
 
 # 智能体内部协议，不作为主人功能单独进地图。删掉一条登记才算推进；新增登记会让 test_exemptions_shrink_only 红。
@@ -152,6 +192,7 @@ class FeatureMapRatchet(unittest.TestCase):
         self.assertTrue(slash_inventory(), 'KNOWN_SLASH_TOKENS 没读出任何斜杠命令')
         self.assertIn('/help', slash_inventory())
         self.assertIn('/tree', slash_inventory())
+        self.assertIn('/undo', slash_inventory())
         self.assertNotIn('/webhook', slash_inventory())
         self.assertIn(('project', 'merge', 'tasks.py project --do merge'), ops_inventory())
 
