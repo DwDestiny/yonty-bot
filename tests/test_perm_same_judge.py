@@ -127,10 +127,13 @@ def claude_native_denied(tool, ti, cwd, home, deny, disallowed=()):
             covered = {"Read": ("Read", "NotebookRead", "Grep", "Glob", "LS"), "Edit": ("Edit", "Write", "MultiEdit", "NotebookEdit"),
                        "Write": ("Write",)}[name]
             if tool not in covered: continue
-            if spec.startswith("//"): pat = "^" + re.escape(spec[1:].rstrip("*").rstrip("/")) + "/.*"   # //目录/**：目录下的全部
-            elif spec.startswith("/"): pat = "^" + re.escape(os.path.join(cwd, spec[1:])) + "(?:/.*)?$"
-            elif spec.startswith("~/"): pat = "^" + re.escape(os.path.join(home, spec[2:])) + "(?:/.*)?$"
-            else: pat = "^(?:.*/)?" + _glob(spec.rstrip("/") ) + "(?:/.*)?$" if not spec.endswith("/**") else "^(?:.*/)?" + _glob(spec.rstrip("/").rstrip("*").rstrip("/") ) + "/.*"
+            # 绝对路径（// 开头）、项目里的路径（/ 开头）、家目录（~/ 开头）原样比，其余（**/.env 这种）按通配比；结尾的 /** 是“下面的全部”
+            if spec.startswith("//"): core, wild = spec[1:], False
+            elif spec.startswith("/"): core, wild = os.path.join(cwd, spec[1:]), False
+            elif spec.startswith("~/"): core, wild = os.path.join(home, spec[2:]), False
+            else: core, wild = spec, True
+            if wild: pat = "^" + _glob(core)
+            else: pat = "^" + re.escape(core[:-3].rstrip("/")) + "/.*" if core.endswith("/**") else "^" + re.escape(core) + "(?:/.*)?$"
             if any(re.match(pat, x) for x in paths): return rule
         elif name == "Bash" and spec.endswith(":*"):
             if tool == "Bash" and any(x == spec[:-2] or x.startswith(spec[:-2] + " ") for x in parts if x): return rule
