@@ -16,7 +16,7 @@
 
 ## 用 ctl 怎么操作
 
-ctl 的假 IM 事件也走渠道入口，可以开开关验 `/status` 提示和文件形状；不连真飞书或企微。先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`：
+ctl 的假 IM 直接进分发，不经过真实渠道入口，所以这里只验打开开关后的 `/status` 提示；形状落盘、脱敏、导出和回放由 `tests/test_acc_replay_shapes.py` 离线验收。不连真飞书或企微。先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`：
 
 ```bash
 START=$(./.agents/skills/verify-yonty-bot/ctl start --name event-recording --cfg '{"event_recording":{"enabled":true,"max_bytes":1048576}}' --out _tmp/verify/evidence/event-recording-0-start.json)
@@ -30,8 +30,8 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 看到这些才算好的：
 
 - `/status` 回执里有事件形状录制打开中的提示；录制写不下或轮转满时改成停录原因，消息收发仍正常
-- `state/event-shapes.jsonl` 里只有结构、键、等长占位和稳定假 ID；没有正文真值、真用户 ID、真群 ID
-- 导出脚本去重后再次扫疑似真实值；回放 fixtures 的测试不联网、不连真渠道
+- 这条 ctl 链只看 `/status` 提示；`state/event-shapes.jsonl` 里没有假 IM 事件不代表录制漏了，因为假 IM 不经过渠道入口
+- 形状文件里只有结构、键、等长占位和稳定假 ID；没有正文真值、真用户 ID、真群 ID。导出脚本去重后再次扫疑似真实值；回放 fixtures 的测试不联网、不连真渠道
 
 ## 容易看错的地方
 
