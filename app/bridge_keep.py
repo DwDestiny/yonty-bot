@@ -15,7 +15,7 @@ Pos:    bridge.py 拆出来的一块。只放代码不放状态：池子在 br.K
         result 里的 usage、num_turns 是这一条消息自己的（一条回话在流里是几个同 id 的 assistant 事件，事件里的用量是半截数）；
         total_cost_usd 是进程里累计的，和 --resume 的累计同一个性质。它报了步数用完（error_max_turns）就关掉它：收尾照旧另起一个进程接着这个会话。
 """
-import hashlib, json, os, queue, subprocess, sys, time, uuid
+import hashlib, json, os, queue, subprocess, sys, time
 
 br: object   # bridge.py 加载本模块前放进来
 
@@ -147,8 +147,8 @@ class KeepProc:
         except OSError as e:
             br.log.error("chat keepalive %s did not start: %s", self.key, e)
             return "the process did not start"
-        br.tasks.agents.bg_start("yb-bg-keep-out-" + uuid.uuid4().hex[:8], self._read_out, args=(self.p,))
-        br.tasks.agents.bg_start("yb-bg-keep-err-" + uuid.uuid4().hex[:8], self._read_err, args=(self.p,))
+        br.threading.Thread(target=self._read_out, args=(self.p,), daemon=True).start()
+        br.threading.Thread(target=self._read_err, args=(self.p,), daemon=True).start()
 
     def _read_out(self, p):
         try:

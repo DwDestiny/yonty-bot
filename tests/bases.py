@@ -199,9 +199,6 @@ def finish_instance_threads(test, inst, timeout=THREAD_WAIT_S):
     b = getattr(inst, 'b', None)
     left = []
     if b is not None:
-        if hasattr(b, 'keep_close_all'):
-            try: b.keep_close_all('test fixture is stopping')
-            except Exception: pass
         for a in list(getattr(b, 'ACTIVE', {}).values()):
             try: b.cancel_turn(a)
             except Exception: pass
