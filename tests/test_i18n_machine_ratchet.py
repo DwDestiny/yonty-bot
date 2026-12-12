@@ -298,11 +298,18 @@ def scan_unregistered_equality_words():
         for n in ast.walk(tree):
             if not isinstance(n, ast.Compare) or not any(isinstance(o, (ast.Eq, ast.NotEq)) for o in n.ops):
                 continue
+            def words(x):
+                if isinstance(x, ast.Constant) and isinstance(x.value, str):
+                    yield x.value
+                elif isinstance(x, (ast.Tuple, ast.List, ast.Set)):
+                    for y in x.elts:
+                        if isinstance(y, ast.Constant) and isinstance(y.value, str): yield y.value
             for x in [n.left] + list(n.comparators):
-                if isinstance(x, ast.Constant) and isinstance(x.value, str) and len(x.value) > 1 and re.search(r"[\u3400-\u9fff]", x.value) and x.value not in registered:
-                    try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
-                    except Exception: seg = ""
-                    hits.append((rel, n.lineno, x.value, seg))
+                for word in words(x):
+                    if len(word) > 1 and re.search(r"[\u3400-\u9fff]", word) and word not in registered:
+                        try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                        except Exception: seg = ""
+                        hits.append((rel, n.lineno, word, seg))
     return hits
 
 
@@ -320,11 +327,18 @@ def scan_unregistered_membership_words():
         for n in ast.walk(tree):
             if not isinstance(n, ast.Compare) or not any(isinstance(o, (ast.In, ast.NotIn)) for o in n.ops):
                 continue
+            def words(x):
+                if isinstance(x, ast.Constant) and isinstance(x.value, str):
+                    yield x.value
+                elif isinstance(x, (ast.Tuple, ast.List, ast.Set)):
+                    for y in x.elts:
+                        if isinstance(y, ast.Constant) and isinstance(y.value, str): yield y.value
             for x in [n.left] + list(n.comparators):
-                if isinstance(x, ast.Constant) and isinstance(x.value, str) and len(x.value) > 1 and re.search(r"[\u3400-\u9fff]", x.value) and x.value not in registered:
-                    try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
-                    except Exception: seg = ""
-                    hits.append((rel, n.lineno, x.value, seg))
+                for word in words(x):
+                    if len(word) > 1 and re.search(r"[\u3400-\u9fff]", word) and word not in registered:
+                        try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                        except Exception: seg = ""
+                        hits.append((rel, n.lineno, word, seg))
     return hits
 
 

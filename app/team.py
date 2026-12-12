@@ -607,7 +607,7 @@ def gate(tk, project, d, c):
     raw, got = d.get("deps_raw") or "", []
     for it in sorted((i for i in p["items"] if re.search(r"[,，、;；]", i)), key=len, reverse=True):   # 标题里带顿号、逗号的先整条认出来，再拆剩下的
         if it in raw: got.append(it); raw = raw.replace(it, "、")
-    if got: d["deps"] = got + [x.strip() for x in re.split(r"[,，、;；]+", raw) if x.strip() and x.strip() not in ("无", "没有", "-")]
+    if got: d["deps"] = got + [x.strip() for x in re.split(r"[,，、;；]+", raw) if x.strip() and not tk.is_none_word(x)]
     if d["title"] not in p["items"]: return T('“{0}”不在方案“{1}”的任务单里（有：{2}），标题要一样；要加活先更新方案', d['title'], d['plan'], T('、').join(p['items']))
     if "lead" in p:   # 任务单没有角色栏，登记时按标题分了类：派的时候角色、收口要跟登记的对得上，不能换个写法绕过一个负责人
         if d.get("closing"): return T('方案“{0}”是一个负责人的版本，不派收口：负责人“{1}”自己合进另开任务的分支、跑全量、建合并请求；派活里去掉“收口: 是”', d['plan'], p['lead'])

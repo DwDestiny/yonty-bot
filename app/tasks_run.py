@@ -217,7 +217,7 @@ def check_repo(path):
 
 def directive_of(r):
     """命令交来的派活（tasks.py dispatch，3.25）：字段全按参数，不从文字里认，跟 _directive 出一样的 dict。"""
-    lst = lambda v: [x.strip() for x in re.split(r"[,，、;；]+", v or "") if x.strip() and x.strip() not in ("无", "没有", "-")]
+    lst = lambda v: [x.strip() for x in re.split(r"[,，、;；]+", v or "") if x.strip() and not tk.is_none_word(x)]
     bm2 = re.match(r"\s*(\d+(?:\.\d+)?)\s*[（(,，:：]?\s*(.*?)[）)]?\s*$", r.get("budget") or "")
     budget = float(bm2.group(1)) if bm2 and float(bm2.group(1)) > 0 else 0
     target, base_branch = (r.get("target") or "").strip(), (r.get("base") or "").strip()

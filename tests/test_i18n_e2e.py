@@ -578,6 +578,13 @@ class MachineValueTest(Inst2):
     LANG = 'en'
     OWNER_NAME = 'Boss'
 
+    def test_empty_dependency_marker_uses_protocol_table(self):
+        """依赖清单写 none/无 都归一成“没有依赖”：空值词不当依赖名存进去。"""
+        word = 'none' if self.LANG == 'en' else '无'
+        d = self.t.directive_of({'title': 'x', 'repo': str(self.e.repo), 'text': 'do x', 'deps': word, 'files': word})
+        self.assertEqual(d['deps'], [], d)
+        self.assertEqual(d['files'], [], d)
+
     def test_norm_verify_accepts_none_forms(self):
         for w in ('none', 'None', 'NONE', 'no need', 'No need', 'NO NEED', '无', '没有', '不用', '-', '—'):
             self.assertEqual(self.t.norm_verify(w), '', w)

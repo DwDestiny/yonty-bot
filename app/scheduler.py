@@ -334,7 +334,7 @@ def keyed_exec_spec(ref, key, key_spec):
 
 def disp_name(name):
     """定时任务名给人看：缺省名（未命名，机器值固定中文）按实例语言译；人起的名字原样。修复前英文实例存的 Untitled 也按缺省名译。"""
-    return T('未命名') if (name or "").strip() in ("未命名", "Untitled") else (name or "")
+    return T('未命名') if i18n.canon("schedule_name", name or "") == "unnamed" else (name or "")
 
 
 def keyed_fp(tk, ref, key, key_spec):

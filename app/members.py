@@ -28,6 +28,15 @@ import contextlib, copy, difflib, hashlib, importlib.util, json, logging, os, re
 
 log = logging.getLogger("bridge")
 
+
+def _load_i18n():
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+    spec = importlib.util.spec_from_file_location("i18n_members_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+i18n = _load_i18n()   # 只取协议词表；给人看的文案照旧走 T
+
 VENDOR = {"agy": "Google", "pi": T('Pi 配的模型厂商'), "devin": "Cognition", "zcode": T('智谱')}   # 这些 Agent 读到的内容会发给各自的厂商
 KINDS = ("版本", "常驻")   # 存盘值是中文系统词；用户输入两种语言都认，进校验前先归一（canon_line_kind）
 SESSIONS = ("接着", "新开")   # 存盘值是中文系统词；输入两种语言都认，用前 canon_session 归一
@@ -2111,7 +2120,7 @@ def listing(tk, project=None):
 def title_text(m):
     """成员头衔给人看：临时成员的机器称谓（临时）按实例语言译；修复前英文实例存的 Temporary 也按它译；人起的头衔原样。"""
     t = (m.get("title") or "").strip()
-    return T('临时') if t in ("临时", "Temporary") else t
+    return T('临时') if i18n.canon("member_title", t) == "temporary" else t
 
 
 def intro_text(m):

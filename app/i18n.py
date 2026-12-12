@@ -2026,7 +2026,7 @@ PROTOCOL_ALIASES = {
     },
     "value_misc": {
         "all": {"zh": ["全部"], "en": ["all"], "legacy": []},
-        "none": {"zh": ["无"], "en": ["none"], "legacy": []},
+        "none": {"zh": ["无", "没有", "不用", "-", "—"], "en": ["none", "no need"], "legacy": []},
         "default": {"zh": ["默认"], "en": ["default"], "legacy": []},
         "builtin": {"zh": ["内置"], "en": ["builtin", "built-in"], "legacy": []},
         "release_owner_wf": {"zh": ["版本负责人"], "en": ["release-owner"], "legacy": []},
@@ -2113,6 +2113,16 @@ PROTOCOL_ALIASES = {
         "actions": {"zh": ["范围-动作"], "en": ["action scope"], "legacy": []},
         "probe": {"zh": ["探针"], "en": ["probe"], "legacy": []},
         "probe_every": {"zh": ["探针频率"], "en": ["probe frequency"], "legacy": []},
+    },
+    "member_title": {
+        "temporary": {"zh": ["临时"], "en": ["temporary"], "legacy": []},
+    },
+    "schedule_name": {
+        "unnamed": {"zh": ["未命名"], "en": ["untitled"], "legacy": []},
+    },
+    "setup_choice": {
+        "retry": {"zh": ["继续", "重试"], "en": ["c", "continue", "y", "yes", "r", "retry"], "legacy": []},
+        "abort": {"zh": ["放弃"], "en": ["q", "quit", "abort"], "legacy": []},
     },
     "board_outcome": {
         "unassigned": {"zh": ["未派"], "en": ["not dispatched"], "legacy": []},

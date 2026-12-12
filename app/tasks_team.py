@@ -267,14 +267,11 @@ def verify_outside(cmd, repo):
     return (T('验证命令里的 {0} 指向主仓目录。任务在自己的工作树里干活，主仓里看不到它的产出，这条验证必然判失败。改成相对路径（这里是 {1}）再交', part, rel))
 
 
-NO_VERIFY_INPUTS = frozenset(w.lower() for w in ("无", "没有", "不用", "-", "—", "none", "no need"))   # 机器停用词（ tk.NO_VERIFY 的中文和符号 + 英文帮助里让写的 none/no need ），认输入用，不分大小写
-
-
 def norm_verify(v):
     """验证命令的归一：派活、定时任务都走这里。写“无”这类就是没有验证命令（#92：定时任务原来把“无”当命令跑）。
     停用词是机器值：大小写不敏感，英文实例照帮助写的 none/no need 也认（任何语言都认，存盘词不变）。"""
     v = (v or "").strip()
-    return "" if v.lower() in NO_VERIFY_INPUTS else v
+    return "" if tk.is_none_word(v) else v
 
 
 def task_op(t, name, req):

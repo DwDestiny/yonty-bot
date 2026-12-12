@@ -274,8 +274,8 @@ def ctl_deps(t, arg, _, who, told):
     if t.get("wait_all"):   # #83：评审等的是这个版本的全部活，按任务单算，只有一个来源；换人接手用原标题重派，评审自动跟过去
         ld = (team.plan_of(t.get("project"), t["plan"]) or {}).get("lead") or T('负责人')
         return T('评审等这个版本的全部活，依赖不单独改；负责人失败要换人接手，就用原来的标题“{0}”重新派（tasks.py dispatch --plan {1} --title {2}），评审会跟到新派的任务上', ld, t['plan'], ld)
-    ds = [] if arg in ("无", "没有") else [x.strip() for x in re.split(r"[、,，]", arg) if x.strip()]
-    if not ds and arg not in ("无", "没有"): return T('写新的依赖，没有就写 无')
+    ds = [] if tasks.is_none_word(arg) else [x.strip() for x in re.split(r"[、,，]", arg) if x.strip()]
+    if not ds and not tasks.is_none_word(arg): return T('写新的依赖，没有就写 无')
     p = team.plan_of(t.get("project"), t["plan"]) or {}
     bad = [x for x in ds if x not in p.get("items", []) and not tasks.resolve(x)[0]]
     if bad: return T('{0} 不在任务单里', T('、').join(bad))

@@ -3803,6 +3803,11 @@ def canon_record_field(word):
 
 # ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/archive/plan-protocol.md 第 1 步） ----------
 NO_VERIFY = ("无", "没有", "不用", "-", "—")   # 机器停用词固定中文和符号：认输入时大小写不敏感、英文 none/no need 也认（norm_verify），存盘和比较不随语言变
+def is_none_word(word):
+    """“没有/无/none”这类空值写法只经 value_misc 协议词表认；机器结果是 none 标识。"""
+    return i18n.canon("value_misc", word or "") == "none"
+
+
 UNLOCK_ACCEPT_ZH = i18n.label("body_control", "unlock_accept", "zh")   # 旧手写放行语的固定中文机器词；新数据看结构化 unlock-accept 字段
 CRAFT_QUALITY_ZH = i18n.label("tree_placeholder", "craft_quality", "zh")
 
