@@ -172,6 +172,7 @@ class LayoutTest(MenuBase):
             'tasks': '/tasks', 'task': '/task proj#1',
             'todo': '/todo', 'status': '/status', 'why': '/why proj#1', 'team': '/team', 'members': '/members', 'projects': '/projects',
             'member_rename': '/member rename Max Lin',
+            'member_alias': '/member alias Max 小马',
             'talk': '/talk Max', 'back': '/back', 'bind': '/bind proj', 'unbind': '/unbind', 'listen': '/listen off',
             'schedules': '/schedules', 'schedule': '/schedule pause proj#S1', 'webhook': '/webhook',
             'perms': '/perms', 'perm_decide': '/allow p1', 'model': '/model', 'usage': '/usage', 'quota': '/quota', 'agents': '/agents',
