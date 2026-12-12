@@ -76,15 +76,6 @@ def slash_rows(approval_cmd=None, listen=None):
     return out
 
 
-def command_id(text, approval_cmd=None, listen=None):
-    """消息第一个斜杠词对应的登记 id；命令名已在 plain() 里转小写。没登记返回空。"""
-    first = (text or "").split(None, 1)[0] if (text or "").strip() else ""
-    if not first.startswith("/"): return ""
-    for cid, tok, _row in slash_rows(approval_cmd, listen):
-        if first == tok: return cid
-    return ""
-
-
 def matches(text, cid, approval_cmd=None, listen=None):
     """这条消息是不是登记命令 cid（只认命令本身或后面用空白接参数，/members 不算 /member）。"""
     row = COMMAND_REGISTRY[cid]
