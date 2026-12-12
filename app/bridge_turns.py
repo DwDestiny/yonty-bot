@@ -1115,7 +1115,7 @@ def failure_reason_said(result, err):
     if not said: return False
     owner = str(getattr(err, "owner_text", str(err)) or "")
     bits = [owner, getattr(err, "reason", "")]
-    m = re.search(r"(?:没成|failed)\s*[:：]\s*(.+)$", owner, re.I)
+    m = re.search(r"[:：]\s*(.+)$", owner)
     body = (m.group(1) if m else owner).strip()
     bits.append(body)
     first = re.split(r"[。；;.!！?？]", body, 1)[0].strip()
