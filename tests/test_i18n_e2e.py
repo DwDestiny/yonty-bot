@@ -899,6 +899,27 @@ class KeyScenarioTest(Inst2):
         else:
             self.assertIn('等额度恢复', line)
 
+    def test_memory_wait_reason_is_machine_word_shown_in_human_words(self):
+        """内存不够排队：wait_why 存的是机器类别（等内存），跟实例语言无关；给主人看的两种语言都是人话，数字只在详情里（验收 tclose 第 3 条）。"""
+        import time as _time
+        hog = self.e.task(status='running', title='memory hog', started=_time.time() - 600, launched=_time.time())
+        queued = self.e.task(status='approved', title='Write the FAQ page', turn=0)
+        self.e.meminfo(8, 6)
+        self.addCleanup(self.e.unpatch_mem)
+        self.t.admit([self.t.load(queued['id'])])
+        stored = self.t.load(queued['id']).get('wait_why') or ''
+        self.assertEqual(stored, '等内存', 'wait_why 要存机器类别，不是渲染后的人话（英文实例修复前存进一长串内存数字）：' + stored)
+        n = len(self.owner_texts())
+        self.say('/tasks')
+        rows = self.owner_texts()[n:]
+        line = next((x for x in rows if 'Write the FAQ page' in x), '')
+        self.assertTrue(line, '/tasks 没列出排队任务')
+        if self.LANG == 'en':
+            self.assertIn('waiting for memory', line, '英文也是人话：' + line)
+            self.assertNotRegex(line, r'\d+\.\d+G', '内存数字只在详情里，不上首屏：' + line)
+        else:
+            self.assertIn('等内存', line)
+
     def test_tasks_queued_rows_have_the_same_behavior(self):
         t1 = self.e.task(status='approved', title='Write the FAQ page', wait_why='waiting for budget')
         t2 = self.e.task(status='approved', title='Write the install notes', wait_why='waiting for budget')

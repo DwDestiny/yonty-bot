@@ -2342,6 +2342,8 @@ PROTOCOL_ALIASES = {
     # 排队原因里由服务写死的机器类别；动态资源原因照旧是说明文字，显示层只翻登记的机器类别
     "wait_why": {
         "quota_reset": {"zh": ["等额度恢复"], "en": ["waiting for quota reset", "waiting for quota to reset"], "legacy": []},
+        "memory": {"zh": ["等内存"], "en": ["waiting for memory"], "legacy": []},
+        "units": {"zh": ["等名额"], "en": ["waiting for a slot"], "legacy": []},
     },
     "time_unit": {
         "minute": {"zh": ["分钟"], "en": ["minute", "minutes", "min", "mins"], "legacy": []},

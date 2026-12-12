@@ -423,14 +423,14 @@ def admit(cands):
     frozen = [tk.ref(x) for x in running if x.get("frozen")]
     for t in cands:
         if t.get("exec") == "cloud": out.append(t); continue
-        ok, why, est = res.admit(t, snap, running, admitted, rc, hist, lambda r: cur.get(r["id"], 0), idle)
-        if frozen: ok, why = False, T('等内存：{0} 因为内存紧冻着，解冻前不开新单元', T('、').join(frozen))
+        ok, why, est, cat = res.admit(t, snap, running, admitted, rc, hist, lambda r: cur.get(r["id"], 0), idle)
+        if frozen: ok, why, cat = False, T('等内存：{0} 因为内存紧冻着，解冻前不开新单元', T('、').join(frozen)), '等内存'
         if ok:
             admitted.append(est); out.append(t)
             tk.update(t["id"], _touch=False, mem_admit=est, wait_why="")
             tk.decide(T('放行'), task=tk.ref(t), why=why)
-        elif (t.get("wait_why") or "") != why.split("：")[0]:
-            tk.update(t["id"], _touch=False, wait_why=why.split("：")[0])
+        elif (t.get("wait_why") or "") != cat:
+            tk.update(t["id"], _touch=False, wait_why=cat)   # 存机器类别不存人话：英文实例不再把一长串内存数字当类别存；详情留在决策日志
             tk.decide(T('等待'), task=tk.ref(t), why=why)
     return out
 
