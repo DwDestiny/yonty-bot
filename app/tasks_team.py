@@ -17,7 +17,7 @@ import json, os, re, shlex, time
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, ops = tk.dl, tk.fsio, tk.ops   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["roles", "role_of", "role_names", "role_label", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "history_wire", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
+__all__ = ["roles", "role_of", "role_names", "role_label", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "history_wire", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "shell_command_text", "verify_claims_marked", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
 
 
 def roles():
@@ -339,9 +339,40 @@ def handback_take(tid, clear_only=False):
     return rec if str(rec.get("turn")) == str((tk.load(tid) or {}).get("turn")) else None
 
 
-def handback_text(rec, text):
+SHELL_TOOL_NAMES = {"bash", "run_command", "exec"}
+VERIFY_COMMAND = re.compile(r"(?i)(pytest|py\.test|unittest|\bgo\s+test\b|\bcargo\s+test\b|\bnpm\s+(?:run\s+)?test\b|\bpnpm\s+(?:run\s+)?test\b|\byarn\s+test\b|\bctest\b|\bmake\s+test\b|\bmvn\s+test\b|\bgradle(?:w)?\s+test\b|\bvitest\b|\bjest\b|(?:^|[/\s])tests?/|(?:^|[/\s])test_[\w.-]*\.py\b)")
+
+
+def shell_command_text(block):
+    """流里的一个工具调用是不是 shell 命令；是就返回命令原文。各家的流在适配层大多已翻成 Claude 的 Bash/command，没翻的按已知的 shell 工具名认。"""
+    if not isinstance(block, dict) or str(block.get("name") or "").lower() not in SHELL_TOOL_NAMES: return ""
+    inp = block.get("input") or {}
+    for k in ("command", "CommandLine", "cmd", "cmdline"):
+        if isinstance(inp.get(k), str) and inp[k].strip(): return inp[k]
+    return ""
+
+
+def _verify_claim_re():
+    sub, pas = tk.i18n.alt("verify_claim", "subject"), tk.i18n.alt("verify_claim", "pass")
+    return re.compile(r"(?i)(?:" + sub + r")[^\n。；;]{0,36}(?:" + pas + r")")
+
+
+def verify_claims_marked(text, shell_cmds, service_verify=""):
+    """交回总结里“测试通过”这类话，只有这一轮真有测试/验证命令跑过、或服务自己会复跑验证命令时才照原样；否则逐行标“未经服务复跑”。"""
+    if service_verify or any(VERIFY_COMMAND.search(c or "") for c in shell_cmds or []): return text
+    mark = T('（未经服务复跑：这一轮没有对应的验证命令记录）')
+    claim = _verify_claim_re()
+    out = []
+    for line in (text or "").splitlines():
+        if claim.search(line) and mark not in line: line += mark
+        out.append(line)
+    return "\n".join(out)
+
+
+def handback_text(rec, text, shell_cmds=None, service_verify=""):
     """交回的结局拼成给派活人看的话：结论行（卡住、做不成时）、交回的总结（没写就用最后一条回复）、证据。"""
     body = (rec.get("text") or "").strip() or text
+    if rec.get("verdict") == "done": body = tk.verify_claims_marked(body, shell_cmds, service_verify)
     if rec["verdict"] == "question" and text and tk._flat(rec.get("text") or "") not in tk._flat(text): body = f"{body}\n\n{text}"
     ev = rec.get("evidence") or []
     return "\n\n".join(x for x in (tk.HB_HEAD.get(rec["verdict"], ""), body, (T('证据：') + T('、').join(ev)) if ev else "") if x)

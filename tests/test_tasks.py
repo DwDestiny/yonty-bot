@@ -1452,6 +1452,38 @@ class TaskTest(unittest.TestCase):
         base.update(kw)
         return self.t.create(**base)['id']
 
+    def handback_claim_result(self, lang, command, claim):
+        import test_accept_flow as A
+        def patch(c):
+            c['language'] = lang
+            if lang == 'en': c['owner_name'] = 'Boss'
+        e = A.Inst(self, cfg_patch=patch)
+        body = ('import subprocess\n'
+                'prompt = sys.stdin.read()\n'
+                'p = lambda o: print(json.dumps(o, ensure_ascii=False), flush=True)\n'
+                'p({"type": "system", "subtype": "init", "model": "claude-task-test-9"})\n'
+                f'p({{"type": "assistant", "parent_tool_use_id": None, "message": {{"content": [{{"type": "tool_use", "id": "sh1", "name": "Bash", "input": {{"command": {command!r}}}}}]}}}})\n'
+                'p({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "sh1"}]}})\n'
+                f'subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "handback", "--verdict", "done"], input={claim!r}, text=True, capture_output=True)\n'
+                f'p({{"type": "result", "result": {claim!r}, "is_error": False, "total_cost_usd": 0.1}})\n')
+        (e.bin / 'claude').write_text('#!/usr/bin/env python3\nimport json, sys, os\n' + body, encoding='utf-8')
+        (e.bin / 'claude').chmod(0o755)
+        n = e.t.create(title='x', repo=str(e.repo), brief='b', status='running', turn=1,
+                       requester={'channel': 'feishu', 'id': A.OWNER, 'name': '小王', 'owner': True},
+                       origin={'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_s'})['id']
+        e.t.run(n)
+        return e.t.events(n)[-1]['text']
+
+    def test_handback_pass_claim_without_verify_command_record_is_marked_zh_en(self):
+        zh = self.handback_claim_result('zh', 'echo hi', '测试通过，已做完')
+        self.assertIn('未经服务复跑', zh)
+        en = self.handback_claim_result('en', 'echo hi', 'Tests passed; done')
+        self.assertIn('not re-run by the service', en)
+
+    def test_handback_pass_claim_with_test_command_record_is_not_marked(self):
+        zh = self.handback_claim_result('zh', 'python3 -m unittest discover tests', '测试通过，已做完')
+        self.assertNotIn('未经服务复跑', zh)
+
     def test_parse_verify_and_exec(self):
         d = legacy_marks.parse_directive(self.b, "x\n[派活]\n仓库: ~/w\n标题: t\n验证: npm test\n执行: 云端\n任务书:\n验证: 不算\n")[1]
         self.assertEqual((d['verify'], d['exec']), ('npm test', 'cloud'))

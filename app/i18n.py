@@ -2393,6 +2393,10 @@ PROTOCOL_ALIASES = {
         "question": {"zh": ["提问"], "en": ["question"], "legacy": []},
         "conclusion": {"zh": ["结论"], "en": ["conclusion"], "legacy": []},
     },
+    "verify_claim": {
+        "subject": {"zh": ["测试", "验证", "检查", "CI"], "en": ["test", "tests", "check", "checks", "verification", "CI"], "legacy": []},
+        "pass": {"zh": ["通过", "全绿", "过了"], "en": ["passed", "passes", "pass", "are green", "is green"], "legacy": []},
+    },
     "board_field": {
         "task_id": {"zh": ["任务ID"], "en": ["task ID"], "legacy": []},
         "task_count": {"zh": ["任务数"], "en": ["task count"], "legacy": []},
