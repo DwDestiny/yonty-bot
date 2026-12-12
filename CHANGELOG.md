@@ -1,6 +1,6 @@
 # 更新日志
 
-> 5.5.0 · 2026-12-11 · 维护：Yonty Bot contributors
+> 5.7.0 · 2026-12-12 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,10 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [5.7.0] - 2026-12-12
+
+这一版实例可以整个用英文：装的时候选 English，主人从安装向导到日常收到的话都是英文，智能体照英文说明书写的英文写法程序都认；中文实例一个字不变。升级不用等任务跑完，没有人工步骤；已有的中文实例想换英文，在 config.json 写 "language": "en" 后重启，老状态照常可用。
 
 ### 新增
 - 英文实例从头到尾能用英文：`setup.py` 向导（交互和 `--answers` 里的 `language: en`）、`/help`、`/status`、`/tasks`、`/why`、停工复工、主控和成员读的说明书、守则、角色模板、内置工作流都是英文，实例 `config.json` 的 `language` 写 `en` 即可。
