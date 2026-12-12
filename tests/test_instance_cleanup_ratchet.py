@@ -4,8 +4,11 @@ Input:  tests/ 下 Python 源码（AST 扫描，不执行）
 Output: unittest 结果
 Pos:    N8 的拦法：新测试不能再绕开唯一收尾入口自己删实例目录
 """
-import ast, collections, unittest
+import ast, collections, sys, unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bases import repo_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTERED_COUNT = 21   # 2026-12-12 棘轮补齐 for 变量、path=、同文件助手转手后按现状校准；之后只许减
@@ -250,7 +253,7 @@ def rmtree_hits_text(text):
 
 def rmtree_hits():
     out = []
-    for p in sorted((ROOT / 'tests').glob('test_*.py')):
+    for p in repo_files('tests/test_*.py'):
         text = p.read_text(encoding='utf-8')
         try: hits = rmtree_hits_text(text)
         except SyntaxError: continue
