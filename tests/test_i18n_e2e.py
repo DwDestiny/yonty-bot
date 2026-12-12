@@ -950,6 +950,32 @@ class KeyScenarioTest(Inst2):
             self.assertIn('没成', plain, '主人要看到失败：' + plain)
         self.assertIn('no-such-project', plain, '原因里要点名对象：' + plain)
 
+    def test_every_uninformative_rewrite_gets_the_failure_reason(self):
+        """主控重写改口（不是只有固定词表里的“收到/Got it”）时，只要它没照实说出失败原因，服务就附原因；照实转述的不重复附。"""
+        line = self.b.team.rec_line({'op': 'handoff', 'project': 'no-such-project', 'to': '', 'text': '', 'title': ''})
+        acks = ['Got it.', 'Understood.', 'Will do.', 'Noted.'] if self.LANG == 'en' else ['明白了。', '好的。']
+        for i, ack in enumerate(acks):
+            with self.subTest(ack=ack):
+                ev = {'idem': 'omv' + str(i), 'message_id': 'omv' + str(i), 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
+                out = str(self.b.with_retry(ev, 'kv' + str(i), line, lambda prompt: ack))
+                self.assertIn('failed' if self.LANG == 'en' else '没成', out, ack + ' 改口也要附失败：' + out)
+                self.assertIn('no-such-project', out, '附上的原因要点名对象：' + out)
+        err = self.b.handoff_target(self.t._me(), '', 'no-such-project')[2]
+        faithful = self.t.tr('handoff.failed', what='no-such-project', why=err)
+        ev = {'idem': 'omvT', 'message_id': 'omvT', 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
+        out = str(self.b.with_retry(ev, 'kvT', line, lambda prompt: faithful))
+        word = 'failed' if self.LANG == 'en' else '没成'
+        self.assertEqual(out.lower().count(word.lower()), 1, '照实转述原因不能重复附：' + out)
+
+    def test_repeated_false_dispatch_claim_owner_reason_has_no_command_line(self):
+        """主控自己交 dispatch 被退回，三次仍坚称已派活：主人看到的失败原因不带 tasks.py handoff 命令行（中英同样）。"""
+        line = self.b.team.rec_line({'op': 'dispatch', 'repo': str(self.e.repo), 'title': 'Write the FAQ page', 'text': 'Write one page.', 'verify': 'true'})
+        ev = dict(self.e.ev('帮忙看下这个'), idem='omdc')
+        claim = 'Handed to 负责人.' if self.LANG == 'en' else '已交给负责人。'
+        out = str(self.b.with_retry(ev, 'kdc', line, lambda prompt: claim))
+        self.assertNotIn('tasks.py', out, '主人看到的话里有主控命令行：' + out)
+        self.assertNotIn('handoff --to', out, '主人看到的话里有 handoff 用法：' + out)
+
     def test_owner_failure_reason_has_no_tasks_py_command(self):
         """给主人看的失败原因不写 tasks.py 绝对路径命令行（那是写给主控的）：只说原因和主人能做什么（验收 tclose 第 4 条）。
         项目还在、主负责人没了：转交没成的回执里，主人看到"你先指定负责人"和能发的命令，不是主控的 tasks.py 命令行。"""
