@@ -35,7 +35,7 @@ class ShapeTest(unittest.TestCase):
     def test_shape_replaces_values_but_keeps_structure_commands_and_references(self):
         replay = load_app('replay')
         oid = 'ou_' + '0123456789abcdef0123456789abcdef'
-        raw = {'type': 'event', 'app': 'main', 'event_type': 'im.message.receive_v1', 'operator': oid, 'event': {
+        raw = {'type': 'event', 'app': 'main', 'event_type': 'im.message.receive_v1', 'operator': oid, 'misc': 'OU_' + 'ABCDEF0123456789', 'event': {
             'sender': {'sender_id': {'open_id': oid}, 'sender_type': 'user', 'name': '张三'},
             'message': {'message_id': 'om_' + '0123456789abcdef0123456789abcdef', 'chat_id': 'oc_' + '0123456789abcdef0123456789abcdef',
                         'chat_type': 'group', 'message_type': 'text', 'create_time': '1790000000000',
@@ -61,6 +61,8 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(fake, one['operator'], '同一个 ID 换个字段名也要换成同一个假值')
         self.assertNotRegex(fake, r'^ou_[0-9a-f]{12,}$')
         self.assertEqual(len(one['event']['sender']['name']), len('张三'))
+        self.assertIn('fake', one['misc'])
+        self.assertNotIn('ABCDEF0123456789', one['misc'])
 
     def test_freshen_times_keeps_scalar_types(self):
         replay = load_app('replay')
