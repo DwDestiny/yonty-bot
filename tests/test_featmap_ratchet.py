@@ -1,7 +1,7 @@
 """功能地图对账棘轮：命令面从代码登记表现算，features/ 里缺一条就红。
 
 Input:  app/ops.py 的 OPS（tasks.py 子命令和 --do 动词唯一来源）、app/bridge_commands.py 的 HELP_COMMANDS/help.usage.* 和
-        service_command/task_command 实现、app/present.py 的批准命令拼法、.agents/skills/verify-yonty-bot/features/
+        service_command/task_command/v2_command 实现、app/present.py 的批准命令拼法、.agents/skills/verify-yonty-bot/features/
 Output: unittest 结果
 Pos:    静态棘轮。功能地图条目只看各文件“## 子功能”一节：命令写在代码块、_ctl_ 操作里都不算数；
         确属智能体内部协议、不由主人功能地图单独验的命令登记在 OPS_EXEMPT 并写清为什么，条数只许减。
@@ -77,7 +77,7 @@ def approval_slash_tokens():
 
 
 def implementation_slash_tokens():
-    """service_command/task_command 里真的截住的 slash。补 help 登记表没写进去的直接命令（现在有 /tree、/undo）。"""
+    """service_command/task_command/v2_command 里真的截住的 slash。补 help 登记表没写进去的直接命令（现在有 /tree、/undo）。"""
     tree = ast.parse((ROOT / 'app' / 'bridge_commands.py').read_text(encoding='utf-8'), 'app/bridge_commands.py')
     out = set()
 
@@ -111,13 +111,13 @@ def implementation_slash_tokens():
             self.generic_visit(node)
 
     for fn in tree.body:
-        if isinstance(fn, ast.FunctionDef) and fn.name in ('service_command', 'task_command'):
+        if isinstance(fn, ast.FunctionDef) and fn.name in ('service_command', 'task_command', 'v2_command'):
             Scan().visit(fn)
     return out
 
 
 def slash_inventory():
-    """主人能发的斜杠命令：help 命令登记表和批准命令唯一拼法里的写法，加上 service_command/task_command 实现里截住但帮助没写的直接命令。"""
+    """主人能发的斜杠命令：help 命令登记表和批准命令唯一拼法里的写法，加上 service_command/task_command/v2_command 实现里截住但帮助没写的直接命令。"""
     return sorted(help_slash_tokens() | approval_slash_tokens() | implementation_slash_tokens())
 
 
