@@ -1260,6 +1260,8 @@
  "成员 {0} 档案里的模型 {1} 不是主人定的合法模型，开工不会采用，会用 {2}。": "Model {1} in member {0}'s record isn't on the owner's list of allowed models, so it won't be used when work starts; {2} will be used instead.",
  "成员 {0} 要项目外的权限（{1}）": "Member {0} is asking for permissions outside the project ({1})",
  "成员 {0}（{1}）": "Member {0} ({1})",
+ "成员删别名": "member alias removed",
+ "成员加别名": "member alias added",
  "成员-": "member-",
  "成员下指令": "Member instruction",
  "成员会话趁热压缩": "Member session compacted while warm",

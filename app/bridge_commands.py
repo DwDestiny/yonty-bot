@@ -404,7 +404,8 @@ def member_facts(tk, m, running):
     return {"name": M.display(m), "title": M.title_text(m), "intro": M.intro_text(m) or tasks.tr("members.no_intro"),
             "scope": scope, "now": f"{tasks.ref(t)} {br.short(t['title'], 24)}" if t else tasks.tr("members.idle"), "goal_todo": M.todo_goal(m), "project": m.get("project") or "", "feishu_app": app,
             "feishu_app_available": bool(app and br.feishu_app_usable(app)),
-            "hint": tasks.tr("members.hint_" + h) if h else "", "hint_card": tasks.tr("members.hint_card_" + h) if h else ""}
+            "hint": tasks.tr("members.hint_" + h) if h else "", "hint_card": tasks.tr("members.hint_card_" + h) if h else "",
+            "aliases": M.aliases_of(m)}
 
 
 def members_facts():
@@ -423,7 +424,8 @@ def members_text(facts=None):
     for f in fs:
         if f["project"] != proj: proj = f["project"]; out.append(tasks.tr("members.project_head", project=proj or tasks.tr("members.none_project")))
         out.append(tasks.tr("members.row", name=f["name"], title=tasks.tr("members.title", title=f["title"]) if f["title"] else "",
-                            intro=f["intro"], scope=f["scope"], now=f["now"], goal=tasks.tr("members.goal_todo") if f["goal_todo"] else "", bot=tasks.tr("members.bot" if f.get("feishu_app_available") else "members.bot_unavailable", app=f["feishu_app"]) if f.get("feishu_app") else "", hint=f.get("hint") or ""))
+                            intro=f["intro"], scope=f["scope"], now=f["now"], goal=tasks.tr("members.goal_todo") if f["goal_todo"] else "", bot=tasks.tr("members.bot" if f.get("feishu_app_available") else "members.bot_unavailable", app=f["feishu_app"]) if f.get("feishu_app") else "", hint=f.get("hint") or "",
+                            aliases=tasks.tr("members.aliases_row", aliases=T('、').join(f["aliases"])) if f.get("aliases") else ""))
     return "\n".join(out)
 
 
@@ -581,6 +583,7 @@ HELP_COMMANDS = {
     "team": {"usage": "help.usage.team", "desc": "help.cmd.team", "owner": True, "tasks": True},
     "members": {"usage": "help.usage.members", "desc": "help.cmd.members", "owner": True, "private": True, "tasks": True},
     "member_rename": {"usage": "help.usage.member_rename", "desc": "help.cmd.member_rename", "owner": True, "private": True, "tasks": True},
+    "member_alias": {"usage": "help.usage.member_alias", "desc": "help.cmd.member_alias", "owner": True, "private": True, "tasks": True},
     "projects": {"usage": "help.usage.projects", "desc": "help.cmd.projects", "owner": True, "private": True, "tasks": True},
     "talk": {"usage": "help.usage.talk", "desc": "help.cmd.talk", "owner": True, "private": True, "tasks": True},
     "back": {"usage": "help.usage.back", "desc": "help.cmd.back", "owner": True, "private": True, "tasks": True},
@@ -609,7 +612,7 @@ HELP_COMMANDS = {
 HELP_GROUPS = {
     "assign": ("projects_init", "member_prefix", "task_follow"),
     "progress": ("tasks", "task", "todo", "status", "why", "team"),
-    "members": ("members", "member_rename", "projects", "talk", "back", "bind", "unbind", "listen"),
+    "members": ("members", "member_rename", "member_alias", "projects", "talk", "back", "bind", "unbind", "listen"),
     "automation": ("schedules", "schedule", "webhook"),
     "perms": ("perms", "perm_decide"),
     "agents": ("model", "agents", "usage", "quota"),
@@ -1094,9 +1097,16 @@ def service_command(ev):
     parts = text.split()
     full_list = len(parts) == 2 and parts[0] == "/members" and tasks.i18n.canon("scope", parts[1]) == "all"   # 文字版的全部介绍（成员多时卡片每人只写一行）
     if full_list: text = "/members"
-    if text == "/member" or text.startswith("/member "):   # /member rename 旧名字 新名字：主人给成员改名（#134），服务直接办，不经模型
+    if text == "/member" or text.startswith("/member "):   # /member rename 旧名字 新名字：主人给成员改名（#134）；/member alias、/member unalias 加删别名，服务直接办，不经模型
+        m = re.match(r"^/member\s+(alias|unalias)\s+(\S+)\s+(\S+)\s*$", text)
+        if m:
+            if not owner: return tasks.tr("member.alias_owner", owner=br.owner_as(False))
+            if not private: return tasks.tr("member.rename_private")
+            fn = tasks.members.alias_add if m.group(1) == "alias" else tasks.members.alias_remove
+            return fn(tasks._me(), m.group(2), m.group(3), by=br.OWNER_NAME)[1]
         if not owner: return tasks.tr("member.rename_owner", owner=br.owner_as(False))
         if not private: return tasks.tr("member.rename_private")
+        if re.match(r"^/member\s+(alias|unalias)\b", text): return tasks.tr("member.alias_usage")
         m = re.match(r"^/member\s+rename\s+(\S+)\s+(\S+)\s*$", text)
         if not m: return tasks.tr("member.rename_usage")
         return tasks.members.rename(tasks._me(), m.group(1), m.group(2), by=br.OWNER_NAME)[1]

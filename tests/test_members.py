@@ -1931,3 +1931,127 @@ class AgentSwitchNoteTest(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+
+class AliasTest(Base):
+    """成员别名（#134 收尾）：主人显式加、删；别名跟名字一样认（resolve、直达）；撞名当场说清；退场失效；按键存。"""
+
+    def test_add_alias_resolves_to_same_member_and_remove_stops(self):
+        self.add('Max')
+        ok, msg = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, msg)
+        key = self.M.resolve(self.me, 'Max')
+        self.assertEqual(self.M.resolve(self.me, '小马'), key, '别名跟名字一样认到同一个成员')
+        self.assertEqual(self.M.by_name(self.me, '小马')['name'], key)
+        self.assertIn('小马', self.M.get(self.me, key).get('aliases') or [])
+        ok, msg = self.M.alias_remove(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, msg)
+        self.assertIsNone(self.M.resolve(self.me, '小马'), '删掉以后别名不再认')
+        self.assertNotIn('小马', self.M.get(self.me, key).get('aliases') or [])
+
+    def test_alias_follows_rename_because_stored_by_key(self):
+        self.add('Max')
+        ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, _)
+        ok, msg = self.M.rename(self.me, 'Max', 'Lin', by='小王')
+        self.assertTrue(ok, msg)
+        key = self.M.resolve(self.me, 'Lin')
+        self.assertEqual(self.M.resolve(self.me, '小马'), key, '改名不动键，别名跟着走')
+
+    def test_alias_collides_with_active_member_name(self):
+        self.add('Max'); self.add('Lin')
+        ok, msg = self.M.alias_add(self.me, 'Max', 'Lin', by='小王')
+        self.assertFalse(ok, '跟在岗成员名字撞要拦')
+        self.assertIn('Lin', msg)
+
+    def test_alias_collides_with_other_alias(self):
+        self.add('Max'); self.add('Lin')
+        ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, _)
+        ok, msg = self.M.alias_add(self.me, 'Lin', '小马', by='小王')
+        self.assertFalse(ok, '跟别的成员的别名撞要拦')
+        self.assertIn('Max', msg, '说清楚跟谁撞')
+
+    def test_alias_collides_with_project_name_and_project_alias(self):
+        ok, msg = self.M.alias_add(self.me, self.add('Max')['name'], 'proj', by='小王')
+        self.assertFalse(ok, '跟项目名撞要拦')
+        self.assertIn('proj', msg)
+        # 项目别名也撞：projects.json 条目带 aliases
+        import json as J
+        pp = self.e.inst / 'state' / 'projects.json'
+        d = J.loads(pp.read_text(encoding='utf-8'))
+        d['proj']['aliases'] = ['shop']
+        pp.write_text(J.dumps(d, ensure_ascii=False), encoding='utf-8')
+        ok, msg = self.M.alias_add(self.me, 'Max', 'shop', by='小王')
+        self.assertFalse(ok, '跟项目别名撞要拦')
+        self.assertIn('shop', msg)
+
+    def test_alias_must_pass_name_rules(self):
+        self.add('Max')
+        ok, msg = self.M.alias_add(self.me, 'Max', '坏 名', by='小王')
+        self.assertFalse(ok, '带空白的别名过不了名字规则')
+
+    def test_rename_blocked_when_new_name_is_another_members_alias(self):
+        self.add('Max'); self.add('Lin')
+        ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, _)
+        ok, msg = self.M.rename(self.me, 'Lin', '小马', by='小王')
+        self.assertFalse(ok, '新名字跟别人的别名撞要拦')
+        self.assertIn('Max', msg, '说清楚跟谁撞')
+
+    def test_alias_add_blocked_when_alias_is_another_members_key(self):
+        self.add('Max')
+        ok, msg = self.M.alias_add(self.me, self.add('Lin')['name'], 'Max', by='小王')
+        self.assertFalse(ok, '别名不能是在岗成员的名字或键')
+
+    def test_retired_members_alias_stops_resolving(self):
+        self.add('Max')
+        ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, _)
+        ok, msg = self.cmd('member', do='retire', name='Max', why='不要了')
+        self.assertTrue(ok, msg)
+        self.assertIsNone(self.M.resolve(self.me, '小马'), '退场以后别名一起失效')
+
+    def test_alias_same_member_twice_and_unknown_member(self):
+        self.add('Max')
+        ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, _)
+        ok, msg = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertFalse(ok, '同一个别名加两遍要说不行')
+        ok, msg = self.M.alias_add(self.me, '没人', '小没', by='小王')
+        self.assertFalse(ok, '成员不存在要说清')
+
+    def test_owner_slash_command_adds_and_removes_alias(self):
+        """主人私聊的斜杠命令：/member alias 成员名 别名 加，/member unalias 成员名 别名 删；名单里看得到。"""
+        self.add('Max')
+        from bases import OWNER as OW
+        def say(text):
+            n = len(self.e.sent)
+            self.b.dispatch(self.e.ev(text, sender=OW, chat='oc_p', chat_type='p2p'))
+            self.e.drain()
+            return '\n'.join(str(c) for a, _, c in self.e.sent[n:] if a == 'reply')
+        out = say('/member alias Max 小马')
+        self.assertIn('小马', out)
+        key = self.M.resolve(self.me, 'Max')
+        self.assertEqual(self.M.resolve(self.me, '小马'), key)
+        out = say('/members')
+        self.assertIn('小马', out, '名单里列出别名')
+        out = say('/member unalias Max 小马')
+        self.assertIsNone(self.M.resolve(self.me, '小马'))
+
+    def test_member_detail_lists_aliases(self):
+        self.add('Max')
+        ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, _)
+        ok, msg = self.cmd('member', do='show', name='Max')
+        self.assertTrue(ok, msg)
+        self.assertIn('小马', msg, '成员详情里列出别名')
+
+
+class AliasEnTest(AliasTest):
+    """英文实例：别名机制一样过，回执是英文。"""
+    LANG = 'en'
+
+    def test_owner_slash_command_adds_and_removes_alias(self):
+        super().test_owner_slash_command_adds_and_removes_alias()

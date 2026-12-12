@@ -15,6 +15,7 @@
 - `tasks.py line --do assign`：把线交给另一个成员
 - `tasks.py line --do list`：列线
 - `/members` 和 `/member` rename 是主人看名单、改名字的斜杠入口；成员名、线和任务归属要在改名后跟着走
+- `/member alias 成员名 别名` 和 `/member unalias 成员名 别名`：主人给在岗成员加、删别名；叫名字或别名都认到它，别名跟在岗成员名字、别的别名、项目名撞了当场说清
 
 ## 怎么到这里（用户的角度）
 
