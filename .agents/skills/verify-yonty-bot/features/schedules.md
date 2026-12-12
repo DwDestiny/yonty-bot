@@ -5,9 +5,17 @@
 ## 子功能
 
 - 主控回复里的 [定时] 块建定时任务：名字、仓库、时间表（每 30 分钟 / cron / 一次 / 自定）、范围、发给、任务书
-- `/schedules` 看全部；`/schedule pause|resume|stop|approve 短名#SN` 开关
+- `/schedules` 看全部；`/schedule` 加 pause、resume、stop、approve 开关或批准
+- `tasks.py sched --do list`：智能体列定时任务
+- `tasks.py sched --do pause`：暂停
+- `tasks.py sched --do resume`：恢复
+- `tasks.py sched --do stop`：停用
+- `tasks.py sched --do approve`：批准（有权限请求时转进同一个 pN 决定入口）
+- `tasks.py trigger --do add`：把定时或外部事件触发器挂到成员身上
+- `tasks.py trigger --do stop`：停掉触发器
+- `tasks.py trigger --do list`：列触发器
 - 建好后 state/schedules/ 下有记录和 scope.json；同一个项目里同名不另建，要改用 --replace
-- 同事建的定时任务是「同事请求」权限请求，主人批了才跑
+- 同事建的定时任务是「同事请求」权限请求，主人批了才跑；触发器每次开火按成员当下权限现算，收回的权限下一轮就没有
 
 ## 怎么到这里（用户的角度）
 

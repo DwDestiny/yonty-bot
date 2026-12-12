@@ -122,4 +122,4 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 
 同时跑多份可以：每份端口、数据目录都分开（端口随机分配），但各用各的运行目录，不要两个成员操作同一份。
 
-功能地图在 [features/README.md](features/README.md)，全面回归时从上到下走。
+功能地图在 [features/README.md](features/README.md)，全面回归时从上到下走。改到 tasks.py 的 `--do` 动词或服务直接答的斜杠命令时，先跑 `python3 -m unittest tests.test_featmap_ratchet`；它缺哪条、该补进哪个 features/ 文件会直接红出来，先补地图再验。

@@ -1,0 +1,44 @@
+# 成员和线
+
+> 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+
+## 子功能
+
+- `tasks.py member --do add`：建成员，写名字、介绍、行为目标、项目、Agent、模型、权限和上级
+- `tasks.py member --do set`：改成员档案和权限；普通成员只能收窄自己的，主控这条链能清空一类权限
+- `tasks.py member --do retire`：让成员退场；手头有活的先降成普通成员，活完自动退
+- `tasks.py member --do list`：列成员
+- `tasks.py member --do show`：看一个成员的档案、权限、线和触发器
+- `tasks.py member --do templates`：看建成员可用的角色模板
+- `tasks.py line --do open`：开一条线，交给一个成员从头负责
+- `tasks.py line --do close`：收线，负责的成员跟着退场（主负责人不退）
+- `tasks.py line --do assign`：把线交给另一个成员
+- `tasks.py line --do list`：列线
+- `/members` 和 `/member` rename 是主人看名单、改名字的斜杠入口；成员名、线和任务归属要在改名后跟着走
+
+## 怎么到这里（用户的角度）
+
+- 主人说「加一个人专门看邮件」「这条线交给小张」「这个人不用了」；主控或项目主负责人照权限建、改、退成员和线
+- 主人发 `/members` 看名单，发 `/talk 成员名` 直接找成员
+
+## 用 ctl 怎么操作
+
+先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`。在仓库根目录逐字照抄：
+
+```bash
+./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/members-0-doctor.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/members' --out _tmp/verify/evidence/members-1-list.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/talk 负责人' --out _tmp/verify/evidence/members-2-talk.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/back' --out _tmp/verify/evidence/members-3-back.json
+```
+
+看到这些才算好的：
+
+- `/members` 是服务直接答，初始实例有主负责人「负责人」；`/talk` / `/back` 的来回见 [talk.md](talk.md)
+- 建、改、退成员和开线由智能体在那一轮真跑 `tasks.py member`、`tasks.py line`；ctl 的假模型不执行 Bash，完整链用 tests/test_members.py、tests/test_team.py 核
+- 权限收回要看下一次定时或触发器运行不再带这项，不只看回执
+
+## 容易看错的地方
+
+- 成员名是给人叫的，档案键不随改名变；改名后老名字不该再出现在 `/team` 和已批权限里。
+- 临时成员是服务为小活补的干活壳，不等同于正式成员；收线、退场时不要把它当成主负责人。

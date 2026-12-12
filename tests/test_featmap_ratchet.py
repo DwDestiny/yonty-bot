@@ -51,6 +51,10 @@ def slash_inventory():
         if m: out.append(m.group(1))
     present = load_module('featmap_present', ROOT / 'app' / 'present.py')
     out += [present.approval_cmd(v) for v in ('allow', 'always', 'deny', 'approve', 'reject')]
+    if 'listen' in help_commands_literal():
+        src = (ROOT / 'app' / 'bridge.py').read_text(encoding='utf-8')
+        m = re.search(r'"command"\s*:\s*"(/[^"]+)"', src)
+        if m: out.append(m.group(1))   # 旁听命令可配，地图登记代码里的默认 slash 写法
     return sorted(set(out))
 
 
