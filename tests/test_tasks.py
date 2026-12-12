@@ -1570,6 +1570,21 @@ class TaskTest(unittest.TestCase):
         h = sp.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=t['worktree'], capture_output=True, text=True).stdout.strip()
         self.assertIn(h, note, '注里的提交号要是分支顶上的那个')
 
+    def test_review_post_result_reaches_owner_note(self):
+        """enfixb-acc2：自动评审贴评论的结果（评审意见已交给动作/没贴到）要进上级、主人看得到的服务注，
+        不能只进成员那份——onote 定稿后追加的内容两边都要有。"""
+        fake = ('open("x.txt", "w").write("x")\n'
+                + self.HB + 'hb("done", "评完了")\n'
+                'print(json.dumps({"type": "result", "result": "评完了", "is_error": False, "total_cost_usd": 0.1}))\n')
+        bindir = self.fake_bin(fake)
+        n = self.new_task(verify='true')
+        self.t.update(n, review={'key': 'repo#1', 'from': 'a' * 40, 'head': 'b' * 40, 'number': 1, 'slug': 'o/r'})
+        self.run_with(bindir, n)
+        t = self.t.load(n)
+        self.assertEqual(t['status'], 'done', self.t.events(n))
+        ev = self.t.events(n)[-1]
+        self.assertIn('评审意见', ev.get('note') or '', '上级/主人看得到的服务注里要有评审贴评论的结果')
+
     def test_verify_gate_blocks_after_retries(self):
         bindir = self.fake_bin(self.FAKE_FIX)
         n = self.new_task(verify='test -f ok.txt')

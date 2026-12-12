@@ -1100,11 +1100,15 @@ def _run(tid):
                 tk.event(tid, "failed", T('结论：BLOCKED（续跑 2 次后指令 {0} 还没取，按失败交回）\n\n任务最后的总结：\n{1}', T('、').join('i%d' % x['n'] for x in unf), text))
                 return
             priv = set(tk.private_denied(t, env, final.get("permission_denials") or []))   # 隐私钩子按路径规则拦的、权限范围拦的，分开写
-            note = tk.denied_note(priv, set(denied) - priv)
-            if cloud_note: note += "\n\n" + cloud_note
+            # 服务注按 (成员份, 上级份) 成对登记，发事件时才拼两份：不存在"定稿后再追加"的时机，加注不可能只进一份（enfixb-acc2）。
+            # 上级份 None 表示两边一样；消费方统一包"服务注"一层，注里永不自封；给上级的措辞不说"你"（enfixb-acc F1/F2）
+            notes = []
+            def add_note(m, o=None): notes.append((m, m if o is None else o))
+            def cat_notes(idx): return "".join(x[idx] for x in notes)
+            add_note(tk.denied_note(priv, set(denied) - priv))
+            if cloud_note: add_note("\n\n" + cloud_note)
             rc = tk.role_check(tk.load(tid))
-            if rc: note += "\n\n" + rc
-            onote = note   # 给上级/主人看的注（事件的 note 字段）：消费方统一包"服务注"一层，这里永不自封，措辞不对主人说"你"（enfixb-acc F1/F2）
+            if rc: add_note("\n\n" + rc)
             if (tk.load(tid) or {}).get("status") == "cancelled": return   # 跑完这一轮之前被取消了
             cur = tk.load(tid)
             verdict = tk.HB_VERDICT[hb["verdict"]] if hb else None   # 只按命令交的字段算，不从文字里认（3.27）
@@ -1116,23 +1120,22 @@ def _run(tid):
                     verdict = "missing"
             can_up, up = tk.swap_plan(cur, ag.boxed)
             if verdict == "failed" and ag.boxed and not can_up:   # 带权限的成员不换智能体接手（5.0.2）：它写的原样交回，后面注一句
-                note += T('\n\n（服务注：成员带着权限，不自动换别的智能体接手，交回上级定。）')
-                onote += '\n\n' + T('成员带着权限，不自动换别的智能体接手，交回上级定。')
+                add_note(T('\n\n（服务注：成员带着权限，不自动换别的智能体接手，交回上级定。）'), '\n\n' + T('成员带着权限，不自动换别的智能体接手，交回上级定。'))
             if verdict == "failed" and can_up and (cur.get("verify_round") or ag.boxed):   # 便宜模型认输：换贵的再来一次
                 prompt, resume = up(tid, T('验证没过、它修不了') if cur.get("verify_round") else T('它按失败交回'), cur.get("verify_out", ""), text), False
                 continue
             if verdict == "failed":   # 写了按失败交回：结束，交回主控，不占着这件事
-                tk.update(tid, status="failed", verify_round=0); tk.event(tid, "failed", text + note, body=text, note=onote)
+                tk.update(tid, status="failed", verify_round=0); tk.event(tid, "failed", text + cat_notes(0), body=text, note=cat_notes(1))
                 return
             if verdict == "missing":   # 退回过一次还是没交：不算做完，等它的任务不开工
                 tk.update(tid, status="failed", verify_round=0)
-                tk.event(tid, "failed", T('结论：BLOCKED（任务没交回结局，退回一次还是没交；服务没法判断做没做成）\n\n任务最后的回复：\n{0}{1}', text, note))
+                tk.event(tid, "failed", T('结论：BLOCKED（任务没交回结局，退回一次还是没交；服务没法判断做没做成）\n\n任务最后的回复：\n{0}{1}', text, cat_notes(0)))
                 return
             if verdict == "ask":
                 tk.update(tid, status="waiting")
-                tk.event(tid, "question", text + note, body=text, note=onote)
+                tk.event(tid, "question", text + cat_notes(0), body=text, note=cat_notes(1))
             elif final.get("is_error"):
-                tk.update(tid, status="failed"); tk.event(tid, "failed", (text or final.get("subtype", "")) + note, body=text or final.get("subtype", ""), note=onote)
+                tk.update(tid, status="failed"); tk.event(tid, "failed", (text or final.get("subtype", "")) + cat_notes(0), body=text or final.get("subtype", ""), note=cat_notes(1))
             else:
                 t = tk.load(tid)
                 wt = t.get("worktree", "")
@@ -1141,8 +1144,8 @@ def _run(tid):
                     tk.git(wt, "add", "-A", "--", ".", *[":(exclude)" + f for f in locked])
                     if tk.git(wt, "diff", "--cached", "--quiet").returncode:   # 剔完锁着的验收文件还有剩才代交；只剩它们的话是闸门管的事，不是待交的活
                         tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-q", "-m", T('交回时还没提交的改动（服务代交）'))
-                        note += T('\n\n（服务注：交回时工作树里还有没提交的改动，服务已替你提交进任务分支。下次自己提交：服务代交的提交信息说不清每处改动是为什么。）')
-                        onote += '\n\n' + T('成员没提交的改动服务已代为提交（提交 {0}）。', tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip())
+                        add_note(T('\n\n（服务注：交回时工作树里还有没提交的改动，服务已替你提交进任务分支。下次自己提交：服务代交的提交信息说不清每处改动是为什么。）'),
+                                 '\n\n' + T('成员没提交的改动服务已代为提交（提交 {0}）。', tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip()))
                 readonly = "Edit" in (tk.roles().get(t.get("role") or "", {}).get("deny") or [])
                 if readonly and t.get("verify") and not tk.committed(t):   # 只读角色不改代码，验证命令只会在基线上跑，基线已知挂的测试会让闸门一挂到底
                     text = T('结论：只读角色，服务没跑验证闸门（{0}）\n\n{1}', t['verify'], text)
@@ -1159,10 +1162,10 @@ def _run(tid):
                     if not ok and kind == "infra":   # 没跑完不等于没通过：不返工、不换模型、不算智能体没做成，交给上级
                         if ag.boxed:
                             why = tk.clone_fetch(t)
-                            if why: note += T('\n\n分支没拉回主仓库：{0}', why)
+                            if why: add_note(T('\n\n分支没拉回主仓库：{0}', why))
                             if not t.get("agent_out"): tk.update(tid, agent_out="infra")
                         tk.update(tid, status="failed", verify_round=0)
-                        tk.event(tid, "failed", T('结论：BLOCKED（验证没跑完，不是没通过，没返工）\n验证命令：{0}\n{1}\n\n任务最后的总结：\n{2}{3}', t['verify'], out, text, note))
+                        tk.event(tid, "failed", T('结论：BLOCKED（验证没跑完，不是没通过，没返工）\n验证命令：{0}\n{1}\n\n任务最后的总结：\n{2}{3}', t['verify'], out, text, cat_notes(0)))
                         return
                     rnd = t.get("verify_round", 0)
                     same = rnd and names and names == t.get("verify_names")   # 返工过还是同一批失败：再退回一次也是白跑
@@ -1177,7 +1180,7 @@ def _run(tid):
                         continue
                     if not ok:
                         tk.update(tid, status="failed", verify_round=0)
-                        tk.event(tid, "failed", T('结论：BLOCKED（返工 {0} 次后验证仍没过{1}）\n验证命令：{2}\n输出末尾：\n{3}\n完整输出：{4}\n\n任务最后的总结：\n{5}{6}', rnd, T('，失败的还是同一批') if same else '', t['verify'], tk.cut(out, 1500, True), t.get('verify_log') or '没有', text, note))
+                        tk.event(tid, "failed", T('结论：BLOCKED（返工 {0} 次后验证仍没过{1}）\n验证命令：{2}\n输出末尾：\n{3}\n完整输出：{4}\n\n任务最后的总结：\n{5}{6}', rnd, T('，失败的还是同一批') if same else '', t['verify'], tk.cut(out, 1500, True), t.get('verify_log') or '没有', text, cat_notes(0)))
                         return
                     unf = tk.inbox_unfetched(tid, "指令")
                     if unf and late < 2:   # 跑验证的这段时间又来了指令：不收“完成”，带编号续跑
@@ -1192,8 +1195,8 @@ def _run(tid):
                     pub = T('分支没拉回主仓库：{0}', why) if why else tk.agent_publish(tk.load(tid), text)
                     if pub: text += "\n\n" + pub
                     if not tk.load(tid).get("agent_out"): tk.update(tid, agent_out="pass")
-                if (tk.load(tid) or {}).get("review"): note += "\n\n" + tk._mod("review").post(tk._me(), tk.load(tid), review_body)   # 评审意见由服务用登记过的动作贴到合并请求上
-                tk.update(tid, status="done", finished=time.time(), verify_round=0); tk.event(tid, "done", text + note, body=text, note=onote)
+                if (tk.load(tid) or {}).get("review"): add_note("\n\n" + tk._mod("review").post(tk._me(), tk.load(tid), review_body))   # 评审意见由服务用登记过的动作贴到合并请求上
+                tk.update(tid, status="done", finished=time.time(), verify_round=0); tk.event(tid, "done", text + cat_notes(0), body=text, note=cat_notes(1))
             return
     except Exception as e:
         if (tk.load(tid) or {}).get("status") == "cancelled": return
