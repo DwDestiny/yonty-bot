@@ -188,7 +188,7 @@ def disp_word(s):
     """存盘的中文机器词（负责人、主控这类）显示成实例语言；人名和认不出的原样。deliver_target、actor 两个词表，加 budget_intent 里的 progress_prefix 一族。
     只在英文实例译：中文实例大小写不同的写法照原样显示，盘面一字不变。"""
     s = s or ""
-    if '（替' in s: return tasks.disp_inbox_who(s)   # “谁（替谁）”的存盘机器形拆开译（中文实例译回原文，一字不变）
+    if tasks.inbox_proxy_parts(s)[0]: return tasks.disp_inbox_who(s)   # 旧存盘写法只在 tasks 的兼容解析点认
     if tasks.LANG != "en": return s
     for ns in ("deliver_target", "actor"):
         ident = tasks.i18n.canon(ns, s)
@@ -1342,7 +1342,7 @@ def task_follow_put(tid, who, own, text, idem=None, src=None, budget_out=None, m
     """短名#N 的话写进收件箱的那一处（约定 2.11 登记）：自己发的按是不是主人记需求；主控替人转的留言（memo，聊天轮 task_follow 和投递轮 relay_followups 都经这里）
     署主控的名、不带主人身份、是留言：不改任务状态、不叫醒、不进 adds；标 cls=指令（MR2 审查后裁定 1）：取消时随主人话转给下一轮。"""
     return tasks.inbox_add(tid, "主控" if memo else who, False if memo else own, text, idem=idem, src=None if memo else src, budget_out=None if memo else budget_out,
-                           cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), **({"kind": "留言"} if memo else {}))
+                           cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), proxy=memo, **({"kind": "留言"} if memo else {}))
 
 
 def task_follow(ev, t, text, idem=None, note=False):

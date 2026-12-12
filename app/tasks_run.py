@@ -1033,7 +1033,7 @@ def _run(tid):
                 tk.usage_add(tid, getattr(st, "spent", None))   # 没跑成的这一轮 Devin 已经报了的用量也算
                 if (tk.load(tid) or {}).get("status") != "running": return   # 被取消或判卡死停掉的，状态和事件已经写过
                 if ag.boxed and "killed by the OOM killer" not in tk.unit_journal(tk.load(tid) or {}):
-                    prompt, resume = tk.hand_over(tid, T('{0} 没跑完（{1}）', ag.label, st.trouble or T('多半是模型拥堵，重试用完了')), "", "", False), False
+                    prompt, resume = tk.hand_over(tid, T('{0} 没跑完（{1}）', ag.label, st.trouble or T('多半是模型拥堵，重试用完了')), "", "", False, out_kind="switched"), False
                     continue
                 oom = "killed by the OOM killer" in tk.unit_journal(tk.load(tid) or {})
                 raise RuntimeError(T('Claude 异常退出（rc={0}）', p.returncode) + (
