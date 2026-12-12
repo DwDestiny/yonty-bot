@@ -1117,7 +1117,8 @@ def _reason_terms(x):
     stop = {"already", "this", "step", "failed", "failure", "cannot", "cant", "could", "would", "should", "have", "has", "been", "with", "from", "that", "there", "because"}
     def stem(w):
         w = re.sub(r"ies$", "y", w)
-        return re.sub(r"(ing|ed|es|s)$", "", w)
+        w = re.sub(r"(ing|ed|es|s)$", "", w)
+        return re.sub(r"e$", "", w)
     return "word", {stem(w) for w in re.findall(r"[A-Za-z]{4,}", x.lower())} - stop
 
 
