@@ -308,7 +308,7 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
             try: line = q.get(timeout=max(0.1, wait))
             except queue.Empty: line = ""
             now = time.time()
-            if line == "" and shell_pending and now >= shell_deadline:
+            if shell_pending and now >= shell_deadline:
                 slow = min(shell_pending, key=lambda k: shell_pending[k][1])
                 command = shell_pending[slow][0]
                 (br.kill_tree(p.pid, term_first=True) if term_first else p.kill()); p.wait(); flush()
