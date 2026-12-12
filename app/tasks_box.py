@@ -54,54 +54,6 @@ def _pkg_root(p):
     return top
 
 
-_PATH_ROOTS_CACHE = {}
-
-
-def _path_dirs_sig(dirs):
-    """PATH 目录清单的失效指纹：目录项名字和第一层软链写法。文件系统 mtime 粒度内换链不改 mtime，不能靠它。"""
-    sig = []
-    for d in dirs:
-        try: names = sorted(os.listdir(d))
-        except OSError as e:
-            sig.append((d, ("error", type(e).__name__)))
-        else:
-            entries = []
-            for n in names:
-                p = os.path.join(d, n)
-                try: entries.append((n, os.readlink(p) if os.path.islink(p) else ""))
-                except OSError: entries.append((n, None))
-            sig.append((d, tuple(entries)))
-    return tuple(sig)
-
-
-def _path_dirs_stat(dirs):
-    """PATH 目录的廉价失效指纹。目录在箱里不可写，换链的是箱外安装者；mtime/ctime 变了就重做完整指纹。"""
-    sig = []
-    for d in dirs:
-        try:
-            st = os.stat(d)
-            sig.append((d, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns))
-        except OSError:
-            sig.append((d, None))
-    return tuple(sig)
-
-
-def _cached_path_roots(kind, dirs, scan):
-    """同一组 PATH 目录的软链根扫描结果按进程缓存。命中时只 stat 目录；目录变了先比完整目录项指纹，真变了才重扫。"""
-    base = (kind, tuple(dirs))
-    stat = _path_dirs_stat(dirs)
-    hit = _PATH_ROOTS_CACHE.get(base)
-    if hit and hit[0] == stat: return list(hit[2])
-    sig = _path_dirs_sig(dirs)
-    if hit and hit[1] == sig:
-        _PATH_ROOTS_CACHE[base] = (stat, sig, hit[2])
-        return list(hit[2])
-    out = tuple(scan(dirs))
-    if len(_PATH_ROOTS_CACHE) > 32: _PATH_ROOTS_CACHE.clear()
-    _PATH_ROOTS_CACHE[base] = (stat, sig, out)
-    return list(out)
-
-
 def _pkg_roots_scan(dirs):
     out = []
     for d in dirs:
@@ -115,8 +67,10 @@ def _pkg_roots_scan(dirs):
 
 def _pkg_roots(dirs):
     """放回 PATH 里的目录时，里面的程序是软链、落点在 node_modules 下某个包里的（包管理器全局装的命令多是这样）：只放回那个目录软链是断的，
-    包要的 package.json、bin/ 都在包根目录下。把包根目录（_pkg_root）找出来一并放回，只读；不是软链、落点不在 node_modules 里的不管。"""
-    return _cached_path_roots("pkg", dirs, _pkg_roots_scan)
+    包要的 package.json、bin/ 都在包根目录下。把包根目录（_pkg_root）找出来一并放回，只读；不是软链、落点不在 node_modules 里的不管。
+    每次现扫不缓存：缓存失效判据只看 PATH 目录本身，链路后段改指会漏（B 的安装前缀没放回、旧 A 的还在），
+    而每个任务各自进程里缓存几乎不生效，不值得在沙箱路径上留正确性风险。"""
+    return _pkg_roots_scan(dirs)
 
 
 def _tool_runtime_roots_scan(dirs):
@@ -146,7 +100,8 @@ def _tool_runtime_roots_scan(dirs):
 
 
 def _tool_runtime_roots(dirs):
-    return _cached_path_roots("runtime", dirs, _tool_runtime_roots_scan)
+    """每次现扫不缓存，原因同 _pkg_roots。"""
+    return _tool_runtime_roots_scan(dirs)
 
 
 def _under(p, ds): return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)

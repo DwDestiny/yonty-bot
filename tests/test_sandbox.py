@@ -104,9 +104,10 @@ class SandboxTest(unittest.TestCase):
         self.assertIn('NEW', r.stdout, '下一次运行能读上一次的会话（分叉、续接）')
         self.assertFalse((own / 's2.jsonl').exists(), '上一次的会话目录只读')
 
-    def test_path_root_scan_cache_reuses_until_the_path_dir_changes(self):
-        """PATH 软链根扫描在同一组目录没变时重用；目录项变了（软链被替换）重扫，不能拿旧根。"""
-        d = Path(tempfile.mkdtemp(prefix='yb-path-cache-')); self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+    def test_path_root_scan_rescans_every_time_and_follows_repointed_links(self):
+        """PATH 软链根扫描每次现扫：链路改指后（旧 A 换新 B）拿回新 B 的包根，旧 A 的不在——进程内缓存的失效判据只看
+        PATH 目录本身，曾在中间链改指时漏掉新前缀，已按主幕僚决定整段删掉（test_acc_ciperf_replay 的回放场景）。"""
+        d = Path(tempfile.mkdtemp(prefix='yb-path-rescan-')); self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
         def pkg(name):
             root = d / 'node_modules' / name
             (root / 'bin').mkdir(parents=True)
@@ -115,8 +116,6 @@ class SandboxTest(unittest.TestCase):
             return root
         first, second = pkg('pkg-one'), pkg('pkg-two')
         tool = d / 'tool'; tool.symlink_to(first / 'bin' / 'tool')
-        gl = self.t._pkg_roots.__globals__
-        gl['_PATH_ROOTS_CACHE'].clear()
         real_realpath, seen = os.path.realpath, []
         def resolving(path):
             if os.fspath(path).startswith(os.fspath(d) + os.sep): seen.append(os.fspath(path))
@@ -124,11 +123,9 @@ class SandboxTest(unittest.TestCase):
         with mock.patch.object(os.path, 'realpath', resolving):
             self.assertEqual(self.t._pkg_roots([str(d)]), [str(first)])
             self.assertEqual(self.t._pkg_roots([str(d)]), [str(first)])
-            self.assertEqual(len(seen), 1, '目录没变时第二次做了贵的落点解析')
+            self.assertEqual(len(seen), 2, '每次调用都该现扫落点，不吃进程内缓存')
             tool.unlink(); tool.symlink_to(second / 'bin' / 'tool')
-            os.utime(d, ns=(time.time_ns(), time.time_ns()))   # 文件系统时间粒度内的替换也要按“目录变了”核销缓存
-            self.assertEqual(self.t._pkg_roots([str(d)]), [str(second)])
-            self.assertEqual(len(seen), 2, '目录项变了还吃旧缓存')
+            self.assertEqual(self.t._pkg_roots([str(d)]), [str(second)], '链路改指后必须拿回新 B 的根，旧 A 的不能还在')
 
     def test_tool_runtime_chain_binds_only_the_intermediate_link(self):
         """PATH 工具经中间软链（系统 alternatives 的形状）落地：只带回那一环，不把整级中间目录带回沙箱。"""
@@ -138,7 +135,6 @@ class SandboxTest(unittest.TestCase):
         (root / 'bin' / 'tool').write_text('x')
         (alt / 'tool').symlink_to(root / 'bin' / 'tool')
         (d / 'tool').symlink_to(alt / 'tool')
-        self.t._tool_runtime_roots.__globals__['_PATH_ROOTS_CACHE'].clear()
         got = self.t._tool_runtime_roots([str(d)])
         self.assertIn(str(alt / 'tool'), got)
         self.assertNotIn(str(alt), got, '中间目录整级放回会带着几百条无关软链反复扫')
