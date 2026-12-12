@@ -4,7 +4,8 @@
 
 ## 子功能
 
-- `tasks.py hook --do list`：列外部事件来源和监听状态
+- `/webhook`：主人在私聊看外部事件来源和监听状态
+- `tasks.py hook --do list`：智能体列外部事件来源和监听状态
 - `tasks.py hook --do add`：加一个外部事件来源；这是改配置，先给主人发权限请求，允许后服务写配置并当场开始收
 - `tasks.py hook --do remove`：删掉来源，当场办；密钥只收不放
 - `tasks.py watch --do add`：让一条任务盯外部推送，事件验过签名后交给这条任务接着办
@@ -23,12 +24,14 @@ ctl 实例不连真外部服务；能验的是服务入口和配置不 Fake 化�
 
 ```bash
 ./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/webhook-0-doctor.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/webhook' --out _tmp/verify/evidence/webhook-1-list.json
 python3 "$R"/tmp/*/home/bots/demo/tasks.py help hook | head -20
 python3 "$R"/tmp/*/home/bots/demo/tasks.py help watch | head -20
 ```
 
 看到这些才算好的：
 
+- `/webhook` 由服务直接答（`model_calls_added` 是 0），列出监听状态；空实例明说还没有服务管的来源
 - 帮助里写清 hook add 会发改配置的权限请求，watch 是把外部推送给既有任务接着办
 - 验签、端口监听、权限请求和触发投递的完整行为在 tests/test_webhook.py、tests/test_ops_cmds*.py；不要在 ctl 里伪造网络事件冒充真实推送
 
