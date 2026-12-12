@@ -131,8 +131,9 @@ def record_channel_event(source, raw):
     """配置打开时在渠道入口录一份脱敏形状。录制不写日志：失败也不挡住正常收发，免得事件内容有机会进日志。"""
     if not EVENT_RECORDING.get("enabled"): return None
     try:
-        if not _REPLAY: _REPLAY.append(tasks._mod("replay"))
-        return _REPLAY[0].record_event(ROOT, tasks.fsio, source, raw)
+        with lock:   # 入口线程不止一条：一起写同一本 jsonl，也一起过第一次造盐的小窗
+            if not _REPLAY: _REPLAY.append(tasks._mod("replay"))
+            return _REPLAY[0].record_event(ROOT, tasks.fsio, source, raw)
     except Exception:
         return None
 

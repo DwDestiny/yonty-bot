@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -103,6 +104,19 @@ class RecordingTest(unittest.TestCase):
         self.assertNotIn('ou_realish', body)
         self.assertEqual(row['shape']['chat_type'], 'p2p')
         self.assertEqual(row['shape']['message_type'], 'text')
+
+    def test_concurrent_entry_threads_append_whole_json_lines(self):
+        def on(cfg):
+            cfg['event_recording'] = {'enabled': True}
+        inst = Inst(self, cfg_patch=on, lead=False)
+        raw = {'message_id': 'om_realish', 'chat_id': 'oc_realish', 'chat_type': 'p2p', 'sender_id': 'ou_realish',
+               'sender_type': 'user', 'content': '秘密原文' * 2000, 'message_type': 'text', 'create_time': str(int(time.time() * 1000))}
+        threads = [threading.Thread(target=inst.b.record_channel_event, args=('wecom', dict(raw, msgid='wx_' + str(i)))) for i in range(8)]
+        for x in threads: x.start()
+        for x in threads: x.join()
+        lines = (inst.inst / 'state' / 'event-shapes.jsonl').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(8, len(lines))
+        for line in lines: self.assertEqual('wecom', json.loads(line)['source'])
 
     def test_real_entry_helpers_record_their_source_before_dispatch(self):
         def on(cfg):
