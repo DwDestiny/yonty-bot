@@ -67,7 +67,7 @@ class ShapeSanitizer:
     def fake_id(self, value, key=""):
         text = str(value)
         if not text: return text
-        digest = hmac.new(self.salt, (_key_name(key) + "\0" + text).encode("utf-8"), hashlib.sha256).digest()
+        digest = hmac.new(self.salt, text.encode("utf-8"), hashlib.sha256).digest()
         prefix = text.split("_", 1)[0] + "_" if "_" in text and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,8}", text.split("_", 1)[0]) else "id_"
         return prefix + "fake_" + _digest_text(digest)
 
@@ -112,7 +112,8 @@ class ShapeSanitizer:
                     inner = None
                 else:
                     return json.dumps(self.sanitize(inner), ensure_ascii=False, separators=(",", ":"))
-            if is_id_key(key): return self.fake_id(value, key)
+            if is_id_key(key) or re.fullmatch(r"(?:ou|oc|om|on|omt|cli|evt)_[A-Za-z0-9_-]{4,}", value):
+                return self.fake_id(value, key)
             return self.placeholder(value)
         if isinstance(value, bool) or value is None: return value
         if isinstance(value, (int, float)): return 0

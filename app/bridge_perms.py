@@ -323,8 +323,8 @@ def event_loop(stopping, key, handler, ready, tag, off=None):
             if off is not None and UNSUBSCRIBED in line.lower(): unsub.append(line.rstrip())
             try:
                 raw = json.loads(line)
-                br.record_channel_event("feishu-lark-" + tag, raw)
-                handler(raw)
+                if tag in ("card", "menu"): br.feishu_lark_kind_event(raw, tag)
+                else: handler(raw)
             except Exception: br.log.exception("bad %s event: %s", tag, line[:300])
         rc = p.wait()
         th.join(5)   # 读完 stderr 再清零：晚到的“ready”不能把已退出的进程又标成就绪

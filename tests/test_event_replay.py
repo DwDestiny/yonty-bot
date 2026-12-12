@@ -34,7 +34,7 @@ class ShapeTest(unittest.TestCase):
     def test_shape_replaces_values_but_keeps_structure_commands_and_references(self):
         replay = load_app('replay')
         oid = 'ou_0123456789abcdef0123456789abcdef'
-        raw = {'type': 'event', 'app': 'main', 'event_type': 'im.message.receive_v1', 'event': {
+        raw = {'type': 'event', 'app': 'main', 'event_type': 'im.message.receive_v1', 'operator': oid, 'event': {
             'sender': {'sender_id': {'open_id': oid}, 'sender_type': 'user', 'name': '张三'},
             'message': {'message_id': 'om_0123456789abcdef0123456789abcdef', 'chat_id': 'oc_0123456789abcdef0123456789abcdef',
                         'chat_type': 'group', 'message_type': 'text', 'create_time': '1790000000000',
@@ -55,6 +55,7 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(len(one['event']['message']['mentions']), 1)
         fake = one['event']['sender']['sender_id']['open_id']
         self.assertEqual(fake, one['event']['message']['mentions'][0]['id']['open_id'], '前后引用要对得上')
+        self.assertEqual(fake, one['operator'], '同一个 ID 换个字段名也要换成同一个假值')
         self.assertNotRegex(fake, r'^ou_[0-9a-f]{12,}$')
         self.assertEqual(len(one['event']['sender']['name']), len('张三'))
 
@@ -91,6 +92,17 @@ class RecordingTest(unittest.TestCase):
         self.assertNotIn('ou_realish', body)
         self.assertEqual(row['shape']['chat_type'], 'p2p')
         self.assertEqual(row['shape']['message_type'], 'text')
+
+    def test_real_entry_helpers_record_their_source_before_dispatch(self):
+        def on(cfg):
+            cfg['event_recording'] = {'enabled': True}
+        inst = Inst(self, cfg_patch=on, lead=False)
+        inst.b.feishu_lark_message_event({'chat_id': 'oc_x', 'chat_type': 'p2p', 'sender_id': 'ou_x', 'sender_type': 'user', 'content': 'xx'})
+        inst.b.wecom_message_event({'type': 'message', 'msgid': 'wx_x', 'chattype': 'single', 'userid': 'wx_u', 'text': '', 'msgtype': 'text'})
+        inst.b.feishu_gateway_receive({'type': 'event', 'app': 'main', 'event_type': 'unknown.shape', 'event': {'x': 'secret'}})
+        rows = [json.loads(x) for x in (inst.inst / 'state' / 'event-shapes.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(['feishu-lark-message', 'wecom', 'feishu-gateway'], [x['source'] for x in rows])
+        self.assertNotIn('secret', json.dumps(rows, ensure_ascii=False))
 
 
 class ExportTest(unittest.TestCase):
