@@ -732,7 +732,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
             if br.owner_dm_task(t):   # 服务写的摘要（#77）：停在哪、哪些没转出去，不让主人猜要回什么
                 br.owner_dm(br.channels.name_in(t.get("origin")), T('{0}（{1}）这条链在智能体之间转了 {2} 次，服务按上限停下，防止来回转圈。没转出去的：{3}。任务现在{4}。要接着办，直接说要它做什么。', tasks.ref(t), t['title'][:40], hop, T('、').join(held) or T('派活和指令'), tasks.LABEL.get(t['status'], t['status'])))
         return result
-    text = br.relay_followups(t, result, tasks.tr("fmt.relay_for", who, t['requester']['name']), hop, idem, cli)   # 写死全角改走 i18n
+    text = br.relay_followups(t, result, T('{0}（替{1}）', who, t['requester']['name']), hop, idem, cli)   # 写死全角改走 i18n
     if br.TASKS_ON and br.directive1(text)[1]:
         rev = br.relay_ev(t)
         if cli and t["requester"].get("owner"): rev.update(sender_id="", sender_name=T('{0}（命令行投递）', tasks.ref(t)))

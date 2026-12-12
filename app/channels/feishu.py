@@ -646,7 +646,7 @@ class FeishuChannel(Channel):
 
     def talk_card(self, name, until=None, title=""):
         """点了“对话”以后的确认卡片：对话对象、几点前不说话就过期、“回到主控”按钮。"""
-        t = f"{name}" + (self.host.tasks.tr("fmt.paren", title) if title else "")
+        t = f"{name}" + (T('（{0}）', title) if title else "")
         tail = self.host.tasks.tr("menu.talk_until", until=self.host.tasks.present.fmt_time(until, self.host.tasks.LANG, cfg=self.host.tasks.CFG)) if until else ""
         return self._frame(T('对话中'), [self._md(self.host.tasks.tr("menu.talk_card", name=t, until=tail))]
                            + self.btn_rows([self.card_btn(T('回到主控'), {"back": 1}, "primary")]), "green")

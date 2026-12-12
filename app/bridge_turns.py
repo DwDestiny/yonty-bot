@@ -109,7 +109,7 @@ def build_prompt(ev, name, ctx=(), quoted=None):
     parts = [T('[{0}消息]\n发送人：{1}（{2} {3}）\n是{4}本人：{5}\n会话：{6}，chat_id {7}\n消息 ID：{8}；类型：{9}\n', ch.label, name, ch.id_kind, ev.get('sender_id'), br.OWNER_NAME, br.tasks.plabel("yesno", "yes" if br.is_owner(ev) else "no", br.tasks.LANG), chat, ev.get('chat_id'), ev.get('message_id'), ev.get('message_type'))]
     if ev.get("files"):
         parts.append(T('附件已存到本机：') + T('、').join(ev["files"]) + T('（图片可直接用 Read 看）\n'))
-    if ev.get("file_notes"): parts.append(T("fmt.paren", T('；').join(ev["file_notes"])).strip() + "\n")
+    if ev.get("file_notes"): parts.append(T("（{0}）", T('；').join(ev["file_notes"])).strip() + "\n")
     others = [m for m in ev.get("mentions") or [] if (m or {}).get("id") != br.BOT_OPEN_ID]
     if others:
         parts.append(T('这条消息 @ 了：') + T('、').join(f"{m.get('name')}({m.get('id')})" for m in others) + "\n")
@@ -1163,7 +1163,7 @@ def with_retry(ev, key, result, redo, follow=True):
 def empty_ack(text):
     """主控的空泛短回：收到、好的、OK 这类没有信息量的一句。"""
     x = re.sub(r"[\s。\.，,！!？?～~]+", "", (text or "").strip()).lower()
-    return x in {w.lower() for w in tasks.tr("chat.empty_acks").split("|") if w}
+    return bool(x) and x in {re.sub(r"\s+", "", w.lower()) for w in tasks.tr("chat.empty_acks").split("|") if w}   # 词表里的词也压掉空白再比：got it 对得上 Got it.
 
 
 def deliver(ev, key, result, in_thread, sent, redo=None):
