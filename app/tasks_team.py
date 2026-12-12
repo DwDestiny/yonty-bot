@@ -472,7 +472,7 @@ def changes(t):
         if len(p) == 3: out.append((st.get(p[2], "M"), p[2], p[0], p[1]))
     if not b:
         for l in g("status", "--porcelain", "--untracked-files=all").splitlines():
-            if l.startswith("?? "): out.append(("A", l[3:], "新", ""))
+            if l.startswith("?? "): out.append(("A", l[3:], "new", ""))
     return out
 
 

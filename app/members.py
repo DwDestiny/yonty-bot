@@ -3189,7 +3189,7 @@ def recipe_topics(tk):
 
 def topics(tk):
     d = docs_dir(tk)
-    top = sorted(f[:-3] for f in os.listdir(d) if f.endswith(".md") and f[:-3] != "准则") if os.path.isdir(d) else []   # 准则每个会话都带，不当主题列
+    top = sorted(f[:-3] for f in os.listdir(d) if f.endswith(".md") and f[:-3] + ".md" != tk.i18n.DOC_CHARTER) if os.path.isdir(d) else []   # 准则每个会话都带，不当主题列
     return sorted(top + recipe_topics(tk))
 
 

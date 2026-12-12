@@ -156,10 +156,11 @@ def hold_watch(t, now):
 
 
 def ctl_dispose(t, arg, why, who, told):
-    m = re.match(r"^(继续等|重跑|按失败收|没达成|keep-waiting|keep waiting|wait|rerun|fail|not-achieved|not achieved)\s*[:：,，]?\s*(\d+)?\s*(?:分钟|minutes?|mins?)?\s*(.*)$", arg, re.I)
+    m = re.match(r"^(" + tasks.i18n.alt("ctl_act", "wait", "rerun", "fail", "unmet") + r")\s*[:：,，]?\s*(\d+)?\s*(?:" + tasks.i18n.alt("time_unit", "minute") + r")?\s*(.*)$", arg, re.I)
     if not m: return T('写法是 继续等 分钟数｜重跑｜按失败收 理由｜没达成 理由')
-    act, mins, why = m.group(1), int(m.group(2) or 30), m.group(3).strip()
-    act = {"keep-waiting": "继续等", "keep waiting": "继续等", "wait": "继续等", "rerun": "重跑", "fail": "按失败收", "not-achieved": "没达成", "not achieved": "没达成"}.get(act.lower(), act)   # 英文写法归一成中文存盘词
+    act0, mins, why = m.group(1), int(m.group(2) or 30), m.group(3).strip()
+    ident = tasks.i18n.canon("ctl_act", act0)   # 手写中英文只经词表归一；存盘仍是固定中文机器词
+    act = tasks.i18n.label("ctl_act", ident, "zh") if ident else act0
     if act in ("按失败收", "没达成") and not why: return T('{0}要写理由', act)
     if act == "继续等" and not 1 <= mins <= 240: return T('继续等最多 240 分钟')
     t = tasks.load(t["id"])

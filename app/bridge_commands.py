@@ -203,7 +203,7 @@ def task_line(t, who=False):
     chat = tasks.is_chat_task(t)
     st = tasks.tr("chat.active") if chat else tasks.LABEL.get(t["status"], t["status"]) + (f" {br.age_text(t)}" if t["status"] == "running" else "")
     g = tasks.gate_text(t, True)
-    why = "" if chat else T('：') + t['wait_why'] if t["status"] == "approved" and t.get("wait_why") else T('：') + g if g else ""
+    why = "" if chat else T('：') + tasks.disp_wait_why(t['wait_why']) if t["status"] == "approved" and t.get("wait_why") else T('：') + g if g else ""
     bn = "" if chat else f" · {br.BT}{t['branch']}{br.BT}" if t.get("branch") and (t.get("session_started") or t["status"] == "running") else ""   # #106：开工了才有分支
     shown_title = t.get("title") or (tasks.tr("tree.goal.missing") if t.get("untitled") else "")
     return f"{tasks.ref(t)} {st} · {br.short(shown_title, 16 if bn else 28)}" + why + bn + (T('（') + disp_word(t['requester']['name']) + T('）') if who else "")   # 括号按语言；存盘的中文机器词照实例语言显示   # 带分支时标题截短，一行还在 60 字以内
@@ -482,7 +482,7 @@ def diff_text(t, path=""):
     if rows is None: return T('{0} 的工作树和分支都不在了，看不了改动。', n)
     if not rows: return T('{0} 还没有改动（对比开工时的 {1}）。', n, (t.get('base') or '').split('/', 1)[-1] or T('起点'))
     lab = {"A": T('新增'), "M": T('修改'), "D": T('删除'), "R": T('改名')}
-    body = [f"{lab.get(s, s)} {p}" + (T('（') + f"+{a} −{d}" + T('）') if a not in ("-", "新") and d != "" else T('（新文件，没提交）') if a == "新" else "") for s, p, a, d in rows[:40]]
+    body = [f"{lab.get(s, s)} {p}" + (T('（') + f"+{a} −{d}" + T('）') if a not in ("-", "new") and d != "" else T('（新文件，没提交）') if a == "new" else "") for s, p, a, d in rows[:40]]
     more = T('\n…还有 {0} 个文件', len(rows) - 40) if len(rows) > 40 else ""
     return T('{0} 改了 {1} 个文件：\n', n, len(rows)) + "\n".join(body) + more + T('\n看某个文件：{0}/task diff {1} 路径{2}', br.BT, n, br.BT)
 
@@ -492,7 +492,7 @@ def task_detail(t, owner, full=False, private=False):
     private：这句话是不是主人在私聊里问的。终端接手的真命令（完整路径、会话号）只在这时候给；同事和群里只说主人能在私聊里拿到。"""
     n = tasks.ref(t)
     st = tasks.tr("chat.active") if tasks.is_chat_task(t) else tasks.LABEL.get(t["status"], t["status"])
-    if t["status"] == "approved" and t.get("wait_why"): st += tasks.tr("task.wait_why", why=t["wait_why"])
+    if t["status"] == "approved" and t.get("wait_why"): st += tasks.tr("task.wait_why", why=tasks.disp_wait_why(t["wait_why"]))
     lines = ([tasks.tr("chat.not_delivery")] if tasks.is_chat_task(t) else []) + [f"{n} {t['title']}", st + (tasks.tr("task.elapsed", age=br.age_text(t)) if t.get("started") and t["status"] in tasks.ACTIVE else "")]
     if t.get("superseded_by"): lines.append(tasks.tr("tree.superseded.by", ref=tasks.tref(t["superseded_by"])))   # 旧尝试只留一行：被谁顶替
     if t.get("redo_of"): lines.append(tasks.tr("tree.redo.from", ref=tasks.tref(t["redo_of"])))
@@ -1822,7 +1822,7 @@ def why_facts(t, ev):
             if owner: acts += [tasks.tr("why.do_quota", cmd=cmd(f"/quota zcode {n}")), tasks.tr("why.do_quota_status", cmd=cmd("/quota"))]
             else: acts.append(tasks.tr("why.do_ask_owner", owner=br.owner_as(False), cmd=cmd("/quota")))
         else:
-            concl = tasks.tr("why.waiting", ref=n, why=why) if why else tasks.tr("why.queued", ref=n)
+            concl = tasks.tr("why.waiting", ref=n, why=tasks.disp_wait_why(why)) if why else tasks.tr("why.queued", ref=n)
             others = [tasks.ref(x) for x in tasks.all_tasks() if x["status"] == "running" and x["id"] != t["id"] and not tasks.is_chat_task(x) and br.can_steer(x, ev)][:3]
             acts.append(tasks.tr("why.do_cancel", cmds=join_words(cmd(f"/task cancel {x}") for x in others)) if others else tasks.tr("why.do_nothing"))
     elif st == "running":

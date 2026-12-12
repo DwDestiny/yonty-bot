@@ -555,9 +555,9 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
         with br.BOX_LOCK: br.BOXES.pop(tok, None)
         return None
     blocks, quiet = br.box_take(tok)
-    if quiet and text.strip() and text.strip() != "[不回]":   # 跑了 quiet 又顺手写一句（“Nothing new for 某某 here.”）：不发，记一笔
+    if quiet and text.strip() and text.strip() != br.AMB_SILENT:   # 跑了 quiet 又顺手写一句（“Nothing new for 某某 here.”）：不发，记一笔
         tasks.decide(T('不回话那一轮写的字没发'), session=key, text=text.strip()[:300])
-    if quiet: text = "[不回]"
+    if quiet: text = br.AMB_SILENT
     return br.with_blocks(text, blocks)
 
 
@@ -931,9 +931,12 @@ def run_marks(ev, result, steps):
     return result
 
 
+EXEC_TASKCTL, EXEC_HOLD = "taskctl", "holdpause"   # 一轮里的执行器类别是内存里的固定标识，不是给人看的中文词
+
+
 def command_op(r):
     """一条命令记录归哪个执行器。task/drop-plan 都是管任务，stop/resume 都是停工复工。"""
-    return {"task": "管任务", "drop-plan": "管任务", "stop": "停工", "resume": "停工"}.get((r or {}).get("op"), (r or {}).get("op"))
+    return {"task": EXEC_TASKCTL, "drop-plan": EXEC_TASKCTL, "stop": EXEC_HOLD, "resume": EXEC_HOLD}.get((r or {}).get("op"), (r or {}).get("op"))
 
 
 def run_ordered(ev, result, errs=None, notes=None, follow=True):
@@ -945,13 +948,13 @@ def run_ordered(ev, result, errs=None, notes=None, follow=True):
     for line in lines:
         r = team.rec_of(line)
         op = command_op(r)
-        if r is None or op not in ("instruct", "handoff", "dispatch", "schedule", "管任务", "停工") or (not follow and op in ("instruct", "管任务")):
+        if r is None or op not in ("instruct", "handoff", "dispatch", "schedule", EXEC_TASKCTL, EXEC_HOLD) or (not follow and op in ("instruct", EXEC_TASKCTL)):
             out.append(line); continue
         changed = True
         saw_handoff = saw_handoff or op == "handoff"
         try:
             if op == "instruct": piece = br.chat_followups(ev, line, instruct_count)
-            elif op == "停工": piece = br.hold_marks(ev, line)
+            elif op == EXEC_HOLD: piece = br.hold_marks(ev, line)
             elif op == "handoff": piece = br.handover(ev, line, errs)
             elif op == "schedule": piece = br.schedule_directive(ev, line)
             elif op == "dispatch": piece = br.task_directive(ev, line, errs, notes)

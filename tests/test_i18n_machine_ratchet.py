@@ -12,6 +12,7 @@
 import ast
 import json
 import os
+import re
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -268,6 +269,37 @@ def scan_direct_protocol_table_use():
     return hits
 
 
+
+
+def scan_unregistered_equality_words():
+    """机器位置（相等/不等）里的中文常量必须在协议词表登记。
+    词表没收的词不许直接当类别、种类、主体词比较；模板占位和自然语言碎片不在相等比较里扫。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("i18n_ratchet_scan", os.path.join(ROOT, "app", "i18n.py"))
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    registered = set()
+    for table in mod.PROTOCOL_ALIASES.values():
+        for ident, row in table.items():
+            registered.add(ident)
+            registered.update(row.get("zh", [])); registered.update(row.get("en", [])); registered.update(row.get("legacy", []))
+    hits = []
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Compare) or not any(isinstance(o, (ast.Eq, ast.NotEq)) for o in n.ops):
+                continue
+            for x in [n.left] + list(n.comparators):
+                if isinstance(x, ast.Constant) and isinstance(x.value, str) and len(x.value) > 1 and re.search(r"[\u3400-\u9fff]", x.value) and x.value not in registered:
+                    try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                    except Exception: seg = ""
+                    hits.append((rel, n.lineno, x.value, seg))
+    return hits
+
+
 def scan_repo():
     hits = []
     for d in SCAN_DIRS:
@@ -332,6 +364,20 @@ class MachineValueRatchet(unittest.TestCase):
         hits = scan_structural_marker_substrings()
         self.assertEqual([], hits, "中文类型标记还在靠子串认（要改成结构化字段；旧数据只在唯一兼容解析点认）：\n" +
                          "\n".join(f"{r}:{n} {x}：{seg}" for r, n, x, seg in hits))
+
+    def test_machine_word_constants_in_equality_are_registered(self):
+        hits = scan_unregistered_equality_words()
+        self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在相等比较里当机器值：\n" +
+                         "\n".join(f"{r}:{n} {x}：{seg}" for r, n, x, seg in hits))
+
+    def test_schedule_machine_fields_are_registered(self):
+        """定时任务交给 create() 的机器键（仓库、时间表、替换）也登记进 sched_field：键名不能只靠中文散写。"""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("i18n_ratchet_sched", os.path.join(ROOT, "app", "i18n.py"))
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        words = {w for row in mod.PROTOCOL_ALIASES["sched_field"].values() for w in row.get("zh", [])}
+        missing = [x for x in ("仓库", "时间表", "替换") if x not in words]
+        self.assertEqual([], missing, "sched_field 词表缺机器键：" + "、".join(missing))
 
     def test_registry_entries_have_reasons(self):
         with open(REGISTRY, encoding="utf-8") as f:

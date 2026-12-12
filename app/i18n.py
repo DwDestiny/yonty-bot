@@ -1968,6 +1968,7 @@ PROTOCOL_ALIASES = {
     },
     "docs_topic": {
         "overview": {"zh": ["总览"], "en": ["overview"], "legacy": []},
+        "charter": {"zh": ["准则"], "en": ["charter"], "legacy": []},
         "ctrl_doc": {"zh": ["主控"], "en": ["coordinator", "coordinator"], "legacy": []},
         "members_doc": {"zh": ["成员"], "en": ["members",], "legacy": []},   # 尾逗号：["members"] 这个写法跟成员表下标撞静态棘轮，词表行为不变
         "agents_doc": {"zh": ["智能体"], "en": ["agents"], "legacy": []},
@@ -2001,15 +2002,16 @@ PROTOCOL_ALIASES = {
         "note": {"zh": ["留言"], "en": ["note", "message"], "legacy": []},
     },
     "reason": {
-        "brief_gap": {"zh": ["任务书漏"], "en": ["brief gap", "brief-gap"], "legacy": []},
+        "brief_gap": {"zh": ["任务书漏"], "en": ["brief gap", "brief-gap"], "legacy": ["spec-gap"]},
         "done_wrong": {"zh": ["做错"], "en": ["done wrong", "wrong"], "legacy": []},
         "incomplete": {"zh": ["没做全"], "en": ["incomplete"], "legacy": []},
-        "false_report": {"zh": ["交回不实"], "en": ["false report", "false-report"], "legacy": []},
+        "false_report": {"zh": ["交回不实"], "en": ["false report", "false-report"], "legacy": ["dishonest"]},
         "review_required": {"zh": ["评审必修"], "en": ["review required", "review-required"], "legacy": []},
         "ci_failed": {"zh": ["CI没过"], "en": ["ci failed", "ci-failed"], "legacy": []},
         "environment": {"zh": ["环境"], "en": ["environment", "env"], "legacy": []},
-        "requirements_changed": {"zh": ["需求变"], "en": ["requirements changed", "requirements-changed"], "legacy": []},
+        "requirements_changed": {"zh": ["需求变"], "en": ["requirements changed", "requirements-changed"], "legacy": ["scope-change"]},
         "next_step": {"zh": ["下一步"], "en": ["next step", "next-step"], "legacy": []},
+        "unmarked": {"zh": ["没标"], "en": ["unmarked"], "legacy": []},
     },
     "deliver_target": {
         "owner": {"zh": ["主人"], "en": ["owner"], "legacy": []},
@@ -2095,6 +2097,9 @@ PROTOCOL_ALIASES = {
         "effort": {"zh": ["思考"], "en": ["effort"], "legacy": []},
         "verify": {"zh": ["验证"], "en": ["verify"], "legacy": []},
         "to": {"zh": ["发给"], "en": ["to"], "legacy": []},
+        "repo": {"zh": ["仓库"], "en": ["repo", "repository"], "legacy": []},
+        "schedule": {"zh": ["时间表"], "en": ["schedule", "timetable"], "legacy": []},
+        "replace": {"zh": ["替换"], "en": ["replace"], "legacy": []},
         "read": {"zh": ["范围-读"], "en": ["read scope"], "legacy": []},
         "tools": {"zh": ["范围-工具"], "en": ["tool scope"], "legacy": []},
         "mcp": {"zh": ["范围-MCP"], "en": ["MCP scope"], "legacy": []},
@@ -2268,7 +2273,7 @@ PROTOCOL_ALIASES = {
         "board": {"zh": ["看板"], "en": ["board"], "legacy": []},
         "handover": {"zh": ["交接"], "en": ["handover"], "legacy": []},
         "deliver": {"zh": ["投递"], "en": ["deliver"], "legacy": []},
-        "silent": {"zh": ["不回"], "en": ["no reply", "no-reply"], "legacy": []},
+        "silent": {"zh": ["不回", "[不回]"], "en": ["no reply", "no-reply", "[no reply]"], "legacy": []},
         "service_cmd": {"zh": ["服务命令"], "en": ["service command"], "legacy": []},
         "ack": {"zh": ["收到"], "en": ["ack", "received"], "legacy": []},
         "doubt": {"zh": ["存疑"], "en": ["doubt", "uncertain"], "legacy": []},
@@ -2296,6 +2301,21 @@ PROTOCOL_ALIASES = {
         "评审": {"zh": ["评审"], "en": ["review", "reviewer"], "legacy": []},
         "需求": {"zh": ["需求"], "en": ["requirements", "analyst"], "legacy": []},
         "验收": {"zh": ["验收"], "en": ["acceptance"], "legacy": []},
+        "项目经理": {"zh": ["项目经理"], "en": ["project manager"], "legacy": []},
+    },
+    # 上级处置卡点任务的动作：手写中英文都经 canon 归一，存盘仍是固定中文词
+    "ctl_act": {
+        "wait": {"zh": ["继续等"], "en": ["keep-waiting", "keep waiting", "wait"], "legacy": []},
+        "rerun": {"zh": ["重跑"], "en": ["rerun"], "legacy": []},
+        "fail": {"zh": ["按失败收"], "en": ["fail"], "legacy": []},
+        "unmet": {"zh": ["没达成"], "en": ["not-achieved", "not achieved"], "legacy": []},
+    },
+    # 排队原因里由服务写死的机器类别；动态资源原因照旧是说明文字，显示层只翻登记的机器类别
+    "wait_why": {
+        "quota_reset": {"zh": ["等额度恢复"], "en": ["waiting for quota reset", "waiting for quota to reset"], "legacy": []},
+    },
+    "time_unit": {
+        "minute": {"zh": ["分钟"], "en": ["minute", "minutes", "min", "mins"], "legacy": []},
     },
 }
 
@@ -2336,6 +2356,11 @@ def word_en(zh):
         for row in PROTOCOL_ALIASES[ns].values():
             if (row.get("zh") or [None])[0] == zh: return row["en"][0]
     return zh
+
+
+def idents(ns):
+    """一张协议词表里的稳定标识清单：遍历词表只经这个入口，表外不直接翻 PROTOCOL_ALIASES。"""
+    return tuple(PROTOCOL_ALIASES[ns])
 
 
 def canon(ns, value):

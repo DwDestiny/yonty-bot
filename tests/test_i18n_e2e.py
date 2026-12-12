@@ -841,6 +841,20 @@ class KeyScenarioTest(Inst2):
         self.assertEqual(before, after, '失败的合并不能改 projects.json')
         self.assert_no_fw([msg], allow=(str(self.e.base), 'proj', 'shop-admin', self.OWNER_NAME), what='项目合并失败')
 
+    def test_quota_wait_reason_displays_as_machine_label(self):
+        """服务写进 wait_why 的固定类别（等额度恢复）在英文实例按英文显示；中文实例不变。"""
+        t = self.e.task(status='approved', title='Wait for quota', wait_why='等额度恢复')
+        n = len(self.owner_texts())
+        self.say('/tasks')
+        rows = self.owner_texts()[n:]
+        line = next((x for x in rows if 'Wait for quota' in x), '')
+        self.assertTrue(line, '/tasks 没列出排队任务：' + json.dumps(rows, ensure_ascii=False)[:300])
+        if self.LANG == 'en':
+            self.assertIn('waiting for quota reset', line, '英文实例不能把机器类别中文原样摆出：' + line)
+            self.assertNotIn('等额度恢复', line)
+        else:
+            self.assertIn('等额度恢复', line)
+
     def test_tasks_queued_rows_have_the_same_behavior(self):
         t1 = self.e.task(status='approved', title='Write the FAQ page', wait_why='waiting for budget')
         t2 = self.e.task(status='approved', title='Write the install notes', wait_why='waiting for budget')

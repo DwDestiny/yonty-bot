@@ -738,7 +738,7 @@ def board(tk, project=None, limit=1800):
                     rest[n] = [i for i in x["items"] if not any(t.get("plan") == n and t["title"] == i for t in pool if t.get("project") == on)]
         act = [t for t in ts if t["status"] in tk.ACTIVE + ("pending",)]
         for t in act + sorted((t for t in ts if t not in act), key=lambda t: -(t.get("updated") or 0))[:4]:
-            why = t.get("wait_why") if t["status"] == "approved" else tk.gate_text(t)
+            why = tk.disp_wait_why(t.get("wait_why")) if t["status"] == "approved" else tk.gate_text(t)
             out.append(f"· {tk.ref(t)} {tk.LABEL.get(t['status'], t['status'])} {t['title'][:30]}" + (T('（') + why + T('）') if why else ""))
         for n, items in rest.items():
             if items: out.append(T('· 方案“{0}”还没派：{1}', n, T('、').join(items)[:120]))

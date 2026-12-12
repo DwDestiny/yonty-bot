@@ -46,8 +46,21 @@ def tr(key, **kw): return i18n.tr(LANG, key, **kw)
 
 
 CAUSES = causes_from(_load_cfg())
-CAUSE_EN = {"任务书漏": "spec-gap", "做错": "wrong", "没做全": "incomplete", "交回不实": "dishonest", "评审必修": "review-required", "CI没过": "ci-failed", "环境": "environment", "需求变": "scope-change", "下一步": "next-step"}   # 英文实例里智能体照英文写；认回来归一成中文键
-LINE = re.compile(r"^\s*(?:原因|reason)\s*[:：]\s*(" + "|".join(map(re.escape, list(CAUSES) + list(CAUSE_EN.values()))) + r")", re.M | re.I)
+def canon_reason(word):
+    """人或智能体写的返工原因归一成固定中文存盘词：中英别名只走 i18n.canon 一个入口；自定义分类不在词表里就原样。"""
+    ident = i18n.canon("reason", str(word or ""))
+    return i18n.label("reason", ident, "zh") if ident else str(word or "")
+
+
+def _reason_words():
+    words = set(CAUSES)
+    for ident in PROTOCOL_REASON_IDS:
+        words.update(i18n.aliases("reason", ident))
+    return sorted(words, key=lambda w: (-len(w), w))
+
+
+PROTOCOL_REASON_IDS = i18n.idents("reason")
+LINE = re.compile(r"^\s*(?:原因|reason)\s*[:：]\s*(" + "|".join(map(re.escape, _reason_words())) + r")", re.M | re.I)
 DEFAULTS = {"enabled": False, "weekday": 6, "hour": 20, "days": 7, "min_tasks": 5}
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("retro") or {}))
 
@@ -70,11 +83,8 @@ def results(path):
 
 def cause_of(tid, item, labels):
     m = LINE.search(item.get("text") or "")
-    if not m: return labels.get(f"{tid}:{item.get('n')}", "")
-    hit = m.group(1)
-    for zh, en in CAUSE_EN.items():   # 英文写法归一成中文键：复盘统计口径不变
-        if hit.lower() == en.lower(): return zh
-    return hit
+    if not m: return canon_reason(labels.get(f"{tid}:{item.get('n')}", ""))
+    return canon_reason(m.group(1))
 
 def rounds(t, evs, inbox):
     """做完之后又被上级叫回去的每一轮：[[那一轮收到的指令]]。同一次做完前收到的几条指令算一轮。没有指令的重复“完成”不算。"""
@@ -104,7 +114,7 @@ def label_prompt(items, refs):
             + "\n\n".join(T('[{0}] {1}（{2}·{3}）{4}\n任务书：{5}\n指令：{6}', k, refs[t['id']], t.get('role'), t.get('model'), t['title'], (t.get('brief') or '')[:2500], x[:700]) for k, t, x in items))
 
 def parse_labels(text, keys):
-    return {k: c for k, c in re.findall(r"^\s*标\s+(\d+:\d+)\s+(" + "|".join(map(re.escape, CAUSES)) + r")\s*$", text or "", re.M) if k in set(keys)}
+    return {k: canon_reason(c) for k, c in re.findall(r"^\s*标\s+(\d+:\d+)\s+(" + "|".join(map(re.escape, _reason_words())) + r")\s*$", text or "", re.M) if k in set(keys)}
 
 def pick(rows, labels, days, now=None):
     """最近 days 天结束的任务（定时任务不算）。返回 [(t, facts)]。"""

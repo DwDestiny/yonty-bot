@@ -341,6 +341,12 @@ def settings_problem_lines(path=SETTINGS):
     return [tr("hooksettings.line", path=path, problem=problem)]
 def plabel(ns, ident, lang=None): return i18n.label(ns, ident, lang or LANG)
 
+
+def disp_wait_why(why):
+    """排队原因给人看：服务写死的类别经 wait_why 词表按实例语言翻；动态说明文字原样。"""
+    ident = i18n.canon("wait_why", why or "")
+    return plabel("wait_why", ident) if ident else (why or "")
+
 ops.agent_names = lambda agents=agents: tuple(agents.AGENTS)
 ops.translate = tr
 members = _mod("members")   # 成员、线、触发器、token 策略、产品说明（4.0）：函数第一个参数传 _me()
@@ -4173,7 +4179,7 @@ def cli(cmd, argv):
     elif cmd == "res":
         ts = all_tasks()
         run_ = [_T('{0}（估 {1}）', ref(x), res.gb(x.get('mem_admit') or 0)) for x in ts if x["status"] == "running"]
-        q = [ref(x) + _T('（') + (x.get('wait_why') or _T('排队')) + _T('）') for x in ts if x["status"] == "approved"]
+        q = [ref(x) + _T('（') + (disp_wait_why(x.get('wait_why')) or _T('排队')) + _T('）') for x in ts if x["status"] == "approved"]
         try: ql = quota_line()
         except Exception: ql = ""
         print(res.line(res.snapshot(ROOT), run_, q, ql))
