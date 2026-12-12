@@ -1549,6 +1549,27 @@ class TaskTest(unittest.TestCase):
         self.assertIn('notes.md', tree, '交回后改动要在分支提交里，不能只留在工作树')
         self.assertIn('没提交的改动', self.t.events(n)[-1]['text'], '回报里要注明服务替它提交了')
 
+    def test_handback_note_single_wrap_member_and_owner_wording(self):
+        """enfixb-acc F1/F2：服务注只包一层（事件的 note 字段不带'服务注'自封，包的一层由消费方加）；
+        给成员的提示说'你'，给上级/主人的回报说'成员……服务已代为提交（提交 X）'、不对主人说'你'。"""
+        fake = ('open("notes.md", "w").write("做了什么\\n")\n'
+                + self.HB + 'hb("done", "做完了")\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 0.1}))\n')
+        bindir = self.fake_bin(fake)
+        n = self.new_task(verify='test -f notes.md')
+        self.run_with(bindir, n)
+        t = self.t.load(n)
+        self.assertEqual(t['status'], 'done', self.t.events(n))
+        ev = self.t.events(n)[-1]
+        note = ev.get('note') or ''
+        self.assertNotIn('服务注', note, 'note 字段不许自封服务注：消费方（relay/direct_out）会统一包一层，自封就两层')
+        self.assertIn('成员没提交的改动服务已代为提交（提交 ', note, '给上级/主人的注要说成员没提交、服务代交、带提交号')
+        self.assertNotIn('替你', note, '给上级/主人看的注不能用对成员的口吻')
+        self.assertIn('服务已替你提交', ev['text'], '成员看得到的那份（下一轮提示）保持对成员说')
+        import subprocess as sp
+        h = sp.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=t['worktree'], capture_output=True, text=True).stdout.strip()
+        self.assertIn(h, note, '注里的提交号要是分支顶上的那个')
+
     def test_verify_gate_blocks_after_retries(self):
         bindir = self.fake_bin(self.FAKE_FIX)
         n = self.new_task(verify='test -f ok.txt')
