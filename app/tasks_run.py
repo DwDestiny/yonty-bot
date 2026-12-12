@@ -741,7 +741,7 @@ def part_note(t):
 
 def mr_note(t, base):
     if tk.is_chat_task(t): return T('。这一轮是跟人说话（对话），不是交付：不提交、不推送、不建合并请求（服务也会拦），答复写在最后一条回复里')   # 5.0：对话的一轮
-    if tk.agent_of(t).boxed: return T('。你在沙箱里，没有远端凭据：不用推送、不用建合并请求，验证过了服务替你做。没提交的改动不算数')
+    if tk.agent_of(t).boxed: return T('。你在沙箱里，没有远端凭据：提交照旧要，没提交的改动不算数；推送和建合并请求不用你做，验证过了服务替你做')
     if tk.part(t): return T('，不建合并请求（') + (T('由负责人合进这个版本的合并请求') if t.get("extra") else T('评审只出意见') if t.get("role") == "评审" else T('收口任务统一建')) + "）"
     return T('，再建草稿合并请求：在工作树里跑 `{0}`（GitHub、Codeup 都走它，凭据它自己读；不要直接读令牌或调平台接口）', tk.mr_cmd(t, base))
 
@@ -1133,6 +1133,11 @@ def _run(tid):
                 tk.update(tid, status="failed"); tk.event(tid, "failed", (text or final.get("subtype", "")) + note, body=text or final.get("subtype", ""), note=note)
             else:
                 t = tk.load(tid)
+                wt = t.get("worktree", "")
+                if not tk.is_chat_task(t) and not t.get("clone") and os.path.isdir(wt) and tk.git(wt, "status", "--porcelain").stdout.strip():   # 交回时还有没提交的改动：服务代交进任务分支，不然合并就丢（验收会话同做法，en-real 真机撞过）
+                    tk.git(wt, "add", "-A")
+                    tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-q", "-m", T('交回时还没提交的改动（服务代交）'))
+                    note += T('\n\n（服务注：交回时工作树里还有没提交的改动，服务已替你提交进任务分支。下次自己提交：服务代交的提交信息说不清每处改动是为什么。）')
                 readonly = "Edit" in (tk.roles().get(t.get("role") or "", {}).get("deny") or [])
                 if readonly and t.get("verify") and not tk.committed(t):   # 只读角色不改代码，验证命令只会在基线上跑，基线已知挂的测试会让闸门一挂到底
                     text = T('结论：只读角色，服务没跑验证闸门（{0}）\n\n{1}', t['verify'], text)

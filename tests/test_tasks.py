@@ -1529,6 +1529,24 @@ class TaskTest(unittest.TestCase):
         self.assertEqual((Path(t['worktree']) / 'rounds').read_text(), '2')   # 退回一次，同一会话续跑
         self.assertEqual(t['cost'], 0.4)                                       # 会话累计值取最大，不是 0.2+0.4
 
+    def test_uncommitted_work_is_committed_by_service_at_handback(self):
+        """en-real：成员把'不许推送开PR'读过头，写的东西不提交就交回——分支上没有，合并就丢。
+        服务侧兜底：交回时工作树还有没提交的改动，服务替它提交进任务分支（验收会话早就是这么办的），回报里注明。"""
+        fake = ('open("notes.md", "w").write("做了什么\\n")   # 写了不提交\n'
+                + self.HB + 'r = hb("done", "做完了")\n'
+                'err = ((r.stdout or "") + (r.stderr or ""))[-150:]\n'
+                'print(json.dumps({"type": "result", "result": "做完了 HB=" + err, "is_error": False, "total_cost_usd": 0.1}))\n')
+        bindir = self.fake_bin(fake)
+        n = self.new_task(verify='test -f notes.md')
+        self.run_with(bindir, n)
+        t = self.t.load(n)
+        self.assertEqual(t['status'], 'done', self.t.events(n))
+        wt = t['worktree']
+        import subprocess as sp
+        tree = sp.run(['git', 'ls-tree', '-r', 'HEAD', '--name-only'], cwd=wt, capture_output=True, text=True).stdout
+        self.assertIn('notes.md', tree, '交回后改动要在分支提交里，不能只留在工作树')
+        self.assertIn('没提交的改动', self.t.events(n)[-1]['text'], '回报里要注明服务替它提交了')
+
     def test_verify_gate_blocks_after_retries(self):
         bindir = self.fake_bin(self.FAKE_FIX)
         n = self.new_task(verify='test -f ok.txt')
