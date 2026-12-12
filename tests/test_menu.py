@@ -172,6 +172,7 @@ class LayoutTest(MenuBase):
             'tasks': '/tasks', 'task': '/task proj#1',
             'todo': '/todo', 'status': '/status', 'why': '/why proj#1', 'team': '/team', 'members': '/members', 'projects': '/projects',
             'member_rename': '/member rename Max Lin',
+            'member_alias': '/member alias Max 小马',
             'talk': '/talk Max', 'back': '/back', 'bind': '/bind proj', 'unbind': '/unbind', 'listen': '/listen off',
             'schedules': '/schedules', 'schedule': '/schedule pause proj#S1', 'webhook': '/webhook',
             'perms': '/perms', 'perm_decide': '/allow p1', 'model': '/model', 'usage': '/usage', 'quota': '/quota', 'agents': '/agents',
@@ -256,6 +257,19 @@ class MenuEventTest(MenuBase):
         fs = mk(30, 'x')
         for f in fs: f['now'] = '长' * 400
         self.assertIsNone(self.b.members_card(), '拼出来太大（飞书卡片约 30KB 上限）：改发文字')
+
+    def test_members_card_lists_aliases(self):
+        """成员卡片里别名跟着列出来：紧凑行「 · 别名 X」，成员详情（全行）换行细写；渲染函数直接调。"""
+        self.cards_ready()
+        ok, _ = self.M.alias_add(self.me, 'Max', '小N', by='小王')
+        self.assertTrue(ok, _)
+        render = self.b.channels.get('feishu').members_card
+        facts = self.b.members_facts()
+        self.assertEqual(next(f for f in facts if f['name'] == 'Max').get('aliases'), ['小N'])
+        self.assertIn('别名：小N', json.dumps(render(facts), ensure_ascii=False), '成员详情（全行）列出别名')
+        base = dict(facts[0])
+        fs = [dict(base, name=f'N{i}', aliases=['小N'] if i == 0 else []) for i in range(13)]
+        self.assertIn('别名 小N', json.dumps(render(fs), ensure_ascii=False), '紧凑行列出别名')
 
     def test_todo_card_is_the_same_list_as_status(self):
         self.cards_ready()

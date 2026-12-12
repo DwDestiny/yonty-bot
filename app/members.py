@@ -132,6 +132,17 @@ MEMBER_REF = re.compile(r"成员\s+(\S+)$")        # 投递目标里写给成员
 def _norm(s): return unicodedata.normalize("NFKC", s or "").casefold()   # 大小写、全半角归一：比重名用
 
 
+def aliases_of(m):
+    """成员的别名表（主人显式加的，按成员的键存在记录里，改名跟着走；成员退场就失效——认名字只认在岗成员的）。没有是空表。"""
+    return [x for x in (m or {}).get("aliases") or [] if isinstance(x, str) and x.strip()]
+
+
+def _alias_hit(ms, alias, me=None):
+    """别名 alias 是不是已经被别的在岗成员占着（按归一后的写法比），返回占着的那个成员，没占返回 None。me：正在加别名/改名的成员自己的键。"""
+    want = _norm(alias)
+    return next((x for x in ms.values() if x.get("status") == "active" and x["name"] != me and want in (_norm(a) for a in aliases_of(x))), None)
+
+
 def get(tk, key):
     """按键取成员记录（退场的也取得到）；没有返回 None。拿到的是副本，要改用 patch 或 editing。"""
     return load(tk)["members"].get((key or "").strip())
@@ -194,8 +205,10 @@ def resolve(tk, name):
         settle(tk); ms = load(tk)["members"]
         on = [m for m in ms.values() if m.get("status") == "active" and display(m) == name]
     if len(on) == 1: return on[0]["name"]
+    al = [m for m in ms.values() if m.get("status") == "active" and name in aliases_of(m)]   # 主人显式加的别名跟名字一样认；两个撞不了（加的时候拦），认到几个都只会有一个
+    if len(al) == 1 and not on: return al[0]["name"]
     off = [m for m in ms.values() if m.get("status") != "active" and display(m) == name]
-    return off[0]["name"] if not on and len(off) == 1 else None
+    return off[0]["name"] if not on and not al and len(off) == 1 else None
 
 
 def by_name(tk, name): return get(tk, resolve(tk, name))
@@ -589,9 +602,9 @@ def _table_names(tk): return tk.tr("member.names").split()
 
 
 def pick_name(tk):
-    """没给名字的新成员叫什么：内置名字表里按顺序取第一个没被在岗成员占用的（中文实例中文名，英文实例英文名）。都占用了返回空串。"""
+    """没给名字的新成员叫什么：内置名字表里按顺序取第一个没被在岗成员的名字或别名占用的（中文实例中文名，英文实例英文名）。都占用了返回空串。"""
     ms = load(tk)["members"]
-    return next((n for n in _table_names(tk) if not _taken(ms, n)), "")
+    return next((n for n in _table_names(tk) if not _taken(ms, n) and not _alias_hit(ms, n)), "")
 
 
 def create(tk, rec, name, auto=False, key=""):
@@ -599,9 +612,10 @@ def create(tk, rec, name, auto=False, key=""):
     auto：名字是从名字表里取的，锁外取的那个这会儿被占了就在锁里重挑；key：服务自己生成键的时候用它（占着就退回）。返回 (记录, "") 或 (None, 退回的话)。"""
     with _lock(tk):
         d = load(tk); ms = d["members"]
-        if auto and _taken(ms, name): name = next((n for n in _table_names(tk) if not _taken(ms, n)), "")
+        if auto and (_taken(ms, name) or _alias_hit(ms, name)): name = next((n for n in _table_names(tk) if not _taken(ms, n) and not _alias_hit(ms, n)), "")
         if not name: return None, tk.tr("member.names_used_up")
         if (hit := _taken(ms, name)): return None, _taken_msg(tk, hit, name)
+        if (hit := _alias_hit(ms, name)): return None, tk.tr("member.alias_taken_alias", alias=name, who=display(hit))   # 新成员的名字也不能跟别人的别名撞：不然别名认岔
         key = key or _key(ms, name)
         if key in ms: return None, tk.tr("member.key_taken", key=key)
         if rec.get("perms"): rec = dict(rec, perms_at=time.time())   # perms.to 是一条存下来的引用：记下写下的时候，读的时候核成员建得比它早
@@ -637,6 +651,57 @@ def editing(tk):
         save(tk, d)
 
 
+def _project_names(tk):
+    """全部项目名和项目别名（归一前的原样）：成员别名不能跟它们撞。"""
+    out = []
+    for k, e in pload(tk).items():
+        out.append(k); out += entry_aliases(e)
+    return out
+
+
+def alias_add(tk, name, alias, by=""):
+    """主人给在岗成员加别名：别名跟名字一样认（直达、/talk、tasks.py 写成员名的地方）。
+    别名要过名字规则，不能跟在岗成员的名字或键、别的成员的别名、项目名（含项目别名）撞——撞了说清跟谁撞。返回 (成没成, 说明)。"""
+    key = resolve(tk, name)
+    if not key: return False, missing(tk, name)
+    m = get(tk, key)
+    if m.get("status") != "active": return False, tk.tr("member.alias_retired", name=display(m))
+    alias = (alias or "").strip()
+    err = name_problem(tk, alias)
+    if err: return False, err
+    if _norm(alias) == _norm(display(m)): return False, tk.tr("member.alias_is_name", name=display(m))
+    with editing(tk) as (ms, _d):
+        cur = ms.get(key)
+        if not cur or cur.get("status") != "active": return False, tk.tr("member.alias_retired", name=display(m))
+        have = aliases_of(cur)
+        if alias in have: return False, tk.tr("member.alias_already", name=display(cur), alias=alias)
+        if (hit := _taken(ms, alias, me=key)): return False, tk.tr("member.alias_taken_name", alias=alias, who=display(hit))
+        if (hit := _alias_hit(ms, alias, me=key)): return False, tk.tr("member.alias_taken_alias", alias=alias, who=display(hit))
+        proj_hit = next((p for p in _project_names(tk) if _norm(p) == _norm(alias)), None)
+        if proj_hit: return False, tk.tr("member.alias_taken_project", alias=alias, project=proj_hit)
+        cur["aliases"] = have + [alias]
+        cur["updated"] = time.time()
+    tk.decide(T('成员加别名'), member=key, alias=alias, by=by)
+    return True, tk.tr("member.alias_added", name=display(m), alias=alias)
+
+
+def alias_remove(tk, name, alias, by=""):
+    """主人删成员的别名：删完这个名字不再认到它。返回 (成没成, 说明)。"""
+    key = resolve(tk, name)
+    if not key: return False, missing(tk, name)
+    m = get(tk, key)
+    alias = (alias or "").strip()
+    with editing(tk) as (ms, _d):
+        cur = ms.get(key)
+        have = aliases_of(cur)
+        if not cur or alias not in have: return False, tk.tr("member.alias_missing", name=display(m), alias=alias)
+        cur["aliases"] = [x for x in have if x != alias]
+        if not cur["aliases"]: cur.pop("aliases", None)
+        cur["updated"] = time.time()
+    tk.decide(T('成员删别名'), member=key, alias=alias, by=by)
+    return True, tk.tr("member.alias_removed", name=display(m), alias=alias)
+
+
 def rename(tk, old, new, by=""):
     """主人给成员改名：old 是它现在的名字，new 是新名字。只改名字字段，键不动，所以档案、会话、任务、触发器、已批权限都跟着走；唯一性在状态锁里核。
     返回 (成没成, 说明)。"""
@@ -652,6 +717,7 @@ def rename(tk, old, new, by=""):
         d = load(tk); cur = at(d, key)
         if not cur or cur.get("status") != "active": return False, tk.tr("member.rename_retired", name=display(m))
         if (hit := _taken(d["members"], new, me=key)): return False, _taken_msg(tk, hit, new)
+        if (hit := _alias_hit(d["members"], new, me=key)): return False, tk.tr("member.alias_taken_alias", alias=new, who=display(hit))   # 新名字跟别人的别名撞也拦：不然别名就认岔了
         was = display(cur)
         cur[DISPLAY] = new   # 改回原名是不行的（原名字成了键，_taken 那里拦着），所以这里总会写下名字字段
         cur.pop(CLASH, None)   # 主人起了名字，不再是服务临时加的
@@ -2089,7 +2155,8 @@ def show(tk, m):
             (tk.tr("members.bot_line", app=feishu_app_of(tk, m)) + "\n" if feishu_app_of(tk, m) else "") +
             T('线：{0}；下级：{1}；会话：{2}；token：', T('、').join(owned_lines(tk, m)) or T('没有'), _join(tk, (name_of(tk, k) for k in kids)) or T('没有'), m.get('session')) + T('、').join(f"{k}={v}" for k, v in p.items()) + T('\n权限：{0}', perms) + (T('；已获批的项目外：{0}', T('、').join(granted)) if granted else "") + wanted_note(tk, m) + T('\n触发器：{0}', T('、').join(trig) or T('无'))
             + (T('\n云端：{0}', '开' if m['cloud'].get('on') else T('关')) + "".join(f"；{k} {m['cloud'][k]}" for k in ("platform", "version", "repos", "gpu") if k in m["cloud"]) if m.get("cloud")
-               else T('\n云端：开（实例总开关 tasks.agents.devin.cloud.on）；platform {0}', cloud_on(tk, m)) if cloud_on(tk, m) else ""))
+               else T('\n云端：开（实例总开关 tasks.agents.devin.cloud.on）；platform {0}', cloud_on(tk, m)) if cloud_on(tk, m) else "")
+            + (tk.tr("members.aliases_detail", aliases=T('、').join(aliases_of(m))) if aliases_of(m) else ""))
 
 
 def wanted_note(tk, m):
