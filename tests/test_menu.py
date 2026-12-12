@@ -174,7 +174,7 @@ class LayoutTest(MenuBase):
             'member_rename': '/member rename Max Lin',
             'member_alias': '/member alias Max 小马',
             'talk': '/talk Max', 'back': '/back', 'bind': '/bind proj', 'unbind': '/unbind', 'listen': '/listen off',
-            'schedules': '/schedules', 'schedule': '/schedule pause proj#S1', 'webhook': '/webhook',
+            'schedules': '/schedules', 'schedule': '/schedule pause proj#S1', 'webhook': '/webhook', 'webhook_list': '/webhook',
             'perms': '/perms', 'perm_decide': '/allow p1', 'model': '/model', 'usage': '/usage', 'quota': '/quota', 'agents': '/agents',
             'cancel': '/cancel', 'new': '/new', 'stop': '/stop proj', 'resume': '/resume proj',
             'upgrade': '/upgrade', 'updates': '/updates', 'retro': '/retro', 'decide': '/decide', 'persona': '/persona',
@@ -197,6 +197,16 @@ def tasks_example_usage(b, cid):
 
 
 class MenuEventTest(MenuBase):
+
+    def test_webhook_slash_is_listed_in_help_all_for_owner(self):
+        """registry-acc：/webhook 由服务直接答，/help all 里要能看到（主人私聊）；首屏不带。"""
+        ev = self.e.ev('/help')
+        allout = self.b.help_text(ev, True, 'all')
+        self.assertIn('/webhook', allout)
+        first = self.b.help_text(ev, True)
+        self.assertNotIn('/webhook', first, '首屏不带 /webhook')
+        mate = self.b.help_text(self.e.ev('/help', sender=MATE), False, 'all')
+        self.assertNotIn('/webhook', mate, '同事看不到主人私聊命令')
 
     def test_webhook_lists_sources_as_owner_private_service_command(self):
         ev = self.e.ev('/webhook')
