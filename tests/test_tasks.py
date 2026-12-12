@@ -694,7 +694,7 @@ class TaskTest(unittest.TestCase):
         """5.0：主控（主人的话）写 [派活] 不建任务，指路 handoff；主负责人派的活直接排上（不用批、不带主人身份）。"""
         before = len(self.t.all_tasks())
         out = self.b.task_directive(self.ev('x'), self.directive())
-        self.assertIn('主控不派任务', out); self.assertIn('handoff', out); self.assertEqual(len(self.t.all_tasks()), before)
+        self.assertIn('主控不能直接派任务', out); self.assertNotIn('handoff --to', out); self.assertNotIn('tasks.py', out); self.assertEqual(len(self.t.all_tasks()), before)   # 主人看到的是不带主控命令行的主人版
         out = self.b.task_directive(self.lead_ev(), self.directive())
         ref = re.search(r'任务 ([\w.-]+#\d+)', out).group(1)
         self.assertNotIn('[派活]', out)
