@@ -151,7 +151,9 @@ class FixtureReplayTest(unittest.TestCase):
         def ids(cfg):
             cfg['owner_open_id'] = 'ou_owner_fake'
             cfg['bot_open_id'] = 'ou_bot_fake'
-        inst = Inst(self, cfg_patch=ids, lead=False)
+        inst = Inst(self, cfg_patch=ids)   # 缺 chat_type 的群消息让主控真的转交、主负责人真的派活，任务来源这条链也被回放压到
+        inst.respond = lambda prompt, env, cmd: '[转交] proj 做' if 'om_fake_in1' in prompt else '收到'
+        inst.lead_script.append('[派活]\n仓库: %s\n标题: 写一页文档\n角色: 开发\n验证: true\n任务书:\n写一页文档。\n[/派活]' % inst.repo)
         real_lark = inst.b.lark
         def fake_lark(args, stdin=None, timeout=60):
             if '+chats-get' in args or (args[:2] == ['im', 'chats'] and 'get' in args):
@@ -168,6 +170,9 @@ class FixtureReplayTest(unittest.TestCase):
                 self.assertNotEqual(outcome.get('status'), 'error', outcome)
                 self.assertTrue(outcome.get('reason'), outcome)
         inst.drain()
+        if inst.lead_script:
+            inst.wake_lead()
+            inst.drain()
         queued = [x for x in outcomes if x[1].get('status') == 'queued']
         self.assertTrue(queued, outcomes)
         self.assertTrue(any(x[1].get('status') == 'skipped' for x in outcomes), outcomes)
@@ -179,6 +184,7 @@ class FixtureReplayTest(unittest.TestCase):
         self.assertNotIn('worker error', log_text)
         self.assertNotIn('Traceback', log_text)
         self.assertTrue(inst.sent, '收下的事件要有回复或服务直接答的话')
+        self.assertTrue(any(not x.get('chat') for x in inst.t.all_tasks()), '转交链要真的派成一件后台活')
 
 
 if __name__ == '__main__':
