@@ -3,7 +3,7 @@ name: verify-yonty-bot
 description: Yonty Bot（飞书 IM 机器人）的验证 skill：起一个一次性临时实例（假 Claude、假 IM，不连任何真服务），像用户一样在 IM 里发文字或斜杠命令，看 bot 回了什么，留下证据。改 app/ 下任何代码后用它自证主链路；功能地图在 features/ 下。
 ---
 
-> 1.1.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 1.2.0 · 2026-12-12 · 维护：Yonty Bot contributors
 
 # verify-yonty-bot
 
