@@ -685,7 +685,7 @@ def task_cmd(me, op, req):
             bad = br.dispatch_block(ev, d)
             if bad: return {"err": bad}
             txt = br.dispatch_one(ev, d, to_owner=False)   # 回给主控的回执：点名让主人来定，不对主人说“你”。先判类型再 strip：str 子类的 strip 返回的是 str，子类标记会掉
-            return {"err": str(txt).strip().strip("（）()。")} if isinstance(txt, br.FailText) else {"ok": txt.strip()}
+            return {"err": txt.text.strip().strip("（）()。"), "reason": txt.reason} if isinstance(txt, br.FailText) else {"ok": txt.strip()}
     except Exception as x:
         br.log.exception("task_cmd %s failed", op)
         return {"err": T('出错了（{0}）', type(x).__name__)}

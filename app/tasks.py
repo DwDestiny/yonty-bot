@@ -83,6 +83,24 @@ def explicit_budget(t):
     return bool(isinstance(t, dict) and t.get("budget") and (t.get("budget_manual") or (t.get("budget_why") or "").startswith("主控估")))
 
 
+class TurnReceipt:
+    """一轮办事的结果对象：成没成、给人看的话、机器原因码分开带。
+    不是 str 子类：字符串拼接、strip、JSON 序列化不会把类型和字段抹掉；要拼回执必须显式取 text 或 str()。"""
+    fatal = False
+    internal = False
+
+    def __init__(self, text, reason="", ok=False):
+        self.text = str(text)
+        self.reason = str(reason or "")
+        self.ok = bool(ok)
+
+    def __str__(self):
+        return self.text
+
+    def __repr__(self):
+        return f"{type(self).__name__}(ok={self.ok!r}, reason={self.reason!r}, text={self.text[:80]!r})"
+
+
 TASK_STATUSES = ("open", "closed", "pending", "approved", "running", "waiting", "done", "failed", "lost", "cancelled", "rejected", "expired")
 ENDED = tuple(x for x in TASK_STATUSES if x not in ("open", "pending") + ACTIVE)   # 终态：closed、done、failed、lost、cancelled、rejected、expired
 TITLE_SOURCES = ("command", "goal", "plan", "schedule", "trigger", "review", "legacy")

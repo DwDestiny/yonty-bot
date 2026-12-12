@@ -253,10 +253,12 @@ class ControllerNote(str):
     internal = True
 
 
-class OwnerMustSee(str):
-    """实例状态写坏一类的没办成：退回重写救不了（不是主控写错命令），不进重写提示，当场拼进给主人的回复（with_retry 认 fatal）。
-    是 str：照旧当文字拼回执、记决策日志。"""
+class OwnerMustSee(tasks.TurnReceipt):
+    """实例状态写坏一类、主人必须当场看到的失败：退回重写救不了，重试层只能原样带出（with_retry 认 fatal）。"""
     fatal = True
+
+    def __init__(self, text, reason="owner_must_see"):
+        super().__init__(text, reason=reason, ok=False)
 
 
 def sentence(text):
@@ -566,7 +568,7 @@ def handover(ev, result, errs=None):
     else:
         if any(getattr(x, "internal", False) for x in bad): br.log.info("handoff refusal not shown (no retry prompt): %s", " | ".join(str(x) for x in bad)[:300])
         shown = [x for x in bad if not getattr(x, "internal", False)]
-        if shown: result += "\n\n" + "\n".join(T('（') + x + T('。') + T('）') for x in shown)
+        if shown: result += "\n\n" + "\n".join(T('（') + str(x) + T('。') + T('）') for x in shown)
     return result.strip()
 
 

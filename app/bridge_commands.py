@@ -1467,9 +1467,9 @@ def task_directive(ev, result, errs=None, notes=None):
         if bad and errs is not None: errs.append(_to_owner(T('派活没成：') + bad, broken)); continue   # 闸门先查文件：文件坏着时拦下的原因就是它
         if not bad and "made" in ev: ev["made"] += 1
         txt = br.FailText(T('（派活没成：{0}。）', bad)) if bad else br.dispatch_one(e1, d)   # 人自己在消息里写的块：回给写的人（主人自己对主人说“你”，to_owner 不写就按发消息的人定）
-        if errs is not None and isinstance(txt, br.FailText): errs.append(_to_owner(txt.strip("（）()"), broken and broken in txt)); continue
-        if notes is not None and not bad: notes.append(txt)
-        else: out.append(txt)
+        if errs is not None and isinstance(txt, br.FailText): errs.append(_to_owner(txt.text.strip("（）()"), broken and broken in txt.text)); continue
+        if notes is not None and not bad: notes.append(str(txt))
+        else: out.append(str(txt))
     return "\n\n".join(x for x in out if x.strip()).strip()
 
 
@@ -1495,8 +1495,11 @@ def dispatch_block(ev, d):
     return ""
 
 
-class FailText(str):
-    """派活没成的回执文字：是不是失败看类型，不拼翻译后的字面（英文实例里括号、前缀都变）。str 的用法都不受影响。"""
+class FailText(tasks.TurnReceipt):
+    """派活没成的结果：是不是失败看类型和 ok 字段，给人看的话在 text，机器原因码在 reason。"""
+
+    def __init__(self, text, reason="dispatch_failed"):
+        super().__init__(text, reason=reason, ok=False)
 
 
 class OkText(str):
@@ -1590,14 +1593,14 @@ def dispatch_one(ev, d, to_owner=None):
             label = tasks.agents.AGENTS.get(d["agent_req"], tasks.agents.AGENTS.get("claude")).label if d.get("agent_req") in tasks.agents.AGENTS else d["agent_req"]
             why = ag_why or tasks.tr("agents.task_out_of_scope")
             avail = T('、').join(tasks.agents.task_agent_availability(tasks._me(), repo)) or tasks.tr("agents.none_available")
-            return br.FailText((head + "\n\n" + tasks.tr("bridge.explicit_reject", label=label, why=why, avail=avail)).strip())   # 失败回执要带类型标记：下游按 FailText 判成败，不拼翻译后的字面
+            return br.FailText((head + "\n\n" + tasks.tr("bridge.explicit_reject", label=label, why=why, avail=avail)).strip(), reason="explicit_agent_rejected")   # 失败回执要带类型标记：下游按 FailText 判成败，不拼翻译后的字面
         pref_note = None
         if pref and not ag and ag_why:   # 偏好的那家接不了这件活：换不换家只问 may_switch_agent（点名的任务在这里拒；带范围的成员 P1b MR5 起照样许换）
             if no := tasks.may_switch_agent(dict(pm, agent=d["agent"], member=mf.get("member")), why=ag_why): return dispatch_failed(head, no)
             d = dict(d, agent_req="")   # 档案里点过的那家这次也只是偏好：建任务时 agent_req 明写成空，create 不再按成员档案把它绑回点名
             pm.update(agent_first=d["agent"], agent_why=ag_why); pref_note = (tasks.agents.AGENTS[d["agent"]].label, ag_why.rstrip("\u3002"))   # 建任务时 agent_req 明写成空（档案里点过的这次也只是偏好）；建完任务在回执里写明换了谁、为什么
         with team.LK if d["plan"] and ev.get("proj") else contextlib.nullcontext():   # 跟撤方案用同一把锁：撤完的不会再派出去
-            if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return br.FailText((head + T('\n\n（派活没成：方案“{0}”已撤。）', d['plan'])).strip())   # 同上：失败要 FailText
+            if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return br.FailText((head + T('\n\n（派活没成：方案“{0}”已撤。）', d['plan'])).strip(), reason="plan_dropped")   # 同上：失败要 FailText
             tree_kw = {}
             if d.get("need"):
                 need_root, need_why = tasks.need_root_ref(d.get("need"), repo)

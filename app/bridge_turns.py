@@ -1119,13 +1119,13 @@ def with_retry(ev, key, result, redo, follow=True):
         if fatal:   # 实例状态写坏一类：主控改写救不了，不退回重写（退回了，主控改口只说一句话，上一轮的原因就跟着丢了）；原因当场拼进给主人的回复
             result = ((result or "").strip() + "\n\n" + "\n".join(f"（{x}。）" for x in fatal)).strip()
             break
-        tasks.decide(T('回执退回'), session=key, why=T('；').join(errs)[:300])
+        tasks.decide(T('回执退回'), session=key, why=T('；').join(str(x) for x in errs)[:300])
         shown_errs = [x for x in errs if x not in pend and x not in claim and x not in push and not getattr(x, "internal", False)]   # 内部回执绝不拼进主人的回复：待归属的两次还不定由服务按新根办；写给主控的拒收、用法、候选（--need、--title）只进重写提示，主人只收主控最后说的话
         if claim: shown_errs.append(tasks.tr("tree.claim.owner_note"))   # 改了两次还说已经交了：回复照发，末尾照实告诉主人没交成
         done = notes + [T('转交 {0}', p) for p in sorted(ev["handed"])] + list(ev["ctl_done"].values())
         again = None
         if i < 2:
-            try: again = redo(T('[服务回执] 你上一条回复没发出去。\n没成的：\n') + "\n".join("- " + x for x in errs)
+            try: again = redo(T('[服务回执] 你上一条回复没发出去。\n没成的：\n') + "\n".join("- " + str(x) for x in errs)
                               + (T('\n已经办成的（不要再写）：\n') + "\n".join("- " + x for x in done) if done else "")
                               + T('\n没列在没成里的命令已经按写下的顺序执行过，不要再交；没成的改好后用命令重新交，再重写整条回复。没法办就照实说没办成。'))
             except Exception: br.log.exception("receipt redo failed")
