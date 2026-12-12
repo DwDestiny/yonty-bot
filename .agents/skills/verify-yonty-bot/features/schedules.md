@@ -1,11 +1,12 @@
 # 定时任务
 
-> 1.2.0 · 2026-12-12 · 维护：Yonty Bot contributors
+> 1.2.1 · 2026-12-12 · 维护：Yonty Bot contributors
 
 ## 子功能
 
 - 主控回复里的 [定时] 块建定时任务：名字、仓库、时间表（每 30 分钟 / cron / 一次 / 自定）、范围、发给、任务书
-- `/schedules` 看全部；`/schedule` 加 pause、resume、stop、approve 开关或批准
+- `/schedules` 看全部；`/schedule 短名#SN` 加 pause、resume、stop、approve 开关或批准
+- `tasks.py schedule`：主控建定时任务；同一个项目里同名不另建，要改用 `--replace 短名#SN` 整份重交
 - `tasks.py sched --do list`：智能体列定时任务
 - `tasks.py sched --do pause`：暂停
 - `tasks.py sched --do resume`：恢复

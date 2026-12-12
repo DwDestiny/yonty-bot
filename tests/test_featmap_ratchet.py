@@ -1,10 +1,11 @@
-"""功能地图对账棘轮：命令面从代码登记表现算，features/ 里缺一条就红。
+"""功能地图对账棘轮：命令面从代码登记表现算，features/ 里缺一条或写一条死命令都红。
 
 Input:  app/ops.py 的 OPS（tasks.py 子命令和 --do 动词唯一来源）、app/bridge_commands.py 的 HELP_COMMANDS/help.usage.* 和
         service_command/task_command/v2_command 实现、app/present.py 的批准命令拼法、.agents/skills/verify-yonty-bot/features/
 Output: unittest 结果
 Pos:    静态棘轮。功能地图条目只看各文件“## 子功能”一节：命令写在代码块、_ctl_ 操作里都不算数；
-        确属智能体内部协议、不由主人功能地图单独验的命令登记在 OPS_EXEMPT 并写清为什么，条数只许减。
+        反引号里的 tasks.py/斜杠命令（可带操作数）也反向对代码登记表，错死条目报文件行号；
+        确属智能体内部协议、不由主人功能地图单独验的 --do 命令登记在 OPS_EXEMPT 并写清为什么，条数只许减。
 """
 import ast
 import importlib.util
@@ -30,6 +31,19 @@ def ops_inventory():
     for name, spec in ops.OPS.items():
         for verb in ops.choices(spec['args'].get('do', {})):
             rows.append((name, str(verb), f'tasks.py {name} --do {verb}'))
+    return rows
+
+
+def ops_command_inventory():
+    """tasks.py 命令面：有 --do 的按动词一行；没有 --do 的按子命令名一行。OPS 仍是唯一来源。"""
+    ops = load_module('featmap_ops', ROOT / 'app' / 'ops.py')
+    rows = []
+    for name, spec in ops.OPS.items():
+        verbs = ops.choices(spec['args'].get('do', {}))
+        if verbs:
+            for verb in verbs: rows.append((name, str(verb), f'tasks.py {name} --do {verb}'))
+        else:
+            rows.append((name, None, f'tasks.py {name}'))
     return rows
 
 
@@ -142,6 +156,12 @@ OPS_FEATURE_FILES = {
     'grant': 'grants.md',
 }
 
+
+# 没有 --do 的子命令按命令名对账。它们不是主人手敲的入口，但都是智能体请服务办事的命令面；
+# 集中进 agent-ops.md，schedule 同时属于定时功能。新增命令默认归 agent-ops.md，确实不该进地图才单独登记理由。
+PLAIN_OPS_FEATURE_FILES = {'schedule': 'schedules.md'}
+PLAIN_OPS_DEFAULT_FILE = 'agent-ops.md'
+
 SLASH_FEATURE_FILES = {
     '/projects': 'projects.md',
     '/talk': 'talk.md', '/back': 'talk.md',
@@ -157,10 +177,64 @@ EXTRA_REQUIRED = {
 }
 
 
+def subject_section_lines(path):
+    """功能文件的“## 子功能”一节，带 1 起始行号；反向对账报错要指到这一行。"""
+    lines = (path.read_text(encoding='utf-8') if path.exists() else '').splitlines()
+    inside = False
+    for lineno, line in enumerate(lines, 1):
+        if re.match(r'^##\s', line):
+            if line.strip() == '## 子功能':
+                inside = True
+                continue
+            if inside: break
+        elif inside:
+            yield lineno, line
+
+
 def subject_section(path):
-    text = path.read_text(encoding='utf-8') if path.exists() else ''
-    m = re.search(r'^## 子功能\s*\n(?P<body>.*?)(?=^##\s|\Z)', text, re.M | re.S)
-    return m.group('body') if m else ''
+    return '\n'.join(line for _lineno, line in subject_section_lines(path)) + '\n'
+
+
+def has_marker(section, marker):
+    """反引号标记可以带操作数：`/schedule 短名#SN` 算 `/schedule`，但不许把 `/schedules` 错算成 `/schedule`。"""
+    return re.search('`' + re.escape(marker) + r'(?:\s[^`]*)?`', section) is not None
+
+
+def command_mentions(feature_root=FEATURES):
+    """地图“子功能”里反引号写出的命令。带操作数的写法只取命令本体对账；别的东西（参数、路径）不看。"""
+    root = Path(feature_root)
+    for path in sorted(root.glob('*.md')):
+        try: rel = path.relative_to(ROOT).as_posix()
+        except ValueError: rel = path.relative_to(root).as_posix()
+        for lineno, line in subject_section_lines(path):
+            for span in re.findall(r'`([^`\n]+)`', line):
+                text = span.strip()
+                m = re.match(r'^tasks\.py\s+([A-Za-z0-9_-]+)(?:\s+--do\s+([^\s]+))?(?:\s+.*)?$', text)
+                if m:
+                    yield {'kind': 'op', 'op': m.group(1), 'verb': m.group(2), 'text': text, 'file': rel, 'line': lineno}
+                    continue
+                m = re.match(r'^(/[A-Za-z][A-Za-z0-9_-]*)(?:\s+.+)?$', text)
+                if m:
+                    yield {'kind': 'slash', 'slash': m.group(1), 'text': text, 'file': rel, 'line': lineno}
+
+
+def reverse_mismatches(feature_root=FEATURES, ops_entries=None, slash_tokens=None):
+    """反向对账：地图写了、代码登记表没有的命令。返回带文件和行号的错误文字。"""
+    entries = list(ops_command_inventory() if ops_entries is None else ops_entries)
+    commands = {op for op, _verb, _label in entries}
+    verbs = {(op, verb) for op, verb, _label in entries if verb is not None}
+    slashes = set(slash_inventory() if slash_tokens is None else slash_tokens)
+    bad = []
+    for x in command_mentions(feature_root):
+        where = f"{x['file']}:{x['line']}"
+        if x['kind'] == 'slash':
+            if x['slash'] not in slashes:
+                bad.append(f"{where}：地图写了 `{x['text']}`，代码命令登记表没有 {x['slash']}")
+        elif x['op'] not in commands:
+            bad.append(f"{where}：地图写了 `{x['text']}`，OPS 没有 tasks.py {x['op']} 这个子命令")
+        elif x['verb'] is not None and (x['op'], x['verb']) not in verbs:
+            bad.append(f"{where}：地图写了 `{x['text']}`，OPS 没有 tasks.py {x['op']} --do {x['verb']}")
+    return bad
 
 
 def coverage_rows():
@@ -169,6 +243,11 @@ def coverage_rows():
         if op in OPS_EXEMPT: continue
         target = OPS_FEATURE_FILES.get(op)
         rows.append((f'op:{op}:{verb}', label, target, f'`{label}`'))
+    ops = load_module('featmap_ops', ROOT / 'app' / 'ops.py')
+    for op in sorted(name for name, spec in ops.OPS.items() if 'do' not in spec['args']):
+        label = f'tasks.py {op}'
+        target = PLAIN_OPS_FEATURE_FILES.get(op, PLAIN_OPS_DEFAULT_FILE)
+        rows.append((f'plain:{op}', label, target, f'`{label}`'))
     for cmd in slash_inventory():
         target = SLASH_FEATURE_FILES.get(cmd, 'slash-commands.md')
         rows.append((f'slash:{cmd}', cmd, target, f'`{cmd}`'))
@@ -187,7 +266,7 @@ class FeatureMapRatchet(unittest.TestCase):
                 continue
             path = FEATURES / target
             if target not in sections: sections[target] = subject_section(path)
-            if marker not in sections[target]:
+            if not has_marker(sections[target], label):
                 missing.append(f'{label}：写进 .agents/skills/verify-yonty-bot/features/{target} 的“## 子功能”，条目里带 {marker}')
         self.assertEqual([], missing, '功能地图缺这些条目：\n' + '\n'.join(missing))
 
@@ -205,6 +284,17 @@ class FeatureMapRatchet(unittest.TestCase):
             (root / 'projects.md').write_text((FEATURES / 'projects.md').read_text(encoding='utf-8'), encoding='utf-8')
             bad = reverse_mismatches(root, entries)
         self.assertTrue(any('projects.md:' in x and '--do split' in x for x in bad), '要点出 projects.md 里的 split 死条目：' + repr(bad))
+
+
+    def test_reverse_check_catches_removed_slash_with_file_and_line(self):
+        """模拟代码登记表删掉 /stop：地图还活着的这一条也要被点出文件和行号。"""
+        import tempfile
+        slashes = [x for x in slash_inventory() if x != '/stop']
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'slash-commands.md').write_text((FEATURES / 'slash-commands.md').read_text(encoding='utf-8'), encoding='utf-8')
+            bad = reverse_mismatches(root, slash_tokens=slashes)
+        self.assertTrue(any('slash-commands.md:' in x and '/stop' in x for x in bad), '要点出 slash-commands.md 里的 /stop 死条目：' + repr(bad))
 
     def test_schedule_marker_keeps_operand(self):
         """/schedule 的地图条目要保留操作数写法；覆盖规则认带操作数的反引号标记。"""
@@ -246,8 +336,8 @@ class FeatureMapRatchet(unittest.TestCase):
 
     def test_feature_file_mappings_have_live_commands(self):
         """目标文件登记也要对账：命令删掉后留下死登记，下一个人会以为这里还管着命令面。"""
-        ops_live = {op for op, _verb, _label in ops_inventory()}
-        stale_ops = sorted(set(OPS_FEATURE_FILES) - ops_live)
+        ops_live = {op for op, _verb, _label in ops_command_inventory()}
+        stale_ops = sorted((set(OPS_FEATURE_FILES) | set(PLAIN_OPS_FEATURE_FILES)) - ops_live)
         stale_slash = sorted(set(SLASH_FEATURE_FILES) - set(slash_inventory()))
         self.assertEqual([], stale_ops, 'OPS_FEATURE_FILES 里有已不存在命令的死登记：' + ', '.join(stale_ops))
         self.assertEqual([], stale_slash, 'SLASH_FEATURE_FILES 里有已不存在命令的死登记：' + ', '.join(stale_slash))

@@ -1,0 +1,39 @@
+# 智能体办事命令
+
+> 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+
+## 子功能
+
+- 诊断和接手：`tasks.py diag` 看额度、在跑任务、单个任务和最近报错；`tasks.py attach` 让主人进任务工作树接手
+- 说明、历史和树：`tasks.py docs` 按主题读产品说明；`tasks.py history` 查自己名下的任务历史；`tasks.py tree` 看需求树
+- 方案和派活：`tasks.py plan` 登记或更新方案；`tasks.py drop-plan` 撤方案；`tasks.py dispatch` 派后台任务；`tasks.py batch` 一次交一批命令；`tasks.py board` 更新项目看板；`tasks.py instruct` 给运行中的任务补指令
+- 转交和投递：`tasks.py handoff` 把主人这条消息原样交给成员；`tasks.py send` 把一条消息投给聊天、主人或任务收件箱
+- 一轮的收尾：`tasks.py ask` 提问后等答；`tasks.py handback` 交回这一轮结局；`tasks.py progress` 在重大节点报进展；`tasks.py quiet` 明确这一轮不回话
+- 跨会话连续：`tasks.py handover` 写下一段会话要看的交接；`tasks.py persona` 写主人定的常驻提示词
+- 停工、复工和清理：`tasks.py stop` 停工；`tasks.py resume` 复工；`tasks.py cleanup` 清理已合并任务的工作树和分支
+
+## 怎么到这里（用户的角度）
+
+- 主人不直接记这些命令：主人在私聊里派活、叫停、让主控诊断或读文档；主控、成员和任务里的智能体照产品说明跑对应 `tasks.py` 命令，服务当场办或写进收件格
+- 这些命令是智能体请服务办事的命令面，不是斜杠命令；它们背后主人看得见的结果分别落在派活回报、定时、成员、权限、停工复工等功能里
+
+## 用 ctl 怎么操作
+
+先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`。在仓库根目录逐字照抄：
+
+```bash
+./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/agent-ops-0-doctor.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/help' --out _tmp/verify/evidence/agent-ops-1-help.json
+```
+
+看到这些才算好的：
+
+- 实例 doctor 全 ok，`/help` 由服务直接答；这说明命令面所在的服务入口起来了
+- ctl 的假模型不真执行 Bash，不能用 ctl 假装逐条跑这些命令；身份、沙箱发件箱、交回、派活、诊断、清理这些协议行为由 `tests/test_ops_cmds.py`、`tests/test_handback.py`、`tests/test_tasks.py` 等行为测试核
+- 这份地图的作用是挡住命令面漂移：新增、改名或删除这些子命令时，对账棘轮要这里同步，不让文档和代码各说各话
+
+## 容易看错的地方
+
+- 这些命令大多只能由被服务认出来的主控、成员或任务身份执行；直接在终端里跑不一定代表真实链路。
+- `tasks.py batch` 只是成批提交，不是另造一套命令；批里单条仍按自己的身份和参数校验。
+- `tasks.py quiet` 只用于投递、回报这类没人在等话的轮次；人发来的消息不能用它当不回答的借口。
