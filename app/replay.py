@@ -191,7 +191,7 @@ def shape_signature(value, key=""):
             try: inner = json.loads(value)
             except ValueError: inner = None
             else: return ["json", shape_signature(inner)]
-        return ["str"]
+        return ["str-empty"] if value == "" else ["str"]
     if isinstance(value, bool): return ["bool"]
     if value is None: return ["none"]
     if isinstance(value, int): return ["int"]

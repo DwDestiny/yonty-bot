@@ -184,6 +184,17 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
             self.assertEqual(1, len(out.read_text(encoding='utf-8').splitlines()), '正文和假 ID 的具体占位不该当成新形状')
 
+    def test_export_keeps_missing_string_and_present_string_as_different_shapes(self):
+        rows = [
+            {'schema': 1, 'source': 'feishu-lark-message', 'shape': {'message_id': '', 'message_type': 'text'}},
+            {'schema': 1, 'source': 'feishu-lark-message', 'shape': {'message_id': 'om_fake_a', 'message_type': 'text'}},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'out.jsonl'
+            r = self.run_export(rows, out)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertEqual(2, len(out.read_text(encoding='utf-8').splitlines()), '空串缺字段和有 ID 不是同一个行为形状')
+
     def test_export_rejects_realistic_secret_shapes_without_writing(self):
         rows = [{'schema': 1, 'source': 'feishu-lark-message', 'shape': {'message_id': 'ou_' + '0123456789abcdef', 'x': 'a@example.com'}}]
         with tempfile.TemporaryDirectory() as td:
