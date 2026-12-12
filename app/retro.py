@@ -89,10 +89,16 @@ def results(path):
     with open(sp, encoding="utf-8") as f: s = json.load(f)
     return [(a or 0, b or 0) for a, b in (s.get("results") or [])]
 
+CUSTOM_LINE = re.compile(r"^\s*(?:原因|reason)\s*[:：]\s*([^\n]{1,60}?)[\s。．.]*$", re.M | re.I)   # 成员自己写的自定义原因：词表里没有的也算一类（验收 tclose），不吞成"没标"
+
 def cause_of(tid, item, labels):
-    m = LINE.search(item.get("text") or "")
-    if not m: return canon_reason(labels.get(f"{tid}:{item.get('n')}", ""))
-    return canon_reason(m.group(1))
+    text = item.get("text") or ""
+    m = LINE.search(text)
+    if m: return canon_reason(m.group(1))   # 词表里的原因：文字里的比模型标注硬
+    lab = canon_reason(labels.get(f"{tid}:{item.get('n')}", ""))
+    if lab: return lab   # 写了但没认出来的行，先用模型标注（test_unknown_cause_falls_back_to_label）
+    c = CUSTOM_LINE.search(text)
+    return canon_reason((c.group(1) or "").strip()) if c else ""   # 自定义原因记成它自己一类，不算"还没标原因"
 
 def rounds(t, evs, inbox):
     """做完之后又被上级叫回去的每一轮：[[那一轮收到的指令]]。同一次做完前收到的几条指令算一轮。没有指令的重复“完成”不算。"""
