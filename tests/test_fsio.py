@@ -383,7 +383,6 @@ def _swap_root_holder_once(holder, outside, go, done):
     """竞争探针：另一个进程等核对完成后，把 holder 真目录挪走并换成指向 outside 的软链。"""
     go.wait(5)
     try:
-        os.rename(str(holder) + '-real-fixture', str(holder)) if os.path.exists(str(holder) + '-real-fixture') else None
         os.rename(holder, str(holder) + '-real')
         os.symlink(outside, holder)
     finally:
