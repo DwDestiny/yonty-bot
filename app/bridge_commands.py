@@ -1068,7 +1068,7 @@ def service_command(ev):
         if not arg: return br.status_text(ev)
         try: return tasks.diag_text("" if arg == "log" else arg)
         except LookupError as e: return str(e)
-    if slash_exact(text, "webhook"):
+    if slash_exact(text, "webhook_list"):
         if not owner: return br.owner_refusal("/webhook", "view")
         if not private: return tasks.tr("owner.group_private", cmd="/webhook")
         return br.hook_command("list", {}, by=br.OWNER_NAME)[1]
