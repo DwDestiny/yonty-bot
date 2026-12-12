@@ -643,6 +643,24 @@ class TaskTest(unittest.TestCase):
     def directive(self, title='加个功能', repo=None):
         return f"我准备这么干。\n\n[派活]\n仓库: {repo or self.repo}\n标题: {title}\n任务书:\n目标：加个功能\n验收：测试通过"
 
+    def test_handoff_title_validation_long_and_copy_messages_zh_en(self):
+        """⑤：标题长度和照抄原话的硬拦回执教怎么写；规则本身语言无关，回执中英各守住。"""
+        tasks = self.t
+        old = tasks.LANG
+        try:
+            for lang, long_part, copy_part in (
+                    ('zh', '标题太长', '标题别照抄整句原话'),
+                    ('en', 'title is too long', 'do not copy the whole original message')):
+                tasks.LANG = lang
+                self.assertEqual('tree.title.long', tasks.check_title('做' * 41))
+                self.assertIn(long_part, tasks.title_error('tree.title.long'))
+                words = 'Please rewrite the whole onboarding flow carefully'
+                self.assertEqual('tree.title.copy', tasks.check_title(words, words))
+                self.assertIn(copy_part, tasks.title_error('tree.title.copy'))
+        finally:
+            tasks.LANG = old
+
+
     def test_parse_directive(self):
         head, d = legacy_marks.parse_directive(self.b, self.directive())
         self.assertEqual(head, '我准备这么干。')
