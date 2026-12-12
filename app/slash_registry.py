@@ -78,8 +78,13 @@ def slash_rows(approval_cmd=None, listen=None):
 
 
 def matches(text, cid, approval_cmd=None, listen=None):
-    """这条消息是不是登记命令 cid（只认命令本身或后面用空白接参数，/members 不算 /member）。"""
-    row = COMMAND_REGISTRY[cid]
+    """这条消息是不是登记命令 cid（只认命令本身或后面用空白接参数，/members 不算 /member）。
+    cid 没登记过时记日志、当没匹配：不许因为一个写错的 id 把整条消息炸掉（静态棘轮管登记核对，这里是运行时兜底）。"""
+    row = COMMAND_REGISTRY.get(cid)
+    if row is None:
+        import logging
+        logging.getLogger("slash_registry").warning("slash command id %r is not registered; treating as no match", cid)
+        return False
     tok = token(row, approval_cmd, listen)
     return bool(tok) and (text == tok or text.startswith(tok + " ") or text.startswith(tok + "\t"))
 
