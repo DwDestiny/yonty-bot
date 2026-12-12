@@ -232,7 +232,7 @@ def freshen_times(value, key=""):
     """回放时把时间字段换成现在：静态 fixtures 不会因为变旧而被陈旧消息闸门外提前丢掉，形状和类型不变。"""
     if isinstance(value, dict): return {k: freshen_times(v, k) for k, v in value.items()}
     if isinstance(value, list): return [freshen_times(v, key) for v in value]
-    if is_time_key(key) and isinstance(value, (str, int, float)):
+    if is_time_key(key) and isinstance(value, (str, int, float)) and not isinstance(value, bool):
         now = int(time.time() * 1000)
         if isinstance(value, int) and not isinstance(value, bool): return now
         if isinstance(value, float): return float(now)
