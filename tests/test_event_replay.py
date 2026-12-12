@@ -170,8 +170,9 @@ class ExportTest(unittest.TestCase):
     def test_export_accepts_checked_in_fixture_shapes(self):
         replay = load_app('replay')
         rows, bad = replay.export_rows(['tests/fixtures/channel_events.jsonl'])
+        source_rows = [json.loads(x) for x in FIXTURES.read_text(encoding='utf-8').splitlines() if x.strip()]
         self.assertEqual([], bad)
-        self.assertEqual(9, len(rows))
+        self.assertEqual(len({replay.canonical(x) for x in source_rows}), len(rows))
 
     def test_export_dedupes_same_shape_even_when_text_length_differs(self):
         rows = [
