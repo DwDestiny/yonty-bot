@@ -173,6 +173,13 @@ class ExportTest(unittest.TestCase):
             self.assertFalse(out.exists())
 
 
+def fixture_message_id(row):
+    shape = row.get('shape') or {}
+    if row.get('source') == 'wecom': return shape.get('msgid') or ''
+    if row.get('source') == 'feishu-gateway': return ((shape.get('event') or {}).get('message') or {}).get('message_id') or ''
+    return shape.get('message_id') or ''
+
+
 class FixtureReplayTest(unittest.TestCase):
     def test_every_fixture_enters_real_service_entry_without_error_or_silent_loss(self):
         self.assertTrue(FIXTURES.is_file(), '先手写一批 channel_events.jsonl fixtures 打底')
@@ -195,7 +202,7 @@ class FixtureReplayTest(unittest.TestCase):
         for row in rows:
             with self.subTest(name=row.get('name'), source=row.get('source')):
                 outcome = replay.replay_row(inst.b, row)
-                outcomes.append((row.get('name'), outcome))
+                outcomes.append((row.get('name'), outcome, fixture_message_id(row)))
                 self.assertIsInstance(outcome, dict)
                 self.assertNotEqual(outcome.get('status'), 'error', outcome)
                 self.assertTrue(outcome.get('reason'), outcome)
@@ -203,12 +210,21 @@ class FixtureReplayTest(unittest.TestCase):
         if inst.lead_script:
             inst.wake_lead()
             inst.drain()
+        def acknowledged(mid):
+            for typ, ref, text in inst.sent:
+                if typ == 'reply' and ref == mid: return True
+                if typ == 'lark' and mid and mid in ref and 'reactions' in ref: return True
+                if typ == 'wecom' and mid and mid in text: return True
+            return False
+        for name, outcome, mid in outcomes:
+            if outcome.get('status') in ('queued', 'answered', 'member', 'cancelled'):
+                self.assertTrue(acknowledged(mid), (name, mid, outcome, inst.sent))   # 收下的至少要有表情/在想/回复之一
+        card_replies = [x[1] for x in inst.sent if x[0] == 'reply']
+        self.assertIn('card-evt_fake_click', card_replies, '卡片里的菜单命令要真的当成一条命令回出来')
         queued = [x for x in outcomes if x[1].get('status') == 'queued']
         self.assertTrue(queued, outcomes)
         self.assertTrue(any(x[1].get('status') == 'skipped' for x in outcomes), outcomes)
         self.assertGreaterEqual(len(inst.streams), len(queued), (outcomes, inst.streams))   # 卡片点击里的菜单命令会额外进一队
-        replies = [x for x in inst.sent if x[0] == 'reply']
-        self.assertGreaterEqual(len(replies), len(queued), (outcomes, inst.sent))
         log_path = inst.inst / 'logs' / 'bridge.log'
         log_text = log_path.read_text(encoding='utf-8') if log_path.exists() else ''
         self.assertNotIn('worker error', log_text)
