@@ -72,6 +72,37 @@ def call(run, cmd, args=None, timeout=120):
         fail(f'连不上实例（{type(e).__name__}: {e}）', f'跑 {CTL} doctor --run 体检；进程不在了就 {CTL} start 另起一个')
 
 
+def feature_scenarios():
+    """功能地图里可走的场景：按 features/README.md 的回归顺序列出文件、标题和 ctl 操作行数。"""
+    import re
+    fdir = os.path.join(ROOT, 'features')
+    readme = os.path.join(fdir, 'README.md')
+    rows = []
+    files = []
+    with open(readme, encoding='utf-8') as f:
+        for line in f:
+            m = re.match(r'\d+\. \[([^]]+)\]\(([^)]+\.md)\)', line.strip())
+            if m: files.append((m.group(2), m.group(1)))
+    if not files:
+        files = sorted((x.name, x.name) for x in os.scandir(fdir) if x.name.endswith('.md') and x.name != 'README.md')
+    for i, (name, title) in enumerate(files, 1):
+        path = os.path.join(fdir, name)
+        if not os.path.exists(path): continue
+        with open(path, encoding='utf-8') as f:
+            body = f.read()
+        first = next((l[2:].strip() for l in body.splitlines() if l.startswith('# ')), title)
+        count = len(re.findall(r'^\s*\./\.agents/skills/verify-yonty-bot/ctl\s', body, re.M))
+        rows.append({'n': i, 'file': name, 'title': first, 'feature': title, 'ctl_commands': count,
+                     'doc': f'.agents/skills/verify-yonty-bot/features/{name}'})
+    return rows
+
+
+def cmd_list(a):
+    rows = feature_scenarios()
+    jdump({'ok': True, 'scenarios': rows,
+           'next': '按功能文件里的“用 ctl 怎么操作”逐条照抄；全面回归按 scenarios 的 n 顺序走'}, out=getattr(a, 'out', None))
+
+
 def cmd_start(a):
     patch = {}
     if a.cfg:
@@ -555,7 +586,9 @@ def main():
         description='Yonty Bot 验证工具：起一次性临时实例（假 Claude、假 IM），以主人或同事身份发话，看 bot 回执。',
         epilog='例子（在仓库根目录跑）：./.agents/skills/verify-yonty-bot/ctl start；./.agents/skills/verify-yonty-bot/ctl say --run R "/help"；./.agents/skills/verify-yonty-bot/ctl out --run R；./.agents/skills/verify-yonty-bot/ctl doctor --run R；./.agents/skills/verify-yonty-bot/ctl stop --run R。'
                '每个命令都能加 --out 文件路径 把这次输出存成证据；证据默认放 _tmp/verify/evidence/。')
-    sub = ap.add_subparsers(dest='cmd', required=True)
+    ap.add_argument('--do', choices=['list'], help='不启实例的工具动作：list 列出功能地图里可走的场景')
+    ap.add_argument('--out', help='配合 --do 把输出 JSON 存成证据')
+    sub = ap.add_subparsers(dest='cmd', required=False)
 
     p = sub.add_parser('start', help='起一个一次性的临时实例（假 Claude、假 IM，不连任何真服务）')
     p.add_argument('--name', help='运行目录的名字前缀（默认 run）')
@@ -631,6 +664,11 @@ def main():
     if a.cmd == '_serve':
         serve(a.run if hasattr(a, 'run') else sys.argv[2])
         return
+    if a.do == 'list':
+        cmd_list(a)
+        return
+    if not a.cmd:
+        ap.error('the following arguments are required: cmd')
     a.fn(a)
 
 
