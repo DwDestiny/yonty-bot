@@ -139,13 +139,8 @@ def event_recording_status():
 
 
 def event_recording_roles(source, raw):
-    """录制时按实例配置认出的角色真 ID，只交给 replay 立刻散列；这里不落盘。次要飞书应用不联网补查；查询失败交给录制收口停录并报告。"""
-    raw = raw if isinstance(raw, dict) else {}
-    if str(source).startswith("feishu"):
-        app = str(raw.get("app") or raw.get("feishu_app") or "")
-        return {"owner": feishu_owner_open_id(app, lookup=False), "bot": feishu_app_bot_id(app)}
-    if source == "wecom": return {"owner": WECOM.get("owner_userid") or ""}
-    return {}
+    """录制时按实例配置认出的角色真 ID，只交给 replay 立刻散列；这里不落盘。哪家渠道怎么认主人和机器人由渠道登记表回答。"""
+    return channels.recording_roles(source, raw)
 
 
 def record_channel_event(source, raw):

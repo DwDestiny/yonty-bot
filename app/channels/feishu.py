@@ -2,7 +2,7 @@
 
 Input:  bridge 模块（host）；底层传输是 host 上的 lark、_lark_post、react、unreact（起 lark-cli 的只有那里）；菜单和按钮事件已经归一成字典；
         给人看的文字取 host.tasks.tr
-Output: FeishuChannel；回复和提问的发送、改写；菜单点击、按钮点击的处理；附件下载（file_refs、_quoted、_download、save_files）
+Output: FeishuChannel；回复和提问的发送、改写；菜单点击、按钮点击的处理；事件来源、回放入口和按应用的角色编号；附件下载（file_refs、_quoted、_download、save_files）
 Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、should_handle 是一行转发，落到这里（收不收、会话键、主人身份从基类的能力表来）；
         host 上的名字全部调用时现取，测试加载后替换仍能生效。读前文的实现还在 host.fetch_context（静默兜底棘轮登记着那个位置），这里只转发。
         往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口。卡片 JSON 的拼装只放这里；上层经渠道能力和 ask/resolve 使用，不按渠道名分支。
@@ -188,6 +188,36 @@ class FeishuChannel(Channel):
         """本实例这次启动用不用共享网关。依赖或凭据不齐时退回旧的 lark-cli consume。"""
         fn = getattr(self.host, "feishu_gateway_available", None)
         return bool(fn and fn())
+
+    @classmethod
+    def event_sources(cls):
+        """飞书事件形状的稳定来源名。网关和 lark-cli 的几个事件种类虽然进服务的路径不同，回放时都走对应公开入口。"""
+        prefix = cls.name + "-"
+        return {prefix + "gateway": "gateway", prefix + "lark-message": "message", prefix + "lark-card": "card",
+                prefix + "lark-menu": "menu", prefix + "lark-task": "task"}
+
+    def replay_entry(self, source):
+        kind = type(self).event_sources().get(source)
+        if kind == "gateway": return self.host.feishu_gateway_receive
+        if kind == "message": return self.host.feishu_lark_message_event
+        if kind in ("card", "menu", "task"):
+            return lambda raw, kind=kind: self.host.feishu_lark_kind_event(raw, kind)
+        return None
+
+    def recording_roles(self, source, raw):
+        """主人和机器人都按这条事件所属的飞书应用取；lookup=False 只在配置和已缓存结果里认，录制不联网补查。"""
+        app = str((raw or {}).get("app") or (raw or {}).get("feishu_app") or "")
+        return {"owner": self.host.feishu_owner_open_id(app, lookup=False), "bot": self.host.feishu_app_bot_id(app)}
+
+    def replay_role_targets(self, raw):
+        """回放实例里这条事件所属应用的主人、机器人编号。次要应用查不到主人时不能拿主应用的编号顶替；查询失败继续抛出。"""
+        app = str((raw or {}).get("app") or (raw or {}).get("feishu_app") or "")
+        main = str(self.host.feishu_gateway_default_app())
+        owner = str(self.host.feishu_owner_open_id(app, lookup=False) or "")
+        bot = str(self.host.feishu_app_bot_id(app) or "")
+        if not owner and (not app or app == main): owner = str(getattr(self.host, "OWNER_OPEN_ID", "") or "")
+        if not bot and (not app or app == main): bot = str(getattr(self.host, "BOT_OPEN_ID", "") or "")
+        return {"owner": owner, "bot": bot}
 
 
     def addressed_to_bot(self, msg):

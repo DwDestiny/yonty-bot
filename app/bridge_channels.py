@@ -675,7 +675,8 @@ def _entry_exception(what):
 
 def feishu_gateway_receive(raw):
     """共享网关一条 type=event 的真实入口：先录形状，再按事件种类分发。返回入口结果，异常只落成 error，不抛给接收线程。"""
-    br.record_channel_event("feishu-gateway", raw)
+    source = br.channels.event_source(br.channels.FEISHU, "gateway")
+    br.record_channel_event(source, raw)
     try:
         kind, ev = br.feishu_gateway_event(raw)
         if kind == "message": return br.dispatch_event(ev)
@@ -692,21 +693,25 @@ def feishu_gateway_receive(raw):
         br.log.warning("unknown %s gateway event: %s", br.channels.FEISHU, raw.get("event_type"))
         return {"status": "skipped", "reason": "unknown-gateway-event"}
     except Exception:
-        return _entry_exception("feishu-gateway")
+        return _entry_exception(source)
 
 
 def feishu_lark_message_event(raw):
     """lark-cli 的 im.message.receive_v1 一行进服务的真实入口。"""
-    br.record_channel_event("feishu-lark-message", raw)
+    source = br.channels.event_source(br.channels.FEISHU, "message")
+    br.record_channel_event(source, raw)
     try:
         return br.dispatch_event(dict(raw, channel=br.channels.FEISHU))
     except Exception:
-        return _entry_exception("feishu-lark-message")
+        return _entry_exception(source)
 
 
 def feishu_lark_kind_event(raw, kind):
     """lark-cli 的卡片、菜单、任务事件入口。kind 只认这三类，别的按明确不收。"""
-    br.record_channel_event("feishu-lark-" + str(kind), raw)
+    kind = str(kind)
+    known = set(br.channels.get(br.channels.FEISHU).event_sources().values())
+    source = br.channels.event_source(br.channels.FEISHU, kind) if kind in known else ""
+    if source: br.record_channel_event(source, raw)
     try:
         if kind == "card": br.card_handle(raw)
         elif kind == "menu": br.menu_handle(raw)
@@ -714,18 +719,19 @@ def feishu_lark_kind_event(raw, kind):
             if not br.FT: return {"status": "skipped", "reason": "no-task-sync"}
             br.FT.on_event(raw)
         else: return {"status": "skipped", "reason": "unknown-lark-event"}
-        return {"status": "handled", "reason": str(kind)}
+        return {"status": "handled", "reason": kind}
     except Exception:
-        return _entry_exception("feishu-lark-" + str(kind))
+        return _entry_exception(source or kind)
 
 
 def wecom_message_event(raw):
     """企微网关一条 message 的真实入口：先按企微形状归一成中立消息，再进统一 dispatch。"""
-    br.record_channel_event("wecom", raw)
+    source = br.channels.event_source(br.channels.WECOM, "message")
+    br.record_channel_event(source, raw)
     try:
         return br.dispatch_event(br.wecom_event(raw))
     except Exception:
-        return _entry_exception("wecom")
+        return _entry_exception(source)
 
 
 def feishu_gateway_loop(stopping):

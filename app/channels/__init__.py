@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
+Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/event_source/channel_for_event_source/recording_roles/replay_entry/replay_role_targets/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
@@ -95,6 +95,37 @@ def label(name):
 def known(name):
     """登记表里有这个名字才给渠道对象，没有返回 None：给存量状态里可能存着手写渠道名的调用处用。get 不变，没登记的名字照旧抛 KeyError。"""
     return get(name) if name in CHANNELS else None
+
+
+def event_source(name, kind):
+    """一个渠道某种入口的录制来源名。来源名是导出协议，但拼法只在渠道对象里。"""
+    return get(name).event_source(kind)
+
+
+def channel_for_event_source(source):
+    """录制/导出的来源名 → 渠道对象。认不出来返回 None，调用方按 unknown-source 明确处理。"""
+    for name, cls in CHANNELS.items():
+        if source in cls.event_sources(): return get(name)
+    return None
+
+
+def recording_roles(source, raw):
+    """录制一个来源的事件时要散列的角色 ID。来源不属于任何已登记渠道是入口接线错误，抛 KeyError 让失败露出来。"""
+    ch = channel_for_event_source(source)
+    if ch is None: raise KeyError(source)
+    return ch.recording_roles(source, raw if isinstance(raw, dict) else {})
+
+
+def replay_entry(source):
+    """一个录制来源的回放入口。认不出来返回 None，回放层把它写成 unknown-source 结果。"""
+    ch = channel_for_event_source(source)
+    return ch.replay_entry(source) if ch else None
+
+
+def replay_role_targets(source, raw):
+    """一个录制来源在回放实例里的角色 ID。认不出来返回空角色，unknown-source 随后仍会明确跳过。"""
+    ch = channel_for_event_source(source)
+    return ch.replay_role_targets(raw if isinstance(raw, dict) else {}) if ch else {"owner": "", "bot": ""}
 
 
 def mention(name, uid, user):

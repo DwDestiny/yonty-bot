@@ -8,7 +8,6 @@ Pos:    纯形状处理模块：正文和名字换成等长占位，ID 用加盐
 import copy
 import hashlib
 import hmac
-import inspect
 import json
 import os
 import re
@@ -426,11 +425,10 @@ def _gateway_data(shape):
     return data if isinstance(data, dict) else {}
 
 
-def _event_sender_id(shape, source):
-    """录制形状里发这件事的人：归一消息是 sender_id，卡片和菜单是 operator；网关原始形状在 event.sender / event.operator。"""
+def _event_sender_id(shape):
+    """录制形状里发这件事的人：归一消息是 sender_id/userid，卡片和菜单是 operator；网关原始形状在 event.sender / event.operator。"""
     if not isinstance(shape, dict): return ""
-    if source == "wecom": return str(shape.get("userid") or "")
-    for value in (shape.get("sender_id"), shape.get("operator_id"), shape.get("operator"), shape.get("sender")):
+    for value in (shape.get("sender_id"), shape.get("operator_id"), shape.get("operator"), shape.get("sender"), shape.get("userid")):
         got = _id_scalar(value)
         if got: return got
     origin = shape.get("origin")
@@ -466,7 +464,7 @@ def shape_roles(row):
         return "other"
 
     out = {}
-    sender = _event_sender_id(shape, row.get("source"))
+    sender = _event_sender_id(shape)
     if sender: out["sender"] = role(sender)
     mentioned = []
     for item in _event_mentions(shape):
@@ -534,28 +532,11 @@ def _replace_role_ids(value, mapping):
     return value
 
 
-def _call_owner_lookup(fn, app):
-    """按函数真实签名决定带不带 lookup=False；函数自己出错继续抛给回放结果，不把查不到主人悄悄当成没有这个角色。"""
-    params = inspect.signature(fn).parameters
-    if "lookup" in params: return str(fn(app, lookup=False) or "")
-    return str(fn(app) or "")
-
-
 def _role_targets(host, source, raw):
-    """回放实例里主人和机器人现在的 ID。次要飞书应用查不到主人时不能拿主应用的 ID 顶替；查询失败继续抛出让回放变红。"""
-    out = {"owner": "", "bot": ""}
-    if str(source).startswith("feishu"):
-        app = str((raw or {}).get("app") or (raw or {}).get("feishu_app") or "")
-        main = str(host.feishu_gateway_default_app()) if hasattr(host, "feishu_gateway_default_app") else ""
-        if hasattr(host, "feishu_owner_open_id"):
-            out["owner"] = _call_owner_lookup(host.feishu_owner_open_id, app)
-        if not out["owner"] and (not app or app == main): out["owner"] = str(getattr(host, "OWNER_OPEN_ID", "") or "")
-        if hasattr(host, "feishu_app_bot_id"):
-            out["bot"] = str(host.feishu_app_bot_id(app) or "")
-        if not out["bot"] and (not app or app == main): out["bot"] = str(getattr(host, "BOT_OPEN_ID", "") or "")
-    elif source == "wecom":
-        out["owner"] = str(((getattr(host, "WECOM", None) or {}).get("owner_userid")) or "")
-    return out
+    """回放实例里主人和机器人现在的 ID。来源属于哪个渠道、这个渠道怎么按应用/账号取角色，都问渠道登记表；查询失败继续抛出让回放变红。"""
+    registry = getattr(host, "channels", None)
+    if registry is None: return {"owner": "", "bot": ""}
+    return registry.replay_role_targets(str(source or ""), raw if isinstance(raw, dict) else {})
 
 
 def replay_role_mapping(host, row, raw):
@@ -572,54 +553,12 @@ def replay_shape(host, row):
     return _replace_role_ids(raw, replay_role_mapping(host, row, raw))
 
 
-def _legacy_replay_row(host, row):
-    """历史代码没有入口收口函数时的同路回放：只给验证修复前修订用。异常不在这里吃掉，让它把回放测试打红。"""
-    raw = replay_shape(host, row)
-    source = row.get("source")
-
-    def legacy_dispatch(ev):
-        old_enqueue = host.enqueue
-        queued = []
-        def noticed(key, item):
-            queued.append((key, item))
-            return old_enqueue(key, item)
-        host.enqueue = noticed
-        try:
-            host.dispatch(ev)
-        finally:
-            host.enqueue = old_enqueue
-        return {"status": "queued", "reason": "queued"} if queued else {"status": "skipped", "reason": "legacy-not-queued"}
-
-    if source == "feishu-gateway":
-        kind, ev = host.feishu_gateway_event(raw)
-        if kind == "message": return legacy_dispatch(ev)
-        if kind == "card": host.card_handle(ev); return {"status": "handled", "reason": "card"}
-        if kind == "menu": host.menu_handle(ev); return {"status": "handled", "reason": "menu"}
-        if kind == "recall": host.recall(ev.get("message_id"), ev.get("recall_type")); return {"status": "handled", "reason": "recall"}
-        if kind == "task":
-            if host.FT: host.FT.on_event(ev); return {"status": "handled", "reason": "task"}
-            return {"status": "skipped", "reason": "no-task-sync"}
-        return {"status": "skipped", "reason": "unknown-gateway-event"}
-    if source == "feishu-lark-message": return legacy_dispatch(dict(raw, channel="feishu"))
-    if source == "feishu-lark-card": host.card_handle(raw); return {"status": "handled", "reason": "card"}
-    if source == "feishu-lark-menu": host.menu_handle(raw); return {"status": "handled", "reason": "menu"}
-    if source == "feishu-lark-task":
-        if not host.FT: return {"status": "skipped", "reason": "no-task-sync"}
-        host.FT.on_event(raw)
-        return {"status": "handled", "reason": "task"}
-    if source == "wecom": return legacy_dispatch(host.wecom_event(raw))
-    return {"status": "skipped", "reason": "unknown-source:" + str(source)}
-
-
 def replay_row(host, row):
-    """把一条导出形状喂回服务的真实入口。入口函数返回同一个 outcome 形状，测试只看状态和原因，不碰真网络。"""
+    """把一条导出形状喂回服务的真实入口。入口函数由渠道登记表按来源给出；测试只看状态和原因，不碰真网络。"""
     raw = replay_shape(host, row)
-    source = row.get("source")
-    if not hasattr(host, "feishu_gateway_receive"): return _legacy_replay_row(host, row)
-    if source == "feishu-gateway": return host.feishu_gateway_receive(raw)
-    if source == "feishu-lark-message": return host.feishu_lark_message_event(raw)
-    if source == "feishu-lark-card": return host.feishu_lark_kind_event(raw, "card")
-    if source == "feishu-lark-menu": return host.feishu_lark_kind_event(raw, "menu")
-    if source == "feishu-lark-task": return host.feishu_lark_kind_event(raw, "task")
-    if source == "wecom": return host.wecom_message_event(raw)
-    return {"status": "skipped", "reason": "unknown-source:" + str(source)}
+    source = str(row.get("source") or "")
+    registry = getattr(host, "channels", None)
+    if registry is None: raise RuntimeError("channel registry unavailable")
+    entry = registry.replay_entry(source)
+    if entry is not None: return entry(raw)
+    return {"status": "skipped", "reason": "unknown-source:" + source}

@@ -2,7 +2,7 @@
 
 Input:  bridge 模块（host）；底层传输是 host 上的 wecom_send（往 wecom_gateway.mjs 的 stdin 写指令）；给人看的文字取 host.tasks.tr；
         不在服务里的看门狗只拿实例配置（channels.wecom.owner_userid），起 wecom-cli
-Output: WecomChannel、wecom_cli、standalone_log
+Output: WecomChannel、事件来源和回放入口、wecom_cli、standalone_log
 Pos:    app/channels/ 的企业微信实现。网关的 stdin 指令（thinking / reply / send）形状不变，拼在这里；
         收不收、会话键（带 wx: 前缀）、主人身份、读不了前文、钩子环境写 wecom，都从基类的能力表来；私聊的聊天 ID 就是主人 ID；
         host 上的名字全部调用时现取，测试加载后替换仍能生效。
@@ -54,6 +54,14 @@ class WecomChannel(Channel):
 
     def normalize(self, raw):
         return self.host.wecom_event(raw)
+
+    @classmethod
+    def event_sources(cls):
+        """企微网关消息的录制来源名就是渠道名；没有 lark/cli 这类传输变体。"""
+        return {cls.name: "message"}
+
+    def replay_entry(self, source):
+        return self.host.wecom_message_event if source in type(self).event_sources() else None
 
     def session_key(self, msg):
         kind = "p2p" if msg.get("chat_type") == "p2p" else "grp"
