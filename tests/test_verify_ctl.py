@@ -57,6 +57,18 @@ class VerifyCtlTest(unittest.TestCase):
         self.assertIn("json.load(sys.stdin)['fake_claude_dir']", doc)
         self.assertIn('chmod a-x "$CLAUDE_DIR/claude"', doc)
 
+    def test_do_list_lists_feature_scenarios(self):
+        """ctl --do=list 不启实例也能列出功能地图里可走的场景：文件名、标题和 ctl 操作数。"""
+        r = subprocess.run([str(CTL), '--do=list'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        data = json.loads(r.stdout)
+        self.assertTrue(data['ok'])
+        rows = {x['file']: x for x in data['scenarios']}
+        for name in ('slash-commands.md', 'webhook.md', 'event-recording.md'):
+            self.assertIn(name, rows)
+            self.assertGreater(rows[name]['ctl_commands'], 0, name)
+            self.assertTrue((ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'features' / name).exists())
+
 
 if __name__ == '__main__':
     unittest.main()
