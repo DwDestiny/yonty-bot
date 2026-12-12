@@ -1379,7 +1379,7 @@ def enqueue(key, ev):
     """同一会话的消息（含任务回报）排一个队，同一个 Claude 会话不会被两处同时 --resume。"""
     with br.lock:
         q = br.workers.get(key)
-        if q is None:
+        if q is None and not br.WORKER_CLOSING:
             q = queue.Queue()
             th = br.threading.Thread(target=br.worker, args=(key, q), daemon=True, name='yb-bg-worker-' + uuid.uuid4().hex[:8])
             th.start()
@@ -1387,7 +1387,7 @@ def enqueue(key, ev):
             br.workers[key] = q   # 线程起来了才登记：没起来就登记，这个会话再也没人处理
         if ev.get("message_id") and br.FOLLOW_RE.match(br.plain(ev)): br.following.setdefault(key, set()).add(ev["message_id"])
     br.pend_put(key, ev)
-    q.put(ev)
+    if q is not None: q.put(ev)   # 收尾后不再起新工作线程：事件留在排队本上，服务下次起来接着跑；不然线程起来了谁也停不下来
 
 
 def pend_id(key, ev): return f"{key}|{ev['message_id']}" if ev.get("message_id") and not any(ev.get(k) for k in ("compact", "deliver", "task", "event", "relay")) else ""
