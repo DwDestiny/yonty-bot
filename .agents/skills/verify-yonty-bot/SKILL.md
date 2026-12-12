@@ -64,6 +64,11 @@ PID=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.st
 ./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind card --text '/status'        # 卡片按钮回调，--text 是按钮 value 里的 cmd
 ./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind menu --text 'status'          # 菜单事件，--text 是 event_key
 ./.agents/skills/verify-yonty-bot/ctl wait --run "$R" --timeout 600    # 反复推拍子直到没有 approved/running 的任务，settled: true 才算落定
+./.agents/skills/verify-yonty-bot/ctl ambient --run "$R" --timeout 180  # 手动拨一拍旁听拉取（假 IM 实例不起后台旁听线程；real 模式由真智能体判插不插话）
+./.agents/skills/verify-yonty-bot/ctl restart --run "$R"                # 同一实例停再起（改 config.json 的语言、开关后用），回执写新旧 pid
+# 搭场景（不花主控、负责人的模型回合）：
+./.agents/skills/verify-yonty-bot/ctl member --run "$R" --name 宁宁 --agent claude --tools "Read Write"   # 写了 --tools 就是带范围的成员（会套沙箱）；--lead 同时设为项目主负责人
+./.agents/skills/verify-yonty-bot/ctl fire --run "$R" --member 宁宁 --title probe --brief '在 notes.md 里写一行 hello 然后交回'
 ```
 
 模型是假的，要它说什么得先排好（这是操作的一部分，不是内部接口——真服务里这些话是模型想的）：
