@@ -65,7 +65,8 @@ class ShapeTest(unittest.TestCase):
         hits = replay.sensitive_hits(bad)
         self.assertEqual({'id', 'email', 'phone', 'url'}, {x[1] for x in hits})
         self.assertEqual(5, len(hits))
-        self.assertEqual([], replay.sensitive_hits({'a': 'ou_fake_gghij', 'b': 'xxxx'}))
+        self.assertEqual([], replay.sensitive_hits({'a': 'ou_fake_gghij', 'b': 'xxxx', 'message_id': '', 'app': 'main'}))
+        self.assertEqual(['id'], [x[1] for x in replay.sensitive_hits({'userid': 'zhangsan'})])
 
 
 class RecordingTest(unittest.TestCase):
@@ -121,6 +122,12 @@ class ExportTest(unittest.TestCase):
             r = self.run_export(rows, out)
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
             self.assertEqual(1, len(out.read_text(encoding='utf-8').splitlines()))
+
+    def test_export_accepts_checked_in_fixture_shapes(self):
+        replay = load_app('replay')
+        rows, bad = replay.export_rows(['tests/fixtures/channel_events.jsonl'])
+        self.assertEqual([], bad)
+        self.assertEqual(9, len(rows))
 
     def test_export_dedupes_same_shape_even_when_text_length_differs(self):
         rows = [

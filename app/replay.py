@@ -19,11 +19,11 @@ STATE_FILE = "event-shapes.jsonl"
 KEY_FILE = "event-shapes-key.json"
 PRESERVE_VALUE_KEYS = {
     "type", "event_type", "message_type", "msg_type", "msgtype", "chat_type", "chattype", "sender_type",
-    "recall_type", "action_type", "kind", "sub_type", "scene", "status",
+    "recall_type", "action_type", "kind", "sub_type", "scene", "status", "app", "feishu_app",
 }
 TIME_KEYS = {"create_time", "recall_time", "update_time", "timestamp", "time"}
 ID_EXACT = {
-    "id", "app", "app_id", "open_id", "union_id", "user_id", "userid", "chatid", "msgid", "token",
+    "id", "app_id", "open_id", "union_id", "user_id", "userid", "chatid", "msgid", "token",
     "secret", "file_key", "image_key", "callback_token", "tenant_key",
 }
 REAL_ID = re.compile(r"\b(?:ou|oc|om|on|omt|cli|evt)_[0-9a-f]{12,}\b")
@@ -162,7 +162,8 @@ def sensitive_hits(value):
     """导出前的最后一遍扫描。返回 [(路径, 种类)]；不报原值，免得扫描输出本身泄密。"""
     hits = []
     for path, text in walk_strings(value):
-        if REAL_ID.search(text): hits.append((path, "id"))
+        key = path.rsplit(".", 1)[-1].split("[", 1)[0]
+        if REAL_ID.search(text) or is_id_key(key) and text and "fake" not in text.lower(): hits.append((path, "id"))
         if EMAIL.search(text): hits.append((path, "email"))
         if PHONE.search(text): hits.append((path, "phone"))
         if URL.search(text): hits.append((path, "url"))
