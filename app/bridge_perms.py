@@ -317,7 +317,7 @@ def event_loop(stopping, key, handler, ready, tag, off=None):
                 br.log.info("[lark-%s] %s", tag, l.rstrip())
                 if "ready" in l.lower(): ready["at"] = time.time()
                 if off is not None and UNSUBSCRIBED in l.lower(): unsub.append(l.rstrip())
-        th = br.threading.Thread(target=err, daemon=True); th.start()
+        th = br.tasks.agents.bg_start("yb-bg-perm-stderr-" + secrets.token_hex(4), err)
         for line in p.stdout:
             ready["at"] = ready["at"] or time.time()
             if off is not None and UNSUBSCRIBED in line.lower(): unsub.append(line.rstrip())

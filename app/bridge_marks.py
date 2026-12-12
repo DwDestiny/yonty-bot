@@ -781,6 +781,6 @@ def ident_start():
             try: c, _ = srv.accept()
             except OSError: return
             probe = br.upgrade_probe_conn(c)   # 先留证据再交给线程：客户端发完即退时，读请求那一刻 /proc 可能已经没了
-            br.threading.Thread(target=br.ident_serve, args=(c, probe), daemon=True).start()
+            br.tasks.agents.bg_start("yb-bg-ident-serve-" + uuid.uuid4().hex[:8], br.ident_serve, args=(c, probe))
     br.threading.Thread(target=loop, daemon=True).start()
     return srv

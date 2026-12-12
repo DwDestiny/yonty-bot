@@ -188,7 +188,7 @@ def ambient_judge(chat_id, msgs):
         if m_: dc["rule"] = m_.group(0)[:3000]
     except OSError: pass
     def go(): box["r"] = dm.decide("ambient", facts, [T('叫醒'), T('不用')], dc, lambda x: br.owner_dm(br.channels.owner_default(), x))
-    box["th"] = br.threading.Thread(target=go, daemon=True); box["th"].start()
+    box["th"] = tasks.agents.bg_start("yb-bg-ambient-judge-" + uuid.uuid4().hex[:8], go)
     return box, dc
 
 
