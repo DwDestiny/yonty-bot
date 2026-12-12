@@ -660,11 +660,34 @@ class TaskTest(unittest.TestCase):
                 near = 'Rewrite the whole onboarding flow carefully'
                 self.assertEqual('tree.title.copy', tasks.check_title(near, words), '高度重合也算照抄')
                 self.assertEqual('tree.title.copy', tasks.check_title('把登录页的扫码登录补上，顺手补测试', '请把登录页的扫码登录补上，顺手补测试'), '中文高度重合也算照抄')
+                self.assertEqual('', tasks.check_title('修登录失败的问题', '修一下登录失败的问题'), '短请求只重合几个字不误伤')
                 owner = 'Please rewrite the onboarding flow, keep SSO unchanged, and add regression tests for the first-login path'
                 self.assertEqual('', tasks.check_title('Rewrite onboarding flow', owner), '压出来的一句话目标不误伤')
         finally:
             tasks.LANG = old
 
+
+    def lead_dispatch_receipt(self, lang, title):
+        def patch(c):
+            c['language'] = lang
+            if lang == 'en': c['owner_name'] = 'Boss'
+        e = Inst(self, cfg_patch=patch)
+        e.respond = lambda prompt, env, cmd: '[转交] proj 做'
+        e.b.dispatch(e.ev('请把登录页的扫码登录补上，顺手补测试'))
+        e.drain()
+        if not e.lead_task(): e.wake_lead(); e.drain()
+        text = f'[派活]\n仓库: {e.repo}\n标题: {title}\n角色: 开发\n验证: true\n任务书:\n把这件事做完。\n[/派活]'
+        _head, outs = e.as_lead(text)
+        return outs[0].get('err', '')
+
+    def test_lead_dispatch_title_refusal_receipt_teaches_zh_en(self):
+        for lang, copy_part, long_part in (
+                ('zh', '标题别照抄整句原话', '标题太长'),
+                ('en', 'do not copy the whole original message', 'title is too long')):
+            copy_err = self.lead_dispatch_receipt(lang, '请把登录页的扫码登录补上，顺手补测试')
+            self.assertIn(copy_part, copy_err)
+            long_err = self.lead_dispatch_receipt(lang, '做' * 41)
+            self.assertIn(long_part, long_err)
 
     def test_parse_directive(self):
         head, d = legacy_marks.parse_directive(self.b, self.directive())

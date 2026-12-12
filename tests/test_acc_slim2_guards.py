@@ -119,7 +119,6 @@ class Slim2Guards(unittest.TestCase):
             self.assertFalse(out[name]['task_created'], f'{name} 的标题不该建出任务：{out[name]}')
         self.assertTrue(out['short-overlap']['task_created'], '短标题、只跟原话重合几个字的要照常建任务')
 
-    @unittest.expectedFailure   # 记下现在的样子：负责人派活时被拒，拿到的回执只有“出错了（ValueError）”，没执教怎么写；修好了这条会变成“意外通过”
     def test_refusal_receipt_tells_how_to_write(self):
         out = self.title_receipts()
         for name, _title, hint in self.TITLES:
