@@ -371,8 +371,8 @@ class Inst:
             self.t.update(tid, status='running', turn=(self.t.load(tid).get('turn') or 0) + 1, launched=time.time())
             self.launched.append(tid)
             return True
+        self.real_launch = self.t.launch   # 换回去就是真的开工（验证 skill 的真智能体模式用）；不涉及任何断言
         self.t.launch = launch
-        self.real_launch = None
 
     # ---- 辅助 ----
     def do_marks(self, text, env):

@@ -1,9 +1,9 @@
 ---
 name: verify-yonty-bot
-description: Yonty Bot（飞书 IM 机器人）的验证 skill：起一个一次性临时实例（假 Claude、假 IM，不连任何真服务），像用户一样在 IM 里发文字或斜杠命令，看 bot 回了什么，留下证据。改 app/ 下任何代码后用它自证主链路；功能地图在 features/ 下。
+description: Yonty Bot（飞书 IM 机器人）的验证 skill：起一个一次性临时实例（默认假 Claude、假 IM，不连任何真服务；--agents real 时 IM 仍假但主控/负责人/成员用本机真智能体 CLI），像用户一样在 IM 里发文字或斜杠命令，看 bot 回了什么，留下证据。改 app/ 下任何代码后用它自证主链路；功能地图在 features/ 下。
 ---
 
-> 1.3.0 · 2026-12-12 · 维护：Yonty Bot contributors
+> 1.4.0 · 2026-12-12 · 维护：Yonty Bot contributors
 
 # verify-yonty-bot
 
@@ -110,7 +110,26 @@ if [ -d "$R" ]; then echo '运行目录还在（不正常）'; else echo '运行
 
 ## 替身盖不住的
 
-ctl 起的实例里这些是假的：IM（飞书、企微都只是拦下发出的消息）、主控和成员的模型（按脚本回话，不真跑命令）、systemd、lark-cli、wecom-cli、gh 和网络、云端。它们盖不住下面这些，改到对应的文件或功能时，要在真实例上再验（默认由主幕僚在作者自己的实例上做；只能由主人做的写明交给主人）：
+ctl 起的实例里这些是假的：IM（飞书、企微都只是拦下发出的消息）、主控和成员的模型（按脚本回话，不真跑命令）、systemd、lark-cli、wecom-cli、gh 和网络、云端。它们盖不住下面这些，改到对应的文件或功能时，要在真实例上再验（默认由主幕僚在作者自己的实例上做；只能由主人做的写明交给主人）。
+
+**`--agents real` 盖住一半：IM 仍是假的、消息照样拦下，但主控、负责人、成员用本机真的智能体 CLI。** 上表里「主控重写和改口」「智能体在任务里跑的命令」「各家智能体的钩子和权限」这三行，凡是要点在模型真实行为而不在 IM 渲染的，先用它验，不必等真实例：
+
+```bash
+START=$(./.agents/skills/verify-yonty-bot/ctl start --agents real --out _tmp/verify/evidence/start.json)
+R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --timeout 600 '…'   # 真模型慢，超时调大
+./.agents/skills/verify-yonty-bot/ctl wait --run "$R" --timeout 600     # 后台任务在 runner 进程里真跑，用它等任务落定
+./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/stop.json
+```
+
+口径和边界：
+
+- 谁真谁假：主控、负责人、成员全是真 CLI（回执 `agents.roles` 全是 `real`）；IM、systemd、gh、网络、云端仍是假的。默认 `tasks.default_agent=claude`；成员级指定（agy、devin、pi、zcode）走产品自己的成员档案和派活点名，验证前用 `--cfg` 把对应配置补齐（如 pi 不在 PATH 时给 `tasks.agents.pi` 写 `cmd`/`bin`）。real 模式默认 `disable_mcp: true`——真 CLI 会读用户级 MCP 配置，验证实例不连任何真服务；要验 MCP 用 `--cfg '{"disable_mcp":false}'` 显式打开。
+- `script`/`lead` 在 real 模式报错：真模型排不了回复，要它做什么就在 `say` 的话里写清楚，像对真人提需求。
+- 登录态用本机真 HOME 下的已登录 CLI，不在别的机器上登录；这会真花模型额度，省着用，每条验证把话说到点子上。
+- 任务开工强制走 popen（runner 是服务进程的子进程），`stop` 按 pid 加启动时间核对后整树收掉真智能体子进程，不按名字杀；`stop` 回执的 `real_cleanup` 里 `left` 必须是空。
+- `wait` 反复推拍子直到没有 approved/running 的任务（或超时）。`settled: true` 才算落定；成员对话轮也算任务。
+- 实例、运行目录照旧一次性；doctor 在 real 模式改核「真 claude 在实例外、假 IM 命令在 PATH 最前」。
 
 | 改到哪里 | 替身为什么验不出 | 到真环境怎么验 |
 | --- | --- | --- |
