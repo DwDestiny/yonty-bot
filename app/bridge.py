@@ -455,7 +455,7 @@ RELAY_ON = tasks.T.get("relay", True)
 OVERDUE = ("overdue", "overdue2")   # 跑太久，没停，等上级处置：先上级成员，没动静再升一级
 NOT_REDO = retro.NOT_QUALITY_LINE   # 非质感返工原因词形只经 retro 的协议词表正则；做错、没做全、交回不实仍算质感返工
 RELAY_KINDS = ("question", "done", "failed", "lost", "blocked", "nudge") + OVERDUE
-RELAY_HEAD = {"done": "完成", "question": T('有提问'), "failed": T('失败'), "lost": T('中断'), "blocked": T('上游没成'), "nudge": T('要处理'), "overdue": T('超时，等处置'), "overdue2": T('超时，等处置')}
+RELAY_HEAD = {"done": T('完成'), "question": T('有提问'), "failed": T('失败'), "lost": T('中断'), "blocked": T('上游没成'), "nudge": T('要处理'), "overdue": T('超时，等处置'), "overdue2": T('超时，等处置')}
 RELAY_MAX = int((CFG.get("tasks") or {}).get("relay_max") or 10)   # 防没人看着时智能体之间无限返工：每个任务最多自动多跑这么多轮，主人说句话就重新数
 relaying = set()                  # (任务号, 事件序号)：已排进会话队列，还没处理完
 

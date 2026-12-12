@@ -240,6 +240,19 @@ class EnMemberPromptTest(unittest.TestCase):
         self.assertIn('in English', texts[1], '开工提示里要明确用实例语言回报')
 
 
+class EnRelayHeadTest(unittest.TestCase):
+    """enfixb-acc2：英文实例收件箱署名里的状态词（RELAY_HEAD）不许有汉字——done 原来写死"完成"没过 T()。"""
+    def setUp(self):
+        def patch(c):
+            c['language'] = 'en'; c['owner_name'] = 'Boss'
+        self.e = A.Inst(self, patch)
+    def tearDown(self):
+        self.e.finish_threads()
+    def test_relay_head_has_no_chinese_in_english_instance(self):
+        bad = zh_free([str(v) for v in self.e.b.RELAY_HEAD.values()], allow=())
+        self.assertEqual([], bad, 'RELAY_HEAD 有汉字：' + '; '.join(b[1] for b in bad))
+
+
 class EnScheduleParseTest(unittest.TestCase):
     """时间表写法：英文实例认 every 30 minutes / every day at 9:00 / weekdays at 9:00 / once …，中文写法照旧。"""
 
