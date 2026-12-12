@@ -28,7 +28,7 @@ def _T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import bisect, copy, errno, gzip, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
+import bisect, copy, difflib, errno, gzip, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -1687,7 +1687,10 @@ def check_title(title, owner_text=""):
     if x.startswith(TITLE_BAD_PREFIX): return "tree.title.prefix"
     if any(x.startswith(w) for w in i18n.aliases("tree_bad_start", "seen")): return "tree.title.copy"
     if x.endswith(("?", "？")): return "tree.title.question"
-    if owner_text and (title_text(owner_text) == x or x == title_text(owner_text)[:20]): return "tree.title.copy"
+    if owner_text:
+        y = title_text(owner_text)
+        if y == x or x == y[:20]: return "tree.title.copy"
+        if len(x) >= 8 and len(y) >= 8 and difflib.SequenceMatcher(None, x.lower(), y.lower()).ratio() >= 0.85: return "tree.title.copy"
     for ph in i18n.aliases("tree_placeholder", "need") + i18n.aliases("tree_placeholder", "chat"):
         pat = re.sub(r"[^\s\\]+\\#N", lambda _m: r"\S+#\d+", re.escape(ph)).replace(re.escape("X"), r"\S+")
         if re.fullmatch(pat, x): return "tree.title.copy"

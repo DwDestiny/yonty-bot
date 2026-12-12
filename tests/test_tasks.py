@@ -657,6 +657,11 @@ class TaskTest(unittest.TestCase):
                 words = 'Please rewrite the whole onboarding flow carefully'
                 self.assertEqual('tree.title.copy', tasks.check_title(words, words))
                 self.assertIn(copy_part, tasks.title_error('tree.title.copy'))
+                near = 'Rewrite the whole onboarding flow carefully'
+                self.assertEqual('tree.title.copy', tasks.check_title(near, words), '高度重合也算照抄')
+                self.assertEqual('tree.title.copy', tasks.check_title('把登录页的扫码登录补上，顺手补测试', '请把登录页的扫码登录补上，顺手补测试'), '中文高度重合也算照抄')
+                owner = 'Please rewrite the onboarding flow, keep SSO unchanged, and add regression tests for the first-login path'
+                self.assertEqual('', tasks.check_title('Rewrite onboarding flow', owner), '压出来的一句话目标不误伤')
         finally:
             tasks.LANG = old
 
