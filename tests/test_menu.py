@@ -198,6 +198,16 @@ def tasks_example_usage(b, cid):
 
 class MenuEventTest(MenuBase):
 
+    def test_webhook_lists_sources_as_owner_private_service_command(self):
+        ev = self.e.ev('/webhook')
+        out = self.b.service_command(ev)
+        self.assertIn('还没有外部事件来源', out)
+        self.assertIn('本机监听', out)
+        mate = self.b.service_command(self.e.ev('/webhook', sender=MATE))
+        self.assertIn('只有主人能看', mate)
+        group = self.b.service_command(dict(ev, chat_type='group'))
+        self.assertIn('移步私聊', group)
+
     def test_owner_gets_each_card_in_private_chat(self):
         self.cards_ready()
         self.e.task(title='写稿', member='Max', thing='主线', status='running')

@@ -358,10 +358,11 @@ class FeatureMapRatchet(unittest.TestCase):
     def test_inventory_sources_still_unique(self):
         """OPS 和斜杠命令登记表仍能被静态读出；读不出就是唯一来源坏了，不许在测试里手抄。"""
         self.assertTrue(ops_inventory(), 'app/ops.py 的 OPS 没读出任何 --do 动词')
-        self.assertTrue(slash_inventory(), 'help 表、批准命令拼法和实现扫描都没读出任何斜杠命令')
+        self.assertTrue(slash_inventory(), '斜杠命令唯一登记表没读出任何命令')
         self.assertIn('/help', slash_inventory())
         self.assertIn('/allow', slash_inventory())
         self.assertIn(default_listen_command(), slash_inventory())
+        self.assertEqual([], sorted(implementation_slash_tokens() - registry_slash_tokens()), '实现里硬编码截住的 slash 没进唯一登记表')
         self.assertIn('/tree', slash_inventory())
         self.assertIn('/undo', slash_inventory())
         self.assertIn('/webhook', slash_inventory())
