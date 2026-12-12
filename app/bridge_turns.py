@@ -1111,15 +1111,15 @@ def _reason_norm(x):
 def _reason_terms(x):
     """原因正文里的内容词/字组：用来认“已经做完、不用改依赖”这种照实转述；去掉 step failed / 这一步没做成 这类所有失败都有的尾巴。"""
     x = str(x or "").replace(T('，这一步没做成'), "")
-    if re.search(r"[\u4e00-\u9fff]", x):
-        core = re.sub(r"[^\u4e00-\u9fff]+", "", x)
-        return "bigram", {core[i:i + 2] for i in range(len(core) - 1)}
     stop = {"already", "this", "step", "failed", "failure", "cannot", "cant", "could", "would", "should", "have", "has", "been", "with", "from", "that", "there", "because"}
     def stem(w):
         w = re.sub(r"ies$", "y", w)
         w = re.sub(r"(ing|ed|es|s)$", "", w)
         return re.sub(r"e$", "", w)
-    return "word", {stem(w) for w in re.findall(r"[A-Za-z]{4,}", x.lower()) if w not in stop}
+    terms = {stem(w) for w in re.findall(r"[A-Za-z]{4,}", x.lower()) if w not in stop}
+    core = re.sub(r"[^\u4e00-\u9fff]+", "", x)
+    terms |= {core[i:i + 2] for i in range(len(core) - 1)}
+    return "mixed", terms
 
 
 def failure_reason_said(result, err):
