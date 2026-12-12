@@ -34,7 +34,7 @@ class SlashRegistryShapeTest(unittest.TestCase):
                 self.assertFalse(required - set(row), '缺字段：' + ', '.join(sorted(required - set(row))))
                 self.assertIn(row['group'], sreg.HELP_ORDER)
                 self.assertTrue(row['feature'].endswith('.md'))
-                self.assertTrue((os.path.join(ROOT, '.agents', 'skills', 'verify-yonty-bot', 'features', row['feature'])), row['feature'])
+                self.assertTrue(os.path.exists(os.path.join(ROOT, '.agents', 'skills', 'verify-yonty-bot', 'features', row['feature'])), row['feature'])
                 if row['help']:
                     self.assertIn('usage', row); self.assertIn('desc', row)
 
