@@ -379,4 +379,33 @@ class PatchJsonTest(unittest.TestCase):
         self.assertEqual(json.loads(self.p.read_text(encoding='utf-8')), {})
 
 
+class RemoveUnderTest(unittest.TestCase):
+    """remove_under：核对完到删除之间，上级目录被换成软链接也不许跟出去删。"""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.d = Path(d.name)
+
+    def test_parent_swapped_to_symlink_after_check_cannot_delete_outside(self):
+        root = self.d / 'root'; parent = root / 'parent'; outside = self.d / 'outside'
+        parent.mkdir(parents=True); outside.mkdir()
+        (parent / 'victim.txt').write_text('inside', encoding='utf-8')
+        victim = outside / 'victim.txt'; victim.write_text('outside', encoding='utf-8')
+        target = parent / 'victim.txt'
+        real_check = F._delete_checked
+
+        def swap_after_check(*args, **kw):
+            out = real_check(*args, **kw)
+            if out:
+                moved = root / 'parent-real'
+                os.rename(parent, moved)
+                os.symlink(outside, parent)
+            return out
+
+        with mock.patch.object(F, '_delete_checked', side_effect=swap_after_check):
+            self.assertFalse(F.remove_under(str(target), str(root), '测试换链'))
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'outside', '跟了核对后换上的软链接，根外文件被删了')
+        self.assertTrue(parent.is_symlink(), '换上的软链接本身也不许被当目标删掉')
+
+
 if __name__ == '__main__': unittest.main()
