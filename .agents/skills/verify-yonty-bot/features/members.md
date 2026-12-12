@@ -31,11 +31,15 @@
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/members' --out _tmp/verify/evidence/members-1-list.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/talk 负责人' --out _tmp/verify/evidence/members-2-talk.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/back' --out _tmp/verify/evidence/members-3-back.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/member alias 负责人 小马' --out _tmp/verify/evidence/members-4-alias.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/members' --out _tmp/verify/evidence/members-5-alias-listed.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/member unalias 负责人 小马' --out _tmp/verify/evidence/members-6-unalias.json
 ```
 
 看到这些才算好的：
 
 - `/members` 是服务直接答，初始实例有主负责人「负责人」；`/talk` / `/back` 的来回见 [talk.md](talk.md)
+- `/member alias` / `/member unalias` 也是服务直接答（`model_calls_added` 是 0）：加完别名 `/members` 里列得出，删掉后不再列；撞名、成员不在岗的当场说清，完整行为在 tests/test_members.py 的别名用例
 - 建、改、退成员和开线由智能体在那一轮真跑 `tasks.py member`、`tasks.py line`；ctl 的假模型不执行 Bash，完整链用 tests/test_members.py、tests/test_team.py 核
 - 权限收回要看下一次定时或触发器运行不再带这项，不只看回执
 
