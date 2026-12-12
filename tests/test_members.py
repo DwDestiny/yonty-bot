@@ -174,6 +174,18 @@ class OnboardingCommandTest(Base):
         self.assertIn('私聊', self.b.service_command(self.e.ev(f'/projects init {repo}', chat='oc_g', chat_type='group')))
         self.assertIsNone(self.M.lead_of(self.me, 'other2'))
 
+    def test_projects_init_auto_name_skips_member_alias(self):
+        """不写成员名：名字表第一个已经被别名占着时，/projects init 取下一个，不把被占的名字当显式名传下去。"""
+        table = self.M._table_names(self.me)
+        self.add('Max')
+        ok, msg = self.M.alias_add(self.me, 'Max', table[0], by='小王')
+        self.assertTrue(ok, msg)
+        repo = self.e.work / 'aliasinit'
+        A.git_repo(repo, self.e.base / 'aliasinit.git')
+        r = self.b.service_command(self.e.ev(f'/projects init {repo}'))
+        self.assertIn('主负责人 ' + table[1] + ' 建好了', r)
+        self.assertEqual((self.M.lead_of(self.me, 'aliasinit') or {}).get('name'), table[1])
+
 
     def test_projects_init_quotes_control_chars_and_atomic_write(self):
         """审查回归：路径按 shell 引号解析；换行/控制字符回用法错误；projects.json 写不了时不留半个成员。"""
@@ -2051,6 +2063,23 @@ class AliasTest(Base):
         self.assertIn('小马', out, '名单里列出别名')
         out = say('/member unalias Max 小马')
         self.assertIsNone(self.M.resolve(self.me, '小马'))
+
+    def test_alias_slash_command_in_group_has_alias_specific_receipt(self):
+        """/member alias、/member unalias 在群里发：回执说别名自己的规矩（主人私聊），不借改名的说法。"""
+        self.add('Max')
+        from bases import OWNER as OW
+        def say(text):
+            n = len(self.e.sent)
+            self.b.dispatch(self.e.ev(text, sender=OW, chat='oc_g', chat_type='group'))
+            self.e.drain()
+            return '\n'.join(str(c) for a, _, c in self.e.sent[n:] if a == 'reply')
+        for cmd in ('/member alias Max 小马', '/member unalias Max 小马'):
+            out = say(cmd)
+            if self.LANG == 'en':
+                self.assertIn('alias', out.lower()); self.assertNotIn('rename', out.lower())
+            else:
+                self.assertIn('alias', out.lower()); self.assertNotIn('改名', out)
+            self.assertIn('私聊' if self.LANG != 'en' else 'direct message', out)
 
     def test_member_slash_usage_lists_all_member_subcommands(self):
         """单发 /member、子命令拼错：用法把 /member 的三个子命令都列出来，不只说 rename。"""

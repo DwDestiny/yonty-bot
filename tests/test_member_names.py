@@ -877,6 +877,15 @@ class EntryRules(WithMembers):
         named = self.text_of(self.add("Zed"))
         self.assertIn("Zed", named); self.assertNotIn("名字表", named)
 
+    def test_default_names_skip_names_taken_by_aliases(self):
+        """别名也占名字：pick_name 和 tasks.py member --do add 不写 --name 都跳过被别名占着的表名。"""
+        table = self.M._table_names(self.me)
+        ok, msg = self.M.alias_add(self.me, 'Max', table[0], by='小王')
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.M.pick_name(self.me), table[1])
+        got, receipt = self.auto()
+        self.assertEqual(got, table[1])
+
     def test_placeholder_names_get_a_hint_only_in_the_roster(self):
         """服务以前起的占位名（<项目>负责人、<项目>-S<N>、<项目>-lead）在名单里带一句改名提示；正经名字、名字表里取的、临时成员不带。"""
         for n, want in (("proj负责人", True), ("proj负责人2", True), ("proj-S3", True), ("proj-lead", True), ("proj-lead2", True), ("负责人", True),
