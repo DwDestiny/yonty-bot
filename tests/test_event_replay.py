@@ -61,9 +61,10 @@ class ShapeTest(unittest.TestCase):
 
     def test_sensitive_scanner_reports_real_ids_mail_phone_and_url(self):
         replay = load_app('replay')
-        bad = {'a': 'ou_' + '0123456789abcdef', 'b': 'a@example.com', 'c': '13912345678', 'd': 'https://example.com/x'}
+        bad = {'a': 'ou_' + '0123456789abcdef', 'b': 'a@example.com', 'c': '13912345678', 'd': 'https://example.com/x', 'e': 'evt_' + '0123456789abcdef'}
         hits = replay.sensitive_hits(bad)
         self.assertEqual({'id', 'email', 'phone', 'url'}, {x[1] for x in hits})
+        self.assertEqual(5, len(hits))
         self.assertEqual([], replay.sensitive_hits({'a': 'ou_fake_gghij', 'b': 'xxxx'}))
 
 
@@ -151,6 +152,12 @@ class FixtureReplayTest(unittest.TestCase):
             cfg['owner_open_id'] = 'ou_owner_fake'
             cfg['bot_open_id'] = 'ou_bot_fake'
         inst = Inst(self, cfg_patch=ids, lead=False)
+        real_lark = inst.b.lark
+        def fake_lark(args, stdin=None, timeout=60):
+            if '+chats-get' in args or (args[:2] == ['im', 'chats'] and 'get' in args):
+                return type('R', (), {'stdout': json.dumps({'data': {'chat_mode': 'p2p'}}), 'returncode': 0, 'stderr': ''})()
+            return real_lark(args, stdin, timeout)
+        inst.b.lark = fake_lark   # 菜单卡片只在私聊生效：假传输按私聊答，卡片点击才走得到真实命令分支
         replay = load_app('replay')
         outcomes = []
         for row in rows:
@@ -164,7 +171,9 @@ class FixtureReplayTest(unittest.TestCase):
         queued = [x for x in outcomes if x[1].get('status') == 'queued']
         self.assertTrue(queued, outcomes)
         self.assertTrue(any(x[1].get('status') == 'skipped' for x in outcomes), outcomes)
-        self.assertEqual(len(queued), len(inst.streams), (outcomes, inst.streams))
+        self.assertGreaterEqual(len(inst.streams), len(queued), (outcomes, inst.streams))   # 卡片点击里的菜单命令会额外进一队
+        replies = [x for x in inst.sent if x[0] == 'reply']
+        self.assertGreaterEqual(len(replies), len(queued), (outcomes, inst.sent))
         log_path = inst.inst / 'logs' / 'bridge.log'
         log_text = log_path.read_text(encoding='utf-8') if log_path.exists() else ''
         self.assertNotIn('worker error', log_text)

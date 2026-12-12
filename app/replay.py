@@ -26,7 +26,7 @@ ID_EXACT = {
     "id", "app", "app_id", "open_id", "union_id", "user_id", "userid", "chatid", "msgid", "token",
     "secret", "file_key", "image_key", "callback_token", "tenant_key",
 }
-REAL_ID = re.compile(r"\b(?:ou|oc|om|on|cli)_[0-9a-f]{12,}\b")
+REAL_ID = re.compile(r"\b(?:ou|oc|om|on|omt|cli|evt)_[0-9a-f]{12,}\b")
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
 URL = re.compile(r"https?://", re.I)
