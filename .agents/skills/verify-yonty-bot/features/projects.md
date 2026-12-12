@@ -4,7 +4,7 @@
 
 ## 子功能
 
-- `/projects`：项目清单；一个项目能挂多个仓库，写主负责人、成员数和仓库数
+- `/projects`：项目清单；一个项目能挂多个仓库，写主负责人、成员数和仓库数。`/projects init <仓库路径> [成员名]` 一步建成员并指定项目主负责人，重复发不再建第二个
 - `tasks.py project --do list`：智能体看项目清单
 - `tasks.py project --do show`：看一个项目的仓库、别名、主负责人和开关
 - `tasks.py project --do set`：指定或更换主负责人；原来的下级跟过去

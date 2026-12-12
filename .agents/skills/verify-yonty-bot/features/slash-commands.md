@@ -1,6 +1,6 @@
 # 斜杠命令
 
-> 1.2.0 · 2026-12-08 · 维护：Yonty Bot contributors
+> 1.3.0 · 2026-12-12 · 维护：Yonty Bot contributors
 
 ## 子功能
 

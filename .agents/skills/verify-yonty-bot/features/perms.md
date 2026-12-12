@@ -1,6 +1,6 @@
 # 权限请求三选项
 
-> 1.1.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 1.2.0 · 2026-12-12 · 维护：Yonty Bot contributors
 
 ## 子功能
 

@@ -1,6 +1,6 @@
 # Yonty Bot 功能地图
 
-> 1.1.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 1.2.0 · 2026-12-12 · 维护：Yonty Bot contributors
 
 索引，也是全面回归时从上到下走的顺序。每份功能文件四节：子功能、怎么到这里、用 ctl 怎么操作、容易看错的地方。操作工具 `ctl` 在 skill 目录里，用法见 [../SKILL.md](../SKILL.md)；所有命令都在仓库根目录跑，写完整路径，证据放 `_tmp/verify/evidence/`（不进仓库）。
 
@@ -18,4 +18,4 @@
 12. [成员和线](members.md)：建改退成员、开收改线、改名后的归属
 13. [外部事件和盯着的工作](webhook.md)：hook 来源、watch 登记、验签和权限边界
 
-命令面的对账由 `python3 -m unittest tests.test_featmap_ratchet` 管：tasks.py 的 --do 动词和帮助表里的斜杠命令缺地图条目会直接红，照着报错补到对应文件。还没写进地图的整块功能：旁听、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、动作、复盘；完整升级流程（升级回执已写在[斜杠命令](slash-commands.md)）。
+命令面的对账由 `python3 -m unittest tests.test_featmap_ratchet` 管：tasks.py 的 --do 动词、命令登记面和实现里直接答的斜杠命令缺地图条目会直接红，照着报错补到对应文件。还没写进地图的整块功能：旁听、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、动作、复盘；完整升级流程（升级回执已写在[斜杠命令](slash-commands.md)）。
