@@ -61,13 +61,13 @@ def install_problem_lines_or_error():
         return [tasks.tr("setupjournal.check_error")]
 X = os.path.expanduser
 NAME = CFG.get("name", T('AI 助手'))
-CHANNELS = CFG.get("channels", {})
-FEISHU_ON = CHANNELS.get("feishu", {}).get("enabled", True)
+CHANNELS = tasks.config_section(CFG, "channels")
+FEISHU_ON = tasks.config_section(CHANNELS, "feishu").get("enabled", True)
 CARD_READY = {"at": 0}   # 4.1：卡片回调的接收进程起来了才发卡片，不然发文字（按了没人收）
 MENU_READY = {"at": 0}   # 5.0：菜单事件（application.bot.menu_v6）的接收进程；独立于 CARD_READY，一个退出不清另一个
 MENU_OFF = {"at": 0}     # 5.3.1：菜单事件没在开发者后台订阅，接收进程不再重连（记下的时间；0 是没停）；配置只在启动时读，服务重启才清
 MENU_SEEN = []           # 5.0：处理过的菜单事件号（去重，留最近 200 个）
-WECOM = dict({"enabled": False, "owner_userid": "", "credentials": "wecom-cli"}, **CHANNELS.get("wecom", {}))
+WECOM = dict({"enabled": False, "owner_userid": "", "credentials": "wecom-cli"}, **tasks.config_section(CHANNELS, "wecom"))
 FAKE_ON = bool((CHANNELS.get("fake") or {}).get("enabled"))   # 开了假 IM 的实例就是测试实例：不收发真 IM
 OWNER_OPEN_ID = CFG.get("owner_open_id", "")
 OWNER_NAME = CFG.get("owner_name", "主人")
@@ -80,7 +80,7 @@ GROUP_IDLE = CFG.get("group_idle_hours", 2) * 3600   # 群里（不在话题中�
 MAX_PARALLEL = CFG.get("max_parallel", 3)
 CLAUDE_TIMEOUT = CFG.get("claude_timeout_min", 40) * 60
 CTX = dict({"enabled": True, "max": 20, "topic_max": 50, "group_window_h": 2, "p2p_window_h": 24,
-            "max_chars": 400, "read_as": "user"}, **CFG.get("context", {}))
+            "max_chars": 400, "read_as": "user"}, **tasks.config_section(CFG, "context"))
 PRIME_ON = CFG.get("prime", True)
 EMOJI = CFG.get("processing_emoji", "OnIt")
 DELIVERED_EMOJI = CFG.get("delivered_emoji", "DONE")   # 直达送到了：给人那条消息加这个表情回应（5.0 规格 13.1）
@@ -93,8 +93,9 @@ WECOM_MAX_BYTES = 20000           # 企微 Markdown 上限 20480 字节（UTF-8�
 MEDIA_DIR = os.path.join(ROOT, "inbox")   # 企微图片、文件落盘处（下载地址 5 分钟失效），3 天后删
 CHANNEL_LABEL = {"feishu": T('飞书'), "wecom": T('企微')}
 STALE_SECONDS = 10 * 60           # 重启时补投的旧消息不处理
+EVENT_RECORDING = dict({"enabled": False}, **tasks.config_section(CFG, "event_recording"))
 AMB = dict({"enabled": True, "poll_seconds": 40, "quiet_seconds": 25, "max_wait_seconds": 180, "max_batch": 30,
-            "cooldown_min": 10, "rotate_turns": 40, "command": "/listen"}, **CFG.get("ambient", {}))
+            "cooldown_min": 10, "rotate_turns": 40, "command": "/listen"}, **tasks.config_section(CFG, "ambient"))
 AMBIENT_FILE = os.path.join(ROOT, "ambient.json")   # 旁听白名单：主人在群里用命令开关，默认空
 AMB_SILENT = "[不回]"
 AMB_SCHEMA = json.dumps({"type": "object", "properties": {"speak": {"type": "boolean", "description": T('插不插话')},   # 旁听的结果按结构交（3.27），不从文字里认
@@ -122,6 +123,42 @@ def load(path, default):
 
 def save(path, obj):
     tasks.fsio.write_json(path, obj, 1)
+
+
+_REPLAY = []
+
+def event_recording_enabled():
+    """事件形状录制是隐私开关：只认 JSON 布尔 true；字符串、数字这类“看着像”的值一律当关。"""
+    return EVENT_RECORDING.get("enabled") is True
+
+
+def event_recording_roles(source, raw):
+    """录制时按实例配置认出的角色真 ID，只交给 replay 立刻散列；这里不落盘。次要飞书应用不联网补查，查不到就空。"""
+    raw = raw if isinstance(raw, dict) else {}
+    try:
+        if str(source).startswith("feishu"):
+            app = str(raw.get("app") or raw.get("feishu_app") or "")
+            return {"owner": feishu_owner_open_id(app, lookup=False), "bot": feishu_app_bot_id(app)}
+        if source == "wecom": return {"owner": WECOM.get("owner_userid") or ""}
+    except Exception:
+        return {}
+    return {}
+
+
+def record_channel_event(source, raw):
+    """配置打开时在渠道入口录一份脱敏形状。写失败停录并只记一行不带事件内容的日志；任何录制失败都不挡住正常收发。"""
+    if not event_recording_enabled(): return None
+    try:
+        with lock:   # 入口线程不止一条：一起写同一本 jsonl，也一起过第一次造盐的小窗
+            if not _REPLAY: _REPLAY.append(tasks._mod("replay"))
+            replay = _REPLAY[0]
+            failed_before = replay.recording_write_error(ROOT)
+            row = replay.record_event(ROOT, tasks.fsio, source, raw, EVENT_RECORDING, event_recording_roles(source, raw))
+            if not failed_before and replay.recording_write_error(ROOT):
+                log.error("event shape recording write failed; recording stopped")
+            return row
+    except Exception:
+        return None
 
 sessions = load(SESS_FILE, {})    # 会话 key：飞书 p2p:/grp:/amb: 开头，企微 wx:p2p:/wx:grp: 开头
 for _s in sessions.values(): _s.pop("compacting", None)   # 上次退出时排着的压缩已经丢了，标记一起清掉
@@ -354,13 +391,13 @@ agent_updates.service_pins = lambda: agents_pins(); updates.pinned_dirs = agent_
 updates.live_note = agent_updates.claude_live   # Claude Code 换上的那一版记进 agents-versions.json 的 live：任务 runner 是另一个进程，读盘取在用的版本，不靠服务起它时的 PATH
 TEAM = team.conf(CFG)
 if (_wf := team.workflow(TEAM, inst=ROOT, cfg=CFG)).get("error"): log.warning("workflow: %s", _wf["error"])   # 项目负责人照样能干活，只是没有工作流正文
-ROUTING = dict({"talk_min": 30, "fast_path": {"max_chars": 20}}, **CFG.get("routing", {}))
+ROUTING = dict({"talk_min": 30, "fast_path": {"max_chars": 20}}, **tasks.config_section(CFG, "routing"))
 TALK_MIN = int(ROUTING["talk_min"])   # 5.0：“对话中”多久没说话过期（分钟）
 MEMO_MAX = 300   # 5.0：主控给成员的协调留言最多多少字（主控不产出给成员的指令）
 POSTED_FILE, BIND_FILE = os.path.join(ROOT, "state", "posted.json"), os.path.join(ROOT, "state", "bindings.json")
 TALK_FILE, CC_FILE = os.path.join(ROOT, "state", "talking.json"), os.path.join(ROOT, "state", "cc.jsonl")   # 5.0：对话中；主控的抄送
 posted, bindings = load(POSTED_FILE, {}), load(BIND_FILE, {})
-if {"max_running", "memory_max"} & set(CFG.get("tasks", {})):
+if {"max_running", "memory_max"} & set(tasks.config_section(CFG, "tasks")):
     log.warning("%s", T('config.json 的 tasks.max_running、memory_max 是 1.x 的配置，2.0 按资源放行，已不再生效'))   # 日志按实例语言写：英文实例运维看英文，/status log 给主人看的也是这份
 
 

@@ -217,7 +217,7 @@ class FeishuChannel(Channel):
         return dict(raw, channel=self.name)
 
     def session_key(self, msg):
-        chat = msg.get("chat_id", "")
+        chat = msg.get("chat_id") or ""
         if msg.get("chat_type") == "p2p": return "p2p:" + chat
         if msg.get("thread_id") and msg.get("root_id"):
             return "grp:" + chat + ":" + str(msg.get("thread_id") or "")

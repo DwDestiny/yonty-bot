@@ -2,7 +2,7 @@
 """读写状态文件：不跟着预先摆好的软链接走。写是随机临时名加 O_EXCL|O_NOFOLLOW 再换上去；独占新建和读也带着 O_NOFOLLOW。
 
 Input:  目标路径和内容
-Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；patch_json() 只改 JSON 里点名的键，原排版和权限留下；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；create() 独占新建一个文件，路径上已经有东西就报错、不覆盖；read() 读一个普通文件的内容，是软链接就报错；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错；
+Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；patch_json() 只改 JSON 里点名的键，原排版和权限留下；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；create() 独占新建一个文件，路径上已经有东西就报错、不覆盖；rotate_file() 顺次轮转有界日志且不覆盖旧轮转文件；read() 读一个普通文件的内容，是软链接就报错；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错；
         rmdir_under() 删目录（只删严格在该功能自己的根目录下的：目标、根目录都取真实路径再比，绝对路径和真实路径里带 .git、目标是仓库根、工作树根、裸仓库根、家目录的都拒绝、记一条日志、不删；
         目标自己是软链接时只删链接、不跟进去）
 Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载。
@@ -418,6 +418,19 @@ def opened(path, flags=os.O_WRONLY | os.O_CREAT | os.O_APPEND, mode="a"):
 def append(path, text):
     check_state(path, text, appended=True)
     with opened(path) as f: f.write(text)
+
+
+def rotate_file(path, keep):
+    """把 path 顺次轮转成 path.1、path.2……，最多保留 keep 份轮转文件；不覆盖已有轮转文件。
+    最后一份位置已经被占了就返回 False，调用方据此停止写入；这样有界日志不会悄悄丢旧内容。路径和换入都只在这里做。"""
+    if type(keep) is not int or keep < 1: return False
+    path = os.fspath(path)
+    if os.path.lexists(path + "." + str(keep)): return False
+    for i in range(keep - 1, 0, -1):
+        src, dst = path + "." + str(i), path + "." + str(i + 1)
+        if os.path.lexists(src): os.replace(src, dst)
+    if os.path.lexists(path): os.replace(path, path + ".1")
+    return True
 
 
 def sha256_file(path):
