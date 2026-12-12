@@ -8,7 +8,7 @@ import ast, collections, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REGISTERED_COUNT = 13
+REGISTERED_COUNT = 21   # 2026-12-12 棘轮补齐 for 变量、path=、同文件助手转手后按现状校准；之后只许减
 REGISTERED = collections.Counter({
     ('tests/test_accept_flow.py', "self.e.inst / 'state' / 'devices'"): 2,
     ('tests/test_scaffold_install.py', 'self.inst'): 1,
@@ -18,6 +18,11 @@ REGISTERED = collections.Counter({
     ('tests/test_setup_wizard.py', 'self.inst / "_tmp"'): 1,
     ('tests/test_setup_wizard.py', 'self.inst / "releases"'): 1,
     ('tests/test_setup_wizard.py', 'old_dir := next(p for p in (self.inst / "releases").iterdir() if p.is_dir() and not p.is_symlink())'): 1,
+    ('tests/test_setup_wizard.py', 'cfg'): 1,
+    ('tests/test_setup_wizard.py', 'd'): 3,
+    ('tests/test_setup_wizard.py', 'self.inst / "bridge.py"'): 1,
+    ('tests/test_setup_wizard.py', 'self.inst / "current"'): 2,
+    ('tests/test_stateguard.py', 'e.inst'): 1,
 })
 
 
@@ -86,6 +91,111 @@ def rmtree_hits_text(text):
             return is_inst(node.elt, env) or any(is_inst(g.iter, env) for g in node.generators)
         return False
 
+    def delete_target(call):
+        """删除调用的目标：位置参数第一个，或关键字 path=。"""
+        if call.args: return call.args[0]
+        return next((k.value for k in call.keywords if k.arg == 'path'), None)
+
+    def param_sources(node, env):
+        """表达式里带着哪些函数参数的来历；env 把变量名映射到参数名集合。只给同文件辅助函数的参数转手做摘要。"""
+        if node is None: return set()
+        if isinstance(node, ast.Name): return set(env.get(node.id, ()))
+        if isinstance(node, ast.Attribute): return param_sources(node.value, env)
+        if isinstance(node, ast.Call):
+            out = param_sources(node.func, env)
+            for a in node.args: out |= param_sources(a, env)
+            for k in node.keywords: out |= param_sources(k.value, env)
+            return out
+        if isinstance(node, ast.BinOp): return param_sources(node.left, env) | param_sources(node.right, env)
+        if isinstance(node, ast.NamedExpr): return param_sources(node.value, env)
+        if isinstance(node, ast.IfExp): return param_sources(node.body, env) | param_sources(node.orelse, env)
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            out = set()
+            for x in node.elts: out |= param_sources(x, env)
+            return out
+        if isinstance(node, ast.Subscript): return param_sources(node.value, env) | param_sources(node.slice, env)
+        if isinstance(node, ast.GeneratorExp):
+            out = param_sources(node.elt, env)
+            for g in node.generators: out |= param_sources(g.iter, env)
+            return out
+        return set()
+
+    def infer_delete_params(fn):
+        """同文件辅助函数里，哪些参数会被转手交给 rmtree/rmdir。只做本文件摘要，不把这函数本身算成一处实例删除。"""
+        positional = list(fn.args.posonlyargs) + list(fn.args.args)
+        allargs = positional + list(fn.args.kwonlyargs)
+        env = {a.arg: {a.arg} for a in allargs}
+        aliases = {}
+        nodes, _nested = scope_nodes(fn)
+        mentions_delete = any(
+            isinstance(n, ast.Attribute) and n.attr in ('rmtree', 'rmdir')
+            or isinstance(n, ast.Name) and n.id in ('rmtree', 'rmdir')
+            or isinstance(n, ast.Constant) and n.value in ('rmtree', 'rmdir')
+            for n in nodes)
+        if not mentions_delete: return set()
+
+        def mark(targets, src):
+            changed = False
+            for tgt in targets:
+                for name in _target_names(tgt):
+                    old = env.get(name, set())
+                    if not src <= old: env[name] = old | src; changed = True
+            return changed
+
+        for _ in range(10):
+            changed = False
+            for n in nodes:
+                if isinstance(n, ast.Assign):
+                    if _is_delete_fn(n.value, aliases):
+                        for tgt in n.targets:
+                            for name in _target_names(tgt):
+                                if not aliases.get(name): aliases[name] = True; changed = True
+                    src = param_sources(n.value, env)
+                    if src and mark(n.targets, src): changed = True
+                elif isinstance(n, ast.AnnAssign) and n.value is not None:
+                    src = param_sources(n.value, env)
+                    if src and mark([n.target], src): changed = True
+                elif isinstance(n, ast.NamedExpr):
+                    src = param_sources(n.value, env)
+                    if src and mark([n.target], src): changed = True
+                elif isinstance(n, ast.For):
+                    src = param_sources(n.iter, env)
+                    if src and mark([n.target], src): changed = True
+            if not changed: break
+
+        found = set()
+        for n in nodes:
+            if not isinstance(n, ast.Call): continue
+            f = n.func
+            attr = f.attr if isinstance(f, ast.Attribute) else ''
+            if _is_delete_fn(f, aliases): found |= param_sources(delete_target(n), env)
+            if isinstance(f, ast.Attribute) and attr in ('rmtree', 'rmdir'): found |= param_sources(f.value, env)
+        return found
+
+    parents = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+    helpers = {}
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)): continue
+        params = infer_delete_params(fn)
+        if params: helpers.setdefault(fn.name, []).append((fn, params, isinstance(parents.get(id(fn)), ast.ClassDef)))
+
+    def helper_hit(call, env):
+        """调用同文件辅助函数时，删实例路径的那个实参；认不出是实例路径是空。"""
+        if isinstance(call.func, ast.Name): entries = helpers.get(call.func.id, [])
+        elif isinstance(call.func, ast.Attribute): entries = helpers.get(call.func.attr, [])
+        else: return None
+        for fn, params, method in entries:
+            positional = [a.arg for a in list(fn.args.posonlyargs) + list(fn.args.args)]
+            for param in params:
+                candidates = [k.value for k in call.keywords if k.arg == param]
+                if param in positional:
+                    idx = positional.index(param)
+                    if method and isinstance(call.func, ast.Attribute) and positional and positional[0] in ('self', 'cls'): idx -= 1
+                    if 0 <= idx < len(call.args): candidates.append(call.args[idx])
+                for candidate in candidates:
+                    if is_inst(candidate, env): return candidate
+        return None
+
     def analyse(root, inherited_env=None, inherited_aliases=None):
         nodes, nested = scope_nodes(root)
         env, aliases = dict(inherited_env or {}), dict(inherited_aliases or {})
@@ -112,12 +222,9 @@ def rmtree_hits_text(text):
                         if not env.get(name): env[name] = True; changed = True
                 elif isinstance(n, ast.NamedExpr) and is_inst(n.value, env) and isinstance(n.target, ast.Name):
                     if not env.get(n.target.id): env[n.target.id] = True; changed = True
-                elif isinstance(n, ast.For) and isinstance(n.iter, ast.Call) and n.iter.args:
-                    f = n.iter.func
-                    walk = (isinstance(f, ast.Attribute) and f.attr == 'walk') or (isinstance(f, ast.Name) and f.id == 'walk')
-                    if walk and is_inst(n.iter.args[0], env):
-                        for name in _target_names(n.target):
-                            if not env.get(name): env[name] = True; changed = True
+                elif isinstance(n, ast.For) and is_inst(n.iter, env):
+                    for name in _target_names(n.target):
+                        if not env.get(name): env[name] = True; changed = True
             if not changed: break
 
         for n in nodes:
@@ -126,10 +233,13 @@ def rmtree_hits_text(text):
             attr = f.attr if isinstance(f, ast.Attribute) else ''
             deleting = _is_delete_fn(f, aliases)
             object_deleting = isinstance(f, ast.Attribute) and attr in ('rmtree', 'rmdir')
-            first = n.args[0] if n.args else None
+            first = delete_target(n)
             hit_node = None
             if deleting and first is not None and is_inst(first, env): hit_node = first
             elif object_deleting and is_inst(f.value, env): hit_node = f.value
+            else:
+                handed = helper_hit(n, env)
+                if handed is not None: hit_node = handed
             if hit_node is not None: out.append(_compact(text, hit_node))
 
         for ch in nested: analyse(ch, env, aliases)
@@ -163,6 +273,9 @@ class InstanceCleanupRatchetTest(unittest.TestCase):
             'other_attr': 'import shutil\nshutil.rmtree(self.fx.inst / "state")\n',
             'walk': 'import os\nfor root, ds, fs in os.walk(self.e.inst, topdown=False):\n    for f in fs: os.unlink(os.path.join(root, f))\n    os.rmdir(root)\n',
             'getattr': 'import shutil\ngetattr(shutil, "rmtree")(getattr(self.e, "inst"))\n',
+            'for_target': 'import shutil\nfor victim in [self.e.inst]:\n    shutil.rmtree(victim)\n',
+            'keyword_path': 'import shutil\nshutil.rmtree(path=self.e.inst)\n',
+            'helper_handoff': 'import shutil\ndef clean(path):\n    shutil.rmtree(path)\nclean(self.e.inst)\n',
         }
         for name, src in samples.items():
             with self.subTest(name=name):
