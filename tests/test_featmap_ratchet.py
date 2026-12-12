@@ -184,8 +184,8 @@ class FeatureMapRatchet(unittest.TestCase):
         ops_verbs = {op for op, _verb, _label in ops_inventory()}
         unknown = sorted(set(OPS_EXEMPT) - ops_verbs)
         self.assertEqual([], unknown, '豁免登记里有已经没有 --do 动词的命令，应删掉登记：' + ', '.join(unknown))
-        self.assertLessEqual(len(OPS_EXEMPT), OPS_EXEMPT_BASELINE, 'tasks.py 豁免登记条数只许减；确需豁免要写清为什么，不能靠它绕开补地图')
-        self.assertLessEqual(len(SLASH_EXEMPT), SLASH_EXEMPT_BASELINE, '斜杠命令非命令登记条数只许减；如果 /webhook 以后真成命令，应删豁免并补地图')
+        self.assertEqual(len(OPS_EXEMPT), OPS_EXEMPT_BASELINE, 'tasks.py 豁免登记条数和基线不一致：减少时把基线一起调小，变多说明在靠豁免绕开补地图')
+        self.assertEqual(len(SLASH_EXEMPT), SLASH_EXEMPT_BASELINE, '斜杠命令非命令登记条数和基线不一致：减少时把基线一起调小；如果 /webhook 以后真成命令，应删豁免、调小基线并补地图')
 
     def test_inventory_sources_still_unique(self):
         """ OPS 和 help 表仍能被静态读出；读不出就是唯一来源坏了，不许在测试里手抄。"""
