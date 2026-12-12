@@ -203,6 +203,14 @@ class FeatureMapRatchet(unittest.TestCase):
         missing = sorted((help_slash_tokens() | approval_slash_tokens()) - known)
         self.assertEqual([], missing, 'help/批准命令拼出了 bridge 命令登记面没有的 slash：' + ', '.join(missing))
 
+    def test_feature_file_mappings_have_live_commands(self):
+        """目标文件登记也要对账：命令删掉后留下死登记，下一个人会以为这里还管着命令面。"""
+        ops_live = {op for op, _verb, _label in ops_inventory()}
+        stale_ops = sorted(set(OPS_FEATURE_FILES) - ops_live)
+        stale_slash = sorted(set(SLASH_FEATURE_FILES) - set(slash_inventory()))
+        self.assertEqual([], stale_ops, 'OPS_FEATURE_FILES 里有已不存在命令的死登记：' + ', '.join(stale_ops))
+        self.assertEqual([], stale_slash, 'SLASH_FEATURE_FILES 里有已不存在命令的死登记：' + ', '.join(stale_slash))
+
 
 if __name__ == '__main__':
     unittest.main()
