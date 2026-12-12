@@ -169,12 +169,33 @@ def sensitive_hits(value):
     return hits
 
 
+def shape_signature(value, key=""):
+    """去重用的形状签名：键、容器类型、列表长度、消息类型原样；值的具体占位和长短不算新形状。"""
+    if isinstance(value, dict):
+        return ["dict", sorted((str(k), shape_signature(v, k)) for k, v in value.items())]
+    if isinstance(value, list):
+        return ["list", len(value), [shape_signature(v, key) for v in value]]
+    if isinstance(value, str):
+        if _key_name(key) in PRESERVE_VALUE_KEYS: return ["text", value]
+        stripped = value.strip()
+        if stripped.startswith(("{", "[")):
+            try: inner = json.loads(value)
+            except ValueError: inner = None
+            else: return ["json", shape_signature(inner)]
+        return ["str"]
+    if isinstance(value, bool): return ["bool"]
+    if value is None: return ["none"]
+    if isinstance(value, int): return ["int"]
+    if isinstance(value, float): return ["float"]
+    return [type(value).__name__]
+
+
 def canonical(row):
-    return json.dumps({"source": row.get("source"), "shape": row.get("shape")}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps({"source": row.get("source"), "shape": shape_signature(row.get("shape"))}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def export_rows(inputs):
-    """读若干 state jsonl，按 source+shape 去重。返回 (行, 敏感命中, 结构错误)。"""
+    """读若干 state jsonl，按 source+形状签名去重。返回 (行, 拒绝原因)；敏感值和坏行都在拒绝原因里，不写原值。"""
     rows, bad, seen = [], [], set()
     for name in inputs:
         with open(name, encoding="utf-8") as f:

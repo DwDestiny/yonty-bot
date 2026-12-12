@@ -121,6 +121,17 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
             self.assertEqual(1, len(out.read_text(encoding='utf-8').splitlines()))
 
+    def test_export_dedupes_same_shape_even_when_text_length_differs(self):
+        rows = [
+            {'schema': 1, 'source': 'feishu-lark-message', 'shape': {'message_id': 'om_fake_a', 'content': 'xx', 'message_type': 'text'}},
+            {'schema': 1, 'source': 'feishu-lark-message', 'shape': {'message_id': 'om_fake_b', 'content': 'xxxxxxxx', 'message_type': 'text'}},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'out.jsonl'
+            r = self.run_export(rows, out)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertEqual(1, len(out.read_text(encoding='utf-8').splitlines()), '正文和假 ID 的具体占位不该当成新形状')
+
     def test_export_rejects_realistic_secret_shapes_without_writing(self):
         rows = [{'schema': 1, 'source': 'feishu-lark-message', 'shape': {'message_id': 'ou_0123456789abcdef', 'x': 'a@example.com'}}]
         with tempfile.TemporaryDirectory() as td:
