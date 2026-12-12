@@ -4,7 +4,8 @@ Input:  app/ops.py 的 OPS（tasks.py 子命令和 --do 动词唯一来源）、
         app/present.py 的批准命令拼法、.agents/skills/verify-yonty-bot/features/
 Output: unittest 结果
 Pos:    静态棘轮。功能地图条目只看各文件“## 子功能”一节：命令写在代码块、_ctl_ 操作里都不算数；
-        确属智能体内部协议、不由主人功能地图单独验的命令登记在 OPS_EXEMPT 并写清为什么，登记条数只许减。
+        确属智能体内部协议、不由主人功能地图单独验的命令登记在 OPS_EXEMPT；命令登记面里不是服务直接答功能的词登记在 SLASH_EXEMPT。
+        两处登记都写清为什么，条数只许减。
 """
 import ast
 import importlib.util
