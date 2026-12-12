@@ -647,7 +647,7 @@ allow = CFG.get("allow_extra", [])   # 宽窄在开头查过
 settings = {"permissions": {"deny": list(dict.fromkeys(deny)), **({"allow": list(dict.fromkeys(allow))} if allow else {})},
             "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook("lark_identity.py"), hook("wecom_guard.py"),
                                                                   hook("git_guard.py")]},
-                                     {"matcher": "Read|Grep|Glob|Bash|Edit|Write|NotebookEdit", "hooks": [hook("private_guard.py")]},
+                                     {"matcher": "Read|NotebookRead|Grep|Glob|LS|Bash|Edit|Write|NotebookEdit", "hooks": [hook("private_guard.py")]},
                                      {"matcher": "mcp__.*", "hooks": [hook("mcp_guard.py")]},
                                      {"matcher": "Bash", "hooks": [hook("command_guard.py"), hook("device_guard.py"), hook("irreversible_gate.py")]},
                                      {"matcher": "*", "hooks": [hook("scope_guard.py")]}],
