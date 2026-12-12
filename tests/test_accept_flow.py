@@ -55,7 +55,9 @@ def seed_instance_pycache(inst):
     if not _PYCACHE_READY:
         compileall.compile_dir(str(APP), quiet=2)
         _PYCACHE_READY = True
-    for src in APP.rglob('*.py'):
+    from bases import repo_files   # 仓库文件清单走 git ls-files（bases 循环 import 本文件，函数内现取）；APP.rglob 会把工作树里不属仓库的临时文件算进扫描
+    for src in repo_files('app'):
+        if src.suffix != '.py': continue
         try: rel = src.relative_to(APP)
         except ValueError: continue
         dst = Path(inst) / rel
