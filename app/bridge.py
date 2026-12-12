@@ -400,7 +400,7 @@ STOP_WORDS = re.compile(r"^(?:先|都|全部|全|赶紧)?(?:停|停下|停下来
 # ---------- 任务回报交给主控：后台任务的完成、提问、失败先进派活的那个会话，主控自己收尾，再对人汇报 ----------
 RELAY_ON = tasks.T.get("relay", True)
 OVERDUE = ("overdue", "overdue2")   # 跑太久，没停，等上级处置：先上级成员，没动静再升一级
-NOT_REDO = re.compile(r"^\s*(?:原因|reason)\s*[:：]\s*(?:任务书漏|评审必修|CI没过|环境|需求变|下一步|spec-gap|review-required|ci-failed|environment|scope-change|next-step)", re.M | re.I)   # 写了这些不算没做好；没写原因的按没做好算
+NOT_REDO = retro.LINE   # 返工原因词形只经 retro 的协议词表正则；写了已登记原因不算没做好，没写原因的按没做好算
 RELAY_KINDS = ("question", "done", "failed", "lost", "blocked", "nudge") + OVERDUE
 RELAY_HEAD = {"done": "完成", "question": T('有提问'), "failed": T('失败'), "lost": T('中断'), "blocked": T('上游没成'), "nudge": T('要处理'), "overdue": T('超时，等处置'), "overdue2": T('超时，等处置')}
 RELAY_MAX = int((CFG.get("tasks") or {}).get("relay_max") or 10)   # 防没人看着时智能体之间无限返工：每个任务最多自动多跑这么多轮，主人说句话就重新数
