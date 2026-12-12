@@ -1,10 +1,10 @@
 # Yonty Bot 功能地图
 
-> 1.1.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 1.3.0 · 2026-12-12 · 维护：Yonty Bot contributors
 
 索引，也是全面回归时从上到下走的顺序。每份功能文件四节：子功能、怎么到这里、用 ctl 怎么操作、容易看错的地方。操作工具 `ctl` 在 skill 目录里，用法见 [../SKILL.md](../SKILL.md)；所有命令都在仓库根目录跑，写完整路径，证据放 `_tmp/verify/evidence/`（不进仓库）。
 
-1. [斜杠命令](slash-commands.md)：/help、/status、/model、/agents、/members、/tasks
+1. [斜杠命令](slash-commands.md)：/help、任务和需求树、停工复工、权限入口、升级回执
 2. [私聊派活到任务回报](dispatch-report.md)：主线，主人私聊派活 → 主负责人拆活 → 任务后台跑 → 回报往上交
 3. [成员直达 /talk](talk.md)：主人直接跟成员说话，/back 回主控
 4. [权限请求三选项](perms.md)：允许一次、总是允许、拒绝
@@ -13,5 +13,10 @@
 7. [任务来源缺字段时的回报去处](origin.md)：origin 漏斗补齐、认不出按群补、渠道没登记按主人私聊并记决策
 8. [安装和升级前的系统前提预检](sysreq.md)：缺 tzdata/bwrap 一开始就拦，Node 只警告
 9. [菜谱（个人场景）](recipes.md)：主控照 recipes/ 建成员挂定时；收回权限下一轮生效
+10. [项目、多仓库和主负责人](projects.md)：/projects，合并、挪仓库、撤销、拆回
+11. [申请读文件和分页读](grants.md)：申请、批准、分页读、收回和安全复核
+12. [成员和线](members.md)：建改退成员、开收改线、改名后的归属
+13. [外部事件和盯着的工作](webhook.md)：hook 来源、watch 登记、验签和权限边界
+14. [智能体办事命令](agent-ops.md)：tasks.py 无 --do 子命令的命令面，防代码和地图漂移
 
-还没写进地图的功能（改到它们时先补地图再验）：/upgrade 升级、旁听、webhook、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、动作、复盘。/stop /resume /why /allow /todo /perms 的操作写在[斜杠命令](slash-commands.md)，/perms revoke 写在[权限请求三选项](perms.md)。
+命令面的对账由 `python3 -m unittest tests.test_featmap_ratchet` 管：tasks.py 的 --do 动词、无 --do 子命令、命令登记面和实现里直接答的斜杠命令缺地图条目会直接红，照着报错补到对应文件。还没写进地图的整块功能：旁听、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、动作、复盘；完整升级流程（升级回执已写在[斜杠命令](slash-commands.md)）。
