@@ -169,7 +169,7 @@ class LayoutTest(MenuBase):
         self.assertNotIn('/task 短名#N [info|diff|brief|cancel|clean]', detail)
         examples = {
             'help': '/help', 'projects_init': f'/projects init {self.e.work / "missing"} HelpLead',
-            'tasks': '/tasks', 'task': '/task proj#1',
+            'tasks': '/tasks', 'task': '/task proj#1', 'task_clean_archive': '/task clean proj#1 存档后清',
             'todo': '/todo', 'status': '/status', 'why': '/why proj#1', 'team': '/team', 'members': '/members', 'projects': '/projects',
             'member_rename': '/member rename Max Lin',
             'member_alias': '/member alias Max 小马',

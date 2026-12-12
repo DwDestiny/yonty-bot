@@ -226,7 +226,7 @@ def cleanup(t):
     b = t.get("branch") or ""
     if not b.startswith("bot/"): return False, T('{0} 的分支 {1} 不是 bot/ 开头的，不删', n, b or T('（没有）'))
     wt, root = os.path.realpath(t.get("worktree") or ""), os.path.realpath(tk.TASK_ROOT)
-    if t.get("worktree") and not wt.startswith(root + os.sep): return False, T('{0} 的工作树不在 {1} 下，不删', n, tk.TASK_ROOT)
+    if t.get("worktree") and not wt.startswith(root + os.sep): return False, T('{0} 的工作树不在 {1} 下，不删', n, tk.present.short_path(tk.TASK_ROOT))   # 路径给人看的短写
     tm = tk._mod_team()
     if t.get("plan") and not t.get("schedule") and tm.plan_open(tk._me(), t.get("project"), t["plan"]):
         return False, T('方案“{0}”还开着，{1} 以后可能还要接着做（返修、发版），这个版本收尾后再清', t['plan'], n)
@@ -238,16 +238,18 @@ def cleanup(t):
     done = []
     if os.path.isdir(t.get("worktree") or "") or os.path.isdir((t.get("worktree") or "") + ".claude"):
         ok, err = tk.remove_worktree(t)
-        if not ok: return False, T('{0} 的工作树删不掉（{1}），可能有没提交的改动，先看一眼', n, err)
-        done.append(T('工作树'))
+        if not ok:   # 没提交的改动挡的：err 已经是人话（列文件），这里给智能体说清怎么办；别的原因 err 也是人话（git_why），不回 git 原话
+            return False, (T('{0} 的工作树和分支都没删：{1}。先提交，再清一次；要留着这些改动又想清，请{2}发 /task clean {0} 存档后清。', n, err, tk.OWNER_NAME)
+                           if tk.uncommitted(t) else T('{0} 的工作树删不掉，分支也没删：{1}', n, err))
+        if not err: done.append(T('工作树'))   # 说明不是空串：工作区本来就清过了，这次没删东西
     tk.git(t["repo"], "worktree", "prune")
     if tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + b).returncode == 0:
         r = tk.git(t["repo"], "branch", "-D", b)
-        if r.returncode: return False, T('{0} 的本地分支 {1} 删不掉：{2}', n, b, r.stderr.strip()[-200:])
+        if r.returncode: return False, T('{0} 的本地分支 {1} 删不掉：{2}', n, b, tk.git_why(t, r.stderr))   # 原话带着那个工作区的完整路径，不回
         done.append(T('本地分支 {0}', b))
     if tk.git(t["repo"], "ls-remote", "--exit-code", "--heads", "origin", b).returncode == 0:
         r = tk.git(t["repo"], "push", "--quiet", "origin", "--delete", b)
-        if r.returncode: return False, T('{0} 的远端分支 {1} 删不掉：{2}', n, b, r.stderr.strip()[-200:]) + (T('（{0}已经删了）', T('、').join(done)) if done else "")
+        if r.returncode: return False, T('{0} 的远端分支 {1} 删不掉：{2}', n, b, tk.git_why(t, r.stderr)) + (T('（{0}已经删了）', T('、').join(done)) if done else "")   # 远端的原话里可能有带令牌的地址，不回
         done.append(T('远端分支'))
     tk.update(t["id"], _touch=False, cleaned=time.time())
     tk.decide(T('清理任务'), task=n, branch=b, why=T('、').join(done) or T('没有要删的'))

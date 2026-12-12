@@ -71,6 +71,60 @@ class CloneTest(unittest.TestCase):
         ok, err = self.t.remove_worktree(self.t.load(self.run_['id']))
         self.assertFalse(ok); self.assertIn('先不删', err); self.assertTrue(self.wt.exists())
 
+    def test_archive_then_clean_saves_the_uncommitted_changes_of_a_clone(self):
+        """存档后清碰上独立 clone：没提交的改动在沙箱里提交成存档提交，分支带着它拉回主仓库，然后才删目录；沙箱搭不起来就不存（也不删）。"""
+        self.commit(); (self.wt / 'new.txt').write_text('hello\n')
+        real = self.run_['scope']
+        self.t.update(self.run_['id'], _force=True, scope=str(self.e.work / 'no-such-scope.json'))
+        sha, why = self.t.archive_wip(self.t.load(self.run_['id']))
+        self.assertEqual((sha, bool(why)), ('', True)); self.assertTrue(self.wt.exists())
+        self.t.update(self.run_['id'], _force=True, scope=real)
+        sha, why = self.t.archive_wip(self.run_)
+        self.assertEqual(why, '')
+        tip = self.rev(self.wt, 'HEAD')
+        self.assertTrue(tip.startswith(sha)); self.assertIn('清理前存档', git(self.wt, 'log', '-1', '--format=%s').stdout)
+        self.assertEqual(self.rev(self.repo, self.br), '', '存档提交还在 clone 里')
+        ok, err = self.t.remove_worktree(self.run_)
+        self.assertTrue(ok, err); self.assertFalse(self.wt.exists())
+        self.assertEqual(self.rev(self.repo, self.br), tip, '分支带着存档提交回到主仓库')
+        self.assertEqual(git(self.repo, 'show', f'{self.br}:new.txt').stdout, 'hello\n')
+
+    def test_plain_clean_keeps_a_clone_with_uncommitted_changes(self):
+        """普通 /task clean 碰上有没提交改动的独立 clone：跟工作树一样不删（以前直接删目录，改动就丢了），回执列出文件、给“存档后清”这条路，不带 git 原话。
+        沙箱搭不起来、问不出它有没有改动：不知道也不删。"""
+        self.commit(); (self.wt / 'new.txt').write_text('hello\n')
+        tracked = git(self.wt, 'ls-files').stdout.split('\n')[0]
+        (self.wt / tracked).write_text('changed\n')
+        self.t.update(self.run_['id'], _force=True, status='done'); self.run_ = self.t.load(self.run_['id'])
+        ref = self.t.ref(self.run_)
+        ok, err = self.t.remove_worktree(self.run_)
+        self.assertFalse(ok); self.assertTrue(self.wt.is_dir(), err)
+        for f in (tracked, 'new.txt'): self.assertIn(f, err)
+        self.assertNotIn('--force', err); self.assertNotIn('fatal', err)
+        out = self.e.b.task_command(self.e.ev(f'/task clean {ref}'))
+        self.assertTrue(self.wt.is_dir(), out); self.assertEqual('hello\n', (self.wt / 'new.txt').read_text())
+        for f in (tracked, 'new.txt'): self.assertIn(f, out)
+        self.assertIn('没提交', out); self.assertIn(f'/task clean {ref} 存档后清', out)
+        self.assertNotIn('--force', out); self.assertNotIn('fatal', out)
+        self.assertFalse(self.t.load(self.run_['id']).get('cleaned'))
+        self.t.update(self.run_['id'], _force=True, scope=str(self.e.work / 'no-such-scope.json'))
+        ok, err = self.t.remove_worktree(self.t.load(self.run_['id']))
+        self.assertFalse(ok, err); self.assertIn('先不删', err); self.assertTrue(self.wt.is_dir())
+
+    def test_cleanup_on_a_dirty_clone_says_what_to_do(self):
+        """tasks.py cleanup（智能体用的）碰上有没提交改动的独立 clone：工作区和分支都不删，回执说清怎么办（提交，或请主人存档后清），不带 git 原话。"""
+        self.commit(); (self.wt / 'new.txt').write_text('hello\n')
+        self.t.update(self.run_['id'], _force=True, status='done', requester=dict(self.run_['requester'], owner=True))
+        t = self.t.load(self.run_['id'])
+        real, self.t.merged_why = self.t.merged_why, lambda x: ''   # 只看到删工作区这一步：分支合没合不是这里看的
+        self.addCleanup(lambda: setattr(self.t, 'merged_why', real))
+        ok, msg = self.t.cleanup(t)
+        self.assertFalse(ok, msg); self.assertTrue(self.wt.is_dir())
+        self.assertIn('new.txt', msg); self.assertIn('没提交', msg)
+        self.assertIn(f'/task clean {self.t.ref(t)} 存档后清', msg)
+        self.assertNotIn('--force', msg); self.assertNotIn('fatal', msg)
+        self.assertFalse(self.t.load(t['id']).get('cleaned'))
+
     def test_box_cannot_touch_main_repo(self):
         refs = git(self.repo, 'for-each-ref').stdout
         cfg = (self.repo / '.git' / 'config').read_text()
@@ -111,7 +165,8 @@ class CloneTest(unittest.TestCase):
         self.assertEqual(self.t.clone_fetch(t), ''); self.assertFalse(self.fired(), '拉回分支')
         self.assertEqual(self.rev(self.repo, self.br), tip)
         self.t.run_verify(dict(t, verify='git status')); self.assertFalse(self.fired(), '验证命令')
-        self.assertTrue(self.t.remove_worktree(t)[0]); self.assertFalse(self.fired(), '清理')
+        ok, err = self.t.remove_worktree(t); self.assertFalse(self.fired(), '清理')
+        self.assertFalse(ok); self.assertTrue(self.wt.is_dir()); self.assertIn('a.txt', err)   # 种配置时把工作区里的文件都改了：有没提交的改动就不删，改动是在沙箱里问的
 
     def test_commondir_rewrite_from_box(self):
         """复审的复现：在沙箱里把 commondir 指到带 fsmonitor 的配置，等服务在沙箱外跑 git status。"""

@@ -987,6 +987,7 @@ TEXT = {
     "help.usage.task_follow": {"zh": "短名#N 内容", "en": "short-name#N message"},
     "help.usage.tasks": {"zh": "/tasks", "en": "/tasks"},
     "help.usage.task": {"zh": "/task [info|diff|brief|cancel|clean] 短名#N", "en": "/task [info|diff|brief|cancel|clean] short-name#N"},
+    "help.usage.task_clean_archive": {"zh": "/task clean 短名#N 存档后清", "en": "/task clean short-name#N archive"},
     "help.usage.todo": {"zh": "/todo", "en": "/todo"},
     "help.usage.status": {"zh": "/status [log]", "en": "/status [log]"},
     "help.usage.why": {"zh": "/why 短名#N", "en": "/why short-name#N"},
@@ -1031,6 +1032,7 @@ TEXT = {
     "help.cmd.task_follow": {"zh": "给这个任务补一句或回答它的问题", "en": "add an instruction or answer this task"},
     "help.cmd.tasks": {"zh": "任务列表：等人处理的在前", "en": "task list, with items needing people first"},
     "help.cmd.task": {"zh": "一个任务的详情、改动、任务书、取消或清理", "en": "details, diff, brief, cancellation, or cleanup for one task"},
+    "help.cmd.task_clean_archive": {"zh": "删工作树；工作区里有没提交的改动时，先存成任务分支上的存档提交再删", "en": "remove the worktree; if it has uncommitted changes, save them as an archive commit on the task branch first"},
     "help.cmd.todo": {"zh": "现在等你处理的事", "en": "items waiting for you"},
     "help.cmd.status": {"zh": "要等的事、在跑任务、额度和服务状态", "en": "waiting items, running tasks, quota, and service health"},
     "help.cmd.why": {"zh": "为什么排队、改投或没开工", "en": "why work queued, rerouted, or did not start"},
@@ -1965,6 +1967,9 @@ PROTOCOL_ALIASES = {
     },
     "review": {
         "analyze": {"zh": ["复盘"], "en": ["review", "retro"], "legacy": []},
+    },
+    "clean_mode": {   # /task clean 短名#N 后面的方式词
+        "archive": {"zh": ["存档后清"], "en": ["archive"], "legacy": []},
     },
     "actor": {
         "owner": {"zh": ["主人"], "en": ["owner"], "legacy": []},

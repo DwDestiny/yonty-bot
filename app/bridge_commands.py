@@ -1151,6 +1151,8 @@ def task_command(ev):
             if e: return f"{tasks.ref(t)} {e}"
             done = "tree.redo.root_done" if tasks.is_need_root(t) else "tree.redo.done"
             return tasks.tr(done, ref=tasks.ref(t), new=tasks.ref(new)) + tasks.redo_tier_note(new)
+        archive = len(arg) == 3 and arg[0] == "clean" and tasks.i18n.canon("clean_mode", arg[2]) == "archive"   # /task clean 短名#N 存档后清（英文 archive）
+        if archive: arg = arg[:2]
         if not arg or len(arg) > 2 or (len(arg) == 2 and arg[0] not in ("brief", "cancel", "clean", "close", "info")) or not tasks.parse_ref(arg[-1]):
             return usage
         t, err = br.find_task(arg[-1], [t for t in tasks.all_tasks() if br.can_see(t, ev)])
@@ -1171,9 +1173,23 @@ def task_command(ev):
             return T('{0} 停了。', n) + "".join(x if x.endswith(("。", "！", "？", ".", "!", "?")) else x + T('。') for x in br.cancel_notes(t, moved, target, stopped)) + (T('分支 {0}{1}{2} 留着。', br.BT, t['branch'], br.BT) if t.get("session_started") else "")   # 收尾标点按语言：英文译文自带句点的不再加
         if not owner: return br.owner_refusal(tasks.tr("owner.clean_worktree"), "do")
         if t["status"] in tasks.ACTIVE: return T('{0} 还没结束。', n)
+        sha = ""
+        if archive:   # 先存档：存不成就不删
+            sha, why = tasks.archive_wip(t)
+            if why: return T('{0} 的改动没存成档，工作树没删：{1}', n, why)
         ok, err = tasks.remove_worktree(t)
         if ok: tasks.update(t["id"], cleaned=True)
-        return T('{0} 的工作树删了，分支留着。', n) if ok else T('没删成：{0}', err)
+        if ok and err:   # 工作区已经清过了（上次清的，或者从来没用上）：不再说没删成，分支留没留照实说
+            left = tasks.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + (t.get("branch") or "")).returncode == 0
+            return T('{0} 的工作区已经清过了', n) + (T('（分支 {0} 还在）', t['branch']) if left else T('，分支也不在了'))
+        if ok and sha: return T('{0} 的改动存成了存档提交 {1}，工作树删了，分支 {2} 留着。', n, sha, t['branch'])
+        if ok: return T('{0} 的工作树删了，分支留着。', n)
+        dirty = tasks.uncommitted(t)   # git 因为没提交的改动拒删：说人话、列文件、给两条路，不回它的原话（用户入口没有 --force）
+        if dirty and sha: return T('{0} 的改动存成了存档提交 {1}，工作树没删成：换人前留下的那一份里还有没提交的改动（{2}）。让负责人提交它，再清一次。', n, sha, tasks.uncommitted_text(dirty))
+        if dirty:
+            return T('{0} 的工作树没删：工作区里有没提交的改动（{1}）。让负责人提交，或者发 {2}/task clean {0} 存档后清{3}：服务先把改动存成任务分支上的一个存档提交，再删工作树。',
+                      n, tasks.uncommitted_text(dirty), br.BT, br.BT)
+        return T('{0} 的改动存成了存档提交 {1}，工作树没删成：{2}', n, sha, err) if sha else T('{0} 的工作树没删，分支也没动：{1}', n, err)
     if slash_exact(text, "team"):
         if not owner: return br.owner_refusal("/team", "view")
         return br.team_view()

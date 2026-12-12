@@ -328,10 +328,15 @@ class Cleanup(OC.Harness):
         self.assertFalse(r['ok'], r); self.assertEqual(self.gone(t), (False, False, False))
 
     def test_dirty_worktree_kept(self):
+        """有没提交的改动：工作区和分支都不删；回执给智能体列文件、说清怎么办（提交，或请主人存档后清），不带 git 原话（这个命令没有 --force）。"""
         t, _ = self.made(merge='merge')
         Path(t['worktree'], 'a.txt').write_text('改了没提交\n')
         r = self.clean(t)
-        self.assertFalse(r['ok'], r); self.assertTrue(os.path.isdir(t['worktree']))
+        self.assertFalse(r['ok'], r); self.assertEqual(self.gone(t), (False, False, False))
+        self.assertIn('a.txt', r['error']); self.assertIn('没提交', r['error'])
+        self.assertIn('提交', r['error']); self.assertIn(f'/task clean {self.t.ref(t)} 存档后清', r['error'])
+        self.assertNotIn('--force', r['error']); self.assertNotIn('fatal', r['error'])
+        self.assertFalse(self.t.load(t['id']).get('cleaned'))
 
     def test_non_bot_branch_kept(self):
         t, _ = self.made(merge='merge')
@@ -356,6 +361,49 @@ class Cleanup(OC.Harness):
         x = self.e.task(status='running', title='接着做'); self.t.update(x['id'], branch=t['branch'])   # 建任务时分支由服务起名，这里改成同一条
         r = self.clean(t)
         self.assertFalse(r['ok'], r); self.assertIn('没完的任务', r['error']); self.assertEqual(self.gone(t), (False, False, False))
+
+    def plain(self, r):
+        """回执里不带 git 原话，也不带这次测试目录下的任何完整路径。"""
+        out = r.get('error') or r.get('msg') or ''
+        for raw in ('fatal', 'is not a working tree', str(self.e.base)): self.assertNotIn(raw, out)
+
+    def test_cleaning_again_says_so_without_quoting_git(self):
+        """清过了再清：回一句已经清理过了，别的工作区、分支都没动。"""
+        t, _ = self.made(merge='merge')
+        self.assertTrue(self.clean(t)['ok'])
+        r = self.clean(t)
+        self.assertTrue(r['ok'], r); self.assertIn('已经清理过', r['msg']); self.assertIn(self.t.ref(t), r['msg'])
+        self.plain(r)
+
+    def test_worktree_git_no_longer_knows_is_kept_and_git_is_not_quoted(self):
+        """目录还在、git 已经不把它当工作树了（登记丢了）：不删，回执说人话、带任务的短名，不带 git 原话和完整路径。"""
+        t, _ = self.made(merge='merge')
+        away = t['worktree'] + '.away'
+        os.rename(t['worktree'], away); git('worktree', 'prune', cwd=self.e.repo); os.rename(away, t['worktree'])
+        r = self.clean(t)
+        self.assertFalse(r['ok'], r); self.assertIn('删不掉', r['error']); self.assertIn(self.t.ref(t), r['error'])
+        self.plain(r); self.assertTrue(os.path.isdir(t['worktree']))
+        self.assertEqual(self.gone(t), (False, False, False))
+
+    def test_branch_checked_out_elsewhere_is_kept_and_git_is_not_quoted(self):
+        """分支正被另一个工作区用着、git 不让删：分支不删，回执说人话，不带 git 原话和那个工作区的完整路径。"""
+        t, _ = self.made(merge='merge')
+        other = self.e.base / 'elsewhere' / 'other'; other.parent.mkdir(parents=True)
+        git('worktree', 'remove', t['worktree'], cwd=self.e.repo); git('worktree', 'add', '-q', str(other), t['branch'], cwd=self.e.repo)
+        r = self.clean(t)
+        self.assertFalse(r['ok'], r); self.assertIn('删不掉', r['error']); self.assertIn('正被另一个工作区用着', r['error'])
+        self.assertNotIn('checked out', r['error']); self.plain(r)
+        self.assertEqual(self.gone(t), (True, False, False))
+
+    def test_remote_refusing_the_delete_is_not_quoted(self):
+        """远端不收这次删除（钩子拒了）：远端分支还在，回执说人话，不回 git 和远端的原话（里面可能有带令牌的地址）。"""
+        t, _ = self.made(merge='merge')
+        hook = self.bare / 'hooks' / 'pre-receive'
+        hook.write_text('#!/bin/sh\necho "rejecting ' + str(self.e.base) + '/x" >&2\nexit 1\n'); hook.chmod(0o755)
+        r = self.clean(t)
+        self.assertFalse(r['ok'], r); self.assertIn('远端分支', r['error']); self.assertIn('删不掉', r['error'])
+        self.assertNotIn('rejecting', r['error']); self.plain(r)
+        self.assertNotEqual(git('ls-remote', '--heads', str(self.bare), t['branch'], cwd=self.e.repo), '')
 
     def test_cleaned_task_cannot_resume(self):
         """清理过的任务再被叫起来：直接按失败收，不从旧起点重新切分支。"""
