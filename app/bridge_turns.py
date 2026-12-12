@@ -1114,6 +1114,7 @@ def with_retry(ev, key, result, redo, follow=True):
     def sticky_text(exclude=()):
         excl = [str(x) for x in exclude]
         return "\n".join(tasks.tr("bridge.err_note", why=str(x)) for x in sticky if str(x) not in excl)
+    sticky_add(br.TURN_FAILS.get(key) or [])   # 第一轮里主控当场敲、没办成的服务命令（合并预演被拒这类）：原因先记进来，重写改口也丢不掉
     for i in range(3):
         errs = []
         result = run_ordered(ev, result, errs, notes, follow=follow)   # #88：没办成的转交、派活、管任务跟原来一样退回重写；执行顺序按写下的先后
@@ -1146,6 +1147,8 @@ def with_retry(ev, key, result, redo, follow=True):
         if again is None:
             result = (result + "\n\n" + sticky_text()).strip() if sticky else result; break   # 写死全角标点改走 i18n：英文实例是半角带空格
         result = again
+        sticky_add(br.TURN_FAILS.get(key) or [])   # 重写这一轮里又敲了没办成的命令：一并带上
+    br.TURN_FAILS.pop(key, None)
     miss = br.NEED_MISSING.pop(key, None)
     fallback = i == 2 and redo is not None and bool(miss and len(miss) > 2 and miss[2] >= 2)   # 三次都没办成，而且这句被拒过两次（只拒一次、后面改口不交了的不算）
     if follow and fallback and miss and miss[1] == (ev.get("content") or "").strip() and not tasks.words_attributed(ev.get("message_id")):

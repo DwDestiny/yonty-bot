@@ -110,6 +110,21 @@ class Cmds(Harness):
         self.assertIn('shop-admin', p['shop']['aliases'])
         self.assertEqual(self.t.members.get(self.t._me(), 'AdminLead')['status'], 'retired')
 
+    def test_merge_preview_refusal_reaches_owner_despite_ack(self):
+        """项目合并预演被拒、主控改口只回"收到"：主人照样看到真实的拒绝原因，不是一句空回（验收 tclose 第 5 条）。"""
+        shop = self.e.work / 'shop'
+        TT.A.git_repo(shop, self.e.base / 'shop.git')
+        self.e.seed_lead(str(shop), 'ShopLead')
+        self.turns([('收到', [(['project', '--do', 'merge', '--project', 'shop', '--source', 'not-exist'], '')])])
+        self.say('把 not-exist 并到 shop，先看看会动什么')
+        r = self.receipts()[-1]
+        self.assertFalse(r['ok'], r)   # 夹具：预演确实被拒
+        err = r.get('error') or r.get('err') or ''
+        self.assertTrue(err, r)
+        seen = self.said()
+        self.assertNotEqual(seen.strip(), '收到', '主人不能只看到空回：' + seen)
+        self.assertIn('not-exist', seen, '主人要看到真实原因（点名对象）：' + seen)
+
     def test_handoff_new_task_title_comes_from_handoff_memo(self):
         """handoff 新起一轮：标题取 handoff 带的协调内容摘要，不取触发这一轮的主人原话。"""
         self.turns([('好', [(['handoff', '--project', 'proj', '--title', '重开工具权限补齐后的修复'], '重开工具权限补齐后的修复')])])
