@@ -34,7 +34,7 @@
 |---|---|
 | `actions.py` | 动作 |
 | `agent_updates.py` | Agent 版本检测、更新闭环（独立目录装新版、自测过了才换）和自检 |
-| `agents.py` | 智能体适配层；不可用原因的来源 |
+| `agents.py` | 智能体适配层（钩子入口、启动参数）；不可用原因的来源 |
 | `acp.py` | ACP v1 stdio JSON-RPC 客户端内核 |
 | `config.example.json` | 实例配置样例 |
 | `decide.py` | 决策点和影子记录 |
@@ -102,7 +102,7 @@
 | `wecom_guard.py` | 按发信人限制 wecom-cli |
 | `mcp_guard.py` | MCP 工具只给主人本人会话 |
 | `private_guard.py` | 私密资料读取和全库搜索边界 |
-| `scope_guard.py` | 一次运行的“范围-工具”边界 |
+| `scope_guard.py` | 一次运行的“范围-工具”边界；带范围的写边界 |
 | `task_inbox.py` | 任务收件箱未取条目的提示 |
 | `git/fcb-githook` | pre-push 分发、分支和密钥检查 |
 | `git/fcb-forward` | 其余 git 钩子转发 |

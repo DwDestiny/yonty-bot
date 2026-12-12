@@ -346,6 +346,19 @@ def _deny_capabilities(values):
     return out
 
 
+def native_deny_tools(values):
+    """角色禁用的条目翻成 Claude 形状的原生工具名（Claude Code 的 --disallowedTools、ZCode 的 --disallowed-tools 只认工具名，能力名和组名它不认）。
+    能力名、组名、旧工具名都收，组名展开成它的全部工具；没登记的名字原样留着交给原生（TodoWrite 这类内部工具的原名只有原生认得）。"""
+    out = []
+    items = re_split_commas(values) if isinstance(values, str) else list(values or [])
+    for item in items:
+        caps = _capability_name(str(item)) or [str(item)]
+        for cap in caps:
+            for name in (HARNESS_MAP["claude"].get(cap) if cap in CAPS_V1 else (cap,)):
+                if name and name not in out: out.append(name)
+    return out
+
+
 def re_split_commas(value):
     return [x.strip() for x in str(value or "").split(",") if x.strip()]
 
@@ -384,4 +397,4 @@ __all__ = ["CATALOG_V1", "CAPS_V1", "CAP_INPUT_ALIASES", "CAPS_CATALOGS", "INTER
            "catalog_caps", "expand_caps", "expand_input_caps", "LEGACY_TOOL_CAPS", "LEGACY_INTERNAL_TOOLS",
            "legacy_tool_cap", "translate_legacy_tools_detail", "translate_legacy_tools", "legacy_caps",
            "reverse_map", "capability_of", "mapping_state", "event_capability", "claude_tool_for", "native_tool_map",
-           "permission_rule", "permission_rule_caps"]
+           "permission_rule", "permission_rule_caps", "native_deny_tools"]

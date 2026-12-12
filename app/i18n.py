@@ -616,6 +616,7 @@ TEXT = {
     "scope.review_deny": {"zh": "评审范围不放能力 {cap}", "en": "the review scope does not allow capability {cap}"},
     "scope.mcp_deny": {"zh": "范围不放 MCP 能力", "en": "the scope does not allow capability mcp.use"},
     "scope.read_boundary": {"zh": "这个路径不在已批准的读边界里", "en": "this path is outside the approved read boundary"},
+    "scope.write_boundary": {"zh": "这个路径不在已批准的写边界里：{path}。权限范围只许写工作目录和项目仓库，没给这个路径（范围-读批了的目录也只能读）。要写项目外的文件，请创建者改范围。", "en": "this path is outside the approved write boundary: {path}. The permission scope only allows writes to the working directory and the project repository; it does not cover this path (directories approved in the read scope are read-only). To write a file outside the project, ask the creator to change the scope."},
     "agents.acp_bad_json": {"zh": "ACP 对端发的不是合法 JSON", "en": "the ACP peer sent invalid JSON"},
     "agents.acp_too_long": {"zh": "ACP 单条消息超过 8MB", "en": "an ACP message exceeded 8MB"},
     "agents.acp_eof": {"zh": "ACP 进程没回完话就退出了{detail}", "en": "the ACP process exited before answering{detail}"},

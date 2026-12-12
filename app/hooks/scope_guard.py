@@ -5,6 +5,7 @@ Input:  Claude Code 形状的 PreToolUse JSON（stdin）；环境变量 FCB_SCHE
 Output: 违规时 exit 2，stderr 写原因；否则 exit 0（给搜索带上排除时 exit 0，stdout 写 PreToolUse 的 updatedInput）
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。原生工具名先归一成 permcaps 原子能力，再按
         TaskScope 能力、角色能力 deny、实例通用护栏同一条次序判定；映射表外的名字按未知工具拒绝。Claude 默认成员保持原行为。
+        带范围的权限另有写边界（#199）：结构化写只许写工作目录和项目仓库，项目外的路径在这一层就拦，不靠沙箱兜底。
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -874,15 +875,19 @@ def read_boundary_ok(p, sc, cwd, cfg):
     return any(under(p, x) for x in roots if isinstance(x, str) and x)
 
 
+def write_boundary_ok(p, sc, cwd):
+    """写边界：工作目录和项目仓库以内。已批的范围-读只给读；实例目录、工作流文件在 instance_policy 里已经拒了。"""
+    roots = [cwd, sc.get("repo") or ""]
+    return any(under(p, x) for x in roots if isinstance(x, str) and x)
+
+
 def request_scope_ok(sc, cwd, cfg):
     """Devin request_scope 是一次性边界申请：按目标路径的读/写边界现判，不留下永久放行。"""
     ti = data.get("tool_input") or {}
     paths = event_paths(ti, cwd)
     if not paths: return False
-    if tool in WRITE:
-        roots = [cwd, sc.get("repo") or ""]
-    else:
-        roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or [])
+    if tool in WRITE: return all(write_boundary_ok(p, sc, cwd) for p in paths)
+    roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or [])
     return all(any(under(p, x) for x in roots if isinstance(x, str) and x) for p in paths)
 
 
@@ -1006,6 +1011,12 @@ def control_cmd(cmd, cwd):
     return n > 0
 
 
+# 非 Claude 的四家：角色禁用的能力盖住这次调用，排在放行服务通道命令之前（#199）。角色禁用 shell 时五家一律连通道命令也拦：
+# Claude Code 的原生 --disallowedTools 带着 Bash，整个工具发不出去；agy、Devin、Pi 的适配器进护栏之前就按角色拒；ZCode 在这里判。
+# 内置角色都不禁 shell。表：ZCode 在 YB_ROLE_DENY，别家在各自的 YB_<家>_DENY；工具名、能力名、组名都认。
+deny_src = os.environ.get("YB_ROLE_DENY") or os.environ.get(("YB_" + harness.upper() + "_DENY") if harness else "YB_ROLE_DENY") or ""
+if harness and pc and cap and cap in pc._deny_capabilities(deny_src): block(tr("scope.role_deny", cap=cap))
+
 if tool == "Bash" and control_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")):
     ok(SERVICE_MARK if needs_shell_box() else "")
 
@@ -1018,8 +1029,6 @@ if not sched and is_default_scope(sc) and not harness:
     ok()
 
 if not sched and is_default_scope(sc):
-    deny_src = os.environ.get("YB_ROLE_DENY") or os.environ.get(("YB_" + harness.upper() + "_DENY") if harness else "YB_ROLE_DENY") or ""
-    if pc and cap and cap in pc._deny_capabilities(deny_src): block(tr("scope.role_deny", cap=cap))
     if not default_native_allowed(sc): block(tr("scope.unmapped_default", harness=harness, tool=native_tool))
     ok()
 
@@ -1029,10 +1038,6 @@ if harness and cap:
 
 if not cap:
     block(tr("scope.unknown_tool", tool=native_tool))
-
-deny_src = os.environ.get("YB_ROLE_DENY") or os.environ.get(("YB_" + harness.upper() + "_DENY") if harness else "YB_ROLE_DENY") or ""
-if pc and cap in pc._deny_capabilities(deny_src):
-    block(tr("scope.role_deny", cap=cap))
 
 if review_scope(sc) and cap not in ("fs.read.file", "fs.search.content", "fs.search.path", "fs.search.list"):
     block(tr("scope.review_deny", cap=cap))
@@ -1045,6 +1050,12 @@ if cap == "mcp.use":
 if cap not in caps:
     who = T('定时任务 {0}', sc['schedule']) if sc.get("schedule") else T('成员 {0}', sc.get('member_name') or sc['member']) if sc.get("member") else T('这个任务')
     block(T('{0} 的权限范围里没有 {1}（范围-工具：{2}）。要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。', who, tool, ' '.join(sorted(caps)) or T('空')))
+
+# 写边界（#199）：带范围的权限给了写，也只许写工作目录和项目仓库。以前这一层只判能力，项目外的路径（~/.bashrc 这类）钩子放行、靠沙箱兜底，
+# agy、Devin 不进沙箱就真写成了。现在五家在钩子层同拦；有沙箱的照旧进沙箱，两层都在。
+if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in WRITE_CAPS:
+    for p in paths:
+        if not write_boundary_ok(p, sc, cwd): block(tr("scope.write_boundary", path="".join(c if c.isprintable() else "?" for c in p)[:200]))
 
 if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
     for p in paths:

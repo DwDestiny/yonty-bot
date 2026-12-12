@@ -50,6 +50,7 @@ def _load_permcaps():
             def mapping_state(self, harness, capability): return "none"
             def _deny_capabilities(self, values): return []
             def permission_rule(self, rule): return "", ""
+            def native_deny_tools(self, values): return [x for x in (values or []) if isinstance(x, str) and x]   # 词表读不出时翻不了工具名：照旧原样交给原生
             def expand_caps(self, caps, catalog=None): return []
             def translate_legacy_tools(self, tools, strict=False): return []
         return MissingPermcaps()
@@ -414,7 +415,7 @@ class Claude:
         if (b := self.bin()): cmd[0] = b
         if t.get("model"): cmd += ["--model", t["model"]]
         if t.get("effort"): cmd += ["--effort", t["effort"]]
-        deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
+        deny = permcaps.native_deny_tools(tk.roles().get(t.get("role") or "", {}).get("deny") or [])   # 能力名、组名翻成工具名，原生才认
         if deny: cmd += ["--disallowedTools"] + deny
         return cmd
 
@@ -530,7 +531,7 @@ class ZCode:
         if prompt.startswith("-"): prompt = "\n" + prompt
         cmd = list(self.conf["cmd"]) + ["--box", bf, "--model", t.get("model") or self.conf["model"], "--reasoning", t.get("effort") or "high",
                                         "--", "--output-format", "stream-json", "--mode", "yolo"]
-        deny = tk.roles().get(t.get("role") or "", {}).get("deny") or []
+        deny = permcaps.native_deny_tools(tk.roles().get(t.get("role") or "", {}).get("deny") or [])   # 能力名、组名翻成工具名，原生才认
         if deny: cmd += ["--disallowed-tools", ",".join(deny)]
         if resume: cmd += ["--resume", t["session_id"]]
         return cmd + ["-p", prompt], ""
