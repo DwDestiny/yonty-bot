@@ -441,8 +441,10 @@ def _delete_checked(target, root, why, what):
         logging.getLogger("bridge").warning("%s refused (%s): %s under %s%s", what, reason, target, root, " for " + why if why else "")
         return None
     if not isinstance(target, str) or not isinstance(root, str) or not target.strip() or not root.strip(): return no("empty path")
-    a_t, a_r = os.path.abspath(target), os.path.abspath(root)
-    r_t, r_r = os.path.realpath(a_t), os.path.realpath(a_r)
+    try:
+        a_t, a_r = os.path.abspath(target), os.path.abspath(root)
+        r_t, r_r = os.path.realpath(a_t), os.path.realpath(a_r)
+    except OSError as e: return no("path resolution failed (" + type(e).__name__ + ")")   # realpath 解析到一半路径被竞争删掉：核不准就不删
     if not a_t.startswith(a_r + os.sep) or not r_t.startswith(r_r + os.sep): return no("not strictly under its root")
     if any(x == FORBIDDEN_RMDIR for x in a_t.split(os.sep) + a_r.split(os.sep) + r_t.split(os.sep) + r_r.split(os.sep)): return no(".git in the path")
     try: cwd = os.getcwd()
@@ -450,7 +452,8 @@ def _delete_checked(target, root, why, what):
     app = os.path.dirname(os.path.abspath(__file__))
     for anchor in (os.sep, os.path.expanduser("~"), app, os.path.dirname(app), cwd):
         if not anchor: continue
-        anchor = os.path.realpath(anchor)
+        try: anchor = os.path.realpath(anchor)
+        except OSError as e: return no("path resolution failed (" + type(e).__name__ + ")")
         if anchor == r_r: return no("root is a protected directory")
         if anchor == r_t or anchor.startswith(r_t + os.sep): return no("target is (or contains) a protected directory")
     if repo_root(a_t) or repo_root(r_t): return no("target looks like a repository or worktree root")

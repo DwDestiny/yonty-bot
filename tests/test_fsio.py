@@ -389,6 +389,13 @@ def _swap_root_holder_once(holder, outside, go, done):
         done.set()
 
 
+def _unlink_when_signaled(path, go, done):
+    """竞争探针：另一个进程等 lstat 已经看过软链后、readlink 还没读前，把这个软链删掉。"""
+    go.wait(5)
+    try: os.unlink(path)
+    finally: done.set()
+
+
 class RemoveUnderTest(unittest.TestCase):
     """remove_under：核对完到删除之间，上级目录被换成软链接也不许跟出去删。"""
 
@@ -473,6 +480,39 @@ class RemoveUnderTest(unittest.TestCase):
             self.assertFalse(F.rmdir_under(str(root / 'target'), str(root), '测试目录根换链'))
         self.assertEqual(victim.read_text(encoding='utf-8'), 'outside', 'rmdir_under 跟了根上级的换链，根外目录被删了')
 
+
+    def test_realpath_resolution_race_returns_failure_instead_of_raising(self):
+        """真实竞态的同一时间窗：realpath 的 lstat 看见软链后，另一个进程在 readlink 前把它删掉。
+        路径解析抛 FileNotFoundError 时，删除入口要失败关闭（返回 False），不能把异常抛给调用方。"""
+        root = self.d / 'root'; real = root / 'real'
+        real.mkdir(parents=True)
+        victim = real / 'victim.txt'; victim.write_text('inside', encoding='utf-8')
+        link = root / 'link'; os.symlink(real, link)
+        target = link / 'victim.txt'
+        ctx = multiprocessing.get_context('fork')
+        go, done = ctx.Event(), ctx.Event()
+        proc = ctx.Process(target=_unlink_when_signaled, args=(str(link), go, done))
+        proc.start()
+        real_lstat = os.lstat
+        raced = []
+
+        def lstat_then_competitor_unlinks(path, *args, **kw):
+            st = real_lstat(path, *args, **kw)
+            if os.fspath(path) == str(link) and not raced:
+                raced.append(True)
+                go.set()
+                if not done.wait(3): raise RuntimeError('删除软链的竞态探针没动')
+            return st
+
+        try:
+            with mock.patch.object(os, 'lstat', side_effect=lstat_then_competitor_unlinks):
+                self.assertFalse(F.remove_under(str(target), str(root), 'realpath 竞态'))
+        finally:
+            go.set(); proc.join(3)
+            if proc.is_alive(): proc.terminate(); proc.join(2)
+        self.assertEqual(proc.exitcode, 0, '删除软链的竞态探针自己出错')
+        self.assertTrue(raced, '没有走到 lstat/readlink 竞态窗口')
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'inside', '真实文件不该被碰到')
 
     def test_other_process_swapping_root_ancestor_after_check_cannot_delete_outside(self):
         """另一个进程真换链：核对完成的瞬间把 root 的上级换成软链；删除仍不许跟到根外。"""
