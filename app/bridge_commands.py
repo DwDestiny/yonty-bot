@@ -1243,10 +1243,11 @@ def team_view():
     for s in sorted(sibs, key=lambda s: -s.get("last_used", 0))[:15]:
         m = int((time.time() - (s.get("last_used") or s.get("updated") or time.time())) / 60)
         now_ = br.short((s.get("now") or "").splitlines()[0], 40) if s.get("now") else ""
-        thing = tasks.thing_label(s.get("thing") or tasks.MAIN_THING)
+        thing = s.get("thing") or tasks.MAIN_THING
         if str(thing).startswith(tasks.members.MEMBER_THING_PREFIX):
-            mn = str(thing)[len(tasks.members.MEMBER_THING_PREFIX):]
+            mn = str(thing)[len(tasks.members.MEMBER_THING_PREFIX):]   # 成员的键（不随改名变）
             mm = tasks.members.get(tasks._me(), mn) or {}
+            if mm.get("status") == "retired": continue   # 退场成员名下的事已经收了，不再列
             if mm.get("temp") or mn.startswith(tasks.members.TEMP_NAME_PREFIX):
                 doing = ""
                 hit = re.search(re.escape(tasks.members.TEMP_INTRO_MARK) + r"\s*(.+)$", mm.get("intro") or "")
@@ -1258,7 +1259,9 @@ def team_view():
                     doing = last.get("title") or ""
                 thing = tasks.tr("team.temp_member", doing=br.short(doing or now_ or tasks.tr("chat.member_conversation"), 24))
             else:
-                thing = mm.get("name") or mn
+                thing = tasks.members.display(mm) if mm else mn   # 写成员现在的名字：改过名的不露旧名
+        else:
+            thing = tasks.thing_label(thing)
         # 没有任务的占位（无）按实例语言显示
         out.append(T('· {0} · {1}（{2}前，做过 {3}）', br.sibling_container(s), thing, tasks.left_text(m * 60), T('、').join(tasks.tref(x) for x in s.get('tasks', [])[-3:]) or T('无'))
                    + (T('：') + now_ if now_ else "") + (T('；{0} 条留言没看', len(s['inbound'])) if s.get("inbound") else ""))

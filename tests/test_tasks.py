@@ -2468,6 +2468,20 @@ class ChatTaskDisplayTest(unittest.TestCase):
         self.assertNotIn('成员-临时-proj-1', out)
         self.assertIn('临时：写一页文档', out)
 
+    def test_renamed_member_shows_new_name_and_retired_member_drops_out(self):
+        """主人给成员改了名：/team 和事名都写新名字，不露旧名；退场成员名下的事不再列。"""
+        x = self.e.task(title='跟进进展', member='负责人', thing='成员-负责人')
+        self.t.sibling_save(self.t.load(x['id']), 1, '现状：跟进进展')
+        ok, msg = self.t.members.rename(self.t._me(), '负责人', '阿宁')
+        self.assertTrue(ok, msg)
+        out = self.b.team_view()
+        line = next(l for l in out.splitlines() if self.t.tref(x['id']) in l or '跟进进展' in l)
+        self.assertIn('阿宁', line); self.assertNotIn('负责人（', line)
+        self.assertEqual(self.t.thing_label('成员-负责人'), '成员-阿宁')
+        self.assertEqual(self.t.thing_label('成员-没这个人'), '成员-没这个人')
+        self.t.members.patch(self.t._me(), '负责人', status='retired')
+        self.assertNotIn('跟进进展', self.b.team_view())
+
 
 class ChatTaskDisplayEnTest(unittest.TestCase):
     """英文实例的 /tasks 首行：交付任务的计数行和“没有”都钉住原文。"""
