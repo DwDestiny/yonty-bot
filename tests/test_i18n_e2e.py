@@ -956,13 +956,13 @@ class KeyScenarioTest(Inst2):
         acks = ['Got it.', 'Understood.', 'Will do.', 'Noted.'] if self.LANG == 'en' else ['明白了。', '好的。']
         for i, ack in enumerate(acks):
             with self.subTest(ack=ack):
-                ev = {'idem': 'omv' + str(i), 'message_id': 'omv' + str(i), 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
+                ev = dict(self.e.ev('帮忙看下这个'), idem='omv' + str(i))
                 out = str(self.b.with_retry(ev, 'kv' + str(i), line, lambda prompt: ack))
                 self.assertIn('failed' if self.LANG == 'en' else '没成', out, ack + ' 改口也要附失败：' + out)
                 self.assertIn('no-such-project', out, '附上的原因要点名对象：' + out)
         err = self.b.handoff_target(self.t._me(), '', 'no-such-project')[2]
         faithful = self.t.tr('handoff.failed', what='no-such-project', why=err)
-        ev = {'idem': 'omvT', 'message_id': 'omvT', 'content': '帮忙看下这个', 'chat_type': 'p2p', 'sender_id': 'ou_owner'}
+        ev = dict(self.e.ev('帮忙看下这个'), idem='omvT')
         out = str(self.b.with_retry(ev, 'kvT', line, lambda prompt: faithful))
         word = 'failed' if self.LANG == 'en' else '没成'
         self.assertEqual(out.lower().count(word.lower()), 1, '照实转述原因不能重复附：' + out)
