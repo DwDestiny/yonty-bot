@@ -861,6 +861,22 @@ class KeyScenarioTest(Inst2):
         self.assertEqual(before, after, '失败的合并不能改 projects.json')
         self.assert_no_fw([msg], allow=(str(self.e.base), 'proj', 'shop-admin', self.OWNER_NAME), what='项目合并失败')
 
+    def test_board_terminal_status_display_uses_labels(self):
+        """看板终态是显示词不是机器值：英文实例不能摆“完成/没做成”，判断一次过也不拿显示词回比。"""
+        done = self.e.task(status='done', title='Board finished')
+        failed = self.e.task(status='failed', title='Board failed')
+        class Board: pass
+        old_board = self.b.BOARD
+        self.b.BOARD = Board(); self.b.BOARD.cache = {}
+        try: rows = self.b.board_rows()
+        finally: self.b.BOARD = old_board
+        if self.LANG == 'en':
+            self.assertEqual(rows[done['id']]['状态'], ['completed'], rows[done['id']])
+            self.assertEqual(rows[failed['id']]['状态'], ['did not succeed'], rows[failed['id']])
+        else:
+            self.assertEqual(rows[done['id']]['状态'], ['完成'], rows[done['id']])
+            self.assertEqual(rows[failed['id']]['状态'], ['没做成'], rows[failed['id']])
+
     def test_quota_wait_reason_displays_as_machine_label(self):
         """服务写进 wait_why 的固定类别（等额度恢复）在英文实例按英文显示；中文实例不变。"""
         t = self.e.task(status='approved', title='Wait for quota', wait_why='等额度恢复')

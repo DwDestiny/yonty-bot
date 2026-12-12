@@ -1080,12 +1080,14 @@ def ftask_plan(ts):
     cut = team.dropped(t0.get("project"), t0["plan"])
     if cut: items = [i for i in items if i in by]
     def state(t):
-        if not t: return T('未派')
+        if not t: return tasks.plabel("board_outcome", "unassigned")
         s = t["status"]
-        if cut and s in ("failed", "lost"): return T('不做了')
-        if t.get("held") and s in tasks.ACTIVE: return "停工"
-        if s == "done": return "完成" if tasks.accepted(t) else T('待验收')
-        return {"running": T('进行中'), "waiting": T('等答复'), "approved": T('排队'), "pending": T('排队'), "failed": "没做成", "lost": "没做成"}.get(s, T('已取消'))
+        if cut and s in ("failed", "lost"): return tasks.plabel("board_outcome", "dropped")
+        if t.get("held") and s in tasks.ACTIVE: return tasks.plabel("board_outcome", "held")
+        if s == "done": return tasks.plabel("board_outcome", "done") if tasks.accepted(t) else T('待验收')
+        if s in ("failed", "lost"): return tasks.plabel("board_outcome", "not_done")
+        if s in ("approved", "pending"): return tasks.plabel("board_outcome", "queued")
+        return {"running": T('进行中'), "waiting": T('等答复')}.get(s, T('已取消'))
     return [(i, state(by.get(i)), tasks.ref(by[i]) if i in by else "", by.get(i)) for i in items + [k for k in by if k not in items]]
 
 
@@ -1110,17 +1112,23 @@ def board_rows():
         if hit and hit[0] == key and not live:
             rows[t["id"]] = out[t["id"]] = hit[1]; continue
         s, e = br.ftask_span(t)
-        st = "停工" if t.get("held") and live else {"done": "完成", "running": T('进行中'), "waiting": T('等你答复'), "cancelled": T('已取消'), "rejected": T('已取消'), "expired": T('已取消'), "failed": "没做成", "lost": "没做成"}.get(t["status"], T('排队'))
+        if t.get("held") and live: st = tasks.plabel("board_outcome", "held")
+        elif t["status"] == "done": st = tasks.plabel("board_outcome", "done")
+        elif t["status"] in ("failed", "lost"): st = tasks.plabel("board_outcome", "not_done")
+        elif t["status"] in ("cancelled", "rejected", "expired"): st = T('已取消')
+        elif t["status"] == "running": st = T('进行中')
+        elif t["status"] == "waiting": st = T('等你答复')
+        else: st = tasks.plabel("board_outcome", "queued")
         stamp = lambda x: tasks.tz.strftime("%Y-%m-%d %H:%M", br.CFG, x) if x else None
         mrs = list(dict.fromkeys(u for x in tasks.events(t["id"]) if x["kind"] == "done" for u in br.MR_URL.findall(x["text"])))
         row = {"任务ID": t["id"], "任务": tasks.gate.SECRET_RE.sub(r"\1***", f"{tasks.ref(t)} {t['title']}")[:200], "项目": t.get("project") or T('（无）'), "状态": [st],
                "模型": t.get("model") or "默认", "角色": t.get("role") or T('（无）'), "方案": t.get("plan") or "", "开始": stamp(s), "结束": stamp(e),
-               "完成日": tasks.tz.strftime("%m-%d", br.CFG, e) if e and st == "完成" else "",
+               "完成日": tasks.tz.strftime("%m-%d", br.CFG, e) if e and t["status"] == "done" else "",
                "花费（美元当量）": round(t.get("cost") or 0, 2), "用时（分钟）": int((e - s) / 60) if e and s else None, "合并请求": " ".join(mrs[:5])}
         if ((br.CFG.get("feishu_tasks") or {}).get("board") or {}).get("retro"):
             f = retro.facts(t, tasks.events(t["id"]), tasks.inbox_items(t["id"]), "" if live else os.path.join(tasks.tdir(t["id"]), "stream.log"), br.BOARD.labels)
             row.update({"思考": t.get("effort") or "默认", "轮数": f["rounds"], "返工轮数": f["redo"], "验证没过": f["verify_fails"], "提问次数": f["questions"], "执行分钟": f["run_min"],
-                        "返工原因": T('、').join(f["causes"]), "一次过": ("是" if f["clean"] else "否") if st in ("完成", "没做成") else ""})
+                        "返工原因": T('、').join(f["causes"]), "一次过": ("是" if f["clean"] else "否") if t["status"] in ("done", "failed", "lost") else ""})
         br.BOARD.cache[t["id"]] = (key, row); rows[t["id"]] = out[t["id"]] = row
     return out   # Board.tick 只核这一拍给的行；终态行没变时不参与每轮 diff
 

@@ -2114,6 +2114,14 @@ PROTOCOL_ALIASES = {
         "probe": {"zh": ["探针"], "en": ["probe"], "legacy": []},
         "probe_every": {"zh": ["探针频率"], "en": ["probe frequency"], "legacy": []},
     },
+    "board_outcome": {
+        "unassigned": {"zh": ["未派"], "en": ["not dispatched"], "legacy": []},
+        "dropped": {"zh": ["不做了"], "en": ["dropped"], "legacy": []},
+        "held": {"zh": ["停工"], "en": ["paused"], "legacy": []},
+        "done": {"zh": ["完成"], "en": ["completed"], "legacy": []},
+        "not_done": {"zh": ["没做成"], "en": ["did not succeed"], "legacy": []},
+        "queued": {"zh": ["排队"], "en": ["queued"], "legacy": []},
+    },
     "status_task": {
         "open": {"zh": ["开着"], "en": ["open"], "legacy": []},
         "closed": {"zh": ["已关闭"], "en": ["closed"], "legacy": []},
