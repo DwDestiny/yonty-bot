@@ -1178,7 +1178,7 @@ def task_command(ev):
         if not owner: return br.owner_refusal("/team", "view")
         return br.team_view()
     m = br.APPROVE_RE.match(text)
-    if m: return br.task_approve(ev, m.group(1) == "approve", m.group(2))
+    if m: return br.task_approve(ev, m.group(1) == br.APPROVE_CMD, m.group(2))
     if text in tuple(tasks.present.approval_cmd(v) for v in ("approve", "reject")): return T('用法：{0}{1} 短名#N{2}', br.BT, text, br.BT)
     m = br.FOLLOW_RE.match(text)
     if m and owner:   # 主人的话直接转给任务；没有这个任务（议题号、“问题#3”）就照常交给聊天，不吞
@@ -1760,12 +1760,13 @@ def v2_command(ev, text, owner):
         if bad and bad.group(1) not in ("pause", "resume", "stop", "approve"):
             return sch.unknown_verb(tasks._me(), bad.group(1)) + "\n" + sch.usage(tasks._me())
         return sch.list_text(tasks._me()) + "\n\n" + sch.usage(tasks._me())   # #97：单发或写错，回列表和用法，不交给主控
-    m = re.match(r"^/(approve|reject)\s+(g\d+)\s*$", text)
-    if m: return br.grant_decide(m.group(2), m.group(1) == "approve") if owner else T('读权限只有主人能批。')
-    m = re.match(r"^/(approve|reject)\s+(m\d+)\s*$", text)
-    if m: return tasks.members.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else T('成员权限只有主人能批。')
-    m = re.match(r"^/(approve|reject)\s+(\S+\.a\d+)\s*$", text)
-    if m: return acts.approve(tasks._me(), m.group(2), m.group(1) == "approve") if owner else T('动作只有主人能批。')
+    approve_pat = "(?:" + re.escape(br.APPROVE_CMD) + "|" + re.escape(br.REJECT_CMD) + ")"
+    m = re.match(r"^" + approve_pat + r"\s+(g\d+)\s*$", text)
+    if m: return br.grant_decide(m.group(2), m.group(1) == br.APPROVE_CMD) if owner else T('读权限只有主人能批。')
+    m = re.match(r"^" + approve_pat + r"\s+(m\d+)\s*$", text)
+    if m: return tasks.members.approve(tasks._me(), m.group(2), m.group(1) == br.APPROVE_CMD) if owner else T('成员权限只有主人能批。')
+    m = re.match(r"^" + approve_pat + r"\s+(\S+\.a\d+)\s*$", text)
+    if m: return acts.approve(tasks._me(), m.group(2), m.group(1) == br.APPROVE_CMD) if owner else T('动作只有主人能批。')
     if slash_matches(text, "why") and not re.match(r"^/why\s+\S+(?:\s+\S+)?$", text): return tasks.tr("why.usage")   # 没写看哪个任务、写多了：当场回用法，不交给主控
     m = re.match(r"^/why\s+(\S+)(?:\s+(\S+))?$", text) if slash_matches(text, "why") else None
     if m: return br.why_text(m.group(1), ev, bool(m.group(2)) and m.group(2).lower() in {"all", "detail", "details"} | {tasks.tr("why.all").lower(), tasks.tr("why.detail").lower()})

@@ -1378,7 +1378,7 @@ def dispatch(ev):
     key = br.session_key(ev)
     br.log.info("recv %s from %s in %s", mid, ev.get("sender_id"), key)
     m = br.CANCEL_RE.match(br.plain(ev))
-    if m and (br.cancel_cmd(ev, m.group(1) == "/cancel") or m.group(1) == "/cancel"): return "cancelled"   # 在进队列之前处理：排在被它中止的那一轮后面就没用了；“算了”没命中在跑的就当普通消息（可能是在答提问）
+    if m and (br.cancel_cmd(ev, m.group(1) == br.CANCEL_CMD) or m.group(1) == br.CANCEL_CMD): return "cancelled"   # 在进队列之前处理：排在被它中止的那一轮后面就没用了；“算了”没命中在跑的就当普通消息（可能是在答提问）
     try: r = br.route(ev)
     except Exception:
         br.log.exception("route failed"); r = None

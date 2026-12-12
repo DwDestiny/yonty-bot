@@ -4,6 +4,7 @@ Input:  app/bridge_commands.py 的命令登记表；tests/fixtures/help_snapshot
 Output: unittest 结果
 Pos:    registry 任务的行为不变钉：/help 中英首屏、分组、全部、同事和群里视图逐字同快照。
 """
+import importlib.util
 import json
 import os
 import sys
@@ -15,6 +16,33 @@ import test_i18n_e2e as E  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAPSHOTS = json.load(open(os.path.join(ROOT, 'tests', 'fixtures', 'help_snapshots.json'), encoding='utf-8'))
 GROUPS = ('assign', 'progress', 'members', 'automation', 'perms', 'agents', 'system')
+
+
+def load_repo_module(name, rel):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, rel))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class SlashRegistryShapeTest(unittest.TestCase):
+    def test_every_command_row_has_the_registry_fields(self):
+        sreg = load_repo_module('test_slash_registry_shape', 'app/slash_registry.py')
+        required = {'slash', 'group', 'feature', 'handler', 'owner', 'private', 'tasks', 'ambient', 'decide', 'help'}
+        for cid, row in sreg.COMMAND_REGISTRY.items():
+            with self.subTest(cid=cid):
+                self.assertFalse(required - set(row), '缺字段：' + ', '.join(sorted(required - set(row))))
+                self.assertIn(row['group'], sreg.HELP_ORDER)
+                self.assertTrue(row['feature'].endswith('.md'))
+                self.assertTrue((os.path.join(ROOT, '.agents', 'skills', 'verify-yonty-bot', 'features', row['feature'])), row['feature'])
+                if row['help']:
+                    self.assertIn('usage', row); self.assertIn('desc', row)
+
+    def test_help_tables_are_derived_not_a_second_registry(self):
+        sreg = load_repo_module('test_slash_registry_derive', 'app/slash_registry.py')
+        commands, groups = sreg.help_tables()
+        self.assertEqual({c for c, r in sreg.COMMAND_REGISTRY.items() if r['help']}, set(commands))
+        self.assertEqual({c for c, r in sreg.COMMAND_REGISTRY.items() if r['help']}, {c for xs in groups.values() for c in xs})
 
 
 class HelpSnapshotMixin:
