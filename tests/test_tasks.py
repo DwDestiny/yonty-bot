@@ -1400,7 +1400,9 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(t['status'], 'done', self.t.events(n))
         self.assertEqual(json.loads(seen.read_text()), {'claude': 'claude-task-test-9'})   # 任务一轮读到 init.model 也记下
         self.assertEqual([e['kind'] for e in self.t.events(n)], ['start', 'progress', 'done'])
-        self.assertEqual(self.t.events(n)[-1]['text'], '结论：没定验证命令，服务没复核\n\n做完了，分支已推送')
+        fin = self.t.events(n)[-1]['text']   # 成员留了没提交的改动（done.txt 等）：服务代交进任务分支，回报里带服务注（en-real 真机问题一的服务侧行为）
+        self.assertTrue(fin.startswith('结论：没定验证命令，服务没复核\n\n做完了，分支已推送'), fin)
+        self.assertIn('服务注：交回时工作树里还有没提交的改动', fin)
         self.assertEqual(t['todos'][0]['content'], '写代码')
         self.assertEqual(t['cost'], 0.5)
         wt = Path(t['worktree'])
