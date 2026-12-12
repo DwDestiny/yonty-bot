@@ -50,6 +50,29 @@ class ChannelsTest(unittest.TestCase):
         self.assertIsNone(ch.owner_channel('feishu'), '两个渠道的主人都没配时返回 None')
         self.assertEqual(['feishu', 'fake'], [x.name for x in ch.enabled()])
 
+    def reply_plain_case(self, lang):
+        def patch(c):
+            fake_on(c)
+            c['language'] = lang
+        e = self.inst(patch)
+        ev = e.ev('x')
+        text = ('## 结果\n\n| 项目 | 状态 |\n| --- | --- |\n| 测试 | 通过 |\n'
+                '<at user_id="all">所有人</at> \n```\n## 代码里的标题不动\n| 代码 | 表格 |\n```')
+        e.deliver(ev, text)
+        return e.sent[-1][2]
+
+    def test_reply_delivery_flattens_headings_tables_and_at_all_zh_en(self):
+        zh = self.reply_plain_case('zh')
+        self.assertIn('- 项目：测试；状态：通过', zh)
+        self.assertIn('回复里的 @所有人、表格和小标题已由服务改成纯文字', zh)
+        self.assertNotIn('| --- |', zh)
+        self.assertIn('## 代码里的标题不动', zh, '代码块里的 Markdown 不改')
+        en = self.reply_plain_case('en')
+        self.assertIn('- 项目: 测试; 状态: 通过', en)
+        self.assertIn('@everyone', en)
+        self.assertIn('service changed @everyone, tables, and headings in the reply to plain text', en)
+        self.assertNotIn('| --- |', en)
+
     def test_neutral_models_are_plain_dicts_with_field_checks(self):
         e = self.inst()
         base = e.b.channels.get('fake').__class__.__mro__[1].__module__
@@ -282,7 +305,7 @@ class ChannelsTest(unittest.TestCase):
         self.assertTrue(all(a != b and b.startswith(a) for a, b in zip(pushes, pushes[1:])), '流式推的是递增累积文本')
         self.assertLess(len(pushes), len(chunks) + 1, '小增量被节流，不是每个增量一推')
         ch = b.channels.get('feishu')
-        self.assertEqual(ch._text(final), pushes[-1], '最后一次写进卡片的全文和非流式回复逐字相同')
+        self.assertEqual(ch._text(b.team.visible(final)), pushes[-1], '最后一次写进卡片的全文和非流式回复（经同一道投递整理）逐字相同')
         self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '开了流式卡片后不再另发一条整条文字回复')
         end = ops[-1]
         self.assertEqual('st1', end['stream_id'])
