@@ -1,14 +1,15 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/event_source/channel_for_event_source/recording_roles/replay_entry/replay_role_targets/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
+Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/event_source/channel_for_event_source/recording_roles/replay_entry/replay_role_targets/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/use_lark_instance/lark_env/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
 
+import os
 import threading
 
-from .base import Channel, Caps, question_text
+from .base import Channel, Caps, question_text, use_lark_instance, lark_env
 from .feishu import FeishuChannel, lark_cli
 from .wecom import WecomChannel
 from .fake import FakeChannel
@@ -29,6 +30,7 @@ def bind(host, cfg=None):
     _HOST = host
     _CFG = cfg or {}
     _OBJECTS.clear()
+    use_lark_instance(getattr(host, "ROOT", ""))   # 实例有自己的 lark-cli 配置目录（state/lark-cli/）就登记上：这个进程里起 lark-cli 都带上它
 
 
 def _host():
@@ -199,6 +201,7 @@ def tell_owner_standalone(cfg, msg):
     飞书开着先飞书），不看配置里残留的 owner_open_id；照登记表的顺序问哪家启用的渠道能在服务外单独发，发成了（命令行退出码 0）才返回 True。
     这家发不成（没配主人、退出码不是 0、输出坏）就试下一家启用的，都不成返回 False：看门狗不记“提醒过”，下一拍再试。"""
     chans = (cfg or {}).get("channels") or {}
+    if _HOST is None: use_lark_instance(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 按路径从实例里加载的（<实例>/channels/）：上两级就是实例目录
     return any(CHANNELS[name].tell_owner_standalone(cfg, msg) for name in CHANNELS if _is_on(chans, name))
 
 

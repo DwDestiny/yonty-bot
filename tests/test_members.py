@@ -1962,6 +1962,21 @@ class AliasTest(Base):
         self.assertIsNone(self.M.resolve(self.me, '小马'), '删掉以后别名不再认')
         self.assertNotIn('小马', self.M.get(self.me, key).get('aliases') or [])
 
+    def test_roster_shows_aliases_so_the_controller_knows_who_the_owner_means(self):
+        """主控的花名册（tasks.py member --do list 的回执）带上成员别名：主人叫别名时主控知道是谁；没有别名的不多写。
+        认“声称转交”的成员名单也认别名（主控说“已转给 小马”算点名了 Max）。"""
+        self.add('Max'); self.add('Lin')
+        ok, msg = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, msg)
+        ok, text = self.cmd('member', do='list')
+        self.assertTrue(ok, text)
+        # 花名册的写法跟实例语言（i18n 的 members.aliases_inline）：中文实例 Max（别名 小马），英文实例 Max (aliases: 小马)
+        shown, bare = ('Max (aliases: 小马)', 'Lin (aliases:') if self.LANG == 'en' else ('Max（别名 小马）', 'Lin（别名')
+        self.assertRegex(text, re.escape(shown), text)
+        self.assertNotIn(bare, text)
+        names = self.b.member_names()
+        self.assertTrue({'Max', 'Lin', '小马'} <= set(names), names)
+
     def test_alias_follows_rename_because_stored_by_key(self):
         self.add('Max')
         ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
@@ -2165,6 +2180,20 @@ class AliasEnTest(AliasTest):
 
     def test_owner_slash_command_adds_and_removes_alias(self):
         super().test_owner_slash_command_adds_and_removes_alias()
+
+
+class AliasRosterEnglishTest(Base):
+    """花名册里别名的写法跟实例语言：英文实例写 Max (aliases: Pony)。"""
+    LANG = 'en'
+
+    def test_roster_alias_wording_follows_the_instance_language(self):
+        self.add('Max')
+        ok, _ = self.M.alias_add(self.me, 'Max', 'Pony', by='小王')
+        self.assertTrue(ok, _)
+        ok, text = self.cmd('member', do='list')
+        self.assertTrue(ok, text)
+        self.assertIn('Max (aliases: Pony)', text)
+        self.assertNotIn('别名', text)
 
 
 class EmptyNeedRootTest(Base):

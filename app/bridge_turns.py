@@ -1084,9 +1084,10 @@ def pushback_lines(ev, result):
 
 
 def member_names():
-    """本实例在岗成员的名字（内部名和给人看的名字，去重）。认“声称转交”时只认这些真实成员名（主幕僚裁定，MR3 复审后 2）。"""
+    """本实例在岗成员的名字（内部名、给人看的名字和主人加的别名，去重）。认“声称转交”时只认这些真实成员名（主幕僚裁定，MR3 复审后 2）；
+    别名跟名字一样认：主人叫别名时主控回“已转给 别名”也算点名了人。"""
     tk = tasks._me()
-    return [w for w in dict.fromkeys(x.strip() for m in tasks.members.live(tk) for x in (m.get("name"), tasks.members.display(m)) if x and x.strip())]
+    return [w for w in dict.fromkeys(x.strip() for m in tasks.members.live(tk) for x in (m.get("name"), tasks.members.display(m), *tasks.members.aliases_of(m)) if x and x.strip())]
 
 
 def claim_phrase(result):

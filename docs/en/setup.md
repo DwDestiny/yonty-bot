@@ -69,6 +69,8 @@ Sign in after creating it. Every time you change permissions, events or the bot 
 lark-cli auth login
 ```
 
+This signs in to lark-cli's user-level configuration (used for creating the app and looking up IDs). The instance uses a configuration of its own: after the wizard builds the instance it prints the sign-in command for the instance, see section 4.
+
 Before sending the bot to colleagues, narrow its availability scope in the developer console. The bot receives every direct message and every group message that @-mentions it. There is no sender allow-list.
 
 ## 3. Developer console checklist
@@ -110,6 +112,18 @@ Check in this order:
 | Publication state | After changing configuration, a version was created and published, and review has passed |
 | Occupation | No other program is using the same app to receive events |
 | Network | This machine can reach Feishu. If a proxy is used, `lark-cli` uses the same proxy |
+
+### The instance's own lark-cli configuration
+
+The setup wizard writes the Feishu app configuration into the instance directory (`<instance>/state/lark-cli/`, readable only by this user), and when the service starts `lark-cli` it points there with the `LARKSUITE_CLI_CONFIG_DIR` and `LARKSUITE_CLI_DATA_DIR` environment variables. The wizard does not read or write the user-level `~/.lark-cli`, and neither does the service: `lark-cli` on this machine can keep serving other programs as before.
+
+- New instance: after the wizard builds the instance, if the instance does not yet have the owner's user sign-in, it says so once with a command that already carries the instance's two variables. Run it as printed:
+
+  ```bash
+  LARKSUITE_CLI_CONFIG_DIR=<instance>/state/lark-cli/config LARKSUITE_CLI_DATA_DIR=<instance>/state/lark-cli/data lark-cli auth login
+  ```
+
+- Existing instance (the app configuration lives in the user-level `~/.lark-cli` from before the upgrade): `/upgrade` leaves it alone. When the instance has no configuration of its own, the service starts `lark-cli` with nothing extra, so it keeps using the lark-cli default and nothing changes. To move it into the instance: run `python3 scripts/setup.py` again (answer with the existing instance directory and leave the app secret empty to reuse it); the wizard writes the app configuration into the instance and does not change a character of the user-level files. Then sign in the owner user inside the instance with the command above and restart the service. Once sending and receiving work, leave the user-level `~/.lark-cli` to the other programs; there is no need to delete it.
 
 ## 5. System dependencies
 

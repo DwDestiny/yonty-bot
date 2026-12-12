@@ -2350,7 +2350,7 @@ def tree_target(ref_text="", task=None):
     if task:
         r = root_task(task)
         if r: return r, ""
-    return None, tr("tree.usage.tree")
+    return None, Usage(tr("tree.usage.tree"))
 
 
 def close_need_root(root):
@@ -2840,7 +2840,12 @@ def need_command(req, task=None):
         if to != "new" and not dst: return False, tr("tree.need.ref_bad")
         msg, e = need_move(root, req.get("n"), dst, who)
         return (True, msg) if not e else (False, e)
-    return False, tr("tree.usage.need")
+    return False, Usage(tr("tree.usage.need"))
+
+
+class Usage(str):
+    """用法提示（命令的参数写错了）：服务回给命令的调用方自己看的注记。按类型标记、不按文字猜——主控当场敲的命令回的是它时，
+    bridge_marks 给结果打 usage 标，收尾时不附给主人（主人不必看主控自己的用法错）。"""
 
 
 def tree_command(req, task=None):

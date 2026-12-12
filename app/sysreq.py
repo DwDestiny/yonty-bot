@@ -34,7 +34,7 @@ def which_abs(name):
 
 
 def _default_run(argv):
-    rc, out, tail, _truncated = _load_app("agents")._cli_meta(argv, timeout=10, cap=4096)
+    rc, out, tail, _truncated, _no_start = _load_app("agents")._cli_meta(argv, timeout=10, cap=4096)
     return subprocess.CompletedProcess(argv, rc, out, tail)
 
 

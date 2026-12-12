@@ -4,7 +4,8 @@ Input:  实例配置和 bridge 模块（host）；渠道对象用到 host 的名
 Output: Message / Click / Identity / Question 的字典约定、Caps、Channel（收、身份、发、提问、附件落盘、事件来源和回放角色的默认实现；ext 问渠道扩展）、im_cli
 Pos:    app/channels/ 的地基。模型是字典不是类：字段会进实例状态和测试手拼事件，名字不按实现改。
         发送的路径规则（有原消息回原处、没有往会话发、连会话都没有私聊主人）写在渠道里，上层只问渠道对象。
-        起真 IM 命令行（lark-cli、wecom-cli）的只有 im_cli 一处：各渠道模块的 lark_cli、wecom_cli 经它，不在服务里的看门狗用得上
+        起真 IM 命令行（lark-cli、wecom-cli）的只有 im_cli 一处：各渠道模块的 lark_cli、wecom_cli 经它，不在服务里的看门狗用得上；
+        实例有自己的 lark-cli 配置目录（state/lark-cli/）时，起 lark-cli 都带上它（use_lark_instance、lark_env），不碰用户级的 ~/.lark-cli
         附件落盘（save_files）也问渠道对象：触发消息自己的附件、它回复/引用的那一条的（只这一层）。默认做法是网关下好的照用、引用的那条取不到就写一句说明（企微）；飞书自己下载
 """
 
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import json
+import os
 import subprocess
 
 # 三个模型都是字典。这里只登记字段，不把字典包成类。
@@ -54,10 +56,31 @@ def question_missing(q):
     return missing_fields(q, QUESTION_REQUIRED)
 
 
+LARK_ENV_KEYS = ("LARKSUITE_CLI_CONFIG_DIR", "LARKSUITE_CLI_DATA_DIR")   # lark-cli 认的两个环境变量：配置目录、数据目录（应用密钥的加密文件和主密钥在数据目录里）
+_LARK_DIRS = {}
+
+
+def use_lark_instance(inst):
+    """登记这个实例自己的 lark-cli 目录（上手向导建在 <实例>/state/lark-cli/，分 config、data 两层；以 config/config.json 在不在为准）。
+    在：之后起 lark-cli（lark_env）都带那两个环境变量，它只读写实例这一份，不碰用户级的 ~/.lark-cli——用户本机的 lark-cli 可能正给别的应用用着。
+    不在（老实例、假 IM）：清掉，起 lark-cli 什么都不带，它用它自己的缺省；老实例升级后照旧能用，要迁到实例里就重跑上手向导（docs/setup.md）。
+    服务启动时由登记表 bind 调，不在服务里的看门狗由 tell_owner_standalone 调。"""
+    config, data = os.path.join(inst or "", "state", "lark-cli", "config"), os.path.join(inst or "", "state", "lark-cli", "data")
+    _LARK_DIRS.clear()
+    if os.path.isfile(os.path.join(config, "config.json")): _LARK_DIRS.update(zip(LARK_ENV_KEYS, (config, data)))
+
+
+def lark_env(base_env=None):
+    """起 lark-cli 给它的环境：登记了实例自己的目录，就是在 base_env（不给就是本进程的环境）上多带那两个变量；没登记原样返回 base_env
+    （不给就是 None：子进程照常继承本进程的环境）。起 lark-cli 的四处（im_cli、收事件的三处 Popen）都经这里。"""
+    return dict(os.environ if base_env is None else base_env, **_LARK_DIRS) if _LARK_DIRS else base_env
+
+
 def im_cli(exe, args, stdin=None, timeout=60):
     """起一条真 IM 命令行的命令，全仓只在这里按名字起它们来发消息、调接口。程序由渠道模块的入口给
-    （feishu.lark_cli 给 lark-cli，wecom.wecom_cli 给 wecom-cli）；服务不在时的看门狗（单独的进程，没有 bridge）也经它。"""
-    return subprocess.run([exe, *args], input=stdin, capture_output=True, text=True, timeout=timeout)
+    （feishu.lark_cli 给 lark-cli，wecom.wecom_cli 给 wecom-cli）；服务不在时的看门狗（单独的进程，没有 bridge）也经它。
+    起的是 lark-cli 时带上实例自己的配置目录（lark_env）。"""
+    return subprocess.run([exe, *args], input=stdin, capture_output=True, text=True, timeout=timeout, env=lark_env() if exe == "lark-cli" else None)
 
 
 @dataclass

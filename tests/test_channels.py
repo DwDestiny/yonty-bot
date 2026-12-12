@@ -10,9 +10,11 @@ import io
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -2576,6 +2578,162 @@ class StartupAndStandaloneTest(unittest.TestCase):
         self.assertEqual(('wecom', 'feishu'), (b.relay_ev(wx)['channel'], b.relay_ev(bare)['channel']))
         self.assertEqual((True, False, False), (b.origin_gone(r, t), b.origin_gone(r, wx), b.origin_gone(r, bare)), '来源靠原消息回的渠道（飞书）回不了才换主人私聊')
         self.assertEqual((False, False, True), (ch.has_ext({}, 'task_sync'), ch.has_ext({'channel': 'telegram'}, 'ambient'), ch.has_ext(t['origin'], 'task_sync')))
+
+
+FAKE_LARK_ENV = r'''#!/usr/bin/env python3
+import json, os, sys
+seen = {k: os.environ.get(k, "") for k in ("LARKSUITE_CLI_CONFIG_DIR", "LARKSUITE_CLI_DATA_DIR")}
+with open(os.environ["LARK_ENV_LOG"], "a", encoding="utf-8") as f: f.write(json.dumps(seen) + "\n")
+print(json.dumps(seen))
+'''
+
+
+class LarkInstanceConfigTest(unittest.TestCase):
+    """实例自己的 lark-cli 配置目录（上手向导建在 <实例>/state/lark-cli/，分 config、data 两层）：有，服务起 lark-cli（发消息、调接口、收事件的三处）
+    就带 LARKSUITE_CLI_CONFIG_DIR、LARKSUITE_CLI_DATA_DIR，lark-cli 只读写实例这一份，不碰用户级的 ~/.lark-cli；没有（老实例、假 IM）什么都不带，
+    lark-cli 用它自己的缺省，老实例照旧能用。别的子进程不受影响。"""
+
+    KEYS = ("LARKSUITE_CLI_CONFIG_DIR", "LARKSUITE_CLI_DATA_DIR")
+
+    def setUp(self):
+        d = tempfile.mkdtemp(prefix='yb-lark-env-'); self.addCleanup(shutil.rmtree, d, True)
+        self.log = os.path.join(d, 'seen.jsonl'); open(self.log, 'w').close()
+        p = os.path.join(d, 'lark-cli'); open(p, 'w').write(FAKE_LARK_ENV); os.chmod(p, 0o755)
+        old = os.environ['PATH']; os.environ['PATH'] = d + os.pathsep + old
+        self.addCleanup(lambda: os.environ.__setitem__('PATH', old))
+        self.addCleanup(os.environ.__setitem__, 'LARK_ENV_LOG', os.environ.get('LARK_ENV_LOG', ''))
+        os.environ['LARK_ENV_LOG'] = self.log
+        for k in self.KEYS: os.environ.pop(k, None); self.addCleanup(os.environ.pop, k, None)
+        self.base = tempfile.mkdtemp(prefix='yb-lark-inst-'); self.addCleanup(shutil.rmtree, self.base, True)
+        self.inst = os.path.join(self.base, 'bot'); os.makedirs(os.path.join(self.inst, 'state'))
+
+    def seen(self):
+        rows = [json.loads(x) for x in open(self.log, encoding='utf-8').read().splitlines() if x.strip()]
+        return rows[-1] if rows else None
+
+    def give_config(self):
+        cfgdir = os.path.join(self.inst, 'state', 'lark-cli', 'config'); os.makedirs(cfgdir)
+        with open(os.path.join(cfgdir, 'config.json'), 'w') as f: f.write('{}')
+
+    def test_launches_carry_the_instance_dirs_only_when_the_instance_has_its_own(self):
+        reg, feishu = registry(); self.addCleanup(reg.use_lark_instance, "")
+        blank = dict.fromkeys(self.KEYS, "")
+        mine = dict(zip(self.KEYS, (os.path.join(self.inst, 'state', 'lark-cli', 'config'), os.path.join(self.inst, 'state', 'lark-cli', 'data'))))
+        reg.bind(types.SimpleNamespace(ROOT=self.inst), {})          # 服务启动：老实例，实例里没有自己的 lark-cli 配置
+        self.assertEqual(feishu.lark_cli(['x']).returncode, 0); self.assertEqual(self.seen(), blank, '老实例：什么都不带，lark-cli 用它自己的缺省')
+        os.makedirs(os.path.join(self.inst, 'state', 'lark-cli', 'data'))
+        reg.bind(types.SimpleNamespace(ROOT=self.inst), {})
+        self.assertEqual(self.seen(), blank, '只有目录、没有 config/config.json（上次没写成）：也不带')
+        self.give_config()
+        reg.bind(types.SimpleNamespace(ROOT=self.inst), {})          # 服务启动：实例有自己的 lark-cli 配置
+        self.assertEqual(feishu.lark_cli(['x']).returncode, 0); self.assertEqual(self.seen(), mine, '起 lark-cli 带上实例自己的配置目录和数据目录')
+        self.assertEqual(subprocess.run(['lark-cli', 'x'], capture_output=True, text=True).returncode, 0)
+        self.assertEqual(self.seen(), blank, '别的子进程不受影响：只在服务起 lark-cli 的那几处带')
+        reg.use_lark_instance(""); reg.bind(types.SimpleNamespace(ROOT=''), {})   # 实例根都给不出（假 IM、测试）：什么都不带
+        feishu.lark_cli(['x']); self.assertEqual(self.seen(), blank)
+
+    def test_every_place_that_launches_lark_cli_passes_the_instance_env(self):
+        """发消息、调接口（im_cli）和收事件的三处 Popen 都经 lark_env：按源码核对那三处，漏一处这里就红。"""
+        for mod, fn in (('bridge_channels', 'feishu_loop'), ('bridge_channels', 'feishu_task_loop'), ('bridge_perms', 'event_loop')):
+            src = (TEMPLATES / (mod + '.py')).read_text(encoding='utf-8'); i = src.index('def ' + fn + '(')
+            body = src[i:src.find('\ndef ', i + 1) if src.find('\ndef ', i + 1) > 0 else len(src)]
+            with self.subTest(site=f'{mod}.{fn}'):
+                self.assertEqual(body.count('subprocess.Popen('), 1)
+                self.assertIn('env=br.channels.lark_env()', body, '起 lark-cli 没带实例自己的配置目录')
+        src = (TEMPLATES / 'channels' / 'base.py').read_text(encoding='utf-8')
+        self.assertIn('env=lark_env() if exe == "lark-cli" else None', src)
+
+    def test_standalone_watchdog_registers_the_instance_it_was_loaded_from(self):
+        """服务不在时的看门狗：登记表按路径从 <实例>/channels/ 加载、不绑 bridge；提醒主人前先登记这个实例，起 lark-cli 也带上实例自己的配置目录。"""
+        self.give_config()
+        shutil.copytree(TEMPLATES / 'channels', os.path.join(self.inst, 'channels'))
+        path = os.path.join(self.inst, 'channels', '__init__.py')
+        name = 'fcb_ch_wd_' + uuid.uuid4().hex[:8]
+        spec = importlib.util.spec_from_file_location(name, path, submodule_search_locations=[os.path.dirname(path)])
+        m = importlib.util.module_from_spec(spec); sys.modules[name] = m; spec.loader.exec_module(m)
+        self.addCleanup(m.use_lark_instance, "")
+        self.assertTrue(m.tell_owner_standalone({'channels': {'feishu': {'enabled': True}}, 'owner_open_id': 'ou_owner'}, '在吗'))
+        self.assertEqual(self.seen(), dict(zip(self.KEYS, (os.path.join(self.inst, 'state', 'lark-cli', 'config'), os.path.join(self.inst, 'state', 'lark-cli', 'data')))))
+
+
+FAKE_LARK_CONSUME = r'''#!/usr/bin/env python3
+import json, os, sys
+seen = {k: os.environ.get(k, "") for k in ("LARKSUITE_CLI_CONFIG_DIR", "LARKSUITE_CLI_DATA_DIR")}
+with open(os.environ["LARK_ENV_LOG"], "a", encoding="utf-8") as f: f.write(json.dumps({"argv": sys.argv[1:], "env": seen}) + "\n")
+'''
+
+
+class LarkReceiveLoopsTest(unittest.TestCase):
+    """运行时：服务真的起飞书的三个接收 loop（lark-cli 传输下 channels.start 起 feishu_loop、card_loop、menu_loop；共享网关急退后的回退也是这三个），
+    三个都真的起了 lark-cli 的 event consume，环境里带实例自己的配置目录（新实例）或不带（老实例照旧）。
+    只按源码核对调用串不够：登记表没把 lark_env 导出来时那几处串写得没错，线程一起来就 AttributeError 死掉，一个 lark-cli 都没起。"""
+
+    KEYS = ("LARKSUITE_CLI_CONFIG_DIR", "LARKSUITE_CLI_DATA_DIR")
+    LOOPS = {"im.message.receive_v1": "feishu_loop", "card.action.trigger": "card_loop", "application.bot.menu_v6": "menu_loop"}
+
+    def setUp(self):
+        d = tempfile.mkdtemp(prefix='yb-lark-loops-'); self.addCleanup(shutil.rmtree, d, True)
+        self.log = os.path.join(d, 'seen.jsonl'); open(self.log, 'w').close()
+        self.addCleanup(os.environ.__setitem__, 'LARK_ENV_LOG', os.environ.get('LARK_ENV_LOG', ''))
+        os.environ['LARK_ENV_LOG'] = self.log
+        for k in self.KEYS: os.environ.pop(k, None); self.addCleanup(os.environ.pop, k, None)
+
+    def rows(self):
+        with open(self.log, encoding='utf-8') as f: return [json.loads(x) for x in f.read().splitlines() if x.strip()]
+
+    def inst(self, own_config):
+        """生成实例，把它的 lark-cli 换成记下收到的参数和环境变量就退的假程序。own_config：新实例，带自己的 lark-cli 配置（state/lark-cli/config/config.json）。"""
+        def before(e):
+            if own_config:
+                cfg = e.inst / 'state' / 'lark-cli' / 'config'; cfg.mkdir(parents=True, exist_ok=True); (cfg / 'config.json').write_text('{}')
+        e = Inst(self, before_start=before)
+        real = os.path.realpath(e.npm_bin / 'lark-cli')   # PATH 里的 lark-cli 是软链，换它指过去的真身
+        with open(real, 'w') as f: f.write(FAKE_LARK_CONSUME)
+        os.chmod(real, 0o755)
+        return e
+
+    def run_loops(self, e, how):
+        """how='start'：照服务启动走 channels.start；how='fallback'：共享网关急退后的回退。等三个 lark-cli 都起过（或线程都死了）再停、收线程。
+        返回 (假 lark-cli 的记录, 接收线程里没接住的异常)。"""
+        b, stopping, errs = e.b, threading.Event(), []
+        hook, threading.excepthook = threading.excepthook, lambda a: errs.append(a.exc_value)
+        loops, old = (b.feishu_loop, b.card_loop, b.menu_loop), (b.owner_post, getattr(b, 'feishu_gw_fallback', False))
+        b.owner_post = lambda channel, text, *a, **kw: ('fake', 'om_notice')   # 回退时告诉主人“已退回 lark-cli”的那句：这里不看它发没发成
+        if how == 'start': threads = b.channels.start(stopping)
+        else:
+            fallback = b.feishu_gateway_loop.__globals__['_gateway_fallback_to_lark_cli']   # 网关急退后换回旧接收的那段（只网关循环调，没绑回原模块）
+            threads = [threading.Thread(target=fallback, args=(stopping,), daemon=True)]; threads[0].start()
+        seen = lambda: {r['argv'][2] for r in self.rows() if r['argv'][:2] == ['event', 'consume']}
+        end = time.time() + 30
+        while len(seen() & set(self.LOOPS)) < 3 and not all(not t.is_alive() for t in threads) and time.time() < end: time.sleep(0.05)
+        time.sleep(0.2)
+        stopping.set()
+        for t in [t for t in threading.enumerate() if getattr(t, '_target', None) in loops]: t.join(30)   # 回退时卡片、菜单是它自己起的线程，按目标认
+        threading.excepthook, b.owner_post, b.feishu_gw_fallback = hook, old[0], old[1]
+        return self.rows(), errs
+
+    def check(self, e, how, want, why):
+        rows, errs = self.run_loops(e, how)
+        self.assertEqual([], [repr(x) for x in errs], '接收线程没起来就死了')
+        envs = {k: [r['env'] for r in rows if r['argv'][:3] == ['event', 'consume', k]] for k in self.LOOPS}
+        self.assertEqual([], [self.LOOPS[k] for k, v in envs.items() if not v], '这些 loop 没起 lark-cli')
+        for k, v in envs.items():
+            with self.subTest(loop=self.LOOPS[k]): self.assertEqual([want] * len(v), [{x: row.get(x, '') for x in self.KEYS} for row in v], why)
+
+    def test_startup_launches_the_three_consumers_with_the_instance_dirs_on_a_new_instance(self):
+        """新实例（有自己的 lark-cli 配置）：服务启动，三个 loop 起的 lark-cli 环境里都带实例的配置目录和数据目录。"""
+        e = self.inst(own_config=True)
+        self.check(e, 'start', dict(zip(self.KEYS, (os.path.join(e.b.ROOT, 'state', 'lark-cli', 'config'), os.path.join(e.b.ROOT, 'state', 'lark-cli', 'data')))), '起 lark-cli 没带实例自己的配置目录')
+
+    def test_startup_launches_the_three_consumers_with_nothing_extra_on_an_old_instance(self):
+        """老实例（没有自己的 lark-cli 配置）：照旧，三个 loop 起的 lark-cli 环境里不带那两个变量。"""
+        e = self.inst(own_config=False)
+        self.check(e, 'start', dict.fromkeys(self.KEYS, ''), '老实例不该带')
+
+    def test_gateway_fallback_launches_the_three_consumers_with_the_instance_dirs(self):
+        """共享网关急退后回退到 lark-cli：消息、卡片、菜单换回各自的 consume，起的 lark-cli 同样带实例自己的配置目录。"""
+        e = self.inst(own_config=True)
+        self.check(e, 'fallback', dict(zip(self.KEYS, (os.path.join(e.b.ROOT, 'state', 'lark-cli', 'config'), os.path.join(e.b.ROOT, 'state', 'lark-cli', 'data')))), '回退后起 lark-cli 没带实例自己的配置目录')
 
 
 if __name__ == '__main__':

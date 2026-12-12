@@ -547,6 +547,53 @@ class ProbeStepsTest(Base):
         s = steps[-1]
         self.assertEqual((s['step'], s['ok'], s['pause']), ('护栏自检', None, False)); self.assertIn('没做护栏自检', s['detail'])
 
+    def test_guard_failure_is_blamed_on_login_only_when_the_program_says_so(self):
+        """护栏自检那一轮程序报错退出、输出里提到登录：先问这家自己的 auth status（跟上手向导同一个口径，JSON 的 loggedIn 也认）。
+        它说已登录就是“程序报错退出”，不冤枉成没登录；说没登录才是登录的问题；认不出就说看不出。只做只读探测，不登录、不起会话。"""
+        root = tempfile.mkdtemp(prefix='yb-guard-')
+        self.addCleanup(shutil.rmtree, root, True)   # 假工作区没写归属标记，rm_ws 不删它：整个临时根测试完自己清，不在临时目录里留 yb-guard-*
+        made = [0]
+        p = os.path.join(self.dir, 'status-cli')
+        with open(p, 'w') as f: f.write('#!/bin/sh\n[ "$1" = auth ] && { printf "%s" "$STATUS_REPLY"; exit 0; }\nexit 0\n')
+        os.chmod(p, 0o755)
+        def workspace(ag, probe_root=None):   # 每一轮一个工作区：假工作区用完删不掉，所以每轮换一个新目录，第二轮起才不会撞上
+            made[0] += 1
+            base = os.path.join(root, 'g%d' % made[0]); cwd = os.path.join(base, 'w'); os.makedirs(cwd)
+            return base, cwd, ''
+        self.au.guard_workspace = workspace
+        self.au.run_group = lambda argv, data, timeout, cwd, env: (1, '', 'Error: not signed in or token expired', False)
+        for reply, want in (('{"loggedIn": true, "authMethod": "claude_ai"}', '程序报错退出'), ('Not logged in\n', '程序没登录或登录失效'), ('account: owner\n', '看不出登录状态')):
+            with self.subTest(reply=reply), mock.patch.dict(os.environ, {'STATUS_REPLY': reply}):
+                got = self.au.guard_once([p], [], 'm', 10, family='agy')
+                self.assertEqual(got[0], 'inconclusive'); self.assertIn(want, got[1])
+
+    def test_auth_state_separates_cannot_tell_from_probe_error(self):
+        """auth_state 返回 (结论, 原文, 没问成的原因)：auth status 的回答认不出是正常结果（None、原因空串）；探测自己抛错才是 None 带原因，日志记一行。"""
+        p = os.path.join(self.dir, 'reply-cli')
+        with open(p, 'w') as f: f.write('#!/bin/sh\nprintf "account: owner"\n')
+        os.chmod(p, 0o755)
+        self.assertEqual(self.au.auth_state([p])[:1] + (self.au.auth_state([p])[2],), (None, '')); self.assertIn('account: owner', self.au.auth_state([p])[1])
+        ag = self.au.agents_mod()   # 真的 agents.py，只让探测这一步抛错
+        with mock.patch.object(ag, 'auth_probe', side_effect=RuntimeError('probe boom')), self.assertLogs('bridge', 'WARNING') as logs:
+            self.assertEqual(self.au.auth_state(['/x/cli']), (None, '', '没问成 auth status：RuntimeError: probe boom'))
+        self.assertTrue(any('auth status probe failed' in x for x in logs.output), logs.output)
+
+    def test_guard_failure_reports_it_when_the_auth_status_probe_itself_fails(self):
+        """护栏自检那一轮去问 auth status，这一步自己抛了错（不是回答认不出）：自检照旧交回测不出来，回执写“看不出登录状态”并带上探测出错的原因，不悄悄当成认不出。"""
+        root = tempfile.mkdtemp(prefix='yb-guard-')
+        self.addCleanup(shutil.rmtree, root, True)
+        def workspace(ag, probe_root=None):
+            base = os.path.join(root, 'g'); cwd = os.path.join(base, 'w'); os.makedirs(cwd)
+            return base, cwd, ''
+        self.au.guard_workspace = workspace
+        self.au.run_group = lambda argv, data, timeout, cwd, env: (1, '', 'Error: please login', False)
+        ag = self.au.agents_mod()   # 真的 agents.py，只让只读探测这一步抛错（钩子规格照真的给）
+        with mock.patch.object(ag, 'auth_probe', side_effect=OSError('probe boom')), self.assertLogs('bridge', 'WARNING') as logs:
+            got = self.au.guard_once([os.path.join(self.dir, 'status-cli')], [], 'm', 10, family='agy')
+        self.assertEqual(got[0], 'inconclusive')
+        self.assertIn('没问成 auth status：OSError: probe boom', got[1]); self.assertNotIn('看不出登录状态', got[1]); self.assertIn('Error: please login', got[1])
+        self.assertTrue(any('auth status probe failed' in x for x in logs.output), logs.output)
+
 
 class RollTest(Base):
     """约定 4、6、7：新版装进独立目录、对新版跑自测、全过才换；没过不换、不暂停派活，同一版只试一次。"""
@@ -1050,6 +1097,93 @@ class AutoTest(Base):
         self.help_ok = False; self.cmd('/agents drill pi')
         self.assertTrue(self.wait(lambda: len(self.au.state()['history']) == 2))
         self.assertIn('· --help：不过（没有我们要用的参数', self.last()); self.assertIn('/agents skip pi', self.last()); self.assertEqual(self.au.paused_why('pi'), '')
+
+    FAKE_PI = """#!/bin/sh
+case "$1" in
+  --version) echo "pi 1.7.0"; exit 0;;
+  --help) echo "--agent-dir --session-dir --no-approve --tools --append-system-prompt"; exit 0;;
+esac
+echo "PI 1 deny bash" >> "$YB_HOOK_LOG"   # 照 Pi 的护栏扩展记一行：跑命令的工具被拒了
+echo "fake pi tail"
+"""
+
+    def watch_threads(self):
+        """记下后台线程里没接住的异常（缺省只打到标准错误，主人看不到）。"""
+        died, real = [], threading.excepthook
+        threading.excepthook = lambda args: died.append(args.exc_value)
+        self.addCleanup(setattr, threading, 'excepthook', real)
+        return died
+
+    def configure_pi_like_a_real_instance(self):
+        """Pi 配齐（providers、model），程序是真能起的假 pi：护栏自检这一步才会真做。"""
+        p = os.path.join(self.dir, 'pi-real')
+        with open(p, 'w') as f: f.write(self.FAKE_PI)
+        os.chmod(p, 0o755)
+        self.conf['pi'] = {'bin': p, 'model': 'prov/m', 'providers': {'prov': {'apiKey': '$K', 'models': [{'id': 'm'}]}}}
+        self.b.tasks.T['agents'] = self.conf; self.bins['pi'] = p; self.orig['pi'] = p
+        self.au.run = lambda cmd, timeout=60, cwd=None: self.real_run(cmd, timeout, cwd) if cmd[0] == p else self.fake_run(cmd, timeout, cwd)
+
+    def test_drill_of_every_agent_reports_back_with_the_real_guard_probe(self):
+        """/agents drill 五家各跑一次（假程序，护栏自检走真的）：每一家都回一条从“<家> <版本> 的适配自测（演练”开头的回执，线程里没有没接住的异常。
+        真机 Pi 只看到“在演练”就没有下文：Pi 的钩子环境（Pi._env）自带 YB_HOOK_LOG，guard_once 拼环境时同一个键给了两次，TypeError 把后台线程崩掉。"""
+        self.configure_pi_like_a_real_instance(); self.au.guard_probe = self.real_guard; died = self.watch_threads()
+        for n in ('claude', 'agy', 'devin', 'pi', 'zcode'):
+            with self.subTest(agent=n):
+                self.told.clear()
+                self.assertIn('在演练', self.cmd('/agents drill ' + n))
+                self.assertTrue(self.wait(lambda: self.told), '主人只看到“在演练”，之后没有任何回执')
+                self.assertEqual(len(self.told), 1, self.told)
+                self.assertTrue(self.told[0].startswith(f'{self.au.label(n)} {self.have[n]} 的适配自测（演练'), self.told[0])
+                self.assertEqual((self.au.state()['history'][-1]['agent'], self.au.state()['history'][-1]['kind']), (n, 'drill'))
+                self.assertEqual(died, [], '后台线程无声死掉了')
+                if n == 'pi': self.assertIn('· 护栏自检：过', self.told[0], 'Pi 的护栏自检真做了并且过')
+        # 同一个根因也打升级后的自测：Pi 一家崩，五家的报告都没了
+        self.told.clear()
+        self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: self.told.append(t) or True, self.decide), died)
+        self.assertTrue(self.told[0].startswith('升到 5.3.0 以后'), self.told[0])
+        for n in ('Claude Code', 'Antigravity', 'Devin', 'Pi', 'ZCode'): self.assertIn(n, self.told[0])
+        self.assertEqual(died, [])
+
+    def test_drill_tells_the_owner_why_when_any_step_blows_up(self):
+        """演练里任何一步抛了错（读版本号、--help、护栏自检、写历史）：主人收到一条“<家> 演练没做完：原因”，后台线程不无声死掉，也不回别的。"""
+        self.configure_pi_like_a_real_instance(); died = self.watch_threads()
+        def run(cmd, timeout=60, cwd=None):
+            if cmd[1:] == [self.blow]: raise OSError(self.step + ' boom')
+            return self.fake_run(cmd, timeout, cwd)
+        def guard_run(*a, **k): raise TypeError('guard boom')
+        def record(*a, **k): raise self.au.RecordBroken('not an object')
+        for step, blow, patch in (('版本号', '--version', lambda: mock.patch.object(self.au, 'run', run)), ('--help', '--help', lambda: mock.patch.object(self.au, 'run', run)),
+                                  ('护栏自检', None, lambda: mock.patch.object(self.au, 'guard_run', guard_run)), ('写历史', None, lambda: mock.patch.object(self.au, 'record', record))):
+            with self.subTest(step=step), patch():
+                self.step, self.blow = step, blow; self.told.clear()
+                self.assertIn('在演练', self.cmd('/agents drill pi'))
+                self.assertTrue(self.wait(lambda: self.told), '线程无声死掉：出错也要回一条')
+                self.assertEqual(len(self.told), 1, self.told)
+                self.assertTrue(self.told[0].startswith('Pi 演练没做完：'), self.told[0])
+                self.assertIn(step + ' boom' if blow else 'not an object' if step == '写历史' else 'guard boom', self.told[0], '回执要带原因')
+                self.assertEqual(died, [])
+
+    def test_drill_says_when_the_auth_status_probe_cannot_run(self):
+        """护栏自检那一轮程序报错退出、输出里提到登录，再去问它 auth status 时它一起就崩了：回执写“<程序> 起不来：报错退出（退出码）”，带它自己的输出末尾；
+        不说“看不出登录状态”（那是回答认不出才说的）。经 ACP 小客户端和经 node 起的两家（Devin、Pi），问的是这家自己的程序，不是小客户端。"""
+        self.au.guard_probe = self.real_guard; died = self.watch_threads()
+        d = os.path.join(self.dir, 'crash'); os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, 'agy')
+        with open(p, 'w') as f: f.write('#!/bin/sh\n[ "$1" = auth ] && { echo "status boom" >&2; exit 3; }\necho "Error: please login" >&2; exit 1\n')
+        os.chmod(p, 0o755)
+        self.conf['agy'] = {'bin': p, 'model': 'm'}; self.bins['agy'] = p; self.orig['agy'] = p
+        self.cmd('/agents drill agy')
+        self.assertTrue(self.wait(lambda: self.told), '线程无声死掉')
+        self.assertIn('agy 起不来：报错退出（退出码 3）；输出末尾：status boom', self.told[0]); self.assertNotIn('看不出登录状态', self.told[0])
+        self.assertEqual(died, [])
+        asked = []
+        def probe(argv, flags, model, *a, prog=None, **kw):   # 小客户端和 node 都不是这家的程序：问 auth status 要用 prog
+            asked.append(prog); return self.guard
+        self.au.guard_probe = probe
+        self.configure_pi_like_a_real_instance()
+        self.cmd('/agents drill devin'); self.assertTrue(self.wait(lambda: any('Devin' in t for t in self.told)))
+        self.cmd('/agents drill pi'); self.assertTrue(self.wait(lambda: sum('Pi 1.7.0 的适配自测' in t for t in self.told) == 1))
+        self.assertTrue(asked[0] and os.path.basename(asked[0][0]) == 'devin', asked); self.assertTrue(asked[-1] and asked[-1][0] == self.conf['pi']['bin'], asked)
 
     def test_after_upgrade_reports_every_installed_agent(self):
         self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: self.told.append(t) or True, self.decide))

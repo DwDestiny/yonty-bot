@@ -10,6 +10,7 @@ import importlib.util
 import os
 import uuid
 import sys
+import threading
 import types
 import unittest
 
@@ -23,6 +24,19 @@ def codes(co):
     yield co
     for c in co.co_consts:
         if isinstance(c, types.CodeType): yield from codes(c)
+
+
+def deep_chains(co, head):
+    """代码段里从 head 这几条指令连着取下去的名字（br.channels.lark_env）：至少两级才算，一级的由 SplitTest.check 管。"""
+    ins = [(x.opname, x.argval) for x in dis.get_instructions(co) if x.opname not in ('EXTENDED_ARG', 'NOP', 'RESUME')]
+    out = []
+    for i, x in enumerate(ins):
+        if x != head[0] or tuple(ins[i:i + len(head)]) != head: continue
+        j, chain = i + len(head), []
+        while j < len(ins) and ins[j][0].startswith(('LOAD_ATTR', 'LOAD_METHOD')):
+            chain.append(ins[j][1]); j += 1
+        if len(chain) >= 2: out.append(chain)
+    return out
 
 
 class SplitTest(unittest.TestCase):
@@ -76,6 +90,39 @@ class SplitTest(unittest.TestCase):
 
     def test_tasks_parts(self):
         self.check(self.t, 'tk', ['tasks_box.py', 'tasks_cloud.py', 'tasks_finish.py', 'tasks_quota.py', 'tasks_run.py', 'tasks_team.py'])
+
+    def test_deep_cross_module_names_resolve_on_a_loaded_instance(self):
+        """两级以上的跨模块引用在加载好的实例上逐级真的取得到：br.channels.lark_env、tk.members.aliases_of、渠道里的 self.host.tasks.tr。
+        check 只核一级、按原模块的字典核：渠道包漏导出一个名字时，源码里的调用串写得没错，接收线程一起来才 AttributeError
+        （真的起 loop 看的测试在 tests.test_channels.LarkReceiveLoopsTest；这里把全仓的多级引用一次核完）。
+        运行时才有的名字核到那一级就停：值是 None（br.FT，开了飞书任务才有）、线程局部变量（br.TL）。"""
+        b, t, bad, seen, pkg = self.b, self.t, [], set(), self.b.channels.__name__ + '.'
+        one = lambda op, name: ((op, name),)   # 一条指令当起点
+        on_bridge = [(one('LOAD_GLOBAL', 'br'), 'br.', b), (one('LOAD_GLOBAL', 'tasks'), 'tasks.', t), (one('LOAD_FAST', 'tasks'), 'tasks.', t)]
+        on_tasks = [(one('LOAD_GLOBAL', 'tk'), 'tk.', t)]
+        groups = [(pg, on_bridge) for pg, _ in self.parts(b, 'br')] + [(vars(b), on_bridge)] + [(pg, on_tasks) for pg, _ in self.parts(t, 'tk')] + [(vars(t), on_tasks)]
+        host_head = (('LOAD_FAST', 'self'), ('LOAD_ATTR', 'host'))
+        groups += [(vars(m), [(host_head, 'self.host.', b)]) for n, m in list(sys.modules.items()) if n.startswith(pkg)]
+        local = threading.local
+        for g, heads in groups:
+            fns = [(k, v) for k, v in g.items() if isinstance(v, types.FunctionType) and v.__globals__ is g]
+            for k, v in g.items():
+                if isinstance(v, type): fns += [(k + '.' + a, f) for a, f in vars(v).items() if isinstance(f, types.FunctionType) and f.__globals__ is g]
+            for k, fn in fns:
+                for co in codes(fn.__code__):
+                    qname = getattr(co, 'co_qualname', co.co_name)
+                    for head, dot, owner in heads:
+                        for chain in deep_chains(co, head):
+                            seen.add('.'.join(chain))
+                            v = owner
+                            for i, name in enumerate(chain):
+                                try: v = getattr(v, name)
+                                except AttributeError as e:
+                                    bad.append(f'{os.path.basename(g.get("__file__") or "?")}:{k}:{qname} 用 {dot}{".".join(chain)}，运行时取不到（{e}）'); break
+                                if v is None or isinstance(v, local): break
+        self.assertEqual([], bad)
+        self.assertGreater(len(seen), 300, '扫到的多级引用少得不对：扫描本身失效了（字节码变了？），这项测试就没在核')
+        for chain in ('channels.lark_env', 'members.aliases_of'): self.assertIn(chain, seen, f'这次新加的跨模块名字 {chain} 没被核到')
 
     def test_patch_on_owner_reaches_parts(self):
         """测试和热替换改的是原模块的名字，拆出去的代码要看得到：例子是 /tasks（bridge_commands）用到的 task_line。"""

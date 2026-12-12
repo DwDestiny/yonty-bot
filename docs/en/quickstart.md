@@ -108,13 +108,9 @@ lark-cli config init --new
 
 Then do four things in the Feishu developer console: enable the bot capability, add the three message permissions, subscribe to `im.message.receive_v1` (long connection), and publish a version. The item-by-item checklist is in section 3 of [setup.md](setup.md). Do not enable “read all group messages”.
 
-If you already have an app, get its App ID and App Secret. The wizard writes them into `lark-cli` and validates them with Feishu first. We also recommend signing in as the owner user first:
+If you already have an app, get its App ID and App Secret. The wizard writes them into the instance's own `lark-cli` configuration (the user-level `~/.lark-cli` is left alone) and validates them with Feishu first.
 
-```bash
-lark-cli auth login
-```
-
-Run this sign-in command yourself too. If it is missing, the wizard tells you. If the wizard cannot get the owner's `open_id`, you can fill it in by hand from `bash scripts/ids.sh` or from the developer console.
+The wizard also asks for the owner's `open_id`: get it from `bash scripts/ids.sh` or from the developer console and fill it in by hand. After the instance is built, the wizard prints a `lark-cli auth login` command that carries the instance's own configuration directory. Run that once, yourself, to sign in the owner user inside the instance. Details are in section 4 of [setup.md](setup.md).
 
 For WeCom, use the smart bot ID and secret described in [wecom.md](wecom.md). The wizard writes the instance's own JSON credential file with mode `0600`.
 
