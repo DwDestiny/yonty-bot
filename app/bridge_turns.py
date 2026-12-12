@@ -1113,7 +1113,7 @@ def with_retry(ev, key, result, redo, follow=True):
             if str(x) not in [str(y) for y in sticky]: sticky.append(x)
     def sticky_text(exclude=()):
         excl = [str(x) for x in exclude]
-        return "\n".join(tasks.tr("bridge.err_note", why=str(x)) for x in sticky if str(x) not in excl)
+        return "\n".join(tasks.tr("bridge.err_note", why=getattr(x, "owner_text", str(x))) for x in sticky if str(x) not in excl)   # 给主人看的用主人版（没有命令行）；主控版只进重写提示
     sticky_add(br.TURN_FAILS.get(key) or [])   # 第一轮里主控当场敲、没办成的服务命令（合并预演被拒这类）：原因先记进来，重写改口也丢不掉
     for i in range(3):
         errs = []
