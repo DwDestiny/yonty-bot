@@ -62,14 +62,15 @@ def _path_dirs_sig(dirs):
     sig = []
     for d in dirs:
         try: names = sorted(os.listdir(d))
-        except OSError:
-            sig.append((d, None)); continue
-        entries = []
-        for n in names:
-            p = os.path.join(d, n)
-            try: entries.append((n, os.readlink(p) if os.path.islink(p) else ""))
-            except OSError: entries.append((n, None))
-        sig.append((d, tuple(entries)))
+        except OSError as e:
+            sig.append((d, ("error", type(e).__name__)))
+        else:
+            entries = []
+            for n in names:
+                p = os.path.join(d, n)
+                try: entries.append((n, os.readlink(p) if os.path.islink(p) else ""))
+                except OSError: entries.append((n, None))
+            sig.append((d, tuple(entries)))
     return tuple(sig)
 
 
