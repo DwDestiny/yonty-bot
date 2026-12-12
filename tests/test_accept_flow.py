@@ -290,6 +290,7 @@ class Inst:
         for k in [k for k in os.environ if k.startswith('FCB')]: del os.environ[k]
         os.environ.update(patch)
         test.addCleanup(self.restore)
+        test.addCleanup(self.finish_threads)   # LIFO：先停线程，再恢复环境，最后才删 TemporaryDirectory
         self.env.update({k: v for k, v in patch.items()})
         self.sent, self.enq, self.streams, self.launched, self.n_out, self.out_ids = [], [], [], [], 0, {}
         self.old_style = False
@@ -320,6 +321,11 @@ class Inst:
         """打开这个项目的派活闸门（5.0 默认不设；闸门的测试在夹具里显式打开）。workflow：内置、或自己的工作流路径。"""
         d = self.t.members.pload(self.t._me()); d[project] = dict(d.get(project) or {}, workflow=workflow)
         self.t.members.psave(self.t._me(), d)
+
+    def finish_threads(self):
+        """实例目录删除前的唯一线程收尾；放在 bases，所有用 Inst 的测试（不只有继承 ProductThreadsCase 的）都经过。"""
+        import bases
+        bases.finish_instance_threads(self.test, self)
 
     def restore(self):
         for k, v in self.saved.items():

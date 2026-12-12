@@ -4,7 +4,7 @@
 Input:  目标路径和内容
 Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；patch_json() 只改 JSON 里点名的键，原排版和权限留下；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；create() 独占新建一个文件，路径上已经有东西就报错、不覆盖；rotate_file() 顺次轮转有界日志且不覆盖旧轮转文件；read() 读一个普通文件的内容，是软链接就报错；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错；
         rmdir_under() 删目录（只删严格在该功能自己的根目录下的：目标、根目录都取真实路径再比，绝对路径和真实路径里带 .git、目标是仓库根、工作树根、裸仓库根、家目录的都拒绝、记一条日志、不删；
-        目标自己是软链接时只删链接、不跟进去）
+        目标路径中间任何一级是软链接都拒绝（即使仍指向根内）；目标自己是软链接时只删链接、不跟进去）
 Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载。
         实例状态的原子写只有这一个入口（要逐级确认父目录的用 wfpath.write_atomic；大文件流式写用 atomic_writer）：自己拼临时名、自己 os.replace 的写法由 tests/test_state_atomic_ratchet.py 拦
         自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py）；删普通文件经 remove_under；别的模块还有直接 shutil.rmtree 的存量，各在自己文件头里写着
@@ -454,8 +454,10 @@ def _delete_checked(target, root, why, what):
         logging.getLogger("bridge").warning("%s refused (%s): %s under %s%s", what, reason, target, root, " for " + why if why else "")
         return None
     if not isinstance(target, str) or not isinstance(root, str) or not target.strip() or not root.strip(): return no("empty path")
-    a_t, a_r = os.path.abspath(target), os.path.abspath(root)
-    r_t, r_r = os.path.realpath(a_t), os.path.realpath(a_r)
+    try:
+        a_t, a_r = os.path.abspath(target), os.path.abspath(root)
+        r_t, r_r = os.path.realpath(a_t), os.path.realpath(a_r)
+    except OSError as e: return no("path resolution failed (" + type(e).__name__ + ")")   # realpath 解析到一半路径被竞争删掉：核不准就不删
     if not a_t.startswith(a_r + os.sep) or not r_t.startswith(r_r + os.sep): return no("not strictly under its root")
     if any(x == FORBIDDEN_RMDIR for x in a_t.split(os.sep) + a_r.split(os.sep) + r_t.split(os.sep) + r_r.split(os.sep)): return no(".git in the path")
     try: cwd = os.getcwd()
@@ -463,11 +465,12 @@ def _delete_checked(target, root, why, what):
     app = os.path.dirname(os.path.abspath(__file__))
     for anchor in (os.sep, os.path.expanduser("~"), app, os.path.dirname(app), cwd):
         if not anchor: continue
-        anchor = os.path.realpath(anchor)
+        try: anchor = os.path.realpath(anchor)
+        except OSError as e: return no("path resolution failed (" + type(e).__name__ + ")")
         if anchor == r_r: return no("root is a protected directory")
         if anchor == r_t or anchor.startswith(r_t + os.sep): return no("target is (or contains) a protected directory")
     if repo_root(a_t) or repo_root(r_t): return no("target looks like a repository or worktree root")
-    return a_t, r_t
+    return a_t, r_t, a_r, r_r
 
 
 def _delete_failed(what, target, err):
@@ -477,36 +480,87 @@ def _delete_failed(what, target, err):
     return False
 
 
+def _open_real_root_fd(real_root, wf):
+    """从 / 逐级 openat 到 realpath 解出的根。realpath 是调用方给的信任起点；之后任何一级变成软链就拒，打开过的级由目录句柄钉住。"""
+    fd = os.open(os.sep, wf.dir_open_flags())
+    try:
+        for part in [x for x in real_root.split(os.sep) if x]:
+            nxt = os.open(part, wf.dir_open_flags(), dir_fd=fd)
+            os.close(fd); fd = nxt
+        return fd
+    except BaseException:
+        os.close(fd); raise
+
+
+def _delete_parent_fds(wf, chk):
+    """按核对时的真实根打开目录句柄，再逐级走到目标的父目录。返回（根 fd, 父目录 fd, 最后一段名字）；调用方负责关两个 fd。"""
+    a_t, _r_t, a_r, r_r = chk
+    rfd = _open_real_root_fd(r_r, wf)
+    try:
+        pfd, name, _shown = wf.parent_rel(rfd, os.path.relpath(a_t, a_r))
+        return rfd, pfd, name
+    except BaseException:
+        os.close(rfd); raise
+
+
 def rmdir_under(target, root, why=""):
     """删目录只走这一个入口：target 必须严格在这个功能自己的根目录 root 之下才删，不然拒绝、记一条日志，不删。
     target 和 root 都先取真实路径（realpath）再比：target 的绝对路径和真实路径都要在 root 的下面（root 自己是软链接、target 隔着软链接指到外面的都不算）；
     四条路径里都不许有 .git，target（绝对路径和真实路径）自己也不许是仓库根、工作树根、裸仓库的根；
     root 和 target 都不许是根目录、家目录、应用目录、应用目录的上一级（仓库根、工作树根、实例目录）、当前目录，target 也不许把它们套在里面——
     版本根目录的缺省值没换成临时目录的测试、从记下的程序路径往上取出来的目录，都在这里拦下。
-    target 自己是软链接的：只删这一个链接，不跟进去删它指的东西。里面的内容用 shutil.rmtree 按核过的真实路径删：它不跟软链接（目录里指向别处的链接只删链接本身）。
-    返回 True 是删了（本来就不在也算），False 是拒绝了。
-    来历：上一轮按记下的程序路径往上取父目录当版本目录再 rmtree，把工作树根和主仓库 .git 删空了；之后只查传入的绝对路径，
-    版本根下一个软链接把目标隔进 .git 照样删（drop_ready 会删掉 .git/objects），所以现在核的四条路径里有两条是真实路径。"""
-    import shutil
+    核对时的真实根用目录句柄钉住，删除全程 dir_fd/unlinkat；root 自己按调用方给的信任起点解开后钉住，
+    目标路径的中间任何一级是软链接都拒绝（即使它仍指向根内），核对后 root 的上级或目标路径中间一级被换成软链也不会跟到根外。
+    target 自己是软链接的：只删这一个链接，不跟进去删它指的东西。返回 True 是删了（本来就不在也算），False 是拒绝了。"""
     chk = _delete_checked(target, root, why, "rmdir_under")
     if not chk: return False
-    a_t, r_t = chk
+    a_t = chk[0]
     if not os.path.lexists(a_t): return True   # 本来就不在：没事可做
-    if os.path.islink(a_t):   # 目标自己是软链接：os.unlink 只删这一个链接，不跟进去
-        try: os.unlink(a_t)
-        except OSError as e: return _delete_failed("rmdir_under", a_t, e)
-        return True
-    shutil.rmtree(r_t, ignore_errors=True)   # 删核过的真实路径；shutil.rmtree 不跟软链接（按打开的目录逐项删，见到链接只删链接）
-    return True
+    wf = _wfpath()
+    try:
+        try: rfd, pfd, name = _delete_parent_fds(wf, chk)
+        except wf.WriteRefused as e:
+            if e.kind == "missing": return True
+            raise
+        try:
+            try: st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+            except FileNotFoundError: return True
+            if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode): wf.remove_tree_at(pfd, name)
+            elif stat.S_ISLNK(st.st_mode): os.unlink(name, dir_fd=pfd)
+            else: return False
+            return True
+        finally:
+            os.close(pfd); os.close(rfd)
+    except (OSError, wf.WriteRefused) as e: return _delete_failed("rmdir_under", a_t, e)
+
+
+def _wfpath():
+    """同目录 wfpath 按路径加载：测试里一个进程有几个实例，不能靠 sys.modules 的名字缓存拿错实例。"""
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+    spec = importlib.util.spec_from_file_location("yb_wfpath_fsio_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 
 def remove_under(target, root, why=""):
-    """删一个普通文件或软链接，路径核和 rmdir_under 同一份；目录不删（删目录用 rmdir_under）。返回 True 是删了或本来就不在。"""
+    """删一个普通文件或软链接，路径核和 rmdir_under 同一份；目录不删（删目录用 rmdir_under）。返回 True 是删了或本来就不在。
+    核对时的真实根用目录句柄钉住，逐级 openat 进父目录，最后 unlinkat 删目标本身；root 自己按调用方给的信任起点解开后钉住，
+    目标路径的中间任何一级是软链接都拒绝（即使它仍指向根内），核对后中间一级被换成软链也不会跟到根外。"""
     chk = _delete_checked(target, root, why, "remove_under")
     if not chk: return False
-    a_t, _ = chk
+    a_t = chk[0]
     if not os.path.lexists(a_t): return True
-    if os.path.isdir(a_t) and not os.path.islink(a_t): return False
-    try: os.unlink(a_t)
-    except OSError as e: return _delete_failed("remove_under", a_t, e)
-    return True
+    wf = _wfpath()
+    try:
+        try: rfd, pfd, name = _delete_parent_fds(wf, chk)
+        except wf.WriteRefused as e:
+            if e.kind == "missing": return True
+            raise
+        try:
+            try: st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+            except FileNotFoundError: return True
+            if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode): return False
+            os.unlink(name, dir_fd=pfd)
+            return True
+        finally:
+            os.close(pfd); os.close(rfd)
+    except (OSError, wf.WriteRefused) as e: return _delete_failed("remove_under", a_t, e)

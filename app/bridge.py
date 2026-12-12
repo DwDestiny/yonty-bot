@@ -222,6 +222,9 @@ def turn_cancelled():
 class QuotaOut(Exception):
     """订阅额度用完了，这一轮没跑成。调用方留着原样，恢复后再跑，不当失败。"""
 workers = {}
+worker_threads = {}
+WORKER_STOP = object()   # 服务或测试夹具收尾时塞进会话队列的停线程标记
+WORKER_CLOSING = False
 WATCH_NOLEAD = {}   # 5.0：盯着的工作 → 上次因为“项目没有主负责人”提醒主人的时间（1 小时内不重复提醒）
 following = {}                    # 会话 key -> 排着、正在处理的“短名#N 内容”消息 ID
 

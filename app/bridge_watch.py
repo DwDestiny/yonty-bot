@@ -597,7 +597,7 @@ def quota_stop(now):
         def go(t=t):
             if t.get("frozen"): tasks._freezer(t, False); tasks.update(t["id"], _touch=False, frozen=None, frozen_why="")
             tasks.stop(t)
-        br.threading.Thread(target=go, daemon=True).start()
+        tasks.agents.bg_start(f"yb-bg-quota-stop-{t['id']}", go)
 
 
 def quota_text(p, now):
@@ -877,7 +877,7 @@ def _task_tick():
         try:
             for tid in tasks.members.heads_due(tasks._me(), now):
                 tasks.update(tid, _touch=False, compacting=now)
-                br.threading.Thread(target=tasks.compact_task, args=(tid, True), daemon=True).start()
+                tasks.agents.bg_start(f"yb-bg-compact-head-{tid}", tasks.compact_task, args=(tid, True))
         except Exception: br.log.exception("member compact check failed")
     pool = tasks.round_tasks()   # 排队、等依赖只看未结束和这轮变过的；真放行前再现读一次
     for t in pool:
@@ -887,7 +887,7 @@ def _task_tick():
                 if (t["status"] in ("waiting", "failed") and t.get("exec") != "cloud" and not paused
                         and tasks.compact_due(t.get("ctx"), t.get("idle_since"), t.get("compacted"), now)):
                     tasks.update(t["id"], compacting=now)
-                    try: br.threading.Thread(target=tasks.compact_task, args=(t["id"],), daemon=True).start()
+                    try: tasks.agents.bg_start(f"yb-bg-compact-task-{t['id']}", tasks.compact_task, args=(t["id"],))
                     except RuntimeError: tasks.update(t["id"], compacting=None); raise
                     continue
             except Exception: br.log.exception("task #%s compact check failed", t["id"])
@@ -931,8 +931,7 @@ def _task_tick():
 
 def start_locked(fn, lk):
     """起线程跑 fn，fn 跑完自己放 lk。线程没起来就在这儿放，不然这把锁再也没人放。"""
-    try:
-        th = br.threading.Thread(target=fn, daemon=True); th.start(); return th
+    try: return tasks.agents.bg_start("yb-bg-watch-job-" + uuid.uuid4().hex[:8], fn)
     except BaseException:
         lk.release(); raise
 
@@ -951,7 +950,7 @@ def _outbox_tick():
     def go():
         try:
             for t in scoped:   # 沙箱发件箱只看未结束和这轮变过的任务；终态任务没有新输出时不逐件扫
-                try: tasks.outbox_drain(t["id"], slow=lambda fn: br.threading.Thread(target=fn, daemon=True).start(), budget=float(tasks.T.get("outbox_batch_s", 3)))
+                try: tasks.outbox_drain(t["id"], slow=lambda fn: tasks.agents.bg_start("yb-bg-outbox-act-" + uuid.uuid4().hex[:8], fn), budget=float(tasks.T.get("outbox_batch_s", 3)))
                 except Exception: br.log.exception("outbox of task #%s failed", t["id"])
         finally: br.OUTBOX_BUSY.release()
     br.start_locked(tasks.carry(go), br.OUTBOX_BUSY).join(1)   # 带上这一轮的任务快照：不在别的线程里再整扫一遍
@@ -1306,7 +1305,7 @@ def retro_go(days, key):
         try: br.owner_post(br.channels.owner_default(), tasks.gate.SECRET_RE.sub(r"\1***", br.retro_run(days)), key)
         except Exception: br.log.exception("retro failed")
         finally: br.RETRO_BUSY.release()
-    br.threading.Thread(target=go, daemon=True).start()
+    tasks.agents.bg_start("yb-bg-retro-" + uuid.uuid4().hex[:8], go)
     return True
 
 

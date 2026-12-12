@@ -4,7 +4,7 @@ Input:  app/ 下被测模块（按文件路径加载）；全是假数据，不�
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。write 是实例状态原子写的唯一入口，tests/test_state_atomic_ratchet.py 只看写法，这里的几条钉住它实际做对了什么
 """
-import errno, importlib.util, json, os, stat, sys, tempfile, unittest
+import errno, importlib.util, json, multiprocessing, os, stat, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -377,6 +377,184 @@ class PatchJsonTest(unittest.TestCase):
         self.p.write_text('{\n  "first": 1,\n  "middle": 2,\n  "last": 3\n}\n', encoding='utf-8')
         F.patch_json(self.p, {'first': F.DELETE, 'middle': F.DELETE, 'last': F.DELETE})
         self.assertEqual(json.loads(self.p.read_text(encoding='utf-8')), {})
+
+
+def _swap_root_holder_once(holder, outside, go, done):
+    """竞争探针：另一个进程等核对完成后，把 holder 真目录挪走并换成指向 outside 的软链。"""
+    go.wait(5)
+    try:
+        os.rename(holder, str(holder) + '-real')
+        os.symlink(outside, holder)
+    finally:
+        done.set()
+
+
+def _unlink_when_signaled(path, go, done):
+    """竞争探针：另一个进程等 lstat 已经看过软链后、readlink 还没读前，把这个软链删掉。"""
+    go.wait(5)
+    try: os.unlink(path)
+    finally: done.set()
+
+
+class RemoveUnderTest(unittest.TestCase):
+    """remove_under：核对完到删除之间，上级目录被换成软链接也不许跟出去删。"""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.d = Path(d.name)
+
+    def test_parent_swapped_to_symlink_after_check_cannot_delete_outside(self):
+        root = self.d / 'root'; parent = root / 'parent'; outside = self.d / 'outside'
+        parent.mkdir(parents=True); outside.mkdir()
+        (parent / 'victim.txt').write_text('inside', encoding='utf-8')
+        victim = outside / 'victim.txt'; victim.write_text('outside', encoding='utf-8')
+        target = parent / 'victim.txt'
+        real_check = F._delete_checked
+
+        def swap_after_check(*args, **kw):
+            out = real_check(*args, **kw)
+            if out:
+                moved = root / 'parent-real'
+                os.rename(parent, moved)
+                os.symlink(outside, parent)
+            return out
+
+        with mock.patch.object(F, '_delete_checked', side_effect=swap_after_check):
+            self.assertFalse(F.remove_under(str(target), str(root), '测试换链'))
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'outside', '跟了核对后换上的软链接，根外文件被删了')
+        self.assertTrue(parent.is_symlink(), '换上的软链接本身也不许被当目标删掉')
+
+
+    def _root_ancestor_swap(self):
+        holder = self.d / 'holder'; root = holder / 'root'; outside = self.d / 'outside'
+        (root / 'target').mkdir(parents=True)
+        (outside / 'root' / 'target').mkdir(parents=True)
+        return holder, root, outside
+
+    def test_root_ancestor_swapped_to_symlink_after_check_cannot_delete_outside(self):
+        holder, root, outside = self._root_ancestor_swap()
+        victim = outside / 'root' / 'target' / 'victim.txt'; victim.write_text('outside', encoding='utf-8')
+        target = root / 'target' / 'victim.txt'; target.write_text('inside', encoding='utf-8')
+        real_check = F._delete_checked
+
+        def swap_after_check(*args, **kw):
+            out = real_check(*args, **kw)
+            if out:
+                moved = self.d / 'holder-real'
+                os.rename(holder, moved)
+                os.symlink(outside, holder)
+            return out
+
+        with mock.patch.object(F, '_delete_checked', side_effect=swap_after_check):
+            self.assertFalse(F.remove_under(str(target), str(root), '测试根换链'))
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'outside', '根的上级换成软链后，根外文件仍被删了')
+
+    def test_root_itself_may_be_a_symlink_at_the_trusted_start(self):
+        real_root = self.d / 'real-root'; real_root.mkdir()
+        target = real_root / 'victim.txt'; target.write_text('x', encoding='utf-8')
+        link_root = self.d / 'link-root'; os.symlink(real_root, link_root)
+        self.assertTrue(F.remove_under(str(link_root / 'victim.txt'), str(link_root), '根软链正常删'))
+        self.assertFalse(target.exists())
+
+    def test_rmdir_root_itself_may_be_a_symlink_at_the_trusted_start(self):
+        real_root = self.d / 'real-root'; (real_root / 'doomed').mkdir(parents=True)
+        link_root = self.d / 'link-root'; os.symlink(real_root, link_root)
+        self.assertTrue(F.rmdir_under(str(link_root / 'doomed'), str(link_root), '根软链正常删目录'))
+        self.assertFalse((real_root / 'doomed').exists())
+
+    def test_rmdir_root_ancestor_swapped_to_symlink_after_check_cannot_delete_outside(self):
+        holder, root, outside = self._root_ancestor_swap()
+        victim = outside / 'root' / 'target' / 'victim.txt'; victim.write_text('outside', encoding='utf-8')
+        (root / 'target' / 'inside.txt').write_text('inside', encoding='utf-8')
+        real_check = F._delete_checked
+
+        def swap_after_check(*args, **kw):
+            out = real_check(*args, **kw)
+            if out:
+                moved = self.d / 'holder-real'
+                os.rename(holder, moved)
+                os.symlink(outside, holder)
+            return out
+
+        with mock.patch.object(F, '_delete_checked', side_effect=swap_after_check):
+            self.assertFalse(F.rmdir_under(str(root / 'target'), str(root), '测试目录根换链'))
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'outside', 'rmdir_under 跟了根上级的换链，根外目录被删了')
+
+
+    def test_intermediate_symlink_inside_root_is_refused_and_documented(self):
+        """中间目录是指向根内的软链时，真实路径没有出根；删除入口仍按更安全的口径拒删，函数说明要写清这个口径。"""
+        root = self.d / 'root'; real = root / 'real'
+        (real / 'doomed').mkdir(parents=True)
+        victim = real / 'doomed' / 'victim.txt'; victim.write_text('inside', encoding='utf-8')
+        os.symlink(real, root / 'alias')
+        self.assertFalse(F.remove_under(str(root / 'alias' / 'doomed' / 'victim.txt'), str(root), '根内中间软链'))
+        self.assertFalse(F.rmdir_under(str(root / 'alias' / 'doomed'), str(root), '根内中间软链'))
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'inside', '中间软链指向根内也不能删')
+        self.assertTrue((root / 'alias').is_symlink(), '中间软链自己也不被动')
+        for fn in (F.rmdir_under, F.remove_under):
+            doc = fn.__doc__ or ''
+            self.assertIn('中间任何一级是软链接都拒绝', doc, fn.__name__ + ' 的说明没写清现在的口径')
+            self.assertIn('仍指向根内', doc, fn.__name__ + ' 的说明没写清根内软链也拒')
+
+    def test_realpath_resolution_race_returns_failure_instead_of_raising(self):
+        """真实竞态的同一时间窗：realpath 的 lstat 看见软链后，另一个进程在 readlink 前把它删掉。
+        路径解析抛 FileNotFoundError 时，删除入口要失败关闭（返回 False），不能把异常抛给调用方。"""
+        root = self.d / 'root'; real = root / 'real'
+        real.mkdir(parents=True)
+        victim = real / 'victim.txt'; victim.write_text('inside', encoding='utf-8')
+        link = root / 'link'; os.symlink(real, link)
+        target = link / 'victim.txt'
+        ctx = multiprocessing.get_context('fork')
+        go, done = ctx.Event(), ctx.Event()
+        proc = ctx.Process(target=_unlink_when_signaled, args=(str(link), go, done))
+        proc.start()
+        real_lstat = os.lstat
+        raced = []
+
+        def lstat_then_competitor_unlinks(path, *args, **kw):
+            st = real_lstat(path, *args, **kw)
+            if os.fspath(path) == str(link) and not raced:
+                raced.append(True)
+                go.set()
+                if not done.wait(3): raise RuntimeError('删除软链的竞态探针没动')
+            return st
+
+        try:
+            with mock.patch.object(os, 'lstat', side_effect=lstat_then_competitor_unlinks):
+                self.assertFalse(F.remove_under(str(target), str(root), 'realpath 竞态'))
+        finally:
+            go.set(); proc.join(3)
+            if proc.is_alive(): proc.terminate(); proc.join(2)
+        self.assertEqual(proc.exitcode, 0, '删除软链的竞态探针自己出错')
+        self.assertTrue(raced, '没有走到 lstat/readlink 竞态窗口')
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'inside', '真实文件不该被碰到')
+
+    def test_other_process_swapping_root_ancestor_after_check_cannot_delete_outside(self):
+        """另一个进程真换链：核对完成的瞬间把 root 的上级换成软链；删除仍不许跟到根外。"""
+        holder, root, outside = self._root_ancestor_swap()
+        victim = outside / 'root' / 'target' / 'victim.txt'; victim.write_text('outside', encoding='utf-8')
+        target = root / 'target' / 'victim.txt'; target.write_text('inside', encoding='utf-8')
+        ctx = multiprocessing.get_context('fork')
+        go, done = ctx.Event(), ctx.Event()
+        proc = ctx.Process(target=_swap_root_holder_once, args=(str(holder), str(outside), go, done))
+        proc.start()
+        real_check = F._delete_checked
+
+        def swap_after_check(*args, **kw):
+            out = real_check(*args, **kw)
+            if out:
+                go.set()
+                if not done.wait(3): raise RuntimeError('换链探针没动')
+            return out
+
+        try:
+            with mock.patch.object(F, '_delete_checked', side_effect=swap_after_check):
+                self.assertFalse(F.remove_under(str(target), str(root), '另一个进程换链'))
+        finally:
+            go.set(); proc.join(3)
+            if proc.is_alive(): proc.terminate(); proc.join(2)
+        self.assertEqual(proc.exitcode, 0, '换链探针进程自己出错')
+        self.assertEqual(victim.read_text(encoding='utf-8'), 'outside', '另一个进程换根上级时删到了根外')
 
 
 if __name__ == '__main__': unittest.main()

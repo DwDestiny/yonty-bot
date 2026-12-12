@@ -182,25 +182,77 @@ def wait_product_threads(timeout=THREAD_WAIT_S):
             if t is not threading.current_thread(): t.join(min(0.1, max(0.01, left)))
 
 
+
+def stop_worker_threads(timeout=5):
+    """给现在还活着的会话工作线程（yb-bg-worker-）逐个发停止信号并等它退出，返回超时还活着的线程名。
+    线程按模块副本归属（worker 目标的 __globals__ 里有本模块的 stop_workers）：有的测试除了实例那份还另外
+    加载 bridge 副本派活（渠道验收 Outbound），只停实例那份叫不醒副本的线程，所以按活着的线程反查逐份都停。"""
+    deadline = time.time() + timeout
+    mods, seen = [], set()
+    for th in threading.enumerate():
+        gl = getattr(getattr(th, '_target', None), '__globals__', None)
+        if gl and callable(gl.get('stop_workers')) and 'worker' in gl and id(gl['stop_workers']) not in seen:
+            seen.add(id(gl['stop_workers'])); mods.append(gl['stop_workers'])
+    left = []
+    for stop in mods:
+        try: left += stop(max(0.1, deadline - time.time()))
+        except Exception: pass
+    return sorted(set(left))
+
+
 def require_no_product_threads(test, msg):
+    """开工前核对没有遗留线程。先停后查：测试体内重入 setUp 换实例的写法（参数化 subTest）里，
+    上一个实例还没轮到 tearDown，它的会话工作线程活着是正常中间态——这里发停止信号做卫生；
+    硬检测在 tearDown 的收尾断言，不受影响。"""
+    stop_worker_threads(2)
     test.assertEqual([], product_threads(), msg)
 
 
 def finish_product_threads(test, timeout=THREAD_WAIT_S):
-    """tearDown 里跑：它在 addCleanup 删临时实例、撤假 CLI 之前执行，先等完再核对。"""
-    left = wait_product_threads(timeout)
-    test.assertEqual([], left, '夹具收尾等待后还有本产品后台线程存活')
+    """tearDown 里跑：它在 addCleanup 删临时实例、撤假 CLI 之前执行。会话工作线程不先发停止信号永远等不到头，
+    所以先停后等再核对（停不进去的有限线程照旧只等）。"""
+    deadline = time.time() + timeout
+    left = stop_worker_threads(max(0.1, timeout / 2))
+    remain = max(0.1, deadline - time.time())
+    left = sorted(set(left + wait_product_threads(remain)))
+    test.assertEqual([], left, '夹具收尾等待后还有本产品后台线程存活：' + ','.join(left))
+
+
+def finish_instance_threads(test, inst, timeout=THREAD_WAIT_S):
+    """临时实例唯一收尾：先中止还在跑的一轮、停掉会话工作线程，再等这个实例登记过的有限后台线程结束。
+    超时报出还活着的线程名；调用方（Inst 的 cleanup）在这之后才删实例目录。"""
+    deadline = time.time() + timeout
+    b = getattr(inst, 'b', None)
+    left = []
+    if b is not None:
+        for a in list(getattr(b, 'ACTIVE', {}).values()):
+            try: b.cancel_turn(a)
+            except Exception: pass
+    # 会话工作线程按活着的线程反查所属模块副本逐份停（含实例这份和测试另外加载的副本，见 stop_worker_threads）。
+    try: left += stop_worker_threads(max(0.1, deadline - time.time()))
+    except Exception as e: test.fail('停会话工作线程失败：%s: %s' % (type(e).__name__, e))
+    remain = max(0, deadline - time.time())
+    agents = getattr(getattr(inst, 't', None), 'agents', None)
+    if agents is not None and remain:
+        try: left += agents.join_background(remain)
+        except Exception as e: test.fail('等实例后台线程失败：%s: %s' % (type(e).__name__, e))
+    remain = max(0, deadline - time.time())
+    if remain: left += wait_product_threads(remain)
+    names = sorted(set(left + product_threads()))
+    test.assertEqual([], names, '实例收尾后后台线程仍存活：' + ','.join(names))
 
 
 class ProductThreadsCase(unittest.TestCase):
-    """带临时实例的测试底座：开工前不许有上一个测试留下的本产品后台线程；收尾先等它结束，再让 cleanup 删实例目录。"""
+    """带临时实例的测试底座：开工前不许有上一个测试留下的本产品后台线程；收尾先停并等它结束，再让 cleanup 删实例目录。"""
 
     def setUp(self):
         require_no_product_threads(self, '开工前还有上一个测试遗留的本产品后台线程')
         super().setUp()
 
     def tearDown(self):
-        try: finish_product_threads(self)
+        try:
+            if getattr(self, 'e', None) is not None: finish_instance_threads(self, self.e)
+            else: finish_product_threads(self)
         finally: super().tearDown()
 
 
