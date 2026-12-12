@@ -738,6 +738,16 @@ class MachineValueTest(Inst2):
         self.assertTrue(self.t.ack_label('收到 冲突').startswith('ack' if self.LANG == 'en' else '收到'), self.t.ack_label('收到 冲突'))
         self.assertTrue(self.t.ack_label('存疑 不对').startswith('doubt' if self.LANG == 'en' else '存疑'), self.t.ack_label('存疑 不对'))
 
+    def test_failtext_is_a_result_object_with_fields(self):
+        """派活失败结果是带字段的对象：成没成、给人看的话、原因码；不是 str 子类，调用处按字段判。"""
+        r = self.b.FailText('bad input')
+        self.assertFalse(isinstance(r, str), 'FailText 还是 str 子类：' + type(r).__name__)
+        self.assertIs(r.ok, False)
+        self.assertTrue(r.reason, '失败结果要带孩子原因码')
+        self.assertIn('bad input', r.text)
+        self.assertIn('bad input', str(r), '拼回执时 str() 仍取给人看的话')
+
+
     def test_delivery_thing_target_allows_spaces(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('dlv_probe_mv', 'app/delivery.py')
