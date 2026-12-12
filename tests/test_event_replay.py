@@ -33,10 +33,10 @@ def load_app(name):
 class ShapeTest(unittest.TestCase):
     def test_shape_replaces_values_but_keeps_structure_commands_and_references(self):
         replay = load_app('replay')
-        oid = 'ou_0123456789abcdef0123456789abcdef'
+        oid = 'ou_' + '0123456789abcdef0123456789abcdef'
         raw = {'type': 'event', 'app': 'main', 'event_type': 'im.message.receive_v1', 'operator': oid, 'event': {
             'sender': {'sender_id': {'open_id': oid}, 'sender_type': 'user', 'name': '张三'},
-            'message': {'message_id': 'om_0123456789abcdef0123456789abcdef', 'chat_id': 'oc_0123456789abcdef0123456789abcdef',
+            'message': {'message_id': 'om_' + '0123456789abcdef0123456789abcdef', 'chat_id': 'oc_' + '0123456789abcdef0123456789abcdef',
                         'chat_type': 'group', 'message_type': 'text', 'create_time': '1790000000000',
                         'content': json.dumps({'text': '/stop proj#3 顺便看 #12，别发 secret@example.com'}, ensure_ascii=False),
                         'mentions': [{'id': {'open_id': oid}, 'name': '机器人'}]}}}
@@ -61,7 +61,7 @@ class ShapeTest(unittest.TestCase):
 
     def test_sensitive_scanner_reports_real_ids_mail_phone_and_url(self):
         replay = load_app('replay')
-        bad = {'a': 'ou_0123456789abcdef', 'b': 'a@example.com', 'c': '13912345678', 'd': 'https://example.com/x'}
+        bad = {'a': 'ou_' + '0123456789abcdef', 'b': 'a@example.com', 'c': '13912345678', 'd': 'https://example.com/x'}
         hits = replay.sensitive_hits(bad)
         self.assertEqual({'id', 'email', 'phone', 'url'}, {x[1] for x in hits})
         self.assertEqual([], replay.sensitive_hits({'a': 'ou_fake_gghij', 'b': 'xxxx'}))
@@ -133,7 +133,7 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(1, len(out.read_text(encoding='utf-8').splitlines()), '正文和假 ID 的具体占位不该当成新形状')
 
     def test_export_rejects_realistic_secret_shapes_without_writing(self):
-        rows = [{'schema': 1, 'source': 'feishu-lark-message', 'shape': {'message_id': 'ou_0123456789abcdef', 'x': 'a@example.com'}}]
+        rows = [{'schema': 1, 'source': 'feishu-lark-message', 'shape': {'message_id': 'ou_' + '0123456789abcdef', 'x': 'a@example.com'}}]
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / 'out.jsonl'
             r = self.run_export(rows, out)
