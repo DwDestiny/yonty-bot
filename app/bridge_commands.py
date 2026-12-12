@@ -1106,9 +1106,9 @@ def service_command(ev):
             return fn(tasks._me(), m.group(2), m.group(3), by=br.OWNER_NAME)[1]
         if not owner: return tasks.tr("member.rename_owner", owner=br.owner_as(False))
         if not private: return tasks.tr("member.rename_private")
-        if re.match(r"^/member\s+(alias|unalias)\b", text): return tasks.tr("member.alias_usage")
+        if re.match(r"^/member\s+(alias|unalias)\b", text): return tasks.tr("member.usage")
         m = re.match(r"^/member\s+rename\s+(\S+)\s+(\S+)\s*$", text)
-        if not m: return tasks.tr("member.rename_usage")
+        if not m: return tasks.tr("member.usage")
         return tasks.members.rename(tasks._me(), m.group(1), m.group(2), by=br.OWNER_NAME)[1]
     if text in ("/members", "/projects", "/todo"):   # 5.0：成员名单、项目、等我处理的事。里面有内部信息，只给主人，只在私聊
         if not owner: return br.owner_refusal(text, "view")

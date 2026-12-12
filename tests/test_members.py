@@ -2052,6 +2052,20 @@ class AliasTest(Base):
         out = say('/member unalias Max 小马')
         self.assertIsNone(self.M.resolve(self.me, '小马'))
 
+    def test_member_slash_usage_lists_all_member_subcommands(self):
+        """单发 /member、子命令拼错：用法把 /member 的三个子命令都列出来，不只说 rename。"""
+        self.add('Max')
+        from bases import OWNER as OW
+        def say(text):
+            n = len(self.e.sent)
+            self.b.dispatch(self.e.ev(text, sender=OW, chat='oc_p', chat_type='p2p'))
+            self.e.drain()
+            return '\n'.join(str(c) for a, _, c in self.e.sent[n:] if a == 'reply')
+        for text in ('/member', '/member alais', '/member alias'):
+            out = say(text)
+            for cmd in ('/member rename', '/member alias', '/member unalias'):
+                self.assertIn(cmd, out, f'{text} 的用法要列 {cmd}')
+
     def test_alias_works_in_direct_talk_and_member_args(self):
         """别名在真链路上认：直达前缀（名字开头的话）、/talk、tasks.py 写成员名的地方，跟名字一样落到这个成员。"""
         self.add('Max')
