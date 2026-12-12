@@ -32,9 +32,9 @@ EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?(?:1[3-9]\d{9}|09\d{8})(?!\d)")
 INTL_PHONE = re.compile(r"(?<!\w)\+\d[\d\s().-]{7,}\d(?!\w)")
 URL = re.compile(r"https?://", re.I)
-CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
+CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 COMMAND = re.compile(r"^(\s*/[A-Za-z][A-Za-z0-9_-]*)")
-TOKEN = re.compile(r"(<at\s+user_id\s*=\s*\"?([^\">\s]+)\"?\s*>)([\s\S]*?)(</at>)|(@_user_\d+|@_all|@所有人|#\d+|[A-Za-z][A-Za-z0-9_-]*#\d+)")
+TOKEN = re.compile(r"(<at\s+user_id\s*=\s*\"?([^\">\s]+)\"?\s*>)([\s\S]*?)(</at>)|(@_user_\d+|@_all|@\u6240\u6709\u4eba|#\d+|[A-Za-z][A-Za-z0-9_-]*#\d+)")
 FAKE_ALPHABET = "ghijklmnopqrstuvwxyz"
 
 
@@ -81,7 +81,7 @@ class ShapeSanitizer:
         rest_pos = len(head)
 
         def mask_plain(part):
-            return "".join(ch if ch.isspace() else ("文" if CJK.match(ch) else "x") for ch in part)
+            return "".join(ch if ch.isspace() else (chr(0x6587) if CJK.match(ch) else "x") for ch in part)
 
         def replace_at(match):
             if match.group(1):
