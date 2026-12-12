@@ -18,7 +18,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "stop_workers", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -1252,6 +1252,9 @@ def hold_marks(ev, result):
 def worker(key, q):
     while True:
         ev = q.get()
+        if ev is br.WORKER_STOP or br.WORKER_CLOSING:
+            q.task_done()
+            return
         done = True
         try:
             if br.quota_skip(ev): continue
@@ -1358,13 +1361,29 @@ def recall(mid, kind=""):
     if a: br.cancel_turn(a)
 
 
+def stop_workers(timeout=5):
+    """服务或测试夹具收尾：会话工作线程不再接新活，挨个叫醒并等它退出。返回超时还活着的线程名。"""
+    br.WORKER_CLOSING = True
+    with br.lock: items = list(br.workers.items())
+    for _key, q in items: q.put(br.WORKER_STOP)
+    deadline, left = time.time() + timeout, []
+    for key, _q in items:
+        th = br.worker_threads.get(key)
+        if not th: continue
+        th.join(max(0, deadline - time.time()))
+        if th.is_alive(): left.append(th.name)
+    return left
+
+
 def enqueue(key, ev):
     """同一会话的消息（含任务回报）排一个队，同一个 Claude 会话不会被两处同时 --resume。"""
     with br.lock:
         q = br.workers.get(key)
         if q is None:
             q = queue.Queue()
-            br.threading.Thread(target=br.worker, args=(key, q), daemon=True).start()
+            th = br.threading.Thread(target=br.worker, args=(key, q), daemon=True, name='yb-bg-worker-' + uuid.uuid4().hex[:8])
+            th.start()
+            br.worker_threads[key] = th
             br.workers[key] = q   # 线程起来了才登记：没起来就登记，这个会话再也没人处理
         if ev.get("message_id") and br.FOLLOW_RE.match(br.plain(ev)): br.following.setdefault(key, set()).add(ev["message_id"])
     br.pend_put(key, ev)
