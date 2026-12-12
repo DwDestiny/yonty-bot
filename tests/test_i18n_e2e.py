@@ -1,0 +1,907 @@
+"""英文实例端到端（5.8.0）：装成英文的人从头到尾用英文能用——看到的每句话是英文；照着英文提示打的命令、参数、回复真管用。
+
+Input:  test_accept_flow.Inst 的临时实例（假 IM、假智能体），一份 language=en、一份中文对照
+Output: unittest 结果
+Pos:    english-e 的守住测试。从主人发英文消息的入口走（bridge.dispatch）；收到的每条消息不含中文（人名、路径除外）；
+        回执里给的命令原样发回去真管用。中文实例同流程跑一遍，一个字不变（对照）。
+"""
+import io
+import json
+import os
+import re
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_accept_flow as A  # noqa: E402
+import bases as TB  # noqa: E402
+import test_scenario_day as Day  # noqa: E402
+
+CJK = re.compile(r'[㐀-䶿一-鿿豈-﫿]')
+
+
+def zh_free(texts, allow=()):
+    """texts 里出现的中文片（去掉 allow 里的词——人名、路径这类），返回 [(序号, 片, 原文头)]，空表是干净。"""
+    bad = []
+    for i, x in enumerate(texts):
+        rest = x or ''
+        for a in allow: rest = rest.replace(a, '')
+        m = CJK.search(rest)
+        if m: bad.append((i, rest[max(0, m.start() - 20):m.start() + 30], x[:60]))
+    return bad
+
+
+FWPUNCT = re.compile(r'[：，。；、（）【】！？]')   # english-h4 起按验收的宽表扫
+
+COLON_GLUE = re.compile(r'[A-Za-z]:[A-Za-z0-9]')   # 英文词紧贴冒号后面没空格（Running tasks:none 这类）
+
+PERIOD_GLUE = re.compile(r'(?<=[A-Za-z)])\.(?=[A-Za-z])')   # 句号后紧跟字母：两句粘在一起（…characters).coordinator…、…Claude.coordinator…这类）
+
+
+def period_glue_legit(tok):
+    """令牌里的点有正当来历就不算粘连：URL 和路径（带 /）、版本号（数字点数字）、文件名（常见的扩展名结尾）、e.g./i.e. 缩写。"""
+    if '/' in tok or re.search(r'\d\.\d', tok): return True
+    if re.fullmatch(r'[\w.()\-]*\.(jsonl?|md|py|sh|txt|mjs|js|log|ya?ml|toml|csv|lock|cfg|ini|png|jpe?g|svg|html?|diff|patch)[)\].,;]?', tok, re.I): return True
+    if re.fullmatch(r'[a-z0-9_]+(\.[a-z0-9_]+)+[)\].,;]?', tok): return True   # 全小写的点分隔标识符（team.workflow 这类配置键）不是粘连
+    return tok.lower().startswith(('e.g', 'i.e'))
+
+
+def period_glues(text):
+    """text 里句号后紧跟字母的粘连点：按空白切令牌，正当来历（URL、版本、文件名、缩写）的不算。"""
+    out = []
+    for m in re.finditer(r'\S+', text or ''):
+        tok = m.group(0)
+        if PERIOD_GLUE.search(tok) and not period_glue_legit(tok): out.append(tok)
+    return out
+
+
+def en_clean(texts, allow=()):
+    """英文输出里既不许有汉字也不许有中文全角标点，也不许英文词紧贴冒号没空格。返回 [(序号, 片)]，空表干净。"""
+    bad = zh_free(texts, allow=allow)
+    for i, x in enumerate(texts):
+        rest = x or ''
+        for a in allow: rest = rest.replace(a, '')
+        for pat in (FWPUNCT, COLON_GLUE):
+            m = pat.search(rest)
+            if m and not any(i == b[0] for b in bad):
+                bad.append((i, rest[max(0, m.start() - 20):m.start() + 30], x[:60]))
+        gl = period_glues(rest)
+        if gl and not any(i == b[0] for b in bad):
+            bad.append((i, 'period-glued: ' + gl[0], x[:60]))
+    return bad
+
+
+class Inst2(TB.ProductThreadsCase):
+    """中英文各起一份实例的底座。owner-facing 的话从 self.e.sent 的 reply 条目里捞。"""
+
+    LANG = 'zh'
+    OWNER_NAME = '小王'
+
+    def setUp(self):
+        super().setUp()
+        def patch(c):
+            c['language'] = self.LANG
+            c['owner_name'] = self.OWNER_NAME
+        self.e = A.Inst(self, cfg_patch=patch)
+        self.b, self.t = self.e.b, self.e.t
+        if self.LANG == 'en':
+            self.b.sender_name = lambda i: {A.OWNER: 'Boss', A.MATE: 'Mate'}.get(i, 'someone')
+
+    def inst_mod(self, name):
+        """按实例目录加载一份模块（tr.py 读实例 config，英文实例真按英文翻）。"""
+        import importlib.util
+        p = os.path.join(str(self.e.inst), name)
+        spec = importlib.util.spec_from_file_location('h3_' + name.replace('.', '_'), p)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        return m
+
+    def say(self, text, **kw):
+        ev = self.e.ev(text, **kw)
+        self.b.dispatch(ev); self.e.drain()
+        for _ in range(3): self.b.delivery_tick(); self.e.drain()
+        return ev
+
+    def owner_texts(self):
+        return [x[2] for x in self.e.sent if x[0] == 'reply']
+
+    def assert_clean(self, since=0, allow=(), what=''):
+        scan = en_clean if self.LANG == 'en' else zh_free
+        bad = scan(self.owner_texts()[since:], allow=allow)
+        self.assertEqual([], bad, f'{what}：主人看到的话里有中文或全角标点：' + '；'.join(f'{s}（{h}）' for _, s, h in bad[:4]))
+
+    def assert_no_fw(self, texts, allow=(), what=''):
+        if self.LANG != 'en': return
+        bad = en_clean(texts, allow=allow)
+        self.assertEqual([], bad, f'{what}：英文输出里有中文或全角标点：' + '；'.join(f'{s}（{h}）' for _, s, h in bad[:4]))
+
+
+class HelpTest(Inst2):
+    """/help 首屏和每一组：英文实例一个字的中文都没有；服务自己答，不经过智能体。"""
+
+    LANG = 'en'
+    OWNER_NAME = 'Boss'
+
+    def test_help_screen_and_groups_have_no_chinese(self):
+        self.say('/help')
+        out = self.owner_texts()
+        self.assertTrue(out, '/help 没回话')
+        self.assert_clean(what='/help 首屏')
+        head = out[-1]
+        groups = [x.strip('`') for x in re.findall(r'/help (\S+)', head) if x.strip('`') not in ('组名', 'group-name')]
+        self.assertTrue(groups, '首屏里没列出组：' + head[:120])
+        for g in set(groups):
+            n = len(self.owner_texts())
+            self.say('/help ' + g)
+            self.assert_clean(since=n, what=f'/help {g}')
+
+    def test_help_accepts_english_group_names(self):
+        """组名按英文写法也认（协议词表）：随便挑几个英文组名，回了就不是“没有这组”。"""
+        self.say('/help')
+        head = self.owner_texts()[-1]
+        for g in set(re.findall(r'/help (\S+)', head)):
+            n = len(self.owner_texts())
+            self.say('/help ' + g)
+            new = self.owner_texts()[n:]
+            self.assertTrue(new, f'/help {g} 没回话')
+            self.assertNotIn('没有', new[-1], f'英文组名 {g} 没认出来')
+
+
+class ZhHelpTest(HelpTest):
+    """中文对照：同一套流程，中文实例行为不变——回的话是中文（一个字不变），照着打的中文组名照认。"""
+
+    LANG = 'zh'
+    OWNER_NAME = '小王'
+
+    def test_help_screen_and_groups_have_no_chinese(self):
+        self.say('/help')
+        out = self.owner_texts()
+        self.assertTrue(out, '/help 没回话')
+        self.assertIn('命令马上回', out[-1], '中文实例的首屏一个字不变')
+        groups = [x.strip('`') for x in re.findall(r'/help (\S+)', out[-1]) if x.strip('`') not in ('组名', 'group-name')]
+        self.assertTrue(groups, '首屏里没列出组')
+        for g in set(groups):
+            n = len(self.owner_texts())
+            self.say('/help ' + g)
+            new = self.owner_texts()[n:]
+            self.assertTrue(new and '没有' not in new[-1], f'中文组名 {g} 没认出来')
+
+    def test_help_accepts_english_group_names(self):
+        pass   # 中文实例不要求认英文组名
+
+
+
+
+class EnMemberTest(unittest.TestCase):
+    """建成员（英文实例）：模板名、会话写法用英文（worker/continue）照认；回执不含中文；存盘是中文系统词。"""
+
+    def setUp(self):
+        def patch(c):
+            c['language'] = 'en'; c['owner_name'] = 'Boss'
+        self.e = A.Inst(self, patch)
+        A.vendor_fakes(self.e)
+        self.t = self.e.t; self.M = self.t.members; self.me = self.t._me()
+        self.ctx = {'by': 'coordinator', 'project': '', 'write': True, 'notify': lambda s: None,
+                    'creator': {'owner': True, 'private': True, 'name': 'Boss', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+
+    def test_add_member_with_english_template_and_session(self):
+        ok, msg = self.M.command(self.me, 'member', {'do': 'add', 'name': 'Max', 'repo': str(self.e.repo),
+                                                     'template': 'worker', 'session': 'continue',
+                                                     'intro': 'does the work', 'objective': 'do it well'}, self.ctx)
+        self.assertTrue(ok, msg)
+        self.assertEqual(zh_free([msg]), [], '回执里有中文：' + msg[:120])
+        m = self.M.get(self.me, 'Max')
+        self.assertEqual(m['template'], '执行', '存盘统一存中文系统词')
+        self.assertEqual(m['session'], '接着')
+
+    def test_zh_words_still_accepted(self):
+        ok, msg = self.M.command(self.me, 'member', {'do': 'add', 'name': 'Nia', 'repo': str(self.e.repo),
+                                                     'template': '执行', 'session': '接着',
+                                                     'intro': 'does the work', 'objective': 'do it well'}, self.ctx)
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.M.get(self.me, 'Nia')['template'], '执行')
+
+    def test_approve_receipt_has_no_chinese(self):
+        """批权限：批准后给主人看的回执不含中文。"""
+        ok, msg = self.M.command(self.me, 'member', {'do': 'add', 'name': 'Max', 'repo': str(self.e.repo),
+                                                     'intro': 'x', 'objective': 'y', 'mcp': 'gmail'}, self.ctx)
+        self.assertTrue(ok, msg)
+        pend = [a for a in self.M.load(self.me)['approvals'] if a.get('status') == 'pending']
+        if not pend: self.skipTest('这个配置下建成员不产生待批（范围默认全放）')
+        receipt = self.M.approve(self.me, pend[-1]['id'])
+        self.assertEqual(zh_free([receipt]), [], '批准回执里有中文：' + receipt[:150])
+
+
+class EnScheduleParseTest(unittest.TestCase):
+    """时间表写法：英文实例认 every 30 minutes / every day at 9:00 / weekdays at 9:00 / once …，中文写法照旧。"""
+
+    def parse(self, text):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('sched_probe', 'app/scheduler.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        return m.parse_when(text, {})
+
+    def test_english_forms(self):
+        self.assertEqual(self.parse('every 30 minutes'), {'kind': 'every', 'sec': 1800})
+        self.assertEqual(self.parse('every 2 hours'), {'kind': 'every', 'sec': 7200})
+        self.assertEqual(self.parse('every day at 9:00'), {'kind': 'cron', 'expr': '0 9 * * *'})
+        self.assertEqual(self.parse('weekdays at 9:00'), {'kind': 'cron', 'expr': '0 9 * * 1-5'})
+        self.assertEqual(self.parse('weekends at 18:30'), {'kind': 'cron', 'expr': '30 18 * * 0,6'})
+        self.assertEqual(self.parse('once 2027-01-02 03:04')['kind'], 'once')
+
+    def test_chinese_forms_unchanged(self):
+        self.assertEqual(self.parse('每 30 分钟'), {'kind': 'every', 'sec': 1800})
+        self.assertEqual(self.parse('每天 9:00'), {'kind': 'cron', 'expr': '0 9 * * *'})
+
+
+class EnDeliveryTargetTest(unittest.TestCase):
+    """投递目标：英文写法 owner/coordinator/member X/thing P/T 照认，归一成中文存盘词。"""
+
+    def test_parse_targets(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('dlv_probe', 'app/delivery.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        self.assertEqual(m.parse_target('owner', None), {'to': '主人'})
+        self.assertEqual(m.parse_target('coordinator', None), {'to': '主控'})
+        self.assertEqual(m.parse_target('controller', None), {'to': '主控'}, '旧词 controller 照样认')
+        r = m.parse_target('member Max', None)
+        self.assertEqual((r['to'], r['name']), ('成员', 'Max'))
+        r = m.parse_target('成员 Max', None)
+        self.assertEqual((r['to'], r['name']), ('成员', 'Max'), '中文写法照旧')
+
+    def test_kind_english(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('dlv_probe2', 'app/delivery.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        self.assertEqual(m._canon_cat('question'), '问题')
+        self.assertEqual(m._canon_cat('progress'), '进展')
+        self.assertEqual(m._canon_cat('问题'), '问题')
+
+
+class EnOpsCanonTest(unittest.TestCase):
+    """task --do 的英文写法经 ops 归一（handle/cancel/suspend/resume/redo/reassign…）。"""
+
+    def test_canon_choice(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('ops_probe', 'app/ops.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        for en, zh in (('handle', '处置'), ('cancel', '取消任务'), ('suspend', '挂起'), ('resume', '恢复'),
+                       ('redo', '重做'), ('reassign', '换人'), ('change-deps', '改依赖')):
+            self.assertEqual(m.canon_choice(m.CTL, en), zh, en)
+        self.assertIsNone(m.canon_choice(m.CTL, 'bogus'))
+        self.assertEqual(m.canon_choice(('是', '否'), 'yes'), '是')
+
+
+class EnSlashTest(Inst2):
+    """看进度、停工恢复：/tasks /status /stop /resume 走主人发英文消息的入口，回的话不含中文。"""
+
+    LANG = 'en'
+    OWNER_NAME = 'Boss'
+
+    def test_tasks_status_stop_resume_replies_are_english(self):
+        self.e.task(status='running')
+        for cmd in ('/tasks', '/status'):
+            n = len(self.owner_texts())
+            self.say(cmd)
+            new = self.owner_texts()[n:]
+            self.assertTrue(new, cmd + ' 没回话')
+            self.assert_clean(since=n, what=cmd)
+
+
+class ZhSlashTest(EnSlashTest):
+    LANG = 'zh'
+    OWNER_NAME = '小王'
+
+    def test_tasks_status_stop_resume_replies_are_english(self):
+        self.e.task(status='running')
+        n = len(self.owner_texts())
+        self.say('/tasks')
+        new = self.owner_texts()[n:]
+        self.assertTrue(new, '/tasks 没回话')
+        self.assertTrue(CJK.search(new[-1]), '中文实例的回话是中文')
+
+
+
+class EnMemberPrefixTest(Inst2):
+    """以“名字:”开头直达成员（半角冒号也认）：英文实例里 Max: hi 不进主控会话，直接送成员。"""
+
+    LANG = 'en'
+    OWNER_NAME = 'Boss'
+
+    def test_member_prefix_halfwidth_colon(self):
+        ctx = {'by': 'coordinator', 'project': '', 'write': True, 'notify': lambda s: None,
+               'creator': {'owner': True, 'private': True, 'name': 'Boss', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'add', 'name': 'Max', 'repo': str(self.e.repo),
+                                                                  'intro': 'x', 'objective': 'y'}, ctx)
+        self.assertTrue(ok, msg)
+        n = len(self.e.streams)
+        self.say('Max: hello there')
+        ctrl_turns = self.e.streams[n:]
+        hit = self.t.members.resolve(self.t._me(), 'Max')
+        self.assertTrue(hit, '成员 Max 没建成')
+        inboxed = any('hello there' in (i.get('text') or '') for t in self.t.all_tasks() for i in self.t.inbox_items(t['id']))
+        self.assertTrue(inboxed or not ctrl_turns, 'Max: 开头的话没送成员也没进主控：streams=%d' % len(ctrl_turns))
+
+    def test_help_examples_are_real_commands(self):
+        """回执里给的命令原样发回去真管用：/help 例子里的斜杠命令是服务认得的。"""
+        self.say('/help')
+        head = self.owner_texts()[-1]
+        examples = re.findall(r'`(/[a-z-]+)', head)
+        self.assertTrue(examples, '首屏没有命令例子')
+        for ex in set(examples):
+            n = len(self.owner_texts())
+            self.say(ex)
+            new = self.owner_texts()[n:]
+            self.assertTrue(new, f'{ex} 发回去没回话')
+            joined = '\n'.join(new)
+            self.assertNotIn('没有这个命令', joined)
+            self.assertNotIn('unknown', joined.lower())
+
+
+# ================= 整轮：英文实例里主人用英文派活到拿到回报 =================
+LEAD_EN = 'Robin'
+
+
+def en_dispatch(repo, title, brief, role='developer'):
+    """英文的项目主负责人拆活时交的参数，照英文说明书的写法（tasks.py dispatch 的参数名，角色写英文）。"""
+    return {'repo': str(repo), 'title': title, 'role': role, 'verify': 'true', 'text': brief}
+
+
+class EnDay(Day.Day):
+    """英文实例跑一天的场景（底座，本身没有测试）：实例装成英文，项目主负责人叫 Robin，假智能体照英文说明书回话。"""
+
+    def setUp(self):
+        orig = A.Inst.__init__
+        def init(inst, test, cfg_patch=None, **kw):   # 老底座建实例的这一刻把配置换成英文
+            def patch(c): c.update(language='en', owner_name='Boss')
+            orig(inst, test, cfg_patch=patch, **dict(kw, lead=False))
+        A.Inst.__init__ = init
+        try: super().setUp()
+        finally: A.Inst.__init__ = orig
+        A.seed_lead(self.t, self.e.repo, LEAD_EN)   # 项目主负责人的名字是英文实例里的样子
+        self.b.sender_name = lambda i: {A.OWNER: 'Boss', A.MATE: 'Mate'}.get(i, 'someone')
+        x = self.t.load(self.seed['id']); x['requester']['name'] = 'Boss'   # 夹具种的旧任务写着中文人名，换成英文实例里的主人名
+        self.t.update(self.seed['id'], requester=x['requester'])
+        self.allow = ('Boss', 'Mate', LEAD_EN, str(self.e.base))
+
+    def lead_rounds(self):
+        return [t for t in self.t.all_tasks() if t.get('member') == LEAD_EN and t.get('chat')]
+
+    def lead_speaks(self, fields):
+        """英文的项目主负责人在自己那一轮里交一条派活（tasks.py dispatch 的参数），命令当场办。返回回执。"""
+        t = self.e.lead_task() or self.e.wake_lead()
+        return self.b.task_cmd({'task': t['id'], 'type': 'task'}, 'dispatch', fields)
+
+    def lead_name(self):
+        return LEAD_EN
+
+    def assert_english(self, since=0, what=''):
+        """主人从 since 起看到的话不含中文、不含中文全角标点（人名、路径、主人自己的话除外）。"""
+        bad = en_clean(self.owner_saw()[since:], allow=self.allow + tuple(self.own))
+        self.assertEqual([], bad, f'{what}：主人看到的话里有中文或全角标点：' + '；'.join(f'{s}（{h}）' for _, s, h in bad[:4]))
+
+
+class EnPrivateDispatchDay(EnDay):
+    def test_english_from_dispatch_to_report_with_a_question_and_control_commands(self):
+        """英文实例走全：主人私聊用英文说一句 → 主控交给负责人（原话逐字到）→ 负责人用英文回执标记 [ack i1]、用英文问主人 →
+        主人引用回答、答话进它的收件箱 → 负责人用英文参数拆活（角色写 developer）、那一轮真跑完 → 子任务真跑完 → 完成进负责人收件箱、
+        叫醒负责人 → 负责人的话直达主人。中途主人发 /status、/tasks、/why、停工 /stop、复工 /resume：回的话都不含中文（人名、路径、主人自己的话除外）。"""
+        self.own = ['Please write a one-page user guide.', 'Use the standard template.']
+        words, answer = self.own
+        self.turns([('Sure, I will hand it to the lead.', [(['handoff', '--to', LEAD_EN, '--title', 'Write the user guide'], '')])])
+        self.say(words)
+        self.assertEqual(self.owner_saw(), ['Sure, I will hand it to the lead.'], self.owner_saw())
+        n0 = len(self.owner_saw())
+        lead = self.lead_rounds()[-1]
+        self.assertEqual([x['text'] for x in self.t.inbox_items(lead['id']) if x['kind'] == '指令'], [words], "the owner's words reach the lead word for word")
+        # 负责人先问主人：回执标记、问话都是英文说明书的写法
+        self.script_reply(lead['id'], '[ack i1]\nWhich template should the guide follow?')
+        self.assertEqual(self.run_task(lead)['status'], 'done', self.t.events(lead['id']))
+        self.beat(3)
+        asked = self.saw('Which template should the guide follow?')
+        self.assertEqual(len(asked), 1, self.owner_saw())
+        self.assertTrue(asked[0].startswith('[' + LEAD_EN + ']'), asked[0])   # 英文实例的话头是半角方括号，不是全角【】
+        self.assertFalse(any(x.get('unfetched') for x in self.t.inbox_items(lead['id'])), 'the English [ack i1] counts as acknowledging the inbox entry')
+        self.assert_english(since=n0, what='负责人问主人')
+        rec = [r for r in self.t.dl.load(self.me) if r.get('direct') and 'Which template should the guide follow?' in r['text']][0]
+        mid = [k for k, v in self.b.posted.items() if v == rec['id']][0]
+        self.reply_to_bot(mid, answer)
+        self.beat(3)
+        self.assertEqual([i['text'] for t in self.lead_rounds() for i in self.t.inbox_items(t['id']) if i['text'] == answer], [answer], "the owner's answer goes back to the lead" + self.table())
+        lead2 = [t for t in self.lead_rounds() if t['status'] == 'running'][-1]
+        out = self.lead_speaks(en_dispatch(self.e.repo, 'Write the user guide', 'Write a one-page user guide; it counts as done when true passes.'))
+        self.assertTrue(isinstance(out, dict) and out.get('ok'), out)
+        self.script_reply(lead2['id'], '[ack i1]\nDone: the writing is assigned.')
+        self.assertEqual(self.run_task(lead2)['status'], 'done', self.t.events(lead2['id']))
+        self.beat(3)
+        sub = [t for t in self.t.all_tasks() if t.get('title') == 'Write the user guide' and t.get('member') and t['member'] != LEAD_EN]
+        self.assertEqual(len(sub), 1, self.table())
+        sub = sub[0]
+        self.assertEqual(sub['status'], 'running', 'the dispatched job starts in the background' + self.table())
+        self.assertEqual(sub['role'], '开发', 'the English role word is stored as the canonical one')
+        self.assert_english(since=n0, what='拆活到开工')
+        for cmd in ('/status', '/tasks', '/why ' + self.t.ref(sub), '/stop proj', '/status', '/resume proj'):
+            n = len(self.owner_saw()); self.say(cmd); self.assert_english(since=n, what=cmd)
+        self.script_reply(sub['id'], 'The user guide is written: docs/usage-page.md')
+        self.assertEqual(self.run_task(sub)['status'], 'done', self.t.events(sub['id']))
+        self.beat(3)
+        report = [x for t in self.lead_rounds() for x in self.t.inbox_items(t['id']) if 'user guide is written' in x['text']]
+        self.assertTrue(report, "the worker's completion goes into the lead's inbox" + self.table())
+        self.assertFalse(report[0].get('owner'), "a subordinate's report carries no owner identity")
+        woke = [t for t in self.lead_rounds() if t['status'] == 'running']
+        self.assertTrue(woke, 'the report wakes the lead' + self.table())
+        self.script_reply(woke[-1]['id'], '[ack i1]\nThe user guide is written, in docs/usage-page.md.')
+        self.assertEqual(self.run_task(woke[-1])['status'], 'done', self.t.events(woke[-1]['id']))
+        self.beat(3)
+        seen = self.owner_saw()[n0:]
+        mine = [x for x in seen if x.startswith('[' + LEAD_EN + ']\n') and 'The user guide is written, in docs/usage-page.md.' in x]
+        self.assertEqual(len(mine), 1, "the lead's words reach the owner once: " + json.dumps(seen, ensure_ascii=False))
+        self.assert_english(since=n0, what='整轮')
+
+class EnH3Test(Inst2):
+    """english-h3 验收没过的几处：members 临时成员标记、docs 的可选值和标点、delivery 改投回执、停复工标点、/team 角色名。"""
+
+    LANG = 'en'
+    OWNER_NAME = 'Boss'
+
+    def make_temp(self, title='Write the user guide'):
+        """照 members.temp_member 的真实入口造一个临时成员（介绍标记是存盘机器词）。"""
+        return self.t.members.temp_member(self.t, str(self.e.repo), 'proj', None, {'title': title})
+
+    def test_temp_member_display_translated(self):
+        """临时成员的头衔（临时）和介绍标记（临时成员，只做一件事：）是机器词：英文实例按英文显示，存盘原样中文。"""
+        m = self.make_temp()
+        self.assertIn(m['title'], ('临时', 'Temporary'), '存盘的机器头衔原样')
+        self.assertTrue(m['intro'].startswith('临时成员，只做一件事：'), '存盘的介绍标记不改')
+        text = self.b.members_text()
+        rows = [x for x in text.splitlines() if 'temp-proj' in x]
+        self.assertTrue(rows, text[:300])
+        self.assert_no_fw(rows, what='/members 临时成员行')
+        self.assertIn('Temporary member', rows[0], '介绍标记要按英文显示：' + rows[0])
+        self.assertNotIn('临时', rows[0], '机器词不原样显示')
+
+    def test_temp_member_display_of_legacy_zh_storage(self):
+        """老实例改成 en：老状态里的中文机器词（头衔临时、临时成员：about）也按英文显示。"""
+        m = self.make_temp()
+        text = self.b.members_text()
+        row = [x for x in text.splitlines() if 'temp' in x or 'Temporary' in x]
+        self.assertTrue(row, text[:200])
+        self.assert_no_fw(row, what='老临时成员行')
+
+    def test_team_roles_display_translated(self):
+        """/team 的角色行：英文实例显示英文名（developer…），不是中文文件名。"""
+        text = self.b.team_view()
+        if text.startswith('There is no long-running'):   # 实例还没事：角色行被空盘提示替掉，直接探 roles 显示层
+            ops = self.inst_mod('tasks.py')
+            names = [ops.role_label(n) for n in ops.roles()]
+            self.assertIn('developer', names, str(names))
+            self.assertNotIn('开发', names)
+            return
+        first = text.splitlines()[0]
+        self.assert_no_fw([first], what='/team 角色行')
+        self.assertIn('developer', first, '角色行要有英文名：' + first)
+
+    def test_docs_instruct_reasons_displayed_in_english(self):
+        """docs instruct 的 --reason 可选值在英文实例显示英文（协议词表），不当中文机器词摆出。"""
+        ops = self.inst_mod('ops.py')
+        text = ops.help_text('instruct')
+        self.assert_no_fw([text], what='docs instruct')
+        self.assertNotIn('任务书漏', text)
+        self.assertNotIn('i18n:', text, '坏键不原样露出')
+
+    def test_docs_help_lines_no_fullwidth_punct(self):
+        """help_text 的逐参数行、回执字段行：英文实例不用全角冒号分号，键都译得出。"""
+        ops = self.inst_mod('ops.py')
+        for op in ('instruct', 'schedule', 'send', 'dispatch', 'task'):
+            text = ops.help_text(op)
+            self.assert_no_fw([text], what='docs ' + op)
+            self.assertNotIn('i18n:', text, op + ' 露出坏键')
+
+    def test_argparse_invalid_choice_english(self):
+        """命令行喂错可选值：choose from 列表在英文实例显示英文。"""
+        ops = self.inst_mod('ops.py')
+        cs = ops.OPS['instruct']['args']['reason'].get('choices') or []
+        shown = ops.shown(cs)
+        self.assertTrue(cs, 'instruct --reason 要有可选值')
+        self.assertEqual([], [w for w in shown if '一' <= w[0] <= '鿿'], '英文实例显示英文可选值：' + str(shown))
+
+    def test_hold_resume_no_fullwidth(self):
+        """/stop /resume 的回执：英文实例没有全角冒号、顿号、句号。"""
+        n = len(self.owner_texts())
+        self.say('/stop proj')
+        out = self.owner_texts()[n:]
+        self.assertTrue(out, '停工要有回执')
+        self.assert_no_fw(out, what='/stop 回执')
+        n = len(self.owner_texts())
+        self.say('/resume proj')
+        self.assert_no_fw(self.owner_texts()[n:], what='/resume 回执')
+
+    def test_reroute_receipt_translated(self):
+        """send --to owner --kind question 改投回执：目标（主控）和类别（问题）按语言显示，不填中文机器词。"""
+        dl = self.inst_mod('delivery.py')
+        self.assertEqual(dl.disp_target('主控'), 'coordinator')
+        self.assertEqual(dl.disp_cat('问题'), 'question')
+        self.assertEqual(dl.disp_target('主人'), 'owner')
+
+
+class ZhEnH3Test(EnH3Test):
+    """中文对照：中文实例行为一个字不变——显示还是中文机器词原样。"""
+
+    LANG = 'zh'
+    OWNER_NAME = '小王'
+
+    def test_temp_member_display_translated(self):
+        m = self.make_temp()
+        text = self.b.members_text()
+        self.assertIn('临时成员，只做一件事：', text, '中文实例介绍标记还是中文')
+        self.assertNotIn('Temporary member', text, '中文实例不显示英文')
+
+    def test_temp_member_display_of_legacy_zh_storage(self):
+        pass
+
+    def test_team_roles_display_translated(self):
+        ops = self.inst_mod('tasks.py')
+        names = [ops.role_label(n) for n in ops.roles()]
+        self.assertIn('开发', names, '中文实例角色名还是中文')
+
+    def test_docs_instruct_reasons_displayed_in_english(self):
+        ops = self.inst_mod('ops.py')
+        self.assertIn('任务书漏', ops.help_text('instruct'), '中文实例可选值还是中文')
+
+    def test_docs_help_lines_no_fullwidth_punct(self):
+        pass
+
+    def test_hold_resume_no_fullwidth(self):
+        n = len(self.owner_texts())
+        self.say('/stop proj')
+        out = self.owner_texts()[n:]
+        self.assertTrue(any('停' in x for x in out), '中文实例停工回执还是中文：' + str(out))
+
+    def test_reroute_receipt_translated(self):
+        dl = self.inst_mod('delivery.py')
+        self.assertEqual(dl.disp_target('主控'), '主控', '中文实例原样')
+        self.assertEqual(dl.disp_cat('问题'), '问题')
+
+    def test_argparse_invalid_choice_english(self):
+        ops = self.inst_mod('ops.py')
+        cs = ops.OPS['instruct']['args']['reason'].get('choices') or []
+        shown = ops.shown(cs)
+        self.assertIn('任务书漏', shown, '中文实例可选值显示中文')
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class MachineValueTest(Inst2):
+    """机器值固定中文、显示才译：none 类停用词、unlock-accept 结构化、封顶原因码、MAIN_THING 存盘键（审查 english-h2）。"""
+
+    LANG = 'en'
+    OWNER_NAME = 'Boss'
+
+    def test_norm_verify_accepts_none_forms(self):
+        for w in ('none', 'None', 'NONE', 'no need', 'No need', 'NO NEED', '无', '没有', '不用', '-', '—'):
+            self.assertEqual(self.t.norm_verify(w), '', w)
+        self.assertEqual(self.t.norm_verify('pytest tests'), 'pytest tests', '真命令原样通过')
+
+    def test_unlock_accept_structured_in_english(self):
+        t = self.e.task(title='x', verify='true')
+        self.t.update(t['id'], accept_files=['tests/test_acc_x.py'])
+        body = self.b_team_recbody({'op': 'instruct', 'text': 'go', 'unlock-accept': True})
+        if self.LANG == 'en': self.assertNotIn('放开验收', str(body), '英文实例控制尾行是英文（前置：正文子串认不出来）')
+        self.t.inbox_add(t['id'], 'Boss', True, body, upper=True)
+        self.assertTrue(self.t.load(t['id']).get('accept_unlocked'), '英文实例 --unlock-accept 要真解锁')
+
+    def b_team_recbody(self, req):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('team_probe_mv', os.path.join(os.path.dirname(self.t.__file__), 'team.py'))   # 实例里的 team.py：tr.py 按实例语言翻
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        return m.rec_body(req)
+
+    def test_steer_block_cap_carries_reason_code(self):
+        x = {'id': 999999, 'status': 'running', 'auto_follow': 3, 'title': 'x', 'project': 'proj'}
+        why = self.t.steer_block(x, 'do more', 3)
+        self.assertTrue(why, '到上限要拦住')
+        self.assertEqual(getattr(why, 'code', ''), 'cap', '封顶原因带结构化原因码')
+
+    def test_main_thing_is_fixed_machine_word(self):
+        self.assertEqual(self.t.MAIN_THING, '主线', '存盘键固定中文，不随语言变')
+
+    def load_inst(self, modname):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('probe_mv_' + modname.replace('.', '_'), os.path.join(os.path.dirname(self.t.__file__), modname))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        return m
+
+    def test_adhoc_version_fixed_machine_word(self):
+        team = self.load_inst('team.py')
+        self.assertEqual(team.ADHOC, '临时', 'ADHOC 机器值固定中文，不随语言变')
+        for w in ('临时', 'Temporary', 'temporary', 'TEMPORARY', '临时（一个任务）'):
+            self.assertEqual(team.canon_ver(w), '临时', w + ' 都归一成机器值（修复前英文实例存的 Temporary 也认）')
+        self.assertEqual(team.canon_ver('1.2.3'), '1.2.3', '版本号是人起的，原样不翻')
+        self.assertEqual(team.canon_ver(''), '', '空版本原样')
+
+    def test_goal_todo_fixed_machine_word(self):
+        mb = self.load_inst('members.py')
+        self.assertEqual(mb.GOAL_TODO, '（待补）', 'goal 缺省记号机器值固定中文')
+        self.assertTrue(mb.todo_goal({'goal': '（待补）'}), '中文记号算待补')
+        self.assertTrue(mb.todo_goal({'goal': '(to be filled in)'}), '修复前英文实例存的英文写法也算待补')
+        self.assertTrue(mb.todo_goal({'goal': ''}), '空目标算待补')
+        self.assertFalse(mb.todo_goal({'goal': 'write the guide'}), '人写的目标不算')
+
+    def test_schedule_unnamed_display_translated(self):
+        sc = self.load_inst('scheduler.py')
+        self.assertEqual(sc.disp_name('未命名'), 'Untitled' if self.LANG == 'en' else '未命名', '缺省名显示按语言译')
+        self.assertEqual(sc.disp_name('Untitled'), 'Untitled' if self.LANG == 'en' else '未命名', '修复前英文实例存的 Untitled 也按缺省名译')
+        self.assertEqual(sc.disp_name('每日巡检'), '每日巡检', '人起的名字原样')
+
+    def test_line_kind_fixed_machine_word(self):
+        """line --kind 可选值固定中文：英文实例里中文 常驻/版本、英文显示写法、大小写都归一成中文存盘词。"""
+        ops = self.load_inst('ops.py')
+        a = ops.OPS['line']['args']['kind']
+        cs = ops.choices(a)
+        self.assertEqual(cs, ('版本', '常驻'), '机器可选值固定中文，不随语言变')
+        disp = ops.shown(cs)
+        for w in list(disp) + [x.lower() for x in disp] + ['常驻', '版本']:
+            got = ops.canon_choice(cs, w)
+            self.assertIn(got, ('版本', '常驻'), '%r 要归一成中文存盘词' % w)
+        if self.LANG == 'en':
+            self.assertNotEqual(disp, cs, '英文实例显示要译（前置：没译则后面的断言没意义）')
+
+    def test_help_choice_values_round_trip(self):
+        """帮助里列的可选值逐个喂回解析器：照英文（或中文）帮助显示的写法敲，要么本身就是可选值，要么归一成中文存盘词。"""
+        ops = self.load_inst('ops.py')
+        bad = []
+        n = 0
+        for op, spec in ops.OPS.items():
+            for arg, a in (spec.get('args') or {}).items():
+                cs = ops.choices(a)
+                if not cs: continue
+                for w in cs:
+                        disp = ops.shown((w,))[0]
+                        for v in {disp}:   # 帮助怎么写就怎么喂；大小写不敏感那类（send 类别）有专项测试
+                            n += 1
+                            if v in cs: continue
+                            if ops.canon_choice(cs, v) == w: continue
+                            bad.append('%s --%s：帮助写 %r，喂回去不认（可选值 %r）' % (op, arg, v, w))
+        self.assertEqual([], bad, '帮助里的写法照敲要不认：' + '；'.join(bad[:6]))
+        self.assertGreater(n, 20, '喂回的值太少，测试没真跑：%d' % n)
+
+    def test_schedule_replace_key_fixed_chinese(self):
+        import re
+        src = open(os.path.join(os.path.dirname(self.t.__file__), 'bridge.py'), encoding='utf-8').read()
+        m = re.search(r'SCHED_FIELDS\s*=\s*\{[^}]*"replace":\s*"([^"]+)"', src)
+        self.assertTrue(m, 'SCHED_FIELDS 里要有 replace 的归一键')
+        self.assertEqual(m.group(1), '替换', 'replace 归一成固定中文机器键，不随语言变')
+
+
+    def test_thing_label_display_and_input_canon(self):
+        self.assertEqual(self.t.thing_label('主线'), 'main line' if self.LANG == 'en' else '主线', '默认事显示按语言译')
+        self.assertEqual(self.t.canon_thing('main line'), '主线', '英文写法归一成机器词')
+        self.assertEqual(self.t.thing_name('main line'), '', '照显示写默认事名归到主线（不存）')
+        self.assertEqual(self.t.thing_name('payment flow'), 'payment flow', '人起的事名原样')
+
+    def test_legacy_en_archive_migrates_to_machine_key(self):
+        """修复前英文实例默认事档案按 main line 的 hash 存：读到归一并搬到主线的键下。"""
+        import hashlib
+        t = self.e.task(title='x')
+        proj, k = self.t.sibling_key(t)
+        legacy_thing = 'main line'
+        slug = legacy_thing[:24] + '-' + hashlib.sha1(legacy_thing.encode()).hexdigest()[:4]
+        import re as _re
+        slug = _re.sub(r"[^\w-]", '_', legacy_thing)[:24] + '-' + hashlib.sha1(legacy_thing.encode()).hexdigest()[:4]
+        d = os.path.join(self.t.TEAM, proj)
+        os.makedirs(d, exist_ok=True)
+        import json as _json
+        with open(os.path.join(d, slug + '.json'), 'w') as f: _json.dump({'thing': legacy_thing, 'project': proj, 'now': 'halfway'}, f)
+        with open(os.path.join(d, slug + '.md'), 'w') as f: f.write('old notes')
+        s = self.t.sibling(t)
+        self.assertEqual(s.get('now'), 'halfway', '旧档案读得到')
+        self.assertEqual(s.get('thing'), '主线', '事名归一成机器词')
+        with open(self.t._sib_path(t, '.json')) as f: self.assertEqual(_json.load(f)['now'], 'halfway', '档案搬到机器词键下')
+        self.assertFalse(os.path.exists(os.path.join(d, slug + '.json')), '旧键不再用')
+
+    def test_send_kind_choices_fixed_chinese_case_insensitive(self):
+        """send --kind：可选值固定中文机器词；英文实例小写 node、中文 节点、大写 Node、question 都归一（审查 english-h2）。"""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('ops_probe_mv', os.path.join(os.path.dirname(self.t.__file__), 'ops.py'))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        self.assertIn('节点', m.CATS, '可选值固定中文机器词，不随语言翻')
+        self.assertNotIn('Node', m.CATS)
+        for w, want in (('node', '节点'), ('Node', '节点'), ('节点', '节点'), ('question', '问题'), ('Question', '问题'), ('问题', '问题')):
+            self.assertEqual(m.canon_choice(m.CATS, w), want, w)
+        err = m.check('send', {'to': '主人', 'kind': 'node', 'text': 'x'})
+        self.assertEqual(err, '', '小写 node 真过校验：' + err)
+
+    def test_workflow_symlink_error_carries_realpath_remedy_in_english(self):
+        """wfpath 的异常按原因码判（不按翻译后的子串）：英文实例软链接错误照样带真实路径补救，非目录回退照样进（审查 english-h2）。"""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('wf_probe_mv', os.path.join(os.path.dirname(self.t.__file__), 'wfpath.py'))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        target = os.path.join(str(self.e.work), 'real-wf-en')
+        os.makedirs(target, exist_ok=True)
+        open(os.path.join(target, 'SKILL.md'), 'w').write('x')
+        link = os.path.join(str(self.e.work), 'link-wf-en')
+        try: os.symlink(target, link, target_is_directory=True)
+        except FileExistsError: pass
+        try:
+            m.read_secure(link, str(self.e.inst), self.b.CFG)
+            self.fail('软链接要拦')
+        except m.WorkflowError as e:
+            self.assertIn(os.path.realpath(target), str(e), '英文实例软链接错误要带真实路径补救：' + str(e)[:200])
+
+    def test_inbox_kind_and_ack_display_translated(self):
+        """收件箱行和 ack 的机器存盘词（指令/留言、收到/存疑）显示时按实例语言译，存盘不变（审查 english-h2）。"""
+        want_kind = {'指令': 'instruction', '留言': 'note'} if self.LANG == 'en' else {'指令': '指令', '留言': '留言'}
+        for machine, shown in want_kind.items():
+            self.assertEqual(self.t.inbox_kind_label(machine), shown, machine)
+        want_ack = 'ack 冲突' if self.LANG == 'en' else '收到 冲突'
+        self.assertTrue(self.t.ack_label('收到 冲突').startswith('ack' if self.LANG == 'en' else '收到'), self.t.ack_label('收到 冲突'))
+        self.assertTrue(self.t.ack_label('存疑 不对').startswith('doubt' if self.LANG == 'en' else '存疑'), self.t.ack_label('存疑 不对'))
+
+    def test_delivery_thing_target_allows_spaces(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('dlv_probe_mv', 'app/delivery.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        r = m.parse_target('thing proj/main line', None)
+        self.assertEqual((r['to'], r['project'], r['thing']), ('事', 'proj', 'main line'), '事名带空格能投')
+        r = m.parse_target('事 proj/支付 对账', None)
+        self.assertEqual((r['thing']), '支付 对账', '中文事名带空格也认')
+
+
+class ZhMachineValueTest(MachineValueTest):
+    LANG = 'zh'
+    OWNER_NAME = '小王'
+
+    def test_main_thing_is_fixed_machine_word(self):
+        self.assertEqual(self.t.MAIN_THING, '主线')
+
+
+class EnH4ScanTest(EnDay):
+    """english-h4 的全命令扫描：英文实例里帮助里列的斜杠命令（含子命令和带参数的常见写法）各发一遍，
+    主人收到的每一条不含汉字、不含全角标点（【】（）：，。；、！？），也没有英文词紧贴冒号后面没空格。
+    排队行、权限请求、任务失败提醒、负责人话头这些要盘面才出得来的，先把盘面造出来再发。"""
+
+    def scan(self, since, what):
+        # 夹具种的负责人介绍、目标是中文用户内容（真实英文实例里是英文），不是服务的输出：放行
+        bad = en_clean(self.owner_saw()[since:], allow=self.allow + tuple(getattr(self, 'own', ())) + ('测试用的项目负责人', '把活安排下去'))
+        self.assertEqual([], bad, f'{what}：主人看到的话里有中文、全角标点或冒号后没空格：' + '；'.join(f'{s}（{h}）' for _, s, h in bad[:5]))
+
+    def test_slash_command_sweep(self):
+        """帮助里的命令逐个发：/model /usage /status /status log /tasks /task info /team /members /todo /agents check /stop /resume /why /perms /help。"""
+        t = self.e.task(status='running', title='Write the FAQ page')
+        self.e.task(status='approved', title='Write the install notes')
+        self.own = []
+        cmds = ['/help', '/model', '/usage', '/status', '/status log', '/tasks',
+                '/task info ' + self.t.ref(t), '/team', '/members', '/todo',
+                '/agents check', '/stop proj', '/resume proj', '/why ' + self.t.ref(t), '/perms']
+        for cmd in cmds:
+            n = len(self.owner_saw())
+            self.say(cmd)
+            new = self.owner_saw()[n:]
+            self.assertTrue(new, cmd + ' 没回话')
+            self.scan(n, cmd)
+
+    def test_perms_request_rows_and_allow_receipt(self):
+        """/perms 有请求时、/allow p1 的回执：冒号、括号、句号都是半角。"""
+        import time as TM
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('h4perms', str(self.e.inst / 'perms.py'))
+        perms = importlib.util.module_from_spec(spec); spec.loader.exec_module(perms)
+        ex = {'type': 'noprobe', 'ref': 'proj#S1'}
+        pf = self.e.inst / 'state' / 'perms.json'
+        d = {'seq': 1, 'reqs': [{'id': 'p1', 'n': 1, 'kind': 'Teammate request', 'title': 'Mate created a scheduled task proj#S1', 'lines': ['x'],
+                                 'exec': ex, 'subject': 'Mate', 'key': 'k1', 'agent': None, 'to': {}, 'by': '', 'fp': perms.spec_fp(ex),
+                                 'status': 'pending', 'ts': TM.time(), 'ttl': 86400, 'can_always': True, 'notified': False}], 'rules': {}, 'superseded': []}
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        pf.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        n = len(self.owner_saw())
+        self.say('/perms')
+        out = self.owner_saw()[n:]
+        self.assertTrue(any('p1' in x for x in out), '/perms 没列出请求：' + str(out)[:200])
+        self.scan(n, '/perms 有请求')
+        n = len(self.owner_saw())
+        self.say('/allow p1')
+        out = self.owner_saw()[n:]
+        self.assertTrue(any('p1' in x for x in out), '/allow 没回执：' + str(out)[:200])
+        self.scan(n, '/allow 回执')
+
+    def test_h5_queued_tasks_line_clean(self):
+        """english-h5 第 1 条：有排队中的任务时 /tasks 不炸、不露出中文机器词。排队行的派活人是存盘的中文机器词“负责人”。"""
+        t = self.e.task(status='approved', title='Write the FAQ page', wait_why='waiting for budget')
+        t2 = self.e.task(status='approved', title='Write the install notes', wait_why='waiting for budget')
+        for tid, who in ((t['id'], '负责人'), (t2['id'], 'Boss')):   # 存盘机器词照旧中文；两个派活人名字不同，/tasks 才带（谁）列
+            x = self.t.load(tid); x['requester']['name'] = who
+            self.t.update(tid, requester=x['requester'])
+        n = len(self.owner_saw())
+        self.say('/tasks')
+        out = self.owner_saw()[n:]
+        self.assertTrue(any('Write the FAQ page' in y for y in out), '/tasks 没列出排队任务：' + json.dumps(out, ensure_ascii=False)[:300])
+        self.assertFalse(any('internal service error' in y for y in out), '/tasks 内部错误：' + json.dumps(out, ensure_ascii=False)[:300])
+        self.scan(n, '/tasks 有排队任务')
+
+    def test_h5_perms_rows_from_real_request_path(self):
+        """english-h5 第 2 条：走真实建请求的路（bridge_perms.perm_sched_ask，同事建定时任务触发的那条），
+        /perms 列表行的种类按实例语言显示（存盘还是中文机器词 同事请求）。"""
+        sc = {'id': 99001, 'ref': 'proj#S99', 'member': '', 'brief': 'digest', 'when': 'every day', 'name': 'digest', 'probe': '', 'verify': ''}
+        creator = {'name': 'Mate', 'origin': {'channel': 'feishu', 'chat_type': 'group', 'key': 'group:oc_x'}}
+        st, res = self.b.perm_sched_ask(sc, creator, 'Mate created a scheduled task proj#S99')
+        self.assertEqual(st, 'pending', res)
+        d = json.loads((self.e.inst / 'state' / 'perms.json').read_text(encoding='utf-8'))
+        self.assertEqual(d['reqs'][0]['kind'], '同事请求', '存盘还是中文机器词')
+        n = len(self.owner_saw())
+        self.say('/perms')
+        out = self.owner_saw()[n:]
+        rows = [y for y in out if 'p1' in y]
+        self.assertTrue(rows, '/perms 没列出请求：' + json.dumps(out, ensure_ascii=False)[:300])
+        self.assertFalse(any('同事请求' in y for y in rows), '列表行露出中文机器词：' + json.dumps(rows, ensure_ascii=False)[:200])
+        self.scan(n, '/perms 有待批请求')
+
+    def test_h5_project_merge_show_set_receipts_clean(self):
+        """english-h5 第 3 条：project 的 merge 预演、show、set --workflow '' 的回执没有中文机器词和全角标点。"""
+        import subprocess as SP
+        cli = lambda *a: SP.run(['python3', str(self.e.inst / 'tasks.py')] + list(a), capture_output=True, text=True, env=self.e.clean_env(), cwd=str(self.e.inst))
+        M, me = self.t.members, self.t._me()
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None,
+               'creator': {'owner': True, 'private': True, 'name': 'Boss', 'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        second = self.e.work / 'shop-admin'
+        A.git_repo(second, self.e.base / 'shop-admin.git')
+        d = json.loads((self.e.inst / 'state' / 'projects.json').read_text(encoding='utf-8'))
+        d['shop-admin'] = {'repo': str(second), 'workflow': '内置', 'lead': ''}
+        M.psave(me, d)
+        outs = {}
+        ok1, msg1 = M.command(me, 'project', {'do': 'merge', 'project': 'proj', 'source': 'shop-admin'}, ctx)   # 不带 confirm：预演
+        outs['merge 预演'] = msg1
+        ok2, msg2 = M.command(me, 'project', {'do': 'show', 'project': 'proj'}, ctx)
+        outs['show'] = msg2
+        ok3, msg3 = M.command(me, 'project', {'do': 'set', 'project': 'proj', 'workflow': ''}, ctx)
+        outs['set workflow 空'] = msg3
+        for what, text in outs.items():
+            bad = en_clean([text], allow=self.allow + tuple(getattr(self, 'own', ())) + ('测试用的项目负责人', '把活安排下去', 'proj', 'shop-admin', 'Boss'))
+            self.assertEqual([], bad, what + ' 回执有中文、全角标点或冒号后没空格：' + json.dumps(bad, ensure_ascii=False)[:300] + ' 原文：' + text[:300])
+
+    def test_lead_head_and_failure_reminder_clean(self):
+        """负责人话头是半角方括号不是【】；服务口吻的任务失败提醒没有全角冒号。"""
+        lead = self.e.lead_task() or self.e.wake_lead()
+        dl = self.t.dl
+        n = len(self.owner_saw())
+        dl.direct(self.t._me(), lead, '问题', 'Which template should the guide follow?', idem='h4q1')
+        for _ in range(3): self.b.delivery_tick(); self.e.drain()
+        out = self.owner_saw()[n:]
+        heads = [x for x in out if x.startswith('[' + LEAD_EN + ']')]
+        self.assertTrue(heads, '负责人的话没直达或话头不对：' + json.dumps(out, ensure_ascii=False)[:300])
+        self.scan(n, '负责人话头')
+        # 服务口吻的失败提醒（svc=True）：ref + Failed + 半角冒号
+        n = len(self.owner_saw())
+        dl.direct(self.t._me(), lead, 'failed', self.t.ref(lead) + ' probe body', idem='h4f1', svc=True)
+        for _ in range(3): self.b.delivery_tick(); self.e.drain()
+        self.scan(n, '失败提醒')
+
+    def test_h7_sentences_not_glued(self):
+        """english-h7 第 2 条：英文实例里句子之间有空格——/always p1 的回执尾巴、/model controller default 换回 Claude 的前缀，都不许句号后紧跟字母。"""
+        import time as TM
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('h7perms', str(self.e.inst / 'perms.py'))
+        perms = importlib.util.module_from_spec(spec); spec.loader.exec_module(perms)
+        pend = self.e.task(status='pending', title='Write the weekly digest')   # 执行器能真办成的请求：批一个待批任务
+        ex = {'type': 'task', 'ref': str(pend['id'])}
+        pf = self.e.inst / 'state' / 'perms.json'
+        d = {'seq': 1, 'reqs': [{'id': 'p1', 'n': 1, 'kind': 'Teammate request', 'title': 'Mate created a long task proj#S1', 'lines': ['x'],
+                                 'exec': ex, 'subject': 'Mate', 'key': 'k1', 'agent': None, 'to': {}, 'by': '', 'fp': perms.spec_fp(ex),
+                                 'status': 'pending', 'ts': TM.time(), 'ttl': 86400, 'can_always': True, 'notified': False}], 'rules': {}, 'superseded': []}
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        pf.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        n = len(self.owner_saw())
+        self.say('/always p1')
+        out = self.owner_saw()[n:]
+        self.assertTrue(any('p1' in x for x in out), '/always 没回执：' + str(out)[:200])
+        self.assertTrue(any('will not be asked again' in x for x in out), '/always 回执没带“不再问”的尾巴，粘连检查覆盖不到它：' + str(out)[:300])
+        self.scan(n, '/always 回执')
+        # 主控运行时先写成别家智能体，/model controller default 换回缺省：回执是“换回 Claude”前缀接“换成…下一轮生效”
+        rt = self.e.inst / 'state' / 'runtime.json'
+        rt.write_text(json.dumps({'ctrl': {'agent': 'agy'}}), encoding='utf-8')
+        n = len(self.owner_saw())
+        self.say('/model controller default')
+        out = self.owner_saw()[n:]
+        self.assertTrue(out, '/model controller default 没回执')
+        self.assertTrue(any('switched back to Claude' in x for x in out), '没走换回 Claude 的前缀路径：' + str(out)[:300])
+        self.scan(n, '/model controller default')

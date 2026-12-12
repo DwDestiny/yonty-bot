@@ -5,6 +5,14 @@ Input:  钩子 JSON（stdin，字段名跟 Claude Code 一样）；YB_HOOK_LOG�
 Output: PreToolUse：exit 0 放行（可带 updatedInput）、exit 2 拦下；PostToolUse / PostToolUseFailure：additionalContext
 Pos:    agents.py 写进智能体的钩子配置
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, os, re, signal, subprocess, sys
 import hook_failclosed as _hook_failclosed
 
@@ -39,7 +47,7 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(os.environ.get("FCB_CONFIG") and os.path.dirname(os.environ["FCB_CONFIG"]) or os.path.dirname(here), "claude-settings.json")) as f:
         groups = json.load(f)["hooks"].get(base) or []
-    if pre and not groups: raise RuntimeError("没有护栏配置")
+    if pre and not groups: raise RuntimeError(T('没有护栏配置'))
     updated, notes, service = None, [], False
     for g in groups:
         m = g.get("matcher") or "*"
@@ -47,14 +55,14 @@ def main():
         for h in g.get("hooks") or []:
             r = subprocess.run(h["command"], shell=True, input=json.dumps(dict(data, hook_event_name=base)), capture_output=True, text=True, timeout=20)
             if pre and r.returncode:
-                sys.stderr.write(r.stderr.strip() or f"护栏出错（{r.returncode}），按拦下处理。"); return 2
+                sys.stderr.write(r.stderr.strip() or T('护栏出错（{0}），按拦下处理。', r.returncode)); return 2
             if not r.stdout.strip(): continue
             try: o = json.loads(r.stdout).get("hookSpecificOutput") or {}
             except (ValueError, AttributeError):
                 if pre: raise
                 continue
             if pre and o.get("permissionDecision") in ("deny", "ask"):
-                sys.stderr.write(o.get("permissionDecisionReason") or "护栏拦下。"); return 2
+                sys.stderr.write(o.get("permissionDecisionReason") or T('护栏拦下。')); return 2
             if pre and o.get("permissionDecisionReason") == "yb-service-control": service = True   # 这条是本实例的服务通道命令（scope_guard 的标记）
             if pre and o.get("updatedInput"): updated = o["updatedInput"]; data = dict(data, tool_input=updated)
             if o.get("additionalContext"): notes.append(o["additionalContext"])
@@ -76,5 +84,5 @@ if __name__ == "__main__":
             detail = str(e)
             error = type(e).__name__ + (": " + detail if detail else "")
         except BaseException: error = "unknown"
-        sys.stderr.write(f"护栏没跑成（{error}），按拦下处理。"); rc = 2
+        sys.stderr.write(T('护栏没跑成（{0}），按拦下处理。', error)); rc = 2
     sys.stdout.flush(); sys.stderr.flush(); os._exit(rc)   # stderr 不冲掉的话，拦下的原因（没有换行结尾）会丢，智能体只看到“护栏拦下（2）”

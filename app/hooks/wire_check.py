@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 # Input: argv = <agy|devin> <Python 解释器> <hook_supervisor.py> <总时限秒> <agents.py>；标准输入原样交给监管进程
 # Output: 通过核验的 payload 原样一行；agy 失败输出 deny，Devin 失败输出 block。退出码照 agy/Devin 协议
 # Pos: 外壳的一部分。shell 变量存不下 NUL 和结尾空行，所以监管输出的原始字节由这份独立校验程序核对；它不 import 监管文件
@@ -106,9 +114,9 @@ def main():
         if payload: sys.stdout.buffer.write(payload + b"\n")
         return 0 if kind == "allow" or mode == "agy" else 2
     if mode == "agy":
-        sys.stdout.write('{"decision":"deny","reason":"护栏没跑成，按拦下处理。"}\n')
+        sys.stdout.write(T('{"decision":"deny","reason":"护栏没跑成，按拦下处理。"}\n'))
         return 0
-    sys.stdout.write('{"decision":"block","reason":"护栏没跑成，按拦下处理。"}\n')
+    sys.stdout.write(T('{"decision":"block","reason":"护栏没跑成，按拦下处理。"}\n'))
     return 2
 
 
@@ -116,8 +124,8 @@ if __name__ == "__main__":
     try: rc = main()
     except Exception:
         if len(sys.argv) > 1 and sys.argv[1] == "devin":
-            sys.stdout.write('{"decision":"block","reason":"护栏没跑成，按拦下处理。"}\n'); rc = 2
+            sys.stdout.write(T('{"decision":"block","reason":"护栏没跑成，按拦下处理。"}\n')); rc = 2
         else:
-            sys.stdout.write('{"decision":"deny","reason":"护栏没跑成，按拦下处理。"}\n'); rc = 0
+            sys.stdout.write(T('{"decision":"deny","reason":"护栏没跑成，按拦下处理。"}\n')); rc = 0
     sys.stdout.flush()
     os._exit(rc)

@@ -1,13 +1,17 @@
-"""中文字面量存量的静态闸门：只许减，不许增。
+"""中文字面量的静态闸门：给人看的串必须包在 T(...) 里；裸的裸串为 0。
 
-Input:  app/**/*.py、tests/i18n_baseline.json
-Output: unittest 结果；--update 重写基线
-Pos:    i18n 迁移期的 ratchet，不是行为测试。AST 只数字符串字面量：docstring 不算，注释不在 AST 里；app/i18n.py 自己不算，
-        名字叫 LEGACY_ALIASES / PROTOCOL_ALIASES / TOKEN_ALIASES（可带大写前缀）的明确别名表不算。
+Input:  app/**/*.py、tests/i18n_registry.json（内部词和日志词的登记）、tests/i18n_en_missing.json（en.json 缺口条数基线）
+Output: unittest 结果；--update 重写 en.json 缺口基线
+Pos:    i18n 机器改写后的 ratchet。AST 只数字符串字面量：docstring 不算，注释不在 AST 里；app/i18n.py 自己不算；
+        名字叫 *_ALIASES 的明确别名表不算；T(...) 第一个参数是词表键，不算裸串。
+
+规矩：
+- 裸中文字面量（不在 T 里、字面值不在内部词登记、不在日志登记里）为 0，一个都不行。
+- en.json 缺的条数只许减：翻译推进一格就 --update 一次。
 
 用法：
-    python3 -m unittest tests.test_i18n_static   # 正常检查（或 python3 tests/test_i18n_static.py）
-    python3 tests/test_i18n_static.py --update   # 这次改动确实减少了中文字面量后，更新基线并一起提交
+    python3 -m unittest tests.test_i18n_static   # 正常检查
+    python3 tests/test_i18n_static.py --update   # en.json 缺口确实减少后更新基线并一起提交
 """
 import ast
 import json
@@ -18,10 +22,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE = ROOT / 'tests' / 'i18n_baseline.json'
+REGISTRY = ROOT / 'tests' / 'i18n_registry.json'
+EN_MISSING = ROOT / 'tests' / 'i18n_en_missing.json'
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import repo_files  # noqa: E402
-CJK = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
+CJK = re.compile(r'[㐀-䶿一-鿿豈-﫿]')
 ALIAS_TABLE = re.compile(r'^(?:[A-Z0-9]+_)*(?:LEGACY|PROTOCOL|TOKEN)_ALIASES$')
 
 
@@ -54,57 +59,123 @@ def _alias_table_constants(tree):
     return out
 
 
+def _t_key_constants(tree):
+    """T(...) 第一个参数位置里的字符串常量 id：它们是词表键，不算裸串。"""
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('T', '_T') and node.args:
+            out.update(id(x) for x in ast.walk(node.args[0]) if isinstance(x, ast.Constant))
+    return out
+
+
 def count_source(text, filename='<memory>'):
-    """一份 Python 源码里非 docstring 的中文字符串字面量片数。f-string 的中文片段按 AST 里的 Constant 计，和调研口径一致。"""
+    """一份源码里非 docstring 的中文字符串字面量片数（含 T 里的；只是计数工具，给扫描器和自证用）。"""
     tree = ast.parse(text, filename=filename)
     skip = _docstring_constants(tree) | _alias_table_constants(tree)
     return sum(1 for node in ast.walk(tree)
                if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip and CJK.search(node.value))
 
 
-def scan_all():
-    """app/**/*.py 的当前计数。app/i18n.py 是词表本身，不算存量；没有中文的文件不写进结果，等价于基线 0。"""
+def zh_literals(path):
+    """一个文件里所有中文串常量（排除 docstring 和别名表），带是否在 T 键位置。"""
+    text = path.read_text(encoding='utf-8')
+    tree = ast.parse(text, str(path))
+    skip = _docstring_constants(tree) | _alias_table_constants(tree)
+    in_t = _t_key_constants(tree)
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip and CJK.search(node.value):
+            out.append((node.value, id(node) in in_t))
+    return out
+
+
+def load_registry():
+    if not REGISTRY.exists(): return {'internal': [], 'log': []}
+    with open(REGISTRY, encoding='utf-8') as f: rows = json.load(f)
+    if not isinstance(rows, dict) or not all(isinstance(rows.get(k), list) for k in ('internal', 'log')):
+        raise ValueError(f'{REGISTRY} 要写成 {{"internal": [...], "log": [...]}}')
+    return rows
+
+
+def scan_bare():
+    """裸中文字面量：不在 T 键位置、字面值不在内部词/日志登记。返回 {文件: [字面值]}。app/i18n.py 是词表本身，不算。"""
+    reg = load_registry()
+    exempt_words = set(reg['internal']) | set(reg['log'])
     rows = {}
     for p in (x for x in repo_files('app') if x.suffix == '.py'):
         rel = p.relative_to(ROOT).as_posix()
         if rel == 'app/i18n.py': continue
-        n = count_source(p.read_text(encoding='utf-8'), str(p))
-        if n: rows[rel] = n
+        bad = sorted({v for v, in_t in zh_literals(p) if not in_t and v not in exempt_words})
+        if bad: rows[rel] = bad
     return rows
 
 
-def load_baseline():
-    with open(BASELINE, encoding='utf-8') as f: rows = json.load(f)
-    if not isinstance(rows, dict) or not all(isinstance(k, str) and isinstance(v, int) and v >= 0 for k, v in rows.items()):
-        raise ValueError(f'{BASELINE} 要写成 {{文件: 数量}}')
-    return rows
+def scan_logs_unregistered():
+    """日志登记只许减：登记了但全仓已经没有的词要红（逼人删），没登记的日志词不算裸串但也不算错——登记是给真正没法包的位置。"""
+    reg = load_registry()
+    live = set()
+    for p in (x for x in repo_files('app') if x.suffix == '.py'):
+        if p.name == 'i18n.py': continue
+        for v, _ in zh_literals(p): live.add(v)
+    return [w for w in reg['internal'] + reg['log'] if w not in live and not any(w in x for x in live)]
 
 
-def compare(current, baseline):
-    rows = []
-    for path in sorted(set(current) | set(baseline)):
-        now, old = current.get(path, 0), baseline.get(path, 0)
-        if now != old: rows.append((path, now, old))
-    return rows
+def t_keys():
+    """全仓 T(...) 第一个参数的中文键（静态能定出来的）。"""
+    keys = set()
+    for p in (x for x in repo_files('app') if x.suffix == '.py'):
+        if p.name == 'i18n.py': continue
+        tree = ast.parse(p.read_text(encoding='utf-8'), str(p))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('T', '_T') and node.args:
+                a = node.args[0]
+                if isinstance(a, ast.Constant) and isinstance(a.value, str): keys.add(a.value)
+    return keys
 
 
-def failure_text(rows):
-    lines = ['中文字面量基线对不上：']
-    for path, now, old in rows[:30]:
-        lines.append(f'  - {path}: 现在 {now}，基线 {old}（{"增加" if now > old else "减少"} {abs(now - old)}）')
-    if len(rows) > 30: lines.append(f'  … 还有 {len(rows) - 30} 个文件')
-    lines += ['', '怎么办：',
-              '  1. 新增或迁移人可见文案时，不要直接写中文字符串：放进 app/i18n.py 的 TEXT，用 tr() 取；协议词放进 PROTOCOL_ALIASES 或 *_LEGACY_ALIASES。',
-              '  2. 如果这次改动确实减少了中文字面量，运行 python3 tests/test_i18n_static.py --update，把 tests/i18n_baseline.json 一起提交。',
-              '  3. 不允许把基线调大；变多说明还有文案没进词表。']
-    return '\n'.join(lines)
+def en_table():
+    p = ROOT / 'app' / 'texts' / 'en.json'
+    if not p.exists(): return {}
+    with open(p, encoding='utf-8') as f: return json.load(f)
+
+
+def en_missing_count():
+    keys = t_keys()
+    en = en_table()
+    return sum(1 for k in keys if k not in en)
+
+
+def load_en_missing_baseline():
+    if not EN_MISSING.exists(): return None
+    with open(EN_MISSING, encoding='utf-8') as f: rows = json.load(f)
+    return rows.get('missing')
 
 
 class StaticBaselineTest(unittest.TestCase):
-    def test_counts_match_committed_baseline(self):
-        rows = compare(scan_all(), load_baseline())
-        if rows: self.fail(failure_text(rows))
+    def test_no_bare_chinese_literals(self):
+        rows = scan_bare()
+        if not rows: return
+        lines = ['有裸的中文字面量（不在 T 里、没登记）：']
+        for path, vals in sorted(rows.items()):
+            lines.append(f'  - {path}: {len(vals)} 种，例如 {vals[0][:40]}')
+        lines += ['', '怎么办：',
+                  '  1. 给人看、给智能体看的串包进 T("…")（scripts/ci/i18n_wrap.py 机器跑）；',
+                  '  2. 内部比对词、解析词登记进 tests/i18n_registry.json 的 internal；日志进 log；登记只许减。',
+                  '  3. 拿不准的一律当内部词登记，别当文案包。']
+        self.fail('\n'.join(lines))
 
+    def test_registry_has_no_dead_entries(self):
+        dead = scan_logs_unregistered()
+        self.assertEqual([], dead, '登记表里有全仓已经找不到的词，删掉：' + '；'.join(w[:30] for w in dead[:5]))
+
+    def test_en_missing_only_shrinks(self):
+        base = load_en_missing_baseline()
+        if base is None: self.skipTest('还没有 en 缺口基线')
+        now = en_missing_count()
+        self.assertLessEqual(now, base, f'en.json 缺口变多了：{base} -> {now}；翻译后跑 --update 更新基线')
+
+
+class ScannerSelfTest(unittest.TestCase):
     def test_scanner_excludes_docstrings_comments_and_alias_tables(self):
         src = '''"""模块 docstring 中文。"""
 # 注释里的中文不在 AST 里
@@ -121,11 +192,30 @@ def f():
     def test_scanner_counts_fstring_chinese_pieces(self):
         self.assertEqual(count_source('x = f"前缀{name}中文"\n'), 2)
 
+    def test_t_key_not_bare(self):
+        with tempfile_copy('X = T("中文键")\n') as p:
+            rows = zh_literals(p)
+            self.assertEqual([( '中文键', True)], rows)
+
+
+import tempfile
+
+def tempfile_copy(src):
+    class P:
+        def __init__(self, text):
+            self.f = tempfile.NamedTemporaryFile('w', suffix='.py', delete=False, encoding='utf-8')
+            self.f.write(text); self.f.close()
+        def read_text(self, encoding='utf-8'): return open(self.f.name, encoding=encoding).read()
+        def __enter__(self): return self
+        def __exit__(self, *a): os.unlink(self.f.name)
+        def __str__(self): return self.f.name
+    return P(src)
+
 
 def update_baseline():
-    rows = scan_all()
-    BASELINE.write_text(json.dumps(rows, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    print(f'已更新 {BASELINE}：{sum(rows.values())} 片，分布在 {len(rows)} 个文件')
+    n = en_missing_count()
+    EN_MISSING.write_text(json.dumps({'missing': n}, ensure_ascii=False) + '\n', encoding='utf-8')
+    print(f'已更新 {EN_MISSING}：en.json 缺口 {n} 条')
 
 
 if __name__ == '__main__':

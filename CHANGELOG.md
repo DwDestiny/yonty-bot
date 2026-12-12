@@ -12,13 +12,18 @@
 
 ## [未发布]
 
+### 新增
+- 英文实例从头到尾能用英文：`setup.py` 向导（交互和 `--answers` 里的 `language: en`）、`/help`、`/status`、`/tasks`、`/why`、停工复工、主控和成员读的说明书、守则、角色模板、内置工作流都是英文，实例 `config.json` 的 `language` 写 `en` 即可。
+- 智能体照英文说明书写的英文，程序都认：命令的可选值（`task --do handle`、`send --kind question`、`--template worker`、`--session continue`、`--role developer`、`--workflow builtin` 这些）、时间表（`every 30 minutes`、`once …`）、投递目标（`owner`、`coordinator`、`member 名字`）、方案第四栏（`check: <reason>`、`separate: <reason>`）和任务书小标题（`Verified:`、`Boundaries:`、`Acceptance:`、`Hand back:`），存盘还是原来的中文系统词；中文写法照旧认。
+- 回复里的方括号标记中英都认：`[dispatch]`、`[instruct]`、`[withdraw plan]`、`[ack i1]`、`[doubt i1 reason]`、`[no reply]`，英文实例给智能体看的提示里写的就是这些英文写法。
+- 术语统一成 coordinator / owner / lead / member / direct message / worktree；英文实例里以前夹着中文的地方（消息头、任务的成员和角色一行、`/status` 的在跑和停工两行、任务提示里的硬规矩一节）改成英文。
+
 ## [5.6.0] - 2026-12-12
 
 这一版一个项目可以挂多个仓库，多余的负责人自动退场；主人批准读文件后，智能体能分页把整份长文档读完，不再被截成一截；个人场景改成主控照着办的菜谱，自带的模式包删掉；各种 Linux 上装和升级之前先查系统前提。升级不用等任务跑完，没有人工步骤。
 
 ### 新增
 - 一个项目可以挂多个仓库。主人私聊链上的主控可用 `tasks.py project --do merge/move-repo/withdraw/split` 合并项目、挪动仓库、撤销项目、把合进来的仓库拆回去；不带 `--confirm` 先列完整预演，执行后旧编号照样能查能回，任务、定时和触发记录的项目名不改写。合并后多余主负责人自动退场或活完自动退，权限会变宽的线和触发器先停掉并告知主人。
-
 ### 变更
 - 模式包这一套整个删掉：`tasks.py pack`（校验、出启用计划）、`app/packs/` 样例、`docs/packs.md` 规范和主控专用的“模式包”说明都不再有。
 - 个人场景改成给主控看的菜谱，在 `app/docs-agent/recipes/`：默认分工、Gmail 摘要、邮件提醒、X 提及、Cloudflare 扫密钥、PR 摘要。跟主控说一句要什么（比如“每天早上给我一份 Gmail 摘要”），主控报一遍要建什么、缺什么，说行就照菜谱建成员、挂定时；缺能力时直说还没接什么，不装、不建账号、不登录。说“不要了”就照“怎么收掉”停定时、退成员。主控用 `tasks.py docs recipes/<菜谱名>` 读一页。

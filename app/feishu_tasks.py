@@ -6,13 +6,21 @@ Input:  lark-cli 的 task.task.update_user_access_v2 事件；任务详情和评
 Output: 交给主控的消息（bridge 排进主人私聊的会话）；飞书任务的执行状态、步骤、评论；state/feishu_tasks.json
 Pos:    bridge.py 的 feishu_task_loop 和 task_loop 用。只接主人建的、没有别的人参与的任务；评论只认主人写的
 """
+
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import hashlib, importlib.util, json, os, threading, time
 
 API = "/open-apis/task/v2"
 DOING, CONFIRM, FINISHED = 2, 3, 4          # 飞书的 agent_task_status：正在执行、待确认、执行完成
 ENDED = ("done", "failed", "lost", "cancelled", "rejected", "expired")
-SUB_ORDER = ("完成", "进行中", "待验收", "等答复", "排队", "未派", "没做成", "停工", "已取消")
-SUB_OVER = ("完成", "已取消", "不做了")
+SUB_ORDER = ("完成", T('进行中'), T('待验收'), T('等答复'), T('排队'), T('未派'), "没做成", "停工", T('已取消'))
+SUB_OVER = ("完成", T('已取消'), T('不做了'))
 GRACE_S = 300                               # 主控回了话、没派出任务，等这么久再标“待确认”；全部做完后等这么久看有没有后续
 _I18N = None
 
@@ -103,16 +111,16 @@ class FeishuTasks:
             if rec and not rec.get("skipped"): rec.pop("closed", None); rec.pop("user_closed", None); return self._comments(guid, rec, t)
             c = t.get("creator") or {}
             others = [m for m in ms if m.get("type") != "app" and m.get("id") != self.owner]
-            why = "不是你建的" if c.get("id") != self.owner else "还有别人参与，内容别人也能改" if others else "它在任务清单里，清单成员也能改" if {x.get("tasklist_guid") for x in t.get("tasklists") or []} - self.own_lists() else ""
+            why = T('不是你建的') if c.get("id") != self.owner else T('还有别人参与，内容别人也能改') if others else T('它在任务清单里，清单成员也能改') if {x.get("tasklist_guid") for x in t.get("tasklists") or []} - self.own_lists() else ""
             if why:
                 if not rec:
                     self.st[guid] = {"at": time.time(), "skipped": True}; self._save()
-                    self.notify(f"飞书任务“{t.get('summary', '')[:60]}”指派给我了，但{why}，没开工。要做就在这里跟我说。")
+                    self.notify(T('飞书任务“{0}”指派给我了，但{1}，没开工。要做就在这里跟我说。', t.get('summary', '')[:60], why))
                 return
             body = "\n".join(x for x in (t.get("summary"), t.get("description")) if x)
-            files = [a.get("name") or "附件" for a in t.get("attachments") or []]
-            self._start(guid, t, "[飞书任务] 主人在飞书任务里指派给你的，做完的结果会自动写回那条任务。\n" + body + (f"\n（带附件：{'、'.join(files)}，服务不下载，要看请主人发到聊天里）" if files else "")
-                        + (f"\n任务链接：{t['url']}" if t.get("url") else ""), f"收到飞书任务：{(t.get('summary') or '')[:80]}")
+            files = [a.get("name") or T('附件') for a in t.get("attachments") or []]
+            self._start(guid, t, T('[飞书任务] 主人在飞书任务里指派给你的，做完的结果会自动写回那条任务。\n') + body + (T('\n（带附件：{0}，服务不下载，要看请主人发到聊天里）', T('、').join(files)) if files else "")
+                        + (T('\n任务链接：{0}', t['url']) if t.get("url") else ""), T('收到飞书任务：{0}', (t.get('summary') or '')[:80]))
 
     def own_lists(self):
         """飞书给智能体的任务自动挂的清单（机器人自己的）：从服务自己建的任务上认，不算别人的清单。"""
@@ -128,7 +136,7 @@ class FeishuTasks:
         if k not in self.lists:
             got = {x.get("name"): x.get("guid") for x in self.api("GET", "/sections", resource_type="tasklist", resource_id=lst, page_size=100).get("items") or []}
             g = got.get(project) or (self.api("POST", "/sections", {"name": project[:100], "resource_type": "tasklist", "resource_id": lst}).get("section") or {}).get("guid")
-            if not g: raise RuntimeError("建分组没返回 guid")
+            if not g: raise RuntimeError(T('建分组没返回 guid'))
             self.lists[k] = g; self.save(self.lists_path, self.lists)
         return self.lists[k]
 
@@ -148,12 +156,12 @@ class FeishuTasks:
         chat = next(((t.get("origin") or {}).get("chat_id") for t in ts if self.synced(t.get("origin") or {})), "")
         url = chat and ((self.api("GET", f"/tasks/{guid}").get("task") or {}).get("url") or "")
         if not url: return
-        mid = self.post(chat, {"zh_cn": {"title": "", "content": [[{"tag": "text", "text": "任务　"}, {"tag": "a", "text": rec["title"], "href": url}]]}}, guid)
+        mid = self.post(chat, {"zh_cn": {"title": "", "content": [[{"tag": "text", "text": T('任务\u3000')}, {"tag": "a", "text": rec["title"], "href": url}]]}}, guid)
         if mid: rec["post"] = mid; self._save()
 
     def _start(self, guid, t, text, head):
         mid, chat = self.notify(head)
-        if not mid: raise RuntimeError("私聊主人没发出去，任务没接")
+        if not mid: raise RuntimeError(T('私聊主人没发出去，任务没接'))
         rec = self.st.get(guid) or {}
         self.st[guid] = {"at": time.time(), "title": (t.get("summary") or "")[:120], "mids": (rec.get("mids") or []) + [mid], "seen": rec.get("seen") or [], "steps": rec.get("steps") or {}}
         self._save()                         # 先记下再交出去：同一条任务的事件重来不会接两次
@@ -163,11 +171,11 @@ class FeishuTasks:
         got = self.api("GET", "/comments", resource_type="task", resource_id=guid, page_size=50, direction="desc").get("items") or []
         new = [c for c in reversed(got) if c.get("id") not in rec["seen"] and (c.get("creator") or {}).get("id") == self.owner and (c.get("content") or "").strip()]
         if not new: return
-        mid, chat = self.notify(f"飞书任务“{rec['title'][:40]}”有新评论")
-        if not mid: raise RuntimeError("私聊主人没发出去，评论没接")
+        mid, chat = self.notify(T('飞书任务“{0}”有新评论', rec['title'][:40]))
+        if not mid: raise RuntimeError(T('私聊主人没发出去，评论没接'))
         rec["seen"] = (rec["seen"] + [c["id"] for c in new])[-200:]; rec["mids"].append(mid); rec.pop("replied", None); rec.pop("told", None); rec["at"] = time.time()
         self._save()
-        self.submit(guid, mid, chat, f"[飞书任务] 主人在任务“{rec['title']}”下评论：\n" + "\n".join(c["content"] for c in new))
+        self.submit(guid, mid, chat, T('[飞书任务] 主人在任务“{0}”下评论：\n', rec['title']) + "\n".join(c["content"] for c in new))
 
     # ---------- 回写 ----------
     def replied(self, guid, text):
@@ -194,7 +202,7 @@ class FeishuTasks:
             title, desc = text(t)
             g = (self.api("POST", "/tasks", {"summary": title[:200], "description": desc[:2500], "client_token": hashlib.sha1(f"{self.key(t)}|{t['id']}|{t.get('turn') or 0}".encode()).hexdigest(),
                                              "members": [{"id": self.app, "type": "app", "role": "assignee"}, {"id": self.owner, "type": "user", "role": "follower"}]}).get("task") or {}).get("guid")
-            if not g: raise RuntimeError("建飞书任务没返回 guid")
+            if not g: raise RuntimeError(T('建飞书任务没返回 guid'))
             self.st[g] = {"at": time.time(), "title": title[:120], "mids": [], "seen": [], "steps": {}, "keys": [self.key(t)], "own": True}; self._save()
 
     def history(self, tasks, text, label, ref, now):
@@ -208,11 +216,11 @@ class FeishuTasks:
             if n >= 5: return self.save(self.lists_path, self.lists)
             n += 1
             title, done = text(ts[-1])[0], sum(t["status"] == "done" for t in ts)
-            word = "" if done else "（已取消）" if all(t["status"] in ("cancelled", "rejected", "expired") for t in ts) else "（没做成）"
+            word = "" if done else T('（已取消）') if all(t["status"] in ("cancelled", "rejected", "expired") for t in ts) else T('（没做成）')
             d = self.api("POST", "/tasks", {"summary": (title + word)[:200], "description": "\n".join(f"{ref(t)} {label(t)}：{t['title']}" for t in ts)[:2500],
                                             "completed_at": str(int(max(t.get("updated") or at for t in ts) * 1000)), "client_token": hashlib.sha1(f"history|{k}".encode()).hexdigest(),
                                             "members": [{"id": self.app, "type": "app", "role": "assignee"}, {"id": self.owner, "type": "user", "role": "follower"}]}).get("task") or {}
-            if not d.get("guid"): raise RuntimeError("建飞书任务没返回 guid")
+            if not d.get("guid"): raise RuntimeError(T('建飞书任务没返回 guid'))
             self.st[d["guid"]] = {"at": now, "title": (title + word)[:120], "mids": [], "seen": [], "steps": {}, "keys": [k], "own": True, "closed": True, "hist": ts[-1].get("project") or "", "url": d.get("url"),
                                   "chat": next(((t.get("origin") or {}).get("chat_id") for t in ts if self.synced(t.get("origin") or {})), "")}; self._save()
             self.api("PATCH", f"/tasks/{d['guid']}", {"task": {"agent_task_status": FINISHED, "agent_task_progress": f"{done}/{len(ts)}"}, "update_fields": ["agent_task_status", "agent_task_progress"]})
@@ -222,8 +230,8 @@ class FeishuTasks:
         for r in self.st.values():
             if r.get("hist") and not r.get("post") and r.get("chat") and r.get("url"): by.setdefault((r["chat"], r["hist"]), []).append(r)
         for (chat, project), rs in by.items():
-            mid = self.post and self.post(chat, {"zh_cn": {"title": f"{project} 历史任务 {len(rs)} 条", "content": [[{"tag": "a", "text": r["title"], "href": r["url"]}] for r in rs]}}, hashlib.sha1(f"{chat}{project}".encode()).hexdigest()[:20])
-            if not mid: raise RuntimeError("历史清单没发出去")
+            mid = self.post and self.post(chat, {"zh_cn": {"title": T('{0} 历史任务 {1} 条', project, len(rs)), "content": [[{"tag": "a", "text": r["title"], "href": r["url"]}] for r in rs]}}, hashlib.sha1(f"{chat}{project}".encode()).hexdigest()[:20])
+            if not mid: raise RuntimeError(T('历史清单没发出去'))
             for r in rs: r["post"] = mid
             self._save()
         self.lists["_history_done"] = True; self.save(self.lists_path, self.lists)
@@ -263,7 +271,7 @@ class FeishuTasks:
                 num = isinstance(v, (int, float))
                 g = self.cf_seen.get(name) or (self.api("POST", "/custom_fields", dict({"resource_type": "tasklist", "resource_id": lst, "name": name, "type": "number" if num else "text"},
                                                         **({"number_setting": {"format": "normal", "decimal_count": 2}} if num else {}))).get("custom_field") or {}).get("guid")
-                if not g: raise RuntimeError("建自定义字段没返回 guid")
+                if not g: raise RuntimeError(T('建自定义字段没返回 guid'))
                 self.lists[k] = g; self.save(self.lists_path, self.lists)
             out.append({"guid": self.lists[k], **({"number_value": f"{v:.2f}"} if isinstance(v, (int, float)) else {"text_value": str(v)[:1000]})})
         return out
@@ -330,7 +338,7 @@ class FeishuTasks:
     def subs(self, guid, rec, rows):
         """方案里每个任务一条子任务：一登记就全部建好，状态变了改标题，做完勾掉。一拍最多写 8 次，剩下的下一拍接着。返回写完没有。"""
         have, n, names = rec.setdefault("subs", {}), 0, {r[0] for r in rows}
-        rows = list(rows) + [(k, "不做了", "", None) for k in have if k not in names]
+        rows = list(rows) + [(k, T('不做了'), "", None) for k in have if k not in names]
         for title, state, ref, t in rows:
             cur = have.get(title) or {}
             if cur.get("s") == f"{state}|{ref}":
@@ -344,7 +352,7 @@ class FeishuTasks:
             if not cur.get("g"):
                 g = ((self.api("POST", f"/tasks/{guid}/subtasks", {"summary": text, "client_token": hashlib.sha1(f"{guid}|{title}".encode()).hexdigest(),
                                                                   "members": [{"id": self.app, "type": "app", "role": "assignee"}]}).get("subtask")) or {}).get("guid")
-                if not g: raise RuntimeError("建子任务没返回 guid")
+                if not g: raise RuntimeError(T('建子任务没返回 guid'))
                 cur = have[title] = {"g": g, "s": "", "done": False}; self._save()
             over = state in SUB_OVER
             if cur["done"] != over:
@@ -417,26 +425,26 @@ class FeishuTasks:
         live = [t for t in ts if t["status"] not in ENDED and not t.get("held")]
         done = [t for t in ts if t["status"] == "done"]
         off = [t for t in ts if t["status"] in ("cancelled", "rejected", "expired") or self.dropped(t)]
-        if not ts: want = (CONFIRM, "已答复") if rec.get("replied") and now - rec["replied"] > GRACE_S else (DOING, "正在处理")
+        if not ts: want = (CONFIRM, T('已答复')) if rec.get("replied") and now - rec["replied"] > GRACE_S else (DOING, T('正在处理'))
         elif any(t["status"] != "waiting" for t in live): want = (DOING, f"{len(done)}/{len(ts)}")
-        elif live: want = (CONFIRM, "等你答复")
-        elif any(t.get("held") for t in ts): want = (CONFIRM, "停工中")
+        elif live: want = (CONFIRM, T('等你答复'))
+        elif any(t.get("held") for t in ts): want = (CONFIRM, T('停工中'))
         elif any(unplanned(t) for t in ts) or now - max(t.get("updated") or 0 for t in ts) < GRACE_S: want = (DOING, f"{len(done)}/{len(ts)}")
-        elif len(done) == len(ts) - len(off) and done: want = (FINISHED, "执行完成")
-        elif len(off) == len(ts): want = (FINISHED, "已取消")
-        else: want = (CONFIRM, "没做成，等你定")
+        elif len(done) == len(ts) - len(off) and done: want = (FINISHED, T('执行完成'))
+        elif len(off) == len(ts): want = (FINISHED, T('已取消'))
+        else: want = (CONFIRM, T('没做成，等你定'))
         rows = self.plan(ts) if self.plan and rec.get("own") and not rec.get("hist") and ts else []
         sub_ok = True
         if rows:
             c = {}
             for _, s, *_ in rows: c[s] = c.get(s, 0) + 1
-            if want[0] == DOING: want = (DOING, (f"共 {len(rows)}：" + " ".join(f"{k}{c[k]}" for k in SUB_ORDER if c.get(k)))[:40])
+            if want[0] == DOING: want = (DOING, (T('共 {0}：', len(rows)) + " ".join(f"{k}{c[k]}" for k in SUB_ORDER if c.get(k)))[:40])
             try: sub_ok = self.subs(guid, rec, rows)
             except Exception as e: self.log.warning("subtasks failed: %s", str(e)[:200])   # 清单写不上不耽误整条任务的状态，下一拍再补
         told = None
         sig = "|".join(sorted(f"{t['id']}:{t['status']}:{t.get('turn') or 0}" for t in ts))
         if ts and want[0] != DOING and not live and not any(t.get("held") for t in ts) and rec.get("told") != sig:
-            if rec.get("own"): texts += [f"{ref(t)} 结论：{result(t)}" for t in ts if result(t)]   # 结果主控会在私聊里汇报，评论会再提醒主人一次，所以只写进步骤
+            if rec.get("own"): texts += [T('{0} 结论：{1}', ref(t), result(t)) for t in ts if result(t)]   # 结果主控会在私聊里汇报，评论会再提醒主人一次，所以只写进步骤
             else: self.comment(guid, "\n".join(f"{ref(t)} {label(t)}：{t['title']}\n{result(t)}".strip() for t in ts))
             told = sig
         if ts and not live and rec.get("own"):
@@ -518,7 +526,7 @@ class Board:
             for k in range(0, len(new), 50):
                 part = new[k:k + 50]
                 ids = self.call("+record-batch-create", "--json", json.dumps({"create_records": [todo[i] for i in part]}, ensure_ascii=False)).get("record_id_list") or []
-                if len(ids) != len(part): raise RuntimeError("新建的行数对不上")
+                if len(ids) != len(part): raise RuntimeError(T('新建的行数对不上'))
                 for i, rid in zip(part, ids): self.recs[i] = rid; self.sent[i] = todo[i]
             for k in range(0, len(old), 50):
                 part = old[k:k + 50]

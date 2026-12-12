@@ -8,6 +8,14 @@ Pos:    tasks.py 按文件路径加载。加一个智能体：在这里加一个
         “这家用不了、怎么办”只有一个来源：每家在适配器类上登记登录命令 login_cmd，how_to 给装法（deps.json 的 install）和登录命令，
         refusal(info, then) 把原因和它接成一句，说这家不能用的回执都从它出
 """
+
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import codecs, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
@@ -90,7 +98,7 @@ def _emit_hook_result(payload):
     """入口给监管的一行内部协议。写不出规范 JSON 时，也只能写成规范的 deny。"""
     try: line = _canonical(payload)
     except (TypeError, ValueError, RecursionError):
-        line = _canonical({"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"})
+        line = _canonical({"decision": "deny", "reason": T('护栏输出不是规范 JSON，按拦下处理。')})
     print(HOOK_RESULT_MARK + " " + line)
     sys.stdout.flush()
 
@@ -109,12 +117,12 @@ def _devin_internal_payload(rc, out):
             if upd is not None: payload["updatedInput"] = upd
             return payload
         except (ValueError, TypeError, RecursionError):
-            return {"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"}
+            return {"decision": "deny", "reason": T('护栏输出不是规范 JSON，按拦下处理。')}
     try:
         obj = _loads_strict(out) if out else {}
         reason = obj.get("reason") if isinstance(obj.get("reason"), str) else ""
     except (ValueError, TypeError, RecursionError): reason = ""
-    return {"decision": "deny", "reason": reason or "护栏没跑成，按拦下处理。"}
+    return {"decision": "deny", "reason": reason or T('护栏没跑成，按拦下处理。')}
 
 _I18N = None
 
@@ -131,8 +139,11 @@ def _i18n():
     return _I18N
 
 
-def tr(key, lang="zh", **kw):
-    return _i18n().tr(lang, key, **kw)
+def tr(key, lang="", **kw):
+    if not lang:
+        try: lang = _i18n().language()
+        except OSError: lang = "zh"   # 仓库里直接跑（scaffold/安装期，旁边还没有实例 config.json）：按中文缺省，实例里一定有配置、不受影响
+    return _i18n().tr(lang, key, **kw)   # 缺省按实例语言：英文实例的 /agents、探针、卡片都该是英文
 
 
 VERSIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state", "agents-versions.json")   # 各家的版本记录，agent_updates.py 经 fsio 写（原子换上去）
@@ -426,9 +437,9 @@ class Claude:
 
     def tips(self):
         """只有 Claude Code 才有的工具和拦截，给任务首条提示加几句；别家的 Agent 没有这些，不提。"""
-        return ["先用待办工具列计划。",
-                "派子代理时按子活儿挑模型：查找、汇总、机械改动用 haiku，常规编码和测试用 sonnet，难的设计和排查才用 opus。",
-                "读被拦的路径时，Claude Code 自己的权限拦截也一样走 `tasks.py grant` 申请，别换路去读。"]
+        return [T('先用待办工具列计划。'),
+                T('派子代理时按子活儿挑模型：查找、汇总、机械改动用 haiku，常规编码和测试用 sonnet，难的设计和排查才用 opus。'),
+                T('读被拦的路径时，Claude Code 自己的权限拦截也一样走 `tasks.py grant` 申请，别换路去读。')]
 
     def stream(self, tk, t): return Passthrough()
 
@@ -436,12 +447,12 @@ class Claude:
         """订阅额度：只读服务存的快照（tasks.quota()，Claude 每轮的 rate_limit_event 写的）。过了刷新时间的窗口不算。"""
         import time
         q, now, ws = tk.quota(), time.time(), []
-        for k, n in (("five_hour", "5 小时"), ("seven_day", "7 天")):
+        for k, n in (("five_hour", T('5 小时')), ("seven_day", T('7 天'))):
             w = (q.get("windows") or {}).get(k)
             if not w or (w.get("resetsAt") and w["resetsAt"] <= now): continue
             u = 1 if w.get("status") == "rejected" else (w.get("utilization") or 0)
             ws.append({"name": n, "left": max(0.0, min(1.0, 1 - u)), "resets_at": w.get("resetsAt") or None})
-        return _usage(self, windows=ws, note="" if ws else "还没有数据（任务跑起来后才有），或者窗口已经刷新")
+        return _usage(self, windows=ws, note="" if ws else T('还没有数据（任务跑起来后才有），或者窗口已经刷新'))
 
 
 class Passthrough:
@@ -509,13 +520,13 @@ class ZCode:
         return dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
 
     def command(self, tk, t, prompt, resume, fork, box):
-        if not box: raise RuntimeError(f"{self.label} 只在沙箱里跑，沙箱没搭成")
+        if not box: raise RuntimeError(T('{0} 只在沙箱里跑，沙箱没搭成', self.label))
         tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
         bf = os.path.join(tk.tdir(t["id"]), "box.json")
         tk.fsio.write(bf, json.dumps({"argv": box, "home": self.home(tk, t)}))
         if len(prompt.encode()) > 100000:   # 提示只能走命令行参数，单个参数有上限
             pf = os.path.join(tk.tdir(t["id"]), "prompt.md"); tk.fsio.write(pf, prompt)
-            prompt = f"[长任务] 任务说明在 {pf}，先整份读完再开工，按它做。"
+            prompt = T('[长任务] 任务说明在 {0}，先整份读完再开工，按它做。', pf)
         if prompt.startswith("-"): prompt = "\n" + prompt
         cmd = list(self.conf["cmd"]) + ["--box", bf, "--model", t.get("model") or self.conf["model"], "--reasoning", t.get("effort") or "high",
                                         "--", "--output-format", "stream-json", "--mode", "yolo"]
@@ -525,7 +536,7 @@ class ZCode:
         return cmd + ["-p", prompt], ""
 
     def usage(self, tk):
-        return _usage(self, note="ZCode 没有查剩余额度的命令；本地只记了每次请求用掉的 token，不知道套餐上限")
+        return _usage(self, note=T('ZCode 没有查剩余额度的命令；本地只记了每次请求用掉的 token，不知道套餐上限'))
 
     def stream(self, tk, t): return ZStream(t.get("model") or self.conf.get("model"), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
 
@@ -544,15 +555,15 @@ class ZStream:
             self.sid = o["sessionId"]; out.append({"type": "system", "subtype": "init", "session_id": self.sid})
         if p.get("type") == "model_request_started":
             self.requests += 1
-            if p.get("modelId") != self.model: self.trouble = f"要的模型是 {self.model}，实际用了 {p.get('modelId')}"
-            elif self.requests > self.max: self.trouble = f"模型请求超过 {self.max} 次"
+            if p.get("modelId") != self.model: self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, p.get('modelId'))
+            elif self.requests > self.max: self.trouble = T('模型请求超过 {0} 次', self.max)
         elif typ == "model.streaming":
             if p.get("kind") == "text_delta": self.buf += p.get("delta") or ""
             elif p.get("kind") in ("text_end", "finish") and self.buf:
                 out.append(self._msg({"type": "text", "text": self.buf})); self.buf = ""
         elif typ == "tool.updated":
             if p.get("kind") == "scheduled": out.append(self._msg({"type": "tool_use", "name": p.get("toolName"), "input": p.get("input") or {}}))
-            elif p.get("kind") == "result" and not self._hooked(): self.trouble = "护栏钩子一次都没触发"
+            elif p.get("kind") == "result" and not self._hooked(): self.trouble = T('护栏钩子一次都没触发')
         elif typ == "result":
             u, c = o.get("usage") or {}, (o.get("projection") or {}).get("contextUsed") or 0
             out.append({"type": "result", "result": o.get("response") or "", "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
@@ -1243,24 +1254,24 @@ def _agy_decide(name, args, cwd, model, sid, env):
     tool, target, raw_final = name or "?", "", dict(args)
     out = lambda dec: (dec, tool, target, raw_final)
     if not agy_model_ok(env.get("YB_AGY_MODEL") or "", model or ""):
-        return out(no(f"要的模型是 {env.get('YB_AGY_MODEL')}，实际是 {model}"))
+        return out(no(T('要的模型是 {0}，实际是 {1}', env.get('YB_AGY_MODEL'), model)))
     if env.get("YB_ZERO_TOOLS") == "1": return out(no("this turn must not use any tool"))
     mapped = AGY_TOOLS.get(name, "")
-    if not mapped: return out(no(f"{name} 不在放行的工具里"))
+    if not mapped: return out(no(T('{0} 不在放行的工具里', name)))
     tool = mapped
     capability = permcaps.capability_of("agy", name)
     cl, conflict = _merge_aliases(args, _agy_keymap(tool))
-    if conflict: return out(no("参数有两种写法且内容不一致：" + "、".join(conflict)))
+    if conflict: return out(no(T('参数有两种写法且内容不一致：') + T('、').join(conflict)))
     target = _hook_target_text(tool, cl)
-    if capability and capability in permcaps._deny_capabilities(env.get("YB_AGY_DENY") or env.get("YB_ROLE_DENY")): return out(no(f"这个角色不能用 {tool}"))
+    if capability and capability in permcaps._deny_capabilities(env.get("YB_AGY_DENY") or env.get("YB_ROLE_DENY")): return out(no(T('这个角色不能用 {0}', tool)))
     if tool in ("Read", "Write", "Edit"):
-        if not cl.get("file_path"): return out(no("认不出要读写的路径，按拦下处理"))
+        if not cl.get("file_path"): return out(no(T('认不出要读写的路径，按拦下处理')))
         fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
         if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): return out(no(tr("agents.agy_config_dir")))
         g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
-        if fp == g or fp.startswith(g + os.sep): return out(no("agy 自己的目录（含登录凭据）不能碰"))
+        if fp == g or fp.startswith(g + os.sep): return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
     if tool == "Bash" and _agy_bash_refs_config(cl.get("command")): return out(no(tr("agents.agy_config_dir")))
-    if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): return out(no("不能碰 agy 的登录凭据"))
+    if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): return out(no(T('不能碰 agy 的登录凭据')))
     # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行就不放行，不退回只在护栏层判。
     # 实例护栏照旧判原命令；ACP 答不了改写（agy_acp 的权限应答只在 allow 且不改写时放行），这类活开工前就改走 stream-json 或不开工。
     boxed = tool == "Bash" and shell_boundary_required(env)
@@ -1269,7 +1280,7 @@ def _agy_decide(name, args, cwd, model, sid, env):
     if boxed and guard_reason() == SERVICE_MARK: boxed = False   # 本实例的服务通道命令：形状精确、带不了别的命令，照旧在箱外跑（箱里写不了成员任务的状态）
     if boxed and not str(env.get("YB_SHELL_BOX") or "").strip(): return out(no(tr("agents.shell_box_missing")))
     back = _agy_backmap(tool, args)
-    if upd and any(k not in back and k not in args for k in upd): return out(no("护栏改了参数，换不回 agy 的写法"))
+    if upd and any(k not in back and k not in args for k in upd): return out(no(T('护栏改了参数，换不回 agy 的写法')))
     overwrite = {back.get(k, k): v for k, v in (upd or {}).items()}
     if boxed: overwrite[back.get("command", "command")] = boxed_shell(env, (upd or {}).get("command") or cl.get("command") or "")
     if not overwrite: return out({"decision": "allow"})
@@ -1290,7 +1301,7 @@ def agy_hook(stdin, env=None):
     try:
         d = _loads_strict(stdin)
         if not isinstance(d, dict): raise ValueError("hook event is not an object")
-        if d.get("hookEventName") != "PreToolUse": return no("这条钩子只接 PreToolUse")
+        if d.get("hookEventName") != "PreToolUse": return no(T('这条钩子只接 PreToolUse'))
         call = d.get("toolCall") or {}
         name, args, reported_cwd = call.get("name") or "", dict(call.get("args") or {}), str(d.get("cwd") or "")
         cwd, check_cwd = _agy_hook_workspace(env)   # 路径判断只用服务给这轮的工作区；agy 报的 cwd 只用来核对，不能拿它改判路径
@@ -1310,7 +1321,7 @@ def agy_hook(stdin, env=None):
         except Exception:
             raise
     except Exception as e:
-        return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
+        return no(T('护栏没跑成（{0}），按拦下处理。', type(e).__name__))
 
 HOOK_LIMIT_S = 45   # hooks.json 给外层 60 秒；兜底内部 45 秒回话，留下杀进程组的时间
 
@@ -1661,11 +1672,11 @@ class Agy:
         try:
             with open(manifest) as f: mine = json.load(f)
         except (OSError, ValueError): mine = {}
-        if now is None: return "工作区里 agy 的配置目录有软链接"
-        if now and now != mine: return "工作区里有不是服务写的 agy 配置（" + "、".join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
+        if now is None: return T('工作区里 agy 的配置目录有软链接')
+        if now and now != mine: return T('工作区里有不是服务写的 agy 配置（') + T('、').join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
         up, up_err = self._foreign(ws, getattr(tk, "ROOT", ""))
         if up_err: return tr("agents.git_error.agy_write", getattr(tk, "LANG", "zh"), error=up_err)
-        if up: return f"上级目录里有别的 agy 配置（{up}），agy 会一并加载"
+        if up: return T('上级目录里有别的 agy 配置（{0}），agy 会一并加载', up)
         try:
             with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
         except OSError: rules = ""
@@ -1687,7 +1698,7 @@ class Agy:
         why = self._write_ws(tk, wt, tk.rules_for_task(t), self._manifest(tk, t))
         if why: return why
         ex = tk.git(wt, "rev-parse", "--git-path", "info/exclude").stdout.strip()
-        if not ex: return "工作树不是 git 仓库"
+        if not ex: return T('工作树不是 git 仓库')
         ex = os.path.join(wt, ex) if not os.path.isabs(ex) else ex
         try:
             with open(ex, encoding="utf-8") as f: old = f.read()
@@ -1793,16 +1804,16 @@ class Agy:
         except (OSError, subprocess.TimeoutExpired):
             log.exception("agy usage probe failed")
             return _usage(self, note=tr("agents.usage_crashed", getattr(tk, "LANG", "zh"), cmd="agy usage", label=self.label))
-        if r.returncode: return _usage(self, note=f"agy usage 出错（{r.returncode}）：{(r.stderr or r.stdout).strip()[-200:]}")
+        if r.returncode: return _usage(self, note=T('agy usage 出错（{0}）：{1}', r.returncode, (r.stderr or r.stdout).strip()[-200:]))
         ws = []
         for line in r.stdout.splitlines():
             f = [x.strip() for x in line.split("\t")]
             if len(f) != 4 or not f[2].endswith("%"): continue
             try: left = max(0.0, min(1.0, float(f[2][:-1]) / 100))
             except ValueError: continue
-            win = "7 天" if "Weekly" in f[1] else "5 小时" if "Five Hour" in f[1] else f[1]
+            win = T('7 天') if "Weekly" in f[1] else T('5 小时') if "Five Hour" in f[1] else f[1]
             ws.append({"name": f"{f[0]} {win}", "left": left, "resets_at": _epoch(f[3])})
-        return _usage(self, windows=ws) if ws else _usage(self, note="agy usage 的输出认不出来")
+        return _usage(self, windows=ws) if ws else _usage(self, note=T('agy usage 的输出认不出来'))
 
 
 def _epoch(s):
@@ -1836,7 +1847,7 @@ class AgyStream:
             self.sid = o.get("conversation_id") or self.sid
             out.append({"type": "system", "subtype": "init", "session_id": self.sid})
             got = (o.get("init") or {}).get("model")
-            if not agy_model_ok(self.model, got or ""): self.trouble = f"要的模型是 {self.model}，实际用了 {got}"
+            if not agy_model_ok(self.model, got or ""): self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, got)
         elif ev == "step_update":
             s = o.get("step_update") or {}
             if s.get("step_type") == "agent_response":
@@ -1845,7 +1856,7 @@ class AgyStream:
                     self.requests += 1
                     u = s.get("usage") or {}
                     for k, n in (("input", "input_tokens"), ("cached", "cache_read_tokens"), ("output", "output_tokens")): self.usage[k] += u.get(n) or 0
-                    if self.requests > self.max: self.trouble = f"模型请求超过 {self.max} 次"
+                    if self.requests > self.max: self.trouble = T('模型请求超过 {0} 次', self.max)
                     out.append(self._msg([{"type": "text", "text": self.buf}] if self.buf.strip() else [],
                                          {"input_tokens": u.get("input_tokens") or 0, "cache_read_input_tokens": u.get("cache_read_tokens") or 0}))
                     self.buf = ""
@@ -1860,8 +1871,8 @@ class AgyStream:
                     out.append(self._msg([{"type": "tool_use", "id": tid, "name": name, "input": cl}]))
                 elif s.get("state") in ("DONE", "ERROR"):
                     out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}})   # 真跑了的一步得经过护栏；ACP 由外壳按它当场的权限判定标明，stream-json 看钩子日志
-                    bad_model = lambda actual: f"要的模型是 {self.model}，实际用了 {actual}"
-                    missed = "护栏钩子没管到第 %s 步（%s）"
+                    bad_model = lambda actual: T('要的模型是 {0}，实际用了 {1}', self.model, actual)
+                    missed = T('护栏钩子没管到第 %s 步（%s）')
                     if "hook_verified" in s:
                         if s.get("state") == "DONE" and not s.get("hook_verified"):
                             self.trouble = missed % (s.get("step_index"), s.get("tool_name"))
@@ -1872,10 +1883,10 @@ class AgyStream:
                         bad = [m for _, m in seen if not agy_model_ok(self.model, m or "")]
                         if bad: self.trouble = bad_model(bad[0])
                         elif s.get("state") == "DONE" and str(s.get("step_index")) not in {i for i, _ in seen}:
-                            self.trouble = missed % (s.get("step_index"), s.get("tool_name")) if seen else "护栏钩子一次都没触发"
+                            self.trouble = missed % (s.get("step_index"), s.get("tool_name")) if seen else T('护栏钩子一次都没触发')
         elif ev == "result":
             r = o.get("result") or {}
-            if r.get("status") != "SUCCESS": self.trouble = self.trouble or f"agy 报错：{(r.get('error') or r.get('status') or '')[:200]}"
+            if r.get("status") != "SUCCESS": self.trouble = self.trouble or T('agy 报错：{0}', (r.get('error') or r.get('status') or '')[:200])
             else:
                 out.append({"type": "result", "result": r.get("response") or "", "session_id": r.get("conversation_id") or self.sid, "is_error": False, "total_cost_usd": 0,
                             "usage": {"iterations": [{"input_tokens": self.usage["input"]}]}, "agent_usage": dict(self.usage, requests=self.requests)})
@@ -1913,7 +1924,7 @@ def _guard(tool, args, cwd, sid, env, capability="", native_tool=""):
     r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=_canonical(data), capture_output=True, text=True,
                        timeout=55, cwd=cwd or None, env=dict(env, YB_GUARD_CALL="1"))   # YB_GUARD_CALL：护栏链据此把服务通道命令的标记带回来
     GUARD_REASON[:] = [""]
-    if r.returncode: return False, r.stderr.strip() or f"护栏拦下（{r.returncode}）", None
+    if r.returncode: return False, r.stderr.strip() or T('护栏拦下（{0}）', r.returncode), None
     whole = _loads_strict(r.stdout) if r.stdout.strip() else {}
     o = whole.get("hookSpecificOutput") or {}
     GUARD_REASON[:] = [SERVICE_MARK if whole.get("yb_service_control") else str(o.get("permissionDecisionReason") or "")]
@@ -2017,18 +2028,18 @@ def pi_hook(stdin, env=None):
     try:
         d = json.loads(stdin)
         name, args, cid, cwd = d.get("tool") or "", dict(d.get("input") or {}), str(d.get("id") or "?"), d.get("cwd") or ""
-        dec = no("没跑完")
+        dec = no(T('没跑完'))
         try:
             tool = PI_TOOLS.get(name, "")
-            if not tool: dec = no(f"{name} 不在放行的工具里"); return dec
+            if not tool: dec = no(T('{0} 不在放行的工具里', name)); return dec
             capability = permcaps.capability_of("pi", name)
-            if capability and capability in permcaps._deny_capabilities(env.get("YB_PI_DENY") or env.get("YB_ROLE_DENY")): dec = no(f"这个角色不能用 {tool}"); return dec
+            if capability and capability in permcaps._deny_capabilities(env.get("YB_PI_DENY") or env.get("YB_ROLE_DENY")): dec = no(T('这个角色不能用 {0}', tool)); return dec
             if tool == "Bash": cl = {"command": str(args.get("command") or "")}
             else:
-                if not args.get("path"): dec = no("认不出要读写的路径，按拦下处理"); return dec
+                if not args.get("path"): dec = no(T('认不出要读写的路径，按拦下处理')); return dec
                 fp = _abs(cwd, args["path"])
                 if tool != "Read" and any(_under(fp, os.path.realpath(x)) for x in (env.get("YB_PI_PROTECT") or "").split(":") if x):
-                    dec = no("Pi 自己的配置和会话目录不能改"); return dec
+                    dec = no(T('Pi 自己的配置和会话目录不能改')); return dec
                 cl = {"file_path": fp}
                 if tool == "Write": cl["content"] = args.get("content") or ""
                 if tool == "Edit":
@@ -2039,11 +2050,11 @@ def pi_hook(stdin, env=None):
             if not ok: dec = no(why); return dec
             if not upd: dec = {"block": False}; return dec
             if tool == "Bash" and set(upd) <= {"command"}: dec = {"block": False, "input": {"command": upd.get("command", cl["command"])}}; return dec
-            dec = no("护栏改了参数，换不回 Pi 的写法"); return dec
+            dec = no(T('护栏改了参数，换不回 Pi 的写法')); return dec
         finally:
             with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI {cid} {'deny' if dec.get('block') else 'ok'} {name}\n")   # 服务按调用号核对每一步都经过了这里
     except Exception as e:
-        return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
+        return no(T('护栏没跑成（{0}），按拦下处理。', type(e).__name__))
 
 
 class Pi:
@@ -2153,7 +2164,7 @@ class Pi:
 
     def command(self, tk, t, prompt, resume, fork, box):
         """沙箱里跑 pi --mode json。提示走标准输入，不进命令行。同一个 --session-id：有就接着，没有就新开。"""
-        if not box: raise RuntimeError(f"{self.label} 只在沙箱里跑，沙箱没搭成")
+        if not box: raise RuntimeError(T('{0} 只在沙箱里跑，沙箱没搭成', self.label))
         tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
         h = self.home(tk, t)
         return box + ["env", f"HOME={h}"] + self._cmd(os.path.join(h, "agent"), os.path.join(h, "sessions"), t["session_id"], self.model(t), t.get("effort") or "", self.launch_tools(t)), prompt
@@ -2172,7 +2183,7 @@ class Pi:
 
     def stream(self, tk, t): return PiStream(self.model(t), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
 
-    def usage(self, tk): return _usage(self, note="Pi 用的是第三方模型，按 token 付费给提供方，没有额度窗口可查")
+    def usage(self, tk): return _usage(self, note=T('Pi 用的是第三方模型，按 token 付费给提供方，没有额度窗口可查'))
 
 
 class PiStream:
@@ -2192,10 +2203,10 @@ class PiStream:
         elif typ == "message_end" and (o.get("message") or {}).get("role") == "assistant":
             m = o["message"]
             got = f"{m.get('provider')}/{m.get('model')}"
-            if self.model not in (got, m.get("model")): self.trouble = f"要的模型是 {self.model}，实际用了 {got}"
-            self.err = f"Pi 报错：{str(m.get('errorMessage') or m.get('stopReason'))[:200]}" if m.get("stopReason") in ("error", "aborted") else ""   # Pi 自己会重试：到收尾还是错才算
+            if self.model not in (got, m.get("model")): self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, got)
+            self.err = T('Pi 报错：{0}', str(m.get('errorMessage') or m.get('stopReason'))[:200]) if m.get("stopReason") in ("error", "aborted") else ""   # Pi 自己会重试：到收尾还是错才算
             self.requests += 1
-            if self.requests > self.max: self.trouble = f"模型请求超过 {self.max} 次"
+            if self.requests > self.max: self.trouble = T('模型请求超过 {0} 次', self.max)
             u = m.get("usage") or {}
             for k, n in (("input", "input"), ("cached", "cacheRead"), ("output", "output")): self.usage[k] += u.get(n) or 0
             blocks = []
@@ -2214,9 +2225,9 @@ class PiStream:
             out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": cid}]}})
             seen = _hooked_ids(self.hook_log, "PI")
             if not o.get("isError") and seen.get(cid) != "ok":
-                self.trouble = f"护栏钩子没管到这一步（{o.get('toolName')}）" if seen else "护栏钩子一次都没触发"
+                self.trouble = T('护栏钩子没管到这一步（{0}）', o.get('toolName')) if seen else T('护栏钩子一次都没触发')
         elif typ == "agent_settled":
-            if o.get("aborted") or self.err: self.trouble = self.trouble or self.err or "Pi 中途停了"
+            if o.get("aborted") or self.err: self.trouble = self.trouble or self.err or T('Pi 中途停了')
             elif not self.trouble:
                 out.append({"type": "result", "result": self.last, "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
                             "usage": {"iterations": [{"input_tokens": self.usage["input"]}]}, "agent_usage": dict(self.usage, requests=self.requests)})
@@ -2318,14 +2329,14 @@ def cloud_check(want, got):
     """开完云端会话后核对 platform、devin_version、repos 三个选项的当前值和要的一致（每次都显式设，不靠默认）。want：{platform, version, repos}；
     got：{platform, devin_version, repos, versions}。返回问题说明，对上了返回空串。极速（lightning）和免费（free）档不开工：前者花钱，后者官方不让服务开的会话用。"""
     ver, plat = want.get("version") or "", want.get("platform") or ""
-    if not ver or CLOUD_DENY.search(ver): return f"云端的档 {ver or '没写'} 是极速或免费档，不开工（极速要花钱，免费档官方不让服务开的会话用）"
+    if not ver or CLOUD_DENY.search(ver): return T('云端的档 {0} 是极速或免费档，不开工（极速要花钱，免费档官方不让服务开的会话用）', ver or T('没写'))
     cur = got.get("devin_version")
-    if cur and CLOUD_DENY.search(str(cur)): return f"云端实际用的档是 {cur}（极速或免费档），不发提示"
-    if got.get("versions") and ver not in got["versions"]: return f"配置的云端档 {ver} 不在 Devin 的 devin_version 选项里，不开工，请对照 Devin 后台改配置"
-    if cur != ver: return f"要的云端档是 {ver}，实际是 {cur or '认不出'}"
-    if got.get("platform") != plat: return f"要的云端平台是 {plat}，实际是 {got.get('platform') or '认不出'}"
+    if cur and CLOUD_DENY.search(str(cur)): return T('云端实际用的档是 {0}（极速或免费档），不发提示', cur)
+    if got.get("versions") and ver not in got["versions"]: return T('配置的云端档 {0} 不在 Devin 的 devin_version 选项里，不开工，请对照 Devin 后台改配置', ver)
+    if cur != ver: return T('要的云端档是 {0}，实际是 {1}', ver, cur or T('认不出'))
+    if got.get("platform") != plat: return T('要的云端平台是 {0}，实际是 {1}', plat, got.get('platform') or T('认不出'))
     w, g = sorted(x.lower() for x in want.get("repos") or []), sorted(x.lower() for x in cloud_repos(got.get("repos")))
-    if g != w: return f"要的云端仓库是 {'、'.join(w) or '空'}，实际是 {'、'.join(g) or '空'}（只有主人列进名单的仓库能上云）"
+    if g != w: return T('要的云端仓库是 {0}，实际是 {1}（只有主人列进名单的仓库能上云）', T('、').join(w) or T('空'), T('、').join(g) or T('空'))
     return ""
 
 
@@ -2369,12 +2380,12 @@ def devin_check(name, got):
     fam, th, sp = devin_split(name)
     models, cur = got.get("models") or [], got.get("model")
     if models and fam not in {devin_split(v)[0] for v in models}:
-        return f"配置的模型 {name}（系列 {fam}）不在 Devin 的模型选项里（有 {'、'.join(models)[:200]}），不开工，请对照 devin models list 改配置"
-    if devin_split(cur or "")[0] != fam: return f"要的模型是 {name}，实际用了 {cur or '认不出的模型'}"
-    if th and got.get("thought_level") != th: return f"要的思考档是 {th}，实际是 {got.get('thought_level') or '认不出'}（模型 {name}）"
+        return T('配置的模型 {0}（系列 {1}）不在 Devin 的模型选项里（有 {2}），不开工，请对照 devin models list 改配置', name, fam, T('、').join(models)[:200])
+    if devin_split(cur or "")[0] != fam: return T('要的模型是 {0}，实际用了 {1}', name, cur or T('认不出的模型'))
+    if th and got.get("thought_level") != th: return T('要的思考档是 {0}，实际是 {1}（模型 {2}）', th, got.get('thought_level') or T('认不出'), name)
     spd = got.get("speed")
     if spd is None and sp == "standard": return ""
-    if spd != sp: return f"要的速度是 {sp}，实际是 {spd or '认不出'}（ultrafast 要花钱，不开工）"
+    if spd != sp: return T('要的速度是 {0}，实际是 {1}（ultrafast 要花钱，不开工）', sp, spd or T('认不出'))
     return ""
 
 
@@ -2408,10 +2419,10 @@ def devin_hook(stdin, env=None):
     try:
         d = _loads_strict(stdin)
         if not isinstance(d, dict): raise ValueError("hook event is not an object")
-        if d.get("hook_event_name") != "PreToolUse": return no("这条钩子只接 PreToolUse")
+        if d.get("hook_event_name") != "PreToolUse": return no(T('这条钩子只接 PreToolUse'))
         name, args, cid = d.get("tool_name") or "", dict(d.get("tool_input") or {}), str(d.get("tool_use_id") or "?")
         cwd = env.get("DEVIN_PROJECT_DIR") or os.getcwd()
-        dec = no("没跑完")
+        dec = no(T('没跑完'))
         try:
             if env.get("YB_ZERO_TOOLS") == "1": dec = no("this turn must not use any tool"); return dec
             capability = permcaps.capability_of("devin", name)
@@ -2419,17 +2430,17 @@ def devin_hook(stdin, env=None):
             if name == "request_scope":   # Devin 要读写工作区外的目录前先申请范围：按读、写那个路径过护栏
                 name, args = ("write" if args.get("scope") == "write" else "read"), {"file_path": args.get("path") or ""}
             tool = DEVIN_TOOLS.get(name, "")
-            if not tool: dec = no(f"{name} 不在放行的工具里"); return dec
+            if not tool: dec = no(T('{0} 不在放行的工具里', name)); return dec
             if not capability and name == "glob": capability = permcaps.capability_of("devin", "find_file_by_name")
-            if capability and capability in permcaps._deny_capabilities(env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY")): dec = no(f"这个角色不能用 {tool}"); return dec
+            if capability and capability in permcaps._deny_capabilities(env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY")): dec = no(T('这个角色不能用 {0}', tool)); return dec
             own = [os.path.realpath(x) for x in (env.get("XDG_CONFIG_HOME"), os.path.join(env.get("HOME") or "/nonexistent", ".local", "share", "devin")) if x]
             if tool in ("Read", "Write", "Edit"):
-                if not args.get("file_path"): dec = no("认不出要读写的路径，按拦下处理"); return dec
+                if not args.get("file_path"): dec = no(T('认不出要读写的路径，按拦下处理')); return dec
                 fp = _abs(cwd, args["file_path"])
-                if any(_under(fp, o) for o in own): dec = no("Devin 自己的配置和登录目录不能碰"); return dec
+                if any(_under(fp, o) for o in own): dec = no(T('Devin 自己的配置和登录目录不能碰')); return dec
                 args["file_path"] = fp
             if tool == "Bash" and any(x in str(args.get("command")) for x in ("credentials.toml", ".local/share/devin", env.get("XDG_CONFIG_HOME") or "\0")):
-                dec = no("不能碰 Devin 的配置和登录凭据"); return dec
+                dec = no(T('不能碰 Devin 的配置和登录凭据')); return dec
             # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行、或者改写表达不了，就不放行原命令。
             boxed = tool == "Bash" and shell_boundary_required(env)
             ok, why, upd = _guard(tool, args, cwd, d.get("session_id") or "", env, capability, original_name)
@@ -2437,7 +2448,7 @@ def devin_hook(stdin, env=None):
             if boxed and guard_reason() == SERVICE_MARK: boxed = False   # 服务通道命令不改写，照旧在箱外跑
             if boxed and not str(env.get("YB_SHELL_BOX") or "").strip(): dec = no(tr("agents.shell_box_missing")); return dec
             # 搜索带上排除（P1b MR5 裁定 1）会给 grep 加 glob_pattern：它是 Devin grep 自己的参数，换得回去；别的多出来的键换不回
-            if upd and any(k not in args for k in upd) and not (name == "grep" and set(upd) - set(args) <= {"glob_pattern"}): dec = no("护栏改了参数，换不回 Devin 的写法"); return dec
+            if upd and any(k not in args for k in upd) and not (name == "grep" and set(upd) - set(args) <= {"glob_pattern"}): dec = no(T('护栏改了参数，换不回 Devin 的写法')); return dec
             if tool == "Bash" and "YB_XDG_ORIG" in env:   # devin 进程的 XDG_CONFIG_HOME 是服务给的，它跑的命令换回主人原来的（git、gh 照常找配置）
                 import shlex
                 orig = env["YB_XDG_ORIG"]
@@ -2453,7 +2464,7 @@ def devin_hook(stdin, env=None):
         finally:
             with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN {cid} {'deny' if dec[0] else 'ok'} {name}\n")
     except Exception as e:
-        return no(f"护栏没跑成（{type(e).__name__}），按拦下处理。")
+        return no(T('护栏没跑成（{0}），按拦下处理。', type(e).__name__))
 
 
 _ACP_CORE = None
@@ -2528,7 +2539,7 @@ def devin_acp(argv, stdin, stdout):
         try:
             with open(o.stderr, "rb") as f: f.seek(err0); rows = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()][-4:]
         except OSError: rows = []
-        emit(ev="error", msg=str(msg)[:300] + (f"（Devin 日志末尾：{' ｜ '.join(rows)[-400:]}）" if rows else ""))
+        emit(ev="error", msg=str(msg)[:300] + (T('（Devin 日志末尾：{0}）', ' ｜ '.join(rows)[-400:]) if rows else ""))
     def permission(params):
         opts = params.get("options") or []
         if os.environ.get("YB_ZERO_TOOLS") == "1":
@@ -2560,7 +2571,7 @@ def devin_acp(argv, stdin, stdout):
             for kk, vv in cloud_acu(u).items(): use[kk] = max(use.get(kk, 0.0), vv)
     def reattach():
         r = call("session/load", {"sessionId": sidbox[0], "cwd": cwd, "mcpServers": []})
-        if "error" in r: fail(f"重接云端会话失败：{(r.get('error') or {}).get('message')}"); return None
+        if "error" in r: fail(T('重接云端会话失败：{0}', (r.get('error') or {}).get('message'))); return None
         status[0] = ""
         end = time.time() + wait_s
         while time.time() < end:
@@ -2570,18 +2581,18 @@ def devin_acp(argv, stdin, stdout):
             client._dispatch(m, permission, update)
             if status[0] == "blocked": return "blocked"
         client.cancel(sidbox[0])
-        fail(f"重接云端会话 {wait_s / 60:g} 分钟没等到结束的信号（blocked）"); return None
+        fail(T('重接云端会话 {0} 分钟没等到结束的信号（blocked）', f"{wait_s / 60:g}")); return None
     try:
         r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
-        if "error" in r: return fail(f"初始化失败：{r['error'].get('message')}")
-        if ((r.get("result") or {}).get("protocolVersion") or 1) != 1: return fail(f"初始化失败：" + tr("agents.acp_protocol_version", detail=(r.get("result") or {}).get("protocolVersion")))
+        if "error" in r: return fail(T('初始化失败：{0}', r['error'].get('message')))
+        if ((r.get("result") or {}).get("protocolVersion") or 1) != 1: return fail(T('初始化失败：') + tr("agents.acp_protocol_version", detail=(r.get("result") or {}).get("protocolVersion")))
         if o.session:
             r = call("session/load", {"sessionId": o.session, "cwd": cwd, "mcpServers": []})
             sid = o.session
         else:
             r = call("session/new", {"cwd": cwd, "mcpServers": []}); sid = (r.get("result") or {}).get("sessionId") or ""
         sidbox[0] = sid
-        if "error" in r or not sid: return fail(f"开会话失败：{(r.get('error') or {}).get('message') or r}")
+        if "error" in r or not sid: return fail(T('开会话失败：{0}', (r.get('error') or {}).get('message') or r))
         cur, vals = devin_options(r.get("result"))
         if o.cloud:
             want = {"platform": o.platform, "version": o.cversion, "repos": cloud_repos(o.repos)}
@@ -2730,7 +2741,7 @@ class Devin:
             return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), cloud=dc, cwd=cwd), prompt
         f, ferr = self.foreign(t["worktree"])
         self.refused = (tr("agents.git_error.devin_command", getattr(tk, "LANG", "zh"), error=ferr) if ferr else
-                        f"仓库里有不是服务写的 Devin 配置（{os.path.relpath(f, t['worktree'])}），它的钩子不过护栏，不起 Devin" if f else "")
+                        T('仓库里有不是服务写的 Devin 配置（{0}），它的钩子不过护栏，不起 Devin', os.path.relpath(f, t['worktree'])) if f else "")
         if self.refused: return [sys.executable, "-c", ""], ""
         cf = devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for_task(t))
         return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), review=t.get("role") == "评审"), prompt
@@ -2738,7 +2749,7 @@ class Devin:
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         f, ferr = self.foreign(ws)
         if ferr: return None, "", tr("agents.git_error.devin_chat", getattr(tk, "LANG", "zh"), error=ferr)
-        if f: return None, "", f"工作区里有不是服务写的 Devin 配置（{f}），它的钩子不过护栏，不起 Devin"
+        if f: return None, "", T('工作区里有不是服务写的 Devin 配置（{0}），它的钩子不过护栏，不起 Devin', f)
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
         cf = devin_config(tk, hook_log[:-4] + ".devin", model or self.conf["model"], rules_file)
         return self._cmd(cf, model or self.conf["model"], conv, hook_log[:-4] + ".devin-stderr.log"), prompt, ""
@@ -2768,7 +2779,7 @@ class Devin:
             log.exception("devin auth status probe failed")
             return _usage(self, note=tr("agents.usage_crashed", getattr(tk, "LANG", "zh"), cmd="devin auth status", label=self.label))
         plan = next((l.split(":", 1)[1].strip() for l in r.stdout.splitlines() if l.strip().startswith("Plan:")), "")
-        return _usage(self, note=(f"套餐 {plan}；" if plan else "") + "Devin 没有查剩余额度的命令，额度按天、按周算（官方文档）。本机的免费模型不扣额度；云端会话（成员配了 cloud）按动作和机器时间扣套餐额度，Windows 多约 9%，带显卡的收尾后 30 分钟才休眠，照样计时")
+        return _usage(self, note=(T('套餐 {0}；', plan) if plan else "") + T('Devin 没有查剩余额度的命令，额度按天、按周算（官方文档）。本机的免费模型不扣额度；云端会话（成员配了 cloud）按动作和机器时间扣套餐额度，Windows 多约 9%，带显卡的收尾后 30 分钟才休眠，照样计时'))
 
 
 class DevinStream:
@@ -2796,18 +2807,18 @@ class DevinStream:
         elif ev == "text": self.buf += o.get("text") or ""
         elif ev == "tool":
             out += self._flush(); self.tools += 1
-            if self.tools > self.max: self.trouble = f"工具调用超过 {self.max} 次"
+            if self.tools > self.max: self.trouble = T('工具调用超过 {0} 次', self.max)
             out.append({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
                 {"type": "tool_use", "id": o.get("id"), "name": DEVIN_TOOLS.get(o.get("name"), o.get("name")), "input": o.get("input") or {}}]}})
         elif ev == "tool_done":
             out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": o.get("id")}]}})
             seen = {} if self.cloud else _hooked_ids(self.hook_log, "DEVIN")   # 云端的工具在云端机器上跑，不过本机的钩子，没有钩子账可核
             if not self.cloud and o.get("status") == "completed" and seen.get(str(o.get("id"))) != "ok":
-                self.trouble = "护栏钩子没管到这一步" if seen else "护栏钩子一次都没触发"
-        elif ev == "error": self.trouble = f"Devin 报错：{o.get('msg')}"
+                self.trouble = T('护栏钩子没管到这一步') if seen else T('护栏钩子一次都没触发')
+        elif ev == "error": self.trouble = T('Devin 报错：{0}', o.get('msg'))
         elif ev == "gpu":
             link = o.get("url") or ""
-            self.notes.append({"owner": True, "text": "云端 Devin 申请了显卡（T4），要你在 Devin 的网页或 App 里点同意，同意后机器重启，服务会自己接上" + (f"：{link}" if link else "，会话链接没拿到，去 Devin 网页的会话列表里找") + "。不点同意这个任务就一直等着。"})
+            self.notes.append({"owner": True, "text": T('云端 Devin 申请了显卡（T4），要你在 Devin 的网页或 App 里点同意，同意后机器重启，服务会自己接上') + (f"：{link}" if link else T('，会话链接没拿到，去 Devin 网页的会话列表里找')) + T('。不点同意这个任务就一直等着。')})
         elif ev == "result":
             out += self._flush()
             cu = o.get("cloud_use") or {}
@@ -2815,10 +2826,10 @@ class DevinStream:
                 self.cloud_use = cu
                 if (cu.get("overage") or 0) > 0 and not self.overage_told:
                     self.overage_told = True
-                    self.notes.append({"owner": True, "text": f"云端 Devin 用到了按需额度：已累计 {cu['overage']:.2f} 美元（套餐额度之外要付费），先看看要不要停。"})
+                    self.notes.append({"owner": True, "text": T('云端 Devin 用到了按需额度：已累计 {0} 美元（套餐额度之外要付费），先看看要不要停。', f"{cu['overage']:.2f}")})
             u = o.get("usage") or {}
             au = self.spent = {"input": u.get("inputTokens") or 0, "cached": u.get("cachedReadTokens") or 0, "output": u.get("outputTokens") or 0, "requests": self.tools}
-            if o.get("stop") not in ("end_turn", "max_tokens", "max_turn_requests") + (("blocked",) if self.cloud else ()): self.trouble = self.trouble or f"Devin 没正常结束（{o.get('stop')}）"
+            if o.get("stop") not in ("end_turn", "max_tokens", "max_turn_requests") + (("blocked",) if self.cloud else ()): self.trouble = self.trouble or T('Devin 没正常结束（{0}）', o.get('stop'))
             elif not self.trouble:
                 out.append({"type": "result", "result": self.last, "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
                             "usage": {"iterations": [{"input_tokens": au["input"]}]}, "agent_usage": au})
@@ -3193,17 +3204,17 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
     if getattr(cls, "discover", False) and not conf.get("model"):
         cm, ce = chosen.get("model"), str(chosen.get("effort") or "")
         if chosen_bad_shape:
-            default_bad = "主人定的模型记录形状不对"
+            default_bad = T('主人定的模型记录形状不对')
         elif cm is not None:
             if not valid_model_id(cm) or cm not in ids:
-                default_bad = f"主人定的模型 {cm if isinstance(cm, str) else ''} 不在当前清单里"
+                default_bad = T('主人定的模型 {0} 不在当前清单里', cm if isinstance(cm, str) else '')
             elif ce and efforts_avail and ce not in efforts_avail:
-                default_bad = "主人定的思考档不在当前清单里"
+                default_bad = T('主人定的思考档不在当前清单里')
             else:
                 conf["model"] = cm
                 if ce: conf["effort"] = ce
         if not default_bad and isinstance(chosen.get("effort"), str) and not chosen.get("model"):
-            default_bad = "主人定的模型记录形状不对"
+            default_bad = T('主人定的模型记录形状不对')
     ag = cls(conf)   # state 里主人定下的模型复核后才并进来：重新建适配器，ready() 看得到最终配置
     missing = []
     try: missing = list(ag.required_missing()) if callable(getattr(ag, "required_missing", None)) else []
@@ -3220,7 +3231,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
         if not installed:
             status, why = "not_installed", tr("agents.not_installed", bin=binname)
     elif config_error:
-        status, why = "config_error", f"config.json 的 tasks.agents.{name} 写错了：只接受对象或 false（现在写成了 {type(raw).__name__}）"
+        status, why = "config_error", T('config.json 的 tasks.agents.{0} 写错了：只接受对象或 false（现在写成了 {1}）', name, type(raw).__name__)
     elif disabled:
         status, why = "disabled", tr("agents.disabled", name=name)
     elif not getattr(cls, "discover", False) and not configured:
@@ -3228,7 +3239,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
     elif not installed:
         status, why = "not_installed", tr("agents.not_installed", bin=binname)
     elif missing:
-        status, why = "missing_config", tr("agents.missing_config", missing="、".join(missing))
+        status, why = "missing_config", tr("agents.missing_config", missing=T('、').join(missing))
     elif getattr(cls, "discover", False) and not full_config:
         if entry.get("login") is False:
             status, why = "not_logged_in", tr("agents.not_logged_in")
@@ -3236,7 +3247,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
             tail = (entry.get("error") or "").strip()
             status, why = "unusable", tr("agents.unusable", tail=("：" + tail) if tail else "")
         elif default_bad:
-            status, why = "no_model", default_bad + "；请重新 /agents default"
+            status, why = "no_model", default_bad + T('；请重新 /agents default')
         elif not model:
             status, why = "no_model", tr("agents.no_model")
     if status == "ok" and not model and not getattr(cls, "builtin", False):
@@ -3398,11 +3409,11 @@ def resolve_choice(src, prefer, fallback=(), repo=None, models=None, efforts=Non
         fell = name != recommended
         note = ""
         if fell:
-            reasons = "；".join(_tried_reason(x) for x in tried[:-1])
+            reasons = T('；').join(_tried_reason(x) for x in tried[:-1])
             note = tr("agents.choice_note", recommended=recommended, agent=name, why=reasons)
         return {"ok": True, "agent": name, "model": rr.get("model") or "", "effort": rr.get("effort") or "",
                 "recommended": recommended, "fell_back": fell, "tried": tried, "note": note}
-    reasons = "；".join(_tried_reason(x) for x in tried)
+    reasons = T('；').join(_tried_reason(x) for x in tried)
     return {"ok": False, "error": tr("agents.choice_none", reasons=reasons), "tried": tried}
 
 
@@ -3455,7 +3466,7 @@ def agents_config_problems(src):
         out.append(tr("agents.bad_agents_order_type"))
     elif isinstance(t.get("agents_order"), (list, tuple)):
         bad = [str(x) for x in t.get("agents_order") if not isinstance(x, str) or not _canon_name(x)]
-        if bad: out.append(tr("agents.bad_agents_order_names", names="、".join(bad)))
+        if bad: out.append(tr("agents.bad_agents_order_names", names=T('、').join(bad)))
     return out
 
 
@@ -3523,7 +3534,7 @@ def default_for(src, purpose="task_run", repo=None, skip=()):
         why = preferred_bad if degraded else ""
         return {"ok": True, "purpose": purpose, "agent": name, "model": info.get("model") or "", "effort": info.get("effort") or "",
                 "source": source, "degraded": bool(degraded), "why": why, "skipped": skipped}
-    reasons = "；".join(_tried_reason(x) for x in skipped)   # 回执里的 skipped 还是原来的 why；这句给人看的 error 接上怎么办
+    reasons = T('；').join(_tried_reason(x) for x in skipped)   # 回执里的 skipped 还是原来的 why；这句给人看的 error 接上怎么办
     return {"ok": False, "purpose": purpose, "error": tr("agents.default_none", purpose=purpose, reasons=reasons), "skipped": skipped}
 
 
@@ -3578,10 +3589,10 @@ def check_member_model(src, name, model, owner_direct=False, bootstrap=True):
     row = rows.get(want) if valid_model_id(want) else None
     if owner_direct and row:
         if subscription_billing(info.get("cls")) or price_free(row): return True, "", False
-        return False, f"付费模型请你本人发 /agents default {name} {want}，或 /model <成员名> {want}。", False
-    why = f"模型由主人定：{info['label']} 当前用 {info.get('model')}。"
-    if owner_direct: why = f"{want} 不在 {info['label']} 的当前合法模型里；" + why
-    return False, why + "要换模型，主人发 /agents default；要给成员单独指定，也只能主人本人定清单里的模型。", False
+        return False, T('付费模型请你本人发 /agents default {0} {1}，或 /model <成员名> {2}。', name, want, want), False
+    why = T('模型由主人定：{0} 当前用 {1}。', info['label'], info.get('model'))
+    if owner_direct: why = T('{0} 不在 {1} 的当前合法模型里；', want, info['label']) + why
+    return False, why + T('要换模型，主人发 /agents default；要给成员单独指定，也只能主人本人定清单里的模型。'), False
 
 
 def config_warnings(src):
@@ -3590,7 +3601,7 @@ def config_warnings(src):
     for n in AGENTS:
         raw = _confmap(src).get(n)
         if raw is not None and raw is not False and not isinstance(raw, dict):
-            out.append(f"config.json 的 tasks.agents.{n} 写错了：只接受对象或 false（现在写成了 {type(raw).__name__}），{getattr(AGENTS[n], 'label', n)} 不可用。")
+            out.append(T('config.json 的 tasks.agents.{0} 写错了：只接受对象或 false（现在写成了 {1}），{2} 不可用。', n, type(raw).__name__, getattr(AGENTS[n], 'label', n)))
     out.extend(agents_config_problems(src))
     return out
 
@@ -3607,7 +3618,7 @@ def probe_background(src):
 
 def choose_hint(info, limit=5):
     ids = [m["id"] for m in info.get("models") or []]
-    return tr("agents.choose", command=f"/agents default {info['name']} <模型>", choices="、".join(ids[:limit]) or "（清单是空的）")
+    return tr("agents.choose", command=T('/agents default {0} <模型>', info['name']), choices=T('、').join(ids[:limit]) or T('（清单是空的）'))
 
 
 def refusal(info, then=""):
@@ -3615,7 +3626,7 @@ def refusal(info, then=""):
     最后是主人该怎么办（how_to：没装、没登录才有）。说这家不能用的回执都从这里出，“怎么办”只有 how_to 一个来源。"""
     name, status = info.get("name") or "", info.get("status") or ""
     if status == "no_model" and (info.get("cls") and getattr(info["cls"], "discover", False)):
-        return f"{info['label']} {info['why']}：{choose_hint(info)}" + then
+        return f"{info['label']} {info['why']}" + T('：') + choose_hint(info) + then
     head, how = f"{info.get('label') or name} {info.get('why') or ''}".strip(), how_to(name, status)
     if not how: return head + then
     return head + then.rstrip("\u3002.") + tr("rules.end") + how   # then 自带句号时（“。没保存。”）不叠成两个
@@ -3629,8 +3640,8 @@ def model_rows_text(rows, limit=0, cls=None):
     priced = not subscription_billing(cls)
     for m in show:
         line = "· " + m["id"] + ((" — " + m.get("name", "")) if m.get("name") and m.get("name") != m["id"] else "")
-        if priced and m.get("paid"): line += f"（{tr('agents.paid')}）"
-        elif priced and not m.get("free"): line += f"（{tr('agents.price_unknown')}）"
+        if priced and m.get("paid"): line += T('（') + tr('agents.paid') + T('）')
+        elif priced and not m.get("free"): line += T('（') + tr('agents.price_unknown') + T('）')
         out.append(line)
     return out, total, len(show)
 
@@ -3639,7 +3650,7 @@ def models_text(src, name="", refresh=False):
     """/agents models [名字]：总览每家一段；写名字时给完整清单。"""
     if name:
         name = ALIAS.get(name.lower(), name.lower())
-        if name not in AGENTS: return tr("agents.unknown", name=name) + "。" + tr("agents.models_usage")
+        if name not in AGENTS: return tr("agents.unknown", name=name) + T('。') + tr("agents.models_usage")
     names = [name] if name else list(AGENTS)
     out = []
     for n in names:
@@ -3650,9 +3661,9 @@ def models_text(src, name="", refresh=False):
             if th and not th.is_alive(): info = profile(src, n, probe=False)
         cls = info["cls"]
         if getattr(cls, "builtin", False):
-            out += [f"{info['label']}（{n}）：{tr('agents.available')}，{tr('agents.builtin')}"]
+            out += [info['label'] + T('（') + n + T('）') + T('：') + tr('agents.available') + T('，') + tr('agents.builtin')]
             continue
-        head = f"{info['label']}（{n}）："
+        head = info['label'] + T('（') + n + T('）') + T('：')
         rows = info.get("models") or []
         if info.get("disabled") or info.get("status") in ("not_installed", "not_configured", "missing_config", "not_logged_in", "unusable", "config_error"):
             out.append(head + with_how(info["why"], n, info.get("status")))
@@ -3660,13 +3671,13 @@ def models_text(src, name="", refresh=False):
         sel = info.get("model") or tr("agents.no_model")
         state = tr("agents.available") if info.get("usable") else info.get("why") or tr("agents.no_model")
         if info.get("status") == "no_model": out.append(head + sel)   # 还没选模型时不重复写“还没选模型；模型 还没选模型”
-        else: out.append(head + f"{state}；模型 {sel}")
-        if info.get("program"): out.append("  程序：" + info["program"])
+        else: out.append(head + T('{0}；模型 {1}', state, sel))
+        if info.get("program"): out.append(T('  程序：') + info["program"])
         if info.get("transport"): out.append("  " + tr("agents.transport", transport=info["transport"]))
-        if info.get("requerying"): out.append("  正在后台重查清单，先给已有缓存。")
-        elif info.get("catalog_stale"): out.append("  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。")
-        if info.get("catalog", {}).get("truncated"): out.append("  清单输出超过读取上限，末尾不完整的一条已丢弃（truncated）。")
-        if info.get("catalog", {}).get("dropped"): out.append(f"  外部程序输出的 {info['catalog']['dropped']} 行模型标识不合规，已丢弃。")
+        if info.get("requerying"): out.append(T('  正在后台重查清单，先给已有缓存。'))
+        elif info.get("catalog_stale"): out.append(T('  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。'))
+        if info.get("catalog", {}).get("truncated"): out.append(T('  清单输出超过读取上限，末尾不完整的一条已丢弃（truncated）。'))
+        if info.get("catalog", {}).get("dropped"): out.append(T('  外部程序输出的 {0} 行模型标识不合规，已丢弃。', info['catalog']['dropped']))
         if subscription_billing(cls): out.append("  " + tr("agents.subscription_usage" if getattr(cls, "usage_report", False) else "agents.subscription"))
         if rows:
             limit = 0 if name else 12
@@ -3674,7 +3685,7 @@ def models_text(src, name="", refresh=False):
             out.append("  " + tr("agents.models_total", total=total))
             out += ["  " + x for x in lines]
             if total > shown: out.append("  " + tr("agents.more", shown=shown, name=n))
-        if info.get("efforts"): out.append("  " + tr("agents.efforts", efforts="、".join(info["efforts"])))
+        if info.get("efforts"): out.append("  " + tr("agents.efforts", efforts=T('、').join(info["efforts"])))
         if not info.get("model") and getattr(cls, "discover", False): out.append("  " + tr("agents.set_command", name=n))
     return "\n".join(out)
 
@@ -3700,12 +3711,12 @@ def set_default(src, name, model, effort=""):
     chosen = model
     if chosen not in ids and effort and f"{model}-{effort}" in ids: chosen = f"{model}-{effort}"
     if chosen not in ids:
-        return tr("agents.bad_model", model=model, label=info["label"], choices="、".join(ids[:5]) or "（清单是空的）")
+        return tr("agents.bad_model", model=model, label=info["label"], choices=T('、').join(ids[:5]) or T('（清单是空的）'))
     efforts = list(info.get("efforts") or ())
-    if effort and efforts and effort not in efforts: return tr("agents.bad_effort", efforts="、".join(efforts))
+    if effort and efforts and effort not in efforts: return tr("agents.bad_effort", efforts=T('、').join(efforts))
     with _CAT_LOCK:
         d = _cat_load(); d["defaults"][name] = {"model": chosen, "effort": effort, "ts": time.time()}; _cat_save(d)
-    return tr("agents.default_saved", label=info["label"], model=chosen, effort=(f"（思考 {effort}）" if effort else ""))
+    return tr("agents.default_saved", label=info["label"], model=chosen, effort=(T('（思考 {0}）', effort) if effort else ""))
 
 
 def _read_json(path):
@@ -3721,8 +3732,8 @@ def paused(tk, name):
         p = os.path.join(getattr(tk, "ROOT", os.path.dirname(os.path.abspath(__file__))), "state", "agents-versions.json")
         a = (_file_json(p, lambda: _read_json(p)).get("agents") or {}).get(name) or {}
     except (OSError, ValueError): return ""
-    if a.get("paused"): return "暂停派活：" + a["paused"]
-    return "正在更新，先不派活" if a.get("updating") and time.time() - a["updating"] < 2 * 3600 else ""
+    if a.get("paused"): return T('暂停派活：') + a["paused"]
+    return T('正在更新，先不派活') if a.get("updating") and time.time() - a["updating"] < 2 * 3600 else ""
 
 
 def get(tk, t):
@@ -3751,8 +3762,8 @@ def task_pin(t, ag):
 
 
 # ---------- 自动选：没点名智能体的活，哪些交给便宜的智能体 ----------
-FRONT = r"前端|界面|页面|样式|布局|交互稿|视觉|frontEnd/|\.(vue|tsx|jsx|css|scss|less|html|svelte)\b"
-RISKY = r"权限|鉴权|登录|支付|付款|账单|订阅|密钥|凭据|加密|数据迁移|并发|生产环境|billing|payment|\bauth"
+FRONT = r'前端|界面|页面|样式|布局|交互稿|视觉|frontEnd/|\.(vue|tsx|jsx|css|scss|less|html|svelte)\b|\b(?:frontend|front-end|ui|ux|styling|layout|web\s?design)\b'   # 内部比对词：活的内容中英文都认，不包 T（英文实例翻成英文正则就废了）
+RISKY = r'权限|鉴权|登录|支付|付款|账单|订阅|密钥|凭据|加密|数据迁移|并发|生产环境|billing|payment|\bauth|\b(?:permission|login|credential|secret|encrypt|migration|production)\b'   # 内部比对词：同上
 
 def stats(tk, name="zcode"):
     """自动选的成绩：开了几个、结束几个、一次过几个。取消的、没跑成的（拥堵、沙箱、护栏没触发，跟质量无关）不算。"""
@@ -3778,10 +3789,10 @@ def unfit(tk, z, d, owner, ex):
     if not info.get("usable"): return refusal(info)
     if why := tk.rules_fit(z.name, d): return why   # 它装不下这件活的规则文件（成员档案、常驻提示词、共享节都在 d 这份字段里）：派活、换智能体、挪任务时就说清，不等开工才发现；字节只在 rules_size 算
     if d.get("member") or getattr(z, "builtin", False):   # 成员（上级定了用它）和内置 Claude 只看边界——不上云端、本机可用；定时、范围照接，验证、验收、收口这些只限制别家
-        return "不上云端" if ex == "cloud" else ""
-    return ("不上云端" if ex == "cloud" else "定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）" if d.get("schedule") or (d.get("scope") and not d.get("box_scope"))
-            else "要有验证命令" if not d.get("verify") else "不配独立验收" if d.get("accept") else "收口的活不接" if d.get("closing")
-            else "本机没装好" if callable(getattr(z, "ready", None)) and not z.ready() else "")
+        return T('不上云端') if ex == "cloud" else ""
+    return (T('不上云端') if ex == "cloud" else T('定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）') if d.get("schedule") or (d.get("scope") and not d.get("box_scope"))
+            else T('要有验证命令') if not d.get("verify") else T('不配独立验收') if d.get("accept") else T('收口的活不接') if d.get("closing")
+            else T('本机没装好') if callable(getattr(z, "ready", None)) and not z.ready() else "")
 
 
 def shell_boundary_ok(cls, conf, lang="zh"):
@@ -3847,7 +3858,7 @@ def switch_unfit(tk, name, t):
     if tk.member_perm_scope(t) and t.get("scope"):
         sc = frozen_scope(tk, t)
         if not sc.get("unresolved"):   # 旧范围读不出、形状不对：不按某一家接不住算，交给后面的重新冻结失败关闭（refreeze_scope）
-            if gap := scope_gap(cls, sc): return "CAPABILITY_MISSING", tr("model.scope_capability_missing", lang, label=label, caps="、".join(gap))
+            if gap := scope_gap(cls, sc): return "CAPABILITY_MISSING", tr("model.scope_capability_missing", lang, label=label, caps=T('、').join(gap))
             if "shell.exec" in tk.members.scope_caps(sc) and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sc.get("read")):
                 if why := shell_boundary_ok(cls, conf, lang): return no("SHELL_BOUNDARY_UNSUPPORTED", why)
     if t.get("chat") and "resume" in missing_caps(cls, ("resume",), conf):
@@ -3859,10 +3870,10 @@ def movable(tk, t, name="zcode", coded=False):
     """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条；能力边界和 /model、失败交接同问 switch_unfit。
     coded=True 返回 (原因码, 原因)：换智能体被拒的机器可读码和 /model、失败交接同一张枚举；不是换家判定的（本来就不是 Claude 在做）原因码是空串，落账时按 CAPABILITY_MISSING 记。"""
     out = lambda code, why: (code, why) if coded else why
-    info = profile(tk, name, probe=False) if name in AGENTS else {"usable": False, "why": f"没配 {name}"}
-    if name != "zcode" or not info.get("configured"): return out(tk.agent_refusal_code(tk, name) if name in AGENTS else "AGENT_NOT_INSTALLED", f"没配 {name}")
-    if get(tk, t).name != "claude": return out("", "本来就不是 Claude 在做")
-    if t.get("schedule"): return out("CAPABILITY_MISSING", "定时任务不换")
+    info = profile(tk, name, probe=False) if name in AGENTS else {"usable": False, "why": T('没配 {0}', name)}
+    if name != "zcode" or not info.get("configured"): return out(tk.agent_refusal_code(tk, name) if name in AGENTS else "AGENT_NOT_INSTALLED", T('没配 {0}', name))
+    if get(tk, t).name != "claude": return out("", T('本来就不是 Claude 在做'))
+    if t.get("schedule"): return out("CAPABILITY_MISSING", T('定时任务不换'))
     code, why = switch_unfit(tk, name, t)
     return out(code, why)
 
@@ -3898,14 +3909,14 @@ def explicit_agent_error(tk, want, repo=None):
     raw = str(want or "").strip()
     name = ALIAS.get(raw.lower())
     if not name:
-        avail = "、".join(task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
+        avail = T('、').join(task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
         return "", tk.tr("agents.explicit_unknown", name=raw or "empty", avail=avail)
     cls, info = AGENTS.get(name), profile(tk, name, probe=False)
     bad = ""
     if not cls or not info.get("usable"): bad = refusal(info)
     elif paused(tk, name): bad = paused(tk, name)
     if bad:
-        avail = "、".join(task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
+        avail = T('、').join(task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
         return "", tk.tr("agents.explicit_unavailable", label=info.get("label") or name, why=bad, avail=avail)
     return name, ""
 
@@ -3927,7 +3938,7 @@ def pick(tk, d, pm, owner, ex):
         info = profile(tk, want, probe=False)
         base_model = info.get("model") or z.conf.get("model") or ""
         if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
-            return {}, f"模型由主人定：{info.get('label') or want} 当前用 {base_model}。要换模型，主人发 /agents default。"
+            return {}, T('模型由主人定：{0} 当前用 {1}。要换模型，主人发 /agents default。', info.get('label') or want, base_model)
         rmodel = resolve_launch_model(tk, want, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
         if not rmodel["ok"]: return {}, rmodel["why"]
         return {"agent": want, "agent_first": want, "model": rmodel["model"],
@@ -3936,23 +3947,23 @@ def pick(tk, d, pm, owner, ex):
     name = want if want in AGENTS and want != "claude" else "zcode"   # 没点名只试 ZCode；点名 agy 就只看 agy，没配就留给 Claude，不会变成 ZCode
     z = AGENTS[name](profile(tk, name, probe=False).get("conf") or {})
     if want == "claude" or (want and not profile(tk, want, probe=False).get("configured") and not profile(tk, want, probe=False).get("discovered")) or not z.conf: return no_choice("")
-    hard = unfit(tk, z, d, owner, ex) or ("主人指定了模型" if d.get("forced") else "")
+    hard = unfit(tk, z, d, owner, ex) or (T('主人指定了模型') if d.get("forced") else "")
     if hard: return no_choice(hard)
     if not want and (d.get("role") or "") not in tk.AUTO_ROLES: return no_choice(tr("agents.auto_dev_roles_only"))   # 自动选只拿开发的活（系统自己挑活时的保守规矩，不是按智能体划的权限）；点名的只看边界
-    if not pm.get("auto_model") or pm.get("model") == "opus": return no_choice("要用更强的模型")
-    if d.get("lead") and not want: return no_choice("负责人的活留给 Claude")   # 一个负责人做完整个版本，自动选只拿小活比
-    if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return no_choice("没跑成的满 5 个，先查原因")
+    if not pm.get("auto_model") or pm.get("model") == "opus": return no_choice(T('要用更强的模型'))
+    if d.get("lead") and not want: return no_choice(T('负责人的活留给 Claude'))   # 一个负责人做完整个版本，自动选只拿小活比
+    if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return no_choice(T('没跑成的满 5 个，先查原因'))
     n, end, ok = stats(tk, name); trial, floor = int(z.conf.get("trial", 10)), float(z.conf.get("min_pass", 0.7))
-    if end >= trial and ok / end < floor: return no_choice(f"先不自动派给它：{end} 个里一次过 {ok} 个，不到 {floor:.0%}")
-    if n >= trial and end < trial: return no_choice("先接着的几个还没出结果，等一等")
+    if end >= trial and ok / end < floor: return no_choice(T('先不自动派给它：{0} 个里一次过 {1} 个，不到 {2}', end, ok, f"{floor:.0%}"))
+    if n >= trial and end < trial: return no_choice(T('先接着的几个还没出结果，等一等'))
     if not want:
         where = " ".join([d.get("title", ""), d.get("verify", ""), d.get("brief", ""), *(d.get("files") or [])])
-        if re.search(FRONT, where, re.I): return no_choice("前端活")
-        if re.search(RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return no_choice("风险高")   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
+        if re.search(FRONT, where, re.I): return no_choice(T('前端活'))
+        if re.search(RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return no_choice(T('风险高'))   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
     info = profile(tk, name, probe=False)
     base_model = info.get("model") or z.conf.get("model") or ""
     if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
-        return {}, f"模型由主人定：{info.get('label') or name} 当前用 {base_model}。要换模型，主人发 /agents default。"
+        return {}, T('模型由主人定：{0} 当前用 {1}。要换模型，主人发 /agents default。', info.get('label') or name, base_model)
     rmodel = resolve_launch_model(tk, name, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
     if not rmodel["ok"]: return {}, rmodel["why"]
     return {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or z.conf.get("effort", "high"),
@@ -3965,8 +3976,7 @@ def summary(tk, t, box, env):
     """换人前让前一个智能体写交接摘要（它自己的会话，缓存还热）。写不出返回空，由服务按 git 记录补。"""
     ag = get(tk, t)
     try:
-        cmd, stdin = ag.command(tk, t, "[交接] 这个任务要换另一个智能体接手。不要再改任何东西，只写一份压缩摘要：做到哪一步、改了哪些文件、定了什么做法和为什么、"
-                            "试过但没成的、还没做的、坑在哪。不超过 1500 字。", True, "", box)
+        cmd, stdin = ag.command(tk, t, T('[交接] 这个任务要换另一个智能体接手。不要再改任何东西，只写一份压缩摘要：做到哪一步、改了哪些文件、定了什么做法和为什么、试过但没成的、还没做的、坑在哪。不超过 1500 字。'), True, "", box)
         r = subprocess.run(cmd, cwd=t["worktree"], env=env, capture_output=True, text=True, timeout=300, input=stdin or "")
         st, got = ag.stream(tk, t), ""
         for l in r.stdout.splitlines():
@@ -3977,7 +3987,7 @@ def summary(tk, t, box, env):
         except Exception: pass
         return "" if st.trouble else got.strip()[:4000]
     except Exception as e:
-        tk.decide("没写成交接摘要", task=tk.ref(t), why=type(e).__name__); return ""
+        tk.decide(T('没写成交接摘要'), task=tk.ref(t), why=type(e).__name__); return ""
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["agy-hook"]:

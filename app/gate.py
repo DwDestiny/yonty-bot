@@ -5,6 +5,14 @@ Input:  命令、环境、日志路径；task.json 的 ctl（上级的处置）�
 Output: run() 的结果（ok / fail / infra / rerun）、失败的测试名、现在跑到哪一段；heavy 锁
 Pos:    tasks.run_verify 用；upgrade.py 和终端也取同一把锁（flock <实例>/state/heavy.lock 命令）。超时不自己判死，只有上级处置或长时间没人管才停
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import fcntl, json, os, re, signal, subprocess, time
 
 ASK_MIN, HARD_MIN = 15, 120      # 第一次叫上级后多久没处置就再叫一次；从叫人起多久没人管才兜底停
@@ -117,7 +125,7 @@ def run(cmd, box, cwd, env, log, mark, soft_s, ask, ctl, alive=lambda: True, har
         try:
             p = subprocess.Popen(box + ["bash", "-c", pre + cmd], cwd=cwd, env=dict(env, YB_GATE=mark), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                  start_new_session=True, pass_fds=(tfd,))
-        except OSError as e: return {"kind": "infra", "why": f"命令没起来：{e}", "code": None, "secs": 0}
+        except OSError as e: return {"kind": "infra", "why": T('命令没起来：{0}', e), "code": None, "secs": 0}
         finally: os.close(tfd)
         due, asked, level, end = start + soft_s, 0, 0, lambda k, w: {"kind": k, "why": w, "code": p.poll(), "secs": round(time.time() - start, 1)}
         while True:
@@ -125,16 +133,16 @@ def run(cmd, box, cwd, env, log, mark, soft_s, ask, ctl, alive=lambda: True, har
             except subprocess.TimeoutExpired: rc = None
             if rc is not None: return end("ok" if rc == 0 else "fail", "")
             now = time.time()
-            if not alive(): reap(p, mark); return end("gone", "任务已经不在跑了")
-            if os.path.getsize(log) > LOG_MAX: reap(p, mark); return end("infra", "输出超过 200 MB，停了")
+            if not alive(): reap(p, mark); return end("gone", T('任务已经不在跑了'))
+            if os.path.getsize(log) > LOG_MAX: reap(p, mark); return end("infra", T('输出超过 200 MB，停了'))
             c = ctl()
             if c:
                 if c["act"] == "继续等": due, asked, level = now + c.get("min", 30) * 60, 0, 0; continue
                 reap(p, mark)
-                return end("rerun" if c["act"] == "重跑" else "infra", f"{c.get('who', '上级')}{'让重跑' if c['act'] == '重跑' else '让按失败收'}：{c.get('why') or '没写原因'}")
+                return end("rerun" if c["act"] == "重跑" else "infra", f"{c.get('who', '上级')}{T('让重跑') if c['act'] == '重跑' else T('让按失败收')}：{c.get('why') or T('没写原因')}")
             if now < due: continue
-            if not supervised: reap(p, mark); return end("infra", f"超过 {soft_s // 60} 分钟没跑完")
+            if not supervised: reap(p, mark); return end("infra", T('超过 {0} 分钟没跑完', soft_s // 60))
             seg = (segments(trace) or [("", 0)])[-1]
             if not level: asked, level = now, 1; ask(1, now - start, seg)
             elif level == 1 and now - asked >= ask_s: level = 2; ask(2, now - start, seg)
-            elif now - asked >= hard_s: reap(p, mark); return end("infra", f"跑了 {int((now - start) // 60)} 分钟没跑完，叫了人 {int((now - asked) // 60)} 分钟没人处置，停了")
+            elif now - asked >= hard_s: reap(p, mark); return end("infra", T('跑了 {0} 分钟没跑完，叫了人 {1} 分钟没人处置，停了', int((now - start) // 60), int((now - asked) // 60)))

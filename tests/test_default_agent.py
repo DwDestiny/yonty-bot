@@ -283,7 +283,7 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('临时成员缺省 Claude', 'app/members.py', '"agent": "claude", "model": "", "effort": "", "repo": _rp(repo)'),
     ('定时迁移成员缺省 Claude', 'app/members.py', '"agent": "claude", "model": sc.get("model") or ""'),
     ('项目主负责人迁移缺省 Claude', 'app/members.py', '"agent": "claude", "model": "", "effort": "", "repo": repo'),
-    ('定时迁移授权范围缺省 Claude', 'app/members.py', '"agent": "claude", "by": "4.0 升级：原定时任务的范围"'),
+    ('定时迁移授权范围缺省 Claude', 'app/members.py', '"agent": "claude", "by": T(\'4.0 升级：原定时任务的范围\')'),
     ('评审不写 agent 是 Claude', 'app/review.py', '不写 --agent 是 Claude'),
     ('额度保护只认 Claude', 'app/tasks_run.py', 'ag.name == "claude" and tk.quota_paused'),
     ('换回 Claude 文案', 'app/bridge_commands.py', '智能体换回 Claude'),

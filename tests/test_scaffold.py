@@ -635,5 +635,77 @@ class HookFailClosedTest(unittest.TestCase):
             self.assertTrue(r.stderr.strip(), h)
 
 
+class EnScaffoldTest(unittest.TestCase):
+    """英文实例的生成物按实例语言（english-h3）：rules.md 的消息头、看门狗 systemd 单元的 Description、
+    内置工作流 en/SKILL.md 的 name；模式包篇已删，实例里不再有 docs-agent/模式包.md。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.home = Path(cls.tmp.name) / 'home'
+        cls.inst = cls.home / 'bots' / 'endemo'
+        cls.inst.mkdir(parents=True)
+        (cls.home / 'work').mkdir()
+        cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
+        cfg.update(name='demo assistant', owner_name='Boss', owner_open_id=OWNER, bot_open_id=BOT, workdir='~/work', language='en')
+        (cls.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        cls.env = dict(os.environ, HOME=str(cls.home))
+        cls.out = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(cls.inst), '--no-npm'],
+                                 capture_output=True, text=True, env=cls.env)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_scaffold_succeeds(self):
+        self.assertEqual(self.out.returncode, 0, (self.out.stdout + self.out.stderr)[-600:])
+
+    def test_rules_heads_are_english(self):
+        rules = (self.inst / 'rules.md').read_text(encoding='utf-8')
+        if 'lark-cli' in rules or 'Feishu' in rules:
+            self.assertIn('`[Feishu message]`', rules)
+            self.assertNotIn('`[飞书消息]`', rules)
+
+    def test_watchdog_description_is_english(self):
+        svc = next(self.inst.glob('*-yb-watchdog.service'), None)
+        if svc is None: self.skipTest('这台机器不写 systemd 单元（Mac）')
+        text = svc.read_text(encoding='utf-8')
+        desc = next(x for x in text.splitlines() if x.startswith('Description='))
+        self.assertFalse(any('一' <= c <= '鿿' for c in desc), desc)
+        timer = next(self.inst.glob('*-yb-watchdog.timer'))
+        desc = next(x for x in timer.read_text(encoding='utf-8').splitlines() if x.startswith('Description='))
+        self.assertFalse(any('一' <= c <= '鿿' for c in desc), desc)
+
+    def test_workflow_en_skill_name_is_english(self):
+        p = self.inst / 'workflows' / '版本负责人' / 'en' / 'SKILL.md'
+        self.assertTrue(p.exists(), '内置工作流英文版要跟着实例走')
+        self.assertTrue(p.read_text(encoding='utf-8').startswith('---\nname: release lead\n'), p.read_text(encoding='utf-8')[:80])
+        zh = self.inst / 'workflows' / '版本负责人' / 'SKILL.md'
+        self.assertTrue(zh.read_text(encoding='utf-8').startswith('---\nname: 版本负责人\n'), '中文版不动')
+
+    def test_pack_doc_is_gone(self):
+        self.assertFalse((self.inst / 'docs-agent' / '模式包.md').exists(), '模式包篇已删，不进实例')
+
+    def test_zh_scaffold_unchanged(self):
+        """中文实例对照：看门狗 Description 和消息头还是中文。"""
+        with tempfile.TemporaryDirectory() as d:
+            home, inst = Path(d) / 'home', Path(d) / 'home' / 'bots' / 'zhdemo'
+            inst.mkdir(parents=True); (home / 'work').mkdir()
+            cfg = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
+            cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir='~/work')
+            (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+            r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst), '--no-npm'],
+                               capture_output=True, text=True, env=dict(os.environ, HOME=str(home)))
+            self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-600:])
+            rules = (inst / 'rules.md').read_text(encoding='utf-8')
+            if '飞书' in rules:
+                self.assertIn('`[飞书消息]`', rules)
+            svc = next(inst.glob('*-yb-watchdog.service'), None)
+            if svc is not None:
+                desc = next(x for x in svc.read_text(encoding='utf-8').splitlines() if x.startswith('Description='))
+                self.assertIn('看门狗', desc)
+
+
+
 if __name__ == '__main__':
     unittest.main()

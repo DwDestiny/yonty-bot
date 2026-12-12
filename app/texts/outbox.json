@@ -1,0 +1,34 @@
+{
+ "outbox.parse.line_too_long": {
+  "zh": "一行太长",
+  "en": "line too long"
+ },
+ "outbox.parse.not_json": {
+  "zh": "不是 JSON",
+  "en": "not JSON"
+ },
+ "outbox.parse.not_object": {
+  "zh": "不是对象",
+  "en": "not an object"
+ },
+ "outbox.parse.field_string": {
+  "zh": "{field} 要是文字",
+  "en": "{field} must be a string"
+ },
+ "outbox.parse.rid_bad": {
+  "zh": "rid 不对",
+  "en": "invalid rid"
+ },
+ "outbox.parse.reply_bool": {
+  "zh": "reply 要是真假",
+  "en": "reply must be a boolean"
+ },
+ "outbox.parse.params_strmap": {
+  "zh": "params 要是文字对文字",
+  "en": "params must map strings to strings"
+ },
+ "outbox.parse.n_int": {
+  "zh": "n 要是整数",
+  "en": "n must be an integer"
+ }
+}

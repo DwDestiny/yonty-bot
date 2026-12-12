@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 # Input: argv = <agy|devin> <总时限秒> <Python 解释器> <agents.py>；标准输入是智能体给的钩子事件
 # Output: 标准输出是内部协议一行 `YB-HOOK-RESULT-V1 <payload长度> <payload>`，退出码 10 是放行、11 是拦下；外壳只认这个信号。入口出错、超时、输出不对都按拦下
 # Pos: agy/devin 钩子的监管进程。只用 Python 标准库，不从 PATH 找程序；子进程自成进程组，超时会杀整组；入口 stdout 走管道，孙子不能覆盖已经写出的字节
@@ -11,10 +19,10 @@ START = time.monotonic()
 MAX_IO = 1024 * 1024
 MARK = "YB-HOOK-RESULT-V1"
 ALLOW_RC, DENY_RC = 10, 11
-AGY_DENY = {"decision": "deny", "reason": "护栏没跑成，按拦下处理。"}
-AGY_BAD = {"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"}
-DEVIN_BLOCK = {"decision": "deny", "reason": "护栏没跑成，按拦下处理。"}
-DEVIN_BAD = {"decision": "deny", "reason": "护栏输出不是规范 JSON，按拦下处理。"}
+AGY_DENY = {"decision": "deny", "reason": T('护栏没跑成，按拦下处理。')}
+AGY_BAD = {"decision": "deny", "reason": T('护栏输出不是规范 JSON，按拦下处理。')}
+DEVIN_BLOCK = {"decision": "deny", "reason": T('护栏没跑成，按拦下处理。')}
+DEVIN_BAD = {"decision": "deny", "reason": T('护栏输出不是规范 JSON，按拦下处理。')}
 
 
 def finite(obj):

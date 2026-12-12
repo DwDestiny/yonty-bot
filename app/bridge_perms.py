@@ -5,6 +5,14 @@ Input:  perms.py 的请求；主人的文字命令；飞书卡片按钮回调（
 Output: 执行器表 br.perm_execs()；perm_send、perm_tick（task_loop 每拍调）；perm_command；卡片和菜单的旧公开名字一行转发到渠道层；event_loop 收一类事件，card_loop 收按钮、menu_loop 收菜单点击，各有就绪标记
 Pos:    拆出去的 bridge 模块，经 br. 现取 bridge 的全局名字；按 __all__ 绑回 bridge
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, os, re, secrets, subprocess, time
 
 __all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
@@ -33,40 +41,40 @@ def _ex_member(tk, x, yes, why):
 
 def _ex_task(tk, x, yes, why):
     t = br.tasks.load(int(x["exec"]["ref"]))
-    if not t: return "任务不在了。"
+    if not t: return T('任务不在了。')
     n = br.tasks.ref(t)
-    if t["status"] not in ("pending", "expired"): return f"{n} 现在是“{br.tasks.LABEL.get(t['status'])}”，不用再定。"
+    if t["status"] not in ("pending", "expired"): return T('{0} 现在是“{1}”，不用再定。', n, br.tasks.LABEL.get(t['status']))
     if not yes:
         st = "expired" if why == "超时自动拒绝" else "rejected"
         if t["status"] != st and t["status"] == "pending": br.tasks.update(t["id"], status=st)
         who = br.owner_as(br.owner_dm_task(t))   # 任务的原会话是主人私聊：对主人说“你”；群、同事那儿说主人的名字
-        br.task_say(t, f"{n}（{t['title']}）" + (f"等了 {br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG)}，没人批，先挂起，{who}之后还能补批。" if st == "expired" else f"{who}没批。"), f"ap{t['id']}{st}")
-        return f"{n} 不做了。" if st == "rejected" else f"{n} 挂起了。"
+        br.task_say(t, n + T('（') + t['title'] + T('）') + (T('等了 {0}，没人批，先挂起，{1}之后还能补批。', br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG), who) if st == "expired" else T('{0}没批。', who)), f"ap{t['id']}{st}")
+        return T('{0} 不做了。', n) if st == "rejected" else T('{0} 挂起了。', n)
     br.tasks.update(t["id"], status="approved", approved_at=time.time())
-    br.task_say(t, f"{br.owner_as(br.owner_dm_task(t))}批了 {n}（{t['title']}），开工后在这儿报进度。", f"ap{t['id']}")
-    return f"{n} 排上了。"
+    br.task_say(t, T('{0}批了 {1}（{2}），开工后在这儿报进度。', br.owner_as(br.owner_dm_task(t)), n, t['title']), f"ap{t['id']}")
+    return T('{0} 排上了。', n)
 
 
 def _ex_sched(tk, x, yes, why):
     ref = x["exec"]["ref"]
     if yes and ((sc := br.sch.by_ref(ref)) or {}).get("status") == "stopped":
         return tk.tr("schedule.stopped.no_need", ref=ref)
-    if not yes and why == "超时自动拒绝": return f"{ref} 留在“等批”，不跑。"   # 挂起：还能补批
+    if not yes and why == "超时自动拒绝": return T('{0} 留在“等批”，不跑。', ref)   # 挂起：还能补批
     return br.sch.command(tk, "approve" if yes else "stop", ref, True, _perm_exec=True)[1]
 
 
 def _ex_reg(tk, x, yes, why):
     name = x["exec"]["ref"]
-    if not yes: return f"动作 {name} 没登记。"
+    if not yes: return T('动作 {0} 没登记。', name)
     br.acts.write_spec(tk, name, x["exec"]["spec"])
-    tk.decide("登记动作", action=name, perm=x["id"])
-    return f"动作 {name} 登记好了。"
+    tk.decide(T('登记动作'), action=name, perm=x["id"])
+    return T('动作 {0} 登记好了。', name)
 
 
 def _ex_hook(tk, x, yes, why):
     if not yes:
         br.hook_staged(x["exec"]["ref"], drop=True)
-        return "没接这个外部来源。"
+        return T('没接这个外部来源。')
     return br.hook_apply(x["exec"]["ref"], x["exec"]["spec"], x["id"])
 
 
@@ -162,16 +170,17 @@ def perm_card_done(x, line):
 # ---------- 挂起和叫醒 ----------
 def perm_hold(x):
     """超时自动拒绝以后挂起请求方：等着的任务挂起（不开工、不回复）；在跑的任务和会话留一句话。"""
-    tk, to, why = br.tasks._me(), x.get("to") or {}, f"等{br.OWNER_NAME}定权限请求 {x['id']}（{x['kind']}：{x['title'][:60]}），超时已自动拒绝"
+    tk, to = br.tasks._me(), x.get("to") or {}
+    why = T('等{0}定权限请求 {1}（{2}：{3}），超时已自动拒绝', br.OWNER_NAME, x['id'], P().kind_label(tk, x['kind']), x['title'][:60])
     told = x["exec"]["type"] in ("grant", "act")   # 这两类的执行器自己已经告诉申请方了
     if to.get("task"):
         t = br.tasks.load(int(to["task"]))
         if not t: return
         if t["status"] in ("waiting", "approved"): br.tasks.set_hold(t["id"], why, "服务")
-        elif t["status"] == "running" and not told: br.tasks.inbox_add(t["id"], "服务", False, why + "。这件事先挂起，别换路去做，做别的部分。", kind="留言")
+        elif t["status"] == "running" and not told: br.tasks.inbox_add(t["id"], "服务", False, why + T('。这件事先挂起，别换路去做，做别的部分。'), kind="留言")
     elif to.get("sender") and not told:
         try: br.tasks.dl.submit(tk, dict(to["sender"], owner=False, hop=0), "主控", "授权",
-                                why + "。这件事先挂起，别换路去做。", None, False, {"via": "perm"}, trusted=True)
+                                why + T('。这件事先挂起，别换路去做。'), None, False, {"via": "perm"}, trusted=True)
         except ValueError as e: br.log.warning("perm hold %s: %s", x["id"], e)
 
 
@@ -190,11 +199,11 @@ def perm_tick():
     for x in P().tick(tk, br.perm_execs()):
         try:
             br.perm_hold(x)
-            line = f"超时没人定，自动拒绝并挂起（{x.get('result') or ''}）。还能补批。"
+            line = T('超时没人定，自动拒绝并挂起（{0}）。还能补批。', x.get('result') or '')
             if x.get("how") == "card": br.perm_card_done(x, line)
             else:
                 preferred = x.get("notified_channel") or x.get("channel") or br.channels.owner_default()
-                br.owner_post(preferred, f"{x['id']} {line}回 {br.tasks.present.approval_cmd('allow', x['id'])} 补批。", "perm-x-" + x["id"], app=x.get("notified_app") or "")
+                br.owner_post(preferred, T('{0} {1}回 {2} 补批。', x['id'], line, br.tasks.present.approval_cmd('allow', x['id'])), "perm-x-" + x["id"], app=x.get("notified_app") or "")
         except Exception: br.log.exception("perm %s expire follow-up failed", x["id"])
 
 
@@ -205,7 +214,7 @@ def perm_decide(pid, choice, by="主人"):
     msg, x = P().decide(br.tasks._me(), pid, choice, by, br.perm_execs())
     if x:
         if x0 and x0["status"] == "expired" and choice != "deny": br.perm_wake(x)
-        br.perm_card_done(x, f"{P().choice_label(br.tasks._me(), choice)}（{by} {br.tasks.tzfmt('%m-%d %H:%M')}）")
+        br.perm_card_done(x, P().choice_label(br.tasks._me(), choice) + T('（') + f"{by} {br.tasks.tzfmt('%m-%d %H:%M')}" + T('）'))
     return msg
 
 
@@ -214,8 +223,8 @@ def perm_task_ask(t, name, snap):
     """同事派的活：发权限请求。成员有“总是允许这个同事”的直接开工。返回 (状态, pN 或说明)。"""
     tk = br.tasks._me()
     rq = t.get("requester") or {}
-    st, res = P().ask(tk, "同事请求", f"{name} 想派个长任务 {br.tasks.ref(t)}", snap.split("\n")[:20], {"type": "task", "ref": t["id"]},
-                      subject=t.get("member") or "", key=f"同事:{rq.get('channel')}:{rq.get('id')}", to={"task": t["id"]}, by=name, channel=rq.get("channel"))
+    st, res = P().ask(tk, "同事请求", T('{0} 想派个长任务 {1}', name, br.tasks.ref(t)), snap.split("\n")[:20], {"type": "task", "ref": t["id"]},
+                      subject=t.get("member") or "", key='同事:{0}:{1}'.format(rq.get('channel'), rq.get('id')), to={"task": t["id"]}, by=name, channel=rq.get("channel"))
     if st == "auto":
         br.tasks.update(t["id"], status="approved", approved_at=time.time()); return "auto", ""
     br.tasks.update(t["id"], _touch=False, perm=res)
@@ -226,8 +235,8 @@ def perm_task_ask(t, name, snap):
 
 def perm_sched_ask(sc, creator, msg):
     tk = br.tasks._me()
-    st, res = P().ask(tk, "同事请求", f"{creator.get('name')} 建了一个定时任务 {sc['ref']}", [msg] + br.sch.scope_text(sc, tk).split("\n")[:15],
-                      {"type": "sched", "ref": sc["ref"]}, subject=sc.get("member") or "", key=f"同事:{br.tasks.origin_place(creator.get('origin')).get('channel')}:{creator.get('name')}",
+    st, res = P().ask(tk, "同事请求", T('{0} 建了一个定时任务 {1}', creator.get('name'), sc['ref']), [msg] + br.sch.scope_text(sc, tk).split("\n")[:15],
+                      {"type": "sched", "ref": sc["ref"]}, subject=sc.get("member") or "", key='同事:{0}:{1}'.format(br.tasks.origin_place(creator.get('origin')).get('channel'), creator.get('name')),
                       by=creator.get("name") or "")
     if st == "auto":
         br.sch.command(tk, "approve", sc["ref"], True, _perm_exec=True)
@@ -252,16 +261,16 @@ def perm_command(ev, text, owner):
         for typ, pat in LEGACY:
             if not pid and re.fullmatch(pat, ref):
                 x = P().find(tk, typ, ref)
-                if not x: return None if verb in ("approve", "reject") else f"没有 {ref} 对应的权限请求。"   # 老的待批单：交给原来的命令
+                if not x: return None if verb in ("approve", "reject") else T('没有 {0} 对应的权限请求。', ref)   # 老的待批单：交给原来的命令
                 pid = x["id"]
         if not pid:
             if verb in ("approve", "reject"): return None   # /approve 短名#N：任务审批另有处理
-            return f"写法：/{verb} pN（权限请求的编号）。"
-        if not owner: return "权限请求只有主人能定。"
+            return T('写法：/{0} pN（权限请求的编号）。', verb)
+        if not owner: return T('权限请求只有主人能定。')
         return br.perm_decide(pid, choice, br.OWNER_NAME)
     m = re.match(r"^/perms(?:\s+(.*))?$", text)
     if m:
-        if not owner: return "只有主人能看、能撤。"
+        if not owner: return T('只有主人能看、能撤。')
         tk = br.tasks._me()
         arg = (m.group(1) or "").split()
         # /perms 后面只有 revoke 一个小命令；revoke 要写全“主体 序号”。少写、多写、序号不是数、写错小命令：服务当场回用法（并列出能收回的编号），不交给主控会话

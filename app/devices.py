@@ -309,11 +309,11 @@ def who(env):
             if es.get("restricted") and es.get("devices") is not None:   # devices 是 None：设备这项不带范围（只为搭沙箱的空范围），落到下面照主人链判，同 origin/main
                 return f"task:{tid}", label, False, set(es.get("devices") or []), None, bool(es.get("member"))
         if not (t.get("requester") or {}).get("owner"):
-            return None, "", False, None, "设备只给主人发消息触发的会话和主人派的任务用；同事派的活不能用设备。", False
+            return None, "", False, None, wfpath.tr_cfg("devices.owner_only_task", config()), False
         return f"task:{tid}", label, False, None, None, False
     if env.get("FCB_OWNER") == "1" and env.get("FCB_PRIVATE") == "1":
-        return f"chat:{env.get('FCB_CHAT_ID', '')}", "主人私聊里的聊天会话", True, None, None, False
-    return None, "", False, None, "设备只给主人私聊里的聊天会话和主人派的任务用。这件事请对方找主人。", False
+        return f"chat:{env.get('FCB_CHAT_ID', '')}", wfpath.tr_cfg("devices.owner_chat_label", config()), True, None, None, False
+    return None, "", False, None, wfpath.tr_cfg("devices.owner_only_chat", config()), False
 
 
 def stale(l, now):
@@ -337,11 +337,10 @@ def check(cmd, env=None, now=None, scanned=lambda: None):
     if bad:
         return 2, wfpath.regex_problem_line(bad[0], wfpath.cfg_lang(cfg))
     if devs and len(cmd or "") > CMD_MAX:
-        return 2, f"命令太长（{len(cmd)} 个字符，上限 {CMD_MAX}），设备钩子查不过来，按拦处理。写文件用 Write，命令拆短了再跑。"
+        return 2, wfpath.tr_cfg("devices.cmd_too_long", cfg, n=len(cmd), max=CMD_MAX)
     hits = calls(cmd or "", devs)
     if devs and REDLINE.search(cmd or "") and any(INDIRECT.match(s) for s in expand(cmd or "")):
-        return 2, ("红线：命令里有 claude，又用变量或命令替换间接调用别的命令，分不清是不是在设备上跑，按红线拦下。"
-                   "要用设备就直接写设备命令，被拦了不要绕路。")
+        return 2, wfpath.tr_cfg("devices.redline_indirect", cfg)
     if not hits: scanned(); return 0, ""
     loose = bool(re.search(r"(?<!\|)\|(?!\|)|<<|[<>]\(", cmd))   # 管道、heredoc 喂进去的文字也可能在设备上跑
     for d, s, direct in hits:
@@ -350,11 +349,9 @@ def check(cmd, env=None, now=None, scanned=lambda: None):
         whole = [cmd, flatten(cmd)] + variants(cmd) if loose or not direct or len(texts) > 1 else []   # 不是直接写在命令开头的（套着别的、函数、case、替换里），查整条
         bare = [re.sub(r"[\"'\\]", "", x) for x in [s, flatten(s), *texts, *whole]]   # 引号、反斜杠拆开的（'cl''aude'、cl\aude）拼回去再查
         if any(REDLINE.search(x) for x in bare):
-            return 2, (f"红线：任何设备上都不运行 claude、不打开或登录 claude.ai（{d['name']}）。"
-                       "Claude 的登录态只在运行机上，主人来源也一样，被拦了不要绕路。")
+            return 2, wfpath.tr_cfg("devices.redline_claude", cfg, name=d["name"])
         if dyn:
-            return 2, (f"红线：设备命令里有算不出结果的变量或命令替换（{d['name']}），分不清最终在设备上跑的是什么。"
-                       "把值直接写出来，或在同一条命令里用 X=值 赋好再用，被拦了不要绕路。")
+            return 2, wfpath.tr_cfg("devices.redline_dynamic", cfg, name=d["name"])
     scanned()
     holder, label, chat, allow, err, recheck = who(env)
     if err: return 2, err
@@ -377,9 +374,9 @@ def box_lease(tid, name, allow, recheck=False):
     if not recheck and any(a.get("op") == "lease" and a.get("device") == name and a.get("ok") and a.get("turn") == t.get("turn")
                            for a in outbox._rows(os.path.join(d, "outbox.ack.jsonl"))): return 0, ""
     try: a = outbox.request(d, {"op": "lease", "device": name}, min(40, float((config().get("tasks") or {}).get("outbox_wait_s", 40))))
-    except OSError as e: return 2, f"{name} 的租约请求写不进发件箱：{e}"
-    if a is None: return 2, f"{name} 的租约请求还没等到服务的回执，先不放行；先做别的，过一会儿再试。"
-    return (0, "") if a.get("ok") else (2, a.get("msg") or "没拿到租约")
+    except OSError as e: return 2, wfpath.tr_cfg("devices.lease_write_failed", config(), name=name, err=e)
+    if a is None: return 2, wfpath.tr_cfg("devices.lease_no_ack", config(), name=name)
+    return (0, "") if a.get("ok") else (2, a.get("msg") or wfpath.tr_cfg("devices.lease_denied", config()))
 
 
 def take(t, name, allow, now=None):
@@ -387,13 +384,13 @@ def take(t, name, allow, now=None):
     cfg, cfg_error = config_read()
     if cfg_error: return 2, wfpath.config_read_line(cfg_error)
     d = next((d for d in cfg.get("devices") or [] if d.get("name") == name), None)
-    if not d: return 2, f"没有设备 {name}"
+    if not d: return 2, wfpath.tr_cfg("devices.no_such", cfg, name=name)
     return acquire(d, f"task:{t['id']}", f"{t.get('project') or 'task'}#{t.get('num') or t['id']}", False, allow, now or time.time(), cfg)
 
 
 def acquire(d, holder, label, chat, allow, now, cfg):
     name = d["name"]
-    if allow is not None and name not in allow: return 2, f"{name} 不在这个定时任务的权限范围里。"
+    if allow is not None and name not in allow: return 2, wfpath.tr_cfg("devices.out_of_scope", cfg, name=name)
     l = lease(name)
     if l and l.get("holder") != holder:
         if stale(l, now):
@@ -401,16 +398,15 @@ def acquire(d, holder, label, chat, allow, now, cfg):
         else:
             q = l.get("queue") or []
             if holder not in q: q.append(holder); l["queue"] = q; _write(name, l)
-            return 2, (f"{name} 被 {l.get('label')} 占着，你排第 {q.index(holder) + 1}。"
-                       + ("这台设备现在不能用，换个时间或派成任务。" if chat else "先做别的；空出来会往你的收件箱留言。要等就结束这一轮说明在等设备。"))
+            return 2, (wfpath.tr_cfg("devices.busy_queue", cfg, name=name, label=l.get("label"), n=q.index(holder) + 1)
+                       + (wfpath.tr_cfg("devices.busy_chat", cfg) if chat else wfpath.tr_cfg("devices.busy_task", cfg)))
     if not l:
         l = {"name": name, "holder": holder, "label": label, "since": now, "count": 0, "chat": chat,
              "idle_max_min": d.get("idle_max_min") or 120}
     l["count"] = l.get("count", 0) + 1; l["last"] = now
     _write(name, l)
     if chat and (l["count"] > CHAT_MAX_CALLS or now - l["since"] > CHAT_MAX_S):
-        return 2, (f"聊天里一轮最多用设备 {CHAT_MAX_CALLS} 次、{CHAT_MAX_S // 60} 分钟。剩下的派成任务（tasks.py dispatch），"
-                   "任务能独占设备、等人时不占资源。")
+        return 2, wfpath.tr_cfg("devices.chat_cap", cfg, calls=CHAT_MAX_CALLS, mins=CHAT_MAX_S // 60)
     return 0, ""
 
 
@@ -420,7 +416,7 @@ def mcp_check(server, tool_input):
     if cfg_error: return 2, wfpath.config_read_line(cfg_error)
     for d in cfg.get("devices") or []:
         if d.get("mcp") and d["mcp"] == server and REDLINE.search(json.dumps(tool_input, ensure_ascii=False)):
-            return 2, (f"红线：任何设备上都不运行 claude、不打开或登录 claude.ai（{d['name']} 的 MCP）。被拦了不要绕路。")
+            return 2, wfpath.tr_cfg("devices.redline_mcp", cfg, name=d["name"])
     return 0, ""
 
 
@@ -437,7 +433,7 @@ def tick(notify=None, now=None):
         if stale(l, now):
             release(l["name"], cfg); out.append(l["name"])
             for h in l.get("queue") or []:
-                if h.startswith("task:") and notify: notify(int(h[5:]), f"设备 {l['name']} 空了，要用就接着用。")
+                if h.startswith("task:") and notify: notify(int(h[5:]), wfpath.tr_cfg("devices.free_notice", cfg, name=l["name"]))
     return out
 
 

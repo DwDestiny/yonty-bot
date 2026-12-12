@@ -4,6 +4,14 @@ Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、�
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import hashlib, json, os, re, select, shutil, socket, subprocess, sys, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
@@ -21,9 +29,9 @@ def upgrade_launch(ev, source="chat"):
     """写令牌并起同一个 systemd-run 升级单元。返回 (是否收下, 给人看的回执)；聊天和本机命令行共用这一段。"""
     up = br.load(br.UPGRADE_FILE, {})
     if up.get("status") and up["status"] not in br.UP_FINAL and time.time() - up.get("updated", up.get("requested", 0)) < 7 * 3600:
-        return False, f"已经在升级了：{up.get('stage') or tasks.present.status_word('upgrade', up['status'], tasks.LANG)}。"
+        return False, T('已经在升级了：{0}。', up.get('stage') or tasks.present.status_word('upgrade', up['status'], tasks.LANG))
     if not br.META.get("source") or not shutil.which("systemd-run"):
-        return False, "这台机器上没法自动升级（缺 yonty-bot.json 或 systemd），请回终端手动升级。"
+        return False, T('这台机器上没法自动升级（缺 yonty-bot.json 或 systemd），请回终端手动升级。')
     token, requested = uuid.uuid4().hex, time.time()
     o = {k: ev.get(k) for k in ("channel", "chat_id", "chat_type", "message_id", "sender_id")}
     br.save(br.UPGRADE_FILE, {"status": "queued", "token": token, "origin": o, "source": source, "from": br.META.get("version"), "requested": requested})
@@ -40,8 +48,8 @@ def upgrade_launch(ev, source="chat"):
         return False, br.tasks.tr("upgrade.launch_failed", detail=clean_upgrade_detail((r.stdout + r.stderr).strip()[-300:]) or br.tasks.tr("upgrade.error_unknown"), version=br.META.get("version"))
     br.log.info("upgrade requested by owner, unit started")
     busy = [t for t in tasks.all_tasks() if t["status"] == "running"]
-    text = (f"开始升级（现在 {br.META.get('version')}）：拉代码、跑测试，几分钟。重启前和重启后都会告诉你。"
-            + (f"\n在跑的 {len(busy)} 个任务不受影响。" if busy and os.path.islink(os.path.join(br.ROOT, "current")) else f"\n有 {len(busy)} 个任务在跑，等它们跑完才重启。" if busy else ""))
+    text = (T('开始升级（现在 {0}）：拉代码、跑测试，几分钟。重启前和重启后都会告诉你。', br.META.get('version'))
+            + (T('\n在跑的 {0} 个任务不受影响。', len(busy)) if busy and os.path.islink(os.path.join(br.ROOT, "current")) else T('\n有 {0} 个任务在跑，等它们跑完才重启。', len(busy)) if busy else ""))
     return True, br.upgrade_report_text({"source": source}, text)
 
 
@@ -243,7 +251,7 @@ def workflow_watch(force=False):
     fp = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest() if lines else ""
     st = br.load(br.WORKFLOW_ALERT_FILE, {})
     if lines and st.get("sent") != fp:
-        if br.owner_say("工作流读不了，主负责人会按没有工作流正文干活。按下面改：\n" + "\n".join("· " + x for x in lines)):
+        if br.owner_say(T('工作流读不了，主负责人会按没有工作流正文干活。按下面改：\n') + "\n".join("· " + x for x in lines)):
             br.save(br.WORKFLOW_ALERT_FILE, {"sent": fp, "at": now})
     elif not lines and st.get("sent"):
         br.save(br.WORKFLOW_ALERT_FILE, {"sent": "", "at": now})
@@ -252,7 +260,7 @@ def workflow_watch(force=False):
 def auto_upgrade():
     ch = br.owner_channel(br.channels.owner_default())
     r = br.upgrade_request({"channel": ch, "chat_id": br.channels.get(ch).owner_session_chat() if ch else "", "chat_type": "p2p", "message_id": "", "sender_id": br.OWNER_OPEN_ID})
-    br.owner_say("自动更新 " + br.META.get("service", "") + "。" + r)
+    br.owner_say(T('自动更新 ') + br.META.get("service", "") + T('。') + r)
     return r
 
 
@@ -376,7 +384,7 @@ def _migrate(steps):
     for step, what in steps:
         try:
             did = step(tasks._me())
-            if did: br.log.info("%s: %s", what, "；".join(did))
+            if did: br.log.info("%s: %s", what, T('；').join(did))
         except Exception: br.log.exception("%s failed", what)
 
 
@@ -462,18 +470,18 @@ def upgrade_tick():
     if st not in br.UP_FINAL and up.get("unit") and time.time() - up.get("updated", up.get("requested", 0)) > 120 and not br.unit_alive(up["unit"]):
         # 升级单元没了（机器重启、被停）：换到一半的，磁盘上是新版就当换好，否则按失败记，不一直挡着开任务
         now_ = br.load(os.path.join(br.ROOT, "yonty-bot.json"), {})
-        up.update(status="done" if up.get("to") and br.META.get("version") == up["to"] == now_.get("version") else "failed", detail="升级中途断了（升级单元没了）。", updated=time.time())
+        up.update(status="done" if up.get("to") and br.META.get("version") == up["to"] == now_.get("version") else "failed", detail=T('升级中途断了（升级单元没了）。'), updated=time.time())
         br.save(br.UPGRADE_FILE, up); st = up["status"]
     if st not in br.UP_FINAL: upgrade_progress_report(up, o)
     if st == "announce" and not up.get("announced"):
         with br.lock: busy = br.inflight
         if busy and time.time() - up.get("updated", 0) < 600: return   # 有对话在跑：等它说完再重启，最多等 10 分钟
-        br.say_origin(o, br.upgrade_report_text(up, f"测试过了，{up.get('from')} → {up.get('to')}，马上重启，起来后告诉你。"
-                      + ("\n还有对话没跑完，重启后接着说。" if busy else "")), "upa")
+        br.say_origin(o, br.upgrade_report_text(up, T('测试过了，{0} → {1}，马上重启，起来后告诉你。', up.get('from'), up.get('to'))
+                      + (T('\n还有对话没跑完，重启后接着说。') if busy else "")), "upa")
         up["announced"] = True; br.save(br.UPGRADE_FILE, up); return
     if st not in br.UP_FINAL: return
     if st == "done":
-        text = f"升级好了：{up.get('from')} → {up.get('to')}（{up.get('commit')}）。"
+        text = T('升级好了：{0} → {1}（{2}）。', up.get('from'), up.get('to'), up.get('commit'))
         left = up.get("rules_left") or []
         # 没合进的守则基线不前移，下次升级还会列出同一批：回执只报这一次新出现的，以前报过的不再重复；全量留在生成记录里，/status 里数一行。
         # 第一次带这条的升级跑的是旧 upgrade.py，记录里没有 rules_left_new：新服务起来后看生成记录（scaffold 写的）；那里也没有就都当新的
@@ -493,7 +501,7 @@ def upgrade_tick():
         cross, cross_why = perms_cross_harness()   # P1b MR5：批准不再按智能体失效，升级回执明说这是一次有意的放宽，并列出相关成员，主人能逐个收回
         if cross: text += "\n" + tasks.tr("upgrade.perms_cross_harness", members=("、" if tasks.LANG == "zh" else ", ").join(cross))
         elif cross_why: text += "\n" + tasks.tr("upgrade.perms_cross_harness_unknown", why=clean_upgrade_detail(cross_why))
-    elif st == "uptodate": text = f"已经是最新版（{up.get('to') or br.META.get('version')}），没动。"
+    elif st == "uptodate": text = T('已经是最新版（{0}），没动。', up.get('to') or br.META.get('version'))
     elif st == "rolled_back":
         recovered = up.get("recovered")
         if recovered is None:
@@ -534,8 +542,8 @@ def quota_check(now):
         key = f"{k}:{round(reset / 600)}:{int(u * 5 + 1e-9)}" if k == "five_hour_pace" else f"{k}:{reset}" + ("" if k == "five_hour" else f":{int(u * 10)}")
         if key in sent: continue
         run = [t for t in tasks.live_tasks() if t["status"] == "running"]
-        lines = [f"额度提醒：{why}，{tasks.left_text(max(0, reset - now))}后刷新。"]
-        if run: lines += [f"活先照常干，剩 {round((1 - float(tasks.T.get('quota_pause', 0.95))) * 100)}% 时自动暂停。在跑的：" if tasks.T.get("quota_pause", 0.95) else "活照常干。在跑的："] + [f"· {tasks.ref(t)} {br.short(t['title'])}（已用 {t.get('cost') or 0}）" for t in run] + [f"要省着用：{br.BT}/stop{br.BT} 停工，或 {br.BT}/task cancel 短名#N{br.BT} 取消一个"]
+        lines = [T('额度提醒：{0}，{1}后刷新。', why, tasks.left_text(max(0, reset - now)))]
+        if run: lines += [T('活先照常干，剩 {0}% 时自动暂停。在跑的：', round((1 - float(tasks.T.get('quota_pause', 0.95))) * 100)) if tasks.T.get("quota_pause", 0.95) else T('活照常干。在跑的：')] + [T('· {0} {1}（已用 {2}）', tasks.ref(t), br.short(t['title']), t.get('cost') or 0) for t in run] + [T('要省着用：{0}/stop{1} 停工，或 {2}/task cancel 短名#N{3} 取消一个', br.BT, br.BT, br.BT, br.BT)]
         if k != "seven_day" and (top := br.quota_top(reset - tasks.WINDOW_S["five_hour"])): lines.insert(1, top)
         br.owner_dm(br.channels.owner_default(), "\n".join(lines))
         sent[key] = now
@@ -545,7 +553,7 @@ def quota_check(now):
 def quota_top(since):
     """这段时间里花得最多的几个任务，没有就是空串。一轮跑完才入账。"""
     top = sorted(((v, t) for i, v in tasks.spent_since(since).items() if v >= 0.5 for t in [tasks.load(i)] if t), key=lambda x: -x[0])[:5]
-    return "这个窗口里花得最多的（一轮跑完才入账，美元当量）：" + "、".join(f"{tasks.ref(t)} {v:.1f}" for v, t in top) if top else ""
+    return T('这个窗口里花得最多的（一轮跑完才入账，美元当量）：') + T('、').join(f"{tasks.ref(t)} {v:.1f}" for v, t in top) if top else ""
 
 
 def plan_watch(now):
@@ -567,9 +575,9 @@ def plan_watch(now):
         step, key = max([s for s in br.PLAN_STEPS if cost >= s * line], default=0), f"{proj}/{name}"
         if step <= (sent.get(key) or 0): continue
         if not first:
-            top = "、".join(f"{tasks.ref(t)} {t.get('cost') or 0:.1f}" for t in sorted(ts, key=lambda t: -(t.get("cost") or 0))[:3])
-            br.owner_dm(br.channels.owner_default(), f"花费提醒：{proj} 的方案“{name}”已花 {cost:.1f}（美元当量，只算任务），超过{'估的' if said == line else '预警线'} {line:g}" + (f" 的 {step:g} 倍" if step > 1 else "")
-                     + f"。花得最多：{top}。还有 {len(live)} 个没完：{'、'.join(tasks.ref(t) for t in live[:8])}。\n只提醒，不会停；要停发 {br.BT}/stop {proj}{br.BT}。")
+            top = T('、').join(f"{tasks.ref(t)} {t.get('cost') or 0:.1f}" for t in sorted(ts, key=lambda t: -(t.get("cost") or 0))[:3])
+            br.owner_dm(br.channels.owner_default(), T('花费提醒：{0} 的方案“{1}”已花 {2}（美元当量，只算任务），超过{3} {4}', proj, name, f"{cost:.1f}", T('估的') if said == line else T('预警线'), f"{line:g}") + (T(' 的 {0} 倍', f"{step:g}") if step > 1 else "")
+                     + T('。花得最多：{0}。还有 {1} 个没完：{2}。\n只提醒，不会停；要停发 {3}/stop {4}{5}。', top, len(live), T('、').join(tasks.ref(t) for t in live[:8]), br.BT, proj, br.BT))
         new[key] = step
     if first or new != sent: br.save(br.PLAN_SENT, dict(list(new.items())[-200:]))
 
@@ -585,7 +593,7 @@ def quota_stop(now):
     for t in tasks.live_tasks():
         if t["status"] != "running" or t.get("exec") == "cloud" or t.get("gate") or tasks.agent_of(t).name != "claude": continue
         if not tasks.quota_park(t["id"], **({"started": None} if t.get("schedule") else {})): continue   # 定时运行的总时长从恢复后重新算
-        tasks.decide("额度暂停", task=tasks.ref(t), why="额度不够，退回排队")
+        tasks.decide(T('额度暂停'), task=tasks.ref(t), why=T('额度不够，退回排队'))
         def go(t=t):
             if t.get("frozen"): tasks._freezer(t, False); tasks.update(t["id"], _touch=False, frozen=None, frozen_why="")
             tasks.stop(t)
@@ -593,17 +601,17 @@ def quota_stop(now):
 
 
 def quota_text(p, now):
-    end, names = p["until"], "、".join(br.QUOTA_NAME.get(k, k) for k in p["keys"])
+    end, names = p["until"], T('、').join(br.QUOTA_NAME.get(k, k) for k in p["keys"])
     parked, mov = br.quota_targets()
     cloud = [t for t in tasks.live_tasks() if t["status"] == "running" and t.get("exec") == "cloud"]
-    out = [f"Claude {names}额度" + ("用完了" if p.get("out") else f"只剩 {max(0, round((1 - p['used']) * 100))}%") + f"，任务都暂停了，{tasks.tzfmt('%m-%d %H:%M', end)} 恢复（还有 {tasks.left_text(max(0, end - now))}）。"]
-    if parked: out.append(f"停下 {len(parked)} 个：" + "、".join(f"{tasks.ref(t)} {br.short(t['title'], 14)}" for t in parked[:10]) + (" 等" if len(parked) > 10 else ""))
-    if cloud: out.append(f"云端的 {len(cloud)} 个停不了，照跑：" + "、".join(tasks.ref(t) for t in cloud))
+    out = [T('Claude {0}额度', names) + (T('用完了') if p.get("out") else T('只剩 {0}%', max(0, round((1 - p['used']) * 100)))) + T('，任务都暂停了，{0} 恢复（还有 {1}）。', tasks.tzfmt('%m-%d %H:%M', end), tasks.left_text(max(0, end - now)))]
+    if parked: out.append(T('停下 {0} 个：', len(parked)) + T('、').join(f"{tasks.ref(t)} {br.short(t['title'], 14)}" for t in parked[:10]) + (T(' 等') if len(parked) > 10 else ""))
+    if cloud: out.append(T('云端的 {0} 个停不了，照跑：', len(cloud)) + T('、').join(tasks.ref(t) for t in cloud))
     if mov:
-        out.append(f"要换 ZCode 接着干吗？能换的 {len(mov)} 个：" + "、".join(f"{tasks.ref(t)} {br.short(t['title'], 14)}" for t in mov))
-        out.append(f"全换回“换 ZCode”，只换一个发 {br.BT}/quota zcode {tasks.ref(mov[0])}{br.BT}。不换不用回，到点自动接着干。")
-    else: out.append("这些任务没有能换给别的智能体的，到点自动接着干，不用回。")
-    if not p.get("out"): out.append(f"要把剩下的额度用完，发 {br.BT}/quota go{br.BT}。")
+        out.append(T('要换 ZCode 接着干吗？能换的 {0} 个：', len(mov)) + T('、').join(f"{tasks.ref(t)} {br.short(t['title'], 14)}" for t in mov))
+        out.append(T('全换回“换 ZCode”，只换一个发 {0}/quota zcode {1}{2}。不换不用回，到点自动接着干。', br.BT, tasks.ref(mov[0]), br.BT))
+    else: out.append(T('这些任务没有能换给别的智能体的，到点自动接着干，不用回。'))
+    if not p.get("out"): out.append(T('要把剩下的额度用完，发 {0}/quota go{1}。', br.BT, br.BT))
     return "\n".join(out)
 
 
@@ -633,7 +641,7 @@ def quota_tick(now):
         with br.lock: msgs = list(br.quota_queue); br.quota_queue.clear()
         for k, ev in msgs: br.enqueue(k, ev)
         br.log.info("quota resume: %s tasks, %s messages", len(back), len(msgs))
-        if p.get("told"): br.owner_say("额度恢复了" + (f"，{len(back)} 个任务自动接着干：" + "、".join(tasks.ref(t) for t in back) if back else "，没有停着的任务") + "。")
+        if p.get("told"): br.owner_say(T('额度恢复了') + (T('，{0} 个任务自动接着干：', len(back)) + T('、').join(tasks.ref(t) for t in back) if back else T('，没有停着的任务')) + T('。'))
     elif br.quota_queue:
         with br.lock: msgs = list(br.quota_queue); br.quota_queue.clear()
         for k, ev in msgs: br.enqueue(k, ev)
@@ -645,20 +653,20 @@ def quota_command(ev, text):
     arg = (m.group(1) or "").strip() if m else None
     if not m:
         if not p or not br.is_owner(ev) or ev.get("chat_type") != "p2p": return None
-        if re.match(r"^(?:都|全)?(?:换|换成|改用|用)\s*zcode[吧了。.!！]*$", text, re.I): arg = "zcode"
-        elif re.match(r"^(?:不换|不用换|先不换|等恢复)[吧了。.!！]*$", text): return f"好，不换。{tasks.tzfmt('%m-%d %H:%M', p['until'])} 恢复后自动接着干。"
+        if re.match(r"^(?:(?:都|全)?(?:换|换成|改用|用)|(?:switch|change|move)(?:\s+(?:all|everything))?\s+(?:to|over\s+to)?)\s*zcode[吧了。.!！]*$", text, re.I): arg = "zcode"
+        elif re.match(r"^(?:不换|不用换|先不换|等恢复|no\s*,?\s*(?:don'?t\s+)?(?:switch|change)|keep\s+(?:it|current)|wait)[吧了。.!！.]*$", text, re.I): return T('好，不换。{0} 恢复后自动接着干。', tasks.tzfmt('%m-%d %H:%M', p['until']))
         else: return None
     if not br.is_owner(ev): return br.owner_refusal("/quota")
-    if ev.get("chat_type") != "p2p": return "请在私聊里发。"
-    if not arg: return br.quota_text(p, time.time()) if p else (tasks.quota_text() or "额度：还没有数据。")
+    if ev.get("chat_type") != "p2p": return T('请在私聊里发。')
+    if not arg: return br.quota_text(p, time.time()) if p else (tasks.quota_text() or T('额度：还没有数据。'))
     if arg == "go":
-        if not p: return "现在没有因为额度暂停。"
-        if p.get("out"): return f"额度已经用完，接不了。{tasks.tzfmt('%m-%d %H:%M', p['until'])} 恢复后自动接着干。"
+        if not p: return T('现在没有因为额度暂停。')
+        if p.get("out"): return T('额度已经用完，接不了。{0} 恢复后自动接着干。', tasks.tzfmt('%m-%d %H:%M', p['until']))
         br.save(tasks.PAUSE, {"on": False, "go": dict(p.get("go") or {}, **{x[0]: x[1] for x in tasks.quota_over(on=p["keys"])})})
-        return "好，接着干，用完了再停。"
+        return T('好，接着干，用完了再停。')
     w = arg.split()
-    if w[0].lower() not in ("zcode", "glm"): return "用法：/quota 看状态；/quota zcode [短名#N] 换 ZCode；/quota go 把剩下的用完"
-    if not p: return "现在没有因为额度暂停，不用换。"
+    if w[0].lower() not in ("zcode", "glm"): return T('用法：/quota 看状态；/quota zcode [短名#N] 换 ZCode；/quota go 把剩下的用完')
+    if not p: return T('现在没有因为额度暂停，不用换。')
     mov = br.quota_targets()[1]
     if len(w) > 1:
         pick = []
@@ -667,7 +675,7 @@ def quota_command(ev, text):
             if not t: return br.ambiguous(x, cands)
             pick.append(t)
     else: pick = mov
-    if not pick: return "没有能换的任务。"
+    if not pick: return T('没有能换的任务。')
     ok, bad = [], []
     for t in pick:
         try: why = tasks.to_agent(t["id"])
@@ -675,7 +683,7 @@ def quota_command(ev, text):
             br.log.exception("switch agent failed")
             why = tasks.tr("error.internal_short")
         (bad if why else ok).append(tasks.ref(t) + (f"（{why}）" if why else ""))
-    return "\n".join((["换好了，ZCode 接着干：" + "、".join(ok) + "。它的结果等额度恢复后由主负责人收。"] if ok else []) + ([tasks.tr("quota.switch_failed", bad="、".join(bad), next=tasks.tr("quota.switch_next"))] if bad else []))
+    return "\n".join(([T('换好了，ZCode 接着干：') + T('、').join(ok) + T('。它的结果等额度恢复后由主负责人收。')] if ok else []) + ([tasks.tr("quota.switch_failed", bad=T('、').join(bad), next=tasks.tr("quota.switch_next"))] if bad else []))
 
 
 def stuck_step(t, now):
@@ -684,12 +692,12 @@ def stuck_step(t, now):
     if now < (s.get("until") or 0): return
     def ask(kind, **kv):
         tasks.update(n, _touch=False, stuck=dict({"asked": now}, **kv))
-        tasks.event(n, kind, f"{idle} 分钟没有任何动作（没调工具、没输出、CPU 没动），多半卡住了，没停，等你处置。最近一次工具：{t.get('last_tool') or '没有'}。重跑会停掉这一轮，同一个会话接着干。")
+        tasks.event(n, kind, T('{0} 分钟没有任何动作（没调工具、没输出、CPU 没动），多半卡住了，没停，等你处置。最近一次工具：{1}。重跑会停掉这一轮，同一个会话接着干。', idle, t.get('last_tool') or '没有'))
     if not s.get("asked"): ask("overdue")
     elif not s.get("level2") and now - s["asked"] > tasks.gate.ASK_MIN * 60: ask("overdue2", asked=s["asked"], level2=True)
     elif now - s["asked"] > tasks.gate.HARD_MIN * 60:
         tasks.stop(t); tasks.update(n, status="failed", stuck=None)
-        tasks.event(n, "failed", f"结论：BLOCKED（{idle} 分钟没有任何动作，叫了人没人处置，已停）。分支和会话都留着，可以接着干。")
+        tasks.event(n, "failed", T('结论：BLOCKED（{0} 分钟没有任何动作，叫了人没人处置，已停）。分支和会话都留着，可以接着干。', idle))
 
 
 def wait_watch(t, now):
@@ -700,11 +708,11 @@ def wait_watch(t, now):
     if any((r["from"].get("task") == n or r.get("about") == n) and r.get("ts", 0) >= since - 60 and (r.get("need") or r["kind"] == "问题") for r in tasks.dl.load(tasks._me())): return
     if not t.get("nudged"):
         tasks.update(n, _touch=False, nudged=1)
-        tasks.event(n, "nudge", f"它等答复 {int((now - since) // 60)} 分钟了，还没人回。"); return
+        tasks.event(n, "nudge", T('它等答复 {0} 分钟了，还没人回。', int((now - since) // 60))); return
     if now - since < br.TELL_S: return
     tasks.update(n, _touch=False, nudged=2)
     q = [e for e in tasks.events(n) if e["kind"] == "question"]
-    br.task_say(t, f"{tasks.ref(t)} 等答复 {int((now - since) // 60)} 分钟了，上级没定下来：{t['title']}\n" + (f"问的是：{br.short(q[-1]['text'], 300)}\n" if q else "") + f"你来定就回 {br.BT}{tasks.ref(t)} 你的意见{br.BT}", f"t{n}wait{int(since)}")
+    br.task_say(t, T('{0} 等答复 {1} 分钟了，上级没定下来：{2}\n', tasks.ref(t), int((now - since) // 60), t['title']) + (T('问的是：{0}\n', br.short(q[-1]['text'], 300)) if q else "") + T('你来定就回 {0}{1} 你的意见{2}', br.BT, tasks.ref(t), br.BT), f"t{n}wait{int(since)}")
 
 
 def blocked_watch(t, pool):
@@ -718,7 +726,7 @@ def blocked_watch(t, pool):
         hit = {b[0] for b in team.blockers(tk, x, pool)} & {b[0] for b in new}
         if hit: also.append(tasks.ref(x)); tasks.update(x["id"], _touch=False, blocked_seen=sorted(set(x.get("blocked_seen") or []) | hit))
     tasks.update(t["id"], _touch=False, blocked_seen=sorted(set(t.get("blocked_seen") or []) | {b[0] for b in new}))
-    tasks.event(t["id"], "blocked", "在等的上游没成：\n" + "\n".join("· " + b[2] for b in new) + (f"\n一起等着的还有：{'、'.join(also)}" if also else ""))
+    tasks.event(t["id"], "blocked", T('在等的上游没成：\n') + "\n".join("· " + b[2] for b in new) + (T('\n一起等着的还有：{0}', T('、').join(also)) if also else ""))
 
 
 def in_feishu_task(t):
@@ -738,10 +746,10 @@ def plan_sync(now):
             tasks.update(t["id"], _touch=False, dm_seen=seen)
         n, st, lines = tasks.ref(t), t["status"], []
         for e in evs[seen["n"]:]:
-            if e["kind"] == "progress": lines.append(f"{n} 进展：{br.short(e['text'], 150)}")
+            if e["kind"] == "progress": lines.append(T('{0} 进展：{1}', n, br.short(e['text'], 150)))
         if sig != seen["sig"] and not (st == "running" and t.get("quota_turn") == t.get("turn")) and st in ("running", "waiting", "done", "failed", "lost", "cancelled"):
             mates = [x for x in tasks.plan_pool(t.get("project"), t["plan"]) if x["status"] not in team.DEAD]
-            word = {"running": "开工" if (t.get("turn") or 0) <= 1 else "接着干", "waiting": "停工" if t.get("held") else "等答复"}.get(st) or tasks.LABEL.get(st, st)
+            word = {"running": T('开工') if (t.get("turn") or 0) <= 1 else T('接着干'), "waiting": "停工" if t.get("held") else T('等答复')}.get(st) or tasks.LABEL.get(st, st)
             lines.append(f"{n} {word}：{t['title']}" + (f"（{t['plan']} {sum(x['status'] == 'done' for x in mates)}/{len(mates)}）" if st == "done" else ""))
             if st in ("failed", "lost"): lines[-1] += "，" + br.short(next((e["text"] for e in reversed(evs) if e["kind"] == st), "").split("\n")[0], 100)
         if br.in_feishu_task(t): lines = []
@@ -827,12 +835,12 @@ def _task_tick():
             st = t["status"]
             if st == "pending" and now - t["created"] > br.APPROVAL_S and not t.get("perm"):   # 4.1 起有权限请求的由 perm_tick 管超时
                 t = tasks.update(n, status="expired")
-                br.task_say(t, f"{tasks.ref(t)} 等了 {tasks.T['approval_hours']} 小时没人批，作废了。", f"t{n}x")
+                br.task_say(t, T('{0} 等了 {1} 小时没人批，作废了。', tasks.ref(t), tasks.T['approval_hours']), f"t{n}x")
             elif st == "running" and now - (t.get("launched") or now) > 20 and not tasks.alive(t):
                 cur = tasks.load(n)
                 if cur["status"] == "running" and cur.get("launching") and (cur.get("relaunched") or 0) < 2:   # 记了“正在启动”、单元没起来（服务半路重启）：重新排队（#80）
                     tasks.update(n, status="approved", launching=False, relaunched=(cur.get("relaunched") or 0) + 1)
-                    tasks.decide("启动中断重排", task=tasks.ref(cur), why="记了正在启动，单元没起来，重新排队")
+                    tasks.decide(T('启动中断重排'), task=tasks.ref(cur), why=T('记了正在启动，单元没起来，重新排队'))
                 elif cur["status"] == "running":   # 进程没了，也没写结果
                     tasks.charge_killed(n); tasks.update(n, status="lost", launching=False); tasks.event(n, "lost", tasks.lost_text(t))
                     if br.RELAY_ON and not paused:   # 服务自己写下的中断回报同一拍进 relay：不靠下一轮再扫到这件终态任务
@@ -850,8 +858,7 @@ def _task_tick():
                   and now - (t.get("started") or t["launched"]) > float((br.CFG.get("schedules") or {}).get("max_run_min", 120)) * 60):
                 if tasks.load(n)["status"] == "running":   # 定时任务的一次运行（含续跑，从 started 算）超过 schedules.max_run_min：停掉按失败交回
                     tasks.stop(t); tasks.update(n, status="failed")
-                    tasks.event(n, "failed", f"结论：BLOCKED（定时运行超过 schedules.max_run_min "
-                                             f"{(br.CFG.get('schedules') or {}).get('max_run_min', 120)} 分钟，已停）")
+                    tasks.event(n, "failed", T('结论：BLOCKED（定时运行超过 schedules.max_run_min {0} 分钟，已停）', (br.CFG.get('schedules') or {}).get('max_run_min', 120)))
             elif st == "running" and br.STUCK_S and t.get("exec") != "cloud" and not t.get("frozen") and not t.get("gate") and not t.get("turn_over") and now - br.last_activity(t) > br.STUCK_S:
                 if tasks.load(n)["status"] == "running": br.stuck_step(tasks.load(n), now)
             elif st == "running" and t.get("stuck"): tasks.update(n, _touch=False, stuck=None)   # 又动起来了
@@ -955,9 +962,9 @@ def how_to_answer(r, t, channel):
     if not r.get("need"): return ""
     code = tasks.dl.qid(r["from"], r["q"]) if r.get("q") else r["from"].get("ref") if r["from"].get("task") else None
     if not code: return ""
-    only = f"只认{br.owner_as(False)}的答复：" if t and not br.owner_only(r, t) and not t["requester"].get("owner") and r["kind"] in tasks.dl.OWNER_CATS else ""
+    only = T('只认{0}的答复：', br.owner_as(False)) if t and not br.owner_only(r, t) and not t["requester"].get("owner") and r["kind"] in tasks.dl.OWNER_CATS else ""
     quote = bool(channel) and channel in br.channels.CHANNELS and br.channels.get(channel).caps.quote_by_id   # 引用带不带得了原消息 ID，问渠道的能力表
-    return f"\n（{only}{'引用这条回，或者' if quote else '回这条就'}发：{code} 你的答复）"
+    return T('\n（{0}{1}发：{2} 你的答复）', only, T('引用这条回，或者') if quote else T('回这条就'), code)
 
 
 def origin_gone(r, t):
@@ -975,8 +982,8 @@ def owner_only(r, t):
 
 def asked_by(t):
     o = tasks.origin_place(t.get("origin"), t)
-    where = br.channels.label(o.get("channel")) + ("私聊" if o.get("chat_type") == "p2p" else "群里")
-    return " ".join(f"{t['requester']['name']} 在{where}派的任务 {tasks.ref(t)}《{t['title']}》".split()) + "：\n"
+    where = br.channels.label(o.get("channel")) + (T('私聊') if o.get("chat_type") == "p2p" else T('群里'))
+    return " ".join(T('{0} 在{1}派的任务 {2}《{3}》', t['requester']['name'], where, tasks.ref(t), t['title']).split()) + "：\n"
 
 
 def not_sent(rs, now, why, over=False):
@@ -985,14 +992,14 @@ def not_sent(rs, now, why, over=False):
     tk, dl, r = tasks._me(), tasks.dl, rs[0]
     n, fr = (r.get("send_fail") or 0) + 1, r["from"]
     t = tasks.load(fr["task"]) if fr.get("task") else None
-    if n == 1 or n == 20: tasks.decide("没发出去", sender=fr["ref"], category=r["kind"], why=f"第 {n} 次，{why}，" + ("接着重发" if r.get("need") or n < 20 else "不再发"))
+    if n == 1 or n == 20: tasks.decide(T('没发出去'), sender=fr["ref"], category=r["kind"], why=T('第 {0} 次，{1}，', n, why) + (T('接着重发') if r.get("need") or n < 20 else T('不再发')))
     wait = 0 if n < 3 else min(600, 5 * 2 ** min(n, 7))   # 连着失败的放慢，最慢 10 分钟一次
     kv = {}
     if br.origin_gone(dict(r, send_fail=n), t) and not br.origin_gone(r, t):
-        tasks.inbox_add(t["id"], "服务", False, f"{dl.head(r)} 回不到派活的那条消息（{why}），接着改发{br.OWNER_NAME}的私聊。", kind="留言")
+        tasks.inbox_add(t["id"], "服务", False, T('{0} 回不到派活的那条消息（{1}），接着改发{2}的私聊。', dl.head(r), why, br.OWNER_NAME), kind="留言")
     if t and br.owner_only(r, t) and not r.get("fail_told") and (over or n >= 3):
-        kv = {"fail_told": True, **({} if br.origin_gone(r, t) else {"tell": {"text": f"{tasks.ref(t)}：有件事要主人定，还没送到主人那里（{why}），留着接着发。"}})}
-        tasks.inbox_add(t["id"], "服务", False, f"给主人的 {dl.head(r)} 还没送到（{why}），服务留着接着发，送到之前别当主人看过了。", kind="留言")
+        kv = {"fail_told": True, **({} if br.origin_gone(r, t) else {"tell": {"text": T('{0}：有件事要主人定，还没送到主人那里（{1}），留着接着发。', tasks.ref(t), why)}})}
+        tasks.inbox_add(t["id"], "服务", False, T('给主人的 {0} 还没送到（{1}），服务留着接着发，送到之前别当主人看过了。', dl.head(r), why), kind="留言")
     for x in rs:
         x = dl.find(tk, x["id"]) or x
         tell = {"tell": None} if (x.get("tell") or {}).get("wait") else {}   # 还没说出口的“已转给主人”不说了
@@ -1011,7 +1018,7 @@ def tell_origin(late=False):
             try: ok = br.task_say(t, m["text"], f"dl{r['id']}t{r.get('send_fail') or 0}") is not False
             except Exception: br.log.exception("notice of delivery %s failed", r["id"]); ok = False
             n = (m.get("fail") or 0) + 1
-            if not ok and n >= 20: tasks.decide("没发出去", sender=r["from"]["ref"], why="给派活人会话的一句话 20 次都没发出去，不再发")
+            if not ok and n >= 20: tasks.decide(T('没发出去'), sender=r["from"]["ref"], why=T('给派活人会话的一句话 20 次都没发出去，不再发'))
             dl.update(tk, r["id"], tell=None if ok or n >= 20 else dict(m, fail=n))
         except Exception:
             br.log.exception("notice of delivery %s failed", r.get("id") if isinstance(r, dict) else "?")
@@ -1024,7 +1031,7 @@ def wecom_sent(raw):
     if raw.get("ok") or not ref: return
     with br.SENT_LOCK:   # 升级前发到任务会话的，引用只有 dl 加编号，没带时间
         rs = [r for r in tasks.dl.load(tasks._me()) if r["status"] in ("open", "sent") and (r.get("sent_key") == ref or (r.get("sent_key") or "").startswith(ref + "-"))]
-        if rs: br.not_sent(rs, time.time(), f"企微没发出去 {raw.get('error', '')}".strip())
+        if rs: br.not_sent(rs, time.time(), T('企微没发出去 {0}', raw.get('error', '')).strip())
         elif re.match(r"dl\d+-\d+$", ref): br.BOUNCED.add(ref)   # 结果比记账先到：记完账再退回去
 
 
@@ -1058,7 +1065,7 @@ def _delivery_tick():
             if r["status"] == "handing" and r["id"] not in br.DL_INFLIGHT:   # 交给会话后服务重启了或那一轮出错：重新送，最多 3 次
                 n = (r.get("retried") or 0) + 1
                 if n > 3:
-                    dl.update(tk, r["id"], status="dropped"); tasks.decide("投递放弃", sender=r["from"].get("ref"), why="交给会话 3 次都没处理完")
+                    dl.update(tk, r["id"], status="dropped"); tasks.decide(T('投递放弃'), sender=r["from"].get("ref"), why=T('交给会话 3 次都没处理完'))
                     continue
                 dl.update(tk, r["id"], status="new", retried=n); r = dict(r, status="new", retried=n)
             if r["status"] != "new" or r.get("send_at", 0) > now or r["id"] in handled: continue
@@ -1089,7 +1096,7 @@ def _delivery_tick():
                 for x in rs: dl.update(tk, x["id"], status="handing")   # 先落盘：会话那一轮处理完才标已送
                 br.DL_INFLIGHT.update(x["id"] for x in rs)
                 br.enqueue(g[2], {"deliver": r, "batch": rs, "key": g[2]})
-                if len(rs) > 1: tasks.decide("合并", sender=fr["ref"], to=g[2], why=f"{len(rs)} 条合成一轮处理")
+                if len(rs) > 1: tasks.decide(T('合并'), sender=fr["ref"], to=g[2], why=T('{0} 条合成一轮处理', len(rs)))
             else:
                 t = tasks.load(fr.get("task") or r.get("about")) if (fr.get("task") or r.get("about")) else None
                 to_owner = r["to"]["to"] == "主人" or br.owner_only(r, t) or br.owner_dm_task(t)
@@ -1097,7 +1104,7 @@ def _delivery_tick():
                     if r.get("need"):
                         if not r.get("capped"):
                             dl.update(tk, r["id"], capped=True)
-                            tasks.decide("限额排队", sender=fr["ref"], category=r["kind"], why="主人私聊这段时间的条数到上限，要回复的接着排队")
+                            tasks.decide(T('限额排队'), sender=fr["ref"], category=r["kind"], why=T('主人私聊这段时间的条数到上限，要回复的接着排队'))
                     else:
                         for x in rs: dl.digest_add(tk, x); dl.update(tk, x["id"], status="digest")
                     continue
@@ -1107,7 +1114,7 @@ def _delivery_tick():
                 if len(rs) == 1: text = f"{dl.head(r)} {by}{r['text']}"
                 else:
                     text = "\n".join(f"{dl.head(x)} {by}{x['text']}" for x in rs)
-                    tasks.decide("合并", sender=fr["ref"], why=f"{len(rs)} 条不用回复的合成一条")
+                    tasks.decide(T('合并'), sender=fr["ref"], why=T('{0} 条不用回复的合成一条', len(rs)))
                 app = tasks.members.feishu_app_of(tasks._me(), fr.get("member") or "") if fr.get("type") == "member" else ""
                 if r["to"]["to"] == "主人" and not t: text = br.owner_ref(ch or br.channels.DEFAULT_CHANNEL, app) + " " + text
                 text += br.how_to_answer(r, t, ch)
@@ -1115,16 +1122,16 @@ def _delivery_tick():
                 br.BOUNCED.discard(key)
                 if dm: out = br.owner_post(br.channels.name_in(t and t.get("origin")), text, key, tries, app=app)[1]
                 else: out = br.task_say(t, text, key)
-                if out is False: br.not_sent(rs, now, "没配主人的私聊" if dm and not ch else "发不出去", over=dm and not ch); continue
+                if out is False: br.not_sent(rs, now, T('没配主人的私聊') if dm and not ch else T('发不出去'), over=dm and not ch); continue
                 if to_owner: dl.owner_sent(tk, now)
                 if isinstance(out, str): br.post_note(out, r["id"])
-                told = {"tell": {"text": f"{tasks.ref(t)}：有件事要主人定，已转给主人。", "wait": bool(ch) and ch in br.channels.CHANNELS and br.channels.get(ch).caps.async_send}} if dm and t and fr.get("task") and r.get("need") and not t["requester"].get("owner") else {}
+                told = {"tell": {"text": T('{0}：有件事要主人定，已转给主人。', tasks.ref(t)), "wait": bool(ch) and ch in br.channels.CHANNELS and br.channels.get(ch).caps.async_send}} if dm and t and fr.get("task") and r.get("need") and not t["requester"].get("owner") else {}
                 with br.SENT_LOCK:
                     for x in rs:
                         dl.update(tk, x["id"], status="open" if x.get("need") else "sent", sent_key=key, **told,
                                   chat=br.channels.get(ch).owner_session_key() if dm else dl.origin_key(t, tasks))
                     back = key in br.BOUNCED
-                    if back: br.BOUNCED.discard(key); br.not_sent([dl.find(tk, x["id"]) for x in rs], now, "企微没发出去")
+                    if back: br.BOUNCED.discard(key); br.not_sent([dl.find(tk, x["id"]) for x in rs], now, T('企微没发出去'))
                 if back: continue
             with dl.lock(tk):
                 st2 = dl.limits(tk); st2.setdefault("merge", {})[gk] = now
@@ -1135,7 +1142,7 @@ def _delivery_tick():
     dg = dl.limits(tk).get("digest")
     if dg and dl.owner_room(tk, now):   # 攒着的不用回复的，合成一条摘要发给主人
         dg = dl.digest_take(tk)
-        if br.owner_post(br.channels.owner_default(), f"攒了 {len(dg)} 条不用回复的消息：\n" + "\n".join(f"{x['head']} {x['text']}" for x in dg))[1] is False:
+        if br.owner_post(br.channels.owner_default(), T('攒了 {0} 条不用回复的消息：\n', len(dg)) + "\n".join(f"{x['head']} {x['text']}" for x in dg))[1] is False:
             dl.digest_back(tk, dg)   # 没发出去：放回去，下一拍再发
         else: dl.owner_sent(tk, now)
 
@@ -1148,25 +1155,26 @@ def direct_out(r, now):
     fr = r["from"]; name = fr["member"]; t = tasks.load(fr["tid"]) if fr.get("tid") else None   # name 是成员的键（记录里存的）；署名用现在的名字
     m = tasks.members.get(tk, name) or {}
     shown = tasks.members.display(m) if m else tasks.members.name_of(tk, name)
-    head = "" if r.get("svc") else f"【{shown}" + (f" · {m['title']}" if m.get("title") else "") + "】"   # 服务自己的催办不署成员的名（12.2）
+    lb, rb = ("【", "】") if tasks.LANG == "zh" else ("[", "]")   # 话头括号按实例语言：英文实例主人看不到全角；企微引用按头认人的解析两种括号都认
+    head = "" if r.get("svc") else lb + shown + (f" · {tasks.members.title_text(m)}" if m.get("title") else "") + rb   # 服务自己的催办不署成员的名（12.2）
     dm = (not t) or br.owner_dm_task(t)
     mine = [x for x in dl.load(tk) if x.get("direct") and not x.get("svc") and x["from"].get("member") == name]
     over = dm and not r.get("svc") and len([x for x in mine if x["status"] in ("sent", "open") and now - (x.get("sent_at") or x["ts"]) < dl.DIRECT_WIN_S]) >= dl.DIRECT_MAX
     rs = [x for x in mine if x["status"] == "new" and dl.signed(x)] if over else [r]
-    if over: text = f"{head} 10 分钟内发得太多，后面 {len(rs)} 条合成一条：\n" + "\n".join("- " + br.short(x["full"], 80) for x in rs)
-    else: text = (f"{head}\n" if head else "") + f"{r['full']}" + (f"\n\n（服务注：{r['note']}）" if r.get("note") else "")
+    if over: text = T('{0} 10 分钟内发得太多，后面 {1} 条合成一条：\n', head, len(rs)) + "\n".join("- " + br.short(x["full"], 80) for x in rs)
+    else: text = (f"{head}\n" if head else "") + f"{r['full']}" + (T('\n\n（服务注：{0}）', r['note']) if r.get("note") else "")
     key = f"dl{r['id']}-{int(r['ts'])}"
     try:
         app = tasks.members.feishu_app_of(tasks._me(), name)
         out = br.owner_post(br.channels.name_in(t and t.get("origin")), text, key, r.get("send_fail") or 0, app=app)[1] if dm else br.task_say(t, text, key)
     except Exception: br.log.exception("direct %s failed", r["id"]); out = False
-    if out is False: br.not_sent([r], now, "发不出去"); return {r["id"]}
+    if out is False: br.not_sent([r], now, T('发不出去')); return {r["id"]}
     if isinstance(out, str): br.post_note(out, r["id"])
     for x in rs: dl.update(tk, x["id"], status="sent", sent_key=key, sent_at=now)
-    br.cc_note(shown, "→主人" if dm else "→来源聊天", br.short(text, 200) if over else r["full"])   # 主控抄送：真发出去了才记（规格 12.8）
+    br.cc_note(shown, T('→主人') if dm else T('→来源聊天'), br.short(text, 200) if over else r["full"])   # 主控抄送：真发出去了才记（规格 12.8）
     if over:
-        tasks.decide("直达限频", member=name, why=f"10 分钟内超过 {dl.DIRECT_MAX} 条，{len(rs)} 条合成一条")
-        if t and t["status"] in tasks.ACTIVE: tasks.inbox_add(t["id"], "服务", False, f"你发给主人的话 10 分钟内超过 {dl.DIRECT_MAX} 条，后面 {len(rs)} 条合成了一条摘要，没逐条发。少发几条，一次说完。", kind="留言")
+        tasks.decide(T('直达限频'), member=name, why=T('10 分钟内超过 {0} 条，{1} 条合成一条', dl.DIRECT_MAX, len(rs)))
+        if t and t["status"] in tasks.ACTIVE: tasks.inbox_add(t["id"], "服务", False, T('你发给主人的话 10 分钟内超过 {0} 条，后面 {1} 条合成了一条摘要，没逐条发。少发几条，一次说完。', dl.DIRECT_MAX, len(rs)), kind="留言")
     return {x["id"] for x in rs}
 
 
@@ -1176,7 +1184,7 @@ def scope_tick():
     br.SCOPE_AT[0] = time.time()
     for scope, n in tasks.stray_scopes():
         subprocess.run(["systemctl", "--user", "stop", scope], capture_output=True, timeout=30)
-        tasks.decide("收掉残留进程", task=n, why=scope)
+        tasks.decide(T('收掉残留进程'), task=n, why=scope)
 
 
 def v2_tick():
@@ -1216,12 +1224,12 @@ def stall_tick():
         left = [i for i in pl["items"] if not any(t.get("plan") == name and t["title"] == i for t in ts)]
         mine = [t for t in ts if br.owner_dm_task(t)]
         idle = now - max([pl.get("at") or 0] + [t.get("updated") or 0 for t in ts])
-        sig = f"{name}|{'、'.join(left)}"
+        sig = f"{name}|{'、'.join(left)}"   # 机器指纹（去重比对），不是给人看的，不译
         if (not left or not mine or tasks.members.project_held(tasks._me(), p) or p in moving or idle < br.STALL_AFTER_S or idle > 2 * 86400
                 or any(t["status"] in ("pending", "approved", "running", "waiting") for t in ts) or told.get(p) == sig): br.stall_seen.pop(p, None); continue
         if br.stall_seen.setdefault(p, (sig, now))[0] != sig or now - br.stall_seen[p][1] < 120: continue   # 连着看到两分钟才算，错开刚收尾那一下
-        if br.owner_post(br.channels.owner_default(), f"{p}：方案“{name}”还有 {len(left)} 条没派（{'、'.join(left[:6])}），已经 {int(idle / 60)} 分钟没有任务在跑。要接着就回“继续 {p}”。", f"stall{int(pl.get('at') or 0)}-{len(left)}")[1] is not False:
-            told[p] = sig; br.save(br.STALL_FILE, told); tasks.decide("停滞提醒", to=p, why=sig[:200])
+        if br.owner_post(br.channels.owner_default(), T('{0}：方案“{1}”还有 {2} 条没派（{3}），已经 {4} 分钟没有任务在跑。要接着就回“继续 {5}”。', p, name, len(left), T('、').join(left[:6]), int(idle / 60), p), f"stall{int(pl.get('at') or 0)}-{len(left)}")[1] is not False:
+            told[p] = sig; br.save(br.STALL_FILE, told); tasks.decide(T('停滞提醒'), to=p, why=sig[:200])
 
 
 def retro_rows():
@@ -1283,13 +1291,13 @@ def retro_run(days):
     head = retro.report(xs, days, full=True, cont=lambda t: tasks.members.container_of_task(tasks._me(), t))
     if not xs: return head
     ids = {t["id"] for t, _ in xs}
-    ex = [f"{tasks.ref(t)}（{t.get('role')}·{t.get('model')}·{t.get('effort')}）{t['title']}｜原因 {retro.cause_of(t['id'], i, labels) or '没标'}｜{br.short(i.get('text') or '', 300)}"
+    ex = [T('{0}（{1}·{2}·{3}）{4}｜原因 {5}｜{6}', tasks.ref(t), t.get('role'), t.get('model'), t.get('effort'), t['title'], retro.cause_of(t['id'], i, labels) or '没标', br.short(i.get('text') or '', 300))
           for t, evs, ib, _ in rows if t["id"] in ids for r in retro.rounds(t, evs, ib) for i in r if retro.cause_of(t["id"], i, labels) not in retro.NOT_REWORK][:40]
     prompt = retro.review_prompt(head, retro.report(prev, days, full=True), ex)
     try: say = br.retro_ask(prompt, "opus")
     except br.RetroNoAgent: return _retro_data_only(rows, days)
-    except Exception: br.log.exception("retro review failed"); say = "（分析没跑成，只有数据。）"
-    return f"每周复盘\n{say}\n\n同意哪条就回我，没同意的不改。\n\n{head}"
+    except Exception: br.log.exception("retro review failed"); say = T('（分析没跑成，只有数据。）')
+    return T('每周复盘\n{0}\n\n同意哪条就回我，没同意的不改。\n\n{1}', say, head)
 
 
 def retro_go(days, key):
@@ -1328,6 +1336,6 @@ def schedules_tick():
 def freeze_tick():
     """内存紧时冻结任务单元、缓过来解冻（方案 5.4），都私聊告诉主人。这是服务告警，不占主人私聊的限额。"""
     for act, t, why in tasks.freeze_tick():
-        msg = {"冻结": f"内存紧，冻结了 {tasks.ref(t)}（{t['title'][:30]}）：{why}。缓过来自动解冻。",
-               "停掉": f"{tasks.ref(t)}（{t['title'][:30]}）{why}，按中断交回。"}.get(act, f"解冻了 {tasks.ref(t)}（{t['title'][:30]}）：{why}。")
+        msg = {"冻结": T('内存紧，冻结了 {0}（{1}）：{2}。缓过来自动解冻。', tasks.ref(t), t['title'][:30], why),
+               "停掉": T('{0}（{1}）{2}，按中断交回。', tasks.ref(t), t['title'][:30], why)}.get(act, T('解冻了 {0}（{1}）：{2}。', tasks.ref(t), t['title'][:30], why))
         br.owner_dm(br.channels.name_in(t.get("origin")), msg)

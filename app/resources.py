@@ -6,6 +6,14 @@ Output: snapshot() 信号；estimate() 任务的内存估计和依据；admit() 
         hot()/cool() 该不该冻结、能不能解冻和理由；line() 资源行
 Pos:    tasks.py 按文件路径加载本模块。估计由派活方写（[派活] 的“资源:”），服务只守底线、压力线和单元总数（方案第 5 节）
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import re, shutil
 
 GB = 1024 ** 3
@@ -79,13 +87,13 @@ def estimate(t, history, c):
     hist = history(t) if callable(history) else max([h.get("mem_peak") or 0 for h in history if h.get("id") != t.get("id") and h.get("repo") == t.get("repo")
                                                      and h.get("role") == t.get("role") and small(h) == small(t)] or [0])
     if hist > est:
-        return hist, f"同仓库同角色历史峰值 {gb(hist)}" + (f"，高于派活写的 {gb(est)}" if est else "")
+        return hist, T('同仓库同角色历史峰值 {0}', gb(hist)) + (T('，高于派活写的 {0}', gb(est)) if est else "")
     if est:
-        return est, f"派活方估计 {gb(est)}" + (f"：{why}" if why else "")
-    if small(t): return c.get("default_small_gb", 2) * GB, f"方案里的小任务只跑相关检查，没有历史按 {c.get('default_small_gb', 2)}G"
+        return est, T('派活方估计 {0}', gb(est)) + (f"：{why}" if why else "")
+    if small(t): return c.get("default_small_gb", 2) * GB, T('方案里的小任务只跑相关检查，没有历史按 {0}G', c.get('default_small_gb', 2))
     build = not t.get("role") or t.get("role") in c["build_roles"]
     d = c["default_build_gb"] if build else c["default_light_gb"]
-    return d * GB, f"没有历史也没写估计，{'构建类' if build else '只读和写文档类'}按 {d}G"
+    return d * GB, T('没有历史也没写估计，{0}按 {1}G', T('构建类') if build else T('只读和写文档类'), d)
 
 
 def admit(t, snap, running, admitted, c, history, current=lambda r: 0, idle=()):
@@ -93,28 +101,28 @@ def admit(t, snap, running, admitted, c, history, current=lambda r: 0, idle=()):
     est, basis = estimate(t, history, c)
     units = len(running) + len(admitted)
     if units >= c["max_units"]:
-        return False, f"等名额：单元总数到上限 {c['max_units']}", est
+        return False, T('等名额：单元总数到上限 {0}', c['max_units']), est
     if not snap["total"]:
-        return True, "放行：读不到内存信息，只按单元总数", est
+        return True, T('放行：读不到内存信息，只按单元总数'), est
     if snap["mem_some"] > c["pressure_pct"]:
-        return False, f"等内存：内存压力 {snap['mem_some']:.0f}% 超过 {c['pressure_pct']}%", est
+        return False, T('等内存：内存压力 {0}% 超过 {1}%', f"{snap['mem_some']:.0f}", c['pressure_pct']), est
     fl = floor(snap, c)
     grow = sum(max(0, estimate(r, history, c)[0] - current(r)) / (2 if r.get("id") in idle else 1) for r in running)
     if (t.get("release") or "").startswith("立即"):
-        pred, how = snap["avail"] - sum(admitted), "放行写了立即，只守底线"
+        pred, how = snap["avail"] - sum(admitted), T('放行写了立即，只守底线')
     else:
-        pred, how = snap["avail"] - grow - sum(admitted) - est, f"在跑的还会涨 {gb(grow)}，本拍已放行 {gb(sum(admitted))}，本任务估计 {gb(est)}（{basis}）"
+        pred, how = snap["avail"] - grow - sum(admitted) - est, T('在跑的还会涨 {0}，本拍已放行 {1}，本任务估计 {2}（{3}）', gb(grow), gb(sum(admitted)), gb(est), basis)
     ok = pred >= fl
-    return ok, ("放行：" if ok else "等内存：") + f"可用 {gb(snap['avail'])}，{how}，预计剩 {gb(pred)}，底线 {gb(fl)}", est
+    return ok, (T('放行：') if ok else T('等内存：')) + T('可用 {0}，{1}，预计剩 {2}，底线 {3}', gb(snap['avail']), how, gb(pred), gb(fl)), est
 
 
 def hot(snap, c):
     """该不该冻结一个单元：可用内存低于 freeze_gb，或内存压力（some avg60）超过 freeze_pressure_pct。"""
     if not snap["total"]: return False, ""
     if snap["avail"] < c["freeze_gb"] * GB:
-        return True, f"可用内存 {gb(snap['avail'])} 低于冻结线 {c['freeze_gb']}G"
+        return True, T('可用内存 {0} 低于冻结线 {1}G', gb(snap['avail']), c['freeze_gb'])
     if snap["mem_some"] > c["freeze_pressure_pct"]:
-        return True, f"内存压力 {snap['mem_some']:.0f}% 超过冻结线 {c['freeze_pressure_pct']}%"
+        return True, T('内存压力 {0}% 超过冻结线 {1}%', f"{snap['mem_some']:.0f}", c['freeze_pressure_pct'])
     return False, ""
 
 
@@ -123,7 +131,7 @@ def cool(snap, c):
     不等回到放行的底线：底线比冻结线高得多，停在两条线中间就一直解不开。"""
     line = (c["freeze_gb"] + c["thaw_margin_gb"]) * GB
     if snap["total"] and snap["avail"] >= line and snap["mem_some"] <= c["thaw_pressure_pct"]:
-        return True, f"可用内存 {gb(snap['avail'])} 回到解冻线 {gb(line)} 以上，内存压力 {snap['mem_some']:.0f}% 不超过 {c['thaw_pressure_pct']}%"
+        return True, T('可用内存 {0} 回到解冻线 {1} 以上，内存压力 {2}% 不超过 {3}%', gb(snap['avail']), gb(line), f"{snap['mem_some']:.0f}", c['thaw_pressure_pct'])
     return False, ""
 
 
@@ -137,7 +145,7 @@ def limits(est, snap, c):
 
 def line(snap, running=(), queued=(), quota=""):
     """给主控看的资源行（约 50 token）。running/queued：已经排好的说明文字。"""
-    s = f"资源：可用 {gb(snap['avail'])}/{gb(snap['total'])}，内存压力 {snap['mem_some']:.0f}%"
-    if running: s += "；在跑 " + "、".join(running)
-    if queued: s += "；排队 " + "、".join(queued)
+    s = T('资源：可用 {0}/{1}，内存压力 {2}%', gb(snap['avail']), gb(snap['total']), f"{snap['mem_some']:.0f}")
+    if running: s += T('；在跑 ') + T('、').join(running)
+    if queued: s += T('；排队 ') + T('、').join(queued)
     return s + (f"；{quota}" if quota else "")

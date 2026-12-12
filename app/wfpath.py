@@ -1,11 +1,19 @@
 """工作流正文的唯一读取入口，以及私密路径的判断。
 
 Input:  实例目录、config.json 的 private.paths 和 credential_paths、正则驱动的护栏配置、工作流设置里写的原始值
-Output: 私密路径规则和配置正则校验结果；工作流正文和逐级打开确认过的路径，或不能用的原因；dir_fd 安全打开、原子写和安全删除助手
-Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
+Output: 私密路径规则和配置正则校验结果；工作流正文和逐级打开确认过的路径，或不能用的原因；按实例语言选出的说明书路径 doc_path（英文版在各目录的 en/ 下）；dir_fd 安全打开、原子写和安全删除助手
+Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py、pack.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
         判断包括软链接/硬链接和私密/凭据/系统目录；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
 """
+
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import errno, importlib.util, os, re, secrets, shlex, stat, unicodedata
 
 MAX_BYTES = 256 * 1024   # 工作流正文最多读多少；超过按不能用处理
@@ -31,7 +39,11 @@ def safe_display(x, limit=240):
 
 
 class WorkflowError(Exception):
-    """自定义工作流不能用。str(e) 是给主人看的原因。"""
+    """自定义工作流不能用。str(e) 是给主人看的原因。code 是机器原因码：判断走它，不认翻译后的文字。"""
+
+    def __init__(self, msg, code=""):
+        super().__init__(msg)
+        self.code = code
 
 
 class ShapeError(ValueError):
@@ -68,6 +80,13 @@ def cfg_lang(cfg):
 
 def tr_cfg(key, cfg=None, **params):
     return _i18n().tr(cfg_lang(cfg) if cfg is not None else "zh", key, **params)
+
+
+def doc_path(d, name, cfg=None):
+    """智能体读的说明书按实例语言选（只在这里选）：英文实例先读 d/en/name（英文版的文件名和中文原件相同），没有退回中文原件 d/name；
+    中文实例只读 d/name，一个字节不变。只算路径，在不在、读不读由调用方看。"""
+    en = os.path.join(d, "en", name)
+    return en if cfg_lang(cfg) == "en" and os.path.isfile(en) else os.path.join(d, name)
 
 
 def _rx_compile(key, pat, lang="zh"):
@@ -228,19 +247,19 @@ def workflow_text(v):
     """workflow 配置值的唯一形状归一：缺失/null 是空串；只接受字符串。其余都按形状不对。"""
     if v is None: return ""
     if isinstance(v, str): return v.strip()
-    raise ShapeError(f"workflow 只能写字符串或 null，现在是 {type(v).__name__}")
+    raise ShapeError(T('workflow 只能写字符串或 null，现在是 {0}', type(v).__name__))
 
 
 def projects_error(projects, cfg=None):
     """projects.json 的 workflow 和仓库清单形状问题；没有问题是空串。损坏以外的形状不对也按失败关闭处理。
     repos 是 5.6 的多仓库读侧形状；不写时就是 5.5 的 repo 单仓库旧形状。repo 只是旧读者兼容镜像：
     有 repos 时新版本以 repos 为准。仓库重复出现不再失败关闭（5.6 起）：赢法在 members 的归属解析，冲突上报不静默。"""
-    if not isinstance(projects, dict): return "最外层不是对象"
+    if not isinstance(projects, dict): return T('最外层不是对象')
     for name, e in projects.items():
-        if not isinstance(e, dict): return f"项目 {name} 不是对象"
+        if not isinstance(e, dict): return T('项目 {0} 不是对象', name)
         if "workflow" in e:
             try: workflow_text(e.get("workflow"))
-            except ShapeError as x: return f"项目 {name} 的 {x}"
+            except ShapeError as x: return T('项目 {0} 的 {1}', name, x)
         if "repo" in e and not isinstance(e.get("repo"), str):
             return tr_cfg("projects.shape.repo", cfg, project=name)
         rs = e.get("repos")
@@ -279,7 +298,7 @@ def resolved_path(v, inst):
 def symlink_remedy(v, inst):
     """软链接错误的固定改法：让主人确认落点后改用真实路径。"""
     rp = resolved_path(v, inst)
-    return f"这条路径经过软链接。确认它指向的是你要的文件后，改成真实路径：{rp}" if rp else ""
+    return T('这条路径经过软链接。确认它指向的是你要的文件后，改成真实路径：{0}', rp) if rp else ""
 
 
 def project_set_command(project, path):
@@ -294,10 +313,10 @@ def forbidden(p, inst, cfg):
     """逐级打开确认过的工作流落在哪里不能用：实例运行态和配置、私密路径、凭据路径、系统目录。返回原因，能用是空串。"""
     ri = os.path.realpath(inst)
     local = [os.path.join(ri, d) for d in ("state", "logs", "inbox")]
-    if under(p, local) or p == os.path.realpath(os.path.join(ri, "config.json")): return "在实例的运行态或配置里"
-    if is_private(p, private_rules(cfg)): return "在配置的私密路径里"
-    if credential_hit(p, cfg): return "在凭据路径里"
-    if p == os.sep or under(p, SYSTEM_DIRS): return "在系统目录里"
+    if under(p, local) or p == os.path.realpath(os.path.join(ri, "config.json")): return T('在实例的运行态或配置里')
+    if is_private(p, private_rules(cfg)): return T('在配置的私密路径里')
+    if credential_hit(p, cfg): return T('在凭据路径里')
+    if p == os.sep or under(p, SYSTEM_DIRS): return T('在系统目录里')
     return ""
 
 
@@ -372,15 +391,15 @@ class _Forbid:
             if p != os.sep: self.zones[(st.st_dev, st.st_ino)] = why   # 根目录只不许当最终落点，它下面还有能用的目录，不算整个子树都在禁区里
 
     def _entries(self):
-        yield os.sep, "在系统目录里"
-        for p in SYSTEM_DIRS: yield p, "在系统目录里"
+        yield os.sep, T('在系统目录里')
+        for p in SYSTEM_DIRS: yield p, T('在系统目录里')
         for raw in (self.cfg or {}).get("credential_paths") or []:
             q = X(raw).rstrip(os.sep)
-            if q and os.path.isabs(q): yield os.path.realpath(q), "在凭据路径里"
-        for p in private_rules(self.cfg)[0]: yield p, "在配置的私密路径里"
+            if q and os.path.isabs(q): yield os.path.realpath(q), T('在凭据路径里')
+        for p in private_rules(self.cfg)[0]: yield p, T('在配置的私密路径里')
         ri = os.path.realpath(self.inst)
-        for d in ("state", "logs", "inbox"): yield os.path.join(ri, d), "在实例的运行态或配置里"
-        yield os.path.realpath(os.path.join(ri, "config.json")), "在实例的运行态或配置里"
+        for d in ("state", "logs", "inbox"): yield os.path.join(ri, d), T('在实例的运行态或配置里')
+        yield os.path.realpath(os.path.join(ri, "config.json")), T('在实例的运行态或配置里')
 
     def path_why(self, p):
         return forbidden(p, self.inst, self.cfg)
@@ -392,7 +411,7 @@ class _Forbid:
         return workflow_forbidden(where, why)
 
     def cannot_confirm(self, where, detail):
-        return WorkflowError(f"读不到工作流：{safe_display(where)} 没法确认文件身份（{detail}）")
+        return WorkflowError(T('读不到工作流：{0} 没法确认文件身份（{1}）', safe_display(where), detail))
 
     def fd_check(self, fd, where, final=True):
         """逐级都查。报错优先级：先按 (st_dev, st_ino) 查禁区的身份表，判得出在禁区里就先报禁区原因；判不出才要求真实路径
@@ -423,7 +442,7 @@ def fd_path(fd, where, fb):
 
 def workflow_forbidden(where, why):
     """禁区错误的统一文案：fd 真实身份判断的各层共用，避免同一句话散成多份。"""
-    return WorkflowError(f"工作流路径 {safe_display(where)} {why}，不能用")
+    return WorkflowError(T('工作流路径 {0} {1}，不能用', safe_display(where), why))
 
 
 def zone_why(fb, fd, where):
@@ -452,12 +471,12 @@ def _shown(stack, part=""):
 
 def _platform_error():
     miss = [n for n in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK") if not hasattr(os, n)]
-    if miss: return "这个平台读不了自定义工作流，原因：没有 " + "、".join(miss) + "，不能安全打开；不会退回不安全读法"
+    if miss: return T('这个平台读不了自定义工作流，原因：没有 ') + T('、').join(miss) + T('，不能安全打开；不会退回不安全读法')
     return ""
 
 
 def _dirfd_error():
-    return WorkflowError("这个平台读不了自定义工作流，原因：os.open 不支持 dir_fd，不能逐级安全打开；不会退回不安全读法")
+    return WorkflowError(T('这个平台读不了自定义工作流，原因：os.open 不支持 dir_fd，不能逐级安全打开；不会退回不安全读法'))
 
 
 def dir_open_flags():
@@ -804,12 +823,12 @@ def _open_one(fd, part, flags, stack, missing, forbid=None, whole=""):
         is_link = False
         try: is_link = stat.S_ISLNK(os.lstat(part, dir_fd=fd).st_mode)
         except (OSError, NotImplementedError): pass
-        if e.errno == errno.ELOOP or is_link: raise WorkflowError(f"工作流路径经过软链接 {where}，不能用：软链接的落点可能换成私密或系统文件") from None
+        if e.errno == errno.ELOOP or is_link: raise WorkflowError(T('工作流路径经过软链接 {0}，不能用：软链接的落点可能换成私密或系统文件', where), code="symlink") from None
         if e.errno in (errno.ENOENT, errno.ENOTDIR):
             if forbid and (why := missing_why(forbid, fd, where, whole, where)): raise forbid.forbidden_error(whole or where, why) from None
-            if e.errno == errno.ENOTDIR: raise WorkflowError(f"读不到工作流：{where} 的上一级不是目录") from None
+            if e.errno == errno.ENOTDIR: raise WorkflowError(T('读不到工作流：{0} 的上一级不是目录', where), code="notdir") from None
             raise WorkflowError(missing) from None
-        raise WorkflowError(f"读不到工作流：{where} 打不开（{e.strerror or type(e).__name__}）") from None
+        raise WorkflowError(T('读不到工作流：{0} 打不开（{1}）', where, e.strerror or type(e).__name__)) from None
 
 
 def open_secure_path(raw, inst, cfg, missing, final_dir, forbid=None, workflow_style=False):
@@ -833,7 +852,7 @@ def _open_secure(path, final_dir, missing, forbid=None):
     if bad_platform := _platform_error(): raise WorkflowError(bad_platform)
     flags0 = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
     try: fd = os.open(os.sep, flags0 | os.O_DIRECTORY)
-    except OSError as e: raise WorkflowError(f"读不到工作流：根目录打不开（{e.strerror or type(e).__name__}）") from None
+    except OSError as e: raise WorkflowError(T('读不到工作流：根目录打不开（{0}）', e.strerror or type(e).__name__)) from None
     stack, parts = [], path.split(os.sep)[1:]
     parts = [x for x in parts if x not in ("", ".")]
     whole = os.path.normpath(_shown(parts))   # 整条路径的规范写法。从清过的各级拼，不直接 normpath 原写法：那样开头的双斜杠会留着，前缀规则认不出 //etc/… 这类拼法
@@ -854,10 +873,10 @@ def _open_secure(path, final_dir, missing, forbid=None):
         return fd, _shown(stack)
     except Exception as e:
         os.close(fd)
-        if isinstance(e, WorkflowError) and "经过软链接" in str(e) and "改成真实路径" not in str(e):
+        if isinstance(e, WorkflowError) and e.code == "symlink":   # 机器原因码：翻译后的文字不当机器值用
             try: rp = os.path.realpath(path)
             except (OSError, ValueError): rp = ""
-            if rp: raise WorkflowError(str(e) + f"。这条路径经过软链接。确认它指向的是你要的文件后，改成真实路径：{rp}") from None
+            if rp: raise WorkflowError(str(e) + T('。这条路径经过软链接。确认它指向的是你要的文件后，改成真实路径：{0}', rp), code="symlink-advised") from None
         raise
 
 
@@ -871,23 +890,23 @@ class SecureWorkflow:
 def read_secure(v, inst, cfg=None):
     """读取一个自定义工作流。任何一级软链接、硬链接、禁区、非普通文件、超大或读不了都抛 WorkflowError；非字符串形状抛 ShapeError。"""
     text = workflow_text(v)
-    if "\0" in text: raise WorkflowError("这个平台读不了自定义工作流，原因：路径里有 NUL 字节；不会退回不安全读法")
+    if "\0" in text: raise WorkflowError(T('这个平台读不了自定义工作流，原因：路径里有 NUL 字节；不会退回不安全读法'))
     raw = _absolute(text, inst)
-    if not raw: raise WorkflowError("读不到工作流：没写路径")
+    if not raw: raise WorkflowError(T('读不到工作流：没写路径'))
     fb = _Forbid(inst, cfg or {})
-    missing = f"读不到工作流：路径 {raw} 不存在"
+    missing = T('读不到工作流：路径 {0} 不存在', raw)
     is_md = raw.rstrip(os.sep).endswith(".md")
     try:
         fd, setting_path, fb = open_secure_path(raw, inst, cfg or {}, missing, not is_md, fb, workflow_style=True)
     except WorkflowError as e:
-        if is_md or "上一级不是目录" not in str(e): raise
+        if is_md or getattr(e, "code", "") != "notdir": raise   # 机器原因码：非目录才退回按目录再试
         fd, setting_path, fb = open_secure_path(raw, inst, cfg or {}, missing, False, fb, workflow_style=True)
     try:
         if is_md:
             content_path = setting_path
         else:
-            if not stat.S_ISDIR(os.fstat(fd).st_mode): raise WorkflowError(f"读不到工作流：{setting_path} 不是工作流目录或 .md 文件")
-            missing_skill = f"读不到工作流：工作流文件 {os.path.join(setting_path, 'SKILL.md')} 不存在"
+            if not stat.S_ISDIR(os.fstat(fd).st_mode): raise WorkflowError(T('读不到工作流：{0} 不是工作流目录或 .md 文件', setting_path))
+            missing_skill = T('读不到工作流：工作流文件 {0} 不存在', os.path.join(setting_path, 'SKILL.md'))
             nxt = _open_one(fd, "SKILL.md", os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | os.O_NOFOLLOW | os.O_NONBLOCK, setting_path.split(os.sep)[1:], missing_skill, None)
             content_path = os.path.join(setting_path, "SKILL.md")
             try: fb.fd_check(nxt, content_path)
@@ -895,18 +914,18 @@ def read_secure(v, inst, cfg=None):
                 os.close(nxt); raise
             os.close(fd); fd = nxt
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode): raise WorkflowError(f"读不到工作流：{content_path} 不是文件")
-        if st.st_nlink != 1: raise WorkflowError(f"读不到工作流：{content_path} 有硬链接（st_nlink={st.st_nlink}），不能用：同一内容可能有别的入口")
-        if st.st_size > MAX_BYTES: raise WorkflowError(f"读不到工作流：{content_path} 超过 {MAX_BYTES // 1024}KB")
+        if not stat.S_ISREG(st.st_mode): raise WorkflowError(T('读不到工作流：{0} 不是文件', content_path))
+        if st.st_nlink != 1: raise WorkflowError(T('读不到工作流：{0} 有硬链接（st_nlink={1}），不能用：同一内容可能有别的入口', content_path, st.st_nlink))
+        if st.st_size > MAX_BYTES: raise WorkflowError(T('读不到工作流：{0} 超过 {1}KB', content_path, MAX_BYTES // 1024))
         data = b""
         while len(data) <= MAX_BYTES:
             try: chunk = os.read(fd, MAX_BYTES + 1 - len(data))
-            except OSError as e: raise WorkflowError(f"读不到工作流：工作流文件 {content_path} 读不了（{e.strerror or type(e).__name__}）") from None
+            except OSError as e: raise WorkflowError(T('读不到工作流：工作流文件 {0} 读不了（{1}）', content_path, e.strerror or type(e).__name__)) from None
             if not chunk: break
             data += chunk
-        if len(data) > MAX_BYTES: raise WorkflowError(f"读不到工作流：{content_path} 超过 {MAX_BYTES // 1024}KB")
+        if len(data) > MAX_BYTES: raise WorkflowError(T('读不到工作流：{0} 超过 {1}KB', content_path, MAX_BYTES // 1024))
         try: body = data.decode("utf-8")
-        except UnicodeDecodeError: raise WorkflowError(f"读不到工作流：工作流文件 {content_path} 读不了（UnicodeDecodeError）") from None
+        except UnicodeDecodeError: raise WorkflowError(T('读不到工作流：工作流文件 {0} 读不了（UnicodeDecodeError）', content_path)) from None
         return SecureWorkflow(body, setting_path, content_path)
     finally:
         os.close(fd)

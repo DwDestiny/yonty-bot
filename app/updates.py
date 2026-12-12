@@ -6,6 +6,14 @@ Input:  bridge 的服务线程每分钟调 tick()；主人私聊的 /updates；/
 Output: 装好的工具、state/updates.json 里的记录（info）、给主人的提醒、决策日志
 Pos:    只由服务进程用，没有命令行入口；会话和任务触发不了，也改不了（代码和 state 都锁着）。不碰守则、凭据、登录态。
 """
+
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import importlib.util, json, logging, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -48,7 +56,7 @@ REG = "https://registry.npmjs.org"
 # 工具清单：名字 -> 怎么装。npm：全局 npm 包，补丁版自动装；claude：独立目录装好、测过才换；其余只提醒
 TOOLS = {"lark-cli": {"npm": "@larksuite/cli", "bin": "lark-cli"}, "wecom-cli": {"npm": "@wecom/cli", "bin": "wecom-cli"},
          "mcporter": {"npm": "mcporter", "bin": "mcporter"}, "claude": {"pkg": "@anthropic-ai/claude-code", "bin": "claude"},
-         "wecom-sdk": {"dep": "@wecom/aibot-node-sdk", "note": "随 yonty-bot 的版本走"}, "gh": {"bin": "gh", "note": "在终端按官方说明装"}}
+         "wecom-sdk": {"dep": "@wecom/aibot-node-sdk", "note": T('随 yonty-bot 的版本走')}, "gh": {"bin": "gh", "note": T('在终端按官方说明装')}}
 KEEP = 2   # Claude Code 独立目录留几个版本
 BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")   # Claude Code 的各版装进 <这里>/<版本>/：跟 agent_updates.ISO_BASE 同一个共享目录，同一个系统用户下的实例共用一份
 shared_hold = None   # bridge 加载后放进来（agent_updates.shared_hold）：共用这个版本目录的实例不止一个就返回 True——清理旧版本一个都不删；没接上（不在服务里）就是查不了，同样不删
@@ -116,7 +124,7 @@ def check_bot(meta):
     src = meta.get("source")
     if not src or not os.path.isdir(os.path.join(src, ".git")): return None
     rc, out = run(["git", "-C", src, "fetch", "-q", "origin"], 120)
-    if rc: raise RuntimeError("取不到源码仓库的更新：" + out[-200:])
+    if rc: raise RuntimeError(T('取不到源码仓库的更新：') + out[-200:])
     g = lambda *a: run(["git", "-C", src, *a])[1].strip()
     new = ver(g("show", "@{u}:VERSION"))
     notes, wait = {}, ""
@@ -125,7 +133,7 @@ def check_bot(meta):
     cur = meta.get("version") or ""
     manual = [v for v in notes if newer(v, cur) and not newer(v, new)]
     return {"current": cur, "latest": new, "changes": g("log", "--format=%s", f"{meta.get('commit') or 'HEAD'}..@{{u}}")[:600],
-            "manual": "；".join(notes[v] for v in manual), "wait": newer(wait, cur),
+            "manual": T('；').join(notes[v] for v in manual), "wait": newer(wait, cur),
             "points": changelog_points(g("show", "@{u}:CHANGELOG.md"), new)}
 
 def gist(text, width=160):
@@ -204,7 +212,7 @@ def up_npm(tool, v):
     npm_install(t["npm"], old)
     back = current(tool) == old
     put(doing=None)
-    return False, f"{tool} {v} 没装成，" + (f"已退回 {old}" if back else tr("update.rollback_bad", old=old, tool=tool)) + (f"。{out.strip()[-200:]}" if rc else "。")
+    return False, T('{0} {1} 没装成，', tool, v) + (T('已退回 {0}', old) if back else tr("update.rollback_bad", old=old, tool=tool)) + (T('。') + out.strip()[-200:] if rc else T('。'))
 
 def claude_dir(v): return os.path.join(BASE, v)
 def claude_exe(v): return os.path.join(claude_dir(v), "node_modules", ".bin")
@@ -278,23 +286,23 @@ def up_claude(v, meta, pre=None, tested=False):
         if not os.path.exists(os.path.join(claude_exe(v), "claude")): return False, i18n.tr("zh", "updates.claude.gone")
     else:
         ok, why = fetch_claude(v)
-        if not ok: return False, "Claude Code 没下好：" + why
+        if not ok: return False, T('Claude Code 没下好：') + why
         env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}
         env.update(PATH=claude_exe(v) + os.pathsep + env.get("PATH", ""), DISABLE_AUTOUPDATER="1")
         src = meta.get("source") or ROOT
         tmp = scratch_dir()
         try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 不往源码仓库里写
         finally: fsio.rmdir_under(tmp, scratch_root(), "selfcheck scratch directory")
-        if rc: return False, "新版 Claude Code 下测试没过，没换。" + out.strip()[-300:]
+        if rc: return False, T('新版 Claude Code 下测试没过，没换。') + out.strip()[-300:]
         rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
-        if rc: return False, "新版 Claude Code 的缓存检查没过，没换。" + out.strip()[-300:]
+        if rc: return False, T('新版 Claude Code 的缓存检查没过，没换。') + out.strip()[-300:]
     if pre and (why := pre([os.path.join(claude_exe(v), "claude")])): return False, why   # 装好了、还没换：调用方的适配自测没过就不换，原因也由调用方给
     old = current("claude"); use_claude(v)
-    return True, f"Claude Code {old} → {v}（测试和缓存检查都过了）"
+    return True, T('Claude Code {0} → {1}（测试和缓存检查都过了）', old, v)
 
 def apply(tool, v, meta, pre=None, tested=False):
     """装一个；同一时间只装一个。失败的版本记下来，不自动重试；调用方说“这一刻不能换”（pre 抛 Hold）的不算失败。"""
-    if not busy.acquire(blocking=False): return False, "已经有一个在装，等它装完。"
+    if not busy.acquire(blocking=False): return False, T('已经有一个在装，等它装完。')
     try:
         ok, text = up_claude(v, meta, pre, tested) if tool == "claude" else up_npm(tool, v)
         if ok:
@@ -307,7 +315,7 @@ def apply(tool, v, meta, pre=None, tested=False):
         return False, str(e)
     except Exception as e:
         log.exception("update %s failed", tool); note("failed", tool, (state().get("failed") or {}).get(tool, []) + [v])
-        return False, f"{tool} {v} 没装成：{e or tr('upgrade.error_unknown')}"
+        return False, T('{0} {1} 没装成：{2}', tool, v, e or tr('upgrade.error_unknown'))
     finally: busy.release()
 
 def recover():
@@ -316,7 +324,7 @@ def recover():
     if not d: return ""
     note("failed", d["tool"], (state().get("failed") or {}).get(d["tool"], []) + [d["to"]])
     npm_install(TOOLS[d["tool"]]["npm"], d["from"]); put(doing=None)
-    return f"{d['tool']} 装 {d['to']} 时服务停了，已退回 {d['from']}。"
+    return T('{0} 装 {1} 时服务停了，已退回 {2}。', d['tool'], d['to'], d['from'])
 
 def baseline():
     """第一次：把现在用的 Claude Code 原版本装一份到独立目录，以后终端里自动升级不会带着机器人换。"""
@@ -341,11 +349,11 @@ def tick(cfg, meta, idle, tell, upgrade, decide=None, quiet=None):
         if k == "auto": auto.append(name)
         elif k and (s.get("told") or {}).get(name) != x["latest"]: asks.append((name, k, x))
     if asks:
-        lines = ["有新版："]
+        lines = [T('有新版：')]
         for name, k, x in asks:
             if name == "yonty-bot": lines += bot_lines(x, lang()); continue
-            how = "发 /upgrade 升" if name == "yonty-bot" else TOOLS[name]["note"] if k == "tell" else claude_how() if name == "claude" and s.get("auto", True) else f"发 /updates up {name} 装"   # Claude Code 也走自动换（agent_updates.roll）；/updates off 之后才要主人自己发
-            lines.append(f"· {name} {x['current']} → {x['latest']}，{how}" + (f"。要人工做：{x['manual']}" if x.get("manual") else ""))
+            how = T('发 /upgrade 升') if name == "yonty-bot" else TOOLS[name]["note"] if k == "tell" else claude_how() if name == "claude" and s.get("auto", True) else T('发 /updates up {0} 装', name)   # Claude Code 也走自动换（agent_updates.roll）；/updates off 之后才要主人自己发
+            lines.append(f"· {name} {x['current']} → {x['latest']}，{how}" + (T('。要人工做：{0}', x['manual']) if x.get("manual") else ""))
             if x.get("changes") and name == "yonty-bot": lines += ["  " + l for l in x["changes"].splitlines()[:5]]
         if tell("\n".join(lines)):
             for name, _, x in asks: note("told", name, x["latest"])
@@ -366,7 +374,7 @@ def tick(cfg, meta, idle, tell, upgrade, decide=None, quiet=None):
                 tell(tr("upd.bot_auto_failed", cur=s["info"][name]["current"] or "?", new=v, why=f"{type(e).__name__}: {e}"))
                 raise   # 错误照常往上抛（updates_kick 记日志），不在这里咽掉
         ok, text = apply(name, v, meta)
-        tell(("自动更新：" if ok else "自动更新没成：") + text)
+        tell((T('自动更新：') if ok else T('自动更新没成：')) + text)
         if not idle(): return
 
 # ---------- 自检临时目录（产品升级和包自检曾共用；包跟踪删了，产品升级仍在用） ----------
@@ -394,14 +402,14 @@ def status_line(meta):
 # ---------- /updates ----------
 def list_text():
     s = state(); info = s.get("info") or {}
-    if not info: return "还没查过更新，发 /updates check 现在查。"
+    if not info: return T('还没查过更新，发 /updates check 现在查。')
     todo = [n for n, x in info.items() if newer(x.get("latest"), x.get("current"))]
-    out = [f"{len(todo)} 个有新版。" if todo else "都是最新。"]
+    out = [T('{0} 个有新版。', len(todo)) if todo else T('都是最新。')]
     for n, x in info.items():
         pin, bad = (s.get("pin") or {}).get(n), x.get("latest") in (s.get("failed") or {}).get(n, [])
-        out.append(f"· {n} {x['current'] or '？'}" + (f" → {x['latest']}" if n in todo else "") + ("（不自动更新）" if pin else "（装过没成）" if bad and n in todo else ""))
-    out.append(f"自动装补丁版：{'开' if s.get('auto', True) else '关'}，上次查 {tzone.strftime('%m-%d %H:%M', inst_cfg(), s.get('last', 0))}")
-    out.append("/updates check｜on｜off｜pin 名字｜unpin 名字｜up 名字")
+        out.append(f"· {n} {x['current'] or '？'}" + (f" → {x['latest']}" if n in todo else "") + (T('（不自动更新）') if pin else T('（装过没成）') if bad and n in todo else ""))
+    out.append(T('自动装补丁版：{0}，上次查 {1}', '开' if s.get('auto', True) else T('关'), tzone.strftime('%m-%d %H:%M', inst_cfg(), s.get('last', 0))))
+    out.append(T('/updates check｜on｜off｜pin 名字｜unpin 名字｜up 名字'))
     return "\n".join(out)
 
 def command(text, meta, tell, upgrade):
@@ -412,20 +420,20 @@ def command(text, meta, tell, upgrade):
         start = globals().get("bg_start")
         if start: return start("yb-bg-updates-command", lambda: tell(f()))
         return threading.Thread(target=lambda: tell(f()), daemon=True, name="yb-bg-updates-command").start()
-    if a[0] == "check": bg(lambda: (check(meta), list_text())[1]); return "在查。"
-    if a[0] in ("on", "off") and len(a) == 1: put(auto=a[0] == "on"); return "补丁版自动装：" + ("开" if a[0] == "on" else "关")
+    if a[0] == "check": bg(lambda: (check(meta), list_text())[1]); return T('在查。')
+    if a[0] in ("on", "off") and len(a) == 1: put(auto=a[0] == "on"); return T('补丁版自动装：') + ("开" if a[0] == "on" else T('关'))
     names = ["yonty-bot"] + list(TOOLS)
     if a[0] not in ("pin", "unpin", "up") or len(a) != 2 or a[1] not in names:
-        return "写法：/updates check｜on｜off｜pin 名字｜unpin 名字｜up 名字。名字：" + "、".join(names)
+        return T('写法：/updates check｜on｜off｜pin 名字｜unpin 名字｜up 名字。名字：') + T('、').join(names)
     n, s = a[1], state()
-    if a[0] == "pin": note("pin", n, (s.get("info") or {}).get(n, {}).get("current") or True); return f"{n} 停在现在的版本，不提醒也不自动装。"
+    if a[0] == "pin": note("pin", n, (s.get("info") or {}).get(n, {}).get("current") or True); return T('{0} 停在现在的版本，不提醒也不自动装。', n)
     if a[0] == "unpin":
         with lock: put(pin={k: v for k, v in state().get("pin", {}).items() if k != n})
-        return f"{n} 恢复更新。"
+        return T('{0} 恢复更新。', n)
     x = (s.get("info") or {}).get(n)
     if n == "yonty-bot": return upgrade()
-    if TOOLS[n].get("note"): return f"{n} {TOOLS[n]['note']}，这里不装。"
-    if not x or not newer(x["latest"], x["current"]): return f"{n} 没有新版。"
-    if n in (s.get("pin") or {}): return f"{n} 停在现在的版本，先发 /updates unpin {n}。"
-    bg(lambda: (lambda r: ("装好了：" if r[0] else "没装成：") + r[1])(apply(n, x["latest"], meta)))
-    return f"开始装 {n} {x['latest']}" + ("，要跑完整测试和缓存检查，十来分钟。" if n == "claude" else "。")
+    if TOOLS[n].get("note"): return T('{0} {1}，这里不装。', n, TOOLS[n]['note'])
+    if not x or not newer(x["latest"], x["current"]): return T('{0} 没有新版。', n)
+    if n in (s.get("pin") or {}): return T('{0} 停在现在的版本，先发 /updates unpin {1}。', n, n)
+    bg(lambda: (lambda r: (T('装好了：') if r[0] else T('没装成：')) + r[1])(apply(n, x["latest"], meta)))
+    return T('开始装 {0} {1}', n, x['latest']) + (T('，要跑完整测试和缓存检查，十来分钟。') if n == "claude" else "。")

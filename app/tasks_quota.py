@@ -4,6 +4,14 @@ Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import json, os, re, time, uuid
 
 tk: object   # tasks.py 加载本模块前放进来
@@ -108,35 +116,34 @@ def to_agent(tid, name="zcode"):
         return tk.switch_refused(t, "EXPLICIT_AGENT", block, name)
     code, why = agents.movable(tk._me(), t, name, coded=True)   # 能力边界和 /model、失败交接同一条判定（movable 里调 switch_unfit）
     if why: return tk.switch_refused(t, code, why, name)   # 原因码空串（本来就不是 Claude 在做）也落账：note_switch_refusal 按 CAPABILITY_MISSING 记
-    if t["status"] != "approved": return "不在排队"
+    if t["status"] != "approved": return T('不在排队')
     if tk.alive(t):
         tk.stop(t)
-        if tk.alive(t): return "上一轮还没停下来，过一会儿再换"
+        if tk.alive(t): return T('上一轮还没停下来，过一会儿再换')
     wt, b, note = t["worktree"], t["branch"], ""
-    if os.path.isdir(wt + ".claude"): return "已经换过一次"
+    if os.path.isdir(wt + ".claude"): return T('已经换过一次')
     if os.path.isdir(wt):
-        if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return "工作树不在任务分支上（可能停在变基中途）"
+        if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return T('工作树不在任务分支上（可能停在变基中途）')
         tk.git(wt, "add", "-A")
         if tk.git(wt, "diff", "--cached", "--quiet").returncode:
-            r = tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-qm", "wip：换人前的存档", "--no-verify")
-            if r.returncode: return "没提交的改动存不下来：" + (r.stderr or r.stdout).strip()[-150:]
+            r = tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-qm", T('wip：换人前的存档'), "--no-verify")
+            if r.returncode: return T('没提交的改动存不下来：') + (r.stderr or r.stdout).strip()[-150:]
         base = t.get("base") or "HEAD"
         note = tk.cut(tk.git(wt, "log", "--oneline", f"{base}..HEAD").stdout + tk.git(wt, "diff", "--stat", f"{base}...HEAD").stdout, 2500)
         r = tk.git(wt, "checkout", "-q", "--detach")
         if r.returncode == 0: r = tk.git(t["repo"], "worktree", "move", wt, wt + ".claude")
         if r.returncode:
-            tk.git(wt, "checkout", "-q", b); return "工作树挪不开：" + r.stderr.strip()[-150:]
+            tk.git(wt, "checkout", "-q", b); return T('工作树挪不开：') + r.stderr.strip()[-150:]
     got = [x for x in tk.inbox_items(tid) if x.get("kind", "指令") == "指令"]
     old, conf = tk.agent_of(t).label, tk.agents.profile(tk._me(), name, probe=False).get("conf") or {}
-    takeover = (f"\n[换人接手] 这个任务先由 {old}（{t.get('model')}）做，额度用完了，现在换你接着做。已有的提交都在分支上（没提交的存成了一个“wip”提交），"
-                f"先看 git log、git diff 再动手。\n" + (f"之前收到过的指令，编号 {'、'.join('i%d' % x['n'] for x in got)}，开工前逐条用 inbox 命令重新取一遍。\n" if got else "")
-                + "待办清单：" + "；".join(f"{x.get('content')}（{x.get('status')}）" for x in t.get("todos") or []) + f"\n分支上的改动：\n{note}\n") if t.get("session_started") else t.get("takeover", "")
+    takeover = (T('\n[换人接手] 这个任务先由 {0}（{1}）做，额度用完了，现在换你接着做。已有的提交都在分支上（没提交的存成了一个“wip”提交），先看 git log、git diff 再动手。\n', old, t.get('model')) + (T('之前收到过的指令，编号 {0}，开工前逐条用 inbox 命令重新取一遍。\n', T('、').join('i%d' % x['n'] for x in got)) if got else "")
+                + T('待办清单：') + T('；').join(f"{x.get('content')}（{x.get('status')}）" for x in t.get("todos") or []) + T('\n分支上的改动：\n{0}\n', note)) if t.get("session_started") else t.get("takeover", "")
     new_scope, scope_why, fid = tk.refreeze_scope(t, name, "quota")   # 换家不清范围（P1b MR5）：按成员重新冻结同一份，冻结不了就不挪
     if scope_why: return tk.switch_refused(t, "CAPABILITY_MISSING", tk.tr("tasks.handover_scope_failed", why=scope_why), name)
     tk.update(tid, agent=name, model=conf.get("model"), effort=conf.get("effort", "high"), agent_back={"model": t.get("model"), "effort": t.get("effort")},
            moved=tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + b).returncode == 0, session_id=str(uuid.uuid4()), session_started=False, forked_from="", cost_base=-(t.get("cost") or 0),
            takeover=takeover, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), verify_round=0, next_prompt=None, quota_hold=None, wait_why="", auto_model=True, agent_auto=True)   # 额度不够系统挪过去的：接不了时 may_switch_agent 许换
-    tk.decide("换智能体接手", task=tk.ref(t), why="Claude 额度不够，主人要换")
+    tk.decide(T('换智能体接手'), task=tk.ref(t), why=T('Claude 额度不够，主人要换'))
     return ""
 
 
@@ -148,15 +155,15 @@ def left_text(sec):
 def quota_text(q=None, now=None):
     """额度还剩多少、多久后刷新。所有给人看额度的地方都用它；快照超过 30 分钟才说是多久前的。"""
     q, now, out = q if q is not None else tk.quota(), now or time.time(), []
-    for k, n in (("five_hour", "5 小时"), ("seven_day", "7 天")):
+    for k, n in (("five_hour", T('5 小时')), ("seven_day", T('7 天'))):
         w = (q.get("windows") or {}).get(k)
         if not w: continue
         r = w.get("resetsAt") or 0
-        if r and r <= now: out.append(f"{n}额度：已经刷新，还没有新数据"); continue
-        out.append(f"{n}额度：剩 {max(0, round((1 - (w.get('utilization') or 0)) * 100))}%" + (f"，{tk.left_text(r - now)}后刷新" if r else ""))
+        if r and r <= now: out.append(T('{0}额度：已经刷新，还没有新数据', n)); continue
+        out.append(T('{0}额度：剩 {1}%', n, max(0, round((1 - (w.get('utilization') or 0)) * 100))) + (T('，{0}后刷新', tk.left_text(r - now)) if r else ""))
     if not out: return ""
     old = now - (q.get("at") or now)
-    return "\n".join(out) + (f"\n（{tk.left_text(old)}前的数据）" if old > 1800 else "")
+    return "\n".join(out) + (T('\n（{0}前的数据）', tk.left_text(old)) if old > 1800 else "")
 
 
 def quota_line(q=None):
@@ -169,15 +176,15 @@ def quota_alerts(q=None, now=None):
     for k, w in (q.get("windows") or {}).items():
         u, reset = w.get("utilization") or 0, w.get("resetsAt") or 0
         if k == "five_hour" and u >= a.get("five_hour", 0.85):
-            out.append((k, u, reset, f"5 小时额度只剩 {max(0, round((1 - u) * 100))}%"))
+            out.append((k, u, reset, T('5 小时额度只剩 {0}%', max(0, round((1 - u) * 100)))))
         elif k == "five_hour" and reset > now and u >= 0.25 and a.get("five_hour_pace", 1.5) and now - (q.get("at") or now) <= 600:   # 快照过了 10 分钟就不提，免得服务重启、活都停了还拿旧数说事。   # 2026-11-25 主人定：才过 1 小时用了 40% 这种就该提醒。回放 11-21~25 十四个窗口，1.5 响 3 次
             sec = max(60, tk.WINDOW_S[k] - (reset - min(q.get("at") or now, now)))   # 快照那一刻窗口开了多久
             if u / (sec / tk.WINDOW_S[k]) >= a.get("five_hour_pace", 1.5) - 1e-9:
-                out.append(("five_hour_pace", u, reset, f"5 小时额度才过 {tk.left_text(sec)}，已经用了 {u:.0%}，照这个速度再过 {tk.left_text(sec * (1 - u) / u)}就用完"))
+                out.append(("five_hour_pace", u, reset, T('5 小时额度才过 {0}，已经用了 {1}，照这个速度再过 {2}就用完', tk.left_text(sec), f"{u:.0%}", tk.left_text(sec * (1 - u) / u))))
         if k == "seven_day" and reset > now:
             elapsed = 1 - (reset - now) / tk.WINDOW_S[k]
             if elapsed > 0.05 and u >= 0.3 and u / elapsed >= a.get("seven_day_pace", 1.1):
-                out.append((k, u, reset, f"7 天额度剩 {max(0, round((1 - u) * 100))}%，时间才过 {elapsed:.0%}，照这个速度撑不到刷新"))
+                out.append((k, u, reset, T('7 天额度剩 {0}%，时间才过 {1}，照这个速度撑不到刷新', max(0, round((1 - u) * 100)), f"{elapsed:.0%}")))
     return out
 
 
@@ -409,11 +416,20 @@ def adjust_budget_for_instruction(tid, who, owner, text, kind=None, upper=False,
     return None
 
 
+def budget_why_shown(tk, why):
+    """存盘的检查点依据按实例语言显示：没参数的固定句式（默认依据、没记录）按句式整句映射；带参数或认不出的原样不动。"""
+    if tk.LANG != "en" or not why: return why
+    for key in ("budget.basis.default", "budget.basis.unrecorded"):
+        row = tk.i18n.TEXT.get(key) or {}
+        if why == row.get("zh"): return row.get("en") or why
+    return why
+
+
 def budget_snapshot_text(t, approval=False):
     """检查点同一份说明：/task info 和同事审批快照都用它。金额、估计依据、什么时候触发、怎么改在一处拼。负责人任务没有单任务检查点，照实说。"""
     if tk.team_lead_task(t): return tk.tr("budget.snapshot.lead")
     amount = t.get("budget") or tk.T["budget_default"]
-    why = t.get("budget_why") or tk.tr("budget.basis.unrecorded")
+    why = budget_why_shown(tk, t.get("budget_why") or tk.tr("budget.basis.unrecorded"))
     nxt = max(round(float(amount) + 5, 1), round(float(amount) * 1.5, 1))
     command = tk.tr("budget.command", ref=tk.ref(t), amount=_money(nxt))
     out = tk.tr("budget.snapshot", amount=_money(amount), why=why, command=command)
@@ -431,5 +447,4 @@ def budget_adjust_text(adj, ref):
 
 def checkpoint_text(t, cost, text=""):
     nb = round(max(cost * 1.5, cost + 5))
-    return (f"结论：到检查点（已用 {cost} 美元当量，派活时估的是 {t.get('budget')}：{t.get('budget_why', '')}）。"
-            f"停在这里，分支和会话都留着。\n要接着干：主控用 tasks.py instruct --task {tk.ref(t)}，正文写“继续，预算加到 {nb}”；人直接回 {tk.ref(t)} 继续。\n\n{text}").strip()
+    return (T('结论：到检查点（已用 {0} 美元当量，派活时估的是 {1}：{2}）。停在这里，分支和会话都留着。\n要接着干：主控用 tasks.py instruct --task {3}，正文写“继续，预算加到 {4}”；人直接回 {5} 继续。\n\n{6}', cost, t.get('budget'), t.get('budget_why', ''), tk.ref(t), nb, tk.ref(t), text)).strip()

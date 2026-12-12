@@ -11,6 +11,14 @@ Pos:    机器人实例的硬限制，由 claude-settings.json 引用（matcher:
 为什么：把 MCP 换成命令行（如 mcporter）后，工具名的权限规则管不到它，只能按命令文字拦。
   按文字拦挡得住正常使用，挡不住存心绕过；凭据文件另由 credential_paths 拦。
 """
+
+import os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import importlib.util, json, os, re, sys
 import hook_failclosed as _hook_failclosed
 
@@ -24,7 +32,7 @@ def _load_wfpath():
 
 
 wfpath = _load_wfpath()
-RULE_PREFIX = "机器人规则："
+RULE_PREFIX = T('机器人规则：')
 data = json.load(sys.stdin)
 if data.get("tool_name") != "Bash": sys.exit(0)
 cmd = (data.get("tool_input") or {}).get("command") or ""
@@ -45,7 +53,7 @@ elif owner: who |= {"owner"} | ({"owner_private"} if private else set())
 for r in rules:
     hit = re.search(r.get("match") or "(?!)", cmd)
     if hit and not who & set(r.get("allow") or []):
-        why = r.get("why") or "这条命令这个会话不能用"
-        sys.stderr.write(f"{RULE_PREFIX}{why}（{hit.group(0)}）。不要再试，也不要换别的命令或方式去做；需要的话请对方找主人。\n")
+        why = r.get("why") or T('这条命令这个会话不能用')
+        sys.stderr.write(T('{0}{1}（{2}）。不要再试，也不要换别的命令或方式去做；需要的话请对方找主人。\n', RULE_PREFIX, why, hit.group(0)))
         sys.exit(2)
 sys.exit(0)

@@ -8,16 +8,24 @@ Output: state/deliveries/records.json（每条投递和状态：new 待送、que
         决策日志（改投、拦下、去重、排队、限频）；任务收件箱；给发送方的回执文字
 Pos:    tasks.py 和 bridge 共用。本模块只做判断和记账；真正发到 IM、排进会话队列的是 bridge.delivery_tick
 """
+
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
+
 import hashlib, hmac, json, os, re, time
 
-CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")
+CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 存盘和比对是中文系统词；标记里英文写法在 file() 归一
 REQ_MAX = 5000   # 同事派的任务发到主人私聊的请求最多多少字（两个渠道一条消息都装得下）
 OWNER_CATS = ("授权", "花钱", "方向")
 MEMBER = "成员"   # 投递目标“成员 名字”的目标词
 NEED_REPLY = ("授权", "花钱", "方向", "动作", "问题")
 DEFAULTS = {"max_hops": 3, "owner_max_chars": 300, "other_max_chars": 2000, "dedup_min": 30, "progress_gap_min": 10,
             "progress_max": 5, "owner_per_10min": 4, "owner_per_hour": 12, "pingpong_max": 3, "pingpong_min": 10, "merge_s": 120}
-TARGETS = "主人、派活人、聊天、主控、上级、成员 名字、短名#N、事 项目/事名、记录"
+TARGETS = T('主人、派活人、聊天、主控、上级、成员 名字、短名#N、事 项目/事名、记录')
 
 
 CC = None   # bridge 设：抄送账的记法 (谁, 方向, 正文)，真送到了才调（5.0 规格 12.8）
@@ -96,14 +104,66 @@ def task_sender(tk, t):
 
 
 UPPER = "上级"   # 成员的上级（主人或另一个成员）：成员任务往上交的写法，服务按成员档案算
+def _canon_target(word):
+    """投递目标输入归一成中文存盘词：中英文写法都认（i18n 协议词表），认不出返回空串。"""
+    return _canon_word("deliver_target", word)
+
+
+_I18N_C = [False]   # 同目录 i18n.py，整进程一份；False=还没找过，None=找不到（认不出英文输入，存盘词不受影响）
+
+
+def _i18n_c():
+    if _I18N_C[0] is False:
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+        m = None
+        if os.path.isfile(p):
+            s = importlib.util.spec_from_file_location("yb_i18n_delivery", p)
+            m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+        _I18N_C[0] = m
+    return _I18N_C[0]
+
+
+def _canon_word(ns, word):
+    """协议词输入归一成中文存盘词：中英文写法都认；i18n 不在旁边或认不出返回空串。"""
+    mod = _i18n_c()
+    if not mod: return ""
+    ident = mod.canon(ns, (word or "").strip())
+    return mod.label(ns, ident, "zh") if ident else ""
+
+
+def _canon_cat(word):
+    return _canon_word("deliver_cat", word)
+
+
+def _disp(ns, zh_word):
+    """机器词（目标、类别）给人看：按实例语言取协议词表的显示写法；词表没有的原样。"""
+    mod = _i18n_c()
+    if not mod: return zh_word
+    ident = mod.canon(ns, zh_word)
+    if not ident: return zh_word
+    try: lang = mod.language()
+    except Exception: lang = "zh"
+    return mod.label(ns, ident, lang) if lang == "en" else zh_word   # 中文实例原样（机器词即中文），一个字不变
+
+
+def disp_target(w):
+    return _disp("deliver_target", w)
+
+
+def disp_cat(w):
+    return _disp("deliver_cat", w)
+
+
 def parse_target(s, sender):
     s = (s or "").strip()
+    one = _canon_target(s)
+    if one: s = one   # 目标词的英文写法归一成中文存盘词，后面统一按中文机器词认；认不出的 s 原样
     if s in ("主人", "派活人", "聊天", "主控", "记录"): return {"to": s}
     if s == UPPER: return {"to": UPPER}   # 5.0：成员的上级（主人或另一个成员），服务按成员档案算
-    m = re.match(r"成员\s+(\S+)$", s)
-    if m: return {"to": MEMBER, "name": m.group(1)}
-    m = re.match(r"事\s+([^/\s]+)/(\S+)$", s)
-    if m: return {"to": "事", "project": m.group(1), "thing": m.group(2)}
+    m = re.match(r"(成员|member)\s+(\S+)$", s, re.I)
+    if m: return {"to": MEMBER, "name": m.group(2)}
+    m = re.match(r"(?:事|thing)\s+([^/\s]+)/(.+)$", s, re.I)   # 事名可以带空格（默认事的英文写法 main line 就带）；机器归一在 thing_note
+    if m: return {"to": "事", "project": m.group(1), "thing": m.group(2).strip()}
     if re.match(r"^[^\s#]*#\d+$", s): return {"to": "任务", "ref": s}
     return None
 
@@ -120,7 +180,8 @@ def qid(sender, n):
 
 
 def head(rec):
-    return f"[{rec['from']['ref']} · {rec['kind']} · q{rec['q']}]" if rec.get("q") else f"[{rec['from']['ref']} · {rec['kind']}]"
+    cat = disp_cat(rec['kind'])   # 存盘的中文种类机器词按实例语言显示
+    return f"[{rec['from']['ref']} · {cat} · q{rec['q']}]" if rec.get("q") else f"[{rec['from']['ref']} · {cat}]"
 
 
 
@@ -145,13 +206,13 @@ def direct(tk, t, kind, text, note="", idem="", svc=False):
     sender = {"type": "member", "ref": name, "member": name, "tid": t["id"], "label": tk.members.name_of(tk._me(), name), "owner": False, "hop": 0, "key": origin_key(t, tk), "project": t.get("project")}
     with lock(tk):
         recs = load(tk)
-        if idem and any(x.get("idem") == idem for x in recs): return "这条已经送过，不再送。"
+        if idem and any(x.get("idem") == idem for x in recs): return T('这条已经送过，不再送。')
         rec = {"id": _next_id(tk, recs), "ts": time.time(), "from": sender, "to": {"to": "主人"}, "kind": kind, "text": text, "full": text, "hop": 1,
                "need": kind in ("问题", "授权", "花钱", "方向"), "status": "new", "direct": True, "note": note or "", "idem": idem, **({"svc": True} if svc else {}),
                **({} if r.get("owner") else {"asker": {"id": r.get("id"), "channel": r.get("channel")}})}
         rec["sig"] = _mac(rec)
         recs.append(rec); save(tk, recs)
-    return "已交给主人，下一拍原样发出。"
+    return T('已交给主人，下一拍原样发出。')
 
 
 def upper_gate(tk, sender, tg, kind, text, label, idem):
@@ -164,7 +225,7 @@ def upper_gate(tk, sender, tg, kind, text, label, idem):
         r = direct(tk, t, kind, text, idem=idem)
         if r is None: return None
         if (m.get("perms") or {}).get("to") == "主人" and (lead := M.lead_of(tk._me(), m.get("project") or "", m.get("repo") or "")) and lead["name"] != m["name"]:
-            M.deliver(tk._me(), lead["name"], f"{M.display(m)} 直接发给主人了：{text[:80]}", {"sender_name": M.display(m), "owner": False}, kind="留言", who=M.display(m), idem=f"cc-{idem}" if idem else "")
+            M.deliver(tk._me(), lead["name"], T('{0} 直接发给主人了：{1}', M.display(m), text[:80]), {"sender_name": M.display(m), "owner": False}, kind="留言", who=M.display(m), idem=f"cc-{idem}" if idem else "")
         return r
     return to_member(tk, f"{M.display(m)}（{kind}）", dest, kind, text, idem, who_name=M.display(m))
 
@@ -172,7 +233,7 @@ def upper_gate(tk, sender, tg, kind, text, label, idem):
 def to_member(tk, label, dest, kind, text, idem, who_name=""):
     """写进成员 dest（键）的收件箱（kind=留言，署发送方，不带主人身份；它闲着就在它的线上起一轮）。返回回执。"""
     st, t2, msg = tk.members.deliver(tk._me(), dest, text, {"sender_name": who_name or label, "owner": False}, kind="留言", who=label, wake=True, idem=idem)
-    if st not in ("inbox", "resumed", "fired", "dup"): return f"{tk.members.name_of(tk._me(), dest)} 没送到（{msg}）。别当成交过了：换个办法，或用 send --to 主人 --kind 问题 请主人定。"   # 成员退场、项目没有主负责人
+    if st not in ("inbox", "resumed", "fired", "dup"): return T('{0} 没送到（{1}）。别当成交过了：换个办法，或用 send --to 主人 --kind 问题 请主人定。', tk.members.name_of(tk._me(), dest), msg)   # 成员退场、项目没有主负责人
     if CC and st != "dup":
         try: CC(who_name or label, f"→{tk.members.name_of(tk._me(), dest)}", text)   # 主控抄送：真送到了才记（规格 12.8）
         except Exception: pass
@@ -186,62 +247,64 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     hop：发送方这一轮是被第几跳叫起来的（不传就看 sender["hop"]），这条投递记成它加一。"""
     c = conf(tk.CFG)
     hop = (sender.get("hop") or 0) if hop is None else hop
-    if kind not in CATS: raise ValueError(f"类别只能是：{'、'.join(CATS)}")
+    ck = _canon_cat(kind)
+    if ck: kind = ck
+    if kind not in CATS: raise ValueError(T('类别只能是：{0}', T('、').join(disp_cat(x) for x in CATS)))   # 存盘词固定中文，摆给人看的按语言
     tg = parse_target(to_s, sender)
-    if not tg: raise ValueError(f"目标只能是：{TARGETS}")
+    if not tg: raise ValueError(T('目标只能是：{0}', TARGETS))
     late = ""
     if tg["to"] == MEMBER:   # 写的“成员 X”：经名字入口换成键再往下走。先认现在叫这个名字的在岗成员，认不到再当改名前的名字（照旧任务书、旧范围文件写的）；都没有就当场拒，话里列相近的名字
         k, late = tk.members.typed_target(tk._me(), tg["name"], tk.load(sender["task"]) if sender.get("task") else None)   # 按名字认到的成员比这个任务建得晚：不投给它（late 里说明）
         if not k and not late: raise ValueError(tk.members.missing(tk._me(), tg["name"]))
         tg["name"] = k
     text = (text or "").strip()
-    if not text: raise ValueError("正文是空的")
+    if not text: raise ValueError(T('正文是空的'))
     if late:   # 任务书写下时指的不是它：交上级，回执里说清（写 =键 的明确指人，不走到这里）
         r = upper_gate(tk, sender, {"to": UPPER}, kind, text, sender.get("label"), (extra or {}).get("idem") or "")
         return f"{late}\n{r}" if r is not None else late
     if not (tg["to"] == "聊天" and kind == "进展"):   # 5.0：成员任务往上交（主人、派活人、主控、上级）：原样，不走下面的改投、截断、去重、排队
         if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return r
-    if tg["to"] == MEMBER and sender["type"] == "ctrl": raise ValueError("主控不直接给成员写话：用 handoff --to 成员名，主人这条消息的原话送过去，要补背景写在标准输入里（不超过 300 字）")
-    if tg["to"] == MEMBER and not member_task(tk, sender)[0]: raise ValueError("目标 成员 名字 只有成员的任务能写；别的往上交写 主控、主人")
+    if tg["to"] == MEMBER and sender["type"] == "ctrl": raise ValueError(T('主控不直接给成员写话：用 handoff --to 成员名，主人这条消息的原话送过去，要补背景写在标准输入里（不超过 300 字）'))
+    if tg["to"] == MEMBER and not member_task(tk, sender)[0]: raise ValueError(T('目标 成员 名字 只有成员的任务能写；别的往上交写 主控、主人'))
     notes = []
 
     def reroute(new, why, **kv):
-        tk.decide("改投", sender=sender["ref"], category=kind, frm=tg["to"], to=new, why=why)
-        notes.append(f"改投{new}（{why}）")
+        tk.decide(T('改投'), sender=sender["ref"], category=kind, frm=tg["to"], to=new, why=why)
+        notes.append(T('改投{0}（{1}）', disp_target(new) if isinstance(new, str) else new, why))   # 目标是机器词，显示才译
         tg.clear(); tg.update(kv or parse_target(new, sender))
 
     if tg["to"] == "主人" and kind not in OWNER_CATS:
-        reroute({"动作": "派活人", "进展": "聊天"}.get(kind, "主控"), f"发给主人的只收授权、花钱、方向，{kind}不归主人")
+        reroute({"动作": "派活人", "进展": "聊天"}.get(kind, "主控"), T('发给主人的只收授权、花钱、方向，{0}不归主人', disp_cat(kind)))
     if tg["to"] == "聊天" and kind != "进展":
         if member_task(tk, sender)[0]:   # 成员的任务：往上交，不叫醒主控
-            reroute("上级", f"聊天只收进展，{kind}交给上级")
-            if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return "".join(n + "；" for n in notes) + r
-        else: reroute("主控", f"聊天只收进展，{kind}交给主控")
+            reroute("上级", T('聊天只收进展，{0}交给上级', disp_cat(kind)))
+            if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return "".join(n + T('；') for n in notes) + r
+        else: reroute("主控", T('聊天只收进展，{0}交给主控', disp_cat(kind)))
     nh, now = hop + 1, time.time()   # 服务给每次投递的跳数自动加一：人发的消息触发的那一轮是 0
     lim_h = c["max_hops"]
     if nh > lim_h and tg["to"] in ("任务", "主控"):   # 只拦接着往智能体推的；给人、聊天、记录、档案的照送
-        why = f"拦下：这是这条链的第 {nh} 跳，超过上限 {lim_h} 跳（delivery.max_hops）"
+        why = T('拦下：这是这条链的第 {0} 跳，超过上限 {1} 跳（delivery.max_hops）', nh, lim_h)
         if sender["type"] == "ctrl":   # 写给智能体的原话不转给主人（#109：主人收到写给成员的第三人称留言，看不懂）。退回主控，由它在这一轮的回复里用自己的话说
             who = tg.get("ref") or tg["to"]
-            reroute("记录", why + f"，没送到{who}，只进了运行记录")
-            notes.append(f"{who}收不到这条，也不会被叫起来，别说已经交给它了。流程要它接着办的话，在这一轮的回复里用你自己的话告诉{getattr(tk, 'OWNER_NAME', '主人')}停在哪、要回什么（跳数、命令这些服务里的说法别写给人看）；人一说话就重新数跳数")
-        elif tg["to"] != "主控": reroute("主控", why + "，停下交给主控")
-        else: tk.decide("超跳", sender=sender["ref"], category=kind, why=why + "，本来就是给主控的，照送"); notes.append(why + "，照送主控")
+            reroute("记录", why + T('，没送到{0}，只进了运行记录', who))
+            notes.append(T('{0}收不到这条，也不会被叫起来，别说已经交给它了。流程要它接着办的话，在这一轮的回复里用你自己的话告诉{1}停在哪、要回什么（跳数、命令这些服务里的说法别写给人看）；人一说话就重新数跳数', who, getattr(tk, 'OWNER_NAME', '主人')))
+        elif tg["to"] != "主控": reroute("主控", why + T('，停下交给主控'))
+        else: tk.decide(T('超跳'), sender=sender["ref"], category=kind, why=why + T('，本来就是给主控的，照送')); notes.append(why + T('，照送主控'))
     a, b = node(sender), node(tg, True)
     if a and b and tg["to"] != "主控" and sender["type"] != "ctrl":
         n = len([r for r in load(tk) if now - r["ts"] < c["pingpong_min"] * 60 and {node(r["from"]), node(r["to"], True)} == {a, b}])
         if n >= c["pingpong_max"]:
-            reroute("主控", f"拦下：{a} 和 {b} {c['pingpong_min']} 分钟内已经来回 {n} 次，停下交给主控")
+            reroute("主控", T('拦下：{0} 和 {1} {2} 分钟内已经来回 {3} 次，停下交给主控', a, b, c['pingpong_min'], n))
     if tg["to"] == "任务":
         t2, _ = tk.resolve(tg["ref"])
-        if not t2: raise ValueError(f"没有 {tg['ref']} 这个任务")
+        if not t2: raise ValueError(T('没有 {0} 这个任务', tg['ref']))
         if t2["status"] not in tk.ACTIVE:
             lead = tk.members.lead_of(tk._me(), t2.get("project") or "", t2.get("repo") or "")   # 结束了的任务：话交给它那个项目的主负责人，没有就交主控
-            if sender["type"] == "ctrl": reroute("记录", f"{tk.ref(t2)} 已经结束，主控不直接给成员写话：用 handoff --to 成员名")   # 主控的话只走 handoff（原话 + 不超过 300 字的留言）
-            elif lead: reroute(f"成员 {tk.members.name_of(tk._me(), lead['name'])}", f"{tk.ref(t2)} 已经结束，交给它那个项目的主负责人", to=MEMBER, name=lead["name"])
-            else: reroute("主控", f"{tk.ref(t2)} 已经结束，它的项目没有主负责人，交给主控")
+            if sender["type"] == "ctrl": reroute("记录", T('{0} 已经结束，主控不直接给成员写话：用 handoff --to 成员名', tk.ref(t2)))   # 主控的话只走 handoff（原话 + 不超过 300 字的留言）
+            elif lead: reroute(T('成员 {0}', tk.members.name_of(tk._me(), lead['name'])), T('{0} 已经结束，交给它那个项目的主负责人', tk.ref(t2)), to=MEMBER, name=lead["name"])
+            else: reroute("主控", T('{0} 已经结束，它的项目没有主负责人，交给主控', tk.ref(t2)))
     if tg["to"] == MEMBER:   # 5.0：写进成员的收件箱（它闲着就在它的线上起一轮），当场办完，不排队
-        return "".join(n + "；" for n in notes) + to_member(tk, sender.get("label") or sender["ref"], tg["name"], kind, text, (extra or {}).get("idem") or "")
+        return "".join(n + T('；') for n in notes) + to_member(tk, sender.get("label") or sender["ref"], tg["name"], kind, text, (extra or {}).get("idem") or "")
     full = text
     lim = c["owner_max_chars"] if tg["to"] in ("主人", "聊天") else c["other_max_chars"]
     if (extra or {}).get("im") or (extra or {}).get("voice"): lim = len(text)   # 人的答复不截，全文送到
@@ -250,50 +313,49 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     if dm: lim = max(lim, REQ_MAX)
     if len(text) > lim:
         if tg["to"] not in ("任务", "事", "记录"):   # 这三种收的是全文（事另有上限，回执里说）
-            notes.append(f"没送全：正文 {len(full)} 字，只送了前 {lim} 字")
-            tk.decide("截短", sender=sender["ref"], category=kind, why=f"正文 {len(full)} 字，只送前 {lim} 字")
-        text = tk.cut(text, lim) if dm else text[:lim] + (f"……（全文：/task {sender['ref']}）" if sender.get("task") else "……（后面截掉了）")
+            notes.append(T('没送全：正文 {0} 字，只送了前 {1} 字', len(full), lim))
+            tk.decide(T('截短'), sender=sender["ref"], category=kind, why=T('正文 {0} 字，只送前 {1} 字', len(full), lim))
+        text = tk.cut(text, lim) if dm else text[:lim] + (T('……（全文：/task {0}）', sender['ref']) if sender.get("task") else T('……（后面截掉了）'))
     need = (kind in NEED_REPLY) if need_reply is None else bool(need_reply)
     with lock(tk):
         recs = load(tk)
         if (extra or {}).get("idem") and any(r.get("idem") == extra["idem"] for r in recs):   # 重送的那一轮、重放的发件箱行：已经投过
-            tk.decide("去重", sender=sender["ref"], category=kind, why=f"{extra['idem']} 已经投过")
-            return "这条已经送过，不再送。"
+            tk.decide(T('去重'), sender=sender["ref"], category=kind, why=T('{0} 已经投过', extra['idem']))
+            return T('这条已经送过，不再送。')
         if not need and not (extra or {}).get("auto"):   # 服务补投的完成不去重：同一句结论可能是两次不同的失败
             if [r for r in recs if r["from"]["ref"] == sender["ref"] and r.get("full") == full and now - r["ts"] < c["dedup_min"] * 60]:
-                tk.decide("去重", sender=sender["ref"], category=kind, why=f"{c['dedup_min']} 分钟内送过一样的话")
-                return "".join(n + "；" for n in notes) + f"去重：{c['dedup_min']} 分钟内已经送过一样的话，这条不再送。"
+                tk.decide(T('去重'), sender=sender["ref"], category=kind, why=T('{0} 分钟内送过一样的话', c['dedup_min']))
+                return "".join(n + T('；') for n in notes) + T('去重：{0} 分钟内已经送过一样的话，这条不再送。', c['dedup_min'])
         rec = dict(extra or {}, id=_next_id(tk, recs), ts=now, **{"from": sender}, to=tg, kind=kind,
                    text=text, full=full, hop=nh, need=need, status="new")
         if KEY: rec["sig"] = _mac(rec)
-        receipt = f"已交给{tg['to']}" + (f" {tg.get('ref') or ''}" if tg["to"] == "任务" else "") + "，下一拍送到。"
+        receipt = T('已交给{0}', disp_target(tg['to'])) + (f" {tg.get('ref') or ''}" if tg["to"] == "任务" else "") + T('，下一拍送到。')   # 目标是机器词，显示才译
         if tg["to"] == "任务":
             t2, _ = tk.resolve(tg["ref"])
             n = tk.inbox_add(t2["id"], sender["label"], False, full, kind="留言", src=sender)
             tk.update(t2["id"], _touch=False, hop=max(t2.get("hop") or 0, nh))   # 任务再往外投时从这一跳接着数
             rec["status"] = "sent"
-            receipt = f"已进 {tk.ref(t2)} 的收件箱（i{n}），按留言：投递不算指令，不叫醒它；要下指令用 tasks.py instruct --task 短名#N。"
+            receipt = T('已进 {0} 的收件箱（i{1}），按留言：投递不算指令，不叫醒它；要下指令用 tasks.py instruct --task 短名#N。', tk.ref(t2), n)
         elif tg["to"] == "事":
             ok = tk.thing_note(tg["project"], tg["thing"], sender["label"], full)
             rec["status"] = "sent"
-            receipt = "已写进那件事档案的别处留言，下次谁接这件事都看得到。" + (
-                f"没写全：正文 {len(full)} 字，只留了前 {tk.NOTE_MAX} 字。" if len(full) > tk.NOTE_MAX else "") if ok else "没有这件事，只记进了运行记录。"
+            receipt = T('已写进那件事档案的别处留言，下次谁接这件事都看得到。') + (
+                T('没写全：正文 {0} 字，只留了前 {1} 字。', len(full), tk.NOTE_MAX) if len(full) > tk.NOTE_MAX else "") if ok else T('没有这件事，只记进了运行记录。')
         elif tg["to"] == "记录":
-            tk.decide("记录", sender=sender["ref"], category=kind, text=full[:500]); rec["status"] = "sent"; receipt = "记进运行记录了。"
+            tk.decide("记录", sender=sender["ref"], category=kind, text=full[:500]); rec["status"] = "sent"; receipt = T('记进运行记录了。')
         elif need and (tg["to"] == "主人" or (tg["to"] == "派活人" and not sender.get("task"))):   # 会话发给“派活人”的也是发给主人，没编号就没有关它的写法
             mine = [r for r in recs if r["from"]["ref"] == sender["ref"] and r.get("q")]
             rec["q"] = tk.fsio.bump(_seq(tk), "q:" + sender["ref"], [r["q"] for r in mine])
             ahead = [r for r in mine if lane(r["from"]) == lane(sender) and r["status"] in ("new", "queued", "open")]
             if ahead:
                 rec["status"] = "queued"
-                who = "每个任务" if sender.get("task") else "每个会话"
-                receipt = (f"排在第 {len(ahead) + 1} 条（编号 {qid(sender, rec['q'])}）：{who}同一时间只挂一条请求在主人那里，"
-                           "前一条回了再发。先做别的。")
-                tk.decide("排队", sender=sender["ref"], category=kind, why=f"排在第 {len(ahead) + 1}")
+                who = T('每个任务') if sender.get("task") else T('每个会话')
+                receipt = (T('排在第 {0} 条（编号 {1}）：{2}同一时间只挂一条请求在主人那里，前一条回了再发。先做别的。', len(ahead) + 1, qid(sender, rec['q']), who))
+                tk.decide(T('排队'), sender=sender["ref"], category=kind, why=T('排在第 {0}', len(ahead) + 1))
             else:
-                receipt = f"下一拍发给主人（编号 {qid(sender, rec['q'])}）。主人的回复会进你的收件箱，先做别的。"
+                receipt = T('下一拍发给主人（编号 {0}）。主人的回复会进你的收件箱，先做别的。', qid(sender, rec['q']))
         recs.append(rec); save(tk, recs)
-    return "".join(n + "；" for n in notes) + receipt
+    return "".join(n + T('；') for n in notes) + receipt
 
 
 def update(tk, rid, **kv):
@@ -372,7 +434,7 @@ def close_all(tk, tid):
         hit = [r for r in recs if r["from"].get("task") == tid and r.get("need") and r["status"] in ("open", "new", "queued")]
         for r in hit: r["status"], r["answered_at"] = "answered", time.time()
         if hit: _release(recs); save(tk, recs)
-    for r in hit: tk.decide("请求关了", sender=r["from"]["ref"], category=r["kind"], why="任务取消了")
+    for r in hit: tk.decide(T('请求关了'), sender=r["from"]["ref"], category=r["kind"], why=T('任务取消了'))
 
 
 def close_ended(tk):
@@ -388,7 +450,7 @@ def close_ended(tk):
             if r["status"] == "open" and r.get("q") and r.get("need") and r["from"].get("task") in end:
                 r["status"], r["answered_at"] = "expired", time.time(); hit.append(r)
         if hit: save(tk, recs)
-    for r in hit: tk.decide("请求关了", sender=r["from"]["ref"], category=r["kind"], why="任务已经" + tk.ended_label(end[r["from"]["task"]]))
+    for r in hit: tk.decide(T('请求关了'), sender=r["from"]["ref"], category=r["kind"], why=T('任务已经') + tk.ended_label(end[r["from"]["task"]]))
 
 
 def _release(recs, ended=()):
@@ -438,15 +500,15 @@ def progress_gate(tk, t, text, now=None):
         if p["n"] >= c["progress_max"]:
             verdict = "drop"
         elif now - p["last"] < c["progress_gap_min"] * 60:
-            if p.get("held"): tk.decide("进展合并", task=tk.ref(t), why="没到间隔，留最新一条，旧的只进记录", text=p["held"]["text"][:200])
+            if p.get("held"): tk.decide(T('进展合并'), task=tk.ref(t), why=T('没到间隔，留最新一条，旧的只进记录'), text=p["held"]["text"][:200])
             p["held"], verdict = {"task": t["id"], "text": text}, "hold"
         else:
             p.update(n=p["n"] + 1, last=now, held=None); verdict = "send"
         limits_save(tk, st)
     if verdict == "drop":
-        tk.decide("进展限频", task=tk.ref(t), why=f"这个任务已经发了 {c['progress_max']} 条进展（delivery.progress_max），之后的只进记录", text=text[:200])
+        tk.decide(T('进展限频'), task=tk.ref(t), why=T('这个任务已经发了 {0} 条进展（delivery.progress_max），之后的只进记录', c['progress_max']), text=text[:200])
     elif verdict == "hold":
-        tk.decide("进展限频", task=tk.ref(t), why=f"离上一条不到 {c['progress_gap_min']} 分钟，到点再发")
+        tk.decide(T('进展限频'), task=tk.ref(t), why=T('离上一条不到 {0} 分钟，到点再发', c['progress_gap_min']))
     return verdict
 
 
@@ -458,7 +520,7 @@ def progress_due(tk, now=None):
         for k, p in st["progress"].items():
             t = tk.load(p["held"]["task"]) if p.get("held") else None
             if p.get("held") and (not t or t["status"] not in tk.ACTIVE):   # 任务已经结束：完成回报之后不再补发进展
-                tk.decide("进展作废", task=p["held"]["task"], why="任务已经结束，留着的进展不发了"); p["held"] = None; changed = True
+                tk.decide(T('进展作废'), task=p["held"]["task"], why=T('任务已经结束，留着的进展不发了')); p["held"] = None; changed = True
             elif p.get("held") and now - p["last"] >= c["progress_gap_min"] * 60:
                 if p["n"] < c["progress_max"]:
                     out.append((p["held"]["task"], p["held"]["text"])); p.update(n=p["n"] + 1, last=now)
@@ -487,7 +549,7 @@ def digest_add(tk, rec):
         st = limits(tk)
         st["digest"].append({"head": head(rec), "text": tk.cut(rec["text"], 200), "id": rec["id"]})
         limits_save(tk, st)
-    tk.decide("合并摘要", sender=rec["from"]["ref"], category=rec["kind"], why="主人私聊这段时间的条数到上限，不用回复的并进下一条摘要")
+    tk.decide(T('合并摘要'), sender=rec["from"]["ref"], category=rec["kind"], why=T('主人私聊这段时间的条数到上限，不用回复的并进下一条摘要'))
 
 
 def digest_back(tk, dg):
