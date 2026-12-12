@@ -316,7 +316,8 @@ quota_queue = []   # 额度用完时人发来的消息：恢复后接着处理�
 
 
 CANCEL_CMD = slash_default("cancel")
-CANCEL_RE = re.compile(r"^(" + re.escape(CANCEL_CMD) + r"|算了)\s*[。.!！]?$")
+CANCEL_WORDS = "|".join(re.escape(w) for w in tasks.i18n.aliases("chat_cancel", "cancel_turn"))
+CANCEL_RE = re.compile(r"^(" + re.escape(CANCEL_CMD) + "|" + CANCEL_WORDS + r")\s*[。.!！]?$")
 
 
 # 人发的、还没处理完的消息记在盘上：服务重启（升级、崩溃）后接着原会话处理，不丢也不从头来
