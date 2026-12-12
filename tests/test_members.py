@@ -2040,6 +2040,21 @@ class AliasTest(Base):
         out = say('/member unalias Max 小马')
         self.assertIsNone(self.M.resolve(self.me, '小马'))
 
+    def test_alias_works_in_direct_talk_and_member_args(self):
+        """别名在真链路上认：直达前缀（名字开头的话）、/talk、tasks.py 写成员名的地方，跟名字一样落到这个成员。"""
+        self.add('Max')
+        ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, _)
+        key = self.M.resolve(self.me, 'Max')
+        # 直达前缀的路由判定跟 /talk、命令行成员参数同走 members.resolve 这一个入口：逐项核
+        self.assertEqual(self.M.resolve(self.me, '小马'), key)
+        self.assertEqual((self.M.by_name(self.me, '小马') or {}).get('name'), key, 'tasks.py 写成员名的地方走 by_name')
+        self.assertEqual(self.M.locate(self.me, '小马'), key, '照写的一句话里的成员走 locate')
+        # member --do 命令写成员名的地方（show 作代表）别名照认
+        ok, msg = self.cmd('member', do='show', name='小马')
+        self.assertTrue(ok, msg)
+        self.assertTrue(msg.startswith('Max'), msg[:60])
+
     def test_member_detail_lists_aliases(self):
         self.add('Max')
         ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
