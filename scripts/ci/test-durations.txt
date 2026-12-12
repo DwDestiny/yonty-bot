@@ -13,7 +13,7 @@ test_agent_required 11 3
 test_accept_flow 80 37
 test_accept_static 0 21
 test_agent_updates 10 35
-test_agents 266 119
+test_agents 284 119
 test_agy_chat 12 9
 test_ambient 0 9
 test_answers 40 42
@@ -101,6 +101,7 @@ test_scenario_day 100 13
 # test_acc_origin_legacy 取自 2026-12-11 本机单跑（不足 1 秒按 1 秒记）。
 test_acc_origin_legacy 6 1
 # test_agents、test_channels、test_i18n_e2e 取自本机整文件单跑（本条之前的旧行把 test_agents 条数停在 43；后两个原来没有历史行，585/550 只是按每条 5 秒估出来的）。
+# test_agents 2026-12-13 本机干净单跑复测：删 PATH 软链根进程内缓存前 272 秒、后 284 秒，取后值（缓存只在测试这种单进程反复装箱的场景起效，任务进程各自只扫一次）。
 # test_recipes、test_acc_recipes（个人场景菜谱：防腐 4 条；端到端 3 条，每条一个临时实例）取自 2026-12-11 本机单跑，不足 1 秒按 1 秒记。
 test_recipes 1 4
 test_acc_recipes 27 3
