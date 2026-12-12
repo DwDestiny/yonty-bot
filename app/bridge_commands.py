@@ -1760,7 +1760,7 @@ def v2_command(ev, text, owner):
         if bad and bad.group(1) not in ("pause", "resume", "stop", "approve"):
             return sch.unknown_verb(tasks._me(), bad.group(1)) + "\n" + sch.usage(tasks._me())
         return sch.list_text(tasks._me()) + "\n\n" + sch.usage(tasks._me())   # #97：单发或写错，回列表和用法，不交给主控
-    approve_pat = "(?:" + re.escape(br.APPROVE_CMD) + "|" + re.escape(br.REJECT_CMD) + ")"
+    approve_pat = "(" + re.escape(br.APPROVE_CMD) + "|" + re.escape(br.REJECT_CMD) + ")"
     m = re.match(r"^" + approve_pat + r"\s+(g\d+)\s*$", text)
     if m: return br.grant_decide(m.group(2), m.group(1) == br.APPROVE_CMD) if owner else T('读权限只有主人能批。')
     m = re.match(r"^" + approve_pat + r"\s+(m\d+)\s*$", text)
