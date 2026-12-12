@@ -234,6 +234,13 @@ def _session_can_compact(s):
 class AgentTrouble(Exception): pass
 
 
+class CommandTimeout(Exception):
+    """聊天轮里单个 shell 命令跑太久：服务停掉这一轮，提示把长活转交后台任务。"""
+    def __init__(self, command, timeout):
+        super().__init__(command)
+        self.command, self.timeout = command, timeout
+
+
 def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to=None, term_first=False, keep=None):
     """跑一轮，读流式输出。返回 (最后一个结果, 还没发出去的话, 退出码, 输出尾巴)。
     一轮里每出一个结果：后面还有后台任务没跑完，就马上交给 on_extra 发出去，不等这一轮结束；
@@ -284,6 +291,7 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
     on_init：见到 init 叫一声（常驻进程只记第一次 init 时它下面挂着谁）。"""
     deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": "",
                  "done": False}
+    shell_pending = {}
     tail = []
     def flush():   # 留着的那句发出去
         h, st["held"] = st["held"], None
@@ -293,11 +301,19 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
     with br.lock: br.inflight += 1
     try:
         while True:
-            wait = deadline - time.time()
+            now = time.time()
+            shell_deadline = min((at + br.CHAT_COMMAND_TIMEOUT for _cmd, at in shell_pending.values()), default=deadline)
+            wait = min(deadline, shell_deadline) - now
             if st["idle"] and yield_to: wait = min(wait, 1)   # 只剩后台任务：每秒看一眼有没有人在等
             try: line = q.get(timeout=max(0.1, wait))
             except queue.Empty: line = ""
-            if line == "" and time.time() >= deadline:
+            now = time.time()
+            if shell_pending and now >= shell_deadline:
+                slow = min(shell_pending, key=lambda k: shell_pending[k][1])
+                command = shell_pending[slow][0]
+                (br.kill_tree(p.pid, term_first=True) if term_first else p.kill()); p.wait(); flush()
+                raise CommandTimeout(command, br.CHAT_COMMAND_TIMEOUT)
+            if line == "" and now >= deadline:
                 (br.kill_tree(p.pid, term_first=True) if term_first else p.kill()); p.wait(); flush()
                 raise subprocess.TimeoutExpired(cmd, br.CLAUDE_TIMEOUT)
             if line is None: break
@@ -344,11 +360,16 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
                     if st["said"].strip(): st["hooked"].append(st["said"])
                     st["said"] = ""
                 elif o.get("type") == "user":
+                    for x in (o.get("message") or {}).get("content") or []:
+                        if isinstance(x, dict) and x.get("type") == "tool_result": shell_pending.pop(x.get("tool_use_id"), None)
                     if box and not o.get("parent_tool_use_id") and br.empty_push(o) and br.box_peek(box)[1]: st["mute"] = True
                     br.box_expect(box, o)   # Bash 的结果回来了：这次调用没用掉的名额作废
                 elif o.get("type") == "assistant":
                     if not o.get("parent_tool_use_id"): st["idle"] = False   # 又开了一轮（后台任务回来了）：不再是干等
                     said = "" if o.get("parent_tool_use_id") else br.said_text(o)   # 子代理的话不算主控说的
+                    for x in (o.get("message") or {}).get("content") or []:
+                        if isinstance(x, dict) and x.get("type") == "tool_use":
+                            if cmd0 := tasks.shell_command_text(x): shell_pending[x.get("id") or uuid.uuid4().hex] = (cmd0, time.time())
                     br.box_expect(box, o)
                     if said: st["said"] = said
                     if st["held"] is not None: flush()   # 又开了一轮：上一个结果不是最后一个
@@ -870,6 +891,10 @@ def handle(ev):
                 br.turn_clock("agent_end_at")
         except br.QuotaOut: result, stuck = None, True
         except br.Cancelled: result, cancelled = None, True
+        except CommandTimeout as x:
+            if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
+            with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+            result = tasks.tr("ctrl.command_timeout", minutes=max(1, round(x.timeout / 60)))
         except subprocess.TimeoutExpired:
             if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
             with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
@@ -1198,11 +1223,43 @@ def empty_ack(text):
     return bool(x) and x in {re.sub(r"\s+", "", w.lower()) for w in tasks.tr("chat.empty_acks").split("|") if w}   # 词表里的词也压掉空白再比：got it 对得上 Got it.
 
 
+PROGRESS_REF = r"([^\s，。；;,.!?！？()（）\[\]{}<>`'\"]+#\d+)"
+
+
+def progress_claim_refs(text):
+    """回复里明确写成“短名#N 在做 / in progress”的编号。否定句不算；只认带编号的，没编号的自由表述不靠猜。"""
+    words = tasks.i18n.alt("progress_claim", "doing")
+    before = re.compile(PROGRESS_REF + r"[^\n。；;.]{0,30}?(?:" + words + r")", re.I)
+    after = re.compile(r"(?:" + words + r")[^\n。；;.]{0,30}?" + PROGRESS_REF, re.I)
+    neg = re.compile(r"(?i)(?:" + tasks.i18n.alt("progress_claim", "not_doing") + r")")
+    out = []
+    for line in (text or "").splitlines():
+        if neg.search(line): continue
+        for m in list(before.finditer(line)) + list(after.finditer(line)):
+            r = m.group(1).strip()
+            if tasks.parse_ref(r) and r not in out: out.append(r)
+    return out
+
+
+def board_progress_correction(ev, text):
+    """主人私聊这一轮才带看板：回复说某编号在做，而当前看板没有这个编号，附一句机器更正。"""
+    if not (br.is_owner(ev) and ev.get("chat_type") == "p2p"): return ""
+    refs = progress_claim_refs(text)
+    if not refs: return ""
+    b = team.board(tasks._me(), None)
+    shown = set(re.findall(r"(?m)^·\s+(\S+#\d+)\s", b or ""))
+    bad = [x for x in refs if x not in shown]
+    return tasks.tr("board.progress_correction", refs=tasks.tr("misc.join").join(bad)) if bad else ""
+
+
 def deliver(ev, key, result, in_thread, sent, redo=None):
     """一个结果发回聊天：先拆 [任务指令]、[转交]、[派活]，再回复。一轮里中途的结果和最后的结果走同一条路。
     同一条消息第二次起换幂等键；企微第二次起改成往会话里发，不再引用回复。"""
     if br.TASKS_ON and result: result = br.with_retry(ev, key, result, redo) if redo else br.process(ev, result)
     result = team.visible(result or "")
+    if result and not team.SILENT.match(result):
+        correction = board_progress_correction(ev, result)
+        if correction: result = result + "\n\n" + correction
     if ev.get("welcome_sent") and empty_ack(result): return   # 欢迎已经说了下一步：主控只回“收到”时不再刷一条空泛回执
     if not result:
         if ev.get("welcome_sent"): return

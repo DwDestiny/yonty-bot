@@ -78,7 +78,8 @@ class TextsTableTest(unittest.TestCase):
 
 
 def dup_key_probe():
-    return next(iter(i18n.TEXT))
+    """取第一条不带参数的文案：带 {参数} 的无参调用会缺参数报错，跟这里要测的回退无关。"""
+    return next(k for k, v in i18n.TEXT.items() if "{" not in v.get("zh", ""))
 
 
 class EnglishOutputTest(unittest.TestCase):

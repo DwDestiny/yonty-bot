@@ -2561,6 +2561,8 @@
   "；返工原因 {0}": "; rework causes {0}",
   "；这个项目开着的线：{0}": "; open lines in this project: {0}",
   "？": "?",
+  "回复里的 @所有人、表格和小标题已由服务改成纯文字。": "The service changed @everyone, tables, and headings in the reply to plain text.",
+  "（未经服务复跑：这一轮没有对应的验证命令记录）": " (not re-run by the service: no matching verify-command record this turn)",
   "｜交给 {0}｜{1}｜来过 {2} 次": " | to {0} | {1} | fired {2} time(s)",
   "｜含“{0}”": " | contains \"{0}\""
 }
