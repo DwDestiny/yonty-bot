@@ -3672,9 +3672,12 @@ def inbox_hint(items, gate=False):
     return (_T('[收件箱] 有新指令 {0}，正文没附：用 `python3 {1} inbox iN` 取，取了在回复里写 [收到 iN] 或 [存疑 iN 理由]。', ns, os.path.join(ROOT, 'tasks.py'))
             + (_T('这一轮结束时它们还没取，所以不算做完：先取出来处理，再结束。') if gate else ""))
 
+PROXY_MARK = "（替"   # 升级前收件箱 who 里的代理标记；新数据用 proxy 字段
+
+
 def inbox_proxy_parts(who):
     """旧收件箱写法 “谁（替谁）”的唯一兼容解析点：新数据用 proxy 字段，不再从显示名字里认类型。"""
-    m = re.fullmatch(r"(.*)（替(.*)）", str(who or ""))
+    m = re.fullmatch(r"(.*)" + re.escape(PROXY_MARK) + r"(.*)", str(who or ""))
     return (m.group(1), m.group(2)) if m else ("", "")
 
 
