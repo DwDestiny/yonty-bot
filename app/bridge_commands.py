@@ -1743,7 +1743,7 @@ def talk_command(ev, text, owner):
         suggest = tasks.tr("help.suggest", choices=join_words(close)) if close else ""
         return tasks.tr("talk.not_member", name=name, suggest=suggest)
     tasks.decide(T('对话中'), member=br.talk_get(key), why="/talk")
-    return tasks.tr("talk.enter", name=name)
+    return tasks.tr("talk.enter", name=M.name_of(tk, br.talk_get(key)))
 
 
 def v2_command(ev, text, owner):

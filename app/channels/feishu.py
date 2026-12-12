@@ -702,8 +702,9 @@ class FeishuChannel(Channel):
         who = self.host.talk_get(key)
         self.host.tasks.decide(T('对话中'), member=who, why=T('卡片按钮'))
         m = self.host.tasks.members.get(self.host.tasks._me(), who) or {}
-        if self.cards_on() and self.card_send(self.talk_card(name, self.host.talk_until(key), m.get("title") or ""), chat_id=chat): return
-        self._say_chat(chat, self.host.tasks.tr("talk.enter", name=name))
+        shown = self.host.tasks.members.name_of(self.host.tasks._me(), who)
+        if self.cards_on() and self.card_send(self.talk_card(shown, self.host.talk_until(key), m.get("title") or ""), chat_id=chat): return
+        self._say_chat(chat, self.host.tasks.tr("talk.enter", name=shown))
 
     # ---------- 按钮回调 ----------
     def _restore_perm_click(self, ev, x, who, stale=False):

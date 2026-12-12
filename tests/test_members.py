@@ -2066,6 +2066,22 @@ class AliasTest(Base):
             for cmd in ('/member rename', '/member alias', '/member unalias'):
                 self.assertIn(cmd, out, f'{text} 的用法要列 {cmd}')
 
+    def test_talk_enter_and_back_use_real_name_when_called_by_alias(self):
+        """用别名进 /talk：进入和 /back 的回执都写成员真名，前后一致。"""
+        self.add('Max')
+        ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, _)
+        from bases import OWNER as OW
+        def say(text):
+            n = len(self.e.sent)
+            self.b.dispatch(self.e.ev(text, sender=OW, chat='oc_p', chat_type='p2p'))
+            self.e.drain()
+            return '\n'.join(str(c) for a, _, c in self.e.sent[n:] if a == 'reply')
+        enter = say('/talk 小马')
+        back = say('/back')
+        self.assertIn('Max', enter, '进入对话的回执要写真名')
+        self.assertIn('Max', back, '退出对话的回执要写真名')
+
     def test_alias_works_in_direct_talk_and_member_args(self):
         """别名在真链路上认：直达前缀（名字开头的话）、/talk、tasks.py 写成员名的地方，跟名字一样落到这个成员。"""
         self.add('Max')
