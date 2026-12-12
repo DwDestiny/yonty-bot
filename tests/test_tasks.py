@@ -1630,6 +1630,28 @@ class TaskTest(unittest.TestCase):
         self.assertIn('notes.md', tree, '交回后改动要在分支提交里，不能只留在工作树')
         self.assertIn('没提交的改动', self.t.events(n)[-1]['text'], '回报里要注明服务替它提交了')
 
+    @unittest.skipUnless(shutil.which('bwrap'), '机器上没有 bwrap')
+    def test_clone_task_uncommitted_work_is_committed_and_fetched(self):
+        """带权限范围的成员用独立 clone：交回时没提交的改动也要服务代交，并拉回主仓库的任务分支，不能只留在将删的 clone 里。"""
+        fake = ('open("notes.md", "w").write("clone 里做的\\n")   # 写了不提交\n'
+                + self.HB + 'hb("done", "做完了")\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 0.1}))\n')
+        bindir = self.fake_bin(fake)
+        scope = Path(self.tmp.name) / ('scope-' + uuid.uuid4().hex[:6] + '.json')
+        scope.write_text(json.dumps({'read': [], 'tools': ['Bash'], 'actions': []}), encoding='utf-8')
+        n = self.new_task(verify='test -f notes.md', scope=str(scope))
+        self.run_with(bindir, n)
+        t = self.t.load(n)
+        self.assertEqual(t['status'], 'done', self.t.events(n))
+        self.assertTrue(t.get('clone'), '这条任务应该走独立 clone')
+        wt = t['worktree']
+        tree = subprocess.run(['git', 'ls-tree', '-r', 'HEAD', '--name-only'], cwd=wt, capture_output=True, text=True).stdout
+        self.assertIn('notes.md', tree, 'clone 里的改动要先服务代交')
+        main = subprocess.run(['git', '-C', str(self.repo), 'show', t['branch'] + ':notes.md'], capture_output=True, text=True)
+        self.assertEqual(main.returncode, 0, main.stderr + '；代交后还要拉回主仓库的任务分支')
+        self.assertIn('clone 里做的', main.stdout)
+        self.assertIn('没提交的改动', self.t.events(n)[-1]['text'])
+
     def test_handback_note_single_wrap_member_and_owner_wording(self):
         """enfixb-acc F1/F2：服务注只包一层（事件的 note 字段不带'服务注'自封，包的一层由消费方加）；
         给成员的提示说'你'，给上级/主人的回报说'成员……服务已代为提交（提交 X）'、不对主人说'你'。"""

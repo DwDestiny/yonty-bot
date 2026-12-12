@@ -67,6 +67,25 @@ class SandboxTest(unittest.TestCase):
         r = self.box(f'test -e {sock} && echo SEEN || echo GONE; ls /run/user | wc -l')
         self.assertIn('GONE', r.stdout, r.stderr); self.assertEqual(r.stdout.split()[-1], '0')
 
+    def test_proc_is_fresh_machine_facts_covered_and_cwd_visible(self):
+        """箱里挂的是新 proc：/proc/self 能看（Node 靠它找工作目录），pid 名字空间只看得见自己；
+        /proc/version、/proc/cpuinfo 这两个整机指纹按裁定盖掉。"""
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        self.assertIn(('--proc', '/proc'), list(zip(a, a[1:])), a)
+        host_version = Path('/proc/version').read_text().strip() if Path('/proc/version').exists() else ''
+        r = self.box('echo version=$(cat /proc/version 2>&1); echo cpu=$(cat /proc/cpuinfo 2>&1); echo self=$(readlink /proc/self/cwd); ls /proc | grep -c "^[0-9]"')
+        self.assertIn('Permission denied', r.stdout, r.stdout + r.stderr)
+        if host_version: self.assertNotIn(host_version, r.stdout)
+        wt = os.path.realpath(self.run_['worktree'])
+        self.assertIn('self=' + wt, r.stdout, r.stdout + r.stderr)
+        self.assertLess(int(r.stdout.split()[-1]), 10, 'pid 名字空间里不该看见宿主进程')
+        cmd = "python3 -c 'import os;print(\"py-cwd:\"+os.getcwd())'"
+        if shutil.which('node'): cmd += "; node -e 'console.log(\"node-cwd:\"+process.cwd())'"
+        r = self.box(cmd)
+        self.assertIn('py-cwd:' + wt, r.stdout, r.stdout + r.stderr)
+        if shutil.which('node'): self.assertIn('node-cwd:' + wt, r.stdout, r.stdout + r.stderr)
+
     def test_home_and_hooks_not_writable(self):
         h, g = self.e.home, self.e.repo / '.git'
         r = self.box(f'echo PWN >> {h}/.bashrc; echo PWN > {g}/hooks/pre-commit; echo PWN > {self.e.inst}/hooks/x.py; '
