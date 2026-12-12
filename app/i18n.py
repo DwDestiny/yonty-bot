@@ -1680,6 +1680,7 @@ TEXT = {
     "tasks.agent_field_mismatch": {"zh": "点名的智能体是 {req}，任务字段却写的是 {agent}", "en": "the requested agent is {req}, but the task field says {agent}"},
     "tasks.agent_model_bad": {"zh": "点名智能体的模型不可用", "en": "the requested agent's model is unavailable"},
     "bridge.explicit_reject": {"zh": "（派活没成：点名要 {label}，但 {why}。现在可用于这个项目的有：{avail}。）", "en": "(Dispatch failed: {label} was explicitly requested, but {why}. Available for this project: {avail}.)"},
+    "bridge.fatal_note": {"zh": "（{why}。）", "en": "({why}.)"},
     "bridge.dispatch_fallback": {"zh": "（{label} 接不了：{why}，改用 {fallback}。）", "en": "({label} cannot take it: {why}; using {fallback} instead.)"},
     "bridge.dispatch_no_default": {"zh": "（{label} 接不了：{why}；也没有可改用的缺省智能体：{fallback_why}）", "en": "({label} cannot take it: {why}; and there is no default agent to use instead: {fallback_why})"},
     "rules.too_big": {"zh": "规则文件 {total} 字节，超过 {name} 的 {limit}上限（{name} 按字节截断后面的，超了就不开工）。", "en": "The rules file is {total} bytes, over the {limit} limit for {name} ({name} truncates by bytes and will not start beyond it)."},

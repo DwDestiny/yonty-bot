@@ -796,6 +796,7 @@ class MachineValueTest(Inst2):
         self.assertEqual([], calls, 'fatal 不该退回重写')
         self.assertIn('state is broken', out)
         self.assertEqual(out.count('state is broken'), 1, '原因只带一遍，不重写不改字')
+        self.assert_no_fw([out], what='主人必看失败透传')
 
 
     def test_delivery_thing_target_allows_spaces(self):
