@@ -211,6 +211,48 @@ class EnMemberTest(unittest.TestCase):
         self.assertEqual(zh_free([receipt]), [], '批准回执里有中文：' + receipt[:150])
 
 
+class EnMemberPromptTest(unittest.TestCase):
+    """en-real 真机问题：英文实例成员回报正文写中文——成员拿到的提示里还有中文就会照着写。
+    英文实例成员的首轮提示（system + 开工提示）和交回/交接模板里不许有汉字；种子名（负责人这类名字）除外。"""
+
+    def setUp(self):
+        def patch(c):
+            c['language'] = 'en'; c['owner_name'] = 'Boss'
+        self.e = A.Inst(self, patch)
+        self.t = self.e.t
+
+    def tearDown(self):
+        self.e.finish_threads()
+
+    def test_member_first_prompt_and_handback_templates_have_no_chinese(self):
+        t = self.t
+        ctx = {'by': 'x', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
+        ok, msg = t.members.command(t._me(), 'member', dict(do='add', name='Max', repo=str(self.e.repo), intro='worker', objective='do well'), ctx)
+        self.assertTrue(ok, msg)
+        prof = t.members.profile(t, t.members.get(t._me(), 'Max') or {})
+        job = self.e.task(member='Max', role='开发', project='proj', thing=t.MAIN_THING)
+        texts = [t.task_text('proj', '开发', prof), t.first_prompt(job, 'base')]
+        opsm = t.ops if hasattr(t, 'ops') else t._mod('ops')
+        for cmd in ('handback', 'handover', 'progress', 'ask', 'send'):
+            texts.append(opsm.usage(cmd, t.TASKS_CMD))
+        bad = zh_free(texts, allow=('负责人', '小王', '同事甲', 'Boss'))   # 小王、同事甲是夹具种子名（派活人署名），不是模板字
+        self.assertEqual([], bad, '英文实例成员提示里有中文：' + '; '.join(b[1][:80] for b in bad[:5]))
+        self.assertIn('in English', texts[1], '开工提示里要明确用实例语言回报')
+
+
+class EnRelayHeadTest(unittest.TestCase):
+    """enfixb-acc2：英文实例收件箱署名里的状态词（RELAY_HEAD）不许有汉字——done 原来写死"完成"没过 T()。"""
+    def setUp(self):
+        def patch(c):
+            c['language'] = 'en'; c['owner_name'] = 'Boss'
+        self.e = A.Inst(self, patch)
+    def tearDown(self):
+        self.e.finish_threads()
+    def test_relay_head_has_no_chinese_in_english_instance(self):
+        bad = zh_free([str(v) for v in self.e.b.RELAY_HEAD.values()], allow=())
+        self.assertEqual([], bad, 'RELAY_HEAD 有汉字：' + '; '.join(b[1] for b in bad))
+
+
 class EnScheduleParseTest(unittest.TestCase):
     """时间表写法：英文实例认 every 30 minutes / every day at 9:00 / weekdays at 9:00 / once …，中文写法照旧。"""
 
