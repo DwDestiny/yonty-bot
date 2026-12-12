@@ -487,13 +487,34 @@ def rmdir_under(target, root, why=""):
     return True
 
 
+def _wfpath():
+    """同目录 wfpath 按路径加载：测试里一个进程有几个实例，不能靠 sys.modules 的名字缓存拿错实例。"""
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+    spec = importlib.util.spec_from_file_location("yb_wfpath_fsio_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
 def remove_under(target, root, why=""):
-    """删一个普通文件或软链接，路径核和 rmdir_under 同一份；目录不删（删目录用 rmdir_under）。返回 True 是删了或本来就不在。"""
+    """删一个普通文件或软链接，路径核和 rmdir_under 同一份；目录不删（删目录用 rmdir_under）。返回 True 是删了或本来就不在。
+    核对完到删除之间也不能跟软链：从 root 已经打开的目录句柄逐级进父目录（wfpath 同一套逐级确认），最后用 unlinkat 删目标本身。"""
     chk = _delete_checked(target, root, why, "remove_under")
     if not chk: return False
     a_t, _ = chk
     if not os.path.lexists(a_t): return True
-    if os.path.isdir(a_t) and not os.path.islink(a_t): return False
-    try: os.unlink(a_t)
-    except OSError as e: return _delete_failed("remove_under", a_t, e)
-    return True
+    wf, a_r = _wfpath(), os.path.abspath(root)
+    try:
+        rfd = wf.root_fd_of(a_r)
+        try:
+            try: pfd, name, shown = wf.parent_rel(rfd, os.path.relpath(a_t, a_r))
+            except wf.WriteRefused as e:
+                if e.kind == "missing": return True
+                raise
+            try:
+                try: st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+                except FileNotFoundError: return True
+                if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode): return False
+                os.unlink(name, dir_fd=pfd)
+                return True
+            finally: os.close(pfd)
+        finally: os.close(rfd)
+    except (OSError, wf.WriteRefused) as e: return _delete_failed("remove_under", a_t, e)
