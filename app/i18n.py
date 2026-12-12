@@ -2316,6 +2316,49 @@ PROTOCOL_ALIASES = {
     },
     "time_unit": {
         "minute": {"zh": ["分钟"], "en": ["minute", "minutes", "min", "mins"], "legacy": []},
+        "hour": {"zh": ["小时"], "en": ["hour", "hours"], "legacy": ["hr", "hrs"]},
+        "day": {"zh": ["天"], "en": ["day", "days"], "legacy": []},
+    },
+    # 机器键和稳定类别。它们不随实例语言换写法；英文别名只用于把人和智能体写的话归一到固定键
+    "action_cat": {
+        "repair": {"zh": ["修补"], "en": ["repair", "fix"], "legacy": []},
+    },
+    "plan_field": {
+        "version": {"zh": ["版本"], "en": ["version"], "legacy": []},
+        "another": {"zh": ["另开"], "en": ["another", "separate"], "legacy": []},
+        "budget": {"zh": ["预算"], "en": ["budget"], "legacy": []},
+        "remove": {"zh": ["去掉"], "en": ["remove", "drop"], "legacy": []},
+    },
+    "record_field": {
+        "now": {"zh": ["现状"], "en": ["current state", "now"], "legacy": []},
+        "todo": {"zh": ["待办"], "en": ["todo", "next actions"], "legacy": []},
+        "decisions": {"zh": ["决定"], "en": ["decisions"], "legacy": []},
+        "conventions": {"zh": ["约定"], "en": ["conventions", "agreements"], "legacy": []},
+    },
+    "freeze_act": {
+        "freeze": {"zh": ["冻结"], "en": ["freeze"], "legacy": []},
+        "stop": {"zh": ["停掉"], "en": ["stop"], "legacy": []},
+    },
+    "handback_mark": {
+        "question": {"zh": ["提问"], "en": ["question"], "legacy": []},
+        "conclusion": {"zh": ["结论"], "en": ["conclusion"], "legacy": []},
+    },
+    "board_field": {
+        "task_id": {"zh": ["任务ID"], "en": ["task ID"], "legacy": []},
+        "task_count": {"zh": ["任务数"], "en": ["task count"], "legacy": []},
+        "mr": {"zh": ["合并请求"], "en": ["merge request"], "legacy": []},
+        "cost_usd": {"zh": ["花费（美元当量）"], "en": ["cost (USD equivalent)"], "legacy": []},
+        "elapsed_min": {"zh": ["用时（分钟）"], "en": ["elapsed minutes"], "legacy": []},
+        "started": {"zh": ["开始"], "en": ["started"], "legacy": []},
+        "ended": {"zh": ["结束"], "en": ["ended"], "legacy": []},
+        "done_day": {"zh": ["完成日"], "en": ["completion day"], "legacy": []},
+        "rounds": {"zh": ["轮数"], "en": ["rounds"], "legacy": []},
+        "rework_rounds": {"zh": ["返工轮数"], "en": ["rework rounds"], "legacy": []},
+        "verify_failures": {"zh": ["验证没过"], "en": ["verification failures"], "legacy": []},
+        "question_count": {"zh": ["提问次数"], "en": ["question count"], "legacy": []},
+        "execution_min": {"zh": ["执行分钟"], "en": ["execution minutes"], "legacy": []},
+        "rework_reason": {"zh": ["返工原因"], "en": ["rework reason"], "legacy": []},
+        "first_pass": {"zh": ["一次过"], "en": ["first-pass"], "legacy": []},
     },
 }
 

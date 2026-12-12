@@ -271,9 +271,8 @@ def scan_direct_protocol_table_use():
 
 
 
-def scan_unregistered_equality_words():
-    """机器位置（相等/不等）里的中文常量必须在协议词表登记。
-    词表没收的词不许直接当类别、种类、主体词比较；模板占位和自然语言碎片不在相等比较里扫。"""
+def protocol_registered_words():
+    """协议词表登记的所有写法：稳定标识、中文存盘词、英文别名、遗留别名。"""
     import importlib.util
     spec = importlib.util.spec_from_file_location("i18n_ratchet_scan", os.path.join(ROOT, "app", "i18n.py"))
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
@@ -282,6 +281,13 @@ def scan_unregistered_equality_words():
         for ident, row in table.items():
             registered.add(ident)
             registered.update(row.get("zh", [])); registered.update(row.get("en", [])); registered.update(row.get("legacy", []))
+    return registered
+
+
+def scan_unregistered_equality_words():
+    """机器位置（相等/不等）里的中文常量必须在协议词表登记。
+    词表没收的词不许直接当类别、种类、主体词比较；模板占位和自然语言碎片不在相等比较里扫。"""
+    registered = protocol_registered_words()
     hits = []
     for path, rel in repo_py_files():
         if rel == os.path.join("app", "i18n.py"):
@@ -297,6 +303,69 @@ def scan_unregistered_equality_words():
                     try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
                     except Exception: seg = ""
                     hits.append((rel, n.lineno, x.value, seg))
+    return hits
+
+
+def scan_unregistered_machine_key_words():
+    """字典键、下标键、get/setdefault/pop 的键里的中文常量必须在协议词表登记。
+    这些键进命令载荷、状态文件或外部表结构；没登记的词不许散写成机器键。"""
+    registered = protocol_registered_words()
+    hits = []
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            vals, kind = [], ""
+            if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str):
+                vals, kind = [n.slice.value], "下标键"
+            elif isinstance(n, ast.Dict):
+                vals, kind = [k.value for k in n.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)], "字典键"
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("get", "setdefault", "pop") and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str):
+                vals, kind = [n.args[0].value], n.func.attr + " 键"
+            for v in vals:
+                if len(v) > 1 and re.search(r"[\u3400-\u9fff]", v) and v not in registered:
+                    try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                    except Exception: seg = ""
+                    hits.append((rel, n.lineno, v, kind, seg))
+    return hits
+
+
+MACHINE_VALUE_FIELDS = {"kind", "op", "cls", "act", "role", "danger", "wait_why", "type", "status", "session", "category"}
+
+
+def scan_unregistered_machine_storage_values():
+    """写进机器字段的中文字面量必须在协议词表登记。
+    扫三类直接写法：字典字段值、调用关键字值、x["字段"] = 值。动态文本不算；固定类别不许散写。"""
+    registered = protocol_registered_words()
+    hits = []
+
+    def bad(v):
+        return isinstance(v, ast.Constant) and isinstance(v.value, str) and len(v.value) > 1 and re.search(r"[\u3400-\u9fff]", v.value) and v.value not in registered
+
+    for path, rel in repo_py_files():
+        if rel == os.path.join("app", "i18n.py"):
+            continue
+        src, tree = parse_file(path)
+        if tree is None:
+            continue
+        for n in ast.walk(tree):
+            found = []
+            if isinstance(n, ast.Dict):
+                found += [(k.value, v) for k, v in zip(n.keys, n.values)
+                          if isinstance(k, ast.Constant) and k.value in MACHINE_VALUE_FIELDS and bad(v)]
+            elif isinstance(n, ast.Call):
+                found += [(kw.arg, kw.value) for kw in n.keywords if kw.arg in MACHINE_VALUE_FIELDS and bad(kw.value)]
+            elif isinstance(n, (ast.Assign, ast.AnnAssign)) and bad(n.value):
+                targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                found += [(t.slice.value, n.value) for t in targets
+                          if isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and t.slice.value in MACHINE_VALUE_FIELDS]
+            for field, v in found:
+                try: seg = " ".join((ast.get_source_segment(src, n) or "").split())[:100]
+                except Exception: seg = ""
+                hits.append((rel, n.lineno, field, v.value, seg))
     return hits
 
 
@@ -369,6 +438,16 @@ class MachineValueRatchet(unittest.TestCase):
         hits = scan_unregistered_equality_words()
         self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在相等比较里当机器值：\n" +
                          "\n".join(f"{r}:{n} {x}：{seg}" for r, n, x, seg in hits))
+
+    def test_machine_word_constants_in_keys_are_registered(self):
+        hits = scan_unregistered_machine_key_words()
+        self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在当机器键：\n" +
+                         "\n".join(f"{r}:{n} {x}（{kind}）：{seg}" for r, n, x, kind, seg in hits))
+
+    def test_machine_storage_value_constants_are_registered(self):
+        hits = scan_unregistered_machine_storage_values()
+        self.assertEqual([], hits, "没登记进 i18n 协议词表的中文词还在写进机器字段：\n" +
+                         "\n".join(f"{r}:{n} {field}={x}：{seg}" for r, n, field, x, seg in hits))
 
     def test_schedule_machine_fields_are_registered(self):
         """定时任务交给 create() 的机器键（仓库、时间表、替换）也登记进 sched_field：键名不能只靠中文散写。"""
