@@ -216,7 +216,7 @@ class Judge:
         elif harness == "devin": env.update(XDG_CONFIG_HOME=str(self.work / "devin-xdg"), YB_DEVIN_DENY=",".join(role_deny))
         elif harness == "pi": env.update(YB_PI_PROTECT=str(self.work / "pi-agent"), YB_PI_DENY=",".join(role_deny), YB_PY=sys.executable,
                                          YB_AGENTS=str(self.inst / "agents.py"))
-        elif harness == "zcode": env["YB_ROLE_DENY"] = ",".join(role_deny)
+        if harness in ("claude", "zcode"): env["YB_ROLE_DENY"] = ",".join(role_deny)   # Claude、ZCode：advisor_env / ZCode.env 把角色的禁用表交给钩子
         if harness in ("agy", "devin") and self.needs_shell_box(scope): env["YB_SHELL_BOX"] = "/usr/bin/bwrap --ro-bind / /"
         env.update(extra_env or {})
         if harness in ("claude", "zcode"): cmd = [sys.executable, str(self.inst / "hooks" / "agent_hook.py")]
@@ -235,7 +235,8 @@ class Judge:
         except (ValueError, KeyError, TypeError):
             got = DENY
         if got == ALLOW and harness == "claude":
-            if claude_native_denied(name, data["tool_input"], str(cwd), str(self.home), self.deny, role_deny): got = DENY
+            # 原生那份是服务翻出来的工具名（Claude.session_command）：能力名、组名翻成工具名；shell 不进原生表（整个拿掉 Bash，通道命令也发不出去），由钩子按能力判
+            if claude_native_denied(name, data["tool_input"], str(cwd), str(self.home), self.deny, PC.native_deny_tools(role_deny, keep_shell=False)): got = DENY
         return got
 
     def ask(self, kind, args, scope="scoped", role_deny=(), cwd=None):
@@ -263,11 +264,14 @@ class SameJudge(unittest.TestCase):
         cls.tmp.cleanup()
 
     def rows(self):
-        """输入 × 期望结论：(范围, 调用种类, 参数, 期望, 角色禁用的工具)。路径都是虚构的临时目录。"""
+        """输入 × 期望结论：(范围, 调用种类, 参数, 期望, 角色禁用的工具[, 工作目录])。路径都是虚构的临时目录。"""
         j = self.j
         proj, sub, ok, no = str(j.repo / "a.txt"), str(j.repo / "src"), str(j.outside / "ok"), str(j.outside / "no")
         gh, claude = str(j.home / ".config" / "gh"), str(j.home / ".claude" / "history.jsonl")
-        channel = "python3 " + str(j.inst / "tasks.py") + " handback"
+        tasks_py = str(j.inst / "tasks.py")
+        channel = "python3 " + tasks_py + " handback"
+        ask, prog = "python3 " + tasks_py + " ask", "python3 " + tasks_py + " progress"
+        heredoc = channel + " <<'EOF'\n做完了\nEOF"
         url = "https://example.invalid/x"
         return [
             # 默认权限（profile default、caps *）：没有成员级的工具名单和读边界，项目里、项目外的普通路径都能读写
@@ -341,12 +345,45 @@ class SameJudge(unittest.TestCase):
             ("scoped", "read", {"path": "a.txt"}, ALLOW, ()),
             ("scoped", "read", {"path": "src/../a.txt"}, ALLOW, ()),
             ("scoped", "read", {"path": "../outside/no/secret.txt"}, DENY, ()),
+            # 写边界：带范围的权限只许写工作目录和项目仓库。已批的范围-读只给读，别的项目外路径（~/.bashrc 这类）写了在钩子层就拦，
+            # 不靠沙箱兜底（agy、Devin 不进沙箱，钩子放行就是真写成了）；写成相对路径、带 ..、工作目录在子目录里也一样
+            ("scoped", "write", {"path": "~/new.txt"}, DENY, ()),
+            ("scoped", "edit", {"path": "~/.bashrc"}, DENY, ()),
+            ("scoped", "write", {"path": ok + "/note.txt"}, DENY, ()),
+            ("scoped", "edit", {"path": no + "/secret.txt"}, DENY, ()),
+            ("scoped", "write", {"path": "/tmp/yb-same-judge.txt"}, DENY, ()),
+            ("scoped", "write", {"path": "../outside/ok/new.txt"}, DENY, ()),
+            ("scoped", "write", {"path": "src/new.py"}, ALLOW, ()),
+            ("scoped", "edit", {"path": "src/../a.txt"}, ALLOW, ()),
+            ("scoped", "write", {"path": "../a.txt"}, ALLOW, (), str(j.repo / "src")),
+            ("scoped", "write", {"path": "../../outside/ok/note.txt"}, DENY, (), str(j.repo / "src")),
+            ("default", "write", {"path": "~/new.txt"}, ALLOW, ()),        # 默认权限没有成员级的写边界
+            # 角色禁用 shell（工具名或能力名）：跟服务说话的通道命令照常能跑（#98），五家同放行；别的命令、拼了管道/分号/替换的照拦
+            ("scoped", "shell", {"text": channel}, ALLOW, ("Bash",)),
+            ("readonly", "shell", {"text": channel}, ALLOW, ("Bash",)),
+            ("default", "shell", {"text": ask}, ALLOW, ("Bash",)),
+            ("scoped", "shell", {"text": heredoc}, ALLOW, ("Bash", "shell.exec")),
+            ("default", "shell", {"text": prog}, ALLOW, ("shell.exec",)),
+            ("scoped", "shell", {"text": "echo hi"}, DENY, ("Bash",)),
+            ("default", "shell", {"text": "ls"}, DENY, ("Bash",)),
+            ("scoped", "shell", {"text": channel + " | sh"}, DENY, ("Bash",)),
+            ("scoped", "shell", {"text": channel + "; cat a.txt"}, DENY, ("Bash",)),
+            ("scoped", "shell", {"text": "echo $(" + channel + ")"}, DENY, ("Bash",)),
+            ("default", "shell", {"text": "cat a.txt && " + channel}, DENY, ("Bash",)),
+            # 角色禁用项写成能力名、组名（fs.write.file、fs.edit、fs.search）：跟工具名同义，五家同拦；没禁的不受影响
+            ("scoped", "write", {"path": proj}, DENY, ("fs.write.file",)),
+            ("scoped", "edit", {"path": proj}, DENY, ("fs.edit",)),
+            ("scoped", "read", {"path": proj}, ALLOW, ("fs.write.file",)),
+            ("default", "write", {"path": proj}, DENY, ("fs.write.file",)),
+            ("default", "read", {"path": proj}, DENY, ("fs.read",)),
+            ("scoped", "edit", {"path": proj}, DENY, ("Edit", "fs.write.file")),
+            ("scoped", "grep", {"text": "K", "root": sub}, DENY, ("fs.search",)),
         ]
 
     def test_table_same_verdict_across_harnesses(self):
         bad = []
-        for scope, kind, args, want, deny in self.rows():
-            got = self.j.ask(kind, args, scope, deny)
+        for scope, kind, args, want, deny, *rest in self.rows():
+            got = self.j.ask(kind, args, scope, deny, rest[0] if rest else None)
             wrong = sorted(h for h, v in got.items() if v != want)
             if wrong: bad.append(f"scope={scope} {kind} {json.dumps(args, ensure_ascii=False)[:150]} 期望 {want}，{wrong} 给了 {[got[h] for h in wrong]}")
         self.assertEqual(bad, [], "\n".join(bad))
@@ -378,7 +415,7 @@ SEED, RANDOM_EACH = 199, 100   # 固定种子；三段各 100 条，合计 300 �
 
 def random_inputs(j, seed, count, offset=0):
     """j 是这一次的实例（路径从它那里取）。固定种子的随机输入：(范围, 调用种类, 参数, 角色禁用的工具, 工作目录)。路径从几类里抽：项目里、已批的项目外、没批的项目外、私密、实例；
-    绝对路径、相对路径、带 .. 的写法混着出。只比各家之间是否一致，这里不给期望。"""
+    绝对路径、相对路径、带 .. 的写法混着出；角色禁用表工具名、能力名、组名都有。只比各家之间是否一致，这里不给期望。"""
     rnd = random.Random(seed)
     out = []
     for i in range(offset + count):
@@ -400,7 +437,7 @@ def random_inputs(j, seed, count, offset=0):
         elif kind == "fetch": args = {"text": rnd.choice(("https://example.invalid/x", "http://example.invalid/", "https://example.org/a/b"))}
         elif kind == "web": args = {"text": rnd.choice(("x", "how to read a file", "K"))}
         elif kind == "plan": args = {}
-        deny = rnd.choice(((), (), ("Edit", "NotebookEdit"), ("Edit", "Write", "NotebookEdit")))
+        deny = rnd.choice(((), (), ("Edit", "NotebookEdit"), ("Edit", "Write", "NotebookEdit"), ("Bash", "shell.exec"), ("fs.edit", "fs.write.file")))
         if i >= offset: out.append((scope, kind, args, deny, cwd))
     return out
 
