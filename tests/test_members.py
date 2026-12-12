@@ -2097,6 +2097,22 @@ class AliasTest(Base):
         self.assertTrue(ok, msg)
         self.assertTrue(msg.startswith('Max'), msg[:60])
 
+    def test_task_commands_accept_alias_with_task_identity(self):
+        """ops 层按任务记录认人：member --do show 写别名查得到；dispatch --member 写别名派到这个成员。"""
+        lead = self.M.lead_of(self.me, 'proj')
+        ok, _ = self.M.alias_add(self.me, lead['name'], '小责', by='小王')
+        self.assertTrue(ok, _)
+        run = self.e.task(member=lead['name'], thing=self.M.thing_of(lead), owner=False, status='running')
+        me = {'task': run['id'], 'type': 'task'}
+        r = self.b.task_cmd(me, 'member', {'do': 'show', 'name': '小责'})
+        self.assertTrue(r.get('ok'), r)
+        self.assertTrue(str(r['ok']).startswith(self.M.display(lead)), str(r['ok'])[:80])
+        r = self.b.task_cmd(me, 'dispatch', {'title': '别名派活', 'member': '小责', 'verify': 'true', 'text': '做一件小事'})
+        self.assertTrue(r.get('ok'), r)
+        made = [t for t in self.t.all_tasks() if t.get('title') == '别名派活']
+        self.assertEqual(len(made), 1)
+        self.assertEqual(made[0].get('member'), lead['name'], '按别名 dispatch 要认到别名所属的成员')
+
     def test_add_member_blocked_when_name_is_another_members_alias(self):
         self.add('Max')
         ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
