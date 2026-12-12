@@ -830,8 +830,10 @@ def handle(ev):
     if br.AMB["enabled"] and br.channels.has_ext(ev, "ambient") and ev.get("chat_type") != "p2p" and br.is_owner(ev):
         cmd = re.sub(r"@\S+\s*", "", text).strip()
         c = br.AMB["command"]
-        if cmd in (c, c + " on", c + " off", c + " status"):
-            br.reply(ev, br.ambient_cmd(ev["chat_id"], cmd), in_thread); return
+        if br.slash_matches(cmd, "listen"):
+            rest = cmd[len(c):].strip()
+            if rest in ("", "on", "off", "status"):
+                br.reply(ev, br.ambient_cmd(ev["chat_id"], cmd), in_thread); return
     act = None
     if ev.get("message_id") and br.pend_id(key, ev) and not key.startswith("amb:"):   # 人发的一轮：撤回和 /cancel 靠它找到这一轮
         act = br.ACTIVE[ev["message_id"]] = {"chat": ev.get("chat_id"), "sender": ev.get("sender_id"), "cancel": ev["message_id"] in br.RECALLED, "p": None}
