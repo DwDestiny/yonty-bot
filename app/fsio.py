@@ -4,10 +4,12 @@
 Input:  目标路径和内容
 Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；patch_json() 只改 JSON 里点名的键，原排版和权限留下；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；create() 独占新建一个文件，路径上已经有东西就报错、不覆盖；rotate_file() 顺次轮转有界日志且不覆盖旧轮转文件；read() 读一个普通文件的内容，是软链接就报错；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错；
         rmdir_under() 删目录（只删严格在该功能自己的根目录下的：目标、根目录都取真实路径再比，绝对路径和真实路径里带 .git、目标是仓库根、工作树根、裸仓库根、家目录的都拒绝、记一条日志、不删；
-        目标路径中间任何一级是软链接都拒绝（即使仍指向根内）；目标自己是软链接时只删链接、不跟进去）
+        目标路径中间任何一级是软链接都拒绝（即使仍指向根内）；目标自己是软链接时只删链接、不跟进去）；
+        rmdir_owned() 只多放行“服务自己建的一次性工作区”：建的时候 mark_owned 在它顶上写了归属标记，带着标记的仓库根才删（探针工作区里服务自己 git init 过），
+        没有标记的仓库根照旧拒，rmdir_under 对仓库根的拒删一点没松
 Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和钩子写状态都走这里；按文件路径加载。
         实例状态的原子写只有这一个入口（要逐级确认父目录的用 wfpath.write_atomic；大文件流式写用 atomic_writer）：自己拼临时名、自己 os.replace 的写法由 tests/test_state_atomic_ratchet.py 拦
-        自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py）；删普通文件经 remove_under；别的模块还有直接 shutil.rmtree 的存量，各在自己文件头里写着
+        自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py），探针工作区经 rmdir_owned；删普通文件经 remove_under；别的模块还有直接 shutil.rmtree 的存量，各在自己文件头里写着
 """
 import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, threading, types
 
@@ -439,6 +441,8 @@ def sha256_file(path):
 
 FORBIDDEN_RMDIR = ".git"   # 路径里带着这一段的目录不删：仓库的、工作树的（它是一个文件）、子模块的都算
 BARE_REPO = ("HEAD", "objects", "refs")   # 裸仓库（名字多半是 xxx.git）下面直接有这三样、没有 .git：也当仓库根，不删
+OWNED_MARKER = ".yb-owned-workspace"   # 服务自己建的一次性工作区的归属标记：建出来 mark_owned 写在它顶上，用完 rmdir_owned 只认带着它的
+OWNED_TEXT = b"yonty-bot owned workspace\n"
 
 
 def repo_root(path):
@@ -447,11 +451,18 @@ def repo_root(path):
     return os.path.isfile(os.path.join(path, BARE_REPO[0])) and all(os.path.isdir(os.path.join(path, x)) for x in BARE_REPO[1:])
 
 
-def _delete_checked(target, root, why, what):
-    """rmdir_under/remove_under 共用的路径核：通过返回 (绝对目标, 真实目标)，拒绝记日志返回 None。"""
+def _refusal(what, reason, target, root="", why=""):
+    """删除入口拒绝了一次：记一条服务日志，说清哪个入口、为什么、要删的是什么（给了根目录的说清它想在哪个根下删）。"""
     import logging
+    logging.getLogger("bridge").warning("%s refused (%s): %s%s%s", what, reason, target, " under " + str(root) if root else "", " for " + why if why else "")
+
+
+def _delete_checked(target, root, why, what, repo_roots=False):
+    """rmdir_under、remove_under、rmdir_owned、rmdir_tree_under 共用的路径核：通过返回 (绝对目标, 真实目标, 绝对根, 真实根)，拒绝记日志返回 None。
+    repo_roots=True 是删服务自己建的仓库根的两个入口（rmdir_owned、rmdir_tree_under）：“目标是仓库根、工作树根”这一条不在核里拒，由入口自己定放行条件
+    （归属标记、专属父目录的下一级）；其余几条它们一条不少。"""
     def no(reason):
-        logging.getLogger("bridge").warning("%s refused (%s): %s under %s%s", what, reason, target, root, " for " + why if why else "")
+        _refusal(what, reason, target, root, why)
         return None
     if not isinstance(target, str) or not isinstance(root, str) or not target.strip() or not root.strip(): return no("empty path")
     try:
@@ -469,7 +480,7 @@ def _delete_checked(target, root, why, what):
         except OSError as e: return no("path resolution failed (" + type(e).__name__ + ")")
         if anchor == r_r: return no("root is a protected directory")
         if anchor == r_t or anchor.startswith(r_t + os.sep): return no("target is (or contains) a protected directory")
-    if repo_root(a_t) or repo_root(r_t): return no("target looks like a repository or worktree root")
+    if not repo_roots and (repo_root(a_t) or repo_root(r_t)): return no("target looks like a repository or worktree root")
     return a_t, r_t, a_r, r_r
 
 
@@ -513,7 +524,12 @@ def rmdir_under(target, root, why=""):
     目标路径的中间任何一级是软链接都拒绝（即使它仍指向根内），核对后 root 的上级或目标路径中间一级被换成软链也不会跟到根外。
     target 自己是软链接的：只删这一个链接，不跟进去删它指的东西。返回 True 是删了（本来就不在也算），False 是拒绝了。"""
     chk = _delete_checked(target, root, why, "rmdir_under")
-    if not chk: return False
+    return _rmdir_checked(chk, "rmdir_under") if chk else False
+
+
+def _rmdir_checked(chk, what, admit=None):
+    """三个删目录入口共用的删除动作。chk 是 _delete_checked 核过的结果；admit 是入口自己的放行条件（拿着钉住的父目录句柄和目标的名字看，
+    返回 False 表示这个入口不删，日志由它记），不给就是 rmdir_under（核里已经拒完）。"""
     a_t = chk[0]
     if not os.path.lexists(a_t): return True   # 本来就不在：没事可做
     wf = _wfpath()
@@ -525,13 +541,47 @@ def rmdir_under(target, root, why=""):
         try:
             try: st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
             except FileNotFoundError: return True
-            if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode): wf.remove_tree_at(pfd, name)
+            if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+                if admit is not None and not admit(wf, pfd, name, what): return False
+                wf.remove_tree_at(pfd, name)
             elif stat.S_ISLNK(st.st_mode): os.unlink(name, dir_fd=pfd)
             else: return False
             return True
         finally:
             os.close(pfd); os.close(rfd)
-    except (OSError, wf.WriteRefused) as e: return _delete_failed("rmdir_under", a_t, e)
+    except (OSError, wf.WriteRefused) as e: return _delete_failed(what, a_t, e)
+
+
+def mark_owned(d):
+    """给服务自己建的一次性工作区写归属标记：建出来马上写，用完只经 rmdir_owned 删。"""
+    write(os.path.join(os.fspath(d), OWNED_MARKER), OWNED_TEXT.decode("ascii"))
+
+
+def _owned(wf, pfd, name, what):
+    """rmdir_owned 的放行条件：目标顶上有服务写的归属标记。目标经钉住的父目录句柄打开（不跟软链接），标记只认普通文件、内容对得上。"""
+    try:
+        fd = os.open(name, wf.dir_open_flags(), dir_fd=pfd)
+        try:
+            if not stat.S_ISREG(os.stat(OWNED_MARKER, dir_fd=fd, follow_symlinks=False).st_mode):
+                _refusal(what, "ownership marker is not a regular file", name); return False
+            mfd = os.open(OWNED_MARKER, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), dir_fd=fd)
+            try: ok = os.read(mfd, 256) == OWNED_TEXT
+            finally: os.close(mfd)
+        finally: os.close(fd)
+    except OSError as e:
+        _refusal(what, "no ownership marker (" + errno.errorcode.get(e.errno, type(e).__name__) + ")", name); return False
+    if not ok: _refusal(what, "ownership marker does not match", name)
+    return ok
+
+
+def rmdir_owned(target, root, why=""):
+    """删服务自己建的一次性工作区（探针工作区）：建的时候 mark_owned 在它顶上写了归属标记，用完只经这里删。
+    路径核跟 rmdir_under 同一份（严格在 root 之下、路径里没有 .git、root 和 target 都不是根目录、家目录、应用目录、当前目录，target 也不把它们套在里面，
+    中间任何一级是软链接都拒绝），只多放行一条：目标自己是仓库根、工作树根的不在这里拒——探针工作区里服务自己 git init 过，本来就该是仓库根。
+    放行看标记：从钉住的父目录句柄打开目标，顶上有归属标记（普通文件、内容对得上）才删；没有标记的仓库根照旧拒、记一条日志。
+    rmdir_under 对仓库根的拒删一点没松：别处的仓库根、工作树根它还是不删。返回 True 是删了（本来就不在也算），False 是拒绝了。"""
+    chk = _delete_checked(target, root, why, "rmdir_owned", repo_roots=True)
+    return _rmdir_checked(chk, "rmdir_owned", _owned) if chk else False
 
 
 def _wfpath():

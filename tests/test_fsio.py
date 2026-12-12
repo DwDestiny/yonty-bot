@@ -396,6 +396,69 @@ def _unlink_when_signaled(path, go, done):
     finally: done.set()
 
 
+class OwnedRmdirTest(unittest.TestCase):
+    """fsio.rmdir_owned：只删服务自己建、顶上带着归属标记（fsio.mark_owned 写的）的一次性工作区。探针工作区里服务自己 git init 过、是仓库根，
+    rmdir_under 不删，以前每跑一轮自检就在临时目录里漏一个 yb-guard-*。放行的只有带标记的；rmdir_under 对仓库根的拒删一点不松。"""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        self.d = Path(d.name); self.root = self.d / 'tmp'; self.root.mkdir()
+
+    def repo(self, name, worktree=False, mark=False, parent=None):
+        """一个仓库根（.git 是目录）或工作树根（.git 是文件），探针工作区的样子；可以带归属标记。"""
+        p = (parent or self.root) / name; (p / 'w').mkdir(parents=True)
+        if worktree: (p / '.git').write_text('gitdir: elsewhere\n', encoding='utf-8')
+        else: (p / '.git').mkdir(); (p / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
+        if mark: F.mark_owned(p)
+        return p
+
+    def test_deletes_marked_repository_and_worktree_roots(self):
+        for name, worktree in (('yb-guard-1', False), ('yb-guard-2', True)):
+            p = self.repo(name, worktree, mark=True)
+            self.assertTrue(F.rmdir_owned(str(p), str(self.root)), name); self.assertFalse(p.exists(), name)
+            self.assertTrue(F.rmdir_owned(str(p), str(self.root)), '本来就不在：没事可做')
+
+    def test_rmdir_under_still_refuses_repository_roots_even_with_the_marker(self):
+        """不许放宽 rmdir_under：带着归属标记的仓库根它照旧不删，这种目录只能经 rmdir_owned 删。"""
+        for name, worktree in (('yb-guard-1', False), ('yb-guard-2', True)):
+            p = self.repo(name, worktree, mark=True)
+            self.assertFalse(F.rmdir_under(str(p), str(self.root)), name); self.assertTrue((p / 'w').is_dir(), name)
+
+    def test_refuses_repository_roots_that_the_service_did_not_mark(self):
+        """没写归属标记的仓库根、工作树根（探针工作区以外的仓库都算）：rmdir_owned 也不删。"""
+        for name, worktree in (('repo', False), ('wt', True)):
+            p = self.repo(name, worktree)
+            self.assertFalse(F.rmdir_owned(str(p), str(self.root)), name); self.assertTrue((p / '.git').exists(), name)
+
+    def test_marker_must_be_a_regular_file_with_our_text(self):
+        """标记是个目录、指向别处同样文字的软链、内容不对的文件：都不算服务建的。软链指的那份原样留着。"""
+        real = self.d / 'elsewhere'; real.mkdir(); (real / 'm').write_bytes(F.OWNED_TEXT)
+        for how in ('dir', 'symlink', 'text'):
+            p = self.repo('marked-' + how, mark=True); (p / F.OWNED_MARKER).unlink()
+            if how == 'dir': (p / F.OWNED_MARKER).mkdir()
+            elif how == 'symlink': os.symlink(real / 'm', p / F.OWNED_MARKER)
+            else: (p / F.OWNED_MARKER).write_text('not ours', encoding='utf-8')
+            self.assertFalse(F.rmdir_owned(str(p), str(self.root)), how); self.assertTrue((p / 'w').is_dir(), how)
+        self.assertEqual((real / 'm').read_bytes(), F.OWNED_TEXT, '软链指的那份不动')
+
+    def test_every_other_rmdir_under_refusal_still_applies(self):
+        """rmdir_owned 只比 rmdir_under 多放行“带标记的仓库根”这一条：根目录不对、路径里有 .git、根目录自己、根目录外、隔着软链接的，照旧拒、不删。"""
+        p = self.repo('yb-guard-1', mark=True)
+        for bad in (os.sep, ''):
+            self.assertFalse(F.rmdir_owned(str(p), bad), bad)
+        self.assertFalse(F.rmdir_owned(str(p / '.git'), str(self.root)), '路径里有 .git')
+        self.assertFalse(F.rmdir_owned(str(self.root), str(self.d)), '要删的就是根目录自己')
+        outside = self.repo('yb-guard-9', mark=True, parent=self.d)
+        self.assertFalse(F.rmdir_owned(str(outside), str(self.root)), '根目录外的不删')
+        alias = self.root / 'alias'; os.symlink(p, alias)
+        self.assertFalse(F.rmdir_owned(str(alias / 'w'), str(self.root)), '隔着软链接指过去的：拒')
+        self.assertTrue((p / '.git' / 'HEAD').is_file()); self.assertTrue(outside.is_dir()); self.assertTrue(alias.is_symlink(), '中间软链自己不动')
+
+    def test_symlink_target_removes_only_the_link(self):
+        real = self.repo('yb-guard-1', mark=True); link = self.root / 'yb-guard-link'; os.symlink(real, link)
+        self.assertTrue(F.rmdir_owned(str(link), str(self.root))); self.assertFalse(link.is_symlink()); self.assertTrue(real.is_dir(), '只删链接')
+
+
 class RemoveUnderTest(unittest.TestCase):
     """remove_under：核对完到删除之间，上级目录被换成软链接也不许跟出去删。"""
 

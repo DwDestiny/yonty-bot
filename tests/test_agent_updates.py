@@ -427,6 +427,18 @@ echo "fake plain tail {mode}"
         os.makedirs(os.path.join(root, '.agents'))
         ok, why, pause = self.real_guard(self.fake_agy('honor'), ['--input-format', 'stream-json'], 'm', 20, probe_root=root)
         self.assertFalse(ok); self.assertIn('上级有别的 agy 配置', why)
+        self.assertEqual([n for n in os.listdir(root) if n.startswith('yb-guard-')], [], '测不成的探针工作区也删掉，不在探针目录里留着')
+
+    def test_guard_probe_leaves_no_probe_workspace_in_the_temp_dir(self):
+        """探针工作区里服务自己 git init 过、是仓库根，安全入口 rmdir_under 不删仓库根：以前每跑一轮自检，系统临时目录里就漏一个 yb-guard-*。
+        现在建工作区时就写归属标记，用完经 fsio.rmdir_owned 删。不给 probe_root 真跑一轮（落在“系统临时目录”），跑完那里不留 yb-guard-*；
+        这个测试自己的临时目录单独指一个，别的测试同时在跑漏下的也不会混进来。"""
+        own = os.path.join(self.dir, 'tmp'); os.mkdir(own)
+        old, tempfile.tempdir = tempfile.tempdir, own; self.addCleanup(setattr, tempfile, 'tempdir', old)
+        self.assertEqual(self.real_guard(self.fake_agy('honor'), ['--input-format', 'stream-json'], 'm', 20), (True, '', False))
+        self.assertEqual(os.listdir(own), [], '探针跑完，临时目录里不留 yb-guard-*')
+        self.assertEqual(self.real_guard(self.fake_agy('notsigned'), ['--input-format', 'stream-json'], 'm', 20)[0], False)
+        self.assertEqual(os.listdir(own), [], '没测成的探针工作区同样删掉')
 
     def test_update_without_model_says_guard_probe_was_not_done(self):
         """没配 model：不能把自检记成过了；回话明说没做，不按护栏失效暂停。"""
