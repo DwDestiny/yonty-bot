@@ -206,10 +206,50 @@ def freshen_times(value, key=""):
     return value
 
 
+def _legacy_replay_row(host, row):
+    """历史代码没有入口收口函数时的同路回放：只给验证修复前修订用。异常不在这里吃掉，让它把回放测试打红。"""
+    raw = freshen_times(copy.deepcopy(row.get("shape")))
+    source = row.get("source")
+
+    def legacy_dispatch(ev):
+        old_enqueue = host.enqueue
+        queued = []
+        def noticed(key, item):
+            queued.append((key, item))
+            return old_enqueue(key, item)
+        host.enqueue = noticed
+        try:
+            host.dispatch(ev)
+        finally:
+            host.enqueue = old_enqueue
+        return {"status": "queued", "reason": "queued"} if queued else {"status": "skipped", "reason": "legacy-not-queued"}
+
+    if source == "feishu-gateway":
+        kind, ev = host.feishu_gateway_event(raw)
+        if kind == "message": return legacy_dispatch(ev)
+        if kind == "card": host.card_handle(ev); return {"status": "handled", "reason": "card"}
+        if kind == "menu": host.menu_handle(ev); return {"status": "handled", "reason": "menu"}
+        if kind == "recall": host.recall(ev.get("message_id"), ev.get("recall_type")); return {"status": "handled", "reason": "recall"}
+        if kind == "task":
+            if host.FT: host.FT.on_event(ev); return {"status": "handled", "reason": "task"}
+            return {"status": "skipped", "reason": "no-task-sync"}
+        return {"status": "skipped", "reason": "unknown-gateway-event"}
+    if source == "feishu-lark-message": return legacy_dispatch(dict(raw, channel="feishu"))
+    if source == "feishu-lark-card": host.card_handle(raw); return {"status": "handled", "reason": "card"}
+    if source == "feishu-lark-menu": host.menu_handle(raw); return {"status": "handled", "reason": "menu"}
+    if source == "feishu-lark-task":
+        if not host.FT: return {"status": "skipped", "reason": "no-task-sync"}
+        host.FT.on_event(raw)
+        return {"status": "handled", "reason": "task"}
+    if source == "wecom": return legacy_dispatch(host.wecom_event(raw))
+    return {"status": "skipped", "reason": "unknown-source:" + str(source)}
+
+
 def replay_row(host, row):
     """把一条导出形状喂回服务的真实入口。入口函数返回同一个 outcome 形状，测试只看状态和原因，不碰真网络。"""
     raw = freshen_times(copy.deepcopy(row.get("shape")))
     source = row.get("source")
+    if not hasattr(host, "feishu_gateway_receive"): return _legacy_replay_row(host, row)
     if source == "feishu-gateway": return host.feishu_gateway_receive(raw)
     if source == "feishu-lark-message": return host.feishu_lark_message_event(raw)
     if source == "feishu-lark-card": return host.feishu_lark_kind_event(raw, "card")

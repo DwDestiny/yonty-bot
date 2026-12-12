@@ -46,6 +46,7 @@ def fetch_context(ev, s):
     cur = ev["message_id"]
     as_id = br.CTX["read_as"]
     in_topic = bool(ev.get("thread_id") and ev.get("root_id"))
+    if not in_topic and not ev.get("chat_id"): return [], ev.get("quoted")   # 真实事件缺 chat_id 时取不到前文：这条本身照样进一轮，不因为补不了前文丢掉
     if in_topic:
         args = ["im", "+threads-messages-list", "--thread", ev["thread_id"], "--order", "desc", "--page-size", "50"]
         limit, window = br.CTX["topic_max"], None
