@@ -19,7 +19,7 @@
 
 ## 用 ctl 怎么操作
 
-ctl 实例不连真外部服务；能验的是服务入口和配置不 Fake 化的一面：
+ctl 实例不连真外部服务；能验的是服务入口和配置不 Fake 化的一面。先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`：
 
 ```bash
 ./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/webhook-0-doctor.json
