@@ -429,8 +429,8 @@ class ExactInput(TT.Base):
         for w in ('试点', '可用范围', '名单'): self.assertNotIn(w, why)
         d = self.t.directive_of({'title': '派不成的活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'agent': 'agy'})
         out = self.b.dispatch_one(self.e.ev('派'), d)
-        self.assertIn('派活没成', out)
-        for w in ('试点', '可用范围'): self.assertNotIn(w, out)
+        self.assertIn('派活没成', str(out))
+        for w in ('试点', '可用范围'): self.assertNotIn(w, str(out))   # 失败是结果对象：str() 判内容
 
     def plain(self):   # 没有成员档案的一份派活字段：项目、角色、仓库、验证都有
         return {'project': 'proj', 'repo': str(self.e.repo), 'role': '开发', 'verify': 'true'}
@@ -496,8 +496,8 @@ class ExactInput(TT.Base):
         self.assertEqual(self.t.agents.unfit(tk, self.agy(), dict(d, repo=str(self.e.repo)), True, ''), '', '夹具：开工前那道核对没有临时成员的档案，放行了')
         out = self.b.dispatch_one(self.e.ev('派'), d)
         self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '小活'], [], '不建任务：建了也开不了工，又不许换别家')
-        for w in ('派活没成', '不换别家接手', 'Antigravity', '超过 agy 的', '精简 rules.shared'): self.assertIn(w, out, w)
-        self.assertNotIn('改用', out); self.assertNotIn('排上了', out)
+        for w in ('派活没成', '不换别家接手', 'Antigravity', '超过 agy 的', '精简 rules.shared'): self.assertIn(w, str(out), w)
+        self.assertNotIn('改用', str(out)); self.assertNotIn('排上了', str(out))
 
     def test_system_chosen_agent_is_switched_and_says_so(self):
         """智能体是系统自己选的（任务上记着 agent_auto）：装不下才换成内置的那家接手，换完模型按服务定的档走（auto_model，不能丢）、记一笔决策；
@@ -568,7 +568,7 @@ class ExactInput(TT.Base):
         keep = tk.members.load(tk)['members']; self.assertTrue(any(m.get('temp') for m in keep.values()), '夹具：派活前已有一个临时成员，它不能被撤')
         self.long_project_prompt()   # 点名的 agy 装不下：开工前那道核对就拒了，这时临时成员已经建好
         out = self.b.dispatch_one(self.e.ev('派'), d)
-        self.assertIn('派活没成', out); self.assertEqual(tk.members.load(tk)['members'], keep, '被拒以后成员表跟派活前一致')
+        self.assertIn('派活没成', str(out)); self.assertEqual(tk.members.load(tk)['members'], keep, '被拒以后成员表跟派活前一致')
         self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '小活'], [], '没建任务')
         (self.e.inst / 'prompts' / '项目' / 'proj.md').unlink()
         real = tk.members.profile
@@ -602,7 +602,7 @@ class ExactInput(TT.Base):
         self.assertEqual(((r.get('agent') or ''), r.get('agent_first'), '超过 agy 的' in (r.get('agent_why') or '')), ('', 'agy', True))
         self.assertEqual(len([x for x in self.t.all_tasks() if x.get('schedule') == 'proj#S9']), 1)
         out = self.b.dispatch_one(self.e.ev('派'), self.t.directive_of({'title': '点名的活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'member': '目标', 'agent': 'agy'}))
-        self.assertIn('派活没成', out); self.assertIn('点名要 Antigravity', out, '派活块自己点名了：还是拒绝')
+        self.assertIn('派活没成', str(out)); self.assertIn('点名要 Antigravity', str(out), '派活块自己点名了：还是拒绝')
         self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '点名的活'], [])
 
     def test_member_with_approved_permissions_follows_the_member_when_dispatched(self):
@@ -625,7 +625,7 @@ class ExactInput(TT.Base):
         self.assertTrue(isinstance(r, dict) and r.get('id'), '触发器也建了任务')
         self.assertEqual(json.loads(Path(r['scope']).read_text())['read'], want)
         out = self.b.dispatch_one(self.e.ev('派'), self.t.directive_of({'title': '点名的活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'member': '有权', 'agent': 'agy'}))
-        self.assertIn('派活没成', out); self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '点名的活'], [], '派活块自己点名了：还是拒绝')
+        self.assertIn('派活没成', str(out)); self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '点名的活'], [], '派活块自己点名了：还是拒绝')
         self.assertEqual(tk.members.pending_ids(tk), [], '没有为同一份读重新审批')
 
     def test_legacy_schedule_whose_rules_do_not_fit_is_not_started(self):
@@ -671,8 +671,8 @@ class ExactInput(TT.Base):
         d = self.t.directive_of({'title': '小活', 'repo': str(self.e.repo), 'text': '做一下', 'verify': 'true', 'agent': 'agy'})
         out = self.b.dispatch_one(self.e.ev('派'), d)
         self.assertEqual([x for x in self.t.all_tasks() if x['title'] == '小活'], [], '不建任务')
-        for w in ('派活没成', 'Antigravity', '常驻提示词', '精简'): self.assertIn(w, out, w)
-        self.assertNotIn('改用', out)
+        for w in ('派活没成', 'Antigravity', '常驻提示词', '精简'): self.assertIn(w, str(out), w)
+        self.assertNotIn('改用', str(out))
 
     def test_trigger_falls_back_when_the_preferred_agent_cannot_hold_the_rules(self):
         """定时、外部事件、直达对话都经 members.fire 建任务：成员档案里写的智能体装不下规则文件时，任务照建、换到别家（第四轮复审：

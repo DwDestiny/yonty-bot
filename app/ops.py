@@ -27,12 +27,10 @@ def canon_choice(cs, v):
     if not isinstance(v, str): return None
     mod = _i18n()   # 同目录 i18n.py 都装不上的话整个实例已经坏了，让它抛，不静默退回原文
     for ns in mod.ALIAS_NAMESPACES:
-        table = mod.PROTOCOL_ALIASES.get(ns) or {}
-        for ident, row in table.items():
-            zhs = row.get("zh") or []
-            if not zhs or zhs[0] not in cs: continue
-            words = {x.lower() for x in [ident, *zhs, *(row.get("en") or []), *(row.get("legacy") or [])]}
-            if v.strip().lower() in words: return zhs[0]
+        ident = mod.canon(ns, v)
+        if not ident: continue
+        zh = mod.label(ns, ident, "zh")
+        if zh in cs: return zh
     return None
 
 

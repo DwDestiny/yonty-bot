@@ -151,6 +151,27 @@ def load_en_missing_baseline():
     return rows.get('missing')
 
 
+FULLWIDTH_WRAP = re.compile(r"""(?:f["']（|[+][ ]*["']（|["']（[^"'\n]*["'][ ]*[+])""")   # f串全角开括号起头、或全角开括号和别的串直接拼
+
+
+def scan_fullwidth_wraps():
+    """写死的全角括号拼进串里（f"（{x}）"、'（' + x + '）' 这类）：给人看的话要按实例语言走 i18n
+    （fmt.paren / fmt.paren_dot 词表键或 T('（') 片段），写死全角英文实例就漏馅。零容忍，和裸中文一样不许登记。
+    T(/tr( 参数位里的不算（那是词表键本身）。"""
+    hits = []
+    for p in (x for x in repo_files('app') if x.suffix == '.py'):
+        if p.name == 'i18n.py': continue
+        rel = p.relative_to(ROOT).as_posix()
+        for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+            if line.strip().startswith('#'): continue
+            for m in FULLWIDTH_WRAP.finditer(line):
+                frag = line[max(0, m.start() - 8):m.start()]
+                if re.search(r'(?:^|\W)(?:T|tr|_T)\(\s*$', frag): continue   # T('（') 这类词表键位置
+                hits.append(f"{rel}:{n}")
+                break
+    return hits
+
+
 class StaticBaselineTest(unittest.TestCase):
     def test_no_bare_chinese_literals(self):
         rows = scan_bare()
@@ -167,6 +188,10 @@ class StaticBaselineTest(unittest.TestCase):
     def test_registry_has_no_dead_entries(self):
         dead = scan_logs_unregistered()
         self.assertEqual([], dead, '登记表里有全仓已经找不到的词，删掉：' + '；'.join(w[:30] for w in dead[:5]))
+
+    def test_no_hardcoded_fullwidth_wraps(self):
+        hits = scan_fullwidth_wraps()
+        self.assertEqual(hits, [], "写死的全角括号拼接（给人看的话要走 fmt.paren / fmt.paren_dot / T('（') 片段）：\n" + "\n".join(hits))
 
     def test_en_missing_only_shrinks(self):
         base = load_en_missing_baseline()

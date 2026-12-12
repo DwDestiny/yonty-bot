@@ -371,7 +371,7 @@ def owner_progress_text(t):
     evs = tk.events(t["id"])
     prog = [e for e in evs if e["kind"] == "progress"]
     state = tk.tr("owner.progress.pending_state") if t["status"] == "pending" else tk.LABEL.get(t["status"], t["status"])
-    if t["status"] == "approved" and t.get("wait_why"): state += f"（{t['wait_why']}）"
+    if t["status"] == "approved" and t.get("wait_why"): state += T('（{0}）', tk.disp_wait_why(t["wait_why"]))
     detail = prog[-1]["text"][:300] if prog else tk.tr("owner.progress.none")
     return tk.tr("owner.progress", ref=tk.ref(t), state=state, progress=detail)
 

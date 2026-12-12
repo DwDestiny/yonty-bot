@@ -97,15 +97,16 @@ def estimate(t, history, c):
 
 
 def admit(t, snap, running, admitted, c, history, current=lambda r: 0, idle=()):
-    """running：在跑的本机任务；admitted：这一拍已放行的估计。返回 (放不放, 理由, 估计)。"""
+    """running：在跑的本机任务；admitted：这一拍已放行的估计。返回 (放不放, 理由, 估计, 类别)。
+    类别是机器词（等内存、等名额、放行），固定中文不随实例语言变：wait_why 存它，显示才按语言译；理由那串是给人看的详情，不进存盘。"""
     est, basis = estimate(t, history, c)
     units = len(running) + len(admitted)
     if units >= c["max_units"]:
-        return False, T('等名额：单元总数到上限 {0}', c['max_units']), est
+        return False, T('等名额：单元总数到上限 {0}', c['max_units']), est, '等名额'
     if not snap["total"]:
-        return True, T('放行：读不到内存信息，只按单元总数'), est
+        return True, T('放行：读不到内存信息，只按单元总数'), est, '放行'
     if snap["mem_some"] > c["pressure_pct"]:
-        return False, T('等内存：内存压力 {0}% 超过 {1}%', f"{snap['mem_some']:.0f}", c['pressure_pct']), est
+        return False, T('等内存：内存压力 {0}% 超过 {1}%', f"{snap['mem_some']:.0f}", c['pressure_pct']), est, '等内存'
     fl = floor(snap, c)
     grow = sum(max(0, estimate(r, history, c)[0] - current(r)) / (2 if r.get("id") in idle else 1) for r in running)
     if (t.get("release") or "").startswith("立即"):
@@ -113,7 +114,7 @@ def admit(t, snap, running, admitted, c, history, current=lambda r: 0, idle=()):
     else:
         pred, how = snap["avail"] - grow - sum(admitted) - est, T('在跑的还会涨 {0}，本拍已放行 {1}，本任务估计 {2}（{3}）', gb(grow), gb(sum(admitted)), gb(est), basis)
     ok = pred >= fl
-    return ok, (T('放行：') if ok else T('等内存：')) + T('可用 {0}，{1}，预计剩 {2}，底线 {3}', gb(snap['avail']), how, gb(pred), gb(fl)), est
+    return ok, (T('放行：') if ok else T('等内存：')) + T('可用 {0}，{1}，预计剩 {2}，底线 {3}', gb(snap['avail']), how, gb(pred), gb(fl)), est, ('放行' if ok else '等内存')
 
 
 def hot(snap, c):

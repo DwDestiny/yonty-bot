@@ -173,7 +173,7 @@ def rec_check(r, owner_text=""):
     if e: return e
     if op == "instruct" and br.REC_ONLY_LINE.search(r.get("text") or ""): return T('正文里单独起一行写了“原因:”或“发版:”：写成 --reason、--release 参数')
     if op == "instruct" and not (r.get("text") or "").strip(): return T('指令正文是空的：从标准输入交')
-    if op == "instruct" and (tasks.BUDGET_RE.search(r.get("text") or "") or "放开验收" in (r.get("text") or "")): return T('正文里写了“预算加到 N”或“放开验收”：写成 --budget N、--unlock-accept 参数')
+    if op == "instruct" and (tasks.BUDGET_RE.search(r.get("text") or "") or tasks.UNLOCK_ACCEPT_ZH in (r.get("text") or "")): return T('正文里写了“预算加到 N”或“放开验收”：写成 --budget N、--unlock-accept 参数')
     if op == "instruct" and r.get("budget") and not re.match(r"\s*\$?\d+(?:\.\d+)?\s*$", str(r["budget"])): return T('--budget 只写美元数字')
     if op == "handoff":
         if not (r.get("to") or r.get("project")): return T('handoff 要写 --to 成员名，或 --project 项目')
@@ -199,7 +199,7 @@ def rec_check(r, owner_text=""):
     if op == "plan":
         if not (r.get("text") or "").strip() and not r.get("remove"): return T('方案正文是空的：定性和任务单从标准输入交')
         m = br.PLAN_ONLY_LINE.search(r.get("text") or "")
-        if m: return T('正文里单独起一行写了“{0}:”：写成 --{1} 参数', m.group(1), br.PLAN_FIELD[m.group(1)])
+        if m: return T('正文里单独起一行写了“{0}:”：写成 --{1} 参数', m.group(1), tasks.i18n.canon("plan_field", m.group(1)))
     if op == "dispatch":
         if bad_title := tasks.check_title(r.get("title") or ""): return tasks.title_error(bad_title)
         ag = tasks.agents.ALIAS.get((r.get("agent") or "").lower(), "")
@@ -230,6 +230,20 @@ def owner_private_aud():
 
 
 def box_now(pid, op, req):
+    """当场办的命令见 _box_now_impl。这里包一层：主人私聊那一轮（svc）里执行没办成的，登记进 TURN_FAILS——主控自己在 Bash 输出里见过这条错，
+    它改口不说主人就不知道；收尾时服务把原因附给主人（验收 tclose：合并预演被拒不能只回“收到”）。参数写法错（usage）、认不出哪一轮（unowned）不算。"""
+    out = _box_now_impl(pid, op, req)
+    if isinstance(out, dict) and out.get("err") and not out.get("unowned") and not out.get("usage"):
+        tok = br.box_of(pid) if pid else None
+        with br.BOX_LOCK:
+            b = br.BOXES.get(tok) or {}
+            key, svc = b.get("key"), bool(b.get("svc"))
+            if key and svc and str(out["err"]) not in [str(x) for x in br.TURN_FAILS.get(key, [])]:
+                br.TURN_FAILS.setdefault(key, []).append(str(out["err"]))
+    return out
+
+
+def _box_now_impl(pid, op, req):
     """当场办的命令（diag、cleanup，主人私聊那一轮的 act、mr）：跟收件格一样只认主会话自己用 Bash 跑的那一次，办完结果直接回给它。
     返回 (结果 dict)：{"ok": 文字} 或 {"err": 文字}；不是聊天会话的一轮返回 {"pass": True}（act、mr 照命令行的老规矩）。"""
     tok = br.box_of(pid) if pid else None
@@ -246,7 +260,7 @@ def box_now(pid, op, req):
         return {"err": err, "unowned": True}
     if op in tasks.ops.OPS:
         e = tasks.ops.check(op, req)   # 直接传原对象：check 里中英文写法归一会写回 req，拷贝就归了个寂寞
-        if e: return {"err": e}
+        if e: return {"err": e, "usage": True}   # 参数写法错是主控自己的事，不进主人必看
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
@@ -685,7 +699,7 @@ def task_cmd(me, op, req):
             bad = br.dispatch_block(ev, d)
             if bad: return {"err": bad}
             txt = br.dispatch_one(ev, d, to_owner=False)   # 回给主控的回执：点名让主人来定，不对主人说“你”。先判类型再 strip：str 子类的 strip 返回的是 str，子类标记会掉
-            return {"err": str(txt).strip().strip("（）()。")} if isinstance(txt, br.FailText) else {"ok": txt.strip()}
+            return {"err": txt.text.strip().strip("（）()。"), "reason": txt.reason} if isinstance(txt, br.FailText) else {"ok": txt.strip()}
     except Exception as x:
         br.log.exception("task_cmd %s failed", op)
         return {"err": T('出错了（{0}）', type(x).__name__)}

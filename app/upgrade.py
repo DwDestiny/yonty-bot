@@ -283,7 +283,7 @@ def main():
     test_key, test_files = ("smoke_tests", list(SMOKE_TESTS)) if smoke else ("full_tests", None)
     note = tr("upgrade.smoke_missing", files=("、" if lang() == "zh" else ", ").join(missing_smoke)) if missing_smoke else ""
     put_stage(test_key, to=ver, commit=new[:10], progress=note, ci_state=ci.get("state"), ci_detail=ci.get("detail") or "", test_mode="smoke" if smoke else "full", smoke_missing=missing_smoke)
-    r = run_tests(src, files=test_files, progress=lambda done, total: put_stage(test_key, progress=f"{done}/{total}" + (("（" + note + "）") if note else "")))
+    r = run_tests(src, files=test_files, progress=lambda done, total: put_stage(test_key, progress=f"{done}/{total}" + (T('（{0}）', note).strip() if note else "")))
     put(test_files=r.test_files)
     hf.close()
     if r.returncode:

@@ -557,7 +557,7 @@ class ZStream:
         if p.get("type") == "model_request_started":
             self.requests += 1
             if p.get("modelId") != self.model: self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, p.get('modelId'))
-            elif self.requests > self.max: self.trouble = T('模型请求超过 {0} 次', self.max)
+            elif self.requests > self.max: self.trouble, self.trouble_kind = T('模型请求超过 {0} 次', self.max), 'agent'   # 请求跑超是这家自己没出息：换家算它的成绩（switched）；别的 trouble（钩子没触发、模型不对、崩了）是基础设施，不算
         elif typ == "model.streaming":
             if p.get("kind") == "text_delta": self.buf += p.get("delta") or ""
             elif p.get("kind") in ("text_end", "finish") and self.buf:
@@ -1857,7 +1857,7 @@ class AgyStream:
                     self.requests += 1
                     u = s.get("usage") or {}
                     for k, n in (("input", "input_tokens"), ("cached", "cache_read_tokens"), ("output", "output_tokens")): self.usage[k] += u.get(n) or 0
-                    if self.requests > self.max: self.trouble = T('模型请求超过 {0} 次', self.max)
+                    if self.requests > self.max: self.trouble, self.trouble_kind = T('模型请求超过 {0} 次', self.max), 'agent'
                     out.append(self._msg([{"type": "text", "text": self.buf}] if self.buf.strip() else [],
                                          {"input_tokens": u.get("input_tokens") or 0, "cache_read_input_tokens": u.get("cache_read_tokens") or 0}))
                     self.buf = ""
@@ -2207,7 +2207,7 @@ class PiStream:
             if self.model not in (got, m.get("model")): self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, got)
             self.err = T('Pi 报错：{0}', str(m.get('errorMessage') or m.get('stopReason'))[:200]) if m.get("stopReason") in ("error", "aborted") else ""   # Pi 自己会重试：到收尾还是错才算
             self.requests += 1
-            if self.requests > self.max: self.trouble = T('模型请求超过 {0} 次', self.max)
+            if self.requests > self.max: self.trouble, self.trouble_kind = T('模型请求超过 {0} 次', self.max), 'agent'
             u = m.get("usage") or {}
             for k, n in (("input", "input"), ("cached", "cacheRead"), ("output", "output")): self.usage[k] += u.get(n) or 0
             blocks = []

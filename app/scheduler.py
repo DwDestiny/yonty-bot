@@ -20,7 +20,6 @@ from datetime import datetime, timedelta
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DIR = os.path.join(ROOT, "state", "schedules")
-UNIT = {"分钟": 60, "小时": 3600, "天": 86400}
 def _fsio():
     spec = importlib.util.spec_from_file_location("fcb_fsio", os.path.join(ROOT, "fsio.py"))
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
@@ -40,6 +39,14 @@ def _load_i18n():
 
 tzone = _load_tz()
 i18n = _load_i18n()
+UNIT_SECONDS = {"minute": 60, "hour": 3600, "day": 86400}
+TIME_ALT = i18n.alt("time_unit", "minute", "hour", "day")
+
+
+def unit_seconds(word):
+    """时间单位只经协议词表归一；返回秒，认不出为 0。"""
+    ident = i18n.canon("time_unit", word or "")
+    return UNIT_SECONDS.get(ident, 0)
 
 
 def tr_cfg(cfg, key, **kw):
@@ -51,17 +58,14 @@ def split(v): return [x for x in re.split(r"[\s,，、]+", v or "") if x and x n
 
 
 def dur(s):
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(分钟|小时|天)", s or "")
-    return int(float(m.group(1)) * UNIT[m.group(2)]) if m else 0
-
-
-UNIT_EN = {"minute": 60, "minutes": 60, "min": 60, "mins": 60, "hour": 3600, "hours": 3600, "hr": 3600, "day": 86400, "days": 86400}
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(" + TIME_ALT + r")", s or "")
+    return int(float(m.group(1)) * unit_seconds(m.group(2))) if m else 0
 
 
 def dur_en(s):
     """英文时长：every 30 minutes 里的 30 minutes；once 后不带单位不算。"""
-    m = re.match(r"(?i)^every\s+(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?|days?)\s*$", (s or "").strip())
-    return int(float(m.group(1)) * UNIT_EN[m.group(2).lower()]) if m else 0
+    m = re.match(r"(?i)^every\s+(\d+(?:\.\d+)?)\s*(" + TIME_ALT + r")\s*$", (s or "").strip())
+    return int(float(m.group(1)) * unit_seconds(m.group(2))) if m else 0
 
 
 def parse_when(s, cfg, now=None):
@@ -86,13 +90,13 @@ def parse_when(s, cfg, now=None):
         dow = {"weekday": "1-5", "weekdays": "1-5", "weekend": "0,6", "weekends": "0,6"}.get(md.group(1).lower(), "*")
         if hour <= 23 and minute <= 59: return {"kind": "cron", "expr": f"{minute} {hour} * * {dow}"}
         return None
-    ms = re.match(r"(?i)^custom\s+(\d+(?:\.\d+)?)\s*(minutes?|hours?|days?)(?:\s+(\d+(?:\.\d+)?)\s*(minutes?|hours?|days?))?", s)
+    ms = re.match(r"(?i)^custom\s+(\d+(?:\.\d+)?)\s*(" + TIME_ALT + r")(?:\s+(\d+(?:\.\d+)?)\s*(" + TIME_ALT + r"))?", s)
     if ms:   # custom 10 minutes 1 day（同“自定 最短 10 分钟 最长 1 天”）
-        ds = [int(float(a) * UNIT_EN[b.lower()]) for a, b in ((ms.group(1), ms.group(2)), (ms.group(3), ms.group(4))) if a]
+        ds = [int(float(a) * unit_seconds(b)) for a, b in ((ms.group(1), ms.group(2)), (ms.group(3), ms.group(4))) if a]
         lo, hi = (ds + [600, 86400])[:2] if len(ds) != 1 else (ds[0], 86400)
         return {"kind": "self", "min": max(60, min(lo, hi)), "max": max(lo, hi), "cur": max(60, min(lo, hi))}
     if s.startswith("自定"):   # 自定 最短 10 分钟 最长 1 天：每次运行用 [下次 N 分钟] 说下次多久后，服务夹在上下限之间
-        ds = [int(float(a) * UNIT[b]) for a, b in re.findall(r"(\d+(?:\.\d+)?)\s*(分钟|小时|天)", s)]
+        ds = [int(float(a) * unit_seconds(b)) for a, b in re.findall(r"(\d+(?:\.\d+)?)\s*(" + TIME_ALT + r")", s)]
         lo, hi = (ds + [600, 86400])[:2] if len(ds) != 1 else (ds[0], 86400)
         return {"kind": "self", "min": max(60, min(lo, hi)), "max": max(lo, hi), "cur": max(60, min(lo, hi))}
     return None
@@ -330,7 +334,7 @@ def keyed_exec_spec(ref, key, key_spec):
 
 def disp_name(name):
     """定时任务名给人看：缺省名（未命名，机器值固定中文）按实例语言译；人起的名字原样。修复前英文实例存的 Untitled 也按缺省名译。"""
-    return T('未命名') if (name or "").strip() in ("未命名", "Untitled") else (name or "")
+    return T('未命名') if i18n.canon("schedule_name", name or "") == "unnamed" else (name or "")
 
 
 def keyed_fp(tk, ref, key, key_spec):
@@ -570,7 +574,7 @@ def fire(tk, sc, extra=""):
     who = mm.get(tk, sc.get("member")) if sc.get("member") else None
     who = who if who and who.get("status") == "active" else owner_m   # 这次运行算谁的：它投递时“上级”是按它算的
     r = mm.ref_dest(tk, who, sc.get("to") or "", at=sc.get("created")) if who else {}
-    brief = (T('{0}\n\n这是定时任务 {1}「{2}」的一次运行（{3}）。权限只到范围文件为止。结果投递给：{4}', sc['brief'], sc['ref'], disp_name(sc['name']), sc['when'], shown_to) + (f"（{r['note']}）" if r.get("note") else "") + T('（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。') + f"{pace}{extra}")
+    brief = (T('{0}\n\n这是定时任务 {1}「{2}」的一次运行（{3}）。权限只到范围文件为止。结果投递给：{4}', sc['brief'], sc['ref'], disp_name(sc['name']), sc['when'], shown_to) + (T('（{0}）', r['note']) if r.get("note") else "") + T('（不用回复的消息 30 分钟内同样的话只送一次；没新情况就不发）。') + f"{pace}{extra}")
     req = {"channel": (sc["creator"].get("origin") or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "schedule", "name": T('定时任务 {0}', sc['ref']), "owner": False}   # 请求者来源指纹按原始记录；模块级函数没有 tk，登记在棘轮
     kw = dict(title=f"{sc['ref']} {sc['title']}"[:80], repo=sc["repo"], brief=brief, role=sc.get("role") or "", model=sc.get("model") or "",
               effort=sc.get("effort") or "", status="approved", requester=req, origin=tk.origin_place(sc["creator"].get("origin")), schedule=sc["ref"],

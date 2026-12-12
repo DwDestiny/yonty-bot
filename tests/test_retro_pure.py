@@ -59,6 +59,13 @@ class CauseOfTest(unittest.TestCase):
         self.assertEqual(R.cause_of('t1', {'n': 1, 'text': None}, {}), '')
     def test_cause_mid_line_not_recognized(self): self.assertEqual(R.cause_of('t1', {'n': 1, 'text': '这次的原因：做错'}, {}), '')
 
+    def test_custom_reason_is_its_own_category_when_unlabeled(self):
+        """成员写自定义返工原因（原因： 方向做错了）：没有模型标注时记成它自己一类，不算"还没标原因"（验收 tclose 第 5 条）。"""
+        self.assertEqual(R.cause_of('t1', {'n': 1, 'text': '原因： 方向做错了'}, {}), '方向做错了')
+        self.assertEqual(R.cause_of('t1', {'n': 1, 'text': '原因：方向做错了\n接着改'}, {}), '方向做错了')
+        self.assertNotEqual(R.cause_of('t1', {'n': 1, 'text': '原因：方向做错了'}, {}), '', '不能算没标')
+        self.assertNotEqual(R.cause_of('t1', {'n': 1, 'text': '原因：方向做错了'}, {}), '没标', '不能算没标')
+
 
 class RoundsTest(unittest.TestCase):
     def rs(self, status, evs, inbox): return R.rounds({'status': status}, evs, inbox)

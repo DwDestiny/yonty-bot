@@ -63,7 +63,7 @@ def by_owner(t):
 def thing_name(v):
     """[派活] 里“事情:”写的名字。没写或照抄了模板就归到这个项目的主线。英文实例照显示写的 main line 归一成机器词。"""
     v = re.sub(r"\s+", " ", (v or "")).strip()[:40]
-    return "" if not v or v.startswith("<") or "不写" in v or v in (tk.MAIN_THING, tk.LEGACY_MAIN_THING_EN, "无", "-") else tk.canon_thing(v)
+    return "" if not v or v.startswith("<") or tk.i18n.label("tree_placeholder", "omit", "zh") in v or v in (tk.MAIN_THING, tk.LEGACY_MAIN_THING_EN, "无", "-") else tk.canon_thing(v)
 
 
 def sibling_key(t):
@@ -115,12 +115,12 @@ def parse_handoff(notes):
     """[交接] 段按“现状：/待办：/决定：/约定：/通知 某事：”分栏，其余算笔记。一栏可以跨多行，到下一个栏名为止。"""
     out, cur = {"notes": [], "notify": []}, "notes"
     for line in (notes or "").splitlines():
-        m = re.match(r"\s*(现状|待办|决定|约定|其他)\s*[:：]\s*(.*)$", line)
-        n = re.match(r"\s*通知\s*(.{1,40}?)\s*[:：]\s*(.+)$", line)
+        m = re.match(r"\s*(" + tk.RECORD_HEAD_ALT + r")\s*[:：]\s*(.*)$", line, re.I)
+        n = re.match(r"\s*(" + tk.RECORD_NOTICE_ALT + r")\s*(.{1,40}?)\s*[:：]\s*(.+)$", line, re.I)
         if n and not m:
-            out["notify"].append((n.group(1).strip(), n.group(2).strip())); cur = "notes"; continue
+            out["notify"].append((n.group(2).strip(), n.group(3).strip())); cur = "notes"; continue
         if m:
-            cur = tk.RECORD_KEYS.get(m.group(1), "notes"); out.setdefault(cur, []); line = m.group(2)
+            cur = tk.canon_record_field(m.group(1)) or "notes"; out.setdefault(cur, []); line = m.group(2)
         elif not line.strip():
             cur = "notes"; continue   # 空行结束一栏
         if line.strip(): out[cur].append(line.strip())
@@ -267,14 +267,11 @@ def verify_outside(cmd, repo):
     return (T('验证命令里的 {0} 指向主仓目录。任务在自己的工作树里干活，主仓里看不到它的产出，这条验证必然判失败。改成相对路径（这里是 {1}）再交', part, rel))
 
 
-NO_VERIFY_INPUTS = frozenset(w.lower() for w in ("无", "没有", "不用", "-", "—", "none", "no need"))   # 机器停用词（ tk.NO_VERIFY 的中文和符号 + 英文帮助里让写的 none/no need ），认输入用，不分大小写
-
-
 def norm_verify(v):
     """验证命令的归一：派活、定时任务都走这里。写“无”这类就是没有验证命令（#92：定时任务原来把“无”当命令跑）。
     停用词是机器值：大小写不敏感，英文实例照帮助写的 none/no need 也认（任何语言都认，存盘词不变）。"""
     v = (v or "").strip()
-    return "" if v.lower() in NO_VERIFY_INPUTS else v
+    return "" if tk.is_none_word(v) else v
 
 
 def task_op(t, name, req):
@@ -472,7 +469,7 @@ def changes(t):
         if len(p) == 3: out.append((st.get(p[2], "M"), p[2], p[0], p[1]))
     if not b:
         for l in g("status", "--porcelain", "--untracked-files=all").splitlines():
-            if l.startswith("?? "): out.append(("A", l[3:], "新", ""))
+            if l.startswith("?? "): out.append(("A", l[3:], "new", ""))
     return out
 
 

@@ -269,8 +269,7 @@ TASKS_CMD = tasks.TASKS_CMD   # 提示里给的命令写全路径，照抄就能
 REC_ONLY_LINE = re.compile(r"^\s*(原因|发版|reason|release)\s*[:：]", re.M | re.I)   # 英文实例写的是 reason:/release:
 
 
-PLAN_FIELD = {"版本": "version", "另开": "another", "预算": "budget", "去掉": "remove"}
-PLAN_ONLY_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(版本|另开|预算|去掉)(?:\*\*)?\s*[:：]", re.M)   # 方案的这几项只认参数（3.25）
+PLAN_ONLY_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(" + tasks.i18n.alt("plan_field", "version", "another", "budget", "remove") + r")(?:\*\*)?\s*[:：]", re.M | re.I)   # 方案的这几项只认参数（3.25）；词形只经协议词表
 
 
 # ---------- 命令交来的记录和老写法的块，一起交给原来的管线（3.25：派活、定时、投递） ----------
@@ -410,6 +409,7 @@ HEAD_RE = re.compile(r"^\s*(?:<@[^>]*>\s*)?\[(\S+) · \S+ · q(\d+)\]")
 
 HANDED = set()   # 已经转交过的（这一轮的幂等键, 成员, 协调留言摘要）
 NEED_MISSING = {}   # 这一轮里转交没写 --need 被拒的（会话键 -> (该归属给谁的成员键, 主人这句, 这句被拒了几次)）：收尾时退回重写；同一句被拒两次还不定，服务按新根办
+TURN_FAILS = {}   # 这一轮里主控当场敲的服务命令没办成的（会话键 -> [原因]）：主控自己在 Bash 输出里看到过，但它改口不说主人就不知道——收尾时照 NEED_MISSING 的样子附给主人
 
 
 DL_INFLIGHT = set()   # 这个进程交给会话、还没处理完的投递；重启后不在这里的 handing 记录重新送
@@ -442,7 +442,7 @@ STOP_WORDS = re.compile(r"^(?:先|都|全部|全|赶紧)?(?:停|停下|停下来
 # ---------- 任务回报交给主控：后台任务的完成、提问、失败先进派活的那个会话，主控自己收尾，再对人汇报 ----------
 RELAY_ON = tasks.T.get("relay", True)
 OVERDUE = ("overdue", "overdue2")   # 跑太久，没停，等上级处置：先上级成员，没动静再升一级
-NOT_REDO = re.compile(r"^\s*(?:原因|reason)\s*[:：]\s*(?:任务书漏|评审必修|CI没过|环境|需求变|下一步|spec-gap|review-required|ci-failed|environment|scope-change|next-step)", re.M | re.I)   # 写了这些不算没做好；没写原因的按没做好算
+NOT_REDO = retro.NOT_QUALITY_LINE   # 非质感返工原因词形只经 retro 的协议词表正则；做错、没做全、交回不实仍算质感返工
 RELAY_KINDS = ("question", "done", "failed", "lost", "blocked", "nudge") + OVERDUE
 RELAY_HEAD = {"done": "完成", "question": T('有提问'), "failed": T('失败'), "lost": T('中断'), "blocked": T('上游没成'), "nudge": T('要处理'), "overdue": T('超时，等处置'), "overdue2": T('超时，等处置')}
 RELAY_MAX = int((CFG.get("tasks") or {}).get("relay_max") or 10)   # 防没人看着时智能体之间无限返工：每个任务最多自动多跑这么多轮，主人说句话就重新数
