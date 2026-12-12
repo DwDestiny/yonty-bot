@@ -1,11 +1,10 @@
 """功能地图对账棘轮：命令面从代码登记表现算，features/ 里缺一条就红。
 
-Input:  app/ops.py 的 OPS（tasks.py 子命令和 --do 动词唯一来源）、app/bridge_commands.py 的 KNOWN_SLASH_TOKENS 和 HELP_COMMANDS/help.usage.*、
-        app/present.py 的批准命令拼法、.agents/skills/verify-yonty-bot/features/
+Input:  app/ops.py 的 OPS（tasks.py 子命令和 --do 动词唯一来源）、app/bridge_commands.py 的 HELP_COMMANDS/help.usage.* 和
+        service_command/task_command 实现、app/present.py 的批准命令拼法、.agents/skills/verify-yonty-bot/features/
 Output: unittest 结果
 Pos:    静态棘轮。功能地图条目只看各文件“## 子功能”一节：命令写在代码块、_ctl_ 操作里都不算数；
-        确属智能体内部协议、不由主人功能地图单独验的命令登记在 OPS_EXEMPT；命令登记面里不是服务直接答功能的词登记在 SLASH_EXEMPT。
-        两处登记都写清为什么，条数只许减。
+        确属智能体内部协议、不由主人功能地图单独验的命令登记在 OPS_EXEMPT 并写清为什么，条数只许减。
 """
 import ast
 import importlib.util
@@ -42,12 +41,26 @@ def bridge_literal(name):
     raise AssertionError(f'app/bridge_commands.py 里没有 {name} 登记表')
 
 
+def default_listen_command():
+    """旁听斜杠命令在实例里可配；地图登记代码里的默认写法，从 bridge 的默认配置读。"""
+    src = (ROOT / 'app' / 'bridge.py').read_text(encoding='utf-8')
+    m = re.search(r'"command"\s*:\s*"(/[^"]+)"', src)
+    if not m: raise AssertionError('app/bridge.py 里没有旁听命令的默认 slash 写法')
+    return m.group(1)
+
+
 def help_slash_tokens():
-    """help 表里有固定 slash 写法的命令；它是帮助登记，不单独当命令面。"""
+    """help 命令登记表里真正能发出去的 slash 写法：占位符按 help_usage 的同一份来源解开，不手抄。"""
     i18n = load_module('featmap_i18n', ROOT / 'app' / 'i18n.py')
+    present = load_module('featmap_present', ROOT / 'app' / 'present.py')
     out = set()
-    for spec in bridge_literal('HELP_COMMANDS').values():
+    for cid, spec in bridge_literal('HELP_COMMANDS').items():
         usage = i18n.TEXT[spec['usage']]['zh']
+        if cid == 'listen': usage = usage.format(listen=default_listen_command())
+        elif cid == 'perm_decide':
+            decide = '|'.join(present.approval_cmd(v) for v in ('allow', 'always', 'deny')) + ' pN'
+            usage = usage.format(decide=decide)
+        elif cid in ('approve', 'reject'): usage = usage.format(cmd=present.approval_cmd(cid, '短名#N'))
         m = re.match(r'(/[A-Za-z][A-Za-z0-9_-]*)', usage)
         if m: out.add(m.group(1))
     return out
@@ -59,7 +72,7 @@ def approval_slash_tokens():
 
 
 def implementation_slash_tokens():
-    """service_command/task_command 里真的截住的 slash。补 KNOWN 登记表没写进去的隐藏命令（现在只有 /undo）。"""
+    """service_command/task_command 里真的截住的 slash。补 help 登记表没写进去的直接命令（现在有 /tree、/undo）。"""
     tree = ast.parse((ROOT / 'app' / 'bridge_commands.py').read_text(encoding='utf-8'), 'app/bridge_commands.py')
     out = set()
 
@@ -98,16 +111,9 @@ def implementation_slash_tokens():
     return out
 
 
-# KNOWN_SLASH_TOKENS 里留着的非命令：它只用于写错时的识别，不是服务直接答的功能，不进地图。
-SLASH_EXEMPT = {
-    '/webhook': 'help 里的 webhook 是“来源 的事件交给 成员名”这句自然语言；/webhook 没有 service_command/task_command 实现，只在已知词登记里避免写错参数时被当成陌生命令，不是服务直接答的功能',
-}
-SLASH_EXEMPT_BASELINE = 1   # 只许减
-
-
 def slash_inventory():
-    """主人能发的斜杠命令：bridge 的 KNOWN_SLASH_TOKENS 是命令登记面；实现扫出来的隐藏命令也进来，help 和批准命令拼法在下面核对登记面不漏。"""
-    return sorted((set(bridge_literal('KNOWN_SLASH_TOKENS')) - set(SLASH_EXEMPT)) | implementation_slash_tokens())
+    """主人能发的斜杠命令：help 命令登记表的写法，加上 service_command/task_command 实现里截住但帮助没写的直接命令。"""
+    return sorted(help_slash_tokens() | approval_slash_tokens() | implementation_slash_tokens())
 
 
 # 智能体内部协议，不作为主人功能单独进地图。删掉一条登记才算推进；新增登记会让 test_exemptions_shrink_only 红。
@@ -117,7 +123,7 @@ OPS_EXEMPT = {
     'agents': 'tasks.py agents 是任务内选智能体的协议；主人入口 /model、/agents 验收上层行为',
     'skillhub': 'skillhub 是技能分发的水管，不是主人直接使用的功能；完整性由专门行为测试验收',
 }
-OPS_EXEMPT_BASELINE = 4   # 只许减；和 SLASH_EXEMPT 分开算
+OPS_EXEMPT_BASELINE = 4   # 只许减
 
 # 这些 tasks.py 子命令的动词本身就是功能面：按命令登记该写进哪份地图。新动词自动归入同一份，漏条目即红。
 OPS_FEATURE_FILES = {
@@ -185,7 +191,6 @@ class FeatureMapRatchet(unittest.TestCase):
         unknown = sorted(set(OPS_EXEMPT) - ops_verbs)
         self.assertEqual([], unknown, '豁免登记里有已经没有 --do 动词的命令，应删掉登记：' + ', '.join(unknown))
         self.assertEqual(len(OPS_EXEMPT), OPS_EXEMPT_BASELINE, 'tasks.py 豁免登记条数和基线不一致：减少时把基线一起调小，变多说明在靠豁免绕开补地图')
-        self.assertEqual(len(SLASH_EXEMPT), SLASH_EXEMPT_BASELINE, '斜杠命令非命令登记条数和基线不一致：减少时把基线一起调小；如果 /webhook 以后真成命令，应删豁免、调小基线并补地图')
 
     def test_inventory_sources_still_unique(self):
         """ OPS 和 help 表仍能被静态读出；读不出就是唯一来源坏了，不许在测试里手抄。"""
@@ -197,11 +202,11 @@ class FeatureMapRatchet(unittest.TestCase):
         self.assertNotIn('/webhook', slash_inventory())
         self.assertIn(('project', 'merge', 'tasks.py project --do merge'), ops_inventory())
 
-    def test_help_and_approval_spellings_stay_in_command_registry(self):
-        """help 表和批准命令拼法不是第二份命令表：它们写出的 slash 必须在 bridge 登记面里，漏了先补登记面。"""
+    def test_documented_slash_still_known_to_bridge(self):
+        """help 表和批准命令拼法写出的 slash 要在 KNOWN_SLASH_TOKENS：不然写错参数时会被当成陌生命令。"""
         known = set(bridge_literal('KNOWN_SLASH_TOKENS'))
         missing = sorted((help_slash_tokens() | approval_slash_tokens()) - known)
-        self.assertEqual([], missing, 'help/批准命令拼出了 bridge 命令登记面没有的 slash：' + ', '.join(missing))
+        self.assertEqual([], missing, 'help/批准命令拼出了 KNOWN_SLASH_TOKENS 没有的 slash：' + ', '.join(missing))
 
     def test_feature_file_mappings_have_live_commands(self):
         """目标文件登记也要对账：命令删掉后留下死登记，下一个人会以为这里还管着命令面。"""
