@@ -38,7 +38,7 @@ class ShapeTest(unittest.TestCase):
             'sender': {'sender_id': {'open_id': oid}, 'sender_type': 'user', 'name': '张三'},
             'message': {'message_id': 'om_' + '0123456789abcdef0123456789abcdef', 'chat_id': 'oc_' + '0123456789abcdef0123456789abcdef',
                         'chat_type': 'group', 'message_type': 'text', 'create_time': '1790000000000',
-                        'content': json.dumps({'text': '/stop proj#3 顺便看 #12，别发 secret@example.com'}, ensure_ascii=False),
+                        'messageId': 'om_camel_case', 'content': json.dumps({'text': '/stop proj#3 顺便看 #12，别发 secret@example.com'}, ensure_ascii=False),
                         'mentions': [{'id': {'open_id': oid}, 'name': '机器人'}]}}}
         one = replay.sanitize_event(raw)
         two = replay.sanitize_event(raw)
@@ -53,18 +53,27 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(one['event']['message']['chat_type'], 'group')
         self.assertEqual(one['event']['message']['message_type'], 'text')
         self.assertEqual(len(one['event']['message']['mentions']), 1)
+        self.assertNotEqual('om_camel_case', one['event']['message']['messageId'])
+        self.assertIn('fake', one['event']['message']['messageId'])
         fake = one['event']['sender']['sender_id']['open_id']
         self.assertEqual(fake, one['event']['message']['mentions'][0]['id']['open_id'], '前后引用要对得上')
         self.assertEqual(fake, one['operator'], '同一个 ID 换个字段名也要换成同一个假值')
         self.assertNotRegex(fake, r'^ou_[0-9a-f]{12,}$')
         self.assertEqual(len(one['event']['sender']['name']), len('张三'))
 
+    def test_freshen_times_keeps_scalar_types(self):
+        replay = load_app('replay')
+        row = replay.freshen_times({'create_time': '0', 'update_time': 0, 'other': 0})
+        self.assertIsInstance(row['create_time'], str)
+        self.assertIsInstance(row['update_time'], int)
+        self.assertEqual(0, row['other'])
+
     def test_sensitive_scanner_reports_real_ids_mail_phone_and_url(self):
         replay = load_app('replay')
-        bad = {'a': 'ou_' + '0123456789abcdef', 'b': 'a@example.com', 'c': '13912345678', 'd': 'https://example.com/x', 'e': 'evt_' + '0123456789abcdef'}
+        bad = {'a': 'ou_' + '0123456789abcdef', 'b': 'a@example.com', 'c': '13912345678', 'd': 'https://example.com/x', 'e': 'evt_' + '0123456789abcdef', 'f': '+1 415-555-0132', 'g': '0912345678'}
         hits = replay.sensitive_hits(bad)
         self.assertEqual({'id', 'email', 'phone', 'url'}, {x[1] for x in hits})
-        self.assertEqual(5, len(hits))
+        self.assertEqual(7, len(hits))
         self.assertEqual([], replay.sensitive_hits({'a': 'ou_fake_gghij', 'b': 'xxxx', 'message_id': '', 'app': 'main'}))
         self.assertEqual(['id'], [x[1] for x in replay.sensitive_hits({'userid': 'zhangsan'})])
 

@@ -23,12 +23,14 @@ PRESERVE_VALUE_KEYS = {
 }
 TIME_KEYS = {"create_time", "recall_time", "update_time", "timestamp", "time"}
 ID_EXACT = {
-    "id", "app_id", "open_id", "union_id", "user_id", "userid", "chatid", "msgid", "token",
-    "secret", "file_key", "image_key", "callback_token", "tenant_key",
+    "id", "app_id", "open_id", "openid", "union_id", "unionid", "user_id", "userid", "chat_id", "chatid",
+    "message_id", "messageid", "event_id", "eventid", "parent_id", "parentid", "root_id", "rootid", "thread_id", "threadid",
+    "msgid", "token", "secret", "file_key", "filekey", "image_key", "imagekey", "callback_token", "callbacktoken", "tenant_key",
 }
 REAL_ID = re.compile(r"\b(?:ou|oc|om|on|omt|cli|evt)_[0-9a-f]{12,}\b")
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
-PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
+PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?(?:1[3-9]\d{9}|09\d{8})(?!\d)")
+INTL_PHONE = re.compile(r"(?<!\w)\+\d[\d\s().-]{7,}\d(?!\w)")
 URL = re.compile(r"https?://", re.I)
 CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
 COMMAND = re.compile(r"^(\s*/[A-Za-z][A-Za-z0-9_-]*)")
@@ -165,7 +167,7 @@ def sensitive_hits(value):
         key = path.rsplit(".", 1)[-1].split("[", 1)[0]
         if REAL_ID.search(text) or is_id_key(key) and text and "fake" not in text.lower(): hits.append((path, "id"))
         if EMAIL.search(text): hits.append((path, "email"))
-        if PHONE.search(text): hits.append((path, "phone"))
+        if PHONE.search(text) or INTL_PHONE.search(text): hits.append((path, "phone"))
         if URL.search(text): hits.append((path, "url"))
     return hits
 
@@ -224,7 +226,11 @@ def freshen_times(value, key=""):
     """回放时把时间字段换成现在：静态 fixtures 不会因为变旧而被陈旧消息闸门外提前丢掉，形状和类型不变。"""
     if isinstance(value, dict): return {k: freshen_times(v, k) for k, v in value.items()}
     if isinstance(value, list): return [freshen_times(v, key) for v in value]
-    if is_time_key(key) and isinstance(value, (str, int, float)): return str(int(time.time() * 1000))
+    if is_time_key(key) and isinstance(value, (str, int, float)):
+        now = int(time.time() * 1000)
+        if isinstance(value, int) and not isinstance(value, bool): return now
+        if isinstance(value, float): return float(now)
+        return str(now)
     return value
 
 
