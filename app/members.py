@@ -2935,7 +2935,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     except Exception:   # 建活中途抛错（档案渲染不出、范围装不下等）：刚建的空需求根不能留在 open——它底下一件活都没有，开着就是永远没人跟的空任务（en-real 真机撞过）
         if root and root.get("status") == "open" and not [x for x in tk.all_tasks() if (x.get("tree") or {}).get("root") == root["id"] and x["id"] != root["id"]]:
             try: tk.update(root["id"], status="closed")
-            except Exception: pass
+            except Exception as e: tk.decide("need_root_close_failed", root=root["id"], error=repr(e)[:200])   # 关不掉也要留痕，原错误照旧往上抛
         raise
     if not t:
         if root and root.get("status") == "open": tk.update(root["id"], status="closed")
