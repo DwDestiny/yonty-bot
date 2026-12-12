@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""verify-yonty-bot 的操作工具：起一个一次性的临时 Yonty Bot 实例（假 Claude、假 IM，不连任何真服务），
+"""verify-yonty-bot 的操作工具：起一个一次性的临时 Yonty Bot 实例（默认假 Claude、假 IM，不连任何真服务），
 以主人或同事的身份发文字或斜杠命令，看 bot 发回的全部消息，体检，收尾。
+start --agents real 时 IM 仍是假的、消息照样拦下，但主控/负责人/成员用本机真的智能体 CLI（默认 claude，
+成员和派活按产品自己的配置可指定 agy/devin/pi/zcode）：登录态用真 HOME 下的，stop 按 pid 收干净子进程。
 
-Input:  命令行参数（start/say/out/script/lead/tasks/run-task/tick/state/doctor/stop）；复用 tests/test_accept_flow.py 的 Inst 夹具
+Input:  命令行参数（start/say/out/script/lead/tasks/run-task/tick/wait/state/doctor/stop）；复用 tests/test_accept_flow.py 的 Inst 夹具
 Output:  stdout 是 JSON（程序可读）；实例和运行数据在 _tmp/verify/<运行名>/ 下；证据由调用方用 --out 写到 _tmp/verify/evidence/
 Pos:    .agents/skills/verify-yonty-bot/ 的小工具，只操作自己起的实例，不碰真服务、真实例
 
@@ -116,9 +118,10 @@ def cmd_start(a):
     stamp = time.strftime('%Y%m%d-%H%M%S')
     run = os.path.join(RUNS, f'{name}-{stamp}-{os.getpid()}-{(uuid.uuid4().hex)[:6]}')
     os.makedirs(os.path.join(run, 'tmp'), exist_ok=True)
-    meta = {'pid': None, 'token': uuid.uuid4().hex + uuid.uuid4().hex, 'run': run, 'started': time.time()}
+    meta = {'pid': None, 'token': uuid.uuid4().hex + uuid.uuid4().hex, 'run': run, 'started': time.time(),
+            'agents': a.agents}
     log = open(os.path.join(run, 'server.log'), 'ab')
-    env = dict(os.environ, YONTY_VERIFY_TOKEN=meta['token'])
+    env = dict(os.environ, YONTY_VERIFY_TOKEN=meta['token'], YONTY_VERIFY_AGENTS=a.agents)
     if patch: env['YONTY_VERIFY_CFG_PATCH'] = json.dumps(patch, ensure_ascii=False)
     p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '_serve', run],
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -138,7 +141,7 @@ def cmd_start(a):
             r = call(run, 'ping')
             jdump({'ok': True, 'run': run, 'pid': p.pid, 'instance': r['instance'],
                    'repo': r['repo'], 'port': ready['port'], 'cfg_patch': patch, 'fake_bin': r['fake_bin'],
-                   'fake_claude_dir': r['fake_claude_dir'],
+                   'fake_claude_dir': r['fake_claude_dir'], 'agents': r.get('agents'),
                    'next': f"发一条话试试：{CTL} say --run '{run}' --out _tmp/verify/evidence/help.json '/help'"}, out=a.out)
             return
         if p.poll() is not None:
@@ -152,15 +155,28 @@ def cmd_say(a):
     sys.path.insert(0, os.path.join(REPO, 'tests'))
     import test_accept_flow as A
     sender = A.OWNER if a.sender == 'owner' else A.MATE
-    r = call(a.run, 'say', {'text': a.text, 'sender': sender, 'chat': a.chat, 'chat_type': a.chat_type})
+    r = call(a.run, 'say', {'text': a.text, 'sender': sender, 'chat': a.chat, 'chat_type': a.chat_type},
+             timeout=a.timeout)
     jdump(r, out=a.out)
     sys.exit(0 if r.get('ok') else 1)
 
 
-def cmd_simple(a, cmd, args=None):
-    r = call(a.run, cmd, args or {})
+def cmd_simple(a, cmd, args=None, timeout=120):
+    r = call(a.run, cmd, args or {}, timeout=timeout)
     jdump(r, out=a.out)
     sys.exit(0 if r.get('ok') else 1)
+
+
+def cmd_wait(a):
+    cmd_simple(a, 'wait', {'timeout': a.timeout, 'interval': a.interval}, timeout=a.timeout + 30)
+
+
+def cmd_event(a):
+    sys.path.insert(0, os.path.join(REPO, 'tests'))
+    import test_accept_flow as A
+    sender = A.OWNER if a.sender == 'owner' else A.MATE
+    cmd_simple(a, 'event', {'kind': a.kind, 'text': a.text or '', 'sender': sender,
+                            'chat': a.chat, 'chat_type': a.chat_type}, timeout=a.timeout)
 
 
 def cmd_script(a):
@@ -221,7 +237,18 @@ def cmd_doctor(a):
         d = r
         chk('端口应答', True, f"127.0.0.1 端口是 ready.json 里记的那个")
         chk('实例目录在', os.path.isdir(d['instance']), d['instance'])
-        chk('假命令在 PATH 最前', d.get('fake_ok'), d['fake_bin'])
+        agents = d.get('agents') or {}
+        if agents.get('mode') == 'real':
+            fakes = d.get('fake_commands') or {}
+            im_fakes = [n for n in ('lark-cli', 'wecom-cli', 'systemd-run', 'systemctl', 'journalctl')]
+            chk('假 IM/系统命令在 PATH 最前', all(fakes.get(n) for n in im_fakes),
+                json.dumps({n: fakes.get(n) for n in im_fakes}, ensure_ascii=False))
+            base = os.path.realpath(d['home'] + '/..') + os.sep
+            resolved = (agents.get('resolved') or {})
+            real_ok = bool(resolved.get('claude')) and not resolved['claude'].startswith(base)
+            chk('主控用真智能体（实例外的 claude）', real_ok, json.dumps(resolved, ensure_ascii=False))
+        else:
+            chk('假命令在 PATH 最前', d.get('fake_ok'), d['fake_bin'])
         cfg = d.get('config_off') or {}
         chk('不连真服务', cfg.get('wecom_off') and cfg.get('ambient_off'), json.dumps(cfg, ensure_ascii=False))
         chk('版本', bool(d.get('version')), d.get('version') or '?')
@@ -265,8 +292,11 @@ def cmd_stop(a):
     meta = run_meta(a.run)
     pid = meta.get('pid')
     instance = ''
+    agents = None
     try:
-        instance = (call(a.run, 'ping', timeout=10) or {}).get('instance') or ''
+        pg = call(a.run, 'ping', timeout=10) or {}
+        instance = pg.get('instance') or ''
+        agents = pg.get('agents')
     except SystemExit:
         pass
     r = call(a.run, 'stop', timeout=60)
@@ -278,6 +308,14 @@ def cmd_stop(a):
         time.sleep(0.1)
     exited = not pid_alive(pid)
     instance_deleted = bool(instance) and not os.path.exists(instance)
+    cleanup = None
+    cp = os.path.join(a.run, 'cleanup.json')
+    if os.path.exists(cp):
+        try:
+            with open(cp, encoding='utf-8') as f:
+                cleanup = json.load(f)
+        except (OSError, ValueError):
+            cleanup = None
     run_deleted = False
     run_kept = bool(a.keep)
     delete_error = ''
@@ -295,10 +333,15 @@ def cmd_stop(a):
     r.update(pid=pid, pid_exited=exited, instance_dir=instance, instance_dir_deleted=instance_deleted,
              run_dir_kept=run_kept, run_dir_deleted=run_deleted,
              evidence_note='证据默认在 _tmp/verify/evidence/，不进仓库；合并请求正文贴关键证据，不提交证据文件')
+    if agents: r['agents'] = agents
+    if cleanup is not None: r['real_cleanup'] = cleanup
+    leftover = bool(cleanup is not None and cleanup.get('left'))
     if delete_error:
         r['run_dir_delete_error'] = delete_error
-    r['ok'] = bool(exited and instance_deleted and (run_kept or run_deleted) and not delete_error)
-    if not r['ok']:
+    r['ok'] = bool(exited and instance_deleted and (run_kept or run_deleted) and not delete_error and not leftover)
+    if leftover:
+        r['hint'] = 'stop 后还有真智能体子进程没收掉：' + json.dumps(cleanup['left'], ensure_ascii=False)
+    elif not r['ok']:
         r['hint'] = '进程、实例目录或运行目录的收尾核对没过；保留现场排查。若是实例自己的清理问题，看运行目录 server.log（没删时）'
     jdump(r, out=a.out)
     sys.exit(0 if r.get('ok') else 1)
@@ -355,6 +398,110 @@ def merge_cfg(dst, patch):
         else: dst[k] = v
 
 
+def enable_real_agents(e):
+    """--agents real：把夹具换掉的三样换回去——真 HOME（智能体登录态在那）、真 PATH（排在假 IM/假 systemd 后面）、
+    真的 stream_claude 和 tasks.launch；删掉实例里的假 claude。任务开工强制走 popen（FCB_TASK_LAUNCH）：
+    runner 是服务进程的直系子进程、pid 记在 GRANTS 里，stop 才能按 pid 收干净。返回证据用的解析结果。"""
+    saved = getattr(e, 'saved', {}) or {}
+    for k in ('HOME', 'ANTHROPIC_MODEL', 'CLAUDE_CONFIG_DIR'):
+        v = saved.get(k)
+        if v is None:
+            os.environ.pop(k, None)
+            e.env.pop(k, None)
+        else:
+            os.environ[k] = v
+            e.env[k] = v
+    fake = e.bin / 'claude'
+    if fake.exists() or fake.is_symlink(): fake.unlink()
+    orig = saved.get('PATH') or ''
+    parts = [str(e.npm_bin), str(e.bin)] + ([orig] if orig else [])
+    path = os.pathsep.join(parts)
+    os.environ['PATH'] = path
+    e.env['PATH'] = path
+    os.environ['FCB_TASK_LAUNCH'] = 'popen'
+    e.b.stream_claude = e.real_stream
+    if getattr(e, 'real_launch', None):
+        e.t.launch = e.real_launch
+    # 身份套接字：真智能体真的跑 tasks.py 命令（dispatch/send/grant…），命令行经 state/ident.sock 问服务“我是谁”。
+    # fake 模式不用开（假模型不执行命令，命令记录全在进程内翻）；real 不开的话真模型每一步都被拒成“服务没在跑”。
+    srv = e.b.ident_start()
+    resolved = {}
+    for n in ('claude', 'agy', 'devin', 'pi', 'zcode'):
+        w = shutil.which(n)
+        if w: resolved[n] = os.path.realpath(w)
+    return {'mode': 'real', 'resolved': resolved, 'home': os.environ.get('HOME', '')}
+
+
+def _proc_stat(tasks_mod, pid):
+    try:
+        st = tasks_mod._stat(int(pid))
+    except Exception:
+        return None, ''
+    if not st: return None, ''
+    return st, (st[19] if len(st) > 19 else '')
+
+
+def cleanup_real_agents(e, kill=None, wait_s=6.0):
+    """stop 前的真智能体收尾：常驻进程全关掉；GRANTS 里还登记着的（聊天那一轮的 CLI、popen 起的任务 runner）
+    按 pid 加启动时间核对后整树杀掉——不按名字杀，pid 被复用的不动。任务记录里 active 任务的 pid 兜底收，
+    只认服务进程的直系子进程（ppid 核对），免得误伤别的会话的进程。返回证据 dict。"""
+    rep = {'keepalive_closed': False, 'killed': [], 'skipped_pid_reused': [], 'skipped_not_owned': [],
+           'already_gone': [], 'left': []}
+    try:
+        e.b.keep_close_all()
+        rep['keepalive_closed'] = True
+    except Exception as ex:
+        rep['keepalive_error'] = f'{type(ex).__name__}: {ex}'
+    kill = kill or e.b.kill_tree
+    pids = {}
+    try:
+        with e.b.GRANTS_LOCK:
+            for pid, pack in list(e.b.GRANTS.items()):
+                st = pack[0] if isinstance(pack, (tuple, list)) and pack else ''
+                pids[int(pid)] = {'start': st, 'via': 'grants'}
+    except Exception:
+        pass
+    try:
+        for t in e.t.all_tasks():
+            if t.get('pid') and t.get('status') in ('approved', 'running'):
+                pids.setdefault(int(t['pid']), {'start': '', 'via': 'task'})
+    except Exception:
+        pass
+    me = os.getpid()
+    for pid, rec in sorted(pids.items()):
+        st, cur_start = _proc_stat(e.t, pid)
+        if st is None:
+            rep['already_gone'].append(pid)
+            continue
+        if rec['start'] and cur_start and cur_start != rec['start']:
+            rep['skipped_pid_reused'].append(pid)
+            continue
+        try:
+            ppid = int(st[1])
+        except (ValueError, IndexError):
+            ppid = 0
+        if ppid != me and not rec['start']:
+            rep['skipped_not_owned'].append(pid)
+            continue
+        try:
+            kill(pid, term_first=True)
+            rep['killed'].append({'pid': pid, 'via': rec['via']})
+        except Exception as ex:
+            rep.setdefault('kill_errors', []).append({'pid': pid, 'error': f'{type(ex).__name__}: {ex}'})
+    deadline = time.time() + wait_s
+    for row in rep['killed']:
+        pid = row['pid']
+        while time.time() < deadline:
+            st, _ = _proc_stat(e.t, pid)
+            gone = st is None or (st and st[0] == 'Z')
+            if gone: break
+            time.sleep(0.1)
+        st, _ = _proc_stat(e.t, pid)
+        if st is not None and st[0] != 'Z':
+            rep['left'].append(pid)
+    return rep
+
+
 def serve(run):
     token = os.environ.get('YONTY_VERIFY_TOKEN', '')
     errp = os.path.join(run, 'error.json')
@@ -364,16 +511,27 @@ def serve(run):
             json.dump({'error': msg}, f, ensure_ascii=False)
         sys.exit(1)
     try:
-        os.environ['TMPDIR'] = os.path.join(run, 'tmp')
+        agents_mode0 = os.environ.get('YONTY_VERIFY_AGENTS') or 'fake'
+        # real 模式不把 TMPDIR 按进运行目录：嵌套太深，state/ident.sock 超过 AF_UNIX 的 108 字符，
+        # 真智能体跑的 tasks.py 命令连不上服务。/tmp 下的实例目录短，且照旧一次性、收尾删除。
+        if agents_mode0 != 'real':
+            os.environ['TMPDIR'] = os.path.join(run, 'tmp')
         sys.path.insert(0, os.path.join(REPO, 'tests'))
         import unittest
         import test_accept_flow as A
 
         case = unittest.TestCase()
         patch_text = os.environ.get('YONTY_VERIFY_CFG_PATCH') or ''
+        agents_mode = os.environ.get('YONTY_VERIFY_AGENTS') or 'fake'
         def cfg_patch(c):
+            if agents_mode == 'real':
+                # 真智能体模式的默认口径：缺省 claude（--cfg 可覆盖）；MCP 全关——真 CLI 会读用户级 MCP 配置，
+                # 验证实例不许连任何真服务。要测 MCP 的用 --cfg '{"disable_mcp":false}' 显式打开。
+                c.setdefault('tasks', {})['default_agent'] = 'claude'
+                c['disable_mcp'] = True
             if patch_text: merge_cfg(c, json.loads(patch_text))
         e = A.Inst(case, welcomed=False, cfg_patch=cfg_patch)   # 验证实例按第一次上手算：主人的第一句私聊能收到固定欢迎（测试夹具默认相反）
+        real_info = enable_real_agents(e) if agents_mode == 'real' else {}
         orig_respond = e.respond
         chat_queue = []
 
@@ -386,6 +544,17 @@ def serve(run):
         import traceback
         traceback.print_exc()
         err(f'{type(ex).__name__}: {ex}')
+
+    def agents_receipt():
+        """证据回执里写明哪些角色用了真智能体。real 模式主控/负责人/成员全是真 CLI（成员具体哪一家看成员档案和派活点名）。"""
+        if agents_mode != 'real':
+            return {'mode': 'fake', 'roles': {'controller': 'fake', 'lead': 'fake', 'member': 'fake'}}
+        cfg = json.loads((e.inst / 'config.json').read_text(encoding='utf-8'))
+        return {'mode': 'real', 'roles': {'controller': 'real', 'lead': 'real', 'member': 'real'},
+                'default_agent': (cfg.get('tasks') or {}).get('default_agent') or '',
+                'resolved': real_info.get('resolved') or {}, 'home': real_info.get('home') or '',
+                'launch': 'popen（任务 runner 是服务进程的子进程，stop 按 pid 收）',
+                'note': 'IM 仍是假的、消息照样拦下；主控/负责人/成员用本机真智能体 CLI。成员级指定走产品自己的成员档案/派活点名'}
 
     def pump_delivery(n=3):
         for _ in range(n):
@@ -434,7 +603,7 @@ def serve(run):
             return {'pid': os.getpid(), 'instance': str(e.inst), 'home': str(e.home), 'repo': str(e.repo),
                     'fake_bin': fake_bin, 'fake_claude_dir': str(e.bin), 'fake_ok': fake_ok,
                     'fake_commands': found, 'fake_command_paths': resolved, 'version': ver,
-                    'config_off': cfg_off, 'sent': len(e.sent)}
+                    'config_off': cfg_off, 'sent': len(e.sent), 'agents': agents_receipt()}
         if cmd == 'say':
             before, st_before = len(e.sent), len(e.streams)
             ev = e.ev(args['text'], sender=args['sender'], chat=args['chat'], chat_type=args['chat_type'])
@@ -442,17 +611,51 @@ def serve(run):
             after_turn()
             return {'messages': [normalize_sent(x) for x in e.sent[before:]],
                     'model_calls_added': len(e.streams) - st_before,
-                    'lead_script_queued': len(e.lead_script)}
+                    'lead_script_queued': len(e.lead_script),
+                    'agents': agents_receipt()}
         if cmd == 'out':
             since = int(args.get('since') or 0)
             return {'count': len(e.sent), 'messages': [normalize_sent(x) for x in e.sent[since:]]}
+        if cmd == 'event':
+            # 走真渠道入口（bridge_channels.feishu_lark_*）：先录 event_recording 形状，再分发。
+            # say 是夹具直进分发、不经过渠道入口；验录制、卡片/菜单入口用这条。
+            kind = args.get('kind') or 'message'
+            before = len(e.sent)
+            ts = str(int(time.time() * 1000))
+            if kind == 'message':
+                chat_type = args.get('chat_type') or 'p2p'
+                raw = {'channel': 'feishu', 'chat_id': args.get('chat') or 'oc_p', 'chat_type': chat_type,
+                       'sender_id': args['sender'], 'sender_type': 'user', 'content': args.get('text') or '',
+                       'message_type': 'text', 'create_time': ts, 'message_id': 'om_' + uuid.uuid4().hex[:8],
+                       'mentions': [{'id': A.BOT, 'name': 'demo'}] if chat_type != 'p2p' else []}
+                r = e.b.feishu_lark_message_event(raw)
+            elif kind in ('card', 'menu'):
+                base = {'channel': 'feishu', 'chat_id': args.get('chat') or 'oc_p', 'chat_type': args.get('chat_type') or 'p2p',
+                        'sender_id': args['sender'], 'sender_type': 'user', 'message_id': 'om_' + uuid.uuid4().hex[:8],
+                        'create_time': ts}
+                if kind == 'card':
+                    raw = dict(base, action_value=json.dumps({'cmd': args.get('text') or '/status'}, ensure_ascii=False),
+                               operator_id=args['sender'], callback_token='ctk_' + uuid.uuid4().hex[:8])
+                else:
+                    raw = dict(base, event_key=args.get('text') or 'status')
+                r = e.b.feishu_lark_kind_event(raw, kind)
+            else:
+                return {'ok': False, 'error': f'不认得的 event 种类 {kind}', 'hint': 'kind 是 message/card/menu'}
+            after_turn()
+            return {'entry_result': r, 'messages': [normalize_sent(x) for x in e.sent[before:]]}
         if cmd == 'script':
+            if agents_mode == 'real':
+                return {'ok': False, 'error': 'script 是给假模型排回复的；--agents real 模式主控是真智能体，排不了',
+                        'hint': '要脚本化回复用默认的 fake 模式起实例'}
             if args.get('clear'):
                 chat_queue.clear()
                 return {'queued': 0}
             chat_queue.append(args['text'].replace('{repo}', str(e.repo)))
             return {'queued': len(chat_queue)}
         if cmd == 'lead':
+            if agents_mode == 'real':
+                return {'ok': False, 'error': 'lead 是给假负责人排回复的；--agents real 模式负责人是真智能体，排不了',
+                        'hint': '要脚本化回复用默认的 fake 模式起实例'}
             if args.get('clear'):
                 e.lead_script.clear()
                 return {'queued': 0}
@@ -489,8 +692,7 @@ def serve(run):
             e.drain()
             return {'task': task_brief(e.t.load(t['id']), e),
                     'messages': [normalize_sent(x) for x in e.sent[before:]]}
-        if cmd == 'tick':
-            before = len(e.sent)
+        def pump_once():
             e.b.task_tick()
             e.drain()
             pump_delivery()
@@ -508,7 +710,28 @@ def serve(run):
                 e.wake_lead()
                 e.drain()
                 pump_delivery()
+
+        if cmd == 'tick':
+            before = len(e.sent)
+            pump_once()
             return {'messages': [normalize_sent(x) for x in e.sent[before:]]}
+        if cmd == 'wait':
+            # 真智能体模式的任务在后台 runner 进程里跑：反复推拍子，等没有 approved/running 的任务（或超时）。
+            timeout = float(args.get('timeout') or 600)
+            interval = max(1.0, float(args.get('interval') or 3))
+            before = len(e.sent)
+            deadline = time.time() + timeout
+            while True:
+                pump_once()
+                ts = e.t.all_tasks()
+                active = [t for t in ts if t.get('status') in ('approved', 'running')]
+                if not active or time.time() >= deadline:
+                    return {'settled': not active, 'seconds': round(timeout - max(0.0, deadline - time.time()), 1),
+                            'active': [task_brief(t, e) for t in active],
+                            'tasks': [task_brief(t, e) for t in e.t.all_tasks()],
+                            'messages': [normalize_sent(x) for x in e.sent[before:]],
+                            'agents': agents_receipt()}
+                time.sleep(interval)
         if cmd == 'stop':
             return {'stopped': True, 'run': run}
         return {'ok': False, 'error': f'不认得的命令 {cmd}', 'hint': f'{CTL} --help 看命令清单'}
@@ -566,6 +789,19 @@ def serve(run):
     print(f'实例就绪：{e.inst}，端口 {httpd.server_address[1]}', flush=True)
     while not STOP:
         httpd.handle_request()
+    if agents_mode == 'real':
+        cleanup = None
+        try:
+            cleanup = cleanup_real_agents(e)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        try:
+            with open(os.path.join(run, 'cleanup.json'), 'w', encoding='utf-8') as f:
+                json.dump({'agents': agents_receipt(), 'cleanup': cleanup or {'error': 'cleanup_real_agents 抛异常，看 server.log'}},
+                          f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
     try:
         e.drain()
     except Exception:
@@ -590,9 +826,13 @@ def main():
     ap.add_argument('--out', help='配合 --do 把输出 JSON 存成证据')
     sub = ap.add_subparsers(dest='cmd', required=False)
 
-    p = sub.add_parser('start', help='起一个一次性的临时实例（假 Claude、假 IM，不连任何真服务）')
+    p = sub.add_parser('start', help='起一个一次性的临时实例（默认假 Claude、假 IM，不连任何真服务）')
     p.add_argument('--name', help='运行目录的名字前缀（默认 run）')
     p.add_argument('--timeout', type=float, default=60, help='等实例就绪的秒数（默认 60）')
+    p.add_argument('--agents', choices=['fake', 'real'], default='fake',
+                   help='fake（默认）：主控/负责人/成员都是假模型，script/lead 排回复；real：IM 仍是假的、消息照样拦下，'
+                        '但三个角色用本机真的智能体 CLI（默认 claude，成员级指定走产品自己的配置），登录态用真 HOME 下的，'
+                        'stop 按 pid 收干净子进程。real 模式默认 disable_mcp、tasks.default_agent=claude（--cfg 可覆盖）')
     p.add_argument('--cfg', help='启动前合进实例 config.json 的 JSON 对象补丁，例如 \'{"decide":{"enabled":true}}\'')
     p.add_argument('--out', help='把输出 JSON 存到这个文件（证据）')
     p.set_defaults(fn=cmd_start)
@@ -602,6 +842,7 @@ def main():
     p.add_argument('--as', dest='sender', choices=['owner', 'mate'], default='owner', help='主人（默认）还是同事')
     p.add_argument('--chat', default='oc_p', help='聊天 ID（默认 oc_p，主人私聊）')
     p.add_argument('--chat-type', choices=['p2p', 'group'], default='p2p', help='私聊（默认）还是群')
+    p.add_argument('--timeout', type=float, default=120, help='等这一轮回完的秒数（默认 120；真模型慢，real 模式建议 600）')
     p.add_argument('text', help='要说的话，斜杠命令原样写，如 /help')
     p.add_argument('--out', help='把输出 JSON 存成证据')
     p.set_defaults(fn=cmd_say)
@@ -648,6 +889,24 @@ def main():
     p.add_argument('--run', required=True)
     p.add_argument('--out')
     p.set_defaults(fn=lambda a: cmd_simple(a, 'tick'))
+
+    p = sub.add_parser('wait', help='反复推拍子，等没有 approved/running 的任务（real 模式的后台任务在 runner 进程里跑，用它等结果）')
+    p.add_argument('--run', required=True)
+    p.add_argument('--timeout', type=float, default=600, help='最多等多少秒（默认 600）')
+    p.add_argument('--interval', type=float, default=3, help='两拍之间隔几秒（默认 3）')
+    p.add_argument('--out')
+    p.set_defaults(fn=cmd_wait)
+
+    p = sub.add_parser('event', help='走真渠道入口注入一条事件（先录 event_recording 形状再分发）：私聊/群 @ 消息、卡片动作、菜单事件')
+    p.add_argument('--run', required=True)
+    p.add_argument('--kind', choices=['message', 'card', 'menu'], default='message')
+    p.add_argument('--as', dest='sender', choices=['owner', 'mate'], default='owner')
+    p.add_argument('--chat', default='oc_p')
+    p.add_argument('--chat-type', choices=['p2p', 'group'], default='p2p')
+    p.add_argument('--text', default='', help='消息正文；card 是按钮 value 里的 cmd，menu 是 event_key')
+    p.add_argument('--timeout', type=float, default=120)
+    p.add_argument('--out')
+    p.set_defaults(fn=cmd_event)
 
     p = sub.add_parser('doctor', help='体检（只读）：进程在、端口应答、实例目录在、假命令在 PATH 最前、不连真服务')
     p.add_argument('--run', required=True)

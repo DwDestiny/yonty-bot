@@ -1,13 +1,17 @@
-"""verify-yonty-bot 的 ctl：start 暴露放假 claude 的目录；doctor 按 PATH 实际解析六个假命令。
+"""verify-yonty-bot 的 ctl：start 暴露放假 claude 的目录；doctor 按 PATH 实际解析六个假命令；--agents real 的参数解析、配置写入和收尾逻辑。
 
 Input:  .agents/skills/verify-yonty-bot/ctl 起的一次性临时实例；实例自己的假 claude
 Output: unittest 结果
-Pos:    tests/ 下按功能放的验证 skill 测试，不连真服务
+Pos:    tests/ 下按功能放的验证 skill 测试，不连真服务。--agents real 的用例只起实例、不收发消息，不调用真智能体：
+        真模型一个回合都不跑（没有 say，就没有会话）；收尾逻辑用 sleep 假进程按 pid 验，不按名字杀。
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
 import sys
+import threading
 import unittest
 import urllib.request
 from pathlib import Path
@@ -17,6 +21,21 @@ from bases import ROOT  # noqa: E402
 
 CTL = ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'ctl'
 DOC = ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'features' / 'slash-commands.md'
+
+
+def load_ctl():
+    spec = importlib.util.spec_from_file_location('verify_ctl_mod', str(CTL), loader=importlib.machinery.SourceFileLoader('verify_ctl_mod', str(CTL)))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def proc_stat(pid):
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            return f.read().rsplit(')', 1)[1].split()
+    except (OSError, IndexError):
+        return []
 
 
 class VerifyCtlTest(unittest.TestCase):
@@ -56,6 +75,100 @@ class VerifyCtlTest(unittest.TestCase):
         doc = DOC.read_text(encoding='utf-8')
         self.assertIn("json.load(sys.stdin)['fake_claude_dir']", doc)
         self.assertIn('chmod a-x "$CLAUDE_DIR/claude"', doc)
+
+    def test_real_mode_writes_config_resolves_real_claude_and_cleans_up(self):
+        """--agents real：不收发消息（不调用真智能体）。ping/start/stop 回执写明角色用了真智能体；config 落 disable_mcp 和
+        tasks.default_agent=claude；假 claude 被删、真 claude 解析到实例外、lark-cli 仍是假的；script/lead 报错；stop 带 real_cleanup。"""
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-real', '--agents', 'real'],
+                           capture_output=True, text=True, timeout=90)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        run = start['run']
+        try:
+            ag = start['agents']
+            self.assertEqual('real', ag['mode'])
+            self.assertEqual({'controller': 'real', 'lead': 'real', 'member': 'real'}, ag['roles'])
+            inst = Path(start['instance'])
+            cfg = json.loads((inst / 'config.json').read_text(encoding='utf-8'))
+            self.assertTrue(cfg.get('disable_mcp'), 'real 模式默认关 MCP（真 CLI 会读用户级 MCP 配置，验证实例不连真服务）')
+            self.assertEqual('claude', cfg['tasks'].get('default_agent'))
+            d = self.ping(run)
+            base = os.path.realpath(d['home'] + '/..') + os.sep
+            claude = (d['agents'].get('resolved') or {}).get('claude') or ''
+            self.assertTrue(claude, 'real 模式要在 PATH 上找到真 claude')
+            self.assertFalse(os.path.realpath(claude).startswith(base), '真 claude 不许是实例里的假程序')
+            self.assertTrue(d['fake_commands']['lark-cli'], 'IM 仍是假的：lark-cli 还是实例里的假程序')
+            self.assertFalse(d['fake_commands']['claude'], '实例里的假 claude 要删掉')
+            body = json.dumps({'cmd': 'script', 'args': {'text': 'x'}}).encode()
+            meta = json.loads((Path(run) / 'server.json').read_text(encoding='utf-8'))
+            ready = json.loads((Path(run) / 'ready.json').read_text(encoding='utf-8'))
+            req = urllib.request.Request(f"http://127.0.0.1:{ready['port']}/cmd", data=body,
+                                         headers={'Content-Type': 'application/json', 'X-Yonty-Token': meta['token']})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                out = json.loads(resp.read().decode())
+            self.assertFalse(out.get('ok'), 'real 模式 script 要报错（真模型排不了回复）')
+        finally:
+            r = subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        stop = json.loads(r.stdout)
+        self.assertEqual('real', (stop.get('agents') or {}).get('mode'), 'stop 回执要写明哪些角色用了真智能体')
+        self.assertIn('real_cleanup', stop)
+        self.assertEqual([], stop['real_cleanup']['cleanup']['left'], '没有真智能体子进程残留')
+        self.assertTrue(stop['real_cleanup']['cleanup']['keepalive_closed'])
+
+    def test_cleanup_real_agents_kills_by_pid_and_skips_reused_or_unowned(self):
+        """收尾逻辑：GRANTS 里 pid+启动时间对得上的杀，对不上（复用）的跳过；任务兜底只认本进程直系子进程。全程按 pid，不按名字。"""
+        ctl = load_ctl()
+        victim = subprocess.Popen(['sleep', '60'])
+        reused = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(lambda: victim.poll() is None and victim.kill())
+        self.addCleanup(lambda: reused.poll() is None and reused.kill())
+        st = proc_stat(victim.pid)
+        self.assertTrue(st, 'victim 要在')
+        victim_start = st[19]
+        kills = []
+
+        def fake_kill(pid, term_first=False):
+            kills.append((pid, term_first))
+            if pid == victim.pid:
+                victim.kill()
+
+        class B:
+            GRANTS_LOCK = threading.Lock()
+            GRANTS = {victim.pid: (victim_start, {'task': 1}), reused.pid: ('1', {'task': 2})}
+            @staticmethod
+            def keep_close_all(): pass
+            kill_tree = staticmethod(fake_kill)
+
+        class T:
+            @staticmethod
+            def _stat(pid): return proc_stat(pid)
+            @staticmethod
+            def all_tasks(): return [{'id': 9, 'pid': os.getppid(), 'status': 'running'}]
+
+        class E:
+            b = B()
+            t = T()
+
+        rep = ctl.cleanup_real_agents(E(), kill=fake_kill, wait_s=2)
+        self.assertIn(victim.pid, [x['pid'] for x in rep['killed']])
+        self.assertEqual((victim.pid, True), kills[0], 'term_first=True 先给根进程留收尾机会')
+        self.assertIn(reused.pid, rep['skipped_pid_reused'], '启动时间对不上按 pid 复用跳过，不杀')
+        self.assertIn(os.getppid(), rep['skipped_not_owned'], '任务记录里不是自己子进程的 pid 不碰')
+        victim.wait(timeout=5)
+        self.assertNotEqual(0, victim.poll() if victim.poll() is not None else 1, 'victim 要被收掉')
+        self.assertIsNone(reused.poll(), 'reused 不许被杀')
+        self.assertTrue(rep['keepalive_closed'])
+
+    def test_real_mode_help_documents_agents_and_timeout(self):
+        """参数解析：start 有 --agents fake/real，say 有 --timeout，wait 子命令在。"""
+        for args, needles in ((['start', '--help'], ['--agents', '{fake,real}']),
+                              (['say', '--help'], ['--timeout']),
+                              (['wait', '--help'], ['--timeout', '--interval'])):
+            r = subprocess.run([str(CTL), *args], capture_output=True, text=True, timeout=15)
+            self.assertEqual(0, r.returncode, r.stderr)
+            for n in needles:
+                self.assertIn(n, r.stdout, f'{args} 要有 {n}')
 
     def test_do_list_lists_feature_scenarios(self):
         """ctl --do=list 不启实例也能列出功能地图里可走的场景：文件名、标题和 ctl 操作数。"""
