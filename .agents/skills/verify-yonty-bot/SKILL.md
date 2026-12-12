@@ -3,7 +3,7 @@ name: verify-yonty-bot
 description: Yonty Bot（飞书 IM 机器人）的验证 skill：起一个一次性临时实例（假 Claude、假 IM，不连任何真服务），像用户一样在 IM 里发文字或斜杠命令，看 bot 回了什么，留下证据。改 app/ 下任何代码后用它自证主链路；功能地图在 features/ 下。
 ---
 
-> 1.2.0 · 2026-12-12 · 维护：Yonty Bot contributors
+> 1.3.0 · 2026-12-12 · 维护：Yonty Bot contributors
 
 # verify-yonty-bot
 
@@ -107,6 +107,20 @@ if [ -d "$R" ]; then echo '运行目录还在（不正常）'; else echo '运行
 ```
 
 每次失败后也要收尾。
+
+## 替身盖不住的
+
+ctl 起的实例里这些是假的：IM（飞书、企微都只是拦下发出的消息）、主控和成员的模型（按脚本回话，不真跑命令）、systemd、lark-cli、wecom-cli、gh 和网络、云端。它们盖不住下面这些，改到对应的文件或功能时，要在真实例上再验（默认由主幕僚在作者自己的实例上做；只能由主人做的写明交给主人）：
+
+| 改到哪里 | 替身为什么验不出 | 到真环境怎么验 |
+| --- | --- | --- |
+| 卡片（`app/channels/` 的卡片渲染、按钮回调、`/members`、`/help` 卡片） | 假 IM 没有卡片能力，只回文字版 | 真飞书实例发命令看卡片，点按钮看回调 |
+| 主控、负责人重写和改口的说法（重写提示、必须给主人看的失败） | 假模型只能排固定几句 | 真实例上让主控越权或失败一次，看主人最后收到的话 |
+| 智能体在任务里跑的命令（`tasks.py` 的 `--do` 动词、通道命令、钩子） | 假模型不执行 Bash；`tasks.py member` 等在任务外被拒 | 真实例里让成员在任务中跑，看服务认没认 |
+| 各家智能体的钩子和权限（`app/hooks/`、`agents.py`、权限判定） | 假模型不走真 CLI 的钩子 | 本机已登录的 Claude Code、agy、Devin、Pi、ZCode 各跑一轮 |
+| 安装、升级、重启（`scripts/setup.py`、`scaffold.py`、`upgrade.py`、systemd 单元） | systemd 是假的，不真重启 | CI 的 Linux 容器矩阵；真实例上 `/upgrade` |
+| 磁盘写满、文件被锁这类系统故障 | 替身只能换目录、改权限模拟 | 真实例上用 `chattr +i` 或小分区复现 |
+| 合并请求、评审、云端（`app/platforms/`、`tasks_cloud.py`） | gh、网络、云端都是假的 | 测试仓库上真开一次合并请求 |
 
 ## 小工具
 
