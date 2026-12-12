@@ -252,7 +252,9 @@ LEGACY = (("grant", r"g\d+"), ("member", r"m\d+"), ("act", r"\S+\.a\d+"))
 
 def perm_command(ev, text, owner):
     """/allow /always /deny pN；/approve /reject 收 pN 和老编号；/perms。不是这些返回 None。"""
-    m = re.match(r"^/(allow|always|deny|approve|reject)\s+(\S+)\s*$", text)
+    sreg = br.tasks._mod("slash_registry")
+    verbs = [sreg.token(sreg.COMMAND_REGISTRY[c], br.tasks.present.approval_cmd).lstrip("/") for c in ("allow", "always", "deny", "approve", "reject")]
+    m = re.match(r"^/(" + "|".join(re.escape(v) for v in verbs) + r")\s+(\S+)\s*$", text)
     if m:
         verb, ref = m.groups()
         choice = {"allow": "once", "approve": "once", "always": "always", "deny": "deny", "reject": "deny"}[verb]
@@ -268,7 +270,8 @@ def perm_command(ev, text, owner):
             return T('写法：/{0} pN（权限请求的编号）。', verb)
         if not owner: return T('权限请求只有主人能定。')
         return br.perm_decide(pid, choice, br.OWNER_NAME)
-    m = re.match(r"^/perms(?:\s+(.*))?$", text)
+    perms_tok = sreg.token(sreg.COMMAND_REGISTRY["perms"], br.tasks.present.approval_cmd)
+    m = re.match(r"^" + re.escape(perms_tok) + r"(?:\s+(.*))?$", text)
     if m:
         if not owner: return T('只有主人能看、能撤。')
         tk = br.tasks._me()

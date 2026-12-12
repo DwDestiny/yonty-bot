@@ -1,7 +1,7 @@
 """功能地图对账棘轮：命令面从代码登记表现算，features/ 里缺一条或写一条死命令都红。
 
-Input:  app/ops.py 的 OPS（tasks.py 子命令和 --do 动词唯一来源）、app/bridge_commands.py 的 HELP_COMMANDS/help.usage.* 和
-        service_command/task_command/v2_command 实现、app/present.py 的批准命令拼法、.agents/skills/verify-yonty-bot/features/
+Input:  app/ops.py 的 OPS（tasks.py 子命令和 --do 动词唯一来源）、app/slash_registry.py 的 COMMAND_REGISTRY（斜杠命令唯一来源）、
+        app/present.py 的批准命令拼法、.agents/skills/verify-yonty-bot/features/
 Output: unittest 结果
 Pos:    静态棘轮。功能地图条目只看各文件“## 子功能”一节：命令写在代码块、_ctl_ 操作里都不算数；
         反引号里的 tasks.py/斜杠命令（可带操作数）也反向对代码登记表，错死条目报文件行号；
@@ -74,12 +74,33 @@ def default_listen_command():
     raise AssertionError('app/bridge.py 里没有旁听命令的默认 slash 写法')
 
 
+def slash_registry():
+    """斜杠命令唯一登记表：功能地图的 slash 命令面从这里读，不再从帮助表和实现扫描各拼一份。"""
+    return load_module('featmap_slash_registry', ROOT / 'app' / 'slash_registry.py')
+
+
+def registry_slash_tokens():
+    sreg = slash_registry()
+    return {tok for _cid, tok, _row in sreg.slash_rows()}
+
+
+def slash_feature_files():
+    """slash -> 功能地图文件，也从唯一登记表的 feature 字段读。同一 token 的多行帮助（/member 两条）必须指同一份。"""
+    out = {}
+    for _cid, tok, row in slash_registry().slash_rows():
+        if tok in out and out[tok] != row['feature']:
+            raise AssertionError(f'{tok} 在登记表里指到两份地图：{out[tok]}、{row["feature"]}')
+        out[tok] = row['feature']
+    return out
+
+
 def help_slash_tokens():
     """help 命令登记表里真正能发出去的 slash 写法：占位符按 help_usage 的同一份来源解开，不手抄。"""
     i18n = load_module('featmap_i18n', ROOT / 'app' / 'i18n.py')
     present = load_module('featmap_present', ROOT / 'app' / 'present.py')
     out = set()
-    for cid, spec in bridge_literal('HELP_COMMANDS').items():
+    for cid, spec in slash_registry().COMMAND_REGISTRY.items():
+        if not spec.get('help'): continue
         usage = i18n.TEXT[spec['usage']]['zh']
         if cid == 'listen': usage = usage.format(listen=default_listen_command())
         elif cid == 'perm_decide':
@@ -137,8 +158,8 @@ def implementation_slash_tokens():
 
 
 def slash_inventory():
-    """主人能发的斜杠命令：help 命令登记表和批准命令唯一拼法里的写法，加上 service_command/task_command/v2_command 实现里截住但帮助没写的直接命令。"""
-    return sorted(help_slash_tokens() | approval_slash_tokens() | implementation_slash_tokens())
+    """主人能发的斜杠命令：唯一登记表里的 token。批准动词和旁听命令在表里登记动态来源，默认写法现算。"""
+    return sorted(registry_slash_tokens())
 
 
 # 智能体内部协议，不作为主人功能单独进地图。删掉一条登记才算推进；新增登记会让 test_exemptions_shrink_only 红。
@@ -168,18 +189,12 @@ OPS_FEATURE_FILES = {
 PLAIN_OPS_FEATURE_FILES = {'schedule': 'schedules.md'}
 PLAIN_OPS_DEFAULT_FILE = 'agent-ops.md'
 
-SLASH_FEATURE_FILES = {
-    '/projects': 'projects.md',
-    '/talk': 'talk.md', '/back': 'talk.md',
-    '/schedules': 'schedules.md', '/schedule': 'schedules.md',
-    '/perms': 'perms.md', '/allow': 'perms.md', '/always': 'perms.md', '/deny': 'perms.md', '/approve': 'perms.md', '/reject': 'perms.md',
-}
-
-# 命令登记表收不进来的关键变体和验收点；不是另抄一张命令表，只是对账时额外要求的地图条目。
+# EXTRA_REQUIRED 只登记“命令登记表的 token 收不进去、但主人地图必须单独验”的变体或结果。
+# 它不是第二张命令表：每条都要写清为什么普通 `/命令` 覆盖行挡不住。加普通命令请改 app/slash_registry.py，不要加这里。
 EXTRA_REQUIRED = {
-    'slash-stop-all': ('/stop 全部', 'slash-commands.md'),
-    'slash-resume-all': ('/resume 全部', 'slash-commands.md'),
-    'upgrade-receipt': ('升级回执', 'slash-commands.md'),
+    'slash-stop-all': {'label': '/stop 全部', 'feature': 'slash-commands.md', 'why': '全部停工是不带项目参数的同义写法，单有 /stop 条目挡不住这个入口被漏验'},
+    'slash-resume-all': {'label': '/resume 全部', 'feature': 'slash-commands.md', 'why': '全部复工是不带项目参数的同义写法，单有 /resume 条目挡不住这个入口被漏验'},
+    'upgrade-receipt': {'label': '升级回执', 'feature': 'slash-commands.md', 'why': '升级结果不是斜杠命令本身，而是事后给主人的回执；不写异常类名、说清版本和下一步'},
 }
 
 
@@ -255,11 +270,11 @@ def coverage_rows():
         label = f'tasks.py {op}'
         target = PLAIN_OPS_FEATURE_FILES.get(op, PLAIN_OPS_DEFAULT_FILE)
         rows.append((f'plain:{op}', label, target, f'`{label}`'))
+    features = slash_feature_files()
     for cmd in slash_inventory():
-        target = SLASH_FEATURE_FILES.get(cmd, 'slash-commands.md')
-        rows.append((f'slash:{cmd}', cmd, target, f'`{cmd}`'))
-    for key, (label, target) in EXTRA_REQUIRED.items():
-        rows.append((f'extra:{key}', label, target, f'`{label}`'))
+        rows.append((f'slash:{cmd}', cmd, features.get(cmd), f'`{cmd}`'))
+    for key, spec in EXTRA_REQUIRED.items():
+        rows.append((f'extra:{key}', spec['label'], spec['feature'], f"`{spec['label']}`"))
     return rows
 
 
@@ -269,7 +284,7 @@ class FeatureMapRatchet(unittest.TestCase):
         sections = {}
         for key, label, target, marker in coverage_rows():
             if not target:
-                missing.append(f'{label}：没有登记该写进哪份地图；在 tests/test_featmap_ratchet.py 的 OPS_FEATURE_FILES 或 SLASH_FEATURE_FILES 登记')
+                missing.append(f'{label}：没有登记该写进哪份地图；在 app/slash_registry.py 的 feature 字段或 tests/test_featmap_ratchet.py 的 OPS_FEATURE_FILES 登记')
                 continue
             path = FEATURES / target
             if target not in sections: sections[target] = subject_section(path)
@@ -334,30 +349,33 @@ class FeatureMapRatchet(unittest.TestCase):
         self.assertEqual(len(OPS_EXEMPT), OPS_EXEMPT_BASELINE, 'tasks.py 豁免登记条数和基线不一致：减少时把基线一起调小，变多说明在靠豁免绕开补地图')
 
     def test_inventory_sources_still_unique(self):
-        """ OPS 和 help 表仍能被静态读出；读不出就是唯一来源坏了，不许在测试里手抄。"""
+        """OPS 和斜杠命令登记表仍能被静态读出；读不出就是唯一来源坏了，不许在测试里手抄。"""
         self.assertTrue(ops_inventory(), 'app/ops.py 的 OPS 没读出任何 --do 动词')
-        self.assertTrue(slash_inventory(), 'help 表、批准命令拼法和实现扫描都没读出任何斜杠命令')
+        self.assertTrue(slash_inventory(), '斜杠命令唯一登记表没读出任何命令')
         self.assertIn('/help', slash_inventory())
         self.assertIn('/allow', slash_inventory())
         self.assertIn(default_listen_command(), slash_inventory())
+        self.assertEqual([], sorted(implementation_slash_tokens() - registry_slash_tokens()), '实现里硬编码截住的 slash 没进唯一登记表')
         self.assertIn('/tree', slash_inventory())
         self.assertIn('/undo', slash_inventory())
-        self.assertNotIn('/webhook', slash_inventory())
+        self.assertIn('/webhook', slash_inventory())
         self.assertIn(('project', 'merge', 'tasks.py project --do merge'), ops_inventory())
 
     def test_documented_slash_still_known_to_bridge(self):
-        """help 表和批准命令拼法写出的 slash 要在 KNOWN_SLASH_TOKENS：不然写错参数时会被当成陌生命令。"""
-        known = set(bridge_literal('KNOWN_SLASH_TOKENS'))
-        missing = sorted((help_slash_tokens() | approval_slash_tokens()) - known)
-        self.assertEqual([], missing, 'help/批准命令拼出了 KNOWN_SLASH_TOKENS 没有的 slash：' + ', '.join(missing))
+        """帮助和批准命令拼法写出的 slash 都要进唯一登记表；bridge 的 KNOWN_SLASH_TOKENS 也从同一份表现算。"""
+        registered = registry_slash_tokens()
+        missing = sorted((help_slash_tokens() | approval_slash_tokens()) - registered)
+        self.assertEqual([], missing, 'help/批准命令拼出了唯一登记表没有的 slash：' + ', '.join(missing))
+        src = (ROOT / 'app' / 'bridge_commands.py').read_text(encoding='utf-8')
+        self.assertIn('sreg.slash_rows', src, 'bridge 的已知 slash 要从唯一登记表现算，不许另抄一张表')
 
     def test_feature_file_mappings_have_live_commands(self):
         """目标文件登记也要对账：命令删掉后留下死登记，下一个人会以为这里还管着命令面。"""
         ops_live = {op for op, _verb, _label in ops_command_inventory()}
         stale_ops = sorted((set(OPS_FEATURE_FILES) | set(PLAIN_OPS_FEATURE_FILES)) - ops_live)
-        stale_slash = sorted(set(SLASH_FEATURE_FILES) - set(slash_inventory()))
+        stale_slash = sorted(set(slash_feature_files()) - set(slash_inventory()))
         self.assertEqual([], stale_ops, 'OPS_FEATURE_FILES 里有已不存在命令的死登记：' + ', '.join(stale_ops))
-        self.assertEqual([], stale_slash, 'SLASH_FEATURE_FILES 里有已不存在命令的死登记：' + ', '.join(stale_slash))
+        self.assertEqual([], stale_slash, '斜杠登记表的 feature 里有已不存在命令的死登记：' + ', '.join(stale_slash))
 
 
 if __name__ == '__main__':

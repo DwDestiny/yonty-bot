@@ -27,6 +27,11 @@ _spec = importlib.util.spec_from_file_location("fcb_tasks_" + uuid.uuid4().hex[:
                                                os.path.join(os.path.dirname(os.path.abspath(__file__)), "tasks.py"))
 tasks = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(tasks)
 
+_SLASH_REGISTRY = tasks._mod("slash_registry")
+def slash_default(cid):
+    """命令登记表里的默认 slash 写法；运行期可配的旁听命令仍在用实例配置值。"""
+    return _SLASH_REGISTRY.token(_SLASH_REGISTRY.COMMAND_REGISTRY[cid])
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
@@ -84,7 +89,7 @@ CTX = dict({"enabled": True, "max": 20, "topic_max": 50, "group_window_h": 2, "p
 PRIME_ON = CFG.get("prime", True)
 EMOJI = CFG.get("processing_emoji", "OnIt")
 DELIVERED_EMOJI = CFG.get("delivered_emoji", "DONE")   # 直达送到了：给人那条消息加这个表情回应（5.0 规格 13.1）
-NEW_CMDS = set(CFG.get("new_session_commands", ["/new"]))
+NEW_CMDS = set(CFG.get("new_session_commands", [slash_default("new")]))
 RULES = os.path.join(ROOT, CFG.get("rules_file", "rules.md"))
 SETTINGS = os.path.join(ROOT, "claude-settings.json")
 STATE, LOGS = os.path.join(ROOT, "state"), os.path.join(ROOT, "logs")
@@ -310,7 +315,9 @@ OLDS_NOTE = (T('[服务回执] 这一轮上次没跑完。上次用 tasks.py do 
 quota_queue = []   # 额度用完时人发来的消息：恢复后接着处理（盘上的 pending.json 也留着，重启不丢）
 
 
-CANCEL_RE = re.compile(r"^(/cancel|算了)\s*[。.!！]?$")
+CANCEL_CMD = slash_default("cancel")
+CANCEL_WORDS = "|".join(re.escape(w) for w in tasks.i18n.aliases("chat_cancel", "cancel_turn"))
+CANCEL_RE = re.compile(r"^(" + re.escape(CANCEL_CMD) + "|" + CANCEL_WORDS + r")\s*[。.!！]?$")
 
 
 # 人发的、还没处理完的消息记在盘上：服务重启（升级、崩溃）后接着原会话处理，不丢也不从头来
@@ -328,7 +335,8 @@ STOPPING = threading.Event()
 TASKS_ON = tasks.T["enabled"]
 APPROVAL_S = tasks.T["approval_hours"] * 3600
 HEARTBEAT_S = tasks.T["heartbeat_min"] * 60
-APPROVE_RE = re.compile(r"^/(approve|reject)\s+([^\s#]*#\d+|\d+)\s*$")
+APPROVE_CMD, REJECT_CMD = slash_default("approve"), slash_default("reject")
+APPROVE_RE = re.compile(r"^(" + re.escape(APPROVE_CMD) + "|" + re.escape(REJECT_CMD) + r")\s+([^\s#]*#\d+|\d+)\s*$")
 FOLLOW_RE = re.compile(r"^([^\s#]*#\d+)\s+(.+)$", re.S)   # 短名#N 内容；只写 #N 也认（有歧义时列候选）
 BT = chr(96)   # 反引号
 
