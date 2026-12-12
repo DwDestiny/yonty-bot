@@ -611,7 +611,7 @@ class FeishuChannel(Channel):
             bot = ("\n" + self.host.tasks.tr("members.bot_line" if f.get("feishu_app_available") else "members.bot_line_unavailable", app=f["feishu_app"])) if f.get("feishu_app") and full else ""
             jn = T('、').join(f["aliases"]) if f.get("aliases") else ""
             al = (self.host.tasks.tr("members.aliases_detail", aliases=jn) if full else self.host.tasks.tr("members.aliases_row", aliases=jn)) if jn else ""
-            al = al if full else (" · " + al.strip("；;")) if al else ""
+            al = al if full or not al else (" · " + al.strip("；; ").strip())   # 紧凑行别名跟在“ · ”后：去掉行首的分号和空格
             els.append(self._md(head + (T('\n{0}\n{1}\n现在：{2}', f['intro'], f['scope'], f['now']) if full else f" · {f['now']}") + bot + (("\n" if full else " · ") + T('目标待补') if f["goal_todo"] else "") + hint + al))
             o = opts[f["name"]]
             els += self.btn_rows([self.card_btn(o["label"], o["value"], o["kind"])])
