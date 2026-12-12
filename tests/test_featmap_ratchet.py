@@ -42,11 +42,16 @@ def bridge_literal(name):
 
 
 def default_listen_command():
-    """旁听斜杠命令在实例里可配；地图登记代码里的默认写法，从 bridge 的默认配置读。"""
-    src = (ROOT / 'app' / 'bridge.py').read_text(encoding='utf-8')
-    m = re.search(r'"command"\s*:\s*"(/[^"]+)"', src)
-    if not m: raise AssertionError('app/bridge.py 里没有旁听命令的默认 slash 写法')
-    return m.group(1)
+    """旁听斜杠命令在实例里可配；地图登记代码里的默认写法，从 bridge 的默认配置字面值读。"""
+    tree = ast.parse((ROOT / 'app' / 'bridge.py').read_text(encoding='utf-8'), 'app/bridge.py')
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'AMB' for t in node.targets)): continue
+        call = node.value
+        if isinstance(call, ast.Call) and call.args and isinstance(call.args[0], ast.Dict):
+            for key, value in zip(call.args[0].keys, call.args[0].values):
+                if isinstance(key, ast.Constant) and key.value == 'command' and isinstance(value, ast.Constant):
+                    return str(value.value)
+    raise AssertionError('app/bridge.py 里没有旁听命令的默认 slash 写法')
 
 
 def help_slash_tokens():
@@ -112,7 +117,7 @@ def implementation_slash_tokens():
 
 
 def slash_inventory():
-    """主人能发的斜杠命令：help 命令登记表的写法，加上 service_command/task_command 实现里截住但帮助没写的直接命令。"""
+    """主人能发的斜杠命令：help 命令登记表和批准命令唯一拼法里的写法，加上 service_command/task_command 实现里截住但帮助没写的直接命令。"""
     return sorted(help_slash_tokens() | approval_slash_tokens() | implementation_slash_tokens())
 
 
@@ -195,7 +200,7 @@ class FeatureMapRatchet(unittest.TestCase):
     def test_inventory_sources_still_unique(self):
         """ OPS 和 help 表仍能被静态读出；读不出就是唯一来源坏了，不许在测试里手抄。"""
         self.assertTrue(ops_inventory(), 'app/ops.py 的 OPS 没读出任何 --do 动词')
-        self.assertTrue(slash_inventory(), 'KNOWN_SLASH_TOKENS 没读出任何斜杠命令')
+        self.assertTrue(slash_inventory(), 'help 表、批准命令拼法和实现扫描都没读出任何斜杠命令')
         self.assertIn('/help', slash_inventory())
         self.assertIn('/tree', slash_inventory())
         self.assertIn('/undo', slash_inventory())
