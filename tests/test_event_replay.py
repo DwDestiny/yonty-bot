@@ -105,6 +105,23 @@ class RecordingTest(unittest.TestCase):
         self.assertEqual(row['shape']['chat_type'], 'p2p')
         self.assertEqual(row['shape']['message_type'], 'text')
 
+    def test_recorded_shapes_export_through_script(self):
+        def on(cfg):
+            cfg['event_recording'] = {'enabled': True}
+        inst = Inst(self, cfg_patch=on, lead=False)
+        base = {'chat_id': 'oc_realish', 'chat_type': 'p2p', 'sender_id': 'ou_realish', 'sender_type': 'user', 'message_type': 'text', 'create_time': str(int(time.time() * 1000))}
+        inst.b.record_channel_event('feishu-lark-message', dict(base, message_id='om_realish1', content='秘密'))
+        inst.b.record_channel_event('feishu-lark-message', dict(base, message_id='om_realish2', content='另一个更长的正文'))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'out.jsonl'
+            r = subprocess.run([sys.executable, str(EXPORT), str(inst.inst / 'state' / 'event-shapes.jsonl'), '--output', str(out)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            rows = [json.loads(x) for x in out.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(1, len(rows), '同结构不同正文和 ID 的去重成一条')
+            body = json.dumps(rows, ensure_ascii=False)
+            self.assertNotIn('秘密', body)
+            self.assertNotIn('om_realish', body)
+
     def test_concurrent_entry_threads_append_whole_json_lines(self):
         def on(cfg):
             cfg['event_recording'] = {'enabled': True}
