@@ -6,7 +6,12 @@
 
 - 主人私聊派活，主控转交给项目主负责人（[转交]）
 - 主负责人拆活派下去（[派活] 块），任务在后台跑，主人收到「开工」通知
+- 派活标题拒收：标题照抄主人原话、带问号、以编号结尾、空标题或过长的，派活当场退回并写明怎么改，不建任务
 - 任务做完（成员交回），回报往上交：下级的汇报进上级成员（主负责人）的收件箱，并叫醒它起一轮
+- 交回时服务代交：成员交回时工作树里还有没提交的改动，服务自动提交进任务分支再验收合并（不再静默丢失），并在交回回报里注明；给上级/主人的服务注写「成员没提交的改动服务已代为提交（提交 X）」，锁着的验收测试文件不进代交
+- 「未经服务复跑」标注：成员交回写「测试/验证通过」，但这一轮没有测试或验证命令记录、服务也没有验证命令可复跑时，这句话在回报里标成「（未经服务复跑：这一轮没有对应的验证命令记录）」
+- 派活中途出错不留空需求根：建了需求根、建活中途失败（成员档案渲染不出、规则文件装不下等）时，空需求根立即关闭，不留开着却永远没人跟的空需求
+- 英文实例按实例语言回报：英文实例成员的开工提示明确用英文回报（system 提示、用法串、交回模板都不带汉字）；主控/成员的界面文字按 `language` 配置走
 - 主负责人的话原样直达主人（【负责人】开头），主控只收抄送
 
 ## 怎么到这里（用户的角度）
@@ -46,6 +51,79 @@ EOF2
 - `dispatch-5-run.json` 里 proj#3 变 done（假成员真的干活交回）
 - `dispatch-6-tick.json` 里主人收到「proj#3 开工：写一页文档」通知（成员、角色、模型一行）
 - `dispatch-7-state.json` 里（收件箱在 `tasks` 里各任务的 `inbox` 字段，proj#2 那一行）：主负责人（负责人）的收件箱多了一条「留言」，署名 临时-proj-1（proj#3 完成），正文是成员的交回（结论行 + 服务注 proj#3 完成）；主负责人被叫醒起了新一轮（chat 为 true 的任务在跑）
+
+### 标题拒收、代交和其余交回质量
+
+标题拒收能走 ctl：让主负责人的派活块写一个照抄主人原话的标题。其余几条是成员在任务里的真实行为（写没写文件、提没提交、用什么语言），假成员的动作是夹具固定的，ctl 排不出来；各条写清用什么替。
+
+```bash
+./.agents/skills/verify-yonty-bot/ctl script --run "$R" --text '[转交] proj 做' --out _tmp/verify/evidence/title-1-script.json
+./.agents/skills/verify-yonty-bot/ctl lead --run "$R" --file - --out _tmp/verify/evidence/title-2-lead.json <<'EOF2'
+[派活]
+仓库: {repo}
+标题: 把文档写一页
+角色: 开发
+验证: true
+任务书:
+写一页文档。
+[/派活]
+EOF2
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '把文档写一页' --out _tmp/verify/evidence/title-3-say.json
+./.agents/skills/verify-yonty-bot/ctl tick --run "$R" --out _tmp/verify/evidence/title-4-tick.json
+```
+
+看到这些才算好的：
+
+- 标题照抄了主人原话「把文档写一页」，派活被退回：回执或负责人收件箱里有拒收原因（照抄原话一类的措辞），`tasks` 里没有这件新任务
+
+其余几条的替身和真环境验法：
+
+- 交回时服务代交：`tests/test_tasks.py` 的 `test_uncommitted_work_is_committed_by_service_at_handback`（假成员写了文件不提交就交回，验证分支上有、回报里注明）。真环境：真实例里派一件活，盯成员的工作树——它没提交就交回时，`/tasks` 里这件任务的分支顶上应多一个「服务代交」提交，回报里带服务注
+- 未经服务复跑标注：`tests/test_tasks.py` 同文件 1530 行前后的用例（交回写「测试通过」但没跑过验证命令，回报带标注；真跑过的不标）。真环境：真实例成员交回声称测试通过时，看主人收到的回报里这句话带不带「未经服务复跑」标注
+- 空需求根关闭：`tests/test_members.py` 的 `EmptyNeedRootTest`（建活中途抛错，需求根立即 closed）。真环境：派一件成员档案渲染不出的活（如成员已退场边缘），`/tasks` 里不留 open 的空需求根
+- 英文实例语言回报：`tests/test_i18n_e2e.py` 的 `EnMemberPromptTest`（英文实例成员 system+首轮提示+五条用法串无汉字）和 `EnPrivateDispatchDay` 全程英文链。真环境：`language: en` 的实例里派活，看成员的回报正文是英文
+
+
+
+### 用户可改的配置键
+
+以下键在 `config.json` 里用户可改，属本文件功能的调参；改它们影响上面链路的期待（超时、重试、上限）。说明照 [docs/config.md](../../../../docs/config.md)：
+
+- `tasks.enabled`：长任务开关，见 tasks.md
+- `tasks.root`：任务工作树放哪（按服务名分子目录）。不能在实例目录里
+- `tasks.default_agent`：缺省智能体的正式名字（`claude`、`agy`、`devin`、`pi`、`zcode`）。写了就由配置定，主人不能用 `/agents use` 改；不认识的名字在 `/status` 报配置错，解析时忽略
+- `tasks.agents_order`：没配缺省智能体时按这个顺序找第一家可用的。写了但漏掉几家，漏掉的按这个缺省顺序接在后面；不认识的名字在 `/status` 报配置错，解析时忽略
+- `tasks.agents.agy`：Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）、`transport`（`acp` 或 `stream-json`；新实例样例写 `acp`，老实例没写这项仍按 `stream-json`，升级不换传输）。边界见下。模型名自带思考档的（`gemini-4-neon-high`，见 `agy models`）以模型名为准，不再加 `--effort`
+- `tasks.agents.devin`：Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`）、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下；`cloud`（云端会话，默认关，见下面“Devin 云端会话”）
+- `tasks.agents.pi`：Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，key 写 `"$变量名"`）、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下
+- `tasks.agents.zcode`：ZCode（配好后，没点名智能体的部分开发小活由自动选交给它，见下“智能体的权限跟成员走”）：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`trial`（自动选先试几个，默认 10）、`min_pass`（自动选的一次通过率低于它就先不派，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md)
+- `tasks.models`：派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max
+- `tasks.model_policy`：服务自动定档和升档的策略。缺省值和以前写死的逐项相同，完整样例见 app/config.example.json；写错不拦启动：`/status` 和启动报哪个键错，这一段整段按内置缺省处理，改好后重启服务。`tiers`：档位链，1 到 4 档，每档 `{"model", "effort"}`，模型要在 `tasks.models` 里（别名不分大小写，这一段里到处写的模型名都先按小写算）；缺省 `sonnet medium → opus medium → opus xhigh`，验证没过两次或被退回两次升一档，到顶不再升。`auto_roles`：这些角色的模型由服务定（本机跑、有验证命令的从第一档起步），缺省 `["", "开发"]`；只管服务定不定模型，不授权角色。`cap`：会话或角色模板写的思考档的封顶，缺省 `{"sonnet": "high", "opus": "medium"}`：高于封顶的降到封顶，`xhigh`、`max` 只在档位链顶端的模型上照写。`opus_start`：`allow_roles`（缺省 `["评审"]`）里的角色手写了 `opus` 才照写，别的角色改成 `fallback`（缺省 `sonnet high`）；这个名单只管手写 opus 留不留。`craft`：派活写了“画面:”的活从哪起步，缺省 `opus medium`；写明 `keep_efforts`（缺省 `["xhigh", "max"]`）里的档不盖掉，跟 `cap` 同一个规矩：起步模型是档位链顶端的模型才照写，不是的话按 `cap` 封顶，`cap` 里没这个模型就用起步档。画面活起步只在 `craft.model` 同时在 `tiers` 和 `tasks.models` 里时才另起，所以只改 `tiers` 要留意：新链里没有 `craft.model`（缺省 opus）时画面活起步不生效，画面活按普通活走（自动定档的角色从第一档起步，别的角色按手写的走），配置体检不报这一条；要画面活从哪起步，把 `craft.model` 也写成新链里的模型；`craft_skip_roles`（缺省 `["评审"]`）里的角色不做画面活起步，照自己写的走。`auto_up_skip_roles`（缺省 `["评审"]`）：这些角色验证没过、被退回也不自动升档，别的角色可以升一档。手写 opus 留不留、画面活起不起步、能不能自动升档是三件事，各看各的键，改一个不带另外两个。`escalation_budget`：升档时检查点按 `tasks.budget_default` 续一段，升到 xhigh 再乘 `xhigh_factor`（缺省 2）；旧配置里的 `model` 键不报错，但不再参与计算。不进配置的边界：云端任务不自动升档、不换人；角色的起步模型只在 `实例/roles/<角色>.md`，这一段只管服务自动定档和升档
+- `tasks.heartbeat_min`：飞书任务多久没动静发一次心跳；`0` 关闭。企微不发
+- `tasks.stuck_min`：本机任务多少分钟没有任何动作（没调工具、没输出、进程 CPU 平均不到 5%）算卡住：叫它的上级处置，15 分钟没动静再叫一次，120 分钟没人管才停；`0` 关闭
+- `tasks.verify_timeout_min`：验证命令跑多久叫上级处置（不停；120 分钟没人管才停）。云端任务的复跑到点直接停
+- `tasks.verify_retries`：派活写了 `--verify` 时，验证没过最多退回返工几次
+- `tasks.wait_block_min`：等回复的任务最多挡同一件事的排队多少分钟；过了让排队的先跑，提醒主控一次
+- `tasks.walk_max`：沙箱放回的每个目录最多看多少个文件和目录找私密路径，看不全就不放回或按失败交回。见 boundary.md
+- `tasks.relay`：任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发
+- `tasks.relay_max`：一个任务最多自动多跑几轮，任务回报转的指令、成员和投递轮里交的任务指令、派活共用这一个上限（没开工、排着队的补充不算；主人说句话重新数）。代码默认值是 10（`app/bridge.py` 的 `RELAY_MAX`，`app/tasks.py` 的 `steer_block` 用同一个数）；到了上限，新活要人来派
+- `tasks.outbox_batch_s`：发件箱每个任务一拍最多办多少秒，没办完的下一拍接着
+- `tasks.outbox_wait_s`：沙箱里的命令等服务回执多少秒，等不到不算办成
+- `tasks.budget_default`：普通任务没明写 `--budget` 时的检查点（美元当量）。到了检查点任务停下交回主控，主控可用 `tasks.py instruct --task 短名#N` 说“继续，预算加到 X”。负责人任务不设单任务检查点
+- `tasks.approval_hours`：权限请求多久没人定就自动拒绝并挂起（读权限申请按它自己的有效期）
+- `tasks.auto_assign`：自动选智能体（没点名的开发小活交给便宜智能体）的 `candidates`、`roles`、`front_pattern`、`risk_pattern`、`risk_above`、`infra_stop`、`lead`。现在只校验形状，写了不生效：自动选仍按内置规矩，读它的改动另发；写错照样在 `/status` 报，不影响别的配置
+- `tasks.compact`：缓存过期前压缩：上下文到 `min_ctx`（不写就按“省下的冷启动重写大于压缩花费”算，约 8.9 万）、闲置满 `idle_min` 分钟（不满 60）时压一次。只压等人回话的任务、还没到换新时间的聊天会话和旁听会话。`min_ctx` 写 0 关掉。别的时候交给 CLI 自己的自动压缩
+- `tasks.identity_fallback`：命令行认不出调用方时按环境变量兜底（兜底的不带主人身份）。`auto`：没有 systemd 的机器才开。测试实例写 `true`。见 boundary.md
+- `tasks.project_alias`：项目短名的别名：`{"仓库路径": "短名"}`，路径可以写 `~`。没配的仓库用目录名小写。短名决定任务编号 `短名#N` 和分支名 `bot/<短名>-<N>-<月日>`，建任务时定下，之后改别名只影响新任务。见 tasks.md 2.1
+- `tasks.quota_alert`：订阅额度提醒：`five_hour` 是 5 小时窗口用量到多少提醒（0.85）；`five_hour_pace` 是 5 小时窗口“已用比例 ÷ 已过时间比例”到多少提醒（1.5，用量到 25% 才算，0 关）；`seven_day_pace` 是 7 天窗口的同一个比（1.1）；`plan_usd` 是方案没写 `预算:` 时花到多少美元当量提醒（30，0 关）。都只私聊提醒主人，不停活
+- `tasks.quota_pause`：任一额度窗口用到多少就暂停所有 Claude 任务，刷新后自动接着干；0 关掉
+- `tasks.resources`：按资源放行：`floor_gb` 1.5、`floor_pct` 10（可用内存底线取两者较大）、`pressure_pct` 20、`max_units` 8（单元总数上限）、`freeze_gb` 0.75、`freeze_pressure_pct` 60（可用低于 `freeze_gb` 或内存压力超过它就冻结一个单元）、`thaw_after_s` 60（冻满多久才解冻）、`thaw_margin_gb` 0.5 和 `thaw_pressure_pct` 40（可用回到 `freeze_gb` 加这个余量、压力不超过它才解冻）、`freeze_settle_s` 90（冻一个后至少等这么久、内存没见好才冻下一个）、`freeze_max_min` 20（冻满这么久就停掉单元，按中断交回）、`default_build_gb` 4、`default_light_gb` 1、`build_roles` `["开发","排查","验收"]`。见 tasks.md 第 1 节
+- `tasks.resources.default_small_gb`：方案里的任务没有同类历史时，开工估算按多少 G
+- `tasks.sandbox_read`：定时运行的沙箱里额外只读放回、可写挂载的目录（家目录里的 MCP 服务器、构建缓存之类）。见 boundary.md
+- `tasks.sandbox_write`：定时运行的沙箱里额外只读放回、可写挂载的目录（家目录里的 MCP 服务器、构建缓存之类）。见 boundary.md
+- `tasks.stream_keep_days`：终态任务的原始运行日志在压缩包 `stream.log.gz` 里按轮保留多少天；过期的前轮从压缩包前面剪掉，全部过期才删压缩包，`stream.summary.json` 里的复盘和花费摘要永久留。`0` 是压缩后不保留原始日志
+- `max_parallel`：同时跑几个 Claude 会话
+- `max_wait_seconds`：群里安静多久后整批处理；最多攒多久
 
 ## 容易看错的地方
 
