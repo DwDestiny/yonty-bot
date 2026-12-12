@@ -612,9 +612,10 @@ def create(tk, rec, name, auto=False, key=""):
     auto：名字是从名字表里取的，锁外取的那个这会儿被占了就在锁里重挑；key：服务自己生成键的时候用它（占着就退回）。返回 (记录, "") 或 (None, 退回的话)。"""
     with _lock(tk):
         d = load(tk); ms = d["members"]
-        if auto and _taken(ms, name): name = next((n for n in _table_names(tk) if not _taken(ms, n)), "")
+        if auto and (_taken(ms, name) or _alias_hit(ms, name)): name = next((n for n in _table_names(tk) if not _taken(ms, n) and not _alias_hit(ms, n)), "")
         if not name: return None, tk.tr("member.names_used_up")
         if (hit := _taken(ms, name)): return None, _taken_msg(tk, hit, name)
+        if (hit := _alias_hit(ms, name)): return None, tk.tr("member.alias_taken_alias", alias=name, who=display(hit))   # 新成员的名字也不能跟别人的别名撞：不然别名认岔
         key = key or _key(ms, name)
         if key in ms: return None, tk.tr("member.key_taken", key=key)
         if rec.get("perms"): rec = dict(rec, perms_at=time.time())   # perms.to 是一条存下来的引用：记下写下的时候，读的时候核成员建得比它早

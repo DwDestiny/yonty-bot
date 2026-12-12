@@ -2055,6 +2055,14 @@ class AliasTest(Base):
         self.assertTrue(ok, msg)
         self.assertTrue(msg.startswith('Max'), msg[:60])
 
+    def test_add_member_blocked_when_name_is_another_members_alias(self):
+        self.add('Max')
+        ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
+        self.assertTrue(ok, _)
+        ok, msg = self.cmd('member', do='add', name='小马', repo=self.repo, intro='x', objective='y')
+        self.assertFalse(ok, '新建成员的名字跟别人的别名撞也要拦：不然别名就认岔了')
+        self.assertIn('Max', msg, '说清楚跟谁撞')
+
     def test_member_detail_lists_aliases(self):
         self.add('Max')
         ok, _ = self.M.alias_add(self.me, 'Max', '小马', by='小王')
