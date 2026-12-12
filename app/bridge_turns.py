@@ -1103,6 +1103,26 @@ def unassigned_lines(ev, key):
     return [tasks.tr("tree.unassigned.receipt", member=tasks.members.name_of(tasks._me(), miss[0]) or miss[0], candidates=cand, owner=br.OWNER_NAME)]
 
 
+def _reason_norm(x):
+    """失败原因是不是已经写进给主人的话：只比字母数字和汉字，空白、标点、大小写都不算差别。"""
+    return re.sub(r"[\W_]+", "", str(x or "").lower(), flags=re.UNICODE)
+
+
+def failure_reason_said(result, err):
+    """主控最后的话有没有照实带出这条失败：按结果对象的原因码、主人版正文、冒号后的原因正文认；不认“收到”这类固定词形。
+    原因正文太长时，第一句或第一段也算说出原因（后面常接写给主控的下一步写法）。"""
+    said = _reason_norm(result)
+    if not said: return False
+    owner = str(getattr(err, "owner_text", str(err)) or "")
+    bits = [owner, getattr(err, "reason", "")]
+    m = re.search(r"(?:没成|failed)\s*[:：]\s*(.+)$", owner, re.I)
+    body = (m.group(1) if m else owner).strip()
+    bits.append(body)
+    first = re.split(r"[。；;.!！?？]", body, 1)[0].strip()
+    if first != body: bits.append(first)
+    return any((n := _reason_norm(x)) and len(n) >= 3 and n in said for x in bits)
+
+
 def with_retry(ev, key, result, redo, follow=True):
     """[方案]、[转交]、[派活] 没办成时，回复先不发：把回执交回同一个会话重写，最多两次。人看到的“已派、已转”都是真办成的。
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
@@ -1111,9 +1131,13 @@ def with_retry(ev, key, result, redo, follow=True):
     def sticky_add(xs):
         for x in xs:
             if str(x) not in [str(y) for y in sticky]: sticky.append(x)
-    def sticky_text(exclude=()):
+    def sticky_text(exclude=(), result=None):
         excl = [str(x) for x in exclude]
-        return "\n".join(tasks.tr("bridge.err_note", why=getattr(x, "owner_text", str(x))) for x in sticky if str(x) not in excl)   # 给主人看的用主人版（没有命令行）；主控版只进重写提示
+        rows = []
+        for x in sticky:
+            if str(x) in excl or (result is not None and failure_reason_said(result, x)): continue
+            rows.append(tasks.tr("bridge.err_note", why=getattr(x, "owner_text", str(x))))   # 给主人看的用主人版（没有命令行）；主控版只进重写提示
+        return "\n".join(rows)
     sticky_add(br.TURN_FAILS.get(key) or [])   # 第一轮里主控当场敲、没办成的服务命令（合并预演被拒这类）：原因先记进来，重写改口也丢不掉
     for i in range(3):
         errs = []
@@ -1126,13 +1150,13 @@ def with_retry(ev, key, result, redo, follow=True):
         pend = br.unassigned_lines(ev, key) if follow and not errs else []   # 转交没写 --need 被拒、这句还没归属（约定 2.8 硬的第 2 条）：退回重写
         errs.extend(pend)
         if not errs:
-            if sticky and (empty_ack(result) or not (result or "").strip()):   # 重写是空泛短回（收到、好的这类）或干脆没话：失败照实附给主人；重写自己照实说了的不重复贴（test_rewrite_does_not_redo_succeeded_command）
-                result = ((result or "").strip() + "\n\n" + sticky_text()).strip()
+            extra = sticky_text(result=result) if sticky else ""
+            if extra: result = ((result or "").strip() + "\n\n" + extra).strip()   # 不看改口的固定词形：最后的话没说这条失败的原因才附；照实说了的不重复贴
             break
         fatal = list(dict.fromkeys(x for x in errs if getattr(x, "fatal", False)))
         if fatal:   # 实例状态写坏一类：主控改写救不了，不退回重写（退回了，主控改口只说一句话，上一轮的原因就跟着丢了）；原因当场拼进给主人的回复
             extra = sticky_text(exclude=fatal)
-            result = ((result or "").strip() + "\n\n" + "\n".join([tasks.tr("bridge.fatal_note", why=str(x)) for x in fatal] + ([extra] if extra else []))).strip()
+            result = ((result or "").strip() + "\n\n" + "\n".join([tasks.tr("bridge.fatal_note", why=getattr(x, "owner_text", str(x))) for x in fatal] + ([extra] if extra else []))).strip()
             break
         tasks.decide(T('回执退回'), session=key, why=T('；').join(str(x) for x in errs)[:300])
         shown_errs = [x for x in errs if x not in pend and x not in claim and x not in push and not getattr(x, "internal", False)]   # 内部回执绝不拼进主人的回复：待归属的两次还不定由服务按新根办；写给主控的拒收、用法、候选（--need、--title）只进重写提示，主人只收主控最后说的话
@@ -1146,7 +1170,8 @@ def with_retry(ev, key, result, redo, follow=True):
                               + T('\n没列在没成里的命令已经按写下的顺序执行过，不要再交；没成的改好后用命令重新交，再重写整条回复。没法办就照实说没办成。'))
             except Exception: br.log.exception("receipt redo failed")
         if again is None:
-            result = (result + "\n\n" + sticky_text()).strip() if sticky else result; break   # 写死全角标点改走 i18n：英文实例是半角带空格
+            extra = sticky_text(result=result) if sticky else ""
+            result = (result + "\n\n" + extra).strip() if extra else result; break   # 写死全角标点改走 i18n：英文实例是半角带空格
         result = again
         sticky_add(br.TURN_FAILS.get(key) or [])   # 重写这一轮里又敲了没办成的命令：一并带上
     br.TURN_FAILS.pop(key, None)
