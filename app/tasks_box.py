@@ -3,7 +3,7 @@
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
-        已知存量（不归自动更新批）：建工作树失败时删掉建了一半的目录还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
+        删目录只经 fsio 的安全入口：建工作树失败时建了一半的目录（可能已经是仓库根）走 rmdir_tree_under，只删 TASK_ROOT 的下一级
         沙箱开不开（P1b MR3）：看范围种类，不只看有没有范围文件。别家的智能体本来就在沙箱里跑（带着默认范围、沙箱范围照样搭）；
         Claude 下只有带权限范围的任务（定时、成员的已批范围、任务自带范围）才套 bwrap，默认成员的默认范围跟没有范围时一样不套
         附件（attach_private、attach_stage）：任务记的附件每段开工拷进工作树的 _tmp/<附件目录>/。拷而不挂进沙箱：沙箱里工作树是每家智能体都有的一块可写目录，
@@ -845,7 +845,7 @@ def make_worktree(t):
         r = subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", repo, wt], capture_output=True, text=True)
         if r.returncode == 0: r = tk.git(wt, "checkout", "-q", "-b", t["branch"], sha)
         if r.returncode != 0:
-            shutil.rmtree(wt, ignore_errors=True)
+            tk.fsio.rmdir_tree_under(wt, tk.TASK_ROOT, "half-built task clone")   # 建了一半的目录可能已经是仓库根：只删 TASK_ROOT 的下一级
             raise RuntimeError(T('建工作树失败：') + r.stderr.strip()[-300:])
         # 远端分支和地址照主仓库的样子摆好（这时里面还没跑过任何任务）
         tk.git(wt, "fetch", "-q", "--no-tags", repo, "+refs/remotes/origin/*:refs/remotes/origin/*")

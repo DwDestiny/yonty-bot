@@ -8,12 +8,14 @@ Pos:    命令面的唯一来源。加命令先在这里加一行；不要在帮
 HELP_ORDER = ("assign", "progress", "members", "automation", "perms", "agents", "system")
 
 # 一条命令一行。owner/private/tasks/ambient/decide 是显示和分发约束；help=False 是不写进 /help 的命令面。
+# 同一个 slash 下的子命令各占一行（/member 的改名和别名、/task 的存档后清）；map_usage=True 的行，功能地图按帮助里的整条写法（带操作数）单独验一条，地图棘轮从这里读，不在测试的 EXTRA_REQUIRED 另加例外。
 COMMAND_REGISTRY = {
     'projects_init': {'slash': '/projects', 'usage': 'help.usage.projects_init', 'desc': 'help.cmd.projects_init', 'group': 'assign', 'feature': 'projects.md', 'handler': 'project_init', 'owner': True, 'private': True, 'tasks': True, 'ambient': False, 'decide': False, 'help': True},
     'member_prefix': {'slash': '', 'usage': 'help.usage.member_prefix', 'desc': 'help.cmd.member_prefix', 'group': 'assign', 'feature': 'members.md', 'handler': 'route', 'owner': True, 'private': False, 'tasks': True, 'ambient': False, 'decide': False, 'help': True},
     'task_follow': {'slash': '', 'usage': 'help.usage.task_follow', 'desc': 'help.cmd.task_follow', 'group': 'assign', 'feature': 'slash-commands.md', 'handler': 'task_follow', 'owner': False, 'private': False, 'tasks': True, 'ambient': False, 'decide': False, 'help': True},
     'tasks': {'slash': '/tasks', 'usage': 'help.usage.tasks', 'desc': 'help.cmd.tasks', 'group': 'progress', 'feature': 'slash-commands.md', 'handler': 'task', 'owner': False, 'private': False, 'tasks': True, 'ambient': False, 'decide': False, 'help': True},
     'task': {'slash': '/task', 'usage': 'help.usage.task', 'desc': 'help.cmd.task', 'group': 'progress', 'feature': 'slash-commands.md', 'handler': 'task', 'owner': False, 'private': False, 'tasks': True, 'ambient': False, 'decide': False, 'help': True},
+    'task_clean_archive': {'slash': '/task', 'map_usage': True, 'usage': 'help.usage.task_clean_archive', 'desc': 'help.cmd.task_clean_archive', 'group': 'progress', 'feature': 'slash-commands.md', 'handler': 'task', 'owner': True, 'private': False, 'tasks': True, 'ambient': False, 'decide': False, 'help': True},
     'todo': {'slash': '/todo', 'usage': 'help.usage.todo', 'desc': 'help.cmd.todo', 'group': 'progress', 'feature': 'slash-commands.md', 'handler': 'service', 'owner': True, 'private': True, 'tasks': True, 'ambient': False, 'decide': False, 'help': True},
     'status': {'slash': '/status', 'usage': 'help.usage.status', 'desc': 'help.cmd.status', 'group': 'progress', 'feature': 'slash-commands.md', 'handler': 'service', 'owner': True, 'private': True, 'tasks': False, 'ambient': False, 'decide': False, 'help': True},
     'why': {'slash': '/why', 'usage': 'help.usage.why', 'desc': 'help.cmd.why', 'group': 'progress', 'feature': 'slash-commands.md', 'handler': 'v2', 'owner': True, 'private': False, 'tasks': True, 'ambient': False, 'decide': False, 'help': True},

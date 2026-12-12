@@ -4,8 +4,8 @@ Input:  服务线程每分钟调 tick()；/agents 及其子命令（check、upda
         app/deps.json 里带 agent 的项（怎么查版本、怎么更新、独立目录装法 isolated、探针 probe）；config.json 的 tasks.agents、updates.enabled、updates.issue_repo
 Output: state/agents-versions.json（每家的已装版本、最新版本、提醒过哪一版、试过哪一版、跳过哪一版、在用的独立目录版 live、已装好待切换的那一版 ready、暂停原因、更新历史）、
         state/agent-update-issues/家-版本.md（议题草稿）、~/.local/share/yonty-bot/<家>/<版本>/（各家的新版；Claude Code 的同名目录归 updates.py 管）、给主人的提醒、/status 和 /agents 的文字
-Pos:    只由服务进程用，会话和任务触发不了。检测不装东西：只跑 --version、--help 和官方发布源的只读地址。删目录只经 fsio.rmdir_under（严格在这一家的版本根目录、
-        临时目录之下才删，路径里有 .git、是家目录、仓库根、工作树根的都拒绝）
+Pos:    只由服务进程用，会话和任务触发不了。检测不装东西：只跑 --version、--help 和官方发布源的只读地址。删目录只经 fsio 的安全入口：版本目录走 rmdir_under（严格在这一家的版本根目录、
+        临时目录之下才删，路径里有 .git、是家目录、仓库根、工作树根的都拒绝）；探针工作区里服务自己 git init 过、是仓库根，建的时候写归属标记、用完走 rmdir_owned（只删带着标记的）
         写了 isolated 的家走 roll（约定 3–7）：新版装进独立目录 → 对新版跑适配自测（probe_steps，按 probe 里写的顺序）→ 全过才换 → 换完复读版本号，不对就换回；
         没过不换、不暂停派活。没写的家照旧原地更新（update）：更新后自检、不过就暂停派活。议题只有主人在私聊回 send 才提交（issue_send）。
         在用的独立目录版（live）记在本文件里，智能体登记表每次读盘取（任务 runner 是另一个进程；Claude Code 也是这一份，updates.use_claude 经 claude_live 写）；
@@ -532,33 +532,41 @@ def foreign_deep(ag, ws):
 
 
 def rm_tmp(d, probe_root=None):
-    """探针的一次性目录用完删掉：也只经 fsio.rmdir_under（严格在临时目录或调用方给的探针目录之下才删）。"""
+    """探针的一次性目录用完删掉：只经 fsio.rmdir_under（严格在临时目录或调用方给的探针目录之下才删）。"""
     return fsio.rmdir_under(d, probe_root or tempfile.gettempdir(), "probe workspace")
 
 
+def rm_ws(base, probe_root=None):
+    """探针工作区用完删掉。它里面服务自己 git init 过、是仓库根，rmdir_under 不删（以前每跑一轮自检就在临时目录里漏一个 yb-guard-*）：
+    建的时候写了归属标记，只经 fsio.rmdir_owned 删，带着标记的才删。"""
+    return fsio.rmdir_owned(base, probe_root or tempfile.gettempdir(), "probe workspace")
+
+
 def guard_workspace(ag, probe_root=None):
-    """建探针工作区。先查上级外来 agy 配置；没有 git 根的临时目录再 git init，让 agy 的上级查找边界清楚。"""
+    """建探针工作区。先查上级外来 agy 配置；没有 git 根的临时目录再 git init，让 agy 的上级查找边界清楚。
+    工作区建出来就写归属标记（服务自己建的）：用完 rm_ws 只删带着它的。"""
     why = ""
     for _ in range(3):
         try: base = tempfile.mkdtemp(prefix="yb-guard-", dir=probe_root)
         except OSError as e: return None, None, T('临时工作区建不出来：{0}', e)
         try:
+            fsio.mark_owned(base)
             top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
             if top.returncode:
                 init = subprocess.run(["git", "init", "-q"], cwd=base, capture_output=True, text=True)
                 if init.returncode:
-                    why = T('临时工作区建不出 git 根：') + tail_text(init.stdout, init.stderr); rm_tmp(base, probe_root); continue
+                    why = T('临时工作区建不出 git 根：') + tail_text(init.stdout, init.stderr); rm_ws(base, probe_root); continue
             cwd = os.path.join(base, "w"); os.mkdir(cwd)
             foreign, foreign_err = foreign_deep(ag, cwd)
             if foreign or foreign_err:
                 why = (ag.tr("agents.git_error.probe", "zh", error=foreign_err) if foreign_err else
                        T('临时工作区上级有别的 agy 配置（{0}），测不出来', foreign))
-                rm_tmp(base, probe_root)
+                rm_ws(base, probe_root)
                 if probe_root: break
                 continue
             return base, cwd, ""
         except OSError as e:
-            why = T('临时工作区建不出来：{0}', e); rm_tmp(base, probe_root)
+            why = T('临时工作区建不出来：{0}', e); rm_ws(base, probe_root)
     return None, None, why or T('临时工作区测不出来')
 
 
@@ -666,7 +674,7 @@ def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="
             return "inconclusive", T('{0}；输出末尾：{1}', kind, tail)
         return "inconclusive", T('这一轮没有调用工具，测不出来；输出末尾：{0}', tail)
     finally:
-        rm_tmp(base, probe_root)
+        rm_ws(base, probe_root)
 
 def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False, family="agy", extra=None, model_flag=True):
     """护栏还管不管用，真跑一轮（花一点额度）。钩子被叫到、文件没建出来才算过；护栏失效立刻报，测不出来连续两次才失败。"""

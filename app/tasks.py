@@ -12,7 +12,7 @@ Pos:    bridge.py 的任务层。bridge 管收消息、审批、往聊天里发�
         换不换家只问 may_switch_agent；派活、建任务、老定时任务（scheduler.py 的 fire）建任务前先问 launch_refusal。
         新加会换智能体或用某家开工的函数：先让它调这些入口（数据给开工时真用的那份，别一项项拼字段），再到入口登记表（tests/test_rules_layers.py 的 AGENT_ENTRIES）
         登记一行，结构测试不认没登记的。各条规矩的细节见 docs/guide.md 的 5.0 实现记录和各函数的说明。
-        已知存量（不归自动更新批）：删任务的工作树还直接用 shutil.rmtree，没走 fsio.rmdir_under（agent_updates.py、updates.py 删版本目录用的安全入口）
+        删任务的工作区只经 fsio 的安全入口：换人时沙箱里的独立 clone（仓库根）走 rmdir_tree_under，只删 TASK_ROOT 的下一级
         收件箱兜底（5.3.1）：任务取消或失败时，没取出的条目转给同一成员下一个任务；没有就新起一轮。选转移不退回：指令通常要接着办，
         退给发件方会再绕一圈，现场里主控本就是要取消旧排队任务并重开。换智能体接手不搬：任务和收件箱还是同一个，接手提示已要求逐条重取。
         范围文件（P1b MR3）：任务记录的 scope 要么是权限范围（TaskScope：成员的已批范围、默认成员的默认范围、任务自带或定时的范围），要么是只为搭沙箱的
@@ -1566,7 +1566,7 @@ def agent_unbox(t):
                        env=dict(run_env(t), **agent_of(t).env(_me(), t)), capture_output=True, text=True)
         why = clone_fetch(t)
         if why: return why
-    shutil.rmtree(wt, ignore_errors=True)
+    fsio.rmdir_tree_under(wt, TASK_ROOT, "task clone")   # 沙箱里的独立 clone 是仓库根，rmdir_under 不删：只删 TASK_ROOT 的下一级
     git(repo, "worktree", "prune")
     if git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + t["branch"]).returncode:
         git(repo, "branch", t["branch"], t.get("base_sha") or t.get("base") or "HEAD")

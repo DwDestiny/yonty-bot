@@ -4,7 +4,9 @@
 Input:  tasks.py 加载时放进来的 tk（tasks 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；tasks.py 按 __all__ 把它们绑回自己，别处照旧用 tasks.名字
 Pos:    tasks.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 tk.X，测试和别处改 tasks 的名字这里也看得到
-        已知存量（不归自动更新批）：删云端任务的独立 clone 和闸门目录还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
+        删目录只经 fsio 的安全入口：云端任务的独立 clone（仓库根）走 rmdir_tree_under，闸门目录走 rmdir_under
+        /task clean 的帮手也在这（跟 remove_worktree 放一起）：uncommitted 列工作区里没提交的改动（独立 clone 在沙箱里问：clone_uncommitted），archive_wip 是“存档后清”的存档提交；
+        remove_worktree 删独立 clone 前先问一遍，有没提交的改动、问不出来都不删（目录是直接删的，git 不会替我们拦）
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -14,12 +16,12 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, os, re, secrets, shutil, subprocess, sys, time, uuid
+import json, os, re, secrets, subprocess, sys, time, uuid
 
 tk: object   # tasks.py 加载本模块前放进来
 fsio = tk.fsio   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
+__all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "uncommitted", "clone_uncommitted", "uncommitted_text", "git_why", "archive_wip", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
 
 
 def github_slug(repo):
@@ -200,18 +202,152 @@ def cloud_verify(t):
     return tk.run_verify(t)
 
 
+def git_why(t, text):
+    """git 没办成（删工作区、删分支、拉回分支、存档）又不是没提交的改动挡的：给人说人话，不回它的原话
+    （原话里带着工作区的完整路径；推的时候还带着远端地址）。认得出的几种直接说是什么事；认不出的只说没办成，
+    原话（遮掉令牌）记进决策日志，/why 查得到。"""
+    low = (text or "").lower()
+    if "not a working tree" in low or "not a valid directory" in low or "not a git repository" in low:
+        return T('git 已经不把这个目录当工作树了（登记丢了，或者里面已经不是工作区）')
+    if "used by worktree" in low or "checked out" in low: return T('这条分支正被另一个工作区用着，git 不让删')
+    if "is locked" in low: return T('git 把这个工作区锁着（标了正在用）')
+    if "resource busy" in low: return T('这个目录还有程序在用，等它结束再清')
+    if "permission denied" in low or "not permitted" in low or "access denied" in low: return T('服务没有权限动它')
+    if "hook declined" in low or "remote rejected" in low or "protected" in low: return T('远端没接收（它的钩子或者保护规则不放行）')
+    if any(x in low for x in ("could not resolve host", "connection", "timed out", "unable to access", "unreachable")): return T('连不上远端')
+    tk.decide(T('git 没办成'), task=tk.ref(t), why=tk.SECRET((text or "").strip()[-300:]) or T('git 没说原因'))
+    return T('git 没办成，原因认不出来（它的原话记在决策日志里，/why 查得到）')
+
+
 def remove_worktree(t):
+    """/task clean 和 cleanup 共用。返回 (成没成, 说明)：成的时候说明是空串（这次删的），或者“工作区已经清过了”（本来就不在，这次没删东西）。
+    没删成的说明一定是人话：没提交的改动挡的列文件，别的原因不回 git 的原话（git_why）。"""
     if os.path.isdir((t.get("worktree") or "") + ".claude"):   # 换人前留的那份
         r = tk.git(t["repo"], "worktree", "remove", t["worktree"] + ".claude")
-        if r.returncode: return False, r.stderr.strip()[-200:]
-    if t.get("clone"):   # 独立的 clone：先把分支拉回主仓库，再直接删目录（不在它里面跑 git）
+        if r.returncode:
+            dirty = _status_in(t["worktree"] + ".claude")
+            return False, T('换人前留下的那一份里还有没提交的改动（{0}）', tk.uncommitted_text(dirty)) if dirty else T('换人前留下的那一份删不掉：') + tk.git_why(t, r.stderr)
+    if not os.path.isdir(t.get("worktree") or ""): return True, T('工作区已经清过了')   # 不再去叫 git 删一个不在的目录
+    if t.get("clone"):
+        # 独立的 clone：先把分支拉回主仓库，再删目录（不在它里面跑 git）。它是仓库根，走 fsio.rmdir_tree_under：只删 TASK_ROOT 的下一级
+        # 目录是直接删的，git 不会替我们拦没提交的改动：删之前在沙箱里问一遍，有改动、问不出来都不删
+        dirty, why = tk.clone_uncommitted(t)
+        if why: return False, T('没问出这个独立 clone 里有没有没提交的改动，先不删：') + why
+        if dirty: return False, T('工作区里有没提交的改动（{0}）', tk.uncommitted_text(dirty))
         why = tk.clone_fetch(t)
-        if why: return False, T('分支没拉回主仓库，先不删：') + why
-        shutil.rmtree(t["worktree"], ignore_errors=True)
+        if why: return False, T('分支没拉回主仓库，先不删：') + tk.git_why(t, why)
+        fsio.rmdir_tree_under(t["worktree"], tk.TASK_ROOT, "task clone")
         return not os.path.isdir(t["worktree"]), T('目录删不掉')
-    shutil.rmtree(os.path.join(tk.TASK_ROOT, "gates", str(t["id"])), ignore_errors=True)
+    fsio.rmdir_under(os.path.join(tk.TASK_ROOT, "gates", str(t["id"])), tk.TASK_ROOT, "verification gate directory")
     r = tk.git(t["repo"], "worktree", "remove", t["worktree"])
-    return r.returncode == 0, r.stderr.strip()[-200:]
+    if not r.returncode: return True, ""
+    dirty = tk.uncommitted(t)   # git 因为没提交的改动拒删：回一句人话、列文件，不回它的原话（这个入口没有 --force）
+    return False, T('工作区里有没提交的改动（{0}）', tk.uncommitted_text(dirty)) if dirty else tk.git_why(t, r.stderr or r.stdout)
+
+
+def _status_in(d):
+    """d 这个工作区里没提交的改动的相对路径；问不出来返回空。"""
+    r = tk.git(d, "status", "--porcelain", "--ignore-submodules=none", "-z")
+    return _status_files(r.stdout) if r.returncode == 0 else []
+
+
+def _status_files(raw):
+    """git status --porcelain -z 的输出 → 改动文件的相对路径（改了的、新加没跟踪的），照 git 的顺序。每条是“状态两格、空格、路径”；
+    改名、复制的下一条是原路径，跟着上一条走。"""
+    out, orig = [], False
+    for row in raw.split("\0"):   # 每条以 \0 结尾
+        if orig: orig = False
+        elif len(row) > 3: out.append(row[3:]); orig = row[0] in "RC"
+    return out
+
+
+def uncommitted(t):
+    """工作区里没提交的改动的相对路径（改了的、新加没跟踪的），照 git status 的顺序；工作区不在返回空。
+    问法同 git 自己删工作树前的检查（含子模块），所以它因为没提交的改动拒删时这里一定列得出东西；换人前留下的那份（工作树.claude）一起看。
+    独立 clone 里的 git 只在沙箱里跑：在沙箱里问（clone_uncommitted），问不出来返回空，删不删由 remove_worktree 自己问的那一遍定。"""
+    wt = t.get("worktree") or ""
+    if not os.path.isdir(wt): return []
+    if t.get("clone"): return tk.clone_uncommitted(t)[0]
+    out = []
+    for d in (wt, wt + ".claude"):
+        if os.path.isdir(d): out += _status_in(d)
+    return out
+
+
+STATUS_OK = "yb-status-ok"   # clone_uncommitted 给 git status 加的尾巴：问成了输出末尾才有它（clone_git 只回标准输出，不带退出码）
+
+
+def clone_uncommitted(t):
+    """独立 clone 里没提交的改动，在沙箱里问（沙箱外不在它里面跑 git：里面的 git 配置归任务写）。返回 (相对路径, 没问出来的原因)。
+    git status 报错、沙箱搭不起来都是问不出来：不知道有没有改动，调用方不删。"""
+    if not tk.sandbox(t): return [], tk.box_why(t)
+    out = tk.clone_git(t, "-c", f"alias.yb-dirty=!git status --porcelain --ignore-submodules=none -z && echo {STATUS_OK}", "yb-dirty")
+    rows = out.split("\0")
+    if rows[-1].strip() != STATUS_OK: return [], T('git 在这个 clone 里没答上来')
+    return _status_files("\0".join(rows[:-1])), ""
+
+
+def uncommitted_text(files):
+    """拒删回执里列没提交的改动：前五个文件名，再多一句一共多少个。"""
+    return T('、').join(files[:5]) + (T('，一共 {0} 个', len(files)) if len(files) > 5 else "")
+
+
+def _embedded(raw):
+    """git diff --cached --raw 的输出里当成 gitlink（模式 160000）的路径：工作区里嵌着的 git 仓库，它里面没提交的东西存不进存档提交。"""
+    out = []
+    for ln in raw.splitlines():
+        head, _, path = ln.partition("\t")
+        if path and len(head.split()) > 1 and head.split()[1] == "160000": out.append(path)
+    return out
+
+
+ARCHIVE_IDENT = ["-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost"]   # 存档提交是服务做的，不借谁的登录态
+
+
+def _archive_why(emb):
+    return T('工作区里有嵌着的 git 仓库（{0}），它里面的东西存不进存档提交', T('、').join(emb[:5]))
+
+
+def _git_why(t, text):
+    """存档时 git 没办成的原因：认得出的两种（提交要签名却签不了、另一个 git 进程占着工作区）说人话，其余交给 git_why（也不回原话）。"""
+    if "gpg failed to sign" in text or "FAILURE sign" in text:
+        return T('提交要签名，但这台机器上签不了（仓库配了 commit.gpgsign，又没有可用的签名钥匙）')
+    if "index.lock" in text: return T('另一个 git 进程正在这个工作区里干活，等它结束再清')
+    return tk.git_why(t, text)
+
+
+def archive_wip(t):
+    """/task clean 存档后清的第一步：工作区里所有改动（含没跟踪的文件；软链按软链自己存，不跟进去）提交成任务分支上的一个存档提交；
+    被忽略的文件（.gitignore 里的，常是凭据）不存，本来也不挡删。没有要存的就不提交。
+    返回 (存档提交的短哈希, 没存成的原因)，原因不空时调用方不删工作区。嵌着的 git 仓库存不进去：不存，刚才加进暂存区的撤回来。
+    独立 clone（定时运行、带范围的成员）走 _archive_clone；分支由 remove_worktree 拉回主仓库。"""
+    wt, b = t.get("worktree") or "", t["branch"]
+    if not os.path.isdir(wt): return "", T('工作区已经不在了')
+    if t.get("clone"): return _archive_clone(t, b)
+    if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return "", T('工作树不在任务分支上（可能停在变基中途）')
+    r = tk.git(wt, "add", "-A")
+    if r.returncode: return "", _git_why(t, r.stderr or r.stdout)
+    emb = _embedded(tk.git(wt, "diff", "--cached", "--raw").stdout)
+    if emb: tk.git(wt, "reset", "-q"); return "", _archive_why(emb)
+    if tk.git(wt, "diff", "--cached", "--quiet").returncode == 0: return "", ""   # 没有要存的
+    r = tk.git(wt, *ARCHIVE_IDENT, "commit", "-q", "--no-verify", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)))
+    if r.returncode: return "", _git_why(t, r.stderr or r.stdout)
+    return tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip(), ""
+
+
+def _archive_clone(t, b):
+    """独立 clone 里的存档提交：里面的 git 配置归任务写，沙箱外一条 git 都不对它跑，只走 clone_git（在沙箱里跑，只回标准输出），成没成看分支头换没换。"""
+    if not tk.sandbox(t): return "", tk.box_why(t)
+    before = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
+    if not before or tk.clone_git(t, "symbolic-ref", "--short", "HEAD").strip() != b: return "", T('工作树不在任务分支上（可能停在变基中途）')
+    if not tk.clone_git(t, "status", "--porcelain").strip(): return "", ""   # 没有要存的
+    tk.clone_git(t, "add", "-A")
+    emb = _embedded(tk.clone_git(t, "diff", "--cached", "--raw"))
+    if emb: tk.clone_git(t, "reset", "-q"); return "", _archive_why(emb)
+    tk.clone_git(t, *ARCHIVE_IDENT, "commit", "-q", "--no-verify", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)))
+    after = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
+    if not after or after == before: return "", T('存档提交没成')
+    return after, ""
 
 
 # ---------- Devin 云端会话（规格 9.1、9.3；和上面 Claude 的云端例程是两回事，不共用 exec == "cloud"） ----------

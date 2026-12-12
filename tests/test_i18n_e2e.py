@@ -300,6 +300,54 @@ class ZhSlashTest(EnSlashTest):
         self.assertTrue(CJK.search(new[-1]), '中文实例的回话是中文')
 
 
+class EnCleanTest(Inst2):
+    """/task clean 碰上没提交的改动：拒删的回执、存档后清（archive）的回执都是英文，照回执里给的英文命令发回去真管用。"""
+
+    LANG = 'en'
+    OWNER_NAME = 'Boss'
+
+    def dirty_task(self):
+        """一个做完的任务，工作区里一个改过的、一个新建的文件没提交。返回 (短名#N, 工作树路径)。"""
+        t = self.e.task(title='dirty', status='running')
+        self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True)
+        self.t.update(t['id'], _force=True, status='done')
+        wt = self.t.load(t['id'])['worktree']
+        for name, body in (('y.txt', 'changed\n'), ('new.txt', 'hello\n')):
+            with open(os.path.join(wt, name), 'w') as f: f.write(body)
+        return self.t.ref(t), wt
+
+    def reply(self, cmd):
+        n = len(self.owner_texts()); self.say(cmd); new = self.owner_texts()[n:]
+        self.assertTrue(new, cmd + ' 没回话')
+        return '\n'.join(new)
+
+    def test_dirty_clean_refusal_and_archive_receipts(self):
+        ref, wt = self.dirty_task()
+        out = self.reply(f'/task clean {ref}')
+        self.assertTrue(os.path.isdir(wt), out)
+        for word in ('y.txt', 'new.txt', f'/task clean {ref} archive'): self.assertIn(word, out)
+        self.assertNotIn('--force', out); self.assertNotIn('fatal', out)
+        self.assert_clean(what='/task clean')
+        out = self.reply(f'/task clean {ref} archive')
+        self.assertFalse(os.path.exists(wt), out)
+        self.assertTrue(re.search(r'\b[0-9a-f]{7,}\b', out), out)
+        self.assert_clean(what='/task clean archive')
+
+
+class ZhCleanTest(EnCleanTest):
+    LANG = 'zh'
+    OWNER_NAME = '小王'
+
+    def test_dirty_clean_refusal_and_archive_receipts(self):
+        """中文实例：拒删回执里给的是中文写法的命令，照着发真管用。"""
+        ref, wt = self.dirty_task()
+        out = self.reply(f'/task clean {ref}')
+        self.assertIn(f'/task clean {ref} 存档后清', out); self.assertTrue(os.path.isdir(wt), out)
+        out = self.reply(f'/task clean {ref} 存档后清')
+        self.assertFalse(os.path.exists(wt), out)
+        self.assertIn('存档提交', out)
+
+
 
 class EnMemberPrefixTest(Inst2):
     """以“名字:”开头直达成员（半角冒号也认）：英文实例里 Max: hi 不进主控会话，直接送成员。"""

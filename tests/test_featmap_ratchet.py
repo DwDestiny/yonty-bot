@@ -260,6 +260,12 @@ def reverse_mismatches(feature_root=FEATURES, ops_entries=None, slash_tokens=Non
     return bad
 
 
+def slash_usage_variants():
+    """登记表里标了 map_usage 的行（/task 的存档后清）：地图按帮助里的整条写法单独验一条。写法从这一行的帮助文字键现读，不在两边各抄一份。"""
+    i18n = load_module('featmap_i18n_usage', ROOT / 'app' / 'i18n.py')
+    return [(cid, i18n.TEXT[row['usage']]['zh'], row['feature']) for cid, _tok, row in slash_registry().slash_rows() if row.get('map_usage')]
+
+
 def coverage_rows():
     rows = []
     for op, verb, label in ops_inventory():
@@ -273,9 +279,22 @@ def coverage_rows():
     features = slash_feature_files()
     for cmd in slash_inventory():
         rows.append((f'slash:{cmd}', cmd, features.get(cmd), f'`{cmd}`'))
+    for cid, label, feature in slash_usage_variants():
+        rows.append((f'slash:{cid}', label, feature, f'`{label}`'))
     for key, spec in EXTRA_REQUIRED.items():
         rows.append((f'extra:{key}', spec['label'], spec['feature'], f"`{spec['label']}`"))
     return rows
+
+
+def uncovered_labels(root):
+    """按覆盖行找出 root 这份地图里缺的条目。测试拿它验“地图删一条，棘轮就点出这一条”。"""
+    sections = {}
+    out = []
+    for _key, label, target, _marker in coverage_rows():
+        if not target: continue
+        if target not in sections: sections[target] = subject_section(Path(root) / target)
+        if not has_marker(sections[target], label): out.append(label)
+    return out
 
 
 class FeatureMapRatchet(unittest.TestCase):
@@ -291,6 +310,22 @@ class FeatureMapRatchet(unittest.TestCase):
             if not has_marker(sections[target], label):
                 missing.append(f'{label}：写进 .agents/skills/verify-yonty-bot/features/{target} 的“## 子功能”，条目里带 {marker}')
         self.assertEqual([], missing, '功能地图缺这些条目：\n' + '\n'.join(missing))
+
+    def test_operand_variants_come_from_registry_not_extra_required(self):
+        """带操作数的子命令写法从登记表（map_usage 行的帮助文字）读：地图里删掉“存档后清”那一条要红；EXTRA_REQUIRED 里不许再为它另加例外。"""
+        variants = {label for key, label, _target, _marker in coverage_rows() if key.startswith('slash:task_clean_archive')}
+        self.assertEqual({'/task clean 短名#N 存档后清'}, variants)
+        self.assertEqual([], [k for k in EXTRA_REQUIRED if '存档后清' in EXTRA_REQUIRED[k]['label']], '子命令的地图条目在 app/slash_registry.py 登记，不要加进 EXTRA_REQUIRED')
+        src = (FEATURES / 'slash-commands.md').read_text(encoding='utf-8')
+        self.assertIn('`/task clean 短名#N 存档后清`', src, '地图里本来就该有这一条')
+        import shutil
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for path in FEATURES.glob('*.md'): shutil.copy(path, root / path.name)
+            self.assertEqual([], uncovered_labels(root), '现在的地图不该缺条目')
+            (root / 'slash-commands.md').write_text(src.replace('`/task clean 短名#N 存档后清`', '`/task clean 短名#N`'), encoding='utf-8')
+            self.assertEqual(['/task clean 短名#N 存档后清'], uncovered_labels(root), '地图删了存档后清这一条，棘轮要点出它，别的条目不受影响')
 
 
     def test_documented_commands_exist_in_code(self):
