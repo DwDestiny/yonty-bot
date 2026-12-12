@@ -183,7 +183,7 @@ def subject_section_lines(path):
     inside = False
     for lineno, line in enumerate(lines, 1):
         if re.match(r'^##\s', line):
-            if line.strip() == '## 子功能':
+            if line.rstrip() == '## 子功能':
                 inside = True
                 continue
             if inside: break
@@ -209,9 +209,11 @@ def command_mentions(feature_root=FEATURES):
         for lineno, line in subject_section_lines(path):
             for span in re.findall(r'`([^`\n]+)`', line):
                 text = span.strip()
-                m = re.match(r'^tasks\.py\s+([A-Za-z0-9_-]+)(?:\s+--do\s+([^\s]+))?(?:\s+.*)?$', text)
+                m = re.match(r'^tasks\.py\s+([A-Za-z0-9_-]+)(?:\s+.+)?$', text)
                 if m:
-                    yield {'kind': 'op', 'op': m.group(1), 'verb': m.group(2), 'text': text, 'file': rel, 'line': lineno}
+                    dm = re.search(r'(?:^|\s)--do(?:\s+(\S+))?', text)
+                    verb = (dm.group(1) or '') if dm else None
+                    yield {'kind': 'op', 'op': m.group(1), 'verb': verb, 'text': text, 'file': rel, 'line': lineno}
                     continue
                 m = re.match(r'^(/[A-Za-z][A-Za-z0-9_-]*)(?:\s+.+)?$', text)
                 if m:
@@ -285,6 +287,17 @@ class FeatureMapRatchet(unittest.TestCase):
             bad = reverse_mismatches(root, entries)
         self.assertTrue(any('projects.md:' in x and '--do split' in x for x in bad), '要点出 projects.md 里的 split 死条目：' + repr(bad))
 
+
+
+    def test_reverse_check_reads_do_wherever_it_appears(self):
+        """地图条目带别的操作数时，--do 不在第一个参数也照样对账。"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'x.md').write_text('# x\n\n## 子功能\n\n- `tasks.py project --source shop --do split`：拆回\n', encoding='utf-8')
+            self.assertEqual([], reverse_mismatches(root))
+            entries = [x for x in ops_command_inventory() if x[:2] != ('project', 'split')]
+            self.assertTrue(reverse_mismatches(root, entries), '删掉 split 后，哪怕 --do 后面还有别的参数也要红')
 
     def test_reverse_check_catches_removed_slash_with_file_and_line(self):
         """模拟代码登记表删掉 /stop：地图还活着的这一条也要被点出文件和行号。"""
