@@ -670,17 +670,17 @@ def alias_add(tk, name, alias, by=""):
     err = name_problem(tk, alias)
     if err: return False, err
     if _norm(alias) == _norm(display(m)): return False, tk.tr("member.alias_is_name", name=display(m))
-    with _lock(tk):
-        d = load(tk); cur = at(d, key)
+    with editing(tk) as (ms, _d):
+        cur = ms.get(key)
         if not cur or cur.get("status") != "active": return False, tk.tr("member.rename_retired", name=display(m))
         have = aliases_of(cur)
         if alias in have: return False, tk.tr("member.alias_already", name=display(cur), alias=alias)
-        if (hit := _taken(d["members"], alias, me=key)): return False, tk.tr("member.alias_taken_name", alias=alias, who=display(hit))
-        if (hit := _alias_hit(d["members"], alias, me=key)): return False, tk.tr("member.alias_taken_alias", alias=alias, who=display(hit))
+        if (hit := _taken(ms, alias, me=key)): return False, tk.tr("member.alias_taken_name", alias=alias, who=display(hit))
+        if (hit := _alias_hit(ms, alias, me=key)): return False, tk.tr("member.alias_taken_alias", alias=alias, who=display(hit))
         proj_hit = next((p for p in _project_names(tk) if _norm(p) == _norm(alias)), None)
         if proj_hit: return False, tk.tr("member.alias_taken_project", alias=alias, project=proj_hit)
         cur["aliases"] = have + [alias]
-        cur["updated"] = time.time(); save(tk, d)
+        cur["updated"] = time.time()
     tk.decide(T('成员加别名'), member=key, alias=alias, by=by)
     return True, tk.tr("member.alias_added", name=display(m), alias=alias)
 
@@ -691,13 +691,13 @@ def alias_remove(tk, name, alias, by=""):
     if not key: return False, missing(tk, name)
     m = get(tk, key)
     alias = (alias or "").strip()
-    with _lock(tk):
-        d = load(tk); cur = at(d, key)
+    with editing(tk) as (ms, _d):
+        cur = ms.get(key)
         have = aliases_of(cur)
         if not cur or alias not in have: return False, tk.tr("member.alias_missing", name=display(m), alias=alias)
         cur["aliases"] = [x for x in have if x != alias]
         if not cur["aliases"]: cur.pop("aliases", None)
-        cur["updated"] = time.time(); save(tk, d)
+        cur["updated"] = time.time()
     tk.decide(T('成员删别名'), member=key, alias=alias, by=by)
     return True, tk.tr("member.alias_removed", name=display(m), alias=alias)
 
