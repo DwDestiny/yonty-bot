@@ -738,6 +738,20 @@ class MachineValueTest(Inst2):
         self.assertTrue(self.t.ack_label('收到 冲突').startswith('ack' if self.LANG == 'en' else '收到'), self.t.ack_label('收到 冲突'))
         self.assertTrue(self.t.ack_label('存疑 不对').startswith('doubt' if self.LANG == 'en' else '存疑'), self.t.ack_label('存疑 不对'))
 
+    def test_handover_record_headings_parse_through_protocol_table(self):
+        """交接档案的栏名按实例语言写都进同一批机器键：英文实例写 current state/todo/decision/notice 不该散进 notes。"""
+        if self.LANG == 'en':
+            text = 'current state: halfway\ntodo: none\ndecision: use x\nconventions: keep y\nnotice payment: check z\nother: a note\n'
+        else:
+            text = '现状: halfway\n待办: none\n决定: use x\n约定: keep y\n通知 payment: check z\n其他: a note\n'
+        out = self.t.parse_handoff(text)
+        self.assertEqual(out.get('now'), ['halfway'], out)
+        self.assertEqual(out.get('todo'), ['none'], out)
+        self.assertEqual(out.get('decisions'), ['use x'], out)
+        self.assertEqual(out.get('conventions'), ['keep y'], out)
+        self.assertEqual(out.get('notify'), [('payment', 'check z')], out)
+        self.assertEqual(out.get('notes'), ['a note'], out)
+
     def test_plan_body_parameter_words_parse_through_protocol_table(self):
         """方案正文里误写的参数行按协议词表认：英文实例写 budget: 也退回成 --budget，不认文字不存在。"""
         word = 'budget' if self.LANG == 'en' else '预算'

@@ -3791,7 +3791,14 @@ def thing_label(thing):
     return thing
 
 
-RECORD_KEYS = {"现状": "now", "待办": "todo", "决定": "decisions", "约定": "conventions"}
+RECORD_HEAD_ALT = i18n.alt("record_field", "now", "todo", "decisions", "conventions", "other")
+RECORD_NOTICE_ALT = i18n.alt("record_field", "notice")
+
+
+def canon_record_field(word):
+    """交接档案栏名只经协议词表归一；other 是自由笔记栏，不是存盘键。"""
+    ident = i18n.canon("record_field", word or "")
+    return "notes" if ident == "other" else ident
 
 
 # ---------- 交回、提问、进展走命令（tasks.py handback / ask / progress，见 ops.py、docs/archive/plan-protocol.md 第 1 步） ----------

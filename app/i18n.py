@@ -2330,10 +2330,12 @@ PROTOCOL_ALIASES = {
         "remove": {"zh": ["去掉"], "en": ["remove", "drop"], "legacy": []},
     },
     "record_field": {
-        "now": {"zh": ["现状"], "en": ["current state", "now"], "legacy": []},
-        "todo": {"zh": ["待办"], "en": ["todo", "next actions"], "legacy": []},
-        "decisions": {"zh": ["决定"], "en": ["decisions"], "legacy": []},
+        "now": {"zh": ["现状"], "en": ["current state", "now"], "legacy": ["status"]},
+        "todo": {"zh": ["待办"], "en": ["todo", "to do", "next actions"], "legacy": []},
+        "decisions": {"zh": ["决定"], "en": ["decisions", "decision"], "legacy": []},
         "conventions": {"zh": ["约定"], "en": ["conventions", "agreements"], "legacy": []},
+        "other": {"zh": ["其他"], "en": ["other", "others"], "legacy": []},
+        "notice": {"zh": ["通知"], "en": ["notice"], "legacy": []},
     },
     "freeze_act": {
         "freeze": {"zh": ["冻结"], "en": ["freeze"], "legacy": []},

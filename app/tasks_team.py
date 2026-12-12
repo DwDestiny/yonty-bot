@@ -115,12 +115,12 @@ def parse_handoff(notes):
     """[交接] 段按“现状：/待办：/决定：/约定：/通知 某事：”分栏，其余算笔记。一栏可以跨多行，到下一个栏名为止。"""
     out, cur = {"notes": [], "notify": []}, "notes"
     for line in (notes or "").splitlines():
-        m = re.match(r"\s*(现状|待办|决定|约定|其他)\s*[:：]\s*(.*)$", line)
-        n = re.match(r"\s*通知\s*(.{1,40}?)\s*[:：]\s*(.+)$", line)
+        m = re.match(r"\s*(" + tk.RECORD_HEAD_ALT + r")\s*[:：]\s*(.*)$", line, re.I)
+        n = re.match(r"\s*(" + tk.RECORD_NOTICE_ALT + r")\s*(.{1,40}?)\s*[:：]\s*(.+)$", line, re.I)
         if n and not m:
-            out["notify"].append((n.group(1).strip(), n.group(2).strip())); cur = "notes"; continue
+            out["notify"].append((n.group(2).strip(), n.group(3).strip())); cur = "notes"; continue
         if m:
-            cur = tk.RECORD_KEYS.get(m.group(1), "notes"); out.setdefault(cur, []); line = m.group(2)
+            cur = tk.canon_record_field(m.group(1)) or "notes"; out.setdefault(cur, []); line = m.group(2)
         elif not line.strip():
             cur = "notes"; continue   # 空行结束一栏
         if line.strip(): out[cur].append(line.strip())
