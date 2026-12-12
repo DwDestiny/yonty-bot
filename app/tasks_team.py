@@ -364,7 +364,7 @@ def verify_claims_marked(text, shell_cmds, service_verify=""):
     claim = _verify_claim_re()
     out = []
     for line in (text or "").splitlines():
-        if claim.search(line) and mark not in line: line += mark
+        if claim.search(line): line += mark
         out.append(line)
     return "\n".join(out)
 

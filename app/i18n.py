@@ -31,6 +31,7 @@ def doc_stem(topic, lang):
     if lang == "en" and topic in DOC_TOPIC_EN.values(): return next(k for k, v in DOC_TOPIC_EN.items() if v == topic)
     return topic
 TEXT = {
+    "board.progress_correction": {"zh": "更正：{refs} 不在当前看板上，不能按“在做”说。", "en": "Correction: {refs} is not on the current board, so it cannot be reported as in progress."},
     "grant.view_user": {"zh": "用户", "en": "User"},
     "grant.view_assistant": {"zh": "助手", "en": "Assistant"},
     "grant.usage": {"zh": "这段时间里可以分页读。先列清单：{cmd} grant --do read --id {id}；读一页加 --file 路径 --offset 行号 --limit 行数，也可加 --grep 正则、--since 时间、--view 对话。", "en": "During this period you can read by pages. List first: {cmd} grant --do read --id {id}; read a page with --file PATH --offset LINE --limit LINES, optionally with --grep REGEX, --since TIME, or --view conversation."},
@@ -2392,6 +2393,10 @@ PROTOCOL_ALIASES = {
     "handback_mark": {
         "question": {"zh": ["提问"], "en": ["question"], "legacy": []},
         "conclusion": {"zh": ["结论"], "en": ["conclusion"], "legacy": []},
+    },
+    "progress_claim": {
+        "doing": {"zh": ["在做", "正在做", "进行中", "在处理", "正在处理", "还在做", "仍在做"], "en": ["in progress", "being worked on", "working on", "underway"], "legacy": []},
+        "not_doing": {"zh": ["没在做", "不在做", "没有在做", "不是在做", "没在处理", "不在处理", "没有在处理", "不是在处理"], "en": ["not in progress", "no longer in progress"], "legacy": []},
     },
     "verify_claim": {
         "subject": {"zh": ["测试", "验证", "检查", "CI"], "en": ["test", "tests", "check", "checks", "verification", "CI"], "legacy": []},

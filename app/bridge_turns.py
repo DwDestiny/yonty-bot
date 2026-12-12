@@ -1196,11 +1196,43 @@ def empty_ack(text):
     return bool(x) and x in {re.sub(r"\s+", "", w.lower()) for w in tasks.tr("chat.empty_acks").split("|") if w}   # 词表里的词也压掉空白再比：got it 对得上 Got it.
 
 
+PROGRESS_REF = r"([^\s，。；;,.!?！？()（）\[\]{}<>`'\"]+#\d+)"
+
+
+def progress_claim_refs(text):
+    """回复里明确写成“短名#N 在做 / in progress”的编号。否定句不算；只认带编号的，没编号的自由表述不靠猜。"""
+    words = tasks.i18n.alt("progress_claim", "doing")
+    before = re.compile(PROGRESS_REF + r"[^\n。；;.]{0,30}?(?:" + words + r")", re.I)
+    after = re.compile(r"(?:" + words + r")[^\n。；;.]{0,30}?" + PROGRESS_REF, re.I)
+    neg = re.compile(r"(?i)(?:" + tasks.i18n.alt("progress_claim", "not_doing") + r")")
+    out = []
+    for line in (text or "").splitlines():
+        if neg.search(line): continue
+        for m in list(before.finditer(line)) + list(after.finditer(line)):
+            r = m.group(1).strip()
+            if tasks.parse_ref(r) and r not in out: out.append(r)
+    return out
+
+
+def board_progress_correction(ev, text):
+    """主人私聊这一轮才带看板：回复说某编号在做，而当前看板没有这个编号，附一句机器更正。"""
+    if not (br.is_owner(ev) and ev.get("chat_type") == "p2p"): return ""
+    refs = progress_claim_refs(text)
+    if not refs: return ""
+    b = team.board(tasks._me(), None)
+    shown = set(re.findall(r"(?m)^·\s+(\S+#\d+)\s", b or ""))
+    bad = [x for x in refs if x not in shown]
+    return tasks.tr("board.progress_correction", refs=tasks.tr("misc.join").join(bad)) if bad else ""
+
+
 def deliver(ev, key, result, in_thread, sent, redo=None):
     """一个结果发回聊天：先拆 [任务指令]、[转交]、[派活]，再回复。一轮里中途的结果和最后的结果走同一条路。
     同一条消息第二次起换幂等键；企微第二次起改成往会话里发，不再引用回复。"""
     if br.TASKS_ON and result: result = br.with_retry(ev, key, result, redo) if redo else br.process(ev, result)
     result = team.visible(result or "")
+    if result and not team.SILENT.match(result):
+        correction = board_progress_correction(ev, result)
+        if correction: result = result + "\n\n" + correction
     if ev.get("welcome_sent") and empty_ack(result): return   # 欢迎已经说了下一步：主控只回“收到”时不再刷一条空泛回执
     if not result:
         if ev.get("welcome_sent"): return

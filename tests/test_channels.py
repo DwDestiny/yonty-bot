@@ -73,6 +73,33 @@ class ChannelsTest(unittest.TestCase):
         self.assertIn('service changed @everyone, tables, and headings in the reply to plain text', en)
         self.assertNotIn('| --- |', en)
 
+    def board_progress_case(self, lang, text, active=False):
+        def patch(c):
+            fake_on(c)
+            c['language'] = lang
+            if lang == 'en': c['owner_name'] = 'Boss'
+        e = self.inst(patch)
+        if active:
+            t = e.task(title='active work')
+            text = text.replace('proj#99', e.t.ref(t))
+        ev = e.ev('进度')
+        e.deliver(ev, text)
+        return e.sent[-1][2]
+
+    def test_boardless_in_progress_claim_gets_correction_zh_en(self):
+        zh = self.board_progress_case('zh', 'proj#99 在做，proj#98 正在处理')
+        self.assertIn('更正：proj#99、proj#98 不在当前看板上', zh)
+        en = self.board_progress_case('en', 'proj#99 is in progress')
+        self.assertIn('Correction:', en)
+        self.assertIn('proj#99', en)
+        self.assertIn('not on the current board', en)
+
+    def test_boarded_in_progress_claim_and_negation_do_not_get_correction(self):
+        zh = self.board_progress_case('zh', 'proj#99 在做', active=True)
+        self.assertNotIn('更正：', zh)
+        no = self.board_progress_case('zh', 'proj#99 没在做')
+        self.assertNotIn('更正：', no)
+
     def test_neutral_models_are_plain_dicts_with_field_checks(self):
         e = self.inst()
         base = e.b.channels.get('fake').__class__.__mro__[1].__module__
