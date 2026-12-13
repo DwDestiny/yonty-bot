@@ -358,7 +358,7 @@ def archive_wip(t):
     返回 (存档提交的短哈希, 没存成的原因)，原因不空时调用方不删工作区。嵌着的 git 仓库存不进去：不存，刚才加进暂存区的撤回来。
     独立 clone（定时运行、带范围的成员）走 _archive_clone；分支由 remove_worktree 拉回主仓库。"""
     wt, b = t.get("worktree") or "", t["branch"]
-    if not os.path.isdir(wt): return "", T('工作区已经不在了')
+    if not os.path.isdir(wt): return "", ""   # 没有东西可存：后面按普通清理回答“已经清过了”
     if t.get("clone"): return _archive_clone(t, b)
     if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return "", T('工作树不在任务分支上（可能停在变基中途）')
     r = tk.git(wt, "add", "-A")

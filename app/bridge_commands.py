@@ -1177,12 +1177,15 @@ def task_command(ev):
         if archive:   # 先存档：存不成就不删
             sha, why = tasks.archive_wip(t)
             if why: return T('{0} 的改动没存成档，工作树没删：{1}', n, why)
+            if sha: tasks.update(t["id"], archive_sha=sha)   # 删除这步失败也能在补做和重复清理时说出当时的存档提交
+        archived = sha or t.get("archive_sha") or ""
         ok, err = tasks.remove_worktree(t)
         if ok: tasks.update(t["id"], cleaned=True)
         if ok and err:   # 工作区已经清过了（上次清的，或者从来没用上）：不再说没删成，分支留没留照实说
             left = tasks.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + (t.get("branch") or "")).returncode == 0
-            return T('{0} 的工作区已经清过了', n) + (T('（分支 {0} 还在）', t['branch']) if left else T('，分支也不在了'))
-        if ok and sha: return T('{0} 的改动存成了存档提交 {1}，工作树删了，分支 {2} 留着。', n, sha, t['branch'])
+            out = T('{0} 的工作区已经清过了', n) + (T('，改动已存成存档提交 {0}', archived) if archived else "")
+            return out + (T('（分支 {0} 还在）', t['branch']) if left else T('，分支也不在了'))
+        if ok and archived: return T('{0} 的改动存成了存档提交 {1}，工作树删了，分支 {2} 留着。', n, archived, t['branch'])
         if ok: return T('{0} 的工作树删了，分支留着。', n)
         dirty = tasks.uncommitted(t)   # git 因为没提交的改动拒删：说人话、列文件、给两条路，不回它的原话（用户入口没有 --force）
         if dirty and sha: return T('{0} 的改动存成了存档提交 {1}，工作树没删成：换人前留下的那一份里还有没提交的改动（{2}）。让负责人提交它，再清一次。', n, sha, tasks.uncommitted_text(dirty))

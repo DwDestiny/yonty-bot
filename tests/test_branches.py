@@ -171,6 +171,25 @@ class CleanDirty(unittest.TestCase):
         self.assertEqual('', self.branch_files())
         self.assertFalse(self.t.load(self.task['id']).get('cleaned'))
 
+    def test_archive_hash_survives_a_retry_and_the_third_archive_clean(self):
+        """存档提交成了、删除被换人前留下的那一份挡住：主人处理好后再发一次，回执仍带同一个存档短哈希和分支；已经清过之后再发“存档后清”，也说已经清过并带这个哈希。"""
+        old = str(self.wt) + '.claude'
+        g(self.repo, 'worktree', 'add', '-q', '--detach', old, 'HEAD')
+        open(os.path.join(old, 'old.txt'), 'w').write('x\n')
+        first = self.clean('存档后清')
+        self.assertTrue(os.path.isdir(self.wt), first)
+        sha = re.search(r'\b[0-9a-f]{7,}\b', first)
+        self.assertTrue(sha, first)
+        os.unlink(os.path.join(old, 'old.txt'))
+        second = self.clean('存档后清')
+        self.assertFalse(os.path.exists(self.wt), second)
+        self.assertIn(sha.group(0), second, '补做删除的回执要带来之不易的存档提交短哈希')
+        self.assertIn(self.br, second, '回执要分支名')
+        third = self.clean('存档后清')
+        self.assertIn('已经清过了', third)
+        self.assertIn(sha.group(0), third, '已经清过的回执也带当时存档的短哈希')
+        self.assertIn(self.br, third)
+
     def test_archive_refuses_to_drop_an_embedded_repository(self):
         """工作区里嵌着一个 git 仓库（它里面没提交的东西存不进存档提交）：不存、不删，回执说原因，别的改动也不动。"""
         sub = self.wt / 'nested'; sub.mkdir()
