@@ -35,6 +35,7 @@ def _app_mod(name):
 
 
 def _mod_path(name, p):
+    """升级单元里按路径取同目录模块。这里故意不缓存：换入新版本后，同一进程后面再取要读到换入后的那份。"""
     spec = importlib.util.spec_from_file_location("upgrade_" + name + "_" + os.path.abspath(p), p)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 

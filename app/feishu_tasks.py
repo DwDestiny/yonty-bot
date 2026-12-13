@@ -26,12 +26,17 @@ _I18N = None
 
 
 def _i18n():
-    """同目录 i18n.py 按路径加载（一个进程里可能有几个实例）；生产由 bridge 显式传 tasks.tr，这里是直接加载模块时的兜底。"""
+    """同目录 i18n.py 按路径加载（一个进程里可能有几个实例，按真实文件身份、文件状态和模块所在的真实目录进 sys.modules 共享）；生产由 bridge 显式传 tasks.tr，这里是直接加载模块时的兜底。"""
     global _I18N
     if _I18N is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-        spec = importlib.util.spec_from_file_location("yb_i18n_feishu_" + str(abs(hash(path))), path)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N = m
+        st = os.stat(path)
+        key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _I18N = m
     return _I18N
 
 

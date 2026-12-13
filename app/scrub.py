@@ -8,7 +8,7 @@ Output: 换好的文字。网址、飞书的 ID、@用户名换成记号；实�
 Pos:    纯函数，只认形状：不读盘、不联网、不写文件。agent_updates 的议题草稿调它。
         认不出的一律不归它管：没有固定形状的原文（聊天内容、主人名字、任务内容）本来就不进草稿，不靠这里挡
 """
-import importlib.util, os, re
+import importlib.util, os, re, sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MASK = "***"
@@ -46,8 +46,12 @@ def _tr(key, lang):
     """记号的写法从词表取（跟着实例语言）。词表读不了也不静默：照样抛错。"""
     global _i18n
     if _i18n is None:
-        spec = importlib.util.spec_from_file_location("fcb_i18n_scrub", os.path.join(ROOT, "i18n.py"))
-        _i18n = importlib.util.module_from_spec(spec); spec.loader.exec_module(_i18n)
+        p = os.path.join(ROOT, "i18n.py"); st = os.stat(p); k = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))   # 和 tasks、agents… 同一个键：同一份词表在同一实例里只执行一次
+        m = sys.modules.get(k)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(k, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[k] = m
+        _i18n = m
     return _i18n.tr(lang, key)
 
 

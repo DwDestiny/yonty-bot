@@ -86,12 +86,17 @@ class ReviewEvent:
     payload: object = None
 
 
+_SIBLING_I18N = None
+
 def _sibling_i18n():
-    """按路径读 platforms/ 旁边的那一份 i18n.py。"""
-    import importlib.util, os
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "i18n.py")
-    spec = importlib.util.spec_from_file_location("platforms_sibling_i18n", path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """按路径读 platforms/ 旁边的那一份 i18n.py；模块名导入走不通时每条文案都重新执行太贵，加载过一次放着。"""
+    global _SIBLING_I18N
+    if _SIBLING_I18N is None:
+        import importlib.util, os
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "i18n.py")
+        spec = importlib.util.spec_from_file_location("platforms_sibling_i18n", path)
+        _SIBLING_I18N = importlib.util.module_from_spec(spec); spec.loader.exec_module(_SIBLING_I18N)
+    return _SIBLING_I18N
 
 
 def tr(lang, key, **params):

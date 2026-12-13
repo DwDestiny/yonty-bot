@@ -6,7 +6,7 @@ Output: skillhub/<名字>/ 下唯一真身；state/skillhub.json 的登记和挂
 Pos:    tasks.py 按文件路径加载。登记从来源根 fd 一趟复制：每个对象打开后先 fstat 校验，再从同一个 fd 读内容；
         Hub、state、exclude 和链接的写入都逐级打开父目录并用 dir_fd 操作，不跟软链接
 """
-import errno, fcntl, hashlib, importlib.util, json, logging, os, re, stat, subprocess, threading, time
+import errno, fcntl, hashlib, importlib.util, json, logging, os, re, stat, subprocess, sys, threading, time
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\Z")
 MAX_FILE = 256 * 1024
@@ -19,8 +19,18 @@ log = logging.getLogger("skillhub")
 
 def _app_mod(name):
     p = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
-    spec = importlib.util.spec_from_file_location("skillhub_" + name + "_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    key = ""
+    if name in ("i18n", "wfpath"):
+        st = os.stat(p)
+        key = "yb_" + name + "_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))
+        m = sys.modules.get(key)
+        if m is not None: return m
+        spec = importlib.util.spec_from_file_location(key, p)
+    else:
+        spec = importlib.util.spec_from_file_location("skillhub_" + name + "_" + os.path.abspath(p), p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    if key: sys.modules[key] = m
+    return m
 
 
 wfpath = _app_mod("wfpath")

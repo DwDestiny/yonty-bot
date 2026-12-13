@@ -19,18 +19,30 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
 def _load_wfpath():
-    p = os.path.join(ROOT, "wfpath.py")
-    spec = importlib.util.spec_from_file_location("wfpath_team_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 wfpath.py。安全路径助手无实例状态：按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录共享，同一实例只执行一次。"""
+    path = os.path.join(ROOT, "wfpath.py")
+    st = os.stat(path)
+    key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 wfpath = _load_wfpath()
 
 
 def _load_i18n():
-    p = os.path.join(ROOT, "i18n.py")
-    spec = importlib.util.spec_from_file_location("i18n_team_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 i18n.py。词表按自己所在目录认实例（读 config.json）：同一个真实文件（设备号+inode）、同一文件状态、在同一个真实目录下，在进程里只执行一次；不同实例各一份；实例换语言仍由调用方逐 key 现取。"""
+    path = os.path.join(ROOT, "i18n.py")
+    st = os.stat(path)
+    key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 i18n = _load_i18n()   # 只取协议词表（标记词、小标题的中英写法）；给人看的文案照旧走 T
@@ -336,6 +348,22 @@ def visible(text):
     return (out + "\n\n" + T('回复里的 @所有人、表格和小标题已由服务改成纯文字。')) if changed and out else out
 
 # ---------- 状态 ----------
+_FSIO = None
+
+def _fsio():
+    """同目录 fsio.py；团队状态每次改写都要用它，加载过一次放着。"""
+    global _FSIO
+    if _FSIO is None:
+        p = os.path.join(ROOT, "fsio.py")
+        st = os.stat(p)
+        key = "yb_fsio_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))
+        m = sys.modules.get(key)
+        if m is None:
+            sp = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); sys.modules[key] = m
+        _FSIO = m
+    return _FSIO
+
 def load():
     try:
         with open(F, encoding="utf-8") as f: return json.load(f)
@@ -344,9 +372,7 @@ def load():
 def _change(fn):
     with LK:
         st = load(); r = fn(st)
-        sp = importlib.util.spec_from_file_location("fcb_fsio_team", os.path.join(ROOT, "fsio.py"))
-        m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
-        m.write_json(F, st, 1)
+        _fsio().write_json(F, st, 1)
         return r
 
 def note(project, text): _change(lambda st: st.setdefault("notes", {}).__setitem__(project, text.strip()[:200]))

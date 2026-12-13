@@ -26,9 +26,14 @@ def _load_permcaps():
     so real calls are denied instead of being let through."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "permcaps.py")
     try:
-        spec = importlib.util.spec_from_file_location("yb_permcaps_agents_" + str(abs(hash(path))), path)
-        if spec is None or spec.loader is None or not os.path.isfile(path): raise ImportError(path)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        if not os.path.isfile(path): raise ImportError(path)
+        st = os.stat(path)
+        key = "yb_permcaps_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, path)
+            if spec is None or spec.loader is None: raise ImportError(path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
         return m
     except Exception:
         class MissingPermcaps:
@@ -129,13 +134,16 @@ _I18N = None
 
 
 def _i18n():
-    """同目录的 i18n.py 按路径加载：一个服务进程里可能有几份实例，不能走 sys.modules 缓存。"""
+    """同目录的 i18n.py 按路径加载：一个服务进程里可能有几份实例：按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录进 sys.modules 共享，各拿各实例的那一份、同一份只执行一次。"""
     global _I18N
     if _I18N is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-        spec = importlib.util.spec_from_file_location("yb_i18n_" + str(abs(hash(path))), path)
-        m = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(m)
+        st = os.stat(path)
+        key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
         _I18N = m
     return _I18N
 
@@ -3026,8 +3034,13 @@ def _load_fsio():
     那里没有 fsio.py：这种副本只需要能进钩子入口，清单写文件用同一个原子写法的缩小版兜底。"""
     import importlib.util
     try:
-        sp = importlib.util.spec_from_file_location("fcb_fsio_for_agents", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
-        m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
+        st = os.stat(path)
+        key = "yb_fsio_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+        m = sys.modules.get(key)
+        if m is None:
+            sp = importlib.util.spec_from_file_location(key, path)
+            m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); sys.modules[key] = m
         return m
     except (OSError, ImportError, AttributeError):
         class FallbackFSIO:

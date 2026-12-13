@@ -117,8 +117,11 @@ def _i18n_c():
         p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
         m = None
         if os.path.isfile(p):
-            s = importlib.util.spec_from_file_location("yb_i18n_delivery", p)
-            m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+            st = os.stat(p); k = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))   # 和 tasks、agents… 同一个键：同一份词表在同一实例里只执行一次
+            m = sys.modules.get(k)
+            if m is None:
+                s = importlib.util.spec_from_file_location(k, p)
+                m = importlib.util.module_from_spec(s); s.loader.exec_module(m); sys.modules[k] = m
         _I18N_C[0] = m
     return _I18N_C[0]
 
