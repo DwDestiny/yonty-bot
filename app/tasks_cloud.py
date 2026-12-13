@@ -21,7 +21,7 @@ import json, os, re, secrets, subprocess, sys, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 fsio = tk.fsio   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "uncommitted", "clone_uncommitted", "uncommitted_text", "git_why", "git_failure_detail", "git_failure_advice", "git_step_why", "archive_wip", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
+__all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "uncommitted", "clone_uncommitted", "uncommitted_text", "git_why", "git_failure_detail", "git_failure_advice", "git_step_why", "sentence_body", "archive_wip", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
 
 
 def github_slug(repo):
@@ -345,6 +345,11 @@ def git_failure_advice(t, text):
 def git_step_why(t, step, text):
     """一步 git 没办成的完整说明：步骤人话 + 原因（含 git 原话一句）+ 下一步。"""
     return T('{0}：{1}；{2}', step, tk.git_failure_detail(t, text), tk.git_failure_advice(t, text))
+
+
+def sentence_body(text):
+    """把已经带句末标点的原因句嵌进下一句时去掉末尾标点，避免拼出“再试一次。。改动还在”。"""
+    return (text or '').rstrip('。.!！')
 
 
 def archive_wip(t):
