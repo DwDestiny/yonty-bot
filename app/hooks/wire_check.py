@@ -51,6 +51,8 @@ def canonical_payload(mode, payload):
             elif set(obj) == {"decision", "overwrite"} and isinstance(obj["overwrite"], dict): canon = {"decision": "allow", "overwrite": obj["overwrite"]}
             else: raise ValueError("bad allow")
             kind = "allow"
+        elif obj.get("decision") == "force_ask" and set(obj) == {"decision"}:
+            canon = {"decision": "force_ask"}; kind = "ask"
         elif obj.get("decision") == "deny" and set(obj) == {"decision", "reason"} and isinstance(obj["reason"], str):
             canon = {"decision": "deny", "reason": obj["reason"]}; kind = "deny"
         else: raise ValueError("bad decision")
@@ -109,10 +111,10 @@ def main():
         kind, payload = parse_wire(mode, data)
     except (ValueError, UnicodeDecodeError, RecursionError):
         kind, payload = "", b""
-    valid = (rc == 10 and kind == "allow") or (rc == 11 and kind == "deny")
+    valid = (rc == 10 and kind in ("allow", "ask")) or (rc == 11 and kind == "deny")
     if valid:
         if payload: sys.stdout.buffer.write(payload + b"\n")
-        return 0 if kind == "allow" or mode == "agy" else 2
+        return 0 if kind in ("allow", "ask") or mode == "agy" else 2
     if mode == "agy":
         sys.stdout.write(T('{"decision":"deny","reason":"护栏没跑成，按拦下处理。"}\n'))
         return 0

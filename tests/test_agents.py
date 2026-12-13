@@ -672,6 +672,9 @@ class AgyTest(unittest.TestCase):
         rc, out, obj = self.hook_wrap(line('{"decision": "allow", "overwrite": {"A": 1}}'))
         self.assertEqual((rc, out), (0, '{"decision":"allow","overwrite":{"A":1}}'), '合法输出重新序列化成一行，不透传原文')
         self.assertEqual(obj['decision'], 'allow')
+        rc, out, obj = self.hook_wrap(line('{"decision": "force_ask"}'))
+        self.assertEqual((rc, out), (0, '{"decision":"force_ask"}'), 'ACP 的“放行后仍必须问”原样透传')
+        self.assertEqual(obj['decision'], 'force_ask')
         bads = [
             (line('{"decision":"allow","overwrite":{"x":1e999}}'), '1e999 解析成 inf'),
             (line('{"decision":"allow","overwrite":{"x":NaN}}'), 'NaN'),
@@ -683,6 +686,8 @@ class AgyTest(unittest.TestCase):
             (line('{"decision":"deny"}'), 'deny 缺 reason'),
             (line('{"decision":"allow","overwrite":1}'), 'overwrite 不是对象'),
             (line('{"decision":"allow","x":1}'), '额外键'),
+            (line('{"decision":"force_ask","overwrite":{"A":1}}'), 'force_ask 不能夹带改写'),
+            (line('{"decision":"force_ask","reason":"x"}'), 'force_ask 不能带额外键'),
             (line('{"decision":"deny","reason":"x","decision":"allow"}'), '重复键'),
             ('print("{}")', '没有固定标记的空对象'),
             ('print(' + repr('{"decision":"allow"}') + ')', '没有固定标记的合法 decision'),

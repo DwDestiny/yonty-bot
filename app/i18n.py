@@ -645,6 +645,7 @@ TEXT = {
     "agents.transport": {"zh": "传输 {transport}", "en": "transport {transport}"},
     "agents.acp_no_structured": {"zh": "agy 的 ACP 传输没有结构化输出能力", "en": "agy's ACP transport has no structured output capability"},
     "agents.acp_model_mismatch": {"zh": "要的模型/思考档是 {want_model}/{want_th}，实际是 {got_model}/{got_th}", "en": "wanted model/thinking {want_model}/{want_th}, got {got_model}/{got_th}"},
+    "agents.acp_mode_mismatch": {"zh": "要的执行模式是 {want_mode}，实际是 {got_mode}", "en": "wanted execution mode {want_mode}, got {got_mode}"},
     "agents.acp_client_error": {"zh": "ACP 客户端出错", "en": "ACP client error"},
     "agents.agy_unhooked_workspace_read": {"zh": "服务事后判定：agy 没问权限也没过钩子；只读工作区内文件，记下后放过", "en": "service post-hoc decision: agy neither asked permission nor ran the hook; read-only file inside the workspace, recorded and allowed"},
     "agents.agy_posthoc_source": {"zh": "服务事后判定", "en": "service post-hoc decision"},
