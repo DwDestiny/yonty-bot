@@ -738,6 +738,39 @@ class HandOverTest(Base):
         self.assertEqual(live['read'], before['read'])
         self.assertEqual(self.M.effective_scope(self.me, dict(t, scope=before_t['scope']))['actions'], ['x-post'], 'live 只看成员现在，不看哪份快照')
 
+    def test_plain_worktree_handover_prompt_says_where_uncommitted_wip_is(self):
+        """旧负责人本来就在普通工作树：不换 clone，也把没提交的改动存成 wip 提交并在交接里写清位置。"""
+        cls, boxed = self.t.agents.AGENTS['agy'], self.t.agents.AGENTS['agy'].boxed
+        cls.boxed = False   # 这条只测普通工作树交接：临时把这家当成不进沙箱的智能体，结束就还原
+        try:
+            t = self.scoped_ann()
+            self.t.update(t['id'], scope='', scope_kind='', box_scope=False)   # 带权限就会用独立 clone；这条要普通工作树，先清空任务自己的范围快照
+            self.t.update(t['id'], _force=True, base=self.t.make_worktree(self.t.load(t['id'])), session_started=True)
+            t = self.t.load(t['id'])
+            self.assertFalse(t.get('clone'))
+            (Path(t['worktree']) / 'wip.txt').write_text('还没提交\n', encoding='utf-8')
+            prompt = self.t.hand_over(t['id'], '模型请求超了', '', '')
+        finally:
+            cls.boxed = boxed
+        t = self.t.load(t['id'])
+        self.assertIn('wip 提交', prompt); self.assertIn(t['branch'], prompt)
+        self.assertRegex(prompt, r'wip 提交 [0-9a-f]{7,}')
+        self.assertFalse(t.get('clone'))
+        self.assertEqual((Path(t['worktree']) / 'wip.txt').read_text(encoding='utf-8'), '还没提交\n')
+
+    def test_handover_prompt_says_where_uncommitted_wip_is(self):
+        """旧负责人在独立 clone 里还有没提交的改动：换人会先存成 wip 提交，给新负责人的交接写清它在任务分支的哪个提交里。"""
+        t = self.scoped_ann()
+        self.t.update(t['id'], _force=True, base=self.t.make_worktree(t), session_started=True)
+        t = self.t.load(t['id'])
+        (Path(t['worktree']) / 'wip.txt').write_text('还没提交\n', encoding='utf-8')
+        prompt = self.t.hand_over(t['id'], '模型请求超了', '', '')
+        t = self.t.load(t['id'])
+        self.assertIn('wip 提交', prompt); self.assertIn(t['branch'], prompt)
+        self.assertRegex(prompt, r'wip 提交 [0-9a-f]{7,}')
+        self.assertFalse(t.get('clone'))
+        self.assertEqual((Path(t['worktree']) / 'wip.txt').read_text(encoding='utf-8'), '还没提交\n', 'wip 提交里的改动跟着新工作树走')
+
     def test_default_member_task_hands_over_with_a_default_scope(self):
         """默认成员的默认范围也照换不误：交接后仍带一份默认范围（不是空串），能力面不变。"""
         self.add('Bo', line='L')

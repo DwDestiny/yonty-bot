@@ -120,7 +120,7 @@ def to_agent(tid, name="zcode"):
     if tk.alive(t):
         tk.stop(t)
         if tk.alive(t): return T('上一轮还没停下来，过一会儿再换')
-    wt, b, note = t["worktree"], t["branch"], ""
+    wt, b, note, wip = t["worktree"], t["branch"], "", ""
     if os.path.isdir(wt + ".claude"): return T('已经换过一次')
     if os.path.isdir(wt):
         if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return T('工作树不在任务分支上（可能停在变基中途）')
@@ -128,6 +128,7 @@ def to_agent(tid, name="zcode"):
         if tk.git(wt, "diff", "--cached", "--quiet").returncode:
             r = tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-qm", T('wip：换人前的存档'))
             if r.returncode: return T('没提交的改动存不下来：') + (r.stderr or r.stdout).strip()[-150:]
+            wip = tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip()
         base = t.get("base") or "HEAD"
         note = tk.cut(tk.git(wt, "log", "--oneline", f"{base}..HEAD").stdout + tk.git(wt, "diff", "--stat", f"{base}...HEAD").stdout, 2500)
         r = tk.git(wt, "checkout", "-q", "--detach")
@@ -136,7 +137,8 @@ def to_agent(tid, name="zcode"):
             tk.git(wt, "checkout", "-q", b); return T('工作树挪不开：') + r.stderr.strip()[-150:]
     got = [x for x in tk.inbox_items(tid) if x.get("kind", "指令") == "指令"]
     old, conf = tk.agent_of(t).label, tk.agents.profile(tk._me(), name, probe=False).get("conf") or {}
-    takeover = (T('\n[换人接手] 这个任务先由 {0}（{1}）做，额度用完了，现在换你接着做。已有的提交都在分支上（没提交的存成了一个“wip”提交），先看 git log、git diff 再动手。\n', old, t.get('model')) + (T('之前收到过的指令，编号 {0}，开工前逐条用 inbox 命令重新取一遍。\n', T('、').join('i%d' % x['n'] for x in got)) if got else "")
+    wip_text = (T('它没提交的改动存成任务分支 {0} 上的 wip 提交 {1}。', b, wip) if wip else "")
+    takeover = (T('\n[换人接手] 这个任务先由 {0}（{1}）做，额度用完了，现在换你接着做。已有的提交都在分支上。', old, t.get('model')) + wip_text + T('先看 git log、git diff 再动手。\n') + (T('之前收到过的指令，编号 {0}，开工前逐条用 inbox 命令重新取一遍。\n', T('、').join('i%d' % x['n'] for x in got)) if got else "")
                 + T('待办清单：') + T('；').join(f"{x.get('content')}（{x.get('status')}）" for x in t.get("todos") or []) + T('\n分支上的改动：\n{0}\n', note)) if t.get("session_started") else t.get("takeover", "")
     new_scope, scope_why, fid = tk.refreeze_scope(t, name, "quota")   # 换家不清范围（P1b MR5）：按成员重新冻结同一份，冻结不了就不挪
     if scope_why: return tk.switch_refused(t, "CAPABILITY_MISSING", tk.tr("tasks.handover_scope_failed", why=scope_why), name)
