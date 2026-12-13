@@ -244,8 +244,8 @@ class CleanDirty(unittest.TestCase):
         self.plain(out)
         self.assertFalse(self.t.load(self.task['id']).get('cleaned'))
 
-    def test_failed_archive_with_an_unknown_reason_does_not_quote_git(self):
-        """存档时 git 因为认不出的原因没办成：回执只说没存成、原因认不出来，不带 git 原话和路径；原话进决策日志，查得到。"""
+    def test_failed_archive_with_an_unknown_reason_gives_one_git_line_and_a_manual_step(self):
+        """存档时 git 因为认不出的原因没办成：回执说没存成、原因认不出来，带 git 原话一句和到工作区手动处理的下一步；完整原话进决策日志，查得到。"""
         real = self.t.git
         def fake(repo, *a):
             if a and a[0] == 'add': return subprocess.CompletedProcess((), 128, '', 'fatal: some unforeseen trouble in ' + str(self.e.base) + '/tasks/x\n')
@@ -253,7 +253,9 @@ class CleanDirty(unittest.TestCase):
         self.t.git = fake; self.addCleanup(setattr, self.t, 'git', real)
         out = self.clean('存档后清')
         self.assertTrue(os.path.isdir(self.wt), out); self.assertIn('没存成', out); self.assertIn('认不出', out)
-        self.plain(out)
+        self.assertIn('fatal: some unforeseen trouble', out, '回执带 git 原话一句')
+        self.assertIn(str(self.wt), out); self.assertIn('手动处理', out)
+        self.assertNotIn('[GNUPG', out)
         self.assertIn('some unforeseen trouble', open(self.t.DECISIONS, encoding='utf-8').read())
 
 
