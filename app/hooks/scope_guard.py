@@ -726,6 +726,77 @@ def shell_segments(cmd, depth=0):
     return out
 
 
+def _part_heads(part, depth, out):
+    """一段命令里真正执行的命令词列，追加进 out：去掉保留字和赋值前缀，会再起命令的外壳程序（sudo、env、xargs、find -exec 这些）换成它们起的
+    那几条（一段里带起几条就列几条），递归到剥不动为止；sh -c、eval 的字面参数按命令再拆。"""
+    if depth > 12: raise ValueError("command launchers are nested too deeply")
+    w = _strip_control(list(part))
+    w = w[_skip_assignments(w):]
+    if not w: return
+    idx, nested = _launcher_inner(w)
+    if not idx: out.append(w)
+    for k in idx:
+        if w[k:]: _part_heads(w[k:], depth + 1, out)
+    for text in nested: out.extend(shell_command_heads(text, depth + 1))
+
+
+def shell_command_heads(cmd, depth=0):
+    """一条 shell 命令里每一段真正执行的命令的词列（整条命令按 ;、&&、管道、换行分段，每段见 _part_heads）。
+    命令替换里的命令递归拆；切不开抛 ValueError，由调用方按不放行处理。给带限定的 shell 用：每一段都得落在限定里。"""
+    if depth > 8: raise ValueError("command substitution is nested too deeply")
+    masked, substitutions = _extract_substitutions(cmd)
+    try:
+        lex = shlex.shlex(_newline_masked(masked), posix=True, punctuation_chars=";&|()")
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError as e:
+        raise ValueError("shell command cannot be segmented safely") from e
+    parts, cur = [], []
+    for tok in tokens:
+        if tok in ("{", "}") or (tok and all(c in ";&|()" for c in tok)):
+            if cur: parts.append(cur); cur = []
+        else:
+            cur.append(tok)
+    if cur: parts.append(cur)
+    out = []
+    for part in parts:
+        _part_heads(part, depth, out)
+        for text in substitutions:
+            out.extend(shell_command_heads(text, depth + 1))
+    return out
+
+
+def _spec_parts(spec):
+    """一条 shell 限定钩子能判时的词列：前缀:* 去掉结尾的 :*，整条命令原样；别的通配写法判不了，返回空。"""
+    core = spec[:-2] if spec.endswith(":*") else spec
+    if not core.strip() or any(c in core for c in "*?[]"): return []
+    return core.split()
+
+
+def _head_matches(words, parts, prefix):
+    """一段命令的词列是不是这条限定：命令词等于限定的第一个词（带路径的只看最后一截），多词限定后面几个词也得对上；整条相等的限定不许再多词。"""
+    if not words or not (words[0] == parts[0] or words[0].endswith("/" + parts[0])): return False
+    if words[1:len(parts)] != parts[1:]: return False
+    return prefix or len(words) == len(parts)
+
+
+def shell_qualifier_miss(sc, cmd):
+    """范围-工具只给了带限定的 shell（Bash(git:*)，没有不带限定的 Bash）时，这条命令里第一段不在限定里的命令词；全在限定里返回空串。
+    名单里有整个 Bash、或者没有限定时不用核，返回空串。限定里判不了的写法（通配）不猜，命令切不开也不猜：整条不放（返回 ?）。"""
+    pc = _pc()
+    state = pc.shell_scope_rules(sc.get("tools")) if pc else {"whole": False, "qualified": []}
+    if state["whole"] or not state["qualified"]: return ""
+    rules = [(spec, _spec_parts(spec)) for spec in state["qualified"]]
+    judgeable = [(spec, parts) for spec, parts in rules if parts]
+    if not judgeable: return "?"
+    try: heads = shell_command_heads(cmd)
+    except ValueError: return "?"
+    if not heads: return "?"
+    for words in heads:
+        if not any(_head_matches(words, parts, spec.endswith(":*")) for spec, parts in judgeable): return words[0]
+    return ""
+
+
 def shell_rule_match(spec, cmd):
     """shell 规则逐段判：复合命令里任何一段命中都算命中；切不开按命中处理（拒绝规则失败关闭）。"""
     import fnmatch
@@ -1064,6 +1135,14 @@ if cap == "mcp.use":
 if cap not in caps:
     who = T('定时任务 {0}', sc['schedule']) if sc.get("schedule") else T('成员 {0}', sc.get('member_name') or sc['member']) if sc.get("member") else T('这个任务')
     block(T('{0} 的权限范围里没有 {1}（范围-工具：{2}）。要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。', who, tool, ' '.join(sorted(caps)) or T('空')))
+
+# 带限定的 shell（Bash(git:*)）：范围-工具里只有带限定的 shell、没有整个 Bash 时，整条命令的每一段都得落在限定里。
+# claude 原生认这条规则；agy、ZCode、Devin、Pi 自己不认——五家在实例护栏这一层同一个判法，都是按命令前缀拦（各家的钩子入口都先过这里），
+# 拦截原话点明是哪条限定、哪一段越界。以前这里只判“有没有 shell 能力”，限定被当成整个 Bash 放行。
+if cap == "shell.exec" and (miss := shell_qualifier_miss(sc, str(ti.get("command") or ""))):
+    _state = pc.shell_scope_rules(sc.get("tools")) if pc else {"qualified": []}
+    _who = T('定时任务 {0}', sc['schedule']) if sc.get("schedule") else T('成员 {0}', sc.get('member_name') or sc['member']) if sc.get("member") else T('这个任务')
+    block(tr("scope.shell_qualifier", who=_who, rules=" ".join("Bash(" + x + ")" for x in _state["qualified"]), head=miss))
 
 # 写边界（#199）：带范围的权限给了写，也只许写工作目录和项目仓库。以前这一层只判能力，项目外的路径（~/.bashrc 这类）钩子放行、靠沙箱兜底，
 # agy、Devin 不进沙箱就真写成了。现在五家在钩子层同拦；有沙箱的照旧进沙箱，两层都在。

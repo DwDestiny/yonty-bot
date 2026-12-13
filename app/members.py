@@ -1626,6 +1626,15 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
     default = tools is None and not scoped(m) and not schedule
     caps = "*" if default else pc.translate_legacy_tools(e.get("tools") or [])
     if not default and e.get("mcp") and "mcp.use" not in caps: caps.append("mcp.use")   # 具体服务器名单仍在 mcp；caps 只放不放这种能力
+    # 已存档案里写了带限定的 shell（Bash(git:*)）、这家不能执行（能力表 shell_qualifier）：派活时不放宽成整个 shell，当没给 shell——
+    # 能力里去掉 shell.exec、对照名单里去掉限定，记下被去掉的（shell_qualified_dropped，回报里说一句）。名单里另有整个 Bash 的本来就给的是整个 shell，不动。
+    if not default and (state := pc.shell_scope_rules(e.get("tools") or []))["qualified"] and not state["whole"] \
+            and not shell_qualifier_exec(tk, m.get("agent") or "claude"):
+        e["tools"] = [x for x in (e.get("tools") or []) if not pc.shell_qualifier_spec(x)]
+        if not state["whole"]: caps = [c for c in caps if c != "shell.exec"]
+        e["shell_qualified_dropped"] = {"agent": m.get("agent") or "claude", "rules": list(state["qualified"])}
+        note = shell_qualifier_dropped(tk, e)
+        tk.decide(T('带限定的 shell 当没给 shell'), member=m["name"], agent=m.get("agent") or "claude", rules=" ".join("Bash(" + x + ")" for x in state["qualified"]), why=note[:300])
     e.update(scope_version=SCOPE_VERSION, caps_catalog=pc.CATALOG_V1, freeze_id=uuid.uuid4().hex,
              profile="default" if default else "scoped", caps=caps)
     if default: e["tools"] = []
@@ -1904,6 +1913,7 @@ def add(tk, req, ctx):
         perms, err = _cap_perms(tk, cm, perms, tpl)
         if err: return False, err
     if perms is not None and (why := acp_shell_refusal(tk, ag, perms)): return False, why
+    if perms is not None and (why := shell_qualifier_refusal(tk, ag, perms)): return False, why   # 带限定的 shell 这家不能执行：当场拒，不静默放宽成整个 Bash
     cloud, err = _cloud_of(tk, req, ag, ctx)
     if err: return False, err
     app_ch = {}
@@ -2040,6 +2050,34 @@ def acp_shell_refusal(tk, agent, perms):
     ai = tk.agents.profile(tk._me(), "agy", probe=False)
     if (ai.get("conf") or {}).get("transport") != "acp": return ""
     return tk.tr("members.agy_acp_shell")
+
+
+def shell_qualifier_exec(tk, agent):
+    """这家能不能把范围-工具里的带限定 shell（Bash(git:*)）执行到位：看适配器能力表的 shell_qualifier（agents.py，各家如实填）。
+    没登记的家名按不能（能力表读不出照旧抛错，不换成默认接着判）。"""
+    A = tk.agents
+    cls = A.AGENTS.get(str(agent or "claude"))
+    if cls is None: return False
+    conf = A.profile(tk._me(), cls.name, probe=False).get("conf") or {}
+    return bool(A.caps_of(cls, conf).get("shell_qualifier"))
+
+
+def shell_qualifier_refusal(tk, agent, perms):
+    """范围-工具里写了带限定的 shell（Bash(git:*)）而这家不能执行：建成员、改范围当场拒的原因，不静默放宽成整个 Bash。
+    没写限定、或者这家能执行（照存照用）返回空串。"""
+    if not perms: return ""
+    if not _pc().shell_scope_rules(perms.get("tools") or [])["qualified"]: return ""
+    if shell_qualifier_exec(tk, agent): return ""
+    return tk.tr("members.shell_qualifier_unsupported", label=str(agent or "claude"))
+
+
+def shell_qualifier_dropped(tk, sc):
+    """一份范围文件里被当成没给 shell 的带限定写法（scope_file 记的 shell_qualified_dropped）：派活回报里说一句的原因；没有返回空串。"""
+    d = sc.get("shell_qualified_dropped") if isinstance(sc, dict) else None
+    rules = [x for x in (d or {}).get("rules") or [] if isinstance(x, str) and x] if isinstance(d, dict) else []
+    if not rules: return ""
+    return tk.tr("members.shell_qualifier_dropped", member=sc.get("member_name") or sc.get("member") or "", label=str(d.get("agent") or ""),
+                 rules=" ".join("Bash(" + x + ")" for x in rules))
 
 
 def _narrowed_perms(tk, old, new):
@@ -2188,6 +2226,7 @@ def set_(tk, req, ctx):
     if not ch: return False, T('没写要改什么')
     eff_ag = ch.get("agent") or m.get("agent") or "claude"
     if ("perms" in ch or ch.get("agent")) and (why := acp_shell_refusal(tk, eff_ag, ch.get("perms", m.get("perms")))): return False, why   # 改范围或换家当场拒，不等到派活才失败（P1b fixagy）
+    if ("perms" in ch or ch.get("agent")) and (why := shell_qualifier_refusal(tk, eff_ag, ch.get("perms", m.get("perms")))): return False, why   # 换到不能执行带限定 shell 的家也一样当场拒
     if eff_ag != "claude" and (why := _rules_refusal(tk, eff_ag, dict(m, **ch))): return False, why   # 按改完后的那份档案核对（同一条命令里新写的设定也算）：装不下就整条拒绝，什么都不改
     cur, was = patch_agent(tk, m["name"], **ch, updated=time.time())   # 换之前是哪家以锁里读到的为准（并发时调用方读到的可能是旧的）
     m = cur or m

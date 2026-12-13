@@ -2,7 +2,8 @@
 """成员权限的中立能力词表、五家 harness 的工具名映射和旧 Claude tools 兼容翻译。
 
 Input:  权限范围里的 caps 和 caps_catalog；人写新配置时用的能力别名；五家 harness 的原生工具名；旧 scope["tools"]
-Output: CAPS_V1、CAP_INPUT_ALIASES、CAPS_CATALOGS、HARNESS_MAP、HARNESS_MAP_EVIDENCE、LEGACY_TOOL_CAPS；词表展开、原生工具归一、成员权限写入前的工具名拆分/归一、旧 tools 严格翻译和权限规则翻译函数
+Output: CAPS_V1、CAP_INPUT_ALIASES、CAPS_CATALOGS、HARNESS_MAP、HARNESS_MAP_EVIDENCE、LEGACY_TOOL_CAPS；词表展开、原生工具归一、成员权限写入前的工具名拆分/归一、旧 tools 严格翻译、权限规则翻译、
+        范围-工具名单里 shell 是整个还是带限定（shell_scope_rules）的函数
 Pos:    P1b 权限中立化的纯数据地基。词表字符串进状态文件后只能新增不能改名；本模块不做权限判定，也不读实例状态。
         映射表里没有的格子是“待核”，None 是已确认没有/未接入直接结构化工具；两者都不是权限拒绝。
         agy、Devin、ZCode 的一格映射由真机探针落定，证据编号在 HARNESS_MAP_EVIDENCE，夹具在 tests/fixtures/p1b_mr2/
@@ -255,6 +256,29 @@ def normalize_legacy_tools(tools):
     return {"tools": out, "unknown": unknown}
 
 
+# 带限定的 shell：范围-工具写 Bash(git:*) 时，能力翻译只说明“给了 shell”，限定留在对照的 tools 里，由钩子按命令前缀逐段核（scope_guard.shell_qualifier_ok）。
+def shell_qualifier_spec(tool):
+    """一个成员权限工具名里的 shell 限定：是 shell 且带了参数限定（Bash(git:*) → git:*，Bash(git status) → git status）返回限定；
+    不带限定的整个 shell、不是 shell 的返回空串。只认精确的 Claude 形状（已存档案的读取口径：大小写和别名不归一）。"""
+    base, spec = re_match_rule(tool) if isinstance(tool, str) else (None, "")
+    if not base or LEGACY_TOOL_CAPS.get(base) != "shell.exec": return ""
+    return spec.strip()
+
+
+def shell_scope_rules(tools):
+    """一份范围-工具名单对 shell 的真实意思：whole 是名单里有不带限定的 shell（整个 shell），qualified 是带了限定的那些限定（去重、按书写顺序）。"""
+    whole, qualified = False, []
+    for tool in tools if isinstance(tools, (list, tuple)) else []:
+        m = re_match_rule(tool) if isinstance(tool, str) else None
+        if not m or LEGACY_TOOL_CAPS.get(m[0]) != "shell.exec": continue
+        spec = shell_qualifier_spec(tool)
+        if spec:
+            if spec not in qualified: qualified.append(spec)
+        else:
+            whole = True
+    return {"whole": whole, "qualified": qualified}
+
+
 def catalog_caps(catalog=CATALOG_V1):
     """一个冻结词表版本的原子能力，按词表顺序返回新列表；版本未登记时报错。"""
     key = str(catalog or "")
@@ -481,6 +505,7 @@ __all__ = ["CATALOG_V1", "CAPS_V1", "CAP_INPUT_ALIASES", "CAPS_CATALOGS", "INTER
            "HARNESS_NAMES", "HARNESS_MAP", "HARNESS_MAP_EVIDENCE", "SCOPE_EXPAND_TOOLS", "INTERNAL_PLAN_TOOLS",
            "catalog_caps", "expand_caps", "expand_input_caps", "LEGACY_TOOL_CAPS", "LEGACY_INTERNAL_TOOLS",
            "shell_tool_aliases", "canonical_permission_tools", "split_legacy_tools", "normalize_legacy_tool", "normalize_legacy_tools", "legacy_tool_base",
+           "shell_qualifier_spec", "shell_scope_rules",
            "legacy_tool_cap", "translate_legacy_tools_detail", "translate_legacy_tools", "legacy_caps",
            "reverse_map", "capability_of", "mapping_state", "event_capability", "claude_tool_for", "native_tool_map",
            "permission_rule", "permission_rule_caps", "native_deny_tools"]

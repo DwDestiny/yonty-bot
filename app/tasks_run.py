@@ -977,6 +977,7 @@ def _run(tid):
                       ctx_head=len(tk.need_context_block(t) or ""))   # 提示头字数记进任务：收尾时累计进会话残留（任务树 MR4）
             tk.write_need_file(tk.load(tid))   # 原件包：开工时现生成全文，不轮转（任务树 MR4）
             prompt, resume = tk.first_prompt(tk.load(tid), base, bool(fork)) + (t.get("accept_notice") or ""), False
+            if note := tk.members.shell_qualifier_dropped(tk._me(), tk._scope(tk.load(tid))): tk.event(tid, "notice", note, owner=True)   # 已存档案里的带限定 shell 这家不能执行：当没给 shell（scope_file），回报里说一句
             if note := tk.attach_prompt(tk.load(tid)): prompt += "\n\n" + note   # 这一轮消息带的附件在工作树里的位置
             if (t.get("dcloud") or {}).get("slug") and tk.agent_of(t).name == "devin": prompt, fork = tk.dcloud_prompt(tk.load(tid), base), ""   # 云端会话：任务书照云端的写法，新开会话，不接本机的老会话
             early = tk.inbox_take(tid)   # 批之前、开工之前就补充的话
