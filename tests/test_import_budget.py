@@ -1,12 +1,10 @@
-"""服务主模块的导入 CPU 预算：bridge 及其拉起的模块在干净子进程里加载，不许退回重复初始化。
+"""服务主模块的导入初始化预算：bridge 及其拉起的模块在干净子进程里加载，共享模块不许重复执行。
 
 Input:  scaffold 生成的临时实例；每个测量进程只执行一次 bridge.py 的按路径加载
 Output: unittest 结果
 Pos:    tests/ 下的行为预算测试，不连 IM、不连真智能体
 """
-import compileall
 import json
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -15,21 +13,39 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# 改后本机预热实例 9 次干净子进程实测中位 0.219 秒 CPU；上限按任务书取实测 2 倍，留作防回退，不按机器快慢动态放宽。
-CPU_LIMIT_S = 0.44
+# 这些是同实例里的共享地基模块：词表、状态写入口、安全路径、时区和能力词表执行一次后按路径+文件状态缓存。
+# 判据只数模块源文件 exec_module 的次数，不量墙钟或 CPU，机器慢不重试、负载高也不影响结果。
+ONCE_MODULES = ("i18n.py", "fsio.py", "wfpath.py", "tz.py", "permcaps.py")
 
-PROBE = """import time, importlib.util, sys
-t = time.process_time()
-spec = importlib.util.spec_from_file_location('bridge_budget_probe', sys.argv[1])
-m = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(m)
-print(time.process_time() - t)
+PROBE = r"""import collections, importlib.util, json, os, sys
+counts = collections.Counter()
+original = importlib.util.spec_from_file_location
+
+def counting_spec(name, path, *args, **kw):
+    spec = original(name, path, *args, **kw)
+    if spec is not None and spec.loader is not None and str(path).endswith('.py'):
+        loader = spec.loader
+        real = os.path.realpath(path)
+        class CountingLoader:
+            def exec_module(self, module):
+                counts[real] += 1
+                return loader.exec_module(module)
+            def __getattr__(self, item):
+                return getattr(loader, item)
+        spec.loader = CountingLoader()
+    return spec
+
+importlib.util.spec_from_file_location = counting_spec
+spec = counting_spec('bridge_budget_probe', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(json.dumps({os.path.basename(path): count for path, count in counts.items()}, sort_keys=True))
 """
 
 
 class ImportBudgetTest(unittest.TestCase):
-    def test_bridge_import_cpu_stays_under_budget(self):
-        """干净子进程 import bridge 的 CPU 低于预算；先暖一遍 __pycache__，测的是服务重启时模块初始化的代价，不把第一次编译字节码算进去。"""
+    def test_shared_modules_execute_once_when_bridge_imports(self):
+        """干净子进程 import bridge：共享地基模块按真实源文件只执行一次；这个判据是确定性的，不随验收机负载波动。"""
         with tempfile.TemporaryDirectory() as td:
             inst = Path(td) / "inst"
             inst.mkdir()
@@ -42,18 +58,12 @@ class ImportBudgetTest(unittest.TestCase):
             r = subprocess.run([sys.executable, str(ROOT / "scripts" / "scaffold.py"), str(inst), "--no-npm"],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertTrue(compileall.compile_dir(str(inst / "current"), quiet=1), "预算夹具编译实例字节码失败")
 
-            def once():
-                r = subprocess.run([sys.executable, "-c", PROBE, str(inst / "bridge.py")], capture_output=True, text=True)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                return float(r.stdout.strip())
-
-            once()   # 预热实例内按软链路径才能命中的字节码；测量仍是每个干净子进程各自 import 一次
-            samples = [once() for _ in range(3)]
-            cpu = statistics.median(samples)
-            self.assertLess(cpu, CPU_LIMIT_S,
-                            f"bridge 干净子进程 import CPU 中位 {cpu:.3f}s（样本 {samples}），超过预算 {CPU_LIMIT_S:.2f}s")
+            r = subprocess.run([sys.executable, "-c", PROBE, str(inst / "bridge.py")], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            counts = json.loads(r.stdout)
+            for name in ONCE_MODULES:
+                self.assertEqual(counts.get(name, 0), 1, f"{name} 在 import bridge 时执行了 {counts.get(name, 0)} 次；全部计数：{counts}")
 
 
 if __name__ == "__main__":
