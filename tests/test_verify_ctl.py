@@ -1,14 +1,17 @@
-"""verify-yonty-bot 的 ctl：start 暴露放假 claude 的目录；doctor 按 PATH 实际解析六个假命令；--agents real 的参数解析、配置写入和收尾逻辑。
+"""verify-yonty-bot 的 ctl：start 暴露放假 claude 的目录；doctor 按 PATH 实际解析六个假命令；--agents real 的参数解析、配置写入和收尾逻辑；
+real 模式解析不到真 claude 时 start 直接报错并把这个实例收掉（没装 Claude Code 的机器、没放回登录态的沙箱）。
 
 Input:  .agents/skills/verify-yonty-bot/ctl 起的一次性临时实例；实例自己的假 claude
 Output: unittest 结果
 Pos:    tests/ 下按功能放的验证 skill 测试，不连真服务。--agents real 的用例只起实例、不收发消息，不调用真智能体：
         真模型一个回合都不跑（没有 say，就没有会话）；收尾逻辑用 sleep 假进程按 pid 验，不按名字杀。
+        real 模式起得来的那条要 PATH 上有 claude（CI 放一个不连网的桩），没有就跳过；「解析不到就报错」的失败路径反过来，只在真没有 claude 的机器上跑。
 """
 import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -76,6 +79,7 @@ class VerifyCtlTest(unittest.TestCase):
         self.assertIn("json.load(sys.stdin)['fake_claude_dir']", doc)
         self.assertIn('chmod a-x "$CLAUDE_DIR/claude"', doc)
 
+    @unittest.skipUnless(shutil.which('claude'), 'PATH 上没有 claude：real 模式起不来，失败路径见 test_real_mode_without_claude_fails_start_and_cleans_up')
     def test_real_mode_writes_config_resolves_real_claude_and_cleans_up(self):
         """--agents real：不收发消息（不调用真智能体）。ping/start/stop 回执写明角色用了真智能体；config 落 disable_mcp 和
         tasks.default_agent=claude；假 claude 被删、真 claude 解析到实例外、lark-cli 仍是假的；script/lead 报错；stop 带 real_cleanup。"""
@@ -115,6 +119,41 @@ class VerifyCtlTest(unittest.TestCase):
         self.assertIn('real_cleanup', stop)
         self.assertEqual([], stop['real_cleanup']['cleanup']['left'], '没有真智能体子进程残留')
         self.assertTrue(stop['real_cleanup']['cleanup']['keepalive_closed'])
+
+    def test_real_start_problem_mirrors_doctor_rule(self):
+        """start 失败的判断和 doctor 的「主控用真智能体」同一条：真 claude 解析得到、且不在实例目录里才算能用。
+        解析结果是空的报原因并列出缺哪几家；解析到实例里的假程序也报。"""
+        ctl = load_ctl()
+        base = '/tmp/yonty-verify-x'
+        self.assertIn('claude', ctl.real_start_problem({'mode': 'real', 'resolved': {}}, base))
+        self.assertEqual('claude、agy、devin、pi、zcode',
+                         ctl.real_start_problem({'mode': 'real', 'resolved': {}}, base).split('没解析到的：')[1])
+        self.assertIn('实例里的程序', ctl.real_start_problem({'resolved': {'claude': base + '/home/.local/bin/claude'}}, base),
+                      '解析到的 claude 在实例目录下：那是夹具的假程序')
+        self.assertEqual('', ctl.real_start_problem({'resolved': {'claude': '/usr/local/bin/claude'}}, base))
+        self.assertEqual('', ctl.real_start_problem({'resolved': {'claude': '/usr/local/bin/claude', 'pi': None}}, base),
+                         '成员级的别家没装不碍事：主控只认 claude')
+
+    def test_real_mode_without_claude_fails_start_and_cleans_up(self):
+        """PATH 上解析不到真 claude：start --agents real 回非 0、ok 是 false、写明缺哪几家，并且实例收干净
+        （进程退出、实例目录和运行目录都删掉）——不留一个主控起不来的实例给下一句 say 报看不懂的失败。不调用真智能体。"""
+        # 不跳过：从 PATH 里拿掉有 claude 的目录（CI 上是桩、开发机上是真程序），造出“解析不到 claude”的机器
+        path = os.pathsep.join(d for d in os.environ.get('PATH', '').split(os.pathsep) if d and not shutil.which('claude', path=d))
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-noclaude', '--agents', 'real'],
+                           capture_output=True, text=True, timeout=90, env=dict(os.environ, PATH=path))
+        self.assertEqual(1, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        self.assertFalse(start.get('ok'))
+        self.assertIn('claude', start.get('error', ''))
+        self.assertEqual({}, start.get('resolved'), '解析不到任何一家时 resolved 是空的')
+        run = start.get('run')
+        self.assertTrue(run, '失败回执也要给运行目录，方便核对收尾')
+        stop = start.get('stop') or {}
+        self.assertTrue(stop.get('pid_exited'), stop)
+        self.assertTrue(stop.get('instance_dir_deleted'), stop)
+        self.assertTrue(stop.get('run_dir_deleted'), stop)
+        self.assertTrue(stop.get('ok'), stop)
+        self.assertFalse(os.path.exists(run), '失败后运行目录要删掉')
 
     def test_cleanup_real_agents_kills_by_pid_and_skips_reused_or_unowned(self):
         """收尾逻辑：GRANTS 里 pid+启动时间对得上的杀，对不上（复用）的跳过；任务兜底只认本进程直系子进程。全程按 pid，不按名字。"""

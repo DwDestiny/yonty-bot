@@ -140,6 +140,7 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 - 谁真谁假：主控、负责人、成员全是真 CLI（回执 `agents.roles` 全是 `real`）；IM、systemd、gh、网络、云端仍是假的。默认 `tasks.default_agent=claude`；成员级指定（agy、devin、pi、zcode）走产品自己的成员档案和派活点名，验证前用 `--cfg` 把对应配置补齐（如 pi 不在 PATH 时给 `tasks.agents.pi` 写 `cmd`/`bin`）。real 模式默认 `disable_mcp: true`——真 CLI 会读用户级 MCP 配置，验证实例不连任何真服务；要验 MCP 用 `--cfg '{"disable_mcp":false}'` 显式打开。
 - `script`/`lead` 在 real 模式报错：真模型排不了回复，要它做什么就在 `say` 的话里写清楚，像对真人提需求。
 - 登录态用本机真 HOME 下的已登录 CLI，不在别的机器上登录；这会真花模型额度，省着用，每条验证把话说到点子上。
+- PATH 上解析不到真 claude（没装 Claude Code，或沙箱里没放回登录态和程序）时 `start --agents real` 直接回 `ok: false` 并把这个实例收掉，回执的 `resolved` 写明解析到了哪几家、`error` 里列缺哪几家——不要为过这一关去装或登录智能体，把这条写进报告。
 - 任务开工强制走 popen（runner 是服务进程的子进程），`stop` 按 pid 加启动时间核对后整树收掉真智能体子进程，不按名字杀；`stop` 回执的 `real_cleanup` 里 `left` 必须是空。
 - `wait` 反复推拍子直到没有 approved/running 的任务（或超时）。`settled: true` 才算落定；成员对话轮也算任务。
 - 实例、运行目录照旧一次性；doctor 在 real 模式改核「真 claude 在实例外、假 IM 命令在 PATH 最前」。
