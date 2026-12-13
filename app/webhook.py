@@ -98,11 +98,16 @@ def _fixed(ns, ident):
     return _I18N.label(ns, ident, "zh")
 
 
+_KEYED = None
+
 def _keyed():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keyed.py")
-    spec = importlib.util.spec_from_file_location("yb_keyed_webhook_" + str(abs(hash(path))), path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    return m
+    """同目录 keyed.py；同一实例的盯事登记反复用它，加载过一次放着。"""
+    global _KEYED
+    if _KEYED is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keyed.py")
+        spec = importlib.util.spec_from_file_location("yb_keyed_webhook_" + str(abs(hash(path))), path)
+        _KEYED = importlib.util.module_from_spec(spec); spec.loader.exec_module(_KEYED)
+    return _KEYED
 
 
 def _fsio():

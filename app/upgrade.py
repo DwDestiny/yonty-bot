@@ -34,9 +34,15 @@ def _app_mod(name):
     return _mod_path(name, p)
 
 
+_MODS = {}
+
 def _mod_path(name, p):
-    spec = importlib.util.spec_from_file_location("upgrade_" + name + "_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """升级单元里按路径取同目录模块；名字加路径做键，加载过一次放着。"""
+    key = (name, os.path.abspath(p))
+    if key not in _MODS:
+        spec = importlib.util.spec_from_file_location("upgrade_" + name + "_" + os.path.abspath(p), p)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _MODS[key] = m
+    return _MODS[key]
 
 
 def load(p, d=None):

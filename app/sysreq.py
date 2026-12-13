@@ -16,12 +16,17 @@ MIN_PYTHON = (3, 9)
 MIN_NODE_MAJOR = 18
 
 
+_APP_MODS = {}
+
 def _load_app(name):
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
-    spec = importlib.util.spec_from_file_location("yb_sysreq_" + name, path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """同目录模块按名字缓存：一次检查里 agents、i18n 会被反复取，不重复执行。"""
+    if name not in _APP_MODS:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+        spec = importlib.util.spec_from_file_location("yb_sysreq_" + name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _APP_MODS[name] = mod
+    return _APP_MODS[name]
 
 
 def _i18n():

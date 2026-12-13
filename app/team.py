@@ -336,6 +336,16 @@ def visible(text):
     return (out + "\n\n" + T('回复里的 @所有人、表格和小标题已由服务改成纯文字。')) if changed and out else out
 
 # ---------- 状态 ----------
+_FSIO = None
+
+def _fsio():
+    """同目录 fsio.py；团队状态每次改写都要用它，加载过一次放着。"""
+    global _FSIO
+    if _FSIO is None:
+        sp = importlib.util.spec_from_file_location("fcb_fsio_team", os.path.join(ROOT, "fsio.py"))
+        _FSIO = importlib.util.module_from_spec(sp); sp.loader.exec_module(_FSIO)
+    return _FSIO
+
 def load():
     try:
         with open(F, encoding="utf-8") as f: return json.load(f)
@@ -344,9 +354,7 @@ def load():
 def _change(fn):
     with LK:
         st = load(); r = fn(st)
-        sp = importlib.util.spec_from_file_location("fcb_fsio_team", os.path.join(ROOT, "fsio.py"))
-        m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
-        m.write_json(F, st, 1)
+        _fsio().write_json(F, st, 1)
         return r
 
 def note(project, text): _change(lambda st: st.setdefault("notes", {}).__setitem__(project, text.strip()[:200]))

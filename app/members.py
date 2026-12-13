@@ -1402,13 +1402,17 @@ SCOPE_V2_KEYS = ("scope_version", "caps_catalog", "profile", "caps", "freeze_id"
 SCOPE_PROFILES = ("default", "scoped")
 
 
+_PC = None
+
 def _pc():
-    """能力词表（permcaps.py，和本模块同在实例根目录）：按文件路径现取。effective_scope 也给设备钩子这种独立进程用，不靠 sys.path。"""
-    import importlib.util
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "permcaps.py")
-    spec = importlib.util.spec_from_file_location("yb_permcaps_members", p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    return m
+    """能力词表（permcaps.py，和本模块同在实例根目录）：按文件路径加载。effective_scope 也给设备钩子这种独立进程用，不靠 sys.path；每次判定都重新执行太贵，加载过一次放着。"""
+    global _PC
+    if _PC is None:
+        import importlib.util
+        p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "permcaps.py")
+        spec = importlib.util.spec_from_file_location("yb_permcaps_members", p)
+        _PC = importlib.util.module_from_spec(spec); spec.loader.exec_module(_PC)
+    return _PC
 
 
 def scope_caps(sc):

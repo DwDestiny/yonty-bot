@@ -197,11 +197,16 @@ def decide(point, facts, options, cfg, remind=None):
     out["ms"] = int((time.time() - t0) * 1000)
     return out
 
+_FSIO = None
+
 def _fsio():
-    """同目录的 fsio.py，按路径加载（这里不 import 它）：实例状态只经它落盘。"""
-    p = os.path.join(ROOT, "fsio.py")
-    spec = importlib.util.spec_from_file_location("yb_fsio_decide_" + uuid.uuid4().hex[:6], p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录的 fsio.py，按路径加载（这里不 import 它）：实例状态只经它落盘。本模块一份实例一份，加载过一次放着。"""
+    global _FSIO
+    if _FSIO is None:
+        p = os.path.join(ROOT, "fsio.py")
+        spec = importlib.util.spec_from_file_location("yb_fsio_decide", p)
+        _FSIO = importlib.util.module_from_spec(spec); spec.loader.exec_module(_FSIO)
+    return _FSIO
 
 
 def record(point, **kw):
