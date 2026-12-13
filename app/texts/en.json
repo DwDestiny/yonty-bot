@@ -312,7 +312,6 @@
   "deny 里 {0} 的正则写错了：{1}": "The regex in deny for {0} is invalid: {1}",
   "done 做成了；blocked 前置没满足、卡住了；failed 做不成": "done: finished; blocked: a prerequisite isn't met and it's stuck; failed: can't be done",
   "fetch 失败": "fetch failed",
-  "git add -A && git diff --cached --quiet || git commit -qm 'wip：换人前的存档' --no-verify": "git add -A && git diff --cached --quiet || git commit -qm 'wip: saved before handover' --no-verify",
   "git 在这个 clone 里没答上来": "git did not answer in this clone",
   "git 已经不把这个目录当工作树了（登记丢了，或者里面已经不是工作区）": "git no longer treats this directory as a worktree (its registration is gone, or it is no longer a worktree)",
   "git 把这个工作区锁着（标了正在用）": "git has this worktree locked (marked as in use)",
