@@ -1,5 +1,6 @@
 """verify-yonty-bot 的 ctl：start 暴露放假 claude 的目录；doctor 按 PATH 实际解析六个假命令；--agents real 的参数解析、配置写入和收尾逻辑；
-real 模式解析不到真 claude 时 start 直接报错并把这个实例收掉（没装 Claude Code 的机器、没放回登录态的沙箱）。
+real 模式解析不到真 claude 时 start 直接报错并把这个实例收掉（没装 Claude Code 的机器、没放回登录态的沙箱）；
+ctl member 被产品层拒了时回执 ok 是 false（产品层不带 error 键的 ok=false 不被 HTTP 包装盖成 true）。
 
 Input:  .agents/skills/verify-yonty-bot/ctl 起的一次性临时实例；实例自己的假 claude
 Output: unittest 结果
@@ -227,6 +228,22 @@ class VerifyCtlTest(unittest.TestCase):
         self.assertTrue(stop['run_dir_deleted'])
         self.assertFalse(os.path.exists(instance), '实例目录要随最后一次 stop 删除')
         self.assertFalse(os.path.exists(run), '运行目录要随最后一次 stop 删除')
+
+    def test_member_refusal_keeps_product_ok_false(self):
+        """ctl member 被产品层当场拒（名字已被在岗成员占着）：回执 ok 是 false、退出码非 0。产品层这条拒法只回 ok=false 加 msg、
+        没有 error 键，HTTP 包装不许把它盖成外层 ok=true——证据里要能看出建成员其实被拒了。假智能体，不调真模型。"""
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-member'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        run = json.loads(r.stdout)['run']
+        try:
+            r = subprocess.run([str(CTL), 'member', '--run', run, '--name', '负责人'], capture_output=True, text=True, timeout=60)
+            self.assertEqual(1, r.returncode, '产品层拒了，退出码要非 0：' + r.stdout)
+            out = json.loads(r.stdout)
+            self.assertFalse(out.get('ok'), '产品层的 ok=false 不能被 HTTP 包装盖成 true：' + r.stdout)
+            self.assertNotIn('error', out, '这条拒法没有 error 键：带 error 的那条路本来就红，要钉的是不带 error 的这条')
+            self.assertIn('负责人', out.get('msg', ''), '回执要带上是谁占着名字')
+        finally:
+            subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
 
     def test_real_mode_help_documents_agents_and_timeout(self):
         """参数解析：start 有 --agents fake/real，say 有 --timeout，wait/restart 子命令在。"""
