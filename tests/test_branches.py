@@ -1,6 +1,6 @@
 """任务的分支（#105、#106、#107）：开工基准和合并目标分开写，写的分支找不到当场退回；/task info 看全；/task diff 看改了哪些文件。
 /task clean 遇到没提交的改动：拒删说人话（列文件、给两条路，不带 git 原话）；“存档后清”先存成任务分支上的存档提交再删，存不成不删。
-工作区已经清过了、git 已经不认这个目录了、git 因为认不出的原因没办成：都只说人话，不回 git 原话和完整路径。
+工作区已经清过了、git 已经不认这个目录了、普通清理因为认不出的原因没办成：只说人话，不回 git 原话和完整路径；“存档后清”失败按主人排障需要带人话原因、一句 git 原话和下一步。
 
 Input:  test_accept_flow.Inst 的临时实例（带一个有远端的 git 仓库）
 Output: unittest 结果
@@ -171,6 +171,25 @@ class CleanDirty(unittest.TestCase):
         self.assertEqual('', self.branch_files())
         self.assertFalse(self.t.load(self.task['id']).get('cleaned'))
 
+    def test_archive_hash_survives_a_retry_and_the_third_archive_clean(self):
+        """存档提交成了、删除被换人前留下的那一份挡住：主人处理好后再发一次，回执仍带同一个存档短哈希和分支；已经清过之后再发“存档后清”，也说已经清过并带这个哈希。"""
+        old = str(self.wt) + '.claude'
+        g(self.repo, 'worktree', 'add', '-q', '--detach', old, 'HEAD')
+        open(os.path.join(old, 'old.txt'), 'w').write('x\n')
+        first = self.clean('存档后清')
+        self.assertTrue(os.path.isdir(self.wt), first)
+        sha = re.search(r'\b[0-9a-f]{7,}\b', first)
+        self.assertTrue(sha, first)
+        os.unlink(os.path.join(old, 'old.txt'))
+        second = self.clean('存档后清')
+        self.assertFalse(os.path.exists(self.wt), second)
+        self.assertIn(sha.group(0), second, '补做删除的回执要带来之不易的存档提交短哈希')
+        self.assertIn(self.br, second, '回执要分支名')
+        third = self.clean('存档后清')
+        self.assertIn('已经清过了', third)
+        self.assertIn(sha.group(0), third, '已经清过的回执也带当时存档的短哈希')
+        self.assertIn(self.br, third)
+
     def test_archive_refuses_to_drop_an_embedded_repository(self):
         """工作区里嵌着一个 git 仓库（它里面没提交的东西存不进存档提交）：不存、不删，回执说原因，别的改动也不动。"""
         sub = self.wt / 'nested'; sub.mkdir()
@@ -206,6 +225,15 @@ class CleanDirty(unittest.TestCase):
         self.assertFalse(os.path.exists(self.wt), out)
         self.assertIn('工作树删了', out); self.assertNotIn('存档提交', out)
         self.assertEqual(n, g(self.repo, 'rev-list', '--count', self.br))
+
+    def test_archive_on_a_task_that_never_started_is_refused_in_plain_words(self):
+        """需求根这类没开工的任务（记录里没有分支、没有工作区）发“存档后清”：不报服务内部出错，人话拒绝说这件还没开工、没有工作区可存档。"""
+        t = self.t.create_need_root(str(self.repo), '未开工', '做点什么')
+        self.assertEqual('open', t['status']); self.assertNotIn('branch', t); self.assertNotIn('worktree', t)
+        out = self.b.task_command(self.e.ev(f'/task clean {self.t.ref(t)} 存档后清'))
+        self.assertIn('这件还没开工，没有工作区可存档', out)
+        self.assertNotIn('服务内部出错', out); self.assertNotIn('没存成', out)
+        self.assertEqual('open', self.t.load(t['id'])['status'], '什么都没动')
 
     def test_archive_then_clean_works_for_the_owner_in_a_group(self):
         """主人在群里发存档后清：照办，和私聊一样（只拒非主人）。"""
@@ -244,8 +272,8 @@ class CleanDirty(unittest.TestCase):
         self.plain(out)
         self.assertFalse(self.t.load(self.task['id']).get('cleaned'))
 
-    def test_failed_archive_with_an_unknown_reason_does_not_quote_git(self):
-        """存档时 git 因为认不出的原因没办成：回执只说没存成、原因认不出来，不带 git 原话和路径；原话进决策日志，查得到。"""
+    def test_failed_archive_with_an_unknown_reason_gives_one_git_line_and_a_manual_step(self):
+        """存档时 git 因为认不出的原因没办成：回执说没存成、原因认不出来，带 git 原话一句和到工作区手动处理的下一步；完整原话进决策日志，查得到。"""
         real = self.t.git
         def fake(repo, *a):
             if a and a[0] == 'add': return subprocess.CompletedProcess((), 128, '', 'fatal: some unforeseen trouble in ' + str(self.e.base) + '/tasks/x\n')
@@ -253,7 +281,9 @@ class CleanDirty(unittest.TestCase):
         self.t.git = fake; self.addCleanup(setattr, self.t, 'git', real)
         out = self.clean('存档后清')
         self.assertTrue(os.path.isdir(self.wt), out); self.assertIn('没存成', out); self.assertIn('认不出', out)
-        self.plain(out)
+        self.assertIn('fatal: some unforeseen trouble', out, '回执带 git 原话一句')
+        self.assertIn(str(self.wt), out); self.assertIn('手动处理', out)
+        self.assertNotIn('[GNUPG', out)
         self.assertIn('some unforeseen trouble', open(self.t.DECISIONS, encoding='utf-8').read())
 
 

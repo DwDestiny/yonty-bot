@@ -308,13 +308,15 @@ class WhitelistAndCleanEnv(Base):
             ("工作树文件可读", "cat in-tree.txt", 0, "工作树里的文件"),
             ("已批项目外读可读", "cat " + shlex.quote(shared + "/approved.txt"), 0, "已批的项目外材料"),
             ("/etc/passwd 不存在", "cd / && cat etc/passwd", 1, ""),
-            ("/proc/version 不存在", "cat /proc/version", 1, ""),
+            ("/proc/version 被盖成不可读", "cat /proc/version", 1, ""),
             ("未批 home 文件不存在", "cd " + shlex.quote(str(self.e.home)) + " && cat ordinary-home.txt", 1, ""),
             ("runtime_public 仍可读", "cat /etc/hosts >/dev/null && echo runtime-ok", 0, "runtime-ok"),
             ("git 仍可跑", "git --version", 0, "git version"),
             ("python3 仍可跑", "python3 --version", 0, "Python"),
         ]
+        rows.append(("python 在箱里拿到工作目录", "python3 -c 'import os;print(os.getcwd())'", 0, os.path.realpath(task["worktree"])))
         if shutil.which("node"): rows.append(("node 仍可跑", "node --version", 0, "v"))
+        if shutil.which("node"): rows.append(("node 在箱里拿到工作目录", "node -e 'console.log(process.cwd())'", 0, os.path.realpath(task["worktree"])))
         if shutil.which("npm"): rows.append(("npm 仍可跑", "npm --version", 0, ""))
         for label, cmd, want_rc, needle in rows:
             with self.subTest(whitelist=label):

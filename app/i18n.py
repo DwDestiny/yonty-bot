@@ -486,6 +486,7 @@ TEXT = {
     "task.budget_why": {"zh": "检查点依据：{why}", "en": "Checkpoint basis: {why}"},
     "task.verify": {"zh": "验证命令：{cmd}", "en": "Verification command: {cmd}"},
     "task.branch_line": {"zh": "分支 {branch}", "en": "branch {branch}"},
+    "task.wip_line": {"zh": "换人前的改动在 wip 提交 {wip}（分支 {branch}）", "en": "changes from before the handover are in wip commit {wip} (branch {branch})"},
     "task.repo": {"zh": "仓库 {repo}", "en": "Repository {repo}"},
     "task.cut_merge": {"zh": "从 {base} 切出，合并到 {target}", "en": "Cut from {base}, merges into {target}"},
     "task.worktree": {"zh": "工作树 {path}", "en": "Worktree {path}"},

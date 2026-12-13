@@ -21,7 +21,7 @@ import json, os, re, secrets, subprocess, sys, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 fsio = tk.fsio   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "uncommitted", "clone_uncommitted", "uncommitted_text", "git_why", "archive_wip", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
+__all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "uncommitted", "clone_uncommitted", "uncommitted_text", "git_why", "git_failure_detail", "git_failure_advice", "git_step_why", "sentence_body", "archive_wip", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
 
 
 def github_slug(repo):
@@ -316,36 +316,92 @@ def _git_why(t, text):
     return tk.git_why(t, text)
 
 
+def _git_first_line(text):
+    """git 原话里给主人看的第一行：压成一行、滤掉密钥样内容。没有输出返回空。"""
+    for ln in tk.SECRET((text or "").strip()).splitlines():
+        ln = ln.strip()
+        if ln: return ln[:220]
+    return ""
+
+
+def git_failure_detail(t, text):
+    """git 失败的原因：先给人话，再带 git 原话一句（不多行倒给主人）。text 是 git 的标准错误或输出。"""
+    human = _git_why(t, text or "")
+    line = _git_first_line(text or "")
+    return human + (T('（git：{0}）', line) if line else "")
+
+
+def git_failure_advice(t, text):
+    """按 git 失败原因给下一步：认得出的说具体动作，认不出的给到工作区/clone 里手动处理。"""
+    wt = t.get("worktree") or ""
+    low = (text or "").lower()
+    if "index.lock" in low: return T('确认没有 git 进程在跑后，删掉 {0} 里的 .git/index.lock，再试一次。', wt)
+    if "gpg failed to sign" in low or "failure sign" in low or "no secret key" in low:
+        return T('修好本机签名钥匙，或按仓库维护者的意思调整签名要求，再试一次。')
+    if t.get("clone"): return T('到 clone 路径 {0} 里手动处理后再试一次。', wt)
+    return T('到工作区 {0} 里手动处理后再试一次。', wt)
+
+
+def git_step_why(t, step, text):
+    """一步 git 没办成的完整说明：步骤人话 + 原因（含 git 原话一句）+ 下一步。"""
+    return T('{0}：{1}；{2}', step, tk.git_failure_detail(t, text), tk.git_failure_advice(t, text))
+
+
+def sentence_body(text):
+    """把已经带句末标点的原因句嵌进下一句时去掉末尾标点，避免拼出“再试一次。。改动还在”。"""
+    return (text or '').rstrip('。.!！')
+
+
 def archive_wip(t):
     """/task clean 存档后清的第一步：工作区里所有改动（含没跟踪的文件；软链按软链自己存，不跟进去）提交成任务分支上的一个存档提交；
     被忽略的文件（.gitignore 里的，常是凭据）不存，本来也不挡删。没有要存的就不提交。
     返回 (存档提交的短哈希, 没存成的原因)，原因不空时调用方不删工作区。嵌着的 git 仓库存不进去：不存，刚才加进暂存区的撤回来。
     独立 clone（定时运行、带范围的成员）走 _archive_clone；分支由 remove_worktree 拉回主仓库。"""
-    wt, b = t.get("worktree") or "", t["branch"]
-    if not os.path.isdir(wt): return "", T('工作区已经不在了')
+    b = t.get("branch") or ""
+    if not b: return "", T('这件还没开工，没有工作区可存档')   # 需求根这类不开会话的：记录里没有分支、没有工作区，没什么可存
+    wt = t.get("worktree") or ""
+    if not os.path.isdir(wt): return "", ""   # 没有东西可存：后面按普通清理回答“已经清过了”
     if t.get("clone"): return _archive_clone(t, b)
     if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return "", T('工作树不在任务分支上（可能停在变基中途）')
     r = tk.git(wt, "add", "-A")
-    if r.returncode: return "", _git_why(t, r.stderr or r.stdout)
-    emb = _embedded(tk.git(wt, "diff", "--cached", "--raw").stdout)
+    if r.returncode: return "", tk.git_step_why(t, T('git 没加成'), r.stderr or r.stdout)
+    d = tk.git(wt, "diff", "--cached", "--raw")
+    if d.returncode: return "", tk.git_step_why(t, T('git 看暂存改动没成'), d.stderr or d.stdout)
+    emb = _embedded(d.stdout)
     if emb: tk.git(wt, "reset", "-q"); return "", _archive_why(emb)
     if tk.git(wt, "diff", "--cached", "--quiet").returncode == 0: return "", ""   # 没有要存的
-    r = tk.git(wt, *ARCHIVE_IDENT, "commit", "-q", "--no-verify", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)))
-    if r.returncode: return "", _git_why(t, r.stderr or r.stdout)
+    r = tk.git(wt, *ARCHIVE_IDENT, "commit", "-q", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)))
+    if r.returncode: return "", tk.git_step_why(t, T('git 提交没成'), r.stderr or r.stdout)
     return tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip(), ""
 
 
+def _archive_fail(t, step, r):
+    """独立 clone 存档的一步没成：沙箱都搭不起来就没有 git 原话，其余带 git 原话一句。"""
+    if r is None: return "", T('{0}：{1}', step, tk.box_why(t))
+    return "", tk.git_step_why(t, step, r.stderr or r.stdout)
+
+
 def _archive_clone(t, b):
-    """独立 clone 里的存档提交：里面的 git 配置归任务写，沙箱外一条 git 都不对它跑，只走 clone_git（在沙箱里跑，只回标准输出），成没成看分支头换没换。"""
+    """独立 clone 里的存档提交：里面的 git 配置归任务写，沙箱外一条 git 都不对它跑，只走 clone_git（在沙箱里跑）；成没成看分支头换没换。"""
     if not tk.sandbox(t): return "", tk.box_why(t)
-    before = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
+    before_r = tk.clone_git(t, "rev-parse", "--short", "HEAD", result=True)
+    if before_r is None or before_r.returncode: return _archive_fail(t, T('git 问分支头没成'), before_r)
+    before = before_r.stdout.strip()
     if not before or tk.clone_git(t, "symbolic-ref", "--short", "HEAD").strip() != b: return "", T('工作树不在任务分支上（可能停在变基中途）')
-    if not tk.clone_git(t, "status", "--porcelain").strip(): return "", ""   # 没有要存的
-    tk.clone_git(t, "add", "-A")
-    emb = _embedded(tk.clone_git(t, "diff", "--cached", "--raw"))
+    st = tk.clone_git(t, "status", "--porcelain", result=True)
+    if st is None or st.returncode: return _archive_fail(t, T('git 问工作区状态没成'), st)
+    if not st.stdout.strip(): return "", ""   # 没有要存的
+    ar = tk.clone_git(t, "add", "-A", result=True)
+    if ar is None or ar.returncode: return _archive_fail(t, T('git 没加成'), ar)
+    d = tk.clone_git(t, "diff", "--cached", "--raw", result=True)
+    if d is None or d.returncode: return _archive_fail(t, T('git 看暂存改动没成'), d)
+    emb = _embedded(d.stdout)
     if emb: tk.clone_git(t, "reset", "-q"); return "", _archive_why(emb)
-    tk.clone_git(t, *ARCHIVE_IDENT, "commit", "-q", "--no-verify", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)))
-    after = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
+    cr = tk.clone_git(t, *ARCHIVE_IDENT, "commit", "-q", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)), result=True)
+    if cr is None or cr.returncode: return _archive_fail(t, T('git 提交没成'), cr)
+    after_r = tk.clone_git(t, "rev-parse", "--short", "HEAD", result=True)
+    if after_r is None or after_r.returncode: return _archive_fail(t, T('git 问分支头没成'), after_r)
+    after = after_r.stdout.strip()
     if not after or after == before: return "", T('存档提交没成')
     return after, ""
 
