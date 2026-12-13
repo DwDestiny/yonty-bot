@@ -2607,5 +2607,8 @@
   "这件还没开工，没有工作区可存档": "this task has not started yet, so there is no workspace to archive",
   "{0} 这件还没开工，没有工作区可存档。": "{0} has not started yet, so there is no workspace to archive.",
   "{0} 装在私密目录 {1} 下，带范围的成员在沙箱里用不了它；要用请装到别处": "{0} is installed under private directory {1}, so members with a scope cannot use it in the sandbox; to use it, install it somewhere else",
-  "装在私密目录 {0} 下": "installed under private directory {0}"
+  "装在私密目录 {0} 下": "installed under private directory {0}",
+  "agy 走 ACP 续会话不能换工作目录": "agy's ACP session resume cannot change working directory",
+  "认不出范围-工具 {0}。可用写法：{1}；shell 的别名 {2} 会按 Bash 认；带参数限定写成 Bash(git:*)。": "Unrecognized tool scope entries: {0}. Available spellings: {1}; shell aliases {2} are recognized as Bash; write parameter-qualified rules as Bash(git:*).",
+  "{0}：上一轮在 {1}（{2}），这轮工作区是 {3}，这轮新开会话，上一轮的上下文用 tasks.py history 查。": "{0}: the previous round ran in {1} ({2}) while this round's workspace is {3}, so this round starts a new session; use tasks.py history for the previous context."
 }

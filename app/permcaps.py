@@ -2,7 +2,7 @@
 """成员权限的中立能力词表、五家 harness 的工具名映射和旧 Claude tools 兼容翻译。
 
 Input:  权限范围里的 caps 和 caps_catalog；人写新配置时用的能力别名；五家 harness 的原生工具名；旧 scope["tools"]
-Output: CAPS_V1、CAP_INPUT_ALIASES、CAPS_CATALOGS、HARNESS_MAP、HARNESS_MAP_EVIDENCE、LEGACY_TOOL_CAPS；词表展开、原生工具归一、旧 tools 和权限规则翻译函数
+Output: CAPS_V1、CAP_INPUT_ALIASES、CAPS_CATALOGS、HARNESS_MAP、HARNESS_MAP_EVIDENCE、LEGACY_TOOL_CAPS；词表展开、原生工具归一、成员权限写入前的工具名拆分/归一、旧 tools 严格翻译和权限规则翻译函数
 Pos:    P1b 权限中立化的纯数据地基。词表字符串进状态文件后只能新增不能改名；本模块不做权限判定，也不读实例状态。
         映射表里没有的格子是“待核”，None 是已确认没有/未接入直接结构化工具；两者都不是权限拒绝。
         agy、Devin、ZCode 的一格映射由真机探针落定，证据编号在 HARNESS_MAP_EVIDENCE，夹具在 tests/fixtures/p1b_mr2/
@@ -185,6 +185,75 @@ LEGACY_TOOL_CAPS = {
 }
 LEGACY_INTERNAL_TOOLS = ("TodoWrite", "ToolSearch")
 
+# 成员权限里 shell 的输入别名：各家适配表里的原生 shell 名都认，另外收人常写的 shell / execute_command。
+# 它们只是“写进成员档案前”的输入写法；存盘和范围文件里的对照名一律归一成 Claude 形状的 Bash。
+def shell_tool_aliases():
+    """shell.exec 在成员权限输入里认的别名（含 canonical 的 Bash），按大小写不敏感排序；只差大小写的写法列一次。"""
+    out = {}
+    for name in ("shell", "execute_command") + tuple(x for row in HARNESS_MAP.values() for x in (row.get("shell.exec") or ())):
+        out.setdefault(name.casefold(), name)
+    return tuple(sorted(out.values(), key=str.casefold))
+
+
+def _legacy_canonical_map():
+    out = {}
+    for name in tuple(LEGACY_TOOL_CAPS) + LEGACY_INTERNAL_TOOLS:
+        out[name.casefold()] = name
+    for name in shell_tool_aliases():
+        out[name.casefold()] = "Bash"
+    return out
+
+
+LEGACY_CANONICAL_MAP = _legacy_canonical_map()
+
+
+def split_legacy_tools(value):
+    """成员权限工具列表按括号感知拆开：空白和逗号在括号外才算分隔，Bash(git status:*) 这类限定里的空格留在同一个工具名里。"""
+    if isinstance(value, (list, tuple)): return list(value)
+    out, buf, depth = [], [], 0
+    for ch in str(value or ""):
+        if ch == "(":
+            depth += 1; buf.append(ch)
+        elif ch == ")" and depth:
+            depth -= 1; buf.append(ch)
+        elif not depth and (ch.isspace() or ch in ",，、"):
+            if buf: out.append("".join(buf)); buf = []
+        else:
+            buf.append(ch)
+    if buf: out.append("".join(buf))
+    return out
+
+
+def normalize_legacy_tool(tool):
+    """一个成员权限工具名归一成存盘的 Claude 形状：大小写不敏感；shell 别名归一成 Bash；
+    Tool(spec) 的限定部分原样保留。认不出返回空串。"""
+    if not isinstance(tool, str): return ""
+    text = tool.strip()
+    m = re_match_rule(text)
+    if not m: return ""
+    base, _spec = m
+    canon = LEGACY_CANONICAL_MAP.get(base.casefold(), "")
+    return (canon + text[len(base):]) if canon else ""
+
+
+def normalize_legacy_tools(tools):
+    """一组成员权限工具名按输入顺序归一、去重。认不出的原样留在 tools 里，同时列进 unknown；
+    这个入口只给写入前用，调用方看到 unknown 后整条拒绝；已存档案的翻译不走这里。"""
+    if isinstance(tools, str) or tools is None:
+        raise ValueError("legacy tools must be a sequence")
+    try: values = list(tools)
+    except TypeError:
+        raise ValueError("legacy tools must be a sequence") from None
+    out, unknown = [], []
+    for tool in values:
+        canon = normalize_legacy_tool(tool)
+        if canon:
+            if canon not in out: out.append(canon)
+        else:
+            if tool not in unknown: unknown.append(tool)
+            if tool not in out: out.append(tool)
+    return {"tools": out, "unknown": unknown}
+
 
 def catalog_caps(catalog=CATALOG_V1):
     """一个冻结词表版本的原子能力，按词表顺序返回新列表；版本未登记时报错。"""
@@ -229,13 +298,24 @@ def expand_input_caps(values, catalog=CATALOG_V1):
     return _expand_atoms(atoms, known)
 
 
+def legacy_tool_base(tool):
+    """一个旧工具名的基名（去掉参数限定）。只做精确名匹配：空白、大小写和 shell 别名都不归一，认不出返回空串。"""
+    if not isinstance(tool, str): return ""
+    m = re_match_rule(tool)
+    if not m: return ""
+    base, _spec = m
+    return base if base in LEGACY_TOOL_CAPS or base in LEGACY_INTERNAL_TOOLS else ""
+
+
 def legacy_tool_cap(tool):
-    """一个旧 Claude 工具名对应的原子能力；内部工具和未登记名字返回空串。空串表示没有 caps 项，不按任何 fs.* 猜。"""
-    return LEGACY_TOOL_CAPS.get(tool, "") if isinstance(tool, str) else ""
+    """一个旧 Claude 工具名对应的原子能力；Tool(spec) 按基名精确认，大小写和 shell 别名不归一。
+    内部工具和未登记名字返回空串。空串表示没有 caps 项，不按任何 fs.* 猜。"""
+    return LEGACY_TOOL_CAPS.get(legacy_tool_base(tool), "")
 
 
 def translate_legacy_tools_detail(tools):
-    """旧 tools 数组的翻译明细：caps 按旧数组顺序去重；TodoWrite/ToolSearch 进 internal；未登记名字进 unknown，不静默猜能力。"""
+    """旧 tools 数组的翻译明细：caps 按旧数组顺序去重；TodoWrite/ToolSearch 进 internal；未登记名字进 unknown，不静默猜能力。
+    这是已存档案的严格读取入口：大小写和别名不归一。"""
     if isinstance(tools, str) or tools is None:
         raise ValueError("legacy tools must be a sequence")
     try: values = list(tools)
@@ -246,8 +326,9 @@ def translate_legacy_tools_detail(tools):
         cap = legacy_tool_cap(tool)
         if cap:
             if cap not in caps: caps.append(cap)
-        elif tool in LEGACY_INTERNAL_TOOLS:
-            if tool not in internal: internal.append(tool)
+        elif legacy_tool_base(tool) in LEGACY_INTERNAL_TOOLS:
+            name = legacy_tool_base(tool)
+            if name not in internal: internal.append(name)
         else:
             if tool not in unknown: unknown.append(tool)
     return {"caps": caps, "internal": internal, "unknown": unknown}
@@ -335,6 +416,11 @@ def _capability_name(name):
     return [cap] if cap else []
 
 
+def canonical_permission_tools():
+    """成员权限工具名的 canonical 写法（Claude 形状，含内部计划工具）；给人列可用写法用。"""
+    return tuple(LEGACY_TOOL_CAPS) + LEGACY_INTERNAL_TOOLS
+
+
 def _deny_capabilities(values):
     """Role deny entries -> atomic capabilities. Input may be a comma-separated environment value or a sequence."""
     if values is None: return []
@@ -379,8 +465,7 @@ def permission_rule_caps(rule):
     """一条权限规则盖哪些原子能力。Claude 的 Read 路径规则同时盖读、搜和列目录；其余规则保持一对一。"""
     cap, spec = permission_rule(rule)
     if not cap: return [], spec
-    m = re_match_rule(rule.strip()) if isinstance(rule, str) else None
-    if m and m[0] == "Read" and cap == "fs.read.file":
+    if legacy_tool_base(rule) == "Read" and cap == "fs.read.file":
         return ["fs.read.file", "fs.search.content", "fs.search.path", "fs.search.list"], spec
     return [cap], spec
 
@@ -395,6 +480,7 @@ def re_match_rule(text):
 __all__ = ["CATALOG_V1", "CAPS_V1", "CAP_INPUT_ALIASES", "CAPS_CATALOGS", "INTERNAL_PLAN", "SERVICE_CONTROL", "SCOPE_EXPAND",
            "HARNESS_NAMES", "HARNESS_MAP", "HARNESS_MAP_EVIDENCE", "SCOPE_EXPAND_TOOLS", "INTERNAL_PLAN_TOOLS",
            "catalog_caps", "expand_caps", "expand_input_caps", "LEGACY_TOOL_CAPS", "LEGACY_INTERNAL_TOOLS",
+           "shell_tool_aliases", "canonical_permission_tools", "split_legacy_tools", "normalize_legacy_tool", "normalize_legacy_tools", "legacy_tool_base",
            "legacy_tool_cap", "translate_legacy_tools_detail", "translate_legacy_tools", "legacy_caps",
            "reverse_map", "capability_of", "mapping_state", "event_capability", "claude_tool_for", "native_tool_map",
            "permission_rule", "permission_rule_caps", "native_deny_tools"]

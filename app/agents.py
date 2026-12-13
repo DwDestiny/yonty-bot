@@ -2111,7 +2111,7 @@ def _under(p, d): return bool(d) and (p == d or p.startswith(d.rstrip(os.sep) + 
 
 
 def scope_caps_of(sc):
-    """一份范围文件给出的原子能力，跟钩子（scope_guard.scope_caps）同一个口径：v2 按冻结词表展开，旧的 tools 精确翻译。
+    """一份范围文件给出的原子能力，跟钩子（scope_guard.scope_caps）同一个口径：v2 按冻结词表展开，旧的 tools 严格翻译（大小写和别名不归一）。
     默认范围和只为搭沙箱的范围返回 None（它们不是工具白名单）；范围形状不对、读不出能力就抛 ValueError，调用方按更窄处理，不换成空列表接着跑。"""
     if not isinstance(sc, dict): raise ValueError("scope is not an object")
     if sc.get("profile") == "default" or sc.get("caps") == "*" or sc.get("box_only") is True: return None

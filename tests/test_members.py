@@ -409,6 +409,55 @@ class PermTest(Base):
         self.add('Kid2', parent='Boss', read=str(self.e.work / 'other'))
         self.assertEqual(len(self.notes), n + 1)   # 超出上级的：再批
 
+    def test_tool_names_are_normalized_before_member_record_is_written(self):
+        """权限工具名写进档案前走统一入口：大小写和 shell 别名归一；带空格的 Bash(...) 限定是一个工具名；认不出的整条拒。"""
+        m = self.add('Max', tools='read write bash')
+        self.assertEqual(m['perms']['tools'], ['Read', 'Write', 'Bash'])
+        q = self.add('Qual', tools='Read Bash(git status:*)')
+        self.assertEqual(q['perms']['tools'], ['Read', 'Bash(git status:*)'])
+        ok, msg = self.cmd('member', do='set', name='Max', tools='write bash')
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.M.get(self.me, 'Max')['perms']['tools'], ['Write', 'Bash'])
+        ok, msg = self.cmd('member', do='add', name='Bad', repo=self.repo, intro='测试成员', objective='把活做好', tools='Read NoSuchTool')
+        self.assertFalse(ok)
+        for word in ('NoSuchTool', 'Read', 'Bash'):
+            self.assertIn(word, msg)
+        self.assertIsNone(self.M.get(self.me, 'Bad'))
+
+    def test_explicit_empty_tools_is_refused_on_add(self):
+        """member add 显式传 --tools "" 当场拒：空串不是“零工具白名单”，不限工具就不带这个参数；set 里空串仍是清空这一类。"""
+        for raw in ('', '   '):
+            with self.subTest(raw=raw):
+                ok, msg = self.cmd('member', do='add', name='Empty', repo=self.repo, intro='测试成员', objective='把活做好', tools=raw)
+                self.assertFalse(ok, msg)
+                self.assertIn('不限工具就别带 --tools', msg); self.assertIn('要限就写上允许的工具', msg)
+                self.assertIsNone(self.M.get(self.me, 'Empty'))
+        m = self.add('Plain')
+        self.assertIsNone(m.get('perms'), '不带 --tools 才是不限工具（不带成员级范围）')
+        self.add('Max', tools='Read Bash')
+        ok, msg = self.cmd('member', do='set', name='Max', tools='', why='不用工具')
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.M.get(self.me, 'Max')['perms']['tools'], [], 'set 里的空串仍是清空这一类')
+
+    def test_legacy_member_tools_stay_strict_on_read_without_rewriting_disk(self):
+        """升级前档案里的非规范工具名：读出来、派活范围都按原样严格翻译（拿不准就不给）；不写 tools 的改范围不把旧写法顺手改写落盘。"""
+        self.add('Old', tools='Read Bash')
+        mp = Path(self.e.inst) / 'state' / 'members.json'
+        d = json.loads(mp.read_text(encoding='utf-8'))
+        raw_tools = ['read', 'bash', 'Bash(git status:*)', 'run_command', 'Read2']
+        d['members']['Old']['perms']['tools'] = list(raw_tools)
+        mp.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        m = self.M.get(self.me, 'Old')
+        self.assertEqual(m['perms']['tools'], raw_tools)
+        self.assertEqual(self.M.effective(self.me, m)['tools'], raw_tools)
+        sc = json.loads(Path(self.M.scope_file(self.me, m)).read_text(encoding='utf-8'))
+        self.assertEqual(sc['tools'], raw_tools)
+        self.assertEqual(sc['caps'], ['shell.exec'], '只有精确的 Bash(...) 基名能翻出 shell；小写和别名不翻')
+        ok, msg = self.cmd('member', do='set', name='Old', actions='无')
+        self.assertTrue(ok, msg)
+        disk = json.loads(mp.read_text(encoding='utf-8'))['members']['Old']['perms']['tools']
+        self.assertEqual(disk, raw_tools, '没改 tools 时旧写法不主动落盘改写')
+
     def test_outside_perm_request_short_writes_read_paths(self):
         """项目外权限请求发给主人的文字里，读范围统一走短写：不露机器内的绝对路径，还看得出是哪个目录。"""
         self.add('Max', read=self.shared)
@@ -439,6 +488,46 @@ class PermTest(Base):
         self.assertEqual(self.t.run_env(t).get('FCB_SCOPE'), t['scope'])   # 聊天派的活也按成员范围拦工具
         plain = self.e.task(title='普通')
         self.assertFalse(plain.get('scope')); self.assertNotIn('FCB_SCOPE', self.t.run_env(plain))   # 不是成员的照旧
+
+
+class EmptyToolsAddEnTest(Base):
+    LANG = 'en'
+
+    def test_explicit_empty_tools_receipt_is_english(self):
+        ok, msg = self.cmd('member', do='add', name='Empty', repo=self.repo, intro='test member', objective='do the work', tools='')
+        self.assertFalse(ok, msg)
+        self.assertIn('--tools', msg); self.assertIn('allowed tools', msg)
+        self.assertNotRegex(msg, r'[\u4e00-\u9fff]')
+
+
+class AcpScopedShellTest(Base):
+    def test_agy_acp_scoped_shell_refused_at_creation_and_at_scope_change(self):
+        """agy 走 ACP 时带范围（读边界）又有 shell 的成员：ACP 改不了 shell 参数，钩子改写做不了，硬边界保证不了——
+        建成员和改范围当场拒并说清，不等到派活才失败；去掉 Bash 或换 stream-json 就能建。"""
+        self.t.T['agents']['agy'].update(transport='acp')
+        try:
+            ok, msg = self.cmd('member', do='add', name='Sh1', agent='agy', repo=self.repo, intro='测试成员', objective='把活做好', read=self.shared, tools='Read Bash')
+            self.assertFalse(ok, '带读边界又有 shell 的 agy ACP 成员不该建成')
+            self.assertIn('ACP', msg); self.assertIn('shell', msg)
+            ok, msg = self.cmd('member', do='add', name='Sh2', agent='agy', repo=self.repo, intro='测试成员', objective='把活做好', read=self.shared, tools='Read')
+            self.assertTrue(ok, msg)   # 没有 shell：读边界靠钩子核，能建
+            ok, msg = self.cmd('member', do='set', name='Sh2', tools='Read Bash', why='要跑命令')
+            self.assertFalse(ok, '改范围加上 shell 也该当场拒')
+            ok, msg = self.cmd('member', do='set', name='Sh2', tools='Read Write', why='要改文件')
+            self.assertTrue(ok, msg)   # 不涉 shell 的改范围不受影响
+        finally: self.t.T['agents']['agy'].pop('transport', None)
+        ok, msg = self.cmd('member', do='add', name='Sh3', agent='agy', repo=self.repo, intro='测试成员', objective='把活做好', read=self.shared, tools='Read Bash')
+        self.assertTrue(ok, msg)   # stream-json：钩子能改写，能建
+
+    def test_agy_acp_variant_shell_spelling_hits_acp_refusal_after_normalization(self):
+        """变体写法先归一成 shell 再进 ACP 判断：ACP 下回的是 ACP 这两条出路，不是等到派活才把名字丢掉。"""
+        self.t.T['agents']['agy'].update(transport='acp')
+        try:
+            ok, msg = self.cmd('member', do='add', name='ShV', agent='agy', repo=self.repo, intro='测试成员', objective='把活做好', read=self.shared, tools='Read run_command')
+            self.assertFalse(ok, msg)
+            for word in ('ACP', 'shell', 'Bash', 'stream-json'):
+                self.assertIn(word, msg)
+        finally: self.t.T['agents']['agy'].pop('transport', None)
 
 
 class LiveScopeTest(Base):
@@ -1022,6 +1111,30 @@ class TokenTest(Base):
         self.assertIn('--conversation', cmd)
         self.t.update(a['id'], status='failed')
         self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # 上一个没收完：不接半截的对话
+
+    def test_agy_acp_resume_only_in_same_worktree(self):
+        """agy 走 ACP：session/load 续的是服务端会话，cwd 换不了（真机第三轮 proj#9：agy 报的还是上一件的目录，交回被 cwd 核对拦下）。
+        换工作树就不续会话（新开），档案里记一笔；同一工作树照续。stream-json 每轮进程就在新工作树里起，换工作树照续。"""
+        self.add('Ann', agent='agy', line='写稿')
+        a = self.e.task(member='Ann', thing='写稿', agent='agy', model='gemini-4-neon-medium', status='done')
+        self.t.update(a['id'], status='done', session_id='conv-1', worktree=str(self.e.work / 'wt-8'))
+        self.head(self.t.load(a['id']), 0, 5 * 3600)
+        b = self.e.task(member='Ann', thing='写稿', agent='agy', model='gemini-4-neon-medium', status='approved')
+        self.t.update(b['id'], worktree=str(self.e.work / 'wt-9'))
+        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'conv-1')   # stream-json：换工作树照续
+        self.t.T['agents']['agy'].update(transport='acp')
+        try:
+            self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # ACP：换工作树新开，不续
+            notes = self.t._sib_path(self.t.load(b['id']), '.md')
+            text = Path(notes).read_text(encoding='utf-8')
+            self.assertIn('ACP', text, '档案里要记一笔为什么新开')
+            self.assertEqual(text.count('yb-acp-cwd-note:v1'), 1, '去重按固定机器标记，不按翻译后的句子')
+            self.t.update(b['id'], worktree=str(self.e.work / 'wt-10'))
+            self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # 又换工作树也不续
+            self.assertEqual(Path(notes).read_text(encoding='utf-8').count('yb-acp-cwd-note:v1'), 1, '同一个原因只记一次')
+            self.t.update(b['id'], worktree=str(self.e.work / 'wt-8'))
+            self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'conv-1')   # 同一工作树照续
+        finally: self.t.T['agents']['agy'].pop('transport', None)
 
     def test_devin_member_continues_same_session(self):
         """5.0 S6：Devin 成员跟 agy 一样接着同一段会话（session/load）：隔了很久、上下文不小也接着，成员选“新开”或上一个没收完就不接。"""

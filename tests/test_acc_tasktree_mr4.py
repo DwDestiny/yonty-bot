@@ -400,13 +400,15 @@ class ResidueTest(Base):
     def cfg_patch(self, cfg):
         super().cfg_patch(cfg)
         cfg['tasks'].setdefault('tree', {})['session_residue_chars'] = RESIDUE_CHARS
+        transport = 'stream-json' if self._testMethodName.startswith('test_stream_json') else 'acp'
+        cfg['tasks'].setdefault('agents', {}).setdefault('agy', {})['transport'] = transport
 
     def same_line(self, root, name):
         """根下同一件事（线）上的一件活，排队等开工。"""
         return self.e.task(title=name, member=LEAD, thing='登录线', status='approved', tree={'parent': root['id']}, brief='接着把登录做完')
 
-    def test_a_new_task_stops_continuing_the_session_once_the_heads_add_up_past_the_budget(self):
-        """句 6：同一段会话里历次提示头累计超过预算——下一件任务不接着上一件的会话（假 agy 的记录里是新一局、会话号不同）；没到预算的照旧接着。"""
+    def three_rows(self):
+        """同一件事上连着开工三件活，返回假 agy 记下的三条调用。第一件提示头过预算的一半，两件累计就超。"""
         self.agy()
         self.assertGreater(len(LONG_WORDS), 550)
         root, node = self.handoff_root(text=LONG_WORDS)
@@ -416,10 +418,34 @@ class ResidueTest(Base):
         b = self.start_prompt(line[1])[0]
         c = self.start_prompt(line[2])[0]
         self.assertGreater(len(self.block(a_prompt)), RESIDUE_CHARS // 2, '前提：一件的提示头就过预算的一半，两件就超')
+        return line, a, b, c
+
+    def test_a_new_task_stops_continuing_the_session_once_the_heads_add_up_past_the_budget(self):
+        """句 6（ACP）：主幕僚 2026-12-13 裁定——真机第三轮证实 ACP 续会话 cwd 换不了、续了交回被拦；“没到预算接着上一件的会话”
+        只对 stream-json 成立，ACP 下换工作树就新开，预算累计无从谈起。第二件、第三件都新开；第二件的档案笔记写明换工作树所以新开。"""
+        line, a, b, c = self.three_rows()
         self.assertEqual(a.get('method'), 'session/new', '第一件新开')
-        self.assertIn(b.get('method'), ('session/load', 'session/resume'), '没到预算的照旧接着上一件的会话')
-        self.assertEqual(b.get('conversation'), a.get('conversation'), '第二件接的是第一件的会话')
-        self.assertEqual(c.get('method'), 'session/new', f'累计超过 {RESIDUE_CHARS} 字：第三件不带上一件的会话号')
+        self.assertEqual(b.get('method'), 'session/new', 'ACP 下第二件换工作树：没到预算也新开')
+        self.assertNotEqual(b.get('conversation'), a.get('conversation'), '第二件不接第一件的会话')
+        self.assertEqual(c.get('method'), 'session/new', '第三件也新开')
+        self.assertNotEqual(c.get('conversation'), b.get('conversation'))
+        notes_path = self.t._sib_path(self.records()[line[1]['id']], '.md')
+        with open(notes_path, encoding='utf-8') as f: notes = f.read()
+        self.assertIn(self.t.ref(self.records()[line[1]['id']]), notes, '这一笔记在第二件任务名下')
+        self.assertIn('agy 走 ACP 续会话不能换工作目录', notes, '写明换工作树所以新开的原因')
+        self.assertIn('这轮新开会话', notes)
+        self.assertIn('yb-acp-cwd-note:v1', notes, '机器去重标记也在')
+
+    def test_stream_json_tasks_continue_the_session_until_the_heads_add_up_past_the_budget(self):
+        """句 6（stream-json）：第一件新开、第二件接着上一件；提示头累计超预算，第三件新开。
+        假 agy 的 stream-json 记录里，续会话表现为 argv 带 --conversation <上一段会话号>，conversation 沿用同一个号。"""
+        _line, a, b, c = self.three_rows()
+        self.assertNotIn('--conversation', a.get('argv') or [], '第一件新开：不带上一段会话号')
+        argv = b.get('argv') or []
+        self.assertIn('--conversation', argv, '没到预算的第二件接着上一件的会话')
+        self.assertEqual(argv[argv.index('--conversation') + 1], a.get('conversation'), '接的是第一件的会话号')
+        self.assertEqual(b.get('conversation'), a.get('conversation'))
+        self.assertNotIn('--conversation', c.get('argv') or [], f'累计超过 {RESIDUE_CHARS} 字：第三件不带上一段会话号')
         self.assertNotEqual(c.get('conversation'), b.get('conversation'))
 
 

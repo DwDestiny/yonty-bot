@@ -163,7 +163,7 @@ def scope_harness(sc):
 
 
 def scope_caps(sc):
-    """范围文件给出的原子能力。v2 直接按冻结词表展开；旧 tools 精确翻译，翻译不了按空处理（失败关闭）。"""
+    """范围文件给出的原子能力。v2 直接按冻结词表展开；旧 tools 严格翻译，大小写和别名不归一；翻译不了按空处理（失败关闭）。"""
     pc = _pc()
     if not pc: return []
     if sc.get("profile") == "default" and not is_default_scope(sc): return []
