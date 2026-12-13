@@ -160,11 +160,42 @@ class VerifyCtlTest(unittest.TestCase):
         self.assertIsNone(reused.poll(), 'reused 不许被杀')
         self.assertTrue(rep['keepalive_closed'])
 
+    def test_restart_same_instance_new_pid_and_final_cleanup(self):
+        """restart：同一运行目录、同一实例路径，旧 pid 退出、新 pid 应答；最后 stop 把实例和运行目录都收掉。假智能体，不调真模型。"""
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-restart'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        run, old_pid, instance = start['run'], start['pid'], start['instance']
+        rr = subprocess.run([str(CTL), 'restart', '--run', run], capture_output=True, text=True, timeout=90)
+        self.assertEqual(0, rr.returncode, rr.stderr + rr.stdout)
+        restart = json.loads(rr.stdout)
+        try:
+            self.assertEqual(old_pid, restart['old_pid'])
+            self.assertNotEqual(old_pid, restart['new_pid'])
+            self.assertTrue(restart['pid_exited'])
+            self.assertEqual(instance, restart['instance'])
+            self.assertTrue(restart['same_instance'])
+            self.assertEqual(run, restart['run'])
+            meta = json.loads((Path(run) / 'server.json').read_text(encoding='utf-8'))
+            self.assertEqual(restart['new_pid'], meta['pid'])
+        finally:
+            sr = subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, sr.returncode, sr.stderr + sr.stdout)
+        stop = json.loads(sr.stdout)
+        self.assertEqual(restart['new_pid'], stop['pid'])
+        self.assertTrue(stop['pid_exited'])
+        self.assertTrue(stop['instance_dir_deleted'])
+        self.assertTrue(stop['run_dir_deleted'])
+        self.assertFalse(os.path.exists(instance), '实例目录要随最后一次 stop 删除')
+        self.assertFalse(os.path.exists(run), '运行目录要随最后一次 stop 删除')
+
     def test_real_mode_help_documents_agents_and_timeout(self):
-        """参数解析：start 有 --agents fake/real，say 有 --timeout，wait 子命令在。"""
+        """参数解析：start 有 --agents fake/real，say 有 --timeout，wait/restart 子命令在。"""
         for args, needles in ((['start', '--help'], ['--agents', '{fake,real}']),
                               (['say', '--help'], ['--timeout']),
-                              (['wait', '--help'], ['--timeout', '--interval'])):
+                              (['wait', '--help'], ['--timeout', '--interval']),
+                              (['ambient', '--help'], ['--run', '--timeout']),
+                              (['restart', '--help'], ['--run', '--timeout'])):
             r = subprocess.run([str(CTL), *args], capture_output=True, text=True, timeout=15)
             self.assertEqual(0, r.returncode, r.stderr)
             for n in needles:
