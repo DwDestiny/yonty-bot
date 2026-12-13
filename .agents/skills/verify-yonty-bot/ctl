@@ -3,6 +3,7 @@
 以主人或同事的身份发文字或斜杠命令，看 bot 发回的全部消息，体检，收尾。
 start --agents real 时 IM 仍是假的、消息照样拦下，但主控/负责人/成员用本机真的智能体 CLI（默认 claude，
 成员和派活按产品自己的配置可指定 agy/devin/pi/zcode）：登录态用真 HOME 下的，stop 按 pid 收干净子进程。
+PATH 上解析不到真 claude（没装、或沙箱没放回登录态和程序）时 start 直接报错并把这个实例收掉，不留一个主控起不来的实例。
 
 Input:  命令行参数（start/say/out/script/lead/tasks/run-task/tick/wait/state/doctor/stop）；复用 tests/test_accept_flow.py 的 Inst 夹具
 Output:  stdout 是 JSON（程序可读）；实例和运行数据在 _tmp/verify/<运行名>/ 下；证据由调用方用 --out 写到 _tmp/verify/evidence/
@@ -106,6 +107,19 @@ def cmd_list(a):
            'next': '按功能文件里的“用 ctl 怎么操作”逐条照抄；全面回归按 scenarios 的 n 顺序走'}, out=getattr(a, 'out', None))
 
 
+def real_start_problem(agents, base):
+    """--agents real 的实例起来后主控能不能用，和 doctor 的「主控用真智能体」同一条规矩：真 claude 解析得到、且不是实例里的假程序。
+    解析不到返回一句原因，能用返回空串。没装 Claude Code 的机器、没放回登录态的沙箱里解析结果是空的——这里只报，不去找。"""
+    resolved = (agents or {}).get('resolved') or {}
+    claude = resolved.get('claude') or ''
+    if not claude:
+        missing = [n for n in ('claude', 'agy', 'devin', 'pi', 'zcode') if not resolved.get(n)]
+        return 'real 模式解析不到真 claude（PATH 上没有）；没解析到的：' + '、'.join(missing)
+    if os.path.realpath(claude).startswith(os.path.realpath(base) + os.sep):
+        return f'real 模式解析到的 claude 是实例里的程序：{claude}'
+    return ''
+
+
 def cmd_start(a):
     patch = {}
     if a.cfg:
@@ -143,6 +157,15 @@ def cmd_start(a):
             with open(os.path.join(run, 'ready.json'), encoding='utf-8') as f:
                 ready = json.load(f)
             r = call(run, 'ping')
+            if a.agents == 'real' and (problem := real_start_problem(r.get('agents'), base_dir)):
+                # 主控没有真 claude 可用：实例留着只会让下一句 say 报一句看不懂的失败。按 pid 收掉、删实例目录和运行目录再回错。
+                st = stop_instance(run)
+                jdump({'ok': False, 'error': problem, 'run': run, 'pid': p.pid,
+                       'resolved': (r.get('agents') or {}).get('resolved') or {},
+                       'stop': {k: st.get(k) for k in ('ok', 'pid_exited', 'instance_dir_deleted', 'run_dir_deleted')},
+                       'hint': f'这台机器的 PATH 上要有已登录的 Claude Code 才能起 real 模式；{CTL} doctor 的「主控用真智能体」是同一条判断。'
+                               '不要为此去装或登录智能体'}, out=a.out)
+                sys.exit(1)
             jdump({'ok': True, 'run': run, 'pid': p.pid, 'instance': r['instance'], 'base': base_dir,
                    'repo': r['repo'], 'port': ready['port'], 'cfg_patch': patch, 'fake_bin': r['fake_bin'],
                    'fake_claude_dir': r['fake_claude_dir'], 'agents': r.get('agents'),
@@ -380,20 +403,27 @@ def cmd_restart(a):
 
 
 def cmd_stop(a):
-    meta = run_meta(a.run)
+    r = stop_instance(a.run, a.keep)
+    jdump(r, out=a.out)
+    sys.exit(0 if r.get('ok') else 1)
+
+
+def stop_instance(run, keep=False):
+    """stop 的实体（cmd_stop 和 real 模式 start 失败时共用）：只关这个运行目录里的实例，核对进程退出、实例目录删除，
+    默认连运行目录一起删（keep=True 保留）。返回回执 dict，ok 是各项核对都过了。"""
+    meta = run_meta(run)
     pid = meta.get('pid')
     instance = ''
     agents = None
     try:
-        pg = call(a.run, 'ping', timeout=10) or {}
+        pg = call(run, 'ping', timeout=10) or {}
         instance = pg.get('instance') or ''
         agents = pg.get('agents')
     except SystemExit:
         pass
-    r = call(a.run, 'stop', timeout=60)
+    r = call(run, 'stop', timeout=60)
     if not r.get('ok'):
-        jdump(r, out=a.out)
-        sys.exit(1)
+        return r
     deadline = time.time() + 30
     while pid_alive(pid) and time.time() < deadline:
         time.sleep(0.1)
@@ -401,7 +431,7 @@ def cmd_stop(a):
     instance_deleted = bool(instance) and not os.path.exists(instance)
     cleanup = None
     cleanup_inner = None
-    cp = os.path.join(a.run, 'cleanup.json')
+    cp = os.path.join(run, 'cleanup.json')
     if os.path.exists(cp):
         try:
             with open(cp, encoding='utf-8') as f:
@@ -410,19 +440,19 @@ def cmd_stop(a):
         except (OSError, ValueError):
             cleanup = None
     run_deleted = False
-    run_kept = bool(a.keep)
+    run_kept = bool(keep)
     delete_error = ''
-    if exited and instance_deleted and not a.keep:
-        if not run_dir_inside_runs(a.run):
+    if exited and instance_deleted and not keep:
+        if not run_dir_inside_runs(run):
             delete_error = '运行目录不在 _tmp/verify/ 下，ctl 不删它'
         else:
             try:
-                shutil.rmtree(a.run)
+                shutil.rmtree(run)
             except FileNotFoundError:
                 pass
             except OSError as e:
                 delete_error = f'{type(e).__name__}: {e}'
-        run_deleted = not os.path.exists(a.run)
+        run_deleted = not os.path.exists(run)
     r.update(pid=pid, pid_exited=exited, instance_dir=instance, instance_dir_deleted=instance_deleted,
              run_dir_kept=run_kept, run_dir_deleted=run_deleted,
              evidence_note='证据默认在 _tmp/verify/evidence/，不进仓库；合并请求正文贴关键证据，不提交证据文件')
@@ -436,8 +466,7 @@ def cmd_stop(a):
         r['hint'] = 'stop 后还有真智能体子进程没收掉：' + json.dumps(cleanup_inner['left'], ensure_ascii=False)
     elif not r['ok']:
         r['hint'] = '进程、实例目录或运行目录的收尾核对没过；保留现场排查。若是实例自己的清理问题，看运行目录 server.log（没删时）'
-    jdump(r, out=a.out)
-    sys.exit(0 if r.get('ok') else 1)
+    return r
 
 
 # ---------- 服务端部分（隐藏命令，用户不直接调） ----------
@@ -977,7 +1006,8 @@ def main():
     p.add_argument('--agents', choices=['fake', 'real'], default='fake',
                    help='fake（默认）：主控/负责人/成员都是假模型，script/lead 排回复；real：IM 仍是假的、消息照样拦下，'
                         '但三个角色用本机真的智能体 CLI（默认 claude，成员级指定走产品自己的配置），登录态用真 HOME 下的，'
-                        'stop 按 pid 收干净子进程。real 模式默认 disable_mcp、tasks.default_agent=claude（--cfg 可覆盖）')
+                        'stop 按 pid 收干净子进程。real 模式默认 disable_mcp、tasks.default_agent=claude（--cfg 可覆盖）；'
+                        'PATH 上解析不到真 claude 时 start 直接报错并收掉实例')
     p.add_argument('--cfg', help='启动前合进实例 config.json 的 JSON 对象补丁，例如 \'{"decide":{"enabled":true}}\'')
     p.add_argument('--out', help='把输出 JSON 存到这个文件（证据）')
     p.set_defaults(fn=cmd_start)
