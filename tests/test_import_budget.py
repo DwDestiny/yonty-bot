@@ -15,8 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# 改后本机预热实例 7 次干净子进程实测中位约 0.22 秒 CPU；上限按任务书取实测 2 倍，留作防回退，不按机器快慢动态放宽。
-CPU_LIMIT_S = 0.45
+# 改后本机预热实例 9 次干净子进程实测中位 0.219 秒 CPU；上限按任务书取实测 2 倍，留作防回退，不按机器快慢动态放宽。
+CPU_LIMIT_S = 0.44
 
 PROBE = """import time, importlib.util, sys
 t = time.process_time()
