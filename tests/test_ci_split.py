@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,15 @@ def passing_tests(count):
     """一个有 count 条通过用例的测试文件。"""
     return ("import unittest\nclass T(unittest.TestCase):\n"
             + "".join(f"    def test_{i}(self):\n        pass\n" for i in range(count)))
+
+
+def passing_tests_multi_class(classes):
+    """一个有多台测试类的文件：{类名: 条数}。"""
+    out = ["import unittest\n"]
+    for name, count in classes.items():
+        out.append(f"class {name}(unittest.TestCase):\n")
+        out.append("".join(f"    def test_{i}(self):\n        pass\n" for i in range(count)))
+    return "".join(out)
 
 
 class SmallRepo:
@@ -229,7 +239,7 @@ class SplitTest(unittest.TestCase):
         repo.write("tests/test_huge.py", passing_tests(31))   # 31 × 5 = 155 秒，自己超过每片上限
         r = repo.cli("check")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("单个测试文件自己超过每片上限", r.stdout)
+        self.assertIn("拆不开仍超每片上限", r.stdout)
         self.assertIn("第 1 片：31 条，1 个文件", r.stdout)
         self.assertNotIn("超过每片上限 150 秒；", r.stdout)
         r = repo.cli("count")
@@ -299,6 +309,66 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(plan_modules(r.stdout), {1: ["test_a", "test_b"]})
         self.assertEqual(r.stdout.splitlines()[-1], "第 1 片预估 200 秒，超过每片上限 150 秒；片数太少或耗时表不准")
 
+    def test_over_limit_file_splits_by_class(self):
+        """超过每片上限的多类文件按类拆：check 报出拆开的文件，类单元（模块.类）进分法、整文件单元不再出现。"""
+        repo = SmallRepo(self)
+        repo.write("tests/test_huge.py", passing_tests_multi_class({"Alpha": 20, "Beta": 20, "Gamma": 20}))
+        repo.files("test_small")
+        repo.history("test_huge 450 60", "test_small 10 1")
+        r = repo.cli("check")
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("超过每片上限、按测试类拆到多片的文件：test_huge", r.stdout)
+        flat = []
+        current = None
+        for line in r.stdout.splitlines():
+            h = re.match(r"第 (\d+) 片：", line)
+            if h:
+                current = int(h.group(1))
+            elif line.startswith("  ") and current:
+                flat += line.split()
+        self.assertEqual(sorted(["test_huge.Alpha", "test_huge.Beta", "test_huge.Gamma"]),
+                         sorted(u for u in flat if u.startswith("test_huge.")), "三类各是一个单元、不重复")
+        self.assertNotIn("test_huge", [u for u in flat if "." not in u], "整文件单元不再出现")
+        self.assertEqual(["test_small"], [u for u in flat if u == "test_small"], "不拆的文件照旧整文件一个单元")
+
+    def test_split_shard_union_is_the_whole_file_and_classes_never_split(self):
+        """拆类的分法在测试编号层面：全文件 60 条正好铺满各片、没有编号跨片重复、同一类的编号落在同一片。"""
+        repo = SmallRepo(self)
+        repo.write("tests/test_huge.py", passing_tests_multi_class({"Alpha": 20, "Beta": 20, "Gamma": 20}))
+        repo.files("test_small")
+        repo.history("test_huge 450 60", "test_small 10 1")
+        r = repo.cli("check", "4")
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        total_line = r.stdout.splitlines()[0]
+        self.assertIn("全量 61 条", total_line)
+        counts = {}
+        for line in r.stdout.splitlines():
+            h = re.match(r"第 (\d+) 片：(\d+) 条", line)
+            if h: counts[int(h.group(1))] = int(h.group(2))
+        self.assertEqual(61, sum(counts.values()), "各片条数相加等于全量：不重不漏")
+        per_shard = {}
+        current = None
+        for line in r.stdout.splitlines():
+            h = re.match(r"第 (\d+) 片：", line)
+            if h: current = int(h.group(1))
+            elif line.startswith("  ") and current:
+                for u in line.split():
+                    if u.startswith("test_huge."):
+                        self.assertNotIn(u, per_shard, "同一个类不拆到两片")
+                        per_shard[u] = current
+        self.assertEqual(3, len(per_shard), "三个类单元都在分法里")
+
+    def test_class_level_history_scales_by_class(self):
+        """时长表里有 模块.类 行：这一类按它自己的秒数折算，不再按比例分摊文件耗时。"""
+        rows = {"test_huge": (450, 60), "test_huge.Alpha": (300, 20)}
+        every = [f"test_huge.{c}.test_{i}" for c, n in (("Alpha", 20), ("Beta", 20), ("Gamma", 20)) for i in range(n)]
+        counts = {"test_huge": 60}
+        units, unit_ids, module_est, split_list = ST.build_units(every, counts, rows)
+        self.assertEqual(["test_huge"], split_list)
+        self.assertEqual(300.0, units["test_huge.Alpha"], "类级行按条数折算（这里条数没变）")
+        self.assertEqual(150.0, units["test_huge.Beta"], "没有类级行的按比例分摊文件预估")
+        self.assertEqual(sorted(every), sorted(x for ids in unit_ids.values() for x in ids), "单元并集等于全集")
+
     def test_check_explains_manual_count_below_heavy_files_plus_one(self):
         repo = SmallRepo(self)
         repo.files("test_a", "test_b", "test_c")
@@ -307,7 +377,7 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(plan_modules(r.stdout), {1: ["test_a"], 2: ["test_b", "test_c"]})
         self.assertEqual(r.stdout.splitlines()[-2:], [
-            "超过每片上限的单个测试文件各占一片，剩余文件至少还要一片；片数至少是 3，收到 2",
+            "超过每片上限、拆不开的单元各占一片，剩余单元至少还要一片；片数至少是 3，收到 2",
             "第 2 片预估 170 秒，超过每片上限 150 秒；片数太少或耗时表不准",
         ])
 

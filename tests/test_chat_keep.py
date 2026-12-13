@@ -375,20 +375,28 @@ class ChatKeepTest(InstBase):
         self.say('甲'); first = next(x for x in self.turns() if 'text' in x and '甲' in x['text']); base = next(x['base'] for x in self.turns() if 'base' in x)
         self.assertIn(base, {p for p, _ in b.KEEPS[self.KEY].base}, 'init 时自带的记进了 base')
         (self.e.fake_state / 'own-once').write_text('x', encoding='utf-8')   # 乙 这一条 init 之后正常生一个子进程（它再生孙进程），然后等 go-on
-        real, late, calls = b.grant, [], []
-        def grant(pid, info):   # 注入点：登记之前叫假程序生一个子进程，等它记下了再登记
+        # 收尾那一眼之后、乙 开跑（登记）之前生一个子进程：先后靠事件顺序钉死——等它记下、再等启动后滴答越过它的启动时间，
+        # 登记那一刻的 since 就必定严格晚于它（原来在登记回调里现生，since 先算好、生子在后，同一滴答才算"之前"，差一个滴答就红）
+        n0 = len(self.turns())
+        with open(self.e.fake_state / 'spawn.fifo', 'wb'): pass
+        end = time.monotonic() + 5
+        while len(self.turns()) == n0 and time.monotonic() < end: time.sleep(0.01)
+        late = [x for x in self.turns()[n0:] if x.get('tag') == 'late']
+        self.assertEqual(1, len(late), '子进程是在乙 开跑之前生的')
+        bt = b.keep_turn.__globals__['_boot_ticks']
+        child_start = int(b.tasks._stat(late[0]['child'])[19])
+        end = time.monotonic() + 5
+        while bt() <= child_start and time.monotonic() < end: time.sleep(0.005)   # 最多一两个滴答（约 10ms 一格）：建立严格的先后，不是放宽阈值
+        self.assertGreater(bt(), child_start, '登记之前滴答已越过子进程的启动时间')
+        real, calls = b.grant, []
+        def grant(pid, info):
             calls.append(pid)
-            n0 = len(self.turns())
-            with open(self.e.fake_state / 'spawn.fifo', 'wb'): pass
-            end = time.monotonic() + 5
-            while len(self.turns()) == n0 and time.monotonic() < end: time.sleep(0.01)
-            late.extend(x for x in self.turns()[n0:] if x.get('tag') == 'late')
             return real(pid, info)
         b.grant = grant
         ev = self.e.ev('乙'); b.enqueue(self.KEY, ev)
         end = time.monotonic() + 5
         while not any(x.get('tag') == 'own' for x in self.turns()) and time.monotonic() < end: time.sleep(0.02)
-        self.assertEqual(1, len(late), '子进程是在登记之前生的'); self.assertEqual([first['pid']], calls, '乙 接着用甲 那个进程')
+        self.assertEqual([first['pid']], calls, '乙 接着用甲 那个进程')
         self.assertIn(first['pid'], b.GRANTS, '乙 这一轮正跑着：跑它的进程登记着')
         own = next(x for x in self.turns() if x.get('tag') == 'own')
         k = b.GRANTS[first['pid']][1]
