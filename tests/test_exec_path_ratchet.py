@@ -511,7 +511,6 @@ LEGACY = {
     ('app/skillhub.py', 'git_link_clean', 'spawn', 'git'): (1, BY_NAME),
     ('app/tasks.py', '<module>', 'path', 'os.environ.get("PATH", "")'): (2, '不是查程序：看机器人用的 Claude 目录在不在 PATH 里，好把它排到最前'),
     ('app/tasks.py', '<module>', 'path', 'os.environ["PATH"]'): (1, '不是查程序：改 PATH，把机器人用的 Claude 目录排到最前'),
-    ('app/tasks.py', 'agent_unbox', 'spawn', 'box'): (1, BWRAP + '；box 是空的时候上一行就返回了，到不了这里'),
     ('app/tasks.py', 'unit_show', 'spawn', 'systemctl'): (1, BY_NAME),
     ('app/tasks_box.py', '_private_cover', 'path', 'os.environ.get("PATH", "")'): (1, '不是查程序：把 PATH 里的目录取了真实路径，盖掉沙箱里不该看到的'),
     ('app/tasks_box.py', '_sandbox', 'which', 'shutil.which("bwrap")'): (1, RUN_BWRAP),
@@ -550,7 +549,7 @@ LEGACY = {
     ('app/upgrade.py', 'sh', 'spawn', 'cmd'): (1, WRAP + '：调用方按名字起 git，另有两处是 sys.executable'),
     ('app/upgrade.py', 'missing_deps', 'which', 'shutil.which'): (1, '依赖检查只问装没装，不起程序'),
 }
-COUNT = 88   # 登记的总处数，等于 LEGACY 里处数的和。只许减
+COUNT = 87   # 登记的总处数，等于 LEGACY 里处数的和。只许减
 
 
 class ScannerRulesTest(unittest.TestCase):

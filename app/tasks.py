@@ -1593,11 +1593,14 @@ def hand_over(tid, why, out, text, ask=True, out_kind=""):
             decide(plabel("decision", "scope_refreeze_failed"), task=ref(t), to=nxt, why=scope_why[:300])
             raise RuntimeError(tr("tasks.handover_scope_failed", why=scope_why) + why)
         err = agent_unbox(t)   # 已是这次交接的执行者：现在才拆建工作树；失败时任务还没改，下一次能原样重试
-        if err: raise RuntimeError(_T('换人没成：{0}。{1}', err, why))
+        if err: raise RuntimeError(_T('换人没成：{0}。{1}', sentence_body(err), why))
         cls, old = agents.AGENTS.get(nxt), agent_of(t).label
         builtin = bool(getattr(cls, "builtin", False))
         back = (t.get("agent_back") or TIERS[0]) if builtin else {"model": choice.get("model") or "", "effort": choice.get("effort") or ""}
-        takeover = (_T('\n[换人接手] 这个任务先由 {0}（{1}）做，{2}，现在换你开新会话接手。它没提交的改动已经存成一个“wip”提交，提交历史要干净就自己整理。先看 git log、git diff 再动手，方向不对就改掉重来。你不在它的沙箱里，推送和合并请求照任务说明自己做。\n', old, t.get('model'), why)
+        wip = t.get("handover_wip") or ""
+        wip_text = (_T('它没提交的改动已经存成任务分支 {0} 上的 wip 提交 {1}。', t.get("branch"), wip) if wip else "")
+        takeover = (_T('\n[换人接手] 这个任务先由 {0}（{1}）做，{2}，现在换你开新会话接手。', old, t.get('model'), why) + wip_text
+                    + _T('提交历史要干净就自己整理。先看 git log、git diff 再动手，方向不对就改掉重来。你不在它的沙箱里，推送和合并请求照任务说明自己做。\n')
                     + (_T('之前收到过的指令，编号 {0}，开工前逐条用 inbox 命令重新取一遍。\n', _T('、').join('i%d' % x['n'] for x in got)) if got else "")
                     + _T('验证命令：{0}\n', t.get('verify')) + (_T('最近一次输出末尾：\n{0}\n', out[-1500:]) if out else "") + _T('它的交接摘要：\n{0}\n', note))
         if team_lead_task(t): kw = lead_budget_reset(t)
@@ -1606,21 +1609,48 @@ def hand_over(tid, why, out, text, ask=True, out_kind=""):
         outcome = out_kind or ("switched" if ask else "infra")   # 机器结果由调用方按字段给，不从给人看的原因文字里认
         t = _update_now(tid, agent=nxt, agent_req="", agent_out=t.get("agent_out") or outcome, agent_why=why,
                    auto_model=builtin, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
-                   session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover,
+                   session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover, handover_wip=wip,   # wip 提交的短哈希记在任务上：主人用 /task 看得到旧改动在哪
                    handover={"from": cur, "to": nxt, "at": time.time(), "why": why[:200]}, **back, **kw)
     _note_takeover(t, why)
     if builtin: event(tid, "progress", _T('{0}，换 {1} 接手。', why, back['model']))
     else: event(tid, "progress", tr("tasks.handover_event", why=why, old=old, new=getattr(cls, "label", nxt)))
     return first_prompt(t, t.get("base", ""), False)
 
+def _handover_wip_commit(t, run_git, in_clone=False):
+    """换人前把没提交的改动存成 wip 提交。run_git 是普通工作树的 git 或独立 clone 的 clone_git；成功把短哈希放进 t['handover_wip']。"""
+    wt = t["worktree"]
+    t["handover_wip"] = ""
+    br = run_git("symbolic-ref", "--short", "HEAD")
+    if br is None or br.returncode: return git_step_why(t, _T('git 问当前分支没成'), (br.stderr or br.stdout) if br is not None else box_why(t))
+    if br.stdout.strip() != t["branch"]: return _T('工作树不在任务分支上（可能停在变基中途）')
+    ar = run_git("add", "-A")
+    if ar is None or ar.returncode: return git_step_why(t, _T('git 没加成'), (ar.stderr or ar.stdout) if ar is not None else box_why(t))
+    dr = run_git("diff", "--cached", "--quiet")
+    if dr is None or dr.returncode not in (0, 1): return git_step_why(t, _T('git 看暂存改动没成'), (dr.stderr or dr.stdout) if dr is not None else box_why(t))
+    if dr.returncode == 1:
+        cr = run_git("-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-qm", _T('wip：换人前的存档'))
+        if cr is None or cr.returncode: return git_step_why(t, _T('git 提交没成'), (cr.stderr or cr.stdout) if cr is not None else box_why(t))
+        head = run_git("rev-parse", "--short", "HEAD")
+        if head is None or head.returncode: return git_step_why(t, _T('git 问分支头没成'), (head.stderr or head.stdout) if head is not None else box_why(t))
+        t["handover_wip"] = head.stdout.strip()
+    st = run_git("status", "--porcelain")
+    if st is None or st.returncode: return git_step_why(t, _T('git 问工作区状态没成'), (st.stderr or st.stdout) if st is not None else box_why(t))
+    if st.stdout.strip():
+        if in_clone: return _T('换人前的存档提交没成：工作区里还有没提交的改动，clone 留在 {0}，先别删。', wt)
+        return _T('换人前的存档提交没成：工作区里还有没提交的改动，工作树留在 {0}，先别删。', wt)
+    return ""
+
+
 def agent_unbox(t):
-    """沙箱里的 clone 换成主仓库的正常工作树。在 clone 上跑 git 只在沙箱里跑。成功返回空。"""
+    """沙箱里的 clone 换成主仓库的正常工作树。在 clone 上跑 git 只在沙箱里跑；本来就是普通工作树时只在原地把 wip 存好。成功返回空。"""
     wt, repo = t["worktree"], t["repo"]
+    if t.get("session_started") and not t.get("clone"):
+        return _handover_wip_commit(t, lambda *a: git(wt, *a))
     if t.get("session_started"):
         box = sandbox(t)
         if not box: return box_why(t)
-        subprocess.run(box + ["bash", "-c", _T("git add -A && git diff --cached --quiet || git commit -qm 'wip：换人前的存档' --no-verify")], cwd=wt,
-                       env=dict(run_env(t), **agent_of(t).env(_me(), t)), capture_output=True, text=True)
+        err = _handover_wip_commit(t, lambda *a: clone_git(t, *a, result=True), in_clone=True)
+        if err: return err
         why = clone_fetch(t)
         if why: return why
     fsio.rmdir_tree_under(wt, TASK_ROOT, "task clone")   # 沙箱里的独立 clone 是仓库根，rmdir_under 不删：只删 TASK_ROOT 的下一级

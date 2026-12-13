@@ -67,6 +67,25 @@ class SandboxTest(unittest.TestCase):
         r = self.box(f'test -e {sock} && echo SEEN || echo GONE; ls /run/user | wc -l')
         self.assertIn('GONE', r.stdout, r.stderr); self.assertEqual(r.stdout.split()[-1], '0')
 
+    def test_proc_is_fresh_machine_facts_covered_and_cwd_visible(self):
+        """箱里挂的是新 proc：/proc/self 能看（Node 靠它找工作目录），pid 名字空间只看得见自己；
+        /proc/version、/proc/cpuinfo 这两个整机指纹按裁定盖掉。"""
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        self.assertIn(('--proc', '/proc'), list(zip(a, a[1:])), a)
+        host_version = Path('/proc/version').read_text().strip() if Path('/proc/version').exists() else ''
+        r = self.box('echo version=$(cat /proc/version 2>&1); echo cpu=$(cat /proc/cpuinfo 2>&1); echo self=$(readlink /proc/self/cwd); ls /proc | grep -c "^[0-9]"')
+        self.assertIn('Permission denied', r.stdout, r.stdout + r.stderr)
+        if host_version: self.assertNotIn(host_version, r.stdout)
+        wt = os.path.realpath(self.run_['worktree'])
+        self.assertIn('self=' + wt, r.stdout, r.stdout + r.stderr)
+        self.assertLess(int(r.stdout.split()[-1]), 10, 'pid 名字空间里不该看见宿主进程')
+        cmd = "python3 -c 'import os;print(\"py-cwd:\"+os.getcwd())'"
+        if shutil.which('node'): cmd += "; node -e 'console.log(\"node-cwd:\"+process.cwd())'"
+        r = self.box(cmd)
+        self.assertIn('py-cwd:' + wt, r.stdout, r.stdout + r.stderr)
+        if shutil.which('node'): self.assertIn('node-cwd:' + wt, r.stdout, r.stdout + r.stderr)
+
     def test_home_and_hooks_not_writable(self):
         h, g = self.e.home, self.e.repo / '.git'
         r = self.box(f'echo PWN >> {h}/.bashrc; echo PWN > {g}/hooks/pre-commit; echo PWN > {self.e.inst}/hooks/x.py; '
@@ -127,17 +146,38 @@ class SandboxTest(unittest.TestCase):
             tool.unlink(); tool.symlink_to(second / 'bin' / 'tool')
             self.assertEqual(self.t._pkg_roots([str(d)]), [str(second)], '链路改指后必须拿回新 B 的根，旧 A 的不能还在')
 
-    def test_tool_runtime_chain_binds_only_the_intermediate_link(self):
-        """PATH 工具经中间软链（系统 alternatives 的形状）落地：只带回那一环，不把整级中间目录带回沙箱。"""
+    def test_tool_runtime_chain_records_only_the_intermediate_link(self):
+        """PATH 工具经中间软链（系统 alternatives 的形状）落地：只重建那一环，不把整级中间目录带回沙箱。"""
         d = Path(tempfile.mkdtemp(prefix='yb-runtime-chain-')); self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
         alt, root = d / 'alternatives', d / 'runtime'
         (root / 'bin').mkdir(parents=True); alt.mkdir()
         (root / 'bin' / 'tool').write_text('x')
         (alt / 'tool').symlink_to(root / 'bin' / 'tool')
         (d / 'tool').symlink_to(alt / 'tool')
-        got = self.t._tool_runtime_roots([str(d)])
-        self.assertIn(str(alt / 'tool'), got)
+        got, links = self.t._tool_runtime_scan([str(d)])
+        self.assertEqual(links, {str(alt / 'tool'): str(root / 'bin' / 'tool')})
+        self.assertIn(str(root / 'bin' / 'tool'), got, '软链保持软链后，落点文件本身要在箱里存在')
         self.assertNotIn(str(alt), got, '中间目录整级放回会带着几百条无关软链反复扫')
+        args = self.t._tool_runtime_link_args({**links, '/proc/tool': '/x/tool', '/dev/tool': '/x/tool'}, [])
+        self.assertIn('--symlink', args)
+        self.assertNotIn('/proc/tool', args, '/proc 是箱里新挂的虚拟文件系统，不按宿主路径往里造工具链')
+        self.assertNotIn('/dev/tool', args, '/dev 是箱里新挂的虚拟文件系统，不按宿主路径往里造工具链')
+
+    def test_tool_runtime_chain_keeps_the_intermediate_link_a_link_in_box(self):
+        """中间软链在箱里仍要是软链：bind 这一环会把它变成落点文件，/proc/self/exe 随之停在中间路径，
+        靠自身路径找安装前缀的运行时（Node、按解释器位置找库的 Python）会起错根。"""
+        d = Path(tempfile.mkdtemp(prefix='yb-runtime-link-')); self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        alt, root, bindir = d / 'alternatives', d / 'runtime', d / 'bin'
+        (root / 'bin').mkdir(parents=True); alt.mkdir(); bindir.mkdir()
+        (root / 'bin' / 'tool').write_text('#!/bin/sh\necho TOOL\n'); (root / 'bin' / 'tool').chmod(0o755)
+        (alt / 'tool').symlink_to(root / 'bin' / 'tool')
+        (bindir / 'tool').symlink_to(alt / 'tool')
+        old = os.environ.get('PATH', ''); os.environ['PATH'] = str(bindir) + os.pathsep + old
+        self.addCleanup(lambda: os.environ.__setitem__('PATH', old))
+        r = self.box(f'test -L {alt / "tool"} && echo LINK; readlink {alt / "tool"} 2>&1; test -x {root / "bin" / "tool"} && echo TARGET')
+        self.assertIn('LINK', r.stdout, r.stdout + r.stderr)
+        self.assertIn(str(root / 'bin' / 'tool'), r.stdout, r.stdout + r.stderr)
+        self.assertIn('TARGET', r.stdout, r.stdout + r.stderr)
 
     def test_fire_always_own_thing(self):
         import importlib.util
@@ -147,6 +187,92 @@ class SandboxTest(unittest.TestCase):
               'spec': {'kind': 'every'}, 'to': '主控', 'creator': {'origin': {}}, 'private': False}
         sch.DIR = str(self.e.inst / 'state' / 'schedules')
         self.assertEqual(sch.fire(self.t._me(), sc)['thing'], '定时-proj#S9')
+
+
+@unittest.skipUnless(shutil.which('bwrap'), '机器上没有 bwrap')
+class PrivateToolDirTest(unittest.TestCase):
+    """安全口子（fixbox-acc3 第 1 项）：PATH 上工具链的落点在私密路径里（~/.ssh、~/.config 这些内置凭据目录、实例 state）的一律不放回。
+    以前 _private_cover 只在凭据目录位于放回目录之下时才盖；放回目录在凭据目录里面时不盖，底座盖掉的家目录被 --ro-bind 放回了这一截，
+    箱里读得到旁边的 secret.txt。现在三条重建路径（sandbox、shell_box、probe_box）都不放回：箱里读不到旁边的文件、工具起不来，
+    任务回报里有一句人话（同一个任务只说一次）；落点在普通目录的照常能用。"""
+
+    def setUp(self):
+        self.e = Inst(self)
+        self.t, self.h = self.e.t, self.e.home
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(self.h)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        old = os.environ.get('PATH', ''); self.addCleanup(lambda: os.environ.__setitem__('PATH', old))
+        d = self.e.inst / 'state' / 'schedules' / '1'; d.mkdir(parents=True, exist_ok=True)
+        self.scope = d / 'scope.json'
+        self.scope.write_text(json.dumps({'read': [], 'tools': ['Bash'], 'actions': []}))
+        x = self.e.task(owner=False, schedule='proj#S1', scope=str(self.scope), thing='定时-proj#S1')
+        self.t.make_worktree(x); self.task = self.t.load(x['id'])
+
+    def layout(self, kind):
+        """搭一套工具链：PATH 目录里的 ptool 是软链，落在 tools/bin/ptool，旁边（tools/secret.txt）放一个秘密。
+        kind 是 tools 这一层放在哪：ssh、config（内置凭据目录）、state（实例 state）、plain（普通目录）。返回 (PATH 目录, tools 的真实路径, 秘密文件, 秘密内容)。"""
+        tools = {'ssh': self.h / '.ssh' / 'tools', 'config': self.h / '.config' / 'ghtools' / 'tools',
+                 'state': self.e.inst / 'state' / 'tools', 'plain': self.e.base / ('tools-' + kind)}[kind]
+        (tools / 'bin').mkdir(parents=True)
+        exe = tools / 'bin' / 'ptool'; exe.write_text('#!/bin/sh\necho TOOL-OK\n'); exe.chmod(0o755)
+        secret, mark = tools / 'secret.txt', 'NEIGHBOR-' + kind.upper(); secret.write_text(mark)
+        bindir = self.e.base / ('path-' + kind); bindir.mkdir()
+        (bindir / 'ptool').symlink_to(exe)
+        return bindir, os.path.realpath(tools), secret, mark
+
+    def run_box(self, a, cmd):
+        return subprocess.run(a + ['sh', '-c', cmd], cwd=self.task['worktree'], capture_output=True, text=True, timeout=60, env=self.t.run_env(self.task))
+
+    def test_tool_landing_in_a_private_dir_is_not_put_back_and_the_owner_is_told(self):
+        """落点在 ~/.ssh/tools、~/.config/<凭据目录>/tools、实例 state 下：三条重建路径都不放回，箱里读不到旁边的 secret.txt、工具起不来，回报里有那句人话。"""
+        for kind, shown in (('ssh', '~/.ssh'), ('config', '~/.config'),
+                            ('state', os.path.realpath(self.e.inst / 'state').replace(os.path.realpath(self.h), '~', 1))):
+            with self.subTest(kind=kind):
+                bindir, tools, secret, mark = self.layout(kind)
+                os.environ['PATH'] = f'{bindir}:{os.environ["PATH"]}'
+                t = self.task
+                boxes = {'sandbox': self.t.sandbox(t), 'shell_box': self.t.shell_box(t), 'probe_box': self.t.probe_box(str(self.scope), str(self.e.repo))}
+                for name, a in boxes.items():
+                    self.assertTrue(a, name + '：' + self.t.box_why(t))
+                    self.assertEqual([], [x for x in a if x == tools or x.startswith(tools + os.sep)], name + ' 把私密目录下的这一截放回箱里了')
+                r = self.run_box(boxes['sandbox'], f'ptool; cat {secret} 2>&1')
+                self.assertNotIn('TOOL-OK', r.stdout + r.stderr, '落点在私密目录下的工具在箱里起得来')
+                self.assertNotIn(mark, r.stdout + r.stderr, '箱里读得到工具旁边的秘密')
+                sentence = f'ptool 装在私密目录 {shown} 下，带范围的成员在沙箱里用不了它；要用请装到别处'
+                told = [e for e in self.t.events(t['id']) if sentence in e['text']]
+                self.assertEqual(1, len(told), '任务回报里要有那句人话，三次搭箱只说一次：' + json.dumps(self.t.events(t['id']), ensure_ascii=False)[:600])
+
+    def test_path_dir_and_intermediate_link_in_a_private_dir_are_not_put_back(self):
+        """PATH 目录本身在 ~/.ssh 下（同目录就放着 token.txt），或者 PATH 里的链经 ~/.config 下的中间链才落到普通目录：同样不放回、不重建，工具起不来，回报里有那句话。"""
+        d = self.h / '.ssh' / 'tools' / 'bin'; d.mkdir(parents=True)
+        (d / 'ptool').write_text('#!/bin/sh\necho TOOL-OK\n'); (d / 'ptool').chmod(0o755); (d / 'token.txt').write_text('TOKEN-BESIDE')
+        os.environ['PATH'] = f'{d}:{os.environ["PATH"]}'
+        a = self.t.sandbox(self.task); self.assertTrue(a, self.t.box_why(self.task))
+        self.assertEqual([], [x for x in a if x.startswith(str(d))], 'PATH 目录在凭据目录下却放回了')
+        r = self.run_box(a, f'ptool; cat {d / "token.txt"} 2>&1')
+        self.assertNotIn('TOOL-OK', r.stdout + r.stderr); self.assertNotIn('TOKEN-BESIDE', r.stdout + r.stderr)
+        mid = self.h / '.config' / 'ghtools' / 'alt'; mid.mkdir(parents=True)
+        tools = self.e.base / 'tools-mid'; (tools / 'bin').mkdir(parents=True)
+        exe = tools / 'bin' / 'ptool'; exe.write_text('#!/bin/sh\necho TOOL-OK\n'); exe.chmod(0o755)
+        (mid / 'ptool').symlink_to(exe)
+        bindir = self.e.base / 'path-mid'; bindir.mkdir(); (bindir / 'ptool').symlink_to(mid / 'ptool')
+        os.environ['PATH'] = f'{bindir}:{os.environ["PATH"]}'
+        a = self.t.sandbox(self.task); self.assertTrue(a, self.t.box_why(self.task))
+        self.assertNotIn(str(mid / 'ptool'), a, '私密目录下的中间链在箱里重建了')
+        r = self.run_box(a, 'ptool 2>&1')
+        self.assertNotIn('TOOL-OK', r.stdout + r.stderr, '经私密目录下的中间链落地的工具在箱里起得来')
+        told = [e['text'] for e in self.t.events(self.task['id']) if '装在私密目录' in e['text']]
+        self.assertIn('ptool 装在私密目录 ~/.ssh 下，带范围的成员在沙箱里用不了它；要用请装到别处', told)
+        self.assertIn('ptool 装在私密目录 ~/.config 下，带范围的成员在沙箱里用不了它；要用请装到别处', told)
+
+    def test_tool_landing_in_an_ordinary_dir_still_works(self):
+        """回归：落点在普通目录的工具照常能用，安装根里的文件也读得到，不说那句话。"""
+        bindir, tools, secret, mark = self.layout('plain')
+        os.environ['PATH'] = f'{bindir}:{os.environ["PATH"]}'
+        a = self.t.sandbox(self.task); self.assertTrue(a, self.t.box_why(self.task))
+        r = self.run_box(a, f'ptool; cat {secret} 2>&1')
+        self.assertIn('TOOL-OK', r.stdout, r.stdout + r.stderr); self.assertIn(mark, r.stdout, r.stdout + r.stderr)
+        self.assertFalse([e for e in self.t.events(self.task['id']) if '装在私密目录' in e['text']])
 
 
 class InstanceWhitelistTest(unittest.TestCase):
