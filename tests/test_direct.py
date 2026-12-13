@@ -724,5 +724,60 @@ class ReceiptTest(DirectBase):
         self.assertEqual(got, []); self.assertEqual(len(self.reacts), 1)
 
 
+class NameSpacePrefixTest(DirectBase):
+    """叫名字直达（fixalias）：主人私聊的消息开头是成员的名字或别名（整词、大小写不敏感），后面跟空白、逗号或冒号（中英文）再跟正文的，
+    服务直接送给这个成员，和“成员名：”一样，不起主控。只有名字没有正文、名字粘在正文的词上（成员叫“小明”，“小明天来吗”）、名字在句子中间的都不算。"""
+
+    def aliased(self):
+        self.member('小明', title='测试'); ok, msg = self.M.alias_add(self.me, '小明', '宁宁', by='小王'); self.assertTrue(ok, msg)
+        return '小明'
+
+    def body_of(self, name):
+        return [x['text'] for x in self.t.inbox_items(self.mine(name)[0]['id']) if x['kind'] == '指令']
+
+    def test_alias_then_space_goes_straight_to_the_member(self):
+        """真机：“宁宁 帮我看一下进度”两次都由主控自己答。现在：不进主控，原话去掉前缀一字不动进成员的收件箱，带主人身份。"""
+        self.aliased(); n = len(self.e.streams)
+        self.say('宁宁 帮我看一下进度')
+        self.assertEqual(self.e.streams[n:], []); self.assertIn('已送到 小明', self.said())
+        self.assertEqual(self.body_of('小明'), ['帮我看一下进度'])
+        ins = self.t.inbox_items(self.mine('小明')[0]['id'])[0]
+        self.assertTrue(self.t.personal(ins)); self.assertEqual(ins['who'], self.b.OWNER_NAME)
+        self.assertTrue(any(d['kind'] == '直达去前缀' for d in self.e.decisions()))
+        n = len(self.mine()); self.say('小明 帮我看看')
+        self.assertEqual(len(self.mine()), n); self.assertEqual([x['text'] for x in self.t.inbox_items(self.mine('小明')[0]['id'])][-1], '帮我看看')
+
+    def test_separator_can_be_space_comma_or_colon_in_either_width(self):
+        for text, body in (('Max 帮我看下', '帮我看下'), ('max　帮我看下', '帮我看下'), ('MAX，帮我看下', '帮我看下'), ('max: 帮我看下', '帮我看下'),
+                           ('Max, 帮我看下', '帮我看下'), ('Max：帮我看下', '帮我看下'), ('Max\n帮我看下\n第二行', '帮我看下\n第二行')):
+            with self.subTest(text=text):
+                self.assertEqual(self.b.member_prefix(self.e.ev(text)), ('Max', body, text[:len(text) - len(body)]), text)
+                self.assertEqual(self.b.route(self.e.ev(text)), ('member', 'Max'), text)
+
+    def test_bare_name_name_glued_to_a_word_or_name_mid_sentence_is_not_a_prefix(self):
+        self.aliased(); n = len(self.e.streams)
+        for text in ('宁宁', '宁宁：', '宁宁，', '宁宁帮我看一下进度', '小明天来吗', '小明明天来吗？', '帮我看看 宁宁 的进度', '宁宁的进度怎么样',
+                     '让小明 去看看', '“小明 帮我看看”这句话怎么发'):
+            with self.subTest(text=text): self.assertIsNone(self.b.member_prefix(self.e.ev(text)), text); self.assertIsNone(self.b.route(self.e.ev(text)), text)
+        self.say('小明天来吗'); self.assertEqual(len(self.e.streams), n + 1, '名字粘在正文的词上：照旧给主控'); self.assertEqual(self.mine('小明'), [])
+
+    def test_unknown_word_or_slash_command_is_not_a_prefix(self):
+        for text in ('没有这个人 帮我看看', '/宁宁 帮我看看', '=小明 帮我看看'):
+            with self.subTest(text=text): self.assertIsNone(self.b.member_prefix(self.e.ev(text)), text)
+
+    def test_controller_turn_carries_roster_with_aliases(self):
+        """主控每一轮的提示带成员花名册，名字后面是主人加的别名：主人说“让宁宁去”时主控知道宁宁是谁。名单变了才带。"""
+        self.aliased(); self.say('现在都有谁')
+        p1 = self.e.streams[-1]['prompt']; self.assertIn('[成员]', p1); self.assertIn('小明', p1); self.assertIn('宁宁', p1)
+        self.say('再问一句'); self.assertNotIn('[成员]', self.e.streams[-1]['prompt'], '名单没变不重复带')
+        self.member('Bob', parent='小明'); self.say('再来'); p3 = self.e.streams[-1]['prompt']
+        self.assertIn('Bob', p3); self.assertIn('宁宁', p3)
+
+    def test_controller_docs_say_named_messages_go_direct(self):
+        zh = open(A.APP / 'docs-agent' / '主控.md', encoding='utf-8').read(); en = open(A.APP / 'docs-agent' / 'en' / '主控.md', encoding='utf-8').read()
+        self.assertRegex(zh, r'开头[^。\n]*成员的名字或别名[^。\n]*直达')
+        self.assertRegex(en, r'[Ss]tarts with[^.\n]*name or alias[^.\n]*direct')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -18,7 +18,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "stop_workers", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "dispatch_event", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "member_roster", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "stop_workers", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "dispatch_event", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -1090,6 +1090,17 @@ def member_names():
     return [w for w in dict.fromkeys(x.strip() for m in tasks.members.live(tk) for x in (m.get("name"), tasks.members.display(m), *tasks.members.aliases_of(m)) if x and x.strip())]
 
 
+def member_roster():
+    """主人私聊那一轮带上的成员花名册（接在提示末尾，跟看板一起变了才带，见 with_board）：在岗成员一行一个——名字、主人加的别名、头衔、项目。
+    主控照它认人：主人叫别名时知道是谁。没有成员返回空串。"""
+    tk, M = tasks._me(), tasks.members
+    rows = []
+    for m in sorted(M.live(tk), key=lambda m: (m.get("project") or "", M.display(m))):
+        alias = tk.tr("members.aliases_inline", aliases=tk.tr("misc.join").join(M.aliases_of(m))) if M.aliases_of(m) else ""
+        rows.append(T('- {0}{1}：{2}', M.display(m), alias, " · ".join(x for x in (M.title_text(m), m.get("project")) if x)))
+    return T('\n\n[成员] 在岗成员，名字后面是{0}叫的别名（{0}的话以名字或别名开头、后面跟空白、逗号或冒号的，服务直接送给它，不经过你）：\n{1}', br.OWNER_NAME, "\n".join(rows)) if rows else ""
+
+
 def claim_phrase(result):
     """回复里声称已经交给、转给、派给本实例哪个成员的那个词；没有返回 None。只认完成态说法（词表在 i18n，tree_claim）后面、同一分句里跟着在岗成员的名字
     （主幕僚裁定，MR3 复审后 2）。按分句认：问句不算；说法前面带着“上次、之前”这类词的（在说以前交出去的那件）不算；
@@ -1294,14 +1305,15 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
 
 
 def with_board(s, prompt, pm, show):
-    """看板接在消息末尾：变了才带，不改会话里已有的内容，不动缓存前缀。"""
+    """看板接在消息末尾：变了才带，不改会话里已有的内容，不动缓存前缀。成员花名册（member_roster，带别名）跟看板共用这一个“变了才带”的记号。"""
     if not show: return prompt
     b = team.board(tasks._me(), pm)
     cc = br.cc_text()   # 5.0：成员和主人、上下级之间最近的往来，主控只看不用回
-    sig = (b or "") + "\n" + cc
+    r = br.member_roster()
+    sig = (b or "") + "\n" + cc + "\n" + r
     if not sig.strip() or sig == s.get("board"): return prompt
     with br.lock: s["board"] = sig
-    return prompt + (T('\n\n[看板] 服务按任务状态生成，说进度只照它：\n{0}', b) if b else "") + (T('\n\n[抄送] 成员和{0}、上下级之间最近的往来（服务记的，你只看不用回；要你办的事会另外叫你）：\n{1}', br.OWNER_NAME, cc) if cc else "")
+    return prompt + (T('\n\n[看板] 服务按任务状态生成，说进度只照它：\n{0}', b) if b else "") + (T('\n\n[抄送] 成员和{0}、上下级之间最近的往来（服务记的，你只看不用回；要你办的事会另外叫你）：\n{1}', br.OWNER_NAME, cc) if cc else "") + r
 
 
 def hold_project(p, on):

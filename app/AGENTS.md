@@ -59,7 +59,7 @@
 | `replay.py` | 渠道事件形状的脱敏录制、导出检查和离线回放入口 |
 | `retro.py` | 复盘数据 |
 | `review.py` | PR 自动评审 |
-| `rules_size.py` | 规则文件拼法和字节核对 |
+| `rules_size.py` | 规则文件拼法和字节核对；守则模板渲染和换语言（`render_rules`，scaffold 和服务共用） |
 | `scheduler.py` | 定时任务；看门狗（服务没心跳时经渠道层提醒主人） |
 | `skillhub.py` | SkillHub 登记、哈希、挂载和完整性 |
 | `scrub.py` | 议题草稿脱敏的兜底：私人路径、ID、密钥类的串换成记号或打码 |
@@ -84,7 +84,7 @@
 | `docs-agent/recipes/` | 主控的个人场景菜谱：默认分工、Gmail 摘要、邮件提醒、X 提及、Cloudflare 扫密钥、PR 摘要；每页写照顺序敲哪几条命令和怎么收掉 |
 | `hooks/` | 护栏钩子，见下一节 |
 | `roles/` | 角色模板，不含项目经理；`en/` 是各份的英文版（同名文件，scaffold 按实例语言装进实例） |
-| `rules/` | 守则模板；`scaffold.py` 拼成实例守则；`en/` 是各份的英文版（同名文件） |
+| `rules/` | 守则模板；`scaffold.py` 拼成实例守则，随版本进 release 供服务换语言时重写守则；`en/` 是各份的英文版（同名文件） |
 | `workflows/` | 内置项目工作流“版本负责人”；它下面的 `en/SKILL.md` 是英文版 |
 
 ## hooks/ 下的钩子

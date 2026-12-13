@@ -1,7 +1,7 @@
 """守则分层（5.0 S1）：主控聊天带总览加实例守则全文，成员和任务带准则加共享节加档案加常驻提示词加 skill 清单；
 Agent 专有的几句只给对应的 Agent；agy 规则文件超过 24KB 拒绝开工。
 守则只留每轮必守的和每条一句的命令索引，要查的参数进 docs-agent；守则的开头和第一节不动、硬规矩的节紧随其后；默认实例每家智能体的规则文件都在上限以内（棘轮）；
-拼法和字节核对只有 rules_size 一处；开工前的核对只有 tasks.rules_fit 一个函数，入口登记在 AGENT_ENTRIES（结构测试：新入口不登记就红，条数钉住；
+拼法和字节核对只有 rules_size 一处；实例换了语言守则跟着走（没改过的留底后按新语言重写：只比正文，抬头的版本号和日期行不比；正文跟模板对不上的不动、/status 中性提示，中英两个方向）；开工前的核对只有 tasks.rules_fit 一个函数，入口登记在 AGENT_ENTRIES（结构测试：新入口不登记就红，条数钉住；
 核对和开工读同一份开工输入 task_rules_input，每个登记入口都真的调了它的核对函数；换不换家只问 tasks.may_switch_agent）。
 
 Input:  test_accept_flow 的临时实例（Claude、lark-cli 都是假的）
@@ -9,6 +9,7 @@ Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -132,6 +133,143 @@ class Layers(unittest.TestCase):
         self.assertEqual(self.t.rules_for_task(self.job), self.t.rules_for_task(self.job))
         cmd = self.t.session_cmd(self.t.load(self.job['id']))
         self.assertEqual(cmd[cmd.index('--append-system-prompt-file') + 1], self.t.rules_for_task(self.job))
+
+
+class RulesFollowLanguage(unittest.TestCase):
+    """实例换了语言，守则跟着走，重启服务后生效。检查和改写只在服务启动时做一次（tasks.rules_follow_lang，bridge.py 加载时调）：文件还是另一种语言的模板原样（主人没改过，只比正文，
+    抬头的版本号和日期行不比）就留底成 rules.md.<原语言>、再按当前语言的模板重写；之后每轮读守则只经 tasks.rules_text 读文件，不渲染模板来比对。
+    正文跟模板对不上的（主人改过，或是旧版模板的正文）一个字不动，/status 读启动时算好的那句中性提示；文件不在就按当前语言的模板补一份。中英两个方向都测。"""
+    HEADS = {'zh': ('## 你是主控', '## 怎么回', '## 安全底线'), 'en': ('## You are the coordinator', '## How to reply', '## Safety baseline')}
+    HINTS = {'en': r"The rules do not match the current language's template \(you may have edited them, or they come from an older template\), so they were not switched: for the English version, delete rules\.md and restart",   # /status 里换语言的那句提示：中性说法，按实例语言
+             'zh': r'守则和当前语言的模板对不上（可能你改过，或是旧版模板），没自动换：要中文版删掉 rules\.md 后重启'}
+
+    def open(self, lang):
+        """装成 lang 语言的实例（scaffold 按当时的语言渲染 rules.md），服务已经在跑。"""
+        self.e = A.Inst(self, cfg_patch=(lambda c: c.update(language=lang)) if lang != 'zh' else None)
+        self.b, self.t = self.e.b, self.e.t
+        self.rules = self.e.inst / 'rules.md'
+
+    def switch(self, lang):
+        """改实例语言后服务重启：config.json 的局部改动只走 patch_json，bridge、tasks 重新加载。"""
+        self.t.fsio.patch_json(str(self.e.inst / 'config.json'), {'language': lang})
+        self.e.start(); self.b, self.t = self.e.b, self.e.t
+        self.assertEqual(self.t.LANG, lang)
+
+    def assert_lang(self, text, lang):
+        for h in self.HEADS[lang]: self.assertIn(h, text, h)
+        for h in self.HEADS['en' if lang == 'zh' else 'zh']: self.assertNotIn(h, text, h)
+
+    def round_trip(self, was, now):
+        """没改过守则的实例从 was 切到 now 再切回来：重启后主控的系统提示、成员那一份的共享节、盘上的文件都是新语言，原件留底；切回来跟原来逐字一样。"""
+        self.open(was); before = self.rules.read_text(encoding='utf-8'); self.assert_lang(before, was)
+        self.switch(now)
+        chat = self.t.chat_text()   # 重启后主控的系统提示
+        task = self.t.task_text('proj', '')   # 成员和任务带的共享节也换了语言
+        self.assertIn('## ' + ('安全底线' if now == 'zh' else 'Safety baseline'), task); self.assertNotIn('## ' + ('安全底线' if was == 'zh' else 'Safety baseline'), task)
+        self.assert_lang(chat, now)
+        after = self.rules.read_text(encoding='utf-8')
+        self.assert_lang(after, now)
+        self.assertEqual((self.e.inst / f'rules.md.{was}').read_text(encoding='utf-8'), before)   # 留底，文件名带原语言
+        self.assertFalse((self.e.inst / f'rules.md.{now}').exists())
+        self.assertRegex(after, r"Yonty Bot v\d+\.\d+\.\d+[^\n]*" + re.search(r"\d{4}-\d{2}-\d{2}", before).group(0))   # 换语言不是重新生成：抬头还是原来的版本号和日期
+        self.assertNotIn('守则还是', self.b.status_text(self.e.ev('/status')))   # 已经换了，/status 不用再提示
+        self.switch(was)
+        self.assert_lang(self.t.chat_text(), was); self.assertEqual(self.rules.read_text(encoding='utf-8'), before)
+        self.assertEqual((self.e.inst / f'rules.md.{now}').read_text(encoding='utf-8'), after)
+
+    def test_zh_to_en_unmodified_rules_follow_and_the_original_is_kept(self): self.round_trip('zh', 'en')
+
+    def test_en_to_zh_unmodified_rules_follow_and_the_original_is_kept(self): self.round_trip('en', 'zh')
+
+    def edited(self, was, now, hint):
+        """主人改过的守则切语言后不动、不留底，/status 说一声；照提示删掉 rules.md 重启，补回来的是新语言。"""
+        self.open(was)
+        mine = self.rules.read_text(encoding='utf-8') + '\n## 主人自己写的一节\n\n- 这一条是我加的。\n'
+        self.rules.write_text(mine, encoding='utf-8')
+        self.switch(now)
+        self.assert_lang(self.t.chat_text(), was); self.assertIn('这一条是我加的。', self.t.chat_text())   # 照原样用
+        self.assertEqual(self.rules.read_text(encoding='utf-8'), mine)   # 一个字不动
+        self.assertEqual(sorted(p.name for p in self.e.inst.glob('rules.md.*')), [])
+        self.assertRegex(self.b.status_text(self.e.ev('/status')), hint)
+        self.rules.unlink(); self.switch(now)   # 照 /status 的提示做：删掉后重启
+        self.assert_lang(self.t.chat_text(), now); self.assert_lang(self.rules.read_text(encoding='utf-8'), now)
+        self.assertNotRegex(self.b.status_text(self.e.ev('/status')), hint)
+
+    def test_owner_edited_zh_rules_stay_and_status_tells_how_to_get_english(self):
+        self.edited('zh', 'en', self.HINTS['en'])
+
+    def test_owner_edited_en_rules_stay_and_status_tells_how_to_get_chinese(self):
+        self.edited('en', 'zh', self.HINTS['zh'])
+
+    def test_old_header_line_does_not_count_as_edited(self):
+        """抬头的版本号和日期行跟模板对不上（升级后那一行各实例自己变，不参与合并）、正文没动：照样认出没改过，留底后换语言，/status 不提示。"""
+        self.open('zh')
+        lines = self.rules.read_text(encoding='utf-8').split("\n"); self.assertIn('Yonty Bot v', lines[2])
+        lines[2] = '> 由 Yonty Bot v5.0.1 生成 · 2026-11-19'; old = "\n".join(lines)   # 旧版模板的抬头：还没有人设、表达两个标签
+        self.rules.write_text(old, encoding='utf-8'); self.switch('en')
+        self.assert_lang(self.t.chat_text(), 'en'); self.assert_lang(self.rules.read_text(encoding='utf-8'), 'en')
+        self.assertEqual((self.e.inst / 'rules.md.zh').read_text(encoding='utf-8'), old)
+        self.assertEqual(self.t.rules_lang_hint(), '')   # 已经换了，/status 不用再提示
+
+    def test_old_template_body_stays_and_status_is_neutral(self):
+        """正文跟模板不一样（旧版模板的正文，升级时没合上）：算对不上，不换、不留底；/status 用中性的说法，不说“你改过”。"""
+        self.open('zh'); mine = self.rules.read_text(encoding='utf-8')
+        self.assertEqual(mine.count('## 怎么回\n'), 1)
+        mine = mine.replace('## 怎么回\n', '## 怎么回\n\n- 旧版模板里才有的一行。\n')
+        self.rules.write_text(mine, encoding='utf-8'); self.switch('en')
+        self.assert_lang(self.t.chat_text(), 'zh'); self.assertIn('旧版模板里才有的一行', self.t.chat_text())
+        self.assertEqual(self.rules.read_text(encoding='utf-8'), mine)
+        self.assertEqual(sorted(p.name for p in self.e.inst.glob('rules.md.*')), [])
+        self.assertRegex(self.b.status_text(self.e.ev('/status')), self.HINTS['en'])   # 中性的说法：不说“你改过”
+
+    def test_missing_rules_file_is_written_in_the_current_language(self):
+        self.open('zh'); self.rules.unlink()
+        self.switch('en')
+        self.assert_lang(self.t.chat_text(), 'en'); self.assert_lang(self.rules.read_text(encoding='utf-8'), 'en')
+        self.assertEqual(sorted(p.name for p in self.e.inst.glob('rules.md.*')), [])   # 原来就没有文件，没有东西可留底
+
+    def test_rules_follow_the_language_only_when_the_service_restarts(self):
+        """只在服务启动时查一次：服务跑着的时候盘上换成了另一种语言的模板原样，每轮照盘上的用、文件不动；重启才留底、按当前的语言重写。"""
+        self.open('zh')
+        v, d = self.t.rules_size.rules_head(self.rules.read_text(encoding='utf-8'))
+        other = self.t.rules_size.rendered(self.t.CFG, self.t.ROOT, v, d, 'en')
+        self.rules.write_text(other, encoding='utf-8')
+        self.assert_lang(self.t.chat_text(), 'en'); self.assertEqual(self.rules.read_text(encoding='utf-8'), other)   # 没重启：照盘上的用，不动文件
+        self.assertEqual(sorted(p.name for p in self.e.inst.glob('rules.md.*')), [])
+        self.switch('zh')   # 重启（语言没再改）
+        self.assert_lang(self.t.chat_text(), 'zh'); self.assert_lang(self.rules.read_text(encoding='utf-8'), 'zh')
+        self.assertEqual((self.e.inst / 'rules.md.en').read_text(encoding='utf-8'), other)
+
+    def test_each_turn_only_reads_the_file_and_status_reads_the_startup_result(self):
+        """每轮读守则只读文件：不渲染另一种语言的模板来比对（主控聊天、成员那一份、/status 的大小核对都是）；/status 的提示读启动时算好的结果，不在 /status 时重渲染。"""
+        self.open('zh')
+        seen = []
+        for name in ('stale_lang', 'rendered', 'render_rules', 'rules_lang'):
+            setattr(self.t.rules_size, name, lambda *a, _n=name, **k: seen.append(_n) or "")
+        self.assertIn('## 怎么回', self.t.chat_text()); self.assertIn('## 安全底线', self.t.task_text('proj', ''))
+        out = self.b.status_text(self.e.ev('/status'))
+        self.assertNotIn('守则还是', out); self.assertNotIn('没查成', out)
+        self.assertEqual(self.t.rules_lang_hint(), '')
+        self.assertEqual(seen, [], '每轮读守则和 /status 都不该渲染模板')
+
+
+class RenderSnapshot(unittest.TestCase):
+    """守则模板渲染的结果和改前快照逐字一致：中英两种语言 × 飞书开／企微开／都开三种配置，共六份（tests/fixtures/rules_render_snapshot.json）。
+    快照是 render_rules 还在 rules_size 里按渠道名字面量拼的时候（提交 4d80394）用没改的代码渲染出来的原文；之后渲染改成问渠道登记表
+    （哪些渠道开着、显示名、消息头、私信写法、只它有的一节），scaffold 写 rules.md 和服务换语言换守则用的都是它，写出来的守则不许有一个字不同。"""
+
+    def test_render_matches_the_snapshot_taken_before_the_change(self):
+        spec = importlib.util.spec_from_file_location("yb_rules_snapshot", ROOT / 'app' / 'rules_size.py')
+        rs = importlib.util.module_from_spec(spec); spec.loader.exec_module(rs)
+        snap = json.loads((ROOT / 'tests' / 'fixtures' / 'rules_render_snapshot.json').read_text(encoding='utf-8'))
+        self.assertEqual(6, len(snap['cases']))
+        for key, want in snap['cases'].items():
+            lang, tag = key.split('-')
+            with self.subTest(key):
+                cfg = snap['configs'][tag]
+                got = rs.render_rules(lambda n: rs.tpl_text(n, lang) or '', cfg, '/snap/instance', '9.9.9', '2000-01-02', lang)
+                self.assertEqual(want, got)
+                self.assertEqual(want, rs.rendered(cfg, '/snap/instance', '9.9.9', '2000-01-02', lang))   # 服务换语言时走的那一层，渲染出来是同一份
 
 
 class SkillList(unittest.TestCase):

@@ -70,6 +70,7 @@ EOF2
 - `command_guard`：按命令文字限制哪些会话能跑某类 Bash 命令（`hooks/command_guard.py`）。每条 `{"match": 正则, "allow": [...], "why": 原因}`，`allow` 可写 `owner_private`、`owner`、`owner_task`、`task`、`anyone`。用于把 MCP 换成命令行（如 `mcporter`）后照样按人限制。只挡正常使用，挡不住存心绕过；凭据文件另放进 `credential_paths`
 - `rules.shared`：守则里哪些 `##` 节要带进成员和任务会话（5.0 起它们不再带守则全文）。按标题原样取，运行时抽，改了守则下一个会话就变；一节都没抽到时只带准则，决策日志记一条“守则共享节”。和 `rules_file` 并存，老实例没写照默认
 - `rules_file`：守则文件名
+- 实例换语言后守则跟着走，重启服务后生效：服务启动时查一次（之后每轮读守则只读文件、不重查），文件还是另一种语言的模板原样、主人没改过，就留底成 `<守则文件>.<原语言>` 再按当前语言的模板重写。没改过只比正文，抬头的版本号和日期行不比（升级后那一行跟模板对不上也认得出）。正文跟模板对不上的（主人改过，或是旧版模板的正文）不动，`/status` 用中性的说法提示删掉后重启补一份新语言。验证：`tests/test_rules_layers.py` 的 `RulesFollowLanguage`（中英两个方向、改过的、旧抬头的、旧版正文的、文件不在的、只在重启时查、每轮只读文件）
 - `workdir`：Claude 会话的工作目录，不能是实例目录
 - `openai`：`key_file`，还要配 `url` 和 `model`
 - `jev`：`key_file`

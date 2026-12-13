@@ -1,4 +1,4 @@
-"""旁听：用假 lark 和假 Claude 跑 bridge 的旁听逻辑，不连飞书、不调 Claude。
+"""旁听：用假 lark 和假 Claude 跑 bridge 的旁听逻辑，不连飞书、不调 Claude；旁听判断带的守则“群聊旁听”一节按实例语言认（中英两种标题）。
 
 Input:  scripts/scaffold.py 生成的临时实例
 Output: unittest 结果
@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_accept_flow as A  # noqa: E402
 from bases import BOT, OWNER, TEMPLATES, scaffold_code  # noqa: E402
 from test_accept_flow import sys_path  # noqa: E402
 
@@ -167,6 +168,39 @@ class AmbientTest(unittest.TestCase):
         self.assertFalse(seen['owner'])
         self.assertFalse(seen['private'])
         self.assertGreater(self.b.amb['oc_f']['cool_until'], time.time())
+
+
+class AmbientJudgeLanguage(unittest.TestCase):
+    """旁听判断带的守则“群聊旁听”一节按实例语言认：英文实例守则里的英文节也进判断的提示（原来只认中文标题，英文实例丢了这一节）。"""
+
+    def judge(self, lang, rules=None):
+        """装成 lang 语言的实例（rules 给了就换掉盘上的守则），问一次旁听判断，返回交给后端的守则那一节。"""
+        def cfg(c): c.update(language=lang, decide={'enabled': True, 'backend': 'fake', 'timeout': 1, 'points': {'ambient': 'shadow'}}); c['ambient']['enabled'] = True
+        e = A.Inst(self, cfg)
+        if rules is not None: (e.inst / 'rules.md').write_text(rules, encoding='utf-8')
+        seen = {}
+        e.b.dm.BACKENDS['fake'] = lambda point, facts, options, c: (seen.update(c), (0.1, 100))[1]
+        box, _ = e.b.ambient_judge('oc_g', [{'message_id': 'om_a1', 'content': '这个怎么配？', 'create_time': '2026-01-01 10:00',
+                                              'sender': {'id': 'ou_zz9', 'name': '某甲', 'sender_type': 'user'}}])
+        box['th'].join(10)
+        return seen.get('rule', '')
+
+    def test_english_instance_rules_section_reaches_the_judgement(self):
+        rule = self.judge('en')
+        self.assertTrue(rule.startswith('## Group listening (Feishu)'), rule[:80])
+        self.assertIn('speak', rule); self.assertNotIn('群聊旁听', rule)
+
+    def test_chinese_instance_rules_section_still_reaches_the_judgement(self):
+        rule = self.judge('zh')
+        self.assertTrue(rule.startswith('## 群聊旁听（飞书）'), rule[:80])
+        self.assertIn('speak', rule)
+
+    def test_edited_rules_in_the_other_language_still_carry_their_section(self):
+        """主人改过的守则留在原来的语言（实例换了语言服务也不换，/status 有提示）：中文的旁听节照样带上，不因为实例是英文就丢。"""
+        mine = '# 测试助理守则\n\n> 由 Yonty Bot v5.0.3 生成 · 2026-12-13 · 人设：工作分身\n\n## 群聊旁听（飞书）\n\n- 我自己写的一条：拿不准就不插，speak 写 false。\n\n## 怎么回\n\n- 只写给人看的话。\n'
+        rule = self.judge('en', rules=mine)
+        self.assertTrue(rule.startswith('## 群聊旁听（飞书）'), rule[:80])
+        self.assertNotIn('怎么回', rule)   # 只到下一个标题
 
 
 if __name__ == '__main__':

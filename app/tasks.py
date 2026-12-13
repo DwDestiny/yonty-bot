@@ -261,6 +261,7 @@ def _key_parts(key):
 
 fsio, outbox, res, dl, agents, gate, ops, rules_size, i18n, skillhub, present, tz = _mod("fsio"), _mod("outbox"), _mod("resources"), _mod("delivery"), _mod("agents"), _mod("gate"), _mod("ops"), _mod("rules_size"), _mod("i18n"), _mod("skillhub"), _mod("present"), _mod("tz")
 rules_size._exe = agents._exe   # 超限提示里“Claude 在不在”只认 PATH 的绝对项（rules_size 自己不查 PATH）
+rules_size._I18N = i18n   # 渲染守则、算各节多大要的词表用上面已经加载好的这一份（rules_size._i18n），不再每调一次就重新执行一遍
 LANG = i18n.language(CFG)
 platforms = _pkg("platforms")   # 代码平台登记表：建合并请求、查合并状态走它（tasks_finish）；实例里没装就是 None，那时哪个 host 都算不支持
 INSTRUCTION_KIND = i18n.label("inbox_kind", "instruction", "zh")
@@ -413,19 +414,77 @@ def chat_text(project="", role=""):
     什么都没有（没有 docs-agent、没有常驻提示词）返回空串，调用方用守则文件本身。"""
     parts, ov, ch = persona_parts(project, role), overview(), charter().strip()
     if not parts and not ov and not ch: return ""
-    return rules_size.join_chat(ch, ov, _file_text(RULES), parts)
+    return rules_size.join_chat(ch, ov, rules_text(), parts)
 
 def _file_text(path):
     try:
         with open(path, encoding="utf-8") as f: return f.read()
     except OSError: return ""
 
+RULES_LANG = []   # 服务启动时算好的 /status 提示（rules_follow_lang 放进来的）：[那一句]，不用提示是 [""]；空表是这个进程还没算过
+
+
+def rules_text():
+    """实例守则的正文，只读盘上的文件。读守则的地方都从这里读，每轮重取（主人改了守则，下一个读到它的地方就是新的）。
+    实例换了语言后守则跟着换的检查和改写不在这里、不在每轮做（每轮渲染另一种语言的模板来比对太慢）：服务启动时做一次，见 rules_follow_lang，结果就写回这个文件。"""
+    return _file_text(RULES)
+
+
+def rules_follow_lang():
+    """服务启动时做一次（bridge.py 加载时调它；测试里重新加载 bridge 就是重启）：实例换了语言（改 config.json 的 language 后重启），守则跟着走——
+    文件还是另一种语言的模板原样（主人没改过：只比正文，抬头的版本号和日期行不比，跟当时那一版的渲染逐字一致）就先留底成 rules.md.<原语言>，再按当前语言的模板重写；
+    文件不在就按当前语言的模板补一份（/status 里让主人“删掉后重启”靠的是这个）。
+    跟模板对不上的（主人改过，或是旧版模板的正文）一个字不动（/status 里提示，见 rules_lang_hint）；守则是软链、写不了、渲染不出来，都照盘上现在的内容用，不拦服务启动。
+    换过的、补过的就是当前语言的模板原样，/status 不用提示；没换的在这里把那一句提示算好放着。返回检查以后盘上的守则正文。"""
+    text = _file_text(RULES)
+    try:
+        version, today = _rules_stamp()
+        old = rules_size.stale_lang(text, CFG, ROOT, version, today, LANG)
+        if old or not text:
+            new = rules_size.rendered(CFG, ROOT, version, today, LANG)
+            if new and not os.path.islink(RULES):
+                if old: fsio.write(RULES + "." + old, text)
+                fsio.write(RULES, new)
+                kind = tr("rules.followed", name=tr("status.rules_lang." + LANG))
+                decide(kind, why=tr("status.rules_lang." + old) + " → " + tr("status.rules_lang." + LANG)) if old else decide(kind)
+                RULES_LANG[:] = [""]
+                return new
+    except Exception:
+        import logging
+        logging.getLogger("bridge").exception("rules follow language failed")
+    _rules_lang_remind(text)
+    return text
+
+
+def _rules_lang_remind(text):
+    """/status 那句提示，按盘上现在的守则 text 算，结果放起来给 rules_lang_hint 读（只在这里渲染模板）。"""
+    try:
+        version, today = _rules_stamp()
+        was = rules_size.rules_lang(text, CFG, ROOT, version, today)
+        hint = tr("status.rules_lang", now=tr("status.rules_lang." + LANG), file=os.path.basename(RULES)) if was and was != LANG else ""
+    except Exception as e:   # 生成记录或模板坏了：/status 照常出，这一行说清楚没查成
+        hint = tr("status.rules_lang_failed", why=type(e).__name__)
+    RULES_LANG[:] = [hint]
+
+def _rules_stamp():
+    """渲染守则用的后备版本号和日期（实例时区的今天）：实例守则抬头里记着生成时的那一版，读不出来才用这里的。版本号取生成记录（yonty-bot.json）里的。"""
+    raw = _file_text(os.path.join(ROOT, "yonty-bot.json"))
+    version = str((json.loads(raw) if raw else {}).get("version") or "")   # 生成记录坏了照常抛：调用方记 exception 日志后用原守则
+    return version, tz.now(CFG).date().isoformat()
+
+def rules_lang_hint():
+    """/status 用：实例换了语言、守则还是原来那种语言的（跟那种语言的模板对不上：主人改过，或是旧版模板的正文，服务没自动换）时的一句提示，
+    中性的说法，说怎么换成新语言；不用换就是空串。读的是服务启动时算好的结果（rules_follow_lang），/status 不重渲染模板；
+    这个进程还没算过（不经服务启动就调到这里）才在这里算一次，之后也只读结果。"""
+    if not RULES_LANG: rules_follow_lang()
+    return RULES_LANG[0]
+
 def rules_overrun():
     """主控显式设成的那家智能体有字节上限（现在是 agy）、聊天规则文件又超过它的上限时：给主人看的一段话（各节多大、怎么办），
     /status 和升级说明用。没超、没设、那家没有上限，都是空串。服务不静默截断。"""
     cls = agents.AGENTS.get(runtime("ctrl")["agent"])
     if not cls or not rules_size.limit_of(cls): return ""
-    rules = _file_text(RULES)
+    rules = rules_text()
     return rules_size.overrun(rules_size.join_chat(charter(), overview(), rules), rules, agent=cls, lang=LANG)
 
 def rules_fit(agent, t=None):
@@ -436,7 +495,7 @@ def rules_fit(agent, t=None):
     cls = agents.AGENTS.get(agent)
     if not cls or not rules_size.limit_of(cls): return ""
     if t is None:
-        rules = _file_text(RULES)
+        rules = rules_text()
         return rules_size.check(chat_text() or rules, rules, cls, lang=LANG, kind="chat")
     return rules_size.check(task_text(*task_rules_input(t)), "", cls, lang=LANG, kind="task")
 
@@ -573,9 +632,7 @@ def shared_sections():
     want = shared_titles()
     # 配的是默认那两节（模板里写的是中文标题，英文实例的 SHARED_DEFAULT 是英文，按两种写法比）就把硬规矩的节都带上
     if want == list(SHARED_DEFAULT) or want == list(rules_size.RULES_HARD_PROTOCOL_ALIASES["hard_titles"]): want = want + [x for x in rules_size.HARD_TITLES if x not in want]
-    try:
-        with open(RULES, encoding="utf-8") as f: text = f.read()
-    except OSError: return ""
+    text = rules_text()
     secs, cur = {}, None
     for line in text.split("\n"):
         if line.startswith("## "): cur = line[3:].strip(); secs.setdefault(cur, [line])

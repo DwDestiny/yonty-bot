@@ -1941,6 +1941,51 @@ class AgentSwitchNoteTest(Base):
         self.assertEqual(len(self.M.mail_unread(self.me, m['name'])), 2, '真再换一次：另写一条')
 
 
+class NameSpaceRouteTest(Base):
+    """叫名字直达（fixalias），中英文实例同一张表：消息开头是成员的名字或别名（整词、大小写不敏感），后面跟空白、逗号或冒号再跟正文的，
+    路由给这个成员；只有名字、名字粘在正文的词上、名字在句子中间的都不是前缀（路由结果 None：照旧给主控）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.add('Max'); ok, msg = self.M.alias_add(self.me, 'Max', 'Ning', by=OWNER); self.assertTrue(ok, msg)
+
+    def test_name_or_alias_then_separator_routes_to_member(self):
+        for text in (('Ning please check the progress', 'Max please check the progress', 'max PLEASE CHECK', 'MAX, check it', 'Max: check it', 'Ning\tcheck it',
+                      'Max\u3000check it', 'Ning，check it') if self.LANG == 'en' else
+                     ('Ning 帮我看下', 'Max 帮我看下', 'max　帮我看下', 'MAX，帮我看下', 'Max: 帮我看下', 'Ning，帮我看下')):
+            with self.subTest(text=text): self.assertEqual(self.b.route(self.e.ev(text)), ('member', 'Max'), text)
+
+    def test_bare_name_glued_word_or_mid_sentence_name_is_not_a_prefix(self):
+        for text in (('Ning', 'Max:', 'Maxwell is coming tomorrow', 'ask Ning about it', 'Ningcheck it', '“Max check it” is how to send it') if self.LANG == 'en' else
+                     ('Ning', 'Max：', 'Maxwell 来不来', '让 Ning 去看看', 'Ning帮我看下', '“Max 帮我看看”这句话怎么发')):
+            with self.subTest(text=text): self.assertIsNone(self.b.route(self.e.ev(text)), text)
+        self.assertIsNone(self.b.route(self.e.ev('Ning check it', sender='ou_mate')), '同事说的不算主人点名')
+
+    def test_controller_turn_carries_roster_with_alias(self):
+        n = len(self.e.streams); self.b.dispatch(self.e.ev('who is around')); self.e.drain()
+        head, name, alias = ('[Members]', 'Max', 'Ning') if self.LANG == 'en' else ('[成员]', 'Max', 'Ning')
+        self.assertGreater(len(self.e.streams), n); p = self.e.streams[-1]['prompt']
+        self.assertIn(head, p); self.assertIn(name, p); self.assertIn(alias, p)
+
+
+class NameSpaceRouteEnTest(NameSpaceRouteTest):
+    """英文实例：一样过。"""
+
+    LANG = 'en'
+
+
+class ControllerPromptLanguageTest(Base):
+    """主控聊天的系统提示按实例语言拼：英文实例的准则、总览读 docs-agent 的 en/ 版，守则是英文模板渲染的，里面没有中文守则的节。"""
+
+    LANG = 'en'
+
+    def test_english_controller_prompt_has_no_chinese_rules_section(self):
+        text = self.t.chat_text()
+        for head in ('## 你是主控', '## 消息格式', '## 怎么回', '## 办事的命令', '## 分发', '## 安全底线'):
+            self.assertNotIn(head, text, head)
+        self.assertIn('## You are the coordinator', text); self.assertIn('## Safety baseline', text)
+
+
 if __name__ == '__main__':
     unittest.main()
 

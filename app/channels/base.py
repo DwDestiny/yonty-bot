@@ -246,6 +246,14 @@ class Channel:
         """服务进程不在时（定时器起的看门狗）能不能单独提醒主人：默认不能，这个渠道只能在服务进程里发。能的渠道自己改写。"""
         return False
 
+    rules_section = ""   # 实例守则的模板里只这个渠道有的一节（模板文件名），没有就空着
+
+    @classmethod
+    def rules_bits(cls, tr, owner="", owner_id=""):
+        """实例守则里按渠道拼的三句，只要渠道类、不要绑定的服务（命令行里的 scaffold 也问得到）：name 给人看的名字、head 服务写出的消息头、
+        dm 给主人发私信的写法；按要渲染的语言问 tr（rules_size.render_rules 给的）取。不进守则的渠道（假 IM）返回空字典。"""
+        return {}
+
     def ext(self, name):
         """这个渠道有没有某项扩展（只飞书有的功能：ambient 旁听、task_sync 飞书任务和看板、menu 菜单、heartbeat 心跳）。
         核心只问有没有、拿到就用，不按渠道名分支；没有的渠道返回 None。"""

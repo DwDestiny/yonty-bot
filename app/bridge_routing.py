@@ -209,19 +209,22 @@ def talk_clear(key):
 
 
 def member_prefix(ev):
-    """消息开头点了成员（“成员名：”“成员名，帮我看下…”“@成员名”）：返回 (成员的键, 去掉路由前缀的原话, 去掉的前缀)；没点返回 None。
-    用原始内容匹配，不经 plain()：开头的 @ 词不是都能吞，正文其余部分一个字不动。机器人自己的 @ 占位不是主人的话，一起去掉。
-    这里只管截出候选词；它是不是成员、是谁，只问 members.resolve（按名字找人的唯一入口），不在这里比名字。"""
+    """消息开头点了成员（“成员名：”“成员名，帮我看下…”“成员名 帮我看下…”“@成员名”）：返回 (成员的键, 去掉路由前缀的原话, 去掉的前缀)；没点返回 None。
+    名字和正文之间是空白、逗号或冒号（中英文）都算，三种都要有正文：只有名字的（“Max：”）不算，名字粘在正文的词上的（成员叫“小明”，“小明天来吗”）没有分隔，也不算。
+    这里只管截出候选词；它是不是成员、是谁，只问 members.resolve 和 members.resolve_loose（按名字找人的唯一入口；名字和别名都认，写法差大小写、全半角的也算），不在这里比名字。
+    用原始内容匹配，不经 plain()：开头的 @ 词不是都能吞，正文其余部分一个字不动。机器人自己的 @ 占位不是主人的话，一起去掉。"""
     raw, tk = (ev.get("content") or "").strip(), tasks._me()
     def who(word):
         k = tasks.members.resolve(tk, word) if not word.startswith("=") else None   # “=键”是命令里按内部标识找人的写法，不当直达前缀；找不到不回落到别人
+        k = k or tasks.members.resolve_loose(tk, word)
         return k if k and (tasks.members.get(tk, k) or {}).get("status") == "active" else None
     rest = raw
     while (m := re.match(r"^@(\S+)\s*", rest)):
         nm = m.group(1).rstrip(":：,，")
         if (k := who(nm)): return k, rest[m.end():].strip(), "@" + nm
         rest = rest[m.end():]
-    m = re.match(r"^([^\s:：@，,]{1,20})\s*[:：]\s*(.*)$", rest, re.S) or re.match(r"^([^\s:：@，,]{1,20})[，,]\s*(\S.*)$", rest, re.S)   # 冒号，或“Max，帮我看下……”的逗号
+    m = (re.match(r"^([^\s:：@，,]{1,20})\s*[:：]\s*(\S.*)$", rest, re.S) or re.match(r"^([^\s:：@，,]{1,20})[，,]\s*(\S.*)$", rest, re.S)
+         or re.match(r"^([^\s:：@，,]{1,20})\s+(\S.*)$", rest, re.S))   # 冒号，“Max，帮我看下……”的逗号，“Max 帮我看下……”的空白（含全角空格、换行）
     if m and (k := who(m.group(1))): return k, m.group(2).strip(), m.group(0)[:len(m.group(0)) - len(m.group(2))]
     return None
 

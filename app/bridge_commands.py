@@ -347,6 +347,7 @@ def status_text(ev):
         w = why + br.switch_hint(eff["runtime"]["agent"], to_owner=True)
     if w: out.append(T('注意：') + w)
     if n_rules := len(br.META.get("rules_left") or []): out.append(tasks.tr("status.rules_left", n=n_rules))   # 没合进的守则：升级回执只报新出现的，这里常年数一行
+    if line := tasks.rules_lang_hint(): out.append(line)   # 实例换了语言、守则还是原来那种语言的（跟模板对不上：主人改过，或是旧版模板的正文；服务没自动换）
     if eff.get("ok"):
         cn = eff["runtime"].get("agent") or ""
         cls = tasks.agents.AGENTS.get(cn)
