@@ -69,6 +69,39 @@ class CloneHandbackNoteTest(T.TaskTest):
         self._assert_told_where_and_how(t, e['text'] + e.get('note', ''))
 
 
-def load_tests(loader, standard_tests, pattern):   # 只跑本类里写的用例：TaskTest 自己的用例在它自己的文件里跑
-    names = sorted(n for n in CloneHandbackNoteTest.__dict__ if n.startswith('test_'))
-    return loader.loadTestsFromNames([__name__ + '.CloneHandbackNoteTest.' + n for n in names])
+class PlainWorktreeHandbackNoteTest(T.TaskTest):
+    """不带范围的成员在普通工作树里没提交就交回（fixbox-acc2）：服务代交按仓库自己的提交钩子走，钩子拒绝时回报里不能说「已代为提交」。"""
+
+    def test_hook_rejection_is_told(self):
+        """仓库的 pre-commit 钩子总是失败：任务分支上没有代交提交，回报里说清没代交成、改动在哪、怎么取。"""
+        hooks = Path(self.repo) / '.git' / 'hooks'
+        hooks.mkdir(exist_ok=True)
+        hook = hooks / 'pre-commit'
+        hook.write_text('#!/bin/sh\necho "pre-commit 拒绝：验收用的总是失败的钩子" >&2\nexit 1\n', encoding='utf-8')
+        hook.chmod(0o755)
+        body = ('open("notes.md", "w").write("工作树里做的\\n")   # 写了不提交\n'
+                + self.HB + 'hb("done", "做完了")\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 0.1}))\n')
+        bindir = self.fake_bin(body)
+        n = self.new_task()
+        self.run_with(bindir, n)
+        t = self.t.load(n)
+        self.assertEqual(t['status'], 'done', self.t.events(n))
+        self.assertFalse(t.get('clone'), '这条任务应该走普通工作树')
+        self.assertTrue(os.path.exists(os.path.join(t['worktree'], 'notes.md')), '改动还在工作树里')
+        main = subprocess.run(['git', '-C', str(self.repo), 'show', t['branch'] + ':notes.md'], capture_output=True, text=True)
+        self.assertNotEqual(main.returncode, 0, '钩子拒绝时代交没成，服务不绕钩子，任务分支上不该有 notes.md')
+        e = self.t.events(t['id'])[-1]
+        text = e['text'] + e.get('note', '')
+        self.assertNotIn('已代为提交', text, '没提交成，回报里不能说服务已代为提交')
+        self.assertIn('代交没成', text, '代交不了时回报里要说清没代交成')
+        self.assertIn(t['worktree'], text, '要说清改动还在哪个工作树里')
+        self.assertIn('/task clean ' + self.t.ref(t) + ' 存档后清', text, '要说清怎么取')
+
+
+def load_tests(loader, standard_tests, pattern):   # 只跑本文件里写的用例：TaskTest 自己的用例在它自己的文件里跑
+    cases = []
+    for cls in (CloneHandbackNoteTest, PlainWorktreeHandbackNoteTest):
+        names = sorted(n for n in cls.__dict__ if n.startswith('test_'))
+        cases += [__name__ + '.' + cls.__name__ + '.' + n for n in names]
+    return loader.loadTestsFromNames(cases)
