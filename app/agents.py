@@ -1462,7 +1462,8 @@ def agy_hook(stdin, env=None):
     """agy 的 PreToolUse 钩子（hooks.json 里写的命令跑这里）：agy 的事件翻成 Claude 的，交给 agent_hook.py 跑实例的整套护栏，
     结果翻回 agy 的 decision。出任何错都明确回“拒绝”；这条链只注册 PreToolUse，别的事件也拒绝，不再用 {} 透传。
     agy 1.5.25 起钩子自己出错（程序起不来、超时、输出不是 JSON、认不出 decision）按放行处理（2026-12-06 实测），所以 hooks.json 里的命令外面再包一层
-    hooks/agy_hook.sh 和 hooks/hook_supervisor.py：这个入口没起来、死了、超时、没输出、没有固定成功标记、输出不是规范 JSON，兜底都替它回“拒绝”。"""
+    hooks/agy_hook.sh 和 hooks/hook_supervisor.py：这个入口没起来、死了、超时、没输出、没有固定成功标记、输出不是规范 JSON，兜底都替它回“拒绝”。
+    ACP 传输里护栏判 allow 也不能直接给 agy（它会把钩子的 allow 当自动批准）：报进这一轮内存账后翻成 force_ask，真正的放行由外壳收到 session/request_permission 时按同一条护栏链当场再判。"""
     env = os.environ if env is None else env
     no = lambda why: {"decision": "deny", "reason": why}
     try:
@@ -1484,6 +1485,8 @@ def agy_hook(stdin, env=None):
             row = {"step": str(step or ""), "model": str(d.get("modelName") or ""), "tool": str(tool or ""), "args": dict(args), "rawInput": dict(raw_final),
                    "decision": decision, "reason": str(dec.get("reason") or ""), "fp": fp, "rewrite": bool(dec.get("overwrite"))}
             if not _report_agy_decision(env, row): dec = no(tr("agents.agy_decision_report_failed"))
+            if env.get("YB_AGY_TRANSPORT") == "acp" and dec.get("decision") == "allow":
+                return {"decision": "force_ask"}   # ACP 下钩子的 allow 会被 agy 当自动批准：改成必定再问服务一次，放行只由 session/request_permission 当场判
             return dec
         except Exception:
             raise
@@ -1553,6 +1556,12 @@ def _agy_acp_ids(cur):
     thought = next((x for x in ids if x in ("thinking_level", "thought_level", "thinking", "effort")), "")
     thought = thought or next((x for x in ids if x != model and ("think" in x.lower() or "thought" in x.lower() or "effort" in x.lower())), "")
     return model, thought
+
+
+def _agy_acp_mode_id(cur):
+    """agy 的执行模式会话选项 id。model 里也含 mode 这四个字母，不能按子串认。"""
+    if "mode" in cur: return "mode"
+    return next((x for x in cur if x.lower() in ("permission_mode", "session_mode", "execution_mode")), "")
 
 
 def _agy_acp_tool(u):
@@ -1737,8 +1746,11 @@ def agy_acp(argv, stdin, stdout):
             cur.update(_acp_options(s)[0])
         if cur.get(mid) != want_model: setopt(mid, want_model)
         if cur.get(tid) != want_th: setopt(tid, want_th)
+        modeid, want_mode = _agy_acp_mode_id(cur), "default"
+        if modeid and cur.get(modeid) != want_mode: setopt(modeid, want_mode)   # 用户级或旧会话带进 accept-edits/plan 时，服务这一轮仍按 default：编辑和命令都要问
         got_model, got_th = cur.get(mid), cur.get(tid)
         if got_model != want_model or (want_th and got_th != want_th): return fail(tr("agents.acp_model_mismatch", want_model=want_model, want_th=want_th or "default", got_model=got_model, got_th=got_th or "default"))
+        if modeid and cur.get(modeid) != want_mode: return fail(tr("agents.acp_mode_mismatch", want_mode=want_mode, got_mode=cur.get(modeid) or "default"))
         full = got_model + ("-" + got_th if got_th and not agy_tiered(got_model) else "")
         emit(event="init", conversation_id=sid, init={"model": full})
         r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
@@ -1779,6 +1791,8 @@ class Agy:
       {"decision": "deny"} 能硬拦。钩子继承 agy 的环境变量。
       agy 1.5.25 起（2026-12-06 实测）钩子程序起不来、超时、输出不是 JSON、认不出 decision 都按放行处理（以前按拦下）：
       所以 hooks.json 里写的是外壳 hooks/agy_hook.sh 和监管进程 hooks/hook_supervisor.py，入口出什么岔子都回“拒绝”；更新后的自检真跑一轮核对“拒绝”还管用（agent_updates.guard_probe）。
+      agy 1.5.30（2026-12-13 实测）ACP 下钩子回 {"decision":"force_ask"} 时，即使会话在 accept-edits 模式也转成 session/request_permission
+      （_meta.antigravity.autoReview.trigger.type 是 force_ask_hook）；ACP 传输里护栏的 allow 因此翻成 force_ask，stream-json 里仍是带改写的 allow。
     - --sandbox 在这台 Linux 上不限制写工作区外的文件、家目录和联网（实测都成了），所以越界只靠钩子拦（跟本机跑的 Claude 一样靠实例护栏）。
     - 漏洞：工作区里另一份同名钩子写 enabled false 能关掉我们的钩子。所以开工前工作树里有不是服务写的 .agents 之类的配置就不开工、换 Claude；
       钩子名每轮随机；写这些目录的文件工具和提到这些目录的 Bash 都在钩子里拦；运行中每次答权限前按服务写时记下的 hash 再核一遍配置没被动过；并且按步号核对每一步工具都经过了我们的钩子，有一步没经过就停。

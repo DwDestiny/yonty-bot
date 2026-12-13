@@ -6,7 +6,7 @@
 
 - `tasks.py member --do add`：建成员，写名字、介绍、行为目标、项目、Agent、模型、权限和上级
 - `tasks.py member --do set`：改成员档案和权限；普通成员只能收窄自己的，主控这条链能清空一类权限
-- agy 走 ACP 的成员：换工作树不续会话（新开，档案记一笔）；带范围又有 shell 建不成、改范围加上 shell 也当场拒（去掉 Bash 或把 `tasks.agents.agy.transport` 配成 `stream-json` 才行；改完重启服务才生效）
+- agy 走 ACP 的成员：换工作树不续会话（新开，档案记一笔）；护栏放行在 ACP 下译成 `force_ask`，工具调用都回到 `session/request_permission` 由服务当场判，开工前把会话模式钉回 default；带范围又有 shell 建不成、改范围加上 shell 也当场拒（去掉 Bash 或把 `tasks.agents.agy.transport` 配成 `stream-json` 才行；改完重启服务才生效）
 - 范围-工具写 `Bash(git:*)` 这类带限定的 shell：五家都真能只给 git（Claude Code 原生认这条规则；agy、ZCode、Devin、Pi 由实例护栏按命令前缀逐段拦，`ls -la`、`git status && ls -la` 都拦下并说明是哪条限定）；不能执行的家建成员、改范围当场拒（“<家> 不支持只给部分命令；要么给整个 Bash，要么不给”），已存档案派活当没给 shell、回报里说一句
 - 权限工具名写进档案前规范化：大小写不敏感，各家的 shell 别名（`bash`、`shell`、`run_command`）都归一成 `Bash`，写 `read write bash` 落盘是 `Read Write Bash`；带空格的 `Bash(git:*)` 限定算一个工具名，认不出的整条拒。升级前档案里的旧写法读取时从严：读档案、派活定范围都按原样严格翻译（只许等价或更窄，大小写和别名不归一，拿不准就不给），改范围不涉及工具时不顺手把旧写法改写落盘
 - `tasks.py member --do retire`：让成员退场；手头有活的先降成普通成员，活完自动退

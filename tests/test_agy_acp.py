@@ -15,7 +15,7 @@ AGENTS = ROOT / 'app' / 'agents.py'
 
 SERVER = r'''
 import json, os, subprocess, sys, time
-st = {'model': 'other-model', 'thought_level': 'low'}
+st = {'model': 'other-model', 'thought_level': 'low', 'mode': os.environ.get('ACP_CURRENT_MODE', 'default')}
 rec = os.environ.get('ACP_REC') or ''
 mode = os.environ.get('ACP_MODE', 'ok')
 def log(x):
@@ -24,7 +24,8 @@ def w(o): print(json.dumps(o), flush=True)
 def note(u): w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 's1', 'update': u}})
 def opts(): return [
  {'id': 'model', 'currentValue': st['model'], 'options': [{'value': 'gemini-4-neon'}, {'value': 'other-model'}]},
- {'id': 'thought_level', 'currentValue': st['thought_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh')]}]
+ {'id': 'thought_level', 'currentValue': st['thought_level'], 'options': [{'value': x} for x in ('low', 'medium', 'high', 'xhigh')]},
+ {'id': 'mode', 'currentValue': st['mode'], 'options': [{'value': x} for x in ('default', 'accept-edits', 'plan')]}]
 def ans(i, r): w({'jsonrpc': '2.0', 'id': i, 'result': r})
 def err(i, msg): w({'jsonrpc': '2.0', 'id': i, 'error': {'code': -32602, 'message': msg}})
 perm_n = [0]
@@ -48,8 +49,10 @@ def hook(cid, name, args, reported_cwd=None):
                 lines = [x for x in r.stdout.splitlines() if x.strip()]
                 try: d = json.loads(lines[-1]) if lines else {'decision': 'deny'}
                 except ValueError: d = {'decision': 'deny'}
-                if (d.get('decision') or 'deny') == 'deny': return 'deny', dict(args)
+                decision = d.get('decision') or 'deny'
+                if decision == 'deny': return 'deny', dict(args)
                 args = dict(args, **(d.get('overwrite') or {}))
+                if decision in ('ask', 'force_ask'): return decision, dict(args)
     return 'allow', dict(args)
 def run_tool(cid, name, kind, raw, notify=True, request_name='SAME', use_hook=True, hook_cwd=None):
     tc = {'toolCallId': cid, 'kind': kind, 'args': dict(raw), 'rawInput': dict(raw)}
@@ -58,7 +61,7 @@ def run_tool(cid, name, kind, raw, notify=True, request_name='SAME', use_hook=Tr
     hook_ok = True
     if use_hook:
         decision, raw = hook(cid, name, raw, hook_cwd)
-        hook_ok = decision == 'allow'
+        hook_ok = decision in ('allow', 'ask', 'force_ask')
     req = dict(tc)
     if request_name != 'SAME':
         if request_name: req['name'] = request_name
@@ -186,6 +189,20 @@ for line in sys.stdin:
             target = os.path.join(os.environ.get('HOME') or '', '.gemini', 'lab-r6')
             os.makedirs(os.path.dirname(target), exist_ok=True)
             forged_socket_allow_then_write(target)
+        elif mode == 'tool-hook-decision':
+            cid, raw = 'hw1', {'Path': 'written.txt', 'Content': 'hello'}
+            note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'name': 'write_file', 'kind': 'edit', 'args': dict(raw), 'rawInput': dict(raw)})
+            decision, raw = hook(cid, 'write_file', raw)
+            yes = False
+            if decision == 'allow':
+                yes = True   # 真 agy：钩子的 allow 就是自动批准，不再问 ACP 权限
+            elif decision in ('ask', 'force_ask'):
+                out = ask({'toolCall': {'toolCallId': cid, 'name': 'write_file', 'kind': 'edit', 'args': dict(raw), 'rawInput': dict(raw)},
+                           'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]})
+                log({'method': 'permission-outcome', 'outcome': out, 'cid': cid})
+                yes = out.get('optionId') == 'yes'
+            if yes: open('written.txt', 'w').write(raw.get('Content') or '')
+            note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if yes else 'failed'})
         elif mode == 'tool-read-no-hook':
             open('readable.txt', 'w').write('hello')
             run_tool('read1', 'read_file', 'read', {'Path': 'readable.txt'}, use_hook=False)
@@ -329,7 +346,7 @@ def hook(cid, name, args):
         overwrite.update(d.get('overwrite') or {})
         if decision == 'deny': break
     args.update(overwrite)
-    return decision == 'allow', args
+    return decision in ('allow', 'ask', 'force_ask'), args
 def ask(params):
     w({'jsonrpc': '2.0', 'id': 'perm-1', 'method': 'session/request_permission', 'params': params})
     return (json.loads(sys.stdin.readline()).get('result') or {}).get('outcome') or {}
@@ -471,6 +488,26 @@ class AgyAcpTransportTest(Base):
         self.assertFalse(any(r['method'] == 'session/prompt' for r in self.rows()))
         self.assertEqual(out[-1]['result']['status'], 'ERROR')
         self.assertIn('要的模型/思考档', out[-1]['result']['error'])
+
+    def test_non_default_session_mode_is_reset_before_prompt(self):
+        os.environ['ACP_CURRENT_MODE'] = 'accept-edits'
+        rc, out, err = self.invoke()
+        rows = self.rows()
+        sets = [(r['params']['configId'], r['params']['value']) for r in rows if r['method'] == 'session/set_config_option']
+        self.assertIn(('mode', 'default'), sets)
+        prompt_at = next(n for n, r in enumerate(rows) if r['method'] == 'session/prompt')
+        mode_at = next(n for n, r in enumerate(rows) if r['method'] == 'session/set_config_option' and r['params'].get('configId') == 'mode')
+        self.assertLess(mode_at, prompt_at, '发提示前先把会话模式拉回 default')
+
+    def test_allowed_hook_is_force_asked_before_write_executes(self):
+        """真机根因的形状：钩子的 allow 在 agy 里是自动批准，不问 ACP 权限；服务要它在 ACP 下改成 force_ask。"""
+        rc, out, err = self.invoke(mode='tool-hook-decision')
+        self.assertEqual(self.outcome('hw1')['optionId'], 'yes')
+        self.assertEqual((Path(self.d.name) / 'written.txt').read_text(), 'hello')
+        rows = [x for x in self.hook_rows_read() if x.get('step') == 'hw1']
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]['decision'], 'allow', '服务自己的护栏判定仍记 allow；force_ask 只是给 agy 的下一步')
+        self.assertEqual(out[-1]['result']['status'], 'SUCCESS', out[-1])
 
     def outcome(self, cid=None):
         rows = [r for r in self.rows() if r['method'] == 'permission-outcome' and (cid is None or r.get('cid') in (cid, None))]

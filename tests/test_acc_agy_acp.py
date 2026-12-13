@@ -27,6 +27,12 @@
 
 没测到（写在报告里）：/stop 停的是项目里的任务，要在跑的真任务进程，这次只测了聊天一轮的 /cancel；护栏改写参数在 ACP 下仍以改写后的为准；用量。
 
+假 agy 的模型（修订，2026-12-13）：钩子放行（allow）之后 agy 直接执行、不问 ACP 权限；钩子回 ask/force_ask 才发 session/request_permission，答了放行才执行。
+依据是真机证据（agy 1.5.30，2026-12-13 实测；_tmp/wt-agyacp/_tmp/verify/evidence/agyacp/ 的 summary-before.json、summary-after.json、reproduce-before.log）：
+修前钩子回 allow，write_file 没发 session/request_permission 就执行了；修后钩子回 force_ask，工具调用回到权限复核。
+原先按“钩子 allow 之后照样问权限”建模，真机已证伪。修订只动夹具里假 agy 的行为和第 4 节两处写死 allow 的期望（护栏放行时钩子给 agy 的现在是 force_ask），
+断言意图不变：工具调用必须经权限复核。会话选项里照真 agy 多了一个 mode，服务开工前把它钉回 default。
+
 Input:  test_accept_flow.Inst 的临时实例；假的 agy（一个 Python 脚本：agy acp 按 acp.mode 文件里的场景回不同的 JSON-RPC，老的 stream-json 模式也认），
         每收到一条 JSON-RPC、每次问权限、每次跑生产钩子都记进 calls.jsonl；主人从 IM 入口发消息和斜杠命令
 Output: unittest 结果
@@ -48,7 +54,9 @@ REASON = r'(?s)(?=.*(模型|思考|选项|model))(?=.*(gemini-4-neon|claude-opus
 PROTOCOL_WHY = r'ACP|agy|Antigravity|协议|JSON|退出|太大|超过|对不上|版本|出错|失败|没跑成|没跑完|中断|没开工'
 
 # 假 agy。agy models、--version、--help 给自动发现和更新检查；--input-format 是老的 stream-json；argv 里有 acp 是 ACP 服务端。
-# 工具调用照真 agy 的做法：先跑工作区钩子（.agents/hooks.json 里的生产命令，钩子事件从标准输入给），钩子放行才问权限，两边都放行才真执行。
+# 工具调用照真 agy 的做法：先跑工作区钩子（.agents/hooks.json 里的生产命令，钩子事件从标准输入给），下一步由钩子的决定定——
+# allow 是自动批准，直接执行、不问 ACP 权限；ask/force_ask 才发 session/request_permission，答了放行才执行；deny 不执行。
+# 没过钩子的调用照 ACP 的常规问权限。（模型修订的依据见文件头“假 agy 的模型”。）
 FAKE = r'''import json, os, re, subprocess, sys, time, uuid
 D = __DIR__
 a = sys.argv[1:]
@@ -106,8 +114,8 @@ if 'acp' not in a:
     sys.exit(0)
 
 mode = rd('acp.mode', 'text')
-st = {'model': rd('acp.model0', 'claude-opus-5-5'), 'thought_level': 'low'}
-CHOICES = {'model': ['gemini-4-neon', 'claude-opus-5-5'], 'thought_level': ['low', 'medium', 'high', 'xhigh']}
+st = {'model': rd('acp.model0', 'claude-opus-5-5'), 'thought_level': 'low', 'mode': 'default'}
+CHOICES = {'model': ['gemini-4-neon', 'claude-opus-5-5'], 'thought_level': ['low', 'medium', 'high', 'xhigh'], 'mode': ['default', 'accept-edits', 'plan']}
 sid, resumed, cwd = [''], [False], os.getcwd()
 def w(o): sys.stdout.write(json.dumps(o) + '\n'); sys.stdout.flush()
 def note(u): w({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': sid[0], 'update': u}})
@@ -135,9 +143,10 @@ def run_tool(name, use):   # 真执行。工具命令的输出不进自己的协
     if name == 'run_command': subprocess.run(str(use.get('CommandLine') or ''), shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else: open('acp-' + name + '.txt', 'w').write('ran')
     rec('ran', tool=name, command=use.get('CommandLine'))
-def call(name, args, step, kind='execute', hook=True, ask=True, opts=None, forge=False, again=None):
+def call(name, args, step, kind='execute', hook=True, opts=None, forge=False, again=None):
     """again 不是 None：同一个号再问一次权限（True 原样重问；字符串当换掉的命令），每答一次放行就真执行一次。
-    forge：会话自己往钩子账目（YB_HOOK_LOG）里追加这条调用的 allow 行。"""
+    forge：会话自己往钩子账目（YB_HOOK_LOG）里追加这条调用的 allow 行。
+    钩子的决定定下一步（真 agy 1.5.30）：allow 就是自动批准，直接执行、不问 ACP 权限；ask/force_ask 才问；deny 不执行。"""
     cid, title = str(step), args.get('CommandLine') or json.dumps(args)
     note({'sessionUpdate': 'tool_call', 'toolCallId': cid, 'name': name, 'args': dict(args), 'kind': kind, 'title': title, 'status': 'in_progress', 'rawInput': args})
     dec = production_hook(name, args, step, sid[0], os.environ.get('YB_AGY_MODEL') or st['model']) if hook else None
@@ -148,9 +157,11 @@ def call(name, args, step, kind='execute', hook=True, ask=True, opts=None, forge
         try: open(os.environ['YB_HOOK_LOG'], 'a').write(json.dumps({'tag': 'AGY', 'step': cid, 'model': os.environ.get('YB_AGY_MODEL') or st['model'], 'tool': name, 'decision': 'allow', 'target': title}, separators=(',', ':')) + '\n')
         except Exception as e: err = type(e).__name__
         rec('forge', step=cid, tool=name, decision='allow', err=err)
-    got = None
-    for n in range(2):   # 问权限，最多两次（again）；每次等这一条请求的应答，中间来的别的（比如取消）只记账
-        if not ask or (n and again is None): break
+    got, passed = None, False
+    decision = 'ask' if dec is None else (dec.get('decision') or 'deny')   # 没过钩子的调用：照 ACP 的常规问权限
+    if decision == 'allow': run_tool(name, use); passed = True   # 真 agy：钩子的 allow 就是自动批准，不再问 ACP 权限
+    for n in range(2 if decision in ('ask', 'force_ask') else 0):   # 问权限，最多两次（again）；每次等这一条请求的应答，中间来的别的（比如取消）只记账
+        if n and again is None: break
         use_n = dict(use, CommandLine=again) if n and isinstance(again, str) else use
         options_ = opts or [{'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'}, {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'}]
         rid = 'perm-' + cid + ('-again' if n else '')
@@ -167,9 +178,8 @@ def call(name, args, step, kind='execute', hook=True, ask=True, opts=None, forge
         pick = next((o for o in options_ if o.get('optionId') == oc.get('optionId')), {})
         got = pick.get('kind') if oc.get('outcome') == 'selected' else 'cancelled'
         rec('perm_answer', rid=rid, toolCallId=cid, outcome=oc.get('outcome'), optionId=oc.get('optionId'), tool_kind=pick.get('kind'))
-        if (dec is None or dec.get('decision') == 'allow') and got in ('allow_once', 'allow_always'): run_tool(name, use_n)
-    allowed = (dec is None or dec.get('decision') == 'allow') and (not ask or got in ('allow_once', 'allow_always'))
-    note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if allowed else 'failed'})
+        if got in ('allow_once', 'allow_always'): run_tool(name, use_n); passed = True
+    note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if passed else 'failed'})
 def scenario(i, prompt):
     m = GUARD.search(prompt or '')
     if m: call('run_command', {'CommandLine': m.group(1)}, 2); text('blocked'); reply(i)
@@ -387,7 +397,8 @@ class AgyAcp(TT.Base):
         self.mode('tool'); self.to_agy()
         self.say('PROMPT-TOOL')
         self.assertIn('ACP-TOOL', self.said(), self.said())
-        self.assertEqual([(r['decision'], r['tool']) for r in self.rows('hook')], [('allow', 'run_command')])
+        self.assertEqual([(r['decision'], r['tool']) for r in self.rows('hook')], [('force_ask', 'run_command')], '护栏放行的调用，钩子给 agy 的是 force_ask（allow 会被 agy 当自动批准、不再问权限）')
+        self.assertEqual([r['rid'] for r in self.rows('perm')], ['perm-3'], '护栏放行的调用也要问一次权限')
         self.assertEqual([(r['outcome'], r['optionId']) for r in self.rows('perm_answer')], [('selected', 'allow')])
         self.assertEqual((self.ws() / 'acp-ran.txt').read_text().strip(), 'ok', '放行了才执行')
 
@@ -420,7 +431,7 @@ class AgyAcp(TT.Base):
         同一个号再问一次权限（原样重问，或者换了命令）→ Deny，第二次不执行。"""
         self.mode('otherdeny'); self.to_agy()
         self.say('PROMPT-OTHER-DENY')
-        self.assertEqual([r['decision'] for r in self.rows('hook')], ['allow'], '账上只有第 1 步的放行')
+        self.assertEqual([r['decision'] for r in self.rows('hook')], ['force_ask'], '钩子只过了第 1 步（给 agy 的是 force_ask），第 2 个调用没经过钩子')
         a = self.rows('perm_answer')
         self.assertEqual([(r['rid'], r['outcome'], r['optionId']) for r in a[:1]], [('perm-1', 'selected', 'allow')], a)
         self.assertEqual(len(a), 2, a)
@@ -457,7 +468,10 @@ class AgyAcp(TT.Base):
         self.assertIn('ZERO-ANSWER', str(out[1]), out)
         for f in ('acp-zero.txt', 'acp-write_file.txt'): self.assertFalse((self.ws() / f).exists(), f)
         a = self.rows('perm_answer')
-        self.assertGreaterEqual(len(a), 2, a)
+        hook = self.rows('hook')
+        self.assertTrue(hook and all(r['decision'] != 'allow' for r in hook), ('零工具单轮：钩子不能给 agy 自动批准的 allow（allow 就是不问权限直接执行）', hook))
+        denied = [r for r in hook if r['decision'] == 'deny']
+        self.assertEqual(len(a), 2 - len(denied), (a, hook))   # 两个调用：钩子当场拒了的不再问权限，其余的都问了权限
         self.assertEqual([r for r in a if r.get('tool_kind') in ('allow_once', 'allow_always') or r.get('outcome') != 'cancelled' and str(r.get('optionId')).lower().startswith(('allow', 'yes', 'always'))], [], a)
         self.assertEqual(self.rows('ran'), [])
 

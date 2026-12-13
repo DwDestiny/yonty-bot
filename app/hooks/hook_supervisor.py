@@ -8,10 +8,10 @@ def T(zh, *args):
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 # Input: argv = <agy|devin> <总时限秒> <Python 解释器> <agents.py>；标准输入是智能体给的钩子事件
-# Output: 标准输出是内部协议一行 `YB-HOOK-RESULT-V1 <payload长度> <payload>`，退出码 10 是放行、11 是拦下；外壳只认这个信号。入口出错、超时、输出不对都按拦下
+# Output: 标准输出是内部协议一行 `YB-HOOK-RESULT-V1 <payload长度> <payload>`，退出码 10 是 allow/force_ask、11 是拦下；外壳只认这个信号。入口出错、超时、输出不对都按拦下
 # Pos: agy/devin 钩子的监管进程。只用 Python 标准库，不从 PATH 找程序；子进程自成进程组，超时会杀整组；入口 stdout 走管道，孙子不能覆盖已经写出的字节
-# 入口→监管协议：入口的标准输出必须是一行 `YB-HOOK-RESULT-V1 <紧凑JSON>\n`；JSON 的 decision 是 allow 或 deny。
-# agy 的 allow 可带 overwrite 对象，Devin 的 allow 可带 updatedInput 对象，deny 必须带 reason 字符串；别的键、重复键、非有限数都非法。
+# 入口→监管协议：入口的标准输出必须是一行 `YB-HOOK-RESULT-V1 <紧凑JSON>\n`；JSON 的 decision 是 allow、force_ask（只给 agy）或 deny。
+# agy 的 allow 可带 overwrite 对象，force_ask 不能带别的键（ACP 下放行不能夹带改写，改写必须等 ACP 权限复核）；Devin 的 allow 可带 updatedInput 对象，deny 必须带 reason 字符串；别的键、重复键、非有限数都非法。
 # 监管→外壳的 payload 用 ASCII JSON，长度按字符数算（全是 ASCII，字符数等于字节数），外壳核对长度和 10/11 退出码代表的决定，对不上就回兜底拒绝。
 import json, math, os, select, signal, subprocess, sys, tempfile, time
 
@@ -66,6 +66,9 @@ def valid_result(obj, mode):
     decision = obj.get("decision")
     if decision == "deny":
         if set(obj) != {"decision", "reason"} or not isinstance(obj.get("reason"), str): raise ValueError("bad deny")
+        return obj
+    if decision == "force_ask" and mode == "agy":
+        if set(obj) != {"decision"}: raise ValueError("bad force_ask")
         return obj
     if decision == "allow":
         key = "overwrite" if mode == "agy" else "updatedInput"
@@ -137,6 +140,7 @@ def final_obj(mode, payload):
         if mode == "agy": return {"decision": "deny", "reason": payload["reason"]}
         return {"decision": "block", "reason": payload["reason"]}
     if mode == "agy":
+        if payload["decision"] == "force_ask": return {"decision": "force_ask"}
         out = {"decision": "allow"}
         if "overwrite" in payload: out["overwrite"] = payload["overwrite"]
         return out
@@ -152,13 +156,13 @@ def compact_wire(obj):
 
 
 def emit_result(mode, payload):
-    """监管→外壳：固定标记后先写 payload 长度，再写 payload；退出码 10 是放行、11 是拦下。空输出永远不代表放行。"""
+    """监管→外壳：固定标记后先写 payload 长度，再写 payload；退出码 10 是 allow/force_ask、11 是拦下。空输出永远不代表放行。"""
     obj = final_obj(mode, payload)
     text = "" if obj is None else compact_wire(obj)
     line = MARK + " " + str(len(text)) + ((" " + text) if text else "") + "\n"
     sys.stdout.write(line)
     sys.stdout.flush()
-    return ALLOW_RC if payload["decision"] == "allow" else DENY_RC
+    return ALLOW_RC if payload["decision"] in ("allow", "force_ask") else DENY_RC
 
 
 def fallback(mode, bad=False):
