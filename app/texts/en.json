@@ -2598,5 +2598,6 @@
   "换人前的存档提交没成：工作区里还有没提交的改动，工作树留在 {0}，先别删。": "The pre-handover archive commit failed: the workspace still has uncommitted changes. The worktree remains at {0}; do not delete it yet.",
   "它没提交的改动存成任务分支 {0} 上的 wip 提交 {1}。": "Its uncommitted changes were saved as wip commit {1} on task branch {0}.",
   "\n[换人接手] 这个任务先由 {0}（{1}）做，额度用完了，现在换你接着做。已有的提交都在分支上。": "\n[Handover] This task was previously handled by {0} ({1}). Its quota ran out, so you are taking over. Existing commits are on the branch.",
-  "先看 git log、git diff 再动手。\n": "Inspect git log and git diff before making changes.\n"
+  "先看 git log、git diff 再动手。\n": "Inspect git log and git diff before making changes.\n",
+  "git 问当前分支没成": "git could not read the current branch"
 }
