@@ -126,7 +126,7 @@ def to_agent(tid, name="zcode"):
         if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return T('工作树不在任务分支上（可能停在变基中途）')
         tk.git(wt, "add", "-A")
         if tk.git(wt, "diff", "--cached", "--quiet").returncode:
-            r = tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-qm", T('wip：换人前的存档'), "--no-verify")
+            r = tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-qm", T('wip：换人前的存档'))
             if r.returncode: return T('没提交的改动存不下来：') + (r.stderr or r.stdout).strip()[-150:]
         base = t.get("base") or "HEAD"
         note = tk.cut(tk.git(wt, "log", "--oneline", f"{base}..HEAD").stdout + tk.git(wt, "diff", "--stat", f"{base}...HEAD").stdout, 2500)

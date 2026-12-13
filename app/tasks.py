@@ -1562,8 +1562,16 @@ def agent_unbox(t):
     if t.get("session_started"):
         box = sandbox(t)
         if not box: return box_why(t)
-        subprocess.run(box + ["bash", "-c", _T("git add -A && git diff --cached --quiet || git commit -qm 'wip：换人前的存档' --no-verify")], cwd=wt,
-                       env=dict(run_env(t), **agent_of(t).env(_me(), t)), capture_output=True, text=True)
+        ar = clone_git(t, "add", "-A", result=True)
+        if ar is None or ar.returncode: return git_step_why(t, _T('git 没加成'), (ar.stderr or ar.stdout) if ar is not None else box_why(t))
+        dr = clone_git(t, "diff", "--cached", "--quiet", result=True)
+        if dr is None or dr.returncode not in (0, 1): return git_step_why(t, _T('git 看暂存改动没成'), (dr.stderr or dr.stdout) if dr is not None else box_why(t))
+        if dr.returncode == 1:
+            cr = clone_git(t, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-qm", _T('wip：换人前的存档'), result=True)
+            if cr is None or cr.returncode: return git_step_why(t, _T('git 提交没成'), (cr.stderr or cr.stdout) if cr is not None else box_why(t))
+        st = clone_git(t, "status", "--porcelain", result=True)
+        if st is None or st.returncode: return git_step_why(t, _T('git 问工作区状态没成'), (st.stderr or st.stdout) if st is not None else box_why(t))
+        if st.stdout.strip(): return _T('换人前的存档提交没成：工作区里还有没提交的改动，clone 留在 {0}，先别删。', wt)
         why = clone_fetch(t)
         if why: return why
     fsio.rmdir_tree_under(wt, TASK_ROOT, "task clone")   # 沙箱里的独立 clone 是仓库根，rmdir_under 不删：只删 TASK_ROOT 的下一级
