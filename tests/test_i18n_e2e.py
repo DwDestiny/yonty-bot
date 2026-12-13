@@ -5,10 +5,13 @@ Output: unittest 结果
 Pos:    english-e 的守住测试。从主人发英文消息的入口走（bridge.dispatch）；收到的每条消息不含中文（人名、路径除外）；
         回执里给的命令原样发回去真管用。中文实例同流程跑一遍，一个字不变（对照）。
 """
+import importlib.util
 import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -16,6 +19,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
 import bases as TB  # noqa: E402
 import test_scenario_day as Day  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location('yb_e2e_permcaps', A.APP / 'permcaps.py')   # 钩子事件按这家的原生工具名标能力，跟适配器一样
+PC = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(PC)
 
 CJK = re.compile(r'[㐀-䶿一-鿿豈-﫿]')
 
@@ -209,6 +215,147 @@ class EnMemberTest(unittest.TestCase):
         if not pend: self.skipTest('这个配置下建成员不产生待批（范围默认全放）')
         receipt = self.M.approve(self.me, pend[-1]['id'])
         self.assertEqual(zh_free([receipt]), [], '批准回执里有中文：' + receipt[:150])
+
+
+class EnHookDenialTextTest(unittest.TestCase):
+    """en-real 真机问题：英文实例里护栏的拦截文案中英混杂（ZCode 的 Read 拦截主体是中文，Write 拦截末尾带“被拦了不要绕路。”）。
+    五家跑的是实例里同一套护栏：Claude Code 直接起各钩子，agy、Devin、Pi、ZCode 经 hooks/agent_hook.py。这里五家各把每种拦截触发一次，
+    回给智能体的话里不许有汉字和全角标点。文案有两个来路：走 i18n 词表的主体，和走 tr.py 查 texts/en.json 的那部分
+    （tr.py 按自己所在目录找词表和语言：沙箱里词表没放回、沙箱外按真实路径加载的模块落在 releases/ 下时都退回中文），两个都要是英文。
+    沙箱里另跑一遍：Claude Code、ZCode、Pi 的任务在 bwrap 箱里起钩子，箱里的实例目录是按白名单放回的。"""
+
+    NATIVE = {'claude': ('Read', 'Write', 'Bash'), 'agy': ('read_file', 'write_file', 'run_command'), 'devin': ('read', 'write', 'exec'),
+              'pi': ('read', 'write', 'bash'), 'zcode': ('Read', 'Write', 'Bash')}   # (读, 写, shell) 的原生工具名
+
+    def setUp(self):
+        def patch(c):
+            c['language'] = 'en'; c['owner_name'] = 'Boss'
+            c['deny_extra'] = ['Read(' + os.path.join(c['workdir'], 'secret2') + ')']
+        self.e = A.Inst(self, patch)
+
+    def tearDown(self):
+        self.e.finish_threads()
+
+    def fire(self, hook, ev, extra=None):
+        return subprocess.run([sys.executable, str(self.e.inst / 'hooks' / hook)], input=json.dumps(ev), capture_output=True, text=True,
+                              cwd=str(self.e.work), env=self.e.clean_env(**dict({'FCB_PRIVATE': '0'}, **(extra or {}))))
+
+    def denials(self, h, extra=None):
+        """这一家每种拦截各触发一次，返回 [(种类, 拦下的话)]。非 Claude 的四家跟适配器一样：Claude 形状的事件标上原生工具名和能力，经 agent_hook.py 跑整套护栏；
+        Claude Code 按 claude-settings.json 的匹配逐个钩子起。extra 再给一遍环境（沙箱里跑时用）。"""
+        W, I = str(self.e.work), str(self.e.inst)
+        rd, wr, sh = self.NATIVE[h]
+        base = dict(extra or {})
+        if h != 'claude': base.update(YB_HARNESS=h, YB_HOOK_LOG=str(self.e.work / 'hook.log'))   # agent_hook.py 的触发账，缺了它整条链按护栏没跑成拦
+        groups = json.loads((self.e.inst / 'claude-settings.json').read_text(encoding='utf-8'))['hooks']['PreToolUse']
+        def one(label, tool, ti, more=None, native=True):
+            ev = {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': ti, 'cwd': W, 'session_id': 's1'}
+            if h != 'claude' and native:
+                cap = PC.event_capability(h, {'Read': rd, 'Write': wr, 'Bash': sh}.get(tool, tool))
+                ev.update(yb_native_tool={'Read': rd, 'Write': wr, 'Bash': sh}.get(tool, tool), **({'yb_capability': cap} if cap else {}))
+            ex = dict(base, **(more or {}))
+            if h != 'claude':
+                r = self.fire('agent_hook.py', ev, ex)
+                return [(label, r.stderr)] if r.returncode else []
+            got = []
+            for g in groups:
+                if g.get('matcher', '*') != '*' and not re.fullmatch(g['matcher'], tool): continue
+                for hk in g.get('hooks') or []:
+                    r = subprocess.run(hk['command'], shell=True, input=json.dumps(ev), capture_output=True, text=True, cwd=str(self.e.work), env=self.e.clean_env(**ex))
+                    if r.returncode: got.append((label, r.stderr))
+            return got
+        scoped = {'profile': 'scoped', 'member': 'm1', 'member_name': 'tester', 'repo': W, 'read': [], 'actions': [], 'devices': [],
+                  'caps': ['fs.read.file', 'fs.read.notebook'], 'caps_catalog': 'v1'}
+        sp = self.e.work / 'scope.json'; sp.write_text(json.dumps(scoped))
+        dp = self.e.work / 'default.json'; dp.write_text(json.dumps({'profile': 'default', 'caps': '*', 'scope_version': 2, 'caps_catalog': 'v1', 'freeze_id': 'f1'}))
+        S = {'FCB_SCOPE': str(sp)}
+        out = []
+        out += one('隐私：读私密路径', 'Read', {'file_path': W + '/secret/a.md'})
+        out += one('隐私：命令里读私密路径', 'Bash', {'command': 'cat ' + W + '/secret/a.md'})
+        out += one('隐私：改实例里的代码', 'Write', {'file_path': I + '/hooks/x.py', 'content': 'x'})
+        out += one('隐私：projects.json 不是对象', 'Write', {'file_path': W + '/other.txt', 'content': 'x'})
+        (self.e.inst / 'state').mkdir(exist_ok=True)
+        pj = self.e.inst / 'state' / 'projects.json'
+        for label, body in (('隐私：projects.json 损坏', '{bad'), ('隐私：projects.json 是数组', '[]'), ('隐私：项目不是对象', '{"p": 5}'), ('隐私：workflow 形状不对', '{"p": {"workflow": 5}}')):
+            pj.write_text(body, encoding='utf-8'); out += one(label, 'Write', {'file_path': W + '/other.txt', 'content': 'x'})
+        pj.unlink()
+        out += one('范围：写不在范围里', 'Write', {'file_path': W + '/proj/new.txt', 'content': 'x'}, S)
+        out += one('范围：shell 不在范围里', 'Bash', {'command': 'ls'}, S)
+        out += one('范围：读出界', 'Read', {'file_path': '~/.bashrc'}, S)
+        out += one('范围：认不出的工具', 'no_such_tool', {}, S)
+        out += one('范围：实例的运行态', 'Read', {'file_path': I + '/state/x.json'})
+        out += one('范围：写实例目录', 'Write', {'file_path': I + '/x.txt', 'content': 'x'})
+        out += one('范围：升级服务', 'Bash', {'command': f'python3 {I}/tasks.py upgrade'})
+        out += one('范围：命令里有控制字符', 'Bash', {'command': 'ls\x01x'})
+        out += one('范围：MCP', 'mcp__foo__bar', {}, S)
+        out += one('范围：范围文件读不了', 'Read', {'file_path': W + '/ok.txt'}, {'FCB_SCOPE': W + '/nope.json'})
+        out += one('范围：角色禁用', 'Read', {'file_path': W + '/ok.txt'}, dict(S, YB_ROLE_DENY='fs.read.file'))
+        out += one('范围：锁住的目录从上级被搜', 'Grep', {'pattern': 'x', 'path': W}, dict(S, FCB_SCOPE=str(self.e.work / 'search.json')))
+        (self.e.work / 'search.json').write_text(json.dumps(dict(scoped, caps=['fs.search.content'])))
+        out += one('范围：这家没接的能力', 'NotebookRead', {'notebook_path': W + '/nb.ipynb'}, dict(S, FCB_SCOPE=str(self.e.work / 'nb.json')))
+        (self.e.work / 'nb.json').write_text(json.dumps(dict(scoped, caps=['fs.read.notebook'])))
+        out += one('范围：默认范围下的表外工具', 'no_such_tool', {}, {'FCB_SCOPE': str(dp)}, native=False)
+        out += one('设备：设备命令', 'Bash', {'command': 'devcli reset'})
+        out += one('身份：飞书身份', 'Bash', {'command': 'lark-cli msg +send,,"text",--unrestricted'})
+        out += one('身份：企微发送', 'Bash', {'command': 'wecom-cli send --to x'})
+        return out
+
+    KINDS = ('隐私：读私密路径', '隐私：命令里读私密路径', '隐私：改实例里的代码', '隐私：projects.json 损坏', '范围：写不在范围里', '范围：读出界',
+             '范围：认不出的工具', '范围：实例的运行态', '范围：写实例目录', '范围：升级服务', '范围：命令里有控制字符', '范围：范围文件读不了', '范围：角色禁用')
+
+    def test_every_denial_text_is_english_on_the_host(self):
+        for h in self.NATIVE:
+            with self.subTest(harness=h):
+                got = self.denials(h)
+                kinds = {k for k, _ in got}
+                need = set(self.KINDS) - ({'范围：角色禁用'} if h == 'claude' else set())   # Claude Code 的角色禁用走原生 --disallowedTools，钩子层不判
+                self.assertTrue(need <= kinds, '这些拦截没触发到：' + '、'.join(sorted(need - kinds)))
+                bad = [f'{k}：{t.strip()[:160]}' for k, t in got if zh_free([t])]
+                self.assertEqual([], [t for k, t in got if 'did not run' in t and k != '隐私：projects.json 损坏'], '护栏没跑成的兜底不算拦截文案：这些拦截没有真触发到')   # projects.json 损坏那一条，scope_guard 本来就按失败关闭拦
+                self.assertEqual([], bad, '英文实例的拦截文案里有中文：\n' + '\n'.join(bad))
+
+    def test_wfpath_messages_loaded_by_real_path_are_english(self):
+        """沙箱外 private_guard 按真实路径从 releases/ 里加载 wfpath.py：wfpath 自己的文案（经 tr.py）也要跟着实例语言。"""
+        for h in ('claude', 'zcode'):
+            with self.subTest(harness=h):
+                got = dict(self.denials(h))
+                for k in ('隐私：projects.json 是数组', '隐私：项目不是对象', '隐私：workflow 形状不对'):
+                    self.assertIn(k, got, k + ' 没触发到'); self.assertEqual([], zh_free([got[k]]), k + '：' + got[k][:200])
+
+    def test_adapter_hook_entry_denials_are_english(self):
+        """agy、Devin、Pi 各自的钩子入口（python3 agents.py agy-hook / pi-hook / devin-hook）自己回的拒绝话也按实例语言。"""
+        env = self.e.clean_env(YB_HOOK_LOG=str(self.e.work / 'hook.log'))
+        for entry, raw, pick in (('agy-hook', '{"hookEventName": "PostToolUse"}', lambda o: o.get("reason") or ""),
+                                 ('agy-hook', '{"hookEventName": "PreToolUse", "toolCall": {"name": "nope_tool", "args": {}}, "stepIdx": 1}', lambda o: o.get("reason") or ""),
+                                 ('pi-hook', '{"tool": "nope_tool", "input": {}}', lambda o: o.get("reason") or ""),
+                                 ('devin-hook', '{"hook_event_name": "PostToolUse"}', lambda o: o.get("reason") or ""),
+                                 ('devin-hook', '{"hook_event_name": "PreToolUse", "tool_name": "nope_tool", "tool_input": {}}', lambda o: o.get("reason") or "")):
+            with self.subTest(entry=entry, raw=raw):
+                r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), entry], input=raw, capture_output=True, text=True, env=env, cwd=str(self.e.work))
+                line = (r.stdout.strip() if r.stdout.strip() else r.stderr.strip())
+                body = line[len('YB-HOOK-RESULT-V1 '):] if line.startswith('YB-HOOK-RESULT-V1 ') else line
+                why = pick(json.loads(body))
+                self.assertTrue(why, '没有回拒绝原因：' + line[:200])
+                self.assertEqual([], zh_free([why]), '拒绝原因里有中文：' + why[:200])
+
+    def test_denial_texts_inside_the_sandbox_are_english(self):
+        """真 bwrap：任务在箱里起钩子时，实例目录按白名单放回。英文词表 texts/ 要在白名单里，不然 tr.py 查不到、整句退回中文。"""
+        if not shutil.which('bwrap'): self.skipTest('机器上没有 bwrap')
+        old = os.environ.get('HOME'); os.environ['HOME'] = str(self.e.home)
+        self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
+        self.e.start(); t = self.e.t
+        d = self.e.inst / 'state' / 'schedules' / '1'; d.mkdir(parents=True)
+        scope = d / 'scope.json'; scope.write_text(json.dumps({'read': [], 'tools': ['Bash'], 'actions': []}))
+        x = self.e.task(owner=False, schedule='proj#S1', scope=str(scope), thing='定时-proj#S1')
+        t.make_worktree(x); task = t.load(x['id'])
+        box = t.sandbox(task); self.assertTrue(box, t.box_why(task))
+        for name, tool, ti in (('private_guard.py', 'Read', {'file_path': str(self.e.work / 'secret' / 'a.md')}),
+                               ('scope_guard.py', 'Write', {'file_path': os.path.join(task['worktree'], 'n.txt'), 'content': 'x'})):
+            with self.subTest(hook=name):
+                r = subprocess.run(box + [sys.executable, str(self.e.inst / 'hooks' / name)], input=json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': ti, 'cwd': task['worktree']}),
+                                   capture_output=True, text=True, env=dict(t.run_env(task), FCB_PRIVATE='0'), timeout=60)
+                self.assertEqual(r.returncode, 2, (r.stdout + r.stderr)[:300])
+                self.assertEqual([], zh_free([r.stderr]), '箱里的拦截文案有中文：' + r.stderr[:300])
 
 
 class EnMemberPromptTest(unittest.TestCase):

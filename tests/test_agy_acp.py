@@ -363,13 +363,6 @@ for line in sys.stdin:
     elif meth == 'session/cancel': sys.exit(0)
 '''
 
-def passthrough_bwrap(bin_dir):
-    if shutil.which('bwrap'): return
-    p = Path(bin_dir) / 'bwrap'
-    p.write_text('#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\n[ "$1" = "--" ] && shift\nexec "$@"\n', encoding='utf-8')
-    p.chmod(0o755)
-
-
 class Base(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.TemporaryDirectory(prefix='yb-agy-acp-test-'); self.addCleanup(self.d.cleanup)
@@ -852,8 +845,8 @@ class AgyAcpTransportTest(Base):
 class AgyAcpChatCancelTest(unittest.TestCase):
     """聊天一轮经 bridge 停止：ACP 服务端先收到 session/cancel；不理取消时在宽限后连进程组一起杀。"""
     def setUp(self):
+        if not shutil.which('bwrap'): self.skipTest('这条链路依赖真 bwrap 沙箱，本机没有 bwrap')
         self.e = Inst(self)
-        passthrough_bwrap(self.e.bin)
         root = Path(self.e.base)
         self.bin = root / 'fake-agy-acp-cancel'
         self.bin.write_text('#!' + sys.executable + '\n' + textwrap.dedent(SERVER))
@@ -898,8 +891,8 @@ class AgyAcpChatCancelTest(unittest.TestCase):
 class AgyAcpTaskTest(unittest.TestCase):
     """ACP 传输走完整任务链：假服务端照真 agy 先跑工作区生产钩子，再发 ACP 权限请求。"""
     def setUp(self):
+        if not shutil.which('bwrap'): self.skipTest('这条任务链依赖真 bwrap 沙箱，本机没有 bwrap')
         self.e = Inst(self); self.t, h = self.e.t, self.e.home
-        passthrough_bwrap(self.e.bin)
         old = os.environ.get('HOME'); os.environ['HOME'] = str(h)
         self.addCleanup(lambda: os.environ.__setitem__('HOME', old) if old else os.environ.pop('HOME', None))
         (h / '.claude').mkdir(parents=True, exist_ok=True); (h / '.claude' / '.credentials.json').write_text('SECRET'); (h / '.claude.json').write_text('{}')

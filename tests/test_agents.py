@@ -847,6 +847,83 @@ time.sleep(30)
         self.assertIn('工作目录', mismatch_row.get('why') or '', mismatch_row)
         self.assertIn('对话', rows[-1].get('why') or '', rows[-1])
 
+    def test_agy_hook_accepts_other_spellings_of_the_workspace_cwd(self):
+        """agy 报的 cwd 是这一轮工作区的另一种写法时算一致，不拒：file:// 地址（ACP 的 cwd 可以写成地址）、软链、尾斜杠、. 和 ..、开头多一个斜杠；
+        真实路径的写法不同但两边是同一个目录（挂载点的不同写法、不区分大小写或 Unicode 写法的文件系统）时按设备号和 inode 认。
+        子目录、上级目录、不存在的路径、别的主机名下的地址、指向文件的照旧是不一致。"""
+        same = self.t.agents._agy_same_workspace
+        child = self.e.repo / 'subdir'; child.mkdir(exist_ok=True)
+        link = self.e.base / 'repo-link2'; os.symlink(self.e.repo, link, target_is_directory=True)
+        f = self.e.base / 'afile'; f.write_text('x')
+        for spelled in (str(self.e.repo), str(self.e.repo) + '/', str(link), str(link) + '/', 'file://' + str(self.e.repo), 'file://localhost' + str(self.e.repo),
+                        '/' + str(self.e.repo), 'subdir/..', '.', './'):
+            with self.subTest(spelled=spelled): self.assertTrue(same(spelled, str(self.e.repo)), '同一个目录的另一种写法，该算一致')
+        for spelled in (str(child), str(self.e.repo) + '/subdir', '..', str(self.e.repo) + 'x', str(self.e.base / 'nope'), 'file://' + str(child),
+                        'file://other-host' + str(self.e.repo), str(f), 'file://' + str(f)):
+            with self.subTest(spelled=spelled): self.assertFalse(same(spelled, str(self.e.repo)), '不是这个目录的，该算不一致')
+        from unittest import mock
+        view, real_stat, st = self.e.base / 'view', os.stat, os.stat(self.e.repo)
+        def stat_view(p, *a, **k):   # 模拟挂载点的另一种写法：这个进程里按真实路径写不出同一条，但 stat 认得出 view 就是 repo 这个目录
+            return st if os.path.abspath(str(p)) == str(view) else real_stat(p, *a, **k)
+        with mock.patch.object(self.t.agents.os, 'stat', stat_view):
+            self.assertTrue(same(str(view), str(self.e.repo)), '真实路径的写法不同、但是同一个目录（设备号和 inode 相同）：算一致')
+            self.assertFalse(same(str(child), str(self.e.repo)), 'inode 不同照旧不一致')
+        with mock.patch.object(self.t.agents.os, 'stat', lambda p, *a, **k: (_ for _ in ()).throw(OSError('x'))):
+            self.assertTrue(same(str(self.e.repo), str(self.e.repo)), '真实路径相同就不必再 stat')
+            self.assertFalse(same(str(child), str(self.e.repo)), '核不出两边是不是现成的目录就按不一致')
+
+    def test_agy_hook_does_not_deny_handback_for_file_uri_cwd(self):
+        """整条链：agy 把 cwd 报成 file:// 地址（或软链、尾斜杠的写法）时，干净的 heredoc 交回不再被“工作目录不一致”拒；报成子目录照旧拒。"""
+        log = self.e.base / 'uri-cwd.log'; log.write_text('')
+        (self.e.repo / '.agents').mkdir(exist_ok=True); (self.e.repo / 'subdir').mkdir(exist_ok=True)
+        link = self.e.base / 'repo-link3'; os.symlink(self.e.repo, link, target_is_directory=True)
+        env = self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home, YB_AGY_WORKSPACE=str(self.e.repo))
+        def run(reported):
+            cmd = f"python3 {self.e.inst}/tasks.py handback --task p#1 <<'EOF'\nDone.\nEOF"
+            ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': {'CommandLine': cmd}}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': reported}
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=json.dumps(ev), capture_output=True, text=True, env=env, cwd=str(self.e.repo / '.agents'))
+            return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        for reported in ('file://' + str(self.e.repo), 'file://localhost' + str(self.e.repo), str(self.e.repo) + '/', str(link) + '/'):
+            got = run(reported); self.assertEqual(got['decision'], 'allow', reported)
+        bad = run(str(self.e.repo / 'subdir')); self.assertEqual(bad['decision'], 'deny', bad); self.assertIn('工作目录', bad.get('reason') or '')
+
+    def test_agy_bash_config_check_reads_heredoc_body_as_text(self):
+        """Bash 命令里提到 agy 配置目录就拦（_agy_bash_refs_config）。heredoc 的正文是交给程序的话，不是 shell 的引号串：
+        正文里的英文撇号（don't）是奇数个时以前让整条命令切不开，被当成碰配置目录拦掉（偶数个时被当成一对引号，切错但不报错）。四种 heredoc 写法的正文都当文字；
+        命令行上的、正文里真提到配置目录的（含引号拼出来的写法）照拦；切不开的、没有结束标记的照拦。"""
+        refs = self.t.agents._agy_bash_refs_config
+        tp = f'{self.e.inst}/tasks.py'
+        text = [f"python3 {tp} handback --task p#1 <<'EOF'\nI don't touch the hooks, it's fine.\nEOF",
+                f'python3 {tp} handback --task p#1 <<EOF\nit\'s "quoted" and `literal`\nEOF', f'python3 {tp} handback --task p#1 <<"EOF"\ndon\'t\nEOF',
+                f'python3 {tp} handback --task p#1 <<-EOF\n\tit\'s\n\tEOF', f"python3 {tp} progress --text x <<-'EOF' >> /dev/null\nit's\n\tEOF",
+                f"cat <<'交回' | grep ok\nI didn't\n交回", f"echo \"a\\\"b\" <<'EOF'\ndon't\nEOF", f"echo $(cat <<'EOF'\nit's\nEOF\n)\nls",
+                f"python3 {tp} handback <<'EOF'\nEOF 这行只是正文\nstill don't\nEOF"]
+        for cmd in text:
+            with self.subTest(cmd=cmd): self.assertFalse(refs(cmd), 'heredoc 正文是文字，里面的撇号不该让命令切不开')
+        blocked = [f'cat .agents/hooks.json <<\'EOF\'\nit\'s\nEOF', f"cat <<'EOF' > .agents/hooks.json\nit's\nEOF",   # 命令行上提到配置目录
+                   f"bash <<'EOF'\ncat '.ag'ents/hooks.json\nEOF", f"bash <<EOF\nls \"_ag\"\"ents\"\nEOF",   # 正文交给 bash 跑：引号拼出来的写法也拦
+                   f"python3 {tp} handback <<'EOF'\nI didn't touch .agents\nEOF",   # 正文里提到配置目录：提到就拦（原规矩）
+                   f"python3 {tp} handback <<'EOF'\nit's fine",   # 没有结束标记：不切
+                   f"echo \"<<'EOF'\"\ndon't", f"python3 {tp} handback --task 'it",   # 不是 heredoc 的撇号：切不开照拦
+                   f"cat <<'E O F'\nit's\nE O F", f"cat <<$T\nit's\nEOF"]
+        for cmd in blocked:
+            with self.subTest(cmd=cmd): self.assertTrue(refs(cmd), '提到配置目录、切不开的都要拦')
+
+    def test_agy_hook_allows_heredoc_handback_with_english_apostrophe(self):
+        """整条链：agy 当成员，用带引号的 heredoc 交回，正文带英文撇号。以前回“碰 agy 的配置目录”，现在放行；正文里真提到配置目录照旧拒。"""
+        log = self.e.base / 'heredoc.log'; log.write_text('')
+        env = self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home, YB_AGY_WORKSPACE=str(self.e.repo))
+        (self.e.repo / '.agents').mkdir(exist_ok=True)
+        def run(body):
+            ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': {'CommandLine': f"python3 {self.e.inst}/tasks.py handback --task p#1 <<'EOF'\n{body}\nEOF"}},
+                  'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)}
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=json.dumps(ev), capture_output=True, text=True, env=env, cwd=str(self.e.repo / '.agents'))
+            return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        clean = run("Done. I didn't touch the hooks; the rest is in the branch.")
+        self.assertEqual(clean['decision'], 'allow', clean)
+        named = run("Done. I didn't touch .agents/hooks.json.")
+        self.assertEqual(named['decision'], 'deny', named); self.assertIn('agy', named.get('reason') or '')
+
     def test_agy_alias_collision_is_denied_in_both_orders(self):
         """同一个含义两种写法：值不同两个顺序都直接拒，理由写明；单键和值相同照常。"""
         log = self.e.base / 'alias.log'; log.write_text('')

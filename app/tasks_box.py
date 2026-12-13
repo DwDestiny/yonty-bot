@@ -54,9 +54,7 @@ def _pkg_root(p):
     return top
 
 
-def _pkg_roots(dirs):
-    """放回 PATH 里的目录时，里面的程序是软链、落点在 node_modules 下某个包里的（包管理器全局装的命令多是这样）：只放回那个目录软链是断的，
-    包要的 package.json、bin/ 都在包根目录下。把包根目录（_pkg_root）找出来一并放回，只读；不是软链、落点不在 node_modules 里的不管。"""
+def _pkg_roots_scan(dirs):
     out = []
     for d in dirs:
         if not os.path.isdir(d): continue
@@ -67,9 +65,17 @@ def _pkg_roots(dirs):
     return out
 
 
-def _tool_runtime_roots(dirs):
+def _pkg_roots(dirs):
+    """放回 PATH 里的目录时，里面的程序是软链、落点在 node_modules 下某个包里的（包管理器全局装的命令多是这样）：只放回那个目录软链是断的，
+    包要的 package.json、bin/ 都在包根目录下。把包根目录（_pkg_root）找出来一并放回，只读；不是软链、落点不在 node_modules 里的不管。
+    每次现扫不缓存：缓存失效判据只看 PATH 目录本身，链路后段改指会漏（B 的安装前缀没放回、旧 A 的还在），
+    而每个任务各自进程里缓存几乎不生效，不值得在沙箱路径上留正确性风险。"""
+    return _pkg_roots_scan(dirs)
+
+
+def _tool_runtime_roots_scan(dirs):
     """PATH 目录里的软链工具真正落在别处时，把软链链路和版本化安装根只读放回。只沿软链落点收窄：
-    中间经过的 bin 目录（软链要按原路径存在）、落点所在安装前缀（nodejs/current 这类）放回去；不按软链把整个家目录或 .local 放回去。"""
+    中间经过的软链按原路径放回（bind 落到目标）、落点所在安装前缀（nodejs/current 这类）放回去；不按软链把整个家目录或 .local 放回去。"""
     out = []
     for d in dirs:
         if not os.path.isdir(d): continue
@@ -83,7 +89,7 @@ def _tool_runtime_roots(dirs):
             while q not in seen:
                 seen.add(q)
                 parent = os.path.dirname(q)
-                if os.path.islink(q) and parent != d: out.append(parent)   # 绝对软链按原路径存在（fake bin/node -> ~/.local/bin/node）
+                if os.path.islink(q) and parent != d: out.append(q)   # 只放回这一环本身（bind 会落到它的目标），不把整级 alternatives/bin 目录带进来扫和放行
                 if os.path.basename(parent) == "bin":
                     root = os.path.dirname(parent)
                     if os.path.basename(root) not in (".local", "home") and root not in (os.path.sep, os.path.expanduser("~")): out.append(root)
@@ -91,6 +97,11 @@ def _tool_runtime_roots(dirs):
                 target = os.readlink(q)
                 q = target if os.path.isabs(target) else os.path.normpath(os.path.join(parent, target))
     return out
+
+
+def _tool_runtime_roots(dirs):
+    """每次现扫不缓存，原因同 _pkg_roots。"""
+    return _tool_runtime_roots_scan(dirs)
 
 
 def _under(p, ds): return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)

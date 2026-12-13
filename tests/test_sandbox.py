@@ -123,6 +123,41 @@ class SandboxTest(unittest.TestCase):
         self.assertIn('NEW', r.stdout, '下一次运行能读上一次的会话（分叉、续接）')
         self.assertFalse((own / 's2.jsonl').exists(), '上一次的会话目录只读')
 
+    def test_path_root_scan_rescans_every_time_and_follows_repointed_links(self):
+        """PATH 软链根扫描每次现扫：链路改指后（旧 A 换新 B）拿回新 B 的包根，旧 A 的不在——进程内缓存的失效判据只看
+        PATH 目录本身，曾在中间链改指时漏掉新前缀，已按主幕僚决定整段删掉（test_acc_ciperf_replay 的回放场景）。"""
+        d = Path(tempfile.mkdtemp(prefix='yb-path-rescan-')); self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        def pkg(name):
+            root = d / 'node_modules' / name
+            (root / 'bin').mkdir(parents=True)
+            (root / 'package.json').write_text('{}')
+            (root / 'bin' / 'tool').write_text('x')
+            return root
+        first, second = pkg('pkg-one'), pkg('pkg-two')
+        tool = d / 'tool'; tool.symlink_to(first / 'bin' / 'tool')
+        real_realpath, seen = os.path.realpath, []
+        def resolving(path):
+            if os.fspath(path).startswith(os.fspath(d) + os.sep): seen.append(os.fspath(path))
+            return real_realpath(path)
+        with mock.patch.object(os.path, 'realpath', resolving):
+            self.assertEqual(self.t._pkg_roots([str(d)]), [str(first)])
+            self.assertEqual(self.t._pkg_roots([str(d)]), [str(first)])
+            self.assertEqual(len(seen), 2, '每次调用都该现扫落点，不吃进程内缓存')
+            tool.unlink(); tool.symlink_to(second / 'bin' / 'tool')
+            self.assertEqual(self.t._pkg_roots([str(d)]), [str(second)], '链路改指后必须拿回新 B 的根，旧 A 的不能还在')
+
+    def test_tool_runtime_chain_binds_only_the_intermediate_link(self):
+        """PATH 工具经中间软链（系统 alternatives 的形状）落地：只带回那一环，不把整级中间目录带回沙箱。"""
+        d = Path(tempfile.mkdtemp(prefix='yb-runtime-chain-')); self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        alt, root = d / 'alternatives', d / 'runtime'
+        (root / 'bin').mkdir(parents=True); alt.mkdir()
+        (root / 'bin' / 'tool').write_text('x')
+        (alt / 'tool').symlink_to(root / 'bin' / 'tool')
+        (d / 'tool').symlink_to(alt / 'tool')
+        got = self.t._tool_runtime_roots([str(d)])
+        self.assertIn(str(alt / 'tool'), got)
+        self.assertNotIn(str(alt), got, '中间目录整级放回会带着几百条无关软链反复扫')
+
     def test_fire_always_own_thing(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('sch_t', self.e.inst / 'scheduler.py')
@@ -155,8 +190,8 @@ class InstanceWhitelistTest(unittest.TestCase):
         for f in ('inbox/private/a.png', 'logs/bridge.log', '_tmp/x', 'ambient.json', 'new.txt'): (i / f).write_text('LEAK-1')
         r = self.box(f'cat {i}/inbox/private/a.png {i}/logs/bridge.log {i}/_tmp/x {i}/ambient.json {i}/new.txt; ls -A {i}')
         self.assertNotIn('LEAK-1', r.stdout)
-        allow = {p.name for p in i.glob('*.py')} | {'hooks', 'roles', 'actions', 'config.json', 'claude-settings.json', 'yonty-bot.json',
-                                                    'state', os.path.basename(self.t.RULES), 'docs-agent', 'platforms'}
+        allow = {p.name for p in i.glob('*.py')} | {'hooks', 'roles', 'actions', 'texts', 'config.json', 'claude-settings.json', 'yonty-bot.json',
+                                                    'state', os.path.basename(self.t.RULES), 'docs-agent', 'platforms'}   # texts：英文词表，箱里起钩子要查
         seen = set(r.stdout.split())
         self.assertFalse(seen - allow, '白名单外的都看不到')
         self.assertTrue({'tasks.py', 'config.json', 'hooks'} <= seen)

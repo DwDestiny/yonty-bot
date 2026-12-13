@@ -22,6 +22,7 @@ Pos: 独立验收角色按任务书和 docs/plan-2.0.md 写的测试，负责人
 6. 决策日志 state/decisions.jsonl，每行一个 JSON，文字里写明改投和放行的理由。
 """
 import builtins
+import compileall
 import importlib.util
 import io
 import json
@@ -43,6 +44,30 @@ import legacy_marks  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'app'
 OWNER = 'ou_' + '0' * 32
+_PYCACHE_READY = False
+
+
+def seed_instance_pycache(inst):
+    """临时实例每次都按新路径导入同一套 app 源码；把字节码缓存一并种进去，省掉每个夹具重复编译。
+    只种内容和仓库逐字节相同的文件，并先把源文件 mtime 对回仓库原件；对不上的不种，Python 会照旧现编。"""
+    global _PYCACHE_READY
+    if not _PYCACHE_READY:
+        compileall.compile_dir(str(APP), quiet=2)
+        _PYCACHE_READY = True
+    from bases import repo_files   # 仓库文件清单走 git ls-files（bases 循环 import 本文件，函数内现取）；APP.rglob 会把工作树里不属仓库的临时文件算进扫描
+    for src in repo_files('app'):
+        if src.suffix != '.py': continue
+        try: rel = src.relative_to(APP)
+        except ValueError: continue
+        dst = Path(inst) / rel
+        if not dst.is_file() or src.read_bytes() != dst.read_bytes(): continue
+        shutil.copystat(src, dst)
+        pc = Path(importlib.util.cache_from_source(str(src)))
+        if not pc.is_file(): continue
+        out = Path(importlib.util.cache_from_source(str(dst)))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(pc, out)
+
 BOT = 'ou_' + '1' * 32
 MATE = 'ou_' + '2' * 32
 GB = 1024 ** 3
@@ -236,54 +261,78 @@ def fill_gateway_deps(root):
         (pkg / 'package.json').write_text('{}', encoding='utf-8')
 
 
-class Inst:
-    """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli、wecom-cli 都是假的（两个命令行是 npm 安装形态）。"""
+class StaticTempDir:
+    """固定路径的临时目录：ctl restart 停旧进程时保下来，新进程沿原路径接着用；preserve=True 时 cleanup 不删。"""
 
-    def __init__(self, test, cfg_patch=None, lead=True, before_start=None, welcomed=True):
+    def __init__(self, path):
+        self.name = os.path.abspath(str(path))
+        os.makedirs(self.name, exist_ok=True)
+        self.preserve = False
+
+    def cleanup(self):
+        if self.preserve:
+            return
+        shutil.rmtree(self.name, ignore_errors=True)
+
+
+class Inst:
+    """一个临时实例：scaffold 生成，bridge 在进程内加载，Claude、systemd、lark-cli、wecom-cli 都是假的（两个命令行是 npm 安装形态）。
+    base_dir 给了就用这个固定目录：首次是创建，目录里已有 config.json 时是复用同一个实例（ctl restart 用）。"""
+
+    def __init__(self, test, cfg_patch=None, lead=True, before_start=None, welcomed=True, base_dir=None):
         self.test = test
-        self.tmp = tempfile.TemporaryDirectory(); test.addCleanup(self.tmp.cleanup)
+        self.tmp = StaticTempDir(base_dir) if base_dir else tempfile.TemporaryDirectory()
+        test.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name).resolve()
         self.base, self.home, self.inst, self.work = base, base / 'home', base / 'home' / 'bots' / 'demo', base / 'work'
-        self.inst.mkdir(parents=True); self.work.mkdir()
-        (self.work / 'secret').mkdir(); (self.work / 'secret2').mkdir()
         self.repo = self.work / 'proj'
-        git_repo(self.repo, base / 'proj.git')
-        cfg = json.loads((APP / 'config.example.json').read_text(encoding='utf-8'))
-        cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(self.work), prime=False,
-                   timezone='Asia/Shanghai',   # 测试实例显式固定时区：不再依赖模板默认值或运行机器
-                   private={'paths': [str(self.work / 'secret'), str(self.work / 'secret2')]},
-                   irreversible=[r'\bgit\s+push\b.*--tags', r'\bgh\s+release\s+create\b'],
-                   devices=[{'name': 'testbox', 'match': r'^\s*devcli\b', 'reset': 'devcli reset', 'release': 'devcli release'}])
-        cfg['tasks'].update(root=str(base / 'tasks'), max_running=1, heartbeat_min=30, identity_fallback=True,   # 测试进程不在任务单元里，命令行按环境变量兜底（不带主人身份）
-                            sandbox_write=[str(base / 'fake-state')])
-        cfg.setdefault('schedules', {})['tick_wait_s'] = 120   # 评审修复 10：到点处理在单独线程，测试里等它做完再断言   # 评审修复 2：定时运行的沙箱盖了 /tmp，假 Claude 的记录目录要显式给写   # max_running 是 1.3.0 实例的遗留配置
-        cfg['channels']['wecom']['enabled'] = False
-        cfg['ambient']['enabled'] = False
-        if cfg_patch: cfg_patch(cfg)
-        (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith('FCB')}
-        self.env['HOME'] = str(self.home)
-        r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'],
-                           capture_output=True, text=True, env=self.env)
-        test.assertEqual(r.returncode, 0, r.stderr)
-        fill_gateway_deps(self.inst)
-        # 假命令
-        self.bin = base / 'bin'; self.bin.mkdir()
-        (self.bin / 'claude').write_text(FAKE_CLAUDE)
-        for n in ('systemd-run', 'systemctl', 'journalctl'):
-            (self.bin / n).write_text(RECORDER)
-        # lark-cli、wecom-cli 不再是 bin 目录里的脚本：线上都是 npm 全局装的包，PATH 里的是软链（tasks_box._pkg_roots 按这个形状放回包根）
-        self.npm_bin = npm_global(self.home, '@larksuite', 'cli', {'lark-cli': 'bin/lark-cli.js'}, NPM_LARK)
+        self.bin = base / 'bin'
+        self.npm_bin = self.home / '.local' / 'bin'
         self.wecom_exe = self.home / '.local' / 'lib' / 'node_modules' / '@wecom' / 'cli' / 'bin' / 'wecom-cli.js'   # 假 wecom-cli 的真身（软链指过来的那个文件）
-        npm_global(self.home, '@wecom', 'cli', {'wecom-cli': 'bin/wecom-cli.js'}, NPM_WECOM)
-        import shutil as _sh
-        for n in ('node', 'npm'):   # 系统必需：Pi 护栏扩展等测试要起真的 node；用符号链接引进来，用户目录里的 agy/devin 不跟着进
-            src = _sh.which(n)
-            if src: os.symlink(src, self.bin / n)
-        for f in self.bin.iterdir():
-            if not f.is_symlink(): f.chmod(0o755)
         self.logs = {n: base / f'{n}.log' for n in ('systemd_run', 'systemctl', 'lark_cli', 'wecom_cli', 'journalctl')}
         self.fake_state = base / 'fake-state'
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('FCB')}
+        self.env['HOME'] = str(self.home)
+        fresh = not (self.inst / 'config.json').exists()
+        if fresh:
+            self.inst.mkdir(parents=True); self.work.mkdir()
+            (self.work / 'secret').mkdir(); (self.work / 'secret2').mkdir()
+            git_repo(self.repo, base / 'proj.git')
+            cfg = json.loads((APP / 'config.example.json').read_text(encoding='utf-8'))
+            cfg.update(name='测试助理', owner_name='小王', owner_open_id=OWNER, bot_open_id=BOT, workdir=str(self.work), prime=False,
+                       timezone='Asia/Shanghai',   # 测试实例显式固定时区：不再依赖模板默认值或运行机器
+                       private={'paths': [str(self.work / 'secret'), str(self.work / 'secret2')]},
+                       irreversible=[r'\bgit\s+push\b.*--tags', r'\bgh\s+release\s+create\b'],
+                       devices=[{'name': 'testbox', 'match': r'^\s*devcli\b', 'reset': 'devcli reset', 'release': 'devcli release'}])
+            cfg['tasks'].update(root=str(base / 'tasks'), max_running=1, heartbeat_min=30, identity_fallback=True,   # 测试进程不在任务单元里，命令行按环境变量兜底（不带主人身份）
+                                sandbox_write=[str(base / 'fake-state')])
+            cfg.setdefault('schedules', {})['tick_wait_s'] = 120   # 评审修复 10：到点处理在单独线程，测试里等它做完再断言   # 评审修复 2：定时运行的沙箱盖了 /tmp，假 Claude 的记录目录要显式给写   # max_running 是 1.3.0 实例的遗留配置
+            cfg['channels']['wecom']['enabled'] = False
+            cfg['ambient']['enabled'] = False
+            if cfg_patch: cfg_patch(cfg)
+            (self.inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+            r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'],
+                               capture_output=True, text=True, env=self.env)
+            test.assertEqual(r.returncode, 0, r.stderr)
+            seed_instance_pycache(self.inst)
+            fill_gateway_deps(self.inst)
+            # 假命令
+            self.bin.mkdir()
+            (self.bin / 'claude').write_text(FAKE_CLAUDE)
+            for n in ('systemd-run', 'systemctl', 'journalctl'):
+                (self.bin / n).write_text(RECORDER)
+            # lark-cli、wecom-cli 不再是 bin 目录里的脚本：线上都是 npm 全局装的包，PATH 里的是软链（tasks_box._pkg_roots 按这个形状放回包根）
+            self.npm_bin = npm_global(self.home, '@larksuite', 'cli', {'lark-cli': 'bin/lark-cli.js'}, NPM_LARK)
+            npm_global(self.home, '@wecom', 'cli', {'wecom-cli': 'bin/wecom-cli.js'}, NPM_WECOM)
+            import shutil as _sh
+            for n in ('node', 'npm'):   # 系统必需：Pi 护栏扩展等测试要起真的 node；用符号链接引进来，用户目录里的 agy/devin 不跟着进
+                src = _sh.which(n)
+                if src: os.symlink(src, self.bin / n)
+            for f in self.bin.iterdir():
+                if not f.is_symlink(): f.chmod(0o755)
+        else:
+            test.assertTrue((self.inst / 'bridge.py').is_file(), '复用的实例目录里没有 scaffold 出来的 bridge.py')
+            test.assertTrue((self.repo / '.git').exists(), '复用的实例目录里没有项目仓库')
         patch = {'PATH': f'{self.npm_bin}:{self.bin}:{sys_path()}', 'HOME': str(self.home), 'ANTHROPIC_MODEL': '', 'CLAUDE_CONFIG_DIR': '', 'FAKE_STATE': str(self.fake_state), 'FAKE_INST': str(self.inst),
                  'FAKE_MODE': 'plain', **{f'FAKE_LOG_{k}': str(v) for k, v in self.logs.items()}}
         self.saved = {k: os.environ.get(k) for k in list(patch) + [k for k in os.environ if k.startswith('FCB')]}
@@ -298,20 +347,21 @@ class Inst:
         self.respond = lambda prompt, env, cmd: '收到'
         if before_start: before_start(self)
         self.start()
-        if lead: self.seed_lead()   # 5.0：每个项目都要有主负责人，不然不开工；要测“没有”的传 lead=False
-        # 测试默认不是“第一次上手”的实例：专门测欢迎的用例显式清掉这个状态（或传 welcomed=False）
-        if welcomed:
+        if lead and fresh: self.seed_lead()   # 5.0：每个项目都要有主负责人，不然不开工；要测“没有”的传 lead=False
+        # 测试默认不是“第一次上手”的实例：专门测欢迎的用例显式清掉这个状态（或传 welcomed=False）；复用时不补写，保持同一实例原样
+        if welcomed and fresh:
             w = self.inst / 'state' / 'owner-welcome.json'
             w.parent.mkdir(exist_ok=True)
             if not w.exists(): w.write_text(json.dumps({'done': True, 'at': time.time(), 'channel': 'fixture'}, ensure_ascii=False), encoding='utf-8')
         # 测试不联网、不装真智能体：底层 Agent 的版本记录和工具/产品自己的 updates 记录都种成“今天刚查过、还没有新版”，
         # 第一拍 updates_kick 就不会查官方源、不会自动开始滚 claude（真 npm install 几分钟起步，线程活过测试收尾，删实例目录时它还在写状态）。
         # 专门测这条闭环的验收（test_acc_agent_autoupdate 等）每拍都自己 put_top(last=0) 或整张重写这份记录，不受这颗种子影响。
-        av = self.inst / 'state' / 'agents-versions.json'
-        av.parent.mkdir(exist_ok=True)
-        if not av.exists(): av.write_text(json.dumps({'agents': {}, 'history': [], 'last': time.time()}, ensure_ascii=False), encoding='utf-8')
-        up = self.inst / 'state' / 'updates.json'
-        if not up.exists(): up.write_text(json.dumps({'last': time.time(), 'info': {}, 'told': {}, 'failed': {}}, ensure_ascii=False), encoding='utf-8')
+        if fresh:
+            av = self.inst / 'state' / 'agents-versions.json'
+            av.parent.mkdir(exist_ok=True)
+            if not av.exists(): av.write_text(json.dumps({'agents': {}, 'history': [], 'last': time.time()}, ensure_ascii=False), encoding='utf-8')
+            up = self.inst / 'state' / 'updates.json'
+            if not up.exists(): up.write_text(json.dumps({'last': time.time(), 'info': {}, 'told': {}, 'failed': {}}, ensure_ascii=False), encoding='utf-8')
 
     def seed_lead(self, repo=None, name='负责人'):
         """给项目种一个主负责人成员（走真的 members.add 和 project set）。返回成员名。"""
