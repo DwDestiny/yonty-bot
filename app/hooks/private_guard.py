@@ -68,7 +68,7 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             if not isinstance(projects, dict): broken = T('最外层不是对象')
         except FileNotFoundError: projects = {}   # 新实例还没有 projects.json：没有项目工作流，不拦
         except (OSError, ValueError, RecursionError) as e: broken = getattr(e, "strerror", None) or str(e)
-        if not broken and (bad_shape := wfpath.projects_error(projects, full)): broken = T('形状不对（') + bad_shape + "）"
+        if not broken and (bad_shape := wfpath.projects_error(projects, full)): broken = T('形状不对（{0}）', bad_shape)
         if broken:
             sys.stderr.write(T('机器人红线：state/projects.json 读不了或已经损坏（') + broken + T('），没法判断哪些文件是项目工作流。这次写入先拦下；主人在终端修好它，或确认按新实例处理后删掉它。\n'))
             sys.exit(2)
@@ -96,8 +96,10 @@ if bad_private:
 
 # 本实例 tasks.py 里“只带文字或编号、自己不读文件”的命令要放行：grant（申请读被拦路径，路径就写在命令里）、progress、ask、handback 等（正文里常提到私密路径）。
 # 不放行的话，下面“命令里出现私密路径就拦”会把拦下提示里教的 grant 这条路拦死，也把一句“读 ~/x 失败了”的进度拦掉（2026-12-05 Devin 真机上撞到，Claude 同理）。
-# 只认单独一条（可带前面的 cd … &&）、参数都是普通单词或不含 $ ` \ 的引号串（引号里可以换行），不许接别的命令、管道、替换，也只认本实例的 tasks.py；
+# 只认单独一条或几条连着写的（每条可带前面的 cd … &&、行末可带一个 heredoc：<<'EOF' 正文 EOF，正文是交给服务的话，不判）、参数都是普通单词
+# 或不含 $ ` \ 的引号串（引号里可以换行），不许接别的命令、管道、替换，也只认本实例的 tasks.py；
 # 读不读由服务那边按“永不批”清单和主人批不批来定。会带路径范围的命令（dispatch、member、plan、schedule 等）不在表里，照拦。
+# 任务编号不加引号写成 短名#N 也认（bash 里只有词首的 # 是注释）。判法的细节都在 wfpath.control_cmd。
 TASK_CMDS = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help")
 
 

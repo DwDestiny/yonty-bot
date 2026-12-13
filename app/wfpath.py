@@ -954,17 +954,48 @@ def validate(v, inst, cfg):
     return p, err
 
 
-def control_cmd(ops, cmd, base, tasks_py):
-    """cmd 是不是单独一条本实例 tasks.py 的通道命令（ops 是放行的子命令）：可以带前面的 cd … &&，cd 之后的相对路径按 base 算；
-    参数都是普通单词或不含 $ ` \\ 的引号串，词之间只有空格和制表符（引号外的换行会接上第二条命令），不许接别的命令、管道、替换。
-    hooks/private_guard.py 放行、失败回执的服务注（tasks_run.private_denied）分清是谁拦的，两边共用这一份。tasks_py 是本实例 tasks.py 的路径。"""
-    W = r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#]+)"""
-    m = re.fullmatch(r"(?:cd[ \t]+(" + W + r")[ \t]*&&[ \t]*)?python3[ \t]+(" + W + r")[ \t]+(?:" + "|".join(ops) + r")(?:[ \t]+" + W + r")*", (cmd or "").strip())
-    if not m: return False
+# 参数里的一个词：单引号串（里面可以换行）、双引号串，或不加引号的普通词。不加引号的词第一个字符不能是 #，后面可以带：任务编号写成 短名#N，
+# bash 里词中间的 # 不是注释，词首的才是（跟 hooks/scope_guard.py 的通道命令同一个写法）
+_CTRL_WORD = r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#](?:[^\s'"$`\\;&|<>(){}*?\[\]!]|#)*)"""
+# 一条通道命令的命令行：cd … && 可省；行末可以带一个 heredoc（<< 或 <<-，结束标记是不加引号或整体引号包住的一个词）
+_CTRL_HEAD = re.compile(r"(?:cd[ \t]+(" + _CTRL_WORD + r")[ \t]*&&[ \t]*)?python3[ \t]+(" + _CTRL_WORD + r")[ \t]+(\S+)((?:[ \t]+" + _CTRL_WORD + r")*)"
+                        r"(?:[ \t]*<<(-?)[ \t]*(['\"]?)(\w+)\6[ \t]*)?")
+
+
+def _ctrl_line(line, ops, base, tasks_py):
+    """一行是不是本实例 tasks.py 的一条通道命令。是就返回 (heredoc 的结束标记或 "", 是不是 <<-, 结束标记加没加引号, 这行之后 shell 所在的目录)，不是返回 None。"""
+    m = _CTRL_HEAD.fullmatch(line)
+    if not m or m.group(3) not in ops: return None
     unq = lambda w: w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
-    if m.group(1): base = os.path.join(base, os.path.expanduser(unq(m.group(1))))
+    if m.group(1): base = os.path.join(base, os.path.expanduser(unq(m.group(1))))   # cd 之后的相对路径按新目录算
     p = os.path.expanduser(unq(m.group(2)))
-    return os.path.basename(p) == "tasks.py" and os.path.realpath(os.path.join(base, p)) == os.path.realpath(tasks_py)
+    if os.path.basename(p) != "tasks.py" or os.path.realpath(os.path.join(base, p)) != os.path.realpath(tasks_py): return None
+    return m.group(7) or "", bool(m.group(5)), m.group(6) or "", base
+
+
+def control_cmd(ops, cmd, base, tasks_py):
+    """cmd 是不是只由本实例 tasks.py 的通道命令组成（ops 是放行的子命令）：每条可以带前面的 cd … &&，cd 之后的相对路径按 base 算；
+    参数都是普通单词（词首不是 #）或不含 $ ` \\ 的引号串，词之间只有空格和制表符，不许接别的命令、管道、替换、重定向。只有一条时引号串里可以换行。
+    标准输入用 heredoc 交的也算（<<EOF、<<'EOF'、<<"EOF"、<<-）：结束标记之前是交给服务的正文，不是命令，也不是在读路径，里面的文字不判；
+    结束标记得独占一行（只有 <<- 能在前面带制表符），后面要么没了、要么还是通道命令，别的都不算。结束标记没加引号时 bash 会展开正文里的 $ 和反引号
+    （$(cat 私密路径) 是真读）：这种正文里一出现 $ 或反引号就不算通道命令，整条照旧按路径规则判。
+    hooks/private_guard.py 放行、失败回执的服务注（tasks_run.private_denied）分清是谁拦的，两边共用这一份。tasks_py 是本实例 tasks.py 的路径。"""
+    text = (cmd or "").strip()
+    whole = _CTRL_HEAD.fullmatch(text) if text else None
+    if whole and not whole.group(7): return _ctrl_line(text, ops, base, tasks_py) is not None   # 不带 heredoc 的一条：引号串里的换行是参数内容
+    lines, i, n = (text or "").split("\n"), 0, 0
+    while i < len(lines):
+        if not lines[i].strip(): i += 1; continue
+        r = _ctrl_line(lines[i], ops, base, tasks_py)
+        if r is None: return False   # 引号切不开、接了别的命令、重定向：都不算
+        (term, dash, quoted, base), n, i = r, n + 1, i + 1
+        if not term: continue
+        body = []
+        while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != term: body.append(lines[i]); i += 1
+        if i == len(lines): return False   # 没有结束标记：不认
+        i += 1
+        if not quoted and any(c in l for l in body for c in "$`"): return False
+    return n > 0
 
 
 def _rx_hit(p, text):

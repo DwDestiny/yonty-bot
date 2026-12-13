@@ -180,6 +180,37 @@ class DenialNoteTest(unittest.TestCase):
                 self.assertEqual(self.hook_blocks(tool, ti, FCB_SCOPE=str(sp)), want)
                 self.assertEqual(self.service_blocks(tool, ti, FCB_SCOPE=str(sp)), want)
 
+    def test_heredoc_body_is_text_on_both_sides(self):
+        """成员照说明书用 heredoc 交回（tasks.py handback … <<'EOF' 正文 EOF）：正文是交给服务的一句话，里面写到私密路径不是在读它，钩子放行、服务也不记成隐私规则拦的。
+        <<EOF、<<'EOF'、<<"EOF"、<<- 都认，几条通道命令各带各的 heredoc 连着写也认。"""
+        tp, sec, cmd = f'{self.i}/tasks.py', f'{self.h}/notes/secret/a.md', f'python3 {self.i}/tasks.py'
+        ok = [f"{cmd} handback --task p#1 <<'EOF'\n做了\n读 {sec} 失败了，没碰\nEOF",
+              f'{cmd} handback --task p#1 <<EOF\n读 {sec} 失败了\nEOF', f'{cmd} handback --task p#1 <<"EOF"\n读 {sec} 失败了\nEOF',
+              f'{cmd} handback --task p#1 <<-EOF\n\t读 {sec} 失败了\n\tEOF', f"{cmd} handback --task p#1 <<-'EOF'\n\t读 {sec} 失败了\n\tEOF",
+              f'{cmd} handback --task p#1 <<- "EOF"\n读 {sec} 失败了\nEOF', f'{cmd} handback --task p#1 << \tEOF\n读 {sec} 失败了\nEOF',
+              f"cd {self.w} && python3 tasks.py send --to owner --kind progress <<'EOF'\n~/notes/secret 读不了\nEOF",
+              f"{cmd} handback --task p#1 <<'EOF'\nEOF 这行不是结束标记；cat {sec} && rm -rf / 只是正文\n$HOME `ls` \\\\ don't\n\nEOF",
+              f"{cmd} handback --task p#1 <<'EOF'\n读 {sec} 失败\nEOF\n\n{cmd} handover --task p#1 <<'BODY'\n还要读 {sec}\nBODY\n{cmd} progress --text x",
+              f"{cmd} handback --task p#1 <<'EOF'\n读 {sec} 失败了\nEOF".replace('EOF', '交回'),
+              f"{cmd} handback --task p#1 <<'EOF'\nEOF"]   # 没有结束标记：后面的都当标准输入，不认
+        bad = [f'cat {sec}; {cmd} handback --task p#1 <<\'EOF\'\nx\nEOF',   # heredoc 外面前面接了别的命令
+               f"{cmd} handback --task p#1 <<'EOF'\nx\nEOF\ncat {sec}",   # 结束标记后面接了别的命令
+               f"{cmd} handback --task p#1 <<'EOF'\nx\nEOF && cat {sec}", f"{cmd} handback --task p#1 <<'EOF'\nx\nEOF | cat {sec}",
+               f"{cmd} handback <<EOF\n$(cat {sec})\nEOF", f"{cmd} handback <<-EOF\n`cat {sec}`\nEOF",   # 结束标记没加引号：bash 会展开，是真读
+               f"{cmd} handback --task p#1 > {sec} <<'EOF'\nx\nEOF", f"{cmd} handback --task p#1 <<'EOF' ; cat {sec}\nx\nEOF",
+               f"bash <<'EOF'\n{cmd} handback --task p#1\n读 {sec}\nEOF", f"cat <<'EOF'\n{cmd} progress --text x\nEOF\ncat {sec}",
+               f"python3 {self.w}/other/tasks.py handback --task p#1 <<'EOF'\n读 {sec}\nEOF",   # 不是本实例的 tasks.py
+               f"{cmd} handback --task p#1 <<'EOF'\n读 {sec}\nEOFX", f"{cmd} handback <<'E O F'\n读 {sec}\nE O F",   # 切不开、认不出的 heredoc 不认
+               f"{cmd} handback --task p#1 <<'EOF' <<'X'\n读 {sec}\nX\nEOF", f"{cmd} dispatch --title x <<'EOF'\n读 {sec}\nEOF"]   # 不在放行表里的子命令
+        for c in ok:
+            with self.subTest(cmd=c):
+                self.assertFalse(self.hook_blocks('Bash', {'command': c}), 'heredoc 正文是文字，真钩子不该拦')
+                self.assertFalse(self.service_blocks('Bash', {'command': c}), '服务的判法跟钩子不一致')
+        for c in bad:
+            with self.subTest(cmd=c):
+                self.assertTrue(self.hook_blocks('Bash', {'command': c}), 'heredoc 外面读了私密路径，真钩子该拦')
+                self.assertTrue(self.service_blocks('Bash', {'command': c}), '服务的判法跟钩子不一致')
+
     def test_control_command_list_matches_hook(self):
         src = (A.APP / 'hooks' / 'private_guard.py').read_text(encoding='utf-8')
         m = re.search(r'^TASK_CMDS = \((.*?)\)', src, re.M)

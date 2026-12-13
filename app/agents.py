@@ -720,16 +720,52 @@ def _agy_config_digest(files):
     return hashlib.sha256(json.dumps(files or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+_AGY_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+
+
+def _cut_heredocs(s):
+    """把一条命令文字切成 (命令行文字, 各个 heredoc 的正文)。只认引号外面的 << 和 <<-，结束标记是不加引号或整体引号包住的一个词；
+    标记那一行之后到独占一行的结束标记（只有 <<- 能在前面带制表符）是正文。没有结束标记就整段不切、原样返回（调用方按切不开处理）。"""
+    lines, out, bodies, i = str(s or "").split("\n"), [], [], 0
+    while i < len(lines):
+        line, buf, q, esc_ok, skip, j = lines[i], [], "", True, i + 1, 0
+        while j < len(line):
+            c = line[j]
+            if c == "\\" and esc_ok: buf.append(line[j:j + 2]); j += 2; continue
+            if q:
+                if c == q: q, esc_ok = "", True
+                buf.append(c); j += 1; continue
+            ansi = line.startswith("$'", j)
+            if c in "'\"" or ansi:
+                q = "'" if ansi else c; esc_ok = q != "'" or ansi   # 单引号里反斜杠不转义，$'…' 里转义
+                buf.append("$'" if ansi else c); j += 2 if ansi else 1; continue
+            if line.startswith("<<<", j): buf.append("<<<"); j += 3; continue   # here-string，不是 heredoc
+            m = _AGY_HEREDOC.match(line, j) if line.startswith("<<", j) else None
+            if m:
+                term, dash, k = m.group(2), line[j + 2] == "-", i + 1
+                while k < len(lines) and (lines[k].lstrip("\t") if dash else lines[k]) != term: k += 1
+                if k == len(lines): return str(s or ""), []
+                bodies.append("\n".join(lines[i + 1:k])); skip = max(skip, k + 1)   # 一行带几个 heredoc 时正文按顺序排，这里多切不算漏
+                buf.append(" "); j = m.end(); continue
+            buf.append(c); j += 1
+        out.append("".join(buf)); i = skip
+    return "\n".join(out), bodies
+
+
 def _agy_bash_refs_config(command):
-    """Bash 命令里有没有提到 agy 的配置目录。agy 干活不需要读它；写法则五花八门，提到就按不能改拦下。"""
+    """Bash 命令里有没有提到 agy 的配置目录。agy 干活不需要读它；写法则五花八门，提到就按不能改拦下。
+    heredoc 的正文是交给程序的话，不是 shell 的引号串：先切出来，命令行照旧切词，正文里的撇号（don't）不让命令变成切不开；
+    正文交给 bash 这类程序跑时也可能用到配置目录，正文去掉引号和反斜杠再看一遍，引号拼出来的写法（'.ag'ents）也拦。"""
     s = str(command or "")
     if any(d in s for d in AGY_DOTDIRS): return True
-    try: parts = shlex.split(s)
+    head, bodies = _cut_heredocs(s)
+    try: parts = shlex.split(head)
     except ValueError: return True   # 命令切不开就往严的方向按提到配置目录拦；误判只是拒绝
     for tok in parts:
         tok = re.sub(r"^\d*>>?", "", tok)
         if any(p in AGY_DOTDIRS for p in os.path.normpath(tok).split(os.sep)): return True
-    return False
+    bare = re.sub(r"['\"\\]", "", "\n".join(bodies))
+    return any(d in bare for d in AGY_DOTDIRS)
 
 
 def _git_marker(ws):
@@ -1342,8 +1378,22 @@ def _agy_hook_workspace(env):
 
 
 def _agy_reported_workspace(reported, workspace):
-    """agy 报来的 cwd 归一成真实路径；相对路径按这轮的工作区算，不按钩子进程当时所在的目录算。"""
-    return os.path.realpath(os.path.join(workspace, os.path.expanduser(reported)))
+    """agy 报来的 cwd 归一成真实路径；相对路径按这轮的工作区算，不按钩子进程当时所在的目录算。
+    写成 file:// 地址的（ACP 的 cwd 可以写成地址，file:///目录 或 file://localhost/目录）先还原成路径。"""
+    r = re.sub(r"^file://(?:localhost)?(?=/)", "", str(reported or ""))
+    return os.path.realpath(os.path.join(workspace, os.path.expanduser(r)))
+
+
+def _agy_same_workspace(reported, workspace):
+    """agy 报来的 cwd 和这一轮的工作区是不是同一个目录：同一个目录的不同写法算一致，不拒。
+    先比真实路径（软链、尾斜杠、. 和 ..、开头多一个斜杠都归一）；写法还不同、但两边都是现成的目录时比设备号和 inode
+    （挂载点的另一种写法、不区分大小写或 Unicode 写法的文件系统：按写法解析不出同一条真实路径，目录却是同一个）。
+    子目录、上级目录、不存在的路径、指向文件的都不一致。"""
+    want, got = os.path.realpath(workspace), _agy_reported_workspace(reported, workspace)
+    if want == got: return True
+    if not (os.path.isdir(got) and os.path.isdir(want)): return False   # 有一边不是现成的目录（子目录以外的写法、不存在的、指向文件的）：只认真实路径的比法
+    a, b = os.stat(got), os.stat(want)   # 上一行刚确认是现成的目录，这里再出错就照常抛出：钩子入口按“护栏没跑成”拦下并写明原因
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
 def _agy_hook_row(line):
@@ -1416,7 +1466,7 @@ def agy_hook(stdin, env=None):
         call = d.get("toolCall") or {}
         name, args, reported_cwd = call.get("name") or "", dict(call.get("args") or {}), str(d.get("cwd") or "")
         cwd, check_cwd = _agy_hook_workspace(env)   # 路径判断只用服务给这轮的工作区；agy 报的 cwd 只用来核对，不能拿它改判路径
-        mismatched = check_cwd and bool(reported_cwd) and _agy_reported_workspace(reported_cwd, cwd) != cwd   # 没报 cwd：按工作区算，不拒
+        mismatched = check_cwd and bool(reported_cwd) and not _agy_same_workspace(reported_cwd, cwd)   # 没报 cwd：按工作区算，不拒；同一个目录的不同写法不算不一致
         tool, target, raw_final = name or "?", "", dict(args)
         try:
             dec, tool, target, raw_final = _agy_decide(name, args, cwd, d.get("modelName") or "", d.get("conversationId") or "", env)

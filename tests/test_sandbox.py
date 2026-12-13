@@ -171,8 +171,8 @@ class InstanceWhitelistTest(unittest.TestCase):
         for f in ('inbox/private/a.png', 'logs/bridge.log', '_tmp/x', 'ambient.json', 'new.txt'): (i / f).write_text('LEAK-1')
         r = self.box(f'cat {i}/inbox/private/a.png {i}/logs/bridge.log {i}/_tmp/x {i}/ambient.json {i}/new.txt; ls -A {i}')
         self.assertNotIn('LEAK-1', r.stdout)
-        allow = {p.name for p in i.glob('*.py')} | {'hooks', 'roles', 'actions', 'config.json', 'claude-settings.json', 'yonty-bot.json',
-                                                    'state', os.path.basename(self.t.RULES), 'docs-agent', 'platforms'}
+        allow = {p.name for p in i.glob('*.py')} | {'hooks', 'roles', 'actions', 'texts', 'config.json', 'claude-settings.json', 'yonty-bot.json',
+                                                    'state', os.path.basename(self.t.RULES), 'docs-agent', 'platforms'}   # texts：英文词表，箱里起钩子要查
         seen = set(r.stdout.split())
         self.assertFalse(seen - allow, '白名单外的都看不到')
         self.assertTrue({'tasks.py', 'config.json', 'hooks'} <= seen)

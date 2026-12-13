@@ -1280,7 +1280,7 @@
   "归到“{0}”这件事。": "Filed under \"{0}\".",
   "归到：“{0}”": "Filed under: \"{0}\"",
   "当前不在分支上": "not currently on a branch",
-  "形状不对（": "wrong shape (",
+  "形状不对（{0}）": "wrong shape ({0})",
   "待办清单：": "to-do list: ",
   "待办（{0}）": "To-do ({0})",
   "待办：\n": "to do:\n",
