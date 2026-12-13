@@ -12,11 +12,11 @@
 - 「未经服务复跑」标注：成员交回写「测试/验证通过」，但这一轮没有测试或验证命令记录、服务也没有验证命令可复跑时，这句话在回报里标成「（未经服务复跑：这一轮没有对应的验证命令记录）」
 - 派活中途出错不留空需求根：建了需求根、建活中途失败（成员档案渲染不出、规则文件装不下等）时，空需求根立即关闭，不留开着却永远没人跟的空需求
 - 英文实例按实例语言回报：英文实例成员的开工提示明确用英文回报（system 提示、用法串、交回模板都不带汉字）；主控/成员的界面文字按 `language` 配置走
-- 用 heredoc 交回不撞隐私护栏：通道命令（`tasks.py handback`、send、grant 等）行末带 `<<'EOF'`、`<<EOF`、`<<"EOF"`、`<<-` 时，结束标记之前的正文是交给服务的话，里面写到私密路径不当读；heredoc 外面真读私密路径、结束标记后面接别的命令照拦。任务编号不加引号写成 `短名#N` 也认
+- 用 heredoc 交回不撞护栏：行末带 `<<'EOF'`、`<<EOF`、`<<"EOF"`、`<<-` 时，结束标记之前的正文是交给程序的话，不当命令判。隐私护栏（通道命令 `tasks.py handback`、send、grant 等，别的命令也一样，里面写到私密路径不当读）、设备命令红线（正文里的代码块、`claude` 字样）、agy 配置目录、不可逆闸门、git、企微、lark-cli、命令规则、范围护栏共用一份判法（`wfpath.cut_heredocs`），五家一致；heredoc 之前那部分、结束标记之后接的命令照拦。不算文字、照旧整条判的：没有结束标记、不加引号的正文里有 `$` 或反引号、操作符那一行引号没闭合、正文交给 shell 这类拿标准输入当程序跑的命令。任务编号不加引号写成 `短名#N` 也认
 - 写入只按目标判私密：成员用 Write、Edit 写文件时，隐私护栏只看写到哪——目标路径是私密路径（含相对路径、软链绕过去的）照拦；正文里提到私密路径的字面量是文字，放行。Bash 命令行照旧按命令里的路径判。
 - 零请求判没起来：智能体一次模型请求都没发出去就退了，失败回报说“没起来”并带标准错误最后一句；发过请求、重试用尽才说模型拥堵。
 - 英文回执的标点：英文实例里失败回执的权限服务注、建成员回执、护栏拦截原因都按英文拼标点（半角括号、句末句号后空一格），线类型显示 resident / versioned；中文句号后不加空格。
-- agy 成员交回不被误拦：交回命令的 heredoc 正文带英文撇号（don't）不当成要改 agy 的配置目录；agy 报的 cwd 是这一轮工作区的另一种写法（`file://` 地址、软链、尾斜杠，或设备号和 inode 相同的同一个目录）时算一致，报成子目录、上级目录照旧拒
+- agy 成员交回不被误拦：交回命令的 heredoc 正文带英文撇号（don't）、贴了含配置目录的 ls 输出，都不当成要改 agy 的配置目录（配置目录写在命令行上、结束标记之后的命令里照旧拒）；agy 报的 cwd 是这一轮工作区的另一种写法（`file://` 地址、软链、尾斜杠，或设备号和 inode 相同的同一个目录）时算一致，报成子目录、上级目录照旧拒
 - 主负责人的话原样直达主人（【负责人】开头），主控只收抄送
 
 ## 怎么到这里（用户的角度）
@@ -87,8 +87,8 @@ EOF2
 - 未经服务复跑标注：`tests/test_tasks.py` 同文件 1530 行前后的用例（交回写「测试通过」但没跑过验证命令，回报带标注；真跑过的不标）。真环境：真实例成员交回声称测试通过时，看主人收到的回报里这句话带不带「未经服务复跑」标注
 - 空需求根关闭：`tests/test_members.py` 的 `EmptyNeedRootTest`（建活中途抛错，需求根立即 closed）。真环境：派一件成员档案渲染不出的活（如成员已退场边缘），`/tasks` 里不留 open 的空需求根
 - 英文实例语言回报：`tests/test_i18n_e2e.py` 的 `EnMemberPromptTest`（英文实例成员 system+首轮提示+五条用法串无汉字）和 `EnPrivateDispatchDay` 全程英文链。真环境：`language: en` 的实例里派活，看成员的回报正文是英文
-- heredoc 交回不撞隐私护栏：`tests/test_private_guard.py` 的 `test_heredoc_body_is_text_on_both_sides`（真钩子和服务的判法逐条核对：四种 heredoc 写法的正文是文字；heredoc 外读私密路径、结束标记后面接别的命令、不加引号的正文里带 `$` 或反引号都照拦）。真环境：真实例的 `private` 路径里配一个目录，让成员交回时正文里引用这个目录下的文件，交回应当办成；让它 `cat` 这个文件仍被拦
-- agy 成员交回不被误拦：`tests/test_agents.py` 的 `AgyTest` 里 heredoc 撇号和 cwd 写法的四条用例（`_agy_bash_refs_config` 先切出 heredoc 正文再切词，正文去引号再查一遍；`_agy_same_workspace` 先比真实路径，再比设备号和 inode）。真环境：成员点名 `智能体: Agy`，交回正文里写一句带 don't 的话，交回应办成；`.agents` 写在命令行上或正文里时照旧拒
+- heredoc 交回不撞护栏：`tests/test_private_guard.py` 的 `test_heredoc_body_is_text_on_both_sides`、`test_heredoc_body_is_text_for_any_command_on_both_sides`（真钩子和服务的判法逐条核对：四种 heredoc 写法的正文是文字；heredoc 之前、结束标记之后接的命令里读私密路径、不加引号的正文里带 `$` 或反引号、操作符那行引号没闭合、正文交给 bash 跑都照拦）和 `test_every_guard_strips_heredoc_body_the_same_way`（设备、隐私、git、命令规则、企微、不可逆闸门、lark-cli、范围八种护栏逐个跑同一组命令），`tests/test_device_guard.py` 的 `test_heredoc_body_is_text_command_line_judged`（正文里有代码块、`$(…)`、`claude` 放行）。真环境：真实例的 `private` 路径里配一个目录，让成员交回时正文里引用这个目录下的文件、贴一个代码块，交应当办成；让它 `cat` 这个文件仍被拦，用不带引号的 `<<EOF` 贴带反引号的代码块仍被拦
+- agy 成员交回不被误拦：`tests/test_agents.py` 的 `AgyTest` 里 heredoc 撇号和 cwd 写法的用例（`_agy_bash_refs_config` 先用共用的 `wfpath.cut_heredocs` 剥掉正文再切词；`_agy_same_workspace` 先比真实路径，再比设备号和 inode）。真环境：成员点名 `智能体: Agy`，交回正文里写一句带 don't 的话、贴一段含 `.agents` 的 ls 输出，交回应办成；`.agents` 写在命令行上时照旧拒
 
 
 

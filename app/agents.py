@@ -738,52 +738,40 @@ def _agy_config_digest(files):
     return hashlib.sha256(json.dumps(files or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-_AGY_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+_WFPATH = []
+
+
+def _wfpath():
+    """同目录的 wfpath.py 按文件路径取一次（heredoc 正文的判法在那里，跟各护栏共用一份）；读不到返回 None，调用方按切不开处理。"""
+    if not _WFPATH:
+        try:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+            spec = importlib.util.spec_from_file_location("yb_agents_wfpath", path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _WFPATH.append(m)
+        except Exception: _WFPATH.append(None)
+    return _WFPATH[0]
 
 
 def _cut_heredocs(s):
-    """把一条命令文字切成 (命令行文字, 各个 heredoc 的正文)。只认引号外面的 << 和 <<-，结束标记是不加引号或整体引号包住的一个词；
-    标记那一行之后到独占一行的结束标记（只有 <<- 能在前面带制表符）是正文。没有结束标记就整段不切、原样返回（调用方按切不开处理）。"""
-    lines, out, bodies, i = str(s or "").split("\n"), [], [], 0
-    while i < len(lines):
-        line, buf, q, esc_ok, skip, j = lines[i], [], "", True, i + 1, 0
-        while j < len(line):
-            c = line[j]
-            if c == "\\" and esc_ok: buf.append(line[j:j + 2]); j += 2; continue
-            if q:
-                if c == q: q, esc_ok = "", True
-                buf.append(c); j += 1; continue
-            ansi = line.startswith("$'", j)
-            if c in "'\"" or ansi:
-                q = "'" if ansi else c; esc_ok = q != "'" or ansi   # 单引号里反斜杠不转义，$'…' 里转义
-                buf.append("$'" if ansi else c); j += 2 if ansi else 1; continue
-            if line.startswith("<<<", j): buf.append("<<<"); j += 3; continue   # here-string，不是 heredoc
-            m = _AGY_HEREDOC.match(line, j) if line.startswith("<<", j) else None
-            if m:
-                term, dash, k = m.group(2), line[j + 2] == "-", i + 1
-                while k < len(lines) and (lines[k].lstrip("\t") if dash else lines[k]) != term: k += 1
-                if k == len(lines): return str(s or ""), []
-                bodies.append("\n".join(lines[i + 1:k])); skip = max(skip, k + 1)   # 一行带几个 heredoc 时正文按顺序排，这里多切不算漏
-                buf.append(" "); j = m.end(); continue
-            buf.append(c); j += 1
-        out.append("".join(buf)); i = skip
-    return "\n".join(out), bodies
+    """把一条命令文字切成 (要判的命令文字, 各个 heredoc 的正文)：判法只有一份（wfpath.cut_heredocs，各护栏共用）。
+    实例的 wfpath.py 读不到就当切不开，整段照判。"""
+    w = _wfpath()
+    return w.cut_heredocs(s) if w else (str(s or ""), [])
 
 
 def _agy_bash_refs_config(command):
-    """Bash 命令里有没有提到 agy 的配置目录。agy 干活不需要读它；写法则五花八门，提到就按不能改拦下。
-    heredoc 的正文是交给程序的话，不是 shell 的引号串：先切出来，命令行照旧切词，正文里的撇号（don't）不让命令变成切不开；
-    正文交给 bash 这类程序跑时也可能用到配置目录，正文去掉引号和反斜杠再看一遍，引号拼出来的写法（'.ag'ents）也拦。"""
-    s = str(command or "")
+    """Bash 命令里有没有提到 agy 的配置目录。agy 干活不需要读它；写法五花八门，提到就按不能改拦下。
+    heredoc 的正文是交给程序的话（交回里常贴 ls 的输出），不是 shell 的引号串：先剥掉（_cut_heredocs），只判命令本身——命令行照旧切词，
+    正文里的撇号（don't）不让命令变成切不开，正文里出现配置目录的名字也不算提到。
+    剥不掉的（没有结束标记、bash 会展开的、交给 bash 这类拿标准输入当程序跑的命令的）整条照判：正文交给 bash 跑时引号拼出来的写法（'.ag'ents）也拦。"""
+    s = _cut_heredocs(command)[0]
     if any(d in s for d in AGY_DOTDIRS): return True
-    head, bodies = _cut_heredocs(s)
-    try: parts = shlex.split(head)
+    try: parts = shlex.split(s)
     except ValueError: return True   # 命令切不开就往严的方向按提到配置目录拦；误判只是拒绝
     for tok in parts:
         tok = re.sub(r"^\d*>>?", "", tok)
         if any(p in AGY_DOTDIRS for p in os.path.normpath(tok).split(os.sep)): return True
-    bare = re.sub(r"['\"\\]", "", "\n".join(bodies))
-    return any(d in bare for d in AGY_DOTDIRS)
+    return False
 
 
 def _git_marker(ws):

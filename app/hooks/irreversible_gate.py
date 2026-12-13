@@ -228,7 +228,7 @@ if __name__ == "__main__":
     data = json.load(sys.stdin)
     if not tid or data.get("tool_name") != "Bash":
         sys.exit(0)
-    cmd = (data.get("tool_input") or {}).get("command") or ""
+    cmd = _hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command") or "")   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
     cfg_error = ""
     try:
         with open(os.environ["FCB_CONFIG"]) as f: cfg_bad_cfg = json.load(f)

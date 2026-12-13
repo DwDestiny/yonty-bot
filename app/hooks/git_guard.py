@@ -27,7 +27,7 @@ import hook_failclosed as _hook_failclosed
 _hook_failclosed.install()
 
 data = json.load(sys.stdin)
-cmd = (data.get("tool_input") or {}).get("command", "")
+cmd = _hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command", ""))   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
 owner = os.environ.get("FCB_OWNER") == "1"
 chat = os.environ.get("FCB_CHAT") == "1"
 

@@ -9,7 +9,7 @@ Pos:    机器人实例的硬限制，由 claude-settings.json 引用（matcher:
   allow 可写：owner_private（主人私聊）、owner（主人在任何聊天里）、owner_task（主人派的任务）、task（任何任务）、anyone
   命令匹配到多条规则时，每条都要放行才放行。
 为什么：把 MCP 换成命令行（如 mcporter）后，工具名的权限规则管不到它，只能按命令文字拦。
-  按文字拦挡得住正常使用，挡不住存心绕过；凭据文件另由 credential_paths 拦。
+  按文字拦挡得住正常使用，挡不住存心绕过；凭据文件另由 credential_paths 拦。行末 heredoc 的正文不当命令判（wfpath.cut_heredocs，各护栏共用一份）。
 """
 
 import os, sys   # i18n 包装助手用
@@ -35,7 +35,7 @@ wfpath = _load_wfpath()
 RULE_PREFIX = T('机器人规则：')
 data = json.load(sys.stdin)
 if data.get("tool_name") != "Bash": sys.exit(0)
-cmd = (data.get("tool_input") or {}).get("command") or ""
+cmd = wfpath.cut_heredocs((data.get("tool_input") or {}).get("command") or "")[0]   # 行末 heredoc 的正文先剥掉（各护栏共用一份判法），只判命令本身
 try:
     with open(os.environ["FCB_CONFIG"]) as f: full = json.load(f)
 except Exception as e:

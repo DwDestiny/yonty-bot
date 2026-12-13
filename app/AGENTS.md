@@ -71,7 +71,7 @@
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关 |
-| `wfpath.py` | 工作流安全读取、形状归一和 dir_fd 原子写助手；隐私钩子按路径规则的判定（钩子和失败回执的服务注共用） |
+| `wfpath.py` | 工作流安全读取、形状归一和 dir_fd 原子写助手；隐私钩子按路径规则的判定、通道命令的认法、行末 heredoc 正文的判法（钩子和失败回执的服务注共用） |
 
 ## 子目录
 
@@ -93,7 +93,7 @@
 |---|---|
 | `agent_hook.py` | 别家智能体的总钩子 |
 | `agy_hook.sh`、`devin_hook.sh` | agy、Devin 钩子的兜底外壳 |
-| `hook_failclosed.py` | 护栏入口的失败关闭兜底 |
+| `hook_failclosed.py` | 护栏入口的失败关闭兜底；各钩子剥 heredoc 正文的入口 |
 | `hook_supervisor.py`、`wire_check.py` | 外壳监管进程和外壳校验 |
 | `pi_guard.mjs` | Pi 护栏扩展 |
 | `command_guard.py` | 按 `command_guard` 限制 Bash 命令 |

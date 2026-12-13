@@ -26,7 +26,7 @@ import hook_failclosed as _hook_failclosed
 _hook_failclosed.install()
 
 data = json.load(sys.stdin)
-cmd = (data.get("tool_input") or {}).get("command", "")
+cmd = _hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command", ""))   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
 WECOM_CALL = r"wecom-cli|@wecom/cli|cli-(linux|darwin|win32)-(x64|arm64)|\.config/wecom"   # 只认 wecom-cli 的各种调用写法，代码里出现 wecom 字样不算
 if not re.search(WECOM_CALL, cmd, re.I):
     sys.exit(0)

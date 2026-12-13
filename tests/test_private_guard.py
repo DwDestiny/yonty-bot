@@ -198,7 +198,8 @@ class DenialNoteTest(unittest.TestCase):
 
     def test_heredoc_body_is_text_on_both_sides(self):
         """成员照说明书用 heredoc 交回（tasks.py handback … <<'EOF' 正文 EOF）：正文是交给服务的一句话，里面写到私密路径不是在读它，钩子放行、服务也不记成隐私规则拦的。
-        <<EOF、<<'EOF'、<<"EOF"、<<- 都认，几条通道命令各带各的 heredoc 连着写也认。"""
+        <<EOF、<<'EOF'、<<"EOF"、<<- 都认，几条通道命令各带各的 heredoc 连着写也认。
+        不是本实例的 tasks.py、不在放行表里的子命令（dispatch）：不算通道命令，但 heredoc 的正文一样是文字（只判命令本身），参数里写着私密路径才拦。"""
         tp, sec, cmd = f'{self.i}/tasks.py', f'{self.h}/notes/secret/a.md', f'python3 {self.i}/tasks.py'
         ok = [f"{cmd} handback --task p#1 <<'EOF'\n做了\n读 {sec} 失败了，没碰\nEOF",
               f'{cmd} handback --task p#1 <<EOF\n读 {sec} 失败了\nEOF', f'{cmd} handback --task p#1 <<"EOF"\n读 {sec} 失败了\nEOF',
@@ -208,16 +209,17 @@ class DenialNoteTest(unittest.TestCase):
               f"{cmd} handback --task p#1 <<'EOF'\nEOF 这行不是结束标记；cat {sec} && rm -rf / 只是正文\n$HOME `ls` \\\\ don't\n\nEOF",
               f"{cmd} handback --task p#1 <<'EOF'\n读 {sec} 失败\nEOF\n\n{cmd} handover --task p#1 <<'BODY'\n还要读 {sec}\nBODY\n{cmd} progress --text x",
               f"{cmd} handback --task p#1 <<'EOF'\n读 {sec} 失败了\nEOF".replace('EOF', '交回'),
-              f"{cmd} handback --task p#1 <<'EOF'\nEOF"]   # 没有结束标记：后面的都当标准输入，不认
+              f"{cmd} handback --task p#1 <<'EOF'\nEOF",   # 没有结束标记：后面的都当标准输入，不认
+              f"python3 {self.w}/other/tasks.py handback --task p#1 <<'EOF'\n读 {sec}\nEOF", f"{cmd} dispatch --title x <<'EOF'\n读 {sec}\nEOF"]   # 不是本实例的 tasks.py、不在放行表里的子命令：正文是文字
         bad = [f'cat {sec}; {cmd} handback --task p#1 <<\'EOF\'\nx\nEOF',   # heredoc 外面前面接了别的命令
                f"{cmd} handback --task p#1 <<'EOF'\nx\nEOF\ncat {sec}",   # 结束标记后面接了别的命令
                f"{cmd} handback --task p#1 <<'EOF'\nx\nEOF && cat {sec}", f"{cmd} handback --task p#1 <<'EOF'\nx\nEOF | cat {sec}",
                f"{cmd} handback <<EOF\n$(cat {sec})\nEOF", f"{cmd} handback <<-EOF\n`cat {sec}`\nEOF",   # 结束标记没加引号：bash 会展开，是真读
                f"{cmd} handback --task p#1 > {sec} <<'EOF'\nx\nEOF", f"{cmd} handback --task p#1 <<'EOF' ; cat {sec}\nx\nEOF",
                f"bash <<'EOF'\n{cmd} handback --task p#1\n读 {sec}\nEOF", f"cat <<'EOF'\n{cmd} progress --text x\nEOF\ncat {sec}",
-               f"python3 {self.w}/other/tasks.py handback --task p#1 <<'EOF'\n读 {sec}\nEOF",   # 不是本实例的 tasks.py
+               f'python3 {self.w}/other/tasks.py progress --text "读 {sec} 失败了"',   # 不是本实例的 tasks.py：参数里写着私密路径
                f"{cmd} handback --task p#1 <<'EOF'\n读 {sec}\nEOFX", f"{cmd} handback <<'E O F'\n读 {sec}\nE O F",   # 切不开、认不出的 heredoc 不认
-               f"{cmd} handback --task p#1 <<'EOF' <<'X'\n读 {sec}\nX\nEOF", f"{cmd} dispatch --title x <<'EOF'\n读 {sec}\nEOF"]   # 不在放行表里的子命令
+               f"{cmd} handback --task p#1 <<'EOF' <<'X'\n读 {sec}\nX\nEOF", f'{cmd} dispatch --title "读 {sec}"']   # 一行两个 heredoc 不认；不在放行表里的子命令，参数里写着私密路径
         for c in ok:
             with self.subTest(cmd=c):
                 self.assertFalse(self.hook_blocks('Bash', {'command': c}), 'heredoc 正文是文字，真钩子不该拦')
@@ -226,6 +228,53 @@ class DenialNoteTest(unittest.TestCase):
             with self.subTest(cmd=c):
                 self.assertTrue(self.hook_blocks('Bash', {'command': c}), 'heredoc 外面读了私密路径，真钩子该拦')
                 self.assertTrue(self.service_blocks('Bash', {'command': c}), '服务的判法跟钩子不一致')
+
+    def test_heredoc_body_is_text_for_any_command_on_both_sides(self):
+        """真机第四轮：heredoc 交给“收文字的命令”时正文当文字——本实例 tasks.py 的通道命令、git commit -F -、cat > 文件、tee 文件（白名单；$SH、别名、没列到的解释器整段照判）。正文是交给程序的话，
+        里面写到私密路径不是在读它：钩子放行，服务也不记成隐私规则拦的。只判命令本身：heredoc 之前那部分、结束标记之后接的命令里有私密路径照拦；
+        正文交给 bash 这类拿标准输入当程序跑的命令的、不加引号的正文里有 $(…) 的（bash 会展开）、操作符那一行引号还没闭合的（下一行是真的命令），
+        正文就是命令，照拦。"""
+        sec = f'{self.h}/notes/secret/a.md'
+        ok = [f"git commit -F - <<'EOF'\n读 {sec} 失败了，没碰\nEOF", f"cat > note.md <<EOF\nsee ~/notes/secret/a.md\nEOF",
+              f"git commit -F - <<'EOF'\n```bash\ncat {sec}\n```\n$(cat {sec}) `cat {sec}` $HOME don't\nEOF",
+              f"echo $(( 1<<2 )) && git commit -F - <<'EOF'\n读 {sec}\nEOF"]   # 算术展开里的 << 不是 heredoc
+        bad = [f"echo $(cat <<'EOF'\nit's\nEOF\n) && ls <<'X'\n读 {sec}\nX",   # 交给 cat（输出给 echo）、ls 的不是收文字的命令：整段照判
+               f"cat {sec} <<'EOF'\nx\nEOF", f"cat {sec} > out.txt <<'EOF'\nx\nEOF",   # 命令本身
+               f"git commit -F - <<'EOF'\nx\nEOF\ncat {sec}", f"cat > n.md <<'EOF'\nx\nEOF && cat {sec}",   # 结束标记之后接的命令
+               f"bash <<'EOF'\ncat {sec}\nEOF", f"python3 - <<'EOF'\nimport os; os.system('cat {sec}')\nEOF", f"cat <<EOF\n$(cat {sec})\nEOF",   # 正文交给程序跑、bash 会展开
+               "echo \"没闭合\ncat <<'EOF'\n\"; cat " + sec + "; echo \"\nEOF\n\"",   # 操作符那一行引号没闭合：下一行是真的命令
+               "cat <<'A' ; echo $(x\n; cat " + sec + "\nA\n)\nA", "cat <<'EOF' \\\n| bash\ncat " + sec + "\nEOF",   # 操作符之后还有没闭合的 $(、行尾续行：bash 接着读后面的行，那几行是真的命令
+               f"git commit -F - <<'EOF'\n读 {sec}\nEOFX", f"cat <<'EOF' <<'X'\ncat {sec}\nX\nEOF"]   # 没有结束标记；一行两个 heredoc
+        for c in ok:
+            with self.subTest(cmd=c):
+                self.assertFalse(self.hook_blocks('Bash', {'command': c}), 'heredoc 正文是文字，真钩子不该拦')
+                self.assertFalse(self.service_blocks('Bash', {'command': c}), '服务的判法跟钩子不一致')
+        for c in bad:
+            with self.subTest(cmd=c):
+                self.assertTrue(self.hook_blocks('Bash', {'command': c}), '命令本身读了私密路径，真钩子该拦')
+                self.assertTrue(self.service_blocks('Bash', {'command': c}), '服务的判法跟钩子不一致')
+
+    def test_every_guard_strips_heredoc_body_the_same_way(self):
+        """五家钩子走的是同一串护栏：每个看 Bash 命令行的护栏都先用同一份判法（wfpath.cut_heredocs）把行末 heredoc 的正文剥掉，只判命令本身。
+        正文里有反引号代码块、$(…)、claude、.agents、私密路径 → 放行；命令本身（heredoc 之前那部分）有 → 照拦；结束标记之后接命令 → 照拦；正文交给 bash 跑 → 照拦。"""
+        a = self.e.task(); self.e.t.inbox_add(a['id'], '主人', True, '先别发版')   # 不可逆闸门要有没取的指令才拦
+        cfg_path, saved = self.i / 'config.json', (self.i / 'config.json').read_bytes()
+        cfg = json.loads(saved); cfg['command_guard'] = [{'match': 'claude', 'allow': ['owner_private'], 'why': '只有主人私聊能起 claude'}]
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        sec, tp = f'{self.h}/notes/secret/a.md', f'{self.i}/tasks.py'
+        guards = [('git_guard.py', 'git push --force origin main', {}), ('command_guard.py', 'claude -p hi', {}), ('wecom_guard.py', 'wecom-cli mail send', {}),
+                  ('irreversible_gate.py', 'git push --tags', {'FCB_TASK_ID': a['id']}), ('lark_identity.py', 'lark-cli im +messages-send', {'FCB_OWNER': 1}),
+                  ('scope_guard.py', f'python3 {tp} upgrade', {}), ('device_guard.py', 'devcli run claude', {'FCB_OWNER': 1, 'FCB_PRIVATE': 1, 'FCB_CHAT_ID': 'oc_p'}),
+                  ('private_guard.py', f'cat {sec}', {})]
+        body = lambda hit: f'做完了，没跑下面这条：\n```\n{hit}\n```\n$(echo hi) `echo hi` 只是文字；.agents 和 {sec} 也只是提到\n'
+        try:
+            for hook, hit, env in guards:
+                for cmd in (f"git commit -F - <<'EOF'\n{body(hit)}\nEOF", f"git commit -F - <<'EOF'\n{body(hit)}\nEOF\nls"):   # 正文；结束标记之后只接了普通命令
+                    with self.subTest(hook=hook, cmd=cmd): self.assertEqual(self.e.bash(hook, cmd, **env).returncode, 0, 'heredoc 正文是文字，不该拦')
+                for cmd in (f"{hit} <<'EOF'\n说明\nEOF", f"git commit -F - <<'EOF'\n说明\nEOF\n{hit}", f"bash <<'EOF'\n{hit}\nEOF"):   # 命令本身；结束标记之后接的命令；正文交给 bash 跑
+                    with self.subTest(hook=hook, cmd=cmd): self.assertEqual(self.e.bash(hook, cmd, **env).returncode, 2, '命令本身有要拦的内容')
+        finally:
+            cfg_path.write_bytes(saved)
 
     def test_write_tools_judge_only_by_target_path(self):
         """真机第三轮：成员写 probe-env.md，正文里提到一个私密路径的字面量，Write 被“这个路径在当前场景不能读”拦了。

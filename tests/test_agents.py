@@ -927,27 +927,34 @@ time.sleep(30)
     def test_agy_bash_config_check_reads_heredoc_body_as_text(self):
         """Bash 命令里提到 agy 配置目录就拦（_agy_bash_refs_config）。heredoc 的正文是交给程序的话，不是 shell 的引号串：
         正文里的英文撇号（don't）是奇数个时以前让整条命令切不开，被当成碰配置目录拦掉（偶数个时被当成一对引号，切错但不报错）。四种 heredoc 写法的正文都当文字；
-        命令行上的、正文里真提到配置目录的（含引号拼出来的写法）照拦；切不开的、没有结束标记的照拦。"""
+        判法跟各护栏共用一份（wfpath.cut_heredocs）。真机第四轮：交回正文里贴了 ls 的输出（含 .agents），以前被“agy 的配置目录不能改”拦，现在正文一概不判，只判命令本身：
+        命令行上提到配置目录的、结束标记之后接的命令里提到的照拦；正文交给 bash 这类拿标准输入当程序跑的命令的、切不开的、没有结束标记的照拦。"""
         refs = self.t.agents._agy_bash_refs_config
         tp = f'{self.e.inst}/tasks.py'
         text = [f"python3 {tp} handback --task p#1 <<'EOF'\nI don't touch the hooks, it's fine.\nEOF",
-                f'python3 {tp} handback --task p#1 <<EOF\nit\'s "quoted" and `literal`\nEOF', f'python3 {tp} handback --task p#1 <<"EOF"\ndon\'t\nEOF',
+                f'python3 {tp} handback --task p#1 <<EOF\nit\'s "quoted" and literal\nEOF', f'python3 {tp} handback --task p#1 <<"EOF"\ndon\'t\nEOF',
                 f'python3 {tp} handback --task p#1 <<-EOF\n\tit\'s\n\tEOF', f"python3 {tp} progress --text x <<-'EOF' >> /dev/null\nit's\n\tEOF",
-                f"cat <<'交回' | grep ok\nI didn't\n交回", f"echo \"a\\\"b\" <<'EOF'\ndon't\nEOF", f"echo $(cat <<'EOF'\nit's\nEOF\n)\nls",
-                f"python3 {tp} handback <<'EOF'\nEOF 这行只是正文\nstill don't\nEOF"]
+                f"python3 {tp} handback <<'EOF'\nEOF 这行只是正文\nstill don't\nEOF",
+                # 正文里贴了 ls 的输出（含配置目录）、代码块、$(…)：都是文字
+                f"python3 {tp} handback --task p#1 <<'EOF'\nI didn't touch .agents\nEOF", f"python3 {tp} handback --task p#1 <<'EOF'\n```\nls -a\n.agents\n.agent\n```\n$(cat .agents/hooks.json) `ls _agents`\nEOF",
+                f"git commit -F - <<'EOF'\n生成 .devin 和 .agents 的说明\nEOF"]
         for cmd in text:
-            with self.subTest(cmd=cmd): self.assertFalse(refs(cmd), 'heredoc 正文是文字，里面的撇号不该让命令切不开')
+            with self.subTest(cmd=cmd): self.assertFalse(refs(cmd), 'heredoc 正文是文字，不该算提到配置目录')
         blocked = [f'cat .agents/hooks.json <<\'EOF\'\nit\'s\nEOF', f"cat <<'EOF' > .agents/hooks.json\nit's\nEOF",   # 命令行上提到配置目录
                    f"bash <<'EOF'\ncat '.ag'ents/hooks.json\nEOF", f"bash <<EOF\nls \"_ag\"\"ents\"\nEOF",   # 正文交给 bash 跑：引号拼出来的写法也拦
-                   f"python3 {tp} handback <<'EOF'\nI didn't touch .agents\nEOF",   # 正文里提到配置目录：提到就拦（原规矩）
-                   f"python3 {tp} handback <<'EOF'\nit's fine",   # 没有结束标记：不切
+                   f"python3 {tp} handback --task p#1 <<'EOF'\nit's fine\nEOF\nls .agents", f"python3 {tp} handback --task p#1 <<'EOF'\nx\nEOF && cp hook.json .agents/",   # 结束标记之后接的命令
+                   f"python3 {tp} handback <<'EOF'\nit's fine\nEOFX",   # 没有结束标记：不切
+                   f"python3 {tp} handback <<EOF\nit's and `cat .agents/hooks.json`\nEOF",   # 不加引号的正文里有反引号：bash 会展开，正文就是命令（跟隐私钩子同一条规矩）
                    f"echo \"<<'EOF'\"\ndon't", f"python3 {tp} handback --task 'it",   # 不是 heredoc 的撇号：切不开照拦
-                   f"cat <<'E O F'\nit's\nE O F", f"cat <<$T\nit's\nEOF"]
+                   f"cat <<'E O F'\nit's\nE O F", f"cat <<$T\nit's\nEOF",
+                   # 正文交给的不是收文字的命令（通道命令、git commit -F -、cat > 文件、tee 文件）：整段照判，正文里奇数个撇号切不开就拦
+                   f"cat <<'交回' | grep ok\nI didn't\n交回", f"echo \"a\\\"b\" <<'EOF'\ndon't\nEOF", f"echo $(cat <<'EOF'\nit's\nEOF\n)\nls"]
         for cmd in blocked:
-            with self.subTest(cmd=cmd): self.assertTrue(refs(cmd), '提到配置目录、切不开的都要拦')
+            with self.subTest(cmd=cmd): self.assertTrue(refs(cmd), '命令本身提到配置目录、切不开的都要拦')
 
     def test_agy_hook_allows_heredoc_handback_with_english_apostrophe(self):
-        """整条链：agy 当成员，用带引号的 heredoc 交回，正文带英文撇号。以前回“碰 agy 的配置目录”，现在放行；正文里真提到配置目录照旧拒。"""
+        """整条链：agy 当成员，用带引号的 heredoc 交回，正文带英文撇号。以前回“碰 agy 的配置目录”，现在放行；正文里提到配置目录（真机第四轮：贴了 ls 的输出）也放行，
+        配置目录写在命令行上照旧拒。"""
         log = self.e.base / 'heredoc.log'; log.write_text('')
         env = self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home, YB_AGY_WORKSPACE=str(self.e.repo))
         (self.e.repo / '.agents').mkdir(exist_ok=True)
@@ -958,8 +965,13 @@ time.sleep(30)
             return strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
         clean = run("Done. I didn't touch the hooks; the rest is in the branch.")
         self.assertEqual(clean['decision'], 'allow', clean)
-        named = run("Done. I didn't touch .agents/hooks.json.")
-        self.assertEqual(named['decision'], 'deny', named); self.assertIn('agy', named.get('reason') or '')
+        named = run("Done. I didn't touch .agents/hooks.json.\n```\ndrwxr-xr-x .agents\n```")
+        self.assertEqual(named['decision'], 'allow', named)
+        ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': 'run_command', 'args': {'CommandLine': f"cp hook.json {self.e.repo}/.agents/hooks.json <<'EOF'\nDone.\nEOF"}},
+              'stepIdx': 8, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)}
+        r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'agy-hook'], input=json.dumps(ev), capture_output=True, text=True, env=env, cwd=str(self.e.repo / '.agents'))
+        on_line = strict_json(r.stdout.strip()[len('YB-HOOK-RESULT-V1 '):])
+        self.assertEqual(on_line['decision'], 'deny', on_line); self.assertIn('agy', on_line.get('reason') or '')
 
     def test_agy_alias_collision_is_denied_in_both_orders(self):
         """同一个含义两种写法：值不同两个顺序都直接拒，理由写明；单键和值相同照常。"""

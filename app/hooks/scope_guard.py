@@ -1006,6 +1006,9 @@ pc = _pc()
 harness = scope_harness(sc)
 cap = event_capability(harness)
 ti = data.get("tool_input") or {}
+# 行末 heredoc 的正文（<<EOF … EOF）是交给程序的标准输入，不是命令：判命令的几处先剥掉正文，只判命令本身（判法和别的护栏共用一份 wfpath.cut_heredocs）。
+# 认通道命令（control_cmd）照旧用原命令。
+judge = dict(ti, command=_hook_failclosed.heredoc_free(ti["command"])) if tool == "Bash" and isinstance(ti.get("command"), str) else ti
 cwd = data.get("cwd") or os.getcwd()
 cfg = config()
 inst = instance_root(cfg)
@@ -1027,13 +1030,13 @@ def instance_policy():
 if tool == "Bash" and shell_has_bad_control((data.get("tool_input") or {}).get("command", "")):
     block(tr("scope.shell_control_chars"))
 
-upgrade_command_shape = tasks_upgrade_command((data.get("tool_input") or {}).get("command", "")) if tool == "Bash" else ""
+upgrade_command_shape = tasks_upgrade_command(judge.get("command", "")) if tool == "Bash" else ""
 if upgrade_command_shape:
     block(tr("upgrade.cli_sandbox" if upgrade_command_shape == "direct" else "upgrade.cli_shape_unknown"))
 
 # 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
 instance_policy()
-if cap and extra_denied(cap, ti, cwd, cfg, failclosed=bool(harness), strict_shell=bool(harness)): block(tr("scope.deny_extra"))
+if cap and extra_denied(cap, judge, cwd, cfg, failclosed=bool(harness), strict_shell=bool(harness)): block(tr("scope.deny_extra"))
 
 # 锁住的目录不能从上级目录露出来（P1b MR5 跟进项，只管非 Claude）：搜索、列目录的根盖住了被 deny_extra 锁住的目录时，能带排除就带上，带不了就拒。
 # 没有范围的非成员任务也照判：deny_extra 是实例级的硬边界。Claude 在钩子层保持主干行为。
