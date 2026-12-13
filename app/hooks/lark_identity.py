@@ -39,7 +39,7 @@ def _probe_shell_text(text):
 
 
 data = json.load(sys.stdin)
-cmd = (data.get("tool_input") or {}).get("command", "")
+cmd = _hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command", ""))   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
 if "lark-cli" not in _probe_shell_text(cmd):
     sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行和 ANSI-C 转义再决定要不要完整扫
 try:

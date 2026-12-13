@@ -100,6 +100,8 @@ if bad_private:
 # 或不含 $ ` \ 的引号串（引号里可以换行），不许接别的命令、管道、替换，也只认本实例的 tasks.py；
 # 读不读由服务那边按“永不批”清单和主人批不批来定。会带路径范围的命令（dispatch、member、plan、schedule 等）不在表里，照拦。
 # 任务编号不加引号写成 短名#N 也认（bash 里只有词首的 # 是注释）。判法的细节都在 wfpath.control_cmd。
+# 不是通道命令的普通命令，下面按路径规则判时（wfpath.private_hit）也先剥掉行末 heredoc 的正文，只判命令本身：哪些正文能当文字只有一份判法（wfpath.cut_heredocs），
+# 跟 app/hooks/ 下别的看 Bash 命令行的护栏（经 hook_failclosed.heredoc_free）、agy 的配置目录护栏共用，五家一致。
 TASK_CMDS = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help")
 
 

@@ -42,6 +42,24 @@ class DeviceRedlineTest(InstBase):
         self.assertEqual(self.g('devcli list'), 0)
         self.assertEqual(self.g('grep claude notes.md'), 0, '不碰设备的命令照常')
 
+    def test_heredoc_body_is_text_command_line_judged(self):
+        """真机第四轮：成员用 heredoc 交回，正文里贴了两个代码块（三个反引号）和 $(…)、“运行 claude”这类文字，以前被设备钩子当成“命令替换、
+        命令里有 claude”拦下（任务 failed/BLOCKED）。现在行末 heredoc 的正文当文字，只判命令本身（判法跟别的护栏共用一份 wfpath.cut_heredocs）：
+        heredoc 之前那部分有设备命令和 claude、结束标记之后接的命令里有，照拦；正文交给 sh 这类拿标准输入当程序跑的命令的、不加引号的正文里带 $(…)
+        （bash 会展开）、没有结束标记的，正文就是命令，照拦。"""
+        tp, body = f'{self.e.inst}/tasks.py', '做完了。\n```bash\necho ok\n```\n\n```python\nprint(1)\n```\n没运行 claude，`claude -p` 只是说明；$(ls) 也是文字。'
+        text = [f"python3 {tp} handback --task p#1 <<'EOF'\n{body}\nEOF", f"python3 {tp} handback --task p#1 <<-'EOF'\n\t{body}\n\tEOF",
+                f"python3 {tp} handback --task p#1 <<EOF\n没运行 claude，也没跑 devcli\nEOF"]
+        for cmd in text:
+            with self.subTest(cmd=cmd): self.assertEqual(self.g(cmd), 0, 'heredoc 正文是文字，设备钩子不该拦')
+        blocked = [f"devcli run claude <<'EOF'\n说明\nEOF", f"echo $(devcli run claude) <<'EOF'\nx\nEOF",   # 命令本身
+                   f"python3 {tp} handback --task p#1 <<'EOF'\nx\nEOF\ndevcli run claude", f"python3 {tp} handback --task p#1 <<'EOF'\nx\nEOF && X=$(devcli run claude)",   # 结束标记之后接的命令
+                   f"bash <<'EOF'\ndevcli run claude\nEOF", f"devcli sh <<'EOF'\nclaude -p hi\nEOF", f"devcli list <<'EOF'\n```claude```\n$(devcli run claude)\nEOF",   # 交给的不是收文字的命令：整段照判
+                     # 正文交给拿标准输入当程序跑的命令
+                   f"python3 {tp} handback --task p#1 <<EOF\n$(devcli run claude)\nEOF", f"python3 {tp} handback --task p#1 <<'EOF'\ndevcli run claude\nEOFX"]   # 不加引号的正文里有 $(…)：bash 会展开；没有结束标记
+        for cmd in blocked:
+            with self.subTest(cmd=cmd): self.assertEqual(self.g(cmd), 2, '命令本身、结束标记之后的命令里有设备命令和 claude 的要拦')
+
     def test_mcp_path_checked(self):
         import importlib.util
         cfg = json.loads((self.e.inst / 'config.json').read_text()); cfg['devices'][0]['mcp'] = 'devmcp'

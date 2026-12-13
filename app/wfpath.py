@@ -1,8 +1,9 @@
-"""工作流正文的唯一读取入口，以及私密路径的判断。
+"""工作流正文的唯一读取入口，以及私密路径的判断、行末 heredoc 正文的判法。
 
 Input:  实例目录、config.json 的 private.paths 和 credential_paths、正则驱动的护栏配置、工作流设置里写的原始值
 Output: 私密路径规则和配置正则校验结果；工作流正文和逐级打开确认过的路径，或不能用的原因；按实例语言选出的说明书路径 doc_path（英文版在各目录的 en/ 下）；dir_fd 安全打开、原子写和安全删除助手
 Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py、pack.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
+        cut_heredocs 是各护栏判 Bash 命令行时剥 heredoc 正文的唯一一份判法：hooks/ 经 hook_failclosed.heredoc_free 用，agents.py 的 agy 配置目录护栏也用
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
         判断包括软链接/硬链接和私密/凭据/系统目录；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
 """
@@ -968,6 +969,106 @@ def validate(v, inst, cfg):
     return p, err
 
 
+# heredoc：<<EOF、<<-EOF、<<'EOF'、<<"EOF"。结束标记是不加引号或整体引号包住的一个词
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+# 拿标准输入当程序跑的命令：它们的 heredoc 正文本身就是命令，不剥。shell、eval、xargs、parallel、ssh 出现在哪个词的位置都算
+# （套在 env、timeout、find -exec 后面的、当参数给别的程序的都认不出标准输入最后给了谁，按会跑算：devcli sh、sudo -u bob bash、find -exec sh -c …）；
+# 解释器只在没带脚本时算（python3 -、python3 -c …、node …：后面没有别的词，或者脚本的位置上写的是选项），带了脚本（python3 tasks.py …）时正文是交给脚本的数据
+_STDIN_SHELL = frozenset(("sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh", "rbash", "busybox", "eval", "xargs", "parallel", "ssh", "source"))
+_STDIN_INTERP = re.compile(r"^(?:python[\d.]*|perl|ruby|node|php|lua|deno|bun|tclsh|wish|osascript|Rscript|awk|gawk|mawk|sed|make)$")
+
+
+def _stdin_runs_code(head):
+    """剥掉正文之后的命令文字里，有没有拿标准输入当程序跑的命令（_STDIN_SHELL，没带脚本的 _STDIN_INTERP；点号只在命令位置上算 source）。
+    切不开（引号没配对）按有算。"""
+    try:
+        lx = shlex.shlex(head, posix=True, punctuation_chars=True); lx.whitespace_split = True
+        toks = list(lx)
+    except ValueError: return True
+    for k, t in enumerate(toks):
+        n = os.path.basename(t)
+        if n in _STDIN_SHELL or (n == "." and (k == 0 or set(toks[k - 1]) <= set("();&|<>"))) or (_STDIN_INTERP.match(n) and (k + 1 == len(toks) or toks[k + 1].startswith("-"))): return True
+    return False
+
+
+# 正文能当文字的只有这几种“收文字”的命令（白名单；不按“会跑标准输入的程序”列黑名单：$SH、别名、没列到的解释器都照判）：
+# 本实例 tasks.py 的通道命令（交回、进展、留言）、git commit -F -（提交说明）、cat > 文件 / cat >> 文件 / tee 文件（写进文件，后面不接管道）。
+_SEP = re.compile(r"\|\||&&|;|\|(?!\|)|(?<![>&])&(?!>)|[()]")   # >&1、&> 里的 & 是重定向，不是分隔符
+_GIT_MSG = re.compile(r"git(?:[ \t]+-C[ \t]+\S+)?[ \t]+commit(?:[ \t]+-[-\w=]+)*[ \t]+-F[ \t]*-(?:[ \t]+-[-\w=]+)*")
+_FILE_SINK = re.compile(r"cat[ \t]*>>?[ \t]*[^\s<>|&;$`]+|tee(?:[ \t]+-a)?(?:[ \t]+[^\s<>|&;$`-][^\s<>|&;$`]*)+")
+
+
+def _text_sink(prefix, rest):
+    """一个 heredoc 交给的命令（操作符所在的那一段：前面到上一个分隔符、后面到下一个分隔符）是不是收文字的命令。"""
+    before, after = _SEP.split(prefix)[-1], _SEP.split(rest)[0]
+    seg = re.sub(r"[ \t]+", " ", before + " " + after).strip()
+    if _FILE_SINK.fullmatch(seg): return not re.match(r"[^|&;]*\|(?!\|)", rest)   # 写进文件，后面不接管道
+    seg = re.sub(r"(?:^|\s)\d*(?:>>?|&>)&?\s*[^\s<>|&;$`]+", "", seg).strip()   # 通道命令、提交说明的输出重定向（>> /dev/null、2>&1）不改变正文交给谁
+    piped = bool(re.match(r"[^|&;]*\|(?!\|)", rest))
+    m = _CTRL_HEAD.fullmatch(seg)
+    unq = lambda w: w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
+    if m and os.path.basename(unq(m.group(2))) == "tasks.py": return True
+    if _GIT_MSG.fullmatch(seg): return True
+    return bool(_FILE_SINK.fullmatch(seg)) and not piped
+
+
+def cut_heredocs(s):
+    """把一条命令文字切成 (要判的命令文字, 各个 heredoc 的正文)。只认引号外面的 << 和 <<-，结束标记是不加引号或整体引号包住的一个词；
+    标记那一行之后到独占一行的结束标记（只有 <<- 能在前面带制表符）是正文，从命令文字里拿掉，<<结束标记 换成一个空格——结束标记之后接的命令留在命令文字里照判。
+    下面几种整段不切、原样返回 (原文, [])，调用方按切不开处理（正文照旧当命令判）：没有结束标记的；一行带两个以上 heredoc 的；
+    结束标记没加引号而正文里有 $ 或反引号的（bash 会展开，$(cat 私密路径) 是真读）；操作符那一行到行尾还有没闭合的引号、反引号、${…、$((…，或者以反斜杠收尾的，
+    以及操作符之后新开、到行尾还没闭合的 $(…)、<(…)、>(…) 的（bash 先把这些读完才轮到正文，中间的行是真的命令；操作符之前就开着的不管：
+    echo $(cat <<'EOF' 这种正文紧接着来）；正文是交给拿标准输入当程序跑的命令的（_stdin_runs_code）。
+    引号、反引号、${…、$((… 可以跨行：多行引号串里的 << 不是 heredoc。
+    hooks/ 下看 Bash 命令行的护栏（hook_failclosed.heredoc_free）、隐私钩子认通道命令（control_cmd）和判路径规则（private_hit）、agents.py 的 agy 配置目录护栏
+    都用这一份：正文是交给程序的话（交回、进展、提交说明），里面提到 claude、配置目录、私密路径不是在做它。"""
+    s = str(s or "")
+    lines, out, bodies, i = s.split("\n"), [], [], 0
+    q, esc_ok = "", True
+    sub = tick = arith = param = 0   # 没闭合的 $(、<(、>(（命令替换、进程替换）；在反引号里；在 ((…)) 里；在 ${…} 里的层数
+    while i < len(lines):
+        line, buf, skip, j, cut, cont, sub0 = lines[i], [], i + 1, 0, 0, False, 0
+        while j < len(line):
+            c = line[j]
+            if c == "\\" and esc_ok:
+                cont = j + 1 == len(line)
+                buf.append(line[j:j + 2]); j += 2; continue
+            if q:
+                if c == q: q, esc_ok = "", True
+                buf.append(c); j += 1; continue
+            if c == "`": tick = not tick
+            if tick: buf.append(c); j += 1; continue
+            if arith:   # 算术展开到 )) 为止，里面的引号、反引号、<< 都不算
+                if line.startswith("))", j): arith -= 1; buf.append("))"); j += 2; continue
+                buf.append(c); j += 1; continue
+            ansi = line.startswith("$'", j)
+            if c in "'\"" or ansi:
+                q = "'" if ansi else c; esc_ok = q != "'" or ansi   # 单引号里反斜杠不转义，$'…' 里转义
+                buf.append("$'" if ansi else c); j += 2 if ansi else 1; continue
+            if line.startswith("$((", j): arith += 1; buf.append("$(("); j += 3; continue   # 算术展开：里面的 << 不是 heredoc
+            if line.startswith("((", j): arith += 1; buf.append("(("); j += 2; continue
+            if line.startswith("${", j): param += 1; buf.append("${"); j += 2; continue
+            if line.startswith("$(", j) or (c in "<>" and line.startswith(c + "(", j)): sub += 1; buf.append(line[j:j + 2]); j += 2; continue
+            if c == ")" and sub: sub -= 1
+            elif c == "}" and param: param -= 1
+            if line.startswith("<<<", j): buf.append("<<<"); j += 3; continue   # here-string，不是 heredoc
+            m = _HEREDOC.match(line, j) if line.startswith("<<", j) else None
+            if m:
+                if cut: return s, []
+                sub0 = sub
+                term, dash, k = m.group(2), line[j + 2] == "-", i + 1
+                while k < len(lines) and (lines[k].lstrip("\t") if dash else lines[k]) != term: k += 1
+                if k == len(lines) or (not m.group(1) and any(ch in l for l in lines[i + 1:k] for ch in "$`")): return s, []
+                if not _text_sink("".join(buf), line[m.end():]): return s, []   # 交给的不是收文字的命令：整段照判
+                bodies.append("\n".join(lines[i + 1:k])); skip = k + 1
+                cut, j = cut + 1, m.end(); buf.append(" "); continue
+            buf.append(c); j += 1
+        if cut and (q or tick or arith or param or cont or sub != sub0): return s, []
+        out.append("".join(buf)); i = skip
+    head = "\n".join(out)
+    return (s, []) if bodies and _stdin_runs_code(head) else (head, bodies)
+
+
 # 参数里的一个词：单引号串（里面可以换行）、双引号串，或不加引号的普通词。不加引号的词第一个字符不能是 #，后面可以带：任务编号写成 短名#N，
 # bash 里词中间的 # 不是注释，词首的才是（跟 hooks/scope_guard.py 的通道命令同一个写法）
 _CTRL_WORD = r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#](?:[^\s'"$`\\;&|<>(){}*?\[\]!]|#)*)"""
@@ -993,16 +1094,22 @@ def control_cmd(ops, cmd, base, tasks_py):
     标准输入用 heredoc 交的也算（<<EOF、<<'EOF'、<<"EOF"、<<-）：结束标记之前是交给服务的正文，不是命令，也不是在读路径，里面的文字不判；
     结束标记得独占一行（只有 <<- 能在前面带制表符），后面要么没了、要么还是通道命令，别的都不算。结束标记没加引号时 bash 会展开正文里的 $ 和反引号
     （$(cat 私密路径) 是真读）：这种正文里一出现 $ 或反引号就不算通道命令，整条照旧按路径规则判。
+    哪些 heredoc 的正文能当文字（上面这几条，加上“正文不是交给拿标准输入当程序跑的命令”）由 cut_heredocs 一份判：切得开的，切完只剩命令行，逐行认通道命令；
+    切不开的，原文逐行认，带 heredoc 操作符的行不算。
     hooks/private_guard.py 放行、失败回执的服务注（tasks_run.private_denied）分清是谁拦的，两边共用这一份。tasks_py 是本实例 tasks.py 的路径。"""
     text = (cmd or "").strip()
     whole = _CTRL_HEAD.fullmatch(text) if text else None
     if whole and not whole.group(7): return _ctrl_line(text, ops, base, tasks_py) is not None   # 不带 heredoc 的一条：引号串里的换行是参数内容
-    lines, i, n = (text or "").split("\n"), 0, 0
+    head, bodies = cut_heredocs(text)
+    lines, i, n = head.split("\n"), 0, 0
     while i < len(lines):
         if not lines[i].strip(): i += 1; continue
-        r = _ctrl_line(lines[i], ops, base, tasks_py)
+        r = _ctrl_line(lines[i].strip() if bodies else lines[i], ops, base, tasks_py)   # 切过的行里 <<结束标记 换成了一个空格
         if r is None: return False   # 引号切不开、接了别的命令、重定向：都不算
         (term, dash, quoted, base), n, i = r, n + 1, i + 1
+        if bodies:   # 正文已经切掉：命令行上不该再留 heredoc 操作符，留着的（认不出的写法）不算
+            if term: return False
+            continue
         if not term: continue
         body = []
         while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != term: body.append(lines[i]); i += 1
@@ -1027,8 +1134,10 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
     ("path", "") 入参里写到私密路径；("root", 那条搜索根目录) 对搜索根目录整个翻、整个搜；("rewrite", 改写后的命令) rg/grep 搜根目录，改成跳过私密目录后放行；
     ("", "") 不拦。cfg 是 config 的 private 段；inst 是实例目录（钩子取 FCB_CONFIG 的目录，不解析软链）；scope_read 是范围-读明确列的路径（真实路径，换成记号再比）。
     写入类工具（WRITE_TOOLS）只按写到哪判：正文（content、old_string 这些）是文字，里面写到私密路径不是在读它（成员写探测笔记时提到路径的字面量，以前被当成读拦了）；
-    Bash 的命令行照旧整个按文字判。"""
+    Bash 的命令行按文字判，行末 heredoc 的正文先剥掉（cut_heredocs，一份判法）：正文是交给程序的话，里面写到私密路径不是在读它；改写搜索命令时正文原样留着。"""
     X = lambda p: home + p[1:] if p.startswith("~") else p
+    raw = ti.get("command")   # Bash 的原命令：改写 rg/grep 时从它改，heredoc 的正文不丢
+    if tool == "Bash" and isinstance(raw, str): ti = dict(ti, command=cut_heredocs(raw)[0])
     text = " ".join(str(v) for k, v in ti.items() if isinstance(v, (str, int)) and (tool not in WRITE_TOOLS or k in PATH_KEYS))
     for k in PATH_KEYS:   # 名字看不出来的软链接，落点也要看
         if isinstance(ti.get(k), str) and ti[k]: text += " " + os.path.realpath(os.path.expanduser(ti[k]))
@@ -1040,7 +1149,7 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
         if p in text or _rx_hit(p, text): return "path", ""
     roots = cfg.get("search_roots") or []
     if tool == "Bash":
-        cmd, new = ti.get("command", ""), ti.get("command", "")
+        cmd, new = str(ti.get("command") or ""), raw if isinstance(raw, str) else ""
         for sr in roots:
             root = X(sr["root"]).rstrip("/")
             whole = r"(" + re.escape(root) + r"|" + re.escape(sr["root"].rstrip("/")) + r")/?(?=[\s'\";&|)]|$)"
@@ -1050,7 +1159,7 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
             rg_ex = " ".join("--glob '!" + g + "'" for g in sr.get("exclude", []))
             new = re.sub(r"\brg(\s)", lambda m: "rg " + rg_ex + m.group(1), new)
             new = re.sub(r"\b(e?grep)(\s)", lambda m: m.group(1) + " " + " ".join(("--exclude-dir=" + g[:-3].split("/")[-1]) if g.endswith("/**") else ("--exclude='" + g.split("/")[-1] + "'") for g in sr.get("exclude", [])) + m.group(2), new)
-        return ("rewrite", new) if new != cmd else ("", "")
+        return ("rewrite", new) if new != cmd and new != raw else ("", "")
     if tool in ("Grep", "Glob"):
         path = X(str(ti.get("path", ""))).rstrip("/")
         for sr in roots:
