@@ -602,11 +602,16 @@ def rmdir_tree_under(target, root, why=""):
     return _rmdir_checked(chk, "rmdir_tree_under")
 
 
+_WFPATH = None
+
 def _wfpath():
-    """同目录 wfpath 按路径加载：测试里一个进程有几个实例，不能靠 sys.modules 的名字缓存拿错实例。"""
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
-    spec = importlib.util.spec_from_file_location("yb_wfpath_fsio_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 wfpath 按路径加载：测试里一个进程有几个实例，不能靠 sys.modules 的名字缓存拿错实例；本模块一份实例一份，加载过一次放着。"""
+    global _WFPATH
+    if _WFPATH is None:
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+        spec = importlib.util.spec_from_file_location("yb_wfpath_fsio_" + os.path.abspath(p), p)
+        _WFPATH = importlib.util.module_from_spec(spec); spec.loader.exec_module(_WFPATH)
+    return _WFPATH
 
 
 def remove_under(target, root, why=""):

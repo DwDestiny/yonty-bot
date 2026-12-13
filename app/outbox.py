@@ -9,11 +9,16 @@ Pos:    tasks.py（命令行、outbox_drain）和 devices.py（设备租约）�
 import importlib.util, json, os, re, time, uuid
 
 
+_I18N = None
+
 def _i18n():
-    """同目录的 i18n.py 按路径加载（本模块按文件路径加载，不能假定 tasks 已放进 sys.modules）。"""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-    spec = importlib.util.spec_from_file_location("yb_outbox_i18n_" + str(abs(hash(path))), path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录的 i18n.py 按路径加载（本模块按文件路径加载，不能假定 tasks 已放进 sys.modules）；每个请求都重新执行太贵，加载过一次放着。"""
+    global _I18N
+    if _I18N is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+        spec = importlib.util.spec_from_file_location("yb_outbox_i18n_" + str(abs(hash(path))), path)
+        _I18N = importlib.util.module_from_spec(spec); spec.loader.exec_module(_I18N)
+    return _I18N
 
 
 def _tr(key, **kw):
