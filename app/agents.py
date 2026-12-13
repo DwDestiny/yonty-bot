@@ -485,8 +485,17 @@ def legal_model_rows(info):
     return _config_model_rows(info.get("name") or "", raw or {})
 
 
-CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota", "no_tools")
+CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota", "no_tools", "shell_qualifier")
+# 智能体清单（/agents、默认智能体选择）对外列的能力字段：shell_qualifier 是权限执行层的事，由 members.shell_qualifier_exec 直接读能力表，不进清单
+LISTED_CAPS = CAP_KEYS[:-1]
 NO_CAPS = dict.fromkeys(CAP_KEYS, False)
+# shell_qualifier：这家能把范围-工具里的带限定 shell（Bash(git:*)）执行到位——范围写只给 git，就真的只跑得了 git。能力表的依据（各家如实填）：
+#   claude：原生认 Tool(前缀:*) 这条规则写法；本实例对 Claude 的成员范围一律由实例护栏判（claude-settings.json 的 PreToolUse，exit 2 硬拦），限定在 scope_guard 按命令前缀逐段核。
+#   agy：自己不认。stream-json 的工作区钩子 PreToolUse 回 deny 能硬拦（2026-12-03 实测）；ACP 的权限应答按同一个判定放或拒（_agy_decide）。靠钩子拦。
+#   zcode：自己不认。钩子按 Claude 形状接 agent_hook.py（exit 2 拦，一轮里钩子一次都没触发就停）。靠钩子拦。
+#   devin：自己不认。PreToolUse 钩子 exit 2 的工具不执行（2026-12-04 本机实测）。靠钩子拦。
+#   pi：自己不认。扩展的 tool_call 事件能拦（2026-12-04 实测：扩展抛错也按拦下）。靠钩子拦。
+# 没声明的家按不能执行：建成员、改范围时带限定的写法当场拒，已存档案派活当没给 shell（members.shell_qualifier_refusal、scope_file）。
 # no_tools：这家有官方办法跑一轮完全不执行工具的分析，复盘这类把不可信材料交给模型一次性判断的用途要用。只有确有官方办法的才登记，拿不准按没有；
 # 各家的依据写在各自 caps 的旁边。别家的零工具单轮入口是 zero_chat（出命令）和 zero_env（让钩子拒绝一切工具），只由 zero_turn 调：
 # 零工具单轮只有这一份，服务进程的复盘、旁听（bridge_turns.zero_agent_turn）和任务进程的验收判断（tasks_run.zero_agent_turn）都经它。
@@ -516,7 +525,8 @@ class Claude:
     boxed = False     # 一定在沙箱里跑
     fork = compact = budget = terminal = True   # 能分叉会话、能压缩、能按花费截停、人能在终端接手
     # no_tools 的依据：官方参数 --tools "" --strict-mcp-config，复盘那次调用一直在用（bridge_watch.retro_ask）
-    caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, compact=True, budget=True, cloud_control=True, terminal_handoff=True, quota=True, no_tools=True)
+    caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, compact=True, budget=True, cloud_control=True, terminal_handoff=True, quota=True, no_tools=True,
+                shell_qualifier=True)   # 原生认 Bash(前缀:*)
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -591,7 +601,7 @@ class ZCode:
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
-    caps = dict(NO_CAPS, oneshot=True, resume=True)
+    caps = dict(NO_CAPS, oneshot=True, resume=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -1797,7 +1807,7 @@ class Agy:
     rules_max, rules_head = AGY_RULES_MAX, AGY_RULES_HEAD   # 规则文件按字节截断的位置、写进文件的文件头（rules_size 读）
     # no_tools 的依据（都在上面实测过的官方机制里，没有另猜参数）：官方工作区钩子的 PreToolUse 回 deny 能硬拦，零工具单轮让它拒绝一切工具调用；
     # 官方参数 --dangerously-skip-permissions 是“自动批准”，不传它就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以这家的零工具靠钩子兜底。
-    caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True)
+    caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦（两种传输都是）
     caps_acp = dict(caps, structured_output=False)   # ACP 没有结构化输出能力；stream-json 的能力表不动，老实例升级不改行为
 
     def __init__(self, conf=None): self.conf, self.refused, self.workspace, self.config_digest = conf or {}, "", "", ""
@@ -2241,7 +2251,7 @@ class Pi:
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
-    caps = dict(NO_CAPS, oneshot=True, resume=True)
+    caps = dict(NO_CAPS, oneshot=True, resume=True, shell_qualifier=True)   # 带限定的 shell 靠扩展钩子按命令前缀拦
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -2830,7 +2840,7 @@ class Devin:
     cont = True   # 不能分叉，但能 session/load 接着上一段会话（2026-12-05 真机已通）：成员的线接着用同一段，跟 agy 一样
     # no_tools 的依据（都是上面实测过的官方机制，没有另猜参数）：官方 PreToolUse 钩子拦下（退出码 2）的工具不执行，零工具单轮让它拒绝一切工具调用；
     # ACP 的权限请求（session/request_permission）由服务应答，零工具单轮一律答拒绝。ACP 里没有禁用工具的参数，所以这家的零工具靠这两道兜底。
-    caps = dict(NO_CAPS, oneshot=True, resume=True, cloud_control=True, no_tools=True)
+    caps = dict(NO_CAPS, oneshot=True, resume=True, cloud_control=True, no_tools=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
@@ -3487,7 +3497,7 @@ def available(src, repo=None):
         out.append({"name": n, "label": info.get("label") or n, "usable": bool(info.get("usable")), "status": info.get("status") or "",
                     "why": info.get("why") or "", "model": info.get("model") or "", "effort": info.get("effort") or "",
                     "billing": getattr(cls, "billing", "") if cls else "", "in_repo": True,
-                    "caps": caps_of(cls, info.get("conf") or {}) if cls else dict(NO_CAPS)})
+                    "caps": {k: v for k, v in (caps_of(cls, info.get("conf") or {}) if cls else dict(NO_CAPS)).items() if k in LISTED_CAPS}})
     return out
 
 

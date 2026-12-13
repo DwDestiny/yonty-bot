@@ -530,6 +530,136 @@ class AcpScopedShellTest(Base):
         finally: self.t.T['agents']['agy'].pop('transport', None)
 
 
+QUAL = 'Read Write Bash(git:*)'
+
+
+class ShellQualifierTest(Base):
+    """带限定的 shell（fixqual）：范围-工具写 Bash(git:*) 时，能执行的家照存、派活后真按前缀拦（ShellQualifierGuardTest）；
+    不能执行的家建成员和改范围当场拒，已存档案派活当没给 shell、不放宽成整个 Bash。"""
+
+    def no_exec(self, name='agy'):
+        """把一家当成不能执行带限定的 shell（能力表的 shell_qualifier 关掉）。"""
+        cls = self.t.agents.AGENTS[name]
+        self._saved = (cls, cls.__dict__.get('caps'))
+        cls.caps = dict(cls.caps, shell_qualifier=False)
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        cls, caps = self._saved
+        if caps is None: delattr(cls, 'caps')
+        else: cls.caps = caps
+
+    def stored(self, name):
+        return (self.M.get(self.me, name).get('perms') or {}).get('tools')
+
+    def test_family_that_cannot_execute_refuses_on_add_and_set(self):
+        self.no_exec()
+        ok, msg = self.cmd('member', do='add', name='Q1', agent='agy', repo=self.repo, intro='测试成员', objective='把活做好', tools=QUAL)
+        self.assertFalse(ok, msg)
+        for word in ('agy 不支持只给部分命令', '要么给整个 Bash，要么不给'): self.assertIn(word, msg)
+        self.assertIsNone(self.M.get(self.me, 'Q1'), '被拒了就不该留下半个成员')
+        self.add('Q2', agent='agy', tools='Read Write')
+        ok, msg = self.cmd('member', do='set', name='Q2', tools=QUAL, why='只跑 git')
+        self.assertFalse(ok, msg); self.assertIn('要么给整个 Bash，要么不给', msg)
+        self.assertEqual(self.stored('Q2'), ['Read', 'Write'], '被拒了范围不动')
+        self.add('Q3', agent='agy', tools='Read Write Bash')   # 整个 Bash 照常能建：拒的只是带限定的写法
+        self.assertEqual(self.stored('Q3'), ['Read', 'Write', 'Bash'])
+
+    def test_family_that_executes_keeps_the_qualified_spelling(self):
+        """能执行的家（claude 原生；agy 走 stream-json 靠钩子）：限定原样存，范围文件里能力和对照名单都带着它。"""
+        for i, agent in enumerate(('claude', 'agy')):
+            with self.subTest(agent=agent):
+                self.add(f'Keep{i}', agent=agent, tools=QUAL)
+                self.assertEqual(self.stored(f'Keep{i}'), ['Read', 'Write', 'Bash(git:*)'])
+                sc = json.loads(Path(self.M.scope_file(self.me, self.M.get(self.me, f'Keep{i}'))).read_text(encoding='utf-8'))
+                self.assertIn('shell.exec', sc['caps']); self.assertIn('Bash(git:*)', sc['tools'])
+
+    def test_stored_qualified_shell_on_a_family_that_cannot_execute_is_not_widened(self):
+        """已存档案里写了 Bash(git:*)、这家不能执行：派活用的范围文件当没给 shell——能力里没有 shell.exec、对照名单里不留限定，
+        钩子对 git status 和 ls -la 都不放行，记下被去掉的限定（回报里要说一句）；决策日志记一笔。"""
+        self.add('Old', agent='agy', tools=QUAL)
+        whole = self.add('Whole', agent='agy', tools='Read Write Bash Bash(git:*)')   # 本来就给了整个 Bash 的照旧整个 shell，不算“当没给 shell”
+        self.no_exec()
+        p = self.M.scope_file(self.me, self.M.get(self.me, 'Old'))
+        sc = json.loads(Path(p).read_text(encoding='utf-8'))
+        self.assertNotIn('shell.exec', sc['caps']); self.assertNotIn('Bash(git:*)', sc['tools'])
+        self.assertEqual(sc['shell_qualified_dropped'], {'agent': 'agy', 'rules': ['git:*']})
+        for cmd in ('git status', 'ls -la'):
+            r = self.e.hook('scope_guard.py', 'Bash', {'command': cmd}, FCB_SCOPE=p, YB_HARNESS='agy')
+            self.assertEqual(r.returncode, 2, cmd + '\n' + r.stderr)
+            self.assertIn('没有 Bash', r.stderr)   # 当没给 shell：回的是“范围里没有 Bash”，不是按前缀拦，更不是放行
+        self.assertTrue(self.decisions('带限定的 shell 当没给 shell'), '决策日志里要有这一笔')
+        sc = json.loads(Path(self.M.scope_file(self.me, whole)).read_text(encoding='utf-8'))
+        self.assertIn('shell.exec', sc['caps']); self.assertNotIn('shell_qualified_dropped', sc)
+
+
+class ShellQualifierTestEn(Base):
+    """英文实例：当场拒的回执和“当没给 shell”的那一句都是英文，不带汉字。"""
+    LANG = 'en'
+
+    def test_refusal_and_dropped_note_are_english(self):
+        cls = self.t.agents.AGENTS['agy']; self._saved_caps = cls.caps
+        self.addCleanup(setattr, cls, 'caps', cls.caps)
+        cls.caps = dict(cls.caps, shell_qualifier=False)
+        self.add('En', agent='agy', tools='Read Write')
+        ok, msg = self.cmd('member', do='set', name='En', tools=QUAL, why='git only')
+        self.assertFalse(ok, msg)
+        for word in ('agy does not support', 'whole Bash'): self.assertIn(word, msg)
+        self.assertNotRegex(msg, r'[\u4e00-\u9fff]')
+        cls.caps = self._saved_caps   # 先按能执行建成员（已存档案），再当成不能执行
+        self.add('Old', agent='agy', tools=QUAL)
+        cls.caps = dict(cls.caps, shell_qualifier=False)
+        sc = json.loads(Path(self.M.scope_file(self.me, self.M.get(self.me, 'Old'))).read_text(encoding='utf-8'))
+        note = self.M.shell_qualifier_dropped(self.me, sc)
+        self.assertIn('no shell', note); self.assertNotRegex(note, r'[\u4e00-\u9fff]')
+
+
+class ShellQualifierGuardTest(Base):
+    """范围里只有带限定的 shell：五家在实例护栏同一个判法——整条命令拆出来的每一段都得是限定的命令，否则拦下，
+    原话点明哪条限定、哪一段越界、是实例钩子按命令前缀拦的。"""
+
+    def guard(self, tools, cmd, harness=''):
+        sp = self.e.base / 'qual-scope.json'
+        sp.write_text(json.dumps({'scope_version': 2, 'caps_catalog': 'v1', 'freeze_id': 'qual', 'profile': 'scoped', 'member': 'Q', 'member_name': 'Q',
+                                  'repo': self.repo, 'read': [], 'mcp': [], 'caps': ['fs.read.file', 'fs.write.file', 'shell.exec'], 'tools': tools}), encoding='utf-8')
+        env = {'FCB_SCOPE': str(sp)} if not harness else {'FCB_SCOPE': str(sp), 'YB_HARNESS': harness}
+        return subprocess.run([sys.executable, str(self.e.inst / 'hooks' / 'scope_guard.py')], input=json.dumps({'tool_name': 'Bash', 'tool_input': {'command': cmd}}),
+                              capture_output=True, text=True, env=self.e.clean_env(**env))
+
+    def test_only_the_qualified_commands_run_whatever_the_family(self):
+        """只给 git：git 的命令放行，ls -la、git 后面接别的命令、管道、替换、sh -c 里的别的命令都拦——五家同判（非 Claude 的四家钩子照旧拦得住）。"""
+        for harness in ('', 'agy', 'zcode', 'devin', 'pi'):
+            with self.subTest(harness=harness):
+                for cmd in ('git status', 'git -C /tmp/x diff && git log', 'git commit -m "fix: thing"', 'FOO=1 git status', 'git checkout main; git pull', 'git log | git name-rev', 'sudo -u bot git status', 'xargs git status', 'git status # ls -la'):
+                    r = self.guard(['Read', 'Bash(git:*)'], cmd, harness)
+                    self.assertEqual(r.returncode, 0, f'{cmd!r}\n{r.stderr}')
+                for cmd in ('ls -la', 'git status && ls -la', 'git status; rm -rf /', 'git status | sh', 'git log $(ls -la)', 'sh -c "ls -la"', 'echo hi',
+                            'git commit -F - <<\'EOF2\'\ntitle\nbody\nEOF2', 'cd /tmp && git status', 'git status\nls -la', 'git `status`', 'gitk', '! git status',
+                            r'find . -name x -exec ls \; -exec git log \;', r'find . -name x -exec git log \; -exec git status \;', 'git log 2>&1 | git shortlog'):
+                    r = self.guard(['Read', 'Bash(git:*)'], cmd, harness)
+                    self.assertEqual(r.returncode, 2, f'{cmd!r} 没被拦')
+                    self.assertIn('Bash(git:*)', r.stderr)
+
+    def test_block_reason_names_the_hook_the_rule_and_the_offending_segment(self):
+        r = self.guard(['Read', 'Bash(git:*)'], 'git status && ls -la', 'agy')
+        for word in ('钩子', 'Bash(git:*)', 'ls'): self.assertIn(word, r.stderr)
+        r = self.guard(['Read', 'Bash(git:*)'], 'git status && ls -la')
+        self.assertIn('ls', r.stderr)
+
+    def test_multi_word_and_exact_qualifiers(self):
+        for tools, ok, bad in ((['Bash(git status:*)'], 'git status --short', 'git log'), (['Bash(git status)'], 'git status', 'git status --short'),
+                               (['Bash(git:*)', 'Bash(make:*)'], 'make', 'ls'), (['Bash(git *)'], '', 'git status')):
+            with self.subTest(tools=tools):
+                if ok: self.assertEqual(self.guard(tools, ok).returncode, 0, ok)
+                self.assertEqual(self.guard(tools, bad).returncode, 2, bad)   # 判不了的限定（通配）不猜：什么 shell 都不放
+
+    def test_whole_shell_and_channel_commands_are_untouched(self):
+        """名单里有整个 Bash 的照旧；跟服务说话的通道命令范围里没 shell 也照常能跑。"""
+        self.assertEqual(self.guard(['Read', 'Bash', 'Bash(git:*)'], 'ls -la').returncode, 0)
+        self.assertEqual(self.guard(['Read', 'Bash(git:*)'], f"python3 {self.e.inst / 'tasks.py'} history").returncode, 0)
+        self.assertEqual(self.guard(['Read', 'Bash(git:*)'], 'ls -la').stdout.strip(), '', '放行时什么都不输出')
+
+
 class LiveScopeTest(Base):
     """议题 #129：动作和设备由服务每次调用时现读成员当前的有效范围；读、MCP、工具仍是任务启动时固定的快照。"""
 

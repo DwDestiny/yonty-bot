@@ -287,5 +287,36 @@ class LegacyTranslationTest(unittest.TestCase):
             P.translate_legacy_tools(['Read', 'Read2'], strict=True)
 
 
+class ShellQualifierTest(unittest.TestCase):
+    """带限定的 shell（fixqual）：范围-工具名单对 shell 的真实意思；五家“shell 限定能执行”的能力表。"""
+
+    def test_scope_tools_say_whether_shell_is_whole_or_qualified(self):
+        """名单里有不带限定的 Bash 就是整个 shell；只有 Bash(限定) 时限定逐条列出，重复的留一个。
+        只认精确的 Claude 形状：别名、别的工具的限定都不算 shell 的限定。"""
+        self.assertEqual(P.shell_scope_rules(['Read', 'Write', 'Bash']), {'whole': True, 'qualified': []})
+        self.assertEqual(P.shell_scope_rules(['Read', 'Write', 'Bash(git:*)']), {'whole': False, 'qualified': ['git:*']})
+        self.assertEqual(P.shell_scope_rules(['Bash(git status:*)', 'Bash(git status:*)']), {'whole': False, 'qualified': ['git status:*']})
+        self.assertEqual(P.shell_scope_rules(['Bash', 'Bash(git:*)']), {'whole': True, 'qualified': ['git:*']})
+        self.assertEqual(P.shell_scope_rules(None), {'whole': False, 'qualified': []})
+        for tool, spec in (('Bash(git:*)', 'git:*'), ('Bash', ''), ('Read(x)', ''), ('run_command(git:*)', ''), ('Bash(  )', '')):
+            with self.subTest(tool=tool): self.assertEqual(P.shell_qualifier_spec(tool), spec)
+
+    def test_qualified_shell_is_still_shell_in_the_capability_translation(self):
+        """限定不改变能力翻译：Bash(git:*) 还是 shell.exec；限定本身留在对照的 tools 里，钩子按它逐段核。"""
+        self.assertIn('shell.exec', P.translate_legacy_tools(['Bash(git:*)']))
+
+    def test_every_family_states_whether_it_executes_a_qualified_shell(self):
+        """能力表里“shell 限定能执行”一项五家都有定论：claude 原生认这条规则；agy（两种传输）、ZCode、Devin、Pi 自己不认，
+        靠钩子按命令前缀拦，限定都能执行到。没声明的家按不能执行。"""
+        A = load('agents')
+        self.assertIn('shell_qualifier', A.CAP_KEYS)
+        for name in P.HARNESS_NAMES:
+            with self.subTest(agent=name):
+                cls = A.AGENTS[name]
+                self.assertTrue(A.caps_of(cls)['shell_qualifier'], name)
+                self.assertTrue(A.caps_of(cls, {'transport': 'acp'})['shell_qualifier'], name)
+        self.assertFalse(A.caps_of(type('Bare', (), {'caps': {}}), {})['shell_qualifier'])
+
+
 if __name__ == '__main__':
     unittest.main()

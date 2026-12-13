@@ -7,6 +7,7 @@
 - `tasks.py member --do add`：建成员，写名字、介绍、行为目标、项目、Agent、模型、权限和上级
 - `tasks.py member --do set`：改成员档案和权限；普通成员只能收窄自己的，主控这条链能清空一类权限
 - agy 走 ACP 的成员：换工作树不续会话（新开，档案记一笔）；带范围又有 shell 建不成、改范围加上 shell 也当场拒（去掉 Bash 或 transport 配 stream-json 才行）
+- 范围-工具写 `Bash(git:*)` 这类带限定的 shell：五家都真能只给 git（Claude Code 原生认这条规则；agy、ZCode、Devin、Pi 由实例护栏按命令前缀逐段拦，`ls -la`、`git status && ls -la` 都拦下并说明是哪条限定）；不能执行的家建成员、改范围当场拒（“<家> 不支持只给部分命令；要么给整个 Bash，要么不给”），已存档案派活当没给 shell、回报里说一句
 - `tasks.py member --do retire`：让成员退场；手头有活的先降成普通成员，活完自动退
 - `tasks.py member --do list`：列成员
 - `tasks.py member --do show`：看一个成员的档案、权限、线和触发器
