@@ -1848,6 +1848,7 @@ def add(tk, req, ctx):
     if cm:
         perms, err = _cap_perms(tk, cm, perms, tpl)
         if err: return False, err
+    if perms is not None and (why := acp_shell_refusal(tk, ag, perms)): return False, why
     cloud, err = _cloud_of(tk, req, ag, ctx)
     if err: return False, err
     app_ch = {}
@@ -1971,6 +1972,17 @@ def _perms_of(tk, req, tpl):
     default_tools = list(TEMPLATES[tpl]["tools"] or ["Read", "Grep", "Glob"])
     return {"read": _perm_values(req, "read"), "tools": _perm_values(req, "tools") if _perm_given(req, "tools") else default_tools,
             "mcp": _perm_values(req, "mcp"), "devices": _perm_values(req, "devices"), "actions": _perm_values(req, "actions"), "to": ref_key(tk, req.get("to") or "主控")}
+
+
+def acp_shell_refusal(tk, agent, perms):
+    """agy 走 ACP 时带范围（非默认）又有 shell 的成员当场拒的原因，能建/能改返回空串。
+    ACP 的权限问答只能放或拒，改不了 shell 命令参数，MR6 的钩子改写做不了，硬边界保证不了（agents.shell_boundary_ok 同一个裁定）；
+    不拦 stream-json（钩子能改写）、不拦没 shell 的（读边界照核）、不拦默认范围（不带成员级读边界）。"""
+    if agent != "agy" or not perms: return ""
+    if "shell.exec" not in _pc().translate_legacy_tools(perms.get("tools") or []): return ""
+    ai = tk.agents.profile(tk._me(), "agy", probe=False)
+    if (ai.get("conf") or {}).get("transport") != "acp": return ""
+    return T('agy 走 ACP 时带范围的成员不能给 shell（ACP 改不了 shell 命令的参数，钩子改写做不了，读边界的 shell 硬边界保证不了）：去掉 Bash，或把 tasks.agents.agy.transport 配成 stream-json')
 
 
 def _narrowed_perms(tk, old, new):
@@ -2117,6 +2129,7 @@ def set_(tk, req, ctx):
         ch["parent"] = par
     if not ch: return False, T('没写要改什么')
     eff_ag = ch.get("agent") or m.get("agent") or "claude"
+    if ("perms" in ch or ch.get("agent")) and (why := acp_shell_refusal(tk, eff_ag, ch.get("perms", m.get("perms")))): return False, why   # 改范围或换家当场拒，不等到派活才失败（P1b fixagy）
     if eff_ag != "claude" and (why := _rules_refusal(tk, eff_ag, dict(m, **ch))): return False, why   # 按改完后的那份档案核对（同一条命令里新写的设定也算）：装不下就整条拒绝，什么都不改
     cur, was = patch_agent(tk, m["name"], **ch, updated=time.time())   # 换之前是哪家以锁里读到的为准（并发时调用方读到的可能是旧的）
     m = cur or m
