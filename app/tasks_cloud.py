@@ -357,26 +357,44 @@ def archive_wip(t):
     if t.get("clone"): return _archive_clone(t, b)
     if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return "", T('工作树不在任务分支上（可能停在变基中途）')
     r = tk.git(wt, "add", "-A")
-    if r.returncode: return "", _git_why(t, r.stderr or r.stdout)
-    emb = _embedded(tk.git(wt, "diff", "--cached", "--raw").stdout)
+    if r.returncode: return "", tk.git_step_why(t, T('git 没加成'), r.stderr or r.stdout)
+    d = tk.git(wt, "diff", "--cached", "--raw")
+    if d.returncode: return "", tk.git_step_why(t, T('git 看暂存改动没成'), d.stderr or d.stdout)
+    emb = _embedded(d.stdout)
     if emb: tk.git(wt, "reset", "-q"); return "", _archive_why(emb)
     if tk.git(wt, "diff", "--cached", "--quiet").returncode == 0: return "", ""   # 没有要存的
-    r = tk.git(wt, *ARCHIVE_IDENT, "commit", "-q", "--no-verify", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)))
-    if r.returncode: return "", _git_why(t, r.stderr or r.stdout)
+    r = tk.git(wt, *ARCHIVE_IDENT, "commit", "-q", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)))
+    if r.returncode: return "", tk.git_step_why(t, T('git 提交没成'), r.stderr or r.stdout)
     return tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip(), ""
 
 
+def _archive_fail(t, step, r):
+    """独立 clone 存档的一步没成：沙箱都搭不起来就没有 git 原话，其余带 git 原话一句。"""
+    if r is None: return "", T('{0}：{1}', step, tk.box_why(t))
+    return "", tk.git_step_why(t, step, r.stderr or r.stdout)
+
+
 def _archive_clone(t, b):
-    """独立 clone 里的存档提交：里面的 git 配置归任务写，沙箱外一条 git 都不对它跑，只走 clone_git（在沙箱里跑，只回标准输出），成没成看分支头换没换。"""
+    """独立 clone 里的存档提交：里面的 git 配置归任务写，沙箱外一条 git 都不对它跑，只走 clone_git（在沙箱里跑）；成没成看分支头换没换。"""
     if not tk.sandbox(t): return "", tk.box_why(t)
-    before = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
+    before_r = tk.clone_git(t, "rev-parse", "--short", "HEAD", result=True)
+    if before_r is None or before_r.returncode: return _archive_fail(t, T('git 问分支头没成'), before_r)
+    before = before_r.stdout.strip()
     if not before or tk.clone_git(t, "symbolic-ref", "--short", "HEAD").strip() != b: return "", T('工作树不在任务分支上（可能停在变基中途）')
-    if not tk.clone_git(t, "status", "--porcelain").strip(): return "", ""   # 没有要存的
-    tk.clone_git(t, "add", "-A")
-    emb = _embedded(tk.clone_git(t, "diff", "--cached", "--raw"))
+    st = tk.clone_git(t, "status", "--porcelain", result=True)
+    if st is None or st.returncode: return _archive_fail(t, T('git 问工作区状态没成'), st)
+    if not st.stdout.strip(): return "", ""   # 没有要存的
+    ar = tk.clone_git(t, "add", "-A", result=True)
+    if ar is None or ar.returncode: return _archive_fail(t, T('git 没加成'), ar)
+    d = tk.clone_git(t, "diff", "--cached", "--raw", result=True)
+    if d is None or d.returncode: return _archive_fail(t, T('git 看暂存改动没成'), d)
+    emb = _embedded(d.stdout)
     if emb: tk.clone_git(t, "reset", "-q"); return "", _archive_why(emb)
-    tk.clone_git(t, *ARCHIVE_IDENT, "commit", "-q", "--no-verify", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)))
-    after = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
+    cr = tk.clone_git(t, *ARCHIVE_IDENT, "commit", "-q", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)), result=True)
+    if cr is None or cr.returncode: return _archive_fail(t, T('git 提交没成'), cr)
+    after_r = tk.clone_git(t, "rev-parse", "--short", "HEAD", result=True)
+    if after_r is None or after_r.returncode: return _archive_fail(t, T('git 问分支头没成'), after_r)
+    after = after_r.stdout.strip()
     if not after or after == before: return "", T('存档提交没成')
     return after, ""
 

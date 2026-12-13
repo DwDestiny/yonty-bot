@@ -89,6 +89,29 @@ class CloneTest(unittest.TestCase):
         self.assertEqual(self.rev(self.repo, self.br), tip, '分支带着存档提交回到主仓库')
         self.assertEqual(git(self.repo, 'show', f'{self.br}:new.txt').stdout, 'hello\n')
 
+    def test_failed_clone_archive_says_the_reason_and_the_next_step(self):
+        """存档后清碰上 clone 里的 index.lock：不删、不丢；回执带人话原因、git 原话一句和按原因给的下一步。"""
+        self.commit(); (self.wt / 'new.txt').write_text('hello\n')
+        (self.wt / '.git' / 'index.lock').write_text('')
+        self.t.update(self.run_['id'], _force=True, status='done')
+        t = self.t.load(self.run_['id'])
+        out = self.e.b.task_command(self.e.ev(f'/task clean {self.t.ref(t)} 存档后清'))
+        self.assertTrue(self.wt.is_dir(), out); self.assertEqual('hello\n', (self.wt / 'new.txt').read_text())
+        for x in ('没存成', '另一个 git 进程', 'index.lock', 'fatal:', '删掉'):
+            self.assertIn(x, out)
+        self.assertIn(str(self.wt), out, '下一步里给 clone 路径')
+        self.assertNotIn('[GNUPG', out)
+        self.assertFalse(self.t.load(t['id']).get('cleaned'))
+
+    def test_clone_archive_uses_the_repo_commit_hooks(self):
+        """存档提交不绕过仓库自己的钩子：pre-commit 拦住时存档失败，原因原样说清楚（以前 --no-verify 会把钩子跳过去）。"""
+        self.commit(); (self.wt / 'new.txt').write_text('hello\n')
+        hook = self.wt / '.git' / 'hooks' / 'pre-commit'
+        hook.write_text('#!/bin/sh\necho ARCHIVE-HOOK-BLOCK >&2\nexit 1\n'); hook.chmod(0o755)
+        sha, why = self.t.archive_wip(self.run_)
+        self.assertEqual(sha, '', why); self.assertIn('ARCHIVE-HOOK-BLOCK', why)
+        self.assertTrue((self.wt / 'new.txt').exists())
+
     def test_plain_clean_keeps_a_clone_with_uncommitted_changes(self):
         """普通 /task clean 碰上有没提交改动的独立 clone：跟工作树一样不删（以前直接删目录，改动就丢了），回执列出文件、给“存档后清”这条路，不带 git 原话。
         沙箱搭不起来、问不出它有没有改动：不知道也不删。"""
