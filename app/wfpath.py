@@ -1003,14 +1003,20 @@ def _rx_hit(p, text):
     except re.error: return True   # 配置里的正则写错了：钩子见什么都拦，照拦下的算
 
 
+WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")   # 写入类工具（别家的写入进护栏前都归一成这几个名字）
+PATH_KEYS = ("file_path", "path", "notebook_path")
+
+
 def private_hit(tool, ti, cfg, inst, home, scope_read=()):
     """隐私钩子按路径规则的判定：hooks/private_guard.py 拦工具调用、失败回执的服务注（tasks_run.private_denied）分清是谁拦的，两边共用这一份判法
     （各写一套时服务这边漏过“搜索根目录正好写在命令末尾”，就把它误报成权限范围拦的）。返回：
     ("path", "") 入参里写到私密路径；("root", 那条搜索根目录) 对搜索根目录整个翻、整个搜；("rewrite", 改写后的命令) rg/grep 搜根目录，改成跳过私密目录后放行；
-    ("", "") 不拦。cfg 是 config 的 private 段；inst 是实例目录（钩子取 FCB_CONFIG 的目录，不解析软链）；scope_read 是范围-读明确列的路径（真实路径，换成记号再比）。"""
+    ("", "") 不拦。cfg 是 config 的 private 段；inst 是实例目录（钩子取 FCB_CONFIG 的目录，不解析软链）；scope_read 是范围-读明确列的路径（真实路径，换成记号再比）。
+    写入类工具（WRITE_TOOLS）只按写到哪判：正文（content、old_string 这些）是文字，里面写到私密路径不是在读它（成员写探测笔记时提到路径的字面量，以前被当成读拦了）；
+    Bash 的命令行照旧整个按文字判。"""
     X = lambda p: home + p[1:] if p.startswith("~") else p
-    text = " ".join(str(v) for v in ti.values() if isinstance(v, (str, int)))
-    for k in ("file_path", "path", "notebook_path"):   # 名字看不出来的软链接，落点也要看
+    text = " ".join(str(v) for k, v in ti.items() if isinstance(v, (str, int)) and (tool not in WRITE_TOOLS or k in PATH_KEYS))
+    for k in PATH_KEYS:   # 名字看不出来的软链接，落点也要看
         if isinstance(ti.get(k), str) and ti[k]: text += " " + os.path.realpath(os.path.expanduser(ti[k]))
     text = text.replace("${HOME}", home).replace("$HOME", home)
     text = re.sub(r"(?<![\w/])~(?=/|\s|$)", home, text)

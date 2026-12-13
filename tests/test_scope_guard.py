@@ -286,6 +286,23 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
         self.assertIn("实例配置读不了", r.stderr)
         self.assertNotIn("instance config is unreadable 被拦了不要绕路", r.stderr)
 
+    def test_read_boundary_denial_is_two_sentences_in_english(self):
+        """真机第三轮：英文实例里读边界的拦截是“…approved read boundary If you're blocked…”——第一句没有句末标点，两句粘在一起。
+        拦截原因自己不带句末标点的，按实例语言补一个；两句之间的空看句末标点：英文句号后面加一个，中文句号后面不加
+        （补了句号以后照搬空格是“…读边界里。 被拦了不要绕路。”）。"""
+        cfg = json.loads(self.original_config)
+        for lang, want in (("en", "this path is outside the approved read boundary. If you're blocked, don't work around it.\n"),
+                           ("zh", "这个路径不在已批准的读边界里。被拦了不要绕路。\n")):
+            with self.subTest(lang=lang):
+                self.config.write_text(json.dumps(dict(cfg, language=lang), ensure_ascii=False), encoding="utf-8")
+                env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "FCB_CONFIG": str(self.config),
+                       "FCB_SCOPE": self.scope["exec"], "YB_HARNESS": "devin"}
+                data = {"hook_event_name": "PreToolUse", "tool_name": "read", "tool_input": {"file_path": str(self.home / "outside.txt")},
+                        "cwd": str(self.repo)}
+                r = subprocess.run([sys.executable, str(self.inst / "hooks" / "scope_guard.py")], input=json.dumps(data),
+                                   capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=30)
+                self.assertEqual((r.returncode, r.stderr), (2, want))
+
 
 if __name__ == "__main__":
     unittest.main()

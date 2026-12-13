@@ -18,7 +18,7 @@ import importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, t
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["shell_box_env", "shell_boundary_gate", "swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["unfinished_why", "round_err_tail", "shell_box_env", "shell_boundary_gate", "swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def attach_prompt(t):
@@ -653,7 +653,7 @@ def denied_note(privacy, scope):
     """失败回执里的服务注：隐私钩子按路径规则拦的和权限范围拦的分开写。以前都写成“被权限拦下了”，主人照着权限范围去查，查不到。"""
     out = ""
     if privacy: out += "\n\n" + tk.tr("tasks.denied_private", tools=T('、').join(sorted(privacy)))
-    if scope: out += T('\n\n（有些操作被权限拦下了：') + T('、').join(sorted(scope)) + "）"
+    if scope: out += T('\n\n（有些操作被权限拦下了：') + T('、').join(sorted(scope)) + T('）')   # 括号按实例语言：写死全角的英文实例漏馅
     return out
 
 
@@ -836,6 +836,29 @@ def usage_add(tid, au):
         tk.update(tid, _touch=False, agent_usage={k: (now.get(k) or 0) + (au.get(k) or 0) for k in {**now, **au}})
 
 
+LOG_TAIL_BYTES = 65536
+
+
+def round_err_tail(path, start):
+    """这一轮写进运行日志的标准错误最后一行。运行日志是多轮接着写的，这一轮从第 start 字节起；智能体的事件是一行一个 JSON 对象（标准输出），
+    不算；只读文件末尾一段。这一轮一行标准错误都没写返回空串。读不了就让错误继续抛：日志是这一轮刚写过的那个文件，读不了是环境坏了。"""
+    with open(path, "rb") as f:
+        f.seek(max(start, os.path.getsize(path) - LOG_TAIL_BYTES)); data = f.read()
+    for line in reversed(data.decode("utf-8", "replace").splitlines()):
+        if line.strip() and not line.lstrip().startswith("{"): return line.strip()[:300]
+    return ""
+
+
+def unfinished_why(st, log, start):
+    """这一轮没出结果（没有 result 事件）时给人看的原因。适配层判出了具体不对（钩子没触发、模型不对、自己报错）就用它的。
+    没判出的分两种：一次模型请求都没发出去就退了的是没起来（沙箱缺程序、配置读不了这类），带上标准错误最后一句；
+    真发过模型请求、中途断了的才多半是模型拥堵、重试用完了。以前零次请求的也报拥堵，主人照着模型去查，查不到。"""
+    if st.trouble: return st.trouble
+    if getattr(st, "requests", 0): return T('多半是模型拥堵，重试用完了')
+    tail = tk.round_err_tail(log, start)
+    return T('没起来：一次模型请求都没发出去就退了。标准错误最后一句：{0}', tail) if tail else T('没起来：一次模型请求都没发出去就退了，标准错误是空的')
+
+
 def agent_events(p, st, raw):
     """读智能体的输出，翻成 Claude 的事件。适配层判出不对（st.trouble）就停掉进程，这一轮不算数。"""
     stopped = False
@@ -994,7 +1017,9 @@ def _run(tid):
             tk.handback_take(tid, clear_only=True)   # 上一轮剩下的不算
             st, timer = ag.stream(tk._me(), t), None
             final, tools_n, last_u = None, t.get("tools", 0), {}
-            with fsio.opened(os.path.join(tk.tdir(tid), "stream.log")) as raw:
+            log = os.path.join(tk.tdir(tid), "stream.log")
+            with fsio.opened(log) as raw:
+                log_start = os.fstat(raw.fileno()).st_size   # 这一轮在运行日志里的起点：日志是多轮接着写的，没出结果时取标准错误只看这一轮写下的
                 p = subprocess.Popen(cmd, cwd=t["worktree"], env=env, text=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=raw)
                 p.stdin.write(stdin); p.stdin.close()
@@ -1039,7 +1064,7 @@ def _run(tid):
                 tk.usage_add(tid, getattr(st, "spent", None))   # 没跑成的这一轮 Devin 已经报了的用量也算
                 if (tk.load(tid) or {}).get("status") != "running": return   # 被取消或判卡死停掉的，状态和事件已经写过
                 if ag.boxed and "killed by the OOM killer" not in tk.unit_journal(tk.load(tid) or {}):
-                    prompt, resume = tk.hand_over(tid, T('{0} 没跑完（{1}）', ag.label, st.trouble or T('多半是模型拥堵，重试用完了')), "", "", False, out_kind="switched" if getattr(st, "trouble_kind", "") == "agent" else "infra"), False   # 没跑完多半是基础设施（钩子、模型不对、崩了、配置被拒）：不算这家的成绩；只有请求跑超算它没出息
+                    prompt, resume = tk.hand_over(tid, T('{0} 没跑完（{1}）', ag.label, tk.unfinished_why(st, log, log_start)), "", "", False, out_kind="switched" if getattr(st, "trouble_kind", "") == "agent" else "infra"), False   # 没跑完多半是基础设施（钩子、模型不对、崩了、配置被拒）：不算这家的成绩；只有请求跑超算它没出息
                     continue
                 oom = "killed by the OOM killer" in tk.unit_journal(tk.load(tid) or {})
                 raise RuntimeError(T('Claude 异常退出（rc={0}）', p.returncode) + (
