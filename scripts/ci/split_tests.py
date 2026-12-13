@@ -1,7 +1,9 @@
 """把全量测试切成几片，分给 CI 的 GitHub 机器并行跑。
 
 Input: tests/ 下所有 test_*.py、scripts/ci/test-durations.txt（测试文件历史耗时：模块、秒、当时的条数）。
-Output: `check` 核对分法；`matrix` 给 GitHub Actions 输出片号和片数；`count` 输出自动片数；`run <片号> [片数]` 先核对，再按文件跑这一片，打印耗时、跳过的和条数。
+Output: `check` 核对分法；`matrix` 给 GitHub Actions 输出片号和片数；`count` 输出自动片数；`run <片号> [片数]` 先核对，再按文件跑这一片，打印耗时、跳过的和条数（环境变量 SPLIT_TIMES_OUT 给了路径就把各文件实测秒数和条数写成 `模块 秒 条数` 一行一个，供 CI 作业产物汇总）；
+    `compare <实测文件或目录>...` 把产物里的实测和耗时表比对，实测比表里大一倍且超过 60 秒、或条数涨了一半以上，逐行警告并给出可直接粘贴的新行（退出码仍是 0：一个慢跑不该卡合并）；
+    `update <gh run view --log 的输出文件>...` 按一次 CI 运行的日志重写耗时表。
     核对不过、有测试没过、有测试被跳过、跑到的编号和该跑的对不上，退出码都是 1。
 Pos: .github/workflows/ci.yml 的测试 matrix 作业用它。普通片数按预估总时长自动算；超过每片上限的单个文件各占一片。
     分法按文件历史耗时贪心装箱；同一份代码每次分法一样。
@@ -391,6 +393,13 @@ def run(shard, shard_count=None):
             if p.returncode:
                 failed = True
                 print(f"::group::{module} 的输出\n{p.stdout}\n::endgroup::", flush=True)
+    times_out = os.environ.get("SPLIT_TIMES_OUT")
+    if times_out:
+        with open(times_out, "w", encoding="utf-8") as f:
+            for sec, text in rows:
+                m = re.match(r"rc=\d+\s+(\S+)\s+(\d+)/(\d+) 条", text)
+                if m:
+                    f.write(f"{m.group(1)} {int(round(sec))} {m.group(3)}\n")
     print("\n== 耗时（从慢到快）")
     for s, text in sorted(rows, reverse=True):
         print(f"{s:6.0f}s  {text}")
@@ -399,6 +408,114 @@ def run(shard, shard_count=None):
     same = sorted(ran) == ids
     print(f"\n该跑 {len(ids)} 条，跑到 {len(ran)} 条，{'编号一致' if same else '编号对不上'}，指纹 {digest(ran)}")
     return 1 if failed or skipped or not same else 0
+
+
+LOG_ROW = re.compile(r"(\d+)s\s+rc=(\d+)\s+((?:[A-Za-z_][A-Za-z0-9_]*\.)*test_[A-Za-z0-9_]+)\s+(\d+)/(\d+)\s*条")
+
+
+def read_measured(paths):
+    """实测秒数和条数：SPLIT_TIMES_OUT 产物（`模块 秒 条数` 一行一个）或 gh run view --log 的输出。
+    日志里同一行在每个片的内联打印和末尾汇总各出现一次：按（作业，模块）去重取大，再跨作业按模块相加（同一个模块可能在多个作业跑）。
+    返回 {模块: (秒, 条数)}。条数取历次里最大的（跑得全的那次）。"""
+    rows = {}
+    for path in paths:
+        if os.path.isdir(path):
+            paths += sorted(os.path.join(path, x) for x in os.listdir(path) if os.path.isfile(os.path.join(path, x)))
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        per_job = {}
+        is_times_file = False
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) == 3 and re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*test_[A-Za-z0-9_]+", parts[0]) and parts[1].isdigit() and parts[2].isdigit():
+                module, sec, cnt = parts[0], int(parts[1]), int(parts[2])   # SPLIT_TIMES_OUT 产物一行
+                key = (os.path.basename(path), module)
+                per_job[key] = (max(sec, per_job.get(key, (0, 0))[0]), max(cnt, per_job.get(key, (0, 0))[1]))
+                is_times_file = True
+                continue
+            m = LOG_ROW.search(line)
+            if not m or is_times_file:
+                continue
+            job = line.split("\t", 1)[0] if "\t" in line else os.path.basename(path)
+            sec, module, cnt = int(m.group(1)), m.group(3), int(m.group(5))
+            key = (job, module)
+            per_job[key] = (max(sec, per_job.get(key, (0, 0))[0]), max(cnt, per_job.get(key, (0, 0))[1]))
+        for (_, module), (sec, cnt) in per_job.items():
+            old_sec, old_cnt = rows.get(module, (0, 0))
+            rows[module] = (old_sec + sec, max(old_cnt, cnt))
+    return rows
+
+
+def compare_rows(measured, rows):
+    """实测和耗时表比对。返回警告行：实测比表里大一倍且超过 60 秒、或条数涨了一半以上，给出可直接粘贴的新行。"""
+    out = []
+    for module in sorted(measured):
+        sec, cnt = measured[module]
+        if module not in rows:
+            out.append(f"警告：{module} 耗时表里没有（实测 {sec} 秒 {cnt} 条），新行：{module} {sec} {cnt}")
+            continue
+        old_sec, old_cnt = rows[module]
+        if sec > 2 * old_sec and sec > 60:
+            out.append(f"警告：{module} 实测 {sec} 秒，比表里 {old_sec} 秒大一倍多；可粘贴的新行：{module} {sec} {cnt}")
+        if cnt > old_cnt * 3 // 2:
+            scaled = max(1, round(old_sec * cnt / old_cnt))
+            out.append(f"警告：{module} 条数 {old_cnt} 涨到 {cnt}（按比例估 {scaled} 秒）；可粘贴的新行：{module} {scaled} {cnt}")
+    return out
+
+
+def compare(paths):
+    measured = read_measured(list(paths))
+    if not measured:
+        print("没读到实测行（SPLIT_TIMES_OUT 产物或 gh 日志里的 `NNNs rc=… test_x a/b 条`）", file=sys.stderr)
+        return 2
+    rows, bad = read_durations()
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        return 1
+    warns = compare_rows(measured, rows)
+    print("\n".join(warns) or "实测和耗时表对得上，没有要警告的")
+    return 0
+
+
+def update(paths):
+    """按一次 CI 运行的日志（gh run view --log 的输出文件）重写耗时表：见过的模块实测写回（条数一并），
+    没见过的旧行保留、新模块补在末尾；注释行不动。第一行注释记下这次更新。"""
+    measured = read_measured(list(paths))
+    if not measured:
+        print("日志里没读到 `NNNs rc=… test_x a/b 条` 行，表不动", file=sys.stderr)
+        return 2
+    rows, bad = read_durations()
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        return 1
+    with open(DURATIONS, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    out, seen, new_modules = [], set(), sorted(set(measured) - set(rows))
+    stamp = "# 本表由 split_tests.py update 按最近一次 CI 运行的实测刷新过；秒数是 CI 机器实测、模块跨作业相加。"
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 3 and not line.startswith("#") and parts[0] in measured:
+            sec, cnt = measured[parts[0]]
+            if sec > 0 and cnt > 0:
+                line = f"{parts[0]} {sec} {cnt}"
+                seen.add(parts[0])
+        if line.startswith("# 本表由 split_tests.py update"):
+            line = stamp
+        out.append(line)
+    if not any(x.startswith("# 本表由 split_tests.py update") for x in out):
+        out.insert(0, stamp)
+    for module in new_modules:
+        sec, cnt = measured[module]
+        out.append(f"{module} {sec} {cnt}")
+    with open(DURATIONS, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+    changed = sorted(m for m in seen if rows.get(m) != measured[m])
+    print(f"耗时表已重写：更新 {len(seen)} 个模块（数值变了 {len(changed)} 个），新增 {len(new_modules)} 个，保留没见到的旧行 {len(set(rows) - seen)} 个")
+    return 0
 
 
 def positive_int(text):
@@ -454,7 +571,11 @@ def main(argv):
         return 2
     if len(argv) == 4 and argv[0] == "_one":
         return one(*argv[1:])
-    print("用法：split_tests.py check [片数] | matrix | count | run <片号> [片数]")
+    if len(argv) >= 2 and argv[0] == "compare":
+        return compare(argv[1:])
+    if len(argv) >= 2 and argv[0] == "update":
+        return update(argv[1:])
+    print("用法：split_tests.py check [片数] | matrix | count | run <片号> [片数] | compare <实测文件或目录>... | update <gh 日志文件>...")
     return 2
 
 
