@@ -22,6 +22,7 @@ Pos: 独立验收角色按任务书和 docs/plan-2.0.md 写的测试，负责人
 6. 决策日志 state/decisions.jsonl，每行一个 JSON，文字里写明改投和放行的理由。
 """
 import builtins
+import compileall
 import importlib.util
 import io
 import json
@@ -43,6 +44,30 @@ import legacy_marks  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'app'
 OWNER = 'ou_' + '0' * 32
+_PYCACHE_READY = False
+
+
+def seed_instance_pycache(inst):
+    """临时实例每次都按新路径导入同一套 app 源码；把字节码缓存一并种进去，省掉每个夹具重复编译。
+    只种内容和仓库逐字节相同的文件，并先把源文件 mtime 对回仓库原件；对不上的不种，Python 会照旧现编。"""
+    global _PYCACHE_READY
+    if not _PYCACHE_READY:
+        compileall.compile_dir(str(APP), quiet=2)
+        _PYCACHE_READY = True
+    from bases import repo_files   # 仓库文件清单走 git ls-files（bases 循环 import 本文件，函数内现取）；APP.rglob 会把工作树里不属仓库的临时文件算进扫描
+    for src in repo_files('app'):
+        if src.suffix != '.py': continue
+        try: rel = src.relative_to(APP)
+        except ValueError: continue
+        dst = Path(inst) / rel
+        if not dst.is_file() or src.read_bytes() != dst.read_bytes(): continue
+        shutil.copystat(src, dst)
+        pc = Path(importlib.util.cache_from_source(str(src)))
+        if not pc.is_file(): continue
+        out = Path(importlib.util.cache_from_source(str(dst)))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(pc, out)
+
 BOT = 'ou_' + '1' * 32
 MATE = 'ou_' + '2' * 32
 GB = 1024 ** 3
@@ -289,6 +314,7 @@ class Inst:
             r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'],
                                capture_output=True, text=True, env=self.env)
             test.assertEqual(r.returncode, 0, r.stderr)
+            seed_instance_pycache(self.inst)
             fill_gateway_deps(self.inst)
             # 假命令
             self.bin.mkdir()
