@@ -111,9 +111,13 @@ def _keyed():
 
 
 def _fsio():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
-    spec = importlib.util.spec_from_file_location("yb_fsio_webhook_" + str(abs(hash(path))), path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    """同目录 fsio.py。状态写入口按实例路径和文件状态共享：同一实例只执行一次。"""
+    st = os.stat(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+    key = "yb_fsio_file:{}:{}:{}:{}:{}".format(os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
     return m
 
 

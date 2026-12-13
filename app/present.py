@@ -7,24 +7,35 @@ Pos:    各模块共用的纯函数。人可见的状态词在 i18n.py 的 PROTO
         别处不另写一套。fold(lines, limit, more="") 返回行清单，超限时最后一行是统一的“还有 N 行”提示；
         /allow、/deny、/approve、/schedule approve 这类批准、拒绝命令只由 approval_cmd 拼
 """
-import hashlib, importlib.util, json, os, re, time
+import hashlib, importlib.util, json, os, re, sys, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
 def _load_i18n():
-    name = "fcb_present_i18n_" + hashlib.sha256(ROOT.encode()).hexdigest()[:12]
-    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "i18n.py"))
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 i18n.py。词表无实例状态：同一路径、同一文件状态在进程里只执行一次；实例换语言仍由调用方逐 key 现取。"""
+    path = os.path.join(ROOT, "i18n.py")
+    st = os.stat(path)
+    key = "yb_i18n_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 i18n = _load_i18n()
 
 
 def _load_tz():
-    name = "fcb_present_tz_" + hashlib.sha256(ROOT.encode()).hexdigest()[:12]
-    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "tz.py"))
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 tz.py。时区模块按实例路径和文件状态共享：同一实例只执行一次。"""
+    st = os.stat(os.path.join(ROOT, "tz.py"))
+    key = "yb_tz_file:{}:{}:{}:{}:{}".format(os.path.abspath(os.path.join(ROOT, "tz.py")), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(ROOT, "tz.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 tz = _load_tz()

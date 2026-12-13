@@ -5,7 +5,7 @@ Input:  配置字典（timezone）、环境变量 TZ、/etc/localtime；/etc/loc
 Output: IANA 时区名、tzinfo、按实例时区换算/格式化/解析的时间、给主人看的时区名
 Pos:    app/ 里所有需要实例时区的代码都走这里；别处不直接 ZoneInfo、不写死 Asia/Shanghai、不用固定 +8 时区
 """
-import calendar, hashlib, importlib.util, os, re, time, zoneinfo
+import calendar, hashlib, importlib.util, os, re, sys, time, zoneinfo
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -25,9 +25,15 @@ _POS_RULE_RE = re.compile(r"^(M\d{1,2}\.\d{1,2}\.[0-6]|J\d{1,3}|\d{1,3})(?:/(" +
 
 
 def _load_i18n():
-    name = "fcb_tz_i18n_" + hashlib.sha256(ROOT.encode()).hexdigest()[:12]
-    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "i18n.py"))
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 i18n.py。词表无实例状态：同一路径、同一文件状态在进程里只执行一次；实例换语言仍由调用方逐 key 现取。"""
+    path = os.path.join(ROOT, "i18n.py")
+    st = os.stat(path)
+    key = "yb_i18n_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 i18n = _load_i18n()

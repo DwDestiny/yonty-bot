@@ -34,8 +34,13 @@ service_pins = None     # bridge 加载后放进来：服务查“还没结束�
 
 
 def _fsio():
-    sp = importlib.util.spec_from_file_location("fcb_fsio_for_updates", os.path.join(ROOT, "fsio.py"))
-    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+    """同目录 fsio.py。状态写入口按实例路径和文件状态共享：同一实例只执行一次。"""
+    st = os.stat(os.path.join(ROOT, "fsio.py"))
+    key = "yb_fsio_file:{}:{}:{}:{}:{}".format(os.path.abspath(os.path.join(ROOT, "fsio.py")), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(ROOT, "fsio.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
     return m
 
 
@@ -43,8 +48,14 @@ fsio = _fsio()      # state/agents-versions.json 只经它写：随机临时名�
 
 
 def _tzmod():
-    sp = importlib.util.spec_from_file_location("fcb_tz_agent_updates", os.path.join(ROOT, "tz.py"))
-    m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
+    """同目录 tz.py。时区模块按实例路径和文件状态共享：同一实例只执行一次。"""
+    st = os.stat(os.path.join(ROOT, "tz.py"))
+    key = "yb_tz_file:{}:{}:{}:{}:{}".format(os.path.abspath(os.path.join(ROOT, "tz.py")), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(ROOT, "tz.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 tzone = _tzmod()

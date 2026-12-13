@@ -6,14 +6,23 @@ Input:  实例 config.json 的 devices：[{"name", "match"（调用命令的正�
 Output: check() 给 hooks/device_guard.py 用；租约文件 state/devices/<名字>.json（存在即被占）；tick() 释放过期租约
 Pos:    钩子按文件路径 import 本模块；bridge 每拍调 tick()，聊天一轮结束调 release_holder()。设备侧包装脚本是红线的主防线，这里是第二道
 """
-import importlib.util, itertools, json, os, re, shlex, subprocess, time, types
+import importlib.util, itertools, json, os, re, shlex, subprocess, sys, time, types
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
 def _mod(name):
-    spec = importlib.util.spec_from_file_location("fcb_dev_" + name, os.path.join(ROOT, name + ".py"))
+    p = os.path.join(ROOT, name + ".py")
+    if name in ("fsio", "wfpath"):
+        st = os.stat(p)
+        key = "yb_" + name + "_file:{}:{}:{}:{}:{}".format(os.path.abspath(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is not None: return m
+        spec = importlib.util.spec_from_file_location(key, p)
+    else:
+        spec = importlib.util.spec_from_file_location("fcb_dev_" + name, p)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    if name in ("fsio", "wfpath"): sys.modules[key] = m
     return m
 
 

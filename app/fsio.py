@@ -13,7 +13,7 @@ Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和�
         自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py），探针工作区经 rmdir_owned，任务工作区经 rmdir_tree_under；删普通文件经 remove_under；
         app/ 里剩下的直接递归删除（升级单元、换入日志回滚、skillhub 按目录句柄删）确实不能走这里，逐处登记在 tests/test_agent_updates.py 的删目录棘轮里
 """
-import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, threading, types
+import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, sys, threading, types
 
 
 class _Delete:
@@ -609,8 +609,13 @@ def _wfpath():
     global _WFPATH
     if _WFPATH is None:
         p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
-        spec = importlib.util.spec_from_file_location("yb_wfpath_fsio_" + os.path.abspath(p), p)
-        _WFPATH = importlib.util.module_from_spec(spec); spec.loader.exec_module(_WFPATH)
+        st = os.stat(p)
+        key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(os.path.abspath(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _WFPATH = m
     return _WFPATH
 
 

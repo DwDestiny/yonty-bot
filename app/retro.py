@@ -33,9 +33,15 @@ def _load_cfg():
     except (OSError, ValueError): return {}
 
 def _load_i18n():
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "i18n.py")
-    spec = importlib.util.spec_from_file_location("i18n_retro_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 i18n.py。词表无实例状态：同一路径、同一文件状态在进程里只执行一次；实例换语言仍由调用方逐 key 现取。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+    st = os.stat(path)
+    key = "yb_i18n_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 i18n = _load_i18n()

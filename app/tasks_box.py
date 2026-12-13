@@ -26,9 +26,15 @@ dl, fsio, outbox, res = tk.dl, tk.fsio, tk.outbox, tk.res   # tasks 里一次绑
 
 
 def _load_wfpath():
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wfpath.py")
-    spec = importlib.util.spec_from_file_location("wfpath_box_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 wfpath.py。安全路径助手无实例状态：按实例路径和文件状态共享，同一实例只执行一次。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+    st = os.stat(path)
+    key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 wfpath = _load_wfpath()

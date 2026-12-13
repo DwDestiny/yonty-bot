@@ -26,9 +26,14 @@ def _load_permcaps():
     so real calls are denied instead of being let through."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "permcaps.py")
     try:
-        spec = importlib.util.spec_from_file_location("yb_permcaps_agents_" + str(abs(hash(path))), path)
-        if spec is None or spec.loader is None or not os.path.isfile(path): raise ImportError(path)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        if not os.path.isfile(path): raise ImportError(path)
+        st = os.stat(path)
+        key = "yb_permcaps_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, path)
+            if spec is None or spec.loader is None: raise ImportError(path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
         return m
     except Exception:
         class MissingPermcaps:
@@ -3021,8 +3026,13 @@ def _load_fsio():
     那里没有 fsio.py：这种副本只需要能进钩子入口，清单写文件用同一个原子写法的缩小版兜底。"""
     import importlib.util
     try:
-        sp = importlib.util.spec_from_file_location("fcb_fsio_for_agents", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
-        m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
+        st = os.stat(path)
+        key = "yb_fsio_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is None:
+            sp = importlib.util.spec_from_file_location(key, path)
+            m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); sys.modules[key] = m
         return m
     except (OSError, ImportError, AttributeError):
         class FallbackFSIO:

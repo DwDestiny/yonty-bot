@@ -590,9 +590,14 @@ def _fsio():
     """同目录的 fsio.py，按路径加载（这里不 import 它）；每次写都重新执行一遍太贵，加载过一次放着。"""
     global _FSIO
     if _FSIO is None:
-        p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fsio.py")
-        spec = importlib.util.spec_from_file_location("yb_fsio_wfpath", p)
-        _FSIO = importlib.util.module_from_spec(spec); spec.loader.exec_module(_FSIO)
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
+        st = os.stat(p)
+        key = "yb_fsio_file:{}:{}:{}:{}:{}".format(os.path.abspath(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _FSIO = m
     return _FSIO
 
 

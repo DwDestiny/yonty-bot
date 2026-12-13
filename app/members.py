@@ -30,9 +30,15 @@ log = logging.getLogger("bridge")
 
 
 def _load_i18n():
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-    spec = importlib.util.spec_from_file_location("i18n_members_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 i18n.py。词表无实例状态：同一路径、同一文件状态在进程里只执行一次；实例换语言仍由调用方逐 key 现取。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+    st = os.stat(path)
+    key = "yb_i18n_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 i18n = _load_i18n()   # 只取协议词表；给人看的文案照旧走 T
@@ -77,18 +83,29 @@ def agent_names(tk): return T('、').join(tk.agents.AGENTS)
 
 
 def _load_wfpath():
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wfpath.py")
-    spec = importlib.util.spec_from_file_location("wfpath_members_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 wfpath.py。安全路径助手无实例状态：按实例路径和文件状态共享，同一实例只执行一次。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+    st = os.stat(path)
+    key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 wfpath = _load_wfpath()
 
 
 def _load_tz():
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "tz.py")
-    spec = importlib.util.spec_from_file_location("tz_members_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 tz.py。时区模块按实例路径和文件状态共享：同一实例只执行一次。"""
+    st = os.stat(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tz.py"))
+    key = "yb_tz_file:{}:{}:{}:{}:{}".format(os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tz.py")), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tz.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 tzone = _load_tz()
@@ -1409,9 +1426,14 @@ def _pc():
     global _PC
     if _PC is None:
         import importlib.util
-        p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "permcaps.py")
-        spec = importlib.util.spec_from_file_location("yb_permcaps_members", p)
-        _PC = importlib.util.module_from_spec(spec); spec.loader.exec_module(_PC)
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "permcaps.py")
+        st = os.stat(p)
+        key = "yb_permcaps_file:{}:{}:{}:{}:{}".format(os.path.abspath(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _PC = m
     return _PC
 
 

@@ -204,8 +204,13 @@ def _fsio():
     global _FSIO
     if _FSIO is None:
         p = os.path.join(ROOT, "fsio.py")
-        spec = importlib.util.spec_from_file_location("yb_fsio_decide", p)
-        _FSIO = importlib.util.module_from_spec(spec); spec.loader.exec_module(_FSIO)
+        st = os.stat(p)
+        key = "yb_fsio_file:{}:{}:{}:{}:{}".format(os.path.abspath(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _FSIO = m
     return _FSIO
 
 

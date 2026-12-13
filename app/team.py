@@ -19,18 +19,30 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
 def _load_wfpath():
-    p = os.path.join(ROOT, "wfpath.py")
-    spec = importlib.util.spec_from_file_location("wfpath_team_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 wfpath.py。安全路径助手无实例状态：按实例路径和文件状态共享，同一实例只执行一次。"""
+    path = os.path.join(ROOT, "wfpath.py")
+    st = os.stat(path)
+    key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 wfpath = _load_wfpath()
 
 
 def _load_i18n():
-    p = os.path.join(ROOT, "i18n.py")
-    spec = importlib.util.spec_from_file_location("i18n_team_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 i18n.py。词表无实例状态：同一路径、同一文件状态在进程里只执行一次；实例换语言仍由调用方逐 key 现取。"""
+    path = os.path.join(ROOT, "i18n.py")
+    st = os.stat(path)
+    key = "yb_i18n_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 i18n = _load_i18n()   # 只取协议词表（标记词、小标题的中英写法）；给人看的文案照旧走 T
@@ -342,8 +354,14 @@ def _fsio():
     """同目录 fsio.py；团队状态每次改写都要用它，加载过一次放着。"""
     global _FSIO
     if _FSIO is None:
-        sp = importlib.util.spec_from_file_location("fcb_fsio_team", os.path.join(ROOT, "fsio.py"))
-        _FSIO = importlib.util.module_from_spec(sp); sp.loader.exec_module(_FSIO)
+        p = os.path.join(ROOT, "fsio.py")
+        st = os.stat(p)
+        key = "yb_fsio_file:{}:{}:{}:{}:{}".format(os.path.abspath(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is None:
+            sp = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m); sys.modules[key] = m
+        _FSIO = m
     return _FSIO
 
 def load():

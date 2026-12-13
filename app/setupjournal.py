@@ -16,7 +16,7 @@ Pos:    scripts/setup.py 写；scripts/setup.py、scripts/scaffold.py 拿到实�
         回滚自己被打断也认得出来：备份已经被上一次回滚用掉（rename 过去就没 bak 了）而实例里的内容和 sha 一样，就是已经还原过
         已知存量（不归自动更新批）：还原时删换下来的目录（drop、拿备份换回文件那一步）还直接用 shutil.rmtree，没走 fsio.rmdir_under（删版本目录用的安全入口）
 """
-import hashlib, importlib.util, json, os, re, shutil, stat
+import hashlib, importlib.util, json, os, re, shutil, stat, sys
 
 NAME = ".yb-setup-journal.json"
 REPLACE = ("file", "link", "dir")   # 替换原来的东西；None 是原来没有（这次新放进来的），newdir 是这次新建的上级目录
@@ -158,8 +158,14 @@ def _fsio():
     """app/ 的 fsio，按文件路径取：向导、scaffold、recover_install、bridge 都是按路径加载本模块的，app/ 不在 sys.path 上。"""
     global _FSIO
     if _FSIO is None:
-        spec = importlib.util.spec_from_file_location("yb_setupjournal_fsio", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
-        _FSIO = importlib.util.module_from_spec(spec); spec.loader.exec_module(_FSIO)
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
+        st = os.stat(p)
+        key = "yb_fsio_file:{}:{}:{}:{}:{}".format(os.path.abspath(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _FSIO = m
     return _FSIO
 
 

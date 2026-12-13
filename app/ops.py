@@ -61,12 +61,17 @@ _I18N = None
 
 
 def _i18n():
-    """同目录 i18n.py 按路径加载（一个进程里可能有几个实例）；直连 ops 的兜底，实例里优先用 tasks 注入的 translate。"""
+    """同目录 i18n.py 按路径加载；直连 ops 的兜底，实例里优先用 tasks 注入的 translate。词表按路径和文件状态共享。"""
     global _I18N
     if _I18N is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-        spec = importlib.util.spec_from_file_location("yb_i18n_ops_" + str(abs(hash(path))), path)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N = m
+        st = os.stat(path)
+        key = "yb_i18n_file:{}:{}:{}:{}:{}".format(os.path.abspath(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _I18N = m
     return _I18N
 
 
