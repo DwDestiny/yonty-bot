@@ -62,12 +62,16 @@ _I18N = None
 
 
 def _i18n():
-    """同目录 i18n.py 按路径加载：一个服务进程里可能有几份实例，不能走 sys.modules 缓存。"""
+    """同目录 i18n.py 按路径加载：一个服务进程里可能有几份实例，按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录进 sys.modules 共享，各拿各实例的那一份、同一份只执行一次。"""
     global _I18N
     if _I18N is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-        spec = importlib.util.spec_from_file_location("yb_wfpath_i18n_" + str(abs(hash(path))), path)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        st = os.stat(path)
+        key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
         _I18N = m
     return _I18N
 
@@ -584,11 +588,21 @@ def open_file_fd(path, flags, mode=0o666, create_parent=False):
     finally: os.close(pfd)
 
 
+_FSIO = None
+
 def _fsio():
-    """同目录的 fsio.py，按路径加载（这里不 import 它）。"""
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fsio.py")
-    spec = importlib.util.spec_from_file_location("yb_fsio_wfpath", p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录的 fsio.py，按路径加载（这里不 import 它）；每次写都重新执行一遍太贵，加载过一次放着。"""
+    global _FSIO
+    if _FSIO is None:
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
+        st = os.stat(p)
+        key = "yb_fsio_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _FSIO = m
+    return _FSIO
 
 
 def write_atomic(path, text, create_parent=False, mode=None):

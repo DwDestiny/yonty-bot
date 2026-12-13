@@ -7,24 +7,35 @@ Pos:    各模块共用的纯函数。人可见的状态词在 i18n.py 的 PROTO
         别处不另写一套。fold(lines, limit, more="") 返回行清单，超限时最后一行是统一的“还有 N 行”提示；
         /allow、/deny、/approve、/schedule approve 这类批准、拒绝命令只由 approval_cmd 拼
 """
-import hashlib, importlib.util, json, os, re, time
+import hashlib, importlib.util, json, os, re, sys, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
 def _load_i18n():
-    name = "fcb_present_i18n_" + hashlib.sha256(ROOT.encode()).hexdigest()[:12]
-    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "i18n.py"))
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 i18n.py。词表按自己所在目录认实例（读 config.json）：同一个真实文件（设备号+inode）、同一文件状态、在同一个真实目录下，在进程里只执行一次；不同实例各一份；实例换语言仍由调用方逐 key 现取。"""
+    path = os.path.join(ROOT, "i18n.py")
+    st = os.stat(path)
+    key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 i18n = _load_i18n()
 
 
 def _load_tz():
-    name = "fcb_present_tz_" + hashlib.sha256(ROOT.encode()).hexdigest()[:12]
-    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "tz.py"))
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 tz.py。时区模块按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录共享：同一实例只执行一次。"""
+    st = os.stat(os.path.join(ROOT, "tz.py"))
+    key = "yb_tz_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(os.path.join(ROOT, "tz.py"))))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(ROOT, "tz.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 tz = _load_tz()

@@ -30,9 +30,15 @@ log = logging.getLogger("bridge")
 
 
 def _load_i18n():
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-    spec = importlib.util.spec_from_file_location("i18n_members_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 i18n.py。词表按自己所在目录认实例（读 config.json）：同一个真实文件（设备号+inode）、同一文件状态、在同一个真实目录下，在进程里只执行一次；不同实例各一份；实例换语言仍由调用方逐 key 现取。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+    st = os.stat(path)
+    key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 i18n = _load_i18n()   # 只取协议词表；给人看的文案照旧走 T
@@ -84,18 +90,29 @@ def agent_names(tk): return T('、').join(tk.agents.AGENTS)
 
 
 def _load_wfpath():
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wfpath.py")
-    spec = importlib.util.spec_from_file_location("wfpath_members_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 wfpath.py。安全路径助手无实例状态：按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录共享，同一实例只执行一次。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+    st = os.stat(path)
+    key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 wfpath = _load_wfpath()
 
 
 def _load_tz():
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "tz.py")
-    spec = importlib.util.spec_from_file_location("tz_members_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 tz.py。时区模块按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录共享：同一实例只执行一次。"""
+    st = os.stat(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tz.py"))
+    key = "yb_tz_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tz.py"))))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tz.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
 
 
 tzone = _load_tz()
@@ -1344,7 +1361,7 @@ SCOPE_LIST_KEYS = FIXED_SCOPE_KEYS + LIVE_SCOPE_KEYS + ("live",)
 SCOPE_STR_KEYS = ("member", "repo", "schedule", "to", "scope_kind", "scope_member")
 
 
-_I18N = []   # [(路径, i18n.py 的 inode、修改时间、大小), 按路径加载的那一份]。落盘核对（fsio.check_state）每回都要翻译文案：原来每回重新加载、重新校验整份 i18n.py，文件没变就用上次那一份
+_I18N = []   # [(设备号, i18n.py 的 inode、修改时间、大小, 模块所在的真实目录), 按路径加载的那一份]。落盘核对（fsio.check_state）每回都要翻译文案：原来每回重新加载、重新校验整份 i18n.py，文件没变就用上次那一份
 _I18N_WARNED = set()   # 已经记过日志的坏文件键：回退期间不每写一次状态刷一遍；文件好过来（缓存键命中或新模块装上）后清掉，下次再坏再记
 
 
@@ -1363,7 +1380,7 @@ def _i18n_mod(p):
     文件 stat 不到、读到一半或读出来缺 tr/language（升级换发布目录、共享代码目录换版本、旧发布目录被清的窗口）：回退到上次加载好的那一份，
     写状态不能因为文案文件暂时的空窗崩掉；一次都还没加载过才照原样抛。"""
     try:
-        st = os.stat(p); key = (p, st.st_ino, st.st_mtime_ns, st.st_size)
+        st = os.stat(p); key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))   # 真实文件身份 + 文件状态 + 模块所在的真实目录：别的实例的文件删掉后 inode 会被新文件接着用，只认前四项会把两个实例当成同一份
     except OSError as e:
         cached = _i18n_fallback(p, None, f"{type(e).__name__}: {e}")
         if cached is not None: return cached
@@ -1371,17 +1388,21 @@ def _i18n_mod(p):
     if _I18N and _I18N[0] == key:
         _I18N_WARNED.clear()
         return _I18N[1]
-    spec = importlib.util.spec_from_file_location("yb_i18n_scope_" + str(abs(hash(p))), p)
-    try:
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    except (OSError, SyntaxError, ValueError) as e:
-        cached = _i18n_fallback(p, key, f"{type(e).__name__}: {e}")
-        if cached is not None: return cached
-        raise
-    if not callable(getattr(m, "tr", None)) or not callable(getattr(m, "language", None)):
-        cached = _i18n_fallback(p, key, "module has no callable tr/language")
-        if cached is not None: return cached
-        raise ValueError(f"{p}: i18n module has no callable tr/language")
+    name = "yb_i18n_file:{}:{}:{}:{}:{}".format(*key)
+    m = sys.modules.get(name)   # 别的模块（tasks、tz、agents…）按同一个键加载过的那一份
+    if m is None:
+        spec = importlib.util.spec_from_file_location(name, p)
+        try:
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        except (OSError, SyntaxError, ValueError) as e:
+            cached = _i18n_fallback(p, key, f"{type(e).__name__}: {e}")
+            if cached is not None: return cached
+            raise
+        if not callable(getattr(m, "tr", None)) or not callable(getattr(m, "language", None)):
+            cached = _i18n_fallback(p, key, "module has no callable tr/language")
+            if cached is not None: return cached
+            raise ValueError(f"{p}: i18n module has no callable tr/language")
+        sys.modules[name] = m
     _I18N_WARNED.clear()
     _I18N[:] = [key, m]
     return _I18N[1]
@@ -1409,13 +1430,22 @@ SCOPE_V2_KEYS = ("scope_version", "caps_catalog", "profile", "caps", "freeze_id"
 SCOPE_PROFILES = ("default", "scoped")
 
 
+_PC = None
+
 def _pc():
-    """能力词表（permcaps.py，和本模块同在实例根目录）：按文件路径现取。effective_scope 也给设备钩子这种独立进程用，不靠 sys.path。"""
-    import importlib.util
-    p = os.path.join(os.path.dirname(os.path.realpath(__file__)), "permcaps.py")
-    spec = importlib.util.spec_from_file_location("yb_permcaps_members", p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    return m
+    """能力词表（permcaps.py，和本模块同在实例根目录）：按文件路径加载。effective_scope 也给设备钩子这种独立进程用，不靠 sys.path；每次判定都重新执行太贵，加载过一次放着。"""
+    global _PC
+    if _PC is None:
+        import importlib.util
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "permcaps.py")
+        st = os.stat(p)
+        key = "yb_permcaps_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _PC = m
+    return _PC
 
 
 def scope_caps(sc):

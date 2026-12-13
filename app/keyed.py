@@ -9,6 +9,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import sys
 import time
 
 STATE = os.path.join("state", "keyed.json")
@@ -22,9 +23,13 @@ def _perms():
 
 
 def _fsio():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
-    spec = importlib.util.spec_from_file_location("yb_fsio_for_keyed_" + str(abs(hash(path))), path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    """同目录 fsio.py。状态写入口按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录共享：同一实例只执行一次。"""
+    st = os.stat(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+    key = "yb_fsio_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
     return m
 
 

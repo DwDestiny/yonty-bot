@@ -218,8 +218,17 @@ MODELS = [m.lower() for m in T.get("models", ["haiku", "sonnet", "opus"])]
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 def _mod(name):
-    """按路径加载同目录的模块（测试里一个进程会加载好几个实例，不能走 sys.modules 的缓存）。"""
-    spec = importlib.util.spec_from_file_location(f"{SLUG}_{name}_{id(CFG)}", os.path.join(ROOT, name + ".py"))
+    """按路径加载同目录的模块（测试里一个进程会加载好几个实例）。i18n 是无状态词表：同一个真实文件、同一文件状态只执行一次；键里再带上模块所在的真实目录，不同实例各一份。"""
+    p = os.path.join(ROOT, name + ".py")
+    if name in ("i18n", "tz", "fsio", "wfpath"):
+        st = os.stat(p)
+        key = "yb_" + name + "_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))
+        m = sys.modules.get(key)
+        if m is not None: return m
+        spec = importlib.util.spec_from_file_location(key, p)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        return m
+    spec = importlib.util.spec_from_file_location(f"{SLUG}_{name}_{id(CFG)}", p)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 def _me(): return types.SimpleNamespace(**globals())   # 交给 delivery、scheduler、actions 的本模块

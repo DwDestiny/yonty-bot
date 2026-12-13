@@ -93,22 +93,35 @@ def _fixed(ns, ident):
     global _I18N
     if _I18N is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-        spec = importlib.util.spec_from_file_location("yb_i18n_webhook_" + str(abs(hash(path))), path)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N = m
+        st = os.stat(path); k = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))   # 和 tasks、agents… 同一个键：同一份词表在同一实例里只执行一次
+        m = sys.modules.get(k)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(k, path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[k] = m
+        _I18N = m
     return _I18N.label(ns, ident, "zh")
 
 
+_KEYED = None
+
 def _keyed():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keyed.py")
-    spec = importlib.util.spec_from_file_location("yb_keyed_webhook_" + str(abs(hash(path))), path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    return m
+    """同目录 keyed.py；同一实例的盯事登记反复用它，加载过一次放着。"""
+    global _KEYED
+    if _KEYED is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keyed.py")
+        spec = importlib.util.spec_from_file_location("yb_keyed_webhook_" + str(abs(hash(path))), path)
+        _KEYED = importlib.util.module_from_spec(spec); spec.loader.exec_module(_KEYED)
+    return _KEYED
 
 
 def _fsio():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py")
-    spec = importlib.util.spec_from_file_location("yb_fsio_webhook_" + str(abs(hash(path))), path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    """同目录 fsio.py。状态写入口按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录共享：同一实例只执行一次。"""
+    st = os.stat(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+    key = "yb_fsio_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fsio.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
     return m
 
 

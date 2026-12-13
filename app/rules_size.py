@@ -30,8 +30,13 @@ def _i18n():
     global _I18N
     if _I18N is not None: return _I18N
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-    spec = importlib.util.spec_from_file_location("yb_rules_i18n_" + str(abs(hash(path))), path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N = m; return m
+    st = os.stat(path)
+    key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)   # tasks、tz、members… 按同一个键加载过的那一份
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    _I18N = m; return m
 
 
 def split_rules(rules):

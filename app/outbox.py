@@ -6,14 +6,25 @@ Output: request() 给箱里用：写一行，等服务的回执（outbox.ack.jso
         tail()、acked()、ack() 给服务用：按字节偏移读新行（偏移存在箱里写不到的 outbox.off），不截断、不加锁，箱里卡不住服务
 Pos:    tasks.py（命令行、outbox_drain）和 devices.py（设备租约）按文件路径加载。归属只看是哪个任务的发件箱，不信行里的字段
 """
+import sys
 import importlib.util, json, os, re, time, uuid
 
 
+_I18N = None
+
 def _i18n():
-    """同目录的 i18n.py 按路径加载（本模块按文件路径加载，不能假定 tasks 已放进 sys.modules）。"""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-    spec = importlib.util.spec_from_file_location("yb_outbox_i18n_" + str(abs(hash(path))), path)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录的 i18n.py 按路径加载（本模块按文件路径加载，不能假定 tasks 已放进 sys.modules）；每个请求都重新执行太贵，加载过一次放着。"""
+    global _I18N
+    if _I18N is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
+        st = os.stat(path)
+        key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _I18N = m
+    return _I18N
 
 
 def _tr(key, **kw):

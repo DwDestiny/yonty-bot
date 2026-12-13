@@ -24,8 +24,12 @@ _I18N = {}
 def _tr(key, **kw):
     if tr: return tr(key, **kw)
     if "m" not in _I18N:
-        spec = importlib.util.spec_from_file_location("yb_i18n_decide", os.path.join(ROOT, "i18n.py"))
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N["m"] = m
+        p = os.path.join(ROOT, "i18n.py"); st = os.stat(p); k = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))   # 和 tasks、agents… 同一个键：同一份词表在同一实例里只执行一次
+        m = sys.modules.get(k)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(k, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[k] = m
+        _I18N["m"] = m
     return _I18N["m"].tr("zh", key, **kw)
 PRICE = 0.042 / 1e6          # Jev 输入每 token 美元，输出免费（2026-11-23 官方价）
 SAMPLE, SKIP = 0.05, 0.19   # 切换后照走原路的比例（头 20 次抽查用 0.2）；低于多少不叫醒
@@ -197,11 +201,21 @@ def decide(point, facts, options, cfg, remind=None):
     out["ms"] = int((time.time() - t0) * 1000)
     return out
 
+_FSIO = None
+
 def _fsio():
-    """同目录的 fsio.py，按路径加载（这里不 import 它）：实例状态只经它落盘。"""
-    p = os.path.join(ROOT, "fsio.py")
-    spec = importlib.util.spec_from_file_location("yb_fsio_decide_" + uuid.uuid4().hex[:6], p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录的 fsio.py，按路径加载（这里不 import 它）：实例状态只经它落盘。本模块一份实例一份，加载过一次放着。"""
+    global _FSIO
+    if _FSIO is None:
+        p = os.path.join(ROOT, "fsio.py")
+        st = os.stat(p)
+        key = "yb_fsio_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _FSIO = m
+    return _FSIO
 
 
 def record(point, **kw):

@@ -13,7 +13,7 @@ Pos:    tasks、delivery、scheduler、devices、actions、bridge、upgrade 和�
         自动更新批删版本目录只经 rmdir_under（agent_updates.py、updates.py），探针工作区经 rmdir_owned，任务工作区经 rmdir_tree_under；删普通文件经 remove_under；
         app/ 里剩下的直接递归删除（升级单元、换入日志回滚、skillhub 按目录句柄删）确实不能走这里，逐处登记在 tests/test_agent_updates.py 的删目录棘轮里
 """
-import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, threading, types
+import copy, errno, functools, hashlib, importlib.util, json, math, os, secrets, stat, sys, threading, types
 
 
 class _Delete:
@@ -602,11 +602,21 @@ def rmdir_tree_under(target, root, why=""):
     return _rmdir_checked(chk, "rmdir_tree_under")
 
 
+_WFPATH = None
+
 def _wfpath():
-    """同目录 wfpath 按路径加载：测试里一个进程有几个实例，不能靠 sys.modules 的名字缓存拿错实例。"""
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
-    spec = importlib.util.spec_from_file_location("yb_wfpath_fsio_" + os.path.abspath(p), p)
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+    """同目录 wfpath 按路径加载：测试里一个进程有几个实例，不能靠 sys.modules 的名字缓存拿错实例；本模块一份实例一份，加载过一次放着。"""
+    global _WFPATH
+    if _WFPATH is None:
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+        st = os.stat(p)
+        key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _WFPATH = m
+    return _WFPATH
 
 
 def remove_under(target, root, why=""):

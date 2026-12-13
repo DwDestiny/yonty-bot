@@ -61,12 +61,17 @@ _I18N = None
 
 
 def _i18n():
-    """同目录 i18n.py 按路径加载（一个进程里可能有几个实例）；直连 ops 的兜底，实例里优先用 tasks 注入的 translate。"""
+    """同目录 i18n.py 按路径加载；直连 ops 的兜底，实例里优先用 tasks 注入的 translate。词表按真实文件身份、文件状态和模块所在的真实目录共享。"""
     global _I18N
     if _I18N is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-        spec = importlib.util.spec_from_file_location("yb_i18n_ops_" + str(abs(hash(path))), path)
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); _I18N = m
+        st = os.stat(path)
+        key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, path)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _I18N = m
     return _I18N
 
 
@@ -103,16 +108,12 @@ REASONS = _reasons()
 
 
 def _otr(key):
-    """操作表文字也走 i18n：ops 按文件路径加载，实例语言从旁边的 config.json 现取；仓库里没有实例配置时用中文。"""
-    import importlib.util, os
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
-    try:
-        spec = importlib.util.spec_from_file_location("_i18n_for_ops", p); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-        try: lang = m.language()
-        except Exception: lang = "zh"
-        return m.tr(lang, key)
-    except Exception:
-        return key
+    """操作表文字也走 i18n：ops 按文件路径加载，实例语言从旁边的 config.json 现取；仓库里没有实例配置时用中文。
+    i18n 模块经 _i18n() 按模块缓存；语言不按模块缓存，逐 key 现取，实例换语言后新加载的 ops 不受影响。"""
+    m = _i18n()
+    try: lang = m.language()
+    except Exception: lang = "zh"
+    return m.tr(lang, key)
 def _do(key):
     """task --do 的协议词固定取中文写法：命令里写的就是它，不跟实例语言变。"""
     return _i18n().tr("zh", key)
