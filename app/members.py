@@ -5,7 +5,7 @@
 触发器：定时任务、外部事件，挂在成员身上；来了按成员的身份、权限跑一次，会话接着或新开。
 权限：默认只到成员自己的项目（仓库）。超出项目的（读别处、MCP、设备、动作）要主人批；已获批的成员把同等或更小的权限给下级不用再批。动作和设备由服务每次调用现读当前已批范围；读、MCP、工具在任务启动时固定。
 范围文件（TaskScope，P1b MR3）：新写的带 v2 头，caps 是工具能力（原子能力，词表在 permcaps.py），tools 只留作旧读者的对照；
-默认成员的那份是默认范围（profile:"default"、caps:"*"，不带读边界）。升级前冻结的旧文件不重写，读的时候把旧工具名精确翻译成能力（scope_caps）
+默认成员的那份是默认范围（profile:"default"、caps:"*"，不带读边界）。升级前冻结的旧文件不重写，读的时候把旧工具名严格翻译成能力（scope_caps）
 成员退场（retire、临时成员自动退场）时它名下的范围文件当场作废（revoke_scopes）：底稿和各任务目录里的冻结快照都清空工具、能力、MCP、读边界，钩子读到什么都不放；
 已退场的成员也不再按档案发新范围：触发器开工（fire）、评审起轮（review.start）都先看它在不在岗
 
@@ -1449,7 +1449,7 @@ def _pc():
 
 
 def scope_caps(sc):
-    """一份范围文件里的工具能力（原子能力列表）。v2 文件按冻结的词表展开 caps；升级前冻结的旧文件只有 tools，按旧 Claude 名精确翻译（只许等价或更窄）。
+    """一份范围文件里的工具能力（原子能力列表）。v2 文件按冻结的词表展开 caps；升级前冻结的旧文件只有 tools，严格翻译（只许等价或更窄；大小写和别名不归一）。
     形状不对抛 ValueError，调用方按拒绝处理。"""
     bad = _scope_shape(sc)
     if bad: raise ValueError(bad)
@@ -1611,7 +1611,7 @@ def scope_file(tk, m, schedule="", to="", tools=None, tag="", task_scope=False):
     tools 不是 None：这一份只放这几个工具，MCP、设备、动作一律清空，不管成员的模板和权限写了什么（评审合并请求用，9.4 第 1 条）；tag 给这份单独的文件名，不和成员平时那份互相覆盖。
     默认成员（没写任何权限字段，tools 也不是强制的，也不是定时）写的也是一份，只是默认范围（P1b MR3，见下面 v2 头那段）。"""
     e = effective(tk, m)
-    if tools is not None: e.update(tools=list(tools), mcp=[], devices=[], actions=[], live=[], scope_kind="task")
+    if tools is not None: e.update(tools=_pc().normalize_legacy_tools(tools)["tools"], mcp=[], devices=[], actions=[], live=[], scope_kind="task")
     else:
         own = bool(schedule or task_scope)
         e["live"] = [] if own else list(LIVE_SCOPE_KEYS)
@@ -1787,6 +1787,22 @@ def pending_ids(tk): return [a["id"] for a in load(tk)["approvals"] if a["status
 def _split(v): return [x for x in re.split(r"[\s,，、]+", v or "") if x]
 
 
+def _split_tools(v):
+    """范围-工具拆词：统一走 permcaps 的括号感知拆分，Bash(git status:*) 这类限定里的空格留在同一个工具名里。"""
+    return _pc().split_legacy_tools(v)
+
+
+def _normalized_tools(values):
+    """新写进成员档案的范围-工具：统一归一；认不出当场报错，错误里列出可用写法。"""
+    pc = _pc()
+    detail = pc.normalize_legacy_tools(values)
+    if not detail["unknown"]: return detail["tools"]
+    canonical = T('、').join(pc.canonical_permission_tools())
+    aliases = T('、').join(pc.shell_tool_aliases())
+    bad = T('、').join(str(x) for x in detail["unknown"])
+    raise ValueError(T('认不出范围-工具 {0}。可用写法：{1}；shell 的别名 {2} 会按 Bash 认；带参数限定写成 Bash(git:*)。', bad, canonical, aliases))
+
+
 def _check_token(raw):
     out = {}
     for kv in _split(raw):
@@ -1881,10 +1897,13 @@ def add(tk, req, ctx):
     if err: return False, err
     err = guard(tk, par)
     if err: return False, err
-    perms = _perms_of(tk, req, tpl)
+    if _perm_given(req, "tools") and not str(req.get("tools") or "").strip(): return False, tk.tr("members.add.empty_tools")
+    try: perms = _perms_of(tk, req, tpl)
+    except ValueError as e: return False, str(e)
     if cm:
         perms, err = _cap_perms(tk, cm, perms, tpl)
         if err: return False, err
+    if perms is not None and (why := acp_shell_refusal(tk, ag, perms)): return False, why
     cloud, err = _cloud_of(tk, req, ag, ctx)
     if err: return False, err
     app_ch = {}
@@ -1996,9 +2015,9 @@ def _perm_given(req, key):
 
 
 def _perm_values(req, key):
-    """权限名单参数拆成清单；无/默认/空串是清空这一类。"""
+    """权限名单参数拆成清单；无/默认/空串是清空这一类。范围-工具按括号感知拆，限定里的空格不拆开。"""
     raw = str(req.get(key) or "").strip()
-    return [] if raw in CLEAR_WORDS_PROTOCOL_ALIASES else _split(req.get(key))
+    return [] if raw in CLEAR_WORDS_PROTOCOL_ALIASES else (_split_tools(req.get(key)) if key == "tools" else _split(req.get(key)))
 
 
 def _perms_of(tk, req, tpl):
@@ -2007,8 +2026,20 @@ def _perms_of(tk, req, tpl):
     keys = ("read", "tools", "mcp", "devices", "actions", "to")
     if not any(_perm_given(req, k) for k in keys): return None
     default_tools = list(TEMPLATES[tpl]["tools"] or ["Read", "Grep", "Glob"])
-    return {"read": _perm_values(req, "read"), "tools": _perm_values(req, "tools") if _perm_given(req, "tools") else default_tools,
+    tools = _normalized_tools(_perm_values(req, "tools")) if _perm_given(req, "tools") else default_tools
+    return {"read": _perm_values(req, "read"), "tools": tools,
             "mcp": _perm_values(req, "mcp"), "devices": _perm_values(req, "devices"), "actions": _perm_values(req, "actions"), "to": ref_key(tk, req.get("to") or "主控")}
+
+
+def acp_shell_refusal(tk, agent, perms):
+    """agy 走 ACP 时带范围（非默认）又有 shell 的成员当场拒的原因，能建/能改返回空串。
+    ACP 的权限问答只能放或拒，改不了 shell 命令参数，MR6 的钩子改写做不了，硬边界保证不了（agents.shell_boundary_ok 同一个裁定）；
+    不拦 stream-json（钩子能改写）、不拦没 shell 的（读边界照核）、不拦默认范围（不带成员级读边界）。"""
+    if agent != "agy" or not perms: return ""
+    if "shell.exec" not in _pc().translate_legacy_tools(perms.get("tools") or []): return ""
+    ai = tk.agents.profile(tk._me(), "agy", probe=False)
+    if (ai.get("conf") or {}).get("transport") != "acp": return ""
+    return tk.tr("members.agy_acp_shell")
 
 
 def _narrowed_perms(tk, old, new):
@@ -2123,7 +2154,8 @@ def set_(tk, req, ctx):
     cloud, err = _cloud_of(tk, req, ch.get("agent") or m.get("agent") or "claude", ctx, m.get("cloud"))
     if err: return False, err
     if cloud is not None: ch["cloud"] = cloud
-    perms = _perms_of(tk, req, m.get("template") or "执行")
+    try: perms = _perms_of(tk, req, m.get("template") or "执行")
+    except ValueError as e: return False, str(e)
     if perms is not None:
         old = m.get("perms") or {}
         perms = {k: (perms[k] if _perm_given(req, k) else old.get(k, perms[k])) for k in perms}
@@ -2155,6 +2187,7 @@ def set_(tk, req, ctx):
         ch["parent"] = par
     if not ch: return False, T('没写要改什么')
     eff_ag = ch.get("agent") or m.get("agent") or "claude"
+    if ("perms" in ch or ch.get("agent")) and (why := acp_shell_refusal(tk, eff_ag, ch.get("perms", m.get("perms")))): return False, why   # 改范围或换家当场拒，不等到派活才失败（P1b fixagy）
     if eff_ag != "claude" and (why := _rules_refusal(tk, eff_ag, dict(m, **ch))): return False, why   # 按改完后的那份档案核对（同一条命令里新写的设定也算）：装不下就整条拒绝，什么都不改
     cur, was = patch_agent(tk, m["name"], **ch, updated=time.time())   # 换之前是哪家以锁里读到的为准（并发时调用方读到的可能是旧的）
     m = cur or m
@@ -2572,7 +2605,7 @@ def trigger_add(tk, req, ctx, creator):
     F = {x: tk.plabel("sched_field", x, "zh") for x in ("name", "title", "brief", "role", "model", "effort", "verify", "to", "read", "tools", "mcp", "devices", "actions", "probe", "probe_every")}
     spec = {"kind": "schedule", "member": m["name"], "session": sess, "repo": m["repo"], "when": req["when"], "name": f[F["name"]], "title": f[F["title"]],
             "brief": brief, "role": f[F["role"]], "model": f[F["model"]], "effort": f[F["effort"]], "verify": tk.norm_verify(f[F["verify"]]), "to": to_ref,
-            "read": sorted((f[F["read"]] or "").split()), "tools": sorted((f[F["tools"]] or "").split()), "mcp": sorted((f[F["mcp"]] or "").split()),
+            "read": sorted((f[F["read"]] or "").split()), "tools": sorted(_split_tools(f[F["tools"]])), "mcp": sorted((f[F["mcp"]] or "").split()),
             "devices": sorted((f[F["devices"]] or "").split()), "actions": sorted((f[F["actions"]] or "").split()),
             "probe": f[F["probe"]], "probe_every": f[F["probe_every"]], "probe_sig": sch.probe_sig(f[F["probe"]], m["repo"])}
     outcome = {} if key else None

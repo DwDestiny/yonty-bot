@@ -68,6 +68,14 @@ class Lifecycle(unittest.TestCase):
         ok, msg = self.s.create(self.tk, fields(self.e.repo, 名字='坏时间', 时间表='每天 25:00'), owner_dm(self.e), [])
         self.assertFalse(ok); self.assertIn('每天 09:00', msg)
 
+    def test_tools_with_parameter_qualifier_survive_scope_file(self):
+        """范围-工具里 Bash(git status:*) 这种带空格的限定是一个工具名：定时任务写进 scope.json 时不被拆碎，大小写和别名按统一入口归一。"""
+        ok, msg, sc = self.make(**{'范围-工具': 'read Bash(git status:*)'})
+        self.assertTrue(ok, msg)
+        sp = Path(self.e.inst) / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        got = json.loads(sp.read_text(encoding='utf-8'))['tools']
+        self.assertEqual(got, ['Read', 'Bash(git status:*)'])   # 输入顺序保留，限定里的空格不拆开
+
     def test_list_rows_start_with_what_and_separate_running_state(self):
         """列表每一行先写做什么，再写什么时候、状态、交给谁和下次；启用但不等于正在执行。"""
         ok, msg, sc = self.make(名字='晨报', 标题='看一遍日志', 时间表='每天 09:00')

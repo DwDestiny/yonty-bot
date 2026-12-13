@@ -256,6 +256,24 @@ class LegacyTranslationTest(unittest.TestCase):
         self.assertEqual(P.translate_legacy_tools(tools), ['web.fetch', 'web.search', 'agent.spawn', 'fs.write.file', 'fs.edit.file', 'shell.exec'])
         self.assertEqual(P.translate_legacy_tools(['Read', 'Read', 'Grep']), ['fs.read.file', 'fs.search.content'])
 
+    def test_legacy_tool_normalization_case_aliases_and_qualifiers(self):
+        """成员权限写法的统一入口：大小写不敏感；各家 shell 别名归一成 Bash；Tool(spec) 的限定部分原样留住。"""
+        cases = {
+            'read': 'Read', 'BASH': 'Bash', 'bash': 'Bash', 'shell': 'Bash', 'run_command': 'Bash',
+            'execute_command': 'Bash', 'exec': 'Bash', 'Bash(git:*)': 'Bash(git:*)', 'bash(git status:*)': 'Bash(git status:*)',
+            'run_command(git status:*)': 'Bash(git status:*)',
+        }
+        for raw, canon in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(P.normalize_legacy_tool(raw), canon)
+        self.assertEqual(P.split_legacy_tools('Read Bash(git status:*) Write'), ['Read', 'Bash(git status:*)', 'Write'])
+        got = P.normalize_legacy_tools(['read', 'bash', 'Bash(git status:*)', 'run_command', 'Read2'])
+        self.assertEqual(got['tools'], ['Read', 'Bash', 'Bash(git status:*)', 'Read2'])
+        self.assertEqual(got['unknown'], ['Read2'])
+        self.assertIn('shell.exec', P.translate_legacy_tools(['Bash(git status:*)']))
+        detail = P.translate_legacy_tools_detail(['todowrite', 'read'])
+        self.assertEqual((detail['internal'], detail['caps'], detail['unknown']), ([], [], ['todowrite', 'read']))
+
     def test_internal_and_unknown_names_never_become_caps(self):
         detail = P.translate_legacy_tools_detail(['TodoWrite', 'ToolSearch', 'Read2', 'fs.read'])
         self.assertEqual(detail['caps'], [])

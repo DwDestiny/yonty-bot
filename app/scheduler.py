@@ -434,7 +434,9 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
                 return False, (T('定时任务没建：{0} 已经有一个「{1}」，是 {2}（{3}，{4}）。要改它，加 --replace {5} 重交，内容整份换成这次的；真要另建一个，换个名字。', proj, name, dup['ref'], when_text(tk, dup.get('when'), dup.get('spec')), word(tk, dup['status']), dup['ref']))
         sid = old["id"] if old else 1 + max([int(x.split(".")[0]) for x in os.listdir(DIR) if x.split(".")[0].isdigit()] or [0])   # 按文件名算：读不出来的也占着号
         ref = old["ref"] if old else f"{proj}#S{1 + max([int(x['ref'].rsplit('#S', 1)[1]) for x in allx if x['project'] == proj] or [0])}"
-        scope = {"schedule": ref, "read": reads, "tools": split(f.get("范围-工具")) or ["Read", "Grep", "Glob"],
+        pc = tk.members._pc()
+        tools = pc.normalize_legacy_tools([x for x in pc.split_legacy_tools(f.get("范围-工具")) if x and x not in ("无", "-", "—")])["tools"]
+        scope = {"schedule": ref, "read": reads, "tools": tools or ["Read", "Grep", "Glob"],
                  "mcp": mcp, "devices": devs, "actions": acts, "to": to}
         nxt = spec["at"] if spec["kind"] == "once" else next_time(spec, time.time(), cfg)
         sc = {"id": sid, "ref": ref, "project": proj, "name": name, "repo": repo,

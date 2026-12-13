@@ -1016,7 +1016,7 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         self.assertEqual((forced['profile'], self.t.members.scope_caps(forced)), ('scoped', self.READ_ONLY))
         legacy = self.e.base / 'legacy-scope.json'
         legacy.write_text(json.dumps({'tools': ['Read', 'Grep', 'Glob'], 'read': [], 'mcp': [], 'actions': [], 'devices': []}), encoding='utf-8')
-        self.assertEqual(self.t.members.scope_caps(self.read(legacy)), self.READ_ONLY, '旧文件按旧名精确翻译，不放大')
+        self.assertEqual(self.t.members.scope_caps(self.read(legacy)), self.READ_ONLY, '旧文件严格翻译，不放大')
         for path in (str(legacy), x['scope']):
             self.assertEqual(self.guard('scope_guard.py', 'Read', FCB_SCOPE=path).returncode, 0)
             for tool in ('LS', 'NotebookRead', 'Bash', 'Edit'):
