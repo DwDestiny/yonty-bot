@@ -441,6 +441,26 @@ class PermTest(Base):
         self.assertFalse(plain.get('scope')); self.assertNotIn('FCB_SCOPE', self.t.run_env(plain))   # 不是成员的照旧
 
 
+class AcpScopedShellTest(Base):
+    def test_agy_acp_scoped_shell_refused_at_creation_and_at_scope_change(self):
+        """agy 走 ACP 时带范围（读边界）又有 shell 的成员：ACP 改不了 shell 参数，钩子改写做不了，硬边界保证不了——
+        建成员和改范围当场拒并说清，不等到派活才失败；去掉 Bash 或换 stream-json 就能建。"""
+        self.t.T['agents']['agy'].update(transport='acp')
+        try:
+            ok, msg = self.cmd('member', do='add', name='Sh1', agent='agy', repo=self.repo, intro='测试成员', objective='把活做好', read=self.shared, tools='Read Bash')
+            self.assertFalse(ok, '带读边界又有 shell 的 agy ACP 成员不该建成')
+            self.assertIn('ACP', msg); self.assertIn('shell', msg)
+            ok, msg = self.cmd('member', do='add', name='Sh2', agent='agy', repo=self.repo, intro='测试成员', objective='把活做好', read=self.shared, tools='Read')
+            self.assertTrue(ok, msg)   # 没有 shell：读边界靠钩子核，能建
+            ok, msg = self.cmd('member', do='set', name='Sh2', tools='Read Bash', why='要跑命令')
+            self.assertFalse(ok, '改范围加上 shell 也该当场拒')
+            ok, msg = self.cmd('member', do='set', name='Sh2', tools='Read Write', why='要改文件')
+            self.assertTrue(ok, msg)   # 不涉 shell 的改范围不受影响
+        finally: self.t.T['agents']['agy'].pop('transport', None)
+        ok, msg = self.cmd('member', do='add', name='Sh3', agent='agy', repo=self.repo, intro='测试成员', objective='把活做好', read=self.shared, tools='Read Bash')
+        self.assertTrue(ok, msg)   # stream-json：钩子能改写，能建
+
+
 class LiveScopeTest(Base):
     """议题 #129：动作和设备由服务每次调用时现读成员当前的有效范围；读、MCP、工具仍是任务启动时固定的快照。"""
 
@@ -983,6 +1003,25 @@ class TokenTest(Base):
         self.assertIn('--conversation', cmd)
         self.t.update(a['id'], status='failed')
         self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # 上一个没收完：不接半截的对话
+
+    def test_agy_acp_resume_only_in_same_worktree(self):
+        """agy 走 ACP：session/load 续的是服务端会话，cwd 换不了（真机第三轮 proj#9：agy 报的还是上一件的目录，交回被 cwd 核对拦下）。
+        换工作树就不续会话（新开），档案里记一笔；同一工作树照续。stream-json 每轮进程就在新工作树里起，换工作树照续。"""
+        self.add('Ann', agent='agy', line='写稿')
+        a = self.e.task(member='Ann', thing='写稿', agent='agy', model='gemini-4-neon-medium', status='done')
+        self.t.update(a['id'], status='done', session_id='conv-1', worktree=str(self.e.work / 'wt-8'))
+        self.head(self.t.load(a['id']), 0, 5 * 3600)
+        b = self.e.task(member='Ann', thing='写稿', agent='agy', model='gemini-4-neon-medium', status='approved')
+        self.t.update(b['id'], worktree=str(self.e.work / 'wt-9'))
+        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'conv-1')   # stream-json：换工作树照续
+        self.t.T['agents']['agy'].update(transport='acp')
+        try:
+            self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # ACP：换工作树新开，不续
+            notes = self.t._sib_path(self.t.load(b['id']), '.md')
+            self.assertIn('ACP', Path(notes).read_text(encoding='utf-8'), '档案里要记一笔为什么新开')
+            self.t.update(b['id'], worktree=str(self.e.work / 'wt-8'))
+            self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'conv-1')   # 同一工作树照续
+        finally: self.t.T['agents']['agy'].pop('transport', None)
 
     def test_devin_member_continues_same_session(self):
         """5.0 S6：Devin 成员跟 agy 一样接着同一段会话（session/load）：隔了很久、上下文不小也接着，成员选“新开”或上一个没收完就不接。"""

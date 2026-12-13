@@ -424,9 +424,10 @@ def acp_cwd_note(tk, t, last):
     line = f"\n## {tk.ref(t)} {t['title']}" + T('（') + tk.tzfmt('%Y-%m-%d') + T('）') + "\n" + \
         T('{0}：上一轮在 {1}（{2}），这轮工作区是 {3}，这轮新开会话，上一轮的上下文用 tasks.py history 查。', mark, last.get('worktree') or '?', tk.tref(last['id']), t.get('worktree') or '?') + "\n"
     p = tk._sib_path(t, ".md")
-    try:
+    if os.path.isfile(p):
         with open(p, encoding="utf-8") as f: cur = f.read()
-    except OSError: cur = ""
+    else:
+        cur = ""
     if mark in cur: return   # 记过就不再记
     fsio.append(p, line)
 
