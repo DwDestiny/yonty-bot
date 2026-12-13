@@ -304,8 +304,15 @@ class ChatKeepTest(InstBase):
             self.say('甲')
             self.assertEqual(1, len(self.replies()), '这条消息没丢')
             self.assertGreater(self.b.keep_banned[0], time.time(), '认出来了：一段时间内不再试常驻')
-            t0 = time.monotonic(); self.say('乙')
-            self.assertLess(time.monotonic() - t0, 0.4, '下一条不再干等')
+            used_keep = []
+            real_keep_turn = self.b.keep_turn
+            def spy_keep_turn(*args, **kwargs):
+                used_keep.append(args)
+                return real_keep_turn(*args, **kwargs)
+            self.b.keep_turn = spy_keep_turn
+            try: self.say('乙')
+            finally: self.b.keep_turn = real_keep_turn
+            self.assertEqual([], used_keep, '禁用期里下一条不再进常驻等待分支')
             self.assertEqual(2, len(self.replies()))
             rows = self.turns()
             self.assertTrue(all('--input-format' not in x['argv'] for x in rows)); self.assertNotEqual(rows[0]['pid'], rows[1]['pid'])
