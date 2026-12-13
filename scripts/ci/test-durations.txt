@@ -28,7 +28,7 @@ test_deps 0 3
 test_device_guard 23 16
 test_default_agent 11 12
 test_devin_cloud 18 21
-test_direct 46 37
+test_direct 191 62
 test_direct_back 33 33
 test_do_marks 7 9
 test_fsio 0 11
@@ -42,7 +42,7 @@ test_irreversible_gate 4 3
 test_member_team 19 36
 test_members 15 37
 test_menu 14 23
-test_model_switch 3 5
+test_model_switch 290 48
 test_numbering_extra 2 7
 test_one_lead 48 25
 test_ops_cmds 27 28

@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/event_source/channel_for_event_source/recording_roles/replay_entry/replay_role_targets/mention/owner_ref/enabled/loops/start/tell_owner_standalone/lark_cli/use_lark_instance/lark_env/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
+Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/event_source/channel_for_event_source/recording_roles/replay_entry/replay_role_targets/mention/owner_ref/enabled/loops/start/tell_owner_standalone/rules_channels/lark_cli/use_lark_instance/lark_env/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
@@ -203,6 +203,17 @@ def tell_owner_standalone(cfg, msg):
     chans = (cfg or {}).get("channels") or {}
     if _HOST is None: use_lark_instance(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 按路径从实例里加载的（<实例>/channels/）：上两级就是实例目录
     return any(CHANNELS[name].tell_owner_standalone(cfg, msg) for name in CHANNELS if _is_on(chans, name))
+
+
+def rules_channels(chans, tr, owner="", owner_id=""):
+    """实例守则里按渠道拼的那几句（rules_size.render_rules 用）：开了的渠道各一份、按登记表的顺序，每份 (渠道类, {name, head, dm})。
+    只要渠道类、不要绑定的服务，命令行里的 scaffold 也问得到；不进守则的渠道（假 IM）和没开的不算。开没开问 _is_on，和服务的 FEISHU_ON、WECOM.enabled 是同一个算法。
+    tr 按要渲染的语言取文案；owner、owner_id 是主人名和主人的编号，给“给主人发私信的写法”用。"""
+    out = []
+    for name, cls in CHANNELS.items():
+        bits = cls.rules_bits(tr, owner, owner_id) if _is_on(chans, name) else {}
+        if bits: out.append((cls, bits))
+    return out
 
 
 def text_of(q):

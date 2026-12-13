@@ -13,7 +13,7 @@
 | `owner_open_id` | 启用飞书时必填 | 主人的飞书 open_id。`scripts/ids.sh` 查 |
 | `owner_union_id` / `owner_user_id` | 自动查 | 主人的跨应用身份，多机器人时用来换各应用下的 open_id；没写就用主应用按 `owner_open_id` 查一次并缓存 |
 | `bot_open_id` | 启用飞书时必填 | 群里判断是不是 @ 了机器人。`scripts/ids.sh` 查 |
-| `language` | `zh` | 实例语言，只许 `zh` / `en`。服务拼的界面和回执逐步迁入 `app/i18n.py`；写成 `en` 时，已迁入的部分用英文，还没迁入的仍是中文。模型生成的正文和提示词模板不按这个键整体翻译 |
+| `language` | `zh` | 实例语言，只许 `zh` / `en`。服务拼的界面和回执逐步迁入 `app/i18n.py`；写成 `en` 时，已迁入的部分用英文，还没迁入的仍是中文。模型生成的正文和提示词模板不按这个键整体翻译。装好以后换成另一种语言（改这个键，重启服务；**改语言后重启服务生效**，跑着的服务不会自己换）：服务拼的界面和回执、准则和总览（`docs-agent/en/`）从下一轮起是新语言，已经开着的会话也是；实例的守则 `rules.md` 跟着走：服务**启动时查一次**（跑着的每一轮只读这个文件，不重查），正文还是装的时候那一种语言的模板原样、你没改过（只比正文，抬头的版本号和日期行不比，升级后也认得出），就先把原件留底成 `rules.md.zh` 或 `rules.md.en`，再按新语言的模板重写（不用等升级，也不用重跑 scaffold）；正文跟模板对不上的守则不动（可能你改过，也可能是旧版模板的正文），`/status` 里用中性的说法提示一句——要新语言的版本，删掉 `rules.md` 后重启，服务启动时按新语言的模板补一份。常驻提示词（`prompts/`）是你写下的原文，不翻译，换语言后还是原来的语言，要新语言得自己用新语言重写 |
 | `channels.feishu.enabled` | `true` | 收飞书消息 |
 | `channels.feishu.transport` | `gateway` | 飞书传输。`gateway`：一个共享 Node 长连接进程收所有配置的飞书应用，发消息、回复、表情、历史和卡片回调也走它；`lark-cli`：旧方式，每个事件键一个 `lark-cli event consume`。同一应用任一时刻只有一种在收：服务换传输前会停掉本实例另一种接收进程  网关用不了（没有 Node 18+、依赖或凭据不齐、连续急退）会退回 `lark-cli` 并在日志、`/status` 和主人私聊里说清原因；主应用凭据应在 `state/feishu-credentials.json`（内容 `{"app_id":..., "app_secret":...}`，权限 600），老实例缺这个文件时在源码目录运行 `python3 scripts/setup.py` 重填飞书 App Secret，或自己写好后重启 |
 | `channels.feishu.gateway_fallback` | `true` | 共享网关不在或依赖没装好时，发消息等命令退回 `lark-cli`。写 `false` 时网关不可用就直接失败，方便暴露问题 |

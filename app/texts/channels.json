@@ -1,0 +1,7 @@
+{
+    "rules.tpl.channel.feishu": {"zh": "飞书", "en": "Feishu"},
+    "rules.tpl.channel.wecom": {"zh": "企业微信", "en": "WeCom"},
+    "rules.tpl.head.feishu": {"zh": "`[飞书消息]`", "en": "`[Feishu message]`"},
+    "rules.tpl.head.wecom": {"zh": "`[企微消息]`", "en": "`[WeCom message]`"},
+    "rules.tpl.dm_wecom": {"zh": "先用 `wecom-cli message aibot sessions list` 找到和{owner}的单聊，再 `wecom-cli message aibot send`", "en": "First find the direct chat with {owner} using `wecom-cli message aibot sessions list`, then `wecom-cli message aibot send`"}
+}

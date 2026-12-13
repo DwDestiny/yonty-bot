@@ -162,6 +162,11 @@ class FeishuChannel(Channel):
         super().__init__(host, cfg)
         self.caps.max_chars = getattr(host, "MAX_REPLY_CHARS", self.caps.max_chars)
 
+    @classmethod
+    def rules_bits(cls, tr, owner="", owner_id=""):
+        return {"name": tr("channel.feishu"), "head": tr("head.feishu"),
+                "dm": f"`lark-cli im +messages-send --as bot --user-id {owner_id} --text ...`"}   # 给主人发私信的一条命令，写进守则给主控看
+
     @property
     def owner_id(self):
         return getattr(self.host, "OWNER_OPEN_ID", "")

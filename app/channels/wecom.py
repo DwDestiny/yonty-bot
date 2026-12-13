@@ -41,9 +41,15 @@ class WecomChannel(Channel):
                 quote_by_id=False, topics=False, key_prefix="wx:", addressed_only=True, fold=False,
                 async_send=True, max_chars=None, max_bytes=20000, id_kind="userid")
 
+    rules_section = "channel-wecom.md"   # 实例守则里只企微有的一节：读不了前文、引用回复怎么认
+
     def __init__(self, host, cfg=None):
         super().__init__(host, cfg)
         self.caps.max_bytes = getattr(host, "WECOM_MAX_BYTES", self.caps.max_bytes)
+
+    @classmethod
+    def rules_bits(cls, tr, owner="", owner_id=""):
+        return {"name": tr("channel.wecom"), "head": tr("head.wecom"), "dm": tr("dm_wecom", owner=owner)}
 
     @property
     def owner_id(self):

@@ -223,6 +223,15 @@ def resolve(tk, name):
 def by_name(tk, name): return get(tk, resolve(tk, name))
 
 
+def resolve_loose(tk, name):
+    """按名字找人，大小写和全半角不敏感（主人叫成员时的写法不一定跟名字一字不差：max、ＭＡＸ）：在岗成员的名字或主人加的别名归一后（_norm）跟 name 一样。
+    只有一个对得上才返回它的键；一个都对不上，或者对上几个（升级前只差大小写起的名字，各是各的人），返回 None，调用方照严格写法（resolve）走。"""
+    want = _norm((name or "").strip())
+    if not want: return None
+    hit = [m for m in load(tk)["members"].values() if m.get("status") == "active" and any(want == _norm(x) for x in (display(m), *aliases_of(m)))]
+    return hit[0]["name"] if len(hit) == 1 else None
+
+
 def locate(tk, s):
     """写给人或智能体照着写的一句话里的成员（企微引用回复的抬头、任务照任务书投的“成员 X”、范围文件里的“发给”）：先认现在叫这个名字的在岗成员，
     认不到再当键认（改名前写下的老名字、老数据）。找不到返回 None。"""

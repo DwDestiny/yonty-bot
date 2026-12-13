@@ -12,7 +12,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, random, re, subprocess, time, uuid
+import json, random, subprocess, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 dm, tasks, team = br.dm, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -179,13 +179,12 @@ def task_judge(d, pm):
 
 
 def ambient_judge(chat_id, msgs):
-    """另开一个线程问决策后端“要不要叫醒”。给群消息和守则“群聊旁听”一节，去掉密钥；不进 Claude 的会话。返回 (盒子, 设置)。"""
+    """另开一个线程问决策后端“要不要叫醒”。给群消息和守则“群聊旁听”一节（按实例语言认标题，rules_size.ambient_section），去掉密钥；不进 Claude 的会话。返回 (盒子, 设置)。"""
     dc = dm.conf(br.CFG.get("decide"), "ambient")
     if dc["mode"] not in ("shadow", "on"): return None, dc
     box, facts = {}, T('助手：{0}，主人：{1}\n', br.NAME, br.OWNER_NAME) + "\n".join(br._line(m) for m in msgs)
     try:
-        with open(tasks.RULES, encoding="utf-8") as f: m_ = re.search(r"^#+[^\n]*群聊旁听.*?(?=^#+ |\Z)", f.read(), re.S | re.M)
-        if m_: dc["rule"] = m_.group(0)[:3000]
+        if s := tasks.rules_size.ambient_section(tasks.rules_text(), tasks.LANG): dc["rule"] = s[:3000]   # 读守则只走 tasks.rules_text（只读文件；实例换语言后的换守则在服务启动时做一次）；节标题按实例语言认（英文实例的英文节也带上），另一种语言的也认
     except OSError: pass
     def go(): box["r"] = dm.decide("ambient", facts, [T('叫醒'), T('不用')], dc, lambda x: br.owner_dm(br.channels.owner_default(), x))
     box["th"] = tasks.agents.bg_start("yb-bg-ambient-judge-" + uuid.uuid4().hex[:8], go)

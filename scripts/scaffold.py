@@ -76,6 +76,7 @@ def _load_app(name):
 tzone = _load_app("tz")
 fsio = _load_app("fsio")
 permcaps = _load_app("permcaps")
+rules_size = _load_app("rules_size")   # 守则模板的渲染（render）：跟服务换语言时换守则是同一个写法
 # 0. 检查：全部放在写盘之前，没过就退出，实例一个字不动。
 def die(*errs):
     sys.stderr.write("没有生成，实例没动：\n" + "\n".join("  - " + e for e in errs) + "\n")
@@ -361,28 +362,8 @@ def drop_harness_lists():
 HEAD = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 def render(read, version):
-    persona = read(f"persona-{CFG.get('persona', 'work')}.md")
-    style_raw = read(f"style-{CFG.get('style', 'veteran')}.md")
-    label = style_raw.split("label:", 1)[1].split("-->", 1)[0].strip()
-    style = style_raw.split("-->", 1)[1].strip()
-    body = read("base.md")
-    body = body.replace("{{PERSONA}}", persona.strip()).replace("{{STYLE}}", style)
-    names = [n for n, on in ((say("Feishu", "飞书"), FEISHU_ON), (say("WeCom", "企业微信"), WECOM_ON)) if on]
-    heads = [h for h, on in ((say("`[Feishu message]`", "`[飞书消息]`"), FEISHU_ON), (say("`[WeCom message]`", "`[企微消息]`"), WECOM_ON)) if on]   # 和服务写出的消息头同语言（bridge_turns 的头按实例语言译）
-    wecom_sec = read("channel-wecom.md") if WECOM_ON else ""
-    if FEISHU_ON:
-        dm = f"`lark-cli im +messages-send --as bot --user-id {CFG['owner_open_id']} --text ...`"
-    else:
-        dm = say(f"First find the direct chat with {CFG['owner_name']} using `wecom-cli message aibot sessions list`, then `wecom-cli message aibot send`",
-                 "先用 `wecom-cli message aibot sessions list` 找到和主人的单聊，再 `wecom-cli message aibot send`")
-    body = (body.replace("{{CHANNELS}}", say(" and ", "和").join(names)).replace("{{HEADS}}", say(", ", "、").join(heads))
-                .replace("{{WECOM_SECTION}}", wecom_sec).replace("{{OWNER_DM}}", dm.replace("主人", CFG["owner_name"]))
-                )
-    body = "\n".join(l.replace("{{FEISHU_ONLY}}", "") for l in body.split("\n") if FEISHU_ON or "{{FEISHU_ONLY}}" not in l)
-    body = body.replace("{{PERSONA_LABEL}}", {"work": say("work stand-in", "工作分身"), "personal": say("personal assistant", "私人助理")}[CFG.get("persona", "work")])
-    body = body.replace("{{STYLE_LABEL}}", label).replace("{{DATE}}", tzone.now(CFG).date().isoformat()).replace("{{VERSION}}", VERSION)
-    body = body.replace("{{NAME}}", CFG["name"]).replace("{{OWNER}}", CFG["owner_name"]).replace("{{OWNER_OPEN_ID}}", CFG.get("owner_open_id", "")).replace("{{INSTANCE}}", INST)
-    return body
+    # 渲染只在 rules_size.render_rules 一处：服务启动时在实例换语言后换守则（tasks.rules_follow_lang）用的是同一个写法，两边渲染出来才逐字一样
+    return rules_size.render_rules(read, CFG, INST, version, tzone.now(CFG).date().isoformat(), "en" if EN else "zh")
 
 def tpl_now(n):
     with open(wfpath.doc_path(os.path.join(T, "rules"), n, CFG), encoding="utf-8") as f: return f.read()   # 英文实例读 rules/en/ 里的同名英文件，没有退回中文原件
@@ -451,6 +432,7 @@ def build_release():
     for f in HOOKS: shutil.copy(os.path.join(T, "hooks", f), os.path.join(d, "hooks", f))
     shutil.copytree(os.path.join(T, "workflows"), os.path.join(d, "workflows"))   # 内置工作流跟代码一起按版本放，回滚时一起回去
     shutil.copytree(os.path.join(T, "docs-agent"), os.path.join(d, "docs-agent"))   # 给智能体的产品说明（4.0），随版本走
+    shutil.copytree(os.path.join(T, "rules"), os.path.join(d, "rules"), ignore=shutil.ignore_patterns("__pycache__"))   # 守则模板：服务在实例换语言后按它重写 rules.md（rules_size.render_rules 读本目录的 rules/），不指向源码仓库
     # git 钩子分发器：机器人会话把 core.hooksPath 指到 hooks/git（主人的指到 hooks/git-owner），pre-push 查密钥，非主人触发的还只放行 bot/ 分支
     gh = os.path.join(d, "hooks", "git")
     shutil.copy(os.path.join(T, "hooks", "git", "fcb-forward"), os.path.join(gh, "fcb-forward")); os.chmod(os.path.join(gh, "fcb-forward"), 0o755)

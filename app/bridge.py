@@ -663,6 +663,8 @@ def fake_im():
 
 try: welcome_backfill()   # 升级上来的老实例已有聊天或成员：第一次私聊不补发新手欢迎
 except Exception: log.exception("owner welcome backfill failed")
+try: tasks.rules_follow_lang()   # 服务启动时做一次：实例换了语言（改 config.json 的 language 后重启），实例守则跟着换、结果写回 rules.md；之后每轮读守则（tasks.rules_text）只读文件
+except Exception: log.exception("rules follow language failed at startup")
 
 
 if __name__ == "__main__":
