@@ -418,6 +418,19 @@ def all_siblings():
     return out
 
 
+def acp_cwd_note(tk, t, last):
+    """agy 走 ACP 时换工作树不续会话：在档案笔记里记一笔为什么新开（同一件事的同一个原因只记一次，不刷屏）。"""
+    mark = T('agy 走 ACP 续会话不能换工作目录')
+    line = f"\n## {tk.ref(t)} {t['title']}" + T('（') + tk.tzfmt('%Y-%m-%d') + T('）') + "\n" + \
+        T('{0}：上一轮在 {1}（{2}），这轮工作区是 {3}，这轮新开会话，上一轮的上下文用 tasks.py history 查。', mark, last.get('worktree') or '?', tk.tref(last['id']), t.get('worktree') or '?') + "\n"
+    p = tk._sib_path(t, ".md")
+    try:
+        with open(p, encoding="utf-8") as f: cur = f.read()
+    except OSError: cur = ""
+    if mark in cur: return   # 记过就不再记
+    fsio.append(p, line)
+
+
 def sibling_fork(t):
     """新任务能接着哪个会话：同一件事（线），模型一样（缓存按模型分），按 token 策略（tk members.keep_head）没凉、没超上限。
     Claude 分叉出新会话，原会话不动；能续接不能分叉的 Agent（agy、Devin，cont）直接接着同一段对话。不满足就新开会话，读这件事的档案。
@@ -433,7 +446,12 @@ def sibling_fork(t):
 
     if not ag.fork:   # 续接同一段对话：上一个用它的任务必须收完（同一件事同时只有一个在跑，thing_busy 管）
         last = tk.load(h["task"]) if str(h.get("task") or "").isdigit() else None
-        return h["head"] if last and last["id"] != t["id"] and last.get("status") == "done" else ""
+        if not (last and last["id"] != t["id"] and last.get("status") == "done"): return ""
+        if ag.name == "agy" and callable(getattr(ag, "transport", None)) and ag.transport(t) == "acp" \
+                and os.path.realpath(last.get("worktree") or "") != os.path.realpath(t.get("worktree") or ""):
+            acp_cwd_note(tk, t, last)   # ACP 续的是服务端会话，cwd 换不了（session/load 带 cwd 也不挪）：换工作树新开，档案记一笔
+            return ""
+        return h["head"]
     for x in tk.all_tasks():
         if x.get("session_id") == h["head"] and x["id"] != t["id"]:
             if x.get("compacting"): return ""            # 正在压缩，缓存要重写
