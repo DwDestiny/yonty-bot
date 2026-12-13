@@ -1,12 +1,12 @@
 """把全量测试切成几片，分给 CI 的 GitHub 机器并行跑。
 
-Input: tests/ 下所有 test_*.py、scripts/ci/test-durations.txt（测试文件历史耗时：模块、秒、当时的条数）。
+Input: tests/ 下所有 test_*.py、scripts/ci/test-durations.txt（测试文件历史耗时：模块或 模块.类、秒、当时的条数）。
 Output: `check` 核对分法；`matrix` 给 GitHub Actions 输出片号和片数；`count` 输出自动片数；`run <片号> [片数]` 先核对，再按文件跑这一片，打印耗时、跳过的和条数（环境变量 SPLIT_TIMES_OUT 给了路径就把各文件实测秒数和条数写成 `模块 秒 条数` 一行一个，供 CI 作业产物汇总）；
     `compare <实测文件或目录>...` 把产物里的实测和耗时表比对，实测比表里大一倍且超过 60 秒、或条数涨了一半以上，逐行警告并给出可直接粘贴的新行（退出码仍是 0：一个慢跑不该卡合并）；
     `update <gh run view --log 的输出文件>...` 按一次 CI 运行的日志重写耗时表。
     核对不过、有测试没过、有测试被跳过、跑到的编号和该跑的对不上，退出码都是 1。
 Pos: .github/workflows/ci.yml 的测试 matrix 作业用它。普通片数按预估总时长自动算；超过每片上限的单个文件各占一片。
-    分法按文件历史耗时贪心装箱；同一份代码每次分法一样。
+    分法按历史耗时贪心装箱；同一份代码每次分法一样。单个文件超过每片上限时按测试类拆到多片（类不拆，按 模块.类 选）；类级历史没有时按条数比例分摊文件耗时。
 """
 import collections
 import fnmatch
@@ -64,6 +64,11 @@ def test_module(test_id):
     return ".".join(parts[:-2]) if len(parts) >= 3 else parts[0]
 
 
+def test_class(test_id):
+    """普通 unittest 编号是 模块.类.方法；返回 模块.类。"""
+    return ".".join(test_id.split(".")[:-1])
+
+
 def test_files():
     """tests/ 下所有匹配 test_*.py 的文件，含子目录。返回（相对路径、应有的模块名）。"""
     base = os.path.join(ROOT, "tests")
@@ -107,7 +112,7 @@ def read_durations(path=DURATIONS):
                 bad.append(f"历史耗时表第 {no} 行不是三列：{line}")
                 continue
             module, sec_s, count_s = parts
-            if not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*test_[A-Za-z0-9_]+", module):
+            if not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*test_[A-Za-z0-9_]+(?:\.[A-Za-z_][A-Za-z0-9_]*)?", module):
                 bad.append(f"历史耗时表第 {no} 行模块名不对：{module}")
                 continue
             try:
@@ -135,6 +140,41 @@ def estimate(counts, rows):
         else:
             out[module] = max(1.0, count * UNKNOWN_TEST_SECONDS)
     return out
+
+
+def class_key(key):
+    """时长表/单元的键是类级的（模块.类）还是文件级的：尾段不是 test_ 开头就是类。"""
+    return not key.rsplit(".", 1)[-1].startswith("test_")
+
+
+def build_units(every, counts, rows):
+    """返回（{单元键: 预估秒}, {单元键: [测试编号]}, {模块: 文件级预估秒}, [被按类拆开的模块]）。
+    单元键是模块（整文件一个单元）或 模块.类（超每片上限的文件按类拆开；类不拆）。
+    类级耗时表里有这一类就按它折算，没有时按条数比例分摊文件预估；单个类自己超上限的照占一片（没法再拆）。"""
+    module_est = estimate(counts, rows)
+    by_module_cls = {}
+    for i in every:
+        module, clskey = test_module(i), test_class(i)
+        by_module_cls.setdefault(module, {}).setdefault(clskey, []).append(i)
+    units, unit_ids = {}, {}
+    for module, est in module_est.items():
+        classes = by_module_cls.get(module, {})
+        if est <= SHARD_LIMIT or len(classes) <= 1:
+            units[module] = est
+            unit_ids[module] = sorted(x for ids in classes.values() for x in ids)
+            continue
+        for clskey, ids in sorted(classes.items()):
+            row = rows.get(clskey)
+            n = len(ids)
+            if row:
+                sec, old_n = row
+                u = max(1.0, sec * n / old_n)
+            else:
+                u = max(1.0, est * n / counts[module])   # 没有类级历史：按条数比例分摊文件预估
+            units[clskey] = u
+            unit_ids[clskey] = sorted(ids)
+    split_list = sorted(m for m in module_est if module_est[m] > SHARD_LIMIT and len(by_module_cls.get(m, {})) > 1)
+    return units, unit_ids, module_est, split_list
 
 
 def brief(items, limit=5):
@@ -265,7 +305,7 @@ def build(shard_count=None):
     dup = sorted(i for i, n in collections.Counter(every).items() if n > 1)
     bad += ["全量里编号重复：" + i for i in dup]
 
-    estimates = estimate(counts, rows)
+    estimates, unit_ids, module_est, split_list = build_units(every, counts, rows)
     automatic = automatic_shard_count(estimates)
     if shard_count is None:
         shard_count = automatic
@@ -276,22 +316,22 @@ def build(shard_count=None):
     heavy = heavy_modules(estimates)
     minimum = len(heavy) + (1 if len(estimates) > len(heavy) else 0)
     if shard_count < minimum:
-        bad.append(f"超过每片上限的单个测试文件各占一片，剩余文件至少还要一片；片数至少是 {minimum}，收到 {shard_count}")
+        bad.append(f"超过每片上限、拆不开的单元各占一片，剩余单元至少还要一片；片数至少是 {minimum}，收到 {shard_count}")
     modules, totals = pack_modules(estimates, shard_count)
 
-    by_module = {m: [] for m in counts}
-    for i in every:
-        by_module[test_module(i)].append(i)
-    part = {i: sorted(x for m in modules[i] for x in by_module[m]) for i in modules}
+    part = {i: sorted(x for u in modules[i] for x in unit_ids.get(u, [])) for i in modules}
     bad += partition_bad(part, every, shard_count)
 
+    live_cls = {test_class(i) for i in every}
+    stale = sorted(k for k in rows if (k in live_cls if class_key(k) else k in counts) is False)
     info = {
         "every": every, "counts": counts, "estimates": estimates,
         "modules": {i: sorted(modules[i]) for i in modules}, "totals": totals,
-        "unknown": sorted(set(counts) - set(rows)),
-        "stale": sorted(set(rows) - set(counts)),
+        "unknown": sorted(set(counts) - {k for k in rows if not class_key(k)}),
+        "stale": stale,
         "shard_count": shard_count, "base_shard_count": base_shard_count(estimates),
         "automatic_shard_count": automatic,
+        "split_files": split_list, "module_estimates": module_est,
     }
     bad += over_limit(info)
     return part, bad, info
@@ -302,7 +342,7 @@ def estimate_notes(info):
     lines = []
     heavy = [(m, info["estimates"][m]) for m in heavy_modules(info["estimates"])]
     if heavy:
-        lines.append("单个测试文件自己超过每片上限（各占一片，不拆文件）：" + "、".join(f"{m} {sec:.0f} 秒" for m, sec in heavy))
+        lines.append("拆不开仍超每片上限、各占一片的单元：" + "、".join(f"{m} {sec:.0f} 秒" for m, sec in heavy))
     if info["unknown"]:
         unknown = "、".join(f"{m}（{info['counts'][m]} 条，估 {info['estimates'][m]:.0f} 秒）" for m in info["unknown"])
         lines.append(f"没有历史时长、按每条 {UNKNOWN_TEST_SECONDS:.0f} 秒保守估的文件：" + unknown)
@@ -318,6 +358,8 @@ def print_plan(part, info):
     for i in sorted(part):
         print(f"第 {i} 片：{len(part[i])} 条，{len(info['modules'][i])} 个文件，预估 {info['totals'][i]:.0f} 秒")
         print("  " + " ".join(info["modules"][i]))
+    if info.get("split_files"):
+        print("超过每片上限、按测试类拆到多片的文件：" + "、".join(info["split_files"]))
     for line in estimate_notes(info):
         print(line)
 
@@ -338,16 +380,25 @@ def one(module, ids_file, out_file):
     tests = [t for t in tests if test_module(t.id()) == module]
     ran = []
 
+    class_times = {}
+
     class Result(unittest.TextTestResult):
         def startTest(self, test):
             ran.append(test.id())
+            self._yb_t0 = time.monotonic()
             super().startTest(test)
+
+        def stopTest(self, test):
+            cls = class_times.setdefault(test_class(test.id()), [0.0, 0])
+            cls[0] += time.monotonic() - self._yb_t0
+            cls[1] += 1
+            super().stopTest(test)
 
     picked = unittest.TestSuite(t for t in tests if t.id() in ids)
     r = unittest.TextTestRunner(verbosity=2, resultclass=Result).run(picked)
     skipped = [[t.id(), why] for t, why in r.skipped]
     with open(out_file, "w", encoding="utf-8") as f:
-        json.dump({"ran": ran, "skipped": skipped}, f)
+        json.dump({"ran": ran, "skipped": skipped, "class_times": class_times}, f)
     return 0 if r.wasSuccessful() and not errors else 1
 
 
@@ -369,6 +420,9 @@ def run(shard, shard_count=None):
         print(f"片号要是 1 到 {len(part)}，收到 {shard}")
         return 2
     ids, pre = part[shard], scope()
+    total_classes = {}
+    for i in [x for shard_ids in part.values() for x in shard_ids]:
+        total_classes.setdefault(test_module(i), set()).add(test_class(i))
     rows, ran, skipped, failed = [], [], [], False
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as tmp:
         ids_file, out_file = os.path.join(tmp, "ids.json"), os.path.join(tmp, "out.json")
@@ -388,8 +442,17 @@ def run(shard, shard_count=None):
                     got = json.load(f)
             ran += got["ran"]
             skipped += got["skipped"]
-            rows.append((time.time() - t0, f"rc={p.returncode}  {module}  {len(got['ran'])}/{want} 条"))
+            sec = time.time() - t0
+            rows.append((sec, f"rc={p.returncode}  {module}  {len(got['ran'])}/{want} 条"))
             print(f"{rows[-1][0]:6.0f}s  {rows[-1][1]}", flush=True)
+            ct = got.get("class_times") or {}
+            if len(total_classes.get(module, ())) > 1:   # 整个文件多类才打印类级行（拆到多片时每一片常只带一类，也要记）：单类文件的类行和文件行重复，是噪音
+                for clskey in sorted(ct):
+                    csec, cn = ct[clskey]
+                    if cn and class_key(clskey):
+                        crow = f"rc={p.returncode}  {clskey}  {cn}/{cn} 条"
+                        rows.append((csec, crow))
+                        print(f"{csec:6.0f}s  {crow}", flush=True)
             if p.returncode:
                 failed = True
                 print(f"::group::{module} 的输出\n{p.stdout}\n::endgroup::", flush=True)
@@ -410,7 +473,7 @@ def run(shard, shard_count=None):
     return 1 if failed or skipped or not same else 0
 
 
-LOG_ROW = re.compile(r"(\d+)s\s+rc=(\d+)\s+((?:[A-Za-z_][A-Za-z0-9_]*\.)*test_[A-Za-z0-9_]+)\s+(\d+)/(\d+)\s*条")
+LOG_ROW = re.compile(r"(\d+)s\s+rc=(\d+)\s+((?:[A-Za-z_][A-Za-z0-9_]*\.)*test_[A-Za-z0-9_]+(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\s+(\d+)/(\d+)\s*条")
 
 
 def read_measured(paths):
@@ -431,7 +494,7 @@ def read_measured(paths):
         is_times_file = False
         for line in text.splitlines():
             parts = line.split()
-            if len(parts) == 3 and re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*test_[A-Za-z0-9_]+", parts[0]) and parts[1].isdigit() and parts[2].isdigit():
+            if len(parts) == 3 and re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*test_[A-Za-z0-9_]+(?:\.[A-Za-z_][A-Za-z0-9_]*)?", parts[0]) and parts[1].isdigit() and parts[2].isdigit():
                 module, sec, cnt = parts[0], int(parts[1]), int(parts[2])   # SPLIT_TIMES_OUT 产物一行
                 key = (os.path.basename(path), module)
                 per_job[key] = (max(sec, per_job.get(key, (0, 0))[0]), max(cnt, per_job.get(key, (0, 0))[1]))
@@ -453,7 +516,7 @@ def read_measured(paths):
 def compare_rows(measured, rows):
     """实测和耗时表比对。返回警告行：实测比表里大一倍且超过 60 秒、或条数涨了一半以上，给出可直接粘贴的新行。"""
     out = []
-    for module in sorted(measured):
+    for module in sorted(m for m in measured if not class_key(m)):
         sec, cnt = measured[module]
         if module not in rows:
             out.append(f"警告：{module} 耗时表里没有（实测 {sec} 秒 {cnt} 条），新行：{module} {sec} {cnt}")
@@ -494,27 +557,48 @@ def update(paths):
         return 1
     with open(DURATIONS, encoding="utf-8") as f:
         lines = f.read().splitlines()
-    out, seen, new_modules = [], set(), sorted(set(measured) - set(rows))
-    stamp = "# 本表由 split_tests.py update 按最近一次 CI 运行的实测刷新过；秒数是 CI 机器实测、模块跨作业相加。"
+    out, seen, new_keys = [], set(), sorted(set(measured) - set(rows))
+    stamp = "# 本表由 split_tests.py update 按最近一次 CI 运行的实测刷新过；秒数是 CI 机器实测、模块跨作业相加；模块.类 行是类级实测。"
+
+    def cls_rows(module):
+        """这个模块在实测里有、表里还没有的类级行（排在模块行后面）。"""
+        emitted = []
+        for k in sorted(m for m in measured if class_key(m) and m.rsplit(".", 1)[0] == module and m not in rows and m not in seen):
+            sec, cnt = measured[k]
+            if sec > 0 and cnt > 0:
+                emitted.append(f"{k} {sec} {cnt}")
+                seen.add(k)
+        return emitted
+
     for line in lines:
         parts = line.split()
-        if len(parts) == 3 and not line.startswith("#") and parts[0] in measured:
-            sec, cnt = measured[parts[0]]
+        key = parts[0] if len(parts) == 3 and not line.startswith("#") else ""
+        if key and key in measured:
+            sec, cnt = measured[key]
             if sec > 0 and cnt > 0:
-                line = f"{parts[0]} {sec} {cnt}"
-                seen.add(parts[0])
+                line = f"{key} {sec} {cnt}"
+                seen.add(key)
         if line.startswith("# 本表由 split_tests.py update"):
             line = stamp
         out.append(line)
+        if key and not class_key(key):
+            out.extend(cls_rows(key))
     if not any(x.startswith("# 本表由 split_tests.py update") for x in out):
         out.insert(0, stamp)
+    new_modules = sorted(k for k in new_keys if not class_key(k) and k not in seen)
     for module in new_modules:
         sec, cnt = measured[module]
         out.append(f"{module} {sec} {cnt}")
+        seen.add(module)
+        out.extend(cls_rows(module))
+    for k in sorted(k for k in new_keys if class_key(k) and k not in seen):   # 模块行不在这次实测、类行在的（少见），补尾
+        sec, cnt = measured[k]
+        if sec > 0 and cnt > 0:
+            out.append(f"{k} {sec} {cnt}")
     with open(DURATIONS, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
     changed = sorted(m for m in seen if rows.get(m) != measured[m])
-    print(f"耗时表已重写：更新 {len(seen)} 个模块（数值变了 {len(changed)} 个），新增 {len(new_modules)} 个，保留没见到的旧行 {len(set(rows) - seen)} 个")
+    print(f"耗时表已重写：更新 {len(seen)} 行（数值变了 {len(changed)} 行），新增模块 {len(new_modules)} 个，保留没见到的旧行 {len(set(rows) - seen)} 行")
     return 0
 
 
