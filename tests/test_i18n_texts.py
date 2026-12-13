@@ -225,6 +225,34 @@ class TrModuleTest(unittest.TestCase):
             os.mkdir(os.path.join(app, "x"))   # 换个加载名，避开上一份的缓存
             self.assertEqual("中文", _load(os.path.join(app, "tr.py"), "yb_tr_badcfg").T("中文"))
 
+    def _env_cfg(self, path, language):
+        """在环境里放一份别的目录的 config.json（FCB_CONFIG），测完撤掉。"""
+        old = os.environ.get("FCB_CONFIG")
+        self.addCleanup(lambda: os.environ.__setitem__("FCB_CONFIG", old) if old else os.environ.pop("FCB_CONFIG", None))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if language is not None:
+            with open(path, "w", encoding="utf-8") as f: json.dump({"language": language}, f)
+        os.environ["FCB_CONFIG"] = path
+
+    def test_no_config_beside_tr_reads_the_fcb_config_env(self):
+        """同目录没有 config.json（模块按真实路径从 releases/ 里加载，实例的配置只在软链那一头）：读环境变量 FCB_CONFIG 指的那份认语言，词表还是读同目录的 texts/en.json。
+        英文实例里 private_guard 经 wfpath 出的文案以前在这里退回中文。FCB_CONFIG 读不了或没设，照旧中文。"""
+        with tempfile.TemporaryDirectory() as td:
+            app = self._inst(td, en_rows={"中文句子": "English sentence"})   # 同目录不放 config.json
+            self._env_cfg(os.path.join(td, "inst", "config.json"), "en")
+            self.assertEqual("English sentence", _load(os.path.join(app, "tr.py"), "yb_tr_envcfg_en").T("中文句子"))
+            with open(os.environ["FCB_CONFIG"], "w", encoding="utf-8") as f: f.write("{ 坏掉的")
+            self.assertEqual("中文句子", _load(os.path.join(app, "tr.py"), "yb_tr_envcfg_bad").T("中文句子"))
+            os.environ.pop("FCB_CONFIG")
+            self.assertEqual("中文句子", _load(os.path.join(app, "tr.py"), "yb_tr_envcfg_none").T("中文句子"))
+
+    def test_config_beside_tr_wins_over_the_fcb_config_env(self):
+        """同目录有 config.json 就以它为准：一个进程里载着几份实例时，环境里别的实例的 FCB_CONFIG 不能把这些实例的语言带偏。"""
+        with tempfile.TemporaryDirectory() as td:
+            app = self._inst(td, language="zh", en_rows={"中文句子": "English sentence"})
+            self._env_cfg(os.path.join(td, "other", "config.json"), "en")
+            self.assertEqual("中文句子", _load(os.path.join(app, "tr.py"), "yb_tr_owncfg_wins").T("中文句子"))
+
     def test_en_lookup_fallback_and_broken_table_raises(self):
         with tempfile.TemporaryDirectory() as td:
             app = self._inst(td, language="en", en_rows={"中文句子": "English sentence", "带{0}参数": "with {0} param", "空的": ""})

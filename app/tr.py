@@ -1,6 +1,6 @@
 """T 的唯一实现：人可见文案按中文原文取，中文实例逐字节原样，英文实例查 texts/en.json，查不到退回中文。
 
-Input:  同目录 config.json 的 language（没写、读不了、写坏都当中文）；英文时才读同目录 texts/en.json
+Input:  同目录 config.json 的 language（没写、读不了、写坏都当中文），同目录没有 config.json 时读环境变量 FCB_CONFIG 指的那份；英文时才读同目录 texts/en.json
 Output: T(zh, *args)；i18n.T 和各模块里机器贴的 T/_T 助手都转调这里，一个事实一份
 Pos:    app/tr.py，只用标准库。护栏钩子每次工具调用都起新进程，T 用不着 i18n.py（载一次约 60 毫秒）；中文实例只读一次 config.json，不读别的文件；
         参数只按位置占位 {0}{1}，没有参数不跑 format；本文件不放中文字面量（机器改写它会让 T 转调自己）。
@@ -18,8 +18,8 @@ def _probe(p):
     return (cfg["language"], "") if isinstance(cfg, dict) and cfg.get("language") in ("zh", "en") else (None, "language missing or not zh/en")
 
 def _lang():
-    """实例语言，缺省中文：config.json 不在、读不了、写坏都退回中文，T 自己不崩；配置损坏的事实由钩子的失败关闭路径摆给用户。"""
-    if _LANG[0] is None: _LANG[0] = _probe(os.path.join(_ROOT, "config.json"))[0] or "zh"
+    """实例语言，缺省中文：读同目录的 config.json；同目录没有（模块按真实路径从 releases/ 里加载）再读环境变量 FCB_CONFIG 指的那份；都不在、读不了、写坏都退回中文，T 自己不崩，配置损坏由钩子的失败关闭路径摆给用户。"""
+    if _LANG[0] is None: _LANG[0] = _probe(os.path.join(_ROOT, "config.json"))[0] or (_probe(os.environ["FCB_CONFIG"])[0] if os.environ.get("FCB_CONFIG") else None) or "zh"
     return _LANG[0]
 
 def _en():
