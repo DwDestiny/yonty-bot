@@ -160,6 +160,22 @@ class DenialNoteTest(unittest.TestCase):
                            capture_output=True, text=True, env=self.env(**env), cwd=str(self.w))
         return r.returncode == 2 and '私密资料只在主人私聊里能碰' in r.stderr
 
+    def test_denial_sentences_are_spaced_by_sentence_end(self):
+        """拦截原因和后面那句“私密资料只在主人私聊里能碰”之间的空看句末标点：中文句号后面不加（以前是“…不能读。 私密资料…”），英文句号后面加一个。"""
+        ev = {'tool_name': 'Read', 'tool_input': {'file_path': '~/notes/secret/a.md'}, 'cwd': str(self.w)}
+        cfg_path = self.i / 'config.json'
+        saved = cfg_path.read_bytes()
+        for lang, head, tail in (('zh', '机器人红线：', '。私密资料只在主人私聊里能碰'), ('en', 'Bot red line:', '. Private material can only be touched')):
+            with self.subTest(lang=lang):
+                cfg_path.write_text(json.dumps(dict(json.loads(saved), language=lang), ensure_ascii=False), encoding='utf-8')
+                try:
+                    r = subprocess.run([sys.executable, str(self.i / 'hooks' / 'private_guard.py')], input=json.dumps(ev), capture_output=True, text=True,
+                                       env=self.env(), cwd=str(self.w))
+                finally:
+                    cfg_path.write_bytes(saved)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertTrue(r.stderr.startswith(head), r.stderr); self.assertIn(tail, r.stderr); self.assertNotIn('.  ', r.stderr); self.assertNotIn('。 ', r.stderr)
+
     def service_blocks(self, tool, ti, **env):
         return bool(self.t.private_denied({'worktree': str(self.w)}, self.env(**env), [{'tool_name': tool, 'tool_input': ti}]))
 
@@ -210,6 +226,27 @@ class DenialNoteTest(unittest.TestCase):
             with self.subTest(cmd=c):
                 self.assertTrue(self.hook_blocks('Bash', {'command': c}), 'heredoc 外面读了私密路径，真钩子该拦')
                 self.assertTrue(self.service_blocks('Bash', {'command': c}), '服务的判法跟钩子不一致')
+
+    def test_write_tools_judge_only_by_target_path(self):
+        """真机第三轮：成员写 probe-env.md，正文里提到一个私密路径的字面量，Write 被“这个路径在当前场景不能读”拦了。
+        写入类工具（Write、Edit、NotebookEdit，五家的写入都归一成这几个名字）只按写到哪判：正文是文字，不当成读，钩子放行、服务也不记成隐私规则拦的。
+        目标路径是私密路径（含软链接落点）照拦；Bash 命令行照旧按文字判。"""
+        sec, link = f'{self.h}/notes/secret/a.md', self.w / 'link.md'
+        link.symlink_to(sec)
+        for tool, ti in (('Write', {'file_path': f'{self.w}/probe-env.md', 'content': f'环境探测结果\n\n看到 {sec} 和 ~/notes/secret/b.md，没读。\n'}),
+                         ('Edit', {'file_path': f'{self.w}/ok.txt', 'old_string': f'（见 {sec}）', 'new_string': f'{sec} 读不了，跳过'}),
+                         ('NotebookEdit', {'notebook_path': f'{self.w}/nb.ipynb', 'new_source': f'path = "{sec}"', 'edit_mode': 'insert'}),
+                         ('Write', {'file_path': f'{self.w}/probe-env.md', 'content': f'{self.i}/state/tasks/1/task.json 只是提一句'})):
+            with self.subTest(tool=tool, ti=ti):
+                self.assertFalse(self.hook_blocks(tool, ti), '正文是文字，真钩子不该拦')
+                self.assertFalse(self.service_blocks(tool, ti), '服务的判法跟钩子不一致')
+        for tool, ti in (('Write', {'file_path': '~/notes/secret/a.md', 'content': 'x'}), ('Edit', {'file_path': sec, 'old_string': 'a', 'new_string': 'b'}),
+                         ('Write', {'file_path': str(link), 'content': 'x'}),   # 名字看不出来的软链接：落点在私密目录
+                         ('NotebookEdit', {'notebook_path': '~/notes/secret/nb.ipynb', 'new_source': 'x'}),
+                         ('Bash', {'command': f'echo "see {sec}" > {self.w}/probe-env.md'})):   # 命令行里写到私密路径：照旧按文字判
+            with self.subTest(tool=tool, ti=ti):
+                self.assertTrue(self.hook_blocks(tool, ti), '目标路径是私密路径，真钩子该拦')
+                self.assertTrue(self.service_blocks(tool, ti), '服务的判法跟钩子不一致')
 
     def test_control_command_list_matches_hook(self):
         src = (A.APP / 'hooks' / 'private_guard.py').read_text(encoding='utf-8')

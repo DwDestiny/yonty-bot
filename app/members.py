@@ -46,6 +46,13 @@ def canon_input(tk, ns, value):
     """用户输入的协议词归一成存盘的中文系统词：中英文写法都认；认不出返回 None，调用方照旧报错。"""
     ident = tk.i18n.canon(ns, (value or "").strip())
     return tk.i18n.label(ns, ident, "zh") if ident else None
+
+
+def kind_disp(tk, kind):
+    """线的类型给人看的写法：存盘是中文系统词（版本、常驻），显示按实例语言查协议词表 line_kind（以前英文实例的建成员回执是
+    “Now owns the 常驻 line”）；表里没有的原样。"""
+    ident = tk.i18n.canon("line_kind", (kind or "").strip())
+    return tk.i18n.label("line_kind", ident, tk.LANG) if ident else (kind or "")
 GOAL_TODO = "（待补）"   # 机器值固定中文：成员 goal 缺省写它、todo_goal 按它认，不随语言变；给人看时才译（T('（待补）')）
 GOAL_TODO_EN = "(to be filled in)"   # 修复前英文实例存过的写法：认的时候一并算待补
 # 通用模板（参考各家 harness 内置的探查、执行这类子代理）：挂在现有角色上，给默认的档次、工具和会话方式
@@ -1873,14 +1880,15 @@ def add(tk, req, ctx):
     tk.decide(T('建成员'), member=m["name"], template=tpl, agent=ag, by=ctx.get("by", ""))
     tpl_disp = tk.i18n.label("template", tk.i18n.canon("template", tpl) or "", tk.LANG) or tpl   # 显示按实例语言（存盘仍是中文系统词）
     sess_disp = tk.i18n.label("session", tk.i18n.canon("session", sess) or "", tk.LANG) or sess
-    msg = T('成员 {0} 建好了：{1} · {2} · {3} · 会话{4}。', name, proj, tpl_disp, label(tk, m), sess_disp) + (tk.tr("member.auto_named", name=name) if auto else "")
+    gap = " " if tk.LANG == "en" else ""   # 回执是一句一句接起来的：英文的句号后面要有空格，中文不用（照搬就是“session: continue.Permissions: …”）
+    msg = T('成员 {0} 建好了：{1} · {2} · {3} · 会话{4}。', name, proj, tpl_disp, label(tk, m), sess_disp) + (gap + tk.tr("member.auto_named", name=name) if auto else "")
     if req.get("line"):
         ok, lm = bind_line(tk, m, req["line"], canon_input(tk, "line_kind", req.get("kind")) or "常驻", req.get("goal") or "")
         seg = lm if ok else T('线没开成：{0}', lm)
-        msg += seg if seg.endswith(("。", "！", "？", ".", "!", "?")) else seg + T('。')   # 开线这句自己成句：后面的“权限：”不粘在它尾巴上
+        msg += gap + (seg if seg.endswith(("。", "！", "？", ".", "!", "?")) else seg + T('。'))   # 开线这句自己成句：后面的“权限：”不粘在它尾巴上
     if perms is not None:
         st, pm = request(tk, get(tk, m["name"]), perms, req.get("why") or "", ctx.get("by", ""), ctx.get("notify"))
-        msg += T('权限：{0}。', pm)
+        msg += gap + T('权限：{0}。', pm)
     return True, msg
 
 
@@ -1991,7 +1999,7 @@ def bind_line(tk, m, line, kind, goal=""):
     line_open(tk, m["repo"], line, kind, m["name"], goal, m.get("by", ""))
     with editing(tk) as (ms, d):
         if not (lead and ms[m["name"]].get("line")): ms[m["name"]]["line"] = line   # 主负责人的第一条线记作主线，后面的不覆盖
-    return True, tk.tr("line.bound", kind=kind, line=line)
+    return True, tk.tr("line.bound", kind=kind_disp(tk, kind), line=line)
 
 
 def agent_switch_note(tk, m, before):
@@ -3171,7 +3179,7 @@ def command(tk, op, req, ctx):
         if do == "list":
             ls = lines(tk, project=ctx.get("project") or None)
             who = lambda key: name_of(tk, key) if key else T('没人')
-            return True, "\n".join(T('- {0}（{1} · {2}线 · {3} · 负责 {4}）', s['thing'], s['line'].get('project'), s['line'].get('kind'), T('开着') if s['line'].get('open') else T('收了'), who(s['line'].get('member'))) for s in ls) or T('还没有线。')
+            return True, "\n".join(T('- {0}（{1} · {2}线 · {3} · 负责 {4}）', s['thing'], s['line'].get('project'), kind_disp(tk, s['line'].get('kind')), T('开着') if s['line'].get('open') else T('收了'), who(s['line'].get('member'))) for s in ls) or T('还没有线。')
         if not ctx.get("write"): return False, T('线只由主人私聊这条链上的主控，或带团队的成员开、收')
         caller = (ctx.get("caller") or "").strip()
         cm = get(tk, caller) if caller else None
@@ -3194,10 +3202,10 @@ def command(tk, op, req, ctx):
             if m:
                 if m["repo"] != rp: return False, T('{0} 是 {1} 的成员，不是 {2} 的', display(m), m.get('project'), proj)
                 ok, msg = bind_line(tk, m, name, kind, req.get("goal") or "")
-                return ok, (T('开了{0}线“{1}”，', kind, name) + msg) if ok else msg
+                return ok, (T('开了{0}线“{1}”，', kind_disp(tk, kind), name) + msg) if ok else msg
             if kind not in KINDS: return False, T('线的类型只能是 版本 或 常驻')
             line_open(tk, rp, name, kind, "", req.get("goal") or "", ctx.get("by", ""))
-            return True, T('开了{0}线“{1}”，还没有负责的成员：用 member --do add --line {2} 建一个，或派活时服务按任务起。', kind, name, name)
+            return True, T('开了{0}线“{1}”，还没有负责的成员：用 member --do add --line {2} 建一个，或派活时服务按任务起。', kind_disp(tk, kind), name, name)
         if do == "assign":
             if not name or not m: return False, T('assign 要写 --name 线名 和 --member 成员')
             if caller and not mine((line_get(tk, rp, name) or {}).get("line", {}).get("member")): return False, T('“{0}”这条线现在的负责人不在你的团队里，不能改', name)

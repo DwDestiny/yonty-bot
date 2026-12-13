@@ -53,6 +53,8 @@ CLI = textwrap.dedent('''
     prompt = sys.argv[sys.argv.index('-p') + 1]
     mode, model = os.environ.get('FCB_MODE', 'ok'), os.environ.get('FCB_MODEL', 'GLM-5.4')
     def p(typ, **pl): print(json.dumps({'type': typ, 'sessionId': 'sess_1', 'payload': pl}), flush=True)
+    if mode == 'nostart':   # 起不来：沙箱里缺程序，一次模型请求都没发就退了，只往标准错误写话
+        sys.stderr.write("bwrap: Can't find source path /usr/bin/node: No such file or directory\\nError: Cannot find module '/opt/zcode/builtin.json'\\n"); sys.exit(127)
     p('session.updated', type='model_request_started', modelId=model)
     if prompt.startswith('[交接]'):
         print(json.dumps({'type': 'result', 'sessionId': 'sess_1', 'response': '摘要：做了一半', 'usage': {}}), flush=True); sys.exit()
@@ -333,6 +335,41 @@ class AgentTest(unittest.TestCase):
             t = self.go(mode, thing=mode + model)
             self.assertEqual((t['status'], t['agent_out']), ('done', 'infra'), (mode, self.t.events(t['id'])))
             self.assertIn(why, t['agent_why'])
+
+    def test_zero_model_requests_is_did_not_start_not_congestion(self):
+        """真机第三轮：ZCode 起不来（沙箱缺 node、builtin.json，一次模型请求都没发）也报“多半是模型拥堵，重试用完了”。
+        没出结果、适配层也没判出具体不对时：一次模型请求都没发出去的是“没起来”，带上标准错误最后一句；真发过请求、中途断了的才说拥堵。"""
+        os.environ['FCB_MODEL'] = 'GLM-5.4'
+        t = self.go('nostart', thing='nostart')
+        self.assertEqual((t['status'], t['agent_out']), ('done', 'infra'), self.t.events(t['id']))
+        self.assertIn('没起来', t['agent_why']); self.assertIn("Cannot find module '/opt/zcode/builtin.json'", t['agent_why']); self.assertNotIn('拥堵', t['agent_why'])
+        self.assertNotIn("Can't find source path", t['agent_why'], '只带最后一句')
+        t = self.go('crash', thing='crash-once')
+        self.assertEqual((t['status'], t['agent_out']), ('done', 'infra'), self.t.events(t['id']))
+        self.assertIn('拥堵', t['agent_why']); self.assertNotIn('没起来', t['agent_why'])   # 发过模型请求才断的：照旧说拥堵
+
+    def test_unfinished_why_for_every_family(self):
+        """四家带沙箱的流解析器：零模型请求就断的判没起来、带标准错误最后一句；有过模型回应才说拥堵；适配层自己判出的不对照旧用它的。
+        运行日志是多轮接着写的：上一轮留下的标准错误不算这一轮的；这一轮一行标准错误都没写就照实说。"""
+        ag, fresh = self.t.agents, lambda C: C('m', '/nonexistent/hook.log', 200)
+        no_start, congestion, own = '没起来：一次模型请求都没发出去就退了。标准错误最后一句：Error: no builtin.json', '多半是模型拥堵，重试用完了', '护栏钩子一次都没触发'
+        log = self.e.base / 'stream.log'; log.write_text('{"type":"result"}\nlast round: bwrap said goodbye\n', encoding='utf-8')
+        for C in (ag.ZStream, ag.AgyStream, ag.PiStream, ag.DevinStream):
+            start = log.stat().st_size
+            with open(log, 'a', encoding='utf-8') as f: f.write('{"type":"session.updated"}\nnode: not found\nError: no builtin.json\n')
+            st = fresh(C); self.assertEqual(self.t.unfinished_why(st, str(log), start), no_start, C.__name__)
+            st.trouble = own; self.assertEqual(self.t.unfinished_why(st, str(log), start), own, C.__name__)
+        one = {ag.ZStream: {'type': 'x', 'sessionId': 's', 'payload': {'type': 'model_request_started', 'modelId': 'm'}},
+               ag.AgyStream: {'event': 'step_update', 'step_update': {'step_type': 'agent_response', 'state': 'DONE', 'text_delta': 'hi', 'usage': {}}},
+               ag.PiStream: {'type': 'message_end', 'message': {'role': 'assistant', 'provider': 'p', 'model': 'm', 'stopReason': 'end_turn', 'usage': {}}},
+               ag.DevinStream: {'ev': 'text', 'text': 'hi'}}
+        for C, ev in one.items():
+            st = fresh(C); st.feed(ev); self.assertEqual(self.t.unfinished_why(st, str(log), log.stat().st_size), congestion, C.__name__)
+        st = fresh(ag.DevinStream); st.feed({'ev': 'tool', 'id': '1', 'name': 'shell', 'input': {}})
+        self.assertEqual(self.t.unfinished_why(st, str(log), log.stat().st_size), congestion, '调过工具也算模型答过话')
+        with open(log, 'a', encoding='utf-8') as f: f.write('{"type":"session.updated"}\n')
+        self.assertEqual(self.t.unfinished_why(fresh(ag.ZStream), str(log), log.stat().st_size - len('{"type":"session.updated"}\n')),
+                         '没起来：一次模型请求都没发出去就退了，标准错误是空的')
 
     def test_first_result_kept(self):
         t = self.go(); n = t['id']

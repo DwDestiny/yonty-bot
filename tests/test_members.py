@@ -702,6 +702,45 @@ class EnglishLegacyReceiptTest(Base):
         self.assertIn(f'retry directly after approval ({self.pending_member_pid("New")})', said); self.assertNotIn('upgrade', said)
 
 
+class EnglishReceiptPunctuationTest(Base):
+    """真机第三轮：英文实例建成员的回执两句粘连（“session: continue.Permissions: …”：中文句号后面不加空格，英文照搬）、
+    失败回执的服务注右括号是全角。英文实例下这些回执里没有全角标点，句子之间有空格。"""
+    LANG = 'en'
+
+    @staticmethod
+    def fullwidth(text):
+        return sorted({c for c in text if unicodedata.east_asian_width(c) in ('W', 'F') and not ('\u4e00' <= c <= '\u9fff')})
+
+    def glued(self, text):
+        return re.findall(r'[.!?][A-Z]', text)   # 句末标点后面直接跟大写字母：两句粘在一起了
+
+    def test_member_receipts_and_denied_note_have_english_punctuation(self):
+        ok, msg = self.cmd('member', do='add', name='Min', repo=self.repo, intro='x', objective='y', line='X-line', mcp='gmail', why='to read mail')
+        self.assertTrue(ok, msg)
+        for piece in (msg, self.cmd('member', do='add', name='Auto', repo=self.repo, intro='x', objective='y', mcp='gmail', why='w')[1],
+                      self.cmd('member', do='add', name='Min2', repo=self.repo, intro='x', objective='y', line='Taken', mcp='gmail', why='w')[1]):
+            self.assertEqual(self.fullwidth(piece), [], piece); self.assertEqual(self.glued(piece), [], piece)
+        self.assertIn('. Permissions: ', msg); self.assertIn('. Now owns the resident line ', msg)
+        for note in (self.t.denied_note(set(), {'Bash', 'Edit'}), self.t.denied_note({'Read'}, {'Edit'})):
+            self.assertEqual(self.fullwidth(note), [], note); self.assertEqual(self.glued(note), [], note)
+        self.assertEqual(self.t.denied_note(set(), {'Bash', 'Edit'}), '\n\n(some operations were blocked by permissions: Bash, Edit)')
+        self.assertTrue(self.t.denied_note({'Read'}, {'Edit'}).endswith('(some operations were blocked by permissions: Edit)'))
+
+    def test_line_kind_is_shown_in_the_instance_language(self):
+        """线的类型存盘是中文系统词（版本、常驻），给人看时按实例语言查协议词表：以前英文实例的建成员回执是“Now owns the 常驻 line”。
+        建成员回执、开线回执、线清单三处都译；存盘的值不变。"""
+        for kind, shown in (('常驻', 'resident'), ('版本', 'versioned')):
+            ok, msg = self.cmd('member', do='add', name='K' + shown[1:4], repo=self.repo, intro='x', objective='y', line='L-' + shown, kind=kind)
+            self.assertTrue(ok, msg)
+            self.assertIn(f'Now owns the {shown} line', msg); self.assertNotIn(kind, msg)
+            self.assertEqual(self.M.line_get(self.me, self.repo, 'L-' + shown)['line']['kind'], kind, '存盘仍是中文系统词')
+        ok, msg = self.cmd('line', do='open', name='Solo', repo=self.repo, kind='版本')
+        self.assertTrue(ok, msg); self.assertIn('Opened the versioned line', msg); self.assertNotIn('版本', msg)
+        listed = self.cmd('line', do='list')[1]
+        for want in ('resident line', 'versioned line'): self.assertIn(want, listed)
+        self.assertEqual([], [w for w in ('常驻', '版本') if w in listed], listed)
+
+
 class HandOverTest(Base):
     """P1b MR5：权限跟成员走，换智能体不清权限。带权限范围的成员任务照样换家，交接时在任务锁里按成员重新冻结同一份范围。"""
     OLD_WORDING = ('不跨智能体', '重新走权限批准', '按它现在这家批的', '按成员的智能体', 'PERM_AGENT_BOUND')

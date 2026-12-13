@@ -5,7 +5,7 @@ Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_PRIVATE（
 Output: 命中时 exit 2，stderr 写原因；改写搜索命令时输出 updatedInput；否则 exit 0
 Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
 配置（config.json 的 private）:
-  paths:        正则列表，工具参数里出现就拦（路径里的 ~ 和 $HOME 会先展开）
+  paths:        正则列表，工具参数里出现就拦（路径里的 ~ 和 $HOME 会先展开）；Write、Edit 这类写入工具只看写到哪，正文是文字、里面提到不算
   search_roots: [{"root": "~/notes", "exclude": ["**/private/**"]}]
                 对这些目录的全库 rg/grep 自动加排除规则；Grep/Glob 工具和 find 等不能对整个目录用
 """
@@ -121,11 +121,16 @@ except Exception:
 
 
 def block(msg):
-    sys.stderr.write(REDLINE_PREFIX + msg + T(' 私密资料只在主人私聊里能碰，被拦了不要绕路。确实要读，用 python3 ') + os.path.join(inst or ".", "tasks.py")
+    """拦截原因（都以句号收尾）接一句“私密资料只在主人私聊里能碰…”：两句之间留多少空看句末标点，中文句号后面不加空格、英文句号后面加一个
+    （空格以前写死在下一句开头，中文实例是“…不能读。 私密资料…”）。scope_guard 的 block 是同一条规则。"""
+    msg = (REDLINE_PREFIX + msg).rstrip()
+    msg = msg if msg.endswith(("。", "！", "？", ".", "!", "?")) else msg + T('。')
+    sys.stderr.write(msg + ("" if msg.endswith(("。", "！", "？")) else " ") + T('私密资料只在主人私聊里能碰，被拦了不要绕路。确实要读，用 python3 ')
+                     + os.path.join(inst or ".", "tasks.py")
                      + T(' grant --read 绝对路径 --why 做什么用 申请，主人批了服务替你读。\n')); sys.exit(2)
 
 
-# 按路径规则拦不拦只有一份判法（wfpath.private_hit）：入参里写到私密路径（config 的 private.paths、实例自己的运行态和主人私聊收到的附件），
+# 按路径规则拦不拦只有一份判法（wfpath.private_hit）：入参里写到私密路径（config 的 private.paths、实例自己的运行态和主人私聊收到的附件；写入类工具只看写到哪），
 # 或者对搜索根目录整个翻、整个搜。失败回执的服务注（tasks_run.private_denied）用同一个函数分清是隐私规则拦的还是权限范围拦的，不另写一套。
 kind, hit = wfpath.private_hit(tool, ti, cfg, inst, HOME, SCOPE_READ)
 if kind == "path":

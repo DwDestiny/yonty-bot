@@ -27,8 +27,22 @@ tool = data.get("tool_name", "")
 native_tool = str(data.get("yb_native_tool") or tool)
 
 
+SENTENCE_END = ("。", "！", "？", ".", "!", "?")
+ZH_END = SENTENCE_END[:3]
+
+
+def sentence_gap(msg):
+    """写完的一句和下一句之间的间隔，看前一句的句末标点：中文的句号、叹号、问号后面不加空格，英文的后面加一个
+    （空格写死在下一句开头的话，中文实例是“…读边界里。 被拦了不要绕路。”）。private_guard 的 block 是同一条规则。"""
+    return "" if msg.endswith(ZH_END) else " "
+
+
 def block(msg):
-    sys.stderr.write(msg + T(' 被拦了不要绕路。\n')); sys.exit(2)
+    """拦截原因接一句“被拦了不要绕路”。词表里的原因多数自己不带句末标点（scope.read_boundary 这些）：按实例语言补一个再接，
+    不然英文实例是“…approved read boundary If you're blocked…”，两句粘在一起；两句之间留多少空看句末标点（sentence_gap）。"""
+    msg = msg.rstrip()
+    msg = msg if msg.endswith(SENTENCE_END) else msg + T('。')
+    sys.stderr.write(msg + sentence_gap(msg) + T('被拦了不要绕路。\n')); sys.exit(2)
 
 
 def shell_has_bad_control(cmd):

@@ -2957,6 +2957,11 @@ class DevinStream:
         self.notes, self.cloud_use, self.overage_told = [], {}, False   # notes：要告诉主人的话（申请显卡要点同意、用了按需额度），run 循环取走；cloud_use：云端累计用量（acu、overage）
         self.spent = {}   # 这一轮已经花掉的用量。出了问题（trouble）没有 result 事件时也留着，服务照样记进任务的累计
 
+    @property
+    def requests(self):
+        """这一轮见过的模型回应，服务按“一次都没有”判没起来（tasks_run.unfinished_why）。Devin 的事件里没有单独的模型请求：出过文字、调过工具都算模型答过话。"""
+        return self.tools + int(bool(self.buf or self.last))
+
     def _flush(self):
         if not self.buf.strip(): self.buf = ""; return []
         self.last, self.buf = self.buf, ""
