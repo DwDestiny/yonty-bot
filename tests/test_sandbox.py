@@ -146,17 +146,38 @@ class SandboxTest(unittest.TestCase):
             tool.unlink(); tool.symlink_to(second / 'bin' / 'tool')
             self.assertEqual(self.t._pkg_roots([str(d)]), [str(second)], '链路改指后必须拿回新 B 的根，旧 A 的不能还在')
 
-    def test_tool_runtime_chain_binds_only_the_intermediate_link(self):
-        """PATH 工具经中间软链（系统 alternatives 的形状）落地：只带回那一环，不把整级中间目录带回沙箱。"""
+    def test_tool_runtime_chain_records_only_the_intermediate_link(self):
+        """PATH 工具经中间软链（系统 alternatives 的形状）落地：只重建那一环，不把整级中间目录带回沙箱。"""
         d = Path(tempfile.mkdtemp(prefix='yb-runtime-chain-')); self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
         alt, root = d / 'alternatives', d / 'runtime'
         (root / 'bin').mkdir(parents=True); alt.mkdir()
         (root / 'bin' / 'tool').write_text('x')
         (alt / 'tool').symlink_to(root / 'bin' / 'tool')
         (d / 'tool').symlink_to(alt / 'tool')
-        got = self.t._tool_runtime_roots([str(d)])
-        self.assertIn(str(alt / 'tool'), got)
+        got, links = self.t._tool_runtime_scan([str(d)])
+        self.assertEqual(links, {str(alt / 'tool'): str(root / 'bin' / 'tool')})
+        self.assertIn(str(root / 'bin' / 'tool'), got, '软链保持软链后，落点文件本身要在箱里存在')
         self.assertNotIn(str(alt), got, '中间目录整级放回会带着几百条无关软链反复扫')
+        args = self.t._tool_runtime_link_args({**links, '/proc/tool': '/x/tool', '/dev/tool': '/x/tool'}, [])
+        self.assertIn('--symlink', args)
+        self.assertNotIn('/proc/tool', args, '/proc 是箱里新挂的虚拟文件系统，不按宿主路径往里造工具链')
+        self.assertNotIn('/dev/tool', args, '/dev 是箱里新挂的虚拟文件系统，不按宿主路径往里造工具链')
+
+    def test_tool_runtime_chain_keeps_the_intermediate_link_a_link_in_box(self):
+        """中间软链在箱里仍要是软链：bind 这一环会把它变成落点文件，/proc/self/exe 随之停在中间路径，
+        靠自身路径找安装前缀的运行时（Node、按解释器位置找库的 Python）会起错根。"""
+        d = Path(tempfile.mkdtemp(prefix='yb-runtime-link-')); self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        alt, root, bindir = d / 'alternatives', d / 'runtime', d / 'bin'
+        (root / 'bin').mkdir(parents=True); alt.mkdir(); bindir.mkdir()
+        (root / 'bin' / 'tool').write_text('#!/bin/sh\necho TOOL\n'); (root / 'bin' / 'tool').chmod(0o755)
+        (alt / 'tool').symlink_to(root / 'bin' / 'tool')
+        (bindir / 'tool').symlink_to(alt / 'tool')
+        old = os.environ.get('PATH', ''); os.environ['PATH'] = str(bindir) + os.pathsep + old
+        self.addCleanup(lambda: os.environ.__setitem__('PATH', old))
+        r = self.box(f'test -L {alt / "tool"} && echo LINK; readlink {alt / "tool"} 2>&1; test -x {root / "bin" / "tool"} && echo TARGET')
+        self.assertIn('LINK', r.stdout, r.stdout + r.stderr)
+        self.assertIn(str(root / 'bin' / 'tool'), r.stdout, r.stdout + r.stderr)
+        self.assertIn('TARGET', r.stdout, r.stdout + r.stderr)
 
     def test_fire_always_own_thing(self):
         import importlib.util

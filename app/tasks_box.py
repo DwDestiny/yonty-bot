@@ -33,7 +33,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_tool_runtime_roots", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -73,10 +73,12 @@ def _pkg_roots(dirs):
     return _pkg_roots_scan(dirs)
 
 
-def _tool_runtime_roots_scan(dirs):
-    """PATH 目录里的软链工具真正落在别处时，把软链链路和版本化安装根只读放回。只沿软链落点收窄：
-    中间经过的软链按原路径放回（bind 落到目标）、落点所在安装前缀（nodejs/current 这类）放回去；不按软链把整个家目录或 .local 放回去。"""
-    out = []
+def _tool_runtime_scan(dirs):
+    """PATH 目录里的软链工具真正落在别处时，沿软链落点收窄：返回（要只读放回的文件和安装根，中间软链 -> 原样目标）。
+    中间那一环不能用 --ro-bind 放回：bind 会把软链变成落点文件，挂上新 /proc 后 /proc/self/exe 就停在中间路径，
+    Node、Python 这类靠自身路径找安装前缀的运行时会起错根。这里只记录这一环，后面用 --symlink 原样重建；
+    重建过中间环时落点文件本身、以及落点所在安装前缀（nodejs/current 这类）放回去，不按软链把整个中间目录、家目录或 .local 放回去。"""
+    out, links = [], {}
     for d in dirs:
         if not os.path.isdir(d): continue
         names = sorted(os.listdir(d))
@@ -86,22 +88,33 @@ def _tool_runtime_roots_scan(dirs):
             target = os.readlink(p)
             q = target if os.path.isabs(target) else os.path.normpath(os.path.join(d, target))
             seen = set()
+            recreated = False
             while q not in seen:
                 seen.add(q)
                 parent = os.path.dirname(q)
-                if os.path.islink(q) and parent != d: out.append(q)   # 只放回这一环本身（bind 会落到它的目标），不把整级 alternatives/bin 目录带进来扫和放行
+                islink = os.path.islink(q)
+                if islink and parent != d: links[q], recreated = os.readlink(q), True   # 只重建这一环本身，不带进整级 alternatives/bin 目录
                 if os.path.basename(parent) == "bin":
                     root = os.path.dirname(parent)
                     if os.path.basename(root) not in (".local", "home") and root not in (os.path.sep, os.path.expanduser("~")): out.append(root)
-                if not os.path.islink(q): break
+                if not islink:
+                    if recreated and os.path.isfile(q): out.append(q)   # 重建的中间环保持软链后落点本身必须在箱里存在；只放这个文件，不放整级目录
+                    break
                 target = os.readlink(q)
                 q = target if os.path.isabs(target) else os.path.normpath(os.path.join(parent, target))
-    return out
+    return out, links
 
 
 def _tool_runtime_roots(dirs):
     """每次现扫不缓存，原因同 _pkg_roots。"""
-    return _tool_runtime_roots_scan(dirs)
+    return tk._tool_runtime_scan(dirs)[0]
+
+
+def _tool_runtime_link_args(links, visible):
+    """在箱里重建中间软链。已经在某个放回目录里的不用重建（那级目录本来就允许看，里面原来的软链还在）；
+    /proc、/dev 是箱里新挂的虚拟文件系统，不按宿主路径往里造工具链，避免盖住运行面。"""
+    return sum((["--symlink", target, p] for p, target in sorted(links.items())
+                if not any(tk._under(p, [d]) for d in visible) and not tk._under(p, ["/proc", "/dev"])), [])
 
 
 def _under(p, ds): return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)
@@ -403,12 +416,14 @@ def _sandbox(t, inst=True):
     cls = [] if ag.boxed else [os.path.dirname(os.path.realpath(os.path.join(d, "claude"))) for d in path if os.path.exists(os.path.join(d, "claude"))]
     ro = [repo, *(ag.reads() if ag.boxed else [cdir])] + reads + path + cls + [os.path.realpath(sys.prefix)] + \
          [tk._rp(x) for x in tk.T.get("sandbox_read") or []]   # 实例配置里额外只读放回的（装在家目录里的 MCP 服务器、工具链）
-    ro += tk._pkg_roots(path) + tk._tool_runtime_roots(path)   # npm 包根和 node 这类版本化运行根：软链才走得通
+    runtime_roots, runtime_links = tk._tool_runtime_scan(path)
+    ro += tk._pkg_roots(path) + runtime_roots   # npm 包根和 node 这类版本化运行根：软链才走得通
     broad = {os.path.realpath(x) for x in ("/", "/home", "/tmp", "/var", "/etc", home, tk._rp("/tmp"))}
     ro = [p for p in dict.fromkeys(ro) if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
     covered = [] if ag.boxed else [os.path.join(cdir, d) for d in tk.CLAUDE_STATE]   # 反正整个盖掉，不用看里面
     keep, cover = tk._fit(ro + [wt], [repo, wt, *([] if ag.boxed else [cdir]), *reads, *cls, os.path.realpath(sys.prefix)], reads, () if ag.boxed else (cdir,), covered)
     ro = [p for p in keep if p in ro]
+    link_args = tk._tool_runtime_link_args(runtime_links, ro + ["/usr"])
     a = tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in ro), [])
     if not inst:   # 钩子改写 shell 进的箱（shell_box）：实例目录整个盖掉、什么都不放回，可写的只有工作树和本任务的箱内 HOME
         a += ["--bind", wt, wt, "--tmpfs", tk.ROOT]
@@ -418,7 +433,7 @@ def _sandbox(t, inst=True):
         a += ["--bind", sh, sh]
         for w in tk.T.get("sandbox_write") or []:
             w = tk._rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
-        return a + sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover + ["--remount-ro", td, "--remount-ro", tk.ROOT]
+        return a + sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + link_args + cover + ["--remount-ro", td, "--remount-ro", tk.ROOT]
     # 实例目录盖掉，按白名单放回：代码、钩子、角色、动作定义、守则、配置；别的（inbox 里的附件、logs、旁听名单、_tmp……）都看不到
     inside = [p for p in (repo if tk._rp(tk.ROOT) != repo else os.path.join(repo, ".git"), ) if tk._under(p, [tk._rp(tk.ROOT)]) and os.path.exists(p)]
     # config.json 不按白名单放回原件，下面挂副本（钩子和箱内服务通道读的策略字段以外的一律不进箱：ID、密钥、apiKey、云端环境 ID）
@@ -437,7 +452,7 @@ def _sandbox(t, inst=True):
     a += sum((["--ro-bind", "/dev/null", fs[n]] for n in (".lock", ".outbox.lock")), [])   # 只读文件也能加锁：看得见就能占着锁卡住服务
     for w in tk.T.get("sandbox_write") or []:   # 实例配置里额外给定时运行写的目录（构建缓存之类）
         w = tk._rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
-    a += sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + cover
+    a += sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + link_args + cover   # 软链先重建、私密后盖：冲突时私密边界赢，工具宁可不可用
     if ag.boxed: return a + ag.binds(tk._me(), t) + ["--remount-ro", st, "--remount-ro", tk.ROOT]   # 别家的智能体看不到 Claude 的登录态和会话
     rf = tk.rules_for_task(t)   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
     if rf != tk.RULES and os.path.isfile(rf): a += ["--ro-bind", rf, rf]
@@ -464,13 +479,15 @@ def probe_box(scope_path, repo=None, files=()):
     path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     files = [f for f in (os.path.realpath(x) for x in files) if tk._under(f, reads + [tk._rp(repo)] * bool(repo))]   # 探针提到的文件只认仓库和范围-读里的
     broad = {os.path.realpath(x) for x in ("/", "/home", "/tmp", "/var", "/etc", tk._rp("~"), tk._rp("/tmp"))}
-    back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path + tk._pkg_roots(path) + tk._tool_runtime_roots(path))
+    runtime_roots, runtime_links = tk._tool_runtime_scan(path)
+    back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + path + tk._pkg_roots(path) + runtime_roots)
             if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
     try: back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
     except ValueError as e:
         tk.decide("probe_box_failed", why=str(e)[:300])
         return None   # 配置正则写错：探针按跑不了处理，调用方提醒主人；不能抛出去拖垮同一拍别的定时任务
-    return tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in back), []) + cover + ["--tmpfs", tk.ROOT]
+    link_args = tk._tool_runtime_link_args(runtime_links, back + ["/usr"])
+    return tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in back), []) + link_args + cover + ["--tmpfs", tk.ROOT]
 
 
 def _scope(t):
