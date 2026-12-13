@@ -1,6 +1,6 @@
 # GEB-L3
 # Input: tests/、scripts/ci/（分片脚本和耗时表）、docs/assets/source/<目录> 里的检查脚本。
-# Output: 每次触发都跑：全量测试（几片同时在 GitHub 自带机器上跑，各片相加等于全量，一条不跳）、文档检查和隐私扫描、页面检查、ci-ok 汇总结果；改到 app/、scripts/、UPGRADE.json、本文件，或在 release/** 分支上时，另跑 Linux 容器矩阵。
+# Output: 每次触发都跑：全量测试（几片同时在 GitHub 自带机器上跑，各片相加等于全量，一条不跳）、文档检查和隐私扫描、页面检查、ci-ok 汇总结果（并比对各文件实测耗时和时长表，只警告不红）；改到 app/、scripts/、UPGRADE.json、本文件，或在 release/** 分支上时，另跑 Linux 容器矩阵。
 # Pos: 全仓唯一的 CI。只认本仓的 main、ci/**、release/** 推送和手动触发，别人 fork 的代码不上机；
 #   不带任何外部凭证；只用 actions/cache 缓存安装包，不传产物。说明见 docs/ci.md。
 name: ci
@@ -763,7 +763,25 @@ jobs:
     needs: [shards, docs, test, matrix-decide, linux-matrix]
     if: ${{ always() && !cancelled() }}
     timeout-minutes: 5
+    permissions:
+      actions: read   # 拉本次运行的作业日志，比对实测耗时和时长表
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 比对各文件实测耗时和时长表（只警告，不红）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if gh run view "$RUN_ID" --log > /tmp/ci-run.log 2>/tmp/ci-run-log-err.txt; then
+            python3 scripts/ci/split_tests.py compare /tmp/ci-run.log || echo "耗时比对没跑成（不卡合并）"
+          else
+            echo "作业日志拉取失败，跳过耗时比对（不卡合并）：$(cat /tmp/ci-run-log-err.txt)"
+          fi
+
       - name: 汇总检查结果
         env:
           SHARDS_RESULT: ${{ needs.shards.result }}
