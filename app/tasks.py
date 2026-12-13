@@ -1536,7 +1536,7 @@ def hand_over(tid, why, out, text, ask=True, out_kind=""):
             decide(plabel("decision", "scope_refreeze_failed"), task=ref(t), to=nxt, why=scope_why[:300])
             raise RuntimeError(tr("tasks.handover_scope_failed", why=scope_why) + why)
         err = agent_unbox(t)   # 已是这次交接的执行者：现在才拆建工作树；失败时任务还没改，下一次能原样重试
-        if err: raise RuntimeError(_T('换人没成：{0}。{1}', err, why))
+        if err: raise RuntimeError(_T('换人没成：{0}。{1}', sentence_body(err), why))
         cls, old = agents.AGENTS.get(nxt), agent_of(t).label
         builtin = bool(getattr(cls, "builtin", False))
         back = (t.get("agent_back") or TIERS[0]) if builtin else {"model": choice.get("model") or "", "effort": choice.get("effort") or ""}

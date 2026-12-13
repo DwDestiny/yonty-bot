@@ -758,6 +758,27 @@ class HandOverTest(Base):
         self.assertFalse(t.get('clone'))
         self.assertEqual((Path(t['worktree']) / 'wip.txt').read_text(encoding='utf-8'), '还没提交\n')
 
+    def test_handover_failure_reason_does_not_double_punctuation(self):
+        """交接前的 wip 提交被仓库钩子拒绝：给主人的换人失败原因是一句完整人话，不拼出“再试一次。。”。"""
+        cls, boxed = self.t.agents.AGENTS['agy'], self.t.agents.AGENTS['agy'].boxed
+        cls.boxed = False
+        hook = Path(self.e.repo) / '.git' / 'hooks' / 'pre-commit'
+        hook.write_text('#!/bin/sh\necho "pre-commit 拒绝" >&2\nexit 1\n', encoding='utf-8')
+        hook.chmod(0o755)
+        try:
+            t = self.scoped_ann()
+            self.t.update(t['id'], scope='', scope_kind='', box_scope=False)
+            self.t.update(t['id'], _force=True, base=self.t.make_worktree(self.t.load(t['id'])), session_started=True)
+            t = self.t.load(t['id'])
+            (Path(t['worktree']) / 'wip.txt').write_text('还没提交\n', encoding='utf-8')
+            with self.assertRaises(RuntimeError) as cm: self.t.hand_over(t['id'], '模型请求超了', '', '')
+        finally:
+            cls.boxed = boxed
+            hook.unlink(missing_ok=True)
+        msg = str(cm.exception)
+        self.assertNotIn('。。', msg)
+        self.assertIn('再试一次。模型请求超了', msg)
+
     def test_handover_prompt_says_where_uncommitted_wip_is(self):
         """旧负责人在独立 clone 里还有没提交的改动：换人会先存成 wip 提交，给新负责人的交接写清它在任务分支的哪个提交里。"""
         t = self.scoped_ann()

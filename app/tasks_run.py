@@ -1263,7 +1263,7 @@ def _run(tid):
                 cur = tk.load(tid)
                 clone_why = tk.clone_fetch(cur) if cur.get("clone") else ""
                 if clone_why:
-                    fw = tk.git_step_why(cur, T('git 拉分支没成'), clone_why)
+                    fw = tk.sentence_body(tk.git_step_why(cur, T('git 拉分支没成'), clone_why))
                     text += "\n\n" + T('分支没拉回主仓库：{0}。改动还在 clone 路径 {1}，先别删。', fw, cur.get("worktree") or "")
                 if ag.boxed:
                     pub = "" if clone_why else tk.agent_publish(tk.load(tid), text)
