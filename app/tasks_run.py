@@ -1147,20 +1147,41 @@ def _run(tid):
                 wt = t.get("worktree", "")
                 dirty = ""
                 if not tk.is_chat_task(t) and os.path.isdir(wt):
-                    dirty = tk.clone_git(t, "status", "--porcelain").strip() if t.get("clone") else tk.git(wt, "status", "--porcelain").stdout.strip()
+                    if t.get("clone"):
+                        st = tk.clone_git(t, "status", "--porcelain", result=True)
+                        dirty = st.stdout.strip() if st is not None and st.returncode == 0 else "?"
+                    else:
+                        dirty = tk.git(wt, "status", "--porcelain").stdout.strip()
                 if dirty:   # 交回时还有没提交的改动：服务代交进任务分支，不然合并就丢（验收会话同做法，en-real 真机撞过）。独立 clone 里的 git 只在沙箱里跑
                     locked = [f for f in (t.get("accept_files") or []) if not t.get("accept_unlocked")]   # 锁着的验收测试文件例外：成员不许改，代交把它们收进分支会把篡改钉死（验收锁就再解不开了）
                     if t.get("clone"):
-                        before = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
-                        tk.clone_git(t, "add", "-A", "--", ".", *[":(exclude)" + f for f in locked])
-                        if tk.clone_git(t, "diff", "--cached", "--name-only").strip():   # 剔完锁着的验收文件还有剩才代交；只剩它们的话是闸门管的事，不是待交的活
-                            tk.clone_git(t, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-q", "--no-verify", "-m", T('交回时还没提交的改动（服务代交）'))
-                            short = tk.clone_git(t, "rev-parse", "--short", "HEAD").strip()
-                            if short and short != before:
-                                add_note(T('\n\n（服务注：交回时工作树里还有没提交的改动，服务已替你提交进任务分支。下次自己提交：服务代交的提交信息说不清每处改动是为什么。）'),
-                                         '\n\n' + T('成员没提交的改动服务已代为提交（提交 {0}）。', short))
+                        def clone_commit_failed(step, r):
+                            why = tk.git_step_why(t, step, (r.stderr or r.stdout) if r is not None else tk.box_why(t))
+                            add_note(T('\n\n（服务注：交回时工作树里还有没提交的改动，服务在独立 clone 里代交没成：{0}。改动还在 clone 路径 {1} 的工作区里，没进任务分支；不要直接清理。要取出，处理好原因后请主人发 /task clean {2} 存档后清，服务会先存成存档提交再删 clone。）', why, wt, tk.ref(t)),
+                                     '\n\n' + T('成员没提交的改动服务在独立 clone 里代交没成：{0}。改动还在 clone 路径 {1} 的工作区里，没进任务分支；不要直接清理。要取出，处理好原因后发 /task clean {2} 存档后清，服务会先存成存档提交再删 clone。', why, wt, tk.ref(t)))
+                        before_r = tk.clone_git(t, "rev-parse", "--short", "HEAD", result=True)
+                        if before_r is None or before_r.returncode:
+                            clone_commit_failed(T('git 问分支头没成'), before_r)
+                        else:
+                            ar = tk.clone_git(t, "add", "-A", "--", ".", *[":(exclude)" + f for f in locked], result=True)
+                            if ar is None or ar.returncode:
+                                clone_commit_failed(T('git 没加成'), ar)
                             else:
-                                add_note(T('\n\n（服务注：交回时工作树里还有没提交的改动，服务在独立 clone 里代交没成。改动还在这个 clone 的工作区里，没进任务分支；不要直接清理。要取出，请主人发 /task clean {0} 存档后清，服务会先存成存档提交再删 clone。）', tk.ref(t)))
+                                dr = tk.clone_git(t, "diff", "--cached", "--name-only", result=True)
+                                if dr is None or dr.returncode:
+                                    clone_commit_failed(T('git 看暂存改动没成'), dr)
+                                elif dr.stdout.strip():   # 剔完锁着的验收文件还有剩才代交；只剩它们的话是闸门管的事，不是待交的活
+                                    cr = tk.clone_git(t, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-q", "-m", T('交回时还没提交的改动（服务代交）'), result=True)
+                                    if cr is None or cr.returncode:
+                                        clone_commit_failed(T('git 提交没成'), cr)
+                                    else:
+                                        head_r = tk.clone_git(t, "rev-parse", "--short", "HEAD", result=True)
+                                        short = head_r.stdout.strip() if head_r is not None and head_r.returncode == 0 else ""
+                                        if short and short != before_r.stdout.strip():
+                                            add_note(T('\n\n（服务注：交回时工作树里还有没提交的改动，服务已替你提交进任务分支。下次自己提交：服务代交的提交信息说不清每处改动是为什么。）'),
+                                                     '\n\n' + T('成员没提交的改动服务已代为提交（提交 {0}）。', short))
+                                        else:
+                                            clone_commit_failed(T('git 提交没成'), head_r)
                     else:
                         tk.git(wt, "add", "-A", "--", ".", *[":(exclude)" + f for f in locked])
                         if tk.git(wt, "diff", "--cached", "--quiet").returncode:
@@ -1213,7 +1234,9 @@ def _run(tid):
                     text = T('结论：没定验证命令，服务没复核') + tk.accept_note(t) + "\n\n" + handover_note(tk.load(tid)) + text
                 cur = tk.load(tid)
                 clone_why = tk.clone_fetch(cur) if cur.get("clone") else ""
-                if clone_why: text += "\n\n" + T('分支没拉回主仓库：{0}', clone_why)
+                if clone_why:
+                    fw = tk.git_step_why(cur, T('git 拉分支没成'), clone_why)
+                    text += "\n\n" + T('分支没拉回主仓库：{0}。改动还在 clone 路径 {1}，先别删。', fw, cur.get("worktree") or "")
                 if ag.boxed:
                     pub = "" if clone_why else tk.agent_publish(tk.load(tid), text)
                     if pub: text += "\n\n" + pub

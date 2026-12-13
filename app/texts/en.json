@@ -2572,5 +2572,22 @@
   "回复里的 @所有人、表格和小标题已由服务改成纯文字。": "The service changed @everyone, tables, and headings in the reply to plain text.",
   "（未经服务复跑：这一轮没有对应的验证命令记录）": " (not re-run by the service: no matching verify-command record this turn)",
   "｜交给 {0}｜{1}｜来过 {2} 次": " | to {0} | {1} | fired {2} time(s)",
-  "｜含“{0}”": " | contains \"{0}\""
+  "｜含“{0}”": " | contains \"{0}\"",
+  "（git：{0}）": "(git: {0})",
+  "确认没有 git 进程在跑后，删掉 {0} 里的 .git/index.lock，再试一次。": "After confirming no git process is running, delete .git/index.lock in {0}, then try again.",
+  "修好本机签名钥匙，或按仓库维护者的意思调整签名要求，再试一次。": "Fix the signing key on this machine, or adjust the repository signing requirement as the repository maintainer intends, then try again.",
+  "到 clone 路径 {0} 里手动处理后再试一次。": "Handle it manually in the clone path {0}, then try again.",
+  "到工作区 {0} 里手动处理后再试一次。": "Handle it manually in the workspace {0}, then try again.",
+  "{0}：{1}；{2}": "{0}: {1}; {2}",
+  "{0}：{1}": "{0}: {1}",
+  "git 没加成": "git add failed",
+  "git 提交没成": "git commit failed",
+  "git 看暂存改动没成": "git could not inspect the staged changes",
+  "git 问分支头没成": "git could not read the branch head",
+  "git 问工作区状态没成": "git could not read the workspace status",
+  "git 拉分支没成": "git failed to pull the branch back",
+  "\n\n（服务注：交回时工作树里还有没提交的改动，服务在独立 clone 里代交没成：{0}。改动还在 clone 路径 {1} 的工作区里，没进任务分支；不要直接清理。要取出，处理好原因后请主人发 /task clean {2} 存档后清，服务会先存成存档提交再删 clone。）": "\n\n(Service note: there were uncommitted changes in the worktree when you handed back, and the service could not commit them inside the independent clone: {0}. The changes are still in the workspace at clone path {1} and are not on the task branch; do not clean it directly. To retrieve them, fix the cause and ask the owner to send /task clean {2} archive; the service will save them as an archive commit before deleting the clone.)",
+  "成员没提交的改动服务在独立 clone 里代交没成：{0}。改动还在 clone 路径 {1} 的工作区里，没进任务分支；不要直接清理。要取出，处理好原因后发 /task clean {2} 存档后清，服务会先存成存档提交再删 clone。": "The member's uncommitted changes could not be committed by the service inside the independent clone: {0}. The changes are still in the workspace at clone path {1} and are not on the task branch; do not clean it directly. To retrieve them, fix the cause and send /task clean {2} archive; the service will save them as an archive commit before deleting the clone.",
+  "分支没拉回主仓库：{0}。改动还在 clone 路径 {1}，先别删。": "The branch was not pulled back into the main repository: {0}. The changes are still in clone path {1}; do not delete it yet.",
+  "换人前的存档提交没成：工作区里还有没提交的改动，clone 留在 {0}，先别删。": "The pre-handover archive commit failed: the workspace still has uncommitted changes. The clone remains at {0}; do not delete it yet."
 }

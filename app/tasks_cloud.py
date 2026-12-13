@@ -21,7 +21,7 @@ import json, os, re, secrets, subprocess, sys, time, uuid
 tk: object   # tasks.py 加载本模块前放进来
 fsio = tk.fsio   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "uncommitted", "clone_uncommitted", "uncommitted_text", "git_why", "archive_wip", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
+__all__ = ["github_slug", "cloud_clone_url", "cloud_ok", "cloud_mark", "cloud_prompt", "cloud_launch", "run_cloud", "inbox_pending", "cloud_poll", "_cloud_poll", "cloud_verify", "remove_worktree", "uncommitted", "clone_uncommitted", "uncommitted_text", "git_why", "git_failure_detail", "git_failure_advice", "git_step_why", "archive_wip", "dcloud_plan", "dcloud_start", "dcloud_prompt", "dcloud_pullback", "dcloud_note"]
 
 
 def github_slug(repo):
@@ -314,6 +314,37 @@ def _git_why(t, text):
         return T('提交要签名，但这台机器上签不了（仓库配了 commit.gpgsign，又没有可用的签名钥匙）')
     if "index.lock" in text: return T('另一个 git 进程正在这个工作区里干活，等它结束再清')
     return tk.git_why(t, text)
+
+
+def _git_first_line(text):
+    """git 原话里给主人看的第一行：压成一行、滤掉密钥样内容。没有输出返回空。"""
+    for ln in tk.SECRET((text or "").strip()).splitlines():
+        ln = ln.strip()
+        if ln: return ln[:220]
+    return ""
+
+
+def git_failure_detail(t, text):
+    """git 失败的原因：先给人话，再带 git 原话一句（不多行倒给主人）。text 是 git 的标准错误或输出。"""
+    human = _git_why(t, text or "")
+    line = _git_first_line(text or "")
+    return human + (T('（git：{0}）', line) if line else "")
+
+
+def git_failure_advice(t, text):
+    """按 git 失败原因给下一步：认得出的说具体动作，认不出的给到工作区/clone 里手动处理。"""
+    wt = t.get("worktree") or ""
+    low = (text or "").lower()
+    if "index.lock" in low: return T('确认没有 git 进程在跑后，删掉 {0} 里的 .git/index.lock，再试一次。', wt)
+    if "gpg failed to sign" in low or "failure sign" in low or "no secret key" in low:
+        return T('修好本机签名钥匙，或按仓库维护者的意思调整签名要求，再试一次。')
+    if t.get("clone"): return T('到 clone 路径 {0} 里手动处理后再试一次。', wt)
+    return T('到工作区 {0} 里手动处理后再试一次。', wt)
+
+
+def git_step_why(t, step, text):
+    """一步 git 没办成的完整说明：步骤人话 + 原因（含 git 原话一句）+ 下一步。"""
+    return T('{0}：{1}；{2}', step, tk.git_failure_detail(t, text), tk.git_failure_advice(t, text))
 
 
 def archive_wip(t):

@@ -861,11 +861,12 @@ def make_worktree(t):
     return base
 
 
-def clone_git(t, *a):
-    """在定时运行的工作树里跑 git：在沙箱里跑（读到的可能被改过，只当参考）。没有沙箱返回空。"""
+def clone_git(t, *a, result=False):
+    """在定时运行的工作树里跑 git：在沙箱里跑（读到的可能被改过，只当参考）。没有沙箱返回空；result=True 返回完整结果给服务看错误。"""
     box = tk.sandbox(t)
-    if not box: return ""
-    return subprocess.run(box + ["git", "-C", t["worktree"], *a], capture_output=True, text=True, env=tk.run_env(t)).stdout
+    if not box: return None if result else ""
+    r = subprocess.run(box + ["git", "-C", t["worktree"], *a], capture_output=True, text=True, env=tk.run_env(t))
+    return r if result else r.stdout
 
 
 def clone_fetch(t):
