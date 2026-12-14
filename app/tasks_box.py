@@ -975,6 +975,16 @@ def _scrub_url_text(text):
     return re.sub(r"([a-z][a-z0-9+.-]*://)[^/@\s]+@", r"\1", str(text or ""), flags=re.I)
 
 
+def _clean_fetch_url(text):
+    """剥掉 URL 里的凭据。https 的用户名也不留；ssh/git 协议里没有密码的用户名（常见 git@）是连接参数，不是令牌，留下才能连。"""
+    text = str(text or "").strip()
+    m = re.match(r"^([a-z][a-z0-9+.-]*)://([^/\s?#]*)", text, re.I)
+    if m and "@" in m.group(2):
+        userinfo = m.group(2).rsplit("@", 1)[0]
+        if m.group(1).lower() in ("ssh", "git") and ":" not in userinfo: return text
+    return tk.platforms._without_userinfo(text) if tk.platforms else text
+
+
 def _finish_fetch_child(p, timeout):
     """git/gh 子进程的时限收尾：整组杀掉再收，子进程起的子孙不留。"""
     try: out, err = p.communicate(timeout=timeout)
@@ -1060,7 +1070,7 @@ def fetch_spec(t, req, resolve=False):
     raw = str((req or {}).get("repo") or "").strip()
     if not raw or len(raw) > 1000 or any(ch.isspace() or ord(ch) < 32 for ch in raw) or raw.startswith("-"):
         raise ValueError(tk.tr("fetch.bad_target"))
-    clean = tk.platforms._without_userinfo(raw) if tk.platforms else raw
+    clean = _clean_fetch_url(raw)
     link = None
     if tk.platforms:
         for name in tk.platforms.PLATFORMS:
@@ -1073,7 +1083,7 @@ def fetch_spec(t, req, resolve=False):
     if link:
         ref = link.repo
         clone = ref.clone_url
-        shown = ref.web_url + "/pull/" + str(link.number) if ref.platform == "github" else str(clean).split("?", 1)[0].split("#", 1)[0]
+        shown = str(clean).split("?", 1)[0].split("#", 1)[0]
         mr = {"number": str(link.number), "platform": ref.platform, "url": shown}
     else:
         ref = tk.platforms.ref(clean) if tk.platforms else None
@@ -1091,8 +1101,7 @@ def fetch_spec(t, req, resolve=False):
     if mr and resolve:
         platform = tk.platforms.get(mr["platform"])
         try:
-            if mr["platform"] == "github": source, target = platform.mr_refs(link, run=_fetch_gh_run)
-            else: source, target = platform.mr_refs(link, cfg=tk.CFG)
+            source, target = platform.mr_refs(link, run=_fetch_gh_run, cfg=tk.CFG)
         except (ValueError, KeyError) as e:
             raise ValueError(tk.tr("fetch.mr_refs_failed")) from e
         if not (_valid_fetch_branch(source) and _valid_fetch_branch(target)) or source == target: raise ValueError(tk.tr("fetch.mr_refs_failed"))

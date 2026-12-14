@@ -113,7 +113,9 @@ def _ex_fetchrepo(tk, x, yes, why):
         err = str(e)
         br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.inbox_failed", repo=spec.get("input") or "", error=err), kind="留言")
         return tk.tr("fetch.owner_failed", ref=n, error=err)
-    detail = msg.split("。", 1)[1].strip() if "。" in msg else ""
+    if got.get("mr"): detail = tk.tr("fetch.diff_detail", path="_ext/" + got["name"], target=got["mr"]["target"], source=got["mr"]["source"])
+    elif got.get("ref"): detail = tk.tr("fetch.branch_detail", branch=got["ref"])
+    else: detail = ""
     br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.inbox_result", repo=spec.get("input") or "", path="_ext/" + got["name"], detail=detail), kind="留言")
     return tk.tr("fetch.owner_done", ref=n, path="_ext/" + got["name"])
 

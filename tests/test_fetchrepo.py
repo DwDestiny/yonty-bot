@@ -123,6 +123,16 @@ class FetchRepoTest(ProductThreadsCase, MirrorMixin):
         r = self.hook_write(task, dest / 'a.txt')
         self.assertEqual(r.returncode, 2, r.stderr)
 
+    def test_ref_fetches_requested_branch(self):
+        self.make_remote('github.com/acme/lib.git', branches=('feature',))
+        task = self.e.task(owner=False)
+        out = self.task_fetch(task, 'https://github.com/acme/lib.git', ref='feature')
+        self.assertIn('ok', out, out)
+        dest = Path(task['worktree']) / '_ext' / 'lib'
+        self.assertEqual((dest / 'feature.txt').read_text(encoding='utf-8'), 'feature\n')
+        r = subprocess.run(['git', '-C', str(dest), 'branch', '--show-current'], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), 'feature')
+
     def test_cross_org_waits_for_owner_approval_then_fetches(self):
         self.make_remote('github.com/other/lib.git')
         task = self.e.task(owner=False)
