@@ -299,17 +299,26 @@ def _table_sep(line):
 
 
 INLINE_CODE = re.compile(r'`([^`\n]+)`')
-BOLD_MD = re.compile(r'(\*\*|__)(\S(?:.*?\S)?)\1')
-ITALIC_MD = re.compile(r'(?<!\w)(\*|_)(\S(?:.*?\S)?)\1(?!\w)')
+# 强调记号判法（主幕僚裁定 2026-12-14）：外侧挨着中文、空白、标点或行首行尾才算记号、去掉；
+# 外侧挨着英文字母或数字不算记号——a*b*c、x**2 + y**2、2*3 是乘号原样留。下划线记号内侧挨着
+# 英文字母或数字也不算：__init__、snake_case_name 是标识符原样留。行首行尾按没有字符算（不挨字母数字）。
+BOLD_MD = re.compile(r'(?<![A-Za-z0-9])(\*\*)(?!\s)(\S(?:.*?\S)?)(?<!\s)(\*\*)(?![A-Za-z0-9])')
+BOLD_UNDER = re.compile(r'(?<![A-Za-z0-9])(__)(?![A-Za-z0-9\s])(\S(?:.*?\S)?)(?<![A-Za-z0-9\s])(__)(?![A-Za-z0-9])')
+ITALIC_STAR = re.compile(r'(?<![A-Za-z0-9*])(\*)(?![*\s])(\S(?:.*?\S)?)(?<![*\s])(\*)(?![A-Za-z0-9*])')
+ITALIC_UNDER = re.compile(r'(?<![A-Za-z0-9_])(_)(?![A-Za-z0-9_\s])(\S(?:.*?\S)?)(?<![A-Za-z0-9_\s])(_)(?![A-Za-z0-9_])')
+ITALIC_MD = None   # 旧名单一正则停用，配对在 _plain_emphasis 里按 *, **, _, __ 分开判
 
 
 def _plain_emphasis(text):
-    """去掉加粗、斜体的配对记号，内容留下。重复跑一遍收掉 ***重点*** 这类嵌套。"""
-    text = BOLD_MD.sub(lambda m: m.group(2), text or "")
+    """去掉加粗、斜体的配对记号，内容留下。重复跑收掉嵌套。星号、下划线分开按自己的边界判法配（记号判法见上面常量）。"""
+    text = str(text or "")
     old = None
     while old != text:
         old = text
-        text = ITALIC_MD.sub(lambda m: m.group(2), text)
+        text = BOLD_MD.sub(lambda m: m.group(2), text)
+        text = BOLD_UNDER.sub(lambda m: m.group(2), text)
+        text = ITALIC_STAR.sub(lambda m: m.group(2), text)
+        text = ITALIC_UNDER.sub(lambda m: m.group(2), text)
     return text
 
 
