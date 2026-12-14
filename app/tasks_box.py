@@ -1032,11 +1032,11 @@ def _git_fetch_ok(args, what, timeout=600):
 def _repo_path_text(url):
     """远端或本地写法里取路径部分，供推仓库名。只解析字符串，不访问它。"""
     text = str(url or "").strip()
-    m = re.match(r"^(?:[^/@\s]+@)?[^:/\s]+:(.+)$", text)
-    if m: return m.group(1)
     if "://" in text:
         try: return urllib.parse.urlsplit(text).path or ""
         except ValueError: return ""
+    m = re.match(r"^(?:[^/@\s]+@)?[^:/\s]+:(.+)$", text)
+    if m: return m.group(1)
     return text
 
 
@@ -1063,8 +1063,9 @@ def _fetch_source_key(url):
         path = path.strip("/")
         if path.lower().endswith(".git"): path = path[:-4]
         return path
-    m = re.match(r"^(?:([^/@\s]+)@)?([^:/\s]+):(.+)$", text)
-    if m: return "scp://" + (m.group(1) + "@" if m.group(1) else "") + m.group(2).lower() + "/" + path_key(m.group(3))
+    if "://" not in text:
+        m = re.match(r"^(?:([^/@\s]+)@)?([^:/\s]+):(.+)$", text)
+        if m: return "scp://" + (m.group(1) + "@" if m.group(1) else "") + m.group(2).lower() + "/" + path_key(m.group(3))
     try: u = urllib.parse.urlsplit(text)
     except ValueError: return text
     if u.scheme and u.netloc:
