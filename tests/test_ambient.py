@@ -18,6 +18,21 @@ from bases import BOT, OWNER, TEMPLATES, scaffold_code  # noqa: E402
 from test_accept_flow import sys_path  # noqa: E402
 
 
+class SlashRefusalTest(unittest.TestCase):
+    """群友发主人才能改的命令：服务当场拒绝，不当普通话交给模型。"""
+
+    def test_mate_listen_and_new_are_refused_without_model(self):
+        e = A.Inst(self, cfg_patch=lambda c: c['ambient'].__setitem__('enabled', True))
+        for cmd in ('/listen on', '/listen off', '/listen status', '/new'):
+            with self.subTest(cmd=cmd):
+                sent_before, streams_before = len(e.sent), len(e.streams)
+                e.b.handle(e.ev(cmd, sender=A.MATE, chat='oc_g', chat_type='group'))
+                self.assertGreater(len(e.sent), sent_before)
+                out = e.sent[-1][2]
+                self.assertIn('只有主人能改', out)
+                self.assertEqual(len(e.streams), streams_before, '拒绝了还起模型')
+
+
 class AmbientTest(unittest.TestCase):
     """旁听：用假 lark 和假 Claude 跑 bridge 的旁听逻辑，不连飞书、不调 Claude。"""
 

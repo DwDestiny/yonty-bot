@@ -958,6 +958,7 @@ TEXT = {
     "welcome.next_need_lead": {"zh": "{projects}\n下一步：给 {project} 补一个项目负责人：`/projects init <仓库路径> [成员名]`。", "en": "{projects}\nNext: add a project lead for {project}: `/projects init <repository-path> [member-name]`."},
     "welcome.next_ready": {"zh": "{projects}\n可以直接对负责人说，例如：“{lead}：看一下 {project}，告诉我怎么开始”。", "en": "{projects}\nYou can speak to the lead directly, for example: “{lead}: look at {project} and tell me how to start”."},
     "owner.only.use": {"zh": "{thing} 只有主人能用。{next}", "en": "Only the owner can use {thing}. {next}"},
+    "owner.only.change": {"zh": "{thing} 只有主人能改。{next}", "en": "Only the owner can change {thing}. {next}"},
     "owner.only.view": {"zh": "{thing} 只有主人能看。{next}", "en": "Only the owner can view {thing}. {next}"},
     "owner.only.do": {"zh": "{thing} 只有主人能做。{next}", "en": "Only the owner can do this: {thing}. {next}"},
     "owner.only.approve": {"zh": "{thing} 只有主人能批。{next}", "en": "Only the owner can approve {thing}. {next}"},
