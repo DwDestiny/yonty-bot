@@ -485,7 +485,7 @@ def legal_model_rows(info):
     return _config_model_rows(info.get("name") or "", raw or {})
 
 
-CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota", "no_tools", "shell_qualifier")
+CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "cloud_control", "terminal_handoff", "quota", "no_tools", "text_stream", "shell_qualifier")
 # 智能体清单（/agents、默认智能体选择）对外列的能力字段：shell_qualifier 是权限执行层的事，由 members.shell_qualifier_exec 直接读能力表，不进清单
 LISTED_CAPS = CAP_KEYS[:-1]
 NO_CAPS = dict.fromkeys(CAP_KEYS, False)
@@ -496,6 +496,7 @@ NO_CAPS = dict.fromkeys(CAP_KEYS, False)
 #   devin：自己不认。PreToolUse 钩子 exit 2 的工具不执行（2026-12-04 本机实测）。靠钩子拦。
 #   pi：自己不认。扩展的 tool_call 事件能拦（2026-12-04 实测：扩展抛错也按拦下）。靠钩子拦。
 # 没声明的家按不能执行：建成员、改范围时带限定的写法当场拒，已存档案派活当没给 shell（members.shell_qualifier_refusal、scope_file）。
+# text_stream：这家做主控时适配层拿得到增量文字，能翻成 Claude 的 stream_event 喂给同一条流式卡片。
 # no_tools：这家有官方办法跑一轮完全不执行工具的分析，复盘这类把不可信材料交给模型一次性判断的用途要用。只有确有官方办法的才登记，拿不准按没有；
 # 各家的依据写在各自 caps 的旁边。别家的零工具单轮入口是 zero_chat（出命令）和 zero_env（让钩子拒绝一切工具），只由 zero_turn 调：
 # 零工具单轮只有这一份，服务进程的复盘、旁听（bridge_turns.zero_agent_turn）和任务进程的验收判断（tasks_run.zero_agent_turn）都经它。
@@ -526,7 +527,7 @@ class Claude:
     fork = compact = budget = terminal = True   # 能分叉会话、能压缩、能按花费截停、人能在终端接手
     # no_tools 的依据：官方参数 --tools "" --strict-mcp-config，复盘那次调用一直在用（bridge_watch.retro_ask）
     caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, compact=True, budget=True, cloud_control=True, terminal_handoff=True, quota=True, no_tools=True,
-                shell_qualifier=True)   # 原生认 Bash(前缀:*)
+                text_stream=True, shell_qualifier=True)   # 原生认 Bash(前缀:*)
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -601,7 +602,7 @@ class ZCode:
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
-    caps = dict(NO_CAPS, oneshot=True, resume=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦
+    caps = dict(NO_CAPS, oneshot=True, resume=True, text_stream=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -670,12 +671,21 @@ class ZCode:
     def stream(self, tk, t): return ZStream(t.get("model") or self.conf.get("model"), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
 
 
+def _claude_stream_text(text, start=False):
+    """别家智能体的增量文字翻成 Claude stream-json 的流式事件；bridge 只认这一种形状。"""
+    out = []
+    if start: out.append({"type": "stream_event", "event": {"type": "message_start"}})
+    if text: out.append({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
+    return out
+
+
 class ZStream:
     """ZCode 的 NDJSON → Claude 的 stream-json 形状。trouble 非空就该停：钩子没触发、模型不对、超了请求上限。"""
     quiet = True
     def __init__(self, model, hook_log, max_requests):
         self.model, self.hook_log, self.max = model, hook_log, max_requests
         self.sid, self.buf, self.trouble, self.requests = "", "", "", 0
+        self.stream_open = False
 
     def feed(self, o):
         if not isinstance(o, dict): return []
@@ -687,9 +697,14 @@ class ZStream:
             if p.get("modelId") != self.model: self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, p.get('modelId'))
             elif self.requests > self.max: self.trouble, self.trouble_kind = T('模型请求超过 {0} 次', self.max), 'agent'   # 请求跑超是这家自己没出息：换家算它的成绩（switched）；别的 trouble（钩子没触发、模型不对、崩了）是基础设施，不算
         elif typ == "model.streaming":
-            if p.get("kind") == "text_delta": self.buf += p.get("delta") or ""
-            elif p.get("kind") in ("text_end", "finish") and self.buf:
-                out.append(self._msg({"type": "text", "text": self.buf})); self.buf = ""
+            if p.get("kind") == "text_delta" and (p.get("delta") or ""):
+                out += _claude_stream_text(p.get("delta") or "", not self.stream_open)
+                self.stream_open = True
+                self.buf += p.get("delta") or ""
+            elif p.get("kind") in ("text_end", "finish"):
+                if self.buf:
+                    out.append(self._msg({"type": "text", "text": self.buf})); self.buf = ""
+                self.stream_open = False
         elif typ == "tool.updated":
             if p.get("kind") == "scheduled": out.append(self._msg({"type": "tool_use", "name": p.get("toolName"), "input": p.get("input") or {}}))
             elif p.get("kind") == "result" and not self._hooked(): self.trouble = T('护栏钩子一次都没触发')
@@ -1809,7 +1824,7 @@ class Agy:
     rules_max, rules_head = AGY_RULES_MAX, AGY_RULES_HEAD   # 规则文件按字节截断的位置、写进文件的文件头（rules_size 读）
     # no_tools 的依据（都在上面实测过的官方机制里，没有另猜参数）：官方工作区钩子的 PreToolUse 回 deny 能硬拦，零工具单轮让它拒绝一切工具调用；
     # 官方参数 --dangerously-skip-permissions 是“自动批准”，不传它就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以这家的零工具靠钩子兜底。
-    caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦（两种传输都是）
+    caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True, text_stream=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦（两种传输都是）
     caps_acp = dict(caps, structured_output=False)   # ACP 没有结构化输出能力；stream-json 的能力表不动，老实例升级不改行为
 
     def __init__(self, conf=None): self.conf, self.refused, self.workspace, self.config_digest = conf or {}, "", "", ""
@@ -2021,6 +2036,7 @@ class AgyStream:
         self.model, self.hook_log, self.max = model, hook_log, max_requests
         self.sid, self.buf, self.trouble, self.requests = "", "", "", 0
         self.usage = {"input": 0, "cached": 0, "output": 0}
+        self.stream_open = False
 
     def feed(self, o):
         if not isinstance(o, dict): return []
@@ -2033,7 +2049,11 @@ class AgyStream:
         elif ev == "step_update":
             s = o.get("step_update") or {}
             if s.get("step_type") == "agent_response":
-                self.buf += s.get("text_delta") or ""
+                delta = s.get("text_delta") or ""
+                if delta:
+                    out += _claude_stream_text(delta, not self.stream_open)
+                    self.stream_open = True
+                    self.buf += delta
                 if s.get("state") == "DONE":
                     self.requests += 1
                     u = s.get("usage") or {}
@@ -2042,6 +2062,7 @@ class AgyStream:
                     out.append(self._msg([{"type": "text", "text": self.buf}] if self.buf.strip() else [],
                                          {"input_tokens": u.get("input_tokens") or 0, "cache_read_input_tokens": u.get("cache_read_tokens") or 0}))
                     self.buf = ""
+                    self.stream_open = False
             elif s.get("step_type") == "tool":
                 info = s.get("tool_info") or {}
                 tid = f"agy-{s.get('step_index')}"
@@ -2253,7 +2274,7 @@ class Pi:
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
-    caps = dict(NO_CAPS, oneshot=True, resume=True, shell_qualifier=True)   # 带限定的 shell 靠扩展钩子按命令前缀拦
+    caps = dict(NO_CAPS, oneshot=True, resume=True, text_stream=True, shell_qualifier=True)   # 带限定的 shell 靠扩展钩子按命令前缀拦
 
     def __init__(self, conf=None): self.conf = conf or {}
 
@@ -2375,6 +2396,7 @@ class PiStream:
         self.model, self.hook_log, self.max = model, hook_log, max_requests
         self.sid, self.last, self.trouble, self.err, self.requests = "", "", "", "", 0
         self.usage = {"input": 0, "cached": 0, "output": 0}
+        self.stream_open = False
 
     def feed(self, o):
         if not isinstance(o, dict): return []
@@ -2382,7 +2404,15 @@ class PiStream:
         if typ == "session":
             self.sid = o.get("id") or self.sid
             out.append({"type": "system", "subtype": "init", "session_id": self.sid})
+        elif typ == "message_start" and (o.get("message") or {}).get("role") == "assistant":
+            self.stream_open = False   # 下一段文字是新的一条助手消息：第一个增量重新开 partial
+        elif typ == "message_update":
+            a = o.get("assistantMessageEvent") or {}
+            if a.get("type") == "text_delta" and (a.get("delta") or ""):
+                out += _claude_stream_text(a.get("delta") or "", not self.stream_open)
+                self.stream_open = True
         elif typ == "message_end" and (o.get("message") or {}).get("role") == "assistant":
+            self.stream_open = False
             m = o["message"]
             got = f"{m.get('provider')}/{m.get('model')}"
             if self.model not in (got, m.get("model")): self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, got)
@@ -2842,7 +2872,7 @@ class Devin:
     cont = True   # 不能分叉，但能 session/load 接着上一段会话（2026-12-05 真机已通）：成员的线接着用同一段，跟 agy 一样
     # no_tools 的依据（都是上面实测过的官方机制，没有另猜参数）：官方 PreToolUse 钩子拦下（退出码 2）的工具不执行，零工具单轮让它拒绝一切工具调用；
     # ACP 的权限请求（session/request_permission）由服务应答，零工具单轮一律答拒绝。ACP 里没有禁用工具的参数，所以这家的零工具靠这两道兜底。
-    caps = dict(NO_CAPS, oneshot=True, resume=True, cloud_control=True, no_tools=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦
+    caps = dict(NO_CAPS, oneshot=True, resume=True, cloud_control=True, no_tools=True, text_stream=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦
 
     def __init__(self, conf=None): self.conf, self.refused = conf or {}, ""
 
@@ -2974,6 +3004,7 @@ class DevinStream:
     def __init__(self, model, hook_log, max_requests, cloud=None):
         self.model, self.hook_log, self.max, self.cloud = model, hook_log, max_requests, cloud   # cloud：云端会话要的 {platform, version, repos}，没有是本机
         self.sid, self.buf, self.last, self.trouble, self.tools = "", "", "", "", 0
+        self.stream_open = False
         self.notes, self.cloud_use, self.overage_told = [], {}, False   # notes：要告诉主人的话（申请显卡要点同意、用了按需额度），run 循环取走；cloud_use：云端累计用量（acu、overage）
         self.spent = {}   # 这一轮已经花掉的用量。出了问题（trouble）没有 result 事件时也留着，服务照样记进任务的累计
 
@@ -2983,6 +3014,7 @@ class DevinStream:
         return self.tools + int(bool(self.buf or self.last))
 
     def _flush(self):
+        self.stream_open = False
         if not self.buf.strip(): self.buf = ""; return []
         self.last, self.buf = self.buf, ""
         return [{"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "text", "text": self.last}]}}]
@@ -2995,7 +3027,12 @@ class DevinStream:
             if self.cloud: self.trouble = self.trouble or cloud_check(self.cloud, o.get("cloud") or {})
             else: self.trouble = self.trouble or devin_check(self.model, {"model": o.get("model"), "thought_level": o.get("thought_level"), "speed": o.get("speed"), "models": o.get("models")})
             out.append({"type": "system", "subtype": "init", "session_id": self.sid})
-        elif ev == "text": self.buf += o.get("text") or ""
+        elif ev == "text":
+            delta = o.get("text") or ""
+            if delta:
+                out += _claude_stream_text(delta, not self.stream_open)
+                self.stream_open = True
+                self.buf += delta
         elif ev == "tool":
             out += self._flush(); self.tools += 1
             if self.tools > self.max: self.trouble = T('工具调用超过 {0} 次', self.max)
