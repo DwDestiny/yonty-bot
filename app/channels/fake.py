@@ -13,6 +13,60 @@ from .base import Caps, Channel
 from .testing import Transport
 
 
+class FakeCardStream:
+    """假 IM 的流式卡片：和真渠道同一组入口，开、改、关都记进 outbox 供验证核对。"""
+
+    def __init__(self, channel, msg, in_thread=False):
+        self.channel, self.msg, self.in_thread = channel, msg, in_thread
+        self.stream_id = "fake_stream_" + uuid.uuid4().hex[:8]
+        self.message_id = ""
+        self.started = self.closed = self.failed = self.final_complete = False
+        self.text = ""
+
+    def _start(self):
+        if self.started or self.failed: return not self.failed
+        if not self.channel._would_send():
+            self.failed = True
+            return False
+        self.started = True
+        self.message_id = self.channel._mid()
+        self.channel._entry("stream_start", self.msg.get("chat_id", ""), "", None,
+                            chat_id=self.msg.get("chat_id", ""), message_id=self.message_id,
+                            in_reply_to=self.msg.get("message_id", ""), in_thread=bool(self.in_thread),
+                            stream_id=self.stream_id)
+        return True
+
+    def push(self, text, force=False):
+        text = text or ""
+        if self.failed or self.closed or not text: return not self.failed
+        if not self._start(): return False
+        if text == self.text: return True
+        self.text = text
+        self.channel._entry("stream_push", self.msg.get("chat_id", ""), text, None,
+                            chat_id=self.msg.get("chat_id", ""), message_id=self.message_id,
+                            stream_id=self.stream_id)
+        return True
+
+    def finish(self, result):
+        if self.failed or self.closed: return False
+        final = result or ""
+        if not self.push(final, force=True): return False
+        self.final_complete = True
+        self.closed = True
+        self.channel._entry("stream_end", self.msg.get("chat_id", ""), final, None,
+                            chat_id=self.msg.get("chat_id", ""), message_id=self.message_id,
+                            stream_id=self.stream_id)
+        return self.message_id or True
+
+    def abort(self):
+        if self.started and not self.closed:
+            self.closed = True
+            self.channel._entry("stream_end", self.msg.get("chat_id", ""), self.text, None,
+                                chat_id=self.msg.get("chat_id", ""), message_id=self.message_id,
+                                stream_id=self.stream_id, aborted=True)
+        return bool(self.closed)
+
+
 class FakeChannel(Channel):
     name = "fake"
     id_kind = "user"
@@ -68,6 +122,11 @@ class FakeChannel(Channel):
 
     def _would_send(self):
         return not self.fail_next
+
+    def stream_reply(self, msg, in_thread=False):
+        """验证实例显式开 channels.fake.stream_reply 时提供流式卡片；默认不开，老用例的投递形状不变。"""
+        if not self.cfg.get("stream_reply", False) or not self.caps.cards: return None
+        return FakeCardStream(self, msg, in_thread)
 
     def reply(self, msg, text, in_thread=False, key=None):
         if not self._would_send(): return False

@@ -298,6 +298,48 @@ def _table_sep(line):
     return bool(cells) and all(TABLE_SEP.fullmatch(x.replace(' ', '')) for x in cells)
 
 
+INLINE_CODE = re.compile(r'`([^`\n]+)`')
+# 强调记号判法（主幕僚裁定 2026-12-14）：外侧挨着中文、空白、标点或行首行尾才算记号、去掉；
+# 外侧挨着英文字母或数字不算记号——a*b*c、x**2 + y**2、2*3 是乘号原样留。下划线记号内侧挨着
+# 英文字母或数字也不算：__init__、snake_case_name 是标识符原样留。行首行尾按没有字符算（不挨字母数字）。
+BOLD_MD = re.compile(r'(?<![A-Za-z0-9])(\*\*)(?!\s)(\S(?:.*?\S)?)(?<!\s)(\*\*)(?![A-Za-z0-9])')
+BOLD_UNDER = re.compile(r'(?<![A-Za-z0-9])(__)(?![A-Za-z0-9\s])(\S(?:.*?\S)?)(?<![A-Za-z0-9\s])(__)(?![A-Za-z0-9])')
+ITALIC_STAR = re.compile(r'(?<![A-Za-z0-9*])(\*)(?![*\s])(\S(?:.*?\S)?)(?<![*\s])(\*)(?![A-Za-z0-9*])')
+ITALIC_UNDER = re.compile(r'(?<![A-Za-z0-9_])(_)(?![A-Za-z0-9_\s])(\S(?:.*?\S)?)(?<![A-Za-z0-9_\s])(_)(?![A-Za-z0-9_])')
+ITALIC_MD = None   # 旧名单一正则停用，配对在 _plain_emphasis 里按 *, **, _, __ 分开判
+
+
+def _plain_emphasis(text):
+    """去掉加粗、斜体的配对记号，内容留下。重复跑收掉嵌套。星号、下划线分开按自己的边界判法配（记号判法见上面常量）。"""
+    text = str(text or "")
+    old = None
+    while old != text:
+        old = text
+        text = BOLD_MD.sub(lambda m: m.group(2), text)
+        text = BOLD_UNDER.sub(lambda m: m.group(2), text)
+        text = ITALIC_STAR.sub(lambda m: m.group(2), text)
+        text = ITALIC_UNDER.sub(lambda m: m.group(2), text)
+    return text
+
+
+def _plain_inline_line(line):
+    """一行的行内代码：反引号去掉、内容按原字留下（里面的星号本来就是字面内容，不再当强调解析）；其余段去掉强调记号。"""
+    out, at = [], 0
+    for m in INLINE_CODE.finditer(line):
+        out.append(_plain_emphasis(line[at:m.start()]))
+        out.append(m.group(1))
+        at = m.end()
+    out.append(_plain_emphasis(line[at:]))
+    return "".join(out)
+
+
+def plain_inline(text):
+    """纯文字投递时去掉行内 Markdown 记号：加粗、斜体、行内代码。 fenced 代码块里的原样保留。"""
+    lines, fence = (text or "").splitlines(), set()
+    if lines: fence = fenced(lines)
+    return "\n".join(line if i in fence else _plain_inline_line(line) for i, line in enumerate(lines))
+
+
 def plain_reply(text):
     """回复里不许真的 @ 所有人，也不许用表格和小标题：代码块外的这些 Markdown 改成纯文字列表。返回 (改后的文字, 改没改)。"""
     lines, fence, out, changed, i = (text or '').splitlines(), set(), [], False, 0
