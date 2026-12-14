@@ -174,7 +174,6 @@ class FetchRepoTest(ProductThreadsCase, MirrorMixin):
         out = self.task_fetch(task, 'https://github.com/acme/lib.git')
         self.assertIn('err', out, out)
         if dest.exists():
-            self.assertTrue((dest / '.yonty-fetch.json').is_file(), '留下旧副本时要有 fetch 自己的标记')
             for root, dirs, files in os.walk(dest):
                 for name in dirs + files:
                     path = os.path.join(root, name)

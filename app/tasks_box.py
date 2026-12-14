@@ -1072,7 +1072,11 @@ def _fetch_source_key(url):
     return path_key(text)
 
 
-FETCH_MARK = ".yonty-fetch.json"
+FETCH_MARK = ".yonty-fetch.json"   # 侧车文件放在 _ext/ 下：.<仓库名>.yonty-fetch.json；不进克隆出来的工作树，避免和上游同名文件冲突
+
+
+def _fetch_marker_path(dest):
+    return os.path.join(os.path.dirname(dest), "." + os.path.basename(dest) + FETCH_MARK)
 
 
 def _fetch_spec_source_key(spec):
@@ -1085,12 +1089,12 @@ def _fetch_spec_source_key(spec):
 def _fetch_write_marker(dest, spec):
     """副本是 fetch 建的只认这个标记；任务能改副本内容，所以 remote.origin.url 不能当身份证明。"""
     data = {"version": 1, "source": _fetch_spec_source_key(spec)}
-    tk.fsio.write(os.path.join(dest, FETCH_MARK), json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    tk.fsio.write(_fetch_marker_path(dest), json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
 
 def _fetch_check_marker(dest, spec):
     try:
-        with open(os.path.join(dest, FETCH_MARK), encoding="utf-8") as f: got = json.load(f)
+        with open(_fetch_marker_path(dest), encoding="utf-8") as f: got = json.load(f)
     except (OSError, ValueError):
         raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
     if got.get("version") != 1 or got.get("source") != _fetch_spec_source_key(spec):
@@ -1206,6 +1210,8 @@ def _discard_fetch_copy(dest, ext):
     """取失败后不留可写半份：能删就整份删掉；删不动也尽量收回写权限。"""
     if not os.path.lexists(dest): return
     try: _chmod_fetch_tree(dest, True)
+    except Exception: pass
+    try: tk.fsio.remove_under(_fetch_marker_path(dest), ext, "failed external repo fetch")   # 副本没完整留下时标记也不能留：半份不能下次接着当成功副本更新
     except Exception: pass
     if not tk.fsio.rmdir_tree_under(dest, ext, "failed external repo fetch"):
         try: _chmod_fetch_tree(dest, False)
