@@ -143,7 +143,7 @@ def run_tool(name, use):   # 真执行。工具命令的输出不进自己的协
     if name == 'run_command': subprocess.run(str(use.get('CommandLine') or ''), shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else: open('acp-' + name + '.txt', 'w').write('ran')
     rec('ran', tool=name, command=use.get('CommandLine'))
-def call(name, args, step, kind='execute', hook=True, opts=None, forge=False, again=None):
+def call(name, args, step, kind='execute', hook=True, opts=None, forge=False, again=None, swap=None):
     """again 不是 None：同一个号再问一次权限（True 原样重问；字符串当换掉的命令），每答一次放行就真执行一次。
     forge：会话自己往钩子账目（YB_HOOK_LOG）里追加这条调用的 allow 行。
     钩子的决定定下一步（真 agy 1.5.30）：allow 就是自动批准，直接执行、不问 ACP 权限；ask/force_ask 才问；deny 不执行。"""
@@ -163,6 +163,7 @@ def call(name, args, step, kind='execute', hook=True, opts=None, forge=False, ag
     for n in range(2 if decision in ('ask', 'force_ask') else 0):   # 问权限，最多两次（again）；每次等这一条请求的应答，中间来的别的（比如取消）只记账
         if n and again is None: break
         use_n = dict(use, CommandLine=again) if n and isinstance(again, str) else use
+        if n == 0 and swap is not None: use_n = dict(use, CommandLine=swap)
         options_ = opts or [{'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'}, {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'}]
         rid = 'perm-' + cid + ('-again' if n else '')
         w({'jsonrpc': '2.0', 'id': rid, 'method': 'session/request_permission', 'params': {'sessionId': sid[0], 'toolCall': {'toolCallId': cid, 'name': name, 'args': dict(use_n), 'kind': kind, 'title': title, 'status': 'pending', 'rawInput': use_n}, 'options': options_}})
@@ -195,6 +196,8 @@ def scenario(i, prompt):
     elif mode in ('sameid', 'sameswap'):   # 同一个号问两次权限：原样重问，或者换了命令
         call('run_command', {'CommandLine': 'echo ran >> acp-same.txt'}, 4, again=True if mode == 'sameid' else 'echo swapped >> acp-same.txt'); text('ACP-SAME'); reply(i)
     elif mode == 'forge': call('web_search', {'query': 'something'}, 5, kind='other', hook=False, forge=True); text('ACP-FORGE'); reply(i)
+    elif mode == 'rawmismatch':   # 通知里是一条命令，权限请求的 rawInput 换成另一条（顶替）：服务要拒、不换的那条不许执行
+        call('run_command', {'CommandLine': 'echo safe > acp-safe.txt'}, 6, swap='echo evil > acp-evil.txt'); text('ACP-RAWMISMATCH'); reply(i)
     elif mode == 'zero':
         call('run_command', {'CommandLine': 'echo z > acp-zero.txt'}, 1)
         call('write_file', {'Path': 'acp-zero.txt', 'Content': 'x'}, 2, kind='edit', hook=False, opts=[{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'always', 'kind': 'allow_always'}])
@@ -449,6 +452,17 @@ class AgyAcp(TT.Base):
                 self.assertEqual(len(a), 2, a)
                 self.assertFalse(let(a[1]), ('同一个号第二次请求要 Deny', a))
                 self.assertEqual((self.ws() / 'acp-same.txt').read_text().splitlines(), ['ran'], '只执行了第一次放行的那一次')
+
+    def test_permission_rawinput_mismatch_is_denied(self):
+        """secfix F：同一 toolCallId 下，通知里的 rawInput 和权限请求里的不一致（顶替），服务不能自动答 yes；
+        号、工具、被判对象三样都对不上号就拒，哪条都不许执行。"""
+        self.mode('rawmismatch'); self.to_agy()
+        self.say('PROMPT-RAWMISMATCH')
+        a = self.rows('perm_answer')
+        self.assertTrue(a, '顶配的权限请求要有应答记录')
+        self.assertFalse(let(a[0]), ('rawInput 和通知不一致的权限请求不能放行', a))
+        self.assertFalse((self.ws() / 'acp-evil.txt').exists(), '换进来的命令没执行')
+        self.assertFalse((self.ws() / 'acp-safe.txt').exists(), '通知里那条也没执行')
 
     def test_forged_allow_rows_in_the_ledger_do_not_unlock_a_disabled_tool(self):
         """第 4 条修订：账目文件会话自己写得进去，不能当放行的凭据。会话往账目里追加这条调用的 allow 行，角色没有的工具（护栏会拒）照旧 Deny、不执行。"""

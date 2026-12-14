@@ -6,6 +6,22 @@ Output: 违规时 exit 2，stderr 写原因；否则 exit 0（给搜索带上排
 Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引用。原生工具名先归一成 permcaps 原子能力，再按
         TaskScope 能力、角色能力 deny、实例通用护栏同一条次序判定；映射表外的名字按未知工具拒绝。Claude 默认成员保持原行为。
         带范围的权限另有写边界（#199）：结构化写只许写工作目录和项目仓库，项目外的路径在这一层就拦，不靠沙箱兜底。
+        带限定的 shell 是防误操作的前缀限制，不是安全边界（git 起程序的路子靠看命令文字堵不全，边界是沙箱，见 docs/boundary.md 4.1）：
+        Bash(git:*) 白名单（secfix A，除此之外的 git 子命令和仓库别名一律拒）：add am apply blame branch cat-file
+        check-attr check-ignore check-ref-format cherry-pick checkout checkout-index clean commit commit-tree config
+        count-objects describe diff diff-index diff-tree fetch format-patch fsck grep log ls-files ls-remote ls-tree
+        merge merge-base merge-file merge-tree mv pull push range-diff read-tree rebase reflog remote reset restore
+        rev-list rev-parse revert rm shortlog show show-ref stash status symbolic-ref tag update-index verify-commit
+        verify-tag write-tree。init/clone 不放（成员在现成工作树里干活，要别的仓库走 tasks.py fetch）；
+        remote 只放裸 remote、-v/--verbose、show、get-url；config 只放 --get、--list、-l。
+        任何 -c、带大写 O 的短选项（grep 的 -O<pager>，含 -nO 合并写法）、ext:: 地址都拒；会换外部程序、外部配置、gitdir 或工作树的长选项
+        按一张危险表拒，git 认唯一前缀，所以 --xxx 只要（长度≥2）是表里某个危险选项的前缀也拒，只写一个字母的缩写一律拒。
+        参数里没加引号的 * ? [ 拒（shell 展开能拼出 .git/）；-C 只许指向本任务工作树里。rebase 的 -x/--exec（含 -x 粘连写法）和 -i/--interactive 拒。
+        带限定的 shell 只认剥掉安全 heredoc 后的一条简单命令：第一个词精确相等，不带换行、;、&&、||、管道、
+        重定向、后台符、命令替换；# 只在词首是注释，引号里的字符按文字（secfix C）。
+        凭据护栏（secfix E，主人 2026-12-14 定）：Read/Grep/Glob/Write/Edit 任何轮次碰家目录下的凭据目录（清单 wfpath.CREDENTIAL_HOME_NAMES，
+        云厂商的也在内，大小写不敏感）硬拦；Grep/Glob 的根是家目录或它的上级时拒；Bash 只能尽力拦——会读文件内容的命令和清单路径
+        （~、$HOME、绝对路径、相对路径、软链落点）同时出现在一条命令里就拒。没带范围的任务和成员不进沙箱，这一层就是它们唯一的凭据边界。
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -163,18 +179,21 @@ def scope_harness(sc):
 
 
 def scope_caps(sc):
-    """范围文件给出的原子能力。v2 直接按冻结词表展开；旧 tools 严格翻译，大小写和别名不归一；翻译不了按空处理（失败关闭）。"""
+    """范围文件给出的原子能力。v2 直接按冻结词表展开；旧 tools 严格翻译，大小写和别名不归一；翻译不了按空处理（失败关闭）。
+    手写 scope 里 caps 与 tools 并存时，tools 里升级前留下的无效限定（Read(/x)、Bash()）照旧不认：它对应的能力没有别的有效写法给过，就从 caps 里也扣掉。"""
     pc = _pc()
     if not pc: return []
     if sc.get("profile") == "default" and not is_default_scope(sc): return []
     if "caps" in sc:
         if sc.get("caps") == "*": return []   # 形状不对的 * 不当全量能力放；默认范围在前面已经单独放行
-        return pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
-    if "tools" in sc:
+        caps = pc.expand_caps(sc.get("caps"), sc.get("caps_catalog"))
+    elif "tools" in sc:
         caps = pc.translate_legacy_tools([] if sc.get("tools") is None else sc.get("tools"))
         if sc.get("mcp") and "mcp.use" not in caps: caps.append("mcp.use")   # 旧范围里已批的具体 MCP 名单不能因能力化变窄
-        return caps
-    return []
+    else:
+        return []
+    blocked = pc.legacy_spec_blocked_caps(sc.get("tools") or [])
+    return [c for c in caps if c not in blocked]
 
 
 def event_capability(harness):
@@ -245,39 +264,181 @@ def event_paths(ti, cwd):
     return out
 
 
+_CRED_FALLBACK = (".claude", ".claude.json", ".ssh", ".aws", ".config", ".gnupg", ".docker", ".kube", ".lark-cli",
+                  ".netrc", ".git-credentials", ".npmrc", ".pypirc",
+                  ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".config/gcloud", ".oci", ".terraform.d")
+
+
+def _cred_home_names():
+    """home 下凭据类名字的唯一清单（secfix E）：wfpath.CREDENTIAL_HOME_NAMES，tasks.CRED、grants.NEVER_HOME 同一份。
+    钩子沙箱里 wfpath 读不到时用内嵌兜底（和清单同步，只许多不许少）。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    return tuple(getattr(w, "CREDENTIAL_HOME_NAMES", None) or _CRED_FALLBACK)
+
+
+def _cred_home():
+    return os.path.realpath(os.path.expanduser("~"))
+
+
+def in_cred_dir(p, home=None):
+    """路径是不是落在 home 下的凭据目录/文件里。整段路径大小写不敏感（家目录在不分大小写的文件系统上时 ~/.SSH 就是 ~/.ssh）；
+    名字后面必须是结尾或分隔符（.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。p 要先 realpath。"""
+    home = home or _cred_home()
+    q = os.path.normpath(str(p or "")).casefold()
+    return any(q == d or q.startswith(d + os.sep) for d in (os.path.join(home, x).casefold() for x in _cred_home_names()))
+
+
 def private_shape(p, cfg, inst):
     """实例通用护栏的私密路径形状：环境/凭据/实例状态。所有 harness 的结构化读写同判。"""
     base = os.path.basename(p)
     home = os.path.realpath(os.path.expanduser("~"))
     if base == ".env" or base.startswith(".env."): return True
-    fixed = [os.path.join(home, ".config", "gh"), os.path.join(home, ".lark-cli"), os.path.join(home, ".config", "we" + "com"), os.path.join(home, ".config", "yonty-bot")]
+    fixed = [os.path.join(home, ".config", "we" + "com"), os.path.join(home, ".config", "yonty-bot")]
     fixed += [os.path.expanduser(x) for x in cfg.get("credential_paths") or [] if isinstance(x, str)]
     if any(under(p, x) for x in fixed): return True
+    if in_cred_dir(p, home): return True
     if p == os.path.join(inst, "config.json") or under(p, os.path.join(inst, "state")) or under(p, os.path.join(inst, "logs")): return True
     return False
+
+
+def search_covers_home(paths):
+    """搜索/找文件的根盖住了家目录：根本身是家目录或它的上级（/、/home）。家目录下有凭据目录，从上面搜会把里面的内容搜出来。"""
+    home = _cred_home()
+    return any(under(home, p) for p in paths)
+
+
+# Bash 读凭据（secfix E，尽力拦）：钩子只看得到命令文字，写脚本再跑、cd 以后用相对路径、变量拼出来的路径这些拦不住，能拦的是常见读法——
+# 会读文件内容的程序和清单里的凭据路径同时出现在一条命令里。每一段都看（管道、分号、命令替换、sh -c/eval、sudo/env/xargs/find -exec 套着的）。
+CRED_READERS = frozenset((
+    "cat", "tac", "nl", "less", "more", "head", "tail", "bat", "strings", "od", "hexdump", "xxd", "hd", "base64", "base32",
+    "uuencode", "uudecode", "cp", "mv", "ln", "dd", "split", "tee", "cut", "paste", "tr", "sort", "uniq", "rev", "fold", "fmt",
+    "expand", "shuf", "wc", "diff", "cmp", "comm", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "iconv",
+    "tar", "zip", "unzip", "gzip", "gunzip", "zcat", "bzip2", "xz", "7z", "7za", "rar", "scp", "rsync", "sftp", "curl", "wget",
+    "jq", "yq", "xsltproc", "xmlstarlet", "openssl", "gpg", "sops", "vi", "vim", "nvim", "nano", "emacs", "ex", "view",
+    "read", "mapfile", "readarray", "python", "python3", "perl", "ruby", "node", "php", "lua", "awk", "sed",
+    "grep", "egrep", "fgrep", "rg", "ag", "ack",
+))
+CRED_CODE_FLAGS = {"python": "-c", "python3": "-c", "perl": "-e", "ruby": "-e", "node": "-e", "php": "-r", "lua": "-e"}   # 解释器只认带代码参数的
+CRED_DEST_LAST = frozenset(("cp", "mv", "ln", "tee"))   # 最后一个操作数是写进去的目标，不是读
+CRED_SEARCH = frozenset(("grep", "egrep", "fgrep", "rg", "ag", "ack"))   # 第一个操作数（或 -e 后面）是搜索词，不是路径
+CRED_SCRIPT = frozenset(("sed", "awk"))   # 第一个操作数（或 sed 的 -e 后面）是脚本，里面也能读文件（r、getline）
+CRED_TAKES = {"-e": "code", "--regexp": "code", "--expression": "code", "-f": "path", "--file": "path", "-F": "path",
+              "-K": "path", "--config": "path", "--exclude-from": "path", "--include": "path", "--exclude": "path"}
+
+
+def _cred_rx(home, names):
+    """命令文字里凭据路径的写法：~/名字、~别的用户/名字、$HOME/名字、${HOME}/名字、家目录的绝对路径/名字。文字先 casefold 再搜，
+    名字后面是结尾或分隔符。"""
+    tok = r"(?:~[\w.-]*|\$HOME|\$\{HOME\}|" + re.escape(home.casefold()) + r")/(?:" + "|".join(re.escape(n.casefold()) for n in names) + r")(?![\w.-])"
+    return re.compile(r"(?<![\w.~/\\-])" + tok)
+
+
+def _cred_path_word(w, cwd, home, rx):
+    """一个命令词按路径算是不是落在凭据目录里：--选项=路径、if=路径、变量赋值取等号后面；~、$HOME、${HOME} 展开，相对路径按 cwd 算，软链和 .. 解开；
+    后面接变量的只看变量前面那截（~/.ssh/$KEY 的目录部分已经定了）；别的变量、命令替换算不出，不算。"""
+    s = str(w or "")
+    if "\0" in s: return False
+    s = s.replace("${HOME}", home).replace("$HOME", home)
+    pre = re.split(r"[$`]", s, 1)[0]
+    if pre != s: s = pre if pre.endswith("/") else ""
+    if "=" in s and not s.startswith(("~", "/")): s = s.split("=", 1)[1]
+    if not s: return False
+    if rx.match(s.casefold()): return True   # ~别的用户/.ssh：不在本用户的家目录下，也是凭据
+    if not (s.startswith(("~", "/", "./", "../")) or "/" in s): return False
+    if s.startswith("~"):
+        if not s.startswith("~/"): return False   # ~别的用户/…：清单里的路径上面已经判了，其余的落点算不出
+        s = os.path.join(home, s[1:])
+    return in_cred_dir(os.path.realpath(os.path.join(cwd, s)), home)
+
+
+def _proc_sub_as_cmdsub(s):
+    """把引号外面的 <(、>( 写成 $(：接着 _extract_substitutions 就会把里面那条命令抽出来递归判（进程替换）。引号里的照旧是文字。"""
+    out, q, i = [], "", 0
+    while i < len(s):
+        c = s[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < len(s): out.append(s[i:i + 2]); i += 2; continue
+            if c == q: q = ""
+        elif c in "'\"": q = c
+        elif c in "<>" and s.startswith(c + "(", i): out.append("$("); i += 2; continue
+        out.append(c); i += 1
+    return "".join(out)
+
+
+def _cred_segments(cmd, segs=None, depth=0):
+    """凭据护栏用的分段：一条命令按分隔符切成词列（每段命令词在首位），命令替换、sh -c/eval 里另起的命令递归切。
+    用 _lex_shell 的词法，按 bash 语义：# 只在词首是注释，词中间的不算、注释到行尾为止（shlex 会把词中间的 # 当注释，后面几行整段不判）。"""
+    if segs is None: segs = []
+    if depth > 8: raise ValueError("command substitution is nested too deeply")
+    masked, subs = _extract_substitutions(_proc_sub_as_cmdsub(str(cmd or "").replace("${HOME}", _cred_home()).replace("$HOME", _cred_home())))
+    _lex_shell(masked, segs)
+    for text in subs: _cred_segments(text, segs, depth + 1)
+    return segs
+
+
+def shell_reads_credentials(cmd, cwd):
+    """Bash 命令是不是在读凭据（尽力拦）。cmd 是剥掉 heredoc 正文后的命令文字。读文件的程序和清单里的凭据路径各在一段里出现就算
+    （cd ~/.ssh && cat id_rsa、done < ~/.ssh/id_rsa 这类分两段写的也在内）。切不开的时候，文字里出现凭据路径就按读处理（失败关闭）。
+    当前目录本身在凭据目录里时（上一步 cd 进去的），有读文件的命令就算读。"""
+    home, names = _cred_home(), _cred_home_names()
+    rx, text = _cred_rx(home, names), str(cmd or "")
+    try: segments = _cred_segments(text)
+    except ValueError: return bool(rx.search(text.casefold()))   # 切不开：失败关闭
+    cwd_in = in_cred_dir(os.path.realpath(cwd), home)
+    state = {"reader": False, "hit": False}
+
+    def path_word(w, loose=False):
+        """loose：这段不是读文件的程序，只是带着路径（cd、赋值、变量）；带空格的词是文字，不算路径。"""
+        if loose and re.search(r"\s", w): return False
+        if _cred_path_word(w, cwd, home, rx): state["hit"] = True
+
+    def walk(seg, depth=0):
+        if depth > 12: raise ValueError("command launchers are nested too deeply")
+        seg = _strip_control(list(seg))
+        i = _skip_assignments(seg)
+        for w in seg[:i]: path_word(w, loose=True)
+        seg = seg[i:]
+        if not seg or "\0" in seg[0]: return
+        if "/" in seg[0] and rx.search(seg[0].casefold()): state["hit"] = True   # 命令词里带着凭据路径（T=~/.ssh/x 赋值、/home/u/.ssh/evil.sh）
+        cmdword = os.path.basename(seg[0]).casefold()
+        interp = CRED_CODE_FLAGS.get(cmdword)
+        reader = cmdword in CRED_READERS and not (interp and interp not in seg[1:])
+        state["reader"] = state["reader"] or reader
+        args = seg[1:]
+        take, first = "", True
+        last = next((k for k in range(len(args) - 1, -1, -1) if not args[k].startswith("-")), -1)
+        for k, w in enumerate(args):
+            if reader and interp: state["hit"] = state["hit"] or bool(rx.search(w.casefold()))
+            if take:
+                kind, take = take, ""
+                if kind == "code": state["hit"] = state["hit"] or (cmdword in CRED_SCRIPT and bool(rx.search(w.casefold())))
+                else: path_word(w, loose=not reader)
+                continue
+            if w in CRED_TAKES: take = CRED_TAKES[w]; continue
+            if w.startswith("-"): path_word(w, loose=not reader); continue
+            if first and cmdword in CRED_SEARCH | CRED_SCRIPT:
+                first = False
+                if cmdword in CRED_SCRIPT: state["hit"] = state["hit"] or bool(rx.search(w.casefold()))
+                continue
+            first = False
+            if cmdword in CRED_DEST_LAST and k == last: continue
+            path_word(w, loose=not reader)
+        idx, nested = _launcher_inner(seg)
+        for k in idx:
+            if seg[k:]: walk(seg[k:], depth + 1)
+        for t in nested:
+            for s2 in _cred_segments(t): walk(s2, depth + 1)
+
+    try:
+        for seg in segments: walk(seg)
+    except ValueError: return bool(rx.search(text.casefold()))   # 外壳套得太深：和切不开一样，文字里有凭据路径才拦
+    return state["reader"] and (state["hit"] or cwd_in)
 
 
 PATH_RULE_CAPS = {
     "fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list",
     "fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook",
 }
-
-
-def _newline_masked(cmd):
-    """引号外的换行先当命令分隔符；引号里的换行照旧是字符串内容。"""
-    out, quote, esc = [], "", False
-    for c in str(cmd or ""):
-        if esc:
-            out.append(c); esc = False; continue
-        if c == "\\" and quote != "'":
-            out.append(c); esc = True; continue
-        if quote:
-            if c == quote: quote = ""
-            out.append(c); continue
-        if c in ("'", '"'):
-            quote = c; out.append(c); continue
-        out.append(";" if c == "\n" else c)
-    return "".join(out)
 
 
 def _scan_dollar_sub(s, start):
@@ -404,27 +565,46 @@ def _scan_parameter(s, start):
     return None
 
 
-def _lex_shell(cmd):
-    """把一条 shell 文本拆成词。返回 (本层词, 分隔符, 引号/替换里的文本, 有没有命令替换)；只取词形，不执行。"""
-    s, words, ops, nested, cur, i = str(cmd or ""), [], [], [], [], 0
+def _lex_shell(cmd, segs=None, split_redirs=True, quoted=None):
+    """把一条 shell 文本拆成词。返回 (本层词, 分隔符, 引号/替换里的文本, 有没有命令替换)；只取词形，不执行。
+    segs 给了列表时，另外按分隔符（换行、; & |、括号、词首的 # 注释）把词分段追加进去。split_redirs 为真时重定向也分段
+    （每段第一个词可能是重定向后的路径，凭据护栏用）；为假时重定向符留在本段词里，命令护卫按执行顺序判。
+    quoted 给了列表时，每个词另交一条等长的标记（引号里、反斜杠转义来的字符是 q，裸的是 .）：shell 还会不会展开这个词要看它。"""
+    s, words, ops, nested, cur, qcur, i = str(cmd or ""), [], [], [], [], [], 0
     started, substitution = False, False
+    mark = [0]   # segs 用：当前段在 words 里的起点
+
+    def put(ch, from_quote):
+        cur.append(ch); qcur.append("q" if from_quote else ".")
 
     def endword():
-        nonlocal cur, started
-        if started: words.append("".join(cur))
-        cur, started = [], False
+        nonlocal cur, qcur, started
+        if started:
+            words.append("".join(cur))
+            if quoted is not None: quoted.append("".join(qcur))
+        cur, qcur, started = [], [], False
+
+    def endseg():
+        endword()
+        if segs is not None and len(words) > mark[0]: segs.append(words[mark[0]:])
+        mark[0] = len(words)
 
     while i < len(s):
         c = s[i]
         if c in " \t\r": endword(); i += 1; continue
-        if c == "\n": endword(); ops.append(";"); i += 1; continue
+        if c == "\n": endseg(); ops.append(";"); i += 1; continue
         if c == "#" and not started:
-            j = s.find("\n", i + 1); i = len(s) if j < 0 else j; continue
+            endseg(); j = s.find("\n", i + 1); i = len(s) if j < 0 else j; continue
         if c in ";&|(){}":
-            endword(); ops.append(c); i += 1; continue
+            endseg(); ops.append(c); i += 1; continue
         if c in "<>":
-            endword(); ops.append(c)
-            if i + 1 < len(s) and s[i + 1] == "(":
+            process_sub = i + 1 < len(s) and s[i + 1] == "("
+            if split_redirs: endseg()
+            else:
+                endword()
+                if not process_sub: put(c, False); started = True
+            ops.append(c)
+            if process_sub:
                 r = _scan_dollar_sub(s, i)   # <(...) / >(...) 和 $(...) 的括号形状相同
                 if not r: raise ValueError("unclosed process substitution")
                 inner, i = r; nested.append(inner); substitution = True; continue
@@ -432,7 +612,7 @@ def _lex_shell(cmd):
         if c == "\\":
             if i + 1 >= len(s): raise ValueError("dangling backslash")
             if s[i + 1] == "\n": i += 2; continue
-            cur.append(s[i + 1]); started = True; i += 2; continue
+            put(s[i + 1], True); started = True; i += 2; continue
         if c in ("'", '"') or (c == "$" and i + 1 < len(s) and s[i + 1] in ("'", '"')):
             ansi, qpos = c == "$" and s[i + 1] == "'", i + 1 if c == "$" else i
             r = _scan_quote(s, qpos)
@@ -440,21 +620,23 @@ def _lex_shell(cmd):
             raw, cooked, end, qsub = r
             if ansi:
                 cooked = _ansi_cooked(raw); nested.append(cooked)
-            nested.append(raw); cur.extend(cooked); started = True; substitution = substitution or qsub; i = end; continue
+            nested.append(raw)
+            for ch in cooked: put(ch, True)
+            started = True; substitution = substitution or qsub; i = end; continue
         if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
             r = _scan_dollar_sub(s, i)
             if not r: raise ValueError("unclosed command substitution")
-            inner, i = r; nested.append(inner); cur.append("\0"); started = True; substitution = True; continue
+            inner, i = r; nested.append(inner); put("\0", True); started = True; substitution = True; continue
         if c == "`":
             r = _scan_backtick(s, i)
             if not r: raise ValueError("unclosed command substitution")
-            inner, i = r; nested.append(inner); cur.append("\0"); started = True; substitution = True; continue
+            inner, i = r; nested.append(inner); put("\0", True); started = True; substitution = True; continue
         if c == "$" and i + 1 < len(s) and s[i + 1] == "{":
             r = _scan_parameter(s, i)
             if not r: raise ValueError("unclosed parameter expansion")
-            inner, i = r; nested.append(inner); cur.append("\0"); started = True; substitution = True; continue
-        cur.append(c); started = True; i += 1
-    endword()
+            inner, i = r; nested.append(inner); put("\0", True); started = True; substitution = True; continue
+        put(c, False); started = True; i += 1
+    endseg()
     return words, ops, nested, substitution
 
 
@@ -684,23 +866,18 @@ def _command_variants(part):
     return out, nested
 
 
+def _command_line_parts(cmd):
+    """shell 文本本层按真正的命令分隔切成词列：用 _lex_shell 的同一份词法，# 只在词首是注释，重定向不冒充新命令。"""
+    parts = []
+    _lex_shell(cmd, parts, split_redirs=False)
+    return parts
+
+
 def shell_word_segments(cmd, depth=0):
     """shell 命令拆成候选命令词列。命令替换、sh -c 和 eval 的字面参数递归拆；切不开时报错，由调用方按命中处理。"""
     if depth > 8: raise ValueError("command substitution is nested too deeply")
-    masked, substitutions = _extract_substitutions(cmd)
-    try:
-        lex = shlex.shlex(_newline_masked(masked), posix=True, punctuation_chars=";&|()")
-        lex.whitespace_split = True
-        tokens = list(lex)
-    except ValueError as e:
-        raise ValueError("shell command cannot be segmented safely") from e
-    parts, cur = [], []
-    for tok in tokens:
-        if tok in ("{", "}") or (tok and all(c in ";&|()" for c in tok)):
-            if cur: parts.append(cur); cur = []
-        else:
-            cur.append(tok)
-    if cur: parts.append(cur)
+    masked, substitutions = _extract_substitutions(_proc_sub_as_cmdsub(cmd))
+    parts = _command_line_parts(masked)
     out, seen = [], set()
 
     def add(words):
@@ -726,43 +903,38 @@ def shell_segments(cmd, depth=0):
     return out
 
 
-def _part_heads(part, depth, out):
+def _part_heads(part, depth, out, laundered=False):
     """一段命令里真正执行的命令词列，追加进 out：去掉保留字和赋值前缀，会再起命令的外壳程序（sudo、env、xargs、find -exec 这些）换成它们起的
-    那几条（一段里带起几条就列几条），递归到剥不动为止；sh -c、eval 的字面参数按命令再拆。"""
+    那几条（一段里带起几条就列几条），递归到剥不动为止；sh -c、eval 的字面参数按命令再拆。
+    每条是 (词列, 干净)：剥掉过赋值前缀、经外壳程序倒手、命令词带路径分隔（evilbin/git、/opt/x/git）都算不干净——
+    带限定的 shell 只认干净的：这些写法下"git"两个字保证不了跑的是真 git（secfix A/B）。"""
     if depth > 12: raise ValueError("command launchers are nested too deeply")
     w = _strip_control(list(part))
-    w = w[_skip_assignments(w):]
+    skipped = _skip_assignments(w)
+    if skipped: laundered = True
+    w = w[skipped:]
     if not w: return
     idx, nested = _launcher_inner(w)
-    if not idx: out.append(w)
+    if not idx: out.append((w, not laundered and "/" not in w[0] and os.sep not in w[0]))
     for k in idx:
-        if w[k:]: _part_heads(w[k:], depth + 1, out)
-    for text in nested: out.extend(shell_command_heads(text, depth + 1))
+        if w[k:]: _part_heads(w[k:], depth + 1, out, laundered=True)
+    for text in nested:
+        for hw in shell_command_heads(text, depth + 1):
+            out.append((hw[0], True))   # 命令替换里跑什么取决于替换结果，按不干净算
+    return
 
 
 def shell_command_heads(cmd, depth=0):
     """一条 shell 命令里每一段真正执行的命令的词列（整条命令按 ;、&&、管道、换行分段，每段见 _part_heads）。
     命令替换里的命令递归拆；切不开抛 ValueError，由调用方按不放行处理。给带限定的 shell 用：每一段都得落在限定里。"""
     if depth > 8: raise ValueError("command substitution is nested too deeply")
-    masked, substitutions = _extract_substitutions(cmd)
-    try:
-        lex = shlex.shlex(_newline_masked(masked), posix=True, punctuation_chars=";&|()")
-        lex.whitespace_split = True
-        tokens = list(lex)
-    except ValueError as e:
-        raise ValueError("shell command cannot be segmented safely") from e
-    parts, cur = [], []
-    for tok in tokens:
-        if tok in ("{", "}") or (tok and all(c in ";&|()" for c in tok)):
-            if cur: parts.append(cur); cur = []
-        else:
-            cur.append(tok)
-    if cur: parts.append(cur)
+    masked, substitutions = _extract_substitutions(_proc_sub_as_cmdsub(cmd))
+    parts = _command_line_parts(masked)
     out = []
     for part in parts:
         _part_heads(part, depth, out)
-        for text in substitutions:
-            out.extend(shell_command_heads(text, depth + 1))
+    for text in substitutions:
+        out.extend(shell_command_heads(text, depth + 1))
     return out
 
 
@@ -780,21 +952,225 @@ def _head_matches(words, parts, prefix):
     return prefix or len(words) == len(parts)
 
 
-def shell_qualifier_miss(sc, cmd):
-    """范围-工具只给了带限定的 shell（Bash(git:*)，没有不带限定的 Bash）时，这条命令里第一段不在限定里的命令词；全在限定里返回空串。
-    名单里有整个 Bash、或者没有限定时不用核，返回空串。限定里判不了的写法（通配）不猜，命令切不开也不猜：整条不放（返回 ?）。"""
+def simple_shell_words(cmd, heredoc_tail=False, quoted=None):
+    """剥掉安全 heredoc 后是不是正好一条简单命令。换行、分隔符、管道、重定向、后台符、命令/参数替换、切不开都不是；
+    # 只在词首由 _lex_shell 按注释剥掉。heredoc 剥掉正文会留下结束换行，只有这一种尾巴不算第二条命令。
+    返回 (词列, 切不开的原因)。不是简单命令时词列是 None；原因空串表示只是形状不符，非空表示词法本身拿不准。"""
+    if heredoc_tail:
+        cmd = cmd.rstrip(" \t\r\n")   # cut_heredocs 留下的结束标记换行；不剥掉会把唯一合法 heredoc 也误拒
+    elif "\n" in cmd or "\r" in cmd:
+        return None, ""
+    else:
+        cmd = cmd.rstrip(" \t")   # 行尾空格不影响这是不是同一条命令；换行不是空格，不能放宽
+    if "\n" in cmd or "\r" in cmd: return None, ""
+    if quoted is not None: quoted.clear()
+    try: words, ops, _nested, substitution = _lex_shell(cmd, quoted=quoted)
+    except ValueError as e: return None, str(e) or type(e).__name__
+    if substitution or ops or not words: return None, ""
+    if any("\0" in w for w in words): return None, ""
+    return words, ""
+
+
+# Bash(git:*) 的白名单（secfix A）。名单本身同时写在文件头；改一边必须同步另一边。
+GIT_SUBCOMMANDS = frozenset((
+    "add", "am", "apply", "blame", "branch", "cat-file", "check-attr", "check-ignore", "check-ref-format",
+    "cherry-pick", "checkout", "checkout-index", "clean", "commit", "commit-tree", "config", "count-objects",
+    "describe", "diff", "diff-index", "diff-tree", "fetch", "format-patch", "fsck", "grep", "log",
+    "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "merge-file", "merge-tree", "mv", "pull", "push",
+    "range-diff", "read-tree", "rebase", "reflog", "remote", "reset", "restore", "rev-list", "rev-parse", "revert",
+    "rm", "shortlog", "show", "show-ref", "stash", "status", "symbolic-ref", "tag", "update-index", "verify-commit",
+    "verify-tag", "write-tree",
+))
+GIT_SAFE_GLOBAL_FLAGS = frozenset((
+    "--no-pager", "--paginate", "-P", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs",
+    "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice",
+))
+# 危险长选项的一张表（不带前导 --；secfix A）：这些选项能换成外部程序、外部配置、gitdir/工作树或模板。
+# git 的长选项认唯一前缀，所以判定不是精确比：--xxx（= 前的名字，长度≥2）是这里任何一个选项的前缀就拒（secfix4：
+# --ex= 就是 --exec）；只写一个字母的“长选项”（push --e=、ls-remote --u=，真 git 2.56.1 上都起程序）没有正当写法，一律拒。
+# 这张表和下面的几条只是防误操作：git 起外部程序的路子很多，靠看命令文字堵不全，安全边界是沙箱（docs/boundary.md）。
+GIT_FORBIDDEN_LONG = frozenset((
+    "upload-pack", "receive-pack", "exec", "exec-path", "open-files-in-pager", "template", "separate-git-dir",
+    "config", "config-env", "extcmd", "git-dir", "work-tree", "namespace",
+))
+GIT_REBASE_FORBIDDEN_LONG = frozenset(("exec", "interactive"))
+GIT_CONFIG_READ_FLAGS = frozenset(("--local", "--global", "--system", "--worktree", "--no-includes", "--includes", "--null", "-z", "--name-only", "--show-origin", "--show-scope"))
+
+
+def _git_long_name(w):
+    """一个长选项 = 前的名字（不带前导 --，小写）；不是长选项返回空串。"""
+    s = str(w or "")
+    if not s.startswith("--") or s == "--": return ""
+    return s[2:].split("=", 1)[0].casefold()
+
+
+def _git_long_prefix_hit(w, names):
+    """这个长选项（或它的唯一缩写）是不是表里某项。git 认唯一前缀：缩写 2 个字母起按前缀比，只写 1 个字母的一律算命中。"""
+    name = _git_long_name(w)
+    return len(name) == 1 or (len(name) >= 2 and any(x.startswith(name) for x in names))
+
+
+def _git_forbidden_word(w):
+    """git 命令行里明确能换成外部程序、外部配置、gitdir/工作树或外部传输的写法。短横选项大小写敏感；长选项连同唯一缩写一起拒。
+    短选项合并里带大写 O 的拒：git grep 的 -O[<pager>] 会开分页器，-nOtouch 这样的合并写法以前只认 -O 打头的。"""
+    s = str(w)
+    lw = s.casefold()
+    if "ext::" in lw: return True
+    if s.startswith("-c") and not s.startswith("--"): return True   # 全局 -c，也保守拒掉子命令的 -c 连用写法
+    if s.startswith("-") and not s.startswith("--") and s != "-" and "O" in s[1:]: return True
+    return _git_long_prefix_hit(s, GIT_FORBIDDEN_LONG)
+
+
+def _git_rebase_bad_word(w):
+    """rebase 会交互或执行命令的写法：-x/--exec（含 -xcmd、--exec=cmd）和 -i/--interactive。长选项缩写和危险表同一个判法；
+    短选项可以连写，遇到第一个带值的选项（-C/-S/-r/-s/-X）后余下的是它的值，不再按选项字母看。"""
+    s = str(w or "")
+    if s.startswith("-") and not s.startswith("--") and s != "-":
+        for ch in s[1:]:
+            if ch in ("i", "x"): return True
+            if ch in ("C", "S", "r", "s", "X"): break
+    return _git_long_prefix_hit(s, GIT_REBASE_FORBIDDEN_LONG)
+
+
+def _git_subcommand_index(words):
+    """git 全局安全选项后的子命令下标。只认少数无值选项和 -C <目录>；--git-dir/--work-tree/-c/别的写法一概不认。"""
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w == "-C":
+            if i + 1 >= len(words): return None
+            i += 2
+        elif w in GIT_SAFE_GLOBAL_FLAGS:
+            i += 1
+        elif w.startswith("-"):
+            return None
+        else:
+            break
+    return i if i < len(words) else None
+
+
+def _git_config_readonly(args):
+    """git config 只放查询：--get 键 [值模式]，--list/-l。写操作、--file/--blob/--add/--unset 和所有没点名的选项都不放。"""
+    mode, positional = "", []
+    for w in args:
+        if w in ("--get", "--list", "-l"):
+            if mode: return False
+            mode = w
+        elif w in GIT_CONFIG_READ_FLAGS:
+            continue
+        elif w.startswith("-"):
+            return False
+        else:
+            positional.append(w)
+    if mode == "--get": return len(positional) in (1, 2)
+    if mode in ("--list", "-l"): return not positional
+    return False
+
+
+def _git_remote_readonly(args):
+    """git remote 只放只读形态：裸 remote、-v/--verbose、show [-n] <名>、get-url <名>。"""
+    if not args or args in (["-v"], ["--verbose"]): return True
+    op = args[0]
+    if op == "get-url": return len(args) == 2 and not args[1].startswith("-")
+    if op != "show": return False
+    positional = []
+    for w in args[1:]:
+        if w == "-n": continue
+        if w.startswith("-"): return False
+        positional.append(w)
+    return bool(positional)
+
+
+def _git_expands_word(word, flags):
+    """git 的这个参数 shell 还会展开：没加引号的 * ? [ （通配符，.g* 就拼得出 .git/，词里却没有 .git 字样）。
+    引号里、反斜杠转义来的字符按文字算（flags 是 simple_shell_words 交的逐字符标记）。花括号展开不用在这里管：
+    花括号本身就不是一条简单命令，前面已经拒了。"""
+    return any(f != "q" and ch in "*?[" for ch, f in zip(str(word or ""), flags or ""))
+
+
+def _git_c_dirs_inside(words, cwd):
+    """git -C 的每个目录都落在本任务工作树（这次调用的 cwd）里：按 git 的做法一个个换过去再解析，软链和 .. 解开以后比。
+    没给 cwd 算不在；路径解不开（家目录都定不了的 ~）让错照常抛出去，交给失败关闭外壳整条拦。"""
+    if not cwd: return False
+    root = os.path.realpath(cwd)
+    cur = root
+    for i, w in enumerate(words):
+        if w != "-C": continue
+        if i + 1 >= len(words): return False
+        cur = os.path.realpath(os.path.join(cur, os.path.expanduser(words[i + 1])))
+        if not under(cur, root): return False
+    return True
+
+
+def git_whitelist_ok(words, quoted=None, cwd=None):
+    """一条简单命令是不是白名单内的 git。第一个词必须正好是 git；未知子命令、仓库别名和所有 git 自带但没点名的子命令都拒。
+    参数里没加引号的通配符拒；-C 只许指向本任务工作树里（要给 cwd）。"""
+    if len(words) < 2 or words[0] != "git" or any(_git_forbidden_word(w) for w in words): return False
+    if any(_git_expands_word(w, q) for w, q in zip(words, quoted or [])): return False
+    idx = _git_subcommand_index(words)
+    if idx is None or not _git_c_dirs_inside(words, cwd): return False
+    sub, args = words[idx], words[idx + 1:]
+    if sub not in GIT_SUBCOMMANDS: return False
+    if sub == "config": return _git_config_readonly(args)
+    if sub == "remote": return _git_remote_readonly(args)
+    if sub == "rebase" and any(_git_rebase_bad_word(w) for w in args): return False
+    return True
+
+
+def shell_qualifier_miss(sc, cmd, raw=None, cwd=None):
+    """范围-工具只给了带限定的 shell（Bash(git:*)，没有不带限定的 Bash）时，返回 (第一个不匹配的词, 切不开的原因)；匹配两个都空。
+    名单里有整个 Bash、或者没有限定时不用核。限定里判不了的写法（空限定、通配）不猜；命令不是一条简单命令也不猜：整条不放（第一个返回 ?）。
+    cmd 是剥掉 heredoc 正文后的（wfpath.cut_heredocs，和别的护栏同一份）；剥不动（没有结束标记、bash 会展开、多行引号）按判不清整条不放。"""
+    if raw is not None and raw == cmd and re.search(r"<<-?[\'\"]?[A-Za-z_]", raw): return "?", "heredoc"
     pc = _pc()
     state = pc.shell_scope_rules(sc.get("tools")) if pc else {"whole": False, "qualified": []}
-    if state["whole"] or not state["qualified"]: return ""
+    if state["whole"] or not state["qualified"]: return "", ""
     rules = [(spec, _spec_parts(spec)) for spec in state["qualified"]]
     judgeable = [(spec, parts) for spec, parts in rules if parts]
-    if not judgeable: return "?"
-    try: heads = shell_command_heads(cmd)
-    except ValueError: return "?"
-    if not heads: return "?"
-    for words in heads:
-        if not any(_head_matches(words, parts, spec.endswith(":*")) for spec, parts in judgeable): return words[0]
-    return ""
+    if not judgeable: return "?", ""
+    quoted = []
+    words, lex_error = simple_shell_words(cmd, heredoc_tail=raw is not None and raw != cmd, quoted=quoted)
+    if words is None: return "?", lex_error
+    for spec, parts in judgeable:
+        prefix = spec.endswith(":*")
+        if not (words[0] == parts[0] and words[1:len(parts)] == parts[1:] and (prefix or len(words) == len(parts))): continue
+        # 第一个词是 git 的前缀限定都还得过白名单（升级前档案里可能留着 Bash(git :*) 这种写法，它按前缀等于整个 git）
+        if parts[0] == "git" and prefix and not git_whitelist_ok(words, quoted=quoted, cwd=cwd): continue
+        return "", ""
+    return words[0], ""
+
+
+# .git 元数据边界（secfix A）：带范围成员不能用结构化写工具或 Bash 命令行直接碰任何 .git 目录/文件本体和下面内容。
+_GIT_META_RE = re.compile(r'''(?:^|[\s/\\"'`=:,(){}<>])\.git(?:/|$|[\s"'`),;\\])''')
+
+
+def path_has_git_component(path):
+    """路径里有没有正好叫 .git 的一级（realpath 后判；.gitignore/.gitattributes 不算）。"""
+    parts = os.path.normpath(str(path or "")).split(os.sep)
+    return ".git" in parts
+
+
+def _git_message_word_indexes(words):
+    """git commit/tag/merge/stash 的 -m/--message 参数是提交说明文字，不是路径；里面的 .git 字样不算碰元数据。"""
+    if not words or words[0] != "git": return set()
+    idx = _git_subcommand_index(words)
+    if idx is None or words[idx] not in ("commit", "tag", "merge", "stash"): return set()
+    skip = set()
+    for i, w in enumerate(words):
+        if w in ("-m", "--message") and i + 1 < len(words): skip.add(i + 1)
+        elif w.startswith("--message=") or (w.startswith("-m") and len(w) > 2): skip.add(i)
+    return skip
+
+
+def shell_touches_git_metadata(cmd, depth=0):
+    """shell 命令拆开后的词里有没有指向 .git 的路径/片段。提交说明是文字；命令替换、sh -c/eval 里的命令递归拆。
+    词法拆不开但文字里看着像，按碰到处理（失败关闭）。"""
+    try: segments = shell_word_segments(str(cmd or ""), depth)
+    except ValueError: return bool(_GIT_META_RE.search(str(cmd or "")))
+    for words in segments:
+        skip = _git_message_word_indexes(words)
+        if any(_GIT_META_RE.search(w) for i, w in enumerate(words) if i not in skip): return True
+    return False
 
 
 def shell_rule_match(spec, cmd):
@@ -1032,7 +1408,11 @@ WRITE_CAPS = {"fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.no
 
 
 def instance_policy():
-    """实例通用路径策略。 Claude 的默认/普通任务由原生 permissions 覆盖；这里不重判，保持钩子层零变化。其余范围和 harness 先过这一层。"""
+    """实例通用路径策略。 Claude 的默认/普通任务由原生 permissions 覆盖；这里不重判，保持钩子层零变化。其余范围和 harness 先过这一层。
+    凭据护栏（secfix E）排在最前，任何轮次都判（主人私聊、没带范围的任务和成员、定时运行、带范围的成员都一样）：没带范围的本来就不进沙箱，
+    这里就是它们唯一的凭据边界。"""
+    if cap in ("fs.search.content", "fs.search.path") and search_covers_home(paths): block(tr("scope.search_home"))
+    if tool == "Bash" and shell_reads_credentials(str(judge.get("command") or ""), cwd): block(tr("scope.cred_bash"))
     if not paths: return
     if any(private_shape(p, cfg, inst) for p in paths): block(tr("scope.instance_path"))
     if cap in WRITE_CAPS or tool in WRITE:
@@ -1154,18 +1534,27 @@ if cap not in caps:
     who = T('定时任务 {0}', sc['schedule']) if sc.get("schedule") else T('成员 {0}', sc.get('member_name') or sc['member']) if sc.get("member") else T('这个任务')
     block(T('{0} 的权限范围里没有 {1}（范围-工具：{2}）。要加，请创建者改范围。交回、进展这类跟服务说话的命令照常能跑：python3 实例的 tasks.py handback …，几条这类命令可以连着写，但不能夹别的命令。', who, tool, ' '.join(sorted(caps)) or T('空')))
 
-# 带限定的 shell（Bash(git:*)）：范围-工具里只有带限定的 shell、没有整个 Bash 时，整条命令的每一段都得落在限定里。
-# claude 原生认这条规则；agy、ZCode、Devin、Pi 自己不认——五家在实例护栏这一层同一个判法，都是按命令前缀拦（各家的钩子入口都先过这里），
-# 拦截原话点明是哪条限定、哪一段越界。以前这里只判“有没有 shell 能力”，限定被当成整个 Bash 放行。
-if cap == "shell.exec" and (miss := shell_qualifier_miss(sc, str(ti.get("command") or ""))):
+# 带范围成员的 shell 命令行不许直接碰 .git 元数据（heredoc 正文已经剥掉，通道命令在前面单独放行）。
+# 这一层按词法尽力判；路径写法和 shell 花样认不全时不往宽放。git 命令自己内部读写 .git 不在这条命令行里出现，不受影响。
+if cap == "shell.exec" and (sc.get("enforce_read") or sc.get("profile") == "scoped") and shell_touches_git_metadata(str(judge.get("command") or "")):
+    block(tr("scope.git_metadata"))
+
+# 带限定的 shell（Bash(git:*)）：范围-工具里只有带限定的 shell、没有整个 Bash 时，整条命令必须是落在限定里的一条简单命令。
+# claude 原生认这条规则；agy、ZCode、Devin、Pi 自己不认——五家在实例护栏这一层同一个判法（各家的钩子入口都先过这里），
+# 拦截原话点明是哪条限定、第一个越界的词。以前这里只判“有没有 shell 能力”，限定被当成整个 Bash 放行。
+qualifier = shell_qualifier_miss(sc, str(judge.get("command") or ""), raw=str(ti.get("command") or ""), cwd=cwd) if cap == "shell.exec" else ("", "")
+if qualifier[0]:
     _state = pc.shell_scope_rules(sc.get("tools")) if pc else {"qualified": []}
     _who = T('定时任务 {0}', sc['schedule']) if sc.get("schedule") else T('成员 {0}', sc.get('member_name') or sc['member']) if sc.get("member") else T('这个任务')
-    block(tr("scope.shell_qualifier", who=_who, rules=" ".join("Bash(" + x + ")" for x in _state["qualified"]), head=miss))
+    _rules = " ".join("Bash(" + x + ")" for x in _state["qualified"])
+    if qualifier[1]: block(tr("scope.shell_qualifier_unknown", who=_who, rules=_rules))
+    block(tr("scope.shell_qualifier", who=_who, rules=_rules, head=qualifier[0]))
 
 # 写边界（#199）：带范围的权限给了写，也只许写工作目录和项目仓库。以前这一层只判能力，项目外的路径（~/.bashrc 这类）钩子放行、靠沙箱兜底，
 # agy、Devin 不进沙箱就真写成了。现在五家在钩子层同拦；有沙箱的照旧进沙箱，两层都在。
 if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in WRITE_CAPS:
     for p in paths:
+        if path_has_git_component(p): block(tr("scope.git_metadata"))
         if not write_boundary_ok(p, sc, cwd): block(tr("scope.write_boundary", path="".join(c if c.isprintable() else "?" for c in p)[:200]))
 
 if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):

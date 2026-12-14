@@ -104,6 +104,47 @@ class MemberTest(Base):
         self.assertEqual((TB.member(self.t, 'Max')['name'], TB.member(self.t, 'Max')['status']), ('Max-2', 'active'))
         self.assertEqual(self.M.resolve(self.me, 'Max'), 'Max-2')
 
+    def test_member_tools_nonshell_spec_rejected(self):
+        """secfix D：非 shell 的 Tool(spec)（Read(/safe/*)）和空限定 Bash() 都执行不了，建成员当场拒，不许静默放宽成整个工具。"""
+        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y', tools='Read(/safe/*)')
+        self.assertFalse(ok, msg)
+        self.assertIn('Bash(git:*)', msg)
+        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y', tools='Bash()')
+        self.assertFalse(ok, msg)
+        self.assertIn('空限定', msg)
+        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y', tools='Bash(*)')
+        self.assertFalse(ok, msg)
+        self.assertIn('通配', msg); self.assertIn('Bash(git:*)', msg)
+        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y', tools='Bash(GIT:*)')
+        self.assertFalse(ok, msg)
+        self.assertIn('大小写', msg); self.assertIn('Bash(git:*)', msg)
+        ok, msg = self.cmd('member', do='add', name='Max2', repo=self.repo, intro='x', objective='y', tools='Read Bash(git:*)')
+        self.assertTrue(ok, msg)
+
+    def test_member_tools_malformed_shell_spec_rejected(self):
+        """secfix4-5：Bash(git :*)（名字和冒号之间有空格等畸形写法）建成员当场拒。钩子按空白切词再比前缀，它和 Bash(git:*) 一个意思，
+        留在档案里等于把整个 git 都给了出去（-c、clone 都拦不住）。"""
+        for bad in ('Bash(git :*)', 'Bash(git  status:*)'):
+            with self.subTest(tool=bad):
+                ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y', tools=bad)
+                self.assertFalse(ok, msg)
+                self.assertIn('Bash(git:*)', msg); self.assertIn('冒号', msg)
+        self.assertFalse(self.M.resolve(self.me, 'Max'), '拒了就不留成员')
+
+    def test_members_card_warns_about_legacy_invalid_scope_tools(self):
+        """升级前档案里已经存下的无效限定不再生效，/members 的文字版和卡片提示都提醒主人改。"""
+        m = self.add('Max', tools='Read Bash(git:*)')
+        with self.M.editing(self.me) as (ms, _d):
+            ms[m['name']]['perms']['tools'] = ['Read(/safe/*)', 'Bash()']
+        key = self.M.resolve(self.me, 'Max')
+        m = self.M.get(self.me, key)
+        self.assertEqual(self.M.invalid_scope_tools(self.me, m), ['Read(/safe/*)', 'Bash()'])
+        facts = self.b.member_facts(self.me, m, {})
+        self.assertIn('范围-工具', facts['hint'])
+        self.assertIn('Read(/safe/*)', facts['hint'])
+        self.assertIn('范围-工具', facts['hint_card'])
+        self.assertIn('Bash()', facts['hint_card'])
+
     def test_only_owner_chain_writes_and_lead_only_own_project(self):
         ro = dict(self.ctx, write=False)
         ok, msg = self.cmd('member', ro, do='add', name='Max', repo=self.repo, intro='x', objective='y')
@@ -627,24 +668,31 @@ class ShellQualifierGuardTest(Base):
                               capture_output=True, text=True, env=self.e.clean_env(**env))
 
     def test_only_the_qualified_commands_run_whatever_the_family(self):
-        """只给 git：git 的命令放行，ls -la、git 后面接别的命令、管道、替换、sh -c 里的别的命令都拦——五家同判（非 Claude 的四家钩子照旧拦得住）。"""
+        """只给 git：一条简单命令的 git 放行，ls -la、git 后面接别的命令、管道、替换、sh -c 里的别的命令都拦——五家同判（非 Claude 的四家钩子照旧拦得住）。
+        主幕僚在 secfix A/B/C 定过：带限定的 shell 只放一条简单命令，第一个词正好是 git——`;`、`&&`、管道把几条 git 连起来、赋值前缀、
+        经 sudo/xargs 倒手、-C 指到工作树外的，哪怕每一段都是 git 也拒（这些行以前按“每一段都得是限定的命令”写在放行一边）。"""
         for harness in ('', 'agy', 'zcode', 'devin', 'pi'):
             with self.subTest(harness=harness):
-                for cmd in ('git status', 'git -C /tmp/x diff && git log', 'git commit -m "fix: thing"', 'FOO=1 git status', 'git checkout main; git pull', 'git log | git name-rev', 'sudo -u bot git status', 'xargs git status', 'git status # ls -la'):
+                # 行末带引号结束标记的 heredoc 正文不算命令（secfix C 定的例外）：多行提交说明照常
+                for cmd in ('git status', 'git commit -m "fix: thing"', 'git status # ls -la', 'git -C . status', "git log --grep='a|b'",
+                            "git commit -F - <<'EOF2'\ntitle\nbody\nEOF2", "git commit -F - <<'EOF2'\ntitle && ls -la\nEOF2"):
                     r = self.guard(['Read', 'Bash(git:*)'], cmd, harness)
                     self.assertEqual(r.returncode, 0, f'{cmd!r}\n{r.stderr}')
-                for cmd in ('ls -la', 'git status && ls -la', 'git status; rm -rf /', 'git status | sh', 'git log $(ls -la)', 'sh -c "ls -la"', 'echo hi',
-                            'git commit -F - <<\'EOF2\'\ntitle\nbody\nEOF2', 'cd /tmp && git status', 'git status\nls -la', 'git `status`', 'gitk', '! git status',
+                for cmd in ('ls -la', 'git status && ls -la', 'git -C /tmp/x diff && git log', 'FOO=1 git status', 'git checkout main; git pull',
+                            'git log | git name-rev', 'sudo -u bot git status', 'xargs git status', 'git -C /tmp/x diff', 'git -c core.pager=x log', 'git grep -nOtouch x', 'git add .g*', 'git status; rm -rf /', 'git status | sh', 'git log $(ls -la)', 'sh -c "ls -la"', 'echo hi',
+                            'cd /tmp && git status', 'git status\nls -la', 'git `status`', 'gitk', '! git status',
                             r'find . -name x -exec ls \; -exec git log \;', r'find . -name x -exec git log \; -exec git status \;', 'git log 2>&1 | git shortlog'):
                     r = self.guard(['Read', 'Bash(git:*)'], cmd, harness)
                     self.assertEqual(r.returncode, 2, f'{cmd!r} 没被拦')
                     self.assertIn('Bash(git:*)', r.stderr)
 
     def test_block_reason_names_the_hook_the_rule_and_the_offending_segment(self):
-        r = self.guard(['Read', 'Bash(git:*)'], 'git status && ls -la', 'agy')
-        for word in ('钩子', 'Bash(git:*)', 'ls'): self.assertIn(word, r.stderr)
-        r = self.guard(['Read', 'Bash(git:*)'], 'git status && ls -la')
-        self.assertIn('ls', r.stderr)
+        """拦截原话点明是实例钩子按哪条限定拦的、越界的词是哪个；不是一条简单命令的（`&&` 接别的命令）点明“只放一条简单命令”。"""
+        for harness in ('', 'agy'):
+            r = self.guard(['Read', 'Bash(git:*)'], 'git status && ls -la', harness)
+            for word in ('钩子', 'Bash(git:*)', '简单命令'): self.assertIn(word, r.stderr)
+        r = self.guard(['Read', 'Bash(git:*)'], 'ls -la')   # 简单命令但不在限定里：原话点明越界的词
+        for word in ('实例钩子', 'Bash(git:*)', 'ls'): self.assertIn(word, r.stderr)
 
     def test_multi_word_and_exact_qualifiers(self):
         for tools, ok, bad in ((['Bash(git status:*)'], 'git status --short', 'git log'), (['Bash(git status)'], 'git status', 'git status --short'),

@@ -382,6 +382,7 @@ class LocalUpgradeCommandTest(Base):
             'echo "python3 tasks.py upgrade"',
             'git commit -m "docs: 写明 python3 tasks.py upgrade"',
             "grep -n 'tasks.py upgrade' docs/*.md",
+            'echo a#b; echo "python3 tasks.py upgrade"',
             'PY=python3; $PY -m pytest -q',
             '"$CC" -o a a.c',
             '$(which python3) foo.py',
@@ -391,6 +392,9 @@ class LocalUpgradeCommandTest(Base):
         ]
         block = [
             'python3 tasks.py upgrade',
+            'echo a#b; python3 tasks.py upgrade',
+            '# 只是注释\npython3 tasks.py upgrade',
+            'echo ok # 只是注释\npython3 tasks.py upgrade',
             "bash -c 'python3 tasks.py upgrade'",
             "bash -lc 'python3 tasks.py upgrade'",
             "bash -o pipefail -lc 'python3 tasks.py upgrade'",

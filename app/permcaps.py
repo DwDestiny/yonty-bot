@@ -265,8 +265,33 @@ def shell_qualifier_spec(tool):
     return spec.strip()
 
 
+def validate_scope_tools(values):
+    """范围-工具名单能不能真执行：认不出的名字、空限定 Bash()、通配限定 Bash(*)、大小写写错的 git 限定、非 shell 的 Tool(spec) 都不行（限定执行不了，收下会静默放宽成整个工具或变成判不了——secfix D/G）。
+    畸形写法也不行（secfix4-5）：Bash(git :*) 名字和冒号之间有空格、词间不止一个空格、冒号写在别处——钩子按空白切词再比前缀，
+    Bash(git :*) 就等于 Bash(git:*)，写的人却以为多了一层限制。
+    返回 (错误说明或空串, 归一后的名单)。成员和定时任务写入前都过这里。"""
+    detail = normalize_legacy_tools(values)
+    if detail["unknown"]:
+        return "unknown:" + " ".join(str(x) for x in detail["unknown"]), detail["tools"]
+    for tool in detail["tools"]:
+        m = re_match_rule(tool) if isinstance(tool, str) else None
+        if not m or not rule_has_parens(tool): continue
+        if LEGACY_TOOL_CAPS.get(m[0]) == "shell.exec":
+            spec = m[1].strip()
+            if not spec: return "empty-shell-spec:" + tool, detail["tools"]
+            core = spec[:-2] if spec.endswith(":*") else spec
+            if any(c in core for c in "*?[]"): return "wildcard-shell-spec:" + tool, detail["tools"]   # 通配不是钩子的前缀匹配，收下只会变成判不了
+            if ":" in core or core != " ".join(core.split()): return "malformed-shell-spec:" + tool, detail["tools"]   # core 已经去掉结尾的 :*
+            words = core.split()
+            if words and words[0].casefold() == "git" and words[0] != "git": return "case-shell-spec:" + tool, detail["tools"]
+        else:
+            return "nonshell-spec:" + tool, detail["tools"]
+    return "", detail["tools"]
+
+
 def shell_scope_rules(tools):
-    """一份范围-工具名单对 shell 的真实意思：whole 是名单里有不带限定的 shell（整个 shell），qualified 是带了限定的那些限定（去重、按书写顺序）。"""
+    """一份范围-工具名单对 shell 的真实意思：whole 是名单里有不带限定的 shell（整个 shell），qualified 是带了限定的那些限定（去重、按书写顺序）。
+    空限定 Bash() 不是整个 shell：它不是有效限定，按认不出留在 qualified 里（空串），执行时判不了就拒。"""
     whole, qualified = False, []
     for tool in tools if isinstance(tools, (list, tuple)) else []:
         m = re_match_rule(tool) if isinstance(tool, str) else None
@@ -274,9 +299,42 @@ def shell_scope_rules(tools):
         spec = shell_qualifier_spec(tool)
         if spec:
             if spec not in qualified: qualified.append(spec)
+        elif rule_has_parens(tool):
+            if "" not in qualified: qualified.append("")
         else:
             whole = True
     return {"whole": whole, "qualified": qualified}
+
+
+def rule_has_parens(tool):
+    """这个旧工具名是不是 Tool(...) 形状（哪怕括号里是空的）。re_match_rule 把没写括号和空括号都收成空限定，这里单独分。"""
+    if not isinstance(tool, str): return False
+    import re
+    m = re.fullmatch(r"([A-Za-z][A-Za-z0-9_.]*)(?:\((.*)\))?", tool.strip())
+    return bool(m and m.group(2) is not None)
+
+
+def invalid_legacy_tool_specs(tools):
+    """旧 tools 名单里执行不了的参数限定：非 shell 的 Tool(spec)，以及空限定 Bash()。这些按认不出处理，不能翻成整个工具。"""
+    out = []
+    for tool in tools if isinstance(tools, (list, tuple)) else []:
+        m = re_match_rule(tool) if isinstance(tool, str) else None
+        if not m or not rule_has_parens(tool) or LEGACY_TOOL_CAPS.get(m[0]) not in LEGACY_TOOL_CAPS.values(): continue
+        if LEGACY_TOOL_CAPS.get(m[0]) != "shell.exec" or not m[1].strip():
+            if tool not in out: out.append(tool)
+    return out
+
+
+def legacy_spec_blocked_caps(tools):
+    """旧 tools 里只因无效限定而得来的能力：同一能力另有一条有效写法时不挡；否则这些能力不能从 caps 快照里放行。"""
+    valid, blocked = set(), set()
+    for tool in tools if isinstance(tools, (list, tuple)) else []:
+        m = re_match_rule(tool) if isinstance(tool, str) else None
+        cap = LEGACY_TOOL_CAPS.get(m[0]) if m else ""
+        if not cap: continue
+        if tool in invalid_legacy_tool_specs([tool]): blocked.add(cap)
+        else: valid.add(cap)
+    return blocked - valid
 
 
 def catalog_caps(catalog=CATALOG_V1):
@@ -333,8 +391,12 @@ def legacy_tool_base(tool):
 
 def legacy_tool_cap(tool):
     """一个旧 Claude 工具名对应的原子能力；Tool(spec) 按基名精确认，大小写和 shell 别名不归一。
+    带限定的 shell（Bash(git:*)）仍是 shell.exec；非 shell 的限定、空限定 Bash() 执行不了，按认不出返回空串。
     内部工具和未登记名字返回空串。空串表示没有 caps 项，不按任何 fs.* 猜。"""
-    return LEGACY_TOOL_CAPS.get(legacy_tool_base(tool), "")
+    base = legacy_tool_base(tool)
+    cap = LEGACY_TOOL_CAPS.get(base, "")
+    if cap and rule_has_parens(tool) and (cap != "shell.exec" or not shell_qualifier_spec(tool)): return ""
+    return cap
 
 
 def translate_legacy_tools_detail(tools):
@@ -505,7 +567,7 @@ __all__ = ["CATALOG_V1", "CAPS_V1", "CAP_INPUT_ALIASES", "CAPS_CATALOGS", "INTER
            "HARNESS_NAMES", "HARNESS_MAP", "HARNESS_MAP_EVIDENCE", "SCOPE_EXPAND_TOOLS", "INTERNAL_PLAN_TOOLS",
            "catalog_caps", "expand_caps", "expand_input_caps", "LEGACY_TOOL_CAPS", "LEGACY_INTERNAL_TOOLS",
            "shell_tool_aliases", "canonical_permission_tools", "split_legacy_tools", "normalize_legacy_tool", "normalize_legacy_tools", "legacy_tool_base",
-           "shell_qualifier_spec", "shell_scope_rules",
+           "shell_qualifier_spec", "shell_scope_rules", "rule_has_parens", "invalid_legacy_tool_specs", "legacy_spec_blocked_caps",
            "legacy_tool_cap", "translate_legacy_tools_detail", "translate_legacy_tools", "legacy_caps",
            "reverse_map", "capability_of", "mapping_state", "event_capability", "claude_tool_for", "native_tool_map",
            "permission_rule", "permission_rule_caps", "native_deny_tools"]

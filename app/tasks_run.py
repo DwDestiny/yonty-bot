@@ -803,7 +803,7 @@ def run_env(t):
 def shell_box_env(t, sbox, env=None):
     """带读边界又给了 shell 的权限范围在 agy、Devin 上（P1b MR6）：这两家的本机进程不进 bwrap，这一轮每条 shell 命令由钩子改写进
     按同一份范围搭的 bwrap 再执行。这里把这一轮的沙箱命令行交给钩子（环境变量只由服务写，会话改不了）；--chdir 把命令放回任务工作树。
-    箱内环境按 MR6 审查后裁定 2 收敛：--clearenv 后只放 PATH、箱内 HOME、LANG、TERM 和本任务的 FCB_*/YB_*；LD_*、BASH_ENV、PYTHON* 这类启动注入口一律不进箱。
+    箱内环境按 MR6 审查后裁定 2 收敛：--clearenv 后只放 PATH、箱内 HOME、LANG、TERM、git 钉住项和本任务的 FCB_*/YB_*；LD_*、BASH_ENV、PYTHON* 这类启动注入口一律不进箱。
     默认范围、没有读边界的范围、进程本来就在沙箱里的 Claude/Pi/ZCode 不写：它们的 shell 命令不改写。"""
     ag = tk.agent_of(t)
     if not sbox or not getattr(ag, "shell_rewrite", False) or not tk.member_perm_scope(t) or not agents.shell_boundary_scope(tk._scope(t)): return {}
@@ -811,8 +811,12 @@ def shell_box_env(t, sbox, env=None):
     home = tk.shell_home(t)
     inside = {"PATH": str(base.get("PATH") or "/usr/bin:/bin"), "HOME": home,
               "LANG": str(base.get("LANG") or "C.UTF-8"), "TERM": str(base.get("TERM") or "xterm")}
+    inside.update(tk.GIT_ENV_PIN)
     for k, v in base.items():
         if (k.startswith("FCB_") or k.startswith("YB_")) and k != "YB_SHELL_BOX" and isinstance(v, str): inside[k] = v
+        elif re.fullmatch(r"GIT_CONFIG_(?:KEY|VALUE)_\d+", k) and isinstance(v, str): inside[k] = v
+    if str(base.get("GIT_CONFIG_COUNT") or "").isdigit() and int(base.get("GIT_CONFIG_COUNT") or 0) > 0:
+        inside["GIT_CONFIG_COUNT"] = str(base["GIT_CONFIG_COUNT"])   # 实例 pre-push 密钥检查的 core.hooksPath 注入；不是这个形状的 GIT_CONFIG_* 不进箱
     inside["YB_SHELL_HOME"] = home
     argv = list(sbox) + ["--clearenv"] + sum((["--setenv", k, v] for k, v in inside.items()), [])
     argv += ["--chdir", tk._rp(t["worktree"]), "--", "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh", "-c"]
@@ -900,6 +904,20 @@ def swap_plan(cur, boxed):
     return (cur.get("auto_model") or cur.get("auto_up")) and bool(tk.next_tier(cur)), tk.escalate
 
 
+def git_config_block(t):
+    """这个任务要碰的仓库（主仓库和已有工作树）里有没有危险 git 配置。工作树还没建时不算缺失。"""
+    out = []
+    for path in dict.fromkeys(x for x in (t.get("repo"), t.get("worktree")) if x and os.path.exists(x)):
+        out += tk.git_config_exec_problems(path)
+    return list(dict.fromkeys(out))
+
+
+def fail_git_config(tid, problems):
+    """仓库 config 可能借 git 起外部程序：不开工，按失败交回并说明要人先修哪几处。"""
+    tk.update(tid, status="failed")
+    tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=tk.tr("tasks.git_config_unsafe", keys="、".join(problems[:6]))))
+
+
 def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
@@ -909,6 +927,9 @@ def _run(tid):
     if no := (blocked or tk.scope_owner_gone(t)):   # 成员任务：成员已退场、成员表读坏，失败关闭——不开工、不补范围（P1b MR3）；成员表里没有记录的名字不拦
         tk.update(tid, status="failed")
         tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=no))
+        return
+    if problems := git_config_block(t):
+        fail_git_config(tid, problems)
         return
     if t.get("exec") == "cloud": return tk.run_cloud(tid)
     if not t.get("agent"):
@@ -964,6 +985,9 @@ def _run(tid):
             if note := tk.attach_prompt(t): prompt += "\n\n" + note
         elif not t.get("session_started"):
             base = tk.make_worktree(t)
+            if problems := git_config_block(t):
+                fail_git_config(tid, problems)
+                return
             tk.update(tid, base=base)
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], tk.members.container_of_task(tk._me(), t))
             skillhub_notices(tid, alerts)
@@ -1002,6 +1026,9 @@ def _run(tid):
                 tk.mail_seen(t, mail)   # 提示连同留言已经存进 next_prompt，恢复后原样接着，不再从留言箱取
                 tk.quota_park(tid, next_prompt=[prompt, resume, fork]); return
             budget = t.get("budget") or tk.T["budget_default"]
+            if problems := git_config_block(t):
+                fail_git_config(tid, problems)
+                return
             env = dict(tk.run_env(t), **ag.env(tk._me(), t))
             box = tk.sandbox(t)
             if box is None and ag.boxed:

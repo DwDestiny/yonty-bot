@@ -1355,6 +1355,12 @@ def effective(tk, m):
 def scoped(m): return bool(m and m.get("perms") is not None)
 
 
+def invalid_scope_tools(tk, m):
+    """成员有效范围里升级前留下的无效限定写法（非 shell 限定、空 shell 限定）。执行时按认不出拒；/members 用这份提示主人改。"""
+    if not m: return []
+    return _pc().invalid_legacy_tool_specs(effective(tk, m).get("tools") or [])
+
+
 LIVE_SCOPE_KEYS = ("actions", "devices")
 FIXED_SCOPE_KEYS = ("read", "mcp", "tools")
 SCOPE_LIST_KEYS = FIXED_SCOPE_KEYS + LIVE_SCOPE_KEYS + ("live",)
@@ -1801,14 +1807,28 @@ def _split_tools(v):
     return _pc().split_legacy_tools(v)
 
 
-def _normalized_tools(values):
-    """新写进成员档案的范围-工具：统一归一；认不出当场报错，错误里列出可用写法。"""
+def _normalized_tools(tk, values):
+    """新写进成员档案的范围-工具：统一归一；认不出当场报错，错误里列出可用写法。
+    非 shell 的 Tool(spec)（Read(/safe/*) 这类）和空限定 Bash() 当场拒：护栏只对 shell 的有效限定逐条核，
+    收下会静默放宽成整个工具（secfix D）。"""
     pc = _pc()
-    detail = pc.normalize_legacy_tools(values)
-    if not detail["unknown"]: return detail["tools"]
+    err, tools = pc.validate_scope_tools(values)
+    if not err: return tools
     canonical = T('、').join(pc.canonical_permission_tools())
     aliases = T('、').join(pc.shell_tool_aliases())
-    bad = T('、').join(str(x) for x in detail["unknown"])
+    if err.startswith("empty-shell-spec:"):
+        raise ValueError(tk.tr("scope.bad_empty_shell_tool_input", tool=err.split(":", 1)[1]))
+    if err.startswith("wildcard-shell-spec:"):
+        raise ValueError(tk.tr("scope.bad_wildcard_shell_tool_input", tool=err.split(":", 1)[1]))
+    if err.startswith("case-shell-spec:"):
+        raise ValueError(tk.tr("scope.bad_case_shell_tool_input", tool=err.split(":", 1)[1]))
+    if err.startswith("malformed-shell-spec:"):
+        raise ValueError(tk.tr("scope.bad_malformed_shell_tool_input", tool=err.split(":", 1)[1]))
+    if err.startswith("nonshell-spec:"):
+        tool = err.split(":", 1)[1]
+        base = pc.re_match_rule(tool)[0]
+        raise ValueError(T('范围-工具 {0} 的限定执行不了：带参数限定只支持 shell（写成 Bash(git:*)）；{1} 要么写整个 {1}，要么不写。', tool, base))
+    bad = T('、').join(str(x) for x in err.split(":", 1)[1].split())
     raise ValueError(T('认不出范围-工具 {0}。可用写法：{1}；shell 的别名 {2} 会按 Bash 认；带参数限定写成 Bash(git:*)。', bad, canonical, aliases))
 
 
@@ -2033,7 +2053,7 @@ def _perms_of(tk, req, tpl):
     keys = ("read", "tools", "mcp", "devices", "actions", "to")
     if not any(_perm_given(req, k) for k in keys): return None
     default_tools = list(TEMPLATES[tpl]["tools"] or ["Read", "Grep", "Glob"])
-    tools = _normalized_tools(_perm_values(req, "tools")) if _perm_given(req, "tools") else default_tools
+    tools = _normalized_tools(tk, _perm_values(req, "tools")) if _perm_given(req, "tools") else default_tools
     return {"read": _perm_values(req, "read"), "tools": tools,
             "mcp": _perm_values(req, "mcp"), "devices": _perm_values(req, "devices"), "actions": _perm_values(req, "actions"), "to": ref_key(tk, req.get("to") or "主控")}
 

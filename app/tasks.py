@@ -31,6 +31,21 @@ def _T(zh, *args):
 import bisect, copy, difflib, errno, gzip, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
+
+def _load_wfpath():
+    """同目录 wfpath.py。安全路径助手无实例状态：按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录共享，同一实例只执行一次。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+    st = os.stat(path)
+    key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
+
+
+wfpath = _load_wfpath()
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
@@ -723,9 +738,15 @@ def mcp_status(init):
     """init 事件里的 MCP 服务器状态：{名字: connected/pending/failed...}。"""
     return {s.get("name"): s.get("status") for s in (init.get("mcp_servers") or [])}
 
+# 任务和会话里的 git：系统/全局配置不进来的，分页器、编辑器、凭据提问都钉死；实例自己的 core.hooksPath 仍经 GIT_CONFIG_* 注入（secfix A）。
+GIT_ENV_PIN = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0", "GIT_PAGER": "cat",
+               "GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true", "GIT_ASKPASS": "/bin/false"}
+
+
 def hook_env(owner, private, chat_id, channel=DEFAULT_CHANNEL, task_id=None):
     env = dict(os.environ, FCB="1", FCB_CONFIG=CFG_PATH, FCB_OWNER="1" if owner else "0",
                FCB_PRIVATE="1" if private else "0", FCB_CHAT_ID=chat_id, FCB_CHANNEL=channel)
+    env.update(GIT_ENV_PIN)
     if not private:   # 非主人私聊：不读不写自动记忆
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     gh = GIT_HOOKS + ("-owner" if owner else "")
@@ -3973,8 +3994,7 @@ QUIET = {}   # (任务号, 轮) -> [(时间, CPU 纳秒)]
 
 
 # ---------- 沙箱（方案 6.6）：定时运行、它的验证命令、探针共用一套。用户级单元的 ProtectHome 之类不生效，实测见 docs/boundary.md ----------
-CRED = ("~/.claude", "~/.ssh", "~/.aws", "~/.config", "~/.gnupg", "~/.docker", "~/.kube", "~/.lark-cli",
-        "~/.netrc", "~/.git-credentials", "~/.npmrc", "~/.pypirc")
+CRED = tuple("~/" + x for x in wfpath.CREDENTIAL_HOME_NAMES)   # 唯一清单在 wfpath（secfix E），各护栏共用
 CLAUDE_STATE = ("todos", "shell-snapshots", "statsig", "session-env", "debug", "file-history", "plans", "paste-cache", "ide", "telemetry")
 WALK_MAX = int(T.get("walk_max") or 1000000)
 BOX_WHY = {}   # 任务号 -> 沙箱为什么没搭成
@@ -3997,6 +4017,203 @@ GIT_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "co
             "-c", "protocol.allow=never", "-c", "protocol.file.allow=always"]
 # 服务替任务取项目外仓库时网络访问必须开着：留 GIT_SAFE 里挡仓库配置执行的几条，去掉断网的两条
 GIT_NET_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always"]
+
+
+# 仓库 config 预检（secfix A）：git 会从本地配置里取外部程序、include 别的配置，或被 protocol.ext.allow=always 放进 ext:: 传输。
+# 危险键只按这一张表认（正则全文匹配、键先 casefold；第二列是非空时要求的值），不把配置值写进回报。git 的键名散在各子命令文档里，
+# 漏一个就成“成员能借 git 起程序”的口子，所以宁可把 uploadpack.*/receive.* 这类服务端命名空间整个列入，也不按记忆逐项放行。
+GIT_CONFIG_EXEC_RULES = tuple((re.compile(x), want) for x, want in (
+    (r"alias\..*", ""),
+    (r"include\..*", ""),
+    (r"includeif\..*\.path", ""),
+    (r"pager\..*", ""),
+    (r"core\.(?:pager|editor|askpass|sshcommand|sshvariant|fsmonitor|hookspath|gitproxy)", ""),
+    (r"interactive\.difffilter", ""),
+    (r"sequence\.editor", ""),
+    (r"web\.browser", ""),
+    (r"credential(?:\..*)?\.helper", ""),
+    (r"diff\.external", ""),
+    (r"diff(?:\..*)?\.(?:command|textconv)", ""),
+    (r"merge(?:\..*)?\.driver", ""),
+    (r"filter(?:\..*)?\.(?:process|clean|smudge|command)", ""),
+    (r"tar(?:\..*)?\.command", ""),
+    (r"browser\..*\.cmd", ""),
+    (r"(?:difftool|mergetool)\..*\.cmd", ""),
+    (r"remote\..*\.(?:uploadpack|receivepack)", ""),
+    (r"gpg(?:\..*)?\.program", ""),
+    (r"(?:uploadpack|receive)\..*", ""),
+    (r"protocol\.ext\.allow", "always"),
+))
+
+
+_GIT_CFG_SPACE = " \t\v\f\r\n"
+
+
+class _GitConfigBad(Exception):
+    """config 文本里有 git 自己也读不了（bad config）的行，或者这里认不出的写法。at 是出事字符的下标：拿不准，不往下猜。"""
+
+    def __init__(self, at):
+        super().__init__(at); self.at = at
+
+
+def _git_config_word(s, i, extra=""):
+    """节名、键名里连着的合法字符（ASCII 字母数字，外加 extra），到第一个不合法的字符为止；返回 (小写后的名字, 下一个下标)。"""
+    j = i
+    while j < len(s) and ((s[j].isascii() and s[j].isalnum()) or s[j] in extra): j += 1
+    return s[i:j].lower(), j
+
+
+def _git_config_header(s, i):
+    """读了 [ 以后的节头，按 git 的 get_base_var：名字到 ] 或空白为止（字母数字、_、.），空白后必须是 "子节" 再接 ]；
+    子节里的反斜杠转义下一个字符（git 2.56.1 实测 \" 和 \\ 都收）。返回点分的节名和 ] 之后的下标。"""
+    n = len(s)
+    name, i = _git_config_word(s, i, "_.")
+    if i >= n: raise _GitConfigBad(i)
+    c = s[i]; i += 1
+    if c == "]":
+        if not name: raise _GitConfigBad(i)
+        return name, i
+    if c not in _GIT_CFG_SPACE: raise _GitConfigBad(i)
+    while c in _GIT_CFG_SPACE:
+        if c == "\n" or i >= n: raise _GitConfigBad(i)
+        c = s[i]; i += 1
+    if c != '"': raise _GitConfigBad(i)
+    sub = []
+    while True:
+        if i >= n: raise _GitConfigBad(i)
+        c = s[i]; i += 1
+        if c == '"': break
+        if c == "\\": c = s[i] if i < len(s) else "\n"; i += 1
+        if c == "\n": raise _GitConfigBad(i)
+        sub.append(c)
+    if i >= n or s[i] != "]": raise _GitConfigBad(i)
+    return name + "." + "".join(sub), i + 1
+
+
+def _git_config_value(s, i):
+    """= 以后的值，按 git 的 parse_value：引号外的首尾空白去掉、引号外的 # ; 起注释到行尾；引号里和引号外都认反斜杠转义
+    （\\n \\t \\b \\\\ \\"，行尾的续行把两行接起来），引号成对去掉；引号里换行、认不得的转义是 bad config。
+    返回 (值, 下一个下标)。只用于判危险形状，不展示。"""
+    n, out, quote, comment, trim = len(s), [], False, False, 0
+    while True:
+        eof = i >= n
+        c = "\n" if eof else s[i]
+        if not eof: i += 1
+        if c == "\n":
+            if quote: raise _GitConfigBad(i)
+            if trim: del out[trim:]
+            return "".join(out), i
+        if comment: continue
+        if not quote and c in _GIT_CFG_SPACE:
+            if not trim: trim = len(out)
+            if out: out.append(c)
+            continue
+        if not quote and c in "#;":
+            comment = True; continue
+        trim = 0
+        if c == '"':
+            quote = not quote; continue
+        if c == "\\":
+            if i >= n: c = "\n"
+            else: c = s[i]; i += 1
+            if c == "\n": continue
+            c = {"n": "\n", "t": "\t", "b": "\b"}.get(c, c if c in '\\\"' else None)
+            if c is None: raise _GitConfigBad(i)
+        out.append(c)
+
+
+def _git_config_entries(text):
+    """手工读 git config，交出 (点分键, 值)。读法和 git 2.56.1 一致（实测对过）：空白和注释分隔；[ 开节，节头后面可以直接跟键
+    （[filter "x"] process = …、节头和键同一行）；键从字母起、后面是字母数字和 -；值按 _git_config_value。
+    以前按行用正则认：节头带转义、节头和键同一行、续行、引号里的转义这些 git 认的写法整行跳过，后面的键就记到上一节名下，漏报（secfix4-4）。
+    现在遇到 git 会报 bad config 的行，或者这里认不出的写法，抛 ValueError（行号）：不往下猜，调用方拒开工。"""
+    s = str(text or "").replace("\r\n", "\n")
+    if s.startswith("\ufeff"): s = s[1:]
+    n, i, section = len(s), 0, ""
+    try:
+        while i < n:
+            c = s[i]; i += 1
+            if c in _GIT_CFG_SPACE: continue
+            if c in "#;":
+                j = s.find("\n", i); i = n if j < 0 else j + 1; continue
+            if c == "[":
+                section, i = _git_config_header(s, i); continue
+            if not (c.isascii() and c.isalpha()): raise _GitConfigBad(i - 1)
+            key, i = _git_config_word(s, i - 1, "-")
+            while i < n and s[i] in " \t": i += 1
+            if i >= n or s[i] == "\n": value, i = "", i   # 没有值的键
+            elif s[i] == "=": value, i = _git_config_value(s, i + 1)
+            else: raise _GitConfigBad(i)
+            yield (section + "." if section else "") + key, value   # 第一节之前的键 git 也收（键里没有节名，危险表不会命中）
+    except _GitConfigBad as e:
+        raise ValueError(s.count("\n", 0, e.at) + 1) from None
+
+
+def git_config_key_execs(key, value):
+    """一个 git config 键会不会让 git 起外部程序、读额外配置或走 ext:: 传输。键和值的大小写都不信；键的唯一来源是上面的表。"""
+    k, v = str(key or "").casefold(), str(value or "").casefold()
+    if any(rx.fullmatch(k) and (not want or v.strip() == want) for rx, want in GIT_CONFIG_EXEC_RULES): return True
+    if k.startswith("submodule.") and k.endswith(".update") and v.lstrip().startswith("!"): return True
+    return "ext::" in v
+
+
+def _gitdir_paths(repo):
+    """仓库的 common gitdir、worktree gitdir 和形状问题。普通仓库、worktree 的 .git 文件、裸仓库三种形状都认；
+    指针或 commondir 读不了、形状认不出时 problem 非空，调用方按危险处理，不按“没有配置”放行。"""
+    repo = os.path.realpath(os.path.expanduser(str(repo or "")))
+    dot = os.path.join(repo, ".git")
+    if os.path.isdir(dot): gd = dot
+    elif os.path.isfile(dot):
+        try:
+            with open(dot, encoding="utf-8", errors="replace") as f: first = f.read(4096).splitlines()[0].strip()
+        except OSError as e:
+            return "", "", tr("tasks.git_config_gitdir_unreadable", path=dot, error=e.strerror or type(e).__name__)
+        except IndexError:
+            return "", "", tr("tasks.git_config_gitdir_unknown", path=dot)
+        if not first.startswith("gitdir:"): return "", "", tr("tasks.git_config_gitdir_unknown", path=dot)
+        gd = first.split(":", 1)[1].strip()
+        if not os.path.isabs(gd): gd = os.path.join(repo, gd)
+        gd = os.path.realpath(gd)
+    elif os.path.isfile(os.path.join(repo, "HEAD")) and os.path.isfile(os.path.join(repo, "config")):
+        gd = repo   # 裸仓库
+    else:
+        return "", "", tr("tasks.git_config_gitdir_unknown", path=repo)
+    common = gd
+    commondir = os.path.join(gd, "commondir")
+    if os.path.isfile(commondir):
+        try:
+            with open(commondir, encoding="utf-8", errors="replace") as f: rel = f.read(200).strip()
+        except OSError as e:
+            return common, gd, tr("tasks.git_config_gitdir_unreadable", path=commondir, error=e.strerror or type(e).__name__)
+        if not rel or "\x00" in rel or "\n" in rel or "\r" in rel:
+            return common, gd, tr("tasks.git_config_commondir_bad", path=commondir)
+        common = os.path.realpath(rel if os.path.isabs(rel) else os.path.join(gd, rel))
+    return common, gd, ""
+
+
+def git_config_exec_problems(repo):
+    """仓库 config 里会让 git 执行外部程序的键，返回给人看的“键（文件）”清单。形状、指针、该查的 config 拿不准都返回问题，调用方拒开工。"""
+    common, gd, shape_problem = _gitdir_paths(repo)
+    if shape_problem: return [shape_problem]
+    files = {}
+    if common: files[os.path.join(common, "config")] = True
+    if gd: files.setdefault(os.path.join(gd, "config.worktree"), False)
+    out = []
+    for path, required in files.items():
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f: text = f.read()
+            except OSError as e:
+                out.append(tr("tasks.git_config_unreadable", path=path, error=e.strerror or type(e).__name__))
+            else:
+                try:
+                    for key, value in _git_config_entries(text):
+                        if git_config_key_execs(key, value): out.append(f"{key}（{path}）")
+                except ValueError as e:   # git 自己读不了的行、这里认不写的写法：后面的键算不算数拿不准，报出来
+                    out.append(tr("tasks.git_config_unreadable", path=path, error="line " + str(e)))
+        elif required:
+            out.append(tr("tasks.git_config_missing", path=path))
+    return list(dict.fromkeys(out))
 
 
 # ---------- 独立验收：负责人开工前，先由验收角色按任务书写测试；负责人不许改，验证闸门会查 ----------

@@ -58,6 +58,7 @@ EOF2
 - 建的那一轮回执里有「定时任务 proj#S1「看日志」建好了」和下次时间
 - `/schedules` 列出 proj#S1；`state` 的 schedules 里 status active
 - `/schedule pause proj#S1` 之后 state 里变 paused，`/schedule resume proj#S1` 变回 active
+- 定时任务的范围-工具写不认识的工具名、非 shell 的限定（`Read(路径)` 这类）都当场拒，和成员入口同一个判法
 - 实例目录 state/schedules/ 下有 1.json 和 1/scope.json（范围-读、范围-工具写进去了；收尾前才看得到，默认收尾会删运行目录）
 
 

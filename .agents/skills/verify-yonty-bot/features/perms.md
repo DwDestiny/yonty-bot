@@ -11,6 +11,7 @@
 - 同事派的活、同事建的定时任务都是「同事请求」：主人批了才算数（不批的话活停在 pending、定时任务停在 proposed）
 - 超时自动拒绝并挂起，7 天内还能补批
 - 权限判定按中立能力表：角色档案写能力名，五家智能体各自翻成它的工具名判定；禁用工具写错能力名会当场说清，同类请求在同一主体上按同一套规则合并、总是允许和收回
+- 凭据护栏：家目录下的凭据目录和文件只有一份清单（`wfpath.CREDENTIAL_HOME_NAMES`：`.ssh`、`.aws`、`.azure`、`.aliyun`、`.tccli`、`.config/gcloud` 等云厂商的目录和 `.config`、`.netrc`、`.git-credentials`，名字不分大小写）。读文件、搜内容、找文件、写、改的结构化工具碰到清单路径，任何轮次都硬拦（主人私聊也没有例外）；搜索拿家目录或它的上级当根也拒。Bash 只能尽力拦：会读文件内容的命令（`cat`、`cp`、`tar`、`grep`、`python -c` 这些）配上清单路径就拒，写脚本再跑、变量拼路径的拦不住。没带范围的任务和成员不进沙箱，这两层就是它们对凭据的全部边界；带范围的成员在箱里，箱里看不到家目录下的凭据目录。申请读凭据永远退回（名单见 docs/boundary.md 的 5.1）。测试：`tests/test_scope_guard.py` 的 `CredentialGuardTest`、`tests/test_acc_secfix2_replay.py` 的 `test_e_*`
 - 护栏的拦截文案按实例语言出：五家（Claude Code 直接起钩子，agy、Devin、Pi、ZCode 经 `agent_hook.py`）跑的是实例里同一套护栏，英文实例里每种拦截回给智能体的话都不含汉字。文案有两个来路：走 i18n 词表的主体，和走 `tr.py` 查 `texts/en.json` 的那部分；`tr.py` 读同目录的实例配置，同目录没有（按真实路径落在 releases/ 下）才按环境变量 `FCB_CONFIG` 认，沙箱里把 `texts` 按白名单放回箱里
 
 ## 怎么到这里（用户的角度）

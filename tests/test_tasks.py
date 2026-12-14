@@ -1507,6 +1507,118 @@ class TaskTest(unittest.TestCase):
         if run:   # 没有 systemd 的机器走直接起进程，不检查
             self.assertTrue(any(a.startswith('MemoryHigh=') for a in run[0]) and any(a.startswith('MemoryMax=') for a in run[0]), run[0]); self.assertIn('OOMPolicy=continue', run[0])
 
+    def test_git_env_pins_and_repo_config_precheck(self):
+        """secfix A：任务环境压住 git 的系统/全局配置、分页器、编辑器和凭据提问；仓库 config 里的执行口子开工前认得出。"""
+        env = self.t.hook_env(False, False, 'x')
+        for k, v in self.t.GIT_ENV_PIN.items():
+            if k != 'GIT_CONFIG_COUNT': self.assertEqual(env[k], v)
+        self.assertEqual(env['GIT_CONFIG_COUNT'], '1')   # 实例自己的 pre-push 密钥检查不受压住全局配置影响
+        self.assertEqual(env['GIT_CONFIG_KEY_0'], 'core.hooksPath')
+        bad = {
+            'alias.p': '', 'include.path': 'evil.cfg', 'includeif.gitdir:/x.path': 'evil.cfg', 'core.pager': 'x',
+            'core.editor': 'x', 'core.sshcommand': 'x', 'core.fsmonitor': 'x', 'core.hookspath': 'x',
+            'credential.helper': 'x', 'credential.https://x.helper': 'x', 'diff.external': 'x', 'diff.x.command': 'x',
+            'diff.x.textconv': 'x', 'merge.x.driver': 'x', 'filter.x.process': 'x', 'filter.x.clean': 'x', 'filter.x.smudge': 'x',
+            'tar.x.command': 'x', 'browser.x.cmd': 'x', 'web.browser': 'x', 'remote.origin.uploadpack': 'x',
+            'remote.origin.receivepack': 'x', 'gpg.program': 'x', 'gpg.ssh.program': 'x', 'interactive.difffilter': 'x',
+            'sequence.editor': 'x', 'uploadpack.packobjectshook': 'x', 'receive.packobjectshook': 'x',
+        }
+        for key in bad:
+            with self.subTest(key=key): self.assertTrue(self.t.git_config_key_execs(key, bad[key]), key)
+        self.assertTrue(self.t.git_config_key_execs('submodule.x.update', '!sh x'))
+        self.assertTrue(self.t.git_config_key_execs('url.x.insteadof', 'ext::sh x'))
+        self.assertTrue(self.t.git_config_key_execs('protocol.ext.allow', 'always'))
+        for key, value in (('user.name', 'x'), ('remote.origin.url', 'https://example.invalid/x.git'), ('submodule.x.update', 'checkout'),
+                           ('protocol.ext.allow', 'user')):
+            with self.subTest(key=key): self.assertFalse(self.t.git_config_key_execs(key, value), key)
+        cfg = self.repo / '.git' / 'config'
+        original = cfg.read_bytes()
+        try:
+            cfg.write_bytes(original + b'\n[alias]\n\tp = !touch /tmp/x\n[core]\n\tfsmonitor = /tmp/x\n')
+            found = self.t.git_config_exec_problems(str(self.repo))
+            self.assertTrue(any(x.startswith('alias.p') for x in found), found)
+            self.assertTrue(any(x.startswith('core.fsmonitor') for x in found), found)
+        finally:
+            cfg.write_bytes(original)
+        self.assertEqual(self.t.git_config_exec_problems(str(self.repo)), [])
+        n = self.new_task()
+        try:
+            cfg.write_bytes(original + b'\n[core]\n\thooksPath = /tmp/x\n')
+            self.t.run(n)
+        finally:
+            cfg.write_bytes(original)
+        self.assertEqual(self.t.load(n)['status'], 'failed')
+        fin = self.t.events(n)[-1]['text']
+        self.assertIn('core.hookspath', fin)
+        self.assertIn('外部程序', fin)
+
+    def test_git_config_precheck_fails_closed_when_config_cannot_be_checked(self):
+        """仓库 config 缺了、读不了、worktree 指针坏了，都不能按“没有危险配置”放行；问题清单要写出哪一处没法查。"""
+        cfg = self.repo / '.git' / 'config'
+        moved = cfg.with_name('config.away')
+        os.rename(cfg, moved)
+        try:
+            found = self.t.git_config_exec_problems(str(self.repo))
+            self.assertTrue(any('config' in x and str(cfg) in x for x in found), found)
+        finally:
+            os.rename(moved, cfg)
+        self.assertEqual(self.t.git_config_exec_problems(str(self.repo)), [])
+
+        real_open = builtins.open
+        def picky(path, *args, **kwargs):
+            if os.fspath(path) == str(cfg): raise PermissionError(13, 'denied by test')
+            return real_open(path, *args, **kwargs)
+        builtins.open = picky
+        try:
+            found = self.t.git_config_exec_problems(str(self.repo))
+            self.assertTrue(any('读不了' in x and str(cfg) in x for x in found), found)
+        finally:
+            builtins.open = real_open
+
+        main = self.work / 'commondir-main'
+        gd = main / '.git'
+        wtgd = gd / 'worktrees' / 'wt'
+        wtgd.mkdir(parents=True)
+        gd.joinpath('config').write_text('[core]\n\trepositoryformatversion = 0\n', encoding='utf-8')
+        wtgd.joinpath('commondir').write_text('../..\0\n', encoding='utf-8')
+        wt = self.work / 'commondir-wt'
+        wt.mkdir()
+        wt.joinpath('.git').write_text('gitdir: ' + str(wtgd) + '\n', encoding='utf-8')
+        found = self.t.git_config_exec_problems(str(wt))
+        self.assertTrue(found, 'commondir 形状坏不能按没有危险配置放行')
+        self.assertTrue(any('commondir' in x or 'gitdir' in x for x in found), found)
+
+    def test_git_config_precheck_reads_config_the_way_git_does(self):
+        """secfix4-4：仓库 config 的值和子节按 git 自己的读法规范化（去引号、反斜杠转义、续行、子节里的转义、节头和键同一行）
+        以后再比 ext::、protocol.ext.allow、filter 等子节。真 git 2.56.1 上这些写法读出来就是会起程序的键，以前按原文字面比，整段漏报。"""
+        cfg = self.repo / '.git' / 'config'
+        original = cfg.read_bytes()
+        try:
+            for text, key in (
+                ('[protocol "ext"]\n\tallow = "always"\n', 'protocol.ext.allow'),                 # 引号去掉才是 always
+                ('[remote "x"]\n\turl = "ex\\\nt::touch /tmp/x"\n', 'remote.x.url'),               # 续行把 ex 和 t:: 接起来
+                ('[remote "x"]\n\turl = ex\\\nt::touch /tmp/x\n', 'remote.x.url'),
+                ('[remote "x"]\n\turl = "a\\"b;ext::foo # no"\n', 'remote.x.url'),                   # 引号里的 \" ：后面的 ; # 不再是注释
+                ('[filter "a\\"b"]\n\tprocess = touch /tmp/x\n', 'filter.a"b.process'),            # 子节里的转义
+                ('[filter "a\\\\b"]\n\tprocess = touch /tmp/x\n', 'filter.a\\b.process'),
+                ('[core]\n\tbare = false\n[filter "x"] process = touch /tmp/x\n', 'filter.x.process'),   # 节头和键同一行
+                ('[filter "x"]process = touch /tmp/x\n', 'filter.x.process'),
+                ('[FILTER.x]\n\tPrOcEsS = "touch /tmp/x" ; 说明\n', 'filter.x.process'),
+            ):
+                with self.subTest(text=text):
+                    cfg.write_text(text, encoding='utf-8')
+                    found = self.t.git_config_exec_problems(str(self.repo))
+                    self.assertTrue(any(x.casefold().startswith(key) for x in found), key + ' 要在开工前报出来，实际：' + repr(found))
+            # 对照：普通配置照常通过；git 自己读不了的行拿不准，报出来而不是跳过
+            cfg.write_text('[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tlogallrefupdates = true\n[user]\n\tname = "A B"\n\temail = a@b.c\n',
+                           encoding='utf-8')
+            self.assertEqual(self.t.git_config_exec_problems(str(self.repo)), [])
+            cfg.write_text('[core]\n\tbare = false\n[filter "x" ]\n\tprocess = touch /tmp/x\n', encoding='utf-8')
+            found = self.t.git_config_exec_problems(str(self.repo))
+            self.assertTrue(any('读不了' in x and str(cfg) in x for x in found), found)
+        finally:
+            cfg.write_bytes(original)
+
     def test_mcp_follows_user_config(self):
         cfg = dict(self.t.CFG)
         try:

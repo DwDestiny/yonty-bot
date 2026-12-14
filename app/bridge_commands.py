@@ -407,10 +407,13 @@ def member_facts(tk, m, running):
                      lines=tasks.tr("members.lines", lines=T('、').join(ls[:4])) if ls else "")
     t = running.get(m["name"]); h = M.name_hint(m)
     app = M.feishu_app_of(tk, m)
+    bad_tools = T('、').join(M.invalid_scope_tools(tk, m))
+    hint_bad = tasks.tr("members.hint_bad_scope_tools", tools=bad_tools) if bad_tools else ""
+    hint_card_bad = tasks.tr("members.hint_card_bad_scope_tools", tools=bad_tools) if bad_tools else ""
     return {"name": M.display(m), "title": M.title_text(m), "intro": M.intro_text(m) or tasks.tr("members.no_intro"),
             "scope": scope, "now": f"{tasks.ref(t)} {br.short(t['title'], 24)}" if t else tasks.tr("members.idle"), "goal_todo": M.todo_goal(m), "project": m.get("project") or "", "feishu_app": app,
             "feishu_app_available": bool(app and br.feishu_app_usable(app)),
-            "hint": tasks.tr("members.hint_" + h) if h else "", "hint_card": tasks.tr("members.hint_card_" + h) if h else "",
+            "hint": (tasks.tr("members.hint_" + h) if h else "") + hint_bad, "hint_card": (tasks.tr("members.hint_card_" + h) if h else "") + hint_card_bad,
             "aliases": M.aliases_of(m)}
 
 
