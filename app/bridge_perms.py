@@ -250,11 +250,16 @@ def perm_decide(pid, choice, by="主人", terse=False):
 
 # ---------- 发起请求的几处 ----------
 def perm_task_ask(t, name, snap):
-    """同事派的活：发权限请求。成员有“总是允许这个同事”的直接开工。返回 (状态, pN 或说明)。"""
+    """非主人真人派的活：发权限请求。成员有“总是允许这个同事”的直接开工。返回 (状态, pN 或说明)。
+    成员转手的任务按服务记下的原始发起人认人，不按当前写命令的成员。"""
     tk = br.tasks._me()
     rq = t.get("requester") or {}
+    ini = br.tasks.clean_initiator(t.get("initiator"))
+    who = ini if ini.get("type") == "human" else {}
+    channel = who.get("channel") or rq.get("channel")
+    actor_id = who.get("id") or rq.get("id")
     st, res = P().ask(tk, "同事请求", T('{0} 想派个长任务 {1}', name, br.tasks.ref(t)), snap.split("\n")[:20], {"type": "task", "ref": t["id"]},
-                      subject=t.get("member") or "", key='同事:{0}:{1}'.format(rq.get('channel'), rq.get('id')), to={"task": t["id"]}, by=name, channel=rq.get("channel"))
+                      subject=t.get("member") or "", key='同事:{0}:{1}'.format(channel, actor_id), to={"task": t["id"]}, by=name, channel=channel)
     if st == "auto":
         br.tasks.update(t["id"], status="approved", approved_at=time.time()); return "auto", ""
     br.tasks.update(t["id"], _touch=False, perm=res)

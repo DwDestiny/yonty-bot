@@ -136,6 +136,43 @@ _ORIGIN_TOLD = set()   # 哪件任务的来源缺字段已经记过决策（一�
 
 ORIGIN_KEYS = ("channel", "chat_type", "chat_id", "message_id", "key")
 
+INITIATOR_TYPES = ("human", "schedule", "webhook", "service")
+
+
+def _init_text(v):
+    return v if isinstance(v, str) else ""
+
+
+def clean_initiator(d):
+    """服务认定的发起人形状。human 有身份和来源会话；schedule/webhook/service 只记类型、名字和来源编号。
+    不是这个形状的一律返回空 dict：调用方不许拿智能体交来的字段当发起人。"""
+    if not isinstance(d, dict): return {}
+    typ = d.get("type")
+    if typ not in INITIATOR_TYPES: return {}
+    if typ != "human":
+        return {"type": typ, "name": _init_text(d.get("name")), "ref": _init_text(d.get("ref"))}
+    return {"type": "human", "channel": _init_text(d.get("channel")), "id": _init_text(d.get("id")), "name": _init_text(d.get("name")),
+            "owner": d.get("owner") is True,
+            "chat_type": d.get("chat_type") if d.get("chat_type") in ("p2p", "group") else "",
+            "chat_id": _init_text(d.get("chat_id")), "key": _init_text(d.get("key")), "message_id": _init_text(d.get("message_id"))}
+
+
+def human_initiator(channel="", id="", name="", owner=False, chat_type="", chat_id="", key="", message_id=""):
+    """服务自己拼真人发起人；owner 是“这个人是不是主人”，和群/私聊给不给主人权限是两件事。"""
+    return clean_initiator({"type": "human", "channel": channel, "id": id, "name": name, "owner": owner,
+                            "chat_type": chat_type, "chat_id": chat_id, "key": key, "message_id": message_id})
+
+
+def system_initiator(kind, ref="", name=""):
+    """定时、外部事件、服务合成轮次的发起人。它们不按非主人真人报批，批准严格度沿用各自原规则。"""
+    return clean_initiator({"type": kind if kind in INITIATOR_TYPES and kind != "human" else "service", "ref": ref, "name": name or kind})
+
+
+def initiator_needs_owner(init):
+    """只有真人、且不是主人的发起人才要先请主人批；定时/外部事件/服务合成轮次不由这条规则加严。"""
+    init = clean_initiator(init)
+    return init.get("type") == "human" and not init.get("owner")
+
 
 def owner_home():
     """主人私聊作为一件任务的回报去处：服务进程里问 bridge 设的 HOME（取法照服务替主人私聊）；命令行进程里没有 bridge，按缺省渠道的私聊。"""
@@ -1826,9 +1863,13 @@ def title_error(key):
     return tr(key) if key else ""
 
 
-def need_origin(text, src=None, idem="", ts=None):
-    """主人原话一条：只追加，不改写。src 照抄触发它的消息来源，idem 让重试和迁入不重复。"""
-    return {"text": str(text or ""), "src": dict(src or {}), "idem": str(idem or ""), "ts": ts or time.time()}
+def need_origin(text, src=None, idem="", ts=None, initiator=None):
+    """主人原话一条：只追加，不改写。src 照抄触发它的消息来源，idem 让重试和迁入不重复。
+    initiator 是服务在这一轮入口认定的发起人；不是服务字段的一律留空。"""
+    row = {"text": str(text or ""), "src": dict(src or {}), "idem": str(idem or ""), "ts": ts or time.time()}
+    ini = clean_initiator(initiator or (src or {}).get("initiator"))
+    if ini: row["initiator"] = ini
+    return row
 
 
 def empty_need(origin_missing=True):
@@ -1877,19 +1918,22 @@ def rules_snapshot(project=""):
     return current_rules(project)
 
 
-def _need_root_fields(repo, title, owner_words, src=None, idem="", requester=None, origin=None, title_source="command"):
+def _need_root_fields(repo, title, owner_words, src=None, idem="", requester=None, origin=None, title_source="command", initiator=None):
     rows = rules_snapshot(project_of(repo or "", members.project_pool(_me())))
     need = empty_need(origin_missing=not bool(owner_words))
-    if owner_words: need["origin"] = [dict(need_origin(owner_words, src, idem), n=1)]
+    if owner_words: need["origin"] = [dict(need_origin(owner_words, src, idem, initiator=initiator), n=1)]
     need["rules"] = [{"kind": x["kind"], "ref": x["ref"], "hash": x["hash"]} for x in rows]
-    return {"kind": NEED_KIND, "title": title or "", "title_source": title_source if title else "legacy", "brief": "", "repo": repo or "",
-            "status": "open", "requester": dict(requester or {"name": OWNER_NAME, "type": "owner"}), "origin": dict(origin or {}),
-            "need": need, "untitled": not bool(title), "_rules_snap": rows}
+    out = {"kind": NEED_KIND, "title": title or "", "title_source": title_source if title else "legacy", "brief": "", "repo": repo or "",
+           "status": "open", "requester": dict(requester or {"name": OWNER_NAME, "type": "owner"}), "origin": dict(origin or {}),
+           "need": need, "untitled": not bool(title), "_rules_snap": rows}
+    ini = clean_initiator(initiator or (src or {}).get("initiator"))
+    if ini: out["initiator"] = ini
+    return out
 
 
-def create_need_root(repo, title, owner_words, src=None, idem="", requester=None, origin=None, title_source="command"):
+def create_need_root(repo, title, owner_words, src=None, idem="", requester=None, origin=None, title_source="command", initiator=None):
     """显式建一棵需求根。规矩快照写在根目录的 rules-snap.json；返回根任务。"""
-    fields = _need_root_fields(repo, title, owner_words, src, idem, requester, origin, title_source)
+    fields = _need_root_fields(repo, title, owner_words, src, idem, requester, origin, title_source, initiator)
     if not title: fields["untitled"] = True   # 空标题需求根只在直达建根这条因果链上登记；有标题的根不写这个跳过标记
     rows = fields.pop("_rules_snap")
     t = create(**fields)
@@ -1934,6 +1978,74 @@ def root_task(t, pool=None):
     if not rid: return None
     pool = all_tasks() if pool is None else pool
     return next((x for x in pool if x.get("id") == rid), None) or load(rid)
+
+
+def _requester_initiator(t):
+    """升级前没有 initiator 的记录，照服务写下的 requester/origin 推一个出来。只认得出真人的才给真人：
+    主人（owner 真、type 是 owner、id 是主人）是主人；有真 IM 身份的非主人按非主人。成员合成链的 member: 编号、
+    服务叫醒轮留下的空编号不是真人证据，返回空，由调用方记 service——不能把它们当成非主人真人。"""
+    req = t.get("requester") if isinstance(t.get("requester"), dict) else {}
+    if not req: return {}
+    rid = req.get("id") if isinstance(req.get("id"), str) else ""
+    if t.get("schedule") or rid == "schedule": return system_initiator("schedule", ref=t.get("schedule") or "", name=req.get("name") or "schedule")
+    if rid == "trigger": return system_initiator("webhook", name=req.get("name") or "webhook")
+    o = t.get("origin") if isinstance(t.get("origin"), dict) else {}
+    owner_ids = {str(CFG.get("owner_open_id") or "")}
+    chans = CFG.get("channels") if isinstance(CFG.get("channels"), dict) else {}
+    owner_ids.update(str((c or {}).get("owner_id") or "") for c in chans.values() if isinstance(c, dict))
+    owner = req.get("owner") is True or req.get("type") == "owner" or bool(rid and rid in owner_ids)
+    if not owner and (not rid or rid.startswith("member:")): return {}
+    return human_initiator(channel=req.get("channel") or o.get("channel") or "", id=rid, name=req.get("name") or "",
+                           owner=owner,
+                           chat_type=o.get("chat_type") or "", chat_id=o.get("chat_id") or "", key=o.get("key") or "", message_id=o.get("message_id") or "")
+
+
+def task_initiator(t, pool=None, seen=None):
+    """一件任务继承的服务侧发起人：任务自己、派它的父任务链、需求根原话、老记录的 requester。
+    同一条链里只要进过非主人真人的话，后面的活就按那个非主人报批（主人原话和群友的话混在同一轮时从严，不能借主人那一头免批）。
+    只供服务继承，操作请求里没有这个字段。"""
+    if not isinstance(t, dict): return {}
+    seen = set(seen or ())
+    tid = t.get("id")
+    if tid in seen: return {}
+    if tid is not None: seen.add(tid)
+    first = {}
+
+    def take(ini):
+        nonlocal first
+        ini = clean_initiator(ini)
+        if not ini: return {}
+        if initiator_needs_owner(ini): return ini
+        if not first or (first.get("type") == "service" and ini.get("type") != "service"): first = ini   # service 是认不出时的兜底，不盖住链上后来认出的真人/定时/外部事件
+        return {}
+
+    if tid is not None:
+        rows = inbox_items(tid)
+        for row in reversed(rows):   # 最新的非主人输入最可能解释这次派活；身份用于权限请求的“这位同事”
+            if hit := take((row or {}).get("initiator")): return hit
+    if hit := take(t.get("initiator")): return hit
+    pid = (t.get("dispatched_by") or {}).get("task")
+    if pid:
+        parent = next((x for x in (pool if pool is not None else []) if isinstance(x, dict) and x.get("id") == pid), None) or load(pid)
+        ini = task_initiator(parent, pool, seen)
+        if hit := take(ini): return hit
+    root = t if is_need_root(t) else root_task(t, pool)
+    if isinstance(root, dict):
+        rows = ((root.get("need") or {}).get("origin") or [])
+        for row in reversed(rows):
+            if hit := take((row or {}).get("initiator")): return hit
+        for row in rows:
+            take((row or {}).get("initiator"))
+    if hit := take(_requester_initiator(t)): return hit
+    return first
+
+
+def inherited_initiator(t, pool=None):
+    """服务/成员合成轮往下带的发起人：能沿任务链认出来就继承；认不出来记 service。
+    service 不按非主人真人报批（沿用改动前的成员派活规则），也不再被 requester 里的空编号或 member: 编号误认成真人。"""
+    ini = task_initiator(t, pool)
+    if ini: return ini
+    return system_initiator("service", ref=ref(t) if isinstance(t, dict) and t.get("id") else "")
 
 
 def tree_nodes(root_id, pool=None):
@@ -2447,13 +2559,13 @@ def need_root_ref(v, repo=""):
     return t, ""
 
 
-def append_need_origin(root, text, src=None, idem=""):
+def append_need_origin(root, text, src=None, idem="", initiator=None):
     """给需求根追加一条主人原话。幂等：同一个 idem 已经记过就不再记。"""
     if not root or not text: return None
     need = dict(root.get("need") or empty_need(True))
     rows = list(need.get("origin") or [])
     if idem and any(x.get("idem") == idem for x in rows): return root
-    rows.append(dict(need_origin(text, src, idem), n=len(rows) + 1))
+    rows.append(dict(need_origin(text, src, idem, initiator=initiator), n=len(rows) + 1))
     need.update(origin=rows, origin_missing=False)
     return update(root["id"], need=need)
 
@@ -2527,7 +2639,7 @@ def _carried_adds(t):
     return [dict(x, n=i + 1, moved_from=f"{ref(t)} i{x.get('n')}") for i, x in enumerate(keep)]
 
 
-REDO_COPY = ("title", "brief", "verify", "role", "member", "requester", "origin", "repo", "thing", "model", "effort", "budget", "chat", "files", "base", "draft", "agent", "auto_model", "auto_up", "redone")   # thing 要带：create 见 member 就直接读 fields["thing"]，不带就 KeyError
+REDO_COPY = ("title", "brief", "verify", "role", "member", "requester", "origin", "repo", "thing", "model", "effort", "budget", "chat", "files", "base", "draft", "agent", "auto_model", "auto_up", "redone", "initiator")   # thing 要带：create 见 member 就直接读 fields["thing"]，不带就 KeyError
 
 
 def _redo_check(t, stopping=False):
@@ -2596,7 +2708,7 @@ def redo_root(old, why="", who=""):
     if not title_text(old.get("title")): return None, tr("tree.redo.untitled", ref=ref(old))
     live = [x for x in all_tasks() if x["id"] != old["id"] and (x.get("tree") or {}).get("root") == old["id"] and x.get("status") in ACTIVE + ("pending",)]
     if live: return None, tr("tree.redo.live_kids", ref=ref(old), nodes=_T('、').join(ref(x) for x in live))
-    fields = {k: copy.deepcopy(old[k]) for k in ("title", "title_source", "brief", "repo", "requester", "origin") if old.get(k) not in (None, "", [], {})}
+    fields = {k: copy.deepcopy(old[k]) for k in ("title", "title_source", "brief", "repo", "requester", "origin", "initiator") if old.get(k) not in (None, "", [], {})}
     fields.update(kind=NEED_KIND, status="open", need=copy.deepcopy(old.get("need") or empty_need(True)), redo_of=old["id"],
                   redo_why="：".join(x for x in (who, why) if x))
     new = create(**fields)
@@ -2779,11 +2891,11 @@ def _service_note(x, text, wake=False):
     wake=False 不叫醒它（等答复的照旧等着）；成员不在岗、项目没有主负责人就什么都不写。"""
     m = members.get(_me(), x.get("member") or "") if x.get("member") else None
     if not m or m.get("status") != "active": return False
-    st = members.deliver(_me(), m["name"], text, {"channel": DEFAULT_CHANNEL, "owner": False}, kind=NOTE_KIND, who=tr("tree.note.who"), wake=wake, task=x["id"])
+    st = members.deliver(_me(), m["name"], text, {"channel": DEFAULT_CHANNEL, "owner": False, "initiator": inherited_initiator(x)}, kind=NOTE_KIND, who=tr("tree.note.who"), wake=wake, task=x["id"])
     return st[0] == "inbox"
 
 
-def _fire_under_root(root, text, member=None):
+def _fire_under_root(root, text, member=None, initiator=None):
     """根下没有活节点时在根下再起一轮（对话轮，任务书就是这句原话）：主人对需求根再说话、挂错的原话挪过来，全仓库只有这一处。
     member 不传就取根下最近建的那个节点的。返回 (新节点, 错误键)：成员不在岗、开不了工时新节点是空的。"""
     if not member:
@@ -2791,7 +2903,8 @@ def _fire_under_root(root, text, member=None):
         member = (max(kids, key=lambda x: x.get("created") or 0, default=None) or {}).get("member")
     m = members.get(_me(), member) if member else None
     if not m or m.get("status") != "active": return None, "tree.reopen.no_member"
-    extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text}
+    extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text,
+             **({"initiator": clean_initiator(initiator)} if clean_initiator(initiator) else {})}
     origin = dict(root.get("origin") or {})
     nt = members.fire(_me(), m, root["title"], text, origin, extra=extra) if root.get("title") else members.fire(_me(), m, "", text, origin, extra=extra, untitled=True)
     return (nt, "") if nt else (nt, "tree.reopen.fire_failed")
@@ -2810,7 +2923,7 @@ def need_move(src, n, dst, who=""):
     text, idem = row.get("text") or "", row.get("idem") or f"move-{src['id']}-o{n}"
     fresh = dst == "new"
     if fresh:
-        new = create_need_root(src.get("repo") or "", "", text, {"ref": "need-move"}, idem, src.get("requester"), src.get("origin"), "legacy")
+        new = create_need_root(src.get("repo") or "", "", text, {"ref": "need-move"}, idem, src.get("requester"), src.get("origin"), "legacy", initiator=row.get("initiator"))
         rows, m = list((new.get("need") or {}).get("origin") or []), 1
     else:
         new = load(dst["id"]) if dst else None
@@ -2818,7 +2931,7 @@ def need_move(src, n, dst, who=""):
         if new.get("status") == "closed": new = update(new["id"], status="open")
         need, rows = dict(new.get("need") or empty_need(True)), list((new.get("need") or {}).get("origin") or [])
         if any(x.get("idem") == idem for x in rows): return "", tr("tree.need.ref_bad")
-        rows.append(dict(need_origin(text, row.get("src"), idem, row.get("ts")), n=len(rows) + 1, moved_from=f"{ref(src)} o{n}"))
+        rows.append(dict(need_origin(text, row.get("src"), idem, row.get("ts"), initiator=row.get("initiator")), n=len(rows) + 1, moved_from=f"{ref(src)} o{n}"))
         m = len(rows)
         new = update(new["id"], need=dict(need, origin=rows, origin_missing=False))
     if fresh:
@@ -2833,12 +2946,12 @@ def need_move(src, n, dst, who=""):
     if live:
         target = max(live, key=lambda x: x.get("updated") or x.get("created") or 0)
         if FOLLOW_PUT:   # 目标根下有活节点：主人的原指令逐字补进它的收件箱（经已登记的 task_follow_put 写口），等答复的叫醒
-            FOLLOW_PUT(target["id"], OWNER_NAME, True, text, idem, {"ref": f"{ref(new)} o{m}"}, [])
+            FOLLOW_PUT(target["id"], OWNER_NAME, True, text, idem, {"ref": f"{ref(new)} o{m}"}, [], initiator=(row or {}).get("initiator"))
             if target.get("status") == "waiting": update(target["id"], status="approved")
     else:
-        nt, e = _fire_under_root(new, text, member)   # 新分出来的根下还没有节点：成员照原来那件根的
+        nt, e = _fire_under_root(new, text, member, initiator=(row or {}).get("initiator"))   # 新分出来的根下还没有节点：成员照原来那件根的
         if nt and FOLLOW_PUT:   # 再起的那一轮收件箱里补上带主人身份的这条指令（主幕僚裁定，MR3 作者第一轮后 5）：经 bridge 设的 task_follow_put 写，src 指着根的原话，节点上不另抄进 adds
-            FOLLOW_PUT(nt["id"], who or OWNER_NAME, True, text, idem, {"ref": f"{ref(new)} o{m}"}, [])
+            FOLLOW_PUT(nt["id"], who or OWNER_NAME, True, text, idem, {"ref": f"{ref(new)} o{m}"}, [], initiator=(row or {}).get("initiator"))
         out.append(tr("tree.move.round", dst=ref(new)) if nt else tr(e, ref=ref(new), why=getattr(nt, "why", "")))
     for x in _nodes_under(src)[1]: _service_note(x, tr("tree.move.note_src", src=ref(src), n=n, dst=ref(new)))
     return "\n".join(out), ""
@@ -3641,7 +3754,7 @@ def events(tid, start=0): return _read(tid, "events.jsonl")[start:]
 
 BUDGET_RE = re.compile(r"(?:预算\s*(?:加到|调到|改成|改为|提到|放到|到)|budget\s+(?:up\s+)?(?:to|increase\s+to|raise\s+to))\s*(\d+(?:\.\d+)?)", re.I)
 
-def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False, budget_out=None, budget_text=None, moves=0, cls="", notes=None, proxy=False):
+def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=None, keep_budget=False, budget_out=None, budget_text=None, moves=0, cls="", notes=None, proxy=False, initiator=None):
     """收件箱加一条。kind：指令（主人、主控、上级成员发的）或留言（别的任务投来的、命令行投来的，当材料）。返回编号 n（iN）。
     upper：bridge 核过的上级（上级成员替派活人转的）。只有指令会动预算和验收：主人或 upper 写“预算加到 N”、“放开验收”才算；
     留言一律不动预算、不放开验收、不叫醒停在检查点的任务。权限只由调用方显式给，不按 who 的文字认。
@@ -3658,6 +3771,8 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
         n = 1 + len(_read(tid, "inbox.jsonl"))
         row = {"n": n, "who": who, "owner": owner, "text": text, "ts": time.time(), "kind": kind,
                "src": (src or {}).get("ref", "")}
+        ini = clean_initiator(initiator)
+        if ini: row["initiator"] = ini
         if isinstance((src or {}).get("about"), dict): row["about"] = dict(src["about"])
         if cls: row["cls"] = cls
         if proxy: row["proxy"] = True
@@ -3794,7 +3909,8 @@ def inbox_rescue(tid):
             parent = (t.get("tree") or {}).get("parent") or tid   # 挂在被取消节点的父节点下；它自己就是根时挂在它自己下
             if not load(parent): parent = tid
             brief = tr("task.inbox_rescue_brief", ref=ref(t), status=LABEL.get(t['status'], t['status']), n=len(fresh))
-            target = members.fire(_me(), m, "", brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True, "tree": {"parent": parent}, "untitled": True}, untitled=True)
+            target = members.fire(_me(), m, "", brief, dict(t.get("origin") or {}), extra={"requester": dict(t.get("requester") or {}), "chat": True, "tree": {"parent": parent}, "untitled": True,
+                                                                                              "initiator": inherited_initiator(t)}, untitled=True)
             if not target:
                 decide(plabel("decision", "inbox_rescue"), task=ref(t), why=tr("task.inbox_rescue_failed", why=getattr(target, "why", "") or type(target).__name__))
                 return 0, None, len(blocked)
@@ -3802,7 +3918,7 @@ def inbox_rescue(tid):
             hit = next((y for y in inbox_items(target["id"]) if x.get("idem") and y.get("idem") == x["idem"]), None)   # 同一个幂等键已经在目标收件箱里（同一个根下两个节点各带一条）：不再添一条重复的
             nn = hit["n"] if hit else inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
                                                 src={"ref": x.get("src") or ref(t), **({"about": x["about"]} if isinstance(x.get("about"), dict) else {})}, upper=bool(x.get("upper")), idem=x.get("idem"), keep_budget=True, moves=(x.get("moves") or 0) + 1, cls=x.get("cls") or "",
-                                                notes=x.get("notes") or None)   # 幂等键照原条目带过来（约定 2.11：同 idem），不另起一个
+                                                notes=x.get("notes") or None, initiator=x.get("initiator"))   # 幂等键照原条目带过来（约定 2.11：同 idem），不另起一个
             inbox_mark(tid, [x["n"]], "moved", target["id"])
             _patch_add(tid, x["n"], moved_to=f"{ref(target)} i{nn}")
             _patch_add(target["id"], nn, moved_from=f"{ref(t)} i{x['n']}")

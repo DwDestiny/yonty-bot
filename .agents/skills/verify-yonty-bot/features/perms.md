@@ -1,6 +1,6 @@
 # 权限请求三选项
 
-> 1.2.0 · 2026-12-12 · 维护：Yonty Bot contributors
+> 1.3.0 · 2026-12-15 · 维护：Yonty Bot contributors
 
 ## 子功能
 
@@ -8,7 +8,7 @@
 - `/allow`、`/always`、`/deny`：三个统一选项。`/allow pN` 允许一次；`/always pN` 总是允许并绑在主体上成规则；`/deny pN` 拒绝
 - `/approve`、`/reject`：兼容老编号的批准、拒绝入口；pN 统一走权限请求账本，gN、mN、动作编号能找到对应请求时进同一个决定入口
 - `/perms`：看等你定的请求、总是允许的规则、成员已批的项目外权限；收回用 `/perms revoke 成员 序号`
-- 同事派的活、同事建的定时任务都是「同事请求」：主人批了才算数（不批的话活停在 pending、定时任务停在 proposed）
+- 同事派的活、同事建的定时任务都是「同事请求」：主人批了才算数（不批的话活停在 pending、定时任务停在 proposed）。群友经主控转交给负责人后，负责人再 `[派活]`、`dispatch` 或拆出的后续任务继承同一个非主人发起人，也走这条批准
 - 超时自动拒绝并挂起，7 天内还能补批
 - 权限判定按中立能力表：角色档案写能力名，五家智能体各自翻成它的工具名判定；禁用工具写错能力名会当场说清，同类请求在同一主体上按同一套规则合并、总是允许和收回
 - 凭据护栏：家目录下的凭据目录和文件只有一份清单（`wfpath.CREDENTIAL_HOME_NAMES`：`.ssh`、`.aws`、`.azure`、`.aliyun`、`.tccli`、`.config/gcloud` 等云厂商的目录和 `.config`、`.netrc`、`.git-credentials`，名字不分大小写）。读文件、搜内容、找文件、写、改的结构化工具碰到清单路径，任何轮次都硬拦（主人私聊也没有例外）；搜索拿家目录或它的上级当根也拒。Bash 只能尽力拦：会读文件内容的命令（`cat`、`cp`、`tar`、`grep`、`python -c` 这些）配上清单路径就拒，写脚本再跑、变量拼路径的拦不住。没带范围的任务和成员不进沙箱，这两层就是它们对凭据的全部边界；带范围的成员在箱里，箱里看不到家目录下的凭据目录。申请读凭据永远退回（名单见 docs/boundary.md 的 5.1）。测试：`tests/test_scope_guard.py` 的 `CredentialGuardTest`、`tests/test_acc_secfix2_replay.py` 的 `test_e_*`
@@ -17,6 +17,7 @@
 ## 怎么到这里（用户的角度）
 
 - 同事（不是主人）在私聊里找 bot 派活或建定时任务，主人在自己私聊里收到权限请求（飞书里是带三个按钮的卡片：允许一次、总是允许、拒绝）
+- 群友在群里 @ bot 提需求，主控转交给负责人，负责人再派活：服务沿转交链认定发起人还是这位群友；群里只回一句“已请主人批准”，主人批或拒后再回结果
 - 主人点按钮，或者直接敲 `/allow p1`、`/always p1`、`/deny p1`
 
 ## 用 ctl 怎么操作
@@ -54,6 +55,39 @@ EOF2
 - `/allow p1` 的回执是「p1 允许一次。proj#S1…现在是：在跑。」；批准后 `perms-6-after.json` 里请求变 allowed、定时任务变 active
 - 拒绝走 `/deny`：请求变 denied，定时任务不跑（另起实例验这条，别跟允许混在一份里）
 
+群友经转交链让负责人派活，按下面这条验（文件名前缀换成另一组，别覆盖上面的证据）：
+
+```bash
+# 新实例先把主人私聊的一次性欢迎用掉，别让它吃掉后面的 /allow
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '你好' --out _tmp/verify/evidence/perms-chain-0-welcome.json
+./.agents/skills/verify-yonty-bot/ctl script --run "$R" --text '[转交] proj 做' --out _tmp/verify/evidence/perms-chain-1-script.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --as mate --chat oc_g --chat-type group '帮我改一下登录页' --out _tmp/verify/evidence/perms-chain-2-mate.json
+./.agents/skills/verify-yonty-bot/ctl lead --run "$R" --file - --out _tmp/verify/evidence/perms-chain-3-lead.json <<'EOF2'
+[派活]
+仓库: {repo}
+标题: 群友活
+角色: 开发
+验证: true
+资源: 0.1G
+任务书:
+做。
+已核实: 看过代码
+边界: 空、失败照旧
+验收: true
+交回: 输出
+[/派活]
+EOF2
+./.agents/skills/verify-yonty-bot/ctl tick --run "$R" --out _tmp/verify/evidence/perms-chain-4-tick.json
+./.agents/skills/verify-yonty-bot/ctl state --run "$R" --out _tmp/verify/evidence/perms-chain-5-pending.json
+./.agents/skills/verify-yonty-bot/ctl out --run "$R" --out _tmp/verify/evidence/perms-chain-6-out.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/allow p1' --out _tmp/verify/evidence/perms-chain-7-allow.json
+./.agents/skills/verify-yonty-bot/ctl tick --run "$R" --out _tmp/verify/evidence/perms-chain-8-tick.json
+./.agents/skills/verify-yonty-bot/ctl state --run "$R" --out _tmp/verify/evidence/perms-chain-9-allowed.json
+```
+
+- 负责人派出的任务先在 `pending`，权限请求的 key 按群友（`同事:<渠道>:<群友 ID>`；飞书是 `同事:feishu:<群友 ID>`）认，不按写 `[派活]` 的负责人认
+- 群里只回「已请主人批准」，不带任务书明细；`/allow p1` 后任务放行，群里再收到批准结果。要验拒绝，另起实例用 `/deny p1`：任务变 `rejected`，群里收到没批的结果
+
 
 
 ### 用户可改的配置键
@@ -85,7 +119,9 @@ EOF2
 - 同事派活（不是建定时任务）也记同事请求：主控直接 [派活] 时任务先停 pending，主人 /allow pN 批。注意 /help 里的 `/approve 短名#N` 是兼容老写法的批法，三个选项的统一入口是 /allow、/always、/deny。
 - 「总是允许」绑主体：/always 批了以后 rules 里多一条，同一主体同类请求不再问；换同事不盖。
 - 主人自己派的活、自己建的定时任务不进权限请求（不用自己批自己），别拿主人身份验这条。
-- 转交链上主负责人派的活不用主人批（它是项目的负责人，回执里写明「不用小王批」）；要验同事请求，就让主控直接 [派活]，别走 [转交]。
+- 转交链上主负责人派的活看原始发起人：主人自己（私聊或群里）发起的免批；群友、同事发起的照样请主人批。要验“同事直接派活”的同事请求，让主控直接 [派活]；要验“发起人随链走”，必须走 [转交] 后让负责人 [派活]。
+- 发起人字段只由服务写进任务、需求根原话和收件箱；智能体在 dispatch 请求里伪造 `initiator` 会被操作表拒掉。明写 `--need` 挂到主人建的需求根，也不能把群友发起的链洗成免批；主人原话和群友原话混进同一负责人轮次时从严按非主人报批。
+- 定时任务、webhook、服务合成轮次的发起人记成 schedule/webhook/service，批准严格度沿用它们原来的规则，不由这条变严或变松。
 - 超时自动拒绝要等 24 小时量级，本地图不验；改状态文件里的时间戳不是用户走的路。
 
 ## 收回已批的权限（/perms revoke）

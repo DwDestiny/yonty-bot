@@ -228,14 +228,14 @@ def upper_gate(tk, sender, tg, kind, text, label, idem):
         r = direct(tk, t, kind, text, idem=idem)
         if r is None: return None
         if (m.get("perms") or {}).get("to") == "主人" and (lead := M.lead_of(tk._me(), m.get("project") or "", m.get("repo") or "")) and lead["name"] != m["name"]:
-            M.deliver(tk._me(), lead["name"], T('{0} 直接发给主人了：{1}', M.display(m), text[:80]), {"sender_name": M.display(m), "owner": False}, kind="留言", who=M.display(m), idem=f"cc-{idem}" if idem else "")
+            M.deliver(tk._me(), lead["name"], T('{0} 直接发给主人了：{1}', M.display(m), text[:80]), {"sender_name": M.display(m), "owner": False, "initiator": tk.inherited_initiator(t)}, kind="留言", who=M.display(m), idem=f"cc-{idem}" if idem else "")
         return r
-    return to_member(tk, f"{M.display(m)}（{kind}）", dest, kind, text, idem, who_name=M.display(m))
+    return to_member(tk, f"{M.display(m)}（{kind}）", dest, kind, text, idem, who_name=M.display(m), initiator=tk.inherited_initiator(t))
 
 
-def to_member(tk, label, dest, kind, text, idem, who_name=""):
+def to_member(tk, label, dest, kind, text, idem, who_name="", initiator=None):
     """写进成员 dest（键）的收件箱（kind=留言，署发送方，不带主人身份；它闲着就在它的线上起一轮）。返回回执。"""
-    st, t2, msg = tk.members.deliver(tk._me(), dest, text, {"sender_name": who_name or label, "owner": False}, kind="留言", who=label, wake=True, idem=idem)
+    st, t2, msg = tk.members.deliver(tk._me(), dest, text, {"sender_name": who_name or label, "owner": False, **({"initiator": initiator} if tk.clean_initiator(initiator) else {})}, kind="留言", who=label, wake=True, idem=idem)
     if st not in ("inbox", "resumed", "fired", "dup"): return T('{0} 没送到（{1}）。别当成交过了：换个办法，或用 send --to 主人 --kind 问题 请主人定。', tk.members.name_of(tk._me(), dest), msg)   # 成员退场、项目没有主负责人
     if CC and st != "dup":
         try: CC(who_name or label, f"→{tk.members.name_of(tk._me(), dest)}", text)   # 主控抄送：真送到了才记（规格 12.8）
@@ -307,7 +307,9 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
             elif lead: reroute(T('成员 {0}', tk.members.name_of(tk._me(), lead['name'])), T('{0} 已经结束，交给它那个项目的主负责人', tk.ref(t2)), to=MEMBER, name=lead["name"])
             else: reroute("主控", T('{0} 已经结束，它的项目没有主负责人，交给主控', tk.ref(t2)))
     if tg["to"] == MEMBER:   # 5.0：写进成员的收件箱（它闲着就在它的线上起一轮），当场办完，不排队
-        return "".join(n + T('；') for n in notes) + to_member(tk, sender.get("label") or sender["ref"], tg["name"], kind, text, (extra or {}).get("idem") or "")
+        src_t, _src_m = member_task(tk, sender)
+        return "".join(n + T('；') for n in notes) + to_member(tk, sender.get("label") or sender["ref"], tg["name"], kind, text, (extra or {}).get("idem") or "",
+                                                              initiator=tk.inherited_initiator(src_t) if src_t else None)
     full = text
     lim = c["owner_max_chars"] if tg["to"] in ("主人", "聊天") else c["other_max_chars"]
     if (extra or {}).get("im") or (extra or {}).get("voice"): lim = len(text)   # 人的答复不截，全文送到

@@ -91,6 +91,9 @@ def rules_refusal(agent, who, use=False):
             + tasks.tr("model.rules_stays_use" if use else "model.rules_stays", who=who))
 
 
+_GROUP_WAIT_SAID = set()   # 已回过“已请主人批准”的群消息 ID：同一条消息引出几件待批的活，群里只回一句；进程重启后清空无妨（最多多回一句）
+
+
 def task_say(t, text, key):
     """往任务的原会话发一条，怎么发由来源渠道定（app/channels/）：飞书引用派活的那条消息，企微推到原会话；
     主控代建的定时任务、触发器没有可引用的消息（5.0.1），按聊天发，连聊天都没有就私聊主人。假 IM 实例里 host.reply 已整进程转进假传输。"""
@@ -1436,11 +1439,11 @@ def idem_key(idem, tid, count, text=""):
     return f"{idem}:{tid}:{h + ':' if h else ''}{count[k]}"
 
 
-def task_follow_put(tid, who, own, text, idem=None, src=None, budget_out=None, memo=False):
+def task_follow_put(tid, who, own, text, idem=None, src=None, budget_out=None, memo=False, initiator=None):
     """短名#N 的话写进收件箱的那一处（约定 2.11 登记）：自己发的按是不是主人记需求；主控替人转的留言（memo，聊天轮 task_follow 和投递轮 relay_followups 都经这里）
     署主控的名、不带主人身份、是留言：不改任务状态、不叫醒、不进 adds；标 cls=指令（MR2 审查后裁定 1）：取消时随主人话转给下一轮。"""
     return tasks.inbox_add(tid, "主控" if memo else who, False if memo else own, text, idem=idem, src=None if memo else src, budget_out=None if memo else budget_out,
-                           cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), proxy=memo, **({"kind": "留言"} if memo else {}))
+                           cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), proxy=memo, initiator=initiator, **({"kind": "留言"} if memo else {}))
 
 
 def task_follow(ev, t, text, idem=None, note=False):
@@ -1455,7 +1458,7 @@ def task_follow(ev, t, text, idem=None, note=False):
         words_src = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id")}
         old = t
         t = tasks.load(t["superseded_by"]) if t.get("superseded_by") and tasks.load(t["superseded_by"]) else t   # 被重做顶替的旧根（MR2 2.13 第 4 条）：原话记进新根
-        root = tasks.append_need_origin(t, text, words_src, idem or ev.get("message_id") or "") or t
+        root = tasks.append_need_origin(t, text, words_src, idem or ev.get("message_id") or "", initiator=br.member_info(ev).get("initiator")) or t
         if t is not old and root.get("id") == t["id"]: root = tasks.mark_origin_moved_from(root, tasks.ref(old), idem or ev.get("message_id") or "")
         said = "" if t is old else tasks.tr("tree.forward.superseded", old=tasks.ref(old), new=tasks.ref(t)) + "\n"
         if root.get("status") == "closed": root = tasks.update(root["id"], status="open")
@@ -1463,7 +1466,7 @@ def task_follow(ev, t, text, idem=None, note=False):
         live = [x for x in kids if x.get("status") in tasks.ACTIVE]
         target = max(live or kids, key=lambda x: x.get("created") or 0, default=None)
         if not live:
-            nt, e = tasks._fire_under_root(root, text, (target or {}).get("member"))   # 根下再起一轮只有 tasks._fire_under_root 这一处（空标题的三处登记不变）
+            nt, e = tasks._fire_under_root(root, text, (target or {}).get("member"), initiator=br.member_info(ev).get("initiator"))   # 根下再起一轮只有 tasks._fire_under_root 这一处（空标题的三处登记不变）
             if not nt: return said + tasks.tr(e, ref=tasks.ref(root), why=getattr(nt, "why", ""))
             target, src = nt, {"ref": f"{tasks.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"}
         reopen = (root, target, bool(live))
@@ -1485,7 +1488,7 @@ def task_follow(ev, t, text, idem=None, note=False):
             return tasks.tr("owner.hold", ref=n)
     adjusted = []
     own = True if reopen else br.is_owner(ev)   # 落到根下节点的照主人原话记（根的分支原来就这么记）；直达的看是不是主人自己发的
-    br.task_follow_put(tid, name, own, text, idem, src, adjusted)
+    br.task_follow_put(tid, name, own, text, idem, src, adjusted, initiator=br.member_info(ev).get("initiator"))
     if reopen:
         root, target, was_live = reopen
         if was_live:
@@ -1644,6 +1647,14 @@ def dispatch_one(ev, d, to_owner=None):
         tasks.decide(T('派活去重'), task=tasks.ref(done[0]), why=T('投递 {0} 重送，这条投递已经派过', idem))
         return T('（这条已经派过 {0}，不重复派。）', tasks.ref(done[0]))
     owner = br.is_owner(ev)
+    bym = ev.get("by_member") or ""   # 成员派的活：task_cmd 校验过才带这个标记；发不发权限请求看服务继承的原始发起人
+    initiator = tasks.clean_initiator(ev.get("initiator")) if bym else {}   # 真人消息里夹带的字段不信；成员合成消息才带服务继承的发起人
+    if not initiator and bym and ev.get("by_task"):
+        parent = tasks.load(ev.get("by_task"))
+        if parent: initiator = tasks.inherited_initiator(parent)
+    if not initiator and ev.get("sender_id") and not str(ev.get("sender_id") or "").startswith("member:"):
+        initiator = tasks.human_initiator(channel=ev.get("channel") or "", id=ev.get("sender_id") or "", name=ev.get("sender_name") or br.sender_name(ev.get("sender_id", "")),
+                                          owner=owner, chat_type=ev.get("chat_type") or "", chat_id=ev.get("chat_id") or "", key=br.session_key(ev), message_id=ev.get("message_id") or "")
     if bad := tasks.members.projects_file_problem(tasks._me()): return dispatch_failed(head, bad)
     repo, err = tasks.check_repo(d["repo"]) if d["repo"] else (None, T('没写仓库'))
     if not err and not d["brief"]: err = T('任务书是空的')
@@ -1661,7 +1672,6 @@ def dispatch_one(ev, d, to_owner=None):
         start, err = tasks.start_ref(repo, d.get("base_branch", ""), d.get("target", ""))
         if not err and ex == "cloud" and not start.startswith("origin/"): err = T('开工基准分支 {0} 只在本机，云端看不到：先推上去，或者不用云端', d['base_branch'])
         if err: return dispatch_failed(head, err)
-    bym = ev.get("by_member") or ""   # 成员派的活：task_cmd 校验过才带这个标记，免批、不上云、不带发版
     before = {key for key, _ in tasks.members.rows(tasks._me())}   # 派活前的成员名单（键）：没建成任务就撤掉这期间新建的临时成员
     mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")), caller=bym)   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员
     if merr:
@@ -1711,6 +1721,7 @@ def dispatch_one(ev, d, to_owner=None):
                 need_root, need_why = tasks.need_root_ref(d.get("need"), repo)
                 if not need_root: return dispatch_failed(head, need_why)
                 tree_kw["tree"] = {"parent": need_root["id"]}
+            needs_owner = (not owner) and ((not bym) or (not tasks.clean_initiator(initiator)) or tasks.initiator_needs_owner(initiator))
             ckw = dict(title=d["title"], repo=repo, brief=d["brief"], **pm, **tree_kw,
                          verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
                          **({"agent_req": d["agent_req"]} if d.get("agent_req") else ({"agent_req": ""} if pref_note else {})),
@@ -1718,7 +1729,8 @@ def dispatch_one(ev, d, to_owner=None):
                          **({"craft": d["craft"]} if d.get("craft") else {}),
                          budget=d.get("budget") or 0, budget_why=d.get("budget_why", ""), v2=True, exec_req=exec_req,
                          mem_est=d.get("mem_est") or 0, mem_why=d.get("mem_why", ""), release=d.get("release", ""),
-                         status="approved" if owner or bym else "pending", **({"idem": idem} if idem else {}),
+                         status="pending" if needs_owner else "approved", **({"idem": idem} if idem else {}),
+                         **({"initiator": initiator} if tasks.clean_initiator(initiator) else {}),
                          **({"dispatched_by": {"member": bym, "task": ev.get("by_task")}} if bym else {}),
                          **({"plan": d["plan"], "files": d["files"], "deps": d["deps"], "closing": d["closing"], "draft": d.get("draft", False), "plan_text": ((team.plan_of(ev["proj"], d["plan"]) or {}).get("text") or "")[:team.PLAN_TEXT],
                              **({"adhoc": True} if team.canon_ver((team.plan_of(ev["proj"], d["plan"]) or {}).get("version")) == team.ADHOC else {})}
@@ -1754,9 +1766,9 @@ def dispatch_one(ev, d, to_owner=None):
         head = (head + ("\n\n" + cloud_note if cloud_note else "")).strip()
         if d.get("thing") and not d.get("line") and how not in ("line", "member") and not t.get("plan"):   # 老写法 --thing：照归事，提示改用线（4.0 起，下一个大版本不收）
             head = (head + T('\n\n（--thing 是老写法：一直要做的事用 tasks.py line --do open 开线、派活写 --line；一次就完的不写。）')).strip()
-        if t.get("plan") and (owner or bym): return (head + T('\n\n派了 {0} {1}', n, t['title']) + (T('，交给 {0}', tasks.members.name_of(tasks._me(), t['member'])) if t.get("member") else "") + T('。')).strip()
+        if t.get("plan") and not needs_owner: return (head + T('\n\n派了 {0} {1}', n, t['title']) + (T('，交给 {0}', tasks.members.name_of(tasks._me(), t['member'])) if t.get("member") else "") + T('。')).strip()
         head = (head + "\n\n" + br.thing_line(t)).strip()
-        if bym: return (head + T('\n\n排上了，任务 {0}（你派的，不用{1}批；受预算检查点和并行上限管，不上云端）。', n, br.owner_as(False))).strip()
+        if bym and not needs_owner: return (head + T('\n\n排上了，任务 {0}（你派的，不用{1}批；受预算检查点和并行上限管，不上云端）。', n, br.owner_as(False))).strip()
         if owner:
             return (head + T('\n\n排上了，任务 {0}。', n)).strip()
         brief = d["brief"] if len(d["brief"]) <= 3000 else d["brief"][:3000] + T('\n……（后面还有 {0} 字，{1}/task brief {2}{3} 看完整任务书）', len(d['brief']) - 3000, br.BT, n, br.BT)
@@ -1765,9 +1777,23 @@ def dispatch_one(ev, d, to_owner=None):
                 + (T('独立验收：先由验收角色写测试，负责人不能改\n') if t.get("accept") else "")
                 + T('归到：“{0}”', tasks.thing_label(t.get('thing') or tasks.MAIN_THING)) + (T('（新开的事）') if t.get("thing_new") else T('（已有的事，接着它的负责人干）'))
                 + T('\n任务书：\n{0}', brief))
-        st, pid = br.perm_task_ask(t, name + T('（') + (T('群里') if ev.get('chat_type') != 'p2p' else br.CHANNEL_LABEL[ev['channel']] + T('私聊')) + T('）'), snap)   # 4.1：同事请求走权限请求
+        ini = tasks.clean_initiator(initiator)
+        actor_name = ini.get("name") or name
+        actor_channel = ini.get("channel") or ev.get("channel")
+        actor_chat = ini.get("chat_type") or ev.get("chat_type")
+        where = T('群里') if actor_chat != 'p2p' else br.CHANNEL_LABEL[actor_channel] + T('私聊')
+        st, pid = br.perm_task_ask(t, actor_name + T('（') + where + T('）'), snap)   # 4.1：非主人真人请求走权限请求；成员转手的按原始发起人认人
         if st == "auto": return (head + T('\n\n{0} 有{1}的“总是允许”，排上了，任务 {2}。', tasks.members.name_of(tasks._me(), t.get('member') or ''), br.owner_as(False), n)).strip()
-        return (head + "\n\n" + tasks.tr("task.coworker.pending", owner=br.owner_as(False), pid=pid, ref=n)).strip()
+        detailed = (head + "\n\n" + tasks.tr("task.coworker.pending", owner=br.owner_as(False), pid=pid, ref=n)).strip()
+        if actor_chat == "group":
+            if bym:   # 成员任务里的回执不给群；群里服务只回一句，不带任务明细。同一条群消息引出的几件活只回一句（验收 acc-authz）
+                o = tasks.origin_place(t.get("origin"), t)
+                said = o.get("message_id") or ""
+                if not said or said not in _GROUP_WAIT_SAID:
+                    if said: _GROUP_WAIT_SAID.add(said)
+                    br.task_say(t, tasks.tr("task.coworker.pending.nopid", owner=br.owner_as(False)), f"ap{t['id']}wait")
+            else: return tasks.tr("task.coworker.pending.nopid", owner=br.owner_as(False))
+        return detailed
 
 
 def plan_thing(ev, d, plan=None):

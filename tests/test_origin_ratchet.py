@@ -35,6 +35,8 @@ REGISTRY = {
     ('app/scheduler.py', 'fire', 'read', 'channel'): 1,   # 请求者指纹按原始记录的渠道词；模块级函数没有 tk
     ('app/bridge_watch.py', 'origin_gone', 'read', 'channel'): 1,   # 投递去处的旧规矩按原始渠道词认：没写渠道的老记录不能被补齐成飞书后改投
     ('app/i18n.py', '<module>', 'write', 'dict 字面量含 chat_type'): 1,   # 不是任务来源：协议词表的命名空间键（chat_type 词表：私聊/direct message 的中英写法归一），词表本身不落盘进 origin
+    ('app/tasks.py', 'clean_initiator', 'write', 'dict 字面量含 chat_type'): 1,   # initiator 只随任务链认发起人，不当投递 origin 用；形状必须严格规范化，不能经 origin_place 把缺字段补成主人私聊
+    ('app/tasks.py', 'human_initiator', 'write', 'dict 字面量含 chat_type'): 1,   # 同上：服务拼发起人身份和来源会话，构造后立刻由 clean_initiator 规范；不是回报去处
 }
 
 FIELDS = {'chat_id', 'chat_type', 'message_id', 'channel', 'key'}

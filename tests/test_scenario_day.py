@@ -435,6 +435,11 @@ class GroupAttachmentDay(Day):
         self.assertTrue(outs and all('ok' in o for o in outs), outs)
         sub = [t for t in self.t.all_tasks() if t.get('title') == '审需求' and t.get('member') and t['member'] != LEAD]
         self.assertEqual(len(sub), 1, self.table())
+        # 主幕僚 12-14 裁定：群里同事发起的子任务先等主人批，主人 /allow 后照原链路跑
+        self.assertEqual(sub[0]['status'], 'pending', self.table()); self.assertTrue(sub[0].get('perm'), self.table())
+        out = self.b.perm_command(self.e.ev('/allow ' + sub[0]['perm']), '/allow ' + sub[0]['perm'], True)
+        self.assertIn('排上了', out)
+        sub[0] = self.t.load(sub[0]['id'])
         self.script_reply(sub[0]['id'], '审完了：第二节的接口和实现对不上。')
         self.assertEqual(self.run_task(sub[0])['status'], 'done', self.t.events(sub[0]['id']))
         got = sorted((Path(sub[0]['worktree']) / '_tmp' / '附件').iterdir())   # 文件名前带上消息 ID（docs/channels：3 天后随 inbox 一起清）

@@ -211,7 +211,10 @@ class GateTest(Base):
         ev = self.e.ev('做', sender=A.MATE, chat='oc_g', ctype='group') if 'ctype' in A.Inst.ev.__code__.co_varnames else dict(self.e.ev('做', sender=A.MATE, chat='oc_g'), chat_type='group')
         self.b.team.save_plan('proj', '整改', '任务:\n- 甲 | src/a |\n')
         out = self.b.task_directive(dict(ev, proj='proj'), block(self.e.repo, '甲', 'src/a'))
-        self.assertEqual(self.by('甲')['status'], 'pending'); self.assertIn('权限请求', out)
+        # 主幕僚 12-14 裁定：群里等批只回一句
+        t = self.by('甲')
+        self.assertEqual(t['status'], 'pending'); self.assertTrue(t.get('perm'))
+        self.assertEqual(out, '已请主人批准')
 
     def fake_run(self, key, s, prompt, *a, on_extra=None, **k):
         if on_extra: on_extra('先登记方案、派甲。')   # 中间那次 result 的话照发

@@ -196,6 +196,7 @@ def start(tk, m, spec, origin, idem=""):
     except (OSError, ValueError): pass
     t = tk.members.fire(tk, m, T('评审 {0}', key)[:80], brief(spec, stat, diff, cut), origin, session="新开", tools=TOOLS,
                         extra={"idem": idem, "base_branch": f"pr/{spec['number']}", "scope": sp,
+                               "initiator": tk.system_initiator("webhook", ref=spec["key"], name=T('外部事件评审')),
                                "review": {k: spec[k] for k in ("slug", "number", "head", "from", "key", "title")}})
     if not t: return t   # 开不了工：FireRefusal 里带着真实原因（fire 也记了决策）
     tk.decide(T('评审开工'), task=tk.ref(t), member=m["name"], pr=key, 范围=(spec["from"][:10] + ".." + tip[:10]) if spec["from"] else "全部")

@@ -613,6 +613,7 @@ def fire(tk, sc, extra=""):
     req = {"channel": (sc["creator"].get("origin") or {}).get("channel") or tk.DEFAULT_CHANNEL, "id": "schedule", "name": T('定时任务 {0}', sc['ref']), "owner": False}   # 请求者来源指纹按原始记录；模块级函数没有 tk，登记在棘轮
     kw = dict(title=f"{sc['ref']} {sc['title']}"[:80], repo=sc["repo"], brief=brief, role=sc.get("role") or "", model=sc.get("model") or "",
               effort=sc.get("effort") or "", status="approved", requester=req, origin=tk.origin_place(sc["creator"].get("origin")), schedule=sc["ref"],
+              initiator=tk.system_initiator("schedule", ref=sc["ref"], name=req.get("name") or sc["ref"]),
               scope=sp, scope_kind="task", verify=tk.norm_verify(sc.get("verify")), v2=True, budget=0)   # 3.29 以前存下的记录里可能还是“无”
     kw["thing"] = T('定时-{0}', sc['ref'])   # 每个定时任务单独一件事：分叉、续接只接自己之前的运行，沙箱只放回这些运行的会话记录
     m = mm.get(tk, sc.get("member")) if sc.get("member") else None

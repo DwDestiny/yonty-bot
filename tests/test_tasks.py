@@ -867,12 +867,15 @@ class TaskTest(unittest.TestCase):
         self.assertIn('派活没成', self.b.task_directive(self.ev('x'), self.directive(repo='/etc')))
 
     def lead_ev(self, **kw):
-        """主负责人在它任务里派活用的合成消息（5.0：主控不派任务）。"""
+        """主负责人在它任务里派活用的服务合成消息（5.0：主控不派任务）；父链按主人发起造。"""
         m = self.t.members.lead_of(self.t._me(), 'proj')
-        return dict(self.ev('x', **kw), proj='proj', by_member=m['name'], sender_id='member:' + m['name'], sender_name=m['name'])
+        base = self.ev('x', **kw)
+        ini = self.t.human_initiator(channel=base['channel'], id=OWNER, name='小王', owner=True,
+                                     chat_type=base['chat_type'], chat_id=base['chat_id'], key=('p2p:' if base['chat_type'] == 'p2p' else 'grp:') + base['chat_id'], message_id=base['message_id'])
+        return dict(base, proj='proj', by_member=m['name'], sender_id='member:' + m['name'], sender_name=m['name'], initiator=ini)
 
     def test_owner_directive_refused_lead_directive_queues(self):
-        """5.0：主控（主人的话）写 [派活] 不建任务，指路 handoff；主负责人派的活直接排上（不用批、不带主人身份）。"""
+        """5.0：主控（主人的话）写 [派活] 不建任务，指路 handoff；主人发起链上的主负责人派活直接排上（不用批、不带主人身份）。"""
         before = len(self.t.all_tasks())
         out = self.b.task_directive(self.ev('x'), self.directive())
         self.assertIn('主控不能直接派任务', out); self.assertNotIn('handoff --to', out); self.assertNotIn('tasks.py', out); self.assertEqual(len(self.t.all_tasks()), before)   # 主人看到的是不带主控命令行的主人版
@@ -886,11 +889,13 @@ class TaskTest(unittest.TestCase):
 
     def test_group_colleague_needs_approval_in_group(self):
         ev = self.ev('x', sender='ou_mate')
+        before = {x['id'] for x in self.t.all_tasks()}
         out = self.b.task_directive(ev, self.directive())
-        ref = re.search(r'任务 ([\w.-]+#\d+)', out).group(1)
-        n = self.t.resolve(ref)[0]['id']
-        self.assertIn('已请主人批准', out)      # 4.1：发给主人私聊的权限请求，不在群里 @ 主人；同事回执不替主人指定命令
-        self.assertNotRegex(out, r'/(?:allow|always|deny|approve|reject)\b')
+        self.assertTrue(out.endswith('已请主人批准'), out)      # 群里等批的回执是短句，不带任务编号、任务书明细和批准入口
+        self.assertNotRegex(out, r'[\w.-]+#\d+|/(?:allow|always|deny|approve|reject)\b')
+        new = [x for x in self.t.all_tasks() if x['id'] not in before]
+        self.assertEqual(len(new), 1, new)
+        n, ref = new[0]['id'], self.t.ref(new[0])
         detail = self.b.task_detail(self.t.load(n), True)
         self.assertRegex(detail, r'/allow p\d+')
         self.assertNotRegex(detail, r'/(?:approve|reject)\b')

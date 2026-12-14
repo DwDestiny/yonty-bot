@@ -203,7 +203,7 @@ OPS = {
                  "draft": {"flag": True, "help": T('只看方向：交一版给人挑，不算做完')}, "closing": {"flag": True, "help": T('收口任务（老方案用）')},
                  "review-again": {"flag": True, "help": T('评审轮数到上限后主人同意再审一轮')},
                  "not-name": {"flag": True, "help": _otr("ops.arg.not_name")}},
-        "help": T('派一个后台任务（原来的 [派活]）。一个任务一条命令；几个一起派用 batch。成员的任务里用：只派给自己或下级，不用主人批，不能上云端、不带发版；不写 --line 也不写 --member 的小活，服务建一个挂在你名下的临时成员；项目没有闸门（project --workflow 和 team.workflow 都没设，或项目写 无）时不用先有方案。'),
+        "help": T('派一个后台任务（原来的 [派活]）。一个任务一条命令；几个一起派用 batch。成员的任务里用：只派给自己或下级；这条链的发起人不是主人时先请主人批，主人发起的照旧免批；不能上云端、不带发版；不写 --line 也不写 --member 的小活，服务建一个挂在你名下的临时成员；项目没有闸门（project --workflow 和 team.workflow 都没设，或项目写 无）时不用先有方案。'),
     },
     "schedule": {
         "who": ("chat",), "stdin": T('任务书：每次运行要做什么、什么情况下发给谁'),

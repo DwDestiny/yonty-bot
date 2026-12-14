@@ -2398,7 +2398,7 @@ def profile(tk, who):
     rows.append(T('管什么：{0}', own))
     rows.append(T('上级：{0}（主人）', owner) if par == OWNER_PARENT else T('上级：{0}', name_of(tk, par)))
     if kids: rows.append(T('下级：{0}', _join(tk, (name_of(tk, k) for k in kids[:10]))))
-    if can_lead(tk, m): rows.append(T('你能带团队：tasks.py member --do add 建下级（上级自动是你，工具不超过你的），line 开线，dispatch 派活（不用主人批），instruct 给下级的任务下指令；只动你自己的下级。用法 tasks.py docs 成员'))
+    if can_lead(tk, m): rows.append(T('你能带团队：tasks.py member --do add 建下级（上级自动是你，工具不超过你的），line 开线，dispatch 派活（非主人发起要主人批），instruct 给下级任务下指令；只动你的下级。用法 tasks.py docs 成员'))
     if (cl := cloud_on(tk, m)) is not None: rows.append(T('你的任务在云端机器上跑（{0}）：云端不过本机的护栏，只有主人列了的仓库能上云；只推任务分支，不碰别的仓库；做完服务把分支拉回本机复验，没有 tasks.py 命令可用。', cl))
     if m.get("inherited"): rows.append(T('接手时留下的看板和交接：\n{0}', clip(m['inherited'], 400)))
     return "\n".join(rows)
@@ -2765,6 +2765,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     if kw.get("scope"): kw["scope_kind"] = "task" if task_round else "member"
     if kw.get("scope") and task_round: kw["scope_member"] = m["name"]
     kw.update(extra or {})   # 调用方补充的字段先进来；下面的模型收口最后写，extra 也盖不掉
+    if schedule and not tk.clean_initiator(kw.get("initiator")): kw["initiator"] = tk.system_initiator("schedule", ref=schedule, name=req.get("name") or schedule)
     if untitled: kw.update({"untitled": untitled})
     ag = m.get("agent") or "claude"
     req = bound_agent_req(tk, m)
@@ -2975,6 +2976,14 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         origin = tk.origin_from({k: ev.get(k) for k in ("channel", "chat_id", "chat_type", "message_id", "key", "thread_id", "root_id", "feishu_app") if ev.get(k)})   # 外面来的数据先补齐记决策，不丢话
     else: origin = dict(tk.owner_home(), via="member" if ev.get("sender_name") else "service")   # 没有来源聊天（下级的汇报、成员的投递、服务自己的话）：回报去处是主人私聊；via 标明不是主人在这个聊天里说的（派活人不带主人身份）
     req = {"channel": ev.get("channel") or tk.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "name": who, "owner": owner}
+    initiator = tk.clean_initiator(ev.get("initiator"))
+    sid = str(ev.get("sender_id") or "")
+    synthetic = sid.startswith("member:")
+    if not initiator and sid and not synthetic:
+        initiator = tk.human_initiator(channel=ev.get("channel") or tk.DEFAULT_CHANNEL, id=sid, name=who, owner=owner,
+                                       chat_type=ev.get("chat_type") or "", chat_id=ev.get("chat_id") or "", key=ev.get("key") or "", message_id=ev.get("message_id") or "")
+    if not initiator and (not sid or synthetic) and kind != tk.INSTRUCTION_KIND:
+        initiator = tk.system_initiator("service")   # 回报、服务留言这类叫醒不是真人发起；有链可继承时调用方已在 ev.initiator 里带来
 
     def _with_files(x):   # x：附件要记进去的那件任务（在跑的、接着的）；新起的按这一条消息的来源。附件按任务的来源登记，带不带由那件任务自己定，不看这条消息从哪个会话来
         keep = [f for f in files if tk.attach_allowed(x, f)]
@@ -2996,17 +3005,17 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         tk.decide(tk.tr("member.decide.direct_question"), member=name, why=tk.tr("member.direct.question_why"))
         return "answered", hit, tk.member_progress_text(name, hit)
     root = None
-    force_new = bool(owner and need)
+    force_new = bool((owner or handoff) and need)   # 非主人经主控转来的原话也进需求链：挂哪件根照样认 --need
     if force_new:
         if need == "new":
             if handoff:
                 bad = tk.check_title(goal_title, text)
                 if bad: return "unusable", None, tk.title_error(bad)
-            root = tk.create_need_root(m.get("repo") or "", goal_title if handoff else "", text, origin, idem, req, origin, "command" if goal_title else "legacy")
+            root = tk.create_need_root(m.get("repo") or "", goal_title if handoff else "", text, origin, idem, req, origin, "command" if goal_title else "legacy", initiator=initiator)
         else:
             root, why = tk.need_root_ref(need, m.get("repo") or "")
             if not root: return "unusable", None, why
-            tk.append_need_origin(root, text, origin, idem)
+            tk.append_need_origin(root, text, origin, idem, initiator=initiator)
             live = [x for x in tk.all_tasks() if x.get("member") == name and x["status"] in tk.ACTIVE and (x.get("tree") or {}).get("root") == root["id"]]
             if live: force_new, prefer = False, max(live, key=lambda x: x.get("updated") or x.get("created") or 0)["id"]   # 约定 2.3 第 4 条：根下有活节点就进它的收件箱并叫醒，不另起一轮
     t = None if force_new else _chat_target(tk, name, task or prefer)
@@ -3014,7 +3023,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     def _on_root(x):   # 约定 2.8 的 G 行：话直接交给成员，就是记到它当前所在的根。原话进根的 need.origin（只在根上存一份），回执末尾写记到了哪
         r0 = tk.root_task(x)
         if not (owner and kind == tk.INSTRUCTION_KIND and task is None and r0 and tk.is_need_root(r0)): return None, None, ""
-        r0 = tk.append_need_origin(r0, text, origin, idem) or r0
+        r0 = tk.append_need_origin(r0, text, origin, idem, initiator=initiator) or r0
         k = len((r0.get("need") or {}).get("origin") or [])
         said = tk.tr("tree.recorded", ref=tk.ref(r0), n=k)
         if meta is not None and said:
@@ -3027,7 +3036,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if hit: return hit
         adjusted = []
         src0, _r0, said0 = _on_root(t)
-        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes, initiator=initiator)
         _attach(tk, t["id"], keep)
         if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
         tk.decide(T('直达'), member=name, task=tk.ref(t), why=T('写进收件箱 i{0}', n))
@@ -3044,7 +3053,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if hit: return hit
         adjusted = []
         src0, _r0, said0 = _on_root(x)
-        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
+        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes, initiator=initiator)
         _attach(tk, x["id"], keep)
         tk.update(x["id"], status="approved")
         tk.decide(T('直达'), member=name, task=tk.ref(x), why=T('接着最近的对话任务，i{0}', n))
@@ -3057,13 +3066,13 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         tk.decide(T('直达'), member=name, why=T('留言存进 {0} 的留言箱 m{1}，没起新一轮', shown, n))
         return "boxed", None, T('留言存进 {0} 的留言箱（m{1}），它下次开工会读到，没叫醒它', shown, n)
     keep, body, notes = _with_files({"requester": req, "origin": origin})
-    if root is None and owner and kind == tk.INSTRUCTION_KIND:
+    if root is None and kind == tk.INSTRUCTION_KIND and (owner or (handoff and initiator.get("type") == "human")):
         if handoff:
             bad = tk.check_title(goal_title, text)
             if bad: return "unusable", None, tk.title_error(bad)
-        root = tk.create_need_root(m.get("repo") or "", goal_title if handoff else "", text, origin, idem, req, origin, "command" if goal_title else "legacy")
+        root = tk.create_need_root(m.get("repo") or "", goal_title if handoff else "", text, origin, idem, req, origin, "command" if goal_title else "legacy", initiator=initiator)
     work_title = goal_title if handoff else ""
-    extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text, **({"attachments": keep} if keep else {})}   # 附件记在根下的工作节点上：需求根不进运行队列，不干活
+    extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text, **({"initiator": initiator} if initiator else {}), **({"attachments": keep} if keep else {})}   # 附件记在根下的工作节点上：需求根不进运行队列，不干活
     if root: extra["tree"] = {"parent": root["id"]}
     if not work_title: extra["untitled"] = True   # 直达建根时根下的第一轮也没有派活方标题；登记在 deliver 这一入口
     try:
@@ -3078,7 +3087,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or T('项目现在不能开工')
         return "unusable", None, T('没叫醒 {0}：{1}', shown, why)
     src0 = {"ref": f"{tk.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"} if root else None
-    n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
+    n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes, initiator=initiator)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
     tk.decide(T('直达'), member=name, task=tk.ref(t), why=T('成员闲着，起了一轮'))
     note = ""   # 成员档案里写的智能体只是偏好：这家装不下规则文件，这一轮换了别家，回执写明换了谁、为什么
     if t.get("agent_why") and t.get("agent_first") and (t.get("agent") or "claude") != t.get("agent_first"):
@@ -3151,7 +3160,7 @@ def fire_coord(tk, m, text, ref):
     if not lead:
         tk.decide(T('触发器没有负责人可投'), member=m["name"], ref=ref); return None
     label = T('触发器 {0}（{1}）', ref, display(m))
-    st = deliver(tk, lead["name"], T('[触发器 {0} 来了，交给 {1}]\n{2}', ref, display(m), text), {"sender_name": label, "owner": False}, kind="留言", who=label, wake=True, idem=f"trg-{ref}-{int(time.time())}")[0]
+    st = deliver(tk, lead["name"], T('[触发器 {0} 来了，交给 {1}]\n{2}', ref, display(m), text), {"sender_name": label, "owner": False, "initiator": tk.system_initiator("webhook", ref=ref, name=label)}, kind="留言", who=label, wake=True, idem=f"trg-{ref}-{int(time.time())}")[0]
     tk.decide(T('触发器投给项目主负责人'), member=m["name"], to=lead["name"], ref=ref, why=st)
     return None
 
