@@ -104,6 +104,14 @@ class MemberTest(Base):
         self.assertEqual((TB.member(self.t, 'Max')['name'], TB.member(self.t, 'Max')['status']), ('Max-2', 'active'))
         self.assertEqual(self.M.resolve(self.me, 'Max'), 'Max-2')
 
+    def test_member_tools_nonshell_spec_rejected(self):
+        """secfix D：非 shell 的 Tool(spec)（Read(/safe/*)）限定执行不了，建成员当场拒，不许静默放宽成整个 Read。"""
+        ok, msg = self.cmd('member', do='add', name='Max', repo=self.repo, intro='x', objective='y', tools='Read(/safe/*)')
+        self.assertFalse(ok, msg)
+        self.assertIn('Bash(git:*)', msg)
+        ok, msg = self.cmd('member', do='add', name='Max2', repo=self.repo, intro='x', objective='y', tools='Read Bash(git:*)')
+        self.assertTrue(ok, msg)
+
     def test_only_owner_chain_writes_and_lead_only_own_project(self):
         ro = dict(self.ctx, write=False)
         ok, msg = self.cmd('member', ro, do='add', name='Max', repo=self.repo, intro='x', objective='y')

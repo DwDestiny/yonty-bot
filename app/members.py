@@ -1802,13 +1802,19 @@ def _split_tools(v):
 
 
 def _normalized_tools(values):
-    """新写进成员档案的范围-工具：统一归一；认不出当场报错，错误里列出可用写法。"""
+    """新写进成员档案的范围-工具：统一归一；认不出当场报错，错误里列出可用写法。
+    非 shell 的 Tool(spec)（Read(/safe/*) 这类）当场拒：护栏只对 shell 的限定逐条核，别的工具的限定执行不了，
+    收下会静默放宽成整个工具（secfix D）。"""
     pc = _pc()
-    detail = pc.normalize_legacy_tools(values)
-    if not detail["unknown"]: return detail["tools"]
+    err, tools = pc.validate_scope_tools(values)
+    if not err: return tools
     canonical = T('、').join(pc.canonical_permission_tools())
     aliases = T('、').join(pc.shell_tool_aliases())
-    bad = T('、').join(str(x) for x in detail["unknown"])
+    if err.startswith("nonshell-spec:"):
+        tool = err.split(":", 1)[1]
+        base = pc.re_match_rule(tool)[0]
+        raise ValueError(T('范围-工具 {0} 的限定执行不了：带参数限定只支持 shell（写成 Bash(git:*)）；{1} 要么写整个 {1}，要么不写。', tool, base))
+    bad = T('、').join(str(x) for x in err.split(":", 1)[1].split())
     raise ValueError(T('认不出范围-工具 {0}。可用写法：{1}；shell 的别名 {2} 会按 Bash 认；带参数限定写成 Bash(git:*)。', bad, canonical, aliases))
 
 

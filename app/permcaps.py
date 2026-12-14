@@ -265,6 +265,19 @@ def shell_qualifier_spec(tool):
     return spec.strip()
 
 
+def validate_scope_tools(values):
+    """范围-工具名单能不能真执行：认不出的名字、非 shell 的 Tool(spec) 都不行（限定执行不了，收下会静默放宽成整个工具——secfix D/G）。
+    返回 (错误说明或空串, 归一后的名单)。成员和定时任务写入前都过这里。"""
+    detail = normalize_legacy_tools(values)
+    if detail["unknown"]:
+        return "unknown:" + " ".join(str(x) for x in detail["unknown"]), detail["tools"]
+    for tool in detail["tools"]:
+        m = re_match_rule(tool) if isinstance(tool, str) else None
+        if m and m[1] and LEGACY_TOOL_CAPS.get(m[0]) != "shell.exec":
+            return "nonshell-spec:" + tool, detail["tools"]
+    return "", detail["tools"]
+
+
 def shell_scope_rules(tools):
     """一份范围-工具名单对 shell 的真实意思：whole 是名单里有不带限定的 shell（整个 shell），qualified 是带了限定的那些限定（去重、按书写顺序）。"""
     whole, qualified = False, []
