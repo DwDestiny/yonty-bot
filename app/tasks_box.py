@@ -19,7 +19,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import importlib.util, json, os, re, shlex, shutil, signal, subprocess, sys, time
+import importlib.util, json, os, re, shlex, shutil, signal, stat, subprocess, sys, time, urllib.parse
 
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, outbox, res = tk.dl, tk.fsio, tk.outbox, tk.res   # tasks 里一次绑好、不再换的模块
@@ -39,7 +39,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch"]
+__all__ = ["_rp", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_lines", "fetch_execute"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -956,6 +956,324 @@ def make_worktree(t):
     r = tk.git(repo, "worktree", "add", "--quiet", "-b", t["branch"], wt, base)
     if r.returncode != 0: raise RuntimeError(T('建工作树失败：') + r.stderr.strip()[-300:])
     return base
+
+
+
+# ---------- 任务取项目外仓库（#284）：服务在沙箱外用宿主机 git 取到工作树 _ext/<仓库名>/，落盘后整棵只读 ----------
+_BRANCH_BAD = re.compile(r"(?:\.\.)|@\{|^refs/|[\x00-\x20~^:?*\[\\]")
+
+
+def _valid_fetch_branch(b):
+    """fetch --ref 和平台 API 回来的分支名先按 git ref 的安全子集核：分支名直接进 refspec，形状不对不办。"""
+    b = str(b or "")
+    if not b or len(b) > 200 or b.startswith(("-", "/")) or b.endswith(("/", ".")) or _BRANCH_BAD.search(b): return False
+    return all(x and not x.startswith(".") and not x.endswith(".lock") for x in b.split("/"))
+
+
+def _scrub_url_text(text):
+    """错误和回执里不带 URL 用户info。git 报的地址一律先剥 user:token@ / user@。"""
+    return re.sub(r"([a-z][a-z0-9+.-]*://)[^/@\s]+@", r"\1", str(text or ""), flags=re.I)
+
+
+def _clean_fetch_url(text):
+    """剥掉 URL 里的凭据。https 的用户名也不留；ssh/git 协议里没有密码的用户名（常见 git@）是连接参数，不是令牌，留下才能连。"""
+    text = str(text or "").strip()
+    m = re.match(r"^([a-z][a-z0-9+.-]*)://([^/\s?#]*)", text, re.I)
+    if m and "@" in m.group(2):
+        userinfo = m.group(2).rsplit("@", 1)[0]
+        if m.group(1).lower() in ("ssh", "git") and ":" not in userinfo: return text
+    return tk.platforms._without_userinfo(text) if tk.platforms else text
+
+
+def _finish_fetch_child(p, timeout):
+    """git/gh 子进程的时限收尾：整组杀掉再收，子进程起的子孙不留。"""
+    try: out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            p.communicate()
+            raise ValueError(tk.tr("fetch.timeout"))
+        except PermissionError as kill_error:
+            p.communicate()
+            raise ValueError(tk.tr("fetch.timeout")) from kill_error
+        p.communicate()
+        raise ValueError(tk.tr("fetch.timeout"))
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
+
+
+def _fetch_git(args, timeout=600):
+    """宿主机 git。起程序只认 agents._which_secure 解析出的绝对真实路径；GIT_NET_SAFE 留 GIT_SAFE 里挡仓库配置执行的几条，放开网络。"""
+    exe = tk.agents._which_secure("git")
+    if not exe: raise ValueError(tk.tr("fetch.git_missing"))
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    try:
+        p = tk.agents._spawn_group([exe, *tk.GIT_NET_SAFE, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, env=env)
+    except OSError as e:
+        raise ValueError(tk.tr("fetch.git_missing")) from e
+    return _finish_fetch_child(p, timeout)
+
+
+def _fetch_gh_run(cmd, **kw):
+    """GitHub 平台层要的进程执行器：它只拼 gh 形状的 argv，真正起进程在这里换成绝对路径。"""
+    exe = tk.agents._which_secure("gh")
+    if not exe: raise ValueError(tk.tr("fetch.gh_missing"))
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    try:
+        p = tk.agents._spawn_group([exe, *cmd[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, env=env)
+    except OSError as e:
+        raise ValueError(tk.tr("fetch.gh_missing")) from e
+    return _finish_fetch_child(p, 60)
+
+
+def _git_fetch_ok(args, what, timeout=600):
+    r = _fetch_git(args, timeout)
+    if r.returncode:
+        err = _scrub_url_text((r.stderr or r.stdout or "").strip())[-240:]
+        raise ValueError(tk.tr("fetch.git_failed", what=what, err=err or what))
+
+
+def _repo_path_text(url):
+    """远端或本地写法里取路径部分，供推仓库名。只解析字符串，不访问它。"""
+    text = str(url or "").strip()
+    if "://" in text:
+        try: return urllib.parse.urlsplit(text).path
+        except ValueError as e: raise ValueError(tk.tr("fetch.bad_target")) from e
+    m = re.match(r"^(?:[^/@\s]+@)?[^:/\s]+:(.+)$", text)
+    if m: return m.group(1)
+    return text
+
+
+def _fetch_repo_name(url):
+    path = _repo_path_text(url).rstrip("/")
+    name = path.rsplit("/", 1)[-1]
+    if name.endswith(".git"): name = name[:-4]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", name) or name in (".", ".."): raise ValueError(tk.tr("fetch.bad_target"))
+    return name
+
+
+def _fetch_remote_form(text):
+    """fetch 收的网络地址形状：https、ssh://、[user@]host:path 的 scp 写法。file/http/git 协议和本机路径都不算。"""
+    text = str(text or "").strip()
+    if re.match(r"^https://", text, re.I) or re.match(r"^ssh://", text, re.I): return True
+    if text[:7].lower() == "file://" or "://" in text: return False
+    return bool(re.match(r"^(?:[^/@\s]+@)?[^:/\s]+:.+", text))
+
+
+def _fetch_source_key(url):
+    """fetch 自己认副本用的来源规范化形式：不看 clone 后的 remote.origin.url（它可能被改写），剥尾部斜杠和 .git，host 小写。"""
+    text = str(url or "").strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    def path_key(path):
+        path = path.strip("/")
+        if path.lower().endswith(".git"): path = path[:-4]
+        return path
+    if "://" not in text:
+        m = re.match(r"^(?:([^/@\s]+)@)?([^:/\s]+):(.+)$", text)
+        if m: return "scp://" + (m.group(1) + "@" if m.group(1) else "") + m.group(2).lower() + "/" + path_key(m.group(3))
+    try: u = urllib.parse.urlsplit(text)
+    except ValueError: return text
+    if u.scheme and u.netloc:
+        return u.scheme.lower() + "://" + u.netloc.lower() + "/" + path_key(u.path)
+    return path_key(text)
+
+
+FETCH_MARK = ".yonty-fetch.json"   # 侧车文件放在 _ext/ 下：.<仓库名>.yonty-fetch.json；不进克隆出来的工作树，避免和上游同名文件冲突
+
+
+def _fetch_marker_path(dest):
+    return os.path.join(os.path.dirname(dest), "." + os.path.basename(dest) + FETCH_MARK)
+
+
+def _fetch_spec_source_key(spec):
+    """登记过的平台按平台、host、仓库路径归一：同一仓库换 https/ssh/scp 写法也是同一来源；没登记的按地址字面规范化。"""
+    if spec.get("platform") and spec.get("host") and spec.get("path"):
+        return spec["platform"] + "://" + str(spec["host"]).lower() + "/" + str(spec["path"]).strip("/")
+    return "url:" + _fetch_source_key(spec.get("clone"))
+
+
+def _fetch_write_marker(dest, spec):
+    """副本是 fetch 建的只认这个标记；任务能改副本内容，所以 remote.origin.url 不能当身份证明。"""
+    data = {"version": 1, "source": _fetch_spec_source_key(spec)}
+    tk.fsio.write(_fetch_marker_path(dest), json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+
+
+def _fetch_check_marker(dest, spec):
+    try:
+        with open(_fetch_marker_path(dest), encoding="utf-8") as f: got = json.load(f)
+    except (OSError, ValueError):
+        raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
+    if got.get("version") != 1 or got.get("source") != _fetch_spec_source_key(spec):
+        raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
+
+
+def _fetch_project_repos(t):
+    """本任务所属项目在 projects.json 登记的仓库清单。登记读不出来就把错误交出去，不悄悄按空清单继续判。"""
+    proj = t.get("project") or tk.members.proj_of(tk._me(), t.get("repo") or "")
+    entry = tk.members.pload(tk._me()).get(proj) or {}
+    return tk.members.entry_repos(entry)
+
+
+def _same_org_ref(a, b):
+    """同一平台、同一 host、同一组织/命名空间。组织/命名空间取仓库路径去掉最后一层；GitHub 是 owner，Codeup 允许嵌套命名空间。"""
+    if not a or not b or a.platform != b.platform or a.host.lower() != b.host.lower(): return False
+    org = lambda x: x.path.rsplit("/", 1)[0].lower() if "/" in x.path else ""
+    return bool(org(a)) and org(a) == org(b)
+
+
+def fetch_spec(t, req, resolve=False):
+    """把 fetch 请求整理成不带凭据的执行规格，返回 (spec, 是否同组织可直接办)。resolve=True 时才联网问 MR 分支（批准前不问）。"""
+    raw = str((req or {}).get("repo") or "").strip()
+    if not raw or len(raw) > 1000 or any(ch.isspace() or ord(ch) < 32 for ch in raw) or raw.startswith("-"):
+        raise ValueError(tk.tr("fetch.bad_target"))
+    clean = _clean_fetch_url(raw)
+    link = None
+    if tk.platforms:
+        for name in tk.platforms.PLATFORMS:
+            link = tk.platforms.get(name).parse_mr_url(clean)
+            if link: break
+    branch = str((req or {}).get("ref") or "").strip()
+    if branch and not _valid_fetch_branch(branch): raise ValueError(tk.tr("fetch.bad_ref"))
+    mr = None
+    if link:
+        ref = link.repo
+        clone = ref.clone_url
+        shown = str(clean).split("?", 1)[0].split("#", 1)[0]
+        mr = {"number": str(link.number), "platform": ref.platform, "url": shown}
+    else:
+        ref = tk.platforms.ref(clean) if tk.platforms else None
+        if not _fetch_remote_form(clean):
+            if tk.platforms and tk.platforms.is_local(clean): raise ValueError(tk.tr("fetch.local_relative"))
+            raise ValueError(tk.tr("fetch.bad_target"))
+        clone = clean
+        shown = clean
+    if branch and mr: raise ValueError(tk.tr("fetch.bad_ref"))
+    spec = {"task": int(t["id"]), "input": _scrub_url_text(shown), "clone": _scrub_url_text(clone), "ref": branch, "mr": mr,
+            "platform": ref.platform if ref else "", "host": ref.host if ref else (tk.platforms.remote_host(clean) if tk.platforms else ""),
+            "path": ref.path if ref else "", "name": _fetch_repo_name(clean if not mr else ref.path)}
+    if mr and resolve:
+        platform = tk.platforms.get(mr["platform"])
+        try:
+            source, target = platform.mr_refs(link, run=_fetch_gh_run, cfg=tk.CFG)
+        except (ValueError, KeyError) as e:
+            raise ValueError(tk.tr("fetch.mr_refs_failed")) from e
+        if not (_valid_fetch_branch(source) and _valid_fetch_branch(target)) or source == target: raise ValueError(tk.tr("fetch.mr_refs_failed"))
+        mr["source"], mr["target"] = source, target
+    direct = False
+    if ref and tk.platforms:
+        enabled = tk.platforms.get(ref.platform).enabled(tk.CFG)
+        if enabled:
+            direct = any(_same_org_ref(ref, tk.platforms.ref(repo)) for repo in _fetch_project_repos(t))
+    return spec, direct
+
+
+def fetch_direct(t, req):
+    """同组织直接办的入口：这时才解析 MR 分支并落盘。"""
+    spec, direct = tk.fetch_spec(t, req, resolve=False)
+    if not direct: return spec, False, ""
+    spec, _direct = tk.fetch_spec(t, req, resolve=True)
+    return spec, True, tk.fetch_execute(t, spec)
+
+
+def fetch_perm_lines(t, spec):
+    return [tk.tr("fetch.perm_repo", repo=spec["input"]), tk.tr("fetch.perm_task", ref=tk.ref(t), title=str(t.get("title") or "")[:80]),
+            tk.tr("fetch.perm_scope")]
+
+
+def _chmod_fetch_tree(root, writable):
+    """整棵副本去写权限/临时加回属主写权限。软链接本身不动。"""
+    rows = [root]
+    for cur, dirs, files in os.walk(root, followlinks=False):
+        rows.extend(os.path.join(cur, x) for x in dirs + files)
+    for path in rows:
+        if os.path.islink(path): continue
+        mode = stat.S_IMODE(os.lstat(path).st_mode)
+        os.chmod(path, (mode | stat.S_IWUSR) if writable else (mode & ~0o222))
+
+
+def _fetch_refspec(branch):
+    return "+refs/heads/{0}:refs/remotes/origin/{0}".format(branch)
+
+
+def _checkout_fetch_branch(dest, branch):
+    _git_fetch_ok(["-C", dest, "checkout", "-q", "-B", branch, "refs/remotes/origin/" + branch], "checkout")
+
+
+def _fetch_update_existing(dest, spec):
+    """已有副本只接受 fetch 标记里同一来源的 git 仓库；先验标记，调用方才加写权限，别名的目录不会被改成可写或删掉。"""
+    if os.path.islink(dest) or not os.path.isdir(dest) or not os.path.isdir(os.path.join(dest, ".git")):
+        raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
+    _fetch_check_marker(dest, spec)
+
+
+def _discard_fetch_copy(dest, ext):
+    """取失败后不留可写半份：删不净不许装没事，逐项原因交给调用方接在原始失败后面。"""
+    problems = []
+    if not os.path.lexists(dest): return problems
+    try: _chmod_fetch_tree(dest, True)
+    except Exception as e: problems.append("{0}: {1}".format(type(e).__name__, e)[:240])
+    try:
+        if not tk.fsio.remove_under(_fetch_marker_path(dest), ext, "failed external repo fetch"):   # 副本没完整留下时标记也不能留：半份不能下次接着当成功副本更新
+            problems.append(tk.tr("fetch.copy_left"))
+    except Exception as e: problems.append("{0}: {1}".format(type(e).__name__, e)[:240])
+    if not tk.fsio.rmdir_tree_under(dest, ext, "failed external repo fetch"):
+        problems.append(tk.tr("fetch.copy_left"))
+        try: _chmod_fetch_tree(dest, False)
+        except Exception as e: problems.append("{0}: {1}".format(type(e).__name__, e)[:240])
+    return problems
+
+
+def _fetch_checkout_default(dest):
+    r = _fetch_git(["-C", dest, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+    name = r.stdout.strip()
+    if name.startswith("origin/"): name = name[len("origin/"):]
+    if _valid_fetch_branch(name): _checkout_fetch_branch(dest, name)
+
+
+def fetch_execute(t, spec):
+    """批准范围已经判过的执行部分：克隆/更新到任务工作树 _ext/<仓库名>/，最后整棵只读。返回给任务看的回执。"""
+    wt = os.path.realpath(t.get("worktree") or "")
+    if not wt or not os.path.isdir(wt): raise ValueError(tk.tr("fetch.worktree_missing"))
+    ext = os.path.join(wt, "_ext")
+    if os.path.lexists(ext) and (os.path.islink(ext) or not os.path.isdir(ext)): raise ValueError(tk.tr("fetch.dest_busy", name="_ext"))
+    os.makedirs(ext, exist_ok=True)
+    dest = os.path.join(ext, spec["name"])
+    fresh = not os.path.lexists(dest)
+    owned = fresh   # 还没验过标记的既有目录不是 fetch 的：报占用可以，绝不能当失败副本删掉
+    try:
+        if fresh:
+            args = ["clone", "--quiet", "--no-tags"]
+            if spec.get("mr") or spec.get("ref"): args.append("--no-checkout")
+            if spec.get("ref"): args += ["--branch", spec["ref"]]
+            _git_fetch_ok([*args, spec["clone"], dest], "clone")
+        else:
+            _fetch_update_existing(dest, spec)
+            owned = True
+            _chmod_fetch_tree(dest, True)
+        _fetch_write_marker(dest, spec)
+        if spec.get("mr"):
+            target, source = spec["mr"]["target"], spec["mr"]["source"]
+            for b in dict.fromkeys((target, source)):
+                _git_fetch_ok(["-C", dest, "fetch", "--quiet", "--no-tags", "origin", _fetch_refspec(b)], "fetch")
+            for b in dict.fromkeys((target, source)): _checkout_fetch_branch(dest, b)
+            detail = tk.tr("fetch.diff_detail", path="_ext/" + spec["name"], target=target, source=source)
+        elif spec.get("ref"):
+            b = spec["ref"]
+            _git_fetch_ok(["-C", dest, "fetch", "--quiet", "--no-tags", "origin", _fetch_refspec(b)], "fetch")
+            _checkout_fetch_branch(dest, b)
+            detail = tk.tr("fetch.branch_detail", branch=b)
+        else:
+            if not fresh:
+                _git_fetch_ok(["-C", dest, "fetch", "--quiet", "--no-tags", "--prune", "origin"], "fetch")
+                _fetch_checkout_default(dest)
+            detail = ""
+        _chmod_fetch_tree(dest, False)
+    except Exception as e:
+        if owned:
+            problems = _discard_fetch_copy(dest, ext)
+            if problems: raise ValueError(tk.tr("fetch.cleanup_failed", cause=str(e), error="；".join(problems))) from e
+        raise
+    return tk.tr("fetch.done", path="_ext/" + spec["name"], detail=detail).strip()
 
 
 def clone_git(t, *a, result=False):

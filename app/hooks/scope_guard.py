@@ -966,6 +966,20 @@ def write_boundary_ok(p, sc, cwd):
     return any(under(p, x) for x in roots if isinstance(x, str) and x)
 
 
+
+def fetch_ext_hit(cwd):
+    """这次写是不是落在任务工作树的 _ext/ 服务只读副本里。原始路径按词面归一再判：_ext 被换成软链接也不能绕过去。"""
+    root = os.path.normpath(os.path.join(os.path.abspath(cwd or os.getcwd()), "_ext"))
+    vals = []
+    for k in ("file_path", "path", "notebook_path"):
+        v = ti.get(k)
+        if isinstance(v, str) and v: vals.append(v)
+    for v in vals:
+        p = os.path.normpath(os.path.abspath(os.path.join(cwd, os.path.expanduser(v))))
+        if p == root or p.startswith(root.rstrip(os.sep) + os.sep): return True
+    return any(under(p, root) for p in paths)
+
+
 def request_scope_ok(sc, cwd, cfg):
     """Devin request_scope 是一次性边界申请：按目标路径的读/写边界现判，不留下永久放行。"""
     ti = data.get("tool_input") or {}
@@ -1022,6 +1036,7 @@ def instance_policy():
     if not paths: return
     if any(private_shape(p, cfg, inst) for p in paths): block(tr("scope.instance_path"))
     if cap in WRITE_CAPS or tool in WRITE:
+        if fetch_ext_hit(cwd): block(tr("scope.fetch_ext_write"))
         if any(under(p, inst) for p in paths): block(tr("scope.instance_write"))
         if any(any(under(p, w) for w in workflow_roots(cfg, inst)) for p in paths): block(tr("scope.workflow_write"))
 

@@ -337,6 +337,12 @@ OPS = {
         "who": ("chat",), "args": {"task": {"help": T('看单个任务时写 短名#N')}}, "now": True,
         "help": T('诊断：额度、在跑的任务或单个任务的细节、最近的报错。只在主人私聊里由主控用，结果在回执里。'),
     },
+    "fetch": {
+        "who": ("task",),
+        "args": {"repo": {"required": True, "help": "i18n:ops.fetch.arg.repo"},
+                 "ref": {"help": "i18n:ops.fetch.arg.ref"}},
+        "help": "i18n:ops.fetch.help",
+    },
     "grant": {
         "who": ("chat", "task"), "now": True,
         "args": {"do": {"choices": ("read",), "help": _otr("ops.grant.arg.do")},
