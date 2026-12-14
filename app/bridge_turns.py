@@ -1281,8 +1281,8 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
     if getattr(br.TL, "turn_times", {}).get("agent_end_at"): br.turn_clock("send_start_at")   # “智能体结束→发出”只计发送本身：进发送块才打点，前面的拆命令、补发重写不算
     rs = getattr(br.TL, "reply_stream", None) if n == 0 else None
     if rs is not None: br.TL.reply_stream = None
-    if rs is not None and getattr(rs, "started", False):
-        out_id = rs.finish(result)
+    if rs is not None:
+        out_id = rs.finish(result)   # 别家主控拿不到增量也开同一种卡片，收尾一次写满
         if out_id is False:
             closed = rs.abort()
             if closed and getattr(rs, "final_complete", False):

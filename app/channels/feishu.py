@@ -122,7 +122,7 @@ class FeishuCardStream:
     def finish(self, result):
         """收尾成最终全文：文字规范化、@所有人和长度截断都走原来的 _text；超长按字节拆，后续部分按原回复路径续发。
         全文已推进卡片但关流式超时：重试关一次，关上了就算发出——卡片里已是全文，不能再整发一条。"""
-        if not self.started or self.failed or self.closed: return False
+        if self.failed or self.closed: return False   # 没拿过增量也在这里第一次开卡：收尾一次写满，不退成纯文字
         final = self.channel._text(result or "")
         parts = self.parts(final)
         if not self.push(parts[0], force=True): return False
