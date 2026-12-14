@@ -49,7 +49,8 @@
     "--resume",
     "--max-budget-usd"
    ]
-  }
+  },
+  "install_en": "see docs/setup.md"
  },
  {
   "agent": "agy",
@@ -186,6 +187,7 @@
     "--mode",
     "--prompt"
    ]
-  }
+  },
+  "install_en": "see the official ZCode instructions"
  }
 ]

@@ -686,11 +686,9 @@ class Wizard:
             with open(os.path.join(APP, "deps.json"), encoding="utf-8") as f: rows = json.load(f)
         except (OSError, ValueError):
             return "docs/setup.md"
-        install = next((x.get("install") for x in rows if isinstance(x, dict) and x.get("agent") == name), "")
-        if self.lang == "en":
-            if install == "见 docs/setup.md": return "see docs/setup.md"
-            if install == "见 ZCode 官方说明": return "see the official ZCode instructions"
-        return install or "docs/setup.md"
+        row = next((x for x in rows if isinstance(x, dict) and x.get("agent") == name), {})
+        install = row.get("install_en") if self.lang == "en" else row.get("install")
+        return install or row.get("install") or "docs/setup.md"
 
     def step_detect(self):
         rows = self.detect_agents()
