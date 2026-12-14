@@ -1049,9 +1049,11 @@ def _fetch_repo_name(url):
 
 
 def _fetch_remote_form(text):
-    """fetch 收的网络地址形状：https、ssh://、git@host:path 的 scp 写法。file/http/git 协议和本机路径都不算。"""
+    """fetch 收的网络地址形状：https、ssh://、[user@]host:path 的 scp 写法。file/http/git 协议和本机路径都不算。"""
     text = str(text or "").strip()
-    return bool(re.match(r"^https://", text, re.I) or re.match(r"^ssh://", text, re.I) or re.match(r"^[^/@\s]+@[^:/\s]+:", text))
+    if re.match(r"^https://", text, re.I) or re.match(r"^ssh://", text, re.I): return True
+    if text[:7].lower() == "file://" or "://" in text: return False
+    return bool(re.match(r"^(?:[^/@\s]+@)?[^:/\s]+:.+", text))
 
 
 def _fetch_source_key(url):
