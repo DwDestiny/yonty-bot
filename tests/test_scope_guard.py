@@ -341,3 +341,27 @@ class ScopedShellGitBypassTest(ScopeGuardDenyExtraTest):
             ("claude", "Bash", {"command": "git log --oneline | head -1"}, 2),   # 管道另一段不在限定里
         ]
         self.assert_rc_table(rows, "对照：本分的 git 命令照常放行", scope="gitonly")
+
+
+class ScopedShellHeredocTest(ScopeGuardDenyExtraTest):
+    """heredoc 正文里的引号不能影响词法，EOF 之后接的命令要逐条照判（secfix C）。"""
+
+    def test_heredoc_body_quotes_do_not_swallow_following_commands(self):
+        payload = "git commit -F - <<EOF\nit\x27s a multiline body with \"quotes\"\nEOF\ntouch /tmp/secfix-pwned\n"
+        rows = [
+            ("claude", "Bash", {"command": payload}, 2),
+        ]
+        self.assert_rc_table(rows, "EOF 之后的 touch 不能借正文里的引号藏起来", scope="gitonly")
+
+    def test_plain_heredoc_git_still_allowed(self):
+        rows = [
+            ("claude", "Bash", {"command": "git commit -F - <<EOF\nplain body\nEOF\n"}, 0),
+            ("claude", "Bash", {"command": "git commit -F - <<EOF\nplain body\nEOF\ngit status\n"}, 0),
+        ]
+        self.assert_rc_table(rows, "对照：本分的 git heredoc 用法照常", scope="gitonly")
+
+    def test_uncuttable_heredoc_denied(self):
+        rows = [
+            ("claude", "Bash", {"command": "git commit -F - <<EOF\nbody with $HOME expansion\n"}, 2),
+        ]
+        self.assert_rc_table(rows, "剥不动的 heredoc（没结束标记/会展开）整条不放", scope="gitonly")

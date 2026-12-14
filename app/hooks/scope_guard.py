@@ -787,9 +787,12 @@ def _head_matches(words, parts, prefix):
     return prefix or len(words) == len(parts)
 
 
-def shell_qualifier_miss(sc, cmd):
+def shell_qualifier_miss(sc, cmd, raw=None):
     """范围-工具只给了带限定的 shell（Bash(git:*)，没有不带限定的 Bash）时，这条命令里第一段不在限定里的命令词；全在限定里返回空串。
-    名单里有整个 Bash、或者没有限定时不用核，返回空串。限定里判不了的写法（通配）不猜，命令切不开也不猜：整条不放（返回 ?）。"""
+    名单里有整个 Bash、或者没有限定时不用核，返回空串。限定里判不了的写法（通配）不猜，命令切不开也不猜：整条不放（返回 ?）。
+    cmd 是剥掉 heredoc 正文后的（wfpath.cut_heredocs，和别的护栏同一份）：正文里的引号不影响词法，EOF 之后接的命令留在里面逐条判（secfix C）。
+    raw 是原文：剥完和原文一样、原文又带着 heredoc 操作符，是剥不动（没有结束标记、bash 会展开、多行引号），按判不清整条不放。"""
+    if raw is not None and raw == cmd and re.search(r"<<-?[\'\"]?[A-Za-z_]", raw): return "?"
     pc = _pc()
     state = pc.shell_scope_rules(sc.get("tools")) if pc else {"whole": False, "qualified": []}
     if state["whole"] or not state["qualified"]: return ""
@@ -1186,7 +1189,7 @@ if cap not in caps:
 # 带限定的 shell（Bash(git:*)）：范围-工具里只有带限定的 shell、没有整个 Bash 时，整条命令的每一段都得落在限定里。
 # claude 原生认这条规则；agy、ZCode、Devin、Pi 自己不认——五家在实例护栏这一层同一个判法，都是按命令前缀拦（各家的钩子入口都先过这里），
 # 拦截原话点明是哪条限定、哪一段越界。以前这里只判“有没有 shell 能力”，限定被当成整个 Bash 放行。
-if cap == "shell.exec" and (miss := shell_qualifier_miss(sc, str(ti.get("command") or ""))):
+if cap == "shell.exec" and (miss := shell_qualifier_miss(sc, str(judge.get("command") or ""), raw=str(ti.get("command") or ""))):
     _state = pc.shell_scope_rules(sc.get("tools")) if pc else {"qualified": []}
     _who = T('定时任务 {0}', sc['schedule']) if sc.get("schedule") else T('成员 {0}', sc.get('member_name') or sc['member']) if sc.get("member") else T('这个任务')
     block(tr("scope.shell_qualifier", who=_who, rules=" ".join("Bash(" + x + ")" for x in _state["qualified"]), head=miss))
