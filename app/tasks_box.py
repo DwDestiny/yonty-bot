@@ -1048,6 +1048,46 @@ def _fetch_repo_name(url):
     return name
 
 
+def _fetch_remote_form(text):
+    """fetch 收的网络地址形状：https、ssh://、git@host:path 的 scp 写法。file/http/git 协议和本机路径都不算。"""
+    text = str(text or "").strip()
+    return bool(re.match(r"^https://", text, re.I) or re.match(r"^ssh://", text, re.I) or re.match(r"^[^/@\s]+@[^:/\s]+:", text))
+
+
+def _fetch_source_key(url):
+    """fetch 自己认副本用的来源规范化形式：不看 clone 后的 remote.origin.url（它可能被改写），剥尾部斜杠和 .git，host 小写。"""
+    text = str(url or "").strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    def path_key(path):
+        path = path.strip("/")
+        if path.lower().endswith(".git"): path = path[:-4]
+        return path
+    m = re.match(r"^([^/@\s]+)@([^:/\s]+):(.+)$", text)
+    if m: return "scp://" + m.group(1) + "@" + m.group(2).lower() + "/" + path_key(m.group(3))
+    try: u = urllib.parse.urlsplit(text)
+    except ValueError: return text
+    if u.scheme and u.netloc:
+        return u.scheme.lower() + "://" + u.netloc.lower() + "/" + path_key(u.path)
+    return path_key(text)
+
+
+FETCH_MARK = ".yonty-fetch.json"
+
+
+def _fetch_write_marker(dest, spec):
+    """副本是 fetch 建的只认这个标记；任务能改副本内容，所以 remote.origin.url 不能当身份证明。"""
+    data = {"version": 1, "source": _fetch_source_key(spec.get("clone"))}
+    tk.fsio.write(os.path.join(dest, FETCH_MARK), json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+
+
+def _fetch_check_marker(dest, spec):
+    try:
+        with open(os.path.join(dest, FETCH_MARK), encoding="utf-8") as f: got = json.load(f)
+    except (OSError, ValueError):
+        raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
+    if got.get("version") != 1 or got.get("source") != _fetch_source_key(spec.get("clone")):
+        raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
+
+
 def _fetch_project_repos(t):
     """本任务所属项目在 projects.json 登记的仓库清单。登记文件坏了或没这个项目时按空清单：宁可问主人，不放行。"""
     try:
@@ -1087,11 +1127,9 @@ def fetch_spec(t, req, resolve=False):
         mr = {"number": str(link.number), "platform": ref.platform, "url": shown}
     else:
         ref = tk.platforms.ref(clean) if tk.platforms else None
-        if tk.platforms and tk.platforms.is_local(clean) and not clean.lower().startswith("file://"):
-            clean = os.path.abspath(os.path.expanduser(clean))
-            if not os.path.isabs(clean): raise ValueError(tk.tr("fetch.local_relative"))
-        elif not tk.platforms or (not ref and tk.platforms.is_local(clean) and not os.path.isabs(os.path.expanduser(clean)) and not clean.lower().startswith("file://")):
-            raise ValueError(tk.tr("fetch.local_relative"))
+        if not _fetch_remote_form(clean):
+            if tk.platforms and tk.platforms.is_local(clean): raise ValueError(tk.tr("fetch.local_relative"))
+            raise ValueError(tk.tr("fetch.bad_target"))
         clone = clean
         shown = clean
     if branch and mr: raise ValueError(tk.tr("fetch.bad_ref"))
@@ -1149,13 +1187,20 @@ def _checkout_fetch_branch(dest, branch):
 
 
 def _fetch_update_existing(dest, spec):
-    """已有副本只接受同一来源的 git 仓库；换来源或不是仓库不覆盖。"""
+    """已有副本只接受 fetch 标记里同一来源的 git 仓库；先验标记，调用方才加写权限，别名的目录不会被改成可写或删掉。"""
     if os.path.islink(dest) or not os.path.isdir(dest) or not os.path.isdir(os.path.join(dest, ".git")):
         raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
-    _chmod_fetch_tree(dest, True)
-    r = _fetch_git(["-C", dest, "config", "--get", "remote.origin.url"])
-    got = _scrub_url_text((r.stdout or "").strip())
-    if r.returncode or got != spec["clone"]: raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
+    _fetch_check_marker(dest, spec)
+
+
+def _discard_fetch_copy(dest, ext):
+    """取失败后不留可写半份：能删就整份删掉；删不动也尽量收回写权限。"""
+    if not os.path.lexists(dest): return
+    try: _chmod_fetch_tree(dest, True)
+    except Exception: pass
+    if not tk.fsio.rmdir_tree_under(dest, ext, "failed external repo fetch"):
+        try: _chmod_fetch_tree(dest, False)
+        except Exception: pass
 
 
 def _fetch_checkout_default(dest):
@@ -1174,36 +1219,38 @@ def fetch_execute(t, spec):
     os.makedirs(ext, exist_ok=True)
     dest = os.path.join(ext, spec["name"])
     fresh = not os.path.lexists(dest)
-    if fresh:
-        args = ["clone", "--quiet", "--no-tags"]
-        if spec.get("mr") or spec.get("ref"): args.append("--no-checkout")
-        if spec.get("ref"): args += ["--branch", spec["ref"]]
-        try: _git_fetch_ok([*args, spec["clone"], dest], "clone")
-        except Exception:
-            if os.path.lexists(dest):
-                try: _chmod_fetch_tree(dest, True)
-                except Exception: pass
-                tk.fsio.rmdir_tree_under(dest, ext, "half-fetched external repo")
-            raise
-    else:
-        _fetch_update_existing(dest, spec)
-    if spec.get("mr"):
-        target, source = spec["mr"]["target"], spec["mr"]["source"]
-        for b in dict.fromkeys((target, source)):
+    owned = fresh   # 还没验过标记的既有目录不是 fetch 的：报占用可以，绝不能当失败副本删掉
+    try:
+        if fresh:
+            args = ["clone", "--quiet", "--no-tags"]
+            if spec.get("mr") or spec.get("ref"): args.append("--no-checkout")
+            if spec.get("ref"): args += ["--branch", spec["ref"]]
+            _git_fetch_ok([*args, spec["clone"], dest], "clone")
+        else:
+            _fetch_update_existing(dest, spec)
+            owned = True
+            _chmod_fetch_tree(dest, True)
+        _fetch_write_marker(dest, spec)
+        if spec.get("mr"):
+            target, source = spec["mr"]["target"], spec["mr"]["source"]
+            for b in dict.fromkeys((target, source)):
+                _git_fetch_ok(["-C", dest, "fetch", "--quiet", "--no-tags", "origin", _fetch_refspec(b)], "fetch")
+            for b in dict.fromkeys((target, source)): _checkout_fetch_branch(dest, b)
+            detail = tk.tr("fetch.diff_detail", path="_ext/" + spec["name"], target=target, source=source)
+        elif spec.get("ref"):
+            b = spec["ref"]
             _git_fetch_ok(["-C", dest, "fetch", "--quiet", "--no-tags", "origin", _fetch_refspec(b)], "fetch")
-        for b in dict.fromkeys((target, source)): _checkout_fetch_branch(dest, b)
-        detail = tk.tr("fetch.diff_detail", path="_ext/" + spec["name"], target=target, source=source)
-    elif spec.get("ref"):
-        b = spec["ref"]
-        _git_fetch_ok(["-C", dest, "fetch", "--quiet", "--no-tags", "origin", _fetch_refspec(b)], "fetch")
-        _checkout_fetch_branch(dest, b)
-        detail = tk.tr("fetch.branch_detail", branch=b)
-    else:
-        if not fresh:
-            _git_fetch_ok(["-C", dest, "fetch", "--quiet", "--no-tags", "--prune", "origin"], "fetch")
-            _fetch_checkout_default(dest)
-        detail = ""
-    _chmod_fetch_tree(dest, False)
+            _checkout_fetch_branch(dest, b)
+            detail = tk.tr("fetch.branch_detail", branch=b)
+        else:
+            if not fresh:
+                _git_fetch_ok(["-C", dest, "fetch", "--quiet", "--no-tags", "--prune", "origin"], "fetch")
+                _fetch_checkout_default(dest)
+            detail = ""
+        _chmod_fetch_tree(dest, False)
+    except Exception:
+        if owned: _discard_fetch_copy(dest, ext)
+        raise
     return tk.tr("fetch.done", path="_ext/" + spec["name"], detail=detail).strip()
 
 
