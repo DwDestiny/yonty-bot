@@ -101,7 +101,7 @@ def _ex_fetchrepo(tk, x, yes, why):
     t = br.tasks.load(int(spec.get("task") or 0)) if spec else None
     n = br.tasks.ref(t) if t else str((x.get("exec") or {}).get("ref") or "")
     if not yes:
-        if t: br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.denied", ref=n), kind="留言")
+        if t: br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.denied", ref=n), kind="留言", cls=tk.RECOVERY_CLS)
         return tk.tr("fetch.denied", ref=n)
     if not t or t.get("status") not in ("running", "waiting", "approved"):
         return tk.tr("fetch.owner_failed", ref=n or "?", error=tk.tr("fetch.worktree_missing"))
@@ -111,12 +111,12 @@ def _ex_fetchrepo(tk, x, yes, why):
         msg = br.tasks.fetch_execute(t, got)
     except ValueError as e:
         err = str(e)
-        br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.inbox_failed", repo=spec.get("input") or "", error=err), kind="留言")
+        br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.inbox_failed", repo=spec.get("input") or "", error=err), kind="留言", cls=tk.RECOVERY_CLS)
         return tk.tr("fetch.owner_failed", ref=n, error=err)
     if got.get("mr"): detail = tk.tr("fetch.diff_detail", path="_ext/" + got["name"], target=got["mr"]["target"], source=got["mr"]["source"])
     elif got.get("ref"): detail = tk.tr("fetch.branch_detail", branch=got["ref"])
     else: detail = ""
-    br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.inbox_result", repo=spec.get("input") or "", path="_ext/" + got["name"], detail=detail), kind="留言")
+    br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.inbox_result", repo=spec.get("input") or "", path="_ext/" + got["name"], detail=detail), kind="留言", cls=tk.RECOVERY_CLS)
     return tk.tr("fetch.owner_done", ref=n, path="_ext/" + got["name"])
 
 
