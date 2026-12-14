@@ -602,7 +602,7 @@ class ZCode:
     efforts = ("low", "medium", "high", "xhigh", "max")
     boxed = True
     fork = compact = budget = terminal = False
-    caps = dict(NO_CAPS, oneshot=True, resume=True, text_stream=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦
+    caps = dict(NO_CAPS, oneshot=True, resume=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦；主控对话轮不支持（main 上就没有），text_stream 照实不标
 
     def __init__(self, conf=None): self.conf = conf or {}
 
