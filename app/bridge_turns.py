@@ -525,7 +525,7 @@ def service_unfinished():
         br.save(br.SVC_FILE, st)
 
 
-def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, idem=None, owner_text="", interactive=True, grant=""):
+def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, idem=None, owner_text="", interactive=True, grant="", initiator=None):
     """跑一轮，返回回复；这一轮用命令交来的记录拼在回复后面，调用方交给管线执行。
     回复里还写着老写法的标记：退回一次改用命令；还写就去掉，回复末尾写明没办（3.27 起不执行写在文字里的标记）。"""
     aud = (br.owner_private_aud() if owner and private
@@ -535,9 +535,11 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
     if tok:
         with br.BOX_LOCK:
             if tok in br.BOXES: br.BOXES[tok]["interactive"] = interactive
-    if tok and owner_text:
+    if tok and (owner_text or initiator):
         with br.BOX_LOCK:
-            if tok in br.BOXES: br.BOXES[tok]["owner_text"] = owner_text
+            if tok in br.BOXES:
+                if owner_text: br.BOXES[tok]["owner_text"] = owner_text
+                if initiator: br.BOXES[tok]["speaker_initiator"] = tasks.clean_initiator(initiator)
     g = "" if key.startswith("amb:") else grants.take(tasks._me(), key, idem)   # 主人批了的读权限：材料拼在这一轮开头，这一轮重跑时再给
     if g: prompt = g + prompt
     olds = br.box_olds(tok) if tok else []
@@ -891,7 +893,8 @@ def handle(ev):
                 prompt = br.with_board(s, prompt, None, owner and ev.get("chat_type") == "p2p")   # 5.0：看板和成员往来的抄送接在末尾，主控只看不用回
                 if br.needs_attribution(ev): prompt += "\n\n" + tasks.tr("tree.need.service_line", owner=br.OWNER_NAME)   # 待归属的话走主控这一轮（约定 4.5 第 18 句）：提示末尾一行 [服务]
                 result = br.run_claude(key, s, prompt, owner, owner and ev.get("chat_type") == "p2p", ev.get("chat_id", ""),
-                                    on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), owner_text=ev.get("content") or "")
+                                    on_extra=lambda x: br.deliver(ev, key, x, in_thread, sent), idem=ev.get("message_id"), owner_text=ev.get("content") or "",
+                                    initiator=br.member_info(ev).get("initiator"))
                 br.turn_clock("agent_end_at")
         except br.QuotaOut: result, stuck = None, True
         except br.Cancelled: result, cancelled = None, True
@@ -919,7 +922,7 @@ def handle(ev):
             br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
             raise br.QuotaOut()
         if result or (not sent and not ev.get("proj") and not ev.get("no_route")):
-            redo = None if ev.get("proj") else lambda note: br.run_claude(key, br.get_session(key), note, br.is_owner(ev), br.is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True)
+            redo = None if ev.get("proj") else lambda note: br.run_claude(key, br.get_session(key), note, br.is_owner(ev), br.is_owner(ev) and ev.get("chat_type") == "p2p", ev.get("chat_id", ""), quiet=True, initiator=br.member_info(ev).get("initiator"))
             try: br.deliver(ev, key, result, in_thread, sent, redo)
             except br.QuotaOut: br.log.warning("redo skipped: quota out")
             except br.Cancelled: return br.turn_cancelled_end(ev, rid, T('中止'), bool(sent))   # 补发时重跑被撤回

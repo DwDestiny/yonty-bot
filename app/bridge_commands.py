@@ -91,7 +91,7 @@ def rules_refusal(agent, who, use=False):
             + tasks.tr("model.rules_stays_use" if use else "model.rules_stays", who=who))
 
 
-_GROUP_WAIT_SAID = set()   # 已回过“已请主人批准”的群消息 ID：同一条消息引出几件待批的活，群里只回一句；进程重启后清空无妨（最多多回一句）
+_GROUP_WAIT_SAID = set()   # 已回过“已请主人批准”的负责人轮次（任务号:轮次）：同一轮引出几件待批的活只回一句；进程重启后清空无妨（最多多回一句）
 
 
 def task_say(t, text, key):
@@ -159,7 +159,45 @@ def same_chat(t, ev):
     return ev.get("channel") == o.get("channel") and ev.get("chat_id") == br.origin_chat(o)
 
 
-def can_see(t, ev): return br.is_owner(ev) or br.same_chat(t, ev)
+def _visibility_initiator(t, pool=None, seen=None):
+    """可见性口径的最初发起人：先沿上游链找派出这一轮的人，再看自己建轮时记下的 initiator，最后才看需求根；
+    不看后来塞进收件箱的话。混进主人轮的一句同事话会把派活批准口径从严，但不能因此把这件任务算成同事发起、
+    向他露出原任务内容；同事自己起的一轮（哪怕挂在别人的需求根下）和它派出的活，他本人看得到。"""
+    if not isinstance(t, dict): return {}
+    seen = set(seen or ())
+    tid = t.get("id")
+    if tid in seen: return {}
+    if tid is not None: seen.add(tid)
+    pool = tasks.all_tasks() if pool is None else pool
+
+    def human(x):
+        ini = tasks.clean_initiator(x)
+        return ini if ini.get("type") == "human" and ini.get("id") else {}
+
+    pid = (t.get("dispatched_by") or {}).get("task")
+    parent = None
+    if pid:
+        parent = next((x for x in pool if isinstance(x, dict) and x.get("id") == pid), None) or tasks.load(pid)
+        if ini := _visibility_initiator(parent, pool, seen): return ini
+    elif ini := human(t.get("initiator")):
+        return ini   # 不是谁派出的：这件任务本身就是一轮，建轮时记下的就是这一轮的发起人
+    root = tasks.root_task(t, pool)
+    if isinstance(root, dict) and root.get("id") != tid:
+        if ini := _visibility_initiator(root, pool, seen): return ini
+    for row in ((t.get("need") or {}).get("origin") or []):
+        if ini := human((row or {}).get("initiator")): return ini
+    if parent is None:
+        if ini := human(t.get("initiator")): return ini
+    return human(tasks._requester_initiator(t))
+
+
+def can_see(t, ev):
+    """这条任务能不能给发消息的人看：主人看全部；非主人只按服务认定的最初发起人认自己发起的那几件。
+    不按任务落在哪个聊天看，也不按后来混进同一轮的话看：成员替人转手的活，发起人在自己的私聊里也看得到；
+    同群别人发起的活不看。"""
+    if br.is_owner(ev): return True
+    ini = _visibility_initiator(t)
+    return ini.get("type") == "human" and bool(ini.get("id")) and ini.get("channel") == ev.get("channel") and ini.get("id") == ev.get("sender_id")
 
 
 def can_steer(t, ev):
@@ -1785,14 +1823,14 @@ def dispatch_one(ev, d, to_owner=None):
         st, pid = br.perm_task_ask(t, actor_name + T('（') + where + T('）'), snap)   # 4.1：非主人真人请求走权限请求；成员转手的按原始发起人认人
         if st == "auto": return (head + T('\n\n{0} 有{1}的“总是允许”，排上了，任务 {2}。', tasks.members.name_of(tasks._me(), t.get('member') or ''), br.owner_as(False), n)).strip()
         detailed = (head + "\n\n" + tasks.tr("task.coworker.pending", owner=br.owner_as(False), pid=pid, ref=n)).strip()
-        if actor_chat == "group":
-            if bym:   # 成员任务里的回执不给群；群里服务只回一句，不带任务明细。同一条群消息引出的几件活只回一句（验收 acc-authz）
-                o = tasks.origin_place(t.get("origin"), t)
-                said = o.get("message_id") or ""
+        if actor_chat in ("group", "p2p"):
+            if bym:   # 成员任务里的回执不给原聊天；原聊天服务只回一句，不带任务明细。负责人同一轮派出的几件活只回一句，下一轮再派再回（验收 acc-authz3）
+                parent = tasks.load(ev.get("by_task")) if ev.get("by_task") else None
+                said = f"{ev.get('by_task')}:{(parent or {}).get('chat_round') or (parent or {}).get('turn') or 0}" if parent else ""
                 if not said or said not in _GROUP_WAIT_SAID:
                     if said: _GROUP_WAIT_SAID.add(said)
                     br.task_say(t, tasks.tr("task.coworker.pending.nopid", owner=br.owner_as(False)), f"ap{t['id']}wait")
-            else: return tasks.tr("task.coworker.pending.nopid", owner=br.owner_as(False))
+            elif actor_chat == "group": return tasks.tr("task.coworker.pending.nopid", owner=br.owner_as(False))
         return detailed
 
 
@@ -1996,8 +2034,9 @@ def why_text(s, ev, full=False):
     （最近的在前，只留 3 条），写“全部”或“详情”才展开（最多 20 条，超了写明一共多少条）。
     企微没有折叠：默认只发结论和能做的事，详情要用“/why 短名#N 详情”单独看。
     找不到这个任务，或者说话的人看不到它（别的聊天的）：都按没有此任务回，不说它的近况，也不拿决策记录承认它存在（两种情况只差编号）。"""
-    t, cands = tasks.resolve(s, tasks.all_tasks())
-    plain, seen = not br.channels.of(ev).caps.fold, bool(t and br.can_see(t, ev))   # 不支持折叠的渠道（企微）不带折叠详情
+    seen_pool = [x for x in tasks.all_tasks() if br.can_see(x, ev)]
+    t, cands = tasks.resolve(s, seen_pool)
+    plain, seen = not br.channels.of(ev).caps.fold, bool(t)   # 不支持折叠的渠道（企微）不带折叠详情
     if not seen:   # 编号不存在和被藏的一样回，不留差别；和 /task 一样只从这个人在这个聊天里看得到的任务里列相近的
         return br.not_found(s, [x for x in tasks.all_tasks() if br.can_see(x, ev)])
     rows = br.decision_rows(s)

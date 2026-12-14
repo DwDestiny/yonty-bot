@@ -169,7 +169,7 @@ def box_put(pid, text):
     return False, T('tasks.py do 不收了（3.27）：标记块改用命令交，{0}（{1} help 看全部）。回复只写给人的话。', how, br.TASKS_CMD)
 
 
-def rec_check(r, owner_text=""):
+def rec_check(r, owner_text="", initiator=None):
     """命令交来的一条记录：字段照操作表校验，再查表里写不出来的规矩。返回错误文字，没问题返回空串。owner_text 是这一轮主人原话（handoff 标题不能照抄它）。"""
     op = r.get("op")
     if op not in tasks.ops.BOX: return T('{0} 不是这一轮能交的命令', op) if op != "batch" else T('batch 里不能再套 batch')
@@ -189,7 +189,9 @@ def rec_check(r, owner_text=""):
             if need_ref and need_ref != "new" and goal_title: return tasks.tr("tree.handoff.title_with_need", what=what)
             if goal_title and (bad_title := tasks.check_title(goal_title, owner_text)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
             if owner_text and not tasks.pure_question(owner_text):   # 单纯问进度排在归属之前（约定 4.5 第 2 句）：不建根，也就不查 --need 和标题
-                new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"]))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
+                ini = tasks.clean_initiator(initiator)
+                accept = (lambda x, ini=ini: tasks.round_open_to(x, ini)) if ini else None
+                new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"], accept=accept))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
                 if new_root and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
                 if not need_ref and to:
                     roots0 = tasks.member_need_roots(m0["name"])
@@ -389,7 +391,7 @@ def box_rec(pid, recs):
             if br._use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
                 owner_text = b.get("owner_text") or ""
                 whole = T('。整批都没收，改好重新交。')
-                e = T('没有命令') if not recs else next((x + whole for x in (br.rec_layer(r) or br.rec_check(r, owner_text) for r in recs) if x), "")
+                e = T('没有命令') if not recs else next((x + whole for x in (br.rec_layer(r) or br.rec_check(r, owner_text, b.get("speaker_initiator")) for r in recs) if x), "")
                 if not e: recs, e = br.rec_refs(recs); e = e + whole if e else ""
                 if e:
                     miss = next((r for r in recs if r.get("_need_missing")), None)   # 转交没写 --need 而成员名下有根：记下该归属给谁，这一轮收尾时退回重写

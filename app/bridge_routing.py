@@ -209,16 +209,19 @@ def talk_clear(key):
     if key in d: d.pop(key); br.save(br.TALK_FILE, d)
 
 
-def member_prefix(ev):
+def member_prefix(ev, public=False):
     """消息开头点了成员（“成员名：”“成员名，帮我看下…”“成员名 帮我看下…”“@成员名”）：返回 (成员的键, 去掉路由前缀的原话, 去掉的前缀)；没点返回 None。
     名字和正文之间是空白、逗号或冒号（中英文）都算，三种都要有正文：只有名字的（“Max：”）不算，名字粘在正文的词上的（成员叫“小明”，“小明天来吗”）没有分隔，也不算。
     这里只管截出候选词；它是不是成员、是谁，只问 members.resolve 和 members.resolve_loose（按名字找人的唯一入口；名字和别名都认，写法差大小写、全半角的也算），不在这里比名字。
+    public=True 是同事入口：只认成员现在的名字，不认主人私下起的别名；别名是主人自己的叫法，同事照它喊不直接点进成员。
     用原始内容匹配，不经 plain()：开头的 @ 词不是都能吞，正文其余部分一个字不动。机器人自己的 @ 占位不是主人的话，一起去掉。"""
     raw, tk = (ev.get("content") or "").strip(), tasks._me()
     def who(word):
         k = tasks.members.resolve(tk, word) if not word.startswith("=") else None   # “=键”是命令里按内部标识找人的写法，不当直达前缀；找不到不回落到别人
         k = k or tasks.members.resolve_loose(tk, word)
-        return k if k and (tasks.members.get(tk, k) or {}).get("status") == "active" else None
+        m = tasks.members.get(tk, k) if k else None
+        if public and m and tasks.members._norm(word) != tasks.members._norm(tasks.members.display(m)): return None
+        return k if k and (m or {}).get("status") == "active" else None
     rest = raw
     while (m := re.match(r"^@(\S+)\s*", rest)):
         nm = m.group(1).rstrip(":：,，")
@@ -249,7 +252,7 @@ def unknown_member_prefix(ev):
 
 def member_text(ev, name):
     """直达给 name（键）的原话和去掉的前缀：前缀点的是 name 就去掉前缀，对话中的不去（整句都是原话）。"""
-    mp = br.member_prefix(ev) if br.is_owner(ev) else None
+    mp = br.member_prefix(ev)
     if mp and mp[0] == name: return mp[1], mp[2]
     return re.sub(r"^(@_user_\d+\s*)+", "", (ev.get("content") or "").strip()).strip(), ""
 
@@ -397,7 +400,7 @@ def route(ev):
     br.owner_welcome(ev)   # 第一次私聊的固定欢迎在入口分发处发；欢迎不改写这句的去向
     if text.startswith("/"): return None
     if bm := br.feishu_bound_member(ev): return ("member", bm)   # 主人私聊成员自己的机器人、在群里 @它：等同直接对这个成员说
-    if br.FOLLOW_RE.match(text) and not (br.is_owner(ev) and br.member_prefix(ev)): return None   # 主人点了成员的（“成员名：订单号#123 …”这种外部编号紧贴前缀的也算）成员名前缀先认，不让开头的编号形状把它抢给主控（主幕僚裁定，MR3 复审后 1）；解析得到的句中编号由下面的 mid_task 接
+    if br.FOLLOW_RE.match(text) and not br.member_prefix(ev): return None   # 点了成员的（“成员名：订单号#123 …”这种外部编号紧贴前缀的也算）成员名前缀先认，不让开头的编号形状把它抢给主控（主幕僚裁定，MR3 复审后 1）；解析得到的句中编号由下面的 mid_task 接
     rec = br.quoted_rec(ev)
     if rec and br.can_answer(ev, rec): return ("answer", rec["id"])   # 别人引用回复审批请求：不算回答，按普通消息交给主控
     m = re.match(r"^(\S+\.q\d+)\s+\S", text)
@@ -407,6 +410,9 @@ def route(ev):
     if b and ev.get("chat_type") != "p2p":   # 绑定的群：收件人是这个项目的主负责人，不带主人身份（member_info 里群消息不算主人私聊）
         lead = tasks.members.lead_of(tasks._me(), b)
         return ("member", lead["name"]) if lead else None
+    if ev.get("chat_type") == "p2p" and not br.is_owner(ev) and (mp := br.member_prefix(ev, public=True)):
+        # 同事私聊里叫成员现在的名字也直达；别名是主人自己的叫法。只问进度的不能替主人答、也不许为它新起一轮，照旧交主控。
+        if not tasks.pure_question(mp[1]): return ("member", mp[0])
     if br.is_owner(ev):
         m = re.match(r"^\s*([\w.-]+)\s*[:：]", text)
         if m and m.group(1) == "主控": br.talk_clear(key); return None   # “主控：”跳出对话中，这句给主控
@@ -541,6 +547,8 @@ def handover(ev, result, errs=None):
     --to 写的名字只经名字入口找（members.by_name）：写错、写了改掉的名字都送不到，退回的话里列在岗的名字。errs 给了就把没成的写进去，不给就留在回复里，不悄悄删。"""
     result, recs = team.rec_take(result or "", {"handoff"})
     bad, tk, budget_notes, noted = [], tasks._me(), [], False
+    speaker_ini = tasks.clean_initiator(br.member_info(ev).get("initiator"))
+    round_accept = (lambda x, ini=speaker_ini: tasks.round_open_to(x, ini)) if speaker_ini else None
     def refuse(text): bad.append(ControllerNote(text))   # 只有命令写法类的拒收（--to、--need、--title 怎么写、挂哪件根的候选）只写给主控；说得出“转交给谁没成、原因”的照旧是给人的，走 bad.append
     if not recs: return result
     for r in recs:
@@ -566,7 +574,7 @@ def handover(ev, result, errs=None):
         has_owner_words = bool(mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip())
         if has_owner_words:   # 服务自己发起的转交没有主人原话，不建需求根，也不要求标题
             just_asking = tasks.pure_question(br.member_text(ev, m["name"])[0])   # 单纯问进度排在归属之前（约定 4.5 第 2 句）：不建根、不建任务，也就不查 --need 和标题；下面 deliver 照树答
-            new_root = not just_asking and (need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"])))
+            new_root = not just_asking and (need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"], accept=round_accept)))
             if new_root and not goal_title:
                 refuse(tasks.tr("tree.handoff.title_missing", what=what)); continue
             existing_roots = tasks.member_need_roots(m["name"])

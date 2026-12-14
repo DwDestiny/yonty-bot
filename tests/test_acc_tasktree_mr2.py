@@ -527,7 +527,9 @@ class ColleagueTest(Base):
         clean = self.ask(f'/task clean {self.t.ref(node)}', sender=A.MATE)
         redo = self.ask(f'/task redo {self.t.ref(node)}', sender=A.MATE)
         reassign = self.ask(f'/task reassign {self.t.ref(node)} --to {LEAD}', sender=A.MATE)
-        for out in (clean, redo, reassign): self.assertRegex(out, r'不是你派的|只有主人能做')
+        # 主幕僚 12-14 裁定：看不见的任务统一回没有这个任务；几种操作的拒绝原话一样这条不变
+        self.assertIn('没有这个任务', clean)
+        self.assertEqual((clean, clean), (redo, reassign))
         self.assertEqual(self.redone_nodes(node), [])
         self.assertEqual(self.records()[node['id']].get('member'), node.get('member'))
 

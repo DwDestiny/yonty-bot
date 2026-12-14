@@ -7,7 +7,8 @@
 - `/talk 成员名`：进入「对话中」，之后主人在私聊里说的话原样送给这个成员，不经主控
 - `/back`：退出对话中，回到主控；30 分钟没说话自动退出
 - `/talk` 单发：看现在在不在对话中
-- 叫名字直达：主人的消息（私聊，或群里发给机器人的）以成员的名字或别名开头、后面跟空格、逗号或冒号（中英文）的（`成员名：…`、`成员名，…`、`成员名 …`、`@成员名 …`），这句话原样送给这个成员，不经主控；大小写不敏感。只有名字没有正文的不算，名字粘在正文的词上的也不算（成员叫“小明”，“小明天来吗”照旧给主控）
+- 叫名字直达：主人的消息（私聊，或群里发给机器人的）、同事在自己私聊里的消息，以成员的名字或别名开头、后面跟空格、逗号或冒号（中英文）的（`成员名：…`、`成员名，…`、`成员名 …`、`@成员名 …`），这句话原样送给这个成员，不经主控；大小写不敏感。只有名字没有正文的不算，名字粘在正文的词上的也不算（成员叫“小明”，“小明天来吗”照旧给主控）
+- 直达入口的发起人只由服务认定：叫名字、别名、绑定的群里 @ 成员和成员绑定飞书应用的主人私聊，都经 `member_info` 记下真正发话人。同事私聊叫名字直达后，负责人顺着这话派活仍按同事发起先请主人批准，并给同事私聊回「已请主人批准」；智能体自填的发起人字段不认
 - 群里不开对话中；同事不能用 /talk
 
 ## 怎么到这里（用户的角度）
@@ -23,6 +24,7 @@
 ./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/talk-0-doctor.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/talk 负责人' --out _tmp/verify/evidence/talk-1-enter.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '你手头都有什么活' --out _tmp/verify/evidence/talk-2-direct.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --as mate '负责人：帮我加一个导出 PDF' --out _tmp/verify/evidence/talk-2b-mate-direct.json
 ./.agents/skills/verify-yonty-bot/ctl state --run "$R" --out _tmp/verify/evidence/talk-3-state.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/back' --out _tmp/verify/evidence/talk-4-back.json
 ```
@@ -32,6 +34,7 @@
 - `/talk 负责人` 回执里有「已进入和 负责人 的直接对话。你接下来的消息会直接给他；他空下来后回复。发 `/back` 结束。」，`model_calls_added` 是 0（斜杠命令不起主控的模型）
 - state 里 `talking` 的 `p2p:oc_p` 是 负责人
 - 对话中发的那句话进了负责人任务的收件箱（`tasks` 里 inbox 有它，kind 指令、署小王、owner true），主控模型没被调（`model_calls_added` 是 0）
+- 同事叫名字直达也送进负责人；state 里那条 inbox 的 `who` 是同事甲，剥掉名字前缀后只剩正文
 - `/back` 回执里有「回到主控」，state 里 talking 变 null；之后再发话走主控
 
 ## 容易看错的地方
