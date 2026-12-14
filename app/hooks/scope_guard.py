@@ -726,18 +726,25 @@ def shell_segments(cmd, depth=0):
     return out
 
 
-def _part_heads(part, depth, out):
+def _part_heads(part, depth, out, laundered=False):
     """一段命令里真正执行的命令词列，追加进 out：去掉保留字和赋值前缀，会再起命令的外壳程序（sudo、env、xargs、find -exec 这些）换成它们起的
-    那几条（一段里带起几条就列几条），递归到剥不动为止；sh -c、eval 的字面参数按命令再拆。"""
+    那几条（一段里带起几条就列几条），递归到剥不动为止；sh -c、eval 的字面参数按命令再拆。
+    每条是 (词列, 干净)：剥掉过赋值前缀、经外壳程序倒手、命令词带路径分隔（evilbin/git、/opt/x/git）都算不干净——
+    带限定的 shell 只认干净的：这些写法下"git"两个字保证不了跑的是真 git（secfix A/B）。"""
     if depth > 12: raise ValueError("command launchers are nested too deeply")
     w = _strip_control(list(part))
-    w = w[_skip_assignments(w):]
+    skipped = _skip_assignments(w)
+    if skipped: laundered = True
+    w = w[skipped:]
     if not w: return
     idx, nested = _launcher_inner(w)
-    if not idx: out.append(w)
+    if not idx: out.append((w, not laundered and "/" not in w[0] and os.sep not in w[0]))
     for k in idx:
-        if w[k:]: _part_heads(w[k:], depth + 1, out)
-    for text in nested: out.extend(shell_command_heads(text, depth + 1))
+        if w[k:]: _part_heads(w[k:], depth + 1, out, laundered=True)
+    for text in nested:
+        for hw in shell_command_heads(text, depth + 1):
+            out.append((hw[0], True))   # 命令替换里跑什么取决于替换结果，按不干净算
+    return
 
 
 def shell_command_heads(cmd, depth=0):
@@ -792,8 +799,45 @@ def shell_qualifier_miss(sc, cmd):
     try: heads = shell_command_heads(cmd)
     except ValueError: return "?"
     if not heads: return "?"
-    for words in heads:
+    for entry in heads:
+        words, clean = entry if isinstance(entry, tuple) else (entry, False)
+        if not clean: return "?"
         if not any(_head_matches(words, parts, spec.endswith(":*")) for spec, parts in judgeable): return words[0]
+        if any(parts[0] == "git" for spec, parts in judgeable if _head_matches(words, parts, spec.endswith(":*"))) and _git_exec_smell(words): return words[0]
+    return ""
+
+
+# git 自己的执行口子（secfix A）：-c 的危险键、--exec-path、--config-env。判不清（-c 没写 key=value）也拒。
+_GIT_BAD_KEYS = ("alias.", "core.pager", "core.sshcommand", "core.editor", "diff.external", "core.fsmonitor",
+                 "core.hookspath", "credential.helper", "core.sshvariant", "gpg.program", "core.pager ")
+_GIT_BAD_FLAGS = ("--exec-path", "--config-env")
+
+
+def _git_exec_smell(words):
+    """git 调用里有没有借 git 自己执行任意命令的写法。-c 的键按小写比对（git 配置键不分大小写）；
+    键值切不开、写法认不出都按有味道算（判不清就拒）。"""
+    if not words or words[0] != "git": return ""
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w == "--": return ""
+        if any(w == f or w.startswith(f + "=") for f in _GIT_BAD_FLAGS): return w
+        if w == "-c":
+            if i + 1 >= len(words): return w
+            kv = words[i + 1]
+            i += 2
+        elif w.startswith("-c") and len(w) > 2:
+            kv = w[2:]
+            i += 1
+        elif w.startswith("--"):
+            i += 1
+            continue
+        else:
+            i += 1
+            continue
+        if "=" not in kv: return "-c"
+        key = kv.split("=", 1)[0].strip().lower()
+        if any(key.startswith(k.strip()) for k in _GIT_BAD_KEYS): return kv
     return ""
 
 

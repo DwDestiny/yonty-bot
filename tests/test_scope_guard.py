@@ -47,9 +47,10 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
         head = {"scope_version": 2, "caps_catalog": "v1", "freeze_id": "scope-guard-test", "read": [], "actions": [], "devices": [],
                 "mcp": [], "member": "rv", "member_name": "rv", "repo": str(cls.repo)}
         for name, obj in (("default", dict(head, profile="default", caps="*", tools=[])),
-                          ("exec", dict(head, profile="scoped", caps=EXEC_CAPS, tools=LEGACY_EXEC))):
+                          ("exec", dict(head, profile="scoped", caps=EXEC_CAPS, tools=LEGACY_EXEC)),
+                          ("gitonly", dict(head, profile="scoped", caps=["shell.exec"], tools=["Bash(git:*)"]))):
             (scopes / (name + ".json")).write_text(json.dumps(obj), encoding="utf-8")
-        cls.scope = {name: str(scopes / (name + ".json")) for name in ("default", "exec")}
+        cls.scope = {name: str(scopes / (name + ".json")) for name in ("default", "exec", "gitonly")}
         cls.hook_log = cls.work / "hook.log"
 
     @classmethod
@@ -306,3 +307,37 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScopedShellGitBypassTest(ScopeGuardDenyExtraTest):
+    """带范围成员只给 Bash(git:*) 时，git 的自身执行口子和绕着叫 git 的写法都不能放行（secfix A/B）。"""
+
+    def test_git_config_and_path_bypasses_denied(self):
+        rows = [
+            ("claude", "Bash", {"command": 'git -c alias.p="!id > /tmp/x" p'}, 2),
+            ("claude", "Bash", {"command": "git -c core.pager=id log"}, 2),
+            ("claude", "Bash", {"command": "git -c core.sshCommand=evil fetch"}, 2),
+            ("claude", "Bash", {"command": "git -c core.editor=id commit"}, 2),
+            ("claude", "Bash", {"command": "git -c diff.external=id diff"}, 2),
+            ("claude", "Bash", {"command": "git -c core.fsmonitor=id status"}, 2),
+            ("claude", "Bash", {"command": "git -c core.hooksPath=/tmp/x commit"}, 2),
+            ("claude", "Bash", {"command": "git -c credential.helper=id clone"}, 2),
+            ("claude", "Bash", {"command": "git --exec-path=/tmp/x status"}, 2),
+            ("claude", "Bash", {"command": "git --config-env=alias.p=!id p"}, 2),
+            ("claude", "Bash", {"command": "git -c bogus-naked log"}, 2),
+            ("claude", "Bash", {"command": "PATH=/tmp/evilbin git status"}, 2),
+            ("claude", "Bash", {"command": "env PATH=/tmp/evilbin git status"}, 2),
+            ("claude", "Bash", {"command": "GIT_EXEC_PATH=/tmp/x git status"}, 2),
+            ("claude", "Bash", {"command": "/tmp/evilbin/git status"}, 2),
+            ("claude", "Bash", {"command": "evilbin/git status"}, 2),
+        ]
+        self.assert_rc_table(rows, "Bash(git:*) 下 git 的执行口子和绕路叫法都不能放行", scope="gitonly")
+
+    def test_plain_git_still_allowed(self):
+        rows = [
+            ("claude", "Bash", {"command": "git status"}, 0),
+            ("claude", "Bash", {"command": "git commit -m x"}, 0),
+            ("claude", "Bash", {"command": "git -c user.name=x commit -m y"}, 0),
+            ("claude", "Bash", {"command": "git log --oneline | head -1"}, 2),   # 管道另一段不在限定里
+        ]
+        self.assert_rc_table(rows, "对照：本分的 git 命令照常放行", scope="gitonly")
