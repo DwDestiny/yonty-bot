@@ -80,6 +80,15 @@ class RouteTest(DirectBase):
         self.assertTrue(self.t.personal(ins[0])); self.assertEqual(ins[0]['who'], self.b.OWNER_NAME)
         self.assertTrue(any(d['kind'] == '直达去前缀' for d in self.e.decisions()))
 
+    def test_mate_prefix_followed_by_external_number_still_routes_to_member(self):
+        ev = self.e.ev('Max：订单号#123 继续跟进', sender='ou_' + '2' * 32)
+        self.assertEqual(self.b.route(ev), ('member', 'Max'))
+
+    def test_owner_mid_task_reference_still_beats_member_prefix(self):
+        t = self.e.task(status='running')
+        ev = self.e.ev('Max：' + self.t.ref(t) + ' 接着改')
+        self.assertIsNone(self.b.route(ev), '主人句中点名的任务编号优先于成员名前缀')
+
     def test_at_prefix_and_unknown_name(self):
         self.say('@Max 看一下 http://a.b/c')
         self.assertEqual([x['text'] for x in self.t.inbox_items(self.mine()[0]['id'])][0], '看一下 http://a.b/c')

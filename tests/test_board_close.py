@@ -190,7 +190,8 @@ class CancelFailedTest(Base):
 
     def test_colleague_cancels_only_own_failed(self):
         mine = self.task(); m = self.task(requester={'channel': 'feishu', 'id': A.MATE, 'name': '同事', 'owner': False})
-        self.assertIn('不是你派的', self.command(f'/task cancel {self.t.ref(mine)}', sender=A.MATE)); self.assertEqual(self.st(mine), 'failed')
+        # 主幕僚 12-14 裁定：看不见的任务统一回没有这个任务
+        self.assertIn('没有这个任务', self.command(f'/task cancel {self.t.ref(mine)}', sender=A.MATE)); self.assertEqual(self.st(mine), 'failed')
         self.command(f'/task cancel {self.t.ref(m)}', sender=A.MATE); self.assertEqual(self.st(m), 'cancelled')
 
     def test_no_process_no_branch_touched(self):

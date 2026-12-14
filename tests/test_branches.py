@@ -154,9 +154,10 @@ class CleanDirty(unittest.TestCase):
         self.assertTrue(self.t.load(self.task['id']).get('cleaned'))
 
     def test_archive_then_clean_is_owner_only(self):
-        """同事发存档后清：和 /task clean 一样被拒，不存档、不删。"""
+        """同事发存档后清：看不见的任务不承认存在，不存档、不删。"""
         out = self.clean('存档后清', sender=A.MATE)
-        self.assertRegex(out, r'不是你派的|只有主人能做')
+        # 主幕僚 12-14 裁定：看不见的任务统一回没有这个任务
+        self.assertIn('没有这个任务', out)
         self.assertTrue(os.path.isdir(self.wt)); self.assertTrue((self.wt / 'new.txt').exists())
         self.assertEqual('', self.branch_files())
 

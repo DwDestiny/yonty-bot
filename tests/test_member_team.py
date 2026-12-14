@@ -194,6 +194,27 @@ class InitiatorApproval(OC.Harness):
         self.assertEqual(self.t.load(x['id'])['status'], 'rejected')
         self.assertTrue(any('没批' in c and self.t.ref(x) in c for c in self.group_replies(ev)), self.group_replies(ev))
 
+    def test_private_mate_named_direct_dispatch_waits_for_owner(self):
+        """6.0 复验：同事私聊里叫成员名字直达；负责人接着派出的活，发起人是这个同事，不是主人。"""
+        self.say('负责人：帮我加一个导出 PDF', sender=A.MATE, chat='oc_mate', chat_type='p2p')
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        rounds = [x for x in self.t.all_tasks() if m and x.get('member') == m['name'] and x.get('chat')]
+        self.assertTrue(rounds, '叫名字直达要先起负责人这一轮，不能掉回主控或 synthetic 主人轮')
+        ini = self.t.task_initiator(rounds[-1])
+        self.assertEqual((ini.get('type'), ini.get('id'), ini.get('owner')), ('human', A.MATE, False))
+        ins = self.t.inbox_items(rounds[-1]['id'])
+        self.assertEqual(ins[0]['text'], '帮我加一个导出 PDF')
+        self.assertEqual((ins[0].get('initiator') or {}).get('id'), A.MATE)
+
+        self.e.sent.clear()
+        self.e.lead_script[:] = [self.job(self.e.repo, '导出 PDF')]
+        self.e.wake_lead(); self.e.lead_step(); self.e.tick()
+        x = self.by('导出 PDF')
+        self.assertEqual(x['status'], 'pending', x)
+        ini = self.t.task_initiator(x)
+        self.assertEqual((ini.get('type'), ini.get('id'), ini.get('owner')), ('human', A.MATE, False))
+        self.assertIn('已请主人批准', '\n'.join(c for a, _, c in self.e.sent if a == 'reply'))
+
     def test_owner_started_same_chain_is_exempt(self):
         ev, x = self.chain(sender=A.OWNER, words='我来派：帮我改一下登录页')
         self.assertEqual(self.t.load(x['id'])['status'], 'running')
@@ -201,16 +222,58 @@ class InitiatorApproval(OC.Harness):
         self.assertEqual((x.get('initiator') or {}).get('owner'), True)
         self.assertEqual(self.group_replies(ev), [], '不等批，群里没有“已请主人批准”')
 
-    def test_mate_words_entering_an_owner_started_round_still_need_approval(self):
-        """主人先开的负责人那一轮还活着时，群友又经主控转进同一轮：之后派出的活仍按非主人影响报批。"""
+    def test_mate_words_start_a_new_round_when_owner_round_is_running(self):
+        """主人先开的负责人那一轮还在跑时，同事的直达话不进这一轮：另起一轮，发起人是同事。"""
+        owner_round = self.e.task(member=LEAD, thing='成员-' + LEAD, status='running')
+        ev = self.e.ev('群友接着说第二件事', sender=A.MATE, chat='oc_mate', chat_type='p2p')
+        info = self.b.member_info(ev)
+        st, new_round, msg = self.t.members.deliver(self.t, LEAD, ev['content'], info, idem='hand-new-round', handoff=True, goal_title='整理同事请求')
+        self.assertEqual(st, 'fired', msg)
+        self.assertIsNotNone(new_round, msg); self.assertNotEqual(new_round['id'], owner_round['id'])
+        self.assertEqual((new_round.get('initiator') or {}).get('id'), A.MATE)
+        self.assertFalse([x for x in self.t.inbox_items(owner_round['id']) if (x.get('initiator') or {}).get('id') == A.MATE])
+        self.assertEqual((self.t.inbox_items(new_round['id'])[0].get('initiator') or {}).get('id'), A.MATE)
+
+    def test_handoff_title_check_accounts_for_the_speakers_round(self):
+        """主控转交前校验标题时按说话人能进哪一轮算：同事进不了主人那一轮，就是要新起一轮，标题照样必填。"""
+        self.e.task(member=LEAD, thing='成员-' + LEAD, status='running')
+        mate_ini = self.t.human_initiator(channel='feishu', id=A.MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_mate')
+        owner_ini = self.t.human_initiator(channel='feishu', id=A.OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        rec = {'op': 'handoff', 'to': LEAD}
+        err = self.b.rec_check(dict(rec), '同事说要办一件事', mate_ini)
+        self.assertIn('--title 一句话目标', err)
+        self.assertEqual(self.b.rec_check(dict(rec), '主人说要办一件事', owner_ini), '', '主人能进自己的在跑轮：不新起根时才不必填标题')
+        mate_round = self.e.task(member=LEAD, thing='成员-' + LEAD, status='running', owner=False, chat='oc_mate', initiator=mate_ini)
+        self.assertEqual(self.b.rec_check(dict(rec), '同事又说一件事', mate_ini), '', '同事自己起过的那一轮在跑：接着它转也不必填标题')
+
+    def test_owner_can_interject_without_taking_over_a_mate_round(self):
+        """主人可以插话进同事起的那一轮，但那一轮的发起人不变：之后派出的活仍先请主人批。"""
+        mate_ev = self.e.ev('同事先起一轮', sender=A.MATE, chat='oc_mate', chat_type='p2p')
+        st, mate_round, msg = self.t.members.deliver(self.t, LEAD, mate_ev['content'], self.b.member_info(mate_ev), idem='mate-round')
+        self.assertEqual(st, 'fired', msg)
+        owner_ev = self.e.ev('主人插一句')
+        st, hit, msg = self.t.members.deliver(self.t, LEAD, owner_ev['content'], self.b.member_info(owner_ev), idem='owner-interject')
+        self.assertEqual(st, 'inbox', msg); self.assertEqual(hit['id'], mate_round['id'])
+        self.assertEqual((self.t.load(mate_round['id']).get('initiator') or {}).get('id'), A.MATE)
+        ini = self.t.task_initiator(self.t.load(mate_round['id']))
+        self.assertEqual((ini.get('type'), ini.get('id'), ini.get('owner')), ('human', A.MATE, False))
+        m = self.t.members.of_task(self.t._me(), mate_round)
+        d = self.t.directive_of({'title': '插话后派出的活', 'repo': str(self.e.repo), 'text': '任务书：做', 'verify': '无'})
+        out = self.b.dispatch_one(self.b.member_ev(m, self.t.load(mate_round['id'])), d)
+        x = next((t for t in self.t.all_tasks() if t['title'] == '插话后派出的活'), None)
+        self.assertIsNotNone(x, out)
+        self.assertEqual(x['status'], 'pending', '主人插话不把同事起的那一轮洗成主人发起')
+        self.assertEqual((x.get('initiator') or {}).get('id'), A.MATE)
+
+    def test_legacy_mate_words_inside_owner_started_round_still_need_approval(self):
+        """升级前已经混排的主人轮（同事的话已经在收件箱里）：之后派出的活仍按非主人影响从严报批。"""
         _ev0, first = self.chain(sender=A.OWNER, words='主人先说第一件事', title='主人先活')
         parent = self.t.load((first.get('dispatched_by') or {}).get('task') or 0)
-        self.t.update(parent['id'], status='running', turn=1, _force=True)   # 夹具每办完一轮就标 done；这里把这一轮留在台上，演真实运行中的混排
+        self.t.update(parent['id'], status='running', turn=1, _force=True)   # 夹具每办完一轮就标 done；这里把这一轮留在台上，演升级前留下的混排
         ev = self.e.ev('群友接着塞第二件事', sender=A.MATE, chat='oc_g', chat_type='group')
-        info = self.b.member_info(ev)
-        st, _round, msg = self.t.members.deliver(self.t, parent['member'], ev['content'], info, idem='hand-mixed', handoff=True)
-        self.assertIn(st, ('inbox', 'resumed'), msg)
-        self.assertTrue(any((i.get('initiator') or {}).get('id') == A.MATE for i in self.t.inbox_items(parent['id'])), '群友那条话进同一轮时要带发起人')
+        ini = self.b.member_info(ev).get('initiator')
+        self.t.inbox_add(parent['id'], '同事甲', False, ev['content'], idem='hand-mixed', initiator=ini)
+        self.assertTrue(any((i.get('initiator') or {}).get('id') == A.MATE for i in self.t.inbox_items(parent['id'])), '混排的那条话要带发起人')
         m = self.t.members.of_task(self.t._me(), parent)
         d = self.t.directive_of({'title': '混排活', 'repo': str(self.e.repo), 'text': '任务书：做', 'verify': '无'})
         out = self.b.dispatch_one(self.b.member_ev(m, self.t.load(parent['id'])), d)

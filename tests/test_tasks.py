@@ -940,7 +940,8 @@ class TaskTest(unittest.TestCase):
         self.assertTrue(items[1]['owner'] and items[1]['kind'] == '指令')   # 主人自己发的 #N 照旧原样直送
         self.assertEqual(self.t.inbox_take(n), [])          # 每条只交一次
         self.assertIn('没有这个任务', self.b.task_command(self.ev(f'/task {n}', sender='ou_x', chat='oc_other')))
-        self.assertIn('不是你派的', self.b.task_command(self.ev(f'/task cancel {n}', sender='ou_other')))
+        # 主幕僚 12-14 裁定：看不见的任务统一回没有这个任务
+        self.assertIn('没有这个任务', self.b.task_command(self.ev(f'/task cancel {n}', sender='ou_other')))
 
     def test_tick_posts_once_and_expires(self):
         launched = []
@@ -2966,6 +2967,78 @@ class TaskNotFoundTest(unittest.TestCase):
         out = self.b.task_command(self.e.ev('/task proj#9', sender=mate, chat='oc_g', chat_type='group'))
         self.assertIn('· proj#2 群里的活', out); self.assertNotIn('主人的活', out)
 
+    def test_private_mate_task_queries_only_see_tasks_they_initiated(self):
+        """6.0 复验：非主人在私聊查任务，按服务认定的发起人过滤；别人的任务一律按没有此任务。"""
+        mine = 'ou_' + '2' * 32
+        owner_task = self.e.task(title='主人的私聊活')
+        own = self.e.task(title='同事自己的活', owner=False, chat='oc_mate')
+        other = self.e.task(title='别的同事的活', owner=False, chat='oc_other')
+        r = dict(other['requester'], id='ou_other_mate', name='同事乙')
+        self.t.update(other['id'], requester=r)
+        inherited = self.e.task(title='成员替同事派的活', owner=False, chat='oc_other',
+                                initiator=self.t.human_initiator(channel='feishu', id=mine, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_mate'))
+        ev = self.e.ev('/tasks', sender=mine, chat='oc_mate')
+        out = self.b.task_command(ev)
+        self.assertIn('同事自己的活', out); self.assertIn('成员替同事派的活', out)
+        self.assertNotIn('主人的私聊活', out); self.assertNotIn('别的同事的活', out)
+        for cmd in ('/task ' + self.t.ref(owner_task), '/task info ' + self.t.ref(owner_task), '/why ' + self.t.ref(owner_task)):
+            out = self.b.task_command(self.e.ev(cmd, sender=mine, chat='oc_mate'))
+            self.assertIn('没有这个任务', out, cmd)
+            self.assertNotIn('主人的私聊活', out, cmd)
+        self.assertIn('没有这个任务', self.b.task_command(self.e.ev('/task ' + self.t.ref(other), sender=mine, chat='oc_other')))
+
+    def test_mate_sees_own_round_and_dispatched_job_even_under_an_owner_root(self):
+        """同事自己起的一轮，以及这一轮派出的活，即使挂进了主人建的需求根，也按同事发起给他看。"""
+        mine = 'ou_' + '2' * 32
+        owner_ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        mate_ini = self.t.human_initiator(channel='feishu', id=mine, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_mate')
+        root = self.t.create_need_root(str(self.e.repo), '主人需求', '主人自己要做', initiator=owner_ini)
+        round_t = self.e.task(title='同事发起的成员轮', owner=False, chat='oc_mate', initiator=mate_ini, tree={'parent': root['id']})
+        self.t.update(round_t['id'], chat=True)
+        child = self.e.task(title='这一轮派出的活', owner=False, chat='oc_mate', initiator=mate_ini, dispatched_by={'task': round_t['id']})
+        for x in (round_t, child):
+            out = self.b.task_command(self.e.ev('/task ' + self.t.ref(x), sender=mine, chat='oc_mate'))
+            self.assertNotIn('没有这个任务', out, x['title'])
+            self.assertIn(x['title'], out, x['title'])
+
+    def test_mate_input_into_owner_started_round_does_not_make_it_visible(self):
+        """混排从严只是派活批准口径；可见性仍按最初发起人。否则同事往主人的成员轮里塞一句话就能看到这件任务。"""
+        mine = 'ou_' + '2' * 32
+        t = self.e.task(title='主人先开的成员轮',
+                        initiator=self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p'))
+        self.t.update(t['id'], chat=True)
+        ini = self.t.human_initiator(channel='feishu', id=mine, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_mate')
+        self.t.inbox_add(t['id'], '同事甲', False, '我也说一句', initiator=ini)
+        ev = self.e.ev('/task ' + self.t.ref(t), sender=mine, chat='oc_mate')
+        out = self.b.task_command(ev)
+        self.assertIn('没有这个任务', out)
+        self.assertNotIn('主人先开的成员轮', out)
+
+    def test_child_of_contaminated_owner_round_is_not_visible_to_mate(self):
+        """同事混进主人轮后，后续子任务为审批从严记了同事；可见性仍沿链条找回最初的主人，不把子任务详情露给同事。"""
+        mine = 'ou_' + '2' * 32
+        owner_ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        mate_ini = self.t.human_initiator(channel='feishu', id=mine, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_mate')
+        parent = self.e.task(title='主人先开的成员轮', initiator=owner_ini)
+        self.t.update(parent['id'], chat=True)
+        self.t.inbox_add(parent['id'], '同事甲', False, '我也说一句', initiator=mate_ini)
+        child = self.e.task(title='混排后派出的活', initiator=mate_ini, dispatched_by={'task': parent['id']})
+        ev = self.e.ev('/task ' + self.t.ref(child), sender=mine, chat='oc_mate')
+        out = self.b.task_command(ev)
+        self.assertIn('没有这个任务', out)
+        self.assertNotIn('混排后派出的活', out)
+
+    def test_group_mate_cannot_see_even_same_group_task_initiated_by_someone_else(self):
+        mine = 'ou_' + '2' * 32
+        other = self.e.task(title='同群别人的活', owner=False, chat='oc_g', chat_type='group')
+        self.t.update(other['id'], requester=dict(other['requester'], id='ou_other_mate', name='同事乙'))
+        ev = self.e.ev('/tasks', sender=mine, chat='oc_g', chat_type='group')
+        out = self.b.task_command(ev)
+        self.assertNotIn('同群别人的活', out)
+        self.assertIn('没有这个任务', self.b.task_command(self.e.ev('/task ' + self.t.ref(other), sender=mine, chat='oc_g', chat_type='group')))
+        owner_view = self.b.task_command(self.e.ev('/tasks'))
+        self.assertIn('同群别人的活', owner_view, '主人照旧看全部')
+
     def test_not_found_keeps_to_the_project_written_and_skips_chat_turns(self):
         pool = [{'project': 'a', 'num': 1, 'title': '甲', 'updated': 5}, {'project': 'b', 'num': 2, 'title': '乙', 'updated': 4},
                 {'project': 'b', 'num': 1, 'title': '丙', 'chat': 'p2p:x', 'updated': 9}]
@@ -3138,7 +3211,7 @@ class WhyTextTest(unittest.TestCase):
     def test_waiting_and_pending_and_ended_tasks(self):
         ask = self.e.task(title='问', status='running'); self.t.update(ask['id'], status='waiting')
         out = self.why(self.t.ref(ask)); self.assertEqual(out, [f'{self.t.ref(ask)} 停着，在等你回答它的问题。', '能做的：', f'· 回答它：`{self.t.ref(ask)} 你的意见`'], out)
-        pend = self.e.task(title='批', status='pending')
+        pend = self.e.task(title='批', status='pending', owner=False)
         self.assertEqual(self.why(self.t.ref(pend)), [f'{self.t.ref(pend)} 在等你批，批了才排上。', '能做的：', f'· 批或不批：`/approve {self.t.ref(pend)}`、`/reject {self.t.ref(pend)}`'])
         self.t.update(pend['id'], perm='p7')
         self.assertEqual(self.why(self.t.ref(pend))[-1], '· 批或不批：`/allow p7`、`/deny p7`')
@@ -3717,10 +3790,15 @@ class ApprovalPathDisplayTest(unittest.TestCase):
         self.assertIn(repo, owner_text)
         self.assertIn(x['worktree'], owner_text)
         mate_text = e.b.task_command(e.ev(f"/task info {e.t.ref(x)}", sender='mate'))
-        self.assertIn(f'{short}/work/example-repo', mate_text)
-        self.assertNotIn(repo, mate_text)
-        self.assertNotIn(x['worktree'], mate_text)
-        self.assertNotIn('完整路径详情', mate_text)
+        # 主幕僚 12-14 裁定：看不见的任务统一回没有这个任务
+        self.assertIn('没有这个任务', mate_text)
+        mate = 'ou_' + '2' * 32
+        y = e.task(title='同事路径披露', repo=repo, owner=False)
+        mate_own = e.b.task_command(e.ev(f"/task info {e.t.ref(y)}", sender=mate))
+        self.assertIn(f'{short}/work/example-repo', mate_own)
+        self.assertNotIn(repo, mate_own)
+        self.assertNotIn(y['worktree'], mate_own)
+        self.assertNotIn('完整路径详情', mate_own)
 
     def assert_schedule_scope_path(self, own_home):
         e, repo, short = self.path_case(own_home)

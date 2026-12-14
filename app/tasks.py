@@ -168,6 +168,24 @@ def system_initiator(kind, ref="", name=""):
     return clean_initiator({"type": kind if kind in INITIATOR_TYPES and kind != "human" else "service", "ref": ref, "name": name or kind})
 
 
+def same_human(a, b):
+    """两个发起人是不是同一个真人：渠道和 sender id 都一样才算；缺 id 的老记录不猜。"""
+    a, b = clean_initiator(a), clean_initiator(b)
+    return a.get("type") == b.get("type") == "human" and bool(a.get("id")) and a.get("channel") == b.get("channel") and a.get("id") == b.get("id")
+
+
+def round_initiator(t):
+    """一件任务这一轮的发起人：5.0 起建轮时记在任务上；老任务退回requester。主人后来在同事起的那一轮里插话不改这个值。"""
+    return clean_initiator((t or {}).get("initiator")) or _requester_initiator(t or {})
+
+
+def round_open_to(t, initiator):
+    """这一轮收不收这个真人的直达话：一轮只有一个发起人；主人谁起的轮都能插话，非发起人另起一轮。非真人（回报、服务留言）不受这条限制。"""
+    init = clean_initiator(initiator)
+    if init.get("type") != "human" or init.get("owner"): return True
+    return same_human(round_initiator(t), init)
+
+
 def initiator_needs_owner(init):
     """只有真人、且不是主人的发起人才要先请主人批；定时/外部事件/服务合成轮次不由这条规则加严。"""
     init = clean_initiator(init)

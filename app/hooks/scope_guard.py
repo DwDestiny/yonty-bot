@@ -12,11 +12,12 @@ Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引�
         count-objects describe diff diff-index diff-tree fetch format-patch fsck grep log ls-files ls-remote ls-tree
         merge merge-base merge-file merge-tree mv pull push range-diff read-tree rebase reflog remote reset restore
         rev-list rev-parse revert rm shortlog show show-ref stash status symbolic-ref tag update-index verify-commit
-        verify-tag write-tree。init/clone 不放（成员在现成工作树里干活，要别的仓库走 tasks.py fetch）；
+        verify-tag write-tree for-each-ref。init/clone 不放（成员在现成工作树里干活，要别的仓库走 tasks.py fetch）；
         remote 只放裸 remote、-v/--verbose、show、get-url；config 只放 --get、--list、-l。
         任何 -c、带大写 O 的短选项（grep 的 -O<pager>，含 -nO 合并写法）、ext:: 地址都拒；会换外部程序、外部配置、gitdir 或工作树的长选项
         按一张危险表拒，git 认唯一前缀，所以 --xxx 只要（长度≥2）是表里某个危险选项的前缀也拒，只写一个字母的缩写一律拒。
         参数里没加引号的 * ? [ 拒（shell 展开能拼出 .git/）；-C 只许指向本任务工作树里。rebase 的 -x/--exec（含 -x 粘连写法）和 -i/--interactive 拒。
+        grep/diff --no-index 的文件操作数、--output 和 checkout-index --prefix 的落点也限在本任务工作树里；git --no-pager、git -P、git for-each-ref、git -h 这些只读形式放行。
         带限定的 shell 只认剥掉安全 heredoc 后的一条简单命令：第一个词精确相等，不带换行、;、&&、||、管道、
         重定向、后台符、命令替换；# 只在词首是注释，引号里的字符按文字（secfix C）。
         凭据护栏（secfix E，主人 2026-12-14 定）：Read/Grep/Glob/Write/Edit 任何轮次碰家目录下的凭据目录（清单 wfpath.CREDENTIAL_HOME_NAMES，
@@ -403,6 +404,10 @@ def shell_reads_credentials(cmd, cwd):
         cmdword = os.path.basename(seg[0]).casefold()
         interp = CRED_CODE_FLAGS.get(cmdword)
         reader = cmdword in CRED_READERS and not (interp and interp not in seg[1:])
+        if seg[0].casefold() in ("source", ".") or cmdword == "source": reader = True   # source/. 会把文件当 shell 读进来
+        if cmdword == "git":
+            gi = _git_subcommand_index(seg)
+            if gi is not None and seg[gi] in ("grep", "diff") and "--no-index" in seg[gi + 1:]: reader = True   # --no-index 让 git 直接读仓库外文件
         state["reader"] = state["reader"] or reader
         args = seg[1:]
         take, first = "", True
@@ -979,7 +984,7 @@ GIT_SUBCOMMANDS = frozenset((
     "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "merge-file", "merge-tree", "mv", "pull", "push",
     "range-diff", "read-tree", "rebase", "reflog", "remote", "reset", "restore", "rev-list", "rev-parse", "revert",
     "rm", "shortlog", "show", "show-ref", "stash", "status", "symbolic-ref", "tag", "update-index", "verify-commit",
-    "verify-tag", "write-tree",
+    "verify-tag", "write-tree", "for-each-ref",
 ))
 GIT_SAFE_GLOBAL_FLAGS = frozenset((
     "--no-pager", "--paginate", "-P", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs",
@@ -1102,11 +1107,66 @@ def _git_c_dirs_inside(words, cwd):
     return True
 
 
+def _git_effective_cwd(words, cwd):
+    """git 全局 -C 依次换过去的落点。白名单已经核过每个 -C 都在本任务工作树里，这里只算相对路径该按哪个目录解。"""
+    root = os.path.realpath(cwd or "")
+    cur, i = root, 1
+    while i < len(words):
+        w = words[i]
+        if w == "-C" and i + 1 < len(words):
+            cur = os.path.realpath(os.path.join(cur, os.path.expanduser(words[i + 1]))); i += 2; continue
+        if w in GIT_SAFE_GLOBAL_FLAGS: i += 1; continue
+        break
+    return cur
+
+
+def _git_shell_var(s):
+    return bool(re.search(r"\$(?:[A-Za-z_][\w]*|\{[^}]+\})", str(s or "")))
+
+
+def _git_word_inside(w, root):
+    """一个要写/读文件的路径参数解开以后是不是落在 root 里。- 是 stdin/stdout；变量展开算不出，按外面拒。"""
+    s = str(w or "")
+    if not s or s == "-": return True
+    if _git_shell_var(s): return False
+    p = os.path.expanduser(s)
+    if not os.path.isabs(p): p = os.path.join(root, p)
+    return under(os.path.realpath(p), root)
+
+
+def _git_option_writes_inside(args, root, names):
+    """--output=/--prefix= 这类写文件的选项落点在工作树里。等号和分开写两种都认；没写值、变量展开按越界拒。"""
+    for i, w in enumerate(args):
+        val = None
+        for name in names:
+            if w.startswith(name + "="): val = w.split("=", 1)[1]
+            elif w == name and i + 1 < len(args): val = args[i + 1]
+        if val is not None and not _git_word_inside(val, root): return False
+    return True
+
+
+def _git_noindex_paths_inside(args, root):
+    """git grep/diff --no-index 的位置参数都在工作树里。第一个词多半是搜索词：按普通相对路径解也在树里，不误拦；
+    选项的分离值一并按路径核（-f/--file 这种本来就会读文件），看不懂的变量按越界拒。"""
+    if "--no-index" not in args: return True
+    for w in args:
+        if w in ("--", "--no-index"): continue
+        if w.startswith("--"):
+            if "=" in w:
+                v = w.split("=", 1)[1]
+                if (_git_shell_var(v) or v.startswith(("/", "~", ".", ".."))) and not _git_word_inside(v, root): return False
+            continue
+        if w.startswith("-") and w != "-": continue
+        if not _git_word_inside(w, root): return False
+    return True
+
+
 def git_whitelist_ok(words, quoted=None, cwd=None):
     """一条简单命令是不是白名单内的 git。第一个词必须正好是 git；未知子命令、仓库别名和所有 git 自带但没点名的子命令都拒。
     参数里没加引号的通配符拒；-C 只许指向本任务工作树里（要给 cwd）。"""
     if len(words) < 2 or words[0] != "git" or any(_git_forbidden_word(w) for w in words): return False
     if any(_git_expands_word(w, q) for w, q in zip(words, quoted or [])): return False
+    if words[1:] == ["-h"]: return True   # git 自己的短用法：只读，不开分页器
     idx = _git_subcommand_index(words)
     if idx is None or not _git_c_dirs_inside(words, cwd): return False
     sub, args = words[idx], words[idx + 1:]
@@ -1114,6 +1174,10 @@ def git_whitelist_ok(words, quoted=None, cwd=None):
     if sub == "config": return _git_config_readonly(args)
     if sub == "remote": return _git_remote_readonly(args)
     if sub == "rebase" and any(_git_rebase_bad_word(w) for w in args): return False
+    gcwd = _git_effective_cwd(words, cwd)
+    if sub in ("grep", "diff") and not _git_noindex_paths_inside(args, gcwd): return False
+    if not _git_option_writes_inside(args, gcwd, ("--output",)): return False
+    if sub == "checkout-index" and not _git_option_writes_inside(args, gcwd, ("--prefix",)): return False
     return True
 
 

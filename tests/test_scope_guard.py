@@ -377,6 +377,23 @@ class ScopedShellGitBypassTest(ScopeGuardDenyExtraTest):
         ]
         self.assert_rc_table(rows, "A：rebase 的 -x/--exec/-i 和 init/clone 都不放；普通 rebase 不误拦", scope="gitonly")
 
+    def test_git_noindex_and_output_paths_outside_worktree_denied(self):
+        """6.0 复验：Bash(git:*) 下，--no-index 的文件操作数、patch 输出和 checkout-index 前缀不能指到本任务工作树外。"""
+        rows = [("claude", "Bash", {"command": c}, 2) for c in (
+            "git diff --no-index a.txt /tmp/x", "git diff --no-index ../x a.txt", "git grep --no-index needle /tmp/x",
+            "git diff --no-index a.txt $HOME/x",
+            "git diff --output=/tmp/x.patch a b", "git diff --output ../x.patch a b",
+            "git checkout-index --prefix=/tmp/x/ -a", "git checkout-index --prefix=../x/ -a")]
+        rows += [("claude", "Bash", {"command": c}, 0) for c in (
+            "git diff --no-index a.txt README.md", "git grep --no-index needle a.txt",
+            "git diff --output=patch.out a b", "git checkout-index --prefix=unpack/ -a")]
+        self.assert_rc_table(rows, "git 的 no-index 读径和写出口只许落在本任务工作树里", scope="gitonly")
+
+    def test_readonly_git_global_forms_and_for_each_ref_allowed(self):
+        rows = [("claude", "Bash", {"command": c}, 0) for c in (
+            "git --no-pager log --oneline", "git -P status", "git for-each-ref", "git -h")]
+        self.assert_rc_table(rows, "只读无害的 git 形式不误拦", scope="gitonly")
+
     def test_git_metadata_paths_denied_for_scoped_member(self):
         """secfix A：带范围成员的结构化写和 Bash 都不能直接碰工作树里的 .git；.gitignore 和提交说明里的字样不算。"""
         git_config = str(self.repo / '.git' / 'config')
@@ -606,6 +623,15 @@ class CredentialGuardTest(ScopeGuardDenyExtraTest):
         self.assert_rc_table([(h, n, {k: "cat ~/.ssh/id_rsa"} , 2) for h, n, k in self.SHAPES], "带默认范围的成员同样", scope="default")
         rc, out = self.call("claude", "Bash", {"command": "cat ~/.ssh/id_rsa"}, scope=None)
         self.assertIn("凭据", out)
+
+    def test_bash_git_noindex_and_source_credentials_denied(self):
+        reads = ["git grep --no-index KEY ~/.ssh/id_rsa", "git diff --no-index ~/.aws/credentials /tmp/x",
+                 "source ~/.aws/credentials", ". ~/.ssh/id_rsa", "bash -c 'source ~/.aws/credentials'"]
+        for harness, native, key in self.SHAPES:
+            with self.subTest(harness=harness):
+                self.assert_rc_table([(harness, native, {key: c}, 2) for c in reads], harness + "：git --no-index 和 source 读清单路径照拒", scope=None)
+        self.assert_rc_table([("claude", "Bash", {"command": c}, 0) for c in ("git grep --no-index KEY README.md", "source ~/.bashrc")],
+                             "对照：同样的命令读普通文件不拦", scope=None)
 
     def test_bash_normal_commands_still_allowed(self):
         """误拦核对：读项目里的普通文件、grep 项目目录、cat README 照样过；只在文字里提到凭据路径（提交说明、进度、heredoc 正文）不算读。"""

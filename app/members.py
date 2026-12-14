@@ -2893,13 +2893,15 @@ def mail_text(items, cfg=None):
         T('- 来自 {0}（{1}）：{2}', x['who'], tzone.strftime('%m-%d %H:%M', cfg, x['ts']), x['text']) + "".join("\n" + n for n in x.get("notes") or []) for x in items)   # 说明另起一行接在原话下面，写法同收件箱条目（tasks.notes_tail）
 
 
-def _chat_target(tk, name, prefer=None):
+def _chat_target(tk, name, prefer=None, accept=None):
     """成员有几个任务在跑时，话写进哪个：被引用的那条所属的任务；等答复的；主负责人先它自己的主任务；再取最近动过的。没有在跑的返回 None。"""
     live = [t for t in tk.all_tasks() if t.get("member") == name and t["status"] in ("approved", "running", "waiting")]
     if not live: return None
     if prefer:
         hit = [t for t in live if t["id"] == prefer]
-        if hit: return hit[0]
+        if hit: return hit[0] if accept is None or accept(hit[0]) else None
+    if accept is not None: live = [t for t in live if accept(t)]
+    if not live: return None
     m = get(tk, name) or {}
     waiting = [t for t in live if t["status"] == "waiting"]
     mine = [t for t in live if m.get("line") and t.get("thing") == m["line"]] if is_lead(tk, m) else []
@@ -2993,12 +2995,21 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         lines += [tk.tr("files.private_withheld", names=names(held))] if held else []                    # 哪个没带
         lines += [T('（{0}）', note) for note in ev.get("file_notes") or []]   # 哪个没取到：都是服务写的、自带括号的说明行，跟着这一条走，不往原话里拼
         return keep, text, lines   # 原话逐字送达是主线的约定：附件没取到、下载失败只多一条说明，不改发话人的字，也不影响这句话送到谁
+
+    def _bump_chat_round(tid):
+        """这一轮发起人自己的下一句指令送进对话轮：轮次往前数一号。主人插话不换发起人，也不算同事下一轮；派活批准回执按“任务号:轮次”去重。"""
+        if kind == tk.INSTRUCTION_KIND and initiator.get("type") == "human":
+            cur = tk.load(tid) or {}
+            if tk.same_human(tk.round_initiator(cur), initiator): tk.update(tid, _touch=False, chat_round=(cur.get("chat_round") or 0) + 1)
+
+    def _accept(x):
+        return kind != tk.INSTRUCTION_KIND or tk.round_open_to(x, initiator)
     if idem:
         for x in tk.all_tasks():
             if x.get("member") == name and (x.get("idem") == idem or any(i.get("idem") == idem for i in tk.inbox_items(x["id"]))): return "dup", x, T('这条已经送到 {0} 了', shown)
         if any(x.get("idem") == idem for x in _mail_load(tk).get(name) or []): return "dup", None, T('这条已经送到 {0} 了', shown)
     prefer = None   # --need 短名#R 挂到已有根、根下有活节点：话进那个活节点
-    hit = _chat_target(tk, name, task)
+    hit = _chat_target(tk, name, task, accept=_accept)
     if owner and kind == tk.INSTRUCTION_KIND and task is None and not handoff and (block := _owner_decisions(tk, name, hit)):
         return "decide", hit, block   # 在等的先答（约定 4.5 第 17 句）：不按归属落进任务，回一句列出来
     if owner and kind == tk.INSTRUCTION_KIND and tk.pure_question(text, hit):   # 单纯问进度排在归属之前（约定 2.9）：不进任何根、不建任务、不叫醒任何人，服务照任务树答
@@ -3018,7 +3029,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
             tk.append_need_origin(root, text, origin, idem, initiator=initiator)
             live = [x for x in tk.all_tasks() if x.get("member") == name and x["status"] in tk.ACTIVE and (x.get("tree") or {}).get("root") == root["id"]]
             if live: force_new, prefer = False, max(live, key=lambda x: x.get("updated") or x.get("created") or 0)["id"]   # 约定 2.3 第 4 条：根下有活节点就进它的收件箱并叫醒，不另起一轮
-    t = None if force_new else _chat_target(tk, name, task or prefer)
+    t = None if force_new else _chat_target(tk, name, task or prefer, accept=_accept)
 
     def _on_root(x):   # 约定 2.8 的 G 行：话直接交给成员，就是记到它当前所在的根。原话进根的 need.origin（只在根上存一份），回执末尾写记到了哪
         r0 = tk.root_task(x)
@@ -3038,6 +3049,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         src0, _r0, said0 = _on_root(t)
         n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes, initiator=initiator)
         _attach(tk, t["id"], keep)
+        _bump_chat_round(t["id"])
         if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
         tk.decide(T('直达'), member=name, task=tk.ref(t), why=T('写进收件箱 i{0}', n))
         note = tk.budget_adjust_text(adjusted[-1], tk.ref(t)) if adjusted else ""
@@ -3045,7 +3057,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         return "inbox", tk.load(t["id"]), T('已送到 {0}（{1} 在做，i{2}）', shown, tk.ref(t), n) + (("\n" + note) if note else "") + said0
     now = time.time()
     recent = [x for x in tk.all_tasks() if x.get("member") == name and tk.is_chat_task(x) and x["status"] in ("done", "failed", "lost")
-              and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S]
+              and now - (x.get("updated") or x.get("created") or 0) < CHAT_REUSE_S and _accept(x)]
     if recent and not force_new and (kind == "指令" if wake is None else wake):   # --need new 明确要新根：不接着刚做完的对话轮（不然新根建了却是空的，话记到了旧根上）   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
         keep, body, notes = _with_files(x)
@@ -3055,6 +3067,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         src0, _r0, said0 = _on_root(x)
         n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes, initiator=initiator)
         _attach(tk, x["id"], keep)
+        _bump_chat_round(x["id"])
         tk.update(x["id"], status="approved")
         tk.decide(T('直达'), member=name, task=tk.ref(x), why=T('接着最近的对话任务，i{0}', n))
         note = tk.budget_adjust_text(adjusted[-1], tk.ref(x)) if adjusted else ""
@@ -3072,7 +3085,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
             if bad: return "unusable", None, tk.title_error(bad)
         root = tk.create_need_root(m.get("repo") or "", goal_title if handoff else "", text, origin, idem, req, origin, "command" if goal_title else "legacy", initiator=initiator)
     work_title = goal_title if handoff else ""
-    extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text, **({"initiator": initiator} if initiator else {}), **({"attachments": keep} if keep else {})}   # 附件记在根下的工作节点上：需求根不进运行队列，不干活
+    extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text, **({"initiator": initiator} if initiator else {}), **({"chat_round": 1} if kind == tk.INSTRUCTION_KIND and initiator.get("type") == "human" else {}), **({"attachments": keep} if keep else {})}   # 附件记在根下的工作节点上：需求根不进运行队列，不干活
     if root: extra["tree"] = {"parent": root["id"]}
     if not work_title: extra["untitled"] = True   # 直达建根时根下的第一轮也没有派活方标题；登记在 deliver 这一入口
     try:
