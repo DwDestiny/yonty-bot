@@ -19,7 +19,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = T('智能体换回 Claude。')   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "join_words", "help_registry", "slash_matches", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -404,7 +404,7 @@ def member_facts(tk, m, running):
     M = tasks.members
     ls = M.owned_lines(tk, m)
     scope = tasks.tr("members.scope", project=m.get("project"), lead=tasks.tr("members.lead") if M.is_lead(tk, m) else "",
-                     lines=tasks.tr("members.lines", lines=T('、').join(ls[:4])) if ls else "")
+                     lines=tasks.tr("members.lines", lines=(("line: " if len(ls) == 1 else "lines: ") + ", ".join(ls[:4]) if tasks.LANG == "en" else T('、').join(ls[:4]))) if ls else "")
     t = running.get(m["name"]); h = M.name_hint(m)
     app = M.feishu_app_of(tk, m)
     return {"name": M.display(m), "title": M.title_text(m), "intro": M.intro_text(m) or tasks.tr("members.no_intro"),
@@ -606,7 +606,7 @@ def task_detail(t, owner, full=False, private=False):
         target = br.BT + (t.get("target") or tasks.default_branch(t['repo'])) + br.BT
         lines.append(tasks.tr("task.cut_merge", base=br.BT + base + br.BT, target=target) if base else tasks.tr("task.merge_to", target=target))
         lines.append(tasks.tr("task.worktree", path=br.BT + br.display_path(wt) + br.BT) + ("" if wt and os.path.isdir(wt) else tasks.tr("task.worktree.gone") if t.get("session_started") or t.get("cleaned") else tasks.tr("task.worktree.later")))
-    lines.append(tasks.tr("task.model_tools", label=tasks.model_label(t), n=t.get("tools", 0)))
+    lines.append(tasks.tr("task.model_tools", label=tasks.model_label(t), n=(tasks.i18n.count_en(t.get("tools", 0), "tool call", "tool calls") if tasks.LANG == "en" else t.get("tools", 0))))
     if exec_note := tasks.exec_request_text(t): lines.append(exec_note)
     if t.get("legacy"): lines.append(tasks.tr("task.legacy", n=t["legacy"]))
     if not tasks.is_chat_task(t): lines.append(tasks.budget_snapshot_text(t))
@@ -707,7 +707,7 @@ def help_text(ev, owner, group_arg=""):
         return "\n".join(lines)
     gid = tasks.i18n.canon("help_group", arg)
     if gid not in groups:
-        names = join_words(tasks.plabel("help_group", g) for g in groups)
+        names = br.join_words(tasks.plabel("help_group", g) for g in groups)
         return tasks.tr("help.none", arg=arg, groups=names)
     lines.append(tasks.tr("help.detail_head", group=tasks.plabel("help_group", gid)))
     lines += [help_line(c) for c in HELP_GROUPS[gid] if help_visible(c, owner, p2p)]
@@ -717,7 +717,7 @@ def help_text(ev, owner, group_arg=""):
 
 def join_words(xs):
     """给人看的并列清单连接符：中文用顿号，英文用逗号，不写死在代码里。"""
-    return tasks.tr("misc.join").join(str(x) for x in xs if str(x))
+    return tasks.tr("misc.join").join(str(x).strip() for x in xs if str(x).strip())
 
 
 def slash_candidates(owner, p2p):
@@ -795,7 +795,7 @@ def unknown_command(ev, text):
     owner, private = br.is_owner(ev), ev.get("chat_type") == "p2p"
     hit = typo_hits(token, slash_candidates(owner, private))
     if not hit and prose_tail(text[len(token):].strip()): return None
-    shown = join_words(hit)
+    shown = br.join_words(hit)
     choices = tasks.tr("help.suggest", choices=shown) if hit else tasks.tr("help.unknown_help", help=br.BT + "/help" + br.BT)
     return tasks.tr("help.unknown_command", cmd=f"{br.BT}{token}{br.BT}", choices=choices, plain=tasks.tr("help.unknown_plain"))
 
@@ -812,7 +812,7 @@ def welcome_next():
         ps = sorted(M.display_projects(tk))
         if not ps: return tasks.tr("welcome.next_no_project")
         missing = [p for p in ps if not M.lead_of(tk, p)]
-        listed = tasks.tr("welcome.projects", projects=join_words(ps))
+        listed = tasks.tr("welcome.projects", projects=br.join_words(ps))
         if missing: return tasks.tr("welcome.next_need_lead", projects=listed, project=missing[0])
         proj = ps[0]
         lead = M.display(M.lead_of(tk, proj))
@@ -1822,7 +1822,7 @@ def talk_command(ev, text, owner):
     err = br.talk_set(key, name)
     if err:
         close = M.near(tk, name, n=1)   # 写错了：列相近的名字给人挑（找名字只经名字入口）
-        suggest = tasks.tr("help.suggest", choices=join_words(close)) if close else ""
+        suggest = tasks.tr("help.suggest", choices=br.join_words(close)) if close else ""
         return tasks.tr("talk.not_member", name=name, suggest=suggest)
     tasks.decide(T('对话中'), member=br.talk_get(key), why="/talk")
     return tasks.tr("talk.enter", name=M.name_of(tk, br.talk_get(key)))
@@ -1916,7 +1916,7 @@ def why_facts(t, ev):
         else:
             concl = tasks.tr("why.waiting", ref=n, why=tasks.disp_wait_why(why)) if why else tasks.tr("why.queued", ref=n)
             others = [tasks.ref(x) for x in tasks.all_tasks() if x["status"] == "running" and x["id"] != t["id"] and not tasks.is_chat_task(x) and br.can_steer(x, ev)][:3]
-            acts.append(tasks.tr("why.do_cancel", cmds=join_words(cmd(f"/task cancel {x}") for x in others)) if others else tasks.tr("why.do_nothing"))
+            acts.append(tasks.tr("why.do_cancel", cmds=br.join_words(cmd(f"/task cancel {x}") for x in others)) if others else tasks.tr("why.do_nothing"))
     elif st == "running":
         concl = tasks.tr("why.running", ref=n, age=br.age_text(t))
         if can: acts.append(tasks.tr("why.do_stop", cmd=cmd(f"/task cancel {n}")))

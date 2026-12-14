@@ -835,8 +835,8 @@ def list_text(tk, project="", full=False, keep=None):
         member = tk.members.name_of(tk, x["member"]) if x.get("member") else tk.tr("schedule.executor.lead")   # 记的是成员的键，写给人看的是名字
         s = tk.tr("schedule.row", ref=x["ref"], name=disp_name(x.get("name")), title=x.get("title") or disp_name(x.get("name")),
                   when=when_text(tk, x.get("when"), x.get("spec")), status=state_text(tk, x), member=member,
-                  next=next_display(tk, x, agent=full), runs=x.get("runs", 0))
-        if full: s += tk.tr("schedule.row.full_suffix", fails=x.get("fails", 0), verify=x.get("verify") or tk.tr("time.none"))
+                  next=next_display(tk, x, agent=full), runs=(tk.i18n.count_en(x.get("runs", 0), "completed run", "completed runs") if tk.LANG == "en" else x.get("runs", 0)))
+        if full: s += tk.tr("schedule.row.full_suffix", fails=(tk.i18n.count_en(x.get("fails", 0), "consecutive failure", "consecutive failures") if tk.LANG == "en" else x.get("fails", 0)), verify=x.get("verify") or tk.tr("time.none"))
         out.append(s)
     return "\n".join(out)
 

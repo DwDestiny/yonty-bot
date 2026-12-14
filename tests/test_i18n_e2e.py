@@ -1277,6 +1277,84 @@ class EnH4ScanTest(EnDay):
             self.assertTrue(new, cmd + ' 没回话')
             self.scan(n, cmd)
 
+    def test_t14_counts_spacing_quotes_and_usage_copy(self):
+        """trialux T14：英文实例的低级文案——计数单复数、并列清单不留“open ,”空格、/allow 缺参数回用法、定时名字和成句示例统一弯引号。"""
+        self.assertEqual(self.b.join_words(['proj#6 open ', ' ']), 'proj#6 open')
+        self.assertEqual(self.t.tr('tree.view.rules', n=1), '1 project rule')
+        self.assertEqual(self.t.tr('tree.view.rules', n=2), '2 project rules')
+        spec = importlib.util.spec_from_file_location('t14tr', str(self.e.inst / 'tr.py'))
+        trmod = importlib.util.module_from_spec(spec); spec.loader.exec_module(trmod)
+        self.assertEqual(trmod.T('{0} 个', 1), '1 task')
+        self.assertEqual(trmod.T('{0} 个', 2), '2 tasks')
+
+        n = len(self.owner_saw())
+        self.say('/allow')
+        out = self.owner_saw()[n:]
+        self.assertTrue(any('Usage: /allow pN' in x for x in out), '/allow 不带参数没回用法：' + json.dumps(out, ensure_ascii=False)[:300])
+
+        t = self.e.task(status='running', title='Write the FAQ page', tools=1)
+        n = len(self.owner_saw())
+        self.say('/task info ' + self.t.ref(t))
+        out = self.owner_saw()[n:]
+        self.assertTrue(any('1 tool call' in x for x in out), '1 次工具调用写成了复数：' + json.dumps(out, ensure_ascii=False)[:300])
+        self.assertFalse(any('1 tool calls' in x for x in out), out)
+
+        d = self.e.inst / 'state' / 'schedules'
+        d.mkdir(parents=True, exist_ok=True)
+        (d / '1.json').write_text(json.dumps({'id': 1, 'ref': 'proj#S1', 'name': 'daily', 'title': 'Check CI', 'when': 'every day', 'spec': {}, 'status': 'active', 'member': '', 'runs': 1, 'fails': 1, 'verify': ''}, ensure_ascii=False), encoding='utf-8')
+        n = len(self.owner_saw())
+        self.say('/schedules')
+        out = self.owner_saw()[n:]
+        self.assertTrue(any('1 completed run' in x for x in out), '1 次运行写成了复数：' + json.dumps(out, ensure_ascii=False)[:300])
+        self.assertFalse(any('1 completed runs' in x for x in out), out)
+        self.assertTrue(any('“daily”' in x for x in out), '定时名字没用统一的弯引号：' + json.dumps(out, ensure_ascii=False)[:300])
+        self.scan(n, '/schedules 单数')
+
+    def test_t14_completion_service_note_uses_real_title_not_blank_transfer_task(self):
+        """trialux T14：空标题的续办/中转节点完成时，服务注不只写“proj#N done”，补出所属需求根的真正标题。"""
+        lead = TB.member(self.t, LEAD_EN)
+        self.assertTrue(lead, '夹具里没有英文项目主负责人')
+        root = self.e.task(title='Build the real report', status='running')
+        child = self.e.task(title='', untitled=True, member=lead['name'], thing='member work', tree={'root': root['id'], 'parent': root['id'], 'depth': 1}, status='done')
+        got = []
+        old_direct = self.t.dl.direct
+        self.t.dl.direct = lambda tk, task, kind, body, note='', idem='', svc=False: got.append((kind, body, note)) or 'ok'
+        try:
+            ok = self.b.member_say(child, {'kind': 'done', 'body': 'Finished the report.', 'text': 'Finished the report.'}, 1)
+        finally:
+            self.t.dl.direct = old_direct
+        self.assertTrue(ok, '成员完成回报没走原样直达')
+        self.assertTrue(got, '没登记直达记录')
+        self.assertIn('Build the real report', got[0][2], got[0][2])
+        self.assertNotIn('()', got[0][2])
+
+    def test_t14_denial_receipt_has_separator_after_parenthesis(self):
+        """trialux T14：拒绝待批任务的回执，英文实例里括号后有冒号分隔，不粘成 “)you”。"""
+        import time as TM
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('t14perms', str(self.e.inst / 'perms.py'))
+        perms = importlib.util.module_from_spec(spec); spec.loader.exec_module(perms)
+        pend = self.e.task(status='pending', title='Write the weekly digest')
+        ex = {'type': 'task', 'ref': str(pend['id'])}
+        pf = self.e.inst / 'state' / 'perms.json'
+        d = {'seq': 1, 'reqs': [{'id': 'p1', 'n': 1, 'kind': 'Teammate request', 'title': 'Mate created a task', 'lines': ['x'],
+                                 'exec': ex, 'subject': 'Mate', 'key': 'k1', 'agent': None, 'to': {}, 'by': '', 'fp': perms.spec_fp(ex),
+                                 'status': 'pending', 'ts': TM.time(), 'ttl': 86400, 'can_always': True, 'notified': False}], 'rules': {}, 'superseded': []}
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        pf.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        said = []
+        old_task_say = self.b.task_say
+        self.b.task_say = lambda task, text, idem: said.append(text) or True
+        try:
+            n = len(self.owner_saw())
+            self.say('/deny p1')
+        finally:
+            self.b.task_say = old_task_say
+        out = self.owner_saw()[n:]
+        self.assertTrue(any('): ' in x for x in said), '拒绝回执括号后没有分隔：' + json.dumps(said, ensure_ascii=False)[:300])
+        self.assertFalse(any(')you' in x.lower() for x in said), said)
+        self.scan(n, '/deny 回执')
+
     def test_perms_request_rows_and_allow_receipt(self):
         """/perms 有请求时、/allow p1 的回执：冒号、括号、句号都是半角。"""
         import time as TM

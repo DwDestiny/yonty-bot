@@ -5,10 +5,20 @@ Output: T(zh, *args)；i18n.T 和各模块里机器贴的 T/_T 助手都转调�
 Pos:    app/tr.py，只用标准库。护栏钩子每次工具调用都起新进程，T 用不着 i18n.py（载一次约 60 毫秒）；中文实例只读一次 config.json，不读别的文件；
         参数只按位置占位 {0}{1}，没有参数不跑 format；本文件不放中文字面量（机器改写它会让 T 转调自己）。
 """
-import json, os
+import json, os, re
 
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 _LANG, _EN = [None], [None]   # 各读一次缓存；测试置回 None 重读
+
+_PLURAL_S = re.compile(r"(?<!\w)(\d+(?:\.\d+)?)((?:\s+[A-Za-z]+)*?)\s+([A-Za-z]+)\(s\)")
+
+def _plural_en(text):
+    """英文实例的机器复数标记 task(s)：数字已经填好后按 1/非 1 展开，不把 (s) 露给人看。"""
+    def one(m):
+        word = m.group(3)
+        return m.group(1) + m.group(2) + " " + (word if float(m.group(1)) == 1 else word + "s")
+    return _PLURAL_S.sub(one, text)
+
 
 def _probe(p):
     """读一份 config.json 的 language，返回 (语言或 None, 原因)：文件不在、读不了、language 不是 zh/en 都把原因带回去。"""
@@ -37,4 +47,5 @@ def T(zh, *args):
     if not isinstance(zh, str): raise TypeError("T: first argument must be str")
     out = _en().get(zh) if _lang() == "en" else None
     out = zh if not isinstance(out, str) or not out else out
-    return out.format(*args) if args else out
+    out = out.format(*args) if args else out
+    return _plural_en(out) if _lang() == "en" else out

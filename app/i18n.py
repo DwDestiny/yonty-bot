@@ -498,7 +498,7 @@ TEXT = {
     "task.worktree": {"zh": "工作树 {path}", "en": "Worktree {path}"},
     "task.worktree.gone": {"zh": "（不在了）", "en": " (gone)"},
     "task.worktree.later": {"zh": "（开工时建）", "en": " (created when work starts)"},
-    "task.model_tools": {"zh": "{label}，调用工具 {n} 次", "en": "{label}, {n} tool calls"},
+    "task.model_tools": {"zh": "{label}，调用工具 {n} 次", "en": "{label}, {n}"},
     "tasks.chat_line": {"zh": "{ref} {member} 和 {who}，{ago}", "en": "{ref} {member} and {who}, {ago}"},
     "tasks.none_here": {"zh": "没有", "en": "none"},
     "tasks.count_colon": {"zh": "（{count} 个）：", "en": " ({count}):"},
@@ -930,13 +930,13 @@ TEXT = {
     "schedule.next.stopped": {"zh": "不会再运行", "en": "will not run again"},
     "schedule.executor.lead": {"zh": "项目主负责人", "en": "the project lead"},
     "schedule.state.running": {"zh": "正在执行", "en": "running now"},
-    "schedule.row": {"zh": "{ref}「{name}」：{title}；{when}，{status}，交给{member}；{next}；跑过 {runs} 次", "en": "{ref} '{name}': {title}; {when}, {status}, assigned to {member}; {next}; {runs} completed runs"},
-    "schedule.row.full_suffix": {"zh": "｜连续失败 {fails} 次｜验证：{verify}", "en": " | consecutive failures: {fails} | verification: {verify}"},
+    "schedule.row": {"zh": "{ref}「{name}」：{title}；{when}，{status}，交给{member}；{next}；跑过 {runs} 次", "en": "{ref} “{name}”: {title}; {when}, {status}, assigned to {member}; {next}; {runs}"},
+    "schedule.row.full_suffix": {"zh": "｜连续失败 {fails} 次｜验证：{verify}", "en": " | {fails} | verification: {verify}"},
     "schedule.list.empty": {"zh": "还没有定时任务。直接告诉我，例如：“每天早上 9 点看一下 demo-shop 的 CI，有红就告诉我；只读。”", "en": "No scheduled tasks yet. Tell me directly, for example: “Every morning at 9, check demo-shop CI and tell me if anything is red; read-only.”"},
     "schedule.usage.user": {"zh": "你能发：`/schedules` 看全部；`/schedule pause {sref}` 暂停；`/schedule resume {sref}` 恢复；`/schedule stop {sref}` 停用（之后不会再运行；历史还在）；批准后才会运行；有权限请求时只回 `/allow pN` 批准。", "en": "You can send: `/schedules` to list all; `/schedule pause {sref}` to pause; `/schedule resume {sref}` to resume; `/schedule stop {sref}` to disable (it will not run again; history is kept); it runs only after approval; when a permission request exists, approve it with `/allow pN` only."},
     "schedule.usage.unknown": {"zh": "看不懂“{verb}”：这里只能写 pause、resume、stop。例子：`/schedule pause proj#S1`。", "en": "Cannot understand “{verb}”: use pause, resume, or stop. Example: `/schedule pause proj#S1`."},
-    "schedule.command.result": {"zh": "{ref}「{name}」现在是：{status}；{next}。", "en": "{ref} '{name}' is now: {status}; {next}."},
-    "schedule.command.stop_result": {"zh": "{ref}「{name}」已停用：之后不会再运行；历史还在。", "en": "{ref} '{name}' has been disabled: it will not run again; its history is kept."},
+    "schedule.command.result": {"zh": "{ref}「{name}」现在是：{status}；{next}。", "en": "{ref} “{name}” is now: {status}; {next}."},
+    "schedule.command.stop_result": {"zh": "{ref}「{name}」已停用：之后不会再运行；历史还在。", "en": "{ref} “{name}” has been disabled: it will not run again; its history is kept."},
     "schedule.probe.changed": {"zh": "定时任务 {ref} 的探针内容变了（命令或脚本跟建的时候对不上），视为没批过，先暂停了。确认改动没问题后主人发 {cmd}，按现在的内容重新记哈希。", "en": "The probe for scheduled task {ref} changed (its command or script no longer matches the approved one), so it was treated as unapproved and paused. If the change is intended, the owner can send {cmd}; the current content will be recorded as the approved hash."},
     "schedule.probe.changed_perm_read_failed": {"zh": "定时任务 {ref} 的探针内容变了（命令或脚本跟建的时候对不上），视为没批过，先暂停了。权限请求读不出来（{why}），先按还在等主人批准处理；修好权限记录后，主人发 {cmd}，按现在的内容重新记哈希。", "en": "The probe for scheduled task {ref} changed (its command or script no longer matches the approved one), so it was treated as unapproved and paused. The permission request cannot be read ({why}); treat it as still waiting for the owner. After the permission store is fixed, the owner can send {cmd}; the current content will be recorded as the approved hash."},
     "schedule.next.perm_read_failed": {"zh": "权限请求读不出来（{why}），先按还在等主人批准处理；修好权限记录后才能重新批准", "en": "the permission request cannot be read ({why}); treat it as still waiting for the owner, and fix the permission store before approval"},
@@ -945,7 +945,7 @@ TEXT = {
     "schedule.resume.perm_read_failed": {"zh": "{ref} 的权限请求读不出来（{why}），先按还在等主人批准处理；这次没有恢复。修好权限记录后再试。", "en": "The permission request for {ref} cannot be read ({why}); treat it as still waiting for the owner. It was not resumed this time. Fix the permission store and try again."},
     "schedule.resume.proposed_perm": {"zh": "{ref} 还在等你批：{allow}。", "en": "{ref} is still waiting for your approval: {allow}."},
     "schedule.resume.proposed": {"zh": "{ref} 还没批，批了才跑（{cmd}）。", "en": "{ref} is not approved yet and runs only after approval ({cmd})."},
-    "schedule.created": {"zh": "定时任务 {ref}「{name}」{action}：{when}，{next}。", "en": "Scheduled task {ref} '{name}' {action}: {when}, {next}."},
+    "schedule.created": {"zh": "定时任务 {ref}「{name}」{action}：{when}，{next}。", "en": "Scheduled task {ref} “{name}” {action}: {when}, {next}."},
     "schedule.action.create": {"zh": "建好了", "en": "created"},
     "schedule.action.replace": {"zh": "改好了，内容整份换成了这次的", "en": "updated as a whole replacement"},
     "trigger.session.continue": {"zh": "沿用{member}之前的经验", "en": "continues with {member}'s previous experience"},
@@ -954,7 +954,7 @@ TEXT = {
     "trigger.source.added": {"zh": "{ref}：当 {source} 的事件{match}时，交给{member}做“{brief}”；{status}，{session_text}。", "en": "{ref}: when an event from {source} {match}occurs, {member} will handle: “{brief}”; {status}; {session_text}."},
     "trigger.match.contains": {"zh": "含“{match}”", "en": "matching “{match}” "},
     "trigger.match.any": {"zh": "到来", "en": ""},
-    "trigger.list.schedule_row": {"zh": "- {ref}「{name}」：{title}；{when}交给{member}，{status}，{next}；{session_text}", "en": "- {ref} '{name}': {title}; {when}, assigned to {member}, {status}, {next}; {session_text}"},
+    "trigger.list.schedule_row": {"zh": "- {ref}「{name}」：{title}；{when}交给{member}，{status}，{next}；{session_text}", "en": "- {ref} “{name}”: {title}; {when}, assigned to {member}, {status}, {next}; {session_text}"},
     "trigger.list.source_row": {"zh": "- {ref}：当 {source} 的事件{match}时，交给{member}做“{brief}”；{status}，{session_text}", "en": "- {ref}: when an event from {source} {match}occurs, {member} will handle: “{brief}”; {status}; {session_text}"},
     "trigger.list.empty": {"zh": "成员身上还没挂触发器。直接告诉我，例如：“让 Max 每天 09:00 看一次数据”。", "en": "No triggers are attached to members yet. Tell me directly, for example: “Ask Max to check the data every day at 09:00”."},
     "trigger.stopped": {"zh": "{ref} 已停止：之后不会再触发；已经跑过的历史还在。", "en": "{ref} has been stopped: it will not trigger again; its past run history is kept."},
@@ -1127,7 +1127,7 @@ TEXT = {
     "members.feishu_app_taken": {"zh": "飞书应用 {app} 已经绑给 {member}。", "en": "Bot app {app} is already bound to {member}."},
     "ops.member.feishu_app": {"zh": "绑定的机器人应用名（应用配置里的 name）；写 无/默认 解绑。只有主人这条链能改", "en": "Bot app name to bind (a name in the app configuration); use `none`/`default` to unbind. Only the owner chain can change it"},
     "members.lead": {"zh": "，主负责人", "en": ", project lead"},
-    "members.lines": {"zh": "，线：{lines}", "en": ", lines: {lines}"},
+    "members.lines": {"zh": "，线：{lines}", "en": ", {lines}"},
     "members.no_intro": {"zh": "（没写介绍）", "en": "(no introduction yet)"},
     "members.idle": {"zh": "空闲", "en": "idle"},
     "members.goal_todo": {"zh": "；目标待补", "en": "; goal needs completion"},
@@ -1323,7 +1323,11 @@ TEXT = {
     "perms.text.how_start": {"zh": "回 {allow} 允许一次", "en": "Reply {allow} to allow once"},
     "perms.text.how_always": {"zh": "，{always} 总是允许（{subject}以后同类的不再问）", "en": ", {always} to always allow ({subject} will not be asked again for similar requests)"},
     "perms.text.how_end": {"zh": "，{deny} 拒绝。{h}内没回自动拒绝并挂起，之后还能补批。", "en": ", or {deny} to deny. If there is no reply within {h}, it is automatically denied and suspended; it can still be approved later."},
-    "perms.choice_reply": {"zh": "{pid} {choice}。{msg}{tail}", "en": "{pid}: {choice}. {msg} {tail}"},   # 英文句子和尾巴之间要空格（zh 不要）；tail 空时尾部空格由调用方 strip 掉
+    "perms.choice_reply": {"zh": "{pid} {choice}。{msg}{tail}", "en": "{pid}: {choice}. {msg} {tail}"},
+    "perms.command_usage": {"zh": "写法：/{verb} pN（权限请求的编号）。", "en": "Usage: /{verb} pN (the permission request number)."},
+    "task.approval_rejected_notice": {"zh": "{ref}（{title}）：{who}没批。", "en": "{ref} ({title}): {who} did not approve it."},
+    "task.approval_expired_notice": {"zh": "{ref}（{title}）：等了 {duration}，没人批，先挂起，{who}之后还能补批。", "en": "{ref} ({title}): no approval arrived after {duration}; it is suspended for now, and {who} can still approve it later."},
+    "relay.task_status_title": {"zh": "{ref} {status}（{title}）", "en": "{ref} {status} ({title})"},
     "perms.always_tail": {"zh": "以后{subject}同类的不再问，/perms 里能撤。", "en": "{subject} will not be asked again for similar requests; use /perms to revoke this."},
     "perms.card_title": {"zh": "权限请求 {id} · {kind}", "en": "Permission request {id} · {kind}"},
     "perms.card_always_tip": {"zh": "总是允许：{subject}以后同类的不再问，/perms 能撤。", "en": "Always allow: {subject} will not be asked again for similar requests; use /perms to revoke it."},
@@ -1800,6 +1804,7 @@ TEXT = {
     "setup.bad_choice": {"zh": '这个回答不对。可选：{choices}', "en": 'Invalid answer. Choices: {choices}'},
     "setup.answer_missing": {"zh": '非交互答案里缺 {field}', "en": 'The non-interactive answers are missing {field}'},
     "setup.answer_missing_how": {"zh": '在 --answers 里补 {field} 后重跑；已有的值会作为缺省。', "en": 'Add {field} to --answers and rerun; existing values become defaults.'},
+    "setup.answers_file_mode": {"zh": '提醒：答案文件 {path} 的权限是 {mode}，宽于 0600；里面可能有 secret，建议 chmod 600。', "en": 'Warning: the answers file {path} has mode {mode}, wider than 0600; it may contain secrets, so chmod 600 is recommended.'},
     "setup.value_required": {"zh": '{field} 不能为空', "en": '{field} must not be empty'},
     "setup.answer_bad_how": {"zh": '改 --answers 里的 {field}，只能填这一步列出的可用值。', "en": 'Change {field} in --answers to one of the usable values listed in this step.'},
     "setup.continue_prompt": {"zh": '回车继续，r 重查，q 放弃', "en": 'Press Enter to continue, r to re-check, q to abort'},
@@ -1818,6 +1823,7 @@ TEXT = {
     "setup.agent_not_usable": {"zh": '不可用', "en": 'not usable'},
     "setup.agent_line": {"zh": '- {label}（{name}）：{state}{why}', "en": '- {label} ({name}): {state}{why}'},
     "setup.agent_login_command": {"zh": '  需要你自己在终端执行：{command}', "en": '  Run this yourself in a terminal: {command}'},
+    "setup.agent_install_command": {"zh": '  安装：{install}', "en": '  Install: {install}'},
     "setup.no_usable_agent": {"zh": '没有已安装且已登录、可用的智能体', "en": 'No installed, signed-in and usable agent was found'},
     "setup.no_usable_agent_how": {"zh": '先照上面各行自己安装或登录，然后重试这一步；向导不会替你执行登录命令。', "en": 'Install or sign in yourself as shown above, then retry this step; the wizard will not run login commands for you.'},
     "setup.agent_prompt": {"zh": '选主控智能体（{options}）[缺省 {default}]', "en": 'Choose the coordinator agent ({options}) [default {default}]'},
@@ -1853,6 +1859,7 @@ TEXT = {
     "setup.owner_userid_prompt": {"zh": '主人企业微信 userid[{default}]', "en": 'Owner WeCom userid [{default}]'},
     "setup.generating": {"zh": '正在生成实例……', "en": 'Generating the instance...'},
     "setup.generated": {"zh": '实例已生成：{instance}', "en": 'Instance generated: {instance}'},
+    "setup.restart_running_service": {"zh": '如果这个实例的服务正在跑，重启它以后才会用这次生成的文件。', "en": 'If this instance\'s service is running, restart it so it uses the files generated this time.'},
     "setup.scaffold_moved_aside": {"zh": '实例里原有的目录 {path} 已挪到 {backup}；内容没有删。', "en": 'The existing directory {path} was moved aside to {backup}; its contents were not deleted.'},
     "setup.scaffold_failed": {"zh": '实例生成失败：{why}', "en": 'Instance generation failed: {why}'},
     "setup.scaffold_failed_how": {"zh": '已有实例一个字节都没动，也没留下半成品。修正上面的原因后，本轮只重试生成步骤；重跑向导时原值作缺省。', "en": 'The existing instance was not touched and no half-created files were left. After fixing the cause, only the generation step is retried in this run; if you rerun the wizard, old values become defaults.'},
@@ -2473,6 +2480,22 @@ PROTOCOL_ALIASES = {
     },
 }
 
+_PLURAL_S = re.compile(r"(?<!\w)(\d+(?:\.\d+)?)((?:\s+[A-Za-z]+)*?)\s+([A-Za-z]+)\(s\)")
+
+def plural_en(text):
+    """把英文文案里的 machine plural 标记（task(s)）按已填入的数字展开；tr.py 无依赖版本和这里保持同一规则。"""
+    def one(m):
+        word = m.group(3)
+        return m.group(1) + m.group(2) + " " + (word if float(m.group(1)) == 1 else word + "s")
+    return _PLURAL_S.sub(one, text)
+
+
+def count_en(n, singular, plural=""):
+    """英文计数短语：1 用单数，其余用复数；中文不按英语单复数变形，不调用这里。"""
+    try: one = int(n) == 1
+    except (TypeError, ValueError): one = False
+    return f"{n} {singular if one else (plural or singular + 's')}"
+
 
 def _fields(text):
     return {part[1].split(".", 1)[0].split("[", 1)[0] for part in string.Formatter().parse(text) if part[1] is not None}
@@ -2497,8 +2520,9 @@ def tr(lang, key, **params):
     except KeyError as e: raise KeyError(f"i18n 没有这个文案键：{key}") from e
     try: text = row[lang]
     except KeyError as e: raise KeyError(f"i18n 文案 {key} 没有语言 {lang!r}") from e
-    try: return text.format(**params)
+    try: out = text.format(**params)
     except KeyError as e: raise KeyError(f"i18n 文案 {key} 缺参数 {e.args[0]!r}") from e
+    return plural_en(out) if lang == "en" else out
 
 
 ALIAS_NAMESPACES = ("task_do", "line_kind", "template", "session", "deliver_target", "value_misc", "deliver_cat", "yesno", "reason")   # 可选值归一、英文实例里可选值显示英文都查这几张表

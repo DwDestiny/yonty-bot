@@ -48,7 +48,8 @@ def _ex_task(tk, x, yes, why):
         st = "expired" if why == "超时自动拒绝" else "rejected"
         if t["status"] != st and t["status"] == "pending": br.tasks.update(t["id"], status=st)
         who = br.owner_as(br.owner_dm_task(t))   # 任务的原会话是主人私聊：对主人说“你”；群、同事那儿说主人的名字
-        br.task_say(t, n + T('（') + t['title'] + T('）') + (T('等了 {0}，没人批，先挂起，{1}之后还能补批。', br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG), who) if st == "expired" else T('{0}没批。', who)), f"ap{t['id']}{st}")
+        msg = br.tasks.tr("task.approval_expired_notice", ref=n, title=t['title'], duration=br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG), who=who) if st == "expired" else br.tasks.tr("task.approval_rejected_notice", ref=n, title=t['title'], who=who)
+        br.task_say(t, msg, f"ap{t['id']}{st}")
         return T('{0} 不做了。', n) if st == "rejected" else T('{0} 挂起了。', n)
     br.tasks.update(t["id"], status="approved", approved_at=time.time())
     br.task_say(t, T('{0}批了 {1}（{2}），开工后在这儿报进度。', br.owner_as(br.owner_dm_task(t)), n, t['title']), f"ap{t['id']}")
@@ -254,9 +255,11 @@ def perm_command(ev, text, owner):
     """/allow /always /deny pN；/approve /reject 收 pN 和老编号；/perms。不是这些返回 None。"""
     sreg = br.tasks._mod("slash_registry")
     verbs = [sreg.token(sreg.COMMAND_REGISTRY[c], br.tasks.present.approval_cmd).lstrip("/") for c in ("allow", "always", "deny", "approve", "reject")]
-    m = re.match(r"^/(" + "|".join(re.escape(v) for v in verbs) + r")\s+(\S+)\s*$", text)
+    m = re.match(r"^/(" + "|".join(re.escape(v) for v in verbs) + r")(?:\s+(\S+))?\s*$", text)
     if m:
         verb, ref = m.groups()
+        if not ref:
+            return None if verb in ("approve", "reject") else br.tasks._me().tr("perms.command_usage", verb=verb)
         choice = {"allow": "once", "approve": "once", "always": "always", "deny": "deny", "reject": "deny"}[verb]
         tk = br.tasks._me()
         pid = ref if re.fullmatch(r"p\d+", ref) else None
@@ -267,7 +270,7 @@ def perm_command(ev, text, owner):
                 pid = x["id"]
         if not pid:
             if verb in ("approve", "reject"): return None   # /approve 短名#N：任务审批另有处理
-            return T('写法：/{0} pN（权限请求的编号）。', verb)
+            return tk.tr("perms.command_usage", verb=verb)
         if not owner: return T('权限请求只有主人能定。')
         return br.perm_decide(pid, choice, br.OWNER_NAME)
     perms_tok = sreg.token(sreg.COMMAND_REGISTRY["perms"], br.tasks.present.approval_cmd)
