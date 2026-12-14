@@ -1286,6 +1286,13 @@ class EnH4ScanTest(EnDay):
         trmod = importlib.util.module_from_spec(spec); spec.loader.exec_module(trmod)
         self.assertEqual(trmod.T('{0} 个', 1), '1 task')
         self.assertEqual(trmod.T('{0} 个', 2), '2 tasks')
+        self.assertEqual(trmod.T(' {0} 分钟', 1), ' 1 minute')
+        self.assertEqual(trmod.T(' {0} 分钟', 2), ' 2 minutes')
+        retro = self.t.tr('retro.head', days=1, n=1, clean=0, failed=0, redo=1, next=1, cost=0)
+        self.assertIn('1 task ended in the last 1 day', retro)
+        self.assertIn('1 rework round', retro)
+        self.assertIn('1 normal next-step round', retro)
+        self.assertNotIn('(s)', retro)
 
         n = len(self.owner_saw())
         self.say('/allow')

@@ -55,10 +55,10 @@ TEXT = {
     "grant.not_regular": {"zh": "这个路径现在不是普通文件或目录，读不到。", "en": "This path is not currently a regular file or directory, so it cannot be read."},
     "grant.missing": {"zh": "这个路径现在不存在，读不到。", "en": "This path no longer exists, so it cannot be read."},
     "grant.binary": {"zh": "这是二进制文件，读不到。", "en": "This is a binary file, so it cannot be read."},
-    "grant.file_head": {"zh": "[读权限 {id}] {path}\n第 {first} 行到 {last} 行，共 {total} 行；本段 {bytes} 字节。", "en": "[read approval {id}] {path}\nLines {first}-{last} of {total}; {bytes} bytes in this page."},
+    "grant.file_head": {"zh": "[读权限 {id}] {path}\n第 {first} 行到 {last} 行，共 {total} 行；本段 {bytes} 字节。", "en": "[read approval {id}] {path}\nLines {first}-{last} of {total}; {bytes} byte(s) in this page."},
     "grant.no_content": {"zh": "这一段没有内容或没有命中。", "en": "No content or matches in this page."},
     "grant.next": {"zh": "下一页：{cmd}", "en": "Next page: {cmd}"},
-    "grant.list_head": {"zh": "[读权限 {id}] 清单\n第 {first} 到 {last} 项；本段 {bytes} 字节。", "en": "[read approval {id}] listing\nEntries {first}-{last}; {bytes} bytes in this page."},
+    "grant.list_head": {"zh": "[读权限 {id}] 清单\n第 {first} 到 {last} 项；本段 {bytes} 字节。", "en": "[read approval {id}] listing\nEntries {first}-{last}; {bytes} byte(s) in this page."},
     "grant.next_list": {"zh": "下一页：{cmd}", "en": "Next page: {cmd}"},
     "grant.bad_range": {"zh": "--offset 写 行号 或 行号.字节位置，--limit 写 1 到 1000。", "en": "--offset must be LINE or LINE.BYTE, and --limit must be 1 to 1000."},
     "grant.since_jsonl": {"zh": "--since 只对 .jsonl 按行里的时间过滤；清单才按修改时间过滤。", "en": "--since filters .jsonl lines by their timestamps; only listings are filtered by modification time."},
@@ -234,7 +234,7 @@ TEXT = {
     "tree.ctx.redo_missing": {"zh": "重做自 {ref}：上一份报告这次没带进来{hint}", "en": "Redone from {ref}: the previous report is not included this time{hint}"},
     "tree.ctx.local_path": {"zh": "<本机路径>", "en": "<local path>"},
     "tree.redo.from": {"zh": "重做自 {ref}", "en": "redone from {ref}"},
-    "tree.redo.escalate": {"zh": "做完的任务连着退回 {n} 回", "en": "the finished task has been sent back {n} times in a row"},
+    "tree.redo.escalate": {"zh": "做完的任务连着退回 {n} 回", "en": "the finished task has been sent back {n} time(s) in a row"},
     "tree.redo.escalated": {"zh": "{why}，新节点一建就在高一档上（{model}，思考 {effort}）。", "en": "{why}; the new node starts one tier up ({model}, {effort} effort)."},
     "task.redo.tier": {"zh": "这一回换高一档接手（{model}，思考 {effort}）。", "en": "This attempt is taken over one tier up ({model}, {effort} effort)."},
     "task.redo.report": {"zh": "上一份报告（摘录）：\n{text}", "en": "Previous report (excerpt):\n{text}"},
@@ -425,7 +425,7 @@ TEXT = {
     "upgrade.error_internal": {"zh": "内部错误", "en": "internal error"},
     "upgrade.rollback_down_legacy": {"zh": "旧版本也没确认起来", "en": "old version did not come up"},
     "update.rollback_bad": {"zh": "退回 {old} 也没成，当前可能不可用；请重新安装 {tool} 或恢复备份后重试", "en": "rolling back to {old} failed too and it may be unavailable; reinstall {tool} or restore the backup, then retry"},
-    "update.run_timeout": {"zh": "操作超过 {minutes} 分钟没完成", "en": "the operation did not finish within {minutes} minutes"},
+    "update.run_timeout": {"zh": "操作超过 {minutes} 分钟没完成", "en": "the operation did not finish within {minutes} minute(s)"},
     "update.run_timeout_one": {"zh": "操作超过 1 分钟没完成", "en": "the operation did not finish within 1 minute"},
     "upgrade.launch_failed": {"zh": "升级没开始：{detail} 当前服务仍是 {version}，仍在跑；升级还没动，不需要回滚。下一步：修好上面的原因后再发 /upgrade。", "en": "The upgrade did not start: {detail} The current service is still {version} and still running; nothing was changed, so no rollback was needed. Next step: fix the cause above, then send /upgrade again."},
     "upgrade.failed_current": {"zh": "升级没成。当前服务仍是 {version}，仍在跑；没有切换，不需要回滚。原因：{detail} 下一步：修好原因后再发 /upgrade。", "en": "The upgrade failed. The current service is still {version} and still running; nothing was switched, so no rollback was needed. Cause: {detail} Next step: fix the cause and send /upgrade again."},
@@ -1255,14 +1255,14 @@ TEXT = {
     "team.gate.projects_bad": {"zh": "projects.json 形状不对或损坏：{err}；主人在终端修好它再派活", "en": "projects.json is corrupt or has an invalid shape: {err}; the owner must fix it in the terminal before dispatching"},
     "handoff.failed": {"zh": "转交 {what} 没成：{why}", "en": "Handoff to {what} failed: {why}"},
     "projects.file_broken_dispatch": {"zh": "活没派出去。state/projects.json 写坏了：{err}。主人在终端把这份文件改好（内容是 JSON，每个项目一条；repos 是仓库路径列表，aliases 是旧短名列表），改好前派不出活，改好后把刚才的话再发一遍", "en": "Nothing was dispatched. state/projects.json is broken: {err}. The owner should fix the file in a terminal (it is JSON, one entry per project; repos is a list of repository paths and aliases a list of old short names); nothing can be dispatched until it is fixed — resend the message afterwards"},
-    "grant.bytes": {"zh": "{n} 字节", "en": "{n} bytes"},
+    "grant.bytes": {"zh": "{n} 字节", "en": "{n} byte(s)"},
     "grant.dir": {"zh": "目录", "en": "directory"},
     "grant.err.read_syntax": {"zh": "--read 看不懂：{error}", "en": "could not parse --read: {error}"},
     "grant.err.read_required": {"zh": "--read 要写路径，几个用空格分开", "en": "--read must contain paths separated by spaces"},
     "grant.err.too_many_paths": {"zh": "一次最多申请 {n} 个路径", "en": "request at most {n} paths at a time"},
     "grant.err.why_required": {"zh": "--why 要写做什么用", "en": "--why must say what this is for"},
     "grant.err.ttl_minutes": {"zh": "--ttl 写分钟数", "en": "--ttl must be a number of minutes"},
-    "grant.err.ttl_range": {"zh": "--ttl 在 1 到 {n} 分钟之间", "en": "--ttl must be between 1 and {n} minutes"},
+    "grant.err.ttl_range": {"zh": "--ttl 在 1 到 {n} 分钟之间", "en": "--ttl must be between 1 and {n} minute(s)"},
     "grant.err.path_absolute_request": {"zh": "{path} 要写绝对路径", "en": "{path} must be an absolute path"},
     "grant.err.cannot_request": {"zh": "{path} 不能申请（{why}），服务不会读，也不会发给主人", "en": "{path} cannot be requested ({why}); the service will not read it or send it to the owner"},
     "grant.err.path_missing": {"zh": "{path} 不存在", "en": "{path} does not exist"},
@@ -1275,12 +1275,12 @@ TEXT = {
     "grant.never_reason.codeup": {"zh": "代码平台的凭据", "en": "code platform credentials"},
     "grant.never_reason.secret_name": {"zh": "名字像凭据", "en": "the name looks like a credential"},
     "grant.request_wrote_as": {"zh": "，申请时写的是 {path}", "en": "; requested as {path}"},
-    "grant.card_head": {"zh": "【读权限申请 {id}】{ttl} 分钟内回 {approve} 批准，{reject} 不批。\n{requester} 要读：", "en": "[Read permission request {id}] Reply {approve} within {ttl} minutes to approve it, or {reject} to deny it.\n{requester} wants to read:"},
+    "grant.card_head": {"zh": "【读权限申请 {id}】{ttl} 分钟内回 {approve} 批准，{reject} 不批。\n{requester} 要读：", "en": "[Read permission request {id}] Reply {approve} within {ttl} minute(s) to approve it, or {reject} to deny it.\n{requester} wants to read:"},
     "grant.dest.inbox": {"zh": "你的收件箱", "en": "your inbox"},
     "grant.dest.chat": {"zh": "你这个会话的下一轮开头", "en": "the start of the next turn in this conversation"},
     "grant.id_clause": {"zh": "，编号 {id}", "en": " (id {id})"},
     "grant.perm_clause": {"zh": "（权限请求 {pid}，读申请 {id}）", "en": " (permission request {pid}, read request {id})"},
-    "grant.request_receipt": {"zh": "申请已发给主人{perm}，{ttl} 分钟内有效。批了以后用 {cmd} grant --do read --id {id} 分页读；小内容会先送到{dest}；没批、过期就拿不到，别换路去读。先做别的，不用等。", "en": "The request has been sent to the owner{perm}. It is valid for {ttl} minutes. After approval, page through it with {cmd} grant --do read --id {id}; small content is first delivered to {dest}. If it is not approved or expires, you will not receive it; do not try another route. Continue with other work instead of waiting."},
+    "grant.request_receipt": {"zh": "申请已发给主人{perm}，{ttl} 分钟内有效。批了以后用 {cmd} grant --do read --id {id} 分页读；小内容会先送到{dest}；没批、过期就拿不到，别换路去读。先做别的，不用等。", "en": "The request has been sent to the owner{perm}. It is valid for {ttl} minute(s). After approval, page through it with {cmd} grant --do read --id {id}; small content is first delivered to {dest}. If it is not approved or expires, you will not receive it; do not try another route. Continue with other work instead of waiting."},
     "grant.no_request": {"zh": "没有读权限申请 {id}。", "en": "There is no read permission request {id}."},
     "grant.status.approved": {"zh": "批过了", "en": "already approved"},
     "grant.status.given": {"zh": "批过、内容也交了", "en": "approved and delivered"},
@@ -1288,7 +1288,7 @@ TEXT = {
     "grant.status.expired": {"zh": "过期了", "en": "expired"},
     "grant.status.revoked": {"zh": "收回了", "en": "revoked"},
     "grant.already": {"zh": "{id} 已经{state}。", "en": "{id} is {state}."},
-    "grant.request_expired": {"zh": "{id} 过期了（{ttl} 分钟内有效），让它重新申请。", "en": "{id} expired (it was valid for {ttl} minutes); ask it to request again."},
+    "grant.request_expired": {"zh": "{id} 过期了（{ttl} 分钟内有效），让它重新申请。", "en": "{id} expired (it was valid for {ttl} minute(s)); ask it to request again."},
     "grant.reject_timeout_body": {"zh": "读取申请 {id}（{why}）超时没人定，自动拒绝并挂起；主人之后补批了会再叫你。别换路去读。", "en": "Read request {id} ({why}) timed out with no decision and was automatically denied and suspended; if the owner approves it later, you will be called again. Do not try another way to read it."},
     "grant.rejected_body": {"zh": "主人没批读取申请 {id}（{why}）。别换路去读，按没有这份资料的路子接着干。", "en": "The owner did not approve read request {id} ({why}). Do not try another way to read it; continue as if this material is unavailable."},
     "grant.rejected_owner": {"zh": "{id} 不批，告诉 {who} 了。", "en": "{id} denied; {who} has been told."},
@@ -1609,7 +1609,7 @@ TEXT = {
     "decide.why.bad_key_file": {"zh": "key_file 写得不对", "en": "key_file is misconfigured"},
     "decide.report_fallback": {
         "zh": "退回本机规则 {n} 次（后端开跑前要用的东西不在，这些没算进上面的判断）。",
-        "en": "Fell back to local rules {n} times (what the backend needs was missing; these are not counted above).",
+        "en": "Fell back to local rules {n} time(s) (what the backend needs was missing; these are not counted above).",
     },
     "status.decide_key_missing": {
         "zh": "判断后端 {backend} 没配钥匙，现在用本机规则。把密钥文件放在 {path}，里面只写密钥一行；放下后下一次判断就会用。",
@@ -1628,7 +1628,7 @@ TEXT = {
     "status.menu_unsubscribed": {"zh": "飞书菜单没订阅事件，见 {doc}。", "en": "Bot menu events are not subscribed; see {doc}."},
     "decide.summary_head": {"zh": "决策点实验：", "en": "Decision-point experiments:"},
     "decide.summary_line": {"zh": "{point}：{mode}。{mean}", "en": "{point}: {mode}. {mean}"},
-    "decide.summary_fallback": {"zh": "退回本机规则 {n} 次（后端开跑前要用的东西不在；这些没算进正常判断：判了 {judged} 批，出错 {errors} 次）。", "en": "Fell back to local rules {n} times (what the backend needs was missing; these are not counted as normal judgments: {judged} batches judged, {errors} errors)."},
+    "decide.summary_fallback": {"zh": "退回本机规则 {n} 次（后端开跑前要用的东西不在；这些没算进正常判断：判了 {judged} 批，出错 {errors} 次）。", "en": "Fell back to local rules {n} time(s) (what the backend needs was missing; these are not counted as normal judgments: {judged} batch(s) judged, {errors} error(s))."},
     "decide.usage": {"zh": "用法：/decide 看摘要；/decide detail 看具体数字", "en": "Usage: /decide for a summary; /decide detail for the figures"},
     "decide.mode.off": {"zh": "关着", "en": "turned off"},
     "decide.mode.shadow": {"zh": "只记录", "en": "shadow"},
@@ -1641,16 +1641,16 @@ TEXT = {
     "decide.mean.on.ambient": {"zh": "便宜模型先判断该不该开口；明显不该就不叫醒，拿不准或出错仍照原路。", "en": "the cheap model decides first; clearly quiet messages do not wake the assistant, while uncertain cases and errors keep the old path."},
     "decide.mean.on.task": {"zh": "便宜模型先估计任务难度，再按结果影响起步模型；拿不准或出错仍按原规则。", "en": "the cheap model estimates task difficulty first and can affect the starting model; uncertain cases and errors keep the old rules."},
     "decide.detail_hint": {"zh": "看具体数字：/decide detail", "en": "See the figures: /decide detail"},
-    "retro.no_finished": {"zh": "最近 {days} 天没有结束的任务。", "en": "No tasks ended in the last {days} days."},
-    "retro.head": {"zh": "最近 {days} 天结束 {n} 个任务：一次过 {clean}，没做成 {failed}，返工 {redo} 轮（另有 {next} 轮是正常下一步，不算），花费 {cost} 美元当量。", "en": "{n} tasks ended in the last {days} days: {clean} passed first time, {failed} did not succeed, {redo} rework rounds (plus {next} normal next-step rounds, not counted), cost {cost} USD equivalent."},
+    "retro.no_finished": {"zh": "最近 {days} 天没有结束的任务。", "en": "No tasks ended in the last {days} day(s)."},
+    "retro.head": {"zh": "最近 {days} 天结束 {n} 个任务：一次过 {clean}，没做成 {failed}，返工 {redo} 轮（另有 {next} 轮是正常下一步，不算），花费 {cost} 美元当量。", "en": "{n} task(s) ended in the last {days} day(s): {clean} passed first time, {failed} did not succeed, {redo} rework round(s) (plus {next} normal next-step round(s), not counted), cost {cost} USD equivalent."},
     "retro.causes": {"zh": "返工原因（按轮，一轮可有几个）：{causes}", "en": "Rework causes (by round; one round can have several): {causes}"},
     "retro.opus_craft": {"zh": "用 Opus 的 {opus_n} 个，占花费 {opus_share}；写了“画面:”、从 Opus 起步的 {craft_n} 个，占花费 {craft_share}。", "en": "{opus_n} used Opus, accounting for {opus_share} of cost; {craft_n} had “craft:” and started on Opus, accounting for {craft_share} of cost."},
     "retro.note": {"zh": "最值得注意：{text}", "en": "Most notable: {text}"},
-    "retro.note.cause": {"zh": "返工主要是“{cause}”（{n} 轮），先查这个环节。", "en": "rework is mostly “{cause}” ({n} rounds); check this part first."},
+    "retro.note.cause": {"zh": "返工主要是“{cause}”（{n} 轮），先查这个环节。", "en": "rework is mostly “{cause}” ({n} round(s)); check this part first."},
     "retro.note.unmarked": {"zh": "有 {n} 轮返工还没标原因，先补标，不然看不出问题在哪。", "en": "{n} rework rounds still have no cause label; label them first or the data will not show where the problem is."},
-    "retro.note.failed": {"zh": "{n} 个任务没做成，先看失败原因。", "en": "{n} tasks did not succeed; check why they failed first."},
-    "retro.note.verify": {"zh": "验证没过 {n} 次，先看验证为什么拦。", "en": "verification failed {n} times; check why it blocked completion first."},
-    "retro.note.clean_few": {"zh": "这一期没有返工；样本只有 {n} 个，别急着下结论。", "en": "there was no rework in this period, but the sample is only {n} tasks, so do not draw conclusions yet."},
+    "retro.note.failed": {"zh": "{n} 个任务没做成，先看失败原因。", "en": "{n} task(s) did not succeed; check why they failed first."},
+    "retro.note.verify": {"zh": "验证没过 {n} 次，先看验证为什么拦。", "en": "verification failed {n} time(s); check why it blocked completion first."},
+    "retro.note.clean_few": {"zh": "这一期没有返工；样本只有 {n} 个，别急着下结论。", "en": "there was no rework in this period, but the sample is only {n} task(s), so do not draw conclusions yet."},
     "retro.note.clean": {"zh": "这一期没有返工，保持现在的任务书、分配和验收。", "en": "there was no rework in this period; keep the current briefs, assignments, and acceptance checks."},
     "retro.summary_hint": {"zh": "角色、模型、思考等级、方案分工和项目分组在 /retro full。", "en": "Role, model, effort, plan-part, and project breakdowns are in /retro full."},
     "retro.usage": {"zh": "用法：/retro [天数] 看摘要；/retro full [天数] 看分组详情；/retro 复盘 [天数] 让模型分析一次", "en": "Usage: /retro [days] for a summary; /retro full [days] for detailed breakdowns; /retro review [days] for one model analysis"},
@@ -1719,7 +1719,7 @@ TEXT = {
     "tasks.accept_zero_prompt": {"zh": "[验收 {ref}] {title}\n仓库：{repo}。这一轮只做判断，不执行任何工具：读不到仓库，也写不了文件。\n{verify}\n你的角色：{role}。\n{body}\n\n任务书：\n{brief}", "en": "[Acceptance {ref}] {title}\nRepository: {repo}. This turn only judges and runs no tools: the repository cannot be read and files cannot be written.\n{verify}\nYour role: {role}.\n{body}\n\nTask brief:\n{brief}"},
     "tasks.accept_verify_line": {"zh": "派活时定的验证命令：{verify}。\n", "en": "Verification command set at dispatch: {verify}.\n"},
     "tasks.accept_judge_failed": {"zh": "验收判断没跑成", "en": "acceptance judgment did not finish"},
-    "tasks.zero_timeout": {"zh": "{agent} {minutes} 分钟没结束，已停掉", "en": "{agent} did not finish within {minutes} minutes and was stopped"},
+    "tasks.zero_timeout": {"zh": "{agent} {minutes} 分钟没结束，已停掉", "en": "{agent} did not finish within {minutes} minute(s) and was stopped"},
     "agents.zero_unreadable": {"zh": "{agent} 的输出读不懂（{why}），零工具单轮里不当正常输出放过", "en": "{agent}'s output could not be read ({why}); a zero-tool turn does not pass that as normal output"},
     "agents.zero_bad_head": {"zh": "JSON 对象之间出现了别的字符，开头是 {head}", "en": "characters other than a JSON object appeared between events, starting with {head}"},
     "agents.zero_bad_json": {"zh": "有一段括号闭合了，但不是合法的 JSON", "en": "a bracket-closed segment is not valid JSON"},
@@ -1745,13 +1745,13 @@ TEXT = {
     "bridge.err_note": {"zh": "（{why}。）", "en": "({why}.)"},
     "bridge.dispatch_fallback": {"zh": "（{label} 接不了：{why}，改用 {fallback}。）", "en": "({label} cannot take it: {why}; using {fallback} instead.)"},
     "bridge.dispatch_no_default": {"zh": "（{label} 接不了：{why}；也没有可改用的缺省智能体：{fallback_why}）", "en": "({label} cannot take it: {why}; and there is no default agent to use instead: {fallback_why})"},
-    "rules.too_big": {"zh": "规则文件 {total} 字节，超过 {name} 的 {limit}上限（{name} 按字节截断后面的，超了就不开工）。", "en": "The rules file is {total} bytes, over the {limit} limit for {name} ({name} truncates by bytes and will not start beyond it)."},
-    "rules.breakdown": {"zh": "准则、总览、常驻提示词和文件头共 {fixed} 字节，守则最大的几节：{big}。", "en": "Charter, overview, standing prompts and the file header take {fixed} bytes; the largest rules sections: {big}."},
+    "rules.too_big": {"zh": "规则文件 {total} 字节，超过 {name} 的 {limit}上限（{name} 按字节截断后面的，超了就不开工）。", "en": "The rules file is {total} byte(s), over the {limit} limit for {name} ({name} truncates by bytes and will not start beyond it)."},
+    "rules.breakdown": {"zh": "准则、总览、常驻提示词和文件头共 {fixed} 字节，守则最大的几节：{big}。", "en": "Charter, overview, standing prompts and the file header take {fixed} byte(s); the largest rules sections: {big}."},
     "rules.breakdown_task": {"zh": "这份文件里最大的一节：{big}。", "en": "The largest section in this file: {big}."},
-    "rules.section": {"zh": "“{title}”{n} 字节", "en": "“{title}” {n} bytes"},
+    "rules.section": {"zh": "“{title}”{n} 字节", "en": "“{title}” {n} byte(s)"},
     "rules.preamble": {"zh": "开头", "en": "preamble"},
-    "rules.limit_kb": {"zh": "{kb}KB（{n} 字节）", "en": "{kb}KB ({n} bytes)"},
-    "rules.limit_bytes": {"zh": "{n} 字节", "en": "{n} bytes"},
+    "rules.limit_kb": {"zh": "{kb}KB（{n} 字节）", "en": "{kb}KB ({n} byte(s))"},
+    "rules.limit_bytes": {"zh": "{n} 字节", "en": "{n} byte(s)"},
     "rules.trim": {"zh": "把用不上的节精简或删掉（办法类的内容 tasks.py docs 主控 里有）", "en": "Trim or delete the sections you do not need (how-to details are in tasks.py docs coordinator)"},
     "rules.trim_task": {"zh": "成员的规则文件只有准则、守则里的共享节、成员档案、常驻提示词和产品说明清单：精简 rules.shared 指的节、成员的设定或常驻提示词", "en": "A member's rules file holds only the charter, the shared rules sections, the member profile, standing prompts and the docs list: trim the sections named by rules.shared, the member's persona, or the standing prompts"},
     "rules.and": {"zh": "，", "en": " "},
@@ -2480,13 +2480,17 @@ PROTOCOL_ALIASES = {
     },
 }
 
-_PLURAL_S = re.compile(r"(?<!\w)(\d+(?:\.\d+)?)((?:\s+[A-Za-z]+)*?)\s+([A-Za-z]+)\(s\)")
+_PLURAL_S = re.compile(r"(?<!\w)(\d+(?:\.\d+)?)((?:\s+[A-Za-z-]+)*?)\s+([A-Za-z]+)\(s\)")
 
 def plural_en(text):
     """把英文文案里的 machine plural 标记（task(s)）按已填入的数字展开；tr.py 无依赖版本和这里保持同一规则。"""
     def one(m):
         word = m.group(3)
-        return m.group(1) + m.group(2) + " " + (word if float(m.group(1)) == 1 else word + "s")
+        if float(m.group(1)) == 1: out = word
+        elif word.endswith("y") and (len(word) < 2 or word[-2].lower() not in "aeiou"): out = word[:-1] + "ies"
+        elif word.endswith(("s", "x", "z", "ch", "sh")): out = word + "es"
+        else: out = word + "s"
+        return m.group(1) + m.group(2) + " " + out
     return _PLURAL_S.sub(one, text)
 
 

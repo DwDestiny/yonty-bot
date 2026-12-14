@@ -10,13 +10,17 @@ import json, os, re
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 _LANG, _EN = [None], [None]   # 各读一次缓存；测试置回 None 重读
 
-_PLURAL_S = re.compile(r"(?<!\w)(\d+(?:\.\d+)?)((?:\s+[A-Za-z]+)*?)\s+([A-Za-z]+)\(s\)")
+_PLURAL_S = re.compile(r"(?<!\w)(\d+(?:\.\d+)?)((?:\s+[A-Za-z-]+)*?)\s+([A-Za-z]+)\(s\)")
 
 def _plural_en(text):
     """英文实例的机器复数标记 task(s)：数字已经填好后按 1/非 1 展开，不把 (s) 露给人看。"""
     def one(m):
         word = m.group(3)
-        return m.group(1) + m.group(2) + " " + (word if float(m.group(1)) == 1 else word + "s")
+        if float(m.group(1)) == 1: out = word
+        elif word.endswith("y") and (len(word) < 2 or word[-2].lower() not in "aeiou"): out = word[:-1] + "ies"
+        elif word.endswith(("s", "x", "z", "ch", "sh")): out = word + "es"
+        else: out = word + "s"
+        return m.group(1) + m.group(2) + " " + out
     return _PLURAL_S.sub(one, text)
 
 
