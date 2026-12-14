@@ -4224,7 +4224,9 @@ def op_cli(name, argv):
     if name in ("tree", "need") and argv and not argv[0].startswith("-"): argv = ["--task", argv[0]] + list(argv[1:])   # tasks.py tree/need 短名#R
     if name == "need" and len(argv) >= 3 and argv[0] == "--task" and re.fullmatch(r"[oi]\d+", argv[2] or ""): argv = argv[:2] + ["--entry", argv[2]] + argv[3:]   # tasks.py need 短名#R oN / iN 单条打印
     try: a = ap.parse_args(argv)
-    except SystemExit: return out(False, _T('参数不对'), ops.usage(name))
+    except SystemExit as x:
+        if x.code == 0: raise   # --help 已经打印用法：正常退出，不再补一行参数不对
+        return out(False, _T('参数不对'), ops.usage(name))
     req = {k: v for k in list(o["args"]) + ["text"] if (v := getattr(a, k.replace("-", "_"), None)) is not None}
     if o.get("stdin") and "text" not in req:
         req["text"] = stdin_text()
