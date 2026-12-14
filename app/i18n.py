@@ -2492,8 +2492,7 @@ def plural_en(text):
 
 def count_en(n, singular, plural=""):
     """英文计数短语：1 用单数，其余用复数；中文不按英语单复数变形，不调用这里。"""
-    try: one = int(n) == 1
-    except (TypeError, ValueError): one = False
+    one = int(n) == 1
     return f"{n} {singular if one else (plural or singular + 's')}"
 
 
