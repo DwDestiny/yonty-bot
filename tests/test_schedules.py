@@ -68,6 +68,15 @@ class Lifecycle(unittest.TestCase):
         ok, msg = self.s.create(self.tk, fields(self.e.repo, 名字='坏时间', 时间表='每天 25:00'), owner_dm(self.e), [])
         self.assertFalse(ok); self.assertIn('每天 09:00', msg)
 
+    def test_unknown_or_nonshell_spec_tools_rejected(self):
+        """secfix G：定时任务范围-工具写不认识的工具名、非 shell 的限定都当场拒（和成员入口一个判法），不许静默建成。"""
+        ok, msg = self.s.create(self.tk, fields(self.e.repo, **{'范围-工具': 'Read FlyCutter'}), owner_dm(self.e), [])
+        self.assertFalse(ok); self.assertIn('FlyCutter', msg)
+        ok, msg = self.s.create(self.tk, fields(self.e.repo, **{'范围-工具': 'Edit(/safe/*)'}), owner_dm(self.e), [])
+        self.assertFalse(ok); self.assertIn('Bash(git:*)', msg)
+        ok, msg, sc = self.make(**{'范围-工具': 'Read Bash(git:*)'})
+        self.assertTrue(ok, msg)
+
     def test_tools_with_parameter_qualifier_survive_scope_file(self):
         """范围-工具里 Bash(git status:*) 这种带空格的限定是一个工具名：定时任务写进 scope.json 时不被拆碎，大小写和别名按统一入口归一。"""
         ok, msg, sc = self.make(**{'范围-工具': 'read Bash(git status:*)'})
