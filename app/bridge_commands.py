@@ -223,7 +223,7 @@ def tasks_text(mine):
     need = [t for t in live if t["status"] in ("waiting", "pending") and not t.get("held")]
     run = [t for t in live if t["status"] == "running"]
     rest = [t for t in live if t not in need and t not in run]
-    done = sorted((t for t in mine if t not in live_all and not tasks.is_chat_task(t) and not br.stale_task(t)), key=lambda t: -(t.get("updated") or 0))[:3]
+    done = sorted((t for t in mine if t not in live_all and not tasks.is_chat_task(t) and not tasks.is_need_root(t) and not br.stale_task(t)), key=lambda t: -(t.get("updated") or 0))[:3]
     if not live and not chats and not done: return tasks.tr("empty.tasks")
     who = len({t["requester"]["name"] for t in live + chats}) > 1
     if live:
@@ -495,6 +495,60 @@ def diff_text(t, path=""):
     return T('{0} 改了 {1} 个文件：\n', n, len(rows)) + "\n".join(body) + more + T('\n看某个文件：{0}/task diff {1} 路径{2}', br.BT, n, br.BT)
 
 
+def _final_report_event(t):
+    """任务最后一次带结局的回报事件；还没有就是 None。"""
+    for e in reversed(tasks.events(t["id"])):
+        if e.get("kind") in ("done", "failed", "lost") and (e.get("body") or e.get("text")): return e
+    return None
+
+
+def _unmet_lines(t, ev):
+    """没达成的项：交接档案里还挂着的待办，加上最后回报里服务写明没做成的原因；去重、限量，只用于展示。"""
+    rows = []
+    try: todo = str((tasks.sibling(t) or {}).get("todo") or "").strip()
+    except Exception:
+        br.log.exception("task detail todo not read")
+        todo = ""
+    none_words = {x.lower() for x in tasks.i18n.aliases("value_misc", "none")} | {"nothing", "no", "n/a"}
+    if todo and todo.strip(" 。.").lower() not in none_words:
+        rows += [x.strip() for x in todo.splitlines() if x.strip()]
+    marks = tuple(x.lower() for x in tasks.i18n.aliases("report_mark", "unmet"))
+    text = "\n".join(x for x in ((ev or {}).get("body"), (ev or {}).get("note"), (ev or {}).get("text")) if x)
+    for raw in text.splitlines():
+        line = raw.strip().lstrip("-·* ").strip()
+        low = line.lower()
+        if line and (any(m in low for m in marks) or re.search(r"\berrors?\s*[:：]", low)): rows.append(line)
+    if not rows and ev and t.get("status") in ("failed", "lost"):
+        first = next((x.strip().lstrip("-·* ").strip() for x in text.splitlines() if x.strip()), "")
+        if first: rows.append(first)
+    out, seen = [], set()
+    for x in rows:
+        key = re.sub(r"\s+", " ", x).lower()
+        if key not in seen:
+            seen.add(key); out.append(tasks.cut(x, 240))
+    return out[:8]
+
+
+def delivery_detail_lines(t):
+    """/task 固定的两栏：交付结果和没达成的项。还在跑、没回报过的也写明没有，让人不用猜详情是不是漏了。"""
+    ev = _final_report_event(t)
+    result = (((ev or {}).get("body") or (ev or {}).get("text") or "").strip())
+    sep = "" if tasks.LANG == "zh" else " "
+    lines = []
+    if result:
+        lines.append(tasks.tr("task.delivery.head"))
+        lines += tasks.cut(result, 1200).splitlines()
+    else:
+        lines.append(tasks.tr("task.delivery.head") + sep + tasks.tr("task.delivery.none"))
+    unmet = _unmet_lines(t, ev)
+    if unmet:
+        lines.append(tasks.tr("task.unmet.head"))
+        lines += ["· " + x for x in unmet]
+    else:
+        lines.append(tasks.tr("task.unmet.head") + sep + tasks.tr("task.unmet.none"))
+    return lines
+
+
 def task_detail(t, owner, full=False, private=False):
     """/task：现在在干什么、多久了、要不要人管。full（/task info）再加仓库、验证命令、收件箱这些。
     private：这句话是不是主人在私聊里问的。终端接手的真命令（完整路径、会话号）只在这时候给；同事和群里只说主人能在私聊里拿到。"""
@@ -502,6 +556,7 @@ def task_detail(t, owner, full=False, private=False):
     st = tasks.tr("chat.active") if tasks.is_chat_task(t) else tasks.LABEL.get(t["status"], t["status"])
     if t["status"] == "approved" and t.get("wait_why"): st += tasks.tr("task.wait_why", why=tasks.disp_wait_why(t["wait_why"]))
     lines = ([tasks.tr("chat.not_delivery")] if tasks.is_chat_task(t) else []) + [f"{n} {t['title']}", st + (tasks.tr("task.elapsed", age=br.age_text(t)) if t.get("started") and t["status"] in tasks.ACTIVE else "")]
+    if not tasks.is_chat_task(t): lines += delivery_detail_lines(t)
     if t.get("superseded_by"): lines.append(tasks.tr("tree.superseded.by", ref=tasks.tref(t["superseded_by"])))   # 旧尝试只留一行：被谁顶替
     if t.get("redo_of"): lines.append(tasks.tr("tree.redo.from", ref=tasks.tref(t["redo_of"])))
     if (t.get("prior") or {}).get("head"): lines.append(tasks.tr("tree.prior.head", ref=t["prior"]["ref"], head=t["prior"]["head"]))

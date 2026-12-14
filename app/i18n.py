@@ -479,6 +479,10 @@ TEXT = {
     "task.asked": {"zh": "问的是：{text}", "en": "Asked: {text}"},
     "task.plan": {"zh": "计划：", "en": "Plan:"},
     "task.progress": {"zh": "最近进展：{text}", "en": "Latest progress: {text}"},
+    "task.delivery.head": {"zh": "交付结果：", "en": "Delivery result:"},
+    "task.delivery.none": {"zh": "还没有交付结果。", "en": "No delivery result yet."},
+    "task.unmet.head": {"zh": "没达成的项：", "en": "Unmet items:"},
+    "task.unmet.none": {"zh": "没有记录。", "en": "None recorded."},
     "task.cost": {"zh": "花费 {cost}，检查点 {budget} 美元当量", "en": "Spent {cost}, cap {budget} USD-equivalent"},
     "task.cost.lead": {"zh": "花费 {cost} 美元当量（负责人任务，不设单任务检查点）", "en": "Spent {cost} USD-equivalent (team-lead task; no per-task checkpoint)"},
     "task.more": {"zh": "{info} 看仓库、工作树、基准、验证、收件箱；{diff} 看改了哪些文件", "en": "{info} shows the repository, worktree, base, verification and inbox; {diff} shows which files changed"},
@@ -2387,6 +2391,11 @@ PROTOCOL_ALIASES = {
         "需求": {"zh": ["需求"], "en": ["requirements", "analyst"], "legacy": []},
         "验收": {"zh": ["验收"], "en": ["acceptance"], "legacy": []},
         "项目经理": {"zh": ["项目经理"], "en": ["project manager"], "legacy": []},
+    },
+    # 从任务最后回报里认“没达成”的内部比对词（不是给人看的固定文案；zh/en 都认，服务原文和智能体总结都可能写）
+    "report_mark": {
+        "unmet": {"zh": ["没建成", "没创建", "没推上去", "没推送", "没通过", "没过", "没跑完", "没做完", "没完成", "没达成", "做不成", "按失败", "权限没批"],
+                  "en": ["blocked", "failed", "not created", "not built", "was not created", "could not", "couldn't", "unable", "not completed", "not achieved"], "legacy": []},
     },
     # 上级处置卡点任务的动作：手写中英文都经 canon 归一，存盘仍是固定中文词
     "ctl_act": {

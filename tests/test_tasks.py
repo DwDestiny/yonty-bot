@@ -2713,6 +2713,31 @@ class TaskNotFoundTest(unittest.TestCase):
         self.assertEqual(self.b.not_found('b#9', pool).splitlines()[2], '· b#2 乙')
 
 
+class TaskDeliveryDetailTest(unittest.TestCase):
+    """/tasks 不把开着的需求根当完成；/task 固定写交付结果和没达成的项。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def test_open_need_root_is_not_listed_as_recently_finished(self):
+        root = self.t.create_need_root(str(self.e.repo), '登录改造', '把登录改成手机号')
+        done = self.e.task(title='做完的活', status='done', finished=time.time())
+        out = self.b.tasks_text([root, done])
+        self.assertIn('最近结束', out); self.assertIn(self.t.ref(done), out)
+        self.assertNotIn(self.t.ref(root), out, '仍 open 的需求根不能进“最近结束”')
+
+    def test_detail_always_shows_delivery_result_and_unmet_items(self):
+        t = self.e.task(title='交付', status='done', finished=time.time())
+        body = '结论：PASS（服务复跑验证命令通过）\n\n做完了登录改造。\n\n服务已推送分支 bot/proj-1，合并请求没建成：远端拒绝了草稿请求'
+        self.t.event(t['id'], 'done', body, body=body, note='\n\n（服务注：成员没提交的改动服务已代为提交。）')
+        out = self.b.task_detail(self.t.load(t['id']), True)
+        self.assertIn('交付结果：', out); self.assertIn('做完了登录改造', out)
+        self.assertIn('没达成的项：', out); self.assertIn('合并请求没建成：远端拒绝了草稿请求', out)
+        live = self.e.task(title='在跑', status='running')
+        live_out = self.b.task_detail(live, True)
+        self.assertIn('交付结果：', live_out); self.assertIn('没达成的项：', live_out)
+
+
 class TaskBranchDisplayTest(unittest.TestCase):
     """体验批 C：没开工的任务详情里不显示分支那一行（不拿“还没开工”当分支名），开工以后才显示。"""
 
