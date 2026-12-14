@@ -584,7 +584,7 @@ def handover(ev, result, errs=None):
     else:
         if any(getattr(x, "internal", False) for x in bad): br.log.info("handoff refusal not shown (no retry prompt): %s", " | ".join(str(x) for x in bad)[:300])
         shown = [x for x in bad if not getattr(x, "internal", False)]
-        if shown: result += "\n\n" + "\n".join(T('（') + getattr(x, "owner_text", str(x)) + T('。') + T('）') for x in shown)   # 两头话不一样的用主人版
+        if shown: result += "\n\n" + "\n".join(T('（') + tasks.sentence_body(str(getattr(x, "owner_text", str(x)))) + T('。') + T('）') for x in shown)   # 两头话不一样的用主人版
     return result.strip()
 
 

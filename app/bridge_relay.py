@@ -66,7 +66,7 @@ def ctl_human(x):
 
 
 def ctl_said(bad):
-    return "\n".join(T('（') + br.ctl_human(x) + T('。') + T('）') for x in bad)
+    return "\n".join(T('（') + tasks.sentence_body(br.ctl_human(x)) + T('。') + T('）') for x in bad)
 
 
 def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
@@ -81,7 +81,7 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
             try: e, say = br.ctl_drop(arg, (rec.get("why") or "").strip(), who, own, told, idem)
             except Exception as x: br.log.exception("plan drop failed"); e, say = tasks.tr("error.internal_short"), ""
             if e: bad.append(T('撤方案 {0}：{1}，没撤', rec['name'], e))
-            if say: keep.append(T('（') + say + T('。') + T('）'))
+            if say: keep.append(T('（') + tasks.sentence_body(say) + T('。') + T('）'))
             continue
         what, s, arg, why = rec["do"], rec["task"], (rec.get("arg") or "").strip(), (rec.get("why") or "").strip()
         n += 1
@@ -513,7 +513,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
         if cli and (tasks.BUDGET_RE.search(body) or tasks.UNLOCK_ACCEPT_ZH in body): return T('（命令行投递叫起来的这一轮不改预算、不放开验收，没转。）')
         if w := team.release_held(x, body):   # 任务回报、提问、告警这一轮主人没说过话：负责人的发版指令不转（3.19.6）
             msg = (T('给 {0} 的指令要发版（{1}），没转：这一轮{2}没说过话，发版要{3}点头。先用 {4} send --to 主控 --kind 问题 问{5}，{6}点过头的那一轮再用 {7} instruct --task {8} --release 发到哪一步；不是发版就去掉 --release 再交', n, w, br.OWNER_NAME, br.OWNER_NAME, br.TASKS_CMD, br.OWNER_NAME, br.OWNER_NAME, br.TASKS_CMD, n))
-            return T('（') + msg + T('。') + T('）')
+            return T('（') + tasks.sentence_body(msg) + T('。') + T('）')
         if x["status"] in ("pending", "cancelled", "rejected", "expired"): return T('（{0} {1}，没转。）', n, tasks.LABEL.get(x['status']))
         br.task_follow_put(tid, None, False, body, key, memo=True)   # 5.0（规格 12.4）：主控写的追加话是留言，署主控、不带主人身份、不动预算、不改任务状态、不叫醒；叫得醒任务的只有主人的话和上级成员的指令。cls=指令（MR2 审查后裁定 1，同 task_follow）：取消时转给下一轮，不进 adds
         br.close_requests(dict(br.relay_ev(t), **({"sender_id": ""} if cli else {})), x)   # 命令行投递叫起来的那一轮不算人回了
