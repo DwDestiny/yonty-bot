@@ -95,8 +95,35 @@ def _ex_schedupd(tk, x, yes, why):
         raise
 
 
+def _ex_fetchrepo(tk, x, yes, why):
+    """项目外仓库的主人批准执行器（#284）：批了才解析 MR 分支并落盘；结果和失败都回进任务收件箱（恢复类，一处调用）。"""
+    spec = dict((x.get("exec") or {}).get("spec") or {})
+    t = br.tasks.load(int(spec.get("task") or 0)) if spec else None
+    n = br.tasks.ref(t) if t else str((x.get("exec") or {}).get("ref") or "")
+    if yes and (not t or t.get("status") not in ("running", "waiting", "approved")):
+        return tk.tr("fetch.owner_failed", ref=n or "?", error=tk.tr("fetch.worktree_missing"))
+    if not yes:
+        note, reply = tk.tr("fetch.denied", ref=n), tk.tr("fetch.denied", ref=n)
+    else:
+        req = {"repo": spec.get("input") or "", "ref": spec.get("ref") or ""}
+        try:
+            got, _direct = br.tasks.fetch_spec(t, req, resolve=True)
+            br.tasks.fetch_execute(t, got)
+        except ValueError as e:
+            err = str(e)
+            note, reply = tk.tr("fetch.inbox_failed", repo=spec.get("input") or "", error=err), tk.tr("fetch.owner_failed", ref=n, error=err)
+        else:
+            if got.get("mr"): detail = tk.tr("fetch.diff_detail", path="_ext/" + got["name"], target=got["mr"]["target"], source=got["mr"]["source"])
+            elif got.get("ref"): detail = tk.tr("fetch.branch_detail", branch=got["ref"])
+            else: detail = ""
+            note = tk.tr("fetch.inbox_result", repo=spec.get("input") or "", path="_ext/" + got["name"], detail=detail)
+            reply = tk.tr("fetch.owner_done", ref=n, path="_ext/" + got["name"])
+    if t: br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, note, kind="留言", cls=tk.RECOVERY_CLS)
+    return reply
+
+
 def perm_execs():
-    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "schedupd": _ex_schedupd, "reg": _ex_reg, "hook": _ex_hook}
+    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "schedupd": _ex_schedupd, "reg": _ex_reg, "hook": _ex_hook, "fetchrepo": _ex_fetchrepo}
 
 
 # ---------- 发给主人 ----------

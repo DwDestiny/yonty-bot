@@ -186,7 +186,7 @@ OPS_FEATURE_FILES = {
 
 # 没有 --do 的子命令按命令名对账。它们不是主人手敲的入口，但都是智能体请服务办事的命令面；
 # 集中进 agent-ops.md，schedule 同时属于定时功能。新增命令默认归 agent-ops.md，确实不该进地图才单独登记理由。
-PLAIN_OPS_FEATURE_FILES = {'schedule': 'schedules.md'}
+PLAIN_OPS_FEATURE_FILES = {'schedule': 'schedules.md', 'fetch': 'fetchrepo.md'}
 PLAIN_OPS_DEFAULT_FILE = 'agent-ops.md'
 
 # EXTRA_REQUIRED 只登记“命令登记表的 token 收不进去、但主人地图必须单独验”的变体或结果。
@@ -373,7 +373,7 @@ class FeatureMapRatchet(unittest.TestCase):
     def test_ops_without_do_join_reconciliation_by_command_name(self):
         """没有 --do 的 tasks.py 子命令也是服务命令面：低成本按子命令名纳入对账，不再靠口头清单。"""
         plain = plain_ops_names()
-        self.assertEqual(23, len(plain), '无 --do 子命令数量变了：先看该不该进对账，再改这个断言')
+        self.assertEqual(24, len(plain), '无 --do 子命令数量变了：先看该不该进对账，再改这个断言')
         covered = {key.split(':', 1)[1] for key, _label, _target, _marker in coverage_rows() if key.startswith('plain:')}
         self.assertEqual(set(plain), covered, '无 --do 子命令要按命令名进对账；缺：' + ', '.join(sorted(set(plain) - covered)))
 

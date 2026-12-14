@@ -12,21 +12,24 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .base import Caps, MergeRequest, Platform, RepoRef, tr
+from .base import Caps, MRLink, MergeRequest, Platform, RepoRef, is_local, tr
 
 DEFAULT_TOKEN = "~/.config/codeup/token"
 DEFAULT_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
+# 本地裸仓库的路径（可带 file://），目录是 …/codeup.aliyun.com/<org>/<repo>：测试和离线替身按 GitHub 镜像同一套认法
+MIRROR = re.compile(r"^(?:file://)?(?:.*/)?codeup\.aliyun\.com/([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
 
 
 class CodeupPlatform(Platform):
     name = "codeup"
     label = "Codeup"
     caps = Caps(merge_request_create=True, merge_request_status=False, review_events=False,
-                review_comment=False, ci_status=False, cloud_clone=False, draft_mr=True)
+                review_comment=False, ci_status=False, cloud_clone=False, draft_mr=True,
+                parse_mr_url=True, mr_refs=True)
 
     def parse_remote(self, url):
         text = str(url or "").strip()
-        m = re.match(r"^(?:https://(?:[^/@\s]+@)?codeup\.aliyun\.com(?::\d+)?/|git@codeup\.aliyun\.com:|ssh://git@codeup\.aliyun\.com/)(.+?)/?$", text, re.I)
+        m = re.match(r"^(?:https://(?:[^/@\s]+@)?codeup\.aliyun\.com(?::\d+)?/|git@codeup\.aliyun\.com:|ssh://git@codeup\.aliyun\.com/)(.+?)/?$", text, re.I) or (MIRROR.match(text) if is_local(text) else None)
         if not m: return None
         path = m.group(1).strip("/")
         if path.endswith(".git"): path = path[:-4]
@@ -36,6 +39,35 @@ class CodeupPlatform(Platform):
         web = "https://codeup.aliyun.com/" + path
         return RepoRef(platform=self.name, host="codeup.aliyun.com", path=path, slug=path,
                        web_url=web, clone_url=web + ".git")
+
+    def parse_mr_url(self, url):
+        """Codeup 合并请求链接。线上 detailUrl 历代有 change_requests/changeRequests 两种写法，都认。"""
+        text = str(url or "").strip()
+        m = re.match(r"^https://codeup\.aliyun\.com/(.+?)/(?:change_requests|changeRequests|merge_requests)/(\d{1,10})(?:[/?#].*)?$", text)
+        if not m: return None
+        ref = self.parse_remote("https://codeup.aliyun.com/" + m.group(1).strip("/"))
+        return MRLink(repo=ref, number=m.group(2), url=text.split("?", 1)[0].split("#", 1)[0]) if ref else None
+
+    def mr_refs(self, link, run=None, cfg=None, api=None):
+        """经云效 OpenAPI 取源分支和目标分支。先按路径查仓库号，再 GET changeRequests/<localId>。"""
+        if isinstance(link, str): link = self.parse_mr_url(link)
+        if not isinstance(link, MRLink) or link.repo.platform != self.name: raise ValueError("not a Codeup merge-request link")
+        call = api or self.api
+        base = self.api_base(cfg)
+        token_path = self.token_path(cfg)
+        org = link.repo.path.split("/", 1)[0]
+        try:
+            data = call("GET", base + "/" + org + "/repositories/" + urllib.parse.quote(link.repo.path, safe=""), token_path=token_path)
+            rid = data.get("id")
+            if not rid: raise ValueError("repository missing")
+            data = call("GET", base + "/" + org + "/repositories/" + str(rid) + "/changeRequests/" + str(link.number), token_path=token_path)
+        except SystemExit: raise
+        except Exception as e:
+            raise ValueError("Codeup merge-request lookup failed") from e
+        source = str(data.get("sourceBranch") or (data.get("source") or {}).get("branch") or "")
+        target = str(data.get("targetBranch") or (data.get("target") or {}).get("branch") or "")
+        if not source or not target: raise ValueError("Codeup merge-request branches missing")
+        return source, target
 
     def token_path(self, cfg=None):
         own = self.config(cfg or {})
