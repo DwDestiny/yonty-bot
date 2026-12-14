@@ -269,5 +269,15 @@ class OtherControllerStreamCard(TB.ProductThreadsCase):
         self.assertEqual(1, len(got), got)
         self.assert_plain_fallback(got[0], '渠道不支持卡片')
 
+    def test_plain_text_fallback_strips_italic_markers_between_words(self):
+        """斜体记号夹在字中间（这是*夹在中间的斜体*测试、a*b*c）：Markdown 里照样渲染成斜体，退成纯文字时星号也该去掉。"""
+        self.no_cards()
+        self.assertIn('主控换成 Devin', self.model('devin'))
+        _, got = self.say()
+        self.assertEqual(1, len(got), got)
+        self.assert_plain_fallback(got[0], '渠道不支持卡片')
+        self.assertNotIn('*整体*', got[0], '夹在中文中间的斜体记号没去掉')
+
+
 if __name__ == '__main__':
     unittest.main()
