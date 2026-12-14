@@ -1040,7 +1040,7 @@ def turn_timing_line():
 
 
 def stream_progress(text):
-    """智能体流出的累积文本推给当前这一轮的流式回复；没有流式回复（别家智能体、网关不在、配置关掉）就什么都不做。"""
+    """智能体流出的累积文本推给当前这一轮的流式回复；没有流式回复（渠道不支持、网关不在、配置关掉）就什么都不做。"""
     rs = getattr(br.TL, "reply_stream", None)
     if rs and text: br.turn_clock("first_char_at")   # 第一个字到了；推到卡片上、人看得见是 first_at
     if rs and rs.push(text) and getattr(rs, "text", ""): br.turn_clock("first_at")
