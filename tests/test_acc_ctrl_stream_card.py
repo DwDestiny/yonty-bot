@@ -69,8 +69,10 @@ e(event='result', result={'conversation_id': conv, 'status': 'SUCCESS', 'respons
 '''
 
 DEVIN = r'''
-import json, sys, time
+import json, os, sys, time
 CHUNKS = __CHUNKS__
+_rp = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'reply.txt')   # 场景给这一轮排的回话：有就用它，按空行分成几段出
+if os.path.exists(_rp): CHUNKS = [x for x in open(_rp, encoding='utf-8').read().rstrip('\n').split('\n\n') if x]
 a = sys.argv[1:]
 if a[:2] == ['auth', 'status']: sys.stdout.write('Logged in as someone@example.com\n'); sys.exit(0)
 if a[:2] == ['models', 'list']: sys.stdout.write(__DEVIN_MODELS__); sys.exit(0)
@@ -277,6 +279,18 @@ class OtherControllerStreamCard(TB.ProductThreadsCase):
         self.assertEqual(1, len(got), got)
         self.assert_plain_fallback(got[0], '渠道不支持卡片')
         self.assertNotIn('*整体*', got[0], '夹在中文中间的斜体记号没去掉')
+
+
+    def test_plain_text_fallback_keeps_underscores_and_asterisks_that_are_not_markers(self):
+        """正文里的 __init__、x**2 + y**2 不是强调记号（Markdown 里原样显示），退成纯文字不能把它们改成 init、x2 + y2。"""
+        self.no_cards()
+        (self.fdir / 'reply.txt').write_text('先看构造函数 __init__，再看幂运算 x**2 + y**2。\n\n这是第二段，收尾。', encoding='utf-8')
+        self.assertIn('主控换成 Devin', self.model('devin'))
+        _, got = self.say()
+        self.assertEqual(1, len(got), got)
+        self.assertIn('__init__', got[0])
+        self.assertIn('x**2 + y**2', got[0])
+        self.assertIn('这是第二段，收尾。', got[0])
 
 
 if __name__ == '__main__':
