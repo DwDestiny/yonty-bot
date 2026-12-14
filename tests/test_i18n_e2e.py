@@ -1333,6 +1333,8 @@ class EnH4ScanTest(EnDay):
         self.assertTrue(ok, '成员完成回报没走原样直达')
         self.assertTrue(got, '没登记直达记录')
         self.assertIn('Build the real report', got[0][2], got[0][2])
+        self.assertIn(self.t.ref(root), got[0][2], got[0][2])
+        self.assertNotIn(self.t.ref(child) + ' ', got[0][2], got[0][2])
         self.assertNotIn('()', got[0][2])
 
     def test_t14_denial_receipt_has_separator_after_parenthesis(self):

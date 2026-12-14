@@ -402,10 +402,23 @@ def member_say(t, e, idx):
     ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
-    root = tasks.load((t.get("tree") or {}).get("root")) if (t.get("tree") or {}).get("root") and (t.get("tree") or {}).get("root") != t.get("id") else None
-    shown_title = t.get("title") or ((root or {}).get("title") or "")
-    state = f"{ref} {tasks.LABEL.get(t['status'], t['status'])}"
-    if shown_title: state = tasks.tr("relay.task_status_title", ref=ref, status=tasks.LABEL.get(t['status'], t['status']), title=br.short(shown_title, 32))
+    shown_task = t
+    if not t.get("title"):
+        seen, cur = {t.get("id")}, t
+        for _ in range(20):
+            tree = cur.get("tree") or {}
+            up = tree.get("parent") or (tree.get("root") if tree.get("root") != cur.get("id") else None)
+            if not up or up in seen: break
+            seen.add(up)
+            cur = tasks.load(up) or {}
+            if not cur: break
+            if cur.get("title"):
+                shown_task = cur
+                break
+    shown_title = shown_task.get("title") or ""
+    shown_ref = tasks.ref(shown_task) if shown_task.get("id") != t.get("id") else ref
+    state = f"{shown_ref} {tasks.LABEL.get(t['status'], t['status'])}"
+    if shown_title: state = tasks.tr("relay.task_status_title", ref=shown_ref, status=tasks.LABEL.get(t['status'], t['status']), title=br.short(shown_title, 32))
     note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), state + (T('，分支 {0}', t['branch']) if e["kind"] == "done" and t.get("branch") else "")] if x)) if own else ""
     if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): note = " ".join(x for x in [note, unread] if x)
     if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('：') + body   # 服务自己的催办和提醒（规格 12.2）：不署成员的名，上级是主人就用服务的口吻写明是谁的哪个任务
