@@ -198,7 +198,9 @@ def prepare_repos(base, src, env, from_ref):
     origin = os.path.join(base, 'origin.git')
     worksrc = os.path.join(base, 'src')
     must_sh(['git', 'init', '-q', '--bare', '-b', 'main', origin], env=env)
-    must_sh(['git', '--git-dir', origin, 'fetch', '-q', src, 'refs/tags/' + from_ref + ':refs/heads/main'], env=env, timeout=180)
+    # 附注标签指向的是标签对象，不能直接写进分支：先把标签拉过来，再按它指向的提交建 main
+    must_sh(['git', '--git-dir', origin, 'fetch', '-q', src, 'refs/tags/' + from_ref + ':refs/tags/' + from_ref], env=env, timeout=180)
+    must_sh(['git', '--git-dir', origin, 'update-ref', 'refs/heads/main', 'refs/tags/' + from_ref + '^{commit}'], env=env)
     must_sh(['git', 'clone', '-q', origin, worksrc], env=env, timeout=180)
     return origin, worksrc
 

@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,137 @@ class TaskEdgeTest(unittest.TestCase):
         e = Inst(self)
         self.assertEqual(e.t.bjtime('%Y-%m-%d %H', 0), '1970-01-01 08')
         self.assertEqual(e.t.dl.progress_key(e.t._me(), e.task(schedule='proj#S1')), f"sched:proj#S1:{e.t.bjtime('%Y-%m-%d')}")
+
+
+class AskBridgeReplyTest(unittest.TestCase):
+    """#283：命令行分得清三种情况——连不上服务（服务没在跑，ask_bridge 回 None）、服务回了错（err，服务在跑、办这条时出错）、连上了没回话（err）。
+    后两种不落到本地那条路，也不说成服务没在跑。"""
+
+    def test_no_socket_means_service_down(self):
+        e = Inst(self)
+        e.t.SOCK = str(e.inst / 'state' / 'absent.sock')
+        self.assertIsNone(e.t.ask_bridge({'op': 'whoami'}, timeout=5))
+
+    def test_connected_without_reply_is_an_error_not_down(self):
+        e = Inst(self)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(e.inst / 'state' / 'silent.sock')); srv.listen(4); e.t.SOCK = str(e.inst / 'state' / 'silent.sock')
+        def silent():
+            while True:   # 连上了、收了请求、一个字不回；来一条关一条
+                try: c, _ = srv.accept()
+                except OSError: return
+                try: c.recv(65536)
+                except OSError: pass
+                c.close()
+        th = threading.Thread(target=silent, daemon=True); th.start()
+        try: r, w = e.t.ask_bridge({'op': 'whoami'}, timeout=5), e.t.whoami()   # 两次都在假服务还听着的时候问
+        finally: srv.close(); th.join(5)
+        self.assertIsInstance(r, dict, r); self.assertIn('没回话', r.get('err', '')); self.assertNotIn('没在跑', r.get('err', ''))
+        self.assertIsNone(w, '服务没回话就是认不出，不落到按本进程猜')
+
+
+class AskBridgeTimeoutTest(unittest.TestCase):
+    """#283 返工：连上了、等够了也没等到回话（超时）是单独一种情况，跟连不上、跟连上就断都不一样。
+    超时回单独一句话（服务在跑但这条没回话，等了 N 秒，先别重交，用 tasks.py diag 看看），不说“服务没在跑”；
+    只有套接字不在、拒绝连接才说服务没在跑。经身份套接字的命令行入口每个一条：
+    handoff、stop、batch、diag（操作表）、do、upgrade、act/mr（svc）、whoami。"""
+
+    WAIT = 1
+
+    def hang(self, e):
+        """假服务：听着、收下请求、一个字不回，连接不断。等的时间从 30 秒缩到 1 秒，其余都是真的（真套接字、真超时）。"""
+        import io
+        path = str(e.inst / 'state' / 'hang.sock')
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); srv.bind(path); srv.listen(8); e.t.SOCK = path
+        held = []
+        def hold():
+            while True:
+                try: c, _ = srv.accept()
+                except OSError: return
+                held.append(c)
+        th = threading.Thread(target=hold, daemon=True); th.start()
+        self.addCleanup(lambda: (srv.close(), th.join(5), [c.close() for c in held]))
+        real = e.t.ask_bridge
+        e.t.ask_bridge = lambda req, timeout=30: real(req, self.WAIT)
+
+    def op(self, e, name, argv=(), stdin=''):
+        """跑一条操作表命令：回执（最后一行 JSON）和退出码。"""
+        import contextlib, io
+        old, sys.stdin = sys.stdin, io.StringIO(stdin)
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf): code = e.t.op_cli(name, list(argv))
+        finally: sys.stdin = old
+        return code, json.loads(buf.getvalue().strip().splitlines()[-1])
+
+    def exited(self, fn, *a):
+        """fn 以一句话退出（sys.exit）：返回那句话。"""
+        with self.assertRaises(SystemExit) as cm: fn(*a)
+        return cm.exception.code
+
+    def assert_said_timeout(self, text):
+        self.assertIn('没回话', text); self.assertIn('等了 1 秒', text); self.assertIn('先别重交', text)
+        self.assertIn('tasks.py diag', text); self.assertNotIn('没在跑', text)
+
+    def test_timeout_is_its_own_message(self):
+        """连上了、超时：ask_bridge 带回一句话的 err（不回 None，调用方就不会说服务没在跑）。中英都有。"""
+        e = Inst(self); self.hang(e)
+        r = e.t.ask_bridge({'op': 'whoami'})
+        self.assertIsInstance(r, dict); self.assert_said_timeout(r.get('err', '')); self.assertNotIn('ok', r)
+        en = e.t.i18n.tr('en', 'bridge.no_reply_timeout', secs=30)
+        self.assertRegex(en, r'(?i)running'); self.assertIn('30', en); self.assertIn('tasks.py diag', en); self.assertNotIn('not running', en.lower())
+
+    def test_handoff_timeout(self):
+        e = Inst(self); self.hang(e)
+        code, rec = self.op(e, 'handoff', ['--project', 'proj', '--title', '处理事项'], '做')
+        self.assertEqual(code, 1); self.assertFalse(rec['ok']); self.assert_said_timeout(rec['error'])
+
+    def test_stop_timeout(self):
+        e = Inst(self); self.hang(e)
+        code, rec = self.op(e, 'stop', ['--project', 'proj'])
+        self.assertEqual(code, 1); self.assertFalse(rec['ok']); self.assert_said_timeout(rec['error'])
+
+    def test_batch_timeout(self):
+        e = Inst(self); self.hang(e)
+        code, rec = self.op(e, 'batch', [], '[{"op": "stop", "project": "proj"}]')
+        self.assertEqual(code, 1); self.assertFalse(rec['ok']); self.assert_said_timeout(rec['error'])
+
+    def test_diag_timeout(self):
+        e = Inst(self); self.hang(e)
+        code, rec = self.op(e, 'diag')
+        self.assertEqual(code, 1); self.assertFalse(rec['ok']); self.assert_said_timeout(rec['error'])
+
+    def test_do_timeout(self):
+        import io
+        e = Inst(self); self.hang(e)
+        old, sys.stdin = sys.stdin, io.StringIO('[停] proj')
+        try: self.assert_said_timeout(self.exited(e.t.cli, 'do', []))
+        finally: sys.stdin = old
+
+    def test_upgrade_timeout(self):
+        e = Inst(self); self.hang(e)
+        self.assert_said_timeout(self.exited(e.t.upgrade_cli, []))
+
+    def test_act_and_mr_timeout(self):
+        """act、mr 在主人私聊那一轮交给服务按主人身份办：超时就带着这句话退出，不落到命令行的老规矩再办一遍。"""
+        e = Inst(self); self.hang(e)
+        for name in ('act', 'mr'):
+            with self.subTest(name=name): self.assert_said_timeout(self.exited(e.t.svc_turn, name, ['--dry']))
+
+    def test_whoami_timeout(self):
+        """超时就是认不出：不落到按本进程猜（实例开了兜底，落下去会认出一个会话）。"""
+        e = Inst(self); self.hang(e)
+        self.assertIsNone(e.t.whoami())
+
+    def test_refused_connection_is_service_down(self):
+        """套接字文件在、没人听着（拒绝连接）：这才是服务没在跑。"""
+        e = Inst(self)
+        path = str(e.inst / 'state' / 'stale.sock')
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); srv.bind(path); srv.listen(1); srv.close(); e.t.SOCK = path
+        self.assertTrue(os.path.exists(path))
+        self.assertIsNone(e.t.ask_bridge({'op': 'whoami'}, timeout=self.WAIT))
+        code, rec = self.op(e, 'handoff', ['--project', 'proj', '--title', '处理事项'], '做')
+        self.assertEqual(code, 1); self.assertIn('服务没在跑', rec['error'])
 
 
 class TaskLoadCacheTest(unittest.TestCase):

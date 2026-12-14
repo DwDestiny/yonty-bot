@@ -17,7 +17,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start", "ident_reply"]
 
 
 def _box_file(idem):
@@ -113,12 +113,16 @@ def box_quiet(pid):
             if not b: return False, T('这一轮已经收尾了，没收下。')
             if b["key"].startswith("amb:"): return False, T('旁听这一轮不办事：不插话就把 speak 写成 false。')
             if br._use_slot(b):
+                f = br._box_file(b["idem"])
+                if f:   # 跟 box_rec 一样先落盘、写成了才改内存：这一轮不回话没记下盘上，内存里也不算
+                    try: os.makedirs(br.BOX_DIR, exist_ok=True); br.save(f, {"key": b["key"], "blocks": list(b["blocks"]), "quiet": True})
+                    except Exception as x:
+                        br.log.exception("box_quiet write failed")
+                        return False, T('没收下：服务没能把“这一轮不回话”写盘（{0}），回复照常发。', type(x).__name__)
                 b["quiet"] = True
-                f, data = br._box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": True}
                 break
         time.sleep(0.1)
     else: return False, T('没收下：只收主会话自己用 Bash 跑的 tasks.py quiet，子代理、后台命令交不进来。')
-    if f: os.makedirs(br.BOX_DIR, exist_ok=True); br.save(f, data)
     return True, T('记下了：这一轮不回话，回复留空。之后写的字也不发（4.2.3 起）：要说话就别跑 quiet。')
 
 
@@ -348,8 +352,32 @@ def note_need_missing(key, member, words):
     br.NEED_MISSING[key] = (member, words, before[2] + 1 if before and len(before) > 2 and before[1] == words else 1)
 
 
+REC_REFS = {"handoff": ("to",), "dispatch": ("member",), "schedule": ("to",)}   # 收件格收的命令里写成员的字段（都是 members.REF_FIELDS 里的；键是操作机器名）
+REC_REF_FREE = {("schedule", "to")}   # 这些字段还收主控、主人、上级这些机器目标词：认不出成员的原样留着，执行层照旧核
+
+
+def rec_refs(recs):
+    """收件格收下之前，把记录里的成员引用换成键（#283）：--to、--member 写的是 /members 里显示的名字或别名，落盘的写 =键。
+    只按名字找（members.resolve）：写的就是键的名字（没改过名的成员）原样不动；写了改掉的名字（裸的旧键）、=没有的键，找不找人。
+    找不到人的字段要是只能写成员（REC_REFS 减 REC_REF_FREE），当场退回，话里写没有叫 X 的成员、可选的名字；别的字段原样留。
+    交来的记录是调用方的，不改它：返回 (换好键的新记录, 错误文字)。"""
+    tk, M = tasks._me(), tasks.members
+    out = []
+    for r in recs:
+        r2 = dict(r)
+        for f in REC_REFS.get(r.get("op"), ()):
+            v = r.get(f)
+            if not isinstance(v, str) or not v.strip(): continue
+            k = M.resolve(tk, v.strip())
+            if k and k != v.strip(): r2[f] = "=" + k
+            elif not k and (r.get("op"), f) not in REC_REF_FREE: return [], M.missing(tk, v.strip()).rstrip(".。")   # 整批的那句由 box_rec 接在后面
+        out.append(r2)
+    return out, ""
+
+
 def box_rec(pid, recs):
-    """套接字收到办事命令（一条或一批）：校验后放进这一轮的收件格，收尾时执行。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。"""
+    """套接字收到办事命令（一条或一批）：校验后放进这一轮的收件格，收尾时执行。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。
+    这一批先落盘、写成了才进内存（落盘失败整批没收，回话说清）；成员引用字段先换成键（rec_refs）。"""
     tok = br.box_of(pid) if pid else None
     if not tok: return False, T('认不出是哪一轮：handoff、stop、resume 这些命令只在主控的聊天、投递、任务回报几种会话里用；成员在自己的任务里办事，用 tasks.py help 里标了“任务”的那些命令（给下级下指令用 instruct，往上说话用 send）。')
     recs = [{k: v for k, v in r.items() if k != "rid"} for r in recs or []]
@@ -360,18 +388,24 @@ def box_rec(pid, recs):
             if b["key"].startswith("amb:"): return False, T('旁听这一轮不办事，只决定插不插话。')
             if br._use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
                 owner_text = b.get("owner_text") or ""
-                e = T('没有命令') if not recs else next((x + T('。整批都没收，改好重新交。') for x in (br.rec_layer(r) or br.rec_check(r, owner_text) for r in recs) if x), "")
+                whole = T('。整批都没收，改好重新交。')
+                e = T('没有命令') if not recs else next((x + whole for x in (br.rec_layer(r) or br.rec_check(r, owner_text) for r in recs) if x), "")
+                if not e: recs, e = br.rec_refs(recs); e = e + whole if e else ""
                 if e:
                     miss = next((r for r in recs if r.get("_need_missing")), None)   # 转交没写 --need 而成员名下有根：记下该归属给谁，这一轮收尾时退回重写
                     if miss: br.note_need_missing(b["key"], miss["_need_missing"], (owner_text or "").strip())
                     return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
+                f, data = br._box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]) + new, "quiet": b.get("quiet", False)}
+                if f:
+                    try: os.makedirs(br.BOX_DIR, exist_ok=True); br.save(f, data)   # 在 BOX_LOCK 里写：收尾（box_take）插不进来，盘上和内存里总是同一批
+                    except Exception as x:
+                        br.log.exception("box_rec write failed")
+                        return False, T('没收下：服务没能把这一批写盘（{0}），这 {1} 条一条都没收，改好重新交。', type(x).__name__, len(new))
                 b["blocks"].extend(new)
-                f, data = br._box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]), "quiet": b.get("quiet", False)}
                 break
         time.sleep(0.1)
     else: return False, T('没收下：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。')
-    if f: os.makedirs(br.BOX_DIR, exist_ok=True); br.save(f, data)
     if not new: return True, T('这几条已经收下过了，不再收一遍。')
     return True, T('收下了 {0} 条。这一轮你写完回复后服务执行；没办成会退回给你，那时改好重新交。回复里不要说已经办成，也不要再写成标记块。', len(new))
 
@@ -791,8 +825,16 @@ def ident_serve(conn, probe=None):
                 out = {"ok": msg} if ok else {"err": msg}
         else: out = {"err": T('不认识的请求')}
         conn.sendall((json.dumps(out, ensure_ascii=False) + "\n").encode())
-    except Exception: br.log.exception("ident request failed")
+    except Exception as x:
+        br.log.exception("ident request failed")
+        br.ident_reply(conn, {"err": T('服务办这条时出错：{0}', " ".join(str(x).split())[:200] or type(x).__name__)})   # 调用栈只进日志；命令行拿到的是一句原因，不说成“服务没在跑”
     finally: conn.close()
+
+
+def ident_reply(conn, out):
+    """回一行 JSON 给命令行；对方已经走了（发不出去）只记日志，这一条到此为止。"""
+    try: conn.sendall((json.dumps(out, ensure_ascii=False) + "\n").encode())
+    except OSError: br.log.exception("ident reply failed")
 
 
 def ident_start():
