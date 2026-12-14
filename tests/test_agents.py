@@ -24,6 +24,7 @@ from test_accept_flow import Inst  # noqa: E402
 import bases as TB  # noqa: E402
 import test_acc_agent_discover as ACC  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
+import test_ops_cmds_b as OB  # noqa: E402
 
 
 
@@ -2070,6 +2071,12 @@ class GovernanceHarness(OC.Harness):
 
 class ModelGovernanceTest(GovernanceHarness):
     """智能体自动发现的收口：模型只有主人能定；存量档案、过期清单和关掉的厂家在开工前拦住。"""
+    def fake_bwrap(self):
+        """本组只判可用性、不真进沙箱：机器没装 bwrap 时放一个占位可执行文件，让测试不依赖宿主机有没有它。"""
+        p = self.fdir / 'bwrap'
+        if not p.exists():
+            p.write_text('#!/bin/sh\nexec "$@"\n', encoding='utf-8'); p.chmod(0o755)
+
     def member_row(self, name):
         return TB.member(self.t, name)
 
@@ -2085,6 +2092,59 @@ class ModelGovernanceTest(GovernanceHarness):
         out = self.say_cmd(['member', '--do', 'add', '--name', name, '--repo', str(self.e.repo), '--intro', '测', '--objective', '测'])
         self.assertIn('"ok": true', out, out)
         return name
+
+    def test_explicit_model_counts_for_agy_without_configured_default(self):
+        """tasks.agents.agy 只写了 bin 没写 model：这次显式给的模型参与可用性判断，不能按“装了但用不了”拒。"""
+        self.set_agents({'agy': {'bin': str(self.fdir / 'agy')}})
+        self.fake_bwrap()
+        name = self.make_claude_member()
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='agy', model='gemini-4-neon-high'), self.owner_ctx())
+        self.assertTrue(ok, msg)
+        self.assertEqual((self.member_row(name).get('agent'), self.member_row(name).get('model')), ('agy', 'gemini-4-neon-high'))
+        self.assertGreaterEqual(self.n_list('agy'), 1, '没有清单缓存时，为核对这次给的模型补一次清单探测')
+        r = self.t.agents.resolve_launch_model(self.t._me(), 'agy', 'gemini-4-neon-high', '', False)
+        self.assertEqual((r['ok'], r['model']), (True, 'gemini-4-neon-high'), r)
+        ch = self.t.agents.resolve_choice(self.t._me(), 'agy', models={'agy': 'gemini-4-neon-high'})
+        self.assertEqual((ch.get('ok'), ch.get('agent'), ch.get('model')), (True, 'agy', 'gemini-4-neon-high'), ch)
+        other = self.make_claude_member()
+        out = self.say_cmd(['member', '--do', 'set', '--name', other, '--agent', 'agy', '--model', 'gemini-4-neon-high'])
+        self.assertNotIn('装了但用不了', out, out)
+        self.assertIn('模型由主人定', out, '不是主人本人这条链时，可用性过后仍按模型归属闸门拒绝：' + out)
+        self.say_cmd(*OB.plan())
+        out = self.say_cmd(*OB.dispatch(self.e.repo, extra=('--member', name)))
+        self.assertIn('"ok": true', out, out)
+        made = [t for t in self.t.all_tasks() if t.get('member') == name and not t.get('chat')]
+        self.assertTrue(made, out)
+        self.assertEqual((made[-1].get('agent'), made[-1].get('model')), ('agy', 'gemini-4-neon-high'), made[-1])
+
+    def test_missing_agy_model_says_model_must_be_chosen_not_unusable(self):
+        """同上没有默认模型、这次也没给：说清要先指定模型和怎么指定，不说“装了但用不了”。"""
+        self.set_agents({'agy': {'bin': str(self.fdir / 'agy')}})
+        self.fake_bwrap()
+        name = self.make_claude_member()
+        ok, msg = self.t.members.command(self.t._me(), 'member', dict(do='set', name=name, agent='agy'), self.owner_ctx())
+        self.assertFalse(ok)
+        self.assertIn('要先指定模型', msg, msg); self.assertIn('/agents default agy', msg, msg); self.assertIn('--model', msg, msg)
+        self.assertNotIn('装了但用不了', msg, msg)
+        out = self.cmd('/model 主控 agy')
+        self.assertIn('要先指定模型', out, out); self.assertIn('/agents default agy', out, out); self.assertNotIn('装了但用不了', out, out)
+
+    def test_model_ctrl_accepts_explicit_listed_agy_model_without_configured_default(self):
+        """/model 主控 agy <模型>：模型在清单里、程序可用就收下，运行时的显式模型不因没配默认而按不可用拒。"""
+        self.set_agents({'agy': {'bin': str(self.fdir / 'agy')}})
+        self.fake_bwrap()
+        out = self.cmd('/model 主控 agy gemini-4-neon-high')
+        self.assertNotIn('装了但用不了', out, out)
+        self.assertIn('换成', out, out)
+        rt = self.t.runtime('ctrl')
+        self.assertEqual((rt.get('agent'), rt.get('model')), ('agy', 'gemini-4-neon-high'), rt)
+        again = self.cmd('/model 主控 agy')
+        self.assertNotIn('要先指定模型', again, again)
+        self.assertIn('gemini-4-neon-high', again, '主控运行时已经显式带着模型，再看这家不能再按没选模型拒：' + again)
+        said = []
+        self.b.owner_say = lambda text: said.append(text) or True
+        self.b.startup_check()
+        self.assertNotIn('要先指定模型', '\n'.join(said), said)
 
     def test_agent_commands_cannot_change_model_owner_private_can_pick_listed(self):
         """智能体经命令记录写别的模型一律拒绝；写等于当前合法模型的值才接受。主人本人私聊这条链可以给成员单独定清单里的模型。"""

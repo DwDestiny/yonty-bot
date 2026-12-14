@@ -255,7 +255,7 @@ class ProjectNumberingTest(NumberingBase):
     def test_task_list_is_grouped_by_project(self):
         """一.3：/任务 按项目分组列出。"""
         e, _ = self.two_projects()
-        out = e.cmd('/tasks')
+        out = e.cmd('/tasks', chat_type='p2p')   # 主幕僚 12-14 裁定：主人在群里发 /tasks 挡回私聊（6.0 群里隐私），任务清单在私聊里验
         pos = {r: out.find(r) for r in ('a#1', 'a#2', 'b#1', 'b#2')}
         self.assertTrue(all(p >= 0 for p in pos.values()), out)
         self.assertNoBare(out, '/task 列表里')

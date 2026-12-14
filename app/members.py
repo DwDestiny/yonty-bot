@@ -1832,7 +1832,7 @@ def owner_direct(ctx):
 
 def _check_member_model(tk, ag, model, ctx):
     """非 Claude 成员档案里的 model 只认三种合法来源；这里管命令入口，存量档案在开工收口那里再核。"""
-    if ag == "claude" or not str(model or "").strip(): return True, "", False
+    if ag == "claude": return True, "", False
     return tk.agents.check_member_model(tk._me(), ag, model, owner_direct(ctx))
 
 
@@ -1881,12 +1881,9 @@ def add(tk, req, ctx):
     ag = tk.agents.ALIAS.get((req.get("agent") or "claude").lower())
     if not ag: return False, T('Agent 只能是 ') + agent_names(tk)
     if req.get("agent"):
-        canon, req_err = tk.agents.explicit_agent_error(tk._me(), ag, repo or proj)
+        canon, req_err = tk.agents.explicit_agent_error(tk._me(), ag, repo or proj, model=req.get("model") or "", defer_no_model=True)
         if req_err: return False, req_err
         ag = canon
-    if ag != "claude":
-        ai = tk.agents.profile(tk._me(), ag, probe=False)
-        if not ai["usable"]: return False, tk.agents.refusal(ai)
     sess = req.get("session") or TEMPLATES[tpl]["session"]
     sess = canon_input(tk, "session", sess) or sess
     if sess not in SESSIONS: return False, T('会话只能是 接着 或 新开')
@@ -2121,9 +2118,9 @@ def set_model_owner(tk, name, agent, model, effort=""):
     if not m or m.get("status") != "active": return False, missing(tk, name)
     ag = tk.agents.ALIAS.get((agent or "").lower())
     if not ag: return False, T('Agent 只能是 ') + agent_names(tk)
-    ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"))
-    if req_err: return False, req_err
     want = str(model or "").strip()
+    ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"), model=want, defer_no_model=True)
+    if req_err: return False, req_err
     if not want: return False, T('缺模型名')
     if ag == "claude":
         wm = want.lower()
@@ -2133,7 +2130,7 @@ def set_model_owner(tk, name, agent, model, effort=""):
         ch = {"agent": ag, "agent_req": ag, "model": wm, "effort": eff, "model_owner": True}
         label_after = f"Claude · {wm}" + (f" · {eff}" if eff else "")
     else:
-        info = tk.agents.profile(tk._me(), ag, probe=False)
+        info = tk.agents.profile(tk._me(), ag, probe=False, assume_model=want)
         if not info.get("usable"): return False, tk.agents.refusal(info)
         rows = {x["id"]: x for x in tk.agents.legal_model_rows(info)}
         if want not in rows:
@@ -2167,17 +2164,16 @@ def set_(tk, req, ctx):
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
         if not ag: return False, T('Agent 只能是 ') + agent_names(tk)
-        ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"))
+        ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"), model=req.get("model") or "", defer_no_model=True)
         if req_err: return False, req_err
-        if ag != "claude":
-            ai = tk.agents.profile(tk._me(), ag, probe=False)
-            if not ai["usable"]: return False, tk.agents.refusal(ai)
         ch["agent"] = ag; ch["agent_req"] = ag
         if ag != "claude" and not req.get("model") and ((m.get("model") or "") in tk.MODELS or (m.get("model") or "").startswith("claude-")): ch["model"] = ""
         if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(tk.tr("members.agent_switch.perms_kept", vendor=VENDOR[ag]))
     eff_ag = ch.get("agent") or m.get("agent") or "claude"
-    ok, msg, owner_choice = _check_member_model(tk, eff_ag, req.get("model") or "", ctx)
-    if not ok: return False, msg
+    owner_choice = False
+    if req.get("model") or ch.get("agent"):   # 只有换家/写模型时过可用性和模型闸门：改简介这类不相关字段不因这家后来坏掉被卡住
+        ok, msg, owner_choice = _check_member_model(tk, eff_ag, req.get("model") or "", ctx)
+        if not ok: return False, msg
     for k in ("model", "effort"):
         if req.get(k): ch[k] = (req[k].lower() if eff_ag == "claude" else req[k].strip()) if k == "model" else req[k]
     if req.get("model") or ch.get("agent"): ch["model_owner"] = bool(owner_choice and req.get("model"))
@@ -2755,7 +2751,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     def refuse(why):
         tk.decide(T('触发器没开工'), member=m["name"], title=title[:60], why=why[:300]); return FireRefusal(why)
     if req:
-        req, req_err = tk.agents.explicit_agent_error(tk._me(), req, m.get("repo") or m.get("project"))
+        req, req_err = tk.agents.explicit_agent_error(tk._me(), req, m.get("repo") or m.get("project"), model=m.get("model") or "")
         if req_err: return refuse(req_err)
         kw["agent_req"] = req
     if ag != "claude":
@@ -2933,7 +2929,7 @@ def _attach(tk, tid, files):
     tk.attach_stage(tk.load(tid))   # 在跑的任务工作树已经在了：现在就拷进去，成员取这条指令时文件已经在；还没开工的等开工那一步（attach_stage 自己看工作树在不在）
 
 
-def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None, meta=None, title="", need="", goal_title="", handoff=False):
+def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=None, meta=None, title="", need="", goal_title="", handoff=False, src=None):
     """5.0 直达：话原样交给成员，不经主控。ev：消息的来源（message_id、channel、chat_id、chat_type、sender_id、sender_name、owner、files）。
     返回 (状态, 任务, 说明)：状态 inbox（写进在跑的任务的收件箱）、resumed（接着最近的对话任务）、fired（起了新一轮）、
     gone（成员不在岗）、nolead（项目没有主负责人）、dup（这条消息送过了）、
@@ -3011,7 +3007,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if hit: return hit
         adjusted = []
         src0, _r0, said0 = _on_root(t)
-        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
+        n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
         _attach(tk, t["id"], keep)
         if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
         tk.decide(T('直达'), member=name, task=tk.ref(t), why=T('写进收件箱 i{0}', n))
@@ -3028,7 +3024,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if hit: return hit
         adjusted = []
         src0, _r0, said0 = _on_root(x)
-        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, src=src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
+        n = tk.inbox_add(x["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)
         _attach(tk, x["id"], keep)
         tk.update(x["id"], status="approved")
         tk.decide(T('直达'), member=name, task=tk.ref(x), why=T('接着最近的对话任务，i{0}', n))
@@ -3061,8 +3057,8 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if root and root.get("status") == "open": tk.update(root["id"], status="closed")
         why = ((t.owner_why if owner else t.why) if isinstance(t, FireRefusal) else "") or agent_block(tk, m) or T('项目现在不能开工')
         return "unusable", None, T('没叫醒 {0}：{1}', shown, why)
-    src = {"ref": f"{tk.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"} if root else None
-    n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
+    src0 = {"ref": f"{tk.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"} if root else None
+    n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes)   # 任务书不算主人亲口说的：原话另写一条带身份的指令
     tk.decide(T('直达'), member=name, task=tk.ref(t), why=T('成员闲着，起了一轮'))
     note = ""   # 成员档案里写的智能体只是偏好：这家装不下规则文件，这一轮换了别家，回执写明换了谁、为什么
     if t.get("agent_why") and t.get("agent_first") and (t.get("agent") or "claude") != t.get("agent_first"):

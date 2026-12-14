@@ -2963,7 +2963,7 @@ def _agent_choice(fields):
         if mreq0: fields["agent_req"] = mreq0
     req = str(fields.get("agent_req") or "").strip()
     if req:
-        req, err = agents.explicit_agent_error(_me(), req, fields.get("repo") or fields.get("project"))
+        req, err = agents.explicit_agent_error(_me(), req, fields.get("repo") or fields.get("project"), model=fields.get("model") or "")
         if err: raise ValueError(err)
         fields["agent_req"] = req
         if req != "claude":
@@ -3444,6 +3444,18 @@ def resolve(s, pool=None):
             hit = live or hit
     return (hit[0] if len(hit) == 1 else None), hit
 
+
+def report_subject(t):
+    """对话轮代收了下级完成回报时，回报真正说的是哪件任务；没有代收记录就是它自己。"""
+    if not t or not is_chat_task(t): return t
+    hits = []
+    for x in inbox_items(t["id"]):
+        a = x.get("about") or {}
+        tid = a.get("task") if a.get("kind") == "done" else None
+        y = load(tid) if isinstance(tid, int) else None
+        if y and y["id"] != t["id"]: hits.append((x.get("n") or 0, y))
+    return max(hits, key=lambda z: z[0])[1] if hits else t
+
 def _grant_material_texts(tid):
     """这条任务已批读权限的材料原文（授权记录逐字对得上才算）。迁移只按这份记录补 cls，不猜。"""
     gr = _mod("grants")
@@ -3625,6 +3637,7 @@ def inbox_add(tid, who, owner, text, kind="指令", src=None, upper=False, idem=
         n = 1 + len(_read(tid, "inbox.jsonl"))
         row = {"n": n, "who": who, "owner": owner, "text": text, "ts": time.time(), "kind": kind,
                "src": (src or {}).get("ref", "")}
+        if isinstance((src or {}).get("about"), dict): row["about"] = dict(src["about"])
         if cls: row["cls"] = cls
         if proxy: row["proxy"] = True
         fsio.append(os.path.join(tdir(tid), "inbox.jsonl"),
@@ -3767,7 +3780,7 @@ def inbox_rescue(tid):
         for x in fresh:
             hit = next((y for y in inbox_items(target["id"]) if x.get("idem") and y.get("idem") == x["idem"]), None)   # 同一个幂等键已经在目标收件箱里（同一个根下两个节点各带一条）：不再添一条重复的
             nn = hit["n"] if hit else inbox_add(target["id"], x.get("who") or "", bool(x.get("owner")), x.get("text") or "", kind=x.get("kind") or INSTRUCTION_KIND,
-                                                src={"ref": x.get("src") or ref(t)}, upper=bool(x.get("upper")), idem=x.get("idem"), keep_budget=True, moves=(x.get("moves") or 0) + 1, cls=x.get("cls") or "",
+                                                src={"ref": x.get("src") or ref(t), **({"about": x["about"]} if isinstance(x.get("about"), dict) else {})}, upper=bool(x.get("upper")), idem=x.get("idem"), keep_budget=True, moves=(x.get("moves") or 0) + 1, cls=x.get("cls") or "",
                                                 notes=x.get("notes") or None)   # 幂等键照原条目带过来（约定 2.11：同 idem），不另起一个
             inbox_mark(tid, [x["n"]], "moved", target["id"])
             _patch_add(tid, x["n"], moved_to=f"{ref(target)} i{nn}")

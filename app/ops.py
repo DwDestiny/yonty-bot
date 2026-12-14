@@ -166,7 +166,8 @@ OPS = {
     "handoff": {
         "who": ("chat",), "stdin": T('可选的协调留言，不超过 300 字，补背景用，不转述主人的话（服务自己带主人的原话）'),
         "args": {"to": {"help": T('成员名')}, "project": {"help": T('项目短名，等于交给它的主负责人；新仓库写路径')},
-                 "title": {"help": _otr("ops.arg.goal_title")}, "need": {"help": _otr("ops.arg.need_root")}},
+                 "title": {"help": _otr("ops.arg.goal_title")}, "need": {"help": _otr("ops.arg.need_root")},
+                 "not-name": {"flag": True, "help": _otr("ops.arg.not_name")}},
         "help": T('把主人这条消息原样交给成员（--to 成员名，或 --project 项目）。'),
     },
     "stop": {"who": ("chat",), "args": {"project": {"required": True, "help": T('项目短名，或 全部')}}, "help": T('停工（原来的 [停]），只有主人的话能停。')},
@@ -200,7 +201,8 @@ OPS = {
                  "craft": {"help": T('画面活写参照和要的效果，从 opus 起步')}, "now": {"flag": True, "help": T('不等内存余量，立即放行（只守底线）')},
                  "cloud": {"flag": True, "help": T('在云端执行')}, "accept": {"flag": True, "help": T('独立验收：先由验收角色写测试，负责人不能改')},
                  "draft": {"flag": True, "help": T('只看方向：交一版给人挑，不算做完')}, "closing": {"flag": True, "help": T('收口任务（老方案用）')},
-                 "review-again": {"flag": True, "help": T('评审轮数到上限后主人同意再审一轮')}},
+                 "review-again": {"flag": True, "help": T('评审轮数到上限后主人同意再审一轮')},
+                 "not-name": {"flag": True, "help": _otr("ops.arg.not_name")}},
         "help": T('派一个后台任务（原来的 [派活]）。一个任务一条命令；几个一起派用 batch。成员的任务里用：只派给自己或下级，不用主人批，不能上云端、不带发版；不写 --line 也不写 --member 的小活，服务建一个挂在你名下的临时成员；项目没有闸门（project --workflow 和 team.workflow 都没设，或项目写 无）时不用先有方案。'),
     },
     "schedule": {

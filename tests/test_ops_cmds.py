@@ -88,6 +88,35 @@ class Harness(TT.Base):
 
 
 class Cmds(Harness):
+    def test_unknown_member_prefix_is_returned_before_reassigning_to_the_lead(self):
+        """主人写“小李：…”而小李不是成员：主控要改交负责人时服务退回，让它先问主人改派还是建成员，不静默换人。"""
+        words = '小李：帮我看下登录问题'
+        first = '我这就转给负责人。'
+        self.turns([(first, [(['handoff', '--project', 'proj', '--title', '看登录问题'], '')]),
+                    ('现在还没有成员小李。要我改派负责人，还是先建成员小李？', [])])
+        self.say(words)
+        seen = self.said()
+        self.assertNotIn(first, seen, '第一版静默换人的回复不能发给主人：' + seen)
+        self.assertIn('改派负责人', seen); self.assertIn('建成员小李', seen)
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        got = [x['text'] for t in self.t.all_tasks() if t.get('member') == lead['name'] for x in self.t.inbox_items(t['id'])]
+        self.assertNotIn('帮我看下登录问题', '\n'.join(got), '没问清之前不能真交给负责人')
+        retry_prompt = '\n'.join(x['prompt'] for x in self.e.streams[1:])
+        self.assertIn('没有在岗的成员叫 小李', retry_prompt, retry_prompt[-1200:])
+        self.assertIn('--not-name', retry_prompt, retry_prompt[-1200:])
+        self.assertIn('先问主人', retry_prompt, retry_prompt[-1200:])
+
+    def test_not_name_resubmission_after_unknown_prefix_goes_through(self):
+        """开头是普通词不是人名（“注意：…”）：第一遍照改派退回；主控确认后 handoff 加 --not-name 重交，原话照常交给负责人。"""
+        words = '注意：把登录页的报错修一下'
+        self.turns([('我这就转给负责人。', [(['handoff', '--project', 'proj', '--title', '修登录页报错'], '')]),
+                    ('我确认了，开头不是人名。', [(['handoff', '--project', 'proj', '--title', '修登录页报错', '--not-name'], '')])])
+        self.say(words)
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        got = [x['text'] for t in self.t.all_tasks() if t.get('member') == lead['name'] for x in self.t.inbox_items(t['id'])]
+        self.assertIn(words, got, (got, self.e.out()[-800:], [r for r in self.receipts()]))
+        self.assertIn('--not-name', self.t.members.docs(self.t._me(), '主控'))
+
     def test_project_merge_preview_and_confirm_from_owner_message(self):
         """主人发一句话，主控当场敲 project merge：先预演不动状态，加 --confirm 的那次才真正合并。"""
         shop = self.e.work / 'shop'; admin = self.e.work / 'shop-admin'
@@ -590,6 +619,16 @@ class RecRefs(Harness):
         self.assertEqual([r['to'] if r['op'] != 'dispatch' else r['member'] for r in self.saved()['blocks']], want)
         self.assertEqual([r['to'] if r['op'] != 'dispatch' else r['member'] for r in self.b.BOXES[tok]['blocks']], want)
         self.assertEqual([r[k] for r in recs for k in r if k in ('to', 'member')], [shown, shown, shown, '主人'], '交来的记录是调用方的，不改它')
+
+    def test_not_name_flag_is_accepted_for_handoff_and_dispatch(self):
+        """--not-name 是 handoff/dispatch 的合法旗标：主控确认开头不是人名后重交，收件格不再按“不认识字段”退回。"""
+        repo = str(self.e.repo)
+        recs = [{'op': 'handoff', 'to': '阿新', 'title': '办这件事', 'not-name': True},
+                {'op': 'dispatch', 'title': '主', 'repo': repo, 'member': '阿新', 'text': '做', 'not-name': True}]
+        self.renamed()
+        tok = self.box()
+        ok, msg = self.b.box_rec(os.getpid(), recs)
+        self.assertTrue(ok, msg)
 
     def test_unknown_member_refused_on_the_spot_with_names(self):
         """认不出的成员（写错的、改掉的名字）当场退回：话里写没有叫 X 的成员、列得出选的名字；整批没收，盘上内存里都不留。"""

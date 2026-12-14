@@ -31,7 +31,7 @@
   "agent": "claude",
   "label": "Claude Code",
   "why": "主控和任务默认用的智能体",
-  "install": "见 docs/setup.md",
+  "install": "npm install -g @anthropic-ai/claude-code",
   "bin": "claude",
   "latest": {
    "npm": "@anthropic-ai/claude-code"

@@ -443,7 +443,7 @@ def build_release():
         os.makedirs(os.path.join(d, "hooks", sub), exist_ok=True)
         for h in ("pre-push", "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "post-rewrite", "pre-merge-commit"):
             os.symlink(at + ("fcb-githook" if h == "pre-push" else "fcb-forward"), os.path.join(d, "hooks", sub, h))
-    os.rename(d, os.path.join(rel, name))
+    os.rename(d, os.path.join(rel, name))   # 每次生成都建新 release（同一提交、同一内容也一样）：向导那条路旧 release 由向导装完后清，这里不靠复用去挡
     return name
 
 def write_meta(rules_commit="", rules_left=(), rules_oversize="", harness_lists_dropped=(), rules_left_new=()):

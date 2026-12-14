@@ -18,6 +18,47 @@ from bases import BOT, OWNER, TEMPLATES, scaffold_code  # noqa: E402
 from test_accept_flow import sys_path  # noqa: E402
 
 
+class SlashRefusalTest(unittest.TestCase):
+    """群友发主人才能改的命令：服务当场拒绝，不当普通话交给模型。"""
+
+    def test_mate_listen_and_new_are_refused_without_model(self):
+        e = A.Inst(self, cfg_patch=lambda c: c['ambient'].__setitem__('enabled', True))
+        for cmd in ('/listen on', '/listen off', '/listen status', '/new'):
+            with self.subTest(cmd=cmd):
+                sent_before, streams_before = len(e.sent), len(e.streams)
+                e.b.handle(e.ev(cmd, sender=A.MATE, chat='oc_g', chat_type='group'))
+                self.assertGreater(len(e.sent), sent_before)
+                out = e.sent[-1][2]
+                self.assertIn('只有主人能改', out)
+                self.assertEqual(len(e.streams), streams_before, '拒绝了还起模型')
+
+    def test_owner_new_works_in_private_and_group_new_is_not_a_command_for_owner(self):
+        """/new 谁能用、群里怎样（功能地图 slash-commands.md 照这里写）：私聊里主人发了就换新会话、不起模型；主人在群里发不当命令，照常交给主控。"""
+        e = A.Inst(self)
+        n = len(e.streams)
+        e.b.handle(e.ev('/new')); e.drain()
+        self.assertIn('翻篇了', e.sent[-1][2]); self.assertEqual(len(e.streams), n, '私聊里 /new 不起模型')
+        e.b.handle(e.ev('/new', sender=A.MATE, chat='oc_m', chat_type='p2p')); e.drain()
+        self.assertIn('翻篇了', e.sent[-1][2], '同事在自己私聊里也能换新会话'); self.assertEqual(len(e.streams), n, '同事的 /new 也不起模型')
+        n = len(e.streams)
+        e.b.handle(e.ev('/new', chat='oc_g', chat_type='group')); e.drain()
+        self.assertGreater(len(e.streams), n, '主人在群里发 /new 不当命令，交给主控')
+        replies = [s[2] for s in e.sent if s[0] == 'reply' and isinstance(s[2], str)]
+        self.assertNotIn('翻篇了', replies[-1] if replies else '', '群里没有换成新会话')
+
+    def test_owner_listen_in_group_is_answered_by_the_service(self):
+        """/listen 谁能用、群里怎样（功能地图 slash-commands.md 照这里写）：只有主人能改，在群里由服务直接答，不起模型。"""
+        e = A.Inst(self, cfg_patch=lambda c: c['ambient'].__setitem__('enabled', True))
+        for cmd in ('/listen', '/listen status'):
+            with self.subTest(cmd=cmd):
+                n = len(e.streams)
+                e.b.handle(e.ev(cmd, chat='oc_g', chat_type='group')); e.drain()
+                out = [s[2] for s in e.sent if s[0] == 'reply' and isinstance(s[2], str)]
+                out = out[-1] if out else ''
+                self.assertNotIn('只有主人能改', out, '主人自己的 /listen 不被拒')
+                self.assertEqual(len(e.streams), n, f'主人在群里的 {cmd} 由服务直接答：{out!r}')
+
+
 class AmbientTest(unittest.TestCase):
     """旁听：用假 lark 和假 Claude 跑 bridge 的旁听逻辑，不连飞书、不调 Claude。"""
 

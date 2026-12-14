@@ -677,6 +677,31 @@ class MainLineTest(DirectBase):
         self.assertFalse(x['owner']); self.assertFalse(self.t.personal(x))
         self.assertEqual(t['origin']['chat_id'], 'oc_g')
 
+    def test_completion_header_names_the_finished_work_not_the_relay_round(self):
+        """下级真正做完的是带标题的工作任务；上级为转述它起的是没标题的对话轮。主人看到的完成抬头写工作任务，不写中转轮。"""
+        self.member('Bob', parent='Max')
+        work = self.e.task(member='Bob', thing='成员-Bob', title='修登录页报错', status='running')
+        work_ref = self.t.ref(work)
+        self.t.update(work['id'], status='done', finished=time.time())
+        self.t.event(work['id'], 'done', '登录页报错修好了', body='登录页报错修好了')
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+        rounds = [x for x in self.mine('Max') if x.get('chat')]
+        self.assertEqual(len(rounds), 1, self.e.out()[-500:])
+        relay = rounds[0]
+        got = [x for x in self.t.inbox_items(relay['id']) if '登录页报错修好了' in x['text']]
+        self.assertEqual(len(got), 1, self.t.inbox_items(relay['id']))
+        self.t.update(relay['id'], status='running')
+        self.t.update(relay['id'], status='done', finished=time.time())
+        self.t.event(relay['id'], 'done', '已复核并汇总', body='已复核并汇总')
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+        dm = self.dms()
+        self.assertTrue(dm, self.e.out()[-500:])
+        self.assertIn(work_ref + ' ', dm[-1])
+        self.assertIn('修登录页报错', dm[-1])
+        self.assertNotIn(self.t.ref(relay) + ' ', dm[-1])
+        head = self.b.task_event_text(self.t.load(relay['id']), {'kind': 'done', 'text': '已复核并汇总'})
+        self.assertTrue(head.startswith(f"{work_ref} 完成：修登录页报错\n"), head)
+
 
 class ReceiptTest(DirectBase):
     """直达的回执（规格 13.1）：送到了给那条消息加表情回应；只有起了新一轮、这条送过了、没送到才回文字。"""

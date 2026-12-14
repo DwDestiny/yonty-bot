@@ -53,6 +53,65 @@ class Base(unittest.TestCase):
     def req(self, pid): return self.P.get(self.tk, pid)
 
 
+class SlashPrivacyTest(Base):
+    """群里发权限清单类命令：和 /status、/members 一样挡回私聊，不把清单发进群。"""
+
+    def test_perms_in_group_bounces_to_private(self):
+        out = self.b.perm_command(self.e.ev('/perms', chat='oc_g', chat_type='group'), '/perms', True)
+        self.assertIsNotNone(out)
+        self.assertIn('私聊', out)
+        self.assertNotIn('权限请求', out)
+
+    def test_bare_allow_and_malformed_allow_print_usage(self):
+        """/allow 不带编号、多写了尾巴：当场给 pN 用法，不静默掉给主控。"""
+        for text in ('/allow', '/allow p1 extra'):
+            with self.subTest(text=text):
+                out = self.owner(text)
+                self.assertIn('写法：/allow pN', out)
+                self.assertIn('权限请求', out)
+
+    def answer(self, text, chat_type='group'):
+        """主人在指定聊天里发一条命令，照服务的次序问两处命令入口，返回回执。"""
+        ev = self.e.ev(text, chat='oc_g', chat_type=chat_type)
+        out = self.b.service_command(ev)
+        return out if out is not None else self.b.task_command(ev)
+
+    def test_owner_detail_lists_in_group_bounce_to_private(self):
+        """主人在群里发 /schedules、/tasks、/task、/why、/allow，不带参数或只写 list：和 /perms 一样请移步私聊，清单不进群。"""
+        for cmd in ('/schedules', '/schedule', '/tasks', '/task', '/why', '/allow', '/tasks list', '/task list', '/why list', '/allow list'):
+            with self.subTest(命令=cmd):
+                out = self.answer(cmd)
+                self.assertRegex(out, r'私聊', f'要请移步私聊：\n{out}')
+                self.assertIn(cmd.split()[0], out)
+                self.assertNotRegex(out, r'写法|用法|Usage|最近动过的|等你定', f'明细和用法不进群：\n{out}')
+
+    def test_owner_detail_lists_still_answer_in_private(self):
+        """同样这些命令在主人私聊里照旧回答。"""
+        self.assertIn('写法：/allow pN', self.answer('/allow', 'p2p'))
+        self.assertIn('写法：/why 短名#N', self.answer('/why', 'p2p'))
+
+    def test_allow_with_id_in_group_is_done_and_says_only_approved(self):
+        """主人在群里回 /allow pN：照办，群里只回一句“已批准”，不带请求和结果的明细；私聊里照旧回明细；没有这条请求照实说。"""
+        in_group = lambda text: self.b.perm_command(self.e.ev(text, chat='oc_g', chat_type='group'), text, True)   # noqa: E731
+        ask = lambda ref: self.P.ask(self.tk, '改配置', '写着私聊里的标题', [], {'type': 'noop', 'ref': ref, 'spec': {'v': ref}}, subject='主控', can_always=False)[1]   # noqa: E731
+        execs, self.b.perm_execs = self.b.perm_execs, lambda: {'noop': lambda tk_, x_, yes_, why_: 'ok'}
+        try:
+            pid = ask('k1')
+            self.assertEqual(in_group('/allow ' + pid), '已批准')
+            self.assertEqual(self.req(pid)['status'], 'allowed')
+            pid2, pid3 = ask('k2'), ask('k3')
+            self.assertRegex(self.owner('/allow ' + pid2), r'^p2 允许一次', '私聊里照旧回明细')
+            self.assertEqual(in_group('/deny ' + pid3), '已拒绝')
+            self.assertEqual(self.req(pid3)['status'], 'denied')
+        finally: self.b.perm_execs = execs
+        self.assertIn('没有', in_group('/allow p999'), '没有这条请求不能也说已批准')
+
+    def test_task_actions_with_arguments_in_group_are_not_bounced(self):
+        """带编号的动作（/task 短名#N）不在挡回之列：照旧办。"""
+        t = self.e.task(chat='oc_g', chat_type='group')
+        self.assertNotRegex(self.answer(f'/task {self.t.ref(t)}'), r'移步私聊|请移步')
+
+
 class FingerprintTest(Base):
     def test_unicode_nfc_and_integer_floats_normalize(self):
         fp = self.P.spec_fp
