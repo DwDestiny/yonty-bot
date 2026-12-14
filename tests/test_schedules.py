@@ -49,6 +49,21 @@ def owner_dm(e):
     return {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'chat_id': ev['chat_id'], 'chat_type': 'p2p', 'key': e.b.session_key(ev)}}
 
 
+class PrivacyTest(unittest.TestCase):
+    """定时任务清单可能带主人私聊里建的任务标题：非主人不能经斜杠命令看。"""
+
+    def test_mate_schedules_is_refused_and_does_not_leak_owner_title(self):
+        e = Inst(self)
+        s, tk = e.b.sch, e.t._me()
+        made = []
+        ok, msg = s.create(tk, fields(e.repo, 名字='主人私人晨报', 标题='读主人的私人邮件'), owner_dm(e), made)
+        self.assertTrue(ok, msg)
+        out = e.b.task_command(e.ev('/schedules', sender=MATE, chat='oc_g', chat_type='group'))
+        self.assertIsNotNone(out)
+        self.assertIn('只有主人能看', out)
+        self.assertNotIn('主人私人晨报', out); self.assertNotIn('私人邮件', out)
+
+
 class Lifecycle(unittest.TestCase):
     def setUp(self):
         self.e = A.Inst(self); self.s, self.tk = self.e.b.sch, self.e.t._me()

@@ -1772,6 +1772,8 @@ def v2_command(ev, text, owner):
             if c in seen: continue
             seen.add(c); qs.append(c)
         return "\n".join(br.hold_project(p, m.group(1) == "stop") if p in br.projects() or tasks.members.container_of_name(tasks._me(), p) in br.projects() else T('没有项目 {0}。', p) for p in qs)
+    if (br.slash_matches(text, "schedules") or br.slash_matches(text, "schedule")) and not owner:
+        return br.owner_refusal("/schedules", "view")   # 清单会带主人私聊里建的定时任务标题；docs/tasks.md 约定这是主人命令
     if slash_exact(text, "schedules"): return sch.list_text(tasks._me())
     m = re.match(r"^/schedule\s+(pause|resume|stop|approve)\s+(\S+)$", text) if br.slash_matches(text, "schedule") else None
     if m:
