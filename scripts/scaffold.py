@@ -9,7 +9,7 @@ Pos:    Yonty Bot 的生成器
         已有 rules.md 时，把模板的改动逐处合进去，实例改过的那一处不动并列出来；加 --rules 按模板整份重写；手工合完后加 --rules-done 记下已合。
         config.json 打开 cross_im_read 时，第一次生成要加 --confirm-cross-im（先把提醒给主人看、主人同意后再加）
 """
-import difflib, fcntl, importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile
+import difflib, fcntl, hashlib, importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = os.path.join(ROOT, "app")
@@ -395,6 +395,34 @@ HARNESS_LISTS_DROPPED = []
 try: HARNESS_LISTS_DROPPED = drop_harness_lists()
 except RuntimeError as e: print(f"{e}。这两个键写了也不再生效（权限跟成员走），可以自己删；升级照常进行。")
 
+def source_fingerprint():
+    """这次会拷进 release 的源码内容指纹。同一提交但工作树没变时复用 release；只看要拷的文件，不依赖 git 工作树干净。"""
+    h = hashlib.sha256()
+    def add(rel, path):
+        h.update(rel.encode()); h.update(b"\0")
+        with open(path, "rb") as f: h.update(f.read())
+        h.update(b"\0")
+    def add_tree(rel, root, ignore_node=False):
+        for d, dirs, files in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if x != "__pycache__" and not (ignore_node and x == "node_modules"))
+            for f in sorted(files):
+                if f.endswith(".pyc"): continue
+                p = os.path.join(d, f)
+                if os.path.isfile(p): add(os.path.relpath(p, T), p)
+    for f in CODE: add(f, os.path.join(T, f))
+    for f in CODE_DIRS: add_tree(f, os.path.join(T, f), ignore_node=True)
+    for f in HOOKS: add(os.path.join("hooks", f), os.path.join(T, "hooks", f))
+    for f in ("fcb-forward", "fcb-githook"): add(os.path.join("hooks", "git", f), os.path.join(T, "hooks", "git", f))
+    for f in ("workflows", "docs-agent"): add_tree(f, os.path.join(T, f))
+    add_tree("rules", os.path.join(T, "rules"))
+    add("VERSION", os.path.join(ROOT, "VERSION"))
+    h.update(("#!" + PY + "\n" + _GIT_HOOK.split("\n", 1)[1]).encode())
+    return h.hexdigest()
+
+
+SOURCE_FINGERPRINT = source_fingerprint()
+
+
 # 1. 代码和钩子：整份放进 releases/<序号>-<提交>/，current 指向它；实例里的 bridge.py、hooks 等是指向 current/… 的软链。
 #    换版本只换 current 一个链接，一步到位：在跑的任务不会读到半新半旧的文件，路径也不变（提示词、缓存前缀不动）。
 def note_moved_aside(path, backup):
@@ -424,6 +452,9 @@ def swap_link(target, path):
 def build_release():
     head = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short=10", "HEAD"], capture_output=True, text=True).stdout.strip() or "v" + VERSION
     rel = os.path.join(INST, "releases"); os.makedirs(rel, exist_ok=True)
+    # 同一提交、要拷的源码内容也没变：复用已经建好的那份 release，不每次重跑都堆一份。
+    same = sorted(x for x in os.listdir(rel) if x.endswith("-" + head) and os.path.isdir(os.path.join(rel, x)) and not x.startswith("."))
+    if same and META.get("source_fingerprint") == SOURCE_FINGERPRINT: return same[-1]
     n = max([int(x.split("-")[0]) for x in os.listdir(rel) if x.split("-")[0].isdigit()] or [0]) + 1   # 只增不减：删过的编号不再用
     name = f"{n:04d}-{head}"; d = os.path.join(rel, f".{name}.{os.getpid()}")
     os.makedirs(os.path.join(d, "hooks", "git"))
@@ -450,7 +481,7 @@ def write_meta(rules_commit="", rules_left=(), rules_oversize="", harness_lists_
     """生成记录。rules_left：守则里没合进的全量（每次升级都会重新列出来，/status 里数一行）；rules_left_new：这一次比上一次记的多出来的，升级回执只报这些。"""
     write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "rules_left_new": list(rules_left_new), "rules_oversize": rules_oversize, "service": SLUG,
                                         "timezone_follows_system": True, "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)],
-                                        "harness_lists_dropped": list(harness_lists_dropped)}, ensure_ascii=False, indent=1))
+                                        "harness_lists_dropped": list(harness_lists_dropped), "source_fingerprint": SOURCE_FINGERPRINT}, ensure_ascii=False, indent=1))
 
 
 RELEASE = build_release()

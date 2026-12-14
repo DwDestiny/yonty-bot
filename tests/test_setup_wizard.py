@@ -264,6 +264,51 @@ class SetupWizardTest(unittest.TestCase):
         self.assertEqual((cfg["decide"]["backend"], cfg["decide"]["key_file"]), ("jev", "~/jev-key"))
 
 
+    def test_uninstalled_agent_lists_install_hint(self):
+        """T15：找不到智能体命令时，探测结果下一行就给出这一家的装法或文档链接，不只说不可用。"""
+        (self.bin / "claude").unlink()
+        got = self.run_wizard()
+        self.assertFalse(got["ok"])
+        text = self.out.getvalue() + self.err.getvalue()
+        self.assertIn("找不到 claude 命令", text)
+        self.assertIn("安装：见 docs/setup.md", text)
+
+    def test_wizard_stdout_is_flushed_line_by_line(self):
+        """T15：stdout 重定向到文件或管道时每一行当场冲出，不和 scaffold/子进程输出乱序。"""
+        class FlushOut(io.StringIO):
+            def __init__(self):
+                super().__init__(); self.flushes = 0
+            def flush(self):
+                self.flushes += 1
+                return super().flush()
+        self.out = FlushOut()
+        got = self.run_wizard()
+        self.assertTrue(got["ok"], self.err.getvalue())
+        self.assertGreater(self.out.flushes, 5)
+
+    def test_answers_file_wider_than_owner_only_warns(self):
+        """T15：--answers 指向的 JSON 文件权限宽于 0600 时提醒 chmod 600；文件本身不替主人改，向导照跑。"""
+        path = self.root / "answers.json"
+        path.write_text(json.dumps(self.answers()), encoding="utf-8")
+        path.chmod(0o644)
+        rc = S.main(["--answers", str(path)], out=self.out, err=self.err, env=dict(self.env), im_validator=self.validator, scaffold_runner=self.scaffold)
+        self.assertEqual(rc, 0, self.err.getvalue())
+        self.assertIn("宽于 0600", self.err.getvalue())
+        self.assertIn("chmod 600", self.err.getvalue())
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+
+    def test_rerun_same_commit_reuses_release_and_reminds_restart(self):
+        """T15：同一提交、同一份源码重复生成不堆 releases；已有实例重跑后提示在跑的服务要重启。"""
+        got = self.run_wizard(scaffold_runner=None)
+        self.assertTrue(got["ok"], self.err.getvalue())
+        first = sorted(x.name for x in (self.inst / "releases").iterdir() if x.is_dir() and not x.name.startswith("."))
+        self.assertEqual(len(first), 1)
+        self.run_wizard(scaffold_runner=None)
+        second = sorted(x.name for x in (self.inst / "releases").iterdir() if x.is_dir() and not x.name.startswith("."))
+        self.assertEqual(second, first)
+        self.assertIn("服务正在跑", self.out.getvalue())
+        self.assertIn("重启", self.out.getvalue())
+
     def test_real_scaffold_is_called_for_feishu_instance(self):
         got = self.run_wizard(scaffold_runner=None)
         self.assertTrue(got["ok"], self.err.getvalue())

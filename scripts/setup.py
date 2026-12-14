@@ -471,7 +471,7 @@ class Wizard:
         self.close_lock()
 
     def say(self, text="", error=False):
-        print(redact(text, self.secrets), file=(self.err if error else self.out))
+        print(redact(text, self.secrets), file=(self.err if error else self.out), flush=True)
 
     def T(self, key, **kw):
         return tr(self.lang, key, **kw)
@@ -680,6 +680,18 @@ class Wizard:
         "zcode": "zcode auth login",
     }
 
+    def agent_install_hint(self, name):
+        """deps.json 里这一家的安装办法；没有登记就指向文档。只读清单，不替主人执行安装。"""
+        try:
+            with open(os.path.join(APP, "deps.json"), encoding="utf-8") as f: rows = json.load(f)
+        except (OSError, ValueError):
+            return "docs/setup.md"
+        install = next((x.get("install") for x in rows if isinstance(x, dict) and x.get("agent") == name), "")
+        if self.lang == "en":
+            if install == "见 docs/setup.md": return "see docs/setup.md"
+            if install == "见 ZCode 官方说明": return "see the official ZCode instructions"
+        return install or "docs/setup.md"
+
     def step_detect(self):
         rows = self.detect_agents()
         self.data["agents"] = rows
@@ -688,6 +700,8 @@ class Wizard:
             state = self.T("setup.agent_usable") if row["usable"] else self.T("setup.agent_not_usable")
             why = "" if row["usable"] else " — " + (row["why"] or row["status"] or self.T("setup.agent_unusable"))
             self.say(self.T("setup.agent_line", label=row["label"], name=row["name"], state=state, why=why))
+            if not row["usable"] and not row["installed"]:
+                self.say(self.T("setup.agent_install_command", install=self.agent_install_hint(row["name"])))
             if not row["usable"] and row["installed"] and row["login"] is False:
                 self.say(self.T("setup.agent_login_command", command=self.LOGIN_COMMANDS.get(row["name"], row["name"] + " auth login")))
         if not any(r["usable"] for r in rows):
@@ -1649,6 +1663,7 @@ class Wizard:
             updates = json_diff(existing, cfg) if existing else (cfg if cfg else MISSING)
             if updates is not MISSING and updates:
                 fsio.patch_json(os.path.join(self.stage, "config.json"), updates)
+            was_generated = os.path.exists(os.path.join(inst, "yonty-bot.json")) or os.path.lexists(os.path.join(inst, "current"))
             self.say(self.T("setup.generating"))
             scaffold_env = dict(self.env)
             move_report = os.path.join(holder, "scaffold-moves.jsonl")
@@ -1721,6 +1736,7 @@ class Wizard:
             raise StepFailure(self.T("setup.generate_error", why=plain_error(e)), self.T("setup.generate_error_how")) from e
         for message in move_messages: self.say(message)
         self.say(self.T("setup.generated", instance=inst))
+        if was_generated: self.say(self.T("setup.restart_running_service"))
         if holder:
             try: shutil.rmtree(holder)
             except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=plain_error(e)), error=True)
@@ -1839,6 +1855,15 @@ def run(answers=None, **kw):
     return wiz.run()
 
 
+def answers_mode_warning(path):
+    """答案文件可能带 secret：权限宽于 0600 时提醒，但不替主人改权限、也不拒跑。"""
+    try: mode = stat.S_IMODE(os.stat(os.path.expanduser(path)).st_mode)
+    except OSError: return ""
+    if not mode & 0o077: return ""
+    zh, en = tr_pair("setup.answers_file_mode", path=os.path.expanduser(path), mode=oct(mode))
+    return zh + " / " + en
+
+
 def main(argv=None, **kw):
     import argparse
     p = argparse.ArgumentParser(description="Yonty Bot setup wizard")
@@ -1850,6 +1875,9 @@ def main(argv=None, **kw):
             answers = parse_answers(sys.stdin.read())
         else:
             inline = bool(ns.answers and not os.path.exists(os.path.expanduser(ns.answers)))
+            if ns.answers and not inline:
+                warning = answers_mode_warning(ns.answers)
+                if warning: print(warning, file=kw.get("err") or sys.stderr, flush=True)
             answers = load_answers(ns.answers) if ns.answers else {}
     except ValueError as e:
         print("answers JSON invalid / 答案 JSON 不对: " + str(e), file=sys.stderr)
