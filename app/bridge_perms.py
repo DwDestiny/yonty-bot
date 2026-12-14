@@ -274,6 +274,7 @@ def perm_command(ev, text, owner):
     m = re.match(r"^" + re.escape(perms_tok) + r"(?:\s+(.*))?$", text)
     if m:
         if not owner: return T('只有主人能看、能撤。')
+        if ev.get("chat_type") != "p2p": return br.tasks.tr("owner.group_private", cmd=perms_tok)
         tk = br.tasks._me()
         arg = (m.group(1) or "").split()
         # /perms 后面只有 revoke 一个小命令；revoke 要写全“主体 序号”。少写、多写、序号不是数、写错小命令：服务当场回用法（并列出能收回的编号），不交给主控会话

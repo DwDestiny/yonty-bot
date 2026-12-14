@@ -53,6 +53,16 @@ class Base(unittest.TestCase):
     def req(self, pid): return self.P.get(self.tk, pid)
 
 
+class SlashPrivacyTest(Base):
+    """群里发权限清单类命令：和 /status、/members 一样挡回私聊，不把清单发进群。"""
+
+    def test_perms_in_group_bounces_to_private(self):
+        out = self.b.perm_command(self.e.ev('/perms', chat='oc_g', chat_type='group'), '/perms', True)
+        self.assertIsNotNone(out)
+        self.assertIn('私聊', out)
+        self.assertNotIn('权限请求', out)
+
+
 class FingerprintTest(Base):
     def test_unicode_nfc_and_integer_floats_normalize(self):
         fp = self.P.spec_fp
