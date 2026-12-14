@@ -286,6 +286,30 @@ class LegacyTranslationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Read2'):
             P.translate_legacy_tools(['Read', 'Read2'], strict=True)
 
+    def test_legacy_invalid_specs_translate_to_no_capability(self):
+        """secfix D：非 shell 的 Tool(spec)、空限定 Bash() 都按认不出；手写 scope 里 caps 已冻结时也不能靠它放行。"""
+        self.assertEqual(P.legacy_caps(['Read(/safe/*)']), [])
+        self.assertEqual(P.legacy_caps(['Bash()']), [])
+        self.assertIn('fs.read.file', P.legacy_caps(['Read(/safe/*)', 'Read']))
+        self.assertIn('shell.exec', P.legacy_caps(['Bash()', 'Bash']))
+        self.assertEqual(P.invalid_legacy_tool_specs(['Read(/safe/*)', 'Bash()', 'Bash(git:*)']), ['Read(/safe/*)', 'Bash()'])
+        self.assertEqual(P.legacy_spec_blocked_caps(['Read(/safe/*)', 'Bash()']), {'fs.read.file', 'shell.exec'})
+        self.assertEqual(P.legacy_spec_blocked_caps(['Read(/safe/*)', 'Read']), set())
+        err, _tools = P.validate_scope_tools(['Bash()'])
+        self.assertTrue(err.startswith('empty-shell-spec:'), err)
+        err, _tools = P.validate_scope_tools(['Bash(*)'])
+        self.assertTrue(err.startswith('wildcard-shell-spec:'), err)
+        err, _tools = P.validate_scope_tools(['Bash(GIT:*)'])
+        self.assertTrue(err.startswith('case-shell-spec:'), err)
+        self.assertEqual(P.validate_scope_tools(['Bash(git:*)'])[0], '')
+        # secfix4-5：名字和冒号之间有空格等畸形写法。钩子按空白切词再比前缀，Bash(git :*) 和 Bash(git:*) 一个意思，却像是多了一层限制
+        for bad in ('Bash(git :*)', 'Bash(git\t:*)', 'Bash(git  status:*)', 'Bash(ls :*)', 'Bash(gi:t:*)', 'Bash(git: *)', 'Bash(git:*:*)'):
+            with self.subTest(tool=bad):
+                err, _tools = P.validate_scope_tools([bad])
+                self.assertTrue(err, bad + " 要当场拒")
+                self.assertIn(err.split(":", 1)[0], ("malformed-shell-spec", "wildcard-shell-spec"), err)
+        self.assertEqual(P.validate_scope_tools(['Bash(git:*)', 'Bash(git status:*)', 'Read'])[0], '')
+
 
 class ShellQualifierTest(unittest.TestCase):
     """带限定的 shell（fixqual）：范围-工具名单对 shell 的真实意思；五家“shell 限定能执行”的能力表。"""

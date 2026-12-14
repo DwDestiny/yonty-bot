@@ -489,7 +489,7 @@ CAP_KEYS = ("oneshot", "structured_output", "resume", "compact", "budget", "clou
 # 智能体清单（/agents、默认智能体选择）对外列的能力字段：shell_qualifier 是权限执行层的事，由 members.shell_qualifier_exec 直接读能力表，不进清单
 LISTED_CAPS = tuple(k for k in CAP_KEYS if k not in ("text_stream", "shell_qualifier"))   # 内部用的能力（出流、带限定的 shell）不进 /agents 对外清单
 NO_CAPS = dict.fromkeys(CAP_KEYS, False)
-# shell_qualifier：这家能把范围-工具里的带限定 shell（Bash(git:*)）执行到位——范围写只给 git，就真的只跑得了 git。能力表的依据（各家如实填）：
+# shell_qualifier：这家能把范围-工具里的带限定 shell（Bash(git:*)）按前缀逐条判到位。它是防误操作的前缀限制，不是安全边界（git 起程序的写法靠看命令文字堵不全，边界是沙箱，见 docs/boundary.md 4.1）。能力表的依据（各家如实填）：
 #   claude：原生认 Tool(前缀:*) 这条规则写法；本实例对 Claude 的成员范围一律由实例护栏判（claude-settings.json 的 PreToolUse，exit 2 硬拦），限定在 scope_guard 按命令前缀逐段核。
 #   agy：自己不认。stream-json 的工作区钩子 PreToolUse 回 deny 能硬拦（2026-12-03 实测）；ACP 的权限应答按同一个判定放或拒（_agy_decide）。靠钩子拦。
 #   zcode：自己不认。钩子按 Claude 形状接 agent_hook.py（exit 2 拦，一轮里钩子一次都没触发就停）。靠钩子拦。
@@ -1683,8 +1683,10 @@ def agy_acp(argv, stdin, stdout):
             mapped = AGY_TOOLS.get(req_name, "")
             fp = _agy_fingerprint(mapped, raw) if mapped and isinstance(raw, dict) else ""
             shape_ok = bool(not changed and not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name
-                            and isinstance(raw, dict) and sidbox[0] and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero)
+                            and isinstance(raw, dict) and _same_json_value(note[1], raw)
+                            and sidbox[0] and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero)
             if shape_ok and not decisions.denied(tid, fp):
+                # 号、工具、被判对象三样都要和通知里的一致（secfix F：rawInput 不一致当顶替，拒）。
                 # 放行只看服务当场跑的生产护栏链：cwd 是服务给这一轮的工作区，模型、身份、角色和会话环境都是外壳自己这份；
                 # agy 报来的 cwd、套接字报告里的字段、工作区里会话能写的配置都不当依据。护栏要改写参数时 ACP 改不了请求，按拒绝。
                 dec, _tool, _target, _raw_final = _agy_decide(req_name, raw, ws, os.environ.get("YB_AGY_MODEL") or o.model, sidbox[0], os.environ)

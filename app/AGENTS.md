@@ -71,7 +71,7 @@
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关 |
-| `wfpath.py` | 工作流安全读取、形状归一和 dir_fd 原子写助手；隐私钩子按路径规则的判定、通道命令的认法、行末 heredoc 正文的判法（钩子和失败回执的服务注共用） |
+| `wfpath.py` | 工作流安全读取、形状归一和 dir_fd 原子写助手；隐私钩子按路径规则的判定、通道命令的认法、行末 heredoc 正文的判法（钩子和失败回执的服务注共用）；家目录下凭据的唯一清单（`CREDENTIAL_HOME_NAMES`、`cred_hit`） |
 
 ## 子目录
 
@@ -104,7 +104,7 @@
 | `wecom_guard.py` | 按发信人限制 wecom-cli |
 | `mcp_guard.py` | MCP 工具只给主人本人会话 |
 | `private_guard.py` | 私密资料读取和全库搜索边界 |
-| `scope_guard.py` | 一次运行的“范围-工具”边界；带范围的写边界 |
+| `scope_guard.py` | 一次运行的“范围-工具”边界；带范围的写边界；凭据护栏（结构化工具硬拦，Bash 尽力拦） |
 | `task_inbox.py` | 任务收件箱未取条目的提示 |
 | `git/fcb-githook` | pre-push 分发、分支和密钥检查 |
 | `git/fcb-forward` | 其余 git 钩子转发 |

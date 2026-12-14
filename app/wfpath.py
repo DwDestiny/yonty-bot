@@ -8,6 +8,24 @@ Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py
         判断包括软链接/硬链接和私密/凭据/系统目录；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
 """
 
+# 凭据类目录/文件的唯一一份清单（secfix E）：home 下的名字，不带 ~/，可以带一级子目录（.config/gcloud）。tasks.CRED、grants.NEVER_HOME、
+# 各护栏的私密路径判定都从这份取；加新的只改这里。平台自己的凭据路径（credential_paths 配置）在这份之外另加。
+# 云厂商的目录也在内（主人 2026-12-14 定）；名字按大小写不敏感比（家目录在不分大小写的文件系统上时，~/.SSH 就是 ~/.ssh）。
+CREDENTIAL_HOME_NAMES = (".claude", ".claude.json", ".ssh", ".aws", ".config", ".gnupg", ".docker", ".kube", ".lark-cli",
+                         ".netrc", ".git-credentials", ".npmrc", ".pypirc",
+                         ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".config/gcloud", ".oci", ".terraform.d")
+
+
+def cred_hit(path, home=None):
+    """一个真实路径是不是落在 home 下的凭据目录/文件里（清单：CREDENTIAL_HOME_NAMES）。整段路径按大小写不敏感比，名字后面必须是结尾或分隔符
+    （.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。各护栏共用这一份判法；path 要先 realpath。"""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    p = os.path.normpath(str(path or "")).casefold()
+    for n in CREDENTIAL_HOME_NAMES:
+        d = os.path.join(home, n).casefold()
+        if p == d or p.startswith(d + os.sep): return n
+    return ""
+
 import os, sys   # i18n 包装助手用
 def T(zh, *args):
     """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
@@ -998,8 +1016,55 @@ _GIT_MSG = re.compile(r"git(?:[ \t]+-C[ \t]+\S+)?[ \t]+commit(?:[ \t]+-[-\w=]+)*
 _FILE_SINK = re.compile(r"cat[ \t]*>>?[ \t]*[^\s<>|&;$`]+|tee(?:[ \t]+-a)?(?:[ \t]+[^\s<>|&;$`-][^\s<>|&;$`]*)+")
 
 
+def _shell_comment_at(line, word=False):
+    """一行里第一个 shell 注释 # 的下标；没有返回 -1。# 只在词首算：引号、反引号、$(…) 里的不算，x#y 里的也不算。
+    只扫一行，给 heredoc 操作符后面那截用；初始 word 为真表示这截紧接在一个词后面（空白之后出现的 # 仍是词首）。"""
+    q, esc_ok, tick = "", True, False
+    sub = arith = param = 0
+    j = 0
+    while j < len(line):
+        c = line[j]
+        if c == "\\" and esc_ok:
+            if j + 1 < len(line): word = True
+            j += 2; continue
+        if q:
+            if c == q: q, esc_ok = "", True
+            j += 1; continue
+        if c == "`":
+            tick = not tick; word = True
+            j += 1; continue
+        if tick: j += 1; continue
+        if arith:
+            if line.startswith("))", j): arith -= 1; j += 2; continue
+            j += 1; continue
+        ansi = line.startswith("$'", j)
+        if c in "'\"" or ansi:
+            q = "'" if ansi else c; esc_ok = q != "'" or ansi
+            word = True
+            j += 2 if ansi else 1; continue
+        if line.startswith("$((", j): arith += 1; word = True; j += 3; continue
+        if line.startswith("((", j): arith += 1; word = True; j += 2; continue
+        if line.startswith("${", j): param += 1; word = True; j += 2; continue
+        if line.startswith("$(", j) or (c in "<>" and line.startswith(c + "(", j)): sub += 1; word = False; j += 2; continue   # 替换内部重新从命令位置起算词首
+        if c == ")" and sub: sub -= 1; word = True; j += 1; continue   # 整个替换是外层命令的一个词
+        if c == "}" and param: param -= 1; j += 1; continue
+        if c in " \t\r": word = False
+        elif c == "#" and not word: return j
+        elif c in ";&|()<>": word = False
+        else: word = True
+        j += 1
+    return -1
+
+
+def _without_shell_comment(line, word=False):
+    """去掉一行里词首 # 开始的注释。注释本身不执行，里面的管道、分号和 << 都不是 shell 语法。"""
+    k = _shell_comment_at(line, word)
+    return line[:k] if k >= 0 else line
+
+
 def _text_sink(prefix, rest):
     """一个 heredoc 交给的命令（操作符所在的那一段：前面到上一个分隔符、后面到下一个分隔符）是不是收文字的命令。"""
+    rest = _without_shell_comment(rest, word=True)   # rest 紧接结束标记那个词；空白后的 # 是注释，注释里的 |/;/<< 不算语法
     before, after = _SEP.split(prefix)[-1], _SEP.split(rest)[0]
     seg = re.sub(r"[ \t]+", " ", before + " " + after).strip()
     if _FILE_SINK.fullmatch(seg): return not re.match(r"[^|&;]*\|(?!\|)", rest)   # 写进文件，后面不接管道
@@ -1014,6 +1079,7 @@ def _text_sink(prefix, rest):
 
 def cut_heredocs(s):
     """把一条命令文字切成 (要判的命令文字, 各个 heredoc 的正文)。只认引号外面的 << 和 <<-，结束标记是不加引号或整体引号包住的一个词；
+    先按 bash 语义认注释（# 只在词首算，引号里的不算）：注释里的 << 不是操作符，注释本身从要判的命令文字里去掉，后面的行照常当命令判。
     标记那一行之后到独占一行的结束标记（只有 <<- 能在前面带制表符）是正文，从命令文字里拿掉，<<结束标记 换成一个空格——结束标记之后接的命令留在命令文字里照判。
     下面几种整段不切、原样返回 (原文, [])，调用方按切不开处理（正文照旧当命令判）：没有结束标记的；一行带两个以上 heredoc 的；
     结束标记没加引号而正文里有 $ 或反引号的（bash 会展开，$(cat 私密路径) 是真读）；操作符那一行到行尾还有没闭合的引号、反引号、${…、$((…，或者以反斜杠收尾的，
@@ -1028,30 +1094,37 @@ def cut_heredocs(s):
     sub = tick = arith = param = 0   # 没闭合的 $(、<(、>(（命令替换、进程替换）；在反引号里；在 ((…)) 里；在 ${…} 里的层数
     while i < len(lines):
         line, buf, skip, j, cut, cont, sub0 = lines[i], [], i + 1, 0, 0, False, 0
+        word = bool(q or tick or arith or param)   # 换行在外层和命令替换里都是分隔符；跨行的引号/参数/算术展开里仍是同一团语法
         while j < len(line):
             c = line[j]
             if c == "\\" and esc_ok:
                 cont = j + 1 == len(line)
+                if not cont: word = True
                 buf.append(line[j:j + 2]); j += 2; continue
             if q:
                 if c == q: q, esc_ok = "", True
                 buf.append(c); j += 1; continue
-            if c == "`": tick = not tick
+            if c == "`":
+                word = True
+                tick = not tick; buf.append(c); j += 1; continue
             if tick: buf.append(c); j += 1; continue
             if arith:   # 算术展开到 )) 为止，里面的引号、反引号、<< 都不算
                 if line.startswith("))", j): arith -= 1; buf.append("))"); j += 2; continue
                 buf.append(c); j += 1; continue
+            if c in " \t\r": word = False; buf.append(c); j += 1; continue
+            if c == "#" and not word: break   # 词首的 # 到行尾都是注释：注释里的 << 不是 heredoc 操作符（命令替换里面的词法也按这个算）
             ansi = line.startswith("$'", j)
             if c in "'\"" or ansi:
                 q = "'" if ansi else c; esc_ok = q != "'" or ansi   # 单引号里反斜杠不转义，$'…' 里转义
+                word = True
                 buf.append("$'" if ansi else c); j += 2 if ansi else 1; continue
-            if line.startswith("$((", j): arith += 1; buf.append("$(("); j += 3; continue   # 算术展开：里面的 << 不是 heredoc
-            if line.startswith("((", j): arith += 1; buf.append("(("); j += 2; continue
-            if line.startswith("${", j): param += 1; buf.append("${"); j += 2; continue
-            if line.startswith("$(", j) or (c in "<>" and line.startswith(c + "(", j)): sub += 1; buf.append(line[j:j + 2]); j += 2; continue
-            if c == ")" and sub: sub -= 1
-            elif c == "}" and param: param -= 1
-            if line.startswith("<<<", j): buf.append("<<<"); j += 3; continue   # here-string，不是 heredoc
+            if line.startswith("$((", j): arith += 1; word = True; buf.append("$(("); j += 3; continue   # 算术展开：里面的 << 不是 heredoc
+            if line.startswith("((", j): arith += 1; word = True; buf.append("(("); j += 2; continue
+            if line.startswith("${", j): param += 1; word = True; buf.append("${"); j += 2; continue
+            if line.startswith("$(", j) or (c in "<>" and line.startswith(c + "(", j)): sub += 1; word = False; buf.append(line[j:j + 2]); j += 2; continue   # 替换内部重新从命令位置起算词首
+            if c == ")" and sub: sub -= 1; word = True; buf.append(c); j += 1; continue   # 整个替换是外层命令的一个词
+            if c == "}" and param: param -= 1; buf.append(c); j += 1; continue
+            if line.startswith("<<<", j): buf.append("<<<"); word = True; j += 3; continue   # here-string，不是 heredoc
             m = _HEREDOC.match(line, j) if line.startswith("<<", j) else None
             if m:
                 if cut: return s, []
@@ -1061,7 +1134,9 @@ def cut_heredocs(s):
                 if k == len(lines) or (not m.group(1) and any(ch in l for l in lines[i + 1:k] for ch in "$`")): return s, []
                 if not _text_sink("".join(buf), line[m.end():]): return s, []   # 交给的不是收文字的命令：整段照判
                 bodies.append("\n".join(lines[i + 1:k])); skip = k + 1
-                cut, j = cut + 1, m.end(); buf.append(" "); continue
+                cut, j, word = cut + 1, m.end(), True; buf.append(" "); continue
+            if c in ";&|()<>": word = False
+            else: word = True
             buf.append(c); j += 1
         if cut and (q or tick or arith or param or cont or sub != sub0): return s, []
         out.append("".join(buf)); i = skip

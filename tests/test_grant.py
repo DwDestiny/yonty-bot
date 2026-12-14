@@ -91,6 +91,16 @@ class Grant(OC.Harness):
         home = os.path.realpath(os.path.expanduser('~'))
         self.assertEqual(G.never(tk, os.path.join(home, '.claude', 'projects', 'x', 'a.jsonl')), '')
         self.assertTrue(G.never(tk, os.path.join(home, '.claude', 'settings.json')))
+        self.assertTrue(G.never(tk, os.path.join(home, '.claude.json')))
+
+    def test_cloud_vendor_credentials_and_case_variants_are_never(self):
+        """secfix E 续：清单里的云厂商目录、名字的大小写变体都永远不能申请；清单名字只盖到分隔符（.ssh-tools 不算凭据）。"""
+        G, tk = self.b.grants, self.t._me()
+        home = os.path.realpath(os.path.expanduser('~'))
+        for rel in ('.azure/accessTokens.json', '.tccli/default.credential', '.aliyun/config.json', '.config/gcloud/credentials.db',
+                    '.oci/config', '.boto', '.SSH/id_rsa', '.Azure/x'):
+            self.assertTrue(G.never(tk, os.path.join(home, rel)), rel)
+        self.assertEqual(G.never(tk, os.path.join(home, '.ssh-tools', 'x')), '')
 
     def test_relative_and_missing_refused(self):
         self.assertFalse(self.ask('notes/decisions.md')['ok'])
