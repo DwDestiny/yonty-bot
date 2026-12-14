@@ -59,7 +59,7 @@ class ChannelsTest(unittest.TestCase):
         e = self.inst(patch)
         ev = e.ev('x')
         text = ('## 结果\n\n| 项目 | 状态 |\n| --- | --- |\n| 测试 | 通过 |\n'
-                '<at user_id="all">所有人</at> \n```\n## 代码里的标题不动\n| 代码 | 表格 |\n```')
+                '<at user_id="all">所有人</at> **重点** *斜体* `行内代码`\n```\n## 代码里的标题不动\n| 代码 | 表格 |\n**代码里的加粗不动**\n```')
         e.deliver(ev, text)
         return e.sent[-1][2]
 
@@ -69,6 +69,11 @@ class ChannelsTest(unittest.TestCase):
         self.assertIn('回复里的 @所有人、表格和小标题已由服务改成纯文字', zh)
         self.assertNotIn('| --- |', zh)
         self.assertIn('## 代码里的标题不动', zh, '代码块里的 Markdown 不改')
+        self.assertIn('所有人 重点 斜体 行内代码', zh)
+        self.assertNotIn('**重点**', zh)
+        self.assertNotIn('*斜体*', zh)
+        self.assertNotIn('`行内代码`', zh)
+        self.assertIn('**代码里的加粗不动**', zh, '代码块里的加粗记号照旧保留')
         en = self.reply_plain_case('en')
         self.assertIn('- 项目: 测试; 状态: 通过', en)
         self.assertIn('@everyone', en)
@@ -365,6 +370,35 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '开了流式卡片后不再另发一条整条文字回复')
         end = ops[-1]
         self.assertEqual('st1', end['stream_id'])
+
+    def test_agy_controller_text_deltas_open_the_same_stream_card(self):
+        """别家主控（这里是 agy stream-json）的增量文字走同一条流式卡片：开、改、关；不另发整条文字回复。"""
+        e = self.inst(lambda c: c.update(chat_keepalive_min=0))
+        fake = e.home / 'fake-agy-stream'
+        chunks, final = ['别家第一段，', '别家第二段。'], '别家第一段，别家第二段。'
+        lines = ['#!/usr/bin/env python3', 'import json, sys', 'sys.stdin.readline()',
+                 'print(json.dumps({"event":"init","init":{"model":"m1"},"conversation_id":"conv-stream"}, ensure_ascii=False), flush=True)']
+        for n, x in enumerate(chunks, 1):
+            state = 'DONE' if n == len(chunks) else 'ACTIVE'
+            ev = {'event': 'step_update', 'step_update': {'step_index': n, 'state': state, 'step_type': 'agent_response', 'text_delta': x, 'usage': {}}}
+            lines.append('print(' + repr(json.dumps(ev, ensure_ascii=False)) + ', flush=True)')
+        res = {'event': 'result', 'result': {'conversation_id': 'conv-stream', 'status': 'SUCCESS', 'response': final, 'usage': {}}}
+        lines.append('print(' + repr(json.dumps(res, ensure_ascii=False)) + ', flush=True)')
+        fake.write_text('\n'.join(lines) + '\n', encoding='utf-8'); fake.chmod(0o755)
+        e.t.T.setdefault('agents', {})['agy'] = {'bin': str(fake), 'model': 'm1', 'transport': 'stream-json'}
+        e.t.set_runtime('ctrl', '小王', '测试', agent='agy', model='', effort='')
+        e.b.stream_claude = e.real_stream
+        ops = self.use_stream_gateway(e)
+        before = len([x for x in e.sent if x[0] == 'reply'])
+        e.b.dispatch(e.ev('说一句长一点的话'))
+        e.drain()
+        kinds = [x['op'] for x in ops]
+        self.assertEqual('stream_start', kinds[0], ops)
+        self.assertEqual('stream_end', kinds[-1], ops)
+        pushes = [x['content'] for x in ops if x['op'] == 'stream_push']
+        self.assertTrue(pushes, ops)
+        self.assertEqual(e.b.channels.get('feishu')._text(e.b.team.visible(final)), pushes[-1])
+        self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '开了卡片就不再退成普通文字回复')
 
     def test_stream_uuid_is_fresh_per_open(self):
         """第 1 条回归：每次开流式 uuid 都换新的。服务重启后续跑再开卡不用旧键，不会被飞书去重吞掉。"""
@@ -671,19 +705,23 @@ class ChannelsTest(unittest.TestCase):
         rows = [x for x in e.sent if x[0] == 'reply']
         self.assertEqual(final, rows[-1][2], '退回到原来的一次性文字回复')
 
-    def test_agent_without_text_deltas_uses_normal_reply_even_with_gateway(self):
+    def test_agent_without_text_deltas_finishes_the_same_card_with_full_text(self):
         e = self.inst()
         b = e.b
-        final = '这家智能体不给增量，照旧整条发'
+        final = '这家智能体不给增量，收尾一次写满卡片'
         (e.bin / 'claude').write_text(self.stream_claude_script(final, []), encoding='utf-8')
         (e.bin / 'claude').chmod(0o755)
         b.stream_claude = e.real_stream
         ops = self.use_stream_gateway(e)
+        before = len([x for x in e.sent if x[0] == 'reply'])
         b.dispatch(e.ev('你好'))
         e.drain()
-        self.assertEqual([], ops, '智能体没有文本增量时不创建流式卡片')
-        rows = [x for x in e.sent if x[0] == 'reply']
-        self.assertEqual(final, rows[-1][2])
+        kinds = [x['op'] for x in ops]
+        self.assertEqual('stream_start', kinds[0], '拿不到增量的家也用同一种卡片收尾')
+        self.assertEqual('stream_end', kinds[-1])
+        pushes = [x['content'] for x in ops if x['op'] == 'stream_push']
+        self.assertEqual([final], pushes[-1:], ops)
+        self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '卡片可用时不再退成普通文字回复')
 
     def test_stream_card_overflow_continues_without_changing_text(self):
         e = self.inst()

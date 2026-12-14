@@ -317,6 +317,17 @@ class ShellQualifierTest(unittest.TestCase):
                 self.assertTrue(A.caps_of(cls, {'transport': 'acp'})['shell_qualifier'], name)
         self.assertFalse(A.caps_of(type('Bare', (), {'caps': {}}), {})['shell_qualifier'])
 
+    def test_every_family_states_whether_controller_text_can_stream(self):
+        """能力表里“主控文字能流式”一项五家都有定论：这五家的适配层都能把增量文字翻给主控聊天；没声明的家按不能流式。"""
+        A = load('agents')
+        self.assertIn('text_stream', A.CAP_KEYS)
+        for name in P.HARNESS_NAMES:
+            with self.subTest(agent=name):
+                cls = A.AGENTS[name]
+                self.assertTrue(A.caps_of(cls)['text_stream'], name)
+                self.assertTrue(A.caps_of(cls, {'transport': 'acp'})['text_stream'], name)
+        self.assertFalse(A.caps_of(type('Bare', (), {'caps': {}}), {})['text_stream'])
+
 
 if __name__ == '__main__':
     unittest.main()
