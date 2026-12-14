@@ -990,7 +990,12 @@ def _finish_fetch_child(p, timeout):
     try: out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         try: os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError): pass
+        except ProcessLookupError:
+            p.communicate()
+            raise ValueError(tk.tr("fetch.timeout"))
+        except PermissionError as kill_error:
+            p.communicate()
+            raise ValueError(tk.tr("fetch.timeout")) from kill_error
         p.communicate()
         raise ValueError(tk.tr("fetch.timeout"))
     return subprocess.CompletedProcess(p.args, p.returncode, out, err)
@@ -1033,8 +1038,8 @@ def _repo_path_text(url):
     """远端或本地写法里取路径部分，供推仓库名。只解析字符串，不访问它。"""
     text = str(url or "").strip()
     if "://" in text:
-        try: return urllib.parse.urlsplit(text).path or ""
-        except ValueError: return ""
+        try: return urllib.parse.urlsplit(text).path
+        except ValueError as e: raise ValueError(tk.tr("fetch.bad_target")) from e
     m = re.match(r"^(?:[^/@\s]+@)?[^:/\s]+:(.+)$", text)
     if m: return m.group(1)
     return text
@@ -1103,13 +1108,10 @@ def _fetch_check_marker(dest, spec):
 
 
 def _fetch_project_repos(t):
-    """本任务所属项目在 projects.json 登记的仓库清单。登记文件坏了或没这个项目时按空清单：宁可问主人，不放行。"""
-    try:
-        proj = t.get("project") or tk.members.proj_of(tk._me(), t.get("repo") or "")
-        entry = tk.members.pload(tk._me()).get(proj) or {}
-        return tk.members.entry_repos(entry)
-    except Exception:
-        return []
+    """本任务所属项目在 projects.json 登记的仓库清单。登记读不出来就把错误交出去，不悄悄按空清单继续判。"""
+    proj = t.get("project") or tk.members.proj_of(tk._me(), t.get("repo") or "")
+    entry = tk.members.pload(tk._me()).get(proj) or {}
+    return tk.members.entry_repos(entry)
 
 
 def _same_org_ref(a, b):
@@ -1128,8 +1130,7 @@ def fetch_spec(t, req, resolve=False):
     link = None
     if tk.platforms:
         for name in tk.platforms.PLATFORMS:
-            try: link = tk.platforms.get(name).parse_mr_url(clean)
-            except Exception: link = None
+            link = tk.platforms.get(name).parse_mr_url(clean)
             if link: break
     branch = str((req or {}).get("ref") or "").strip()
     if branch and not _valid_fetch_branch(branch): raise ValueError(tk.tr("fetch.bad_ref"))
@@ -1160,8 +1161,7 @@ def fetch_spec(t, req, resolve=False):
         mr["source"], mr["target"] = source, target
     direct = False
     if ref and tk.platforms:
-        try: enabled = tk.platforms.get(ref.platform).enabled(tk.CFG)
-        except Exception: enabled = False
+        enabled = tk.platforms.get(ref.platform).enabled(tk.CFG)
         if enabled:
             direct = any(_same_org_ref(ref, tk.platforms.ref(repo)) for repo in _fetch_project_repos(t))
     return spec, direct
@@ -1187,8 +1187,7 @@ def _chmod_fetch_tree(root, writable):
         rows.extend(os.path.join(cur, x) for x in dirs + files)
     for path in rows:
         if os.path.islink(path): continue
-        try: mode = stat.S_IMODE(os.lstat(path).st_mode)
-        except OSError: continue
+        mode = stat.S_IMODE(os.lstat(path).st_mode)
         os.chmod(path, (mode | stat.S_IWUSR) if writable else (mode & ~0o222))
 
 
@@ -1208,15 +1207,20 @@ def _fetch_update_existing(dest, spec):
 
 
 def _discard_fetch_copy(dest, ext):
-    """取失败后不留可写半份：能删就整份删掉；删不动也尽量收回写权限。"""
-    if not os.path.lexists(dest): return
+    """取失败后不留可写半份：删不净不许装没事，逐项原因交给调用方接在原始失败后面。"""
+    problems = []
+    if not os.path.lexists(dest): return problems
     try: _chmod_fetch_tree(dest, True)
-    except Exception: pass
-    try: tk.fsio.remove_under(_fetch_marker_path(dest), ext, "failed external repo fetch")   # 副本没完整留下时标记也不能留：半份不能下次接着当成功副本更新
-    except Exception: pass
+    except Exception as e: problems.append("{0}: {1}".format(type(e).__name__, e)[:240])
+    try:
+        if not tk.fsio.remove_under(_fetch_marker_path(dest), ext, "failed external repo fetch"):   # 副本没完整留下时标记也不能留：半份不能下次接着当成功副本更新
+            problems.append(tk.tr("fetch.copy_left"))
+    except Exception as e: problems.append("{0}: {1}".format(type(e).__name__, e)[:240])
     if not tk.fsio.rmdir_tree_under(dest, ext, "failed external repo fetch"):
+        problems.append(tk.tr("fetch.copy_left"))
         try: _chmod_fetch_tree(dest, False)
-        except Exception: pass
+        except Exception as e: problems.append("{0}: {1}".format(type(e).__name__, e)[:240])
+    return problems
 
 
 def _fetch_checkout_default(dest):
@@ -1264,8 +1268,10 @@ def fetch_execute(t, spec):
                 _fetch_checkout_default(dest)
             detail = ""
         _chmod_fetch_tree(dest, False)
-    except Exception:
-        if owned: _discard_fetch_copy(dest, ext)
+    except Exception as e:
+        if owned:
+            problems = _discard_fetch_copy(dest, ext)
+            if problems: raise ValueError(tk.tr("fetch.cleanup_failed", cause=str(e), error="；".join(problems))) from e
         raise
     return tk.tr("fetch.done", path="_ext/" + spec["name"], detail=detail).strip()
 

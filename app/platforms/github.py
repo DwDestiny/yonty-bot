@@ -59,7 +59,7 @@ class GitHubPlatform(Platform):
         r = run(["gh", "pr", "view", str(link.number), "--repo", link.repo.slug, "--json", "headRefName,baseRefName"], capture_output=True, text=True)
         if getattr(r, "returncode", 1): raise ValueError("GitHub merge-request lookup failed")
         try: data = json.loads(getattr(r, "stdout", "") or "{}")
-        except ValueError: data = {}
+        except ValueError as e: raise ValueError("GitHub merge-request lookup returned invalid JSON") from e
         source, target = str(data.get("headRefName") or ""), str(data.get("baseRefName") or "")
         if not source or not target: raise ValueError("GitHub merge-request branches missing")
         return source, target

@@ -89,6 +89,8 @@ TEXT = {
     "fetch.git_failed": {"zh": "git {what} 失败：{err}", "en": "git {what} failed: {err}"},
     "fetch.mr_refs_failed": {"zh": "认不出这个合并请求的源分支和目标分支，没取。", "en": "The source and target branches of this merge request could not be resolved, so nothing was fetched."},
     "fetch.dest_busy": {"zh": "_ext/{name} 已经存在，而且不是这项功能管的仓库副本；换个仓库名或先移走它。", "en": "_ext/{name} already exists and is not a repository copy managed by this feature; use another repository name or move it away first."},
+    "fetch.copy_left": {"zh": "副本或它的标记没删净", "en": "the copy or its marker was not fully removed"},
+    "fetch.cleanup_failed": {"zh": "取仓库失败（{cause}）；清理副本也没完成：{error}", "en": "Fetching failed ({cause}); cleaning up the copy also failed: {error}"},
     "fetch.worktree_missing": {"zh": "任务工作树不在，取不了。", "en": "The task worktree is missing, so nothing can be fetched."},
     "fetch.done": {"zh": "已取到 {path}/，这份是只读副本。{detail}", "en": "Fetched into {path}/ as a read-only copy. {detail}"},
     "fetch.branch_detail": {"zh": "当前在分支 {branch}。", "en": "It is on branch {branch}."},
