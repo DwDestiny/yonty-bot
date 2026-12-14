@@ -214,6 +214,7 @@ class FetchRepoBoxTest(Box, MirrorMixin):
         super().setUp()
         self.setup_mirror()
 
+    @unittest.skipUnless(shutil.which('bwrap'), '机器上没有 bwrap')
     def test_scoped_task_invokes_fetch_through_outbox(self):
         self.make_remote('github.com/acme/lib.git')
         self.serve()
