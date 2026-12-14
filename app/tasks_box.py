@@ -1073,9 +1073,16 @@ def _fetch_source_key(url):
 FETCH_MARK = ".yonty-fetch.json"
 
 
+def _fetch_spec_source_key(spec):
+    """登记过的平台按平台、host、仓库路径归一：同一仓库换 https/ssh/scp 写法也是同一来源；没登记的按地址字面规范化。"""
+    if spec.get("platform") and spec.get("host") and spec.get("path"):
+        return spec["platform"] + "://" + str(spec["host"]).lower() + "/" + str(spec["path"]).strip("/")
+    return "url:" + _fetch_source_key(spec.get("clone"))
+
+
 def _fetch_write_marker(dest, spec):
     """副本是 fetch 建的只认这个标记；任务能改副本内容，所以 remote.origin.url 不能当身份证明。"""
-    data = {"version": 1, "source": _fetch_source_key(spec.get("clone"))}
+    data = {"version": 1, "source": _fetch_spec_source_key(spec)}
     tk.fsio.write(os.path.join(dest, FETCH_MARK), json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
 
@@ -1084,7 +1091,7 @@ def _fetch_check_marker(dest, spec):
         with open(os.path.join(dest, FETCH_MARK), encoding="utf-8") as f: got = json.load(f)
     except (OSError, ValueError):
         raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
-    if got.get("version") != 1 or got.get("source") != _fetch_source_key(spec.get("clone")):
+    if got.get("version") != 1 or got.get("source") != _fetch_spec_source_key(spec):
         raise ValueError(tk.tr("fetch.dest_busy", name=spec["name"]))
 
 
