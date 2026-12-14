@@ -1002,8 +1002,8 @@ def _fetch_git(args, timeout=600):
     if not exe: raise ValueError(tk.tr("fetch.git_missing"))
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
-        p = subprocess.Popen([exe, *tk.GIT_NET_SAFE, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, env=env, start_new_session=True)
+        p = tk.agents._spawn_group([exe, *tk.GIT_NET_SAFE, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, env=env)
     except OSError as e:
         raise ValueError(tk.tr("fetch.git_missing")) from e
     return _finish_fetch_child(p, timeout)
@@ -1015,8 +1015,8 @@ def _fetch_gh_run(cmd, **kw):
     if not exe: raise ValueError(tk.tr("fetch.gh_missing"))
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
-        p = subprocess.Popen([exe, *cmd[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, env=env, start_new_session=True)
+        p = tk.agents._spawn_group([exe, *cmd[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, env=env)
     except OSError as e:
         raise ValueError(tk.tr("fetch.gh_missing")) from e
     return _finish_fetch_child(p, 60)
