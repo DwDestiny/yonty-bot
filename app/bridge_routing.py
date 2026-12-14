@@ -524,7 +524,7 @@ def handover(ev, result, errs=None):
     for r in recs:
         to, proj, memo = (r.get("to") or "").strip(), (r.get("project") or "").strip(), (r.get("text") or "").strip()
         goal_title, need_ref = (r.get("title") or "").strip(), (r.get("need") or "").strip()
-        what = to or proj or T('（没写对象）')
+        what = (tasks.members.name_of(tk, tasks.members.locate(tk, to)) if to.startswith("=") else to) or proj or T('（没写对象）')   # 收件格里成员引用存的是 =键（#283）：话里写它现在的名字
         if not to and not proj: refuse(T('转交没成：要写 --to 成员名，或 --project 项目')); continue
         if broken := tasks.members.projects_dispatch_problem(tk): bad.append(br.OwnerMustSee(tasks.tr("handoff.failed", what=what, why=broken), reason="projects_corrupt")); continue   # 文件坏着：先不建任何东西，原因当场给主人
         if len(memo) > br.MEMO_MAX: bad.append(T('转交 {0} 没成：协调留言 {1} 字，超过 {2} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交', what, len(memo), br.MEMO_MAX)); continue

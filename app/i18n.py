@@ -1731,6 +1731,7 @@ TEXT = {
     "bridge.err_note": {"zh": "（{why}。）", "en": "({why}.)"},
     "bridge.dispatch_fallback": {"zh": "（{label} 接不了：{why}，改用 {fallback}。）", "en": "({label} cannot take it: {why}; using {fallback} instead.)"},
     "bridge.dispatch_no_default": {"zh": "（{label} 接不了：{why}；也没有可改用的缺省智能体：{fallback_why}）", "en": "({label} cannot take it: {why}; and there is no default agent to use instead: {fallback_why})"},
+    "bridge.no_reply_timeout": {"zh": "服务在跑但这条没回话（等了 {secs} 秒），可能还在办，先别重交；用 tasks.py diag 看看", "en": "The service is running but did not answer this one (waited {secs} s); it may still be working on it, so don't resubmit yet. Run tasks.py diag to check"},
     "rules.too_big": {"zh": "规则文件 {total} 字节，超过 {name} 的 {limit}上限（{name} 按字节截断后面的，超了就不开工）。", "en": "The rules file is {total} bytes, over the {limit} limit for {name} ({name} truncates by bytes and will not start beyond it)."},
     "rules.breakdown": {"zh": "准则、总览、常驻提示词和文件头共 {fixed} 字节，守则最大的几节：{big}。", "en": "Charter, overview, standing prompts and the file header take {fixed} bytes; the largest rules sections: {big}."},
     "rules.breakdown_task": {"zh": "这份文件里最大的一节：{big}。", "en": "The largest section in this file: {big}."},

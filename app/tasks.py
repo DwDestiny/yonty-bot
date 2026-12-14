@@ -4038,20 +4038,32 @@ def _stat(pid):
     except (OSError, IndexError): return []
 
 def ask_bridge(req, timeout=30):
-    """问 bridge（身份、投递）。返回回复；bridge 没在跑、连不上返回 None。"""
+    """问 bridge（身份、投递）。返回回复；分四种情况：
+    连不上（套接字不在、拒绝连接）：返回 None，调用方说“服务没在跑”，本地那条路照旧走。
+    连上了、等够 timeout 秒还没等到回话：返回 {"err": "服务在跑但这条没回话（等了 N 秒）…"}——socket.timeout 也是 OSError，
+      以前跟连不上一起回 None，命令行就说成服务没在跑；其实服务在跑、可能还在办，调用方照 err 报、叫人先别重交，不落到本地那条路。
+    连上了却没等到一行完整的回话（对端先断、回的不是 JSON）：返回 {"err": …}，同样不落到本地那条路。
+    服务办这条时出了异常：服务自己回 {"err": "服务办这条时出错：…"}（ident_serve），这里原样带回，调用方照 err 报。"""
     if not hasattr(socket, "AF_UNIX") or not os.path.exists(SOCK): return None
+    def broken():
+        """连上了、没等到一行完整的回话：服务在跑，是它没回话，不落到本地那条路。"""
+        return {"err": _T('服务没回话：连上了，但没等到它的回复，这条没办成。稍后再试，还这样就看服务日志。')}
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
             c.settimeout(timeout); c.connect(SOCK)
-            c.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode())
-            buf = b""
-            while not buf.endswith(b"\n"):
-                x = c.recv(65536)
-                if not x: break
-                buf += x
-        r = json.loads(buf.decode() or "null")
-        return r if isinstance(r, dict) else None
-    except (OSError, ValueError): return None
+            try:
+                c.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode())
+                buf = b""
+                while not buf.endswith(b"\n"):
+                    x = c.recv(65536)
+                    if not x: break
+                    buf += x
+            except socket.timeout: return {"err": tr("bridge.no_reply_timeout", secs=timeout)}   # 连上了、等够了没回话
+            except OSError: return broken()   # 连上了、回话断了
+    except OSError: return None   # 连不上
+    try: r = json.loads(buf.decode() or "null")
+    except ValueError: return broken()
+    return r if isinstance(r, dict) else broken()
 
 def fallback_on():
     """按环境变量兜底认身份（兜底的一律不带主人身份）：只给没有 systemd 的机器（macOS）和测试。
@@ -4108,7 +4120,7 @@ def whoami():
     都认不出：在本实例的服务单元里、或者 Linux 上有 systemd，一律不认；只有 tasks.identity_fallback 开着（macOS、测试）才按环境变量兜底，
     只认在跑的任务。"""
     r = ask_bridge({"op": "whoami"})
-    if r is not None: return r.get("sender")
+    if r is not None: return r.get("sender")   # 服务回了话（认出是谁；回了错、没回话的带 err、没有 sender）：认不出就是认不出，不落到下面按本进程猜
     t = box_task()
     if t: return dict(dl.task_sender(_me(), t), owner=False)
     hit, s = unit_sender(os.getpid())

@@ -277,15 +277,16 @@ class Cmds(Harness):
         self.assertEqual(len(self.handed()), 1)
 
     def test_rewrite_after_unknown_handoff_keeps_changed_instruct(self):
-        """5.3.1 不退回：handoff 对象写错时在执行层退回重写；重写后给同一任务、内容不同的 instruct 照进收件箱。"""
+        """5.3.1 不退回：handoff 对象写错时在执行层退回重写；重写后给同一任务、内容不同的 instruct 照进收件箱。
+        #283 起成员名认不出的在收件格当场退回（RecRefs.test_unknown_member_refused_on_the_spot_with_names），走到执行层的是项目写错。"""
         m = self.t.members.lead_of(self.t._me(), 'proj')
         x = self.e.task(status='approved', title='在做的活', member=m['name'], thing='main')
         ref = self.t.ref(self.t.load(x['id']))
-        self.turns([('好', [(['instruct', '--task', ref], '继续做'), (['handoff', '--to', '查无此人'], '')]),
+        self.turns([('好', [(['instruct', '--task', ref], '继续做'), (['handoff', '--project', 'nope', '--title', '处理事项'], '')]),
                     ('好', [(['instruct', '--task', ref], '先停一下，别继续')])])
         self.say('补一句')
         self.assertEqual([i['text'] for i in self.t.inbox_items(x['id'])], ['继续做', '先停一下，别继续'])
-        self.assertTrue(any('[服务回执]' in s['prompt'] and '查无此人' in s['prompt'] for s in self.e.streams))
+        self.assertTrue(any('[服务回执]' in s['prompt'] and '没有项目 nope' in s['prompt'] for s in self.e.streams))
 
     def test_instruct_fields_not_words(self):
         x = self.e.task(status='done', lead=True, title='负责人')
@@ -545,6 +546,113 @@ class Cmds(Harness):
         self.e.respond = lambda prompt, env, cmd: '好\n[停] proj'
         self.say('停')
         self.assertTrue(self.b.team.held('proj'))
+
+
+class RecRefs(Harness):
+    """#283：收件格收下记录时成员引用字段先解析成键；认不出的成员当场退回；落盘失败整批没收；服务办命令出异常回错，不装成没在跑。"""
+    KEYED = ('handoff', 'to'), ('dispatch', 'member'), ('schedule', 'to')   # 收件格收的命令里写成员的字段：handoff --to、dispatch --member 只能是成员；schedule --to 还能是主控、主人
+
+    def renamed(self, new='阿新'):
+        """项目主负责人改过名：键是原来的名字，/members 里显示新名字。返回 (键, 新名字)。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        ok, msg = self.t.members.rename(self.t._me(), m['name'], new, by='小王')
+        self.assertTrue(ok, msg)
+        return m['name'], new
+
+    def box(self):
+        tok = self.b.box_open('p2p:oc_p', 'm283'); self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
+        self.b.box_expect(tok, bash('python3 tasks.py handoff --to 阿新 --title 办这件事'))
+        return tok
+
+    def saved(self):
+        with open(self.b._box_file('m283'), encoding='utf-8') as f: return json.load(f)
+
+    def test_handoff_by_display_name_is_accepted_and_lands(self):
+        """主控按 /members 里显示的名字转交：命令收下、落盘的是键，这一轮收尾时原话到了这个成员（修以前：落盘被拒、服务不回话，命令行报“服务没在跑”）。"""
+        key, shown = self.renamed()
+        self.turns([('好', [(['handoff', '--to', shown, '--title', '按新名字转交'], '看看这个')])])
+        self.say('看看按钮的颜色')
+        rec = self.receipts()[0]
+        self.assertTrue(rec['ok'], rec); self.assertNotIn('服务没在跑', rec.get('error', ''))
+        ts = [t for t in self.t.all_tasks() if t.get('member') == key and t.get('chat')]
+        self.assertTrue(ts, self.said())
+
+    def test_member_refs_are_stored_as_keys(self):
+        """handoff --to、dispatch --member、schedule --to 写名字：落盘的和内存里的都是 =键；schedule --to 写主控、主人这些机器目标词的原样留。"""
+        key, shown = self.renamed()
+        repo = str(self.e.repo)
+        recs = [{'op': 'handoff', 'to': shown, 'title': '按新名字转交'}, {'op': 'dispatch', 'title': '主', 'repo': repo, 'member': shown, 'text': '做'},
+                {'op': 'schedule', 'repo': repo, 'when': '每 30 分钟', 'to': shown, 'text': '看一眼'}, {'op': 'schedule', 'repo': repo, 'when': '每 30 分钟', 'to': '主人', 'text': '看一眼'}]
+        tok = self.box()
+        ok, msg = self.b.box_rec(os.getpid(), recs)
+        self.assertTrue(ok, msg)
+        want = ['=' + key, '=' + key, '=' + key, '主人']
+        self.assertEqual([r['to'] if r['op'] != 'dispatch' else r['member'] for r in self.saved()['blocks']], want)
+        self.assertEqual([r['to'] if r['op'] != 'dispatch' else r['member'] for r in self.b.BOXES[tok]['blocks']], want)
+        self.assertEqual([r[k] for r in recs for k in r if k in ('to', 'member')], [shown, shown, shown, '主人'], '交来的记录是调用方的，不改它')
+
+    def test_unknown_member_refused_on_the_spot_with_names(self):
+        """认不出的成员（写错的、改掉的名字）当场退回：话里写没有叫 X 的成员、列得出选的名字；整批没收，盘上内存里都不留。"""
+        key, shown = self.renamed()
+        tok = self.box()
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}, {'op': 'handoff', 'to': '查无此人', 'title': '转交'}])
+        self.assertFalse(ok); self.assertIn('没有在岗的成员叫 查无此人', msg); self.assertIn(shown, msg); self.assertIn('整批都没收', msg)
+        self.b.box_expect(tok, bash('python3 tasks.py handoff --to x --title 转交'))
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'handoff', 'to': key, 'title': '转交'}])   # 写的是改名前的名字（裸的键）：照旧送不到
+        self.assertFalse(ok); self.assertIn('没有在岗的成员叫 ' + key, msg)
+        self.b.box_expect(tok, bash('python3 tasks.py dispatch --title 主'))
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'dispatch', 'title': '主', 'repo': str(self.e.repo), 'member': '=没有这个键', 'text': '做'}])
+        self.assertFalse(ok); self.assertIn('没有在岗的成员叫 =没有这个键', msg)
+        self.assertEqual(self.b.BOXES[tok]['blocks'], []); self.assertFalse(os.path.exists(self.b._box_file('m283')))
+
+    def test_failed_save_takes_nothing(self):
+        """落盘失败（盘满、写不进去）：整批没收，内存里不留，回话说清；下一次写盘好了照旧收。"""
+        tok = self.box()
+        real = self.b.save
+        def boom(*a, **k): raise OSError('盘满了')
+        self.b.save = boom
+        try: ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}, {'op': 'resume', 'project': 'proj'}])
+        finally: self.b.save = real
+        self.assertFalse(ok); self.assertIn('没收下', msg); self.assertIn('一条都没收', msg); self.assertIn('OSError', msg)
+        self.assertEqual(self.b.BOXES[tok]['blocks'], [])
+        self.b.box_expect(tok, bash('python3 tasks.py stop --project proj'))
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}])
+        self.assertTrue(ok, msg); self.assertEqual(len(self.saved()['blocks']), 1)
+
+    def test_every_member_ref_field_of_box_ops_is_covered(self):
+        """守卫：收件格收的命令里，操作表的成员引用字段要么在 rec_refs 的表里，要么写明不是写给成员的（send 在 rec_layer 就退回）。"""
+        table = self.b.rec_refs.__globals__["REC_REFS"]   # 表是拆出模块里的常量，不绑回 bridge
+        for op in self.t.ops.BOX:
+            for f in set(self.t.members.REF_FIELDS) & set(self.t.ops.OPS[op]["args"]):
+                self.assertTrue(f in table.get(op, ()) or op == "send", (op, f))
+
+    def test_keyed_refs_execute_for_renamed_member(self):
+        """换成 =键 的记录收尾时照旧办得成：schedule --to 写新名字，建好的定时任务发给这个成员（存“成员 键”）。"""
+        key, shown = self.renamed()
+        self.turns([('建了', [(['schedule', '--repo', str(self.e.repo), '--when', '每 30 分钟', '--name', '巡检', '--to', shown], '看一眼 CI')])])
+        self.say('每半小时看一眼 CI，结果给它')
+        self.assertTrue(self.receipts()[0]['ok'], self.receipts())
+        scs = self.b.sch.all_()
+        self.assertEqual(len(scs), 1, self.said()); self.assertEqual(scs[0]['to'], '成员 ' + key)
+
+    def test_service_error_is_reported_as_error_not_as_down(self):
+        """服务办这条命令时出了异常：回执是服务的那句错（服务在跑、办的时候出错），不说“服务没在跑”；日志照记。"""
+        real = self.b.box_put
+        def boom(*a, **k): raise RuntimeError('炸了')
+        self.b.box_put = boom
+        try: r = self.t.ask_bridge({'op': 'do', 'text': '[停] proj'}, timeout=10)
+        finally: self.b.box_put = real
+        self.assertIsInstance(r, dict); self.assertFalse(r.get('ok'))
+        self.assertTrue(r['err'].startswith('服务办这条时出错：'), r); self.assertIn('炸了', r['err'])
+        real = self.b.rec_layer
+        self.b.rec_layer = boom
+        try:
+            self.turns([('好', [(['handoff', '--project', 'proj', '--title', '处理事项'], '做')])])
+            self.say('交给 proj')
+        finally: self.b.rec_layer = real
+        rec = self.receipts()[0]
+        self.assertFalse(rec['ok'], rec); self.assertIn('服务办这条时出错：', rec['error']); self.assertIn('炸了', rec['error'])
+        self.assertNotIn('服务没在跑', rec['error'])
 
 
 if __name__ == '__main__':
