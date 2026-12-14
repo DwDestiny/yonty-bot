@@ -505,10 +505,13 @@ def _final_report_event(t):
 def _unmet_lines(t, ev):
     """没达成的项：交接档案里还挂着的待办，加上最后回报里服务写明没做成的原因；去重、限量，只用于展示。"""
     rows = []
-    try: todo = str((tasks.sibling(t) or {}).get("todo") or "").strip()
-    except Exception:
-        br.log.exception("task detail todo not read")
-        todo = ""
+    def read_todo():
+        try: return str((tasks.sibling(t) or {}).get("todo") or "").strip(), ""
+        except Exception as e:
+            br.log.exception("task detail todo not read")
+            return "", tasks.tr("task.unmet_todo_read_error", error=type(e).__name__)
+    todo, todo_err = read_todo()
+    if todo_err: rows.append(todo_err)
     none_words = {x.lower() for x in tasks.i18n.aliases("value_misc", "none")} | {"nothing", "no", "n/a"}
     if todo and todo.strip(" 。.").lower() not in none_words:
         rows += [x.strip() for x in todo.splitlines() if x.strip()]

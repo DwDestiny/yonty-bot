@@ -483,6 +483,7 @@ TEXT = {
     "task.delivery.none": {"zh": "还没有交付结果。", "en": "No delivery result yet."},
     "task.unmet.head": {"zh": "没达成的项：", "en": "Unmet items:"},
     "task.unmet.none": {"zh": "没有记录。", "en": "None recorded."},
+    "task.unmet_todo_read_error": {"zh": "交接档案里的待办读不出来（{error}）", "en": "could not read the handover todo list ({error})"},
     "task.cost": {"zh": "花费 {cost}，检查点 {budget} 美元当量", "en": "Spent {cost}, cap {budget} USD-equivalent"},
     "task.cost.lead": {"zh": "花费 {cost} 美元当量（负责人任务，不设单任务检查点）", "en": "Spent {cost} USD-equivalent (team-lead task; no per-task checkpoint)"},
     "task.more": {"zh": "{info} 看仓库、工作树、基准、验证、收件箱；{diff} 看改了哪些文件", "en": "{info} shows the repository, worktree, base, verification and inbox; {diff} shows which files changed"},
