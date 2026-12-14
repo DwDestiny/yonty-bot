@@ -982,11 +982,25 @@ def model_command(args, private=True):
         info, conf = None, {}
         if ag:
             cls = tasks.agents.AGENTS.get(ag)
-            info = tasks.agents.profile(tasks._me(), ag, probe=False)
+            want_model = kv.get("model") or ""
+            carry_model = (cur.get("model") or "") if cur.get("agent") == ag else ""
+            eff_model = want_model or carry_model
+            info0 = tasks.agents.profile(tasks._me(), ag, probe=False)
+            info = info0
             if not getattr(cls, "builtin", False) and not callable(getattr(cls, "chat", None)): return tasks.tr("model.no_chat_adapter", agent=ag, who=who)
+            if eff_model and not info0.get("usable") and info0.get("status") == "no_model":
+                trial = tasks.agents.profile(tasks._me(), ag, probe=False, assume_model=eff_model)
+                if trial.get("usable"): info = trial
             if not info["usable"]: return tasks.agents.refusal(info, T('，先不换'))   # 原因、先不换、怎么办（没装给装法，没登录给登录命令）
-            if not getattr(cls, "builtin", False) and kv.get("model") and kv["model"] != (info.get("model") or ""):
-                return T('模型由主人定：{0} 当前用 {1}。要换模型，主人发 /agents default。', info.get('label') or ag, info.get('model') or T('（没选）'))
+            if not getattr(cls, "builtin", False) and eff_model:
+                current = info0.get("base_model") or info0.get("model")
+                if want_model and current and want_model != current:
+                    return T('模型由主人定：{0} 当前用 {1}。要换模型，主人发 /agents default。', info.get('label') or ag, current)
+                if eff_model != current:
+                    rows = {m["id"]: m for m in tasks.agents.legal_model_rows(info)}
+                    if eff_model not in rows:
+                        choices = T('、').join(list(rows)[:5]) or T('没有可选项')
+                        return tasks.tr("agents.bad_model", model=eff_model, label=info.get("label") or ag, choices=choices)
             conf = info["conf"]
         if "agent" in kv:   # 换智能体（换回缺省那家也算）：当场核对这家的规则文件装不装得下，装不下就不换。回执说了“换成”，下一轮就得真能开工
             target = kv["agent"]
@@ -1640,7 +1654,7 @@ def dispatch_one(ev, d, to_owner=None):
         if mf: d = dict(d, **{k: v for k, v in mf.items() if k in ("agent", "agent_req", "agent_model", "agent_model_owner", "model", "effort", "role")}, forced=d.get("forced") or bool(mf.get("model")))
         req0 = str(d.get("agent_req") or "").strip()
         if req0:
-            req0, req_err = tasks.agents.explicit_agent_error(tasks._me(), req0, repo or ev.get("proj"))
+            req0, req_err = tasks.agents.explicit_agent_error(tasks._me(), req0, repo or ev.get("proj"), model=d.get("agent_model") or "")
             if req_err: return dispatch_failed(head, req_err)
             d["agent_req"] = req0
         redo = bool(d.get("plan") and d["model"]) and any(x["status"] == "failed" and x.get("plan") == d["plan"] and x["title"] == d["title"] and x.get("project") == ev.get("proj") for x in tasks.all_tasks())
@@ -1654,7 +1668,7 @@ def dispatch_one(ev, d, to_owner=None):
         kind = ({"lead": True} if d["title"] == plan["lead"] else {"wait_all": True} if d.get("role") == "评审"
                 else {"extra": (plan.get("extra") or {}).get(d["title"], "")}) if "lead" in plan else {}   # 一个负责人的版本：负责人、评审、另开的各走各的
         if d.get("agent") in tasks.agents.AGENTS and d["agent"] != "claude":
-            ai = tasks.agents.profile(tasks._me(), d["agent"], probe=False)
+            ai = tasks.agents.profile(tasks._me(), d["agent"], probe=False, assume_model=d.get("agent_model") or "")
             if not ai["usable"]: return dispatch_failed(head, tasks.agents.refusal(ai))
         ag, ag_why = tasks.agents.pick(tasks._me(), dict(d, repo=repo, **kind, **({"member": mf["member"]} if mf.get("member") and how != "temp" else {})), pm, owner, ex)   # 临时成员不改选 Agent 的条件
         pm = dict(pm, **ag)

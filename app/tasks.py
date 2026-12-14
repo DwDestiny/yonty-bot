@@ -2963,7 +2963,7 @@ def _agent_choice(fields):
         if mreq0: fields["agent_req"] = mreq0
     req = str(fields.get("agent_req") or "").strip()
     if req:
-        req, err = agents.explicit_agent_error(_me(), req, fields.get("repo") or fields.get("project"))
+        req, err = agents.explicit_agent_error(_me(), req, fields.get("repo") or fields.get("project"), model=fields.get("model") or "")
         if err: raise ValueError(err)
         fields["agent_req"] = req
         if req != "claude":

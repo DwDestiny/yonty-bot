@@ -1832,7 +1832,7 @@ def owner_direct(ctx):
 
 def _check_member_model(tk, ag, model, ctx):
     """非 Claude 成员档案里的 model 只认三种合法来源；这里管命令入口，存量档案在开工收口那里再核。"""
-    if ag == "claude" or not str(model or "").strip(): return True, "", False
+    if ag == "claude": return True, "", False
     return tk.agents.check_member_model(tk._me(), ag, model, owner_direct(ctx))
 
 
@@ -1881,12 +1881,9 @@ def add(tk, req, ctx):
     ag = tk.agents.ALIAS.get((req.get("agent") or "claude").lower())
     if not ag: return False, T('Agent 只能是 ') + agent_names(tk)
     if req.get("agent"):
-        canon, req_err = tk.agents.explicit_agent_error(tk._me(), ag, repo or proj)
+        canon, req_err = tk.agents.explicit_agent_error(tk._me(), ag, repo or proj, model=req.get("model") or "", defer_no_model=True)
         if req_err: return False, req_err
         ag = canon
-    if ag != "claude":
-        ai = tk.agents.profile(tk._me(), ag, probe=False)
-        if not ai["usable"]: return False, tk.agents.refusal(ai)
     sess = req.get("session") or TEMPLATES[tpl]["session"]
     sess = canon_input(tk, "session", sess) or sess
     if sess not in SESSIONS: return False, T('会话只能是 接着 或 新开')
@@ -2121,9 +2118,9 @@ def set_model_owner(tk, name, agent, model, effort=""):
     if not m or m.get("status") != "active": return False, missing(tk, name)
     ag = tk.agents.ALIAS.get((agent or "").lower())
     if not ag: return False, T('Agent 只能是 ') + agent_names(tk)
-    ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"))
-    if req_err: return False, req_err
     want = str(model or "").strip()
+    ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"), model=want, defer_no_model=True)
+    if req_err: return False, req_err
     if not want: return False, T('缺模型名')
     if ag == "claude":
         wm = want.lower()
@@ -2133,7 +2130,7 @@ def set_model_owner(tk, name, agent, model, effort=""):
         ch = {"agent": ag, "agent_req": ag, "model": wm, "effort": eff, "model_owner": True}
         label_after = f"Claude · {wm}" + (f" · {eff}" if eff else "")
     else:
-        info = tk.agents.profile(tk._me(), ag, probe=False)
+        info = tk.agents.profile(tk._me(), ag, probe=False, assume_model=want)
         if not info.get("usable"): return False, tk.agents.refusal(info)
         rows = {x["id"]: x for x in tk.agents.legal_model_rows(info)}
         if want not in rows:
@@ -2167,17 +2164,16 @@ def set_(tk, req, ctx):
     if req.get("agent"):
         ag = tk.agents.ALIAS.get(req["agent"].lower())
         if not ag: return False, T('Agent 只能是 ') + agent_names(tk)
-        ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"))
+        ag, req_err = tk.agents.explicit_agent_error(tk._me(), ag, m.get("repo") or m.get("project"), model=req.get("model") or "", defer_no_model=True)
         if req_err: return False, req_err
-        if ag != "claude":
-            ai = tk.agents.profile(tk._me(), ag, probe=False)
-            if not ai["usable"]: return False, tk.agents.refusal(ai)
         ch["agent"] = ag; ch["agent_req"] = ag
         if ag != "claude" and not req.get("model") and ((m.get("model") or "") in tk.MODELS or (m.get("model") or "").startswith("claude-")): ch["model"] = ""
         if ag in VENDOR and not _empty(m.get("approved") or {}): notes.append(tk.tr("members.agent_switch.perms_kept", vendor=VENDOR[ag]))
     eff_ag = ch.get("agent") or m.get("agent") or "claude"
-    ok, msg, owner_choice = _check_member_model(tk, eff_ag, req.get("model") or "", ctx)
-    if not ok: return False, msg
+    owner_choice = False
+    if req.get("model") or ch.get("agent"):   # 只有换家/写模型时过可用性和模型闸门：改简介这类不相关字段不因这家后来坏掉被卡住
+        ok, msg, owner_choice = _check_member_model(tk, eff_ag, req.get("model") or "", ctx)
+        if not ok: return False, msg
     for k in ("model", "effort"):
         if req.get(k): ch[k] = (req[k].lower() if eff_ag == "claude" else req[k].strip()) if k == "model" else req[k]
     if req.get("model") or ch.get("agent"): ch["model_owner"] = bool(owner_choice and req.get("model"))
@@ -2755,7 +2751,7 @@ def fire(tk, m, title, brief, origin=None, schedule="", to="", session="", extra
     def refuse(why):
         tk.decide(T('触发器没开工'), member=m["name"], title=title[:60], why=why[:300]); return FireRefusal(why)
     if req:
-        req, req_err = tk.agents.explicit_agent_error(tk._me(), req, m.get("repo") or m.get("project"))
+        req, req_err = tk.agents.explicit_agent_error(tk._me(), req, m.get("repo") or m.get("project"), model=m.get("model") or "")
         if req_err: return refuse(req_err)
         kw["agent_req"] = req
     if ag != "claude":
