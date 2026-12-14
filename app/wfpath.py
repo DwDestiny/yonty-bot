@@ -8,6 +8,11 @@ Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py
         判断包括软链接/硬链接和私密/凭据/系统目录；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
 """
 
+# 凭据类目录/文件的唯一一份清单（secfix E）：home 下的名字，不带 ~/。tasks.CRED、grants.NEVER_HOME、
+# 各护栏的私密路径判定都从这份取；加新的只改这里。平台自己的凭据路径（credential_paths 配置）在这份之外另加。
+CREDENTIAL_HOME_NAMES = (".claude", ".ssh", ".aws", ".config", ".gnupg", ".docker", ".kube", ".lark-cli",
+                         ".netrc", ".git-credentials", ".npmrc", ".pypirc")
+
 import os, sys   # i18n 包装助手用
 def T(zh, *args):
     """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""

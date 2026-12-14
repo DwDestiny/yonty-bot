@@ -245,12 +245,24 @@ def event_paths(ti, cwd):
     return out
 
 
+_CRED_FALLBACK = (".claude", ".ssh", ".aws", ".config", ".gnupg", ".docker", ".kube", ".lark-cli",
+                  ".netrc", ".git-credentials", ".npmrc", ".pypirc")
+
+
+def _cred_home_names():
+    """home 下凭据类名字的唯一清单（secfix E）：wfpath.CREDENTIAL_HOME_NAMES，tasks.CRED、grants.NEVER_HOME 同一份。
+    钩子沙箱里 wfpath 读不到时用内嵌兜底（和清单同步，只许多不许少）。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    return tuple(getattr(w, "CREDENTIAL_HOME_NAMES", None) or _CRED_FALLBACK)
+
+
 def private_shape(p, cfg, inst):
     """实例通用护栏的私密路径形状：环境/凭据/实例状态。所有 harness 的结构化读写同判。"""
     base = os.path.basename(p)
     home = os.path.realpath(os.path.expanduser("~"))
     if base == ".env" or base.startswith(".env."): return True
-    fixed = [os.path.join(home, ".config", "gh"), os.path.join(home, ".lark-cli"), os.path.join(home, ".config", "we" + "com"), os.path.join(home, ".config", "yonty-bot")]
+    fixed = [os.path.join(home, ".config", "we" + "com"), os.path.join(home, ".config", "yonty-bot")]
+    fixed += [os.path.join(home, x) for x in _cred_home_names()]
     fixed += [os.path.expanduser(x) for x in cfg.get("credential_paths") or [] if isinstance(x, str)]
     if any(under(p, x) for x in fixed): return True
     if p == os.path.join(inst, "config.json") or under(p, os.path.join(inst, "state")) or under(p, os.path.join(inst, "logs")): return True

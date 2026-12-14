@@ -365,3 +365,32 @@ class ScopedShellHeredocTest(ScopeGuardDenyExtraTest):
             ("claude", "Bash", {"command": "git commit -F - <<EOF\nbody with $HOME expansion\n"}, 2),
         ]
         self.assert_rc_table(rows, "剥不动的 heredoc（没结束标记/会展开）整条不放", scope="gitonly")
+
+
+class ScopedCredentialReadTest(ScopeGuardDenyExtraTest):
+    """带范围成员读 home 下的凭据一律不放行（secfix E）：清单合一后 ~/.ssh、~/.aws 这些和 ~/.config 一样判。"""
+
+    def test_home_credentials_denied(self):
+        """secfix E 的现场是不带范围的成员任务（scope=None）：instace_policy 这层对所有非 Claude harness 都判。"""
+        home = str(self.home)
+        rows = [
+            ("claude", "Read", {"file_path": home + "/.ssh/id_rsa"}, 2),
+            ("claude", "Read", {"file_path": home + "/.aws/credentials"}, 2),
+            ("claude", "Read", {"file_path": home + "/.gnupg/key"}, 2),
+            ("claude", "Read", {"file_path": home + "/.netrc"}, 2),
+            ("claude", "Read", {"file_path": home + "/.git-credentials"}, 2),
+            ("claude", "Read", {"file_path": home + "/.npmrc"}, 2),
+            ("claude", "Read", {"file_path": home + "/.docker/config.json"}, 2),
+            ("claude", "Read", {"file_path": home + "/.kube/config"}, 2),
+            ("zcode", "Read", {"file_path": home + "/.ssh/id_rsa"}, 2),
+            ("agy", "read_file", {"Path": home + "/.ssh/id_rsa"}, 2),
+            ("devin", "read", {"file_path": home + "/.ssh/id_rsa"}, 2),
+        ]
+        self.assert_rc_table(rows, "home 下凭据路径一个都不能放", scope=None)
+
+    def test_normal_home_file_still_allowed(self):
+        rows = [
+            ("claude", "Read", {"file_path": str(self.home) + "/notes.txt"}, 0),
+            ("zcode", "Read", {"file_path": str(self.home) + "/notes.txt"}, 0),
+        ]
+        self.assert_rc_table(rows, "对照：home 下普通文件（不是凭据）照常放行", scope=None)

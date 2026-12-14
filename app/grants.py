@@ -18,12 +18,26 @@ def T(zh, *args):
 import hashlib, hmac, json, os, re, secrets, shlex, stat, time
 from datetime import datetime, timezone
 
+def _load_wfpath():
+    """同目录 wfpath.py。安全路径助手无实例状态：按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录共享，同一实例只执行一次。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+    st = os.stat(path)
+    key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
+
+
+wfpath = _load_wfpath()
+
+
 MAX_PATHS, MAX_FILES = 10, 200
 READ_CAP, DIRECT_CAP, LIST_DEF, LINES_DEF = 24_000, 24_000, 50, 200   # 字节 / 条 / 行；一页给智能体的量按命令输出装得下算
 MIN_BODY = 2_000   # 回执的壳和开头（路径、下一页的命令）再长，正文也给留这么多，不然一页也读不动
 TTL_DEF, TTL_MAX = 120, 1440   # 分钟：多久内批有效；批了以后同样长的时间内能分页读
-NEVER_HOME = (".ssh", ".aws", ".gnupg", ".docker", ".kube", ".lark-cli", ".config", ".netrc", ".git-credentials", ".npmrc", ".pypirc",
-              ".claude.json", ".local/share/keyrings", ".password-store")
+NEVER_HOME = tuple(wfpath.CREDENTIAL_HOME_NAMES)   # 唯一清单在 wfpath（secfix E）
 CLAUDE_OK = ("projects",)   # ~/.claude 下只有会话记录能申请；登录态、设置一律不给
 NEVER_SYS = ("/proc", "/sys", "/dev", "/run", "/boot", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ssl/private")
 SECRET_NAME = re.compile(r"(^\.env(\..*)?$|\.pem$|\.key$|\.p12$|\.kdbx$|^id_(rsa|ed25519|ecdsa|dsa)|credential|token|secret|_history$|^\.?history$|^\.viminfo$|^\.lesshst$)", re.I)

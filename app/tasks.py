@@ -31,6 +31,21 @@ def _T(zh, *args):
 import bisect, copy, difflib, errno, gzip, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
+
+def _load_wfpath():
+    """同目录 wfpath.py。安全路径助手无实例状态：按真实文件身份（设备号+inode）、文件状态和模块所在的真实目录共享，同一实例只执行一次。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wfpath.py")
+    st = os.stat(path)
+    key = "yb_wfpath_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
+
+
+wfpath = _load_wfpath()
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
@@ -3960,8 +3975,7 @@ QUIET = {}   # (任务号, 轮) -> [(时间, CPU 纳秒)]
 
 
 # ---------- 沙箱（方案 6.6）：定时运行、它的验证命令、探针共用一套。用户级单元的 ProtectHome 之类不生效，实测见 docs/boundary.md ----------
-CRED = ("~/.claude", "~/.ssh", "~/.aws", "~/.config", "~/.gnupg", "~/.docker", "~/.kube", "~/.lark-cli",
-        "~/.netrc", "~/.git-credentials", "~/.npmrc", "~/.pypirc")
+CRED = tuple("~/" + x for x in wfpath.CREDENTIAL_HOME_NAMES)   # 唯一清单在 wfpath（secfix E），各护栏共用
 CLAUDE_STATE = ("todos", "shell-snapshots", "statsig", "session-env", "debug", "file-history", "plans", "paste-cache", "ide", "telemetry")
 WALK_MAX = int(T.get("walk_max") or 1000000)
 BOX_WHY = {}   # 任务号 -> 沙箱为什么没搭成
