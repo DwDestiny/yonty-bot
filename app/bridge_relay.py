@@ -416,7 +416,7 @@ def member_say(t, e, idx):
         if r is None: return False
         return True   # 抄送账在 direct_out 真发出去之后才记（规格 12.8）
     if (M.get(tk, dest) or {}).get("status") != "active": return False
-    st, t2, msg = M.deliver(tk, dest, body + (T('\n（服务注：{0}）', note) if note else ""), {"sender_name": M.display(m), "owner": False}, kind="留言", who=(M.display(m) + T('（') + f"{sref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('）') if own else T('服务（{0} 的 {1}）', M.display(m), ref)), wake=True, idem=idem,
+    st, t2, msg = M.deliver(tk, dest, body + (T('\n（服务注：{0}）', note) if note else ""), {"sender_name": M.display(m), "owner": False, "initiator": tasks.inherited_initiator(t)}, kind="留言", who=(M.display(m) + T('（') + f"{sref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('）') if own else T('服务（{0} 的 {1}）', M.display(m), ref)), wake=True, idem=idem,
                             src={"ref": sref, **({"about": {"task": subject["id"], "kind": "done"}} if e["kind"] == "done" else {})})
     if st not in ("inbox", "resumed", "fired", "dup"): return False   # 成员退场、项目没有主负责人（nolead）都是没送到：交主控，不推进 posted（规格 12.3）
     br.cc_note(M.display(m), f"→{M.name_of(tk, dest)}", body)

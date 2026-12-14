@@ -93,7 +93,8 @@ def watch_fire(w, name, info, body):
         if m.get("template") == "协调": mm.fire_coord(tasks._me(), m, body_t, w["ref"])
         else:
             o = w.get("origin") or dict(tasks.owner_home(), channel=br.channels.owner_default())   # 缺省形状只有 owner_home 一份，渠道照主人缺省
-            t = mm.fire(tasks._me(), m, T('{0} {1} 事件', w['ref'], name), body_t, o, session=w.get("session") or "", extra={"idem": idem})
+            t = mm.fire(tasks._me(), m, T('{0} {1} 事件', w['ref'], name), body_t, o, session=w.get("session") or "",
+                        extra={"idem": idem, "initiator": tasks.system_initiator("webhook", ref=w["ref"], name=T('外部事件 {0}', name))})
             if not t:   # 开不了工（项目没有主负责人、成员的智能体现在不能用、规则文件装不下……原因在 FireRefusal 里，9.4 第 4 条）：同一条盯着的工作 1 小时内只提醒主人一次
                 if time.time() - br.WATCH_NOLEAD.get(w["ref"], 0) > 3600:
                     br.WATCH_NOLEAD[w["ref"]] = time.time()
@@ -254,11 +255,15 @@ def member_text(ev, name):
 
 
 def member_info(ev):
-    """这条消息交给 members.deliver 的来源描述。主人身份只在主人私聊里成立；群里（含绑定的群）、同事私聊都不带。"""
+    """这条消息交给 members.deliver 的来源描述。主人权限只在主人私聊里成立；发起人是不是主人另记在 initiator，群里也算。"""
     own = br.is_owner(ev)
-    return {"message_id": ev.get("message_id"), "channel": br.channels.name_in(ev), "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
+    channel = br.channels.name_in(ev)
+    return {"message_id": ev.get("message_id"), "channel": channel, "chat_id": ev.get("chat_id", ""), "chat_type": ev.get("chat_type", ""),
             "thread_id": ev.get("thread_id"), "root_id": ev.get("root_id"), "key": br.session_key(ev), "sender_id": ev.get("sender_id", ""),
             "sender_name": br.OWNER_NAME if own else br.sender_name(ev.get("sender_id", "")), "owner": own and ev.get("chat_type") == "p2p",
+            "initiator": tasks.human_initiator(channel=channel, id=ev.get("sender_id", ""), name=br.OWNER_NAME if own else br.sender_name(ev.get("sender_id", "")),
+                                               owner=own, chat_type=ev.get("chat_type", ""), chat_id=ev.get("chat_id", ""), key=br.session_key(ev),
+                                               message_id=ev.get("message_id") or ""),
             "feishu_app": ev.get("feishu_app") or "",
             "files": ev.get("files") or [], "file_notes": list(ev.get("file_notes") or [])}   # 附件没取到、超了上限的说明：跟 files 一起走，deliver 写进原话下面
 
@@ -486,7 +491,7 @@ def answer(ev, rid):
         if tasks.owner_asks_progress(text, t):   # 只认问进度的；问内容、问历史的照下面送成员
             return br.reply(ev, tasks.owner_progress_text(t), br.in_topic(ev))   # 只回答；原问题保持待答，不写字、不续钱
         if intent == tasks.intent_hold():
-            try: tasks.inbox_add(t["id"], who, True, f"{reply_head}{text}", idem=idem, cls=tasks.NEED_CLS)
+            try: tasks.inbox_add(t["id"], who, True, f"{reply_head}{text}", idem=idem, cls=tasks.NEED_CLS, initiator=br.member_info(ev).get("initiator"))
             except Exception:
                 br.log.exception("hold answer not in inbox")
                 br.reply(ev, retry, br.in_topic(ev)); return
@@ -497,7 +502,7 @@ def answer(ev, rid):
     try:   # 先写收件箱，写成了再标已回；同一条消息再来一次不重复写
         n = next((x["n"] for x in tasks.inbox_items(t["id"]) if idem and x.get("idem") == idem), None)
         if n is None:
-            n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"{reply_head}{text}", idem=idem, budget_out=adjusted, budget_text=text, cls=tasks.NEED_CLS if br.is_owner(ev) else "")
+            n = tasks.inbox_add(t["id"], who, br.is_owner(ev), f"{reply_head}{text}", idem=idem, budget_out=adjusted, budget_text=text, cls=tasks.NEED_CLS if br.is_owner(ev) else "", initiator=br.member_info(ev).get("initiator"))
     except Exception:
         br.log.exception("answer to delivery %s not in inbox", rid)
         br.reply(ev, retry, br.in_topic(ev)); return

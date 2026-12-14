@@ -585,11 +585,12 @@ READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger"
 
 
 def member_ev(m, t, idem=""):
-    """成员派活用的合成消息：不是主人（is_owner 假），by_member 只有 task_cmd 校验过才带，dispatch_one 凭它免批。"""
+    """成员派活用的合成消息：不是主人（is_owner 假），by_member 只有 task_cmd 校验过才带。发起人从父任务链继承，只由服务写。"""
     o = tasks.origin_place(t.get("origin"), t)
     return {"channel": o.get("channel") or br.channels.owner_default(), "chat_id": o.get("chat_id", ""), "chat_type": o["chat_type"],
             "message_id": o.get("message_id", ""), "sender_id": "member:" + m["name"], "sender_name": tasks.members.display(m), "proj": m.get("project") or "",
-            "by_member": m["name"], "by_task": t["id"], "idem": idem, "thread_id": o.get("thread_id"), "root_id": o.get("root_id"), "hop": 0}
+            "by_member": m["name"], "by_task": t["id"], "idem": idem, "thread_id": o.get("thread_id"), "root_id": o.get("root_id"), "hop": 0,
+            "initiator": tasks.inherited_initiator(t)}
 
 
 def member_instruct(m, t, req):

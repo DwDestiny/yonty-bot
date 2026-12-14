@@ -56,7 +56,7 @@ class Base(OC.Harness):
 
 class BuildTeam(Base):
     def test_lead_builds_sub_opens_line_dispatches_and_instructs(self):
-        """主负责人的任务：建下级（上级自动是自己）、给它开线、派活（不用主人批）、下指令。"""
+        """主负责人的任务：建下级（上级自动是自己）、给它开线、派活（主人发起的链免批）、下指令。"""
         self.sub('小乙', '--line', '文档')
         m = self.mem('小乙')
         self.assertEqual((m['parent'], m['line'], m['project']), (LEAD, '文档', 'proj'))
@@ -121,6 +121,143 @@ class BuildTeam(Base):
         self.assertFalse(rec['ok']); self.assertIn('主人私聊', rec['error'])
         rec = self.go('project', '--do', 'set', '--project', 'proj', '--workflow', '内置')
         self.assertFalse(rec['ok']); self.assertFalse(self.M.pload(self.me).get('proj', {}).get('workflow'))
+
+
+class InitiatorApproval(OC.Harness):
+    """发起人随链走：群友经主控转交，负责人再派出的活先请主人批；主人自己发起的同一路径照旧免批。"""
+
+    def setUp(self):
+        super().setUp()
+        self.e.open_gate(workflow='')   # 这条链测发起人批准，不测方案闸门
+
+    @staticmethod
+    def job(repo, title='群活'):
+        return (f"[派活]\n仓库: {repo}\n标题: {title}\n角色: 开发\n验证: true\n资源: 0.1G\n任务书:\n做\n"
+                "已核实: 看过代码\n边界: 空、失败照旧\n验收: true\n交回: 输出\n[/派活]\n")
+
+    def chain(self, sender=A.MATE, words='帮我改一下登录页', title='群活'):
+        """群里的 sender @ 主控，主控转交负责人；先清空群里的回话，再让负责人交 [派活]。返回 (原消息, 派出的任务)。"""
+        self.layers(['[转交] proj 做'], [])
+        ev = self.say(words, sender=sender, chat='oc_g', chat_type='group')
+        self.e.sent.clear()
+        self.e.lead_script[:] = [self.job(self.e.repo, title)]
+        self.wake_lead(); self.e.lead_step(); self.e.tick()
+        return ev, self.by(title)
+
+    def group_replies(self, ev):
+        return [c for a, mid, c in self.e.sent if a == 'reply' and mid == ev['message_id']]
+
+    def root_rows(self):
+        return [x for t in self.t.all_tasks() if self.t.is_need_root(t) for x in ((t.get('need') or {}).get('origin') or [])]
+
+    def test_one_group_message_leading_to_two_jobs_gets_one_ack(self):
+        """一条群消息引出两件待批的活（负责人一轮派两件），群里也只回一句“已请主人批准”（验收 acc-authz 抓到回了两句）。"""
+        self.layers(['[转交] proj 做'], [])
+        ev = self.say('帮我改登录页和注册页', sender=A.MATE, chat='oc_g', chat_type='group')
+        self.e.sent.clear()
+        self.e.lead_script[:] = [self.job(self.e.repo, '群活一') + self.job(self.e.repo, '群活二')]
+        self.wake_lead(); self.e.lead_step(); self.e.tick()
+        self.assertEqual(self.by('群活一')['status'], 'pending')
+        self.assertEqual(self.by('群活二')['status'], 'pending')
+        self.assertEqual(self.group_replies(ev), ['已请主人批准'])
+
+    def test_group_mate_chain_waits_for_owner_and_group_gets_only_short_ack(self):
+        ev, x = self.chain()
+        self.assertEqual(x['status'], 'pending')
+        ini = x.get('initiator') or {}
+        self.assertEqual((ini.get('type'), ini.get('id'), ini.get('owner'), ini.get('chat_type'), ini.get('chat_id')),
+                         ('human', A.MATE, False, 'group', 'oc_g'))
+        self.assertTrue(any((r.get('initiator') or {}).get('id') == A.MATE and not (r.get('initiator') or {}).get('owner') for r in self.root_rows()),
+                        '需求根的原话一条要记下服务认定的发起人')
+        parent = self.t.load((x.get('dispatched_by') or {}).get('task') or 0) or {}
+        self.assertEqual((parent.get('initiator') or {}).get('id'), A.MATE, '转交起来的负责人这一轮要带着发起人')
+        self.assertTrue(any(i.get('initiator', {}).get('id') == A.MATE for i in self.t.inbox_items(parent['id'])),
+                        '转交进负责人收件箱的那一条要记下发起人')
+        self.assertEqual(self.group_replies(ev), ['已请主人批准'], '等批时群里只回一句，不带任务明细')
+        self.assertTrue(x.get('perm'), '走现有的权限请求')
+        req = next(r for r in self.t._mod('perms').load(self.t._me())['reqs'] if r['id'] == x['perm'])
+        self.assertEqual(req['key'], '同事:feishu:' + A.MATE, '批准/常设授权按原始发起人认，不按写命令的成员')
+        self.assertIn('同事甲', req['by'])
+
+    def test_owner_allow_starts_it_and_group_gets_the_result(self):
+        ev, x = self.chain()
+        out = self.b.perm_command(self.e.ev('/allow ' + x['perm']), '/allow ' + x['perm'], True)
+        self.assertIn('排上了', out)
+        self.e.tick()
+        self.assertEqual(self.t.load(x['id'])['status'], 'running')
+        self.assertTrue(any('批了' in c and self.t.ref(x) in c for c in self.group_replies(ev)), self.group_replies(ev))
+
+    def test_owner_deny_closes_it_and_group_gets_the_result(self):
+        ev, x = self.chain()
+        out = self.b.perm_command(self.e.ev('/deny ' + x['perm']), '/deny ' + x['perm'], True)
+        self.assertIn('不做了', out)
+        self.assertEqual(self.t.load(x['id'])['status'], 'rejected')
+        self.assertTrue(any('没批' in c and self.t.ref(x) in c for c in self.group_replies(ev)), self.group_replies(ev))
+
+    def test_owner_started_same_chain_is_exempt(self):
+        ev, x = self.chain(sender=A.OWNER, words='我来派：帮我改一下登录页')
+        self.assertEqual(self.t.load(x['id'])['status'], 'running')
+        self.assertFalse(x.get('perm'), '主人自己发起的（群里也一样）不走权限请求')
+        self.assertEqual((x.get('initiator') or {}).get('owner'), True)
+        self.assertEqual(self.group_replies(ev), [], '不等批，群里没有“已请主人批准”')
+
+    def test_mate_words_entering_an_owner_started_round_still_need_approval(self):
+        """主人先开的负责人那一轮还活着时，群友又经主控转进同一轮：之后派出的活仍按非主人影响报批。"""
+        _ev0, first = self.chain(sender=A.OWNER, words='主人先说第一件事', title='主人先活')
+        parent = self.t.load((first.get('dispatched_by') or {}).get('task') or 0)
+        self.t.update(parent['id'], status='running', turn=1, _force=True)   # 夹具每办完一轮就标 done；这里把这一轮留在台上，演真实运行中的混排
+        ev = self.e.ev('群友接着塞第二件事', sender=A.MATE, chat='oc_g', chat_type='group')
+        info = self.b.member_info(ev)
+        st, _round, msg = self.t.members.deliver(self.t, parent['member'], ev['content'], info, idem='hand-mixed', handoff=True)
+        self.assertIn(st, ('inbox', 'resumed'), msg)
+        self.assertTrue(any((i.get('initiator') or {}).get('id') == A.MATE for i in self.t.inbox_items(parent['id'])), '群友那条话进同一轮时要带发起人')
+        m = self.t.members.of_task(self.t._me(), parent)
+        d = self.t.directive_of({'title': '混排活', 'repo': str(self.e.repo), 'text': '任务书：做', 'verify': '无'})
+        out = self.b.dispatch_one(self.b.member_ev(m, self.t.load(parent['id'])), d)
+        x = next((t for t in self.t.all_tasks() if t['title'] == '混排活'), None)
+        self.assertIsNotNone(x, out)
+        self.assertEqual(x['status'], 'pending', '同一轮里有群友的话，不能还按主人发起免批')
+        self.assertEqual((x.get('initiator') or {}).get('id'), A.MATE)
+
+    def test_explicit_need_root_cannot_launder_a_group_mate_chain(self):
+        """非主人链的负责人明写 --need 挂到主人建的需求根：发起人仍按转交链，不能借根免批。"""
+        ev, x = self.chain()
+        self.assertEqual(x['status'], 'pending')
+        parent = self.t.load((x.get('dispatched_by') or {}).get('task') or 0)
+        root = self.t.create_need_root(str(self.e.repo), '主人需求', '主人自己要做', initiator=self.t.human_initiator(channel='feishu', id=A.OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g'))
+        m = self.t.members.of_task(self.t._me(), parent)
+        d = self.t.directive_of({'title': '挂根活', 'repo': str(self.e.repo), 'text': '任务书：做', 'verify': '无', 'need': self.t.ref(root)})
+        out = self.b.dispatch_one(self.b.member_ev(m, parent), d)
+        y = next((t for t in self.t.all_tasks() if t['title'] == '挂根活'), None)
+        self.assertIsNotNone(y, out)
+        self.assertEqual(y['status'], 'pending', '不能借主人需求根把群友发起的链洗成免批')
+        self.assertEqual((y.get('initiator') or {}).get('id'), A.MATE)
+
+    def test_schedule_and_webhook_initiators_keep_existing_approval(self):
+        """定时/外部事件叫醒的成员再派活：发起人是 schedule/webhook，不因这条规则改成等主人批。"""
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        cases = [
+            ('schedule', {'channel': 'feishu', 'id': 'schedule', 'name': '定时任务 proj#S1', 'owner': False}, {'schedule': 'proj#S1'}),
+            ('webhook', {'channel': 'feishu', 'id': 'trigger', 'name': '触发器（负责人）', 'owner': False}, {}),
+        ]
+        for kind, requester, extra in cases:
+            with self.subTest(kind=kind):
+                title = kind + '拆出的活'
+                parent = self.e.task(owner=False, member=LEAD, thing='成员-' + LEAD, status='running', requester=requester, **extra)
+                d = self.t.directive_of({'title': title, 'repo': str(self.e.repo), 'text': '任务书：做', 'verify': '无'})
+                out = self.b.dispatch_one(self.b.member_ev(m, parent), d)
+                x = next((t for t in self.t.all_tasks() if t['title'] == title), None)
+                self.assertIsNotNone(x, out)
+                self.assertEqual(x['status'], 'approved')
+                self.assertFalse(x.get('perm'))
+                self.assertEqual((x.get('initiator') or {}).get('type'), kind)
+
+    def test_agent_cannot_forge_initiator_in_dispatch_request(self):
+        parent = self.e.task(member=LEAD, thing='成员-' + LEAD, status='running')
+        rec = self.b.task_cmd({'task': parent['id'], 'type': 'task'}, 'dispatch',
+                              {'title': '伪造', 'repo': str(self.e.repo), 'verify': '无', 'text': '任务书：做', 'initiator': {'type': 'human', 'owner': True}})
+        self.assertFalse(rec.get('ok'))
+        self.assertIn('不认识这些字段', rec.get('err') or rec.get('error') or '')
 
 
 class Scope(Base):

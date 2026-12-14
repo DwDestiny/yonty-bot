@@ -138,11 +138,14 @@ class Env:
         return f"我准备这么干。\n\n[派活]\n仓库: {self.repos.get(repo, repo)}\n标题: {title}\n任务书:\n{brief}"
 
     def lead_ev(self, repo, **kw):
-        """项目主负责人在它任务里派活用的合成消息（5.0：主控不派任务；编号、显示、命令入口测的是同一条建任务的路）。"""
+        """项目主负责人在它任务里派活用的服务合成消息（5.0：主控不派任务）；父链按主人发起造。"""
         r = self.repos.get(repo, repo)
         proj = self.t.members.proj_of(self.t._me(), r)
         m = self.t.members.lead_of(self.t._me(), proj)
-        return dict(self.ev('x', **kw), proj=proj, by_member=m['name'], sender_id='member:' + m['name'], sender_name=m['name'])
+        base = self.ev('x', **kw)
+        ini = self.t.human_initiator(channel=base['channel'], id=OWNER, name='小王', owner=True,
+                                     chat_type=base['chat_type'], chat_id=base['chat_id'], key=('p2p:' if base['chat_type'] == 'p2p' else 'grp:') + base['chat_id'], message_id=base['message_id'])
+        return dict(base, proj=proj, by_member=m['name'], sender_id='member:' + m['name'], sender_name=m['name'], initiator=ini)
 
     def dispatch(self, repo, title, **kw):
         return self.b.task_directive(self.lead_ev(repo, **kw), self.directive(repo, title))
@@ -245,8 +248,9 @@ class ProjectNumberingTest(NumberingBase):
         """一.2、一.3：审批提示和 批 短名#N 也用新写法（任务书没点名，按“对外一律显示”推出来的）。"""
         e = Env(self)
         out = e.b.task_directive(e.ev('x', sender=MATE), e.directive('a', '同事的活'))
-        self.assertIn('a#1', out)
-        self.assertNoBare(out, '审批提示里')
+        self.assertTrue(out.endswith('已请主人批准'), out)
+        self.assertNotIn('a#1', out)
+        self.assertNoBare(out, '群里等批回执里')
         self.assertEqual(e.status('同事的活'), 'pending')
         self.assertIn('a#1', e.cmd('/approve a#1'))
         self.assertEqual(e.status('同事的活'), 'approved')
