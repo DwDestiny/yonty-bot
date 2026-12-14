@@ -1880,6 +1880,9 @@ def why_text(s, ev, full=False):
     t, cands = tasks.resolve(s, tasks.all_tasks())
     rows = br.decision_rows(s)
     plain, seen = not br.channels.of(ev).caps.fold, bool(t and br.can_see(t, ev))   # 不支持折叠的渠道（企微）不带折叠详情
+    if t and not seen:
+        visible = [x for x in tasks.all_tasks() if br.can_see(x, ev)]
+        return br.not_found(s, visible)   # 别人私聊派下的任务不说近况，也不拿决策记录承认它存在：和 /task 一样按没有此任务回
     ref = tasks.ref(t) if t else s
     if plain and not full:   # 企微：详情不带出去，只留一句怎么单独要
         out = br.why_body(t, ev) if seen else ([] if rows else [tasks.tr("why.no_records", ref=s)])

@@ -2862,12 +2862,13 @@ class WhyTextTest(unittest.TestCase):
         fail = self.e.task(title='挂', status='running'); self.t.update(fail['id'], _force=True, status='failed')
         self.assertEqual(self.why(self.t.ref(fail))[0], f'{self.t.ref(fail)} 已经{self.t.LABEL["failed"]}，没在排队。')
 
-    def test_task_this_chat_cannot_see_only_gets_its_records(self):
+    def test_task_this_chat_cannot_see_is_indistinguishable_from_missing(self):
+        """别人私聊派下的任务：/why 和 /task 一样只说没有这个任务，不用决策记录承认它存在。"""
         t = self.e.task(title='主人的活', status='running'); n = self.t.ref(t)
         self.t.decide('放行', task=n, why='放行：内存够'); self.t.decide('放行', task=n, why='内存够')
         out = self.why(n, sender='ou_x', chat='oc_other')
-        self.assertEqual(out[0], self.HEAD, out); self.assertEqual(len(out), 3, out)   # 也放在折叠详情里
-        self.assertTrue(all(x.endswith(' 放行：内存够') for x in out[1:]), out)   # 只给决策记录，不说这个任务的近况，也不替别人列能做的命令
+        self.assertEqual(out, [f'没有这个任务：找的是“{n}”。', '发 `/tasks` 看全部。'], out)
+        self.assertNotIn('放行', '\n'.join(out)); self.assertNotIn(self.HEAD, out)
         self.assertEqual(self.why('proj#99', sender='ou_x', chat='oc_other'), ['proj#99 还没有决策记录（放行、改投、去重、排队都会记）。'])
 
     def test_full_view_says_how_many_of_how_many_it_shows(self):
