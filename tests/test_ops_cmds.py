@@ -88,6 +88,23 @@ class Harness(TT.Base):
 
 
 class Cmds(Harness):
+    def test_unknown_member_prefix_is_returned_before_reassigning_to_the_lead(self):
+        """主人写“小李：…”而小李不是成员：主控要改交负责人时服务退回，让它先问主人改派还是建成员，不静默换人。"""
+        words = '小李：帮我看下登录问题'
+        first = '我这就转给负责人。'
+        self.turns([(first, [(['handoff', '--project', 'proj', '--title', '看登录问题'], '')]),
+                    ('现在还没有成员小李。要我改派负责人，还是先建成员小李？', [])])
+        self.say(words)
+        seen = self.said()
+        self.assertNotIn(first, seen, '第一版静默换人的回复不能发给主人：' + seen)
+        self.assertIn('改派负责人', seen); self.assertIn('建成员小李', seen)
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        got = [x['text'] for t in self.t.all_tasks() if t.get('member') == lead['name'] for x in self.t.inbox_items(t['id'])]
+        self.assertNotIn('帮我看下登录问题', '\n'.join(got), '没问清之前不能真交给负责人')
+        retry_prompt = '\n'.join(x['prompt'] for x in self.e.streams[1:])
+        self.assertIn('没有在岗的成员叫 小李', retry_prompt, retry_prompt[-1200:])
+        self.assertIn('先问主人', retry_prompt, retry_prompt[-1200:])
+
     def test_project_merge_preview_and_confirm_from_owner_message(self):
         """主人发一句话，主控当场敲 project merge：先预演不动状态，加 --confirm 的那次才真正合并。"""
         shop = self.e.work / 'shop'; admin = self.e.work / 'shop-admin'

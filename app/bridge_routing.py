@@ -17,7 +17,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "unknown_member_prefix", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -227,6 +227,23 @@ def member_prefix(ev):
          or re.match(r"^([^\s:：@，,]{1,20})\s+(\S.*)$", rest, re.S))   # 冒号，“Max，帮我看下……”的逗号，“Max 帮我看下……”的空白（含全角空格、换行）
     if m and (k := who(m.group(1))): return k, m.group(2).strip(), m.group(0)[:len(m.group(0)) - len(m.group(2))]
     return None
+
+
+def unknown_member_prefix(ev):
+    """主人这句开头是不是“名字：正文”地指向一个没有在岗的成员。返回 (名字, 去掉前缀的正文)；不是返回 None。
+    只认冒号这种明确的称呼写法（空白、逗号日常话里歧义太大）；已经是在岗成员、主控、项目短名或别名的不算。"""
+    if not br.is_owner(ev): return None
+    raw = (ev.get("content") or "").strip()
+    m = re.match(r"^([^\s:：@，,]{1,20})\s*[:：]\s*(\S.*)$", raw, re.S)
+    if not m: return None
+    word, rest = m.group(1), m.group(2).strip()
+    if not word or word.startswith("=") or tasks.i18n.canon("layer", word) == "ctrl" or tasks.i18n.canon("deliver_target", word) == "ctrl": return None
+    tk = tasks._me()
+    k = tasks.members.resolve(tk, word) or tasks.members.resolve_loose(tk, word)
+    if k and (tasks.members.get(tk, k) or {}).get("status") == "active": return None
+    entries = tasks.members.pload(tk)
+    if word in entries or any(word in (p.get("aliases") or []) for p in entries.values() if isinstance(p, dict)): return None
+    return word, rest
 
 
 def member_text(ev, name):
@@ -527,6 +544,10 @@ def handover(ev, result, errs=None):
         what = to or proj or T('（没写对象）')
         if not to and not proj: refuse(T('转交没成：要写 --to 成员名，或 --project 项目')); continue
         if broken := tasks.members.projects_dispatch_problem(tk): bad.append(br.OwnerMustSee(tasks.tr("handoff.failed", what=what, why=broken), reason="projects_corrupt")); continue   # 文件坏着：先不建任何东西，原因当场给主人
+        if (ump := br.unknown_member_prefix(ev)) and (not to or to.strip().casefold() != ump[0].casefold()):
+            word = ump[0]   # 点的就是这个不存在的名字时照原来的“没有这个人”报；拦的是没问主人就改交别人
+            refuse(tasks.tr("tree.unknown_member.receipt", name=word, missing=tasks.members.missing(tk, word)))
+            continue
         if len(memo) > br.MEMO_MAX: bad.append(T('转交 {0} 没成：协调留言 {1} 字，超过 {2} 字。留言只补背景，不转述主人的话；主人的原话服务自己带，重写短一点再交', what, len(memo), br.MEMO_MAX)); continue
         m, proj, target_err = br.handoff_target(tk, to, proj)   # 主控版进重写提示：带 tasks.py 命令，主控照着改
         if target_err:
