@@ -2770,7 +2770,10 @@ def devin_acp(argv, stdin, stdout):
     def update(u, _params=None):
         if o.cloud: cloud_names(u, names)
         k = u.get("sessionUpdate")
-        if k == "agent_message_chunk" and (u.get("content") or {}).get("type") == "text": buf.append(u["content"].get("text") or "")
+        if k == "agent_message_chunk" and (u.get("content") or {}).get("type") == "text":
+            piece = u["content"].get("text") or ""
+            if o.cloud: buf.append(piece)   # 云端要先整段脱敏再出流；本机每个增量直接交给上层流式卡片
+            elif piece: emit(ev="text", text=piece)
         elif k == "tool_call":
             flush()
             emit(ev="tool", id=u.get("toolCallId"), name=((u.get("_meta") or {}).get("cognition.ai/inferenceToolName") or u.get("kind") or ""), input=u.get("rawInput") or {})
