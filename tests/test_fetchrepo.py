@@ -208,6 +208,37 @@ class FetchRepoTest(ProductThreadsCase, MirrorMixin):
         r = subprocess.run(['git', '-C', str(dest), 'rev-parse', '--verify', 'feature'], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_second_fetch_with_ref_updates_new_branch(self):
+        """同一副本第二次带 --ref 是更新取新分支，不是重新克隆也不是报占用。"""
+        self.make_remote('github.com/acme/lib.git', branches=('feature',))
+        task = self.e.task(owner=False)
+        first = self.task_fetch(task, 'https://github.com/acme/lib.git')
+        self.assertIn('ok', first, first)
+        second = self.task_fetch(task, 'https://github.com/acme/lib.git', ref='feature')
+        self.assertIn('ok', second, second)
+        dest = Path(task['worktree']) / '_ext' / 'lib'
+        r = subprocess.run(['git', '-C', str(dest), 'branch', '--show-current'], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), 'feature')
+        self.assertEqual((dest / 'feature.txt').read_text(encoding='utf-8'), 'feature\n')
+
+    def test_unmanaged_ext_directory_is_not_made_writable_or_deleted(self):
+        """_ext 下不是 fetch 标记副本的既有目录只报占用：不能先加写权限，失败收尾更不能删它。"""
+        self.make_remote('github.com/acme/lib.git')
+        task = self.e.task(owner=False)
+        if not Path(task['worktree']).is_dir(): self.t.make_worktree(task)
+        dest = Path(task['worktree']) / '_ext' / 'lib'
+        git('clone', '-q', str(self.e.base / 'proj.git'), str(dest))
+        for root, dirs, files in os.walk(dest):
+            for name in dirs + files:
+                os.chmod(os.path.join(root, name), stat.S_IMODE(os.lstat(os.path.join(root, name)).st_mode) & ~0o222)
+        out = self.task_fetch(task, 'https://github.com/acme/lib.git')
+        self.assertIn('err', out, out)
+        self.assertTrue((dest / '.git').is_dir(), '不是 fetch 副本的目录不能删')
+        for root, dirs, files in os.walk(dest):
+            for name in dirs + files:
+                path = os.path.join(root, name)
+                self.assertFalse(stat.S_IMODE(os.lstat(path).st_mode) & 0o222, path)
+
     def test_fetch_help_prints_usage_and_exits_zero(self):
         r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), 'fetch', '--help'],
                            capture_output=True, text=True, env=self.e.clean_env(), timeout=30)
