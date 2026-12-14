@@ -17,7 +17,7 @@ import hashlib, json, os, re, socket, struct, sys, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start", "ident_reply"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "fetch_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start", "ident_reply"]
 
 
 def _box_file(idem):
@@ -580,7 +580,7 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
-TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history")   # 成员的任务能交的办事命令（5.0 S4）；history 看自己名下的任务历史
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "fetch")   # 成员的任务能交的办事命令（5.0 S4）；history 看自己名下的任务历史
 READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
 
 
@@ -654,6 +654,38 @@ def member_task_ctl(m, t, req):
     return {"ok": T('{0} {1}办好了（{2} 定的）。', tasks.ref(x), what, shown)}
 
 
+def fetch_now(me, req):
+    """tasks.py fetch（#284）：任务要项目外仓库。同平台同组织直接取；否则先给主人发权限请求，批了由执行器取。"""
+    req = {k: v for k, v in req.items() if k != "op"}
+    e = tasks.ops.check("fetch", req)
+    if e: return {"err": e}
+    if not me or me.get("type") not in ("task", "schedule") or not str(me.get("task") or "").isdigit(): return {"err": tasks.tr("fetch.unknown_caller")}
+    t = tasks.load(int(me["task"]))
+    if not t or t.get("status") != "running": return {"err": T('任务不在跑：只有在跑的任务能用这条命令。')}
+    try:
+        spec, direct, msg = tasks.fetch_direct(t, req)
+        if direct: return {"ok": msg}
+    except ValueError as x: return {"err": str(x)}
+    P = tasks._mod("perms")
+    title = tasks.tr("fetch.perm_title", ref=tasks.ref(t), repo=spec["input"])
+    try:
+        st, pid = P.ask(tasks._me(), "项目外权限", title, tasks.fetch_perm_lines(t, spec),
+                        {"type": "fetchrepo", "ref": tasks.ref(t), "spec": spec},
+                        can_always=False, to={"task": t["id"]}, by=tasks.ref(t))
+    except Exception as x:
+        return {"err": str(x)}
+    x = P.get(tasks._me(), pid) if st == "pending" else None
+    if st != "pending" or not x or not br.perm_send(x):
+        if x:
+            with P._lock(tasks._me()):
+                d = P.load(tasks._me())
+                for y in d["reqs"]:
+                    if y["id"] == pid: y["status"] = "denied"; y["result"] = T('没发到主人')
+                P.save(tasks._me(), d)
+        return {"err": tasks.tr("fetch.unsent")}
+    return {"ok": tasks.tr("fetch.pending", pid=pid)}
+
+
 def task_cmd(me, op, req):
     """成员的任务交来的 member、line、trigger、project、dispatch、instruct、plan、board（5.0）：认人看任务记录里的成员，不看请求；当场办，不进收件格。
     看（list、show）在岗成员都行；写要是项目主负责人或名下有线的成员。返回 {"ok": 文字} 或 {"err": 文字}。"""
@@ -671,6 +703,7 @@ def task_cmd(me, op, req):
         if isinstance(wo, dict) and not wo.get("ok"): return {"err": str(wo.get("error") or "skillhub operation failed")}
         return {"wire": w}
     if op == "grant": return br.grant_now(0, me, req)   # 沙箱里的任务经发件箱来：服务进程里按任务号认人，申请和分页读走同一张表
+    if op == "fetch": return br.fetch_now(me, req)   # 任何在跑的任务都能取项目外仓库；同组织判断和批准都在 fetch_now 里
     if not m or m.get("status") != "active": return {"err": T('这个任务不属于在岗的成员，不能用 {0}：member、line、dispatch 这些只给成员的任务（项目主负责人、名下有线的成员）。', op)}
     shown = M.display(m)   # 给人看的写名字；认团队、记创建者身份用键（caller、member）
     req = {k: v for k, v in req.items() if k != "op"}

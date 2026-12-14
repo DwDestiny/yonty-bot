@@ -28,6 +28,8 @@ class Caps:
     ci_status: bool = False
     cloud_clone: bool = False
     draft_mr: bool = False
+    parse_mr_url: bool = False
+    mr_refs: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,15 @@ class MergeRequest:
 
 
 MRResult = MergeRequest
+
+
+@dataclass(frozen=True)
+class MRLink:
+    """一个合并请求链接解析出来的仓库和编号。它是数据，不带凭据。"""
+
+    repo: RepoRef
+    number: str
+    url: str = ""
 
 
 @dataclass(frozen=True)
@@ -157,6 +168,14 @@ class Platform:
     def review_ref(self, number):
         """这个平台的合并请求头在远端叫什么 ref；没有评审事件能力的平台是空串。"""
         return ""
+
+    def parse_mr_url(self, url):
+        """合并请求链接 → MRLink；不是这个平台的合并请求链接返回 None。"""
+        return None
+
+    def mr_refs(self, link, run=None, cfg=None, api=None):
+        """合并请求的源分支和目标分支：(source, target)。平台答不了时抛 ValueError，调用方不给任务继续猜。"""
+        raise ValueError("platform cannot resolve merge-request branches")
 
     def review_action(self, event):
         return {}

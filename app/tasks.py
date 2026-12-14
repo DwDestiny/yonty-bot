@@ -3982,6 +3982,8 @@ KILL_PRICE = {"opus": (4, 20, .2, 8, 5), "sonnet": (2, 10, .1, 4, 2.5), "haiku":
 # 对面的 upload-pack 也在沙箱里跑，它读得到什么、执行什么都出不了沙箱。fetch 本身再关掉 fsmonitor、钩子和 file 以外的协议。
 GIT_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=false",
             "-c", "protocol.allow=never", "-c", "protocol.file.allow=always"]
+# 服务替任务取项目外仓库时网络访问必须开着：留 GIT_SAFE 里挡仓库配置执行的几条，去掉断网的两条
+GIT_NET_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always"]
 
 
 # ---------- 独立验收：负责人开工前，先由验收角色按任务书写测试；负责人不许改，验证闸门会查 ----------
@@ -4030,7 +4032,7 @@ SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
 MEMBER_CMD = None   # bridge 设：成员的任务办 member、line、trigger、dispatch、instruct、plan、board（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
 FOLLOW_PUT = None   # bridge 设：根下再起一轮时把主人原话写进新节点收件箱：(任务号, 谁, 是不是主人, 原话, 幂等键, 来源, 预算回执)。写口是 bridge_commands.task_follow_put 已登记的那一处
-MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "history", "grant")
+MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "history", "grant", "fetch")
 
 def _stat(pid):
     try:
@@ -4229,11 +4231,14 @@ def op_cli(name, argv):
     def extra(r):
         return {k: r[k] for k in (o.get("out") or {}) if isinstance(r, dict) and k in r}
     if name == "diag" and argv and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # 老写法 tasks.py diag 短名#N
+    if name == "fetch" and argv and not argv[0].startswith("-"): argv = ["--repo", argv[0]] + list(argv[1:])   # tasks.py fetch <仓库地址|MR链接>
     if name == "attach" and len(argv) == 1 and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # tasks.py attach 短名#N
     if name in ("tree", "need") and argv and not argv[0].startswith("-"): argv = ["--task", argv[0]] + list(argv[1:])   # tasks.py tree/need 短名#R
     if name == "need" and len(argv) >= 3 and argv[0] == "--task" and re.fullmatch(r"[oi]\d+", argv[2] or ""): argv = argv[:2] + ["--entry", argv[2]] + argv[3:]   # tasks.py need 短名#R oN / iN 单条打印
     try: a = ap.parse_args(argv)
-    except SystemExit: return out(False, _T('参数不对'), ops.usage(name))
+    except SystemExit as x:
+        if x.code == 0: raise   # --help 已经打印用法：正常退出，不再补一行参数不对
+        return out(False, _T('参数不对'), ops.usage(name))
     req = {k: v for k in list(o["args"]) + ["text"] if (v := getattr(a, k.replace("-", "_"), None)) is not None}
     if o.get("stdin") and "text" not in req:
         req["text"] = stdin_text()

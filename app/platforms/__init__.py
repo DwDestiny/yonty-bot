@@ -11,7 +11,7 @@ Pos:    代码平台层入口。加一个平台是加 PLATFORMS 一行和一个 
 import os
 import re
 
-from .base import Caps, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
+from .base import Caps, MRLink, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
 from .github import GitHubPlatform
 from .codeup import CodeupPlatform
 
