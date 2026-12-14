@@ -298,6 +298,39 @@ def _table_sep(line):
     return bool(cells) and all(TABLE_SEP.fullmatch(x.replace(' ', '')) for x in cells)
 
 
+INLINE_CODE = re.compile(r'`([^`\n]+)`')
+BOLD_MD = re.compile(r'(\*\*|__)(\S(?:.*?\S)?)\1')
+ITALIC_MD = re.compile(r'(?<!\w)(\*|_)(\S(?:.*?\S)?)\1(?!\w)')
+
+
+def _plain_emphasis(text):
+    """去掉加粗、斜体的配对记号，内容留下。重复跑一遍收掉 ***重点*** 这类嵌套。"""
+    text = BOLD_MD.sub(lambda m: m.group(2), text or "")
+    old = None
+    while old != text:
+        old = text
+        text = ITALIC_MD.sub(lambda m: m.group(2), text)
+    return text
+
+
+def _plain_inline_line(line):
+    """一行的行内代码：反引号去掉、内容按原字留下（里面的星号本来就是字面内容，不再当强调解析）；其余段去掉强调记号。"""
+    out, at = [], 0
+    for m in INLINE_CODE.finditer(line):
+        out.append(_plain_emphasis(line[at:m.start()]))
+        out.append(m.group(1))
+        at = m.end()
+    out.append(_plain_emphasis(line[at:]))
+    return "".join(out)
+
+
+def plain_inline(text):
+    """纯文字投递时去掉行内 Markdown 记号：加粗、斜体、行内代码。 fenced 代码块里的原样保留。"""
+    lines, fence = (text or "").splitlines(), set()
+    if lines: fence = fenced(lines)
+    return "\n".join(line if i in fence else _plain_inline_line(line) for i, line in enumerate(lines))
+
+
 def plain_reply(text):
     """回复里不许真的 @ 所有人，也不许用表格和小标题：代码块外的这些 Markdown 改成纯文字列表。返回 (改后的文字, 改没改)。"""
     lines, fence, out, changed, i = (text or '').splitlines(), set(), [], False, 0

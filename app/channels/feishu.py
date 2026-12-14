@@ -134,7 +134,9 @@ class FeishuCardStream:
             if not ok: return False
         self.closed = True
         self._unnote()
+        plain_inline = getattr(getattr(self.host, "team", None), "plain_inline", None)
         for n, part in enumerate(parts[1:], 1):
+            if plain_inline: part = plain_inline(part)   # 续发部分按原回复路径走，是纯文字投递
             if self.host.reply(self.msg, part, self.in_thread, key=f"stream{n}") is False: return False
         return self.message_id or True
 
