@@ -335,8 +335,9 @@ def startup_check():
     装不下、不能用都不拦，也不悄悄换成别的智能体：那一轮开不了工时当场说清。这里说的“为什么、怎么办”跟当场说的是同一个来源
     （agents.refusal：没装给装法、没登录给登录命令）。"""
     A, tk, lines = tasks.agents, tasks._me(), []
-    name, eff = tasks.runtime("ctrl")["agent"], br.ctrl_effective()
-    if name and not (info := A.profile(tk, name, probe=False)).get("usable"):   # 显式指定的主控现在不能用
+    rt_ctrl = tasks.runtime("ctrl")
+    name, eff = rt_ctrl["agent"], br.ctrl_effective()
+    if name and not (info := A.profile(tk, name, probe=False, assume_model=rt_ctrl.get("model") or "")).get("usable"):   # 显式指定的主控现在不能用
         lines.append(tasks.tr("rules.startup_unusable", what=tasks.tr("rules.startup_what_ctrl", label=info.get("label") or name), why=A.refusal(info)))
     if not name:   # 没显式指定：看缺省那家选出来没有、是不是从主人定的那家降下来的
         d = eff.get("default") or {}
@@ -353,7 +354,7 @@ def startup_check():
         agent = m.get("agent") or ""
         if m.get("status") != "active" or getattr(A.AGENTS.get(agent), "builtin", False): continue   # 只跳过内置的那家（它声明了 builtin = True）：它是底座，上面“没有一家能当主控”已经说到它
         what = tasks.tr("rules.startup_what_member", name=tasks.members.display(m), label=A.AGENTS[agent].label)   # 给人看写名字
-        if not (info := A.profile(tk, agent, probe=False)).get("usable"):
+        if not (info := A.profile(tk, agent, probe=False, assume_model=m.get("model") or "")).get("usable"):
             lines.append(tasks.tr("rules.startup_unusable", what=what, why=A.refusal(info)))
         elif why := tasks.rules_fit(agent, tasks.members.rules_input(tk, m)):
             lines.append(tasks.tr("rules.startup_member", name=m["name"], label=A.AGENTS[agent].label, why=why))

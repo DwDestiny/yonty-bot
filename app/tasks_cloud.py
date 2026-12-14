@@ -349,7 +349,7 @@ def git_step_why(t, step, text):
 
 def sentence_body(text):
     """把已经带句末标点的原因句嵌进下一句时去掉末尾标点，避免拼出“再试一次。。改动还在”。"""
-    return (text or '').rstrip('。.!！')
+    return (text or '').rstrip().rstrip('。.!！?？')
 
 
 def archive_wip(t):

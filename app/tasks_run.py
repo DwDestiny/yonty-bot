@@ -102,7 +102,7 @@ def retier(tid, who, why, agent=None, model=None, effort=None):
         new_ag = agents.ALIAS.get(str(new_ag).lower(), str(new_ag))
     if new_ag is not None and new_ag != (t.get("agent") or "claude"):
         if t["status"] == "running": return T('它正在跑，换智能体要等这一轮结束；模型和思考档可以现在换（下一轮生效）')
-        canon, req_err = agents.explicit_agent_error(tk._me(), new_ag, t.get("repo") or t.get("project"))
+        canon, req_err = agents.explicit_agent_error(tk._me(), new_ag, t.get("repo") or t.get("project"), model=model or t.get("model") or "")
         if req_err: return tk.switch_refused(t, tk.agent_refusal_code(tk._me(), new_ag), req_err, new_ag)
         new_ag = canon
         if block := tk.may_switch_agent(t, new_ag): return tk.switch_refused(t, "EXPLICIT_AGENT", block, new_ag)   # /model 换到别家和交接同口径：这家是有人为这件任务点的就不换

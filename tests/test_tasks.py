@@ -2805,6 +2805,16 @@ class ChatTaskDisplayEnTest(unittest.TestCase):
         self.assertEqual(out.splitlines()[-1], f'Recently finished: proj#4 {self.t.LABEL["done"]} old job')
         self.assertIsNone(re.search(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]', out), out)
 
+    def test_recently_finished_untitled_entry_has_no_space_before_comma(self):
+        """英文实例的最近结束列表：空标题的老记录不留出“proj#6 open ,”这种逗号前空格。"""
+        old = self.e.task(title='old job', status='done')
+        x = self.e.task(title='temporary')
+        self.t.update(x['id'], _force=True, status='open', title='', untitled=True)
+        out = self.b.task_command(self.e.ev('/tasks'))
+        row = out.splitlines()[-1]
+        self.assertNotIn(f'{self.t.ref(x)} open ,', row)
+        self.assertIn(f'{self.t.ref(x)} open,', row)
+
     def test_status_log_reports_auto_pick_in_english(self):
         """/status log 里自动选的成绩那句跟着实例语言走：英文实例写“ZCode: 1 dispatched …”，不说 pilot。"""
         self.e.task(title='auto-picked job', agent_first='zcode', agent_out='pass', status='done')
@@ -2843,6 +2853,31 @@ class TaskNotFoundTest(unittest.TestCase):
         pool = [{'project': 'a', 'num': 1, 'title': '甲', 'updated': 5}, {'project': 'b', 'num': 2, 'title': '乙', 'updated': 4},
                 {'project': 'b', 'num': 1, 'title': '丙', 'chat': 'p2p:x', 'updated': 9}]
         self.assertEqual(self.b.not_found('b#9', pool).splitlines()[2], '· b#2 乙')
+
+
+class TaskDeliveryDetailTest(unittest.TestCase):
+    """/tasks 不把开着的需求根当完成；/task 固定写交付结果和没达成的项。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def test_open_need_root_is_not_listed_as_recently_finished(self):
+        root = self.t.create_need_root(str(self.e.repo), '登录改造', '把登录改成手机号')
+        done = self.e.task(title='做完的活', status='done', finished=time.time())
+        out = self.b.tasks_text([root, done])
+        self.assertIn('最近结束', out); self.assertIn(self.t.ref(done), out)
+        self.assertNotIn(self.t.ref(root), out, '仍 open 的需求根不能进“最近结束”')
+
+    def test_detail_always_shows_delivery_result_and_unmet_items(self):
+        t = self.e.task(title='交付', status='done', finished=time.time())
+        body = '结论：PASS（服务复跑验证命令通过）\n\n做完了登录改造。\n\n服务已推送分支 bot/proj-1，合并请求没建成：远端拒绝了草稿请求'
+        self.t.event(t['id'], 'done', body, body=body, note='\n\n（服务注：成员没提交的改动服务已代为提交。）')
+        out = self.b.task_detail(self.t.load(t['id']), True)
+        self.assertIn('交付结果：', out); self.assertIn('做完了登录改造', out)
+        self.assertIn('没达成的项：', out); self.assertIn('合并请求没建成：远端拒绝了草稿请求', out)
+        live = self.e.task(title='在跑', status='running')
+        live_out = self.b.task_detail(live, True)
+        self.assertIn('交付结果：', live_out); self.assertIn('没达成的项：', live_out)
 
 
 class TaskBranchDisplayTest(unittest.TestCase):
@@ -2994,13 +3029,26 @@ class WhyTextTest(unittest.TestCase):
         fail = self.e.task(title='挂', status='running'); self.t.update(fail['id'], _force=True, status='failed')
         self.assertEqual(self.why(self.t.ref(fail))[0], f'{self.t.ref(fail)} 已经{self.t.LABEL["failed"]}，没在排队。')
 
-    def test_task_this_chat_cannot_see_only_gets_its_records(self):
+    def test_task_this_chat_cannot_see_is_indistinguishable_from_missing(self):
+        """别人私聊派下的任务：/why 和 /task 一样只说没有这个任务，不用决策记录承认它存在。"""
         t = self.e.task(title='主人的活', status='running'); n = self.t.ref(t)
         self.t.decide('放行', task=n, why='放行：内存够'); self.t.decide('放行', task=n, why='内存够')
         out = self.why(n, sender='ou_x', chat='oc_other')
-        self.assertEqual(out[0], self.HEAD, out); self.assertEqual(len(out), 3, out)   # 也放在折叠详情里
-        self.assertTrue(all(x.endswith(' 放行：内存够') for x in out[1:]), out)   # 只给决策记录，不说这个任务的近况，也不替别人列能做的命令
-        self.assertEqual(self.why('proj#99', sender='ou_x', chat='oc_other'), ['proj#99 还没有决策记录（放行、改投、去重、排队都会记）。'])
+        self.assertEqual(out, [f'没有这个任务：找的是“{n}”。', '发 `/tasks` 看全部。'], out)
+        self.assertNotIn('放行', '\n'.join(out)); self.assertNotIn(self.HEAD, out)
+
+    def test_missing_task_ref_is_indistinguishable_from_hidden(self):
+        """/why 一个不存在的编号：和被藏的任务一样回“没有这个任务”，不说“还没有决策记录”，两种回执只差编号。"""
+        hidden = self.e.task(title='主人的活', status='running'); n = self.t.ref(hidden)
+        self.t.decide('放行', task=n, why='放行：内存够')
+        self.t.decide('放行', task='proj#99', why='放行：早就删了的活')
+        mate = dict(sender='ou_x', chat='oc_other')
+        gone, kept = self.why('proj#99', **mate), self.why(n, **mate)
+        self.assertEqual(gone, ['没有这个任务：找的是“proj#99”。', '发 `/tasks` 看全部。'], gone)
+        self.assertEqual([l.replace('proj#99', 'X') for l in gone], [l.replace(n, 'X') for l in kept], '不存在的和被藏的回执不留差别')
+        own = self.why('proj#99')
+        self.assertTrue(own[0].startswith('没有这个任务：找的是“proj#99”。'), own)   # 主人自己的视角也是没有这个任务
+        self.assertNotRegex('\n'.join(own + gone), r'决策记录|早就删了')
 
     def test_full_view_says_how_many_of_how_many_it_shows(self):
         """/why 全部 不悄悄截到 20 条：超了就在标题里写明只显示最近 20 条、一共多少条。"""

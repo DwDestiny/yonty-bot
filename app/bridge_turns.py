@@ -710,7 +710,7 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     name, who = rt["agent"], "主控"
     back = br.switch_hint(name, who, owner and private)
     cls = tasks.agents.AGENTS.get(name)
-    info = tasks.agents.profile(tasks._me(), name, probe=False) if cls else {"usable": False, "conf": {}}
+    info = tasks.agents.profile(tasks._me(), name, probe=False, assume_model=rt.get("model") or "") if cls else {"usable": False, "conf": {}}
     conf = info.get("conf") or {}
     if not cls or not conf or not callable(getattr(cls, "chat", None)) or not info["usable"]:
         br.log.error("chat agent %s not usable for %s", name, key)
@@ -833,6 +833,10 @@ def handle(ev):
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
     text = br.plain(ev)                  # 这里只拿它认 /new、/listen；交给主控的原文仍在 ev["content"]
     in_thread = br.in_topic(ev)          # 默认引用原消息直接回在群里；原消息在话题里才回在话题里
+    if not br.is_owner(ev) and br.slash_matches(text, "listen"):
+        br.reply(ev, br.owner_refusal(br.AMB["command"], "change"), in_thread); return
+    if not br.is_owner(ev) and ev.get("chat_type") != "p2p" and text in br.NEW_CMDS:
+        br.reply(ev, br.owner_refusal(text.split()[0], "change"), in_thread); return
     if ev.get("chat_type") == "p2p" and text in br.NEW_CMDS:
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
         br.reply(ev, T('好，翻篇了，新话题请讲。'), False); return

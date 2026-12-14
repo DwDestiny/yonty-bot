@@ -48,7 +48,7 @@ def _ex_task(tk, x, yes, why):
         st = "expired" if why == "超时自动拒绝" else "rejected"
         if t["status"] != st and t["status"] == "pending": br.tasks.update(t["id"], status=st)
         who = br.owner_as(br.owner_dm_task(t))   # 任务的原会话是主人私聊：对主人说“你”；群、同事那儿说主人的名字
-        br.task_say(t, n + T('（') + t['title'] + T('）') + (T('等了 {0}，没人批，先挂起，{1}之后还能补批。', br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG), who) if st == "expired" else T('{0}没批。', who)), f"ap{t['id']}{st}")
+        br.task_say(t, (T('{0}（{1}）等了 {2}，没人批，先挂起，{3}之后还能补批。', n, t['title'], br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG), who) if st == "expired" else T('{0}（{1}）{2}没批。', n, t['title'], who)), f"ap{t['id']}{st}")
         return T('{0} 不做了。', n) if st == "rejected" else T('{0} 挂起了。', n)
     br.tasks.update(t["id"], status="approved", approved_at=time.time())
     br.task_say(t, T('{0}批了 {1}（{2}），开工后在这儿报进度。', br.owner_as(br.owner_dm_task(t)), n, t['title']), f"ap{t['id']}")
@@ -234,7 +234,9 @@ def perm_tick():
         except Exception: br.log.exception("perm %s expire follow-up failed", x["id"])
 
 
-def perm_decide(pid, choice, by="主人"):
+def perm_decide(pid, choice, by="主人", terse=False):
+    """terse（主人在群里回 /allow pN 这类）：办成了只回一句“已批准”“已拒绝”，请求和结果的明细不进群；
+    没办成（没有这条、被顶替、办失败、结果不确定）照回原因，不装作批了。"""
     x0 = P().get(br.tasks._me(), pid)
     if choice == "deny" and x0 and x0.get("status") == "allowed" and (x0.get("exec") or {}).get("type") == "grant":
         return br.grant_decide(x0["exec"]["ref"], False)   # 读权限批准以后是一段时间的能力：再点拒绝就是收回，不是重复拒绝原请求
@@ -242,6 +244,7 @@ def perm_decide(pid, choice, by="主人"):
     if x:
         if x0 and x0["status"] == "expired" and choice != "deny": br.perm_wake(x)
         br.perm_card_done(x, P().choice_label(br.tasks._me(), choice) + T('（') + f"{by} {br.tasks.tzfmt('%m-%d %H:%M')}" + T('）'))
+        if terse and x.get("status") == ("denied" if choice == "deny" else "allowed"): return T('已拒绝') if choice == "deny" else T('已批准')
     return msg
 
 
@@ -281,6 +284,7 @@ def perm_command(ev, text, owner):
     """/allow /always /deny pN；/approve /reject 收 pN 和老编号；/perms。不是这些返回 None。"""
     sreg = br.tasks._mod("slash_registry")
     verbs = [sreg.token(sreg.COMMAND_REGISTRY[c], br.tasks.present.approval_cmd).lstrip("/") for c in ("allow", "always", "deny", "approve", "reject")]
+    if (bounced := br.group_detail(ev, owner, text)) is not None and any(br.slash_matches(text, v) for v in verbs): return bounced   # 群里主人的 /allow 不带编号：明细看私聊
     m = re.match(r"^/(" + "|".join(re.escape(v) for v in verbs) + r")\s+(\S+)\s*$", text)
     if m:
         verb, ref = m.groups()
@@ -296,11 +300,14 @@ def perm_command(ev, text, owner):
             if verb in ("approve", "reject"): return None   # /approve 短名#N：任务审批另有处理
             return T('写法：/{0} pN（权限请求的编号）。', verb)
         if not owner: return T('权限请求只有主人能定。')
-        return br.perm_decide(pid, choice, br.OWNER_NAME)
+        return br.perm_decide(pid, choice, br.OWNER_NAME, terse=ev.get("chat_type") != "p2p")   # 群里只回一句已批准，明细不进群
+    bad = re.match(r"^/(" + "|".join(re.escape(v) for v in verbs) + r")(?:\s|$)", text)
+    if bad: return T('写法：/{0} pN（权限请求的编号）。', bad.group(1))
     perms_tok = sreg.token(sreg.COMMAND_REGISTRY["perms"], br.tasks.present.approval_cmd)
     m = re.match(r"^" + re.escape(perms_tok) + r"(?:\s+(.*))?$", text)
     if m:
         if not owner: return T('只有主人能看、能撤。')
+        if ev.get("chat_type") != "p2p": return br.tasks.tr("owner.group_private", cmd=perms_tok)
         tk = br.tasks._me()
         arg = (m.group(1) or "").split()
         # /perms 后面只有 revoke 一个小命令；revoke 要写全“主体 序号”。少写、多写、序号不是数、写错小命令：服务当场回用法（并列出能收回的编号），不交给主控会话

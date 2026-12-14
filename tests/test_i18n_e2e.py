@@ -399,6 +399,28 @@ class EnRelayHeadTest(unittest.TestCase):
         bad = zh_free([str(v) for v in self.e.b.RELAY_HEAD.values()], allow=())
         self.assertEqual([], bad, 'RELAY_HEAD 有汉字：' + '; '.join(b[1] for b in bad))
 
+    def lost_notice(self, reason=''):
+        t = self.e.task()
+        return self.e.t.ref(t), self.e.b.relay_text(t, {'kind': 'lost', 'text': reason}, 'Pick it up again later.', {})
+
+    def test_interrupted_notice_head_carries_a_reason_instead_of_dangling_colon(self):
+        """打断通知的抬头：英文实例不留“Interrupted: ”后面空着换行；事件没记原因就写默认的一句，主控的回复仍在下一行。"""
+        ref, out = self.lost_notice()
+        self.assertEqual(out.splitlines()[0], ref + ' Interrupted: The background process is gone (machine restarted or process killed)', out)
+        self.assertNotRegex(out, r'Interrupted: \n')
+        ref, out = self.lost_notice('The background process is gone (systemd result: oom-kill)')
+        self.assertEqual(out.splitlines()[0], ref + ' Interrupted: The background process is gone (systemd result: oom-kill)', out)
+        self.assertTrue(out.endswith('\nPick it up again later.'), out)
+        t = self.e.task()
+        out = self.e.b.relay_text(t, {'kind': 'failed', 'text': 'x'}, 'Reply from controller.', {})
+        self.assertEqual(out.splitlines()[0], self.e.t.ref(t) + ' Failed:', out)   # 失败、完成的抬头行末也不留“Failed: ”这样的空格
+
+    def test_decide_receipts_start_sentences_with_a_capital(self):
+        """/decide 的说明是整句：句号后面那句也要大写开头。"""
+        rows = [v['en'] for k, v in self.e.b.tasks.i18n.TEXT.items() if k.startswith('decide.mean.') and isinstance(v, dict)]
+        self.assertTrue(rows)
+        self.assertEqual([], [r for r in rows if re.match(r'[.!?;] [a-z]', r) or re.match(r'[a-z]', r)], rows)
+
 
 class EnScheduleParseTest(unittest.TestCase):
     """时间表写法：英文实例认 every 30 minutes / every day at 9:00 / weekdays at 9:00 / once …，中文写法照旧。"""

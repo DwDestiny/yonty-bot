@@ -7,7 +7,8 @@ Output: 实例目录里的 config.json、凭据文件（0600，经 app/fsio.py�
         换入之后才写），用户级的 ~/.lark-cli 不读不写；IM 校验是注入的（im_validator、YB_SETUP_IM_CHECK、validate_im 替身）时向导不起 lark-cli；
         这些都先生成到实例旁的暂存目录（0700，凭据不进去），全部成功再逐个换进实例：先在实例里写换入日志，current 留到最后才原子地切，
         中途失败或被杀都按日志只用 rename 还原；服务每次启动前也按它回滚（scripts/recover_install.py）；
-        已有实例在换入之前一个字节不动。向导不处理软链接：除了 scaffold 自己建的（current、指向 current/… 的代码和钩子），实例里有别的软链接就在开工前拒掉；
+        已有实例在换入之前一个字节不动。装完后再清旧 release（Wizard.clean_releases）：scaffold 建成的只留最近 5 个，current 指着的和这次之前它指的那个不删，删不掉不影响生成、只在输出里说一句。
+        向导不处理软链接：除了 scaffold 自己建的（current、指向 current/… 的代码和钩子），实例里有别的软链接就在开工前拒掉；
         state/ 里向导不碰的条目和 _tmp、node_modules、chat-ws 里面的不查（见 Wizard.link_check）。
         凭据路径（企微等，实例里、实例外都算）必须是绝对路径、任何一段都不是 . 或 ..，预检和写入用同一个路径字面：带 . 或 .. 的开工前就拒，让主人改 config.json。
         向导和 scaffold 锁实例目录本身，拿不到就是另一个安装/升级正在跑
@@ -25,6 +26,7 @@ import locale
 import os
 import re
 import shutil
+import shlex
 import signal
 import stat
 import subprocess
@@ -471,7 +473,7 @@ class Wizard:
         self.close_lock()
 
     def say(self, text="", error=False):
-        print(redact(text, self.secrets), file=(self.err if error else self.out))
+        print(redact(text, self.secrets), file=(self.err if error else self.out), flush=True)
 
     def T(self, key, **kw):
         return tr(self.lang, key, **kw)
@@ -680,6 +682,15 @@ class Wizard:
         "zcode": "zcode auth login",
     }
 
+    def agent_install_hint(self, name):
+        """deps.json 里这家 Agent 的安装命令或文档指引；有双语登记的按向导语言取，没有就空串。"""
+        try: return self.T("deps." + name + ".install")
+        except KeyError: pass
+        try:
+            with open(os.path.join(APP, "deps.json"), encoding="utf-8") as f: rows = json.load(f)
+        except (OSError, ValueError): return ""
+        return str(next((r.get("install") for r in rows if isinstance(r, dict) and r.get("agent") == name and r.get("install")), ""))
+
     def step_detect(self):
         rows = self.detect_agents()
         self.data["agents"] = rows
@@ -688,6 +699,8 @@ class Wizard:
             state = self.T("setup.agent_usable") if row["usable"] else self.T("setup.agent_not_usable")
             why = "" if row["usable"] else " — " + (row["why"] or row["status"] or self.T("setup.agent_unusable"))
             self.say(self.T("setup.agent_line", label=row["label"], name=row["name"], state=state, why=why))
+            if not row["installed"] and (install := self.agent_install_hint(row["name"])):
+                self.say(self.T("setup.agent_install_hint", install=install))
             if not row["usable"] and row["installed"] and row["login"] is False:
                 self.say(self.T("setup.agent_login_command", command=self.LOGIN_COMMANDS.get(row["name"], row["name"] + " auth login")))
         if not any(r["usable"] for r in rows):
@@ -1592,6 +1605,39 @@ class Wizard:
         if sibling and os.path.isdir(sibling): return sibling
         return parent or os.path.join(os.path.expanduser(self.env.get("HOME", "~")), "work")
 
+    def current_release(self, inst):
+        """current 现在指着的 release 名（scaffold 建成的链接 releases/<序号>-<提交>）；不是这种链接就是空串。"""
+        try: target = os.readlink(os.path.join(inst, "current"))
+        except OSError: return ""
+        m = self.SCAFFOLD_CURRENT.fullmatch(target)
+        return os.path.basename(target) if m else ""
+
+    KEEP_RELEASES = 5
+
+    def clean_releases(self, inst, prev=""):
+        """装完后清旧 release：换入只添不删（实例里有、暂存里没有的条目不删），每次生成都建新 release，不清就一直堆。
+        scaffold 建成的里只留最近 KEEP_RELEASES 个；current 指着的和回滚要用的那个（这次换入前 current 指的 prev）永远不删。
+        只认 scaffold 起的名字，删只经 fsio.rmdir_under（严格在实例的 releases/ 之下，不经过软链）；别的条目、releases/ 自己不是普通目录，都不碰。
+        清不掉不影响安装结果，只在输出里说一句。"""
+        rel_dir = os.path.join(inst, "releases")
+        try:
+            if os.path.islink(rel_dir) or not os.path.isdir(rel_dir): return
+            keep = {x for x in (self.current_release(inst), prev) if x}
+            rows = sorted((int(n.split("-")[0]), n) for n in os.listdir(rel_dir)
+                          if self.RELEASE_RE.fullmatch(n) and not os.path.islink(os.path.join(rel_dir, n)) and os.path.isdir(os.path.join(rel_dir, n)))
+            keep |= {n for _, n in rows[-self.KEEP_RELEASES:]}
+            left = [os.path.join(rel_dir, n) for _, n in rows if n not in keep and not fsio.rmdir_under(os.path.join(rel_dir, n), rel_dir, "old release")]
+        except (OSError, ValueError): left = [rel_dir]   # 列目录这一步就没成：说清是哪一处没清
+        if left: self.say(self.T("setup.release_cleanup_failed", lines="\n".join(left)), error=True)
+
+    @staticmethod
+    def service_running(inst):
+        """服务心跳 5 分钟内还在写，按正在跑提示重启；读不了、写坏了都按看不出。"""
+        try:
+            with open(os.path.join(inst, "state", "heartbeat"), encoding="utf-8") as f: at = float(f.read().strip())
+        except (OSError, ValueError): return False
+        return time.time() - at < 300
+
     def step_generate(self):
         imd = self.data.get("im") or {}
         channel = imd.get("channel")
@@ -1605,6 +1651,7 @@ class Wizard:
         credential = self.credential_path(inst, channel, existing)
         # 开工前（下面要建工作目录和暂存）：实例里有 scaffold 没建的软链接就拒，实例一个字节不动
         self.link_check(inst, [credential])
+        prev_release = self.current_release(inst)   # 这次换入前 current 指的 release：装完清旧时留着回滚用
         validation = imd.get("validation") or {}
         hints = imd.get("hints") or {}
         try:
@@ -1721,6 +1768,8 @@ class Wizard:
             raise StepFailure(self.T("setup.generate_error", why=plain_error(e)), self.T("setup.generate_error_how")) from e
         for message in move_messages: self.say(message)
         self.say(self.T("setup.generated", instance=inst))
+        self.clean_releases(inst, prev_release)
+        if self.service_running(inst): self.say(self.T("setup.generated_restart"))
         if holder:
             try: shutil.rmtree(holder)
             except OSError as e: self.say(self.T("setup.rollback_failed", path=holder, why=plain_error(e)), error=True)
@@ -1839,17 +1888,30 @@ def run(answers=None, **kw):
     return wiz.run()
 
 
+def warn_answers_file_mode(path, answers):
+    """--answers 文件权限宽于 0600 时提醒；不拦安装。读不了权限就不猜。"""
+    try: mode = stat.S_IMODE(os.stat(os.path.expanduser(path)).st_mode)
+    except OSError: return
+    if not mode & 0o077: return
+    loc = str(AnswerBook(answers).peek("language", "language") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "").lower()
+    lang = "en" if loc.startswith("en") else "zh"
+    shown = os.path.expanduser(path)
+    print(tr(lang, "setup.answers_mode_wide", path=shown, mode=format(mode, "04o"), command="chmod 600 " + shlex.quote(shown)), file=sys.stderr, flush=True)
+
+
 def main(argv=None, **kw):
     import argparse
     p = argparse.ArgumentParser(description="Yonty Bot setup wizard")
     p.add_argument("--answers", help="JSON object or path to a JSON file")
     ns = p.parse_args(argv)
+    answers_path = ""
     try:
         inline = False
         if ns.answers == "-":
             answers = parse_answers(sys.stdin.read())
         else:
             inline = bool(ns.answers and not os.path.exists(os.path.expanduser(ns.answers)))
+            answers_path = ns.answers if ns.answers and not inline else ""
             answers = load_answers(ns.answers) if ns.answers else {}
     except ValueError as e:
         print("answers JSON invalid / 答案 JSON 不对: " + str(e), file=sys.stderr)
@@ -1857,6 +1919,7 @@ def main(argv=None, **kw):
     if inline and answers_have_secret(answers):
         print("answers secret refused inline / 行内 JSON 不收 secret：请写到文件再用 --answers 路径，或用 --answers - 从 stdin 喂", file=sys.stderr)
         return 2
+    if answers_path: warn_answers_file_mode(answers_path, answers)
     try:
         wiz = Wizard(answers=answers, interactive=not ns.answers, **kw)
     except ValueError as e:

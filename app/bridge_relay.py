@@ -66,7 +66,7 @@ def ctl_human(x):
 
 
 def ctl_said(bad):
-    return "\n".join(T('（') + br.ctl_human(x) + T('。') + T('）') for x in bad)
+    return "\n".join(T('（') + tasks.sentence_body(br.ctl_human(x)) + T('。') + T('）') for x in bad)
 
 
 def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
@@ -81,7 +81,7 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
             try: e, say = br.ctl_drop(arg, (rec.get("why") or "").strip(), who, own, told, idem)
             except Exception as x: br.log.exception("plan drop failed"); e, say = tasks.tr("error.internal_short"), ""
             if e: bad.append(T('撤方案 {0}：{1}，没撤', rec['name'], e))
-            if say: keep.append(T('（') + say + T('。') + T('）'))
+            if say: keep.append(T('（') + tasks.sentence_body(say) + T('。') + T('）'))
             continue
         what, s, arg, why = rec["do"], rec["task"], (rec.get("arg") or "").strip(), (rec.get("why") or "").strip()
         n += 1
@@ -400,9 +400,11 @@ def member_say(t, e, idx):
     if not m or m.get("status") != "active" or e["kind"] not in MEMBER_KINDS: return False
     if m.get("temp") and not ((t.get("dispatched_by") or {}).get("member")): return False   # 临时成员只是替一次性的直接派活执行：回报照原会话走；成员内部再派出去的才往上交
     ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
+    subject = tasks.report_subject(t) if e["kind"] == "done" else t
+    sref, stitle = tasks.ref(subject), tasks.node_title(subject)
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
-    note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{ref} {tasks.LABEL.get(t['status'], t['status'])}" + (T('，分支 {0}', t['branch']) if e["kind"] == "done" and t.get("branch") else "")] if x)) if own else ""
+    note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{sref} {tasks.LABEL.get(subject['status'], subject['status'])}" + ((T('：') + stitle) if e["kind"] == "done" else "") + (T('，分支 {0}', subject['branch']) if e["kind"] == "done" and subject.get("branch") else "")] if x)) if own else ""
     if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): note = " ".join(x for x in [note, unread] if x)
     if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('：') + body   # 服务自己的催办和提醒（规格 12.2）：不署成员的名，上级是主人就用服务的口吻写明是谁的哪个任务
     kind = {"done": "完成"}.get(e["kind"], "问题")
@@ -414,7 +416,8 @@ def member_say(t, e, idx):
         if r is None: return False
         return True   # 抄送账在 direct_out 真发出去之后才记（规格 12.8）
     if (M.get(tk, dest) or {}).get("status") != "active": return False
-    st, t2, msg = M.deliver(tk, dest, body + (T('\n（服务注：{0}）', note) if note else ""), {"sender_name": M.display(m), "owner": False}, kind="留言", who=(M.display(m) + T('（') + f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('）') if own else T('服务（{0} 的 {1}）', M.display(m), ref)), wake=True, idem=idem)
+    st, t2, msg = M.deliver(tk, dest, body + (T('\n（服务注：{0}）', note) if note else ""), {"sender_name": M.display(m), "owner": False}, kind="留言", who=(M.display(m) + T('（') + f"{sref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('）') if own else T('服务（{0} 的 {1}）', M.display(m), ref)), wake=True, idem=idem,
+                            src={"ref": sref, **({"about": {"task": subject["id"], "kind": "done"}} if e["kind"] == "done" else {})})
     if st not in ("inbox", "resumed", "fired", "dup"): return False   # 成员退场、项目没有主负责人（nolead）都是没送到：交主控，不推进 posted（规格 12.3）
     br.cc_note(M.display(m), f"→{M.name_of(tk, dest)}", body)
     return True
@@ -474,7 +477,10 @@ def relay_text(t, e, result, rev, idem=None):
     if text.startswith(br.AMB_SILENT) or not text: return ""
     r, o = t["requester"], tasks.origin_place(t.get("origin"), t)
     at = (br.mention(o["channel"], r["id"], r["name"]) + " ") if o["chat_type"] != "p2p" else ""
-    text = f"{at}{ref} {br.RELAY_HEAD[e['kind']]}" + T('：') + "\n" + text
+    head = f"{at}{ref} {br.RELAY_HEAD[e['kind']]}" + T('：')
+    if e["kind"] == "lost":   # 中断的抬头写原因（事件记的那句，没记就给默认的一句）：英文实例不留“Interrupted: ”后面空着换行
+        head += (next((l.strip() for l in (e.get("text") or "").splitlines() if l.strip()), "") or T('后台进程没了（机器重启或被杀）')) + "\n"
+    text = head.rstrip() + "\n" + text   # 抬头行末不留空格：英文实例的冒号译成“: ”，后面换行时不留“Completed: ”这样的行尾空格
     if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): text += f"\n{unread}"
     if e["kind"] == "done" and r.get("owner") and o["chat_type"] == "p2p" and not t.get("clone"):
         text += T('\n\n要在终端接手：{0}cd {1} && claude --resume {2}{3}', br.BT, t['worktree'], t['session_id'], br.BT)
@@ -513,7 +519,7 @@ def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
         if cli and (tasks.BUDGET_RE.search(body) or tasks.UNLOCK_ACCEPT_ZH in body): return T('（命令行投递叫起来的这一轮不改预算、不放开验收，没转。）')
         if w := team.release_held(x, body):   # 任务回报、提问、告警这一轮主人没说过话：负责人的发版指令不转（3.19.6）
             msg = (T('给 {0} 的指令要发版（{1}），没转：这一轮{2}没说过话，发版要{3}点头。先用 {4} send --to 主控 --kind 问题 问{5}，{6}点过头的那一轮再用 {7} instruct --task {8} --release 发到哪一步；不是发版就去掉 --release 再交', n, w, br.OWNER_NAME, br.OWNER_NAME, br.TASKS_CMD, br.OWNER_NAME, br.OWNER_NAME, br.TASKS_CMD, n))
-            return T('（') + msg + T('。') + T('）')
+            return T('（') + tasks.sentence_body(msg) + T('。') + T('）')
         if x["status"] in ("pending", "cancelled", "rejected", "expired"): return T('（{0} {1}，没转。）', n, tasks.LABEL.get(x['status']))
         br.task_follow_put(tid, None, False, body, key, memo=True)   # 5.0（规格 12.4）：主控写的追加话是留言，署主控、不带主人身份、不动预算、不改任务状态、不叫醒；叫得醒任务的只有主人的话和上级成员的指令。cls=指令（MR2 审查后裁定 1，同 task_follow）：取消时转给下一轮，不进 adds
         br.close_requests(dict(br.relay_ev(t), **({"sender_id": ""} if cli else {})), x)   # 命令行投递叫起来的那一轮不算人回了

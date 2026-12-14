@@ -373,6 +373,14 @@ class LeadCmdTest(Base):
             ins = [x for t in self.t.all_tasks() if t.get('member') == n for x in self.t.inbox_items(t['id'])]
             self.assertEqual([(x['kind'], x['text'], x['owner']) for x in ins], [('指令', '两边都看一下', True), ('留言', f'给{n}的背景', False)], n)
 
+    def test_missing_member_handoff_reason_does_not_double_final_punctuation(self):
+        """转交对象不存在时，括号里的原因本身已是一句完整话：外层拼接不再补出“负责人。。”。"""
+        ev = self.e.ev('小李：看一下登录')
+        res = '好\n' + self.b.team.rec_line({'op': 'handoff', 'to': '小李', 'title': '处理事项'})
+        out = self.b.handover(ev, res)
+        self.assertIn('没有在岗的成员叫 小李', out)
+        self.assertNotRegex(out, r'[。．.!！?？]\s*[。．.!！?？]\s*）')
+
     def test_handoff_internal_error_is_plain_result_why_next(self):
         first = self.t.members.lead_of(self.t._me(), 'proj')['name']
         ev = self.e.ev('请接手这件事')

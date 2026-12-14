@@ -193,6 +193,45 @@ class StaticBaselineTest(unittest.TestCase):
         hits = scan_fullwidth_wraps()
         self.assertEqual(hits, [], "写死的全角括号拼接（给人看的话要走 fmt.paren / fmt.paren_dot / T('（') 片段）：\n" + "\n".join(hits))
 
+    def test_english_tables_have_no_parenthetical_s_plurals(self):
+        """英文词表不许再写 task(s) 这种括号偷懒：i18n.py 的 TEXT、texts/ 行式词表和 en.json 平表都查。"""
+        bad = []
+        tree = ast.parse((ROOT / 'app' / 'i18n.py').read_text(encoding='utf-8'))
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'TEXT' for t in node.targets):
+                for key, row in ast.literal_eval(node.value).items():
+                    if '(s)' in row.get('en', ''): bad.append(key)
+                break
+        for p in repo_files('app/texts'):
+            if p.suffix != '.json': continue
+            rows = json.loads(p.read_text(encoding='utf-8'))
+            if p.name == 'en.json': bad += [k for k, v in rows.items() if '(s)' in v]
+            else: bad += [k for k, row in rows.items() if '(s)' in row.get('en', '')]
+        self.assertEqual([], bad)
+
+    RECEIPTS = ('服务没在跑，没收下。', '都是最新。', '定时任务没建：权限范围超出了创建者能给的。', '定时任务没改：{0}。', '定时任务没改：没有 {0}。/schedules 看全部。',
+                '没有定时任务 {0}。/schedules 看全部。', '给 {0} 的指令是空的，没转。', '{0} 的常驻提示词删了。', '分支 {0} 不是 bot/ 开头，没推。',
+                '还没查过更新，发 /updates check 现在查。', '已经有一个在装，等它装完。', '后台进程没了（机器重启或被杀）')
+
+    def test_english_receipts_start_with_a_capital(self):
+        """英文实例里整句回执句首大写：命令行和斜杠命令直接回给人的那几句不许小写开头（en.json 平表和 i18n.py 的 TEXT 各查点名的几条）。"""
+        en = en_table()
+        low = [f'{k} -> {en.get(k)}' for k in self.RECEIPTS if re.match(r'^[a-z]', en.get(k, 'X'))]
+        for node in ast.parse((ROOT / 'app' / 'i18n.py').read_text(encoding='utf-8')).body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'TEXT' for t in node.targets):
+                rows = ast.literal_eval(node.value)
+                low += [f'{k} -> {rows[k]}' for k in self.KEYED if k in rows and re.match(r'^[a-z]', str(rows[k].get('en', 'X')))]
+                break
+        self.assertEqual([], low, '英文回执句首要大写：' + '；'.join(low))
+
+    KEYED = ('tasks.no_such_task', 'quota.switch_next', 'gateway.unavailable.files', 'decide.mean.off', 'decide.mean.on.ambient', 'decide.mean.on.task', 'decide.mean.shadow.ambient', 'decide.mean.shadow.task')   # scope.read_boundary 是接在前缀后面的后半句，不算句首
+
+    def test_perms_first_line_has_no_trailing_space_in_english(self):
+        """/perms 首行“等你定的权限请求：”后面是换行的条目：英文不留行尾空格。"""
+        head = en_table().get('等你定的权限请求：')
+        self.assertTrue(head, 'en.json 缺 /perms 首行')
+        self.assertEqual(head, head.rstrip())
+
     def test_en_missing_only_shrinks(self):
         base = load_en_missing_baseline()
         if base is None: self.skipTest('还没有 en 缺口基线')

@@ -196,6 +196,33 @@ class SetupWizardTest(unittest.TestCase):
         self.assertIn("/projects init", self.out.getvalue())
         self.assertIn("/tasks", self.out.getvalue())
         self.assertIn("/status", self.out.getvalue())
+        text = self.out.getvalue() + self.err.getvalue()
+        self.assertIn("https://cli.devin.ai/install.sh", text)
+        self.assertIn("npm install -g @earendil-works/pi", text)
+
+    def test_setup_output_flushes_every_line(self):
+        """stdout 重定向时也逐行冲：say 写完一行立刻 flush，别的写入不会插到它前面。"""
+        class Flushy(io.StringIO):
+            def __init__(self): super().__init__(); self.flushes = 0
+            def flush(self): self.flushes += 1; super().flush()
+        out = Flushy()
+        wiz = S.Wizard(answers={}, interactive=False, out=out, err=self.err, env=dict(self.env))
+        self.addCleanup(wiz.close)
+        wiz.say("一行")
+        self.assertGreaterEqual(out.flushes, 1)
+
+    def test_answers_file_wider_than_0600_warns_without_blocking(self):
+        """--answers 文件权限宽于 0600：stderr 提醒 chmod 600；0600 不提醒。只提醒，不拦安装。"""
+        p = self.root / "answers.json"
+        p.write_text(json.dumps(self.answers(), ensure_ascii=False), encoding="utf-8")
+        for mode, want in ((0o644, True), (0o600, False)):
+            with self.subTest(mode=oct(mode)):
+                p.chmod(mode)
+                err = io.StringIO()
+                with mock.patch("sys.stderr", err):
+                    S.warn_answers_file_mode(str(p), self.answers())
+                self.assertEqual("chmod 600" in err.getvalue(), want)
+                if want: self.assertIn("0644", err.getvalue())
 
     def test_directory_answers_are_written_only_when_given(self):
         """没答 add_dirs/search_roots 时新实例这两处为空；答案显式给了目录才写入（列表与 config.json 同形，字符串兼容逗号分隔），重跑省略答案沿用现值。"""
@@ -271,6 +298,40 @@ class SetupWizardTest(unittest.TestCase):
         self.assertTrue((self.inst / "current").is_symlink())
         self.assertTrue((self.inst / "bridge.py").exists() or (self.inst / "current" / "bridge.py").exists())
         self.assertTrue((self.inst / "state" / "runtime.json").exists())
+        releases = lambda: sorted(p.name for p in (self.inst / "releases").iterdir() if p.is_dir() and not p.is_symlink() and not p.name.startswith("."))
+        before = releases()
+        (self.inst / "state" / "heartbeat").write_text(str(time.time()), encoding="utf-8")
+        self.out, self.err = io.StringIO(), io.StringIO()
+        got = self.run_wizard(scaffold_runner=None)
+        self.assertTrue(got["ok"], self.err.getvalue())
+        # 同一提交同一内容重跑也建新 release（上一版留着回滚），current 换到新的；服务在跑时提示重启
+        self.assertEqual(releases(), before + [os.path.basename(os.readlink(self.inst / "current"))])
+        self.assertNotEqual(os.path.basename(os.readlink(self.inst / "current")), before[-1])
+        self.assertIn("重启服务后这次生成的代码和配置才生效", self.out.getvalue())
+
+    def test_old_releases_are_cleaned_after_generate(self):
+        """装完后清旧 release：scaffold 建成的只留最近 5 个；current 指着的和回滚要用的那个（这次之前 current 指的）永远不删；
+        不是 scaffold 建成的条目不碰。删不掉不影响生成结果，只在输出里说一句。"""
+        self.assertTrue(self.run_wizard(scaffold_runner=None)["ok"], self.err.getvalue())
+        first = os.path.basename(os.readlink(self.inst / "current"))
+        names = lambda: sorted(os.listdir(self.inst / "releases"))
+        plant = lambda nos: [(self.inst / "releases" / f"{n:04d}-000000{n}").mkdir() for n in nos]   # 冒充旧 release，排在第一版和这次要建的之间
+        plant(range(2, 9))
+        other = self.inst / "releases" / ".0000-cafebabe.4242"; other.mkdir()   # scaffold 没做完的半成品：不归这一步清
+        self.out, self.err = io.StringIO(), io.StringIO()
+        self.assertTrue(self.run_wizard(scaffold_runner=None)["ok"], self.err.getvalue())
+        new = os.path.basename(os.readlink(self.inst / "current"))
+        self.assertEqual(names(), [".0000-cafebabe.4242", first] + [f"{n:04d}-000000{n}" for n in range(5, 9)] + [new], "只留最近 5 个，外加回滚要用的第一版")
+        self.assertNotIn("没清掉", self.err.getvalue())
+        # 再跑一次回滚要用的是上一版的 current；删不掉（0006 那个删不了）：生成照样算成功，别的照删，说一句点名它
+        plant(range(10, 13))
+        real, refused = S.fsio.rmdir_under, self.inst / "releases" / "0006-0000006"
+        self.out, self.err = io.StringIO(), io.StringIO()
+        with mock.patch.object(S.fsio, "rmdir_under", lambda target, root, why="": False if os.path.basename(target) == refused.name else real(target, root, why)):
+            self.assertTrue(self.run_wizard(scaffold_runner=None)["ok"], self.err.getvalue())
+        self.assertEqual(names(), [".0000-cafebabe.4242", refused.name, new] + [f"{n:04d}-000000{n}" for n in range(10, 13)] + [os.path.basename(os.readlink(self.inst / "current"))])
+        self.assertIn("旧 release 没清掉", self.err.getvalue()); self.assertIn(str(refused), self.err.getvalue())
+        self.assertNotIn("没清掉", self.out.getvalue())
 
     def test_wizard_preserves_plain_platforms_directory_and_says_where_it_went(self):
         """实例里主人自己放的 platforms/ 普通目录，向导重跑生成时不许丢：scaffold 在暂存里挪开，换入后还在，向导输出说清挪到了哪。"""

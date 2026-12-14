@@ -110,6 +110,26 @@ class EnglishOutputTest(unittest.TestCase):
         for key, kw in self.SAMPLES[:4]:
             self.assertTrue(CJK.search(i18n.tr("zh", key, **kw)), key)
 
+    def test_english_retro_counts_follow_the_number(self):
+        """/retro 的英文复盘：结束 1 件写 “1 task”，2 件写 “2 tasks”；轮数、次数同理（验收 acc-trialux2 抓到 “1 tasks”）。"""
+        one = i18n.tr("en", "retro.head", n=1, days=7, clean=1, failed=0, redo=1, next=1, cost="0.1")
+        self.assertIn("1 task ended", one)
+        self.assertIn("1 rework round ", one)
+        self.assertNotIn("1 tasks", one)
+        two = i18n.tr("en", "retro.head", n=2, days=7, clean=2, failed=0, redo=2, next=2, cost="0.1")
+        self.assertIn("2 tasks ended", two)
+        self.assertEqual(i18n.tr("en", "retro.note.failed", n=1), "1 task did not succeed; check why they failed first.")
+        self.assertIn("only 1 task,", i18n.tr("en", "retro.note.clean_few", n=1))
+
+    def test_english_counted_plurals_and_quotes_are_cleaned(self):
+        """英文输出里带数量的词按数量落地，数量和名词之间隔着修饰词也一样；弯引号统一成直引号。中文输出一个字不变。"""
+        key = "test.t14.plural"
+        i18n.TEXT[key] = {"zh": "{n} 个任务", "en": "{n} more running task|tasks with “curly” and ‘bent’ quotes"}
+        self.addCleanup(i18n.TEXT.pop, key, None)
+        self.assertEqual(i18n.tr("en", key, n=1), '1 more running task with "curly" and \'bent\' quotes')
+        self.assertEqual(i18n.tr("en", key, n=2), '2 more running tasks with "curly" and \'bent\' quotes')
+        self.assertEqual(i18n.tr("zh", key, n=1), "1 个任务")
+
 
 class ScaffoldCarriesTextsTest(unittest.TestCase):
     def test_manifest_and_locked(self):
@@ -203,7 +223,7 @@ class TrModuleTest(unittest.TestCase):
         self.assertLessEqual(len(src.splitlines()), 40)
         tree = ast.parse(src)
         mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        self.assertTrue(mods <= {"json", "os"}, mods)
+        self.assertTrue(mods <= {"json", "os", "re"}, mods)
         docs = _docstring_constants(tree)   # docstring 不算字面量
         self.assertEqual([], [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and CJK.search(n.value)])
 
@@ -255,10 +275,13 @@ class TrModuleTest(unittest.TestCase):
 
     def test_en_lookup_fallback_and_broken_table_raises(self):
         with tempfile.TemporaryDirectory() as td:
-            app = self._inst(td, language="en", en_rows={"中文句子": "English sentence", "带{0}参数": "with {0} param", "空的": ""})
+            app = self._inst(td, language="en", en_rows={"中文句子": "English sentence", "带{0}参数": "with {0} param", "空的": "", "{0}个任务": "{0} more running task|tasks", "弯引号": "“curly” and ‘bent’"})
             m = _load(os.path.join(app, "tr.py"), "yb_tr_en")
             self.assertEqual("English sentence", m.T("中文句子"))
             self.assertEqual("with 7 param", m.T("带{0}参数", 7))
+            self.assertEqual("1 more running task", m.T("{0}个任务", 1))
+            self.assertEqual("2 more running tasks", m.T("{0}个任务", 2))
+            self.assertEqual('"curly" and \'bent\'', m.T("弯引号"))
             self.assertEqual("没翻过的", m.T("没翻过的"))   # 缺的退回中文
             self.assertEqual("空的", m.T("空的"))            # 英文是空串也退回中文
         with tempfile.TemporaryDirectory() as td:
