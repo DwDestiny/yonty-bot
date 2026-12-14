@@ -371,6 +371,23 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(self.t.unfinished_why(fresh(ag.ZStream), str(log), log.stat().st_size - len('{"type":"session.updated"}\n')),
                          '没起来：一次模型请求都没发出去就退了，标准错误是空的')
 
+    def test_chat_stream_adapters_emit_text_deltas_in_claude_shape(self):
+        """别家主控能拿到增量文字时，适配层翻成 Claude 的 stream_event；bridge 的流式卡片只认这一种形状。"""
+        ag = self.t.agents
+        cases = {
+            ag.ZStream: {'type': 'model.streaming', 'payload': {'kind': 'text_delta', 'delta': '你'}},
+            ag.AgyStream: {'event': 'step_update', 'step_update': {'step_type': 'agent_response', 'state': 'ACTIVE', 'text_delta': '你'}},
+            ag.PiStream: {'type': 'message_update', 'usage': {}, 'assistantMessageEvent': {'type': 'text_delta', 'contentIndex': 0, 'delta': '你'}},
+            ag.DevinStream: {'ev': 'text', 'text': '你'},
+        }
+        for C, ev in cases.items():
+            with self.subTest(C=C.__name__):
+                st = C('m', '/nonexistent/hook.log', 200)
+                out = st.feed(ev)
+                hits = [x for x in out if x.get('type') == 'stream_event' and ((x.get('event') or {}).get('delta') or {}).get('type') == 'text_delta']
+                self.assertTrue(hits, out)
+                self.assertEqual(hits[0]['event']['delta']['text'], '你')
+
     def test_first_result_kept(self):
         t = self.go(); n = t['id']
         self.t.update(n, status='approved'); self.t.update(n, status='running', verify='test -f nope'); os.environ['FCB_MODE'] = 'bad'

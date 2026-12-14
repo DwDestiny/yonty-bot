@@ -23,6 +23,8 @@ PID=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.st
 
 输出 JSON 里有 `run`（这次运行的目录，后面每条命令都用 `"$R"` 传给 `--run`）、`pid` 和 `instance`（实例目录）。运行目录在 `_tmp/verify/` 下，实例在运行目录的 `tmp/` 里。实例从空的数据目录 scaffold 生成，带一个测试项目 `proj`（真 git 仓库，本机 bare 远端）和它的主负责人成员「负责人」，按第一次上手算：主人的第一句私聊会先收到一条固定欢迎（只发一次），要验别的功能时先随便发一句把它用掉。
 
+要验主控 CLI 的流式输出但不碰真智能体，`start` 加 `--stream real`：只有主控 CLI 真起进程、真读流，HOME/PATH/IM 仍是夹具；配合 `--cfg` 把对应智能体的 `bin` 指到假 CLI。`say`/`out` 回包里的 `fake_outbox` 是假 IM 的中立发送记录，流式卡片的开、改、关看这里。
+
 **能用了的判断**（不是进程起来就算）：下面这条全部 `ok: true`。
 
 ```bash

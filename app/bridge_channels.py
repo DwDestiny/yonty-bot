@@ -939,6 +939,7 @@ def _lark_post(args, text, app=None):
         r = br.lark(args, stdin=text)
     if getattr(r, "returncode", 0) != 0:   # markdown 失败时退回纯文本
         args = ["--text" if a == "--markdown" else a for a in args]
+        text = team.plain_inline(text)
         with br.use_feishu_app(app):
             r = br.lark(args, stdin=text)
     where = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--message-id", "--chat-id", "--user-id")), "?")

@@ -1040,7 +1040,7 @@ def turn_timing_line():
 
 
 def stream_progress(text):
-    """智能体流出的累积文本推给当前这一轮的流式回复；没有流式回复（别家智能体、网关不在、配置关掉）就什么都不做。"""
+    """智能体流出的累积文本推给当前这一轮的流式回复；没有流式回复（渠道不支持、网关不在、配置关掉）就什么都不做。"""
     rs = getattr(br.TL, "reply_stream", None)
     if rs and text: br.turn_clock("first_char_at")   # 第一个字到了；推到卡片上、人看得见是 first_at
     if rs and rs.push(text) and getattr(rs, "text", ""): br.turn_clock("first_at")
@@ -1281,18 +1281,18 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
     if getattr(br.TL, "turn_times", {}).get("agent_end_at"): br.turn_clock("send_start_at")   # “智能体结束→发出”只计发送本身：进发送块才打点，前面的拆命令、补发重写不算
     rs = getattr(br.TL, "reply_stream", None) if n == 0 else None
     if rs is not None: br.TL.reply_stream = None
-    if rs is not None and getattr(rs, "started", False):
-        out_id = rs.finish(result)
+    if rs is not None:
+        out_id = rs.finish(result)   # 别家主控拿不到增量也开同一种卡片，收尾一次写满
         if out_id is False:
             closed = rs.abort()
             if closed and getattr(rs, "final_complete", False):
                 out_id = rs.message_id or True   # 最终全文已在卡片里，第三次关闭认到 already_closed：不能再整发一条
             else:
-                out_id = br.reply(ev, result, in_thread, key=None)
+                out_id = br.reply(ev, team.plain_inline(result), in_thread, key=None)   # 卡片没收尾成功，退回的是纯文字：行内 Markdown 记号不能露出来
     elif n and br.channels.of(ev).caps.typing == "stream":   # 流式“在想”的渠道（企微）第二条起改往会话发，不再引用回复
-        out_id = br.channels.of(ev).send(ev["chat_id"], result, key=f"x{n}")
+        out_id = br.channels.of(ev).send(ev["chat_id"], team.plain_inline(result), key=f"x{n}")
     else:
-        out_id = br.reply(ev, result, in_thread, key=f"x{n}" if n else None)
+        out_id = br.reply(ev, team.plain_inline(result), in_thread, key=f"x{n}" if n else None)   # 没走卡片的就是纯文字投递
     if out_id is not False:
         br.turn_clock("first_at")
         if getattr(br.TL, "turn_times", {}).get("agent_end_at"): br.turn_clock("sent_at")

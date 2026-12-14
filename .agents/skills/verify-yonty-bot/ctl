@@ -136,10 +136,10 @@ def cmd_start(a):
     base_dir = (os.path.join(run, 'tmp', 'instance-base') if a.agents != 'real'
                 else os.path.join(tempfile.gettempdir(), 'yonty-verify-' + uuid.uuid4().hex[:10]))
     meta = {'pid': None, 'token': uuid.uuid4().hex + uuid.uuid4().hex, 'run': run, 'started': time.time(),
-            'agents': a.agents, 'base': base_dir, 'restart_count': 0}
+            'agents': a.agents, 'stream': a.stream, 'base': base_dir, 'restart_count': 0}
     log = open(os.path.join(run, 'server.log'), 'ab')
     env = dict(os.environ, YONTY_VERIFY_TOKEN=meta['token'], YONTY_VERIFY_AGENTS=a.agents,
-               YONTY_VERIFY_BASE=base_dir)
+               YONTY_VERIFY_BASE=base_dir, YONTY_VERIFY_STREAM=a.stream)
     if patch: env['YONTY_VERIFY_CFG_PATCH'] = json.dumps(patch, ensure_ascii=False)
     p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '_serve', run],
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -167,7 +167,7 @@ def cmd_start(a):
                                '不要为此去装或登录智能体'}, out=a.out)
                 sys.exit(1)
             jdump({'ok': True, 'run': run, 'pid': p.pid, 'instance': r['instance'], 'base': base_dir,
-                   'repo': r['repo'], 'port': ready['port'], 'cfg_patch': patch, 'fake_bin': r['fake_bin'],
+                   'repo': r['repo'], 'port': ready['port'], 'stream': a.stream, 'cfg_patch': patch, 'fake_bin': r['fake_bin'],
                    'fake_claude_dir': r['fake_claude_dir'], 'agents': r.get('agents'),
                    'next': f"发一条话试试：{CTL} say --run '{run}' --out _tmp/verify/evidence/help.json '/help'"}, out=a.out)
             return
@@ -340,7 +340,7 @@ def spawn_server(run, meta, timeout):
     """在同一个运行目录拉起 ctl 服务端；实例目录由 meta['base'] 固定，restart 前后是同一份。"""
     log = open(os.path.join(run, 'server.log'), 'ab')
     env = dict(os.environ, YONTY_VERIFY_TOKEN=meta['token'], YONTY_VERIFY_AGENTS=meta.get('agents') or 'fake',
-               YONTY_VERIFY_BASE=meta['base'])
+               YONTY_VERIFY_BASE=meta['base'], YONTY_VERIFY_STREAM=meta.get('stream') or 'fixture')
     p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '_serve', run],
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          start_new_session=True, env=env)
@@ -657,6 +657,8 @@ def serve(run):
                 c['disable_mcp'] = True
             if patch_text: merge_cfg(c, json.loads(patch_text))
         e = A.Inst(case, welcomed=False, cfg_patch=cfg_patch, base_dir=os.environ.get('YONTY_VERIFY_BASE') or None)   # 验证实例按第一次上手算：主人的第一句私聊能收到固定欢迎（测试夹具默认相反）；base 固定后 restart 能复用同一实例
+        if os.environ.get('YONTY_VERIFY_STREAM') == 'real':
+            e.b.stream_claude = e.real_stream   # 只换读流和起进程这一层；HOME/PATH/IM 仍是夹具，配合 --cfg 指向假 CLI 验别家主控
         real_info = enable_real_agents(e) if agents_mode == 'real' else {}
         orig_respond = e.respond
         chat_queue = []
@@ -693,6 +695,15 @@ def serve(run):
             e.wake_lead()
             e.drain()
         pump_delivery()
+
+    def fake_outbox():
+        """假 IM 的中立发送记录。流式卡片的开、改、关不进 e.sent，证据从这里取。"""
+        try:
+            fake = e.b.channels.get('fake')
+            rows = fake.outbox() if fake is not None and hasattr(fake, 'outbox') else []
+        except Exception:
+            rows = []
+        return rows
 
     def resolve_task(ref):
         if str(ref).isdigit():
@@ -731,17 +742,20 @@ def serve(run):
                     'fake_commands': found, 'fake_command_paths': resolved, 'version': ver,
                     'config_off': cfg_off, 'sent': len(e.sent), 'agents': agents_receipt()}
         if cmd == 'say':
-            before, st_before = len(e.sent), len(e.streams)
+            before, st_before, fake_before = len(e.sent), len(e.streams), len(fake_outbox())
             ev = e.ev(args['text'], sender=args['sender'], chat=args['chat'], chat_type=args['chat_type'])
             e.b.dispatch(ev)
             after_turn()
             return {'messages': [normalize_sent(x) for x in e.sent[before:]],
+                    'fake_outbox': fake_outbox()[fake_before:],
                     'model_calls_added': len(e.streams) - st_before,
                     'lead_script_queued': len(e.lead_script),
                     'agents': agents_receipt()}
         if cmd == 'out':
             since = int(args.get('since') or 0)
-            return {'count': len(e.sent), 'messages': [normalize_sent(x) for x in e.sent[since:]]}
+            rows = fake_outbox()
+            return {'count': len(e.sent), 'messages': [normalize_sent(x) for x in e.sent[since:]],
+                    'fake_count': len(rows), 'fake_outbox': rows}
         if cmd == 'event':
             # 走真渠道入口（bridge_channels.feishu_lark_*）：先录 event_recording 形状，再分发。
             # say 是夹具直进分发、不经过渠道入口；验录制、卡片/菜单入口用这条。
@@ -1008,6 +1022,8 @@ def main():
                         '但三个角色用本机真的智能体 CLI（默认 claude，成员级指定走产品自己的配置），登录态用真 HOME 下的，'
                         'stop 按 pid 收干净子进程。real 模式默认 disable_mcp、tasks.default_agent=claude（--cfg 可覆盖）；'
                         'PATH 上解析不到真 claude 时 start 直接报错并收掉实例')
+    p.add_argument('--stream', choices=['fixture', 'real'], default='fixture',
+                   help='fixture（默认）：主控输出由 script 排；real：主控 CLI 真起进程并读流，HOME/PATH/IM 仍是夹具（配合 --cfg 指向假 CLI 验流式）')
     p.add_argument('--cfg', help='启动前合进实例 config.json 的 JSON 对象补丁，例如 \'{"decide":{"enabled":true}}\'')
     p.add_argument('--out', help='把输出 JSON 存到这个文件（证据）')
     p.set_defaults(fn=cmd_start)
