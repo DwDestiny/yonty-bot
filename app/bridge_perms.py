@@ -95,8 +95,31 @@ def _ex_schedupd(tk, x, yes, why):
         raise
 
 
+def _ex_fetchrepo(tk, x, yes, why):
+    """项目外仓库的主人批准执行器（#284）：批了才解析 MR 分支并落盘；结果和失败都回进任务收件箱。"""
+    spec = dict((x.get("exec") or {}).get("spec") or {})
+    t = br.tasks.load(int(spec.get("task") or 0)) if spec else None
+    n = br.tasks.ref(t) if t else str((x.get("exec") or {}).get("ref") or "")
+    if not yes:
+        if t: br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.denied", ref=n), kind="留言")
+        return tk.tr("fetch.denied", ref=n)
+    if not t or t.get("status") not in ("running", "waiting", "approved"):
+        return tk.tr("fetch.owner_failed", ref=n or "?", error=tk.tr("fetch.worktree_missing"))
+    req = {"repo": spec.get("input") or "", "ref": spec.get("ref") or ""}
+    try:
+        got, _direct = br.tasks.fetch_spec(t, req, resolve=True)
+        msg = br.tasks.fetch_execute(t, got)
+    except ValueError as e:
+        err = str(e)
+        br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.inbox_failed", repo=spec.get("input") or "", error=err), kind="留言")
+        return tk.tr("fetch.owner_failed", ref=n, error=err)
+    detail = msg.split("。", 1)[1].strip() if "。" in msg else ""
+    br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, tk.tr("fetch.inbox_result", repo=spec.get("input") or "", path="_ext/" + got["name"], detail=detail), kind="留言")
+    return tk.tr("fetch.owner_done", ref=n, path="_ext/" + got["name"])
+
+
 def perm_execs():
-    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "schedupd": _ex_schedupd, "reg": _ex_reg, "hook": _ex_hook}
+    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "schedupd": _ex_schedupd, "reg": _ex_reg, "hook": _ex_hook, "fetchrepo": _ex_fetchrepo}
 
 
 # ---------- 发给主人 ----------

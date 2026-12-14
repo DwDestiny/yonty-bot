@@ -12,7 +12,7 @@ import json
 import re
 import urllib.parse
 
-from .base import Caps, DEFAULT_CI_CHECK, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
+from .base import Caps, DEFAULT_CI_CHECK, MRLink, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
 
 # GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
 REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
@@ -26,7 +26,8 @@ class GitHubPlatform(Platform):
     host = "github.com"
     label = "GitHub"
     caps = Caps(merge_request_create=True, merge_request_status=True, review_events=True,
-                review_comment=True, ci_status=True, cloud_clone=True, draft_mr=True)
+                review_comment=True, ci_status=True, cloud_clone=True, draft_mr=True,
+                parse_mr_url=True, mr_refs=True)
 
     def parse_remote(self, url):
         text = str(url or "").strip()
@@ -41,6 +42,27 @@ class GitHubPlatform(Platform):
 
     def credential_paths(self, cfg):
         return ["~/.config/gh", "~/.git-credentials"]
+
+    def parse_mr_url(self, url):
+        """GitHub 合并请求链接：https://github.com/<owner>/<repo>/pull/<n>（后面带 /files、查询串也认）。"""
+        text = str(url or "").strip()
+        m = re.match(r"^https://github\.com/([^/\s]+/[^/\s]+?)/pull/(\d{1,10})(?:[/?#].*)?$", text, re.I)
+        if not m: return None
+        ref = self.parse_remote("https://github.com/" + m.group(1))
+        return MRLink(repo=ref, number=m.group(2), url=text.split("?", 1)[0].split("#", 1)[0]) if ref else None
+
+    def mr_refs(self, link, run=None, cfg=None, api=None):
+        """经 gh pr view 取源分支和目标分支；gh 的执行器由服务注入，平台层不按 PATH 找程序。"""
+        if isinstance(link, str): link = self.parse_mr_url(link)
+        if not isinstance(link, MRLink) or link.repo.platform != self.name: raise ValueError("not a GitHub merge-request link")
+        if run is None: raise ValueError("GitHub merge-request lookup needs an injected process runner")
+        r = run(["gh", "pr", "view", str(link.number), "--repo", link.repo.slug, "--json", "headRefName,baseRefName"], capture_output=True, text=True)
+        if getattr(r, "returncode", 1): raise ValueError("GitHub merge-request lookup failed")
+        try: data = json.loads(getattr(r, "stdout", "") or "{}")
+        except ValueError: data = {}
+        source, target = str(data.get("headRefName") or ""), str(data.get("baseRefName") or "")
+        if not source or not target: raise ValueError("GitHub merge-request branches missing")
+        return source, target
 
     def mr_command(self, source, target, title, body, draft=True):
         """建草稿合并请求的 gh 参数形状。执行器不在这里找，避免平台层经 PATH 起程序。"""
