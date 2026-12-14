@@ -1668,8 +1668,10 @@ def agy_acp(argv, stdin, stdout):
             mapped = AGY_TOOLS.get(req_name, "")
             fp = _agy_fingerprint(mapped, raw) if mapped and isinstance(raw, dict) else ""
             shape_ok = bool(not changed and not repeated and tid and tid not in tool_call_conflicts and note and note[0] == req_name
-                            and isinstance(raw, dict) and sidbox[0] and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero)
+                            and isinstance(raw, dict) and _same_json_value(note[1], raw)
+                            and sidbox[0] and os.environ.get("YB_ZERO_TOOLS") != "1" and not o.zero)
             if shape_ok and not decisions.denied(tid, fp):
+                # 号、工具、被判对象三样都要和通知里的一致（secfix F：rawInput 不一致当顶替，拒）。
                 # 放行只看服务当场跑的生产护栏链：cwd 是服务给这一轮的工作区，模型、身份、角色和会话环境都是外壳自己这份；
                 # agy 报来的 cwd、套接字报告里的字段、工作区里会话能写的配置都不当依据。护栏要改写参数时 ACP 改不了请求，按拒绝。
                 dec, _tool, _target, _raw_final = _agy_decide(req_name, raw, ws, os.environ.get("YB_AGY_MODEL") or o.model, sidbox[0], os.environ)
