@@ -163,6 +163,58 @@ class FetchRepoTest(ProductThreadsCase, MirrorMixin):
         r = subprocess.run(['git', '-C', str(dest), 'diff', '--name-only', 'main...feature'], capture_output=True, text=True)
         self.assertIn('feature.txt', r.stdout)
 
+    def test_failed_update_never_leaves_a_writable_partial_copy(self):
+        """更新已取副本失败：要么留下上一份只读副本，要么整份删掉；不能留一份可写的半新副本。"""
+        bare = self.make_remote('github.com/acme/lib.git')
+        task = self.e.task(owner=False)
+        out = self.task_fetch(task, 'https://github.com/acme/lib.git')
+        self.assertIn('ok', out, out)
+        dest = Path(task['worktree']) / '_ext' / 'lib'
+        shutil.move(str(bare), str(bare) + '.gone')
+        out = self.task_fetch(task, 'https://github.com/acme/lib.git')
+        self.assertIn('err', out, out)
+        if dest.exists():
+            self.assertTrue((dest / '.yonty-fetch.json').is_file(), '留下旧副本时要有 fetch 自己的标记')
+            for root, dirs, files in os.walk(dest):
+                for name in dirs + files:
+                    path = os.path.join(root, name)
+                    self.assertFalse(stat.S_IMODE(os.lstat(path).st_mode) & 0o222, path)
+
+    def test_local_repository_paths_are_rejected_before_permission(self):
+        """fetch 只收网络地址：相对、绝对和 file:// 本机路径都当场拒，话里指 tasks.py grant，不去请主人批 fetch。"""
+        task = self.e.task(owner=False)
+        local = str(self.e.base / 'proj.git')
+        for raw in (os.path.relpath(local, os.getcwd()), local, 'file://' + local):
+            with self.subTest(raw=raw):
+                before = (self.e.inst / 'state' / 'perms.json').read_text(encoding='utf-8') if (self.e.inst / 'state' / 'perms.json').exists() else ''
+                out = self.task_fetch(task, raw)
+                text = str(out.get('err') or '')
+                self.assertIn('err', out, out)
+                self.assertIn('tasks.py grant', text)
+                after = (self.e.inst / 'state' / 'perms.json').read_text(encoding='utf-8') if (self.e.inst / 'state' / 'perms.json').exists() else ''
+                self.assertEqual(after, before, '本机路径不能变成 fetch 权限申请')
+
+    def test_second_fetch_of_same_repo_updates_and_mr_files_link_is_same_repo(self):
+        """同一任务第二次取同一仓库是更新；带 /files 的 MR 链接也认作同一来源，不报“已经存在”。"""
+        self.make_remote('github.com/acme/lib.git', branches=('feature',))
+        task = self.e.task(owner=False)
+        first = self.task_fetch(task, 'https://github.com/acme/lib.git')
+        self.assertIn('ok', first, first)
+        second = self.task_fetch(task, 'https://github.com/acme/lib/pull/7/files')
+        self.assertIn('ok', second, second)
+        self.assertNotIn('已经存在', str(second.get('ok') or '') + str(second.get('err') or ''))
+        self.assertIn('git -C _ext/lib diff main...feature', str(second.get('ok') or ''))
+        dest = Path(task['worktree']) / '_ext' / 'lib'
+        r = subprocess.run(['git', '-C', str(dest), 'rev-parse', '--verify', 'feature'], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_fetch_help_prints_usage_and_exits_zero(self):
+        r = subprocess.run([sys.executable, str(self.e.inst / 'tasks.py'), 'fetch', '--help'],
+                           capture_output=True, text=True, env=self.e.clean_env(), timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('usage: tasks.py fetch', r.stdout)
+        self.assertNotIn('参数不对', r.stdout + r.stderr)
+
     def test_credentials_are_not_in_receipt_state_or_clone_config(self):
         self.make_remote('github.com/acme/secret.git')
         task = self.e.task(owner=False)
