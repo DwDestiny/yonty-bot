@@ -293,10 +293,10 @@ class InboxClassesTest(Base):
         self.assertNotIn(SECRET, text)
 
     def test_inbox_add_cls_call_sites_are_exactly_the_registered_ones(self):
-        """句 5：传 cls 是需求/指令的调用处正好 9 处；传恢复/材料的正好 6 处（#284 取码批准结果回收件箱加 1 处，主幕僚 12-14 登记），多一处、少一处都红。"""
+        """句 5：传 cls 是需求/指令的调用处正好 9 处；传恢复/材料的正好 7 处（#284 取码批准结果、成员加宽申请批准结果各加 1 处，主幕僚 12-14、12-15 登记），多一处、少一处都红。"""
         need, service = cls_sites()
         self.assertEqual(len(need), 9, f'cls 是需求/指令的 inbox_add 调用处要正好 9 处：{need!r}')
-        self.assertEqual(len(service), 6, f'cls 是恢复/材料的 inbox_add 调用处要正好 6 处：{service!r}')
+        self.assertEqual(len(service), 7, f'cls 是恢复/材料的 inbox_add 调用处要正好 7 处：{service!r}')
 
 
 class RedoTest(Base):

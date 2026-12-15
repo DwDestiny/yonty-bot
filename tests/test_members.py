@@ -1724,14 +1724,16 @@ class TriggerTest(Base):
         self.assertEqual(self.fire_scope_refresh(sc['ref']).get('mcp'), [], '清空后下一次触发真没有')
 
     def test_member_self_set_only_narrows(self):
-        """普通成员只能收窄自己的权限：收窄成子集可以，加宽、动别的字段、改投递目标都拒绝。"""
+        """普通成员自己只能当场收窄：收窄成子集可以；加宽只变成一条发给主人的申请，批之前范围不变；动别的字段、改投递目标都拒绝。"""
         self.add('Max', line='运营')
         ok, msg = self.cmd('member', do='set', name='Max', mcp='gmail x', why='先要两个')
         self.assertTrue(ok, msg); self.approve_next_member_perm()
         c2 = dict(self.ctx, caller='Max')
         ok, msg = self.cmd('member', c2, do='set', name='Max', mcp='gmail', why='收窄')
         self.assertTrue(ok, msg)
-        self.assertFalse(self.cmd('member', c2, do='set', name='Max', mcp='gmail y', why='加宽')[0])
+        ok, msg = self.cmd('member', c2, do='set', name='Max', mcp='gmail y', why='加宽')
+        self.assertTrue(ok, msg); self.assertIn('申请', msg)
+        self.assertEqual(self.M.get(self.me, 'Max')['perms']['mcp'], ['gmail'], '主人批之前不加宽')
         self.assertFalse(self.cmd('member', c2, do='set', name='Max', intro='换介绍')[0])
         self.assertFalse(self.cmd('member', c2, do='set', name='Max', mcp='gmail', to='Min')[0])
 

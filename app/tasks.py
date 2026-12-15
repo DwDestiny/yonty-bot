@@ -1257,7 +1257,7 @@ TRANSITIONS = {
     "pending":   {"approved", "rejected", "expired", "cancelled"},     # 同事派的等主人批
     "approved":  {"running", "cancelled"},                             # 排队，有名额就开工
     "running":   {"waiting", "done", "failed", "lost", "cancelled", "approved"},   # 跑一轮的结果；approved 是额度不够、退回排队等恢复
-    "waiting":   {"approved", "cancelled"},                            # 有人回答或加预算后再排队
+    "waiting":   {"approved", "cancelled", "failed"},                  # 有人回答或加预算后再排队；等权限批准被拒/超时的带原因交回
     "done":      {"approved", "failed"},                                         # 追加要求
     "failed":    {"approved", "cancelled"},                            # 接着干，或不要了
     "lost":      {"approved", "cancelled"},                            # 进程没了，接着干，或不要了
@@ -4414,9 +4414,9 @@ CODEUP_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 # bridge 认：bridge 开 unix 套接字，用 SO_PEERCRED 拿来访进程号，沿父进程在它内存里的登记表里找（进程号加启动时间）
 SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
-MEMBER_CMD = None   # bridge 设：成员的任务办 member、line、trigger、dispatch、instruct、plan、board（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
+MEMBER_CMD = None   # bridge 设：成员的任务办 MEMBER_OPS 里的命令（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
 FOLLOW_PUT = None   # bridge 设：根下再起一轮时把主人原话写进新节点收件箱：(任务号, 谁, 是不是主人, 原话, 幂等键, 来源, 预算回执)。写口是 bridge_commands.task_follow_put 已登记的那一处
-MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "history", "grant", "fetch", "chatlog")
+MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "grant", "fetch", "chatlog")
 
 def _stat(pid):
     try:

@@ -1050,6 +1050,7 @@ def _run(tid):
             cmd, stdin = ag.command(tk._me(), t, prompt, resume, fork, box)
             if callable(getattr(ag, "prepared_env", None)): env.update(ag.prepared_env(tk._me(), t))   # 有的适配器写完工作区配置才有要钉进环境的值
             tk.handback_take(tid, clear_only=True)   # 上一轮剩下的不算
+            tk.members.perm_round_start(tk, tid)   # 护栏记的读边界拒绝一轮一清；箱里的护栏要往发件箱记，先把它建好
             st, timer = ag.stream(tk._me(), t), None
             final, tools_n, last_u = None, t.get("tools", 0), {}
             log = os.path.join(tk.tdir(tid), "stream.log")
@@ -1156,6 +1157,8 @@ def _run(tid):
             if hb: text = tk.handback_text(hb, text, shell_cmds, (tk.load(tid) or {}).get("verify") or "")
             review_body = text   # 评审任务（9.2）：评审意见就是交回的正文，下面服务补的话不进评论
             if not tk.team_lead_task(cur) and cost > budget: text += T('\n\n（这一轮做完时已用 {0} 美元当量，超过派活时的估计 {1}。）', cost, budget)
+            if tk.members.perm_wait_close(tk, tid): return   # 这轮在 member --do set 里申请过加宽：等批/补批续跑/没批交回都由服务按结构化登记结算，不认智能体自己写的结论
+            if hb and hb.get("verdict") == "blocked" and tk.members.perm_auto_widen(tk, tid, hb): return   # 兜底：它没自己申请就按卡住交回，而这一轮护栏拦过它读项目外路径：服务替它申请、挂起等批
             unf = tk.inbox_unfetched(tid, "指令")
             if unf:   # 收尾时还有没取的指令：不收“完成”，只带编号提示续跑（正文由任务自己取），最多 2 次
                 late += 1

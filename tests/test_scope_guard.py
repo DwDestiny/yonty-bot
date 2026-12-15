@@ -6,6 +6,7 @@ Pos:    tests/ 下按功能放的行为测试；MR4 复审发现的 4 项回归�
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -289,22 +290,55 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
         self.assertNotIn("instance config is unreadable 被拦了不要绕路", r.stderr)
 
     def test_read_boundary_denial_is_two_sentences_in_english(self):
-        """真机第三轮：英文实例里读边界的拦截是“…approved read boundary If you're blocked…”——第一句没有句末标点，两句粘在一起。
+        """真机第三轮：英文实例里读边界的拦截是“……approved read boundary If you're blocked…”——第一句没有句末标点，两句粘在一起。
         拦截原因自己不带句末标点的，按实例语言补一个；两句之间的空看句末标点：英文句号后面加一个，中文句号后面不加
         （补了句号以后照搬空格是“…读边界里。 被拦了不要绕路。”）。"""
         cfg = json.loads(self.original_config)
-        for lang, want in (("en", "this path is outside the approved read boundary. If you're blocked, don't work around it.\n"),
-                           ("zh", "这个路径不在已批准的读边界里。被拦了不要绕路。\n")):
+        path = str(self.home / "outside.txt")
+        for lang, head, tail in (("en", "this path is outside the approved read boundary: " + path + ".", ". If you're blocked, don't work around it.\n"),
+                                 ("zh", "这个路径不在已批准的读边界里：" + path + "。", "。被拦了不要绕路。\n")):
             with self.subTest(lang=lang):
                 self.config.write_text(json.dumps(dict(cfg, language=lang), ensure_ascii=False), encoding="utf-8")
                 env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "FCB_CONFIG": str(self.config),
                        "FCB_SCOPE": self.scope["exec"], "YB_HARNESS": "devin"}
-                data = {"hook_event_name": "PreToolUse", "tool_name": "read", "tool_input": {"file_path": str(self.home / "outside.txt")},
+                data = {"hook_event_name": "PreToolUse", "tool_name": "read", "tool_input": {"file_path": path},
                         "cwd": str(self.repo)}
                 r = subprocess.run([sys.executable, str(self.inst / "hooks" / "scope_guard.py")], input=json.dumps(data),
                                    capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=30)
-                self.assertEqual((r.returncode, r.stderr), (2, want))
+                self.assertEqual((r.returncode, r.stderr[:len(head)], r.stderr[-len(tail):]), (2, head, tail))
 
+    def test_read_boundary_denial_names_the_apply_command_and_records_the_path(self):
+        """成员的任务里读项目外的路径被读边界拦下：拒绝的话里直接给出那条申请命令（成员名、路径都填好），路径记进本任务的发件箱
+        （guard_denied，交回卡住时服务照它替成员申请）。凭据目录、实例目录这类申请不了的照旧只拒：不给申请命令，也不记。"""
+        outside = self.home / "lib" / "notes.md"
+        outside.parent.mkdir(parents=True, exist_ok=True); outside.write_text("x\n", encoding="utf-8")
+        tdir = self.inst / "state" / "tasks" / "7"
+        tdir.mkdir(parents=True, exist_ok=True); (tdir / "outbox.jsonl").write_text("", encoding="utf-8")
+
+        def deny(path, tid="7"):
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "FCB_CONFIG": str(self.config),
+                   "FCB_SCOPE": self.scope["exec"], "FCB_TASK_ID": tid}
+            data = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": str(path)}, "cwd": str(self.repo)}
+            r = subprocess.run([sys.executable, str(self.inst / "hooks" / "scope_guard.py")], input=json.dumps(data),
+                               capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=30)
+            self.assertEqual(r.returncode, 2)
+            return r.stderr
+
+        def recorded():
+            return [json.loads(x) for x in (tdir / "outbox.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+
+        msg = deny(outside)
+        want = f"python3 {self.inst}/tasks.py member --do set --name rv --read {outside} --why 理由"
+        self.assertIn(want, msg); self.assertIn("不要交回卡住", msg); self.assertIn("被拦了不要绕路", msg)
+        self.assertEqual([(x.get("op"), x.get("path")) for x in recorded()], [("guard_denied", str(outside))])
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{32}", x.get("rid") or "") for x in recorded()), recorded())
+        for path in (self.home / ".ssh" / "id_rsa", self.inst / "config.json"):
+            with self.subTest(path=path):
+                msg = deny(path)
+                self.assertIn("受实例边界保护", msg); self.assertNotIn("member --do set", msg)
+                self.assertEqual(len(recorded()), 1, "申请不了的拒绝不记")
+        self.assertIn("member --do set", deny(outside, tid=""))   # 认不出是哪件任务（钩子在终端里试跑）：命令照给，只是没处记
+        self.assertEqual(len(recorded()), 1)
 
 if __name__ == "__main__":
     unittest.main()

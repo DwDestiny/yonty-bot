@@ -595,8 +595,10 @@ def _to_note(t):
 
 
 def _outbox_do(t, r):
-    """箱里的一条请求：按任务记录的身份、任务的范围校验后执行。返回回执文字，不该做的抛 ValueError。"""
+    """箱里的一条请求：按任务记录的身份、任务的范围校验后执行。返回回执文字，不该做的抛 ValueError。
+    r 是信封加正文；交给命令执行器前剥掉发件箱协议字段（rid/ts/wait），免得传输字段被当成智能体写的命令字段。"""
     op, me = r.get("op") or "send", dict(dl.task_sender(tk._me(), t), owner=False)
+    body = outbox.payload(r)
     def scope_now():
         es = tk.members.effective_scope(tk._me(), t)
         return dict(es, actions=(es.get("actions") if es.get("restricted") else []) or [],
@@ -609,25 +611,32 @@ def _outbox_do(t, r):
                             {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
         return receipt + (f"\n{note}" if note else "")
     if op == "agents":
-        req = {k: v for k, v in r.items() if k not in ("rid", "op")}
+        req = {k: v for k, v in body.items() if k != "op"}
         err = tk.ops.check(op, req)
         if err: raise ValueError(err)
         return tk.agents_wire(req)
     if op == "skillhub":
-        req = {k: v for k, v in r.items() if k not in ("rid", "op")}
+        req = {k: v for k, v in body.items() if k != "op"}
         err = tk.ops.check(op, req)
         if err: raise ValueError(err)
         return tk.skillhub.wire(tk._me(), req, {"write": False, "caller": me.get("ref") or "task"})
     if op in ("handback", "ask", "progress", "handover"):
-        return tk.task_op(t, op, {k: v for k, v in r.items() if k not in ("rid",)})
+        return tk.task_op(t, op, {k: v for k, v in body.items() if k != "op"})
     if op in tk.MEMBER_OPS:   # 5.0：成员的任务带着范围（沙箱里）经发件箱办 member、dispatch 这些：在服务进程里按任务记录认人
         if not tk.MEMBER_CMD: raise ValueError(T('服务这边没接这类命令'))
-        rr = tk.MEMBER_CMD(me, op, {k: v for k, v in r.items() if k != "op"})
+        svc_me = dict(me, outbox_envelope=outbox.transport(r))   # 信封只放在服务认定的身份对象里：命令正文没有它，dispatch 幂等仍取得到请求号
+        rr = tk.MEMBER_CMD(svc_me, op, {k: v for k, v in body.items() if k != "op"})
         if rr.get("err"): raise ValueError(rr["err"])
         allow = (tk.ops.OPS.get(op, {}).get("out") or {})
         extra = {k: v for k, v in rr.items() if k in allow}
         if extra: r["_receipt"] = extra   # 服务回执里的机器字段（ref、changed）照原样写回箱里的回执
         return rr.get("wire") or rr.get("ok") or T('办成了')
+    if op == "guard_denied":   # 护栏（scope_guard）记下这一轮被读边界拦下的路径：只记在任务记录上，交回卡住时 members.perm_auto_widen 照它判；凭据、实例边界类的拒绝护栏不记
+        p = r.get("path")
+        if not isinstance(p, str) or not os.path.isabs(p) or len(p) > 4096 or "\0" in p or "\n" in p: raise ValueError(T('路径不对'))
+        rows = [x for x in (t.get("guard_denied") or []) if isinstance(x, dict) and x.get("path") != p]
+        tk.update(t["id"], guard_denied=(rows + [{"path": p, "at": time.time()}])[-50:])
+        return T('记下了')
     if op == "fetched":
         if not tk.inbox_fetch(t["id"], r.get("n")): raise ValueError(T('收件箱里没有这一条'))
         return T('记下了')
