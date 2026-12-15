@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.request
@@ -138,10 +139,18 @@ class VerifyCtlTest(unittest.TestCase):
     def test_real_mode_without_claude_fails_start_and_cleans_up(self):
         """PATH 上解析不到真 claude：start --agents real 回非 0、ok 是 false、写明缺哪几家，并且实例收干净
         （进程退出、实例目录和运行目录都删掉）——不留一个主控起不来的实例给下一句 say 报看不懂的失败。不调用真智能体。"""
-        # 不跳过：从 PATH 里拿掉有 claude 的目录（CI 上是桩、开发机上是真程序），造出“解析不到 claude”的机器
-        path = os.pathsep.join(d for d in os.environ.get('PATH', '').split(os.pathsep) if d and not shutil.which('claude', path=d))
-        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-noclaude', '--agents', 'real'],
-                           capture_output=True, text=True, timeout=90, env=dict(os.environ, PATH=path))
+        # 不跳过：临时 HOME + 只带 python3/git 的 PATH，造出一台确定的“没装智能体”的机器。
+        # 开发机上 claude、devin、zcode 可能装在 ~/.local（或别的用户目录）并经 PATH 或默认安装位置解析到，不能靠本机装没装。
+        with tempfile.TemporaryDirectory() as td:
+            home, bindir = Path(td) / 'home', Path(td) / 'bin'
+            home.mkdir(); bindir.mkdir()
+            for name in ('python3', 'git'):
+                src = shutil.which(name)
+                self.assertTrue(src, f'隔离 PATH 需要系统里有 {name}')
+                os.symlink(os.path.realpath(src), bindir / name)
+            env = dict(os.environ, HOME=str(home), PATH=str(bindir))
+            r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-noclaude', '--agents', 'real'],
+                               capture_output=True, text=True, timeout=90, env=env)
         self.assertEqual(1, r.returncode, r.stderr + r.stdout)
         start = json.loads(r.stdout)
         self.assertFalse(start.get('ok'))

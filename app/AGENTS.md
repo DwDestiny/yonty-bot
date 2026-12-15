@@ -66,6 +66,7 @@
 | `setupjournal.py` | 换入日志和回滚事务记录 |
 | `sysreq.py` | 安装和升级前的系统前提检查 |
 | `team.py` | 方案、看板、停工和派活闸门 |
+| `tr.py` | 人可见文案按实例语言翻译的唯一实现 |
 | `tz.py` | 实例时区入口 |
 | `updates.py` | 查更新、装更新；Yonty Bot 自己的新版提醒和补丁版自动升 |
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |

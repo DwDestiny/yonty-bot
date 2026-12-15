@@ -1,10 +1,11 @@
-"""查 ID 和缓存检查的报错：ids.sh 失败要退出非 0，cache-check 出错给人话不抛 Traceback，提示指向存在的文件。
+"""查 ID、缓存检查和 bridge 入口的报错：ids.sh 失败要退出非 0，cache-check 出错给人话不抛 Traceback，提示指向存在的文件；
+bridge.py 不认识参数只报用法不起服务，同实例服务在跑时第二份不抢身份套接字。
 
 Input:  假的 lark-cli、假的 claude（都是临时脚本）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import io, os, subprocess, sys, tempfile, unittest, contextlib
+import io, os, socket, subprocess, sys, tempfile, unittest, contextlib
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
@@ -83,6 +84,46 @@ def fake_run(script):
 
 def cp(out='', code=0, err=''):
     return subprocess.CompletedProcess([], code, out, err)
+
+
+class BridgeEntry(unittest.TestCase):
+    def setUp(self):
+        self.e = A.Inst(self)
+        self.b = self.e.b
+
+    def run_bridge(self, *args, timeout=20):
+        return subprocess.run([sys.executable, str(self.e.inst / 'bridge.py'), *args], capture_output=True, text=True,
+                              env=self.e.clean_env(), cwd=str(self.e.inst), timeout=timeout)
+
+    def test_unknown_args_print_usage_instead_of_starting_service(self):
+        for args, want_code in ((['--help'], 0), (['--bogus'], 2), (['--cache-check', 'x'], 2), (['--cache-check', '1', 'extra'], 2)):
+            with self.subTest(args=args):
+                r = self.run_bridge(*args)
+                self.assertEqual(r.returncode, want_code, r.stdout + r.stderr)
+                text = r.stdout if want_code == 0 else r.stderr
+                self.assertIn('python3 bridge.py', text)
+                self.assertIn('--cache-check', text)
+                if want_code: self.assertIn('不认识的参数', r.stderr)
+
+    def test_second_service_exits_without_taking_the_identity_socket(self):
+        srv = self.b.ident_start()
+        self.addCleanup(lambda: (srv.shutdown(socket.SHUT_RDWR) if sys.platform.startswith('linux') else None, srv.close()))
+        r = self.run_bridge()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('已经在跑', r.stdout + r.stderr)
+        self.assertTrue(os.path.exists(self.e.t.SOCK), '第二份服务不许删第一份的身份套接字')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(2)
+            c.connect(self.e.t.SOCK)   # 第一份还接着听：刚才那份没有抢走或删掉套接字
+
+    def test_cache_check_argument_is_parsed_in_entry(self):
+        seen = []
+        real = self.b.cache_check
+        self.b.cache_check = lambda n: seen.append(n) or 0
+        self.addCleanup(setattr, self.b, 'cache_check', real)
+        self.assertEqual(self.b.cli_main(['--cache-check']), 0)
+        self.assertEqual(self.b.cli_main(['--cache-check', '2']), 0)
+        self.assertEqual(seen, [3, 2])
 
 
 RESULT = '{"type":"system","subtype":"init"}\n{"type":"result","usage":{"cache_read_input_tokens":5000,"cache_creation_input_tokens":10}}\n'
