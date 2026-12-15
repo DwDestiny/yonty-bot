@@ -20,9 +20,9 @@
 14. [渠道事件形状录制和回放](event-recording.md)：脱敏录制、大小上限和轮转、/status 提示、去重导出和离线回放
 15. [智能体办事命令](agent-ops.md)：tasks.py 无 --do 子命令的命令面，防代码和地图漂移
 16. [主控私聊改写、纯文字投递和聊天轮限时](ctrl-chat.md)：markdown 转纯文字、看板更正、chat_command_timeout_min
-17. [ctl 验证工具](ctl-tooling.md)：子命令一览，每个一行（干什么、什么时候用、回执看哪个字段）——start、doctor、say、event、script、lead、member、fire、run-task、tick、wait、ambient、out、state、tasks、restart、stop
+17. [ctl 验证工具](ctl-tooling.md)：子命令一览，每个一行（干什么、什么时候用、回执看哪个字段）——start、doctor、say、event、script、lead、member、fire、run-task、tick、wait、ambient、out、state、tasks、restart、stop、hook-add、hook-send、task-cmd
 18. [上手向导](setup-wizard.md)：`scripts/setup.py` 交互或 `--answers` 生成实例；飞书应用配置进实例自己的 lark-cli 目录、服务起 lark-cli 带上它；登录判定、换入和回滚
-19. [任务取项目外仓库](fetchrepo.md)：tasks.py fetch、同组织直取、跨组织主人批准、MR 源目标分支、只读副本和凭据边界
+19. [任务取项目外仓库](fetchrepo.md)：tasks.py fetch、同组织直取、跨组织主人批准、MR 源目标分支（GitHub、云效按编号取，源分支删了或在别人 fork 里也取得到）、只读副本和凭据边界
 20. [群里的活带来由](group-source.md)：转交时记来由（服务给主控看过的消息原文）、handoff --of 指明主人那一句、tasks.py chatlog 读来源会话
 21. [服务入口：bridge.py 的命令行](bridge-cli.md)：带错参数打印用法并非零退出；同实例服务在跑时第二份拒绝启动、不动身份套接字
 22. [公开仓库可见性缓存](repo-visibility.md)：任务开工时后台刷新（refresh_visibility），发帖护栏只读缓存，判不出的按公开算

@@ -75,6 +75,7 @@ PID=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.st
 # 所以成员命令里申请权限（grant）、交活（handback）这些不再回“服务没在跑”。--task 写任务编号或短名；approved 的会先推一拍开工；
 # 回执有 exit、stdout、stderr、receipt（命令最后一行 JSON）和跑完后的 task。
 ./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 -- handback --verdict done --evidence log.txt
+printf '周报素材\n' > "$R/notes.txt"    # 下面 grant 要读的文件先建出来，不然申请读的是一个不存在的路径
 ./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 -- grant --read "$R/notes.txt" --why '写周报要看'
 ./.agents/skills/verify-yonty-bot/ctl wait --run "$R" --timeout 600    # 反复推拍子直到没有 approved/running 的任务，settled: true 才算落定
 ./.agents/skills/verify-yonty-bot/ctl ambient --run "$R" --timeout 180  # 手动拨一拍旁听拉取（假 IM 实例不起后台旁听线程；real 模式由真智能体判插不插话）

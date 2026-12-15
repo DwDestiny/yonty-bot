@@ -1,7 +1,7 @@
 """Codeup 适配器：远端地址、个人令牌文件和云效 OpenAPI 的 changeRequests 形状。
 
 Input:  Codeup 远端 URL、实例配置 platforms.codeup / 旧键 tasks.codeup_token、合并请求参数
-Output: RepoRef、MergeRequest、凭据路径声明；评审事件、CI、合并状态和云端克隆能力按现状为无
+Output: RepoRef、MergeRequest、凭据路径声明、按编号取合并请求代码的引用（review_ref）；评审事件、CI、合并状态和云端克隆能力按现状为无
 Pos:    app/platforms/ 的平台适配器。建合并请求由 tasks_finish 走这里（MR-C2）：先 GET repository，再 POST changeRequests，只建草稿
 """
 
@@ -68,6 +68,10 @@ class CodeupPlatform(Platform):
         target = str(data.get("targetBranch") or (data.get("target") or {}).get("branch") or "")
         if not source or not target: raise ValueError("Codeup merge-request branches missing")
         return source, target
+
+    def review_ref(self, number):
+        """按编号取这个合并请求代码的远端引用：refs/changes/<编号>/head，编号就是链接里的编号。源分支删了它也在，内容是最后一版。"""
+        return f"refs/changes/{int(number)}/head"
 
     def token_path(self, cfg=None):
         own = self.config(cfg or {})

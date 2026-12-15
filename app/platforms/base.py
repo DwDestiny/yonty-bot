@@ -167,7 +167,8 @@ class Platform:
         return None
 
     def review_ref(self, number):
-        """这个平台的合并请求头在远端叫什么 ref；没有评审事件能力的平台是空串。"""
+        """按编号取这个平台合并请求代码的远端引用（评审拉合并请求头、tasks.py fetch 取合并请求都用它）；平台没有这种引用是空串，
+        fetch 那时退回按源分支名取。"""
         return ""
 
     def parse_mr_url(self, url):
