@@ -368,6 +368,7 @@ def _mr_scan(url, branch, target, title, body, platform, auto):
     换完再扫一遍，必须一处不剩才建；分支名改不了，照拦。
     不是 auto（成员自己跑 tasks.py mr、主人私聊让主控建）：照旧拦下让他改。
     沙箱里看不见名字文件和配置里的主人真名（state 被 tmpfs 盖掉、config.json 进箱的是副本）：分清“真没有”和“看不见”，交给服务经发件箱扫（_mr_scan_by_service）。"""
+    if not platform.caps.repo_visibility: return "", title, body, []   # 云效这类没有公开概念的平台：在不在沙箱里都不扫，不等服务
     if tk.outbox.in_box(tk.ROOT): return _mr_scan_by_service(url, branch, target, title, body), title, body, []
     public = _mr_public(platform, url)
     if not public: return "", title, body, []   # 私有仓库、云效：不扫也不换、不读名字文件，照原文建

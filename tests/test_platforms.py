@@ -819,6 +819,14 @@ class MrPublicPostGuardTest(TasksCase):
         calls = self.gh_calls(); text = self.t.create_mr(argv, auto=True)
         return text, {x: c['argv'][i + 1] for c in calls() for i, x in enumerate(c['argv']) if x in ('--title', '--body')}
 
+    def test_home_path_replacement_drops_user_name(self):
+        """/home/<用户名> 换掉时用户名一起走，后面不带斜杠、紧跟中文或句号也一样；换完再扫一处不剩；网址里的 /home/ 不动。"""
+        w = self.load({'language': 'zh'}).wfpath; h, u = '/home' + '/', '/Users' + '/'
+        for text, want in ((h + 'bob/x/y', '<家目录>/x/y'), (h + 'bob', '<家目录>/'), ('见 ' + h + 'bob。', '见 <家目录>/。'), (h + 'bob上的', '<家目录>/上的'),
+                           (u + 'a.b/c', '<家目录>/c'), (h + 'a/ 和 ' + h + 'b/z', '<家目录>/ 和 <家目录>/z'), ('https://e.com/home/bob/x',) * 2):
+            with self.subTest(text=text):
+                got = w.post_private_clean(text, {}, {}); self.assertEqual(got, want); self.assertEqual(list(w.post_private_hits(got, {}, {})), [])
+
     def test_auto_path_replaces_each_kind_then_creates_and_leaves_private_repos_alone(self):
         """服务替成员自动建（agent_publish、云端收尾都走 create_mr(auto=True)）：公开仓库里标题或正文命中，按类别换成通用写法再建，回执说明换过哪几类；
         私有仓库照原文建，不换也不提。七类各来一次；换过的那份才是发到平台的，里面一处原话都不剩。"""
@@ -832,7 +840,7 @@ class MrPublicPostGuardTest(TasksCase):
                     text, sent = self.auto(self.mr(title=title, body=body))
                     want = {'--title': title, '--body': body}
                     if swap:
-                        want = {'--title': title.replace(self.OWNER, '主人'), '--body': clean + '\n\n报告人 ' + (self.SWAP[what] + secret[len('/home'):] if secret.startswith('/home') else self.SWAP[what] + secret[1:] if secret.startswith('~') else self.SWAP[what]) + '：见上。'}
+                        want = {'--title': title.replace(self.OWNER, '主人'), '--body': clean + '\n\n报告人 ' + (self.SWAP[what] + secret[len('/home/ubuntu'):] if secret.startswith('/home') else self.SWAP[what] + secret[1:] if secret.startswith('~') else self.SWAP[what]) + '：见上。'}
                         self.assertIn('标题或正文里的私人信息（' + what + '）已换成通用写法。', text)
                     self.assertEqual(sent, want)
                     self.assertTrue(text.startswith(self.CREATED), text)
@@ -847,7 +855,7 @@ class MrPublicPostGuardTest(TasksCase):
                 + self.PRIVATE_LOG + ' 和 ~/notes/build.log。\n')
         text, sent = self.auto(self.mr(title='由 ' + self.OWNER + ' 修', body=body))
         self.assertEqual(sent['--title'], '由 主人 修')
-        self.assertEqual(sent['--body'], '结论：PASS\n\n主人 让 同事 在“一个群”里说的（<ID>、<ID>），日志在 <家目录>/ubuntu/work/notes/build.log 和 <家目录>/notes/build.log。\n')   # 换的是判法给出的那一截：测试里 HOME 是临时目录，/home 加用户名的路径只换到 /home，用户名当相对路径留着
+        self.assertEqual(sent['--body'], '结论：PASS\n\n主人 让 同事 在“一个群”里说的（<ID>、<ID>），日志在 <家目录>/work/notes/build.log 和 <家目录>/notes/build.log。\n')   # 换的是判法给出的那一截：测试里 HOME 是临时目录，/home 加用户名的路径只换到 /home，用户名当相对路径留着
         self.assertIn('标题或正文里的私人信息（主人真名、飞书 ID、群 ID、私人路径、同事真名、群名）已换成通用写法。', text)   # 先标题后正文，各按判法的先后：ID、路径、名字
         clean = '结论：PASS\n\n' + self.CLEAN
         self.assertEqual(self.auto(self.mr(title='构建失败', body=clean)), (self.CREATED, {'--title': '构建失败', '--body': clean}))   # 不命中的照旧，回执不提换过

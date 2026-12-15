@@ -1265,6 +1265,7 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
 
 POST_ID = re.compile(r"\b(?:ou|om|on)_\w{4,}")   # 飞书用户 ID 的样子
 POST_GROUP_ID = re.compile(r"\boc_\w{4,}")   # 飞书群 ID 的样子
+POST_HOME_USER = r"(?:[\w.\-]+/|[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*)"   # /home/别人/x、/home/别人：用户名也算在家目录那一段里，换的时候一起换掉；句末的点不吃
 POST_MAX_HITS = 20   # 一条规矩、一个名字在一篇文字里最多报几处
 
 
@@ -1284,7 +1285,7 @@ def post_private_hits(text, cfg, names, home=None, cap=POST_MAX_HITS):
             if cap and k == cap: return
             yield m.start(), m.end()
     for code, kind, pat in (("feishu_id", T('飞书 ID'), POST_ID), ("group_id", T('群 ID'), POST_GROUP_ID),
-                            ("path", T('私人路径'), r"(?<![\w<>.\-])~/|(?<![\w<>.\-])(?:" + "|".join(re.escape(h) for h in homes) + r")/")):
+                            ("path", T('私人路径'), r"(?<![\w<>.\-])~/|(?<![\w<>.\-])(?:" + "|".join(re.escape(h) + "/" + (POST_HOME_USER if h in ("/home", "/Users") else "") for h in homes) + r")")):
         for at, end in found(text, pat): yield kind, at, end, code
     generic = {T('主人'), T('同事'), T('主控')}
     for code, kind, rows in (("owner", T('主人真名'), [cfg.get("owner_name")]), ("person", T('同事真名'), names.get("people") or []), ("group", T('群名'), names.get("groups") or [])):
