@@ -14,6 +14,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
@@ -278,7 +279,9 @@ class FetchRepoPlatformTest(unittest.TestCase):
     def test_codeup_parse_mr_url_and_refs(self):
         cu = platforms.get('codeup')
         for url in ('https://codeup.aliyun.com/org/path/repo/change_requests/77',
-                    'https://codeup.aliyun.com/org/path/repo/changeRequests/77'):
+                    'https://codeup.aliyun.com/org/path/repo/changeRequests/77',
+                    'https://codeup.aliyun.com/org/path/repo/change/77',   # 网页地址栏里复制出来的就是这种
+                    'https://codeup.aliyun.com/org/path/repo/change/77?tab=diff'):
             with self.subTest(url=url):
                 link = cu.parse_mr_url(url)
                 self.assertIsNotNone(link)
@@ -305,6 +308,16 @@ class FetchRepoBoxTest(Box, MirrorMixin):
     def setUp(self):
         super().setUp()
         self.setup_mirror()
+
+    def test_clone_redirected_to_a_login_page_says_so_plainly(self):
+        err = ("fatal: unable to update url base from redirection:\n  asked for: https://codeup.aliyun.com/org/repo/tree/dev/info/refs?service=git-upload-pack\n"
+               "   redirect: https://account.example.com/login?next_url%253Dhttp%25253A%25252F%25252Fcodeup")
+        g = self.t.fetch_execute.__globals__   # 实例副本里的 tasks_box 不在 sys.modules
+        done = types.SimpleNamespace(returncode=128, stdout='', stderr=err)
+        with mock.patch.dict(g, {'_fetch_git': lambda *a, **k: done}):
+            with self.assertRaises(ValueError) as got: g['_git_fetch_ok'](['clone'], 'clone')
+        self.assertIn('不是仓库本身', str(got.exception))
+        self.assertNotIn('%25', str(got.exception))
 
     @unittest.skipUnless(shutil.which('bwrap'), '机器上没有 bwrap')
     def test_scoped_task_invokes_fetch_through_outbox(self):

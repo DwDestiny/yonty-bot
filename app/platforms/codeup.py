@@ -41,9 +41,9 @@ class CodeupPlatform(Platform):
                        web_url=web, clone_url=web + ".git")
 
     def parse_mr_url(self, url):
-        """Codeup 合并请求链接。线上 detailUrl 历代有 change_requests/changeRequests 两种写法，都认。"""
+        """Codeup 合并请求链接。接口的 detailUrl 有 change_requests/changeRequests 两种写法，网页地址栏里是 change，都认。"""
         text = str(url or "").strip()
-        m = re.match(r"^https://codeup\.aliyun\.com/(.+?)/(?:change_requests|changeRequests|merge_requests)/(\d{1,10})(?:[/?#].*)?$", text)
+        m = re.match(r"^https://codeup\.aliyun\.com/(.+?)/(?:change_requests|changeRequests|merge_requests|change)/(\d{1,10})(?:[/?#].*)?$", text)
         if not m: return None
         ref = self.parse_remote("https://codeup.aliyun.com/" + m.group(1).strip("/"))
         return MRLink(repo=ref, number=m.group(2), url=text.split("?", 1)[0].split("#", 1)[0]) if ref else None

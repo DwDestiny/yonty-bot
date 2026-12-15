@@ -1014,7 +1014,7 @@ def _fetch_git(args, timeout=600):
     """宿主机 git。起程序只认 agents._which_secure 解析出的绝对真实路径；GIT_NET_SAFE 留 GIT_SAFE 里挡仓库配置执行的几条，放开网络。"""
     exe = tk.agents._which_secure("git")
     if not exe: raise ValueError(tk.tr("fetch.git_missing"))
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")   # 报错按英文原文判，不随系统语言变
     try:
         p = tk.agents._spawn_group([exe, *tk.GIT_NET_SAFE, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, env=env)
@@ -1039,7 +1039,9 @@ def _fetch_gh_run(cmd, **kw):
 def _git_fetch_ok(args, what, timeout=600):
     r = _fetch_git(args, timeout)
     if r.returncode:
-        err = _scrub_url_text((r.stderr or r.stdout or "").strip())[-240:]
+        raw = (r.stderr or r.stdout or "").strip()
+        if "redirection" in raw and "asked for:" in raw: raise ValueError(tk.tr("fetch.not_repo"))   # 被带去登录页或别的网页：原文是一长串转义过的网址，看不出原因
+        err = _scrub_url_text(raw)[-240:]
         raise ValueError(tk.tr("fetch.git_failed", what=what, err=err or what))
 
 

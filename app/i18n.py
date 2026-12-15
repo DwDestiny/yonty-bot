@@ -86,6 +86,7 @@ TEXT = {
     "fetch.git_missing": {"zh": "宿主机找不到能安全执行的 git。", "en": "No safely executable git was found on the host."},
     "fetch.gh_missing": {"zh": "宿主机找不到能安全执行的 gh，认不出 GitHub 合并请求的分支。", "en": "No safely executable gh was found on the host, so the GitHub merge-request branches cannot be resolved."},
     "fetch.timeout": {"zh": "取仓库超时，没取完。", "en": "Fetching the repository timed out before it finished."},
+    "fetch.not_repo": {"zh": "没取成：这个地址被转到了网页，不是仓库本身，或者这台机器的账号没有读它的权限。请给仓库的 https 地址，或合并请求的链接。", "en": "Not fetched: this address redirected to a web page. Either it is not a repository, or this machine's account cannot read it. Use the repository's https address or the merge-request link."},
     "fetch.git_failed": {"zh": "git {what} 失败：{err}", "en": "git {what} failed: {err}"},
     "fetch.mr_refs_failed": {"zh": "认不出这个合并请求的源分支和目标分支，没取。", "en": "The source and target branches of this merge request could not be resolved, so nothing was fetched."},
     "fetch.dest_busy": {"zh": "_ext/{name} 已经存在，而且不是这项功能管的仓库副本；换个仓库名或先移走它。", "en": "_ext/{name} already exists and is not a repository copy managed by this feature; use another repository name or move it away first."},
