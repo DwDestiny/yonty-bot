@@ -2624,5 +2624,14 @@
   "；这个项目开着的线：{0}": "; open lines in this project: {0}",
   "？": "?",
   "｜交给 {0}｜{1}｜来过 {2} 次": " | to {0} | {1} | fired {2} time|times",
-  "｜含“{0}”": " | contains \"{0}\""
+  "｜含“{0}”": " | contains \"{0}\"",
+  "主人": "Owner",
+  "主控": "Controller",
+  "主人真名": "the owner's real name",
+  "同事真名": "a colleague's real name",
+  "群名": "a group name",
+  "飞书 ID": "a Feishu ID",
+  "群 ID": "a Feishu group ID",
+  "私人路径": "a private path",
+  "公开仓库的 issue、评论、合并请求和接口写入不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。": "Posts to public repositories (issues, comments, merge requests, API writes) must not carry the instance's private information ({0}). Write \"Owner\" for the owner, \"a colleague\" for colleagues and \"a group\" for groups; leave out IDs and private paths."
 }
