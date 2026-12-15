@@ -20,20 +20,29 @@
 
 ## 用 ctl 怎么操作
 
-ctl 实例不连真外部服务；能验的是服务入口和配置不 Fake 化的一面。先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`：
+ctl 实例不连真外部服务、也不搭公网入口；但服务这一侧走真代码路径：`hook-add` 先在主人私聊那条路上提改配置的权限请求（等同主控敲 `tasks.py hook --do add`），主人 `/allow pN` 后服务当场起真 HTTP 监听（只绑 `127.0.0.1` 的随机端口）；`hook-send` 用真 HMAC 签名打真 HTTP POST 到那个端口，`--bad-signature` 故意签错。先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`：
 
 ```bash
 ./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/webhook-0-doctor.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/webhook' --out _tmp/verify/evidence/webhook-1-list.json
 python3 "$R"/tmp/*/home/bots/demo/tasks.py help hook | head -20
 python3 "$R"/tmp/*/home/bots/demo/tasks.py help watch | head -20
+# 建监听并在允许后当场收：--member 让事件按成员身份跑一次（新建成员任务），--task 挂给既有任务（留言进收件箱）
+./.agents/skills/verify-yonty-bot/ctl hook-add --run "$R" --name fwd --member 负责人 --match hello --out _tmp/verify/evidence/webhook-2-add.json
+# 签错：401 rejected，不触发；签对：200 ok，触发 proj#W1
+./.agents/skills/verify-yonty-bot/ctl hook-send --run "$R" --name fwd --body '{"text":"hello world"}' --bad-signature --out _tmp/verify/evidence/webhook-3-bad.json
+./.agents/skills/verify-yonty-bot/ctl hook-send --run "$R" --name fwd --body '{"text":"hello world"}' --out _tmp/verify/evidence/webhook-4-good.json
+./.agents/skills/verify-yonty-bot/ctl tasks --run "$R" --out _tmp/verify/evidence/webhook-5-tasks.json
 ```
 
 看到这些才算好的：
 
-- `/webhook` 由服务直接答（`model_calls_added` 是 0），列出监听状态；空实例明说还没有服务管的来源
+- `/webhook` 由服务直接答（`model_calls_added` 是 0），列出监听状态；空实例明说还没有服务管的来源；`hook-add` 之后列出来源 `fwd` 和实际监听 `127.0.0.1:<端口>`
 - 帮助里写清 hook add 会发改配置的权限请求，watch 是把外部推送给既有任务接着办
-- 验签、端口监听、权限请求和触发投递的完整行为在 tests/test_webhook.py、tests/test_ops_cmds*.py；不要在 ctl 里伪造网络事件冒充真实推送
+- `hook-add` 回执 `ok: true`、`permission_request` 是 pN、`listen` 是 `127.0.0.1:<随机端口>`（不是 0、只听回环）、`watch.ok: true`；`allow_reply` 写“来源 fwd 接上了”
+- `hook-send --bad-signature` 回执 `status: 401`、`body: rejected`、`fired: []`、`new_tasks: []`，`tasks` 里没有新任务、既有任务收件箱没动
+- 签对回执 `status: 200`、`body: ok`、`fired` 含 `proj#W1`；`--member` 挂的会新建成员任务并经推一拍后 `running`（`new_tasks` 里能看到），`--task` 挂的把事件当留言写进任务 `inbox`（带「外部事件」和正文，不带权限）
+- 验签、端口监听、权限请求和触发投递的完整行为在 tests/test_webhook.py、tests/test_ops_cmds*.py；ctl 只在本机回环地址里起监听、打真 HTTP，不连真外部服务也不搭公网隧道，验的是本机监听和投递，别把回执当成公网入口已通
 
 
 

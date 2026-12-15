@@ -95,6 +95,30 @@ EOF2
 
 
 
+### 成员任务里的 tasks.py 命令（申请权限、交活）
+
+成员在任务里跑 `python3 <实例>/tasks.py …`（申请权限 `grant`、交活 `handback` 等）要经服务的身份套接字认人。ctl 起的实例现在也起真的身份套接字（`instance` 目录下 `state/ident.sock`），并用 `task-cmd` 以某个在跑任务的身份起子进程：服务把子进程按 pid 登记成那个任务（和产品 popen 起 runner 同一条路），子进程连真套接字，所以不再回“服务没在跑”。先按 [../SKILL.md](../SKILL.md) 起实例，把运行目录放进 `$R`：
+
+```bash
+# 起一件成员任务（建出来是 approved；task-cmd 遇到 approved 会先推一拍让它 running）
+./.agents/skills/verify-yonty-bot/ctl fire --run "$R" --member 负责人 --title probe --brief '在 notes.md 写一行 hello' --out _tmp/verify/evidence/perms-cmd-0-fire.json
+# 交活：回执里 exit 0、receipt.ok true、op handback、msg 写“收下了”
+./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 --out _tmp/verify/evidence/perms-cmd-1-handback.json -- handback --verdict done --evidence log.txt
+# 申请权限（要读的文件先存在）：回执里 receipt.ok true、msg 有 权限请求 p1；state 里出现 p1
+printf 'hello\n' > "$R/notes.txt"
+./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 --out _tmp/verify/evidence/perms-cmd-2-grant.json -- grant --read "$R/notes.txt" --why '写周报要看'
+./.agents/skills/verify-yonty-bot/ctl state --run "$R" --out _tmp/verify/evidence/perms-cmd-3-state.json
+```
+
+看到这些才算好的：
+
+- `start` 后 `instance` 下有 `state/ident.sock`，能连上；`task-cmd` 回执的 `argv` 就是喂给 `tasks.py` 的参数，`task` 是跑完后的任务记录
+- `handback` 的 `receipt` 是 `{"ok": true, "op": "handback", ...}`，`msg` 写“收下了，一轮只算最后一次”；不写 `--task` 对的任务、任务不在跑时命令会被拒，回执 `ok: false`、退出码非 0
+- `grant` 的 `receipt` 是 `{"ok": true, "op": "grant", ...}`，`msg` 有“权限请求 p1（读申请 g1）”；`state` 的 `perms` 里 p1 是 `读私密`、`pending`，接着在主人私聊 `/allow p1` 就能批
+- `stop` 后服务进程退出、`state/ident.sock` 不残留、再连连不上；`task-cmd` 的子进程等命令结束才返回，不留残留进程
+
+其它不是以成员任务身份跑的命令（比如直接拿宿主机 shell 跑 `tasks.py hook --do list`）不需要身份套接字；需要认人、带权限的成员命令用 `task-cmd`，等价于服务真起成员进程去跑。
+
 ### 同事私聊叫名字直达后派活
 
 按下面这条验。关键是先把负责人的 `[派活]` 块排好，再发直达话；服务叫醒负责人时就会用掉它：

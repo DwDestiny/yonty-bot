@@ -21,7 +21,7 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 PID=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['pid'])")
 ```
 
-输出 JSON 里有 `run`（这次运行的目录，后面每条命令都用 `"$R"` 传给 `--run`）、`pid` 和 `instance`（实例目录）。运行目录在 `_tmp/verify/` 下，实例在运行目录的 `tmp/` 里。实例从空的数据目录 scaffold 生成，带一个测试项目 `proj`（真 git 仓库，本机 bare 远端）和它的主负责人成员「负责人」，按第一次上手算：主人的第一句私聊会先收到一条固定欢迎（只发一次），要验别的功能时先随便发一句把它用掉。
+输出 JSON 里有 `run`（这次运行的目录，后面每条命令都用 `"$R"` 传给 `--run`）、`pid` 和 `instance`（实例目录）。运行目录在 `_tmp/verify/` 下；实例目录在系统临时目录下的短路径里（`state/ident.sock` 的路径长度放得下），`start` 的 `instance` 字段就是它，收尾时删；运行目录的 `tmp/instance-base` 是指过去的软链，旧写法里的 `$R/tmp/*/home/bots/demo` 仍能用。实例从空的数据目录 scaffold 生成，带一个测试项目 `proj`（真 git 仓库，本机 bare 远端）和它的主负责人成员「负责人」，按第一次上手算：主人的第一句私聊会先收到一条固定欢迎（只发一次），要验别的功能时先随便发一句把它用掉。
 
 要验主控 CLI 的流式输出但不碰真智能体，`start` 加 `--stream real`：只有主控 CLI 真起进程、真读流，HOME/PATH/IM 仍是夹具；配合 `--cfg` 把对应智能体的 `bin` 指到假 CLI。`say`/`out` 回包里的 `fake_outbox` 是假 IM 的中立发送记录，流式卡片的开、改、关看这里。
 
@@ -65,6 +65,17 @@ PID=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.st
 ./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind message --as mate --chat oc_g --chat-type group --text '大家好'
 ./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind card --text '/status'        # 卡片按钮回调，--text 是按钮 value 里的 cmd
 ./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind menu --text 'status'          # 菜单事件，--text 是 event_key
+# 外部事件（webhook）：hook-add 走主人私聊建监听那条路（hook --do add 生权限请求，主人 /allow pN 后服务当场起真 HTTP 监听，
+# 只绑 127.0.0.1 的随机端口）；--member 或 --task 顺手挂上事件来了交给谁。hook-send 用真签名打真 HTTP POST 到那个端口；
+# --bad-signature 故意签错。回执里 status 200 才算收下、401 是签名不对；fired 是触发的 watch，new_tasks 是新起的活。
+./.agents/skills/verify-yonty-bot/ctl hook-add --run "$R" --name fwd --member 负责人 --match hello
+./.agents/skills/verify-yonty-bot/ctl hook-send --run "$R" --name fwd --body '{"text":"hello world"}'
+./.agents/skills/verify-yonty-bot/ctl hook-send --run "$R" --name fwd --body '{"text":"hello world"}' --bad-signature
+# 以某个在跑任务的身份执行 tasks.py 命令：实例起真身份套接字，服务起子进程按 pid 登记成那个任务（和产品 popen 起 runner 同一条认人路），
+# 所以成员命令里申请权限（grant）、交活（handback）这些不再回“服务没在跑”。--task 写任务编号或短名；approved 的会先推一拍开工；
+# 回执有 exit、stdout、stderr、receipt（命令最后一行 JSON）和跑完后的 task。
+./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 -- handback --verdict done --evidence log.txt
+./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 -- grant --read "$R/notes.txt" --why '写周报要看'
 ./.agents/skills/verify-yonty-bot/ctl wait --run "$R" --timeout 600    # 反复推拍子直到没有 approved/running 的任务，settled: true 才算落定
 ./.agents/skills/verify-yonty-bot/ctl ambient --run "$R" --timeout 180  # 手动拨一拍旁听拉取（假 IM 实例不起后台旁听线程；real 模式由真智能体判插不插话）
 ./.agents/skills/verify-yonty-bot/ctl restart --run "$R"                # 同一实例停再起（改 config.json 的语言、开关后用），回执写新旧 pid
@@ -112,7 +123,7 @@ EOF2
 ./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/stop.json
 ```
 
-只关自己 start 出来的这一个实例（按运行目录里的 pid，绝不按进程名杀）。`stop` 会等进程真的退出再返回，并在回执里给核对结果：`pid_exited: true`、`instance_dir_deleted: true`、`run_dir_deleted: true`。默认删掉整个运行目录；加 `--keep` 才保留运行目录和里面的 `server.log`，这时 `run_dir_kept: true`、`run_dir_deleted: false`。核对没过时 `stop` 返回非 0，并保留现场。
+只关自己 start 出来的这一个实例（按运行目录里的 pid，核对其启动时间和命令行，绝不按进程名杀，也不误杀占了这个 pid 的别的进程）。`stop` 会等进程真的退出再返回，并在回执里给核对结果：`pid_exited: true`、`instance_dir_deleted: true`、`run_dir_deleted: true`。实例被 `kill -9` 后 `stop` 会核对 pid 已经不在了，直接按目录收掉临时实例目录和运行目录（回执 `note` 写「服务已经不在，按目录收的」）；进程还在但 ping 超时（如 `kill -STOP` 卡住）时先 SIGTERM、等 5 秒、再 SIGKILL，然后走同一条目录收尾。默认删掉整个运行目录；加 `--keep` 才保留运行目录和里面的 `server.log`，这时 `run_dir_kept: true`、`run_dir_deleted: false`。核对没过时 `stop` 返回非 0，并在 `left` 里列出剩了什么、保留现场。
 
 收尾不删证据：`_tmp/verify/evidence/` 下的文件还在原处。要独立复核（默认不带 `--keep` 时）：
 
@@ -151,7 +162,7 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 | --- | --- | --- |
 | 卡片（`app/channels/` 的卡片渲染、按钮回调、`/members`、`/help` 卡片） | 假 IM 没有卡片能力，只回文字版 | 真飞书实例发命令看卡片，点按钮看回调 |
 | 主控、负责人重写和改口的说法（重写提示、必须给主人看的失败） | 假模型只能排固定几句 | 真实例上让主控越权或失败一次，看主人最后收到的话 |
-| 智能体在任务里跑的命令（`tasks.py` 的 `--do` 动词、通道命令、钩子） | 假模型不执行 Bash；`tasks.py member` 等在任务外被拒 | 真实例里让成员在任务中跑，看服务认没认 |
+| 智能体在任务里跑的命令（`tasks.py` 的 `--do` 动词、通道命令、钩子） | 假模型不执行 Bash；ctl 的 `task-cmd` 能按某个在跑任务的身份真跑 `tasks.py`（走真身份套接字，`grant`、`handback` 等服务和任务记录的链路能验），但模型自己会不会发这些命令、带范围的成员在真沙箱里的钩子仍未验 | 真实例里让成员在任务中跑，看服务认没认；`--agents real` 可补上智能体真执行命令这一层 |
 | 各家智能体的钩子和权限（`app/hooks/`、`agents.py`、权限判定） | 假模型不走真 CLI 的钩子 | 本机已登录的 Claude Code、agy、Devin、Pi、ZCode 各跑一轮 |
 | 安装、升级、重启（`scripts/setup.py`、`scaffold.py`、`upgrade.py`、systemd 单元） | systemd 是假的，不真重启 | CI 的 Linux 容器矩阵；真实例上 `/upgrade` |
 | 磁盘写满、文件被锁这类系统故障 | 替身只能换目录、改权限模拟 | 真实例上用 `chattr +i` 或小分区复现 |

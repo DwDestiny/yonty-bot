@@ -5,9 +5,9 @@ start --agents real 时 IM 仍是假的、消息照样拦下，但主控/负责�
 成员和派活按产品自己的配置可指定 agy/devin/pi/zcode）：登录态用真 HOME 下的，stop 按 pid 收干净子进程。
 PATH 上解析不到真 claude（没装、或沙箱没放回登录态和程序）时 start 直接报错并把这个实例收掉，不留一个主控起不来的实例。
 
-Input:  命令行参数（start/say/out/script/lead/tasks/run-task/tick/wait/state/doctor/stop）；复用 tests/test_accept_flow.py 的 Inst 夹具
-Output:  stdout 是 JSON（程序可读）；实例和运行数据在 _tmp/verify/<运行名>/ 下；证据由调用方用 --out 写到 _tmp/verify/evidence/
-Pos:    .agents/skills/verify-yonty-bot/ 的小工具，只操作自己起的实例，不碰真服务、真实例
+Input:  命令行参数（start/say/out/script/lead/tasks/run-task/tick/wait/state/doctor/stop/hook-add/hook-send/task-cmd）；复用 tests/test_accept_flow.py 的 Inst 夹具
+Output:  stdout 是 JSON（程序可读）；实例和运行数据在 _tmp/verify/<运行名>/ 下（实例目录在系统临时目录短路径，start 的 instance 给全路径）；证据由调用方用 --out 写到 _tmp/verify/evidence/
+Pos:    .agents/skills/verify-yonty-bot/ 的小工具，只操作自己起的实例，不碰真服务、真实例；hook-add/hook-send 走真权限请求和真 HTTP（只回环），task-cmd 走真身份套接字
 
 用法（在仓库根目录跑，完整版见 ./.agents/skills/verify-yonty-bot/ctl --help）：
   ./.agents/skills/verify-yonty-bot/ctl start                          起实例，输出里有 run（运行目录）
@@ -18,13 +18,20 @@ Pos:    .agents/skills/verify-yonty-bot/ 的小工具，只操作自己起的实
   ./.agents/skills/verify-yonty-bot/ctl stop --run R                   收尾（只关自己起的；默认删运行目录，--keep 保留）
 """
 import argparse
+import hashlib
+import hmac
 import json
 import os
-import subprocess
+import secrets
 import shutil
+import signal
+import socket
+import stat
+import subprocess
 import tempfile
 import sys
 import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -32,6 +39,14 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.realpath(os.path.join(ROOT, '..', '..', '..'))
 RUNS = os.path.join(REPO, '_tmp', 'verify')
 CTL = './.agents/skills/verify-yonty-bot/ctl'
+
+
+def is_loopback_listen(listen):
+    """webhook 监听只许在本机回环：127.0.0.1、localhost、::1，或空主机（产品按 127.0.0.1 绑）。"""
+    text = str(listen or '').strip()
+    host = text.rpartition(':')[0] if ':' in text else ('' if text.isdigit() else text)   # 没写端口时整个是主机，不能当成空主机放过
+    h = host.strip().strip('[]').lower()
+    return h in ('', 'localhost', '::1', '127.0.0.1') or h.startswith('127.')
 
 
 # ---------- 客户端部分 ----------
@@ -58,22 +73,42 @@ def run_meta(run):
         return json.load(f)
 
 
+def _request(run, cmd, args=None, timeout=120, meta=None):
+    """向实例服务发一条命令，返回 (结果, 错误信息 dict)；不打印、不退出，给 stop 和 task-cmd 自报人话用。"""
+    if meta is None:
+        try:
+            with open(os.path.join(run, 'server.json'), encoding='utf-8') as f:
+                meta = json.load(f)
+        except (OSError, ValueError) as e:
+            return None, {'kind': 'no_server', 'type': type(e).__name__, 'message': str(e)}
+    rp = os.path.join(run, 'ready.json')
+    if not os.path.exists(rp):
+        return None, {'kind': 'no_ready', 'type': 'FileNotFoundError', 'message': f'没有 ready.json：{rp}'}
+    try:
+        with open(rp, encoding='utf-8') as f:
+            ready = json.load(f)
+        body = json.dumps({'cmd': cmd, 'args': args or {}}).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{ready['port']}/cmd", data=body,
+            headers={'Content-Type': 'application/json', 'X-Yonty-Token': meta['token']})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode()), None
+    except Exception as e:
+        reason = getattr(e, 'reason', None)
+        timeout_err = isinstance(e, (TimeoutError, socket.timeout)) or isinstance(reason, (TimeoutError, socket.timeout))
+        return None, {'kind': 'timeout' if timeout_err else 'connect',
+                      'type': type(e).__name__, 'message': str(e)}
+
+
 def call(run, cmd, args=None, timeout=120):
     meta = run_meta(run)
     rp = os.path.join(run, 'ready.json')
     if not os.path.exists(rp):
         fail('实例还没就绪（没有 ready.json）', f'先看 {CTL} doctor --run 的输出；如果实例已收尾，用 {CTL} start 另起一个')
-    with open(rp, encoding='utf-8') as f:
-        ready = json.load(f)
-    body = json.dumps({'cmd': cmd, 'args': args or {}}).encode()
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{ready['port']}/cmd", data=body,
-        headers={'Content-Type': 'application/json', 'X-Yonty-Token': meta['token']})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode())
-    except Exception as e:
-        fail(f'连不上实例（{type(e).__name__}: {e}）', f'跑 {CTL} doctor --run 体检；进程不在了就 {CTL} start 另起一个')
+    res, err = _request(run, cmd, args, timeout, meta=meta)
+    if err:
+        fail(f"连不上实例（{err['type']}: {err['message']}）", f'跑 {CTL} doctor --run 体检；进程不在了就 {CTL} start 另起一个')
+    return res
 
 
 def feature_scenarios():
@@ -129,22 +164,37 @@ def cmd_start(a):
             fail(f'--cfg 不是合法 JSON：{e}', '--cfg 要写一个 JSON 对象，比如 \'{"decide":{"enabled":true}}\'')
         if not isinstance(patch, dict):
             fail('--cfg 要写成 JSON 对象', '--cfg 要写一个 JSON 对象，比如 \'{"decide":{"enabled":true}}\'')
+        dotted = [k for k in patch if '.' in k]
+        if dotted:   # 点号键合进去是没人读的新键，配置等于没改，还看不出来
+            fail(f'--cfg 不认点号写法：{"、".join(dotted)}', '按层级写成嵌套对象，比如 \'{"webhook":{"listen":"127.0.0.1:0"}}\'')
     name = a.name or 'run'
     stamp = time.strftime('%Y%m%d-%H%M%S')
     run = os.path.join(RUNS, f'{name}-{stamp}-{os.getpid()}-{(uuid.uuid4().hex)[:6]}')
     os.makedirs(os.path.join(run, 'tmp'), exist_ok=True)
-    base_dir = (os.path.join(run, 'tmp', 'instance-base') if a.agents != 'real'
-                else os.path.join(tempfile.gettempdir(), 'yonty-verify-' + uuid.uuid4().hex[:10]))
+    # 实例目录放系统临时目录下的短路径：state/ident.sock 的 AF_UNIX 路径不能超过 108 字节，
+    # 运行目录在仓库 _tmp/verify/ 下常常太长（real 模式原来就这样做，现在假模式也要起身份套接字）。
+    tmp_root = tempfile.gettempdir()
+    probe_tail = 'yonty-verify-1234567890/home/bots/demo/state/ident.sock'
+    if len(os.path.join(tmp_root, probe_tail)) > 100 and os.path.isdir('/tmp') and tmp_root != '/tmp':
+        tmp_root = '/tmp'
+    base_dir = os.path.join(tmp_root, 'yonty-verify-' + uuid.uuid4().hex[:10])
+    # 兼容旧文档和旧用法里 $R/tmp/*/home/bots/demo 的路径；收尾删运行目录时软链一起删，实例目录由夹具 cleanup 删。
+    try:
+        os.symlink(base_dir, os.path.join(run, 'tmp', 'instance-base'))
+    except OSError:
+        pass
     meta = {'pid': None, 'token': uuid.uuid4().hex + uuid.uuid4().hex, 'run': run, 'started': time.time(),
             'agents': a.agents, 'stream': a.stream, 'base': base_dir, 'restart_count': 0}
     log = open(os.path.join(run, 'server.log'), 'ab')
     env = dict(os.environ, YONTY_VERIFY_TOKEN=meta['token'], YONTY_VERIFY_AGENTS=a.agents,
                YONTY_VERIFY_BASE=base_dir, YONTY_VERIFY_STREAM=a.stream)
     if patch: env['YONTY_VERIFY_CFG_PATCH'] = json.dumps(patch, ensure_ascii=False)
-    p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '_serve', run],
+    argv = [sys.executable, os.path.abspath(__file__), '_serve', run]
+    p = subprocess.Popen(argv,
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          start_new_session=True, env=env)
     meta['pid'] = p.pid
+    meta.update(proc_identity_fields(p.pid, argv))
     with open(os.path.join(run, 'server.json'), 'w', encoding='utf-8') as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)
     deadline = time.time() + a.timeout
@@ -152,6 +202,7 @@ def cmd_start(a):
         if os.path.exists(os.path.join(run, 'error.json')):
             with open(os.path.join(run, 'error.json'), encoding='utf-8') as f:
                 err = json.load(f)
+            stop_instance(run, keep=True)
             fail('实例没起来：' + err.get('error', '?'), '完整日志在 ' + os.path.join(run, 'server.log'))
         if os.path.exists(os.path.join(run, 'ready.json')):
             with open(os.path.join(run, 'ready.json'), encoding='utf-8') as f:
@@ -172,8 +223,10 @@ def cmd_start(a):
                    'next': f"发一条话试试：{CTL} say --run '{run}' --out _tmp/verify/evidence/help.json '/help'"}, out=a.out)
             return
         if p.poll() is not None:
+            stop_instance(run, keep=True)
             fail(f'实例进程退出了（退出码 {p.returncode}）', '完整日志在 ' + os.path.join(run, 'server.log'))
         time.sleep(0.3)
+    stop_instance(run, keep=True)   # 没起来的也把系统临时目录里的实例目录收掉，运行目录留着看日志
     fail(f'实例 {a.timeout} 秒内没就绪', '完整日志在 ' + os.path.join(run, 'server.log'))
 
 
@@ -204,6 +257,55 @@ def cmd_event(a):
     sender = A.OWNER if a.sender == 'owner' else A.MATE
     cmd_simple(a, 'event', {'kind': a.kind, 'text': a.text or '', 'sender': sender,
                             'chat': a.chat, 'chat_type': a.chat_type}, timeout=a.timeout)
+
+
+def cmd_hook_add(a):
+    args = {'name': a.name, 'kind': a.kind, 'why': a.why or '验证 webhook 入口',
+            'task': a.task or '', 'member': a.member or '', 'match': a.match or '', 'note': a.note or ''}
+    if a.secret_file:
+        args['secret_file'] = os.path.abspath(a.secret_file)
+    cmd_simple(a, 'hook-add', args, timeout=120)
+
+
+def cmd_hook_send(a):
+    body = a.body
+    if a.body_file:
+        if a.body_file == '-':
+            body = sys.stdin.read()
+        else:
+            with open(a.body_file, encoding='utf-8') as f:
+                body = f.read()
+    if body is None:
+        body = '{}'
+    cmd_simple(a, 'hook-send', {'name': a.name, 'body': body, 'bad_signature': bool(a.bad_signature),
+                                'delivery': a.delivery or '', 'event': a.event or 'test'}, timeout=a.timeout)
+
+
+def cmd_task_cmd(a):
+    argv = list(a.cmd or [])
+    while argv and argv[0] == '--':
+        argv = argv[1:]
+    if not a.out and '--out' in argv:
+        fail('--out 是 ctl 的参数，要写在 -- 前面', f"{CTL} task-cmd --run R --task proj#2 --out 证据.json -- handback --verdict done")
+    if not argv:
+        fail('task-cmd 要写要执行的 tasks.py 子命令', f"{CTL} task-cmd --run R --task proj#2 -- handback --verdict done")
+    meta = run_meta(a.run)
+    rp = os.path.join(a.run, 'ready.json')
+    if not os.path.exists(rp):
+        fail('实例还没就绪（没有 ready.json）', f'先看 {CTL} doctor --run 的输出；如果实例已收尾，用 {CTL} start 另起一个')
+    # 服务端自己按 --timeout 结束 tasks.py 命令；这里再留 20 秒余量，保证服务卡死时
+    # ctl 也能在时限加 30 秒内回来，给人话和下一步，不只是 TimeoutError。
+    started = time.time()
+    res, err = _request(a.run, 'task-cmd', {'task': a.task, 'argv': argv, 'timeout': a.timeout},
+                        timeout=max(1.0, float(a.timeout) + 20), meta=meta)
+    if err:
+        elapsed = round(time.time() - started, 1)
+        if err['kind'] == 'timeout':
+            fail(f'task-cmd 在时限后 {elapsed} 秒还没等到实例回话（服务可能卡住，命令结果没拿到）',
+                 f'先用 {CTL} stop --run {a.run} 收掉这个实例（卡住时 stop 会先 SIGTERM、再 SIGKILL 并把目录收干净）',)
+        fail(f'连不上实例（{err["type"]}: {err["message"]}）', f'跑 {CTL} doctor --run 体检；进程不在了就 {CTL} start 另起一个')
+    jdump(res, out=a.out)
+    sys.exit(0 if res.get('ok') else 1)
 
 
 def cmd_script(a):
@@ -341,10 +443,12 @@ def spawn_server(run, meta, timeout):
     log = open(os.path.join(run, 'server.log'), 'ab')
     env = dict(os.environ, YONTY_VERIFY_TOKEN=meta['token'], YONTY_VERIFY_AGENTS=meta.get('agents') or 'fake',
                YONTY_VERIFY_BASE=meta['base'], YONTY_VERIFY_STREAM=meta.get('stream') or 'fixture')
-    p = subprocess.Popen([sys.executable, os.path.abspath(__file__), '_serve', run],
+    argv = [sys.executable, os.path.abspath(__file__), '_serve', run]
+    p = subprocess.Popen(argv,
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          start_new_session=True, env=env)
     meta['pid'] = p.pid
+    meta.update(proc_identity_fields(p.pid, argv))
     with open(os.path.join(run, 'server.json'), 'w', encoding='utf-8') as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)
     deadline = time.time() + timeout
@@ -408,27 +512,428 @@ def cmd_stop(a):
     sys.exit(0 if r.get('ok') else 1)
 
 
+def _as_pid(v):
+    try:
+        n = int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    return n if n > 1 else 0
+
+
+def proc_info(pid):
+    """读 /proc/<pid>/stat 的几个字段；进程不在、僵尸或读不到返回 None / 状态 Z 由调用方判。"""
+    pid = _as_pid(pid)
+    if not pid:
+        return None
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8') as f:
+            raw = f.read()
+    except OSError:
+        return None
+    try:
+        tail = raw.rsplit(')', 1)[1].split()
+        return {'state': tail[0], 'ppid': int(tail[1]), 'pgrp': int(tail[2]),
+                'session': int(tail[3]), 'starttime': tail[19] if len(tail) > 19 else ''}
+    except (IndexError, ValueError):
+        return None
+
+
+def proc_cmdline(pid):
+    try:
+        with open(f'/proc/{int(pid)}/cmdline', 'rb') as f:
+            raw = f.read()
+    except (OSError, ValueError):
+        return []
+    return [x.decode('utf-8', 'replace') for x in raw.split(b'\0') if x]
+
+
+def proc_environ(pid):
+    try:
+        with open(f'/proc/{int(pid)}/environ', 'rb') as f:
+            raw = f.read()
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for part in raw.split(b'\0'):
+        if not part or b'=' not in part:
+            continue
+        k, v = part.split(b'=', 1)
+        out[k.decode('utf-8', 'replace')] = v.decode('utf-8', 'replace')
+    return out
+
+
+def proc_cwd(pid):
+    try:
+        return os.readlink(f'/proc/{int(pid)}/cwd')
+    except (OSError, ValueError):
+        return ''
+
+
+def proc_identity_fields(pid, argv):
+    """记下服务进程的进程组、启动时间和命令行：stop 核对身份防 pid 复用，也按进程组收残留子进程。"""
+    info = proc_info(pid) or {}
+    return {'pgid': info.get('pgrp') or _as_pid(pid),
+            'pid_start': info.get('starttime') or '',
+            'pid_argv': [str(x) for x in argv]}
+
+
+def _argv_matches(cmd, expected):
+    if not cmd or not expected or len(cmd) != len(expected):
+        return False
+    if cmd[1:] != [str(x) for x in expected[1:]]:
+        return False
+    try:
+        return cmd[0] == str(expected[0]) or os.path.realpath(cmd[0]) == os.path.realpath(str(expected[0]))
+    except OSError:
+        return False
+
+
+def _looks_like_service(cmd, run):
+    if not cmd or not run:
+        return False
+    ctl_path = os.path.abspath(__file__)
+    if not any(os.path.realpath(x) == os.path.realpath(ctl_path) for x in cmd if x):
+        return False
+    try:
+        i = cmd.index('_serve')
+    except ValueError:
+        return False
+    return any(x == run or os.path.realpath(x) == os.path.realpath(run) for x in cmd[i + 1:] if x)
+
+
+def service_status(meta):
+    """按 pid 加启动时间和命令行核对这是不是本运行目录的服务。返回 (是不是真在跑, 原因)。
+    pid 被别的进程占了（启动时间/命令行对不上）算已经退出，绝不把它当自己的杀。"""
+    pid = _as_pid(meta.get('pid'))
+    if not pid:
+        return False, 'server.json 里没有有效的 pid'
+    info = proc_info(pid)
+    if not info or info.get('state') == 'Z':
+        return False, '进程已经不在'
+    rec_start = str(meta.get('pid_start') or '')
+    if rec_start:
+        if str(info.get('starttime') or '') != rec_start:
+            return False, 'pid 被别的进程占了（启动时间对不上）'
+        # 启动时间对得上就是同一个进程；退出的瞬间 /proc 的 cmdline 可能读成空，不据此当成 pid 复用。
+        return True, '服务进程在'
+    cmd = proc_cmdline(pid)
+    rec_argv = meta.get('pid_argv')
+    if rec_argv:
+        if cmd and not _argv_matches(cmd, rec_argv):
+            return False, 'pid 被别的进程占了（命令行对不上）'
+    elif cmd and not _looks_like_service(cmd, meta.get('run') or ''):
+        return False, 'pid 被别的进程占了（命令行对不上）'
+    return True, '服务进程在'
+
+
+def _signal_pid(pid, sig):
+    try:
+        os.kill(pid, sig)
+        return True, ''
+    except ProcessLookupError:
+        return False, '进程已经不在'
+    except OSError as e:
+        return False, f'{type(e).__name__}: {e}'
+
+
+def stop_service_process(meta, grace=5.0):
+    """卡死的服务：核对身份后先 SIGTERM，等 5 秒，再 SIGKILL；每次发信号前都重新核对身份。"""
+    pid = _as_pid(meta.get('pid'))
+    rep = {'pid': pid, 'term_sent': False, 'kill_sent': False, 'exited': False, 'reason': ''}
+    ours, why = service_status(meta)
+    if not ours:
+        rep.update(exited=True, reason=why)
+        return rep
+    ok, err = _signal_pid(pid, signal.SIGTERM)
+    rep['term_sent'] = ok
+    if err:
+        rep['term_error'] = err
+    deadline = time.time() + grace
+    while time.time() < deadline:
+        ours, why = service_status(meta)
+        if not ours:
+            rep.update(exited=True, reason=why)
+            return rep
+        time.sleep(0.1)
+    ours, why = service_status(meta)
+    if ours:
+        ok, err = _signal_pid(pid, signal.SIGKILL)
+        rep['kill_sent'] = ok
+        if err:
+            rep['kill_error'] = err
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            ours, why = service_status(meta)
+            if not ours:
+                break
+            time.sleep(0.1)
+    rep['exited'] = not service_status(meta)[0]
+    rep['reason'] = service_status(meta)[1]
+    return rep
+
+
+def _short_cmd(cmd, n=120):
+    s = ' '.join(str(x) for x in (cmd or []))
+    return s if len(s) <= n else s[:n - 3] + '...'
+
+
+def _owned_reasons(pid, info, meta, base, group_pgid):
+    """这个进程是不是本实例起的：记下的进程组，或 FCB 环境里的实例路径 / ctl 服务环境。"""
+    reasons = []
+    try:
+        if group_pgid and int(info.get('pgrp') or 0) == int(group_pgid):
+            reasons.append('进程组')
+    except (TypeError, ValueError):
+        pass
+    env = proc_environ(pid)
+    norm = str(base or '').rstrip('/')
+    if norm:
+        for k, v in env.items():
+            if k.startswith('FCB_') and (v == norm or v.startswith(norm + os.sep)):
+                reasons.append('FCB 环境里的实例路径')
+                break
+        if env.get('YONTY_VERIFY_BASE') == norm:
+            reasons.append('ctl 服务环境')
+    token = str(meta.get('token') or '')
+    if token and env.get('YONTY_VERIFY_TOKEN') == token:
+        reasons.append('ctl 实例令牌')
+    return reasons
+
+
+def scan_instance_processes(meta, group_pgid):
+    """扫 /proc：owned 是认准本实例的；uncertain 是看着沾边但认不准的（不杀，回执里列出来）。"""
+    base = str(meta.get('base') or '').rstrip('/')
+    # 进程组也防 pid 复用：组长 pid 被另一个进程占了（不是我们的服务）就不按组认，
+    # 免得并发启动的新实例/别人的进程刚好复用同一个 pid 时被误杀。
+    if group_pgid:
+        leader = proc_info(group_pgid)
+        if leader and leader.get('state') != 'Z':
+            ours_now, _ = service_status(meta)
+            if not (ours_now and _as_pid(meta.get('pid')) == group_pgid):
+                group_pgid = 0
+    owned, uncertain = [], []
+    skip = {1, os.getpid()}
+    p = os.getpid()
+    for _ in range(24):
+        info = proc_info(p)
+        if not info:
+            break
+        pp = int(info.get('ppid') or 0)
+        if pp <= 1 or pp in skip:
+            break
+        skip.add(pp)
+        p = pp
+    try:
+        names = os.listdir('/proc')
+    except OSError:
+        names = []
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid <= 1 or pid in skip:
+            continue
+        info = proc_info(pid)
+        if not info or info.get('state') == 'Z':
+            continue
+        cmd = proc_cmdline(pid)
+        reasons = _owned_reasons(pid, info, meta, base, group_pgid)
+        if pid == group_pgid:
+            reasons = [x for x in reasons if x != '进程组']
+        if reasons:
+            owned.append({'pid': pid, 'reasons': reasons, 'cmd': _short_cmd(cmd)})
+            continue
+        if not base:
+            continue
+        hits = []
+        if any(base in a for a in cmd):
+            hits.append('命令行提到实例目录')
+        cwd = proc_cwd(pid)
+        if cwd and (cwd == base or cwd.startswith(base + os.sep)):
+            hits.append('工作目录在实例目录里')
+        env = proc_environ(pid)
+        for k, v in env.items():
+            if k.startswith('FCB_'):
+                continue
+            if v == base or v.startswith(base + os.sep):
+                hits.append('环境变量 ' + k + ' 指向实例目录')
+                break
+        if hits:
+            uncertain.append({'pid': pid, 'why': hits, 'cmd': _short_cmd(cmd)})
+    return owned, uncertain
+
+
+def _proc_same_alive(pid, start):
+    info = proc_info(pid)
+    if not info or info.get('state') == 'Z':
+        return False
+    if start and str(info.get('starttime') or '') != str(start):
+        return False
+    return True
+
+
+def cleanup_instance_processes(meta, group_pgid):
+    """收服务残留的子进程：只收认准的（进程组 / FCB 环境里的实例路径），认不准的不杀，返回回执明细。"""
+    killed, left = [], []
+    uncertain = []
+    for _ in range(3):
+        owned, uncertain = scan_instance_processes(meta, group_pgid)
+        if not owned:
+            break
+        for row in owned:
+            pid = row['pid']
+            info = proc_info(pid)
+            if not info or info.get('state') == 'Z':
+                continue
+            reasons = _owned_reasons(pid, info, meta, str(meta.get('base') or '').rstrip('/'), group_pgid)
+            if not reasons:
+                continue
+            start = info.get('starttime') or ''
+            ok, err = _signal_pid(pid, signal.SIGTERM)
+            if ok:
+                deadline = time.time() + 2.0
+                while time.time() < deadline and _proc_same_alive(pid, start):
+                    time.sleep(0.05)
+            if _proc_same_alive(pid, start):
+                ok2, err2 = _signal_pid(pid, signal.SIGKILL)
+                deadline = time.time() + 3.0
+                while time.time() < deadline and _proc_same_alive(pid, start):
+                    time.sleep(0.05)
+                if _proc_same_alive(pid, start):
+                    left.append({'pid': pid, 'why': '子进程没收掉', 'cmd': row.get('cmd', ''),
+                                 'error': err2 or err or ''})
+                    continue
+            killed.append({'pid': pid, 'reasons': row.get('reasons') or reasons, 'cmd': row.get('cmd', '')})
+    owned, uncertain = scan_instance_processes(meta, group_pgid)
+    for row in owned:
+        left.append({'pid': row['pid'], 'why': '子进程还在', 'cmd': row.get('cmd', '')})
+    return killed, left, uncertain
+
+
+def _temp_roots():
+    roots = set()
+    for p in (tempfile.gettempdir(), '/tmp'):
+        if p:
+            roots.add(os.path.realpath(p))
+    return roots
+
+
+def check_base_dir(base):
+    """只认系统临时目录下的 yonty-verify- 开头、属于自己、不是软链的真目录。返回 (合规否, 原因, 存在否)。"""
+    if not base or not isinstance(base, str):
+        return False, 'meta 里没记 base 目录', False
+    p = os.path.abspath(base)
+    if os.path.normpath(base) != p:
+        return False, f'base 不是绝对规范路径：{base}', os.path.lexists(p)
+    name = os.path.basename(p)
+    parent = os.path.dirname(p)
+    if not name.startswith('yonty-verify-'):
+        return False, f'base 不在系统临时目录下（名字不是 yonty-verify- 开头）：{base}', os.path.lexists(p)
+    if os.path.realpath(parent) not in _temp_roots():
+        return False, f'base 的上级目录不是系统临时目录：{base}', os.path.lexists(p)
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return True, '', False
+    except OSError as e:
+        return False, f'看不了 base：{type(e).__name__}: {e}', True
+    if stat.S_ISLNK(st.st_mode):
+        return False, f'base 是软链，不跟：{base}', True
+    if not stat.S_ISDIR(st.st_mode):
+        return False, f'base 不是目录：{base}', True
+    if hasattr(os, 'getuid') and st.st_uid != os.getuid():
+        return False, f'base 不属于当前用户：{base}', True
+    return True, '', True
+
+
+def remove_instance_base(base):
+    valid, why, exists = check_base_dir(base)
+    if not valid:
+        return False, why
+    if not exists:
+        return True, ''
+    try:
+        shutil.rmtree(base)
+    except FileNotFoundError:
+        return True, ''
+    except OSError as e:
+        return False, f'{type(e).__name__}: {e}'
+    if os.path.lexists(base):
+        return False, f'删了以后目录还在：{base}'
+    return True, ''
+
+
 def stop_instance(run, keep=False):
     """stop 的实体（cmd_stop 和 real 模式 start 失败时共用）：只关这个运行目录里的实例，核对进程退出、实例目录删除，
-    默认连运行目录一起删（keep=True 保留）。返回回执 dict，ok 是各项核对都过了。"""
+    默认连运行目录一起删（keep=True 保留）。服务连不上时按 server.json 里记的 pid 核对身份：真退出了（或 pid 被占了）
+    就直接按目录收（子进程、临时实例目录、运行目录）；进程还在但 ping 超时就先 SIGTERM 等 5 秒再 SIGKILL，再按目录收。
+    返回回执 dict，ok 是各项核对都过了。"""
+    if not os.path.exists(run):
+        return {'ok': False, 'run': run, 'already_stopped': True,
+                'error': f'运行目录已经不在了：这个实例已经收过尾，不用再 stop（{run}）',
+                'hint': f'要再验就重新 {CTL} start 一个；已经收掉的运行目录不用重复 stop'}
+    if not os.path.exists(os.path.join(run, 'server.json')):
+        return {'ok': False, 'run': run, 'already_stopped': True,
+                'error': '运行目录里没有 server.json：不是 ctl 起的实例，或者已经收过尾，不用再 stop',
+                'hint': f'{CTL} start 另起一个；只有 ctl start 出来的运行目录才能 stop'}
     meta = run_meta(run)
     pid = meta.get('pid')
+    base = meta.get('base') or ''
     instance = ''
     agents = None
+    ping, ping_err = _request(run, 'ping', timeout=10, meta=meta)
+    ping_ok = ping is not None and not ping_err
+    if ping_ok:
+        instance = ping.get('instance') or ''
+        agents = ping.get('agents')
+    identity_verified = bool(ping_ok)
+    pid_reused = False
+    hung_killed = None
+    stop_res = None
+    stop_err = None
+    if ping_ok:
+        stop_res, stop_err = _request(run, 'stop', timeout=60, meta=meta)
+        if stop_err:
+            ours, _ = service_status(meta)
+            if ours:
+                identity_verified = True
+                hung_killed = stop_service_process(meta, grace=5.0)
+        elif isinstance(stop_res, dict) and stop_res.get('ok'):
+            deadline = time.time() + 30
+            while service_status(meta)[0] and time.time() < deadline:
+                time.sleep(0.1)
+    else:
+        ours, why = service_status(meta)
+        if ours:
+            identity_verified = True
+            hung_killed = stop_service_process(meta, grace=5.0)
+        elif str(why).startswith('pid 被别的进程'):
+            pid_reused = True
+    alive_ours, pid_reason = service_status(meta)
+    exited = not alive_ours
+    forced_dir_cleanup = (not ping_ok) or bool(hung_killed)
+
+    # 收服务起过的残留子进程（只认记下的进程组或 FCB 环境里的实例路径；认不准的不杀，列在回执里）
+    killed_procs, left_procs, uncertain = [], [], []
+    group_pgid = 0
+    pid_num = _as_pid(pid)
+    raw_pgid = meta.get('pgid')
     try:
-        pg = call(run, 'ping', timeout=10) or {}
-        instance = pg.get('instance') or ''
-        agents = pg.get('agents')
-    except SystemExit:
-        pass
-    r = call(run, 'stop', timeout=60)
-    if not r.get('ok'):
-        return r
-    deadline = time.time() + 30
-    while pid_alive(pid) and time.time() < deadline:
-        time.sleep(0.1)
-    exited = not pid_alive(pid)
-    instance_deleted = bool(instance) and not os.path.exists(instance)
+        pgid = int(raw_pgid or 0)
+    except (TypeError, ValueError):
+        pgid = 0
+    if raw_pgid is None:
+        if identity_verified and pid_num:
+            group_pgid = pid_num
+    elif pgid > 1 and pgid == pid_num:
+        info = proc_info(pid_num)
+        if not info or info.get('state') == 'Z' or alive_ours:
+            group_pgid = pgid
+        else:
+            group_pgid = 0   # pid 被别的进程占了，不按这个组的头收，免得误伤
+    if exited:
+        killed_procs, left_procs, uncertain = cleanup_instance_processes(meta, group_pgid)
+
     cleanup = None
     cleanup_inner = None
     cp = os.path.join(run, 'cleanup.json')
@@ -439,10 +944,35 @@ def stop_instance(run, keep=False):
             cleanup_inner = cleanup.get('cleanup') if isinstance(cleanup, dict) and isinstance(cleanup.get('cleanup'), dict) else cleanup
         except (OSError, ValueError):
             cleanup = None
+    real_left = list((cleanup_inner or {}).get('left') or []) if cleanup_inner is not None else []
+
+    # 只删 meta 里记的 base 目录：必须是系统临时目录下 yonty-verify- 开头的真目录、属于自己、不跟软链。
+    base_deleted = False
+    base_error = ''
+    if base:
+        base_deleted, base_error = remove_instance_base(base)
+    else:
+        base_error = 'meta 里没记 base 目录，不能按目录收'
+    if not instance and base:
+        instance = os.path.join(base, 'home', 'bots', 'demo')
+    instance_deleted = bool(base_deleted and (not instance or not os.path.lexists(instance)))
+
+    leftovers = []
+    for row in left_procs:
+        leftovers.append(f"进程 {row['pid']}（{row.get('why', '')}）：{row.get('cmd', '')}")
+    for row in uncertain:
+        leftovers.append(f"认不准没杀：进程 {row['pid']}（{'、'.join(row.get('why') or [])}）：{row.get('cmd', '')}")
+    if not base_deleted:
+        leftovers.append(f'实例目录：{base or "（meta 没记 base）"}（{base_error or "没删掉"}）')
+    if not exited:
+        leftovers.append(f'服务进程：pid {pid}（{pid_reason}）还在')
+    if real_left:
+        leftovers.append('真智能体子进程没收掉：' + json.dumps(real_left, ensure_ascii=False))
+
     run_deleted = False
     run_kept = bool(keep)
     delete_error = ''
-    if exited and instance_deleted and not keep:
+    if not keep and not leftovers:
         if not run_dir_inside_runs(run):
             delete_error = '运行目录不在 _tmp/verify/ 下，ctl 不删它'
         else:
@@ -453,19 +983,47 @@ def stop_instance(run, keep=False):
             except OSError as e:
                 delete_error = f'{type(e).__name__}: {e}'
         run_deleted = not os.path.exists(run)
+    if delete_error:
+        leftovers.append(f'运行目录：{run}（{delete_error}）')
+    elif not keep and os.path.exists(run):
+        leftovers.append(f'运行目录：{run}')
+    if keep and os.path.exists(run):
+        run_kept = True
+
+    r = dict(stop_res) if isinstance(stop_res, dict) else {}
     r.update(pid=pid, pid_exited=exited, instance_dir=instance, instance_dir_deleted=instance_deleted,
              run_dir_kept=run_kept, run_dir_deleted=run_deleted,
              evidence_note='证据默认在 _tmp/verify/evidence/，不进仓库；合并请求正文贴关键证据，不提交证据文件')
-    if agents: r['agents'] = agents
-    if cleanup is not None: r['real_cleanup'] = cleanup
-    leftover = bool(cleanup_inner is not None and cleanup_inner.get('left'))
+    if base:
+        r['base'] = base
+    if pid_reused:
+        r['pid_reused'] = True
+        r['pid_reused_detail'] = pid_reason
+    if killed_procs:
+        r['killed_processes'] = killed_procs
+    if hung_killed is not None:
+        r['hung_service'] = hung_killed
+    if uncertain:
+        r['uncertain_processes'] = uncertain
+    if forced_dir_cleanup:
+        r['stopped_by'] = 'dirs'
+        r['note'] = '服务已经不在，按目录收的'
+    if agents:
+        r['agents'] = agents
+    if cleanup is not None:
+        r['real_cleanup'] = cleanup
     if delete_error:
         r['run_dir_delete_error'] = delete_error
-    r['ok'] = bool(exited and instance_deleted and (run_kept or run_deleted) and not delete_error and not leftover)
-    if leftover:
-        r['hint'] = 'stop 后还有真智能体子进程没收掉：' + json.dumps(cleanup_inner['left'], ensure_ascii=False)
-    elif not r['ok']:
-        r['hint'] = '进程、实例目录或运行目录的收尾核对没过；保留现场排查。若是实例自己的清理问题，看运行目录 server.log（没删时）'
+    if base_error:
+        r['base_delete_error'] = base_error
+    r['left'] = leftovers
+    r['ok'] = bool(exited and instance_deleted and (run_kept or run_deleted) and not delete_error
+                   and not leftovers and not real_left)
+    if not r['ok']:
+        if leftovers:
+            r['hint'] = 'stop 没收干净，还剩：' + '；'.join(leftovers) + '。保留现场排查；若是实例自己的清理问题，看运行目录 server.log（没删时）'
+        else:
+            r['hint'] = '进程、实例目录或运行目录的收尾核对没过；保留现场排查。若是实例自己的清理问题，看运行目录 server.log（没删时）'
     return r
 
 
@@ -656,10 +1214,21 @@ def serve(run):
                 c.setdefault('tasks', {})['default_agent'] = 'claude'
                 c['disable_mcp'] = True
             if patch_text: merge_cfg(c, json.loads(patch_text))
+            # webhook 监听只许在本机回环地址，端口交给系统随机分（127.0.0.1:0）；--cfg 自己写了也只收回环地址。
+            whc = c.setdefault('webhook', {})
+            if not whc.get('listen'):
+                whc['listen'] = '127.0.0.1:0'
+            if not is_loopback_listen(whc['listen']):
+                raise ValueError(f'ctl 的 webhook 监听只许在回环地址（127.0.0.1、localhost、::1），不收 {whc["listen"]!r}')
         e = A.Inst(case, welcomed=False, cfg_patch=cfg_patch, base_dir=os.environ.get('YONTY_VERIFY_BASE') or None)   # 验证实例按第一次上手算：主人的第一句私聊能收到固定欢迎（测试夹具默认相反）；base 固定后 restart 能复用同一实例
         if os.environ.get('YONTY_VERIFY_STREAM') == 'real':
             e.b.stream_claude = e.real_stream   # 只换读流和起进程这一层；HOME/PATH/IM 仍是夹具，配合 --cfg 指向假 CLI 验别家主控
-        real_info = enable_real_agents(e) if agents_mode == 'real' else {}
+        ident_srv = None
+        if agents_mode == 'real':
+            real_info = enable_real_agents(e)
+        else:
+            real_info = {}
+            ident_srv = e.b.ident_start()   # 成员进程里的 tasks.py 命令走真身份套接字，不再报“服务没在跑”
         orig_respond = e.respond
         chat_queue = []
 
@@ -880,6 +1449,187 @@ def serve(run):
                 e.drain()
                 pump_delivery()
 
+        if cmd == 'hook-add':
+            # 建外部事件来源的监听：完全走主人私聊建的那条路——hook_command('add') 生成权限请求，
+            # 主人 /allow pN 经 perm_command -> perm_decide -> hook_apply -> hook_reload 起真 HTTP 监听。
+            name = str(args.get('name') or '').strip()
+            kind = str(args.get('kind') or 'hmac')
+            if not name:
+                return {'ok': False, 'error': 'hook-add 要写 --name', 'hint': f'{CTL} hook-add --run … --name <来源名>'}
+            if kind != 'hmac':
+                return {'ok': False, 'error': f'ctl hook-add 目前只验 hmac 来源，不收 {kind}', 'hint': '--kind 写 hmac（默认）'}
+            if args.get('task') and args.get('member'):
+                return {'ok': False, 'error': '--task 和 --member 只能写一个', 'hint': '挂到既有任务用 --task，挂到成员用 --member'}
+            secret_file = args.get('secret_file') or ''
+            if not secret_file:
+                secret_file = os.path.join(run, 'hook-' + uuid.uuid4().hex[:6] + '.key')
+                try:
+                    with open(secret_file, 'w', encoding='utf-8') as f: f.write(secrets.token_hex(32))
+                    os.chmod(secret_file, 0o600)
+                except OSError as ex:
+                    return {'ok': False, 'error': f'写临时密钥文件失败：{type(ex).__name__}: {ex}'}
+            P = e.t._mod('perms')
+            tk = e.t._me()
+            try:
+                before_ids = {x.get('id') for x in P.load(tk)['reqs']}
+            except Exception:
+                before_ids = set()
+            try:
+                ok, msg = e.b.hook_command('add', {'name': name, 'kind': kind, 'rate': int(args.get('rate') or 60),
+                                                   'secret_file': secret_file, 'why': str(args.get('why') or '验证 webhook 入口')},
+                                           by=e.b.OWNER_NAME)
+            except Exception as ex:
+                return {'ok': False, 'error': f'{type(ex).__name__}: {ex}', 'hint': '看运行目录 server.log'}
+            if not ok:
+                return {'ok': False, 'error': str(msg), 'hint': '来源名、密钥文件或参数不对；看 /webhook 和 hook --do add 的说明'}
+            reqs = P.load(tk)['reqs']
+            new = [x for x in reqs if x.get('id') not in before_ids and ((x.get('exec') or {}).get('spec') or {}).get('name') == name]
+            if not new:
+                new = [x for x in reqs if x.get('id') not in before_ids]
+            if not new:
+                return {'ok': False, 'error': f'hook_command add 没生成权限请求：{msg}', 'hint': '看 state/decisions.jsonl'}
+            pid = new[-1]['id']
+            approve_txt = str(e.b.perm_command(e.ev('/allow ' + pid), '/allow ' + pid, True) or '')
+            srv = getattr(e.b, 'WH_SRV', None)
+            if srv is None:
+                return {'ok': False, 'error': f'允许后监听没起来：{approve_txt}', 'permission_request': pid,
+                        'hint': '看运行目录 server.log 和 state/decisions.jsonl'}
+            host, port = srv.server_address[0], int(srv.server_address[1])
+            if not is_loopback_listen(f'{host}:{port}'):
+                return {'ok': False, 'error': f'监听没在回环地址：{host}:{port}'}
+            actual_listen = f'127.0.0.1:{port}'
+            e.b.WH['listen'] = actual_listen   # 配置里写的是 127.0.0.1:0；/webhook 和回执给实际分到的端口
+            approve_txt = approve_txt.replace('127.0.0.1:0', actual_listen)
+            out = {'ok': True, 'name': name, 'kind': kind, 'permission_request': pid, 'allow_reply': approve_txt,
+                   'listen': actual_listen, 'port': port, 'url': f'http://{actual_listen}/hook/{name}',
+                   'path': f'/hook/{name}', 'secret_file': secret_file,
+                   'next': f"{CTL} hook-send --run '{run}' --name {name} --body '{{\"hello\":\"world\"}}'"}
+            if args.get('member'):
+                member_name = str(args['member'])
+                ctx = {'by': e.b.OWNER_NAME, 'project': '', 'write': True, 'notify': lambda s: None,
+                       'creator': {'owner': True, 'private': True, 'name': e.b.OWNER_NAME}}
+                req = {'do': 'add', 'member': member_name, 'source': name, 'match': str(args.get('match') or ''),
+                       'session': '接着', 'text': str(args.get('note') or '外部事件来了，按自己本来的权限处理')}
+                wok, wmsg = e.t.members.command(tk, 'trigger', req, ctx)
+                out['watch'] = {'target': 'member:' + member_name, 'ok': bool(wok), 'msg': str(wmsg)}
+                if not wok:
+                    out.update(ok=False, error='监听建好了，但挂成员触发器没成：' + str(wmsg))
+            elif args.get('task'):
+                wok, wmsg = e.b.watch_command('add', str(args['task']), name,
+                                              str(args.get('match') or ''), str(args.get('note') or ''))
+                out['watch'] = {'target': 'task:' + str(args['task']), 'ok': bool(wok), 'msg': str(wmsg)}
+                if not wok:
+                    out.update(ok=False, error='监听建好了，但挂任务 watch 没成：' + str(wmsg))
+            return out
+
+        if cmd == 'hook-send':
+            # 向监听投一次真事件：真 HTTP POST 打到本机回环地址上这个监听实际绑的随机端口，带真 HMAC 签名（或故意签错）。
+            name = str(args.get('name') or '').strip()
+            src = (e.b.WH.get('sources') or {}).get(name)
+            if not src:
+                return {'ok': False, 'error': f'没有这个外部事件来源：{name}',
+                        'hint': f"先用 {CTL} hook-add --run … --name {name} 建一个监听"}
+            srv = getattr(e.b, 'WH_SRV', None)
+            if srv is None:
+                return {'ok': False, 'error': '监听没在跑', 'hint': f'{CTL} hook-add --run … --name {name} 建一个监听'}
+            host, port = srv.server_address[0], int(srv.server_address[1])
+            if not is_loopback_listen(f'{host}:{port}'):
+                return {'ok': False, 'error': f'监听不在回环地址：{host}:{port}'}
+            body = str(args.get('body') or '{}').encode('utf-8')
+            did = str(args.get('delivery') or ('ctl-' + uuid.uuid4().hex[:12]))
+            event = str(args.get('event') or 'test')
+            ts = str(int(time.time()))
+            secret = str(src.get('secret') or '')
+            signed_secret = secret
+            if args.get('bad_signature'):
+                signed_secret = (secret + '-wrong') if secret else 'wrong'
+            sig = 'sha256=' + hmac.new(signed_secret.encode(), ts.encode() + b'.' + body, hashlib.sha256).hexdigest()
+            headers = {'Content-Type': 'application/json', 'X-Yonty-Timestamp': ts,
+                       'X-Yonty-Signature': sig, 'X-Yonty-Delivery': did, 'X-Yonty-Event': event}
+            url = f'http://{host}:{port}/hook/{name}'
+            before_watches = {w.get('ref'): w.get('fired', 0) for w in e.b.wh.watches(e.b.ROOT)}
+            before_tasks = {t['id'] for t in e.t.all_tasks()}
+            status, text = None, ''
+            try:
+                req = urllib.request.Request(url, data=body, headers=headers, method='POST')
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # 回环请求不走任何代理
+                with opener.open(req, timeout=15) as resp:
+                    status = resp.status
+                    text = resp.read().decode('utf-8', 'replace')
+            except urllib.error.HTTPError as er:
+                status = er.code
+                try: text = er.read().decode('utf-8', 'replace')
+                except Exception: text = ''
+            except Exception as ex:
+                return {'ok': False, 'error': f'HTTP 请求没发成：{type(ex).__name__}: {ex}', 'url': url}
+            messages = []
+            if status == 200:
+                # 监听线程已经在回 HTTP 前办完 hook_handle；再推一拍，让被叫醒的任务真的开工、投递。
+                mbefore = len(e.sent)
+                pump_once()
+                messages = [normalize_sent(x) for x in e.sent[mbefore:]]
+            fired = [w.get('ref') for w in e.b.wh.watches(e.b.ROOT)
+                     if w.get('fired', 0) > before_watches.get(w.get('ref'), 0)]
+            new_tasks = [task_brief(t, e) for t in e.t.all_tasks() if t['id'] not in before_tasks]
+            return {'ok': True, 'name': name, 'status': status, 'body': text, 'signed': not bool(args.get('bad_signature')),
+                    'delivery': did, 'url': url, 'fired': fired, 'new_tasks': new_tasks, 'messages': messages,
+                    'next': f'{CTL} tasks --run … 看触发的活；签错名时 status 是 401、fired 为空'}
+
+        if cmd == 'task-cmd':
+            # 以某个在跑任务的身份执行 tasks.py 命令：服务起子进程并登记 pid（和产品 popen 起 runner 一样），
+            # 子进程连真身份套接字，ident_serve 用 SO_PEERCRED 认出它并经任务记录办命令。
+            t = resolve_task(args.get('task'))
+            if not t:
+                return {'ok': False, 'error': f"没有这个任务：{args.get('task')}", 'hint': f'{CTL} tasks --run … 看任务编号和短名'}
+            if t.get('status') == 'approved':
+                pump_once()
+                t = e.t.load(t['id']) or t
+            if t.get('status') != 'running':
+                return {'ok': False, 'error': f"任务 {args.get('task')} 现在是 {t.get('status')}，不在跑",
+                        'task': task_brief(t, e), 'hint': f'先 {CTL} tick --run … 让排着的任务开工'}
+            argv = [str(x) for x in (args.get('argv') or [])]
+            if not argv:
+                return {'ok': False, 'error': 'task-cmd 要写 tasks.py 子命令',
+                        'hint': f"{CTL} task-cmd --run R --task proj#2 -- handback --verdict done"}
+            tasks_py = str(e.inst / 'tasks.py')
+            env = e.clean_env(FCB_TASK_ID=str(t['id']))
+            timeout = float(args.get('timeout') or 60)
+            p = subprocess.Popen([sys.executable, tasks_py, *argv], cwd=str(e.inst), env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                 text=True, start_new_session=True)
+            try:
+                e.b.grant(p.pid, {'task': t['id']})
+            except Exception:
+                pass
+            timed_out = False
+            try:
+                out, err = p.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                p.kill()
+                out, err = p.communicate()
+            finally:
+                try: e.b.ungrant(p.pid)
+                except Exception: pass
+            out, err = out or '', err or ''
+            receipt = None
+            for line in reversed(out.strip().splitlines()):
+                try:
+                    v = json.loads(line)
+                    if isinstance(v, dict): receipt = v; break
+                except ValueError:
+                    continue
+            now = e.t.load(t['id']) or t
+            e.drain()
+            res = {'ok': (not timed_out and p.returncode == 0), 'exit': p.returncode, 'stdout': out, 'stderr': err,
+                   'receipt': receipt, 'task': task_brief(now, e), 'argv': argv}
+            if timed_out:
+                res['error'] = f'tasks.py 命令 {timeout} 秒内没结束，已按 pid 结束'
+            elif p.returncode != 0:
+                res['error'] = ((receipt or {}).get('msg') or (receipt or {}).get('error')
+                                or err.strip() or out.strip() or f'tasks.py 退出码 {p.returncode}')
+            return res
+
         if cmd == 'tick':
             before = len(e.sent)
             pump_once()
@@ -977,6 +1727,40 @@ def serve(run):
     print(f'实例就绪：{e.inst}，端口 {httpd.server_address[1]}', flush=True)
     while not STOP:
         httpd.handle_request()
+
+    def close_listener():
+        """收尾先关外部事件监听：不再收请求，套接字端口释放，不留监听线程。"""
+        try:
+            srv = getattr(e.b, 'WH_SRV', None)
+            if srv is not None:
+                e.b.WH_SRV = None
+                srv.shutdown()
+                srv.server_close()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
+    def close_identity():
+        """收掉身份套接字：关监听、摘掉 state/ident.sock；--keep / restart 保留实例目录时也不留残留套接字。"""
+        try:
+            home = e.b._ident_home(e.t.SOCK)
+            srv = ident_srv
+            if srv is None and getattr(home, 'sock', None):
+                srv = home.sock()
+            if srv is not None:
+                e.b._ident_close(srv)
+            home.sock = None
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        try:
+            os.unlink(e.t.SOCK)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            import traceback
+            traceback.print_exc()
+
     if agents_mode == 'real':
         cleanup = None
         try:
@@ -990,6 +1774,8 @@ def serve(run):
                           f, ensure_ascii=False, indent=1)
         except Exception:
             pass
+    close_listener()
+    close_identity()
     try:
         e.drain()
     except Exception:
@@ -1134,6 +1920,39 @@ def main():
     p.add_argument('--timeout', type=float, default=120)
     p.add_argument('--out')
     p.set_defaults(fn=cmd_event)
+
+    p = sub.add_parser('hook-add', help='建一个外部事件监听：走主人私聊那条路（tasks.py hook --do add 生权限请求、主人 /allow pN 后当场起监听），只听 127.0.0.1 随机端口；可顺手挂 --task 或 --member')
+    p.add_argument('--run', required=True)
+    p.add_argument('--name', required=True, help='来源名，就是 /hook/<名字> 最后一段')
+    p.add_argument('--kind', default='hmac', help='验签方式（目前 ctl 只验 hmac，默认也是 hmac）')
+    p.add_argument('--secret-file', help='密钥文件（绝对路径，普通文件，不在实例目录里）；不写就由 ctl 在运行目录里生成一把')
+    p.add_argument('--why', default='验证 webhook 入口', help='权限请求里写的用途')
+    p.add_argument('--task', default='', help='把事件交给这个任务（短名#N）')
+    p.add_argument('--member', default='', help='把事件交给这个成员（按成员身份跑一次）')
+    p.add_argument('--match', default='', help='只把正文含这段文字的事件交出去；不写就是都交')
+    p.add_argument('--note', default='', help='每次来了要做的说明')
+    p.add_argument('--out')
+    p.set_defaults(fn=cmd_hook_add)
+
+    p = sub.add_parser('hook-send', help='向 ctl hook-add 建好的监听投一次真事件：真 HTTP POST 打到本机回环地址的随机端口，带真签名；--bad-signature 故意签错')
+    p.add_argument('--run', required=True)
+    p.add_argument('--name', required=True, help='来源名（hook-add 的那个 --name）')
+    p.add_argument('--body', help='事件正文（默认 {}）')
+    p.add_argument('--body-file', help='正文写在文件里；写 - 从标准输入读')
+    p.add_argument('--bad-signature', action='store_true', help='故意用错密钥签名，看被拒（401、不触发）')
+    p.add_argument('--delivery', default='', help='投递号；不写自动生成')
+    p.add_argument('--event', default='test', help='事件名（X-Yonty-Event 头）')
+    p.add_argument('--timeout', type=float, default=60)
+    p.add_argument('--out')
+    p.set_defaults(fn=cmd_hook_send)
+
+    p = sub.add_parser('task-cmd', help='以某个在跑任务的身份执行 tasks.py 命令（申请权限、交活等）：服务起子进程并登记身份，走真身份套接字和任务记录')
+    p.add_argument('--run', required=True)
+    p.add_argument('--task', required=True, help='任务编号或短名（如 proj#2）；任务要在跑（approved 会先推一拍开工）')
+    p.add_argument('--timeout', type=float, default=60, help='等命令结束的秒数（默认 60）')
+    p.add_argument('--out')
+    p.add_argument('cmd', nargs=argparse.REMAINDER, help='tasks.py 子命令和参数，写在 -- 后面，例如 handback --verdict done')
+    p.set_defaults(fn=cmd_task_cmd)
 
     p = sub.add_parser('doctor', help='体检（只读）：进程在、端口应答、实例目录在、假命令在 PATH 最前、不连真服务')
     p.add_argument('--run', required=True)
