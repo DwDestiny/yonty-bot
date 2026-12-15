@@ -3016,7 +3016,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         tk.decide(tk.tr("member.decide.direct_question"), member=name, why=tk.tr("member.direct.question_why"))
         return "answered", hit, tk.member_progress_text(name, hit)
     root = None
-    force_new = bool((owner or handoff) and need)   # 非主人经主控转来的原话也进需求链：挂哪件根照样认 --need
+    force_new = bool(need and (owner or handoff or need == "new"))   # 非主人经主控转来的原话也进需求链：挂哪件根照样认 --need；need=new 是调用方定下的新根（服务兜底），群聊里既没有主人身份也不是 handoff，照样建新根、不进成员在办的那一轮
     if force_new:
         if need == "new":
             if handoff:

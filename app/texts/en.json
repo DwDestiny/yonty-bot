@@ -2624,5 +2624,12 @@
   "；这个项目开着的线：{0}": "; open lines in this project: {0}",
   "？": "?",
   "｜交给 {0}｜{1}｜来过 {2} 次": " | to {0} | {1} | fired {2} time|times",
-  "｜含“{0}”": " | contains \"{0}\""
+  "｜含“{0}”": " | contains \"{0}\"",
+  "……（截断，全文用 tasks.py chatlog 读）": "… (truncated; read the full text with tasks.py chatlog)",
+  "--of 要写主人那句话的消息号": "--of needs the message ID of the owner's message",
+  "--of {0}：这个会话没记下这条消息（只认主控在这个会话里看过的）": "--of {0}: this message is not recorded in this chat (only what the coordinator has seen in this chat counts)",
+  "--of {0}：这句不是主人说的": "--of {0}: this message was not sent by the owner",
+  "--of {0}：这句已经记到别的需求上了": "--of {0}: this message is already recorded on another need",
+  "没写来源会话": "no source chat is recorded",
+  "读来源会话没成：{0}": "reading the source chat failed: {0}"
 }

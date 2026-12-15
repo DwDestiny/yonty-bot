@@ -1891,7 +1891,22 @@ def need_origin(text, src=None, idem="", ts=None, initiator=None):
 
 
 def empty_need(origin_missing=True):
-    return {"origin": [], "rules": [], "origin_missing": bool(origin_missing), "closed": 0}
+    return {"origin": [], "rules": [], "source": [], "origin_missing": bool(origin_missing), "closed": 0}
+
+
+def append_need_source(root, rows):
+    """把一件活的来由记到需求根上（need.source）：主控转交那一轮服务给它看过的消息原文（前文、被引用的那条、主人那一句），
+    谁说的、什么时候。按消息号去重、只增不改；原件包里印成“来由”一节。rows 是服务按会话记事取的，不收模型转述。"""
+    if not root or not rows: return root
+    need = dict(root.get("need") or empty_need(True))
+    have = {x.get("mid") for x in need.get("source") or []}
+    need["source"] = list(need.get("source") or []) + [dict(x, at=time.time()) for x in rows if isinstance(x, dict) and x.get("mid") and x.get("mid") not in have]
+    return update(root["id"], need=need)
+
+
+def _source_line(x):
+    who = tr("tree.entry.source_owner", name=x.get("who") or x.get("uid") or "?") if x.get("owner") else (x.get("who") or x.get("uid") or "?")
+    return tr("tree.entry.source_line", time=_fmt_entry_time(x.get("ts")), who=who, text=x.get("text") or "")
 
 
 def _hash_text(text):
@@ -2405,6 +2420,7 @@ def need_context_block(t, cloud=False):
         brief = (root.get("brief") or t.get("brief") or "").strip()
         lead = [(tr("tree.ctx.origin_missing"), True)]
         if brief: lead += [(tr("tree.ctx.brief_head"), True), (_flat_block_text(brief[:1000]), True)]
+    if not cloud and ((root.get("need") or {}).get("source") or []): lead.append((tr("tree.ctx.source_hint"), True))   # 群里带出来的活：指一下原件包的“来由”一节（那一节全文只在 need.txt 里）
     if cloud:
         rlines = _cloud_rules_lines(t, root, cfg)
         if rlines: mid.append((tr("tree.ctx.rules") + "\n" + "\n".join(rlines), False))   # 规矩节选独立预算，不挤原话的 4000
@@ -2506,6 +2522,10 @@ def need_package_text(t):
         brief = (root.get("brief") or t.get("brief") or "").strip()
         if brief: lines += [tr("tree.ctx.brief_head"), brief]
     else: lines.append(tr("tree.pkg.none"))
+    source = ((root or {}).get("need") or {}).get("source") or []
+    if source:   # 来由：转交那一轮服务给主控看过的消息原文（主人原话之外的那几条也在），原件、不转述
+        lines.append(tr("tree.pkg.source"))
+        lines += [_source_line(x) for x in source]
     if chain["adds"]:
         lines.append(tr("tree.pkg.path_adds"))
         lines += [_add_line(a, x) for a, x in chain["adds"]]
@@ -4396,7 +4416,7 @@ SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
 MEMBER_CMD = None   # bridge 设：成员的任务办 member、line、trigger、dispatch、instruct、plan、board（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
 FOLLOW_PUT = None   # bridge 设：根下再起一轮时把主人原话写进新节点收件箱：(任务号, 谁, 是不是主人, 原话, 幂等键, 来源, 预算回执)。写口是 bridge_commands.task_follow_put 已登记的那一处
-MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "history", "grant", "fetch")
+MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "history", "grant", "fetch", "chatlog")
 
 def _stat(pid):
     try:

@@ -346,12 +346,14 @@ def _box_now_impl(pid, op, req):
         return {"err": T('出错了（{0}）', type(x).__name__)}
 
 
-def note_need_missing(key, member, words):
-    """记一次“转交没写 --need、成员名下有根，被拒”（约定 2.8 硬的第 2、3 条）：会话键 -> (该归属给谁的成员键, 主人这句, 这句被拒了几次)。
+def note_need_missing(key, member, words, of=""):
+    """记一次“转交没写 --need、成员名下有根，被拒”（约定 2.8 硬的第 2、3 条）：会话键 -> (该归属给谁的成员键, 叫起这一轮的这一句, 这句被拒了几次, --of 指的消息号)。
     同一句每被拒一次加一，换了一句从头数；一批里几条都缺、一次只算一次（调用方一批只记一次）。收尾时（bridge_turns.with_retry）看次数：
-    同一句被拒两次还不定，服务按新根办；只拒一次、主控改口不交了，不建根（主幕僚裁定，MR3 合入盲验收后 5）。"""
+    同一句被拒两次还不定，服务按新根办；只拒一次、主控改口不交了，不建根（主幕僚裁定，MR3 合入盲验收后 5）。
+    of：转交写了 --of 就记它指的第一句的消息号——这一笔办的主人是那一句，不是叫起这一轮的这一条，兜底建根时按它带原话；没写是空串。"""
+    of_mid = next((x for x in re.split(r"[,，\s]+", str(of or "")) if x.strip()), "")
     before = br.NEED_MISSING.get(key)
-    br.NEED_MISSING[key] = (member, words, before[2] + 1 if before and len(before) > 2 and before[1] == words else 1)
+    br.NEED_MISSING[key] = (member, words, before[2] + 1 if before and len(before) > 2 and before[1] == words else 1, of_mid)
 
 
 REC_REFS = {"handoff": ("to",), "dispatch": ("member",), "schedule": ("to",)}   # 收件格收的命令里写成员的字段（都是 members.REF_FIELDS 里的；键是操作机器名）
@@ -395,7 +397,7 @@ def box_rec(pid, recs):
                 if not e: recs, e = br.rec_refs(recs); e = e + whole if e else ""
                 if e:
                     miss = next((r for r in recs if r.get("_need_missing")), None)   # 转交没写 --need 而成员名下有根：记下该归属给谁，这一轮收尾时退回重写
-                    if miss: br.note_need_missing(b["key"], miss["_need_missing"], (owner_text or "").strip())
+                    if miss: br.note_need_missing(b["key"], miss["_need_missing"], (owner_text or "").strip(), miss.get("of"))
                     return False, e
                 new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
                 f, data = br._box_file(b["idem"]), {"key": b["key"], "blocks": list(b["blocks"]) + new, "quiet": b.get("quiet", False)}
@@ -582,7 +584,7 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
-TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "fetch")   # 成员的任务能交的办事命令（5.0 S4）；history 看自己名下的任务历史
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "fetch", "chatlog")   # 成员的任务能交的办事命令（5.0 S4）；history 看自己名下的任务历史
 READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
 
 
@@ -707,6 +709,7 @@ def task_cmd(me, op, req):
         return {"wire": w}
     if op == "grant": return br.grant_now(0, me, req)   # 沙箱里的任务经发件箱来：服务进程里按任务号认人，申请和分页读走同一张表
     if op == "fetch": return br.fetch_now(me, req)   # 任何在跑的任务都能取项目外仓库；同组织判断和批准都在 fetch_now 里
+    if op == "chatlog": return br.chat_log(me, req)   # 任何在跑的任务都能读自己来源会话的近期消息；会话只认任务记录里的来源，请求里没有能指到别处的参数
     if not m or m.get("status") != "active": return {"err": T('这个任务不属于在岗的成员，不能用 {0}：member、line、dispatch 这些只给成员的任务（项目主负责人、名下有线的成员）。', op)}
     shown = M.display(m)   # 给人看的写名字；认团队、记创建者身份用键（caller、member）
     req = {k: v for k, v in req.items() if k != "op"}
