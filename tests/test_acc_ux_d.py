@@ -197,12 +197,15 @@ class Checkpoint(Base):
         self.assert_checkpoint_sentence('/task info', self.say(f"/task info {self.ref(job)}"), job['budget'], self.ref(job))
 
     def test_coworker_dispatch_approval_shows_amount_cap_and_how_to_change_together(self):
-        """同事私聊派活，主人收到的审批快照：检查点同一段写金额、没有历史记录的含义和改法，并说明批准后就有花钱上限。"""
+        """同事私聊派活，主人收到的审批快照：同一行写金额、批准后到这个数会停、可复制的改法；依据（没有历史记录等）只在 /task info 里（主幕僚 12-15 裁定：审批正文只留批准要看的）。"""
         owner, _ = self.coworker_says(f"我这么派。\n\n[派活]\n仓库: {self.e.repo}\n标题: 同事派的活\n角色: 开发\n任务书:\n照做")
         job = self.e.by_title('同事派的活')
         self.assertIn('同事派的活', owner, f'夹具：主人私聊要收到审批快照：\n{owner}')
         self.assertTrue(NO_HISTORY.search(job.get('budget_why') or ''), '夹具：这件活的检查点应当没有历史记录')
-        self.assert_checkpoint_sentence('审批快照', owner, job['budget'], self.ref(job))
+        row = next((l for l in owner.splitlines() if '花费上限' in l), '')
+        self.assertRegex(row, money_re(job['budget']), owner); self.assertRegex(row, change_re(self.ref(job)), owner)
+        self.assertNotRegex(owner, NO_HISTORY)
+        self.assert_checkpoint_sentence('/task info', self.say(f"/task info {self.ref(job)}"), job['budget'], self.ref(job))
         with self.subTest(看='批准后会产生花钱上限'):
             self.assertRegex(owner, r"批准[^\n]{0,24}(?:上限|检查点|花钱|费用)|(?:上限|检查点)[^\n]{0,24}批准|once approved",
                              f'要说明批准后就会有花钱上限：\n{owner}')

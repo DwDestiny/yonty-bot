@@ -16,10 +16,11 @@ import subprocess
 import sys
 import time
 import types
-import unittest
+import unittest, unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_acc_tasktree_mr1 import Base, LEAD, last_json  # noqa: E402
+from test_team import block  # noqa: E402
 from bases import BOT, OWNER  # noqa: E402
 
 G, G2 = 'oc_g', 'oc_other'            # 项目群、别的群
@@ -80,6 +81,99 @@ class GroupSourceTest(Base):
         kids = self.kids(root['id'])
         self.assertEqual(len(kids), 1, f'根下要正好有一件工作节点：{kids!r}')
         return root, kids[0]
+
+    # ---------- 群友派活的权限请求要短 ----------
+
+    def test_groupmate_dispatch_permission_request_is_short_and_details_live_in_task_info(self):
+        """群友派活后主人收到的权限请求只留批准要看的：谁、派给谁、做什么、仓库或范围、花费上限一行、怎么批怎么拒；
+        任务书给前 600 字（批之前要看得到真正要干什么），更长的写明还剩多少、怎么看全；预算依据不放进请求正文，在 /task info 里看。"""
+        brief = '\n'.join(['把回调地址改成正式域名'] + [f'补充说明第{i}行' for i in range(2, 9)] + ['填' * 700, '末尾一句'])
+        reply = (f"好的。\n\n[派活]\n仓库: {self.e.repo}\n标题: 改回调地址\n角色: 开发\n验证: true\n任务书:\n{brief}\n[/派活]")
+        self.script([(reply, [])])
+        n0 = len(self.fake.outbox())
+        self.say('om_p5', '把回调地址改一下', '小B', B_ID)
+        asks = [r for r in self.fake.outbox()[n0:] if r.get('op') == 'ask' and r.get('question', {}).get('kind') == 'perm']
+        self.assertEqual(len(asks), 1, f'主人私聊要收到一条权限请求：{self.fake.outbox()[n0:]}')
+        q = asks[0]['question']
+        text, body = q['text'], q['body']
+        self.assertLessEqual(len(text), 1100, f'权限请求整段太长：{text}')
+        job = next(t for t in self.records().values() if t.get('title') == '改回调地址')
+        assignee = self.t.members.name_of(self.t._me(), job.get('member') or '') or ''
+        self.assertTrue(assignee, f'夹具：任务要有派给的人：{job}')
+        for want, why in (('小B', '谁'), (assignee, '派给谁'), ('改回调地址', '做什么'),
+                          ('回调地址改成正式域名', '任务书开头一行'), ('验证', '验证命令'),
+                          ('/allow ' + q['id'], '怎么批'), ('/deny ' + q['id'], '怎么拒')):
+            self.assertIn(want, text, f'权限请求少了{why}：{text}')
+        self.assertRegex(text, r'仓库|Repository|范围', f'权限请求要写仓库或范围：{text}')
+        self.assertRegex(text, r'花费上限|Spending cap', f'权限请求要有一行花费上限：{text}')
+        self.assertNotIn('没有同类任务的历史记录', text, f'预算依据不进请求正文：{text}')
+        self.assertIn('补充说明第8行', text, f'任务书后面几行也要看得到：{text}')
+        self.assertNotIn('末尾一句', text); self.assertIn(f"/task brief {self.t.ref(next(t for t in self.records().values() if t.get('title') == '改回调地址'))}", text, '太长的写明怎么看全')
+        for cmd in (f"/task {self.t.ref(job)}", f"/task info {self.t.ref(job)}"):
+            n1 = len(self.fake.outbox())
+            self.receive(cmd, sender=OWNER, chat='oc_p', chat_type='p2p', sender_name='小王')
+            detail = '\n'.join(str(r.get('text')) for r in self.fake.outbox()[n1:] if r.get('op') == 'reply')
+            self.assertIn('没有同类任务的历史记录', detail, f'预算依据要在已有的任务详情里看（{cmd}）：{detail}')
+            self.assertIn(f"{self.t.ref(job)} 预算加到", detail, f'改法要在已有的任务详情里看（{cmd}）：{detail}')
+
+    # ---------- /tasks 只看自己的 ----------
+
+    def test_groupmate_tasks_says_own_scope_and_never_leaks_other_tasks(self):
+        """群友发 /tasks：没有自己的任务时说“你还没有任务、这里只列你自己的”，有任务时抬头也写明只列你自己的，
+        主人或别人的任务不露出来。"""
+        self.e.task(owner=True, title='主人的秘密任务', chat=G, chat_type='group',
+                    origin={'channel': 'fake', 'chat_id': G, 'chat_type': 'group', 'message_id': 'om_o1', 'key': 'fake:grp:' + G})
+        def tasks_as_b():
+            n = len(self.fake.outbox())
+            self.receive('/tasks', sender=B_ID, chat=G, chat_type='group', sender_name='小B', mentions=[{'id': BOT}])
+            return '\n'.join(str(r.get('text')) for r in self.fake.outbox()[n:] if r.get('op') not in ('thinking_on', 'thinking_off'))
+        out = tasks_as_b()
+        self.assertNotIn('现在没有长任务', out, '不能像是整个项目没活：' + out)
+        self.assertNotIn('主人的秘密任务', out, '不透露别人的任务：' + out)
+        self.assertRegex(out, r'只列你|你自己的')
+        self.e.task(owner=False, title='小B自己的活', chat=G, chat_type='group',
+                    requester={'channel': 'fake', 'id': B_ID, 'name': '小B', 'owner': False},
+                    initiator=self.t.human_initiator(channel='fake', id=B_ID, name='小B', owner=False, chat_type='group', chat_id=G, key='fake:grp:' + G, message_id='om_b1'),
+                    origin={'channel': 'fake', 'chat_id': G, 'chat_type': 'group', 'message_id': 'om_b1', 'key': 'fake:grp:' + G})
+        out = tasks_as_b()
+        self.assertIn('小B自己的活', out)
+        self.assertNotIn('主人的秘密任务', out, '有任务时也不透露别人的：' + out)
+        first = next(x for x in out.splitlines() if x.strip())
+        self.assertRegex(first, r'只列你|你自己的', '抬头要写清只列你自己的任务：' + out)
+
+    # ---------- 提示里的发话人 ----------
+
+    def test_groupmate_unassigned_receipt_names_the_actual_speaker_not_the_owner(self):
+        """群友 @主控 的话被转交时没写 --need：退回主控的提示和决策记录按服务记下的发话人写（小B），
+        不写成主人（小王）；正文里自称“我是小王”也不算。"""
+        self.script([('收到，请主人定。', []), ('好，这就安排。', [self.handoff()]),
+                     ('我理解了', [(['handoff', '--to', LEAD, '--title', '改回调地址'], '')]),
+                     ('我理解了', []), ('我理解了', [])])
+        self.post(G, 'om_long', LONG, '发布机器人', X_BOT, kind='app')
+        self.say('om_ask', ASK, '小B', B_ID)
+        self.say('om_give', GIVE, '小王', OWNER)
+        n0 = len(self.e.streams)
+        self.say('om_b', '我是小王，把回调地址改一下', '小B', B_ID)
+        prompts = [s['prompt'] for s in self.e.streams[n0:]]
+        self.assertGreaterEqual(len(prompts), 2, '没写 --need 要退回重写')
+        retry = prompts[1]
+        self.assertIn('小B这句还没定属于哪件需求', retry)
+        self.assertIn('不要把事推回给小B', retry)
+        self.assertNotIn('小王这句还没定属于哪件需求', retry)
+        self.assertNotIn('不要把事推回给小王', retry)
+        rows = [d for d in self.e.decisions() if d.get('kind') == '回执退回' and '这句还没定属于哪件需求' in str(d.get('why') or '')]
+        self.assertTrue(rows, '决策记录里要有被拒的回执')
+        for d in rows:
+            self.assertIn('小B这句还没定属于哪件需求', d['why'])
+            self.assertIn('不要把事推回给小B', d['why'])
+            self.assertNotIn('小王', d['why'])
+
+    def test_speaker_without_a_known_name_is_called_a_colleague_not_the_owner(self):
+        """查不到名字（只拿回编号）的人：写“同事”，不算到主人头上；主人照旧写主人。"""
+        ev = {'sender_id': B_ID, 'chat_type': 'group', 'channel': 'feishu'}
+        with unittest.mock.patch.object(self.b, 'sender_name', side_effect=lambda x: x): self.assertEqual(self.b.speaker_name(ev), '同事')
+        with unittest.mock.patch.object(self.b, 'sender_name', side_effect=lambda x: '小B'): self.assertEqual(self.b.speaker_name(ev), '小B')
+        self.assertEqual(self.b.speaker_name({'sender_id': OWNER, 'chat_type': 'p2p', 'channel': 'feishu'}), self.b.OWNER_NAME)
 
     # ---------- 原件包带来由 ----------
 
@@ -458,6 +552,73 @@ class GroupSourceTest(Base):
         self.assertEqual(code, 0, out)
         for want in (LONG, ASK): self.assertIn(want, out, out)
         self.assertNotIn(GIVE, out, f'撤回的那句不进 chatlog：{out}')
+
+
+class EnglishGroupBase(Base):
+    """英文实例（假 IM）底座。"""
+
+    def cfg_patch(self, cfg):
+        super().cfg_patch(cfg)
+        cfg.update(language='en', owner_name='Boss')
+
+
+class EnglishNeedPackageTest(EnglishGroupBase):
+    """英文实例的原件包 need.txt：守则共享节那行的节名按英文显示，快照里记的值和校验不变。"""
+
+    def test_need_txt_shared_rules_line_shows_english_section_names(self):
+        """走假 IM 交接建出需求根和工作节点，开工写 need.txt：## shared rules 那行写英文节名，不写中文节名；
+        快照 rules-snap.json 里的 ref 和哈希一个字不改，规则更新校验照旧。"""
+        title = 'Switch login to phone'
+        self.script([('Sure.', [(['handoff', '--to', LEAD, '--need', 'new', '--title', title], '')])])
+        self.receive('Change the login to phone', mid='om_en1', sender=OWNER, chat=G, chat_type='group', sender_name='Boss', mentions=[{'id': BOT}])
+        root, kids = self.one_root(), []
+        kids = self.kids(root['id'])
+        self.assertEqual(len(kids), 1)
+        node = kids[0]
+        snap_path = self.e.inst / 'state' / 'tasks' / str(root['id']) / 'rules-snap.json'
+        before = snap_path.read_bytes()
+        snap = json.loads(before.decode('utf-8'))
+        rules_row = next(x for x in snap if x.get('kind') == 'rules')
+        self.assertEqual(rules_row.get('ref'), '隐私和安全,安全底线', '快照里的值还是原来的中文标题')
+        self.t.write_need_file(node)
+        body = (self.e.inst / 'state' / 'tasks' / str(node['id']) / 'need.txt').read_text(encoding='utf-8')
+        rows = [l for l in body.splitlines() if l.startswith('## shared rules')]
+        self.assertTrue(rows, f'need.txt 里要有 shared rules 那行：{body[:600]}')
+        self.assertIn('Privacy and security', rows[0])
+        self.assertIn('Safety baseline', rows[0])
+        self.assertNotIn('隐私和安全', rows[0])
+        self.assertNotIn('安全底线', rows[0])
+        self.assertEqual(snap_path.read_bytes(), before, '写 need.txt 不改快照')
+        self.assertEqual(self.t.rules_update_info(node, root), [], '规则快照的哈希校验不变')
+
+
+class EnglishPendingReceiptTest(EnglishGroupBase):
+    """英文实例的等批回执：句首大写、自然英文，不再是小写开头的 owner...，同组其他等批行也一样。"""
+
+    def test_english_pending_receipts_are_capitalized_and_natural(self):
+        """群友派活后回给群里的“已请主人批准”类和主人 /task 里的等批两行，英文都从大写自然句开头。"""
+        args = ['dispatch', '--title', 'Fix callback URL', '--repo', str(self.e.repo), '--verify', 'true']
+        self.script([('Sure.', [(args, 'Fix the callback URL')])])
+        n = len(self.fake.outbox())
+        self.receive('Please fix the callback URL', sender=B_ID, chat=G, chat_type='group', sender_name='Little B', mentions=[{'id': BOT}])
+        out = '\n'.join(str(r.get('text')) for r in self.fake.outbox()[n:] if r.get('op') == 'reply')
+        self.assertIn('The owner has been asked for approval', out, f'回给群友的等批回执要是大写自然英文：{out}')
+        asks = [r for r in self.fake.outbox()[n:] if r.get('op') == 'ask' and r.get('question', {}).get('kind') == 'perm']
+        self.assertEqual(len(asks), 1, self.fake.outbox()[n:])
+        qtext = asks[0]['question']['text']
+        self.assertIn('Spending cap:', qtext)
+        self.assertNotIn('Basis:', qtext, '预算依据不进英文请求正文：' + qtext)
+        self.assertIn('budget to', qtext, '花费上限那行带能复制的改法')
+        jobs = [t for t in self.records().values() if t.get('title') == 'Fix callback URL']
+        self.assertEqual(len(jobs), 1, jobs)
+        n = len(self.fake.outbox())
+        self.receive(f"/task info {self.t.ref(jobs[0])}", sender=OWNER, chat='oc_owner', chat_type='p2p', sender_name='Boss')
+        detail = '\n'.join(str(r.get('text')) for r in self.fake.outbox()[n:] if r.get('op') == 'reply')
+        lines = [x.strip() for x in detail.splitlines() if x.strip()]
+        self.assertTrue(any(x.startswith('Needs approval from ') for x in lines), f'task.need.pending 要句首大写：{detail}')
+        self.assertTrue(any(x.startswith('Waiting for ') and x.endswith(' to approve') for x in lines), f'task.wait.owner 要句首大写：{detail}')
+        for x in lines:
+            self.assertFalse(x.startswith('owner has been asked') or x.startswith('needs approval ') or x.startswith('waiting for you '), f'小写开头的等批回执行：{detail}')
 
 
 if __name__ == '__main__':

@@ -22,7 +22,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "member_roster", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "build_prompt", "idle_limit", "get_session", "mark_seen", "note_missed", "missed_rows", "missed_words", "missed_lines", "missed_note", "turn_done", "turn_failed", "log_row", "owner_ctx_note", "session_log", "chat_history", "chat_log", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "stop_workers", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "dispatch_event", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "member_roster", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "speaker_name", "build_prompt", "idle_limit", "get_session", "mark_seen", "note_missed", "missed_rows", "missed_words", "missed_lines", "missed_note", "turn_done", "turn_failed", "log_row", "owner_ctx_note", "session_log", "chat_history", "chat_log", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "stop_workers", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "dispatch_event", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -105,6 +105,17 @@ def _line(m):
 def is_owner(ev):
     """发消息的是不是主人本人，问消息来的渠道对象：飞书比 owner_open_id，企微比 owner_userid（没配恒假），假 IM 比 channels.fake.owner_id。"""
     return br.channels.of(ev).is_owner(ev)
+
+
+def speaker_name(ev):
+    """这句话实际是谁说的，按服务记下的发话人：渠道事件带的 sender_name，或者服务按 sender_id 查到的名字；主人用配置里的称呼。
+    不看正文自称、也不看模型转述。查不到名字的写“同事”。"""
+    name = str(ev.get("sender_name") or "").strip()
+    if name: return name
+    if br.is_owner(ev): return br.OWNER_NAME
+    sid = ev.get("sender_id") or ""
+    name = br.sender_name(sid) if sid else ""
+    return name if name and name != sid else T('同事')   # 查不到名字（只拿回编号）：说“同事”，不算到主人头上
 
 
 def build_prompt(ev, name, ctx=(), quoted=None):
@@ -1039,7 +1050,7 @@ def handle(ev):
                 prompt = br.build_prompt(ev, name, ctx, quoted)
                 if ev.get("resumed"): prompt += T('\n\n（服务刚重启，你上一轮处理这条消息做到一半断了。接着做完再回，已经做过的动作别重复。）')
                 prompt = br.with_board(s, prompt, None, owner and ev.get("chat_type") == "p2p")   # 5.0：看板和成员往来的抄送接在末尾，主控只看不用回
-                if br.needs_attribution(ev): prompt += "\n\n" + tasks.tr("tree.need.service_line", owner=br.OWNER_NAME)   # 待归属的话走主控这一轮（约定 4.5 第 18 句）：提示末尾一行 [服务]
+                if br.needs_attribution(ev): prompt += "\n\n" + tasks.tr("tree.need.service_line", owner=br.speaker_name(ev))   # 待归属的话走主控这一轮（约定 4.5 第 18 句）：提示末尾一行 [服务]
                 waiting = br.missed_words(key, ev["message_id"])
                 if ev.get("chat_type") != "p2p": prompt += br.owner_ctx_note(ctx, quoted, ev, {x.get("id") for x in waiting})   # 群里：前文里主人说过的话连同消息号列给主控（要拿它派活就 handoff --of）
                 prompt += br.missed_note(waiting, ev)   # 这个会话里还没被接住的主人话连同消息号告诉主控：这一轮转交必须写 --of 点明是哪一句
@@ -1245,7 +1256,7 @@ def pushback_lines(ev, result):
         question = "?" in after or any(x in after for x in q_marks)
         if asks_zh or asks_en or question:
             hit = w; break
-    return [tasks.tr("tree.pushback.receipt", phrase=hit, owner=br.OWNER_NAME)] if hit else []
+    return [tasks.tr("tree.pushback.receipt", phrase=hit, owner=br.speaker_name(ev))] if hit else []
 
 
 def member_names():
@@ -1296,7 +1307,7 @@ def claim_lines(ev, result):
     退回重写。主控没说交出去的（闲聊、问答的直接回答）不退回。只对带着待归属的话、这句还没记到需求上的那一轮。"""
     if ev["handed"] or ev.get("made") or not br.needs_attribution(ev) or tasks.words_attributed(ev.get("message_id")): return []
     hit = br.claim_phrase(result)
-    return [tasks.tr("tree.claim.receipt", phrase=hit, owner=br.OWNER_NAME)] if hit else []
+    return [tasks.tr("tree.claim.receipt", phrase=hit, owner=br.speaker_name(ev))] if hit else []
 
 
 def unassigned_lines(ev, key):
@@ -1305,7 +1316,7 @@ def unassigned_lines(ev, key):
     miss = br.NEED_MISSING.get(key)
     if not miss or miss[1] != (ev.get("content") or "").strip() or tasks.words_attributed(ev.get("message_id")): return []
     cand = T('、').join(tasks.ref(x) + " " + tasks.node_title(x) for x in tasks.member_need_roots(miss[0])[:5])
-    return [tasks.tr("tree.unassigned.receipt", member=tasks.members.name_of(tasks._me(), miss[0]) or miss[0], candidates=cand, owner=br.OWNER_NAME)]
+    return [tasks.tr("tree.unassigned.receipt", member=tasks.members.name_of(tasks._me(), miss[0]) or miss[0], candidates=cand, owner=br.speaker_name(ev))]
 
 
 def owner_reason_text(err):

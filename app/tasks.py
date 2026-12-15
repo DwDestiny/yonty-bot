@@ -2508,6 +2508,14 @@ def need_context_block(t, cloud=False):
     return _mask_local_paths(text, t.get("repo"), t.get("worktree")) if cloud else text
 
 
+def _rules_ref_shown(ref):
+    """规矩快照里的节名按实例语言显示：英文实例把默认的中文守则节名换成守则里的英文节名；只换显示，快照里存的值和校验不动。"""
+    if LANG != "en": return str(ref or "")
+    hard = rules_size.RULES_HARD_PROTOCOL_ALIASES
+    names = dict(zip(hard.get("hard_titles") or (), hard.get("hard_titles_en") or ()))
+    return ",".join(names.get(x.strip(), x.strip()) for x in str(ref or "").split(","))
+
+
 def need_package_text(t):
     """这个任务的原件包全文：need.origin 和路径上的 adds 逐条全文，加上一份报告和规矩快照。全文不截、不轮转；绝不读 inbox.jsonl。"""
     chain = need_chain(t)
@@ -2533,7 +2541,7 @@ def need_package_text(t):
     if snap:
         lines.append(tr("tree.pkg.rules"))
         for row in snap:
-            lines.append("## " + tr("tree.rules.kind." + str(row.get("kind") or "rules")) + f" {row.get('ref') or ''} {row.get('hash') or ''}".rstrip())
+            lines.append("## " + tr("tree.rules.kind." + str(row.get("kind") or "rules")) + f" {_rules_ref_shown(row.get('ref'))} {row.get('hash') or ''}".rstrip())
             lines.append(row.get("text") or "")
     updates = rules_update_info(t, root)
     if updates:
