@@ -2675,5 +2675,6 @@
   "标题或正文里的私人信息（{0}）已换成通用写法。": "Private information in the title or body ({0}) has been replaced with generic wording.",
   "公开仓库的合并请求没建：沙箱里看不到实例的同事、群名字文件，请服务扫标题和正文时服务没回话（{0}），没法确认里面没有私人信息。稍后重跑这条命令；还这样请主人看服务日志。": "The merge request was not created: inside the sandbox the instance's file of colleague and group names cannot be seen, and the service did not answer when asked to scan the title and body ({0}), so there is no way to confirm they carry no private information. Rerun this command later; if it keeps happening, the owner should check the service log.",
   "等了 30 秒没等到回执": "waited 30 seconds for no reply",
-  "发件箱这条请求的字段不对": "the fields of this outbox request are not right"
+  "发件箱这条请求的字段不对": "the fields of this outbox request are not right",
+  "合并请求没建成：{0}": "The merge request was not created: {0}"
 }

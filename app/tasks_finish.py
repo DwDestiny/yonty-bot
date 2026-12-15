@@ -348,12 +348,12 @@ def _mr_private_why(url, branch, target, title, body, platform, names, public=No
     names 是名字文件读出来的对象，读不读得了由调用方定（create_mr 读不了按没建成拦下，不当“没有名字”）。"""
     if not (_mr_public(platform, url) if public is None else public): return ""
     hits, where = tk.wfpath.post_private_hits, []
-    def kinds(text): return list(dict.fromkeys(kind for kind, _at, _end in hits(text, tk.CFG, names)))   # 一段文字里命中了哪几类，同类只报一次
+    def kinds(text): return list(dict.fromkeys(kind for kind, _at, _end, _code in hits(text, tk.CFG, names)))   # 一段文字里命中了哪几类，同类只报一次
     for kind in kinds(title): where.append(T('标题里有{0}', kind))
     for kind in kinds(branch): where.append(T('源分支名里有{0}', kind))
     for kind in kinds(target or ""): where.append(T('目标分支名里有{0}', kind))
     lines, prev, n = {}, 0, 1   # 正文里每一类各在哪几行，按在正文里的先后
-    for kind, at, _end in sorted(hits(body, tk.CFG, names), key=lambda h: h[1]):
+    for kind, at, _end, _code in sorted(hits(body, tk.CFG, names), key=lambda h: h[1]):
         n += body.count("\n", prev, at); prev = at; lines.setdefault(kind, []).append(n)
     for kind, ns in lines.items():
         ns = sorted(set(ns)); shown = T('、').join(map(str, ns[:5])) + (T(' 等 {0} 个', len(ns) - 5) if len(ns) > 5 else "")
@@ -376,7 +376,7 @@ def _mr_scan(url, branch, target, title, body, platform, auto):
         sys.exit(T('公开仓库的合并请求没建：实例的同事、群名字文件（state/private-names.json）读不了（{0}），没法确认标题和正文里没有私人信息。请主人看一下这个文件。', type(e).__name__))
     hits, fixed = tk.wfpath.post_private_hits, []
     if auto:
-        fixed = list(dict.fromkeys(kind for text in (title, body) for kind, _at, _end in hits(text, tk.CFG, names)))
+        fixed = list(dict.fromkeys(kind for text in (title, body) for kind, _at, _end, _code in hits(text, tk.CFG, names)))
         title, body = tk.wfpath.post_private_clean(title, tk.CFG, names), tk.wfpath.post_private_clean(body, tk.CFG, names)
     return _mr_private_why(url, branch, target, title, body, platform, names, public), title, body, fixed
 

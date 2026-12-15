@@ -1269,7 +1269,8 @@ POST_MAX_HITS = 20   # 一条规矩、一个名字在一篇文字里最多报几
 
 
 def post_private_hits(text, cfg, names, home=None, cap=POST_MAX_HITS):
-    """发往公开仓库的文字里的私人信息，逐处给出 (类别, 起始下标, 结束下标)，没有就不产出。
+    """发往公开仓库的文字里的私人信息，逐处给出 (类别, 起始下标, 结束下标, 机器码)，没有就不产出；类别按实例语言出，机器码固定
+    （feishu_id、group_id、path、owner、person、group），程序里比较、当键只用机器码。
     hooks/git_guard.py（往公开仓库提 issue、发评论、建合并请求、写接口）和 tasks_finish.create_mr（tasks.py mr 建合并请求）共用这一份判法和词表：
     成员平时走的是后一条，各写一套时一边拦、一边放。
     判定的先后固定：飞书 ID、群 ID、私人路径（~ 和家目录、/home、/Users、/root 开头的路径，前面紧挨着字母、数字、<、.、- 的不算，
@@ -1282,15 +1283,15 @@ def post_private_hits(text, cfg, names, home=None, cap=POST_MAX_HITS):
         for k, m in enumerate(re.finditer(pat, text)):
             if cap and k == cap: return
             yield m.start(), m.end()
-    for pat, kind in ((POST_ID, T('飞书 ID')), (POST_GROUP_ID, T('群 ID')),
-                      (r"(?<![\w<>.\-])~/|(?<![\w<>.\-])(?:" + "|".join(re.escape(h) for h in homes) + r")/", T('私人路径'))):
-        for at, end in found(text, pat): yield kind, at, end
+    for code, kind, pat in (("feishu_id", T('飞书 ID'), POST_ID), ("group_id", T('群 ID'), POST_GROUP_ID),
+                            ("path", T('私人路径'), r"(?<![\w<>.\-])~/|(?<![\w<>.\-])(?:" + "|".join(re.escape(h) for h in homes) + r")/")):
+        for at, end in found(text, pat): yield kind, at, end, code
     generic = {T('主人'), T('同事'), T('主控')}
-    for kind, rows in ((T('主人真名'), [cfg.get("owner_name")]), (T('同事真名'), names.get("people") or []), (T('群名'), names.get("groups") or [])):
+    for code, kind, rows in (("owner", T('主人真名'), [cfg.get("owner_name")]), ("person", T('同事真名'), names.get("people") or []), ("group", T('群名'), names.get("groups") or [])):
         for n in rows:
             n = str(n or "").strip()
             if len(n) < 2 or n in generic: continue
-            for at, end in found(text, r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])" if n.isascii() else re.escape(n)): yield kind, at, end
+            for at, end in found(text, r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])" if n.isascii() else re.escape(n)): yield kind, at, end, code
 
 
 def post_private_clean(text, cfg, names, home=None):
@@ -1299,10 +1300,18 @@ def post_private_clean(text, cfg, names, home=None):
     服务替成员自动建合并请求时用（tasks_finish.create_mr 的 auto）：标题和正文是服务从总结里拿来的，成员没机会改，命中不该变成“没建成”。
     替换和判定是同一份规则：换哪里全按 post_private_hits 给的起止位置，这里不另写正则；每一处都换（不受 POST_MAX_HITS 限制）。
     几处套在一起（名字里有名字）时从右往左换，左边那处只换露出来的一截。换完还命不命中由调用方再扫一遍定。"""
-    rep = {T('主人真名'): T('主人'), T('同事真名'): T('同事'), T('群名'): T('一个群'), T('飞书 ID'): '<ID>', T('群 ID'): '<ID>', T('私人路径'): T('<家目录>')}
     out, limit = text, len(text)
-    for kind, at, end in sorted(post_private_hits(text, cfg, names, home, cap=None), key=lambda h: -h[1]):
+    for _kind, at, end, code in sorted(post_private_hits(text, cfg, names, home, cap=None), key=lambda h: -h[1]):
         if at >= limit: continue
         end = min(end, limit)
-        out, limit = out[:at] + rep[kind] + (out[end:] if kind != T('私人路径') else "/" + out[end:]), at
+        out, limit = out[:at] + post_generic(code) + ("/" + out[end:] if code == "path" else out[end:]), at
     return out
+
+
+def post_generic(code):
+    """某一类私人信息（post_private_hits 的机器码）换上去的通用写法，按实例语言出：给合并请求的标题、正文里的人看。"""
+    if code == "owner": return T('主人')
+    if code == "person": return T('同事')
+    if code == "group": return T('一个群')
+    if code == "path": return T('<家目录>')
+    return "<ID>"

@@ -847,7 +847,7 @@ class MrPublicPostGuardTest(TasksCase):
                 + self.PRIVATE_LOG + ' 和 ~/notes/build.log。\n')
         text, sent = self.auto(self.mr(title='由 ' + self.OWNER + ' 修', body=body))
         self.assertEqual(sent['--title'], '由 主人 修')
-        self.assertEqual(sent['--body'], '结论：PASS\n\n主人 让 同事 在“一个群”里说的（<ID>、<ID>），日志在 <家目录>/ubuntu/work/notes/build.log 和 <家目录>/notes/build.log。\n')   # 换的是判法给出的那一截：这台机器的家目录不是 /home/ubuntu，/home/ubuntu/… 只换到 /home，用户名当相对路径留着
+        self.assertEqual(sent['--body'], '结论：PASS\n\n主人 让 同事 在“一个群”里说的（<ID>、<ID>），日志在 <家目录>/ubuntu/work/notes/build.log 和 <家目录>/notes/build.log。\n')   # 换的是判法给出的那一截：测试里 HOME 是临时目录，/home 加用户名的路径只换到 /home，用户名当相对路径留着
         self.assertIn('标题或正文里的私人信息（主人真名、飞书 ID、群 ID、私人路径、同事真名、群名）已换成通用写法。', text)   # 先标题后正文，各按判法的先后：ID、路径、名字
         clean = '结论：PASS\n\n' + self.CLEAN
         self.assertEqual(self.auto(self.mr(title='构建失败', body=clean)), (self.CREATED, {'--title': '构建失败', '--body': clean}))   # 不命中的照旧，回执不提换过
