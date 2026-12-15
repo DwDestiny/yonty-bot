@@ -340,6 +340,7 @@ def _box_now_impl(pid, op, req):
             if req.get("errors"): bits.append("--errors")
             if req.get("days") is not None: bits += ["--days", str(req.get("days"))]
             if req.get("detail") is not None: bits += ["--detail", str(req.get("detail"))]
+            if req.get("versions"): bits.append("--versions")
             line = " ".join(bits)
         else:
             line = req["line"] if op in ("act", "mr") else ("diag " + str(req.get("task") or "")).strip()

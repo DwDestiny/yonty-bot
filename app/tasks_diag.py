@@ -2,7 +2,7 @@
 """服务异常诊断：按日期和类型归类 logs/bridge.log（含轮转文件）里的 ERROR/CRITICAL 和 Traceback。
 
 Input:  实例目录下的 logs/bridge.log*、VERSION/yonty-bot.json（当前版本）；tk 是 tasks.py 放进来的原模块全局名字
-Output: diag_errors_text(days=7, detail=None) 的诊断文字：一行口径、类型×日期次数表、最多 15 类，--detail 才给最近一条 traceback（脱敏）
+Output: diag_errors_text(days=7, detail=None, versions=False) 的诊断文字：每类一行、只写有的日期，最多 15 类，--versions 才列全部版本和启动时间，--detail 才给最近一条原文（脱敏）
 Pos:    tasks.py 拆出来的诊断块（tasks_diag.py）。只读日志，不改状态；全局名字都经 tk. 现取
 """
 
@@ -245,18 +245,31 @@ def _trace_key(block):
 
 
 def _norm_text(msg):
-    """没有 Traceback 的日志文字：编号、哈希、时间和隐私类串抹平，作为稳定归类键。"""
+    """没有 Traceback 的日志文字：编号、哈希、时间、群号和用户号、会话键抹平成稳定归类键；冒号后的外部报错原文只留前 60 个字。"""
     s = str(msg or "")
     s = re.sub(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?", "<time>", s)
     s = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", "<hash>", s)
     s = re.sub(r"\b0x[0-9a-fA-F]+\b|\b[0-9a-fA-F]{8,}\b", "<hash>", s)
-    s = re.sub(r"\d+", "<n>", s)
+    # 会话键整段换成一个占位：同一个错误换了群、用户或项目仍归成一类（在 scrub 和数字抹平之前做）
+    session_ph = tk.i18n.tr(tk.LANG, "diag.errors.session_ph")
+    s = re.sub(r"(?<![A-Za-z0-9_])(?:wx:|fake:)?(?:p2p|grp|amb|proj):[^\s'\"，。；;,)）\]\}]+", lambda _m: session_ph, s)
+    # 群号、用户号这类整个抹掉（在 scrub 和数字抹平之前做，不能只抹里面的数字）
+    id_ph = tk.i18n.tr(tk.LANG, "scrub.id_ph")
+    s = re.sub(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on)_[A-Za-z0-9][A-Za-z0-9_\-]*", lambda _m: id_ph, s)
     scrub = tk._mod("scrub")
     s = scrub.scrub(s, tk.LANG, instance=tk.ROOT, home=os.path.expanduser("~"))
     for lang in ("zh", "en"):
         s = s.replace(tk.i18n.tr(lang, "scrub.home_ph"), "~")
+    s = re.sub(r"\d+", "<n>", s)
     s = re.sub(r"\s+", " ", s).strip()
     s = s.replace("|", "/")
+    m = re.search(r"[:：]", s)
+    if m:
+        head, rest = s[:m.end()], s[m.end():]
+        body = rest.strip()
+        if len(body) > 60:
+            lead = rest[:len(rest) - len(rest.lstrip())]
+            s = head + lead + body[:60] + tk.tr("diag.errors.ellipsis")
     return s[:180] or "<empty>"
 
 
@@ -298,7 +311,106 @@ def _parse_args(days, detail):
     return days, detail, ""
 
 
-def diag_errors_text(days=7, detail=None):
+def _startup_of(ts, level, msg):
+    """一行日志是不是服务启动记录：是就返回 (时间, 版本)，不是返回 None。"""
+    if level not in ("INFO", "WARNING") or "bridge started:" not in msg:
+        return None
+    sm = re.search(r"bridge started:.*?\bv([^\s()]+)", msg)
+    return (ts, sm.group(1)) if sm else None
+
+
+def _latest_startup_plain(path, now_s):
+    """普通文本日志最后一次启动记录 (时间, 版本)；从尾部往前按块找。返回 (记录或 None, 错误说明)。"""
+    data = b""
+    try:
+        with open(path, "rb") as f:
+            pos = os.path.getsize(path)
+            while pos > 0:
+                n = min(65536, pos)
+                pos -= n
+                f.seek(pos)
+                data = f.read(n) + data
+                segs = data.split(b"\n")
+                data = segs[0]
+                for raw in reversed(segs[1:]):
+                    line = raw.decode("utf-8", errors="replace")
+                    if "bridge started:" not in line:
+                        continue
+                    part = _line_parts(line)
+                    if not part or part[0] > now_s:
+                        continue
+                    st = _startup_of(part[0], part[1], part[2])
+                    if st:
+                        return st, ""
+        line = data.decode("utf-8", errors="replace")
+        if "bridge started:" in line:
+            part = _line_parts(line)
+            if part and part[0] <= now_s:
+                st = _startup_of(part[0], part[1], part[2])
+                if st:
+                    return st, ""
+        return None, ""
+    except OSError as e:
+        return None, str(e) or type(e).__name__
+
+
+def _latest_startup_any(files, now_s):
+    """所有可读日志里最近一次启动 (时间, 版本)；找不到返回 None。日志文件按新的在前。"""
+    for path in files:
+        if str(path).endswith(".gz"):
+            lines, _err = _all_lines(path)
+            if lines is None:
+                continue
+            for line in reversed(lines):
+                if "bridge started:" not in line:
+                    continue
+                part = _line_parts(line)
+                if not part or part[0] > now_s:
+                    continue
+                st = _startup_of(part[0], part[1], part[2])
+                if st:
+                    return st
+            continue
+        st, _err = _latest_startup_plain(path, now_s)
+        if st:
+            return st
+    return None
+
+
+def _short_dt(ts, cross_year):
+    """日志时间戳按展示写法：平时只写到分钟，窗口跨年才带年份。"""
+    return ts[:16] if cross_year else ts[5:16]
+
+
+def _short_date(d, cross_year):
+    return d if cross_year else d[5:]
+
+
+def _display_key(row):
+    """归类键换成给人看的写法。"""
+    key = row["key"]
+    if row.get("is_tb") and " @ " in key:
+        etype, loc = key.split(" @ ", 1)
+        if ":" in loc:
+            f, fn = loc.rsplit(":", 1)
+            return tk.tr("diag.errors.key_tb", etype=etype, file=f, func=fn)
+    return key
+
+
+def _dates_text(row, cross_year):
+    """一类里出现的日期：只写有的日期，只有一个就只写日期；多个各带次数，超过 5 个只写最近 5 个，前面写另有几天。"""
+    ds = sorted(row["counts"])
+    if len(ds) == 1:
+        return _short_date(ds[0], cross_year)
+    parts = []
+    if len(ds) > 5:
+        parts.append(tk.tr("diag.errors.more_days", n=len(ds) - 5))
+        ds = ds[-5:]
+    parts += [tk.tr("diag.errors.date_item", d=_short_date(d, cross_year), n=row["counts"][d]) for d in ds]
+    return tk.tr("diag.errors.dates_sep").join(parts)
+
+
+def diag_errors_text(days=7, detail=None, versions=False):
     """按日期和类型归类服务日志里的异常。返回给人看的文字；日志缺失/读不了/时间戳不连续会明说。"""
     days, detail, bad = _parse_args(days, detail)
     if bad: return bad
@@ -306,6 +418,7 @@ def diag_errors_text(days=7, detail=None):
     start_ts = now - days * 86400
     now_s = tk.tz.strftime_system("%Y-%m-%d %H:%M:%S", now)
     start_s = tk.tz.strftime_system("%Y-%m-%d %H:%M:%S", start_ts)
+    cross_year = start_s[:4] != now_s[:4]
     logdir = os.path.join(tk.ROOT, "logs")
     files, gap = _rot_files(logdir)
     notes = []
@@ -349,13 +462,14 @@ def diag_errors_text(days=7, detail=None):
             key, is_tb = _trace_key(block)
             row = classes.get(key)
             if row is None:
-                row = {"key": key, "counts": {}, "first": ts, "last": ts, "last_ver": "", "last_block": list(block[:_DETAIL_LINES]), "last_ts": ts}
+                row = {"key": key, "is_tb": is_tb, "counts": {}, "times": [], "first": ts, "last": ts, "last_ver": "", "last_block": list(block[:_DETAIL_LINES]), "last_ts": ts}
                 classes[key] = row
             d = ts[:10]
             row["counts"][d] = row["counts"].get(d, 0) + 1
             if ts < row["first"]: row["first"] = ts
             if ts >= row["last"]:
                 row["last"] = ts; row["last_block"] = list(block[:_DETAIL_LINES]); row["last_ts"] = ts
+            row["times"].append(ts)
         cur = None
 
     for path in selected:
@@ -379,9 +493,9 @@ def diag_errors_text(days=7, detail=None):
                     prev_ts = ts
                     flush()
                     cur = [ts, level, msg, [line]]
-                    if level in ("INFO", "WARNING") and "bridge started:" in msg:
-                        sm = re.search(r"bridge started:.*?\bv([^\s()]+)", msg)
-                        if sm: startups.append((ts, sm.group(1)))
+                    st = _startup_of(ts, level, msg)
+                    if st:
+                        startups.append(st)
                 elif started:
                     lines_seen += 1
                     if cur is not None and len(cur[3]) < _DETAIL_LINES: cur[3].append(line)
@@ -394,53 +508,77 @@ def diag_errors_text(days=7, detail=None):
         notes.append(tk.tr("diag.errors.note.gap", a=a, b=b))
     # 启动记录按时间先后
     startups.sort(key=lambda x: x[0])
-    ver_times = {}
-    for ts, ver in startups:
-        ver_times.setdefault(ver, []).append(ts)
-    current = _version()
-    cur_start = ""
-    for ts, ver in startups:
-        if current and ver == current: cur_start = ts
-    if not current and startups: current = startups[-1][1]; cur_start = startups[-1][0]
-    current_at = cur_start
-    if not current_at:
-        started_file = tk._file_text(os.path.join(tk.ROOT, "state", "started.json"))
-        sm = re.search(r'"version"\s*:\s*"([^"]+)"', started_file or "")
-        tm = re.search(r'"at"\s*:\s*([0-9.]+)', started_file or "")
-        if sm and tm and (not current or sm.group(1) == current) and re.fullmatch(r"\d+(?:\.\d+)?", tm.group(1)):
-            current_at = tk.tz.strftime_system("%Y-%m-%d %H:%M:%S", float(tm.group(1)))
-    vers_text = tk.tr("diag.errors.versions_sep").join(
-        tk.tr("diag.errors.version_item", v=v, times=tk.tr("diag.errors.versions_sep").join(ts_list[:5]))
-        for v, ts_list in sorted(ver_times.items(), key=lambda kv: kv[1][0]))
-    head = tk.tr("diag.errors.head", now=now_s, start=start_s, end=now_s,
-                 first=first or tk.tr("diag.errors.no_time"), last=last or tk.tr("diag.errors.no_time"),
-                 lines=lines_seen, versions=vers_text or tk.tr("diag.errors.versions_none"))
-    if notes: head += tk.tr("diag.errors.notes", notes=tk.tr("diag.errors.notes_sep").join(dict.fromkeys(notes)))
+    latest = startups[-1] if startups else _latest_startup_any(readable, now_s)
+    win_versions = len({v for _, v in startups})
+    win_startups = len(startups)
+    effective_startups = startups or ([latest] if latest else [])
     rows = sorted(classes.values(), key=lambda r: (r["last"], r["counts"].get(r["last"][:10], 0), r["key"]), reverse=True)
-    dates = _date_list(start_ts, now)
-    out = [head]
-    if notes and not readable:
+    for row in rows:
+        row["after"] = sum(1 for ts in row["times"] if ts >= latest[0]) if latest else 0
+    # 这次启动以后又出现的排最前面；两组内部都保持最近出现的在前
+    rows.sort(key=lambda r: 0 if r["after"] else 1)
+    total = sum(sum(r["counts"].values()) for r in rows)
+    after_rows = [r for r in rows if r["after"]]
+    after_total = sum(r["after"] for r in after_rows)
+    out = []
+    if not readable:
+        out.append(tk.tr("diag.errors.summary_bad", days=days, notes=tk.tr("diag.errors.notes_sep").join(dict.fromkeys(notes))))
         out.append(tk.tr("diag.errors.unconfirmed"))
-    elif not rows:
+        return "\n".join(out)
+    head = tk.tr("diag.errors.summary", days=days, classes=len(rows), total=total)
+    head += tk.tr("diag.errors.counts", versions=win_versions, startups=win_startups)
+    if latest is None:
+        head += tk.tr("diag.errors.startup_unknown")
+    elif after_rows:
+        head += tk.tr("diag.errors.startup_new", time=_short_dt(latest[0], cross_year), ver=latest[1],
+                      classes=len(after_rows), total=after_total)
+    else:
+        head += tk.tr("diag.errors.startup_none", time=_short_dt(latest[0], cross_year), ver=latest[1])
+    out.append(head)
+    now_short = _short_dt(now_s, cross_year)
+    if notes:
+        if first:
+            out.append(tk.tr("diag.errors.line2_notes", now=now_short, lines=lines_seen,
+                             first=_short_date(first[:10], cross_year), notes=tk.tr("diag.errors.notes_sep").join(dict.fromkeys(notes))))
+        else:
+            out.append(tk.tr("diag.errors.line2_empty", now=now_short, lines=lines_seen)
+                       + tk.tr("diag.errors.notes", notes=tk.tr("diag.errors.notes_sep").join(dict.fromkeys(notes))))
+    elif first:
+        out.append(tk.tr("diag.errors.line2", now=now_short, lines=lines_seen, first=_short_date(first[:10], cross_year)))
+    else:
+        out.append(tk.tr("diag.errors.line2_empty", now=now_short, lines=lines_seen))
+    if versions:
+        if startups:
+            ver_times = {}
+            for ts, ver in startups:
+                ver_times.setdefault(ver, []).append(ts)
+            sep = tk.tr("diag.errors.versions_sep")
+            vers_text = sep.join(
+                tk.tr("diag.errors.version_item", v=v, times=sep.join(_short_dt(ts, cross_year) for ts in ts_list))
+                for v, ts_list in sorted(ver_times.items(), key=lambda kv: kv[1][0]))
+            out.append(tk.tr("diag.errors.versions_list_head", versions=vers_text))
+        else:
+            out.append(tk.tr("diag.errors.versions_list_head", versions=tk.tr("diag.errors.versions_none")))
+    if not rows:
         out.append(tk.tr("diag.errors.none"))
     else:
-        out.append(tk.tr("diag.errors.table_head", dates=" | ".join(dates)))
         for i, row in enumerate(rows[:_MAX_CLASSES], 1):
-            counts = " | ".join(str(row["counts"].get(d, 0)) for d in dates)
             ver = ""
-            for ts, v in startups:
+            for ts, v in effective_startups:
                 if ts <= row["last"]: ver = v
-            if not ver: ver = current or "?"
-            mark = tk.tr("diag.errors.mark_not_seen") if current_at and row["last"] < current_at else ""
-            out.append(tk.tr("diag.errors.row", idx=i, what=row["key"], counts=counts, first=row["first"],
-                             last=row["last"], ver=ver, mark=mark))
+            if not ver: ver = tk.tr("diag.errors.ver_unknown")
+            after = tk.tr("diag.errors.after", n=row["after"]) if row["after"] else ""
+            out.append(tk.tr("diag.errors.row", idx=i, what=_display_key(row), total=sum(row["counts"].values()),
+                             dates=_dates_text(row, cross_year), after=after,
+                             last=_short_dt(row["last"], cross_year), ver=ver))
         if len(rows) > _MAX_CLASSES:
-            out.append(tk.tr("diag.errors.more", n=len(rows) - _MAX_CLASSES))
+            rest = rows[_MAX_CLASSES:]
+            out.append(tk.tr("diag.errors.more", n=len(rest), m=sum(sum(r["counts"].values()) for r in rest)))
     if detail is not None:
         if detail > len(rows):
             out.append(tk.tr("diag.errors.detail_missing", n=detail))
         else:
             row = rows[detail - 1]
-            out.append(tk.tr("diag.errors.detail_head", what=row["key"], time=row["last"]))
+            out.append(tk.tr("diag.errors.detail_head", what=_display_key(row), time=_short_dt(row["last"], cross_year)))
             out.append(_scrubbed_detail(row.get("last_block") or []))
     return "\n".join(out)

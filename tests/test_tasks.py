@@ -4224,12 +4224,15 @@ class DiagErrorsTest(unittest.TestCase):
         (logdir / 'bridge.log').write_text("\n".join(lines[:-2]) + "\n", encoding='utf-8')
         (logdir / 'bridge.log.1').write_text(lines[-2] + "\n" + lines[-1] + "\n", encoding='utf-8')
         out = e.t.diag_text('--errors --days 7')
-        self.assertIn('口径：', out); self.assertIn('版本 6.0.0', out); self.assertIn('看了 ', out)
-        self.assertRegex(out, r'\d{4}-\d{2}-\d{2}')
-        self.assertIn('RuntimeError @ tasks_finish.py:refresh_visibility', out)
+        self.assertIn('近 7 天服务异常', out); self.assertIn('窗口内经过 1 个版本、1 次启动', out)
+        self.assertIn('这次启动（', out); self.assertIn('看到 ', out); self.assertIn('窗口内 ', out); self.assertIn('日志从 ', out)
+        self.assertRegex(out, r'\d{2}-\d{2} \d{2}:\d{2}')
+        self.assertIn('RuntimeError，tasks_finish.py 的 refresh_visibility', out)
         self.assertIn('boom task <n> hash <hash>', out)
         self.assertIn('chinese text 失败 编号 <n> 时间 <n>-<n>-<n>', out)
-        self.assertIn('| 2 |', out)   # boom 跨轮转文件和两天合计 2 次
+        self.assertIn('：2 次（', out)   # boom 跨轮转文件和两天合计 2 次；中文两类日期同形也合计 2 次
+        self.assertIn('这次启动后', out)
+        self.assertNotIn('当前版本没再出现', out)
         self.assertNotIn('deadbeefcafe', out); self.assertNotIn('sk-live-secret-123', out)
         # 半截 Traceback：下一行日志另算一类，不被吞掉
         lines2 = [f"{self.ts(60)} ERROR half",
@@ -4239,7 +4242,7 @@ class DiagErrorsTest(unittest.TestCase):
         (logdir / 'bridge.log').write_text("\n".join(lines2) + "\n", encoding='utf-8')
         (logdir / 'bridge.log.1').unlink()
         out2 = e.t.diag_text('--errors --days 7')
-        self.assertIn('Traceback @ tasks.py:broken', out2)
+        self.assertIn('Traceback，tasks.py 的 broken', out2)
         self.assertIn('after half <n>', out2)
         # 中文详情：脱敏，家目录写成 ~；默认不给正文
         lines3 = [f"{self.ts(30)} ERROR secret boom",
@@ -4262,23 +4265,89 @@ class DiagErrorsTest(unittest.TestCase):
             f"{self.ts(3600)} ERROR newclass 2",
         ]) + "\n", encoding='utf-8')
         out = e.t.diag_text('--errors --days 7')
-        self.assertIn('当前版本没再出现', out)
+        self.assertNotIn('当前版本没再出现', out)
+        rows = [l for l in out.splitlines() if re.match(r'^\d+\. ', l)]
+        self.assertTrue(rows[0].startswith('1. newclass '), rows)
+        self.assertTrue(rows[1].startswith('2. oldclass '), rows)
+        self.assertIn('，这次启动后 1 次', rows[0]); self.assertNotIn('这次启动后', rows[1])
         (logdir / 'bridge.log').write_text("\n".join([
             f"{self.ts(3600)} ERROR newclass 2",
         ] + [f"{self.ts(3000 + i)} ERROR kind {chr(97 + i)} 9" for i in range(16)]) + "\n", encoding='utf-8')
         out = e.t.diag_text('--errors --days 7')
-        self.assertIn('还有 2 类没列出', out)
+        self.assertIn('还有 2 类、共 2 次', out)
         self.assertLessEqual(len([l for l in out.splitlines() if re.match(r'^\d+\. ', l)]), 15)
         (logdir / 'bridge.log').unlink()
         missing = e.t.diag_text('--errors')
         self.assertIn('日志缺失', missing); self.assertNotIn('窗口内没有异常', missing)
-        self.assertIn('口径：', missing)
+        self.assertIn('近 7 天服务异常', missing)
+
+    def test_after_latest_startup_first_same_version_restarts_and_versions(self):
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        t1, t2, t3 = self.ts(4 * 3600), self.ts(3 * 3600), self.ts(2 * 3600)
+        (logdir / 'bridge.log').write_text("\n".join([
+            f"{t1} INFO bridge started: 测试助理 v6.0.0 (live)",
+            f"{self.ts(3 * 3600 + 600)} ERROR before latest old 1",
+            f"{t2} INFO bridge started: 测试助理 v6.0.0 (live)",
+            f"{t3} INFO bridge started: 测试助理 v6.0.0 (live)",
+            f"{self.ts(1800)} ERROR after latest new 2",
+        ]) + "\n", encoding='utf-8')
+        out = e.t.diag_text('--errors --days 7')
+        self.assertIn('窗口内经过 1 个版本、3 次启动', out)
+        self.assertIn('这次启动后 1 次', out)
+        rows = [l for l in out.splitlines() if re.match(r'^\d+\. ', l)]
+        self.assertTrue(rows[0].startswith('1. after latest new '), rows)
+        self.assertTrue(rows[1].startswith('2. before latest old '), rows)
+        self.assertIn('这次启动后', rows[0]); self.assertNotIn('这次启动后', rows[1])
+        self.assertNotIn('各版本启动时间', out)
+        self.assertNotIn(t1[5:16], out); self.assertNotIn(t2[5:16], out)
+        outv = e.t.diag_text('--errors --days 7 --versions')
+        self.assertIn('各版本启动时间：', outv)
+        for ts in (t1, t2, t3): self.assertIn(ts[5:16], outv)
+
+    def test_group_ids_session_keys_collapse_and_no_id_fragments(self):
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        (logdir / 'bridge.log').write_text("\n".join([
+            f"{self.ts(500)} ERROR send failed chat grp:oc_groupAlpha: timeout",
+            f"{self.ts(400)} ERROR send failed chat grp:oc_groupBeta: timeout",
+            f"{self.ts(300)} ERROR send failed chat p2p:ou_userAlpha: timeout",
+            f"{self.ts(200)} ERROR reply to ou_otherUser failed",
+            f"{self.ts(100)} ERROR reply to ou_moreUser failed",
+        ]) + "\n", encoding='utf-8')
+        out = e.t.diag_text('--errors --days 7')
+        self.assertIn('send failed chat <会话键> timeout', out)
+        self.assertIn('reply to <ID> failed', out)
+        self.assertIn('：3 次（', out); self.assertIn('：2 次（', out)
+        for frag in ('oc_', 'ou_', 'groupAlpha', 'groupBeta', 'userAlpha', 'otherUser', 'moreUser'):
+            self.assertNotIn(frag, out, (frag, out))
+
+    def test_colon_external_error_truncated_and_detail_shows_full(self):
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        body = 'E' * 60 + 'TAILMARK'
+        (logdir / 'bridge.log').write_text(f"{self.ts(30)} ERROR run helper: {body}\n", encoding='utf-8')
+        out = e.t.diag_text('--errors --days 7')
+        self.assertIn('run helper: ' + 'E' * 60 + '…', out)
+        self.assertNotIn('TAILMARK', out)
+        detail = e.t.diag_text('--errors --detail 1')
+        self.assertIn('TAILMARK', detail)
+
+    def test_more_than_five_dates_shows_recent_five(self):
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        d = 86400
+        (logdir / 'bridge.log').write_text("\n".join(
+            f"{self.ts(d * n + 60)} ERROR daysclass 1" for n in range(7)) + "\n", encoding='utf-8')
+        out = e.t.diag_text('--errors --days 10')
+        line = next(l for l in out.splitlines() if re.match(r'^\d+\. daysclass ', l))
+        self.assertIn('另有 2 天', line)
+        recent = [self.ts(d * n + 60)[5:10] for n in range(5)]
+        old = [self.ts(d * n + 60)[5:10] for n in (5, 6)]
+        for dt in recent: self.assertIn(dt, line)
+        for dt in old: self.assertNotIn(dt, line)
 
     def test_status_errors_and_member_task_refused(self):
         e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
         (logdir / 'bridge.log').write_text(self.ts(10) + " ERROR status check 1\n", encoding='utf-8')
         out = e.b.service_command(e.ev('/status --errors', chat_type='p2p'))
-        self.assertIn('口径：', out); self.assertIn('status check <n>', out)
+        self.assertIn('近 7 天服务异常', out); self.assertIn('status check <n>', out)
         task = e.task(status='running')
         r = e.cli('diag', '--errors', FCB_TASK_ID=task['id'])
         self.assertNotEqual(r.returncode, 0, r.stdout)

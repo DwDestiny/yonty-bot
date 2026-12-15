@@ -340,7 +340,8 @@ OPS = {
     "diag": {
         "who": ("chat",), "now": True,
         "args": {"task": {"help": _otr("ops.diag.task")}, "errors": {"flag": True, "help": _otr("ops.diag.errors")},
-                 "days": {"help": _otr("ops.diag.days")}, "detail": {"help": _otr("ops.diag.detail")}},
+                 "days": {"help": _otr("ops.diag.days")}, "detail": {"help": _otr("ops.diag.detail")},
+                 "versions": {"flag": True, "help": _otr("ops.diag.versions")}},
         "help": _otr("ops.diag.help"),
     },
     "fetch": {

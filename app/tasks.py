@@ -4697,7 +4697,7 @@ def op_cli(name, argv):
         r = ask_bridge(dict(req, op=name))
         if r is not None and r.get("ok") is not None: return out(True, r.get("ok") or "")
         if r is not None and r.get("err") and not r.get("unowned"): return out(False, r.get("err"))
-        line = "--errors" + (" --days " + str(req["days"]) if req.get("days") is not None else "") + (" --detail " + str(req["detail"]) if req.get("detail") is not None else "")
+        line = "--errors" + (" --days " + str(req["days"]) if req.get("days") is not None else "") + (" --detail " + str(req["detail"]) if req.get("detail") is not None else "") + (" --versions" if req.get("versions") else "")
         try: msg = diag_text(line)
         except Exception as x: return out(False, tr("diag.errors.failed", error=type(x).__name__))
         return out(True, msg)
