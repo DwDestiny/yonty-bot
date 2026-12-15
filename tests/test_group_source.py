@@ -98,8 +98,9 @@ class GroupSourceTest(Base):
         text, body = q['text'], q['body']
         self.assertLessEqual(len(text), 1100, f'权限请求整段太长：{text}')
         job = next(t for t in self.records().values() if t.get('title') == '改回调地址')
-        assignee = self.t.members.name_of(self.t._me(), job.get('member') or '') or ''
+        assignee = self.t.members.name_of(self.t._me(), job.get('member') or '') if job.get('member') else (job.get('pending_member') or {}).get('name') or ''   # 等批时成员还没建，正文写预约的名字
         self.assertTrue(assignee, f'夹具：任务要有派给的人：{job}')
+        self.assertNotIn('派给：未定', text)
         for want, why in (('小B', '谁'), (assignee, '派给谁'), ('改回调地址', '做什么'),
                           ('回调地址改成正式域名', '任务书开头一行'), ('验证', '验证命令'),
                           ('/allow ' + q['id'], '怎么批'), ('/deny ' + q['id'], '怎么拒')):

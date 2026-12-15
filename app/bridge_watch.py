@@ -894,6 +894,14 @@ def _task_tick():
                     except RuntimeError: tasks.update(t["id"], compacting=None); raise
                     continue
             except Exception: br.log.exception("task #%s compact check failed", t["id"])
+            if t["status"] == "approved" and t.get("pending_member") and not t.get("member"):
+                was_waiting = t.get("wait_why") == "member_slot"
+                t2, ready, _why = tasks.materialize_pending_member(t)
+                if not ready or not t2.get("member"): continue   # 名额还满：留在 approved 等额，不进放行候选
+                t = t2
+                if was_waiting:
+                    try: br.task_say(t, tasks.tr("task.member_slot.ready", ref=tasks.ref(t), title=t.get("title") or ""), f"mr{t['id']}")
+                    except Exception: br.log.exception("task #%s member slot ready notice failed", t["id"])
             if t["status"] == "approved" and t.get("exec") != "cloud" and br.upgrading(): continue   # 升级要等本机任务单元都停下：先不开新的
             if t["status"] == "approved" and paused and tasks.agent_of(t).name == "claude":
                 if t.get("wait_why") != "等额度恢复": tasks.update(t["id"], _touch=False, wait_why="等额度恢复")

@@ -173,6 +173,18 @@ class InitiatorApproval(OC.Harness):
     def group_replies(self, ev):
         return [c for a, mid, c in self.e.sent if a == 'reply' and mid == ev['message_id']]
 
+    def fill_lead_slot(self, name='占座'):
+        """负责人名下先有一个在岗下级：max_subs 收成 1 后，这个名额就是满的。"""
+        self.t.T.setdefault('members', {})['max_subs'] = 1
+        ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {'owner': True, 'private': True}}
+        ok, msg = self.t.members.command(self.t._me(), 'member', {'do': 'add', 'name': name, 'repo': str(self.e.repo), 'parent': LEAD,
+                                                                  'intro': '占着负责人下级名额', 'objective': '测试排队'}, ctx)
+        self.assertTrue(ok, msg)
+        return name
+
+    def temp_rows(self):
+        return [(n, m) for n, m in self.t.members.rows(self.t._me()) if m.get('temp')]
+
     def root_rows(self):
         return [x for t in self.t.all_tasks() if self.t.is_need_root(t) for x in ((t.get('need') or {}).get('origin') or [])]
 
@@ -219,6 +231,115 @@ class InitiatorApproval(OC.Harness):
         self.assertIn('不做了', out)
         self.assertEqual(self.t.load(x['id'])['status'], 'rejected')
         self.assertTrue(any('没批' in c and self.t.ref(x) in c for c in self.group_replies(ev)), self.group_replies(ev))
+
+    def test_pending_jobs_do_not_use_lead_subordinate_slots(self):
+        """群友派的活还在等主人批时不建临时成员：负责人下级名额满了也不挡它进入待批。"""
+        self.fill_lead_slot()
+        ev, x = self.chain(title='等批不占名额')
+        self.assertEqual(x['status'], 'pending')
+        self.assertFalse(x.get('member'), '批准前不落临时成员')
+        self.assertTrue(x.get('pending_member'), '先把要建的临时成员名字记在任务上')
+        self.assertEqual(len(self.t.members.children(self.t._me(), LEAD)), 1, '待批的活不算负责人的在岗下级')
+        self.assertEqual(self.temp_rows(), [])
+        req = next(r for r in self.t._mod('perms').load(self.t._me())['reqs'] if r['id'] == x['perm'])
+        ask = self.t._mod('perms').text_of(self.t._me(), req)
+        self.assertIn('批准后建', ask)
+        self.assertNotIn('档案不在了', ask)
+
+    def test_late_approve_attaches_reserved_temp_member_without_orphan(self):
+        """超时挂起后主人补批：任务应当直接带上预约的临时成员排上，不能回“任务已经结束、不再补建”又留下空闲临时成员。"""
+        self.t.T['approval_hours'] = 0.001
+        ev, x = self.chain(title='超时补批')
+        P = self.t._mod('perms')
+        me = self.t._me()
+        with P._lock(me):
+            d = P.load(me)
+            for y in d['reqs']:
+                if y['id'] == x['perm']:
+                    y['ts'] = 0
+            P.save(me, d)
+        self.b.perm_tick()
+        self.assertEqual(self.t.load(x['id'])['status'], 'expired')
+        out = self.b.perm_command(self.e.ev('/allow ' + x['perm']), '/allow ' + x['perm'], True)
+        y = self.t.load(x['id'])
+        self.assertNotIn('任务已经结束', out, '补批还能办，不该说任务已经结束、不再补建')
+        self.assertNotIn('等成员空位', out, '名额空着，补批后应直接排上，不该转去排队等成员空位')
+        self.assertEqual(y['status'], 'approved')
+        self.assertTrue(y.get('member'), '补批后临时成员要挂到任务上，不能任务 member 空着而成员表里多出一个空闲临时成员')
+        active = [n for n, m in self.temp_rows() if m.get('status') == 'active']
+        self.assertEqual(active, [y['member']], '临时成员应正好是任务上的那一个')
+
+    def test_member_built_while_task_is_cancelled_is_retired(self):
+        """补建成员的当口任务被取消：刚建出来的人没有活，当场退场。"""
+        ev, x = self.chain(title='当口取消')
+        real = self.t.members.materialize_temp
+        def build_then_cancel(tk, spec, title=''):
+            got = real(tk, spec, title)
+            self.t.update(x['id'], status='cancelled')
+            return got
+        self.t.members.materialize_temp = build_then_cancel
+        self.addCleanup(setattr, self.t.members, 'materialize_temp', real)
+        _t, ok, why = self.t.materialize_pending_member(self.t.load(x['id']))
+        self.assertFalse(ok); self.assertIn('已经结束', why)
+        self.assertEqual([n for n, m in self.temp_rows() if m.get('status') == 'active'], [])
+
+    def test_approval_waits_for_member_slot_and_materializes_when_free(self):
+        """主人批准时名额仍满：活不丢，转成排队等成员空位；空位出来后补建临时成员再开工。"""
+        blocker = self.fill_lead_slot()
+        ev, x = self.chain(title='批准等额')
+        out = self.b.perm_command(self.e.ev('/allow ' + x['perm']), '/allow ' + x['perm'], True)
+        self.assertIn('等成员空位', out)
+        y = self.t.load(x['id'])
+        self.assertEqual((y['status'], y.get('member'), y.get('wait_why')), ('approved', None, 'member_slot'))
+        self.assertTrue(any('等成员空位' in c for c in self.group_replies(ev)), self.group_replies(ev))
+        TB.edit_member(self.t, blocker, status='retired', retired=1)
+        self.e.tick()
+        y = self.t.load(x['id'])
+        self.assertTrue(y.get('member'), y)
+        self.assertEqual(y.get('wait_why'), '')
+        self.assertEqual(len([1 for n, m in self.temp_rows() if m.get('status') == 'active']), 1)
+        self.assertEqual(self.t.members.get(self.t._me(), y['member'])['parent'], LEAD)
+        z = self.t.member_caught_up(self.t.load(x['id']))
+        self.assertTrue(z.get('profile'), '补建成员后开工前要能渲染成员档案')
+        self.assertTrue(z.get('scope'), '补建成员后开工前要冻结成员范围')
+
+    def test_real_full_dispatch_failure_reaches_initiator_owner_and_lead(self):
+        """主人这条链免批、名额真满：当场没派出去要回到原会话，原因和下一步说清；主人私聊和负责人回执也看得到。"""
+        self.fill_lead_slot()
+        self.layers(['[转交] proj 做'], [])
+        ev = self.say('我直接派：帮我改登录页', sender=A.OWNER, chat='oc_g', chat_type='group')
+        self.e.sent.clear()
+        self.e.lead_script[:] = [self.job(self.e.repo, '真满派不出')]
+        self.wake_lead(); self.e.lead_step(); self.e.tick()
+        self.assertFalse([t for t in self.new() if t['title'] == '真满派不出'])
+        seen = '\n'.join(self.group_replies(ev) + [c for a, _, c in self.e.sent if a == 'reply'])
+        self.assertIn('派活没成', seen)
+        self.assertIn('下级', seen)
+        self.assertIn('先让用不上的退场', seen)
+        self.assertTrue(any('派活没成' in x for x in self.lead_prompts()), self.lead_prompts())
+        owner_seen = '\n'.join(c for a, _, c in self.e.sent if a in ('reply', 'lark'))
+        self.assertIn('派活没成', owner_seen)
+
+    def test_legacy_pending_temp_member_approves_without_duplicate(self):
+        """升级前已经在等批、临时成员已建好的老任务：批准还用原来这个成员，不重复建人；拒绝也不重建。"""
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        tm1 = self.t.members.temp_member(self.t._me(), str(self.e.repo), 'proj', lead, {'title': '老待批一'})
+        tm2 = self.t.members.temp_member(self.t._me(), str(self.e.repo), 'proj', lead, {'title': '老待批二'})
+        old1 = self.e.task(title='老待批一', status='pending', member=tm1['name'], thing='成员-' + tm1['name'])
+        old2 = self.e.task(title='老待批二', status='pending', member=tm2['name'], thing='成员-' + tm2['name'])
+        before = {n for n, m in self.temp_rows()}
+        st1, p1 = self.b.perm_task_ask(self.t.load(old1['id']), '同事甲（群里）', '老任务')
+        st2, p2 = self.b.perm_task_ask(self.t.load(old2['id']), '同事甲（群里）', '老任务')
+        self.assertEqual((st1, st2), ('pending', 'pending'))
+        self.assertIn('排上了', self.b.perm_command(self.e.ev('/allow ' + p1), '/allow ' + p1, True))
+        self.assertIn('不做了', self.b.perm_command(self.e.ev('/deny ' + p2), '/deny ' + p2, True))
+        self.assertEqual({n for n, m in self.temp_rows()}, before, '批准/拒绝老待批任务都不重复建临时成员')
+        self.assertEqual(self.t.load(old1['id'])['member'], tm1['name'])
+        self.assertEqual(self.t.load(old1['id'])['status'], 'approved')
+        self.assertEqual(self.t.load(old2['id'])['status'], 'rejected')
+        self.assertEqual(self.t.members.get(self.t._me(), tm2['name'])['status'], 'retired', '没开工就被拒的临时成员不留着占名额')
+        self.t.update(old1['id'], status='cancelled')
+        self.assertEqual(self.t.members.get(self.t._me(), tm1['name'])['status'], 'retired', '没开工就被取消的临时成员不留着占名额')
 
     def test_private_mate_named_direct_dispatch_waits_for_owner(self):
         """6.0 复验：同事私聊里叫成员名字直达；负责人接着派出的活，发起人是这个同事，不是主人。"""

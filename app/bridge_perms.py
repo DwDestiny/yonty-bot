@@ -39,6 +39,25 @@ def _ex_member(tk, x, yes, why):
     return br.tasks.members.approve(tk, x["exec"]["ref"], yes, late=x.get("was") == "expired", why=why)
 
 
+def tell_member_slot_wait(t, why):
+    """批了以后临时成员名额还满：原会话（发起人看得到）和主人私聊都说清这件活在等什么。幂等键按任务，重试不刷屏。"""
+    n = br.tasks.ref(t)
+    text = br.tasks.tr("task.member_slot.wait", ref=n, title=t.get("title") or "", why=why)
+    try: br.task_say(t, text, f"ms{t['id']}")
+    except Exception: br.log.exception("member slot wait origin notice failed")
+    try:
+        ch = br.tasks.origin_place(t.get("origin"), t).get("channel") or br.channels.owner_default()
+        br.owner_post(ch, text, f"mso{t['id']}")
+    except Exception: br.log.exception("member slot wait owner notice failed")
+
+
+def approve_task_member(t):
+    """批准前先补建预约的临时成员。返回 (任务, 还在等成员空位的原因)；空串就是成员已在（或这件活本来不预约）。"""
+    if not t.get("pending_member") or t.get("member"): return t, ""
+    t, ok, why = br.tasks.materialize_pending_member(t)
+    return t, "" if ok else why
+
+
 def _ex_task(tk, x, yes, why):
     t = br.tasks.load(int(x["exec"]["ref"]))
     if not t: return T('任务不在了。')
@@ -50,7 +69,12 @@ def _ex_task(tk, x, yes, why):
         who = br.owner_as(br.owner_dm_task(t))   # 任务的原会话是主人私聊：对主人说“你”；群、同事那儿说主人的名字
         br.task_say(t, (T('{0}（{1}）等了 {2}，没人批，先挂起，{3}之后还能补批。', n, t['title'], br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG), who) if st == "expired" else T('{0}（{1}）{2}没批。', n, t['title'], who)), f"ap{t['id']}{st}")
         return T('{0} 不做了。', n) if st == "rejected" else T('{0} 挂起了。', n)
+    t, slot_wait = approve_task_member(t)
     br.tasks.update(t["id"], status="approved", approved_at=time.time())
+    if slot_wait:
+        t = br.tasks.load(t["id"]) or t
+        tell_member_slot_wait(t, slot_wait)
+        return br.tasks.tr("task.member_slot.approved_waiting", ref=n)
     br.task_say(t, T('{0}批了 {1}（{2}），开工后在这儿报进度。', br.owner_as(br.owner_dm_task(t)), n, t['title']), f"ap{t['id']}")
     return T('{0} 排上了。', n)
 
@@ -258,10 +282,14 @@ def perm_task_ask(t, name, snap):
     who = ini if ini.get("type") == "human" else {}
     channel = who.get("channel") or rq.get("channel")
     actor_id = who.get("id") or rq.get("id")
+    subject = t.get("member") or (t.get("pending_member") or {}).get("name") or ""
     st, res = P().ask(tk, "同事请求", T('{0} 想派个长任务 {1}', name, br.tasks.ref(t)), snap.split("\n")[:20], {"type": "task", "ref": t["id"]},
-                      subject=t.get("member") or "", key='同事:{0}:{1}'.format(channel, actor_id), to={"task": t["id"]}, by=name, channel=channel)
+                      subject=subject, key='同事:{0}:{1}'.format(channel, actor_id), to={"task": t["id"]}, by=name, channel=channel)
     if st == "auto":
-        br.tasks.update(t["id"], status="approved", approved_at=time.time()); return "auto", ""
+        t, slot_wait = approve_task_member(br.tasks.load(t["id"]) or t)
+        br.tasks.update(t["id"], status="approved", approved_at=time.time())
+        if slot_wait: tell_member_slot_wait(br.tasks.load(t["id"]) or t, slot_wait)
+        return "auto", ""
     br.tasks.update(t["id"], _touch=False, perm=res)
     x = P().get(tk, res)
     if x: br.perm_send(x)
