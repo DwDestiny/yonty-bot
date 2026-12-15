@@ -187,3 +187,5 @@ test_tasktree_cls_ratchet 5 4
 test_tasktree_untitled_ratchet 0 2
 test_timezone 8 22
 test_verify_ctl 5 6
+# test_fetchrepo 取自 2026-12-15 本机整文件单跑一次（35 条）；当时机器上有别的测试在跑，耗时可能偏大。
+test_fetchrepo 33 35

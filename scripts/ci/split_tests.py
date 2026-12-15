@@ -338,13 +338,15 @@ def build(shard_count=None):
 
 
 def estimate_notes(info):
-    """估计口径里需要人看见的几行：超重单文件、没有历史的文件、耗时表里的旧文件。"""
+    """估计口径里需要人看见的几行：超重单文件、没有历史的文件、耗时表里的旧文件。
+    没有历史的文件按整文件的估时写（module_estimates 每个文件都有值）：没有历史的大文件按保守值估会超过每片上限、被按类拆开，
+    estimates 里只有它各个类的键，查不到整文件。"""
     lines = []
     heavy = [(m, info["estimates"][m]) for m in heavy_modules(info["estimates"])]
     if heavy:
         lines.append("拆不开仍超每片上限、各占一片的单元：" + "、".join(f"{m} {sec:.0f} 秒" for m, sec in heavy))
     if info["unknown"]:
-        unknown = "、".join(f"{m}（{info['counts'][m]} 条，估 {info['estimates'][m]:.0f} 秒）" for m in info["unknown"])
+        unknown = "、".join(f"{m}（{info['counts'][m]} 条，估 {info['module_estimates'][m]:.0f} 秒）" for m in info["unknown"])
         lines.append(f"没有历史时长、按每条 {UNKNOWN_TEST_SECONDS:.0f} 秒保守估的文件：" + unknown)
     if info["stale"]:
         lines.append("历史耗时表里已没有这个文件（不影响分片，下次更新表时删掉）：" + "、".join(info["stale"]))
