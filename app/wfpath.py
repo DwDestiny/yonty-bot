@@ -21,11 +21,19 @@ CREDENTIAL_HOME_NAMES = (".claude", ".claude.json", ".ssh", ".aws", ".config", "
 CLAUDE_READABLE = ("skills", "commands", "agents", "plugins/cache", "plugins/marketplaces", "claude.md")
 
 
+def home_forms(home, name):
+    """家目录下一个名字要比的写法（casefold）：本来的路径；它自己是软链时（dotfiles 常把 ~/.claude 整个链到别处）再加真实落点，
+    不然路径一 realpath 就认不出来了。落点是家目录本身或它的上级时不加，免得把整个家目录算进去。"""
+    d = os.path.join(home, *name.split("/")); real = os.path.realpath(d)
+    if real == d or home == real or home.startswith(real.rstrip(os.sep) + os.sep): return (d.casefold(),)
+    return (d.casefold(), real.casefold())
+
+
 def claude_readable(path, home=None):
     """真实路径是不是 ~/.claude 下给智能体读的说明。path 要先 realpath（技能目录里软链到登录态的，落点在外面，不算）。"""
-    base = os.path.join(os.path.realpath(home or os.path.expanduser("~")), ".claude").casefold()
+    home = os.path.realpath(home or os.path.expanduser("~"))
     p = os.path.normpath(str(path or "")).casefold()
-    return any(p == d or p.startswith(d + os.sep) for d in (os.path.join(base, *n.split("/")) for n in CLAUDE_READABLE))
+    return any(p == d or p.startswith(d + os.sep) for b in home_forms(home, ".claude") for d in (os.path.join(b, *n.split("/")) for n in CLAUDE_READABLE))
 
 
 def cred_hit(path, home=None, read=False):
@@ -35,8 +43,7 @@ def cred_hit(path, home=None, read=False):
     p = os.path.normpath(str(path or "")).casefold()
     if read and claude_readable(path, home): return ""
     for n in CREDENTIAL_HOME_NAMES:
-        d = os.path.join(home, n).casefold()
-        if p == d or p.startswith(d + os.sep): return n
+        if any(p == d or p.startswith(d + os.sep) for d in home_forms(home, n)): return n
     return ""
 
 import os, sys   # i18n 包装助手用
