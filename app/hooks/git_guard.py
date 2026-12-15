@@ -12,6 +12,10 @@ Pos:    机器人实例的硬限制，由 claude-settings.json 引用。推送�
   - 主人本人：不能强推或删除 main/master。
   - 其他人（含主人批准过的同事任务）：git push 不能强推、删分支、推标签、--mirror/--all；不能删工作树（worktree remove/prune）和本地分支；
     gh 只能建草稿合并请求、看合并请求/issue/CI、提 issue 和评论、只读的 gh api。合并、发版、改仓库设置一律不行。
+  - 所有人：往公开仓库发帖（提 issue、发评论、建合并请求、改 issue、写接口）只认看得清正文的写法——字面文字、定界符加引号的 heredoc、
+    这条命令开始前就在的正文文件（而且命令里只有 cd 和 gh）；看得清的，正文不许带实例的私人信息：主人真名、同事和群的名字、飞书 ID、私人路径，
+    拦下时告诉它换成“主人”“同事”“一个群”；其余写法一律拒，告诉它分两步：先把正文写进文件，再单独 gh … --body-file。
+    只对公开仓库拦：可见性看服务缓存的 gh repo view --json visibility，判不出按公开算。
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -21,13 +25,13 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, os, re, sys
+import json, os, re, sys, time
 import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
 
 data = json.load(sys.stdin)
-cmd = _hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command", ""))   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
+cmd = _hook_failclosed.heredoc_free(str((data.get("tool_input") or {}).get("command", "") or ""))   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）；直接交给 gh 的不剥，发帖时要看
 owner = os.environ.get("FCB_OWNER") == "1"
 chat = os.environ.get("FCB_CHAT") == "1"
 
@@ -57,6 +61,322 @@ if chat and re.search(r"\bgit\b[^|;&\n]*\bpush\b|\bgh\s+pr\s+(create|ready)\b|\b
 if not re.search(r"\b(git|gh)\b", cmd):
     sys.exit(0)
 
+# 公开仓库发帖（提 issue、发评论、建合并请求、改 issue、写接口）只认看得清正文的写法，看得清的照旧扫私人信息（主人真名、同事和群的名字、飞书 ID、私人路径）：
+#   - 标题、正文是字面文字：gh 这条命令里没有 $、反引号、进程替换；
+#   - 正文是定界符加引号的 heredoc 直接交给 gh（<<'EOF'，正文不展开）；
+#   - 正文文件是这条命令开始前就在的普通文件（--body-file、--input、-F 键=@文件），而且这条命令里除了 cd、gh 没有别的命令（文件可能是它们现生成、改写的）。
+# 其余一律拒、不去猜里面是什么（一种一种补写法不收敛，主幕僚 12-15 裁定）。bash -c、eval、bash <<EOF 包着整条 gh 的不追：gh 的参数是交给别的程序的文字。
+# 只对公开仓库拦：可见性看服务缓存的 gh repo view --json visibility（state/gh-visibility.json），缓存里没有、读不了的按公开算。钩子只读缓存，不起子进程。
+# 这道拦防的是手滑，不是安全边界。
+GH_WRITE = re.compile(r"(?:^|\s)(?:-X(?:\s*=|\s*[A-Za-z]|(?=\s|$))|-[fF](?:[A-Za-z_]|\s|=)|--(?:field|raw-field|input|method)(?:\s|=))")   # gh api 带了这些才是写：其余是只读查询；-f、-F、-X 粘着写（-Fbody=@f、-XPOST）也算
+POST = re.compile(r"(?:^|[\s/])gh\s+((?:issue|pr)\s+(?:create|comment|edit|close|reopen|review)\b|api\b)")   # 粗筛和切不开时的兜底
+ACTIONS = ("create", "comment", "edit", "close", "reopen", "review")
+ASSIGN = re.compile(r"[A-Za-z_]\w*=")
+_OPS = re.compile(r"&&|\|\||\|&|[;|&()\n]")
+_REDIR = re.compile(r"<<<|<<-?|<>|<&|>&|>\||&>>|&>|>>|[<>]")
+READS = ("view", "list", "status", "diff", "checks")   # 同一条命令里陪着发帖的 gh 只认这些和发帖动作：别的（pr checkout、release download）会换掉磁盘上的正文文件
+VISIBILITY_S = 24 * 3600   # 可见性缓存多久算过期。服务每轮开工时刷新本仓库、满 6 小时才真查（tasks_finish.GH_VISIBILITY_S），这里放宽到一天，跑得久的一轮不误拦私有仓库
+
+
+class Unclear(Exception):
+    """发往公开仓库的这一条看不清正文，消息是原因。"""
+_DELIM = re.compile(r"[ \t]*(\S+)")
+INSTANCE = os.path.dirname(os.environ.get("FCB_CONFIG") or "")
+
+
+def _state_json(name):
+    """实例 state/ 下的一个 JSON，读成对象。文件不在是新实例的正常情况，给空对象；在却读不了、不是对象，错接着抛（护栏按没跑成拦下，不当“没有”)。"""
+    path = os.path.join(INSTANCE, "state", name)
+    if not os.path.isfile(path): return {}
+    with open(path, encoding="utf-8") as f: d = json.load(f)
+    if not isinstance(d, dict): raise ValueError(name + " is not an object")
+    return d
+
+
+def _gh_slug(value):
+    """gh 的 --repo、git 远端地址归一成 owner/repo（小写）：去掉协议、用户名@、带点的主机段和结尾的 .git。
+    跟服务写缓存的那一份（tasks.gh_slug）同一个写法；两边都不认具体是哪个代码平台，缓存里只有服务查过的仓库对得上。"""
+    s = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", str(value or "").strip(), flags=re.I)
+    s = re.sub(r"^[^/:@]+@", "", s)
+    s = re.sub(r"^[\w.\-]+\.[a-z]{2,}(?=[/:])", "", s)
+    return s.strip("/:").removesuffix(".git").lower()
+
+
+def _git_config(base):
+    """base 所在 git 仓库的 config 路径：往上找 .git；.git 是文件（工作树）时沿 gitdir、commondir 找到主仓库。找不到返回空串。"""
+    d = base
+    while d and not os.path.exists(os.path.join(d, ".git")):
+        up = os.path.dirname(d)
+        if up == d: return ""
+        d = up
+    if not d: return ""
+    g = os.path.join(d, ".git")
+    if os.path.isfile(g):
+        with open(g, encoding="utf-8") as f: m = re.match(r"gitdir:\s*(.+)", f.read())
+        if not m: return ""
+        g = os.path.normpath(os.path.join(d, m.group(1).strip()))
+        common = os.path.join(g, "commondir")
+        if os.path.isfile(common):
+            with open(common, encoding="utf-8") as f: g = os.path.normpath(os.path.join(g, f.read().strip()))
+    path = os.path.join(g, "config")
+    return path if os.path.isfile(path) else ""
+
+
+def _flag_repo(vals):
+    """gh 的参数里写明的仓库：-R/--repo（分开、粘着写都认）、gh api 的 repos/<o>/<r>、参数里的 issue 或合并请求链接；没写明返回空串。"""
+    for k, v in enumerate(vals):
+        if v in ("-R", "--repo"): return _gh_slug(vals[k + 1]) if k + 1 < len(vals) else ""
+        if m := re.fullmatch(r"(?:-R=?|--repo=)(\S+)", v): return _gh_slug(m.group(1))
+    for v in vals[:8]:
+        if "api" in vals[:4] and (m := re.match(r"/?repos/([\w.\-]+/[\w.\-]+)(?:/|$)", v)): return m.group(1).lower()
+        if m := re.match(r"https?://[^/\s]+/([\w.\-]+/[\w.\-]+)/(?:issues|pull)/\d+", v): return m.group(1).lower()
+    return ""
+
+
+def _repo_of(vals, base):
+    """这一段命令发到哪个仓库（owner/repo，小写）：参数里写明了用它；没写看 base（前面 cd 到的目录）所在仓库的 git 远端（读 config，不起子进程），
+    按 gh 的次序 upstream、github、origin 取；都没有返回空串。"""
+    if named := _flag_repo(vals): return named
+    path = _git_config(base)
+    if not path: return ""   # 不在 git 仓库里：判不出哪个仓库
+    with open(path, encoding="utf-8") as f: cfg = f.read()
+    remotes = [(n, u) for n, body in re.findall(r'\[remote "([^"]*)"\]([^\[]*)', cfg) for u in re.findall(r"^\s*url\s*=\s*(\S+)", body, re.M)]
+    names = [u for want in ("upstream", "github", "origin") for n, u in remotes if n == want] + [u for _n, u in remotes]
+    return _gh_slug(names[0]) if names else ""
+
+
+def _public_repo(vals, base):
+    """公开仓库（含判不出的）才拦：缓存里记着 private、internal 而且没过期的不拦（过期的不算：仓库后来可能转公开了）。"""
+    row = _state_json("gh-visibility.json").get(_repo_of(vals, base)) or {}
+    fresh = time.time() - float(row.get("at") or 0) < VISIBILITY_S
+    return not (fresh and str(row.get("visibility") or "").lower() in ("private", "internal"))
+
+
+def _api_write(vals):
+    """gh api 的这些参数是不是写：写明方法的按最后一个方法判（GET 的 -f 是查询参数）；没写明的，带了字段、输入就是写。"""
+    method = None
+    for k, v in enumerate(vals):
+        m = re.fullmatch(r"(?:-X|--method=)=?(.+)", v)
+        if m: method = m.group(1)
+        elif v in ("-X", "--method"): method = vals[k + 1] if k + 1 < len(vals) else ""
+    return method.upper() != "GET" if method is not None else bool(GH_WRITE.search(" " + " ".join(vals) + " "))
+
+
+def _private_hit(text):
+    """正文里的私人信息是哪一类（只报类别，不回显原话）；没有返回空串。"""
+    home = [h for h in (os.path.expanduser("~"), "/home", "/Users", "/root") if h and os.path.isabs(h) and h != "/"]
+    if re.search(r"\b(?:ou|om|on)_\w{4,}", text): return T('飞书 ID')
+    if re.search(r"\boc_\w{4,}", text): return T('群 ID')
+    if re.search(r"(?<![\w<>.\-])~/|(?<![\w<>.\-])(?:" + "|".join(re.escape(h) for h in home) + r")/", text): return T('私人路径')
+    names = _state_json("private-names.json")
+    with open(os.environ["FCB_CONFIG"], encoding="utf-8") as f: owner_name = json.load(f).get("owner_name")
+    generic = {T('主人'), T('同事'), T('主控')}
+    for kind, rows in ((T('主人真名'), [owner_name]), (T('同事真名'), names.get("people") or []), (T('群名'), names.get("groups") or [])):
+        for n in rows:
+            n = str(n or "").strip()
+            if len(n) < 2 or n in generic: continue
+            pat = r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])" if n.isascii() else re.escape(n)
+            if re.search(pat, text): return kind
+    return ""
+
+
+def _quoted(s, i, val):
+    """s[i] 是一个引号的开头或反斜杠：里面的字接到 val 后面，返回 (读完的下标, 纯字面)。双引号里的 $ 和反引号会展开，不算纯字面。引号不闭合抛 ValueError。"""
+    c = s[i]
+    if c == "\\":
+        if i + 1 < len(s) and s[i + 1] != "\n": val.append(s[i + 1])
+        return min(i + 2, len(s)), True
+    if c == "'":
+        j = s.find("'", i + 1)
+        if j < 0: raise ValueError("quote")
+        val.append(s[i + 1:j]); return j + 1, True
+    i, plain = i + 1, True
+    while i < len(s) and s[i] != '"':
+        if s[i] == "\\" and i + 1 < len(s) and s[i + 1] != "\n": i += 1
+        elif s[i] == "$" and s.startswith("$(", i): i = _sub(s, i); plain = False; continue
+        elif s[i] in "$\x60" and (s[i] == "\x60" or s[i + 1:i + 2] != '"'): plain = False
+        val.append(s[i]); i += 1
+    if i >= len(s): raise ValueError("quote")
+    return i + 1, plain
+
+
+def _sub(s, i):
+    """s[i] 起是 $(…)、<(…)、>(…) 或反引号：读到配对的右括号、结束的反引号之后，里面嵌套的括号和引号串跳过。"""
+    if s[i] == "\x60":
+        i += 1
+        while i < len(s) and s[i] != "\x60": i += 2 if s[i] == "\\" else 1
+        return i + 1
+    depth, i = 1, i + 2
+    while i < len(s) and depth:
+        c = s[i]
+        if c == "\\": i += 2
+        elif c in "'\"": j = s.find(c, i + 1); i = len(s) if j < 0 else j + 1
+        elif s.startswith("$(", i) or s.startswith("<(", i) or s.startswith(">(", i): depth += 1; i += 2
+        else: depth += c == "("; depth -= c == ")"; i += 1
+    return i
+
+
+def _word(s, i):
+    """s[i] 起的一个词（到空白、操作符为止）：(值, 读完的下标, 纯字面)。纯字面 = 引号外面没有 $ 和反引号；$ 后面紧挨空白或到头的那个 $ 是字面。"""
+    val, plain = [], True
+    while i < len(s) and s[i] not in " \t\r\n|&;()<>":
+        c = s[i]
+        if c == "\\" or c in "'\"": i, q = _quoted(s, i, val); plain = plain and q
+        elif c == "$" and s[i + 1:i + 2] not in ("", " ", "\t", "\r", "\n"): plain = False; i = _sub(s, i) if s.startswith("$(", i) else i + 1
+        elif c == "\x60": plain = False; i = _sub(s, i)
+        else: val.append(c); i += 1
+    return "".join(val), i, plain
+
+
+def _after_body(s, i, heres):
+    """i 是带 heredoc 的那一行行尾的换行：按顺序跳过各个 heredoc 的正文（记进各自的第三格），返回最后一个结束标记那一行之后的位置。找不到结束标记抛 ValueError。"""
+    k = i
+    for row in heres:
+        term, start = row[1], k
+        j = k
+        while True:
+            k = s.find("\n", j + 1); line = s[j + 1:k if k >= 0 else len(s)]
+            if (line.lstrip("\t") if row[3] else line) == term: break   # 只有 <<- 的结束标记前面能带制表符
+            if k < 0: raise ValueError("heredoc")
+            j = k
+        row[2] = s[start + 1:j]
+    return k + 1 if k >= 0 else len(s)
+
+
+def _lex(s):
+    """命令文字（heredoc 正文已按 wfpath.cut_heredocs 剥过）切成简单命令：[(词, 标准输入的来源, 接着管道, 输出写到的文件)]。
+    词是 (值, 纯字面)；标准输入的来源是 (种类, 附加)：('', '') 没接，('<', 目标) 文件重定向（here-string、进程替换的目标记成空串），('<<', [[定界符加没加引号, 结束标记, 正文, 是不是 <<-]])。输出写到的文件是 [(值, 纯字面)]。
+    gh 不是收文字的命令，交给它的 heredoc 剥不掉，这里连正文一起跳过。引号不闭合、heredoc 找不到结束标记抛 ValueError。"""
+    out, words, src, pipe, here, last, outs = [], [], [("", "")], False, [], -1, []
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if c in " \t\r": i += 1; continue
+        if c == "#": i = s.find("\n", i); i = n if i < 0 else i; continue   # 词首的 # 到行尾是注释
+        if m := (_REDIR.match(s, i) if c in "<>" or s.startswith("&>", i) else _OPS.match(s, i)):
+            op = m.group(0)
+            if words and words[-1][0].isdigit() and last == i: words.pop()   # 2>、2>&1 的描述符号不是参数
+            if c in "<>" or s.startswith("&>", i):
+                i = m.end()
+                while i < n and s[i] in " \t": i += 1
+                if i < n and s[i] == "(": i = _sub(s, i - 1); src[0] = ("<", "") if op == "<" else src[0]   # 进程替换
+                elif op.startswith("<<") and op != "<<<":
+                    d = _DELIM.match(s, i)
+                    if not d: raise ValueError("heredoc")
+                    term, i, _p = _word(s, d.start(1))
+                    here.append(["'" in d.group(1) or '"' in d.group(1), term, "", op == "<<-"]); src[0] = ("<<", here)
+                elif op[0] == "<" and op != "<<<": t, i, _p = _word(s, i); src[0] = ("<", t)
+                elif op == "<<<": _t, i, _p = _word(s, i); src[0] = ("<", "")
+                else:
+                    t, i, p = _word(s, i)
+                    if not (op in (">&", "<&") and re.fullmatch(r"\d+|-", t)): outs.append((t, p))   # 2>&1、>&- 不写文件
+                continue
+            out.append((words, src[0], pipe, outs)); words, src, pipe, outs = [], [("", "")], op in ("|", "|&"), []; i = m.end()
+            if op == "\n" and here: i = _after_body(s, i - 1, here); here = []
+            continue
+        v, i, p = _word(s, i); words.append((v, p)); last = i
+    if here: raise ValueError("heredoc")
+    out.append((words, src[0], pipe, outs))
+    return out
+
+
+def _body_files(vals, comment):
+    """gh 发帖命令里读正文的参数值：--body-file、--input、--template、--recover，-F / --field 的 键=@文件（键=字面值 不读文件）。
+    值可以粘着写（--body-file=f、-Fkey=@f）；从标准输入读的记成 -。提评论时 -t 是 --template 的短写。"""
+    out, k = [], 0
+    while k < len(vals):
+        v = vals[k]; k += 1
+        m = re.fullmatch(r"--(body-file|input|template|recover|field)(?:=(.*))?", v) or re.fullmatch(r"(-F)(.*)", v)
+        if not m:
+            if comment and v == "-t" and k < len(vals): out.append(vals[k]); k += 1
+            continue
+        name, x = m.group(1), m.group(2) or None
+        if x is None:
+            if k >= len(vals): continue
+            x = vals[k]; k += 1
+        if name in ("field", "-F"):
+            if not re.fullmatch(r"[^=]*=@.+", x): continue
+            x = x.split("=", 1)[1][1:]
+        out.append(x)
+    return out
+
+
+def _why(ws, src, pipe, other):
+    """一条发往公开仓库的 gh 命令看不看得清正文（ws 是它的词，从 gh 起）。看得清返回 ('', 正文文件的值)；看不清返回 (原因, [])。"""
+    if any(not p for _v, p in ws): return T('命令里有命令替换、反引号、变量展开（$…、`…`）或进程替换'), []
+    if pipe or (src[0] == "<" and src[1] != "/dev/null"): return T('标准输入接着管道、重定向或进程替换'), []
+    if src[0] == "<<" and not (len(src[1]) == 1 and src[1][0][0]): return T("heredoc 的定界符没加引号（写成 <<'EOF'），正文会被 shell 展开"), []
+    vals = [v for v, _p in ws]
+    if any(v.startswith("--fill") for v in vals): return T('正文取自提交说明（--fill）'), []
+    files = _body_files(vals[1:], "comment" in vals[1:5])
+    if "-" in files and src[0] != "<<": return T('正文从标准输入读，标准输入不是定界符加引号的 heredoc'), []
+    files = [v for v in files if v != "-"]
+    if files and other: return T('同一条命令里除了 cd、gh 还有别的命令，又用了正文文件'), []
+    return "", files
+
+
+def _unwrap(ws):
+    """去掉照原参数直接执行后面命令的前缀：变量赋值、time、command、exec、nohup、env、nice、timeout（连同它们的选项和 timeout 的时长）。"""
+    while ws:
+        if ASSIGN.match(ws[0][0]): ws = ws[1:]; continue
+        name = os.path.basename(ws[0][0])
+        if name not in ("time", "command", "exec", "nohup", "env", "nice", "timeout"): break
+        ws = ws[1:]
+        while ws and ws[0][0].startswith("-"): ws = ws[2 if ws[0][0] in ("-k", "-s", "-n", "-u") else 1:]
+        if name == "timeout": ws = ws[1:]
+    return ws
+
+
+def _posts(cmds):
+    """返回 (发帖的 gh 命令, 有没有别的命令, 输出写到的文件)。发帖的一条：(从 gh 起的词, 标准输入的来源, 接着管道, 它前面 cd 到的目录, 发往公开仓库)；
+    写到的文件是绝对路径，看不清写到哪的记成 None。"""
+    rows, base, other, wrote = [], os.getcwd(), False, []
+    for words, src, pipe, outs in cmds:
+        wrote += [os.path.realpath(os.path.join(base, os.path.expanduser(t))) if p and t and base else None for t, p in outs]
+        ws = _unwrap(words)
+        if not ws or ws[0][0] in "{}": continue
+        name = os.path.basename(ws[0][0])
+        if name == "cd":
+            base = os.path.abspath(os.path.join(base, os.path.expanduser(ws[1][0]))) if len(ws) == 2 and ws[1][1] else (os.path.expanduser("~") if len(ws) == 1 else "")
+            continue
+        other = other or name != "gh"
+        rows.append((ws, src, pipe, base, name == "gh"))
+    out = []
+    for ws, src, pipe, base, is_gh in rows:
+        if not is_gh: continue
+        rest = ws[1:]
+        j = next((j for j, w in enumerate(rest[:4]) if w[0] in ("issue", "pr", "api")), None)
+        if j is None: other = True; continue
+        api, act = rest[j][0] == "api", rest[j + 1][0] if j + 1 < len(rest) else ""
+        if not (_api_write([w[0] for w in rest[j + 1:]]) if api else act in ACTIONS):
+            other = other or not (api or act in READS)
+            continue
+        out.append((ws, src, pipe, base, _public_repo([w[0] for w in rest], base)))
+    return out, other, wrote
+
+
+def _post_text(posts, other, wrote):
+    """这条命令里会发出去的看得清的文字：发往公开仓库的 gh 的参数、heredoc 正文，加上正文文件（每个最多读 256KB，一条命令最多读 64 个）。
+    有一处看不清抛 Unclear。正文文件的路径、cd 到的目录、别的命令不外发，不算。"""
+    text, read = "", []
+    for ws, src, pipe, base, public in posts:
+        if not public: continue
+        why, files = _why(ws, src, pipe, other)
+        if why: raise Unclear(why)
+        for v in files:
+            path = os.path.abspath(os.path.join(base or "", os.path.expanduser(v)))
+            if v.startswith(("/dev/", "/proc/")) or not base or not os.path.isfile(path): raise Unclear(T('正文文件不是这条命令开始前就在的普通文件'))
+            if None in wrote or os.path.realpath(path) in wrote: raise Unclear(T('同一条命令里有输出重定向改写了正文文件，或者看不清写到哪个文件'))
+            read.append(path)
+        for v, _p in ws[1:]:
+            f = next((f for f in files if v == f or (v.startswith("-") and v.endswith(f))), "")
+            text += "\n" + (v[:-len(f)] if f else v)
+        if src[0] == "<<": text += "\n" + src[1][0][2]
+    for path in list(dict.fromkeys(read))[:64]:
+        with open(path, encoding="utf-8", errors="replace") as f: text += "\n" + f.read(262144)
+    return text
+
+
 if re.search(r"--no-verify|hookspath|GIT_CONFIG_|--config-env", cmd, re.I):
     block(T('不能绕过或改写 git 钩子。'))
 if not owner and re.search(r"\benv\s+(-\S*[iu]|--ignore-environment|--unset)|\bunset\s+\S*(GIT|FCB)|\bsetsid\b|systemd-run|\bsudo\b", cmd):
@@ -64,7 +384,21 @@ if not owner and re.search(r"\benv\s+(-\S*[iu]|--ignore-environment|--unset)|\bu
 if re.search(r"\bgh\s+auth\s+(token|status\s+.*--show-token)|\.config/gh|git\s+credential", cmd):
     block(T('不能读 GitHub 登录凭证。'))
 
-segs = re.split(r"\|\||&&|[|;\n]|\$\(|\x60", cmd)
+segs = re.split(r"(\|\||&&|[|;\n]|\$\(|\x60)", cmd)   # 切不开时的兜底按正则切
+# 这一行里有发帖的命令（谁触发的会话都一样：发到公开仓库的东西收不回来）、发往公开或判不出的仓库：只认看得清正文的写法，看得清的扫会发出去的那些字。
+text = ""   # 没发帖、发往私有仓库的没有要扫的正文
+try:
+    posts, other, wrote = _posts(_lex(cmd))
+    text = _post_text(posts, other, wrote)
+except (Unclear, ValueError) as e:   # 看不清的直接拒；切不开的按正则切兜底找发帖的命令，发往公开仓库的才拒，其余照旧往下判
+    posting = [y for y in segs[0::2] if (g := POST.search(y)) and (not g.group(1).startswith("api") or GH_WRITE.search(y))]
+    if isinstance(e, Unclear) or any(_public_repo(y.split(), os.getcwd()) for y in posting):
+        block(T("公开仓库的 issue、评论、合并请求和接口写入只认看得清正文的写法，这一条看不清（{0}），没法确认里面没有实例的私人信息，不放。标题和正文写成字面文字（单引号最稳），或者用定界符加引号的 heredoc（<<'EOF'）直接交给 gh；要发文件里的正文，先单独一条命令把正文写进文件，再单独一条 gh … --body-file 文件。",
+                e.args[0] if isinstance(e, Unclear) else T('命令切不开（引号没闭合、heredoc 没有结束标记）')))
+if text:
+    hit = _private_hit(text)   # 拦下时说清是哪一类，换成“主人”“同事”“一个群”再发
+    if hit: block(T('公开仓库的 issue、评论、合并请求和接口写入不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。', hit))
+
 for seg in segs:
     s = seg.strip()
     m = re.search(r"(?:^|[\s/])git\s+(?:-C\s+\S+\s+)?push\b(.*)", s)
@@ -94,7 +428,7 @@ for seg in segs:
             or (sub in ("repo",) and act == "view") \
             or (sub == "run" and act in ("view", "list", "watch")) \
             or (sub == "search") \
-            or (sub == "api" and not re.search(r"(-X|--method)\s*(?!GET\b)\S+|(^|\s)(-f|-F|--field|--raw-field|--input)(\s|=)", act + " " + rest))
+            or (sub == "api" and not re.search(r"(-X|--method)\s*(?!GET\b)\S+", act + " " + rest) and not GH_WRITE.search(act + " " + rest))
         if not ok:
             block(T('这个会话不是主人本人触发的：gh 只能建草稿合并请求（gh pr create --draft）、看合并请求/issue/CI、提 issue 和评论。合并、发版、改设置请主人来。'))
 sys.exit(0)

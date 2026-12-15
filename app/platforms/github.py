@@ -27,7 +27,7 @@ class GitHubPlatform(Platform):
     label = "GitHub"
     caps = Caps(merge_request_create=True, merge_request_status=True, review_events=True,
                 review_comment=True, ci_status=True, cloud_clone=True, draft_mr=True,
-                parse_mr_url=True, mr_refs=True)
+                parse_mr_url=True, mr_refs=True, repo_visibility=True)
 
     def parse_remote(self, url):
         text = str(url or "").strip()

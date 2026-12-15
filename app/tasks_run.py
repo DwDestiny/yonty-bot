@@ -961,6 +961,7 @@ def _run(tid):
     if tk.agent_of(t).name == "devin" and "dcloud" not in t and not t.get("session_started"): t = tk.dcloud_start(tid)   # Devin 云端会话（9.1）：第一次开工时定，以后每轮都认；要在下面写空范围之前定，不然带范围的活认不出来
     tk._mod_team()   # 一轮要用的代码开工时就读进来：跑着的时候服务换了版本，这一轮还用自己这份
     o = tk.origin_place(t.get("origin"), t)
+    threading.Thread(target=tk.refresh_visibility, args=(t.get("repo"),), daemon=True).start()   # 发帖护栏要用；断网时不等它
     try:
         if tk.team_lead_task(t) and (t.get("budget") or t.get("budget_why") or t.get("checkpoint")):
             t = tk.update(tid, **tk.lead_budget_reset(t))

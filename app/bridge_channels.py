@@ -18,7 +18,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_note_unavailable", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_receive", "feishu_lark_message_event", "feishu_lark_kind_event", "wecom_message_event", "feishu_gateway_card_update", "lark", "sender_name", "react", "delivered_mark", "unreact", "ReactCall", "react_bg", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_note_unavailable", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_receive", "feishu_lark_message_event", "feishu_lark_kind_event", "wecom_message_event", "feishu_gateway_card_update", "lark", "sender_name", "remember_private_name", "react", "delivered_mark", "unreact", "ReactCall", "react_bg", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -849,7 +849,26 @@ def sender_name(open_id):
     except Exception as e:
         br.log.warning("name lookup failed: %s", e)
     br.names[open_id] = name
+    if not re.match(r"^(?:ou|oc|om|on)_", name): br.remember_private_name("people", name)   # 查到的是名字才记；查不到时留下的是编号，不算
     return name
+
+
+def remember_private_name(kind, *names):
+    """把真人、群的名字记进实例的 state/private-names.json：hooks/git_guard.py 判“往公开仓库发帖带私人信息”时从这里取名字。
+    只经 fsio 写；读不了、写不了都不挡正事（这次没记上，下次学到名字再记）。名字最多留 2000 个。"""
+    path = os.path.join(br.STATE, "private-names.json")
+    try:
+        rows = br.load(path, {"people": [], "groups": []})
+        if not isinstance(rows, dict): rows = {}
+        have = [x for x in (rows.get(kind) or []) if isinstance(x, str)]
+        before = len(have)
+        for x in names:   # 同一次里的重复、已经记过的都不再记
+            x = x.strip() if isinstance(x, str) else ""
+            if x and x not in have: have.append(x)
+        if len(have) == before: return
+        rows[kind] = have[:2000]
+        br.save(path, rows)
+    except Exception: br.log.warning("private names file not updated", exc_info=True)
 
 
 def react(message_id, emoji=None, app=None):

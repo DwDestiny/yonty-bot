@@ -874,6 +874,37 @@ time.sleep(30)
         self.assertEqual(self.t.agents.agy_hook(json.dumps({'hookEventName': 'PostToolUse'}), {})['decision'], 'deny', '函数返回值同样不再用 {} 透传')
         self.assertEqual(run(ev(CommandLine='ls'), YB_HOOK_LOG='/nonexistent/x'), 'deny')
 
+    def test_agy_hook_allows_reading_own_session_spill_outputs(self):
+        """agy 把长输出落到自己会话目录 ~/.gemini/antigravity-cli/brain/<会话号>/.system_generated/steps/<步号>/output.txt，再用 Read 读回来（#296）：
+        当前会话的放行。只放读：别的会话、登录凭据、这个目录以外的照旧拒；写、改照旧拒；steps 里软链指到外面的不放；
+        事件里没带会话号、会话号里带路径分隔符的不放。"""
+        log = self.e.base / 'spill.log'; log.write_text('')
+        g = self.e.home / '.gemini'; brain = g / 'antigravity-cli' / 'brain'
+        mine = brain / 'c-777' / '.system_generated' / 'steps'; (mine / '3').mkdir(parents=True); (mine / '3' / 'output.txt').write_text('LONG OUTPUT')
+        theirs = brain / 'c-888' / '.system_generated' / 'steps' / '1'; theirs.mkdir(parents=True); (theirs / 'output.txt').write_text('OTHER SESSION')
+        (g / 'oauth_creds.json').write_text('SECRET'); (g / 'antigravity-cli' / 'x').write_text('x')
+        link = mine / '4'; link.mkdir(); os.symlink(g / 'oauth_creds.json', link / 'output.txt')
+        env = lambda: self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home, YB_AGY_WORKSPACE=str(self.e.repo))
+        def run(path, name='read_file', conv='c-777', **extra):
+            call = {'name': name, 'args': dict({'Path': str(path)}, **extra)}
+            ev = {'hookEventName': 'PreToolUse', 'toolCall': call, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo)}
+            if conv is not None: ev['conversationId'] = conv
+            return self.t.agents.agy_hook(json.dumps(ev), env())
+        def decision(*a, **k): return run(*a, **k)['decision']
+        self.assertEqual(decision(mine / '3' / 'output.txt'), 'allow', '读当前会话自己落盘的工具输出')
+        self.assertEqual(decision(os.path.join(mine, '..', 'steps', '3', 'output.txt')), 'allow', '真实路径还在这个目录里的写法都算')
+        self.assertEqual(decision(mine / '3' / 'output.txt', 'write_file', Content='x'), 'deny', '写照旧拒')
+        for path, why in ((theirs / 'output.txt', '别的会话'), (g / 'oauth_creds.json', '登录凭据'), (g / 'antigravity-cli' / 'x', 'agy 自己的目录里的别的文件'),
+                          (mine, 'steps 目录本身'), (mine / '4' / 'output.txt', '软链指到目录外面'), (mine / '3' / '..' / '..' / 'x', '往上出去')):
+            with self.subTest(path=str(path)):
+                got = run(path)
+                self.assertEqual(got['decision'], 'deny', why); self.assertIn('agy', got.get('reason') or '', got)
+        self.assertEqual(decision(mine / '3' / 'output.txt', conv=None), 'deny', '事件里没有会话号：不知道哪个是当前会话，不放')
+        self.assertEqual(decision(theirs / 'output.txt', conv='../c-888'), 'deny', '会话号不是一层目录名')
+        self.assertEqual(decision(theirs / 'output.txt', conv='..'), 'deny')
+        rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
+        self.assertEqual((rows[0]['decision'], rows[0].get('why', '')), ('allow', ''), rows[0])
+
     def test_agy_hook_denies_reported_cwd_mismatch_and_accounts_why(self):
         """工作目录以服务写给这轮的环境为准：agy 报的另一个目录，哪怕只是下一层，也拒；没报不拒；软链按真实路径核对；账目里写明原因。"""
         log = self.e.base / 'cwd-mismatch.log'; log.write_text('')
