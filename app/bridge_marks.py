@@ -671,7 +671,8 @@ def member_task_ctl(m, t, req):
 
 
 def fetch_now(me, req):
-    """tasks.py fetch（#284）：任务要项目外仓库。同平台同组织直接取；否则先给主人发权限请求，批了由执行器取。"""
+    """tasks.py fetch（#284）：任务要项目外仓库。同平台同组织直接取；主人给这个项目“总是允许”过的组织也直接取；
+    否则发权限请求（认得出组织的带“总是允许”，绑项目和组织路径），批了由执行器取。"""
     req = {k: v for k, v in req.items() if k != "op"}
     e = tasks.ops.check("fetch", req)
     if e: return {"err": e}
@@ -683,13 +684,19 @@ def fetch_now(me, req):
         if direct: return {"ok": msg}
     except ValueError as x: return {"err": str(x)}
     P = tasks._mod("perms")
+    subject, key = tasks.fetch_perm_scope(t, spec)   # 范围由服务按任务归属和地址算，请求里带不进来；认不出组织时主体是空的，只能批一次
     title = tasks.tr("fetch.perm_title", ref=tasks.ref(t), repo=spec["input"])
     try:
-        st, pid = P.ask(tasks._me(), "项目外权限", title, tasks.fetch_perm_lines(t, spec),
-                        {"type": "fetchrepo", "ref": tasks.ref(t), "spec": spec},
-                        can_always=False, to={"task": t["id"]}, by=tasks.ref(t))
+        st, pid = P.ask(tasks._me(), "项目外权限", title, tasks.fetch_perm_lines(t, spec, subject, key),
+                        {"type": "fetchrepo", "ref": tasks.ref(t), "spec": spec}, subject=subject, key=key,
+                        to={"task": t["id"]}, by=tasks.ref(t))
     except Exception as x:
         return {"err": str(x)}
+    if st == "auto":
+        try:   # 这个项目“总是允许”过这个组织：当场取，和同组织直接取一样
+            got, _direct = tasks.fetch_spec(t, req, resolve=True)
+            return {"ok": tasks.fetch_execute(t, got)}
+        except ValueError as x: return {"err": str(x)}
     x = P.get(tasks._me(), pid) if st == "pending" else None
     if st != "pending" or not x or not br.perm_send(x):
         if x:

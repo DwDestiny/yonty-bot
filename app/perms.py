@@ -4,7 +4,8 @@
 Input:  tk 是调用方加载的 tasks 模块；ask() 由各处的申请方调（同事派活、同事建定时、读申请、成员项目外权限、动作、动作登记）；
         decide()、tick() 由 bridge 调，执行器表 execs 由 bridge 传入：{类型: fn(tk, 请求, yes, why) -> 说明}
 Output: state/perms.json：{"seq", "reqs": [请求], "rules": {主体: [规则]}, "superseded": [被取代的请求]}。请求的状态：pending 等主人、deciding 正在定、executing 执行中（服务中断留下的终态，不再自动执行）、uncertain 结果不确定、failed、allowed、denied、expired（超时自动拒绝并挂起，还能补批）、superseded（被同键新内容取代，只留审计，不能执行）
-Pos:    “总是允许”绑在主体上（成员名；主控记“主控”）。危险清单见 KINDS；红线由各申请方在 ask 之前拦掉，不进这里
+Pos:    “总是允许”绑在主体上（成员名；主控记“主控”；项目记“项目:短名”，任务取项目外仓库的组织范围跟项目走，合并、改名后按现在的归属找）。
+        危险清单见 KINDS；红线由各申请方在 ask 之前拦掉，不进这里
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -134,11 +135,39 @@ def waiting_for(tk, types, ref):
 
 
 CONTROLLER = "主控"   # “总是允许”的主体：主控，或成员的键
+PROJECT = "项目:"   # “总是允许”的主体：项目（取项目外仓库的某个组织路径），后面是批当时的项目短名
+
+
+def is_project(s):
+    return isinstance(s, str) and s.startswith(PROJECT)
+
+
+def project_subject(tk, project):
+    """项目主体的存法：批当时的短名原样记；项目改名、合并不改写规则，找的时候再按现在的归属归过去。没有项目返回空串（这时不能“总是允许”）。"""
+    return PROJECT + str(project or "") if project else ""
+
+
+def project_container(tk, s):
+    """项目主体现在归哪个项目：短名已经是别的项目的别名时，就是那个项目。"""
+    return tk.members.container_of_name(tk, s[len(PROJECT):]) if is_project(s) else ""
+
+
+def project_label(tk, name):
+    """项目主体给主人看的写法：项目短名；已经并进别的项目的写明并进了谁。"""
+    now = tk.members.container_of_name(tk, name)
+    return tk.tr("perms.subject_project", name=name) if now == name else tk.tr("perms.subject_project_merged", name=name, now=now)
 
 
 def subject_label(tk, s, keys=()):
-    """主体给人看的写法：“主控”，或成员现在的名字；光写名字找不到这个主体时（退场的同名成员、改过名的、档案不在了的）带怎么按内部标识撤销。写法从名字入口出。"""
-    return tk.plabel("layer", "ctrl") if s == CONTROLLER else tk.members.subject_text(tk, s, keys)
+    """主体给人看的写法：“主控”、项目短名，或成员现在的名字；光写名字找不到这个主体时（退场的同名成员、改过名的、档案不在了的）带怎么按内部标识撤销。写法从名字入口出。"""
+    if s == CONTROLLER: return tk.plabel("layer", "ctrl")
+    if is_project(s): return project_label(tk, s[len(PROJECT):])
+    return tk.members.subject_text(tk, s, keys)
+
+
+def _same_subject(tk, a, b):
+    """两个主体是不是同一个：成员、主控按键；项目的旧短名和并进去以后的短名算同一个。"""
+    return a == b or (is_project(a) and is_project(b) and project_container(tk, a) == project_container(tk, b))
 
 
 def _covers(rule, kind, key):
@@ -153,8 +182,10 @@ def _covers(rule, kind, key):
 def rule_for(tk, subject, kind, key, agent=None):
     """这个主体有没有盖得住这次的“总是允许”。读私密的规则还要 Agent 没换过（内容会发给哪家厂商变了就不算）。"""
     if not subject: return None
-    for r in load(tk)["rules"].get(subject) or []:
-        if _covers(r, kind, key) and (kind != "读私密" or (r.get("agent") or "claude") == (agent or "claude")): return r
+    for s, rs in load(tk)["rules"].items():
+        if not _same_subject(tk, s, subject): continue
+        for r in rs:
+            if _covers(r, kind, key) and (kind != "读私密" or (r.get("agent") or "claude") == (agent or "claude")): return r
     return None
 
 
@@ -177,7 +208,8 @@ def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=N
     fp = spec_fp(exec_)
     if can_always:
         r = rule_for(tk, subject, kind, key, agent)
-        if r and (r.get("fp") or "") == fp and act_scope_ok(tk, exec_, to, key):
+        # 项目的规则按范围认：这个组织路径下换哪个仓库都盖得住，不比内容指纹；别的主体照旧要同一份内容
+        if r and (is_project(subject) or (r.get("fp") or "") == fp) and act_scope_ok(tk, exec_, to, key):
             tk.decide(T('权限自动允许'), subject=subject, category=kind, key=key[:200], rule=r.get("pid"), title=title[:200])
             return "auto", r
         if r: tk.decide(tk.plabel("decision", "perm_rule_skipped", "zh"), subject=subject, category=kind, key=key[:200], rule=r.get("pid"), why=tk.plabel("decision", "perm_fingerprint_changed", "zh"))
@@ -474,7 +506,9 @@ def _member_perm_subjects(tk):
 def _entries(tk, d=None):
     """/perms 里按主体编号的清单：{主体: [(种类, 条)]}，“总是允许”的规则在前，成员已批的项目外权限在后。列表、收回、缺参数时回的用法都认这一份。"""
     d = d if d is not None else load(tk)
-    entries = {s: [("rule", r) for r in rs] for s, rs in d["rules"].items()}
+    entries = {}
+    for s, rs in d["rules"].items():
+        entries.setdefault(project_subject(tk, project_container(tk, s)) if is_project(s) else s, []).extend(("rule", r) for r in rs)
     for s, rows in _member_perm_subjects(tk).items(): entries.setdefault(s, []).extend(("member", r) for r in rows)
     return entries
 
@@ -489,7 +523,20 @@ def _subject_key(tk, typed):
     """/perms revoke 里写的主体换成键。主控照旧；写的是成员：现在的名字换成键（同名的几位：在岗的那个；退场的、改过名的写 =键）；
     不是成员的（档案被清掉的临时成员留下的规则）照原样找。找不到返回空串。"""
     if typed == CONTROLLER or tk.i18n.canon("layer", typed) == "ctrl": return CONTROLLER   # 英文写法（coordinator、controller）也认
-    return tk.members.resolve(tk, typed) or ("" if tk.members.get(tk, typed) else typed)
+    if typed.casefold().startswith("project:"): typed = PROJECT + typed[len("project:"):]   # 英文写法
+    if typed.startswith(PROJECT): return project_subject(tk, typed[len(PROJECT):])   # 和成员同名的项目写 项目:短名
+    key = tk.members.resolve(tk, typed)
+    if key or tk.members.get(tk, typed): return key   # 成员的名字或键优先；认不准是哪一位（改过名的旧名）照旧返回空串
+    if typed in tk.members.pload(tk) or tk.members.container_of_name(tk, typed) != typed: return project_subject(tk, typed)   # 项目短名，含并进来的旧短名
+    return typed
+
+
+def _project_slots(tk, d, subject):
+    """一个项目名下的“总是允许”规则实际存在哪些主体名下（批当时记的短名、并进来的旧短名）：返回 [(主体, 下标)]，顺序同 /perms 的编号。"""
+    out = []
+    for s, rs in d["rules"].items():
+        if _same_subject(tk, s, subject): out += [(s, i) for i in range(len(rs))]
+    return out
 
 
 def revoke(tk, subject, n, by):
@@ -501,16 +548,16 @@ def revoke(tk, subject, n, by):
     with _lock(tk):
         d = load(tk)
         shown = subject_label(tk, subject, d["rules"])
-        rs = d["rules"].get(subject) or []
-        rules_count = len(rs)
-        if 1 <= n <= rules_count:
-            rule = rs.pop(n - 1)
-            if not rs: d["rules"].pop(subject, None)
+        slots = _project_slots(tk, d, subject) if is_project(subject) else [(subject, i) for i in range(len(d["rules"].get(subject) or []))]
+        if 1 <= n <= len(slots):
+            s, i = slots[n - 1]
+            rule = d["rules"][s].pop(i)
+            if not d["rules"][s]: d["rules"].pop(s, None)
             save(tk, d)
     if rule:
         tk.decide(T('撤总是允许'), subject=subject, category=rule["kind"], key=rule["key"][:200], by=by)
         return T('撤了：{0}的“{1}：{2}”，以后同类的又要问你。', shown, kind_label(tk, rule['kind']), _key_text(rule))
-    row, _total = tk.members.revoke_approved(tk, subject, n - rules_count, by) if subject != CONTROLLER else (None, 0)
+    row, _total = tk.members.revoke_approved(tk, subject, n - len(slots), by) if not is_project(subject) and subject != CONTROLLER else (None, 0)
     if row:
         kind = tk.plabel("sched_field", row["kind"])
         return tk.tr("perms.revoke_member_done", subject=shown, kind=kind, value=row["shown"], effect=tk.members.revoked_note(tk, subject, row["kind"]))
@@ -518,6 +565,16 @@ def revoke(tk, subject, n, by):
 
 
 def _key_text(r): return (r["key"] or T('（全部）')).replace("\n", "、")[:120]
+
+
+def forget_project(tk, project):
+    """撤项目时清掉它名下（含并进来的旧短名）的“总是允许”：同名重建的是另一个项目，不能接着用。要在删项目条目之前调，别名才认得出。返回清了几条。"""
+    with _lock(tk):
+        d = load(tk)
+        gone = [s for s in d["rules"] if is_project(s) and project_container(tk, s) == project]
+        n = sum(len(d["rules"].pop(s)) for s in gone)
+        if gone: save(tk, d)
+    return n
 
 
 def subjects(tk): return list(load(tk)["rules"])
@@ -549,7 +606,7 @@ def _entries_text(tk, entries):
         shown = subject_label(tk, s, entries)
         for i, (typ, r) in enumerate(xs, 1):
             out.append("- " + _entry_line(tk, shown, i, _what(tk, typ, r)))
-    if entries: out.append(T('撤一条：/perms revoke 主体 序号（主体写成员名或主控；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1）'))
+    if entries: out.append(T('撤一条：/perms revoke 主体 序号（主体写成员名、主控或项目短名；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1；和成员同名的项目写 项目:短名）'))
     return out
 
 
@@ -561,7 +618,8 @@ def revoke_usage(tk, typed=None):
     if typed:
         subject = _subject_key(tk, typed)
         if not (subject in entries or subject == CONTROLLER or tk.members.resolve(tk, typed)): return tk.members.missing(tk, typed) + "\n" + head   # 没这个人、名下也没有规则
-        entries = {subject: entries.get(subject) or []}
+        twin = project_subject(tk, typed)   # 成员名下没有、同名的项目名下有：列项目的，说清要写 项目:短名，不说“没有能收回的”
+        entries = {subject: entries[subject]} if entries.get(subject) else {s: xs for s, xs in entries.items() if twin and _same_subject(tk, s, twin)}
     if not any(entries.values()): return head + "\n" + tk.tr("perms.revoke_none")
     return "\n".join([head, tk.tr("perms.revoke_list_head")] + ["- " + _entry_line(tk, subject_label(tk, s, entries), i, _what(tk, typ, r))
                                                            for s, xs in entries.items() for i, (typ, r) in enumerate(xs, 1)])

@@ -816,6 +816,7 @@ def withdraw_cleanup(tk, project, hooks=None, repos=()):
     if chats: notes.append(tk.tr("project.note.bindings_unbound", items=_join(tk, chats), project=project))
     skills = _clear_mounts(tk, project, repos)
     if skills: notes.append(tk.tr("project.note.skills_cleared", items=_join(tk, skills), project=project))
+    tk._mod("perms").forget_project(tk, project)
     why = tk.tr("project.withdraw.retire_why", project=project)
     for key in member_keys: _force_retire(tk, key, why)
     tm = tk._mod("team")

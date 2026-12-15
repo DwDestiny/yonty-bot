@@ -249,7 +249,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 | `/approve`、`/reject 短名#N` | 你 | 批不批同事的活 |
 | `/approve`、`/reject gN` | 你 | 批不批智能体读被拦资料的申请：批了以后它在有效期内用 `tasks.py grant --do read` 分页读，小内容先直接交给申请的那个会话 |
 | `/allow`、`/always`、`/deny pN` | 你 | 定一条权限请求：允许一次、总是允许（绑在提请求的成员上）、拒绝，见 [boundary.md](boundary.md) 4.3 |
-| `/perms` | 你 | 等你定的权限请求和“总是允许”的规则，`/perms revoke 主体 序号` 撤一条 |
+| `/perms` | 你 | 等你定的权限请求和“总是允许”的规则（成员、主控、项目），`/perms revoke 主体 序号` 撤一条（项目写短名） |
 | `/why 短名#N` | 你 | 为什么排队或改投 |
 | `/cancel`、“算了” | 发消息的人 | 中止自己正在跑的这一轮，不动后台任务 |
 | `/stop [短名]`、`/resume [短名]` | 你 | 停工、复工 |

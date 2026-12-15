@@ -1481,7 +1481,7 @@
   "插不插话": "Whether to chime in",
   "插话的内容": "Content of the interjection",
   "搜索已自动跳过私密目录": "The search skipped private directories automatically",
-  "撤一条：/perms revoke 主体 序号（主体写成员名或主控；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1）": "Revoke one: /perms revoke subject number (subject is a member name or coordinator; for removed or renamed members use =key, e.g. /perms revoke =Bo 1)",
+  "撤一条：/perms revoke 主体 序号（主体写成员名、主控或项目短名；退场的、改过名的成员写 =键，比如 /perms revoke =Bo 1；和成员同名的项目写 项目:短名）": "Revoke one: /perms revoke subject number (subject is a member name, the coordinator or a project short name; for removed or renamed members use =key, e.g. /perms revoke =Bo 1; for a project that shares a member's name use project:name)",
   "撤了：{0}的“{1}：{2}”，以后同类的又要问你。": "Revoked \"{1}: {2}\" for {0}; similar requests will ask you again.",
   "撤回": "Recalled",
   "撤回 {0} 要主人定（{1}），用 tasks.py send --to 主人 写清楚要撤哪条": "Undoing {0} needs the owner's decision ({1}); use `tasks.py send --to owner` to say clearly which one to undo",

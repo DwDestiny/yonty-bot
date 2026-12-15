@@ -33,7 +33,7 @@ class GitHubPlatform(Platform):
         text = str(url or "").strip()
         m = REMOTE.match(text) or (MIRROR.match(text) if is_local(text) else None)
         if not m: return None
-        path = m.group(1).strip("/")
+        path = re.sub(r"/{2,}", "/", m.group(1).strip("/"))   # 多余斜杠归一：组织路径按它比，交给 git 的也是它
         if path.endswith(".git"): path = path[:-4]
         if not path or any(x.isspace() for x in path): return None
         web = "https://github.com/" + path
