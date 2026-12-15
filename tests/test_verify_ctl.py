@@ -16,6 +16,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -305,7 +306,9 @@ class CtlHookAndIdentityTest(unittest.TestCase):
             r = self.run_ctl('start', '--name', 'unittest-ctl-badcfg', '--cfg', cfg, timeout=60)
             self.assertNotEqual(0, r.returncode, cfg + r.stdout)
             self.assertIn(word, r.stdout + r.stderr, cfg)
-            for run in (ROOT / '_tmp' / 'verify').glob('unittest-ctl-badcfg-*'):
+            log = re.search(r'/[^\s"]+/unittest-ctl-badcfg-[^/\s"]+/server\.log', r.stdout + r.stderr)
+            if log:   # 起到一半才退回的：运行目录留着看日志，实例目录要收掉
+                run = Path(log.group(0)).parent
                 base = json.loads((run / 'server.json').read_text(encoding='utf-8'))['base']
                 self.assertFalse(os.path.lexists(base), '没起来的实例不能在系统临时目录里留东西')
                 shutil.rmtree(run)
