@@ -1639,9 +1639,10 @@ def agy_acp(argv, stdin, stdout):
     def on_term(*_): client.interrupt()
     signal.signal(signal.SIGTERM, on_term)
     def emit(**k): stdout.write(json.dumps(k, ensure_ascii=False) + "\n"); stdout.flush()
-    def fail(msg):
-        errf.seek(0); tail = errf.read().decode("utf-8", "replace").strip()[-300:]
-        emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=tail) if tail else ""))[:500]})
+    def fail(msg, tail=True):
+        """回这一轮的失败。tail=False 不附 agy 日志末尾：对端的 404 原话会从那里漏出来（#296）。"""
+        errf.seek(0); log = errf.read().decode("utf-8", "replace").strip()[-300:] if tail else ""
+        emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=log) if log else ""))[:500]})
     permission_seen, permission_allowed, tool_calls, tool_call_conflicts = set(), set(), {}, set()
     config_changed, posthoc_cancel = [""], [""]
     def workspace_config_changed(ws):
@@ -1759,13 +1760,22 @@ def agy_acp(argv, stdin, stdout):
             if unapproved and not verified: cancel_unapproved_tool()
     try:
         init = client.initialize()
+        new_session = lambda: call("session/new", {"cwd": os.getcwd(), "mcpServers": []})
         if o.session:
-            if _acp_cap(init, "resume"): r = call("session/resume", {"sessionId": o.session, "cwd": os.getcwd(), "mcpServers": []})
-            elif _acp_cap(init, "load") or _acp_cap(init, "loadSession"): r = call("session/load", {"sessionId": o.session, "cwd": os.getcwd(), "mcpServers": []})
-            else: raise acp.AcpError("rpc_error", "session resume/load is not available")
-            sid = o.session
+            try:
+                if _acp_cap(init, "resume"): r = call("session/resume", {"sessionId": o.session, "cwd": os.getcwd(), "mcpServers": []})
+                elif _acp_cap(init, "load") or _acp_cap(init, "loadSession"): r = call("session/load", {"sessionId": o.session, "cwd": os.getcwd(), "mcpServers": []})
+                else: raise acp.AcpError("rpc_error", "session resume/load is not available")
+                sid = o.session
+            except acp.AcpError as e:
+                if not _acp_not_found(e): raise
+                # 上一轮被服务停掉的会话续不回来（对端回 NOT_FOUND 404，#296）：另开一个新会话把这一轮跑完，只换一次；
+                # 结果里的会话号是新会话的，调用方存下它，下一轮续的就是新会话。提示开头说明换了新会话，别让它把“继续”当成接着上一段。
+                r, sid = new_session(), None
+                prompt = tr("agents.acp_session_reset") + "\n\n" + prompt
         else:
-            r = call("session/new", {"cwd": os.getcwd(), "mcpServers": []}); sid = r.get("sessionId") or ""
+            r, sid = new_session(), None
+        if sid is None: sid = r.get("sessionId") or ""   # 新开的会话号由对端给；续上的会话号就是 --session 给的那个
         sidbox[0] = sid
         if not sid: raise acp.AcpError("rpc_error", "session id is empty")
         cur, vals = _acp_options(r)
@@ -1796,7 +1806,8 @@ def agy_acp(argv, stdin, stdout):
             emit(event="result", result={"status": "ERROR", "error": tr("agents.acp_bad_stop", stop=stop or "unknown"), "conversation_id": sid})
         done[0] = True
     except acp.AcpError as e:
-        fail(config_changed[0] or posthoc_cancel[0] or acp_reason(e))
+        # 会话不在了：给人看的一句说得清的话，不附对端的 404 原话（#296）
+        fail(config_changed[0] or posthoc_cancel[0] or (tr("agents.acp_session_gone") if _acp_not_found(e) else acp_reason(e)), tail=not _acp_not_found(e))
     except (OSError, ValueError) as e:
         fail(config_changed[0] or posthoc_cancel[0] or tr("agents.acp_client_error"))
     finally:
@@ -1804,6 +1815,14 @@ def agy_acp(argv, stdin, stdout):
         finally:
             _kill_orphaned_children()
             decisions.close()
+
+
+ACP_NOT_FOUND = re.compile(r"not[_ ]?found|requested entity|\(code\s*404\)|\b404\b", re.I)
+
+
+def _acp_not_found(e):
+    """对端的协议错误是不是“这个会话已经不在了”：agy 续一个上一轮被服务停掉的会话时回 NOT_FOUND (code 404): Requested entity was not found（#296）。"""
+    return bool(ACP_NOT_FOUND.search(str(getattr(e, "detail", "") or "")))
 
 
 def _perm_outcome(params, allow):

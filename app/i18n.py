@@ -703,6 +703,8 @@ TEXT = {
     "agents.acp_model_mismatch": {"zh": "要的模型/思考档是 {want_model}/{want_th}，实际是 {got_model}/{got_th}", "en": "wanted model/thinking {want_model}/{want_th}, got {got_model}/{got_th}"},
     "agents.acp_mode_mismatch": {"zh": "要的执行模式是 {want_mode}，实际是 {got_mode}", "en": "wanted execution mode {want_mode}, got {got_mode}"},
     "agents.acp_client_error": {"zh": "ACP 客户端出错", "en": "ACP client error"},
+    "agents.acp_session_gone": {"zh": "agy 的上一段会话已经不在了（被停掉的会话续不回来），换新会话也没开成，这一轮没跑。下一条消息会开新会话。", "en": "agy's previous session is gone (a stopped session cannot be resumed) and a new session could not be opened either, so this turn did not run. The next message will start a new session."},
+    "agents.acp_session_reset": {"zh": "[服务] 上一段会话续不上了，这一轮换成了新会话：先看任务书和档案（tasks.py history 能查之前的记录）再动手，已经做过的动作别重复。", "en": "[Service] The previous session could not be resumed, so this turn runs in a new session: read the brief and the record first (tasks.py history shows what happened before), and do not repeat actions already taken."},
     "agents.agy_unhooked_workspace_read": {"zh": "服务事后判定：agy 没问权限也没过钩子；只读工作区内文件，记下后放过", "en": "service post-hoc decision: agy neither asked permission nor ran the hook; read-only file inside the workspace, recorded and allowed"},
     "agents.agy_posthoc_source": {"zh": "服务事后判定", "en": "service post-hoc decision"},
     "agents.agy_unmediated_tool": {"zh": "agy 有工具调用没问权限也没过钩子，这一轮取消", "en": "agy ran a tool call without asking permission or running the hook; this turn is cancelled"},

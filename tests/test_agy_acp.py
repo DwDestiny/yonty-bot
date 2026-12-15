@@ -147,9 +147,14 @@ for line in sys.stdin:
     if meth == 'initialize':
         if mode == 'badver': ans(i, {'protocolVersion': 2})
         else: ans(i, {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'resume': True}})
-    elif meth == 'session/new': ans(i, {'sessionId': 's1', 'configOptions': opts()})
+    elif meth == 'session/new':
+        gone = os.environ.get('ACP_RESUME_GONE') or ''
+        if gone == '2': err(i, 'NOT_FOUND (code 404): Requested entity was not found')
+        else: ans(i, {'sessionId': 's9' if gone else 's1', 'configOptions': opts()})   # 续不回来另开的会话号不一样
     elif meth in ('session/load', 'session/resume'):
-        if meth == 'session/load': note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD-HISTORY'}})
+        if os.environ.get('ACP_RESUME_GONE'): err(i, 'NOT_FOUND (code 404): Requested entity was not found')   # 被服务停掉的会话续不回来（#296）
+        elif meth == 'session/load': note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD-HISTORY'}})
+        if os.environ.get('ACP_RESUME_GONE'): continue
         ans(i, {'sessionId': p.get('sessionId') or 's1', 'configOptions': opts()})
     elif meth == 'session/set_config_option':
         if mode != 'wrongmodel': st[p['configId']] = p['value']
@@ -489,6 +494,34 @@ class AgyAcpTransportTest(Base):
         self.assertIn('session/resume', methods)
         text = ''.join((x.get('step_update') or {}).get('text_delta') or '' for x in out if x.get('event') == 'step_update')
         self.assertNotIn('OLD-HISTORY', text)
+
+    def test_resume_not_found_opens_a_new_session_once_and_hides_the_404(self):
+        """#296：上一轮被服务停掉的 ACP 会话续不回来（对端回 NOT_FOUND 404）。服务另开一个新会话把这一轮跑完，提示开头告诉它换了新会话，
+        结果里的会话号是新会话的（调用方接着存的就是它）；输出里不露 404 原话。另开的会话也开不了：按一句说得清的话报没跑成，同样不露原话。"""
+        os.environ['ACP_RESUME_GONE'] = '1'
+        rc, out, err = self.invoke('--session', 'dead-1')
+        del os.environ['ACP_RESUME_GONE']
+        self.assertNotIn('404', ' '.join(map(str, out)) + err); self.assertNotIn('NOT_FOUND', ' '.join(map(str, out)) + err)
+        sent = [(r['method'], (r.get('params') or {}).get('sessionId')) for r in self.rows() if r['method'] in ('session/resume', 'session/load', 'session/new', 'session/prompt')]
+        self.assertEqual([m for m, _ in sent], ['session/resume', 'session/new', 'session/prompt'], sent)
+        self.assertEqual(sent[-1][1], 's9', '提示发给新会话')
+        prompt = next(r['params']['prompt'][0]['text'] for r in self.rows() if r['method'] == 'session/prompt')
+        self.assertIn('新会话', prompt[:200]); self.assertTrue(prompt.endswith('SECRET-PROMPT'), prompt)
+        self.assertEqual(out[0]['conversation_id'], 's9'); self.assertEqual(out[-1]['result']['status'], 'SUCCESS', out[-1])
+        self.assertEqual(out[-1]['result']['conversation_id'], 's9')
+        st, rows = self.feed_stream(out)
+        self.assertFalse(st.trouble, st.trouble)
+        self.assertEqual(next(x for x in rows if x.get('type') == 'result')['session_id'], 's9')
+        self.rec.unlink(missing_ok=True)
+        os.environ['ACP_RESUME_GONE'] = '2'
+        rc, out, err = self.invoke('--session', 'dead-1')
+        del os.environ['ACP_RESUME_GONE']
+        self.assertEqual(out[-1]['result']['status'], 'ERROR', out[-1])
+        shown = ' '.join(map(str, out)) + err
+        self.assertNotIn('404', shown); self.assertNotIn('NOT_FOUND', shown); self.assertNotIn('Requested entity', shown)
+        self.assertIn('会话', out[-1]['result']['error'])
+        self.assertEqual([r['method'] for r in self.rows() if r['method'] == 'session/new'], ['session/new'], '只换一次')
+        self.assertFalse([r for r in self.rows() if r['method'] == 'session/prompt'])
 
     def test_wrong_model_or_thinking_never_prompts(self):
         rc, out, err = self.invoke(mode='wrongmodel')
