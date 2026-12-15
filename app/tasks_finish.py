@@ -12,12 +12,12 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import hashlib, json, os, re, shlex, subprocess, sys, time
+import hashlib, json, logging, os, re, shlex, subprocess, sys, time
 
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, gate = tk.agents, tk.fsio, tk.gate   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "svc_turn", "recent_errors", "diag_text"]
+__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
 
 
 def guard_check(cmd, t):
@@ -178,8 +178,70 @@ def gate_text(t, full=False):
     return T('第 {0} 次验证', g['n']) + (T('超时等处置') if g.get("asked") else T('中')) + (T('，{0} 分钟', m) + (T('，跑到 {0}', seg[0]) if seg[0] else "") if full else "")
 
 
+GH_VISIBILITY_S = 6 * 3600   # 仓库可见性缓存多久算过期（发帖护栏只读缓存，钩子自己不起子进程）
+
+
+def gh_visibility(slug):
+    """仓库对不对外公开（public / private / internal），查 gh repo view --json visibility，结果留 6 小时，写进实例的 state/gh-visibility.json。
+    hooks/git_guard.py 往公开仓库发帖的判定只读这份缓存：缓存里没有的按公开算。_gh 每次替平台查合并状态时顺带刷新它查的那个仓库。
+    查不到、写不了都返回空串，不挡正事。"""
+    slug = str(slug or "").strip().lower()
+    if not re.fullmatch(r"[\w.\-]+/[\w.\-]+", slug): return ""
+    path = os.path.join(tk.ROOT, "state", "gh-visibility.json")
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f: cache = json.load(f)
+        if not isinstance(cache, dict): raise ValueError("gh-visibility.json is not an object")
+    else: cache = {}
+    row = cache.get(slug)
+    if isinstance(row, dict) and row.get("visibility") and time.time() - float(row.get("at") or 0) < GH_VISIBILITY_S: return str(row["visibility"])
+    rc, out = tk._mod("updates").run(["gh", "repo", "view", slug, "--json", "visibility"], timeout=30)   # 项目里跑外部程序的包装入口（exec_path 棘轮登记的那一个）
+    v = ""   # 没装 gh、没登录、没网、仓库不在：查不到就是判不出，护栏按公开算（往多拦的方向）
+    if rc == 0:
+        try: v = str(json.loads(out or "{}").get("visibility") or "").lower()
+        except (ValueError, AttributeError) as e: logging.getLogger("bridge").warning("gh repo view output unreadable for %s: %s", slug, type(e).__name__)
+    if v:
+        try: fsio.write_json(path, dict(cache, **{slug: {"visibility": v, "at": time.time()}}), 1)
+        except OSError as e: logging.getLogger("bridge").warning("visibility cache not written for %s: %s", slug, type(e).__name__)
+    return v
+
+
+def refresh_visibility(repo):
+    """任务开工时把它仓库各个远端的可见性缓存刷新一次（满 6 小时才真查；gh 没写 -R 时可能发到 upstream，所以不只看 origin），发帖护栏才认得出私有仓库。
+    只查声明了能查可见性的平台；查不到、出错都不挡开工，护栏按公开算。开工处放在后台线程里跑，断网也不拖慢任务。"""
+    try:
+        path = tk.platforms._git_config_path(repo) if tk.platforms and repo else ""
+        if not path or not os.path.isfile(path): return
+        with open(path, encoding="utf-8") as f: cfg = f.read()
+        for url in dict.fromkeys(re.findall(r'^\s*url\s*=\s*"?([^\s"]+)', cfg, re.M)):
+            p = _platform(url)
+            if p and p.caps.repo_visibility: tk.gh_visibility(tk.platforms.ref(url).slug)
+    except Exception as e: logging.getLogger("bridge").warning("visibility refresh skipped: %s", type(e).__name__)
+
+
+def gh_slug(value):
+    """gh 的 --repo 写法归一成 owner/repo（小写）：地址去掉协议、用户名@、带点的主机段和结尾的 .git；owner/repo 的简写原样。不认具体是哪个代码平台。"""
+    s = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", str(value or "").strip(), flags=re.I)
+    s = re.sub(r"^[^/:@]+@", "", s)
+    s = re.sub(r"^[\w.\-]+\.[a-z]{2,}(?=[/:])", "", s)
+    return s.strip("/:").removesuffix(".git").lower()
+
+
+def _repo_flag(cmd):
+    """一条 gh 命令里 --repo / -R 写的仓库（owner/repo）；没写返回空串。"""
+    c = [str(x) for x in (cmd or [])]
+    for i, x in enumerate(c[:-1]):
+        if x in ("--repo", "-R"): return gh_slug(c[i + 1])
+        if x.startswith("--repo="): return gh_slug(x[7:])
+    return ""
+
+
 def _gh(cmd, **kw):
-    """平台对象查合并状态时的进程执行器：gh 的一条只读查询。60 秒没回按答不了交回（非零退出码），调用方照旧退回提交记录和内容比较。"""
+    """平台对象查合并状态时的进程执行器：gh 的一条只读查询。60 秒没回按答不了交回（非零退出码），调用方照旧退回提交记录和内容比较。
+    命令里写了仓库的，顺带刷新这个仓库的可见性缓存（gh_visibility 走 updates.run，不经过这里）。"""
+    slug = _repo_flag(cmd)
+    if slug:
+        try: gh_visibility(slug)
+        except Exception as e: logging.getLogger("bridge").warning("visibility refresh skipped for %s: %s", slug, type(e).__name__)   # 缓存坏了不挡合并状态的查询
     try: return subprocess.run(cmd, timeout=60, **kw)
     except subprocess.TimeoutExpired: return subprocess.CompletedProcess(cmd, 124)
 

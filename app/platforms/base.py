@@ -30,6 +30,7 @@ class Caps:
     draft_mr: bool = False
     parse_mr_url: bool = False
     mr_refs: bool = False
+    repo_visibility: bool = False   # 查得到仓库对不对外公开（gh repo view），发帖护栏用
 
 
 @dataclass(frozen=True)

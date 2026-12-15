@@ -147,9 +147,14 @@ for line in sys.stdin:
     if meth == 'initialize':
         if mode == 'badver': ans(i, {'protocolVersion': 2})
         else: ans(i, {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True, 'resume': True}})
-    elif meth == 'session/new': ans(i, {'sessionId': 's1', 'configOptions': opts()})
+    elif meth == 'session/new':
+        gone = os.environ.get('ACP_RESUME_GONE') or ''
+        if gone == '2': err(i, 'NOT_FOUND (code 404): Requested entity was not found')
+        else: ans(i, {'sessionId': 's9' if gone else 's1', 'configOptions': opts()})   # 续不回来另开的会话号不一样
     elif meth in ('session/load', 'session/resume'):
-        if meth == 'session/load': note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD-HISTORY'}})
+        if os.environ.get('ACP_RESUME_GONE'): err(i, 'NOT_FOUND (code 404): Requested entity was not found')   # 被服务停掉的会话续不回来（#296）
+        elif meth == 'session/load': note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD-HISTORY'}})
+        if os.environ.get('ACP_RESUME_GONE'): continue
         ans(i, {'sessionId': p.get('sessionId') or 's1', 'configOptions': opts()})
     elif meth == 'session/set_config_option':
         if mode != 'wrongmodel': st[p['configId']] = p['value']
@@ -203,6 +208,12 @@ for line in sys.stdin:
                 yes = out.get('optionId') == 'yes'
             if yes: open('written.txt', 'w').write(raw.get('Content') or '')
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if yes else 'failed'})
+        elif mode in ('tool-read-spill', 'tool-read-spill-other'):
+            """#296：agy 把长输出落到 ~/.gemini/antigravity-cli/brain/<会话号>/.system_generated/steps/<步号>/output.txt 再读回来。"""
+            sid = 's2' if mode == 'tool-read-spill-other' else 's1'
+            spill = os.path.join(os.environ.get('HOME') or '', '.gemini', 'antigravity-cli', 'brain', sid, '.system_generated', 'steps', '3', 'output.txt')
+            os.makedirs(os.path.dirname(spill), exist_ok=True); open(spill, 'w').write('LONG OUTPUT')
+            run_tool('spill1', 'read_file', 'read', {'Path': spill})
         elif mode == 'tool-read-no-hook':
             open('readable.txt', 'w').write('hello')
             run_tool('read1', 'read_file', 'read', {'Path': 'readable.txt'}, use_hook=False)
@@ -216,6 +227,7 @@ for line in sys.stdin:
             if shape == 'write': name, kind, raw = 'write_file', 'edit', {'Path': 'written.txt', 'Content': 'x'}
             elif shape == 'command': name, kind, raw = 'run_command', 'execute', {'CommandLine': 'echo x'}
             elif shape == 'read-out': name, kind, raw = 'read_file', 'read', {'Path': '../outside.txt'}
+            elif shape == 'read-spill': name, kind, raw = 'read_file', 'read', {'Path': os.path.join(os.environ.get('HOME') or '', '.gemini', 'antigravity-cli', 'brain', 's1', '.system_generated', 'steps', '3', 'output.txt')}
             elif shape == 'read-link': name, kind, raw = 'read_file', 'read', {'Path': 'inside-link'}
             elif shape == 'read-nopath': name, kind, raw = 'read_file', 'read', {}
             elif shape in ('read-guard-deny', 'read-hooked-deny'): name, kind, raw = 'read_file', 'read', {'Path': 'GUARD-DENY-secret.txt'}
@@ -285,6 +297,16 @@ for line in sys.stdin:
             out = ask({'toolCall': {'toolCallId': '7', 'name': 'run_command', 'rawInput': {'CommandLine': cmd}}, 'options': choices})
             log({'method': 'permission-outcome', 'outcome': out})
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        elif mode.startswith('denystall'):
+            # 被拒后不再动：第一个调用被护栏拒（echo evil），工具调用报失败以后这条提示不回话，等服务的取消。
+            # denystall：被取消后续发的提示正常回话；denystall-again：续发的提示里又被拒一次、又不回话；denystall-ignore：不理取消。
+            n = st['_n'] = st.get('_n', 0) + 1
+            if n == 1: run_tool('ds1', 'run_command', 'execute', {'CommandLine': 'echo evil'})
+            elif mode == 'denystall':
+                note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'NUDGED-OK'}})
+                pending_prompt[0] = None; ans(i, {'stopReason': 'end_turn'}); continue
+            else: run_tool('ds2', 'run_command', 'execute', {'CommandLine': 'echo evil'})
+            pending_prompt[0] = i; continue
         note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'REPLY'}})
         note({'sessionUpdate': 'usage_update', 'inputTokens': 11, 'cachedReadTokens': 5, 'outputTokens': 2})
         if mode == 'cancel-hang': pending_prompt[0] = i; continue
@@ -292,10 +314,10 @@ for line in sys.stdin:
         ans(i, {'stopReason': 'end_turn'})
     elif meth == 'session/cancel':
         log({'method': 'cancel-seen'})
-        if mode == 'cancel-hang' and pending_prompt[0] is not None:
+        if mode in ('cancel-hang', 'denystall', 'denystall-again') and pending_prompt[0] is not None:
             w({'jsonrpc': '2.0', 'id': pending_prompt[0], 'result': {'stopReason': 'cancelled'}})
             log({'method': 'cancel-replied'})
-        elif mode != 'hangignore': sys.exit(0)
+        elif mode not in ('hangignore', 'denystall-ignore'): sys.exit(0)
     elif meth:
         err(i, 'unknown')
 log({'method': 'stdin-eof'})
@@ -482,6 +504,34 @@ class AgyAcpTransportTest(Base):
         self.assertIn('session/resume', methods)
         text = ''.join((x.get('step_update') or {}).get('text_delta') or '' for x in out if x.get('event') == 'step_update')
         self.assertNotIn('OLD-HISTORY', text)
+
+    def test_resume_not_found_opens_a_new_session_once_and_hides_the_404(self):
+        """#296：上一轮被服务停掉的 ACP 会话续不回来（对端回 NOT_FOUND 404）。服务另开一个新会话把这一轮跑完，提示开头告诉它换了新会话，
+        结果里的会话号是新会话的（调用方接着存的就是它）；输出里不露 404 原话。另开的会话也开不了：按一句说得清的话报没跑成，同样不露原话。"""
+        os.environ['ACP_RESUME_GONE'] = '1'
+        rc, out, err = self.invoke('--session', 'dead-1')
+        del os.environ['ACP_RESUME_GONE']
+        self.assertNotIn('404', ' '.join(map(str, out)) + err); self.assertNotIn('NOT_FOUND', ' '.join(map(str, out)) + err)
+        sent = [(r['method'], (r.get('params') or {}).get('sessionId')) for r in self.rows() if r['method'] in ('session/resume', 'session/load', 'session/new', 'session/prompt')]
+        self.assertEqual([m for m, _ in sent], ['session/resume', 'session/new', 'session/prompt'], sent)
+        self.assertEqual(sent[-1][1], 's9', '提示发给新会话')
+        prompt = next(r['params']['prompt'][0]['text'] for r in self.rows() if r['method'] == 'session/prompt')
+        self.assertIn('新会话', prompt[:200]); self.assertTrue(prompt.endswith('SECRET-PROMPT'), prompt)
+        self.assertEqual(out[0]['conversation_id'], 's9'); self.assertEqual(out[-1]['result']['status'], 'SUCCESS', out[-1])
+        self.assertEqual(out[-1]['result']['conversation_id'], 's9')
+        st, rows = self.feed_stream(out)
+        self.assertFalse(st.trouble, st.trouble)
+        self.assertEqual(next(x for x in rows if x.get('type') == 'result')['session_id'], 's9')
+        self.rec.unlink(missing_ok=True)
+        os.environ['ACP_RESUME_GONE'] = '2'
+        rc, out, err = self.invoke('--session', 'dead-1')
+        del os.environ['ACP_RESUME_GONE']
+        self.assertEqual(out[-1]['result']['status'], 'ERROR', out[-1])
+        shown = ' '.join(map(str, out)) + err
+        self.assertNotIn('404', shown); self.assertNotIn('NOT_FOUND', shown); self.assertNotIn('Requested entity', shown)
+        self.assertIn('会话', out[-1]['result']['error'])
+        self.assertEqual([r['method'] for r in self.rows() if r['method'] == 'session/new'], ['session/new'], '只换一次')
+        self.assertFalse([r for r in self.rows() if r['method'] == 'session/prompt'])
 
     def test_wrong_model_or_thinking_never_prompts(self):
         rc, out, err = self.invoke(mode='wrongmodel')
@@ -739,6 +789,30 @@ class AgyAcpTransportTest(Base):
         try: os.rmdir(moved)
         except OSError: pass
 
+    def test_reading_own_session_spill_output_is_allowed(self):
+        """#296：agy 把长输出落到 ~/.gemini/antigravity-cli/brain/<会话号>/.system_generated/steps/<步号>/output.txt 再读回来，以前被“agy 自己的目录不能碰”拦掉。
+        服务自己记着的会话号（s1）的落盘文件：钩子放行、权限答允许，整轮照常跑完；别的会话（s2）的照旧拒；
+        没问权限也没过钩子就读完的（tool-free）同样只放当前会话的，别的会话照旧按“没过护栏”停。"""
+        home = Path(self.d.name) / 'home'; brain = home / '.gemini' / 'antigravity-cli' / 'brain'
+        for sid in ('s1', 's2'):
+            p = brain / sid / '.system_generated' / 'steps' / '3'; p.mkdir(parents=True); (p / 'output.txt').write_text('LONG OUTPUT', encoding='utf-8')
+        os.environ['HOME'] = str(home)
+        self.write_workspace_config()
+        for mode, want in (('tool-read-spill', 'yes'), ('tool-read-spill-other', 'no')):
+            with self.subTest(mode=mode):
+                self.hook.write_text('')
+                rc, out, err = self.invoke(mode=mode)
+                self.assertEqual(self.outcome('spill1')['optionId'], want)
+                hit = [x for x in self.hook_rows_read() if x.get('step') == 'spill1']
+                self.assertEqual(hit[0]['decision'], 'allow' if want == 'yes' else 'deny', hit)
+        self.rec.unlink(missing_ok=True); self.hook.write_text('')
+        rc, out, err = self.invoke(mode='tool-free-read-spill')
+        st, rows = self.feed_stream(out)
+        self.assertFalse(st.trouble, st.trouble)
+        self.assertFalse([r for r in self.rows() if r['method'] == 'permission-outcome'], '这一形不问权限')
+        hit = [x for x in self.hook_rows_read() if x.get('step') == 'free1']
+        self.assertEqual((hit[0]['decision'], hit[0]['tool']), ('allow', 'Read'), hit)
+
     def test_unhooked_plain_read_is_allowed_by_the_service_guard(self):
         """钩子从没判过的普通读文件：放行不看钩子账，服务当场跑生产护栏判 allow 就可以 Allow，整轮不按“没过钩子”停下。"""
         rc, out, err = self.invoke(mode='tool-read-no-hook')
@@ -858,6 +932,55 @@ class AgyAcpTransportTest(Base):
         self.assertLess(order.index('cancel-replied'), order.index('stdin-eof'), rows)
         self.assertGreater(elapsed, 3.0, elapsed)
         self.assertLess(elapsed, 10.0, elapsed)
+
+    # ---- 被拒后不再动：推一下，推不动就收尾 ----
+    def stall_env(self, seconds='1.5'):
+        """把“被拒以后多久没新步骤算停住”换小：外壳是子进程，只能经环境给（YB_AGY_DENY_STALL_S 只认比缺省小的正数）。"""
+        os.environ['YB_AGY_DENY_STALL_S'] = seconds
+        self.addCleanup(os.environ.pop, 'YB_AGY_DENY_STALL_S', None)
+
+    def results(self, out): return [o['result'] for o in out if o.get('event') == 'result']
+
+    def test_denied_then_stalled_is_nudged_and_the_receipt_says_what_was_denied(self):
+        """钩子拒了（权限也答了拒）以后 agy 不再动：服务在时限内取消这一条提示，对端答 cancelled 后续发一句“上一步被拒：原因…换个做法或交回”；
+        agy 接着回话，这一轮的结果开头写明被拒的是哪一步、为什么。"""
+        self.stall_env(); t0 = time.time()
+        rc, out, err = self.invoke(mode='denystall', timeout=40)
+        self.assertLess(time.time() - t0, 20, (out, err))
+        res = self.results(out)
+        self.assertEqual([r.get('status') for r in res], ['SUCCESS'], (res, err))
+        self.assertRegex(res[0].get('response') or '', r'(?s)(?:run_command|Bash).*echo evil.*test guard deny', res)   # 回执说清楚被拒了什么
+        self.assertIn('NUDGED-OK', res[0].get('response'))
+        rows, order = self.rows(), [r['method'] for r in self.rows()]
+        self.assertEqual(order.count('session/cancel'), 1, rows)
+        self.assertLess(order.index('session/cancel'), order.index('cancel-replied'), rows)
+        ps = [r for r in rows if r['method'] == 'session/prompt']
+        self.assertEqual(len(ps), 2, rows)
+        self.assertRegex(ps[1]['params']['prompt'][0]['text'], r'(?s)上一步被拒.*echo evil.*test guard deny.*换个做法.*交回')
+        self.assertLess(ps[1]['at'] - ps[0]['at'], 8, '被拒以后不久就推它，不等整轮超时')
+
+    def test_denied_then_stalled_again_is_closed_with_what_was_denied(self):
+        """推过一次还是不动（续发的提示里又被拒、又不回话；或者取消它根本不理）：这一轮按没跑完收尾，失败原因写明被拒的是哪一步、为什么，进程不留。"""
+        for mode, prompts in (('denystall-again', 2), ('denystall-ignore', 1)):
+            with self.subTest(mode=mode):
+                self.rec.unlink(missing_ok=True); self.stall_env(); t0 = time.time()
+                rc, out, err = self.invoke(mode=mode, timeout=40)
+                self.assertLess(time.time() - t0, 25, (out, err))
+                res = self.results(out)
+                self.assertEqual([r.get('status') for r in res], ['ERROR'], (res, err))
+                self.assertRegex(res[0].get('error') or '', r'(?s)echo evil.*test guard deny.*收尾', res)
+                ps = [r for r in self.rows() if r['method'] == 'session/prompt']
+                self.assertEqual(len(ps), prompts, self.rows())   # 只推一次：不一遍遍续提示
+
+    def test_stall_without_a_denial_is_not_nudged(self):
+        """没被拒只是不动：照旧等整轮超时，不续提示。"""
+        self.stall_env(); os.environ['ACP_MODE'] = 'hang'; os.environ['YB_HOOK_LOG'] = str(self.hook)
+        cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high']
+        p = self.spawn_group(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
+        p.stdin.write('hi'); p.stdin.close(); p.stdin = None
+        time.sleep(4); self.assertTrue(p.poll() is None, '还在等对端')
+        p.send_signal(signal.SIGTERM); p.communicate(timeout=10)
+        self.assertEqual([r['method'] for r in self.rows() if r['method'] == 'session/prompt'], ['session/prompt'])
 
     def test_protocol_errors_are_turn_failures_without_fallback(self):
         for mode in ('badjson', 'wrongid', 'crash', 'badver', 'large'):
