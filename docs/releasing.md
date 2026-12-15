@@ -80,8 +80,9 @@
 6. 改了 `app/rules/` 或启动参数：重跑 `--cache-check`。
 7. 场景回放全绿：`python3 -m unittest tests.test_scenario_day`。这个文件从主人视角把真实用法和线上出过的事故一条条走一遍（`tests/test_scenario_day.py` 文件头写了来历）。哪条是红的，就是真 bug：先修实现再发，不改场景、不改断言。线上每出一次事故，先在这个文件加一条复现它的场景，再修；修好了这条场景留着，以后每次发版都跑。
 8. 全量测试通过：`python3 -m unittest discover tests`。仓库有 CI 时，以合进 main 的那个提交上的 `ci-ok` 为 `success` 为准；合并请求头或分支上的绿不是同一个提交时不算。
-9. 合并到 main 后，工作区干净，`git log -1` 是要打标签的那个提交；这次 main 提交的 CI 已结束后才打标签、发 Release。
-10. 通读 Release 正文，确认没有实例数据和敏感信息。
+9. 升级前护栏重放无意外新增拦截：在一个最近有真实使用的实例上跑 `python3 scripts/guard_replay.py <实例目录> <仓库检出>`。报出的新增拦截先逐类确认：不是有意收紧的就修掉再发；是有意收紧的写进当版 Release 和 CHANGELOG。输出里的未覆盖项（例如非 Claude 记录、还原不出身份的调用）不能当已经验证。
+10. 合并到 main 后，工作区干净，`git log -1` 是要打标签的那个提交；这次 main 提交的 CI 已结束后才打标签、发 Release。
+11. 通读 Release 正文，确认没有实例数据和敏感信息。
 
 ## 6. 发布步骤
 
