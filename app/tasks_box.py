@@ -39,7 +39,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail"]
+__all__ = ["_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -1048,16 +1048,20 @@ def _fetch_git(args, timeout=600):
 
 
 def _fetch_gh_run(cmd, **kw):
-    """GitHub 平台层要的进程执行器：它只拼 gh 形状的 argv，真正起进程在这里换成绝对路径。"""
+    """GitHub 平台层要的进程执行器：它只拼 gh 形状的 argv，真正起进程在这里换成绝对路径。起不了、等超时都抛平台的原因错（MrLookupError），
+    回执按原因说下一步。"""
     exe = tk.agents._which_secure("gh")
-    if not exe: raise ValueError(tk.tr("fetch.gh_missing"))
+    if not exe: raise tk.platforms.MrLookupError("no_tool")
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
         p = tk.agents._spawn_group([exe, *cmd[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, env=env)
     except OSError as e:
-        raise ValueError(tk.tr("fetch.gh_missing")) from e
-    return _finish_fetch_child(p, 60)
+        raise tk.platforms.MrLookupError("no_tool") from e
+    try: return _finish_fetch_child(p, 60)
+    except ValueError as e:
+        if str(e) == tk.tr("fetch.timeout"): raise tk.platforms.MrLookupError("timeout") from e
+        raise
 
 
 def _git_fetch_ok(args, what, timeout=600, plain=None):
@@ -1150,8 +1154,25 @@ def _same_org_ref(a, b):
     return bool(org(a)) and org(a) == org(b)
 
 
+_SECRET_KV = re.compile(r'(?i)("?\w*(?:token|secret|password|authorization)\w*"?\s*[:=]\s*"?)([^"\s,}&]{8,})')   # 平台原话里回显的令牌类键值：值打码
+
+
+def _mr_lookup_failed(url, platform, e, why=None):
+    """平台查不到合并请求分支时的回执，三条路（同组织直取、总是允许当场取、批准后取）共用：哪个合并请求（地址是 _fetch_addr 脱过凭据的）、
+    可能的原因、下一步怎么办；拿得到平台原话就脱敏后放最后。e 是平台抛的 MrLookupError（带原因码和原话）；别处的异常认不出原因，也不带它的原文。
+    令牌文件路径不进来：平台层只给接口回的正文。"""
+    got = e if isinstance(e, ValueError) and getattr(e, "why", "") in tk.platforms.LOOKUP_WHY else None   # 按原因码认，不按类身份：实例里的 platforms 可能是另一份加载
+    label = platform.label if platform else ""
+    why = why or (got.why if got else "unknown")
+    detail = _SECRET_KV.sub(r"\1***", re.sub(r"\s+", " ", _scrub_url_text(got.detail if got else ""))).strip()[-240:]
+    reason = tk.tr("fetch.gh_missing") if why == "no_tool" else tk.tr("fetch.mr_why_" + why, platform=label)   # 宿主机没有 gh 是服务自己起的程序，不是平台答的
+    return tk.tr("fetch.mr_refs_failed", url=url, reason=reason, next=tk.tr("fetch.mr_next_" + why, platform=label),
+                 detail=tk.tr("fetch.mr_detail", platform=label, detail=detail) if detail else "")
+
+
 def fetch_spec(t, req, resolve=False):
-    """把 fetch 请求整理成不带凭据的执行规格，返回 (spec, 是否同组织可直接办)。resolve=True 时才联网问 MR 分支（批准前不问）。"""
+    """把 fetch 请求整理成不带凭据的执行规格，返回 (spec, 是否同组织可直接办)。resolve=True 时才联网问 MR 分支（批准前不问）。
+    平台答不了（含它漏出来的 SystemExit）都在这里变成说清原因和下一步的 ValueError：调用方只接 ValueError，漏出去就是“服务没回话”。"""
     raw = str((req or {}).get("repo") or "").strip()
     if not raw or len(raw) > 1000 or any(ch.isspace() or ord(ch) < 32 for ch in raw) or raw.startswith("-"):
         raise ValueError(tk.tr("fetch.bad_target"))
@@ -1183,9 +1204,11 @@ def fetch_spec(t, req, resolve=False):
         platform = tk.platforms.get(mr["platform"])
         try:
             source, target = platform.mr_refs(link, run=_fetch_gh_run, cfg=tk.CFG)
-        except (ValueError, KeyError) as e:
-            raise ValueError(tk.tr("fetch.mr_refs_failed")) from e
-        if not (_valid_fetch_branch(source) and _valid_fetch_branch(target)) or (source == target and not _mr_number_ref(spec)): raise ValueError(tk.tr("fetch.mr_refs_failed"))   # 同名（fork 的 main 合到 main）只有按编号才分得开
+        except (ValueError, KeyError, SystemExit) as e:
+            raise ValueError(tk._mr_lookup_failed(mr["url"], platform, e)) from e
+        if not (_valid_fetch_branch(source) and _valid_fetch_branch(target)) or (source == target and not _mr_number_ref(spec)):
+            same = _valid_fetch_branch(source) and _valid_fetch_branch(target) and source == target   # 同名（fork 的 main 合到 main）只有按编号才分得开
+            raise ValueError(tk._mr_lookup_failed(mr["url"], platform, None, "same_name" if same else "bad_reply"))
         mr["source"], mr["target"] = source, target
     direct = False
     if ref and tk.platforms:

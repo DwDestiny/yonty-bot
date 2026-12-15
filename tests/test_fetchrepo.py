@@ -12,14 +12,18 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import platforms  # noqa: E402
+from platforms.base import MrLookupError  # noqa: E402
+from platforms.codeup import CodeupApiError  # noqa: E402
 from bases import OWNER, Box, ProductThreadsCase  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import test_accept_flow as A  # noqa: E402
@@ -583,6 +587,75 @@ class FetchMrByNumberTest(FetchAlwaysBase):
                 self.assertFalse(self.ext(task).exists())
 
 
+class FetchMrMissingTest(FetchAlwaysBase):
+    """平台查不到合并请求的源分支和目标分支：三条路（批准后取、同组织直取、总是允许当场取）都回人话——哪个合并请求、可能的原因、下一步，
+    平台原话脱敏后放最后；云效接口的 SystemExit 不漏成“服务没回话”，令牌和令牌文件路径不进回执。"""
+
+    def test_mr_lookup_api_error_after_approval_is_a_plain_receipt(self):
+        """批准后取：云效接口回 404（api 抛的是 SystemExit）：回执进任务收件箱，带链接、原因、下一步，接口原话在最后；不漏 SystemExit。"""
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        task = self.e.task(owner=False)
+        url = 'https://codeup.aliyun.com/org/ns/lib/change/9999'
+        out = self.task_fetch(task, url)
+        self.assertNotIn('err', out, out)
+        obj = self.tk.platforms.get('codeup')
+        with mock.patch.object(obj, 'api', side_effect=CodeupApiError(404, 'Repo.NotFound: no repo org/ns/lib')):
+            reply = self.e.b.perm_decide('p1', 'once')   # 漏 SystemExit 这里就会抛出去
+        req = self.P.get(self.tk, 'p1')
+        text = str(req.get('result') or '') + '\n' + '\n'.join(x.get('text', '') for x in self.t.inbox_items(task['id']))
+        self.assertEqual(req['status'], 'allowed', req)
+        for word in (url, '没取成合并请求', '可能的原因', '没有这个编号的合并请求', '下一步', '核对链接里的仓库路径和编号', 'Codeup 原话：Repo.NotFound: no repo org/ns/lib'):
+            self.assertIn(word, text, text)
+        self.assertLess(text.index('下一步'), text.index('Codeup 原话'), text)
+        self.assertNotIn('token', text)
+        self.assertFalse(self.ext(task).exists(), '没取到就不落盘')
+        self.assertIn(url, reply, reply)
+
+    def test_mr_lookup_api_error_denies_quietly_on_direct_and_always_allowed_paths(self):
+        """云效接口没权限（403）、注入的 api 直接抛 SystemExit、没配令牌：原因各认各的，原话不带令牌文件路径；直取和当场取两条路都是回执不是异常。"""
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        task = self.e.task(owner=False)
+        url = 'https://codeup.aliyun.com/org/ns/lib/change/9999'
+        obj = self.tk.platforms.get('codeup')
+        first = self.task_fetch(task, url)
+        self.click(self.asks()[-1], '总是允许')   # 这个项目以后取 codeup://codeup.aliyun.com/org/ns 不再问
+        for exc, word in ((CodeupApiError(403, 'Forbidden'), '没有读这个仓库的权限'), (SystemExit('platform.codeup.api_error'), '没给出认得出的原因')):
+            with self.subTest(exc=exc):
+                n = len(self.asks())
+                with mock.patch.object(obj, 'api', side_effect=exc):
+                    out = self.task_fetch(task, url)
+                self.assertEqual(len(self.asks()), n, f'总是允许过的组织不再问：{out!r}')
+                self.assertIn('err', out, out)
+                for want in (url, '可能的原因', word, '下一步'):
+                    self.assertIn(want, out['err'], out['err'])
+        out = self.task_fetch(task, url)   # 真的去读令牌：这台机器没配，回执说清原因和下一步，不带令牌文件的路径
+        self.assertIn('err', out, out)
+        self.assertIn('没配，或者令牌文件读不了', out['err'], out['err'])
+        self.assertNotIn('.config/codeup', out['err'], out['err'])
+
+
+class FetchMrMissingEnglishTest(FetchAlwaysBase):
+    def cfg_patch(self, cfg):
+        super().cfg_patch(cfg)
+        cfg['language'] = 'en'
+
+    def test_mr_lookup_failure_is_english_with_link_and_next_step(self):
+        """英文实例：gh 没登录的回话认成没权限，回执全英文，带链接和下一步，gh 原话脱敏后放最后。"""
+        self.make_remote('github.com/acme/lib.git')   # 和项目仓库同一个组织：不问主人，直接取，当场解析分支
+        task = self.e.task(owner=False)
+        url = 'https://github.com/acme/lib/pull/9999'
+        obj = self.tk.platforms.get('github')
+        err = MrLookupError('no_access', 'HTTP 401: Bad credentials (https://user:token-SECRET-311@api.github.com/x)')
+        with mock.patch.object(obj, 'mr_refs', side_effect=err):
+            out = self.task_fetch(task, url)
+        text = str(out.get('err') or '')
+        for word in (url, 'Possible cause:', 'not logged in', 'Next:', 'GitHub said:', 'Bad credentials'):
+            self.assertIn(word, text, text)
+        self.assertNotRegex(text, r'[\u4e00-\u9fff]', text)
+        self.assertNotIn('token-SECRET-311', text)
+        self.assertIn('https://api.github.com/x', text)
+
+
 class FetchAlwaysEnglishTest(FetchAlwaysBase):
     """英文实例：请求正文、按钮、/perms 清单和收回的回执都是英文。"""
 
@@ -613,6 +686,46 @@ class FetchAlwaysEnglishTest(FetchAlwaysBase):
 
 
 class FetchRepoPlatformTest(unittest.TestCase):
+    def test_mr_lookup_failures_carry_a_reason_and_the_platform_words(self):
+        """平台层：gh 的回话按字样认原因（404 找不到、没登录或 403 没权限、连不上、回的不是 JSON），云效接口的 SystemExit 在 mr_refs 里收成原因错；
+        令牌文件读不了算没配令牌，原话里不带路径；create_mr 那头照旧是 SystemExit。"""
+        gh, cu = platforms.get('github'), platforms.get('codeup')
+        link = gh.parse_mr_url('https://github.com/acme/lib/pull/9999')
+
+        def run(text, rc=1, err=True):
+            return lambda *a, **kw: types.SimpleNamespace(returncode=rc, stdout='' if err else text, stderr=text if err else '')
+        for text, why in (('HTTP 404: Not Found (https://api.github.com/repos/acme/lib/pulls/9999)', 'missing'),
+                          ('To get started with GitHub CLI, please run:  gh auth login', 'no_access'),
+                          ('HTTP 403: Resource not accessible by integration', 'no_access'),
+                          ('dial tcp: lookup api.github.com: no such host', 'offline'), ('something odd', 'unknown'),
+                          ('not json', 'bad_reply')):
+            with self.subTest(text=text):
+                with self.assertRaises(MrLookupError) as got: gh.mr_refs(link, run=run(text, 0 if text == 'not json' else 1, text != 'not json'))
+                self.assertEqual((got.exception.why, got.exception.detail), (why, text))
+        self.assertEqual(gh.mr_refs(link, run=run(json.dumps({'headRefName': 'f', 'baseRefName': 'm'}), 0, False)), ('f', 'm'))
+        clink = cu.parse_mr_url('https://codeup.aliyun.com/org/path/repo/change/77')
+        cfg = {'platforms': {'codeup': {'api': 'https://api.example/oapi/v1/codeup/organizations'}}}
+        d = tempfile.mkdtemp(); tok = os.path.join(d, 'tok'); open(tok, 'w').write('x')
+        here = dict(cfg, platforms={'codeup': {'api': 'https://api.example/x', 'token': tok}})
+        for exc, why, detail in ((CodeupApiError(404, 'Repo.NotFound'), 'missing', 'Repo.NotFound'), (CodeupApiError(403, 'Forbidden'), 'no_access', 'Forbidden'),
+                                 (CodeupApiError(500, 'boom'), 'unknown', 'boom'), (SystemExit('platform.codeup.api_error'), 'unknown', ''),
+                                 (urllib.error.URLError('no route'), 'offline', ''), (TimeoutError(), 'offline', ''),
+                                 (ValueError('not json'), 'bad_reply', ''), (RuntimeError('/home/u/secret/' + 'tok'), 'unknown', '')):
+            def api(method, url, body=None, token_path='', exc=exc): raise exc
+            with self.subTest(exc=exc):
+                with self.assertRaises(MrLookupError) as got: cu.mr_refs(clink, api=api, cfg=here)
+                self.assertEqual((got.exception.why, got.exception.detail), (why, detail))
+                self.assertNotIn('/home/u/secret', str(got.exception))
+        def no_file(method, url, body=None, token_path=''): raise FileNotFoundError(token_path)
+        c = dict(cfg, platforms={'codeup': {'token': os.path.join(d, 'missing')}})
+        with self.assertRaises(MrLookupError) as got: cu.mr_refs(clink, api=no_file, cfg=c)   # 令牌文件读不了
+        self.assertEqual((got.exception.why, got.exception.detail), ('no_token', ''), f'{got.exception.why}: 令牌文件的路径不进原话')
+        self.assertNotIn(d, str(got.exception))
+        self.assertIsInstance(got.exception, ValueError)
+        def boom(method, url, body=None, token_path=''): raise CodeupApiError(500, 'boom')
+        with self.assertRaises(SystemExit) as got: cu.create_mr('https://codeup.aliyun.com/org/path/repo.git', 's', 't', 'ti', 'b', cfg=cfg, api=boom)
+        self.assertEqual(str(got.exception), 'Codeup 接口 500：boom')
+
     def test_github_parse_mr_url_and_refs(self):
         gh = platforms.get('github')
         link = gh.parse_mr_url('https://github.com/acme/lib/pull/7/files')

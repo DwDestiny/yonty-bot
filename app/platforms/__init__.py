@@ -11,7 +11,7 @@ Pos:    代码平台层入口。加一个平台是加 PLATFORMS 一行和一个 
 import os
 import re
 
-from .base import Caps, MRLink, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
+from .base import LOOKUP_WHY, Caps, MRLink, MergeRequest, MrLookupError, Platform, RepoRef, ReviewEvent, is_local, tr
 from .github import GitHubPlatform
 from .codeup import CodeupPlatform
 
@@ -148,5 +148,5 @@ def legacy_cloud_host():
     return next((cls.host for cls in PLATFORMS.values() if cls.caps.cloud_clone), "")
 
 
-__all__ = ["PLATFORMS", "Caps", "MergeRequest", "Platform", "RepoRef", "ReviewEvent",
+__all__ = ["PLATFORMS", "Caps", "MergeRequest", "MrLookupError", "LOOKUP_WHY", "Platform", "RepoRef", "ReviewEvent",
            "get", "detect", "of_repo", "ref", "network_ref", "caps", "legacy_cloud_host", "remote_host", "origin_url"]

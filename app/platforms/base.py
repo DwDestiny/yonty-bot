@@ -65,6 +65,18 @@ class MergeRequest:
 MRResult = MergeRequest
 
 
+LOOKUP_WHY = ("missing", "no_access", "no_token", "offline", "bad_reply", "same_name", "timeout", "no_tool", "unknown")   # 各平台通用的原因码
+
+
+class MrLookupError(ValueError):
+    """平台查不到合并请求的源分支和目标分支。why 是 LOOKUP_WHY 里的原因码（各平台通用，回执按它说可能的原因和下一步）；detail 是平台原话，
+    调用方脱敏后放回执最后；code 是平台回的状态码。令牌、令牌文件路径不许放进 detail。它是 ValueError：原来接 ValueError 的调用方照旧接得住。"""
+    def __init__(self, why="unknown", detail="", code=""):
+        super().__init__(detail or why)
+        self.why = why if why in LOOKUP_WHY else "unknown"
+        self.detail, self.code = str(detail or "")[-300:], str(code or "")
+
+
 @dataclass(frozen=True)
 class MRLink:
     """一个合并请求链接解析出来的仓库和编号。它是数据，不带凭据。"""
@@ -176,8 +188,8 @@ class Platform:
         return None
 
     def mr_refs(self, link, run=None, cfg=None, api=None):
-        """合并请求的源分支和目标分支：(source, target)。平台答不了时抛 ValueError，调用方不给任务继续猜。"""
-        raise ValueError("platform cannot resolve merge-request branches")
+        """合并请求的源分支和目标分支：(source, target)。平台答不了时抛 MrLookupError（是 ValueError），带上原因码和平台原话，调用方不给任务继续猜。"""
+        raise MrLookupError("unknown", "platform cannot resolve merge-request branches")
 
     def review_action(self, event):
         return {}
