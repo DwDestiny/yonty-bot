@@ -16,11 +16,24 @@ CREDENTIAL_HOME_NAMES = (".claude", ".claude.json", ".ssh", ".aws", ".config", "
                          ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".config/gcloud", ".oci", ".terraform.d")
 
 
-def cred_hit(path, home=None):
+# ~/.claude 里只有这几处是给智能体读的说明（技能、命令、子智能体、插件带的说明、总则），不是凭据：读放行，写照旧算凭据目录。
+# 登录态、设置、会话记录、历史都不在内；加新的只改这里，钩子里的兜底跟着改（测试卡着）。
+CLAUDE_READABLE = ("skills", "commands", "agents", "plugins/cache", "plugins/marketplaces", "claude.md")
+
+
+def claude_readable(path, home=None):
+    """真实路径是不是 ~/.claude 下给智能体读的说明。path 要先 realpath（技能目录里软链到登录态的，落点在外面，不算）。"""
+    base = os.path.join(os.path.realpath(home or os.path.expanduser("~")), ".claude").casefold()
+    p = os.path.normpath(str(path or "")).casefold()
+    return any(p == d or p.startswith(d + os.sep) for d in (os.path.join(base, *n.split("/")) for n in CLAUDE_READABLE))
+
+
+def cred_hit(path, home=None, read=False):
     """一个真实路径是不是落在 home 下的凭据目录/文件里（清单：CREDENTIAL_HOME_NAMES）。整段路径按大小写不敏感比，名字后面必须是结尾或分隔符
-    （.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。各护栏共用这一份判法；path 要先 realpath。"""
+    （.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。read=True 是只读的判法：CLAUDE_READABLE 里的说明不算。各护栏共用这一份判法；path 要先 realpath。"""
     home = os.path.realpath(home or os.path.expanduser("~"))
     p = os.path.normpath(str(path or "")).casefold()
+    if read and claude_readable(path, home): return ""
     for n in CREDENTIAL_HOME_NAMES:
         d = os.path.join(home, n).casefold()
         if p == d or p.startswith(d + os.sep): return n
