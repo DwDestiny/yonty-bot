@@ -2,7 +2,7 @@
 
 Input:  test_accept_flow.Inst 生成的临时实例；本地 bare 仓库摆在 github.com/<org>/<repo>.git 的镜像路径下
 Output: unittest 结果
-Pos:    tests/ 下按功能放的行为测试。同组织直接取、跨组织主人批准、MR 链接解析、只读副本、凭据不进回执和沙箱发件箱链路
+Pos:    tests/ 下按功能放的行为测试。同组织直接取、跨组织主人批准、MR 链接解析、只读副本、凭据不进回执和沙箱发件箱链路；取项目外仓库的“总是允许”从假 IM 走
 """
 import json
 import os
@@ -19,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import platforms  # noqa: E402
-from bases import Box, ProductThreadsCase  # noqa: E402
+from bases import OWNER, Box, ProductThreadsCase  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import test_accept_flow as A  # noqa: E402
 
@@ -42,11 +42,9 @@ REAL = {self.real_git!r}
 ROOT = {str(self.mirror_root)!r}
 args = []
 for a in sys.argv[1:]:
-    m = re.fullmatch(r"https://github\\.com/([^/\\s]+/[^/\\s]+?)(?:\\.git)?/?", a)
+    m = re.fullmatch(r"https://((?:github|codeup\\.aliyun)\\.com)/(.+?)(?:\\.git)?/?", a)
     if m:
-        slug = m.group(1)
-        if slug.endswith('.git'): slug = slug[:-4]
-        p = os.path.join(ROOT, 'github.com', slug + '.git')
+        p = os.path.join(ROOT, m.group(1), m.group(2) + '.git')
         if os.path.isdir(p): a = p
     args.append(a)
 os.execv(REAL, [REAL] + args)
@@ -259,6 +257,217 @@ class FetchRepoTest(ProductThreadsCase, MirrorMixin):
         self.assertNotIn('user:', cfg)
         state = self.e.inst / 'state' / 'perms.json'
         if state.exists(): self.assertNotIn(token, state.read_text(encoding='utf-8'))
+
+
+class FetchAlwaysBase(ProductThreadsCase, MirrorMixin):
+    """取项目外仓库“总是允许”的底座：开了假 IM（有卡片）的临时实例，github.com、codeup.aliyun.com 的本地镜像当远端。"""
+
+    def cfg_patch(self, cfg):
+        cfg['channels']['fake'] = {'enabled': True, 'cards': True, 'owner_id': OWNER}
+
+    def setUp(self):
+        super().setUp()
+        self.e = A.Inst(self, cfg_patch=self.cfg_patch)
+        self.t, self.b = self.e.t, self.e.b
+        self.tk, self.P = self.t._me(), self.t._mod('perms')
+        self.setup_mirror()
+        self.fake = self.b.channels.get('fake')
+
+    def asks(self):
+        """假 IM 里发给主人的权限请求卡片，按先后。"""
+        return [r for r in self.fake.outbox() if r.get('op') == 'ask' and (r.get('question') or {}).get('kind') == 'perm']
+
+    def labels(self, ask):
+        return [o.get('label') for o in ask['question']['options']]
+
+    def click(self, ask, label, by=OWNER):
+        self.fake.click(ask['message_id'], self.labels(ask).index(label) + 1, by=by)
+        self.e.drain()
+
+    def owner_says(self, text):
+        """主人从假 IM 发一句，返回服务回给他的全部文字。"""
+        self.fake.clear()
+        self.fake.receive(text, sender=OWNER, chat='fake_p', chat_type='p2p')
+        self.e.drain()
+        return '\n'.join(str(r.get('text') or '') for r in self.fake.outbox())
+
+    def ext(self, task, name='lib'):
+        return Path(task['worktree']) / '_ext' / name
+
+class FetchAlwaysTest(FetchAlwaysBase):
+    """取项目外仓库的“总是允许”，从假 IM 入口走：问 → 主人点“总是允许” → 同项目的下一个任务直接取；别的组织、像但不相同的路径、别的项目仍问；/perms 收回后又问。
+
+    Input:  FetchAlwaysBase 的临时实例
+    Output: unittest 结果
+    Pos:    tests/ 下按功能放的行为测试。授权绑项目（按现在的归属算）和“平台://host/组织路径”，不绑任务、不绑单个仓库
+    """
+
+    def test_always_allow_fetches_now_and_lets_next_task_of_the_project_fetch_directly(self):
+        self.make_remote('github.com/other/lib.git')
+        self.make_remote('github.com/other/toolkit.git')
+        first = self.e.task(owner=False)
+        out = self.task_fetch(first, 'https://github.com/other/lib.git')
+        self.assertIn('p1', str(out.get('ok') or ''), out)
+        ask, = self.asks()
+        self.assertEqual(self.labels(ask), ['允许一次', '总是允许', '拒绝'])
+        self.assertFalse(self.ext(first).exists(), '主人定之前不落盘')
+        body = ask['question']['title'] + '\n' + '\n'.join(ask['question']['body'])
+        for word in ('proj', 'github://github.com/other', '只读'):
+            self.assertIn(word, body, f'请求正文要写清范围（{word}）：\n{body}')
+        self.click(ask, '总是允许')
+        self.assertEqual(self.P.get(self.tk, 'p1')['status'], 'allowed')
+        self.assertEqual((self.ext(first) / 'a.txt').read_text(encoding='utf-8'), 'main\n', '批“总是允许”的那一次也当场取')
+        self.assertIn('_ext/lib', '\n'.join(x.get('text', '') for x in self.t.inbox_items(first['id'])), '结果回进等着的那件任务')
+        second = self.e.task(owner=False)
+        out = self.task_fetch(second, 'https://github.com/other/toolkit.git')
+        self.assertIn('ok', out, out)
+        self.assertNotIn('权限请求', str(out.get('ok') or ''), f'同项目、同组织不再问：{out!r}')
+        self.assertEqual(len(self.asks()), 1)
+        self.assertEqual((self.ext(second, 'toolkit') / 'a.txt').read_text(encoding='utf-8'), 'main\n')
+
+    def test_other_org_lookalike_path_and_other_project_still_ask(self):
+        self.make_remote('github.com/other/lib.git')
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        task = self.e.task(owner=False)
+        for url in ('https://github.com/other/lib.git', 'https://codeup.aliyun.com/org/ns/lib.git'):
+            self.task_fetch(task, url)
+            self.click(self.asks()[-1], '总是允许')
+        self.assertEqual((self.ext(task) / 'a.txt').read_text(encoding='utf-8'), 'main\n', '嵌套命名空间的也直接取到了')
+        for url in ('https://github.com/third/lib.git', 'https://github.com/other-tools/lib.git',   # 别的组织；前缀相似
+                    'https://codeup.aliyun.com/org/ns2/lib.git', 'https://codeup.aliyun.com/org/lib.git'):   # 兄弟；上级
+            with self.subTest(url=url):
+                n = len(self.asks())
+                out = self.task_fetch(task, url)
+                self.assertEqual(len(self.asks()), n + 1, f'{url} 不在授权范围里，仍要问：{out!r}')
+        other = self.e.base / 'proj2'
+        git('clone', '-q', str(self.e.base / 'proj.git'), str(other))
+        d = self.t.members.pload(self.tk)
+        d['proj2'] = dict(d.get('proj2') or {}, lead='负责人', repo=str(other), repos=[str(other)])
+        self.t.members.psave(self.tk, d)
+        n = len(self.asks())
+        out = self.task_fetch(self.e.task(owner=False, repo=str(other)), 'https://github.com/other/lib.git')
+        self.assertEqual(len(self.asks()), n + 1, f'别的项目取同一组织仍要问：{out!r}')
+        self.assertIn('proj2', '\n'.join(self.asks()[-1]['question']['body']), '请求正文写的是这个项目')
+
+    def test_perms_lists_and_revokes_then_asks_again(self):
+        self.make_remote('github.com/other/lib.git')
+        task = self.e.task(owner=False)
+        self.task_fetch(task, 'https://github.com/other/lib.git')
+        self.click(self.asks()[-1], '总是允许')
+        listed = self.owner_says('/perms')
+        self.assertIn('项目 proj', listed)
+        self.assertIn('github://github.com/other（p1）', listed)
+        self.assertIn('撤了', self.owner_says('/perms revoke proj 1'))
+        self.assertNotIn('github://github.com/other', self.owner_says('/perms'))
+        n = len(self.asks())
+        second = self.e.task(owner=False)
+        out = self.task_fetch(second, 'https://github.com/other/lib.git')
+        self.assertEqual(len(self.asks()), n + 1, f'收回后下一次取又要问：{out!r}')
+        self.assertFalse(self.ext(second).exists())
+        self.assertEqual(self.labels(self.asks()[-1]), ['允许一次', '总是允许', '拒绝'])
+
+    def test_grant_follows_the_project_through_a_merge(self):
+        """授权存的是批当时的短名；项目并进别的短名以后，按现在的归属算，旧短名下的规则盖得住并进去的项目，按现在的短名也收得回。"""
+        self.make_remote('github.com/other/lib.git')
+        shop = self.e.base / 'shop'
+        git('clone', '-q', str(self.e.base / 'proj.git'), str(shop))
+        d = self.t.members.pload(self.tk)
+        d['shop'] = {'lead': '负责人', 'repo': str(shop), 'repos': [str(shop)]}
+        self.t.members.psave(self.tk, d)
+        task = self.e.task(owner=False, repo=str(shop))
+        out = self.task_fetch(task, 'https://github.com/other/lib.git')
+        self.assertIn('p1', str(out.get('ok') or ''), out)
+        self.click(self.asks()[-1], '总是允许')
+        d = self.t.members.pload(self.tk)
+        d['mall'] = dict(d.pop('shop'), aliases=['shop'])
+        self.t.members.psave(self.tk, d)
+        second = self.e.task(owner=False, repo=str(shop))
+        out = self.task_fetch(second, 'https://github.com/other/lib.git')
+        self.assertIn('ok', out, out)
+        self.assertEqual(len(self.asks()), 1, f'并进去的项目还认这条授权：{out!r}')
+        self.assertIn('项目 mall', self.owner_says('/perms'))
+        self.assertIn('撤了', self.owner_says('/perms revoke mall 1'), '按现在的短名也收得回')
+        n = len(self.asks())
+        out = self.task_fetch(self.e.task(owner=False, repo=str(shop)), 'https://github.com/other/lib.git')
+        self.assertEqual(len(self.asks()), n + 1, f'收回后并进去的项目也要问：{out!r}')
+
+    def test_revoke_of_a_name_shared_with_a_member_points_at_the_project_form(self):
+        """项目和成员同名：不带“项目:”时按成员认，不误撤项目的规则，也不说“没有能收回的”，把项目那条列出来。"""
+        self.make_remote('github.com/other/lib.git')
+        self.task_fetch(self.e.task(owner=False), 'https://github.com/other/lib.git')
+        self.click(self.asks()[-1], '总是允许')
+        with mock.patch.object(self.t.members, 'resolve', lambda tk, n: n if n == 'proj' else ''):
+            said = self.owner_says('/perms revoke proj 1')
+        self.assertNotIn('现在没有能收回的', said)
+        self.assertIn('github://github.com/other', said)
+        self.assertIn('项目:短名', said)
+        self.assertTrue(self.P.load(self.tk)['rules'], '没有误撤')
+        self.assertIn('撤了', self.owner_says('/perms revoke 项目:proj 1'))
+
+    def test_unrecognized_org_gets_no_always_button_and_only_owner_decides(self):
+        task = self.e.task(owner=False)
+        self.task_fetch(task, 'https://github.com/lib.git')
+        ask, = self.asks()
+        self.assertEqual(self.labels(ask), ['允许一次', '拒绝'], '路径只有一层、认不出组织：只能批一次')
+        self.make_remote('github.com/other/lib.git')
+        self.task_fetch(task, 'https://github.com/other/lib.git')
+        ask = self.asks()[-1]
+        n = len(self.asks())
+        self.click(ask, '总是允许', by=A.MATE)
+        self.assertEqual(self.P.get(self.tk, ask['question']['id'])['status'], 'pending', '不是主人点的，不算')
+        self.assertFalse(self.ext(task).exists())
+        self.click(ask, '总是允许')
+        self.assertEqual(self.P.get(self.tk, ask['question']['id'])['status'], 'allowed')
+
+    def test_member_cannot_bring_scope_fields(self):
+        task = self.e.task(owner=False)
+        for extra in ({'org': 'other'}, {'project': 'mall'}, {'always': '1'}, {'subject': '项目:proj'}, {'key': 'github://github.com/other'}):
+            with self.subTest(extra=extra):
+                out = self.e.b.task_cmd({'task': task['id'], 'type': 'task'}, 'fetch', dict({'repo': 'https://github.com/other/lib.git'}, **extra))
+                self.assertIn('err', out, out)
+        self.assertEqual(self.asks(), [], '带范围字段的请求当场退回，不去问主人')
+
+    def test_platform_switch_off_never_passes(self):
+        self.make_remote('github.com/other/lib.git')
+        task = self.e.task(owner=False)
+        self.task_fetch(task, 'https://github.com/other/lib.git')
+        self.click(self.asks()[-1], '总是允许')
+        self.tk.CFG.setdefault('platforms', {})['github'] = {'enabled': False}
+        self.addCleanup(self.tk.CFG.get('platforms', {}).pop, 'github', None)
+        n = len(self.asks())
+        second = self.e.task(owner=False)
+        out = self.task_fetch(second, 'https://github.com/other/lib.git')
+        self.assertEqual(len(self.asks()), n + 1, f'平台开关关着，“总是允许”不放行：{out!r}')
+        self.assertEqual(self.labels(self.asks()[-1]), ['允许一次', '拒绝'], '关着的时候也不给新的“总是允许”')
+
+
+class FetchAlwaysEnglishTest(FetchAlwaysBase):
+    """英文实例：请求正文、按钮、/perms 清单和收回的回执都是英文。"""
+
+    def cfg_patch(self, cfg):
+        super().cfg_patch(cfg)
+        cfg['language'] = 'en'
+
+    def test_english_instance_gets_english_request_list_and_revoke(self):
+        self.make_remote('github.com/other/lib.git')
+        task = self.e.task(owner=False)
+        self.task_fetch(task, 'https://github.com/other/lib.git')
+        ask, = self.asks()
+        labels = self.labels(ask)
+        self.assertEqual(len(labels), 3)
+        self.assertEqual(labels[1], 'always allow')
+        body = ask['question']['title'] + '\n' + '\n'.join(ask['question']['body'])
+        for word in ('Project: proj', 'github://github.com/other', 'read-only'):
+            self.assertIn(word, body, body)
+        self.assertNotRegex(body, r'[\u4e00-\u9fff]', body)
+        self.click(ask, labels[1])
+        listed = self.owner_says('/perms')
+        self.assertIn('project proj', listed)
+        self.assertIn('github://github.com/other', listed)
+        self.assertNotRegex(listed, r'[\u4e00-\u9fff]', listed)
+        self.assertNotRegex(self.owner_says('/perms revoke project:proj 1'), r'[\u4e00-\u9fff]')   # 英文写法也认
+        self.assertFalse(self.P.load(self.tk)['rules'], '收回了')
+        self.assertNotIn('github://github.com/other', self.owner_says('/perms'))
 
 
 class FetchRepoPlatformTest(unittest.TestCase):

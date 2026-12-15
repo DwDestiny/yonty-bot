@@ -4204,7 +4204,8 @@ KILL_PRICE = {"opus": (4, 20, .2, 8, 5), "sonnet": (2, 10, .1, 4, 2.5), "haiku":
 GIT_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=false",
             "-c", "protocol.allow=never", "-c", "protocol.file.allow=always"]
 # 服务替任务取项目外仓库时网络访问必须开着：留 GIT_SAFE 里挡仓库配置执行的几条，去掉断网的两条
-GIT_NET_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always"]
+# 不跟 HTTP 跳转：授权认的是地址，仓库挪走以后跳到哪个组织不归这次授权管（挪过的要用新地址重新取）
+GIT_NET_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always", "-c", "http.followRedirects=false"]
 
 
 # 仓库 config 预检（secfix A）：git 会从本地配置里取外部程序、include 别的配置，或被 protocol.ext.allow=always 放进 ext:: 传输。
@@ -4676,6 +4677,9 @@ def op_cli(name, argv):
         req["text"] = stdin_text()
     err = ops.check(name, req)
     if err: return out(False, err, ops.usage(name))
+    if name == "fetch":   # 交出去之前先规范：手滑带的密码不写进发件箱（服务那头照样再判一次，不信这里）
+        try: req["repo"] = _fetch_addr(req["repo"]) or req["repo"]
+        except ValueError as e: return out(False, str(e))
     if name == "agents":
         t0 = box_task()
         if t0:   # 沙箱里的实例 state 被盖住了：服务在箱外读缓存，把包好的一行回执放在 msg 里
