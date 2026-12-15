@@ -433,7 +433,7 @@ class GroupAttachmentDay(Day):
         self.assertTrue(rounds, self.table())
         head, outs = self.lead_speaks(dispatch(self.e.repo, '审需求', '照附件审，验证用 true 跑过就算成。'))
         self.assertTrue(outs and all('ok' in o for o in outs), outs)
-        sub = [t for t in self.t.all_tasks() if t.get('title') == '审需求' and t.get('member') and t['member'] != LEAD]
+        sub = [t for t in self.t.all_tasks() if t.get('title') == '审需求' and t.get('pending_member')]   # 等批时只预约临时成员，批准后才建
         self.assertEqual(len(sub), 1, self.table())
         # 主幕僚 12-14 裁定：群里同事发起的子任务先等主人批，主人 /allow 后照原链路跑
         self.assertEqual(sub[0]['status'], 'pending', self.table()); self.assertTrue(sub[0].get('perm'), self.table())

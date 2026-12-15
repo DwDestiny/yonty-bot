@@ -1677,6 +1677,23 @@ class FreshMembers:
         return False
 
 
+def tell_temp_member_full(ev, initiator, title, err):
+    """临时成员名额真满、活没建成：告诉发起人“没派出去、为什么、下一步”；同事发起的，主人私聊也留一条。负责人由派活命令的回执知道。"""
+    if not isinstance(err, tasks.members.TempMemberFull): return
+    ini = tasks.clean_initiator(initiator)
+    text = tasks.tr("dispatch.temp_full.notice", title=title, why=str(err))
+    tag = hashlib.sha256((ini.get("channel", "") + ":" + ini.get("id", "") + ini.get("type", "") + ":" + title + ":" + str(err)).encode()).hexdigest()[:12]
+    if ini.get("type") == "human":
+        try:
+            o = tasks.origin(ini.get("channel") or tasks.DEFAULT_CHANNEL, ini.get("chat_type") or "p2p", ini.get("chat_id") or "",
+                             ini.get("message_id") or "", ini.get("key") or "")
+            br.channels.of(o).to_origin(o, br.origin_chat(o), text, "df" + tag)
+        except Exception: br.log.exception("dispatch failure initiator notice failed")
+    if ini.get("type") != "human" or not ini.get("owner"):
+        try: br.owner_post(ini.get("channel") or ev.get("channel"), text, "dfo" + tag)
+        except Exception: br.log.exception("dispatch failure owner notice failed")
+
+
 def dispatch_one(ev, d, to_owner=None):
     """按一个 [派活] 块建任务，返回要说的话。to_owner：这段话是不是说给主人听的——是就对主人说“你”，不说主人的名字。
     不写按发消息的人定（主人的消息回给主人）；主控交的 dispatch 命令是回给主控的回执，哪怕是从主人那句话叫起来的，也传 False。"""
@@ -1712,9 +1729,11 @@ def dispatch_one(ev, d, to_owner=None):
         if not err and ex == "cloud" and not start.startswith("origin/"): err = T('开工基准分支 {0} 只在本机，云端看不到：先推上去，或者不用云端', d['base_branch'])
         if err: return dispatch_failed(head, err)
     before = {key for key, _ in tasks.members.rows(tasks._me())}   # 派活前的成员名单（键）：没建成任务就撤掉这期间新建的临时成员
-    mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")), caller=bym)   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员
+    needs_owner = (not owner) and ((not bym) or (not tasks.clean_initiator(initiator)) or tasks.initiator_needs_owner(initiator))
+    mf, merr = tasks.members.dispatch_fields(tasks._me(), d, repo, plan=bool(d.get("plan")), caller=bym, defer_temp=needs_owner)   # 4.0：--line 交给线上的成员；5.0：项目没有主负责人退回，没写线的小活建临时成员；等主人批的小活先只预约临时成员键
     if merr:
         if (br.is_owner(ev) if to_owner is None else to_owner) and tasks.members.lead_of(tasks._me(), tasks.members.proj_of(tasks._me(), repo), repo) is None: merr = tasks.members.lead_gate(tasks._me(), repo, "", to_owner=True)
+        tell_temp_member_full(ev, initiator, d.get("title") or "", merr)
         return dispatch_failed(head, merr)
     mf = mf or {}
     with FreshMembers(before) as fresh:   # 没建成任务（被拒、建任务出错）就撤掉这次派活新建的临时成员，成员表跟派活前一致
@@ -1760,11 +1779,11 @@ def dispatch_one(ev, d, to_owner=None):
                 need_root, need_why = tasks.need_root_ref(d.get("need"), repo)
                 if not need_root: return dispatch_failed(head, need_why)
                 tree_kw["tree"] = {"parent": need_root["id"]}
-            needs_owner = (not owner) and ((not bym) or (not tasks.clean_initiator(initiator)) or tasks.initiator_needs_owner(initiator))
             ckw = dict(title=d["title"], repo=repo, brief=d["brief"], **pm, **tree_kw,
                          verify=d.get("verify", ""), exec=ex, role=d.get("role", ""), thing=mf["thing"] if mf.get("thing") else br.plan_thing(ev, d, plan), accept=d.get("accept", False), **kind,
                          **({"agent_req": d["agent_req"]} if d.get("agent_req") else ({"agent_req": ""} if pref_note else {})),
                          **({"member": mf["member"]} if mf.get("member") else {}),
+                         **({"pending_member": mf["pending_member"]} if mf.get("pending_member") else {}),
                          **({"craft": d["craft"]} if d.get("craft") else {}),
                          budget=d.get("budget") or 0, budget_why=d.get("budget_why", ""), v2=True, exec_req=exec_req,
                          mem_est=d.get("mem_est") or 0, mem_why=d.get("mem_why", ""), release=d.get("release", ""),
@@ -1817,9 +1836,12 @@ def dispatch_one(ev, d, to_owner=None):
                else tasks.tr("perm.task.cap", amount=tasks.money_text(t.get("budget") or tasks.T["budget_default"]), cmd=tasks.tr("budget.command", ref=n, amount=30)))
         # 权限请求正文只留批准要看的：做什么、派给谁、仓库或范围、验证、花费上限和改法一行、独立验收、任务书（超过 600 字写明还剩多少、怎么看全）；
         # 预算依据在 /task info 里看（task_detail 已经带 budget_snapshot_text）
+        planned = t.get("pending_member") or {}   # 等批的活先记着要建的临时成员，批准后才建
         snap = "\n".join([
             f"{n} {d['title']}",
-            tasks.tr("perm.task.assignee", member=assignee) if assignee else tasks.tr("perm.task.assignee.none"),
+            (tasks.tr("perm.task.assignee", member=assignee) if assignee else
+             tasks.tr("perm.task.assignee.planned", member=planned.get("name") or "", lead=tasks.members.name_of(tasks._me(), planned.get("parent") or "")) if planned else
+             tasks.tr("perm.task.assignee.none")),
             tasks.tr("task.repo", repo=br.BT + br.display_path(repo) + br.BT),
             *([tasks.tr("task.verify", cmd=br.BT + t["verify"] + br.BT)] if t.get("verify") else []),
             cap,
@@ -1832,7 +1854,9 @@ def dispatch_one(ev, d, to_owner=None):
         actor_chat = ini.get("chat_type") or ev.get("chat_type")
         where = T('群里') if actor_chat != 'p2p' else br.CHANNEL_LABEL[actor_channel] + T('私聊')
         st, pid = br.perm_task_ask(t, actor_name + T('（') + where + T('）'), snap)   # 4.1：非主人真人请求走权限请求；成员转手的按原始发起人认人
-        if st == "auto": return (head + T('\n\n{0} 有{1}的“总是允许”，排上了，任务 {2}。', tasks.members.name_of(tasks._me(), t.get('member') or ''), br.owner_as(False), n)).strip()
+        if st == "auto":
+            shown_member = tasks.members.name_of(tasks._me(), t.get('member') or (t.get('pending_member') or {}).get('name') or '')
+            return (head + T('\n\n{0} 有{1}的“总是允许”，排上了，任务 {2}。', shown_member, br.owner_as(False), n)).strip()
         detailed = (head + "\n\n" + tasks.tr("task.coworker.pending", owner=br.owner_as(False), pid=pid, ref=n)).strip()
         if actor_chat in ("group", "p2p"):
             if bym:   # 成员任务里的回执不给原聊天；原聊天服务只回一句，不带任务明细。负责人同一轮派出的几件活只回一句，下一轮再派再回（验收 acc-authz3）

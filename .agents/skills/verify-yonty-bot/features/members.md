@@ -13,6 +13,7 @@
 - 范围-工具里执行不了、写错的限定：非 shell 的工具限定（`Read(路径)` 这类）和空限定 `Bash()` 执行不了，建成员、改范围当场拒并说明；名字和冒号之间有空格的 `Bash(git :*)` 也当场拒（它按前缀等于 `Bash(git:*)`，升级前档案里已有的运行时照样过 git 白名单）；升级前档案里已有的按认不出拒，不静默放宽，`/members` 提醒主人改。`Bash(git:*)` 下护栏认得出的明显写法照拦（防误操作，不是安全边界）：任何 `-c`、`--config*`、`--exec*`、上传/接收包命令（缩写两个字母起按前缀比，一个字母的缩写一律拒）、`ext::`、模板、分页器打开文件（含 `-nO…` 合并写法）、`config` 写操作、仓库别名、参数里没加引号的 `*` `?` `[`、指向本任务工作树以外的 `-C` 都拒；仓库 config 预检按 git 自己的读法规范化（去引号、反斜杠转义、续行、子节转义、节头和键同一行）再比；带范围成员的结构化写和 Bash 不许直接碰 `.git` 元数据。任务开工时压住系统/全局 git 配置、分页器、编辑器和凭据提问，仓库 config 里有别名、include、hooksPath、sshCommand、fsmonitor、credential.helper 等执行口子就不开工；heredoc 正文按 `wfpath.cut_heredocs` 剥掉再判，剥不动整条不放；home 下凭据（`.ssh`、`.aws`、`.azure`、`.tccli`、`.config/gcloud` 等，唯一清单 `wfpath.CREDENTIAL_HOME_NAMES`，名字不分大小写）：结构化工具（Read、Grep、Glob、Write、Edit，五家各自的等价工具）任何轮次碰了硬拦，Grep、Glob 拿家目录或它的上级当根也拒；Bash 只能尽力拦（会读文件内容的命令配上清单路径就拒，写脚本再跑、`cd` 后用相对路径、变量拼路径拦不住）。没带范围的任务和成员不进沙箱，这两层就是它们对凭据的全部边界；带范围的成员在箱里，箱里看不到家目录下的凭据目录（`~/.claude` 除外，智能体自己的登录态要读得到）。测试：`tests/test_scope_guard.py` 的 `CredentialGuardTest`、`ScopedCredentialReadTest`
 - 凭据和 git 白名单的补充边界：没带范围的任务里，`git grep --no-index`、`git diff --no-index` 读凭据清单路径和 `source` / `.` 读凭据都照拒（读普通文件不误拦）；带范围成员的 `Bash(git:*)` 下，`--no-index` 的文件操作数、`git diff --output`、`checkout-index --prefix` 只能落在本任务工作树里，指到树外拒；只读无害的 `git --no-pager`、`git -P`、`git for-each-ref`、`git -h` 放行。测试：`tests/test_scope_guard.py` 的 `CredentialGuardTest.test_bash_git_noindex_and_source_credentials_denied`、`ScopedShellGitBypassTest.test_git_noindex_and_output_paths_outside_worktree_denied`、`ScopedShellGitBypassTest.test_readonly_git_global_forms_and_for_each_ref_allowed`
 - 权限工具名写进档案前规范化：大小写不敏感，各家的 shell 别名（`bash`、`shell`、`run_command`）都归一成 `Bash`，写 `read write bash` 落盘是 `Read Write Bash`；带空格的 `Bash(git:*)` 限定算一个工具名，认不出的整条拒。升级前档案里的旧写法读取时从严：读档案、派活定范围都按原样严格翻译（只许等价或更窄，大小写和别名不归一，拿不准就不给），改范围不涉及工具时不顺手把旧写法改写落盘
+- 待批小活的临时成员：群友发起、还要等主人批准的小活只在任务上预约 `临时-<项目>-N` 的键，不落成员表、不占下级名额和总数；批准时再核 `max_subs`/`max_total` 并补建，满了留在队列等空位并通知主人和发起人，空位出来后补建开工。免批链名额真满时发起人看到失败原因和下一步，主人也知道；没开工就被拒绝或取消的临时成员当场退场，升级前已带临时成员的待批任务照旧批准、拒绝
 - `tasks.py member --do retire`：让成员退场；手头有活的先降成普通成员，活完自动退
 - `tasks.py member --do list`：列成员
 - `tasks.py member --do show`：看一个成员的档案、权限、线和触发器
@@ -75,7 +76,7 @@ EOF2
 - `owner_union_id`：主人的跨应用身份，多机器人时用来换各应用下的 open_id；没写就用主应用按 `owner_open_id` 查一次并缓存
 - `owner_user_id`：主人的跨应用身份，多机器人时用来换各应用下的 open_id；没写就用主应用按 `owner_open_id` 查一次并缓存
 - `tasks.members.max_depth`：团队最多几层，项目主负责人是第 1 层
-- `tasks.members.max_subs`：一个成员名下在岗的下级最多几个（临时成员建的时候算，退场后不占）
+- `tasks.members.max_subs`：一个成员名下在岗的下级最多几个（临时成员建成后才算，待批预约和退场后都不占）
 - `tasks.members.max_total`：整个实例在岗的成员最多几个
 - `tasks.accept_agent`：独立验收用哪家 Agent，缺省 claude
 - `style`：`veteran` / `tsundere` / `warm` / `minimal`，对应 `assets/templates/rules/style-*.md`

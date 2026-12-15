@@ -773,7 +773,9 @@ def subject_text(tk, key, keys=()):
     这个主体光写名字已经找不到了（它退场了又有同名的在岗成员；它改过名，名字给了别人；它的档案被清掉了），括号里写怎么按内部标识找：=键。
     规则按键存、按键撤，所以退场的同名成员各有各的规则，不会撤错。"""
     m = get(tk, key)
-    if not m: return tk.tr("perms.subject_gone", ident=key)
+    if not m:
+        planned = key.startswith(TEMP_NAME_PREFIX) and any((x.get("pending_member") or {}).get("name") == key for x in tk.all_tasks() if x.get("status") in tk.ACTIVE + ("pending",))
+        return tk.tr("perms.subject_planned", ident=key) if planned else tk.tr("perms.subject_gone", ident=key)
     if resolve(tk, display(m)) == key: return tk.tr("perms.subject_member", name=display(m))
     return tk.tr("perms.subject_retired" if m.get("status") != "active" else "perms.subject_renamed", name=display(m), ident=key)
 
@@ -1061,17 +1063,22 @@ def height(tk, name):
         seen.update(level); n += 1
 
 
-def guard(tk, parent, move=None):
-    """建成员（命令建的、服务自建的临时成员和版本负责人）前的护栏：整个实例在岗总数、层数、上级名下在岗的下级数。返回退回的话，空串放行。
-    move：改上级时是被挪动的成员名，不新增人所以不查总数，层数按它带着的整棵子树算。"""
+def guard_detail(tk, parent, move=None):
+    """guard 的机器分类和退回的话：total/subs 是空出来会好的名额，depth 是结构上限。返回 (类别, 话)，放行是 ("", "")。"""
     md, ms, mt = limits(tk)
-    if not move and len(live(tk)) >= mt: return T('整个实例在岗的成员已经 {0} 个（上限，config.json 的 tasks.members.max_total），先让用不上的退场', mt)
+    if not move and len(live(tk)) >= mt: return "total", T('整个实例在岗的成员已经 {0} 个（上限，config.json 的 tasks.members.max_total），先让用不上的退场', mt)
     p = get(tk, parent) if parent and parent != OWNER_PARENT else None
     if p:
         below = (height(tk, move) if move else 0) + 1
-        if depth(tk, p) + below > md: return T('团队最多 {0} 层：{1} 在第 {2} 层，{3}（config.json 的 tasks.members.max_depth）', md, display(p), depth(tk, p), T('挪过去后') + move + T('连同它的下级会到第 ') + str(depth(tk, p) + below) + T(' 层') if move else T('不能再往下建'))
-        if len(children(tk, p["name"])) >= ms: return T('{0} 名下在岗的下级已经 {1} 个（上限，config.json 的 tasks.members.max_subs），先让用不上的退场', display(p), ms)
-    return ""
+        if depth(tk, p) + below > md: return "depth", T('团队最多 {0} 层：{1} 在第 {2} 层，{3}（config.json 的 tasks.members.max_depth）', md, display(p), depth(tk, p), T('挪过去后') + move + T('连同它的下级会到第 ') + str(depth(tk, p) + below) + T(' 层') if move else T('不能再往下建'))
+        if len(children(tk, p["name"])) >= ms: return "subs", T('{0} 名下在岗的下级已经 {1} 个（上限，config.json 的 tasks.members.max_subs），先让用不上的退场', display(p), ms)
+    return "", ""
+
+
+def guard(tk, parent, move=None):
+    """建成员（命令建的、服务自建的临时成员和版本负责人）前的护栏：整个实例在岗总数、层数、上级名下在岗的下级数。返回退回的话，空串放行。
+    move：改上级时是被挪动的成员名，不新增人所以不查总数，层数按它带着的整棵子树算。"""
+    return guard_detail(tk, parent, move)[1]
 
 
 def subtree(tk, name):
@@ -3571,10 +3578,11 @@ def _member_fields(tk, m, d):
     return out
 
 
-def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
+def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller="", defer_temp=False):
     """派活：项目没有主负责人不开工；写了 --line（或老的 --thing 正好是一条线）、--member 的交给对应成员；
     都没写的小活服务建一个临时成员（上级是主负责人，做完自动退场）。返回 (要并进任务的字段, 退回的原因)。
-    字段里的 _how 说明是怎么定的：line、member、temp。plan：方案里的任务照老规矩，不建临时成员。"""
+    字段里的 _how 说明是怎么定的：line、member、temp。plan：方案里的任务照老规矩，不建临时成员。
+    defer_temp：这件活先要等主人批——只把临时成员的名字和上级记进任务，批准时再真的建；等待期间不占下级名额。"""
     gate = lead_gate(tk, repo)
     if gate: return None, gate
     proj = proj_of(tk, repo)
@@ -3611,10 +3619,14 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
         if plan: out.pop("thing")   # 方案里的任务各有各的事（plan_thing 定；负责人写了“事情:”就接着那件事）：都记成负责人这一件事，同一件事一次只跑一个，并行的方案就串成一条了
         return out, ""
     if plan or th: return {}, ""   # 方案里的任务、老写法 --thing：照老规矩
-    err = guard(tk, (cm or lead or {}).get("name") or OWNER_PARENT)
-    if err: return None, T('不建临时成员：') + err
+    parent = cm or lead
     tperms = _cap_perms(tk, cm, None, "执行")[0] if cm and tools_cap(tk, cm) is not None else None   # 它带范围，临时成员也带范围、工具不超过它的
-    tm = temp_member(tk, repo, proj, cm or lead, d, tperms)
+    if defer_temp:
+        spec = reserve_temp_member(tk, repo, proj, parent, d, tperms)
+        return {"thing": MEMBER_THING_PREFIX + spec["name"], "_how": "temp", "pending_member": spec}, ""
+    err = guard(tk, (parent or {}).get("name") or OWNER_PARENT)
+    if err: return None, TempMemberFull(T('不建临时成员：') + err)
+    tm = temp_member(tk, repo, proj, parent, d, tperms)
     return {"thing": thing_of(tm), "_how": "temp", "member": tm["name"]}, ""
 
 
@@ -3622,14 +3634,36 @@ def dispatch_fields(tk, d, repo, ctx_project="", plan=False, caller=""):
 TEMP_GRACE_S, TEMP_KEEP_S = 600, 30 * 86400
 
 
-def temp_member(tk, repo, proj, lead, d, perms=None):
-    """建一个临时成员：名字 临时-<短名>-N（N 用自己的计数，不占权限请求的编号），上级是主负责人，会话每次新开。"""
+class TempMemberFull(str):
+    """临时成员名额真满导致的派活失败：机器上按类型认，给人看的原因仍是普通文字。"""
+
+
+def _temp_name(dd, proj, ms):
+    """下一个临时成员键：只动 tmp_seq 计数；预约（还没建成员）和真建共用，号只会往前不会重。"""
+    while True:
+        dd["tmp_seq"] = dd.get("tmp_seq", 0) + 1
+        suffix = f"-{dd['tmp_seq']}"
+        name = TEMP_NAME_PREFIX + proj[:20 - 3 - len(suffix)] + suffix
+        if name not in ms: return name
+
+
+def reserve_temp_member(tk, repo, proj, lead, d, perms=None):
+    """先给一件待批的活预约临时成员键，不落成员表：批准时按这份说明真的建。返回存进任务 pending_member 的说明。"""
     with editing(tk) as (ms, dd):
-        while True:
-            dd["tmp_seq"] = dd.get("tmp_seq", 0) + 1
-            suffix = f"-{dd['tmp_seq']}"
-            name = TEMP_NAME_PREFIX + proj[:20 - 3 - len(suffix)] + suffix
-            if name not in ms: break
+        name = _temp_name(dd, proj, ms)
+    return {"kind": "temp", "name": name, "repo": _rp(repo), "project": proj,
+            "parent": (lead or {}).get("name") or OWNER_PARENT, "perms": perms, "reserved": time.time()}
+
+
+def temp_member(tk, repo, proj, lead, d, perms=None, name=""):
+    """建一个临时成员：名字 临时-<短名>-N（N 用自己的计数，不占权限请求的编号），上级是主负责人，会话每次新开。
+    name：批准待批任务时按事先预约的键建；没传就现取下一个。"""
+    with editing(tk) as (ms, dd):
+        name = name or _temp_name(dd, proj, ms)
+        if name in ms:
+            cur = ms[name]
+            if cur.get("status") == "active" and cur.get("temp"): return dict(cur)   # 建完成员、还没写回任务时断过：重试认回同一个，不重复建
+            raise ValueError(T('临时成员键 {0} 已被占用', name))
         title = (d.get("title") or "")[:30]
         ms[name] = {"name": name, "template": "执行", "role": "", "agent": "claude", "model": "", "effort": "", "repo": _rp(repo), "project": proj, "line": "",
                                "parent": (lead or {}).get("name") or OWNER_PARENT, "perms": perms, "session": "新开", "token": {}, "status": "active", "created": time.time(),
@@ -3637,6 +3671,45 @@ def temp_member(tk, repo, proj, lead, d, perms=None):
                                "about": TEMP_ABOUT_PREFIX + title}
     tk.decide(T('建成员'), member=name, template="执行", agent="claude", by=T('服务（临时成员）'))
     return get(tk, name)
+
+
+def materialize_temp(tk, spec, title=""):
+    """批准待批任务时把预约的临时成员真的建出来。返回 (成员, 退回的话)：名额满时成员是 None，调用方让任务继续排队。"""
+    spec = spec if isinstance(spec, dict) else {}
+    name = str(spec.get("name") or "")
+    if not name: return None, T('这件活没记下要建的临时成员')
+    cur = get(tk, name)
+    if cur and cur.get("status") == "active" and cur.get("temp"): return cur, ""
+    proj = spec.get("project") or proj_of(tk, spec.get("repo") or "")
+    parent = get(tk, spec.get("parent") or "")
+    if not parent or parent.get("status") != "active":
+        parent = lead_of(tk, proj, spec.get("repo") or "")
+        parent = parent if parent and parent.get("status") == "active" else None
+    err = guard(tk, (parent or {}).get("name") or OWNER_PARENT)
+    if err: return None, err
+    try:
+        return temp_member(tk, spec.get("repo") or repo_of_project(tk, proj), proj, parent, {"title": title}, spec.get("perms"), name=name), ""
+    except ValueError as e:
+        return None, str(e)
+
+
+def retire_unstarted_temp(tk, t):
+    """一件从没开工就终了的活名下的临时成员当场退场（取消、拒绝这类不会再补批的结局）。返工、超时补批不走这里。返回退没退。"""
+    name = (t or {}).get("member") or ""
+    m = get(tk, name)
+    if not m or not m.get("temp") or m.get("status") != "active": return False
+    if (t or {}).get("session_started") or (t or {}).get("turn") or (t or {}).get("base"): return False
+    pool = tk.member_pool(name)
+    if any(x["id"] != t.get("id") and x["status"] in tk.ACTIVE + ("pending",) for x in pool): return False
+    now = time.time()
+    with editing(tk) as (ms, d):
+        cur = ms.get(name)
+        if not cur or cur.get("status") != "active": return False
+        cur.update(status="retired", retired=now, retire_why=T('一次活没开工就结束了'))
+    _retired_decided(tk, name, T('临时成员，活没开工就结束了'), revoke_scopes(tk, name)[1])
+    try: tk._mod("projects").finish_retirements(tk)
+    except Exception: log.exception("project marked retirements failed")
+    return True
 
 
 def sweep_temp(tk, now=None):

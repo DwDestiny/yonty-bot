@@ -1311,7 +1311,11 @@ def update(tid, _force=False, _touch=True, _from=None, _rehang=None, **kv):
     """改任务字段。改 status 要符合 TRANSITIONS；_force 只给测试造场景用；_touch=False 不改 updated（迁移用）；_from 现在不是这个状态就不改、报错；
     _rehang 只给重做根改挂子树用（见 _rehung）。"""
     with _Lock(os.path.join(tdir(tid), ".lock")):
-        return _update_now(tid, _force=_force, _touch=_touch, _from=_from, _rehang=_rehang, **kv)
+        out = _update_now(tid, _force=_force, _touch=_touch, _from=_from, _rehang=_rehang, **kv)
+    if kv.get("status") in ("cancelled", "rejected"):
+        try: members.retire_unstarted_temp(_me(), out)   # 没开工就被取消/拒绝的临时成员不再留名额；超时还能补批，不当场退
+        except Exception: decide(tr("member.temp_retire_failed"), task=ref(out), member=out.get("member") or "")
+    return out
 
 def next_tier(t):
     """验证没过、认输之后换到哪一档；到顶了返回 None。按生效策略的 tiers 往后走：同一个模型里思考档不高于现在的最后一档算“现在”，下一档在它后面；
@@ -2856,6 +2860,28 @@ def _narrowed_scope(old_sc, new):
     out = _scope_meet(old_sc, _read_scope(new["scope"]), new.get("agent"))
     fsio.write(new["scope"], json.dumps(out, ensure_ascii=False))
     return update(new["id"], _touch=False, scope_profile="default" if out.get("profile") == "default" else "")
+
+
+def materialize_pending_member(t):
+    """把待批任务预约的临时成员补建出来并挂到任务上。返回 (任务, 能不能开工, 等/失败原因)。
+    名额满时不算派丢：任务留在 approved，wait_why 记“等成员空位”，后台下一拍再试；成员已经建出来的重试认回同一个。"""
+    if not isinstance(t, dict) or not t.get("pending_member") or t.get("member"): return t, True, ""
+    cur = load(t["id"]) or t
+    if cur.get("member") or not cur.get("pending_member"): return cur, True, ""
+    live = ACTIVE + ("pending", "expired")   # expired 是等批超时挂起，主人还能补批；别的终态不再建人
+    if cur.get("status") not in live: return cur, False, tr("task.member_slot.closed")
+    m, err = members.materialize_temp(_me(), cur.get("pending_member") or {}, cur.get("title") or "")
+    if err:
+        if cur.get("wait_why") != "member_slot": cur = update(cur["id"], _touch=False, wait_why="member_slot")
+        return load(cur["id"]) or cur, False, err
+    cur = load(t["id"]) or cur
+    if cur.get("member"): return cur, True, ""
+    if cur.get("status") not in live:   # 建人的当口任务被取消了：刚建的人没有活，当场退场
+        members.retire_unstarted_temp(_me(), dict(cur, member=m["name"]))
+        return cur, False, tr("task.member_slot.closed")
+    _mark_swap(cur, m)   # 记录上只先换 member；档案、权限范围、智能体照换人的老规矩，第一次开工前 member_caught_up 重算
+    cur = update(cur["id"], _touch=False, member=m["name"], wait_why="")
+    return cur, True, ""
 
 
 def member_caught_up(t):
