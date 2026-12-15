@@ -1343,7 +1343,7 @@ class _AgyDecisionService:
                             self.rows.append({k: obj[k] for k in ("step", "model", "tool", "args", "rawInput", "decision", "reason", "fp", "rewrite")})
                             if obj["decision"] == "deny" and self.on_deny:
                                 try: self.on_deny(self.rows[-1])
-                                except Exception: pass   # 只是提醒外壳：报不成这一次就不推，钩子的拒绝本身不受影响
+                                except Exception as e: log.warning("deny note for the shell failed: %s", type(e).__name__)   # 只是提醒外壳：报不成这一次就不推，钩子的拒绝本身不受影响
                     except (UnicodeDecodeError, ValueError, RecursionError): ok = False
             conn.sendall((b'{"ok":true}\n' if ok else b'{"ok":false}\n'))
         except OSError: pass
@@ -1746,12 +1746,9 @@ def agy_acp(argv, stdin, stdout):
     stall_why, deny_stall_s = [""], _agy_deny_stall_s()
     def denied(step, tool, raw, why):
         """agy 这一步被拒了（钩子拒的、权限答拒的都算）：记下哪一步、为什么。之后没有新的工具调用就由 check() 推它。"""
-        target = ""
-        try:
-            name = AGY_TOOLS.get(tool or "", tool or "?")
-            cl, _conflict = _merge_aliases(dict(raw), _agy_keymap(name)); target = _hook_target_text(name, cl)
-        except (TypeError, ValueError, AttributeError, KeyError): target = AGY_TOOLS.get(tool or "", tool or "?")
-        stall["denied"] = {"step": str(step or "?"), "tool": AGY_TOOLS.get(tool or "", tool or "?"), "target": target, "why": str(why or "")[:200]}
+        name = AGY_TOOLS.get(tool or "", tool or "?")
+        cl, _conflict = _merge_aliases(dict(raw) if isinstance(raw, dict) else {}, _agy_keymap(name))   # 认不出工具、参数不是对象：被判对象就是工具名
+        stall["denied"] = {"step": str(step or "?"), "tool": name, "target": _hook_target_text(name, cl), "why": str(why or "")[:200]}
         if step: stall["ids"].add(str(step))
     decisions.on_deny = lambda row: denied(row.get("step"), row.get("tool"), row.get("args"), row.get("reason"))
     def check():

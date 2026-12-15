@@ -98,13 +98,19 @@ class Client:
         i = self._nid[0]
         self.send({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
         while True:
-            try: kind, m = self.q.get(timeout=max(0.05, float(watch.every))) if watch else self.q.get()
-            except queue.Empty: watch.check(); continue
+            kind, m = self._next(watch)
             if kind == "fatal": raise m
             if "method" not in m and "id" in m:
                 if m.get("id") != i: raise AcpError("id_mismatch", str(m.get("id")))
                 return m
             self._dispatch(m, permission, on_update)
+
+    def _next(self, watch):
+        """等下一条消息。给了 watch：最多等 watch.every 秒，这一会儿没消息就叫一次 watch.check()，然后接着等（没有消息不是出错）。"""
+        if watch is None: return self.q.get()
+        while True:
+            try: return self.q.get(timeout=max(0.05, float(watch.every)))
+            except queue.Empty: watch.check()
 
     def result(self, method, params, permission=None, on_update=None, watch=None):
         r = self.call(method, params, permission, on_update, watch)
