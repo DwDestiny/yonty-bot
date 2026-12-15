@@ -103,10 +103,10 @@ EOF2
 # 起一件成员任务（建出来是 approved；task-cmd 遇到 approved 会先推一拍让它 running）
 ./.agents/skills/verify-yonty-bot/ctl fire --run "$R" --member 负责人 --title probe --brief '在 notes.md 写一行 hello' --out _tmp/verify/evidence/perms-cmd-0-fire.json
 # 交活：回执里 exit 0、receipt.ok true、op handback、msg 写“收下了”
-./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 -- handback --verdict done --evidence log.txt --out _tmp/verify/evidence/perms-cmd-1-handback.json
+./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 --out _tmp/verify/evidence/perms-cmd-1-handback.json -- handback --verdict done --evidence log.txt
 # 申请权限（要读的文件先存在）：回执里 receipt.ok true、msg 有 权限请求 p1；state 里出现 p1
 printf 'hello\n' > "$R/notes.txt"
-./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 -- grant --read "$R/notes.txt" --why '写周报要看' --out _tmp/verify/evidence/perms-cmd-2-grant.json
+./.agents/skills/verify-yonty-bot/ctl task-cmd --run "$R" --task proj#1 --out _tmp/verify/evidence/perms-cmd-2-grant.json -- grant --read "$R/notes.txt" --why '写周报要看'
 ./.agents/skills/verify-yonty-bot/ctl state --run "$R" --out _tmp/verify/evidence/perms-cmd-3-state.json
 ```
 

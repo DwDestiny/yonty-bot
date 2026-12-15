@@ -298,6 +298,21 @@ class CtlHookAndIdentityTest(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stderr + r.stdout)
         return json.loads(r.stdout)
 
+    def test_misplaced_or_unsupported_arguments_are_refused_with_the_right_form(self):
+        """监听只收回环（不写端口也一样）；点号键不悄悄丢掉；task-cmd 的 --out 写到 -- 后面时说清写哪。"""
+        for cfg, word in (('{"webhook.listen":"0.0.0.0:8787"}', '嵌套'), ('{"webhook":{"listen":"0.0.0.0"}}', '回环'),
+                          ('{"webhook":{"listen":"0.0.0.0:8787"}}', '回环')):
+            r = self.run_ctl('start', '--name', 'unittest-ctl-badcfg', '--cfg', cfg, timeout=60)
+            self.assertNotEqual(0, r.returncode, cfg + r.stdout)
+            self.assertIn(word, r.stdout + r.stderr, cfg)
+            for run in (ROOT / '_tmp' / 'verify').glob('unittest-ctl-badcfg-*'):
+                base = json.loads((run / 'server.json').read_text(encoding='utf-8'))['base']
+                self.assertFalse(os.path.lexists(base), '没起来的实例不能在系统临时目录里留东西')
+                shutil.rmtree(run)
+        r = self.run_ctl('task-cmd', '--run', 'x', '--task', 'proj#1', '--', 'handback', '--verdict', 'done', '--out', 'a.json')
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn('-- 前面', r.stdout + r.stderr)
+
     def test_hook_add_and_send_real_http_only_accepts_good_signature_and_runs_work(self):
         """hook-add 走主人私聊权限请求 + /allow 起真监听（只听回环随机端口）；hook-send 真 HTTP：签错 401 不派活，签对 200 触发成员任务跑到 running。"""
         start = self.start('unittest-ctl-hook')

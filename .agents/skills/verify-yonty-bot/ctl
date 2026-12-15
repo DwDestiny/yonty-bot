@@ -43,7 +43,8 @@ CTL = './.agents/skills/verify-yonty-bot/ctl'
 
 def is_loopback_listen(listen):
     """webhook 监听只许在本机回环：127.0.0.1、localhost、::1，或空主机（产品按 127.0.0.1 绑）。"""
-    host, _, port = str(listen or '').rpartition(':')
+    text = str(listen or '').strip()
+    host = text.rpartition(':')[0] if ':' in text else ('' if text.isdigit() else text)   # 没写端口时整个是主机，不能当成空主机放过
     h = host.strip().strip('[]').lower()
     return h in ('', 'localhost', '::1', '127.0.0.1') or h.startswith('127.')
 
@@ -163,6 +164,9 @@ def cmd_start(a):
             fail(f'--cfg 不是合法 JSON：{e}', '--cfg 要写一个 JSON 对象，比如 \'{"decide":{"enabled":true}}\'')
         if not isinstance(patch, dict):
             fail('--cfg 要写成 JSON 对象', '--cfg 要写一个 JSON 对象，比如 \'{"decide":{"enabled":true}}\'')
+        dotted = [k for k in patch if '.' in k]
+        if dotted:   # 点号键合进去是没人读的新键，配置等于没改，还看不出来
+            fail(f'--cfg 不认点号写法：{"、".join(dotted)}', '按层级写成嵌套对象，比如 \'{"webhook":{"listen":"127.0.0.1:0"}}\'')
     name = a.name or 'run'
     stamp = time.strftime('%Y%m%d-%H%M%S')
     run = os.path.join(RUNS, f'{name}-{stamp}-{os.getpid()}-{(uuid.uuid4().hex)[:6]}')
@@ -198,6 +202,7 @@ def cmd_start(a):
         if os.path.exists(os.path.join(run, 'error.json')):
             with open(os.path.join(run, 'error.json'), encoding='utf-8') as f:
                 err = json.load(f)
+            stop_instance(run, keep=True)
             fail('实例没起来：' + err.get('error', '?'), '完整日志在 ' + os.path.join(run, 'server.log'))
         if os.path.exists(os.path.join(run, 'ready.json')):
             with open(os.path.join(run, 'ready.json'), encoding='utf-8') as f:
@@ -218,8 +223,10 @@ def cmd_start(a):
                    'next': f"发一条话试试：{CTL} say --run '{run}' --out _tmp/verify/evidence/help.json '/help'"}, out=a.out)
             return
         if p.poll() is not None:
+            stop_instance(run, keep=True)
             fail(f'实例进程退出了（退出码 {p.returncode}）', '完整日志在 ' + os.path.join(run, 'server.log'))
         time.sleep(0.3)
+    stop_instance(run, keep=True)   # 没起来的也把系统临时目录里的实例目录收掉，运行目录留着看日志
     fail(f'实例 {a.timeout} 秒内没就绪', '完整日志在 ' + os.path.join(run, 'server.log'))
 
 
@@ -278,6 +285,8 @@ def cmd_task_cmd(a):
     argv = list(a.cmd or [])
     while argv and argv[0] == '--':
         argv = argv[1:]
+    if not a.out and '--out' in argv:
+        fail('--out 是 ctl 的参数，要写在 -- 前面', f"{CTL} task-cmd --run R --task proj#2 --out 证据.json -- handback --verdict done")
     if not argv:
         fail('task-cmd 要写要执行的 tasks.py 子命令', f"{CTL} task-cmd --run R --task proj#2 -- handback --verdict done")
     meta = run_meta(a.run)
@@ -1576,7 +1585,7 @@ def serve(run):
                 pump_once()
                 t = e.t.load(t['id']) or t
             if t.get('status') != 'running':
-                return {'ok': False, 'error': f"任务 {t.get('ref')} 现在是 {t.get('status')}，不在跑",
+                return {'ok': False, 'error': f"任务 {args.get('task')} 现在是 {t.get('status')}，不在跑",
                         'task': task_brief(t, e), 'hint': f'先 {CTL} tick --run … 让排着的任务开工'}
             argv = [str(x) for x in (args.get('argv') or [])]
             if not argv:
