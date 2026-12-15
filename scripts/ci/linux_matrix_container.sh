@@ -6,15 +6,40 @@ SRC=${1:-/src}
 WORK=${2:-/work}
 mkdir -p "$WORK"
 
+# 软件源刚换包时索引和包会对不上（实见 404），update/install 合起来重试最多 3 次，每次重新 update；间隔 20 秒（测试可用环境变量改小）。
+pkg_attempts=3
+pkg_wait=${LM_PKG_RETRY_WAIT:-20}
+pkg_retry() {
+    label=$1
+    shift
+    n=1
+    while :; do
+        if "$@"; then
+            return 0
+        fi
+        if [ "$n" -ge "$pkg_attempts" ]; then
+            echo "$label 失败，已试 $pkg_attempts 次仍不行 (failed after $pkg_attempts attempts)" >&2
+            return 1
+        fi
+        echo "$label 第 $n/$pkg_attempts 次失败，${pkg_wait} 秒后重试 (retry $n/$pkg_attempts in ${pkg_wait}s)" >&2
+        sleep "$pkg_wait"
+        n=$((n + 1))
+    done
+}
+apt_pkg_attempt() {
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 git bubblewrap systemd tzdata ca-certificates curl xz-utils nodejs npm >/dev/null
+}
+dnf_pkg_attempt() {
+    dnf makecache --refresh -q >/dev/null && dnf install -y -q $pkgs >/dev/null
+}
 if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq python3 git bubblewrap systemd tzdata ca-certificates curl xz-utils nodejs npm >/dev/null
+    pkg_retry "apt-get update/install" apt_pkg_attempt || exit 1
 elif command -v dnf >/dev/null 2>&1; then
     pkgs="python3 git bubblewrap systemd tzdata ca-certificates xz nodejs npm"
     command -v curl >/dev/null 2>&1 || pkgs="$pkgs curl"
     # Rocky 9 镜像自带 curl-minimal，直接点名 curl 会冲突；有 curl 可用就够了。
-    dnf install -y -q $pkgs >/dev/null
+    pkg_retry "dnf makecache/install" dnf_pkg_attempt || exit 1
 else
     echo "unsupported container image: no apt-get or dnf" >&2
     exit 2

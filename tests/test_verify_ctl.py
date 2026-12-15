@@ -425,5 +425,62 @@ class CtlHookAndIdentityTest(unittest.TestCase):
             self.assertNotEqual(0, c.connect_ex(str(sock)), '停了以后身份套接字连不上')
 
 
+class CiContainerPkgRetryTest(unittest.TestCase):
+    """scripts/ci/linux_matrix_container.sh：apt-get update+install 合起来重试最多 3 次，每次重 update、间隔 20 秒（测试用假 apt-get 和 0 秒等）。"""
+    SCRIPT = ROOT / 'scripts' / 'ci' / 'linux_matrix_container.sh'
+
+    def fake_tools(self, td, mode):
+        bindir = Path(td) / 'bin'; bindir.mkdir()
+        apt = bindir / 'apt-get'
+        apt.write_text("""#!/bin/sh
+echo "apt-get $*" >> "$FAKE_LOG"
+if [ "$1" != "install" ]; then exit 0; fi
+n=$(cat "$FAKE_ATTEMPT" 2>/dev/null || echo 0)
+n=$((n + 1)); echo "$n" > "$FAKE_ATTEMPT"
+if [ "$FAKE_MODE" = always_fail ]; then exit 1; fi
+if [ "$FAKE_MODE" = fail_first ] && [ "$n" -eq 1 ]; then exit 1; fi
+exit 0
+""", encoding='utf-8')
+        py = bindir / 'python3'
+        py.write_text('#!/bin/sh\necho "python3 $*" >> "$FAKE_PY_LOG"\nexit 0\n', encoding='utf-8')
+        for f in (apt, py): f.chmod(0o755)
+        count_file = Path(td) / 'op-attempts'
+        log = Path(td) / 'apt.log'
+        pylog = Path(td) / 'py.log'
+        env = dict(os.environ, PATH=f'{bindir}:{os.environ.get("PATH", "/usr/bin:/bin")}',
+                   LM_STOCK_NODE='1', LM_PKG_RETRY_WAIT='0', FAKE_MODE=mode,
+                   FAKE_ATTEMPT=str(count_file), FAKE_LOG=str(log), FAKE_PY_LOG=str(pylog))
+        src, work = Path(td) / 'src', Path(td) / 'work'
+        src.mkdir()
+        r = subprocess.run(['/bin/sh', str(self.SCRIPT), str(src), str(work)],
+                           capture_output=True, text=True, timeout=30, env=env)
+        return r, log.read_text(encoding='utf-8').splitlines(), pylog
+
+    def test_apt_retries_after_first_failure_and_reupdates(self):
+        with tempfile.TemporaryDirectory() as td:
+            r, lines, pylog = self.fake_tools(td, 'fail_first')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            updates = [l for l in lines if l.startswith('apt-get update')]
+            installs = [l for l in lines if l.startswith('apt-get install')]
+            self.assertEqual(2, len(updates), lines)
+            self.assertEqual(2, len(installs), lines)
+            self.assertEqual(['apt-get update -qq', 'apt-get install -y -qq', 'apt-get update -qq', 'apt-get install -y -qq'],
+                             [l.rsplit(' python3', 1)[0] for l in lines], lines)
+            self.assertTrue(any('重试' in (r.stderr + r.stdout) and 'retry' in (r.stderr + r.stdout) for _ in [0]),
+                            '重试要在日志里说一声：' + r.stderr + r.stdout)
+            self.assertTrue(pylog.exists() and 'linux_matrix.py' in pylog.read_text(), '装完要继续跑 linux_matrix.py')
+
+    def test_apt_fails_after_three_attempts(self):
+        with tempfile.TemporaryDirectory() as td:
+            r, lines, pylog = self.fake_tools(td, 'always_fail')
+            self.assertNotEqual(0, r.returncode, '三次都不行照旧失败：' + r.stdout + r.stderr)
+            updates = [l for l in lines if l.startswith('apt-get update')]
+            installs = [l for l in lines if l.startswith('apt-get install')]
+            self.assertEqual(3, len(updates), lines)
+            self.assertEqual(3, len(installs), lines)
+            self.assertIn('failed after 3 attempts', r.stderr)
+            self.assertFalse(pylog.exists(), '装不上就不往下跑')
+
+
 if __name__ == '__main__':
     unittest.main()
