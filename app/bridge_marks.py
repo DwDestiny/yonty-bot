@@ -597,12 +597,12 @@ def member_ev(m, t, idem=""):
             "initiator": tasks.inherited_initiator(t)}
 
 
-def member_instruct(m, t, req):
+def member_instruct(m, t, req, rid=""):
     """成员给任务下指令：只能指挥自己和下级的任务（含自己派出去的）。署成员的名，不带主人身份；不能发版、加预算、放开验收。返回 {"ok"|"err"}。"""
     tk, M, shown = tasks._me(), tasks.members, tasks.members.display(m)   # m 的键用来认任务、记日志；给人看的写名字
     for k, w in (("release", T('发版要主人点头，成员不能写 --release')), ("budget", T('预算只有主人和有权定的上级能加，成员不能写 --budget')), ("unlock-accept", T('放开验收测试只有主人能定'))):
         if req.get(k): return {"err": w}
-    e = br.rec_check({k: v for k, v in dict(req, op="instruct").items() if k != "rid"})
+    e = br.rec_check(dict(req, op="instruct"))
     if e: return {"err": e}
     mine = set(M.subtree(tk, m["name"])) | {m["name"]}
     pool = [x for x in tasks.all_tasks() if x["id"] != t["id"] and (x.get("member") in mine or (x.get("requester") or {}).get("member") == m["name"])]
@@ -620,7 +620,7 @@ def member_instruct(m, t, req):
     if why: return {"err": why}
     if x["status"] == "done" and x.get("draft") and x.get("redone") and not br.NOT_REDO.search(body):
         return {"err": T('{0} 写了“交付: 看方向”，已经退过一次，不再磨：现在的样子用 {1} send --to 主控 --kind 完成 交给主人挑，毛病照实写。没转', n, br.TASKS_CMD)}
-    if req.get("rid"): key = f"mi{t['id']}:{req['rid']}:{tid}"   # 发件箱重送同一个请求号：只转一次
+    if rid: key = f"mi{t['id']}:{rid}:{tid}"   # 发件箱重送同一个请求号：只转一次
     else:
         with br.lock:
             k = (tasks.load(t["id"]).get("instruct_n") or 0) + 1; tasks.update(t["id"], _touch=False, instruct_n=k)
@@ -715,7 +715,7 @@ def task_cmd(me, op, req):
     req = {k: v for k, v in req.items() if k != "op"}
     e = tasks.ops.check(op, dict(req))   # 套接字、发件箱两条路都在这里查字段
     if e: return {"err": e}
-    rid = req.get("rid")
+    rid = ((me.get("outbox_envelope") or {}) if isinstance(me, dict) else {}).get("rid") or ""
     if op in ("need", "tree"):
         if op == "need" and str(req.get("do") or "brief") in ("close", "void"):   # 作废主人原话只有主人能办；移动上级也能办，但只能动自己所在的那件根（下面一句）
             return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
@@ -739,15 +739,17 @@ def task_cmd(me, op, req):
         return {"ok": msg} if ok else {"err": msg}
     if op == "history": return tasks.history_wire(tk, m["name"], req)   # 自己名下的任务历史：在岗成员都能看，不用带团队
     op_labels = dict((('member', T('建、改成员')), ('line', T('开、收线')), ('trigger', T('挂、停触发器')), ('dispatch', '派活'), ('instruct', T('给任务下指令')), ('plan', T('登记方案')), ('board', T('更新看板')), ('project', T('改项目')), ('task', T('处置下级的任务'))))   # 操作名到给人看的说法；键是操作机器名不是成员引用
-    if not M.can_lead(tk, m): return {"err": T('{0} 不是项目 {1} 的主负责人，名下也没有线：不能{2}。先让上级给你一条线，或让{3}指定你做主负责人。', shown, m.get('project'), op_labels.get(op, op), br.OWNER_NAME)}
+    target = M.by_name(tk, req.get("name")) if op == "member" and req.get("do") == "set" else None
+    self_perm_apply = bool(target and target.get("name") == m.get("name") and not (set(req) - {"do", "name", "why", *M.WIDEN_KINDS}))
+    if not M.can_lead(tk, m) and not self_perm_apply: return {"err": T('{0} 不是项目 {1} 的主负责人，名下也没有线：不能{2}。先让上级给你一条线，或让{3}指定你做主负责人。', shown, m.get('project'), op_labels.get(op, op), br.OWNER_NAME)}
     try:
         if op in ("member", "line", "trigger", "project"):
             ctx = {"by": shown, "project": m.get("project") or "", "write": True, "caller": m["name"], "notify": lambda txt: None,
-                   "creator": {"owner": False, "private": False, "name": shown, "origin": t.get("origin") or {}}}
+                   "creator": {"owner": False, "private": False, "name": shown, "origin": t.get("origin") or {}}, "task": t["id"]}
             ok, msg = M.command(tk, op, req, ctx)
             meta = ctx.pop("_receipt", {})
             return {"ok": msg, **meta} if ok else {"err": msg}
-        if op == "instruct": return br.member_instruct(m, t, req)
+        if op == "instruct": return br.member_instruct(m, t, req, rid=rid)
         if op == "task": return br.member_task_ctl(m, t, req)
         if op == "board":
             if not str(req.get("text") or "").strip(): return {"err": T('看板的话是空的')}

@@ -1406,6 +1406,33 @@ def write_boundary_ok(p, sc, cwd):
     return any(under(p, x) for x in roots if isinstance(x, str) and x)
 
 
+def read_boundary_deny(p, sc):
+    """读边界拦下的原因。成员的任务（不是定时运行）把那条申请命令直接写进拒绝的话里，成员名、路径都填好：权限不够要主动申请，不该直接卡住。
+    凭据、实例目录这类申请不了的在 instance_policy 里已经先拒了，走不到这里。认得出是哪件任务（FCB_TASK_ID）时再把路径记进本任务的发件箱：
+    箱里只有它写得进服务；这一轮成员没自己申请就按卡住交回时，服务照记录替它申请（members.perm_auto_widen）。"""
+    if sched or not sc.get("member"): return tr("scope.read_boundary")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 钩子在实例的 hooks/ 下，tasks.py、outbox.py 在它上一层
+    failed = deny_record(root, p)
+    cmd = " ".join(["python3", os.path.join(root, "tasks.py"), "member", "--do", "set", "--name", shlex.quote(str(sc["member"])), "--read", shlex.quote(p), "--why", tr("scope.apply_why")])
+    return tr("scope.read_boundary_apply", path="".join(c if c.isprintable() else "?" for c in p)[:200], cmd=cmd) + (tr("scope.deny_record_failed", why=failed) if failed else "")
+
+
+def deny_record(root, p):
+    """把被读边界拦下的路径记进本任务的发件箱（op 是 guard_denied，服务记到任务记录的 guard_denied 上）。记不成不影响拦截：返回原因，
+    拒绝的话里带上它（成员看得到服务不会替它申请，自己申请这条路还在）。不在任务里跑、或这件任务没有发件箱时返回空串。"""
+    tid = os.environ.get("FCB_TASK_ID") or ""
+    if not tid.isdigit(): return ""
+    d = os.path.join(root, "state", "tasks", tid)
+    if not os.path.isfile(os.path.join(d, "outbox.jsonl")): return ""
+    try:
+        spec = importlib.util.spec_from_file_location("fcb_outbox_scope_guard", os.path.join(root, "outbox.py"))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        m.request(d, {"op": "guard_denied", "path": p}, 0)
+        return ""
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"[:200]
+
+
 
 def fetch_ext_hit(cwd):
     """这次写是不是落在任务工作树的 _ext/ 服务只读副本里。原始路径按词面归一再判：_ext 被换成软链接也不能绕过去。"""
@@ -1623,6 +1650,6 @@ if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap i
 
 if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
     for p in paths:
-        if not read_boundary_ok(p, sc, cwd, cfg): block(tr("scope.read_boundary"))
+        if not read_boundary_ok(p, sc, cwd, cfg): block(read_boundary_deny(p, sc))
 
 ok()

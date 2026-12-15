@@ -34,6 +34,17 @@ def _tr(key, **kw):
     return m.tr(lang, key, **kw)
 
 LINE_MAX, READ_MAX = 64 * 1024, 512 * 1024   # 一行、一拍最多读多少
+TRANSPORT_FIELDS = frozenset(("rid", "ts", "wait"))   # 发件箱协议自己加的信封字段：去重、回执和慢动作计时用，不是命令正文的字段
+
+
+def payload(r):
+    """一条请求里交给命令执行器的正文：剥掉发件箱协议自己加的信封字段。服务仍可用 transport(r) 取信封做去重和幂等。"""
+    return {k: v for k, v in (r or {}).items() if k not in TRANSPORT_FIELDS}
+
+
+def transport(r):
+    """一条请求的信封字段（rid、慢动作计时）。箱里写进来的同名字段也按协议字段处理，永远不落进命令正文。"""
+    return {k: r[k] for k in TRANSPORT_FIELDS if k in (r or {})}
 
 
 def in_box(root):

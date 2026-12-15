@@ -4,7 +4,8 @@ Input:  test_ops_cmds.Harness（临时实例，假 Claude；项目 proj 有主�
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。范围、护栏、免批、闸门开关、触发器身份都在这里
 """
-import json, os, sys, unittest
+import json, os, subprocess, sys, threading, unittest
+from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
 import bases as TB  # noqa: E402
@@ -109,6 +110,31 @@ class BuildTeam(Base):
         self.assertFalse(rec['ok']); self.assertFalse([t for t in self.t.all_tasks() if t['title'] == '越权'])
         self.assertTrue(self.go('member', '--do', 'list')['ok'])   # 看可以
         self.assertTrue(self.go('project', '--do', 'show', '--project', 'proj')['ok'])
+
+    def test_plain_member_can_apply_to_widen_own_scope(self):
+        """验收红测试（acc-permask）：没线、不能带团队的普通成员也该能按主人约定给自己申请加宽；收窄当场落，增量只进审批。"""
+        self.sub('小乙', '--tools', 'Read')
+        self.run_as('小乙')
+        rec = self.go('member', '--do', 'set', '--name', '小乙', '--tools', 'Read Bash', '--why', '要跑测试')
+        self.assertTrue(rec['ok'], rec)
+        self.assertIn('已向主人申请', rec['msg'])
+        self.assertNotIn('Bash', self.mem('小乙')['perms']['tools'])
+        P = self.t._mod('perms')
+        xs = [x for x in P.load(self.me)['reqs'] if (x.get('exec') or {}).get('type') == 'member']
+        self.assertEqual(len(xs), 1, xs)
+        self.assertEqual((xs[0]['exec']['spec']['want'] or {}).get('tools'), ['Bash'])
+
+    def test_outbox_selfwiden_request_ignores_transport_rid(self):
+        """验收红测试（acc-permask）：真实沙箱里 tasks.py 的发件箱请求一定带 rid；传输字段不能被当成成员要改的档案字段。"""
+        ok, msg = self.M.command(self.me, 'member', {'do': 'set', 'name': LEAD, 'tools': 'Read Grep'}, {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None})
+        self.assertTrue(ok, msg)
+        t = self.t.load(self.cur)
+        got = self.t._outbox_do(t, {'op': 'member', 'do': 'set', 'name': LEAD, 'tools': 'Read Grep Bash', 'why': '要跑测试', 'rid': 'a' * 32})
+        self.assertIn('已向主人申请', got)
+        P = self.t._mod('perms')
+        xs = [x for x in P.load(self.me)['reqs'] if (x.get('exec') or {}).get('type') == 'member']
+        self.assertEqual(len(xs), 1, xs)
+        self.assertEqual((xs[0]['exec']['spec']['want'] or {}).get('tools'), ['Bash'])
 
     def test_plain_task_without_member_is_refused(self):
         self.b.ungrant(os.getpid()); x = self.e.task(status='running', thing='杂事'); self.cur = x['id']
@@ -374,8 +400,8 @@ class Scope(Base):
 
 class Limits(Base):
     def test_tools_never_exceed_the_callers(self):
-        rec = self.go('member', '--do', 'set', '--name', LEAD, '--tools', 'Read Grep')   # 从任务里改自己：拒
-        self.assertFalse(rec['ok']); self.assertEqual(self.mem(LEAD)['perms'], None)
+        rec = self.go('member', '--do', 'set', '--name', LEAD, '--tools', 'Read Grep')   # 从任务里收窄自己：当场生效，不用主人批
+        self.assertTrue(rec['ok'], rec); self.assertEqual(sorted(self.mem(LEAD)['perms']['tools']), ['Grep', 'Read'])
         ok, msg = self.M.command(self.me, 'member', {'do': 'set', 'name': LEAD, 'tools': 'Read Grep'}, {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None})
         self.assertTrue(ok, msg)
         rec = self.sub('甲', '--tools', 'Read Bash', ok=False)
@@ -431,6 +457,386 @@ class Limits(Base):
         self.dispatch('临时一')
         rec = self.dispatch('临时二', ok=False)
         self.assertFalse(rec['ok']); self.assertIn('不建临时成员', rec['error'])
+
+
+class SelfWiden(Base):
+    """成员自己在任务里申请加宽权限：服务自动向主人发权限请求，等批不交回 BLOCKED。"""
+
+    def setUp(self):
+        super().setUp()
+        self.e.meminfo(64, 60)
+        ok, msg = self.M.command(self.me, 'member', {'do': 'set', 'name': LEAD, 'tools': 'Read Grep'}, {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None})
+        self.assertTrue(ok, msg)
+        self.t.update(self.cur, status='done', _force=True)   # 先收窄再派这件：测的是开工时已经带范围的成员任务
+        self.run_as(LEAD)
+        bw = self.e.bin / 'bwrap'   # 带范围的 Claude 任务必须进 bwrap；测试机的假箱不隔离，只按产品参数里最后的 --remount-ro 找到真命令照跑
+        bw.write_text('#!/usr/bin/env python3\nimport json, os, sys\na = sys.argv[1:]\ni = max((n for n, x in enumerate(a) if x == "--remount-ro"), default=-1)\ncmd = a[i + 2:] if i >= 0 else (a[a.index("--") + 1:] if "--" in a else [])\nos.makedirs(os.environ.get("FAKE_STATE", "/tmp"), exist_ok=True)\nopen(os.path.join(os.environ.get("FAKE_STATE", "/tmp"), "bwrap-cmd.jsonl"), "a").write(json.dumps(cmd) + "\\n")\nif not cmd: sys.exit(96)\nos.execvp(cmd[0], cmd)\n', encoding='utf-8')
+        bw.chmod(0o755)
+
+    def fake_widen_round(self):
+        """假智能体这一轮两次写同一份加宽（查防重复），然后照旧交回 done。"""
+        body = ('import subprocess, traceback\n'
+                'os.makedirs(os.environ["FAKE_STATE"], exist_ok=True)\n'
+                'prompt = sys.stdin.read()\n'
+                'try:\n'
+                '    out = []\n'
+                '    for n in range(2):\n'
+                '        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "member", "--do", "set", "--name", "负责人", "--tools", "Read Grep Bash", "--why", "要跑测试"], capture_output=True, text=True)\n'
+                '        out.append(r.stdout + r.stderr)\n'
+                '    open(os.path.join(os.environ["FAKE_STATE"], "member-widen.out"), "w", encoding="utf-8").write("\\n".join(out))\n'
+                '    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.environ["FCB_CONFIG"]), "tasks.py"), "handback", "--verdict", "done"], input="做完了", text=True, capture_output=True)\n'
+                'except Exception:\n'
+                '    open(os.path.join(os.environ["FAKE_STATE"], "member-widen.err"), "w", encoding="utf-8").write(traceback.format_exc())\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 0.1}), flush=True)\n')
+        f = self.e.bin / 'claude'
+        f.write_text('#!/usr/bin/env python3\nimport json, sys, os\n' + body, encoding='utf-8')
+        f.chmod(0o755)
+
+    def widen_pid(self):
+        P = self.t._mod('perms')
+        xs = [x for x in P.load(self.me)['reqs'] if (x.get('exec') or {}).get('type') == 'member']
+        self.assertEqual(len(xs), 1, xs)
+        return xs[0]
+
+    def test_owner_approval_applies_only_requested_additions_and_resumes(self):
+        self.fake_widen_round()
+        self.t.run(self.cur)
+        t = self.t.load(self.cur)
+        self.assertEqual(t['status'], 'waiting', self.t.events(self.cur))
+        self.assertTrue(t.get('hold'), '等批准期间要有可看的挂起原因')
+        x = self.widen_pid()
+        pid = x['id']
+        card = x['title'] + '\n' + '\n'.join(x.get('lines') or [])
+        self.assertIn(LEAD, card); self.assertIn(self.t.ref(t), card); self.assertIn('Bash', card); self.assertIn('要跑测试', card)
+        out = (self.e.fake_state / 'member-widen.out').read_text(encoding='utf-8')
+        self.assertIn('已向主人申请', out); self.assertIn(pid, out)
+        self.assertNotIn('Bash', self.mem(LEAD)['perms']['tools'], '没批之前不能真加权限')
+        sc = json.loads(__import__('pathlib').Path(t['scope']).read_text(encoding='utf-8'))
+        self.assertNotIn('shell.exec', sc.get('caps') or [], '没批之前冻结范围不能放大')
+        msg = self.b.perm_decide(pid, 'once')
+        self.assertIn('批', msg)
+        m = self.mem(LEAD)
+        self.assertIn('Bash', m['perms']['tools']); self.assertIn('Read', m['perms']['tools']); self.assertIn('Grep', m['perms']['tools'])
+        t = self.t.load(self.cur)
+        self.assertEqual((t['status'], t.get('hold')), ('approved', None))
+        sc = json.loads(__import__('pathlib').Path(t['scope']).read_text(encoding='utf-8'))
+        self.assertIn('Bash', sc.get('tools') or []); self.assertIn('shell.exec', sc.get('caps') or [])
+        notes = [i['text'] for i in self.t.inbox_items(self.cur) if '主人已批' in i['text']]
+        self.assertTrue(notes and 'Bash' in notes[-1], self.t.inbox_items(self.cur))
+        self.e.tick()
+        self.assertIn(self.cur, self.e.launched, '批准后下一轮要排出去接着跑')
+
+    def test_owner_denial_returns_task_with_reason(self):
+        self.fake_widen_round()
+        self.t.run(self.cur)
+        x = self.widen_pid()
+        msg = self.b.perm_decide(x['id'], 'deny')
+        self.assertIn('没批', msg)
+        t = self.t.load(self.cur)
+        self.assertEqual(t['status'], 'failed')
+        ev = self.t.events(self.cur)[-1]
+        self.assertEqual(ev['kind'], 'failed'); self.assertIn(x['id'], ev['text']); self.assertIn('拒绝', ev['text'])
+        self.assertNotIn('Bash', self.mem(LEAD)['perms']['tools'])
+
+    def test_timeout_returns_task_with_reason(self):
+        self.fake_widen_round()
+        self.t.run(self.cur)
+        x = self.widen_pid()
+        P = self.t._mod('perms')
+        with P._lock(self.me):
+            d = P.load(self.me)
+            for y in d['reqs']:
+                if y['id'] == x['id']: y['ts'] = 0
+            P.save(self.me, d)
+        self.b.perm_tick()
+        t = self.t.load(self.cur)
+        self.assertEqual(t['status'], 'failed')
+        ev = self.t.events(self.cur)[-1]
+        self.assertIn(x['id'], ev['text']); self.assertIn('超时', ev['text'])
+        self.assertNotIn('Bash', self.mem(LEAD)['perms']['tools'])
+
+    def outside(self):
+        """项目外、跟凭据和实例目录都不沾的一个文件。"""
+        p = self.e.home / 'outside-lib' / 'notes.md'
+        p.parent.mkdir(parents=True, exist_ok=True); p.write_text('x\n', encoding='utf-8')
+        return p
+
+    def fake_blocked_round(self, outside, guard=True):
+        """假智能体这一轮不自己申请：先让真护栏拦一次读项目外的路径（跟沙箱里一样带 FCB_TASK_ID、FCB_SCOPE），然后照旧按卡住交回。
+        guard=False：正文照样说读不到，但没真被护栏拒过。"""
+        body = ('import subprocess, traceback\n'
+                'os.makedirs(os.environ["FAKE_STATE"], exist_ok=True)\n'
+                'sys.stdin.read()\n'
+                'try:\n'
+                '    root = os.path.dirname(os.environ["FCB_CONFIG"])\n'
+                '    if ' + repr(bool(guard)) + ':\n'
+                '        r = subprocess.run([sys.executable, os.path.join(root, "hooks", "scope_guard.py")], input=json.dumps({"tool_name": "Read", "tool_input": {"file_path": ' + repr(str(outside)) + '}, "cwd": os.getcwd()}), capture_output=True, text=True)\n'
+                '        open(os.path.join(os.environ["FAKE_STATE"], "guard.out"), "w", encoding="utf-8").write(str(r.returncode) + "\\n" + r.stderr)\n'
+                '    subprocess.run([sys.executable, os.path.join(root, "tasks.py"), "handback", "--verdict", "blocked"], input="读不到 " + ' + repr(str(outside)) + ', text=True, capture_output=True)\n'
+                'except Exception:\n'
+                '    open(os.path.join(os.environ["FAKE_STATE"], "member-widen.err"), "w", encoding="utf-8").write(traceback.format_exc())\n'
+                'print(json.dumps({"type": "result", "result": "读不到那个文件", "is_error": False, "total_cost_usd": 0.1}), flush=True)\n')
+        f = self.e.bin / 'claude'
+        f.write_text('#!/usr/bin/env python3\nimport json, sys, os\n' + body, encoding='utf-8')
+        f.chmod(0o755)
+
+    def member_reqs(self):
+        P = self.t._mod('perms')
+        return [x for x in P.load(self.me)['reqs'] if (x.get('exec') or {}).get('type') == 'member']
+
+    def test_blocked_after_guard_denial_gets_auto_request_and_waits(self):
+        """兜底：成员没自己申请就按卡住交回，而这一轮护栏记下它读项目外路径被读边界拦过——服务照记录替它发申请，任务挂起等批；
+        拒了带原因交回；同一件任务只自动替它申请一次。"""
+        out = self.outside()
+        self.fake_blocked_round(out)
+        self.t.run(self.cur)
+        t = self.t.load(self.cur)
+        self.assertEqual(t['status'], 'waiting', self.t.events(self.cur))
+        self.assertTrue(t.get('hold') and t.get('perm_auto'))
+        guard = (self.e.fake_state / 'guard.out').read_text(encoding='utf-8')
+        self.assertTrue(guard.startswith('2\n'), guard)
+        self.assertIn('member --do set --name', guard); self.assertIn('--read ' + str(out) + ' --why', guard)   # 护栏拒绝的话里直接给出申请命令
+        x = self.widen_pid()
+        card = x['title'] + '\n' + '\n'.join(x.get('lines') or [])
+        self.assertIn('outside-lib/notes.md', card); self.assertIn(str(self.t.ref(t)), card); self.assertIn('服务', card)
+        self.assertNotIn(str(out), self.mem(LEAD)['perms']['read'], '没批之前不能真加权限')
+        self.b.perm_decide(x['id'], 'deny')
+        self.assertEqual(self.t.load(self.cur)['status'], 'failed')
+        self.assertIn(x['id'], self.t.events(self.cur)[-1]['text'])
+        self.t.update(self.cur, status='running', _force=True)
+        self.t.run(self.cur)   # 又被拦、又没申请、又交回卡住：不再自动替它申请
+        self.assertEqual(self.t.load(self.cur)['status'], 'failed', self.t.events(self.cur))
+        self.assertEqual(len(self.member_reqs()), 1)
+
+    def test_blocked_without_guard_denial_is_not_auto_requested(self):
+        """只按结构化记录判：正文里写读不到项目外路径、但护栏没拒过的卡住，照旧交回，服务不替它申请。"""
+        self.fake_blocked_round(self.outside(), guard=False)
+        self.t.run(self.cur)
+        self.assertEqual(self.t.load(self.cur)['status'], 'failed')
+        self.assertEqual(self.member_reqs(), [])
+
+    def test_auto_request_leaves_out_paths_that_cannot_be_applied_for(self):
+        """服务这一层再核一遍：实例目录这类申请不了的路径不进替它发的申请，能申请的照常申请。"""
+        out = self.outside()
+        for p in (self.e.inst / 'config.json', out):
+            self.t._outbox_do(self.t.load(self.cur), {'op': 'guard_denied', 'path': str(p)})
+        self.assertTrue(self.M.perm_auto_widen(self.me, self.cur, {'verdict': 'blocked'}))
+        card = self.widen_pid()
+        text = card['title'] + '\n' + '\n'.join(card.get('lines') or [])
+        self.assertIn('outside-lib/notes.md', text); self.assertNotIn('config.json', text)
+        self.assertEqual(self.t.load(self.cur)['status'], 'waiting')
+
+    def test_non_owner_task_request_goes_only_to_owner_and_keeps_initiator_boundary(self):
+        """非主人发起的活（同事在群里派的）：加宽申请照样只发给主人；批了只加申请项、这件活接着排队，发起人边界不变。"""
+        self.b.ungrant(os.getpid())
+        x = self.e.task(owner=False, chat='oc_g', chat_type='group', member=LEAD, thing='同事派的活')
+        self.cur = x['id']; self.b.grant(os.getpid(), {'task': x['id']})
+        keep = {k: x.get(k) for k in ('requester', 'origin', 'initiator')}
+        self.assertFalse(keep['requester']['owner']); self.assertEqual(keep['origin']['chat_id'], 'oc_g')
+        self.e.sent.clear()
+        self.fake_widen_round()
+        self.t.run(self.cur)
+        x = self.widen_pid()
+        self.assertEqual(x['to'], {'task': self.cur})
+        self.b.perm_tick()
+        dump = lambda s: json.dumps(s, ensure_ascii=False, default=str)
+        cards = [dump(s) for s in self.e.sent if '申请给自己的权限加宽' in dump(s)]
+        self.assertTrue(cards, [dump(s)[:200] for s in self.e.sent])
+        for c in cards:   # 只进主人私聊：不进发起的那个群，也不发给同事
+            self.assertIn(A.OWNER, c); self.assertNotIn('oc_g', c); self.assertNotIn(A.MATE, c)
+        self.assertIn('批', self.b.perm_decide(x['id'], 'once'))
+        t = self.t.load(self.cur)
+        self.assertEqual((t['status'], t.get('hold')), ('approved', None))
+        self.assertIn('Bash', self.mem(LEAD)['perms']['tools'])
+        self.assertEqual({k: t.get(k) for k in keep}, keep, '批了不改变这件活的发起人边界')
+        self.assertFalse(self.t.personal(dict(t['requester'], owner=False)), '发起人边界没变：结果照旧不算主人亲手发的')
+
+
+class OutboxSelfWiden(Base):
+    """真 bwrap 发件箱里的成员自助加宽：tasks.py 在箱内写 outbox，服务在箱外处理后写 ack；不直接调 members.command。"""
+
+    def setUp(self):
+        super().setUp()
+        self.t.T['outbox_wait_s'] = 5
+        (self.e.home / '.claude' / 'projects').mkdir(parents=True, exist_ok=True)
+        (self.e.home / '.claude.json').write_text('{}', encoding='utf-8')
+
+    def plain(self, name='小乙', **kw):
+        self.sub(name, '--tools', 'Read')
+        self.run_as(name, **kw)
+        return self.t.load(self.cur)
+
+    def box_ready(self):
+        t = self.t.load(self.cur)
+        if not os.path.isdir(t.get('worktree') or ''):
+            self.t.update(t['id'], base=self.t.make_worktree(t))
+            t = self.t.load(self.cur)
+        return t
+
+    def box_go(self, *args):
+        """在真 bwrap 里跑一条 tasks.py 命令，同时由服务线程 drain 本任务 outbox；返回 (回执, 子进程)。"""
+        t = self.box_ready()
+        box = self.t.sandbox(t)
+        self.assertTrue(box, self.t.box_why(t))
+        stop, errors = threading.Event(), []
+
+        def drain():
+            while not stop.wait(0.05):
+                try: self.t.outbox_drain(t['id'])
+                except Exception as e: errors.append(e); return
+
+        th = threading.Thread(target=drain, daemon=True)
+        th.start()
+        try:
+            p = subprocess.run(box + [sys.executable, str(self.e.inst / 'tasks.py'), *args], cwd=t['worktree'], input='',
+                               capture_output=True, text=True, timeout=30, env=self.t.run_env(t))
+        finally:
+            stop.set(); th.join()
+        self.assertFalse(errors, errors)
+        lines = p.stdout.strip().splitlines()
+        self.assertTrue(lines, p.stderr)
+        return json.loads(lines[-1]), p
+
+    def member_reqs(self):
+        P = self.t._mod('perms')
+        return [x for x in P.load(self.me)['reqs'] if (x.get('exec') or {}).get('type') == 'member']
+
+    def one_req(self):
+        xs = self.member_reqs()
+        self.assertEqual(len(xs), 1, xs)
+        return xs[0]
+
+    def apply_read_bash(self, name='小乙'):
+        return self.box_go('member', '--do', 'set', '--name', name, '--tools', 'Read Bash', '--why', '要跑测试')
+
+    def close_wait(self):
+        self.assertTrue(self.M.perm_wait_close(self.me, self.cur))
+        return self.t.load(self.cur)
+
+    def scope_tools(self):
+        return (json.loads(Path(self.t.load(self.cur)['scope']).read_text(encoding='utf-8')).get('tools') or [])
+
+    def jsonl(self, name):
+        return [json.loads(s) for s in Path(self.t.tdir(self.cur), name).read_text(encoding='utf-8').splitlines() if s]
+
+    def test_real_outbox_apply_approve_resumes(self):
+        """申请→批准→续跑真走一遍：箱内请求带 rid，ack 回执办成；收尾挂起，批准后只加申请项并重新排队。"""
+        self.plain()
+        rec, p = self.apply_read_bash()
+        self.assertTrue(rec['ok'], (rec, p.stderr))
+        x = self.one_req()
+        self.assertIn(x['id'], rec['msg'])
+        rows, acks = self.jsonl('outbox.jsonl'), self.jsonl('outbox.ack.jsonl')
+        self.assertTrue(rows and rows[-1].get('rid'), rows)
+        self.assertEqual((acks[-1].get('rid'), acks[-1].get('ok')), (rows[-1]['rid'], True), acks)
+        self.assertNotIn('Bash', self.mem('小乙')['perms']['tools'])
+        t = self.close_wait()
+        self.assertEqual(t['status'], 'waiting'); self.assertTrue(t.get('hold'))
+        msg = self.b.perm_decide(x['id'], 'once')
+        self.assertIn('批', msg)
+        self.assertIn('Bash', self.mem('小乙')['perms']['tools'])
+        t = self.t.load(self.cur)
+        self.assertEqual((t['status'], t.get('hold')), ('approved', None))
+        self.assertIn('Bash', self.scope_tools())
+        self.e.tick()
+        self.assertIn(self.cur, self.e.launched, '批准后下一轮要排出去接着跑')
+
+    def test_real_outbox_repeat_application_keeps_one_card(self):
+        """同一件任务重复申请同一份加宽：两次命令都回同一个待批号，只有一张权限卡。"""
+        self.plain()
+        first, _ = self.apply_read_bash()
+        second, _ = self.apply_read_bash()
+        self.assertTrue(first['ok'], first); self.assertTrue(second['ok'], second)
+        x = self.one_req()
+        self.assertIn(x['id'], first['msg']); self.assertIn(x['id'], second['msg'])
+        rows = (self.t.load(self.cur).get('perm_wait') or [])
+        self.assertEqual(len(rows), 1, rows)
+
+    def test_real_outbox_reject_closes_with_reason(self):
+        """挂起后主人拒绝：任务带权限号和拒绝原因交回，申请项不落进成员范围。"""
+        self.plain()
+        rec, _ = self.apply_read_bash()
+        self.assertTrue(rec['ok'], rec)
+        x = self.one_req()
+        self.close_wait()
+        msg = self.b.perm_decide(x['id'], 'deny')
+        self.assertIn('没批', msg)
+        t = self.t.load(self.cur)
+        self.assertEqual(t['status'], 'failed')
+        ev = self.t.events(self.cur)[-1]
+        self.assertEqual(ev['kind'], 'failed'); self.assertIn(x['id'], ev['text']); self.assertIn('拒绝', ev['text'])
+        self.assertNotIn('Bash', self.mem('小乙')['perms']['tools'])
+
+    def test_real_outbox_approval_while_running_settles_at_round_end(self):
+        """任务还在跑时主人就批了：不硬停这一轮；收尾时按已批结算、放大本任务冻结范围并重新排队。"""
+        self.plain()
+        rec, _ = self.apply_read_bash()
+        self.assertTrue(rec['ok'], rec)
+        x = self.one_req()
+        self.assertIn('批', self.b.perm_decide(x['id'], 'once'))
+        self.assertEqual(self.t.load(self.cur)['status'], 'running', '还在跑的这一轮不被批准硬停')
+        self.assertIn('Bash', self.mem('小乙')['perms']['tools'])
+        self.assertNotIn('Bash', self.scope_tools(), '冻结范围到收尾结算时才放大')
+        t = self.close_wait()
+        self.assertEqual((t['status'], t.get('hold')), ('approved', None))
+        self.assertIn('Bash', self.scope_tools())
+
+    def test_real_outbox_denial_while_running_settles_at_round_end(self):
+        """任务还在跑时主人就拒了：不硬停这一轮；收尾时按拒绝带原因交回。"""
+        self.plain()
+        rec, _ = self.apply_read_bash()
+        self.assertTrue(rec['ok'], rec)
+        x = self.one_req()
+        self.assertIn('没批', self.b.perm_decide(x['id'], 'deny'))
+        self.assertEqual(self.t.load(self.cur)['status'], 'running', '还在跑的这一轮不被拒绝硬停')
+        t = self.close_wait()
+        self.assertEqual(t['status'], 'failed')
+        self.assertIn(x['id'], self.t.events(self.cur)[-1]['text'])
+
+    def test_real_outbox_non_owner_task_goes_only_to_owner_and_keeps_initiator_boundary(self):
+        """非主人发起的活经真发件箱申请：卡片只发主人；批准后任务续跑，requester/origin/initiator 边界不变。"""
+        self.plain(owner=False, chat='oc_g', chat_type='group', thing='同事派的活')
+        t0 = self.t.load(self.cur)
+        keep = {k: t0.get(k) for k in ('requester', 'origin', 'initiator')}
+        self.assertFalse(keep['requester']['owner']); self.assertEqual(keep['origin']['chat_id'], 'oc_g')
+        self.e.sent.clear()
+        rec, _ = self.apply_read_bash()
+        self.assertTrue(rec['ok'], rec)
+        x = self.one_req()
+        self.close_wait()
+        self.b.perm_tick()
+        dump = lambda s: json.dumps(s, ensure_ascii=False, default=str)
+        cards = [dump(s) for s in self.e.sent if '申请给自己的权限加宽' in dump(s)]
+        self.assertTrue(cards, [dump(s)[:200] for s in self.e.sent])
+        for c in cards:
+            self.assertIn(A.OWNER, c); self.assertNotIn('oc_g', c); self.assertNotIn(A.MATE, c)
+        self.assertIn('批', self.b.perm_decide(x['id'], 'once'))
+        t = self.t.load(self.cur)
+        self.assertEqual((t['status'], t.get('hold')), ('approved', None))
+        self.assertEqual({k: t.get(k) for k in keep}, keep, '批了不改变这件活的发起人边界')
+        self.assertFalse(self.t.personal(dict(t['requester'], owner=False)), '发起人边界没变：结果照旧不算主人亲手发的')
+
+    def test_real_outbox_other_member_commands_use_same_envelope_split(self):
+        """同类核对：need/tree 和几条只读成员命令也走同一个发件箱入口；信封字段不进命令正文。"""
+        self.plain()
+        for args, want in ((('tree',), 'proj#'), (('need',), '原件包'), (('history',), '你名下的任务'),
+                           (('member', '--do', 'list'), '小乙'), (('project', '--do', 'show', '--project', 'proj'), '主负责人')):
+            rec, p = self.box_go(*args)
+            self.assertTrue(rec['ok'], (args, rec, p.stderr))
+            self.assertIn(want, rec.get('msg') or '', args)
+        rec, p = self.box_go('skillhub', '--do', 'list')
+        self.assertTrue(rec['ok'], (rec, p.stderr)); self.assertIn('skills', rec)
+
+    def test_real_outbox_wrong_name_and_extra_fields_are_refused(self):
+        """开口子只给“改自己、只带权限字段和理由”：拿别人的名字、夹带档案字段都从原门槛拒掉。"""
+        self.plain()
+        before = dict(self.mem('小乙'))
+        wrong, _ = self.box_go('member', '--do', 'set', '--name', LEAD, '--tools', 'Read Bash', '--why', '要跑测试')
+        extra, _ = self.box_go('member', '--do', 'set', '--name', '小乙', '--tools', 'Read Bash', '--why', '要跑测试', '--title', '换个头衔')
+        for rec in (wrong, extra):
+            self.assertFalse(rec['ok'], rec); self.assertIn('不是项目', rec['error'])
+        self.assertEqual(self.mem('小乙'), before)
+        self.assertEqual(self.member_reqs(), [])
 
 
 class ScopedLead(Base):
@@ -532,6 +938,17 @@ class Dispatch(Base):
         b = self.t._outbox_do(t, {'op': 'dispatch', 'title': 'O1', 'repo': str(self.e.repo), 'verify': '无', 'text': '做\n已核实：无', 'rid': 'r1'})
         self.assertIn('排上了', a); self.assertIn('已经派过', b)
         self.assertEqual(len([x for x in self.t.all_tasks() if x['title'] == 'O1']), 1)
+
+    def test_outbox_instruct_with_same_rid_is_idempotent(self):
+        """信封剥出正文以后，instruct 仍拿得到请求号做崩溃重放幂等：同一 rid 只转一次。"""
+        self.sub('小乙', '--line', '文档')
+        x = self.e.task(member='小乙', thing='文档', status='waiting')
+        row = {'op': 'instruct', 'task': self.t.ref(x), 'text': '接着做', 'rid': 'i' * 32}
+        t = self.t.load(self.cur)
+        a = self.t._outbox_do(t, dict(row))
+        b = self.t._outbox_do(t, dict(row))
+        self.assertIn('转给', a); self.assertIn('已经转给', b)
+        self.assertEqual(len(self.t.inbox_items(x['id'])), 1)
 
 
 class Gate(Base):

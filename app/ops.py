@@ -440,7 +440,7 @@ def check(name, req):
         if a.get("list") and v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)): return T('--{0} 要是一组文字', k)
         if not a.get("list") and v is not None and not isinstance(v, str): return T('--{0} 要是文字', k)
         if isinstance(v, str) and ("\n" in v or "\r" in v): return T('--{0} 只能写一行，多行的内容从标准输入交', k)
-    extra = set(req) - set(o["args"]) - {"op", "text", "rid"}
+    extra = set(req) - set(o["args"]) - {"op", "text"}
     if extra: return T('{0} 不认识这些字段：{1}', name, T('、').join(sorted(extra)))
     return ""
 

@@ -339,8 +339,8 @@ class LeadCmdTest(Base):
         """原 test_follow_steer_idempotent：同一个请求号的指令只进一次收件箱。"""
         self.lead(PLAN + block(self.e.repo, '甲', 'src/a')); self.e.tick(); a = self.by('甲'); self.wake_lead(); lt = self.e.lead_task()
         m = self.t.members.of_task(self.t._me(), lt)
-        req = {'task': self.t.ref(a), 'text': '接着改', 'rid': 'r1'}
-        r1 = self.b.member_instruct(m, lt, dict(req)); r2 = self.b.member_instruct(m, lt, dict(req))
+        req = {'task': self.t.ref(a), 'text': '接着改'}
+        r1 = self.b.member_instruct(m, lt, dict(req), rid='r1'); r2 = self.b.member_instruct(m, lt, dict(req), rid='r1')
         self.assertIn('ok', r1); self.assertIn('不重复', r2.get('ok', ''))
         self.assertEqual(len([x for x in self.t.inbox_items(a['id']) if x['text'] == '接着改']), 1)
 

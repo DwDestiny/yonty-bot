@@ -5,7 +5,7 @@
 ## 子功能
 
 - 诊断和接手：`tasks.py diag` 看额度、在跑任务、单个任务和最近报错；`tasks.py attach` 让主人进任务工作树接手
-- 说明、历史和树：`tasks.py docs` 按主题读产品说明；`tasks.py history` 查自己名下的任务历史；`tasks.py tree` 看需求树
+- 说明、历史和树：`tasks.py docs` 按主题读产品说明；`tasks.py history` 查自己名下的任务历史；`tasks.py need` 读原件包；`tasks.py tree` 看需求树
 - 方案和派活：`tasks.py plan` 登记或更新方案；`tasks.py drop-plan` 撤方案；`tasks.py dispatch` 派后台任务；`tasks.py batch` 一次交一批命令；`tasks.py board` 更新项目看板；`tasks.py instruct` 给运行中的任务补指令
 - 转交和投递：`tasks.py handoff` 把主人这条消息原样交给成员；`tasks.py send` 把一条消息投给聊天、主人或任务收件箱
 - 一轮的收尾：`tasks.py ask` 提问后等答；`tasks.py handback` 交回这一轮结局；`tasks.py progress` 在重大节点报进展；`tasks.py quiet` 明确这一轮不回话
@@ -38,6 +38,7 @@
 
 - 这些命令大多只能由被服务认出来的主控、成员或任务身份执行；直接在终端里跑不一定代表真实链路。
 - `tasks.py batch` 只是成批提交，不是另造一套命令；批里单条仍按自己的身份和参数校验。
+- 带范围任务在真 bwrap 里经发件箱办事：`rid`、`ts`、`wait` 是发件箱信封（去重、回执、慢动作计时），不是智能体写的命令字段；服务在入口剥出正文，`need`、`tree` 和别的成员命令走同一条通道。验真实链路要看箱内 `tasks.py` 的回执和 `outbox.ack.jsonl`，直接调服务内函数不算。
 - `tasks.py quiet` 只用于投递、回报这类没人在等话的轮次；人发来的消息不能用它当不回答的借口。
 - “服务没在跑”只表示真的连不上服务（#286）：服务在线但办这条命令时出错，回执要按“服务办这条时出错：<原因>”分类；连上了但等够时间没回话，要说“服务在跑但这条没回话（等了 N 秒），可能还在办，先别重交；用 tasks.py diag 看看”，都不能误报成服务没在跑；日志照记。验法在 `tests/test_ops_cmds.py` 的 `test_service_error_is_reported_as_error_not_as_down`、`tests/test_tasks.py` 的 `AskBridgeTimeoutTest`。成员引用、整批拒收和落盘原子性的验法在 `tests/test_ops_cmds.py` 的 `RecRefs` 一组。
 - `tasks.py cleanup` 和 `/task clean` 的清理由服务按任务记录把关（#262）：工作区有没提交改动就拒删，回执说人话、列头几个文件并给“让负责人提交 / 存档后清”两条路，不带 git 原话、完整路径或 `--force`；`/task clean 短名#N 存档后清` 只有主人能用，先把改动存成任务分支上的存档提交再删，存不成什么都不删。行为测试在 `tests/test_branches.py` 的 `CleanDirty`。
