@@ -656,6 +656,7 @@ def _outbox_do(t, r):
             msg = tk._mod("actions").scope_refusal(tk._me(), t, msg)   # 设备不在范围里：升级时冻结了旧范围的任务在这里说清为什么
         if rc: raise ValueError(msg)
         return T('租约给了')
+    if op == "mr_scan": return tk.mr_scan_wire(r)   # 沙箱里的 tasks.py mr：名字文件、配置里的主人真名在箱里被盖掉了，看不见不等于没有——服务在箱外按同一份判法扫，回执是拦下的原因（没命中是空串）
     raise ValueError(T('不认识的请求 {0}', op))
 
 

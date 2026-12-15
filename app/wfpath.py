@@ -1268,26 +1268,41 @@ POST_GROUP_ID = re.compile(r"\boc_\w{4,}")   # 飞书群 ID 的样子
 POST_MAX_HITS = 20   # 一条规矩、一个名字在一篇文字里最多报几处
 
 
-def post_private_hits(text, cfg, names, home=None):
-    """发往公开仓库的文字里的私人信息，逐处给出 (类别, 起始下标)，没有就不产出。
+def post_private_hits(text, cfg, names, home=None, cap=POST_MAX_HITS):
+    """发往公开仓库的文字里的私人信息，逐处给出 (类别, 起始下标, 结束下标)，没有就不产出。
     hooks/git_guard.py（往公开仓库提 issue、发评论、建合并请求、写接口）和 tasks_finish.create_mr（tasks.py mr 建合并请求）共用这一份判法和词表：
     成员平时走的是后一条，各写一套时一边拦、一边放。
     判定的先后固定：飞书 ID、群 ID、私人路径（~ 和家目录、/home、/Users、/root 开头的路径，前面紧挨着字母、数字、<、.、- 的不算，
     <家目录>/x 这类示例写法照旧放），再是名字——主人真名（实例配置的 owner_name）、同事真名、群名（名字文件的 people、groups：不到两个字的不算，
-    “主人”“同事”“主控”这类通称不算）。每条规矩、每个名字把命中处按文字先后各报出来，最多 POST_MAX_HITS 处；只要一处的取第一处（git_guard 只报类别，不回显原话）。
+    “主人”“同事”“主控”这类通称不算）。每条规矩、每个名字把命中处按文字先后各报出来，最多 cap 处（缺省 POST_MAX_HITS）；只要一处的取第一处（git_guard 只报类别，不回显原话）。
     类别按实例语言出。cfg 是实例配置，names 是实例 state/private-names.json 读出来的对象，home 是家目录（缺省取当前用户的）；
     文件不在、读不了、坏了由调用方自己定（钩子按没跑成拦下，不当“没有”）。"""
     homes = [h for h in (home or os.path.expanduser("~"), "/home", "/Users", "/root") if h and os.path.isabs(h) and h != "/"]
     def found(text, pat):
         for k, m in enumerate(re.finditer(pat, text)):
-            if k == POST_MAX_HITS: return
-            yield m.start()
+            if cap and k == cap: return
+            yield m.start(), m.end()
     for pat, kind in ((POST_ID, T('飞书 ID')), (POST_GROUP_ID, T('群 ID')),
                       (r"(?<![\w<>.\-])~/|(?<![\w<>.\-])(?:" + "|".join(re.escape(h) for h in homes) + r")/", T('私人路径'))):
-        for at in found(text, pat): yield kind, at
+        for at, end in found(text, pat): yield kind, at, end
     generic = {T('主人'), T('同事'), T('主控')}
     for kind, rows in ((T('主人真名'), [cfg.get("owner_name")]), (T('同事真名'), names.get("people") or []), (T('群名'), names.get("groups") or [])):
         for n in rows:
             n = str(n or "").strip()
             if len(n) < 2 or n in generic: continue
-            for at in found(text, r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])" if n.isascii() else re.escape(n)): yield kind, at
+            for at, end in found(text, r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])" if n.isascii() else re.escape(n)): yield kind, at, end
+
+
+def post_private_clean(text, cfg, names, home=None):
+    """把一篇文字里的私人信息按类别换成通用写法，返回换好的文字：主人真名→主人，同事真名→同事，群名→一个群，飞书 ID、群 ID→<ID>，
+    私人路径的家目录部分（~、/home/x 这一段）→<家目录>，后面的相对路径留着。
+    服务替成员自动建合并请求时用（tasks_finish.create_mr 的 auto）：标题和正文是服务从总结里拿来的，成员没机会改，命中不该变成“没建成”。
+    替换和判定是同一份规则：换哪里全按 post_private_hits 给的起止位置，这里不另写正则；每一处都换（不受 POST_MAX_HITS 限制）。
+    几处套在一起（名字里有名字）时从右往左换，左边那处只换露出来的一截。换完还命不命中由调用方再扫一遍定。"""
+    rep = {T('主人真名'): T('主人'), T('同事真名'): T('同事'), T('群名'): T('一个群'), T('飞书 ID'): '<ID>', T('群 ID'): '<ID>', T('私人路径'): T('<家目录>')}
+    out, limit = text, len(text)
+    for kind, at, end in sorted(post_private_hits(text, cfg, names, home, cap=None), key=lambda h: -h[1]):
+        if at >= limit: continue
+        end = min(end, limit)
+        out, limit = out[:at] + rep[kind] + (out[end:] if kind != T('私人路径') else "/" + out[end:]), at
+    return out

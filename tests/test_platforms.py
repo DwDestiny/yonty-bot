@@ -812,6 +812,105 @@ class MrPublicPostGuardTest(TasksCase):
         self.assertNotRegex(why, '[\u4e00-\u9fff]', why)
         for s in self.secrets(): self.assertNotIn(s, why)
 
+    SWAP = {'主人真名': '主人', '同事真名': '同事', '群名': '一个群', '飞书 ID': '<ID>', '群 ID': '<ID>', '私人路径': '<家目录>'}   # auto 换上去的通用写法
+
+    def auto(self, argv):
+        """服务替成员自动建：create_mr(auto=True)。建成了返回 (回执, gh 实际收到的 --title、--body)。"""
+        calls = self.gh_calls(); text = self.t.create_mr(argv, auto=True)
+        return text, {x: c['argv'][i + 1] for c in calls() for i, x in enumerate(c['argv']) if x in ('--title', '--body')}
+
+    def test_auto_path_replaces_each_kind_then_creates_and_leaves_private_repos_alone(self):
+        """服务替成员自动建（agent_publish、云端收尾都走 create_mr(auto=True)）：公开仓库里标题或正文命中，按类别换成通用写法再建，回执说明换过哪几类；
+        私有仓库照原文建，不换也不提。七类各来一次；换过的那份才是发到平台的，里面一处原话都不剩。"""
+        clean = '结论：PASS\n\n改动说明。'
+        for vis, swap in (('PUBLIC', True), ('private', False)):
+            self.visibility('a/b', vis)
+            for what, secret in self.HITS:
+                with self.subTest(vis=vis, what=what):
+                    title = '构建失败' + (' 由 ' + self.OWNER if what == '主人真名' else '')
+                    body = clean + '\n\n报告人 ' + secret + '：见上。'
+                    text, sent = self.auto(self.mr(title=title, body=body))
+                    want = {'--title': title, '--body': body}
+                    if swap:
+                        want = {'--title': title.replace(self.OWNER, '主人'), '--body': clean + '\n\n报告人 ' + (self.SWAP[what] + secret[len('/home'):] if secret.startswith('/home') else self.SWAP[what] + secret[1:] if secret.startswith('~') else self.SWAP[what]) + '：见上。'}
+                        self.assertIn('标题或正文里的私人信息（' + what + '）已换成通用写法。', text)
+                    self.assertEqual(sent, want)
+                    self.assertTrue(text.startswith(self.CREATED), text)
+                    if swap:
+                        for s in self.secrets(): self.assertNotIn(s, text + sent['--title'] + sent['--body'])
+                    self.assertEqual('已换成通用写法' in text, swap)
+
+    def test_auto_path_replaced_text_reads_as_sentences(self):
+        """标题、正文里七类一起来：换完读得通（主人、同事、一个群、<ID>、<家目录>/后面的相对路径留着），回执一句列全换过的类别。"""
+        self.visibility('a/b', 'PUBLIC')
+        body = ('结论：PASS\n\n' + self.OWNER + ' 让 ' + self.COLLEAGUE + ' 在“' + self.GROUP + '”里说的（' + self.FEISHU + '、' + self.GROUP_ID + '），日志在 '
+                + self.PRIVATE_LOG + ' 和 ~/notes/build.log。\n')
+        text, sent = self.auto(self.mr(title='由 ' + self.OWNER + ' 修', body=body))
+        self.assertEqual(sent['--title'], '由 主人 修')
+        self.assertEqual(sent['--body'], '结论：PASS\n\n主人 让 同事 在“一个群”里说的（<ID>、<ID>），日志在 <家目录>/ubuntu/work/notes/build.log 和 <家目录>/notes/build.log。\n')   # 换的是判法给出的那一截：这台机器的家目录不是 /home/ubuntu，/home/ubuntu/… 只换到 /home，用户名当相对路径留着
+        self.assertIn('标题或正文里的私人信息（主人真名、飞书 ID、群 ID、私人路径、同事真名、群名）已换成通用写法。', text)   # 先标题后正文，各按判法的先后：ID、路径、名字
+        clean = '结论：PASS\n\n' + self.CLEAN
+        self.assertEqual(self.auto(self.mr(title='构建失败', body=clean)), (self.CREATED, {'--title': '构建失败', '--body': clean}))   # 不命中的照旧，回执不提换过
+
+    def test_auto_path_still_refuses_a_branch_name_and_whatever_is_left_after_replacing(self):
+        """分支名改不了：auto 也照拦，原因整句在、不回显原话，平台没被叫去建。换完再扫还有（名字文件里就有“一个群”这条群名，换上去的又是一条）：不建。"""
+        self.visibility('a/b', 'PUBLIC')
+        with mock.patch.object(self.t.platforms.get('github'), 'create_mr') as create:
+            with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr(branch='bot/x-' + self.GROUP, body='报告人 ' + self.COLLEAGUE), auto=True)
+            why = c.exception.code
+            self.assertIn('源分支名里有群名', why); self.assertIn('改完重跑这条命令就能建，分支和已推的代码没动。', why); self.assertNotIn(self.GROUP, why); self.assertNotIn(self.COLLEAGUE, why)
+            names = self.inst / 'state' / 'private-names.json'
+            names.write_text(json.dumps({'people': [self.COLLEAGUE], 'groups': [self.GROUP, '一个群']}, ensure_ascii=False), encoding='utf-8')
+            with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr(body=self.CLEAN + '\n\n' + self.GROUP + '\n'), auto=True)
+            self.assertIn('正文第 9 行里有群名', c.exception.code); self.assertNotIn(self.GROUP, c.exception.code)
+            create.assert_not_called()
+
+    def test_inside_a_sandbox_the_service_scans_because_the_names_cannot_be_seen(self):
+        """带沙箱的成员在箱里跑 tasks.py mr：state 被 tmpfs 盖掉、config.json 进箱的是副本（没有 owner_name），名字文件“不在”其实是看不见。
+        这时不按“没有名字”放过：写一条 mr_scan 进本任务的发件箱，服务在箱外扫——回执里有原因就拦、没等到回执也拦（说清是服务没回话）；
+        回执干净才建。箱外真没有名字文件的新实例照旧按没有。"""
+        (self.inst / 'state' / 'private-names.json').unlink(); self.visibility('a/b', 'PUBLIC')
+        self.assertEqual(self.t.create_mr(self.mr(body='报告人 ' + self.COLLEAGUE)), self.CREATED, '箱外、文件真不在：按没有名字')
+        argv = self.mr(title='构建失败', body='报告人 ' + self.COLLEAGUE)
+        why = '公开仓库的合并请求没建：标题、分支名和正文里不许带实例的私人信息（正文第 1 行里有同事真名）。'
+        for answer, said in (({'ok': True, 'msg': why}, why), (None, '等了 30 秒没等到回执'), ({'ok': False, 'msg': '服务办这条时出错：x'}, '服务办这条时出错：x')):
+            with self.subTest(answer=answer):
+                with mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'request', return_value=answer) as ask:
+                    got = self.refused(self.t, argv)
+                self.assertIn(said, got)
+                if answer and answer.get('msg') == why: self.assertEqual(got, why, '服务的回执原样当拦下的原因')
+                else: self.assertIn('请服务扫标题和正文时服务没回话', got)
+                self.assertEqual(ask.call_count, 1); self.assertEqual(ask.call_args.args[0], self.t.tdir(7))
+                req = ask.call_args.args[1]
+                self.assertEqual((req['op'], req['branch'], req['title'], req['body']), ('mr_scan', 'bot/x-1', '构建失败', '报告人 ' + self.COLLEAGUE))
+                for s in self.secrets(): self.assertNotIn(s, got)
+        with mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'request', return_value={'ok': True, 'msg': ''}):
+            self.assertEqual(self.t.create_mr(argv), self.CREATED)
+
+    def test_service_side_of_mr_scan_reads_the_real_names_and_never_exits(self):
+        """服务这边办发件箱的 mr_scan（mr_scan_wire）：箱外读得到名字文件，按同一份判法回原因；没命中、私有仓库回空串。
+        名字文件坏了回拦下的话而不抛 SystemExit（这是在服务的发件箱里跑的，抛出去会打断巡检）；字段不对才报错。"""
+        url = self.t.git(str(self.repo), 'remote', 'get-url', 'origin').stdout.strip()
+        r = {'op': 'mr_scan', 'rid': 'f' * 32, 'url': url, 'branch': 'bot/x-1', 'target': '', 'title': '构建失败', 'body': '报告人 ' + self.COLLEAGUE}
+        self.visibility('a/b', 'PUBLIC')
+        self.assertIn('正文第 1 行里有同事真名', self.t.mr_scan_wire(r)); self.assertNotIn(self.COLLEAGUE, self.t.mr_scan_wire(r))
+        self.assertEqual(self.t.mr_scan_wire(dict(r, body=self.CLEAN)), '')
+        self.visibility('a/b', 'private'); self.assertEqual(self.t.mr_scan_wire(r), '')
+        self.visibility('a/b', 'PUBLIC'); (self.inst / 'state' / 'private-names.json').write_text('not json', encoding='utf-8')
+        got = self.t.mr_scan_wire(r); self.assertIn('state/private-names.json', got); self.assertIn('请主人看一下这个文件', got)
+        with self.assertRaises(ValueError): self.t.mr_scan_wire(dict(r, body=['不是字符串']))
+
+    def test_publish_receipt_keeps_the_whole_reason(self):
+        """agent_publish 的回执：服务自动建被拦下的原因整句给，不再截到 200 字；建的时候带 auto。"""
+        why = '公开仓库的合并请求没建：' + '源分支名里有群名；' * 40
+        task = {'repo': str(self.repo), 'branch': 'bot/x-1', 'title': '构建失败'}
+        with mock.patch.object(self.t, 'git', return_value=subprocess.CompletedProcess([], 0, 'origin\n', '')), mock.patch.object(self.t, 'create_mr', side_effect=SystemExit(why)) as build:
+            out = self.t.agent_publish(task, '总结')
+        self.assertTrue(out.endswith('合并请求没建成：' + why), out); self.assertEqual(build.call_args.kwargs.get('auto'), True)
+        with mock.patch.object(self.t, 'git', return_value=subprocess.CompletedProcess([], 0, 'origin\n', '')), mock.patch.object(self.t, 'create_mr', return_value='https://github.com/a/b/pull/12\n标题或正文里的私人信息（群名）已换成通用写法。') as build:
+            self.assertEqual(self.t.agent_publish(task, '总结'), '服务已推送分支并建草稿合并请求：https://github.com/a/b/pull/12\n标题或正文里的私人信息（群名）已换成通用写法。')
+            self.assertEqual(build.call_args.kwargs.get('auto'), True)
+
 
 if __name__ == '__main__':
     unittest.main()

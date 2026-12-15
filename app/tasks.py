@@ -1761,8 +1761,8 @@ def agent_publish(t, text):
     if part(t): return _T('服务已推送分支 {0}。', b)
     try:
         tg = t.get("target") or ("" if t.get("base_branch") else t["base"].split("/", 1)[1] if (t.get("base") or "").startswith("origin/") else "")   # 写了开工基准没写目标：合并请求指向默认分支
-        return _T('服务已推送分支并建草稿合并请求：') + create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else [])).strip()
-    except (SystemExit, Exception) as e: return _T('服务已推送分支 {0}，合并请求没建成：{1}', b, str(e)[:200])
+        return _T('服务已推送分支并建草稿合并请求：') + create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else []), auto=True).strip()
+    except (SystemExit, Exception) as e: return _T('服务已推送分支 {0}，合并请求没建成：{1}', b, str(e) if isinstance(e, SystemExit) else str(e)[-400:])   # 拦下的原因（哪一类、在哪一处、怎么改）整句给，不截
 
 def _freeze_scope(n, fields, agent=""):
     """任务启动时固定的范围复制进本任务目录：成员底稿或定时范围后来重写，正在跑的这一轮也不变。
