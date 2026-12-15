@@ -77,6 +77,7 @@ EOF2
 - `tasks.members.max_depth`：团队最多几层，项目主负责人是第 1 层
 - `tasks.members.max_subs`：一个成员名下在岗的下级最多几个（临时成员建的时候算，退场后不占）
 - `tasks.members.max_total`：整个实例在岗的成员最多几个
+- `tasks.accept_agent`：独立验收用哪家 Agent，缺省 claude
 - `style`：`veteran` / `tsundere` / `warm` / `minimal`，对应 `assets/templates/rules/style-*.md`
 
 ## 容易看错的地方

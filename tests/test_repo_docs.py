@@ -236,6 +236,22 @@ class RepoDocsTest(unittest.TestCase):
         for s in styles:
             self.assertTrue(s.read_text(encoding='utf-8').startswith('<!-- label: '), s.name)
 
+    def test_config_example_keys_documented(self):
+        """app/config.example.json 里的每个键（不含下划线开头的说明键和 providers 里用户自己起的提供方名字）
+        都要在 docs/config.md 里有说明；只查键在不在，不钉默认值。"""
+        ex = json.loads((TEMPLATES / 'config.example.json').read_text(encoding='utf-8'))
+        doc = (ROOT / 'docs' / 'config.md').read_text(encoding='utf-8')
+        missing = []
+        def walk(obj, prefix=''):
+            if not isinstance(obj, dict): return
+            for k, v in obj.items():
+                if k.startswith('_') or prefix.endswith('providers'): continue
+                path = prefix + '.' + k if prefix else k
+                if k not in doc and path not in doc: missing.append(path)
+                if isinstance(v, dict): walk(v, path)
+        walk(ex)
+        self.assertEqual([], missing, 'config.example.json 的键在 docs/config.md 没有说明：\n' + '\n'.join(missing))
+
     def test_no_real_ids_in_repo(self):
         sys.path.insert(0, str(ROOT / 'tests')); from test_accept_static import instance_words
         hits = repo_file_hits(ROOT, instance_words())   # 主人名字、用户名、设备名、家目录：整个仓库（含 tests）都不能有

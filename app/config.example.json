@@ -1,4 +1,5 @@
 {
+  "_说明": "配置键说明以 docs/config.md 为准：全部键、含义、默认值都在那里；本文件是上手样例，样例里的键都在 docs/config.md 有说明。",
   "name": "小助理",
   "owner_name": "张三",
   "owner_open_id": "ou_主人的open_id（scripts/ids.sh 查）",

@@ -2,7 +2,7 @@
 
 > 5.5.0 · 2026-12-11 · 维护：Yonty Bot contributors
 
-本页列实例 `config.json` 的全部字段。表后几节讲几个要多说几句的：`decide`、`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
+本页是配置键说明的唯一一份，列实例 `config.json` 的全部字段、含义和默认值。`app/config.example.json` 是上手样例（文件开头的 `_说明` 也指向本页），样例里的键都在本页有说明；两处不一致时以本页和代码为准。表后几节讲几个要多说几句的：`decide`、`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 
 `private.paths`、`command_guard[].match`、`devices[].match`、`irreversible` 这些正则驱动的护栏配置在生成实例和服务加载配置时校验。写错不会被当成“没有这条规则”跳过：启动和 `/status` 写明哪一项、怎么改，依赖它的护栏按失败关闭（先拦下或拒绝开工），改好后重启服务。
 
@@ -35,17 +35,19 @@
 | `tasks.identity_fallback` | `"auto"` | 命令行认不出调用方时按环境变量兜底（兜底的不带主人身份）。`auto`：没有 systemd 的机器才开。测试实例写 `true`。见 boundary.md |
 | `tasks.walk_max` | `1000000` | 沙箱放回的每个目录最多看多少个文件和目录找私密路径，看不全就不放回或按失败交回。见 boundary.md |
 | `tasks.outbox_batch_s` | `3` | 发件箱每个任务一拍最多办多少秒，没办完的下一拍接着 |
-| `tasks.outbox_wait_s` | `60` | 沙箱里的命令等服务回执多少秒，等不到不算办成 |
+| `tasks.outbox_wait_s` | `60` | 沙箱里的命令等服务回执多少秒，等不到不算办成。设备租约那条路（`devices.py`）取 `min(40, 这个值)`，缺省按 40 秒等 |
 | `tasks.sandbox_read` / `tasks.sandbox_write` | `[]` | 定时运行的沙箱里额外只读放回、可写挂载的目录（家目录里的 MCP 服务器、构建缓存之类）。见 boundary.md |
 | `tasks.agents.zcode` | 没有 | ZCode（配好后，没点名智能体的部分开发小活由自动选交给它，见下“智能体的权限跟成员走”）：`cmd`（启动器命令，要自己处理 `--box 文件 --model --reasoning -- CLI参数`）、`read`（沙箱里只读放回的目录）、`write`（可写的构建缓存）、`env`、`model`、`effort`、`trial`（自动选先试几个，默认 10）、`min_pass`（自动选的一次通过率低于它就先不派，默认 0.7）、`max_min`（一轮最多几分钟）、`max_requests`（默认 200）。见 [tasks.md](tasks.md) |
 | `tasks.agents.agy` | 不写：装好并登录就自动发现（见下面“智能体自动发现和模型清单”）；写 `false` 是主人关掉 | Antigravity CLI（`agy`），只在派活点名 `智能体: Agy` 时用：`bin`（默认 PATH 里的 `agy`）、`model`（`agy models` 里的 ID，如 `gemini-4-hydrogen-low`）、`tools`（额外放行的 agy 工具名，默认只放 shell 和读写改文件）、`read`/`write`（服务验证沙箱里只读、可写的目录）、`env`、`max_min`、`max_requests`（默认 200）、`transport`（`acp` 或 `stream-json`；新实例样例写 `acp`，老实例没写这项仍按 `stream-json`，升级不换传输）。边界见下。模型名自带思考档的（`gemini-4-neon-high`，见 `agy models`）以模型名为准，不再加 `--effort` |
-| `tasks.agents.pi` | 不写就不用（Pi 不自动发现）；样例里是填法示例，换成真的才用 | Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，key 写 `"$变量名"`）、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下 |
+| `tasks.agents.pi` | 不写就不用（Pi 不自动发现）；样例里是填法示例，换成真的才用 | Pi 编程智能体（npm `@earendil-works/pi-coding-agent`），接便宜的第三方模型当力工，只在派活点名 `智能体: Pi` 或 `/model 主控 pi` 时用：`bin`（pi 的 `cli.js`）、`model`（`提供方/模型 ID`）、`providers`（原样写进 Pi 的 `models.json`，每项写 `baseUrl`、`api`、`apiKey`（key 写 `"$变量名"`）、`models`（每项 `id`、`reasoning`、`cost` 的 `input`/`output`/`cacheRead`/`cacheWrite`））、`env`、`env_file`（放 key 的文件，`变量=值` 一行一个）、`read`/`write`、`max_min`、`max_requests`（默认 200）。边界见下 |
 | `tasks.agents.devin` | 不写：装好并登录就自动发现（见下面“智能体自动发现和模型清单”）；写 `false` 是主人关掉 | Devin CLI（主人自己登录的 Devin 账号），只在派活点名 `智能体: Devin` 或 `/model 主控 devin` 时用：`bin`（默认 PATH 里的 `devin`）、`model`（`devin models list` 里的名字，思考档和速度写在名字里：`swe-2-1-max`、`swe-2-1-high-lightning`）、`tools`（额外放行的 Devin 工具名，默认只放命令、读、写、改文件）、`read`/`write`、`env`、`max_min`、`max_requests`（工具调用次数，默认 200）。边界见下；`cloud`（云端会话，默认关，见下面“Devin 云端会话”） |
 | `tasks.models` | `["haiku", "sonnet", "opus"]` | 派活能用的模型别名（有验证命令的开发活由服务定）；派活 `--model` 写了名单外的就走全局默认。思考档固定为 low/medium/high/xhigh/max |
 | `tasks.model_policy` | 见说明 | 服务自动定档和升档的策略。缺省值和以前写死的逐项相同，完整样例见 app/config.example.json；写错不拦启动：`/status` 和启动报哪个键错，这一段整段按内置缺省处理，改好后重启服务。`tiers`：档位链，1 到 4 档，每档 `{"model", "effort"}`，模型要在 `tasks.models` 里（别名不分大小写，这一段里到处写的模型名都先按小写算）；缺省 `sonnet medium → opus medium → opus xhigh`，验证没过两次或被退回两次升一档，到顶不再升。`auto_roles`：这些角色的模型由服务定（本机跑、有验证命令的从第一档起步），缺省 `["", "开发"]`；只管服务定不定模型，不授权角色。`cap`：会话或角色模板写的思考档的封顶，缺省 `{"sonnet": "high", "opus": "medium"}`：高于封顶的降到封顶，`xhigh`、`max` 只在档位链顶端的模型上照写。`opus_start`：`allow_roles`（缺省 `["评审"]`）里的角色手写了 `opus` 才照写，别的角色改成 `fallback`（缺省 `sonnet high`）；这个名单只管手写 opus 留不留。`craft`：派活写了“画面:”的活从哪起步，缺省 `opus medium`；写明 `keep_efforts`（缺省 `["xhigh", "max"]`）里的档不盖掉，跟 `cap` 同一个规矩：起步模型是档位链顶端的模型才照写，不是的话按 `cap` 封顶，`cap` 里没这个模型就用起步档。画面活起步只在 `craft.model` 同时在 `tiers` 和 `tasks.models` 里时才另起，所以只改 `tiers` 要留意：新链里没有 `craft.model`（缺省 opus）时画面活起步不生效，画面活按普通活走（自动定档的角色从第一档起步，别的角色按手写的走），配置体检不报这一条；要画面活从哪起步，把 `craft.model` 也写成新链里的模型；`craft_skip_roles`（缺省 `["评审"]`）里的角色不做画面活起步，照自己写的走。`auto_up_skip_roles`（缺省 `["评审"]`）：这些角色验证没过、被退回也不自动升档，别的角色可以升一档。手写 opus 留不留、画面活起不起步、能不能自动升档是三件事，各看各的键，改一个不带另外两个。`escalation_budget`：升档时检查点按 `tasks.budget_default` 续一段，升到 xhigh 再乘 `xhigh_factor`（缺省 2）；旧配置里的 `model` 键不报错，但不再参与计算。不进配置的边界：云端任务不自动升档、不换人；角色的起步模型只在 `实例/roles/<角色>.md`，这一段只管服务自动定档和升档 |
 | `tasks.auto_assign` | 不写 | 自动选智能体（没点名的开发小活交给便宜智能体）的 `candidates`、`roles`、`front_pattern`、`risk_pattern`、`risk_above`、`infra_stop`、`lead`。现在只校验形状，写了不生效：自动选仍按内置规矩，读它的改动另发；写错照样在 `/status` 报，不影响别的配置 |
+| `tasks.accept_agent` | `claude` | 独立验收用哪家 Agent 的实例缺省；项目可在 `state/projects.json` 单独设（见下面“成员往下带团队的护栏”） |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
 | `platforms.codeup.token` | 不写 | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件（新键）：写了它就不再看旧键 `tasks.codeup_token`。`platforms.codeup.api` 同理，不写是云效 OpenAPI 的地址 |
+| `platforms.<平台>.enabled` | `true` | 代码平台开关（平台名如 `github`、`codeup`）。写 `false` 时该平台不按同组织直接放行任务取项目外仓库 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | 旧键，等价于 `platforms.codeup.token`；两处都写时新键优先 |
 | `tasks.heartbeat_min` | `30` | 飞书任务多久没动静发一次心跳；`0` 关闭。企微不发 |
 | `tasks.budget_default` | `20` | 普通任务没明写 `--budget` 时的检查点（美元当量）。到了检查点任务停下交回主控，主控可用 `tasks.py instruct --task 短名#N` 说“继续，预算加到 X”。负责人任务不设单任务检查点 |
@@ -54,7 +56,8 @@
 | `tasks.quota_pause` | 0.95 | 任一额度窗口用到多少就暂停所有 Claude 任务，刷新后自动接着干；0 关掉 |
 | `tasks.sibling_warm_min` | `55` | 同一件事的负责人会话多少分钟内用过（提示缓存 1 小时内还热），新任务就分叉接着它 |
 | `tasks.sibling_max_ctx` | `150000` | 上个会话的上下文超过这么多 token 就不再接着，新开会话读档案 |
-| `tasks.compact` | `{"idle_min": 50}` | 缓存过期前压缩：上下文到 `min_ctx`（不写就按“省下的冷启动重写大于压缩花费”算，约 8.9 万）、闲置满 `idle_min` 分钟（不满 60）时压一次。只压等人回话的任务、还没到换新时间的聊天会话和旁听会话。`min_ctx` 写 0 关掉。别的时候交给 CLI 自己的自动压缩 |
+| `tasks.compact` | 见说明 | 缓存过期前压缩：上下文到 `min_ctx`、闲置满 `idle_min` 分钟（不满 60）时压一次。代码整段缺省是 `{"idle_min": 50, "min_ctx": 120000}`；配置里写了 `compact` 但没写 `min_ctx` 时按“省下的冷启动重写大于压缩花费”算，约 8.9 万。只压等人回话的任务、还没到换新时间的聊天会话和旁听会话。`min_ctx` 写 0 关掉。别的时候交给 CLI 自己的自动压缩 |
+| `tasks.tree` | 见说明 | 任务原件包（`[来龙去脉]`）和云端项目规矩节选的预算，只写要改的项，缺的用缺省：`head_chars` 2000（本机原话块的总字数，0 不带这一块）、`cloud_chars` 4000（云端原话块，0 不带）、`cloud_rules_chars` 2400（云端项目规矩节选总量，0 不带）、`rules_prompt_chars` 1200、`rules_shared_chars` 600、`rules_flow_chars` 600（云端常驻提示词、守则共享节、工作流各自的节选上限）、`item_chars` 200（其余原话每条最多留多少字）、`path_items` 10（沿途追加最多带几条）、`report_chars` 600（重做报告最多留多少字）、`entry_chars` 400（条目预算，当前代码只认这个键，暂未使用）、`session_residue_chars` 6000（成员会话残留提示的字数上限）。见 [architecture.md](architecture.md) |
 | `updates.enabled` | `true` | 每天查新版。主人私聊 `/updates` 看和控制；`/updates off` 之后底层 Agent 程序的新版也只提醒、不自动换（见下面“Agent 程序的版本和更新”） |
 | `updates.auto_patch` | `false` | Yonty Bot 自己的补丁版（只变 z）要不要空闲时自动升：开了才升，走的是 `/upgrade` 同一条路（先跑全量测试，新服务起不来就回滚），同一版只自动试一次，升完或没成都私聊你。有人工步骤的版本、小版本和大版本照旧只提醒。`lark-cli`、`wecom-cli`、`mcporter` 的补丁版不受这个键管，照旧自动装 |
 | `updates.issue_repo` | `DwDestiny/yonty-bot` | Agent 程序更新自测没过时，议题草稿提交到哪个仓库（`owner/repo`）。改成空串是不要仓库，只给草稿、主人自己贴 |
@@ -68,7 +71,7 @@
 | `retro.causes` | 内置分类 | 返工原因的分类，见下面“retro.causes”一节 |
 | `retro` | 关 | 每周复盘：`enabled`、`weekday`（0 周一，默认 6 周日）、`hour`（默认 20）、`days`（默认 7）、`min_tasks`（默认 5，少于就不跑）。没标原因的返工让 sonnet 标，再让 opus 写分析私聊主人，两次都不带工具；只给建议，不改配置。`/retro [天数]` 看数据，不花钱 |
 | `feishu_tasks.board.retro` | `false` | 仪表盘表加返工字段，先在表里建好：思考、返工原因、一次过（文本），轮数、返工轮数、验证没过、提问次数、执行分钟（数字） |
-| `feishu_tasks.enabled` | `false` | 主人私聊派的活同步成飞书任务，也接主人在飞书任务里的指派。应用要开通机器人身份的 `task:task:read`、`task:task:write`、`task:comment:read`、`task:comment:write`，并订阅 `task.task.update_user_access_v2`（长连接）。没开通每 10 分钟再试 |
+| `feishu_tasks.enabled` | `false` | 主人私聊派的活同步成飞书任务，也接主人在飞书任务里的指派。应用要开通机器人身份的 `task:task:read`、`task:task:write`、`task:comment:read`、`task:comment:write`，并订阅 `task.task.update_user_access_v2`（长连接）。没开通每 10 分钟再试。`feishu_tasks.board` 写 `base`（多维表格 token）和 `table`（表 ID）时，每个任务同步成表里一行，见 [tasks.md](tasks.md)；`retro` 见下一行 |
 | `tasks.cloud.environment_id` | 空 | Claude 云端环境 ID（`RemoteTrigger` 列出的 `env_…`）。空着就没有云端执行 |
 | `tasks.cloud.timeout_min` | `180` | 云端任务多久没交结果算中断 |
 | `tasks.cloud.models` | 内置 | 别名到云端模型 ID 的映射，默认 haiku/sonnet/opus 5.5 |
@@ -81,9 +84,9 @@
 | `workdir` | `~` | Claude 会话的工作目录，不能是实例目录 |
 | `add_dirs` | `[]` | 额外可读写的目录（`--add-dir`），例如知识库 |
 | `permission_mode` | `auto` | 无头会话的权限模式 |
-| `identity` | 见 boundary.md | lark-cli 身份策略 |
-| `private` | 见 boundary.md | 私密路径和搜索排除 |
-| `credential_paths` | `["~/.config/codeup", "~/.git-credentials"]` | 代码平台凭据。机器人的所有会话（含主人的）都不能直接读，Read 进拒绝表，Bash 由 `git_guard` 拦；建合并请求只能走 `tasks.py mr` |
+| `identity` | 见 boundary.md | lark-cli 身份策略：`owner` 默认 `user_no_speak`，`others` 默认 `bot_read_im`，取值见 [boundary.md](boundary.md) 第 3 节 |
+| `private` | 见 boundary.md | 私密路径和搜索排除：`paths` 正则/字面路径列表，`search_roots` 知识库搜索根（每项 `root`、可选的 `exclude`），见 [boundary.md](boundary.md) |
+| `credential_paths` | `[]` | 额外的代码平台凭据路径。代码缺省是空列表（样例里写了 `~/.config/codeup`、`~/.git-credentials`；家目录下的凭据清单另内置在 `app/wfpath.py` 的 `CREDENTIAL_HOME_NAMES` 里）。机器人的所有会话（含主人的）都不能直接读，Read 进拒绝表，Bash 由 `git_guard` 拦；建合并请求只能走 `tasks.py mr` |
 | `deny_extra` | `[]` | 额外的权限拒绝规则，格式同 Claude Code settings |
 | `allow_extra` | `[]` | 额外的放行规则，只写进实例的 `claude-settings.json`，不碰用户级配置。auto 模式下命中的命令不再交给自动判断（用于机器人该自己做、却总被自动判断拦的窄操作，例如删草稿 Release）。括号里 `*` 前至少 8 个字符，太宽的规则生成时直接报错；拒绝规则仍然优先。放行对所有会话生效，按人限制靠钩子。规则按字面匹配命令：用 shell 变量或循环拼出来的命令匹配不上，要逐条写全 |
 | `context.enabled` | `true` | 是否带前文 |
@@ -124,13 +127,15 @@
 | `event_recording.rotate_files` | `1` | 保留几份轮转文件（不含活动文件）。轮转不覆盖旧文件；保留位置也都满了就停录并在 `/status` 提示，总占用最多 `(rotate_files + 1) * max_bytes`。导出或手工清理出轮转位置后，下一条事件会自动继续录；必须是非负整数，写坏按默认。<br>How many rotated files to keep, not counting the active file. Rotation never overwrites old files; when all kept positions are full, recording stops and `/status` says so. Total use is at most `(rotate_files + 1) * max_bytes`. After export or manual cleanup frees a rotation slot, recording resumes on the next event; it must be a non-negative integer, otherwise the default is used. |
 | `delivery` | 见说明 | 投递：`max_hops` 3、`owner_max_chars` 300、`other_max_chars` 2000、`dedup_min` 30、`progress_gap_min` 10、`progress_max` 5、`owner_per_10min` 4、`owner_per_hour` 12、`pingpong_max` 3 和 `pingpong_min` 10（同一对智能体 10 分钟内来回 3 次后交给主控）、`merge_s` 120（同一发送方发给同一目标，离上次送不到这么多秒就等着合并）。见 architecture.md |
 
+测试和验证用的内置假 IM 配置在 `channels.fake`：`enabled`、`owner_id`、`cards`、`reactions`、`history`、`fold`、`async_send`、`fail_next`、`stream_reply`，只给验收和验证用，普通实例不要开；见 [guide.md](guide.md)。
+
 `team.workflow` 的版本差异：缺省工作流在 5.0.2 里还不开闸门；5.1.0 起生效，项目没单独设时用它开闸门。项目使用自定义工作流时，`max_reviews`、`brief_check` 和版本那几条检查一起关掉。
 
 注意：旧字段 `tasks.max_running` 和 `tasks.memory_max` 从 2.0 起不再生效：放行改按资源，内存上限随任务估计走。写了只在启动日志提醒一次，可以删掉。
 
 ## decide
 
-`decide` 是决策点配置。`enabled` 默认 `false`。`points.ambient` 和 `points.task` 各自写 `off`、`shadow` 或 `on`。总开关打开后，模板里的 `points.ambient: shadow` 才开始判断；模板的 `rules` 后端只在本机判断，内容不外发，配置成外部后端才会发出，发什么见下文。
+`decide` 是决策点配置。`enabled` 默认 `false`。`points.ambient` 和 `points.task` 各自写 `off`、`shadow` 或 `on`。总开关打开后，模板里的 `points.ambient: shadow` 才开始判断；模板的 `rules` 后端只在本机判断，内容不外发，配置成外部后端才会发出，发什么见下文。其它字段：`timeout`（秒，`jev`/`openai` 缺省 5，`haiku` 缺省 60）、`threshold`（概率到这个值选第一个选项，缺省 0.3）、`rule`（旁听判断用这段规则当问题，不写用内置问题）、`wake`（旁听时消息里点到这些词一定叫醒）。
 
 ### 后端、钥匙和费用
 
@@ -322,7 +327,7 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 | `repos` | **只有主人列在这里的 GitHub 仓库（owner/name）能上云**。只认这个配置文件；成员的 `--cloud-repos` 只能比它更窄，不能多。仓库要先在 Devin 后台接好 |
 | `platform` | linux（默认）、macos、windows。成员可用 `--cloud-platform` 改 |
 | `version` / `versions` | 云端的智能体档（ACP 的 `devin_version`，不是本机的模型名）。`versions` 是允许的名单，不写就只有 `version`；成员的 `--cloud-version` 要在名单里。两处都没写时用内置的 `devin-swe21-max`。带 `lightning`（极速，要花钱）或 `free`（免费档，官方不让服务开的会话用）的一律拒绝，写进配置也不开工 |
-| `gpu` | 要不要显卡。开了任务书先让 Devin 用 `request_gpu` 申请 T4（只有 Linux、Windows 有）；申请要主人在 Devin 的网页或 App 里点同意，服务把会话链接私聊主人，同意后机器重启，服务用 `session/load` 重接同一个会话 |
+| `gpu` | 要不要显卡，默认 `false`。开了任务书先让 Devin 用 `request_gpu` 申请 T4（只有 Linux、Windows 有）；申请要主人在 Devin 的网页或 App 里点同意，服务把会话链接私聊主人，同意后机器重启，服务用 `session/load` 重接同一个会话 |
 
 怎么跑：
 
