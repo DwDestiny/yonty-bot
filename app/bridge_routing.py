@@ -66,8 +66,13 @@ def hook_handle(name, method, headers, body, query):
     if r == "bad":   # 没过验签的不占正常事件的名额；拒收记录也限流，免得被灌满决策日志
         if br.WH_GATE.rate_ok(name + ":bad", per): tasks.decide(T('外部事件拒收'), why=f"{name}：{x}")
         return 401, "rejected"
-    if not br.WH_GATE.rate_ok(name, per): return 429, "slow down"
     if r == "crc": return 200, x
+    ok_body, norm_body, why = wh.event_body(src.get("kind", "hmac"), headers, body)
+    if not ok_body:   # 验过签但正文收不了：回 400，原因记进决策日志，不带正文；不占正常事件名额
+        if br.WH_GATE.rate_ok(name + ":bad", per): tasks.decide(T('外部事件拒收'), why=f"{name}：{why}")
+        return 400, "rejected"
+    body = norm_body
+    if not br.WH_GATE.rate_ok(name, per): return 429, "slow down"
     if not br.WH_GATE.first(f"{name}:{x['delivery']}"): return 200, "duplicate"
     text = body.decode("utf-8", errors="replace")
     hs = wh.hits(br.ROOT, name, text)

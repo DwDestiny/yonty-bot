@@ -290,6 +290,21 @@ class VisibilityAndNamesTest(unittest.TestCase):
         self.b.remember_private_name('people', COLLEAGUE)
         self.assertEqual(json.loads((self.state / 'private-names.json').read_text(encoding='utf-8')), {'people': [COLLEAGUE], 'groups': [GROUP]})
 
+    def test_task_run_refreshes_visibility_in_background(self):
+        """任务开工的 _run 确实会起线程刷新仓库可见性；假 gh 要在 Inst 改完 PATH 之后再排到最前。"""
+        d, asked = self.e.work / 'bin', self.e.work / 'asked'
+        d.mkdir(exist_ok=True)
+        gh = d / 'gh'
+        gh.write_text('#!' + sys.executable + '\nimport json\nopen(' + repr(str(asked)) + ', "a").write("x")\nprint(json.dumps({"visibility": "PRIVATE"}))\n', encoding='utf-8'); gh.chmod(0o755)
+        old = os.environ['PATH']; os.environ['PATH'] = str(d) + os.pathsep + old; self.addCleanup(os.environ.__setitem__, 'PATH', old)
+        subprocess.run(['git', '-C', str(self.e.repo), 'remote', 'add', 'mirror', 'https://github.com/acme/widget.git'], check=True)
+        t = self.e.task(status='running')
+        self.e.t.run(t['id'])
+        end = time.time() + 5
+        while time.time() < end and not asked.exists(): time.sleep(0.05)
+        self.assertTrue(asked.exists(), '开工时后台线程要调用 refresh_visibility')
+        self.assertEqual(json.loads((self.state / 'gh-visibility.json').read_text(encoding='utf-8'))['acme/widget']['visibility'], 'private')
+
 
 if __name__ == '__main__':
     unittest.main()

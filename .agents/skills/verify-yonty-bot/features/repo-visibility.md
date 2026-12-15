@@ -67,7 +67,7 @@ rm -rf _tmp/verify/e/fakegh
 
 ## 容易看错的地方
 
-- **ctl 假实例里没观察到开工时自动查**：`tick` 把 `proj#1` 拉成 `running`、`run-task` 跑到 `done`，日志有 `task #1 launch turn 1`，但假 gh 没被调用、缓存没写，也没有 `visibility refresh skipped` 的警告行；同一个仓库路径直接调 `refresh_visibility` 就能查到、写到。原因没查清（多半在夹具的 `_serve` 进程里：模块从哪份代码装、`tasks` 的 `platforms` 是不是 None、开工那一刻任务记录里的 `repo` 是什么）。改到 `refresh_visibility` 或开工处（`tasks_run` 里起线程那一行）时，要在真实例上核一次「开工后 `state/gh-visibility.json` 多了这个仓库」。
+- **ctl 假实例里没观察到开工时自动查**：不是真漏。`refresh_visibility` 在 `tasks_run._run` 开工时确实起了后台线程（`threading.Thread(target=tk.refresh_visibility, ...)`），真实服务的 `tasks.py run` 会走到；假实例里两处夹具把观测挡住了：`Inst` 把 `tasks.launch` 换成了只改状态、不起 runner 的桩，所以 `tick` 不会跑到 `_run`；`Inst.__init__` 又把服务的 `PATH` 固定成 `<npm_bin>:<bin>:<sys_path>`，外层传给 `ctl start` 的假 `gh` 目录被丢掉，线程真跑时 `updates.run(["gh", ...])` 找不到假 `gh`，`gh_visibility` 查不到就空手返回、不写缓存（所以也没有警告行）。同一个仓库路径在夹具进程内把假 `gh` 放进 `PATH` 后直接调 `refresh_visibility` 就能查到、写到，行为测试在 `tests/test_public_post_guard.py`。真实服务用服务自己的 `PATH` 找 `gh`；改到 `refresh_visibility` 或开工处时，仍要在真实例上核一次「开工后 `state/gh-visibility.json` 多了这个仓库」。
 - 假 `gh` 必须在 `ctl start` 之前排到 PATH 最前：`refresh_visibility` 经 `updates.run` 起子进程，继承的是服务进程自己的 PATH，不是实例给任务用的那条。排晚了会去调机器上的真 gh。
 - 查不到不报错：没装 gh、没登录、没网、仓库不在，都只是不写缓存，任务照常开工，护栏按公开算。看到任务正常跑完不代表查到了，要看缓存文件。
 - 这一段的行为测试在 tests/test_public_post_guard.py（缓存 6 小时、查不到返回空）和 `test_acc_agyhang5_public_post_recheck`（发帖前直接调 `refresh_visibility` 刷新）；发帖护栏本身怎么验见[权限请求三选项](perms.md)。建合并请求那一道（现查、按 gh 的回答记缓存）在 tests/test_platforms.py 的 `MrPublicPostGuardTest`。

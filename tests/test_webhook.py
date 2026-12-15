@@ -18,6 +18,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -392,3 +393,62 @@ class StateFileFormat(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BodyValidationTest(unittest.TestCase):
+    """签名之后正文校验：空正文、非 JSON 回 400 rejected 并记决策；hmac 纯文本照旧；GitHub 表单 payload 按 JSON 解。"""
+
+    def setUp(self):
+        self.e = A.Inst(self); self.b = self.e.b; self.t = self.b.tasks
+        self.b.WH["sources"]["fwd"] = {"kind": "hmac", "secret": "s3"}
+        self.b.WH["sources"]["gh"] = {"kind": "github", "secret": "g"}
+        self.b.WH["sources"]["xsrc"] = {"kind": "x", "secret": "x3"}
+
+    def rejections(self):
+        with open(self.t.DECISIONS, encoding='utf-8') as f:
+            return [x for x in map(json.loads, f) if x['kind'] == '外部事件拒收']
+
+    def gh_headers(self, body, did='g1'):
+        return {"X-Hub-Signature-256": "sha256=" + hmac.new(b"g", body, hashlib.sha256).hexdigest(),
+                "X-GitHub-Delivery": did, "X-GitHub-Event": "issues"}
+
+    def x_headers(self, body):
+        return {"X-Twitter-Webhooks-Signature": "sha256=" + base64.b64encode(hmac.new(b"x3", body, hashlib.sha256).digest()).decode()}
+
+    def test_hmac_plain_text_still_allowed_and_non_json_others_rejected(self):
+        t = self.e.task(owner=True, status='done')
+        self.assertTrue(self.b.watch_command('add', self.t.ref(self.t.load(t['id'])), 'fwd', '', '')[0])
+        self.assertEqual(self.b.hook_handle('fwd', 'POST', signed('s3', b'plain text 0123456789', did='p1'), b'plain text 0123456789', {}), (200, 'ok'))
+        self.assertEqual(len(self.t.inbox_items(t['id'])), 1, 'hmac 本来就允许纯文本，不能改坏')
+        self.assertIn('plain text 0123456789', self.t.inbox_items(t['id'])[0]['text'])
+        # 空正文和非 JSON（github / x）都拒
+        before = len(self.rejections())
+        for name, hdr, body in (
+            ('fwd', signed('s3', b'', did='e1'), b''),
+            ('gh', self.gh_headers(b'not json', 'g2'), b'not json'),
+            ('xsrc', self.x_headers(b'not json'), b'not json'),
+        ):
+            with self.subTest(name=name, body=body):
+                self.assertEqual(self.b.hook_handle(name, 'POST', hdr, body, {}), (400, 'rejected'))
+        self.assertGreaterEqual(len(self.rejections()), before + 3)
+        self.assertTrue(all('not json' not in json.dumps(x, ensure_ascii=False) for x in self.rejections()), '拒收原因不带正文')
+        self.assertEqual(len(self.t.inbox_items(t['id'])), 1, '拒收的不触发')
+
+    def test_bad_signature_still_rejected_first(self):
+        body = b'not json'
+        self.assertEqual(self.b.hook_handle('gh', 'POST', dict(self.gh_headers(body), **{'X-Hub-Signature-256': 'sha256=00'}), body, {}), (401, 'rejected'))
+        self.assertEqual(self.b.hook_handle('fwd', 'POST', signed('wrong', body, did='b1'), body, {}), (401, 'rejected'))
+
+    def test_github_form_payload_is_decoded_as_json(self):
+        t = self.e.task(owner=True, status='done')
+        self.assertTrue(self.b.watch_command('add', self.t.ref(self.t.load(t['id'])), 'gh', 'hello', '')[0])
+        payload = json.dumps({'action': 'opened', 'issue': {'body': 'hello form'}}).encode()
+        body = urllib.parse.urlencode({'payload': payload.decode()}).encode()
+        hdr = dict(self.gh_headers(body, 'f1'), **{'Content-Type': 'application/x-www-form-urlencoded'})
+        self.assertEqual(self.b.hook_handle('gh', 'POST', hdr, body, {}), (200, 'ok'))
+        box = self.t.inbox_items(t['id'])
+        self.assertEqual(len(box), 1)
+        self.assertIn('hello form', box[0]['text']); self.assertNotIn('payload=', box[0]['text'])
+        bad = urllib.parse.urlencode({'payload': 'not json'}).encode()
+        self.assertEqual(self.b.hook_handle('gh', 'POST', dict(self.gh_headers(bad, 'f2'), **{'Content-Type': 'application/x-www-form-urlencoded'}), bad, {}), (400, 'rejected'))
+        self.assertEqual(self.b.hook_handle('gh', 'POST', dict(self.gh_headers(b'', 'f3'), **{'Content-Type': 'application/x-www-form-urlencoded'}), b'', {}), (400, 'rejected'))

@@ -1307,3 +1307,27 @@ class DefaultMemberTaskScopeTest(AG.OtherAgentBase):
         self.assertIsNone(self.t._mod('review').start(self.t._me(), gone, {'key': 'a/b#1'}, {}), '成员退场后评审不起轮')
         self.assertEqual(self.read(draft), frozen)
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(draft), 'scope-forced.json')), '评审的强制范围没有按退场成员的档案重发')
+
+
+class LateDenyTest(Base):
+    """权限请求超时挂起以后主人再点拒绝：和没超时的拒绝同一个结果，任务收尾、告诉派活的人；再补批/重复拒绝不报错。"""
+
+    def test_timeout_then_deny_rejects_task_and_is_idempotent(self):
+        t = self.e.task(owner=False, status='pending')
+        st, pid = self.b.perm_task_ask(self.t.load(t['id']), '同事甲', 'x')
+        self.assertEqual(st, 'pending')
+        with self.P._lock(self.tk):
+            d = self.P.load(self.tk); d['reqs'][-1]['ts'] -= 10 ** 6; self.P.save(self.tk, d)
+        self.b.perm_tick()
+        self.assertEqual(self.t.load(t['id'])['status'], 'expired')
+        out = self.owner(f'/deny {pid}')
+        self.assertIn('不做了', out)
+        self.assertEqual(self.t.load(t['id'])['status'], 'rejected', '超时后拒绝要和没超时的拒绝同一个结果')
+        said = json.dumps(self.e.sent, ensure_ascii=False)
+        self.assertIn('没批', said)
+        # 重复点拒绝、再补批都不出错，也不会改回任务状态
+        again = self.owner(f'/deny {pid}')
+        self.assertIn('已拒绝', again)
+        allow = self.owner(f'/allow {pid}')
+        self.assertIn('已拒绝', allow)
+        self.assertEqual(self.t.load(t['id'])['status'], 'rejected')

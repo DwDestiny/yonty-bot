@@ -1873,7 +1873,7 @@ def approve(tk, aid, yes=True, late=False, why=""):
         d = load(tk)
         x = next((a for a in d["approvals"] if a["id"] == aid), None)
         if not x: return T('没有 {0} 这条申请。', aid)
-        if late and yes and x["status"] == "expired": x["status"] = "pending"
+        if late and x["status"] == "expired": x["status"] = "pending"   # 超时以后补批或再点拒绝：都按这次的选择重新结算
         if x["status"] != "pending": return T('{0} 已经{1}。', aid, T('批过了') if x['status'] == 'approved' else T('处理过了'))
         m = at(d, x["member"])
         if not m or m.get("status") != "active": x["status"] = "void"; save(tk, d); return T('{0} 的成员 {1} 已经不在了，作废。', aid, name_of(tk, x['member']))

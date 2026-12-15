@@ -4284,3 +4284,22 @@ class DiagErrorsTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertNotIn('status check', r.stdout)
 
+
+class TaskInfoLanguageTest(unittest.TestCase):
+    """中文 /task info 不夹小写英文状态词/字段名；英文 /task info 反过来不夹中文。"""
+
+    def test_task_info_chinese_uses_chinese_labels_and_english_has_no_chinese(self):
+        for lang in ('zh', 'en'):
+            e = Inst(self, cfg_patch=lambda c, lang=lang: c.update(language=lang))
+            x = e.task(title='demo', status='approved', wait_why='member_slot')
+            p = e.inst / 'state' / 'tasks' / str(x['id']) / 'inbox.jsonl'
+            p.write_text(json.dumps({'n': 1, 'who': 'service', 'owner': False, 'text': 'm', 'ts': 1, 'kind': 'note'}, ensure_ascii=False) + '\n', encoding='utf-8')
+            e.t.inbox_mark(x['id'], [1], 'ack', 'received ok')
+            out = e.b.task_detail(e.t.load(x['id']), True, True)
+            if lang == 'zh':
+                self.assertIn('排队中（等成员空位）', out); self.assertIn('i1 留言（服务）', out); self.assertIn('收到 ok', out)
+                for w in ('pending', 'approved', 'running', 'waiting', 'done', 'failed', 'service', 'note', 'received'):
+                    self.assertNotRegex(out, r'\b' + w + r'\b', (w, out))
+            else:
+                self.assertIn('queued (waiting for a member slot)', out); self.assertIn('i1 note (service)', out); self.assertIn('ack ok', out)
+                self.assertNotRegex(out, r'[\u4e00-\u9fff]', out)

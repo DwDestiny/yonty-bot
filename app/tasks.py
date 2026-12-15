@@ -1261,7 +1261,7 @@ TRANSITIONS = {
     "done":      {"approved", "failed"},                                         # 追加要求
     "failed":    {"approved", "cancelled"},                            # 接着干，或不要了
     "lost":      {"approved", "cancelled"},                            # 进程没了，接着干，或不要了
-    "cancelled": set(), "rejected": set(), "expired": {"approved"},   # 4.1：权限请求超时自动拒绝的，主人还能补批
+    "cancelled": set(), "rejected": set(), "expired": {"approved", "rejected"},   # 4.1：权限请求超时自动拒绝的，主人还能补批；再点拒绝照普通拒绝收尾
 }
 
 class InvalidTransition(ValueError):
@@ -4054,15 +4054,21 @@ def disp_inbox_who(s):
 
 
 def inbox_kind_label(kind):
-    """收件箱条目的种类给人看：机器存盘词 指令/留言 按实例语言译；存盘和比对不变。"""
-    return tr("inbox.kind.instruction" if kind == "指令" else "inbox.kind.note") if kind in ("指令", "留言") else kind
+    """收件箱条目的种类给人看：机器存盘词 指令/留言（以及旧的小写英文写法）按实例语言译；存盘和比对不变。"""
+    k = str(kind or "")
+    ident = "instruction" if k in ("指令",) or k.lower() in ("instruction", "instructions") else "note" if k in ("留言",) or k.lower() in ("note", "notes") else ""
+    return tr("inbox.kind." + ident) if ident else k
 
 
 def ack_label(ack):
-    """收件箱条目的 ack 给人看：机器存盘词头（收到/存疑）按实例语言译，理由原样；存盘不变。"""
+    """收件箱条目的 ack 给人看：机器存盘词头（收到/存疑，及英文写法）按实例语言译，理由原样；存盘不变。"""
+    s = str(ack or "")
+    head, sep, rest = s.partition(" ")
+    ident = i18n.canon("mark", head) if head else None
+    if ident in ("ack", "doubt"): return i18n.label("mark", ident, LANG) + (" " + rest if sep else "")
     for zh, ident in (("收到", "ack"), ("存疑", "doubt")):
-        if (ack or "").startswith(zh): return i18n.label("mark", ident, LANG) + ack[len(zh):]
-    return ack
+        if s.startswith(zh): return i18n.label("mark", ident, LANG) + s[len(zh):]
+    return s
 
 
 def format_one(x):
