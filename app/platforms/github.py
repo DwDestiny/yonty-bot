@@ -12,13 +12,25 @@ import json
 import re
 import urllib.parse
 
-from .base import Caps, DEFAULT_CI_CHECK, MRLink, MergeRequest, Platform, RepoRef, ReviewEvent, is_local, tr
+from .base import Caps, DEFAULT_CI_CHECK, MRLink, MergeRequest, MrLookupError, Platform, RepoRef, ReviewEvent, is_local, tr
 
 # GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
 REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
 # 本地裸仓库的路径（可带 file://），目录是 …/github.com/<owner>/<repo>：不联网的环境拿它当 GitHub 的替身，查合并请求照旧问 gh
 # （迁移前 merged_why 写的是 "github.com" in 地址，这种远端一直在查）。github.com 要占满一整段目录名，和 host 一样不按子串认
 MIRROR = re.compile(r"^(?:file://)?(?:.*/)?github\.com/([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+
+# gh 查不到合并请求时回话里的字样 → 原因码。先判登录和权限（没登录的 gh 回 401，应用装了但读不了私有仓库回 403），
+# 再判编号（私有的仓库对读不了它的账号也回 404，所以 404 只能说“找不到或者读不了”），最后判网络
+_GH_WHY = ((r"\b40[13]\b|auth login|not logged in|authentication|bad credentials|GH_TOKEN|not accessible|forbidden", "no_access"),
+           (r"\b404\b|not found|could not resolve to (?:an? )?pull ?request|no pull requests? found|does not exist", "missing"),
+           (r"no such host|could not resolve host|dial tcp|connection refused|network is unreachable|i/o timeout|timed? ?out|tls handshake|error connecting|unexpected eof|\bEOF\b", "offline"))
+
+
+def gh_why(text):
+    """gh 的回话是哪一种原因；认不出是 unknown。"""
+    text = str(text or "")
+    return next((why for pattern, why in _GH_WHY if re.search(pattern, text, re.I)), "unknown")
 
 
 class GitHubPlatform(Platform):
@@ -52,16 +64,18 @@ class GitHubPlatform(Platform):
         return MRLink(repo=ref, number=m.group(2), url=text.split("?", 1)[0].split("#", 1)[0]) if ref else None
 
     def mr_refs(self, link, run=None, cfg=None, api=None):
-        """经 gh pr view 取源分支和目标分支；gh 的执行器由服务注入，平台层不按 PATH 找程序。"""
+        """经 gh pr view 取源分支和目标分支；gh 的执行器由服务注入，平台层不按 PATH 找程序。
+        查不到时抛 MrLookupError：按 gh 的回话认原因（编号不存在、没登录或没权限、网络不通、回的不是 JSON），gh 原话带上，调用方脱敏后给人看。"""
         if isinstance(link, str): link = self.parse_mr_url(link)
         if not isinstance(link, MRLink) or link.repo.platform != self.name: raise ValueError("not a GitHub merge-request link")
-        if run is None: raise ValueError("GitHub merge-request lookup needs an injected process runner")
+        if run is None: raise MrLookupError("bad_reply", "GitHub merge-request lookup needs an injected process runner")
         r = run(["gh", "pr", "view", str(link.number), "--repo", link.repo.slug, "--json", "headRefName,baseRefName"], capture_output=True, text=True)
-        if getattr(r, "returncode", 1): raise ValueError("GitHub merge-request lookup failed")
+        out = ((getattr(r, "stderr", "") or "") + (getattr(r, "stdout", "") or "")).strip()
+        if getattr(r, "returncode", 1): raise MrLookupError(gh_why(out), out)
         try: data = json.loads(getattr(r, "stdout", "") or "{}")
-        except ValueError as e: raise ValueError("GitHub merge-request lookup returned invalid JSON") from e
+        except ValueError as e: raise MrLookupError("bad_reply", out) from e
         source, target = str(data.get("headRefName") or ""), str(data.get("baseRefName") or "")
-        if not source or not target: raise ValueError("GitHub merge-request branches missing")
+        if not source or not target: raise MrLookupError("bad_reply", out)
         return source, target
 
     def mr_command(self, source, target, title, body, draft=True):

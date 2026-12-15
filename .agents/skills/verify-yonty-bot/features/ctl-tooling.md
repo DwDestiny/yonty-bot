@@ -11,6 +11,9 @@
 - `ctl doctor`：只读体检——进程在、端口应答、实例目录在、假命令在 PATH 最前、不连真服务、版本；操作前、实例跑飞或回包奇怪时用。回执看 `ok` 和 `checks[]` 每项的 `ok`、`detail`，任何一项红就不要操作它
 - `ctl say`：以主人（默认）或同事（`--as mate`）的身份发一条文字或斜杠命令，`--chat`、`--chat-type` 进群；验业务对话用。回执看 `messages`（这一轮 bot 发回的全部消息）、`model_calls_added`（斜杠命令是 0）、`lead_script_queued`
 - `ctl event`：走真渠道入口注入一条事件（先录 `event_recording` 形状再分发）；`--kind message` 是私聊或群 @ 消息，`card` 是按钮回调（`--text` 是按钮 value 里的 cmd），`menu` 是菜单事件（`--text` 是 event_key）；验渠道层用。回执看 `entry_result`（`status`、`reason`）和 `messages`
+- `ctl hook-add`：建一个外部事件监听（webhook 来源）——走主人私聊那条路：`tasks.py hook --do add` 生权限请求，主人 `/allow pN` 后服务当场起真 HTTP 监听，只绑 127.0.0.1 随机端口；`--member` 或 `--task` 顺手写事件来了交给谁，`--match` 只交正文含这段文字的事件；验外部事件入口时用。回执看 `ok`、`permission_request`（等主人批的请求号，`allow_reply` 是照抄的批准命令）、`listen`/`port`（实际分到的回环端口）、`url`、`next`（接着照抄的 hook-send）
+- `ctl hook-send`：向 `ctl hook-add` 建好的监听投一次真事件——真 HTTP POST 打到本机回环地址的随机端口，带真签名；`--body` 写正文（`--body-file -` 读标准输入），`--bad-signature` 故意签错。回执看 `status`（200 才算收下、401 是签名不对）、`fired`（触发的 watch）、`new_tasks`（新起的活）
+- `ctl task-cmd`：以某个在跑任务的身份真跑 `tasks.py` 子命令（申请权限 `grant`、交活 `handback` 这些）——服务起子进程并按 pid 登记成那个任务，走真身份套接字和任务记录；`--task` 写任务编号或短名，命令写在 `--` 后面，`--out` 写在 `--` 前面；假模型不执行 Bash，验“任务里的命令服务认不认”时用。回执看 `exit`、`stdout`、`stderr`、`receipt`（命令最后一行 JSON）和 `task`
 - `ctl script`：给主控的假模型排一条回复（`--text`，或 `--file -` 配 here-doc；`--clear` 清空），先发话的先用掉；要主控按指定的话回时用，real 模式报错。回执看 `queued`
 - `ctl lead`：给项目主负责人的假模型排一条回复，`[派活]` 块写在这里；要真拆活时用，real 模式报错。回执看 `queued`
 - `ctl member`：搭场景——走产品自己的建成员命令建一个成员，不花主控的模型回合；`--tools "Read Write"` 就是带范围的成员（没有 shell，会套沙箱），`--tools "Bash(git:*) Read"` 是带限定的 shell，`--lead` 同时设为项目主负责人，`--parent` 写上级（`owner` 换成主人）。回执：成了看 `ok`、`msg`（带 `--lead` 再看 `lead_msg`）；被产品层当场拒（重名、上级不在岗、点名的智能体没装）时 `ok` 是 `false`、原因在 `msg`、退出码非 0

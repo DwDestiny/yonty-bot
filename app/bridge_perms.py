@@ -137,7 +137,7 @@ def _ex_fetchrepo(tk, x, yes, why):
             err = str(e)
             note, reply = tk.tr("fetch.inbox_failed", repo=spec.get("input") or "", error=err), tk.tr("fetch.owner_failed", ref=n, error=err)
         else:
-            if got.get("mr"): detail = tk.tr("fetch.diff_detail", path="_ext/" + got["name"], target=got["mr"]["target"], source=got["mr"]["source"])
+            if got.get("mr"): detail = tk._mr_detail(got)   # 取的时候定下的本地分支名（同名时是别名）要和当场取的回执一致
             elif got.get("ref"): detail = tk.tr("fetch.branch_detail", branch=got["ref"])
             else: detail = ""
             note = tk.tr("fetch.inbox_result", repo=spec.get("input") or "", path="_ext/" + got["name"], detail=detail)

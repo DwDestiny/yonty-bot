@@ -2,7 +2,8 @@
 
 Input:  test_accept_flow.Inst 生成的临时实例；本地 bare 仓库摆在 github.com/<org>/<repo>.git 的镜像路径下
 Output: unittest 结果
-Pos:    tests/ 下按功能放的行为测试。同组织直接取、跨组织主人批准、MR 链接解析、只读副本、凭据不进回执和沙箱发件箱链路；取项目外仓库的“总是允许”从假 IM 走
+Pos:    tests/ 下按功能放的行为测试。同组织直接取、跨组织主人批准、MR 链接解析、只读副本、凭据不进回执和沙箱发件箱链路；取项目外仓库的“总是允许”从假 IM 走；
+        合并请求按编号取（GitHub 的 refs/pull、云效的 refs/changes 在镜像裸仓库里手工造）：源分支删了、fork 同名、强推后再取、源目标同名、没有编号引用时的人话报错
 """
 import json
 import os
@@ -11,14 +12,18 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import platforms  # noqa: E402
+from platforms.base import MrLookupError  # noqa: E402
+from platforms.codeup import CodeupApiError  # noqa: E402
 from bases import OWNER, Box, ProductThreadsCase  # noqa: E402
 from test_accept_flow import Inst  # noqa: E402
 import test_accept_flow as A  # noqa: E402
@@ -66,6 +71,10 @@ sys.exit(2)
         old = d.get('proj') or {}
         d['proj'] = dict(old, lead=old.get('lead') or '负责人', repo=str(e.repo), repos=[str(e.repo)])
         self.t.members.psave(self.t._me(), d)
+
+    def set_mr_head(self, bare, platform, number, sha):
+        """平台上按编号放合并请求头：GitHub 是 refs/pull/<号>/head，云效是 refs/changes/<号>/head。裸克隆不带 refs/pull，要手工造。"""
+        git('-C', str(bare), 'update-ref', f'refs/pull/{number}/head' if platform == 'github' else f'refs/changes/{number}/head', sha)
 
     def copy_bare(self, source, rel):
         dst = self.mirror_root / rel
@@ -149,7 +158,8 @@ class FetchRepoTest(ProductThreadsCase, MirrorMixin):
         self.assertIn('_ext/lib', inbox)
 
     def test_mr_link_fetches_source_and_target_and_receipt_gives_diff(self):
-        self.make_remote('github.com/acme/lib.git', branches=('feature',))
+        bare = self.make_remote('github.com/acme/lib.git', branches=('feature',))
+        self.set_mr_head(bare, 'github', 7, git('-C', str(bare), 'rev-parse', 'refs/heads/feature').stdout.strip())
         task = self.e.task(owner=False)
         out = self.task_fetch(task, 'https://github.com/acme/lib/pull/7')
         self.assertIn('ok', out, out)
@@ -194,7 +204,8 @@ class FetchRepoTest(ProductThreadsCase, MirrorMixin):
 
     def test_second_fetch_of_same_repo_updates_and_mr_files_link_is_same_repo(self):
         """同一任务第二次取同一仓库是更新；带 /files 的 MR 链接也认作同一来源，不报“已经存在”。"""
-        self.make_remote('github.com/acme/lib.git', branches=('feature',))
+        bare = self.make_remote('github.com/acme/lib.git', branches=('feature',))
+        self.set_mr_head(bare, 'github', 7, git('-C', str(bare), 'rev-parse', 'refs/heads/feature').stdout.strip())
         task = self.e.task(owner=False)
         first = self.task_fetch(task, 'https://github.com/acme/lib.git')
         self.assertIn('ok', first, first)
@@ -441,6 +452,210 @@ class FetchAlwaysTest(FetchAlwaysBase):
         self.assertEqual(self.labels(self.asks()[-1]), ['允许一次', '拒绝'], '关着的时候也不给新的“总是允许”')
 
 
+class FetchMrByNumberTest(FetchAlwaysBase):
+    """合并请求按编号取：源分支删了、源在别人 fork 里（名字和本仓库另一个分支同名）、强推以后再取、源和目标同名，两家平台各走一遍；
+    平台没有编号引用时退回按源分支名取，取不到要说人话。"""
+
+    MR = {'github': ('https://github.com/other/lib/pull/{n}', 'refs/pull/{n}/head'),
+          'codeup': ('https://codeup.aliyun.com/org/ns/lib/change/{n}', 'refs/changes/{n}/head')}
+    REMOTE = {'github': 'github.com/other/lib.git', 'codeup': 'codeup.aliyun.com/org/ns/lib.git'}
+
+    def mr_head(self, platform, text, number=7):
+        """往镜像裸仓库的编号引用上强推一个不在任何分支上的提交（fork 的、或已删分支上的合并请求头）：feature.txt 写成 text。返回提交号。"""
+        bare = self.mirror_root / self.REMOTE[platform]
+        work = self.e.base / ('mr-' + platform + '-' + text.strip())
+        git('clone', '-q', '--no-checkout', str(bare), str(work))
+        git('-C', str(work), 'checkout', '-q', '-b', 'mr', 'origin/main')
+        (work / 'feature.txt').write_text(text, encoding='utf-8')
+        git('-C', str(work), 'add', '.')
+        git('-C', str(work), '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', text.strip())
+        sha = git('-C', str(work), 'rev-parse', 'HEAD').stdout.strip()
+        git('-C', str(work), 'push', '-q', '--force', str(bare), 'HEAD:' + self.MR[platform][1].format(n=number))
+        return sha
+
+    def mr_fetch(self, task, platform, source='feature', target='main', number=7, by_number=True, user=''):
+        """跨组织取合并请求：请求 → 主人允许一次。回 (权限请求记录, 任务收件箱全文)。by_number=False 时平台当作没有编号引用。"""
+        url = 'https://' + user + self.MR[platform][0].format(n=number).split('://', 1)[1]
+        obj = self.tk.platforms.get(platform)
+        real_ref = obj.review_ref
+        with mock.patch.object(obj, 'mr_refs', lambda link, run=None, cfg=None, api=None: (source, target)), \
+             mock.patch.object(obj, 'review_ref', lambda n: '' if not by_number else real_ref(n)):
+            out = self.task_fetch(task, url)
+            self.assertNotIn('err', out, out)
+            ask = self.asks()[-1]
+            self.click(ask, '允许一次')   # 批准以后才解析分支、才取：补丁要盖到这一步
+        return self.P.get(self.tk, ask['question']['id']), '\n'.join(x.get('text', '') for x in self.t.inbox_items(task['id']))
+
+    def head_of(self, repo, ref):
+        return git('-C', str(repo), 'rev-parse', ref).stdout.strip()
+
+    def test_deleted_source_branch_still_fetches_the_merge_request_code(self):
+        """源分支合并后删了：按编号还取得到，落进副本还叫源分支名，回执照旧给 diff 命令。"""
+        for platform in ('github', 'codeup'):
+            with self.subTest(platform=platform):
+                bare = self.make_remote(self.REMOTE[platform], branches=('feature',))
+                fork = self.mr_head(platform, 'merge request\n')
+                git('-C', str(bare), 'update-ref', '-d', 'refs/heads/feature')
+                task = self.e.task(owner=False)
+                req, inbox = self.mr_fetch(task, platform)
+                self.assertEqual(req['status'], 'allowed', req)
+                self.assertIn('git -C _ext/lib diff main...feature', inbox, inbox)
+                dest = self.ext(task)
+                self.assertEqual((dest / 'feature.txt').read_text(encoding='utf-8'), 'merge request\n')
+                self.assertEqual(self.head_of(dest, 'feature'), fork)
+                self.assertEqual(self.head_of(dest, 'refs/remotes/origin/feature'), fork)
+                self.assertEqual(self.head_of(dest, 'main'), self.head_of(bare, 'refs/heads/main'))
+
+    def test_fork_branch_named_like_a_local_branch_fetches_the_merge_request_copy(self):
+        """源分支在别人 fork 里，名字和本仓库另一个分支同名：必须取到合并请求那份，不能取成本仓库同名的分支。"""
+        for platform in ('github', 'codeup'):
+            with self.subTest(platform=platform):
+                bare = self.make_remote(self.REMOTE[platform], branches=('feature',))   # 本仓库自己的 feature
+                fork = self.mr_head(platform, 'from fork\n')
+                task = self.e.task(owner=False)
+                req, inbox = self.mr_fetch(task, platform)
+                self.assertEqual(req['status'], 'allowed', req)
+                dest = self.ext(task)
+                self.assertEqual((dest / 'feature.txt').read_text(encoding='utf-8'), 'from fork\n')
+                self.assertEqual(self.head_of(dest, 'feature'), fork)
+                self.assertEqual(self.head_of(dest, 'refs/remotes/origin/feature'), fork)
+
+    def test_refetch_after_force_push_gets_the_new_head(self):
+        """同一个合并请求再取一次，期间强推过：已有副本换成最新的那份。"""
+        for platform in ('github', 'codeup'):
+            with self.subTest(platform=platform):
+                self.make_remote(self.REMOTE[platform])
+                old = self.mr_head(platform, 'first\n')
+                task = self.e.task(owner=False)
+                self.mr_fetch(task, platform)
+                self.assertEqual(self.head_of(self.ext(task), 'feature'), old)
+                new = self.mr_head(platform, 'rewritten\n')
+                self.assertNotEqual(new, old)
+                req, _inbox = self.mr_fetch(task, platform)
+                self.assertEqual(req['status'], 'allowed', req)
+                self.assertEqual((self.ext(task) / 'feature.txt').read_text(encoding='utf-8'), 'rewritten\n')
+                self.assertEqual(self.head_of(self.ext(task), 'feature'), new)
+
+    def test_same_source_and_target_names_do_not_overwrite_each_other(self):
+        """fork 的 main 合到 main：目标落在本地的 main，合并请求的代码落在不撞名的本地分支上，回执写清是哪个。"""
+        for platform in ('github', 'codeup'):
+            with self.subTest(platform=platform):
+                bare = self.make_remote(self.REMOTE[platform], branches=('mr-7',))   # 仓库里已经有叫 mr-7 的分支：别名要让开
+                fork = self.mr_head(platform, 'fork main\n')
+                task = self.e.task(owner=False)
+                req, inbox = self.mr_fetch(task, platform, source='main', target='main')
+                self.assertEqual(req['status'], 'allowed', req)
+                self.assertIn('都叫 main', inbox, inbox)
+                self.assertIn('git -C _ext/lib diff main...mr-7-1', inbox, inbox)
+                dest = self.ext(task)
+                self.assertEqual(self.head_of(dest, 'mr-7-1'), fork)
+                self.assertEqual(self.head_of(dest, 'main'), self.head_of(bare, 'refs/heads/main'))
+                self.assertEqual(self.head_of(dest, 'refs/remotes/origin/main'), self.head_of(bare, 'refs/heads/main'))
+                self.assertEqual(self.head_of(dest, 'refs/remotes/origin/mr-7'), self.head_of(bare, 'refs/heads/mr-7'), '仓库自己的 mr-7 没被合并请求的代码盖掉')
+                self.assertEqual(git('-C', str(dest), 'branch', '--show-current').stdout.strip(), 'mr-7-1')
+
+    def test_without_number_ref_says_plainly_what_is_missing_and_what_to_do(self):
+        """平台没有编号引用：退回按源分支名取；源分支删了就说清哪个合并请求、哪条分支、下一步，git 原话脱敏后放最后，不落盘。"""
+        for platform in ('github', 'codeup'):
+            with self.subTest(platform=platform):
+                self.make_remote(self.REMOTE[platform])   # 没有 feature 分支
+                task = self.e.task(owner=False)
+                req, inbox = self.mr_fetch(task, platform, by_number=False, user='user:token-SECRET-311@')
+                self.assertIn('失败', str(req.get('result') or ''), req)
+                text = str(req.get('result') or '') + inbox
+                for word in (self.MR[platform][0].format(n=7), '源分支 feature', '已经没有了', '或者账号没有读权限', '下一步',
+                             "couldn't find remote ref refs/heads/feature"):
+                    self.assertIn(word, text, text)
+                self.assertLess(text.index('下一步'), text.index("couldn't find remote ref"), text)
+                self.assertNotIn('token-SECRET-311', text)
+                self.assertFalse(self.ext(task).exists(), '没取到就不落盘')
+
+    def test_missing_target_branch_is_explained_too(self):
+        """目标分支在远端没了：说清是哪个合并请求的哪条目标分支、下一步，git 原话在后。"""
+        for platform in ('github', 'codeup'):
+            with self.subTest(platform=platform):
+                bare = self.make_remote(self.REMOTE[platform], branches=('develop',))
+                self.mr_head(platform, 'merge request\n')
+                git('-C', str(bare), 'symbolic-ref', 'HEAD', 'refs/heads/develop')
+                git('-C', str(bare), 'update-ref', '-d', 'refs/heads/main')
+                task = self.e.task(owner=False)
+                req, inbox = self.mr_fetch(task, platform)
+                self.assertIn('失败', str(req.get('result') or ''), req)
+                text = str(req.get('result') or '') + inbox
+                for word in ('目标分支 main', '已经没有了', '或者账号没有读权限', '下一步', "couldn't find remote ref refs/heads/main"):
+                    self.assertIn(word, text, text)
+                self.assertFalse(self.ext(task).exists())
+
+
+class FetchMrMissingTest(FetchAlwaysBase):
+    """平台查不到合并请求的源分支和目标分支：三条路（批准后取、同组织直取、总是允许当场取）都回人话——哪个合并请求、可能的原因、下一步，
+    平台原话脱敏后放最后；云效接口的 SystemExit 不漏成“服务没回话”，令牌和令牌文件路径不进回执。"""
+
+    def test_mr_lookup_api_error_after_approval_is_a_plain_receipt(self):
+        """批准后取：云效接口回 404（api 抛的是 SystemExit）：回执进任务收件箱，带链接、原因、下一步，接口原话在最后；不漏 SystemExit。"""
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        task = self.e.task(owner=False)
+        url = 'https://codeup.aliyun.com/org/ns/lib/change/9999'
+        out = self.task_fetch(task, url)
+        self.assertNotIn('err', out, out)
+        obj = self.tk.platforms.get('codeup')
+        with mock.patch.object(obj, 'api', side_effect=CodeupApiError(404, 'Repo.NotFound: no repo org/ns/lib')):
+            reply = self.e.b.perm_decide('p1', 'once')   # 漏 SystemExit 这里就会抛出去
+        req = self.P.get(self.tk, 'p1')
+        text = str(req.get('result') or '') + '\n' + '\n'.join(x.get('text', '') for x in self.t.inbox_items(task['id']))
+        self.assertEqual(req['status'], 'allowed', req)
+        for word in (url, '没取成合并请求', '可能的原因', '没有这个编号的合并请求', '下一步', '核对链接里的仓库路径和编号', 'Codeup 原话：Repo.NotFound: no repo org/ns/lib'):
+            self.assertIn(word, text, text)
+        self.assertLess(text.index('下一步'), text.index('Codeup 原话'), text)
+        self.assertNotIn('token', text)
+        self.assertFalse(self.ext(task).exists(), '没取到就不落盘')
+        self.assertIn(url, reply, reply)
+
+    def test_mr_lookup_api_error_denies_quietly_on_direct_and_always_allowed_paths(self):
+        """云效接口没权限（403）、注入的 api 直接抛 SystemExit、没配令牌：原因各认各的，原话不带令牌文件路径；直取和当场取两条路都是回执不是异常。"""
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        task = self.e.task(owner=False)
+        url = 'https://codeup.aliyun.com/org/ns/lib/change/9999'
+        obj = self.tk.platforms.get('codeup')
+        first = self.task_fetch(task, url)
+        self.click(self.asks()[-1], '总是允许')   # 这个项目以后取 codeup://codeup.aliyun.com/org/ns 不再问
+        for exc, word in ((CodeupApiError(403, 'Forbidden'), '没有读这个仓库的权限'), (SystemExit('platform.codeup.api_error'), '没给出认得出的原因')):
+            with self.subTest(exc=exc):
+                n = len(self.asks())
+                with mock.patch.object(obj, 'api', side_effect=exc):
+                    out = self.task_fetch(task, url)
+                self.assertEqual(len(self.asks()), n, f'总是允许过的组织不再问：{out!r}')
+                self.assertIn('err', out, out)
+                for want in (url, '可能的原因', word, '下一步'):
+                    self.assertIn(want, out['err'], out['err'])
+        out = self.task_fetch(task, url)   # 真的去读令牌：这台机器没配，回执说清原因和下一步，不带令牌文件的路径
+        self.assertIn('err', out, out)
+        self.assertIn('没配，或者令牌文件读不了', out['err'], out['err'])
+        self.assertNotIn('.config/codeup', out['err'], out['err'])
+
+
+class FetchMrMissingEnglishTest(FetchAlwaysBase):
+    def cfg_patch(self, cfg):
+        super().cfg_patch(cfg)
+        cfg['language'] = 'en'
+
+    def test_mr_lookup_failure_is_english_with_link_and_next_step(self):
+        """英文实例：gh 没登录的回话认成没权限，回执全英文，带链接和下一步，gh 原话脱敏后放最后。"""
+        self.make_remote('github.com/acme/lib.git')   # 和项目仓库同一个组织：不问主人，直接取，当场解析分支
+        task = self.e.task(owner=False)
+        url = 'https://github.com/acme/lib/pull/9999'
+        obj = self.tk.platforms.get('github')
+        err = MrLookupError('no_access', 'HTTP 401: Bad credentials (https://user:token-SECRET-311@api.github.com/x)')
+        with mock.patch.object(obj, 'mr_refs', side_effect=err):
+            out = self.task_fetch(task, url)
+        text = str(out.get('err') or '')
+        for word in (url, 'Possible cause:', 'not logged in', 'Next:', 'GitHub said:', 'Bad credentials'):
+            self.assertIn(word, text, text)
+        self.assertNotRegex(text, r'[\u4e00-\u9fff]', text)
+        self.assertNotIn('token-SECRET-311', text)
+        self.assertIn('https://api.github.com/x', text)
+
+
 class FetchAlwaysEnglishTest(FetchAlwaysBase):
     """英文实例：请求正文、按钮、/perms 清单和收回的回执都是英文。"""
 
@@ -471,6 +686,46 @@ class FetchAlwaysEnglishTest(FetchAlwaysBase):
 
 
 class FetchRepoPlatformTest(unittest.TestCase):
+    def test_mr_lookup_failures_carry_a_reason_and_the_platform_words(self):
+        """平台层：gh 的回话按字样认原因（404 找不到、没登录或 403 没权限、连不上、回的不是 JSON），云效接口的 SystemExit 在 mr_refs 里收成原因错；
+        令牌文件读不了算没配令牌，原话里不带路径；create_mr 那头照旧是 SystemExit。"""
+        gh, cu = platforms.get('github'), platforms.get('codeup')
+        link = gh.parse_mr_url('https://github.com/acme/lib/pull/9999')
+
+        def run(text, rc=1, err=True):
+            return lambda *a, **kw: types.SimpleNamespace(returncode=rc, stdout='' if err else text, stderr=text if err else '')
+        for text, why in (('HTTP 404: Not Found (https://api.github.com/repos/acme/lib/pulls/9999)', 'missing'),
+                          ('To get started with GitHub CLI, please run:  gh auth login', 'no_access'),
+                          ('HTTP 403: Resource not accessible by integration', 'no_access'),
+                          ('dial tcp: lookup api.github.com: no such host', 'offline'), ('something odd', 'unknown'),
+                          ('not json', 'bad_reply')):
+            with self.subTest(text=text):
+                with self.assertRaises(MrLookupError) as got: gh.mr_refs(link, run=run(text, 0 if text == 'not json' else 1, text != 'not json'))
+                self.assertEqual((got.exception.why, got.exception.detail), (why, text))
+        self.assertEqual(gh.mr_refs(link, run=run(json.dumps({'headRefName': 'f', 'baseRefName': 'm'}), 0, False)), ('f', 'm'))
+        clink = cu.parse_mr_url('https://codeup.aliyun.com/org/path/repo/change/77')
+        cfg = {'platforms': {'codeup': {'api': 'https://api.example/oapi/v1/codeup/organizations'}}}
+        d = tempfile.mkdtemp(); tok = os.path.join(d, 'tok'); open(tok, 'w').write('x')
+        here = dict(cfg, platforms={'codeup': {'api': 'https://api.example/x', 'token': tok}})
+        for exc, why, detail in ((CodeupApiError(404, 'Repo.NotFound'), 'missing', 'Repo.NotFound'), (CodeupApiError(403, 'Forbidden'), 'no_access', 'Forbidden'),
+                                 (CodeupApiError(500, 'boom'), 'unknown', 'boom'), (SystemExit('platform.codeup.api_error'), 'unknown', ''),
+                                 (urllib.error.URLError('no route'), 'offline', ''), (TimeoutError(), 'offline', ''),
+                                 (ValueError('not json'), 'bad_reply', ''), (RuntimeError('/home/u/secret/' + 'tok'), 'unknown', '')):
+            def api(method, url, body=None, token_path='', exc=exc): raise exc
+            with self.subTest(exc=exc):
+                with self.assertRaises(MrLookupError) as got: cu.mr_refs(clink, api=api, cfg=here)
+                self.assertEqual((got.exception.why, got.exception.detail), (why, detail))
+                self.assertNotIn('/home/u/secret', str(got.exception))
+        def no_file(method, url, body=None, token_path=''): raise FileNotFoundError(token_path)
+        c = dict(cfg, platforms={'codeup': {'token': os.path.join(d, 'missing')}})
+        with self.assertRaises(MrLookupError) as got: cu.mr_refs(clink, api=no_file, cfg=c)   # 令牌文件读不了
+        self.assertEqual((got.exception.why, got.exception.detail), ('no_token', ''), f'{got.exception.why}: 令牌文件的路径不进原话')
+        self.assertNotIn(d, str(got.exception))
+        self.assertIsInstance(got.exception, ValueError)
+        def boom(method, url, body=None, token_path=''): raise CodeupApiError(500, 'boom')
+        with self.assertRaises(SystemExit) as got: cu.create_mr('https://codeup.aliyun.com/org/path/repo.git', 's', 't', 'ti', 'b', cfg=cfg, api=boom)
+        self.assertEqual(str(got.exception), 'Codeup 接口 500：boom')
+
     def test_github_parse_mr_url_and_refs(self):
         gh = platforms.get('github')
         link = gh.parse_mr_url('https://github.com/acme/lib/pull/7/files')

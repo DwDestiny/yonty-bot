@@ -331,6 +331,25 @@ class SplitTest(unittest.TestCase):
         self.assertNotIn("test_huge", [u for u in flat if "." not in u], "整文件单元不再出现")
         self.assertEqual(["test_small"], [u for u in flat if u == "test_small"], "不拆的文件照旧整文件一个单元")
 
+    def test_matrix_and_check_survive_a_big_unknown_file_split_by_class(self):
+        """没有历史、又大到要按类拆的文件：估时表里只有它各个类的键，列“没有历史时长”时要按整文件的估时算，matrix 和 check 照样出得来。"""
+        repo = SmallRepo(self)
+        repo.write("tests/test_big.py", passing_tests_multi_class({"Alpha": 20, "Beta": 20}))   # 40 条 × 5 秒 = 200 秒，超过每片上限，按类拆；没有历史
+        repo.files("test_small")
+        for cmd in ("matrix", "check"):
+            with self.subTest(cmd=cmd):
+                r = repo.cli(cmd)
+                self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        r = repo.cli("matrix")
+        shards = json.loads(r.stdout)
+        self.assertEqual(shards["shards"], list(range(1, shards["shard_count"] + 1)))
+        r = repo.cli("check")
+        self.assertIn("超过每片上限、按测试类拆到多片的文件：test_big", r.stdout)
+        self.assertIn("没有历史时长、按每条 5 秒保守估的文件：test_big（40 条，估 200 秒）、test_small", r.stdout)
+        flat = [u for units in plan_modules(r.stdout).values() for u in units]
+        self.assertIn("test_big.Alpha", flat, r.stdout)
+        self.assertIn("test_big.Beta", flat, r.stdout)
+
     def test_split_shard_union_is_the_whole_file_and_classes_never_split(self):
         """拆类的分法在测试编号层面：全文件 60 条正好铺满各片、没有编号跨片重复、同一类的编号落在同一片。"""
         repo = SmallRepo(self)

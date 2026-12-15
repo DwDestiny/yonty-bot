@@ -39,7 +39,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute"]
+__all__ = ["_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -1048,24 +1048,30 @@ def _fetch_git(args, timeout=600):
 
 
 def _fetch_gh_run(cmd, **kw):
-    """GitHub 平台层要的进程执行器：它只拼 gh 形状的 argv，真正起进程在这里换成绝对路径。"""
+    """GitHub 平台层要的进程执行器：它只拼 gh 形状的 argv，真正起进程在这里换成绝对路径。起不了、等超时都抛平台的原因错（MrLookupError），
+    回执按原因说下一步。"""
     exe = tk.agents._which_secure("gh")
-    if not exe: raise ValueError(tk.tr("fetch.gh_missing"))
+    if not exe: raise tk.platforms.MrLookupError("no_tool")
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
         p = tk.agents._spawn_group([exe, *cmd[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, env=env)
     except OSError as e:
-        raise ValueError(tk.tr("fetch.gh_missing")) from e
-    return _finish_fetch_child(p, 60)
+        raise tk.platforms.MrLookupError("no_tool") from e
+    try: return _finish_fetch_child(p, 60)
+    except ValueError as e:
+        if str(e) == tk.tr("fetch.timeout"): raise tk.platforms.MrLookupError("timeout") from e
+        raise
 
 
-def _git_fetch_ok(args, what, timeout=600):
+def _git_fetch_ok(args, what, timeout=600, plain=None):
+    """plain 是 (文案键, 参数)：这步没办成时不说通用的“git … 失败”，改说清意味着什么（哪个合并请求、哪条分支没了、下一步）；git 原话脱敏后接在最后。"""
     r = _fetch_git(args, timeout)
     if r.returncode:
         raw = (r.stderr or r.stdout or "").strip()
         if ("redirection" in raw and "asked for:" in raw) or re.search(r"returned error: 30\d", raw): raise ValueError(tk.tr("fetch.not_repo"))   # 被带去登录页或别的网页：原文是一长串转义过的网址，看不出原因
         err = _scrub_url_text(raw)[-240:]
+        if plain: raise ValueError(tk.tr(plain[0], **dict(plain[1], err=err or what)))
         raise ValueError(tk.tr("fetch.git_failed", what=what, err=err or what))
 
 
@@ -1148,8 +1154,25 @@ def _same_org_ref(a, b):
     return bool(org(a)) and org(a) == org(b)
 
 
+_SECRET_KV = re.compile(r'(?i)("?\w*(?:token|secret|password|authorization)\w*"?\s*[:=]\s*"?)([^"\s,}&]{8,})')   # 平台原话里回显的令牌类键值：值打码
+
+
+def _mr_lookup_failed(url, platform, e, why=None):
+    """平台查不到合并请求分支时的回执，三条路（同组织直取、总是允许当场取、批准后取）共用：哪个合并请求（地址是 _fetch_addr 脱过凭据的）、
+    可能的原因、下一步怎么办；拿得到平台原话就脱敏后放最后。e 是平台抛的 MrLookupError（带原因码和原话）；别处的异常认不出原因，也不带它的原文。
+    令牌文件路径不进来：平台层只给接口回的正文。"""
+    got = e if isinstance(e, ValueError) and getattr(e, "why", "") in tk.platforms.LOOKUP_WHY else None   # 按原因码认，不按类身份：实例里的 platforms 可能是另一份加载
+    label = platform.label if platform else ""
+    why = why or (got.why if got else "unknown")
+    detail = _SECRET_KV.sub(r"\1***", re.sub(r"\s+", " ", _scrub_url_text(got.detail if got else ""))).strip()[-240:]
+    reason = tk.tr("fetch.gh_missing") if why == "no_tool" else tk.tr("fetch.mr_why_" + why, platform=label)   # 宿主机没有 gh 是服务自己起的程序，不是平台答的
+    return tk.tr("fetch.mr_refs_failed", url=url, reason=reason, next=tk.tr("fetch.mr_next_" + why, platform=label),
+                 detail=tk.tr("fetch.mr_detail", platform=label, detail=detail) if detail else "")
+
+
 def fetch_spec(t, req, resolve=False):
-    """把 fetch 请求整理成不带凭据的执行规格，返回 (spec, 是否同组织可直接办)。resolve=True 时才联网问 MR 分支（批准前不问）。"""
+    """把 fetch 请求整理成不带凭据的执行规格，返回 (spec, 是否同组织可直接办)。resolve=True 时才联网问 MR 分支（批准前不问）。
+    平台答不了（含它漏出来的 SystemExit）都在这里变成说清原因和下一步的 ValueError：调用方只接 ValueError，漏出去就是“服务没回话”。"""
     raw = str((req or {}).get("repo") or "").strip()
     if not raw or len(raw) > 1000 or any(ch.isspace() or ord(ch) < 32 for ch in raw) or raw.startswith("-"):
         raise ValueError(tk.tr("fetch.bad_target"))
@@ -1181,9 +1204,11 @@ def fetch_spec(t, req, resolve=False):
         platform = tk.platforms.get(mr["platform"])
         try:
             source, target = platform.mr_refs(link, run=_fetch_gh_run, cfg=tk.CFG)
-        except (ValueError, KeyError) as e:
-            raise ValueError(tk.tr("fetch.mr_refs_failed")) from e
-        if not (_valid_fetch_branch(source) and _valid_fetch_branch(target)) or source == target: raise ValueError(tk.tr("fetch.mr_refs_failed"))
+        except (ValueError, KeyError, SystemExit) as e:
+            raise ValueError(tk._mr_lookup_failed(mr["url"], platform, e)) from e
+        if not (_valid_fetch_branch(source) and _valid_fetch_branch(target)) or (source == target and not _mr_number_ref(spec)):
+            same = _valid_fetch_branch(source) and _valid_fetch_branch(target) and source == target   # 同名（fork 的 main 合到 main）只有按编号才分得开
+            raise ValueError(tk._mr_lookup_failed(mr["url"], platform, None, "same_name" if same else "bad_reply"))
         mr["source"], mr["target"] = source, target
     direct = False
     if ref and tk.platforms:
@@ -1243,6 +1268,49 @@ def _fetch_refspec(branch):
 
 def _checkout_fetch_branch(dest, branch):
     _git_fetch_ok(["-C", dest, "checkout", "-q", "-B", branch, "refs/remotes/origin/" + branch], "checkout")
+
+
+def _mr_number_ref(spec):
+    """平台给的“按编号取合并请求代码”的远端引用（GitHub 的 refs/pull/<编号>/head、云效的 refs/changes/<编号>/head）：源分支删了、在别人 fork 里也取得到，
+    取到的一定是这个合并请求那份。没登记平台、平台没有这种引用时是空串，调用方退回按源分支名取。"""
+    platform = tk.platforms.get(spec["platform"]) if tk.platforms and spec.get("platform") else None   # 平台名来自登记表自己，查不到就让它抛
+    return platform.review_ref(str(spec["mr"].get("number") or "")) if platform else ""
+
+
+def _mr_alias(new, mr):
+    """源和目标同名时合并请求代码落的本地分支名：mr-<编号>；新克隆里已经有同名的本地或远端分支就往后加序号，不盖别人的。"""
+    base, n = "mr-" + str(mr.get("number") or ""), 0
+    while True:
+        name = base if not n else "{0}-{1}".format(base, n)
+        taken = _fetch_git(["-C", new, "for-each-ref", "--count=1", "refs/heads/" + name, "refs/remotes/origin/" + name]).stdout.strip()
+        if not taken: return name
+        n += 1
+
+
+def _mr_detail(spec):
+    """合并请求副本的回执明细，直接取、“总是允许”当场取、主人批后取三处共用：源和目标不同名照旧给 diff 命令；
+    同名时（fork 的 main 合到 main）合并请求的代码落在别名分支上（mr["alias"]，取的时候定的），写明是哪个。"""
+    mr, path = spec.get("mr") or {}, "_ext/" + spec["name"]
+    target, source, alias = mr.get("target") or "", mr.get("source") or "", mr.get("alias") or ""
+    if alias: return tk.tr("fetch.diff_detail_same", path=path, name=source, target=target, source=alias)
+    return tk.tr("fetch.diff_detail", path=path, target=target, source=source)
+
+
+def _fetch_mr(new, spec):
+    """把合并请求的源和目标取进新克隆。目标照旧按分支名取；源一律按平台给的编号引用取，落到副本里还叫源分支名（本地分支和 refs/remotes/origin/<源分支>），
+    本仓库里同名的别的分支盖不过它。平台没有编号引用时退回按源分支名取。哪一步没取到都说清是哪个合并请求、哪条分支没了、下一步怎么办。"""
+    mr, url = spec["mr"], spec.get("input") or ""
+    target, source, number_ref = mr["target"], mr["source"], _mr_number_ref(spec)
+    _git_fetch_ok(["-C", new, "fetch", "--quiet", "--no-tags", "origin", _fetch_refspec(target)], "fetch",
+                  plain=("fetch.mr_target_failed", dict(url=url, target=target, ref="refs/heads/" + target)))
+    local = source
+    if number_ref and source == target: local = mr["alias"] = _mr_alias(new, mr)
+    refspec = "+" + number_ref + ":refs/remotes/origin/" + local if number_ref else _fetch_refspec(source)
+    _git_fetch_ok(["-C", new, "fetch", "--quiet", "--no-tags", "origin", refspec], "fetch",
+                  plain=("fetch.mr_source_failed", dict(url=url, source=source, ref=number_ref or "refs/heads/" + source)))
+    _checkout_fetch_branch(new, target)
+    _checkout_fetch_branch(new, local)
+    return tk._mr_detail(spec)
 
 
 def _fetch_update_existing(dest, spec):
@@ -1328,12 +1396,7 @@ def fetch_execute(t, spec):
         if spec.get("ref"): args += ["--branch", spec["ref"]]
         _git_fetch_ok([*args, spec["clone"], new], "clone")
         detail = ""
-        if spec.get("mr"):
-            target, source = spec["mr"]["target"], spec["mr"]["source"]
-            for b in dict.fromkeys((target, source)):
-                _git_fetch_ok(["-C", new, "fetch", "--quiet", "--no-tags", "origin", _fetch_refspec(b)], "fetch")
-            for b in dict.fromkeys((target, source)): _checkout_fetch_branch(new, b)
-            detail = tk.tr("fetch.diff_detail", path="_ext/" + spec["name"], target=target, source=source)
+        if spec.get("mr"): detail = _fetch_mr(new, spec)
         elif spec.get("ref"):
             _checkout_fetch_branch(new, spec["ref"])
             detail = tk.tr("fetch.branch_detail", branch=spec["ref"])

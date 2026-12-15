@@ -1,7 +1,7 @@
 """Codeup 适配器：远端地址、个人令牌文件和云效 OpenAPI 的 changeRequests 形状。
 
 Input:  Codeup 远端 URL、实例配置 platforms.codeup / 旧键 tasks.codeup_token、合并请求参数
-Output: RepoRef、MergeRequest、凭据路径声明；评审事件、CI、合并状态和云端克隆能力按现状为无
+Output: RepoRef、MergeRequest、凭据路径声明、按编号取合并请求代码的引用（review_ref）；评审事件、CI、合并状态和云端克隆能力按现状为无
 Pos:    app/platforms/ 的平台适配器。建合并请求由 tasks_finish 走这里（MR-C2）：先 GET repository，再 POST changeRequests，只建草稿
 """
 
@@ -12,12 +12,25 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .base import Caps, MRLink, MergeRequest, Platform, RepoRef, is_local, tr
+from .base import Caps, MRLink, MergeRequest, MrLookupError, Platform, RepoRef, is_local, tr
 
 DEFAULT_TOKEN = "~/.config/codeup/token"
 DEFAULT_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 # 本地裸仓库的路径（可带 file://），目录是 …/codeup.aliyun.com/<org>/<repo>：测试和离线替身按 GitHub 镜像同一套认法
 MIRROR = re.compile(r"^(?:file://)?(?:.*/)?codeup\.aliyun\.com/([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+
+
+class CodeupApiError(SystemExit):
+    """云效接口回了 HTTP 错误。它还是原来的那个 SystemExit（消息、code 都不变，建合并请求等调用方的行为不变），
+    多带状态码 status 和接口回的正文 detail：取合并请求分支这条路据此说人话。"""
+    def __init__(self, status, detail=""):
+        super().__init__(tr("zh", "platform.codeup.api_error", code=status, detail=detail))
+        self.status, self.detail = str(status or ""), str(detail or "")
+
+
+def _http_why(status):
+    """接口的状态码 → 原因码。404：仓库或合并请求不存在（读不了它的令牌也回 404）；401、403：令牌无效或没权限；其余认不出。"""
+    return {"404": "missing", "401": "no_access", "403": "no_access"}.get(str(status or ""), "unknown")
 
 
 class CodeupPlatform(Platform):
@@ -49,25 +62,39 @@ class CodeupPlatform(Platform):
         return MRLink(repo=ref, number=m.group(2), url=text.split("?", 1)[0].split("#", 1)[0]) if ref else None
 
     def mr_refs(self, link, run=None, cfg=None, api=None):
-        """经云效 OpenAPI 取源分支和目标分支。先按路径查仓库号，再 GET changeRequests/<localId>。"""
+        """经云效 OpenAPI 取源分支和目标分支。先按路径查仓库号，再 GET changeRequests/<localId>。
+        查不到时抛 MrLookupError（是 ValueError）：接口的 HTTP 错误按状态码认原因，令牌文件没有或读不了、网络不通各认各的；
+        平台原话只带接口回的正文，不带异常原文（令牌文件的路径在里头）。接口的 SystemExit 到这里为止，不往取仓库的路上漏。"""
         if isinstance(link, str): link = self.parse_mr_url(link)
         if not isinstance(link, MRLink) or link.repo.platform != self.name: raise ValueError("not a Codeup merge-request link")
         call = api or self.api
         base = self.api_base(cfg)
         token_path = self.token_path(cfg)
         org = link.repo.path.split("/", 1)[0]
-        try:
-            data = call("GET", base + "/" + org + "/repositories/" + urllib.parse.quote(link.repo.path, safe=""), token_path=token_path)
-            rid = data.get("id")
-            if not rid: raise ValueError("repository missing")
-            data = call("GET", base + "/" + org + "/repositories/" + str(rid) + "/changeRequests/" + str(link.number), token_path=token_path)
-        except SystemExit: raise
-        except Exception as e:
-            raise ValueError("Codeup merge-request lookup failed") from e
+
+        def get(path):
+            """一次接口调用。接口的 SystemExit（HTTP 错误）到这里为止：按状态码认原因、只带接口回的正文；不往取仓库的路上漏。
+            别的错不带异常原文（令牌文件的路径在里头）：网络不通、回的不是 JSON 各认各的，认不出的归 unknown。"""
+            try: return call("GET", path, token_path=token_path)
+            except SystemExit as e: raise MrLookupError(_http_why(getattr(e, "status", "")), getattr(e, "detail", "")) from None
+            except OSError as e:   # 令牌文件没有或读不了是 no_token；其余（URLError、超时、连接断开）是网络不通。都不带异常原文
+                token = os.path.expanduser(token_path)
+                raise MrLookupError("offline" if os.path.isfile(token) and os.access(token, os.R_OK) else "no_token") from e
+            except ValueError as e: raise MrLookupError("bad_reply") from e
+            except Exception: raise MrLookupError("unknown") from None
+
+        data = get(base + "/" + org + "/repositories/" + urllib.parse.quote(link.repo.path, safe=""))
+        rid = data.get("id") if isinstance(data, dict) else None
+        if not rid: raise MrLookupError("missing")
+        data = get(base + "/" + org + "/repositories/" + str(rid) + "/changeRequests/" + str(link.number))
         source = str(data.get("sourceBranch") or (data.get("source") or {}).get("branch") or "")
         target = str(data.get("targetBranch") or (data.get("target") or {}).get("branch") or "")
-        if not source or not target: raise ValueError("Codeup merge-request branches missing")
+        if not source or not target: raise MrLookupError("bad_reply")
         return source, target
+
+    def review_ref(self, number):
+        """按编号取这个合并请求代码的远端引用：refs/changes/<编号>/head，编号就是链接里的编号。源分支删了它也在，内容是最后一版。"""
+        return f"refs/changes/{int(number)}/head"
 
     def token_path(self, cfg=None):
         own = self.config(cfg or {})
@@ -89,7 +116,7 @@ class CodeupPlatform(Platform):
             with urllib.request.urlopen(req, timeout=30) as r: return json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
-            raise SystemExit(tr("zh", "platform.codeup.api_error", code=e.code, detail=detail))
+            raise CodeupApiError(e.code, detail)
 
     def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None, api=None):
         """建草稿合并请求：先 GET repository（拿仓库编号和默认分支），再 POST changeRequests。run、cwd 是调用方给所有平台的，这里用不着。"""
