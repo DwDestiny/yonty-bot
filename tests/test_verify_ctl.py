@@ -2,7 +2,9 @@
 real 模式解析不到真 claude 时 start 直接报错并把这个实例收掉（没装 Claude Code 的机器、没放回登录态的沙箱）；
 ctl member 被产品层拒了时回执 ok 是 false（产品层不带 error 键的 ok=false 不被 HTTP 包装盖成 true）。
 ctl hook-add 走主人私聊建监听的路径、hook-send 打真 HTTP（签对触发、签错被拒）；ctl task-cmd 以任务身份跑 tasks.py
-（真身份套接字，停后套接字和进程不残留）；容器矩阵的包安装重试（假 apt-get：首次失败再来成功、三次失败照旧失败）。
+（真身份套接字，停后套接字和进程不残留）；stop 在服务被强杀（kill -9）后按目录收干净、被 kill -STOP 卡住时
+先 TERM 等 5 秒再 KILL、pid 被别的进程占了不误杀、再 stop 一次回人话；服务卡住时 task-cmd 在时限加 30 秒内回人话；
+容器矩阵的包安装重试（假 apt-get：首次失败再来成功、三次失败照旧失败）。
 
 Input:  .agents/skills/verify-yonty-bot/ctl 起的一次性临时实例；实例自己的假 claude
 Output: unittest 结果
@@ -15,10 +17,12 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 import unittest
 import urllib.request
@@ -423,6 +427,153 @@ class CtlHookAndIdentityTest(unittest.TestCase):
         self.assertFalse(sock.exists(), '停了以后身份套接字不能残留')
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
             self.assertNotEqual(0, c.connect_ex(str(sock)), '停了以后身份套接字连不上')
+
+
+class CtlStopRecoveryTest(unittest.TestCase):
+    """ctl stop 在实例被强杀/卡死/pid 被占时的收尾：按 pid 核对身份、卡死先 TERM 等 5 秒再 KILL、只删自己临时目录下
+    yonty-verify- 的真目录、不误杀别人的进程；收干净退出码 0 并写明“服务已经不在，按目录收的”，再 stop 一次回人话。"""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        root = Path(self.td.name)
+        home, tmp = root / 'home', root / 'tmp'
+        home.mkdir(); tmp.mkdir()
+        self.home, self.tmp = home, tmp
+        self.env = dict(os.environ, HOME=str(home), TMPDIR=str(tmp))
+
+    def run_ctl(self, *args, timeout=60):
+        return subprocess.run([str(CTL), *args], capture_output=True, text=True, timeout=timeout, env=self.env)
+
+    def start(self, name):
+        r = self.run_ctl('start', '--name', name)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        self.addCleanup(self.finish, start)
+        return start
+
+    def finish(self, start):
+        # 测试失败时也别留下自己起的进程或目录；收尾走 ctl stop（它自己核对 pid 身份，不误杀）。
+        run, base = start.get('run'), start.get('base')
+        if run and os.path.exists(run):
+            self.run_ctl('stop', '--run', run, timeout=40)
+            shutil.rmtree(run, ignore_errors=True)
+        if base and os.path.isdir(base):
+            shutil.rmtree(base, ignore_errors=True)
+
+    def wait_gone(self, pid, seconds=5):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            try:
+                st = proc_stat(pid)
+                if not st or st[0] == 'Z':
+                    return True
+            except Exception:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_stop_after_kill_9_cleans_dirs_and_says_so(self):
+        """ctl start 后 kill -9 服务进程，stop 按 server.json 的 pid 核对已经不在：收掉临时实例目录和运行目录，退出码 0，
+        回执写明“服务已经不在，按目录收的”，ident.sock 随实例目录一起消失。"""
+        start = self.start('unittest-stop-kill9')
+        run, pid, base, inst = start['run'], start['pid'], start['base'], start['instance']
+        sock = Path(inst) / 'state' / 'ident.sock'
+        self.assertTrue(sock.exists())
+        os.kill(pid, signal.SIGKILL)
+        self.assertTrue(self.wait_gone(pid), 'kill -9 后服务进程应退出')
+        r = self.run_ctl('stop', '--run', run, timeout=30)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        stop = json.loads(r.stdout)
+        self.assertTrue(stop['ok'], stop)
+        self.assertTrue(stop['pid_exited'])
+        self.assertTrue(stop['instance_dir_deleted'])
+        self.assertTrue(stop['run_dir_deleted'])
+        self.assertIn('服务已经不在', stop.get('note', ''))
+        self.assertIn('按目录收的', stop.get('note', ''))
+        self.assertEqual([], stop.get('left'))
+        self.assertFalse(os.path.exists(base))
+        self.assertFalse(os.path.exists(inst))
+        self.assertFalse(sock.exists())
+        self.assertFalse(os.path.exists(run))
+
+    def test_stop_after_sigstop_kills_hung_service_and_cleans_dirs(self):
+        """kill -STOP 卡住服务（ping 超时）：stop 先 SIGTERM 等 5 秒再 SIGKILL，然后按目录收干净，退出码 0。"""
+        start = self.start('unittest-stop-hung')
+        run, pid, base, inst = start['run'], start['pid'], start['base'], start['instance']
+        os.kill(pid, signal.SIGSTOP)
+        t0 = time.time()
+        r = self.run_ctl('stop', '--run', run, timeout=35)
+        elapsed = time.time() - t0
+        self.assertLess(elapsed, 30, '卡死时 stop 不能无限等：' + r.stderr + r.stdout)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        stop = json.loads(r.stdout)
+        self.assertTrue(stop['ok'], stop)
+        self.assertIn('服务已经不在', stop.get('note', ''))
+        hung = stop.get('hung_service') or {}
+        self.assertTrue(hung.get('term_sent'), hung)
+        self.assertTrue(hung.get('kill_sent'), 'SIGTERM 等 5 秒后还在就要 SIGKILL：' + json.dumps(hung, ensure_ascii=False))
+        self.assertTrue(stop['pid_exited'])
+        self.assertTrue(stop['instance_dir_deleted'])
+        self.assertTrue(stop['run_dir_deleted'])
+        self.assertTrue(self.wait_gone(pid))
+        self.assertFalse(os.path.exists(base))
+        self.assertFalse(os.path.exists(inst))
+        self.assertFalse(os.path.exists(run))
+
+    def test_stop_does_not_kill_pid_occupied_by_other_process(self):
+        """server.json 记的 pid 被别的进程占了（启动时间/命令行对不上）：当成已退出，绝不杀它，只按目录收并标明 pid 被占。"""
+        start = self.start('unittest-stop-reused')
+        run, pid, base = start['run'], start['pid'], start['base']
+        os.kill(pid, signal.SIGKILL)
+        self.assertTrue(self.wait_gone(pid))
+        sleeper = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(lambda: (sleeper.poll() is None and sleeper.kill(), sleeper.wait()))
+        meta_path = Path(run) / 'server.json'
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        meta['pid'] = sleeper.pid
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding='utf-8')
+        r = self.run_ctl('stop', '--run', run, timeout=30)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        stop = json.loads(r.stdout)
+        self.assertTrue(stop['ok'], stop)
+        self.assertIsNone(sleeper.poll(), 'pid 被别的进程占了，绝不杀别人的进程')
+        self.assertTrue(stop.get('pid_reused'), stop)
+        self.assertFalse(os.path.exists(base))
+        self.assertFalse(os.path.exists(run))
+
+    def test_stop_again_tells_human_already_stopped(self):
+        """收干净后再 stop 一次：回 ok:false 加一句人话（已经收过尾、不用再 stop），不是 TimeoutError 也不是堆栈。"""
+        start = self.start('unittest-stop-twice')
+        run = start['run']
+        first = self.run_ctl('stop', '--run', run, timeout=30)
+        self.assertEqual(0, first.returncode, first.stderr + first.stdout)
+        second = self.run_ctl('stop', '--run', run, timeout=30)
+        self.assertEqual(1, second.returncode, second.stderr + second.stdout)
+        out = json.loads(second.stdout)
+        self.assertFalse(out['ok'])
+        self.assertTrue(out.get('already_stopped'))
+        self.assertIn('已经收过尾', out.get('error', ''))
+        self.assertIn('不用再 stop', out.get('error', ''))
+        self.assertNotIn('Traceback', second.stderr)
+
+    def test_task_cmd_returns_human_within_deadline_when_service_hung(self):
+        """服务卡住时 task-cmd 自己也要在 --timeout 加 30 秒内回一句人话（服务可能卡住、先用 stop 收掉），不只是 TimeoutError。"""
+        start = self.start('unittest-taskcmd-hung')
+        run, pid = start['run'], start['pid']
+        fired = self.run_ctl('fire', '--run', run, '--member', '负责人', '--title', 'probe', '--brief', '卡住探针')
+        self.assertEqual(0, fired.returncode, fired.stderr + fired.stdout)
+        os.kill(pid, signal.SIGSTOP)
+        t0 = time.time()
+        r = self.run_ctl('task-cmd', '--run', run, '--task', 'proj#1', '--timeout', '0.5', '--', 'handback', '--verdict', 'done', timeout=40)
+        elapsed = time.time() - t0
+        self.assertLessEqual(elapsed, 30.5, '要在时限加 30 秒内回来：' + r.stderr + r.stdout)
+        self.assertEqual(1, r.returncode, r.stderr + r.stdout)
+        out = json.loads(r.stdout)
+        self.assertFalse(out['ok'])
+        self.assertIn('服务可能卡住', out.get('error', ''))
+        self.assertIn('stop', out.get('hint', ''))
+        self.assertNotIn('Traceback', r.stderr)
 
 
 class CiContainerPkgRetryTest(unittest.TestCase):

@@ -123,7 +123,7 @@ EOF2
 ./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/stop.json
 ```
 
-只关自己 start 出来的这一个实例（按运行目录里的 pid，绝不按进程名杀）。`stop` 会等进程真的退出再返回，并在回执里给核对结果：`pid_exited: true`、`instance_dir_deleted: true`、`run_dir_deleted: true`。默认删掉整个运行目录；加 `--keep` 才保留运行目录和里面的 `server.log`，这时 `run_dir_kept: true`、`run_dir_deleted: false`。核对没过时 `stop` 返回非 0，并保留现场。
+只关自己 start 出来的这一个实例（按运行目录里的 pid，核对其启动时间和命令行，绝不按进程名杀，也不误杀占了这个 pid 的别的进程）。`stop` 会等进程真的退出再返回，并在回执里给核对结果：`pid_exited: true`、`instance_dir_deleted: true`、`run_dir_deleted: true`。实例被 `kill -9` 后 `stop` 会核对 pid 已经不在了，直接按目录收掉临时实例目录和运行目录（回执 `note` 写「服务已经不在，按目录收的」）；进程还在但 ping 超时（如 `kill -STOP` 卡住）时先 SIGTERM、等 5 秒、再 SIGKILL，然后走同一条目录收尾。默认删掉整个运行目录；加 `--keep` 才保留运行目录和里面的 `server.log`，这时 `run_dir_kept: true`、`run_dir_deleted: false`。核对没过时 `stop` 返回非 0，并在 `left` 里列出剩了什么、保留现场。
 
 收尾不删证据：`_tmp/verify/evidence/` 下的文件还在原处。要独立复核（默认不带 `--keep` 时）：
 

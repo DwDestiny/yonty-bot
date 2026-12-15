@@ -83,5 +83,6 @@ real 模式起不来的样子：PATH 上解析不到真 claude（没装 Claude C
 - 判成败看 `ok`：`ctl member` 被产品层拒了，回执是 `ok: false` 加 `msg`，没有 `error` 键，退出码是 1。
 - `wait` 超时返回 `settled: false` 不是工具坏了：是有任务没跑完，`active` 里是谁卡着，再用 `tasks`、`state` 看。反过来 `settled: true` 也只说明没有 approved/running 的任务了，不是任务成了：假模式下 `fire` 起的活经拍子跑完是 `lost`（假成员只回一句「收到」，不交回），要看真交回得用 `--agents real`。
 - `restart` 不重读 `--cfg`：`--cfg` 只在 `start` 时合进实例的 `config.json`；要换配置，改实例目录（start 回执的 `instance`）里的 `config.json` 再 `restart`。
-- 对已经收掉的运行目录再 `stop`，回的是 `ok: false` 加「连不上实例」：实例已经收了，不用再收。
+- 对已经收掉的运行目录再 `stop`，回的是 `ok: false` 加「已经收过尾，不用再 stop」：实例已经收了，不用再收。
+- 实例被强杀（`kill -9`）后 `stop` 按 `server.json` 里的 pid 核对身份（启动时间和命令行，pid 被别的进程占了就当已退出、不误杀），收掉临时实例目录和运行目录，回执 `note` 写「服务已经不在，按目录收的」，收干净退出码 0；服务被 `kill -STOP` 卡住（ping 超时）时先 SIGTERM 等 5 秒再 SIGKILL，然后按同一路径收。
 - real 模式的 doctor 和假模式不是同一张单：核的是「假 IM/系统命令在 PATH 最前」和「主控用真智能体（实例外的 claude）」。用 `--cfg` 开了旁听去验 `ambient`，doctor 的「不连真服务」一项会红——验证实例默认不连真服务，这一项是按实例配置里旁听关没关判的。
