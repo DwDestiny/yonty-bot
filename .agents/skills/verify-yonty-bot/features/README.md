@@ -24,5 +24,7 @@
 18. [上手向导](setup-wizard.md)：`scripts/setup.py` 交互或 `--answers` 生成实例；飞书应用配置进实例自己的 lark-cli 目录、服务起 lark-cli 带上它；登录判定、换入和回滚
 19. [任务取项目外仓库](fetchrepo.md)：tasks.py fetch、同组织直取、跨组织主人批准、MR 源目标分支、只读副本和凭据边界
 20. [群里的活带来由](group-source.md)：转交时记来由（服务给主控看过的消息原文）、handoff --of 指明主人那一句、tasks.py chatlog 读来源会话
+21. [服务入口：bridge.py 的命令行](bridge-cli.md)：带错参数打印用法并非零退出；同实例服务在跑时第二份拒绝启动、不动身份套接字
+22. [公开仓库可见性缓存](repo-visibility.md)：任务开工时后台刷新（refresh_visibility），发帖护栏只读缓存，判不出的按公开算
 
 命令面的对账由 `python3 -m unittest tests.test_featmap_ratchet` 管：tasks.py 的 --do 动词、无 --do 子命令、命令登记面和实现里直接答的斜杠命令、docs/config.md 列的用户可改配置键、CHANGELOG 未发布段每一条、ctl 子命令，缺地图条目（或登记的例外）会直接红，照着报错补到对应文件。还没写进地图的整块功能：旁听、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、动作、复盘；完整升级流程（升级回执已写在[斜杠命令](slash-commands.md)）。

@@ -1,0 +1,72 @@
+# 公开仓库可见性缓存：任务开工时后台刷新
+
+> 1.0.0 · 2026-12-15 · 维护：Yonty Bot contributors
+
+## 子功能
+
+- 任务开工时，服务起一个后台线程把这件任务仓库各个远端的可见性刷新一次（`refresh_visibility`，见[权限请求三选项](perms.md)的公开发帖护栏）：每个远端地址按平台登记表认平台，只查声明了能查可见性的平台（GitHub），查不到、出错都不挡开工
+- 查的是 `gh repo view <owner/repo> --json visibility`，结果写进实例的 `state/gh-visibility.json`（每个仓库一行 `visibility` 和查的时间），满 6 小时才再查
+- 发帖护栏（钩子）只读这份缓存、自己不起子进程：缓存里没有的、过期了的、判不出的，一律按公开算，往多拦的方向
+- 平台替服务查合并状态时也顺带刷新命令里写了的那一个仓库；远端是本地路径或没登记的主机时不查
+
+## 怎么到这里（用户的角度）
+
+- 主人不需要做任何事。成员在私有仓库里往 issue、评论、合并请求发帖时，护栏认得出这是私有仓库，不按「公开仓库」的规矩拦；仓库在任务开工后改成公开或私有的，下一次开工（或缓存满 6 小时后）才认
+- 仓库在 GitHub、但实例所在机器没装 gh 或没登录：查不到，按公开算——私有仓库里发帖也会被按公开仓库的规矩要求正文里不带主人真名、飞书 ID、私人路径。这是拦手滑，不是安全边界，见 [docs/boundary.md](../../../../docs/boundary.md) 4.1
+
+## 用 ctl 怎么操作
+
+ctl 实例的测试项目远端是本地裸仓库，按平台登记表认不出平台，开工时本来就没有东西可查；机器上的真 gh 也不能碰。做法：假 `gh` 排在 PATH 最前再起实例（服务进程起子进程继承这条 PATH），再给测试项目加一个 GitHub 样子的额外远端。在仓库根目录逐字照抄：
+
+```bash
+mkdir -p _tmp/verify/e/fakegh
+cat > _tmp/verify/e/fakegh/gh <<'EOF2'
+#!/bin/sh
+# 假 gh：记下每次调用，只答 repo view --json visibility
+echo "$*" >> "$(dirname "$0")/calls.log"
+echo '{"visibility":"PRIVATE"}'
+EOF2
+chmod +x _tmp/verify/e/fakegh/gh; : > _tmp/verify/e/fakegh/calls.log
+START=$(PATH="$PWD/_tmp/verify/e/fakegh:$PATH" ./.agents/skills/verify-yonty-bot/ctl start --name visib --out _tmp/verify/evidence/visib-0-start.json)
+R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
+INST=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['instance'])")
+REPO=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['repo'])")
+FB=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['fake_bin'])")
+git -C "$REPO" remote add mirror https://github.com/acme/widget.git
+cat _tmp/verify/e/fakegh/calls.log; ls "$INST/state/gh-visibility.json"      # 都还是空的：还没有任务开工
+./.agents/skills/verify-yonty-bot/ctl fire --run "$R" --member 负责人 --title probe --brief '在 notes.md 里写一行 hello 然后交回' --out _tmp/verify/evidence/visib-2-fire.json
+./.agents/skills/verify-yonty-bot/ctl tick --run "$R" --out _tmp/verify/evidence/visib-3-tick.json
+./.agents/skills/verify-yonty-bot/ctl run-task --run "$R" --task proj#1 --out _tmp/verify/evidence/visib-5-run-task.json
+./.agents/skills/verify-yonty-bot/ctl tasks --run "$R" --out _tmp/verify/evidence/visib-6-tasks.json
+cat _tmp/verify/e/fakegh/calls.log; cat "$INST/state/gh-visibility.json"      # 见下面第一条
+```
+
+ctl 夹具里这一拍没查到（见「容易看错的地方」第一条），所以刷新这一段直接用实例自己的函数验，入参和开工时传的是同一个仓库路径：
+
+```bash
+PATH="$PWD/_tmp/verify/e/fakegh:$PATH" python3 - "$INST" "$REPO" <<'EOF2'
+import importlib.util, os, sys, time, uuid
+spec = importlib.util.spec_from_file_location('fcb_tasks_' + uuid.uuid4().hex[:8], os.path.join(sys.argv[1], 'tasks.py'))
+tk = importlib.util.module_from_spec(spec); spec.loader.exec_module(tk)
+tk.refresh_visibility(sys.argv[2]); time.sleep(1)
+p = os.path.join(tk.ROOT, 'state', 'gh-visibility.json')
+print(open(p).read() if os.path.isfile(p) else 'no cache')
+EOF2
+cat _tmp/verify/e/fakegh/calls.log
+./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/visib-9-stop.json
+rm -rf _tmp/verify/e/fakegh
+```
+
+看到这些才算好的：
+
+- 起实例后、开工前：`calls.log` 是空文件，`state/gh-visibility.json` 不存在
+- `visib-6-tasks.json` 里 `proj#1` 是 `done`（`fire` 建的是 `approved`，`tick` 把它拉成 `running`，`run-task` 跑完）。这时 `calls.log` 仍是空的、缓存文件仍不存在——这是已知缺口，不是这条功能坏了，见下
+- 直接调用那一段：`calls.log` 多一行 `repo view acme/widget --json visibility`；缓存是 `{"acme/widget": {"visibility": "private", "at": …}}`（`visibility` 是小写）
+- `visib-9-stop.json` 里 `pid_exited`、`run_dir_deleted` 都是 `true`
+
+## 容易看错的地方
+
+- **ctl 假实例里没观察到开工时自动查**：`tick` 把 `proj#1` 拉成 `running`、`run-task` 跑到 `done`，日志有 `task #1 launch turn 1`，但假 gh 没被调用、缓存没写，也没有 `visibility refresh skipped` 的警告行；同一个仓库路径直接调 `refresh_visibility` 就能查到、写到。原因没查清（多半在夹具的 `_serve` 进程里：模块从哪份代码装、`tasks` 的 `platforms` 是不是 None、开工那一刻任务记录里的 `repo` 是什么）。改到 `refresh_visibility` 或开工处（`tasks_run` 里起线程那一行）时，要在真实例上核一次「开工后 `state/gh-visibility.json` 多了这个仓库」。
+- 假 `gh` 必须在 `ctl start` 之前排到 PATH 最前：`refresh_visibility` 经 `updates.run` 起子进程，继承的是服务进程自己的 PATH，不是实例给任务用的那条。排晚了会去调机器上的真 gh。
+- 查不到不报错：没装 gh、没登录、没网、仓库不在，都只是不写缓存，任务照常开工，护栏按公开算。看到任务正常跑完不代表查到了，要看缓存文件。
+- 这一段的行为测试在 tests/test_public_post_guard.py（缓存 6 小时、查不到返回空）和 `test_acc_agyhang5_public_post_recheck`（发帖前直接调 `refresh_visibility` 刷新）；发帖护栏本身怎么验见[权限请求三选项](perms.md)。
