@@ -152,6 +152,28 @@ class OutboxTest(Box):
         r = self.box(self.tp('act', 'ask', '--n', 'x')); self.assertNotEqual(r.returncode, 0); self.assertIn('不合规', r.stderr)
         self.assertEqual((self.e.inst / 'ran.txt').read_text().count('RAN'), 1); self.assertFalse(self.actions())
 
+    def test_catastrophic_action_param_regex_times_out_without_holding_service(self):
+        """成员能控制动作参数文本，正则来自登记：校验也在可杀掉的子进程里。灾难性正则跑的时候，另一条普通校验照旧立刻返回。"""
+        d = self.e.inst / 'actions'
+        (d / 'slow.json').write_text(json.dumps({'script': 'true', 'params': {'x': '(a+)+$'}, 'danger': ''}), encoding='utf-8')
+        (d / 'quick.json').write_text(json.dumps({'script': 'true', 'params': {'x': '^[a-z]+$'}, 'danger': ''}), encoding='utf-8')
+        acts = self.t._mod('actions')
+        self.addCleanup(setattr, acts, 'RX_TIMEOUT', acts.RX_TIMEOUT); acts.RX_TIMEOUT = 0.45
+        sender, got = {'ref': '主控', 'owner': True, 'label': '主控'}, []
+        def evil():
+            try: acts.request(self.t, 'slow', {'x': 'a' * 28 + 'b'}, sender, direct=True)
+            except ValueError as e: got.append(str(e))
+        th = threading.Thread(target=evil); th.start()
+        time.sleep(0.12)
+        t0 = time.time()
+        ok, msg = acts.request(self.t, 'quick', {'x': 'abc'}, sender, direct=True)
+        cost = time.time() - t0
+        th.join(5)
+        self.assertTrue(ok, msg)
+        self.assertLess(cost, 0.8, f'灾难性正则占着服务进程：{cost:.2f}s')
+        self.assertFalse(th.is_alive())
+        self.assertTrue(got and '正则太慢' in got[0], got)
+
     def test_send_is_limited_to_scope_target(self):
         self.serve()
         r = self.box(self.tp('send', '--to', '主控', '--kind', '问题', '--text', 'OB-1')); self.assertEqual(r.returncode, 0, r.stderr)

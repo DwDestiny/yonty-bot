@@ -4,7 +4,7 @@ Input:  test_ops_cmds.Harness 的临时实例；假 Claude 在一轮里真的跑
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, re, shlex, socket, sys, time, tracemalloc, unittest
+import json, os, re, shlex, socket, subprocess, sys, threading, time, tracemalloc, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_ops_cmds as OC
 import test_accept_flow as A
@@ -41,6 +41,22 @@ class Grant(OC.Harness):
         try: r = self.run_cmd(['grant', '--do', 'read', *args])
         finally: self.b.ungrant(os.getpid())
         return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def read_cli_proc(self, args, key='p2p:oc_p', svc=True, interactive=True, task=None):
+        """同 read_cli，但每条命令单独占一个进程号：两条命令能真同时问服务（登记按来访进程的父链认）。"""
+        tok = self.b.box_open(key, None, svc=svc)
+        self.b.box_expect(tok, OC.bash('python3 tasks.py grant --do read'))
+        with self.b.BOX_LOCK:
+            if tok in self.b.BOXES: self.b.BOXES[tok]['interactive'] = interactive; self.b.BOXES[tok]['svc'] = svc
+        shim = 'import os,sys,time; time.sleep(0.15); os.execv(sys.executable, [sys.executable, sys.argv[1], *sys.argv[2:]])'
+        p = subprocess.Popen([sys.executable, '-c', shim, str(self.e.inst / 'tasks.py'), 'grant', '--do', 'read', *args],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.e.clean_env())
+        self.b.grant(p.pid, {'task': task} if task else {'key': key, 'box': tok})
+        try: out, _err = p.communicate(timeout=20)
+        finally: self.b.ungrant(p.pid)
+        row = json.loads(out.strip().splitlines()[-1])
+        row['_rc'], row['_stderr'] = p.returncode, _err
+        return row
 
     def approved_file(self, path=None):
         self.ask(path or self.f); self.approve('g1')
@@ -213,6 +229,37 @@ class Grant(OC.Harness):
         self.assertIn(str(jf), audit); self.assertIn('read', audit); self.assertNotIn('第1句', audit)
 
 
+    def test_catastrophic_grep_times_out_and_service_stays_responsive(self):
+        """回溯型正则在服务进程里跑会把 GIL 占死：匹配要在能杀掉的子进程里；它慢慢算的时候，别的读取请求照样马上有回音。"""
+        evil = self.notes / 'evil.log'
+        evil.write_text('a' * 24 + 'b\nplain line\n', encoding='utf-8')   # 24 个 a 在当前实现里约算 3 秒：红测试能自己收尾，不留死线程
+        self.approved_file(evil)
+        G = self.b.grants
+        had, old = hasattr(G, 'GREP_TIMEOUT'), getattr(G, 'GREP_TIMEOUT', None)
+        G.GREP_TIMEOUT = 0.45   # 产品默认是 10 秒；测试只验证“到点就杀”，不把整套测试拖慢
+        self.addCleanup(lambda: setattr(G, 'GREP_TIMEOUT', old) if had else delattr(G, 'GREP_TIMEOUT'))
+        got, broken = [], []
+        def run_evil():
+            try: got.append(self.read_cli_proc(['--id', 'g1', '--file', str(evil), '--grep', '(a+)+$']))
+            except Exception as e: broken.append(e)
+        th = threading.Thread(target=run_evil)
+        evil_t0 = time.monotonic()
+        th.start()
+        time.sleep(0.35)   # 等那条请求进到匹配阶段
+        t0 = time.monotonic()
+        probe = self.read_cli_proc(['--id', 'g1'])
+        probe_cost = time.monotonic() - t0
+        th.join(8)
+        self.assertFalse(th.is_alive(), '超时后读取命令还在等')
+        self.assertEqual(broken, [])
+        self.assertEqual(len(got), 1, got)
+        self.assertTrue(probe['ok'], probe)
+        self.assertLess(probe_cost, 1.5, f'灾难性正则匹配时服务不应答别的请求：{probe_cost:.2f}s')
+        self.assertFalse(got[0]['ok'], got[0])
+        self.assertIn('这个正则太慢', got[0]['error'])
+        self.assertIn('--since', got[0]['error'])
+        self.assertLess(time.monotonic() - evil_t0, 1.5)   # 编译预检和真正扫描共用同一个总时限，不是两段各自计时
+
     def test_sparse_300mb_file_pages_stream_without_loading_it(self):
         big = self.notes / 'sparse.jsonl'
         with open(big, 'wb') as f:
@@ -245,6 +292,230 @@ class Grant(OC.Harness):
         self.assertEqual(got, body)
         self.assertLess(len(r['msg']), 30_000)
 
+
+    def ref_grep_rows(self, path, pattern, first=1, since=0):
+        """改动前 _grep_span 的判法（逐行、短行整行、长行 64KB 块带 4096 字节重叠）：拿来和匹配子进程回的行段逐行对。"""
+        G, rx, out = self.b.grants, re.compile(pattern), []
+        with G._open_read(path) as f:
+            for n, start, end in G._line_spans(path):
+                if n < first: continue
+                if since:
+                    head = G._read_span(f, start, end, 0, 4096)
+                    if G._line_ts(head) < since: continue
+                size = end - start
+                if size <= 2 * 1024 * 1024:
+                    hit = bool(rx.search(G._read_span(f, start, end).decode('utf-8', 'replace')))
+                else:
+                    pos, carry, hit = 0, b'', False
+                    while pos < size:
+                        chunk = G._read_span(f, start, end, pos, 64 * 1024)
+                        if not chunk: break
+                        data = carry + chunk
+                        if rx.search(data.decode('utf-8', 'replace')): hit = True; break
+                        carry = data[-4096:]; pos += len(chunk)
+                if hit: out.append((n, start, end))
+        return out
+
+    def scan_rows(self, path, pattern, first=1, since=0):
+        G = self.b.grants
+        with G._open_read(path) as f:
+            scan = G._GrepScan(self.t._me(), f.fileno(), pattern, first, since)
+            try: return list(scan)
+            finally: scan.close()
+
+    def test_grep_child_rows_match_old_line_by_line_results(self):
+        """匹配子进程和旧 _grep_span 逐行一致：普通关键字、锚点、分组、中文、忽略大小写、\\r、空文件、最后一行没换行、跨 1MB 行块和 64KB 匹配块的长行。"""
+        empty = self.notes / 'empty.log'; empty.write_bytes(b'')
+        self.assertEqual(self.scan_rows(empty, 'x'), [])
+
+        f = self.notes / 'lines.log'
+        longline = bytearray(b'x' * (2 * 1024 * 1024 + 80 * 1024))
+        needle = b'Q' * 4100   # 跨过第一个 64KB 匹配块边界，长度也压到 4096 字节重叠之外
+        at = 64 * 1024 - 2000
+        longline[at:at + len(needle)] = needle
+        longline[-12:] = b'x' * 8 + b'TAIL'
+        rows = [
+            '第1句 plain end\r\n',
+            'mixedcase 第2句\n',
+            '第3句 中文关键字\n',
+            '前置 第4句 anchor\r\n',
+            '第5句 ' + 'x' * (1024 * 1024 - 80) + '\n',   # 行本身跨过 1MB 扫描块
+        ]
+        with open(f, 'wb') as out:
+            out.write(''.join(rows).encode('utf-8'))
+            out.write(bytes(longline) + b'\n')
+            out.write('最后没有换行 TAIL'.encode('utf-8'))
+        cases = {
+            'plain': None,
+            r'^第4句': None,
+            r'(第[23]句)': None,
+            '中文关键字': None,
+            '(?i)MIXEDCASE': None,
+            r'end$': None,
+            'Q{4100}': None,
+            r'TAIL$': None,
+        }
+        for pat in cases:
+            with self.subTest(pat=pat):
+                self.assertEqual(self.scan_rows(f, pat), self.ref_grep_rows(f, pat))
+        self.assertEqual(self.scan_rows(f, '没有这个词'), [])
+
+    def test_grep_child_reads_the_live_open_file_while_it_is_appended(self):
+        """文件正在追加：子进程不 reopen、不拿开头那一刻的快照；服务打开的同一个 fd 上后来补齐的行照样按当前字节位置命中。"""
+        f = self.notes / 'appending.log'
+        with open(f, 'wb') as out: out.write(b'x' * (16 * 1024 * 1024))   # 第一行起初还没写完，扫描要跑一小段时间
+        G = self.b.grants
+        with G._open_read(f) as opened:
+            scan = G._GrepScan(self.t._me(), opened.fileno(), 'APPENDED-MARK')
+            try:
+                with open(f, 'ab') as out: out.write(b'\nsecond APPENDED-MARK without newline')
+                rows = list(scan)
+            finally: scan.close()
+        self.assertEqual(rows, self.ref_grep_rows(f, 'APPENDED-MARK'))
+        self.assertEqual(rows and rows[0][0], 2)
+
+    def test_grep_long_line_continuation_stays_readable_and_does_not_scan_ahead(self):
+        """带 --grep 翻长行：第一页照行号命中，照抄下一页命令续读；续行不再判正则。续行自己已经装满一页时，不先扫后面的灾难性正则。"""
+        body = ('abcdef1234' * 20_000)[:200_000]
+        longf = self.notes / 'long-grep.txt'
+        longf.write_text('HEAD\n' + body + '\n' + 'a' * 24 + 'b\n', encoding='utf-8')
+        self.approved_file(longf)
+        first = self.read_cli(['--id', 'g1', '--file', str(longf), '--offset', '2', '--limit', '1', '--grep', 'abcdef'])
+        self.assertTrue(first['ok'], first); self.assertIn('2: abcdef', first['msg'])
+        nxt = next((x[len('下一页：'):] for x in first['msg'].splitlines() if x.startswith('下一页：')), '')
+        self.assertTrue(nxt, first['msg'])
+        G = self.b.grants
+        self.addCleanup(setattr, G, 'GREP_TIMEOUT', G.GREP_TIMEOUT); G.GREP_TIMEOUT = 0.45
+        args = shlex.split(nxt)[3:]
+        t0 = time.monotonic()
+        second = self.read_cli(args)
+        self.assertLess(time.monotonic() - t0, 1.5, '续行已经装满一页时不该继续扫后面的灾难性正则')
+        self.assertTrue(second['ok'], second)
+        self.assertNotIn('这个正则太慢', second.get('error') or second.get('msg') or '')
+        self.assertIn('abcdef', second['msg'])
+        badargs = [('(' if x == 'abcdef' else x) for x in args]
+        bad = self.read_cli(badargs)
+        self.assertFalse(bad['ok'], bad)
+        self.assertIn('正则看不懂', bad['error'])
+
+    def test_bad_grep_error_is_unchanged(self):
+        self.approved_file()
+        r = self.read_cli(['--id', 'g1', '--file', str(self.f), '--grep', '('])
+        self.assertFalse(r['ok'], r); self.assertIn('正则看不懂', r['error'])
+
+    def test_grep_pages_a_sparse_50mb_file_and_no_grep_never_starts_a_child(self):
+        """50 MB 稀疏文本带 --grep 分页：命中都是短行，跨大段空洞翻到后面；照抄下一页能接着读。不带 --grep 的读取不碰匹配子进程入口。"""
+        big = self.notes / 'fifty.sparse'
+        with open(big, 'wb') as out:
+            out.write(b'head\n')
+            for i in range(525):
+                out.seek(out.tell() + 100 * 1024)
+                out.write(b'\n')
+                if i % 100 == 0: out.write(f'bulk{i}\n'.encode())
+        self.assertGreaterEqual(big.stat().st_size, 50 * 1024 * 1024)
+        self.approved_file(big)
+        args = ['--id', 'g1', '--file', str(big), '--grep', r'^bulk\d+$', '--limit', '2']
+        pages = self.follow(args)
+        self.assertEqual(len(pages), 4, [p[1]['msg'][:120] for p in pages])
+        hits = [x.split(':', 1)[0] for _a, r in pages for x in r['msg'].split('\n\n', 1)[1].splitlines()]
+        self.assertEqual(len(hits), 6, hits)
+        self.assertIn('这一段没有内容或没有命中', pages[-1][1]['msg'])
+
+        G = self.b.grants
+        def boom(*a, **kw): raise AssertionError('不带 --grep 也起了匹配子进程')
+        self.addCleanup(setattr, G, '_GrepScan', G._GrepScan); G._GrepScan = boom
+        plain = self.read_cli(['--id', 'g1', '--file', str(big), '--limit', '1'])
+        self.assertTrue(plain['ok'], plain)
+        self.assertIn('head', plain['msg'])
+
+    def approve_task_file(self, t, path):
+        """不走聊天审批卡片，直接记一条批给这个任务的读授权：并发行为测试只关心批准后的读取路径。"""
+        sender = self.t.dl.task_sender(self.t._me(), t)
+        gid, _card, _receipt = self.b.grants.request(self.t._me(), sender, {'read': str(path), 'why': '并发慢正则测试'},
+                                                    {'task': t['id'], 'label': self.t.ref(t)}, '测试')
+        self.b.grants.approve(self.t._me(), gid)
+        return gid
+
+    def test_same_task_slow_grep_requests_are_capped_instead_of_filling_threads(self):
+        """同一个任务同时连发多条灾难性正则：最多放开登记数条，其余当场回“另有匹配在跑”，不叠出一串等待线程和匹配子进程。"""
+        evil = self.notes / 'evil-many.txt'; evil.write_text('a' * 28 + 'b\n', encoding='utf-8')
+        t = self.e.task(status='running', owner=False)
+        gid = self.approve_task_file(t, evil)
+        G = self.b.grants
+        self.addCleanup(setattr, G, 'GREP_TIMEOUT', G.GREP_TIMEOUT); G.GREP_TIMEOUT = 2.5
+        self.addCleanup(setattr, G, 'GREP_WAIT', G.GREP_WAIT); G.GREP_WAIT = 0.3
+        got, broken = [], []
+        def one():
+            try: got.append(self.read_cli_proc(['--id', gid, '--file', str(evil), '--grep', '(a+)+$'], task=t['id']))
+            except Exception as e: broken.append(e)
+        t0 = time.monotonic()
+        ths = [threading.Thread(target=one) for _ in range(6)]
+        for th in ths: th.start()
+        for th in ths: th.join(8)
+        cost = time.monotonic() - t0
+        self.assertEqual(broken, [])
+        self.assertEqual(len(got), 6, got)
+        slow = [x for x in got if '这个正则太慢' in (x.get('error') or '')]
+        busy = [x for x in got if '另有正则匹配还在跑' in (x.get('error') or '')]
+        self.assertLessEqual(len(slow), G.GREP_SCAN_MAX, got)
+        self.assertGreaterEqual(len(busy), 1, got)
+        self.assertLess(cost, 5.5, f'多余请求也等满超时才回，说明它们叠在等待线程里：{cost:.2f}s')
+
+    def test_normal_greps_sent_together_all_get_their_lines(self):
+        """同时来的正常匹配超过上限时排一会儿就轮到，不误退。"""
+        f = self.notes / 'plain-many.txt'; f.write_text('头\n要找的 42\n尾\n', encoding='utf-8')
+        t = self.e.task(status='running', owner=False)
+        gid = self.approve_task_file(t, f)
+        self.addCleanup(setattr, self.b.grants, 'GREP_WAIT', self.b.grants.GREP_WAIT); self.b.grants.GREP_WAIT = 20   # 机器再忙也只验“会等”，不验快慢
+        got = []
+        ths = [threading.Thread(target=lambda: got.append(self.read_cli_proc(['--id', gid, '--file', str(f), '--grep', r'要找的 \d+'], task=t['id']))) for _ in range(6)]
+        for th in ths: th.start()
+        for th in ths: th.join(60)
+        self.assertEqual([True] * 6, [x.get('ok') and '要找的 42' in x['msg'] for x in got], got)
+
+    def write_outbox(self, tid, rows):
+        with open(os.path.join(self.t.tdir(tid), 'outbox.jsonl'), 'a', encoding='utf-8') as f:
+            for r in rows: f.write(json.dumps(r, ensure_ascii=False) + '\n')
+
+    def ack_rows(self, tid):
+        f = os.path.join(self.t.tdir(tid), 'outbox.ack.jsonl')
+        if not os.path.exists(f): return []
+        with open(f, encoding='utf-8') as lines: return [json.loads(x) for x in lines.read().splitlines()]
+
+    def test_outbox_slow_grep_leaves_other_tasks_and_owner_responsive(self):
+        """带 --grep 的慢读在发件箱的慢命令通道里办：匹配进行中，另一个任务的普通读 1 秒内有回执，主人的私聊也照常答。"""
+        evil = self.notes / 'evil-outbox.txt'; evil.write_text('a' * 28 + 'b\n', encoding='utf-8')
+        small = self.notes / 'small-outbox.txt'; small.write_text('SMALL-OUTBOX\n', encoding='utf-8')
+        t1 = self.e.task(status='running', owner=False, scope='x')
+        t2 = self.e.task(status='running', owner=False, scope='x')
+        for n, (t, path) in enumerate(((t1, evil), (t2, small)), 1):
+            self.b.grant(os.getpid(), {'task': t['id']})
+            try: r = self.run_cmd(['grant', '--read', str(path), '--why', '发件箱慢读测试'])
+            finally: self.b.ungrant(os.getpid())
+            self.assertTrue(json.loads(r.stdout.strip().splitlines()[-1])['ok'], r.stdout + r.stderr)
+            self.approve(f'g{n}')
+        G = self.b.grants
+        self.addCleanup(setattr, G, 'GREP_TIMEOUT', G.GREP_TIMEOUT); G.GREP_TIMEOUT = 2.5
+        self.write_outbox(t1['id'], [{'op': 'grant', 'do': 'read', 'id': 'g1', 'file': str(evil), 'grep': '(a+)+$', 'rid': 'a' * 32}])
+        self.write_outbox(t2['id'], [{'op': 'grant', 'do': 'read', 'id': 'g2', 'file': str(small), 'rid': 'b' * 32}])
+        t0 = time.monotonic()
+        self.b.outbox_tick()
+        ack2 = []
+        while time.monotonic() - t0 < 1.0 and not ack2:
+            time.sleep(0.02); ack2 = [x for x in self.ack_rows(t2['id']) if x.get('rid') == 'b' * 32]
+        self.assertTrue(ack2, '慢正则占住了发件箱泵，另一个任务的普通读 1 秒内没有回执')
+        self.assertTrue(ack2[0]['ok'], ack2)
+        self.assertIn('SMALL-OUTBOX', ack2[0].get('msg') or '')
+        t0 = time.monotonic()
+        self.say('主人问一句')
+        self.assertLess(time.monotonic() - t0, 1.0, '慢正则匹配期间主人消息没有照常处理')
+        end = time.monotonic() + 5
+        ack1 = []
+        while time.monotonic() < end and not ack1:
+            time.sleep(0.05); ack1 = [x for x in self.ack_rows(t1['id']) if x.get('rid') == 'a' * 32]
+        self.assertTrue(ack1, '慢正则自己的回执没有写回发件箱')
+        self.assertFalse(ack1[0]['ok'], ack1)
+        self.assertIn('这个正则太慢', ack1[0].get('msg') or '')
 
     def test_scoped_task_uses_same_grant_command_through_outbox(self):
         """沙箱任务看不见身份套接字时也走同一个 grant：发件箱到服务，按任务号申请、批准、分页读。"""

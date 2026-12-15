@@ -15,7 +15,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import hashlib, hmac, json, os, re, secrets, shlex, stat, time
+import hashlib, hmac, json, os, re, secrets, select, shlex, signal, stat, subprocess, threading, time
 from datetime import datetime, timezone
 
 def _load_wfpath():
@@ -402,19 +402,242 @@ def _read_span(f, start, end, pos=0, maxbytes=0):
     return f.read(size)
 
 
-def _grep_span(f, start, end, rx):
-    """流式找一行里的正则命中。短行整行判；长行分块带重叠判，不把几百 MB 攒起来。"""
+GREP_TIMEOUT = 10.0   # 秒：从起子进程到扫完（或扫够这一页）为止的总时限
+GREP_MEM_CAP = 256 * 1024 * 1024   # 匹配子进程的地址空间上限；2 MB 以内的短行会整行解码，留出解释器和管道余量
+GREP_SCAN_MAX = 2   # 同时跑的匹配子进程上限，不让灾难性正则占出一串子进程和等待线程
+GREP_WAIT = 2.0   # 秒：到上限时先等这么久，正常的匹配早跑完了；还没空位才退回
+GREP_SCAN_SEM = threading.BoundedSemaphore(GREP_SCAN_MAX)
+
+
+# 子进程只从已经打开、核对过范围的 fd 读，不按路径再开。stdout 的每一行只回一个命中行段 [行号, 起点, 终点]；
+# 正文仍由服务按这些位置自己读。脚本只用标准库，并且先给自己设内存上限再编译正则。
+_GREP_CHILD = r'''
+import json, os, re, resource, sys
+from datetime import datetime, timezone
+
+
+def spans(fd):
+    n, pos, start = 1, 0, 0
+    size = 1024 * 1024
+    while True:
+        buf = os.pread(fd, size, pos)
+        if not buf: break
+        base = pos
+        ln = len(buf)
+        pos += ln
+        off = 0
+        while True:
+            i = buf.find(b"\n", off)
+            if i < 0: break
+            end = base + i + 1
+            yield n, start, end
+            n += 1
+            start = end
+            off = i + 1
+    if pos > start: yield n, start, pos
+
+
+def read_span(fd, start, end, pos=0, maxbytes=0):
+    size = end - start - pos
+    if size <= 0: return b""
+    if maxbytes: size = min(size, maxbytes)
+    return os.pread(fd, size, start + pos)
+
+
+def hit(fd, start, end, rx):
     size = end - start
     if size <= 2 * 1024 * 1024:
-        return bool(rx.search(_read_span(f, start, end).decode("utf-8", "replace")))
+        return bool(rx.search(read_span(fd, start, end).decode("utf-8", "replace")))
     pos, carry = 0, b""
     while pos < size:
-        chunk = _read_span(f, start, end, pos, 64 * 1024)
+        chunk = read_span(fd, start, end, pos, 64 * 1024)
         if not chunk: break
         data = carry + chunk
         if rx.search(data.decode("utf-8", "replace")): return True
-        carry = data[-4096:]; pos += len(chunk)
+        carry = data[-4096:]
+        pos += len(chunk)
     return False
+
+
+def ts_value(v):
+    try:
+        if v.endswith("Z"): v = v[:-1] + "+00:00"
+        d = datetime.fromisoformat(v)
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+    except ValueError:
+        try: return float(v)
+        except (TypeError, ValueError): return 0
+
+
+def line_ts(fd, start, end):
+    head = os.pread(fd, min(4096, end - start), start)
+    m = re.search(rb'"timestamp"\s*:\s*"([^"]+)"', head)
+    return ts_value(m.group(1).decode("ascii", "ignore")) if m else 0
+
+
+def main():
+    mem = int(sys.argv[1] or 0) if len(sys.argv) > 1 else 0
+    if mem: resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
+    cfg = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    try: rx = re.compile(str(cfg["pattern"]))
+    except MemoryError:
+        sys.stdout.write(json.dumps({"slow": "memory"}, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+        return 0
+    except Exception as e:
+        sys.stdout.write(json.dumps({"bad": str(e) or type(e).__name__}, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+        return 0
+    if cfg.get("check_only"): return 0
+    fd, first = int(cfg["fd"]), int(cfg.get("first") or 1)
+    since = float(cfg.get("since") or 0)
+    for n, start, end in spans(fd):
+        if n < first: continue
+        if since and line_ts(fd, start, end) < since: continue
+        try: found = hit(fd, start, end, rx)
+        except MemoryError:
+            sys.stdout.write(json.dumps({"slow": "memory"}, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+            return 0
+        if found:
+            sys.stdout.write(json.dumps([n, start, end], separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+try: raise SystemExit(main())
+except (MemoryError, OSError, ValueError, re.error): raise SystemExit(2)
+'''
+
+
+class _GrepTimeout(Exception):
+    """匹配子进程到总时限还没扫完（或还没扫够这一页）。"""
+
+
+class _GrepFailed(Exception):
+    """匹配子进程自己没跑成；不带文件内容，原因只给日志级排障用。"""
+
+
+class _GrepBusy(Exception):
+    """同时跑的匹配已经到上限；等了 GREP_WAIT 秒还没空位就退回，免得等待线程越积越多。"""
+
+
+class _GrepBad(Exception):
+    """匹配子进程编译正则失败；编译在服务进程外做，错误文本不带文件内容。"""
+
+
+class _GrepScan:
+    """一个文件的命中行段流。父进程只在 select 上等管道（不拿着 GIL 算正则）；收尾或超时把子进程所在的整个进程组杀掉。"""
+
+    def __init__(self, tk, fd, pattern, first=1, since=0, timeout=None, check_only=False, deadline=None):
+        self.tk, self.p, self.eof, self.buf = tk, None, False, b""
+        self.deadline = deadline if deadline is not None else time.monotonic() + (GREP_TIMEOUT if timeout is None else float(timeout))
+        try:
+            self.p = tk.agents._spawn_group([sys.executable, "-I", "-c", _GREP_CHILD, str(GREP_MEM_CAP)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL, pass_fds=(fd,))
+            payload = json.dumps({"fd": fd, "pattern": pattern, "first": first, "since": since, "check_only": check_only}, ensure_ascii=False).encode("utf-8")
+            self.p.stdin.write(payload)
+            self.p.stdin.close()
+        except Exception:
+            self.close()
+            raise
+
+    def _die(self, exc):
+        self.close()
+        raise exc
+
+    def _reap_after_eof(self):
+        try: rc = self.p.wait(timeout=0.5)
+        except subprocess.TimeoutExpired: self._die(_GrepFailed("grep helper did not exit"))
+        if rc != 0: raise _GrepFailed("grep helper exited with %s" % rc)
+        if self.buf: raise _GrepFailed("bad grep helper record")
+
+    def _record(self):
+        if self.eof: return None
+        fd = self.p.stdout.fileno()
+        while True:
+            at = self.buf.find(b"\n")
+            if at >= 0:
+                line, self.buf = self.buf[:at], self.buf[at + 1:]
+                try: row = json.loads(line.decode("ascii"))
+                except (UnicodeDecodeError, ValueError): self._die(_GrepFailed("bad grep helper record"))
+                if isinstance(row, list) and len(row) == 3 and all(isinstance(x, int) for x in row): return tuple(row)
+                if isinstance(row, dict) and row.get("bad") is not None: self._die(_GrepBad(str(row.get("bad") or "bad regex")))
+                if isinstance(row, dict) and row.get("slow") is not None: self._die(_GrepTimeout())
+                self._die(_GrepFailed("bad grep helper record"))
+            left = self.deadline - time.monotonic()
+            if left <= 0: self._die(_GrepTimeout())
+            ready, _w, _x = select.select([fd], [], [], left)
+            if not ready: self._die(_GrepTimeout())
+            try: chunk = os.read(fd, 65536)
+            except OSError: self._die(_GrepFailed("grep helper pipe read failed"))
+            if not chunk:
+                self.eof = True
+                self._reap_after_eof()
+                return None
+            self.buf += chunk
+
+    def __iter__(self): return self
+
+    def __next__(self):
+        row = self._record()
+        if row is None: raise StopIteration
+        return row
+
+    def close(self):
+        p, self.p = self.p, None
+        if p is None: return
+        try:
+            if p.poll() is None:
+                self.tk.agents._kill_group(p.pid)   # 子进程 start_new_session 后进程组号就是 pid；回溯时连它拉起的后代一起杀
+                p.wait(timeout=1)
+        finally:
+            for s in (p.stdin, p.stdout):
+                if s and not s.closed: s.close()
+
+
+def _span_of_line(path, wanted):
+    """某一行的 (行号, 起点, 终点)；只有长行翻页续读要用。没有这一行返回 None。"""
+    for n, start, end in _line_spans(path):
+        if n == wanted: return n, start, end
+        if n > wanted: break
+    return None
+
+
+def _grep_spans(scan, skip=0):
+    """命中行段流：续读的那一行已经先看过；它本身也命中时不重复算一行。"""
+    for row in scan:
+        if row[0] == skip: continue
+        yield row
+
+
+def _check_grep(tk, fd, pattern, deadline):
+    """先只编译一次：正则写错时即使这一页全是长行续读、根本不用再扫，也照旧报“正则看不懂”。编译仍在子进程里，时限和后面的扫描共用。"""
+    if not GREP_SCAN_SEM.acquire(timeout=GREP_WAIT): raise _GrepBusy()
+    scan = None
+    try:
+        scan = _GrepScan(tk, fd, pattern, check_only=True, deadline=deadline)
+        for _row in scan: pass
+    finally:
+        if scan: scan.close()
+        GREP_SCAN_SEM.release()
+
+
+def _file_spans(tk, path, f, rx, grep, start_line, start_byte, since, deadline=None):
+    """这一页要看的行段。不带 grep 照旧由本进程逐行数；带 grep 时行段来自匹配子进程，长行续读的一行照原样先看。"""
+    if not rx:
+        yield from _line_spans(path)
+        return
+    cont = _span_of_line(path, start_line) if start_byte else None
+    if cont: yield cont
+    if not GREP_SCAN_SEM.acquire(timeout=GREP_WAIT): raise _GrepBusy()
+    scan = None
+    try:
+        scan = _GrepScan(tk, f.fileno(), grep, start_line, since, deadline=deadline)
+        yield from _grep_spans(scan, cont[0] if cont else 0)
+    finally:
+        if scan: scan.close()
+        GREP_SCAN_SEM.release()
 
 
 def _json_cost(data):
@@ -465,19 +688,19 @@ def _page_file(tk, path, req, cap=None):
     if since and not path.endswith(".jsonl"): raise ValueError("since")
     grep = str(req.get("grep") or "")
     view = bool(req.get("view"))
-    try: rx = re.compile(grep) if grep else None
-    except re.error: raise ValueError("grep")
+    rx = bool(grep)   # 编译也只发生在匹配子进程里：这里只记这一页要不要按命中行段走
     total, cap = _line_count(path), _content_cap() if cap is None else cap
+    grep_deadline = time.monotonic() + GREP_TIMEOUT if rx else None
     chunks, used, rawbytes, first, last, lines_seen, nextspec, partial = [], 0, 0, 0, 0, 0, "", False
     with _open_read(path) as f:
-        for n, start, end in _line_spans(path):
+        if rx: _check_grep(tk, f.fileno(), grep, grep_deadline)
+        for n, start, end in _file_spans(tk, path, f, rx, grep, start_line, start_byte, since, grep_deadline):
             if n < start_line: continue
             rawlen = end - start
             if since:
                 head = _read_span(f, start, end, 0, 4096)
                 if _line_ts(head) < since: continue
             continuation = n == start_line and start_byte > 0
-            if rx and not continuation and not _grep_span(f, start, end, rx): continue
             prefix = b""
             if view:
                 if rawlen > 4 * 1024 * 1024: continue
@@ -723,6 +946,18 @@ def read_command(tk, me, req, ctx):
         awhy = _audit(tk, x, who, base or ",".join(x["paths"]), "ok", mode="list", first=page["first"], last=page["last"], bytes=page["bytes"])
         if awhy: return {"err": tk.tr("grant.audit_error", error=awhy)}
         return {"ok": head + "\n\n" + "\n".join(rows)}
+    except _GrepBad:
+        _audit(tk, x, who, str(req.get("file") or ""), "bad")
+        return {"err": tk.tr("grant.bad_grep")}
+    except _GrepTimeout:
+        _audit(tk, x, who, str(req.get("file") or ""), "timeout")
+        return {"err": tk.tr("grant.grep_slow")}
+    except _GrepBusy:
+        _audit(tk, x, who, str(req.get("file") or ""), "busy")
+        return {"err": tk.tr("grant.grep_busy")}
+    except _GrepFailed as e:
+        _audit(tk, x, who, str(req.get("file") or ""), "error")
+        return {"err": tk.tr("grant.read_error", error=str(e) or type(e).__name__)}
     except ValueError as e:
         key = str(e)
         msg = {"bad": tk.tr("grant.bad_range"), "since": tk.tr("grant.since_jsonl"), "grep": tk.tr("grant.bad_grep")}.get(key, tk.tr("grant.bad_range"))

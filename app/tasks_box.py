@@ -659,9 +659,14 @@ def _outbox_do(t, r):
     raise ValueError(T('不认识的请求 {0}', op))
 
 
+def _slow_outbox_row(r):
+    """要在慢命令通道里办的发件箱行：动作可能几分钟；带 --grep 的分页读会把正则交给匹配子进程，也可能跑满时限。"""
+    return r.get("op") == "act" or (r.get("op") == "grant" and str(r.get("do") or "") == "read" and r.get("file") and str(r.get("grep") or ""))
+
+
 def outbox_drain(tid, slow=None, budget=None):
     """定时运行在沙箱里写不了状态：请求写进本任务的发件箱，服务在箱外校验、执行，把回执写进 outbox.ack.jsonl。
-    一行坏的只记它自己，不影响别的行。slow：执行动作可能要几分钟，bridge 传一个起线程的函数。
+    一行坏的只记它自己，不影响别的行。slow：执行动作和慢正则可能要几分钟，bridge 传一个起线程的函数。
     没传 slow 的（runner 收尾）等放了锁再在原地跑：动作可能要几分钟，不能拿着锁让 bridge 干等。
     budget：这一批最多办几秒，没办完的留在发件箱里，下一次从没办的那行接着。返回处理了几行。"""
     d, n, stop, t0, later = tk.tdir(tid), 0, False, time.time(), []
@@ -684,13 +689,14 @@ def outbox_drain(tid, slow=None, budget=None):
                 try:
                     r = outbox.parse(line)
                     rid, act = r.get("rid"), r.get("op") == "act"
+                    slowop = _slow_outbox_row(r)
                     if rid and rid in done: continue
-                    if act and not tk._acting(tid, 1): stop = True; break
+                    if slowop and not tk._acting(tid, 1): stop = True; break
                     if rid: done.add(rid)
                     if rid and act:
                         try: fsio.append(os.path.join(d, "outbox.claim"), rid + "\n")   # 先认领再跑：跑的时候服务重启了，重放也不跑第二次
                         except OSError: tk._acting(tid, -1); raise
-                    if not act: tk._outbox_one(tid, r); continue
+                    if not slowop: tk._outbox_one(tid, r); continue
                     fn = lambda r=r: tk._outbox_bg(tid, r)
                     if not slow: later.append(fn); continue
                     try: slow(fn)

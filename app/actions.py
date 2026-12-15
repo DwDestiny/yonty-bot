@@ -18,15 +18,76 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, os, re, subprocess, sys, time
+import json, os, re, subprocess, sys, threading, time
 
 LEGACY = {"修补": "", "花钱": "花钱", "授权": "对外", "方向": "对外"}
 OUT_CAP = 4000   # 动作输出回给任务的上限（#121）
 UNDO_RE = re.compile(r"^UNDO_REF=(\S{1,200})\s*$", re.M)
+RX_TIMEOUT = 3.0   # 秒：一批参数正则校验的总时限；动作不频繁，慢正则宁可退回也不能拿着 GIL 卡住服务
+RX_MEM_CAP = 64 * 1024 * 1024
+RX_CHECK_MAX = 2
+RX_CHECK_SEM = threading.BoundedSemaphore(RX_CHECK_MAX)
+
+_RX_CHILD = r'''
+import json, re, resource, sys
+mem = int(sys.argv[1] or 0) if len(sys.argv) > 1 else 0
+if mem: resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
+cfg = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+rows = []
+for i, c in enumerate(cfg.get("checks") or []):
+    try: rx = re.compile(str(c.get("pattern") or ""))
+    except MemoryError:
+        rows.append({"i": i, "slow": True}); continue
+    except Exception as e:
+        rows.append({"i": i, "bad": str(e) or type(e).__name__}); continue
+    try:
+        text = str(c.get("text") or "")
+        hit = rx.fullmatch(text) if c.get("mode") == "fullmatch" else rx.search(text)
+        rows.append({"i": i, "hit": bool(hit)})
+    except MemoryError:
+        rows.append({"i": i, "slow": True})
+sys.stdout.write(json.dumps({"rows": rows}, separators=(",", ":")) + "\n")
+'''
 
 
 class RunNotRecorded(ValueError):
     """脚本已经跑过，但执行记录没存上：调用方只能按结果不确定处理，不能重跑。"""
+
+
+class _RxBad(Exception):
+    """登记文件里的正则编译失败；正常登记在写入前已经拦过，这份多半是主人手改或旧文件。"""
+
+
+def _rx_hits(tk, checks):
+    """一批 (fullmatch/search) 正则判断，全部放进一个可杀掉的子进程里算。返回和 checks 同序的布尔表；慢、忙、子进程失败都 fail closed。"""
+    if not checks: return []
+    if not RX_CHECK_SEM.acquire(timeout=RX_TIMEOUT * 2): raise ValueError(tk.tr("actions.regex_busy"))   # 正常校验几十毫秒就完：先等一会儿，别把同时来的动作误退
+    p = None
+    try:
+        payload = json.dumps({"checks": checks}, ensure_ascii=False).encode("utf-8")
+        p = tk.agents._spawn_group([sys.executable, "-I", "-c", _RX_CHILD, str(RX_MEM_CAP)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try: out, _err = p.communicate(input=payload, timeout=RX_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            tk.agents._kill_group(p.pid)
+            p.wait(timeout=1)
+            raise ValueError(tk.tr("actions.regex_slow")) from None
+        if p.returncode != 0: raise ValueError(tk.tr("actions.regex_slow"))
+        try: rows = (json.loads(out.decode("utf-8", "replace") or "{}").get("rows") or [])
+        except ValueError: raise ValueError(tk.tr("actions.regex_slow")) from None
+        by_i = {x.get("i"): x for x in rows if isinstance(x, dict) and isinstance(x.get("i"), int)}
+        if len(by_i) != len(checks) or set(by_i) != set(range(len(checks))): raise ValueError(tk.tr("actions.regex_slow"))
+        hits = []
+        for i in range(len(checks)):
+            x = by_i.get(i) or {}
+            if x.get("slow"): raise ValueError(tk.tr("actions.regex_slow"))
+            if x.get("bad") is not None: raise _RxBad(str(x.get("bad") or "bad regex"))
+            hits.append(bool(x.get("hit")))
+        return hits
+    finally:
+        if p:
+            for s in (p.stdin, p.stdout, p.stderr):
+                if s and not s.closed: s.close()
+        RX_CHECK_SEM.release()
 
 
 def _perm_error(tk, e, where):
@@ -214,11 +275,18 @@ def request(tk, name, params, sender, scope=None, direct=False, member_approved=
     a = get(tk, name)
     if not a: raise ValueError(T('没有这个动作：{0}。登记过的：{1}', name, T('、').join(names(tk)) or '无'))
     spec = a.get("params") or {}
+    rules = []
     for k, v in params.items():
-        if k not in spec or not re.fullmatch(spec[k], v): raise ValueError(T('动作 {0} 的参数 {1} 不合规（要匹配 {2}）', name, k, spec.get(k, T('没有这个参数'))))
+        if k not in spec: raise ValueError(T('动作 {0} 的参数 {1} 不合规（要匹配 {2}）', name, k, spec.get(k, T('没有这个参数'))))
+        rules.append(("param", k, str(spec[k]), str(v)))
     for k, pats in (a.get("deny") or {}).items():
         for p in (pats if isinstance(pats, list) else [pats]):
-            if k in params and re.search(p, params[k]): raise ValueError(T('动作 {0} 的参数 {1} 命中了登记里禁用的内容（{2}），改了再提', name, k, p))
+            if k in params: rules.append(("deny", k, str(p), str(params[k])))
+    try: hits = _rx_hits(tk, [{"mode": "fullmatch" if kind == "param" else "search", "pattern": p, "text": v} for kind, _k, p, v in rules])
+    except _RxBad: raise ValueError(tk.tr("actions.regex_bad", name=name)) from None
+    for (kind, k, p, _v), hit in zip(rules, hits):
+        if kind == "param" and not hit: raise ValueError(T('动作 {0} 的参数 {1} 不合规（要匹配 {2}）', name, k, spec.get(k, T('没有这个参数'))))
+        if kind == "deny" and hit: raise ValueError(T('动作 {0} 的参数 {1} 命中了登记里禁用的内容（{2}），改了再提', name, k, p))
     subject, chain, agent, to = who(tk, sender)
     if scope is not None and name not in scope:
         pid = _pending_for(tk, subject, name, sender.get("task"))
