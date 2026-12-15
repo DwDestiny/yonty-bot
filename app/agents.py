@@ -1296,7 +1296,7 @@ class _AgyDecisionService:
     进程树和 argv 核对只是少收噪声，不是身份边界：同用户同进程树的进程分不出真假钩子，权限放行不能靠这份账。"""
 
     def __init__(self):
-        self.rows, self.root = [], 0
+        self.rows, self.root, self.on_deny = [], 0, None   # on_deny：钩子报来一次拒绝时叫一声（外壳据此看 agy 被拒以后还动不动）
         self.dir = tempfile.mkdtemp(prefix="yb-agy-decisions-", dir="/tmp")   # AF_UNIX 路径最多一百来字节：不能跟这一轮可能很深的 TMPDIR
         self.path = os.path.join(self.dir, "decisions.sock")
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -1339,7 +1339,11 @@ class _AgyDecisionService:
                     try:
                         obj = _loads_strict(data[:-1].decode("utf-8"))
                         ok = self._valid(obj)
-                        if ok: self.rows.append({k: obj[k] for k in ("step", "model", "tool", "args", "rawInput", "decision", "reason", "fp", "rewrite")})
+                        if ok:
+                            self.rows.append({k: obj[k] for k in ("step", "model", "tool", "args", "rawInput", "decision", "reason", "fp", "rewrite")})
+                            if obj["decision"] == "deny" and self.on_deny:
+                                try: self.on_deny(self.rows[-1])
+                                except Exception: pass   # 只是提醒外壳：报不成这一次就不推，钩子的拒绝本身不受影响
                     except (UnicodeDecodeError, ValueError, RecursionError): ok = False
             conn.sendall((b'{"ok":true}\n' if ok else b'{"ok":false}\n'))
         except OSError: pass
@@ -1616,6 +1620,20 @@ def _agy_workspace_read_path(name, raw, ws, sid=""):
     return fp if _under(fp, ws) or _agy_own_spill(fp, sid, os.path.realpath(os.path.join(os.path.expanduser("~"), ".gemini"))) else ""
 
 
+AGY_DENY_STALL_S = 60    # 被拒以后这么多秒没有新步骤，就算 agy 停住了（线上记录：第 11 步被拒以后 5 分钟没有新步骤，直到整轮超时）
+AGY_DENY_CANCEL_S = 5    # 推它一下发的 session/cancel 这么多秒没答：agy 不理，这一轮按没跑完收尾
+AGY_DENY_NUDGES = 1      # 一轮里只推一次：推完又停就收尾，不一遍遍续提示
+AGY_SILENT_REPLY = re.compile(r"\s*\[[^\]\n]{1,12}\]\s*")   # 只有一个方括号记号的回话（[不回]）：服务的话不并进去，不把“不回”变成回话
+
+
+def _agy_deny_stall_s():
+    """被拒以后多久没新步骤算停住：缺省 AGY_DENY_STALL_S。YB_AGY_DENY_STALL_S 只给测试把等待换小（外壳是服务起的子进程，改不了模块全局），
+    只认比缺省小的正数，其余一律用缺省。"""
+    try: v = float(os.environ.get("YB_AGY_DENY_STALL_S") or "")
+    except ValueError: return AGY_DENY_STALL_S
+    return v if 0 < v < AGY_DENY_STALL_S else AGY_DENY_STALL_S
+
+
 def agy_acp(argv, stdin, stdout):
     """服务和 agy acp 之间的客户端：提示只走 stdin 的 JSON-RPC；输出翻成 agy stream-json 的事件形状，上层仍用 AgyStream。
     钩子入口把每次判定（调用号、工具、完整参数、放行/拒绝、原因）经这一轮自己的 Unix 套接字报进内存账；这份账只能加拒绝：
@@ -1692,7 +1710,7 @@ def agy_acp(argv, stdin, stdout):
         raw = tc.get("rawInput")
         repeated = tid in permission_seen
         permission_seen.add(tid)
-        allow = False
+        allow, why = False, ""
         try:
             note = tool_calls.get(tid)
             ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
@@ -1708,16 +1726,55 @@ def agy_acp(argv, stdin, stdout):
                 # agy 报来的 cwd、套接字报告里的字段、工作区里会话能写的配置都不当依据。护栏要改写参数时 ACP 改不了请求，按拒绝。
                 dec, _tool, _target, _raw_final = _agy_decide(req_name, raw, ws, os.environ.get("YB_AGY_MODEL") or o.model, sidbox[0], os.environ)
                 allow = bool(dec.get("decision") == "allow" and not dec.get("overwrite"))
-        except Exception:
-            allow = False
+                why = "" if allow else (dec.get("reason") or tr("agents.agy_denied_rewrite"))
+            else:
+                hook = decisions.row(tid) or {}   # 钩子先拒过的：回执用钩子记下的具体原因
+                why = (str(hook.get("reason") or "") if hook.get("decision") == "deny" else "") or tr("agents.agy_denied_before")
+        except Exception as e:
+            allow, why = False, T('护栏没跑成（{0}），按拦下处理。', type(e).__name__)
         outcome = _perm_outcome(params, allow)
         if allow and outcome.get("outcome") == "selected": permission_allowed.add(tid)
+        else: denied(tid, req_name, raw if isinstance(raw, dict) else {}, why)   # 答了拒：记下这一步，之后 agy 不动就推它
         if config_changed[0]: return outcome, lambda: client.stop(sidbox[0])   # 先答这次权限，再按取消约定收这一轮
         return outcome
-    def call(method, params, on_update=None):
-        return client.result(method, params, permission=permission, on_update=on_update)
+    def call(method, params, on_update=None, watch=None):
+        return client.result(method, params, permission=permission, on_update=on_update, watch=watch)
+    # 被拒后不再动（#296 线上记录：第 11 步 Read 被拒以后 5 分钟没有新步骤，直到整轮超时）。ACP 的权限应答里没有带原因的字段，
+    # 所以服务这边兜：钩子拒了、权限答了拒，AGY_DENY_STALL_S 秒里没有新的工具调用，就 session/cancel 这一条提示，对端答 cancelled 后
+    # 续一句“上一步被拒：原因…，换个做法或交回”；只推 AGY_DENY_NUDGES 次，推了不理、推完又停就按没跑完收尾，回执写明被拒的是哪一步、为什么。
+    stall = {"denied": None, "alive": time.time(), "ids": set(), "nudged": 0, "nudging": 0.0, "last": {}, "note": ""}
+    stall_why, deny_stall_s = [""], _agy_deny_stall_s()
+    def denied(step, tool, raw, why):
+        """agy 这一步被拒了（钩子拒的、权限答拒的都算）：记下哪一步、为什么。之后没有新的工具调用就由 check() 推它。"""
+        target = ""
+        try:
+            name = AGY_TOOLS.get(tool or "", tool or "?")
+            cl, _conflict = _merge_aliases(dict(raw), _agy_keymap(name)); target = _hook_target_text(name, cl)
+        except (TypeError, ValueError, AttributeError, KeyError): target = AGY_TOOLS.get(tool or "", tool or "?")
+        stall["denied"] = {"step": str(step or "?"), "tool": AGY_TOOLS.get(tool or "", tool or "?"), "target": target, "why": str(why or "")[:200]}
+        if step: stall["ids"].add(str(step))
+    decisions.on_deny = lambda row: denied(row.get("step"), row.get("tool"), row.get("args"), row.get("reason"))
+    def check():
+        """等 session/prompt 回话时每隔一会儿看一次：被拒以后没新步骤就推它（只推一次），推了不理、推完又停就收尾。零工具单轮不推。"""
+        d, now = stall["denied"], time.time()
+        if stall["nudging"]:
+            if now - stall["nudging"] >= AGY_DENY_CANCEL_S: close_stalled(tr("agents.agy_denied_cancel_ignored", **stall["last"], idle=int(deny_stall_s)))
+            return
+        if not d or o.zero or now - stall["alive"] < deny_stall_s: return
+        if stall["nudged"]: return close_stalled(tr("agents.agy_denied_stalled", **d, idle=int(deny_stall_s)))
+        stall["nudged"], stall["nudging"], stall["last"] = stall["nudged"] + 1, now, dict(d)
+        stall["note"] = tr("agents.agy_denied_note", **d, idle=int(deny_stall_s))
+        client.cancel(sidbox[0])
+    def close_stalled(msg):
+        """收尾：再取消一次，叫醒等响应的线程，按没跑完交回（原因写明被拒的是哪一步）。"""
+        stall_why[0], stall["note"] = msg, msg
+        client.rearm(sidbox[0]); client.cancel(sidbox[0]); client.interrupt()
+    watch = None
+    if not o.zero and os.environ.get("YB_ZERO_TOOLS") != "1":
+        watch = type("_Watch", (), {"every": min(1.0, deny_stall_s / 4), "check": staticmethod(check)})()
     text, usage = [], {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0}
     def update(u, _params=None):
+        stall["alive"] = time.time()
         k = u.get("sessionUpdate")
         if k == "agent_message_chunk" and (u.get("content") or {}).get("type") == "text":
             text.append(u["content"].get("text") or "")
@@ -1726,6 +1783,7 @@ def agy_acp(argv, stdin, stdout):
             tid, name, raw = _agy_acp_tool(u)
             kind = str(u.get("kind") or "")
             if tid:
+                if tid not in stall["ids"]: stall["denied"] = None   # 被拒以后又有新的工具调用：它接着干了，这一条不用推
                 old = tool_calls.get(tid)
                 if old and (old[0] != name or old[2] != kind or not _same_json_value(old[1], raw)): tool_call_conflicts.add(tid)
                 else: tool_calls[tid] = (name, raw, kind)
@@ -1796,20 +1854,29 @@ def agy_acp(argv, stdin, stdout):
         if modeid and cur.get(modeid) != want_mode: return fail(tr("agents.acp_mode_mismatch", want_mode=want_mode, got_mode=cur.get(modeid) or "default"))
         full = got_model + ("-" + got_th if got_th and not agy_tiered(got_model) else "")
         emit(event="init", conversation_id=sid, init={"model": full})
-        r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update)
+        while True:
+            r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update, watch)
+            if not (stall["nudging"] and r.get("stopReason") == "cancelled"): break
+            # 推它一下：这一条是被外壳取消的、对端答了 cancelled。会话还能用：续发“上一步被拒…换个做法或交回”，接着读这一轮
+            stall["nudging"], stall["alive"] = 0.0, time.time()
+            client.rearm(sid)
+            prompt = tr("agents.agy_denied_nudge", **stall["last"], idle=int(deny_stall_s))
         if config_changed[0] or posthoc_cancel[0]: return fail(config_changed[0] or posthoc_cancel[0])
         emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": dict(usage)})
         stop = r.get("stopReason") or ""
         if stop in ("end_turn", "max_tokens", "max_turn_requests"):
-            emit(event="result", result={"status": "SUCCESS", "response": "".join(text), "conversation_id": sid})
+            response = "".join(text)
+            if stall["note"] and response.strip() and not AGY_SILENT_REPLY.fullmatch(response):
+                response = stall["note"] + "\n\n" + response   # 推过一下：回执开头写明被拒的是哪一步、为什么（“不回”的照旧不回）
+            emit(event="result", result={"status": "SUCCESS", "response": response, "conversation_id": sid})
         else:
             emit(event="result", result={"status": "ERROR", "error": tr("agents.acp_bad_stop", stop=stop or "unknown"), "conversation_id": sid})
         done[0] = True
     except acp.AcpError as e:
         # 会话不在了：给人看的一句说得清的话，不附对端的 404 原话（#296）
-        fail(config_changed[0] or posthoc_cancel[0] or (tr("agents.acp_session_gone") if _acp_not_found(e) else acp_reason(e)), tail=not _acp_not_found(e))
+        fail(stall_why[0] or config_changed[0] or posthoc_cancel[0] or (tr("agents.acp_session_gone") if _acp_not_found(e) else acp_reason(e)), tail=not _acp_not_found(e))
     except (OSError, ValueError) as e:
-        fail(config_changed[0] or posthoc_cancel[0] or tr("agents.acp_client_error"))
+        fail(stall_why[0] or config_changed[0] or posthoc_cancel[0] or tr("agents.acp_client_error"))
     finally:
         try: client.close(sidbox[0], cancel=not done[0])
         finally:

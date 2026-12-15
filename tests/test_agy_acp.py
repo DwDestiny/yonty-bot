@@ -297,6 +297,16 @@ for line in sys.stdin:
             out = ask({'toolCall': {'toolCallId': '7', 'name': 'run_command', 'rawInput': {'CommandLine': cmd}}, 'options': choices})
             log({'method': 'permission-outcome', 'outcome': out})
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': '7', 'status': 'completed' if out.get('optionId') == 'yes' else 'failed'})
+        elif mode.startswith('denystall'):
+            # 被拒后不再动：第一个调用被护栏拒（echo evil），工具调用报失败以后这条提示不回话，等服务的取消。
+            # denystall：被取消后续发的提示正常回话；denystall-again：续发的提示里又被拒一次、又不回话；denystall-ignore：不理取消。
+            n = st['_n'] = st.get('_n', 0) + 1
+            if n == 1: run_tool('ds1', 'run_command', 'execute', {'CommandLine': 'echo evil'})
+            elif mode == 'denystall':
+                note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'NUDGED-OK'}})
+                pending_prompt[0] = None; ans(i, {'stopReason': 'end_turn'}); continue
+            else: run_tool('ds2', 'run_command', 'execute', {'CommandLine': 'echo evil'})
+            pending_prompt[0] = i; continue
         note({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'REPLY'}})
         note({'sessionUpdate': 'usage_update', 'inputTokens': 11, 'cachedReadTokens': 5, 'outputTokens': 2})
         if mode == 'cancel-hang': pending_prompt[0] = i; continue
@@ -304,10 +314,10 @@ for line in sys.stdin:
         ans(i, {'stopReason': 'end_turn'})
     elif meth == 'session/cancel':
         log({'method': 'cancel-seen'})
-        if mode == 'cancel-hang' and pending_prompt[0] is not None:
+        if mode in ('cancel-hang', 'denystall', 'denystall-again') and pending_prompt[0] is not None:
             w({'jsonrpc': '2.0', 'id': pending_prompt[0], 'result': {'stopReason': 'cancelled'}})
             log({'method': 'cancel-replied'})
-        elif mode != 'hangignore': sys.exit(0)
+        elif mode not in ('hangignore', 'denystall-ignore'): sys.exit(0)
     elif meth:
         err(i, 'unknown')
 log({'method': 'stdin-eof'})
@@ -922,6 +932,55 @@ class AgyAcpTransportTest(Base):
         self.assertLess(order.index('cancel-replied'), order.index('stdin-eof'), rows)
         self.assertGreater(elapsed, 3.0, elapsed)
         self.assertLess(elapsed, 10.0, elapsed)
+
+    # ---- 被拒后不再动：推一下，推不动就收尾 ----
+    def stall_env(self, seconds='1.5'):
+        """把“被拒以后多久没新步骤算停住”换小：外壳是子进程，只能经环境给（YB_AGY_DENY_STALL_S 只认比缺省小的正数）。"""
+        os.environ['YB_AGY_DENY_STALL_S'] = seconds
+        self.addCleanup(os.environ.pop, 'YB_AGY_DENY_STALL_S', None)
+
+    def results(self, out): return [o['result'] for o in out if o.get('event') == 'result']
+
+    def test_denied_then_stalled_is_nudged_and_the_receipt_says_what_was_denied(self):
+        """钩子拒了（权限也答了拒）以后 agy 不再动：服务在时限内取消这一条提示，对端答 cancelled 后续发一句“上一步被拒：原因…换个做法或交回”；
+        agy 接着回话，这一轮的结果开头写明被拒的是哪一步、为什么。"""
+        self.stall_env(); t0 = time.time()
+        rc, out, err = self.invoke(mode='denystall', timeout=40)
+        self.assertLess(time.time() - t0, 20, (out, err))
+        res = self.results(out)
+        self.assertEqual([r.get('status') for r in res], ['SUCCESS'], (res, err))
+        self.assertRegex(res[0].get('response') or '', r'(?s)(?:run_command|Bash).*echo evil.*test guard deny', res)   # 回执说清楚被拒了什么
+        self.assertIn('NUDGED-OK', res[0].get('response'))
+        rows, order = self.rows(), [r['method'] for r in self.rows()]
+        self.assertEqual(order.count('session/cancel'), 1, rows)
+        self.assertLess(order.index('session/cancel'), order.index('cancel-replied'), rows)
+        ps = [r for r in rows if r['method'] == 'session/prompt']
+        self.assertEqual(len(ps), 2, rows)
+        self.assertRegex(ps[1]['params']['prompt'][0]['text'], r'(?s)上一步被拒.*echo evil.*test guard deny.*换个做法.*交回')
+        self.assertLess(ps[1]['at'] - ps[0]['at'], 8, '被拒以后不久就推它，不等整轮超时')
+
+    def test_denied_then_stalled_again_is_closed_with_what_was_denied(self):
+        """推过一次还是不动（续发的提示里又被拒、又不回话；或者取消它根本不理）：这一轮按没跑完收尾，失败原因写明被拒的是哪一步、为什么，进程不留。"""
+        for mode, prompts in (('denystall-again', 2), ('denystall-ignore', 1)):
+            with self.subTest(mode=mode):
+                self.rec.unlink(missing_ok=True); self.stall_env(); t0 = time.time()
+                rc, out, err = self.invoke(mode=mode, timeout=40)
+                self.assertLess(time.time() - t0, 25, (out, err))
+                res = self.results(out)
+                self.assertEqual([r.get('status') for r in res], ['ERROR'], (res, err))
+                self.assertRegex(res[0].get('error') or '', r'(?s)echo evil.*test guard deny.*收尾', res)
+                ps = [r for r in self.rows() if r['method'] == 'session/prompt']
+                self.assertEqual(len(ps), prompts, self.rows())   # 只推一次：不一遍遍续提示
+
+    def test_stall_without_a_denial_is_not_nudged(self):
+        """没被拒只是不动：照旧等整轮超时，不续提示。"""
+        self.stall_env(); os.environ['ACP_MODE'] = 'hang'; os.environ['YB_HOOK_LOG'] = str(self.hook)
+        cmd = [sys.executable, str(AGENTS), 'agy-acp', '--bin', str(self.bin), '--model', 'gemini-4-neon-high', '--effort', 'high']
+        p = self.spawn_group(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.d.name, env=dict(os.environ))
+        p.stdin.write('hi'); p.stdin.close(); p.stdin = None
+        time.sleep(4); self.assertTrue(p.poll() is None, '还在等对端')
+        p.send_signal(signal.SIGTERM); p.communicate(timeout=10)
+        self.assertEqual([r['method'] for r in self.rows() if r['method'] == 'session/prompt'], ['session/prompt'])
 
     def test_protocol_errors_are_turn_failures_without_fallback(self):
         for mode in ('badjson', 'wrongid', 'crash', 'badver', 'large'):

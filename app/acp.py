@@ -90,22 +90,24 @@ class Client:
         elif meth == "session/update" and on_update:
             on_update((m.get("params") or {}).get("update") or {}, m.get("params") or {})
 
-    def call(self, method, params, permission=None, on_update=None):
+    def call(self, method, params, permission=None, on_update=None, watch=None):
         """发一个 JSON-RPC 请求并等它自己的响应。期间来的权限请求照常答，session/update 交给 on_update；
-        别的响应 id 对不上、不是 JSON、单条超限、进程退出都抛 AcpError。"""
+        别的响应 id 对不上、不是 JSON、单条超限、进程退出都抛 AcpError。
+        watch（可选）：每等 watch.every 秒还没消息就叫一次 watch.check()——等 session/prompt 回话时看这一轮是不是停住了。"""
         self._nid[0] += 1
         i = self._nid[0]
         self.send({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
         while True:
-            kind, m = self.q.get()
+            try: kind, m = self.q.get(timeout=max(0.05, float(watch.every))) if watch else self.q.get()
+            except queue.Empty: watch.check(); continue
             if kind == "fatal": raise m
             if "method" not in m and "id" in m:
                 if m.get("id") != i: raise AcpError("id_mismatch", str(m.get("id")))
                 return m
             self._dispatch(m, permission, on_update)
 
-    def result(self, method, params, permission=None, on_update=None):
-        r = self.call(method, params, permission, on_update)
+    def result(self, method, params, permission=None, on_update=None, watch=None):
+        r = self.call(method, params, permission, on_update, watch)
         if "error" in r: raise AcpError("rpc_error", str((r.get("error") or {}).get("message") or r.get("error")))
         return r.get("result") or {}
 
@@ -128,6 +130,10 @@ class Client:
         self._cancel_sent.add(sid)
         data = (json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         os.write(self.p.stdin.fileno(), data)
+
+    def rearm(self, sid):
+        """一次取消对端已经答了（上一条提示以 cancelled 回话）：这个会话后面还能再取消一次，收尾照旧先 cancel 再杀。"""
+        self._cancel_sent.discard(sid)
 
     def stop(self, sid=""):
         """停这一轮：先 cancel；对端回报 stopReason=cancelled 后关 stdin。总共最多等 5 秒，还活着就杀整个进程组。"""
