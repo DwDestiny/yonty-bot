@@ -911,6 +911,25 @@ class MrPublicPostGuardTest(TasksCase):
             self.assertEqual(self.t.agent_publish(task, '总结'), '服务已推送分支并建草稿合并请求：https://github.com/a/b/pull/12\n标题或正文里的私人信息（群名）已换成通用写法。')
             self.assertEqual(build.call_args.kwargs.get('auto'), True)
 
+    def test_cloud_finish_also_creates_through_the_auto_path_and_keeps_the_whole_refusal(self):
+        """云端收尾（tasks_cloud._cloud_poll）也走自动建：带 auto 调 create_mr，标题、正文、仓库、分支照旧；回执（连换过的那句）原样进事件，
+        拦下时事件里“合并请求：”后面是整句原因，不截。"""
+        head = 'e' * 40
+        def git(_repo, *a, **k):
+            out = head + '\trefs/heads/bot/x-1\n' if a[:1] == ('ls-remote',) else 'feat: x\n\nCloud-Run: done\n\n报告人说明。\n' if a[:1] == ('log',) else ''
+            return subprocess.CompletedProcess([*a], 0, out, '')
+        task = {'id': 5, 'repo': str(self.repo), 'branch': 'bot/x-1', 'title': '构建失败', 'cloud': {'trigger': 'trig', 'after': '', 'since': time.time()}}
+        for answer, receipt in ((None, self.CREATED + '\n标题或正文里的私人信息（同事真名）已换成通用写法。'), (SystemExit('原因；' * 120), '合并请求没建成：' + '原因；' * 120)):
+            with self.subTest(refused=bool(answer)):
+                with mock.patch.object(self.t, 'load', return_value=task), mock.patch.object(self.t, 'git', side_effect=git), mock.patch.object(self.t, 'update'), \
+                     mock.patch.object(self.t, 'event') as event, mock.patch.object(self.t, 'create_mr', return_value=receipt, side_effect=answer) as build:
+                    self.assertTrue(self.t._cloud_poll(5))
+                self.assertEqual(build.call_args.kwargs.get('auto'), True)
+                argv = build.call_args.args[0]
+                self.assertEqual([argv[argv.index(k) + 1] for k in ('--title', '--body', '--repo', '--branch')], ['构建失败', 'feat: x\n\n\n\n报告人说明。', str(self.repo), 'bot/x-1'])   # 正文是提交说明去掉 Cloud-Run 行
+                sent = event.call_args
+                self.assertTrue(sent.kwargs['note'].endswith('合并请求：' + receipt), sent.kwargs['note']); self.assertIn('合并请求：' + receipt, sent.args[2])
+
 
 if __name__ == '__main__':
     unittest.main()
