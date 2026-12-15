@@ -251,6 +251,6 @@ if __name__ == "__main__":
     unf = tasks.inbox_unfetched(int(tid), "指令")
     if unf:
         ns = "、".join(f"i{x['n']}" for x in unf)
-        sys.stderr.write(T('有没取的指令 {0}：不可逆的命令先停。先取出来看：python3 {1} inbox {2}，处理完再决定要不要跑这条。\n', ns, os.path.join(root, 'tasks.py'), ns.split('、')[0]))
+        sys.stderr.write(T('有没取的指令 {0}：不可逆的命令先停。先取出来看：python3 {1} inbox {2}，处理完再决定要不要跑这条。\n', ns, shlex.quote(os.path.join(root, 'tasks.py')), ns.split('、')[0]))
         sys.exit(2)
     sys.exit(0)

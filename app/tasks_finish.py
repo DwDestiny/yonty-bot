@@ -320,7 +320,7 @@ def cleanup(t):
 
 def mr_cmd(t, base="", relay=False):
     tg = t.get("target") or ("" if t.get("base_branch") else base.split("/", 1)[1] if base.startswith("origin/") else "")
-    return (f"cd {t['repo']} && git push -u origin {t['branch']} && " if relay and t.get("clone") else "") + T("python3 {0} mr --title '<标题>' --body-file <说明文件>", os.path.abspath(tk.__file__)) + (f" --target {tg}" if tg else "") + (f" --branch {t['branch']}" if relay and t.get("clone") else "")
+    return (f"cd {shlex.quote(t['repo'])} && git push -u origin {t['branch']} && " if relay and t.get("clone") else "") + T("python3 {0} mr --title '<标题>' --body-file <说明文件>", shlex.quote(os.path.abspath(tk.__file__))) + (f" --target {tg}" if tg else "") + (f" --branch {t['branch']}" if relay and t.get("clone") else "")
 
 
 def _plat_cfg():

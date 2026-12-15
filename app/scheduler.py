@@ -388,7 +388,7 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
     if not spec: return False, tk.tr("schedule.bad_when")
     if spec["kind"] == "once" and spec["at"] < time.time() - 120: return False, T('定时任务没建：那个时间已经过了')
     me = bool(creator.get("owner") and creator.get("private"))
-    raw = [os.path.expanduser(x) for x in split(f.get("范围-读"))]
+    raw = [os.path.expanduser(x) for x in tk.members._pc().split_paths(f.get("范围-读"), split)]   # 范围-读走名单的拆法：带空格的路径用引号括起来写；设备、动作、MCP 照旧
     reads, secret = [os.path.realpath(x) for x in raw], {os.path.realpath(x) for x in raw if tk.named_private(x)}   # 先看写法再解析：私密名字的软链接，落点的名字看不出来
     over = []
     for r in reads:

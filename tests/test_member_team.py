@@ -4,6 +4,7 @@ Input:  test_ops_cmds.Harness（临时实例，假 Claude；项目 proj 有主�
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的。范围、护栏、免批、闸门开关、触发器身份都在这里
 """
+import shlex
 import json, os, subprocess, sys, threading, unittest
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -716,7 +717,7 @@ class SelfWiden(Base):
         self.assertTrue(t.get('hold') and t.get('perm_auto'))
         guard = (self.e.fake_state / 'guard.out').read_text(encoding='utf-8')
         self.assertTrue(guard.startswith('2\n'), guard)
-        self.assertIn('member --do set --name', guard); self.assertIn('--read ' + str(out) + ' --why', guard)   # 护栏拒绝的话里直接给出申请命令
+        self.assertIn('member --do set --name', guard); self.assertIn('--read ' + shlex.quote(str(out)) + ' --why', guard)   # 护栏拒绝的话里直接给出申请命令
         x = self.widen_pid()
         card = x['title'] + '\n' + '\n'.join(x.get('lines') or [])
         self.assertIn('outside-lib/notes.md', card); self.assertIn(str(self.t.ref(t)), card); self.assertIn('服务', card)

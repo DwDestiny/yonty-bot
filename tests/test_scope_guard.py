@@ -7,6 +7,8 @@ Pos:    tests/ 下按功能放的行为测试；MR4 复审发现的 4 项回归�
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -328,8 +330,9 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
             return [json.loads(x) for x in (tdir / "outbox.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
 
         msg = deny(outside)
-        want = f"python3 {self.inst}/tasks.py member --do set --name rv --read {outside} --why 理由"
-        self.assertIn(want, msg); self.assertIn("不要交回卡住", msg); self.assertIn("被拦了不要绕路", msg)
+        # 命令印在拒绝的话里，路径可能带引号：按 shell 拆开比词，不断言没加引号的原样路径（测试不挑目录名）
+        self.assertEqual(self.apply_command(msg), ["python3", str(self.inst / "tasks.py"), "member", "--do", "set", "--name", "rv", "--read", str(outside), "--why", "理由"], msg)
+        self.assertIn("不要交回卡住", msg); self.assertIn("被拦了不要绕路", msg)
         self.assertEqual([(x.get("op"), x.get("path")) for x in recorded()], [("guard_denied", str(outside))])
         self.assertTrue(all(re.fullmatch(r"[0-9a-f]{32}", x.get("rid") or "") for x in recorded()), recorded())
         for path in (self.home / ".ssh" / "id_rsa", self.inst / "config.json"):
@@ -339,6 +342,81 @@ class ScopeGuardDenyExtraTest(unittest.TestCase):
                 self.assertEqual(len(recorded()), 1, "申请不了的拒绝不记")
         self.assertIn("member --do set", deny(outside, tid=""))   # 认不出是哪件任务（钩子在终端里试跑）：命令照给，只是没处记
         self.assertEqual(len(recorded()), 1)
+
+    def apply_command(self, msg):
+        """拒绝的话里那条申请命令（“自己申请：…。申请后”之间的一段），按 shell 拆成词；取不到时报错并带上原话。"""
+        m = re.search(r"自己申请：(.+?)。申请后", msg)
+        self.assertIsNotNone(m, msg)
+        return shlex.split(m.group(1))
+
+    def test_read_boundary_apply_command_quotes_paths_when_instance_dir_has_spaces(self):
+        """实例目录、被拦的路径带空格时，拒绝的话里那条申请命令照抄能跑：从话里取出命令按 shell 拆开，tasks.py 路径对；被拦的路径 quote 两层
+        （外层给 shell，里层给 --read 的名单），再按名单的拆法拆一次才是原路径（没加引号时一个路径被拆成几个词）。中英文实例都判。"""
+        spaced = self.work / "实例 dir 空格"
+        if spaced.exists(): shutil.rmtree(spaced)
+        shutil.copytree(self.inst, spaced, symlinks=True)
+        outside = self.home / "my libs" / "notes.md"
+        outside.parent.mkdir(parents=True, exist_ok=True); outside.write_text("x\n", encoding="utf-8")
+        cfg = json.loads(self.original_config)
+        for lang, pattern in (("zh", r"自己申请：(.+?)。申请后"), ("en", r"apply yourself: (.+?)\. After applying")):
+            with self.subTest(lang=lang):
+                self.config.write_text(json.dumps(dict(cfg, language=lang), ensure_ascii=False), encoding="utf-8")
+                env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "FCB_CONFIG": str(self.config), "FCB_SCOPE": self.scope["exec"]}
+                data = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": str(outside)}, "cwd": str(self.repo)}
+                r = subprocess.run([sys.executable, str(spaced / "hooks" / "scope_guard.py")], input=json.dumps(data),
+                                   capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=30)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                m = re.search(pattern, r.stderr)
+                self.assertIsNotNone(m, r.stderr)
+                words = shlex.split(m.group(1))
+                self.assertEqual(words[:8], ["python3", str(spaced / "tasks.py"), "member", "--do", "set", "--name", "rv", "--read"], r.stderr)
+                self.assertEqual(shlex.split(words[8]), [str(outside)], r.stderr); self.assertNotEqual(words[8], str(outside))   # 路径 quote 两层
+                self.assertEqual(words[9:], ["--why", "理由" if lang == "zh" else "<reason>"], r.stderr)
+
+    def _deny_command(self, outside, lang="zh"):
+        """普通实例目录下读 outside 被读边界拦下的拒绝的话（带 FCB_TASK_ID=7，护栏给申请命令）。"""
+        tdir = self.inst / "state" / "tasks" / "7"
+        tdir.mkdir(parents=True, exist_ok=True); (tdir / "outbox.jsonl").write_text("", encoding="utf-8")
+        cfg = json.loads(self.original_config)
+        self.config.write_text(json.dumps(dict(cfg, language=lang), ensure_ascii=False), encoding="utf-8")
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "FCB_CONFIG": str(self.config), "FCB_SCOPE": self.scope["exec"], "FCB_TASK_ID": "7"}
+        data = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": str(outside)}, "cwd": str(self.repo)}
+        r = subprocess.run([sys.executable, str(self.inst / "hooks" / "scope_guard.py")], input=json.dumps(data),
+                           capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=30)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        return r.stderr
+
+    def _outside(self, *parts):
+        p = self.home.joinpath(*parts)
+        p.parent.mkdir(parents=True, exist_ok=True); p.write_text("x\n", encoding="utf-8")
+        return p
+
+    def test_read_boundary_apply_command_is_verbatim_for_normal_paths(self):
+        """返工：普通目录、普通路径下申请命令和主线逐字相同。中文实例的占位是 --why 理由（不加引号）；只有英文的 <reason> 自己带引号
+        （不加会被 shell 当成重定向）。路径照主线过 shlex.quote（中文路径也是主线那个样子）。"""
+        outside = self._outside("资料", "笔记.md")
+        for lang, why in (("zh", "理由"), ("en", "'<reason>'")):
+            with self.subTest(lang=lang):
+                msg = self._deny_command(outside, lang)
+                self.assertIn("python3 " + shlex.quote(str(self.inst / "tasks.py")) + " member --do set --name rv --read " + shlex.quote(str(outside)) + " --why " + why, msg)
+                self.assertNotIn("--why '理由'", msg); self.assertNotIn("--why <reason>", msg)
+
+    def test_read_boundary_apply_command_quotes_a_spaced_path_twice(self):
+        """返工：被拦的路径带空格（再加中文、撇号）时，申请命令里的路径 quote 两层——一层给 shell，一层给 --read 的名单（--read 收到的是
+        “空格分开的多个路径”）。按 shell 拆出 --read 的值，里层的引号还在；再按名单的拆法拆，和原路径一字不差。中英文实例都判。"""
+        for parts in (("my libs", "notes.md"), ("我的 资料", "笔记 文件.md"), ("it's notes", "资料.md"), ("a\"b c", "x.md")):
+            outside = self._outside(*parts)
+            for lang, pattern in (("zh", r"自己申请：(.+?)。申请后"), ("en", r"apply yourself: (.+?)\. After applying")):
+                with self.subTest(parts=parts, lang=lang):
+                    msg = self._deny_command(outside, lang)
+                    m = re.search(pattern, msg)
+                    self.assertIsNotNone(m, msg)
+                    words = shlex.split(m.group(1))   # shell 那一层
+                    i = words.index("--read")
+                    self.assertEqual(words[:i + 1], ["python3", str(self.inst / "tasks.py"), "member", "--do", "set", "--name", "rv", "--read"], msg)
+                    self.assertEqual(shlex.split(words[i + 1]), [str(outside)], msg)   # --read 名单那一层
+                    self.assertNotEqual(words[i + 1], str(outside), "里层的引号要留着给 --read 拆")
+                    self.assertEqual(words[i + 2:], ["--why", "理由" if lang == "zh" else "<reason>"], msg)
 
 if __name__ == "__main__":
     unittest.main()
