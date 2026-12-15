@@ -277,27 +277,37 @@ def _cred_home_names():
     return tuple(getattr(w, "CREDENTIAL_HOME_NAMES", None) or _CRED_FALLBACK)
 
 
+_CLAUDE_READABLE_FALLBACK = ("skills", "commands", "agents", "plugins/cache", "plugins/marketplaces", "claude.md")
+
+
+def _claude_readable_names():
+    """~/.claude 下给智能体读的说明：唯一清单是 wfpath.CLAUDE_READABLE，读不到时用内嵌兜底。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    return tuple(getattr(w, "CLAUDE_READABLE", None) or _CLAUDE_READABLE_FALLBACK)
+
+
 def _cred_home():
     return os.path.realpath(os.path.expanduser("~"))
 
 
-def in_cred_dir(p, home=None):
+def in_cred_dir(p, home=None, read=False):
     """路径是不是落在 home 下的凭据目录/文件里。整段路径大小写不敏感（家目录在不分大小写的文件系统上时 ~/.SSH 就是 ~/.ssh）；
-    名字后面必须是结尾或分隔符（.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。p 要先 realpath。"""
+    名字后面必须是结尾或分隔符（.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。read=True 是只读：~/.claude 下的技能这类说明不算。p 要先 realpath。"""
     home = home or _cred_home()
     q = os.path.normpath(str(p or "")).casefold()
+    if read and any(q == d or q.startswith(d + os.sep) for d in (os.path.join(home, ".claude", x).casefold() for x in _claude_readable_names())): return False
     return any(q == d or q.startswith(d + os.sep) for d in (os.path.join(home, x).casefold() for x in _cred_home_names()))
 
 
-def private_shape(p, cfg, inst):
-    """实例通用护栏的私密路径形状：环境/凭据/实例状态。所有 harness 的结构化读写同判。"""
+def private_shape(p, cfg, inst, read=False):
+    """实例通用护栏的私密路径形状：环境/凭据/实例状态。所有 harness 的结构化读写同判；read=True 时 ~/.claude 下的技能这类说明不算。"""
     base = os.path.basename(p)
     home = os.path.realpath(os.path.expanduser("~"))
     if base == ".env" or base.startswith(".env."): return True
     fixed = [os.path.join(home, ".config", "we" + "com"), os.path.join(home, ".config", "yonty-bot")]
     fixed += [os.path.expanduser(x) for x in cfg.get("credential_paths") or [] if isinstance(x, str)]
     if any(under(p, x) for x in fixed): return True
-    if in_cred_dir(p, home): return True
+    if in_cred_dir(p, home, read): return True
     if p == os.path.join(inst, "config.json") or under(p, os.path.join(inst, "state")) or under(p, os.path.join(inst, "logs")): return True
     return False
 
@@ -330,7 +340,9 @@ CRED_TAKES = {"-e": "code", "--regexp": "code", "--expression": "code", "-f": "p
 def _cred_rx(home, names):
     """命令文字里凭据路径的写法：~/名字、~别的用户/名字、$HOME/名字、${HOME}/名字、家目录的绝对路径/名字。文字先 casefold 再搜，
     名字后面是结尾或分隔符。"""
-    tok = r"(?:~[\w.-]*|\$HOME|\$\{HOME\}|" + re.escape(home.casefold()) + r")/(?:" + "|".join(re.escape(n.casefold()) for n in names) + r")(?![\w.-])"
+    # ~/.claude 下给智能体读的说明不算；后面带 .. 的照样算（会绕回登录态）
+    docs = r"(?!(?<=\.claude)/(?:" + "|".join(re.escape(n.casefold()) for n in _claude_readable_names()) + r")(?![\w.-])(?![^\s'\"]*\.\.))"
+    tok = r"(?:~[\w.-]*|\$HOME|\$\{HOME\}|" + re.escape(home.casefold()) + r")/(?:" + "|".join(re.escape(n.casefold()) for n in names) + r")(?![\w.-])" + docs
     return re.compile(r"(?<![\w.~/\\-])" + tok)
 
 
@@ -348,8 +360,8 @@ def _cred_path_word(w, cwd, home, rx):
     if not (s.startswith(("~", "/", "./", "../")) or "/" in s): return False
     if s.startswith("~"):
         if not s.startswith("~/"): return False   # ~别的用户/…：清单里的路径上面已经判了，其余的落点算不出
-        s = os.path.join(home, s[1:])
-    return in_cred_dir(os.path.realpath(os.path.join(cwd, s)), home)
+        s = os.path.join(home, s[2:].lstrip("/"))   # 留着开头的 / 会被 join 当成绝对路径，家目录就丢了
+    return in_cred_dir(os.path.realpath(os.path.join(cwd, s)), home, read=True)
 
 
 def _proc_sub_as_cmdsub(s):
@@ -385,7 +397,7 @@ def shell_reads_credentials(cmd, cwd):
     rx, text = _cred_rx(home, names), str(cmd or "")
     try: segments = _cred_segments(text)
     except ValueError: return bool(rx.search(text.casefold()))   # 切不开：失败关闭
-    cwd_in = in_cred_dir(os.path.realpath(cwd), home)
+    cwd_in = in_cred_dir(os.path.realpath(cwd), home, read=True)
     state = {"reader": False, "hit": False}
 
     def path_word(w, loose=False):
@@ -1505,7 +1517,8 @@ def instance_policy():
     if cap in ("fs.search.content", "fs.search.path") and search_covers_home(paths): block(tr("scope.search_home"))
     if tool == "Bash" and shell_reads_credentials(str(judge.get("command") or ""), cwd): block(tr("scope.cred_bash"))
     if not paths: return
-    if any(private_shape(p, cfg, inst) for p in paths): block(tr("scope.instance_path"))
+    read = cap in ("fs.read.file", "fs.search.content", "fs.search.path") or tool in ("Read", "Grep", "Glob", "LS")
+    if any(private_shape(p, cfg, inst, read) for p in paths): block(tr("scope.instance_path"))
     if cap in WRITE_CAPS or tool in WRITE:
         if fetch_ext_hit(cwd): block(tr("scope.fetch_ext_write"))
         if any(under(p, inst) for p in paths): block(tr("scope.instance_write"))

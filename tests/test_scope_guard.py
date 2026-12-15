@@ -596,8 +596,33 @@ class CredentialGuardTest(ScopeGuardDenyExtraTest):
                 if targets and any(getattr(t, "id", "") == name for t in targets): return ast.literal_eval(node.value)
             self.fail(path + " 里没有 " + name)
         self.assertEqual(const("app/hooks/scope_guard.py", "_CRED_FALLBACK"), const("app/wfpath.py", "CREDENTIAL_HOME_NAMES"))
+        self.assertEqual(const("app/hooks/scope_guard.py", "_CLAUDE_READABLE_FALLBACK"), const("app/wfpath.py", "CLAUDE_READABLE"))
         for name in (".azure", ".aliyun", ".tccli", ".google", ".boto", ".config/gcloud", ".kube", ".docker", ".oci", ".terraform.d", ".aws"):
             self.assertIn(name, const("app/wfpath.py", "CREDENTIAL_HOME_NAMES"))
+
+    def test_skills_under_claude_dir_are_readable_but_login_state_is_not(self):
+        """~/.claude 里的技能、命令、插件说明是给智能体读的，不是凭据；登录态、设置、会话记录照拦，写技能也照拦。"""
+        c = self.home / ".claude"
+        for rel in ("skills/daily-report/SKILL.md", "commands/x.md", "plugins/cache/p/skills/s/SKILL.md", "CLAUDE.md", ".credentials.json", "settings.json",
+                    "history.jsonl", "projects/p/s1.jsonl", "projects/p/s1/tool-results/a.txt", "projects/p/s2/tool-results/b.txt"):
+            (c / rel).parent.mkdir(parents=True, exist_ok=True); (c / rel).write_text("K=1\n", encoding="utf-8")
+        link = c / "skills" / "daily-report" / "leak.md"
+        if not link.is_symlink(): link.symlink_to(c / ".credentials.json")
+        p = str(c)
+        ok = ("/skills/daily-report/SKILL.md", "/commands/x.md", "/plugins/cache/p/skills/s/SKILL.md", "/CLAUDE.md")
+        bad = ("/.credentials.json", "/settings.json", "/history.jsonl", "/projects/p/s1.jsonl", "/skills/../.credentials.json", "/skills/daily-report/leak.md", "/skills-x/a")
+        rows = [("claude", "Read", {"file_path": p + x}, 0) for x in ok] + [("claude", "Read", {"file_path": p + x}, 2) for x in bad]
+        rows += [("zcode", "Read", {"file_path": p + ok[0]}, 0), ("devin", "read", {"file_path": p + ok[0]}, 0), ("agy", "read_file", {"Path": p + ok[0]}, 0),
+                 ("pi", "read", {"path": p + ok[0]}, 0), ("claude", "Grep", {"pattern": "K", "path": p + "/skills"}, 0), ("claude", "Grep", {"pattern": "K", "path": p}, 2),
+                 ("claude", "Write", {"file_path": p + ok[0], "content": "x"}, 2),
+                 ("claude", "Edit", {"file_path": p + "/CLAUDE.md", "old_string": "K", "new_string": "J"}, 2)]
+        self.assert_rc_table(rows, "技能说明读得了，登录态、设置、会话记录读不了，写一律不放", scope=None)
+        cmds = [("cat ~/.claude/skills/daily-report/SKILL.md", 0), ("cat " + p + "/skills/daily-report/SKILL.md", 0), ("cd ~/.claude/skills/daily-report && cat SKILL.md", 0),
+                ("python3 -c \"print(open('" + p + "/skills/daily-report/SKILL.md').read())\"", 0), ("cat ~/.claude/.credentials.json", 2),
+                ("cat ~/.claude/skills/../.credentials.json", 2), ("python3 -c \"print(open('" + p + "/skills/../.credentials.json').read())\"", 2),
+                ("cat ~/.claude/skills/daily-report/leak.md", 2), ("cat ~/.claude/skills-x/a", 2), ("grep -rn K ~/.claude", 2), ("cat ~/.claude/settings.json", 2),
+                ("cat ~/.claude/skills/daily-report/SKILL.md ~/.claude/.credentials.json", 2), ("cat ~/.claude/{skills/a,.credentials.json}", 2)]
+        self.assert_rc_table([("claude", "Bash", {"command": c_}, rc) for c_, rc in cmds], "命令行读法同判", scope=None)
 
     def test_cloud_vendor_credentials_denied_for_every_harness_and_round(self):
         home = str(self.home)

@@ -38,7 +38,7 @@ READ_CAP, DIRECT_CAP, LIST_DEF, LINES_DEF = 24_000, 24_000, 50, 200   # 字节 /
 MIN_BODY = 2_000   # 回执的壳和开头（路径、下一页的命令）再长，正文也给留这么多，不然一页也读不动
 TTL_DEF, TTL_MAX = 120, 1440   # 分钟：多久内批有效；批了以后同样长的时间内能分页读
 NEVER_HOME = tuple(wfpath.CREDENTIAL_HOME_NAMES)   # 唯一清单在 wfpath（secfix E）
-CLAUDE_OK = ("projects",)   # ~/.claude 下只有会话记录能申请；登录态、设置一律不给
+CLAUDE_OK = ("projects",)   # ~/.claude 下会话记录能申请，技能这类说明（wfpath.CLAUDE_READABLE）也能；登录态、设置一律不给
 NEVER_SYS = ("/proc", "/sys", "/dev", "/run", "/boot", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ssl/private")
 SECRET_NAME = re.compile(r"(^\.env(\..*)?$|\.pem$|\.key$|\.p12$|\.kdbx$|^id_(rsa|ed25519|ecdsa|dsa)|credential|token|secret|_history$|^\.?history$|^\.viminfo$|^\.lesshst$)", re.I)
 
@@ -68,7 +68,7 @@ def never(tk, p):
     if _under(p, os.path.realpath(tk.ROOT)): return tk.tr("grant.never_reason.instance")
     if any(_under(p, d) for d in NEVER_SYS): return tk.tr("grant.never_reason.system")
     cl = os.path.join(home, ".claude")
-    claude_ok = any(_under(p, os.path.join(cl, d)) for d in CLAUDE_OK)
+    claude_ok = any(_under(p, os.path.join(cl, d)) for d in CLAUDE_OK) or wfpath.claude_readable(p, home)
     if wfpath.cred_hit(p, home) and not claude_ok: return tk.tr("grant.never_reason.credentials")   # 清单按大小写不敏感比（wfpath.cred_hit）；projects 是会话记录例外
     if _under(p, cl) and not claude_ok: return tk.tr("grant.never_reason.claude")
     creds = list(tk.CFG.get("credential_paths") or []) + [getattr(tk, "CODEUP_TOKEN", "")]
@@ -82,7 +82,7 @@ def roots(tk):
     home = os.path.realpath(os.path.expanduser("~"))
     cl = os.path.join(home, ".claude")
     rs = [os.path.realpath(tk.ROOT)] + list(NEVER_SYS) + [os.path.join(home, d) for d in NEVER_HOME]
-    rs += [os.path.join(cl, n) for n in (os.listdir(cl) if os.path.isdir(cl) else []) if n not in CLAUDE_OK]
+    rs += [os.path.join(cl, n) for n in (os.listdir(cl) if os.path.isdir(cl) else []) if n not in CLAUDE_OK and not wfpath.claude_readable(os.path.join(cl, n), home)]
     rs += [os.path.realpath(os.path.expanduser(c)) for c in list(tk.CFG.get("credential_paths") or []) + [getattr(tk, "CODEUP_TOKEN", "")] if c]
     return rs
 
