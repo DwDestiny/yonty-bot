@@ -1,11 +1,11 @@
 # 斜杠命令
 
-> 1.4.0 · 2026-12-14 · 维护：Yonty Bot contributors
+> 1.5.0 · 2026-12-15 · 维护：Yonty Bot contributors
 
 ## 子功能
 
 - `/help`：首屏按想做的事分七组（派活、看进度、管成员、定时和外部事件、权限、智能体和模型、系统），每组一句话和一个例子，每行不超过 48 个字符；`/help 组名` 展开这一组，`/help all` 看全部
-- `/tasks`、`/task`、`/tree`、`/undo`、`/why`：看任务、单个任务或需求树、撤回最近一次归属、这条任务在等什么。非主人只看得到服务认定由自己最初发起的任务；别人的任务和看不到的编号一样回「没有这个任务」，不露出标题、状态、分支、成员或预算。主人看全部
+- `/tasks`、`/task`（含 `/task info`）、`/tree`、`/undo`、`/why`：看任务、单个任务或需求树、撤回最近一次归属、这条任务在等什么。非主人只看得到服务认定由自己最初发起的任务；别人的任务和看不到的编号一样回「没有这个任务」，不露出标题、状态、分支、成员或预算。主人看全部。`/tasks` 的「最近结束」只列真正结束的交付任务：还开着的需求根（哪怕名下已有做完的子活）不列，成员对话轮按对话区列、不混进交付任务；`/task 短名#N` 详情固定有「交付结果：」和「没达成的项：」两段（在跑的也写占位），最后回报写出的合并请求没建成原因原样进这两段，不只放在通知里
 - `/team`：看角色和各项目的长期工作；成员名下的事写成员现在的名字，改名后不留在旧名，退场成员名下已收的事不再列，临时成员按它正在做的事显示
 - `/task clean 短名#N 存档后清`：删工作树。工作区里有没提交的改动时 `/task clean 短名#N` 不删，回执列头几个文件、给两条路（让负责人提交，或加“存档后清”，英文实例写 `archive`），不带 git 原话；存档后清只有主人能用，先把改动（含没跟踪的文件，软链按软链自己存）提交成任务分支上的一个存档提交再删，分支留着、回执写短哈希，存档没成就不删，回执带人话原因、一句 git 原话和按原因给的下一步；存档提交不跳过仓库自己的提交钩子或签名要求；还没开工、没有分支和工作区的任务（需求根这类）不报内部错误，直接回「这件还没开工，没有工作区可存档」；`/help 看进度` 和 `/help all` 里列了这一条
 - `/task 短名#N`：看单个任务。换过人的任务带一行「换人前的改动在 wip 提交 <短哈希>（分支 …）」：换人前没提交的改动存在哪个提交里，记在任务记录上（`handover_wip`），不只写给新负责人
@@ -16,7 +16,7 @@
 - `/bind`、`/unbind`：把群绑到一个项目或解绑；绑了以后这个群的消息直接交给项目主负责人
 - `/schedules`、`/schedule`：定时任务清单和开关，见 [schedules.md](schedules.md)
 - `/perms`、`/allow`、`/always`、`/deny`：权限请求，见 [perms.md](perms.md)。`/allow` 不带编号由服务直接回用法（「写法：/allow pN（权限请求的编号）。」，`model_calls_added` 是 0），不当普通话交给主控；主人在群里发 `/perms`、`/allow` 被请移步私聊，`/allow pN` 照办、群里只回「已批准」
-- `/model`、`/agents`：看或换智能体、模型、思考档；看各家 Agent 程序版本；查版本时建的探针工作区（`yb-guard-*`）用完即删，普通仓库根不碰
+- `/model`、`/agents`：看或换智能体、模型、思考档；看各家 Agent 程序版本；查版本时建的探针工作区（`yb-guard-*`）用完即删，普通仓库根不碰。`tasks.agents.agy` 只配程序没配模型时，显式写出的模型参与可用性判断：`/model 主控 agy <模型>`、成员 `--agent agy --model <模型>` 和后续派活能按这个模型用；都没给时回「要先指定模型」，写清 `/agents default agy <模型>` 或 member `--model <模型>`，不再误报“装了但用不了”
 - `/usage`、`/quota`：看花费和额度；额度暂停时按回执换后端或继续
 - `/cancel`：中止这个会话里正在跑的那一轮
 - `/new`：结束当前话题，下一条开新会话。只有私聊里算命令：主人、同事都能在自己和 bot 的私聊里用，各管自己那个会话，回「好，翻篇了，新话题请讲。」（服务直接答，不起模型）。群友在群里发回「/new 只有主人能改。」；主人在群里发不当命令，照常交给主控（`tests/test_ambient.py` 的 `SlashRefusalTest`）
@@ -24,6 +24,7 @@
 - `/upgrade`：主人私聊发起升级；`升级回执` 不写异常类名，要写清现在跑的版本、有没有回滚、下一步做什么
 - `/updates`：看版本更新和升级入口；`/retro`：看复盘汇总或触发复盘分析；`/decide`：看决策点模式和退回统计；`/persona`：看常驻提示词清单
 - `/listen`：旁听开关的默认命令写法（实例可配置）；只有主人能改，而且只在群里算命令：主人在群里发 `/listen`、`/listen status` 看这个群开没开，`/listen on`、`/listen off` 开关，都由服务直接答（不起模型）。群友在群里发这几种写法回「/listen 只有主人能改。」；私聊里发不当命令。旁听判断问后端时带的守则“群聊旁听”一节按实例语言认（标题词登记在 `app/i18n.py`，中英两种节都认；`tests/test_ambient.py` 的 `AmbientJudgeLanguage`）
+- 英文界面按英文语法落地：带数量的词按单复数（`/retro`、定时、项目、权限等），引号统一；打断通知的抬头带原因；开工、完成、卡住这些回报的标题用真正对应节点的标题（对话轮代收了下级回报时写下级那件的标题），空标题记录进「最近结束」不留逗号前空格
 - 共同规矩：斜杠命令由服务直接回答，不调模型（不花额度）；多数主人命令只在主人私聊里算数
 
 ## 怎么到这里（用户的角度）
@@ -64,6 +65,112 @@
 - `/status` 的回执里有「服务正常。」；没有待办时写「没有要你处理的事。」
 - `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务；`/team` 服务直接答（`model_calls_added` 是 0）；初始实例还没有长期工作，回“还没有…可显示”的空状态，任务跑完后列出正在做事的成员（含临时成员）
 - 这六条也都是服务直接答（`model_calls_added` 是 0）：`/todo` 没有待办时回「没有要你处理的事。」；`/perms` 回「没有等你定的权限请求。」；`/why proj#1` 没有这个编号时回「没有这个任务：找的是“proj#1”。」（和看不到的任务回得一样，不拿决策记录承认它）；`/allow p1` 没有这条请求时回「没有 p1 这条请求。」（不是报错出去给模型）；`/stop proj` 回「proj 停了。」、`/resume proj` 回「proj 复工了。」；不带项目名的 `/stop`、`/resume` 逐个项目停和复工；`/stop 全部`、`/resume 全部` 回执同样
+
+
+### `/tasks` 的最近结束和 `/task` 的固定交付段
+
+这条链在干净实例里编号正好是 proj#1（需求根）、proj#2（负责人对话轮）、proj#3（派出去的活）；实例不空时按 `tasks` 回包里的实际编号改。先排好主控和主负责人的话，再把假成员这次交回写成带“合并请求没建成”的正文：
+
+```bash
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '在吗' --out _tmp/verify/evidence/taskdetail-0-welcome.json
+./.agents/skills/verify-yonty-bot/ctl script --run "$R" --text '[转交] proj 做' --out _tmp/verify/evidence/taskdetail-1-script.json
+./.agents/skills/verify-yonty-bot/ctl lead --run "$R" --file - --out _tmp/verify/evidence/taskdetail-2-lead.json <<'EOF2'
+[派活]
+仓库: {repo}
+标题: 写一页文档
+角色: 开发
+验证: true
+任务书:
+写一页文档，验证用 true 跑过就算成。
+[/派活]
+EOF2
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '开工' --out _tmp/verify/evidence/taskdetail-3-say.json
+./.agents/skills/verify-yonty-bot/ctl tasks --run "$R" --out _tmp/verify/evidence/taskdetail-4-before.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/task proj#3' --out _tmp/verify/evidence/taskdetail-5-running.json
+BASE=$(python3 -c "import json; print(json.load(open('_tmp/verify/evidence/start.json'))['base'])")
+mkdir -p "$BASE/fake-state"
+cat > "$BASE/fake-state/reply-3.txt" <<'EOF2'
+结论：PASS（服务复跑验证命令通过）
+
+做完了登录改造。
+
+服务已推送分支 bot/proj-1，合并请求没建成：远端拒绝了草稿请求
+EOF2
+./.agents/skills/verify-yonty-bot/ctl run-task --run "$R" --task proj#3 --out _tmp/verify/evidence/taskdetail-6-run.json
+./.agents/skills/verify-yonty-bot/ctl tick --run "$R" --out _tmp/verify/evidence/taskdetail-7-tick.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/tasks' --out _tmp/verify/evidence/taskdetail-8-list.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/task proj#3' --out _tmp/verify/evidence/taskdetail-9-done.json
+```
+
+看到这些才算好的：
+
+- `taskdetail-4-before.json`：proj#1 是 open 的需求根，proj#2 是 `chat: true` 的负责人对话轮，proj#3 running；它们不是一类东西
+- `taskdetail-5-running.json`：活还在跑，详情也固定有「交付结果：还没有交付结果。」和「没达成的项：没有记录。」
+- `taskdetail-8-list.json`：「最近结束」里有 `proj#3 完成 写一页文档`；没有 proj#1（它还开着，不能因为有子活做完就算结束），proj#2 只出现在「在对话的成员」区
+- `taskdetail-9-done.json`：详情里 `交付结果：` 后有成员交回正文，`没达成的项：` 下列出 `合并请求没建成：远端拒绝了草稿请求`；服务复跑验证的注也在交付结果里，不覆盖这两段的固定格式
+
+### 一轮一个发起人和非主人可见性
+
+另起一个干净实例（仍把运行目录放进 `$R`）。不要排主负责人的话，让两轮直达都停在待跑状态：
+
+```bash
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '在吗' --out _tmp/verify/evidence/visible-0-welcome.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '负责人：主人第一件事' --out _tmp/verify/evidence/visible-1-owner.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --as mate --chat oc_mate '负责人：同事第二件事' --out _tmp/verify/evidence/visible-2-mate.json
+./.agents/skills/verify-yonty-bot/ctl state --run "$R" --out _tmp/verify/evidence/visible-3-state.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --as mate --chat oc_mate '/task proj#2' --out _tmp/verify/evidence/visible-4-owner-task.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --as mate --chat oc_mate '/tasks' --out _tmp/verify/evidence/visible-5-mate-tasks.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/tasks' --out _tmp/verify/evidence/visible-6-owner-tasks.json
+```
+
+看到这些才算好的（干净实例里主人那轮是 proj#2、同事那轮是 proj#3；编号不同就按 state 里的实际 ref 改）：
+
+- `visible-3-state.json`：主人和同事的话分属两个负责人对话轮，不是同一轮里两条原话；两轮 `chat` 都是 true，inbox 正文的 `who` 分别是小王和同事甲。这就是“一轮一个发起人”的用户可见边界：服务不为了省事把两个人塞进同一轮再从严
+- 同事问主人那轮 `/task proj#2` 回「没有这个任务：找的是“proj#2”。」，`model_calls_added` 是 0；不泄露标题、状态、分支、成员或预算
+- 同事的 `/tasks` 只列同事甲那轮；主人的 `/tasks` 两轮都列。它俩都不是交付任务，所以出现在「在对话的成员」区，不出现在「交付任务」或「最近结束」
+
+### agy 只配程序没配模型
+
+这条要在启动实例时配 `tasks.agents.agy.bin`，所以另起一个实例。下面先造一个只回答 `agy models`、`--version`、`--help` 的假 agy；它不跑任务，只用于可用性判断：
+
+```bash
+mkdir -p _tmp/verify/agy-fake
+cat > _tmp/verify/agy-fake/agy <<'EOF2'
+#!/usr/bin/env python3
+import sys
+a = sys.argv[1:]
+if a == ['models']:
+    print('Fetching available models...')
+    print('gemini-4-neon-high\tGemini 4 Neon (High)')
+    print('gemini-4-neon-low\tGemini 4 Neon (Low)')
+    print('gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)')
+    sys.exit(0)
+if a[:1] == ['--version']:
+    print('agy 1.0.0')
+    sys.exit(0)
+if a[:1] == ['--help']:
+    print('--input-format --output-format --conversation --model --effort --sandbox acp')
+    sys.exit(0)
+sys.exit(0)
+EOF2
+chmod 755 _tmp/verify/agy-fake/agy
+AGY=$(pwd)/_tmp/verify/agy-fake/agy
+CFG=$(python3 -c 'import json,sys; print(json.dumps({"tasks":{"agents":{"agy":{"bin":sys.argv[1]}}}}, ensure_ascii=False))' "$AGY")
+START=$(./.agents/skills/verify-yonty-bot/ctl start --name agy-no-default --cfg "$CFG" --out _tmp/verify/evidence/agy-no-default-start.json)
+R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '在吗' --out _tmp/verify/evidence/agy-0-welcome.json
+./.agents/skills/verify-yonty-bot/ctl member --run "$R" --name 无模 --agent agy --out _tmp/verify/evidence/agy-1-no-model.json || true
+./.agents/skills/verify-yonty-bot/ctl member --run "$R" --name 有模 --agent agy --model gemini-4-neon-high --out _tmp/verify/evidence/agy-2-with-model.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/model 主控 agy' --out _tmp/verify/evidence/agy-3-model-missing.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/model 主控 agy gemini-4-neon-high' --out _tmp/verify/evidence/agy-4-model-picked.json
+./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/agy-5-stop.json
+```
+
+看到这些才算好的：
+
+- 配了程序、没配默认模型时，不带模型的两条都被拒并说「Antigravity 要先指定模型」：给出 `/agents default agy <模型>` 和 member `--model <模型>` 两条路，并列 `agy models` 查到的可选 ID；`agy-1-no-model.json` 的 `ok` 是 false（命令退出码 1 是预期）
+- 显式给的模型参与可用性判断：`agy-2-with-model.json` 的 `ok` 是 true，`/model 主控 agy gemini-4-neon-high` 回「主控换成 Antigravity · gemini-4-neon-high」；都不再说“装了但用不了”
+- 这两条斜杠命令都是服务直接答（`model_calls_added` 是 0）。完整可用性矩阵由 `tests/test_agents.py` 的 `test_explicit_model_counts_for_agy_without_configured_default`、`test_missing_agy_model_says_model_must_be_chosen_not_unusable`、`test_model_ctrl_accepts_explicit_listed_agy_model_without_configured_default` 守
 
 ### `/task clean` 存档后清
 

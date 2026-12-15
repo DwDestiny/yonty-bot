@@ -1,17 +1,19 @@
 # 上手向导
 
-> 1.3.0 · 2026-12-12 · 维护：Yonty Bot contributors
+> 1.4.0 · 2026-12-15 · 维护：Yonty Bot contributors
 
 ## 子功能
 
 - `scripts/setup.py`：交互一问一答，或 `--answers` 无人值守（JSON 文件、JSON 文本，`-` 读标准输入）。按步走：系统前提、语言、主控和模型、IM 凭据、生成实例、换进实例；哪一步没过就停在哪一步，修好重跑，已有的值当缺省
 - 登录判定五家一个口径，都看 `auth status`：JSON 优先、文本兜底。认不出说“看不出登录状态”，不说“没登录”；向导不替人执行登录命令，只把命令列出来
+- 没装的 Agent 程序也逐行列装法：`app/deps.json` 登记的安装命令或文档链接随这一行输出（例如 Devin 的安装脚本地址 `https://cli.devin.ai/install.sh`、Pi 的 `npm install -g @earendil-works/pi-coding-agent`）；程序找不到和登录态认不出是两回事
 - 问登录状态的程序起不来（找不到、没有执行权限、一起就报错退出）：说“<程序> 起不来：原因”，不并成“看不出登录状态”（那是程序好好答了、只是读不出登录不登录才说的）
 - 飞书的应用配置写在实例自己的 lark-cli 目录里（实例的 `state/lark-cli/` 下分 config、data 两层，起 lark-cli 时用两个环境变量指过去），用户级的 `~/.lark-cli` 不读不写。服务里起 lark-cli（发消息、调接口、收事件的三类接收）也带这两个变量：实例里有这份配置才带，老实例不带、照旧
 - 机器人凭据存好了、实例自己的 lark-cli 配置里还没有主人的用户登录态：向导给出在实例这一份里登一次的命令。老实例迁过来也要再登一次
 - 生成的文件先放实例旁的暂存目录，全部成功才逐个换进：先写换入日志，`current` 留到最后才原子地切。中途失败、被杀都按日志还原，服务每次启动前也按它回滚；已有的实例在换入之前一个字节不动
 - 每次生成都建新 release（同一提交、同一内容也一样），`current` 最后切到新的。装完后清旧：scaffold 建成的 release 只留最近 5 个，`current` 指着的和回滚要用的那个（这次之前 `current` 指的）永远不删；不是 scaffold 建成的条目不碰；删不掉不影响生成结果，只在输出里说一句
 - 带 secret 的答案只收文件或标准输入，不收命令行里的行内 JSON；报错输出把 secret 的各种写法都打码
+- `--answers` 答案文件权限宽于 0600 时，stderr 提醒 `chmod 600` 并写出当前八进制权限；只提醒不阻断，0600 不提醒
 - 系统前提的预检见[安装和升级前的系统前提预检](sysreq.md)
 
 ## 怎么到这里（用户的角度）
@@ -70,6 +72,24 @@ python3 -m unittest tests.test_setup_wizard tests.test_channels.LarkInstanceConf
 ```
 
 看到这些才算好的：全绿。`LarkReceiveLoopsTest` 的三条是真起实例、假 lark-cli 记下收到的环境变量：新实例带实例的配置目录和数据目录，老实例什么都不带，共享网关急退回退到 lark-cli 后也一样带。
+
+
+### 安装命令、答案文件权限和清旧 release
+
+向导不在运行实例里，ctl 没有对应子命令；这三条用点名的行为测试验，不跑整份测试文件：
+
+```bash
+python3 -m unittest \
+  tests.test_setup_wizard.SetupWizardTest.test_feishu_happy_path_noninteractive \
+  tests.test_setup_wizard.SetupWizardTest.test_answers_file_wider_than_0600_warns_without_blocking \
+  tests.test_setup_wizard.SetupWizardTest.test_old_releases_are_cleaned_after_generate
+```
+
+看到这些才算好的：
+
+- 三条都 OK。快乐路径的输出里有各未装 Agent 的安装提示；当前清单里 Devin 是 `https://cli.devin.ai/install.sh`，Pi 是 `npm install -g @earendil-works/pi-coding-agent`（改 `app/deps.json` 的装法时这里跟着改）
+- 权限用例覆盖 0644 提醒、0600 不提醒，且只是 stderr 提醒，不拦安装
+- 清旧 release 用例覆盖：scaffold 建成的只留最近 5 个；当前 `current` 和回滚要用的上一版永远不删；非 scaffold 条目不碰；删不掉只提示「旧 release 没清掉」不影响生成。手工看实例时，`releases/` 里目录名不是 scaffold 形状的（例如自己放的备份）不该被向导动
 
 ## 登录判断和 `/agents drill`
 

@@ -1,6 +1,6 @@
 # 成员直达（/talk）
 
-> 1.2.0 · 2026-12-12 · 维护：Yonty Bot contributors
+> 1.3.0 · 2026-12-15 · 维护：Yonty Bot contributors
 
 ## 子功能
 
@@ -34,7 +34,7 @@
 - `/talk 负责人` 回执里有「已进入和 负责人 的直接对话。你接下来的消息会直接给他；他空下来后回复。发 `/back` 结束。」，`model_calls_added` 是 0（斜杠命令不起主控的模型）
 - state 里 `talking` 的 `p2p:oc_p` 是 负责人
 - 对话中发的那句话进了负责人任务的收件箱（`tasks` 里 inbox 有它，kind 指令、署小王、owner true），主控模型没被调（`model_calls_added` 是 0）
-- 同事叫名字直达也送进负责人；state 里那条 inbox 的 `who` 是同事甲，剥掉名字前缀后只剩正文
+- 同事叫名字直达也送进负责人；state 里那条 inbox 的 `who` 是同事甲，剥掉名字前缀后只剩正文。负责人顺着它派活要先请主人批准，全链按 [perms.md](perms.md) 的「同事私聊叫名字直达后派活」一节验
 - `/back` 回执里有「回到主控」，state 里 talking 变 null；之后再发话走主控
 
 ## 容易看错的地方
