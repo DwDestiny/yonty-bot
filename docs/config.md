@@ -91,6 +91,7 @@
 | `context.group_window_h` / `p2p_window_h` | 2 / 24 | 只取这段时间内的消息 |
 | `context.max_chars` | 400 | 单条前文截断长度 |
 | `context.read_as` | `user` | 读前文用的身份。`bot` 读不了群历史 |
+| `context.log_chars` / `log_keep` | 4000 / 60 | 会话记事：服务给主控看过的每条消息原文最多留多少字、一个会话最多留几条。转交时按它记来由（原件包的“来由”一节），见 [tasks.md](tasks.md) |
 | `ambient.enabled` | `true` | 允许旁听。开了也只对主人用命令加进白名单的群生效，默认没有群 |
 | `ambient.command` | `/listen` | 主人在群里 @ 机器人发 `/listen on` 打开、`/listen off` 关闭、`/listen status` 或只写 `/listen` 查看 |
 | `ambient.poll_seconds` | 40 | 多久拉一次白名单群的新消息 |

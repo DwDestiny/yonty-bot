@@ -1,8 +1,10 @@
-"""路由：消息给主控还是成员、外部事件入口、交接、投递轮、跟进。
+"""路由：消息给主控还是成员、外部事件入口、交接、投递轮、跟进；转交时记这件活的来由。
 
 Input:  bridge.py 加载时放进来的 br（bridge 的全局名字：配置、状态、别的函数），用到时现取
 Output: 下面的函数；bridge.py 按 __all__ 把它们绑回自己，别处照旧用 bridge.名字
 Pos:    bridge.py 拆出来的一块（#86）。只放代码不放状态：全局名字都写成 br.X，测试和别处改 bridge 的名字这里也看得到
+        来由（owner_words_of、turn_source、note_source）：handover 办成后，把这一轮服务给主控看过的消息原文按会话记事取出来记到需求根；
+        handoff --of 让主控点明这件活回应主人的哪几句，正文只从记事按消息号取，不抄模型写的字
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -17,7 +19,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "unknown_member_prefix", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "unknown_member_prefix", "owner_words_of", "turn_source", "note_source", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -541,6 +543,60 @@ def handoff_target(tk, to, proj, to_owner=False):
     return m, proj, ""
 
 
+def owner_words_of(ev, of):
+    """handoff --of：主控点明这件活回应主人的哪几句（消息号，逗号分开）。只认这个会话记事里主人说、还没记到别的需求上的话，
+    原文由服务按消息号从记事里取，不抄模型写的字。记事里找不到的看会话留下的“还没接住”的那几句（那一轮没跑成、会话换了，前文里读不到）；
+    撤回了的不算。返回 ([(消息号, 原文)…], 拒收原因)。"""
+    ids = [x.strip() for x in re.split(r"[,，\s]+", str(of or "")) if x.strip()]
+    if not ids: return [], T('--of 要写主人那句话的消息号')
+    log = {x.get("id"): x for x in br.session_log(br.session_key(ev))}
+    for x in br.missed_rows(br.session_key(ev)):
+        if x.get("id") and x.get("id") not in br.RECALLED: log.setdefault(x.get("id"), x)
+    out = []
+    for i in dict.fromkeys(ids):
+        row = log.get(i)
+        if not row: return [], T('--of {0}：这个会话没记下这条消息（只认主控在这个会话里看过的）', i)
+        if not row.get("owner"): return [], T('--of {0}：这句不是主人说的', i)
+        if i != ev.get("message_id") and tasks.words_attributed(i): return [], T('--of {0}：这句已经记到别的需求上了', i)
+        out.append((i, row.get("text") or ""))
+    return out, ""
+
+
+def turn_source(ev, owner_mids=()):
+    """这一轮办的事的来由：服务给主控看过的消息原文（前文、被引用的那条、叫起这一轮的这一条），从会话记事按消息号取，不靠模型转述。
+    从上一次转交记过来由的那条之后取到这一条；--of 点了别的话时，叫起这一轮的那句主人话不进来由（它不是这件活的原话）。
+    记完把记号挪到这一条：同一个会话后面才说的话进不了前面派出去的活。撤回了的不算（session_log 取出来时已经剔掉）。返回 [{mid, uid, who, owner, ts, text}]。"""
+    key, log, trig = br.session_key(ev), br.session_log(br.session_key(ev)), ev.get("message_id")
+    with br.lock: mark = (br.sessions.get(key) or {}).get("src_mark")
+    i = next((k for k, x in enumerate(log) if mark and x.get("id") == mark), -1)
+    window = 3600 * br.CTX["p2p_window_h" if ev.get("chat_type") == "p2p" else "group_window_h"]
+    now = time.time()
+
+    def keep(x):
+        if not isinstance(x.get("ts"), (int, float)) or now - x["ts"] > window: return False
+        return x.get("id") != trig or not x.get("owner") or not owner_mids or trig in owner_mids
+    rows = [x for x in log[i + 1:] if keep(x)][-br.SOURCE_MAX:]
+    with br.lock:
+        s = br.sessions.get(key)
+        if s is not None and trig: s["src_mark"] = trig; br.save(br.SESS_FILE, br.sessions)
+    return [dict(mid=x.get("id") or "", uid=x.get("uid") or "", who=x.get("name") or "", owner=bool(x.get("owner")), ts=x.get("ts"), text=x.get("text") or "") for x in rows]
+
+
+def note_source(ev, t, named=()):
+    """转交办成了：把这一轮的来由记到这件活所在的需求根上（主人原话之外的那几条群消息原文，原件包里印出来由一节）；
+    --of 点了好几句时，第二句起接着记成主人原话。记不上不拦转交（来由是视图的料，不是状态的存放处）。"""
+    try:
+        root = tasks.root_task(t) if t else None
+        if not root or not tasks.is_need_root(root): return
+        ini = tasks.clean_initiator(br.member_info(ev).get("initiator"))
+        for mid2, txt in list(named)[1:]:
+            root = tasks.append_need_origin(root, txt, {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": mid2}, f"hand-{mid2}-{(t or {}).get('member') or 'x'}", initiator=ini) or root   # 接住写回的根：下面记来由要带着刚追加的原话，拿旧根写会把 o2 盖掉
+        rows = br.turn_source(ev, [m for m, _x in named] if named else ())
+        if len(rows) == 1 and rows[0].get("mid") == ev.get("message_id") and not named: return   # 就主人这一句（已经记成原话 o1）：不重复记来由
+        if rows: tasks.append_need_source(root, rows)
+    except Exception: br.log.exception("need source not recorded")
+
+
 def handover(ev, result, errs=None):
     """主控交的 handoff --to 成员名（或 --project 项目，等于该项目主负责人）：主人这条消息的原话直达那个成员（带主人身份，一个字不改），
     标准输入是可选的协调留言（不超过 300 字，kind=留言、署名主控、不带主人身份）。这一轮没有主人的消息（投递叫醒的、命令行的）只送留言。
@@ -579,7 +635,7 @@ def handover(ev, result, errs=None):
                 refuse(tasks.tr("tree.handoff.title_missing", what=what)); continue
             existing_roots = tasks.member_need_roots(m["name"])
             if existing_roots and not need_ref and not just_asking:
-                if has_owner_words and not noted: noted = True; br.note_need_missing(br.session_key(ev), m["name"], (ev.get("content") or "").strip())   # 重写的那几轮收件格没有主人原话、拦不到，在这里拒：同样记一次被拒（一批只记一次）
+                if has_owner_words and not noted: noted = True; br.note_need_missing(br.session_key(ev), m["name"], (ev.get("content") or "").strip(), r.get("of"))   # 重写的那几轮收件格没有主人原话、拦不到，在这里拒：同样记一次被拒（一批只记一次）
                 cand = T('、').join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
                 refuse(tasks.tr("tree.handoff.need_required", what=what, member=shown if (shown := tasks.members.display(m)) else m["name"], candidates=cand)); continue
         name, idem0 = m["name"], r.get("idem") or ev.get("idem") or mid
@@ -589,19 +645,30 @@ def handover(ev, result, errs=None):
         shown = tasks.members.display(m)
         info, t2 = br.member_info(ev), None
         if has_owner_words:   # 有主人这一条消息：原话直达
+            named = []
+            if r.get("of"):   # 主控点明这件活回应主人的哪几句：原话按消息号从会话记事取（服务取，不抄模型的字）；触发这一轮的那条不再自动算
+                named, of_why = br.owner_words_of(ev, r.get("of"))
+                if of_why: refuse(T('转交 {0} 没成：{1}', what, of_why)); continue
+                info = dict(info, message_id=named[0][0])
+            elif not just_asking and not ev.get("handover_text") and br.is_owner(ev) and (waiting := br.missed_words(br.session_key(ev), mid)):
+                # 这个会话里有主人的话还没被接住（说它那一轮主控没跑成）：服务不猜这件活回应的是哪一句。拒收，列出编号和开头让主控挑，这一轮重试
+                refuse(tasks.tr("handoff.of_required", what=what, owner=br.OWNER_NAME, mid=mid, rows="\n".join(br.missed_lines(waiting, 60))))
+                continue
             text, removed = br.member_text(ev, name)
             if ev.get("handover_text"): text, removed = str(ev.get("handover_text") or ""), ""   # 服务改交主控的：need.origin 里存下的主人原话逐字带，不带服务说明行
+            if named: text, removed = named[0][1], ""
             if removed: tasks.decide(T('直达去前缀'), member=name, why=T('去掉了“{0}”，其余原样', removed.strip()))
             if not text.strip(): bad.append(T('转交 {0} 没成：这条消息没有内容可转', what)); continue
             if goal_title and not just_asking and (bad_title := tasks.check_title(goal_title, text)):
                 refuse(tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))); continue
             meta = {}
-            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{mid}-{name}", meta=meta, need="" if just_asking else need_ref, goal_title=goal_title, handoff=True)
+            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{named[0][0] if named else mid}-{name}", meta=meta, need="" if just_asking else need_ref, goal_title=goal_title, handoff=True)
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(T('转交 {0} 没成：{1}', what, msg)); continue
             if st == "answered": budget_notes.append(msg); continue   # 单纯问进度（约定 4.5 第 2 句）：不建根、不建任务，进度答回给主人，不往下发
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
             tasks.decide("转交", to=name, why=T('原话直达（{0}）：{1}', st, text[:80]))
+            if st != "dup": br.note_source(ev, t2, named)   # 办成了：这一轮的来由（服务给主控看过的群消息原文）记到这件活的需求根上
             br.cc_note(shown, T('主控转交'), text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
             try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id="", files=[]), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}", goal_title=goal_title, handoff=True)
@@ -630,16 +697,23 @@ def handed_line(ev):
     return tasks.tr("tree.handoff.given", member=T('、').join(names)) if names else ""
 
 
-def need_fallback(ev, name):
+def need_fallback(ev, name, of=""):
     """转交没写 --need 被拒两次，主控还是没定这句属于哪件需求（约定 2.8 硬的第 3 条；主幕僚裁定，MR3 合入盲验收后 5：只拒一次不算）：
     服务按新根办——主人的原话交给这一轮转交点名的成员，建一件新根（标题空）加它下面排队的一轮，X 手上有活也一样。回主人一句怎么挪。
-    写口还是 deliver 那几处，不另开。"""
+    写口还是 deliver 那几处，不另开。of：被拒的转交写了 --of（它指的消息号），原话就是那一句——按消息号从记事取，不是叫起这一轮的这一条。
+    建成的根和转交一样记来由（note_source）。"""
     tk = tasks._me()
-    text = str(ev.get("handover_text") or br.member_text(ev, name)[0])   # 服务改交主控的：兜底建新根同样只带主人原话
     shown = tasks.members.name_of(tk, name) or name
-    try: st, t, msg = tasks.members.deliver(tk, name, text, br.member_info(ev), idem=f"fall-{ev.get('message_id')}-{name}", need="new")
+    info, named = br.member_info(ev), []
+    if of:   # 服务兜底办的就是主控那条转交：写了 --of，主人原话是它指的那一句（同 handover），消息号也跟着换
+        named, of_why = br.owner_words_of(ev, of)
+        if of_why or not named: return tasks.tr("tree.fallback.failed", member=shown, why=of_why)
+        info = dict(info, message_id=named[0][0])
+    text = str(ev.get("handover_text") or (named[0][1] if named else br.member_text(ev, name)[0]))   # 服务改交主控的：兜底建新根同样只带主人原话
+    try: st, t, msg = tasks.members.deliver(tk, name, text, info, idem=f"fall-{named[0][0] if named else ev.get('message_id')}-{name}", need="new")
     except Exception: br.log.exception("need fallback failed"); st, t, msg = "", None, br.internal_error(ev, "need_fallback")
     if st not in ("fired", "inbox", "resumed", "dup"): return tasks.tr("tree.fallback.failed", member=shown, why=msg)
+    if st != "dup": br.note_source(ev, t, named)   # 兜底建的根同样记来由（need.source）：写了 --of 的和没写的都记，--of 点了好几句的第二句起也记成主人原话，同 handover
     root = tasks.root_task(t) if t else None
     return tasks.tr("tree.fallback.done", member=shown, ref=tasks.ref(root), n=len((root.get("need") or {}).get("origin") or [])) if root else ""
 

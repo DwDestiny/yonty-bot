@@ -86,7 +86,9 @@ MAX_PARALLEL = CFG.get("max_parallel", 3)
 CLAUDE_TIMEOUT = CFG.get("claude_timeout_min", 40) * 60
 CHAT_COMMAND_TIMEOUT = CFG.get("chat_command_timeout_min", 5) * 60
 CTX = dict({"enabled": True, "max": 20, "topic_max": 50, "group_window_h": 2, "p2p_window_h": 24,
-            "max_chars": 400, "read_as": "user"}, **tasks.config_section(CFG, "context"))
+            "max_chars": 400, "read_as": "user", "log_chars": 4000, "log_keep": 60}, **tasks.config_section(CFG, "context"))   # log_chars、log_keep：会话记事（服务给主控看过的消息原文）每条留多少字、留几条
+CHATLOG_MAX = 50   # 任务里 tasks.py chatlog 一次最多读几条
+SOURCE_MAX = 40   # 转交时记到需求根上的来由最多几条
 PRIME_ON = CFG.get("prime", True)
 EMOJI = CFG.get("processing_emoji", "OnIt")
 DELIVERED_EMOJI = CFG.get("delivered_emoji", "DONE")   # 直达送到了：给人那条消息加这个表情回应（5.0 规格 13.1）

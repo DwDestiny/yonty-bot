@@ -167,9 +167,11 @@ OPS = {
         "who": ("chat",), "stdin": T('可选的协调留言，不超过 300 字，补背景用，不转述主人的话（服务自己带主人的原话）'),
         "args": {"to": {"help": T('成员名')}, "project": {"help": T('项目短名，等于交给它的主负责人；新仓库写路径')},
                  "title": {"help": _otr("ops.arg.goal_title")}, "need": {"help": _otr("ops.arg.need_root")},
-                 "not-name": {"flag": True, "help": _otr("ops.arg.not_name")}},
+                 "not-name": {"flag": True, "help": _otr("ops.arg.not_name")},
+                 "of": {"help": _otr("ops.arg.handoff_of")}},
         "help": T('把主人这条消息原样交给成员（--to 成员名，或 --project 项目）。'),
     },
+    "chatlog": {"who": ("task",), "args": {"limit": {"help": _otr("ops.arg.chatlog_limit")}}, "help": _otr("ops.chatlog.help")},
     "stop": {"who": ("chat",), "args": {"project": {"required": True, "help": T('项目短名，或 全部')}}, "help": T('停工（原来的 [停]），只有主人的话能停。')},
     "resume": {"who": ("chat",), "args": {"project": {"required": True, "help": T('项目短名，或 全部')}}, "help": T('复工（原来的 [继续]），只有主人亲口说的那一轮能复工。')},
     "plan": {
