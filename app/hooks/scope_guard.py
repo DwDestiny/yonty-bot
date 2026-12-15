@@ -32,7 +32,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, os, re, shlex, sys, unicodedata
+import fnmatch, glob, json, os, re, shlex, sys, unicodedata
 import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
@@ -290,13 +290,20 @@ def _cred_home():
     return os.path.realpath(os.path.expanduser("~"))
 
 
+def _home_forms(home, name):
+    """同 wfpath.home_forms（钩子沙箱里可能读不到那份）：本来的路径，自己是软链时再加真实落点；落点是家目录或它的上级时不加。"""
+    d = os.path.join(home, name); real = os.path.realpath(d)
+    if real == d or under(home, real): return (d.casefold(),)
+    return (d.casefold(), real.casefold())
+
+
 def in_cred_dir(p, home=None, read=False):
     """路径是不是落在 home 下的凭据目录/文件里。整段路径大小写不敏感（家目录在不分大小写的文件系统上时 ~/.SSH 就是 ~/.ssh）；
     名字后面必须是结尾或分隔符（.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。read=True 是只读：~/.claude 下的技能这类说明不算。p 要先 realpath。"""
     home = home or _cred_home()
     q = os.path.normpath(str(p or "")).casefold()
-    if read and any(q == d or q.startswith(d + os.sep) for d in (os.path.join(home, ".claude", x).casefold() for x in _claude_readable_names())): return False
-    return any(q == d or q.startswith(d + os.sep) for d in (os.path.join(home, x).casefold() for x in _cred_home_names()))
+    if read and any(q == d or q.startswith(d + os.sep) for b in _home_forms(home, ".claude") for d in (os.path.join(b, x) for x in _claude_readable_names())): return False
+    return any(q == d or q.startswith(d + os.sep) for x in _cred_home_names() for d in _home_forms(home, x))
 
 
 def private_shape(p, cfg, inst, read=False):
@@ -389,6 +396,65 @@ def _cred_segments(cmd, segs=None, depth=0):
     return segs
 
 
+_CLAUDE_PRIVATE = (".credentials.json", "settings.json", "settings.local.json", "history.jsonl")   # ~/.claude 里这几个文件还没建出来也算不给读的；别的看真有没有
+
+
+def _climbs_to_credentials(text, cwd, home):
+    """从 ~/.claude 的说明目录（技能这些）用 .. 绕回登录态、设置、会话记录。
+    不猜 shell 和代码怎么走，只按先后记下命令里提到的、落在 ~/.claude 里的目录（当前目录也算一个），每个带 .. 的词都从这些目录各算一次落点：
+    落到 ~/.claude 本身，或者里面真有的、不给读的东西，就拦。只提到技能里的文件不算进过目录，所以“跑技能脚本、参数是 ../projects/x”照样能用。
+    登录态文件名跟 .claude 一起出现，不用 .. 也拦。把 .claude 这个名字拆开、编码拼出来的认不出，照旧是尽力拦的范围。"""
+    croot = os.path.join(home, ".claude")
+    roots = {croot, os.path.realpath(croot)}
+    docs = {n.split("/")[0].casefold() for n in _claude_readable_names()}
+    plain = re.sub(r"['\"\\]", "", text.replace("${HOME}", home).replace("$HOME", home))
+    words = [w for w in re.split(r"[\s`();|&<>=,+\[\]{}]+", plain) if w]
+    says_home = any(w in ("~", home) or w.endswith(("expanduser", "homedir", "Path.home", "environ")) for w in words)
+
+    def rel(p):
+        """落在 ~/.claude 里的相对路径（本身是空串），不在里面是 None。"""
+        p = os.path.normpath(p)
+        for r in roots:
+            if p == r: return ""
+            if p.startswith(r + os.sep): return p[len(r) + 1:]
+        return None
+
+    def private(p):
+        r = rel(p)
+        if r is None: return False
+        head = r.split(os.sep)[0]
+        if not head: return True
+        if head.casefold() in docs: return False
+        if re.search(r"[*?\[]", r): return any(fnmatch.fnmatchcase(n, head.casefold()) for n in _CLAUDE_PRIVATE) or bool(glob.glob(os.path.normpath(p)))
+        return head.casefold() in _CLAUDE_PRIVATE or any(os.path.lexists(os.path.join(x, head)) for x in roots)
+
+    bases = []
+
+    def enter(p):
+        for q in (os.path.normpath(p), os.path.realpath(p)):
+            if q not in bases and len(bases) < 64 and rel(q) is not None and not os.path.isfile(q): bases.append(q)
+
+    enter(cwd)
+    seen = bool(bases)
+    for w in words:
+        if w == "~" or w.startswith("~/"): w = os.path.join(home, w[2:].lstrip("/"))
+        parts = w.split("/")
+        low = [p.casefold() for p in parts]
+        here = os.path.join(cwd, w)
+        if ".claude" in low:
+            seen = True
+            if not os.path.lexists(here) or says_home: enter(os.path.join(croot, *[p for p in parts[low.index(".claude") + 1:] if p != ".."]))   # 代码里拼的：'~' + '/.claude/skills'
+        if seen and ".credentials.json" in low: return True
+        tails = {w, "/".join(parts[parts.index(".."):])} if ".." in parts else {w}   # x/../y：x 可能是刚建的软链、变量，从 .. 起再算一次
+        if ".." in parts and any(private(os.path.join(b, t)) for b in [cwd, *bases] for t in tails): return True
+        for b in list(bases):
+            for t in tails:
+                if not os.path.isabs(t) and os.path.isdir(os.path.join(b, t)): enter(os.path.join(b, t))
+        if "/" in w or os.path.islink(here): enter(here)
+        if bases: seen = True
+    return False
+
+
 def shell_reads_credentials(cmd, cwd):
     """Bash 命令是不是在读凭据（尽力拦）。cmd 是剥掉 heredoc 正文后的命令文字。读文件的程序和清单里的凭据路径各在一段里出现就算
     （cd ~/.ssh && cat id_rsa、done < ~/.ssh/id_rsa 这类分两段写的也在内）。切不开的时候，文字里出现凭据路径就按读处理（失败关闭）。
@@ -449,7 +515,7 @@ def shell_reads_credentials(cmd, cwd):
     try:
         for seg in segments: walk(seg)
     except ValueError: return bool(rx.search(text.casefold()))   # 外壳套得太深：和切不开一样，文字里有凭据路径才拦
-    return state["reader"] and (state["hit"] or cwd_in)
+    return state["reader"] and (state["hit"] or cwd_in or _climbs_to_credentials(text, cwd, home))
 
 
 PATH_RULE_CAPS = {
@@ -1459,6 +1525,17 @@ def fetch_ext_hit(cwd):
     return any(under(p, root) for p in paths)
 
 
+def literal_paths(cwd):
+    """这次事件写的原样路径（只展开 ~ 和 ..，不解软链），外加只解上级目录软链的写法。"""
+    out = []
+    for v in [ti.get(k) for k in ("file_path", "path", "notebook_path")] + [data.get("yb_raw_path")]:   # 后一个是适配层带来的原样路径（Devin、Pi 交来的 file_path 已经解过软链）
+        if not isinstance(v, str) or not v: continue
+        p = os.path.normpath(os.path.join(os.path.abspath(cwd or os.getcwd()), os.path.expanduser(v)))
+        home = os.path.expanduser("~")
+        out += [p] + ([os.path.join(_cred_home(), os.path.relpath(p, home))] if under(p, home) else [])
+    return out
+
+
 def request_scope_ok(sc, cwd, cfg):
     """Devin request_scope 是一次性边界申请：按目标路径的读/写边界现判，不留下永久放行。"""
     ti = data.get("tool_input") or {}
@@ -1519,6 +1596,7 @@ def instance_policy():
     if not paths: return
     read = cap in ("fs.read.file", "fs.search.content", "fs.search.path") or tool in ("Read", "Grep", "Glob", "LS")
     if any(private_shape(p, cfg, inst, read) for p in paths): block(tr("scope.instance_path"))
+    if not read and any(in_cred_dir(p) for p in literal_paths(cwd)): block(tr("scope.instance_path"))   # 技能常是软链：落点在外面，写的还是智能体以后照做的说明
     if cap in WRITE_CAPS or tool in WRITE:
         if fetch_ext_hit(cwd): block(tr("scope.fetch_ext_write"))
         if any(under(p, inst) for p in paths): block(tr("scope.instance_write"))

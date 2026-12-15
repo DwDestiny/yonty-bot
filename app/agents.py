@@ -2219,12 +2219,13 @@ GUARD_REASON = []   # 最近一次 _guard 放行时护栏给的标记（permissi
 def guard_reason(): return GUARD_REASON[-1] if GUARD_REASON else ""
 
 
-def _guard(tool, args, cwd, sid, env, capability="", native_tool=""):
+def _guard(tool, args, cwd, sid, env, capability="", native_tool="", raw_path=""):
     """Claude 形状的一次工具调用交给 agent_hook.py。返回 (放行, 原因, 改过的参数或 None)。出错由调用方按拦下处理。
     护栏放行时给的标记（服务通道命令）留在 GUARD_REASON，调用方用 guard_reason() 取。"""
     data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": cwd, "session_id": sid}
     if capability: data["yb_capability"] = capability
     if native_tool: data["yb_native_tool"] = native_tool
+    if raw_path: data["yb_raw_path"] = raw_path   # 智能体写的原样路径：上面给护栏的已经解过软链，技能目录里的软链只有原样路径认得出来
     r = subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")], input=_canonical(data), capture_output=True, text=True,
                        timeout=55, cwd=cwd or None, env=dict(env, YB_GUARD_CALL="1"))   # YB_GUARD_CALL：护栏链据此把服务通道命令的标记带回来
     GUARD_REASON[:] = [""]
@@ -2235,7 +2236,10 @@ def _guard(tool, args, cwd, sid, env, capability="", native_tool=""):
     return True, "", o.get("updatedInput")
 
 
-def _abs(cwd, p): return os.path.realpath(os.path.join(cwd or "/", os.path.expanduser(str(p))))
+def _abs(cwd, p): return os.path.realpath(_lexical(cwd, p))
+
+
+def _lexical(cwd, p): return os.path.join(cwd or "/", os.path.expanduser(str(p)))
 
 
 def _under(p, d): return bool(d) and (p == d or p.startswith(d.rstrip(os.sep) + os.sep))
@@ -2338,19 +2342,20 @@ def pi_hook(stdin, env=None):
             if not tool: dec = no(T('{0} 不在放行的工具里', name)); return dec
             capability = permcaps.capability_of("pi", name)
             if capability and capability in permcaps._deny_capabilities(env.get("YB_PI_DENY") or env.get("YB_ROLE_DENY")): dec = no(T('这个角色不能用 {0}', tool)); return dec
+            raw = ""
             if tool == "Bash": cl = {"command": str(args.get("command") or "")}
             else:
                 if not args.get("path"): dec = no(T('认不出要读写的路径，按拦下处理')); return dec
                 fp = _abs(cwd, args["path"])
                 if tool != "Read" and any(_under(fp, os.path.realpath(x)) for x in (env.get("YB_PI_PROTECT") or "").split(":") if x):
                     dec = no(T('Pi 自己的配置和会话目录不能改')); return dec
-                cl = {"file_path": fp}
+                cl, raw = {"file_path": fp}, _lexical(cwd, args["path"])
                 if tool == "Write": cl["content"] = args.get("content") or ""
                 if tool == "Edit":
                     eds = args.get("edits") if isinstance(args.get("edits"), list) else [args]
                     cl.update(old_string="\n".join(str(e.get("oldText") or "") for e in eds if isinstance(e, dict)),
                               new_string="\n".join(str(e.get("newText") or "") for e in eds if isinstance(e, dict)))
-            ok, why, upd = _guard(tool, cl, cwd, env.get("PI_SESSION_ID") or "", env, capability, name)
+            ok, why, upd = _guard(tool, cl, cwd, env.get("PI_SESSION_ID") or "", env, capability, name, raw)
             if not ok: dec = no(why); return dec
             if not upd: dec = {"block": False}; return dec
             if tool == "Bash" and set(upd) <= {"command"}: dec = {"block": False, "input": {"command": upd.get("command", cl["command"])}}; return dec
@@ -2746,17 +2751,18 @@ def devin_hook(stdin, env=None):
             if not tool: dec = no(T('{0} 不在放行的工具里', name)); return dec
             if not capability and name == "glob": capability = permcaps.capability_of("devin", "find_file_by_name")
             if capability and capability in permcaps._deny_capabilities(env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY")): dec = no(T('这个角色不能用 {0}', tool)); return dec
+            raw = ""
             own = [os.path.realpath(x) for x in (env.get("XDG_CONFIG_HOME"), os.path.join(env.get("HOME") or "/nonexistent", ".local", "share", "devin")) if x]
             if tool in ("Read", "Write", "Edit"):
                 if not args.get("file_path"): dec = no(T('认不出要读写的路径，按拦下处理')); return dec
                 fp = _abs(cwd, args["file_path"])
                 if any(_under(fp, o) for o in own): dec = no(T('Devin 自己的配置和登录目录不能碰')); return dec
-                args["file_path"] = fp
+                raw, args["file_path"] = _lexical(cwd, args["file_path"]), fp
             if tool == "Bash" and any(x in str(args.get("command")) for x in ("credentials.toml", ".local/share/devin", env.get("XDG_CONFIG_HOME") or "\0")):
                 dec = no(T('不能碰 Devin 的配置和登录凭据')); return dec
             # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行、或者改写表达不了，就不放行原命令。
             boxed = tool == "Bash" and shell_boundary_required(env)
-            ok, why, upd = _guard(tool, args, cwd, d.get("session_id") or "", env, capability, original_name)
+            ok, why, upd = _guard(tool, args, cwd, d.get("session_id") or "", env, capability, original_name, raw)
             if not ok: dec = no(why); return dec
             if boxed and guard_reason() == SERVICE_MARK: boxed = False   # 服务通道命令不改写，照旧在箱外跑
             if boxed and not str(env.get("YB_SHELL_BOX") or "").strip(): dec = no(tr("agents.shell_box_missing")); return dec
