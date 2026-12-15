@@ -239,7 +239,7 @@ following = {}                    # 会话 key -> 排着、正在处理的“短
 
 # 聊天一轮最多走多少步（工具调用来回）。超了不硬停在半路：再给它几步，把剩下的活儿写成 [派活] 交给后台任务。
 CHAT_MAX_TURNS = int(CFG.get("chat_max_turns", 60) or 0)
-TASKS_CMD_ = "python3 " + os.path.join(ROOT, "tasks.py")
+TASKS_CMD_ = "python3 " + shlex.quote(os.path.join(ROOT, "tasks.py"))   # 路径加引号：实例目录带空格时照抄才能跑（普通路径原样不变）
 TURNS_NUDGE = (T('[系统] 这一轮已经用满 {0} 步，聊天里不再接着干。把做到哪、还剩什么用 ', CHAT_MAX_TURNS) + TASKS_CMD_ + T(' dispatch 交给后台任务（任务书从标准输入交、写全），再给发消息的人一两句说明。'))
 
 hook_env = tasks.hook_env

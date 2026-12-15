@@ -545,7 +545,7 @@ def change_diff(t, path, limit=3500):
         try:
             with open(fp, encoding="utf-8", errors="replace") as f: d = T('新文件（没提交）：\n') + "".join("+" + x for x in f.readlines()[:400])
         except OSError: return "", T('读不了 {0}', path)
-    return (d if len(d) <= limit else d[:limit] + T('\n…（还有 {0} 字，完整的在终端看：cd {1} && git diff）', len(d) - limit, t.get('worktree') or t['repo'])), ""
+    return (d if len(d) <= limit else d[:limit] + T('\n…（还有 {0} 字，完整的在终端看：cd {1} && git diff）', len(d) - limit, shlex.quote(t.get('worktree') or t['repo']))), ""
 
 
 # ---------- 任务历史（tasks.py history） ----------

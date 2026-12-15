@@ -2345,9 +2345,9 @@ def _perm_given(req, key):
 
 
 def _perm_values(req, key):
-    """权限名单参数拆成清单；无/默认/空串是清空这一类。范围-工具按括号感知拆，限定里的空格不拆开。"""
+    """权限名单参数拆成清单；无/默认/空串是清空这一类。范围-工具按括号感知拆，限定里的空格不拆开；权限-读走 permcaps.split_paths，带空格的路径用引号括起来写。"""
     raw = str(req.get(key) or "").strip()
-    return [] if raw in CLEAR_WORDS_PROTOCOL_ALIASES else (_split_tools(req.get(key)) if key == "tools" else _split(req.get(key)))
+    return [] if raw in CLEAR_WORDS_PROTOCOL_ALIASES else (_split_tools(req.get(key)) if key == "tools" else _pc().split_paths(req.get(key), _split) if key == "read" else _split(req.get(key)))
 
 
 def _perms_of(tk, req, tpl):
@@ -3023,14 +3023,14 @@ def trigger_add(tk, req, ctx, creator):
     to_ref = ref_text(tk, req.get("to") or e.get("to") or "主控")   # 存下来的引用：成员写键（“成员 键”），给人看的那句另写名字
     f = {"仓库": m["repo"], "时间表": req["when"], "名字": req.get("name") or T('{0}·定时', display(m)), "标题": req.get("title") or req.get("name") or T('{0} 定时', display(m)),
          "任务书": brief, "角色": m.get("role") or "", "模型": m.get("model") or "", "思考": m.get("effort") or "", "验证": req.get("verify") or "",
-         "发给": to_ref, "范围-读": " ".join(e["read"]), "范围-工具": " ".join(e["tools"]), "范围-MCP": " ".join(e["mcp"]),
+         "发给": to_ref, "范围-读": _pc().join_paths(e["read"]), "范围-工具": " ".join(e["tools"]), "范围-MCP": " ".join(e["mcp"]),
          "范围-设备": " ".join(e["devices"]), "范围-动作": " ".join(e["actions"]), "探针": req.get("probe") or "", "探针频率": req.get("probe-every") or ""}
     made = []
     # 项目外的部分主人已经批过（成员权限）：按主人给的身份建，不再走同事那套“定时任务要批”
     F = {x: tk.plabel("sched_field", x, "zh") for x in ("name", "title", "brief", "role", "model", "effort", "verify", "to", "read", "tools", "mcp", "devices", "actions", "probe", "probe_every")}
     spec = {"kind": "schedule", "member": m["name"], "session": sess, "repo": m["repo"], "when": req["when"], "name": f[F["name"]], "title": f[F["title"]],
             "brief": brief, "role": f[F["role"]], "model": f[F["model"]], "effort": f[F["effort"]], "verify": tk.norm_verify(f[F["verify"]]), "to": to_ref,
-            "read": sorted((f[F["read"]] or "").split()), "tools": sorted(_split_tools(f[F["tools"]])), "mcp": sorted((f[F["mcp"]] or "").split()),
+            "read": sorted(_pc().split_paths(f[F["read"]], _split)), "tools": sorted(_split_tools(f[F["tools"]])), "mcp": sorted((f[F["mcp"]] or "").split()),
             "devices": sorted((f[F["devices"]] or "").split()), "actions": sorted((f[F["actions"]] or "").split()),
             "probe": f[F["probe"]], "probe_every": f[F["probe_every"]], "probe_sig": sch.probe_sig(f[F["probe"]], m["repo"])}
     outcome = {} if key else None

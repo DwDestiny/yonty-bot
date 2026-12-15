@@ -1491,7 +1491,11 @@ def read_boundary_deny(p, sc):
     if sched or not sc.get("member"): return tr("scope.read_boundary")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 钩子在实例的 hooks/ 下，tasks.py、outbox.py 在它上一层
     failed = deny_record(root, p)
-    cmd = " ".join(["python3", os.path.join(root, "tasks.py"), "member", "--do", "set", "--name", shlex.quote(str(sc["member"])), "--read", shlex.quote(p), "--why", tr("scope.apply_why")])
+    # 每个要照抄进 shell 的词都过 shlex.quote：实例目录、成员名带空格时命令才拆得对。--read 是“空格分开的多个路径”：被拦的路径带空白、引号时要 quote 两层
+    # （里层给 --read 的名单，走 permcaps.join_paths；外层给 shell），普通路径原样不变。--why 的占位不 quote（中文实例是 --why 理由），英文的 <reason> 词表里自带引号
+    pc = _pc()
+    cmd = " ".join(["python3", shlex.quote(os.path.join(root, "tasks.py")), "member", "--do", "set", "--name", shlex.quote(str(sc["member"])), "--read",
+                    shlex.quote(pc.join_paths([p]) if pc else p), "--why", tr("scope.apply_why")])
     return tr("scope.read_boundary_apply", path="".join(c if c.isprintable() else "?" for c in p)[:200], cmd=cmd) + (tr("scope.deny_record_failed", why=failed) if failed else "")
 
 

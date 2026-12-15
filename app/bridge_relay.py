@@ -12,7 +12,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, re, time
+import json, re, shlex, time
 
 br: object   # bridge.py 加载本模块前放进来
 tasks, team = br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -484,7 +484,7 @@ def relay_text(t, e, result, rev, idem=None):
     text = head.rstrip() + "\n" + text   # 抬头行末不留空格：英文实例的冒号译成“: ”，后面换行时不留“Completed: ”这样的行尾空格
     if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): text += f"\n{unread}"
     if e["kind"] == "done" and r.get("owner") and o["chat_type"] == "p2p" and not t.get("clone"):
-        text += T('\n\n要在终端接手：{0}cd {1} && claude --resume {2}{3}', br.BT, t['worktree'], t['session_id'], br.BT)
+        text += T('\n\n要在终端接手：{0}cd {1} && claude --resume {2}{3}', br.BT, shlex.quote(t['worktree']), t['session_id'], br.BT)
     return text
 
 

@@ -65,6 +65,8 @@ TEXT = {
     "grant.bad_grep": {"zh": "--grep 的正则看不懂。", "en": "The --grep regular expression is invalid."},
     "grant.read_error": {"zh": "读失败：{error}。", "en": "Read failed: {error}."},
     "ops.grant.arg.read": {"zh": "要读的绝对路径，几个用空格分开（最多 10 个；文件或目录）", "en": "absolute paths to read, separated by spaces (up to 10; files or directories)"},
+    "ops.schedule.arg.read": {"zh": "范围-读：沙箱里能读的路径，空格分开，带空格的路径用引号括起来", "en": "Scope-read: paths readable in the sandbox, space-separated; wrap a path that contains spaces in quotes"},
+    "ops.member.arg.read": {"zh": "权限-读：项目外要读的路径，空格分开，带空格的路径用引号括起来（超出项目的要主人批）", "en": "Permissions-read: paths to read outside the project, space-separated, wrap a path that contains spaces in quotes (anything outside the project needs the owner's approval)"},
     "ops.grant.arg.why": {"zh": "做什么用（主人看着这一句决定批不批）", "en": "what this is for (the owner uses this sentence to decide)"},
     "ops.grant.arg.ttl": {"zh": "多少分钟内批有效，默认 120，最长 1440；批了以后同样长的时间里能分页读", "en": "minutes in which the owner may approve, default 120, max 1440; after approval the same duration is available for paged reads"},
     "ops.grant.help": {"zh": "读一个被拦的路径：申请发给主人，主人批了以后这段时间能分页读（聊天会话在下一轮开头先收到内容或清单，任务在收件箱）。凭据、实例的配置和运行态申请不了。", "en": "Read a blocked path: the request goes to the owner, and after approval it can be read by pages during the approved period (chat sessions first receive content or a listing at the next turn; tasks receive it in the inbox). Credentials and instance configuration/runtime state cannot be requested."},
@@ -713,7 +715,7 @@ TEXT = {
     "scope.mcp_deny": {"zh": "范围不放 MCP 能力", "en": "the scope does not allow capability mcp.use"},
     "scope.read_boundary": {"zh": "这个路径不在已批准的读边界里", "en": "this path is outside the approved read boundary"},
     "scope.read_boundary_apply": {"zh": "这个路径不在已批准的读边界里：{path}。要读它就自己申请：{cmd}。申请后结束这一轮等批，不要交回卡住。", "en": "this path is outside the approved read boundary: {path}. To read it, apply yourself: {cmd}. After applying, end this round and wait; do not hand back as stuck."},
-    "scope.apply_why": {"zh": "理由", "en": "<reason>"},
+    "scope.apply_why": {"zh": "理由", "en": "'<reason>'"},   # 占位不整体 quote：只有英文的 <reason> 自己带引号，不加会被 shell 当成重定向
     "scope.deny_record_failed": {"zh": "（这条拒绝没记进发件箱，服务不会替你申请：{why}）", "en": " (this denial was not recorded in the outbox, so the service will not apply for you: {why})"},
     "scope.write_boundary": {"zh": "这个路径不在已批准的写边界里：{path}。权限范围只许写工作目录和项目仓库，没给这个路径（范围-读批了的目录也只能读）。要写项目外的文件，请创建者改范围。", "en": "this path is outside the approved write boundary: {path}. The permission scope only allows writes to the working directory and the project repository; it does not cover this path (directories approved in the read scope are read-only). To write a file outside the project, ask the creator to change the scope."},
     "agents.acp_bad_json": {"zh": "ACP 对端发的不是合法 JSON", "en": "the ACP peer sent invalid JSON"},

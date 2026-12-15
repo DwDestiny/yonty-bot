@@ -3,11 +3,13 @@
 
 Input:  权限范围里的 caps 和 caps_catalog；人写新配置时用的能力别名；五家 harness 的原生工具名；旧 scope["tools"]
 Output: CAPS_V1、CAP_INPUT_ALIASES、CAPS_CATALOGS、HARNESS_MAP、HARNESS_MAP_EVIDENCE、LEGACY_TOOL_CAPS；词表展开、原生工具归一、成员权限写入前的工具名拆分/归一、旧 tools 严格翻译、权限规则翻译、
-        范围-工具名单里 shell 是整个还是带限定（shell_scope_rules）的函数
+        范围-工具名单里 shell 是整个还是带限定（shell_scope_rules）的函数；路径名单（权限-读、范围-读）拼成一个字符串和拆回来的函数（join_paths、split_paths）
 Pos:    P1b 权限中立化的纯数据地基。词表字符串进状态文件后只能新增不能改名；本模块不做权限判定，也不读实例状态。
         映射表里没有的格子是“待核”，None 是已确认没有/未接入直接结构化工具；两者都不是权限拒绝。
         agy、Devin、ZCode 的一格映射由真机探针落定，证据编号在 HARNESS_MAP_EVIDENCE，夹具在 tests/fixtures/p1b_mr2/
 """
+
+import re, shlex
 
 CATALOG_V1 = "v1"
 
@@ -223,6 +225,34 @@ def split_legacy_tools(value):
             buf.append(ch)
     if buf: out.append("".join(buf))
     return out
+
+
+_PATH_LIST_MARK = re.compile(r"""["'\\]""")   # 名单值里有引号或反斜杠：按 shell 规则拆
+_PATH_QUOTE = re.compile(r"""[\s"'\\]""")     # 路径里有空白、引号、反斜杠：拼进名单前先 quote
+
+
+def quote_path(p):
+    """路径名单里的一个路径拼进字符串前：带空白、引号、反斜杠的先过 shlex.quote，拆的那头（split_paths）按 shell 规则拆回来；普通路径原样。"""
+    p = str(p)
+    return shlex.quote(p) if _PATH_QUOTE.search(p) else p
+
+
+def join_paths(paths):
+    """路径名单（权限-读、范围-读）拼成一个字符串，别处用 split_paths 拆回来：要 quote 的路径先 quote（quote_path），空格拼。
+    只用在路径名单上：工具、MCP、设备、动作的名单不动。"""
+    return " ".join(quote_path(p) for p in paths or [])
+
+
+def split_paths(value, plain):
+    """路径名单（权限-读、范围-读）的拆法。值里有引号或反斜杠时按 shell 规则拆（shlex.split，带空格的路径用引号括起来写）；
+    拆不动（撇号没配对）就退回 plain（调用方原来的拆法），没有引号和反斜杠时也照 plain：老档案、老命令的结果不变。
+    plain：原来的拆法，传进来（members._split 按空白和逗号拆，定时任务那份还去掉 无、-）。"""
+    if isinstance(value, (list, tuple)): return [str(x) for x in value]
+    v = str(value or "")
+    if _PATH_LIST_MARK.search(v):
+        try: return [x for x in shlex.split(v) if x]
+        except ValueError: return plain(v)   # 拆不动（撇号没配对）：退回调用方原来的拆法，不是失败，老命令的结果不变
+    return plain(v)
 
 
 def normalize_legacy_tool(tool):

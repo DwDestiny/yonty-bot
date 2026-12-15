@@ -4015,7 +4015,7 @@ def inbox_left_text(tid):
 
 def inbox_hint(items, gate=False):
     ns = _T('、').join(f"i{x['n']}" for x in items)
-    return (_T('[收件箱] 有新指令 {0}，正文没附：用 `python3 {1} inbox iN` 取，取了在回复里写 [收到 iN] 或 [存疑 iN 理由]。', ns, os.path.join(ROOT, 'tasks.py'))
+    return (_T('[收件箱] 有新指令 {0}，正文没附：用 `python3 {1} inbox iN` 取，取了在回复里写 [收到 iN] 或 [存疑 iN 理由]。', ns, shlex.quote(os.path.join(ROOT, 'tasks.py')))
             + (_T('这一轮结束时它们还没取，所以不算做完：先取出来处理，再结束。') if gate else ""))
 
 PROXY_MARK = "（替"   # 升级前收件箱 who 里的代理标记；新数据用 proxy 字段
@@ -4152,7 +4152,7 @@ UNLOCK_ACCEPT_ZH = i18n.label("body_control", "unlock_accept", "zh")   # 旧手�
 CRAFT_QUALITY_ZH = i18n.label("tree_placeholder", "craft_quality", "zh")
 
 
-TASKS_CMD = f"python3 {os.path.join(ROOT, 'tasks.py')}"   # 提示里用绝对路径，不 cd：任务的 shell 留在工作树里
+TASKS_CMD = f"python3 {shlex.quote(os.path.join(ROOT, 'tasks.py'))}"   # 提示里用绝对路径，不 cd：任务的 shell 留在工作树里；路径加引号，实例目录带空格时照抄才能跑（普通路径原样不变）
 HB_VERDICT = {"done": "done", "blocked": "failed", "failed": "failed", "question": "ask"}
 
 HB_HEAD = {"blocked": _T('结论：BLOCKED（任务交回：卡住了）'), "failed": _T('结论：FAIL（任务交回：做不成）')}
