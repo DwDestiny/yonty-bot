@@ -7,6 +7,7 @@
 - 任务开工时，服务起一个后台线程把这件任务仓库各个远端的可见性刷新一次（`refresh_visibility`，见[权限请求三选项](perms.md)的公开发帖护栏）：每个远端地址按平台登记表认平台，只查声明了能查可见性的平台（GitHub），查不到、出错都不挡开工
 - 查的是 `gh repo view <owner/repo> --json visibility`，结果写进实例的 `state/gh-visibility.json`（每个仓库一行 `visibility` 和查的时间），满 6 小时才再查
 - 发帖护栏（钩子）只读这份缓存、自己不起子进程：缓存里没有的、过期了的、判不出的，一律按公开算，往多拦的方向
+- 建合并请求（tasks.py mr）那边的同一道检查经 `gh_visibility` 取可见性：缓存里有、没满 6 小时的不再问，没有或过期的现查一次；查不到同样按公开算。云效没有可见性的概念，不查也不拦
 - 平台替服务查合并状态时也顺带刷新命令里写了的那一个仓库；远端是本地路径或没登记的主机时不查
 
 ## 怎么到这里（用户的角度）
@@ -69,4 +70,4 @@ rm -rf _tmp/verify/e/fakegh
 - **ctl 假实例里没观察到开工时自动查**：`tick` 把 `proj#1` 拉成 `running`、`run-task` 跑到 `done`，日志有 `task #1 launch turn 1`，但假 gh 没被调用、缓存没写，也没有 `visibility refresh skipped` 的警告行；同一个仓库路径直接调 `refresh_visibility` 就能查到、写到。原因没查清（多半在夹具的 `_serve` 进程里：模块从哪份代码装、`tasks` 的 `platforms` 是不是 None、开工那一刻任务记录里的 `repo` 是什么）。改到 `refresh_visibility` 或开工处（`tasks_run` 里起线程那一行）时，要在真实例上核一次「开工后 `state/gh-visibility.json` 多了这个仓库」。
 - 假 `gh` 必须在 `ctl start` 之前排到 PATH 最前：`refresh_visibility` 经 `updates.run` 起子进程，继承的是服务进程自己的 PATH，不是实例给任务用的那条。排晚了会去调机器上的真 gh。
 - 查不到不报错：没装 gh、没登录、没网、仓库不在，都只是不写缓存，任务照常开工，护栏按公开算。看到任务正常跑完不代表查到了，要看缓存文件。
-- 这一段的行为测试在 tests/test_public_post_guard.py（缓存 6 小时、查不到返回空）和 `test_acc_agyhang5_public_post_recheck`（发帖前直接调 `refresh_visibility` 刷新）；发帖护栏本身怎么验见[权限请求三选项](perms.md)。
+- 这一段的行为测试在 tests/test_public_post_guard.py（缓存 6 小时、查不到返回空）和 `test_acc_agyhang5_public_post_recheck`（发帖前直接调 `refresh_visibility` 刷新）；发帖护栏本身怎么验见[权限请求三选项](perms.md)。建合并请求那一道（现查、按 gh 的回答记缓存）在 tests/test_platforms.py 的 `MrPublicPostGuardTest`。

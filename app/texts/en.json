@@ -2661,5 +2661,13 @@
   "--of {0}：这句不是主人说的": "--of {0}: this message was not sent by the owner",
   "--of {0}：这句已经记到别的需求上了": "--of {0}: this message is already recorded on another need",
   "没写来源会话": "no source chat is recorded",
-  "读来源会话没成：{0}": "reading the source chat failed: {0}"
+  "读来源会话没成：{0}": "reading the source chat failed: {0}",
+  "实例的 wfpath.py 读不到，判不了发往公开仓库的文字里有没有私人信息": "the instance's wfpath.py cannot be read, so there is no way to tell whether text headed for a public repository carries private information",
+  "公开仓库的合并请求没建：实例的同事、群名字文件（state/private-names.json）读不了（{0}），没法确认标题和正文里没有私人信息。请主人看一下这个文件。": "The merge request was not created: the instance's file of colleague and group names (state/private-names.json) cannot be read ({0}), so there is no way to confirm that the title and body carry no private information for this public repository. The owner should check this file.",
+  "标题里有{0}": "the title has {0}",
+  "源分支名里有{0}": "the source branch name has {0}",
+  "目标分支名里有{0}": "the target branch name has {0}",
+  "正文第 {0} 行里有{1}": "line {0} of the body has {1}",
+  "正文第 {0} 行里都有{1}": "lines {0} of the body have {1}",
+  "公开仓库的合并请求没建：标题、分支名和正文里不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。改完重跑这条命令就能建，分支和已推的代码没动。": "The merge request was not created: its title, branch names and body must not carry the instance's private information, because the repository is public ({0}). Write \"Owner\" for the owner, \"a colleague\" for colleagues and \"a group\" for groups; leave out IDs and private paths. Fix it and rerun this command to create the merge request; the branch and the pushed code are untouched."
 }

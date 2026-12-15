@@ -1,7 +1,9 @@
 """代码平台登记表：GitHub / Codeup 适配器的公开行为（MR-C1，只加不换），和建合并请求、查合并状态经平台对象的 tasks_finish（MR-C2）。
+建合并请求往公开仓库发请求之前扫私人信息（跟发帖护栏同一份判法）也在这里。
 
 Input:  app/platforms/ 的公开入口；假进程执行器和假 Codeup API，不联网、不起子进程。
-        tasks_finish 那几类用临时实例（app/ 的代码文件、指向 app/platforms 的顶层软链、最小 config.json）和本地裸仓库当 origin
+        tasks_finish 那几类用临时实例（app/ 的代码文件、指向 app/platforms 的顶层软链、最小 config.json）和本地裸仓库当 origin；
+        可见性缓存、同事和群的名字文件按需写进实例的 state/，内容全是编的
 Output: unittest 结果
 Pos:    tests/ 下按功能放的行为测试。tasks_finish 的测试碰不到真 gh（PATH 里只有记录调用的假 gh，末尾的诱饵 gh 碰到就红）
         和真网络（进程里的连接一律拒绝；命令行子进程里的 git 也是假的，不出网）
@@ -15,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import urllib.error
@@ -25,6 +28,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import platforms  # noqa: E402
+
+APP = Path(platforms.__file__).resolve().parents[1]
 
 
 class RegistryTest(unittest.TestCase):
@@ -387,6 +392,14 @@ class TasksCase(unittest.TestCase):
         """这个测试里 git remote get-url origin 的输出（PATH 上的假 git 给）。"""
         os.environ['FAKE_ORIGIN'] = url; self.addCleanup(os.environ.pop, 'FAKE_ORIGIN', None)
 
+    def visibility(self, slug, value=None):
+        """服务缓存的仓库可见性（实例 state/gh-visibility.json）：写了就不再问 gh；value 不给是删掉缓存（查不到按公开算）。"""
+        path = self.inst / 'state' / 'gh-visibility.json'
+        if value is None: path.unlink(missing_ok=True); return
+        path.parent.mkdir(exist_ok=True)
+        rows = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+        path.write_text(json.dumps(dict(rows, **{slug: {'visibility': value, 'at': time.time()}})), encoding='utf-8')
+
     def gh_calls(self):
         self.log.write_text('', encoding='utf-8'); return lambda: [json.loads(x) for x in self.log.read_text(encoding='utf-8').splitlines() if x.strip()]
 
@@ -423,6 +436,7 @@ class CreateMrViaPlatformTest(TasksCase):
 
     def setUp(self):
         super().setUp(); self.t = self.load()
+        self.visibility('a/b', 'private')   # 可见性缓存里记着私有仓库：建合并请求不扫私人信息、不多问 gh，gh 的调用逐条和以前一样（公开仓库那一路见 MrPublicPostGuardTest）
 
     def test_github_runs_the_same_gh_create_draft_command(self):
         calls = self.gh_calls()
@@ -623,6 +637,180 @@ class RegistryInInstanceTest(TasksCase):
         why = t.merged_why({'id': 't1', 'repo': str(self.repo), 'branch': 'bot/x-1', 'target': ''})
         self.assertEqual(why, '的分支 bot/x-1 还没合进 main（查过合并请求、提交记录和内容）')
         self.assertEqual(calls(), [])
+
+
+class MrPublicPostGuardTest(TasksCase):
+    """tasks.py mr 往公开仓库建合并请求之前也扫实例的私人信息（git_guard 只看 git、gh 的命令，成员平时用的这一条它看不到）：
+    标题（连源分支、目标分支名）和正文里有主人真名、同事和群的名字、飞书 ID、私人路径就不建，说清哪一类、在哪一处、怎么改，不回显原话；
+    判法和词表跟钩子共用一份（wfpath.post_private_hits）。只拦公开仓库：可见性看服务缓存，查不到按公开算；
+    云效没有可见性的概念（企业内的仓库），不扫。名字、ID 全是编的，照 test_public_post_guard 的办法拼出来写，免得被仓库的实例数据扫描扫到。"""
+
+    OWNER, COLLEAGUE, GROUP = '沈六七', '尹二九', '土星排期群'
+    CLEAN = '构建在 Linux 上失败：见 #12，请主人看一下。\n\n```\nmake test\n```\n\n日志在 <家目录>/notes/build.log，发信人 <ID>。'
+    FEISHU, GROUP_ID = 'ou' + '_8f2c1b4d6e90a7c1', 'oc' + '_1a2b3c4d5e6f7a8b'
+    PRIVATE_LOG = '/home' + '/ubuntu/work/notes/build.log'
+    HITS = [('主人真名', OWNER), ('同事真名', COLLEAGUE), ('群名', GROUP), ('飞书 ID', FEISHU), ('群 ID', GROUP_ID),
+            ('私人路径', PRIVATE_LOG), ('私人路径', '~/notes/build.log')]
+    CREATED = 'https://github.com/a/b/pull/12'
+
+    def setUp(self):
+        super().setUp(); self.t = self.load({'owner_name': self.OWNER}); self.names()
+
+    def names(self):
+        """服务记下的同事、群的名字（发帖护栏和这里读同一份）；“主人”和单字不算私人名字。"""
+        state = self.inst / 'state'; state.mkdir(exist_ok=True)
+        (state / 'private-names.json').write_text(json.dumps({'people': [self.COLLEAGUE, '主人', 'a'], 'groups': [self.GROUP]}, ensure_ascii=False), encoding='utf-8')
+    def mr(self, *extra, branch='bot/x-1', title='构建失败', body=None):
+        return ['--title', title, '--body', body if body is not None else self.CLEAN, '--repo', str(self.repo), '--branch', branch, *extra]
+    def dirty(self, kind):
+        """一处带私人信息的参数（kind 说在哪一处）。"""
+        if kind == '标题': return self.mr(title=self.CLEAN + ' 由 ' + self.OWNER)
+        if kind == '正文': return self.mr(body=self.CLEAN + '\n\n' + self.COLLEAGUE + '\n')
+        if kind == '分支名': return self.mr(branch='bot/x-' + self.GROUP)
+        return self.mr()
+    def refused(self, t, argv, owner=False):
+        """create_mr 拦下了：返回拒绝的文字；平台的 create_mr 不许被调用。"""
+        with mock.patch.object(t.platforms.get('github'), 'create_mr') as create:
+            with self.assertRaises(SystemExit) as c: t.create_mr(argv, owner=owner)
+            create.assert_not_called()
+        self.assertIsInstance(c.exception.code, str, c.exception.code)
+        return c.exception.code
+    def secrets(self): return (self.OWNER, self.COLLEAGUE, self.GROUP, self.FEISHU, self.GROUP_ID, self.PRIVATE_LOG, '/home' + '/ubuntu')
+    def refs(self):
+        """本地仓库和远端裸仓库的全部引用、工作区状态：拦下以后分支和已推的代码一处都不该动。"""
+        g = lambda *a: subprocess.run([self.real_git, '-C', *[str(x) for x in a]], check=True, capture_output=True, text=True).stdout
+        return g(self.repo, 'for-each-ref'), g(self.root / 'origin.git', 'for-each-ref'), g(self.repo, 'status', '--porcelain')
+    def hook(self, command):
+        """护栏钩子判一条命令（同一个实例的配置和名字文件）：gh 那条路的判法。"""
+        env = dict(os.environ, FCB_CONFIG=str(self.inst / 'config.json'), FCB_OWNER='1', PYTHONDONTWRITEBYTECODE='1')
+        r = subprocess.run([sys.executable, str(APP / 'hooks' / 'git_guard.py')], input=json.dumps({'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': str(self.repo)}),
+                           capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=30)
+        return r.returncode, r.stderr
+
+    def test_public_blocks_private_internal_and_codeup_do_not_and_unknown_counts_as_public(self):
+        """公开仓库：标题、正文、分支名里有私人信息都不建，都不命中照建。私有、企业内部仓库照旧，也不多问 gh。
+        缓存里没有这个仓库：建之前问一次 gh，问不到按公开算。云效没有可见性的概念，不扫。"""
+        for vis, blocked in (('PUBLIC', True), ('private', False), ('internal', False), (None, True)):
+            self.visibility('a/b', vis)
+            asked = [['repo', 'view']] if vis is None else []
+            for kind in ('标题', '正文', '分支名', '都不命中'):
+                with self.subTest(vis=vis, kind=kind):
+                    calls = self.gh_calls()
+                    if blocked and kind != '都不命中':
+                        why = self.refused(self.t, self.dirty(kind))
+                        self.assertIn('公开仓库的合并请求没建', why)
+                        for s in self.secrets(): self.assertNotIn(s, why)
+                        self.assertEqual([c['argv'][:2] for c in calls()], asked, '只问了可见性，没建')
+                    else:
+                        self.assertEqual(self.t.create_mr(self.dirty(kind)), self.CREATED)
+                        self.assertEqual([c['argv'][:2] for c in calls()], asked + [['pr', 'create']])
+        http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7, 'detailUrl': 'https://codeup.example/mr/7'}]); self.origin(CU_URL); calls = self.gh_calls()
+        argv = self.mr(branch='bot/x-' + self.GROUP, title=self.CLEAN + ' 由 ' + self.OWNER,
+                       body=self.CLEAN + '\n\n报告人 ' + self.COLLEAGUE + ' ' + self.FEISHU + ' ' + self.PRIVATE_LOG)
+        self.assertTrue(self.t.create_mr(argv).startswith('草稿合并请求 !7'))
+        self.assertEqual([row[0] for row in http], ['GET', 'POST'], '云效照旧：两次接口请求，不扫、不问可见性'); self.assertEqual(calls(), [])
+
+    def test_every_kind_is_refused_wherever_it_is_without_echoing_and_leaves_the_branch_alone(self):
+        """七类私人信息，在标题、正文（--body、--body-file）、源分支名、目标分支名里各拦一次：说清哪一类、在哪一处、怎么改，不回显原话；
+        平台没被叫去建，本地和远端的引用、工作区一处没动。"""
+        self.visibility('a/b', 'PUBLIC'); before = self.refs()
+        for what, secret in self.HITS:
+            self.body.write_text(secret + '\n' + self.CLEAN, encoding='utf-8')
+            from_file = self.mr(); from_file[2:4] = ['--body-file', str(self.body)]
+            for place, argv, said in (
+                ('标题', self.mr(title=self.CLEAN + ' 由 ' + secret), '标题里有' + what),
+                ('正文 --body', self.mr(body=self.CLEAN + '\n\n' + secret + '\n'), '正文第 9 行里有' + what),
+                ('正文 --body-file', from_file, '正文第 1 行里有' + what),
+                ('源分支名', self.mr(branch='bot/x/' + secret), '源分支名里有' + what),
+                ('目标分支名', self.mr('--target', 'release/' + secret), '目标分支名里有' + what)):
+                with self.subTest(what=what, place=place):
+                    calls = self.gh_calls()
+                    why = self.refused(self.t, argv)
+                    self.assertIn(said, why); self.assertIn('主人写“主人”，同事写“同事”', why); self.assertIn('改完重跑这条命令就能建', why)
+                    for s in self.secrets(): self.assertNotIn(s, why, '拒绝的话不回显原话')
+                    self.assertNotIn('pr', [c['argv'][0] for c in calls()]); self.assertEqual(self.refs(), before, '分支和已推的代码没动')
+
+    def test_owner_private_chat_path_is_checked_too_and_clean_still_creates(self):
+        """主人私聊让主控建（服务按主人身份执行，不限 bot/ 分支）也走这一道：带私人信息不建，干净的照旧建。公开仓库里干净的标题正文照建，
+        --body、--body-file 两种写法都行，中文、代码块、<家目录>/x 这类示例写法照旧放（~ 开头的按现有规矩算私人路径）。"""
+        self.visibility('a/b', 'PUBLIC')
+        self.assertEqual(self.t.create_mr(self.mr(title='整理登录', branch='feature/login'), owner=True), self.CREATED)
+        why = self.refused(self.t, self.mr(title=self.CLEAN + ' 由 ' + self.OWNER, branch='feature/login'), owner=True)
+        self.assertIn('标题里有主人真名', why); self.assertNotIn(self.OWNER, why)
+        with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr(branch='feature/login'))
+        self.assertIn('bot/', str(c.exception.code), '命令行来的照旧先卡 bot/ 分支，走不到这一道')
+        self.body.write_text(self.CLEAN, encoding='utf-8')
+        for form in ('--body', '--body-file'):
+            with self.subTest(form=form):
+                argv = self.mr(title='修好构建'); argv[2:4] = [form, self.CLEAN if form == '--body' else str(self.body)]
+                calls = self.gh_calls()
+                self.assertEqual(self.t.create_mr(argv), self.CREATED)
+                self.assertEqual(calls()[0]['argv'][calls()[0]['argv'].index('--title') + 1], '修好构建')
+
+    def test_refusal_lists_every_place_and_how_to_fix(self):
+        self.visibility('a/b', 'PUBLIC')
+        body = '报告人 ' + self.COLLEAGUE + '\n干净的一行\n报告人 ' + self.COLLEAGUE + '\n' + self.FEISHU + '\n'
+        why = self.refused(self.t, self.mr(body=body, title=self.CLEAN + ' 由 ' + self.OWNER, branch='bot/x-' + self.GROUP, *['--target', 'release/' + self.PRIVATE_LOG]))
+        for said in ('标题里有主人真名', '源分支名里有群名', '目标分支名里有私人路径', '正文第 1、3 行里都有同事真名', '正文第 4 行里有飞书 ID',
+                     '主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。', '改完重跑这条命令就能建，分支和已推的代码没动。'):
+            self.assertIn(said, why)
+        for s in self.secrets(): self.assertNotIn(s, why)
+
+    def test_hook_and_command_line_judge_the_same_text_the_same_way(self):
+        """同一份文字，钩子（gh 那条路）和 tasks.py mr 判得一样：判法和词表是同一份函数。"""
+        self.visibility('a/b', 'PUBLIC'); calls = self.gh_calls()
+        for text in ('构建失败，见 #12。', '主人让同事在“一个群”里说的：见 #12。'):
+            self.assertEqual(self.hook("gh issue create -R a/b --title t --body '" + text + "'")[0], 0)
+            self.assertEqual(self.t.create_mr(self.mr(title=text, body=text)), self.CREATED)
+        self.assertEqual([c['argv'][:2] for c in calls()], [['pr', 'create']] * 2)
+        for what, secret in self.HITS:
+            with self.subTest(what=what):
+                text = '构建失败，见 #12。 ' + secret
+                rc, err = self.hook("gh issue create -R a/b --title t --body '" + text + "'")
+                self.assertEqual((rc, what in err, secret in err), (2, True, False), err)
+                why = self.refused(self.t, self.mr(title=text, body=text))
+                self.assertEqual(what in why, True, why)
+
+    def test_unknown_visibility_asks_gh_once_and_takes_its_answer(self):
+        """缓存里没有这个仓库：建之前问一次 gh repo view。答不出（没装、没登录、仓库不在）按公开算，缓存不写；答得出私有就按私有不扫，记进缓存。"""
+        self.visibility('a/b', None); calls = self.gh_calls()
+        why = self.refused(self.t, self.dirty('标题'))
+        self.assertIn('标题里有主人真名', why); self.assertEqual([c['argv'] for c in calls()], [['repo', 'view', 'a/b', '--json', 'visibility']])
+        self.assertFalse((self.inst / 'state' / 'gh-visibility.json').exists(), '答不出不写缓存')
+        gh = self.bin / 'gh'
+        gh.write_text('#!' + sys.executable + '\nimport json, os, sys\nopen(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8").write(json.dumps({"argv": sys.argv[1:]}) + "\\n")\n'
+                      'print(json.dumps({"visibility": "PRIVATE"}) if sys.argv[1:3] == ["repo", "view"] else "https://github.com/a/b/pull/12")\n', encoding='utf-8'); gh.chmod(0o755)
+        calls = self.gh_calls()
+        self.assertEqual(self.t.create_mr(self.dirty('标题')), self.CREATED, 'gh 答得出私有：不扫，照建')
+        self.assertEqual([c['argv'][:2] for c in calls()], [['repo', 'view'], ['pr', 'create']])
+        self.assertEqual(json.loads((self.inst / 'state' / 'gh-visibility.json').read_text(encoding='utf-8'))['a/b']['visibility'], 'private')
+        calls = self.gh_calls()
+        self.assertEqual(self.t.create_mr(self.dirty('标题')), self.CREATED); self.assertEqual([c['argv'][:2] for c in calls()], [['pr', 'create']], '缓存里有了：不再问')
+
+    def test_unreadable_names_file_blocks_a_public_repo_and_is_not_read_for_a_private_one(self):
+        """名字文件坏了：公开仓库判不了，按没建成拦下、说清是哪个文件；私有仓库不扫，读不读无所谓。"""
+        (self.inst / 'state' / 'private-names.json').write_text('not json', encoding='utf-8')
+        self.visibility('a/b', 'PUBLIC')
+        why = self.refused(self.t, self.dirty('标题'))
+        for said in ('公开仓库的合并请求没建', 'state/private-names.json', '请主人看一下这个文件'): self.assertIn(said, why)
+        for s in self.secrets(): self.assertNotIn(s, why)
+        self.visibility('a/b', 'private')
+        self.assertEqual(self.t.create_mr(self.dirty('标题')), self.CREATED)
+
+    def test_english_instance_gets_the_english_refusal(self):
+        """英文实例的拒绝话是英文：哪一类、在哪一行、怎么改。"""
+        app = Path(platforms.__file__).resolve().parents[1]
+        self.inst = self.root / 'inst-en'; self.inst.mkdir()   # 另摆一个实例目录：tr.py 按目录记语言，头一份已经按中文读过了
+        for f in app.glob('*.py'): shutil.copy(f, self.inst / f.name)
+        for d in ('platforms', 'texts'): os.symlink(app / d, self.inst / d)
+        t = self.load({'owner_name': self.OWNER, 'language': 'en'})
+        (self.inst / 'state').mkdir(); (self.inst / 'state' / 'private-names.json').write_text(json.dumps({'people': [self.COLLEAGUE]}, ensure_ascii=False), encoding='utf-8')
+        self.visibility('a/b', 'PUBLIC')
+        why = self.refused(t, self.mr(body='\n'.join(self.CLEAN.splitlines()[2:]) + '\n\n' + self.COLLEAGUE + '\n', title=self.CLEAN + ' by ' + self.OWNER))
+        for said in ('The merge request was not created', "the title has the owner's real name", "line 7 of the body has a colleague's real name",
+                     'Write "Owner" for the owner', 'leave out IDs and private paths', 'Fix it and rerun this command'): self.assertIn(said, why)
+        self.assertNotRegex(why, '[\u4e00-\u9fff]', why)
+        for s in self.secrets(): self.assertNotIn(s, why)
 
 
 if __name__ == '__main__':

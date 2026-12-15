@@ -330,9 +330,53 @@ def _plat_cfg():
     return dict(tk.CFG, platforms=dict(tk.CFG.get("platforms") or {}, codeup=dict(own, token=own.get("token") or tk.CODEUP_TOKEN, api=own.get("api") or tk.CODEUP_API)))
 
 
+def _mr_public(platform, url):
+    """这个仓库的合并请求要不要按公开仓库扫私人信息，口径跟 hooks/git_guard.py 一样：平台没有可见性概念的（云效：企业内的仓库）不扫；
+    有可见性的看服务那份缓存（gh_visibility：缓存里没有、满了 6 小时的现查 gh repo view），查到 private、internal 的不扫，
+    查不到的（没装 gh、没登录、缓存坏了）按公开算，往多拦的方向。"""
+    if not platform.caps.repo_visibility: return False
+    try: return tk.gh_visibility(tk.platforms.ref(url).slug).lower() not in ("private", "internal")
+    except Exception as e:   # 缓存读不了、写不了：判不出按公开算，不挡建合并请求（_gh 查合并状态时同样不挡）
+        logging.getLogger("bridge").warning("visibility unknown for merge request: %s", type(e).__name__)
+        return True
+
+
+def _mr_private_why(url, branch, target, title, body, platform):
+    """公开仓库的合并请求标题（连源分支、目标分支名）和正文里带了实例的私人信息时，说清是哪一类、在哪一处、怎么改，命中的原话不回显；不拦返回空串。
+    判法和词表跟发帖护栏共用一份（wfpath.post_private_hits）：成员平时用 tasks.py mr 建合并请求，钩子只看 git、gh 的命令，这一条要在这里自己扫。
+    只对公开仓库拦，口径见 _mr_public。名字文件读不了时按没建成拦下（不当“没有名字”）。"""
+    if not _mr_public(platform, url): return ""
+    try: names = _private_names()
+    except (OSError, ValueError) as e:
+        sys.exit(T('公开仓库的合并请求没建：实例的同事、群名字文件（state/private-names.json）读不了（{0}），没法确认标题和正文里没有私人信息。请主人看一下这个文件。', type(e).__name__))
+    hits, where = tk.wfpath.post_private_hits, []
+    def kinds(text): return list(dict.fromkeys(kind for kind, _at in hits(text, tk.CFG, names)))   # 一段文字里命中了哪几类，同类只报一次
+    for kind in kinds(title): where.append(T('标题里有{0}', kind))
+    for kind in kinds(branch): where.append(T('源分支名里有{0}', kind))
+    for kind in kinds(target or ""): where.append(T('目标分支名里有{0}', kind))
+    lines, prev, n = {}, 0, 1   # 正文里每一类各在哪几行，按在正文里的先后
+    for kind, at in sorted(hits(body, tk.CFG, names), key=lambda h: h[1]):
+        n += body.count("\n", prev, at); prev = at; lines.setdefault(kind, []).append(n)
+    for kind, ns in lines.items():
+        ns = sorted(set(ns)); shown = T('、').join(map(str, ns[:5])) + (T(' 等 {0} 个', len(ns) - 5) if len(ns) > 5 else "")
+        where.append(T('正文第 {0} 行里有{1}', shown, kind) if len(ns) == 1 else T('正文第 {0} 行里都有{1}', shown, kind))
+    if not where: return ""
+    return T('公开仓库的合并请求没建：标题、分支名和正文里不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。改完重跑这条命令就能建，分支和已推的代码没动。', T('；').join(where))
+
+
+def _private_names():
+    """实例 state/private-names.json（服务记下的同事、群的名字；发帖护栏读的也是它）：不在是新实例的正常情况，给空对象；在却读不了、不是对象，错接着抛。"""
+    path = os.path.join(tk.ROOT, "state", "private-names.json")
+    if not os.path.isfile(path): return {}
+    with open(path, encoding="utf-8") as f: d = json.load(f)
+    if not isinstance(d, dict): raise ValueError("private-names.json is not an object")
+    return d
+
+
 def create_mr(argv, owner=False):
     """建草稿合并请求，返回给人看的文字，建不成抛 SystemExit。owner：主人私聊触发、服务自己执行（[服务命令] mr），不限 bot/ 分支；
-    命令行来的一律 False。发请求、起 gh 都由平台对象做（app/platforms）：这里只认远端地址的形状、挑平台、把进程执行器和配置交给它。"""
+    命令行来的一律 False。发请求、起 gh 都由平台对象做（app/platforms）：这里只认远端地址的形状、挑平台、把进程执行器和配置交给它。
+    公开仓库的在建之前先扫标题（连源分支、目标分支名）和正文里的私人信息（_mr_private_why）：这是建合并请求唯一的入口，主人私聊让主控建的那条路也经过它。"""
     import argparse
     ap = argparse.ArgumentParser(prog="tasks.py mr", description=T('在当前 git 工作树里，为当前分支建草稿合并请求'))
     ap.add_argument("--title", required=True); ap.add_argument("--body-file"); ap.add_argument("--body", default="")
@@ -357,6 +401,8 @@ def create_mr(argv, owner=False):
     platform = _platform(url)
     if platform is None or not platform.caps.merge_request_create:   # 没登记的 host、登记了但不会建合并请求的平台
         sys.exit(tk.i18n.tr("zh", "platform.unsupported_host", host=_remote_host(url, m)))   # 照迁移前只出中文：这条命令其余的文字还没进 i18n
+    why = _mr_private_why(url, branch, a.target, a.title, body, platform)   # 发请求之前最后一道：拦下时分支和已推的代码不动，改完重跑就能建
+    if why: sys.exit(why)
     return platform.create_mr(url, branch, a.target, a.title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=_plat_cfg()).text
 
 

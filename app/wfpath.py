@@ -4,6 +4,7 @@ Input:  实例目录、config.json 的 private.paths 和 credential_paths、正�
 Output: 私密路径规则和配置正则校验结果；工作流正文和逐级打开确认过的路径，或不能用的原因；按实例语言选出的说明书路径 doc_path（英文版在各目录的 en/ 下）；dir_fd 安全打开、原子写和安全删除助手
 Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py、pack.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
         cut_heredocs 是各护栏判 Bash 命令行时剥 heredoc 正文的唯一一份判法：hooks/ 经 hook_failclosed.heredoc_free 用，agents.py 的 agy 配置目录护栏也用
+        发往公开仓库的文字里有没有实例的私人信息只有一份判法（post_private_hits）：hooks/git_guard.py 和 tasks_finish.create_mr 共用
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
         判断包括软链接/硬链接和私密/凭据/系统目录；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
 """
@@ -1260,3 +1261,33 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
         for sr in roots:
             if path and path == X(sr["root"]).rstrip("/"): return "root", sr
     return "", ""
+
+
+POST_ID = re.compile(r"\b(?:ou|om|on)_\w{4,}")   # 飞书用户 ID 的样子
+POST_GROUP_ID = re.compile(r"\boc_\w{4,}")   # 飞书群 ID 的样子
+POST_MAX_HITS = 20   # 一条规矩、一个名字在一篇文字里最多报几处
+
+
+def post_private_hits(text, cfg, names, home=None):
+    """发往公开仓库的文字里的私人信息，逐处给出 (类别, 起始下标)，没有就不产出。
+    hooks/git_guard.py（往公开仓库提 issue、发评论、建合并请求、写接口）和 tasks_finish.create_mr（tasks.py mr 建合并请求）共用这一份判法和词表：
+    成员平时走的是后一条，各写一套时一边拦、一边放。
+    判定的先后固定：飞书 ID、群 ID、私人路径（~ 和家目录、/home、/Users、/root 开头的路径，前面紧挨着字母、数字、<、.、- 的不算，
+    <家目录>/x 这类示例写法照旧放），再是名字——主人真名（实例配置的 owner_name）、同事真名、群名（名字文件的 people、groups：不到两个字的不算，
+    “主人”“同事”“主控”这类通称不算）。每条规矩、每个名字把命中处按文字先后各报出来，最多 POST_MAX_HITS 处；只要一处的取第一处（git_guard 只报类别，不回显原话）。
+    类别按实例语言出。cfg 是实例配置，names 是实例 state/private-names.json 读出来的对象，home 是家目录（缺省取当前用户的）；
+    文件不在、读不了、坏了由调用方自己定（钩子按没跑成拦下，不当“没有”）。"""
+    homes = [h for h in (home or os.path.expanduser("~"), "/home", "/Users", "/root") if h and os.path.isabs(h) and h != "/"]
+    def found(text, pat):
+        for k, m in enumerate(re.finditer(pat, text)):
+            if k == POST_MAX_HITS: return
+            yield m.start()
+    for pat, kind in ((POST_ID, T('飞书 ID')), (POST_GROUP_ID, T('群 ID')),
+                      (r"(?<![\w<>.\-])~/|(?<![\w<>.\-])(?:" + "|".join(re.escape(h) for h in homes) + r")/", T('私人路径'))):
+        for at in found(text, pat): yield kind, at
+    generic = {T('主人'), T('同事'), T('主控')}
+    for kind, rows in ((T('主人真名'), [cfg.get("owner_name")]), (T('同事真名'), names.get("people") or []), (T('群名'), names.get("groups") or [])):
+        for n in rows:
+            n = str(n or "").strip()
+            if len(n) < 2 or n in generic: continue
+            for at in found(text, r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])" if n.isascii() else re.escape(n)): yield kind, at

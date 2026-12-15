@@ -16,6 +16,7 @@ Pos:    机器人实例的硬限制，由 claude-settings.json 引用。推送�
     这条命令开始前就在的正文文件（而且命令里只有 cd 和 gh）；看得清的，正文不许带实例的私人信息：主人真名、同事和群的名字、飞书 ID、私人路径，
     拦下时告诉它换成“主人”“同事”“一个群”；其余写法一律拒，告诉它分两步：先把正文写进文件，再单独 gh … --body-file。
     只对公开仓库拦：可见性看服务缓存的 gh repo view --json visibility，判不出按公开算。
+    建合并请求另一条路（python3 tasks.py mr，钩子看不到）由 tasks_finish.create_mr 自己扫：判法和词表是同一份（wfpath.post_private_hits）。
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -163,21 +164,13 @@ def _api_write(vals):
 
 
 def _private_hit(text):
-    """正文里的私人信息是哪一类（只报类别，不回显原话）；没有返回空串。"""
-    home = [h for h in (os.path.expanduser("~"), "/home", "/Users", "/root") if h and os.path.isabs(h) and h != "/"]
-    if re.search(r"\b(?:ou|om|on)_\w{4,}", text): return T('飞书 ID')
-    if re.search(r"\boc_\w{4,}", text): return T('群 ID')
-    if re.search(r"(?<![\w<>.\-])~/|(?<![\w<>.\-])(?:" + "|".join(re.escape(h) for h in home) + r")/", text): return T('私人路径')
+    """正文里的私人信息是哪一类（只报类别，不回显原话）；没有返回空串。判法和词表只有一份（wfpath.post_private_hits，经 hook_failclosed 取），
+    tasks_finish.create_mr 建合并请求走同一个函数：成员平时用 tasks.py mr，钩子看不到，那边自己扫。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    if w is None: raise RuntimeError(T('实例的 wfpath.py 读不到，判不了发往公开仓库的文字里有没有私人信息'))   # 判不了按没跑成拦下（hook_failclosed），不放
     names = _state_json("private-names.json")
-    with open(os.environ["FCB_CONFIG"], encoding="utf-8") as f: owner_name = json.load(f).get("owner_name")
-    generic = {T('主人'), T('同事'), T('主控')}
-    for kind, rows in ((T('主人真名'), [owner_name]), (T('同事真名'), names.get("people") or []), (T('群名'), names.get("groups") or [])):
-        for n in rows:
-            n = str(n or "").strip()
-            if len(n) < 2 or n in generic: continue
-            pat = r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])" if n.isascii() else re.escape(n)
-            if re.search(pat, text): return kind
-    return ""
+    with open(os.environ["FCB_CONFIG"], encoding="utf-8") as f: cfg = json.load(f)
+    return next(w.post_private_hits(text, cfg, names), ("", ""))[0]
 
 
 def _quoted(s, i, val):

@@ -72,7 +72,7 @@
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关 |
-| `wfpath.py` | 工作流安全读取、形状归一和 dir_fd 原子写助手；隐私钩子按路径规则的判定、通道命令的认法、行末 heredoc 正文的判法（钩子和失败回执的服务注共用）；家目录下凭据的唯一清单（`CREDENTIAL_HOME_NAMES`、`cred_hit`） |
+| `wfpath.py` | 工作流安全读取、形状归一和 dir_fd 原子写助手；隐私钩子按路径规则的判定、通道命令的认法、行末 heredoc 正文的判法（钩子和失败回执的服务注共用）；公开发帖私人信息的判法（发帖钩子和建合并请求共用）；家目录下凭据的唯一清单（`CREDENTIAL_HOME_NAMES`、`cred_hit`） |
 
 ## 子目录
 
