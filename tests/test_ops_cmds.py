@@ -5,7 +5,7 @@ Input:  test_team 的临时实例，假 Claude 在一轮里真的跑 tasks.py �
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, socket, subprocess, sys, unittest
+import json, os, socket, subprocess, sys, threading, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bases as TB
 import test_team as TT
@@ -577,10 +577,8 @@ class Cmds(Harness):
         self.assertTrue(self.b.team.held('proj'))
 
 
-class RecRefs(Harness):
-    """#283：收件格收下记录时成员引用字段先解析成键；认不出的成员当场退回；落盘失败整批没收；服务办命令出异常回错，不装成没在跑。"""
-    KEYED = ('handoff', 'to'), ('dispatch', 'member'), ('schedule', 'to')   # 收件格收的命令里写成员的字段：handoff --to、dispatch --member 只能是成员；schedule --to 还能是主控、主人
-
+class Boxed(Harness):
+    """开一个收件格的底座：rec_refs 的测试（#283）和坏形状的测试共用。"""
     def renamed(self, new='阿新'):
         """项目主负责人改过名：键是原来的名字，/members 里显示新名字。返回 (键, 新名字)。"""
         m = self.t.members.lead_of(self.t._me(), 'proj')
@@ -592,6 +590,12 @@ class RecRefs(Harness):
         tok = self.b.box_open('p2p:oc_p', 'm283'); self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
         self.b.box_expect(tok, bash('python3 tasks.py handoff --to 阿新 --title 办这件事'))
         return tok
+
+
+class RecRefs(Boxed):
+    """#283：收件格收下记录时成员引用字段先解析成键；认不出的成员当场退回；落盘失败整批没收；服务办命令出异常回错，不装成没在跑。"""
+    KEYED = ('handoff', 'to'), ('dispatch', 'member'), ('schedule', 'to')   # 收件格收的命令里写成员的字段：handoff --to、dispatch --member 只能是成员；schedule --to 还能是主控、主人
+
 
     def saved(self):
         with open(self.b._box_file('m283'), encoding='utf-8') as f: return json.load(f)
@@ -692,6 +696,65 @@ class RecRefs(Harness):
         rec = self.receipts()[0]
         self.assertFalse(rec['ok'], rec); self.assertIn('服务办这条时出错：', rec['error']); self.assertIn('炸了', rec['error'])
         self.assertNotIn('服务没在跑', rec['error'])
+
+
+class BadShapes(Boxed):
+    """收件格（turn_marks）的坏形状：交来的字段不是文字、套接字请求不是对象，当场退回，回执说清第几条、哪个字段、为什么；
+    整批没收，盘上内存里都不留，回执里不带 Python 的报错原文。"""
+
+    def raw(self, req):
+        """不经 tasks.py，直接往身份套接字交一行 JSON。"""
+        a, c = socket.socketpair(socket.AF_UNIX)
+        try:
+            a.settimeout(10); a.sendall(json.dumps(req).encode() + b"\n")
+            self.b.ident_serve(c)
+            return json.loads(a.recv(65536))
+        finally: a.close()
+
+    def test_record_field_that_is_not_text_names_the_field(self):
+        tok = self.box()
+        bad = [({'op': 'instruct', 'task': 'proj#1', 'text': {'话': '不是文字'}}, 'text'), ({'op': 'dispatch', 'title': '主', 'repo': str(self.e.repo), 'text': ['做']}, 'text'),
+               ({'op': 'stop', 'project': 'proj', 'text': 3}, 'text'), ({'op': ['handoff'], 'to': '阿新', 'title': '转交'}, 'op'), ({'op': 'handoff', 'to': '阿新', 'title': '转交', 'rid': 7}, 'rid')]
+        for i, (rec, field) in enumerate(bad):
+            self.b.box_expect(tok, bash('python3 tasks.py stop --project proj'))
+            ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}, rec])
+            self.assertFalse(ok, (i, msg)); self.assertIn('第 2 条', msg); self.assertIn(field, msg); self.assertIn('整批都没收', msg)
+        self.assertEqual(self.b.BOXES[tok]['blocks'], []); self.assertFalse(os.path.exists(self.b._box_file('m283')))
+        self.b.box_expect(tok, bash('python3 tasks.py stop --project proj'))
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}])   # 形状对的照旧收
+        self.assertTrue(ok, msg)
+
+    def test_request_that_is_not_an_object_is_refused_in_plain_words(self):
+        for req in ([], 'handoff', 3, None):
+            out = self.raw(req)
+            self.assertIn('err', out, req); self.assertIn('不是对象', out['err']); self.assertNotIn('服务办这条时出错', out['err'])
+        self.assertIn('sender', self.raw({'op': 'whoami'}))
+
+    def raw_bytes(self, data):
+        """不经 tasks.py，直接往身份套接字交一段原始字节。"""
+        a, c = socket.socketpair(socket.AF_UNIX)
+        try:
+            a.settimeout(10)
+            def write_all():
+                try: a.sendall(data)
+                except (BrokenPipeError, ConnectionResetError): pass   # 服务端认出一端超限后先回绝时，发送端后半段可能写不进去；要核的是回执
+            send = threading.Thread(target=write_all)
+            send.start()
+            self.b.ident_serve(c)
+            send.join(10)
+            self.assertFalse(send.is_alive(), '服务端读完超限部分后不应让发送端一直堵着')
+            return json.loads(a.recv(65536))
+        finally: a.close()
+
+    def test_overlong_request_is_refused_in_plain_words(self):
+        """身份套接字收到超过读取上限的请求：当场按“太长”退回，不把截断后的 JSON 解析报错原文回给调用方；后面的正常请求照常处理。"""
+        data = (json.dumps({'op': 'whoami', 'pad': 'x' * 1300000}) + '\n').encode()
+        out = self.raw_bytes(data)
+        self.assertIn('err', out, out)
+        self.assertTrue('太长' in out['err'] or '超过' in out['err'], out)
+        self.assertNotIn('服务办这条时出错', out['err'])
+        self.assertNotIn('Unterminated string', out['err'])
+        self.assertIn('sender', self.raw({'op': 'whoami'}))
 
 
 if __name__ == '__main__':

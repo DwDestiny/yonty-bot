@@ -279,5 +279,27 @@ class UnknownRefTest(Base):
         self.assertEqual(len(self.chat('#4321 没这个号')), 1)
 
 
+class CtlRefusedTest(Base):
+    def test_validation_refusal_names_the_task_and_field(self):
+        """管任务命令里状态校验拒写（tasks.update 报的 InvalidTransition）：回执带上是哪件、哪个字段、从什么变成什么，不再只说“服务内部出错”；
+        别的异常照旧只记日志，回执不带异常原文（路径、别的的内容）。"""
+        x = self.task(title='乙')
+        self.t.update(x['id'], _force=True, status='cancelled')
+        line = f'[挂起] proj#{x["num"]} 先等等'
+        real = self.b.ctl_hold
+        def refuse(t, why, _a, who, told): raise self.t.InvalidTransition(f'{self.t.ref(t)} 的状态不能从 cancelled 变成 cancelled')
+        self.b.ctl_hold = refuse
+        try: keep, bad = self.b.apply_ctl(line, self.t.all_tasks(), '主控')
+        finally: self.b.ctl_hold = real
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn(f'proj#{x["num"]}', bad[0]); self.assertIn('状态不能从 cancelled 变成 cancelled', bad[0]); self.assertNotIn('服务内部出错', bad[0])
+        def boom(*a): raise RuntimeError('/home/someone/.secret/私钥 内容')
+        self.b.ctl_hold = boom
+        try: keep, bad = self.b.apply_ctl(line, self.t.all_tasks(), '主控')
+        finally: self.b.ctl_hold = real
+        self.assertEqual(len(bad), 1, bad); self.assertIn('服务内部出错', bad[0])
+        self.assertNotIn('.secret', bad[0]); self.assertNotIn('私钥', bad[0])
+
+
 if __name__ == '__main__':
     unittest.main()
