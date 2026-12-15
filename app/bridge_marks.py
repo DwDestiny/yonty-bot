@@ -12,12 +12,12 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import hashlib, json, os, re, socket, struct, sys, time, uuid
+import hashlib, json, os, re, socket, struct, sys, time, types, uuid, weakref
 
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "fetch_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_start", "ident_reply"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "fetch_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_connects", "ident_start", "ident_reply"]
 
 
 def _box_file(idem):
@@ -873,17 +873,65 @@ def ident_reply(conn, out):
     except OSError: br.log.exception("ident reply failed")
 
 
+def _ident_link(path):
+    """连一次身份套接字：返回 (连不连得上, 对端进程号)。连不上或读不出对端时进程号是 None。"""
+    if not hasattr(socket, "AF_UNIX") or not os.path.exists(path): return False, None
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        c.settimeout(1)
+        if c.connect_ex(path) != 0: return False, None   # connect_ex 把“连不上”作为结果交回来：那就是可清的旧套接字，不是要吞掉的异常
+        return True, br.peer_pid(c)
+    finally:
+        c.close()
+
+
+def ident_connects(path=None):
+    """这个身份套接字现在连不连得上：连得上说明同实例的服务在跑，不能删它；连不上或没有才算可清的旧文件。"""
+    return _ident_link(path or tasks.SOCK)[0]
+
+
+def _ident_home(path):
+    """本进程里这条身份套接字的登记：模块按实例重载后也找得到上一份监听；锁借用身份登记那把，不再开新锁。"""
+    key = "yb_ident_sock:" + os.path.realpath(path)
+    m = types.ModuleType(key)
+    m.lock = br.GRANTS_LOCK
+    m.sock = None
+    return sys.modules.setdefault(key, m)
+
+
+class _IdentSocket(socket.socket):
+    """身份监听：同进程重启会先收掉它，测试和收尾随后再停一次也不能报错。"""
+
+    def shutdown(self, how):
+        if self.fileno() >= 0: return super().shutdown(how)
+
+
+def _ident_close(srv):
+    if sys.platform.startswith("linux") and srv.fileno() >= 0:
+        try: srv.shutdown(socket.SHUT_RDWR)   # 只 close 叫不醒阻塞在 accept 里的线程
+        except OSError as x: br.log.debug("identity socket shutdown before close failed: %s", x)
+    srv.close()
+
+
 def ident_start():
-    """开身份套接字（state/ident.sock，只给本用户）。返回监听的 socket，测试里关掉它就停。"""
+    """开身份套接字（state/ident.sock，只给本用户）。另一个进程的服务连得上时拒绝并保留它的套接字；本进程里那份先收掉再起。返回监听的 socket，测试里关掉它就停。"""
     path = tasks.SOCK
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    try: os.unlink(path)
-    except FileNotFoundError: pass
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    old = os.umask(0o177)
-    try: srv.bind(path)
-    finally: os.umask(old)
-    srv.listen(32)
+    home = _ident_home(path)
+    with home.lock:
+        connected, pid = _ident_link(path)
+        old = home.sock() if home.sock else None
+        if connected and (pid != os.getpid() or old is None): raise RuntimeError(tasks.tr("bridge.cli_already_running"))
+        if old is not None: _ident_close(old)
+        home.sock = None
+        try: os.unlink(path)
+        except FileNotFoundError: pass
+        srv = _IdentSocket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old_umask = os.umask(0o177)
+        try: srv.bind(path)
+        finally: os.umask(old_umask)
+        srv.listen(32)
+        home.sock = weakref.ref(srv)
     def loop():
         while True:
             try: c, _ = srv.accept()

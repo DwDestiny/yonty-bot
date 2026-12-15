@@ -4506,9 +4506,23 @@ def box_task():
     return t if t and t.get("scope") else None
 
 
+def _upgrade_scope_env():
+    """FCB_SCOPE 是不是本实例真在用的范围文件：只有指到实例 state 里的对象文件才算成员/任务环境。
+    终端、CI 或测试外层继承来的同名变量常指向别处或已经不存在的文件，光有变量不能按沙箱拒；本实例里读不了的文件按失败关闭仍算。"""
+    raw = os.environ.get("FCB_SCOPE") or ""
+    if not raw: return False
+    p = os.path.realpath(os.path.expanduser(raw))
+    state = os.path.realpath(os.path.join(ROOT, "state"))
+    if not (p == state or p.startswith(state.rstrip(os.sep) + os.sep)) or not os.path.isfile(p): return False
+    try:
+        with open(p, encoding="utf-8") as f: return isinstance(json.load(f), dict)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError): return True
+
+
 def upgrade_in_sandbox():
-    """这条命令是不是从成员/任务里来：挂载沙箱、任务单元、任务环境三种任一命中都按沙箱拒。"""
-    if box_task() or os.environ.get("FCB_SCOPE"): return True
+    """这条命令是不是从成员/任务里来：挂载沙箱、任务单元、任务环境三种任一命中都按沙箱拒。
+    FCB_SCOPE 要指到本实例 state 里的范围文件，避免普通终端继承来的同名变量挡住属主。"""
+    if box_task() or _upgrade_scope_env(): return True
     hit, _sender = unit_sender(os.getpid())
     if hit: return True
     tid = os.environ.get("FCB_TASK_ID") or ""

@@ -75,7 +75,7 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 - `ctlambient-1-ambient.json`：默认实例没登记旁听的聊天，`chats`、`messages` 都是空数组
 - real 模式的边界照 SKILL.md：stop 回执的 `real_cleanup` 里 `left` 必须是空
 
-real 模式起不来的样子：PATH 上解析不到真 claude（没装 Claude Code，或沙箱里没放回登录态和程序）时，`start --agents real` 自己就回 `ok: false`、退出码非 0，并把这个实例收掉——回执的 `resolved` 写解析到了哪几家、`error` 里列缺哪几家、`stop` 里是收尾核对（`pid_exited`、`instance_dir_deleted`、`run_dir_deleted` 都要是 `true`）。这是没装真智能体的机器上的正常结果，不是工具坏了；不要为过这一关去装或登录智能体，把这条写进报告。real 链的完整走法主幕僚在装了真 CLI 的机器上做。
+real 模式起不来的样子：PATH 上解析不到真 claude（没装 Claude Code，或沙箱里没放回登录态和程序）时，`start --agents real` 自己就回 `ok: false`、退出码非 0，并把这个实例收掉——回执的 `resolved` 写解析到了哪几家、`error` 里列缺哪几家、`stop` 里是收尾核对（`pid_exited`、`instance_dir_deleted`、`run_dir_deleted` 都要是 `true`）。这是没装真智能体的机器上的正常结果，不是工具坏了；不要为过这一关去装或登录智能体，把这条写进报告。real 链的完整走法由维护者在装了真 CLI 的机器上做。
 
 ## 容易看错的地方
 

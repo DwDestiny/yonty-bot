@@ -1116,7 +1116,8 @@ def main():
     p.add_argument('--out')
     p.set_defaults(fn=lambda a: cmd_simple(a, 'ambient', timeout=a.timeout))
 
-    p = sub.add_parser('wait', help='反复推拍子，等没有 approved/running 的任务（real 模式的后台任务在 runner 进程里跑，用它等结果）')
+    p = sub.add_parser('wait', help='反复推拍子，等没有 approved/running 的任务（real 模式的后台任务在 runner 进程里跑，用它等结果；假实例里 running 的任务要先用 run-task 推进，直接 wait 会被判 lost）',
+                       description='反复推拍子，等没有 approved/running 的任务。real 模式的后台任务在 runner 进程里跑，用它等结果；假实例里 running 的任务要先用 run-task 推进，直接 wait 会被判 lost。')
     p.add_argument('--run', required=True)
     p.add_argument('--timeout', type=float, default=600, help='最多等多少秒（默认 600）')
     p.add_argument('--interval', type=float, default=3, help='两拍之间隔几秒（默认 3）')

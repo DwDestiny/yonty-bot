@@ -171,6 +171,15 @@ class SwitchTest(Base):
 class LocalUpgradeCommandTest(Base):
     """本机命令行升级入口：属主能经服务通道起同一个升级单元；越权、沙箱和重复请求都拒。"""
 
+    def setUp(self):
+        """服务侧的进程证据隔离成普通登录会话：测试机本身是不是跑在 systemd 单元（含升级单元）里，不影响这批行为测试。
+        命令行子进程的环境由 Inst.clean_env 固定清掉外层 FCB_*；要验任务环境的用例显式传，和本机外部环境无关。"""
+        super().setUp()
+        host_cg = '0::/user.slice/user-1000.slice/session-4242.scope\n'
+        patcher = mock.patch.object(self.t, '_cgroup', return_value=host_cg)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def start_ident(self):
         srv = self.b.ident_start()
         self.addCleanup(srv.close)
@@ -363,6 +372,51 @@ class LocalUpgradeCommandTest(Base):
         with mock.patch('os.getuid', return_value=os.getuid() + 1):
             with self.assertRaises(SystemExit) as cm: self.t.upgrade_cli([])
         self.assertIn('只有实例属主 Unix 用户', str(cm.exception))
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_stray_scope_environment_outside_instance_state_does_not_block_host_upgrade(self):
+        """回归：终端里继承来的 FCB_SCOPE 指向别处的文件或不存在，不算这个实例的成员/任务范围；属主终端照样能发起升级。"""
+        self.start_ident()
+        stray = self.e.base / 'not-in-instance-state' / 'scope.json'
+        stray.parent.mkdir()
+        stray.write_text('{}', encoding='utf-8')
+        for value in (str(stray), str(self.e.base / 'missing-scope.json')):
+            with self.subTest(scope=value):
+                r = self.e.cli('upgrade', FCB_SCOPE=value)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn('开始升级', r.stdout)
+                up = self.upgrade_state()
+                self.assertEqual(up.get('status'), 'queued')
+                up['status'] = 'done'   # 同一个实例里验第二个写法：上一次已结束，不挡下一次
+                Path(self.b.UPGRADE_FILE).write_text(json.dumps(up, ensure_ascii=False))
+
+    def test_instance_scope_environment_is_still_refused(self):
+        """真指到本实例 state 里的范围文件时仍按成员/任务环境拒：不能因为路径形状校验把这条边界放松。"""
+        self.start_ident()
+        scope = self.inst / 'state' / 'scope-probe' / 'scope.json'
+        scope.parent.mkdir(parents=True)
+        scope.write_text('{"tools": []}', encoding='utf-8')
+        r = self.e.cli('upgrade', FCB_SCOPE=str(scope))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('沙箱不能升级服务', r.stderr)
+        self.assertEqual(self.upgrade_state(), {})
+
+    def test_upgrade_unit_cgroup_is_not_fallback_service_slug(self):
+        """升级单元是临时单元，不能当成“服务正在跑的单元名”喂进实例判定；否则外层升级单元会把测试或别的实例误认进自己的 cgroup。"""
+        cg = '0::/user.slice/user-1000.slice/user@1000.service/other-upgrade-123.service\n'
+        with mock.patch.object(self.t, '_cgroup', return_value=cg):
+            slugs = self.b.upgrade_service_slugs()
+        self.assertNotIn('other-upgrade-123', slugs)
+
+    def test_upgrade_unit_cgroup_is_not_a_task_unit_but_stays_instance_side(self):
+        """升级单元不是成员/任务单元：unit_sender 不认它；它仍是本实例服务一侧的 cgroup，本机升级入口按失败关闭拒。"""
+        cg = '0::/user.slice/user-1000.slice/user@1000.service/' + self.t.SLUG + '-upgrade-123.service\n'
+        with mock.patch.object(self.t, '_cgroup', return_value=cg):
+            hit, sender = self.t.unit_sender(os.getpid())
+            self.assertEqual((hit, sender), (False, None))
+            self.assertTrue(self.b.upgrade_cgroup_in_instance(cg))
+            out = self.b.upgrade_local(os.getpid(), None)
+        self.assertIn('沙箱不能升级服务', out.get('err', ''))
         self.assertEqual(self.upgrade_state(), {})
 
     def test_sandbox_is_refused_by_cli_hook_and_service_channel(self):

@@ -523,6 +523,7 @@ UPD_FILES_MEMO = {}   # 更新状态文件刚写过时的内容指纹：跨过�
 
 def main():
     """每个渠道一个线程，各自断线重连（由渠道声明、channels.start 统一起）；一个渠道挂了不影响另一个，也不打断正在跑的 Claude。"""
+    if ident_connects(): sys.exit(tasks.tr("bridge.cli_already_running"))
     if FAKE_ON and CHANNELS_PROBLEM:
         log.error("%s", CHANNELS_PROBLEM)
         sys.exit(CHANNELS_PROBLEM)
@@ -667,7 +668,21 @@ try: tasks.rules_follow_lang()   # 服务启动时做一次：实例换了语言
 except Exception: log.exception("rules follow language failed at startup")
 
 
+def cli_main(argv):
+    """bridge.py 的命令行入口：不带参数起服务；只认 --cache-check，别的参数报用法退出，不悄悄起第二份服务。"""
+    if not argv:
+        main()
+        return 0
+    if argv in (["--help"], ["-h"]):
+        print(tasks.tr("bridge.cli_usage"))
+        return 0
+    if argv[0] == "--cache-check" and len(argv) <= 2:
+        if len(argv) == 1: return cache_check(3)
+        if argv[1].isdigit() and int(argv[1]) > 0: return cache_check(int(argv[1]))
+    print(tasks.tr("bridge.cli_unknown_args", args=shlex.join(argv)), file=sys.stderr)
+    print(tasks.tr("bridge.cli_usage"), file=sys.stderr)
+    return 2
+
+
 if __name__ == "__main__":
-    if len(sys.argv) >= 2 and sys.argv[1] == "--cache-check":
-        sys.exit(cache_check(int(sys.argv[2]) if len(sys.argv) > 2 else 3))
-    main()
+    sys.exit(cli_main(sys.argv[1:]))

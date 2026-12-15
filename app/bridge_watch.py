@@ -59,7 +59,7 @@ def upgrade_request(ev):
 
 def upgrade_service_slugs():
     """本实例服务单元可能的 slug：现在配置里的、生成器写进元数据的，以及服务进程自己 cgroup 里真正在跑的那个。
-    service_name 装好以后改过时，正在跑的还是旧单元；兜底认单元以最后一个 .service 组件为准。"""
+    service_name 装好以后改过时，正在跑的还是旧单元；兜底认单元以最后一个 .service 组件为准，临时的升级单元不算服务单元。"""
     out = []
     def add(v):
         v = str(v or "")
@@ -70,7 +70,7 @@ def upgrade_service_slugs():
         parts = line.split(":", 2)
         if len(parts) != 3: continue
         units = re.findall(r"([^/]+)\.service(?=/|$)", parts[2])
-        if units and not units[-1].startswith("user@"): add(units[-1])
+        if units and not units[-1].startswith("user@") and not re.fullmatch(r".+-upgrade-\d+", units[-1]): add(units[-1])   # <slug>-upgrade-<时间> 是临时升级单元，不是服务正在跑的单元名
     return out
 
 
