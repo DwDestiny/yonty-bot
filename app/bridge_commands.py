@@ -1476,11 +1476,12 @@ def idem_key(idem, tid, count, text=""):
     return f"{idem}:{tid}:{h + ':' if h else ''}{count[k]}"
 
 
-def task_follow_put(tid, who, own, text, idem=None, src=None, budget_out=None, memo=False, initiator=None):
+def task_follow_put(tid, who, own, text, idem=None, src=None, budget_out=None, memo=False, initiator=None, proxy=False):
     """短名#N 的话写进收件箱的那一处（约定 2.11 登记）：自己发的按是不是主人记需求；主控替人转的留言（memo，聊天轮 task_follow 和投递轮 relay_followups 都经这里）
-    署主控的名、不带主人身份、是留言：不改任务状态、不叫醒、不进 adds；标 cls=指令（MR2 审查后裁定 1）：取消时随主人话转给下一轮。"""
+    署主控的名、不带主人身份、是留言：不改任务状态、不叫醒、不进 adds；标 cls=指令（MR2 审查后裁定 1）：取消时随主人话转给下一轮。
+    proxy=True 但 memo=False 只用于主控代转落到需求根的一行：内容仍按指令送到，但不许再算主人亲手。"""
     return tasks.inbox_add(tid, "主控" if memo else who, False if memo else own, text, idem=idem, src=None if memo else src, budget_out=None if memo else budget_out,
-                           cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), proxy=memo, initiator=initiator, **({"kind": "留言"} if memo else {}))
+                           cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), proxy=memo or proxy, initiator=initiator, **({"kind": "留言"} if memo else {}))
 
 
 def task_follow(ev, t, text, idem=None, note=False):
@@ -1491,7 +1492,7 @@ def task_follow(ev, t, text, idem=None, note=False):
     if br.is_owner(ev) and tasks.pure_question(text, None if tasks.is_need_root(t) else t):   # 单纯问进度（约定 2.9）：排在归属之前，照任务树答，不往下发
         return tasks.tree_progress_text(tasks.root_task(t), None if tasks.is_need_root(t) else t)
     reopen, src, said = None, None, ""   # reopen：(根, 落到的节点, 原本就活着)。主人对需求根说的话落到它下面的一个节点：写收件箱那一步和直达共用下面同一处调用（约定 2.11 登记的是两处）
-    if tasks.is_need_root(t):   # 主人对需求根再说话：原话续进原件链；关着的根重新打开，根下没有活节点就再起一轮
+    if tasks.is_need_root(t):   # 人对需求根再说话：原话续进原件链；关着的根重新打开，根下没有活节点就再起一轮
         words_src = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id")}
         old = t
         t = tasks.load(t["superseded_by"]) if t.get("superseded_by") and tasks.load(t["superseded_by"]) else t   # 被重做顶替的旧根（MR2 2.13 第 4 条）：原话记进新根
@@ -1503,7 +1504,8 @@ def task_follow(ev, t, text, idem=None, note=False):
         live = [x for x in kids if x.get("status") in tasks.ACTIVE]
         target = max(live or kids, key=lambda x: x.get("created") or 0, default=None)
         if not live:
-            nt, e = tasks._fire_under_root(root, text, (target or {}).get("member"), initiator=br.member_info(ev).get("initiator"))   # 根下再起一轮只有 tasks._fire_under_root 这一处（空标题的三处登记不变）
+            ini = br.member_info(ev).get("initiator")
+            nt, e = tasks._fire_under_root(root, text, (target or {}).get("member"), initiator=ini, pending=tasks.initiator_needs_owner(ini))   # 根下再起一轮只有 tasks._fire_under_root 这一处（空标题的三处登记不变）
             if not nt: return said + tasks.tr(e, ref=tasks.ref(root), why=getattr(nt, "why", ""))
             target, src = nt, {"ref": f"{tasks.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"}
         reopen = (root, target, bool(live))
@@ -1524,10 +1526,20 @@ def task_follow(ev, t, text, idem=None, note=False):
             tasks.update(tid, auto_follow=0)   # 记下，但不放行、不叫醒
             return tasks.tr("owner.hold", ref=n)
     adjusted = []
-    own = True if reopen else br.is_owner(ev)   # 落到根下节点的照主人原话记（根的分支原来就这么记）；直达的看是不是主人自己发的
-    br.task_follow_put(tid, name, own, text, idem, src, adjusted, initiator=br.member_info(ev).get("initiator"))
+    own = br.is_owner(ev)   # 谁说的按谁记：落到根下节点的也一样；主人在群里说的话仍算主人说的
+    ini = br.member_info(ev).get("initiator")
+    br.task_follow_put(tid, name, own, text, idem, src, adjusted, initiator=ini, proxy=bool(note and reopen))
     if reopen:
         root, target, was_live = reopen
+        cur = tasks.load(tid) or target
+        if cur.get("status") == "pending" and not cur.get("perm") and tasks.initiator_needs_owner(ini):
+            where = T('群里') if ini.get("chat_type") != 'p2p' else br.CHANNEL_LABEL.get(ini.get("channel") or ev.get("channel"), "") + T('私聊')
+            snap = "\n".join([f"{tasks.ref(cur)} {cur.get('title') or text.splitlines()[0][:80]}", text[:600]])
+            st, pid = br.perm_task_ask(cur, (ini.get("name") or name) + T('（') + where + T('）'), snap)
+            cur = tasks.load(tid) or cur
+        if cur.get("status") == "pending":
+            if ev.get("chat_type") == "group": return said + tasks.tr("task.coworker.pending.nopid", owner=br.owner_as(False))
+            return said + tasks.tr("task.coworker.pending", owner=br.owner_as(False), pid=cur.get("perm") or "", ref=tasks.ref(cur))
         if was_live:
             tasks.update(tid, auto_follow=0, hop=0)
             return said + tasks.tr("tree.reopen.sent", ref=tasks.ref(root), task=tasks.ref(target))
