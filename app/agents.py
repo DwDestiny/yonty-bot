@@ -1429,6 +1429,22 @@ def _agy_hook_row(line):
     return row
 
 
+def _agy_spill_steps(sid, gemini):
+    """agy 当前会话自己落盘的工具输出目录：~/.gemini/antigravity-cli/brain/<会话号>/.system_generated/steps（gemini 是已经解析过的 ~/.gemini 真实路径）。
+    命令输出太长时 agy 把输出存进 steps/<步号>/output.txt，再让模型用 Read 读回来（#296）。会话号必须是干净的一层目录名：没有会话号、带分隔符、
+    带上级目录的都算不出来，返回空串（调用方照旧拒）。"""
+    if not isinstance(sid, str) or not sid or sid in (".", "..") or any(c and c in sid for c in (os.sep, os.altsep, "\x00")): return ""
+    return os.path.join(gemini, "antigravity-cli", "brain", sid, ".system_generated", "steps")
+
+
+def _agy_own_spill(fp, sid, gemini):
+    """这个真实路径是不是当前会话 steps 目录里的工具输出落盘文件（只给 Read 用）。
+    路径解析后还要在这个目录里，目录本身不算；steps 目录自己也按真实路径再核一遍（目录链上有软链指到别处的不算），
+    所以 steps 里放着软链、指到登录凭据或别的会话的文件不放。别的会话、~/.gemini 下的其他文件都进不了这个目录，照旧拒。"""
+    steps = _agy_spill_steps(sid, gemini)
+    return bool(steps and fp != steps and _under(fp, steps) and os.path.realpath(steps) == steps)
+
+
 def _agy_decide(name, args, cwd, model, sid, env):
     """一次 agy 工具调用按生产的同一套翻译和实例护栏判。返回 (agy 的决定, Claude 工具名, 展示摘要, 护栏改写后的 agy 参数)。
     agy 的钩子入口和 ACP 权限应答都用这里；记账只由真正的钩子入口做。"""
@@ -1451,7 +1467,7 @@ def _agy_decide(name, args, cwd, model, sid, env):
         fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
         if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): return out(no(tr("agents.agy_config_dir")))
         g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
-        if fp == g or fp.startswith(g + os.sep): return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
+        if (fp == g or fp.startswith(g + os.sep)) and not (tool == "Read" and _agy_own_spill(fp, sid, g)): return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
     if tool == "Bash" and _agy_bash_refs_config(cl.get("command")): return out(no(tr("agents.agy_config_dir")))
     if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): return out(no(T('不能碰 agy 的登录凭据')))
     # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行就不放行，不退回只在护栏层判。
@@ -1589,15 +1605,15 @@ def _agy_acp_tool(u):
     return str(u.get("toolCallId") or u.get("id") or ""), str(name or "?"), dict(raw) if isinstance(raw, dict) else {}
 
 
-def _agy_workspace_read_path(name, raw, ws):
-    """没问权限、没过钩子就已经跑完的调用里，唯一能放过的形状：Read 类工具读本轮工作区内的文件。
+def _agy_workspace_read_path(name, raw, ws, sid=""):
+    """没问权限、没过钩子就已经跑完的调用里，唯一能放过的形状：Read 类工具读本轮工作区内的文件，或者读当前会话自己落盘的工具输出（_agy_own_spill，sid 是服务自己记着的会话号）。
     路径按本轮工作区归一并取 realpath：软链指出工作区、.. 出去、参数别名打架、认不出路径都判不出来，返回空串。"""
     if AGY_TOOLS.get(name or "") != "Read" or not isinstance(raw, dict): return ""
     cl, conflict = _merge_aliases(raw, _agy_keymap("Read"))
     if conflict or not isinstance(cl.get("file_path"), str) or not cl.get("file_path"): return ""
     ws = os.path.realpath(ws)
     fp = os.path.realpath(os.path.join(ws, os.path.expanduser(cl["file_path"])))
-    return fp if _under(fp, ws) else ""
+    return fp if _under(fp, ws) or _agy_own_spill(fp, sid, os.path.realpath(os.path.join(os.path.expanduser("~"), ".gemini"))) else ""
 
 
 def agy_acp(argv, stdin, stdout):
@@ -1662,7 +1678,7 @@ def agy_acp(argv, stdin, stdout):
         """没问权限就完成的调用能不能按工作区内只读放过：形状、零工具、账目、上级配置、生产护栏全过才给路径。"""
         if o.zero or os.environ.get("YB_ZERO_TOOLS") == "1" or tid in tool_call_conflicts or note[2] != "read": return "", ""
         if workspace_config_changed(ws): return "", ""
-        fp = _agy_workspace_read_path(note[0], note[1], ws)
+        fp = _agy_workspace_read_path(note[0], note[1], ws, sidbox[0])
         if not fp: return "", ""
         mapped = AGY_TOOLS.get(note[0], "")
         full_fp = _agy_fingerprint(mapped, note[1]) if mapped else ""

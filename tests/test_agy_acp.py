@@ -203,6 +203,12 @@ for line in sys.stdin:
                 yes = out.get('optionId') == 'yes'
             if yes: open('written.txt', 'w').write(raw.get('Content') or '')
             note({'sessionUpdate': 'tool_call_update', 'toolCallId': cid, 'status': 'completed' if yes else 'failed'})
+        elif mode in ('tool-read-spill', 'tool-read-spill-other'):
+            """#296：agy 把长输出落到 ~/.gemini/antigravity-cli/brain/<会话号>/.system_generated/steps/<步号>/output.txt 再读回来。"""
+            sid = 's2' if mode == 'tool-read-spill-other' else 's1'
+            spill = os.path.join(os.environ.get('HOME') or '', '.gemini', 'antigravity-cli', 'brain', sid, '.system_generated', 'steps', '3', 'output.txt')
+            os.makedirs(os.path.dirname(spill), exist_ok=True); open(spill, 'w').write('LONG OUTPUT')
+            run_tool('spill1', 'read_file', 'read', {'Path': spill})
         elif mode == 'tool-read-no-hook':
             open('readable.txt', 'w').write('hello')
             run_tool('read1', 'read_file', 'read', {'Path': 'readable.txt'}, use_hook=False)
@@ -216,6 +222,7 @@ for line in sys.stdin:
             if shape == 'write': name, kind, raw = 'write_file', 'edit', {'Path': 'written.txt', 'Content': 'x'}
             elif shape == 'command': name, kind, raw = 'run_command', 'execute', {'CommandLine': 'echo x'}
             elif shape == 'read-out': name, kind, raw = 'read_file', 'read', {'Path': '../outside.txt'}
+            elif shape == 'read-spill': name, kind, raw = 'read_file', 'read', {'Path': os.path.join(os.environ.get('HOME') or '', '.gemini', 'antigravity-cli', 'brain', 's1', '.system_generated', 'steps', '3', 'output.txt')}
             elif shape == 'read-link': name, kind, raw = 'read_file', 'read', {'Path': 'inside-link'}
             elif shape == 'read-nopath': name, kind, raw = 'read_file', 'read', {}
             elif shape in ('read-guard-deny', 'read-hooked-deny'): name, kind, raw = 'read_file', 'read', {'Path': 'GUARD-DENY-secret.txt'}
@@ -738,6 +745,30 @@ class AgyAcpTransportTest(Base):
         except OSError: pass
         try: os.rmdir(moved)
         except OSError: pass
+
+    def test_reading_own_session_spill_output_is_allowed(self):
+        """#296：agy 把长输出落到 ~/.gemini/antigravity-cli/brain/<会话号>/.system_generated/steps/<步号>/output.txt 再读回来，以前被“agy 自己的目录不能碰”拦掉。
+        服务自己记着的会话号（s1）的落盘文件：钩子放行、权限答允许，整轮照常跑完；别的会话（s2）的照旧拒；
+        没问权限也没过钩子就读完的（tool-free）同样只放当前会话的，别的会话照旧按“没过护栏”停。"""
+        home = Path(self.d.name) / 'home'; brain = home / '.gemini' / 'antigravity-cli' / 'brain'
+        for sid in ('s1', 's2'):
+            p = brain / sid / '.system_generated' / 'steps' / '3'; p.mkdir(parents=True); (p / 'output.txt').write_text('LONG OUTPUT', encoding='utf-8')
+        os.environ['HOME'] = str(home)
+        self.write_workspace_config()
+        for mode, want in (('tool-read-spill', 'yes'), ('tool-read-spill-other', 'no')):
+            with self.subTest(mode=mode):
+                self.hook.write_text('')
+                rc, out, err = self.invoke(mode=mode)
+                self.assertEqual(self.outcome('spill1')['optionId'], want)
+                hit = [x for x in self.hook_rows_read() if x.get('step') == 'spill1']
+                self.assertEqual(hit[0]['decision'], 'allow' if want == 'yes' else 'deny', hit)
+        self.rec.unlink(missing_ok=True); self.hook.write_text('')
+        rc, out, err = self.invoke(mode='tool-free-read-spill')
+        st, rows = self.feed_stream(out)
+        self.assertFalse(st.trouble, st.trouble)
+        self.assertFalse([r for r in self.rows() if r['method'] == 'permission-outcome'], '这一形不问权限')
+        hit = [x for x in self.hook_rows_read() if x.get('step') == 'free1']
+        self.assertEqual((hit[0]['decision'], hit[0]['tool']), ('allow', 'Read'), hit)
 
     def test_unhooked_plain_read_is_allowed_by_the_service_guard(self):
         """钩子从没判过的普通读文件：放行不看钩子账，服务当场跑生产护栏判 allow 就可以 Allow，整轮不按“没过钩子”停下。"""
