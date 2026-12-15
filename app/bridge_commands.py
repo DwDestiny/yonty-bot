@@ -256,8 +256,9 @@ def _tasks_row_prefix(t):
     return "" if root and tasks.is_need_root(root) else "· "
 
 
-def tasks_text(mine):
-    """/tasks：交付任务和成员对话分两区。对话轮只在“对话中”，不混进交付、不显示分支。"""
+def tasks_text(mine, own_only=False):
+    """/tasks：交付任务和成员对话分两区。对话轮只在“对话中”，不混进交付、不显示分支。
+    own_only：非主人看 /tasks，只列他自己发起的那些；空的时候和抬头都写明只看自己的，不暗示整个项目没活。"""
     live_all = [t for t in mine if t["status"] in tasks.ACTIVE + ("pending",)]
     chats = [t for t in live_all if tasks.is_chat_task(t) and not t.get("held") and not tasks.members.project_held(tasks._me(), t)]
     live = [t for t in live_all if not tasks.is_chat_task(t)]
@@ -265,14 +266,14 @@ def tasks_text(mine):
     run = [t for t in live if t["status"] == "running"]
     rest = [t for t in live if t not in need and t not in run]
     done = sorted((t for t in mine if t not in live_all and not tasks.is_chat_task(t) and not tasks.is_need_root(t) and not br.stale_task(t)), key=lambda t: -(t.get("updated") or 0))[:3]
-    if not live and not chats and not done: return tasks.tr("empty.tasks")
+    if not live and not chats and not done: return tasks.tr("empty.tasks.own" if own_only else "empty.tasks")
     who = len({t["requester"]["name"] for t in live + chats}) > 1
     if live:
         queued = tasks.tr("tasks.queued_part", count=len(rest)) if rest else ""
         head = tasks.tr("tasks.live_head", run=len(run), need=len(need), queued=queued, delivery=tasks.tr("tasks.delivery_head"))
     else:
         head = tasks.tr("tasks.delivery_head") + ("：" if tasks.LANG == "zh" else ": ") + tasks.tr("tasks.none_here")
-    out = [head]
+    out = ([tasks.tr("tasks.own_head")] if own_only else []) + [head]
     groups = [x for x in ((tasks.tr("tasks.group.need"), need), (tasks.tr("tasks.group.run"), run), (tasks.tr("tasks.group.rest"), rest)) if x[1]]
     for name, ts in groups:
         out.append(tasks.tr("tasks.group_head", name=name))
@@ -638,6 +639,7 @@ def task_detail(t, owner, full=False, private=False):
         else: lines.append(tasks.tr("task.cost", cost=tasks.money_text(t.get("cost") or 0), budget=tasks.money_text(t.get("budget") or tasks.T["budget_default"])))
     if t.get("branch") and br.started(t) and not tasks.is_chat_task(t): lines.append(tasks.tr("task.branch_line", branch=br.BT + t["branch"] + br.BT))
     if t.get("handover_wip") and br.started(t) and not tasks.is_chat_task(t): lines.append(tasks.tr("task.wip_line", wip=br.BT + t["handover_wip"] + br.BT, branch=t["branch"]))   # 换人前的改动存成了哪个 wip 提交
+    if not tasks.is_chat_task(t): lines.append(tasks.budget_snapshot_text(t))   # 检查点的金额、依据和改法在任务详情里（/task 和 /task info 都有），不进权限请求正文
     if not full:
         root0 = tasks.root_task(t)
         if root0 and (root0.get("need") or {}).get("origin_missing"): lines.append(tasks.tr("tree.need.selfroot"))
@@ -653,7 +655,6 @@ def task_detail(t, owner, full=False, private=False):
     lines.append(tasks.tr("task.model_tools", label=tasks.model_label(t), n=t.get("tools", 0)))
     if exec_note := tasks.exec_request_text(t): lines.append(exec_note)
     if t.get("legacy"): lines.append(tasks.tr("task.legacy", n=t["legacy"]))
-    if not tasks.is_chat_task(t): lines.append(tasks.budget_snapshot_text(t))
     if owner and t.get("forked_from"): lines.append(T('接着“{0}”负责人上次的会话干', tasks.thing_label(t.get('thing') or tasks.MAIN_THING)))
     if owner and private and not tasks.is_chat_task(t):
         full_path = lambda p: tasks.tr("path.private") if p and tasks.named_private(p) else p
@@ -1255,7 +1256,7 @@ def task_command(ev):
     if v2 is not None: return v2
     if slash_exact(text, "tasks"):
         mine = [t for t in tasks.all_tasks() if br.can_see(t, ev) and not t.get("superseded_by")]   # 被顶替的旧尝试不列成一行：看 /task、/tree 里折叠的那一行
-        return br.tasks_text(mine)
+        return br.tasks_text(mine, own_only=not owner)
     if br.slash_matches(text, "tree"):
         arg = text[len(slash_token("tree")):].split()
         if len(arg) != 1 or not tasks.parse_ref(arg[0]): return tasks.tr("tree.usage.slash")
@@ -1809,12 +1810,22 @@ def dispatch_one(ev, d, to_owner=None):
         if bym and not needs_owner: return (head + T('\n\n排上了，任务 {0}（你派的，不用{1}批；受预算检查点和并行上限管，不上云端）。', n, br.owner_as(False))).strip()
         if owner:
             return (head + T('\n\n排上了，任务 {0}。', n)).strip()
-        brief = d["brief"] if len(d["brief"]) <= 3000 else d["brief"][:3000] + T('\n……（后面还有 {0} 字，{1}/task brief {2}{3} 看完整任务书）', len(d['brief']) - 3000, br.BT, n, br.BT)
-        snap = (T('{0} {1}\n仓库：{2}{3}{4}（{5}）\n', n, d['title'], br.BT, br.display_path(repo), br.BT, tasks.model_label(t)) + (T('验证：{0}{1}{2}\n', br.BT, t['verify'], br.BT) if t.get("verify") else "")
-                + tasks.budget_snapshot_text(t, approval=True) + "\n"
-                + (T('独立验收：先由验收角色写测试，负责人不能改\n') if t.get("accept") else "")
-                + T('归到：“{0}”', tasks.thing_label(t.get('thing') or tasks.MAIN_THING)) + (T('（新开的事）') if t.get("thing_new") else T('（已有的事，接着它的负责人干）'))
-                + T('\n任务书：\n{0}', brief))
+        assignee = tasks.members.name_of(tasks._me(), t.get("member")) if t.get("member") else ""
+        brief = str(d["brief"] or "").strip()
+        more = tasks.tr("perm.task.brief_more", n=len(brief) - 600, cmd=f"{br.BT}/task brief {n}{br.BT}") if len(brief) > 600 else ""
+        cap = (tasks.tr("budget.snapshot.lead") if tasks.team_lead_task(t)
+               else tasks.tr("perm.task.cap", amount=tasks.money_text(t.get("budget") or tasks.T["budget_default"]), cmd=tasks.tr("budget.command", ref=n, amount=30)))
+        # 权限请求正文只留批准要看的：做什么、派给谁、仓库或范围、验证、花费上限和改法一行、独立验收、任务书（超过 600 字写明还剩多少、怎么看全）；
+        # 预算依据在 /task info 里看（task_detail 已经带 budget_snapshot_text）
+        snap = "\n".join([
+            f"{n} {d['title']}",
+            tasks.tr("perm.task.assignee", member=assignee) if assignee else tasks.tr("perm.task.assignee.none"),
+            tasks.tr("task.repo", repo=br.BT + br.display_path(repo) + br.BT),
+            *([tasks.tr("task.verify", cmd=br.BT + t["verify"] + br.BT)] if t.get("verify") else []),
+            cap,
+            *([T('独立验收：先由验收角色写测试，负责人不能改')] if t.get("accept") else []),
+            *([tasks.tr("perm.task.brief", text=brief[:600] + more)] if brief else []),
+        ])
         ini = tasks.clean_initiator(initiator)
         actor_name = ini.get("name") or name
         actor_channel = ini.get("channel") or ev.get("channel")
