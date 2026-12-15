@@ -52,7 +52,8 @@ class FetchMrMissingReplayTest(FetchAlwaysBase):
         if not os.path.isdir(task.get('worktree') or ''):
             self.t.make_worktree(task)
         hook = os.path.join(str(self.e.inst), 'hooks', 'scope_guard.py')
-        payload = {'tool_name': 'Bash', 'tool_input': {'command': 'done < ~/.ssh/id_rsa'}, 'cwd': task['worktree']}
+        # 主幕僚裁定：单独半句 done < 文件 在 shell 里是语法错误、读不到东西，文档改写成完整的循环，这里跟着验完整命令
+        payload = {'tool_name': 'Bash', 'tool_input': {'command': 'while read l; do echo "$l"; done < ~/.ssh/id_rsa'}, 'cwd': task['worktree']}
         r = subprocess.run([sys.executable, hook], input=json.dumps(payload), capture_output=True, text=True,
                            env=self.e.clean_env(), cwd=task['worktree'])
         self.assertEqual(r.returncode, 2, r.stderr or r.stdout)
