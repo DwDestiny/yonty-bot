@@ -5,9 +5,9 @@ start --agents real 时 IM 仍是假的、消息照样拦下，但主控/负责�
 成员和派活按产品自己的配置可指定 agy/devin/pi/zcode）：登录态用真 HOME 下的，stop 按 pid 收干净子进程。
 PATH 上解析不到真 claude（没装、或沙箱没放回登录态和程序）时 start 直接报错并把这个实例收掉，不留一个主控起不来的实例。
 
-Input:  命令行参数（start/say/out/script/lead/tasks/run-task/tick/wait/state/doctor/stop）；复用 tests/test_accept_flow.py 的 Inst 夹具
-Output:  stdout 是 JSON（程序可读）；实例和运行数据在 _tmp/verify/<运行名>/ 下；证据由调用方用 --out 写到 _tmp/verify/evidence/
-Pos:    .agents/skills/verify-yonty-bot/ 的小工具，只操作自己起的实例，不碰真服务、真实例
+Input:  命令行参数（start/say/out/script/lead/tasks/run-task/tick/wait/state/doctor/stop/hook-add/hook-send/task-cmd）；复用 tests/test_accept_flow.py 的 Inst 夹具
+Output:  stdout 是 JSON（程序可读）；实例和运行数据在 _tmp/verify/<运行名>/ 下（实例目录在系统临时目录短路径，start 的 instance 给全路径）；证据由调用方用 --out 写到 _tmp/verify/evidence/
+Pos:    .agents/skills/verify-yonty-bot/ 的小工具，只操作自己起的实例，不碰真服务、真实例；hook-add/hook-send 走真权限请求和真 HTTP（只回环），task-cmd 走真身份套接字
 
 用法（在仓库根目录跑，完整版见 ./.agents/skills/verify-yonty-bot/ctl --help）：
   ./.agents/skills/verify-yonty-bot/ctl start                          起实例，输出里有 run（运行目录）
@@ -18,13 +18,18 @@ Pos:    .agents/skills/verify-yonty-bot/ 的小工具，只操作自己起的实
   ./.agents/skills/verify-yonty-bot/ctl stop --run R                   收尾（只关自己起的；默认删运行目录，--keep 保留）
 """
 import argparse
+import hashlib
+import hmac
 import json
 import os
-import subprocess
+import secrets
 import shutil
+import socket
+import subprocess
 import tempfile
 import sys
 import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -32,6 +37,13 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.realpath(os.path.join(ROOT, '..', '..', '..'))
 RUNS = os.path.join(REPO, '_tmp', 'verify')
 CTL = './.agents/skills/verify-yonty-bot/ctl'
+
+
+def is_loopback_listen(listen):
+    """webhook 监听只许在本机回环：127.0.0.1、localhost、::1，或空主机（产品按 127.0.0.1 绑）。"""
+    host, _, port = str(listen or '').rpartition(':')
+    h = host.strip().strip('[]').lower()
+    return h in ('', 'localhost', '::1', '127.0.0.1') or h.startswith('127.')
 
 
 # ---------- 客户端部分 ----------
@@ -133,8 +145,18 @@ def cmd_start(a):
     stamp = time.strftime('%Y%m%d-%H%M%S')
     run = os.path.join(RUNS, f'{name}-{stamp}-{os.getpid()}-{(uuid.uuid4().hex)[:6]}')
     os.makedirs(os.path.join(run, 'tmp'), exist_ok=True)
-    base_dir = (os.path.join(run, 'tmp', 'instance-base') if a.agents != 'real'
-                else os.path.join(tempfile.gettempdir(), 'yonty-verify-' + uuid.uuid4().hex[:10]))
+    # 实例目录放系统临时目录下的短路径：state/ident.sock 的 AF_UNIX 路径不能超过 108 字节，
+    # 运行目录在仓库 _tmp/verify/ 下常常太长（real 模式原来就这样做，现在假模式也要起身份套接字）。
+    tmp_root = tempfile.gettempdir()
+    probe_tail = 'yonty-verify-1234567890/home/bots/demo/state/ident.sock'
+    if len(os.path.join(tmp_root, probe_tail)) > 100 and os.path.isdir('/tmp') and tmp_root != '/tmp':
+        tmp_root = '/tmp'
+    base_dir = os.path.join(tmp_root, 'yonty-verify-' + uuid.uuid4().hex[:10])
+    # 兼容旧文档和旧用法里 $R/tmp/*/home/bots/demo 的路径；收尾删运行目录时软链一起删，实例目录由夹具 cleanup 删。
+    try:
+        os.symlink(base_dir, os.path.join(run, 'tmp', 'instance-base'))
+    except OSError:
+        pass
     meta = {'pid': None, 'token': uuid.uuid4().hex + uuid.uuid4().hex, 'run': run, 'started': time.time(),
             'agents': a.agents, 'stream': a.stream, 'base': base_dir, 'restart_count': 0}
     log = open(os.path.join(run, 'server.log'), 'ab')
@@ -204,6 +226,37 @@ def cmd_event(a):
     sender = A.OWNER if a.sender == 'owner' else A.MATE
     cmd_simple(a, 'event', {'kind': a.kind, 'text': a.text or '', 'sender': sender,
                             'chat': a.chat, 'chat_type': a.chat_type}, timeout=a.timeout)
+
+
+def cmd_hook_add(a):
+    args = {'name': a.name, 'kind': a.kind, 'why': a.why or '验证 webhook 入口',
+            'task': a.task or '', 'member': a.member or '', 'match': a.match or '', 'note': a.note or ''}
+    if a.secret_file:
+        args['secret_file'] = os.path.abspath(a.secret_file)
+    cmd_simple(a, 'hook-add', args, timeout=120)
+
+
+def cmd_hook_send(a):
+    body = a.body
+    if a.body_file:
+        if a.body_file == '-':
+            body = sys.stdin.read()
+        else:
+            with open(a.body_file, encoding='utf-8') as f:
+                body = f.read()
+    if body is None:
+        body = '{}'
+    cmd_simple(a, 'hook-send', {'name': a.name, 'body': body, 'bad_signature': bool(a.bad_signature),
+                                'delivery': a.delivery or '', 'event': a.event or 'test'}, timeout=a.timeout)
+
+
+def cmd_task_cmd(a):
+    argv = list(a.cmd or [])
+    while argv and argv[0] == '--':
+        argv = argv[1:]
+    if not argv:
+        fail('task-cmd 要写要执行的 tasks.py 子命令', f"{CTL} task-cmd --run R --task proj#2 -- handback --verdict done")
+    cmd_simple(a, 'task-cmd', {'task': a.task, 'argv': argv, 'timeout': a.timeout}, timeout=a.timeout + 30)
 
 
 def cmd_script(a):
@@ -656,10 +709,21 @@ def serve(run):
                 c.setdefault('tasks', {})['default_agent'] = 'claude'
                 c['disable_mcp'] = True
             if patch_text: merge_cfg(c, json.loads(patch_text))
+            # webhook 监听只许在本机回环地址，端口交给系统随机分（127.0.0.1:0）；--cfg 自己写了也只收回环地址。
+            whc = c.setdefault('webhook', {})
+            if not whc.get('listen'):
+                whc['listen'] = '127.0.0.1:0'
+            if not is_loopback_listen(whc['listen']):
+                raise ValueError(f'ctl 的 webhook 监听只许在回环地址（127.0.0.1、localhost、::1），不收 {whc["listen"]!r}')
         e = A.Inst(case, welcomed=False, cfg_patch=cfg_patch, base_dir=os.environ.get('YONTY_VERIFY_BASE') or None)   # 验证实例按第一次上手算：主人的第一句私聊能收到固定欢迎（测试夹具默认相反）；base 固定后 restart 能复用同一实例
         if os.environ.get('YONTY_VERIFY_STREAM') == 'real':
             e.b.stream_claude = e.real_stream   # 只换读流和起进程这一层；HOME/PATH/IM 仍是夹具，配合 --cfg 指向假 CLI 验别家主控
-        real_info = enable_real_agents(e) if agents_mode == 'real' else {}
+        ident_srv = None
+        if agents_mode == 'real':
+            real_info = enable_real_agents(e)
+        else:
+            real_info = {}
+            ident_srv = e.b.ident_start()   # 成员进程里的 tasks.py 命令走真身份套接字，不再报“服务没在跑”
         orig_respond = e.respond
         chat_queue = []
 
@@ -880,6 +944,187 @@ def serve(run):
                 e.drain()
                 pump_delivery()
 
+        if cmd == 'hook-add':
+            # 建外部事件来源的监听：完全走主人私聊建的那条路——hook_command('add') 生成权限请求，
+            # 主人 /allow pN 经 perm_command -> perm_decide -> hook_apply -> hook_reload 起真 HTTP 监听。
+            name = str(args.get('name') or '').strip()
+            kind = str(args.get('kind') or 'hmac')
+            if not name:
+                return {'ok': False, 'error': 'hook-add 要写 --name', 'hint': f'{CTL} hook-add --run … --name <来源名>'}
+            if kind != 'hmac':
+                return {'ok': False, 'error': f'ctl hook-add 目前只验 hmac 来源，不收 {kind}', 'hint': '--kind 写 hmac（默认）'}
+            if args.get('task') and args.get('member'):
+                return {'ok': False, 'error': '--task 和 --member 只能写一个', 'hint': '挂到既有任务用 --task，挂到成员用 --member'}
+            secret_file = args.get('secret_file') or ''
+            if not secret_file:
+                secret_file = os.path.join(run, 'hook-' + uuid.uuid4().hex[:6] + '.key')
+                try:
+                    with open(secret_file, 'w', encoding='utf-8') as f: f.write(secrets.token_hex(32))
+                    os.chmod(secret_file, 0o600)
+                except OSError as ex:
+                    return {'ok': False, 'error': f'写临时密钥文件失败：{type(ex).__name__}: {ex}'}
+            P = e.t._mod('perms')
+            tk = e.t._me()
+            try:
+                before_ids = {x.get('id') for x in P.load(tk)['reqs']}
+            except Exception:
+                before_ids = set()
+            try:
+                ok, msg = e.b.hook_command('add', {'name': name, 'kind': kind, 'rate': int(args.get('rate') or 60),
+                                                   'secret_file': secret_file, 'why': str(args.get('why') or '验证 webhook 入口')},
+                                           by=e.b.OWNER_NAME)
+            except Exception as ex:
+                return {'ok': False, 'error': f'{type(ex).__name__}: {ex}', 'hint': '看运行目录 server.log'}
+            if not ok:
+                return {'ok': False, 'error': str(msg), 'hint': '来源名、密钥文件或参数不对；看 /webhook 和 hook --do add 的说明'}
+            reqs = P.load(tk)['reqs']
+            new = [x for x in reqs if x.get('id') not in before_ids and ((x.get('exec') or {}).get('spec') or {}).get('name') == name]
+            if not new:
+                new = [x for x in reqs if x.get('id') not in before_ids]
+            if not new:
+                return {'ok': False, 'error': f'hook_command add 没生成权限请求：{msg}', 'hint': '看 state/decisions.jsonl'}
+            pid = new[-1]['id']
+            approve_txt = str(e.b.perm_command(e.ev('/allow ' + pid), '/allow ' + pid, True) or '')
+            srv = getattr(e.b, 'WH_SRV', None)
+            if srv is None:
+                return {'ok': False, 'error': f'允许后监听没起来：{approve_txt}', 'permission_request': pid,
+                        'hint': '看运行目录 server.log 和 state/decisions.jsonl'}
+            host, port = srv.server_address[0], int(srv.server_address[1])
+            if not is_loopback_listen(f'{host}:{port}'):
+                return {'ok': False, 'error': f'监听没在回环地址：{host}:{port}'}
+            actual_listen = f'127.0.0.1:{port}'
+            e.b.WH['listen'] = actual_listen   # 配置里写的是 127.0.0.1:0；/webhook 和回执给实际分到的端口
+            approve_txt = approve_txt.replace('127.0.0.1:0', actual_listen)
+            out = {'ok': True, 'name': name, 'kind': kind, 'permission_request': pid, 'allow_reply': approve_txt,
+                   'listen': actual_listen, 'port': port, 'url': f'http://{actual_listen}/hook/{name}',
+                   'path': f'/hook/{name}', 'secret_file': secret_file,
+                   'next': f"{CTL} hook-send --run '{run}' --name {name} --body '{{\"hello\":\"world\"}}'"}
+            if args.get('member'):
+                member_name = str(args['member'])
+                ctx = {'by': e.b.OWNER_NAME, 'project': '', 'write': True, 'notify': lambda s: None,
+                       'creator': {'owner': True, 'private': True, 'name': e.b.OWNER_NAME}}
+                req = {'do': 'add', 'member': member_name, 'source': name, 'match': str(args.get('match') or ''),
+                       'session': '接着', 'text': str(args.get('note') or '外部事件来了，按自己本来的权限处理')}
+                wok, wmsg = e.t.members.command(tk, 'trigger', req, ctx)
+                out['watch'] = {'target': 'member:' + member_name, 'ok': bool(wok), 'msg': str(wmsg)}
+                if not wok:
+                    out.update(ok=False, error='监听建好了，但挂成员触发器没成：' + str(wmsg))
+            elif args.get('task'):
+                wok, wmsg = e.b.watch_command('add', str(args['task']), name,
+                                              str(args.get('match') or ''), str(args.get('note') or ''))
+                out['watch'] = {'target': 'task:' + str(args['task']), 'ok': bool(wok), 'msg': str(wmsg)}
+                if not wok:
+                    out.update(ok=False, error='监听建好了，但挂任务 watch 没成：' + str(wmsg))
+            return out
+
+        if cmd == 'hook-send':
+            # 向监听投一次真事件：真 HTTP POST 打到本机回环地址上这个监听实际绑的随机端口，带真 HMAC 签名（或故意签错）。
+            name = str(args.get('name') or '').strip()
+            src = (e.b.WH.get('sources') or {}).get(name)
+            if not src:
+                return {'ok': False, 'error': f'没有这个外部事件来源：{name}',
+                        'hint': f"先用 {CTL} hook-add --run … --name {name} 建一个监听"}
+            srv = getattr(e.b, 'WH_SRV', None)
+            if srv is None:
+                return {'ok': False, 'error': '监听没在跑', 'hint': f'{CTL} hook-add --run … --name {name} 建一个监听'}
+            host, port = srv.server_address[0], int(srv.server_address[1])
+            if not is_loopback_listen(f'{host}:{port}'):
+                return {'ok': False, 'error': f'监听不在回环地址：{host}:{port}'}
+            body = str(args.get('body') or '{}').encode('utf-8')
+            did = str(args.get('delivery') or ('ctl-' + uuid.uuid4().hex[:12]))
+            event = str(args.get('event') or 'test')
+            ts = str(int(time.time()))
+            secret = str(src.get('secret') or '')
+            signed_secret = secret
+            if args.get('bad_signature'):
+                signed_secret = (secret + '-wrong') if secret else 'wrong'
+            sig = 'sha256=' + hmac.new(signed_secret.encode(), ts.encode() + b'.' + body, hashlib.sha256).hexdigest()
+            headers = {'Content-Type': 'application/json', 'X-Yonty-Timestamp': ts,
+                       'X-Yonty-Signature': sig, 'X-Yonty-Delivery': did, 'X-Yonty-Event': event}
+            url = f'http://{host}:{port}/hook/{name}'
+            before_watches = {w.get('ref'): w.get('fired', 0) for w in e.b.wh.watches(e.b.ROOT)}
+            before_tasks = {t['id'] for t in e.t.all_tasks()}
+            status, text = None, ''
+            try:
+                req = urllib.request.Request(url, data=body, headers=headers, method='POST')
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # 回环请求不走任何代理
+                with opener.open(req, timeout=15) as resp:
+                    status = resp.status
+                    text = resp.read().decode('utf-8', 'replace')
+            except urllib.error.HTTPError as er:
+                status = er.code
+                try: text = er.read().decode('utf-8', 'replace')
+                except Exception: text = ''
+            except Exception as ex:
+                return {'ok': False, 'error': f'HTTP 请求没发成：{type(ex).__name__}: {ex}', 'url': url}
+            messages = []
+            if status == 200:
+                # 监听线程已经在回 HTTP 前办完 hook_handle；再推一拍，让被叫醒的任务真的开工、投递。
+                mbefore = len(e.sent)
+                pump_once()
+                messages = [normalize_sent(x) for x in e.sent[mbefore:]]
+            fired = [w.get('ref') for w in e.b.wh.watches(e.b.ROOT)
+                     if w.get('fired', 0) > before_watches.get(w.get('ref'), 0)]
+            new_tasks = [task_brief(t, e) for t in e.t.all_tasks() if t['id'] not in before_tasks]
+            return {'ok': True, 'name': name, 'status': status, 'body': text, 'signed': not bool(args.get('bad_signature')),
+                    'delivery': did, 'url': url, 'fired': fired, 'new_tasks': new_tasks, 'messages': messages,
+                    'next': f'{CTL} tasks --run … 看触发的活；签错名时 status 是 401、fired 为空'}
+
+        if cmd == 'task-cmd':
+            # 以某个在跑任务的身份执行 tasks.py 命令：服务起子进程并登记 pid（和产品 popen 起 runner 一样），
+            # 子进程连真身份套接字，ident_serve 用 SO_PEERCRED 认出它并经任务记录办命令。
+            t = resolve_task(args.get('task'))
+            if not t:
+                return {'ok': False, 'error': f"没有这个任务：{args.get('task')}", 'hint': f'{CTL} tasks --run … 看任务编号和短名'}
+            if t.get('status') == 'approved':
+                pump_once()
+                t = e.t.load(t['id']) or t
+            if t.get('status') != 'running':
+                return {'ok': False, 'error': f"任务 {t.get('ref')} 现在是 {t.get('status')}，不在跑",
+                        'task': task_brief(t, e), 'hint': f'先 {CTL} tick --run … 让排着的任务开工'}
+            argv = [str(x) for x in (args.get('argv') or [])]
+            if not argv:
+                return {'ok': False, 'error': 'task-cmd 要写 tasks.py 子命令',
+                        'hint': f"{CTL} task-cmd --run R --task proj#2 -- handback --verdict done"}
+            tasks_py = str(e.inst / 'tasks.py')
+            env = e.clean_env(FCB_TASK_ID=str(t['id']))
+            timeout = float(args.get('timeout') or 60)
+            p = subprocess.Popen([sys.executable, tasks_py, *argv], cwd=str(e.inst), env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                 text=True, start_new_session=True)
+            try:
+                e.b.grant(p.pid, {'task': t['id']})
+            except Exception:
+                pass
+            timed_out = False
+            try:
+                out, err = p.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                p.kill()
+                out, err = p.communicate()
+            finally:
+                try: e.b.ungrant(p.pid)
+                except Exception: pass
+            out, err = out or '', err or ''
+            receipt = None
+            for line in reversed(out.strip().splitlines()):
+                try:
+                    v = json.loads(line)
+                    if isinstance(v, dict): receipt = v; break
+                except ValueError:
+                    continue
+            now = e.t.load(t['id']) or t
+            e.drain()
+            res = {'ok': (not timed_out and p.returncode == 0), 'exit': p.returncode, 'stdout': out, 'stderr': err,
+                   'receipt': receipt, 'task': task_brief(now, e), 'argv': argv}
+            if timed_out:
+                res['error'] = f'tasks.py 命令 {timeout} 秒内没结束，已按 pid 结束'
+            elif p.returncode != 0:
+                res['error'] = ((receipt or {}).get('msg') or (receipt or {}).get('error')
+                                or err.strip() or out.strip() or f'tasks.py 退出码 {p.returncode}')
+            return res
+
         if cmd == 'tick':
             before = len(e.sent)
             pump_once()
@@ -977,6 +1222,40 @@ def serve(run):
     print(f'实例就绪：{e.inst}，端口 {httpd.server_address[1]}', flush=True)
     while not STOP:
         httpd.handle_request()
+
+    def close_listener():
+        """收尾先关外部事件监听：不再收请求，套接字端口释放，不留监听线程。"""
+        try:
+            srv = getattr(e.b, 'WH_SRV', None)
+            if srv is not None:
+                e.b.WH_SRV = None
+                srv.shutdown()
+                srv.server_close()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
+    def close_identity():
+        """收掉身份套接字：关监听、摘掉 state/ident.sock；--keep / restart 保留实例目录时也不留残留套接字。"""
+        try:
+            home = e.b._ident_home(e.t.SOCK)
+            srv = ident_srv
+            if srv is None and getattr(home, 'sock', None):
+                srv = home.sock()
+            if srv is not None:
+                e.b._ident_close(srv)
+            home.sock = None
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        try:
+            os.unlink(e.t.SOCK)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            import traceback
+            traceback.print_exc()
+
     if agents_mode == 'real':
         cleanup = None
         try:
@@ -990,6 +1269,8 @@ def serve(run):
                           f, ensure_ascii=False, indent=1)
         except Exception:
             pass
+    close_listener()
+    close_identity()
     try:
         e.drain()
     except Exception:
@@ -1134,6 +1415,39 @@ def main():
     p.add_argument('--timeout', type=float, default=120)
     p.add_argument('--out')
     p.set_defaults(fn=cmd_event)
+
+    p = sub.add_parser('hook-add', help='建一个外部事件监听：走主人私聊那条路（tasks.py hook --do add 生权限请求、主人 /allow pN 后当场起监听），只听 127.0.0.1 随机端口；可顺手挂 --task 或 --member')
+    p.add_argument('--run', required=True)
+    p.add_argument('--name', required=True, help='来源名，就是 /hook/<名字> 最后一段')
+    p.add_argument('--kind', default='hmac', help='验签方式（目前 ctl 只验 hmac，默认也是 hmac）')
+    p.add_argument('--secret-file', help='密钥文件（绝对路径，普通文件，不在实例目录里）；不写就由 ctl 在运行目录里生成一把')
+    p.add_argument('--why', default='验证 webhook 入口', help='权限请求里写的用途')
+    p.add_argument('--task', default='', help='把事件交给这个任务（短名#N）')
+    p.add_argument('--member', default='', help='把事件交给这个成员（按成员身份跑一次）')
+    p.add_argument('--match', default='', help='只把正文含这段文字的事件交出去；不写就是都交')
+    p.add_argument('--note', default='', help='每次来了要做的说明')
+    p.add_argument('--out')
+    p.set_defaults(fn=cmd_hook_add)
+
+    p = sub.add_parser('hook-send', help='向 ctl hook-add 建好的监听投一次真事件：真 HTTP POST 打到本机回环地址的随机端口，带真签名；--bad-signature 故意签错')
+    p.add_argument('--run', required=True)
+    p.add_argument('--name', required=True, help='来源名（hook-add 的那个 --name）')
+    p.add_argument('--body', help='事件正文（默认 {}）')
+    p.add_argument('--body-file', help='正文写在文件里；写 - 从标准输入读')
+    p.add_argument('--bad-signature', action='store_true', help='故意用错密钥签名，看被拒（401、不触发）')
+    p.add_argument('--delivery', default='', help='投递号；不写自动生成')
+    p.add_argument('--event', default='test', help='事件名（X-Yonty-Event 头）')
+    p.add_argument('--timeout', type=float, default=60)
+    p.add_argument('--out')
+    p.set_defaults(fn=cmd_hook_send)
+
+    p = sub.add_parser('task-cmd', help='以某个在跑任务的身份执行 tasks.py 命令（申请权限、交活等）：服务起子进程并登记身份，走真身份套接字和任务记录')
+    p.add_argument('--run', required=True)
+    p.add_argument('--task', required=True, help='任务编号或短名（如 proj#2）；任务要在跑（approved 会先推一拍开工）')
+    p.add_argument('--timeout', type=float, default=60, help='等命令结束的秒数（默认 60）')
+    p.add_argument('--out')
+    p.add_argument('cmd', nargs=argparse.REMAINDER, help='tasks.py 子命令和参数，写在 -- 后面，例如 handback --verdict done')
+    p.set_defaults(fn=cmd_task_cmd)
 
     p = sub.add_parser('doctor', help='体检（只读）：进程在、端口应答、实例目录在、假命令在 PATH 最前、不连真服务')
     p.add_argument('--run', required=True)

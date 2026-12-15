@@ -1,6 +1,8 @@
 """verify-yonty-bot 的 ctl：start 暴露放假 claude 的目录；doctor 按 PATH 实际解析六个假命令；--agents real 的参数解析、配置写入和收尾逻辑；
 real 模式解析不到真 claude 时 start 直接报错并把这个实例收掉（没装 Claude Code 的机器、没放回登录态的沙箱）；
 ctl member 被产品层拒了时回执 ok 是 false（产品层不带 error 键的 ok=false 不被 HTTP 包装盖成 true）。
+ctl hook-add 走主人私聊建监听的路径、hook-send 打真 HTTP（签对触发、签错被拒）；ctl task-cmd 以任务身份跑 tasks.py
+（真身份套接字，停后套接字和进程不残留）；容器矩阵的包安装重试（假 apt-get：首次失败再来成功、三次失败照旧失败）。
 
 Input:  .agents/skills/verify-yonty-bot/ctl 起的一次性临时实例；实例自己的假 claude
 Output: unittest 结果
@@ -13,6 +15,7 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -277,6 +280,149 @@ class VerifyCtlTest(unittest.TestCase):
             self.assertIn(name, rows)
             self.assertGreater(rows[name]['ctl_commands'], 0, name)
             self.assertTrue((ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'features' / name).exists())
+
+
+class CtlHookAndIdentityTest(unittest.TestCase):
+    """ctl 的两个用户入口：A 外部事件监听和真 HTTP 投递（签对触发、签错不触发）；B 成员任务进程里的 tasks.py 走真身份套接字。"""
+
+    def run_ctl(self, *args, timeout=90):
+        r = subprocess.run([str(CTL), *args], capture_output=True, text=True, timeout=timeout)
+        return r
+
+    def start(self, name):
+        r = self.run_ctl('start', '--name', name, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        return json.loads(r.stdout)
+
+    def test_hook_add_and_send_real_http_only_accepts_good_signature_and_runs_work(self):
+        """hook-add 走主人私聊权限请求 + /allow 起真监听（只听回环随机端口）；hook-send 真 HTTP：签错 401 不派活，签对 200 触发成员任务跑到 running。"""
+        start = self.start('unittest-ctl-hook')
+        run = start['run']
+        try:
+            r = self.run_ctl('hook-add', '--run', run, '--name', 'fwd', '--member', '负责人', '--match', 'hello')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            added = json.loads(r.stdout)
+            self.assertTrue(added['ok'], added)
+            self.assertEqual('p1', added['permission_request'])
+            listen = added['listen']
+            self.assertRegex(listen, r'^127\.0\.0\.1:\d+$', '只听回环地址')
+            port = int(listen.rsplit(':', 1)[1])
+            self.assertGreater(port, 0, '随机端口要真分到，不是 0')
+            self.assertTrue(added['watch']['ok'], added)
+            # /webhook 是服务直接答，列出这个来源和监听
+            web = self.run_ctl('say', '--run', run, '/webhook')
+            self.assertEqual(0, web.returncode, web.stderr + web.stdout)
+            web_data = json.loads(web.stdout)
+            self.assertEqual(0, web_data['model_calls_added'], '/webhook 由服务直接答')
+            text = '\n'.join(str(m.get('text') or '') for m in web_data['messages'])
+            self.assertIn('fwd', text)
+            self.assertIn(listen, text)
+            # 签错：401，不触发，任务列表空
+            r = self.run_ctl('hook-send', '--run', run, '--name', 'fwd', '--body', '{"text":"hello world"}', '--bad-signature')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            bad = json.loads(r.stdout)
+            self.assertEqual(401, bad['status'], bad)
+            self.assertEqual('rejected', bad['body'])
+            self.assertFalse(bad['signed'])
+            self.assertEqual([], bad['fired'])
+            self.assertEqual([], bad['new_tasks'])
+            t0 = json.loads(self.run_ctl('tasks', '--run', run).stdout)['tasks']
+            self.assertEqual([], t0, '签错的不能留下任务')
+            # 签对：200，触发 proj#W1，成员任务建出来并且 tick 后 running
+            r = self.run_ctl('hook-send', '--run', run, '--name', 'fwd', '--body', '{"text":"hello world"}')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            good = json.loads(r.stdout)
+            self.assertEqual(200, good['status'], good)
+            self.assertEqual('ok', good['body'])
+            self.assertTrue(good['signed'])
+            self.assertEqual(['proj#W1'], good['fired'])
+            self.assertEqual(1, len(good['new_tasks']), good)
+            nt = good['new_tasks'][0]
+            self.assertEqual(('proj#1', 'running', '负责人'), (nt['ref'], nt['status'], nt['member']))
+            t1 = json.loads(self.run_ctl('tasks', '--run', run).stdout)['tasks']
+            self.assertEqual(['proj#1'], [x['ref'] for x in t1])
+        finally:
+            sr = self.run_ctl('stop', '--run', run)
+        stop = json.loads(sr.stdout)
+        self.assertEqual(0, sr.returncode, sr.stderr + sr.stdout)
+        self.assertTrue(stop['ok'], stop)
+        self.assertTrue(stop['pid_exited'] and stop['instance_dir_deleted'] and stop['run_dir_deleted'], stop)
+        with self.assertRaises(OSError, msg='stop 后监听端口不能再连上'):
+            s = socket.create_connection(('127.0.0.1', port), timeout=1)
+            s.close()
+
+    def test_hook_task_watch_delivers_external_event_to_task_inbox(self):
+        """--task 给既有任务挂 watch：签错不写收件箱，签对把外部事件当留言投进任务收件箱（不新增任务、不带权限）。"""
+        start = self.start('unittest-ctl-hook-task')
+        run = start['run']
+        try:
+            r = self.run_ctl('fire', '--run', run, '--member', '负责人', '--title', 'probe', '--brief', '等外部事件')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            self.run_ctl('tick', '--run', run)
+            r = self.run_ctl('hook-add', '--run', run, '--name', 'fwd2', '--task', 'proj#1', '--match', 'ping')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            added = json.loads(r.stdout)
+            self.assertTrue(added['ok'], added)
+            self.assertTrue(added['watch']['ok'], added)
+            bad = json.loads(self.run_ctl('hook-send', '--run', run, '--name', 'fwd2', '--body', '{"text":"ping"}', '--bad-signature').stdout)
+            self.assertEqual(401, bad['status'])
+            self.assertEqual([], json.loads(self.run_ctl('tasks', '--run', run).stdout)['tasks'][0]['inbox'], '签错不写收件箱')
+            good = json.loads(self.run_ctl('hook-send', '--run', run, '--name', 'fwd2', '--body', '{"text":"ping me"}').stdout)
+            self.assertEqual(200, good['status'], good)
+            self.assertIn('proj#W1', good['fired'])
+            t = json.loads(self.run_ctl('tasks', '--run', run).stdout)['tasks'][0]
+            self.assertEqual(1, len(t['inbox']), t)
+            self.assertIn('外部事件', t['inbox'][0]['text'])
+            self.assertIn('ping me', t['inbox'][0]['text'])
+        finally:
+            sr = self.run_ctl('stop', '--run', run)
+        self.assertEqual(0, sr.returncode, sr.stderr + sr.stdout)
+
+    def test_member_tasks_py_commands_use_real_identity_socket_and_stop_cleans_up(self):
+        """ctl 实例起真身份套接字；task-cmd 以任务身份跑 tasks.py handback（交活）和 grant（申请权限）都连得上并生效；
+        stop 后进程退出、套接字不残留、连不上。"""
+        start = self.start('unittest-ctl-taskcmd')
+        run, instance = start['run'], start['instance']
+        sock = Path(instance) / 'state' / 'ident.sock'
+        try:
+            self.assertTrue(sock.exists(), 'ctl start 后身份套接字要在')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                c.settimeout(2)
+                self.assertEqual(0, c.connect_ex(str(sock)), '身份套接字要真的能连')
+            r = self.run_ctl('fire', '--run', run, '--member', '负责人', '--title', 'probe', '--brief', '在 notes.md 写一行 hello')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            # 交活
+            r = self.run_ctl('task-cmd', '--run', run, '--task', 'proj#1', '--', 'handback', '--verdict', 'done', '--evidence', 'log.txt')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            hb = json.loads(r.stdout)
+            self.assertTrue(hb['ok'], hb)
+            self.assertEqual(0, hb['exit'])
+            self.assertTrue(hb['receipt']['ok'], hb)
+            self.assertEqual('handback', hb['receipt']['op'])
+            self.assertIn('收下了', hb['receipt']['msg'])
+            self.assertEqual('running', hb['task']['status'])
+            # 申请权限
+            note = Path(run) / 'notes.txt'
+            note.write_text('hello', encoding='utf-8')
+            r = self.run_ctl('task-cmd', '--run', run, '--task', 'proj#1', '--', 'grant', '--read', str(note), '--why', '写周报要看')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            gr = json.loads(r.stdout)
+            self.assertTrue(gr['ok'], gr)
+            self.assertEqual(0, gr['exit'])
+            self.assertTrue(gr['receipt']['ok'], gr)
+            self.assertIn('权限请求 p1', gr['receipt']['msg'])
+            st = json.loads(self.run_ctl('state', '--run', run).stdout)
+            self.assertTrue(any(x['id'] == 'p1' and x['kind'] == '读私密' and x['status'] == 'pending' for x in st['perms']), st['perms'])
+        finally:
+            sr = self.run_ctl('stop', '--run', run)
+        stop = json.loads(sr.stdout)
+        self.assertEqual(0, sr.returncode, sr.stderr + sr.stdout)
+        self.assertTrue(stop['ok'], stop)
+        self.assertTrue(stop['pid_exited'], '服务进程要退出')
+        self.assertTrue(stop['instance_dir_deleted'], '实例目录要收干净')
+        self.assertFalse(sock.exists(), '停了以后身份套接字不能残留')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            self.assertNotEqual(0, c.connect_ex(str(sock)), '停了以后身份套接字连不上')
 
 
 if __name__ == '__main__':
