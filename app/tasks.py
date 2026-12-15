@@ -4685,6 +4685,16 @@ def op_cli(name, argv):
         req["text"] = stdin_text()
     err = ops.check(name, req)
     if err: return out(False, err, ops.usage(name))
+    if name == "diag" and req.get("errors"):
+        if box_task() or upgrade_in_sandbox() or os.environ.get("FCB_TASK_ID"):
+            return out(False, _T('诊断只在{0}私聊里由主控用。', OWNER_NAME))
+        r = ask_bridge(dict(req, op=name))
+        if r is not None and r.get("ok") is not None: return out(True, r.get("ok") or "")
+        if r is not None and r.get("err") and not r.get("unowned"): return out(False, r.get("err"))
+        line = "--errors" + (" --days " + str(req["days"]) if req.get("days") is not None else "") + (" --detail " + str(req["detail"]) if req.get("detail") is not None else "")
+        try: msg = diag_text(line)
+        except Exception as x: return out(False, tr("diag.errors.failed", error=type(x).__name__))
+        return out(True, msg)
     if name == "fetch":   # 交出去之前先规范：手滑带的密码不写进发件箱（服务那头照样再判一次，不信这里）
         try: req["repo"] = _fetch_addr(req["repo"]) or req["repo"]
         except ValueError as e: return out(False, str(e))
@@ -4814,6 +4824,7 @@ _bind(_part("tasks_team"))
 _bind(_part("tasks_run"))
 _bind(_part("tasks_box"))
 _bind(_part("tasks_finish"))
+_bind(_part("tasks_diag"))
 _bind(_part("tasks_cloud"))
 
 

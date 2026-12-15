@@ -27,6 +27,7 @@
 | `tasks_run.py` | 后台运行；开工提示里的附件行（附件在工作树的哪里） |
 | `tasks_box.py` | 沙箱（BoxSpec；开不开按范围种类定）；任务附件拷进工作树 |
 | `tasks_finish.py` | 闸门和收尾 |
+| `tasks_diag.py` | 服务异常诊断：按日期和类型归类日志里的异常 |
 | `tasks_cloud.py` | 云端执行 |
 
 ## 其余模块和文件

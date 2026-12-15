@@ -4195,3 +4195,92 @@ class ApprovalPathDisplayTest(unittest.TestCase):
 
     def test_schedule_scope_text_marks_other_user_home_read_path(self):
         self.assert_schedule_scope_path(own_home=False)
+
+
+class DiagErrorsTest(unittest.TestCase):
+    """diag --errors：按日期和类型归类日志异常（跨天、跨版本重启、轮转文件、半截 Traceback、异常链、中文、假令牌）。"""
+
+    def ts(self, ago):
+        return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - ago))
+
+    def test_groups_across_days_versions_rotations_chains_and_privacy(self):
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        d = 86400
+        lines = [
+            f"{self.ts(2 * d)} INFO bridge started: 测试助理 v6.0.0 (live)",
+            f"{self.ts(2 * d - 5)} ERROR boom task 123 hash deadbeefcafe at 2026-12-10 10:00:00",
+            f"{self.ts(d)} ERROR 中文异常 line 42",
+            "Traceback (most recent call last):",
+            '  File "/lib/third.py", line 1, in other',
+            "ValueError: 第一层",
+            "During handling of the above exception, another exception occurred:",
+            "Traceback (most recent call last):",
+            '  File "/opt/releases/6.0.0/tasks_finish.py", line 9, in refresh_visibility',
+            "RuntimeError: 第二层 /home/someone/private sk-live-secret-123",
+            f"{self.ts(3600)} ERROR chinese text 失败 编号 7 时间 2026-12-11",
+            f"{self.ts(3500)} ERROR chinese text 失败 编号 88 时间 2026-12-10",
+            f"{self.ts(7200)} ERROR boom task 456 hash ffffffff at 2026-12-12 11:11:11",
+        ]
+        (logdir / 'bridge.log').write_text("\n".join(lines[:-2]) + "\n", encoding='utf-8')
+        (logdir / 'bridge.log.1').write_text(lines[-2] + "\n" + lines[-1] + "\n", encoding='utf-8')
+        out = e.t.diag_text('--errors --days 7')
+        self.assertIn('口径：', out); self.assertIn('版本 6.0.0', out); self.assertIn('看了 ', out)
+        self.assertRegex(out, r'\d{4}-\d{2}-\d{2}')
+        self.assertIn('RuntimeError @ tasks_finish.py:refresh_visibility', out)
+        self.assertIn('boom task <n> hash <hash>', out)
+        self.assertIn('chinese text 失败 编号 <n> 时间 <n>-<n>-<n>', out)
+        self.assertIn('| 2 |', out)   # boom 跨轮转文件和两天合计 2 次
+        self.assertNotIn('deadbeefcafe', out); self.assertNotIn('sk-live-secret-123', out)
+        # 半截 Traceback：下一行日志另算一类，不被吞掉
+        lines2 = [f"{self.ts(60)} ERROR half",
+                  "Traceback (most recent call last):",
+                  '  File "/opt/releases/6.0.0/tasks.py", line 1, in broken',
+                  f"{self.ts(50)} ERROR after half 123"]
+        (logdir / 'bridge.log').write_text("\n".join(lines2) + "\n", encoding='utf-8')
+        (logdir / 'bridge.log.1').unlink()
+        out2 = e.t.diag_text('--errors --days 7')
+        self.assertIn('Traceback @ tasks.py:broken', out2)
+        self.assertIn('after half <n>', out2)
+        # 中文详情：脱敏，家目录写成 ~；默认不给正文
+        lines3 = [f"{self.ts(30)} ERROR secret boom",
+                  "Traceback (most recent call last):",
+                  '  File "/opt/releases/6.0.0/tasks.py", line 3, in boom',
+                  "RuntimeError: token sk-live-secret-123 at /home/someone/private/x"]
+        (logdir / 'bridge.log').write_text("\n".join(lines3) + "\n", encoding='utf-8')
+        default = e.t.diag_text('--errors --days 7')
+        self.assertNotIn('sk-live-secret-123', default); self.assertNotIn('Traceback (most recent call last)', default)
+        detail = e.t.diag_text('--errors --detail 1')
+        self.assertIn('Traceback (most recent call last):', detail)
+        self.assertIn('***', detail); self.assertIn('~', detail); self.assertNotIn('sk-live-secret-123', detail); self.assertNotIn('/home/someone', detail)
+
+    def test_stale_mark_missing_log_and_max_fifteen(self):
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        d = 86400
+        (logdir / 'bridge.log').write_text("\n".join([
+            f"{self.ts(3 * d)} ERROR oldclass 1",
+            f"{self.ts(2 * d)} INFO bridge started: 测试助理 v6.0.0 (live)",
+            f"{self.ts(3600)} ERROR newclass 2",
+        ]) + "\n", encoding='utf-8')
+        out = e.t.diag_text('--errors --days 7')
+        self.assertIn('当前版本没再出现', out)
+        (logdir / 'bridge.log').write_text("\n".join([
+            f"{self.ts(3600)} ERROR newclass 2",
+        ] + [f"{self.ts(3000 + i)} ERROR kind {chr(97 + i)} 9" for i in range(16)]) + "\n", encoding='utf-8')
+        out = e.t.diag_text('--errors --days 7')
+        self.assertIn('还有 2 类没列出', out)
+        self.assertLessEqual(len([l for l in out.splitlines() if re.match(r'^\d+\. ', l)]), 15)
+        (logdir / 'bridge.log').unlink()
+        missing = e.t.diag_text('--errors')
+        self.assertIn('日志缺失', missing); self.assertNotIn('窗口内没有异常', missing)
+        self.assertIn('口径：', missing)
+
+    def test_status_errors_and_member_task_refused(self):
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        (logdir / 'bridge.log').write_text(self.ts(10) + " ERROR status check 1\n", encoding='utf-8')
+        out = e.b.service_command(e.ev('/status --errors', chat_type='p2p'))
+        self.assertIn('口径：', out); self.assertIn('status check <n>', out)
+        task = e.task(status='running')
+        r = e.cli('diag', '--errors', FCB_TASK_ID=task['id'])
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn('status check', r.stdout)
+

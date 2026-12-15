@@ -338,8 +338,10 @@ OPS = {
         "help": T('删掉已合并任务的工作树和 bot/ 分支（本地和远端）。服务按任务记录删：主人派的、已完成或取消、分支已合进去、没有还要接着它干的任务才删。'),
     },
     "diag": {
-        "who": ("chat",), "args": {"task": {"help": T('看单个任务时写 短名#N')}}, "now": True,
-        "help": T('诊断：额度、在跑的任务或单个任务的细节、最近的报错。只在主人私聊里由主控用，结果在回执里。'),
+        "who": ("chat",), "now": True,
+        "args": {"task": {"help": _otr("ops.diag.task")}, "errors": {"flag": True, "help": _otr("ops.diag.errors")},
+                 "days": {"help": _otr("ops.diag.days")}, "detail": {"help": _otr("ops.diag.detail")}},
+        "help": _otr("ops.diag.help"),
     },
     "fetch": {
         "who": ("task",),
