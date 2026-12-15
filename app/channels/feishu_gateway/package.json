@@ -8,11 +8,12 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
-  "description": "",
+  "license": "MIT",
+  "description": "Local Feishu long-connection gateway embedded in Yonty Bot; started by the service on this machine and not published to npm.",
   "dependencies": {
     "@larksuiteoapi/node-sdk": "1.77.0",
     "protobufjs": "7.6.6",
     "ws": "8.23.2"
-  }
+  },
+  "private": true
 }

@@ -1,6 +1,6 @@
 # 私聊派活到任务回报（主线）
 
-> 1.1.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 1.2.0 · 2026-12-15 · 维护：Yonty Bot contributors
 
 ## 子功能
 
@@ -12,7 +12,7 @@
 - 「未经服务复跑」标注：成员交回写「测试/验证通过」，但这一轮没有测试或验证命令记录、服务也没有验证命令可复跑时，这句话在回报里标成「（未经服务复跑：这一轮没有对应的验证命令记录）」
 - 派活中途出错不留空需求根：建了需求根、建活中途失败（成员档案渲染不出、规则文件装不下等）时，空需求根立即关闭，不留开着却永远没人跟的空需求
 - 转交失败（`tasks.py handoff`）等服务括号注按拼接处统一标点：原因本身已经句号收尾时不重复补句号，不出现“负责人。。）”
-- 主人以“名字：…”指向没有在岗的成员时，`tasks.py handoff` 不许主控没问清就改交负责人或按普通派活办：退回主控，让它先问主人改派负责人还是建成员
+- 主人以“名字：…”指向没有在岗的成员时，`tasks.py handoff` 不许主控没问清就改交负责人或按普通派活办：退回主控，让它先问主人改派负责人还是建成员；主人确认开头那段不是人名后，主控用 `tasks.py handoff … --not-name` 原样重交，服务不再按人名猜
 - 英文实例按实例语言回报：英文实例成员的开工提示明确用英文回报（system 提示、用法串、交回模板都不带汉字）；主控/成员的界面文字按 `language` 配置走
 - 用 heredoc 交回不撞护栏：行末带 `<<'EOF'`、`<<EOF`、`<<"EOF"`、`<<-` 时，结束标记之前的正文是交给程序的话，不当命令判。隐私护栏（通道命令 `tasks.py handback`、send、grant 等，别的命令也一样，里面写到私密路径不当读）、设备命令红线（正文里的代码块、`claude` 字样）、agy 配置目录、不可逆闸门、git、企微、lark-cli、命令规则、范围护栏共用一份判法（`wfpath.cut_heredocs`），五家一致；heredoc 之前那部分、结束标记之后接的命令照拦。不算文字、照旧整条判的：没有结束标记、不加引号的正文里有 `$` 或反引号、操作符那一行引号没闭合、正文交给 shell 这类拿标准输入当程序跑的命令。任务编号不加引号写成 `短名#N` 也认
 - 写入只按目标判私密：成员用 Write、Edit 写文件时，隐私护栏只看写到哪——目标路径是私密路径（含相对路径、软链绕过去的）照拦；正文里提到私密路径的字面量是文字，放行。Bash 命令行照旧按命令里的路径判。
@@ -58,6 +58,26 @@ EOF2
 - `dispatch-5-run.json` 里 proj#3 变 done（假成员真的干活交回）
 - `dispatch-6-tick.json` 里主人收到「proj#3 开工：写一页文档」通知（成员、角色、模型一行）
 - `dispatch-7-state.json` 里（收件箱在 `tasks` 里各任务的 `inbox` 字段，proj#2 那一行）：主负责人（负责人）的收件箱多了一条「留言」，署名 临时-proj-1（proj#3 完成），正文是成员的交回（结论行 + 服务注 proj#3 完成）；主负责人被叫醒起了新一轮（chat 为 true 的任务在跑）
+
+
+### handoff 未识别成员和 `--not-name`
+
+ctl 的假主控不能真的执行 Bash，但能把“第一遍被退回、主控改成先问主人”这条用户可见链走出来。干净实例里逐字照抄：
+
+```bash
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '在吗' --out _tmp/verify/evidence/notname-0-welcome.json
+./.agents/skills/verify-yonty-bot/ctl script --run "$R" --text '[转交] proj 做' --out _tmp/verify/evidence/notname-1-first.json
+./.agents/skills/verify-yonty-bot/ctl script --run "$R" --text '现在还没有成员小李。要我改派负责人，还是先建成员小李？' --out _tmp/verify/evidence/notname-2-question.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '小李：帮我看下登录问题' --out _tmp/verify/evidence/notname-3-say.json
+./.agents/skills/verify-yonty-bot/ctl state --run "$R" --out _tmp/verify/evidence/notname-4-state.json
+```
+
+看到这些才算好的：
+
+- `notname-3-say.json` 里 `model_calls_added` 是 2：第一句 `[转交]` 没直接发给主人，服务退回给主控后它改问「现在还没有成员小李。要我改派负责人，还是先建成员小李？」
+- `notname-4-state.json` 没有新任务、负责人收件箱也没有「帮我看下登录问题」：没问清之前不能静默改交负责人或按普通派活办
+- 第二轮提示里必须带「没有在岗的成员叫 小李」、`--not-name` 和「先问主人」；这段提示发生在主控会话内部，ctl 的表面回执看不到，行为测试 `tests/test_ops_cmds.py` 的 `test_unknown_member_prefix_is_returned_before_reassigning_to_the_lead` 逐字守
+- 确认不是人名后的真正重交（`handoff … --not-name`，原话进负责人收件箱）也由行为测试守：`test_not_name_resubmission_after_unknown_prefix_goes_through`；`test_not_name_flag_is_accepted_for_handoff_and_dispatch` 钉住 handoff/dispatch 都认这个旗标。要人工走全链，用 `ctl start --agents real` 起真主控实例，确认后明确让它“重交时加 --not-name”；真模型的措辞不固定，不要把逐字措辞当验收点
 
 ### 标题拒收、代交和其余交回质量
 

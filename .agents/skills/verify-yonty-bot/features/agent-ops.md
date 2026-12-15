@@ -1,6 +1,6 @@
 # 智能体办事命令
 
-> 1.1.0 · 2026-12-15 · 维护：Yonty Bot contributors
+> 1.2.0 · 2026-12-15 · 维护：Yonty Bot contributors
 
 ## 子功能
 
@@ -9,8 +9,10 @@
 - 方案和派活：`tasks.py plan` 登记或更新方案；`tasks.py drop-plan` 撤方案；`tasks.py dispatch` 派后台任务；`tasks.py batch` 一次交一批命令；`tasks.py board` 更新项目看板；`tasks.py instruct` 给运行中的任务补指令
 - 转交和投递：`tasks.py handoff` 把主人这条消息原样交给成员；`tasks.py send` 把一条消息投给聊天、主人或任务收件箱
 - 一轮的收尾：`tasks.py ask` 提问后等答；`tasks.py handback` 交回这一轮结局；`tasks.py progress` 在重大节点报进展；`tasks.py quiet` 明确这一轮不回话
-- 跨会话连续：`tasks.py handover` 写下一段会话要看的交接；`tasks.py persona` 写主人定的常驻提示词
+- 跨会话连续：`tasks.py handover` 写下一段会话要看的交接（英文实例的交接栏名与用法、解析表同一套写法）；`tasks.py persona` 写主人定的常驻提示词
 - 停工、复工和清理：`tasks.py stop` 停工；`tasks.py resume` 复工；`tasks.py cleanup` 清理已合并任务的工作树和分支
+- 收件格命令的成员引用和成批落盘：`handoff --to`、`dispatch --member`、`schedule --to` 可以写 `/members` 当前显示的新名字，收下时服务换成成员键；改名前的旧名字按「没有在岗的成员」拒。一批里有一条认不出或校验不过，整批都没收；落盘失败（盘满、写不进）也一条都不进内存和盘，回执说清，下一次写盘好了照旧收
+- 命令行身份只按服务认出的链路算：任务单元按 cgroup、MainPID、InvocationID 和当前轮次一起核对（同名单元、写 cgroup.procs、单元退出后再起同名都冒充不了）；macOS 或没有 systemd 的 Linux 回退到独立进程组，由 bridge 登记 runner 后沿父进程认。`tasks.identity_fallback` 的 auto 只在非 systemd 机器和测试里按环境变量兜底，兜底也不带主人身份；服务在线但 `whoami` 没回话就是认不出，不落回按本进程猜。测试：`tests/test_identity.py` 的 `IdentityTest`、`UnitIdentityTest`，`tests/test_tasks.py` 的 `AskBridgeTimeoutTest.test_whoami_timeout`
 
 ## 怎么到这里（用户的角度）
 
@@ -37,5 +39,5 @@
 - 这些命令大多只能由被服务认出来的主控、成员或任务身份执行；直接在终端里跑不一定代表真实链路。
 - `tasks.py batch` 只是成批提交，不是另造一套命令；批里单条仍按自己的身份和参数校验。
 - `tasks.py quiet` 只用于投递、回报这类没人在等话的轮次；人发来的消息不能用它当不回答的借口。
-- “服务没在跑”只表示真的连不上服务（#286）：服务在线但办这条命令时出错，回执要按“服务办这条时出错：<原因>”分类，不能误报成服务没在跑；日志照记。验法在 `tests/test_ops_cmds.py` 的 `test_service_error_is_reported_as_error_not_as_down`。
+- “服务没在跑”只表示真的连不上服务（#286）：服务在线但办这条命令时出错，回执要按“服务办这条时出错：<原因>”分类；连上了但等够时间没回话，要说“服务在跑但这条没回话（等了 N 秒），可能还在办，先别重交；用 tasks.py diag 看看”，都不能误报成服务没在跑；日志照记。验法在 `tests/test_ops_cmds.py` 的 `test_service_error_is_reported_as_error_not_as_down`、`tests/test_tasks.py` 的 `AskBridgeTimeoutTest`。成员引用、整批拒收和落盘原子性的验法在 `tests/test_ops_cmds.py` 的 `RecRefs` 一组。
 - `tasks.py cleanup` 和 `/task clean` 的清理由服务按任务记录把关（#262）：工作区有没提交改动就拒删，回执说人话、列头几个文件并给“让负责人提交 / 存档后清”两条路，不带 git 原话、完整路径或 `--force`；`/task clean 短名#N 存档后清` 只有主人能用，先把改动存成任务分支上的存档提交再删，存不成什么都不删。行为测试在 `tests/test_branches.py` 的 `CleanDirty`。

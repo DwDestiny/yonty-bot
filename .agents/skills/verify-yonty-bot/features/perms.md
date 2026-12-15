@@ -1,6 +1,6 @@
 # 权限请求三选项
 
-> 1.3.0 · 2026-12-15 · 维护：Yonty Bot contributors
+> 1.4.0 · 2026-12-15 · 维护：Yonty Bot contributors
 
 ## 子功能
 
@@ -8,7 +8,7 @@
 - `/allow`、`/always`、`/deny`：三个统一选项。`/allow pN` 允许一次；`/always pN` 总是允许并绑在主体上成规则；`/deny pN` 拒绝
 - `/approve`、`/reject`：兼容老编号的批准、拒绝入口；pN 统一走权限请求账本，gN、mN、动作编号能找到对应请求时进同一个决定入口
 - `/perms`：看等你定的请求、总是允许的规则、成员已批的项目外权限；收回用 `/perms revoke 成员 序号`
-- 同事派的活、同事建的定时任务都是「同事请求」：主人批了才算数（不批的话活停在 pending、定时任务停在 proposed）。群友经主控转交给负责人后，负责人再 `[派活]`、`dispatch` 或拆出的后续任务继承同一个非主人发起人，也走这条批准
+- 同事派的活、同事建的定时任务都是「同事请求」：主人批了才算数（不批的话活停在 pending、定时任务停在 proposed）。同事在自己私聊里叫名字直达负责人，负责人顺着这话派活也按同事发起先请主人批准。群友经主控转交给负责人后，负责人再 `[派活]`、`dispatch` 或拆出的后续任务继承同一个非主人发起人，也走这条批准
 - 超时自动拒绝并挂起，7 天内还能补批
 - 权限判定按中立能力表：角色档案写能力名，五家智能体各自翻成它的工具名判定；禁用工具写错能力名会当场说清，同类请求在同一主体上按同一套规则合并、总是允许和收回
 - 凭据护栏：家目录下的凭据目录和文件只有一份清单（`wfpath.CREDENTIAL_HOME_NAMES`：`.ssh`、`.aws`、`.azure`、`.aliyun`、`.tccli`、`.config/gcloud` 等云厂商的目录和 `.config`、`.netrc`、`.git-credentials`，名字不分大小写）。读文件、搜内容、找文件、写、改的结构化工具碰到清单路径，任何轮次都硬拦（主人私聊也没有例外）；搜索拿家目录或它的上级当根也拒。Bash 只能尽力拦：会读文件内容的命令（`cat`、`cp`、`tar`、`grep`、`python -c` 这些）配上清单路径就拒，写脚本再跑、变量拼路径的拦不住。没带范围的任务和成员不进沙箱，这两层就是它们对凭据的全部边界；带范围的成员在箱里，箱里看不到家目录下的凭据目录。申请读凭据永远退回（名单见 docs/boundary.md 的 5.1）。测试：`tests/test_scope_guard.py` 的 `CredentialGuardTest`、`tests/test_acc_secfix2_replay.py` 的 `test_e_*`
@@ -89,6 +89,43 @@ EOF2
 - 群里只回「已请主人批准」，不带任务书明细；`/allow p1` 后任务放行，群里再收到批准结果。要验拒绝，另起实例用 `/deny p1`：任务变 `rejected`，群里收到没批的结果
 
 
+
+### 同事私聊叫名字直达后派活
+
+按下面这条验。关键是先把负责人的 `[派活]` 块排好，再发直达话；服务叫醒负责人时就会用掉它：
+
+```bash
+# 新实例先把主人私聊的一次性欢迎用掉，别让它混进后面的 /allow 回执
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '在吗' --out _tmp/verify/evidence/perms-direct-0-welcome.json
+./.agents/skills/verify-yonty-bot/ctl lead --run "$R" --file - --out _tmp/verify/evidence/perms-direct-1-lead.json <<'EOF2'
+[派活]
+仓库: {repo}
+标题: 导出 PDF
+角色: 开发
+验证: true
+资源: 0.1G
+任务书:
+做。
+已核实: 看过代码
+边界: 空、失败照旧
+验收: true
+交回: 输出
+[/派活]
+EOF2
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --as mate --chat oc_mate '负责人：帮我加一个导出 PDF' --out _tmp/verify/evidence/perms-direct-2-mate.json
+./.agents/skills/verify-yonty-bot/ctl state --run "$R" --out _tmp/verify/evidence/perms-direct-3-pending.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --as mate --chat oc_mate '/tasks' --out _tmp/verify/evidence/perms-direct-4-mate-tasks.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/allow p1' --out _tmp/verify/evidence/perms-direct-5-allow.json
+./.agents/skills/verify-yonty-bot/ctl tick --run "$R" --out _tmp/verify/evidence/perms-direct-6-tick.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" --as mate --chat oc_mate '/tasks' --out _tmp/verify/evidence/perms-direct-7-running.json
+```
+
+看到这些才算好的：
+
+- `perms-direct-2-mate.json` 同时有直达回执（「已送到 负责人」）、主人收到的「【权限请求 p1 · 同事请求】」和给同事的「已请主人批准」；任务书明细只进主人的请求，不回给同事
+- `perms-direct-3-pending.json`：负责人派出的交付任务是 `pending`，`perms` 里 p1 的 kind 是「同事请求」、status 是 `pending`；批准前同事的 `/tasks` 也只看到这件自己的待批活
+- `/allow p1` 后回执写「p1 允许一次」，tick 后同事的 `/tasks` 里它变 `进行中`；要验拒绝，另起实例用 `/deny p1`，任务变 `rejected`
+- 直达那一轮自己的 `who` 是同事甲；主人直达和同事直达会不会被混进同一轮，按 [slash-commands.md](slash-commands.md) 的「一轮一个发起人和非主人可见性」一节验
 
 ### 用户可改的配置键
 
