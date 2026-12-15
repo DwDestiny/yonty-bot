@@ -12,7 +12,7 @@ tk: object   # tasks.py 加载本模块前放进来
 
 __all__ = ["diag_errors_text"]
 
-_GAP_S = 6 * 3600   # 相邻日志时间差超过这么久算中间断了
+_GAP_S = 86400   # 夜里几小时没人说话是常态，不提；整天没有一行日志才像是丢了
 _MAX_DAY = 60
 _MAX_CLASSES = 15
 _DETAIL_LINES = 200
