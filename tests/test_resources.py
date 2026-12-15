@@ -133,5 +133,29 @@ class FreezeTest(V2Base):
         self.assertIn('冻着', self.e.b.heartbeat_text(self.e.t.load(sched['id'])))
 
 
+class UnitSlotTest(V2Base):
+    """等主人批的活不占名额：单元总数只数在跑的本机任务。等批（pending）和因为等批挂起的（排队、等答复时带 hold）没有单元，不数；
+    批了变回排队，照常受上限管。"""
+
+    def test_pending_and_held_take_no_unit_slot(self):
+        self.e.meminfo(64, 60)
+        self.e.t.T['resources'] = dict(self.e.t.T.get('resources') or {}, max_units=1)
+        why = {'why': '等主人定权限请求 p1（读权限），超时已自动拒绝', 'who': '服务'}
+        self.task(title='挂着排队', status='approved', hold=why)
+        self.task(title='挂着等答复', status='waiting', hold=why)
+        waits = [self.task(title='等批' + str(i), status='pending', owner=False) for i in range(3)]
+        q = self.task(title='排队', status='approved')
+        got = self.e.t.admit([self.e.t.load(q['id'])])
+        self.assertEqual([x['id'] for x in got], [q['id']], '等批、挂着的都没有单元，不占名额')
+        self.assertEqual(self.e.t.load(q['id']).get('wait_why') or '', '')
+        # 在跑的才占：上限 1，批了的变回排队，照常等名额
+        run = self.task(title='在跑', status='running')
+        self.e.t.update(waits[0]['id'], status='approved')
+        p = self.e.t.load(waits[0]['id'])
+        self.assertEqual(self.e.t.admit([p]), [], '批了照常排队')
+        self.assertEqual(self.e.t.load(p['id'])['wait_why'], '等名额')
+        self.e.t.update(run['id'], status='done')
+        self.assertEqual([x['id'] for x in self.e.t.admit([self.e.t.load(p['id'])])], [p['id']])
+
 
 if __name__ == '__main__': unittest.main()

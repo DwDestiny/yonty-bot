@@ -424,8 +424,11 @@ def help_text(name=None, prog="python3 tasks.py"):
 
 def check(name, req):
     """校验一条请求的字段。返回错误文字，没问题返回空串。"""
-    o = OPS.get(name)
-    if not o: return T('不认识的操作 {0}', name)
+    if not isinstance(name, str) or name not in OPS: return T('不认识的操作 {0}', name)
+    for k in ("text", "rid"):   # 这两个不在参数表里（正文、请求号）：只能是文字，多行的内容从标准输入交、套接字上是 JSON 字符串
+        v = req.get(k)
+        if v is not None and not isinstance(v, str): return T('--{0} 要是文字', k)
+    o = OPS[name]
     for k, a in o["args"].items():
         v = req.get(k)
         if a.get("required") and (v is None or v == "" or v == []): return T('{0} 少了 --{1}', name, k)

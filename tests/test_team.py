@@ -500,5 +500,32 @@ class QuotaTest(Base):
         self.assertNotIn('前的数据', f(q(now + 60), now)); self.assertIn('1 小时前的数据', f(q(now + 60, now - 3600), now))
 
 
+class ProjectSlotTest(unittest.TestCase):
+    """等主人批的活不占名额：项目同时最多几个只数在跑的。等批（pending）、挂着的（带 hold）不数；批了变回排队，照常受上限管。"""
+
+    def setUp(self):
+        self.e = A.Inst(self)
+        self.b, self.t = self.e.b, self.e.t
+
+    def test_pending_and_held_do_not_take_project_slot(self):
+        tk, tm = self.t._me(), self.b.team
+        c = dict(tm.DEFAULTS, max_parallel=1)
+        mk = lambda title, st, **kw: self.e.task(title=title, project='proj', plan='整改', thing='整改', status=st, **kw)   # 不写文件：同一块文件的互斥不是名额
+        why = {'why': '等主人定权限请求 p1（读权限），超时已自动拒绝', 'who': '服务'}
+        mk('挂着排队', 'approved', hold=why)
+        mk('挂着等答复', 'waiting', hold=why)
+        waits = [mk('等批' + str(i), 'pending', owner=False) for i in range(3)]
+        q = mk('排队', 'approved')
+        why_now = lambda x: tm.waits(tk, self.t.load(x['id']), c, self.t.all_tasks())
+        self.assertEqual(why_now(q), '', '等批、挂着的都不占项目的名额')
+        # 在跑的才占；批了的变回排队，照常等名额
+        run = mk('在跑', 'running')
+        self.assertIn('等名额', why_now(q))
+        self.t.update(waits[0]['id'], status='approved')
+        self.assertIn('等名额', why_now(waits[0]))
+        self.t.update(run['id'], status='done')
+        self.assertEqual(why_now(waits[0]), '')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -101,7 +101,8 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
             else:
                 e = {"处置": br.ctl_dispose, "改验证": br.ctl_verify, "取消任务": br.ctl_cancel, "改依赖": br.ctl_deps, "挂起": br.ctl_hold, "恢复": br.ctl_resume, "换模型": br.ctl_retier,
                      tasks.REDO_DO: br.ctl_redo, tasks.REASSIGN_DO: br.ctl_reassign}[what](t, arg, why, who, told)
-        except Exception as x: br.log.exception("ctl failed"); e = tasks.tr("error.internal_short")
+        except tasks.InvalidTransition as x: e = str(x)   # 状态校验拒写（#1299 一类）：原因本来就是给调用方看的（哪件、状态从什么变成什么），带回执，不只记日志
+        except Exception as x: br.log.exception("ctl failed"); e = tasks.tr("error.internal_short")   # 别的异常：原文可能带路径、别人的内容，只进日志
         if e and any(e.startswith(q) for q in br.CTL_MOOT):   # #88：命令本身多余（要处置的已经不在了）：安静丢掉，只记日志
             tasks.decide(T('命令多余'), task=tasks.ref(t), why=f"{what}：{e}"[:300]); continue
         if e: bad.append(T('[{0}] {1}：{2}，没办', what, tasks.ref(t), e)); continue

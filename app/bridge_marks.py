@@ -17,7 +17,7 @@ import hashlib, json, os, re, socket, struct, sys, time, types, uuid, weakref
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "fetch_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_connects", "ident_start", "ident_reply"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "rec_shape", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "fetch_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_connects", "ident_start", "ident_reply"]
 
 
 def _box_file(idem):
@@ -379,12 +379,22 @@ def rec_refs(recs):
     return out, ""
 
 
+def rec_shape(recs):
+    """交来的一批记录的形状：每条是一个对象，op、text、rid 只能是文字（JSON 字符串）或不写。返回 (第几条, 字段名；整条不对时字段名空)，没问题返回 None。"""
+    for i, r in enumerate(recs or []):
+        if not isinstance(r, dict): return i, ""
+        for k in ("op", "text", "rid"):
+            v = r.get(k)
+            if v is not None and not isinstance(v, str): return i, k
+    return None
+
+
 def box_rec(pid, recs):
     """套接字收到办事命令（一条或一批）：校验后放进这一轮的收件格，收尾时执行。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。
     这一批先落盘、写成了才进内存（落盘失败整批没收，回话说清）；成员引用字段先换成键（rec_refs）。"""
     tok = br.box_of(pid) if pid else None
     if not tok: return False, T('认不出是哪一轮：handoff、stop、resume 这些命令只在主控的聊天、投递、任务回报几种会话里用；成员在自己的任务里办事，用 tasks.py help 里标了“任务”的那些命令（给下级下指令用 instruct，往上说话用 send）。')
-    recs = [{k: v for k, v in r.items() if k != "rid"} for r in recs or []]
+    bad, recs = br.rec_shape(recs), [{k: v for k, v in r.items() if k != "rid"} for r in recs or [] if isinstance(r, dict)]   # 形状先在去掉 rid 之前查：请求号不是文字的也退回
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
@@ -393,6 +403,7 @@ def box_rec(pid, recs):
             if br._use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
                 owner_text = b.get("owner_text") or ""
                 whole = T('。整批都没收，改好重新交。')
+                if bad: return False, (T('第 {0} 条不对：不是对象（一条命令一个 JSON 对象）', bad[0] + 1) if not bad[1] else T('第 {0} 条不对：--{1} 只能是文字（命令名、正文、请求号在 JSON 里都写成字符串，多行的内容从标准输入交）', bad[0] + 1, bad[1])) + whole   # 形状不对的当场退回：说清第几条、哪个字段，不让它带着 Python 的报错原文掉进兜底
                 e = T('没有命令') if not recs else next((x + whole for x in (br.rec_layer(r) or br.rec_check(r, owner_text, b.get("speaker_initiator")) for r in recs) if x), "")
                 if not e: recs, e = br.rec_refs(recs); e = e + whole if e else ""
                 if e:
@@ -805,7 +816,15 @@ def ident_serve(conn, probe=None):
             x = conn.recv(65536)
             if not x: break
             buf += x
+        if len(buf) >= 1 << 20 and not buf.endswith(b"\n"):   # 超过 1 MB 还没完：读掉剩下的（最多再读 16 MB，免得对方一直堵着写）再退回，不拿半截去解析
+            left = 16 << 20
+            while left > 0 and not x.endswith(b"\n"):
+                x = conn.recv(65536)
+                if not x: break
+                left -= len(x)
+            return br.ident_reply(conn, {"err": T('这条请求太长（超过 1 MB），没办。长内容先写进文件，正文里给路径。')})
         req = json.loads(buf.decode() or "{}")
+        if not isinstance(req, dict): return br.ident_reply(conn, {"err": T('请求要是 JSON 对象（一条命令一个对象），交来的不是对象，没办。')})
         me = br.ident_of(pid, probe) if pid and req.get("op") != "upgrade" else None   # upgrade 在 upgrade_local 里判，免得同一条连接多等一遍 systemctl
         if req.get("op") == "whoami": out = {"sender": me}
         elif req.get("op") == "do":

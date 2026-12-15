@@ -1292,7 +1292,7 @@ def _update_now(tid, _force=False, _touch=True, _from=None, _rehang=None, **kv):
     if _from and old != _from: raise InvalidTransition(_T('{0} 已经是 {1}，不是 {2}', ref(t), old, _from))
     if new and new not in TASK_STATUSES: raise InvalidTransition(tr("tree.invalid.status", ref=ref(t), status=new))
     if not _force and new and old and new != old and new not in TRANSITIONS.get(old, set()):
-        raise InvalidTransition(_T('{0} 不能从 {1} 变成 {2}', ref(t), old, new))
+        raise InvalidTransition(_T('{0} 的状态不能从 {1} 变成 {2}', ref(t), old, new))
     if not _force and t.get("kind") and kv.get("kind") and kv["kind"] != t.get("kind"):
         raise InvalidTransition(tr("tree.invalid.kind", ref=ref(t)))
     if not _force and t.get("tree") and kv.get("tree") and kv["tree"] != t.get("tree") and not _rehung(t.get("tree") or {}, kv["tree"], _rehang):

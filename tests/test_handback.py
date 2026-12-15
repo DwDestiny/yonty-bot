@@ -285,6 +285,31 @@ class HandbackEndTest(unittest.TestCase):
         r = self.e.task(status='running')
         self.assertTrue(t.thing_busy(t.load(q['id'])), '在跑的照旧挡')
 
+    def test_pending_and_held_take_no_slot(self):
+        """等主人批的活不占名额：等批的（pending）、因为等批挂起的（排队时带 hold）不挡同一件事，也不挡同一成员；批了变回排队，照常排。
+        同一件事只跑一个是互斥，不是名额：停在提问的照旧按上一条的办法挡一阵。"""
+        t = self.e.t
+        why = {'why': '等主人定权限请求 p1（读权限），超时已自动拒绝', 'who': '服务'}
+        held = t.load(self.e.task(status='approved', hold=why)['id'])
+        pends = [t.load(self.e.task(status='pending', owner=False)['id']) for _ in range(2)]
+        q = t.load(self.e.task(status='approved')['id'])
+        self.assertFalse(t.thing_busy(q), '等批、挂着的都不挡同一件事')
+        for x in pends: self.assertFalse(t.thing_busy(x))
+        same = lambda st, created: {'id': created, 'member': '小满', 'chat': True, 'status': st, 'created': created}
+        mine = [same('pending', 11), dict(same('approved', 12), hold=why), dict(same('waiting', 13), hold=why)]
+        cand = same('approved', 20)
+        self.assertFalse(t.member_busy(cand, mine), '等批、挂着的都不挡同一成员')
+        # 批了变回排队：有在跑的就照常排（只被更早开工的在跑任务挡）
+        t.update(pends[0]['id'], status='approved')
+        self.assertFalse(t.thing_busy(t.load(pends[0]['id'])))
+        self.assertFalse(t.member_busy(cand, mine + [same('running', 21)]), '比它晚开工的不挡它')
+        self.assertFalse(t.member_busy(cand, mine + [same('running', 21), same('pending', 19)]), '等批的不挡：哪怕它比这条早')
+        self.assertTrue(t.member_busy(cand, mine + [same('running', 21), same('pending', 19), same('running', 15)]), '只被在跑的挡')
+        r = t.load(self.e.task(status='running')['id'])
+        self.assertTrue(t.thing_busy(t.load(pends[0]['id'])), '批了的照常排在在跑的后面')
+        self.assertTrue(t.thing_busy(held), '挂着的那件也不开：挡它的不是名额，是同一件事的在跑')
+        t.update(r['id'], status='done')
+        self.assertFalse(t.thing_busy(t.load(pends[0]['id'])))
 
 
 if __name__ == '__main__':
