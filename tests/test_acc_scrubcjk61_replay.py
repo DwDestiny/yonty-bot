@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from bases import repo_files  # noqa: E402
 
 
 class WorstShapePerformanceTest(unittest.TestCase):
@@ -102,7 +104,7 @@ class CjkLocalPartAndMentionReplayTest(unittest.TestCase):
         但这个入口这一轮改过，约定 5 写的是每个入口 2 秒内。"""
         d = tempfile.mkdtemp(prefix='acc-scrubcjk61-diag-')
         self.addCleanup(shutil.rmtree, d, True)
-        for name in os.listdir(ROOT / 'app'):
+        for name in sorted({p.relative_to(ROOT / 'app').parts[0] for p in repo_files('app')}):
             os.symlink(ROOT / 'app' / name, os.path.join(d, name))
         with open(os.path.join(d, 'config.json'), 'w', encoding='utf-8') as f:
             f.write('{}')
