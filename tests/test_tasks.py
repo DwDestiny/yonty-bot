@@ -4330,6 +4330,17 @@ class DiagErrorsTest(unittest.TestCase):
         detail = e.t.diag_text('--errors --detail 1')
         self.assertIn('TAILMARK', detail)
 
+    def test_says_when_the_log_went_silent(self):
+        """最后一行日志到现在超过一天（在窗口内、或比整个窗口还早）都要说出来，不能写成“起都在”或只说没有异常；一天以内不提。"""
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        for ago in (2 * 86400, 9 * 86400):
+            last = self.ts(ago)
+            (logdir / 'bridge.log').write_text(f"{last} INFO quiet\n", encoding='utf-8')
+            out = e.t.diag_text('--errors --days 7')
+            self.assertIn(f'最后一行日志是 {last[5:16]}，之后一直没有新的', out); self.assertNotIn('起都在', out)
+        (logdir / 'bridge.log').write_text(f"{self.ts(20 * 3600)} INFO quiet\n", encoding='utf-8')
+        self.assertNotIn('之后一直没有新的', e.t.diag_text('--errors --days 7'))
+
     def test_more_than_five_dates_shows_recent_five(self):
         e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
         d = 86400

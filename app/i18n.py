@@ -2183,6 +2183,7 @@ TEXT.update({
     "diag.errors.note.unreadable": {"zh": "日志读不了：{name}", "en": "log unreadable: {name}"},
     "diag.errors.note.rotated_gap": {"zh": "轮转日志缺了第 {n} 个", "en": "rotated log {n} is missing"},
     "diag.errors.note.gap": {"zh": "时间戳不连续：{a} 到 {b}", "en": "timestamps are discontinuous: {a} to {b}"},
+    "diag.errors.note.silent": {"zh": "最后一行日志是 {last}，之后一直没有新的", "en": "the last log line is from {last}; nothing since"},
     "diag.errors.bad_form": {"zh": "正文不是 JSON", "en": "body is not JSON"},
     "diag.errors.empty_body": {"zh": "空正文", "en": "empty body"},
     "diag.errors.missing_payload": {"zh": "表单里没有 payload", "en": "form has no payload"},

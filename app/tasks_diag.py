@@ -6,7 +6,7 @@ Output: diag_errors_text(days=7, detail=None, versions=False) 的诊断文字：
 Pos:    tasks.py 拆出来的诊断块（tasks_diag.py）。只读日志，不改状态；全局名字都经 tk. 现取
 """
 
-import gzip, os, re, time
+import gzip, os, re
 
 tk: object   # tasks.py 加载本模块前放进来
 
@@ -359,7 +359,7 @@ def _epoch(ts, cache):
     info = cache.get(d)
     if info is None:
         base = tk.tz.parse_system_naive(d + " 00:00:00", "%Y-%m-%d %H:%M:%S")
-        same = time.localtime(base).tm_gmtoff == time.localtime(base + 86399).tm_gmtoff
+        same = tk.tz.parse_system_naive(d + " 23:59:59", "%Y-%m-%d %H:%M:%S") == base + 86399
         info = (base, same)
         cache[d] = info
     base, same = info
@@ -553,7 +553,7 @@ def diag_errors_text(days=7, detail=None, versions=False):
     classes = {}
     startups = []
     lines_seen = 0
-    prev_ts = None
+    prev_ts = last_ts = None
     epoch_cache = {}
     broken = []
     cur = None
@@ -587,6 +587,7 @@ def diag_errors_text(days=7, detail=None, versions=False):
                 part = _line_parts(line)
                 if part:
                     ts, level, msg = part
+                    if ts <= now_s and (last_ts is None or ts > last_ts): last_ts = ts   # 窗口以前的也算：整个窗口一行都没有时更要说
                     if ts < start_s or ts > now_s:
                         flush(); started = False; prev_ts = None; continue
                     started = True
@@ -611,6 +612,8 @@ def diag_errors_text(days=7, detail=None, versions=False):
             f.close()
     for a, b in broken[:3]:
         notes.append(tk.tr("diag.errors.note.gap", a=a, b=b))
+    if last_ts and _epoch(now_s, epoch_cache) - _epoch(last_ts, epoch_cache) > _GAP_S:   # 最后一行到现在也算一段：服务停了就是这样
+        notes.append(tk.tr("diag.errors.note.silent", last=_short_dt(last_ts, cross_year)))
     # 启动记录按时间先后
     startups.sort(key=lambda x: x[0])
     if startups:
