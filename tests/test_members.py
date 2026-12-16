@@ -2137,9 +2137,13 @@ class AuthorityTest(OC.Harness):
             rs = self.receipts()[-2:]
             self.assertFalse(any(r['ok'] for r in rs), rs); self.assertIn('主人私聊', rs[0]['error'])
         self.assertIsNone(self.t.members.get(self.t._me(), 'Grp'))
+        for sender in (A.MATE, A.OWNER):   # 和自己发 /members 一个口径：只给主人，只在私聊
+            self.turns([('看', [(['member', '--do', 'list'], '')])])
+            self.say('有哪些成员', sender=sender, chat='oc_g', chat_type='group')
+            self.assertFalse(self.receipts()[-1]['ok'])
         self.turns([('看', [(['member', '--do', 'list'], '')])])
-        self.say('有哪些成员', sender=A.MATE, chat='oc_g', chat_type='group')
-        self.assertTrue(self.receipts()[-1]['ok'])   # 看可以
+        self.say('有哪些成员')
+        self.assertTrue(self.receipts()[-1]['ok'])   # 主人私聊里照旧能看
 
     def test_unknown_caller_cannot_write(self):
         """5.0：认不出是哪一轮的进程（不是聊天一轮、也不是成员的任务）不能建成员；成员的任务能建下级见 test_member_team。"""

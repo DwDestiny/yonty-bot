@@ -366,7 +366,7 @@ class ProjectNumberingTest(NumberingBase):
         e, _ = self.two_projects()
         for title in ('甲一', '乙一'):
             e.t.sibling_save(e.t.load(e.by_title(title)['id']), 1000, '现状：做完了')
-        out = e.cmd('/team')
+        out = e.cmd('/team', chat_type='p2p')   # 群里发 /team 请回私聊
         self.assertIn('a#1', out); self.assertIn('b#1', out)
         self.assertNoBare(out, '/团队 里')
 

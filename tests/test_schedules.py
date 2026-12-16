@@ -358,7 +358,8 @@ class Commands(OC.Harness):
         self.assertTrue(r['ok'], r); self.assertIn(ref, r['msg']); self.assertIn('连续失败 2 次', r['msg'])
         self.turns([('好', [(['sched', '--do', 'list'], '')])])
         self.say('有哪些定时任务', sender=A.MATE, chat='oc_g', chat_type='group')
-        self.assertNotIn(ref, self.receipts()[-1]['msg'], '群里的同事看不到主人的定时任务')
+        r = self.receipts()[-1]
+        self.assertFalse(r['ok'], r); self.assertNotIn(ref, json.dumps(r, ensure_ascii=False), '群里的同事看不到主人的定时任务')
 
     def test_verify_into_main_repo_refused(self):
         """#94：定时任务的验证写了主仓绝对路径，建的时候就退回。"""

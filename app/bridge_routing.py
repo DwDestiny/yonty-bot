@@ -855,7 +855,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
     mx = tasks.dl.conf(br.CFG)["max_hops"]
     if hop >= mx and not cli:   # 管理标记不算再转一跳，照办
         ow = bool(t["requester"].get("owner"))
-        result, bad = br.apply_ctl(result, [x for x in tasks.all_tasks() if ow or x["requester"].get("id") == t["requester"].get("id")], who, idem or "", own=ow)
+        result, bad = br.apply_ctl(result, [x for x in tasks.all_tasks() if ow or x["requester"].get("id") == t["requester"].get("id")], who, idem or "", own=ow, group=not br.private_origin_task(t))
         if bad: result += "\n\n" + br.ctl_said(bad)
     if hop >= mx:
         if [s for s, _ in br.split_taskcmds(result) if s] or br.directive1(result)[1]:

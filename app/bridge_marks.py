@@ -322,7 +322,7 @@ def _box_now_impl(pid, op, req):
             return {"ok": cmd} if cmd else {"err": why}
         if op == "cleanup":
             t, cands = tasks.resolve(str(req.get("task") or ""))
-            if not t: return {"err": br.ambiguous(req.get("task"), cands) if len(cands) > 1 else T('没有 {0} 这个任务', req.get('task'))}
+            if not t: return {"err": br.ambiguous(req.get("task"), cands, br.in_group(speaker)) if len(cands) > 1 else T('没有 {0} 这个任务', req.get('task'))}
             ok, msg = tasks.cleanup(t)
             return {"ok": msg} if ok else {"err": msg}
         if op == "persona":

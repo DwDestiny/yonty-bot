@@ -695,7 +695,7 @@ class ProjectTurnTest(OC.Harness):
         self.say('换回去', sender=A.MATE, chat='oc_g', chat_type='group')
         rs = self.receipts()[-2:]
         self.assertFalse(rs[0]['ok']); self.assertIn('主人私聊', rs[0]['error'])
-        self.assertTrue(rs[1]['ok'])   # 看可以
+        self.assertFalse(rs[1]['ok']); self.assertNotIn('Amy', rs[1]['error'], '和同事自己发 /projects 一个口径：只给主人看')
         self.assertEqual(self.t.members.lead_of(self.t._me(), 'proj')['name'], 'Amy')
 
     def test_svc_without_owner_private_audience_is_refused_before_business_validation(self):
