@@ -306,5 +306,24 @@ class VisibilityAndNamesTest(unittest.TestCase):
         self.assertEqual(json.loads((self.state / 'gh-visibility.json').read_text(encoding='utf-8'))['acme/widget']['visibility'], 'private')
 
 
+class PrivateHitShapeTest(unittest.TestCase):
+    """私人信息长什么样（wfpath.post_private_hits）：发帖、建合并请求、推提交说明三处共用。真 ID、真路径要认出来，函数名、通用目录、示例写法不算。"""
+
+    def hit(self, text):
+        import wfpath
+        return [c for _k, _a, _e, c in wfpath.post_private_hits(text, {}, {}, home="/srv/bot-home")]
+
+    def test_real_ids_and_paths_are_recognised(self):
+        hexs = "aa00dc762c6c0cc68fa6e207b55c8e75"
+        for s in ("ou_" + hexs, "人是ou_" + hexs[:8] + "已处理", "om_x100b" + hexs[:12], "on_" + hexs, "oc_" + hexs, "~/work/a", "在~/work/a", "~/文档/a",
+                  "/home/u1/x", "/home/u1", "/home/demo2/x", "/Users/me1/x", "/root/a", "/srv/bot-home/a", "~/.claude/projects/-home-u1-work-x/a.jsonl"):
+            with self.subTest(s): self.assertTrue(self.hit(s), s)
+
+    def test_identifiers_common_dirs_and_examples_are_not_private(self):
+        for s in ("on_init", "on_message_receive", "on_step2", "om_spec", "~/.claude/settings.json", "~/.config/gh", "以 ~/ 开头", "`~/`", "/home/、/Users/、/root/ 开头",
+                  "~/<仓库>/a", "<家目录>/x", "/home/demo/x", "/Users/username/a", "a~/b"):
+            with self.subTest(s): self.assertEqual(self.hit(s), [], s)
+
+
 if __name__ == '__main__':
     unittest.main()
