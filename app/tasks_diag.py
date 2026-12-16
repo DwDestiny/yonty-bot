@@ -639,7 +639,8 @@ def diag_errors_text(days=7, detail=None, versions=False):
             f.close()
     for a, b in broken[:3]:
         notes.append(tk.tr("diag.errors.note.gap", a=a, b=b))
-    if last_ts and _epoch(now_s, epoch_cache) - _epoch(last_ts, epoch_cache) > _GAP_S:   # 最后一行到现在也算一段：服务停了就是这样
+    # 最后一行到现在也算一段：服务停了就是这样。夏令时回拨那一小时有两种解释，取隔得最短的：确定满一天才说
+    if last_ts and _epoch_candidates(now_s, epoch_cache)[0] - _epoch_candidates(last_ts, epoch_cache)[-1] > _GAP_S:
         notes.append(tk.tr("diag.errors.note.silent", last=_short_dt(last_ts, cross_year)))
     # 启动记录按时间先后
     startups.sort(key=lambda x: x[0])
