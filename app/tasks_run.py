@@ -924,7 +924,7 @@ def git_config_gate_applies(t):
 
 def git_config_block(t):
     """这个任务要碰的仓库（主仓库和已有工作树）里有没有危险 git 配置。工作树还没建时不算缺失。只查带限定 shell 的任务（git_config_gate_applies）。"""
-    if not git_config_gate_applies(t): return []
+    if not tk.git_config_gate_applies(t): return []
     out = []
     for path in dict.fromkeys(x for x in (t.get("repo"), t.get("worktree")) if x and os.path.exists(x)):
         out += tk.git_config_exec_problems(path)
@@ -952,7 +952,7 @@ def _run(tid):
         tk.update(tid, status="failed")
         tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=no))
         return
-    if problems := git_config_block(t):
+    if problems := tk.git_config_block(t):
         fail_git_config(tid, problems, t)
         return
     if t.get("exec") == "cloud": return tk.run_cloud(tid)
@@ -1010,7 +1010,7 @@ def _run(tid):
             if note := tk.attach_prompt(t): prompt += "\n\n" + note
         elif not t.get("session_started"):
             base = tk.make_worktree(t)
-            if problems := git_config_block(t):
+            if problems := tk.git_config_block(t):
                 fail_git_config(tid, problems, t)
                 return
             tk.update(tid, base=base)
@@ -1051,7 +1051,7 @@ def _run(tid):
                 tk.mail_seen(t, mail)   # 提示连同留言已经存进 next_prompt，恢复后原样接着，不再从留言箱取
                 tk.quota_park(tid, next_prompt=[prompt, resume, fork]); return
             budget = t.get("budget") or tk.T["budget_default"]
-            if problems := git_config_block(t):
+            if problems := tk.git_config_block(t):
                 fail_git_config(tid, problems, t)
                 return
             env = dict(tk.run_env(t), **ag.env(tk._me(), t))

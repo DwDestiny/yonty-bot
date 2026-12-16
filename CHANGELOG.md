@@ -12,6 +12,9 @@
 
 ## [未发布]
 
+### 修复
+- 普通仓库带了 husky、git-lfs 这类配置时 bot 一个任务都开不了（BLOCKED：仓库的 git 配置可能让 git 执行外部程序）：仓库 config 预检现在只管范围里只给了带限定的 shell（`Bash(git:*)`）、没有整个 Bash 的任务，普通任务、默认成员、定时任务、带整个 Bash 的成员、只读成员遇到 core.hooksPath、filter.lfs.*、credential.helper、alias、include、receive.denyCurrentBranch=updateInstead 都照常开工；表里 receive.*、uploadpack.* 只留会起程序的 uploadpack.packObjectsHook。带限定 shell 的成员遇到会起程序的键照拒，话说全：是哪几个键、为什么只有这个成员不行、两条出路（给这个成员整个 Bash，或者换一个有完整命令权限的成员来做），不叫人改自己仓库的 husky、LFS 配置。
+
 ### 新增
 - 升级前护栏重放工具 `scripts/guard_replay.py`：用实例最近真实执行成功的 Claude 工具调用，在新旧两份护栏上各判一次，按原因列出“以前能跑、现在会被拦”的调用和新增放行；只调护栏判定，不执行工具、不写实例，身份还原不出的调用单列。非 Claude 会话记录暂不在覆盖内，输出会写明。
 
