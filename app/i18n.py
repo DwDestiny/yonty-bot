@@ -2709,6 +2709,7 @@ def validate():
 def _plural_en(out):
     """英文实例里紧跟数量的 task(s)、error(s) 这类写法按数量落地；引号统一用直引号。"""
     out = re.sub(r"\b(\d+)((?:\s+[A-Za-z][A-Za-z-]*)*)\s+([A-Za-z][A-Za-z-]*)(?:\(s\)|\|([A-Za-z][A-Za-z-]*))(?![A-Za-z-])", lambda m: m.group(1)+m.group(2)+" "+(m.group(3) if m.group(1)=="1" else m.group(4) or m.group(3)+"s"), out)
+    out = re.sub(r"\b([Tt])here are 1\b", lambda m: m.group(1) + "here is 1", out)
     return out.replace("“", '"').replace("”", '"').replace("‘", "'").replace("’", "'")
 
 
