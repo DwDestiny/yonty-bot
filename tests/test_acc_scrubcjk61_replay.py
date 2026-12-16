@@ -91,6 +91,12 @@ class CjkLocalPartAndMentionReplayTest(unittest.TestCase):
                 self.assertNotIn(name, self.run_(code, text))
 
 
+    def test_chinese_host_password_and_auth_value_stay_hidden(self):
+        """网址里主机名是中文、Bearer/Basic 后面先是汉字：照样遮，主线遮得住的不放出来。"""
+        code = "import sys; sys.path.insert(0, 'app'); import decide, scrub; f = {'d': decide.clean, 's': lambda s: scrub.scrub(s, 'zh', '/srv/i', '/srv/s', '/home/x')}[sys.argv[1]]; print(f(sys.argv[2]))"
+        for which, text, gone in (('d', 'https://u:pw1x@例子.com/a', 'pw1x'), ('d', 'Bearer 令牌abc', '令牌abc'), ('s', 'Basic 口令abc', '口令abc'), ('s', '@李Tom 说', 'Tom')):
+            with self.subTest(text=text): self.assertNotIn(gone, self.run_(code, which, text))
+
     def test_diag_detail_scrubs_a_long_repeated_line_within_two_seconds(self):
         """tasks.py diag --errors --detail 的原文脱敏：5 万字的 a=a=a=…（长报错里倾倒的键值对）要在 2 秒内出来。origin/main 上也一样慢，不是这次改出来的；
         但这个入口这一轮改过，约定 5 写的是每个入口 2 秒内。"""

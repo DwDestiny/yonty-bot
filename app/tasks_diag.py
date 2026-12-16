@@ -322,7 +322,9 @@ def _norm_text(msg):
 # 路径边界只看英文字母数字下划线：\w 把汉字也算进去，路径紧挨汉字时认不出还会把汉字吞掉
 _WB = r"A-Za-z0-9_.\-~@+%"   # 边界用；路径里的一段照旧认中文用户名
 _HOME_PREFIX_RE = re.compile(r"(?<![" + _WB + r"/])(?:(?:/home|/Users)/[\w.\-~@+%]+|/root|/tmp/[\w.\-~@+%]+|/tmp)(?![" + _WB + r"])")
-_PRODUCT_PREFIX_RE = re.compile(r"(?<![" + _WB + r"/])(?:.*?/)?releases/[^/\s\"'<>]+(?=/)")
+_EDGE_POS_RE = re.compile(r"(?<![" + _WB + r"/])")
+_REL_SLASH_RE = re.compile(r"(?<=/)releases/[^/\s\"'<>]+(?=/)")
+_REL_BARE_RE = re.compile(r"(?<![" + _WB + r"/])releases/[^/\s\"'<>]+(?=/)")
 _PLACEHOLDER_END = r"(?![" + _WB + r"])"
 
 
@@ -333,6 +335,25 @@ def _replace_prefix(text, prefix, ph):
     return re.sub(r"(?<![" + _WB + r"])" + re.escape(p) + _PLACEHOLDER_END, lambda _m: ph, text)
 
 
+def _replace_product_prefix(text, ph):
+    """每行从第一个路径边界起，到 releases/<版本> 为止换成记号。逐行往前找，不用一条带 .*? 的正则：那样一行 5 万字的 a=a=a= 每个位置都要扫到行尾，要好几秒。"""
+    out = []
+    for line in text.split("\n"):
+        p, parts, slash = 0, [], True   # slash：后面还可能有“/releases/…”，找过一次没有就不再找
+        while line.find("releases/", p) >= 0:
+            i = _EDGE_POS_RE.search(line, p)
+            if not i: break
+            i = i.start(); m = _REL_SLASH_RE.search(line, i + 1) if slash else None
+            if not m:
+                slash = False
+                m = _REL_BARE_RE.search(line, i)
+                if not m: break
+                i = m.start()
+            parts += [line[p:i], ph]; p = m.end()
+        out.append("".join(parts) + line[p:])
+    return "\n".join(out)
+
+
 def _scrubbed_detail(lines):
     text = "\n".join(str(x).rstrip("\r\n") for x in lines)
     inst_ph = tk.i18n.tr(tk.LANG, "scrub.instance_ph")
@@ -341,7 +362,7 @@ def _scrubbed_detail(lines):
     # 实例目录、家目录、产品源码目录只换前缀，后续相对路径和文件名留着（整条换成 ~ 就看不出是哪个文件）
     for root in (tk.ROOT, os.path.realpath(tk.ROOT)):
         text = _replace_prefix(text, root, inst_ph)
-    text = _PRODUCT_PREFIX_RE.sub(lambda _m: src_ph, text)
+    text = _replace_product_prefix(text, src_ph)
     home = os.path.expanduser("~").replace("\\", "/").rstrip("/")
     if home and home != "/":
         text = _replace_prefix(text, home, home_ph)

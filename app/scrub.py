@@ -27,11 +27,11 @@ URL = re.compile(r"https?://\S+")
 TILDE = re.compile(HEAD_HOME + r"~(?=/)" + TAIL)   # 以 ~ 开头的路径：连后面的段一起
 HOME_HEADS = ("/home", "/Users", "/root", "/tmp")   # 家目录和这几个目录下的一律当私人的：从目录头起整段换成家目录的记号
 FEISHU_ID = re.compile(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on)_[A-Za-z0-9_]{4,}")
-USER = re.compile(r"(?<![A-Za-z0-9_@])@[A-Za-z0-9_.\-]{2,}")
+USER = re.compile(r"(?<![A-Za-z0-9_@])@(?:[A-Za-z0-9_.\-]{2,}|[\w.\-]{2,})")   # 英文名只遮英文那段；中文名（@张三）整段遮
 # token=…、key: …、"api_key": "…"、Authorization: …：名字后面到行尾整段遮掉；
 # Python 异常类名（KeyError、SecretException 这类 XxxError/XxxException）是异常名，不是键名，后面的值不当成密钥整段遮掉
 NAMED = re.compile(r"((?P<name>(?:token|key|secret|passw(?:or)?d|authorization)[\w-]{0,100})[\"']?\s*[=:]\s*)(?P<rest>[^\n]*)", re.I)
-AUTH = re.compile(r"((?<![A-Za-z0-9_])(?:bearer|basic)\s+)[!-~]+", re.I)
+AUTH = re.compile(r"((?<![A-Za-z0-9_])(?:bearer|basic)\s+)(?:[!-~]+|\S+)", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 # 单独出现的常见令牌：认前缀加足够长的主体
 TOKEN = re.compile("|".join((
