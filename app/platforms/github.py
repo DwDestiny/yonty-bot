@@ -97,7 +97,7 @@ class GitHubPlatform(Platform):
         if run is None: raise RuntimeError("GitHub merge-request creation needs an injected process runner")
         cmd = self.mr_command(source, target, title, body, draft)
         kw = {"capture_output": True, "text": True}
-        if cmd[-2:] == ["--body-file", "-"]: kw.update(input=body or title, encoding="utf-8")   # 正文从标准输入给，按 UTF-8 写，不看实例的语言环境
+        if len((body or title).encode("utf-8")) > BODY_ARG_MAX: kw.update(input=body or title, encoding="utf-8")   # 正文从标准输入给，按 UTF-8 写，不看实例的语言环境
         if cwd: kw["cwd"] = cwd
         r = run(cmd, **kw)
         out = (getattr(r, "stdout", "") + getattr(r, "stderr", "")).strip()
