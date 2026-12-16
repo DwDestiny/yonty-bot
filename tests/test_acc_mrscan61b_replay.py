@@ -37,7 +37,7 @@ class NonSandboxReplay(TP.TasksCase):
             out = self.t.create_mr(argv)
         except OSError as e:
             self.fail('大段中文正文创建时报了 OSError：%s' % e)
-        self.assertEqual(out, TP.GH_URL if hasattr(TP, 'GH_URL') else 'https://github.com/a/b/pull/12')
+        self.assertEqual(out, 'https://github.com/a/b/pull/12')
 
 
 class AgentPublishReplay(TP.TasksCase):

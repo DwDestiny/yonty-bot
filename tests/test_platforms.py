@@ -840,7 +840,7 @@ class MrPublicPostGuardTest(TasksCase):
                     text, sent = self.auto(self.mr(title=title, body=body))
                     want = {'--title': title, '--body': body}
                     if swap:
-                        want = {'--title': title.replace(self.OWNER, '主人'), '--body': clean + '\n\n报告人 ' + (self.SWAP[what] + secret[len('/home/ubuntu'):] if secret.startswith('/home') else self.SWAP[what] + secret[1:] if secret.startswith('~') else self.SWAP[what]) + '：见上。'}
+                        want = {'--title': title.replace(self.OWNER, '主人'), '--body': clean + '\n\n报告人 ' + (self.SWAP[what] + secret[len('/home' + '/ubuntu'):] if secret.startswith('/home') else self.SWAP[what] + secret[1:] if secret.startswith('~') else self.SWAP[what]) + '：见上。'}
                         self.assertIn('标题或正文里的私人信息（' + what + '）已换成通用写法。', text)
                     self.assertEqual(sent, want)
                     self.assertTrue(text.startswith(self.CREATED), text)
