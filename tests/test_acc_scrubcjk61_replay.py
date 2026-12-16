@@ -58,5 +58,37 @@ class WorstShapePerformanceTest(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), '看 [略]', r.stderr[-500:])
 
 
+class CjkLocalPartAndMentionReplayTest(unittest.TestCase):
+    """比 origin/main 少遮的三处（约定 2：主线遮掉的内容新版也得遮掉）。只看约定，不看实现。"""
+
+    def run_(self, code, *argv):
+        r = subprocess.run([sys.executable, '-c', code, *argv], cwd=str(ROOT), capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        return r.stdout.strip()
+
+    def test_cloud_stderr_hides_an_email_whose_local_part_is_chinese(self):
+        """云端执行的 stderr 和 _meta 要发去远端：中文邮箱账户名（张三@qq.com 这类）也是邮箱，不能因为 @ 前面是汉字就整条留着。"""
+        code = "import sys; sys.path.insert(0, 'app'); import agents; print(agents.cloud_redact(sys.argv[1]))"
+        for text in ('联系张三@qq.com', '发起人：王芳@example.com（已处理）'):
+            with self.subTest(text=text):
+                out = self.run_(code, text)
+                self.assertNotIn('qq.com', out)
+                self.assertNotIn('example.com', out)
+
+    def test_shape_export_scan_flags_an_email_whose_local_part_is_chinese(self):
+        """事件形状导出前的那遍扫描：主线把 张三@qq.com 当邮箱报出来；新版报都不报，带真邮箱的形状就能导出去。"""
+        code = "import sys, json; sys.path.insert(0, 'app'); import replay; print(json.dumps([k for _, k in replay.sensitive_hits({'a': sys.argv[1]})]))"
+        for text in ('联系张三@qq.com', '发起人：王芳@example.com'):
+            with self.subTest(text=text):
+                self.assertIn('email', json.loads(self.run_(code, text)))
+
+    def test_scrub_hides_a_chinese_name_after_at(self):
+        """群里 @ 一个中文名字的人（前面是空格或标点）：主线换成 <用户名>，人名不进日志和议题草稿。"""
+        code = "import sys; sys.path.insert(0, 'app'); import scrub; print(scrub.scrub(sys.argv[1], 'zh', '/srv/i', '/srv/s', '/home/x'))"
+        for text, name in (('群里的 @张三 说今天上线', '张三'), ('（@李四 已处理）', '李四')):
+            with self.subTest(text=text):
+                self.assertNotIn(name, self.run_(code, text))
+
+
 if __name__ == '__main__':
     unittest.main()
