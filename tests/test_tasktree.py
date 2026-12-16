@@ -1249,6 +1249,43 @@ class WhoSaidTest(TD.DirectBase):
                 self.assertEqual(self.t.load(case['child']['id']).get('budget'), 50 if speaker == 'owner' else 10)
                 self.assertFalse(self.t.personal(row))
 
+    def test_controller_relay_object_matrix(self):
+        """主控代转的对象矩阵：有活节点的根、没活节点的根、关了的根、被顶替的根、普通任务。落到哪儿都送到，都不算本人亲手。
+        根上：代主人转的是指令、预算生效；代同事转的不动预算，重开一轮（没活节点、关了、被顶替）要等主人批。普通任务上是留言，谁转的都不动预算。"""
+        for obj in ('live', 'dead', 'closed', 'superseded', 'ordinary'):
+            for speaker in ('owner', 'mate'):
+                with self.subTest(obj=obj, speaker=speaker):
+                    text = '预算加到 50'
+                    if obj == 'ordinary':
+                        target = evobj = self._ordinary_case()
+                    else:
+                        case = self._root_case(obj=obj)
+                        evobj, target = case['root'], case['child']
+                    self.t.update(target['id'], budget=10)
+                    before = {x['id'] for x in self.t.all_tasks()}
+                    out = self.b.task_follow(self._ev(text, 'feishu', 'p2p', speaker), evobj, text, 'kro-' + obj + speaker, note=True)
+                    if obj in ('dead', 'closed', 'superseded'):
+                        made = [x for x in self.t.all_tasks() if x['id'] not in before and x.get('member') == 'Bob']
+                        self.assertEqual(len(made), 1, out)
+                        target = made[0]
+                    row = self._row(self.t.load(target['id']), text)
+                    self.assertIsNotNone(row, out)
+                    self.assertTrue(row.get('proxy'), row)
+                    self.assertFalse(self.t.personal(row), row)
+                    cur = self.t.load(target['id'])
+                    if obj == 'ordinary':
+                        self.assertEqual((row['kind'], row['owner']), ('留言', False))
+                        self.assertEqual(cur.get('budget'), 10, '普通任务上的代转是留言，谁转的都不动预算')
+                        continue
+                    self.assertEqual((row['kind'], row['owner']), ('指令', speaker == 'owner'))
+                    if obj != 'live' and speaker == 'mate':
+                        self.assertEqual(cur['status'], 'pending')
+                        self.assertTrue(cur.get('perm'), '同事重开一轮要有权限请求')
+                        self.assertNotEqual(cur.get('budget'), 50)
+                    else:
+                        self.assertNotEqual(cur['status'], 'pending')
+                        self.assertEqual(cur.get('budget'), 50 if speaker == 'owner' else 10)
+
     def test_legacy_owner_row_with_non_owner_initiator_is_not_personal(self):
         """老记录兼容：initiator 明确是非主人真人时，owner=True 也不许再算主人亲手；没写或认不出的照旧。"""
         ini = self.t.human_initiator(channel='feishu', id=TD.A.MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_mate')
