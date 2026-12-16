@@ -6,6 +6,7 @@ Pos:    验收人补的红测试；只看约定（每个入口 2 秒内），不
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -88,6 +89,23 @@ class CjkLocalPartAndMentionReplayTest(unittest.TestCase):
         for text, name in (('群里的 @张三 说今天上线', '张三'), ('（@李四 已处理）', '李四')):
             with self.subTest(text=text):
                 self.assertNotIn(name, self.run_(code, text))
+
+
+    def test_diag_detail_scrubs_a_long_repeated_line_within_two_seconds(self):
+        """tasks.py diag --errors --detail 的原文脱敏：5 万字的 a=a=a=…（长报错里倾倒的键值对）要在 2 秒内出来。origin/main 上也一样慢，不是这次改出来的；
+        但这个入口这一轮改过，约定 5 写的是每个入口 2 秒内。"""
+        d = tempfile.mkdtemp(prefix='acc-scrubcjk61-diag-')
+        self.addCleanup(shutil.rmtree, d, True)
+        for name in os.listdir(ROOT / 'app'):
+            os.symlink(ROOT / 'app' / name, os.path.join(d, name))
+        with open(os.path.join(d, 'config.json'), 'w', encoding='utf-8') as f:
+            f.write('{}')
+        code = "import sys; sys.path.insert(0, '.'); import tasks; tasks._part('tasks_diag')._scrubbed_detail(['a=' * 25000])"
+        try:
+            r = subprocess.run([sys.executable, '-c', code], cwd=d, capture_output=True, text=True, timeout=2)
+        except subprocess.TimeoutExpired:
+            self.fail('diag --errors --detail 的原文脱敏遇到 5 万字的 a=a=a= 2 秒内没跑完')
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
 
 
 if __name__ == '__main__':
