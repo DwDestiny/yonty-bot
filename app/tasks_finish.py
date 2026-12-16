@@ -17,7 +17,7 @@ import hashlib, json, logging, os, re, shlex, subprocess, sys, time
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, gate = tk.agents, tk.fsio, tk.gate   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "mr_scan_wire", "mr_why_branch", "_mr_scan_reqs", "MR_SCAN_PARTS", "MR_SCAN_OVERLAP", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
+__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "mr_scan_wire", "mr_why_branch", "_mr_scan_reqs", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
 
 
 def guard_check(cmd, t):

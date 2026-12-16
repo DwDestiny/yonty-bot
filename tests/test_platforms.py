@@ -978,7 +978,7 @@ class MrPublicPostGuardTest(TasksCase):
                  mock.patch.object(self.t.outbox, 'wait_for', side_effect=lambda _d, rid, end, a=answer: a if rid.endswith('2') else {'ok': True, 'msg': ''}):
                 self.assertIn(said, self.refused(self.t, self.mr(title='构建失败', body=line)))
         huge = ('a' * 70000 + '\n') * 20   # 每一行都装不进：要的段数过了上限
-        need = len(self._scan_reqs(huge)); self.assertGreater(need, self.t.MR_SCAN_PARTS)
+        need = len(self._scan_reqs(huge)); self.assertGreater(need, 32)   # 段数上限 32（tasks_finish.MR_SCAN_PARTS）
         with mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'post', side_effect=AssertionError('段数过了上限还往发件箱写')):
             why = self.refused(self.t, self.mr(title='构建失败', body=huge))
         self.assertIn('正文太长，服务没法一段一段扫（最多 32 段', why); self.assertIn('现在要 %d 段' % need, why)
