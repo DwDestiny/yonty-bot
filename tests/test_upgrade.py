@@ -234,6 +234,25 @@ class ReceiptTest(unittest.TestCase):
         text = self.tick(**dict(base, prev='releases/0081-' + a66, from_commit='760c8b4aaaa', from_builds=23))
         self.assertIn('升级好了：从 6.0.0 之后第 23 次更新（760c8b4） 升到 6.0.0 之后第 24 次更新（2a16370）', text)
 
+    def test_cross_harness_note_only_when_upgrading_from_before_5_4_1(self):
+        """跨 harness 那条说明是 5.4.1 的一次性说明：从 5.4.1 以前升上来照发并列成员；从 5.4.1、6.0.0 升上来不发，也不读成员表；旧版本读不出来的老记录照发。"""
+        rows = self.b.tasks.members.rows
+        try:
+            for frm, want in (("5.3.2", True), ("5.4.0", True), ("5.4.1", False), ("6.0.0", False), ("old", True), ("", True)):
+                calls = []
+                def rows_spy(tk, strict=False, calls=calls): calls.append(tk); return [("m1", {"name": "小张", "approved": {"read": ["/shared"]}})]
+                self.b.tasks.members.rows = rows_spy
+                text = self.tick(**{'from': frm, 'to': '6.0.0', 'agents_probed': True})
+                self.assertEqual('已批项目外权限现在跨 harness 有效' in text, want, frm)
+                self.assertEqual('小张' in text, want, frm)
+                self.assertEqual(bool(calls), want, frm)
+            def rows_broken(tk, strict=False): raise OSError("members.json unreadable")
+            self.b.tasks.members.rows = rows_broken
+            text = self.tick(**{'from': '5.4.0', 'to': '6.0.0', 'agents_probed': True})
+            self.assertIn('这次列不全', text)
+        finally:
+            self.b.tasks.members.rows = rows
+
     def test_english_receipts_and_status(self):
         e = A.Inst(self, cfg_patch=lambda cfg: cfg.update(language='en'))
         b = e.b

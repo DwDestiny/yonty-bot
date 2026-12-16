@@ -482,6 +482,16 @@ def perms_cross_harness(limit=50):
     return sorted(out)[:limit], ""
 
 
+CROSS_HARNESS_VER = (5, 4, 1)   # 已批项目外权限从这一版起跨 harness 有效
+
+
+def cross_harness_applies(ver):
+    """这次升级是不是从跨 harness 生效以前（5.4.1 之前）升上来的：升级回执里那条说明只发给这种情况。
+    旧版本读不出来（很老的记录、不是版本号）照发。比版本用 upgrade.ver_tuple，跟升级单元“低于哪版要等任务”是同一个函数。"""
+    try: return br.upg.ver_tuple(ver) < CROSS_HARNESS_VER
+    except Exception: return True
+
+
 def _save_upgrade_progress(up, **kw):
     """进度回报自己的键写单独文件：升级单元同时整份写 upgrade.json，服务不再读改写它，两个写入者不会互相盖。"""
     cur = br.load(br.UPGRADE_PROGRESS_FILE, {})
@@ -547,9 +557,12 @@ def upgrade_tick():
         # 同理，第一次带这条的升级跑的是旧 upgrade.py，记录里没有 harness_lists_dropped：新服务起来后看生成记录（scaffold 删了键就记在那儿）
         dropped = up["harness_lists_dropped"] if "harness_lists_dropped" in up else (br.META.get("harness_lists_dropped") or [])
         if dropped: text += "\n" + tasks.tr("upgrade.harness_lists_dropped", keys=("、" if tasks.LANG == "zh" else ", ").join(dropped))
-        cross, cross_why = perms_cross_harness()   # P1b MR5：批准不再按智能体失效，升级回执明说这是一次有意的放宽，并列出相关成员，主人能逐个收回
-        if cross: text += "\n" + tasks.tr("upgrade.perms_cross_harness", members=("、" if tasks.LANG == "zh" else ", ").join(cross))
-        elif cross_why: text += "\n" + tasks.tr("upgrade.perms_cross_harness_unknown", why=clean_upgrade_detail(cross_why))
+        # P1b MR5：批准不再按智能体失效，升级回执明说这是一次有意的放宽，并列出相关成员，主人能逐个收回。
+        # 这是 5.4.1 那一次的一次性说明：只发给从 5.4.1 以前升上来的（旧版本读不出来的老记录照发），以后每次升级不再重复，也不去读成员表
+        if cross_harness_applies(up.get("from")):
+            cross, cross_why = perms_cross_harness()
+            if cross: text += "\n" + tasks.tr("upgrade.perms_cross_harness", members=("、" if tasks.LANG == "zh" else ", ").join(cross))
+            elif cross_why: text += "\n" + tasks.tr("upgrade.perms_cross_harness_unknown", why=clean_upgrade_detail(cross_why))
     elif st == "uptodate": text = T('已经是最新版，没动：{0}。', _up_label(up, "to", br.META) or tasks.i18n.version_label(br.META, lang=tasks.LANG))
     elif st == "rolled_back":
         recovered = up.get("recovered")
