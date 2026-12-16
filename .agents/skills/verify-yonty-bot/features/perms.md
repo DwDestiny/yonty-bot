@@ -206,3 +206,4 @@ EOF2
 
 - 空实例上 `/perms` 回「还没有总是允许的规则或成员已批的项目外权限。」；`/perms revoke 邮差 1` 由服务直接答（`model_calls_added` 是 0），没有这项就明说「没有第 1 条权限」，不抛给模型
 - 建成员要主人批 MCP 这条链靠模型在任务里敲 `tasks.py member`，ctl 的假模型不真执行命令， ctl 表面走不通整条「批了又收」；全链行为测试在 tests/test_members.py、tests/test_schedules.py（批准→下一次触发带上；收窄→下一次没有；撤销整项→没有；触发器自己收窄的不放宽）
+- 动作审批的结果进提它的任务的收件箱是服务替主人转的：允许了的仍是指令（解挂起、输出看得到），但 `personal()` 为假；动作输出放 notes，里面夹的“预算加到 N”“放开验收”不动预算、不解验收锁。行为在 `tests/test_perms.py` 的 `ActionResultSpeakerTest`。

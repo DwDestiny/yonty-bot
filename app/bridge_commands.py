@@ -707,7 +707,7 @@ def slash_token(cid):
     return sreg.token(sreg.COMMAND_REGISTRY[cid], approval_token, br.AMB["command"])
 
 
-DETAIL_CMDS = ("schedules", "schedule", "tasks", "task", "why", "allow")
+DETAIL_CMDS = ("schedules", "schedule", "tasks", "task", "why", "allow", "team")   # team：各项目的事，事名可能是私聊里起的（thing_line 同一个口径）
 
 
 def private_origin_task(t):
@@ -1042,7 +1042,7 @@ def model_command(args, private=True):
             if n != ctrl_key: return shown + T('：') + tasks.tier_label(tasks.runtime(tasks.RUNTIME_LAYERS[n]))
             eff = br.ctrl_effective()
             return shown + T('：') + tasks.tier_label(eff['runtime']) if eff.get("ok") else tasks.tr("model.ctrl_no_agent")
-        live = [tasks.ref(t) + T('：') + tasks.model_label(t) for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10]
+        live = [tasks.ref(t) + T('：') + tasks.model_label(t) for t in tasks.all_tasks() if t["status"] in tasks.ACTIVE][:10] if private else []   # 群里不列在干的任务（编号）：可能是私聊里派的
         yes, no = [], []
         for name, cls in tasks.agents.AGENTS.items():
             info = tasks.agents.profile(tasks._me(), name, probe=False)
