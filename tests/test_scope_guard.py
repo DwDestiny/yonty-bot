@@ -1125,6 +1125,8 @@ class CredentialGuardTest(CredentialGuardFixture):
                 (doc("sudo -u x python3 - <<'E'", read), 2), (doc("env A=1 timeout 5 python3.12 - <<'E'", read), 2), (doc("python3 > o.txt 2>&1 <<'E'", read), 2), (doc("python3 - <<'E' 2>&1 | tail -3", read), 2),
                 ("echo 'cat ~/.ssh/id_rsa' | sudo sh -s", 2), ("sh <<< 'cat ~/.ssh/id_rsa'", 2), ("python3 - <<'A' <<'B'\nprint(1)\nA\n" + read + "\nB", 2),
                 (doc("for i in 1; do python3 - <<'E'", prose) + "\ndone", 0), (doc("cat <<'E' | python3 -", prose), 0), ("echo '看 ~/.ssh/id_rsa' | tee a.md", 0), ("echo ls | sh", 0),
+                ("x=1 ls ~/.ssh/id_rsa | xargs cat", 2), ("for i in 1; do echo ~/.ssh/id_rsa | xargs cat; done", 2), ("! cat ~/.ssh/id_rsa", 2), ("perl -pe 1 ~/.ssh/id_rsa", 2),
+                ('sed "1r "$HOME/.ssh/id_rsa a.txt', 2), ("python3 - ~/.ssh/id_rsa <<< 'import sys; print(open(sys.argv[1]).read())'", 2), ("perl -pe 1 a.txt", 0), ("x=1 ls | xargs cat", 0), ("! grep x a.txt", 0),
                 ("echo hi | python3 -c 'import sys'", 0), ("git commit -F - <<'E'\n提到 ~/.ssh/id_rsa\nE", 0), ("echo 'a << b'", 0)]
         for (c, want), prow in zip(rows, self._probe_guard([c for c, _w in rows])):
             with self.subTest(row=c): self.assertEqual(bool(prow[1]), want == 2, "%s row=%s" % (c, prow))

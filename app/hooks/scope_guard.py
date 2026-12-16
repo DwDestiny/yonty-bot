@@ -1094,6 +1094,12 @@ def _mark_literal_path(hits, s, cwds, home, target, rx, read=True):
 def _pattern_option(cmdword, w):
     return ((cmdword in CRED_SEARCH and w in ("-e", "--regexp", "--expression"))
             or (cmdword in CRED_SCRIPT and w in ("-e", "--expression")))
+def _script_reads_credential(script, cwds, home, target, rx, hits):
+    """sed、awk 的脚本里有没有写凭据路径。引号里的 ~ 脚本自己不展开，替换文字里提到不算；写在 r、R、w、W 后面当文件名的照算（跟主线一样拦）。"""
+    if rx.search(str(script).replace("${HOME}", home).replace("$HOME", home).casefold()): return True   # 双引号里的 $HOME 由 shell 展开
+    text = _shell_program_text(script)
+    for m in re.finditer(r"(?:^|[\s;{}\d$/!])[rR]\s*(\.{1,2}/[^\s;}]+)", text): _mark_literal_path(hits, m.group(1), cwds, home, target, rx)   # 相对路径按当前目录算落点
+    return bool(re.search(r"(?:^|[\s;{}\d$/!])[rRwW]\s*~", text) and rx.search(text.casefold()))
 def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read=True):
     interp = CRED_CODE_FLAGS.get(cmdword)
     if cmdword == "make":
@@ -1116,11 +1122,11 @@ def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read
         if take:
             kind, take = take, ""
             if kind == "path": _mark_path_word(hits, w, cwds, home, target, rx, st, read=read)
-            elif kind == "code" and cmdword in CRED_SCRIPT and rx.search(str(w).casefold()): hits["credentials"] = True
+            elif kind == "code" and cmdword in CRED_SCRIPT and _script_reads_credential(w, cwds, home, target, rx, hits): hits["credentials"] = True
             if kind == "code" and pattern_option: first = False
             pattern_option = False
             continue
-        if interp and not end_options and (w == interp or (w.startswith(interp) and len(w) > len(interp) and k == 0)):
+        if interp and not end_options and (w in _code_flags(cmdword) or (w.startswith(interp) and len(w) > len(interp) and k == 0)):
             take = "code"; continue
         if cmdword in ("tar", "make") and w in ("-C", "--directory", "--chdir"): take = "skip"; continue
         if cmdword in CRED_SEARCH and w == "-F": continue
@@ -1135,7 +1141,7 @@ def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read
             continue
         if first and cmdword in CRED_SEARCH | CRED_SCRIPT:
             first = False
-            if cmdword in CRED_SCRIPT and rx.search(str(w).casefold()): hits["credentials"] = True
+            if cmdword in CRED_SCRIPT and _script_reads_credential(w, cwds, home, target, rx, hits): hits["credentials"] = True
             continue
         first = False
         if cmdword in CRED_DEST_LAST and k == last: continue
@@ -1357,11 +1363,10 @@ def _analyze_generic_code(hits, code, cwds, home, target, rx):
     for m in re.finditer(r"(?:open|read|readfile)\s*\(?\s*(['\"])(\.{1,2}/[^'\"]+|/[^'\"]+|~/[^'\"]+|config\.json)\1", text, re.S | re.I):
         _mark_literal_path(hits, m.group(2), local, home, target, rx)
 def _analyze_interpreter_code(hits, cmdword, args, cwds, home, target, rx, st=None):
-    flag = CRED_CODE_FLAGS.get(cmdword)
-    if not flag: return
+    flags = _code_flags(cmdword)
     for i, w in enumerate(args):
-        if w == flag and i + 1 < len(args): raw_code = args[i + 1]
-        elif w.startswith(flag) and len(w) > len(flag): raw_code = w[len(flag):]
+        if w in flags and i + 1 < len(args): raw_code = args[i + 1]
+        elif cut := next((f for f in flags if w.startswith(f) and len(w) > len(f)), ""): raw_code = w[len(cut):]
         else: continue
         vals = _expand_shell_word(raw_code, st, home) if st is not None else [raw_code]
         for raw in (vals or [raw_code]):
@@ -1387,10 +1392,10 @@ def _analyze_embedded_code(hits, cmdword, args, cwds, home, target, rx, st=None)
             elif cmdword == "node": _analyze_node_code(hits, code, cwds, home, target, rx)
             else: _analyze_generic_code(hits, code, cwds, home, target, rx)
 
-_HEREDOC_OP = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_]\w*)\2")
+_HEREDOC_OP = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:(['\"])([^'\"\n]+)\2|(\\?)([A-Za-z_][\w.-]*))")   # 结束标记：整体加引号的、前面一个反斜杠的、裸词
 
 def _stdin_heredocs(text):
-    """行末 heredoc 的（正文交给哪几种程序执行, 正文, 有没有结束标记, 正文和结束标记占的行）。wfpath.cut_heredocs 对拿标准输入当程序跑的命令
+    """行末 heredoc 的（操作符前后的命令文字, 正文, 有没有结束标记, 正文和结束标记占的行, 正文是不是原样不展开）。wfpath.cut_heredocs 对拿标准输入当程序跑的命令
     会留下原文，这里只把这种正文取出来另判。一行可以有几个 heredoc，正文按顺序接在后面。"""
     lines = str(text or "").split("\n")
     i = 0
@@ -1398,10 +1403,10 @@ def _stdin_heredocs(text):
         ops = list(_HEREDOC_OP.finditer(lines[i])) if "<<" in lines[i] else []
         at = i + 1
         for m in ops:
-            j = at
-            while j < len(lines) and (lines[j].lstrip("\t") if m.group(1) else lines[j]) != m.group(3): j += 1
+            j, mark = at, m.group(3) or m.group(5)
+            while j < len(lines) and (lines[j].lstrip("\t") if m.group(1) else lines[j]) != mark: j += 1
             closed = j < len(lines)   # 没写结束标记：bash 照样把到结尾的正文交给程序
-            yield (lines[i][:m.start()], lines[i][m.end():]), "\n".join(lines[at:j]), closed, range(at, j + 1)
+            yield (lines[i][:m.start()], lines[i][m.end():]), "\n".join(lines[at:j]), closed, range(at, j + 1), bool(m.group(2) or m.group(4))
             if not closed: break
             at = j + 1
         i = at
@@ -1441,8 +1446,7 @@ def _stdin_program_kind(words):
     if cmd in ("sh", "bash", "dash", "zsh", "ksh"): return "shell" if _shell_c_command_index(words) is None else ""
     if cmd in ("source", "."): return "shell" if args[:1] == ["/dev/stdin"] else ""
     if cmd not in ("node", "perl", "ruby") and not re.fullmatch(r"python[\d.]*", cmd): return ""
-    flag = CRED_CODE_FLAGS.get("python3" if cmd.startswith("python") else cmd)
-    if flag and any(x == flag or (x.startswith(flag) and len(x) > len(flag)) for x in args): return ""
+    if any(x.startswith(f) for f in _code_flags("python3" if cmd.startswith("python") else cmd) for x in args): return ""
     if "-" in args or "/dev/stdin" in args or not any(not x.startswith("-") for x in args): return "python" if cmd.startswith("python") else cmd
     return ""
 
@@ -1460,7 +1464,7 @@ def _judge_stdin_program(hits, kind, body, st, home, target, rx, depth):
 
 def _py_body_names_credential(body, st, home, target, rx, depth):
     """Python 正文里有没有一个字符串就是凭据路径，或是会去读它的命令。注释不算。
-    一行英文的字符串（路径、命令、拼路径的一截）提到就算；多行的或带中文的是写进文档的说明文字，当 shell 命令再判一遍，真会读才算；
+    一行英文的字符串（路径、命令、拼路径的一截）、以路径开头的中文文件名，提到就算；多行的或带中文的是写进文档的说明文字，当 shell 命令再判一遍，真会读才算；
     整段切不开的逐行看：提到凭据路径的那一行是不是读文件的命令开头。语法不对的抛给外层失败关闭。"""
     import ast
     try: tree = ast.parse(str(body or ""))
@@ -1470,7 +1474,7 @@ def _py_body_names_credential(body, st, home, target, rx, depth):
         s = node.value.decode("utf-8", "replace") if isinstance(node.value, bytes) else node.value
         s = s.replace("${HOME}", home).replace("$HOME", home).strip()
         if not rx.search(s.casefold()): continue
-        if "\n" not in s and (s.isascii() or not re.search(r"\s", s)): return True
+        if "\n" not in s and (s.isascii() or (not re.search(r"\s", s) and s[:1] in "~/.")): return True   # 带中文又没空格的：路径开头的是中文文件名，别的是说明文字
         sub = {"credentials": False, "instance_config": False, "claude_output_write": False, "classify": False, "sightings": 0, "unclassified": False, "exc": set()}
         try: _analyze_shell_text(s, _state_copy(st), home, target, rx, sub, depth + 1)
         except ValueError: sub["credentials"] = any(rx.search(x.casefold()) and _line_starts_with_reader(x) for x in s.split("\n"))
@@ -1486,11 +1490,16 @@ def _scan_stdin_heredocs(hits, text, st, home, target, rx, depth=0):
     写文件、提交说明这类收文字的 heredoc 已经在进这里前剥掉正文，不会被这条扫到。
     返回去掉 Python 正文的命令文字：正文在这里按 Python 判完了，再当 shell 切会被说明文字里的一个撇号切坏。"""
     judged = set()
-    for line, body, closed, at in _stdin_heredocs(text):
-        if not closed and not rx.search(body.replace("${HOME}", home).replace("$HOME", home).casefold()): continue   # 引号里的 << 也会走到这里，没提凭据路径的不用判
+    sink = getattr(_wfpath(), "_text_sink", None)
+    for line, body, closed, at, literal in _stdin_heredocs(text):
+        named = rx.search(body.replace("${HOME}", home).replace("$HOME", home).casefold())
+        if not closed and not named: continue   # 引号里的 << 也会走到这里，没提凭据路径的不用判
         kinds = _stdin_program_kinds(*line)
         for kind in kinds: _judge_stdin_program(hits, kind, body, st, home, target, rx, depth)
         if kinds == {"python"}: judged.update(at)
+        elif not kinds and closed and sink and sink(*line) and (literal or not re.search(r"[$`]", body)):   # 同一条命令里另一个 heredoc 是程序时，写进文件、提交说明的这个没被 cut_heredocs 剥掉
+            judged.update(at)
+            if named: hits["sightings"] += 1; _cred_exc(hits, "plain_text")
     return "\n".join(x for i, x in enumerate(str(text or "").split("\n")) if i not in judged) if judged else text
 def _plain_words(raws, st, home):
     out = []
@@ -1502,7 +1511,7 @@ def _direct_reader(words):
     if not words: return False
     cmdword = os.path.basename(words[0]).casefold()
     interp = CRED_CODE_FLAGS.get(cmdword)
-    if (cmdword in CRED_READERS or cmdword == "make") and not (interp and interp not in words[1:]): return True
+    if (cmdword in CRED_READERS or cmdword == "make") and not (interp and not any(f in words[1:] for f in _code_flags(cmdword))): return True
     if words[0].casefold() in ("source", ".") or cmdword == "source": return True
     if cmdword == "git":
         gi = _git_subcommand_index(words)
@@ -1565,7 +1574,13 @@ def _producer_path_words(word_rows, st, home):
 _PIPE_PASS = frozenset(("sort", "uniq", "head", "tail", "tr", "cut", "sed", "awk", "grep", "egrep", "fgrep", "rg"))
 def _pipe_output_source(word_rows, inherited, st, home):
     raws = [w for w, _n in word_rows or []]
+    for _ in range(8):   # 剥掉前面的保留字、赋值和 timeout、env 这些外壳，剩下真正往管道里写的那条命令
+        bare = _strip_control(raws); bare = bare[_skip_assignments(bare):]
+        if bare: bare = bare[(_launcher_inner(_plain_words(bare, st, home))[0] or [0])[0]:]
+        if len(bare) == len(raws): break
+        raws = bare
     if not raws: return None
+    word_rows = word_rows[len(word_rows) - len(raws):]
     first = _expand_shell_word(raws[0], st, home, 1)
     cmd = os.path.basename((first[0] if first else str(raws[0] or "")).casefold())
     if cmd not in ("find", "echo", "printf", "ls") and cmd not in _PIPE_PASS: return None
@@ -1661,9 +1676,9 @@ def _awk_code_indexes(args):
     return out
 
 def _code_flags(cmdword):
-    """解释器带内嵌代码的开关：CRED_CODE_FLAGS 那一个，node 的 -p（求值后打印）和 -e 一样带着代码。"""
+    """解释器带内嵌代码的开关：CRED_CODE_FLAGS 那一个，加上同一个意思的别的写法（node 的 -p 求值后打印，也带着代码）。"""
     flag = CRED_CODE_FLAGS.get(cmdword)
-    return (flag, "-p") if cmdword == "node" else (flag,) if flag else ()
+    return ((flag,) if flag else ()) + {"node": ("-pe", "-p", "--eval", "--print"), "perl": ("-E", "-ne", "-pe", "-lne", "-lpe", "-nle", "-ple", "-ane", "-lane", "-nE"), "ruby": ("-ne", "-pe", "-lne"), "php": ("--run",)}.get(cmdword, ())
 def _interp_code_indexes(cmdword, args):
     out = set()
     for flag in _code_flags(cmdword):
@@ -1866,6 +1881,8 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
                     child = _state_copy(st)
                     _analyze_simple({"words": [(x, []) for x in replaced], "redirs": []}, child, home, target, rx, hits, True, depth + 1)
     here = [(op, w, x) for op, w, x in cmd.get("redirs") or [] if op == "<<<"]
+    if "-" in words[1:] and _stdin_program_kind(words):   # python3 - 路径：程序从标准输入来，后面的参数多半是它要读的文件
+        for w in raws[words.index("-", 1) + 1:]: _mark_path_word(hits, w, local, home, target, rx, st)
     if (pipe_from is not None or here) and (kind := _stdin_program_kind(words)):   # echo/printf 打出来的、<<< 给的文字交给 sh、python3 - 执行
         fed = "\n".join([_shell_program_text(w) for _op, w, _x in here] or [_piped_text(pipe_from, st, home)])
         if fed: _judge_stdin_program(hits, kind, fed, st, home, target, rx, depth)
@@ -2235,7 +2252,7 @@ def _skip_assignments(words):
 
 def _strip_control(words):
     w = list(words)
-    while w and w[0] in ("then", "do", "else", "elif", "if", "while", "until"): w = w[1:]
+    while w and w[0] in ("then", "do", "else", "elif", "if", "while", "until", "!"): w = w[1:]
     return w
 
 def _shell_c_command_index(words):
