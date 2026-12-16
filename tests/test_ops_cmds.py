@@ -577,6 +577,81 @@ class Cmds(Harness):
         self.assertTrue(self.b.team.held('proj'))
 
 
+class ControllerReadVisibility(Harness):
+    """主控代跑的读命令按这一轮说话人收口：同事不能借主控读别人的需求根；内部清单读法跟同一个人发斜杠命令一致。"""
+
+    def ini(self, channel, uid, name, owner, chat_type, chat):
+        return self.t.human_initiator(channel=channel, id=uid, name=name, owner=owner, chat_type=chat_type, chat_id=chat)
+
+    def root(self, title, words, ini):
+        return self.t.create_need_root(str(self.e.repo), title, words, {'message_id': 'om_' + title}, initiator=ini)
+
+    def test_need_and_tree_reads_follow_the_speaker(self):
+        mate = TT.A.MATE
+        owner_ini = self.ini('feishu', TT.A.OWNER, '小王', True, 'p2p', 'oc_p')
+        mate_ini = self.ini('feishu', mate, '同事甲', False, 'p2p', 'oc_mate')
+        owner_root = self.root('主人的需求根', '主人原话SECRET', owner_ini)
+        mate_root = self.root('同事的需求根', '同事原话VISIBLE', mate_ini)
+        ro, rm = self.t.ref(owner_root), self.t.ref(mate_root)
+        calls = [(['need', '--task', ro], ''), (['tree', '--task', ro], ''), (['need', '--task', rm], ''), (['tree', '--task', rm], '')]
+        self.turns([('查', calls)])
+        self.say('帮我查这两件', sender=mate, chat='oc_mate')
+        rs = self.receipts()[-4:]
+        self.assertFalse(rs[0]['ok'], rs); self.assertFalse(rs[1]['ok'], rs)
+        for r in rs[:2]:
+            self.assertEqual('没有这件或不归你看。', r['error'])
+            self.assertNotIn('主人原话SECRET', r['error'])
+        self.assertTrue(rs[2]['ok'], rs); self.assertTrue(rs[3]['ok'], rs)
+        self.assertIn('同事原话VISIBLE', rs[2]['msg'] + rs[3]['msg'])
+
+    def test_owner_and_member_task_read_paths_still_work(self):
+        owner_ini = self.ini('feishu', TT.A.OWNER, '小王', True, 'p2p', 'oc_p')
+        root = self.root('主人的需求根', '主人原话VISIBLE', owner_ini)
+        ref = self.t.ref(root)
+        self.turns([('查', [(['need', '--task', ref], ''), (['tree', '--task', ref], '')])])
+        self.say('帮我查这件')
+        rs = self.receipts()[-2:]
+        self.assertTrue(all(r['ok'] for r in rs), rs)
+        self.assertIn('主人原话VISIBLE', rs[0]['msg'] + rs[1]['msg'])
+        lead = self.e.wake_lead()
+        r = self.b.task_cmd({'task': lead['id'], 'type': 'task'}, 'need', {'task': ref, 'do': 'brief'})
+        self.assertIn('ok', r, r)
+        self.assertIn('主人原话VISIBLE', r['ok'])
+
+    def schedule(self):
+        made = []
+        ev = self.e.ev('x')
+        creator = {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'chat_id': ev['chat_id'], 'chat_type': 'p2p', 'key': self.b.session_key(ev)}}
+        f = {'仓库': str(self.e.repo), '时间表': '每 30 分钟', '名字': '私人晨报', '标题': '读私人邮件', '任务书': '看一眼', '范围-工具': 'Read'}
+        ok, msg = self.b.sch.create(self.t._me(), f, creator, made)
+        self.assertTrue(ok, msg)
+        return made[-1]['ref']
+
+    def read_calls(self):
+        return [(['member', '--do', 'list'], ''), (['project', '--do', 'list'], ''), (['hook', '--do', 'list'], ''), (['sched', '--do', 'list'], '')]
+
+    def test_internal_reads_match_slash_visibility_for_coworker_group_and_owner(self):
+        ref = self.schedule()
+        self.turns([('查', self.read_calls())])
+        self.say('看看内部名单', sender=TT.A.MATE, chat='oc_mate')
+        rs = self.receipts()[-4:]
+        for r in rs:
+            self.assertFalse(r['ok'], r)
+            self.assertIn('只有主人能看', r['error'])
+            self.assertNotIn('私人晨报', r['error'])
+        self.turns([('查', self.read_calls())])
+        self.say('看看内部名单', chat='oc_g', chat_type='group')
+        rs = self.receipts()[-4:]
+        for r in rs:
+            self.assertFalse(r['ok'], r)
+            self.assertIn('移步私聊', r['error'])
+            self.assertNotIn(ref, r['error'])
+        self.turns([('查', self.read_calls())])
+        self.say('看看内部名单')
+        rs = self.receipts()[-4:]
+        self.assertTrue(all(r['ok'] for r in rs), rs)
+
+
 class Boxed(Harness):
     """开一个收件格的底座：rec_refs 的测试（#283）和坏形状的测试共用。"""
     def renamed(self, new='阿新'):

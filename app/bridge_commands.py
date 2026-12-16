@@ -19,7 +19,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = T('智能体换回 Claude。')   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "initiator_can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "private_origin_task", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -191,13 +191,21 @@ def _visibility_initiator(t, pool=None, seen=None):
     return human(tasks._requester_initiator(t))
 
 
+def initiator_can_see(t, initiator):
+    """服务认定的这一轮发起人能不能看这件任务：主人看全部；非主人只看最初发起人是自己的。
+    can_see 的聊天事件口径和主控代跑命令的说话人口径共用这一个判断。"""
+    ini = tasks.clean_initiator(initiator)
+    if ini.get("type") != "human" or not ini.get("id") and not ini.get("owner"): return False
+    if ini.get("owner"): return True
+    vi = _visibility_initiator(t)
+    return vi.get("type") == "human" and bool(vi.get("id")) and vi.get("channel") == ini.get("channel") and vi.get("id") == ini.get("id")
+
+
 def can_see(t, ev):
     """这条任务能不能给发消息的人看：主人看全部；非主人只按服务认定的最初发起人认自己发起的那几件。
     不按任务落在哪个聊天看，也不按后来混进同一轮的话看：成员替人转手的活，发起人在自己的私聊里也看得到；
     同群别人发起的活不看。"""
-    if br.is_owner(ev): return True
-    ini = _visibility_initiator(t)
-    return ini.get("type") == "human" and bool(ini.get("id")) and ini.get("channel") == ev.get("channel") and ini.get("id") == ev.get("sender_id")
+    return initiator_can_see(t, {"type": "human", "channel": ev.get("channel"), "id": ev.get("sender_id"), "owner": br.is_owner(ev)})
 
 
 def can_steer(t, ev):
@@ -702,11 +710,35 @@ def slash_token(cid):
 DETAIL_CMDS = ("schedules", "schedule", "tasks", "task", "why", "allow")
 
 
+def private_origin_task(t):
+    """这件任务是不是私聊里发起的：只看服务补齐后的 origin，不看请求者身份。"""
+    return bool(isinstance(t, dict) and tasks.origin_place(t.get("origin"), t)["chat_type"] == "p2p")
+
+
+def _detail_number(text):
+    """带编号的明细命令里要写哪个任务编号；不是明细命令返回空串。"""
+    parts = text.split()
+    if br.slash_matches(text, "tree") and len(parts) == 2 and tasks.parse_ref(parts[1]): return parts[1]
+    if br.slash_matches(text, "why") and len(parts) in (2, 3) and tasks.parse_ref(parts[1]): return parts[1]
+    if br.slash_matches(text, "task"):
+        arg = parts[1:]
+        if len(arg) == 1 and tasks.parse_ref(arg[0]): return arg[0]
+        if len(arg) >= 2 and arg[0] in ("brief", "info", "diff") and tasks.parse_ref(arg[1]): return arg[1]
+    return ""
+
+
 def group_detail(ev, owner, text):
-    """主人在群里发的明细命令：/schedules、/tasks、/task、/why、/allow 不带参数或只写 list，和 /perms 一样挡回私聊
-    （清单会带主人私聊里建的定时任务标题和别处的任务）。带编号的动作（/allow pN、/task 短名#N）不归这里。不是这种返回 None。"""
+    """主人在群里发的明细命令：清单类不带参数或只写 list 挡回私聊；带编号的明细若任务是私聊起源，只回一句指路。
+    不是这种返回 None。"""
     if not owner or ev.get("chat_type") == "p2p": return None
     parts = text.split()
+    ref_text = _detail_number(text)
+    if ref_text:
+        t, cands = tasks.resolve(ref_text, tasks.all_tasks())
+        root = tasks.root_task(t) if t and not tasks.is_need_root(t) else t
+        if t and (br.private_origin_task(t) or (root and br.private_origin_task(root))):
+            return tasks.tr("task.private_origin_group")
+        return None
     if len(parts) > 2 or (len(parts) == 2 and parts[1].lower() != "list"): return None
     if not any(br.slash_matches(text, c) for c in DETAIL_CMDS): return None
     return tasks.tr("owner.group_private", cmd=slash_token(parts[0].lstrip("/")))
@@ -1890,7 +1922,7 @@ def plan_thing(ev, d, plan=None):
 
 
 def owner_dm_task(t):
-    return tasks.by_owner(t) and tasks.origin_place(t.get("origin"), t)["chat_type"] == "p2p"
+    return tasks.by_owner(t) and br.private_origin_task(t)
 
 
 def thing_line(t):
@@ -1980,6 +2012,7 @@ def v2_command(ev, text, owner):
         decider = (lambda pid: br.perm_decide(pid, "once", br.OWNER_NAME)) if owner else None
         return sch.command(tasks._me(), m.group(1), m.group(2), owner, {"key": br.session_key(ev)}, perm_decide=decider)[1]
     if br.slash_matches(text, "schedule"):
+        if re.match(r"^/schedule\s+(pause|resume|stop|approve)\s*$", text): return sch.usage(tasks._me())
         bad = re.match(r"^/schedule\s+(\S+)", text)
         if bad and bad.group(1) not in ("pause", "resume", "stop", "approve"):
             return sch.unknown_verb(tasks._me(), bad.group(1)) + "\n" + sch.usage(tasks._me())

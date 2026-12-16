@@ -395,6 +395,17 @@ class Commands(OC.Harness):
         self.assertIn('看不懂“删”', r); self.assertIn('pause、resume、stop', r)
         self.assertNotIn('tasks.py sched', r)
 
+    def test_schedule_action_without_ref_returns_usage_not_the_list(self):
+        """/schedule pause 漏写编号：回用法，不把全部定时任务清单贴出来；裸 /schedule 仍是有意设计的清单。"""
+        ref = self.made()
+        for verb in ('pause', 'resume', 'stop', 'approve'):
+            with self.subTest(verb=verb):
+                r = self.b.task_command(self.e.ev('/schedule ' + verb, chat='oc_g', chat_type='group'))
+                self.assertIn('你能发：', r)
+                self.assertNotIn(ref, r)
+        r = self.b.task_command(self.e.ev('/schedule', chat='oc_p', chat_type='p2p'))
+        self.assertIn(ref, r, '裸 /schedule 照 #97 回清单和用法')
+
 
 OC_HANDOFF = ('转了', [(['handoff', '--project', 'proj', '--title', '处理定时任务'], '处理定时任务')])
 

@@ -3315,6 +3315,44 @@ class ChatTaskDisplayEnTest(unittest.TestCase):
         self.assertNotIn('试点', out); self.assertNotIn('pilot', out.lower())
 
 
+class PrivateOriginDetailTest(unittest.TestCase):
+    """主人在群里点编号看明细：私聊起源的任务只回一句指路，任务书、标题和原话不进群；群里起源的照旧。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def group_cmd(self, text):
+        return self.b.task_command(self.e.ev(text, chat='oc_g', chat_type='group'))
+
+    def test_private_origin_numbered_details_bounce_in_group(self):
+        t = self.e.task(title='私聊里的标题', brief='私聊任务书SECRET', owner=True)
+        r = self.t.ref(t)
+        for cmd in (f'/task {r}', f'/task info {r}', f'/task brief {r}', f'/task diff {r}', f'/why {r}', f'/tree {r}'):
+            with self.subTest(cmd=cmd):
+                out = self.group_cmd(cmd)
+                self.assertEqual('这件是私聊里派的，到私聊里看。', out)
+                self.assertNotIn('私聊里的标题', out); self.assertNotIn('私聊任务书SECRET', out)
+        out = self.b.task_command(self.e.ev(f'/task brief {r}', chat='oc_p', chat_type='p2p'))
+        self.assertIn('私聊任务书SECRET', out, '主人回到私聊照旧能看')
+
+    def test_private_need_root_tree_and_why_bounce_in_group(self):
+        ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        root = self.t.create_need_root(str(self.e.repo), '私聊需求根', '私聊原话SECRET', {'message_id': 'om_secret'}, initiator=ini)
+        r = self.t.ref(root)
+        for cmd in (f'/tree {r}', f'/why {r}'):
+            with self.subTest(cmd=cmd):
+                out = self.group_cmd(cmd)
+                self.assertEqual('这件是私聊里派的，到私聊里看。', out)
+                self.assertNotIn('私聊需求根', out); self.assertNotIn('私聊原话SECRET', out)
+
+    def test_group_origin_details_still_visible_in_group(self):
+        t = self.e.task(title='群里派的活', brief='群里的任务书', owner=True, chat='oc_g', chat_type='group')
+        r = self.t.ref(t)
+        self.assertIn('群里的任务书', self.group_cmd(f'/task brief {r}'))
+        self.assertIn('群里派的活', self.group_cmd(f'/task {r}'))
+        self.assertNotEqual('这件是私聊里派的，到私聊里看。', self.group_cmd(f'/why {r}'))
+
+
 class TaskNotFoundTest(unittest.TestCase):
     """体验批 C：/task 找不到时说清找的是哪个写法，列最近动过的 5 个相近任务，给下一步；别处的任务不外露。"""
 

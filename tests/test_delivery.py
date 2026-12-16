@@ -221,6 +221,20 @@ class DeliveryTurnTest(V2Base):
         p = self.e.inst / 'state' / 'tasks' / str(t['id']) / 'inbox.jsonl'
         return p.read_text(encoding='utf-8') if p.exists() else ''
 
+    def test_wecom_owner_private_delivery_turn_marks_private(self):
+        """企业微信主人私聊键是 wx:p2p:，投递轮照样算私聊：FCB_OWNER、FCB_PRIVATE 都是 1。"""
+        self.e.b.FEISHU_ON = False
+        self.e.b.WECOM = dict(self.e.b.WECOM, enabled=True, owner_userid='boss')
+        origin = {'channel': 'wecom', 'chat_id': 'boss', 'chat_type': 'p2p', 'message_id': 'm1', 'key': 'wx:p2p:boss'}
+        requester = {'channel': 'wecom', 'id': 'boss', 'name': '小王', 'owner': True}
+        t = self.task(owner=True, origin=origin, requester=requester)
+        sender = self.e.t.dl.task_sender(self.tk, self.e.t.load(t['id']))
+        self.e.t.dl.submit(self.tk, sender, '主控', '节点', 'WXPRIV-节点')
+        self.e.tick()
+        turn = [x for x in self.e.streams if 'WXPRIV-节点' in x['prompt']]
+        self.assertTrue(turn, '投递轮要真的叫起来')
+        self.assertEqual((turn[-1]['env'].get('FCB_OWNER'), turn[-1]['env'].get('FCB_PRIVATE')), ('1', '1'))
+
     def test_controller_turn_at_hop_limit_does_not_forward(self):
         """投递轮到了跳数上限：主控回复里的 [任务指令] 不再转给任务（不然任务、成员、主控能一直绕圈）。"""
         t = self.task(hop=2)

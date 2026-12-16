@@ -1386,6 +1386,39 @@ class TriggerTest(Base):
         self.assertIn('当 gh 的事件含“@me”时，交给Max做“有人提到就回”', listed)
         self.assertIn('沿用Max之前的经验', listed); self.assertNotIn('→', listed)
 
+    def member_ctx(self, name='Max'):
+        return {'by': name, 'project': 'proj', 'write': True, 'caller': name, 'notify': lambda s: None,
+                'creator': {'owner': False, 'private': False, 'name': name,
+                            'origin': {'channel': 'feishu', 'chat_id': 'oc_mate', 'chat_type': 'p2p', 'key': 'p2p:oc_mate'}}}
+
+    def action_chain(self, t):
+        return self.t._mod('actions').who(self.me, {'task': t['id']})[1]
+
+    def test_member_created_webhook_trigger_records_creator_and_is_not_owner_chain(self):
+        """成员自己挂的 webhook 触发器记创建者；触发出来的任务里的动作按同事链要批，不再一律按主人链免批。"""
+        self.add('Max', line='运营')
+        ok, msg = self.cmd('trigger', self.member_ctx(), do='add', member='Max', source='gh', match='@me', session='接着', text='有人提到就回')
+        self.assertTrue(ok, msg)
+        w = [x for x in self.t._mod('webhook').watches(str(self.e.inst)) if x.get('member') == 'Max'][-1]
+        self.assertEqual((w.get('creator') or {}).get('owner'), False, w)
+        self.assertEqual((w.get('creator') or {}).get('member'), 'Max', w)
+        self.b.watch_fire(w, 'gh', {'delivery': 'd-member'}, b'{"text":"hi @me"}')
+        t = [x for x in self.t.all_tasks() if x.get('member') == 'Max'][-1]
+        self.assertFalse(self.action_chain(t), '成员创建的 webhook 触发器不能算主人链')
+
+    def test_owner_created_and_legacy_webhook_triggers_keep_owner_chain(self):
+        """主人挂的 webhook 触发器照旧是主人链；没有创建者和触发器编号的老任务也照旧，不突然停掉。"""
+        self.add('Max', line='运营')
+        ok, msg = self.cmd('trigger', do='add', member='Max', source='gh', match='@me', session='接着', text='有人提到就回')
+        self.assertTrue(ok, msg)
+        w = [x for x in self.t._mod('webhook').watches(str(self.e.inst)) if x.get('member') == 'Max'][-1]
+        self.assertEqual((w.get('creator') or {}).get('owner'), True, w)
+        self.b.watch_fire(w, 'gh', {'delivery': 'd-owner'}, b'{"text":"hi @me"}')
+        t = [x for x in self.t.all_tasks() if x.get('member') == 'Max'][-1]
+        self.assertTrue(self.action_chain(t))
+        legacy = self.e.task(member='Max', owner=False, requester={'channel': 'feishu', 'id': 'trigger', 'name': '触发器（Max）', 'owner': False})
+        self.assertTrue(self.action_chain(legacy), '认不出创建者的老触发任务照旧')
+
     def test_no_project_lead_means_triggers_do_not_start_runs(self):
         """9.4 第 4 条（不变量 6）：挂了成员的定时任务、外部事件（还有评审）起的任务也要项目有主负责人；没有就不开工，记决策，不算触发过；
         定时任务提醒主人一次，外部事件 1 小时内只提醒主人一次。有了主负责人再来就开工。"""
