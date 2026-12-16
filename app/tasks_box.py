@@ -514,6 +514,8 @@ def _sandbox(t, inst=True):
     st = os.path.join(tk.ROOT, "state")
     fs = tk.box_files(t, ag.boxed)
     a += ["--tmpfs", st] + sum((["--ro-bind", p, p] for p in dict.fromkeys(x for x in (tk.tdir(t["id"]), os.path.dirname(t["scope"])) if os.path.isdir(x))), [])
+    vis = os.path.join(st, "gh-visibility.json")   # 仓库可见性缓存（只有仓库地址、公开还是私有、时间）只读放进箱：箱里的 tasks.py mr 先自己判可见性，私有、内部仓库不等服务扫
+    if os.path.isfile(vis) and not os.path.islink(vis): a += ["--ro-bind", vis, vis]
     a += ["--bind", fs["outbox.jsonl"], fs["outbox.jsonl"]] + ([] if ag.boxed else ["--bind", fs["claude.json"], os.path.join(home, ".claude.json")])
     a += sum((["--ro-bind", "/dev/null", fs[n]] for n in (".lock", ".outbox.lock")), [])   # 只读文件也能加锁：看得见就能占着锁卡住服务
     for w in tk.T.get("sandbox_write") or []:   # 实例配置里额外给定时运行写的目录（构建缓存之类）
@@ -660,6 +662,11 @@ def _outbox_do(t, r):
     raise ValueError(T('不认识的请求 {0}', op))
 
 
+def _too_long_ack(tid, rid):
+    """超长被丢的那一行：行首取得到请求号就回一条“太长”（ok 是假），箱里那边不用干等到超时；取不到就只记决策日志。上限不放宽（outbox.LINE_MAX）。"""
+    if not rid: return
+    tk._outbox_ack(tid, {"rid": rid, "op": ""}, False, T('这一行太长，服务没办：发件箱一行最多 {0}KB。把内容删短或分成几条再提交。', tk.outbox.LINE_MAX // 1024))
+
 def _slow_outbox_row(r):
     """要在慢命令通道里办的发件箱行：动作可能几分钟；带 --grep 的分页读会把正则交给匹配子进程，也可能跑满时限；
     mr_scan 在可见性缓存过期时要现查 gh repo view，走网络，不能占着服务的节拍。"""
@@ -684,6 +691,7 @@ def outbox_drain(tid, slow=None, budget=None):
             off = offset()
             rows, end = outbox.tail(os.path.join(d, "outbox.jsonl"), off)
             done = outbox.handled(d)   # 办过的、认领了还在跑的
+            start = off   # 当前这一行在文件里的起点：超长被丢的那一行，从行首取请求号
             for line, pos in rows:
                 if budget and n and time.time() - t0 > budget: break
                 n += 1
@@ -706,8 +714,10 @@ def outbox_drain(tid, slow=None, budget=None):
                         tk._acting(tid, -1); tk._outbox_ack(tid, r, False, T('没跑：服务起不了线程（{0}），过一会儿再提交一次', e))
                 except ValueError as e:
                     tk.decide(T('发件箱坏行'), task=tid, why=str(e)[:200])
+                    if line is None: _too_long_ack(tid, outbox.head_rid(os.path.join(d, "outbox.jsonl"), start))
                 finally:
                     if not stop: fsio.write(os.path.join(d, "outbox.off"), str(pos))
+                    start = pos
             if end != off and not rows: fsio.write(os.path.join(d, "outbox.off"), str(end))
     finally:
         for fn in later: fn()   # 锁放了再跑

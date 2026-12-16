@@ -2,7 +2,8 @@
 """定时运行的发件箱：沙箱里的请求（投递、动作、设备租约、收件箱回执）写进来，服务在箱外按任务范围校验后执行，再写回执。
 
 Input:  state/tasks/<id>/outbox.jsonl（箱里唯一可写的状态文件，每行一个请求，带随机的 rid）
-Output: request() 给箱里用：写一行，等服务的回执（outbox.ack.jsonl，箱里只读），等不到返回 None；
+Output: request() 给箱里用：写一行，等服务的回执（outbox.ack.jsonl，箱里只读），等不到返回 None；post()、wait_for() 给分几段发的请求用（都写完再一起等）；
+        head_rid() 给服务用：超长被丢的那一行，行首取得到请求号才回“太长”；
         tail()、acked()、ack() 给服务用：按字节偏移读新行（偏移存在箱里写不到的 outbox.off），不截断、不加锁，箱里卡不住服务
 Pos:    tasks.py（命令行、outbox_drain）和 devices.py（设备租约）按文件路径加载。归属只看是哪个任务的发件箱，不信行里的字段
 """
@@ -81,18 +82,35 @@ def handled(tdir):
     return out
 
 
-def request(tdir, req, wait=30):
-    """箱里用：写一条请求，等服务的回执。返回回执 {"ok", "msg"}，没等到返回 None（没记下，不能当成功）。"""
+def post(tdir, req, wait=30):
+    """箱里用：只写一条请求，返回请求号，不等回执（分几段发的请求用：都写完再一起等，见 wait_for）。"""
     rid = uuid.uuid4().hex
     fd = os.open(os.path.join(tdir, "outbox.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
-    try: os.write(fd, ("\n" + json.dumps(dict(req, rid=rid, **({"ts": time.time(), "wait": wait} if req.get("op") == "act" else {})), ensure_ascii=False) + "\n").encode())   # 先换行：前面就算有半行垃圾也不粘在一起
+    try: os.write(fd, ("\n" + json.dumps({"rid": rid, **{k: v for k, v in req.items() if k != "rid"}, **({"ts": time.time(), "wait": wait} if req.get("op") == "act" else {})}, ensure_ascii=False) + "\n").encode())   # 先换行：前面就算有半行垃圾也不粘在一起；请求号放行首：这一行太长被服务丢掉时，服务从行首取得到它（head_rid），回一条“太长”
     finally: os.close(fd)
-    end = time.time() + wait
+    return rid
+
+def wait_for(tdir, rid, until):
+    """箱里用：等到 until 这个时刻（time.time() 的秒数）为止，等 rid 的回执。返回回执 {"ok", "msg"}，没等到返回 None（没记下，不能当成功）。"""
     while True:
         a = acked(tdir, rid)
         if a: return a
-        if time.time() >= end: return None
+        if time.time() >= until: return None
         time.sleep(0.3)
+
+def request(tdir, req, wait=30):
+    """箱里用：写一条请求，等服务的回执。返回回执 {"ok", "msg"}，没等到返回 None（没记下，不能当成功）。"""
+    return wait_for(tdir, post(tdir, req, wait), time.time() + wait)
+
+def head_rid(path, start):
+    """发件箱里从字节偏移 start 起的那一行太长、要被丢掉时，从行首安全取请求号：只认开头就是 {"rid": "<32 位十六进制>", 的行（请求号是箱里协议自己写的，
+    不是任务给的内容），取不到返回 None。服务拿到它才回“太长”的回执，箱里不至于干等。"""
+    try: fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError: return None
+    with os.fdopen(fd, "rb") as f:
+        f.seek(start); head = f.read(96).lstrip(b"\r\n")   # 前面隔开的空行不算这一行的内容
+    m = re.match(rb'\{"rid": "([0-9a-f]{32})",', head)
+    return m.group(1).decode("ascii") if m else None
 
 
 def tail(path, off):

@@ -308,6 +308,23 @@ class OutboxBatchTest(Box):
         with unittest.mock.patch.object(self.t, 'mr_scan_wire', return_value=''): held[0]()
         self.assertEqual([a['ok'] for a in self.acks()], [True])
 
+    def test_too_long_line_gets_a_receipt_only_when_the_rid_is_at_the_head(self):
+        """超长的行照旧丢（一行 64KB 的上限不放宽）：行首就是请求号的，服务回一条“太长”（ok 是假），箱里不用干等到超时；
+        行首取不到请求号的不回，只记决策日志；前后的行照常办。"""
+        with open(self.d / 'outbox.jsonl', 'ab') as f:
+            f.write(b'\n{"rid": "' + b'c' * 32 + b'", "op": "send", "to": "\xe8\xae\xb0\xe5\xbd\x95", "kind": "\xe7\x95\x99\xe8\xa8\x80", "text": "' + b'x' * self.t.outbox.LINE_MAX + b'"}\n')
+            f.write(b'{"op": "send", "text": "' + b'y' * self.t.outbox.LINE_MAX + b'", "rid": "' + b'd' * 32 + b'"}\n')
+        self.write([{'op': 'send', 'to': '记录', 'kind': '留言', 'text': '垫一行', 'rid': '1' * 32}])
+        self.t.outbox_drain(self.run_['id'])
+        acks = self.acks()
+        self.assertEqual([(a['rid'][0], a['ok']) for a in acks], [('c', False), ('1', True)])
+        self.assertIn('太长', acks[0]['msg']); self.assertIn('64KB', acks[0]['msg'])
+        self.assertEqual(self.t.outbox_drain(self.run_['id']), 0)   # 丢掉的那两行不留到下一拍
+        self.assertEqual(self.t.outbox.head_rid(self.d / 'outbox.jsonl', 0), 'c' * 32, '前面隔开的空行不算这一行的内容')
+        with open(self.d / 'outbox.jsonl', 'ab') as f: f.write(b'half garbage{"rid": "' + b'e' * 32 + b'", "op": "send", "text": "' + b'z' * self.t.outbox.LINE_MAX + b'"}\n')
+        self.assertEqual(self.t.outbox.head_rid(self.d / 'outbox.jsonl', self.d.joinpath('outbox.jsonl').stat().st_size - self.t.outbox.LINE_MAX - 80), None)   # 行首有别的字：取不到就是取不到
+        self.assertEqual(self.t.outbox_drain(self.run_['id']), 1); self.assertEqual([(a['rid'][0], a['ok']) for a in self.acks()], [('c', False), ('1', True)])
+
     def test_flood_does_not_hold_delivery(self):
         self.write([{'op': 'send', 'to': '主控', 'kind': '留言', 'text': f'FLOOD-{i}', 'rid': f'{i:032x}'} for i in range(3000)])
         t2 = self.e.task(owner=True, title='别的')

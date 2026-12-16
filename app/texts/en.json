@@ -2678,5 +2678,8 @@
   "发件箱这条请求的字段不对": "the fields of this outbox request are not right",
   "合并请求没建成：{0}": "The merge request was not created: {0}",
   "服务已推送这个任务的分支，合并请求没建成：{0}": "the service pushed this task's branch, but the pull request was not created: {0}",
-  "{0} 的合并请求正文最多 {1} 个字符，现在有 {2} 个，没建。把正文删短再跑；分支和已推的代码没动。": "A {0} merge request body can have at most {1} characters; this one has {2}, so it was not created. Shorten the body and run again; the branch and the pushed code are untouched."
+  "{0} 的合并请求正文最多 {1} 个字符，现在有 {2} 个，没建。把正文删短再跑；分支和已推的代码没动。": "A {0} merge request body can have at most {1} characters; this one has {2}, so it was not created. Shorten the body and run again; the branch and the pushed code are untouched.",
+  "这一行太长，服务没办：发件箱一行最多 {0}KB。把内容删短或分成几条再提交。": "This line is too long, so the service did not run it: an outbox line can be at most {0}KB. Shorten the content or split it into several requests.",
+  "公开仓库的合并请求没建成：正文太长，服务没法一段一段扫（最多 {0} 段，现在要 {1} 段）。把正文删短再跑；分支和已推的代码没动。": "The public merge request was not created: the body is too long for the service to scan piece by piece (at most {0} pieces, this one needs {1}). Shorten the body and run again; the branch and the pushed code are untouched.",
+  "公开仓库的合并请求没建：标题太长，服务扫正文的一行装不进发件箱（一行最多 {0}KB）。把标题删短再跑。": "The public merge request was not created: the title is too long for even one line of the body to fit in an outbox line (at most {0}KB per line) for the service to scan. Shorten the title and run again."
 }

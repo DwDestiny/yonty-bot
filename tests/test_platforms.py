@@ -934,6 +934,69 @@ class MrPublicPostGuardTest(TasksCase):
         (self.inst / 'state' / 'private-names.json').unlink()
         self.assertIn('服务已推送分支并建草稿合并请求：', self.t.agent_publish(dict(t, branch='bot/x-ok'), self.CLEAN))
 
+    def test_inside_a_sandbox_visibility_is_judged_first_so_private_repos_do_not_wait(self):
+        """箱里先自己判可见性：私有、内部仓库直接建，不扫、不换、不等服务；查不到（缓存看不到、gh 不答）或公开才请服务扫；云效照旧不扫不等。"""
+        dirty = self.mr(title='构建失败', body='报告人 ' + self.COLLEAGUE)
+        for vis in ('private', 'internal'):
+            self.visibility('a/b', vis)
+            with mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'request') as ask:
+                self.assertEqual(self.t.create_mr(dirty), self.CREATED); ask.assert_not_called()
+        self.visibility('a/b', None); calls = self.gh_calls()   # 缓存里没有、gh 答不出：按公开算，现问一次 gh 再请服务扫
+        with mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'request', return_value={'ok': True, 'msg': ''}) as ask:
+            self.assertEqual(self.t.create_mr(self.mr()), self.CREATED)
+        self.assertEqual((ask.call_count, [c['argv'][:2] for c in calls()]), (1, [['repo', 'view'], ['pr', 'create']]))
+        http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7, 'detailUrl': 'https://codeup.example/mr/7'}]); self.origin(CU_URL)
+        with mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'request') as ask:
+            self.assertTrue(self.t.create_mr(self.mr(branch='bot/x', title='由 ' + self.OWNER, body='报告人 ' + self.COLLEAGUE)).startswith('草稿合并请求 !7')); ask.assert_not_called()
+
+    def _scan_reqs(self, body, title='构建失败'):
+        return self.t._mr_scan_reqs('https://github.com/a/b.git', 'bot/x-1', '', title, body)
+
+    def test_big_body_goes_to_the_service_in_line_sized_pieces(self):
+        """箱里的正文装不进发件箱一行（64KB，上限不放宽）：按行切成几段各发一条，每段一行装得下，行号接着算；
+        几段一起写进去再一起等（总共最多等 30 秒，不是每段 30 秒）；一段没等到、服务说太长都按没建成拦；段数有上限。"""
+        line = 'clean log line\n' * 4300   # 6.45 万字符，转成 JSON 一行超过 64KB
+        reqs = self._scan_reqs(line)
+        self.assertGreater(len(reqs), 1); self.assertEqual(''.join(r['body'] for r in reqs), line)   # 按行切：不丢、不重
+        n = 1
+        for r in reqs:
+            self.assertEqual((r['line'], r.get('skip', 0)), (n, 0)); n += r['body'].count('\n')
+            self.assertEqual({k: v for k, v in r.items() if k not in ('body', 'line')}, {'op': 'mr_scan', 'url': 'https://github.com/a/b.git', 'branch': 'bot/x-1', 'target': '', 'title': '构建失败'})
+            self.assertLessEqual(len(json.dumps(dict(r, rid='0' * 32), ensure_ascii=False).encode()), self.t.outbox.LINE_MAX)
+        small = '报告人 ' + self.COLLEAGUE
+        self.assertEqual(self._scan_reqs(small), [{'op': 'mr_scan', 'url': 'https://github.com/a/b.git', 'branch': 'bot/x-1', 'target': '', 'title': '构建失败', 'body': small}])   # 装得下：还是一条，形状照旧
+        self.visibility('a/b', 'PUBLIC'); posted, untils, first = [], [], []
+        def post(_d, r, w=30): posted.append(r); first.append(time.time()); return 'p%d' % len(posted)
+        def wait_for(_d, rid, end): untils.append(end); return {'ok': True, 'msg': ''}
+        with mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'request', side_effect=AssertionError('装不下的正文还走单条请求')), \
+             mock.patch.object(self.t.outbox, 'post', side_effect=post), mock.patch.object(self.t.outbox, 'wait_for', side_effect=wait_for):
+            self.assertEqual(self.t.create_mr(self.mr(title='构建失败', body=line)), self.CREATED)
+        self.assertEqual(len(posted), len(reqs)); self.assertEqual(len(set(untils)), 1); self.assertLessEqual(untils[0] - first[0], 30)   # 从写第一段算起最多等 30 秒
+        for answer, said in ((None, '等了 30 秒没等到回执'), ({'ok': False, 'msg': '这一行太长，服务没办'}, '这一行太长，服务没办')):
+            posted.clear()   # 请求号从 p1 重新编：第二段是 p2
+            with self.subTest(answer=answer), mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'post', side_effect=post), \
+                 mock.patch.object(self.t.outbox, 'wait_for', side_effect=lambda _d, rid, end, a=answer: a if rid.endswith('2') else {'ok': True, 'msg': ''}):
+                self.assertIn(said, self.refused(self.t, self.mr(title='构建失败', body=line)))
+        huge = ('a' * 70000 + '\n') * 20   # 每一行都装不进：要的段数过了上限
+        need = len(self._scan_reqs(huge)); self.assertGreater(need, self.t.MR_SCAN_PARTS)
+        with mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'post', side_effect=AssertionError('段数过了上限还往发件箱写')):
+            why = self.refused(self.t, self.mr(title='构建失败', body=huge))
+        self.assertIn('正文太长，服务没法一段一段扫（最多 32 段', why); self.assertIn('现在要 %d 段' % need, why)
+
+    def test_name_straddling_a_cut_is_scanned_once_with_the_right_line_number(self):
+        """单行超长按固定长度切、两段之间留重叠：正好跨在切口上的名字要扫到，整处落在重叠里的只报一次，行号还是它在整篇里的行号。"""
+        self.visibility('a/b', 'PUBLIC'); self.names()
+        cut = len(self._scan_reqs('a' * 90000)[0]['body'])   # 全是字母时第一段的切口
+        for start in (cut - 4, cut - 20):   # 跨在切口上；整处落在重叠里
+            one = 'a' * start + self.COLLEAGUE + 'a' * 9000
+            reqs = self._scan_reqs(one)
+            self.assertGreater(len(reqs), 1); self.assertGreater(reqs[1]['skip'], 0)
+            got = [self.t.mr_scan_wire(dict(r, rid='f' * 32)) for r in reqs]
+            self.assertEqual(sum('同事真名' in g for g in got), 1, 'start=%d' % start)
+            self.assertTrue(any('正文第 7 行里有同事真名' in self.t.mr_scan_wire(dict(r, rid='f' * 32)) for r in self._scan_reqs('x\n' * 6 + one)[1:]), 'start=%d' % start)   # 前面还有 6 行：行号接着算
+        with self.assertRaises(ValueError): self.t.mr_scan_wire({'op': 'mr_scan', 'url': 'https://github.com/a/b.git', 'branch': 'b', 'target': '', 'title': 't', 'body': 'x', 'line': 0})
+        with self.assertRaises(ValueError): self.t.mr_scan_wire({'op': 'mr_scan', 'url': 'https://github.com/a/b.git', 'branch': 'b', 'target': '', 'title': 't', 'body': 'x', 'skip': True})
+
     def test_service_side_of_mr_scan_reads_the_real_names_and_never_exits(self):
         """服务这边办发件箱的 mr_scan（mr_scan_wire）：箱外读得到名字文件，按同一份判法回原因；没命中、私有仓库回空串。
         名字文件坏了回拦下的话而不抛 SystemExit（这是在服务的发件箱里跑的，抛出去会打断巡检）；字段不对才报错。"""
