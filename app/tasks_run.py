@@ -980,13 +980,13 @@ def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
     blocked = ""
-    try: t = tk.member_caught_up(t)   # 没开工就换了人的：档案、权限范围、用的智能体按现在的成员重算（记录上换人时只改了 member）。放在最前面：下面取智能体、起云端会话都要用重算以后的
+    try: t = tk.member_caught_up(t)   # 没开工就换了人的：档案、范围、智能体按现在的成员重算；下面取智能体、起云端会话都要用重算以后的
     except ValueError as e: blocked = str(e)   # 新成员那家装不下这个模型：不开工，走下面失败关闭那一条，原因写进失败回报
-    if no := (blocked or tk.scope_owner_gone(t)):   # 成员任务：成员已退场、成员表读坏，失败关闭——不开工、不补范围（P1b MR3）；成员表里没有记录的名字不拦
+    if no := (blocked or tk.scope_owner_gone(t)):   # 成员已退场、成员表读坏：失败关闭，不开工、不补范围
         tk.update(tid, status="failed")
         tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=no))
         return
-    if why := tk.scope_unreadable(t):   # 带范围的任务、范围文件删了、坏了、没权限读：开工前就拒，不发开工、不建工作树（以前先发开工，到搭沙箱才失败）
+    if why := tk.scope_unreadable(t):   # 范围文件读不了：开工前就拒，不发开工、不建工作树
         tk.update(tid, status="failed")
         tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=why))
         return
