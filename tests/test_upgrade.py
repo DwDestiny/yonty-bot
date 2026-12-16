@@ -213,7 +213,7 @@ class ReceiptTest(unittest.TestCase):
     def test_old_upgrade_record_without_new_fields_still_reports(self):
         self.b.META.update(version='6.0.0', builds=20, commit='a66f72b26ebd16a75d722a27a84b59eb60840aec')
         text = self.tick(**{'from': '1.0.0', 'to': '1.0.1', 'commit': 'abc123', 'agents_probed': True})
-        self.assertIn('升级好了：1.0.0 → 1.0.1（abc123）', text)
+        self.assertIn('升级好了：从 1.0.0 升到 1.0.1（abc123）', text)
 
     def test_english_receipts_and_status(self):
         e = A.Inst(self, cfg_patch=lambda cfg: cfg.update(language='en'))

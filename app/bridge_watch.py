@@ -48,15 +48,13 @@ def _up_label(up, side, meta, lang=None):
     return tasks.i18n.version_label(ver, builds, commit or "", lang)
 
 
-def _new_upgrade_record(up):
-    """升级记录里有没有新代码记的 builds/commit 新字段；老记录回执保持原来的箭头写法。"""
-    return any(k in (up or {}) for k in ("from_builds", "old_builds", "to_builds", "new_builds", "from_commit", "old_commit", "to_commit", "new_commit"))
-
-
-def _up_range(up, meta):
-    old = _up_label(up, "from", meta) if (up or {}).get("from") else ""
-    new = _up_label(up, "to", meta)
-    return old, new
+def _up_text(up, meta, kind):
+    """升级回执里“从哪升到哪”那一句，六种状态都走这里，不分新老记录。kind：announce（测试过了）、done（升好了）、attempted（没成或回滚了，本来要升到哪）。
+    记录里没有旧值（老版本的升级单元写的）只写新的；没成而且还没走到知道目标版本那一步的，没有这一句。"""
+    up = up or {}
+    if kind == "attempted" and not up.get("to"): return ""
+    old, new = _up_label(up, "from", meta), _up_label(up, "to", meta)
+    return tasks.tr("upgrade." + kind + "_range", old=old, new=new) if old else tasks.tr("upgrade." + kind + "_new", new=new)
 
 
 def upgrade_launch(ev, source="chat"):
@@ -511,22 +509,11 @@ def upgrade_tick():
     if st == "announce" and not up.get("announced"):
         with br.lock: busy = br.inflight
         if busy and time.time() - up.get("updated", 0) < 600: return   # 有对话在跑：等它说完再重启，最多等 10 分钟
-        old_l, new_l = _up_range(up, br.META)
-        if _new_upgrade_record(up):
-            announce = tasks.tr("upgrade.announce_range", old=old_l, new=new_l) if old_l else tasks.tr("upgrade.announce_new", new=new_l)
-        elif not old_l: announce = tasks.tr("upgrade.announce_new", new=new_l)   # 老版本的升级单元写的记录，没有旧值：只写新的
-        else:
-            announce = T('测试过了，{0} → {1}，马上重启，起来后告诉你。', old_l, new_l)
-        br.say_origin(o, br.upgrade_report_text(up, announce + (T('\n还有对话没跑完，重启后接着说。') if busy else "")), "upa")
+        br.say_origin(o, br.upgrade_report_text(up, _up_text(up, br.META, "announce") + (T('\n还有对话没跑完，重启后接着说。') if busy else "")), "upa")
         up["announced"] = True; br.save(br.UPGRADE_FILE, up); return
     if st not in br.UP_FINAL: return
     if st == "done":
-        old_l, new_l = _up_range(up, br.META)
-        if _new_upgrade_record(up):
-            text = tasks.tr("upgrade.done_range", old=old_l, new=new_l) if old_l else tasks.tr("upgrade.done_new", new=new_l)
-        elif not old_l: text = tasks.tr("upgrade.done_new", new=new_l)
-        else:
-            text = tasks.tr("upgrade.done_arrow", old=old_l, new=new_l)
+        text = _up_text(up, br.META, "done")
         left = up.get("rules_left") or []
         # 没合进的守则基线不前移，下次升级还会列出同一批：回执只报这一次新出现的，以前报过的不再重复；全量留在生成记录里，/status 里数一行。
         # 第一次带这条的升级跑的是旧 upgrade.py，记录里没有 rules_left_new：新服务起来后看生成记录（scaffold 写的）；那里也没有就都当新的
@@ -556,9 +543,9 @@ def upgrade_tick():
         key = "upgrade.rolledback_ok" if recovered else "upgrade.rolledback_bad"
         text = br.tasks.tr(key, version=tasks.i18n.version_label(br.META, lang=tasks.LANG), detail=clean_upgrade_detail(up.get("detail")) or br.tasks.tr("upgrade.error_unknown"))
     else: text = br.tasks.tr("upgrade.failed_current", version=tasks.i18n.version_label(br.META, lang=tasks.LANG), detail=clean_upgrade_detail(up.get("detail")) or br.tasks.tr("upgrade.error_unknown"))
-    if st in ("rolled_back", "failed") and _new_upgrade_record(up):
-        old_l, new_l = _up_range(up, br.META)
-        if old_l and new_l: text += "\n" + tasks.tr("upgrade.attempted_range", old=old_l, new=new_l)
+    if st in ("rolled_back", "failed"):
+        went = _up_text(up, br.META, "attempted")
+        if went: text += "\n" + went
     flaky = up.get("flaky_tests") or []
     if flaky: text += "\n" + tasks.tr("upgrade.flaky_tests", files=("、" if tasks.LANG == "zh" else ", ").join(flaky))
     br.say_origin(o, br.upgrade_report_text(up, text), "up" + st[:2] + str(int(up.get("requested", 0)))[-6:])
