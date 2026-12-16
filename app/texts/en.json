@@ -215,7 +215,6 @@
   "Agent 程序：": "Agent programs: ",
   "Agent（harness），不写用 claude": "Agent (harness); defaults to claude if omitted",
   "CI 或全量测试挂了": "CI or the full test suite failed",
-  "Claude Code {0} → {1}（测试和缓存检查都过了）": "Claude Code {0} -> {1} (tests and cache check passed)",
   "Claude Code 没下好：": "Claude Code was not downloaded successfully: ",
   "Claude {0}额度": "Claude {0} quota ",
   "Claude 异常退出（rc={0}）": "Claude exited abnormally (rc={0})",
@@ -2594,7 +2593,6 @@
   "，申请时写的是 {0}": ", requested as {0}",
   "，结束原因 {0}": ", exit reason {0}",
   "，要显卡": ", GPU required",
-  "，要跑完整测试和缓存检查，十来分钟。": ", it runs the full test suite and the cache check, which takes about ten minutes.",
   "，详情看 {0}": ", see {0} for details",
   "，负责人没改": ", unchanged by the lead",
   "，跑到 {0}": ", at {0}",
@@ -2701,5 +2699,11 @@
   "提交说明扫描：这次要推的提交说明太长，服务没法一段一段扫（最多 {0} 段，现在要 {1} 段），已拦下这次推送。请主人先看一眼说明里没有私人信息，再替这个分支推。": "Commit message scan: the commit messages to push are too long for the service to scan in parts (at most {0} parts, {1} needed); this push was blocked. Ask the owner to check that the messages carry no private information, then push this branch for you.",
   "提交说明扫描：实例的同事、群名字文件（state/private-names.json）读不了（{0}），没法确认这次要推的提交说明里没有私人信息，已拦下这次推送。请主人看一下这个文件。": "Commit message scan: the instance's colleague and group name file (state/private-names.json) cannot be read ({0}). There is no way to confirm these commit messages carry no private information; this push was blocked. Ask the owner to look at this file.",
   "正文第 {0} 行等共 {1} 行里都有{2}": "lines {0} and {1} lines in all in the body have {2}",
-  "分支 {0} 没推上去：这次要推的提交，说明里带了实例的私人信息，推送前钩子拦下了，提交历史没有改写，分支也没推。下一步：在任务工作树里按下面说的改提交说明再推一次；成员已经收工，请主人改或者派新任务。\n{1}": "Branch {0} was not pushed: a commit being pushed mentions the instance's private information in its message. The pre-push hook blocked it; the commit history was not rewritten and the branch was not pushed. Next step: fix the commit messages as described below in the task worktree and push again. The member has finished, so the owner should fix it or dispatch a new task.\n{1}"
+  "分支 {0} 没推上去：这次要推的提交，说明里带了实例的私人信息，推送前钩子拦下了，提交历史没有改写，分支也没推。下一步：在任务工作树里按下面说的改提交说明再推一次；成员已经收工，请主人改或者派新任务。\n{1}": "Branch {0} was not pushed: a commit being pushed mentions the instance's private information in its message. The pre-push hook blocked it; the commit history was not rewritten and the branch was not pushed. Next step: fix the commit messages as described below in the task worktree and push again. The member has finished, so the owner should fix it or dispatch a new task.\n{1}",
+  "stream-json 输出里没有：{0}；输出末尾：{1}": "stream-json output has no {0}; output tail: {1}",
+  "--resume 接不上刚才的会话；输出末尾：{0}": "--resume could not pick the earlier session back up; output tail: {0}",
+  "新版 Claude Code 的缓存检查没测成，没换。": "The cache check of the new Claude Code could not be completed, so it was not switched. ",
+  "Claude Code {0} → {1}（参数、护栏自检和缓存检查都过了）": "Claude Code {0} -> {1} (flags, guard self-check and cache check passed)",
+  "，要做护栏自检和缓存检查，几分钟。": ", it runs the guard self-check and the cache check, which takes a few minutes.",
+  "输出里有一行不是 JSON：{0}": "One line of the output is not JSON: {0}"
 }
