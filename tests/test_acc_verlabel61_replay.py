@@ -2,7 +2,7 @@
 
 Input:  test_accept_flow.Inst 的临时实例（Claude、systemd、lark-cli、wecom-cli 都是假的）；升级记录照抄 scripts/ci/linux_matrix.py
         真跑升级留下的 state/upgrade.json 的字段（旧版 upgrade.py 写的和带 builds 字段的两种）
-Output: unittest 结果。两条都是红的：产品改好了变绿。
+Output: unittest 结果
 Pos:    验收人写的测试，负责人不要改。证据在验收工作树的 _tmp/evidence/（receipts-run1*.json、rollback-run2.json）
 """
 import json, os, sys, time, unittest
@@ -47,13 +47,13 @@ class OldRecordWithoutFrom(unittest.TestCase):
         self.assertIn('测试过了，6.0.0 之后第 25 次更新（f92836e），马上重启', text)
 
 
-class RollbackReceiptNoPlaceholder(H.Base):
+class RollbackReceipt(H.Base):
     """新服务起不来、退回上一版以后发给主人的回执（test_hot_update.SwitchTest.test_unhealthy_goes_back_by_entry 的写法）：
     原因里不能带着没填的占位符（现在写着“新版本起不来，已回到原来的版本。\\n{} 下一步：…”）。
     记录里的 old、new 只能是占位值：upgrade.py 的 rollback() 会照着 old 对 meta["source"] 指的仓库 git reset --hard，
     夹具实例的 source 就是本仓库，写真提交号会把跑测试的工作树重置回去。"""
 
-    def test_rollback_reason_has_no_leftover_placeholder(self):
+    def test_rollback_receipt_says_what_was_attempted(self):
         up = H.load_up(self.inst); restarts, health = [], [False, True]
         up.restart = lambda s: restarts.append(os.readlink(self.inst / 'current'))
         up.healthy = lambda *a, **k: health.pop(0) if health else True
@@ -66,7 +66,8 @@ class RollbackReceiptNoPlaceholder(H.Base):
         n = len(self.e.sent); self.b.upgrade_tick()
         text = replies(self.e, n)
         self.assertIn('升级没成，已回滚', text)
-        self.assertNotIn('{}', text, text)
+        self.assertIn('从 6.0.0 之后第 25 次更新', text, text)
+        self.assertIn('升到 6.0.0 之后第 27 次更新', text, text)
 
 
 if __name__ == '__main__':

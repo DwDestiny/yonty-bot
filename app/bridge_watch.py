@@ -514,6 +514,7 @@ def upgrade_tick():
         old_l, new_l = _up_range(up, br.META)
         if _new_upgrade_record(up):
             announce = tasks.tr("upgrade.announce_range", old=old_l, new=new_l) if old_l else tasks.tr("upgrade.announce_new", new=new_l)
+        elif not old_l: announce = tasks.tr("upgrade.announce_new", new=new_l)   # 老版本的升级单元写的记录，没有旧值：只写新的
         else:
             announce = T('测试过了，{0} → {1}，马上重启，起来后告诉你。', old_l, new_l)
         br.say_origin(o, br.upgrade_report_text(up, announce + (T('\n还有对话没跑完，重启后接着说。') if busy else "")), "upa")
@@ -523,6 +524,7 @@ def upgrade_tick():
         old_l, new_l = _up_range(up, br.META)
         if _new_upgrade_record(up):
             text = tasks.tr("upgrade.done_range", old=old_l, new=new_l) if old_l else tasks.tr("upgrade.done_new", new=new_l)
+        elif not old_l: text = tasks.tr("upgrade.done_new", new=new_l)
         else:
             text = tasks.tr("upgrade.done_arrow", old=old_l, new=new_l)
         left = up.get("rules_left") or []
