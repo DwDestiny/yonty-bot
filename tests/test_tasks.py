@@ -1797,6 +1797,90 @@ class TaskTest(unittest.TestCase):
                 if kind != 'schedule':
                     self.assertNotIn('schedule', last); self.assertNotIn('schedule', verdict[1])
 
+    LFS_CFG = {'filter.lfs.clean': 'git-lfs clean -- %f', 'filter.lfs.smudge': 'git-lfs smudge -- %f', 'filter.lfs.process': 'git-lfs filter-process', 'filter.lfs.required': 'true'}
+
+    def lfs_run(self, lang):
+        """一个临时实例里按顺序跑四个场景，返回 {场景: (状态, [(事件种类, 文本)])}：
+        没 LFS 的仓库 + 没有 git-lfs 的 PATH；别的建树失败（分支名不合法）；用了 LFS 的仓库 + 没有 git-lfs 的 PATH（普通任务走 worktree add，带工具的成员任务走独立 clone）；
+        装了 git-lfs（PATH 最前面放一个只认 smudge/clean 的假 git-lfs，config 也只配 smudge/clean）。git 是真跑的。"""
+        from test_accept_flow import sys_path
+        def patch(c): c['language'] = lang
+        e = Inst(self, cfg_patch=patch)
+        rows = self.scope_rows(e, uuid.uuid4().hex[:4])
+        env, res = dict(os.environ, GIT_CONFIG_NOSYSTEM='1'), {}   # 系统级 git 配置不算：仓库用没用 LFS 只看仓库自己的
+        g = lambda *a: subprocess.run(['git', '-C', str(e.repo), *a], check=True, capture_output=True, env=env)
+        fake = Path(e.tmp.name) / 'path'; fake.mkdir()
+        for sd in sys_path().split(os.pathsep):   # 假的 PATH：系统目录里的程序照带，只少 git-lfs
+            for f in os.scandir(sd):
+                if f.name != 'git-lfs' and not (fake / f.name).exists() and os.access(f.path, os.X_OK): os.symlink(os.path.realpath(f.path), fake / f.name)
+        stub = Path(e.tmp.name) / 'stub'; stub.mkdir()
+        (stub / 'git-lfs').write_text('#!/bin/sh\ncase "$1" in smudge|clean) cat ;; *) exit 1 ;; esac\n', encoding='utf-8'); (stub / 'git-lfs').chmod(0o755)
+        old = os.environ.get('PATH'), os.environ.get('GIT_CONFIG_NOSYSTEM')
+        os.environ['GIT_CONFIG_NOSYSTEM'] = '1'
+        def go(name, path, mk):
+            os.environ['PATH'] = path
+            n = mk(); e.t.update(n, turn=1); e.t.run(n)
+            res[name] = (e.t.load(n)['status'], [(x.get('kind'), x.get('text') or '') for x in e.t.events(n)])
+        try:
+            base, nolfs = self.scope_base(e), os.pathsep.join([str(e.bin), str(fake)])
+            go('plain-no-lfs', nolfs, lambda: e.t.create(**base)['id'])
+            go('other-failure', nolfs, lambda: e.t.update(e.t.create(**base)['id'], branch='bot/bad..name')['id'])
+            (e.repo / '.gitattributes').write_text('*.bin filter=lfs -text\n', encoding='utf-8'); (e.repo / 'big.bin').write_text('lfs payload\n', encoding='utf-8')
+            g('add', '.'); g('commit', '-qm', 'lfs'); g('push', '-q', 'origin', 'main')
+            for k, v in self.LFS_CFG.items(): g('config', k, v)
+            go('lfs-plain-missing', nolfs, lambda: e.t.create(**base)['id'])
+            lfs_global = e.home / '.gitconfig'   # 带范围的成员任务走独立 clone，clone 不带主仓库的本地配置：真机上 git lfs install 写的是全局配置，这里给临时家目录也写一份
+            lfs_global.write_text('[filter "lfs"]\n' + ''.join(f'\t{k.split(".")[-1]} = {v}\n' for k, v in self.LFS_CFG.items()), encoding='utf-8')
+            go('lfs-member-missing', nolfs, rows['member']['mk'])
+            g('config', '--unset', 'filter.lfs.process'); g('config', '--unset', 'filter.lfs.required')
+            lfs_global.write_text('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n', encoding='utf-8')   # 假的 git-lfs 只认 smudge/clean
+            go('lfs-installed', os.pathsep.join([str(stub), nolfs]), lambda: e.t.create(**base)['id'])
+        finally:
+            os.environ['PATH'] = old[0]
+            if old[1] is None: os.environ.pop('GIT_CONFIG_NOSYSTEM', None)
+            else: os.environ['GIT_CONFIG_NOSYSTEM'] = old[1]
+        return res
+
+    def test_worktree_failure_without_git_lfs_says_it_first_and_keeps_git_words_zh(self):
+        """仓库用了 git-lfs、机器上没装：建工作树失败时前面先说人话（这个仓库用了 git-lfs、这台机器没装、装上再重派），git 原话留在后面；
+        没 LFS 的仓库、装了 git-lfs 的仓库照常建树开工；别的建树失败照旧只给原话。假的 PATH 造缺程序，git 真跑。"""
+        res = self.lfs_run('zh')
+        for name in ('lfs-plain-missing', 'lfs-member-missing'):
+            with self.subTest(case=name):
+                status, evs = res[name]
+                self.assertEqual(status, 'failed')
+                last = evs[-1][1]
+                self.assertTrue(last.startswith('建工作树失败：这个仓库用了 git-lfs'), last)
+                for word in ('运行这台服务的机器上没装 git-lfs', '再重新派一次', 'git 的原话：'): self.assertIn(word, last)
+                self.assertIn('git-lfs', last.split('git 的原话：', 1)[1], last)   # 原话还在后面
+                self.assertNotIn('start', [k for k, _ in evs])
+        self.assertEqual(res['plain-no-lfs'][0], 'done', res['plain-no-lfs'])
+        self.assertIn('start', [k for k, _ in res['plain-no-lfs'][1]])
+        self.assertEqual(res['lfs-installed'][0], 'done', res['lfs-installed'])
+        status, evs = res['other-failure']
+        self.assertEqual(status, 'failed')
+        self.assertTrue(evs[-1][1].startswith('建工作树失败：fatal'), evs[-1][1])
+        self.assertNotIn('git-lfs', evs[-1][1])
+
+    def test_worktree_failure_without_git_lfs_says_it_first_and_keeps_git_words_en(self):
+        """同上的英文：人话在前（this repository uses git-lfs… install it… dispatch the task again），git's own words 留在后面。"""
+        res = self.lfs_run('en')
+        for name in ('lfs-plain-missing', 'lfs-member-missing'):
+            with self.subTest(case=name):
+                status, evs = res[name]
+                self.assertEqual(status, 'failed')
+                last = evs[-1][1]
+                self.assertTrue(last.startswith('failed to create the worktree: this repository uses git-lfs'), last)
+                for word in ('not installed on the machine running this service', 'dispatch the task again', "git's own words:"): self.assertIn(word, last)
+                self.assertIn('git-lfs', last.split("git's own words:", 1)[1], last)
+                self.assertNotIn('start', [k for k, _ in evs])
+        self.assertEqual(res['plain-no-lfs'][0], 'done', res['plain-no-lfs'])
+        self.assertEqual(res['lfs-installed'][0], 'done', res['lfs-installed'])
+        status, evs = res['other-failure']
+        self.assertEqual(status, 'failed')
+        self.assertTrue(evs[-1][1].startswith('failed to create the worktree: fatal'), evs[-1][1])
+        self.assertNotIn('git-lfs', evs[-1][1])
+
     def test_git_config_task_with_whole_bash_starts_on_husky_repo(self):
         """真跑一轮：仓库带着 husky、git-lfs、receive.denyCurrentBranch=updateInstead，普通任务和默认成员的任务照常开工、做完；
         以前这三样让 bot 一个任务都开不了（BLOCKED：仓库的 git 配置可能让 git 执行外部程序）。"""

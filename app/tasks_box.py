@@ -975,7 +975,7 @@ def make_worktree(t):
         if r.returncode == 0: r = tk.git(wt, "checkout", "-q", "-b", t["branch"], sha)
         if r.returncode != 0:
             tk.fsio.rmdir_tree_under(wt, tk.TASK_ROOT, "half-built task clone")   # 建了一半的目录可能已经是仓库根：只删 TASK_ROOT 的下一级
-            raise RuntimeError(T('建工作树失败：') + r.stderr.strip()[-300:])
+            raise RuntimeError(worktree_failed(r.stderr))
         # 远端分支和地址照主仓库的样子摆好（这时里面还没跑过任何任务）
         tk.git(wt, "fetch", "-q", "--no-tags", repo, "+refs/remotes/origin/*:refs/remotes/origin/*")
         url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()
@@ -983,8 +983,20 @@ def make_worktree(t):
         tk.update(t["id"], _touch=False, clone=True, base_sha=sha)
         return base
     r = tk.git(repo, "worktree", "add", "--quiet", "-b", t["branch"], wt, base)
-    if r.returncode != 0: raise RuntimeError(T('建工作树失败：') + r.stderr.strip()[-300:])
+    if r.returncode != 0: raise RuntimeError(worktree_failed(r.stderr))
     return base
+
+
+_LFS_MISSING = re.compile(r"git-lfs:\s*(?:command not found|not found|No such file)|command not found:\s*git-lfs|cannot run git-lfs|'lfs' is not a git command")
+
+
+def worktree_failed(stderr):
+    """建工作树失败时给主人的话。认得出是仓库用了 git-lfs、运行这台服务的机器上没装（git 起不了 git-lfs：shell 报 git-lfs: not found，
+    或者 git 报 cannot run git-lfs、'lfs' is not a git command）就在前面补一句人话，原话留在后面；认不出照旧只给原话。
+    认出的那种原话只留末尾 200 字：失败事件只带错误末尾 500 字（tasks_run._run），人话在前，不能被截掉。"""
+    text = str(stderr or "")
+    if not _LFS_MISSING.search(text): return T('建工作树失败：') + text.strip()[-300:]
+    return T('建工作树失败：') + tk.tr("tasks.lfs_missing", raw=text.strip()[-200:])
 
 
 
