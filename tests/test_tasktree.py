@@ -33,6 +33,7 @@ class TaskTreeTest(TD.DirectBase):
         self.assertEqual(t['tree'], {'root': root['id'], 'parent': root['id'], 'depth': 1})
         self.assertEqual(t['title'], '')
         self.assertTrue(t['untitled'])
+        self.assertEqual((self.t.node_title(root), self.t.node_title(t)), ('没起标题的需求', '没起标题的工作'), '没标题时只说一遍，不叠成“没起标题的没起标题的工作”')
         self.assertEqual(root['need']['origin'][0]['text'], words)
         self.assertEqual(root['need']['origin'][0]['src']['message_id'], ev['message_id'])
         own = [x for x in self.t.inbox_items(t['id']) if x['kind'] == '指令'][0]

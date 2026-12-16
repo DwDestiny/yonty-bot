@@ -2098,7 +2098,7 @@ def tree_nodes(root_id, pool=None):
 
 def node_title(t):
     if t.get("title"): return t["title"]
-    return tr("tree.untitled", kind=tr("tree.need.kind") if is_need_root(t) else tr("tree.view.untitled_work"))
+    return tr("tree.untitled", kind=tr("tree.need.kind")) if is_need_root(t) else tr("tree.view.untitled_work")
 
 
 def tree_text(root, pool=None):
