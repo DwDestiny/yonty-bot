@@ -83,7 +83,7 @@ def cloud_prompt(t, start, extra="", mark=""):
             T('开工：git fetch origin，然后 git checkout -B {0} {1}。只在这个分支上干。\n- 先列计划再做。能自己定的不要问；必须由人拍板的，写进最后一次提交的正文，按“做不下去”收尾。\n- 这台机器是新的，依赖自己装（npm ci、pip install 等）。\n', t['branch'], start) + check +
             (T('\n这件事（“{0}”）的档案，以前的负责人留下的，和代码对不上时以代码为准：\n{1}\n', tk.thing_label(t.get('thing') or tk.MAIN_THING), tk.record_text(t, 4000)) if tk.record_text(t, 4000) else "") +
             T('\n任务书：\n{0}\n', t['brief']) + (f"\n{extra}\n" if extra else "") +
-            T('\n## 收尾（必须）\n- 只推送 {0}。不开合并请求，不合并，不推其他分支。\n- 最后一次提交的正文写报告：做了什么、怎么验证的（命令和结果数字）、还剩什么、要人拍板的问题。\n- 最后一次提交信息末尾单独一行写 Cloud-Run: done{1}（做不下去写 Cloud-Run: stopped{2}，并写原因和剩余工作），这一行照抄，然后推送。\n- 没有可提交的改动时，用 git commit --allow-empty 带上这一行推送。\n', t['branch'], mark, mark))
+            T('\n## 收尾（必须）\n- 只推送 {0}。不开合并请求，不合并，不推其他分支。\n- 最后一次提交的正文写报告：做了什么、怎么验证的（命令和结果数字）、还剩什么、要人拍板的问题。\n- 最后一次提交信息末尾单独一行写 Cloud-Run: done{1}（做不下去写 Cloud-Run: stopped{2}，并写原因和剩余工作），这一行照抄，然后推送。\n- 提交说明（标题、正文）里不要写主人、同事的真名、群名、ID 和私人路径：主人写“主人”，同事写“同事”，群写“一个群”。云端推上去的提交不经过这台机器的推送前钩子，这里只能靠自觉。\n- 没有可提交的改动时，用 git commit --allow-empty 带上这一行推送。\n', t['branch'], mark, mark))
 
 
 def cloud_launch(t, prompt):
@@ -478,7 +478,7 @@ def dcloud_prompt(t, start, extra=""):
             T('仓库：{0}（云端自己克隆，这台机器上没有本机的任何文件，也没有 tasks.py 这类命令）\n开工：git fetch origin，然后 git checkout -B {1} origin/{2}。只在这个分支上干。\n- 先列计划再做。能自己定的不要问；必须由人拍板的，写进最后一次提交的正文和你的回复，按“做不下去”收尾。\n- 这台机器是新的，依赖自己装（npm ci、pip install 等）。\n', where, t['branch'], c['base']) + check +
             (T('\n这件事（“{0}”）的档案，以前的负责人留下的，和代码对不上时以代码为准：\n{1}\n', tk.thing_label(t.get('thing') or tk.MAIN_THING), rec) if rec else "") +
             T('\n任务书：\n{0}\n', t['brief']) + (f"\n{extra}\n" if extra else "") +
-            T('\n## 收尾（必须）\n- 只推送 {0}。不开合并请求，不合并，不推其他分支。\n- 最后一次提交的正文写报告：做了什么、怎么验证的（命令和结果数字）、还剩什么、要人拍板的问题。\n- 没有可提交的改动时，用 git commit --allow-empty 带上报告推送。回复里也写一句结论。\n', t['branch']))
+            T('\n## 收尾（必须）\n- 只推送 {0}。不开合并请求，不合并，不推其他分支。\n- 最后一次提交的正文写报告：做了什么、怎么验证的（命令和结果数字）、还剩什么、要人拍板的问题。\n- 提交说明（标题、正文）里不要写主人、同事的真名、群名、ID 和私人路径：主人写“主人”，同事写“同事”，群写“一个群”。云端推上去的提交不经过这台机器的推送前钩子，这里只能靠自觉。\n- 没有可提交的改动时，用 git commit --allow-empty 带上报告推送。回复里也写一句结论。\n', t['branch']))
 
 
 def dcloud_pullback(t):

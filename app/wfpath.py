@@ -1323,42 +1323,32 @@ def post_generic(code):
 PUSH_MSG_MARK = "[push-msg-guard]"   # pre-push 因提交说明拦下时 stderr 的第一行：服务代推（tasks.agent_publish）认它，把整句原因带回执
 MSG_SCAN_CAP = 2000   # 一次推送最多扫多少个新提交的说明（最靠近分支头的那些）；超了只扫这些，钩子在 stderr 里说明
 MSG_HITS_MAX = 20   # 拦下的话里最多列几处
-_FENCE = re.compile(r"^(`{3,}|~{3,})")
-_INLINE_CODE = re.compile(r"`+[^`]*`+")
-_MSG_URL = re.compile(r"(?:https?|ftp|git|ssh)://[^\s<>\"'`)\]]+")
-
-
-def msg_prose(msg):
-    """提交说明里当文字扫的部分：围起来的代码块、制表符或 4 个空格起头的行、行内代码、网址不扫——写在代码和网址里的 ou_、on_ 是写法，不是私人信息；
-    一行还占一行，命中的行号按原说明算（第一行是标题，末尾的署名行也在内）。判法本身只有 post_private_hits 那一份，这里只定扫哪些字。
-    提交的作者、提交人不扫：那是用户自己的 git 身份。"""
-    out, fence = [], ""
-    for line in (msg or "").split("\n"):
-        s = line.lstrip(" ")
-        if not fence and (m := _FENCE.match(s)): fence = m.group(1)[0]; out.append(""); continue
-        if fence:
-            if s.startswith(fence * 3): fence = ""
-            out.append(""); continue
-        if line.startswith("\t") or line.startswith("    "): out.append(""); continue
-        line = _INLINE_CODE.sub(lambda m: " " * len(m.group(0)), line)
-        out.append(_MSG_URL.sub(lambda m: " " * len(m.group(0)), line))
-    return "\n".join(out)
 
 
 def commit_msg_hits(msg, cfg, names, home=None):
-    """一个提交说明里的私人信息：[(行号, 类别, 机器码)]，按在说明里的先后，行号按原说明算。判法和词表只有 post_private_hits 一份。"""
-    prose = msg_prose(msg)
-    return sorted(set((prose.count("\n", 0, at) + 1, kind, code) for kind, at, _end, code in post_private_hits(prose, cfg, names, home, cap=None)), key=lambda h: h[0])
+    """一个提交说明里的私人信息：[(行号, 类别, 机器码)]，按行号排，行号按原说明算（第一行是标题，末尾的署名行也在内）。
+    整段说明都交给 post_private_hits，跟合并请求正文同一个判法，不另外剥代码块、行内代码、网址：说明公开出去，代码块里的真名一样看得见。
+    提交的作者、提交人不扫：那是用户自己的 git 身份。"""
+    return sorted(set((msg.count("\n", 0, at) + 1, kind, code) for kind, at, _end, code in post_private_hits(msg or "", cfg, names, home, cap=None)), key=lambda h: h[0])
 
 
-def commit_msg_why(rows, tip, base, limit=MSG_HITS_MAX):
+def commit_msg_why(rows, tip, base, limit=MSG_HITS_MAX, vis=""):
     """往公开仓库的推送被提交说明拦下时的话：哪个提交（短号）、第几行、哪一类、怎么改，命中的原话不回显。
     rows 是 [(短号, 行号, 类别)]（按提交从新到旧），tip 是这次推的分支头的短号，base 是改说明时 rebase 的起点（根提交就是 --root）。
+    改法都不开编辑器（智能体用不了编辑器）：只有分支头要改就是 git commit --amend；有更早的要改，就把 rebase 的待办表编辑器换成 sed（把那几个提交的 pick 换成 edit），
+    每停在一处就 amend 再 continue，命令照抄能跑。vis 是 "unknown" 时附一句：这个仓库的可见性没查到，按公开算的。
     命中的提交还没推上去，改完说明照常推，不用强推。"""
-    listed = [T('提交 {0} 第 {1} 行：{2}', s, n, k) for s, n, k in rows[:limit]]
+    shown = rows[:limit]
+    listed = [T('提交 {0} 第 {1} 行：{2}', s, n, k) for s, n, k in shown]
+    shas = list(dict.fromkeys(s for s, _n, _k in shown))
+    if shas == [tip]: how = T('怎么改（不开编辑器，只改提交说明，不动文件）：分支头 {0} 直接 git commit --amend -F <新的说明文件>（只改标题写 -m "新标题"）。', tip)
+    else:
+        sed = " ".join("-e 's/^pick {0}/edit {0}/'".format(s) for s in shas[::-1])   # 从旧到新，分支头排在最后
+        how = T('怎么改（不开编辑器，只改提交说明，不动文件）：GIT_SEQUENCE_EDITOR="sed -i {1}" git rebase -i {2}；每停在一个要改的提交上，git commit --amend -F <那个提交的新说明文件>，再 git rebase --continue，直到 rebase 结束（分支头 {0} 停在最后）。', tip, sed, base)
     return (T('提交说明扫描：这次要推往公开仓库的提交，说明里带了实例的私人信息，没有推，分支和远端都没动：') + "\n"
-            + "\n".join("- " + x for x in listed) + (T('\n（只列前 {0} 处，改完再推会接着报）', limit) if len(rows) >= limit else "") + "\n"
-            + T('怎么改：只改提交说明，不动文件。分支头 {0} 用 git commit --amend 改；比它早的提交，在检出这个分支的工作树里跑 git rebase -i {1}，把那几个提交前面的 pick 改成 reword。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带（围起来的代码块、行内代码、网址不扫）。改完照常 git push，命中的提交还没推上去，不用强推。', tip, base))
+            + "\n".join("- " + x for x in listed) + (T('\n（只列前 {0} 处，改完再推会接着报）', limit) if len(rows) > limit else "") + "\n"
+            + how + T('主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带（代码块、行内代码、网址里也一样）。改完照常 git push，命中的提交还没推上去，不用强推。')
+            + (T('\n这个仓库的可见性没查到（缓存里没有或者过期，现查 gh repo view 也没答上来），按公开仓库算。仓库确实是私有的话不用改说明，稍后再推；还拦请主人看一下 gh 的登录。') if vis == "unknown" else ""))
 
 
 def commit_msg_capped(cap):

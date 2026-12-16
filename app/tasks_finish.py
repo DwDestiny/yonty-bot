@@ -469,17 +469,18 @@ def push_scan_wire(r):
     """服务替沙箱里的 pre-push 钩子扫提交说明（发件箱的 push_scan，tasks_box._outbox_do）：箱子里的钩子给的是远端地址和这次要推的新提交
     [(短号, 说明)]，这里在箱外读得到名字文件和整份配置，按同一份判法（wfpath.commit_msg_hits → post_private_hits）扫。
     回执是一段 JSON（{"hits": [[短号, 行号, 类别], …]}），拦下的话由钩子拼（它知道分支头和 rebase 的起点）；名字文件读不了回 {"why": 原因}，不当“没有名字”。
-    要不要扫的口径跟 tasks.py mr 一样（_mr_public）：私有、internal、云效不扫，查不到按公开算。不抛 SystemExit：这是在服务的发件箱里跑的，拦的话当回执交回去。"""
+    先扫、后问可见性（跟钩子同一个次序）：云效这类没有可见性概念的平台不扫；没命中回空表，公开、私有都不问；命中了才按 tasks.py mr 的口径判（_mr_public：
+    缓存里没有、满了 6 小时的现查 gh repo view），私有、internal 回空表，查不到按公开算把命中交回去。不抛 SystemExit：这是在服务的发件箱里跑的，拦的话当回执交回去。"""
     url, msgs = r.get("url"), r.get("msgs")
     if not isinstance(url, str) or len(url) > 4096 or not isinstance(msgs, list) or len(msgs) > tk.wfpath.MSG_SCAN_CAP \
             or any(not isinstance(m, list) or len(m) != 2 or not all(isinstance(x, str) for x in m) or len(m[0]) > 7 for m in msgs):
         raise ValueError(T('发件箱这条请求的字段不对'))
     platform = _platform(url)
-    if platform is not None and (not platform.caps.repo_visibility or not _mr_public(platform, url)):
-        return json.dumps({"hits": []}, ensure_ascii=False)
+    if platform is not None and not platform.caps.repo_visibility: return json.dumps({"hits": []}, ensure_ascii=False)
     try: names = _private_names()
     except (OSError, ValueError) as e: return json.dumps({"why": tk.wfpath.commit_msg_names_unreadable(type(e).__name__)}, ensure_ascii=False)
     hits = [(s, n, k) for s, msg in msgs for n, k, _c in tk.wfpath.commit_msg_hits(msg, tk.CFG, names)][:tk.wfpath.MSG_HITS_MAX]
+    if hits and platform is not None and not _mr_public(platform, url): return json.dumps({"hits": []}, ensure_ascii=False)
     return json.dumps({"hits": hits}, ensure_ascii=False)
 
 
