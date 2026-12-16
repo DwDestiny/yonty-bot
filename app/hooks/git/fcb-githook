@@ -121,7 +121,13 @@ def push_scan(lines):
 # 发件箱请服务扫（慢通道：服务先扫、命中了再判可见性），等不到回话按没推成拦。这道自己出错时跟密钥扫描一个做法：拦下这次推送、说清原因，不静默放过。
 # 测试里造不出挂载点：环境变量 FCB_PUSH_SCAN_SERVICE=<秒> 强制走请服务扫的那条路、等回执这么多秒（缺省 30）。只会多拦、不会少扫：箱外的会话设了它，没有任务发件箱就被拦。
 MSG_MARK = "[push-msg-guard]"   # 跟 wfpath.PUSH_MSG_MARK 同一个值（钩子起在先，取不到 wfpath 时也要打得出）：服务代推（tasks.agent_publish）认它
-ROOT = os.path.dirname(os.environ.get("FCB_CONFIG") or "") or os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # 实例目录：按 FCB_CONFIG 的目录算，没有按钩子所在位置往上两层
+def _root():
+    """实例目录：按 FCB_CONFIG 的目录算；没有就从钩子的真实位置往上找第一个放着 wfpath.py 的目录（实例里是 hooks/git 往上两层，仓库里是 app/hooks/git 往上三层）。"""
+    if os.environ.get("FCB_CONFIG"): return os.path.dirname(os.environ["FCB_CONFIG"])
+    d = os.path.dirname(os.path.realpath(__file__))
+    while not os.path.isfile(os.path.join(d, "wfpath.py")) and os.path.dirname(d) != d: d = os.path.dirname(d)
+    return d
+ROOT = _root()
 VIS_S = 6 * 3600   # 可见性缓存多久算数，跟 tasks_finish.GH_VISIBILITY_S 一样
 HEX = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")   # 提交号：SHA-1 是 40 位，SHA-256 是 64 位
 
@@ -163,11 +169,9 @@ def _vis(slug):
 def _vis_now(slug):
     """缓存说不清时现查一次 gh repo view，口径跟 tasks_finish.gh_visibility 一样（程序经 updates.run 起）。查不到返回空串，调用方按公开算。钩子不写缓存。"""
     if not slug: return ""
-    try:
-        rc, out = _load("updates").run(["gh", "repo", "view", slug, "--json", "visibility"], timeout=30)
-        v = str((json.loads(out or "{}") if rc == 0 else {}).get("visibility") or "").lower()
-        return v if v in ("public", "private", "internal") else ""
-    except Exception: return ""
+    rc, out = _load("updates").run(["gh", "repo", "view", slug, "--json", "visibility"], timeout=30)   # updates.run 自己不抛：没装、没网、没登录都回非零
+    m = re.search(r'"visibility"\s*:\s*"(public|private|internal)"', out or "") if rc == 0 else None   # 答的不是这三种（没登录的报错、空输出）就是查不到
+    return m.group(1) if m else ""
 
 def service_scan(w, commits, url, wait):
     """沙箱里：把新提交的 [(短号, 说明)] 请服务扫，返回命中的 [(短号, 行号, 类别)]（服务先扫、命中了再判可见性，私有仓库回来是空表）。
@@ -175,8 +179,8 @@ def service_scan(w, commits, url, wait):
     ob = _load("outbox")
     tid = ob.in_box(ROOT)
     if tid is None and os.environ.get("FCB_PUSH_SCAN_SERVICE"):   # 测试里 state 不是挂载点：按同一个办法找本任务的目录（只有一个数字目录才算）
-        try: ids = [d for d in os.listdir(os.path.join(ROOT, "state", "tasks")) if d.isdigit()]
-        except OSError: ids = []
+        tasks = os.path.join(ROOT, "state", "tasks")
+        ids = [d for d in os.listdir(tasks) if d.isdigit()] if os.path.isdir(tasks) else []
         tid = int(ids[0]) if len(ids) == 1 else None
     if tid is None: raise RuntimeError("inbox task dir not found")
     def size(items): return len(json.dumps({"rid": "0" * 32, "op": "push_scan", "url": url, "msgs": items}, ensure_ascii=False).encode())

@@ -22,6 +22,9 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bases import repo_files  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'app'
 HOOK = APP / 'hooks' / 'git' / 'fcb-githook'
@@ -47,9 +50,11 @@ class PushMsgGuard(unittest.TestCase):
         self.root = Path(t.name)
         self.home, self.inst, self.bin = (self.root / x for x in ('home', 'inst', 'bin')); self.state = self.inst / 'state'
         for d in (self.home, self.inst, self.bin, self.state, self.state / 'tasks', self.root / 'nohooks'): d.mkdir(parents=True)
-        for f in APP.glob('*.py'): shutil.copy(f, self.inst / f.name)
+        for f in repo_files('app'):   # 实例里的摆法：代码文件、texts/ 在实例目录下，platforms 是指向 app/platforms 的软链
+            rel = f.relative_to(APP)
+            if len(rel.parts) == 1 and f.suffix == '.py': shutil.copy(f, self.inst / rel)
+            elif rel.parts[0] == 'texts': (self.inst / rel).parent.mkdir(parents=True, exist_ok=True); shutil.copy(f, self.inst / rel)
         os.symlink(APP / 'platforms', self.inst / 'platforms')
-        shutil.copytree(APP / 'texts', self.inst / 'texts')
         (self.inst / 'hooks' / 'git').mkdir(parents=True); os.symlink(HOOK, self.inst / 'hooks' / 'git' / 'pre-push')   # 服务代推认实例的 hooks/git
         self.hooks = self.inst / 'hooks' / 'git'
         (self.inst / 'config.json').write_text(json.dumps({'service_name': 'pmg', 'owner_name': OWNER, 'workdir': str(self.root), 'tasks': {'root': str(self.root / 'bot-tasks')}}, ensure_ascii=False), encoding='utf-8')
