@@ -6,6 +6,7 @@ Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的；钩子只读缓存、不起子进程，判不出可见性按公开算。
         判法和词表在 wfpath.post_private_hits，tests/test_platforms.py 的 MrPublicPostGuardTest 验建合并请求那一条路（tasks.py mr）跟这里判得一样
 """
+import importlib.util
 import json
 import os
 import subprocess
@@ -310,7 +311,8 @@ class PrivateHitShapeTest(unittest.TestCase):
     """私人信息长什么样（wfpath.post_private_hits）：发帖、建合并请求、推提交说明三处共用。真 ID、真路径要认出来，函数名、通用目录、示例写法不算。"""
 
     def hit(self, text):
-        import wfpath
+        spec = importlib.util.spec_from_file_location('yb_test_wfpath', Path(__file__).resolve().parents[1] / 'app' / 'wfpath.py')
+        wfpath = importlib.util.module_from_spec(spec); spec.loader.exec_module(wfpath)
         return [c for _k, _a, _e, c in wfpath.post_private_hits(text, {}, {}, home="/srv/bot-home")]
 
     def test_real_ids_and_paths_are_recognised(self):
