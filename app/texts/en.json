@@ -2687,5 +2687,16 @@
   "正文不是 JSON": "the body is not JSON",
   "空正文": "empty body",
   "表单里没有 payload": "the form has no payload",
-  "payload 不是 JSON": "the payload is not JSON"
+  "payload 不是 JSON": "the payload is not JSON",
+  "提交 {0} 第 {1} 行：{2}": "commit {0}, line {1}: {2}",
+  "提交说明扫描：这次要推往公开仓库的提交，说明里带了实例的私人信息，没有推，分支和远端都没动：": "Commit message scan: a commit being pushed to the public repository mentions the instance's private information in its message. Nothing was pushed; the branch and the remote are untouched:",
+  "\n（只列前 {0} 处，改完再推会接着报）": "\n(Only the first {0} are listed; fix them and push again to see the rest.)",
+  "怎么改：只改提交说明，不动文件。分支头 {0} 用 git commit --amend 改；比它早的提交，在检出这个分支的工作树里跑 git rebase -i {1}，把那几个提交前面的 pick 改成 reword。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带（围起来的代码块、行内代码、网址不扫）。改完照常 git push，命中的提交还没推上去，不用强推。": "How to fix: change only the commit messages, not the files. For the branch head {0} use git commit --amend; for earlier commits, run git rebase -i {1} in the worktree that has this branch checked out and change pick to reword in front of those commits. Write \"the owner\" for the owner, \"a colleague\" for colleagues and \"a group\" for groups, and leave out IDs and private paths (fenced code blocks, inline code and URLs are not scanned). Then git push as usual: the flagged commits were never pushed, so no force push is needed.",
+  "提交说明扫描：这次推送的新提交超过 {0} 个，只扫了最靠近分支头的 {0} 个提交的说明，更早的没扫。": "Commit message scan: this push has more than {0} new commits. Only the {0} closest to the branch head were scanned; earlier ones were not.",
+  "提交说明扫描没跑成（{0}），已拦下这次推送。修好扫描再推，不能靠评审放行。": "The commit message scan did not run ({0}); this push was blocked. Fix the scan and push again; review cannot waive it.",
+  "提交说明扫描：沙箱里看不到实例的同事、群名字文件，请服务扫这次要推的提交说明时服务没回话（{0}），没法确认里面没有私人信息，已拦下这次推送。稍后重推；还这样请主人看服务日志。": "Commit message scan: the sandbox cannot see the instance's colleague and group name file, and the service asked to scan these commit messages did not answer ({0}). There is no way to confirm they carry no private information; this push was blocked. Push again later; if it keeps happening, ask the owner to check the service log.",
+  "提交说明扫描：这次要推的提交说明太长，服务没法一段一段扫（最多 {0} 段，现在要 {1} 段），已拦下这次推送。请主人先看一眼说明里没有私人信息，再替这个分支推。": "Commit message scan: the commit messages to push are too long for the service to scan in parts (at most {0} parts, {1} needed); this push was blocked. Ask the owner to check that the messages carry no private information, then push this branch for you.",
+  "提交说明扫描：实例的同事、群名字文件（state/private-names.json）读不了（{0}），没法确认这次要推的提交说明里没有私人信息，已拦下这次推送。请主人看一下这个文件。": "Commit message scan: the instance's colleague and group name file (state/private-names.json) cannot be read ({0}). There is no way to confirm these commit messages carry no private information; this push was blocked. Ask the owner to look at this file.",
+  "正文第 {0} 行等共 {1} 行里都有{2}": "lines {0} and {1} lines in all in the body have {2}",
+  "分支 {0} 没推上去：这次要推的提交，说明里带了实例的私人信息，推送前钩子拦下了，提交历史没有改写，分支也没推。下一步：在任务工作树里按下面说的改提交说明再推一次；成员已经收工，请主人改或者派新任务。\n{1}": "Branch {0} was not pushed: a commit being pushed mentions the instance's private information in its message. The pre-push hook blocked it; the commit history was not rewritten and the branch was not pushed. Next step: fix the commit messages as described below in the task worktree and push again. The member has finished, so the owner should fix it or dispatch a new task.\n{1}"
 }

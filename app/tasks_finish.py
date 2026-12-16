@@ -357,8 +357,8 @@ def _mr_private_why(url, branch, target, title, body, platform, names, public=No
         if at < skip and _end <= skip: continue   # 整处落在跟上一段重叠的那几个字符里：上一段已经报过，不重复报
         n += body.count("\n", prev, at); prev = at; lines.setdefault(kind, []).append(n)
     for kind, ns in lines.items():
-        ns = sorted(set(ns)); shown = T('、').join(map(str, ns[:5])) + (T(' 等 {0} 个', len(ns) - 5) if len(ns) > 5 else "")
-        where.append(T('正文第 {0} 行里有{1}', shown, kind) if len(ns) == 1 else T('正文第 {0} 行里都有{1}', shown, kind))
+        ns = sorted(set(ns)); shown = T('、').join(map(str, ns[:5]))   # 超过 5 行只列前 5 个行号，再说一共几行（“正文第 1、2、3、4、5 行等共 7 行里有同事真名”）
+        where.append(T('正文第 {0} 行里有{1}', shown, kind) if len(ns) == 1 else T('正文第 {0} 行等共 {1} 行里都有{2}', shown, len(ns), kind) if len(ns) > 5 else T('正文第 {0} 行里都有{1}', shown, kind))
     hit_branch = bool(kinds(branch))
     if not where: return ""
     out = MrWhy(T('公开仓库的合并请求没建：标题、分支名和正文里不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。改完重跑这条命令就能建，分支和已推的代码没动。', T('；').join(where)))
@@ -464,6 +464,24 @@ def mr_scan_wire(r):
     except (OSError, ValueError) as e:
         return T('公开仓库的合并请求没建：实例的同事、群名字文件（state/private-names.json）读不了（{0}），没法确认标题和正文里没有私人信息。请主人看一下这个文件。', type(e).__name__)
     return _mr_private_why(f["url"], f["branch"], f["target"], f["title"], f["body"], platform, names, first=first, skip=skip)
+
+def push_scan_wire(r):
+    """服务替沙箱里的 pre-push 钩子扫提交说明（发件箱的 push_scan，tasks_box._outbox_do）：箱子里的钩子给的是远端地址和这次要推的新提交
+    [(短号, 说明)]，这里在箱外读得到名字文件和整份配置，按同一份判法（wfpath.commit_msg_hits → post_private_hits）扫。
+    回执是一段 JSON（{"hits": [[短号, 行号, 类别], …]}），拦下的话由钩子拼（它知道分支头和 rebase 的起点）；名字文件读不了回 {"why": 原因}，不当“没有名字”。
+    要不要扫的口径跟 tasks.py mr 一样（_mr_public）：私有、internal、云效不扫，查不到按公开算。不抛 SystemExit：这是在服务的发件箱里跑的，拦的话当回执交回去。"""
+    url, msgs = r.get("url"), r.get("msgs")
+    if not isinstance(url, str) or len(url) > 4096 or not isinstance(msgs, list) or len(msgs) > tk.wfpath.MSG_SCAN_CAP \
+            or any(not isinstance(m, list) or len(m) != 2 or not all(isinstance(x, str) for x in m) or len(m[0]) > 7 for m in msgs):
+        raise ValueError(T('发件箱这条请求的字段不对'))
+    platform = _platform(url)
+    if platform is not None and (not platform.caps.repo_visibility or not _mr_public(platform, url)):
+        return json.dumps({"hits": []}, ensure_ascii=False)
+    try: names = _private_names()
+    except (OSError, ValueError) as e: return json.dumps({"why": tk.wfpath.commit_msg_names_unreadable(type(e).__name__)}, ensure_ascii=False)
+    hits = [(s, n, k) for s, msg in msgs for n, k, _c in tk.wfpath.commit_msg_hits(msg, tk.CFG, names)][:tk.wfpath.MSG_HITS_MAX]
+    return json.dumps({"hits": hits}, ensure_ascii=False)
+
 
 def _int(v): return isinstance(v, int) and not isinstance(v, bool)
 
