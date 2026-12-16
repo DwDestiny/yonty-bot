@@ -70,5 +70,40 @@ class RollbackReceipt(H.Base):
         self.assertIn('升到 6.0.0 之后第 27 次更新', text, text)
 
 
+class FailureAndRollbackSayTarget(unittest.TestCase):
+    """约定 3 管失败和回滚也一样：记录里有目标版时，主人不能只看到“没成/已回滚”和当前旧版，
+    还得看得出这次本来要升到哪；没有旧值就只写目标新版。"""
+
+    def setUp(self):
+        self.e = A.Inst(self); self.b = self.e.b
+
+    def current(self, version, builds=None, commit=''):
+        self.b.META.update(version=version, commit=commit)
+        if builds is None: self.b.META.pop('builds', None)
+        else: self.b.META['builds'] = builds
+
+    def tick(self, status, **up):
+        s = dict(status=status, requested=time.time(), updated=time.time(), detail='健康检查超时', origin=ORIGIN, **up)
+        if status == 'rolled_back': s['recovered'] = True
+        self.b.save(self.b.UPGRADE_FILE, s)
+        n = len(self.e.sent); self.b.upgrade_tick()
+        return replies(self.e, n)
+
+    def rows(self, status):
+        self.current('1.0.0')
+        yield '老记录有 from', self.tick(status, **{'from': '1.0.0', 'to': '1.0.1', 'commit': 'abc123'}), '1.0.1'
+        self.current('6.0.0', builds=18, commit='5555555aaaa')
+        yield '老记录没有 from', self.tick(status, **{'to': '6.0.0', 'commit': NEW[:10], 'old': OLD_MAIN, 'new': NEW}), NEW[:7]
+        yield '新字段没有 from', self.tick(status, **{'to': '6.0.0', 'to_builds': 25, 'to_commit': NEW, 'old': OLD_MAIN, 'new': NEW}), NEW[:7]
+
+    def test_failed_receipt_says_target_version(self):
+        for name, text, target in self.rows('failed'):
+            with self.subTest(name=name): self.assertIn(target, text, text)
+
+    def test_rollback_receipt_says_target_version(self):
+        for name, text, target in self.rows('rolled_back'):
+            with self.subTest(name=name): self.assertIn(target, text, text)
+
+
 if __name__ == '__main__':
     unittest.main()
