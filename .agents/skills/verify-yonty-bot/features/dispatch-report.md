@@ -162,3 +162,4 @@ EOF2
 - `[派活]` 块的仓库必须写 `{repo}`（ctl 会换成临时仓库路径），写别的路径会被服务退回（仓库不认识）。
 - max_running=1：任务一个一个放，别急着连发几个派活然后奇怪为什么后面的没跑。
 - 会话键是不是私聊问渠道登记表（`session_key_private`），不认 `p2p:` 字符串前缀：企业微信的主人私聊键是 `wx:p2p:`，投递叫起来的那一轮照样按主人私聊算，`FCB_PRIVATE` 是 1。行为在 `tests/test_delivery.py` 的 `DeliveryTurnTest.test_wecom_owner_private_delivery_turn_marks_private`。
+- 任务来源里没记会话键的老记录：投递用的会话键（`dl.origin_key`）按渠道登记表的前缀拼（企微 `wx:p2p:`、假 IM `fake:p2p:`），只读登记表的类和能力表、不建渠道对象（任务模块自己加载的那份登记表没绑服务）；记了会话键的照原样用。行为在 `tests/test_delivery.py` 的 `OriginKeyTest`。

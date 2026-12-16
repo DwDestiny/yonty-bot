@@ -94,9 +94,9 @@ def origin_key(t, tk):
     o = tk.origin_place(t.get("origin"), t)
     if o.get("key"): return o["key"]
     chans = tk._channels() if callable(getattr(tk, "_channels", None)) else None
-    ch = chans.known(o.get("channel")) if chans else None   # known：渠道没登记给 None，不抛
-    if ch: return ch.caps.key_prefix + ("p2p:" if o.get("chat_type") == "p2p" else "grp:") + o.get("chat_id", "")   # 缺 key 的老记录带上自己渠道的前缀（企微 wx:）；登记表不在（命令行进程）照老规矩
-    return ("p2p:" if o.get("chat_type") == "p2p" else "grp:") + o.get("chat_id", "")
+    cls = (getattr(chans, "CHANNELS", None) or {}).get(o.get("channel"))   # 只读登记表的类和能力表，不建渠道对象：任务模块自己加载的这份登记表没绑服务，known() 会抛
+    prefix = cls.caps.key_prefix if cls else ""   # 渠道没登记的不带前缀；登记表不在（命令行进程）照老规矩
+    return prefix + ("p2p:" if o.get("chat_type") == "p2p" else "grp:") + o.get("chat_id", "")   # 缺 key 的老记录带上自己渠道的前缀（企微 wx:、假 IM fake:）
 
 
 def task_sender(tk, t):

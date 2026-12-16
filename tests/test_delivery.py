@@ -316,5 +316,30 @@ class DeliveryTurnTest(V2Base):
         self.assertEqual(self.e.t.load(t['id'])['hop'], 0)
 
 
+class OriginKeyTest(V2Base):
+    """投递用的会话键（dl.origin_key）：任务的 origin 里没记会话键的老记录，按渠道登记表的前缀拼（假 IM fake:、企微 wx:），不抛。"""
+
+    def test_origin_without_key_gets_its_channel_prefix(self):
+        dl, tk = self.e.t.dl, self.tk
+        for channel, chat_type, chat, want in (('fake', 'p2p', 'u_1', 'fake:p2p:u_1'), ('fake', 'group', 'g_1', 'fake:grp:g_1'),
+                                               ('wecom', 'p2p', 'boss', 'wx:p2p:boss'), ('wecom', 'group', 'g_2', 'wx:grp:g_2'),
+                                               ('feishu', 'p2p', 'ou_1', 'p2p:ou_1'), ('feishu', 'group', 'oc_g', 'grp:oc_g'),
+                                               ('', 'p2p', 'ou_2', 'p2p:ou_2')):
+            with self.subTest(channel=channel, chat_type=chat_type):
+                origin = {'channel': channel, 'chat_id': chat, 'chat_type': chat_type, 'message_id': 'm1'}   # 老记录：没记 key
+                t = self.task(owner=True, origin=origin, requester={'channel': channel or 'feishu', 'id': chat, 'name': '小王', 'owner': True})
+                rec = self.e.t.load(t['id'])
+                self.assertFalse((rec.get('origin') or {}).get('key'), '夹具要真的没记会话键')
+                self.assertEqual(dl.origin_key(rec, tk), want)
+
+    def test_origin_with_key_is_returned_as_recorded(self):
+        """记了会话键的照原样给回，不再自己拼。"""
+        dl, tk = self.e.t.dl, self.tk
+        t = self.task(owner=True, origin={'channel': 'wecom', 'chat_id': 'boss', 'chat_type': 'p2p', 'message_id': 'm1', 'key': 'wx:p2p:boss'},
+                      requester={'channel': 'wecom', 'id': 'boss', 'name': '小王', 'owner': True})
+        self.assertEqual(dl.origin_key(self.e.t.load(t['id']), tk), 'wx:p2p:boss')
+        self.assertEqual(dl.origin_key({'origin': {'channel': 'fake', 'chat_id': 'g_7', 'chat_type': 'group', 'message_id': '', 'key': 'fake:grp:g_7'}}, tk), 'fake:grp:g_7')
+
+
 if __name__ == '__main__':
     unittest.main()
