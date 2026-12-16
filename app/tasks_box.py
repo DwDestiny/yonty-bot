@@ -312,7 +312,7 @@ def _private_cover(roots, reads, keep_cred=(), skip=()):
 
 def transcript_dir(path):
     """Claude 存这个工作目录会话记录的地方（Claude 配置目录的 projects 下，按路径把非字母数字换成横线）。"""
-    return os.path.join(tk._rp("~/.claude"), "projects", re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(path)))
+    return os.path.join(tk._rp("~/.claude"), "projects", wfpath.claude_project_slug(path))
 
 
 def _inst_files():

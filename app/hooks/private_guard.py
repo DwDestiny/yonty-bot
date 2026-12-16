@@ -48,7 +48,7 @@ ti = data.get("tool_input") or {}
 # 实例目录的写入：只有守则能改，而且只在主人私聊里；代码、钩子、配置谁都不能改（行为偏好放守则，改代码走终端）
 inst = os.path.dirname(os.environ.get("FCB_CONFIG", ""))
 if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-    fp = os.path.realpath(os.path.expanduser(str(ti.get("file_path") or ti.get("notebook_path") or "")))
+    fp = wfpath.real_or_literal(os.path.expanduser(str(ti.get("file_path") or ti.get("notebook_path") or "")))
     ri = os.path.realpath(inst)
     if fp.startswith(ri + os.sep):
         rules = os.path.realpath(os.path.join(inst, full.get("rules_file", "rules.md")))
@@ -77,7 +77,7 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         sys.stderr.write(T('机器人红线：config.json 的 team.workflow 形状不对（') + str(x) + T('），没法判断哪些文件是工作流。这次写入先拦下；主人在终端修好它。\n'))
         sys.exit(2)
     vals += [wfpath.workflow_text(e.get("workflow")) for e in projects.values()]
-    fp = os.path.realpath(os.path.expanduser(str(ti.get("file_path") or ti.get("notebook_path") or "")))
+    fp = wfpath.real_or_literal(os.path.expanduser(str(ti.get("file_path") or ti.get("notebook_path") or "")))
     for wf in vals:
         if not wf or wf in ("无", "默认", "内置", "版本负责人"): continue
         w = wfpath.absolute(wf, inst or os.sep)   # 老数据里的相对路径按实例目录解释，跟钩子进程的 cwd 无关；保护范围不做 realpath
@@ -134,7 +134,7 @@ def block(msg):
 
 # 按路径规则拦不拦只有一份判法（wfpath.private_hit）：入参里写到私密路径（config 的 private.paths、实例自己的运行态和主人私聊收到的附件；写入类工具只看写到哪），
 # 或者对搜索根目录整个翻、整个搜。失败回执的服务注（tasks_run.private_denied）用同一个函数分清是隐私规则拦的还是权限范围拦的，不另写一套。
-kind, hit = wfpath.private_hit(tool, ti, cfg, inst, HOME, SCOPE_READ)
+kind, hit = wfpath.private_hit(tool, ti, cfg, inst, HOME, SCOPE_READ, hook=data)
 if kind == "path":
     block(T('这个路径在当前场景不能读。'))
 if kind == "root":

@@ -6,7 +6,7 @@ Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py
         cut_heredocs 是各护栏判 Bash 命令行时剥 heredoc 正文的唯一一份判法：hooks/ 经 hook_failclosed.heredoc_free 用，agents.py 的 agy 配置目录护栏也用
         发往公开仓库的文字里有没有实例的私人信息只有一份判法（post_private_hits）：hooks/git_guard.py 和 tasks_finish.create_mr 共用
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
-        判断包括软链接/硬链接和私密/凭据/系统目录；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
+        判断包括软链接/硬链接和私密/凭据/系统目录；Claude 后台子任务输出/工具结果归属同一会话工作目录的判定也在这里（结构化读和 Bash 共用）；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
 """
 
 # 凭据类目录/文件的唯一一份清单（secfix E）：home 下的名字，不带 ~/，可以带一级子目录（.config/gcloud）。tasks.CRED、grants.NEVER_HOME、
@@ -22,17 +22,24 @@ CREDENTIAL_HOME_NAMES = (".claude", ".claude.json", ".ssh", ".aws", ".config", "
 CLAUDE_READABLE = ("skills", "commands", "agents", "plugins/cache", "plugins/marketplaces", "claude.md")
 
 
+def real_or_literal(p):
+    """解软链；没权限解的（/proc/<别人的进程>/cwd 抛 PermissionError）按字面绝对路径判：判私密路径的几处用它，不让护栏整条崩掉。
+    读工作流正文那条（read_secure）不用它：那里解不开就该拒。"""
+    try: return os.path.realpath(p)
+    except OSError: return os.path.normpath(os.path.abspath(p))
+
+
 def home_forms(home, name):
     """家目录下一个名字要比的写法（casefold）：本来的路径；它自己是软链时（dotfiles 常把 ~/.claude 整个链到别处）再加真实落点，
     不然路径一 realpath 就认不出来了。落点是家目录本身或它的上级时不加，免得把整个家目录算进去。"""
-    d = os.path.join(home, *name.split("/")); real = os.path.realpath(d)
+    d = os.path.join(home, *name.split("/")); real = real_or_literal(d)
     if real == d or home == real or home.startswith(real.rstrip(os.sep) + os.sep): return (d.casefold(),)
     return (d.casefold(), real.casefold())
 
 
 def claude_readable(path, home=None):
     """真实路径是不是 ~/.claude 下给智能体读的说明。path 要先 realpath（技能目录里软链到登录态的，落点在外面，不算）。"""
-    home = os.path.realpath(home or os.path.expanduser("~"))
+    home = real_or_literal(home or os.path.expanduser("~"))
     p = os.path.normpath(str(path or "")).casefold()
     return any(p == d or p.startswith(d + os.sep) for b in home_forms(home, ".claude") for d in (os.path.join(b, *n.split("/")) for n in CLAUDE_READABLE))
 
@@ -40,12 +47,150 @@ def claude_readable(path, home=None):
 def cred_hit(path, home=None, read=False):
     """一个真实路径是不是落在 home 下的凭据目录/文件里（清单：CREDENTIAL_HOME_NAMES）。整段路径按大小写不敏感比，名字后面必须是结尾或分隔符
     （.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。read=True 是只读的判法：CLAUDE_READABLE 里的说明不算。各护栏共用这一份判法；path 要先 realpath。"""
-    home = os.path.realpath(home or os.path.expanduser("~"))
+    home = real_or_literal(home or os.path.expanduser("~"))
     p = os.path.normpath(str(path or "")).casefold()
     if read and claude_readable(path, home): return ""
     for n in CREDENTIAL_HOME_NAMES:
         if any(p == d or p.startswith(d + os.sep) for d in home_forms(home, n)): return n
     return ""
+
+
+def claude_project_slug(cwd):
+    """Claude 给一个工作目录的 projects 下的名字：真实路径里的非字母数字全换成横线。tasks_box.transcript_dir 用同一个写法。"""
+    return re.sub(r"[^A-Za-z0-9]", "-", real_or_literal(os.path.expanduser(str(cwd or ""))))
+
+
+def _claude_under(p, root):
+    return bool(root) and (p == root or p.startswith(root.rstrip(os.sep) + os.sep))
+
+
+def _claude_projects_root(home):
+    return real_or_literal(os.path.join(home, ".claude", "projects"))
+
+
+def _claude_transcript_project(transcript, home):
+    """从 Claude 钩子输入的 transcript_path 认它属于 projects 下哪个工作目录名字。主会话是 <名>/<会话>.jsonl；
+    子任务自己的记录是 <名>/<会话>/subagents|tool-results/<文件>.jsonl，两种都认到同一个会话目录。形状不对返回空串。"""
+    s = os.path.expanduser(str(transcript or ""))
+    if not s or not os.path.isabs(s) or not s.endswith(".jsonl"): return ""
+    root, p = _claude_projects_root(home), real_or_literal(s)
+    if not _claude_under(p, root): return ""
+    parts = os.path.relpath(p, root).split(os.sep)
+    if len(parts) == 2 and parts[1].endswith(".jsonl") and parts[1] != ".jsonl": return os.path.join(root, parts[0])
+    if len(parts) == 4 and parts[2] in ("subagents", "tool-results") and parts[3].endswith(".jsonl") and parts[3] != ".jsonl":
+        return os.path.join(root, parts[0])
+    return ""
+
+
+import functools
+
+
+@functools.lru_cache(maxsize=32)
+def _claude_hook_project_cached(home, transcript, sid, cwd):
+    """同一个钩子进程里会话归属只认一次：长命令逐个路径判定时不为每个路径反复 realpath/isdir 同一份 transcript。"""
+    if transcript:
+        return _claude_transcript_project(transcript, home)
+    if not sid or not cwd or sid in (".", "..") or os.sep in sid or "\0" in sid: return ""
+    project = os.path.join(_claude_projects_root(home), claude_project_slug(cwd))
+    session = os.path.join(project, sid)
+    if real_or_literal(session) != os.path.normpath(session) or not os.path.isdir(session): return ""
+    return project
+
+
+def claude_hook_project(hook, home=None):
+    """这次 Claude 形状的钩子输入属于 ~/.claude/projects 下哪个工作目录名字。优先 transcript_path；没有它时用 session_id + cwd
+    按 Claude 的目录名拼，只有这个会话目录真实存在才算推出来。推不出返回空串（调用方按不放行处理）。"""
+    if not isinstance(hook, dict): return ""
+    home = real_or_literal(home or os.path.expanduser("~"))
+    transcript = hook.get("transcript_path")
+    return _claude_hook_project_cached(home, transcript if isinstance(transcript, str) else "",
+                                       str(hook.get("session_id") or ""), str(hook.get("cwd") or ""))
+
+
+def claude_hook_session(hook, home=None):
+    """这次 Claude 钩子输入自己的会话号。优先从 transcript_path 的形状取（主会话和子任务记录都认）；没有它再用 session_id，只收单层目录名。"""
+    if not isinstance(hook, dict): return ""
+    home = real_or_literal(home or os.path.expanduser("~"))
+    transcript = hook.get("transcript_path")
+    if isinstance(transcript, str) and transcript:
+        s = os.path.expanduser(transcript)
+        root, p = _claude_projects_root(home), real_or_literal(s)
+        if s.endswith(".jsonl") and os.path.isabs(s) and _claude_under(p, root):
+            parts = os.path.relpath(p, root).split(os.sep)
+            if len(parts) == 2 and parts[1].endswith(".jsonl"): return parts[1][:-len(".jsonl")]
+            if len(parts) == 4 and parts[2] in ("subagents", "tool-results"): return parts[1]
+    sid = str(hook.get("session_id") or "")
+    return "" if not sid or sid in (".", "..") or os.sep in sid or "\0" in sid else sid
+
+
+def claude_output_in_project(q, project):
+    """q 已经是真实落点、project 已经认好时：是不是 project/<任意会话>/subagents 或 tool-results 里的东西。形状判断只有这一份。"""
+    if not project: return False
+    q = os.path.normpath(str(q or ""))
+    root = real_or_literal(project)
+    if not _claude_under(q, root): return False
+    parts = os.path.relpath(q, root).split(os.sep)
+    return len(parts) >= 2 and bool(parts[0]) and parts[0] not in (".", "..") and parts[1] in ("subagents", "tool-results")
+
+
+def claude_output_resolved(q, hook, home=None):
+    """q 已经是真实落点时的判定主体；claude_output_path 负责把未解软链的输入落成 q。Bash/结构化读在 scope_guard 里都走这里，不另写一份。"""
+    home = real_or_literal(home or os.path.expanduser("~"))
+    return claude_output_in_project(q, claude_hook_project(hook, home))
+
+
+def claude_output_path(path, hook, home=None):
+    """真实落点是不是这次会话所在工作目录的 Claude 后台子任务输出/工具结果：projects/<同一个名>/<任意会话>/subagents 或 tool-results 里。
+    同目录下的旧会话算同一个任务工作树的记录；会话目录自己、主会话 jsonl、别的项目、经软链绕到别处的落点都不算。path 可以是未解软链的输入，这里取真实落点。"""
+    return claude_output_resolved(real_or_literal(os.path.expanduser(str(path or ""))), hook, home)
+
+
+def claude_output_shell_redacted(cmd, hook, home=None):
+    """把 Bash 命令文字里完整写出来的、自己的 Claude 子任务输出路径换成记号，供 private_hit 比私密路径规则。
+    先 cd 进自己这次会话目录（或它的 subagents/、tool-results/）再读相对路径时，cd 目标也换成记号；后面的相对路径由 scope_guard 按真实落点判。
+    只处理 shlex 能整齐拆开、路径独立成词的简单写法；拆不开、带输出重定向前缀、靠变量/拼接/通配写出的不换（只会多拦）。
+    输出形状判定仍然只有 claude_output_path 一份。"""
+    home = real_or_literal(home or os.path.expanduser("~"))
+    text = str(cmd or "")
+    base = real_or_literal(str((hook or {}).get("cwd") or os.getcwd()))
+    project, session = claude_hook_project(hook, home), claude_hook_session(hook, home)
+    session_dir = os.path.join(project, session) if project and session else ""
+    if not project: return text   # 认不出这次调用属于哪个工作目录就没有可放行的 output；长命令不为这份空名单逐个词解路径
+    if ".claude" not in text and "claude-" not in text: return text   # 要用记号盖住的只有命令文字里直接写出的配置目录/Claude 临时 output；相对路径本身不会触发私密路径文字
+    lex = shlex.shlex(text, posix=True)
+    lex.whitespace_split, lex.commenters = True, ""
+    try: words = list(lex)
+    except ValueError: return text
+
+    def resolved(w, base):
+        cand = str(w or "")
+        if cand.startswith(("$HOME/", "${HOME}/")): cand = os.path.join(home, cand.split("/", 1)[1])
+        else: cand = os.path.expanduser(cand)
+        if not os.path.isabs(cand): cand = os.path.join(base, cand)
+        return real_or_literal(cand)
+
+    own_cd_dirs = {session_dir, os.path.join(session_dir, "subagents"), os.path.join(session_dir, "tool-results")} if session_dir else set()
+    cd_words, cd_base = set(), base
+    for wi, w in enumerate(words[:-1]):
+        if w != "cd": continue
+        j = wi + 1
+        while j < len(words) and words[j] in ("-L", "-P", "--"): j += 1
+        if j >= len(words): continue
+        q = resolved(words[j], cd_base)
+        if q in own_cd_dirs: cd_words.add(words[j])
+        if os.path.isdir(q): cd_base = q
+
+    out = text
+    redir_out = re.compile(r"^\d*(?:>>?|&>|>&)$")
+    for wi, w in sorted(enumerate(words), key=lambda x: len(x[1]), reverse=True):
+        if not w or re.match(r"^\d*(?:>>?|&>|>&)", w): continue   # 连写的输出重定向目标不换：写仍按私密路径拦
+        if wi and redir_out.match(words[wi - 1]): continue   # 分成两个词的也一样
+        if w not in cd_words and ".claude" not in w and "claude-" not in w: continue   # 别的相对路径/软链名字本来就不会触发私密路径文字，不用逐个 realpath
+        q = resolved(w, base)
+        if w not in cd_words and not claude_output_path(q, hook, home): continue
+        pat = re.compile("(^|[\\s\"'])" + re.escape(w) + "(?=$|[\\s\"'])")
+        out = pat.sub(r"\1<claude-output>", out)
+    return out
 
 import os, sys   # i18n 包装助手用
 def T(zh, *args):
@@ -107,7 +252,7 @@ def _i18n():
     if _I18N is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "i18n.py")
         st = os.stat(path)
-        key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+        key = "yb_i18n_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(real_or_literal(path)))
         m = sys.modules.get(key)
         if m is None:
             spec = importlib.util.spec_from_file_location(key, path)
@@ -243,7 +388,7 @@ def private_rules(cfg):
         if not isinstance(p, str): raise ValueError(_i18n().tr(lang, "cfgregex.shape.private_item", index=i))
     pats = [X(p) for p in raw]
     rx = [_rx_compile(f"private.paths[{i}]", p, lang) for i, p in enumerate(pats, 1)]
-    lits = [os.path.realpath(p) for p in pats if p.startswith("/") and os.path.lexists(p)]
+    lits = [real_or_literal(p) for p in pats if p.startswith("/") and os.path.lexists(p)]
     return lits, rx
 
 
@@ -255,12 +400,12 @@ def is_private(p, rules):
 
 def link_hops(p, hops=40):
     """软链接一环一环指到哪：每一环写的路径、真正走到的路径，最后一个是真实路径。绕圈的、断的走到哪算哪。"""
-    out, end = [], os.path.realpath(p)
+    out, end = [], real_or_literal(p)
     while len(out) < hops:
         try: to = os.path.join(os.path.dirname(p), os.readlink(p)).rstrip("/") or "/"
         except OSError: break
         d, name = os.path.split(to)
-        p = os.path.realpath(to) if name in ("", ".", "..") else os.path.join(os.path.realpath(d), name)
+        p = real_or_literal(to) if name in ("", ".", "..") else os.path.join(real_or_literal(d), name)
         out += [os.path.normpath(to), p]
     return [h for h in dict.fromkeys(out) if h != end] + [end]
 
@@ -268,7 +413,7 @@ def link_hops(p, hops=40):
 def named_private(p, rules):
     """按写法（不解析软链接）看是不是私密的：自己和每一级上级里有软链接时，链接的名字、链上每一环也算。"""
     p = os.path.normpath(os.path.abspath(p))
-    if is_private(os.path.realpath(p), rules) or any(x.search(p) or x.search(p + "/") for x in rules[1]): return True
+    if is_private(real_or_literal(p), rules) or any(x.search(p) or x.search(p + "/") for x in rules[1]): return True
     parts = p.split(os.sep)
     for i in range(2, len(parts) + 1):
         q = os.sep.join(parts[:i])
@@ -282,7 +427,7 @@ def credential_hit(p, cfg):
         q = X(raw).rstrip(os.sep)
         if not q: continue
         if os.path.isabs(q):
-            if under(p, [os.path.realpath(q)]): return True
+            if under(p, [real_or_literal(q)]): return True
         elif q in p: return True
     return False
 
@@ -1224,7 +1369,74 @@ WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")   # 写入类工具
 PATH_KEYS = ("file_path", "path", "notebook_path")
 
 
-def private_hit(tool, ti, cfg, inst, home, scope_read=()):
+_SHELL_BREAK = (";", "&&", "||", "|", "|&", "&", "(", ")")
+
+
+def _claude_project_write_redacted(cmd, home):
+    """Bash 里写到 ~/.claude/projects 下文件（rm/chmod/truncate/touch/mkdir/重定向写等）是写会话记录，不是读它：
+    只把这条命令里属于写目标、又落在 ~/.claude/projects 的词换成中性记号，读命令、源文件和文字里提到的路径原样留着。
+    只认 shlex 能拆开的普通写法；拆不开、看不懂的一律原样返回，照旧按文字拦。"""
+    text = str(cmd or "")
+    if not text or ".claude" not in text: return text
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|<>()")
+        lex.whitespace_split = True; lex.commenters = ""
+        toks = list(lex)
+    except ValueError:
+        return text
+    root = os.path.normpath(os.path.join(os.path.expanduser(home), ".claude", "projects"))
+
+    def is_proj(tok):
+        s = str(tok or "").replace("${HOME}", home).replace("$HOME", home)
+        if s == "~": s = home
+        elif s.startswith("~/"): s = os.path.join(home, s[2:])
+        if not os.path.isabs(s): return False
+        s = os.path.normpath(s)
+        return s == root or s.startswith(root + os.sep)
+
+    def is_redir(tok):
+        return bool(tok) and ">" in tok and all(c in "<>&" for c in tok) or bool(tok) and tok in ("<", ">", ">>", "<<", "<>", "<<<")
+
+    segs, cur = [], []
+    for t in toks:
+        if t in _SHELL_BREAK:
+            if cur: segs.append(cur); cur = []
+        else:
+            cur.append(t)
+    if cur: segs.append(cur)
+    changed = False
+    out = []
+    for seg in segs:
+        redir_targets, ops = set(), set()
+        for i, t in enumerate(seg):
+            if is_redir(t):
+                ops.add(i)
+                if i + 1 < len(seg) and ">" in t and t != "<>": redir_targets.add(i + 1)
+        words = [i for i in range(len(seg)) if i not in ops and i not in redir_targets]
+        cmdword = seg[words[0]] if words else ""
+        base = os.path.basename(cmdword)
+        args = [i for i in words[1:]]
+        targets = set(redir_targets)
+        plain = {"rm", "rmdir", "unlink", "shred", "truncate", "chmod", "chown", "chgrp", "touch", "mkdir"}
+        if base in plain:
+            targets.update(i for i in args if not str(seg[i]).startswith("-"))
+        elif base == "tee":
+            targets.update(i for i in args if not str(seg[i]).startswith("-"))
+        elif base in ("sed", "perl"):
+            inplace = any((str(seg[i]) in ("--in-place", "--in-place=") or (str(seg[i]).startswith("--in-place=")) or
+                           (str(seg[i]).startswith("-") and not str(seg[i]).startswith("--") and "i" in str(seg[i])[1:]))
+                          for i in args)
+            if inplace: targets.update(i for i in args if not str(seg[i]).startswith("-"))
+        elif base in ("cp", "install", "mv", "ln"):
+            positional = [i for i in args if not str(seg[i]).startswith("-")]
+            if positional: targets.add(positional[-1])
+        for i in targets:
+            if is_proj(seg[i]): seg[i] = "<claude-projects-write>"; changed = True
+        out.extend(seg)
+    return " ".join(out) if changed else text
+
+
+def private_hit(tool, ti, cfg, inst, home, scope_read=(), hook=None):
     """隐私钩子按路径规则的判定：hooks/private_guard.py 拦工具调用、失败回执的服务注（tasks_run.private_denied）分清是谁拦的，两边共用这一份判法
     （各写一套时服务这边漏过“搜索根目录正好写在命令末尾”，就把它误报成权限范围拦的）。返回：
     ("path", "") 入参里写到私密路径；("root", 那条搜索根目录) 对搜索根目录整个翻、整个搜；("rewrite", 改写后的命令) rg/grep 搜根目录，改成跳过私密目录后放行；
@@ -1232,8 +1444,21 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
     写入类工具（WRITE_TOOLS）只按写到哪判：正文（content、old_string 这些）是文字，里面写到私密路径不是在读它（成员写探测笔记时提到路径的字面量，以前被当成读拦了）；
     Bash 的命令行按文字判，行末 heredoc 的正文先剥掉（cut_heredocs，一份判法）：正文是交给程序的话，里面写到私密路径不是在读它；改写搜索命令时正文原样留着。"""
     X = lambda p: home + p[1:] if p.startswith("~") else p
-    raw = ti.get("command")   # Bash 的原命令：改写 rg/grep 时从它改，heredoc 的正文不丢
-    if tool == "Bash" and isinstance(raw, str): ti = dict(ti, command=cut_heredocs(raw)[0])
+    original = ti.get("command")   # Bash 的原命令：改写 rg/grep 时从它改，heredoc 的正文不丢
+    if hook and tool not in WRITE_TOOLS:
+        ti = dict(ti)
+        base = str((hook or {}).get("cwd") or os.getcwd())
+        for k in PATH_KEYS:
+            v = ti.get(k)
+            if not isinstance(v, str) or not v: continue
+            x = os.path.expanduser(v)
+            x = x if os.path.isabs(x) else os.path.join(base, x)
+            if claude_output_path(x, hook, home): ti[k] = "<claude-output>"
+        if tool == "Bash" and isinstance(original, str): ti["command"] = claude_output_shell_redacted(original, hook, home)
+    raw = ti.get("command")
+    if tool == "Bash" and isinstance(raw, str):
+        head = cut_heredocs(raw)[0]
+        ti = dict(ti, command=_claude_project_write_redacted(head, home))
     text = " ".join(str(v) for k, v in ti.items() if isinstance(v, (str, int)) and (tool not in WRITE_TOOLS or k in PATH_KEYS))
     for k in PATH_KEYS:   # 名字看不出来的软链接，落点也要看
         if isinstance(ti.get(k), str) and ti[k]: text += " " + os.path.realpath(os.path.expanduser(ti[k]))
@@ -1245,7 +1470,7 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
         if p in text or _rx_hit(p, text): return "path", ""
     roots = cfg.get("search_roots") or []
     if tool == "Bash":
-        cmd, new = str(ti.get("command") or ""), raw if isinstance(raw, str) else ""
+        cmd, new = str(ti.get("command") or ""), original if isinstance(original, str) else ""
         for sr in roots:
             root = X(sr["root"]).rstrip("/")
             whole = r"(" + re.escape(root) + r"|" + re.escape(sr["root"].rstrip("/")) + r")/?(?=[\s'\";&|)]|$)"
