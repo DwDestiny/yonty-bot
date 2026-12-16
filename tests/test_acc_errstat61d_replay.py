@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
 from bases import OWNER, Box  # noqa: E402
-from test_fetchrepo import FetchRepoTest, MirrorMixin  # noqa: E402
+import test_fetchrepo as TF  # noqa: E402  只导模块：把测试类导进来，同一批用例会在全量里算两遍
 
 
 def ts(ago=0):
@@ -386,8 +386,9 @@ class GrantLateReplayTest(unittest.TestCase):
         self.assertEqual(self.P.get(self.tk, pid)['status'], 'denied')
 
 
-class FetchLateReplayTest(FetchRepoTest):
+class FetchLateReplayTest(TF.FetchRepoTest):
     """取代码（fetchrepo）超时后补批应真的落盘；超时后拒绝应不落盘且任务收到没批的话。"""
+    locals().update({n: None for n in dir(TF.FetchRepoTest) if n.startswith('test')})   # 只借夹具，不把父类的用例再跑一遍
 
     def test_fetch_timeout_then_late_allow_lands(self):
         self.make_remote('github.com/other/lib2.git')
