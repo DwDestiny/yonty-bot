@@ -359,7 +359,14 @@ def drop_harness_lists():
         raise RuntimeError(f"按智能体划的名单要从 {where} 删掉，没删成：{e}") from e
     return [f"tasks.agents.{n}.{k}" for n, ks in hit.items() for k in ks]
 
-HEAD = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+def _git(*args, timeout=60):
+    """在源码仓库跑一条 git（不按裸名找 PATH 之外的东西）；没有 git、超时或出错都返回非零的完成对象，不抛。"""
+    try: return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e: return subprocess.CompletedProcess(["git", *args], 127, "", str(e))
+
+_head = _git("rev-parse", "HEAD")
+HEAD = _head.stdout.strip() if _head.returncode == 0 and _head.stdout else ""
+BUILDS = _load_app("upgrade").builds_of(ROOT)   # 算不出来（浅克隆、没有 git、源码不是仓库）是 -1：不写 builds 字段，不报错、不拦升级
 
 def render(read, version):
     # 渲染只在 rules_size.render_rules 一处：服务启动时在实例换语言后换守则（tasks.rules_follow_lang）用的是同一个写法，两边渲染出来才逐字一样
@@ -422,7 +429,8 @@ def swap_link(target, path):
     else: os.replace(tmp, path)
 
 def build_release():
-    head = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short=10", "HEAD"], capture_output=True, text=True).stdout.strip() or "v" + VERSION
+    r = _git("rev-parse", "--short=10", "HEAD")
+    head = (r.stdout.strip() if r.returncode == 0 else "") or "v" + VERSION
     rel = os.path.join(INST, "releases"); os.makedirs(rel, exist_ok=True)
     n = max([int(x.split("-")[0]) for x in os.listdir(rel) if x.split("-")[0].isdigit()] or [0]) + 1   # 只增不减：删过的编号不再用
     name = f"{n:04d}-{head}"; d = os.path.join(rel, f".{name}.{os.getpid()}")
@@ -447,10 +455,14 @@ def build_release():
     return name
 
 def write_meta(rules_commit="", rules_left=(), rules_oversize="", harness_lists_dropped=(), rules_left_new=()):
-    """生成记录。rules_left：守则里没合进的全量（每次升级都会重新列出来，/status 里数一行）；rules_left_new：这一次比上一次记的多出来的，升级回执只报这些。"""
-    write_atomic(META_FILE, json.dumps({"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD, "rules_commit": rules_commit, "rules_left": rules_left, "rules_left_new": list(rules_left_new), "rules_oversize": rules_oversize, "service": SLUG,
-                                        "timezone_follows_system": True, "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)],
-                                        "harness_lists_dropped": list(harness_lists_dropped)}, ensure_ascii=False, indent=1))
+    """生成记录。rules_left：守则里没合进的全量（每次升级都会重新列出来，/status 里数一行）；rules_left_new：这一次比上一次记的多出来的，升级回执只报这些。
+    builds：当前提交离最后一次改 VERSION 的提交隔了几次主线合并；算不出来（浅克隆、没有 git、源码不是仓库）就不写这个字段。"""
+    meta = {"version": VERSION, "release": RELEASE, "source": ROOT, "commit": HEAD,
+            **({"builds": BUILDS} if BUILDS >= 0 else {}),
+            "rules_commit": rules_commit, "rules_left": rules_left, "rules_left_new": list(rules_left_new), "rules_oversize": rules_oversize, "service": SLUG,
+            "timezone_follows_system": True, "flags": [a for a in sys.argv[2:] if a in ("--no-npm",)],
+            "harness_lists_dropped": list(harness_lists_dropped)}
+    write_atomic(META_FILE, json.dumps(meta, ensure_ascii=False, indent=1))
 
 
 RELEASE = build_release()
@@ -483,9 +495,13 @@ def role_stock(f):
     except OSError: return False
     repo, base = os.path.dirname(T), os.path.join(os.path.basename(T), "roles")
     for rel in (os.path.join(base, f), os.path.join(base, "en", f)):
-        r = subprocess.run(["git", "-C", repo, "log", "--format=%H", "--", rel], capture_output=True, text=True)
+        if not os.path.exists(os.path.join(repo, ".git")): continue
+        try: r = subprocess.run(["git", "-C", repo, "log", "--format=%H", "--", rel], capture_output=True, text=True)
+        except OSError: continue
         for c in r.stdout.split():
-            if subprocess.run(["git", "-C", repo, "show", f"{c}:{rel}"], capture_output=True, text=True).stdout == mine: return True
+            try: show = subprocess.run(["git", "-C", repo, "show", f"{c}:{rel}"], capture_output=True, text=True).stdout
+            except OSError: return False
+            if show == mine: return True
     return False
 
 # 1.5 角色模板：缺哪个补哪个；没改过的跟着模板更新；主人改过的不动，列出来
@@ -503,7 +519,11 @@ for f in sorted(os.listdir(os.path.join(T, "roles"))):
 
 def tpl_at(commit):
     rel = lambda n: os.path.join("app", "rules", "en", n) if EN else os.path.join("app", "rules", n)   # 英文实例只跟英文模板的历史比：那个提交还没有英文件时取不到，整份不合（merge_rules 报出来）
-    return lambda n: subprocess.run(["git", "-C", ROOT, "show", f"{commit}:{rel(n)}"], capture_output=True, text=True, check=True).stdout
+    def show(n):
+        r = _git("show", f"{commit}:{rel(n)}")
+        if r.returncode: raise RuntimeError(r.stderr or f"git show {commit} failed")
+        return r.stdout
+    return show
 
 def find_block(lines, block):
     n = len(block)
@@ -736,5 +756,6 @@ if TZ_WRITE:
         print(f"时区：补了 {TZ_WRITE}（上一版没写或写空都按北京时间），定时任务钟点不变；要跟系统改成 {TZ_SYSTEM}：编辑 config.json 的 timezone，改完重启服务。")
     elif TZ_WRITTEN:
         print(f"时区：{TZ_WRITE}（" + ("没探到系统时区，按兜底 UTC" if TZ_FALLBACK else "按这台机器的系统时区") + "写入）。要改：编辑 config.json 的 timezone，改完重启服务。")
-if not NOTES: print(f"完成（Yonty Bot v{VERSION}）。下一步：python3 bridge.py --cache-check 3")
-else: print(f"完成（Yonty Bot v{VERSION}），还差 {len(NOTES)} 样：\n" + "\n".join("  - " + n for n in NOTES) + "\n补齐后下一步：python3 bridge.py --cache-check 3")
+_DISP = _i18n.version_label(VERSION, BUILDS if BUILDS >= 0 else None, HEAD, "en" if EN else "zh")
+if not NOTES: print(f"完成（Yonty Bot v{_DISP}）。下一步：python3 bridge.py --cache-check 3")
+else: print(f"完成（Yonty Bot v{_DISP}），还差 {len(NOTES)} 样：\n" + "\n".join("  - " + n for n in NOTES) + "\n补齐后下一步：python3 bridge.py --cache-check 3")

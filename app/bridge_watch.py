@@ -25,6 +25,38 @@ def upgrade_report_text(up, text):
     return tasks.tr("upgrade.cli_report", text=text) if (up or {}).get("source") == "cli" else text
 
 
+def _up_label(up, side, meta, lang=None):
+    """升级回执里一侧的版本显示（唯一显示函数在 i18n.version_label；比较和判断仍用 version、commit 原字段）。"""
+    lang = lang or tasks.LANG
+    up = up or {}
+    if side == "from":
+        ver = up.get("from")
+        if not ver: return ""
+        builds = up.get("from_builds") if "from_builds" in up else up.get("old_builds")
+        commit = up.get("from_commit") if "from_commit" in up else up.get("old_commit")
+        if not commit: commit = up.get("old") or ""
+        return tasks.i18n.version_label(ver, builds, commit or "", lang)
+    ver = up.get("to") or meta.get("version") or ""
+    builds = up.get("to_builds") if "to_builds" in up else up.get("new_builds")
+    commit = up.get("to_commit") if "to_commit" in up else up.get("new_commit")
+    if not commit: commit = up.get("new") or up.get("commit") or ""
+    if builds is None and ver and ver == (meta.get("version") or ""):
+        mc = str(meta.get("commit") or "")
+        if not commit or (mc and (mc.startswith(str(commit)) or str(commit).startswith(mc))):
+            builds = meta.get("builds")
+            commit = mc or commit
+    return tasks.i18n.version_label(ver, builds, commit or "", lang)
+
+
+def _up_text(up, meta, kind):
+    """升级回执里“从哪升到哪”那一句，六种状态都走这里，不分新老记录。kind：announce（测试过了）、done（升好了）、attempted（没成或回滚了，本来要升到哪）。
+    记录里没有旧值（老版本的升级单元写的）只写新的；没成而且还没走到知道目标版本那一步的，没有这一句。"""
+    up = up or {}
+    if kind == "attempted" and not up.get("to"): return ""
+    old, new = _up_label(up, "from", meta), _up_label(up, "to", meta)
+    return tasks.tr("upgrade." + kind + "_range", old=old, new=new) if old else tasks.tr("upgrade." + kind + "_new", new=new)
+
+
 def upgrade_launch(ev, source="chat"):
     """写令牌并起同一个 systemd-run 升级单元。返回 (是否收下, 给人看的回执)；聊天和本机命令行共用这一段。"""
     up = br.load(br.UPGRADE_FILE, {})
@@ -45,10 +77,10 @@ def upgrade_launch(ev, source="chat"):
     if r.returncode:
         br.save(br.UPGRADE_FILE, {"status": "failed", "origin": o, "source": source, "requested": requested, "detail": (r.stdout + r.stderr)[-300:], "reported": True})
         br.log.error("upgrade launch failed: %s", (r.stdout + r.stderr)[-500:])
-        return False, br.tasks.tr("upgrade.launch_failed", detail=clean_upgrade_detail((r.stdout + r.stderr).strip()[-300:]) or br.tasks.tr("upgrade.error_unknown"), version=br.META.get("version"))
+        return False, br.tasks.tr("upgrade.launch_failed", detail=clean_upgrade_detail((r.stdout + r.stderr).strip()[-300:]) or br.tasks.tr("upgrade.error_unknown"), version=tasks.i18n.version_label(br.META, lang=tasks.LANG))
     br.log.info("upgrade requested by owner, unit started")
     busy = [t for t in tasks.all_tasks() if t["status"] == "running"]
-    text = (T('开始升级（现在 {0}）：拉代码、跑测试，几分钟。重启前和重启后都会告诉你。', br.META.get('version'))
+    text = (T('开始升级。现在是 {0}。拉代码、跑测试要几分钟，重启前和重启后都会告诉你。', tasks.i18n.version_label(br.META, lang=tasks.LANG))
             + (T('\n在跑的 {0} 个任务不受影响。', len(busy)) if busy and os.path.islink(os.path.join(br.ROOT, "current")) else T('\n有 {0} 个任务在跑，等它们跑完才重启。', len(busy)) if busy else ""))
     return True, br.upgrade_report_text({"source": source}, text)
 
@@ -477,12 +509,11 @@ def upgrade_tick():
     if st == "announce" and not up.get("announced"):
         with br.lock: busy = br.inflight
         if busy and time.time() - up.get("updated", 0) < 600: return   # 有对话在跑：等它说完再重启，最多等 10 分钟
-        br.say_origin(o, br.upgrade_report_text(up, T('测试过了，{0} → {1}，马上重启，起来后告诉你。', up.get('from'), up.get('to'))
-                      + (T('\n还有对话没跑完，重启后接着说。') if busy else "")), "upa")
+        br.say_origin(o, br.upgrade_report_text(up, _up_text(up, br.META, "announce") + (T('\n还有对话没跑完，重启后接着说。') if busy else "")), "upa")
         up["announced"] = True; br.save(br.UPGRADE_FILE, up); return
     if st not in br.UP_FINAL: return
     if st == "done":
-        text = T('升级好了：{0} → {1}（{2}）。', up.get('from'), up.get('to'), up.get('commit'))
+        text = _up_text(up, br.META, "done")
         left = up.get("rules_left") or []
         # 没合进的守则基线不前移，下次升级还会列出同一批：回执只报这一次新出现的，以前报过的不再重复；全量留在生成记录里，/status 里数一行。
         # 第一次带这条的升级跑的是旧 upgrade.py，记录里没有 rules_left_new：新服务起来后看生成记录（scaffold 写的）；那里也没有就都当新的
@@ -502,7 +533,7 @@ def upgrade_tick():
         cross, cross_why = perms_cross_harness()   # P1b MR5：批准不再按智能体失效，升级回执明说这是一次有意的放宽，并列出相关成员，主人能逐个收回
         if cross: text += "\n" + tasks.tr("upgrade.perms_cross_harness", members=("、" if tasks.LANG == "zh" else ", ").join(cross))
         elif cross_why: text += "\n" + tasks.tr("upgrade.perms_cross_harness_unknown", why=clean_upgrade_detail(cross_why))
-    elif st == "uptodate": text = T('已经是最新版（{0}），没动。', up.get('to') or br.META.get('version'))
+    elif st == "uptodate": text = T('已经是最新版，没动：{0}。', _up_label(up, "to", br.META) or tasks.i18n.version_label(br.META, lang=tasks.LANG))
     elif st == "rolled_back":
         recovered = up.get("recovered")
         if recovered is None:
@@ -510,15 +541,19 @@ def upgrade_tick():
             markers = [tasks.i18n.tr(lang, "upgrade.rollback_down_legacy").lower() for lang in tasks.i18n.LANGS]
             recovered = not any(m in detail0 for m in markers)
         key = "upgrade.rolledback_ok" if recovered else "upgrade.rolledback_bad"
-        text = br.tasks.tr(key, version=br.META.get("version"), detail=clean_upgrade_detail(up.get("detail")) or br.tasks.tr("upgrade.error_unknown"))
-    else: text = br.tasks.tr("upgrade.failed_current", version=br.META.get("version"), detail=clean_upgrade_detail(up.get("detail")) or br.tasks.tr("upgrade.error_unknown"))
+        text = br.tasks.tr(key, version=tasks.i18n.version_label(br.META, lang=tasks.LANG), detail=clean_upgrade_detail(up.get("detail")) or br.tasks.tr("upgrade.error_unknown"))
+    else: text = br.tasks.tr("upgrade.failed_current", version=tasks.i18n.version_label(br.META, lang=tasks.LANG), detail=clean_upgrade_detail(up.get("detail")) or br.tasks.tr("upgrade.error_unknown"))
+    if st in ("rolled_back", "failed"):
+        went = _up_text(up, br.META, "attempted")
+        if went: text += "\n" + went
     flaky = up.get("flaky_tests") or []
     if flaky: text += "\n" + tasks.tr("upgrade.flaky_tests", files=("、" if tasks.LANG == "zh" else ", ").join(flaky))
     br.say_origin(o, br.upgrade_report_text(up, text), "up" + st[:2] + str(int(up.get("requested", 0)))[-6:])
     up["reported"] = True; up.pop("token", None); br.save(br.UPGRADE_FILE, up)
     if st == "done" and not up.get("agents_probed"):   # 升完、新服务起来了：对在用的各家 Agent 程序跑一遍适配自测（只报告，不换、不暂停）
         up["agents_probed"] = True; br.save(br.UPGRADE_FILE, up)
-        tasks.agents.bg_start("yb-bg-agents-after-upgrade", lambda: br.agent_updates.after_upgrade(tasks.T.get("agents"), up.get("to") or br.META.get("version") or "", br.owner_say, tasks.decide, lang=tasks.LANG))
+        after_lbl = _up_label(up, "to", br.META)
+        tasks.agents.bg_start("yb-bg-agents-after-upgrade", lambda: br.agent_updates.after_upgrade(tasks.T.get("agents"), after_lbl, br.owner_say, tasks.decide, lang=tasks.LANG))
 
 
 def last_activity(t):

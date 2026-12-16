@@ -1338,7 +1338,7 @@ class TaskTest(unittest.TestCase):
             st = json.loads(f.read_text()); st.update(status='done', commit='abc', rules_changed=True, flaky_tests=['test_flaky.py'], agents_probed=True); f.write_text(json.dumps(st))   # 本条只验升级回报：不让升级后自测线程夹进 sent 顺序
             self.b.upgrade_tick(); self.b.upgrade_tick()
             done = [s[1] for s in self.sent if s[0] == 'om_up']
-            self.assertEqual(len(done), 2); self.assertIn('1.2.1 → 1.3.0', done[-1]); self.assertIn('守则模板有改动', done[-1])
+            self.assertEqual(len(done), 2); self.assertIn('从 1.2.1 升到 1.3.0', done[-1]); self.assertIn('守则模板有改动', done[-1])
             self.assertIn('test_flaky.py', done[-1]); self.assertIn('单独重跑通过', done[-1])
             self.assertIn('已合进', done[-1])
             st = json.loads(f.read_text()); st.update(reported=False, rules_left=['- 某条']); f.write_text(json.dumps(st))

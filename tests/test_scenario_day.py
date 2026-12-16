@@ -373,7 +373,7 @@ class PermsFollowMemberDay(Day):
         })
         n2 = len(self.owner_saw())
         for _ in range(4): self.b.upgrade_tick(); self.e.drain(); self.b.delivery_tick(); self.e.drain()
-        self.assertEqual(len(self.saw('升级好了：5.3.0 → 5.4.0', n2)), 1, self.owner_saw()[n2:])
+        self.assertEqual(len(self.saw('升级好了：从 5.3.0 升到 5.4.0', n2)), 1, self.owner_saw()[n2:])
         self.assertEqual(len(self.saw('已批项目外权限现在跨 harness 有效', n2)), 1, self.owner_saw()[n2:])
         self.assertEqual(len([x for x in self.saw('已批项目外权限现在跨 harness 有效', n2) if 'X负责人' in x]), 1, self.owner_saw()[n2:])
 
@@ -627,14 +627,14 @@ class UpgradeOnceDay(Day):
         n0 = len(self.owner_saw())
         self.unit_says('announce', announced=False)
         for _ in range(4): self.b.upgrade_tick(); self.e.drain()
-        self.assertEqual(len(self.saw('测试过了，1.0.0 → 1.1.0，马上重启', n0)), 1, self.owner_saw()[n0:])
+        self.assertEqual(len(self.saw('测试过了，从 1.0.0 升到 1.1.0，马上重启', n0)), 1, self.owner_saw()[n0:])
         n1 = len(self.owner_saw())
         self.unit_says('restarting')
         for _ in range(4): self.b.upgrade_tick(); self.e.drain()
         self.assertEqual(self.owner_saw()[n1:], [], '重启中：不再报')
         self.unit_says('done', commit='abc1234', reported=False)
         for _ in range(4): self.b.upgrade_tick(); self.e.drain()
-        self.assertEqual(len(self.saw('升级好了：1.0.0 → 1.1.0', n1)), 1, self.owner_saw()[n1:])
+        self.assertEqual(len(self.saw('升级好了：从 1.0.0 升到 1.1.0', n1)), 1, self.owner_saw()[n1:])
 
 
 # ================= 十、主人问“之前我们聊了什么”（线上 #403） =================

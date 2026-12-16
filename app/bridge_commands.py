@@ -377,6 +377,7 @@ def status_text(ev):
     run = [t for t in act if t["status"] == "running"]
     out = [br.need_text(br.need_list(act))]
     if br.FAKE_ON: out.insert(0, tasks.tr("fakeim.status"))
+    if br.META.get("version"): out.append(tasks.tr("status.version", v=tasks.i18n.version_label(br.META, lang=tasks.LANG)))
     if br.event_recording_enabled():
         rec = br.event_recording_status()
         write_error, runtime_error, full = rec["write_error"], rec["runtime_error"], rec["full"]

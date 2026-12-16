@@ -211,7 +211,7 @@ class LocalUpgradeCommandTest(Base):
         rows = [(json.loads(x[1]), x[2]) for x in self.e.sent if x[0] == 'lark']
         dm = [x for x in rows if '--user-id' in x[0] and x[0][x[0].index('--user-id') + 1] == A.OWNER]
         self.assertTrue(dm, rows)
-        self.assertIn('本机命令行升级', dm[-1][1]); self.assertIn('升级好了：1.0.0 → 1.0.1', dm[-1][1])
+        self.assertIn('本机命令行升级', dm[-1][1]); self.assertIn('升级好了：从 1.0.0 升到 1.0.1', dm[-1][1])
 
     def test_client_that_exits_before_receipt_is_refused(self):
         """回归：自定义客户端连上、发完 upgrade 立刻退出并被收尸；即使证据全落空，也不能起升级单元。"""
