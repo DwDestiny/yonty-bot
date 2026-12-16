@@ -1416,7 +1416,7 @@ class TriggerTest(Base):
         self.b.watch_fire(w, 'gh', {'delivery': 'd-owner'}, b'{"text":"hi @me"}')
         t = [x for x in self.t.all_tasks() if x.get('member') == 'Max'][-1]
         self.assertTrue(self.action_chain(t))
-        legacy = self.e.task(member='Max', owner=False, requester={'channel': 'feishu', 'id': 'trigger', 'name': '触发器（Max）', 'owner': False})
+        legacy = self.e.task(member='Max', thing='成员-Max', owner=False, requester={'channel': 'feishu', 'id': 'trigger', 'name': '触发器（Max）', 'owner': False})
         self.assertTrue(self.action_chain(legacy), '认不出创建者的老触发任务照旧')
 
     def test_no_project_lead_means_triggers_do_not_start_runs(self):
