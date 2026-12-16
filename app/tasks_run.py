@@ -966,8 +966,10 @@ def scope_unreadable(t):
     """带范围的任务开工前现读一遍范围文件（沙箱、钩子都按它拦）：读不了返回说给主人的原因（tasks_run 和定时任务到点共用一份拼法：谁的、
     哪个文件、原因、后果、下一步），读得了、不带范围、或者只为搭沙箱写的范围（box_scope，每次开工由服务现写）返回空串。
     下一步只有重新派、重做管用：建任务时服务按现在的权限重新生成范围（tasks.create → members.scope_file）；让同一个任务接着干不重新生成
-    （ensure_task_scope 见已有范围就原样返回），还会这样失败。"""
+    （ensure_task_scope 见已有范围就原样返回），还会这样失败。
+    要套沙箱的智能体（agy 这些）不在这里拒：它的沙箱按范围文件搭，搭不成会先去交接，交接时重新冻结范围失败的那句原因更准（tasks.hand_over 抛的），让它在后面先说。"""
     if not t.get("scope") or t.get("box_scope"): return ""
+    if tk.agent_of(t).boxed: return ""
     why = tk.scope_read_why(t["scope"])
     if not why: return ""
     return tk.tr("scope.unreadable", who=tk.task_who(t), path=t["scope"], why=why,
