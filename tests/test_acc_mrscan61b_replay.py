@@ -28,15 +28,15 @@ class NonSandboxReplay(TP.TasksCase):
         st = self.inst / 'state'; st.mkdir(exist_ok=True)
         (st / 'private-names.json').write_text(json.dumps({'people': [COLLEAGUE], 'groups': [GROUP]}, ensure_ascii=False), encoding='utf-8')
 
-    def test_body_file_with_120k_chinese_chars_is_not_a_false_block(self):
-        """正常的 12 万字正文（--body-file 读进来的中文日志）要照常建成，不能因为要传给 gh 就抛 OSError。"""
-        body = '中文日志行\n' * 20000   # 12 万字
+    def test_body_file_near_github_limit_is_created(self):
+        """GitHub 上限以内的大正文（--body-file 读进来的中文日志）要照常建成，不能因为要传给 gh 就抛 OSError。"""
+        body = '中文日志行\n' * 10900   # 6.5 万字、174KB：在 GitHub 正文上限（65536 字符）以内，但超过一个命令行参数能放的 128KB
         f = self.root / 'big-body.md'; f.write_text(body, encoding='utf-8')
         argv = ['--title', '大正文', '--body-file', str(f), '--repo', str(self.repo), '--branch', 'bot/x-1']
         try:
             out = self.t.create_mr(argv)
         except OSError as e:
-            self.fail('12 万字中文正文创建时报了 OSError：%s' % e)
+            self.fail('大段中文正文创建时报了 OSError：%s' % e)
         self.assertEqual(out, TP.GH_URL if hasattr(TP, 'GH_URL') else 'https://github.com/a/b/pull/12')
 
 
@@ -110,11 +110,11 @@ class SandboxReplay(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(reqs, [], '私有仓库在沙箱里发了扫描请求、等了服务：' + repr(reqs)[:200])
 
-    def test_sandbox_clean_120k_body_is_not_dropped_by_the_outbox(self):
-        """沙箱里 12 万字的干净正文要一次建成；发件箱一行 64KB 上限不能把整条扫描请求丢掉、让箱里白等 30 秒。"""
+    def test_sandbox_clean_big_body_is_not_dropped_by_the_outbox(self):
+        """沙箱里 GitHub 上限以内的大段干净正文要一次建成；发件箱一行 64KB 上限不能把整条扫描请求丢掉、让箱里白等 30 秒。"""
         repo = self.h.make_repo('replay-big', 'https://github.com/a/b.git')
         self._prep('PUBLIC')
-        body = 'clean log line\n' * 8000   # 128k
+        body = 'clean log line\n' * 4300   # 6.45 万字符，转成 JSON 一行超过 64KB
         try:
             r, _reqs = self._run(repo, '大正文', body, serve=True, timeout=6)
         except subprocess.TimeoutExpired:
