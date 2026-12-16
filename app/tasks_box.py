@@ -39,7 +39,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
+__all__ = ["_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_ro_mounts", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -121,6 +121,74 @@ def _tool_runtime_link_args(links, visible):
     /proc、/dev 是箱里新挂的虚拟文件系统，不按宿主路径往里造工具链，避免盖住运行面。"""
     return sum((["--symlink", target, p] for p, target in sorted(links.items())
                 if not any(tk._under(p, [d]) for d in visible) and not tk._under(p, ["/proc", "/dev"])), [])
+
+
+def _path_links(p):
+    """沿绝对路径 p 解析时经过的软链：返回 [(链接路径, 原样指向)]，按遇到顺序，中间或末尾的软链都算。"""
+    parts = [x for x in os.path.normpath(p).split(os.sep) if x]
+    cur, hops = os.sep, []
+    while parts and len(hops) < 40:
+        part = parts.pop(0)
+        if part == ".": continue
+        if part == "..":
+            cur = os.path.dirname(cur) if cur != os.sep else os.sep
+            continue
+        nxt = os.path.join(cur, part)
+        if os.path.islink(nxt):
+            tgt = os.readlink(nxt)
+            hops.append((nxt, tgt))
+            if os.path.isabs(tgt): cur = os.sep
+            parts = [x for x in tgt.split(os.sep) if x] + parts
+        else:
+            cur = nxt
+    return hops
+
+
+def _ro_mounts(roots, open_=()):
+    """只读放回清单的收口：一条路径中间或末尾经过软链、而这条软链所在的目录已经被另一条只读挂载整份放回时，
+    不按软链路径再挂（往箱里的软链上 bind 会起不来）：改挂它的真实路径；真实路径已经在某个放回目录里就不挂。
+    真实路径照样过 _keep_public 的私密检查；落点在放回目录外时把路上没被放回的软链记下来（调用方用 --symlink 原样重建），
+    箱子里的软链才不会断。没有父目录挂载的清单原样返回（不改顺序、不改内容）。返回 (路径清单, 要重建的软链)。"""
+    roots = [os.path.normpath(p) for p in roots]
+    hops = [_path_links(p) for p in roots]
+    real = [os.path.realpath(p) for p in roots]
+    trig = {}
+    for i, p in enumerate(roots):
+        for link, _tgt in hops[i]:
+            d = os.path.dirname(link)
+            if any(j != i and roots[j] != p and tk._under(d, [roots[j]]) for j in range(len(roots)) if os.path.isdir(roots[j])):
+                if real[i] != p: trig[i] = real[i]
+                break
+    kept_trig = set()
+    for i, r in trig.items():
+        kept, _blocked = tk._keep_public([r], open_)
+        if kept: kept_trig.add(i)
+    def covered(r, i):
+        for j, p in enumerate(roots):
+            if j == i: continue
+            if j in trig:
+                if j not in kept_trig: continue
+                q = trig[j]
+            else:
+                q = p
+            if tk._under(r, [q]): return True
+        return False
+    out, seen, extra = [], set(), {}
+    for i, p in enumerate(roots):
+        if i in trig:
+            if i not in kept_trig: continue
+            r = trig[i]
+            if covered(r, i): continue
+            q = r
+        else:
+            q = p
+        if q not in seen:
+            seen.add(q); out.append(q)
+    for i in kept_trig:
+        for link, tgt in hops[i]:
+            if not any(tk._under(link, [x]) for x in out):
+                extra.setdefault(link, tgt)
+    return out, extra
 
 
 def _under(p, ds): return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)
@@ -485,6 +553,11 @@ def _sandbox(t, inst=True):
     ro += chain   # npm 包根和 node 这类版本化运行根：软链才走得通
     broad = {os.path.realpath(x) for x in ("/", "/home", "/tmp", "/var", "/etc", home, tk._rp("/tmp"))}
     ro = [p for p in dict.fromkeys(ro) if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
+    ro, extra_links = tk._ro_mounts(ro, whole)
+    ro = [p for p in ro if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
+    if extra_links:
+        extra_links, lost_more = tk._keep_links(extra_links, whole)
+        runtime_links.update(extra_links); lost = list(lost) + list(lost_more)
     covered = [] if ag.boxed else [os.path.join(cdir, d) for d in tk.CLAUDE_STATE]   # 反正整个盖掉，不用看里面
     keep, cover = tk._fit(ro + [wt], [repo, wt, *([] if ag.boxed else [cdir]), *reads, *cls, os.path.realpath(sys.prefix)], reads, () if ag.boxed else (cdir,), covered)
     if blocked or lost: tk._tell_private_tools(t, blocked + lost, path)   # 箱搭得成才说：这些工具箱里用不了，给主人一句人话
@@ -553,6 +626,11 @@ def probe_box(scope_path, repo=None, files=()):
     runtime_links, _ = tk._keep_links(runtime_links, reads)
     back = [p for p in dict.fromkeys(reads + [tk._rp(repo)] * bool(repo) + files + chain)
             if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
+    back, extra_links = tk._ro_mounts(back, reads)
+    back = [p for p in back if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
+    if extra_links:
+        extra_links, _lost = tk._keep_links(extra_links, reads)
+        runtime_links.update(extra_links)
     try: back, cover = tk._fit(back, reads + [tk._rp(repo)] * bool(repo) + files, reads)
     except ValueError as e:
         tk.decide("probe_box_failed", why=str(e)[:300])
