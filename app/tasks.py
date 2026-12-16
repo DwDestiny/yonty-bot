@@ -2401,8 +2401,8 @@ def _mask_local_paths(text, *local):
     """云端内联的各段里，本机的绝对路径换成“<本机路径>”（主幕僚裁定，MR4 审查后 1）：家目录（~、$HOME、/home、/Users、/root）、实例目录、
     这件活的仓库和工作树，加上常见的本机目录（/tmp、/var、/opt…）。工作树里的相对路径不动；接口路径（/api/…）不是本机文件，也不动。"""
     roots = {os.path.abspath(str(x)) for x in (os.path.expanduser("~"), ROOT, *local) if x and str(x).strip("/") and os.path.isabs(str(x))}
-    pat = "|".join([r"(?<![A-Za-z0-9_./-])" + re.escape(x) + r"(?:/[A-Za-z0-9_.\-]+)*(?![A-Za-z0-9_.\-])" for x in sorted(roots, key=len, reverse=True) if len(x) > 1]
-                   + [r"(?<![A-Za-z0-9_./-])(?:~|\$HOME)(?:/[A-Za-z0-9_.\-]+)+", r"(?<![A-Za-z0-9_./-])/(?:home|Users|root|tmp|var|opt|srv|mnt|media|data)(?:/[A-Za-z0-9_.\-]+)+"])
+    pat = "|".join([r"(?<![A-Za-z0-9_./-])" + re.escape(x) + r"(?:/[\w.\-]+)*(?![A-Za-z0-9_.\-])" for x in sorted(roots, key=len, reverse=True) if len(x) > 1]
+                   + [r"(?<![A-Za-z0-9_./-])(?:~|\$HOME)(?:/[\w.\-]+)+", r"(?<![A-Za-z0-9_./-])/(?:home|Users|root|tmp|var|opt|srv|mnt|media|data)(?:/[\w.\-]+)+"])
     word = tr("tree.ctx.local_path")
     return re.compile(pat).sub(lambda m: word + "." * (len(m.group(0)) - len(m.group(0).rstrip("."))), str(text or ""))
 

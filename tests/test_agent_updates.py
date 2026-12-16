@@ -1846,7 +1846,10 @@ class IssueDraftTest(Base):
                     with self.subTest(x=x, pre=pre, suf=suf):
                         self.assertNotIn(x, out); self.assertIn(ph, out)
                         if pre: self.assertIn(pre, out)
-                        if suf: self.assertIn(suf, out)
+                        if suf and (suf, ph) != ('处', '<家目录>') and (suf, x[:6]) != (')', 'Bearer'): self.assertIn(suf, out)   # 路径后面紧挨的汉字分不清是不是文件名，Bearer 后面的半角括号分不清是不是令牌，都跟着遮
+        for x, gone in (('见~/work/张三合同.pdf', '张三'), ('在/home/张三/客户名单', '名单'), ('用/home/a/文档/李四.md打开', '李四'),
+                        ('头是Bearer "abc$def"', 'def'), ('认证Basic a|b!c', 'b!c')):
+            with self.subTest(x=x): self.assertNotIn(gone, scrub(x))
         self.assertEqual(scrub('主人/同事/主控'), '主人/同事/主控')
         self.assertEqual(scrub('普通中文和代码 x = foo_bar(1)'), '普通中文和代码 x = foo_bar(1)')
         for x in ('ou_abcdef1234', 'sk-abcdef123456', 'Bearer abcdef123', '@bob', '/home/alice/x'):

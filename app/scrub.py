@@ -19,24 +19,19 @@ EDGE = r"(?![\w.\-~@+%])"   # 一条路径到这里为止：后面还接着路�
 TAIL = r"(?:(?:" + GAP + r"+[\w.\-~@+%]*" + GAP + r"*)?/" + SEG + r")*/?"
 # 绝对路径：从 / 起一段或几段（这里的 \w 是故意的：斜杠两边都是普通中文时，如“主人/同事/主控”，不能当成路径）
 PATH = re.compile(r"(?<![\w<>.\-])/" + SEG + TAIL)
-# 家目录、实例目录、~ 开头的路径：边界和路径段只看英文字母数字下划线，汉字算边界外
-# （\b、\w 把汉字也算单词字符，“负责人是/home/x已处理”认不出，后面跟汉字时还会把汉字一起吞掉）；
-# 路径中间的中文用户名（后面还接着 /）照旧算在路径里，末尾不跟 / 的中文留给后面的正文
-_W = r"A-Za-z0-9_.\-~@+%"
-_CJK = r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
-SEG_HOME = r"(?:" + "[" + _W + r"]+|[" + _CJK + r"]+(?=/))"
+# 家目录、实例目录、~ 开头的路径：左边界和路径头后面只看英文字母数字下划线（\w 把汉字也算单词字符，“负责人是/home/x”就认不出）。
+# 后面的段照旧连中文一起遮：中文用户名、中文文件名也是私人信息，路径后面紧挨着的几个汉字跟着遮掉，宁可多遮
 EDGE_HOME = r"(?![A-Za-z0-9_.\-~@+%])"
-TAIL_HOME = r"(?:(?:" + GAP + r"+[A-Za-z0-9_.\-~@+%]*" + GAP + r"*)?/" + SEG_HOME + r")*/?"
 HEAD_HOME = r"(?<![A-Za-z0-9_<>.\-])"
 URL = re.compile(r"https?://\S+")
-TILDE = re.compile(HEAD_HOME + r"~(?=/)" + TAIL_HOME)   # 以 ~ 开头的路径：连后面的段一起
+TILDE = re.compile(HEAD_HOME + r"~(?=/)" + TAIL)   # 以 ~ 开头的路径：连后面的段一起
 HOME_HEADS = ("/home", "/Users", "/root", "/tmp")   # 家目录和这几个目录下的一律当私人的：从目录头起整段换成家目录的记号
 FEISHU_ID = re.compile(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on)_[A-Za-z0-9_]{4,}")
 USER = re.compile(r"(?<![A-Za-z0-9_@])@[A-Za-z0-9_.\-]{2,}")
 # token=…、key: …、"api_key": "…"、Authorization: …：名字后面到行尾整段遮掉；
 # Python 异常类名（KeyError、SecretException 这类 XxxError/XxxException）是异常名，不是键名，后面的值不当成密钥整段遮掉
 NAMED = re.compile(r"((?P<name>(?:token|key|secret|passw(?:or)?d|authorization)[\w-]*)[\"']?\s*[=:]\s*)(?P<rest>[^\n]*)", re.I)
-AUTH = re.compile(r"((?<![A-Za-z0-9_])(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]+", re.I)
+AUTH = re.compile(r"((?<![A-Za-z0-9_])(?:bearer|basic)\s+)[!-~]+", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 # 单独出现的常见令牌：认前缀加足够长的主体
 TOKEN = re.compile("|".join((
@@ -68,7 +63,7 @@ def _tr(key, lang):
 def _private_re(home):
     heads = tuple(sorted({h for h in HOME_HEADS + ((home or os.path.expanduser("~") or ""),) if h}, key=len, reverse=True))
     if heads not in _PRIV:
-        _PRIV[heads] = re.compile(HEAD_HOME + r"(?:" + "|".join(re.escape(h) for h in heads) + r")" + EDGE_HOME + TAIL_HOME)
+        _PRIV[heads] = re.compile(HEAD_HOME + r"(?:" + "|".join(re.escape(h) for h in heads) + r")" + EDGE_HOME + TAIL)
     return _PRIV[heads]
 
 
@@ -91,7 +86,7 @@ def scrub(text, lang="zh", instance=None, source=None, home=None):
     s = _named_sub(s)
     s = AUTH.sub(r"\1" + MASK, s)
     for path, key in ((instance, "scrub.instance_ph"), (source, "scrub.source_ph")):
-        if path: s = re.sub(re.escape(str(path)) + EDGE_HOME + TAIL_HOME, lambda _, key=key: _tr(key, lang), s)
+        if path: s = re.sub(re.escape(str(path)) + EDGE_HOME + TAIL, lambda _, key=key: _tr(key, lang), s)
     s = _private_re(home).sub(lambda _: _tr("scrub.home_ph", lang), s)
     s = TILDE.sub(lambda _: _tr("scrub.home_ph", lang), s)
     s = PATH.sub(lambda _: _tr("scrub.path_ph", lang), s)
