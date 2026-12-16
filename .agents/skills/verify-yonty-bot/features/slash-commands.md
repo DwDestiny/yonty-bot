@@ -224,6 +224,8 @@ chmod a-x "$CLAUDE_DIR/claude"   # 假 Claude 还在原处但不可执行：对�
 - `updates.ci_check`：`/upgrade` 核目标提交 CI 时必须为 `success` 的汇总检查名；`skipped`、`neutral`、只有无关检查成功、或只有外部 commit status 成功都不算绿。目标提交若有 `v<版本>` 标签指向它，且该标签对应非草稿、非预发布的正式 Release，按已经验证处理
 - `updates.enabled`：每天查新版。主人私聊 `/updates` 看和控制；`/updates off` 之后底层 Agent 程序的新版也只提醒、不自动换（见下面“Agent 程序的版本和更新”）
 - `updates.issue_repo`：Agent 程序更新自测没过时，议题草稿提交到哪个仓库（`owner/repo`）。改成空串是不要仓库，只给草稿、主人自己贴
+- Claude Code 自动换新版前的检查：装进独立目录 → 版本号、`--help` 参数（`app/deps.json` 的 claude 那一项）→ 护栏自检一轮（一次性目录和设置文件，钩子走 `hooks/agent_hook.py` 和 `command_guard.py`，连着核 stream-json 的 init、result、usage 和 `--resume`）→ `--cache-check` → 切换前看任务；不再跑整套单元测试。没过记 tried/failed、同一版不再自动试；没测成不记、下次每日检查再试、同一版连续 3 次告诉主人一次；老的“整套测试超时”记录新版起来后清掉（`tests/test_agent_updates.py` 的 `ClaudeGuardTest`、`tests/test_updates_decide.py`）。
+- `updates.guard_model`：Claude Code 护栏自检用的模型，没写用 haiku。
 - `version`：见 docs/config.md
 - `versions`：见 docs/config.md
 - `service_name`：systemd 服务名 / launchd 标签后缀

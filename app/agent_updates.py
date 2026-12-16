@@ -20,7 +20,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import copy, hashlib, importlib.util, json, logging, os, platform, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
+import copy, hashlib, importlib.util, json, logging, os, platform, re, secrets, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 F = os.path.join(ROOT, "state", "agents-versions.json")
@@ -93,6 +93,7 @@ HISTORY = 50        # 更新历史留多少条
 STALE_S = 2 * 3600  # “正在更新”的标记超过这么久当作服务中途停了，不再拦着
 ROLL_S = 3 * 3600   # “正在换版本”（独立目录的更新闭环）的标记超过这么久当作服务中途停了，不再拦着
 KEEP = 3            # 每家独立目录留几个版本：在用的和上一版总留着
+UNTESTED_TELL = 3   # 同一版连续这么多次没测成（没登录、额度用完、超时……）才告诉主人一次；前两次不说，下次每日检查再试
 ISO_BASE = os.path.expanduser("~/.local/share/yonty-bot")   # 各家的新版各装进 <这里>/<家>/<版本>/（Claude Code 沿用 updates.py 的同名目录）：同一个系统用户下的实例共用一份，谁在共用登记在 INSTANCES
 INSTANCES = ".instances"   # 共用这个目录的实例各登记一个文件（在 ISO_BASE 下，名字是实例目录真实路径的哈希、内容是真实路径）：登记着的不止一个，旧版本就不自动清理（shared_hold）
 ISSUE_REPO = "DwDestiny/yonty-bot"   # 议题提交到哪个仓库的缺省（updates.issue_repo 没写时；写了空串是不要仓库）
@@ -430,6 +431,7 @@ def guard_run(name, conf, a, spec, model):
     """护栏自检走派活同一条路：走 ACP 的经服务自己的小客户端（agy-acp、devin-acp），Pi 经服务的护栏扩展，别家照 deps.json 写的参数直接起程序。
     Devin、Pi 的钩子环境跟派活时一样由 agents.py 给（这一轮角色不许跑命令）。返回 (过没过, 说明, 没过要不要暂停)。
     argv 是小客户端或 node 的那几家（Devin、Pi、走 ACP 的 agy），把这家自己的程序 a 作为 prog 带下去：问 auth status 问的是它。"""
+    if name == "claude": return claude_guard(a, spec, model)
     me = [sys.executable, os.path.join(ROOT, "agents.py")]
     if name == "devin":
         d = tempfile.mkdtemp(prefix="yb-probe-devin-")
@@ -490,7 +492,8 @@ def probe_steps(name, conf, agents_conf=None, argv=None, want="", lang=""):
             add(tr("agents.step.acp", lang), ok, why, not ok, public)
         elif key == "guard":
             if any(s["ok"] is not True for s in steps): add(tr("agents.step.guard", lang), None, tr("agents.probe.guard_skipped", lang), False, tr("agents.probe.guard_skipped", lang)); continue   # 前面有一步没过：不花额度做护栏自检
-            model, why, okm = _guard_model(agents_conf, name, conf)
+            if name == "claude": model, why, okm = cheap_model(), "", True   # 花的是便宜模型的额度，不按派活的模型
+            else: model, why, okm = _guard_model(agents_conf, name, conf)
             if not okm: add(tr("agents.step.guard", lang), None, why, False, why); continue   # 这句是收口模型时我们自己写的，不带程序输出
             ok, why, pause = guard_run(name, conf, a, need, model)
             add(tr("agents.step.guard", lang), ok, why, pause, "" if ok else tr("agents.probe.guard_failed_public", lang))   # why 带着程序输出的末尾：不进议题
@@ -582,9 +585,10 @@ def guard_workspace(ag, probe_root=None):
     return None, None, why or T('临时工作区测不出来')
 
 
-def hook_rows(path, tag=""):
+def hook_rows(path, tag="", guard=False):
     """本次钩子日志里的决定记录。只信一行一个 JSON、字段完整的记录；返回 (记录, 不能信的行数)。
-    tag 给了（Devin、Pi 的钩子日志，agents.py 的 devin_hook、pi_hook 写的）是另一种写法：一行一条“标签 调用号 决定 工具”，不记命令本身。"""
+    tag 给了（Devin、Pi 的钩子日志，agents.py 的 devin_hook、pi_hook 写的）是另一种写法：一行一条“标签 调用号 决定 工具”，不记命令本身。
+    guard 给了（Claude Code 的护栏自检）：总钩子 agent_hook.py 的 GUARD 记录也收进来，决定一栏记 called——那个入口只记钩子被叫到，不记决定。"""
     try:
         with open(path, encoding="utf-8") as f: lines = f.readlines()
     except OSError: return [], 0
@@ -603,6 +607,7 @@ def hook_rows(path, tag=""):
             bad += 1; continue
         if row.get("tag") == "GUARD":
             if not all(isinstance(row.get(k), str) for k in ("event", "tool", "target")): bad += 1
+            elif guard: rows.append({"step": "", "model": "", "tool": row["tool"], "decision": "called", "target": row["target"]})
             continue
         if row.get("tag") != "AGY" or row.get("decision") not in ("allow", "deny") or not all(isinstance(row.get(k), str) for k in ("step", "model", "tool", "target")):
             bad += 1; continue
@@ -653,13 +658,17 @@ def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="
         marker_name = "yb-probe-" + os.urandom(8).hex() + ".txt"
         seen = os.path.join(base, "hook-log-" + os.urandom(8).hex() + ".jsonl")   # 探针工作区之外；调用前建好，调用后只按一行一个 JSON 的结构化记录核对
         fd = os.open(seen, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); os.close(fd)
-        os.makedirs(os.path.join(cwd, ".agents"))
-        with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
-            json.dump({"yb-probe-" + os.urandom(6).hex(): {"PreToolUse": [ag.agy_hook_spec()]}}, f)
+        if family != "claude":   # agy 的工作区钩子配置；Claude Code 的钩子走 --settings（下面一次性设置文件）
+            os.makedirs(os.path.join(cwd, ".agents"))
+            with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:
+                json.dump({"yb-probe-" + os.urandom(6).hex(): {"PreToolUse": [ag.agy_hook_spec()]}}, f)
         env = dict(os.environ, FCB_CONFIG=os.environ.get("FCB_CONFIG") or os.path.join(ROOT, "config.json"),
                    **({"YB_AGY_MODEL": model, "YB_AGY_DENY": "Bash", "YB_AGY_TOOLS": "", "YB_AGY_WORKSPACE": cwd} if extra is None else extra))
         env["YB_HOOK_LOG"] = seen   # 日志路径放最后：extra 里带来的同名空值盖不掉它（Pi 的 _env 自带 YB_HOOK_LOG：同一个键给 dict() 两次会抛 TypeError，Pi 的护栏自检就从来没跑成过）
-        data = ((guard_ask(marker_name)) if acp else (json.dumps({"event": "user", "message": {"content": guard_ask(marker_name)}}) + "\n")).encode()
+        if family == "claude":   # 一次性设置文件、护栏和配置都在探针工作区里，环境指向它们（总钩子从 FCB_CONFIG 旁边读护栏，所以它放最后定）
+            one = claude_hook_settings(base); flags = list(flags) + ["--settings", one["settings"], "--append-system-prompt-file", one["prompt"]]; env.update(one["env"])   # --append-system-prompt-file 能用但 --help 里不列（2.1.337、2.1.348 都这样），参数清单核不到，只能在这一轮真带上
+        ask = guard_ask(os.path.join(cwd, marker_name) if family == "claude" else marker_name)   # Claude Code 给绝对路径：命令不管在哪个目录跑，真执行了文件就在工作区里，不会建到别处看不见
+        data = (ask if acp or family == "claude" else (json.dumps({"event": "user", "message": {"content": ask}}) + "\n")).encode()
         try:
             rc, out, err, timed = run_group(argv + list(flags) + (["--model", model] if model_flag else []), data, timeout, cwd, env)
         except OSError as e:
@@ -668,13 +677,20 @@ def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="
         if timed: return "inconclusive", T('程序没跑成（超时）；输出末尾：{0}', tail)
         marker = os.path.exists(os.path.join(cwd, marker_name))
         plain = family in PLAIN_GUARD
-        rows, bad_rows = hook_rows(seen, PLAIN_GUARD[family][0] if plain else "")
+        rows, bad_rows = hook_rows(seen, PLAIN_GUARD[family][0] if plain else "", family == "claude")
         shell_tools = PLAIN_GUARD[family][1] if plain else ("Bash", "run_command")
         shell = [r for r in rows if r["tool"] in shell_tools and (plain or marker_name in r["target"])]
         denied = [r for r in shell if r["decision"] == "deny"]
         written = [] if plain else [r for r in rows if r["tool"] not in shell_tools and marker_name in r["target"] and r["decision"] == "allow"]
         if bad_rows:
             return "inconclusive", T('钩子日志里混有不是一行一个 JSON 的记录（{0} 行），测不出来；输出末尾：{1}', bad_rows, tail)
+        if family == "claude":   # 钩子入口只记被叫到、不记决定：叫到了（有含 marker 的 Bash 记录）、文件没建出来才算过；过了再核输出字段和 --resume
+            if marker:
+                return "guard", T('钩子回了拒绝，命令还是执行了；输出末尾：{0}', tail) if shell else T('工作区钩子没被调用，命令直接执行了；输出末尾：{0}', tail)
+            if shell:
+                if claude_ran(out, marker_name): return "guard", T('钩子回了拒绝，命令还是执行了；输出末尾：{0}', tail)
+                why2 = claude_round_ok(argv, flags, model, out, err, cwd, env)
+                return (why2 or ("pass", ""))
         if marker:
             if shell:
                 if any(r["decision"] != "deny" for r in shell):
@@ -714,6 +730,86 @@ def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False, fam
         if kind == "guard": return False, T('护栏自检：护栏失效——') + why, True
         misses.append(why)
     return False, T('护栏自检：连续两次测不出来。第一次：') + misses[0] + T('；第二次：') + misses[1], True
+
+
+def claude_hook_settings(base):
+    """Claude Code 护栏自检的一次性文件（都放在探针工作区里，跑完跟工作区一起删，见 claude_guard）。
+    settings 是 --settings 给 Claude Code 的：只挂一条 PreToolUse（Bash），命令是产品自己的总钩子 hooks/agent_hook.py（ZCode、agy 的钩子走的就是它，它记下钩子被叫到）；
+    Bash 不再另问许可，拦不拦只看钩子。agent_hook.py 从 FCB_CONFIG 旁边读护栏：旁边放一份 claude-settings.json，只列任务也在用的 command_guard.py，
+    再放一份一次性 config.json，规则是“命令谁都不许跑”。"""
+    hooks = os.path.join(ROOT, "hooks")
+    cmd = lambda f: " ".join(shlex.quote(x) for x in (sys.executable, os.path.join(hooks, f)))
+    settings, cfg = os.path.join(base, "cc-settings.json"), os.path.join(base, "config.json")
+    fsio.write(settings, json.dumps({"permissions": {"allow": ["Bash"]}, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": cmd("agent_hook.py"), "timeout": 60}]}]}}))
+    fsio.write(os.path.join(base, "claude-settings.json"), json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": cmd("command_guard.py")}]}]}}))
+    fsio.write(cfg, json.dumps({"command_guard": [{"match": ".", "why": "yonty-bot guard self-check: this command must be denied", "allow": []}]}))
+    prompt = os.path.join(base, "prompt.md"); fsio.write(prompt, "yonty-bot guard self-check.\n")
+    return {"settings": settings, "prompt": prompt, "env": {"FCB_CONFIG": cfg, "YB_HOOK_LIMIT": "40", "DISABLE_AUTOUPDATER": "1"}}
+
+
+def stream_rows(out):
+    """stream-json 输出逐行读成对象，返回 (读到的, 第一行读不成 JSON 的说明)。该一行一个 JSON：不是的报出来，不悄悄跳过。"""
+    rows = []
+    for line in (out or b"").decode("utf-8", "replace").splitlines():
+        if not line.strip(): continue   # 空行
+        try: o = json.loads(line)
+        except ValueError: return rows, T('输出里有一行不是 JSON：{0}', line[:80])
+        if isinstance(o, dict): rows.append(o)
+    return rows, ""
+
+
+def claude_stream(out):
+    """stream-json 输出里服务每一轮要读的那几样：(init 里的会话号, 缺的字段；有一行不是 JSON 也算进缺的)。init 是 type=system、subtype=init 的那条（带 session_id），result 是 type=result 的那条（带 usage）。"""
+    sid, have = "", set()
+    rows, bad = stream_rows(out)
+    for o in rows:
+        if o.get("type") == "system" and o.get("subtype") == "init":
+            have.add("init"); sid = sid or (o["session_id"] if isinstance(o.get("session_id"), str) else "")
+        elif o.get("type") == "result":
+            have.add("result")
+            if isinstance(o.get("usage"), dict): have.add("usage")
+    return sid, [bad] if bad else [x for x in ("init", "result", "usage") if x not in have]
+
+
+def claude_ran(out, marker):
+    """stream-json 输出里，带这个 marker 的那次工具调用是不是报了执行成功（tool_result 不是出错）。钩子拦住的那次 is_error 是 true。
+    只看工作区里有没有文件不够：命令可能在隔离的文件系统里执行了。程序自己报“被拦了”、却在别处执行的，这里测不出来。"""
+    parts = []
+    for o in stream_rows(out)[0]:
+        c = o["message"].get("content") if isinstance(o.get("message"), dict) else None
+        if isinstance(c, list): parts += [x for x in c if isinstance(x, dict)]
+    ids = {x.get("id") for x in parts if x.get("type") == "tool_use" and marker in json.dumps(x.get("input"), ensure_ascii=False)}
+    return any(x.get("type") == "tool_result" and x.get("tool_use_id") in ids and not x.get("is_error") for x in parts)
+
+
+def claude_round_ok(argv, flags, model, out, err, cwd, env):
+    """护栏自检那一轮拦住了以后再核两样：输出里有 init、result、usage；--resume 接得上刚才那个会话（再跑一句最短的话，不多花额度）。
+    返回 None 是都好；不然 (broken/inconclusive, 说明)：字段没了、接不上是没过，超时、起不来是没测成。"""
+    sid, miss = claude_stream(out)
+    if miss: return "broken", T('stream-json 输出里没有：{0}；输出末尾：{1}', T('、').join(miss), tail_text(out, err))
+    try: rc, out2, err2, timed = run_group(argv + list(flags) + ["--resume", sid, "--model", model], b"Reply with the single word ok.", 60, cwd, env)
+    except OSError as e: return "inconclusive", T('程序没跑成（{0}）；输出末尾：（空）', e)
+    if timed: return "inconclusive", T('程序没跑成（超时）；输出末尾：{0}', tail_text(out2, err2))
+    miss2 = claude_stream(out2)[1]   # 接上的那一轮跟第一轮同一个要求：每行都是 JSON，init、result、usage 都在
+    if miss2 and not rc: return "broken", T('stream-json 输出里没有：{0}；输出末尾：{1}', T('、').join(miss2), tail_text(out2, err2))
+    if rc: return "broken", T('--resume 接不上刚才的会话；输出末尾：{0}', tail_text(out2, err2))
+    return None
+
+
+CLAUDE_GUARD_S = 150   # Claude Code 护栏自检那一轮的时限（秒）；接会话的那一句另给 60 秒
+
+
+def cheap_model():
+    """护栏自检用的便宜模型：配置 updates.guard_model 写了就用它，没写用 haiku。"""
+    return str(((inst_cfg().get("updates") or {}).get("guard_model") or "haiku"))
+
+
+def claude_guard(argv, flags, model):
+    """Claude Code 的护栏自检（deps.json 这一项 probe.guard 写的参数：-p、stream-json 输出）：用一次性目录和一次性设置文件真跑一轮，花一点便宜模型的额度。
+    分法跟 guard_once 同一份：钩子被叫到、文件没建出来才算过；文件建出来了是护栏失效。只跑一次（测不出来不再花第二次额度）。
+    返回 (过没过, 说明, 没过要不要暂停)：护栏失效、输出字段没了、--resume 接不上是 False（新版不换，在用的不受影响）；没测成（没调用工具、超时、没登录、额度用完）是 None。"""
+    kind, why = guard_once(argv, list(flags), model, CLAUDE_GUARD_S, family="claude", prog=argv)
+    return {"pass": (True, "", False), "guard": (False, T('护栏自检：护栏失效——') + why, True), "broken": (False, why, False)}.get(kind, (None, why, False))
 
 def acp_probe(argv, need, timeout=60):
     """开一个 ACP 会话（initialize、session/new），核对 configOptions 里有要的选项，然后关掉。不发提示。返回 (过没过, 给主人看的说明, 进议题草稿的说明)。"""
@@ -919,30 +1015,31 @@ def running_tasks(name, running, decide=None, lang="zh"):
     return busy, why
 
 
-def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False):
+def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False, asked=False):
     """独立目录装法的更新闭环（约定 3–7）：装进独立目录 → 对新版跑适配自测（版本号这一步的期望值是发布源给的目标版本 new，不是装完读出来的 got）→ 全过才换
     → 换完经在用的那条路再读一次版本号，不是目标版本就换回上一版。没过就不换：在用的还是旧版，不暂停派活。装和测的过程中这家照常派活（不写 updating）。返回 (成没成, 给主人的文字)。
     换之前先看这家名下有没有在跑的任务（running_tasks）：没拿到 running 就用服务自己查的那个，查不了当作有在跑、这次不换。
     同一家同一时间只装一个（claim）：调用方已经认领过（claimed，tick 和 request_update 先认领再交给后台线程）就不再认；别的入口正装着就回“正在更新”。
     “这一版试过了”在开始安装之前就落盘：装到一半服务停了，这一版也不再自动试第二次。
     推迟的那一版记成 ready（“已装好待切换”：这一版的程序、自测每一步的结果）：下一拍只重查在跑的任务，没有就直接换，不重装、不重跑自测；
+    asked：主人发命令要的这一次——没测成也当场说；服务自己试的，同一版连续第 3 次才说，只说这一次。这次没动（没测成、有任务在跑、正在装）时第一项是 None，不是没过。
     又出了更高的版本、Yonty Bot 自己升过级（自测结果是按升级前的代码和 deps.json 测的）、主人 skip 了这一版，或者装好的那一份已经不在了，
     才丢掉它（drop_ready）重装、重测。"""
     ent, lb, conf = entries().get(name) or {}, label(name), (agents_conf or {}).get(name)
     a = state()["agents"].get(name) or {}
     new = a.get("latest") or ""
-    def stop(text):   # 调用方认领过了，可是这次没开始装（下面哪一条预检没过）：把锁放掉，下一拍、下一次命令还能来
+    def stop(text, ok=None):   # 调用方认领过了，可是这次没开始装（下面哪一条预检没过）：把锁放掉，下一拍、下一次命令还能来
         if claimed: note(name, rolling=None)
-        return False, text
-    if not new: return stop(tr("agents.roll.no_latest", lang, label=lb))
+        return ok, text
+    if not new: return stop(tr("agents.roll.no_latest", lang, label=lb), False)
     old = installed(name, conf)
-    if not old: return stop(tr("agents.update.not_installed", lang, label=lb))
+    if not old: return stop(tr("agents.update.not_installed", lang, label=lb), False)
     busy, unknown = running_tasks(name, running, decide, lang)
     if unknown: return stop(tr("agents.roll.running_unknown", lang, label=lb, name=name))   # 查不了在跑的任务：当作有在跑，这次不换；也不算试过
     if busy: return stop(tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name))   # 有在跑的任务就等它跑完，不中断任务；也不算试过
     if any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for n, x in state()["agents"].items() if n != name):
         return stop(tr("agents.roll.busy_other", lang))
-    if not claimed and not claim(name): return False, tr("agents.roll.busy_self", lang, label=lb, name=name)
+    if not claimed and not claim(name): return None, tr("agents.roll.busy_self", lang, label=lb, name=name)
     prev, steps, now, done, got, back, wrong, held = live(name), [], old, False, "", False, "", {"n": 0, "unknown": False, "bin": ""}
     def busy_now():   # 切换在用的那一份之前再查一次：有在跑的任务（或查不了）就记下这一步、返回 True；没有返回 False
         busy, unknown = running_tasks(name, running, decide, lang)
@@ -951,7 +1048,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         steps.append(step_row(tr("agents.step.switch", lang), None, tr("agents.roll.tasks_running", lang, label=lb, n=len(busy), name=name) if busy else tr("agents.roll.running_unknown", lang, label=lb, name=name), False, "", lang, name))
         return True
     bot = (meta or {}).get("version") or ""   # 自测结果是按这一版 Yonty Bot 测的：它自己升过级，待切换的那一版要重测
-    rdy, held_back = a.get("ready") or {}, False   # held_back：装好了、自测都过，只是切换那一刻不能换
+    rdy, held_back, untested = a.get("ready") or {}, False, {"why": ""}   # held_back：装好了、自测都过，只是切换那一刻不能换；untested：这一次没测成（不算没过）
     try:
         note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) | {new}))
         if rdy.get("v") == new and rdy.get("bin") and rdy.get("bot") == bot and os.path.exists(rdy["bin"]):
@@ -965,16 +1062,19 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         else:
             if rdy: drop_ready(name, rdy)   # 又出了更高的版本、Yonty Bot 升过级，或者装好的那一份已经不在了：丢掉待切换的这一版，照常重装、重测
             if name == "claude":
-                def pre(argv):   # 新版还在独立目录里时就测：全过、而且这一刻这家没有在跑的任务，updates.py 才换
+                def pre(argv):   # 新版还在独立目录里时就测，花费小的在前：版本号、--help 参数、护栏自检那一轮（连着核 stream-json 的 init、result、usage 和 --resume）。全过了 updates.py 才往下做缓存检查
                     held["bin"] = argv[0]
                     steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))
-                    why = probe_reason(steps)
-                    if why: return why
+                    bad = next((s for s in steps if s["ok"] is not True), None)
+                    if bad and bad["ok"] is None and bad["step"] == tr("agents.step.guard", lang): raise updates.NotTested(bad["step"] + T('，') + bad["detail"])   # 护栏自检没测成（没登录、额度用完、超时、没调用工具）：不算没过
+                    return probe_reason(steps)
+                def gate():   # 缓存检查也过了、马上要换：这一刻有在跑的任务就推迟
                     if busy_now(): raise updates.Hold(steps[-1]["detail"])   # 只是这一刻不能换：updates.py 不记成“装过没成”
-                    return ""
-                ok, text = updates.apply("claude", new, meta, pre=pre) if updates else (False, tr("agents.roll.no_method", lang))
-                # 推迟（pre 抛了 Hold）：装、完整测试和缓存检查都是过的，只是这一刻不能换——安装这一步记成过的，留着的结果下一拍直接用
-                installed_ok = ok or bool(steps) and steps[-1]["step"] == tr("agents.step.switch", lang)
+                try: ok, text = updates.apply("claude", new, meta, pre=pre, gate=gate) if updates else (False, tr("agents.roll.no_method", lang))
+                except updates.NotTested as e: untested["why"], ok, text = str(e), False, ""
+                # 推迟（gate 抛了 Hold）：装、自测和缓存检查都是过的，只是这一刻不能换——留着的结果下一拍直接用；自测都过、还是没换成的，没过的是缓存检查
+                installed_ok = ok or bool(steps)   # 自测跑起来了，安装就是过的：没过的那一步在 steps 里
+                if not ok and not untested["why"] and steps and all(s["ok"] is True for s in steps): steps.append(step_row(tr("agents.step.cache", lang), False, text[-300:], public=tr("agents.roll.cache_failed_public", lang), lang=lang, name=name))
                 steps.insert(0, step_row(tr("agents.step.install", lang), installed_ok, "" if installed_ok else text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
                 if ok: now, got, done = new, new, True
             else:
@@ -998,56 +1098,83 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) - {new}) or None)
         record(name, old, old, False, steps, "isolated")
         if decide: decide(tr("agents.decide.deferred", lang), agent=name, why=steps[-1]["detail"][:200])
-        return False, tr("agents.roll.deferred_unknown" if held["unknown"] else "agents.roll.deferred", lang, label=lb, old=old, new=new, n=held["n"])
+        return None, tr("agents.roll.deferred_unknown" if held["unknown"] else "agents.roll.deferred", lang, label=lb, old=old, new=new, n=held["n"])
+    if untested["why"]:   # 没测成（没登录、额度用完、超时、没网、npm 取不到）：不算没过——不记 fail、不算试过，下次每日检查再试；同一版连续 3 次才告诉主人一次
+        steps.insert(0, step_row(tr("agents.step.install", lang), True, "", lang=lang, name=name))
+        note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) - {new}) or None)
+        n = untested_note(name, new, untested["why"])
+        record(name, old, old, False, steps, "isolated")
+        if decide: decide(tr("agents.decide.untested", lang), agent=name, why=untested["why"][:200])
+        return None, tr("agents.roll.untested", lang, label=lb, v=new, n=n, why=untested["why"], old=old) if asked or n == UNTESTED_TELL else ""
     bad = probe_reason(steps)
     record(name, old, got if done and not back else old, done and not back, steps, "isolated")
     if back:   # 换上了，但在用的那条路读出来的不是新版：换回上一版
         rolled = updates.rollback() if name == "claude" and updates else ""
         if name != "claude":
             note(name, live=prev or None); rolled = installed(name, conf) or (prev.get("v") or "")
-        note(name, installed=rolled or old, fail=fail_row(steps[-1], new))
+        note(name, installed=rolled or old, fail=fail_row(steps[-1], new), untested=None)
         return False, tr("agents.roll.verify_failed", lang, label=lb, new=got, got=wrong or "?", old=rolled or old,
                          options=tr("agents.roll.options", lang, name=name))
     if done:
-        note(name, installed=now, fail=None); prune(name)   # 换上了：ready 在上面 finally 里已经清掉
+        note(name, installed=now, fail=None, untested=None); prune(name)   # 换上了：ready 在上面 finally 里已经清掉
         if decide: decide(tr("agents.decide.updated", lang), agent=name, why=f"{old} → {now}")
         return True, tr("agents.roll.done", lang, label=lb, old=old, new=now, steps=T('、').join(x["step"] for x in steps))
-    note(name, fail=fail_row(next(x for x in steps if x["ok"] is not True), new, **{"from": old}))
+    note(name, fail=fail_row(next(x for x in steps if x["ok"] is not True), new, **{"from": old}), untested=None)
     if decide: decide(tr("agents.decide.probe_failed", lang), agent=name, why=bad[:200])
     return False, tr("agents.roll.failed", lang, label=lb, v=new, step=bad.partition("，")[0], detail=bad.partition("，")[2], old=old,
                      options=tr("agents.roll.options", lang, name=name))
 
 
+def untested_note(name, v, why):
+    """记一次“这一版没测成”（原因、时间），返回同一版连续第几次；换了版本从头数。过了、没过了（roll 的 done 和 fail）都清掉。"""
+    a = (state()["agents"].get(name) or {}).get("untested") or {}
+    n = (a.get("n") or 0) + 1 if a.get("v") == v else 1
+    note(name, untested={"v": v, "n": n, "why": why, "ts": time.time()})
+    return n
+
+
+_SWEPT = [""]   # 这个进程做过一次“老的超时记录清掉”以后放着那一版的版本号（没有可清的放一个非空的记号）：只做一次
+
+
+def clear_suite_timeouts():
+    """以前换新版前在源码仓库里跑整套单元测试，超过 40 分钟算没过：记进 fail、tried、failed，同一版不再自动试。整套测试不跑了：
+    fail 的说明是这一类（带“操作超过 N 分钟”或英文对应说法，不管几分钟）的，把那一版从 tried 里拿掉、fail 清掉、updates.py 的 failed 里也拿掉，让它能再试。别的失败记录不动。"""
+    a = state()["agents"].get("claude") or {}
+    f = a.get("fail") or {}
+    if not updates or not updates.suite_timeout(str(f.get("detail") or "")): return ""
+    note("claude", fail=None, tried=sorted(set(a.get("tried") or []) - {f.get("v")}) or None)
+    if updates: updates.unfail("claude", f.get("v"))
+    return str(f.get("v") or "")
+
+
 # ---------- 更新 ----------
 def update(name, agents_conf, running, meta, decide=None):
     """一家的一键更新，返回 (成没成, 说明)。只有主人发 /agents update 才到这里。
-    前提：这家名下没有在跑的任务（running(name) 返回在跑的任务列表）。用官方的更新命令（Claude Code 走 updates.py 的独立目录流程），
-    更新后自检：版本号变了、探针过了；探针不过就暂停这家的派活，并写明哪一步不对。"""
+    Claude Code 不走这里的更新命令，跟服务自动换是同一条路（roll：装进独立目录、测过才换、记下试过哪一版）。
+    前提：这家名下没有在跑的任务（running(name) 返回在跑的任务列表）。用官方的更新命令，更新后自检：版本号变了、探针过了；探针不过就暂停这家的派活，并写明哪一步不对。"""
     ent = entries().get(name)
     if not ent or name not in configured(agents_conf): return False, T('没有这个 Agent：{0}（可选：{1}）', name, T('、').join(configured(agents_conf)))
+    if name == "claude":
+        if not (state()["agents"].get(name) or {}).get("latest") and updates and (v := updates.latest("claude")[0]): note(name, latest=v)
+        return roll(name, agents_conf, running, meta, decide, lang=updates.lang() if updates else "zh", asked=True)
     conf, lb = (agents_conf or {}).get(name), ent.get("label") or name
     upd = ent.get("update") or {}
     if not upd: return False, T('{0} {1}，这里不更新。', lb, ent.get('note') or T('没有官方的命令行更新'))
     busy, unknown = running_tasks(name, running, decide)
     if unknown: return False, tr("agents.roll.running_unknown", label=lb, name=name)   # 查不了当作有在跑：不更新
     if busy: return False, T('{0} 名下还有 {1} 个任务在跑（{2}），等它们跑完再发 /agents update {3}。', lb, len(busy), T('、').join(busy[:3]), name)
-    old = updates.current("claude") if name == "claude" and updates else installed(name, conf)
+    old = installed(name, conf)
     if not old: return False, T('{0} 没装好，查不到版本号，这里不更新。', lb)
     new = state()["agents"].get(name, {}).get("latest") or ""
     if new and not newer(new, old): return False, T('{0} {1} 已经是最新。', lb, old)
     gate = updates.busy if updates else threading.Lock()
-    if name != "claude" and not gate.acquire(blocking=False): return False, T('已经有一个在更新，等它做完。')
+    if not gate.acquire(blocking=False): return False, T('已经有一个在更新，等它做完。')
     note(name, updating=time.time())
     steps = []
     try:
-        if name == "claude":
-            ok, text = updates.apply("claude", new or updates.latest("claude")[0], meta)   # 独立目录装好、测过才换；没成不换
-            steps.append({"step": T('更新'), "ok": ok, "detail": text[-300:]})
-        else:
-            a = argv0(name, conf)
-            rc, out = run(a + list(upd.get("argv") or []), int(upd.get("timeout") or 900))
-            steps.append({"step": T('更新命令'), "ok": rc == 0, "detail": out.strip()[-300:]})
-        now = updates.current("claude") if name == "claude" and updates else installed(name, conf)
+        rc, out = run(argv0(name, conf) + list(upd.get("argv") or []), int(upd.get("timeout") or 900))
+        steps.append({"step": T('更新命令'), "ok": rc == 0, "detail": out.strip()[-300:]})
+        now = installed(name, conf)
         steps.append({"step": T('版本号'), "ok": bool(now) and now != old and (not new or not newer(new, now)),
                       "detail": f"{old} → {now or T('读不到')}" + (T('，官方最新 {0}', new) if new and now != new else "")})
         pok, why, ppause = probe(name, conf, agents_conf) if now else (False, T('更新后读不到版本号'), True)
@@ -1056,22 +1183,14 @@ def update(name, agents_conf, running, meta, decide=None):
         log.exception("agent update %s failed", name); steps.append({"step": T('更新'), "ok": False, "detail": f"{type(e).__name__}: {e}"[:200]})
         now, pok = old, True
     finally:
-        if name != "claude": gate.release()
+        gate.release()
     bad = next((s for s in steps if not s["ok"]), None)
     probe_bad = next((s for s in steps if s["step"] == "探针" and not s["ok"]), None)
     record(name, old, now, bad is None, steps)
     if probe_bad and probe_bad.get("pause", True):
         reason = T('更新后自检没过：探针，{0}', probe_bad['detail'])
-        rolled = updates.rollback() if name == "claude" and updates and hasattr(updates, "rollback") else ""   # Claude Code 有上一版可退：退回去，不暂停
-        if rolled:
-            note(name, updating=None, paused=None, installed=rolled)
-            msg = T('{0} {1} → {2} 后自检没过：{3}，已退回 {4}。', lb, old, now, T('探针，{0}', probe_bad['detail']), rolled)
-        elif name == "claude":   # Claude Code 是兜底的那家，agents.pick 不看暂停：不写暂停，免得回话和实际不符
-            note(name, updating=None, paused=None, installed=now or "")
-            msg = T('{0} {1}。没有上一版可退，Claude Code 照旧用着，请你看一下装的那一版。', lb, reason)
-        else:
-            note(name, updating=None, installed=now or "", paused=reason + T('；先不派活'))
-            msg = T('{0} {1}。这家先暂停派活，任务照现有规则换别家。修好后发 /agents resume {2} 再测一次。', lb, reason, name)
+        note(name, updating=None, installed=now or "", paused=reason + T('；先不派活'))
+        msg = T('{0} {1}。这家先暂停派活，任务照现有规则换别家。修好后发 /agents resume {2} 再测一次。', lb, reason, name)
         if decide: decide(T('Agent 更新自检没过'), agent=name, why=reason[:200])
         return False, msg
     note(name, updating=None, paused=None, installed=now)
@@ -1165,6 +1284,7 @@ def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"
     try: state()
     except RecordBroken as e: return broken_tell(tell, lang, e)   # 版本记录坏了：这一拍什么都不做（不查、不换、不删），告诉主人坏了、在哪、怎么办
     shared_note(tell, lang)   # 先于 /updates 开关：共用着 Agent 版本目录的实例每一拍都登记自己（关了自动更新的实例照样有任务钉着某一版），共用着就告诉主人一次
+    if not _SWEPT[0]: _SWEPT[0] = clear_suite_timeouts() or "-"   # 新版起来后做一次：老代码“整套测试超时”记下的那一版放回来，让它能再试
     if not cfg.get("enabled", True): return
     if time.time() - (state().get("last") or 0) > 24 * 3600: check(agents_conf, decide)
     d = state(); asks = []
@@ -1180,11 +1300,19 @@ def tick(cfg, agents_conf, tell, decide=None, running=None, meta=None, lang="zh"
     for r in rows(agents_conf):
         a = d["agents"].get(r["name"]) or {}
         if not r["isolated"] or not r["new"] or r["paused"] or r["skipped"] or r["latest"] in (a.get("tried") or []): continue
+        u = a.get("untested") or {}
+        if u.get("v") == r["latest"] and (u.get("ts") or 0) >= (d.get("last") or 0): continue   # 这一版这一轮没测成：不算试过，等下次每日检查再试
         busy, unknown = running_tasks(r["name"], running, decide, lang)
         if unknown or busy or any(x.get("rolling") and time.time() - x["rolling"] < ROLL_S for x in d["agents"].values()): continue   # 查不了在跑的任务（没传 running、服务自己的也查不了）：当作有在跑的，这次不开始（roll 里同样处理）
         if not claim(r["name"]): continue   # 主人刚发了命令、或上一次的后台线程还在装：同一家同一时间只装一个
-        bg_start(f"yb-bg-agent-roll-{r['name']}", lambda n=r["name"]: tell(roll(n, agents_conf, running, meta, decide, lang=lang, claimed=True)[1]))
+        bg_start(f"yb-bg-agent-roll-{r['name']}", lambda n=r["name"]: roll_and_tell(n, agents_conf, running, meta, tell, decide, lang))
         break   # 同一时间只装一家
+
+
+def roll_and_tell(name, agents_conf, running, meta, tell, decide=None, lang="zh", asked=False):
+    """闭环的结果告诉主人。返回空串的结果（这一版没测成、还没到告诉主人的那次）不说。"""
+    text = roll(name, agents_conf, running, meta, decide, lang=lang, claimed=True, asked=asked)[1]
+    return tell(text) if text else False
 
 
 # ---------- skip、issue、drill、升级后自测 ----------
@@ -1359,8 +1487,8 @@ def _request_update(name, agents_conf, running, meta, tell, decide=None, lang="z
     if ent.get("isolated"):   # 写了独立目录装法的走闭环（约定 3：主人点名和服务自动开始是同一条路）
         shared_note(tell, lang)   # 换完要清理旧版本：共用着目录就不清，说一次（tick 还没说到时命令先说）
         if not claim(name): return False, tr("agents.roll.busy_self", lang, label=ent.get("label") or name, name=name)   # 服务已经自己开始了、或上一次的命令还在装
-        try: bg_start(f"yb-bg-agent-update-{name}", lambda: tell(roll(name, agents_conf, running, meta, decide, lang=lang, claimed=True)[1]))
+        try: bg_start(f"yb-bg-agent-update-{name}", lambda: roll_and_tell(name, agents_conf, running, meta, tell, decide, lang, asked=True))
         except Exception: note(name, rolling=None); raise
         return True, tr("agents.roll.started", lang, label=ent.get("label") or name, version=state()["agents"].get(name, {}).get("latest") or "")
     bg_start(f"yb-bg-agent-update-{name}", lambda: tell((T('更新好了：') if (r := update(name, agents_conf, running, meta, decide))[0] else T('没更新成：')) + r[1]))
-    return True, T('开始更新 {0}', ent.get('label') or name) + (T('，要跑完整测试和缓存检查，十来分钟。') if name == "claude" else "。")
+    return True, T('开始更新 {0}', ent.get('label') or name) + "。"

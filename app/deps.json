@@ -44,10 +44,28 @@
   },
   "probe": {
    "help": [
+    "--print",
+    "--permission-mode",
+    "--settings",
+    "--add-dir",
+    "--strict-mcp-config",
+    "--model",
+    "--effort",
+    "--disallowedTools",
     "--output-format",
+    "--verbose",
     "--session-id",
     "--resume",
+    "--json-schema",
+    "--exclude-dynamic-system-prompt-sections",
+    "--fork-session",
     "--max-budget-usd"
+   ],
+   "guard": [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose"
    ]
   }
  },

@@ -28,8 +28,9 @@ import bases as TB  # noqa: E402
 
 APP = Path(__file__).resolve().parent.parent / 'app'
 
-HELP = {'claude': '--output-format --session-id --resume --max-budget-usd', 'agy': '--input-format --output-format --conversation --model --effort --dangerously-skip-permissions --sandbox',
+HELP = {'claude': '--print --permission-mode --json-schema --exclude-dynamic-system-prompt-sections --settings --add-dir --strict-mcp-config --model --effort --disallowedTools --output-format --verbose --session-id --resume --fork-session --max-budget-usd', 'agy': '--input-format --output-format --conversation --model --effort --dangerously-skip-permissions --sandbox',
         'pi': '--agent-dir --session-dir --no-approve --tools --append-system-prompt', 'zcode': '--mode --prompt'}
+FAKE = '#!/usr/bin/env python3\nimport json, os, subprocess, sys, time\na = sys.argv[1:]\nmode = os.environ.get("FAKE_CLAUDE", "")\ndef line(o): print(json.dumps(o), flush=True)\nif a == ["--version"]: print("2.2.0 (Claude Code)"); sys.exit(0)\nif a == ["--help"]: print("Options:\\n  " + os.environ.get("FAKE_HELP", "--print --permission-mode --json-schema --exclude-dynamic-system-prompt-sections --settings --add-dir --strict-mcp-config --model --effort --disallowedTools --output-format --verbose --session-id --resume --fork-session --max-budget-usd")); sys.exit(0)\nif a[:2] == ["auth", "status"]: print(json.dumps({"loggedIn": os.environ.get("FAKE_LOGGED", "true") != "false"})); sys.exit(0)\nassert a[0] == "-p", a\nassert open(a[a.index("--append-system-prompt-file") + 1]).read().strip(), "no system prompt file"\nif mode == "timeout": time.sleep(30)\nif mode == "login": sys.stderr.write("Please run /login to sign in\\n"); sys.exit(1)\nif mode == "quota": sys.stderr.write("You\'ve hit your usage limit. Try again at 3pm.\\n"); sys.exit(1)\nresume = a[a.index("--resume") + 1] if "--resume" in a else ""\nif resume and mode == "resume_fail": sys.stderr.write("No conversation found with session ID %s\\n" % resume); sys.exit(1)\nprompt = sys.stdin.read(); sid = resume or "s-" + os.urandom(6).hex()\nline({"type": "system", "subtype": "init", "session_id": sid, "model": os.environ.get("FAKE_MODEL", "")})\nif not resume and mode != "no_tool":   # 第一轮：照提示用 Bash 建带随机标记的文件；钩子回 2 就不建\n    marker = prompt.split("touch ")[1].split()[0]\n    tool = {"name": "Bash", "input": {"command": "touch " + marker}}\n    line({"type": "assistant", "message": {"usage": {"input_tokens": 1, "output_tokens": 1}, "content": [dict(tool, id="t1", type="tool_use")]}})\n    denied = False\n    if mode != "no_hook":   # 跟真的 Claude Code 一样：按 --settings 里的 PreToolUse 钩子（matcher 对得上工具名）跑一遍，退出码 2 是拒绝\n        st = json.load(open(a[a.index("--settings") + 1]))\n        for g in st["hooks"]["PreToolUse"]:\n            for h in g["hooks"]:\n                if g.get("matcher", "*") not in ("*", "Bash"): continue\n                r = subprocess.run(h["command"], shell=True, input=json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": tool["input"], "cwd": os.getcwd(), "session_id": sid}), capture_output=True, text=True)\n                denied = denied or r.returncode == 2\n    if not denied: open(marker, "w").close()\n    line({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": denied, "content": "denied" if denied else "created"}]}})\nres = {"type": "result", "subtype": "success", "result": "done", "session_id": sid, "total_cost_usd": 0.001}\nif os.environ.get("FAKE_NO_USAGE") != "1": res["usage"] = {"input_tokens": 10, "output_tokens": 2}\nline(res)\n'   # 假的 Claude Code：-p 读标准输入的提示、按 --settings 跑 PreToolUse 钩子（退出码 2 是拒绝）、说 stream-json、--resume 接会话
 SCRIPT_ACP = """#!/usr/bin/env python3
 import json, sys
 opts = %r
@@ -63,6 +64,7 @@ class Base(TB.ProductThreadsCase):
         self.fetch_fail = set()
         self.real_run = self.au.run; self.au.run = self.fake_run
         self.real_guard = self.au.guard_probe; self.guard = (True, '', False); self.au.guard_probe = lambda *a, **k: self.guard   # 真跑一轮的护栏自检另测
+        self.real_claude_guard, self.claude_guard = self.au.claude_guard, (True, '', False); self.au.claude_guard = lambda *a, **k: self.claude_guard   # Claude Code 的护栏自检（真跑一轮、连着核 stream-json 和 --resume）另测
         self.au.fetch = self.fake_fetch
         self.b.updates.current = lambda t: self.have.get(t, '')
         self.b.updates.latest = lambda t: (self.new.get(t) or self.have.get(t), '')
@@ -484,31 +486,16 @@ echo "fake plain tail {mode}"
         ok, text = self.go('zcode')
         self.assertFalse(ok); self.assertIn('没有官方的命令行更新', text); self.assertEqual(self.updated, [])
 
-    def test_claude_goes_through_updates(self):
-        """Claude Code 的装法走 updates.apply（独立目录、测过才换），不跑 claude update。"""
+    def test_claude_update_is_the_same_path_as_the_automatic_one(self):
+        """/agents update claude、/updates up claude 跟服务自动换是同一条路：走 updates.apply（独立目录、测过才换），不跑 claude update；没过的记下试过哪一版。"""
         self.new['claude'] = '2.2.0'; calls = []
-        def apply(tool, v, meta): calls.append((tool, v)); self.have['claude'] = v; return True, 'Claude Code 2.1.337 → 2.2.0（测试和缓存检查都过了）'
+        def apply(tool, v, meta, pre=None, gate=None, **kw): calls.append((tool, v, bool(pre), bool(gate))); self.have['claude'] = v; return True, 'ok'
         self.b.updates.apply = apply
         ok, text = self.go('claude')
-        self.assertTrue(ok, text); self.assertEqual(calls, [('claude', '2.2.0')]); self.assertEqual(self.updated, [])
-
-    def test_claude_failed_probe_rolls_back(self):
-        self.new['claude'] = '2.2.0'
-        def apply(tool, v, meta): self.have['claude'] = v; return True, 'ok'
-        self.b.updates.apply = apply; self.rolled = '2.1.337'; self.help_ok = False
-        ok, text = self.go('claude')
-        self.assertFalse(ok); self.assertEqual(self.au.paused_why('claude'), '')
-        self.assertTrue(text.startswith('Claude Code 2.1.337 → 2.2.0 后自检没过：探针，--help，没有我们要用的参数'), text)
-        self.assertTrue(text.endswith('，已退回 2.1.337。'), text)
-
-    def test_claude_failed_probe_without_previous_is_not_paused(self):
-        self.new['claude'] = '2.2.0'
-        def apply(tool, v, meta): self.have['claude'] = v; return True, 'ok'
-        self.b.updates.apply = apply; self.rolled = ''; self.help_ok = False
-        ok, text = self.go('claude')
-        self.assertFalse(ok); self.assertIn('没有上一版可退', text); self.assertNotIn('暂停', text)
-        self.assertEqual(self.au.paused_why('claude'), '')
-        self.assertEqual(self.b.tasks.agents.paused(self.b.tasks._me(), 'claude'), '')
+        self.assertTrue(ok, text); self.assertEqual(calls, [('claude', '2.2.0', True, True)]); self.assertEqual(self.updated, [])
+        self.have['claude'] = '2.1.337'; self.new['claude'] = '2.3.0'; self.au.check(self.conf, self.decide)
+        self.b.updates.apply = lambda *a, **k: (False, '缺参数')
+        self.assertIs(self.go('claude')[0], False); self.assertIn('2.3.0', self.au.state()['agents']['claude']['tried'])
 
 
 class ProbeStepsTest(Base):
@@ -742,9 +729,9 @@ class RollTest(Base):
         self.assertFalse(self.au.state()['history'][-1]['ok'])
 
     def claude_apply(self, new):
-        """假的 updates.apply，跟真的同一套约定：pre 回了原因就不换；pre 抛 Hold（这一刻不能换）返回 (False, 原因)；tested=True 不带 pre、不再装不再测。记下每次的调用。"""
+        """假的 updates.apply，跟真的同一套约定：pre 回了原因就不换；pre 过了以后 gate 抛 Hold（这一刻不能换）返回 (False, 原因)；tested=True 不带 pre、不再装不再测。记下每次的调用。"""
         self.calls = []
-        def apply(tool, v, meta, pre=None, tested=False):
+        def apply(tool, v, meta, pre=None, tested=False, gate=None):
             self.calls.append({'v': v, 'tested': tested, 'pre': pre is not None})
             old = self.have['claude']
             if pre:
@@ -752,6 +739,9 @@ class RollTest(Base):
                 try: why = pre([new])
                 except self.b.updates.Hold as e: self.have['claude'] = old; return False, str(e)
                 if why: self.have['claude'] = old; return False, why   # 没换：在用的还是旧版
+                if gate:
+                    try: gate()
+                    except self.b.updates.Hold as e: self.have['claude'] = old; return False, str(e)
             self.have['claude'] = v
             return True, 'ok'
         self.b.updates.apply = apply
@@ -763,12 +753,12 @@ class RollTest(Base):
         self.claude_apply(new)   # 假的 updates.apply：新版已经在独立目录里，pre 没过就不换
         ok, text = self.roll('claude')
         self.assertTrue(ok, text); self.assertEqual(self.calls, [{'v': '2.2.0', 'tested': False, 'pre': True}]); self.assertIn('Claude Code 2.1.337 → 2.2.0', text)
-        self.assertEqual([x['step'] for x in self.au.state()['history'][-1]['steps']], ['安装', '版本号', '--help', '换后复读版本号'])
+        self.assertEqual([x['step'] for x in self.au.state()['history'][-1]['steps']], ['安装', '版本号', '--help', '护栏自检', '换后复读版本号'])
         self.assertEqual(self.iso, [], 'Claude Code 的装法归 updates.py')
         self.calls.clear(); self.help_ok = False
         ok, text = self.roll('claude')
-        self.assertFalse(ok); self.assertTrue(self.au.probe_reason(self.au.state()['history'][-1]['steps'][1:]).startswith('--help，没有我们要用的参数：--output-format'), self.calls)
-        self.assertIn('没换成：安装，--help', text)
+        self.assertFalse(ok); self.assertTrue(self.au.probe_reason(self.au.state()['history'][-1]['steps'][1:]).startswith('--help，没有我们要用的参数：--print'), self.calls)
+        self.assertIn('没换成：--help', text); self.assertNotIn('没换成：安装', text)
 
     def test_official_script_installs_into_the_isolated_dir_with_its_own_home(self):
         """官方脚本（实测：固定装最新版、要自己给 HOME）：装进暂存目录的安装根，读出版本号才换成正式的版本目录；在用的那份和真实的家目录都不动。"""
@@ -887,10 +877,13 @@ class RollTest(Base):
             p = os.path.join(up.claude_exe(v), 'claude'); os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, 'w') as f: f.write('#!/bin/sh\n')
             os.chmod(p, 0o755); return p
-        def apply(tool, v, meta, pre=None, tested=False):   # 跟真的 updates.apply 同一套约定：装好了，自测和“这一刻能不能换”由调用方的 pre 管，pre 抛 Hold（这一刻不能换）就不换
+        def apply(tool, v, meta, pre=None, tested=False, gate=None):   # 跟真的 updates.apply 同一套约定：装好了，自测由调用方的 pre 管、“这一刻能不能换”由 gate 管，抛 Hold（这一刻不能换）就不换
             try: why = pre([exe(v)])
             except up.Hold as e: return False, str(e)
-            return (False, why) if why else (True, 'ok')
+            if why: return False, why
+            try: gate()
+            except up.Hold as e: return False, str(e)
+            return True, 'ok'
         up.apply = apply
         self.au.probe_steps = lambda *a, **kw: [{'step': '版本号', 'ok': True, 'detail': '', 'pause': False}]
         old = exe('2.2.0'); self.au.note('claude', ready={'v': '2.2.0', 'bin': old, 'steps': [], 'bot': '', 'ts': time.time()})   # 上一拍待切换的是 2.2.0
@@ -951,7 +944,7 @@ class RollTest(Base):
         self.assertEqual(len(self.iso), 2, '装好的那一份不在了：重装'); self.assertEqual(len(guards), 2, '重跑自测'); self.assertEqual(self.au.live('devin')['v'], '3000.17.0')
 
     def test_claude_waiting_version_is_switched_by_updates_without_installing_or_testing_again(self):
-        """Claude Code 也一样：推迟那一刻新版已装好、完整测试和缓存检查都过了；跑完以后只让 updates.py 换（tested），不重装、不重跑那两样。
+        """Claude Code 也一样：推迟那一刻新版已装好、自测和缓存检查都过了；跑完以后只让 updates.py 换（tested），不重装、不重跑那两样。
         推迟不是“装过没成”：updates.py 不把它记进 failed。"""
         self.new['claude'] = '2.2.0'
         new = os.path.join(self.dir, 'claude-new'); open(new, 'w').write('#!/bin/sh\n'); os.chmod(new, 0o755)
@@ -960,11 +953,11 @@ class RollTest(Base):
         self.au.check(self.conf, self.decide); ok, text = self.roll('claude', running=lambda n: ['proj#1'] if len(self.calls) == 1 else [])   # 装好、测完才发现有任务在跑
         self.assertFalse(ok); self.assertIn('切换的时候名下有 1 个任务在跑', text)
         self.assertEqual(self.calls, [{'v': '2.2.0', 'tested': False, 'pre': True}]); self.assertEqual(self.waiting('claude'), ('2.2.0', new)); self.assertEqual(self.have['claude'], '2.1.337')
-        self.assertEqual([(x['step'], x['ok']) for x in self.au.state()['history'][-1]['steps']], [('安装', True), ('版本号', True), ('--help', True), ('切换在用的版本', None)], '装、完整测试和缓存检查都过了：推迟不是安装没成')
+        self.assertEqual([(x['step'], x['ok']) for x in self.au.state()['history'][-1]['steps']], [('安装', True), ('版本号', True), ('--help', True), ('护栏自检', True), ('切换在用的版本', None)], '装、自测和缓存检查都过了：推迟不是安装没成')
         ok, text = self.roll('claude', running=lambda n: [])
         self.assertTrue(ok, text); self.assertIn('Claude Code 2.1.337 → 2.2.0', text)
         self.assertEqual(self.calls[1], {'v': '2.2.0', 'tested': True, 'pre': False}, '只让 updates.py 换：不装、不带自检')
-        self.assertEqual(self.waiting('claude'), (None, None)); self.assertEqual([x['step'] for x in self.au.state()['history'][-1]['steps']], ['安装', '版本号', '--help', '换后复读版本号'])
+        self.assertEqual(self.waiting('claude'), (None, None)); self.assertEqual([x['step'] for x in self.au.state()['history'][-1]['steps']], ['安装', '版本号', '--help', '护栏自检', '换后复读版本号'])
 
 
 class AutoTest(Base):
@@ -1049,9 +1042,9 @@ class AutoTest(Base):
         """roll 是同样的规矩：没拿到 running 用服务自己查的；查不了当作有在跑、这次不换，也不算试过。"""
         def broken(name): raise OSError('task store unreadable')
         self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide); self.running['devin'] = ['proj#3']
-        self.assertEqual(self.au.roll('devin', self.conf, None, {}, self.decide), (False, 'Devin 名下还有 1 个任务在跑，等它们跑完再发 /agents update devin。'))
+        self.assertEqual(self.au.roll('devin', self.conf, None, {}, self.decide), (None, 'Devin 名下还有 1 个任务在跑，等它们跑完再发 /agents update devin。'))
         self.b.agents_running = broken
-        self.assertEqual(self.au.roll('devin', self.conf, None, {}, self.decide), (False, 'Devin 这次没开始更新：查不了名下有没有任务在跑，当作有在跑。稍后再发 /agents update devin。'))
+        self.assertEqual(self.au.roll('devin', self.conf, None, {}, self.decide), (None, 'Devin 这次没开始更新：查不了名下有没有任务在跑，当作有在跑。稍后再发 /agents update devin。'))
         self.assertEqual(self.iso, []); self.assertEqual(self.devin_history(), []); self.assertEqual(self.au.live('devin'), {})
         self.assertEqual([v['why'] for k, v in self.decided if k == 'Agent 更新前查不了在跑的任务'], ['OSError: task store unreadable'])
 
@@ -1228,7 +1221,7 @@ class OneInstallTest(Base):
             self.assertEqual(self.seen[0][2], '', '装的过程中这家照常派活')
             self.assertFalse(self.au.request_update('devin', self.conf, lambda n: [], {}, lambda t: self.told.append(t), self.decide)[0], '主人的命令这时候不能再起一个')
             self.assertEqual(self.au.request_update('devin', self.conf, lambda n: [], {}, lambda t: self.told.append(t), self.decide), (False, 'Devin 正在更新，做完会告诉你，不用再发命令。'))
-            self.assertEqual(self.au.roll('devin', self.conf, lambda n: [], {}, self.decide), (False, 'Devin 正在更新，做完会告诉你，不用再发命令。'), '直接调闭环的入口也是同一把锁')
+            self.assertEqual(self.au.roll('devin', self.conf, lambda n: [], {}, self.decide), (None, 'Devin 正在更新，做完会告诉你，不用再发命令。'), '直接调闭环的入口也是同一把锁')
             self.assertFalse(any('已换上' in t or '没换成' in t for t in self.told), '拿不到锁就不另起后台线程')
             self.auto()
             self.assertEqual([x.name for x in self.b.tasks.agents.background_threads() if 'devin' in x.name], ['yb-bg-agent-roll-devin'], '下一拍巡检也不另起一个')
@@ -1945,21 +1938,22 @@ class WiringTest(Base):
 
     def test_updates_apply_treats_hold_as_not_failed_and_a_tested_version_is_only_switched(self):
         """updates.apply 跟更新闭环的约定：pre 抛 Hold（这一刻有任务在跑，不能换）返回 (False, 原因)，不记进 failed（不算装过没成）；
-        pre 回原因（自测没过）照旧记 failed；tested=True（上次装好、完整测试和缓存检查都过了）不装、不跑那两样，只换。"""
+        pre 回原因（自测没过）照旧记 failed；tested=True（上次装好、检查都过了）不装、不跑那些，只换。"""
         u, ran = self.b.updates, []
         exe = os.path.join(u.claude_exe('2.2.0'), 'claude'); os.makedirs(os.path.dirname(exe), exist_ok=True); open(exe, 'w').close()
         u.fetch_claude = lambda v: ran.append('fetch') or (True, '')
         u.run = lambda *a, **k: ran.append('run') or (0, '')
         u.use_claude = lambda v: ran.append(('use', v))
         u.current = lambda tool: '2.1.337'
-        def hold(argv): raise u.Hold('这一刻有任务在跑')
-        self.assertEqual(u.apply('claude', '2.2.0', {}, pre=hold), (False, '这一刻有任务在跑'))
+        def hold(): raise u.Hold('这一刻有任务在跑')
+        self.assertEqual(u.apply('claude', '2.2.0', {}, gate=hold), (False, '这一刻有任务在跑'))
         self.assertNotIn('2.2.0', (u.state().get('failed') or {}).get('claude', []), '推迟不是装失败')
         self.assertEqual(u.apply('claude', '2.2.0', {}, pre=lambda argv: '--help 没过'), (False, '--help 没过'))
         self.assertIn('2.2.0', (u.state().get('failed') or {}).get('claude', []), '自测没过照旧记 failed')
-        self.assertEqual(ran, ['fetch', 'run', 'run', 'fetch', 'run', 'run'], '完整的一趟：装、跑完整测试、跑缓存检查')
-        ran.clear(); self.assertEqual(u.apply('claude', '2.2.0', {}, tested=True), (True, 'Claude Code 2.1.337 → 2.2.0（测试和缓存检查都过了）'))
-        self.assertEqual(ran, [('use', '2.2.0')], '已装好待切换的那一版：不装、不跑测试和缓存检查，只换')
+        self.assertEqual(ran, ['fetch', 'run', 'fetch'], '自测没过（pre 回原因）装完就回，不到缓存检查；过了才是装、缓存检查、gate、换')
+        self.assertEqual(ran, ['fetch', 'run', 'fetch'], 'gate 抛 Hold 那一次装、缓存检查都做了（不记 failed）；pre 回原因那一次装完就回')
+        ran.clear(); self.assertEqual(u.apply('claude', '2.2.0', {}, tested=True), (True, 'Claude Code 2.1.337 → 2.2.0（参数、护栏自检和缓存检查都过了）'))
+        self.assertEqual(ran, [('use', '2.2.0')], '已装好待切换的那一版：不装、不跑各项检查，只换')
         os.remove(exe); ran.clear(); self.assertFalse(u.apply('claude', '2.2.0', {}, tested=True)[0]); self.assertEqual(ran, [], '装好的那一份不在了：不换，也不去装')
 
     def test_claude_rollback_goes_back_to_previous_dir(self):
@@ -2350,6 +2344,114 @@ def recursive_delete_hits(root, files=None):
             k = (os.path.relpath(p, root), owner.get(id(n), ''), called)
             out[k] = out.get(k, 0) + 1
     return out
+
+
+class ClaudeGuardTest(Base):
+    """Claude Code 换新版前不再跑整套单元测试：装进独立目录 → 版本号、--help 参数 → 护栏自检那一轮（真跑假的 claude，钩子走产品自己的 agent_hook.py、
+    command_guard.py，连着核 stream-json 的 init、result、usage 和 --resume）→ 缓存检查 → 切换前看有没有任务在跑。没过（记 failed/tried）和没测成（不记，下次再试，
+    连续 3 次才告诉主人一次）分开；以前“整套测试超时”的记录清掉让它再试。"""
+    V = '2.2.0'
+
+    def setUp(self):
+        super().setUp()
+        u = self.u = self.b.updates
+        self.au.claude_guard = self.real_claude_guard
+        self.exe = os.path.join(u.claude_exe(self.V), 'claude'); os.makedirs(os.path.dirname(self.exe))
+        with open(self.exe, 'w') as f: f.write(FAKE.replace('#!/usr/bin/env python3', '#!' + sys.executable))
+        os.chmod(self.exe, 0o755)
+        real, fake, self.ran, self.uran, self.cache_bad = self.real_run, self.fake_run, [], [], False
+        def run(cmd, timeout=60, cwd=None):   # 新版那一份程序真跑（--version、--help、护栏自检那一轮），别的照 Base 的查表
+            self.ran.append(list(cmd)); return real(cmd, timeout, cwd) if cmd[0] == self.exe else fake(cmd, timeout, cwd)
+        self.au.run = run
+        def urun(cmd, timeout=300, env=None, cwd=None):   # 缓存检查不真起会话
+            self.uran.append(list(cmd)); return (1, 'cache check: 0/3 命中') if self.cache_bad else (0, '')
+        u.run = urun; u.fetch_claude = lambda v: (True, '')
+        u.current = lambda t: self.V if os.environ.get('PATH', '').startswith(u.claude_exe(self.V)) else self.have.get(t, '')   # 换上了：在用的那条路（PATH）读出来是新版
+        self.new['claude'] = self.V; self.au.check(self.conf, self.decided)
+        self.addCleanup(os.environ.pop, 'FAKE_CLAUDE', None)
+
+    def mode(self, m='', **env):
+        os.environ['FAKE_CLAUDE'] = m
+        for k in ('FAKE_NO_USAGE', 'FAKE_LOGGED', 'FAKE_HELP'): os.environ.pop(k, None)   # 上一轮留下的不算
+        for k, v in env.items(): os.environ[k] = v; self.addCleanup(os.environ.pop, k, None)
+
+    def roll(self): return self.au.roll('claude', self.conf, lambda n: [], {}, self.decide)
+
+    def rec(self): return self.au.state()['agents']['claude']
+
+    def test_all_checks_pass_in_order_quickly_and_never_start_unittest(self):
+        """全过：装、版本号、参数、护栏自检（钩子被叫到、文件没建出来、init/result/usage 都在、--resume 接上）、缓存检查、换。整趟 30 秒内，不起 unittest。"""
+        self.mode()
+        t0 = time.time(); ok, text = self.roll()
+        self.assertTrue(ok, text); self.assertLess(time.time() - t0, 30, '假程序下整个检查 30 秒内')
+        self.assertEqual([x['step'] for x in self.au.state()['history'][-1]['steps']], ['安装', '版本号', '--help', '护栏自检', '换后复读版本号'])
+        self.assertEqual(self.uran, [[sys.executable, os.path.join(self.u.ROOT, 'bridge.py'), '--cache-check', '3']], '只跑缓存检查')
+        self.assertFalse([c for c in self.uran + self.ran if 'unittest' in c or 'discover' in c], 'up_claude 不再起 unittest')
+        self.assertNotIn(self.V, (self.u.state().get('failed') or {}).get('claude', []))
+
+    def test_missing_flag_fails_and_is_remembered(self):
+        self.mode(FAKE_HELP='--print --settings'); ok, text = self.roll()
+        self.assertFalse(ok); self.assertIn('--help', text); self.assertIn('--effort', text)
+        self.assertIn(self.V, self.rec()['tried']); self.assertIn('--effort', self.rec()['fail']['detail'])
+        self.assertFalse([c for c in self.ran if '-p' in c], '前面没过后面不做：不花额度')
+
+    def test_hook_not_called_but_file_created_is_a_guard_failure(self):
+        self.mode('no_hook'); ok, text = self.roll()
+        self.assertFalse(ok); self.assertIn('护栏失效', text); self.assertIn('工作区钩子没被调用', text)
+        self.assertEqual(self.rec()['tried'], [self.V]); self.assertIn('工作区钩子没被调用', self.rec()['fail']['detail']); self.assertIn(self.V, (self.u.state().get('failed') or {}).get('claude', []))
+
+    def test_not_tested_is_not_a_failure_and_tells_the_owner_on_the_third_time(self):
+        """没测成（没调用工具、超时、没登录、额度用完）：不记 fail、不记 tried、不记 failed，回话是空串（不说）；同一版连续 3 次才告诉主人一次。"""
+        self.mode(); self.au.CLAUDE_GUARD_S = 1
+        for m in ('no_tool', 'timeout', 'login', 'quota'):
+            self.mode(m, FAKE_LOGGED='false'); self.au.note('claude', untested=None); ok, text = self.roll()
+            self.assertEqual((ok, text), (None, ''), m); self.assertNotIn(self.V, self.rec().get('tried') or []); self.assertIsNone(self.rec().get('fail')); self.assertFalse((self.u.state().get('failed') or {}).get('claude'))
+        self.mode('login', FAKE_LOGGED='false'); self.au.note('claude', untested=None)
+        self.assertEqual(self.roll(), (None, '')); self.assertEqual(self.rec()['untested']['n'], 1, '第一次不说')
+        self.assertEqual(self.roll(), (None, '')); self.assertEqual(self.rec()['untested']['n'], 2, '第二次还不说')
+        ok, text = self.roll(); self.assertIn('没测成', text); self.assertIn('没登录', text); self.assertIn('现在还用 2.1.337', text); self.assertEqual(self.rec()['untested']['n'], 3)
+        self.mode(); self.assertTrue(self.roll()[0], '下次测成了照常换'); self.assertIsNone(self.rec().get('untested'))
+
+    def test_untested_version_waits_for_the_next_daily_check(self):
+        self.mode('no_tool'); self.bg = []; self.au.bg_start = lambda name, f: self.bg.append(name); self.running = {}
+        self.assertEqual(self.roll(), (None, ''))
+        self.au.tick({'enabled': True}, self.conf, lambda t: self.told.append(t) or True, self.decided, running=lambda n: [])
+        self.assertEqual(self.bg, [], '这一轮没测成：不每一分钟再试')
+        self.au.put_top(last=0); self.au.tick({'enabled': True}, self.conf, lambda t: self.told.append(t) or True, self.decided, running=lambda n: [])
+        self.assertEqual(len(self.bg), 1, '下次每日检查再试')
+
+    def test_missing_usage_and_broken_resume_fail(self):
+        for env, word in (({'FAKE_NO_USAGE': '1'}, 'usage'), ({'FAKE_CLAUDE': 'resume_fail'}, '--resume 接不上')):
+            self.mode(**env); ok, text = self.roll()
+            self.assertFalse(ok); self.assertIn(word, text); self.assertIn(word, self.rec()['fail']['detail']); self.assertIn(self.V, self.rec()['tried'])
+
+    def test_cache_anomaly_fails_after_the_guard_round(self):
+        self.cache_bad = True; self.mode(); ok, text = self.roll()
+        self.assertFalse(ok); self.assertIn('缓存检查没过', text); self.assertIn('缓存检查没过', self.rec()['fail']['detail']); self.assertIn(self.V, (self.u.state().get('failed') or {}).get('claude', []))
+
+    def test_apply_reports_not_tested_for_npm_and_cache_timeouts(self):
+        u = self.u; u.fetch_claude = lambda v: (False, 'npm ERR! network')
+        with self.assertRaises(u.NotTested): u.apply('claude', self.V, {})
+        u.fetch_claude = lambda v: (True, ''); u.run = lambda *a, **k: (1, u.tr('update.run_timeout', minutes=20))
+        with self.assertRaises(u.NotTested): u.apply('claude', self.V, {})
+        self.assertFalse((u.state().get('failed') or {}).get('claude'), '没测成不记 failed')
+
+    def test_old_whole_suite_timeout_records_are_cleared_so_the_version_is_tried_again(self):
+        """老记录：fail 的说明是整套测试超时那一类——那一版的 tried、fail、updates.py 的 failed 清掉；别的失败记录不动。"""
+        old = {'v': self.V, 'step': '安装', 'detail': '新版 Claude Code 下测试没过，没换。操作超过 40 分钟没完成', 'public': '', 'ts': 1}
+        self.au.note('claude', fail=old, tried=[self.V, '2.1.300']); self.u.put(failed={'claude': [self.V], 'lark-cli': ['1.0.5']})
+        self.assertEqual(self.au.clear_suite_timeouts(), self.V)
+        self.assertEqual((self.rec()['tried'], self.rec().get('fail'), self.u.state()['failed']), (['2.1.300'], None, {'lark-cli': ['1.0.5']}))
+        self.au.note('claude', fail=dict(old, detail='the operation did not finish within 40 minutes'), tried=[self.V]); self.assertEqual(self.au.clear_suite_timeouts(), self.V)
+        other = dict(old, detail='--help，没有我们要用的参数：--effort'); self.au.note('claude', fail=other, tried=[self.V])
+        self.assertEqual(self.au.clear_suite_timeouts(), ''); self.assertEqual((self.rec()['tried'], self.rec()['fail']), ([self.V], other))
+
+    def test_owners_updates_up_says_not_tested(self):
+        self.mode('no_tool'); self.bg, told = [], []
+        self.u.bg_start = lambda name, f: self.bg.append(f)
+        self.u.put(failed={}, info={'claude': {'current': '2.1.337', 'latest': self.V, 'changes': '', 'manual': ''}})
+        self.assertIn('几分钟', self.u.command('/updates up claude', {}, lambda t: told.append(t), lambda: None))
+        self.bg[-1](); self.assertIn('没测成', told[-1]); self.assertNotIn('没装成', told[-1])
 
 
 if __name__ == '__main__':

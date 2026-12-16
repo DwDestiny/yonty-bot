@@ -288,7 +288,7 @@ class UpdatesTest(Base):
     def test_claude_switches_only_after_tests_and_cache_check(self):
         self.u.BASE = str(self.e.base / 'cc'); os.makedirs(self.u.claude_exe('2.1.2')); seen = []
         self.u.fetch_claude = lambda v: (True, '')
-        for bad in ('unittest', '--cache-check', ''):
+        for bad in ('--cache-check', ''):   # 整套单元测试不跑了（下面 test_claude_check_never_runs_the_unit_tests）；缓存检查不过就不换
             seen.clear()
             def run(cmd, *a, **k): seen.append(cmd); return (1 if bad and bad in cmd else 0), ''
             self.u.run = run; self.u.put(failed={})

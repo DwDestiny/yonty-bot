@@ -79,6 +79,7 @@ KEEP = 2   # Claude Code 独立目录留几个版本
 BASE = os.path.expanduser("~/.local/share/yonty-bot/claude")   # Claude Code 的各版装进 <这里>/<版本>/：跟 agent_updates.ISO_BASE 同一个共享目录，同一个系统用户下的实例共用一份
 shared_hold = None   # bridge 加载后放进来（agent_updates.shared_hold）：共用这个版本目录的实例不止一个就返回 True——清理旧版本一个都不删；没接上（不在服务里）就是查不了，同样不删
 pinned_dirs = None   # bridge 加载后放进来（agent_updates.pinned_dirs）：要清理的版本目录里哪些被还没结束的任务钉住——这些跳过，等任务结束了下一次清理再删；返回 None 是查不了，一个都不删
+claude_update = None   # bridge 加载后放进来：主人发 /updates up claude 时走 agent_updates.update（装进独立目录、自测、记下试过哪一版），返回 (成没成, 说明)
 live_note = None   # bridge 加载后放进来（agent_updates.claude_live）：换上的这一版记进 state/agents-versions.json 的 live——在用的版本记在盘上，任务 runner 读盘取，不靠服务起它时的 PATH
 
 def run(cmd, timeout=300, env=None, cwd=None):
@@ -310,35 +311,51 @@ def rollback():
     return v
 
 class Hold(Exception):
-    """调用方说这一刻不能换（agent_updates：切换之前发现这家有任务在跑）：不算装失败，apply 不把它记进 failed。"""
+    """调用方说这一刻不能换（agent_updates：缓存检查也过了、切换之前发现这家有任务在跑）：不算装失败，apply 不把它记进 failed。"""
 
 
-def up_claude(v, meta, pre=None, tested=False):
-    """tested：这一版上次已经装好、完整测试和缓存检查都过了（agent_updates 记着“已装好待切换”，只是那一刻有任务在跑），
-    这次只核对独立目录里的程序还在就换，不重装、不重跑那两样。"""
+class NotTested(Exception):
+    """这一次没测成（npm 取不到、护栏自检没登录或额度用完、超时）：不是没过。apply 不记 failed，调用方不记 tried（agent_updates.roll 等下次每日检查再试）。"""
+
+
+def timed_out(out, minutes):
+    """updates.run 的输出是不是“操作超过 N 分钟没完成”那句（按实例语言现拼出来比对）：是的话这一步算没测成，不算没过。"""
+    return (out or "").strip() in (tr("update.run_timeout", minutes=minutes), tr("update.run_timeout_one"))
+
+
+def suite_timeout(detail):
+    """失败记录的说明是不是“操作超过 N 分钟”那一类（update.run_timeout，中英都认，不管几分钟）。给 agent_updates.clear_suite_timeouts 认老记录，跟实例现在的语言无关。"""
+    marks = [i18n.tr(l, "update.run_timeout", minutes="\0").split("\0")[0].strip().lower() for l in i18n.LANGS]
+    return any(re.search(re.escape(m) + r"\s*\d", str(detail or "").lower()) for m in marks)
+
+
+def up_claude(v, meta, pre=None, tested=False, gate=None):
+    """tested：这一版上次已经装好、检查都过了（agent_updates 记着“已装好待切换”，只是那一刻有任务在跑），
+    这次只核对独立目录里的程序还在就换，不重装、不重跑。不在这里跑源码仓库的整套单元测试：那要一个多小时，而且测试不调真 Claude，跑了也说明不了新版能不能用。
+    不然按花费从小到大，前面没过后面不做（目标 5 分钟内）：装进独立目录 → pre（调用方的适配自测：版本号、--help 参数、护栏自检那一轮，连着核
+    stream-json 的 init、result、usage 和 --resume）→ 缓存检查 → gate（调用方说这一刻能不能换，抛 Hold）。
+    没测成（装不上、自测没测成、缓存检查超时）抛 NotTested；没过回 False。"""
     if tested:
         if not os.path.exists(os.path.join(claude_exe(v), "claude")): return False, i18n.tr("zh", "updates.claude.gone")
     else:
         ok, why = fetch_claude(v)
-        if not ok: return False, T('Claude Code 没下好：') + why
+        if not ok: raise NotTested(T('Claude Code 没下好：') + why)
         env = {k: x for k, x in os.environ.items() if not k.startswith("FCB")}
         env.update(PATH=claude_exe(v) + os.pathsep + env.get("PATH", ""), DISABLE_AUTOUPDATER="1")
-        src = meta.get("source") or ROOT
-        tmp = scratch_dir()
-        try: rc, out = run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], 2400, run_env(tmp, env), src)   # 不往源码仓库里写
-        finally: fsio.rmdir_under(tmp, scratch_root(), "selfcheck scratch directory")
-        if rc: return False, T('新版 Claude Code 下测试没过，没换。') + out.strip()[-300:]
+        exe = [os.path.join(claude_exe(v), "claude")]
+        if why := pre(exe) if pre else "": return False, why   # 装好了、还没换：适配自测没过就不换，原因也由测的那一方给
         rc, out = run([sys.executable, os.path.join(ROOT, "bridge.py"), "--cache-check", "3"], 1200, env, ROOT)
+        if timed_out(out, 20): raise NotTested(T('新版 Claude Code 的缓存检查没测成，没换。') + out.strip()[-300:])
         if rc: return False, T('新版 Claude Code 的缓存检查没过，没换。') + out.strip()[-300:]
-    if pre and (why := pre([os.path.join(claude_exe(v), "claude")])): return False, why   # 装好了、还没换：调用方的适配自测没过就不换，原因也由调用方给
+    if gate: gate()
     old = current("claude"); use_claude(v)
-    return True, T('Claude Code {0} → {1}（测试和缓存检查都过了）', old, v)
+    return True, T('Claude Code {0} → {1}（参数、护栏自检和缓存检查都过了）', old, v)
 
-def apply(tool, v, meta, pre=None, tested=False):
-    """装一个；同一时间只装一个。失败的版本记下来，不自动重试；调用方说“这一刻不能换”（pre 抛 Hold）的不算失败。"""
+def apply(tool, v, meta, pre=None, tested=False, gate=None):
+    """装一个；同一时间只装一个。没过的版本记下来，不自动重试；调用方说“这一刻不能换”（gate 抛 Hold）的不算失败；没测成（NotTested）往上抛，不记 failed。"""
     if not busy.acquire(blocking=False): return False, T('已经有一个在装，等它装完。')
     try:
-        ok, text = up_claude(v, meta, pre, tested) if tool == "claude" else up_npm(tool, v)
+        ok, text = up_claude(v, meta, pre, tested, gate) if tool == "claude" else up_npm(tool, v)
         if ok:
             with lock:
                 i = state().get("info") or {}
@@ -347,10 +364,18 @@ def apply(tool, v, meta, pre=None, tested=False):
         return ok, text
     except Hold as e:
         return False, str(e)
+    except NotTested:
+        raise   # 没测成不是没过：不记 failed，怎么再试、什么时候告诉主人由调用方管
     except Exception as e:
         log.exception("update %s failed", tool); note("failed", tool, (state().get("failed") or {}).get(tool, []) + [v])
         return False, T('{0} {1} 没装成：{2}', tool, v, e or tr('upgrade.error_unknown'))
     finally: busy.release()
+
+def unfail(tool, v):
+    """把 tool 的 v 这一版从“装过没成”（failed）里拿掉：这一版的失败记录作废了（agent_updates.clear_suite_timeouts：以前整套测试超时那一类）。"""
+    with lock:
+        failed = {k: [x for x in vs if x != v] for k, vs in (state().get("failed") or {}).items()}
+        put(failed={k: vs for k, vs in failed.items() if vs})
 
 def recover():
     """服务在装到一半时停了：装回原来的版本。"""
@@ -410,23 +435,10 @@ def tick(cfg, meta, idle, tell, upgrade, decide=None, quiet=None):
                 log.exception("auto upgrade %s failed", v)
                 tell(tr("upd.bot_auto_failed", cur=cur_lbl, new=new_lbl, why=f"{type(e).__name__}: {e}"))
                 raise   # 错误照常往上抛（updates_kick 记日志），不在这里咽掉
-        ok, text = apply(name, v, meta)
+        ok, text = apply(name, v, meta)   # 这里的 auto 只有 npm 工具（Claude Code 是 ask，不走这条路），没有“没测成”
         tell((T('自动更新：') if ok else T('自动更新没成：')) + text)
         if not idle(): return
 
-# ---------- 自检临时目录（产品升级和包自检曾共用；包跟踪删了，产品升级仍在用） ----------
-def scratch_root(): return os.path.join(ROOT, "state")
-
-
-def scratch_dir():
-    """实例状态目录下一个一次性的目录（名字随机），在源码仓库里跑测试时临时文件放这里；用完由调用方经 fsio.rmdir_under 删。"""
-    return tempfile.mkdtemp(prefix="selfcheck-", dir=scratch_root())
-
-def run_env(tmp, base=None):
-    """在源码仓库里跑测试用的环境变量：从 base（缺省是服务自己的，不带 FCB*）取，加上两项不许被盖掉的：不写 .pyc、临时文件不放系统临时目录，放 tmp。"""
-    env = {k: x for k, x in (base or os.environ).items() if not k.startswith("FCB")}
-    env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=tmp)
-    return env
 
 # ---------- /status ----------
 def status_line(meta):
@@ -459,6 +471,9 @@ def command(text, meta, tell, upgrade):
         start = globals().get("bg_start")
         if start: return start("yb-bg-updates-command", lambda: tell(f()))
         return threading.Thread(target=lambda: tell(f()), daemon=True, name="yb-bg-updates-command").start()
+    def up_one(n, v):   # 装的结果；没测成（第一项是 None）不算没过：说清是没测成、下次每日检查再试
+        r = claude_update(meta) if n == "claude" else apply(n, v, meta)   # Claude Code 跟 /agents update claude、自动换是同一条路
+        return (T('装好了：') if r[0] else "" if r[0] is None else T('没装成：')) + r[1]   # None：这次没动（没测成、有任务在跑），说明里自己说清
     if a[0] == "check": bg(lambda: (check(meta), list_text())[1]); return T('在查。')
     if a[0] in ("on", "off") and len(a) == 1: put(auto=a[0] == "on"); return T('补丁版自动装：') + ("开" if a[0] == "on" else T('关'))
     names = ["yonty-bot"] + list(TOOLS)
@@ -474,5 +489,5 @@ def command(text, meta, tell, upgrade):
     if TOOLS[n].get("note"): return T('{0} {1}，这里不装。', n, TOOLS[n]['note'])
     if not x or not newer(x["latest"], x["current"]): return T('{0} 没有新版。', n)
     if n in (s.get("pin") or {}): return T('{0} 停在现在的版本，先发 /updates unpin {1}。', n, n)
-    bg(lambda: (lambda r: (T('装好了：') if r[0] else T('没装成：')) + r[1])(apply(n, x["latest"], meta)))
-    return T('开始装 {0} {1}', n, x['latest']) + (T('，要跑完整测试和缓存检查，十来分钟。') if n == "claude" else "。")
+    bg(lambda: up_one(n, x["latest"]))
+    return T('开始装 {0} {1}', n, x['latest']) + (T('，要做护栏自检和缓存检查，几分钟。') if n == "claude" else "。")

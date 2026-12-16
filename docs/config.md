@@ -61,6 +61,7 @@
 | `updates.enabled` | `true` | 每天查新版。主人私聊 `/updates` 看和控制；`/updates off` 之后底层 Agent 程序的新版也只提醒、不自动换（见下面“Agent 程序的版本和更新”） |
 | `updates.auto_patch` | `false` | Yonty Bot 自己的补丁版（只变 z）要不要空闲时自动升：开了才升，走的是 `/upgrade` 同一条路（先跑全量测试，新服务起不来就回滚），同一版只自动试一次，升完或没成都私聊你。有人工步骤的版本、小版本和大版本照旧只提醒。`lark-cli`、`wecom-cli`、`mcporter` 的补丁版不受这个键管，照旧自动装 |
 | `updates.issue_repo` | `DwDestiny/yonty-bot` | Agent 程序更新自测没过时，议题草稿提交到哪个仓库（`owner/repo`）。改成空串是不要仓库，只给草稿、主人自己贴 |
+| `updates.guard_model` | `haiku` | Claude Code 换新版前“护栏自检”那一轮用的模型（真跑一轮，花一点额度）：缺省用便宜的 haiku |
 | `updates.ci_check` | `ci-ok` | `/upgrade` 核目标提交 CI 时必须为 `success` 的汇总检查名；`skipped`、`neutral`、只有无关检查成功、或只有外部 commit status 成功都不算绿。目标提交若有 `v<版本>` 标签指向它，且该标签对应非草稿、非预发布的正式 Release，按已经验证处理 |
 | `decide` | 关 | 决策点。没写 `backend` 时 jev 钥匙在就用 jev、不在用 `rules`（本机规则，不联网）；字段、钥匙、退回和费用见下面“decide”一节 |
 | `tasks.stuck_min` | `40` | 本机任务多少分钟没有任何动作（没调工具、没输出、进程 CPU 平均不到 5%）算卡住：叫它的上级处置，15 分钟没动静再叫一次，120 分钟没人管才停；`0` 关闭 |
@@ -391,7 +392,7 @@ Pi 没有逐条确认，官方安全文档写明安全边界要靠容器或沙�
 
 | Agent | 已装版本 | 最新版本从哪来 | 一键更新用 | 自检探针 |
 |---|---|---|---|---|
-| Claude Code | `claude --version` | npm 源 `@anthropic-ai/claude-code`（沿用 `updates.py`） | `updates.py` 的独立目录流程：装好、跑完整测试和缓存检查、过了才换；适配自测也在换之前做 | `--help` 里还有 `--output-format`、`--session-id`、`--resume`、`--max-budget-usd` |
+| Claude Code | `claude --version` | npm 源 `@anthropic-ai/claude-code`（沿用 `updates.py`） | `updates.py` 的独立目录流程：装好、测版本号和 `--help` 参数、护栏自检一轮（连着核 stream-json 的 init、result、usage 和 `--resume`）、缓存检查，过了才换；不再跑整套单元测试 | `--help` 里还有 `--output-format`、`--session-id`、`--resume`、`--max-budget-usd` |
 | agy | `agy --version` | 官方安装脚本用的发布清单 `…/manifests/<平台>.json` 官方安装脚本带 `-d`，装进 `~/.local/share/yonty-bot/agy/<版本>/`（自测过了才换） | `--help` 里还有无头模式要的参数 |
 | Devin | `devin --version` | 官方安装脚本用的 `static.devin.ai/cli/current/manifest.json` 官方安装脚本，只给它单独的 `HOME` 和 `XDG_DATA_HOME`，装进 `~/.local/share/yonty-bot/devin/<版本>/`（自测过了才换） | 开一个 ACP 会话（`devin acp`，不发提示），核对 `model`、`thought_level`、`speed` 三个选项还在；再经服务自己的小客户端 `devin-acp` 真跑一轮护栏自检 |
 | Pi | `pi --version` | npm 源 `@earendil-works/pi-coding-agent` npm 装进 `~/.local/share/yonty-bot/pi/<版本>/`（自测过了才换） | `--help` 里还有护栏要的参数；再带上服务的护栏扩展真跑一轮护栏自检 |
