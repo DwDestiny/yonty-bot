@@ -226,11 +226,9 @@ def started(t):
 
 
 def disp_word(s):
-    """存盘的中文机器词（负责人、主控这类）显示成实例语言；人名和认不出的原样。deliver_target、actor 两个词表，加 budget_intent 里的 progress_prefix 一族。
-    只在英文实例译：中文实例大小写不同的写法照原样显示，盘面一字不变。"""
+    """存盘的机器词（负责人、主控、服务这类）显示成实例语言；小写英文机器词也换成现有叫法，人名和认不出的原样。deliver_target、actor 两个词表，加 budget_intent 里的 progress_prefix 一族。"""
     s = s or ""
     if tasks.inbox_proxy_parts(s)[0]: return tasks.disp_inbox_who(s)   # 旧存盘写法只在 tasks 的兼容解析点认
-    if tasks.LANG != "en": return s
     for ns in ("deliver_target", "actor"):
         ident = tasks.i18n.canon(ns, s)
         if ident: return tasks.i18n.label(ns, ident, tasks.LANG)
@@ -601,7 +599,7 @@ def task_detail(t, owner, full=False, private=False):
     """/task：现在在干什么、多久了、要不要人管。full（/task info）再加仓库、验证命令、收件箱这些。
     private：这句话是不是主人在私聊里问的。终端接手的真命令（完整路径、会话号）只在这时候给；同事和群里只说主人能在私聊里拿到。"""
     n = tasks.ref(t)
-    st = tasks.tr("chat.active") if tasks.is_chat_task(t) else tasks.LABEL.get(t["status"], t["status"])
+    st = tasks.tr("chat.active") if tasks.is_chat_task(t) else (tasks.LABEL.get(t["status"]) or tasks.present.status_word("task", t["status"], tasks.LANG))
     if t["status"] == "approved" and t.get("wait_why"): st += tasks.tr("task.wait_why", why=tasks.disp_wait_why(t["wait_why"]))
     lines = ([tasks.tr("chat.not_delivery")] if tasks.is_chat_task(t) else []) + [f"{n} {t['title']}", st + (tasks.tr("task.elapsed", age=br.age_text(t)) if t.get("started") and t["status"] in tasks.ACTIVE else "")]
     if not tasks.is_chat_task(t): lines += delivery_detail_lines(t)

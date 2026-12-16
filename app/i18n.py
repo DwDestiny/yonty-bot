@@ -2148,6 +2148,53 @@ TEXT = {
 TEXT.update({
     "inbox.kind.instruction": {"zh": "指令", "en": "instruction"},
     "inbox.kind.note": {"zh": "留言", "en": "note"},
+    "diag.errors.summary": {"zh": "近 {days} 天服务异常 {classes} 类、{total} 次。", "en": "Service errors in the last {days} day|days: {classes} type|types, {total} time|times."},
+    "diag.errors.summary_bad": {"zh": "近 {days} 天服务异常：{notes}。", "en": "Service errors in the last {days} day|days: {notes}."},
+    "diag.errors.counts": {"zh": "窗口内经过 {versions} 个版本、{startups} 次启动。", "en": " The window saw {versions} version|versions, {startups} startup|startups."},
+    "diag.errors.startup_none": {"zh": "这次启动（{time}，{ver}）以后没有新的。", "en": " Nothing new since this startup ({time}, {ver})."},
+    "diag.errors.startup_new": {"zh": "这次启动（{time}，{ver}）以后又出现 {classes} 类、{total} 次。", "en": " {classes} type|types, {total} time|times since this startup ({time}, {ver})."},
+    "diag.errors.startup_unknown": {"zh": "找不到最近一次启动的时间。", "en": " Could not find the latest startup time."},
+    "diag.errors.line2": {"zh": "看到 {now} 为止，窗口内 {lines} 行；日志从 {first} 起都在。", "en": "Viewed up to {now}; {lines} line|lines in the window; the log is complete from {first}."},
+    "diag.errors.line2_notes": {"zh": "看到 {now} 为止，窗口内 {lines} 行；日志从 {first} 起；注意：{notes}", "en": "Viewed up to {now}; {lines} line|lines in the window; log from {first}; note: {notes}"},
+    "diag.errors.line2_empty": {"zh": "看到 {now} 为止，窗口内 {lines} 行。", "en": "Viewed up to {now}; {lines} line|lines in the window."},
+    "diag.errors.notes": {"zh": "注意：{notes}", "en": " note: {notes}"},
+    "diag.errors.notes_sep": {"zh": "；", "en": "; "},
+    "diag.errors.versions_sep": {"zh": "、", "en": ", "},
+    "diag.errors.version_item": {"zh": "{v}（启动 {times}）", "en": "{v} (started {times})"},
+    "diag.errors.versions_list_head": {"zh": "各版本启动时间：{versions}", "en": "Startup times by version: {versions}"},
+    "diag.errors.versions_none": {"zh": "未见启动记录", "en": "no startup record"},
+    "diag.errors.key_tb": {"zh": "{etype}，{file} 的 {func}", "en": "{etype} in {func} at {file}"},
+    "diag.errors.row": {"zh": "{idx}. {what}：{total} 次（{dates}）{after}。最后一次 {last}，当时是 {ver}", "en": "{idx}. {what}: {total} time|times ({dates}){after}. Last at {last}, version {ver}"},
+    "diag.errors.after": {"zh": "，这次启动后 {n} 次", "en": ", {n} time|times since this startup"},
+    "diag.errors.date_item": {"zh": "{d} {n} 次", "en": "{d} {n} time|times"},
+    "diag.errors.dates_sep": {"zh": "、", "en": ", "},
+    "diag.errors.more_days": {"zh": "另有 {n} 天", "en": "{n} more day|days"},
+    "diag.errors.ellipsis": {"zh": "…", "en": "..."},
+    "diag.errors.ver_unknown": {"zh": "不详", "en": "unknown"},
+    "diag.errors.session_ph": {"zh": "<会话键>", "en": "<session key>"},
+    "diag.errors.unconfirmed": {"zh": "日志缺失或读不了，没法确认有没有异常。", "en": "The log is missing or unreadable, so it cannot be confirmed whether there were any errors."},
+    "diag.errors.none": {"zh": "窗口内没有异常。", "en": "No errors in the window."},
+    "diag.errors.more": {"zh": "还有 {n} 类、共 {m} 次。", "en": "{n} more type|types, {m} occurrence|occurrences in total."},
+    "diag.errors.detail_head": {"zh": "{what}（最近一条，{time}）的原文：", "en": "Latest record for {what} ({time}):"},
+    "diag.errors.detail_missing": {"zh": "没有第 {n} 类；现在一共 {classes} 类，先不加 --detail 看列表。", "en": "There is no type number {n}; there are {classes} type|types in total; run without --detail to see the list."},
+    "diag.errors.bad_days": {"zh": "--days 要写 1 到 60 的整数。", "en": "--days must be an integer from 1 to 60."},
+    "diag.errors.bad_detail": {"zh": "--detail 要写正整数的序号。", "en": "--detail must be a positive integer type number."},
+    "diag.errors.note.missing": {"zh": "日志缺失", "en": "log missing"},
+    "diag.errors.note.unreadable": {"zh": "日志读不了：{name}", "en": "log unreadable: {name}"},
+    "diag.errors.note.rotated_gap": {"zh": "轮转日志缺了第 {n} 个", "en": "rotated log {n} is missing"},
+    "diag.errors.note.gap": {"zh": "时间戳不连续：{a} 到 {b}", "en": "timestamps are discontinuous: {a} to {b}"},
+    "diag.errors.note.silent": {"zh": "最后一行日志是 {last}，之后一直没有新的", "en": "the last log line is from {last}; nothing since"},
+    "diag.errors.bad_form": {"zh": "正文不是 JSON", "en": "body is not JSON"},
+    "diag.errors.empty_body": {"zh": "空正文", "en": "empty body"},
+    "diag.errors.missing_payload": {"zh": "表单里没有 payload", "en": "form has no payload"},
+    "diag.errors.bad_payload": {"zh": "payload 不是 JSON", "en": "payload is not JSON"},
+    "diag.errors.failed": {"zh": "诊断出错：{error}", "en": "Diagnostics failed: {error}"},
+    "ops.diag.help": {"zh": "诊断：额度、在跑的任务或单个任务的细节、最近的报错；加 --errors 按日期和类型归类服务日志里的异常（默认 7 天，最多 60 天），加 --versions 才列出每个版本和全部启动时间。只在主人私聊里由主控用，结果在回执里；服务所在机器的命令行也能用 --errors。", "en": "Diagnostics: quota, running tasks or one task's details, recent errors; add --errors to classify service-log errors by date and type (default 7 days, max 60), and --versions to list every version and all startup times. Only for the coordinator in the owner's direct message, with the result in the receipt; --errors also works from the service machine's command line."},
+    "ops.diag.task": {"zh": "看单个任务时写 短名#N", "en": "short-name#N to inspect one task"},
+    "ops.diag.errors": {"zh": "按日期和类型归类服务日志里的异常（ERROR/CRITICAL 和 Traceback）", "en": "classify errors in the service log by date and type (ERROR/CRITICAL and Traceback)"},
+    "ops.diag.days": {"zh": "--errors 的窗口天数，默认 7，最多 60", "en": "window in days for --errors, default 7, max 60"},
+    "ops.diag.detail": {"zh": "--errors 列表里某一类的序号：只看那一类最近一条记录（脱敏）", "en": "type number in the --errors list: show only that type's latest record (scrubbed)"},
+    "ops.diag.versions": {"zh": "--errors 时列出窗口内每个版本和全部启动时间", "en": "with --errors: list every version and all startup times in the window"},
 })
 
 
@@ -2662,6 +2709,7 @@ def validate():
 def _plural_en(out):
     """英文实例里紧跟数量的 task(s)、error(s) 这类写法按数量落地；引号统一用直引号。"""
     out = re.sub(r"\b(\d+)((?:\s+[A-Za-z][A-Za-z-]*)*)\s+([A-Za-z][A-Za-z-]*)(?:\(s\)|\|([A-Za-z][A-Za-z-]*))(?![A-Za-z-])", lambda m: m.group(1)+m.group(2)+" "+(m.group(3) if m.group(1)=="1" else m.group(4) or m.group(3)+"s"), out)
+    out = re.sub(r"\b([Tt])here are 1\b", lambda m: m.group(1) + "here is 1", out)
     return out.replace("“", '"').replace("”", '"').replace("‘", "'").replace("’", "'")
 
 

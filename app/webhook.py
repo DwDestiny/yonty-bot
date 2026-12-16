@@ -220,6 +220,33 @@ def _json(body):
         return None
 
 
+def event_body(kind, headers, body):
+    """签名验过以后把正文整理成要交下去的内容。返回 (收不收, 新正文字节, 拒收原因)。
+    hmac 允许非 JSON 纯文本（转发器照原样转来的内容）；github 的表单 payload=... 先解出里面的 JSON；
+    其余来源的正文要是 JSON 对象。空正文同样拒收。"""
+    if not body or not body.strip(): return False, b"", T('空正文')
+    if kind == "hmac": return True, body, ""
+    h = {str(k).lower(): v for k, v in (headers or {}).items()}
+    ct = str(h.get("content-type") or "").lower()
+    text = body.decode("utf-8", errors="replace")
+    if _platform_kind(kind) is not None and ("application/x-www-form-urlencoded" in ct or text.lstrip().startswith("payload=")):
+        try:
+            from urllib.parse import parse_qs
+            vals = parse_qs(text, keep_blank_values=True)
+        except ValueError:
+            return False, b"", T('正文不是 JSON')
+        payload = (vals.get("payload") or [""])[0]
+        if not payload: return False, b"", T('表单里没有 payload')
+        try: parsed = json.loads(payload)
+        except (TypeError, ValueError): return False, b"", T('payload 不是 JSON')
+        if not isinstance(parsed, dict): return False, b"", T('payload 不是 JSON')
+        return True, payload.encode("utf-8"), ""
+    try: parsed = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError): return False, b"", T('正文不是 JSON')
+    if not isinstance(parsed, dict): return False, b"", T('正文不是 JSON')
+    return True, body, ""
+
+
 class Gate:
     """去重和限流。去重记在文件里，服务重启后同一个投递号还认得。"""
 

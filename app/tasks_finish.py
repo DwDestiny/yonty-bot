@@ -534,7 +534,32 @@ def recent_errors(sec):
 
 
 def diag_text(s=""):
-    """诊断文字：额度快照、在跑的任务（或单个任务的细节）、最近的报错。服务的 /status 命令和上面的 diag 共用。"""
+    """诊断文字：额度快照、在跑的任务（或单个任务的细节）、最近的报错；带 --errors 时交给 tasks_diag 按日期和类型归类。"""
+    toks = (s or "").split()
+    if toks and (toks[0] in ("errors", "error") or "--errors" in toks):
+        days, detail, versions, i = 7, None, False, 0
+        while i < len(toks):
+            t = toks[i]
+            if t == "--versions":
+                versions = True; i += 1; continue
+            if t == "--days" and i + 1 < len(toks):
+                if not re.fullmatch(r"-?\d+", toks[i + 1]): return tk.tr("diag.errors.bad_days")
+                days = int(toks[i + 1])
+                if days < 1 or days > 60: return tk.tr("diag.errors.bad_days")
+                i += 2; continue
+            if t.startswith("--days="):
+                if not re.fullmatch(r"-?\d+", t.split("=", 1)[1]): return tk.tr("diag.errors.bad_days")
+                days = int(t.split("=", 1)[1])
+                if days < 1 or days > 60: return tk.tr("diag.errors.bad_days")
+                i += 1; continue
+            if t == "--detail" and i + 1 < len(toks):
+                if not re.fullmatch(r"-?\d+", toks[i + 1]): return tk.tr("diag.errors.bad_detail")
+                detail = int(toks[i + 1]); i += 2; continue
+            if t.startswith("--detail="):
+                if not re.fullmatch(r"-?\d+", t.split("=", 1)[1]): return tk.tr("diag.errors.bad_detail")
+                detail = int(t.split("=", 1)[1]); i += 1; continue
+            i += 1
+        return tk.diag_errors_text(days=days, detail=detail, versions=versions)
     out = []
     out.append(tk.quota_text() or T('额度：还没有数据（任务跑起来后才有）。'))
     if s:

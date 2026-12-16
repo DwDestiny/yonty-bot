@@ -1261,7 +1261,7 @@ TRANSITIONS = {
     "done":      {"approved", "failed"},                                         # 追加要求
     "failed":    {"approved", "cancelled"},                            # 接着干，或不要了
     "lost":      {"approved", "cancelled"},                            # 进程没了，接着干，或不要了
-    "cancelled": set(), "rejected": set(), "expired": {"approved"},   # 4.1：权限请求超时自动拒绝的，主人还能补批
+    "cancelled": set(), "rejected": set(), "expired": {"approved", "rejected"},   # 4.1：权限请求超时自动拒绝的，主人还能补批；再点拒绝照普通拒绝收尾
 }
 
 class InvalidTransition(ValueError):
@@ -4054,15 +4054,21 @@ def disp_inbox_who(s):
 
 
 def inbox_kind_label(kind):
-    """收件箱条目的种类给人看：机器存盘词 指令/留言 按实例语言译；存盘和比对不变。"""
-    return tr("inbox.kind.instruction" if kind == "指令" else "inbox.kind.note") if kind in ("指令", "留言") else kind
+    """收件箱条目的种类给人看：机器存盘词 指令/留言（以及旧的小写英文写法）按实例语言译；存盘和比对不变。"""
+    k = str(kind or "")
+    ident = "instruction" if k in ("指令",) or k.lower() in ("instruction", "instructions") else "note" if k in ("留言",) or k.lower() in ("note", "notes") else ""
+    return tr("inbox.kind." + ident) if ident else k
 
 
 def ack_label(ack):
-    """收件箱条目的 ack 给人看：机器存盘词头（收到/存疑）按实例语言译，理由原样；存盘不变。"""
+    """收件箱条目的 ack 给人看：机器存盘词头（收到/存疑，及英文写法）按实例语言译，理由原样；存盘不变。"""
+    s = str(ack or "")
+    head, sep, rest = s.partition(" ")
+    ident = i18n.canon("mark", head) if head else None
+    if ident in ("ack", "doubt"): return i18n.label("mark", ident, LANG) + (" " + rest if sep else "")
     for zh, ident in (("收到", "ack"), ("存疑", "doubt")):
-        if (ack or "").startswith(zh): return i18n.label("mark", ident, LANG) + ack[len(zh):]
-    return ack
+        if s.startswith(zh): return i18n.label("mark", ident, LANG) + s[len(zh):]
+    return s
 
 
 def format_one(x):
@@ -4685,6 +4691,16 @@ def op_cli(name, argv):
         req["text"] = stdin_text()
     err = ops.check(name, req)
     if err: return out(False, err, ops.usage(name))
+    if name == "diag" and req.get("errors"):
+        if box_task() or upgrade_in_sandbox() or os.environ.get("FCB_TASK_ID"):
+            return out(False, _T('诊断只在{0}私聊里由主控用。', OWNER_NAME))
+        r = ask_bridge(dict(req, op=name))
+        if r is not None and r.get("ok") is not None: return out(True, r.get("ok") or "")
+        if r is not None and r.get("err") and not r.get("unowned"): return out(False, r.get("err"))
+        line = "--errors" + (" --days " + str(req["days"]) if req.get("days") is not None else "") + (" --detail " + str(req["detail"]) if req.get("detail") is not None else "") + (" --versions" if req.get("versions") else "")
+        try: msg = diag_text(line)
+        except Exception as x: return out(False, tr("diag.errors.failed", error=type(x).__name__))
+        return out(True, msg)
     if name == "fetch":   # 交出去之前先规范：手滑带的密码不写进发件箱（服务那头照样再判一次，不信这里）
         try: req["repo"] = _fetch_addr(req["repo"]) or req["repo"]
         except ValueError as e: return out(False, str(e))
@@ -4814,6 +4830,7 @@ _bind(_part("tasks_team"))
 _bind(_part("tasks_run"))
 _bind(_part("tasks_box"))
 _bind(_part("tasks_finish"))
+_bind(_part("tasks_diag"))
 _bind(_part("tasks_cloud"))
 
 

@@ -186,13 +186,13 @@ class ReviewBase(unittest.TestCase):
                                                  'user': {'login': login, 'type': utype}, 'head': {'sha': head or self.shas[0], 'ref': 'feat/x'},
                                                  'base': {'ref': 'main'}}}, **extra)).encode()
 
-    def fire(self, body, event='pull_request'):
-        """GitHub 往 /hook/gh 推一次。"""
+    def fire(self, body, event='pull_request', want=(200, 'ok')):
+        """GitHub 往 /hook/gh 推一次。want：签名对但正文不是 JSON 的，6.1 起回 400 rejected（以前收下再没下文，发的人看不出没生效）。"""
         self.n += 1
         try: git(self.bare, 'update-ref', 'refs/pull/7/head', json.loads(body)['pull_request']['head']['sha'])   # 事件说是哪个提交，GitHub 上合并请求的头就是哪个
         except (ValueError, KeyError, TypeError, subprocess.CalledProcessError): pass
         r = self.b.hook_handle('gh', 'POST', signed(body, f'acc-{self.n}', event), body, {})
-        self.assertEqual(r, (200, 'ok'), '合法的推送要收下')
+        self.assertEqual(r, want, '合法的推送要收下，正文坏的要说清')
         return r
 
     def reviews(self): return [x for x in self.t.all_tasks() if x.get('review')]
@@ -246,7 +246,7 @@ class ReviewEventFilterTest(ReviewBase):
         for name, body in cases:
             with self.subTest(name): self.fire(body); self.assertEqual(self.reviews(), [], name)
         self.fire(self.payload(), event='push'); self.assertEqual(self.reviews(), [], '不是合并请求事件')
-        self.fire(b'not json'); self.assertEqual(self.reviews(), [], '正文不是 JSON')
+        self.fire(b'not json', want=(400, 'rejected')); self.assertEqual(self.reviews(), [], '正文不是 JSON')
         why = '\n'.join(self.defers())
         for word in ('草稿', '机器人', '仓库'): self.assertIn(word, why, '跳过的原因要记下来')
 

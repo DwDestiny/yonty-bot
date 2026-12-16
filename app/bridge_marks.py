@@ -334,7 +334,16 @@ def _box_now_impl(pid, op, req):
             ok, msg = sch.command(tasks._me(), req["do"], str(req.get("ref") or ""), svc,
                                   {"key": key}, str(req.get("why") or ""), agent=True, perm_decide=decider)
             return {"ok": msg} if ok else {"err": msg}
-        line = req["line"] if op in ("act", "mr") else ("diag " + str(req.get("task") or "")).strip()
+        if op == "diag":
+            bits = ["diag"]
+            if req.get("task"): bits.append(str(req.get("task")))
+            if req.get("errors"): bits.append("--errors")
+            if req.get("days") is not None: bits += ["--days", str(req.get("days"))]
+            if req.get("detail") is not None: bits += ["--detail", str(req.get("detail"))]
+            if req.get("versions"): bits.append("--versions")
+            line = " ".join(bits)
+        else:
+            line = req["line"] if op in ("act", "mr") else ("diag " + str(req.get("task") or "")).strip()
         tasks.decide("服务命令", session=key, text=line[:300])
         return {"ok": br.service_once(line, key, idem or uuid.uuid4().hex, used)}
     except ValueError as x:

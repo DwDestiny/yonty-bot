@@ -320,6 +320,19 @@ def parse_system_naive(text, fmt):
     return datetime.strptime(text, fmt).timestamp()
 
 
+def parse_system_naive_candidates(text, fmt):
+    """按运行机器的系统本地时间解析无时区字符串，返回所有可能的 epoch 秒（升序去重）。
+    夏令时回拨的那一小时同一个钟面时间有两种解释，两处都给出；别的时刻只有一个。"""
+    naive = datetime.strptime(text, fmt)
+    z = zone(None)
+    try:
+        out = sorted({naive.replace(tzinfo=z, fold=0).timestamp(),
+                      naive.replace(tzinfo=z, fold=1).timestamp()})
+    except (OverflowError, OSError, ValueError):
+        return (parse_system_naive(text, fmt),)
+    return tuple(out)
+
+
 def strftime_system(fmt, ts):
     """按运行机器的系统本地时间格式化一个时刻：只给仿外部命令（lark-cli）机器输入的形状用，
     解析那头的 parse_system_naive 也按系统本地时间，两边才合得上。给人看的一律用 strftime。"""
@@ -342,4 +355,4 @@ def label(cfg, lang="zh"):
     return _fixed_label(n) or i18n.tr(lang, "timezone.other", name=n)
 
 
-__all__ = ["LOCALTIME", "UTC", "system_source", "system_name", "config_name", "canonical_name", "name", "valid_name", "system_tzdata_error", "zone", "at", "now", "strftime", "parse_naive", "parse_system_naive", "strftime_system", "label"]
+__all__ = ["LOCALTIME", "UTC", "system_source", "system_name", "config_name", "canonical_name", "name", "valid_name", "system_tzdata_error", "zone", "at", "now", "strftime", "parse_naive", "parse_system_naive", "parse_system_naive_candidates", "strftime_system", "label"]

@@ -89,7 +89,7 @@ class SplitTest(unittest.TestCase):
                                     'bridge_routing.py', 'bridge_turns.py', 'bridge_watch.py'])
 
     def test_tasks_parts(self):
-        self.check(self.t, 'tk', ['tasks_box.py', 'tasks_cloud.py', 'tasks_finish.py', 'tasks_quota.py', 'tasks_run.py', 'tasks_team.py'])
+        self.check(self.t, 'tk', ['tasks_box.py', 'tasks_cloud.py', 'tasks_diag.py', 'tasks_finish.py', 'tasks_quota.py', 'tasks_run.py', 'tasks_team.py'])
 
     def test_deep_cross_module_names_resolve_on_a_loaded_instance(self):
         """两级以上的跨模块引用在加载好的实例上逐级真的取得到：br.channels.lark_env、tk.members.aliases_of、渠道里的 self.host.tasks.tr。

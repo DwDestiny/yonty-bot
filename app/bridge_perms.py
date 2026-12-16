@@ -65,7 +65,7 @@ def _ex_task(tk, x, yes, why):
     if t["status"] not in ("pending", "expired"): return T('{0} 现在是“{1}”，不用再定。', n, br.tasks.LABEL.get(t['status']))
     if not yes:
         st = "expired" if why == "超时自动拒绝" else "rejected"
-        if t["status"] != st and t["status"] == "pending": br.tasks.update(t["id"], status=st)
+        if t["status"] != st and t["status"] in ("pending", "expired"): br.tasks.update(t["id"], status=st)
         who = br.owner_as(br.owner_dm_task(t))   # 任务的原会话是主人私聊：对主人说“你”；群、同事那儿说主人的名字
         br.task_say(t, (T('{0}（{1}）等了 {2}，没人批，先挂起，{3}之后还能补批。', n, t['title'], br.tasks.present.fmt_duration(x['ttl'], br.tasks.LANG), who) if st == "expired" else T('{0}（{1}）{2}没批。', n, t['title'], who)), f"ap{t['id']}{st}")
         return T('{0} 不做了。', n) if st == "rejected" else T('{0} 挂起了。', n)
@@ -266,7 +266,7 @@ def perm_decide(pid, choice, by="主人", terse=False):
         return br.grant_decide(x0["exec"]["ref"], False)   # 读权限批准以后是一段时间的能力：再点拒绝就是收回，不是重复拒绝原请求
     msg, x = P().decide(br.tasks._me(), pid, choice, by, br.perm_execs())
     if x:
-        if x0 and x0["status"] == "expired" and choice != "deny": br.perm_wake(x)
+        if x0 and x0["status"] == "expired": br.perm_wake(x)
         br.perm_card_done(x, P().choice_label(br.tasks._me(), choice) + T('（') + f"{by} {br.tasks.tzfmt('%m-%d %H:%M')}" + T('）'))
         if terse and x.get("status") == ("denied" if choice == "deny" else "allowed"): return T('已拒绝') if choice == "deny" else T('已批准')
     return msg

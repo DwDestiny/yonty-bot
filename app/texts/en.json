@@ -1207,7 +1207,7 @@
   "定时开关": "schedule switch",
   "文件不在了": "the file is gone",
   "没有权限读": "no permission to read it",
-  "读不了（{0}）": "cannot read it ({0})",
+  "读不了（{0}）": "Can't read ({0})",
   "内容坏了，不是完好的范围文件": "its contents are broken and are not an intact scope file",
   "定时状态以新的为准": "the newer schedule state wins",
   "定时运行": "scheduled run",
@@ -2197,7 +2197,6 @@
   "读 Yonty Bot 的产品说明：分主题的文档，或一条命令的参数和谁能调。派活、建成员、挂触发器前拿不准就先读。": "Read Yonty Bot's product notes: the docs by topic, or one command's arguments and who can call it. If you're unsure before assigning work, creating a member, or attaching a trigger, read this first.",
   "读一个被拦的路径：申请发给主人，主人批了服务替你读，内容交给你（聊天会话在下一轮开头，任务在收件箱）。凭据、实例的配置和运行态申请不了。": "Read a blocked path: the request goes to the owner. Once approved, the service reads it for you and gives you the content (at the start of the next chat turn, or in the task inbox). Credentials, instance configuration and runtime state cannot be requested.",
   "读不了 {0}": "cannot read {0}",
-  "读不了（{0}）": "Can't read ({0})",
   "读不到": "unreadable",
   "读不到工作流：{0} 不是工作流目录或 .md 文件": "cannot read the workflow: {0} is neither a workflow directory nor a .md file",
   "读不到工作流：{0} 不是文件": "cannot read the workflow: {0} is not a file",
@@ -2684,5 +2683,9 @@
   "这一行太长，服务没办：发件箱一行最多 {0}KB。把内容删短或分成几条再提交。": "This line is too long, so the service did not run it: an outbox line can be at most {0}KB. Shorten the content or split it into several requests.",
   "公开仓库的合并请求没建：正文太长，服务没法一段一段扫（最多 {0} 段，现在要 {1} 段）。把正文删短再跑；分支和已推的代码没动。": "The public merge request was not created: the body is too long for the service to scan piece by piece (at most {0} pieces, this one needs {1}). Shorten the body and run again; the branch and the pushed code are untouched.",
   "公开仓库的合并请求没建：标题太长，服务扫正文的一行装不进发件箱（一行最多 {0}KB）。把标题删短再跑。": "The public merge request was not created: the title is too long for even one line of the body to fit in an outbox line (at most {0}KB per line) for the service to scan. Shorten the title and run again.",
-  "超长的那一行读不了行首（{0}）": "cannot read the head of the overlong line ({0})"
+  "超长的那一行读不了行首（{0}）": "cannot read the head of the overlong line ({0})",
+  "正文不是 JSON": "the body is not JSON",
+  "空正文": "empty body",
+  "表单里没有 payload": "the form has no payload",
+  "payload 不是 JSON": "the payload is not JSON"
 }

@@ -4,7 +4,7 @@
 
 ## 子功能
 
-- 诊断和接手：`tasks.py diag` 看额度、在跑任务、单个任务和最近报错；`tasks.py attach` 让主人进任务工作树接手
+- 诊断和接手：`tasks.py diag` 看额度、在跑任务、单个任务和最近报错；`tasks.py diag --errors [--days 7] [--detail 序号] [--versions]` 按日期和类型归类服务日志里的异常（默认 7 天最多 60 天，每类一行只写有的日期，默认只给类型和位置，`--detail` 才给脱敏原文，`--versions` 才列全版本和启动时间，成员任务里不给用，主人 `/status --errors` 同权限，服务所在机器的命令行也能用）；`tasks.py attach` 让主人进任务工作树接手
 - 说明、历史和树：`tasks.py docs` 按主题读产品说明；`tasks.py history` 查自己名下的任务历史；`tasks.py need` 读原件包；`tasks.py tree` 看需求树
 - 方案和派活：`tasks.py plan` 登记或更新方案；`tasks.py drop-plan` 撤方案；`tasks.py dispatch` 派后台任务；`tasks.py batch` 一次交一批命令；`tasks.py board` 更新项目看板；`tasks.py instruct` 给运行中的任务补指令
 - 转交和投递：`tasks.py handoff` 把主人这条消息原样交给成员；`tasks.py send` 把一条消息投给聊天、主人或任务收件箱
