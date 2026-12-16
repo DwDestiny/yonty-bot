@@ -40,6 +40,23 @@ class WorstShapePerformanceTest(unittest.TestCase):
         r = self.run_two_seconds([sys.executable, '-c', code], '云端 stderr 脱敏')
         self.assertEqual(r.returncode, 0, r.stderr[-500:])
 
+    def test_all_four_redactors_are_linear_on_repeated_shapes(self):
+        """四个入口各喂一批 10 万字的重复串：每个入口整批 20 秒内（修好以后约 1 秒，没修的一条就要几分钟）。群聊消息会进 decide.clean，别人发一条就能卡住服务。"""
+        shapes = ['.', '-', '+', 'a.', 'a-', 'a+', '1-', '+1', 'a=', 'key', '-----BEGIN ', 'sk-', 'a@', ' ', ':', '/a', 'x://']
+        heads = ['', '/home', 'a@', 'key', 'x://a:b', 'eyJ']
+        for name, call in (('replay', 'import replay as m; f = lambda s: m.sensitive_hits({"a": s})'), ('agents', 'import agents as m; f = lambda s: m.cloud_redact(s, {"Alice"})'),
+                           ('decide', 'import decide as m; f = m.clean'), ('scrub', 'import scrub as m; f = lambda s: m.scrub(s, "zh", "/srv/i", "/srv/s", "/home/x")')):
+            with self.subTest(name):
+                code = 'import sys; sys.path.insert(0, "app"); ' + call + f'\nfor h in {heads!r}:\n  for x in {shapes!r}: f(h + x * (100000 // len(x)))'
+                try: r = subprocess.run([sys.executable, '-c', code], cwd=str(ROOT), capture_output=True, text=True, timeout=20)
+                except subprocess.TimeoutExpired: self.fail(name + ' 遇到重复长串卡住了')
+                self.assertEqual(r.returncode, 0, r.stderr[-500:])
+
+    def test_unclosed_key_block_is_masked_to_the_end(self):
+        code = 'import sys; sys.path.insert(0, "app"); import decide; print(decide.clean("看 " + "-----BEGIN " + "RSA PRIVATE KEY-----\\nMIIabc\\nxyz"))'
+        r = subprocess.run([sys.executable, '-c', code], cwd=str(ROOT), capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.stdout.strip(), '看 [略]', r.stderr[-500:])
+
 
 if __name__ == '__main__':
     unittest.main()

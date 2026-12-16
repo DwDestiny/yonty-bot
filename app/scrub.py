@@ -16,7 +16,7 @@ SEG = r"[\w.\-~@+%]+"   # 路径的一段
 GAP = r"[ \t():]"       # 一条路径里段和段之间可能夹着的：空格、冒号、括号（换行不算：两行里的两条路径不并成一条）
 EDGE = r"(?![\w.\-~@+%])"   # 一条路径到这里为止：后面还接着路径里的字符的不算完
 # 路径头之后的段：中间夹着空格、冒号、括号、再接上一个词和下一段的（/srv/private dir/x、/srv/paren(dir)/x）算同一条路径，整段吃掉
-TAIL = r"(?:(?:" + GAP + r"+[\w.\-~@+%]*" + GAP + r"*)?/" + SEG + r")*/?"
+TAIL = r"(?:(?:" + GAP + r"+(?:[\w.\-~@+%]+" + GAP + r"*)?)?/" + SEG + r")*/?"   # 词那一段必须有字，两边的空格才不会有多种分法（一长串空格会卡住）
 # 绝对路径：从 / 起一段或几段（这里的 \w 是故意的：斜杠两边都是普通中文时，如“主人/同事/主控”，不能当成路径）
 PATH = re.compile(r"(?<![\w<>.\-])/" + SEG + TAIL)
 # 家目录、实例目录、~ 开头的路径：左边界和路径头后面只看英文字母数字下划线（\w 把汉字也算单词字符，“负责人是/home/x”就认不出）。
@@ -30,7 +30,7 @@ FEISHU_ID = re.compile(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on)_[A-Za-z0-9_]{4,}")
 USER = re.compile(r"(?<![A-Za-z0-9_@])@[A-Za-z0-9_.\-]{2,}")
 # token=…、key: …、"api_key": "…"、Authorization: …：名字后面到行尾整段遮掉；
 # Python 异常类名（KeyError、SecretException 这类 XxxError/XxxException）是异常名，不是键名，后面的值不当成密钥整段遮掉
-NAMED = re.compile(r"((?P<name>(?:token|key|secret|passw(?:or)?d|authorization)[\w-]*)[\"']?\s*[=:]\s*)(?P<rest>[^\n]*)", re.I)
+NAMED = re.compile(r"((?P<name>(?:token|key|secret|passw(?:or)?d|authorization)[\w-]{0,100})[\"']?\s*[=:]\s*)(?P<rest>[^\n]*)", re.I)
 AUTH = re.compile(r"((?<![A-Za-z0-9_])(?:bearer|basic)\s+)[!-~]+", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 # 单独出现的常见令牌：认前缀加足够长的主体

@@ -2568,7 +2568,7 @@ CLOUD_PLATFORMS = ("linux", "macos", "windows")
 CLOUD_DENY = re.compile(r"lightning|free", re.I)   # 极速档要花钱；免费档官方不让服务开的会话用（发提示时被拒 -32001，而且那一轮按额度计）
 CLOUD_SENDER = ("sender", "initiator", "createdBy", "created_by", "userInfo", "user_info", "email", "userEmail", "user_email", "emailAddress")   # 事件 _meta 里带发起人姓名邮箱的字段
 CLOUD_NAME_KEYS = ("name", "displayName", "display_name", "fullName", "full_name", "firstName", "first_name", "lastName", "last_name", "login", "username")
-_MAIL_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![A-Za-z0-9_])")
+_MAIL_RE = re.compile(r"(?<![A-Za-z0-9_.+-])[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![A-Za-z0-9_])")
 
 
 def cloud_find(obj, key):

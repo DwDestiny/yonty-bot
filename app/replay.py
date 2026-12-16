@@ -33,7 +33,7 @@ ID_EXACT = {
 }
 # 边界只看英文字母数字下划线：\b、\w 把汉字也算单词字符，紧挨汉字时会漏遮或把汉字一起吞掉
 REAL_ID = re.compile(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on|omt|cli|evt)_[0-9a-f]{12,}(?![A-Za-z0-9_])", re.I)
-EMAIL = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![A-Za-z0-9_])")
+EMAIL = re.compile(r"(?<![A-Za-z0-9_.+-])[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![A-Za-z0-9_])")
 PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?(?:1[3-9]\d{9}|09\d{8})(?!\d)")
 INTL_PHONE = re.compile(r"(?<![A-Za-z0-9_])\+\d[\d\s().-]{7,}\d(?![A-Za-z0-9_])")
 URL = re.compile(r"https?://", re.I)
