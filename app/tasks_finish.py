@@ -410,7 +410,8 @@ def _mr_scan_by_service(url, branch, target, title, body):
     if len(reqs) == 1: answers = [tk.outbox.request(tdir, reqs[0], wait=30)]
     else:   # 几段一起写进去再一起等：总共最多等 30 秒，不是每段 30 秒
         end = time.time() + 30
-        answers = [tk.outbox.wait_for(tdir, rid, end) for rid in (tk.outbox.post(tdir, r, 30) for r in reqs)]
+        rids = [tk.outbox.post(tdir, r, 30) for r in reqs]   # 先全写进去，不边写边等
+        answers = [tk.outbox.wait_for(tdir, rid, end) for rid in rids]
     for a in answers:
         if not isinstance(a, dict) or not a.get("ok"):
             sys.exit(T('公开仓库的合并请求没建：沙箱里看不到实例的同事、群名字文件，请服务扫标题和正文时服务没回话（{0}），没法确认里面没有私人信息。稍后重跑这条命令；还这样请主人看服务日志。',

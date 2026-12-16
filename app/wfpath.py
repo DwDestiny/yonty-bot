@@ -1300,13 +1300,14 @@ def post_private_clean(text, cfg, names, home=None):
     私人路径的家目录部分（~、/home/x 这一段）→<家目录>，后面的相对路径留着。
     服务替成员自动建合并请求时用（tasks_finish.create_mr 的 auto）：标题和正文是服务从总结里拿来的，成员没机会改，命中不该变成“没建成”。
     替换和判定是同一份规则：换哪里全按 post_private_hits 给的起止位置，这里不另写正则；每一处都换（不受 POST_MAX_HITS 限制）。
-    几处套在一起（名字里有名字）时从右往左换，左边那处只换露出来的一截。换完还命不命中由调用方再扫一遍定。"""
-    out, limit = text, len(text)
-    for _kind, at, end, code in sorted(post_private_hits(text, cfg, names, home, cap=None), key=lambda h: -h[1]):
-        if at >= limit: continue
-        end = min(end, limit)
-        out, limit = out[:at] + post_generic(code) + ("/" + out[end:] if code == "path" else out[end:]), at
-    return out
+    几处套在一起（名字里有名字）时并成一处，按起得最早、最长的那个换：“沈六七”里套着“六七”，换成一个词，不拼成两个。换完还命不命中由调用方再扫一遍定。"""
+    spans = []
+    for _kind, at, end, code in sorted(post_private_hits(text, cfg, names, home, cap=None), key=lambda h: (h[1], -h[2])):
+        if spans and at < spans[-1][1]: spans[-1][1] = max(spans[-1][1], end)
+        else: spans.append([at, end, code])
+    out, pos = [], 0
+    for at, end, code in spans: out += [text[pos:at], post_generic(code) + ("/" if code == "path" else "")]; pos = end
+    return "".join(out) + text[pos:]
 
 
 def post_generic(code):
