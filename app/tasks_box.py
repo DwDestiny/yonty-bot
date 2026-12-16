@@ -661,8 +661,9 @@ def _outbox_do(t, r):
 
 
 def _slow_outbox_row(r):
-    """要在慢命令通道里办的发件箱行：动作可能几分钟；带 --grep 的分页读会把正则交给匹配子进程，也可能跑满时限。"""
-    return r.get("op") == "act" or (r.get("op") == "grant" and str(r.get("do") or "") == "read" and r.get("file") and str(r.get("grep") or ""))
+    """要在慢命令通道里办的发件箱行：动作可能几分钟；带 --grep 的分页读会把正则交给匹配子进程，也可能跑满时限；
+    mr_scan 在可见性缓存过期时要现查 gh repo view，走网络，不能占着服务的节拍。"""
+    return r.get("op") in ("act", "mr_scan") or (r.get("op") == "grant" and str(r.get("do") or "") == "read" and r.get("file") and str(r.get("grep") or ""))
 
 
 def outbox_drain(tid, slow=None, budget=None):

@@ -5,6 +5,7 @@ Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#87）
 """
 import unittest
+import unittest.mock
 import sys
 import fcntl
 import json
@@ -297,6 +298,15 @@ class OutboxBatchTest(Box):
         self.e.t.outbox_drain(self.run_['id'])
         held[0]()
         self.assertEqual((self.e.inst / 'ran.txt').read_text().count('RAN'), 1)
+
+    def test_network_bound_rows_go_to_slow_lane(self):
+        """mr_scan 在可见性缓存过期时要现查 gh，不许在服务的节拍里原地办：有慢通道就交出去，节拍马上返回。"""
+        self.write([{'op': 'mr_scan', 'url': 'https://github.com/a/b.git', 'branch': 'b', 'target': '', 'title': 't', 'body': 'x', 'rid': 'e' * 32}])
+        held = []
+        with unittest.mock.patch.object(self.t, 'mr_scan_wire', side_effect=AssertionError('在节拍里原地办了')): self.t.outbox_drain(self.run_['id'], slow=held.append)
+        self.assertEqual(len(held), 1); self.assertFalse(self.acks(), '还没办，不能先给回执')
+        with unittest.mock.patch.object(self.t, 'mr_scan_wire', return_value=''): held[0]()
+        self.assertEqual([a['ok'] for a in self.acks()], [True])
 
     def test_flood_does_not_hold_delivery(self):
         self.write([{'op': 'send', 'to': '主控', 'kind': '留言', 'text': f'FLOOD-{i}', 'rid': f'{i:032x}'} for i in range(3000)])
