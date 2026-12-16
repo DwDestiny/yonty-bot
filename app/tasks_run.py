@@ -18,7 +18,7 @@ import importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, t
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["unfinished_why", "round_err_tail", "shell_box_env", "shell_boundary_gate", "swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["unfinished_why", "round_err_tail", "shell_box_env", "shell_boundary_gate", "swap_plan", "git_config_gate_applies", "git_config_block", "task_who", "scope_read_why", "scope_unreadable", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def attach_prompt(t):
@@ -904,32 +904,94 @@ def swap_plan(cur, boxed):
     return (cur.get("auto_model") or cur.get("auto_up")) and bool(tk.next_tier(cur)), tk.escalate
 
 
+def _qualified_shell_scope(t):
+    """(这道闸管不管这个任务, 这时候读到的范围文件)。只管冻结范围里有带限定的 shell（Bash(git:*)）、没有整个 Bash 的：这样的成员别的程序起不了，
+    只能借仓库配置让 git 替他起。有整个 Bash 的任务本来什么程序都能跑，没有 shell 的碰不到 git，都不用管。
+    没有范围文件的任务不带限制，不管；有范围文件读不了、形状不对、判不出时管（失败关闭）。判法跟护栏同一份（permcaps.shell_scope_rules），
+    每次调用都现读：任务中途换成员、改范围以后按新的算。"""
+    if not t.get("scope"): return False, None
+    try:
+        sc = tk.members._read_scope(tk._me(), t["scope"])
+        state = tk.members._pc().shell_scope_rules(sc.get("tools"))
+    except Exception: return True, None
+    return bool(state["qualified"]) and not state["whole"], sc
+
+
+def git_config_gate_applies(t):
+    """仓库 config 预检（secfix A）管不管这个任务，见 _qualified_shell_scope。"""
+    return _qualified_shell_scope(t)[0]
+
+
 def git_config_block(t):
-    """这个任务要碰的仓库（主仓库和已有工作树）里有没有危险 git 配置。工作树还没建时不算缺失。"""
+    """这个任务要碰的仓库（主仓库和已有工作树）里有没有危险 git 配置。工作树还没建时不算缺失。只查带限定 shell 的任务（git_config_gate_applies）。"""
+    if not tk.git_config_gate_applies(t): return []
     out = []
     for path in dict.fromkeys(x for x in (t.get("repo"), t.get("worktree")) if x and os.path.exists(x)):
         out += tk.git_config_exec_problems(path)
     return list(dict.fromkeys(out))
 
 
-def fail_git_config(tid, problems):
-    """仓库 config 可能借 git 起外部程序：不开工，按失败交回并说明要人先修哪几处。"""
+def fail_git_config(tid, problems, t):
+    """仓库 config 可能借 git 起外部程序：不开工，按失败交回。话说全：是哪几个键、为什么只有这个成员不行（范围里只有带限定的 shell）、
+    两条出路（给这个成员整个 Bash，或者换一个有完整命令权限的成员来做）。不叫人去改自己仓库的 husky、LFS 配置。"""
+    sc = _qualified_shell_scope(t)[1]
+    rules = tk.members._pc().shell_scope_rules((sc or {}).get("tools"))["qualified"] if sc else []
+    who = T('定时任务 {0}', t.get("schedule")) if t.get("schedule") else T('成员 {0}', (sc or {}).get("member_name") or t.get("member")) if t.get("member") else T('这个任务')
     tk.update(tid, status="failed")
-    tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=tk.tr("tasks.git_config_unsafe", keys="、".join(problems[:6]))))
+    tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=tk.tr("tasks.git_config_unsafe", keys="、".join(problems[:6]), who=who,
+                                                                     rules=" ".join("Bash(" + x + ")" for x in rules))))
+
+
+def task_who(t):
+    """这件任务是谁的，说给主人听：定时任务、成员任务（成员现在叫什么）、不带成员的任务。范围文件读不了时拿不到文件里写好的名字，成员按成员表现在的名字说。"""
+    if t.get("schedule"): return T('定时任务 {0}', t["schedule"])
+    if t.get("member"):   # 成员表里查不到这个名字（不是字典）就按记录上的名字说，不猜
+        m = tk.members.get(tk._me(), t["member"])
+        return T('成员 {0}', tk.members.display(m) if isinstance(m, dict) and m.get("name") else t["member"])
+    return T('这个任务')
+
+
+def scope_read_why(path):
+    """一份范围文件为什么读不了，说给主人的话（任务开工前 scope_unreadable、定时任务到点 scheduler.fire 共用这一份）：读得了返回空串。
+    原因分开说：文件不在了、没权限读、内容坏了（不是 JSON、不是对象）、别的读不了。"""
+    try:
+        with open(path, encoding="utf-8") as f: sc = json.load(f)
+    except PermissionError: return T('没有权限读')
+    except OSError as e: return T('文件不在了') if isinstance(e, FileNotFoundError) else T('读不了（{0}）', e.strerror or type(e).__name__)
+    except (ValueError, RecursionError): return T('内容坏了，不是完好的范围文件')
+    return "" if isinstance(sc, dict) else T('内容坏了，不是完好的范围文件')
+
+
+def scope_unreadable(t):
+    """带范围的任务开工前现读一遍范围文件（沙箱、钩子都按它拦）：读不了返回说给主人的原因（tasks_run 和定时任务到点共用一份拼法：谁的、
+    哪个文件、原因、后果、下一步），读得了、不带范围、或者只为搭沙箱写的范围（box_scope，每次开工由服务现写）返回空串。
+    下一步只有重新派、重做管用：建任务时服务按现在的权限重新生成范围（tasks.create → members.scope_file）；让同一个任务接着干不重新生成
+    （ensure_task_scope 见已有范围就原样返回），还会这样失败。
+    要套沙箱的智能体（agy 这些）不在这里拒：它的沙箱按范围文件搭，搭不成会先去交接，交接时重新冻结范围失败的那句原因更准（tasks.hand_over 抛的），让它在后面先说。"""
+    if not t.get("scope") or t.get("box_scope"): return ""
+    if tk.agent_of(t).boxed: return ""
+    why = tk.scope_read_why(t["scope"])
+    if not why: return ""
+    return tk.tr("scope.unreadable", who=tk.task_who(t), path=t["scope"], why=why,
+                 result=tk.tr("tasks.scope_unreadable.result"), next=tk.tr("tasks.scope_unreadable.next"))
 
 
 def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
     blocked = ""
-    try: t = tk.member_caught_up(t)   # 没开工就换了人的：档案、权限范围、用的智能体按现在的成员重算（记录上换人时只改了 member）。放在最前面：下面取智能体、起云端会话都要用重算以后的
+    try: t = tk.member_caught_up(t)   # 没开工就换了人的：档案、范围、智能体按现在的成员重算；下面取智能体、起云端会话都要用重算以后的
     except ValueError as e: blocked = str(e)   # 新成员那家装不下这个模型：不开工，走下面失败关闭那一条，原因写进失败回报
-    if no := (blocked or tk.scope_owner_gone(t)):   # 成员任务：成员已退场、成员表读坏，失败关闭——不开工、不补范围（P1b MR3）；成员表里没有记录的名字不拦
+    if no := (blocked or tk.scope_owner_gone(t)):   # 成员已退场、成员表读坏：失败关闭，不开工、不补范围
         tk.update(tid, status="failed")
         tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=no))
         return
-    if problems := git_config_block(t):
-        fail_git_config(tid, problems)
+    if why := tk.scope_unreadable(t):   # 范围文件读不了：开工前就拒，不发开工、不建工作树
+        tk.update(tid, status="failed")
+        tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=why))
+        return
+    if problems := tk.git_config_block(t):
+        fail_git_config(tid, problems, t)
         return
     if t.get("exec") == "cloud": return tk.run_cloud(tid)
     if not t.get("agent"):
@@ -986,8 +1048,8 @@ def _run(tid):
             if note := tk.attach_prompt(t): prompt += "\n\n" + note
         elif not t.get("session_started"):
             base = tk.make_worktree(t)
-            if problems := git_config_block(t):
-                fail_git_config(tid, problems)
+            if problems := tk.git_config_block(t):
+                fail_git_config(tid, problems, t)
                 return
             tk.update(tid, base=base)
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], tk.members.container_of_task(tk._me(), t))
@@ -1027,8 +1089,8 @@ def _run(tid):
                 tk.mail_seen(t, mail)   # 提示连同留言已经存进 next_prompt，恢复后原样接着，不再从留言箱取
                 tk.quota_park(tid, next_prompt=[prompt, resume, fork]); return
             budget = t.get("budget") or tk.T["budget_default"]
-            if problems := git_config_block(t):
-                fail_git_config(tid, problems)
+            if problems := tk.git_config_block(t):
+                fail_git_config(tid, problems, t)
                 return
             env = dict(tk.run_env(t), **ag.env(tk._me(), t))
             box = tk.sandbox(t)
@@ -1036,7 +1098,7 @@ def _run(tid):
                 del mail[:]   # 提示换成交接的了，留言没带到：留在留言箱里，下次开工再带
                 prompt, resume = tk.hand_over(tid, T('沙箱没搭成（{0}）', tk.box_why(t)), "", "", False), False
                 continue
-            if box is None: raise RuntimeError(T('定时任务要在沙箱里跑，可沙箱没搭成：{0}。按失败交回，不降级成只写在提示里', tk.box_why(t)))
+            if box is None: raise RuntimeError(tk.tr("tasks.box_failed", who=tk.task_who(t), why=tk.box_why(t)))   # 按任务类型说：成员任务、定时任务各是各的
             gate, t, sbox = tk.shell_boundary_gate(t)   # 带读边界又给了 shell 的活在 agy/Devin 上：硬边界预检不过就不开工（P1b MR6），没有进程启动记录
             if gate:
                 tk.update(tid, status="failed")

@@ -4213,7 +4213,12 @@ GIT_NET_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c",
 
 # 仓库 config 预检（secfix A）：git 会从本地配置里取外部程序、include 别的配置，或被 protocol.ext.allow=always 放进 ext:: 传输。
 # 危险键只按这一张表认（正则全文匹配、键先 casefold；第二列是非空时要求的值），不把配置值写进回报。git 的键名散在各子命令文档里，
-# 漏一个就成“成员能借 git 起程序”的口子，所以宁可把 uploadpack.*/receive.* 这类服务端命名空间整个列入，也不按记忆逐项放行。
+# 漏一个就成“成员能借 git 起程序”的口子，所以拿不准的键留着。这张表只用来查带限定 shell 的任务（tasks_run.git_config_gate_applies）：
+# 有整个 Bash 的任务本来什么程序都能跑，husky、git-lfs 这些普通仓库常带的配置不因它拒开工。
+# uploadpack.*、receive.* 里会起程序的只有 uploadpack.packObjectsHook（git 2.56.1 的 git help -c 逐项对过）：receive.denyCurrentBranch、
+# receive.updateInstead、receive.fsck.*、uploadpack.allow* 这些只是开关和名单，不起程序，不再整个命名空间列入。
+# core.hooksPath 留着：任务环境虽用 GIT_CONFIG_* 把它压到实例的钩子目录，但实例的 fcb-forward 会按仓库自己配的 hooksPath 把钩子转回工作树
+# 里的目录（.githooks，成员写得进去），所以对带限定 shell 的成员它还是一道能起程序的口子。
 GIT_CONFIG_EXEC_RULES = tuple((re.compile(x), want) for x, want in (
     (r"alias\..*", ""),
     (r"include\..*", ""),
@@ -4233,7 +4238,7 @@ GIT_CONFIG_EXEC_RULES = tuple((re.compile(x), want) for x, want in (
     (r"(?:difftool|mergetool)\..*\.cmd", ""),
     (r"remote\..*\.(?:uploadpack|receivepack)", ""),
     (r"gpg(?:\..*)?\.program", ""),
-    (r"(?:uploadpack|receive)\..*", ""),
+    (r"uploadpack\.packobjectshook", ""),
     (r"protocol\.ext\.allow", "always"),
 ))
 

@@ -79,7 +79,7 @@ def run_verify(t, cmd=None):
         why = tk.guard_check(cmd, t)
         if why: return tk.Verdict(False, T('验证命令被护栏拦下：') + why, "infra")
         box = tk.sandbox(t)   # 定时运行的验证命令跟运行在同一个沙箱里；普通任务是 []
-        if box is None: return tk.Verdict(False, T('定时任务的验证命令要在沙箱里跑，可沙箱没搭成：{0}', tk.box_why(t)), "infra")
+        if box is None: return tk.Verdict(False, tk.tr("tasks.verify_box_failed", who=tk.task_who(t), why=tk.box_why(t)), "infra")   # 按任务类型说：成员任务、定时任务各是各的
         r, log = tk._gate_once(t, cmd, box)
         if r["kind"] != "rerun": break
     else: return tk.Verdict(False, T('重跑了 5 次还没有结果'), "infra")

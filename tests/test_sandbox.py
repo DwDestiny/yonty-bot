@@ -186,6 +186,8 @@ class SandboxTest(unittest.TestCase):
         sc = {'id': 9, 'ref': 'proj#S9', 'name': 'n', 'title': 't', 'brief': 'b', 'when': '每 30 分钟', 'repo': str(self.e.repo),
               'spec': {'kind': 'every'}, 'to': '主控', 'creator': {'origin': {}}, 'private': False}
         sch.DIR = str(self.e.inst / 'state' / 'schedules')
+        sp = self.e.inst / 'state' / 'schedules' / '9' / 'scope.json'; sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(json.dumps({'schedule': 'proj#S9', 'read': [str(self.e.repo)], 'tools': ['Read']}), encoding='utf-8')   # 建定时任务时服务必写的范围文件
         self.assertEqual(sch.fire(self.t._me(), sc)['thing'], '定时-proj#S9')
 
 
