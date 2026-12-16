@@ -1527,13 +1527,18 @@ class TaskTest(unittest.TestCase):
             'diff.x.textconv': 'x', 'merge.x.driver': 'x', 'filter.x.process': 'x', 'filter.x.clean': 'x', 'filter.x.smudge': 'x',
             'tar.x.command': 'x', 'browser.x.cmd': 'x', 'web.browser': 'x', 'remote.origin.uploadpack': 'x',
             'remote.origin.receivepack': 'x', 'gpg.program': 'x', 'gpg.ssh.program': 'x', 'interactive.difffilter': 'x',
-            'sequence.editor': 'x', 'uploadpack.packobjectshook': 'x', 'receive.packobjectshook': 'x',
+            'sequence.editor': 'x', 'uploadpack.packobjectshook': 'x',
         }
         for key in bad:
             with self.subTest(key=key): self.assertTrue(self.t.git_config_key_execs(key, bad[key]), key)
         self.assertTrue(self.t.git_config_key_execs('submodule.x.update', '!sh x'))
         self.assertTrue(self.t.git_config_key_execs('url.x.insteadof', 'ext::sh x'))
         self.assertTrue(self.t.git_config_key_execs('protocol.ext.allow', 'always'))
+        # receive.*、uploadpack.* 里只是开关和名单的键不起程序，不再因它拒开工（普通仓库常带 receive.denyCurrentBranch=updateInstead）
+        for key, value in (('receive.denycurrentbranch', 'updateinstead'), ('receive.updateserverinfo', 'true'), ('receive.fsckobjects', 'true'),
+                           ('receive.fsck.skiplist', 'x'), ('receive.hideRefs', 'x'), ('receive.procReceiveRefs', 'ads'),
+                           ('uploadpack.allowfilter', 'true'), ('uploadpack.allowanysha1inwant', 'true'), ('uploadpack.hideRefs', 'x'), ('uploadpack.keepalive', '5')):
+            with self.subTest(key=key): self.assertFalse(self.t.git_config_key_execs(key, value), key)
         for key, value in (('user.name', 'x'), ('remote.origin.url', 'https://example.invalid/x.git'), ('submodule.x.update', 'checkout'),
                            ('protocol.ext.allow', 'user')):
             with self.subTest(key=key): self.assertFalse(self.t.git_config_key_execs(key, value), key)
@@ -1547,7 +1552,13 @@ class TaskTest(unittest.TestCase):
         finally:
             cfg.write_bytes(original)
         self.assertEqual(self.t.git_config_exec_problems(str(self.repo)), [])
-        n = self.new_task()
+        n = self.new_task()   # 普通任务（有整个 Bash）：仓库配了 hooksPath 照常开工，闸只管带限定 shell 的成员（下面几条）
+        try:
+            cfg.write_bytes(original + b'\n[core]\n\thooksPath = /tmp/x\n')
+            self.assertFalse(self.t.git_config_block(self.t.load(n)))
+        finally:
+            cfg.write_bytes(original)
+        n = self.git_config_task('gcq' + uuid.uuid4().hex[:4], 'Read Bash(git:*)')
         try:
             cfg.write_bytes(original + b'\n[core]\n\thooksPath = /tmp/x\n')
             self.t.run(n)
@@ -1557,6 +1568,142 @@ class TaskTest(unittest.TestCase):
         fin = self.t.events(n)[-1]['text']
         self.assertIn('core.hookspath', fin)
         self.assertIn('外部程序', fin)
+
+    GIT_CFG_EXEC = (   # (名字, [(键, 值)], 会不会让 git 起程序)：普通仓库常带的配置
+        ('husky', [('core.hooksPath', '.githooks')], True),
+        ('git-lfs', [('filter.lfs.clean', 'git-lfs clean -- %f'), ('filter.lfs.smudge', 'git-lfs smudge -- %f'), ('filter.lfs.process', 'git-lfs filter-process'),
+                     ('filter.lfs.required', 'true')], True),
+        ('credential.helper', [('credential.helper', 'store')], True),
+        ('alias', [('alias.co', '!npm run lint')], True),
+        ('include', [('include.path', '../shared.cfg')], True),
+        ('receive.denyCurrentBranch', [('receive.denyCurrentBranch', 'updateInstead'), ('receive.updateInstead', 'true'), ('receive.fsckObjects', 'true'),
+                                       ('uploadpack.allowFilter', 'true')], False),
+    )
+
+    def git_config_task(self, name, tools=None, schedule=''):
+        """真的建一个成员（tools 写了就是带范围的）和它的范围文件，派一个任务给它：范围文件就是成员那份底稿，闸和护栏读的是同一份。"""
+        ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
+        req = dict(do='add', name=name, repo=str(self.repo), intro='测试成员', objective='把活做好', **({'tools': tools} if tools else {}))
+        ok, msg = self.t.members.command(self.t._me(), 'member', req, ctx)
+        self.assertTrue(ok, msg)
+        m = self.t.members.get(self.t._me(), name)
+        self.addCleanup(lambda: self.t.members.command(self.t._me(), 'member', dict(do='retire', name=name, why='测试完了'), ctx))   # 在岗下级有上限：用完退场
+        sp = self.t.members.scope_file(self.t._me(), m, schedule=schedule)
+        n = self.new_task()   # 记录上写明成员、范围文件和种类：开工时闸和护栏读的就是这几个字段
+        self.t.update(n, member=name, scope=sp, scope_kind='task' if schedule else 'member', **({'schedule': schedule} if schedule else {}))
+        return n
+
+    def git_config_write(self, kv):
+        """真用 git 往仓库 config 里写；返回原来的内容，调用方 finally 里写回去。"""
+        cfg = self.repo / '.git' / 'config'
+        original = cfg.read_bytes()
+        for k, v in kv: subprocess.run(['git', '-C', str(self.repo), 'config', k, v], check=True, capture_output=True)
+        return original
+
+    def test_git_config_gate_only_applies_to_qualified_shell_tasks(self):
+        """仓库 config 预检只管“范围里只有带限定的 shell（Bash(git:*)）、没有整个 Bash”的任务：别的程序自己起不了，才谈得上借 git 配置起程序。
+        普通任务、默认成员、定时任务、带整个 Bash 的成员、只读成员遇到 husky、git-lfs、credential.helper、alias、include、receive.denyCurrentBranch 都能开工；
+        带限定 shell 的成员遇到会起程序的键照拒；范围文件坏了照拒（判不出按这类任务处理）。真用 git 写配置。"""
+        gate = self.t.git_config_block
+        tag = uuid.uuid4().hex[:4]
+        free = {'普通任务': self.new_task(),
+                '默认成员': self.git_config_task('gcd' + tag),
+                '定时任务': self.git_config_task('gcs' + tag, schedule='sched-' + tag),
+                '整个 Bash 的成员': self.git_config_task('gcw' + tag, 'Read Write Bash'),
+                '另写了限定的整个 Bash': self.git_config_task('gcx' + tag, 'Read Bash Bash(git:*)'),
+                '只读成员': self.git_config_task('gcr' + tag, 'Read')}
+        qual = self.git_config_task('gcq' + tag, 'Read Bash(git:*)')
+        for name, kv, execs in self.GIT_CFG_EXEC:
+            original = self.git_config_write(kv)
+            try:
+                for kind, t in free.items():
+                    with self.subTest(config=name, task=kind):
+                        self.assertEqual(gate(self.t.load(t)), [], kind + ' 不该因 ' + name + ' 拒开工')
+                with self.subTest(config=name, task='Bash(git:*)'):
+                    got = gate(self.t.load(qual))
+                    self.assertEqual(bool(got), execs, '带限定 shell 的成员：' + repr(got))
+            finally:
+                (self.repo / '.git' / 'config').write_bytes(original)
+        # 范围文件坏了：带限定 shell 的任务读不出范围，按这类任务处理（仓库带着会起程序的键就照拒）；写回去就照常判
+        original = self.git_config_write(self.GIT_CFG_EXEC[0][1])
+        sp = self.t.load(qual)['scope']
+        keep = Path(sp).read_bytes()
+        try:
+            for broken in (b'{not json', b'{"tools": "Read"}'):
+                with self.subTest(scope=broken):
+                    Path(sp).write_bytes(broken)
+                    self.assertTrue(gate(self.t.load(qual)), '范围文件读不了、形状不对都要拒开工')
+            Path(sp).write_bytes(keep)
+            self.assertTrue(gate(self.t.load(qual)), '范围没坏：仓库带着 husky 照拒')
+        finally:
+            Path(sp).write_bytes(keep)
+            (self.repo / '.git' / 'config').write_bytes(original)
+
+    def test_git_config_refusal_names_the_keys_the_member_and_two_ways_out(self):
+        """拒的时候话说全：是哪几个键、为什么只有这个成员不行、两条出路（给这个成员整个 Bash，或者换一个有完整命令权限的成员来做）；
+        不叫主人去改自己仓库的 husky、LFS 配置。中英文都对。"""
+        tag = uuid.uuid4().hex[:4]
+        n = self.git_config_task('gcf' + tag, 'Read Bash(git:*)')
+        original = self.git_config_write(self.GIT_CFG_EXEC[0][1] + self.GIT_CFG_EXEC[4][1])   # husky + include
+        try:
+            self.t.run(n)
+        finally:
+            (self.repo / '.git' / 'config').write_bytes(original)
+        self.assertEqual(self.t.load(n)['status'], 'failed')
+        fin = self.t.events(n)[-1]['text']
+        for word in ('core.hookspath', 'include.path', '外部程序', 'gcf' + tag, 'Bash(git:*)', '没有整个 Bash', '整个 Bash', '有完整命令权限的成员', '仓库的配置不用改'):
+            self.assertIn(word, fin)
+        for word in ('先修好', '修好仓库'): self.assertNotIn(word, fin)
+        row = self.t.i18n.TEXT['tasks.git_config_unsafe']['en'].format(keys='core.hookspath', who='Member Q', rules='Bash(git:*)')
+        for word in ('core.hookspath', 'Member Q', 'Bash(git:*)', 'whole Bash', 'full command permissions', 'does not need to change'):
+            self.assertIn(word, row)
+        self.assertNotIn('Fix the repository', row)
+
+    def test_git_config_task_with_whole_bash_starts_on_husky_repo(self):
+        """真跑一轮：仓库带着 husky、git-lfs、receive.denyCurrentBranch=updateInstead，普通任务和默认成员的任务照常开工、做完；
+        以前这三样让 bot 一个任务都开不了（BLOCKED：仓库的 git 配置可能让 git 执行外部程序）。"""
+        original = self.git_config_write([x for _, kv, _ in self.GIT_CFG_EXEC for x in kv])
+        try:
+            for n in (self.new_task(), self.git_config_task('gcr' + uuid.uuid4().hex[:4])):
+                with self.subTest(task=n):
+                    self.run_with(self.fake_bin(self.FAKE_FIX), n)
+                    self.assertTrue((Path(self.t.load(n)['worktree']) / 'rounds').exists(), '智能体要在工作树里真跑过一轮')
+                    self.assertNotIn('外部程序', ' '.join(e.get('text') or '' for e in self.t.events(n)), '不能因仓库配置拒开工')
+        finally:
+            (self.repo / '.git' / 'config').write_bytes(original)
+
+    def test_git_config_hookspath_stays_in_the_table_env_override_still_reaches_repo_hooks(self):
+        """core.hooksPath 留在表里的证据：任务环境用 GIT_CONFIG_* 把 core.hooksPath 压到实例的钩子目录（hook_env），
+        但实例的 fcb-forward 按仓库自己配的 hooksPath 把钩子转回工作树里的 .githooks（成员写得进去），普通仓库和 worktree 的 config.worktree 都一样。
+        覆盖本身对子进程是生效的（钩子里再起的 git 读到的 hooksPath 还是实例目录），可仓库的钩子照样跑：压不住，
+        所以带限定 shell 的成员遇到它照样拒。真 git。"""
+        tag = uuid.uuid4().hex[:6]
+        repo = self.work / ('husky' + tag)
+        g = lambda cwd, *a, **kw: subprocess.run(['git', '-C', str(cwd), *a], check=True, capture_output=True, **kw)
+        g(self.work, 'init', '-q', '-b', 'main', str(repo))
+        g(repo, 'config', 'user.email', 't@t'); g(repo, 'config', 'user.name', 't')
+        inst = self.work / ('insthooks' + tag); inst.mkdir()
+        shutil.copy(TEMPLATES / 'hooks' / 'git' / 'fcb-forward', inst / 'pre-commit'); os.chmod(inst / 'pre-commit', 0o755)
+        marks = []
+        def hooks(sub, base=None):
+            d = (base or repo) / sub; d.mkdir(exist_ok=True)
+            mark = self.work / ('ran-' + sub.replace('/', '-') + tag); marks.append(mark)
+            f = d / 'pre-commit'; f.write_text(f'#!/bin/sh\necho "$(git config --get core.hooksPath)" > "{mark}"\n', encoding='utf-8'); os.chmod(f, 0o755)
+        hooks('.githooks')
+        g(repo, 'config', 'core.hooksPath', '.githooks')
+        g(repo, 'config', 'extensions.worktreeConfig', 'true')
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+                   GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.hooksPath', GIT_CONFIG_VALUE_0=str(inst))
+        g(repo, 'commit', '--allow-empty', '-qm', 'one', env=env)
+        self.assertTrue(marks[0].exists(), '压住了 hooksPath，仓库的 pre-commit 还是经实例的转发跑了')
+        self.assertEqual(marks[0].read_text().strip(), str(inst), '覆盖对子进程生效：钩子里再起的 git 读到的是实例目录')
+        wt = self.work / ('husky-wt' + tag)
+        g(repo, 'worktree', 'add', '-q', '-b', 'feat', str(wt), 'main', env=env)
+        g(wt, 'config', '--worktree', 'core.hooksPath', '.githooks2')
+        hooks('.githooks2', wt)   # worktree 里的目录，没提交：成员自己写得进去
+        g(wt, 'commit', '--allow-empty', '-qm', 'two', env=env)
+        self.assertTrue(marks[-1].exists(), 'worktree 的 config.worktree 里写的 hooksPath 一样经转发跑到了')
+        self.assertEqual(marks[-1].read_text().strip(), str(inst))
 
     def test_git_config_precheck_fails_closed_when_config_cannot_be_checked(self):
         """仓库 config 缺了、读不了、worktree 指针坏了，都不能按“没有危险配置”放行；问题清单要写出哪一处没法查。"""

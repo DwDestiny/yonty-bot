@@ -18,7 +18,7 @@ import importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, t
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["unfinished_why", "round_err_tail", "shell_box_env", "shell_boundary_gate", "swap_plan", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["unfinished_why", "round_err_tail", "shell_box_env", "shell_boundary_gate", "swap_plan", "git_config_gate_applies", "git_config_block", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def attach_prompt(t):
@@ -904,18 +904,42 @@ def swap_plan(cur, boxed):
     return (cur.get("auto_model") or cur.get("auto_up")) and bool(tk.next_tier(cur)), tk.escalate
 
 
+def _qualified_shell_scope(t):
+    """(这道闸管不管这个任务, 这时候读到的范围文件)。只管冻结范围里有带限定的 shell（Bash(git:*)）、没有整个 Bash 的：这样的成员别的程序起不了，
+    只能借仓库配置让 git 替他起。有整个 Bash 的任务本来什么程序都能跑，没有 shell 的碰不到 git，都不用管。
+    没有范围文件的任务不带限制，不管；有范围文件读不了、形状不对、判不出时管（失败关闭）。判法跟护栏同一份（permcaps.shell_scope_rules），
+    每次调用都现读：任务中途换成员、改范围以后按新的算。"""
+    if not t.get("scope"): return False, None
+    try:
+        sc = tk.members._read_scope(tk._me(), t["scope"])
+        state = tk.members._pc().shell_scope_rules(sc.get("tools"))
+    except Exception: return True, None
+    return bool(state["qualified"]) and not state["whole"], sc
+
+
+def git_config_gate_applies(t):
+    """仓库 config 预检（secfix A）管不管这个任务，见 _qualified_shell_scope。"""
+    return _qualified_shell_scope(t)[0]
+
+
 def git_config_block(t):
-    """这个任务要碰的仓库（主仓库和已有工作树）里有没有危险 git 配置。工作树还没建时不算缺失。"""
+    """这个任务要碰的仓库（主仓库和已有工作树）里有没有危险 git 配置。工作树还没建时不算缺失。只查带限定 shell 的任务（git_config_gate_applies）。"""
+    if not git_config_gate_applies(t): return []
     out = []
     for path in dict.fromkeys(x for x in (t.get("repo"), t.get("worktree")) if x and os.path.exists(x)):
         out += tk.git_config_exec_problems(path)
     return list(dict.fromkeys(out))
 
 
-def fail_git_config(tid, problems):
-    """仓库 config 可能借 git 起外部程序：不开工，按失败交回并说明要人先修哪几处。"""
+def fail_git_config(tid, problems, t):
+    """仓库 config 可能借 git 起外部程序：不开工，按失败交回。话说全：是哪几个键、为什么只有这个成员不行（范围里只有带限定的 shell）、
+    两条出路（给这个成员整个 Bash，或者换一个有完整命令权限的成员来做）。不叫人去改自己仓库的 husky、LFS 配置。"""
+    sc = _qualified_shell_scope(t)[1]
+    rules = tk.members._pc().shell_scope_rules((sc or {}).get("tools"))["qualified"] if sc else []
+    who = T('定时任务 {0}', t.get("schedule")) if t.get("schedule") else T('成员 {0}', (sc or {}).get("member_name") or t.get("member")) if t.get("member") else T('这个任务')
     tk.update(tid, status="failed")
-    tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=tk.tr("tasks.git_config_unsafe", keys="、".join(problems[:6]))))
+    tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=tk.tr("tasks.git_config_unsafe", keys="、".join(problems[:6]), who=who,
+                                                                     rules=" ".join("Bash(" + x + ")" for x in rules))))
 
 
 def _run(tid):
@@ -929,7 +953,7 @@ def _run(tid):
         tk.event(tid, "failed", tk.tr("tasks.failed_blocked", why=no))
         return
     if problems := git_config_block(t):
-        fail_git_config(tid, problems)
+        fail_git_config(tid, problems, t)
         return
     if t.get("exec") == "cloud": return tk.run_cloud(tid)
     if not t.get("agent"):
@@ -987,7 +1011,7 @@ def _run(tid):
         elif not t.get("session_started"):
             base = tk.make_worktree(t)
             if problems := git_config_block(t):
-                fail_git_config(tid, problems)
+                fail_git_config(tid, problems, t)
                 return
             tk.update(tid, base=base)
             rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], tk.members.container_of_task(tk._me(), t))
@@ -1028,7 +1052,7 @@ def _run(tid):
                 tk.quota_park(tid, next_prompt=[prompt, resume, fork]); return
             budget = t.get("budget") or tk.T["budget_default"]
             if problems := git_config_block(t):
-                fail_git_config(tid, problems)
+                fail_git_config(tid, problems, t)
                 return
             env = dict(tk.run_env(t), **ag.env(tk._me(), t))
             box = tk.sandbox(t)
