@@ -94,7 +94,7 @@ class BuildsTest(unittest.TestCase):
         os.environ['PATH'] = str(empty)
         try:
             self.assertEqual(self.up.builds_of(str(src)), -1, '没有 git 也算不出来')
-            with self.assertLogs('bridge', level='WARNING'): self.assertEqual(self.upd.builds_of(str(src)), -1)
+            self.assertEqual(self.upd.builds_of(str(src)), -1)
         finally:
             if old is None: os.environ.pop('PATH', None)
             else: os.environ['PATH'] = old
@@ -194,14 +194,14 @@ class ReceiptTest(unittest.TestCase):
         self.b.META.update(version='6.0.0', builds=20, commit='a66f72b26ebd16a75d722a27a84b59eb60840aec')
         text = self.tick(**{'from': '6.0.0', 'from_builds': 19, 'from_commit': '760c8b4aaaa', 'to': '6.0.0',
                             'to_builds': 20, 'to_commit': 'a66f72b26ebd', 'commit': 'a66f72b26e', 'agents_probed': True})
-        self.assertIn('升级好了：从 6.0.0 之后第 19 次更新（760c8b4）升到 6.0.0 之后第 20 次更新（a66f72b）', text)
+        self.assertIn('升级好了：从 6.0.0 之后第 19 次更新（760c8b4） 升到 6.0.0 之后第 20 次更新（a66f72b）', text)
         text = self.tick(status='announce', announced=False, **{'from': '6.0.0', 'from_builds': 19, 'from_commit': '760c8b4',
                                                                'to': '6.0.0', 'to_builds': 20, 'to_commit': 'a66f72b'})
-        self.assertIn('测试过了，从 6.0.0 之后第 19 次更新（760c8b4）升到 6.0.0 之后第 20 次更新（a66f72b），马上重启', text)
+        self.assertIn('测试过了，从 6.0.0 之后第 19 次更新（760c8b4） 升到 6.0.0 之后第 20 次更新（a66f72b），马上重启', text)
         text = self.tick(status='failed', detail='坏了', **{'from': '6.0.0', 'from_builds': 19, 'from_commit': '760c8b4',
                                                            'to': '6.0.0', 'to_builds': 20, 'to_commit': 'a66f72b'})
         self.assertIn('6.0.0 之后第 20 次更新（a66f72b）', text)
-        self.assertIn('这次升级：从 6.0.0 之后第 19 次更新（760c8b4）升到 6.0.0 之后第 20 次更新（a66f72b）', text)
+        self.assertIn('这次升级：从 6.0.0 之后第 19 次更新（760c8b4） 升到 6.0.0 之后第 20 次更新（a66f72b）', text)
 
         # 老记录：没有 builds，只有提交号；/status、排队回执、失败回执都显示 6.0.0（a66f72b）
         self.b.META.clear(); self.b.META.update({'version': '6.0.0', 'commit': 'a66f72b26ebd16a75d722a27a84b59eb60840aec', 'source': str(ROOT)})

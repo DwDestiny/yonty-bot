@@ -364,27 +364,9 @@ def _git(*args, timeout=60):
     try: return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e: return subprocess.CompletedProcess(["git", *args], 127, "", str(e))
 
-def builds_count(rev="HEAD"):
-    """当前提交离最后一次改 VERSION 的提交隔了几次主线合并（git rev-list --count --first-parent <那个提交>..<当前提交>）。
-    浅克隆、没有 git、源码不是仓库、历史里找不到 VERSION 的改动都算不出来，返回 -1（外层不写 builds 字段，不报错、不拦升级）。"""
-    if not os.path.exists(os.path.join(ROOT, ".git")): return -1
-    try:
-        r = _git("rev-parse", "--is-shallow-repository")
-        if r.returncode or r.stdout.strip() != "false": return -1
-        r = _git("rev-parse", "--verify", str(rev) + "^{commit}")
-        if r.returncode or not r.stdout.strip(): return -1
-        sha = r.stdout.strip()
-        r = _git("log", "--first-parent", "-1", "--format=%H", sha, "--", "VERSION")
-        if r.returncode or not r.stdout.strip(): return -1
-        base = r.stdout.strip().splitlines()[0]
-        r = _git("rev-list", "--count", "--first-parent", base + ".." + sha)
-        if r.returncode or not r.stdout.strip().isdigit(): return -1
-        return int(r.stdout.strip())
-    except (OSError, ValueError, subprocess.SubprocessError): return -1
-
 _head = _git("rev-parse", "HEAD")
 HEAD = _head.stdout.strip() if _head.returncode == 0 and _head.stdout else ""
-BUILDS = builds_count("HEAD")
+BUILDS = _load_app("upgrade").builds_of(ROOT)   # 算不出来（浅克隆、没有 git、源码不是仓库）是 -1：不写 builds 字段，不报错、不拦升级
 
 def render(read, version):
     # 渲染只在 rules_size.render_rules 一处：服务启动时在实例换语言后换守则（tasks.rules_follow_lang）用的是同一个写法，两边渲染出来才逐字一样

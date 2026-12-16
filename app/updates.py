@@ -121,20 +121,10 @@ def newer(a, b): return bool(a and b) and tup(a) > tup(b)
 def patch(cur, new): return bool(cur and new) and tup(cur)[:2] == tup(new)[:2]
 
 def builds_of(src, rev="HEAD"):
-    """当前提交离最后一次改 VERSION 的提交隔了几次主线合并；算不出来返回 -1（浅克隆、没有 git、源码不是仓库、找不到历史）。"""
-    if not src or not os.path.exists(os.path.join(str(src), ".git")): return -1
-    def g(*a):
-        rc, out = run(["git", "-C", str(src), *a], 60)
-        return rc, out.strip()
-    rc, out = g("rev-parse", "--is-shallow-repository")
-    if rc or out != "false": return -1
-    rc, sha = g("rev-parse", "--verify", str(rev) + "^{commit}")
-    if rc or not sha: return -1
-    rc, base = g("log", "--first-parent", "-1", "--format=%H", sha, "--", "VERSION")
-    if rc or not base: return -1
-    rc, cnt = g("rev-list", "--count", "--first-parent", base.splitlines()[0] + ".." + sha)
-    if rc or not cnt.isdigit(): return -1
-    return int(cnt)
+    """离最后一次改 VERSION 隔了几次主线合并。算法只有 upgrade.py 那一份（升级单元单独跑，不能反过来靠这里）；算不出来返回 -1。"""
+    spec = importlib.util.spec_from_file_location("yb_updates_upgrade", os.path.join(ROOT, "upgrade.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m.builds_of(src, rev)
 
 # ---------- 查 ----------
 def current(tool):
