@@ -25,8 +25,23 @@ def upgrade_report_text(up, text):
     return tasks.tr("upgrade.cli_report", text=text) if (up or {}).get("source") == "cli" else text
 
 
+def _prev_commit(prev):
+    """升级记录里的 prev 是升级前 current 指的 release 名（releases/0081-a66f72b26e）：取最后一个“-”后面的提交号，只认 7 到 40 位十六进制；
+    别的形状（取不到提交时 scaffold 起的 v<版本>、空、不是字符串）返回空串。"""
+    tail = str(prev or "").rstrip("/").rsplit("-", 1)[-1]
+    return tail if re.fullmatch(r"[0-9a-f]{7,40}", tail) else ""
+
+
+def _same_commit(a, b):
+    """两个提交号是不是同一个：相等，或者一个长一个短、互为前缀。"""
+    a, b = str(a or ""), str(b or "")
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
 def _up_label(up, side, meta, lang=None):
-    """升级回执里一侧的版本显示（唯一显示函数在 i18n.version_label；比较和判断仍用 version、commit 原字段）。"""
+    """升级回执里一侧的版本显示（唯一显示函数在 i18n.version_label；比较和判断仍用 version、commit 原字段）。
+    旧提交号：from_commit（新版升级单元写的）→ old_commit → 升级前 current 指的 release 名里的提交号（prev）→ 源码仓库升级前的提交（old）。
+    后两条只在它跟新提交不是同一个时才用：有人先手动 git pull 过源码，old 就等于 new，写上去成了“从新版升到新版”，这时只写版本号。"""
     lang = lang or tasks.LANG
     up = up or {}
     if side == "from":
@@ -34,7 +49,9 @@ def _up_label(up, side, meta, lang=None):
         if not ver: return ""
         builds = up.get("from_builds") if "from_builds" in up else up.get("old_builds")
         commit = up.get("from_commit") if "from_commit" in up else up.get("old_commit")
-        if not commit: commit = up.get("old") or ""
+        prev_c = _prev_commit(up.get("prev"))
+        if not commit and not _same_commit(prev_c, up.get("new")): commit = prev_c
+        if not commit and not _same_commit(up.get("old"), up.get("new")): commit = up.get("old") or ""
         return tasks.i18n.version_label(ver, builds, commit or "", lang)
     ver = up.get("to") or meta.get("version") or ""
     builds = up.get("to_builds") if "to_builds" in up else up.get("new_builds")

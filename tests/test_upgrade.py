@@ -215,6 +215,25 @@ class ReceiptTest(unittest.TestCase):
         text = self.tick(**{'from': '1.0.0', 'to': '1.0.1', 'commit': 'abc123', 'agents_probed': True})
         self.assertIn('升级好了：从 1.0.0 升到 1.0.1（abc123）', text)
 
+    def test_old_commit_comes_from_release_name_not_from_pulled_source(self):
+        """旧版升级单元写的记录没有 from_commit：旧提交号先认升级前 current 指的 release 名（prev）；有人先手动 git pull 过源码时 old 等于 new，不能拿它当旧提交号。"""
+        new, a66 = '2a16370bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'a66f72b26ebd16a75d722a27a84b59eb60840aec'
+        self.b.META.update(version='6.0.0', builds=24, commit=new)
+        base = {'from': '6.0.0', 'to': '6.0.0', 'to_builds': 24, 'to_commit': new, 'old': new, 'new': new, 'agents_probed': True}
+        text = self.tick(**dict(base, prev='releases/0081-' + a66))
+        self.assertIn('升级好了：从 6.0.0（a66f72b） 升到 6.0.0 之后第 24 次更新（2a16370）', text)
+        # prev 缺或形状不对、old==new：只写版本号，不出现两个一样的提交号
+        for prev in (None, '', 'current', 'releases/0081-v6.0.0', 'releases/0081-2a1637', 'releases/0081-' + new):
+            text = self.tick(**dict(base, prev=prev))
+            self.assertIn('升级好了：从 6.0.0 升到 6.0.0 之后第 24 次更新（2a16370）', text, repr(prev))
+            self.assertEqual(text.count('2a16370'), 1, repr(prev))
+        # prev 缺、old 不等于 new：用 old
+        text = self.tick(**dict(base, old=a66))
+        self.assertIn('升级好了：从 6.0.0（a66f72b） 升到 6.0.0 之后第 24 次更新（2a16370）', text)
+        # from_commit 有值照旧优先
+        text = self.tick(**dict(base, prev='releases/0081-' + a66, from_commit='760c8b4aaaa', from_builds=23))
+        self.assertIn('升级好了：从 6.0.0 之后第 23 次更新（760c8b4） 升到 6.0.0 之后第 24 次更新（2a16370）', text)
+
     def test_english_receipts_and_status(self):
         e = A.Inst(self, cfg_patch=lambda cfg: cfg.update(language='en'))
         b = e.b
