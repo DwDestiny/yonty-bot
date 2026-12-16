@@ -1659,6 +1659,144 @@ class TaskTest(unittest.TestCase):
             self.assertIn(word, row)
         self.assertNotIn('Fix the repository', row)
 
+    # ---------- 范围文件读不了、沙箱没搭成、缺 git-lfs：开工前判、按任务类型说人话（gitcfg61 返工） ----------
+    SCOPE_ROWS = (('member', ['Read', 'Write'], False), ('default', None, False), ('schedule', '', True), ('task', '', False))   # (种类, 成员范围里给不给工具, 是不是定时)
+
+    def scope_base(self, e):
+        return dict(title='x', repo=str(e.repo), brief='b', status='running', turn=1,
+                    requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True},
+                    origin={'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_s'})
+
+    def scope_rows(self, e, tag):
+        """带范围的四类任务：带工具的成员任务、默认成员的任务、定时任务、自己带范围的任务（没有成员）。每类给：建任务的办法（mk）、范围文件、称呼里用的名字。
+        范围文件就是成员那份底稿（state/members/<键>/scope.json 或 sched-<名>.json），跟 git_config_task 同一个做法。"""
+        t, ctx = e.t, {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
+        base, rows = self.scope_base(e), {}
+        for kind, tools, sched in self.SCOPE_ROWS:
+            name = 's' + {'member': 'm', 'default': 'd', 'schedule': 's', 'task': 't'}[kind] + '-' + tag   # 成员名最多 12 个字
+            ok, msg = t.members.command(t._me(), 'member', dict(do='add', name=name, repo=str(e.repo), intro='测试成员', objective='把活做好', **({'tools': tools} if tools else {})), ctx)
+            self.assertTrue(ok, msg)
+            self.addCleanup(lambda name=name: t.members.command(t._me(), 'member', dict(do='retire', name=name, why='测试完了'), ctx))   # 在岗下级有上限：用完退场
+            m = t.members.get(t._me(), name)
+            sp = t.members.scope_file(t._me(), m, schedule='sched-' + tag if sched else '')
+            kv = dict(scope=sp, scope_kind='task' if sched else 'member')
+            if kind != 'task': kv['member'] = name
+            if sched: kv['schedule'] = 'sched-' + tag
+            if kind == 'default': kv['scope_profile'] = 'default'
+            rows[kind] = dict(key=name, name=t.members.display(m), sched='sched-' + tag, sp=Path(sp),
+                              mk=lambda kv=kv: t.update(t.create(**base)['id'], turn=1, **kv)['id'])   # 直接调 run 不经过调度循环：轮次置 1 才会发开工事件
+        return rows
+
+    def scope_broken_run(self, lang):
+        """四类带范围的任务 × 三种坏法（内容坏了、删了、没权限读）各跑一遍，再跑“重新派一次”和没有范围文件的普通任务。"""
+        def patch(c): c['language'] = lang
+        e = Inst(self, cfg_patch=patch)
+        rows, out = self.scope_rows(e, uuid.uuid4().hex[:4]), []
+        for kind, _tools, _sched in self.SCOPE_ROWS:
+            for how in ('corrupt', 'missing', 'unreadable'):
+                sp = rows[kind]['sp']; keep = sp.read_bytes(); sp.chmod(0o644)
+                n = rows[kind]['mk']()
+                if how == 'corrupt': sp.write_text('{bad json', encoding='utf-8')
+                elif how == 'missing': sp.unlink()
+                else: sp.chmod(0)
+                try:
+                    e.t.run(n)
+                    evs = e.t.events(n)
+                    out.append((kind, how, sp, [x.get('kind') for x in evs], evs[-1].get('text') or '', e.t.load(n)['status']))
+                finally:
+                    if not sp.exists(): sp.write_bytes(keep)
+                    sp.chmod(0o644)
+        again = plain = None
+        sp, keep = rows['default']['sp'], rows['default']['sp'].read_bytes()
+        sp.unlink()
+        try:
+            refused = rows['default']['mk'](); e.t.run(refused)
+            self.assertEqual(e.t.load(refused)['status'], 'failed')
+            n = e.t.create(**dict(self.scope_base(e), member=rows['default']['key'], thing='重派'))['id']; e.t.update(n, turn=1); e.t.run(n)   # 下一步真管用：底稿没了以后重新派一次，建任务时服务按成员现在的权限重新生成范围，新任务照常开工、做完
+            again = (e.t.load(n)['status'], [x.get('kind') for x in e.t.events(n)], e.t.scope_unreadable(e.t.load(n)), Path(e.t.load(n)['scope']).exists())
+            n = e.t.create(**self.scope_base(e))['id']; e.t.update(n, turn=1); e.t.run(n)
+            plain = (e.t.load(n)['status'], [x.get('kind') for x in e.t.events(n)])   # 没有范围文件的普通任务照旧开工
+        finally:
+            if not sp.exists(): sp.write_bytes(keep)
+        return out, again, plain, rows
+
+    def test_unreadable_scope_refuses_before_start_and_names_who_path_reason_next_step_zh(self):
+        """带范围的任务、范围文件删了、坏了、没权限读：开工前就拒（没有 start 事件），话说对是谁的任务（成员、定时任务、这个任务）、
+        哪个文件、什么原因、下一步重新派一次；下一步真管用（重新派的那个照常开工、做完）；没有范围文件的普通任务照旧开工。"""
+        out, again, plain, rows = self.scope_broken_run('zh')
+        for kind, how, sp, kinds, last, status in out:
+            with self.subTest(kind=kind, how=how):
+                self.assertEqual(status, 'failed')
+                self.assertNotIn('start', kinds, '范围文件读不了要拒开工：' + json.dumps(kinds, ensure_ascii=False))
+                who = f'定时任务 {rows[kind]["sched"]}的' if kind == 'schedule' else '这个任务的' if kind == 'task' else f'成员 {rows[kind]["name"]}的'
+                self.assertIn(who + '权限范围文件读不了', last, last)
+                self.assertIn(str(sp), last)
+                self.assertIn({'corrupt': '内容坏了', 'missing': '文件不在了', 'unreadable': '没有权限读'}[how], last)
+                for word in ('不带范围不能开工', '重新派一次', '重新生成范围文件'): self.assertIn(word, last)
+                if kind != 'schedule': self.assertNotIn('定时任务', last)
+        self.assertEqual((again[0], 'start' in again[1], again[2], again[3]), ('done', True, '', True), again)   # 重新派：范围重新生成、读得了、照常开工
+        self.assertEqual((plain[0], 'start' in plain[1]), ('done', True), plain)
+
+    def test_unreadable_scope_refuses_before_start_and_names_who_path_reason_next_step_en(self):
+        """同上的英文：按任务类型说（Member X / schedule Y / this task）、文件、原因、下一步；重新派的照常开工，没有范围文件的普通任务照旧开工。"""
+        out, again, plain, rows = self.scope_broken_run('en')
+        for kind, how, sp, kinds, last, status in out:
+            with self.subTest(kind=kind, how=how):
+                self.assertEqual(status, 'failed')
+                self.assertNotIn('start', kinds, json.dumps(kinds, ensure_ascii=False))
+                who = f'schedule {rows[kind]["sched"]}' if kind == 'schedule' else 'this task' if kind == 'task' else f'Member {rows[kind]["name"]}'
+                self.assertIn(f'The permission scope file of {who} cannot be read', last, last)
+                self.assertIn(str(sp), last)
+                self.assertIn({'corrupt': 'contents are broken', 'missing': 'the file is gone', 'unreadable': 'no permission to read it'}[how], last)
+                for word in ('dispatch the task again', 'regenerates the scope file'): self.assertIn(word, last)
+                if kind != 'schedule': self.assertNotIn('schedule', last)
+        self.assertEqual((again[0], 'start' in again[1], again[2], again[3]), ('done', True, '', True), again)
+        self.assertEqual((plain[0], 'start' in plain[1]), ('done', True), plain)
+
+    def sandbox_fail_run(self, lang):
+        """沙箱搭不成（_sandbox 一律抛错）：带工具的成员任务、定时任务各跑一轮，再各跑一次验证命令。"""
+        def patch(c): c['language'] = lang
+        e = Inst(self, cfg_patch=patch)
+        rows, real, out = self.scope_rows(e, uuid.uuid4().hex[:4]), e.t._sandbox, []
+        def boom(t, inst=True): raise RuntimeError('no bwrap here')
+        e.t._sandbox = boom
+        try:
+            for kind in ('member', 'schedule'):
+                n = rows[kind]['mk'](); e.t.run(n)
+                out.append((kind, e.t.load(n)['status'], [x.get('kind') for x in e.t.events(n)], e.t.events(n)[-1].get('text') or '', e.t.run_verify(e.t.load(n), 'echo hi')))
+        finally: e.t._sandbox = real
+        return out, rows
+
+    def test_sandbox_failure_speaks_by_task_type_zh(self):
+        """沙箱没搭成：成员任务不再被说成“定时任务要在沙箱里跑”，按任务类型说（成员 X / 定时任务 Y）；验证命令那条同样的写法一起改。"""
+        out, rows = self.sandbox_fail_run('zh')
+        for kind, status, kinds, last, verdict in out:
+            with self.subTest(kind=kind):
+                self.assertEqual(status, 'failed')
+                self.assertIn('start', kinds)   # 范围文件是好的：照旧开工，到搭沙箱才失败
+                who = f'定时任务 {rows[kind]["sched"]}' if kind == 'schedule' else f'成员 {rows[kind]["name"]}'
+                self.assertIn(who + '要在沙箱里跑，可沙箱没搭成：no bwrap here', last, last)
+                self.assertIn('按失败交回', last)
+                self.assertEqual((verdict[0], verdict.kind), (False, 'infra'))
+                self.assertIn(who + '的验证命令要在沙箱里跑，可沙箱没搭成：no bwrap here', verdict[1], verdict[1])
+                if kind != 'schedule':
+                    self.assertNotIn('定时任务', last); self.assertNotIn('定时任务', verdict[1])
+
+    def test_sandbox_failure_speaks_by_task_type_en(self):
+        """同上的英文：Member X / schedule Y must run in a sandbox…"""
+        out, rows = self.sandbox_fail_run('en')
+        for kind, status, kinds, last, verdict in out:
+            with self.subTest(kind=kind):
+                self.assertEqual(status, 'failed')
+                self.assertIn('start', kinds)
+                who = f'schedule {rows[kind]["sched"]}' if kind == 'schedule' else f'Member {rows[kind]["name"]}'
+                self.assertIn(who + ' must run in a sandbox, but the sandbox could not be set up: no bwrap here', last, last)
+                self.assertIn('Hand back as failed', last)
+                self.assertEqual((verdict[0], verdict.kind), (False, 'infra'))
+                self.assertIn(who + "'s verify command must run in a sandbox, but the sandbox could not be set up: no bwrap here", verdict[1], verdict[1])
+                if kind != 'schedule':
+                    self.assertNotIn('schedule', last); self.assertNotIn('schedule', verdict[1])
+
     def test_git_config_task_with_whole_bash_starts_on_husky_repo(self):
         """真跑一轮：仓库带着 husky、git-lfs、receive.denyCurrentBranch=updateInstead，普通任务和默认成员的任务照常开工、做完；
         以前这三样让 bot 一个任务都开不了（BLOCKED：仓库的 git 配置可能让 git 执行外部程序）。"""
