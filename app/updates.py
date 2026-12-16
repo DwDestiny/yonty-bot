@@ -120,6 +120,22 @@ def tup(v): return tuple(int(x) for x in v.split("."))
 def newer(a, b): return bool(a and b) and tup(a) > tup(b)
 def patch(cur, new): return bool(cur and new) and tup(cur)[:2] == tup(new)[:2]
 
+def builds_of(src, rev="HEAD"):
+    """当前提交离最后一次改 VERSION 的提交隔了几次主线合并；算不出来返回 -1（浅克隆、没有 git、源码不是仓库、找不到历史）。"""
+    if not src or not os.path.exists(os.path.join(str(src), ".git")): return -1
+    def g(*a):
+        rc, out = run(["git", "-C", str(src), *a], 60)
+        return rc, out.strip()
+    rc, out = g("rev-parse", "--is-shallow-repository")
+    if rc or out != "false": return -1
+    rc, sha = g("rev-parse", "--verify", str(rev) + "^{commit}")
+    if rc or not sha: return -1
+    rc, base = g("log", "--first-parent", "-1", "--format=%H", sha, "--", "VERSION")
+    if rc or not base: return -1
+    rc, cnt = g("rev-list", "--count", "--first-parent", base.splitlines()[0] + ".." + sha)
+    if rc or not cnt.isdigit(): return -1
+    return int(cnt)
+
 # ---------- 查 ----------
 def current(tool):
     t = TOOLS[tool]
@@ -150,9 +166,17 @@ def check_bot(meta):
     except ValueError: pass
     cur = meta.get("version") or ""
     manual = [v for v in notes if newer(v, cur) and not newer(v, new)]
-    return {"current": cur, "latest": new, "changes": g("log", "--format=%s", f"{meta.get('commit') or 'HEAD'}..@{{u}}")[:600],
-            "manual": T('；').join(notes[v] for v in manual), "wait": newer(wait, cur),
-            "points": changelog_points(g("show", "@{u}:CHANGELOG.md"), new)}
+    lc_rc, lc_out = run(["git", "-C", src, "rev-parse", "--verify", "@{u}^{commit}"], 60)
+    latest_commit = lc_out.strip() if lc_rc == 0 else ""
+    x = {"current": cur, "latest": new, "changes": g("log", "--format=%s", f"{meta.get('commit') or 'HEAD'}..@{{u}}")[:600],
+         "manual": T('；').join(notes[v] for v in manual), "wait": newer(wait, cur),
+         "points": changelog_points(g("show", "@{u}:CHANGELOG.md"), new)}
+    if meta.get("builds") is not None: x["current_builds"] = meta.get("builds")
+    if meta.get("commit"): x["current_commit"] = meta.get("commit")
+    if latest_commit: x["latest_commit"] = latest_commit
+    lb = builds_of(src, latest_commit or "@{u}")
+    if lb >= 0: x["latest_builds"] = lb
+    return x
 
 def gist(text, width=160):
     """一条要点太长时只留到一句完（按句号切），切不出一句就截断加省略号。"""
@@ -179,7 +203,9 @@ def tr(key, **kw): return i18n.tr(lang(), key, **kw)
 def bot_lines(x, lang_="zh"):
     """产品自身有新版时提醒的那几行：从哪版到哪版、CHANGELOG 这一版的前几条、升的时候等不等任务、有没有人工步骤、怎么升。"""
     t = lambda key, **kw: i18n.tr(lang_, key, **kw)
-    out = [t("upd.bot_head", cur=x.get("current") or "?", new=x["latest"])] + [t("upd.bot_point", text=p) for p in x.get("points") or []]
+    cur = i18n.version_label(x.get("current") or "?", x.get("current_builds"), x.get("current_commit") or "", lang_)
+    new = i18n.version_label(x["latest"], x.get("latest_builds"), x.get("latest_commit") or "", lang_)
+    out = [t("upd.bot_head", cur=cur, new=new)] + [t("upd.bot_point", text=p) for p in x.get("points") or []]
     return out + [t("upd.bot_wait" if x.get("wait") else "upd.bot_nowait") + t("upd.bot_sep")
                   + (t("upd.bot_manual", notes=x["manual"]) if x.get("manual") else t("upd.bot_nomanual")) + t("upd.bot_how")]
 
@@ -385,11 +411,14 @@ def tick(cfg, meta, idle, tell, upgrade, decide=None, quiet=None):
         if name == "yonty-bot":
             # 走到这里空闲判断已经成立：wait_below 要等的已经等到了；不等任务的那条路由 /upgrade 自己处理在跑的任务。走的是 /upgrade 同一条路（升完或回滚由 upgrade_tick 告诉主人）
             note("failed", name, (state().get("failed") or {}).get(name, []) + [v])   # 只自动试一次：没升成的不再自动试
-            tell(tr("upd.bot_auto", cur=s["info"][name]["current"] or "?", new=v))
+            x = s["info"][name]
+            cur_lbl = i18n.version_label(x.get("current") or "?", x.get("current_builds"), x.get("current_commit") or "", lang())
+            new_lbl = i18n.version_label(v, x.get("latest_builds"), x.get("latest_commit") or "", lang())
+            tell(tr("upd.bot_auto", cur=cur_lbl, new=new_lbl))
             try: return upgrade()
             except Exception as e:   # 没启动起来：主人要知道，这一版也不再自动试
                 log.exception("auto upgrade %s failed", v)
-                tell(tr("upd.bot_auto_failed", cur=s["info"][name]["current"] or "?", new=v, why=f"{type(e).__name__}: {e}"))
+                tell(tr("upd.bot_auto_failed", cur=cur_lbl, new=new_lbl, why=f"{type(e).__name__}: {e}"))
                 raise   # 错误照常往上抛（updates_kick 记日志），不在这里咽掉
         ok, text = apply(name, v, meta)
         tell((T('自动更新：') if ok else T('自动更新没成：')) + text)
@@ -415,7 +444,7 @@ def status_line(meta):
     跟在跑的版本（yonty-bot.json 的 version）比，不跟记录里的 current 比：升完重启以后记录要到下次查才更新。"""
     s = state(); x = (s.get("info") or {}).get("yonty-bot") or {}
     if "yonty-bot" in (s.get("pin") or {}) or not newer(x.get("latest"), meta.get("version")): return ""
-    return tr("upd.status_new", v=x["latest"])
+    return tr("upd.status_new", v=i18n.version_label(x.get("latest") or "", x.get("latest_builds"), x.get("latest_commit") or "", lang()))
 
 # ---------- /updates ----------
 def list_text():
@@ -425,7 +454,9 @@ def list_text():
     out = [T('{0} 个有新版。', len(todo)) if todo else T('都是最新。')]
     for n, x in info.items():
         pin, bad = (s.get("pin") or {}).get(n), x.get("latest") in (s.get("failed") or {}).get(n, [])
-        out.append(f"· {n} {x['current'] or '？'}" + (f" → {x['latest']}" if n in todo else "") + (T('（不自动更新）') if pin else T('（装过没成）') if bad and n in todo else ""))
+        cur = i18n.version_label(x.get("current") or "？", x.get("current_builds"), x.get("current_commit") or "", lang())
+        new = (" → " + i18n.version_label(x["latest"], x.get("latest_builds"), x.get("latest_commit") or "", lang())) if n in todo else ""
+        out.append(f"· {n} {cur}" + new + (T('（不自动更新）') if pin else T('（装过没成）') if bad and n in todo else ""))
     out.append(T('自动装补丁版：{0}，上次查 {1}', '开' if s.get('auto', True) else T('关'), tzone.strftime('%m-%d %H:%M', inst_cfg(), s.get('last', 0))))
     out.append(T('/updates check｜on｜off｜pin 名字｜unpin 名字｜up 名字'))
     return "\n".join(out)

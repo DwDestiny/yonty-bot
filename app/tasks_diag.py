@@ -400,7 +400,7 @@ def _startup_of(ts, level, msg):
     """一行日志是不是服务启动记录：是就返回 (时间, 版本)，不是返回 None。"""
     if level not in ("INFO", "WARNING") or "bridge started:" not in msg:
         return None
-    sm = re.search(r"bridge started:.*?\bv([^\s()]+)", msg)
+    sm = re.search(r"bridge started:.*?\bv([^\s()（）]+)", msg)   # 只取版本号本身：后面可能跟 builds 标签（含全角括号）或英文单复数
     return (ts, sm.group(1)) if sm else None
 
 

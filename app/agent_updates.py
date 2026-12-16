@@ -1225,7 +1225,7 @@ def issue_text(name, fail, meta, lang="zh"):
                       row("agents.issue.row_program", label(name)), row("agents.issue.row_version", f"{fail.get('from') or '?'} → {fail['v']}"),
                       row("agents.issue.row_os", f"{platform.system()} {platform.machine()}"), row("agents.issue.row_step", fail.get("step") or ""),
                       "| " + tr("agents.issue.row_detail", lang) + " | " + detail + " |", "| " + tr("agents.issue.row_drill", lang) + " | " + f"/agents drill {name}" + " |",
-                      row("agents.issue.row_bot", meta.get("version") or "")])
+                      row("agents.issue.row_bot", agent_adapters()._i18n().version_label(meta, lang=lang))])
 
 
 def issue_draft(name, meta, lang="zh"):

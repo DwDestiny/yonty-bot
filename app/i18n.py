@@ -462,6 +462,16 @@ TEXT = {
     "bridge.cli_usage": {"zh": "用法：python3 bridge.py（常驻服务）；python3 bridge.py --cache-check [次数]（缓存检查，默认 3 个会话）", "en": "Usage: python3 bridge.py (long-running service); python3 bridge.py --cache-check [count] (cache check, 3 sessions by default)"},
     "bridge.cli_unknown_args": {"zh": "不认识的参数：{args}", "en": "Unknown arguments: {args}"},
     "bridge.cli_already_running": {"zh": "这个实例的服务已经在跑（state/ident.sock 能连上），这次没启动，也没有动那个套接字；要重启先停旧服务。", "en": "This instance's service is already running (state/ident.sock accepted a connection), so this copy was not started and that socket was left untouched; stop the old service before restarting."},
+    "version.with_updates": {"zh": "{version} 之后第 {n} 次更新（{commit}）", "en": "{version} + {n} update|updates ({commit})"},
+    "version.with_updates_nocommit": {"zh": "{version} 之后第 {n} 次更新", "en": "{version} + {n} update|updates"},
+    "version.commit_only": {"zh": "{version}（{commit}）", "en": "{version} ({commit})"},
+    "status.version": {"zh": "版本：{v}", "en": "Version: {v}"},
+    "upgrade.announce_range": {"zh": "测试过了，从 {old}升到 {new}，马上重启，起来后告诉你。", "en": "Tests passed; upgrading from {old} to {new}. Restarting now; you'll be told when it's back."},
+    "upgrade.done_range": {"zh": "升级好了：从 {old}升到 {new}。", "en": "Upgrade done: from {old} to {new}."},
+    "upgrade.done_arrow": {"zh": "升级好了：{old} → {new}。", "en": "Upgrade done: {old} → {new}."},
+    "upgrade.done_new": {"zh": "升级好了：{new}。", "en": "Upgrade done: {new}."},
+    "upgrade.announce_new": {"zh": "测试过了，{new}，马上重启，起来后告诉你。", "en": "Tests passed; {new}. Restarting now; you'll be told when it's back."},
+    "upgrade.attempted_range": {"zh": "这次升级：从 {old}升到 {new}。", "en": "This upgrade: from {old} to {new}."},
     "upgrade.stage.check_source": {"zh": "检查源码仓库", "en": "checking the source repository"},
     "upgrade.stage.check_ci": {"zh": "核对 CI", "en": "checking CI"},
     "upgrade.stage.wait_heavy": {"zh": "等别的全量测试跑完", "en": "waiting for another full test run"},
@@ -2725,6 +2735,33 @@ def tr(lang, key, **params):
     try: out = text.format(**params)
     except KeyError as e: raise KeyError(f"i18n 文案 {key} 缺参数 {e.args[0]!r}") from e
     return _plural_en(out) if lang == "en" else out
+
+
+def version_label(version, builds=None, commit="", lang=None):
+    """给人看的版本号（唯一显示函数）。version 可以是字符串，也可以是 yonty-bot.json 那样的字典。
+    builds 大于 0：中文“6.0.0 之后第 20 次更新（a66f72b）”，英文“6.0.0 + 20 updates (a66f72b)”（1 次用单数）；
+    builds 是 0：只写版本号；没有 builds 但有 commit（读不出次数的老记录）：带短提交号；都没有：只写版本号。
+    只用于显示，比新旧和判断升级结果仍用原来的 version 和 commit 字段。"""
+    if isinstance(version, dict):
+        meta = version
+        version = meta.get("version") or ""
+        if builds is None: builds = meta.get("builds")
+        if not commit: commit = meta.get("commit") or ""
+    version = str(version or "")
+    if not lang:
+        try: lang = language()
+        except (OSError, ValueError): lang = "zh"
+    c = str(commit or "").strip()[:7]
+    n = None
+    if builds is not None and not isinstance(builds, bool):
+        try: n = int(builds)
+        except (TypeError, ValueError): n = -1
+    if n is not None:
+        if n <= 0: return version
+        if c: return tr(lang, "version.with_updates", version=version, n=n, commit=c)
+        return tr(lang, "version.with_updates_nocommit", version=version, n=n)
+    if c: return tr(lang, "version.commit_only", version=version, commit=c)
+    return version
 
 
 ALIAS_NAMESPACES = ("task_do", "line_kind", "template", "session", "deliver_target", "value_misc", "deliver_cat", "yesno", "reason")   # 可选值归一、英文实例里可选值显示英文都查这几张表
