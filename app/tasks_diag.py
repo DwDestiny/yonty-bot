@@ -47,24 +47,29 @@ def _open_lines(path):
         return None, str(e) or type(e).__name__
 
 
-def _all_lines(path):
-    f, err = _open_lines(path)
-    if f is None: return None, err
-    try:
-        with f: return f.readlines(), ""
-    except OSError as e:
-        return None, str(e) or type(e).__name__
+def _line_ts(line):
+    """一行日志的时间戳（YYYY-MM-DD HH:MM:SS）；没有合法时间戳返回 ""。"""
+    if len(line) < 19 or line[4:5] != "-" or line[7:8] != "-" or line[10:11] != " " or line[13:14] != ":" or line[16:17] != ":":
+        return ""
+    if not (line[0:4].isdigit() and line[5:7].isdigit() and line[8:10].isdigit() and line[11:13].isdigit() and line[14:16].isdigit() and line[17:19].isdigit()):
+        return ""
+    return line[:19]
 
 
 def _reverse_has_older(path, cutoff):
     """从文件尾部往前找，是否有时间戳早于 cutoff 的日志行。返回 (有没有, 错误说明)。"""
     if str(path).endswith(".gz"):
-        lines, err = _all_lines(path)
-        if lines is None: return False, err
-        for line in reversed(lines):
-            part = _line_parts(line)
-            if part and part[0] < cutoff: return True, ""
-        return False, ""
+        f, err = _open_lines(path)
+        if f is None: return False, err
+        found = False
+        try:
+            with f:
+                for line in f:   # gz 按行流着读，不整份解压进内存
+                    ts = _line_ts(line)
+                    if ts and ts < cutoff: found = True; break
+        except (OSError, EOFError) as e:
+            return False, str(e) or type(e).__name__
+        return found, ""
     found, err = False, ""
     try:
         with open(path, "rb") as f:
@@ -78,12 +83,12 @@ def _reverse_has_older(path, cutoff):
                 segs = data.split(b"\n")
                 rem = segs[0]
                 for raw in reversed(segs[1:]):
-                    part = _line_parts(raw.decode("utf-8", errors="replace"))
-                    if part and part[0] < cutoff: found = True; break
+                    ts = _line_ts(raw.decode("utf-8", errors="replace"))
+                    if ts and ts < cutoff: found = True; break
                 if found: break
         if not found:
-            part = _line_parts(rem.decode("utf-8", errors="replace"))
-            if part and part[0] < cutoff: found = True
+            ts = _line_ts(rem.decode("utf-8", errors="replace"))
+            if ts and ts < cutoff: found = True
     except OSError as e:
         err = str(e) or type(e).__name__
     return found, err
@@ -119,20 +124,19 @@ def _first_last_ts(files):
     notes = []
     for path in files:
         if str(path).endswith(".gz"):
-            lines, err = _all_lines(path)
-            if lines is None:
+            f, err = _open_lines(path)
+            if f is None:
                 notes.append(tk.tr("diag.errors.note.unreadable", name=os.path.basename(path)))
                 continue
-            for line in lines:
-                part = _line_parts(line)
-                if part and part[0]:
-                    if not first or part[0] < first: first = part[0]
-                    break
-            for line in reversed(lines):
-                part = _line_parts(line)
-                if part and part[0]:
-                    if not last or part[0] > last: last = part[0]
-                    break
+            try:
+                with f:
+                    for line in f:   # gz 按行流着读，只记最早和最晚的时间戳
+                        ts = _line_ts(line)
+                        if ts:
+                            if not first or ts < first: first = ts
+                            if not last or ts > last: last = ts
+            except (OSError, EOFError):
+                notes.append(tk.tr("diag.errors.note.unreadable", name=os.path.basename(path)))
             continue
         f, err = _open_lines(path)
         if f is None:
@@ -168,10 +172,9 @@ def _last_ts_plain(path):
                 segs = data.split(b"\n")
                 data = segs[0]
                 for raw in reversed(segs[1:]):
-                    part = _line_parts(raw.decode("utf-8", errors="replace"))
-                    if part and part[0]: return part[0], ""
-        part = _line_parts(data.decode("utf-8", errors="replace"))
-        return (part[0] if part and part[0] else ""), ""
+                    ts = _line_ts(raw.decode("utf-8", errors="replace"))
+                    if ts: return ts, ""
+        return _line_ts(data.decode("utf-8", errors="replace")), ""
     except OSError as e:
         err = str(e) or type(e).__name__
     return "", err
@@ -302,11 +305,12 @@ def _date_list(start_ts, end_ts):
 def _parse_args(days, detail):
     ds = str(days).strip()
     if not re.fullmatch(r"-?\d+", ds): return None, None, tk.tr("diag.errors.bad_days")
-    days = max(1, min(_MAX_DAY, int(ds)))
+    days = int(ds)
+    if days < 1 or days > _MAX_DAY: return None, None, tk.tr("diag.errors.bad_days")
     if detail is not None and str(detail) != "":
         dd = str(detail).strip()
-        if not re.fullmatch(r"-?\d+", dd) or int(dd) < 1: return days, None, tk.tr("diag.errors.bad_detail")
-        detail = int(dd)
+        if not re.fullmatch(r"-?\d+", dd): return days, None, tk.tr("diag.errors.bad_detail")
+        detail = int(dd)   # 0、负数、超过类数在归类后连同类数一起说清
     else: detail = None
     return days, detail, ""
 
@@ -355,26 +359,42 @@ def _latest_startup_plain(path, now_s):
 
 
 def _latest_startup_any(files, now_s):
-    """所有可读日志里最近一次启动 (时间, 版本)；找不到返回 None。日志文件按新的在前。"""
+    """所有可读日志里最近一次启动 (时间, 版本)；找不到返回 (None, 错误说明)。日志文件按新的在前。"""
+    first_err = ""
     for path in files:
         if str(path).endswith(".gz"):
-            lines, _err = _all_lines(path)
-            if lines is None:
+            f, err = _open_lines(path)
+            if f is None:
+                first_err = first_err or tk.tr("diag.errors.note.unreadable", name=os.path.basename(path))
                 continue
-            for line in reversed(lines):
-                if "bridge started:" not in line:
-                    continue
-                part = _line_parts(line)
-                if not part or part[0] > now_s:
-                    continue
-                st = _startup_of(part[0], part[1], part[2])
-                if st:
-                    return st
+            starts = []
+            err = ""
+            try:
+                with f:   # gz 按行流着读，记最后一条启动记录
+                    for line in f:
+                        if "bridge started:" not in line:
+                            continue
+                        part = _line_parts(line)
+                        if not part or part[0] > now_s:
+                            continue
+                        got = _startup_of(part[0], part[1], part[2])
+                        if got:
+                            starts.append(got)
+            except (OSError, EOFError) as e:
+                err = str(e) or type(e).__name__
+            if err:
+                first_err = first_err or tk.tr("diag.errors.note.unreadable", name=os.path.basename(path))
+                continue
+            if starts:
+                return starts[-1], ""
             continue
-        st, _err = _latest_startup_plain(path, now_s)
+        st, err = _latest_startup_plain(path, now_s)
+        if err:
+            first_err = first_err or tk.tr("diag.errors.note.unreadable", name=os.path.basename(path))
+            continue
         if st:
-            return st
-    return None
+            return st, ""
+    return None, first_err
 
 
 def _short_dt(ts, cross_year):
@@ -432,6 +452,8 @@ def diag_errors_text(days=7, detail=None, versions=False):
             continue
         f.close(); readable.append(path)
     if not files or not readable:
+        if detail is not None and detail < 1:
+            return tk.tr("diag.errors.detail_missing", n=detail, classes=0)
         if files: notes.append(tk.tr("diag.errors.note.missing"))
         first = last = ""
     else:
@@ -508,7 +530,12 @@ def diag_errors_text(days=7, detail=None, versions=False):
         notes.append(tk.tr("diag.errors.note.gap", a=a, b=b))
     # 启动记录按时间先后
     startups.sort(key=lambda x: x[0])
-    latest = startups[-1] if startups else _latest_startup_any(readable, now_s)
+    if startups:
+        latest, startup_err = startups[-1], ""
+    else:
+        latest, startup_err = _latest_startup_any(readable, now_s)
+        if startup_err:
+            notes.append(startup_err)
     win_versions = len({v for _, v in startups})
     win_startups = len(startups)
     effective_startups = startups or ([latest] if latest else [])
@@ -517,6 +544,8 @@ def diag_errors_text(days=7, detail=None, versions=False):
         row["after"] = sum(1 for ts in row["times"] if ts >= latest[0]) if latest else 0
     # 这次启动以后又出现的排最前面；两组内部都保持最近出现的在前
     rows.sort(key=lambda r: 0 if r["after"] else 1)
+    if detail is not None and detail < 1:
+        return tk.tr("diag.errors.detail_missing", n=detail, classes=len(rows))
     total = sum(sum(r["counts"].values()) for r in rows)
     after_rows = [r for r in rows if r["after"]]
     after_total = sum(r["after"] for r in after_rows)
@@ -576,7 +605,7 @@ def diag_errors_text(days=7, detail=None, versions=False):
             out.append(tk.tr("diag.errors.more", n=len(rest), m=sum(sum(r["counts"].values()) for r in rest)))
     if detail is not None:
         if detail > len(rows):
-            out.append(tk.tr("diag.errors.detail_missing", n=detail))
+            out.append(tk.tr("diag.errors.detail_missing", n=detail, classes=len(rows)))
         else:
             row = rows[detail - 1]
             out.append(tk.tr("diag.errors.detail_head", what=_display_key(row), time=_short_dt(row["last"], cross_year)))

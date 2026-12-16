@@ -2176,7 +2176,7 @@ TEXT.update({
     "diag.errors.none": {"zh": "窗口内没有异常。", "en": "No errors in the window."},
     "diag.errors.more": {"zh": "还有 {n} 类、共 {m} 次。", "en": "{n} more type|types, {m} occurrence|occurrences in total."},
     "diag.errors.detail_head": {"zh": "{what}（最近一条，{time}）的原文：", "en": "Latest record for {what} ({time}):"},
-    "diag.errors.detail_missing": {"zh": "没有第 {n} 类；先不加 --detail 看列表。", "en": "There is no type number {n}; run without --detail to see the list."},
+    "diag.errors.detail_missing": {"zh": "没有第 {n} 类；现在一共 {classes} 类，先不加 --detail 看列表。", "en": "There is no type number {n}; there are {classes} type|types in total; run without --detail to see the list."},
     "diag.errors.bad_days": {"zh": "--days 要写 1 到 60 的整数。", "en": "--days must be an integer from 1 to 60."},
     "diag.errors.bad_detail": {"zh": "--detail 要写正整数的序号。", "en": "--detail must be a positive integer type number."},
     "diag.errors.note.missing": {"zh": "日志缺失", "en": "log missing"},

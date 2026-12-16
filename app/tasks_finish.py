@@ -544,15 +544,19 @@ def diag_text(s=""):
                 versions = True; i += 1; continue
             if t == "--days" and i + 1 < len(toks):
                 if not re.fullmatch(r"-?\d+", toks[i + 1]): return tk.tr("diag.errors.bad_days")
-                days = int(toks[i + 1]); i += 2; continue
+                days = int(toks[i + 1])
+                if days < 1 or days > 60: return tk.tr("diag.errors.bad_days")
+                i += 2; continue
             if t.startswith("--days="):
                 if not re.fullmatch(r"-?\d+", t.split("=", 1)[1]): return tk.tr("diag.errors.bad_days")
-                days = int(t.split("=", 1)[1]); i += 1; continue
+                days = int(t.split("=", 1)[1])
+                if days < 1 or days > 60: return tk.tr("diag.errors.bad_days")
+                i += 1; continue
             if t == "--detail" and i + 1 < len(toks):
-                if not re.fullmatch(r"-?\d+", toks[i + 1]) or int(toks[i + 1]) < 1: return tk.tr("diag.errors.bad_detail")
+                if not re.fullmatch(r"-?\d+", toks[i + 1]): return tk.tr("diag.errors.bad_detail")
                 detail = int(toks[i + 1]); i += 2; continue
             if t.startswith("--detail="):
-                if not re.fullmatch(r"-?\d+", t.split("=", 1)[1]) or int(t.split("=", 1)[1]) < 1: return tk.tr("diag.errors.bad_detail")
+                if not re.fullmatch(r"-?\d+", t.split("=", 1)[1]): return tk.tr("diag.errors.bad_detail")
                 detail = int(t.split("=", 1)[1]); i += 1; continue
             i += 1
         return tk.diag_errors_text(days=days, detail=detail, versions=versions)
