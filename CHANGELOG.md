@@ -21,6 +21,7 @@
 - 不读内容的操作不再误拦：`ls`、`stat` 看名字和大小，`ssh -i`、`scp -i`、`rsync -e` 用私钥登录，说明文字里提到凭据路径，以及主线本来就放行的 `rm`、`chmod`、`mkdir`、`sed -i` 这些写操作。
 - Claude 成员开后台子任务后，读自己这次会话的后台输出（`/tmp/claude-<uid>/…/tasks/*.output`、会话目录下的 `subagents/`、`tool-results/`）不再被当成偷看会话记录，只读；别的会话、别的项目照拦。
 - 用 Bash 读实例的 `config.json` 跟用 Read 读一样会拦，换目录、软链也算；项目自己的 `config.json` 不受影响。还有哪些写法拦不住，见 [docs/boundary.md](docs/boundary.md)。
+- 工具装在带软链的目录下（比如 `~/.local/lib/nodejs/current` 指向版本目录）时，带范围的成员和定时任务的沙箱 `bwrap` 一开工就退：父目录已经整份只读放回时，不再往箱里的软链上再挂一次，改挂它真正的落点；落点已经在放回目录里就不重复挂，落在 `~/.ssh` 这类私密目录里的照旧不放回。没有父目录挂载的默认配置不动，启动参数和以前一样。
 - 脱敏规则紧挨汉字时漏遮、后又把汉字一起吞掉：`scrub.py` 的飞书 ID、常见令牌、`Bearer`/`Basic`、`@用户名`、实例/家目录/`~` 路径和 `replay.py` 的飞书 ID、邮箱、国际电话，边界改成只看英文字母数字下划线（照 `post_private_hits` 的口径）；`decide.py` 的密钥脱敏、`agents.py` 的云端邮箱和姓名脱敏、`tasks_diag.py` 和 `tasks.py` 的本机路径遮罩同样不再把汉字当单词字符。普通中文（含“主人/同事/主控”这类斜杠分隔词）、代码、网址照旧不误伤。
 - 普通仓库带了 husky、git-lfs 这类配置时 bot 一个任务都开不了（BLOCKED：仓库的 git 配置可能让 git 执行外部程序）：仓库 config 预检现在只管范围里只给了带限定的 shell（`Bash(git:*)`）、没有整个 Bash 的任务，普通任务、默认成员、定时任务、带整个 Bash 的成员、只读成员遇到 core.hooksPath、filter.lfs.*、credential.helper、alias、include、receive.denyCurrentBranch=updateInstead 都照常开工；表里 receive.*、uploadpack.* 只留会起程序的 uploadpack.packObjectsHook。带限定 shell 的成员遇到会起程序的键照拒，话说全：是哪几个键、为什么只有这个成员不行、两条出路（给这个成员整个 Bash，或者换一个有完整命令权限的成员来做），不叫人改自己仓库的 husky、LFS 配置。同一处还有两句话说对了：带范围的任务遇到范围文件删了、坏了、没权限读，现在开工前就拒（不再先报开工、到搭沙箱才失败），回执按任务类型说是谁的（成员、定时任务、这个任务）、哪个文件、什么原因、下一步重新派一次（服务会重新生成范围），沙箱没搭成时也不再把成员任务说成“定时任务要在沙箱里跑”；仓库用了 git-lfs 而运行服务的机器上没装时，建工作树失败的回执前面先说人话（装上再重派），git 的原话留在后面。
 
