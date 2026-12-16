@@ -72,6 +72,23 @@ def git(src, *a, timeout=120):
     if r.returncode: raise RuntimeError(f"git {' '.join(a)}" + ('：' if lang() == 'zh' else ': ') + (r.stdout + r.stderr).strip()[-400:])   # upgrade 没有 T 包装：按语言现算
     return r.stdout.strip()
 
+def builds_of(src, rev="HEAD"):
+    """当前提交离最后一次改 VERSION 的提交隔了几次主线合并；算不出来返回 -1（浅克隆、没有 git、源码不是仓库、找不到历史）。"""
+    if not src or not os.path.exists(os.path.join(str(src), ".git")): return -1
+    try:
+        r = sh("git", "-C", str(src), "rev-parse", "--is-shallow-repository", timeout=30)
+        if r.returncode or r.stdout.strip() != "false": return -1
+        r = sh("git", "-C", str(src), "rev-parse", "--verify", str(rev) + "^{commit}", timeout=30)
+        if r.returncode or not r.stdout.strip(): return -1
+        sha = r.stdout.strip()
+        r = sh("git", "-C", str(src), "log", "--first-parent", "-1", "--format=%H", sha, "--", "VERSION", timeout=30)
+        if r.returncode or not r.stdout.strip(): return -1
+        base = r.stdout.strip().splitlines()[0]
+        r = sh("git", "-C", str(src), "rev-list", "--count", "--first-parent", base + ".." + sha, timeout=30)
+        if r.returncode or not r.stdout.strip().isdigit(): return -1
+        return int(r.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError): return -1
+
 def tail(r, n=1200): return (r.stdout + r.stderr).strip()[-n:]
 
 def run_file(src, f):
@@ -244,6 +261,12 @@ def main():
     meta = load(os.path.join(INST, "yonty-bot.json"), {})
     src, slug, cur = meta.get("source"), meta.get("service"), meta.get("version")
     if not src or not os.path.isdir(os.path.join(src, ".git")): return put(status="failed", detail=tr("upgrade.no_source"))
+    # 旧值记在 state/upgrade.json：升级单元重启/换版本后 old meta 不在，回执还要写清从哪到哪（原有字段不变，只加新字段）
+    from_fields = {}
+    if not s.get("from") and cur: from_fields["from"] = cur
+    if "from_builds" not in s and meta.get("builds") is not None: from_fields["from_builds"] = meta.get("builds")
+    if not s.get("from_commit") and meta.get("commit"): from_fields["from_commit"] = meta.get("commit")
+    if from_fields: put(**from_fields)
     put_stage("check_source", status="running")
     if git(src, "status", "--porcelain"): return put(status="failed", detail=tr("upgrade.repo_dirty", src=src))
     if git(src, "branch", "--show-current") != "main": return put(status="failed", detail=tr("upgrade.not_main"))
@@ -251,15 +274,19 @@ def main():
     old, new = git(src, "rev-parse", "HEAD"), git(src, "rev-parse", "origin/main")
     if old == new and meta.get("commit") == old and load(os.path.join(STATE, "started.json"), {}).get("version", cur) == cur: return put(status="uptodate", to=cur)
     target_ver = git(src, "show", new + ":VERSION").strip()
-    put_stage("check_ci", to=target_ver, commit=new[:10])
+    tb = builds_of(src, new)
+    to_fields = {"to_commit": new}
+    if tb >= 0: to_fields["to_builds"] = tb
+    put_stage("check_ci", to=target_ver, commit=new[:10], **to_fields)
     ci = ci_state(src, new, target_ver)
     if ci.get("state") == "red":
-        return put(status="failed", detail=tr("upgrade.ci_red", commit=new[:10], detail=ci.get("detail") or "CI"), ci_state="red", ci_detail=ci.get("detail") or "")
+        return put(status="failed", detail=tr("upgrade.ci_red", commit=new[:10], detail=ci.get("detail") or "CI"), ci_state="red", ci_detail=ci.get("detail") or "", **to_fields)
     if old != new:
         if sh("git", "-C", src, "merge-base", "--is-ancestor", old, new).returncode:
-            return put(status="failed", detail=tr("upgrade.diverged"))
+            return put(status="failed", detail=tr("upgrade.diverged"), **to_fields)
         git(src, "merge", "-q", "--ff-only", "origin/main")
     with open(os.path.join(src, "VERSION")) as f: ver = f.read().strip()
+    ver_label = _app_mod("i18n").version_label(ver, tb if tb >= 0 else None, new, lang())
     req = ""
     syspath = os.path.join(src, "app", "sysreq.py")
     if os.path.exists(syspath):   # 5.5.x 实例本身没有 sysreq.py；前提按目标版本的检查器算
@@ -273,8 +300,8 @@ def main():
     miss = missing_deps(load(os.path.join(src, "app", "deps.json"), []), load(os.path.join(INST, "config.json"), {}), _app_mod("agents")._exe)   # 新版本要的系统依赖，缺了不升（#67）
     if miss:
         if old != new: git(src, "reset", "-q", "--hard", old)
-        return put(status="failed", detail=tr("upgrade.deps_missing", ver=ver, deps=deps_text(miss)))
-    put_stage("wait_heavy", to=ver, commit=new[:10], progress="")
+        return put(status="failed", detail=tr("upgrade.deps_missing", ver=ver_label, deps=deps_text(miss)), **to_fields)
+    put_stage("wait_heavy", to=ver, commit=new[:10], progress="", **to_fields)
     hf, end = os.fdopen(os.open(os.path.join(STATE, "heavy.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "r+"), time.time() + 2700
     while time.time() < end:   # 全机同时只有一份重测试，跟任务的验证闸门取同一把锁；等 45 分钟还没有就不等了
         try: fcntl.flock(hf, fcntl.LOCK_EX | fcntl.LOCK_NB); break
@@ -283,22 +310,22 @@ def main():
     smoke = ci.get("state") == "green" and not missing_smoke
     test_key, test_files = ("smoke_tests", list(SMOKE_TESTS)) if smoke else ("full_tests", None)
     note = tr("upgrade.smoke_missing", files=("、" if lang() == "zh" else ", ").join(missing_smoke)) if missing_smoke else ""
-    put_stage(test_key, to=ver, commit=new[:10], progress=note, ci_state=ci.get("state"), ci_detail=ci.get("detail") or "", test_mode="smoke" if smoke else "full", smoke_missing=missing_smoke)
+    put_stage(test_key, to=ver, commit=new[:10], progress=note, ci_state=ci.get("state"), ci_detail=ci.get("detail") or "", test_mode="smoke" if smoke else "full", smoke_missing=missing_smoke, **to_fields)
     r = run_tests(src, files=test_files, progress=lambda done, total: put_stage(test_key, progress=f"{done}/{total}" + (T('（{0}）', note) if note else "")))
     put(test_files=r.test_files)
     hf.close()
     if r.returncode:
         if old != new: git(src, "reset", "-q", "--hard", old)
-        return put(status="failed", detail=tr("upgrade.tests_failed", detail=getattr(r, "detail", "") or tail(r)), flaky_tests=r.retried_green)
+        return put(status="failed", detail=tr("upgrade.tests_failed", detail=getattr(r, "detail", "") or tail(r)), flaky_tests=r.retried_green, **to_fields)
     rules = meta.get("commit") and sh("git", "-C", src, "diff", "--quiet", meta["commit"], new, "--", "app/rules").returncode == 1
     if must_wait(src, cur):
         end = time.time() + 6 * 3600
         while task_units(slug):
-            if time.time() > end: return put(status="failed", detail=tr("upgrade.wait_timeout"))
+            if time.time() > end: return put(status="failed", detail=tr("upgrade.wait_timeout"), **to_fields)
             put_stage("wait_tasks", params={"units": ('、' if lang() == 'zh' else ', ').join(task_units(slug))}, waiting=True); time.sleep(30)
     put_stage("backup", progress="")
     backup()
-    put_stage("announce", status="announce", waiting=False, rules_changed=bool(rules), old=old, new=new, prev=current(), flaky_tests=r.retried_green, progress="")
+    put_stage("announce", status="announce", waiting=False, rules_changed=bool(rules), old=old, new=new, prev=current(), flaky_tests=r.retried_green, progress="", **to_fields)
     switch(load(F, {}), meta)
 
 def switch(s, meta):
