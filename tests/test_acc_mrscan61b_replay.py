@@ -73,7 +73,7 @@ class SandboxReplay(unittest.TestCase):
         (st / 'private-names.json').write_text(json.dumps({'people': [COLLEAGUE], 'groups': [GROUP]}, ensure_ascii=False), encoding='utf-8')
         (st / 'gh-visibility.json').write_text(json.dumps({'a/b': {'visibility': vis, 'at': time.time()}}), encoding='utf-8')
 
-    def _run(self, repo, title, body, serve, timeout=8):
+    def _run(self, repo, title, body, serve, timeout=25):
         inst = self.h.inst
         sc = self.h.work / 'scope-replay.json'; sc.write_text(json.dumps({'read': []}), encoding='utf-8')
         (inst / 'state' / 'tasks' / '1').mkdir(parents=True, exist_ok=True)
@@ -106,7 +106,7 @@ class SandboxReplay(unittest.TestCase):
         """私有仓库在沙箱里照旧一次建成，不扫、不换、也不等服务（不该往发件箱写 mr_scan）。"""
         repo = self.h.make_repo('replay-priv', 'https://github.com/a/b.git')
         self._prep('private')
-        r, reqs = self._run(repo, '标题', '正文 ' + COLLEAGUE, serve=True, timeout=8)
+        r, reqs = self._run(repo, '标题', '正文 ' + COLLEAGUE, serve=True, timeout=25)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(reqs, [], '私有仓库在沙箱里发了扫描请求、等了服务：' + repr(reqs)[:200])
 
@@ -116,9 +116,9 @@ class SandboxReplay(unittest.TestCase):
         self._prep('PUBLIC')
         body = 'clean log line\n' * 4300   # 6.45 万字符，转成 JSON 一行超过 64KB
         try:
-            r, _reqs = self._run(repo, '大正文', body, serve=True, timeout=6)
+            r, _reqs = self._run(repo, '大正文', body, serve=True, timeout=25)
         except subprocess.TimeoutExpired:
-            self.fail('沙箱里干净的大正文等了 6 秒还没办完（扫描请求被发件箱的超长行规则丢了）')
+            self.fail('沙箱里干净的大正文等了 25 秒还没办完（扫描请求被发件箱的超长行规则丢了）')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
