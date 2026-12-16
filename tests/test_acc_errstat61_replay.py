@@ -58,7 +58,27 @@ class DiagErrorsReplayTest(unittest.TestCase):
         for name in os.listdir(logdir):
             if name.startswith('bridge.log'):
                 os.unlink(logdir / name)
+        out_file = str(e.work / 'diag-gz.out')
+        child = (
+            'import os,sys;'
+            'fd=os.open(' + repr(out_file) + ',os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600);'
+            'os.dup2(fd,1);os.dup2(fd,2);'
+            'sys.path.insert(0,' + repr(str(e.inst)) + ');'
+            'import tasks;print(tasks.diag_text("--errors"))'
+        )
+
+        def peak_mb():
+            pid = os.fork()
+            if pid == 0:
+                os.execv(sys.executable, [sys.executable, '-c', child])
+            _, status, usage = os.wait4(pid, 0)
+            self.assertEqual(status, 0)
+            with open(out_file, encoding='utf-8') as f:
+                return usage.ru_maxrss / 1024, f.read()
+
         now = self.ts()
+        (logdir / 'bridge.log').write_text(now + ' INFO small\n', encoding='utf-8')
+        base, _text = peak_mb()   # 光加载程序就要几十 MB，各台机器不一样：比的是多用了多少
         line = now + ' INFO ' + 'x' * 150 + '\n'
         target = 60 * 1024 * 1024
         gz = logdir / 'bridge.log.1.gz'
@@ -68,23 +88,9 @@ class DiagErrorsReplayTest(unittest.TestCase):
                 f.write(line)
                 written += len(line)
             f.write(now + ' ERROR gz memory sentinel 1\n')
-        out_file = str(e.work / 'diag-gz.out')
-        child = (
-            'import os,sys;'
-            'fd=os.open(' + repr(out_file) + ',os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600);'
-            'os.dup2(fd,1);os.dup2(fd,2);'
-            'sys.path.insert(0,' + repr(str(e.inst)) + ');'
-            'import tasks;print(tasks.diag_text("--errors"))'
-        )
-        pid = os.fork()
-        if pid == 0:
-            os.execv(sys.executable, [sys.executable, '-c', child])
-        _, status, usage = os.wait4(pid, 0)
-        self.assertEqual(status, 0)
-        with open(out_file, encoding='utf-8') as f:
-            text = f.read()
+        peak, text = peak_mb()
         self.assertIn('gz memory sentinel', text)
-        self.assertLess(usage.ru_maxrss / 1024, 64, '60MB gz 解压文本的诊断峰值内存应保持在几十 MB 内，当前实现把整份读进内存')
+        self.assertLess(peak - base, 16, '60MB gz 解压文本让诊断多用了 %.1f MB（日志几乎为空时 %.1f MB）：把整份读进内存了' % (peak - base, base))
 
 
 if __name__ == '__main__':

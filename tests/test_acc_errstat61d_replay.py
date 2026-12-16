@@ -52,7 +52,7 @@ class DiagPrivacyReplayTest(unittest.TestCase):
         for name in os.listdir(logdir):
             if name.startswith('bridge.log'):
                 p = logdir / name
-                p.unlink() if p.is_file() else shutil.rmtree(p)
+                p.unlink()
         (logdir / 'bridge.log').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
     def test_detail_hides_session_key_with_group_and_user_ids(self):
@@ -444,7 +444,7 @@ class DiagRound6ReplayTest(unittest.TestCase):
         for name in os.listdir(d):
             if name.startswith('bridge.log'):
                 p = d / name
-                p.unlink() if p.is_file() else shutil.rmtree(p)
+                p.unlink()
         (d / 'bridge.log').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
     @staticmethod
