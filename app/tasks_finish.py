@@ -17,7 +17,7 @@ import hashlib, json, logging, os, re, shlex, subprocess, sys, time
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, gate = tk.agents, tk.fsio, tk.gate   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
+__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "mr_scan_wire", "_mr_scan_reqs", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
 
 
 def guard_check(cmd, t):
@@ -330,9 +330,160 @@ def _plat_cfg():
     return dict(tk.CFG, platforms=dict(tk.CFG.get("platforms") or {}, codeup=dict(own, token=own.get("token") or tk.CODEUP_TOKEN, api=own.get("api") or tk.CODEUP_API)))
 
 
-def create_mr(argv, owner=False):
+def _mr_public(platform, url):
+    """这个仓库的合并请求要不要按公开仓库扫私人信息，口径跟 hooks/git_guard.py 一样：平台没有可见性概念的（云效：企业内的仓库）不扫；
+    有可见性的看服务那份缓存（gh_visibility：缓存里没有、满了 6 小时的现查 gh repo view），查到 private、internal 的不扫，
+    查不到的（没装 gh、没登录、缓存坏了）按公开算，往多拦的方向。"""
+    if not platform.caps.repo_visibility: return False
+    try: return tk.gh_visibility(tk.platforms.ref(url).slug).lower() not in ("private", "internal")
+    except Exception as e:   # 缓存读不了、写不了：判不出按公开算，不挡建合并请求（_gh 查合并状态时同样不挡）
+        logging.getLogger("bridge").warning("visibility unknown for merge request: %s", type(e).__name__)
+        return True
+
+
+def _mr_private_why(url, branch, target, title, body, platform, names, public=None, first=1, skip=0):
+    """公开仓库的合并请求标题（连源分支、目标分支名）和正文里带了实例的私人信息时，说清是哪一类、在哪一处、怎么改，命中的原话不回显；不拦返回空串。
+    判法和词表跟发帖护栏共用一份（wfpath.post_private_hits）：成员平时用 tasks.py mr 建合并请求，钩子只看 git、gh 的命令，这一条要在这里自己扫。
+    只对公开仓库拦，口径见 _mr_public（调用方判过了就经 public 传进来，不重复问 gh：缓存里没有时每问一次都是一次 gh repo view）。
+    names 是名字文件读出来的对象，读不读得了由调用方定（create_mr 读不了按没建成拦下，不当“没有名字”）。"""
+    if not (_mr_public(platform, url) if public is None else public): return ""
+    hits, where = tk.wfpath.post_private_hits, []
+    def kinds(text): return list(dict.fromkeys(kind for kind, _at, _end, _code in hits(text, tk.CFG, names)))   # 一段文字里命中了哪几类，同类只报一次
+    for kind in kinds(title): where.append(T('标题里有{0}', kind))
+    for kind in kinds(branch): where.append(T('源分支名里有{0}', kind))
+    for kind in kinds(target or ""): where.append(T('目标分支名里有{0}', kind))
+    lines, prev, n = {}, 0, first   # 正文里每一类各在哪几行，按在正文里的先后；first 是这段正文第一行在整篇里的行号（正文切段发来时接着算）
+    for kind, at, _end, _code in sorted(hits(body, tk.CFG, names), key=lambda h: h[1]):
+        if at < skip and _end <= skip: continue   # 整处落在跟上一段重叠的那几个字符里：上一段已经报过，不重复报
+        n += body.count("\n", prev, at); prev = at; lines.setdefault(kind, []).append(n)
+    for kind, ns in lines.items():
+        ns = sorted(set(ns)); shown = T('、').join(map(str, ns[:5])) + (T(' 等 {0} 个', len(ns) - 5) if len(ns) > 5 else "")
+        where.append(T('正文第 {0} 行里有{1}', shown, kind) if len(ns) == 1 else T('正文第 {0} 行里都有{1}', shown, kind))
+    hit_branch = bool(kinds(branch))
+    if not where: return ""
+    out = MrWhy(T('公开仓库的合并请求没建：标题、分支名和正文里不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。改完重跑这条命令就能建，分支和已推的代码没动。', T('；').join(where)))
+    out.branch_hit = hit_branch
+    return out
+
+
+class MrWhy(str):
+    """拦下的原因（给人看的一句话）。branch_hit：命中的里有源分支名——分支名里就是实例的私人信息，回执里不能再带原分支名（tasks.agent_publish）。
+    服务替沙箱扫回来的原因是普通字符串（只有一句话）：按不是分支名算，那条路回执里本来也不带分支名。"""
+    branch_hit = False
+
+
+class MrRefused(SystemExit):
+    """建合并请求被拦下：args[0] 是给人看的原因。branch_hit：拦的是源分支名，回执里不能再带原分支名。"""
+    def __init__(self, why, branch_hit=False):
+        super().__init__(why); self.branch_hit = branch_hit
+
+
+def _mr_scan(url, branch, target, title, body, platform, auto):
+    """create_mr 发请求之前的那一道：公开仓库扫标题、分支名和正文里的私人信息，返回 (拦下的原因， 建的时候用的标题, 正文, 换过的是哪几类)。
+    auto（服务替成员自动建：agent_publish、云端收尾）：标题和正文是服务从总结里拿来的，成员没机会改，命中时按类别换成通用写法再建（wfpath.post_private_clean），
+    换完再扫一遍，必须一处不剩才建；分支名改不了，照拦。
+    不是 auto（成员自己跑 tasks.py mr、主人私聊让主控建）：照旧拦下让他改。
+    沙箱里看不见名字文件和配置里的主人真名（state 被 tmpfs 盖掉、config.json 进箱的是副本）：分清“真没有”和“看不见”，交给服务经发件箱扫（_mr_scan_by_service）。"""
+    if not platform.caps.repo_visibility: return "", title, body, []   # 云效这类没有公开概念的平台：在不在沙箱里都不扫，不等服务
+    if tk.outbox.in_box(tk.ROOT):   # 箱里先自己判可见性：看得到服务的缓存就按缓存，看不到现查 gh repo view；私有、内部仓库直接建，不扫也不等，查不到或公开才请服务扫
+        if not _mr_public(platform, url): return "", title, body, []
+        return _mr_scan_by_service(url, branch, target, title, body), title, body, []
+    public = _mr_public(platform, url)
+    if not public: return "", title, body, []   # 私有仓库、云效：不扫也不换、不读名字文件，照原文建
+    try: names = _private_names()
+    except (OSError, ValueError) as e:
+        sys.exit(T('公开仓库的合并请求没建：实例的同事、群名字文件（state/private-names.json）读不了（{0}），没法确认标题和正文里没有私人信息。请主人看一下这个文件。', type(e).__name__))
+    hits, fixed = tk.wfpath.post_private_hits, []
+    if auto:
+        fixed = list(dict.fromkeys(kind for text in (title, body) for kind, _at, _end, _code in hits(text, tk.CFG, names)))
+        title, body = tk.wfpath.post_private_clean(title, tk.CFG, names), tk.wfpath.post_private_clean(body, tk.CFG, names)
+    return _mr_private_why(url, branch, target, title, body, platform, names, public), title, body, fixed
+
+
+def _mr_scan_by_service(url, branch, target, title, body):
+    """沙箱里的 tasks.py mr：名字文件在箱里被盖掉了，读不到不等于没有。写一条 mr_scan 进本任务的发件箱，服务在箱外按同一份判法扫，回执是拦下的原因（没命中是空串）。
+    等不到回执、服务报错都按没建成拦下，不落到“看不见＝没有”那条路上。"""
+    reqs = _mr_scan_reqs(url, branch, target, title, body)
+    if len(reqs) > MR_SCAN_PARTS:
+        sys.exit(T('公开仓库的合并请求没建：正文太长，服务没法一段一段扫（最多 {0} 段，现在要 {1} 段）。把正文删短再跑；分支和已推的代码没动。', MR_SCAN_PARTS, len(reqs)))
+    tdir, answers = tk.tdir(tk.outbox.in_box(tk.ROOT)), []
+    if len(reqs) == 1: answers = [tk.outbox.request(tdir, reqs[0], wait=30)]
+    else:   # 几段一起写进去再一起等：总共最多等 30 秒，不是每段 30 秒
+        end = time.time() + 30
+        rids = [tk.outbox.post(tdir, r, 30) for r in reqs]   # 先全写进去，不边写边等
+        answers = [tk.outbox.wait_for(tdir, rid, end) for rid in rids]
+    for a in answers:
+        if not isinstance(a, dict) or not a.get("ok"):
+            sys.exit(T('公开仓库的合并请求没建：沙箱里看不到实例的同事、群名字文件，请服务扫标题和正文时服务没回话（{0}），没法确认里面没有私人信息。稍后重跑这条命令；还这样请主人看服务日志。',
+                      (a or {}).get("msg") if isinstance(a, dict) else T('等了 30 秒没等到回执')))
+    return "\n".join(dict.fromkeys(str(a.get("msg") or "") for a in answers if a.get("msg")))
+
+MR_SCAN_PARTS, MR_SCAN_OVERLAP = 32, 512   # 正文切段发时最多几段；单行超长按固定长度切时两段之间留多少个字符的重叠（放得下一个名字和一条路径）
+
+def _mr_scan_reqs(url, branch, target, title, body):
+    """沙箱里请服务扫的请求，按发件箱一行上限（outbox.LINE_MAX 字节，不许放宽）切：正文装得下是一条，形状照旧；
+    装不下按行切成几段各发一条，行号接着算（名字、ID、路径都不跨行，按行切不丢）；单行本身就超长的按固定长度切，两段之间留 MR_SCAN_OVERLAP 个字符的重叠。"""
+    base = {"op": "mr_scan", "url": url, "branch": branch, "target": target or "", "title": title}
+    def fits(piece, extra):
+        return len(json.dumps({"rid": "0" * 32, **base, **extra, "body": piece}, ensure_ascii=False).encode()) <= tk.outbox.LINE_MAX
+    if fits(body, {}): return [dict(base, body=body)]
+    out, cur, first = [], [], 1
+    def flush():
+        nonlocal cur
+        if cur: out.append(dict(base, body="".join(cur), line=first)); cur = []
+    for n, ln in enumerate(body.splitlines(keepends=True), 1):
+        if cur and not fits("".join(cur) + ln, {"line": first}): flush()
+        if fits(ln, {"line": n}):
+            if not cur: first = n
+            cur.append(ln); continue
+        flush(); at, skip = 0, 0
+        while True:   # 单行超长：从 at 起取还装得下一行的最多字符
+            size = MR_SCAN_OVERLAP * 2
+            if not fits(ln[at:at + size], {"line": n, "skip": skip}): raise SystemExit(T('公开仓库的合并请求没建：标题太长，服务扫正文的一行装不进发件箱（一行最多 {0}KB）。把标题删短再跑。', tk.outbox.LINE_MAX // 1024))
+            step = max(1, len(ln) - at - size)
+            while step: step //= 2; size += step; size = size - step if not fits(ln[at:at + size], {"line": n, "skip": skip}) else size
+            size = min(size, len(ln) - at)
+            out.append(dict(base, body=ln[at:at + size], line=n, skip=skip))
+            if at + size >= len(ln): break
+            at, skip = at + size - MR_SCAN_OVERLAP, MR_SCAN_OVERLAP   # 下一段从重叠处起：跨在切口上的名字、路径在前一段的末尾看不全，在后一段的开头看全
+    flush()
+    return out
+
+
+def mr_scan_wire(r):
+    """服务替沙箱里的 tasks.py mr 扫（发件箱的 mr_scan，tasks_box._outbox_do）：箱子里的进程给的是标题、正文、分支名和远端地址，这里在箱外读得到名字文件和整份配置。
+    回执是 _mr_private_why 的话（没命中回空串），调用方照它拦或接着建。不抛 SystemExit：这是在服务的发件箱里跑的，拦的话当回执交回去。
+    正文装不进发件箱一行时箱里分段发来（_mr_scan_reqs）：line 是这一段第一行在整篇里的行号，skip 是这一段开头跟上一段重叠的字符数（重叠里整处落下的命中上一段报过，不再报）。"""
+    f = {k: r.get(k) for k in ("url", "branch", "target", "title", "body")}
+    first, skip = r.get("line", 1), r.get("skip", 0)
+    if any(not isinstance(v, str) or len(v) > tk.outbox.LINE_MAX for v in f.values()): raise ValueError(T('发件箱这条请求的字段不对'))
+    if not (_int(first) and first > 0) or not (_int(skip) and 0 <= skip <= tk.outbox.LINE_MAX): raise ValueError(T('发件箱这条请求的字段不对'))
+    platform = _platform(f["url"])
+    if platform is None or not platform.caps.merge_request_create: return ""
+    try: names = _private_names()
+    except (OSError, ValueError) as e:
+        return T('公开仓库的合并请求没建：实例的同事、群名字文件（state/private-names.json）读不了（{0}），没法确认标题和正文里没有私人信息。请主人看一下这个文件。', type(e).__name__)
+    return _mr_private_why(f["url"], f["branch"], f["target"], f["title"], f["body"], platform, names, first=first, skip=skip)
+
+def _int(v): return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _private_names():
+    """实例 state/private-names.json（服务记下的同事、群的名字；发帖护栏读的也是它）：不在是新实例的正常情况，给空对象；在却读不了、不是对象，错接着抛。
+    沙箱里不走到这里：state 被盖掉时文件“不在”，其实是看不见，create_mr 先交给服务扫（_mr_scan_by_service）。"""
+    path = os.path.join(tk.ROOT, "state", "private-names.json")
+    if not os.path.isfile(path): return {}
+    with open(path, encoding="utf-8") as f: d = json.load(f)
+    if not isinstance(d, dict): raise ValueError("private-names.json is not an object")
+    return d
+
+
+def create_mr(argv, owner=False, auto=False):
     """建草稿合并请求，返回给人看的文字，建不成抛 SystemExit。owner：主人私聊触发、服务自己执行（[服务命令] mr），不限 bot/ 分支；
-    命令行来的一律 False。发请求、起 gh 都由平台对象做（app/platforms）：这里只认远端地址的形状、挑平台、把进程执行器和配置交给它。"""
+    命令行来的一律 False。auto：服务替成员收尾自动建（tasks.agent_publish、云端收尾 tasks_cloud._cloud_poll），标题或正文里的私人信息换成通用写法再建，
+    回执里说明换过；命令行、主人私聊让主控建的照旧拦下让人改。
+    发请求、起 gh 都由平台对象做（app/platforms）：这里只认远端地址的形状、挑平台、把进程执行器和配置交给它。
+    公开仓库的在建之前先扫标题（连源分支、目标分支名）和正文里的私人信息（_mr_scan）：这是建合并请求唯一的入口，每条路都经过它。"""
     import argparse
     ap = argparse.ArgumentParser(prog="tasks.py mr", description=T('在当前 git 工作树里，为当前分支建草稿合并请求'))
     ap.add_argument("--title", required=True); ap.add_argument("--body-file"); ap.add_argument("--body", default="")
@@ -357,7 +508,12 @@ def create_mr(argv, owner=False):
     platform = _platform(url)
     if platform is None or not platform.caps.merge_request_create:   # 没登记的 host、登记了但不会建合并请求的平台
         sys.exit(tk.i18n.tr("zh", "platform.unsupported_host", host=_remote_host(url, m)))   # 照迁移前只出中文：这条命令其余的文字还没进 i18n
-    return platform.create_mr(url, branch, a.target, a.title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=_plat_cfg()).text
+    why, title, body, fixed = _mr_scan(url, branch, a.target, a.title, body, platform, auto)   # 发请求之前最后一道：拦下时分支和已推的代码不动
+    if why: raise MrRefused(why, getattr(why, "branch_hit", False))
+    if platform.caps.mr_body_max_chars and len(body or title) > platform.caps.mr_body_max_chars:   # 平台有出处明确的正文上限：建之前就拒，不把平台的报错原样甩出来
+        sys.exit(T('{0} 的合并请求正文最多 {1} 个字符，现在有 {2} 个，没建。把正文删短再跑；分支和已推的代码没动。', getattr(platform, "label", platform.name), platform.caps.mr_body_max_chars, len(body or title)))
+    text = platform.create_mr(url, branch, a.target, title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=_plat_cfg()).text
+    return text + ("\n" + T('标题或正文里的私人信息（{0}）已换成通用写法。', T('、').join(fixed)) if fixed else "")
 
 
 def svc_turn(name, argv):

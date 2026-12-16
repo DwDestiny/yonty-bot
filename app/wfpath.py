@@ -4,6 +4,7 @@ Input:  实例目录、config.json 的 private.paths 和 credential_paths、正�
 Output: 私密路径规则和配置正则校验结果；工作流正文和逐级打开确认过的路径，或不能用的原因；按实例语言选出的说明书路径 doc_path（英文版在各目录的 en/ 下）；dir_fd 安全打开、原子写和安全删除助手
 Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py、hooks/private_guard.py、skillhub.py、pack.py 共用；后一组 dir_fd 助手也给 Hub/state/exclude/链接的安全写入用。
         cut_heredocs 是各护栏判 Bash 命令行时剥 heredoc 正文的唯一一份判法：hooks/ 经 hook_failclosed.heredoc_free 用，agents.py 的 agy 配置目录护栏也用
+        发往公开仓库的文字里有没有实例的私人信息只有一份判法（post_private_hits）：hooks/git_guard.py 和 tasks_finish.create_mr 共用
         工作流正文只能经 read_body/read_secure 读：逐级 os.open 且不跟软链接，正文和校验用同一个文件句柄
         判断包括软链接/硬链接和私密/凭据/系统目录；dir_fd 助手是逐级确认父目录的打开、原子写和安全删除
 """
@@ -1260,3 +1261,59 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
         for sr in roots:
             if path and path == X(sr["root"]).rstrip("/"): return "root", sr
     return "", ""
+
+
+POST_ID = re.compile(r"(?<![A-Za-z0-9_])(?:ou|om|on)_[A-Za-z0-9_]{4,}")   # 飞书用户 ID 的样子。边界只看英文字母数字：\b、\w 把汉字也算进去，“负责人是ou_x已处理”就认不出
+POST_GROUP_ID = re.compile(r"(?<![A-Za-z0-9_])oc_[A-Za-z0-9_]{4,}")   # 飞书群 ID 的样子
+POST_HOME_USER = r"(?:[\w.\-]+/(?!home/|Users/)|[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*)"   # /home/别人/x、/home/别人：用户名也算在家目录那一段里，换的时候一起换掉；句末的点不吃
+POST_MAX_HITS = 20   # 一条规矩、一个名字在一篇文字里最多报几处
+
+
+def post_private_hits(text, cfg, names, home=None, cap=POST_MAX_HITS):
+    """发往公开仓库的文字里的私人信息，逐处给出 (类别, 起始下标, 结束下标, 机器码)，没有就不产出；类别按实例语言出，机器码固定
+    （feishu_id、group_id、path、owner、person、group），程序里比较、当键只用机器码。
+    hooks/git_guard.py（往公开仓库提 issue、发评论、建合并请求、写接口）和 tasks_finish.create_mr（tasks.py mr 建合并请求）共用这一份判法和词表：
+    成员平时走的是后一条，各写一套时一边拦、一边放。
+    判定的先后固定：飞书 ID、群 ID、私人路径（~ 和家目录、/home、/Users、/root 开头的路径，前面紧挨着英文字母、数字、_、<、>、.、- 的不算，紧挨汉字的算，
+    <家目录>/x 这类示例写法照旧放），再是名字——主人真名（实例配置的 owner_name）、同事真名、群名（名字文件的 people、groups：不到两个字的不算，
+    “主人”“同事”“主控”这类通称不算）。每条规矩、每个名字把命中处按文字先后各报出来，最多 cap 处（缺省 POST_MAX_HITS）；只要一处的取第一处（git_guard 只报类别，不回显原话）。
+    类别按实例语言出。cfg 是实例配置，names 是实例 state/private-names.json 读出来的对象，home 是家目录（缺省取当前用户的）；
+    文件不在、读不了、坏了由调用方自己定（钩子按没跑成拦下，不当“没有”）。"""
+    homes = [h for h in (home or os.path.expanduser("~"), "/home", "/Users", "/root") if h and os.path.isabs(h) and h != "/"]
+    def found(text, pat):
+        for k, m in enumerate(re.finditer(pat, text)):
+            if cap and k == cap: return
+            yield m.start(), m.end()
+    for code, kind, pat in (("feishu_id", T('飞书 ID'), POST_ID), ("group_id", T('群 ID'), POST_GROUP_ID),
+                            ("path", T('私人路径'), r"(?<![A-Za-z0-9_<>.\-])~/|(?<![A-Za-z0-9_<>.\-])(?:" + "|".join(re.escape(h) + "/" + (POST_HOME_USER if h in ("/home", "/Users") else "") for h in homes) + r")")):
+        for at, end in found(text, pat): yield kind, at, end, code
+    generic = {T('主人'), T('同事'), T('主控')}
+    for code, kind, rows in (("owner", T('主人真名'), [cfg.get("owner_name")]), ("person", T('同事真名'), names.get("people") or []), ("group", T('群名'), names.get("groups") or [])):
+        for n in rows:
+            n = str(n or "").strip()
+            if len(n) < 2 or n in generic: continue
+            for at, end in found(text, r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])" if n.isascii() else re.escape(n)): yield kind, at, end, code
+
+
+def post_private_clean(text, cfg, names, home=None):
+    """把一篇文字里的私人信息按类别换成通用写法，返回换好的文字：主人真名→主人，同事真名→同事，群名→一个群，飞书 ID、群 ID→<ID>，
+    私人路径的家目录部分（~、/home/x 这一段）→<家目录>，后面的相对路径留着。
+    服务替成员自动建合并请求时用（tasks_finish.create_mr 的 auto）：标题和正文是服务从总结里拿来的，成员没机会改，命中不该变成“没建成”。
+    替换和判定是同一份规则：换哪里全按 post_private_hits 给的起止位置，这里不另写正则；每一处都换（不受 POST_MAX_HITS 限制）。
+    几处套在一起（名字里有名字）时并成一处，按起得最早、最长的那个换：“沈六七”里套着“六七”，换成一个词，不拼成两个。换完还命不命中由调用方再扫一遍定。"""
+    spans = []
+    for _kind, at, end, code in sorted(post_private_hits(text, cfg, names, home, cap=None), key=lambda h: (h[1], -h[2])):
+        if spans and at < spans[-1][1]: spans[-1][1] = max(spans[-1][1], end)
+        else: spans.append([at, end, code])
+    out, pos = [], 0
+    for at, end, code in spans: out += [text[pos:at], post_generic(code) + ("/" if code == "path" else "")]; pos = end
+    return "".join(out) + text[pos:]
+
+
+def post_generic(code):
+    """某一类私人信息（post_private_hits 的机器码）换上去的通用写法，按实例语言出：给合并请求的标题、正文里的人看。"""
+    if code == "owner": return T('主人')
+    if code == "person": return T('同事')
+    if code == "group": return T('一个群')
+    if code == "path": return T('<家目录>')
+    return "<ID>"

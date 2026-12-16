@@ -3,7 +3,8 @@
 Input:  test_accept_flow 的临时实例；config.json 的 owner_name、state/private-names.json（服务记下的同事和群的名字）、
         state/gh-visibility.json（服务缓存的 gh repo view --json visibility 结果）
 Output: unittest 结果
-Pos:    tests/ 下的行为测试，内容全是虚构的；钩子只读缓存、不起子进程，判不出可见性按公开算
+Pos:    tests/ 下的行为测试，内容全是虚构的；钩子只读缓存、不起子进程，判不出可见性按公开算。
+        判法和词表在 wfpath.post_private_hits，tests/test_platforms.py 的 MrPublicPostGuardTest 验建合并请求那一条路（tasks.py mr）跟这里判得一样
 """
 import json
 import os

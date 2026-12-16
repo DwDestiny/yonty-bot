@@ -27,6 +27,9 @@ _GH_WHY = ((r"\b40[13]\b|auth login|not logged in|authentication|bad credentials
            (r"no such host|could not resolve host|dial tcp|connection refused|network is unreachable|i/o timeout|timed? ?out|tls handshake|error connecting|unexpected eof|\bEOF\b", "offline"))
 
 
+BODY_ARG_MAX = 100 * 1024   # 正文不超过这么多字节时还给 gh 的 --body 参数；过了改走 --body-file -
+
+
 def gh_why(text):
     """gh 的回话是哪一种原因；认不出是 unknown。"""
     text = str(text or "")
@@ -39,7 +42,7 @@ class GitHubPlatform(Platform):
     label = "GitHub"
     caps = Caps(merge_request_create=True, merge_request_status=True, review_events=True,
                 review_comment=True, ci_status=True, cloud_clone=True, draft_mr=True,
-                parse_mr_url=True, mr_refs=True, repo_visibility=True)
+                parse_mr_url=True, mr_refs=True, repo_visibility=True, mr_body_max_chars=65536)
 
     def parse_remote(self, url):
         text = str(url or "").strip()
@@ -79,10 +82,13 @@ class GitHubPlatform(Platform):
         return source, target
 
     def mr_command(self, source, target, title, body, draft=True):
-        """建草稿合并请求的 gh 参数形状。执行器不在这里找，避免平台层经 PATH 起程序。"""
+        """建草稿合并请求的 gh 参数形状。执行器不在这里找，避免平台层经 PATH 起程序。
+        正文的字节数不大（不超过 BODY_ARG_MAX）照旧 --body 参数；大了改走 --body-file -（标准输入），内容一字不差：一个参数超过约 128KB 时起进程就报 OSError。
+        """
         cmd = ["gh", "pr", "create"]
         if draft: cmd.append("--draft")
-        cmd += ["--head", source, "--title", title, "--body", body or title]
+        cmd += ["--head", source, "--title", title]
+        cmd += ["--body", body or title] if len((body or title).encode("utf-8")) <= BODY_ARG_MAX else ["--body-file", "-"]
         if target: cmd += ["--base", target]
         return cmd
 
@@ -91,6 +97,7 @@ class GitHubPlatform(Platform):
         if run is None: raise RuntimeError("GitHub merge-request creation needs an injected process runner")
         cmd = self.mr_command(source, target, title, body, draft)
         kw = {"capture_output": True, "text": True}
+        if len((body or title).encode("utf-8")) > BODY_ARG_MAX: kw.update(input=body or title, encoding="utf-8")   # 正文从标准输入给，按 UTF-8 写，不看实例的语言环境
         if cwd: kw["cwd"] = cwd
         r = run(cmd, **kw)
         out = (getattr(r, "stdout", "") + getattr(r, "stderr", "")).strip()

@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -480,7 +481,14 @@ class SandboxedMrTest(unittest.TestCase):
         box = tasks.sandbox(t)
         self.assertTrue(box, '沙箱要搭得起来：' + tasks.box_why(t))
         cmd = box + [sys.executable, str(h.inst / 'tasks.py'), 'mr', '--title', '沙箱标题', '--body', '沙箱正文', '--repo', str(repo), '--branch', 'bot/x', '--target', 'main']
-        r = subprocess.run(cmd, capture_output=True, text=True, env=h.env(), timeout=35)
+        # 6.1 起箱里看不见名字文件，私人信息交服务在箱外扫：线上是 bridge 的节拍办发件箱，这里起一个线程代替它
+        (h.inst / 'state' / 'tasks' / '1' / 'task.json').write_text(json.dumps({**t, 'title': '沙箱标题', 'status': 'running', 'turn': 1, 'requester': {'owner': True}, 'origin': {'key': 'x'}}, ensure_ascii=False), encoding='utf-8')
+        stop = threading.Event()
+        def serve():
+            while not stop.wait(0.2): tasks.outbox_drain(1)
+        th = threading.Thread(target=serve, daemon=True); th.start()
+        try: r = subprocess.run(cmd, capture_output=True, text=True, env=h.env(), timeout=35)
+        finally: stop.set(); th.join(5)
         h.assert_bait_clean()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.strip(), GH_URL)

@@ -181,10 +181,9 @@ def _cloud_poll(tid):
             tk.event(tid, "failed", T('结论：BLOCKED（云端说做完了，本机复跑验证命令没过：{0}）\n{1}\n\n云端的报告：\n{2}', t['verify'], out, tk.cut(body, 2500, True)))
             return True
         verdict = T('结论：PASS（云端做完，本机复跑验证命令通过：{0}）', t['verify'])
-    r = subprocess.run([sys.executable, os.path.abspath(tk.__file__), "mr", "--title", t["title"], "--body", tk.cut(body, 6000) or t["title"],
-                        "--branch", br] + (["--target", t["target"]] if t.get("target") else []),
-                       cwd=repo, capture_output=True, text=True)
-    mr = (r.stdout + r.stderr).strip()[-400:]
+    try:   # 服务替成员收尾自动建（auto）：标题或正文里的私人信息换成通用写法再建；拦下的话（分支名命中）整句给，不截
+        mr = tk.create_mr(["--title", t["title"], "--body", tk.cut(body, 6000) or t["title"], "--branch", br, "--repo", repo] + (["--target", t["target"]] if t.get("target") else []), auto=True).strip()
+    except SystemExit as e: mr = T('合并请求没建成：{0}', str(e))
     tk.update(tid, status="done", finished=time.time(), cloud=dict(c, after=head, closed=True))
     tk.event(tid, "done", T('{0}\n\n{1}\n\n合并请求：{2}', verdict, tk.cut(body, 3000, True), mr), body=tk.cut(body, 3000, True), note=T('{0}\n合并请求：{1}', verdict, mr))
     return True
