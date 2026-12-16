@@ -459,8 +459,7 @@ def own_private(ev, key):
 
 def session_key_private(key):
     """会话键是不是私聊：渠道和渠道前缀问登记表的能力表，不认写死的飞书写法（企微是 wx:p2p:、假 IM 是 fake:p2p:）。"""
-    try: _name, parts = br.channels.key_parts(key or "")
-    except Exception: return False
+    _name, parts = br.channels.key_parts(key or "")   # 只读登记表的能力表，认不出的键分段是它自己，不抛
     return bool(parts and parts[0] == "p2p")
 
 

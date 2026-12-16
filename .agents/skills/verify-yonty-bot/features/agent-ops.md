@@ -42,3 +42,4 @@
 - `tasks.py quiet` 只用于投递、回报这类没人在等话的轮次；人发来的消息不能用它当不回答的借口。
 - “服务没在跑”只表示真的连不上服务（#286）：服务在线但办这条命令时出错，回执要按“服务办这条时出错：<原因>”分类；连上了但等够时间没回话，要说“服务在跑但这条没回话（等了 N 秒），可能还在办，先别重交；用 tasks.py diag 看看”，都不能误报成服务没在跑；日志照记。验法在 `tests/test_ops_cmds.py` 的 `test_service_error_is_reported_as_error_not_as_down`、`tests/test_tasks.py` 的 `AskBridgeTimeoutTest`。成员引用、整批拒收和落盘原子性的验法在 `tests/test_ops_cmds.py` 的 `RecRefs` 一组。
 - `tasks.py cleanup` 和 `/task clean` 的清理由服务按任务记录把关（#262）：工作区有没提交改动就拒删，回执说人话、列头几个文件并给“让负责人提交 / 存档后清”两条路，不带 git 原话、完整路径或 `--force`；`/task clean 短名#N 存档后清` 只有主人能用，先把改动存成任务分支上的存档提交再删，存不成什么都不删。行为测试在 `tests/test_branches.py` 的 `CleanDirty`。
+- 主控代跑的 `tasks.py need`、`tasks.py tree` 读操作按这一轮说话人认能不能看（和本人发斜杠命令一个口径）：同事查别人发起的需求根只回“没有这件或不归你看”，查不到和不能看同一个说法；`member`、`project`、`hook`、`sched` 的 list 读法同样核一遍（同事不能看，主人在群里被请回私聊）。成员任务里按任务身份读自己这棵树的用法不变。行为在 `tests/test_ops_cmds.py` 的 `ControllerReadVisibility`。

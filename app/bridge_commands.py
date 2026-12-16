@@ -205,7 +205,7 @@ def can_see(t, ev):
     """这条任务能不能给发消息的人看：主人看全部；非主人只按服务认定的最初发起人认自己发起的那几件。
     不按任务落在哪个聊天看，也不按后来混进同一轮的话看：成员替人转手的活，发起人在自己的私聊里也看得到；
     同群别人发起的活不看。"""
-    return initiator_can_see(t, {"type": "human", "channel": ev.get("channel"), "id": ev.get("sender_id"), "owner": br.is_owner(ev)})
+    return br.initiator_can_see(t, {"type": "human", "channel": ev.get("channel"), "id": ev.get("sender_id"), "owner": br.is_owner(ev)})
 
 
 def can_steer(t, ev):

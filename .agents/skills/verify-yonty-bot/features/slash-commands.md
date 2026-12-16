@@ -238,3 +238,4 @@ chmod a-x "$CLAUDE_DIR/claude"   # 假 Claude 还在原处但不可执行：对�
 - `/allow` 不带参数由服务直接回用法（「写法：/allow pN（权限请求的编号）。」，`model_calls_added` 是 0），不当普通话发给主控；主人在群里发则被请移步私聊。`/why` 不带参数同样由服务直接回用法；验任务排队答案要带上编号：`/why proj#1`。
 - 没有 p1 这条请求时 `/allow p1` 也走服务直接答（「没有 p1 这条请求。」），这不是失败：它在告诉你编号过期或没建过。
 
+- 主人在群里点编号看明细（`/task info`、`/task brief`、`/why`、`/tree`）：任务是私聊里发起的（origin 是私聊，或它所在的需求根是私聊起源）只回一句“这件是私聊里派的，到私聊里看”，标题、任务书、原话不进群；群里发起的照旧能看。判私聊起源只走 `private_origin_task`（看 origin 的 chat_type）。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest`。
