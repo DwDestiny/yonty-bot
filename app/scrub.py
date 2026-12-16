@@ -24,8 +24,9 @@ TILDE = re.compile(r"(?<![\w<>.\-])~(?=/)" + TAIL)   # 以 ~ 开头的路径：�
 HOME_HEADS = ("/home", "/Users", "/root", "/tmp")   # 家目录和这几个目录下的一律当私人的：从目录头起整段换成家目录的记号
 FEISHU_ID = re.compile(r"\b(?:ou|oc|om|on)_\w{4,}")
 USER = re.compile(r"(?<![\w@])@[\w.\-]{2,}")
-# token=…、key: …、"api_key": "…"、Authorization: …：名字后面到行尾整段遮掉
-NAMED = re.compile(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*[\"']?\s*[=:]\s*)[^\n]*", re.I)
+# token=…、key: …、"api_key": "…"、Authorization: …：名字后面到行尾整段遮掉；
+# Python 异常类名（KeyError、SecretException 这类 XxxError/XxxException）是异常名，不是键名，后面的值不当成密钥整段遮掉
+NAMED = re.compile(r"((?P<name>(?:token|key|secret|passw(?:or)?d|authorization)[\w-]*)[\"']?\s*[=:]\s*)[^\n]*", re.I)
 AUTH = re.compile(r"(\b(?:bearer|basic)\s+)\S+", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 # 单独出现的常见令牌：认前缀加足够长的主体
@@ -62,13 +63,23 @@ def _private_re(home):
     return _PRIV[heads]
 
 
+def _named_sub(text):
+    """NAMED 的替换：异常类名后面不遮（真令牌留给 TOKEN 打码），其余照旧遮到行尾。"""
+    def repl(m):
+        name = m.group("name")
+        if name[:1].isupper() and name.endswith(("Error", "Exception")):
+            return m.group(0)
+        return m.group(1) + MASK
+    return NAMED.sub(repl, text)
+
+
 def scrub(text, lang="zh", instance=None, source=None, home=None):
     """一格文字换好记号、打好码再返回。instance、source 是实例目录和源码目录：连同后面的段整段换成各自的记号，不留后半段（以前只换前缀，
     <实例目录>/state/x 的后半段照留）。home 是家目录，不给就用现在的：以它和 HOME_HEADS 开头的路径整段换成家目录的记号。
     顺序是实例目录、源码目录先换（它们在家目录、临时目录下面的也换成自己的记号，比“家目录”说得清），再换其余以家目录开头的。"""
     s = str(text or "")
     s = URL.sub(lambda _: _tr("scrub.url_ph", lang), s)
-    s = NAMED.sub(r"\1" + MASK, s)
+    s = _named_sub(s)
     s = AUTH.sub(r"\1" + MASK, s)
     for path, key in ((instance, "scrub.instance_ph"), (source, "scrub.source_ph")):
         if path: s = re.sub(re.escape(str(path)) + EDGE + TAIL, lambda _, key=key: _tr(key, lang), s)
