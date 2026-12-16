@@ -544,6 +544,7 @@ TEXT = {
     "chat.stream_interrupted": {"zh": "已中断，见下条", "en": "Interrupted; continued in the next message"},
     "chat.member_conversation": {"zh": "成员对话", "en": "member conversation"},
     "hold.chat_count": {"zh": "对话 {count} 个", "en": "{count} chat turn|turns"},
+    "hold.private_count": {"zh": "私聊里派的 {count} 件", "en": "{count} assigned in a direct message"},
     "tasks.delivery_head": {"zh": "交付任务", "en": "Delivery tasks"},
     "tasks.own_head": {"zh": "你自己的任务（只列你发起的）：", "en": "Your tasks (only tasks you started):"},
     "tasks.chat_head": {"zh": "在对话的成员", "en": "Members in conversation"},

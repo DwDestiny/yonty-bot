@@ -3370,6 +3370,20 @@ class PrivateOriginDetailTest(unittest.TestCase):
         self.e.b.task_command(self.e.ev('/undo', chat='oc_p', chat_type='p2p'))
         self.assertEqual(len(voids(priv)), 1, '主人回到私聊照旧能撤')
 
+    def test_stop_and_resume_in_group_count_private_tasks_without_listing_them(self):
+        """/stop、/resume 在群里：私聊里派的任务照样停、照样复工，回执只报件数、不列它们的编号；主人私聊里照旧列编号。"""
+        priv = self.e.task(owner=True)
+        ref = self.t.ref(priv)
+        out = self.group_cmd('/stop')
+        self.assertEqual(self.t.load(priv['id'])['status'], 'waiting', '私聊里派的任务照样停')
+        self.assertIn('私聊里派的 1 件', out); self.assertNotIn(ref, out)
+        out = self.group_cmd('/resume')
+        self.assertEqual(self.t.load(priv['id'])['status'], 'approved', '私聊里派的任务照样复工')
+        self.assertIn('私聊里派的 1 件', out); self.assertNotIn(ref, out)
+        again = self.e.task(owner=True)
+        out = self.b.task_command(self.e.ev('/stop', chat='oc_p', chat_type='p2p'))
+        self.assertIn(self.t.ref(again), out, '主人私聊里照旧列编号'); self.assertNotIn('私聊里派的', out)
+
 
 class GroupBareCommandSweepTest(unittest.TestCase):
     """“漏写编号就落到列清单”扫一遍：登记表里的斜杠命令在群里只写动词（或动词加一个不是编号的词），主人的回执里
