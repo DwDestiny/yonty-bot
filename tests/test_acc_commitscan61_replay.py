@@ -99,6 +99,24 @@ class AccCommitScan61Replay(unittest.TestCase):
                if wf.commit_msg_hits(m, cfg, names)]
         self.assertEqual(bad, [])  # 约定7: 假名字表下真实 200 条不该误拦
 
+    # ---- 英文回执：改法里的换行要是真的换行，不能是字面量 \\n（否则命令行和后面的说明粘在一行，照抄跑不了）----
+    def test_english_push_receipt_recipe_uses_real_newlines(self):
+        cfg = json.loads((self.inst / "config.json").read_text(encoding="utf-8"))
+        cfg["language"] = "en"
+        (self.inst / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        self.commit("b", "x\n", "fix %s" % OWNER)
+        r = self.git("push", "-q", "origin", "HEAD:refs/heads/bot/en-tip")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("\\n", r.stderr)
+        self.assertIn("\ngit commit --amend -F", r.stderr)
+        self.git("checkout", "-q", "-B", "en-mid", "origin/main")
+        self.commit("m1", "1\n", "first %s" % OWNER)
+        self.commit("m2", "2\n", "second clean")
+        r = self.git("push", "-q", "origin", "HEAD:refs/heads/bot/en-mid")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("\\n", r.stderr)
+        self.assertTrue(any(l.startswith("GIT_SEQUENCE_EDITOR=") for l in r.stderr.splitlines()), r.stderr)
+
     # ---- 收窄后漏拦：真凭据点目录路径在括号、引号、Markdown 链接、汉字旁都要认出来（发帖、合并请求、推送共用一份判法）----
     CRED_PATH_CASES = ("密钥在 ~/.ssh/id_rsa", "备份在（~/.aws/credentials）", "口令在\"~/.gnupg/private-keys-v1.d/x\"",
                        "[密钥](~/.ssh/id_ed25519)", "配置在`~/.kube/config`", "中文紧挨着~/.docker/config.json后面")
