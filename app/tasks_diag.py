@@ -574,6 +574,7 @@ def diag_errors_text(days=7, detail=None, versions=False):
     selected.reverse()
     classes = {}
     startups = []
+    pre_startups = []
     lines_seen = 0
     prev_ts = last_ts = None
     epoch_cache = {}
@@ -611,6 +612,9 @@ def diag_errors_text(days=7, detail=None, versions=False):
                     ts, level, msg = part
                     if ts <= now_s and (last_ts is None or ts > last_ts): last_ts = ts   # 窗口以前的也算：整个窗口一行都没有时更要说
                     if ts < start_s or ts > now_s:
+                        if ts < start_s:
+                            st = _startup_of(ts, level, msg)
+                            if st: pre_startups.append(st)
                         flush(); started = False; prev_ts = None; continue
                     started = True
                     lines_seen += 1
@@ -639,15 +643,22 @@ def diag_errors_text(days=7, detail=None, versions=False):
         notes.append(tk.tr("diag.errors.note.silent", last=_short_dt(last_ts, cross_year)))
     # 启动记录按时间先后
     startups.sort(key=lambda x: x[0])
+    pre_startups.sort(key=lambda x: x[0])
     if startups:
         latest, startup_err = startups[-1], ""
+        if not pre_startups:   # 窗口起点在某个轮转文件里，更早文件里可能还有上一版启动记录
+            older_startup, older_err = _latest_startup_any(readable, start_s)
+            if older_startup and older_startup[0] < start_s:
+                pre_startups.append(older_startup)
+            if older_err: notes.append(older_err)
     else:
         latest, startup_err = _latest_startup_any(readable, now_s)
         if startup_err:
             notes.append(startup_err)
     win_versions = len({v for _, v in startups})
     win_startups = len(startups)
-    effective_startups = startups or ([latest] if latest else [])
+    effective_startups = (pre_startups + startups) if startups else ([latest] if latest else [])
+    effective_startups.sort(key=lambda x: x[0])
     rows = sorted(classes.values(), key=lambda r: (r["last"], r["counts"].get(r["last"][:10], 0), r["key"]), reverse=True)
     for row in rows:
         row["after"] = sum(1 for ts in row["times"] if ts >= latest[0]) if latest else 0
