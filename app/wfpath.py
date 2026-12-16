@@ -1341,10 +1341,10 @@ def commit_msg_why(rows, tip, base, limit=MSG_HITS_MAX, vis=""):
     shown = rows[:limit]
     listed = [T('提交 {0} 第 {1} 行：{2}', s, n, k) for s, n, k in shown]
     shas = list(dict.fromkeys(s for s, _n, _k in shown))
-    if shas == [tip]: how = T('怎么改（不开编辑器，只改提交说明，不动文件）：分支头 {0} 直接 git commit --amend -F <新的说明文件>（只改标题写 -m "新标题"）。', tip)
+    if shas == [tip]: how = T('怎么改（不开编辑器，只改提交说明，不动文件）：\ngit commit --amend -F <新的说明文件>\n（只改标题可以写 -m "新标题"；要改的就是分支头 {0}，不用 rebase。）', tip)
     else:
         sed = " ".join("-e 's/^pick {0}/edit {0}/'".format(s) for s in shas[::-1])   # 从旧到新，分支头排在最后
-        how = T('怎么改（不开编辑器，只改提交说明，不动文件）：GIT_SEQUENCE_EDITOR="sed -i {1}" git rebase -i {2}；每停在一个要改的提交上，git commit --amend -F <那个提交的新说明文件>，再 git rebase --continue，直到 rebase 结束（分支头 {0} 停在最后）。', tip, sed, base)
+        how = T('怎么改（不开编辑器，只改提交说明，不动文件）：\nGIT_SEQUENCE_EDITOR="sed -i {1}" git rebase -i {2}\n每停在一个要改的提交上：git commit --amend -F <那个提交的新说明文件>，再 git rebase --continue，直到 rebase 结束（分支头 {0} 停在最后）。', tip, sed, base)
     return (T('提交说明扫描：这次要推往公开仓库的提交，说明里带了实例的私人信息，没有推，分支和远端都没动：') + "\n"
             + "\n".join("- " + x for x in listed) + (T('\n（只列前 {0} 处，改完再推会接着报）', limit) if len(rows) > limit else "") + "\n"
             + how + T('主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带（代码块、行内代码、网址里也一样）。改完照常 git push，命中的提交还没推上去，不用强推。')

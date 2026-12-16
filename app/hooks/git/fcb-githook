@@ -174,6 +174,10 @@ def service_scan(w, commits, url, wait):
     按发件箱一行上限切段、一起写进去再一起等（总共最多 wait 秒），跟 tasks_finish._mr_scan_by_service 同一个办法；装不下、等不到回话、服务报错都按没推成拦下。"""
     ob = _load("outbox")
     tid = ob.in_box(ROOT)
+    if tid is None and os.environ.get("FCB_PUSH_SCAN_SERVICE"):   # 测试里 state 不是挂载点：按同一个办法找本任务的目录（只有一个数字目录才算）
+        try: ids = [d for d in os.listdir(os.path.join(ROOT, "state", "tasks")) if d.isdigit()]
+        except OSError: ids = []
+        tid = int(ids[0]) if len(ids) == 1 else None
     if tid is None: raise RuntimeError("inbox task dir not found")
     def size(items): return len(json.dumps({"rid": "0" * 32, "op": "push_scan", "url": url, "msgs": items}, ensure_ascii=False).encode())
     reqs, cur = [], []
