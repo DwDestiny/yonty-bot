@@ -157,6 +157,7 @@ class OwnerInitiatedTest(TB.ProductThreadsCase):
               'status': 'active', 'to': '主控', 'creator': {'owner': True, 'private': True, 'name': '小王', 'origin': {}},
               'created': time.time(), 'fails': 0, 'infra': 0, 'skips': 0, 'missing': 0, 'runs': 0}
         (sd / '2.json').write_text(json.dumps(sc, ensure_ascii=False), encoding='utf-8')
+        (sd / '2').mkdir(exist_ok=True); (sd / '2' / 'scope.json').write_text(json.dumps({'schedule': 'proj#S2', 'read': [str(h.e.repo)], 'tools': ['Read']}), encoding='utf-8')   # 建定时任务时服务必写的范围文件
         alerts = h.b.sch.tick(h.t._me(), now=time.time())
         self.assertEqual(alerts, [], '这场定时运行应当开得起来：' + repr(alerts))
         runs = [x for x in h.t.all_tasks() if x.get('schedule') == 'proj#S2']

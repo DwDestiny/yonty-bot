@@ -634,6 +634,9 @@ class ExactInput(TT.Base):
         self.ready_agy(); tk = self.t._me(); sched = self.t._mod('scheduler')
         sc = {'id': 77, 'ref': 'proj#S7', 'name': '老定时', 'title': '看数据', 'brief': '看数据', 'when': '每天', 'to': '', 'repo': str(self.e.repo), 'role': '开发', 'verify': 'true',
               'spec': {'min': 0, 'max': 0, 'kind': 'fixed'}, 'creator': {'origin': {'channel': 'feishu'}}, 'project': 'proj', 'agent': 'agy'}
+        for i in (77, 78):   # 建定时任务时服务必写的范围文件
+            sp = self.e.inst / 'state' / 'schedules' / str(i) / 'scope.json'; sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(json.dumps({'schedule': sc['ref'], 'read': [str(self.e.repo)], 'tools': ['Read']}), encoding='utf-8')
         self.pad_shared_under_limit('', tk.members.profile(tk, self.lead()))
         r = sched.fire(tk, sc)
         self.assertEqual(type(r).__name__, 'FireRefusal', r); self.assertIn('超过 agy 的', r.why); self.assertIn('精简', r.why)
