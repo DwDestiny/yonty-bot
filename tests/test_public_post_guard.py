@@ -316,11 +316,12 @@ class PrivateHitShapeTest(unittest.TestCase):
     def test_real_ids_and_paths_are_recognised(self):
         hexs = "aa00dc762c6c0cc68fa6e207b55c8e75"
         for s in ("ou_" + hexs, "人是ou_" + hexs[:8] + "已处理", "om_x100b" + hexs[:12], "on_" + hexs, "oc_" + hexs, "~/work/a", "在~/work/a", "~/文档/a",
-                  "/home/u1/x", "/home/u1", "/home/demo2/x", "/Users/me1/x", "/root/a", "/srv/bot-home/a", "~/.claude/projects/-home-u1-work-x/a.jsonl"):
+                  "/home/u1/x", "/home/u1", "/home/demo2/x", "/Users/me1/x", "/root/a", "/srv/bot-home/a", "~/.claude/projects/-home-u1-work-x/a.jsonl",
+                  "~/.claude/.credentials.json", "~/.ssh/id_rsa", "（~/.aws/credentials）", "~/.SSH/id_ed25519", "~/.config/gh/hosts.yml", "~/.kube/config"):
             with self.subTest(s): self.assertTrue(self.hit(s), s)
 
     def test_identifiers_common_dirs_and_examples_are_not_private(self):
-        for s in ("on_init", "on_message_receive", "on_step2", "om_spec", "~/.claude/settings.json", "~/.config/gh", "以 ~/ 开头", "`~/`", "/home/、/Users/、/root/ 开头",
+        for s in ("on_init", "on_message_receive", "on_step2", "om_spec", "~/.claude/settings.json", "~/.config/gh", "~/.ssh", "~/.local/share/yonty-bot/", "~/.bashrc", "以 ~/ 开头", "`~/`", "/home/、/Users/、/root/ 开头",
                   "~/<仓库>/a", "<家目录>/x", "/home/demo/x", "/Users/username/a", "a~/b"):
             with self.subTest(s): self.assertEqual(self.hit(s), [], s)
 

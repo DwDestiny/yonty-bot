@@ -43,6 +43,7 @@ class AccCommitScan61Replay(unittest.TestCase):
                     shutil.copy(f, self.inst / rel)
         os.symlink(APP / "platforms", self.inst / "platforms")
         os.symlink(HOOK, self.inst / "hooks" / "git" / "pre-push")
+        os.symlink(APP / "hooks" / "git_guard.py", self.inst / "hooks" / "git_guard.py")
         (self.inst / "config.json").write_text(
             json.dumps({"owner_name": OWNER, "workdir": str(self.root)}, ensure_ascii=False), encoding="utf-8")
         (self.state / "private-names.json").write_text(
@@ -97,6 +98,52 @@ class AccCommitScan61Replay(unittest.TestCase):
         bad = [(i, wf.commit_msg_hits(m, cfg, names)) for i, m in enumerate(msgs)
                if wf.commit_msg_hits(m, cfg, names)]
         self.assertEqual(bad, [])  # 约定7: 假名字表下真实 200 条不该误拦
+
+    # ---- 收窄后漏拦：真凭据点目录路径在括号、引号、Markdown 链接、汉字旁都要认出来（发帖、合并请求、推送共用一份判法）----
+    CRED_PATH_CASES = ("密钥在 ~/.ssh/id_rsa", "备份在（~/.aws/credentials）", "口令在\"~/.gnupg/private-keys-v1.d/x\"",
+                       "[密钥](~/.ssh/id_ed25519)", "配置在`~/.kube/config`", "中文紧挨着~/.docker/config.json后面")
+
+    def test_shared_judge_recognises_credential_dot_paths(self):
+        sys.path.insert(0, str(APP))
+        import wfpath as wf
+        cfg = {"owner_name": OWNER}
+        names = {"people": [COLLEAGUE], "groups": [GROUP]}
+        for s in self.CRED_PATH_CASES:
+            with self.subTest(s=s):
+                self.assertTrue([h for h in wf.post_private_hits(s, cfg, names) if h[3] == "path"], s)
+                self.assertTrue([h for h in wf.commit_msg_hits(s, cfg, names) if h[2] == "path"], s)
+
+    def test_push_blocks_credential_dot_paths(self):
+        self.commit("b", "x\n", "更新登录说明\n\n密钥在 ~/.ssh/id_rsa，备份在（~/.aws/credentials）。\n")
+        r = self.git("push", "-q", "origin", "HEAD:refs/heads/bot/cred")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("私人路径", r.stderr)
+        self.assertEqual(self.git("ls-remote", "--heads", str(self.bare), "refs/heads/bot/cred").stdout, "")
+
+    def test_post_guard_blocks_credential_dot_paths(self):
+        body = "更新说明：备份在（~/.aws/credentials），密钥在 ~/.ssh/id_rsa"
+        cmd = "gh issue create -R acme/widgets --title t --body " + json.dumps(body, ensure_ascii=False)
+        r = subprocess.run([sys.executable, str(self.inst / "hooks" / "git_guard.py")],
+                           input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(self.repo)}),
+                           capture_output=True, text=True,
+                           env=dict(self.env, FCB_CONFIG=str(self.inst / "config.json"), FCB_OWNER="1"),
+                           cwd=str(self.repo), timeout=30)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("私人路径", r.stderr)
+
+    def test_mr_blocks_credential_dot_paths(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import test_platforms
+        case = test_platforms.MrPublicPostGuardTest("test_private_hits_next_to_chinese")
+        case.setUp()
+        try:
+            case.visibility("a/b", "PUBLIC")
+            argv = case.mr(body=case.CLEAN + "\n\n密钥在 ~/.ssh/id_rsa，备份在（~/.aws/credentials）。\n")
+            with self.assertRaises(SystemExit) as c:
+                case.t.create_mr(argv)
+            self.assertIn("私人路径", str(c.exception.code))
+        finally:
+            case.doCleanups()
 
 
 if __name__ == "__main__":
