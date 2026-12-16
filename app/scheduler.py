@@ -599,9 +599,25 @@ def refresh_at_fire(tk, sc):
     fsio.write_json(os.path.join(DIR, str(sc["id"]), "scope.json"), scope, 1)
 
 
+class ScopeUnreadable(Exception):
+    """定时任务存的底稿范围文件读不了（坏了、删了、没权限读）：这一拍不建运行任务，tick 按人话暂停并提醒主人（schedule.scope_unreadable）。why 是说给主人的原因。"""
+    def __init__(self, why):
+        super().__init__(why); self.why = why
+
+
+def scope_unreadable_said(tk, sc, why):
+    """定时任务的底稿范围文件读不了时说给主人的话。跟任务开工前那句（tasks_run.scope_unreadable）共用一份拼法：谁的任务、哪个文件、原因；
+    后果和下一步按定时任务说：这一轮没开工、已先暂停；整份重交（tasks.py schedule --replace）会重写范围文件（scheduler.create 每次都重写），只恢复不会重写，
+    下一拍照样这样暂停。挂在成员身上、成员带权限的定时任务每次触发先按成员现在的权限重算范围（refresh_at_fire），重算了还读不了同样这样说。"""
+    sp = os.path.join(DIR, str(sc["id"]), "scope.json")
+    return tk.tr("scope.unreadable", who=tk.tr("schedule.who", ref=sc["ref"], name=disp_name(sc.get("name"))), path=sp, why=why,
+                 result=tk.tr("schedule.scope_unreadable.result"), next=tk.tr("schedule.scope_unreadable.next", ref=sc["ref"]))
+
+
 def fire(tk, sc, extra=""):
     refresh_at_fire(tk, sc)
     sp = os.path.join(DIR, str(sc["id"]), "scope.json")
+    if why := tk.scope_read_why(sp): raise ScopeUnreadable(why)   # 底稿范围文件坏了：不建运行任务（以前建任务冻结范围时抛原始 ValueError）
     pace = (T('\n最后单独起一行“[下次 N 分钟]”（或小时、天）说多久后再跑，服务夹在 {0} 分钟到 {1} 分钟之间；想更快要主人同意，慢下来随时可以。', sc['spec']['min'] // 60, sc['spec']['max'] // 60)) if sc["spec"]["kind"] == "self" else ""
     mm = tk.members   # “发给”存的是键（成员的）：范围文件照它给机器读；任务书里给人读的那句写它现在的名字
     shown_to = mm.shown_ref(tk, sc.get("to") or "")
@@ -673,6 +689,7 @@ def probe(tk, sc, alerts, now):
     """在沙箱里跑探针（方案 6.3、6.6）。返回读数 {"wake","level","summary","data"}；内容变了、坏了、跑不了返回 None。"""
     c = tk.CFG.get("schedules") or {}
     refresh_at_fire(tk, sc)
+    if why := tk.scope_read_why(os.path.join(DIR, str(sc["id"]), "scope.json")): raise ScopeUnreadable(why)   # 底稿范围文件坏了：不跑探针，tick 按范围文件读不了说
     if probe_sig(sc["probe"], sc["repo"]) != sc.get("probe_sig"):
         sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "probe_sig"; sc["paused_at"] = now
         tk.decide(T('停用探针'), schedule=sc["ref"], why=T('探针内容哈希变了，视为没批过'))
@@ -783,6 +800,11 @@ def tick(tk, now=None, upgrading=False):
                     if sc["spec"]["kind"] == "once": sc["status"] = "done"
                 changed = True
             if changed: _merge_save(tk, before, sc)
+        except ScopeUnreadable as e:   # 底稿范围文件坏了、删了、没权限读：不建运行任务，按类型说人话（不再归到“这一拍处理出错”甩原始 ValueError）
+            sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "scope_unreadable"; sc["paused_at"] = now
+            tk.decide("schedule_scope_unreadable", schedule=sc["ref"], path=os.path.join(DIR, str(sc["id"]), "scope.json"), why=e.why[:300])
+            alerts.append(scope_unreadable_said(tk, sc, e.why))
+            _merge_save(tk, before, sc)
         except Exception as e:
             why = f"{type(e).__name__}: {e}"
             sc["status"] = "paused"; sc["paused_by"] = tk.plabel("actor", "system", "zh"); sc["pause_reason"] = "tick_error"; sc["paused_at"] = now

@@ -1808,7 +1808,14 @@ TEXT = {
     "tasks.no_handover": {"zh": "结论：BLOCKED（没有可以接手的智能体；已试过：{tried}。{why}）", "en": "Conclusion: BLOCKED (no agent can take over; tried: {tried}. {why})"},
     "tasks.no_default_agent": {"zh": "结论：BLOCKED（没有可以接手的智能体：{why}）", "en": "Conclusion: BLOCKED (no agent can take over: {why})"},
     "tasks.failed_blocked": {"zh": "结论：BLOCKED（{why}）", "en": "Conclusion: BLOCKED ({why})"},
-    "tasks.scope_unreadable": {"zh": "{who}的权限范围文件读不了：不带范围不能开工，按失败交回。文件：{path}（{why}）。下一步：重新派一次（重做也行），服务会按现在的权限重新生成范围文件；只让这个任务接着干不会重新生成，还会这样失败。", "en": "The permission scope file of {who} cannot be read: the task cannot start without its scope and is handed back as failed. File: {path} ({why}). Next step: dispatch the task again (or redo it); the service then regenerates the scope file from the permissions in effect now. Merely letting this task continue does not regenerate it and fails the same way."},
+    # 范围文件读不了（任务开工前 tasks_run.scope_unreadable、定时任务到点 scheduler.fire 共用这一份拼法）：谁的任务、读不了、后果、哪个文件、原因、下一步。
+    # 后果和下一步各说各的；原因（文件不在了、没权限读、内容坏了）和“谁的、哪个文件”两边同一套。
+    "scope.unreadable": {"zh": "{who}的权限范围文件读不了：{result}。文件：{path}（{why}）。下一步：{next}", "en": "The permission scope file of {who} cannot be read: {result}. File: {path} ({why}). Next step: {next}"},
+    "tasks.scope_unreadable.result": {"zh": "不带范围不能开工，按失败交回", "en": "the task cannot start without its scope and is handed back as failed"},
+    "tasks.scope_unreadable.next": {"zh": "重新派一次（重做也行），服务会按现在的权限重新生成范围文件；只让这个任务接着干不会重新生成，还会这样失败", "en": "dispatch the task again (or redo it); the service then regenerates the scope file from the permissions in effect now. Merely letting this task continue does not regenerate it and fails the same way"},
+    "schedule.who": {"zh": "定时任务 {ref}「{name}」", "en": "scheduled task {ref} '{name}'"},
+    "schedule.scope_unreadable.result": {"zh": "这一轮没有开工，已先暂停", "en": "this run was not started and the schedule has been paused"},
+    "schedule.scope_unreadable.next": {"zh": "把这个定时任务整份重交一次（主控用 tasks.py schedule --replace {ref}），范围文件会按这次交的重写，重交后照常运行；只恢复（/schedule resume {ref}）不会重写文件，下一拍照样这样暂停", "en": "resubmit this schedule in full (the coordinator runs tasks.py schedule --replace {ref}); the scope file is rewritten from what is submitted and the schedule runs again. Merely resuming it (/schedule resume {ref}) does not rewrite the file, and the next run pauses the same way"},
     "tasks.box_failed": {"zh": "{who}要在沙箱里跑，可沙箱没搭成：{why}。按失败交回，不降级成只写在提示里", "en": "{who} must run in a sandbox, but the sandbox could not be set up: {why}. Hand back as failed; do not degrade this to a prompt-only rule"},
     "tasks.verify_box_failed": {"zh": "{who}的验证命令要在沙箱里跑，可沙箱没搭成：{why}", "en": "{who}'s verify command must run in a sandbox, but the sandbox could not be set up: {why}"},
     "tasks.lfs_missing": {"zh": "这个仓库用了 git-lfs（大文件存储），运行这台服务的机器上没装 git-lfs，工作树建不起来：在这台机器上装好 git-lfs，再重新派一次。git 的原话：{raw}", "en": "this repository uses git-lfs (large file storage) and git-lfs is not installed on the machine running this service: install it on this machine, then dispatch the task again. git's own words: {raw}"},

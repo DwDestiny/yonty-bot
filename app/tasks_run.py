@@ -18,7 +18,7 @@ import importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, t
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["unfinished_why", "round_err_tail", "shell_box_env", "shell_boundary_gate", "swap_plan", "git_config_gate_applies", "git_config_block", "task_who", "scope_unreadable", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["unfinished_why", "round_err_tail", "shell_box_env", "shell_boundary_gate", "swap_plan", "git_config_gate_applies", "git_config_block", "task_who", "scope_read_why", "scope_unreadable", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
 
 
 def attach_prompt(t):
@@ -951,18 +951,27 @@ def task_who(t):
     return T('这个任务')
 
 
-def scope_unreadable(t):
-    """带范围的任务开工前现读一遍范围文件（沙箱、钩子都按它拦）：读不了返回说给主人的原因，读得了、不带范围、或者只为搭沙箱写的范围
-    （box_scope，每次开工由服务现写）返回空串。原因分开说：文件不在了、没权限读、内容坏了。下一步只有重新派、重做管用：建任务时服务按现在的权限
-    重新生成范围（tasks.create → members.scope_file）；让同一个任务接着干不重新生成（ensure_task_scope 见已有范围就原样返回），还会这样失败。"""
-    if not t.get("scope") or t.get("box_scope"): return ""
+def scope_read_why(path):
+    """一份范围文件为什么读不了，说给主人的话（任务开工前 scope_unreadable、定时任务到点 scheduler.fire 共用这一份）：读得了返回空串。
+    原因分开说：文件不在了、没权限读、内容坏了（不是 JSON、不是对象）、别的读不了。"""
     try:
-        with open(t["scope"], encoding="utf-8") as f: json.load(f)
-    except PermissionError: why = T('没有权限读')
-    except OSError as e: why = T('文件不在了') if isinstance(e, FileNotFoundError) else T('读不了（{0}）', e.strerror or type(e).__name__)
-    except (ValueError, RecursionError): why = T('内容坏了，不是完好的范围文件')
-    else: return ""
-    return tk.tr("tasks.scope_unreadable", who=tk.task_who(t), path=t["scope"], why=why)
+        with open(path, encoding="utf-8") as f: sc = json.load(f)
+    except PermissionError: return T('没有权限读')
+    except OSError as e: return T('文件不在了') if isinstance(e, FileNotFoundError) else T('读不了（{0}）', e.strerror or type(e).__name__)
+    except (ValueError, RecursionError): return T('内容坏了，不是完好的范围文件')
+    return "" if isinstance(sc, dict) else T('内容坏了，不是完好的范围文件')
+
+
+def scope_unreadable(t):
+    """带范围的任务开工前现读一遍范围文件（沙箱、钩子都按它拦）：读不了返回说给主人的原因（tasks_run 和定时任务到点共用一份拼法：谁的、
+    哪个文件、原因、后果、下一步），读得了、不带范围、或者只为搭沙箱写的范围（box_scope，每次开工由服务现写）返回空串。
+    下一步只有重新派、重做管用：建任务时服务按现在的权限重新生成范围（tasks.create → members.scope_file）；让同一个任务接着干不重新生成
+    （ensure_task_scope 见已有范围就原样返回），还会这样失败。"""
+    if not t.get("scope") or t.get("box_scope"): return ""
+    why = tk.scope_read_why(t["scope"])
+    if not why: return ""
+    return tk.tr("scope.unreadable", who=tk.task_who(t), path=t["scope"], why=why,
+                 result=tk.tr("tasks.scope_unreadable.result"), next=tk.tr("tasks.scope_unreadable.next"))
 
 
 def _run(tid):
