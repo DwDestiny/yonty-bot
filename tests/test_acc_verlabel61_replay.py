@@ -49,7 +49,9 @@ class OldRecordWithoutFrom(unittest.TestCase):
 
 class RollbackReceiptNoPlaceholder(H.Base):
     """新服务起不来、退回上一版以后发给主人的回执（test_hot_update.SwitchTest.test_unhealthy_goes_back_by_entry 的写法）：
-    原因里不能带着没填的占位符（现在写着“新版本起不来，已回到原来的版本。\\n{} 下一步：…”）。"""
+    原因里不能带着没填的占位符（现在写着“新版本起不来，已回到原来的版本。\\n{} 下一步：…”）。
+    记录里的 old、new 只能是占位值：upgrade.py 的 rollback() 会照着 old 对 meta["source"] 指的仓库 git reset --hard，
+    夹具实例的 source 就是本仓库，写真提交号会把跑测试的工作树重置回去。"""
 
     def test_rollback_reason_has_no_leftover_placeholder(self):
         up = H.load_up(self.inst); restarts, health = [], [False, True]
@@ -57,8 +59,8 @@ class RollbackReceiptNoPlaceholder(H.Base):
         up.healthy = lambda *a, **k: health.pop(0) if health else True
         meta = json.loads((self.inst / 'yonty-bot.json').read_text()); prev = os.readlink(self.inst / 'current')
         f = Path(self.b.UPGRADE_FILE); f.parent.mkdir(exist_ok=True)
-        s = dict(status='announce', token='t', announced=True, prev=prev, old=OLD_MAIN, new=NEW, origin=ORIGIN,
-                 **{'from': '6.0.0', 'to': '6.0.0'}, from_builds=25, from_commit=OLD_MAIN, to_builds=27, to_commit=NEW)
+        s = dict(status='announce', token='t', announced=True, prev=prev, old='a', new='a', origin=ORIGIN,
+                 **{'from': '6.0.0', 'to': '6.0.0'}, from_builds=25, to_builds=27)
         f.write_text(json.dumps(s)); up.backup(); up.switch(s, meta)
         self.assertEqual((json.loads(f.read_text())['status'], restarts[-1] == prev), ('rolled_back', True))
         n = len(self.e.sent); self.b.upgrade_tick()
