@@ -3004,7 +3004,11 @@ def trigger_add(tk, req, ctx, creator):
             kind = srcs[req["source"]].get("kind") or ""
             platform = tk.platforms.get(kind) if tk.platforms and kind in tk.platforms.PLATFORMS else None
             if not platform or not platform.caps.review_events: return False, T('评审成员只接 GitHub 的来源（来源的 kind 写 github）：它按合并请求事件的形状挑要评的')
-        kw = dict(member=m["name"], session=sess, origin=dict(tk.origin_place(dict(tk.owner_home(), **(creator.get("origin") or {})))))   # 缺省形状只有 owner_home 一份；落盘那一刻补齐
+        cr = dict(creator or {})
+        if cr.get("origin") is not None: cr["origin"] = dict(tk.origin_place(cr.get("origin")))
+        if caller: cr.update(owner=False, private=False, name=caller, member=caller)   # 成员自己挂的：创建者记成员，触发出来的活不按主人链免批
+        kw = dict(member=m["name"], session=sess, creator=cr,
+                  origin=dict(tk.origin_place(dict(tk.owner_home(), **(creator.get("origin") or {})))))   # 缺省形状只有 owner_home 一份；落盘那一刻补齐
         if key:
             spec = {"kind": "source", "member": m["name"], "project": m.get("project") or "w", "source": req["source"],
                     "match": req.get("match") or "", "note": brief[:500], "session": sess}

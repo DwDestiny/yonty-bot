@@ -457,6 +457,13 @@ def own_private(ev, key):
     return (key or "") in {br.session_key(ev), br.channels.of(ev).owner_session_key()}
 
 
+def session_key_private(key):
+    """会话键是不是私聊：渠道和渠道前缀问登记表的能力表，不认写死的飞书写法（企微是 wx:p2p:、假 IM 是 fake:p2p:）。"""
+    try: _name, parts = br.channels.key_parts(key or "")
+    except Exception: return False
+    return bool(parts and parts[0] == "p2p")
+
+
 def answer(ev, rid):
     """人对某条投递的回复：原样进发送方任务的收件箱（不经主控，不花 token）；发送方是会话的，排进那个会话。记下了才标已回。"""
     tk = tasks._me()
@@ -781,7 +788,7 @@ def _delivery_turn(ev):
     o_owner, bk = all(tasks.dl.vouched_owner(r) for r in batch), key or ""   # 主人身份只认 bridge 自己写的记录（签名），不信记录里的字
     im = rec.get("im")
     if any(r.get("im") for r in batch): o_owner = bool(o_owner and im and len(batch) == 1 and br.own_private(im, key))   # 人答复叫起来的：只有主人自己私聊会话的请求、在同一个私聊里答复的
-    o_priv, chat_id = o_owner and (bool(im) or bk.startswith("p2p:")), im["chat_id"] if im and o_owner else (br.origin_chat(tasks.origin_place(t.get("origin"), t)) if t else (rec.get("src_im") or {}).get("chat_id") or bk.split(":", 1)[-1])
+    o_priv, chat_id = o_owner and (bool(im) or br.session_key_private(bk)), im["chat_id"] if im and o_owner else (br.origin_chat(tasks.origin_place(t.get("origin"), t)) if t else (rec.get("src_im") or {}).get("chat_id") or bk.split(":", 1)[-1])
     hop = max(r.get("hop") or 0 for r in batch)
     prompt = "\n\n".join(
         T('[投递 来自 {0} · {1}{2}]\n{3}', r['from'].get('label', r['from'].get('ref')), r['kind'], T(' · 要回复') if r.get('need') else '', r['text'])

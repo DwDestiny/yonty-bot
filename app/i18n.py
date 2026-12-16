@@ -1038,6 +1038,8 @@ TEXT = {
     "task.coworker.pending": {"zh": "已请{owner}批准（权限请求 {pid}），批了就开工（任务 {ref}）。", "en": "The {owner} has been asked for approval (permission request {pid}); work starts once approved (task {ref})."},
     "task.coworker.pending.short": {"zh": "已请{owner}批准（{pid}）", "en": "The {owner} has been asked for approval ({pid})"},
     "task.coworker.pending.nopid": {"zh": "已请{owner}批准", "en": "The {owner} has been asked for approval"},
+    "task.private_origin_group": {"zh": "这件是私聊里派的，到私聊里看。", "en": "This was assigned in a direct message; view it there."},
+    "task.not_visible": {"zh": "没有这件或不归你看。", "en": "No such item, or it is not visible to you."},
     "task.member_slot.wait": {"zh": "{ref}（{title}）已批准，但还没派出去：{why}。它排队等成员空位，空出来就开工，不会丢。", "en": "{ref} ({title}) has been approved but is not dispatched yet: {why}. It is queued for a member slot and will start when one frees up; it is not lost."},
     "task.member_slot.approved_waiting": {"zh": "批了，{ref} 排队等成员空位，空出来就开工。", "en": "Approved. {ref} is queued for a member slot and will start when one frees up."},
     "task.member_slot.ready": {"zh": "成员空位出来了，{ref}（{title}）排上了，开工后在这儿报进度。", "en": "A member slot is free now. {ref} ({title}) is queued and will report progress here once it starts."},

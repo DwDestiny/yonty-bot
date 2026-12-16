@@ -234,8 +234,12 @@ def who(tk, sender):
         if not chain and rq.get("id") == "schedule" and t.get("schedule"):   # 定时运行按建它的人认：主人建的算主人这条链（范围里的动作是主人给的）
             sc = tk._mod("scheduler").by_ref(t["schedule"]) or {}
             chain = bool((sc.get("creator") or {}).get("owner"))
-        elif not chain and rq.get("id") == "trigger" and m and tk.members.get(tk, m):   # 成员的触发器：成员只能在主人私聊这条链上建
-            chain = True
+        elif not chain and rq.get("id") == "trigger" and m and tk.members.get(tk, m):
+            ini = tk.clean_initiator(t.get("initiator"))
+            ref = ini.get("ref") if ini.get("type") == "webhook" else ""
+            w = next((x for x in tk._mod("webhook").watches(tk.ROOT) if x.get("ref") == ref), None) if ref else None
+            cr = (w or {}).get("creator") if isinstance((w or {}).get("creator"), dict) else {}
+            chain = bool(cr.get("owner")) if "owner" in cr else True   # 老触发器和老任务没记创建者：沿用原来的主人链口径，不让现有触发突然停掉
         return m, chain, ag, {"task": t.get("id")}
     return "主控", bool(s.get("owner")), "claude", {"sender": s}
 

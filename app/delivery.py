@@ -92,7 +92,13 @@ def _next_id(tk, recs):
 
 def origin_key(t, tk):
     o = tk.origin_place(t.get("origin"), t)
-    return o.get("key") or (("p2p:" if o.get("chat_type") == "p2p" else "grp:") + o.get("chat_id", ""))
+    if o.get("key"): return o["key"]
+    try:
+        chans = tk._channels() if callable(getattr(tk, "_channels", None)) else None
+        ch = chans.of(o) if chans else None
+        if ch: return ch.session_key(o)   # 缺 key 的老记录按渠道对象拼：企微、假 IM 都带自己的渠道前缀
+    except Exception: pass
+    return ("p2p:" if o.get("chat_type") == "p2p" else "grp:") + o.get("chat_id", "")
 
 
 def task_sender(tk, t):
