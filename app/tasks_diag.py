@@ -332,7 +332,7 @@ def _replace_prefix(text, prefix, ph):
 
 
 def _scrubbed_detail(lines):
-    text = "\n".join(lines)
+    text = "\n".join(str(x).rstrip("\r\n") for x in lines)
     inst_ph = tk.i18n.tr(tk.LANG, "scrub.instance_ph")
     src_ph = tk.i18n.tr(tk.LANG, "scrub.source_ph")
     home_ph = tk.i18n.tr(tk.LANG, "scrub.home_ph")
