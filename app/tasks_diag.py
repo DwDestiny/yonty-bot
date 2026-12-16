@@ -372,6 +372,28 @@ def _epoch(ts, cache):
     return v
 
 
+def _epoch_candidates(ts, cache):
+    """日志时间戳（系统本地时间）所有可能的 epoch：平常一个，夏令时回拨那一小时两个；同一天没切换时按零点加秒数。"""
+    key = "c" + ts
+    v = cache.get(key)
+    if v is not None: return v
+    d = ts[:10]
+    info = cache.get(d)
+    if info is None:
+        base = tk.tz.parse_system_naive(d + " 00:00:00", "%Y-%m-%d %H:%M:%S")
+        same = tk.tz.parse_system_naive(d + " 23:59:59", "%Y-%m-%d %H:%M:%S") == base + 86399
+        info = (base, same)
+        cache[d] = info
+    base, same = info
+    hh, mm, ss = int(ts[11:13]), int(ts[14:16]), int(ts[17:19])
+    if same and hh <= 23 and mm <= 59 and ss <= 59:
+        v = (base + hh * 3600 + mm * 60 + ss,)
+    else:
+        v = tk.tz.parse_system_naive_candidates(ts, "%Y-%m-%d %H:%M:%S")
+    cache[key] = v
+    return v
+
+
 def _date_list(start_ts, end_ts):
     out = []
     t = start_ts
@@ -593,8 +615,9 @@ def diag_errors_text(days=7, detail=None, versions=False):
                     started = True
                     lines_seen += 1
                     if prev_ts is not None:
-                        delta = _epoch(ts, epoch_cache) - _epoch(prev_ts, epoch_cache)
-                        if delta > _GAP_S or delta < 0:
+                        prev_cands = _epoch_candidates(prev_ts, epoch_cache)
+                        cur_cands = _epoch_candidates(ts, epoch_cache)
+                        if not any(0 <= cur - prev <= _GAP_S for prev in prev_cands for cur in cur_cands):
                             broken.append((prev_ts, ts))
                     prev_ts = ts
                     flush()
