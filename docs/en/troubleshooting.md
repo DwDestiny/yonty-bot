@@ -129,14 +129,25 @@ Use the `curl` command in section 3 of [webhook.md](../webhook.md) (Chinese) on 
 - Why: the service checks PATH for the commands in `app/deps.json`. `/upgrade` checks the new version's list. If the new version requires one more command, the old version keeps running but is not upgraded.
 - What to do: install the commands shown after “install: …”. For the list, see section 5 of [setup.md](setup.md). If a command is installed into a later-added directory such as `~/.local/bin`, rerun `python3 scripts/scaffold.py <instance-directory>` to update the service PATH, then restart the service. When this item disappears from `/status`, send `/upgrade` again.
 
-## 12. “Old turn discarded” and “startup interrupted; requeued” in the log
+## 12. Classifying service errors by date and type
+
+Service log `logs/bridge.log` (together with rotated `bridge.log.1`, `.2`, …) `ERROR`/`CRITICAL` lines and the Tracebacks after them no longer need to be read by hand:
+
+- The owner sends `/status --errors` in a direct message, or runs `python3 tasks.py diag --errors [--days 7] [--detail number] [--versions]` on the service machine; the coordinator can also run the same command during the owner's direct-message turn. The default window is 7 days and the maximum is 60 days, counted by the timestamp on each log line.
+- The first output line is the summary: the window in days, how many types and times of service error, how many versions and startups the window saw, and whether anything appeared after the latest startup (and how many types and times); if no startup record is found it says “Could not find the latest startup time.” The second line says the time viewed up to, how many lines were read in the window, and the earliest day the log goes back to; missing or unreadable logs, a missing rotation, discontinuous timestamps, or the last log line being more than a day old follow as a “note”, written as “the last log line is from …, nothing since”. Startup times by version are not listed by default; add `--versions` to list them before the table.
+- Then comes the “type × date” count table, ordered by most recent occurrence: each row gives the number, type and location, total count, which days and how many times on each, the last time, and the version at that last time; if it also appeared after this startup it adds “, N time|times since this startup”. When there are more than 5 days it lists only the most recent 5 and says how many more days there are. At most 15 types are listed; if there are more it says how many types and occurrences remain.
+- The classification key is the exception type plus the last location in this product's code (`file:function`, without line number or release directory prefix); an `ERROR`/`CRITICAL` without a Traceback is classified by its log text, with numbers, hashes and times normalized.
+- By default only the type and location are shown, not the exception text. To see the latest traceback for one type, add `--detail number` (the row number in the table); the output goes through `scrub` redaction and the home directory is written as `~`. It is not available to member tasks; like the existing `diag`, it is only given in the owner's direct message.
+- Missing or unreadable logs, a missing rotation, or a break in timestamps are written in the second line's “note” and are not treated as “no errors in the window”.
+
+## 13. “Old turn discarded” and “startup interrupted; requeued” in the log
 
 - What you see: `/why <short-name>#N` or `state/decisions.jsonl` contains “old turn discarded”, with a reason such as “this is turn N, but this process is running turn M”, or “the closing marker for cloud branch head … is …, while this turn is turn=N”.
 - Why: an old turn of the same task is still running or arrived late (service restart, an unclean stopped unit, or a cloud routine handed back late), and the service has already started a new turn. The old turn's result and report are discarded and cannot overwrite the new turn. See section 3.2 of [tasks.md](../tasks.md) (Chinese).
 - What to do: usually nothing; watch the new turn's result. If it happens repeatedly for the same task, inspect `systemctl --user list-units '<service-name>-task-*'` for old units that cannot stop.
 - “Startup interrupted; requeued”: when a turn is being started, the service restarts halfway or the unit does not start. The service requeues it, at most 2 times. If it still cannot start on the third try, the task is marked interrupted. Troubleshoot the service and systemd as in section 4.
 
-## 13. Cannot switch to agy, or agy reports “rules file is N bytes, over agy's 24 KB limit” and does not start
+## 14. Cannot switch to agy, or agy reports “rules file is N bytes, over agy's 24 KB limit” and does not start
 
 - What you see: `/model controller agy` replies “not switching yet: Antigravity cannot hold the coordinator's rules file…”, and the switch does not happen. Or agy is already the coordinator, and one turn replies “the coordinator's agy did not start this turn: rules file is N bytes, over agy's 24 KB limit…”. Or a task assigned to agy reports the same sentence. At startup, the service may also send you one private message: “startup health check: some rules files do not fit”.
 - Why: agy truncates the rules file at 24 KB by byte count (tested on 2026-12-05), so the rules after that point cannot be read. The service does not let it work with truncated rules. It refuses before switching. If agy is already in use, that turn does not start, and the service does not silently switch to another agent. The default instance (with unchanged rules) is under 22 KB and does not hit this. If you hit it, the rules or standing prompts have grown.
@@ -145,7 +156,7 @@ Use the `curl` command in section 3 of [webhook.md](../webhook.md) (Chinese) on 
   2. Task using agy: the task version contains only the principles, sections selected by `rules.shared`, the member profile, standing prompts and the product-docs list. Check whether the sections selected by `rules.shared` are too long, or whether a standing prompt is too long.
   3. A task version over 12 KB but below 24 KB is not rejected. It only leaves a “rules too long” entry in `/why` and `state/decisions.jsonl`.
 
-## 14. Assignment or handoff is rejected with “project X has no lead yet; work cannot start”
+## 15. Assignment or handoff is rejected with “project X has no lead yet; work cannot start”
 
 - What you see: `dispatch` or `handoff` replies “ask the owner to assign a lead first”, and no task is created.
 - Why: since 5.0, every project needs one lead (a member). Without one, work does not start. During upgrade, one is selected or created by rule. A new repository does not have one before its first assignment.
@@ -156,7 +167,7 @@ Use the `curl` command in section 3 of [webhook.md](../webhook.md) (Chinese) on 
 - Another rejection: X in `handoff --project X` is not an existing project. The reply is “there is no project X; available: …; write a project short name or repository path”. Rewrite it as a project short name (inspect `tasks.py project --do list`) or a repository path and hand it off again.
 - After upgrade, members marked “goal missing” in the member list need `tasks.py member --do set --name <name> --objective <goal>`.
 
-## 15. Feishu menu taps do nothing, or cards have no buttons
+## 16. Feishu menu taps do nothing, or cards have no buttons
 
 - Menu taps do nothing: the developer console has not subscribed to `application.bot.menu_v6`, or the menu item's response action is not “push event”, or the event_key is wrong (it must be `members`, `projects`, `todo`, `tasks` or `more`). Publish a new version after every change. In `logs/bridge.log`, search `[lark-menu]` to see whether the receiving process started, and `menu key ignored` to see which key arrived.
 - The menu replies with text instead of a card: the receiving process for card buttons is not running (`card.action.trigger` is not subscribed). In this case the service does not send buttons because nobody would receive the tap. Search `[lark-card]` in the log.
