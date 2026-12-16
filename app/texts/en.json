@@ -581,6 +581,7 @@
   "{0}·定时": "{0}·scheduled",
   "{0}·评审": "{0}·review",
   "{0}会话里的{1}": "{1} in the {0} session",
+  "{0}动作 {1}，服务已执行（{2}，退出码 {3}）：": "{0}: action {1} was run by the service ({2}, exit code {3}):",
   "{0}动作 {1}，服务已执行（{2}，退出码 {3}）：\n{4}": "{0}: action {1} was run by the service ({2}, exit code {3}):\n{4}",
   "{0}失败，claude 退出码 {1}。": "{0} failed with claude exit code {1}.",
   "{0}对这些路径设了“总是允许”，服务已经替你读好，内容在": "{0} set \"always allow\" for these paths, and the service has already read them for you. The content is at the start of ",
