@@ -895,6 +895,45 @@ class MrPublicPostGuardTest(TasksCase):
         with mock.patch.object(self.t.outbox, 'in_box', return_value=7), mock.patch.object(self.t.outbox, 'request', return_value={'ok': True, 'msg': ''}):
             self.assertEqual(self.t.create_mr(argv), self.CREATED)
 
+    def test_big_github_body_goes_by_stdin_and_oversize_body_is_refused_before_gh(self):
+        """正文超过 BODY_ARG_MAX 字节：gh 的参数从 --body 换成 --body-file -，正文从标准输入给，一字不差；小正文照旧 --body、不起标准输入。
+        GitHub 正文上限 65536 个字符：过了建之前就拒（说清现在多少字、上限多少、删短再跑），不起 gh；正好 65536 建成。云效没有上限的依据，不拦。"""
+        self.visibility('a/b', 'private')   # 私有仓库：不扫，正文原样给 gh
+        big = '中文日志行\n' * 10900   # 6.5 万字、174KB：在 GitHub 正文上限以内，超过一个参数能放的 128KB
+        calls = self.fake_run(lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout='https://github.com/a/b/pull/12\n', stderr=''))
+        self.assertEqual(self.t.create_mr(self.mr(body=big)), self.CREATED)
+        cmd, kw = calls[-1]
+        self.assertEqual(cmd[cmd.index('--body-file'):], ['--body-file', '-']); self.assertNotIn('--body', cmd)
+        self.assertEqual((kw['input'], kw['encoding']), (big, 'utf-8'))
+        f = self.root / 'big.md'; f.write_text(big, encoding='utf-8')
+        self.assertEqual(self.t.create_mr(['--title', '标题', '--body-file', str(f), '--repo', str(self.repo), '--branch', 'bot/x-1']), self.CREATED)
+        self.assertEqual((calls[-1][0][-2:], calls[-1][1]['input']), (['--body-file', '-'], big))
+        self.t.create_mr(self.mr(body='短正文\n')); cmd, kw = calls[-1]
+        self.assertEqual(cmd[cmd.index('--body'):], ['--body', '短正文\n']); self.assertNotIn('input', kw); self.assertNotIn('--body-file', cmd)
+        exact = '字' * 65536   # 正好是上限：建成
+        self.assertEqual(self.t.create_mr(self.mr(body=exact)), self.CREATED); self.assertEqual(calls[-1][1]['input'], exact)
+        n = len(calls); why = self.refused(self.t, self.mr(body=exact + 'x'))   # 多一个字符：建之前就拒
+        self.assertIn('最多 65536 个字符，现在有 65537 个', why); self.assertIn('删短再跑', why); self.assertEqual(len(calls), n)
+        http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7, 'detailUrl': 'https://codeup.example/mr/7'}]); self.origin(CU_URL)
+        self.assertTrue(self.t.create_mr(self.mr(branch='bot/x', body='字' * 70000)).startswith('草稿合并请求 !7'))
+        self.assertEqual(http[-1][4]['description'], '字' * 70000)   # 云效照旧经接口建，不按 GitHub 的上限拦
+
+    def test_agent_publish_receipt_never_echoes_a_branch_name_that_was_blocked(self):
+        """服务替成员收尾自动建（tasks.agent_publish）：拦的是源分支名时，回执说“这个任务的分支”，不带原分支名（分支名里就是私人信息）；
+        别的原因没建成照旧说分支名，建成了照旧。"""
+        self.visibility('a/b', 'PUBLIC')
+        bad = 'bot/x-' + self.GROUP
+        self.git_in('checkout', '-q', '-b', bad); self.git_in('push', '-q', 'origin', bad); self.git_in('checkout', '-q', '-b', 'bot/x-ok'); self.git_in('push', '-q', 'origin', 'bot/x-ok')
+        t = {'id': 9, 'repo': str(self.repo), 'branch': bad, 'title': '标题', 'base': 'origin/main', 'status': 'running'}
+        out = self.t.agent_publish(t, self.CLEAN)
+        self.assertIn('源分支名里有群名', out); self.assertIn('这个任务的分支', out); self.assertNotIn('服务已推送分支 ', out)
+        for s in self.secrets(): self.assertNotIn(s, out)
+        (self.inst / 'state' / 'private-names.json').write_text('not json', encoding='utf-8')
+        out = self.t.agent_publish(dict(t, branch='bot/x-ok'), self.CLEAN)
+        self.assertIn('服务已推送分支 bot/x-ok，合并请求没建成：', out); self.assertNotIn('这个任务的分支', out)
+        (self.inst / 'state' / 'private-names.json').unlink()
+        self.assertIn('服务已推送分支并建草稿合并请求：', self.t.agent_publish(dict(t, branch='bot/x-ok'), self.CLEAN))
+
     def test_service_side_of_mr_scan_reads_the_real_names_and_never_exits(self):
         """服务这边办发件箱的 mr_scan（mr_scan_wire）：箱外读得到名字文件，按同一份判法回原因；没命中、私有仓库回空串。
         名字文件坏了回拦下的话而不抛 SystemExit（这是在服务的发件箱里跑的，抛出去会打断巡检）；字段不对才报错。"""

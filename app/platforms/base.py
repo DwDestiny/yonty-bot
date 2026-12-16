@@ -31,6 +31,7 @@ class Caps:
     parse_mr_url: bool = False
     mr_refs: bool = False
     repo_visibility: bool = False   # 查得到仓库对不对外公开（gh repo view），发帖护栏用
+    mr_body_max_chars: int = 0   # 合并请求正文的字符上限，有出处才写（GitHub 65536）；0 是没有依据，不拦
 
 
 @dataclass(frozen=True)

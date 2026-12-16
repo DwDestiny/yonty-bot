@@ -17,7 +17,7 @@ import hashlib, json, logging, os, re, shlex, subprocess, sys, time
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, gate = tk.agents, tk.fsio, tk.gate   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "mr_scan_wire", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
+__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "mr_scan_wire", "mr_why_branch", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
 
 
 def guard_check(cmd, t):
@@ -362,6 +362,11 @@ def _mr_private_why(url, branch, target, title, body, platform, names, public=No
     return T('公开仓库的合并请求没建：标题、分支名和正文里不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。改完重跑这条命令就能建，分支和已推的代码没动。', T('；').join(where))
 
 
+def mr_why_branch(why):
+    """拦下的原因（_mr_private_why 的话）里有没有“源分支名里有…”这一处。分支名改不了：命中时服务给成员的回执里不能再带原分支名（tasks.agent_publish）。"""
+    return T('源分支名里有') in str(why or "")
+
+
 def _mr_scan(url, branch, target, title, body, platform, auto):
     """create_mr 发请求之前的那一道：公开仓库扫标题、分支名和正文里的私人信息，返回 (拦下的原因， 建的时候用的标题, 正文, 换过的是哪几类)。
     auto（服务替成员自动建：agent_publish、云端收尾）：标题和正文是服务从总结里拿来的，成员没机会改，命中时按类别换成通用写法再建（wfpath.post_private_clean），
@@ -447,6 +452,8 @@ def create_mr(argv, owner=False, auto=False):
         sys.exit(tk.i18n.tr("zh", "platform.unsupported_host", host=_remote_host(url, m)))   # 照迁移前只出中文：这条命令其余的文字还没进 i18n
     why, title, body, fixed = _mr_scan(url, branch, a.target, a.title, body, platform, auto)   # 发请求之前最后一道：拦下时分支和已推的代码不动
     if why: sys.exit(why)
+    if platform.caps.mr_body_max_chars and len(body or title) > platform.caps.mr_body_max_chars:   # 平台有出处明确的正文上限：建之前就拒，不把平台的报错原样甩出来
+        sys.exit(T('{0} 的合并请求正文最多 {1} 个字符，现在有 {2} 个，没建。把正文删短再跑；分支和已推的代码没动。', getattr(platform, "label", platform.name), platform.caps.mr_body_max_chars, len(body or title)))
     text = platform.create_mr(url, branch, a.target, title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=_plat_cfg()).text
     return text + ("\n" + T('标题或正文里的私人信息（{0}）已换成通用写法。', T('、').join(fixed)) if fixed else "")
 
