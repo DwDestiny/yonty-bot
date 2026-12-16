@@ -252,17 +252,21 @@ def _internal_read_refusal(op, speaker):
     """主控代查内部清单时，和同一个人自己发斜杠命令一个口径：非主人不能看；主人在群里被请回私聊。
     没有这一轮说话人的自动化轮次返回空串，沿用原来的服务内部链口径。"""
     if not speaker: return ""
-    thing = {"member": "/members", "project": "/projects", "hook": "/webhook", "sched": "/schedules"}.get(op, "/" + op)
+    thing = {"member": "/members", "line": "/members", "trigger": "/members", "project": "/projects", "hook": "/webhook", "sched": "/schedules"}.get(op, "/" + op)   # 线、触发器是成员身上的东西，指到 /members
     if not speaker.get("owner"): return br.owner_refusal(thing, "view")
     if speaker.get("chat_type") != "p2p": return tasks.tr("owner.group_private", cmd=thing)
     return ""
 
 
 def _need_read_denied(req, speaker):
-    """need/tree 的读操作能不能给这一轮说话人看。查不到和不能看同一个说法，不借回执泄露有没有这件。"""
-    if not speaker or speaker.get("owner"): return False
-    root, _err = tasks.tree_target(str(req.get("task") or ""), None)
-    return not root or not br.initiator_can_see(root, speaker)
+    """need/tree 的读操作给不给这一轮说话人看，和本人发斜杠命令（/tree、/task 短名#N）一个口径。返回空串是能看，不然是回给主控的那一句。
+    非主人只看得到自己发起的；查不到和不能看同一个说法，不借回执泄露有没有这件。主人在群里看不到私聊里发起的（这件或它所在的需求根），指回私聊。"""
+    if not speaker: return ""
+    ref = str(req.get("task") or "")
+    if speaker.get("owner"):
+        return tasks.tr("task.private_origin_group") if speaker.get("chat_type") != "p2p" and br.private_origin_ref(ref) else ""
+    root, _err = tasks.tree_target(ref, None)
+    return "" if root and br.initiator_can_see(root, speaker) else tasks.tr("task.not_visible")
 
 
 def box_now(pid, op, req):
@@ -337,7 +341,7 @@ def _box_now_impl(pid, op, req):
         if op in ("need", "tree"):
             fn = tasks.need_command if op == "need" else tasks.tree_command
             read_op = op == "tree" or str(req.get("do") or "brief") in ("brief", "show", "list-adds", "")
-            if read_op and _need_read_denied(req, speaker): return {"err": tasks.tr("task.not_visible")}
+            if read_op and (denied := _need_read_denied(req, speaker)): return {"err": denied}
             if op == "need" and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", "") and not br.owner_chain_write(key, svc, aud):
                 return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
             ok, msg = fn({k: v for k, v in req.items() if k != "op"})
@@ -352,7 +356,7 @@ def _box_now_impl(pid, op, req):
                 for chat, proj in (changes or {}).items():
                     if proj is None: br.bindings.pop(chat, None)
                     else: br.bindings[chat] = proj
-            if op in ("member", "project") and (req.get("do") or "list") in READ_DO.get(op, ()) and (denied := _internal_read_refusal(op, speaker)):
+            if (req.get("do") or "list") in READ_DO.get(op, ()) and (denied := _internal_read_refusal(op, speaker)):   # 成员、线、触发器、项目的清单读法都按说话人
                 return {"err": denied}
             ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud),
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]), "binding_update": binding_apply,

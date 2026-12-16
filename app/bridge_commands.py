@@ -19,7 +19,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = T('智能体换回 Claude。')   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "initiator_can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "private_origin_task", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "can_see", "initiator_can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "private_origin_task", "private_origin_ref", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -727,6 +727,13 @@ def _detail_number(text):
     return ""
 
 
+def private_origin_ref(ref_text):
+    """这个编号指的任务，或者它所在的需求根，是不是私聊里发起的。群里看明细的指路（group_detail）和主控代跑的 need、tree 读操作（bridge_marks）共用。"""
+    t, cands = tasks.resolve(ref_text, tasks.all_tasks())
+    root = tasks.root_task(t) if t and not tasks.is_need_root(t) else t
+    return bool(t and (br.private_origin_task(t) or (root and br.private_origin_task(root))))
+
+
 def group_detail(ev, owner, text):
     """主人在群里发的明细命令：清单类不带参数或只写 list 挡回私聊；带编号的明细若任务是私聊起源，只回一句指路。
     不是这种返回 None。"""
@@ -734,11 +741,7 @@ def group_detail(ev, owner, text):
     parts = text.split()
     ref_text = _detail_number(text)
     if ref_text:
-        t, cands = tasks.resolve(ref_text, tasks.all_tasks())
-        root = tasks.root_task(t) if t and not tasks.is_need_root(t) else t
-        if t and (br.private_origin_task(t) or (root and br.private_origin_task(root))):
-            return tasks.tr("task.private_origin_group")
-        return None
+        return tasks.tr("task.private_origin_group") if br.private_origin_ref(ref_text) else None
     if len(parts) > 2 or (len(parts) == 2 and parts[1].lower() != "list"): return None
     if not any(br.slash_matches(text, c) for c in DETAIL_CMDS): return None
     return tasks.tr("owner.group_private", cmd=slash_token(parts[0].lstrip("/")))
