@@ -1236,6 +1236,19 @@ class WhoSaidTest(TD.DirectBase):
                 self.assertTrue(row.get('proxy'))
                 self.assertFalse(self.t.personal(row))
 
+    def test_controller_relay_budget_still_applies_for_owner_only(self):
+        """主控代转到根上的预算补充：主人经主控转的照旧作为指令生效，派活同事经主控转的不动预算；两行都不算主人亲手。"""
+        for speaker in ('owner', 'mate'):
+            with self.subTest(speaker=speaker):
+                case, text = self._root_case(obj='live'), '预算加到 50'
+                self.t.update(case['child']['id'], budget=10)
+                self.b.task_follow(self._ev(text, 'feishu', 'p2p', speaker), case['root'], text, 'krb-' + speaker, note=True)
+                row = self._row(self.t.load(case['child']['id']), text)
+                self.assertIsNotNone(row)
+                self.assertEqual(row['kind'], '指令')
+                self.assertEqual(self.t.load(case['child']['id']).get('budget'), 50 if speaker == 'owner' else 10)
+                self.assertFalse(self.t.personal(row))
+
     def test_legacy_owner_row_with_non_owner_initiator_is_not_personal(self):
         """老记录兼容：initiator 明确是非主人真人时，owner=True 也不许再算主人亲手；没写或认不出的照旧。"""
         ini = self.t.human_initiator(channel='feishu', id=TD.A.MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_mate')
