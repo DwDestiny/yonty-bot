@@ -1580,6 +1580,10 @@ class TaskTest(unittest.TestCase):
                                        ('uploadpack.allowFilter', 'true')], False),
     )
 
+    def close_task(self, n):
+        """用例造的任务没走完的，收尾时取消。"""
+        if self.t.load(n)['status'] in ('approved', 'running', 'waiting'): self.t.update(n, status='cancelled')
+
     def git_config_task(self, name, tools=None, schedule=''):
         """真的建一个成员（tools 写了就是带范围的）和它的范围文件，派一个任务给它：范围文件就是成员那份底稿，闸和护栏读的是同一份。"""
         ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
@@ -1590,6 +1594,7 @@ class TaskTest(unittest.TestCase):
         self.addCleanup(lambda: self.t.members.command(self.t._me(), 'member', dict(do='retire', name=name, why='测试完了'), ctx))   # 在岗下级有上限：用完退场
         sp = self.t.members.scope_file(self.t._me(), m, schedule=schedule)
         n = self.new_task()   # 记录上写明成员、范围文件和种类：开工时闸和护栏读的就是这几个字段
+        self.addCleanup(self.close_task, n)   # 实例是整个类共用的：留着 running 会占成员名额，后面的用例就排队
         self.t.update(n, member=name, scope=sp, scope_kind='task' if schedule else 'member', **({'schedule': schedule} if schedule else {}))
         return n
 
