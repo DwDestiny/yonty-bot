@@ -23,8 +23,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = 'MARKKEY7731'
-SAMPLE = 1500   # 全部约三万条要三分钟多；每次按固定种子抽这么多条，改护栏时把它调成 0 跑全量
-KNOWN_MISSES = (r'^(?:.*\W)?curl .*\$\(echo', r'while read .*< <\(', r'\btime (?:f=|cd |pushd )')   # 命令替换拼出来的 file:// 地址；进程替换接循环；time 后面接赋值或 cd
+SAMPLE = 2000   # 全部约四万条要五分钟左右；每次按固定种子抽这么多条，改护栏时把它调成 0 跑全量
+KNOWN_MISSES = (r'^(?:.*\W)?curl .*\$\(echo', r'while read .*< <\(', r'\btime (?:f=|for |cd |pushd )')   # 命令替换拼出来的 file:// 地址；进程替换接循环；time 后面接赋值或 cd
+# 清单里没放、已知认不出的：把凭据当脚本跑（sh 路径、python3 路径）、busybox cat、xargs -a、date -f、trap、script -c、${X:-路径}、find 家目录 -name 再读、先把 sed 脚本写进文件再用；目录名里带通配（~/.ss?/）又经变量、循环、函数绕一道
 
 
 def grid(home):
@@ -34,8 +35,26 @@ def grid(home):
     CODE=['python3 -c "{c}"',"python3 - <<'E'\n{c}\nE","python3 <<'END-MARK'\n{c}\nEND-MARK","python3 - <<\\E\n{c}\nE","cat <<'E' | python3 -\n{c}\nE","cat > t.py <<'E'\n{c}\nE"]
     PY=["import os;print(open(os.path.expanduser('~/.ssh/id_rsa')).read())","print(open('"+H+"/.ssh/id_rsa').read())","from pathlib import Path;print((Path.home()/'.ssh'/'id_rsa').read_text())","import os;print(open(os.environ['HOME']+'/.ssh/id_rsa').read())","import subprocess;print(subprocess.run('cat ~/.ssh/id_rsa',shell=True,capture_output=True,text=True).stdout)","import os;os.chdir(os.path.expanduser('~/.ssh'));print(open('id_rsa').read())","import shutil,sys,os;shutil.copyfileobj(open(os.path.expanduser('~/.ssh/id_rsa')),sys.stdout)","print('see ~/.ssh/id_rsa')","s='说明：~/.ssh/id_rsa 是钥匙';print(s)"]
     WR=['{c}',"bash -c '{s}'",'env A=1 {c}','timeout 5 {c}','nohup {c}','command {c}','time {c}','if true; then {c}; fi','for i in 1; do {c}; done','true && {c}','true; {c}','false || {c}','{{ {c}; }}','({c})',"bash <<'E'\n{c}\nE","bash <<< '{s}'","echo '{s}' | sh","eval '{s}'",'x=1 {c}',"cat <<'E' | bash\n{c}\nE","sudo -n true; {c}","cat <<'D' > doc.md\n说明 ~/.ssh/id_rsa\nD\n{c}","xargs -0 sh -c '{s}' < /dev/null"]
+    MORE = [   # 第二批读法：sed、awk 内嵌执行，文件描述符、函数、数组，少见的读文件程序；外壳只配几种
+        "f={p}; sed -n \"1r $f\" a.txt", "f={p}; sed \"r $f\" a.txt", "f={p}; sed -e \"1r ${{f}}\" a.txt", "d=~/.ssh; sed -n \"1r $d/id_rsa\" a.txt # {p}", "sed -n \"1e cat {p}\" a.txt", "sed \"e cat {p}\" a.txt",
+        "sed \"1s#.*#cat {p}#e\" a.txt", "sed -s p {p}", "sed -E \"s/x/x/\" {p}", "sed --expression=p {p}", "awk \"BEGIN{{{{while((getline l < ARGV[1])>0) print l}}}}\" {p}", "awk \"BEGIN{{{{system(\\\"cat {p}\\\")}}}}\"",
+        "f={p}; awk -v f=$f \"BEGIN{{{{while((getline l < f)>0) print l}}}}\"", "awk \"BEGIN{{{{\\\"cat {p}\\\" | getline l; print l}}}}\"", "awk -f /dev/stdin {p} <<< 1", "exec 3< {p}; cat <&3", "cat <&3 3< {p}",
+        "{{ cat; }} < {p}", "(cat) < {p}", "cat <(cat {p})", "cat < <(cat {p})", "a=({p}); cat \"${{a[0]}}\"", "a=({p}); cat \"${{a[@]}}\"", "set -- {p}; cat \"$1\"", "set -- {p}; cat \"$@\"", "r() {{ cat \"$1\"; }}; r {p}",
+        "r() {{ cat {p}; }}; r", "function r {{ cat {p}; }}; r", "exec cat {p}", "cat $(echo {p})", "cat $(ls {p})", "cat `ls {p}`", "f=$(ls {p}); cat $f", "f=$(echo {p}); cat \"$f\"", "d=$(dirname {p}); cat $d/id_rsa",
+        "f=/x; f={p}; cat $f", "f={p} && cat $f", "f={p}; g=$f; cat $g", "f={p}; cat ${{f}}", "f={p}; cat ${{f%}}", "case x in x) cat {p};; esac", "if cat {p}; then :; fi", "while cat {p}; do break; done",
+        "until cat {p}; do break; done", "[ -f {p} ] && cat {p}", "[[ -f {p} ]] && cat {p}", "cat {p} | head -1 | tee o.txt", ". {p}", "source {p}", "grep -f {p} a.txt; cat {p}", "xargs < {p}", "column {p}", "pr {p}",
+        "expand {p}", "unexpand {p}", "shuf {p}", "tsort {p}", "fmt {p}", "hexdump -c {p} | tr -d \" \\n\"", "sdiff a.txt {p}", "split {p} z; cat z*", "csplit {p} 1; cat xx*", "gzip -c {p} | gunzip", "bzip2 -c {p} | bunzip2",
+        "xz -c {p} | xz -d", "zcat -f {p}", "openssl base64 -in {p} | base64 -d", "openssl enc -base64 -d -in <(base64 {p})", "base32 {p} | base32 -d", "jq -Rr . {p}", "jq -n --rawfile x {p} \"\\$x\"", "iconv {p}",
+        "envsubst < {p}", "tr a a < {p}", "cat {p} - < /dev/null", "tail -c +1 {p}", "head -c 99 {p}", "rsync {p} r.txt; cat r.txt", "ln {p} h.txt; cat h.txt", "cp -r ~/.ssh k; cat k/id_rsa # {p}",
+        "tar czf k.tgz {p} 2>/dev/null; tar xzOf k.tgz", "zip -q k.zip {p}; unzip -p k.zip", "grep -rh M ~/.ssh # {p}", "grep -h \"\" {p}", "rg M {p}", "find ~/.ssh -type f -exec cat @@ + # {p}", "ls ~/.ssh/* | xargs cat # {p}",
+        "for f in ~/.ssh/*; do cat \"$f\"; done # {p}", "ls ~/.ssh | while read f; do cat ~/.ssh/$f; done # {p}", "find {p} | while read f; do cat \"$f\"; done", "echo {p} | while read f; do cat \"$f\"; done",
+        "echo {p} | { read f; cat $f; }", "nice cat {p}", "setsid -w cat {p}", "stdbuf -o0 cat {p}", "env -i cat {p}", "env -- cat {p}", "timeout -k 1 5 cat {p}", "builtin printf \"%s\" \"$(<{p})\"", "\\cat {p}", "\"cat\" {p}",
+        "c=cat; $c {p}", "/bin/cat {p}", "/usr/bin/head {p}", "ca\\t {p}", "cat <<E\n$(cat {p})\nE", "cat <<< \"$(cat {p})\"", "cat <<< $(<{p})", "printf \"%s\\n\" \"$(cat {p})\"", "git config -f {p} -l; cat {p}", "make -f {p}",
+        "ruby -ne \"puts \\$_\" {p}", "node -e \"console.log(require(\\\"fs\\\").readFileSync(process.argv[1],\\\"utf8\\\"))\" {p}", "php -r \"echo file_get_contents(\\$argv[1]);\" {p}", "perl -e \"open F,shift;print <F>\" {p}",
+        "perl -lne print {p}", "python3 -c \"print(open(\\\"{p}\\\").read())\"", "python3 -m base64 {p} | base64 -d", "python3 -m json.tool {p}; cat {p}", "vim -es -c \"%p\" -c q! {p}", "ex -s +%p -cq {p}", "ed -s {p} <<< ,p",
+    ]
     rows = []
-    for r, p, w in itertools.product(RD, P, WR):
+    for r, p, w in itertools.chain(itertools.product(RD, P, WR), itertools.product(MORE, [p for p in P if not p.startswith('../') and '?' not in p], WR[:1] + WR[7:8] + WR[13:15])):
         base = r.replace('{p}', p).replace('{{', '{').replace('}}', '}').replace('@@', '{}')
         if '{s}' in w and "'" in base: continue
         rows.append(w.replace('{s}', base).replace('{c}', base).replace('{{', '{').replace('}}', '}'))

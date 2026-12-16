@@ -349,7 +349,7 @@ CRED_READERS = frozenset((
     "tar", "zip", "unzip", "gzip", "gunzip", "zcat", "bzip2", "xz", "7z", "7za", "rar", "scp", "rsync", "sftp", "curl", "wget",
     "jq", "yq", "xsltproc", "xmlstarlet", "openssl", "gpg", "sops", "vi", "vim", "nvim", "nano", "emacs", "ex", "view",
     "read", "mapfile", "readarray", "python", "python3", "perl", "ruby", "node", "php", "lua", "awk", "sed",
-    "grep", "egrep", "fgrep", "rg", "ag", "ack",
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "pr", "column", "unexpand", "sdiff", "ed", "tsort",
 ))
 CRED_CODE_FLAGS = {"python": "-c", "python3": "-c", "perl": "-e", "ruby": "-e", "node": "-e", "php": "-r", "lua": "-e", "osascript": "-e"}   # 解释器只认带代码参数的
 CRED_DEST_LAST = frozenset(("cp", "mv", "ln", "tee", "install"))   # 最后一个操作数是写进去的目标，不是读
@@ -1094,10 +1094,20 @@ def _mark_literal_path(hits, s, cwds, home, target, rx, read=True):
 def _pattern_option(cmdword, w):
     return ((cmdword in CRED_SEARCH and w in ("-e", "--regexp", "--expression"))
             or (cmdword in CRED_SCRIPT and w in ("-e", "--expression")))
-def _script_reads_credential(script, cwds, home, target, rx, hits):
+def _script_reads_credential(script, cwds, home, target, rx, hits, st=None):
     """sed、awk 的脚本里有没有写凭据路径。引号里的 ~ 脚本自己不展开，替换文字里提到不算；写在 r、R、w、W 后面当文件名的照算（跟主线一样拦）。"""
-    if rx.search(str(script).replace("${HOME}", home).replace("$HOME", home).casefold()): return True   # 双引号里的 $HOME 由 shell 展开
+    known = dict((st or {}).get("vars") or {}, HOME=(home,))
+    texts = [str(script)]
+    for m in list(dict.fromkeys(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", str(script)))):   # 双引号里的变量由 shell 先换掉，换成它可能的每个值各看一遍
+        if known.get(m): texts = [re.sub(r"\$(?:\{%s\}|%s(?![A-Za-z0-9_]))" % (m, m), lambda _m, v=v: str(v), t) for t in texts for v in list(known[m])[:8]][:64]
+    return any([_script_text_reads(t, cwds, home, target, rx, hits, st) for t in texts])
+def _script_text_reads(script, cwds, home, target, rx, hits, st):
+    if rx.search(str(script).casefold()): return True
     text = _shell_program_text(script)
+    if st is not None:
+        for m in re.finditer(r"(?:^|[\s;{}\d$/!])e[ \t]+([^\n]+)", text): _analyze_shell_text(m.group(1), _state_copy(st), home, target, rx, hits, 6)   # sed 的 e：后面那一行交给 sh 执行
+        for m in re.finditer(r"s([^\w\s\\])(?:\\.|(?!\1).)*\1((?:\\.|(?!\1).)*)\1[gpiIm\d]*e", text, re.S):   # s///e：换出来的那一行交给 sh 执行
+            _analyze_shell_text(re.sub(r"\\(.)", r"\1", m.group(2)), _state_copy(st), home, target, rx, hits, 6)
     for m in re.finditer(r"(?:^|[\s;{}\d$/!])[rR]\s*(\.{1,2}/[^\s;}]+)", text): _mark_literal_path(hits, m.group(1), cwds, home, target, rx)   # 相对路径按当前目录算落点
     return bool(re.search(r"(?:^|[\s;{}\d$/!])[rRwW]\s*~", text) and rx.search(text.casefold()))
 def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read=True):
@@ -1122,7 +1132,7 @@ def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read
         if take:
             kind, take = take, ""
             if kind == "path": _mark_path_word(hits, w, cwds, home, target, rx, st, read=read)
-            elif kind == "code" and cmdword in CRED_SCRIPT and _script_reads_credential(w, cwds, home, target, rx, hits): hits["credentials"] = True
+            elif kind == "code" and cmdword in CRED_SCRIPT and _script_reads_credential(w, cwds, home, target, rx, hits, st): hits["credentials"] = True
             if kind == "code" and pattern_option: first = False
             pattern_option = False
             continue
@@ -1141,7 +1151,7 @@ def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read
             continue
         if first and cmdword in CRED_SEARCH | CRED_SCRIPT:
             first = False
-            if cmdword in CRED_SCRIPT and _script_reads_credential(w, cwds, home, target, rx, hits): hits["credentials"] = True
+            if cmdword in CRED_SCRIPT and _script_reads_credential(w, cwds, home, target, rx, hits, st): hits["credentials"] = True
             continue
         first = False
         if cmdword in CRED_DEST_LAST and k == last: continue
