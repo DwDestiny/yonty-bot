@@ -31,10 +31,11 @@ ID_EXACT = {
     "message_id", "messageid", "event_id", "eventid", "parent_id", "parentid", "root_id", "rootid", "thread_id", "threadid",
     "msgid", "token", "secret", "file_key", "filekey", "image_key", "imagekey", "callback_token", "callbacktoken", "tenant_key",
 }
-REAL_ID = re.compile(r"\b(?:ou|oc|om|on|omt|cli|evt)_[0-9a-f]{12,}\b", re.I)
-EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+# 边界只看英文字母数字下划线：\b、\w 把汉字也算单词字符，紧挨汉字时会漏遮或把汉字一起吞掉
+REAL_ID = re.compile(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on|omt|cli|evt)_[0-9a-f]{12,}(?![A-Za-z0-9_])", re.I)
+EMAIL = re.compile(r"(?:(?<![A-Za-z0-9_.+-])[A-Za-z0-9_.+-]+|(?<![\w.+-])[\w.+-]*[^\W\x00-\x7f])@(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![A-Za-z0-9_])|[\w-]+(?:\.[\w-]+)+)")   # 同 agents._MAIL_RE：张三@qq.com 也是邮箱
 PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?(?:1[3-9]\d{9}|09\d{8})(?!\d)")
-INTL_PHONE = re.compile(r"(?<!\w)\+\d[\d\s().-]{7,}\d(?!\w)")
+INTL_PHONE = re.compile(r"(?<![A-Za-z0-9_])\+\d[\d\s().-]{7,}\d(?![A-Za-z0-9_])")
 URL = re.compile(r"https?://", re.I)
 CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 COMMAND = re.compile(r"^(\s*/[A-Za-z][A-Za-z0-9_-]*)")
