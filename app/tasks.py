@@ -1757,6 +1757,9 @@ def agent_publish(t, text):
     if not git(repo, "remote").stdout.strip(): return _T('分支 {0} 已拉回主仓库（没有远端）。', b)
     if not b.startswith("bot/"): return _T('分支 {0} 不是 bot/ 开头，没推。', b)
     r = git(repo, *(["-c", "core.hooksPath=" + GIT_HOOKS] if os.path.isdir(GIT_HOOKS) else []), "push", "--quiet", "-u", "origin", f"{b}:{b}")   # 带上推送钩子：查密钥
+    if r.returncode and wfpath.PUSH_MSG_MARK in r.stderr:   # 推送前钩子因提交说明里有私人信息拦的：不改写提交历史（成员没机会改了也不替它改），按没推成交回，原因和下一步整句给
+        return _T('分支 {0} 没推上去：这次要推的提交，说明里带了实例的私人信息，推送前钩子拦下了，提交历史没有改写，分支也没推。下一步：在任务工作树里按下面说的改提交说明再推一次；成员已经收工，请主人改或者派新任务。\n{1}', b,
+                  r.stderr[r.stderr.index(wfpath.PUSH_MSG_MARK) + len(wfpath.PUSH_MSG_MARK):].strip())
     if r.returncode: return _T('分支没推上去：{0}', r.stderr.strip()[-400:])
     if part(t): return _T('服务已推送分支 {0}。', b)
     try:

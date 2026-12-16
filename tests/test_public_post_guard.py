@@ -6,6 +6,7 @@ Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的；钩子只读缓存、不起子进程，判不出可见性按公开算。
         判法和词表在 wfpath.post_private_hits，tests/test_platforms.py 的 MrPublicPostGuardTest 验建合并请求那一条路（tasks.py mr）跟这里判得一样
 """
+import importlib.util
 import json
 import os
 import subprocess
@@ -304,6 +305,27 @@ class VisibilityAndNamesTest(unittest.TestCase):
         while time.time() < end and not asked.exists(): time.sleep(0.05)
         self.assertTrue(asked.exists(), '开工时后台线程要调用 refresh_visibility')
         self.assertEqual(json.loads((self.state / 'gh-visibility.json').read_text(encoding='utf-8'))['acme/widget']['visibility'], 'private')
+
+
+class PrivateHitShapeTest(unittest.TestCase):
+    """私人信息长什么样（wfpath.post_private_hits）：发帖、建合并请求、推提交说明三处共用。真 ID、真路径要认出来，函数名、通用目录、示例写法不算。"""
+
+    def hit(self, text):
+        spec = importlib.util.spec_from_file_location('yb_test_wfpath', Path(__file__).resolve().parents[1] / 'app' / 'wfpath.py')
+        wfpath = importlib.util.module_from_spec(spec); spec.loader.exec_module(wfpath)
+        return [c for _k, _a, _e, c in wfpath.post_private_hits(text, {}, {}, home="/srv/bot-home")]
+
+    def test_real_ids_and_paths_are_recognised(self):
+        hexs = "aa00dc762c6c0cc68fa6e207b55c8e75"
+        for s in ("ou_" + hexs, "人是ou_" + hexs[:8] + "已处理", "om_x100b" + hexs[:12], "on_" + hexs, "oc_" + hexs, "~/work/a", "在~/work/a", "~/文档/a",
+                  "/home/u1/x", "/home/u1", "/home/demo2/x", "/Users/me1/x", "/root/a", "/srv/bot-home/a", "~/.claude/projects/-home-u1-work-x/a.jsonl",
+                  "~/.claude/.credentials.json", "~/.ssh/id_rsa", "（~/.aws/credentials）", "~/.SSH/id_ed25519", "~/.config/gh/hosts.yml", "~/.kube/config"):
+            with self.subTest(s): self.assertTrue(self.hit(s), s)
+
+    def test_identifiers_common_dirs_and_examples_are_not_private(self):
+        for s in ("on_init", "on_message_receive", "on_step2", "om_spec", "~/.claude/settings.json", "~/.config/gh", "~/.ssh", "~/.local/share/yonty-bot/", "~/.bashrc", "以 ~/ 开头", "`~/`", "/home/、/Users/、/root/ 开头",
+                  "~/<仓库>/a", "<家目录>/x", "/home/demo/x", "/Users/username/a", "a~/b"):
+            with self.subTest(s): self.assertEqual(self.hit(s), [], s)
 
 
 if __name__ == '__main__':

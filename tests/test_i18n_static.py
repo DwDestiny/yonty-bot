@@ -213,6 +213,15 @@ class StaticBaselineTest(unittest.TestCase):
                 '没有定时任务 {0}。/schedules 看全部。', '给 {0} 的指令是空的，没转。', '{0} 的常驻提示词删了。', '分支 {0} 不是 bot/ 开头，没推。',
                 '还没查过更新，发 /updates check 现在查。', '已经有一个在装，等它装完。', '后台进程没了（机器重启或被杀）')
 
+    def test_translations_do_not_turn_newlines_into_literal_backslash_n(self):
+        """译文里的换行要是真换行：写成反斜杠加 n，回执里的命令和说明会粘成一行，照抄跑不了。原文自己就写着反斜杠 n 的不算。"""
+        def walk(o):
+            for k, v in o.items():
+                if isinstance(v, dict): yield from walk(v)
+                elif isinstance(v, str) and '\\n' in v and '\\n' not in k: yield k[:60]
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'app', 'texts', 'en.json'), encoding='utf-8') as f: table = json.load(f)
+        self.assertEqual(list(walk(table)), [])
+
     def test_english_receipts_start_with_a_capital(self):
         """英文实例里整句回执句首大写：命令行和斜杠命令直接回给人的那几句不许小写开头（en.json 平表和 i18n.py 的 TEXT 各查点名的几条）。"""
         en = en_table()

@@ -1263,9 +1263,13 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
     return "", ""
 
 
-POST_ID = re.compile(r"(?<![A-Za-z0-9_])(?:ou|om|on)_[A-Za-z0-9_]{4,}")   # 飞书用户 ID 的样子。边界只看英文字母数字：\b、\w 把汉字也算进去，“负责人是ou_x已处理”就认不出
+POST_ID = re.compile(r"(?<![A-Za-z0-9_])(?:(?:ou|om)_(?=[A-Za-z0-9_]*[0-9])[A-Za-z0-9_]{4,}|on_(?=[A-Za-z]*[0-9])[A-Za-z0-9]{16,})")   # 飞书用户 ID 的样子：都带数字；on_init、on_message 这类函数名不是，on_ 还要够长。边界只看英文字母数字：\b、\w 把汉字也算进去，“负责人是ou_x已处理”就认不出
 POST_GROUP_ID = re.compile(r"(?<![A-Za-z0-9_])oc_[A-Za-z0-9_]{4,}")   # 飞书群 ID 的样子
-POST_HOME_USER = r"(?:[\w.\-]+/(?!home/|Users/)|[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*)"   # /home/别人/x、/home/别人：用户名也算在家目录那一段里，换的时候一起换掉；句末的点不吃
+# 点开头的目录里算私人路径的：凭据目录（CREDENTIAL_HOME_NAMES）里的具体文件，和带着项目路径的 ~/.claude/projects/。光说 ~/.ssh、~/.claude/settings.json 不算
+POST_DOT_PRIVATE = r"(?i:claude/(?:projects/|\.credentials)|config/(?:gh|gcloud)/|(?:" + "|".join(re.escape(n[1:]) for n in CREDENTIAL_HOME_NAMES if not n.startswith((".claude", ".config"))) + r")/[A-Za-z0-9_.\-])"
+POST_PATH_NEXT = r"(?![\s`'\"、，。；：）)<*…|]|$)"   # 家目录后面得真有名字：光写“以 ~/、/home/ 开头”是在讲规则，~/<仓库> 是示例
+POST_DEMO_USER = r"(?!(?:demo|example|user|username)(?![A-Za-z0-9_.\-]))"   # /home/demo、/Users/username 是示例用户名
+POST_HOME_USER = POST_DEMO_USER + r"(?:[\w.\-]+/(?!home/|Users/)|[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*)"   # /home/别人/x、/home/别人：用户名也算在家目录那一段里，换的时候一起换掉；句末的点不吃
 POST_MAX_HITS = 20   # 一条规矩、一个名字在一篇文字里最多报几处
 
 
@@ -1275,6 +1279,7 @@ def post_private_hits(text, cfg, names, home=None, cap=POST_MAX_HITS):
     hooks/git_guard.py（往公开仓库提 issue、发评论、建合并请求、写接口）和 tasks_finish.create_mr（tasks.py mr 建合并请求）共用这一份判法和词表：
     成员平时走的是后一条，各写一套时一边拦、一边放。
     判定的先后固定：飞书 ID、群 ID、私人路径（~ 和家目录、/home、/Users、/root 开头的路径，前面紧挨着英文字母、数字、_、<、>、.、- 的不算，紧挨汉字的算，
+    ~/.claude、~/.local 这类点开头的目录每台机器都有，不算；凭据目录里的具体文件（~/.ssh/id_rsa）和 ~/.claude/projects/（目录名是项目路径）算；
     <家目录>/x 这类示例写法照旧放），再是名字——主人真名（实例配置的 owner_name）、同事真名、群名（名字文件的 people、groups：不到两个字的不算，
     “主人”“同事”“主控”这类通称不算）。每条规矩、每个名字把命中处按文字先后各报出来，最多 cap 处（缺省 POST_MAX_HITS）；只要一处的取第一处（git_guard 只报类别，不回显原话）。
     类别按实例语言出。cfg 是实例配置，names 是实例 state/private-names.json 读出来的对象，home 是家目录（缺省取当前用户的）；
@@ -1285,7 +1290,7 @@ def post_private_hits(text, cfg, names, home=None, cap=POST_MAX_HITS):
             if cap and k == cap: return
             yield m.start(), m.end()
     for code, kind, pat in (("feishu_id", T('飞书 ID'), POST_ID), ("group_id", T('群 ID'), POST_GROUP_ID),
-                            ("path", T('私人路径'), r"(?<![A-Za-z0-9_<>.\-])~/|(?<![A-Za-z0-9_<>.\-])(?:" + "|".join(re.escape(h) + "/" + (POST_HOME_USER if h in ("/home", "/Users") else "") for h in homes) + r")")):
+                            ("path", T('私人路径'), r"(?<![A-Za-z0-9_<>.\-])~/(?!\.(?!" + POST_DOT_PRIVATE + r")[A-Za-z])" + POST_PATH_NEXT + r"|(?<![A-Za-z0-9_<>.\-])(?:" + "|".join(re.escape(h) + "/" + POST_PATH_NEXT + (POST_HOME_USER if h in ("/home", "/Users") else "") for h in homes) + r")")):
         for at, end in found(text, pat): yield kind, at, end, code
     generic = {T('主人'), T('同事'), T('主控')}
     for code, kind, rows in (("owner", T('主人真名'), [cfg.get("owner_name")]), ("person", T('同事真名'), names.get("people") or []), ("group", T('群名'), names.get("groups") or [])):
@@ -1317,3 +1322,60 @@ def post_generic(code):
     if code == "group": return T('一个群')
     if code == "path": return T('<家目录>')
     return "<ID>"
+
+
+# ---- 推往公开仓库的提交说明（hooks/git/fcb-githook 的 pre-push 在 ref 层扫；沙箱里看不到名字文件，请服务扫：tasks_finish.push_scan_wire）----
+PUSH_MSG_MARK = "[push-msg-guard]"   # pre-push 因提交说明拦下时 stderr 的第一行：服务代推（tasks.agent_publish）认它，把整句原因带回执
+MSG_SCAN_CAP = 2000   # 一次推送最多扫多少个新提交的说明（最靠近分支头的那些）；超了只扫这些，钩子在 stderr 里说明
+MSG_HITS_MAX = 20   # 拦下的话里最多列几处
+
+
+def commit_msg_hits(msg, cfg, names, home=None):
+    """一个提交说明里的私人信息：[(行号, 类别, 机器码)]，按行号排，行号按原说明算（第一行是标题，末尾的署名行也在内）。
+    整段说明都交给 post_private_hits，跟合并请求正文同一个判法，不另外剥代码块、行内代码、网址：说明公开出去，代码块里的真名一样看得见。
+    提交的作者、提交人不扫：那是用户自己的 git 身份。"""
+    return sorted(set((msg.count("\n", 0, at) + 1, kind, code) for kind, at, _end, code in post_private_hits(msg or "", cfg, names, home, cap=None)), key=lambda h: h[0])
+
+
+def commit_msg_why(rows, tip, base, limit=MSG_HITS_MAX, vis=""):
+    """往公开仓库的推送被提交说明拦下时的话：哪个提交（短号）、第几行、哪一类、怎么改，命中的原话不回显。
+    rows 是 [(短号, 行号, 类别)]（按提交从新到旧），tip 是这次推的分支头的短号，base 是改说明时 rebase 的起点（根提交就是 --root）。
+    改法都不开编辑器（智能体用不了编辑器）：只有分支头要改就是 git commit --amend；有更早的要改，就把 rebase 的待办表编辑器换成 sed（把那几个提交的 pick 换成 edit），
+    每停在一处就 amend 再 continue，命令照抄能跑。vis 是 "unknown" 时附一句：这个仓库的可见性没查到，按公开算的。
+    命中的提交还没推上去，改完说明照常推，不用强推。"""
+    shown = rows[:limit]
+    listed = [T('提交 {0} 第 {1} 行：{2}', s, n, k) for s, n, k in shown]
+    shas = list(dict.fromkeys(s for s, _n, _k in shown))
+    if shas == [tip]: how = T('怎么改（不开编辑器，只改提交说明，不动文件）：\ngit commit --amend -F <新的说明文件>\n（只改标题可以写 -m "新标题"；要改的就是分支头 {0}，不用 rebase。）', tip)
+    else:
+        sed = " ".join("-e 's/^pick {0}/edit {0}/'".format(s) for s in shas[::-1])   # 从旧到新，分支头排在最后
+        how = T('怎么改（不开编辑器，只改提交说明，不动文件）：\nGIT_SEQUENCE_EDITOR="sed -i {1}" git rebase -i {2}\n每停在一个要改的提交上：git commit --amend -F <那个提交的新说明文件>，再 git rebase --continue，直到 rebase 结束（分支头 {0} 停在最后）。', tip, sed, base)
+    return (T('提交说明扫描：这次要推往公开仓库的提交，说明里带了实例的私人信息，没有推，分支和远端都没动：') + "\n"
+            + "\n".join("- " + x for x in listed) + (T('\n（只列前 {0} 处，改完再推会接着报）', limit) if len(rows) > limit else "") + "\n"
+            + how + T('主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带（代码块、行内代码、网址里也一样）。改完照常 git push，命中的提交还没推上去，不用强推。')
+            + (T('\n这个仓库的可见性没查到（缓存里没有或者过期，现查 gh repo view 也没答上来），按公开仓库算。仓库确实是私有的话不用改说明，稍后再推；还拦请主人看一下 gh 的登录。') if vis == "unknown" else ""))
+
+
+def commit_msg_capped(cap):
+    """这次推送的新提交超过上限：只扫了最靠近分支头的那些，说明一句，推送照常。"""
+    return T('提交说明扫描：这次推送的新提交超过 {0} 个，只扫了最靠近分支头的 {0} 个提交的说明，更早的没扫。', cap)
+
+
+def commit_msg_failed(err):
+    """钩子扫提交说明时自己出错了：跟密钥扫描一个做法，拦下这次推送、说清，不静默放过。"""
+    return T('提交说明扫描没跑成（{0}），已拦下这次推送。修好扫描再推，不能靠评审放行。', err)
+
+
+def commit_msg_service_silent(why):
+    """沙箱里请服务扫提交说明，服务没回话或报错：按没推成拦下，不落到“看不见＝没有”上。"""
+    return T('提交说明扫描：沙箱里看不到实例的同事、群名字文件，请服务扫这次要推的提交说明时服务没回话（{0}），没法确认里面没有私人信息，已拦下这次推送。稍后重推；还这样请主人看服务日志。', why)
+
+
+def commit_msg_service_partial(limit, need):
+    """这次要扫的提交说明装不进发件箱（一段最多 64KB，最多 32 段，上限不放宽）：扫不全就不推。"""
+    return T('提交说明扫描：这次要推的提交说明太长，服务没法一段一段扫（最多 {0} 段，现在要 {1} 段），已拦下这次推送。请主人先看一眼说明里没有私人信息，再替这个分支推。', limit, need)
+
+
+def commit_msg_names_unreadable(err):
+    """服务替沙箱扫时名字文件读不了：不当“没有名字”，照拦。"""
+    return T('提交说明扫描：实例的同事、群名字文件（state/private-names.json）读不了（{0}），没法确认这次要推的提交说明里没有私人信息，已拦下这次推送。请主人看一下这个文件。', err)

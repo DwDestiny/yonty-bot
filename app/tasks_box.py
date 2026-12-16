@@ -658,6 +658,7 @@ def _outbox_do(t, r):
             msg = tk._mod("actions").scope_refusal(tk._me(), t, msg)   # 设备不在范围里：升级时冻结了旧范围的任务在这里说清为什么
         if rc: raise ValueError(msg)
         return T('租约给了')
+    if op == "push_scan": return tk.push_scan_wire(r)   # 沙箱里的 pre-push 钩子：新提交的说明在箱里看不到名字文件，服务在箱外按同一份判法扫，回执是命中的 JSON（没命中是空表）
     if op == "mr_scan": return tk.mr_scan_wire(r)   # 沙箱里的 tasks.py mr：名字文件、配置里的主人真名在箱里被盖掉了，看不见不等于没有——服务在箱外按同一份判法扫，回执是拦下的原因（没命中是空串）
     raise ValueError(T('不认识的请求 {0}', op))
 
@@ -669,8 +670,8 @@ def _too_long_ack(tid, rid):
 
 def _slow_outbox_row(r):
     """要在慢命令通道里办的发件箱行：动作可能几分钟；带 --grep 的分页读会把正则交给匹配子进程，也可能跑满时限；
-    mr_scan 在可见性缓存过期时要现查 gh repo view，走网络，不能占着服务的节拍。"""
-    return r.get("op") in ("act", "mr_scan") or (r.get("op") == "grant" and str(r.get("do") or "") == "read" and r.get("file") and str(r.get("grep") or ""))
+    mr_scan、push_scan 在可见性缓存过期时要现查 gh repo view，走网络，不能占着服务的节拍。"""
+    return r.get("op") in ("act", "mr_scan", "push_scan") or (r.get("op") == "grant" and str(r.get("do") or "") == "read" and r.get("file") and str(r.get("grep") or ""))
 
 
 def outbox_drain(tid, slow=None, budget=None):
