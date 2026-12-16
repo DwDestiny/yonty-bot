@@ -82,7 +82,7 @@ def upgrade_launch(ev, source="chat"):
         return False, br.tasks.tr("upgrade.launch_failed", detail=clean_upgrade_detail((r.stdout + r.stderr).strip()[-300:]) or br.tasks.tr("upgrade.error_unknown"), version=tasks.i18n.version_label(br.META, lang=tasks.LANG))
     br.log.info("upgrade requested by owner, unit started")
     busy = [t for t in tasks.all_tasks() if t["status"] == "running"]
-    text = (T('开始升级（现在 {0}）：拉代码、跑测试，几分钟。重启前和重启后都会告诉你。', tasks.i18n.version_label(br.META, lang=tasks.LANG))
+    text = (T('开始升级。现在是 {0}。拉代码、跑测试要几分钟，重启前和重启后都会告诉你。', tasks.i18n.version_label(br.META, lang=tasks.LANG))
             + (T('\n在跑的 {0} 个任务不受影响。', len(busy)) if busy and os.path.islink(os.path.join(br.ROOT, "current")) else T('\n有 {0} 个任务在跑，等它们跑完才重启。', len(busy)) if busy else ""))
     return True, br.upgrade_report_text({"source": source}, text)
 
@@ -544,7 +544,7 @@ def upgrade_tick():
         cross, cross_why = perms_cross_harness()   # P1b MR5：批准不再按智能体失效，升级回执明说这是一次有意的放宽，并列出相关成员，主人能逐个收回
         if cross: text += "\n" + tasks.tr("upgrade.perms_cross_harness", members=("、" if tasks.LANG == "zh" else ", ").join(cross))
         elif cross_why: text += "\n" + tasks.tr("upgrade.perms_cross_harness_unknown", why=clean_upgrade_detail(cross_why))
-    elif st == "uptodate": text = T('已经是最新版（{0}），没动。', _up_label(up, "to", br.META) or tasks.i18n.version_label(br.META, lang=tasks.LANG))
+    elif st == "uptodate": text = T('已经是最新版，没动：{0}。', _up_label(up, "to", br.META) or tasks.i18n.version_label(br.META, lang=tasks.LANG))
     elif st == "rolled_back":
         recovered = up.get("recovered")
         if recovered is None:
