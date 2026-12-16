@@ -819,6 +819,16 @@ class MrPublicPostGuardTest(TasksCase):
         calls = self.gh_calls(); text = self.t.create_mr(argv, auto=True)
         return text, {x: c['argv'][i + 1] for c in calls() for i, x in enumerate(c['argv']) if x in ('--title', '--body')}
 
+    def test_private_hits_next_to_chinese(self):
+        """汉字紧挨着 ID、路径都要认出来，换完后面的汉字一个不少；斜杠隔开的普通词、示例写法不误伤。"""
+        self.t = self.load({'owner_name': '沈六七'}); wf = self.t.wfpath
+        uid, gid, home = 'ou' + '_8f2c1b4d', 'oc' + '_8f2c1b4d', '/ho' + 'me/'
+        for src, want in ((f'负责人是{uid}已处理', '负责人是<ID>已处理'), (f'群{gid}，完', '群<ID>，完'), (f'沈六七{uid}好', '主人<ID>好'),
+                          (f'在{home}bob/x看', '在<家目录>/x看'), (f'从{home}bob和{home}al/z', '从<家目录>/和<家目录>/z'), ('见~/a', '见<家目录>/a')):
+            self.assertEqual(wf.post_private_clean(src, {'owner_name': '沈六七'}, {}), want, src)
+        for ok in ('主人/同事/主控', '首页/组件', 'you_have_many', '<家目录>/x', 'https://e.com' + home + 'bob', 'a' + gid):
+            self.assertEqual(list(wf.post_private_hits(ok, {'owner_name': '沈六七'}, {})), [], ok)
+
     def test_home_path_replacement_drops_user_name(self):
         """/home/<用户名> 换掉时用户名一起走，后面不带斜杠、紧跟中文或句号也一样；换完再扫一处不剩；网址里的 /home/ 不动。"""
         w = self.load({'language': 'zh'}).wfpath; h, u = '/home' + '/', '/Users' + '/'

@@ -1263,9 +1263,9 @@ def private_hit(tool, ti, cfg, inst, home, scope_read=()):
     return "", ""
 
 
-POST_ID = re.compile(r"\b(?:ou|om|on)_\w{4,}")   # 飞书用户 ID 的样子
-POST_GROUP_ID = re.compile(r"\boc_\w{4,}")   # 飞书群 ID 的样子
-POST_HOME_USER = r"(?:[\w.\-]+/|[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*)"   # /home/别人/x、/home/别人：用户名也算在家目录那一段里，换的时候一起换掉；句末的点不吃
+POST_ID = re.compile(r"(?<![A-Za-z0-9_])(?:ou|om|on)_[A-Za-z0-9_]{4,}")   # 飞书用户 ID 的样子。边界只看英文字母数字：\b、\w 把汉字也算进去，“负责人是ou_x已处理”就认不出
+POST_GROUP_ID = re.compile(r"(?<![A-Za-z0-9_])oc_[A-Za-z0-9_]{4,}")   # 飞书群 ID 的样子
+POST_HOME_USER = r"(?:[\w.\-]+/(?!home/|Users/)|[A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*)"   # /home/别人/x、/home/别人：用户名也算在家目录那一段里，换的时候一起换掉；句末的点不吃
 POST_MAX_HITS = 20   # 一条规矩、一个名字在一篇文字里最多报几处
 
 
@@ -1274,7 +1274,7 @@ def post_private_hits(text, cfg, names, home=None, cap=POST_MAX_HITS):
     （feishu_id、group_id、path、owner、person、group），程序里比较、当键只用机器码。
     hooks/git_guard.py（往公开仓库提 issue、发评论、建合并请求、写接口）和 tasks_finish.create_mr（tasks.py mr 建合并请求）共用这一份判法和词表：
     成员平时走的是后一条，各写一套时一边拦、一边放。
-    判定的先后固定：飞书 ID、群 ID、私人路径（~ 和家目录、/home、/Users、/root 开头的路径，前面紧挨着字母、数字、<、.、- 的不算，
+    判定的先后固定：飞书 ID、群 ID、私人路径（~ 和家目录、/home、/Users、/root 开头的路径，前面紧挨着英文字母、数字、_、<、>、.、- 的不算，紧挨汉字的算，
     <家目录>/x 这类示例写法照旧放），再是名字——主人真名（实例配置的 owner_name）、同事真名、群名（名字文件的 people、groups：不到两个字的不算，
     “主人”“同事”“主控”这类通称不算）。每条规矩、每个名字把命中处按文字先后各报出来，最多 cap 处（缺省 POST_MAX_HITS）；只要一处的取第一处（git_guard 只报类别，不回显原话）。
     类别按实例语言出。cfg 是实例配置，names 是实例 state/private-names.json 读出来的对象，home 是家目录（缺省取当前用户的）；
@@ -1285,7 +1285,7 @@ def post_private_hits(text, cfg, names, home=None, cap=POST_MAX_HITS):
             if cap and k == cap: return
             yield m.start(), m.end()
     for code, kind, pat in (("feishu_id", T('飞书 ID'), POST_ID), ("group_id", T('群 ID'), POST_GROUP_ID),
-                            ("path", T('私人路径'), r"(?<![\w<>.\-])~/|(?<![\w<>.\-])(?:" + "|".join(re.escape(h) + "/" + (POST_HOME_USER if h in ("/home", "/Users") else "") for h in homes) + r")")):
+                            ("path", T('私人路径'), r"(?<![A-Za-z0-9_<>.\-])~/|(?<![A-Za-z0-9_<>.\-])(?:" + "|".join(re.escape(h) + "/" + (POST_HOME_USER if h in ("/home", "/Users") else "") for h in homes) + r")")):
         for at, end in found(text, pat): yield kind, at, end, code
     generic = {T('主人'), T('同事'), T('主控')}
     for code, kind, rows in (("owner", T('主人真名'), [cfg.get("owner_name")]), ("person", T('同事真名'), names.get("people") or []), ("group", T('群名'), names.get("groups") or [])):
