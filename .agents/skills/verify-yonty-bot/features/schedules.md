@@ -79,3 +79,4 @@ EOF2
 - 同一个项目同名的第二个会被退回并提示 `--replace`；这不是失败，是设计（要验就照原样再建一次，回执里有「要改它，加 --replace」）。
 - `/schedule` 单发（不带动词）回清单加用法，不交给主控；写错动词同样。
 - 同事建的定时任务状态是 proposed 不是 active。验这条时发话用 `say --as mate`，批准用权限请求统一入口 `/allow pN`，见 [perms.md](perms.md)。
+- `/schedule pause`、`resume`、`stop`、`approve` 漏写编号：回用法，不把定时任务清单贴出来（群里尤其不能带出主人私聊里建的标题）；单发 `/schedule` 回清单照旧。行为在 `tests/test_schedules.py` 的 `Commands.test_schedule_action_without_ref_returns_usage_not_the_list`。

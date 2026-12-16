@@ -238,3 +238,6 @@ chmod a-x "$CLAUDE_DIR/claude"   # 假 Claude 还在原处但不可执行：对�
 - `/allow` 不带参数由服务直接回用法（「写法：/allow pN（权限请求的编号）。」，`model_calls_added` 是 0），不当普通话发给主控；主人在群里发则被请移步私聊。`/why` 不带参数同样由服务直接回用法；验任务排队答案要带上编号：`/why proj#1`。
 - 没有 p1 这条请求时 `/allow p1` 也走服务直接答（「没有 p1 这条请求。」），这不是失败：它在告诉你编号过期或没建过。
 
+- 主人在群里点编号看明细（`/task info`、`/task brief`、`/why`、`/tree`）：任务是私聊里发起的（origin 是私聊，或它所在的需求根是私聊起源）只回一句“这件是私聊里派的，到私聊里看”，标题、任务书、原话不进群；群里发起的照旧能看。判私聊起源只走 `private_origin_task`（看 origin 的 chat_type）。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest`。
+- 斜杠命令在群里只写动词不写编号：登记表里的命令逐个裸发一遍，回执不带私聊里派的标题、事名和私聊里建的定时任务（`/team` 请回私聊，`/model` 不列在干的任务，其余是回用法或请回私聊）；主人私聊里照旧。行为在 `tests/test_tasks.py` 的 `GroupBareCommandSweepTest`。
+- `/undo` 在群里只撤群里发起的需求根上最近那句原话，不碰私聊里发起的需求根（撤了要把那句私聊原话交给群里的主控）；主人私聊里照旧。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest.test_undo_in_group_leaves_private_need_roots_alone`。`/stop`、`/resume` 在群里：私聊里派的任务照样停、照样复工，回执只写“私聊里派的 N 件”、不列它们的编号（`hold_project` 的 `show_private`）；主人私聊里照旧列编号。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest.test_stop_and_resume_in_group_count_private_tasks_without_listing_them`。

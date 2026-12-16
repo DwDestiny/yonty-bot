@@ -577,6 +577,197 @@ class Cmds(Harness):
         self.assertTrue(self.b.team.held('proj'))
 
 
+class ControllerReadVisibility(Harness):
+    """主控代跑的读命令按这一轮说话人收口：同事不能借主控读别人的需求根；内部清单读法跟同一个人发斜杠命令一致。"""
+
+    def ini(self, channel, uid, name, owner, chat_type, chat):
+        return self.t.human_initiator(channel=channel, id=uid, name=name, owner=owner, chat_type=chat_type, chat_id=chat)
+
+    def root(self, title, words, ini):
+        return self.t.create_need_root(str(self.e.repo), title, words, {'message_id': 'om_' + title}, initiator=ini)
+
+    def test_need_and_tree_reads_follow_the_speaker(self):
+        mate = TT.A.MATE
+        owner_ini = self.ini('feishu', TT.A.OWNER, '小王', True, 'p2p', 'oc_p')
+        mate_ini = self.ini('feishu', mate, '同事甲', False, 'p2p', 'oc_mate')
+        owner_root = self.root('主人的需求根', '主人原话SECRET', owner_ini)
+        mate_root = self.root('同事的需求根', '同事原话VISIBLE', mate_ini)
+        ro, rm = self.t.ref(owner_root), self.t.ref(mate_root)
+        calls = [(['need', '--task', ro], ''), (['tree', '--task', ro], ''), (['need', '--task', rm], ''), (['tree', '--task', rm], '')]
+        self.turns([('查', calls)])
+        self.say('帮我查这两件', sender=mate, chat='oc_mate')
+        rs = self.receipts()[-4:]
+        self.assertFalse(rs[0]['ok'], rs); self.assertFalse(rs[1]['ok'], rs)
+        for r in rs[:2]:
+            self.assertEqual('没有这件或不归你看。', r['error'])
+            self.assertNotIn('主人原话SECRET', r['error'])
+        self.assertTrue(rs[2]['ok'], rs); self.assertTrue(rs[3]['ok'], rs)
+        self.assertIn('同事原话VISIBLE', rs[2]['msg'] + rs[3]['msg'])
+
+    def test_owner_and_member_task_read_paths_still_work(self):
+        owner_ini = self.ini('feishu', TT.A.OWNER, '小王', True, 'p2p', 'oc_p')
+        root = self.root('主人的需求根', '主人原话VISIBLE', owner_ini)
+        ref = self.t.ref(root)
+        self.turns([('查', [(['need', '--task', ref], ''), (['tree', '--task', ref], '')])])
+        self.say('帮我查这件')
+        rs = self.receipts()[-2:]
+        self.assertTrue(all(r['ok'] for r in rs), rs)
+        self.assertIn('主人原话VISIBLE', rs[0]['msg'] + rs[1]['msg'])
+        lead = self.e.wake_lead()
+        r = self.b.task_cmd({'task': lead['id'], 'type': 'task'}, 'need', {'task': ref, 'do': 'brief'})
+        self.assertIn('ok', r, r)
+        self.assertIn('主人原话VISIBLE', r['ok'])
+
+    def schedule(self):
+        made = []
+        ev = self.e.ev('x')
+        creator = {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'chat_id': ev['chat_id'], 'chat_type': 'p2p', 'key': self.b.session_key(ev)}}
+        f = {'仓库': str(self.e.repo), '时间表': '每 30 分钟', '名字': '私人晨报', '标题': '读私人邮件', '任务书': '看一眼', '范围-工具': 'Read'}
+        ok, msg = self.b.sch.create(self.t._me(), f, creator, made)
+        self.assertTrue(ok, msg)
+        return made[-1]['ref']
+
+    def read_calls(self):
+        return [(['member', '--do', 'list'], ''), (['project', '--do', 'list'], ''), (['hook', '--do', 'list'], ''), (['sched', '--do', 'list'], '')]
+
+    def test_internal_reads_match_slash_visibility_for_coworker_group_and_owner(self):
+        ref = self.schedule()
+        self.turns([('查', self.read_calls())])
+        self.say('看看内部名单', sender=TT.A.MATE, chat='oc_mate')
+        rs = self.receipts()[-4:]
+        for r in rs:
+            self.assertFalse(r['ok'], r)
+            self.assertIn('只有主人能看', r['error'])
+            self.assertNotIn('私人晨报', r['error'])
+        self.turns([('查', self.read_calls())])
+        self.say('看看内部名单', chat='oc_g', chat_type='group')
+        rs = self.receipts()[-4:]
+        for r in rs:
+            self.assertFalse(r['ok'], r)
+            self.assertIn('移步私聊', r['error'])
+            self.assertNotIn(ref, r['error'])
+        self.turns([('查', self.read_calls())])
+        self.say('看看内部名单')
+        rs = self.receipts()[-4:]
+        self.assertTrue(all(r['ok'] for r in rs), rs)
+
+
+    OTHER = 'ou_' + '3' * 32
+    PLACES = ('feishu_p2p', 'feishu_group', 'wecom_p2p')
+    SECRETS = ('主人原话SECRET', '主人私聊任务的标题SECRET', '私人晨报SECRET')
+    NOT_VISIBLE, PRIVATE_ORIGIN = '没有这件或不归你看。', '这件是私聊里派的，到私聊里看。'
+
+    def world(self):
+        """主人私聊里发起的需求根和普通任务、同事甲（派活的）发起的需求根、主人在群里发起的需求根、主人私聊里建的定时任务。"""
+        self.owner_root = self.root('主人的需求根', '主人原话SECRET', self.ini('feishu', TT.A.OWNER, '小王', True, 'p2p', 'oc_p'))
+        self.mate_root = self.root('同事甲的需求根', '同事甲原话VISIBLE', self.ini('feishu', TT.A.MATE, '同事甲', False, 'p2p', 'oc_mate'))
+        self.group_root = self.t.create_need_root(str(self.e.repo), '群里的需求根', '群里原话VISIBLE', {'message_id': 'om_g1'}, initiator=self.ini('feishu', TT.A.OWNER, '小王', True, 'group', 'oc_g'),
+                                                  origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g1', 'key': 'grp:oc_g'})
+        self.wecom_root = self.t.create_need_root(str(self.e.repo), '同事甲在企微的需求根', '同事甲企微原话VISIBLE', {'message_id': 'm_w1'},
+                                                  initiator=self.ini('wecom', 'wx-mate', '同事甲', False, 'p2p', 'wx-mate'),
+                                                  origin={'channel': 'wecom', 'chat_id': 'wx-mate', 'chat_type': 'p2p', 'message_id': 'm_w1', 'key': 'wx:p2p:wx-mate'})
+        self.rt = self.t.ref(self.t.load(self.e.task(owner=True, title='主人私聊任务的标题SECRET')['id']))
+        self.sched = self.schedule()
+        self.targets = {'owner_root': (self.t.ref(self.owner_root), '主人的需求根', '主人原话SECRET'), 'mate_root': (self.t.ref(self.mate_root), '同事甲的需求根', '同事甲原话VISIBLE'),
+                        'group_root': (self.t.ref(self.group_root), '群里的需求根', '群里原话VISIBLE'),
+                        'wecom_root': (self.t.ref(self.wecom_root), '同事甲在企微的需求根', '同事甲企微原话VISIBLE')}
+        self.mine = {'mate_root', 'wecom_root'}   # 同事甲发起的两根：飞书身份和企微身份是两个人，各看各的
+        self.addCleanup(setattr, self.b, 'FEISHU_ON', self.b.FEISHU_ON)
+        self.addCleanup(setattr, self.b, 'WECOM', self.b.WECOM)
+
+    def where(self, who, place):
+        """(说话人, 在哪儿说) 给 self.say 的参数：主人、派活的同事甲、别的同事乙；飞书私聊、飞书群、企微私聊（企微主人是 boss）。"""
+        ids = {'owner': TT.A.OWNER, 'mate': TT.A.MATE, 'other': self.OTHER}
+        if place == 'feishu_p2p': return dict(sender=ids[who], chat='oc_p' if who == 'owner' else 'oc_' + who)
+        if place == 'feishu_group': return dict(sender=ids[who], chat='oc_g', chat_type='group')
+        self.b.FEISHU_ON, self.b.WECOM = False, dict(self.b.WECOM, enabled=True, owner_userid='boss')
+        return dict(sender='boss' if who == 'owner' else 'wx-' + who, chat='boss' if who == 'owner' else 'wx-' + who, channel='wecom')
+
+    def ask(self, who, place, calls):
+        """这个人在这儿说一句，主控这一轮替他跑这几条命令；返回 (每条的回执, 这个人自己的事件参数)。"""
+        kw = self.where(who, place)
+        self.turns([('查', list(calls))])
+        self.say('帮我查一下', **kw)
+        return self.receipts()[-len(calls):], kw
+
+    def slash(self, text, kw): return str(self.b.service_command(self.e.ev(text, **kw)) or self.b.task_command(self.e.ev(text, **kw)))
+
+    def need_calls(self, ref):
+        """一件需求的全部读法：tree、need brief（缺省和明写）、list-adds（--entry 只在任务里不带 --task 时用，主控代跑提不出）。"""
+        return [(c, '') for c in (['tree', '--task', ref], ['need', '--task', ref], ['need', '--task', ref, '--do', 'brief'], ['need', '--task', ref, '--do', 'list-adds'])]
+
+    def check_need_reads(self, who, place, visible):
+        """visible：这个人在这儿看得到的需求根（名字）。每一根的全部读法都跑一遍，再加主人私聊里派的普通任务的 tree：
+        看得到的回内容，看不到的回那一句、不带内容。本人发 /tree 看不看得到，和经主控跑 tree 一致。"""
+        names = list(self.targets)
+        rs, kw = self.ask(who, place, [c for name in names for c in self.need_calls(self.targets[name][0])] + [(['tree', '--task', self.rt], '')])
+        for i, name in enumerate(names):
+            ref, title, words = self.targets[name]
+            rows, slash = rs[i * 4:(i + 1) * 4], self.slash(f'/tree {ref}', kw)
+            if name in visible:
+                for r in rows: self.assertTrue(r['ok'], (who, place, name, r))
+                self.assertIn(title, rows[0]['msg'] + rows[3]['msg'], (who, place, name, 'tree 只回结构行'))
+                for r in (rows[1], rows[2]): self.assertIn(words, r['msg'], (who, place, name))
+                self.assertIn(title, slash, ('本人发 /tree', who, place, name))
+            else:
+                for r in rows: self.assertFalse(r['ok'], (who, place, name, r))
+                self.assertEqual(self.NOT_VISIBLE if who != 'owner' else self.PRIVATE_ORIGIN, rows[0]['error'], (who, place, name))
+                self.assertNotIn(title, slash, ('本人发 /tree 也不该看到', who, place, name))
+        last = rs[-1]
+        if who == 'owner' and place != 'feishu_group': self.assertTrue(last['ok'], last)
+        else:
+            self.assertFalse(last['ok'], last)
+            self.assertEqual(self.NOT_VISIBLE if who != 'owner' else self.PRIVATE_ORIGIN, last['error'])
+            self.assertNotIn('主人私聊任务的标题SECRET', last['error'])
+        if who != 'owner' or place == 'feishu_group':   # 看不到主人私聊里那些的人：任何一条回执都不带它们的原话、标题
+            for r in rs:
+                for s in self.SECRETS: self.assertNotIn(s, r.get('error', '') + r.get('msg', ''), (who, place, r))
+
+    def list_calls(self):
+        lead = self.t.members.lead_of(self.t._me(), 'proj')['name']
+        return [(['member', '--do', 'list'], '/members'), (['member', '--do', 'show', '--name', lead], None), (['member', '--do', 'templates'], None),
+                (['project', '--do', 'list'], '/projects'), (['project', '--do', 'show', '--project', 'proj'], None),
+                (['hook', '--do', 'list'], '/webhook'), (['sched', '--do', 'list'], '/schedules'),
+                (['line', '--do', 'list'], None), (['trigger', '--do', 'list'], None)]
+
+    def check_list_reads(self, who, place):
+        calls = self.list_calls()
+        rs, kw = self.ask(who, place, [(c, '') for c, _s in calls])
+        for r, (c, slash_cmd) in zip(rs, calls):
+            with self.subTest(who=who, place=place, cmd=c):
+                if who == 'owner' and place != 'feishu_group': self.assertTrue(r['ok'], r)
+                elif who == 'owner': self.assertFalse(r['ok'], r); self.assertIn('移步私聊', r['error'])
+                else: self.assertFalse(r['ok'], r); self.assertIn('只有主人能看', r['error'])
+                for s in self.SECRETS: self.assertNotIn(s, r.get('msg', '') if who != 'owner' or place == 'feishu_group' else '')
+                if slash_cmd:
+                    out = self.slash(slash_cmd, kw)
+                    self.assertEqual(r['ok'], not ('只有主人' in out or '移步私聊' in out), ('本人发的斜杠命令', slash_cmd, out))
+        self.assertEqual('私人晨报' in rs[6].get('msg', ''), who == 'owner' and place != 'feishu_group', '定时任务清单只在主人私聊里带标题')
+
+    def test_need_tree_read_matrix_owner(self):
+        """主人在飞书私聊、企微私聊里经主控什么都看得到；在飞书群里，私聊里发起的（主人自己的、同事甲的、普通任务）指回私聊，群里发起的照旧。"""
+        self.world()
+        for place in ('feishu_p2p', 'wecom_p2p'): self.check_need_reads('owner', place, set(self.targets))
+        self.assertNotIn('同事甲企微原话VISIBLE', self.t.need_command({'task': self.targets['mate_root'][0]})[1])
+        self.check_need_reads('owner', 'feishu_group', {'group_root'})
+
+    def test_need_tree_read_matrix_dispatching_coworker(self):
+        """派活的同事甲经主控只看得到自己发起的需求根；主人私聊里的、群里的、别人的都回“没有这件或不归你看”，三种渠道一样。"""
+        self.world()
+        for place in self.PLACES: self.check_need_reads('mate', place, {'wecom_root' if place == 'wecom_p2p' else 'mate_root'})
+
+    def test_need_tree_read_matrix_other_coworker(self):
+        """别的同事乙经主控什么都看不到，三种渠道一样。"""
+        self.world()
+        for place in self.PLACES: self.check_need_reads('other', place, set())   # 同事乙：同事甲在飞书、企微发起的都看不到
+
+    def test_list_read_matrix(self):
+        """成员、项目、外部事件来源、定时任务、线、触发器的清单读法：主人在私聊（飞书、企微）看得到，在群里请回私聊；同事一律只有主人能看。"""
+        self.world()
+        for who in ('owner', 'mate', 'other'):
+            for place in self.PLACES: self.check_list_reads(who, place)
+
+
 class Boxed(Harness):
     """开一个收件格的底座：rec_refs 的测试（#283）和坏形状的测试共用。"""
     def renamed(self, new='阿新'):

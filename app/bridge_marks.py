@@ -243,6 +243,32 @@ def owner_must_see(out):
     return not (out.get("usage") or out.get("ctl") or out.get("unowned"))
 
 
+def _speaker_of(b):
+    """这一轮叫人说话的真人（聊天一轮在 run_claude 开收件格时记下）。投递、回报这类没有这一轮说话人的自动化轮次是空。"""
+    return tasks.clean_initiator((b or {}).get("speaker_initiator"))
+
+
+def _internal_read_refusal(op, speaker):
+    """主控代查内部清单时，和同一个人自己发斜杠命令一个口径：非主人不能看；主人在群里被请回私聊。
+    没有这一轮说话人的自动化轮次返回空串，沿用原来的服务内部链口径。"""
+    if not speaker: return ""
+    thing = {"member": "/members", "line": "/members", "trigger": "/members", "project": "/projects", "hook": "/webhook", "sched": "/schedules"}.get(op, "/" + op)   # 线、触发器是成员身上的东西，指到 /members
+    if not speaker.get("owner"): return br.owner_refusal(thing, "view")
+    if speaker.get("chat_type") != "p2p": return tasks.tr("owner.group_private", cmd=thing)
+    return ""
+
+
+def _need_read_denied(req, speaker):
+    """need/tree 的读操作给不给这一轮说话人看，和本人发斜杠命令（/tree、/task 短名#N）一个口径。返回空串是能看，不然是回给主控的那一句。
+    非主人只看得到自己发起的；查不到和不能看同一个说法，不借回执泄露有没有这件。主人在群里看不到私聊里发起的（这件或它所在的需求根），指回私聊。"""
+    if not speaker: return ""
+    ref = str(req.get("task") or "")
+    if speaker.get("owner"):
+        return tasks.tr("task.private_origin_group") if speaker.get("chat_type") != "p2p" and br.private_origin_ref(ref) else ""
+    root, _err = tasks.tree_target(ref, None)
+    return "" if root and br.initiator_can_see(root, speaker) else tasks.tr("task.not_visible")
+
+
 def box_now(pid, op, req):
     """当场办的命令见 _box_now_impl。这里包一层：主人私聊那一轮（svc）里执行没办成的，登记进 TURN_FAILS——主控自己在 Bash 输出里见过这条错，
     它改口不说主人就不知道；收尾时服务把原因附给主人（验收 tclose：合并预演被拒不能只回“收到”）。只说给主控自己听的注记不算（owner_must_see）。"""
@@ -275,6 +301,7 @@ def _box_now_impl(pid, op, req):
     if op in tasks.ops.OPS:
         e = tasks.ops.check(op, req)   # 直接传原对象：check 里中英文写法归一会写回 req，拷贝就归了个寂寞
         if e: return {"err": e, "usage": True}   # 参数写法错是主控自己的事，不进主人必看
+    speaker = {}
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
@@ -282,7 +309,10 @@ def _box_now_impl(pid, op, req):
             if b["key"].startswith("amb:"): return {"err": T('旁听这一轮不办事，只决定插不插话。')}
             if op in ("act", "mr") and not b.get("svc"): return {"pass": True}   # 别的会话：照命令行的老规矩（不带主人身份）
             if op == "diag" and not b.get("svc"): return {"err": T('诊断只在{0}私聊里由主控用。', br.OWNER_NAME)}
-            if br._use_slot(b): key, idem, used, svc, aud = b["key"], b["idem"], b["used"], bool(b.get("svc")), b.get("aud") or ""; break
+            if br._use_slot(b):
+                key, idem, used, svc, aud = b["key"], b["idem"], b["used"], bool(b.get("svc")), b.get("aud") or ""
+                speaker = _speaker_of(b)
+                break
         time.sleep(0.1)
     else: return {"err": T('没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。'), "ctl": True}   # 只说给主控自己听：命令没进这一轮
     try:
@@ -292,7 +322,7 @@ def _box_now_impl(pid, op, req):
             return {"ok": cmd} if cmd else {"err": why}
         if op == "cleanup":
             t, cands = tasks.resolve(str(req.get("task") or ""))
-            if not t: return {"err": br.ambiguous(req.get("task"), cands) if len(cands) > 1 else T('没有 {0} 这个任务', req.get('task'))}
+            if not t: return {"err": br.ambiguous(req.get("task"), cands, br.in_group(speaker)) if len(cands) > 1 else T('没有 {0} 这个任务', req.get('task'))}
             ok, msg = tasks.cleanup(t)
             return {"ok": msg} if ok else {"err": msg}
         if op == "persona":
@@ -304,11 +334,14 @@ def _box_now_impl(pid, op, req):
             ok, msg = br.watch_command(str(req.get("do") or "add"), str(req.get("task") or ""), str(req.get("source") or ""), str(req.get("match") or ""), str(req.get("note") or ""))
             return {"ok": msg} if ok else {"err": msg}
         if op == "hook":   # 4.2：外部事件来源、公网入口（#112）
+            if str(req.get("do") or "list") == "list" and (denied := _internal_read_refusal(op, speaker)): return {"err": denied}
             if not svc: return {"err": T('外部事件来源和公网入口只在{0}私聊里由主控配。', br.OWNER_NAME)}
             ok, msg = br.hook_command(str(req.get("do") or "list"), {k.replace("-", "_"): v for k, v in req.items() if k != "op"}, "主控")
             return {"ok": msg} if ok else {"err": msg}
         if op in ("need", "tree"):
             fn = tasks.need_command if op == "need" else tasks.tree_command
+            read_op = op == "tree" or str(req.get("do") or "brief") in ("brief", "show", "list-adds", "")
+            if read_op and (denied := _need_read_denied(req, speaker)): return {"err": denied}
             if op == "need" and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", "") and not br.owner_chain_write(key, svc, aud):
                 return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
             ok, msg = fn({k: v for k, v in req.items() if k != "op"})
@@ -323,6 +356,8 @@ def _box_now_impl(pid, op, req):
                 for chat, proj in (changes or {}).items():
                     if proj is None: br.bindings.pop(chat, None)
                     else: br.bindings[chat] = proj
+            if (req.get("do") or "list") in READ_DO.get(op, ()) and (denied := _internal_read_refusal(op, speaker)):   # 成员、线、触发器、项目的清单读法都按说话人
+                return {"err": denied}
             ctx = {"by": ctl_by, "project": "", "write": br.owner_chain_write(key, svc, aud),
                    "notify": lambda txt: br.owner_post(ch, txt, "member-" + uuid.uuid4().hex[:8]), "binding_update": binding_apply,
                    "creator": {"owner": True, "private": True, "name": br.OWNER_NAME, "origin": tasks.origin(ch, "p2p", br.origin_chat({"key": key}), "", key=key)}}
@@ -330,6 +365,7 @@ def _box_now_impl(pid, op, req):
             meta = ctx.pop("_receipt", {})
             return {"ok": msg, **meta} if ok else {"err": msg}
         if op == "sched":   # 主人私聊那一轮（svc）算主人当面；别的轮次按定时任务的记录认链（sch.can_ctl）
+            if str(req.get("do") or "list") == "list" and (denied := _internal_read_refusal(op, speaker)): return {"err": denied}
             decider = (lambda pid: br.perm_decide(pid, "once", br.OWNER_NAME)) if svc else None
             ok, msg = sch.command(tasks._me(), req["do"], str(req.get("ref") or ""), svc,
                                   {"key": key}, str(req.get("why") or ""), agent=True, perm_decide=decider)

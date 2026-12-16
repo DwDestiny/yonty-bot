@@ -19,7 +19,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "answer", "handoff_target", "unknown_member_prefix", "owner_words_of", "turn_source", "note_source", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "session_key_private", "answer", "handoff_target", "unknown_member_prefix", "owner_words_of", "turn_source", "note_source", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -457,6 +457,12 @@ def own_private(ev, key):
     return (key or "") in {br.session_key(ev), br.channels.of(ev).owner_session_key()}
 
 
+def session_key_private(key):
+    """会话键是不是私聊：渠道和渠道前缀问登记表的能力表，不认写死的飞书写法（企微是 wx:p2p:、假 IM 是 fake:p2p:）。"""
+    _name, parts = br.channels.key_parts(key or "")   # 只读登记表的能力表，认不出的键分段是它自己，不抛
+    return bool(parts and parts[0] == "p2p")
+
+
 def answer(ev, rid):
     """人对某条投递的回复：原样进发送方任务的收件箱（不经主控，不花 token）；发送方是会话的，排进那个会话。记下了才标已回。"""
     tk = tasks._me()
@@ -781,7 +787,7 @@ def _delivery_turn(ev):
     o_owner, bk = all(tasks.dl.vouched_owner(r) for r in batch), key or ""   # 主人身份只认 bridge 自己写的记录（签名），不信记录里的字
     im = rec.get("im")
     if any(r.get("im") for r in batch): o_owner = bool(o_owner and im and len(batch) == 1 and br.own_private(im, key))   # 人答复叫起来的：只有主人自己私聊会话的请求、在同一个私聊里答复的
-    o_priv, chat_id = o_owner and (bool(im) or bk.startswith("p2p:")), im["chat_id"] if im and o_owner else (br.origin_chat(tasks.origin_place(t.get("origin"), t)) if t else (rec.get("src_im") or {}).get("chat_id") or bk.split(":", 1)[-1])
+    o_priv, chat_id = o_owner and (bool(im) or br.session_key_private(bk)), im["chat_id"] if im and o_owner else (br.origin_chat(tasks.origin_place(t.get("origin"), t)) if t else (rec.get("src_im") or {}).get("chat_id") or bk.split(":", 1)[-1])
     hop = max(r.get("hop") or 0 for r in batch)
     prompt = "\n\n".join(
         T('[投递 来自 {0} · {1}{2}]\n{3}', r['from'].get('label', r['from'].get('ref')), r['kind'], T(' · 要回复') if r.get('need') else '', r['text'])
@@ -849,7 +855,7 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
     mx = tasks.dl.conf(br.CFG)["max_hops"]
     if hop >= mx and not cli:   # 管理标记不算再转一跳，照办
         ow = bool(t["requester"].get("owner"))
-        result, bad = br.apply_ctl(result, [x for x in tasks.all_tasks() if ow or x["requester"].get("id") == t["requester"].get("id")], who, idem or "", own=ow)
+        result, bad = br.apply_ctl(result, [x for x in tasks.all_tasks() if ow or x["requester"].get("id") == t["requester"].get("id")], who, idem or "", own=ow, group=not br.private_origin_task(t))
         if bad: result += "\n\n" + br.ctl_said(bad)
     if hop >= mx:
         if [s for s, _ in br.split_taskcmds(result) if s] or br.directive1(result)[1]:

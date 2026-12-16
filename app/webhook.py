@@ -317,8 +317,9 @@ def _save(root, xs):
 _WLOCK = threading.Lock()
 
 
-def add(root, project, source, task_id, match, note, by, member="", session="", origin=None, key="", key_spec=None):
+def add(root, project, source, task_id, match, note, by, member="", session="", origin=None, key="", key_spec=None, creator=None):
     """挂一条盯着的工作：交给任务（task_id），或交给成员（member，4.0 起；来了按成员的身份跑一次，会话接着或新开）。
+    creator 是挂它的人/成员的身份快照（owner 是不是主人链）；老记录没有这个字段时按原来的主人链口径读。
     key：同一成员下同一把稳定键只占一条；在跨进程锁里查建/改，内容相同不动。带键返回 (记录, changed)。"""
     with _WLOCK, state_lock(root):
         xs = watches(root)
@@ -333,12 +334,14 @@ def add(root, project, source, task_id, match, note, by, member="", session="", 
                 old.update(source=source, match=match or "", task=task_id, note=note or "", by=by, project=project,
                            key=key, key_spec=key_spec or {}, generation=gen)   # 同键只换内容：status 和停止/暂停信息一概不碰
                 if member: old.update(member=member, session=session or _fixed("session", "continue"), origin=origin or {})
+                if creator is not None: old["creator"] = dict(creator)
                 _save(root, xs)
                 return old, "none" if same else "updated"   # 规范化后同内容也是 none；原文仍按最后交来的写法落盘
         n = max([x["id"] for x in xs] + [0]) + 1
         w = {"id": n, "ref": f"{project}#W{n}", "source": source, "match": match or "", "task": task_id, "note": note or "",
              "by": by, "created": time.time(), "status": "active", "fired": 0, "last": 0, "project": project,
              **({"member": member, "session": session or "接着", "origin": origin or {}} if member else {}),
+             **({"creator": dict(creator)} if creator is not None else {}),
              **({"key": key, "key_spec": key_spec or {}} if key else {})}
         if key:
             K = _keyed()

@@ -3315,6 +3315,139 @@ class ChatTaskDisplayEnTest(unittest.TestCase):
         self.assertNotIn('试点', out); self.assertNotIn('pilot', out.lower())
 
 
+class PrivateOriginDetailTest(unittest.TestCase):
+    """主人在群里点编号看明细：私聊起源的任务只回一句指路，任务书、标题和原话不进群；群里起源的照旧。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def group_cmd(self, text):
+        return self.b.task_command(self.e.ev(text, chat='oc_g', chat_type='group'))
+
+    def test_private_origin_numbered_details_bounce_in_group(self):
+        t = self.e.task(title='私聊里的标题', brief='私聊任务书SECRET', owner=True)
+        r = self.t.ref(t)
+        for cmd in (f'/task {r}', f'/task info {r}', f'/task brief {r}', f'/task diff {r}', f'/why {r}', f'/tree {r}'):
+            with self.subTest(cmd=cmd):
+                out = self.group_cmd(cmd)
+                self.assertEqual('这件是私聊里派的，到私聊里看。', out)
+                self.assertNotIn('私聊里的标题', out); self.assertNotIn('私聊任务书SECRET', out)
+        out = self.b.task_command(self.e.ev(f'/task brief {r}', chat='oc_p', chat_type='p2p'))
+        self.assertIn('私聊任务书SECRET', out, '主人回到私聊照旧能看')
+
+    def test_private_need_root_tree_and_why_bounce_in_group(self):
+        ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        root = self.t.create_need_root(str(self.e.repo), '私聊需求根', '私聊原话SECRET', {'message_id': 'om_secret'}, initiator=ini)
+        r = self.t.ref(root)
+        for cmd in (f'/tree {r}', f'/why {r}'):
+            with self.subTest(cmd=cmd):
+                out = self.group_cmd(cmd)
+                self.assertEqual('这件是私聊里派的，到私聊里看。', out)
+                self.assertNotIn('私聊需求根', out); self.assertNotIn('私聊原话SECRET', out)
+
+    def test_group_origin_details_still_visible_in_group(self):
+        t = self.e.task(title='群里派的活', brief='群里的任务书', owner=True, chat='oc_g', chat_type='group')
+        r = self.t.ref(t)
+        self.assertIn('群里的任务书', self.group_cmd(f'/task brief {r}'))
+        self.assertIn('群里派的活', self.group_cmd(f'/task {r}'))
+        self.assertNotEqual('这件是私聊里派的，到私聊里看。', self.group_cmd(f'/why {r}'))
+
+    def test_undo_in_group_leaves_private_need_roots_alone(self):
+        """/undo 在群里只写动词：不碰私聊里发起的需求根的原话，也不把那句私聊原话交给群里的主控；群里发起的需求根照旧能撤。"""
+        ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        priv = self.t.create_need_root(str(self.e.repo), '私聊需求根', '私聊原话SECRET', {'message_id': 'om_secret'}, initiator=ini)
+        gini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g')
+        grp = self.t.create_need_root(str(self.e.repo), '群里需求根', '群里的原话GROUP', {'message_id': 'om_group'}, initiator=gini,
+                                      origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_group', 'key': 'grp:oc_g'},
+                                      requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        out = self.group_cmd('/undo')
+        self.assertIn(self.t.ref(grp), out); self.assertIn('群里的原话GROUP', str(self.e.enq))
+        self.assertNotIn('私聊原话SECRET', out + str(self.e.enq))
+        voids = lambda root: [x for x in ((self.t.load(root['id']).get('need') or {}).get('origin') or []) if x.get('void')]  # noqa: E731
+        self.assertEqual(len(voids(grp)), 1); self.assertEqual(voids(priv), [], '私聊里发起的需求根的原话不能在群里被撤')
+        out = self.group_cmd('/undo')
+        self.assertNotIn('私聊原话SECRET', out + str(self.e.enq)); self.assertEqual(voids(priv), [])
+        self.e.b.task_command(self.e.ev('/undo', chat='oc_p', chat_type='p2p'))
+        self.assertEqual(len(voids(priv)), 1, '主人回到私聊照旧能撤')
+
+    def test_stop_and_resume_in_group_count_private_tasks_without_listing_them(self):
+        """/stop、/resume 在群里：私聊里派的任务照样停、照样复工，回执只报件数、不列它们的编号；主人私聊里照旧列编号。"""
+        priv = self.e.task(owner=True)
+        ref = self.t.ref(priv)
+        out = self.group_cmd('/stop')
+        self.assertEqual(self.t.load(priv['id'])['status'], 'waiting', '私聊里派的任务照样停')
+        self.assertIn('私聊里派的 1 件', out); self.assertNotIn(ref, out)
+        out = self.group_cmd('/resume')
+        self.assertEqual(self.t.load(priv['id'])['status'], 'approved', '私聊里派的任务照样复工')
+        self.assertIn('私聊里派的 1 件', out); self.assertNotIn(ref, out)
+        again = self.e.task(owner=True)
+        out = self.b.task_command(self.e.ev('/stop', chat='oc_p', chat_type='p2p'))
+        self.assertIn(self.t.ref(again), out, '主人私聊里照旧列编号'); self.assertNotIn('私聊里派的', out)
+
+
+class GroupBareCommandSweepTest(unittest.TestCase):
+    """“漏写编号就落到列清单”扫一遍：登记表里的斜杠命令在群里只写动词（或动词加一个不是编号的词），主人的回执里
+    不带私聊里派的标题、私聊里建的定时任务标题；要清单的回用法或请回私聊。主人私聊里照旧列。"""
+
+    SECRET_TITLE, SECRET_SCHEDULE = '私聊里的标题SECRET', '私人晨报SECRET'
+    SECRET_THING, SECRET_NOW = '私聊里起的事名SECRET', '私聊里的现状SECRET'
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+        self.e.task(title=self.SECRET_TITLE, brief='私聊任务书SECRET', owner=True)
+        self.thing_task = self.e.task(title='私聊里派的第二件', thing=self.SECRET_THING, owner=True)
+        self.ref = self.t.ref(self.thing_task)
+        made = []
+        ev = self.e.ev('x')
+        creator = {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'chat_id': ev['chat_id'], 'chat_type': 'p2p', 'key': self.b.session_key(ev)}}
+        f = {'仓库': str(self.e.repo), '时间表': '每 30 分钟', '名字': self.SECRET_SCHEDULE, '标题': '读私人邮件SECRET', '任务书': '看一眼', '范围-工具': 'Read'}
+        self.assertTrue(self.b.sch.create(self.t._me(), f, creator, made)[0])
+
+    def archive(self):
+        """给这件私聊里派的活放一份事档案（/team 列的是它）：事名、现状都是私聊里起的。"""
+        p = self.t._sib_path(self.t.load(self.thing_task['id']), '.json')
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w', encoding='utf-8') as fh:
+            json.dump({'thing': self.SECRET_THING, 'tasks': [self.thing_task['id']], 'now': '现状：' + self.SECRET_NOW, 'last_used': time.time()}, fh, ensure_ascii=False)
+
+    def answer(self, text, chat_type='group'):
+        ev = self.e.ev(text, chat='oc_g' if chat_type == 'group' else 'oc_p', chat_type=chat_type)
+        out = self.b.service_command(ev)
+        return out if out is not None else self.b.task_command(ev)
+
+    BARE = ('/tasks', '/task', '/why', '/tree', '/team', '/schedules', '/schedule', '/webhook', '/perms', '/members', '/member', '/projects', '/todo',
+            '/status', '/model', '/usage', '/quota', '/help', '/persona', '/allow', '/always', '/deny', '/approve', '/reject', '/bind',
+            '/talk', '/back', '/agents', '/updates', '/retro', '/decide', '/upgrade',
+            '/tasks list', '/task list', '/task info', '/task brief', '/task cancel', '/task clean', '/task close', '/task diff', '/task redo',
+            '/task reassign', '/task move', '/task void', '/task clean archive', '/why list', '/allow list', '/schedule pause', '/schedule resume',
+            '/schedule stop', '/schedule approve', '/perms revoke', '/webhook list', '/projects init', '/member rename', '/member alias')
+
+    def secrets(self):
+        return (self.SECRET_TITLE, self.SECRET_SCHEDULE, '读私人邮件SECRET', '私聊任务书SECRET', self.SECRET_THING, self.SECRET_NOW)
+
+    def test_bare_commands_in_group_do_not_paste_private_lists(self):
+        self.archive()
+        for cmd in self.BARE:
+            with self.subTest(cmd=cmd):
+                out = str(self.answer(cmd))
+                for secret in self.secrets():
+                    self.assertNotIn(secret, out)
+
+    def test_team_in_group_bounces_and_model_hides_running_tasks(self):
+        """/team 列的是各项目的事（事名可能是私聊里起的）：群里请回私聊；/model 群里照旧能看、能换，只是不列在干的任务。"""
+        self.archive()
+        self.assertRegex(str(self.answer('/team')), r'私聊')
+        self.assertNotIn(self.ref, str(self.answer('/model')), '群里不带出在跑任务的编号')
+        self.assertIn('能选的智能体', str(self.answer('/model')), '能换什么的说明照旧')
+        self.assertIn(self.SECRET_THING, str(self.answer('/team', 'p2p')), '主人私聊里照旧列')
+        self.assertIn(self.ref, str(self.answer('/model', 'p2p')))
+
+    def test_owner_private_still_lists(self):
+        self.assertIn(self.SECRET_TITLE, str(self.answer('/tasks', 'p2p')))
+        self.assertIn(self.SECRET_SCHEDULE, str(self.answer('/schedules', 'p2p')))
+        self.assertIn(self.SECRET_SCHEDULE, str(self.answer('/schedule', 'p2p')))
+
+
 class TaskNotFoundTest(unittest.TestCase):
     """体验批 C：/task 找不到时说清找的是哪个写法，列最近动过的 5 个相近任务，给下一步；别处的任务不外露。"""
 

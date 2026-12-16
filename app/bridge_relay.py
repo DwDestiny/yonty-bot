@@ -69,8 +69,8 @@ def ctl_said(bad):
     return "\n".join(T('（') + tasks.sentence_body(br.ctl_human(x)) + T('。') + T('）') for x in bad)
 
 
-def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
-    """执行命令交来的管任务记录（task、drop-plan），返回 (剩下的文字, 没办成的说明)。pool：这一轮能管的任务；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）。"""
+def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None, group=False):
+    """执行命令交来的管任务记录（task、drop-plan），返回 (剩下的文字, 没办成的说明)。pool：这一轮能管的任务；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）；group：说明会发进群，撞号时不列私聊里派的。"""
     if not text or not any((team.rec_of(l) or {}).get("op") in ("task", "drop-plan") for l in text.split("\n")): return text, []
     keep, bad, n = [], [], 0
     for l in text.split("\n"):
@@ -87,7 +87,7 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None):
         n += 1
         if what == "改验证" and not own: bad.append(T('[改验证] {0}：', s) + br.owner_refusal(tasks.tr("owner.change_verify"), "do") + T('，没办')); continue
         t, cands = tasks.resolve(s, pool)
-        if not t: bad.append(f"[{what}] {s}" + T('：') + (br.ambiguous(s, cands) if len(cands) > 1 else T('不归这边管')) + T('，没办')); continue
+        if not t: bad.append(f"[{what}] {s}" + T('：') + (br.ambiguous(s, cands, group) if len(cands) > 1 else T('不归这边管')) + T('，没办')); continue
         key = f"{idem}:c{n}" if idem else ""
         if key and key in (t.get("ctl_seen") or []): continue   # 这一轮是重送，办过了
         dk = (what, t["id"], arg)
@@ -505,14 +505,14 @@ def relay_post(t, idx, text):
 def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
     """主控回复里的 [任务指令] 短名#N 内容：转给任务接着跑。只能指挥派活人能指挥的任务，每个任务有上限。
     idem：这一轮的幂等键，同一轮重跑（529、服务重启）再出一次同一条指令不转两次。cli 见 turn_directives。"""
-    owner = bool(t["requester"].get("owner")) and not cli
+    owner, group = bool(t["requester"].get("owner")) and not cli, not br.private_origin_task(t)
     pool = [x for x in tasks.indexed_tasks() if x["requester"].get("id") == t["requester"].get("id") or owner] if not cli else [t]   # 回报线程不在一轮里：用内存索引保持“全部任务”语义，不逐件读终态任务
-    text, bad = br.apply_ctl(text, [] if cli else pool, who or ('主控（替' + t['requester']['name'] + '）'), idem or "", told=bool(who), own=owner)
+    text, bad = br.apply_ctl(text, [] if cli else pool, who or ('主控（替' + t['requester']['name'] + '）'), idem or "", told=bool(who), own=owner, group=group)
     if bad: text += "\n\n" + br.ctl_said(bad)
     count = {}
     def apply(s, body):
         x, cands = tasks.resolve(s, pool)
-        if not x: return T('（{0}没转。）', br.ambiguous(s, cands)) if len(cands) > 1 else T('（{0} 不归这边管，没转。）', s)
+        if not x: return T('（{0}没转。）', br.ambiguous(s, cands, group)) if len(cands) > 1 else T('（{0} 不归这边管，没转。）', s)
         n, tid = tasks.ref(x), x["id"]
         key = br.idem_key(idem, tid, count, body)
         if tasks.inbox_seen(tid, key):

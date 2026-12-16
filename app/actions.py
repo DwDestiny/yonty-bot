@@ -234,8 +234,12 @@ def who(tk, sender):
         if not chain and rq.get("id") == "schedule" and t.get("schedule"):   # 定时运行按建它的人认：主人建的算主人这条链（范围里的动作是主人给的）
             sc = tk._mod("scheduler").by_ref(t["schedule"]) or {}
             chain = bool((sc.get("creator") or {}).get("owner"))
-        elif not chain and rq.get("id") == "trigger" and m and tk.members.get(tk, m):   # 成员的触发器：成员只能在主人私聊这条链上建
-            chain = True
+        elif not chain and rq.get("id") == "trigger" and m and tk.members.get(tk, m):
+            ini = tk.clean_initiator(t.get("initiator"))
+            ref = ini.get("ref") if ini.get("type") == "webhook" else ""
+            w = next((x for x in tk._mod("webhook").watches(tk.ROOT) if x.get("ref") == ref), None) if ref else None
+            cr = (w or {}).get("creator") if isinstance((w or {}).get("creator"), dict) else {}
+            chain = bool(cr.get("owner")) if "owner" in cr else True   # 老触发器和老任务没记创建者：沿用原来的主人链口径，不让现有触发突然停掉
         return m, chain, ag, {"task": t.get("id")}
     return "主控", bool(s.get("owner")), "claude", {"sender": s}
 
@@ -414,12 +418,14 @@ def approve(tk, aid, yes=True, why=""):
         except RunNotRecorded as e:
             return {"uncertain": True, "msg": tk.tr("perms.result_save_failed", why=_perm_error(tk, e, "action run record"))}
         x.update(status="done", rc=rc, run=xid)
-        msg = T('{0}动作 {1}，服务已执行（{2}，退出码 {3}）：\n{4}', why or T('主人允许了'), x['name'], xid, rc, shown(tk, out))
+        head = T('{0}动作 {1}，服务已执行（{2}，退出码 {3}）：', why or T('主人允许了'), x['name'], xid, rc)
+        out_text = shown(tk, out)
+        msg = head + "\n" + out_text
     else:
-        timeout = why == "超时自动拒绝"
+        out_text, timeout = None, why == "超时自动拒绝"
         x["status"] = "expired" if timeout else "rejected"
-        msg = (T('动作 {0} 的权限请求超时没人定，自动拒绝并挂起；主人之后允许了会再叫你。', x['name']) if timeout
-               else T('主人没允许动作 {0}，别做了，按不做的路子接着干。', x['name']))
+        msg = head = (T('动作 {0} 的权限请求超时没人定，自动拒绝并挂起；主人之后允许了会再叫你。', x['name']) if timeout
+                      else T('主人没允许动作 {0}，别做了，按不做的路子接着干。', x['name']))
     try:
         with tk._Lock(_sp(tk) + ".lock"):   # 执行要一会儿，这期间可能又提交了新的审批：重读再改这一条
             _save(tk, [x if y["id"] == aid and y["ts"] == x["ts"] else y for y in _load(tk)])
@@ -427,6 +433,10 @@ def approve(tk, aid, yes=True, why=""):
         if yes: return {"uncertain": True, "msg": tk.tr("perms.result_save_failed", why=_perm_error(tk, e, "action outcome save"))}
         raise
     tk.decide(T('动作审批'), action=x["name"], id=aid, approved=yes, why=why)
-    if x.get("task"):   # 允许了的结果照老规矩按主人的指令进收件箱（叫醒、解挂起）；超时的只留言
-        tk.inbox_add(x["task"], tk.OWNER_NAME, not why == "超时自动拒绝", msg, cls=tk.RECOVERY_CLS, **({"kind": "留言"} if why == "超时自动拒绝" else {}))
+    if x.get("task"):
+        # 结果是服务替主人转的，不是主人亲手：记 upper（和复工、按失败收那两处一个记法），personal() 为假；允许了的照旧是指令（解挂起、输出看得到），超时的只留言。
+        # 动作输出是外来文字，放 notes、不进原话：里面夹的“预算加到 N”“放开验收”动不了预算、解不开验收锁
+        timeout = why == "超时自动拒绝"
+        tk.inbox_add(x["task"], tk.OWNER_NAME, not timeout, head, upper=True, keep_budget=True, cls=tk.RECOVERY_CLS,
+                     notes=[out_text] if out_text else None, **({"kind": "留言"} if timeout else {}))
     return tk.cut(msg, 600)

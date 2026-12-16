@@ -1089,6 +1089,228 @@ class TaskTreePackTest(TD.DirectBase):
         self.assertIn('need_package_failed', kinds)
 
 
+class WhoSaidTest(TD.DirectBase):
+    """需求根上的补话按这一轮真实说话人记：主人还是主人，派活同事只是同事，主控代转不算本人亲手。"""
+
+    def setUp(self):
+        super().setUp()
+        self.member('Bob', parent='Max')
+
+    def _ids(self, channel, speaker):
+        if channel == 'wecom':
+            self.b.WECOM = dict(self.b.WECOM, enabled=True, owner_userid='boss')
+            return {'owner': 'boss', 'mate': 'mate', 'other': 'other'}[speaker]
+        return {'owner': TD.A.OWNER, 'mate': TD.A.MATE, 'other': 'ou_' + '3' * 32}[speaker]
+
+    def _home(self, channel, chat_type):
+        if channel == 'wecom': return ('mate', 'wx:p2p:mate') if chat_type == 'p2p' else ('wg', 'wx:grp:wg')
+        return ('oc_mate', 'p2p:oc_mate') if chat_type == 'p2p' else ('oc_g', 'grp:oc_g')
+
+    def _initiator(self, channel, chat_type):
+        chat, key = self._home(channel, chat_type)
+        rid = self._ids(channel, 'mate')
+        return self.t.human_initiator(channel=channel, id=rid, name='同事甲', owner=False,
+                                      chat_type=chat_type, chat_id=chat, key=key, message_id='om_root')
+
+    def _requester(self, channel):
+        return {'channel': channel, 'id': self._ids(channel, 'mate'), 'name': '同事甲', 'owner': False}
+
+    def _ev(self, text, channel, chat_type, speaker):
+        chat, _key = self._home(channel, chat_type)
+        return self.e.ev(text, sender=self._ids(channel, speaker), chat=chat, chat_type=chat_type, channel=channel)
+
+    def _origin(self, channel, chat_type):
+        chat, key = self._home(channel, chat_type)
+        return {'channel': channel, 'chat_id': chat, 'chat_type': chat_type, 'message_id': 'om_root', 'key': key}
+
+    def _child(self, root, channel, chat_type, status='running'):
+        t = self.e.task(owner=False, title='干活', member='Bob', thing='成员-Bob', status=status,
+                        requester=self._requester(channel), origin=self._origin(channel, chat_type),
+                        initiator=self._initiator(channel, chat_type), tree={'parent': root['id']})
+        return self.t.update(t['id'], chat=True)
+
+    def _root_case(self, channel='feishu', chat_type='p2p', obj='live'):
+        ini, req, org = self._initiator(channel, chat_type), self._requester(channel), self._origin(channel, chat_type)
+        root = self.t.create_need_root(self.repo, '同事派的活', '最初需求', {'message_id': 'om_root'}, 'om_root', req, org, 'command', initiator=ini)
+        effective = root
+        if obj == 'superseded':
+            effective = self.t.create_need_root(self.repo, '同事派的活', '最初需求', {'message_id': 'om_root2'}, 'om_root2', req, org, 'command', initiator=ini)
+            self.t.update(root['id'], superseded_by=effective['id'])
+            root = self.t.load(root['id'])
+        status = 'running' if obj == 'live' else 'done'
+        child = self._child(effective, channel, chat_type, status=status)
+        if obj == 'closed':
+            closed, err = self.t.close_need_root(root)
+            self.assertTrue(closed, err)
+        return {'root': root, 'effective': effective, 'child': child}
+
+    def _ordinary_case(self, channel='feishu', chat_type='p2p'):
+        return self.e.task(owner=False, title='普通任务', member='Bob', thing='成员-Bob', status='running',
+                           requester=self._requester(channel), origin=self._origin(channel, chat_type),
+                           initiator=self._initiator(channel, chat_type))
+
+    def _row(self, task, text):
+        return next((x for x in self.t.inbox_items(task['id']) if x.get('text') == text), None)
+
+    def test_root_follow_speaker_channel_matrix(self):
+        """说话人 × 渠道矩阵：飞书私聊、飞书群、企微私聊；主人和派活同事都按本人记，别的同事不能补。"""
+        for channel, chat_type in (('feishu', 'p2p'), ('feishu', 'group'), ('wecom', 'p2p')):
+            for speaker in ('owner', 'mate', 'other'):
+                with self.subTest(channel=channel, chat_type=chat_type, speaker=speaker):
+                    case, text = self._root_case(channel, chat_type, 'live'), '普通补充一句'
+                    out = self.b.task_follow(self._ev(text, channel, chat_type, speaker), case['root'], text, 'k-' + channel + speaker)
+                    row = self._row(case['child'], text)
+                    if speaker == 'other':
+                        self.assertIsNone(row)
+                        self.assertTrue(out)
+                        continue
+                    self.assertIsNotNone(row, out)
+                    want = speaker == 'owner'
+                    self.assertEqual(row['owner'], want)
+                    self.assertEqual(self.t.personal(row), want)
+                    self.assertEqual(bool(row.get('cls') == self.t.NEED_CLS), want)
+
+    def test_root_follow_content_matrix_owner_effects(self):
+        """内容矩阵：预算、放开验收、发版、普通补充；同一句话主人说才带主人效果，派活同事说不带。"""
+        cases = [('预算加到 50', 'budget'), ('放开验收', 'unlock'), ('发版', 'release'), ('普通补充一句', 'plain')]
+        for speaker in ('owner', 'mate'):
+            for text, kind in cases:
+                with self.subTest(speaker=speaker, kind=kind):
+                    case = self._root_case(obj='live')
+                    self.t.update(case['child']['id'], budget=10, accept_files=['tests/test_acc_x.py'])
+                    self.b.task_follow(self._ev(text, 'feishu', 'p2p', speaker), case['root'], text, 'kc-' + speaker + kind)
+                    row = self._row(self.t.load(case['child']['id']), text)
+                    self.assertIsNotNone(row)
+                    want = speaker == 'owner'
+                    self.assertEqual(row['owner'], want)
+                    self.assertEqual(self.t.personal(row), want)
+                    cur = self.t.load(case['child']['id'])
+                    self.assertEqual(cur.get('budget'), 50 if want and kind == 'budget' else 10)
+                    self.assertEqual(bool(cur.get('accept_unlocked')), want and kind == 'unlock')
+
+    def test_follow_object_matrix_and_reopen_approval(self):
+        """对象矩阵：普通任务照旧；有活节点的根照写；没活节点、关了、被顶替的根重开时同事要等主人批。"""
+        for obj in ('ordinary', 'live', 'dead', 'closed', 'superseded'):
+            for speaker in ('owner', 'mate'):
+                with self.subTest(obj=obj, speaker=speaker):
+                    text = '预算加到 50'
+                    if obj == 'ordinary':
+                        root = self._ordinary_case()
+                        self.t.update(root['id'], budget=10)
+                        target = root
+                        evobj = root
+                    else:
+                        case = self._root_case(obj=obj)
+                        root, evobj, target = case['effective'], case['root'], case['child']
+                        self.t.update(case['child']['id'], budget=10)
+                    before = {x['id'] for x in self.t.all_tasks()}
+                    out = self.b.task_follow(self._ev(text, 'feishu', 'p2p', speaker), evobj, text, 'ko-' + obj + speaker)
+                    if obj in ('dead', 'closed', 'superseded'):
+                        made = [x for x in self.t.all_tasks() if x['id'] not in before and x.get('member') == 'Bob']
+                        self.assertEqual(len(made), 1, out)
+                        target = made[0]
+                    row = self._row(self.t.load(target['id']), text)
+                    self.assertIsNotNone(row, out)
+                    want = speaker == 'owner'
+                    self.assertEqual(row['owner'], want)
+                    self.assertEqual(self.t.personal(row), want)
+                    cur = self.t.load(target['id'])
+                    if obj in ('dead', 'closed', 'superseded') and not want:
+                        self.assertEqual(cur['status'], 'pending')
+                        self.assertTrue(cur.get('perm'), '同事重开一轮要有权限请求')
+                        self.assertNotEqual(cur.get('budget'), 50)
+                    else:
+                        self.assertNotEqual(cur['status'], 'pending')
+                        self.assertEqual(cur.get('budget'), 50 if want else 10)
+
+    def test_controller_relay_on_root_is_instruction_but_never_personal(self):
+        """入口矩阵的主控代转半边：落到根上仍是指令并送到；哪怕是替主人转，也不记成主人亲手。"""
+        for speaker in ('owner', 'mate'):
+            with self.subTest(speaker=speaker):
+                case, text = self._root_case(obj='live'), '主控转来的补充'
+                self.b.task_follow(self._ev(text, 'feishu', 'p2p', speaker), case['root'], text, 'kr-' + speaker, note=True)
+                row = self._row(case['child'], text)
+                self.assertIsNotNone(row)
+                self.assertEqual(row['kind'], '指令')
+                self.assertEqual(row['owner'], speaker == 'owner')
+                self.assertTrue(row.get('proxy'))
+                self.assertFalse(self.t.personal(row))
+
+    def test_controller_relay_budget_still_applies_for_owner_only(self):
+        """主控代转到根上的预算补充：主人经主控转的照旧作为指令生效，派活同事经主控转的不动预算；两行都不算主人亲手。"""
+        for speaker in ('owner', 'mate'):
+            with self.subTest(speaker=speaker):
+                case, text = self._root_case(obj='live'), '预算加到 50'
+                self.t.update(case['child']['id'], budget=10)
+                self.b.task_follow(self._ev(text, 'feishu', 'p2p', speaker), case['root'], text, 'krb-' + speaker, note=True)
+                row = self._row(self.t.load(case['child']['id']), text)
+                self.assertIsNotNone(row)
+                self.assertEqual(row['kind'], '指令')
+                self.assertEqual(self.t.load(case['child']['id']).get('budget'), 50 if speaker == 'owner' else 10)
+                self.assertFalse(self.t.personal(row))
+
+    def test_controller_relay_object_matrix(self):
+        """主控代转的对象矩阵：有活节点的根、没活节点的根、关了的根、被顶替的根、普通任务。落到哪儿都送到，都不算本人亲手。
+        根上：代主人转的是指令、预算生效；代同事转的不动预算，重开一轮（没活节点、关了、被顶替）要等主人批。普通任务上是留言，谁转的都不动预算。"""
+        for obj in ('live', 'dead', 'closed', 'superseded', 'ordinary'):
+            for speaker in ('owner', 'mate'):
+                with self.subTest(obj=obj, speaker=speaker):
+                    text = '预算加到 50'
+                    if obj == 'ordinary':
+                        target = evobj = self._ordinary_case()
+                    else:
+                        case = self._root_case(obj=obj)
+                        evobj, target = case['root'], case['child']
+                    self.t.update(target['id'], budget=10)
+                    before = {x['id'] for x in self.t.all_tasks()}
+                    out = self.b.task_follow(self._ev(text, 'feishu', 'p2p', speaker), evobj, text, 'kro-' + obj + speaker, note=True)
+                    if obj in ('dead', 'closed', 'superseded'):
+                        made = [x for x in self.t.all_tasks() if x['id'] not in before and x.get('member') == 'Bob']
+                        self.assertEqual(len(made), 1, out)
+                        target = made[0]
+                    row = self._row(self.t.load(target['id']), text)
+                    self.assertIsNotNone(row, out)
+                    self.assertTrue(row.get('proxy'), row)
+                    self.assertFalse(self.t.personal(row), row)
+                    cur = self.t.load(target['id'])
+                    if obj == 'ordinary':
+                        self.assertEqual((row['kind'], row['owner']), ('留言', False))
+                        self.assertEqual(cur.get('budget'), 10, '普通任务上的代转是留言，谁转的都不动预算')
+                        continue
+                    self.assertEqual((row['kind'], row['owner']), ('指令', speaker == 'owner'))
+                    if obj != 'live' and speaker == 'mate':
+                        self.assertEqual(cur['status'], 'pending')
+                        self.assertTrue(cur.get('perm'), '同事重开一轮要有权限请求')
+                        self.assertNotEqual(cur.get('budget'), 50)
+                    else:
+                        self.assertNotEqual(cur['status'], 'pending')
+                        self.assertEqual(cur.get('budget'), 50 if speaker == 'owner' else 10)
+
+    def test_legacy_owner_row_with_non_owner_initiator_is_not_personal(self):
+        """老记录兼容：initiator 明确是非主人真人时，owner=True 也不许再算主人亲手；没写或认不出的照旧。"""
+        ini = self.t.human_initiator(channel='feishu', id=TD.A.MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_mate')
+        base = {'owner': True, 'who': '小王', 'kind': '指令'}
+        self.assertFalse(self.t.personal(dict(base, initiator=ini)))
+        self.assertTrue(self.t.personal(dict(base)))
+        self.assertTrue(self.t.personal(dict(base, initiator={'bad': 'shape'})))
+        own = self.t.human_initiator(channel='feishu', id=TD.A.OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g')
+        self.assertTrue(self.t.personal(dict(base, initiator=own)))
+
+    def test_moved_non_owner_origin_keeps_non_owner_identity(self):
+        """同事原话被 /task move 挪走、目标根下新起一轮：写进新节点收件箱的仍是同事的话。"""
+        case = self._root_case(obj='live')
+        root = case['root']
+        ok, out = self.t.need_command({'task': self.t.ref(root), 'do': 'move', 'n': 1, 'to': 'new'})
+        self.assertTrue(ok, out)
+        new_root = max((x for x in self.t.all_tasks() if self.t.is_need_root(x) and x['id'] != root['id']), key=lambda x: x['id'])
+        kids = [x for x in self.t.all_tasks() if (x.get('tree') or {}).get('parent') == new_root['id']]
+        self.assertEqual(len(kids), 1)
+        row = self._row(kids[0], '最初需求')
+        self.assertIsNotNone(row)
+        self.assertFalse(row['owner'])
+        self.assertFalse(self.t.personal(row))
+
+
 class PushbackPhraseTest(TD.DirectBase):
     """“再发一遍”硬拦只拦让对方重发；主控说自己会重发不是把话推回主人。"""
 

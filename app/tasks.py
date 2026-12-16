@@ -2973,15 +2973,16 @@ def _service_note(x, text, wake=False):
     return st[0] == "inbox"
 
 
-def _fire_under_root(root, text, member=None, initiator=None):
+def _fire_under_root(root, text, member=None, initiator=None, pending=False):
     """根下没有活节点时在根下再起一轮（对话轮，任务书就是这句原话）：主人对需求根再说话、挂错的原话挪过来，全仓库只有这一处。
-    member 不传就取根下最近建的那个节点的。返回 (新节点, 错误键)：成员不在岗、开不了工时新节点是空的。"""
+    member 不传就取根下最近建的那个节点的。pending=True 建成等主人批的一轮（同事重开）：批以前不开工。返回 (新节点, 错误键)：成员不在岗、开不了工时新节点是空的。"""
     if not member:
         kids = [x for x in all_tasks() if (x.get("tree") or {}).get("root") == root["id"] and x["id"] != root["id"]]
         member = (max(kids, key=lambda x: x.get("created") or 0, default=None) or {}).get("member")
     m = members.get(_me(), member) if member else None
     if not m or m.get("status") != "active": return None, "tree.reopen.no_member"
     extra = {"requester": dict(root.get("requester") or {}), "chat": True, "tree": {"parent": root["id"]}, "owner_text": text,
+             **({"status": "pending"} if pending else {}),
              **({"initiator": clean_initiator(initiator)} if clean_initiator(initiator) else {})}
     origin = dict(root.get("origin") or {})
     nt = members.fire(_me(), m, root["title"], text, origin, extra=extra) if root.get("title") else members.fire(_me(), m, "", text, origin, extra=extra, untitled=True)
@@ -3021,15 +3022,18 @@ def need_move(src, n, dst, who=""):
     src = update(src["id"], need=dict(sneed, origin=srows))
     out = [tr("tree.move.done_new" if fresh else "tree.move.done", src=ref(src), n=n, dst=ref(new), m=m)]
     _kids, live = _nodes_under(new)
+    row_ini = clean_initiator((row or {}).get("initiator"))
+    row_own = row_ini.get("owner") is True if row_ini.get("type") == "human" else True   # 升级前根上只收主人原话：认不出发起人的老行照旧按主人
+    row_who = row_ini.get("name") or who or OWNER_NAME
     if live:
         target = max(live, key=lambda x: x.get("updated") or x.get("created") or 0)
-        if FOLLOW_PUT:   # 目标根下有活节点：主人的原指令逐字补进它的收件箱（经已登记的 task_follow_put 写口），等答复的叫醒
-            FOLLOW_PUT(target["id"], OWNER_NAME, True, text, idem, {"ref": f"{ref(new)} o{m}"}, [], initiator=(row or {}).get("initiator"))
+        if FOLLOW_PUT:   # 目标根下有活节点：原话按原说话人逐字补进它的收件箱（经已登记的 task_follow_put 写口），等答复的叫醒
+            FOLLOW_PUT(target["id"], row_who, row_own, text, idem, {"ref": f"{ref(new)} o{m}"}, [], initiator=(row or {}).get("initiator"))
             if target.get("status") == "waiting": update(target["id"], status="approved")
     else:
         nt, e = _fire_under_root(new, text, member, initiator=(row or {}).get("initiator"))   # 新分出来的根下还没有节点：成员照原来那件根的
-        if nt and FOLLOW_PUT:   # 再起的那一轮收件箱里补上带主人身份的这条指令（主幕僚裁定，MR3 作者第一轮后 5）：经 bridge 设的 task_follow_put 写，src 指着根的原话，节点上不另抄进 adds
-            FOLLOW_PUT(nt["id"], who or OWNER_NAME, True, text, idem, {"ref": f"{ref(new)} o{m}"}, [], initiator=(row or {}).get("initiator"))
+        if nt and FOLLOW_PUT:   # 再起的那一轮收件箱里补上这条指令（主幕僚裁定，MR3 作者第一轮后 5）：经 bridge 设的 task_follow_put 写，src 指着根的原话，节点上不另抄进 adds
+            FOLLOW_PUT(nt["id"], row_who, row_own, text, idem, {"ref": f"{ref(new)} o{m}"}, [], initiator=(row or {}).get("initiator"))
         out.append(tr("tree.move.round", dst=ref(new)) if nt else tr(e, ref=ref(new), why=getattr(nt, "why", "")))
     for x in _nodes_under(src)[1]: _service_note(x, tr("tree.move.note_src", src=ref(src), n=n, dst=ref(new)))
     return "\n".join(out), ""
@@ -3054,13 +3058,15 @@ def _void_inbox_origin(root, n, row, note, all_live=False):
     return told
 
 
-def need_undo(who=""):
+def need_undo(who="", skip_private=False):
     """/undo（约定 4.5 第 15 句）：最近一次归属的那条主人原话标 void，根下活着的节点各收一条“别按它办”的留言（不叫醒）。
     找的是各件需求根的原话里最近的一条（按 ts）：已作废的、已经转走的（moved_to，不在这件根上了）不算，被重做顶替的旧根不算。
-    改交主控由调用方做。返回 (根, 条号, 原话, 错误)：没有可撤的那条时根是空的。"""
+    skip_private：在群里撤的不碰私聊里发起的需求根（撤了就得把那句私聊原话交给群里的主控）。改交主控由调用方做。
+    返回 (根, 条号, 原话, 错误)：没有可撤的那条时根是空的。"""
     hit = None
     for r in all_tasks():
         if not is_need_root(r) or r.get("superseded_by"): continue
+        if skip_private and origin_place(r.get("origin"), r)["chat_type"] == "p2p": continue
         for i, x in enumerate((r.get("need") or {}).get("origin") or []):
             if x.get("void") or x.get("moved_to"): continue
             k = (x.get("ts") or 0, r["id"], i)
@@ -4035,9 +4041,12 @@ def inbox_proxy_parts(who):
 
 def personal(x):
     """主人亲手发的：主人发的，不是服务、主控替人转的（新数据看 proxy 字段，旧数据只经 inbox_proxy_parts 兼容；服务、上级记的是 upper，投递来的记着 src）。
-    负责人凭它认主人亲自叫它发版（3.19.7；src 那条管 3.19.7 以前没记 upper 的投递，3.19.8）。"""
+    负责人凭它认主人亲自叫它发版（3.19.7；src 那条管 3.19.7 以前没记 upper 的投递，3.19.8）。老记录里 initiator 明确是非主人真人的，
+    owner 写成了 True 也不算：那是归属修严以前写坏的；没写 initiator、形状认不出的照旧按原来的字段判。"""
     root_src = re.fullmatch(r"[^\s#]+#\d+ o\d+", str(x.get("src") or ""))
     proxied = bool(x.get("proxy")) if "proxy" in x else bool(inbox_proxy_parts(x.get("who"))[0])
+    ini = clean_initiator(x.get("initiator"))
+    if ini.get("type") == "human" and not ini.get("owner"): return False
     return bool(x.get("owner")) and not x.get("upper") and (not x.get("src") or root_src) and not proxied
 
 def notes_tail(x):

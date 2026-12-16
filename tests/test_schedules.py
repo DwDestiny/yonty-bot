@@ -358,7 +358,8 @@ class Commands(OC.Harness):
         self.assertTrue(r['ok'], r); self.assertIn(ref, r['msg']); self.assertIn('连续失败 2 次', r['msg'])
         self.turns([('好', [(['sched', '--do', 'list'], '')])])
         self.say('有哪些定时任务', sender=A.MATE, chat='oc_g', chat_type='group')
-        self.assertNotIn(ref, self.receipts()[-1]['msg'], '群里的同事看不到主人的定时任务')
+        r = self.receipts()[-1]
+        self.assertFalse(r['ok'], r); self.assertNotIn(ref, json.dumps(r, ensure_ascii=False), '群里的同事看不到主人的定时任务')
 
     def test_verify_into_main_repo_refused(self):
         """#94：定时任务的验证写了主仓绝对路径，建的时候就退回。"""
@@ -394,6 +395,17 @@ class Commands(OC.Harness):
         r = self.b.task_command(self.e.ev('/schedule 删 ' + ref))
         self.assertIn('看不懂“删”', r); self.assertIn('pause、resume、stop', r)
         self.assertNotIn('tasks.py sched', r)
+
+    def test_schedule_action_without_ref_returns_usage_not_the_list(self):
+        """/schedule pause 漏写编号：回用法，不把全部定时任务清单贴出来；裸 /schedule 仍是有意设计的清单。"""
+        ref = self.made()
+        for verb in ('pause', 'resume', 'stop', 'approve'):
+            with self.subTest(verb=verb):
+                r = self.b.task_command(self.e.ev('/schedule ' + verb, chat='oc_g', chat_type='group'))
+                self.assertIn('你能发：', r)
+                self.assertNotIn(ref, r)
+        r = self.b.task_command(self.e.ev('/schedule', chat='oc_p', chat_type='p2p'))
+        self.assertIn(ref, r, '裸 /schedule 照 #97 回清单和用法')
 
 
 OC_HANDOFF = ('转了', [(['handoff', '--project', 'proj', '--title', '处理定时任务'], '处理定时任务')])

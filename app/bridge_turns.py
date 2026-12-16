@@ -1492,24 +1492,27 @@ def with_board(s, prompt, pm, show):
     return prompt + (T('\n\n[看板] 服务按任务状态生成，说进度只照它：\n{0}', b) if b else "") + (T('\n\n[抄送] 成员和{0}、上下级之间最近的往来（服务记的，你只看不用回；要你办的事会另外叫你）：\n{1}', br.OWNER_NAME, cc) if cc else "") + r
 
 
-def hold_project(p, on):
+def hold_project(p, on, show_private=True):
     """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。成员对话的一轮也停，只按数量写进回执。
     按归属容器算：/stop 写被并掉的旧短名先归到新容器；停的是容器里全部仓库的活（旧编号的任务记录不改写，shop-admin#7 照停）。
-    没写进 aliases、也不是条目名的老短名不是容器别名：它只选中记录上本来就是这个短名的任务，免得把同仓库现在归属的项目一起停掉。"""
+    没写进 aliases、也不是条目名的老短名不是容器别名：它只选中记录上本来就是这个短名的任务，免得把同仓库现在归属的项目一起停掉。
+    show_private=False 是群里的回执：私聊里发起的任务照样停、照样复工，只报件数、不列编号（编号不进群）。"""
     tk = tasks._me()
     raw = str(p or "").strip()
     entries = tasks.members.pload(tk)
     container = tasks.members.container_of_name(tk, raw)
     raw_only = raw not in entries and container == raw   # 条目名、别名按容器；两头都不是的老短名只按任务记录自己的 project 选
     p = container
-    team.set_held(p, on); n, chats = [], 0
+    team.set_held(p, on); n, chats, hidden = [], 0, 0
     for t in tasks.all_tasks():
         hit = t.get("project") == raw if raw_only else tasks.members.container_of_task(tk, t) == p
         if not hit or t.get("schedule"): continue
         chat = tasks.is_chat_task(t)
+        quiet = not chat and not show_private and br.private_origin_task(t)   # 群里的回执：私聊里发起的任务只计数
         if on and t["status"] == "running" and t.get("exec") != "cloud":
             tasks.update(t["id"], status="waiting", held=True); tasks.stop(t)
             if chat: chats += 1
+            elif quiet: hidden += 1
             else: n.append(tasks.ref(t))
         elif not on and t.get("held"):
             tasks.update(t["id"], held=False, waiting_since=time.time(), nudged=0)
@@ -1517,8 +1520,9 @@ def hold_project(p, on):
                 if not chat: tasks.inbox_add(t["id"], "服务", True, T('复工了，接着干，先看工作树里做到哪。'), upper=True, cls=tasks.RECOVERY_CLS)
                 tasks.update(t["id"], status="approved")
                 if chat: chats += 1
+                elif quiet: hidden += 1
                 else: n.append(tasks.ref(t))
-    items = n + ([tasks.tr("hold.chat_count", count=chats)] if chats else [])
+    items = n + ([tasks.tr("hold.chat_count", count=chats)] if chats else []) + ([tasks.tr("hold.private_count", count=hidden)] if hidden else [])
     tasks.decide("停工" if on else T('复工'), to=p, why=T('、').join(items))
     head = T('停了') if on else T('复工了')
     sep = '、' if tasks.LANG == "zh" else ", "   # 列举分隔按语言：英文不用顿号
