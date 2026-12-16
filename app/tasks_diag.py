@@ -6,7 +6,7 @@ Output: diag_errors_text(days=7, detail=None, versions=False) 的诊断文字：
 Pos:    tasks.py 拆出来的诊断块（tasks_diag.py）。只读日志，不改状态；全局名字都经 tk. 现取
 """
 
-import gzip, os, re
+import gzip, os, re, time
 
 tk: object   # tasks.py 加载本模块前放进来
 
@@ -16,6 +16,11 @@ _GAP_S = 86400   # 夜里几小时没人说话是常态，不提；整天没有�
 _MAX_DAY = 60
 _MAX_CLASSES = 15
 _DETAIL_LINES = 200
+_LEVEL_RE = re.compile(r"(DEBUG|INFO|WARNING|ERROR|CRITICAL)\b\s?(.*)$")
+_FRAME_RE = re.compile(r'^\s*File "([^"]+)", line \d+, in ([^\s]+)')
+_ETYPE_RE = re.compile(r"^([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*)(?::.*)?$")
+_RELEASES_RE = re.compile(r"(?:^|/)releases/[^/]+/")
+_STDLIB_RE = re.compile(r"/lib(?:64)?/python\d+(?:\.\d+)?/")
 
 
 def _line_parts(line):
@@ -32,7 +37,7 @@ def _line_parts(line):
         while i < len(rest) and rest[i].isdigit(): i += 1
         rest = rest[i:]
     rest = rest.lstrip()
-    m = re.match(r"(DEBUG|INFO|WARNING|ERROR|CRITICAL)\b\s?(.*)$", rest)
+    m = _LEVEL_RE.match(rest)
     if m: return ts, m.group(1), m.group(2)
     return ts, "", rest
 
@@ -190,36 +195,52 @@ def _version():
     return tk._file_text(os.path.join(os.path.dirname(tk.ROOT), "VERSION")).strip()
 
 
-def _is_product(path):
-    """这个栈帧的文件是不是本产品代码：认实例里或仓库里的模块文件名，或者路径里有 app 这段。"""
+_PRODUCT_CACHE = {}
+
+
+def _path_variants(path):
+    """路径本身和解析软链后的真实路径（两种写法都认）。相对/伪路径原样。"""
     p = str(path or "").replace("\\", "/")
+    if not p: return ()
+    if p.startswith("<"): return (p,)
+    try: rp = os.path.realpath(p).replace("\\", "/")
+    except OSError: rp = p
+    return (p, rp) if rp != p else (p,)
+
+
+def _is_product(path):
+    """这个栈帧的文件是不是本产品代码：按路径认，在实例目录或 releases/<版本>/ 下才算（软链按真实路径认）。"""
+    p = str(path or "").replace("\\", "/")
+    hit = _PRODUCT_CACHE.get(p)
+    if hit is not None: return hit
+    roots = []
+    for root in (tk.ROOT,):
+        for r in _path_variants(root):
+            r = r.rstrip("/")
+            if r and r not in roots: roots.append(r)
+    ok = False
+    for cand in _path_variants(p):
+        for r in roots:
+            if cand == r or cand.startswith(r + "/"): ok = True; break
+        if ok or _RELEASES_RE.search(cand): ok = True; break
+    _PRODUCT_CACHE[p] = ok
+    return ok
+
+
+def _is_sys_path(path):
+    """标准库或 site-packages 里的文件（用来在认不出产品帧时跳过它们）。"""
+    p = str(path or "").replace("\\", "/").lower()
+    return "/site-packages/" in p or "/dist-packages/" in p or bool(_STDLIB_RE.search(p))
+
+
+def _loc_name(path):
+    """归类位置里显示的文件名；包的 __init__.py 带上一级目录（channels/__init__.py）。"""
+    p = str(path or "").replace("\\", "/").rstrip("/")
     base = p.rsplit("/", 1)[-1]
-    if base in _product_names(): return True
-    return "/app/" in "/" + p.lstrip("/") and base.endswith(".py")
-
-
-_PRODUCT = []
-
-
-def _listdir_names(path):
-    try: return os.listdir(path), ""
-    except OSError as e: return None, str(e) or type(e).__name__
-
-
-def _product_names():
-    if _PRODUCT: return _PRODUCT[0]
-    names = set()
-    roots = [os.path.dirname(os.path.abspath(tk.ROOT)), tk.ROOT, os.path.dirname(os.path.abspath(__file__))]
-    for root in roots:
-        entries, _err = _listdir_names(root)
-        for name in (entries or ()):
-            if name.endswith(".py"): names.add(name)
-        for sub in ("channels", "platforms", "hooks"):
-            subs, _err2 = _listdir_names(os.path.join(root, sub))
-            for name in (subs or ()):
-                if name.endswith(".py"): names.add(name)
-    _PRODUCT.append(names)
-    return names
+    if base == "__init__.py":
+        parts = p.split("/")
+        if len(parts) >= 2 and parts[-2]: return parts[-2] + "/" + base
+    return base
 
 
 def _trace_key(block):
@@ -231,42 +252,64 @@ def _trace_key(block):
     if not has_tb:
         return _norm_text(msg), False
     loc = ""
+    fallback = ""
+    last = ""
     etype = ""
     for line in lines:
-        fm = re.match(r'^\s*File "([^"]+)", line \d+, in ([^\s]+)', line)
+        fm = _FRAME_RE.match(line)
         if fm:
-            if _is_product(fm.group(1)):
-                loc = fm.group(1).replace("\\", "/").rsplit("/", 1)[-1] + ":" + fm.group(2)
+            path, func = fm.group(1), fm.group(2)
+            last = _loc_name(path) + ":" + func
+            if _is_product(path): loc = last
+            elif not _is_sys_path(path): fallback = last
             continue
         if not line or line[0].isspace(): continue
         if line.startswith("Traceback (") or line.startswith("During handling ") or line.startswith("The above exception"): continue
-        em = re.match(r"^([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*)(?::.*)?$", line)
+        em = _ETYPE_RE.match(line)
         if em: etype = em.group(1)
     if not etype: etype = "Traceback"
-    if not loc: loc = "?:?"
+    loc = loc or fallback or last or "?:?"
     return etype + " @ " + loc, True
+
+
+_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?")
+_UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_HASH_RE = re.compile(r"\b0x[0-9a-fA-F]+\b|\b[0-9a-fA-F]{8,}\b")
+_SESSION_RE = re.compile(r"(?<![A-Za-z0-9_])(?:wx:|fake:)?(?:p2p|grp|amb|proj):[^\s'\"，。；;,)）\]\}]+")
+_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on)_[A-Za-z0-9][A-Za-z0-9_\-]*")
+_DIGITS_RE = re.compile(r"\d+")
+_WS_RE = re.compile(r"\s+")
+_COLON_RE = re.compile(r"[:：]")
+_SCRUB = []
+
+
+def _scrub_mod():
+    """本实例的 scrub 模块只按路径加载一次（每个错误都重新加载太慢）。"""
+    if not _SCRUB:
+        _SCRUB.append(tk._mod("scrub"))
+    return _SCRUB[0]
 
 
 def _norm_text(msg):
     """没有 Traceback 的日志文字：编号、哈希、时间、群号和用户号、会话键抹平成稳定归类键；冒号后的外部报错原文只留前 60 个字。"""
     s = str(msg or "")
-    s = re.sub(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?", "<time>", s)
-    s = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", "<hash>", s)
-    s = re.sub(r"\b0x[0-9a-fA-F]+\b|\b[0-9a-fA-F]{8,}\b", "<hash>", s)
+    s = _TIME_RE.sub("<time>", s)
+    s = _UUID_RE.sub("<hash>", s)
+    s = _HASH_RE.sub("<hash>", s)
     # 会话键整段换成一个占位：同一个错误换了群、用户或项目仍归成一类（在 scrub 和数字抹平之前做）
     session_ph = tk.i18n.tr(tk.LANG, "diag.errors.session_ph")
-    s = re.sub(r"(?<![A-Za-z0-9_])(?:wx:|fake:)?(?:p2p|grp|amb|proj):[^\s'\"，。；;,)）\]\}]+", lambda _m: session_ph, s)
+    s = _SESSION_RE.sub(lambda _m: session_ph, s)
     # 群号、用户号这类整个抹掉（在 scrub 和数字抹平之前做，不能只抹里面的数字）
     id_ph = tk.i18n.tr(tk.LANG, "scrub.id_ph")
-    s = re.sub(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on)_[A-Za-z0-9][A-Za-z0-9_\-]*", lambda _m: id_ph, s)
-    scrub = tk._mod("scrub")
+    s = _ID_RE.sub(lambda _m: id_ph, s)
+    scrub = _scrub_mod()
     s = scrub.scrub(s, tk.LANG, instance=tk.ROOT, home=os.path.expanduser("~"))
     for lang in ("zh", "en"):
         s = s.replace(tk.i18n.tr(lang, "scrub.home_ph"), "~")
-    s = re.sub(r"\d+", "<n>", s)
-    s = re.sub(r"\s+", " ", s).strip()
+    s = _DIGITS_RE.sub("<n>", s)
+    s = _WS_RE.sub(" ", s).strip()
     s = s.replace("|", "/")
-    m = re.search(r"[:：]", s)
+    m = _COLON_RE.search(s)
     if m:
         head, rest = s[:m.end()], s[m.end():]
         body = rest.strip()
@@ -276,20 +319,57 @@ def _norm_text(msg):
     return s[:180] or "<empty>"
 
 
+_HOME_PREFIX_RE = re.compile(r"(?<![\w.\-~@+%/])(?:(?:/home|/Users)/[\w.\-~@+%]+|/root|/tmp/[\w.\-~@+%]+|/tmp)(?![\w.\-~@+%])")
+_PRODUCT_PREFIX_RE = re.compile(r"(?<![\w.\-~@+%/])(?:.*?/)?releases/[^/\s\"'<>]+(?=/)")
+_PLACEHOLDER_END = r"(?![\w.\-~@+%])"
+
+
+def _replace_prefix(text, prefix, ph):
+    """把一段路径前缀换成记号，后面的相对路径和文件名留着；前缀后面必须不是路径段里的字符。"""
+    p = str(prefix or "").replace("\\", "/").rstrip("/")
+    if not p: return text
+    return re.sub(r"(?<![\w.\-~@+%])" + re.escape(p) + _PLACEHOLDER_END, lambda _m: ph, text)
+
+
 def _scrubbed_detail(lines):
     text = "\n".join(lines)
-    scrub = tk._mod("scrub")
-    text = scrub.scrub(text, tk.LANG, instance=tk.ROOT, home=os.path.expanduser("~"))
+    inst_ph = tk.i18n.tr(tk.LANG, "scrub.instance_ph")
+    src_ph = tk.i18n.tr(tk.LANG, "scrub.source_ph")
+    home_ph = tk.i18n.tr(tk.LANG, "scrub.home_ph")
+    # 实例目录、家目录、产品源码目录只换前缀，后续相对路径和文件名留着（整条换成 ~ 就看不出是哪个文件）
+    for root in (tk.ROOT, os.path.realpath(tk.ROOT)):
+        text = _replace_prefix(text, root, inst_ph)
+    text = _PRODUCT_PREFIX_RE.sub(lambda _m: src_ph, text)
+    home = os.path.expanduser("~").replace("\\", "/").rstrip("/")
+    if home and home != "/":
+        text = _replace_prefix(text, home, home_ph)
+    text = _HOME_PREFIX_RE.sub(lambda _m: home_ph, text)
+    scrub = _scrub_mod()
+    text = scrub.scrub(text, tk.LANG, instance=None, home=os.path.expanduser("~"))
     for lang in ("zh", "en"):
         text = text.replace(tk.i18n.tr(lang, "scrub.home_ph"), "~")
     return text
 
 
 def _epoch(ts, cache):
-    """日志时间戳（系统本地时间）换成 epoch；同一个时间串只解析一次。"""
-    if ts not in cache:
-        cache[ts] = tk.tz.parse_system_naive(ts, "%Y-%m-%d %H:%M:%S")
-    return cache[ts]
+    """日志时间戳（系统本地时间）换成 epoch；同一个时间串只解析一次，同一天没有时区切换时按零点加秒数。"""
+    v = cache.get(ts)
+    if v is not None: return v
+    d = ts[:10]
+    info = cache.get(d)
+    if info is None:
+        base = tk.tz.parse_system_naive(d + " 00:00:00", "%Y-%m-%d %H:%M:%S")
+        same = time.localtime(base).tm_gmtoff == time.localtime(base + 86399).tm_gmtoff
+        info = (base, same)
+        cache[d] = info
+    base, same = info
+    hh, mm, ss = int(ts[11:13]), int(ts[14:16]), int(ts[17:19])
+    if same and hh <= 23 and mm <= 59 and ss <= 59:
+        v = base + hh * 3600 + mm * 60 + ss
+    else:
+        v = tk.tz.parse_system_naive(ts, "%Y-%m-%d %H:%M:%S")
+    cache[ts] = v
+    return v
 
 
 def _date_list(start_ts, end_ts):
@@ -461,11 +541,14 @@ def diag_errors_text(days=7, detail=None, versions=False):
         notes += fnotes
     # 从最新的日志往前找窗口起点：碰到早于窗口的日志行就停，不看更旧的轮转文件
     selected = []
-    for path in readable:
-        older, err = _reverse_has_older(path, start_s)
-        if err: notes.append(tk.tr("diag.errors.note.unreadable", name=os.path.basename(path)))
-        selected.append(path)
-        if older: break
+    if first and first >= start_s:
+        selected = list(readable)   # 最早一行都在窗口里，不用再逐份倒着找
+    else:
+        for path in readable:
+            older, err = _reverse_has_older(path, start_s)
+            if err: notes.append(tk.tr("diag.errors.note.unreadable", name=os.path.basename(path)))
+            selected.append(path)
+            if older: break
     selected.reverse()
     classes = {}
     startups = []
