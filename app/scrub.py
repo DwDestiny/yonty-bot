@@ -26,7 +26,7 @@ FEISHU_ID = re.compile(r"\b(?:ou|oc|om|on)_\w{4,}")
 USER = re.compile(r"(?<![\w@])@[\w.\-]{2,}")
 # token=…、key: …、"api_key": "…"、Authorization: …：名字后面到行尾整段遮掉；
 # Python 异常类名（KeyError、SecretException 这类 XxxError/XxxException）是异常名，不是键名，后面的值不当成密钥整段遮掉
-NAMED = re.compile(r"((?P<name>(?:token|key|secret|passw(?:or)?d|authorization)[\w-]*)[\"']?\s*[=:]\s*)[^\n]*", re.I)
+NAMED = re.compile(r"((?P<name>(?:token|key|secret|passw(?:or)?d|authorization)[\w-]*)[\"']?\s*[=:]\s*)(?P<rest>[^\n]*)", re.I)
 AUTH = re.compile(r"(\b(?:bearer|basic)\s+)\S+", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 # 单独出现的常见令牌：认前缀加足够长的主体
@@ -68,7 +68,7 @@ def _named_sub(text):
     def repl(m):
         name = m.group("name")
         if name[:1].isupper() and name.endswith(("Error", "Exception")):
-            return m.group(0)
+            return m.group(1) + _named_sub(m.group("rest"))   # 同一行后面还有 token=… 的照遮
         return m.group(1) + MASK
     return NAMED.sub(repl, text)
 

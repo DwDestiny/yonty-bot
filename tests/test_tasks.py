@@ -4330,6 +4330,13 @@ class DiagErrorsTest(unittest.TestCase):
         detail = e.t.diag_text('--errors --detail 1')
         self.assertIn('TAILMARK', detail)
 
+    def test_scrub_keeps_exception_key_but_masks_rest_of_line(self):
+        """KeyError 缺哪个键留着看；同一行后面的 token=… 照遮。"""
+        sc = Inst(self).t._mod('scrub')
+        self.assertEqual(sc.scrub("KeyError: 'x'"), "KeyError: 'x'")
+        self.assertEqual(sc.scrub("KeyError: 'x' token=abcdef"), "KeyError: 'x' token=***")
+        self.assertEqual(sc.scrub('api_key: abc'), 'api_key: ***')
+
     def test_says_when_the_log_went_silent(self):
         """最后一行日志到现在超过一天（在窗口内、或比整个窗口还早）都要说出来，不能写成“起都在”或只说没有异常；一天以内不提。"""
         e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)

@@ -352,7 +352,7 @@ class ConcurrentDecideAfterTimeoutReplayTest(unittest.TestCase):
         self.assertEqual(self.t.load(task['id'])['status'], want, '先到的那下是 %s，任务却停在同一状态以外：%s' % (final, out))
         # 后到的那下只是被告知“已经定过”，不会改结果
         again = self.b.perm_command(self.e.ev('/deny ' + pid), '/deny ' + pid, True)
-        self.assertIn('已拒绝' if final == 'denied' else '已批准', again, again)
+        self.assertIn('已拒绝' if final == 'denied' else '已允许', again, again)
         self.assertEqual(self.t.load(task['id'])['status'], want)
 
 
