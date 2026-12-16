@@ -28,7 +28,8 @@ def upgrade_report_text(up, text):
 def _prev_commit(prev):
     """升级记录里的 prev 是升级前 current 指的 release 名（releases/0081-a66f72b26e）：取最后一个“-”后面的提交号，只认 7 到 40 位十六进制；
     别的形状（取不到提交时 scaffold 起的 v<版本>、空、不是字符串）返回空串。"""
-    tail = str(prev or "").rstrip("/").rsplit("-", 1)[-1]
+    if not isinstance(prev, str): return ""
+    tail = prev.rstrip("/").rsplit("-", 1)[-1]
     return tail if re.fullmatch(r"[0-9a-f]{7,40}", tail) else ""
 
 
