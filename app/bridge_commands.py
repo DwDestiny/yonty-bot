@@ -1445,7 +1445,7 @@ def task_undo(ev, owner):
     """/undo：撤回最近一次归属（约定 4.5 第 15 句）。那条原话标 void，根下活着的节点收一条不叫醒的“别按它办”留言，
     这句话改交主控定（同一条会话的队列里排在 /undo 后面，照“没送到、转主控”的写法带一行 [服务]）。只有主人。"""
     if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
-    root, n, text, e = tasks.need_undo(ev.get("sender_name") or br.OWNER_NAME)
+    root, n, text, e = tasks.need_undo(ev.get("sender_name") or br.OWNER_NAME, skip_private=ev.get("chat_type") != "p2p")   # 群里撤的不碰私聊里发起的需求根：它的原话不进群
     if e or not root: return e
     br.enqueue(br.session_key(ev), dict(ev, no_route=True, handover_text=text, content=tasks.tr("tree.undo.hand", owner=br.OWNER_NAME, ref=tasks.ref(root), n=n) + "\n" + text))
     return tasks.tr("tree.undo.done", ref=tasks.ref(root), n=n)

@@ -3352,6 +3352,24 @@ class PrivateOriginDetailTest(unittest.TestCase):
         self.assertIn('群里派的活', self.group_cmd(f'/task {r}'))
         self.assertNotEqual('这件是私聊里派的，到私聊里看。', self.group_cmd(f'/why {r}'))
 
+    def test_undo_in_group_leaves_private_need_roots_alone(self):
+        """/undo 在群里只写动词：不碰私聊里发起的需求根的原话，也不把那句私聊原话交给群里的主控；群里发起的需求根照旧能撤。"""
+        ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        priv = self.t.create_need_root(str(self.e.repo), '私聊需求根', '私聊原话SECRET', {'message_id': 'om_secret'}, initiator=ini)
+        gini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g')
+        grp = self.t.create_need_root(str(self.e.repo), '群里需求根', '群里的原话GROUP', {'message_id': 'om_group'}, initiator=gini,
+                                      origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_group', 'key': 'grp:oc_g'},
+                                      requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        out = self.group_cmd('/undo')
+        self.assertIn(self.t.ref(grp), out); self.assertIn('群里的原话GROUP', str(self.e.enq))
+        self.assertNotIn('私聊原话SECRET', out + str(self.e.enq))
+        voids = lambda root: [x for x in ((self.t.load(root['id']).get('need') or {}).get('origin') or []) if x.get('void')]  # noqa: E731
+        self.assertEqual(len(voids(grp)), 1); self.assertEqual(voids(priv), [], '私聊里发起的需求根的原话不能在群里被撤')
+        out = self.group_cmd('/undo')
+        self.assertNotIn('私聊原话SECRET', out + str(self.e.enq)); self.assertEqual(voids(priv), [])
+        self.e.b.task_command(self.e.ev('/undo', chat='oc_p', chat_type='p2p'))
+        self.assertEqual(len(voids(priv)), 1, '主人回到私聊照旧能撤')
+
 
 class GroupBareCommandSweepTest(unittest.TestCase):
     """“漏写编号就落到列清单”扫一遍：登记表里的斜杠命令在群里只写动词（或动词加一个不是编号的词），主人的回执里

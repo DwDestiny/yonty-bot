@@ -3058,13 +3058,15 @@ def _void_inbox_origin(root, n, row, note, all_live=False):
     return told
 
 
-def need_undo(who=""):
+def need_undo(who="", skip_private=False):
     """/undo（约定 4.5 第 15 句）：最近一次归属的那条主人原话标 void，根下活着的节点各收一条“别按它办”的留言（不叫醒）。
     找的是各件需求根的原话里最近的一条（按 ts）：已作废的、已经转走的（moved_to，不在这件根上了）不算，被重做顶替的旧根不算。
-    改交主控由调用方做。返回 (根, 条号, 原话, 错误)：没有可撤的那条时根是空的。"""
+    skip_private：在群里撤的不碰私聊里发起的需求根（撤了就得把那句私聊原话交给群里的主控）。改交主控由调用方做。
+    返回 (根, 条号, 原话, 错误)：没有可撤的那条时根是空的。"""
     hit = None
     for r in all_tasks():
         if not is_need_root(r) or r.get("superseded_by"): continue
+        if skip_private and origin_place(r.get("origin"), r)["chat_type"] == "p2p": continue
         for i, x in enumerate((r.get("need") or {}).get("origin") or []):
             if x.get("void") or x.get("moved_to"): continue
             k = (x.get("ts") or 0, r["id"], i)
