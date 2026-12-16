@@ -1765,7 +1765,7 @@ def agent_publish(t, text):
     except (SystemExit, Exception) as e:
         why = str(e) if isinstance(e, SystemExit) else str(e)[-400:]   # 拦下的原因（哪一类、在哪一处、怎么改）整句给，不截
         # 拦的是源分支名：分支名里就带着实例的私人信息，回执前缀不带原分支名（事件、给主人的回报用的都是这句）
-        return _T('服务已推送这个任务的分支，合并请求没建成：{0}', why) if mr_why_branch(why) else _T('服务已推送分支 {0}，合并请求没建成：{1}', b, why)
+        return _T('服务已推送这个任务的分支，合并请求没建成：{0}', why) if getattr(e, "branch_hit", False) else _T('服务已推送分支 {0}，合并请求没建成：{1}', b, why)
 
 def _freeze_scope(n, fields, agent=""):
     """任务启动时固定的范围复制进本任务目录：成员底稿或定时范围后来重写，正在跑的这一轮也不变。

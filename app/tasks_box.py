@@ -714,7 +714,9 @@ def outbox_drain(tid, slow=None, budget=None):
                         tk._acting(tid, -1); tk._outbox_ack(tid, r, False, T('没跑：服务起不了线程（{0}），过一会儿再提交一次', e))
                 except ValueError as e:
                     tk.decide(T('发件箱坏行'), task=tid, why=str(e)[:200])
-                    if line is None: _too_long_ack(tid, outbox.head_rid(os.path.join(d, "outbox.jsonl"), start))
+                    if line is None:
+                        try: _too_long_ack(tid, outbox.head_rid(os.path.join(d, "outbox.jsonl"), start))
+                        except OSError as e: tk.decide(T('发件箱坏行'), task=tid, why=T('超长的那一行读不了行首（{0}）', type(e).__name__))
                 finally:
                     if not stop: fsio.write(os.path.join(d, "outbox.off"), str(pos))
                     start = pos

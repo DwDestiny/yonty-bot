@@ -17,7 +17,7 @@ import hashlib, json, logging, os, re, shlex, subprocess, sys, time
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, gate = tk.agents, tk.fsio, tk.gate   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "mr_scan_wire", "mr_why_branch", "_mr_scan_reqs", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
+__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "mr_scan_wire", "_mr_scan_reqs", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
 
 
 def guard_check(cmd, t):
@@ -359,13 +359,23 @@ def _mr_private_why(url, branch, target, title, body, platform, names, public=No
     for kind, ns in lines.items():
         ns = sorted(set(ns)); shown = T('、').join(map(str, ns[:5])) + (T(' 等 {0} 个', len(ns) - 5) if len(ns) > 5 else "")
         where.append(T('正文第 {0} 行里有{1}', shown, kind) if len(ns) == 1 else T('正文第 {0} 行里都有{1}', shown, kind))
+    hit_branch = bool(kinds(branch))
     if not where: return ""
-    return T('公开仓库的合并请求没建：标题、分支名和正文里不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。改完重跑这条命令就能建，分支和已推的代码没动。', T('；').join(where))
+    out = MrWhy(T('公开仓库的合并请求没建：标题、分支名和正文里不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。改完重跑这条命令就能建，分支和已推的代码没动。', T('；').join(where)))
+    out.branch_hit = hit_branch
+    return out
 
 
-def mr_why_branch(why):
-    """拦下的原因（_mr_private_why 的话）里有没有“源分支名里有…”这一处。分支名改不了：命中时服务给成员的回执里不能再带原分支名（tasks.agent_publish）。"""
-    return T('源分支名里有') in str(why or "")
+class MrWhy(str):
+    """拦下的原因（给人看的一句话）。branch_hit：命中的里有源分支名——分支名里就是实例的私人信息，回执里不能再带原分支名（tasks.agent_publish）。
+    服务替沙箱扫回来的原因是普通字符串（只有一句话）：按不是分支名算，那条路回执里本来也不带分支名。"""
+    branch_hit = False
+
+
+class MrRefused(SystemExit):
+    """建合并请求被拦下：args[0] 是给人看的原因。branch_hit：拦的是源分支名，回执里不能再带原分支名。"""
+    def __init__(self, why, branch_hit=False):
+        super().__init__(why); self.branch_hit = branch_hit
 
 
 def _mr_scan(url, branch, target, title, body, platform, auto):
@@ -498,7 +508,7 @@ def create_mr(argv, owner=False, auto=False):
     if platform is None or not platform.caps.merge_request_create:   # 没登记的 host、登记了但不会建合并请求的平台
         sys.exit(tk.i18n.tr("zh", "platform.unsupported_host", host=_remote_host(url, m)))   # 照迁移前只出中文：这条命令其余的文字还没进 i18n
     why, title, body, fixed = _mr_scan(url, branch, a.target, a.title, body, platform, auto)   # 发请求之前最后一道：拦下时分支和已推的代码不动
-    if why: sys.exit(why)
+    if why: raise MrRefused(why, getattr(why, "branch_hit", False))
     if platform.caps.mr_body_max_chars and len(body or title) > platform.caps.mr_body_max_chars:   # 平台有出处明确的正文上限：建之前就拒，不把平台的报错原样甩出来
         sys.exit(T('{0} 的合并请求正文最多 {1} 个字符，现在有 {2} 个，没建。把正文删短再跑；分支和已推的代码没动。', getattr(platform, "label", platform.name), platform.caps.mr_body_max_chars, len(body or title)))
     text = platform.create_mr(url, branch, a.target, title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=_plat_cfg()).text

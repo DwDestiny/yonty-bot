@@ -105,8 +105,7 @@ def request(tdir, req, wait=30):
 def head_rid(path, start):
     """发件箱里从字节偏移 start 起的那一行太长、要被丢掉时，从行首安全取请求号：只认开头就是 {"rid": "<32 位十六进制>", 的行（请求号是箱里协议自己写的，
     不是任务给的内容），取不到返回 None。服务拿到它才回“太长”的回执，箱里不至于干等。"""
-    try: fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError: return None
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)   # 打不开就抛 OSError，调用方记进决策日志
     with os.fdopen(fd, "rb") as f:
         f.seek(start); head = f.read(96).lstrip(b"\r\n")   # 前面隔开的空行不算这一行的内容
     m = re.match(rb'\{"rid": "([0-9a-f]{32})",', head)
