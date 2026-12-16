@@ -120,6 +120,18 @@ class ShapeTest(unittest.TestCase):
         self.assertIsInstance(row['update_time'], int)
         self.assertEqual(0, row['other'])
 
+    def test_sensitive_patterns_treat_cjk_as_boundary(self):
+        """REAL_ID、EMAIL、INTL_PHONE 的边界只看英文字母数字下划线：紧挨汉字也认得，周围的文字不吞掉。"""
+        replay = load_app('replay')
+        for x, kind, pat in (('ou_abcdef123456', 'id', replay.REAL_ID), ('a@b.example', 'email', replay.EMAIL),
+                             ('+1 415-555-0132', 'phone', replay.INTL_PHONE)):
+            for pre in ('', ' ', '负', '，', '('):
+                for suf in ('', ' ', '处', '。', ')'):
+                    text = pre + x + suf
+                    with self.subTest(x=x, pre=pre, suf=suf):
+                        self.assertIn(kind, [k for _, k in replay.sensitive_hits({'a': text})])
+                        self.assertEqual(pat.sub('<M>', text), pre + '<M>' + suf)
+
     def test_sensitive_scanner_reports_real_ids_mail_phone_and_url(self):
         replay = load_app('replay')
         bad = {'a': 'ou_' + '0123456789abcdef', 'b': 'a@example.com', 'c': '13912345678', 'd': 'https://example.com/x', 'e': 'evt_' + '0123456789abcdef', 'f': '+1 415-555-0132', 'g': '0912345678', 'h': 'OU_' + 'ABCDEF0123456789'}

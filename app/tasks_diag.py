@@ -319,16 +319,18 @@ def _norm_text(msg):
     return s[:180] or "<empty>"
 
 
-_HOME_PREFIX_RE = re.compile(r"(?<![\w.\-~@+%/])(?:(?:/home|/Users)/[\w.\-~@+%]+|/root|/tmp/[\w.\-~@+%]+|/tmp)(?![\w.\-~@+%])")
-_PRODUCT_PREFIX_RE = re.compile(r"(?<![\w.\-~@+%/])(?:.*?/)?releases/[^/\s\"'<>]+(?=/)")
-_PLACEHOLDER_END = r"(?![\w.\-~@+%])"
+# 路径边界只看英文字母数字下划线：\w 把汉字也算进去，路径紧挨汉字时认不出还会把汉字吞掉
+_WB = r"A-Za-z0-9_.\-~@+%"
+_HOME_PREFIX_RE = re.compile(r"(?<![" + _WB + r"/])(?:(?:/home|/Users)/[" + _WB + r"]+|/root|/tmp/[" + _WB + r"]+|/tmp)(?![" + _WB + r"])")
+_PRODUCT_PREFIX_RE = re.compile(r"(?<![" + _WB + r"/])(?:.*?/)?releases/[^/\s\"'<>]+(?=/)")
+_PLACEHOLDER_END = r"(?![" + _WB + r"])"
 
 
 def _replace_prefix(text, prefix, ph):
     """把一段路径前缀换成记号，后面的相对路径和文件名留着；前缀后面必须不是路径段里的字符。"""
     p = str(prefix or "").replace("\\", "/").rstrip("/")
     if not p: return text
-    return re.sub(r"(?<![\w.\-~@+%])" + re.escape(p) + _PLACEHOLDER_END, lambda _m: ph, text)
+    return re.sub(r"(?<![" + _WB + r"])" + re.escape(p) + _PLACEHOLDER_END, lambda _m: ph, text)
 
 
 def _scrubbed_detail(lines):

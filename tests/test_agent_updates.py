@@ -1829,6 +1829,30 @@ class IssueDraftTest(Base):
         for keep in ('读出来是 3000.99.0，不是 3000.17.0', '没有我们要用的参数：--agent-dir、--session-dir', 'ACP 会话的选项里没有：model、thought_level'):
             self.assertEqual(scrub(keep), keep)
 
+    def test_scrub_boundaries_with_cjk_neighbours(self):
+        """脱敏边界只看英文字母数字下划线：紧挨汉字的 ID、令牌、认证、用户名、家目录都遮得住，旁边的汉字一个不少；中文斜杠词不误伤。"""
+        scrub = lambda x: self.au.scrub(x, 'zh')
+        samples = [
+            ('ou_abcdef1234', '<ID>'), ('sk-abcdef123456', '***'), ('ghp_ABCDEFGHIJKLMNOPQRST', '***'),
+            ('github_pat_ABCDEFGHIJKLMNOPQRST', '***'), ('AKIAABCDEFGHIJKLMNOP', '***'),
+            ('xoxb-12345678-abcdefgh', '***'), ('AIza' + 'a' * 32, '***'),
+            ('eyJabcdefghij.abcdefghij.abcde', '***'), ('Bearer abcdef123', '***'), ('@bob', '<用户名>'),
+            ('/home/alice/x', '<家目录>'), ('~/a/b', '<家目录>'),
+        ]
+        for x, ph in samples:
+            for pre in ('', ' ', '负', '，', '('):
+                for suf in ('', ' ', '处', '。', ')'):
+                    out = scrub(pre + x + suf)
+                    with self.subTest(x=x, pre=pre, suf=suf):
+                        self.assertNotIn(x, out); self.assertIn(ph, out)
+                        if pre: self.assertIn(pre, out)
+                        if suf: self.assertIn(suf, out)
+        self.assertEqual(scrub('主人/同事/主控'), '主人/同事/主控')
+        self.assertEqual(scrub('普通中文和代码 x = foo_bar(1)'), '普通中文和代码 x = foo_bar(1)')
+        for x in ('ou_abcdef1234', 'sk-abcdef123456', 'Bearer abcdef123', '@bob', '/home/alice/x'):
+            for pre in ('a', '7', '_'):
+                self.assertIn(x, scrub(pre + x), '紧挨英文字母数字下划线的不是单独的 ID/令牌/用户名/家目录')
+
     def test_issue_draft_never_keeps_the_tail_of_a_home_path(self):
         """第四轮审查复现 repro_issue_scrub_home_suffix：说明那一格里以家目录开头的路径以前只换前缀，<家目录>/.aws/credentials 的后半段照留进草稿。
         现在整段换成家目录的记号；实例目录、源码目录、~ 开头的、临时目录下的同样不留后半段。"""

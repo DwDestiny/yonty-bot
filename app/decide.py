@@ -43,10 +43,10 @@ def ask(point, cfg):
 
 REMIND = {"at": 0}           # 后端欠费、密钥失效：只提醒一次
 
-SECRET = re.compile(r"(?i:-----BEGIN[\s\S]+?-----END[^-]*-----|\b(?:sk|pk|rk|ghp|gho|ghu|ghs|glpat|xox[abpsr]|tvly|AKIA|AIza)[-_A-Za-z0-9]{10,}|github_pat_\w+|eyJ[\w-]{8,}\.[\w-]+\.[\w-]*"
-                    r"|\bBearer\s+\S+|\w+://[^\s/@:]*:[^\s/@]+@\S+"
+SECRET = re.compile(r"(?i:-----BEGIN[\s\S]+?-----END[^-]*-----|(?<![A-Za-z0-9_])(?:sk|pk|rk|ghp|gho|ghu|ghs|glpat|xox[abpsr]|tvly|AKIA|AIza)[-_A-Za-z0-9]{10,}|(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]+|(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"
+                    r"|(?<![A-Za-z0-9_])Bearer\s+[A-Za-z0-9._~+/=-]+|(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:]*:[^\s/@]+@[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+"
                     r"|(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|access[_-]?key|credential|密码|口令|密钥|令牌|验证码)[\"']?\s*(?:[:：=]|是|为)\s*\S+)"
-                    r"|\b\d{15,19}[\dXx]?\b|\b[A-Fa-f0-9]{32,}\b|\b(?=[\w+=-]*\d)(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])[A-Za-z0-9_+=-]{32,}")
+                    r"|(?<![A-Za-z0-9_])\d{15,19}[\dXx]?(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])[A-Fa-f0-9]{32,}(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_+=-]*\d)(?=[A-Za-z0-9_+=-]*[a-z])(?=[A-Za-z0-9_+=-]*[A-Z])[A-Za-z0-9_+=-]{32,}")
 def clean(s): return SECRET.sub("[略]", s or "")
 
 def _post(url, body, key, timeout):
