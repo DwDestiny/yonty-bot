@@ -1664,6 +1664,30 @@ class TaskTest(unittest.TestCase):
             self.assertIn(word, row)
         self.assertNotIn('Fix the repository', row)
 
+    def test_boxed_agent_with_broken_scope_is_not_blamed_on_repo_git_config(self):
+        """要套沙箱的智能体（agy）碰上范围文件坏了：不开工前不拿仓库的 husky 配置报 git_config_unsafe（那样规则还列成空的），交给后面搭沙箱那一步说原因；
+        范围文件完好、里面真有 Bash(git:*) 的照旧按仓库配置拒。"""
+        tag = uuid.uuid4().hex[:4]
+        original = self.git_config_write(self.GIT_CFG_EXEC[0][1])   # husky
+        try:
+            n = self.git_config_task('gcb' + tag, 'Read Bash(git:*)')
+            sp = Path(self.t.load(n)['scope']); keep = sp.read_bytes()
+            self.t.update(n, agent='agy')
+            sp.write_text('{bad json', encoding='utf-8')
+            try: self.t.run(n)
+            finally: sp.write_bytes(keep)
+            texts = [x.get('text') or '' for x in self.t.events(n)]
+            self.assertEqual(self.t.load(n)['status'], 'failed', texts)
+            for text in texts: self.assertNotIn('外部程序', text, texts)
+            self.assertTrue(self.t.git_config_block(self.t.load(n)), '范围文件完好的同类任务，闸照旧管')
+            n2 = self.git_config_task('gcc' + tag, 'Read Bash(git:*)')
+            self.t.update(n2, agent='agy')
+            self.t.run(n2)
+            self.assertEqual(self.t.load(n2)['status'], 'failed')
+            for word in ('外部程序', 'Bash(git:*)'): self.assertIn(word, self.t.events(n2)[-1]['text'])
+        finally:
+            (self.repo / '.git' / 'config').write_bytes(original)
+
     # ---------- 范围文件读不了、沙箱没搭成、缺 git-lfs：开工前判、按任务类型说人话（gitcfg61 返工） ----------
     SCOPE_ROWS = (('member', ['Read', 'Write'], False), ('default', None, False), ('schedule', '', True), ('task', '', False))   # (种类, 成员范围里给不给工具, 是不是定时)
 
@@ -3352,6 +3376,41 @@ class PrivateOriginDetailTest(unittest.TestCase):
         self.assertIn('群里派的活', self.group_cmd(f'/task {r}'))
         self.assertNotEqual('这件是私聊里派的，到私聊里看。', self.group_cmd(f'/why {r}'))
 
+    def test_private_origin_numbered_actions_bounce_in_group(self):
+        """主人在群里对私聊起源的任务发带编号的操作命令（/task cancel|redo|clean|close|reassign|void|move、/approve、/reject）：一律挡回私聊，
+        不执行、不回显私聊编号和新节点编号；群里起源的照常执行，主人回到私聊照常能操作。"""
+        priv = self.e.task(title='私聊里的标题', brief='私聊任务书SECRET', owner=True)
+        r, n = self.t.ref(priv), len(self.t.all_tasks())
+        st0 = self.t.load(priv['id'])['status']
+        cmds = (f'/task cancel {r}', f'/task redo {r}', f'/task clean {r}', f'/task clean {r} archive', f'/task close {r}', f'/task reassign {r} --to x',
+                f'/task void {r} o1 原因', f'/task move {r} o1 new')
+        for cmd in cmds + (f'/approve {r}', f'/reject {r}'):
+            with self.subTest(task_command=cmd):
+                out = self.group_cmd(cmd)
+                self.assertEqual('这件是私聊里派的，到私聊里看。', out); self.assertNotIn('私聊里的标题', out)
+        for cmd in (f'/approve {r}', f'/reject {r}'):   # 这两条先进服务命令（perm_command）
+            with self.subTest(service_command=cmd):
+                self.assertEqual('这件是私聊里派的，到私聊里看。', self.b.service_command(self.e.ev(cmd, chat='oc_g', chat_type='group')))
+        self.assertEqual((self.t.load(priv['id'])['status'], len(self.t.all_tasks())), (st0, n), '一件都没被执行，也没有新建节点')
+        self.assertNotIn(r, str(self.e.enq))
+        grp = self.e.task(title='群里派的活', owner=True, chat='oc_g', chat_type='group')
+        self.assertIn('停了', self.group_cmd(f'/task cancel {self.t.ref(grp)}'), '群里起源的照常执行')
+        self.assertIn('停了', self.b.task_command(self.e.ev(f'/task cancel {r}', chat='oc_p', chat_type='p2p')), '主人回到私聊照常能取消')
+
+    def test_private_origin_pending_task_is_not_approved_by_bare_number_in_group(self):
+        """/approve 只写了号、同号里有私聊起源的那件在等批：群里的候选不列它，也不替它批、不回显编号；主人私聊里照旧能批。"""
+        priv = self.e.task(title='私聊里等批', owner=True, status='pending')
+        grp = self.e.task(title='群里派的活', owner=True, chat='oc_g', chat_type='group')
+        num = str(self.t.parse_ref(self.t.ref(priv))[1])
+        real = self.t.resolve
+        same_number = lambda s, pool=None: (None, [grp, priv]) if str(s).lstrip('#') == num else real(s, pool)   # noqa: E731  两个项目同号：只写号时有歧义
+        self.t.resolve = same_number; self.addCleanup(setattr, self.t, 'resolve', real)
+        for cmd in (f'/approve #{num}', f'/reject {num}'):
+            with self.subTest(cmd=cmd): self.assertEqual('这件是私聊里派的，到私聊里看。', self.group_cmd(cmd))   # 只写号的审批不走服务命令，直接进 task_command
+        self.assertEqual(self.t.load(priv['id'])['status'], 'pending', '没有替它批')
+        self.t.resolve = real
+        self.assertIn('批了', self.b.task_command(self.e.ev(f'/approve {num}', chat='oc_p', chat_type='p2p')), '主人私聊里照旧能批')
+
     def test_undo_in_group_leaves_private_need_roots_alone(self):
         """/undo 在群里只写动词：不碰私聊里发起的需求根的原话，也不把那句私聊原话交给群里的主控；群里发起的需求根照旧能撤。"""
         ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
@@ -4336,6 +4395,19 @@ class DiagErrorsTest(unittest.TestCase):
     def ts(self, ago):
         return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - ago))
 
+    def test_hex_uuid_next_to_chinese_are_normalized_and_english_words_stay(self):
+        """十六进制、UUID、0x 地址紧挨汉字也归一成 <hash>：同一个错误换了哈希归成一类，不露出哈希里的字母；普通英文单词、带非十六进制字母的名字照留。"""
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        lines = [f"{self.ts(120)} ERROR 负责人是abc12345已处理", f"{self.ts(110)} ERROR 负责人是ffff0000已处理",
+                 f"{self.ts(100)} ERROR 任务550e8400-e29b-41d4-a716-446655440000失败", f"{self.ts(90)} ERROR 地址是0x7f3a2b1c出错了",
+                 f"{self.ts(80)} ERROR handshake failed for helper_node"]
+        (logdir / 'bridge.log').write_text("\n".join(lines) + "\n", encoding='utf-8')
+        out = e.t.diag_text('--errors --days 7')
+        self.assertRegex(out, r'负责人是<hash>已处理[^\n]*：2 次', '换了哈希还是同一类')
+        self.assertIn('任务<hash>失败', out); self.assertIn('地址是<hash>出错了', out)
+        for gone in ('abc12345', 'ffff0000', 'ffff<n>', 'abc<n>', '550e8400', '0x7f3a2b1c'): self.assertNotIn(gone, out)
+        self.assertIn('handshake failed for helper_node', out, '普通英文单词不当哈希')
+
     def test_groups_across_days_versions_rotations_chains_and_privacy(self):
         e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
         d = 86400
@@ -4363,6 +4435,7 @@ class DiagErrorsTest(unittest.TestCase):
         self.assertIn('RuntimeError，tasks_finish.py 的 refresh_visibility', out)
         self.assertIn('boom task <n> hash <hash>', out)
         self.assertIn('chinese text 失败 编号 <n> 时间 <n>-<n>-<n>', out)
+
         self.assertIn('：2 次（', out)   # boom 跨轮转文件和两天合计 2 次；中文两类日期同形也合计 2 次
         self.assertIn('这次启动后', out)
         self.assertNotIn('当前版本没再出现', out)

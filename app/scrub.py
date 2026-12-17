@@ -2,7 +2,7 @@
 """议题草稿脱敏的兜底（约定 9）：私人路径和密钥类的串换成记号或打码。自动更新批 A、批 B 共用这一份。
 
 Input:  一格文字；实例语言；要换成记号的目录（实例目录、源码目录，不给就不换）；家目录（不给就用现在的）。说明那一格本来只由写死的句子和结构化字段拼，这里只是兜底
-Output: 换好的文字。网址、飞书的 ID、@用户名换成记号；实例目录、源码目录连同后面的段整段换成各自的记号；以家目录、/home/、/Users/、/root/、/tmp/、~ 开头的路径
+Output: 换好的文字。网址、飞书的 ID（用户号、群号、应用 ID cli_…）、邮箱、@用户名换成记号；实例目录、源码目录连同后面的段整段换成各自的记号；以家目录、/home/、/Users/、/root/、/tmp/、~ 开头的路径
         整段换成 <家目录>，不留后半段（第四轮审查：批 A 的草稿曾带出 <家目录>/.aws/credentials）；别的绝对路径整段换成 <路径>。路径带空格、冒号、括号的也整段吃掉；
         token= / key: / Authorization: 后面的值遮到行尾，单独的 Bearer / Basic 也是；单独出现的常见令牌（sk-…、ghp_…、github_pat_…、AKIA…、xox?-… 这些）和私钥块打码
 Pos:    纯函数，只认形状：不读盘、不联网、不写文件。agent_updates 的议题草稿调它。
@@ -26,7 +26,9 @@ HEAD_HOME = r"(?<![A-Za-z0-9_<>.\-])"
 URL = re.compile(r"https?://\S+")
 TILDE = re.compile(HEAD_HOME + r"~(?=/)" + TAIL)   # 以 ~ 开头的路径：连后面的段一起
 HOME_HEADS = ("/home", "/Users", "/root", "/tmp")   # 家目录和这几个目录下的一律当私人的：从目录头起整段换成家目录的记号
-FEISHU_ID = re.compile(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on)_[A-Za-z0-9_]{4,}")
+FEISHU_ID = re.compile(r"(?<![A-Za-z0-9_])(?:(?:ou|oc|om|on)_[A-Za-z0-9_]{4,}|cli_[A-Za-z0-9_]{6,})")   # 用户号、群号、应用 ID；cli_ 后面要 6 个字起：cli_args 这类名字不当 ID
+# 邮箱整段遮（口径同 replay.EMAIL）：本地段是 ASCII 的，或者以汉字这类非 ASCII 字母收尾的（张三@qq.com）；域名至少带一个点。排在 @用户名前面，不然邮箱在 @ 处被劈开、留下前缀
+EMAIL = re.compile(r"(?:(?<![A-Za-z0-9_.+-])[A-Za-z0-9_.+-]+|(?<![\w.+-])[\w.+-]*[^\W\x00-\x7f])@(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![A-Za-z0-9_])|[\w-]+(?:\.[\w-]+)+)")
 USER = re.compile(r"(?<![A-Za-z0-9_@])@(?:[A-Za-z0-9_.\-]{2,}|[\w.\-]{2,})")   # 英文名只遮英文那段；中文名（@张三）整段遮
 # token=…、key: …、"api_key": "…"、Authorization: …：名字后面到行尾整段遮掉；
 # Python 异常类名（KeyError、SecretException 这类 XxxError/XxxException）是异常名，不是键名，后面的值不当成密钥整段遮掉
@@ -90,6 +92,7 @@ def scrub(text, lang="zh", instance=None, source=None, home=None):
     s = _private_re(home).sub(lambda _: _tr("scrub.home_ph", lang), s)
     s = TILDE.sub(lambda _: _tr("scrub.home_ph", lang), s)
     s = PATH.sub(lambda _: _tr("scrub.path_ph", lang), s)
+    s = EMAIL.sub(lambda _: _tr("scrub.email_ph", lang), s)
     s = FEISHU_ID.sub(lambda _: _tr("scrub.id_ph", lang), s)
     s = USER.sub(lambda _: _tr("scrub.user_ph", lang), s)
     return PRIVATE_KEY.sub(MASK, TOKEN.sub(MASK, s))

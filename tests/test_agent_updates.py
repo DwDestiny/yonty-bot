@@ -1849,6 +1849,33 @@ class IssueDraftTest(Base):
             for pre in ('a', '7', '_'):
                 self.assertIn(x, scrub(pre + x), '紧挨英文字母数字下划线的不是单独的 ID/令牌/用户名/家目录')
 
+    def test_scrub_masks_feishu_app_id_and_whole_email(self):
+        """飞书应用 ID（cli_…）和邮箱整段遮：应用 ID 紧挨汉字也遮得住、不吞汉字；中文邮箱名不留前缀；网址、普通 @用户名、不带点的 @foo 不受影响；
+        cli_args 这类名字不当应用 ID；PATH 的左边界不动（主人/同事/主控）。"""
+        scrub = lambda x: self.au.scrub(x, 'zh')
+        for pre, suf in (('', ''), ('令牌', '调用接口失败'), (' ', ' '), ('（', '）')):
+            with self.subTest(pre=pre, suf=suf): self.assertEqual(scrub(pre + 'cli_a1b2c3d4e5f6g7h8' + suf), pre + '<ID>' + suf)
+        for x in ('foo@bar.com', 'first.last+tag@sub.example.co.uk'):
+            for pre, suf in (('', ''), ('联系', '，'), (' ', ' ')):
+                with self.subTest(x=x, pre=pre, suf=suf): self.assertEqual(scrub(pre + x + suf), pre + '<邮箱>' + suf)
+        for x in ('张三@qq.com', '李四.name+工作@company.example.cn'):
+            for pre, suf in (('', ''), (' ', ' '), ('联系', '，')):   # 中文邮箱名前面紧挨着的汉字分不清是不是名字的一部分，照 replay 的口径一起遮，宁可多遮
+                out = scrub(pre + x + suf)
+                with self.subTest(x=x, pre=pre, suf=suf): self.assertEqual(out, ('<邮箱>' if pre == '联系' else pre + '<邮箱>') + suf)
+        self.assertEqual(self.au.scrub('mail foo@bar.com end', 'en'), 'mail <email> end')
+        self.assertEqual(scrub('见 https://x.invalid/a?b=1'), '见 <链接>')
+        self.assertEqual(scrub('@bob 张三'), '<用户名> 张三'); self.assertEqual(scrub('邮件给 @ops 组'), '邮件给 <用户名> 组')
+        self.assertEqual(scrub('foo@bar'), 'foo@bar')   # 域名不带点不是邮箱，照旧不当 @用户名、也不动
+        self.assertEqual(scrub('xcli_a1b2c3d4e5f6'), 'xcli_a1b2c3d4e5f6', '紧挨英文字母的不是单独的 ID')
+        for keep in ('cli_args', 'cli_init', '参数是 client_id 不是应用 ID', '主人/同事/主控'):
+            with self.subTest(keep=keep): self.assertEqual(scrub(keep), keep)
+
+    def test_scrub_stays_fast_on_long_runs(self):
+        """10 万字的长串（点、字母、汉字，带不带 @）线性扫过：邮箱的本地段不能每退一格从头再试一遍。"""
+        for x in ('.' * 100000, 'a' * 100000, '张' * 100000, 'a' * 50000 + '@', '.' * 50000 + '@' + 'b' * 10, ('a.b+' * 25000) + '@x', '张三.' * 25000 + '@x.y'):
+            t0 = time.time(); self.au.scrub(x, 'zh'); dt = time.time() - t0
+            with self.subTest(x=x[:6] + '…' + x[-4:]): self.assertLess(dt, 2.0, f'{dt:.2f}s')
+
     def test_issue_draft_never_keeps_the_tail_of_a_home_path(self):
         """第四轮审查复现 repro_issue_scrub_home_suffix：说明那一格里以家目录开头的路径以前只换前缀，<家目录>/.aws/credentials 的后半段照留进草稿。
         现在整段换成家目录的记号；实例目录、源码目录、~ 开头的、临时目录下的同样不留后半段。"""
@@ -2378,6 +2405,19 @@ class ClaudeGuardTest(Base):
     def roll(self): return self.au.roll('claude', self.conf, lambda n: [], {}, self.decide)
 
     def rec(self): return self.au.state()['agents']['claude']
+
+    def test_not_tested_records_exactly_one_truthful_install_step(self):
+        """没测成只记一条安装步骤，不再一成一败各记一条：自测阶段没测成（护栏自检没登录）安装是过的，记成过的；装之前就没下好记成没装成的、带着原因。"""
+        def installs(): return [(x['ok'], x['detail']) for x in self.au.state()['history'][-1]['steps'] if x['step'] == '安装']
+        self.mode('login', FAKE_LOGGED='false')
+        self.assertEqual(self.roll(), (None, ''))
+        steps = self.au.state()['history'][-1]['steps']
+        self.assertEqual(installs(), [(True, '')]); self.assertEqual(steps[0]['step'], '安装', '安装那一条排在自测步骤前面')
+        self.mode(); self.u.fetch_claude = lambda v: (False, 'npm 取不到')
+        self.assertEqual(self.roll(), (None, ''))
+        steps = self.au.state()['history'][-1]['steps']
+        self.assertEqual([(x['step'], x['ok']) for x in steps], [('安装', False)]); self.assertIn('没下好', steps[0]['detail']); self.assertIn('npm 取不到', steps[0]['detail'])
+        self.assertTrue(steps[0]['public'], '没装成的那一条进议题草稿的说明是写死的句子')
 
     def test_all_checks_pass_in_order_quickly_and_never_start_unittest(self):
         """全过：装、版本号、参数、护栏自检（钩子被叫到、文件没建出来、init/result/usage 都在、--resume 接上）、缓存检查、换。整趟 30 秒内，不起 unittest。"""

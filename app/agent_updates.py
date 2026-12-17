@@ -1073,9 +1073,12 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
                 try: ok, text = updates.apply("claude", new, meta, pre=pre, gate=gate) if updates else (False, tr("agents.roll.no_method", lang))
                 except updates.NotTested as e: untested["why"], ok, text = str(e), False, ""
                 # 推迟（gate 抛了 Hold）：装、自测和缓存检查都是过的，只是这一刻不能换——留着的结果下一拍直接用；自测都过、还是没换成的，没过的是缓存检查
-                installed_ok = ok or bool(steps)   # 自测跑起来了，安装就是过的：没过的那一步在 steps 里
-                if not ok and not untested["why"] and steps and all(s["ok"] is True for s in steps): steps.append(step_row(tr("agents.step.cache", lang), False, text[-300:], public=tr("agents.roll.cache_failed_public", lang), lang=lang, name=name))
-                steps.insert(0, step_row(tr("agents.step.install", lang), installed_ok, "" if installed_ok else text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
+                if untested["why"]:   # 没测成只记这一条安装步骤（后面不再插第二条）：自测已经跑起来了（steps 里有记录）安装就是过的；装之前就没下成的记成没装成、带着原因
+                    steps.insert(0, step_row(tr("agents.step.install", lang), bool(steps), "" if steps else untested["why"][-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
+                else:
+                    installed_ok = ok or bool(steps)   # 自测跑起来了，安装就是过的：没过的那一步在 steps 里
+                    if not ok and steps and all(s["ok"] is True for s in steps): steps.append(step_row(tr("agents.step.cache", lang), False, text[-300:], public=tr("agents.roll.cache_failed_public", lang), lang=lang, name=name))
+                    steps.insert(0, step_row(tr("agents.step.install", lang), installed_ok, "" if installed_ok else text[-300:], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
                 if ok: now, got, done = new, new, True
             else:
                 argv, got, why = fetch_isolated(name, new, lang)
@@ -1099,8 +1102,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         record(name, old, old, False, steps, "isolated")
         if decide: decide(tr("agents.decide.deferred", lang), agent=name, why=steps[-1]["detail"][:200])
         return None, tr("agents.roll.deferred_unknown" if held["unknown"] else "agents.roll.deferred", lang, label=lb, old=old, new=new, n=held["n"])
-    if untested["why"]:   # 没测成（没登录、额度用完、超时、没网、npm 取不到）：不算没过——不记 fail、不算试过，下次每日检查再试；同一版连续 3 次才告诉主人一次
-        steps.insert(0, step_row(tr("agents.step.install", lang), True, "", lang=lang, name=name))
+    if untested["why"]:   # 没测成（没登录、额度用完、超时、没网、npm 取不到）：不算没过——不记 fail、不算试过，下次每日检查再试；同一版连续 3 次才告诉主人一次。安装那一条已经在上面记好了
         note(name, tried=sorted(set((state()["agents"].get(name) or {}).get("tried") or []) - {new}) or None)
         n = untested_note(name, new, untested["why"])
         record(name, old, old, False, steps, "isolated")

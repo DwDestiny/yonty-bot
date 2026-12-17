@@ -98,11 +98,17 @@ class Branches(unittest.TestCase):
 
 
 class CleanDirty(unittest.TestCase):
-    """/task clean 碰上没提交的改动：拒删要说人话、给两条路，不带 git 原话和 --force；“存档后清”只有主人能用，先存档再删，存不成不删。"""
+    """/task clean 碰上没提交的改动：拒删要说人话、给两条路，不带 git 原话和 --force；“存档后清”只有主人能用，先存档再删，存不成不删。
+主人在群里只办群里派的活，私聊里派的挡回私聊、不动工作区。"""
 
     def setUp(self):
         self.e = A.Inst(self); self.b, self.t, self.repo = self.e.b, self.e.t, self.e.repo
-        t = self.e.task(title='己', status='running')
+        self.dirty_task()
+
+    def dirty_task(self, **kw):
+        """建一件做完的任务（缺省私聊里派的；传 chat、chat_type 换起源），工作区里改了没提交、新建没跟踪、带一个指向项目外的软链；
+        接下来 clean、branch_files 这些辅助方法都认这一件。"""
+        t = self.e.task(title='己', status='running', **kw)
         self.t.update(t['id'], base=self.t.make_worktree(t), session_started=True)
         self.t.update(t['id'], _force=True, status='done')
         self.task = self.t.load(t['id'])
@@ -237,10 +243,21 @@ class CleanDirty(unittest.TestCase):
         self.assertEqual('open', self.t.load(t['id'])['status'], '什么都没动')
 
     def test_archive_then_clean_works_for_the_owner_in_a_group(self):
-        """主人在群里发存档后清：照办，和私聊一样（只拒非主人）。"""
+        """群里派的活，主人在群里发存档后清：照办，和私聊一样（只拒非主人）。"""
+        self.dirty_task(chat='oc_g', chat_type='group')
         out = self.clean('存档后清', chat='oc_g', chat_type='group')
         self.assertFalse(os.path.exists(self.wt), out)
         self.assertIn('存档提交', out); self.assertIn(f'分支 {self.br} 留着', out)
+        self.assertEqual({'a.txt', 'new.txt', 'ln.txt'}, set(self.branch_files().splitlines()), '改动都进了存档提交，分支留着')
+
+    def test_archive_then_clean_in_a_group_bounces_a_private_task_to_the_private_chat(self):
+        """私聊里派的活，主人在群里发存档后清：只回一句挡回私聊，不存档、不删；照它说的回到私聊再发，照常存档后清。"""
+        out = self.clean('存档后清', chat='oc_g', chat_type='group')
+        self.assertEqual('这件是私聊里派的，到私聊里看。', out)
+        self.assertTrue(os.path.isdir(self.wt) and os.path.islink(self.wt / 'ln.txt'), out)
+        self.assertEqual('', self.branch_files(), '没存档'); self.assertFalse(self.t.load(self.task['id']).get('cleaned'), '没清')
+        out = self.clean('存档后清')
+        self.assertFalse(os.path.exists(self.wt), out); self.assertIn('存档提交', out)
 
     def test_cleaning_again_after_the_worktree_is_gone_says_so_in_plain_words(self):
         """工作区清过了再发 /task clean：回一句“工作区已经清过了（分支还在）”，不再去叫 git 删、不回它的原话和完整路径。"""

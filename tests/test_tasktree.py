@@ -20,6 +20,19 @@ import test_direct as TD  # noqa: E402
 
 
 class TaskTreeTest(TD.DirectBase):
+    def test_task_detail_first_line_uses_the_shared_untitled_names(self):
+        """/task、/task info 的首行和 /tree、/tasks 用同一个无标题名字（node_title）：没起标题的需求 / 没起标题的工作，不留尾空格；英文大小写一致。"""
+        self.say('Max：把首页改版\n第二行')
+        t = self.mine()[0]; root = self.t.load(t['tree']['parent'])
+        for node in (root, t):
+            for full in (False, True):
+                with self.subTest(title=self.t.node_title(node), full=full):
+                    ref = self.t.ref(node)
+                    title_line = next(x for x in self.b.task_detail(node, True, full).splitlines() if x.startswith(ref + ' '))   # 对话轮第一行是“不是交付任务”的说明，标题行在后面
+                    self.assertEqual(title_line, f"{ref} {self.t.node_title(node)}")
+        text = self.t.i18n.TEXT
+        self.assertEqual((text['tree.untitled']['en'].format(kind=text['tree.need.kind']['en']), text['tree.view.untitled_work']['en']), ('Untitled need', 'Untitled work'))
+
     def test_direct_first_words_create_need_root_and_untitled_work_node(self):
         words = '把首页改版\n第二行  两个空格'
         ev = self.say('Max：' + words)

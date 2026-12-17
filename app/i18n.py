@@ -176,7 +176,7 @@ TEXT = {
     "send.at_all": {"zh": "@所有人", "en": "@everyone"},
     "cloud.no_environment": {"zh": "实例没配云端环境（tasks.cloud.environment_id）", "en": "the instance does not have a cloud environment configured (tasks.cloud.environment_id)"},
     "cloud.only_github": {"zh": "云端只能拉 GitHub 仓库", "en": "cloud runs can only clone GitHub repositories"},
-    "tree.need.kind": {"zh": "需求", "en": "Need"},
+    "tree.need.kind": {"zh": "需求", "en": "need"},   # 只用在 tree.untitled 里：和“Untitled work”同一个大小写
     "tree.untitled": {"zh": "没起标题的{kind}", "en": "Untitled {kind}"},
     "tree.need.missing": {"zh": "原话没记上", "en": "The original words were not recorded"},
     "tree.need.selfroot": {"zh": "升级前建的，没有主人的原始需求", "en": "Created before the upgrade; the owner's original need is missing"},
@@ -544,6 +544,7 @@ TEXT = {
     "scrub.path_ph": {"zh": "<路径>", "en": "<path>"},
     "scrub.id_ph": {"zh": "<ID>", "en": "<ID>"},
     "scrub.user_ph": {"zh": "<用户名>", "en": "<username>"},
+    "scrub.email_ph": {"zh": "<邮箱>", "en": "<email>"},
     "upgrade.flaky_tests": {
         "zh": "提醒：这些测试第一遍失败、单独重跑通过：{files}。高负载下可能不稳。",
         "en": "Note: these test files failed in the first run but passed when rerun alone: {files}. They may be flaky under load.",
