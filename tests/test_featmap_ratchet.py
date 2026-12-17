@@ -470,10 +470,7 @@ CONFIG_KEY_EXEMPT_BASELINE = len(CONFIG_KEY_EXEMPT)   # 只许减
 
 # CHANGELOG 条目的关键词锚：条目本身没有反引号锚（命令、配置键）时，按条目开头登记一个地图里必须找得到的关键词。
 # 锚必须在功能地图全文里真的出现，所以这不是自证：地图没写这个功能，锚就跟着红。
-CHANGELOG_ANCHORS = {
-    '需求根上的补话按说话人本人记': '需求根上的补话',   # 修复条目不带命令锚；地图在 features/perms.md（4.2 发起人那一段）
-    '动作审批的结果进提它的任务的收件箱时': '动作审批的结果',   # 修复条目不带命令锚；地图在 features/perms.md（动作审批那一段）
-}
+CHANGELOG_ANCHORS = {}
 
 # CHANGELOG 条目例外：确实不改用户可见行为、又不便在条目里写明（极少见），登记理由，条数只许减。
 CHANGELOG_EXEMPT = {}
