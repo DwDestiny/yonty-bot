@@ -686,6 +686,10 @@ def fire(tk, sc, extra=""):
     refresh_at_fire(tk, sc)
     sp = os.path.join(DIR, str(sc["id"]), "scope.json")
     if why := tk.scope_read_why(sp): raise ScopeUnreadable(why)   # 底稿范围文件坏了：不建运行任务（以前建任务冻结范围时抛原始 ValueError）
+    with open(sp, encoding="utf-8") as f: frozen = json.load(f)
+    if isinstance(frozen, dict) and not frozen.get("repo") and sc.get("repo"):   # 升级前旧格式 scope.json 缺 repo：本轮冻结范围补上，读边界才放行项目主仓库
+        frozen["repo"] = sc["repo"]
+        fsio.write_json(sp, frozen, 1)
     pace = (T('\n最后单独起一行“[下次 N 分钟]”（或小时、天）说多久后再跑，服务夹在 {0} 分钟到 {1} 分钟之间；想更快要主人同意，慢下来随时可以。', sc['spec']['min'] // 60, sc['spec']['max'] // 60)) if sc["spec"]["kind"] == "self" else ""
     mm = tk.members   # “发给”存的是键（成员的）：范围文件照它给机器读；任务书里给人读的那句写它现在的名字
     shown_to = mm.shown_ref(tk, sc.get("to") or "")
