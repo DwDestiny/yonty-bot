@@ -1194,7 +1194,7 @@ def _fetch_auth(t, spec):
     再按项目优先、主机兜底的唯一真源取令牌，有值才带。返回 (来源, 用户名, 令牌)，其余是 None。
     带了就在决策日志里记一条来源（项目令牌写项目短名，主机令牌写主人本机），不记令牌和它的路径。"""
     platform = tk.platforms.get(spec.get("platform")) if tk.platforms and spec.get("platform") else None   # 平台名来自登记表自己，查不到就让它抛
-    if not (platform and platform.enabled(tk.CFG) and platform.git_auth_accepts(spec)): return None
+    if not (platform and getattr(platform, "secret_name", "") and platform.enabled(tk.CFG) and platform.git_auth_accepts(spec)): return None
     token, source, project = _fetch_token(t, platform, spec)
     if source == "none" or not token: return None
     why = tk.tr("fetch.perm.project", project=project) if source == "project" else tk.tr("fetch.perm.host")
@@ -1327,16 +1327,23 @@ def _same_org_ref(a, b):
 _SECRET_KV = re.compile(r'(?i)("?\w*(?:token|secret|password|authorization)\w*"?\s*[:=]\s*"?)([^"\s,}&]{8,})')   # 平台原话里回显的令牌类键值：值打码
 
 
-def _mr_lookup_failed(url, platform, e, why=None):
+def _mr_lookup_failed(url, platform, e, why=None, token_project=""):
     """平台查不到合并请求分支时的回执，三条路（同组织直取、总是允许当场取、批准后取）共用：哪个合并请求（地址是 _fetch_addr 脱过凭据的）、
     可能的原因、下一步怎么办；拿得到平台原话就脱敏后放最后。e 是平台抛的 MrLookupError（带原因码和原话）；别处的异常认不出原因，也不带它的原文。
-    令牌文件路径不进来：平台层只给接口回的正文。"""
+    令牌文件路径不进来：平台层只给接口回的正文。token_project 非空且原因 auth：是项目自己的令牌坏了，不误报成主机账号没登录。"""
     got = e if isinstance(e, ValueError) and getattr(e, "why", "") in tk.platforms.LOOKUP_WHY else None   # 按原因码认，不按类身份：实例里的 platforms 可能是另一份加载
     label = platform.label if platform else ""
     why = why or (got.why if got else "unknown")
     detail = _SECRET_KV.sub(r"\1***", re.sub(r"\s+", " ", _scrub_url_text(got.detail if got else ""))).strip()[-240:]
-    reason = tk.tr("fetch.gh_missing") if why == "no_tool" else tk.tr("fetch.mr_why_" + why, platform=label)   # 宿主机没有 gh 是服务自己起的程序，不是平台答的
-    return tk.tr("fetch.mr_refs_failed", url=url, reason=reason, next=tk.tr("fetch.mr_next_" + why, platform=label),
+    if why == "auth" and token_project:
+        secret = getattr(platform, "secret_name", "") or "codeup_token"
+        reason = tk.tr("fetch.mr_why_project_auth", project=token_project, platform=label)
+        nxt = tk.tr("fetch.mr_next_project_auth", project=token_project, secret=secret)
+    else:
+        if why == "auth": why = "no_access"
+        reason = tk.tr("fetch.gh_missing") if why == "no_tool" else tk.tr("fetch.mr_why_" + why, platform=label)   # 宿主机没有 gh 是服务自己起的程序，不是平台答的
+        nxt = tk.tr("fetch.mr_next_" + why, platform=label)
+    return tk.tr("fetch.mr_refs_failed", url=url, reason=reason, next=nxt,
                  detail=tk.tr("fetch.mr_detail", platform=label, detail=detail) if detail else "")
 
 
@@ -1372,15 +1379,16 @@ def fetch_spec(t, req, resolve=False):
             "path": ref.path if ref else "", "name": _fetch_repo_name(clean if not mr else ref.path)}
     if mr and resolve:
         platform = tk.platforms.get(mr["platform"])
-        token = None
+        token, token_project = None, ""
         if getattr(platform, "secret_name", ""):
-            tok, source_name, _project = _fetch_token(t, platform, spec)
-            if source_name == "project" and tok: token = tok
+            tok, source_name, resolved_proj = _fetch_token(t, platform, spec)
+            if source_name == "project" and tok:
+                token, token_project = tok, resolved_proj
         try:
             kw = {"token": token} if token else {}
             source, target = platform.mr_refs(link, run=_fetch_gh_run, cfg=tk.CFG, **kw)
         except (ValueError, KeyError, SystemExit) as e:
-            raise ValueError(tk._mr_lookup_failed(mr["url"], platform, e)) from e
+            raise ValueError(tk._mr_lookup_failed(mr["url"], platform, e, token_project=token_project)) from e
         if not (_valid_fetch_branch(source) and _valid_fetch_branch(target)) or (source == target and not _mr_number_ref(spec)):
             same = _valid_fetch_branch(source) and _valid_fetch_branch(target) and source == target   # 同名（fork 的 main 合到 main）只有按编号才分得开
             raise ValueError(tk._mr_lookup_failed(mr["url"], platform, None, "same_name" if same else "bad_reply"))

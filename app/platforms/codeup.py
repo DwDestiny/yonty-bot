@@ -95,7 +95,11 @@ class CodeupPlatform(Platform):
             别的错不带异常原文（令牌文件的路径在里头）：网络不通、回的不是 JSON 各认各的，认不出的归 unknown。"""
             kw = {"token": token} if token else {"token_path": token_path}
             try: return call("GET", path, **kw)
-            except SystemExit as e: raise MrLookupError(_http_why(getattr(e, "status", "")), getattr(e, "detail", "")) from None
+            except SystemExit as e:
+                why, detail = _http_why(getattr(e, "status", "")), getattr(e, "detail", "")
+                if token and (why == "no_access" or re.search(r"invalid[ _-]?token", str(detail), re.I)):
+                    raise MrLookupError("auth", detail) from None
+                raise MrLookupError(why, detail) from None
             except OSError as e:   # 令牌文件没有或读不了是 no_token；其余（URLError、超时、连接断开）是网络不通。都不带异常原文
                 if token: raise MrLookupError("offline") from e
                 tok_path = os.path.expanduser(token_path)

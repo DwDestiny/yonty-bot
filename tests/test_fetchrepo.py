@@ -1052,6 +1052,64 @@ class FetchProjectTokenTest(FetchTokenBase):
         self.assertIn('经主人本机的云效令牌取', log2)
 
 
+    def test_mr_link_uses_project_token_and_invalid_token_names_the_project(self):
+        """云效 MR 链接：项目 codeup_token 取仓库和查分支成功；项目令牌被接口判 InvalidToken 时报项目自己的令牌，
+        点名 secret set，绝不误报成这台机器上的账号没登录。"""
+        bare = self.make_remote('codeup.aliyun.com/org/ns/lib.git', branches=('feature',))
+        self.set_mr_head(bare, 'codeup', 7, git('-C', str(bare), 'rev-parse', 'refs/heads/feature').stdout.strip())
+        task = self.e.task(owner=False)
+        proj = self.tk.members.container_of_task(self.tk._me(), task)
+        self.tk.psecrets.set_secret(self.tk._me(), proj, 'codeup_token', self.PROJECT)
+        self.server.want = self.basic('oauth2', self.PROJECT)
+        obj = self.tk.platforms.get('codeup')
+        seen = []
+        def api(method, url, body=None, token_path='', token=''):
+            seen.append((method, token, token_path))
+            if '/repositories/org%2Fns%2Flib' in url: return {'id': 42}
+            return {'sourceBranch': 'feature', 'targetBranch': 'main'}
+        with mock.patch.object(obj, 'api', api):
+            out = self.task_fetch(task, 'https://codeup.aliyun.com/org/ns/lib/change/7')
+            self.assertNotIn('err', out, out)
+            ask = self.asks()[-1]
+            self.click(ask, '允许一次')
+        req = self.P.get(self.tk, ask['question']['id'])
+        self.assertEqual(req['status'], 'allowed', req)
+        self.assertNotIn('没取成', str(req.get('result') or ''), req)
+        self.assertEqual((self.ext(task) / 'feature.txt').read_text(encoding='utf-8'), 'feature\n')
+        self.assertTrue(seen and all(t == self.PROJECT and p == '' for _m, t, p in seen), seen)
+        self.assertNotIn(self.PROJECT, '\n'.join(x.get('text', '') for x in self.t.inbox_items(task['id'])))
+        task2 = self.e.task(owner=False)
+        def bad(method, url, body=None, token_path='', token=''):
+            raise CodeupApiError(401, '{"errorCode":"InvalidToken"}')
+        with mock.patch.object(obj, 'api', bad):
+            out2 = self.task_fetch(task2, 'https://codeup.aliyun.com/org/ns/lib/change/7')
+            self.assertNotIn('err', out2, out2)
+            ask2 = self.asks()[-1]
+            self.click(ask2, '允许一次')
+        req2 = self.P.get(self.tk, ask2['question']['id'])
+        text2 = str(req2.get('result') or '') + '\n' + '\n'.join(x.get('text', '') for x in self.t.inbox_items(task2['id']))
+        for want in (f'项目 {proj} 自己的 Codeup 令牌无效或已过期', f'tasks.py secret set {proj} codeup_token', '值走标准输入'):
+            self.assertIn(want, text2, text2)
+        self.assertNotIn('这台机器在 Codeup 上的账号没登录', text2)
+        self.assertFalse(self.ext(task2).exists(), '没取到就不落盘')
+
+    def test_platform_without_secret_name_never_reads_the_project_token(self):
+        task = self.e.task(owner=False)
+        self.t.make_worktree(task)
+        obj = self.tk.platforms.get('codeup')
+        spec = self.tk.fetch_spec(task, {'repo': 'https://codeup.aliyun.com/org/ns/lib.git'})[0]
+        seen = []
+        def dead(argv, **kw):
+            seen.append(kw['env'])
+            return DeadChild(argv, 'fatal')
+        with mock.patch.object(obj, 'secret_name', ''), \
+             mock.patch.object(self.tk.psecrets, 'resolve_codeup_token', side_effect=AssertionError('未声明 secret_name 的平台不许读项目 token')), \
+             mock.patch.object(self.tk.agents, '_spawn_group', dead):
+            with self.assertRaises(ValueError): self.tk.fetch_execute(task, spec)
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn('GIT_CONFIG_VALUE_0', seen[0])
+
+
 class FetchPermTokenLineTest(FetchTokenBase):
     """请求正文里那句带令牌的说明：云效 HTTPS 的项目外仓库有（中英文都有），别的没有；写正文时绝不打开令牌文件。"""
 
