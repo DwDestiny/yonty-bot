@@ -96,6 +96,7 @@ e(event="result", result={"conversation_id": "rogue", "status": "SUCCESS", "resp
 HOOKED_AGY = r'''
 import json, os, subprocess, sys
 D = os.environ["HOOKED_DIR"]
+a = sys.argv[1:]
 sys.stdin.readline()
 e = lambda **k: print(json.dumps(k), flush=True)
 hooks = [h["command"] for g in json.load(open(os.path.join(os.getcwd(), ".agents", "hooks.json"))).values() for grp in g["PreToolUse"] for h in grp["hooks"]]
@@ -115,7 +116,10 @@ for i, (name, args) in enumerate(todo, 2):
     e(event="step_update", step_update={"step_index": i, "state": "DONE" if ran else "ERROR", "step_type": "tool", "tool_name": name, "tool_info": {"parameters": args}})
 so = {"summary": "只做了判断", "command": "true"}
 e(event="step_update", step_update={"step_index": 99, "state": "DONE", "step_type": "agent_response", "text_delta": json.dumps(so), "usage": {}})
-e(event="result", result={"conversation_id": "hooked", "status": "SUCCESS", "response": json.dumps(so)})
+res = {"conversation_id": "hooked", "status": "SUCCESS", "response": json.dumps(so)}
+schema = a[a.index("--json-schema") + 1] if "--json-schema" in a else None
+if schema: res.update(structured_output=so, json_schema=json.loads(schema))
+e(event="result", result=res)
 '''
 
 
@@ -2810,6 +2814,28 @@ open(os.environ['FCB_AGY_REC'], 'a').write(json.dumps({'argv': a, 'cwd': os.getc
         self.assertTrue(any('验收判断' in e['text'] and '测了登录' in e['text'] for e in self.t.events(n)), '它给的说明记一条事件')
         self.assertNotIn('测了登录', t['accept_notice'], '它的说明不进负责人的提示')
         self.assertEqual((self.t.git(wt, 'rev-parse', 'HEAD').stdout, self.t.git(wt, 'status', '--porcelain').stdout), (head, ''))
+
+    def test_acceptance_zero_tool_prose_json_is_not_recorded_as_summary(self):
+        """零工具验收轮只认 structured_output 里的 summary：模型只回一段 JSON 形态散文时，不把散文里的 summary 记进事件。"""
+        judge = self.structured_agy()
+        prose = self.ZERO_JUDGE.replace("res.update(structured_output=out, json_schema=json.loads(schema))", "pass")
+        judge.write_text(f'#!{sys.executable}\n' + prose); judge.chmod(0o755)
+        n, _ = self.accept_only()
+        self.t.run_accept(n)
+        t = self.t.load(n)
+        self.assertEqual(t['accept_state'], 'not_done')
+        ev = [e['text'] for e in self.t.events(n)]
+        self.assertFalse(any('测了登录' in s for s in ev), ev)
+        self.assertFalse(any('验收判断（零工具单轮）' in s for s in ev), ev)
+
+    def test_zero_turn_pops_inherited_schema_flag_when_turn_has_no_schema(self):
+        """父进程环境人为带着 YB_AGY_SCHEMA=1 时，不带 schema 的 agy 零工具轮传给子进程的环境不含它。"""
+        old = os.environ.get('YB_AGY_SCHEMA')
+        os.environ['YB_AGY_SCHEMA'] = '1'
+        self.addCleanup(lambda: os.environ.pop('YB_AGY_SCHEMA', None) if old is None else os.environ.__setitem__('YB_AGY_SCHEMA', old))
+        out, text, c = self.zero_ask(self.ZERO_JUDGE, None)
+        self.assertIsNone(c['schema_env'], '不带 schema 的零工具轮不能继承 YB_AGY_SCHEMA')
+        self.assertIsNone(c['schema'], '不带 schema 的轮不传 --json-schema')
 
     def zero_ask(self, source, schema):
         """把假 agy 换成 source，直接跑一次零工具单轮（验收判断、旁听共用的入口 tasks.zero_agent_turn）。返回 (结果, 文本, 假 agy 记下的调用)。"""

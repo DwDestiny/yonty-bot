@@ -1202,6 +1202,30 @@ class Switches(Base):
         ev = [e['text'] for e in self.t.events(x['id'])]
         self.assertTrue(any('验收用 devin' in s and '用 Claude' in s for s in ev), ev)
 
+    def test_accept_agent_unavailable_fallback_does_not_claim_missing_structured_output(self):
+        """agy 走 stream-json 有结构化输出能力、但实例里暂不可用时回退 Claude：事件按真实的不可用原因写，不误写成缺结构化输出。"""
+        A.vendor_fakes(self.e, ('agy',))
+        agents = self.t.T.setdefault('agents', {})
+        had, saved = 'agy' in agents, agents.get('agy')
+        def restore():
+            if had: agents['agy'] = saved
+            else: agents.pop('agy', None)
+        self.addCleanup(restore)
+        agents['agy'] = dict(saved or {}, transport='stream-json')
+        ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'accept-agent': 'agy'}, self.ctx)
+        self.assertTrue(ok, msg)
+        (self.e.bin / 'agy').unlink()
+        x = self.e.task(status='running', accept=True, member=LEAD, thing='成员-负责人')
+        self.t.make_worktree(x)
+        import unittest.mock as mock
+        with mock.patch.object(self.t.agents, 'explicit_agent_error', return_value=('agy', '')):
+            try: self.t.run_accept(x['id'])
+            except Exception: pass
+        ev = [e['text'] for e in self.t.events(x['id'])]
+        self.assertTrue(any('验收用 agy' in s and '用 Claude' in s for s in ev), ev)
+        self.assertFalse(any('缺结构化输出' in s for s in ev), ev)
+        self.assertTrue(any('没装' in s or '不可用' in s for s in ev), ev)
+
     def test_accept_agent_agy_acp_falls_back_to_claude_while_stream_json_does_not(self):
         """agy 配成 ACP 时 caps_acp 缺 structured_output：验收回退 Claude 并记事件；默认 stream-json 有能力，直接走 agy 零工具单轮，不记回退。"""
         A.vendor_fakes(self.e, ('agy',))

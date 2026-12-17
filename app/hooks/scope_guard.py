@@ -1010,7 +1010,8 @@ def _command_local_cwds(words, bases, home, st=None):
 def _mark_resolved(hits, p, home, target, read=True, collect=True):
     # 读落点落在凭据里才拦；写只多拦自己这次 Claude 会话的输出（只读放行），别的凭据目录写的和主线一样放行。
     if read:
-        if collect and len(hits.setdefault("read_paths", set())) < 256: hits["read_paths"].add(p)
+        _ok = hits.get("read_ok")
+        if collect and len(hits.setdefault("read_paths", set())) < 256 and not (_ok and _ok(p)): hits["read_paths"].add(p)
         if in_cred_dir(p, home, read=True): hits["credentials"] = True
     elif _own_claude_output(p, home):
         hits["claude_output_write"] = True
@@ -2001,7 +2002,7 @@ def _analyze_shell_text(text, st, home, target, rx, hits, depth=0, uncertain=Fal
     tokens = _shell_tokens(text, home)
     items, _pos = _parse_shell_items(tokens)
     _analyze_block(items, st, home, target, rx, hits, uncertain, depth)
-def _shell_read_path_hits(cmd, cwd, instance_config=""):
+def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None):
     home, names = _cred_home(), _cred_home_names()
     rx, text = _cred_rx(home, names), str(cmd or "")
     target = _real(instance_config) if instance_config else ""
@@ -2013,6 +2014,7 @@ def _shell_read_path_hits(cmd, cwd, instance_config=""):
         return {"credentials": bool(coarse), "instance_config": bool(target and target in text), "claude_output_write": False, "read_paths": []}
     hits = {"credentials": False, "instance_config": False, "claude_output_write": False, "classify": bool(coarse),
             "sightings": 0, "unclassified": False, "exc": set(), "read_paths": set()}
+    if read_ok is not None: hits["read_ok"] = read_ok
     try:
         st = _cwd_state(cwd)
         _analyze_shell_text(_scan_stdin_heredocs(hits, text, st, home, target, rx), st, home, target, rx, hits)
@@ -2903,24 +2905,39 @@ def _system_dirs():
     w = _wfpath()
     return tuple(getattr(w, "SYSTEM_DIRS", None) or _SYSTEM_DIRS_FALLBACK)
 
+def _shell_read_ignored(sc, cwd, cfg, inst):
+    """带范围成员的 shell 读边界最终会忽略的路径（不拒）：系统目录、凭据、私密路径、已批准读范围、箱内自有 /tmp，
+    以及箱外宿主上不存在的路径。采集 read_paths 和 shell_read_boundary_deny 拒的时候共用这一份：这些路径不能占 256 个
+    名额把真正越界的路径挤掉（否则 256 个 /tmp 或不存在的路径就能让后面的项目外路径静默放行）。"""
+    home = _cred_home()
+    sysdirs = _system_dirs()
+    in_box = os.environ.get("YB_IN_BOX") == "1"
+    tmp = _real("/tmp")
+    w = _wfpath()
+    priv_rules = w.private_rules(cfg) if w is not None else None
+    def ignored(p):
+        if not p or p == os.sep: return True
+        if any(under(p, d) for d in sysdirs): return True
+        if in_cred_dir(p, home, read=True): return True
+        if private_shape(p, cfg, inst, read=True): return True
+        if priv_rules is not None and (w.is_private(p, priv_rules) or w.named_private(p, priv_rules)): return True
+        if read_boundary_ok(p, sc, cwd, cfg): return True
+        if in_box:
+            if under(p, tmp): return True
+        elif not os.path.exists(p): return True
+        return False
+    return ignored
+
 def shell_read_boundary_deny(read_paths, sc, cwd, cfg, inst):
     """带范围成员的 shell 命令：读的路径在宿主上真存在、不在它看得到的范围里（工作树、仓库、已批准读范围、add_dirs、
     公共运行文件）也不在系统目录里，当场按 Read 同一口径拒绝并给出申请命令。只判解析器认出的读目标（写目标、说明文字、
-    提交说明、安全 heredoc 正文不在里面）；宿主上不存在的路径放行让命令自己报没有这个文件；凭据、私密路径照旧由前面的
-    凭据/私密护栏拒，跳过去，不给申请命令也不透露它存不存在。"""
+    提交说明、安全 heredoc 正文不在里面）；宿主上不存在的路径放行让命令自己报没有这个文件（bwrap 箱内看不到宿主项目外
+    文件，带 YB_IN_BOX=1 时不再按存在与否跳过，直接给出申请命令；箱内自己的 /tmp 不拦）；凭据、私密路径照旧由前面的
+    凭据/私密护栏拒，跳过去，不给申请命令也不透露它存不存在。忽略哪些路径只有 _shell_read_ignored 一份判法。"""
     if not read_paths: return
-    home = _cred_home()
-    sysdirs = _system_dirs()
-    w = _wfpath()
-    priv_rules = w.private_rules(cfg) if w is not None else None
+    ignored = _shell_read_ignored(sc, cwd, cfg, inst)
     for p in read_paths or ():
-        if not p or p == os.sep: continue
-        if any(under(p, d) for d in sysdirs): continue
-        if in_cred_dir(p, home, read=True): continue
-        if private_shape(p, cfg, inst, read=True): continue
-        if priv_rules is not None and (w.is_private(p, priv_rules) or w.named_private(p, priv_rules)): continue
-        if read_boundary_ok(p, sc, cwd, cfg): continue
-        if not os.path.exists(p): continue
+        if ignored(p): continue
         block(read_boundary_deny(p, sc))
 
 def read_boundary_ok(p, sc, cwd, cfg):
@@ -3033,6 +3050,13 @@ paths = event_paths(ti, cwd)
 
 WRITE_CAPS = {"fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook"}
 
+def shell_read_boundary_on():
+    """带范围成员的 shell 读边界要不要在钩子层判（P1b MR6）：不是定时运行、带读边界并且给了 shell.exec；
+    靠钩子把 shell 改写进 bwrap 的家（agy、Devin，带 YB_SHELL_BOX）不在这里提前按文本整拦，交给改写层挡。"""
+    return bool(cap == "shell.exec" and sc.get("member") and not sched
+                and (sc.get("enforce_read") or sc.get("profile") == "scoped")
+                and not os.environ.get("YB_SHELL_BOX"))
+
 def instance_policy():
     """实例通用路径策略。 Claude 的默认/普通任务由原生 permissions 覆盖；这里不重判，保持钩子层零变化。其余范围和 harness 先过这一层。
     凭据护栏（secfix E）排在最前，任何轮次都判（主人私聊、没带范围的任务和成员、定时运行、带范围的成员都一样）：没带范围的本来就不进沙箱，
@@ -3040,7 +3064,10 @@ def instance_policy():
     shell_hits = {}
     if cap in ("fs.search.content", "fs.search.path") and search_covers_home(paths): block(tr("scope.search_home"))
     if tool == "Bash":
-        shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"))
+        read_ok = None
+        if shell_read_boundary_on():
+            read_ok = _shell_read_ignored(sc, cwd, cfg, inst)   # 最终会被忽略的路径不占 256 个 read_paths 名额，和拒绝时同一份判法
+        shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"), read_ok=read_ok)
         if shell_hits["credentials"]: block(tr("scope.cred_bash"))
         if shell_hits["instance_config"] or shell_hits.get("claude_output_write"): block(tr("scope.instance_path"))
     if not paths: return shell_hits
@@ -3189,10 +3216,11 @@ if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap i
     for p in paths:
         if not read_boundary_ok(p, sc, cwd, cfg): block(read_boundary_deny(p, sc))
 
-# 带范围成员的 shell 读边界：读的路径在宿主上真存在、不在工作树和已批准读范围里、也不是凭据/私密/系统目录，当场按 Read 同口径拒绝（给申请命令）。
+# 带范围成员的 shell 读边界：读的路径在宿主上真存在（或进程在 bwrap 箱里，带 YB_IN_BOX=1，箱内看不到未挂载的宿主路径）、不在工作树和已批准读范围里、
+# 也不是凭据/私密/系统目录，当场按 Read 同口径拒绝（给申请命令）。
 # 靠钩子把 shell 改写进 bwrap 的家（agy、Devin，P1b MR6，进程带 YB_SHELL_BOX）不在这里按文本提前整拦，交给改写层的强边界挡；
-# 这几家带范围成员的开工提示 tasks.scope_box_note 已写明项目外路径看不到、要读怎么申请。
-if cap == "shell.exec" and sc.get("member") and not sched and (sc.get("enforce_read") or sc.get("profile") == "scoped") and not os.environ.get("YB_SHELL_BOX"):
+# 带范围成员（五家）的开工提示 tasks.scope_box_note 已写明项目外路径看不到或会被拦、要读怎么申请。
+if shell_read_boundary_on():
     shell_read_boundary_deny(shell_hits.get("read_paths") or (), sc, cwd, cfg, inst)
 
 ok()
