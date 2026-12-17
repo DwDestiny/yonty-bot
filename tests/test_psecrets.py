@@ -569,6 +569,40 @@ class Secrets(unittest.TestCase):
         r = self.cli("secret", "list", "proj")
         self.assertEqual(r.returncode, 0); self.assertIn("还没有项目密钥", r.stdout)
 
+    def test_help_documents_secret_command_and_args(self):
+        """ops.help_text('secret') 和总帮助里 secret 的说明及 --do/--project/--name/--why 都不是空白，也不漏 i18n: 坏键。"""
+        ops = self.tk.ops
+        def desc(text, flag):
+            line = next((x for x in text.splitlines() if x.strip().startswith(flag + "：") or x.strip().startswith(flag + ":")), "")
+            self.assertTrue(line, f"帮助缺 {flag}：{text}")
+            body = line.split("：", 1)[1] if "：" in line else line.split(":", 1)[1]
+            for tail in ("（必填）", "(required)"):
+                if body.endswith(tail): body = body[:-len(tail)]
+            return body.strip()
+        one = ops.help_text("secret")
+        self.assertTrue(one.splitlines()[1].strip(), "secret 命令主说明不能为空：" + one)
+        for flag in ("--do", "--project", "--name", "--why"):
+            self.assertTrue(desc(one, flag), f"{flag} 说明是空的：{one}")
+        self.assertNotIn("i18n:", one)
+        all_help = ops.help_text()
+        self.assertIn("tasks.py secret", all_help)
+        self.assertNotIn("i18n:", all_help)
+        for flag in ("--do", "--project", "--name", "--why"):
+            self.assertTrue(desc(all_help, flag), f"总帮助里 {flag} 说明是空的：{all_help}")
+
+    def test_cli_help_and_missing_args_show_usage(self):
+        """主人本机 tasks.py secret：--help/-h 退出 0 并打印用法；缺参数（裸命令、list 缺项目、set/remove 缺名、--note/--from-file 缺值）退出 1 并打印用法。"""
+        marker = "tasks.py secret set"
+        for args in (("secret", "--help"), ("secret", "-h")):
+            r = self.cli(*args)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(marker, r.stdout + r.stderr)
+        for args in (("secret",), ("secret", "list"), ("secret", "set", "proj"), ("secret", "remove", "proj"),
+                     ("secret", "set", "proj", "k", "--note"), ("secret", "set", "proj", "k", "--from-file")):
+            r = self.cli(*args)
+            self.assertNotEqual(r.returncode, 0, f"{args} 应该失败：{r.stdout}{r.stderr}")
+            self.assertIn(marker, r.stdout + r.stderr, f"{args} 缺参时要打印用法")
+
     def test_member_secret_list_ask_and_executor(self):
         self.e.meminfo(64, 60)
         lead_task = self.e.wake_lead()
