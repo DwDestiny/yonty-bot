@@ -1,6 +1,7 @@
 # 上手向导
 
 > 1.4.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: setup-wizard, wizard-answers, wizard-release-cleanup, wizard-lark-config -->
 
 ## 子功能
 

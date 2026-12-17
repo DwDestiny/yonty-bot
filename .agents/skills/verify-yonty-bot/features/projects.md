@@ -1,6 +1,7 @@
 # 项目、多仓库和主负责人
 
 > 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+<!-- covers: projects, project-alias, project-merge-split -->
 
 ## 子功能
 

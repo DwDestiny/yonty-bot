@@ -1,6 +1,7 @@
 # 成员直达（/talk）
 
 > 1.3.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: talk, back-command, member-direct-talk -->
 
 ## 子功能
 

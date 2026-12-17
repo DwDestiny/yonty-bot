@@ -1,6 +1,7 @@
 # 群里的活带来由
 
 > 1.0.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: group-source, handoff-of, chatlog, group-source-origin -->
 
 ## 子功能
 

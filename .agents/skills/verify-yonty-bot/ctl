@@ -138,8 +138,12 @@ def feature_scenarios():
 
 def cmd_list(a):
     rows = feature_scenarios()
-    jdump({'ok': True, 'scenarios': rows,
-           'next': '按功能文件里的“用 ctl 怎么操作”逐条照抄；全面回归按 scenarios 的 n 顺序走'}, out=getattr(a, 'out', None))
+    res = {'ok': bool(rows), 'scenarios': rows, 'matched': len(rows),
+           'next': '按功能文件里的“用 ctl 怎么操作”逐条照抄；全面回归按 scenarios 的 n 顺序走'}
+    if not rows:
+        res.update(error='功能地图一份也没匹配到（matched=0），不能当验证通过', hint='检查 features/README.md 的编号索引和 features/*.md 文件')
+    jdump(res, out=getattr(a, 'out', None))
+    if not rows: sys.exit(1)
 
 
 def real_start_problem(agents, base):
@@ -184,10 +188,11 @@ def cmd_start(a):
     except OSError:
         pass
     meta = {'pid': None, 'token': uuid.uuid4().hex + uuid.uuid4().hex, 'run': run, 'started': time.time(),
-            'agents': a.agents, 'stream': a.stream, 'base': base_dir, 'restart_count': 0}
+            'agents': a.agents, 'stream': a.stream, 'base': base_dir, 'prime': bool(getattr(a, 'prime', False)), 'restart_count': 0}
     log = open(os.path.join(run, 'server.log'), 'ab')
     env = dict(os.environ, YONTY_VERIFY_TOKEN=meta['token'], YONTY_VERIFY_AGENTS=a.agents,
-               YONTY_VERIFY_BASE=base_dir, YONTY_VERIFY_STREAM=a.stream)
+               YONTY_VERIFY_BASE=base_dir, YONTY_VERIFY_STREAM=a.stream,
+               YONTY_VERIFY_PRIME='1' if meta['prime'] else '0')
     if patch: env['YONTY_VERIFY_CFG_PATCH'] = json.dumps(patch, ensure_ascii=False)
     argv = [sys.executable, os.path.abspath(__file__), '_serve', run]
     p = subprocess.Popen(argv,
@@ -219,7 +224,8 @@ def cmd_start(a):
                 sys.exit(1)
             jdump({'ok': True, 'run': run, 'pid': p.pid, 'instance': r['instance'], 'base': base_dir,
                    'repo': r['repo'], 'port': ready['port'], 'stream': a.stream, 'cfg_patch': patch, 'fake_bin': r['fake_bin'],
-                   'fake_claude_dir': r['fake_claude_dir'], 'agents': r.get('agents'),
+                   'fake_claude_dir': r['fake_claude_dir'], 'agents': r.get('agents'), 'prime': not bool((r.get('config_off') or {}).get('prime_off', True)),
+                   'config_off': r.get('config_off'),
                    'next': f"发一条话试试：{CTL} say --run '{run}' --out _tmp/verify/evidence/help.json '/help'"}, out=a.out)
             return
         if p.poll() is not None:
@@ -442,7 +448,8 @@ def spawn_server(run, meta, timeout):
     """在同一个运行目录拉起 ctl 服务端；实例目录由 meta['base'] 固定，restart 前后是同一份。"""
     log = open(os.path.join(run, 'server.log'), 'ab')
     env = dict(os.environ, YONTY_VERIFY_TOKEN=meta['token'], YONTY_VERIFY_AGENTS=meta.get('agents') or 'fake',
-               YONTY_VERIFY_BASE=meta['base'], YONTY_VERIFY_STREAM=meta.get('stream') or 'fixture')
+               YONTY_VERIFY_BASE=meta['base'], YONTY_VERIFY_STREAM=meta.get('stream') or 'fixture',
+               YONTY_VERIFY_PRIME='1' if meta.get('prime') else '0')
     argv = [sys.executable, os.path.abspath(__file__), '_serve', run]
     p = subprocess.Popen(argv,
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -1208,6 +1215,7 @@ def serve(run):
         patch_text = os.environ.get('YONTY_VERIFY_CFG_PATCH') or ''
         agents_mode = os.environ.get('YONTY_VERIFY_AGENTS') or 'fake'
         def cfg_patch(c):
+            if os.environ.get('YONTY_VERIFY_PRIME') == '1': c['prime'] = True
             if agents_mode == 'real':
                 # 真智能体模式的默认口径：缺省 claude（--cfg 可覆盖）；MCP 全关——真 CLI 会读用户级 MCP 配置，
                 # 验证实例不许连任何真服务。要测 MCP 的用 --cfg '{"disable_mcp":false}' 显式打开。
@@ -1221,6 +1229,13 @@ def serve(run):
             if not is_loopback_listen(whc['listen']):
                 raise ValueError(f'ctl 的 webhook 监听只许在回环地址（127.0.0.1、localhost、::1），不收 {whc["listen"]!r}')
         e = A.Inst(case, welcomed=False, cfg_patch=cfg_patch, base_dir=os.environ.get('YONTY_VERIFY_BASE') or None)   # 验证实例按第一次上手算：主人的第一句私聊能收到固定欢迎（测试夹具默认相反）；base 固定后 restart 能复用同一实例
+        try:
+            ver = open(os.path.join(REPO, 'VERSION'), encoding='utf-8').read().strip()
+            line = f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 INFO bridge started: {e.b.NAME} v{ver or '?'} (fake)\n"
+            os.makedirs(os.path.join(str(e.inst), 'logs'), exist_ok=True)
+            with open(os.path.join(str(e.inst), 'logs', 'bridge.log'), 'a', encoding='utf-8') as lf: lf.write(line)
+        except Exception:
+            import traceback; traceback.print_exc()
         if os.environ.get('YONTY_VERIFY_STREAM') == 'real':
             e.b.stream_claude = e.real_stream   # 只换读流和起进程这一层；HOME/PATH/IM 仍是夹具，配合 --cfg 指向假 CLI 验别家主控
         ident_srv = None
@@ -1258,10 +1273,39 @@ def serve(run):
             e.b.delivery_tick()
             e.drain()
 
+    last_source = {}   # ctl 最近注入的一条消息来源：负责人自起一轮时跟着它，不硬写私聊 oc_p/om_wake
+
+    def note_source(ev):
+        if not isinstance(ev, dict) or not ev.get('chat_id'): return
+        chat_type = ev.get('chat_type') or 'p2p'
+        try:
+            key = e.b.session_key(ev)
+        except Exception:
+            key = ('p2p:' if chat_type == 'p2p' else 'grp:') + str(ev.get('chat_id'))
+        last_source.clear()
+        last_source.update({'channel': ev.get('channel') or 'feishu', 'chat_id': ev.get('chat_id'),
+                            'chat_type': chat_type, 'message_id': ev.get('message_id') or '', 'key': key})
+
+    def wake_lead_for_script(project='proj'):
+        """排好的负责人话交给负责人对话轮：已有在跑的轮直接用（e.lead_step 会接着办）；有批准待跑的轮就放它开工；
+        都没有才起一轮，来源跟着最近一条 ctl 消息（群聊的活保持 group + chat_id），不写死成私聊 p2p:oc_p/om_wake。"""
+        if e.lead_task(project): return
+        tk = e.t
+        m = tk.members.lead_of(tk._me(), project)
+        approved = next((x for x in tk.all_tasks() if m and x.get('member') == m['name'] and x.get('chat') and x['status'] == 'approved'), None)
+        if approved:
+            tk.update(approved['id'], status='running', turn=1, launched=time.time())
+            return
+        if not m: return
+        origin = dict(last_source) if last_source else {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_wake', 'key': 'p2p:oc_p'}
+        t = tk.members.fire(tk, m, '（测试起的一轮）', '做', origin,
+                            extra={'requester': {'channel': origin.get('channel') or 'feishu', 'id': A.OWNER, 'name': '小王', 'owner': True}, 'chat': True})
+        if t: tk.update(t['id'], status='running', turn=1, launched=time.time())
+
     def after_turn():
         e.drain()
         if e.lead_script:
-            e.wake_lead()
+            wake_lead_for_script()
             e.drain()
         pump_delivery()
 
@@ -1281,10 +1325,14 @@ def serve(run):
         t = got[0] if isinstance(got, tuple) else got
         return t
 
+    def config_off():
+        return {'wecom_off': not bool(getattr(e.b, 'WECOM', {}) and e.b.WECOM.get('enabled')),
+                'ambient_off': not bool((e.b.CFG.get('ambient') or {}).get('enabled')),
+                'prime_off': not bool(getattr(e.b, 'PRIME_ON', False))}
+
     def handle(cmd, args):
         if cmd == 'ping':
-            cfg_off = {'wecom_off': not bool(getattr(e.b, 'WECOM', {}) and e.b.WECOM.get('enabled')),
-                       'ambient_off': not bool((e.b.CFG.get('ambient') or {}).get('enabled'))}
+            cfg_off = config_off()
             ver = ''
             try:
                 with open(os.path.join(REPO, 'VERSION'), encoding='utf-8') as f:
@@ -1311,11 +1359,19 @@ def serve(run):
                     'fake_commands': found, 'fake_command_paths': resolved, 'version': ver,
                     'config_off': cfg_off, 'sent': len(e.sent), 'agents': agents_receipt()}
         if cmd == 'say':
+            chat_type = args.get('chat_type') or 'p2p'
+            chat = args.get('chat') or ''
+            if chat_type == 'group' and not chat:
+                return {'ok': False, 'error': '群聊要传 --chat <群ID>，不能悄悄发到默认私聊 oc_p',
+                        'hint': f"{CTL} say --run … --chat <群ID> --chat-type group '…'"}
+            if not chat: chat = 'oc_p'
             before, st_before, fake_before = len(e.sent), len(e.streams), len(fake_outbox())
-            ev = e.ev(args['text'], sender=args['sender'], chat=args['chat'], chat_type=args['chat_type'])
+            ev = e.ev(args['text'], sender=args['sender'], chat=chat, chat_type=chat_type)
+            note_source(ev)
             e.b.dispatch(ev)
             after_turn()
-            return {'messages': [normalize_sent(x) for x in e.sent[before:]],
+            return {'chat': chat, 'chat_type': chat_type,
+                    'messages': [normalize_sent(x) for x in e.sent[before:]],
                     'fake_outbox': fake_outbox()[fake_before:],
                     'model_calls_added': len(e.streams) - st_before,
                     'lead_script_queued': len(e.lead_script),
@@ -1329,17 +1385,23 @@ def serve(run):
             # 走真渠道入口（bridge_channels.feishu_lark_*）：先录 event_recording 形状，再分发。
             # say 是夹具直进分发、不经过渠道入口；验录制、卡片/菜单入口用这条。
             kind = args.get('kind') or 'message'
+            chat_type = args.get('chat_type') or 'p2p'
+            chat = args.get('chat') or ''
+            if chat_type == 'group' and not chat:
+                return {'ok': False, 'error': '群聊事件要传 --chat <群ID>，不能悄悄发到默认私聊 oc_p',
+                        'hint': f"{CTL} event --run … --chat <群ID> --chat-type group …"}
+            if not chat: chat = 'oc_p'
             before = len(e.sent)
             ts = str(int(time.time() * 1000))
             if kind == 'message':
-                chat_type = args.get('chat_type') or 'p2p'
-                raw = {'channel': 'feishu', 'chat_id': args.get('chat') or 'oc_p', 'chat_type': chat_type,
+                raw = {'channel': 'feishu', 'chat_id': chat, 'chat_type': chat_type,
                        'sender_id': args['sender'], 'sender_type': 'user', 'content': args.get('text') or '',
                        'message_type': 'text', 'create_time': ts, 'message_id': 'om_' + uuid.uuid4().hex[:8],
                        'mentions': [{'id': A.BOT, 'name': 'demo'}] if chat_type != 'p2p' else []}
+                note_source(raw)
                 r = e.b.feishu_lark_message_event(raw)
             elif kind in ('card', 'menu'):
-                base = {'channel': 'feishu', 'chat_id': args.get('chat') or 'oc_p', 'chat_type': args.get('chat_type') or 'p2p',
+                base = {'channel': 'feishu', 'chat_id': chat, 'chat_type': chat_type,
                         'sender_id': args['sender'], 'sender_type': 'user', 'message_id': 'om_' + uuid.uuid4().hex[:8],
                         'create_time': ts}
                 if kind == 'card':
@@ -1347,11 +1409,13 @@ def serve(run):
                                operator_id=args['sender'], callback_token='ctk_' + uuid.uuid4().hex[:8])
                 else:
                     raw = dict(base, event_key=args.get('text') or 'status')
+                note_source(raw)
                 r = e.b.feishu_lark_kind_event(raw, kind)
             else:
                 return {'ok': False, 'error': f'不认得的 event 种类 {kind}', 'hint': 'kind 是 message/card/menu'}
             after_turn()
-            return {'entry_result': r, 'messages': [normalize_sent(x) for x in e.sent[before:]]}
+            return {'chat': chat, 'chat_type': chat_type,
+                    'entry_result': r, 'messages': [normalize_sent(x) for x in e.sent[before:]]}
         if cmd == 'script':
             if agents_mode == 'real':
                 return {'ok': False, 'error': 'script 是给假模型排回复的；--agents real 模式主控是真智能体，排不了',
@@ -1418,6 +1482,7 @@ def serve(run):
                 pass
             return {'tasks': [task_brief(t, e) for t in e.t.all_tasks()], 'schedules': scheds, 'perms': perms,
                     'sent_count': len(e.sent), 'repo': str(e.repo), 'instance': str(e.inst),
+                    'config_off': config_off(),
                     'talking': {'p2p:oc_p': e.b.talk_get('p2p:oc_p')}}
         if cmd == 'run-task':
             t = resolve_task(args['task'])
@@ -1444,8 +1509,13 @@ def serve(run):
                 e.drain()
             except Exception:
                 pass
+            try:
+                e.b.upgrade_tick()
+                e.drain()
+            except Exception:
+                pass
             if e.lead_script:
-                e.wake_lead()
+                wake_lead_for_script()
                 e.drain()
                 pump_delivery()
 
@@ -1547,7 +1617,8 @@ def serve(run):
             headers = {'Content-Type': 'application/json', 'X-Yonty-Timestamp': ts,
                        'X-Yonty-Signature': sig, 'X-Yonty-Delivery': did, 'X-Yonty-Event': event}
             url = f'http://{host}:{port}/hook/{name}'
-            before_watches = {w.get('ref'): w.get('fired', 0) for w in e.b.wh.watches(e.b.ROOT)}
+            all_watches = list(e.b.wh.watches(e.b.ROOT))
+            before_watches = {w.get('ref'): w.get('fired', 0) for w in all_watches}
             before_tasks = {t['id'] for t in e.t.all_tasks()}
             status, text = None, ''
             try:
@@ -1571,9 +1642,15 @@ def serve(run):
             fired = [w.get('ref') for w in e.b.wh.watches(e.b.ROOT)
                      if w.get('fired', 0) > before_watches.get(w.get('ref'), 0)]
             new_tasks = [task_brief(t, e) for t in e.t.all_tasks() if t['id'] not in before_tasks]
-            return {'ok': True, 'name': name, 'status': status, 'body': text, 'signed': not bool(args.get('bad_signature')),
-                    'delivery': did, 'url': url, 'fired': fired, 'new_tasks': new_tasks, 'messages': messages,
-                    'next': f'{CTL} tasks --run … 看触发的活；签错名时 status 是 401、fired 为空'}
+            filtered = any(w.get('source') == name and w.get('status') == 'active' and w.get('match') for w in all_watches)
+            out = {'ok': True, 'name': name, 'status': status, 'body': text, 'signed': not bool(args.get('bad_signature')),
+                   'delivery': did, 'url': url, 'fired': fired, 'matched': len(fired), 'new_tasks': new_tasks, 'messages': messages,
+                   'next': f'{CTL} tasks --run … 看触发的活；签错名时 status 是 401、fired 为空'}
+            if status == 200 and filtered and not fired:
+                out.update(ok=False, matched=0,
+                           error='事件正文没有匹配任何带 --match 过滤的 watch（matched=0），不能当验证通过',
+                           hint='换一条包含 --match 文字的事件正文，或去掉 --match 重建监听')
+            return out
 
         if cmd == 'task-cmd':
             # 以某个在跑任务的身份执行 tasks.py 命令：服务起子进程并登记 pid（和产品 popen 起 runner 一样），
@@ -1811,14 +1888,15 @@ def main():
     p.add_argument('--stream', choices=['fixture', 'real'], default='fixture',
                    help='fixture（默认）：主控输出由 script 排；real：主控 CLI 真起进程并读流，HOME/PATH/IM 仍是夹具（配合 --cfg 指向假 CLI 验流式）')
     p.add_argument('--cfg', help='启动前合进实例 config.json 的 JSON 对象补丁，例如 \'{"decide":{"enabled":true}}\'')
+    p.add_argument('--prime', action='store_true', help='按真实例缺省开启固定开场白（默认 ctl 关掉以避免假模型多一轮；回执 config_off.prime_off 标明）')
     p.add_argument('--out', help='把输出 JSON 存到这个文件（证据）')
     p.set_defaults(fn=cmd_start)
 
     p = sub.add_parser('say', help='以主人或同事的身份发一条文字或斜杠命令')
     p.add_argument('--run', required=True, help='ctl start 输出的运行目录')
     p.add_argument('--as', dest='sender', choices=['owner', 'mate'], default='owner', help='主人（默认）还是同事')
-    p.add_argument('--chat', default='oc_p', help='聊天 ID（默认 oc_p，主人私聊）')
-    p.add_argument('--chat-type', choices=['p2p', 'group'], default='p2p', help='私聊（默认）还是群')
+    p.add_argument('--chat', default=None, help='聊天 ID（私聊默认 oc_p；--chat-type group 时必须传 --chat <群ID>）')
+    p.add_argument('--chat-type', choices=['p2p', 'group'], default='p2p', help='私聊（默认）还是群；群聊必须同时传 --chat')
     p.add_argument('--timeout', type=float, default=120, help='等这一轮回完的秒数（默认 120；真模型慢，real 模式建议 600）')
     p.add_argument('text', help='要说的话，斜杠命令原样写，如 /help')
     p.add_argument('--out', help='把输出 JSON 存成证据')
@@ -1914,7 +1992,7 @@ def main():
     p.add_argument('--run', required=True)
     p.add_argument('--kind', choices=['message', 'card', 'menu'], default='message')
     p.add_argument('--as', dest='sender', choices=['owner', 'mate'], default='owner')
-    p.add_argument('--chat', default='oc_p')
+    p.add_argument('--chat', default=None, help='聊天 ID（私聊默认 oc_p；--chat-type group 时必须传 --chat <群ID>）')
     p.add_argument('--chat-type', choices=['p2p', 'group'], default='p2p')
     p.add_argument('--text', default='', help='消息正文；card 是按钮 value 里的 cmd，menu 是 event_key')
     p.add_argument('--timeout', type=float, default=120)

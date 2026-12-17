@@ -1,6 +1,7 @@
 # 主控聊天回复的排版、更正和命令限时
 
 > 1.1.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: ctrl-chat, markdown-plain, chat-command-timeout, chat-board-followup -->
 
 ## 子功能
 

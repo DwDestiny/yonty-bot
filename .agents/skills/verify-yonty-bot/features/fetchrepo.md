@@ -1,6 +1,7 @@
 # 任务取项目外仓库
 
 > 1.2.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: fetchrepo, fetch-always, fetch-mr-ref, fetch-credential-boundary -->
 
 ## 子功能
 

@@ -1,6 +1,7 @@
 # 申请读文件和分页读
 
 > 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+<!-- covers: grants, grep-timeout, grant-revoke, grant-pagination, grant-safe-review -->
 
 ## 子功能
 

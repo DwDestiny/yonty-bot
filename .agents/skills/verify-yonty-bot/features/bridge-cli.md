@@ -1,6 +1,7 @@
 # 服务入口：bridge.py 的命令行
 
 > 1.0.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: bridge-cli, cli-args, single-instance, ident-socket -->
 
 ## 子功能
 
