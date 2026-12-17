@@ -135,8 +135,6 @@
 3. 照向导打印的命令装好服务。向导只生成文件、打印命令，不替你启动服务。
 4. 在聊天里发向导打印的第一句话，再按 [docs/quickstart.md](docs/quickstart.md) 逐条验收。
 
-向导、克隆和生成实例在隔离环境里跑过。真实飞书和企业微信的收发，还没有从向导开始从头复测。
-
 完整步骤、非交互 `--answers` 模式和手工排障见 [docs/quickstart.md](docs/quickstart.md)。先装好并登录要用的智能体；换了 CLI 安装位置要重新生成实例。也可以让 Claude Code 照 [docs/guide.md](docs/guide.md) 帮你装。
 
 **补丁版默认自动装**：`lark-cli`、`wecom-cli`、`mcporter` 出补丁版会自动更新。Claude Code 的新版在它名下没有任务在跑时自动换（装进独立目录、自测过了才换）；其余非补丁版先问你。`updates.enabled` 设成 `false` 就关掉。Yonty Bot 自己有新版只私聊提醒你，发 `/upgrade` 升；想让它自己升补丁版，开 `updates.auto_patch`。
