@@ -4371,6 +4371,19 @@ class DiagErrorsTest(unittest.TestCase):
     def ts(self, ago):
         return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - ago))
 
+    def test_hex_uuid_next_to_chinese_are_normalized_and_english_words_stay(self):
+        """十六进制、UUID、0x 地址紧挨汉字也归一成 <hash>：同一个错误换了哈希归成一类，不露出哈希里的字母；普通英文单词、带非十六进制字母的名字照留。"""
+        e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
+        lines = [f"{self.ts(120)} ERROR 负责人是abc12345已处理", f"{self.ts(110)} ERROR 负责人是ffff0000已处理",
+                 f"{self.ts(100)} ERROR 任务550e8400-e29b-41d4-a716-446655440000失败", f"{self.ts(90)} ERROR 地址是0x7f3a2b1c出错了",
+                 f"{self.ts(80)} ERROR handshake failed for helper_node"]
+        (logdir / 'bridge.log').write_text("\n".join(lines) + "\n", encoding='utf-8')
+        out = e.t.diag_text('--errors --days 7')
+        self.assertRegex(out, r'负责人是<hash>已处理[^\n]*：2 次', '换了哈希还是同一类')
+        self.assertIn('任务<hash>失败', out); self.assertIn('地址是<hash>出错了', out)
+        for gone in ('abc12345', 'ffff0000', 'ffff<n>', 'abc<n>', '550e8400', '0x7f3a2b1c'): self.assertNotIn(gone, out)
+        self.assertIn('handshake failed for helper_node', out, '普通英文单词不当哈希')
+
     def test_groups_across_days_versions_rotations_chains_and_privacy(self):
         e = Inst(self); logdir = e.inst / 'logs'; logdir.mkdir(exist_ok=True)
         d = 86400
@@ -4398,6 +4411,7 @@ class DiagErrorsTest(unittest.TestCase):
         self.assertIn('RuntimeError，tasks_finish.py 的 refresh_visibility', out)
         self.assertIn('boom task <n> hash <hash>', out)
         self.assertIn('chinese text 失败 编号 <n> 时间 <n>-<n>-<n>', out)
+
         self.assertIn('：2 次（', out)   # boom 跨轮转文件和两天合计 2 次；中文两类日期同形也合计 2 次
         self.assertIn('这次启动后', out)
         self.assertNotIn('当前版本没再出现', out)

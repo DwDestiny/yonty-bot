@@ -273,8 +273,9 @@ def _trace_key(block):
 
 
 _TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?")
-_UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
-_HASH_RE = re.compile(r"\b0x[0-9a-fA-F]+\b|\b[0-9a-fA-F]{8,}\b")
+# 哈希、UUID 的边界只看英文字母数字下划线（和下面两条同一口径）：\b 把汉字也算单词字符，“负责人是abc12345已处理”就认不出，字母留在归类键里、换了个哈希就分成两类
+_UUID_RE = re.compile(r"(?<![A-Za-z0-9_])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![A-Za-z0-9_])")
+_HASH_RE = re.compile(r"(?<![A-Za-z0-9_])0x[0-9a-fA-F]+(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])[0-9a-fA-F]{8,}(?![A-Za-z0-9_])")
 _SESSION_RE = re.compile(r"(?<![A-Za-z0-9_])(?:wx:|fake:)?(?:p2p|grp|amb|proj):[^\s'\"，。；;,)）\]\}]+")
 _ID_RE = re.compile(r"(?<![A-Za-z0-9_])(?:ou|oc|om|on)_[A-Za-z0-9][A-Za-z0-9_\-]*")
 _DIGITS_RE = re.compile(r"\d+")
