@@ -777,7 +777,8 @@ class FetchTokenBase(FetchAlwaysBase):
     TOKEN = 'pt-token-SECRET-313'
     NOISY = {'GIT_TRACE_CURL': '1', 'GIT_CURL_VERBOSE': '1', 'GIT_TRACE_REDACT': '0', 'GIT_ASKPASS': '/bin/false', 'GIT_CONFIG': '/tmp/nope-gitconfig',
              'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'credential.helper', 'GIT_CONFIG_VALUE_0': 'store',   # 本身是合法的一组：不带令牌的本地步骤原样继承也还能跑
-             'GIT_CONFIG_KEY_1': 'user.name', 'GIT_CONFIG_VALUE_1': 'nope', 'GIT_CONFIG_PARAMETERS': "'user.name=nope'"}
+             'GIT_CONFIG_KEY_1': 'user.name', 'GIT_CONFIG_VALUE_1': 'nope', 'GIT_CONFIG_PARAMETERS': "'user.name=nope'",
+             'GIT_CONFIG_GLOBAL': '/tmp/nope-global', 'GIT_CONFIG_SYSTEM': '/tmp/nope-system', 'GIT_CONFIG_NOSYSTEM': '1'}   # GIT_CONFIG 一族里原先漏清的三个（验收 psec313-1-acc2）；不存在的文件，不带令牌的步骤原样继承也还能跑
 
     def setUp(self):
         super().setUp()
@@ -813,7 +814,7 @@ class FetchTokenBase(FetchAlwaysBase):
         return [(argv, env) for argv, env in self.calls if set(names) & set(argv)]
 
     def assert_no_token(self, text):
-        for secret in (self.TOKEN, self.basic('oauth2', self.TOKEN)[6:], 'pt-token', 'extraHeader'):
+        for secret in (self.TOKEN, self.basic('oauth2', self.TOKEN)[6:], 'pt-token', 'extraHeader', 'codeup-token', str(self.token_path)):   # 令牌文件在哪也不说
             self.assertNotIn(secret, text, f'令牌或它的 base64 漏进了给任务、给主人或落盘的文字：{secret!r}')
 
 
@@ -848,6 +849,8 @@ class FetchHostTokenTest(FetchTokenBase):
             self.assertEqual((env.get('GIT_CONFIG_COUNT'), env.get('GIT_CONFIG_KEY_0'), env.get('GIT_CONFIG_VALUE_0')), ('1', want, 'Authorization: ' + self.basic('oauth2', self.TOKEN)))
             self.assertEqual({k for k in env if k.startswith(('GIT_TRACE', 'GIT_CONFIG', 'GIT_CURL_VERBOSE', 'GIT_ASKPASS'))},   # 外围的跟踪、配置注入都清了，只剩本次这三个
                              {'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'})
+            for gone in ('GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'):   # 外围带着的这三个也在清的范围里：原先漏了，跟着令牌进了子进程
+                self.assertNotIn(gone, env, gone)
         self.assertTrue(local, 'checkout 是本地步骤')
         for argv, env in net + local:
             self.assert_no_token(' '.join(argv))
@@ -991,11 +994,20 @@ class FetchPermTokenLineTest(FetchTokenBase):
         self.make_remote('github.com/other/lib.git')
         cls = type(self.tk.platforms.get('codeup'))
         task = self.e.task(owner=False)
-        with mock.patch.object(cls, 'git_token', side_effect=AssertionError('写请求正文时不许读令牌文件')) as reader:
+        missing = self.e.base / 'no-such-codeup-token'   # 令牌文件指向不存在的路径：写正文要是去开它，这里就记下来（开了也是白开，所以不能只靠文件在不在）
+        self.tk.CFG['platforms']['codeup']['token'] = str(missing)
+        opened, real_open = [], open
+
+        def counting_open(file, *args, **kw):
+            if str(file) == str(missing): opened.append(file)
+            return real_open(file, *args, **kw)
+        with mock.patch('builtins.open', counting_open), mock.patch('io.open', counting_open), \
+             mock.patch.object(cls, 'git_token', side_effect=AssertionError('写请求正文时不许读令牌文件')) as reader:
             self.task_fetch(task, 'https://codeup.aliyun.com/org/ns/lib.git')
             self.task_fetch(task, 'https://github.com/other/lib.git')
             self.task_fetch(task, 'git@codeup.aliyun.com:org/ns/lib.git')
         reader.assert_not_called()
+        self.assertEqual(opened, [], f'写请求正文时打开了令牌文件 {len(opened)} 次')
         cu, gh, ssh = [ask['question']['body'] for ask in self.asks()]
         self.assertIn('批准后服务按项目优先、主机兜底的规则给这次取仓库带上云效访问令牌，令牌不进任务。', cu)
         self.assertNotIn('云效访问令牌', '\n'.join(gh + ssh))
@@ -1031,7 +1043,7 @@ class FetchRepoPlatformTest(unittest.TestCase):
             self.assertEqual(cu.git_auth({'clone': url}, cfg), ('https://codeup.aliyun.com', 'oauth2', 'tok-313'), url)
         for url in ('http://codeup.aliyun.com/org/ns/lib.git', 'https://codeup.aliyun.com:8443/org/ns/lib.git', 'https://codeup.aliyun.com:bad/org/ns/lib.git',
                     'https://codeup.aliyun.com.evil.io/org/ns/lib.git', 'https://codeup.aliyun.com@evil.io/org/ns/lib.git', 'https://user:pw@codeup.aliyun.com/org/ns/lib.git',
-                    'https://codeup.aliyun.com/org/ns/lib.git?x=1', 'ssh://git@codeup.aliyun.com/org/ns/lib.git', 'git@codeup.aliyun.com:org/ns/lib.git', '', None):
+                    'https://codeup.aliyun.com/org/ns/lib.git?x=1', 'https://codeup.aliyun.com/org/ns/lib.git#frag', 'ssh://git@codeup.aliyun.com/org/ns/lib.git', 'git@codeup.aliyun.com:org/ns/lib.git', '', None):
             with self.subTest(url=url):
                 self.assertFalse(cu.git_auth_accepts({'clone': url}), url)
                 self.assertIsNone(cu.git_auth({'clone': url}, cfg), url)

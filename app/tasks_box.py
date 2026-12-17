@@ -1143,7 +1143,7 @@ def _finish_fetch_child(p, timeout):
     return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
-_GIT_NOISY = re.compile(r"GIT_(?:TRACE\w*|CURL_VERBOSE|ASKPASS|CONFIG|CONFIG_COUNT|CONFIG_PARAMETERS|CONFIG_KEY_\w+|CONFIG_VALUE_\w+)")
+_GIT_NOISY = re.compile(r"GIT_(?:TRACE\w*|CURL_VERBOSE|ASKPASS|CONFIG\w*)")   # GIT_CONFIG 一族全清：GLOBAL、SYSTEM、NOSYSTEM 这些也清，清完只放回本次注入的三个
 _CRED = "Authorization: Basic "
 
 

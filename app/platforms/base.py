@@ -146,7 +146,7 @@ class Platform:
     label = ""
     caps = Caps()
     git_origin = ""   # 平台取仓库的 HTTPS 来源（scheme://host，默认端口）。交给 git 的地址和它一字不差才带上本机存的令牌；没声明的平台永远不带
-    secret_name = ""  # 决策日志里记“令牌是哪一份”用的名字，不是令牌
+    secret_name = ""  # 项目级密钥里的保留名，供 PR2/PR3 的 psecrets 覆写查找；不是令牌，也不进决策日志
 
     def parse_remote(self, url):
         return None
