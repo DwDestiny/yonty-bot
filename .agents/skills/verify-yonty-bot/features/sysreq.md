@@ -1,6 +1,7 @@
 # 安装和升级前的系统前提预检
 
 > 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+<!-- covers: sysreq, tzdata-bwrap, node-warning -->
 
 ## 子功能
 
