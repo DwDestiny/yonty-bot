@@ -402,6 +402,18 @@ class Secrets(unittest.TestCase):
         self.assertRegex(r["fp"], r"^sha256:[0-9a-f]{12}$"); self.assertEqual(mode_of(self.salt), 0o600)
         self.assertEqual(P.get_secret(self.me, "q", "codeup_token"), "v")
 
+    def test_first_set_secret_on_a_fresh_instance_ignores_umask(self):
+        """全新实例（project-secrets/ 还没建）在 umask 0o777 下第一次 set_secret：根目录建出来就是 0700（umask 收不掉位，不是 0000 后甩裸 PermissionError），
+        项目目录 0700、密钥文件 0600、盐 0600，读得回来；根目录已经在（别的项目建的）时不动它。"""
+        P = self.P
+        self.assertFalse(os.path.lexists(self.root)); self.assertFalse(os.path.lexists(self.salt))   # 前提：全新
+        old = os.umask(0o777); self.addCleanup(os.umask, old)
+        r = P.set_secret(self.me, "p", "codeup_token", "v")
+        self.assertEqual([mode_of(x) for x in (self.root, self.d("p"), self.f("p"), self.salt)], [0o700, 0o700, 0o600, 0o600])
+        self.assertRegex(r["fp"], r"^sha256:[0-9a-f]{12}$"); self.assertEqual(P.get_secret(self.me, "p", "codeup_token"), "v")
+        P.set_secret(self.me, "q", "codeup_token", "v")
+        self.assertEqual([mode_of(x) for x in (self.root, self.d("q"), self.f("q"))], [0o700, 0o700, 0o600]); self.assertEqual(P.health(self.me), [])
+
     def test_resolve_project_follows_project_aliases(self):
         """旧短名经 members（projects.json 里的 aliases）归到新项目：写、读、元信息、取令牌、删都落在新项目的目录里，旧短名自己不建目录。"""
         P = self.P

@@ -159,9 +159,12 @@ def _mkdir(path):
 
 def _ensure_dir(tk, proj, uid=None):
     """项目目录不在就建一个 0700 的；已经在了（别的进程刚建，或调用方先 _read 核过）就只核一遍，不改它的权限、不跟软链接。
-    核的时候发现又没了（撤项目的进程刚删了）：这次不写，报出来。"""
+    根目录 project-secrets/ 不在就先建一个 0700 的（_mkdir 建完定权限，umask 收不掉位；全新实例在 umask 0o777 下不会建出 0000 的根目录），
+    已经在的不动它（软链接、被文件占住照旧由读路径报出来）。核的时候发现又没了（撤项目的进程刚删了）：这次不写，报出来。"""
     d = _dir(tk, proj)
-    os.makedirs(os.path.dirname(d), mode=0o700, exist_ok=True)
+    root = _root(tk)
+    os.makedirs(os.path.dirname(root), mode=0o700, exist_ok=True)
+    _mkdir(root)
     if _mkdir(d) == "created": return
     if not _check_dir(tk, proj, uid): _unreadable(tk, proj, d, FileNotFoundError(errno.ENOENT, "project secret directory vanished"))
 
