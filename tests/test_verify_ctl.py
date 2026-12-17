@@ -354,6 +354,65 @@ class VerifyCtlTest(unittest.TestCase):
         finally:
             subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
 
+    def test_group_origin_kept_through_controller_handoff_and_lead_dispatch(self):
+        """群聊经主控 [转交] 建的需求根/负责人轮，以及负责人 [派活] 派出的任务，origin 都保持 group + 群 chat_id，不变成 p2p:oc_p/om_wake。"""
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-group-handoff'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        run, inst, repo = start['run'], start['instance'], start['repo']
+        try:
+            self.assertEqual(0, subprocess.run([str(CTL), 'script', '--run', run, '--text', '[转交] proj 做'],
+                                               capture_output=True, text=True, timeout=30).returncode)
+            lead = f'[派活]\n仓库: {repo}\n标题: 群聊转交后的活\n角色: 开发\n验证: true\n任务书:\n做一件事。\n[/派活]'
+            self.assertEqual(0, subprocess.run([str(CTL), 'lead', '--run', run, '--text', lead],
+                                               capture_output=True, text=True, timeout=30).returncode)
+            g = subprocess.run([str(CTL), 'say', '--run', run, '--chat', 'oc_group_handoff', '--chat-type', 'group', '开工'],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, g.returncode, g.stderr + g.stdout)
+            tasks = [json.loads(p.read_text(encoding='utf-8')) for p in sorted((Path(inst) / 'state' / 'tasks').glob('*/task.json'))]
+            self.assertTrue(tasks, '群聊转交后应建出任务')
+            made = [x for x in tasks if x.get('title') == '群聊转交后的活']
+            self.assertEqual(1, len(made), tasks)
+            for x in tasks:
+                self.assertEqual(('group', 'oc_group_handoff'), (x['origin']['chat_type'], x['origin']['chat_id']),
+                                 f"任务 {x.get('id')} {x.get('title')!r} 的来源丢了群聊：{x['origin']}")
+        finally:
+            subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
+
+    def test_group_origin_survives_lead_wake_path_and_say_requires_chat_for_group(self):
+        """群里发话后负责人排的 [派活] 经 ctl 自起一轮（没有现成负责人对话轮）时，来源跟着群消息而不是硬写 p2p:oc_p/om_wake；
+        另外 ctl say --chat-type group 不写 --chat 要明确拒收，回执总是带实际使用的 chat 和 chat_type。"""
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-group-wake'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        run, inst, repo = start['run'], start['instance'], start['repo']
+        try:
+            bad = subprocess.run([str(CTL), 'say', '--run', run, '--chat-type', 'group', '大家好'],
+                                 capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(0, bad.returncode, '群聊不传 --chat 要拒收：' + bad.stdout + bad.stderr)
+            err = json.loads(bad.stdout)
+            self.assertFalse(err['ok'])
+            self.assertIn('--chat', err.get('error', '') + err.get('hint', ''), '拒收回执要写明传 --chat <群ID>')
+            ok = subprocess.run([str(CTL), 'say', '--run', run, '--chat', 'oc_group_wake', '--chat-type', 'group', '开工'],
+                                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, ok.returncode, ok.stderr + ok.stdout)
+            receipt = json.loads(ok.stdout)
+            self.assertEqual(('oc_group_wake', 'group'), (receipt.get('chat'), receipt.get('chat_type')),
+                             '回执总要带实际使用的 chat 和 chat_type')
+            lead = f'[派活]\n仓库: {repo}\n标题: 群里叫醒后派的活\n角色: 开发\n验证: true\n任务书:\n做一件事。\n[/派活]'
+            self.assertEqual(0, subprocess.run([str(CTL), 'lead', '--run', run, '--text', lead],
+                                               capture_output=True, text=True, timeout=30).returncode)
+            t = subprocess.run([str(CTL), 'tick', '--run', run], capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, t.returncode, t.stderr + t.stdout)
+            tasks = [json.loads(p.read_text(encoding='utf-8')) for p in sorted((Path(inst) / 'state' / 'tasks').glob('*/task.json'))]
+            made = [x for x in tasks if x.get('title') == '群里叫醒后派的活']
+            self.assertEqual(1, len(made), tasks)
+            self.assertEqual(('group', 'oc_group_wake'), (made[0]['origin']['chat_type'], made[0]['origin']['chat_id']),
+                             f"负责人自起一轮丢群来源：{made[0]['origin']}")
+            self.assertNotEqual('om_wake', made[0]['origin'].get('message_id'), '来源消息号不应是写死的 om_wake')
+        finally:
+            subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
+
 
 class CtlHookAndIdentityTest(unittest.TestCase):
     """ctl 的两个用户入口：A 外部事件监听和真 HTTP 投递（签对触发、签错不触发）；B 成员任务进程里的 tasks.py 走真身份套接字。"""
