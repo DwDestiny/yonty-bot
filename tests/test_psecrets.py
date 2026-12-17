@@ -298,6 +298,39 @@ class Secrets(unittest.TestCase):
         self.assertEqual(P.names(self.me, "b"), ["a/k1", "k1"]); self.assertFalse(os.path.lexists(self.d("a")))
         self.assertEqual((P.get_secret(self.me, "b", "a/k1"), P.get_secret(self.me, "b", "k1")), ("a1-rotated", "b1"))
 
+    def test_merge_keeps_source_entry_when_target_has_a_same_name_same_value_native_key(self):
+        """目标自己配了 shared（没有 from），源也配了同名同值的 shared（用途不同）：目标那条不是上一轮从源迁入的，
+        源的照常改名留作 a/shared（出处、用途都在），不当成已迁入丢掉；崩在删源之前重跑，只认出处，不再生成 a/shared-2。"""
+        P = self.P
+        def crash(): raise KeyboardInterrupt
+        P.set_secret(self.me, "b", "shared", "same-val", purpose="for b"); P.set_secret(self.me, "a", "shared", "same-val", purpose="for a")
+        self.assertEqual(P.fingerprint(self.me, "same-val"), P.meta(self.me, "a")["shared"]["fp"]); self.assertNotIn("from", P.meta(self.me, "b")["shared"])   # 前提：同值、目标是原生条目
+        self.assertEqual(P.merge(self.me, "a", "b"), ["shared->a/shared"])
+        self.assertEqual(P.names(self.me, "b"), ["a/shared", "shared"]); self.assertFalse(os.path.lexists(self.d("a")))
+        self.assertEqual(P.get_secret(self.me, "b", "shared"), "same-val"); self.assertEqual(P.meta(self.me, "b")["shared"]["purpose"], "for b"); self.assertNotIn("from", P.meta(self.me, "b")["shared"])
+        m = P.meta(self.me, "b")["a/shared"]; self.assertEqual((m["from"], m["orig"], m["purpose"]), ("a", "shared", "for a")); self.assertEqual(P.get_secret(self.me, "b", "a/shared"), "same-val")
+        P.remove_secret(self.me, "b", "a/shared"); P.set_secret(self.me, "a", "shared", "same-val", purpose="for a")
+        with self.assertRaises(KeyboardInterrupt): P.merge(self.me, "a", "b", crash=crash)   # 崩在写目标之后、删源之前
+        self.assertEqual(P.names(self.me, "b"), ["a/shared", "shared"]); self.assertTrue(self.d("a").is_dir())
+        self.assertEqual(P.merge(self.me, "a", "b"), [])
+        self.assertEqual(P.names(self.me, "b"), ["a/shared", "shared"]); self.assertFalse(os.path.lexists(self.d("a")))
+
+    def test_merge_rerun_after_crash_is_idempotent_across_two_hops(self):
+        """多跳并项目 z -> a -> b：a 里记着最早出处（from=z、orig=x）的条目再并进 b。重跑只认出处（目标那条的 from、orig 跟源这条一样，且都真有出处），
+        不认指纹：主人把目标里刚迁入的那条轮换了（指纹变了）照样认得出，不生成第二条 a/z/x。"""
+        P = self.P
+        def crash(): raise KeyboardInterrupt
+        for proj, v in (("z", "z1"), ("a", "a1"), ("b", "b1")): P.set_secret(self.me, proj, "x", v)
+        self.assertEqual(P.merge(self.me, "z", "a"), ["x->z/x"]); self.assertEqual(P.meta(self.me, "a")["z/x"]["from"], "z")
+        with self.assertRaises(KeyboardInterrupt): P.merge(self.me, "a", "b", crash=crash)
+        self.assertEqual(P.names(self.me, "b"), ["a/x", "x", "z/x"]); self.assertEqual((P.meta(self.me, "b")["z/x"]["from"], P.meta(self.me, "b")["z/x"]["orig"]), ("z", "x"))
+        self.assertTrue(self.d("a").is_dir())
+        P.set_secret(self.me, "b", "z/x", "z1-rotated")   # 崩在删源之前，主人把目标里刚迁入的那条轮换了
+        self.assertEqual((P.meta(self.me, "b")["z/x"]["from"], P.meta(self.me, "b")["z/x"]["orig"]), ("z", "x"))   # 指纹变了、出处还在：只认得出处
+        self.assertEqual(P.merge(self.me, "a", "b"), [])
+        self.assertEqual(P.names(self.me, "b"), ["a/x", "x", "z/x"]); self.assertFalse(os.path.lexists(self.d("a")))
+        self.assertEqual([P.get_secret(self.me, "b", k) for k in ("x", "a/x", "z/x")], ["b1", "a1", "z1-rotated"])
+
     def test_health_reports_a_broken_root_and_names_a_project_dir_taken_by_a_file(self):
         """根目录坏了所有项目都受影响，/status 要看得到：根目录是普通文件、软链接、读不出，都报 (project-secrets, 原因和修法)，不带密钥值；
         根目录不在是没配过，健康。目录的位置上是个普通文件（根目录、单个项目的都一样）：说的是“不是目录”，不误报 chmod 700。"""

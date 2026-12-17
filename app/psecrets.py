@@ -285,14 +285,16 @@ def remove_secret(tk, proj, name, uid=None):
 
 
 def _already(trows, source, name, srow):
-    """源这一条上次已经迁进目标了（目标写好了、源目录还没来得及删）。认两种：
+    """源这一条上次已经迁进目标了（目标写好了、源目录还没来得及删）。只认真正迁入过的条目，认的是出处、不是指纹
+    （同值同名不是迁入的证据：两边各配各的也会同值，目标自己那条没有 from）。认两种：
     目标里任何一条记着 from=源、orig=名的（上一轮搬过来的，落在原名、<源>/<名>，或原名和 <源>/<名> 都被占了时的 <源>/<名>-N）；
-    或者这几个候选键上有一条指纹和长度跟源这条一模一样（多级并项目搬来的条目记的是它最早的出处，对不上这一轮的源和名）。"""
-    stem = f"{source}/{name}"
+    源这条自己就是多级并项目搬来的（带着 from、orig，如 z -> a -> b）：目标里有一条的 from、orig 跟它的一样（目标那条轮换过指纹也对得上）。
+    目标原本没有 from 的原生条目，两种都碰不到。"""
+    sof, soo = srow.get("from"), srow.get("orig")
     for k, r in trows.items():
         if not isinstance(r, dict): continue
         if r.get("from") == source and r.get("orig") == name: return True
-        if (k == name or k == stem or re.fullmatch(re.escape(stem) + r"-\d+", k)) and r.get("fp") and r.get("fp") == srow.get("fp") and r.get("len") == srow.get("len"): return True
+        if sof and r.get("from") == sof and r.get("orig") == soo: return True
     return False
 
 
