@@ -6,12 +6,13 @@ Output: set_secret / get_secret / token_row / meta / names / remove_secret 读�
         salt / fingerprint 加盐指纹（state/secret-salt，只有 set 和 fingerprint 碰盐，读密钥和取仓库路径不碰）；
         resolve_codeup_token 项目令牌的唯一真源：项目文件坏了直接抛 SecretStoreError，主机令牌文件一次不读；
         merge 并项目时的密钥并集（目标赢，源同名留作 <源>/<名>，重跑不重复）、forget 撤项目时删目录、health 给 /status 的体检
-Pos:    tasks 按路径加载（tasks.psecrets）。写盘只经 fsio.write / fsio.create_atomic，读只经 fsio.read，删只删自己根目录下认识的那几个名字。
+Pos:    tasks 按路径加载（tasks.psecrets）。写盘只经 fsio.write / fsio.create_atomic，读只经 fsio.read，删只删自己根目录下认识的那几个名字（目录删不掉就抛 OSError，不假装删了）。
+        路径上没有东西（没配过、刚被并项目或撤项目的进程删了）由 _lstat 给出 None；别的读错（没权限、路上不是目录）一律抛，不当成没配。
         失败关闭都抛 SecretStoreError，绝不当成“没配”：corrupt（JSON 坏）、shape（格式不对）、too_open（文件权限宽）、dir_too_open（目录权限宽）、
         symlink / dir_symlink（软链接）、owner / dir_owner（属主不对）、unreadable（读不出）；盐另有 salt、salt_too_open、salt_owner、salt_symlink。
         按项目查的入口（set、get、meta、names、remove）都先把短名归到当前归属（resolve_project）；merge、forget 是搬迁和清理，名字照给的原样用。
 """
-import contextlib, hashlib, json, os, re, secrets, stat, time
+import contextlib, errno, hashlib, json, os, re, secrets, stat, time
 
 FP_RE = re.compile(r"^sha256:[0-9a-f]{12}$")
 FILE = "secrets.json"   # 每个项目目录下的文件名；它的随机临时名是 <文件名>.<十六进制>.tmp（fsio.write 起的）
@@ -56,6 +57,27 @@ def _corrupt(tk, proj, path, e):
     raise SecretStoreError("corrupt", tk.tr("psecret.corrupt", project=proj, path=path, err=str(e) or type(e).__name__), proj, path)
 
 
+def _salt_bad(tk, p, code="salt"):
+    """盐读不出、是空的（salt）。project 留空；权限、属主的文案参数给全，tr 不缺参数。"""
+    raise SecretStoreError(code, tk.tr("psecret." + code, project="", path=p, uid=os.getuid(), gid=os.getgid(), mode="", err=""), "", p)
+
+
+def _lstat(path):
+    """os.lstat 的结果，不跟软链接。路径上没有东西就是 None（没配过，或刚被并项目、撤项目的进程删了）；
+    别的读错（没权限、路上哪一级不是目录）照常抛 OSError，不当成没配。"""
+    st = None
+    try: st = os.lstat(path)
+    except OSError as e:
+        if not isinstance(e, FileNotFoundError): raise
+    return st
+
+
+def _stat(tk, proj, path):
+    """项目的密钥目录、密钥文件的 _lstat：读不出（不是“没有”）报 unreadable。"""
+    try: return _lstat(path)
+    except OSError as e: _unreadable(tk, proj, path, e)
+
+
 def _expect(tk, st, kind, proj, path, tight=False, uid=None):
     """失败关闭的核对，只看 lstat 的结果，不跟软链接。kind："" 是密钥文件，"dir" 是项目目录，"salt" 是盐，文案键是 psecret.<kind 前缀.><名>。
     tight（文件和盐）：group、other 的任何位、setuid/setgid/sticky、任何执行位都算宽，0400 这种更严的照常放行（读不出来由 fsio.read 报 unreadable）；
@@ -75,11 +97,10 @@ def _expect(tk, st, kind, proj, path, tight=False, uid=None):
 
 
 def _check_dir(tk, proj, uid=None):
-    """项目目录在就核它（软链接、过宽、属主不对都失败关闭），返回 True；不在返回 False。"""
+    """项目目录在就核它（软链接、过宽、属主不对都失败关闭），返回 True；不在返回 False；读不出抛 unreadable。"""
     d = _dir(tk, proj)
-    try: st = os.lstat(d)
-    except FileNotFoundError: return False
-    except OSError as e: _unreadable(tk, proj, d, e)
+    st = _stat(tk, proj, d)
+    if st is None: return False
     _expect(tk, st, "dir", proj, d, False, uid)
     return True
 
@@ -89,9 +110,8 @@ def _read(tk, proj, uid=None):
     if not _safe_proj(proj): return None
     if not _check_dir(tk, proj, uid): return None
     p = _file(tk, proj)
-    try: st = os.lstat(p)
-    except FileNotFoundError: return None
-    except OSError as e: _unreadable(tk, proj, p, e)
+    st = _stat(tk, proj, p)
+    if st is None: return None
     _expect(tk, st, "", proj, p, True, uid)
     try: text = tk.fsio.read(p).decode("utf-8")
     except OSError as e: _unreadable(tk, proj, p, e)
@@ -107,15 +127,21 @@ def _read(tk, proj, uid=None):
     return data
 
 
+def _mkdir(path):
+    """建一个目录，建完把权限定成 0700（umask 可能收掉位）。返回 "created"；路径上已经有东西了（别的进程刚建好，或是坏文件、软链接）返回 "exists"，不动它。"""
+    try: os.mkdir(path, 0o700)
+    except FileExistsError: return "exists"
+    os.chmod(path, 0o700)
+    return "created"
+
+
 def _ensure_dir(tk, proj, uid=None):
-    """项目目录不在就建一个 0700 的；已经在了（别的进程刚建，或调用方先 _read 核过）就只核一遍，不改它的权限、不跟软链接。"""
+    """项目目录不在就建一个 0700 的；已经在了（别的进程刚建，或调用方先 _read 核过）就只核一遍，不改它的权限、不跟软链接。
+    核的时候发现又没了（撤项目的进程刚删了）：这次不写，报出来。"""
     d = _dir(tk, proj)
     os.makedirs(os.path.dirname(d), mode=0o700, exist_ok=True)
-    try: os.mkdir(d, 0o700)
-    except FileExistsError:
-        if not _check_dir(tk, proj, uid): _unreadable(tk, proj, d, OSError("project secret directory vanished"))   # 刚建出来又被撤项目的进程删了：这次不写
-        return
-    os.chmod(d, 0o700)   # umask 可能收掉位：建出来的目录就是 0700
+    if _mkdir(d) == "created": return
+    if not _check_dir(tk, proj, uid): _unreadable(tk, proj, d, FileNotFoundError(errno.ENOENT, "project secret directory vanished"))
 
 
 def _lock(tk):
@@ -139,27 +165,29 @@ def resolve_project(tk, proj):
     return c if _safe_proj(c) else proj
 
 
+def _create_salt(tk, p):
+    """盐不在就独占新建一份（fsio.create_atomic：写满临时名再 link，别的进程要么看不到、要么看到写满的）。调用方先建好上级目录。
+    返回 "created"；并发的另一个进程抢先建好了（FileExistsError）返回 "exists"，这不是失败：调用方去读它那份。"""
+    try: tk.fsio.create_atomic(p, secrets.token_hex(32), 0o600)
+    except FileExistsError: return "exists"
+    return "created"
+
+
 def salt(tk, uid=None):
-    """密钥盐（state/secret-salt，0600）。不在就用 fsio.create_atomic 独占新建（并发的另一个进程先建好了就去读它那份）；
-    在就先核（软链接、过宽、带执行位、属主不对都抛），再读；内容短于 32 个字符或读不出也抛，提示主人删掉重建。"""
+    """密钥盐（state/secret-salt，0600）。不在就独占新建；在就先核（软链接、过宽、带执行位、属主不对都抛），再读；
+    内容短于 32 个字符、读不出都抛 salt，提示主人删掉重建。"""
     p = _salt_path(tk)
-
-    def bad(code, **kw):
-        raise SecretStoreError(code, tk.tr("psecret." + code, project="", path=p, uid=os.getuid(), gid=os.getgid(), err="", **kw), "", p)
-
-    for _ in range(3):
-        try: st = os.lstat(p)
-        except FileNotFoundError: st = None
-        except OSError as e: bad("salt", err=str(e))
-        if st is not None: break
+    try: st = _lstat(p)
+    except OSError: _salt_bad(tk, p)
+    if st is None:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        try: tk.fsio.create_atomic(p, secrets.token_hex(32), 0o600)
-        except FileExistsError: continue   # 并发的另一个进程刚建好：再读一遍它那份
-    else: bad("salt")
+        _create_salt(tk, p)
+        st = _lstat(p)
+        if st is None: _salt_bad(tk, p)   # 刚建好就没了（主人照着提示把盐删了）：这次不接着建，下次用时重建
     _expect(tk, st, "salt", "", p, True, uid)
     try: s = tk.fsio.read(p).decode("utf-8").strip()
-    except (OSError, ValueError): s = ""
-    if len(s) < 32: bad("salt")
+    except (OSError, ValueError): _salt_bad(tk, p)
+    if len(s) < 32: _salt_bad(tk, p)
     return s
 
 
@@ -235,33 +263,33 @@ def remove_secret(tk, proj, name, uid=None):
 
 
 def _already(trows, source, name, srow):
-    """源这一条上次已经迁进目标了（目标写好了、源目录还没来得及删）：目标里原名的或 <源>/<名> 的那条，来源对得上，或者指纹和长度一模一样。"""
-    for k in (name, f"{source}/{name}"):
-        r = trows.get(k)
-        if isinstance(r, dict) and ((r.get("from") == source and r.get("orig") == name)
-                                    or (r.get("fp") and r.get("fp") == srow.get("fp") and r.get("len") == srow.get("len"))): return True
+    """源这一条上次已经迁进目标了（目标写好了、源目录还没来得及删）。认两种：
+    目标里任何一条记着 from=源、orig=名的（上一轮搬过来的，落在原名、<源>/<名>，或原名和 <源>/<名> 都被占了时的 <源>/<名>-N）；
+    或者这几个候选键上有一条指纹和长度跟源这条一模一样（多级并项目搬来的条目记的是它最早的出处，对不上这一轮的源和名）。"""
+    stem = f"{source}/{name}"
+    for k, r in trows.items():
+        if not isinstance(r, dict): continue
+        if r.get("from") == source and r.get("orig") == name: return True
+        if (k == name or k == stem or re.fullmatch(re.escape(stem) + r"-\d+", k)) and r.get("fp") and r.get("fp") == srow.get("fp") and r.get("len") == srow.get("len"): return True
     return False
 
 
 def _drop_dir(tk, proj):
-    """删一个项目的密钥目录：只删 secrets.json 和它的随机临时名，再 rmdir；目录自己是软链接就只删链接；里面还有别的东西就留着不删。返回目录是不是没了。"""
+    """删一个项目的密钥目录：目录自己是软链接就只删链接；路径上是个普通文件（坏文件）也删掉；是目录就只删 secrets.json 和它的随机临时名，再 rmdir
+    （里面留了别的东西 rmdir 会失败）。已经不在了（撤项目的进程刚删过）就算删了。删不掉照常抛 OSError 给调用方，不假装删了。"""
     d = _dir(tk, proj)
-    if os.path.islink(d): os.unlink(d); return True
-    try: names = sorted(os.listdir(d))
-    except (FileNotFoundError, NotADirectoryError): return True
-    except OSError: return False
-    for n in names:
-        if n == FILE or (n.startswith(FILE + ".") and n.endswith(tk.fsio.TMP_TAIL)):
-            try: os.unlink(os.path.join(d, n))
-            except OSError: pass
-    try: os.rmdir(d); return True
-    except OSError: return False
+    st = _lstat(d)
+    if st is None: return
+    if not stat.S_ISDIR(st.st_mode): os.unlink(d); return
+    for n in sorted(os.listdir(d)):
+        if n == FILE or (n.startswith(FILE + ".") and n.endswith(tk.fsio.TMP_TAIL)): os.unlink(os.path.join(d, n))
+    os.rmdir(d)
 
 
 def merge(tk, source, target, crash=None, uid=None):
     """并项目：源的密钥并进目标，目标已有的同名键目标赢、源的改名留作 <源>/<名>（再撞加 -2、-3），迁入的条目记 from、orig。返回改名记录 ["shared->a/shared", …]。
     重跑幂等：目标写好之后、删源之前被杀（crash 测试钩就在这两步之间），重跑时目标里已经有这一条（_already）就跳过，不会再生成一条 a/k1。
-    先原子写目标，再删源目录；两边的文件坏了都照抛，一个字节不动。"""
+    先原子写目标，再删源目录（删不掉抛 OSError，重跑不重复）；两边的文件坏了都照抛，一个字节不动。"""
     if not (_safe_proj(source) and _safe_proj(target)) or source == target: return []
     moved = []
     with _lock(tk):
@@ -281,7 +309,7 @@ def merge(tk, source, target, crash=None, uid=None):
             _ensure_dir(tk, target, uid)
             _write(tk, target, trows)
         if crash: crash()
-        if os.path.lexists(_dir(tk, source)): _drop_dir(tk, source)
+        _drop_dir(tk, source)
     return moved
 
 

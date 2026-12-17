@@ -264,6 +264,75 @@ class Secrets(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.d("c"))); self.assertFalse(os.path.lexists(self.d("b")))
         self.assertEqual(P.forget(self.me, "c"), [])
 
+    def test_merge_rerun_after_crash_recognizes_every_candidate_key(self):
+        """原名和 <源>/<名> 都被占了，上一轮迁入的落在 <源>/<名>-2：崩在删源之前，重跑要认出它，不再生成 -3。
+        多级并项目（c 并进 d，d 再并进 e）迁入的条目记的是最早的出处，重跑按候选键上的指纹和长度认出来。"""
+        P = self.P
+        def crash(): raise KeyboardInterrupt
+        for k, v in (("k1", "a1"), ("k2", "a2")): P.set_secret(self.me, "a", k, v)
+        P.set_secret(self.me, "b", "k1", "b1"); P.set_secret(self.me, "b", "a/k1", "kept")
+        with self.assertRaises(KeyboardInterrupt): P.merge(self.me, "a", "b", crash=crash)
+        self.assertEqual(P.names(self.me, "b"), ["a/k1", "a/k1-2", "k1", "k2"]); self.assertTrue(self.d("a").is_dir())
+        self.assertEqual(P.merge(self.me, "a", "b"), [])
+        self.assertEqual(P.names(self.me, "b"), ["a/k1", "a/k1-2", "k1", "k2"]); self.assertFalse(os.path.lexists(self.d("a")))
+        self.assertEqual((P.get_secret(self.me, "b", "a/k1-2"), P.get_secret(self.me, "b", "a/k1")), ("a1", "kept"))
+        for proj, v in (("c", "c1"), ("d", "d1"), ("e", "e1")): P.set_secret(self.me, proj, "x", v)
+        self.assertEqual(P.merge(self.me, "c", "d"), ["x->c/x"]); self.assertEqual(P.meta(self.me, "d")["c/x"]["from"], "c")
+        with self.assertRaises(KeyboardInterrupt): P.merge(self.me, "d", "e", crash=crash)
+        self.assertEqual(P.names(self.me, "e"), ["c/x", "d/x", "x"]); self.assertEqual(P.meta(self.me, "e")["d/x"]["from"], "d")
+        self.assertEqual(P.merge(self.me, "d", "e"), [])
+        self.assertEqual(P.names(self.me, "e"), ["c/x", "d/x", "x"]); self.assertFalse(os.path.lexists(self.d("d")))
+        self.assertEqual([P.get_secret(self.me, "e", k) for k in ("x", "d/x", "c/x")], ["e1", "d1", "c1"])
+
+    def test_forget_removes_a_stray_file_and_reports_an_undeletable_directory(self):
+        """撤项目时坏文件照删：项目目录的位置上是个普通文件也删掉。目录里留了不认识的东西删不掉就抛出来，不假装删了
+        （认识的 secrets.json 已经删掉，主人自己的东西不动）。"""
+        P = self.P
+        self.root.mkdir(mode=0o700)
+        self.d("stray").write_text("not a directory", encoding="utf-8")
+        self.assertEqual(P.forget(self.me, "stray"), ["stray/？（文件坏了）"]); self.assertFalse(os.path.lexists(self.d("stray")))
+        P.set_secret(self.me, "kept", "k", "v"); (self.d("kept") / "notes.txt").write_text("owner's own file", encoding="utf-8")
+        with self.assertRaises(OSError): P.forget(self.me, "kept")
+        self.assertFalse(os.path.lexists(self.f("kept"))); self.assertEqual((self.d("kept") / "notes.txt").read_text(encoding="utf-8"), "owner's own file")
+
+    def test_file_modes_ignore_umask(self):
+        """umask 收不掉密钥文件的位：umask 0o777 下 fsio.write(…, 0o600)、fsio.create_atomic 写出来的、set_secret 存的、新建的盐，落盘都是严格的 0600。"""
+        P = self.P
+        P.set_secret(self.me, "p", "codeup_token", "v"); self.unlink_salt()
+        old = os.umask(0o777); self.addCleanup(os.umask, old)
+        w, c = self.root / "w.bin", self.root / "c.bin"
+        self.tk.fsio.write(str(w), "x", 0o600); self.assertEqual(mode_of(w), 0o600)
+        self.tk.fsio.create_atomic(str(c), "x"); self.assertEqual(mode_of(c), 0o600)
+        with self.assertRaises(FileExistsError): self.tk.fsio.create_atomic(str(c), "y")
+        r = P.set_secret(self.me, "q", "codeup_token", "v")
+        self.assertEqual(mode_of(self.f("q")), 0o600); self.assertEqual(mode_of(self.d("q")), 0o700)
+        self.assertRegex(r["fp"], r"^sha256:[0-9a-f]{12}$"); self.assertEqual(mode_of(self.salt), 0o600)
+        self.assertEqual(P.get_secret(self.me, "q", "codeup_token"), "v")
+
+    def test_resolve_project_follows_project_aliases(self):
+        """旧短名经 members（projects.json 里的 aliases）归到新项目：写、读、元信息、取令牌、删都落在新项目的目录里，旧短名自己不建目录。"""
+        P = self.P
+        pj = Path(self.e.inst) / "state" / "projects.json"
+        was = pj.read_bytes() if pj.exists() else None; self.addCleanup(self._restore_projects, pj, was)
+        pj.write_text(json.dumps({"new": {"aliases": ["old"]}}), encoding="utf-8")
+        self.assertEqual(P.resolve_project(self.me, "old"), "new"); self.assertEqual(P.resolve_project(self.me, "other"), "other")
+        P.set_secret(self.me, "old", "codeup_token", "v-old")
+        self.assertFalse(os.path.lexists(self.d("old"))); self.assertEqual(mode_of(self.d("new")), 0o700)
+        self.assertEqual(P.get_secret(self.me, "old", "codeup_token"), "v-old"); self.assertEqual(P.get_secret(self.me, "new", "codeup_token"), "v-old")
+        self.assertEqual(P.names(self.me, "old"), ["codeup_token"]); self.assertEqual(P.meta(self.me, "old"), P.meta(self.me, "new"))
+        self.assertEqual(P.resolve_codeup_token(self.me, "old", lambda: "host"), ("v-old", "project", "new"))
+        os.chmod(self.f("new"), 0o644)
+        with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "old", "codeup_token")   # 归到同一个目录：坏就是坏，不当成没配
+        self.assertEqual((cm.exception.code, cm.exception.project), ("too_open", "new"))
+        os.chmod(self.f("new"), 0o600)
+        self.assertTrue(P.remove_secret(self.me, "old", "codeup_token")); self.assertEqual(P.names(self.me, "new"), [])
+
+    @staticmethod
+    def _restore_projects(pj, was):
+        if was is None:
+            if pj.exists(): os.unlink(pj)
+        else: pj.write_bytes(was)
+
     # ---- 5. /status 体检 ----
     def test_status_lists_bad_projects_without_values(self):
         self.seed("projbad", "projgood"); P = self.P

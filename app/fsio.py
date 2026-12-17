@@ -179,7 +179,10 @@ def create_atomic(path, data, mode=0o600):
         os.link(tmp, path)
     finally:
         try: os.unlink(tmp)
-        except OSError: pass
+        except OSError as e:
+            if not isinstance(e, FileNotFoundError):   # 已经没了就是收尾到位；别的删不掉只记一条日志，盖不住 link 的结果，也盖不住原来的错
+                import logging
+                logging.getLogger("bridge").warning("create_atomic cleanup failed: %s (%s)", tmp, type(e).__name__)
 
 
 def read(path):
