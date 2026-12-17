@@ -2,7 +2,7 @@
 
 > 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
 
-`app/` 放运行代码和实例模板：服务、任务、钩子护栏、守则和角色模板、给智能体读的产品说明。每个文件管什么列在本表；层次见 [docs/architecture.md](../docs/architecture.md) 第 1 节。
+`app/` 放运行代码和实例模板：服务、任务、钩子护栏、守则和角色模板、给智能体读的产品说明。层次见 [docs/architecture.md](../docs/architecture.md) 第 1 节。
 
 ## 主模块和拆出的模块
 
@@ -34,6 +34,7 @@
 
 | 文件 | 管什么 |
 |---|---|
+| `actor.py` | 发起人认定、任务可见与操控的唯一入口 |
 | `actions.py` | 动作 |
 | `agent_updates.py` | Agent 版本检测、更新闭环（自测过了才换）和自检 |
 | `agents.py` | 智能体适配层（钩子入口、启动参数）；不可用原因的来源 |
@@ -118,4 +119,4 @@
 - 模块细节写它自己的 Input/Output/Pos 文件头，不在这里按任务累积。
 - 拆出模块和实例状态写法见根目录 `AGENTS.md`。
 - 核对规则文件、换不换智能体的入口登记在 `tests/test_rules_layers.py` 的 `AGENT_ENTRIES`。
-- 本表不超过 8KB，每个文件一行只写放什么。
+- 本表不超过 8KB，每个文件一行。

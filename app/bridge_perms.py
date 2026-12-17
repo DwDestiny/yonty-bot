@@ -364,10 +364,10 @@ def perm_task_ask(t, name, snap):
     ini = br.tasks.clean_initiator(t.get("initiator"))
     who = ini if ini.get("type") == "human" else {}
     channel = who.get("channel") or rq.get("channel")
-    actor_id = who.get("id") or rq.get("id")
     subject = t.get("member") or (t.get("pending_member") or {}).get("name") or ""
     st, res = P().ask(tk, "同事请求", T('{0} 想派个长任务 {1}', name, br.tasks.ref(t)), snap.split("\n")[:20], {"type": "task", "ref": t["id"]},
-                      subject=subject, key='同事:{0}:{1}'.format(channel, actor_id), to={"task": t["id"]}, by=name, channel=channel)
+                      subject=subject, key=br.actor.always_key({"channel": channel, "id": who.get("id") or rq.get("id"), "name": who.get("name") or rq.get("name")}),
+                      to={"task": t["id"]}, by=name, channel=channel)
     if st == "auto":
         t, slot_wait = approve_task_member(br.tasks.load(t["id"]) or t)
         br.tasks.update(t["id"], status="approved", approved_at=time.time())
@@ -382,7 +382,8 @@ def perm_task_ask(t, name, snap):
 def perm_sched_ask(sc, creator, msg):
     tk = br.tasks._me()
     st, res = P().ask(tk, "同事请求", T('{0} 建了一个定时任务 {1}', creator.get('name'), sc['ref']), [msg] + br.sch.scope_text(sc, tk).split("\n")[:15],
-                      {"type": "sched", "ref": sc["ref"]}, subject=sc.get("member") or "", key='同事:{0}:{1}'.format(br.tasks.origin_place(creator.get('origin')).get('channel'), creator.get('name')),
+                      {"type": "sched", "ref": sc["ref"]}, subject=sc.get("member") or "",
+                      key=br.actor.always_key(dict(creator, channel=creator.get("channel") or br.tasks.origin_place(creator.get("origin")).get("channel"))),
                       by=creator.get("name") or "")
     if st == "auto":
         br.sch.command(tk, "approve", sc["ref"], True, _perm_exec=True)

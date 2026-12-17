@@ -46,6 +46,44 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
+
+def _load_actor():
+    """同目录 actor.py（发起人认定和可见性的唯一入口，纯函数）。同 _load_wfpath：按真实文件身份共享，同一实例只执行一次。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "actor.py")
+    st = os.stat(path)
+    key = "yb_actor_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
+
+
+actor = _load_actor()
+_OWNER_IDS_CACHE = []   # [缓存文件的 (inode, 修改时间, 大小), 那一版里没过期的主人编号]：_requester_initiator 每轮巡检要跑很多遍，文件没变不重读
+
+
+def _owner_ids_cached():
+    """主人在各个飞书应用下的编号缓存（bridge_channels.feishu_owner_open_id 查到后写的 state/feishu-owner-open-ids.json）里还能用的：
+    主应用编号没换、没满 7 天的。读不到、写坏了当没有——只影响“认不认得出主人”，认不出按非主人走。"""
+    path = os.path.join(ROOT, "state", "feishu-owner-open-ids.json")
+    if not os.path.isfile(path): return []   # 还没有缓存：主人在次要应用下的编号还没查过
+    try:
+        st = os.stat(path)
+        if _OWNER_IDS_CACHE and _OWNER_IDS_CACHE[0] == (st.st_ino, st.st_mtime_ns, st.st_size): return _OWNER_IDS_CACHE[1]
+        with open(path, encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError) as e: d, err = None, type(e).__name__
+    else: err = ""
+    if err:
+        logging.getLogger("bridge").warning("owner open_id cache unreadable, owner under secondary apps not recognized: %s", err)
+        return []   # 认不出主人按非主人走：多问一次，不放行
+    main = str(CFG.get("owner_open_id") or "")
+    ids = sorted({str(r["open_id"]) for r in ((d.get("apps") if isinstance(d, dict) and isinstance(d.get("apps"), dict) else {}) or {}).values()
+                  if isinstance(r, dict) and r.get("open_id") and main and r.get("source_open_id") == main and time.time() - float(r.get("at") or 0) < 7 * 86400})
+    _OWNER_IDS_CACHE[:] = [(st.st_ino, st.st_mtime_ns, st.st_size), ids]
+    return ids
+
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
@@ -2034,9 +2072,7 @@ def _requester_initiator(t):
     if t.get("schedule") or rid == "schedule": return system_initiator("schedule", ref=t.get("schedule") or "", name=req.get("name") or "schedule")
     if rid == "trigger": return system_initiator("webhook", name=req.get("name") or "webhook")
     o = t.get("origin") if isinstance(t.get("origin"), dict) else {}
-    owner_ids = {str(CFG.get("owner_open_id") or "")}
-    chans = CFG.get("channels") if isinstance(CFG.get("channels"), dict) else {}
-    owner_ids.update(str((c or {}).get("owner_id") or "") for c in chans.values() if isinstance(c, dict))
+    owner_ids = actor.owner_ids_of(CFG, _owner_ids_cached())   # 主应用、各渠道、各次要飞书应用下主人的编号：认主人只经 actor 这一个入口
     owner = req.get("owner") is True or req.get("type") == "owner" or bool(rid and rid in owner_ids)
     if not owner and (not rid or rid.startswith("member:")): return {}
     return human_initiator(channel=req.get("channel") or o.get("channel") or "", id=rid, name=req.get("name") or "",

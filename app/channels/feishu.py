@@ -674,13 +674,17 @@ class FeishuChannel(Channel):
         return self._frame(T('待办（{0}）', len(need)) if need else "待办", [self._md(self._clip(self.host.need_text(need)))] + self.btn_rows([self.card_btn(T('权限请求'), {"cmd": "/perms"}), self.card_btn("任务", {"cmd": "/tasks"})]),
                            "orange" if need else "green")
 
+    def _menu_actor(self, who, app=""):
+        """点菜单的人在服务眼里的身份（app/actor.py）：是不是主人按他点的那个飞书应用问，不拿主应用的编号当别的应用下的主人。"""
+        return self.host.actor.actor_of({"channel": self.name, "chat_id": "", "sender_id": who, "feishu_app": app}, channel_of_fn=lambda _ev: self)
+
     def menu_tasks(self, who, app=""):
-        """这个人能看的任务：主人看全部；别人只看自己在这个渠道派的。"""
+        """这个人能看的任务：和 /tasks 同一个口径（host.can_see → actor.can_show）——主人看全部；别人看自己最初发起的，含成员转手、拆派出去的子任务。"""
         ev = {"channel": self.name, "chat_id": "", "sender_id": who, "feishu_app": app}
-        return [t for t in self.host.tasks.all_tasks() if self.host.is_owner(ev) or (self.owns(t.get("requester")) and (t.get("requester") or {}).get("id") == who)]
+        return [t for t in self.host.tasks.all_tasks() if self.host.can_see(t, ev)]
 
     def tasks_card(self, who, app=""):
-        owner = bool(who) and who == self.owner_id_for_app(app)
+        owner = self._menu_actor(who, app)["owner"]
         btns = ([self.card_btn("待办", {"cmd": "/todo"}), self.card_btn(T('定时任务'), {"cmd": "/schedules"})] if owner else []) + [self.card_btn(T('全部命令'), {"cmd": "/help"})]
         return self._frame("任务", [self._md(self._clip(self.host.tasks_text(self.menu_tasks(who, app))))] + self.btn_rows(btns))
 
@@ -712,8 +716,8 @@ class FeishuChannel(Channel):
             self.host.MENU_SEEN.append(eid); del self.host.MENU_SEEN[:-200]
         if key not in MENU_KEYS: self.host.log.warning("menu key ignored: %r", key); return
         app = ev.get("feishu_app") or ""
-        owner = bool(who) and who == self.owner_id_for_app(app)
-        if key == "more": return self.menu_send(who, self.more_card(owner), self.host.help_text({"channel": self.name, "chat_type": "p2p", "sender_id": who}, owner))
+        owner = self._menu_actor(who, app)["owner"]
+        if key == "more": return self.menu_send(who, self.more_card(owner), self.host.help_text({"channel": self.name, "chat_type": "p2p", "sender_id": who, "feishu_app": app}, owner))
         if not owner or key == "tasks":
             return self.menu_send(who, self.tasks_card(who, app), self.host.tasks_text(self.menu_tasks(who, app)))
         if key == "members":
