@@ -4811,16 +4811,16 @@ def _secret_arg_parse(rest):
     while i < len(rest):
         a = rest[i]
         if a == "--from-file":
-            if i + 1 >= len(rest): return None, None, None, "", "psecret.cli.from_file_open"
+            if i + 1 >= len(rest): return None, None, None, "", "psecret.cli.usage"
             from_file, i = rest[i + 1], i + 2; continue
         if a.startswith("--from-file="): from_file, i = a.split("=", 1)[1], i + 1; continue
         if a == "--note":
-            if i + 1 >= len(rest): return None, None, None, "", "psecret.bad_input"
+            if i + 1 >= len(rest): return None, None, None, "", "psecret.cli.usage"
             note, i = rest[i + 1], i + 2; continue
         if a.startswith("--note="): note, i = a.split("=", 1)[1], i + 1; continue
         if a.startswith("-"): return None, None, None, "", "psecret.cli.no_value_arg"
         pos.append(a); i += 1
-    if len(pos) != 2: return None, None, None, "", "psecret.cli.no_value_arg" if len(pos) > 2 else "psecret.bad_input"
+    if len(pos) != 2: return None, None, None, "", "psecret.cli.no_value_arg" if len(pos) > 2 else "psecret.cli.usage"
     return pos[0], pos[1], from_file, note, ""
 
 
@@ -4838,18 +4838,24 @@ def _secret_read_file(path):
 def secret_cli(argv):
     """tasks.py secret：主人本机终端 set/remove/list；任务/聊天回合只许交给操作表走 ask/list，set/remove 当场拒。"""
     argv = list(argv)
+    if argv and argv[0] in ("--help", "-h"):
+        print(tr("psecret.cli.usage")); return 0
     if os.environ.get("FCB_TASK_ID") or os.environ.get("FCB_SOCK"):
         if argv and argv[0] in ("set", "remove", "rm"):
             print(tr("psecret.ask.owner_only")); return 1
+        if not argv:
+            print(tr("psecret.cli.usage")); return 1
         return op_cli("secret", argv)
     if not argv:
-        print(tr("psecret.bad_input")); return 1
+        print(tr("psecret.cli.usage")); return 1
     if any(a == "--value" or a.startswith("--value=") for a in argv):
         print(tr("psecret.cli.no_value_arg")); return 1
     sub, rest = argv[0], argv[1:]
     if sub == "set":
         proj, name, from_file, note, err = _secret_arg_parse(rest)
         if err:
+            if err == "psecret.cli.usage":
+                print(tr(err)); return 1
             print(tr(err, path=rest[-1] if err == "psecret.cli.from_file_open" and rest else "")); return 1
         if from_file is not None:
             value, err = _secret_read_file(from_file)
@@ -4867,7 +4873,7 @@ def secret_cli(argv):
         return 0
     if sub in ("remove", "rm"):
         if len(rest) != 2:
-            print(tr("psecret.bad_input")); return 1
+            print(tr("psecret.cli.usage")); return 1
         proj, name = rest
         try:
             ok = psecrets.remove_secret(_me(), proj, name)
@@ -4877,7 +4883,7 @@ def secret_cli(argv):
         return 0 if ok else 1
     if sub == "list":
         if len(rest) != 1:
-            print(tr("psecret.bad_input")); return 1
+            print(tr("psecret.cli.usage")); return 1
         try:
             print(psecrets.list_text(_me(), rest[0]))
         except (ValueError, psecrets.SecretStoreError) as e:
