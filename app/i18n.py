@@ -544,6 +544,7 @@ TEXT = {
     "scrub.path_ph": {"zh": "<路径>", "en": "<path>"},
     "scrub.id_ph": {"zh": "<ID>", "en": "<ID>"},
     "scrub.user_ph": {"zh": "<用户名>", "en": "<username>"},
+    "scrub.email_ph": {"zh": "<邮箱>", "en": "<email>"},
     "upgrade.flaky_tests": {
         "zh": "提醒：这些测试第一遍失败、单独重跑通过：{files}。高负载下可能不稳。",
         "en": "Note: these test files failed in the first run but passed when rerun alone: {files}. They may be flaky under load.",
