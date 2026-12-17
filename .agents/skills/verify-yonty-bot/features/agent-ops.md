@@ -1,7 +1,7 @@
 # 智能体办事命令
 
 > 1.2.0 · 2026-12-15 · 维护：Yonty Bot contributors
-<!-- covers: agent-ops, agent-commands, agent-diag, diag-hash-boundary, identity, batch, need, tree, cleanup, outbox-envelope, handover-wip -->
+<!-- covers: agent-ops, agent-commands, agent-diag, diag-hash-boundary, identity, batch, need, tree, cleanup, outbox-envelope, handover-wip, agy-stream-json, zero-tool-turn, agy-finish-guard, schema-env-clean -->
 
 ## 子功能
 
@@ -16,6 +16,8 @@
 - 命令行身份只按服务认出的链路算：任务单元按 cgroup、MainPID、InvocationID 和当前轮次一起核对（同名单元、写 cgroup.procs、单元退出后再起同名都冒充不了）；macOS 或没有 systemd 的 Linux 回退到独立进程组，由 bridge 登记 runner 后沿父进程认。`tasks.identity_fallback` 的 auto 只在非 systemd 机器和测试里按环境变量兜底，兜底也不带主人身份；服务在线但 `whoami` 没回话就是认不出，不落回按本进程猜。测试：`tests/test_identity.py` 的 `IdentityTest`、`UnitIdentityTest`，`tests/test_tasks.py` 的 `AskBridgeTimeoutTest.test_whoami_timeout`
 
 - `tasks.py diag --errors` 归类边界：十六进制哈希、UUID 紧挨汉字（如“负责人是abc12345已处理”）也认得出，边界只看英文字母数字下划线、归一成 `<hash>`；普通英文单词不受影响
+- 零工具单轮与 agy stream-json 口径（#330/#331）：旁听、独立验收等零工具判断只认智能体按 schema 交回的 `structured_output`（不再把散文 `result` 当 JSON 摘要；agy 只回散文（`rc=0` 但缺 `structured_output`）时不插话、散文不进群）；失败回退按 `usable` 与 `missing_caps` 分开写原因，不把可用性或可执行性问题混成“缺结构化输出”；非 schema 的零工具轮清除继承的 `YB_AGY_SCHEMA`，不把带 schema 的放行漏进普通零工具轮；`finish` 仅在 `YB_AGY_SCHEMA=1`、非 ACP 传输且模型和工作目录核对通过时放行，别的工具照旧拒，ACP 传输和不带 schema 的轮照旧拒；老版 `agy` 不认 `--json-schema` 而非零报错退出时，按该轮没跑成处理并在回执写明原因（docs/usage.md、docs/config.md 同口径）
+
 ## 怎么到这里（用户的角度）
 
 - 主人不直接记这些命令：主人在私聊里派活、叫停、让主控诊断或读文档；主控、成员和任务里的智能体照产品说明跑对应 `tasks.py` 命令，服务当场办或写进收件格
@@ -45,3 +47,4 @@
 - “服务没在跑”只表示真的连不上服务（#286）：服务在线但办这条命令时出错，回执要按“服务办这条时出错：<原因>”分类；连上了但等够时间没回话，要说“服务在跑但这条没回话（等了 N 秒），可能还在办，先别重交；用 tasks.py diag 看看”，都不能误报成服务没在跑；日志照记。验法在 `tests/test_ops_cmds.py` 的 `test_service_error_is_reported_as_error_not_as_down`、`tests/test_tasks.py` 的 `AskBridgeTimeoutTest`。成员引用、整批拒收和落盘原子性的验法在 `tests/test_ops_cmds.py` 的 `RecRefs` 一组。
 - `tasks.py cleanup` 和 `/task clean` 的清理由服务按任务记录把关（#262）：工作区有没提交改动就拒删，回执说人话、列头几个文件并给“让负责人提交 / 存档后清”两条路，不带 git 原话、完整路径或 `--force`；`/task clean 短名#N 存档后清` 只有主人能用，先把改动存成任务分支上的存档提交再删，存不成什么都不删。行为测试在 `tests/test_branches.py` 的 `CleanDirty`。
 - 主控代跑的 `tasks.py need`、`tasks.py tree` 读操作按这一轮说话人认能不能看（和本人发斜杠命令一个口径）：同事查别人发起的需求根只回“没有这件或不归你看”，查不到和不能看同一个说法；`member`、`project`、`hook`、`sched` 的 list 读法同样核一遍（同事不能看，主人在群里被请回私聊）。成员任务里按任务身份读自己这棵树的用法不变。主人在群里经主控看私聊里发起的和本人发 `/tree` 一样指回私聊；`line`、`trigger` 的 list 同样核。矩阵（主人、派活的同事、别的同事 × 飞书私聊、飞书群、企微私聊，逐个读操作）在 `tests/test_ops_cmds.py` 的 `ControllerReadVisibility`。
+- 云效平台配置：`platforms.codeup.enabled=false` 同时关闭云效平台接入和任务取云效 HTTPS 仓库时自动带令牌；`platforms.codeup.token` 建合并请求和 `tasks.py fetch` 取云效仓库共用，`platforms.codeup.git_user` 不写时是 `oauth2`。

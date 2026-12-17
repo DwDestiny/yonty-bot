@@ -137,8 +137,6 @@ When the prerequisites are ready:
 3. Install the service with the commands printed by the wizard. The wizard only generates files and prints commands. It does not start the service for you.
 4. Send the first message printed by the wizard, then follow [docs/en/quickstart.md](docs/en/quickstart.md) to verify the setup in a real chat.
 
-The wizard, cloning and instance generation have been run in an isolated environment. Real Feishu and WeCom message flow has not yet been re-tested end to end from the wizard.
-
 The full steps, the non-interactive `--answers` mode and manual troubleshooting are in [docs/en/quickstart.md](docs/en/quickstart.md). Install and sign in to the agents you want first. If you change a CLI install location, generate the instance again. Claude Code can also follow [docs/guide.md](docs/guide.md) (Chinese) and install it with you.
 
 **Patch versions install automatically by default.** `lark-cli`, `wecom-cli` and `mcporter` update on their own for patch versions. Claude Code switches to a new version on its own when it has no running tasks (installed into its own directory and switched over only if the self-tests pass); for other non-patch versions it asks you first. Set `updates.enabled` to `false` to turn this off. A new Yonty Bot version only gets a private reminder; send `/upgrade` to upgrade, or turn on `updates.auto_patch` to let it upgrade patch versions by itself.

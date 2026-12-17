@@ -46,8 +46,9 @@
 | `tasks.auto_assign` | 不写 | 自动选智能体（没点名的开发小活交给便宜智能体）的 `candidates`、`roles`、`front_pattern`、`risk_pattern`、`risk_above`、`infra_stop`、`lead`。现在只校验形状，写了不生效：自动选仍按内置规矩，读它的改动另发；写错照样在 `/status` 报，不影响别的配置 |
 | `tasks.accept_agent` | `claude` | 独立验收用哪家 Agent 的实例缺省；项目可在 `state/projects.json` 单独设（见下面“成员往下带团队的护栏”） |
 | `tasks.relay` | `true` | 任务的完成、提问、失败先交给派活的那个会话（主控）处理，再由主控对人汇报；`false` 就原话直发 |
-| `platforms.codeup.token` | 不写 | `tasks.py mr` 给 Codeup 建合并请求用的个人令牌文件（新键）：写了它就不再看旧键 `tasks.codeup_token`。`platforms.codeup.api` 同理，不写是云效 OpenAPI 的地址 |
-| `platforms.<平台>.enabled` | `true` | 代码平台开关（平台名如 `github`、`codeup`）。写 `false` 时该平台不按同组织直接放行任务取项目外仓库 |
+| `platforms.codeup.token` | 不写 | `tasks.py mr` 给 Codeup 建合并请求、以及 `tasks.py fetch` 取云效（Codeup）HTTPS 仓库（含其合并请求链接）用的个人令牌文件（新键）：写了它就不再看旧键 `tasks.codeup_token`；取仓库时授权过后由服务自动带上这个令牌，令牌不进任务。`platforms.codeup.enabled=false` 时关闭云效平台接入及自动带令牌。`platforms.codeup.api` 同理，不写是云效 OpenAPI 的地址 |
+| `platforms.codeup.git_user` | `oauth2` | 随 `platforms.codeup.token` 带令牌时 HTTP Basic 用的用户名，不写或空白是 `oauth2` |
+| `platforms.<平台>.enabled` | `true` | 代码平台开关（平台名如 `github`、`codeup`）。写 `false` 时该平台不按同组织直接放行任务取项目外仓库；云效平台（`platforms.codeup.enabled=false`）同时关闭云效平台接入及 `tasks.py fetch` 取云效 HTTPS 仓库时自动带令牌 |
 | `tasks.codeup_token` | `~/.config/codeup/token` | 旧键，等价于 `platforms.codeup.token`；两处都写时新键优先 |
 | `tasks.heartbeat_min` | `30` | 飞书任务多久没动静发一次心跳；`0` 关闭。企微不发 |
 | `tasks.budget_default` | `20` | 普通任务没明写 `--budget` 时的检查点（美元当量）。到了检查点任务停下交回主控，主控可用 `tasks.py instruct --task 短名#N` 说“继续，预算加到 X”。负责人任务不设单任务检查点 |
