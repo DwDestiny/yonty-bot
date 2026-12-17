@@ -322,7 +322,7 @@ class AgentTips(unittest.TestCase):
     def test_scope_box_note_for_all_harnesses_with_scoped_member(self):
         """五家（Claude、agy、Devin、Pi、ZCode）带范围成员：开工提示说明项目外路径在沙箱里看不到或会被拦，
         扩读范围按 member --do set 申请（不用 tasks.py grant）；同时按成员/边界类型分开写清 tasks.py grant 只做一次性代读、
-        不改成员读范围，无范围成员和非成员任务只给 grant 那条；英文用英文文案。"""
+        不改范围，无范围成员和非成员任务只给 grant 那条；英文用英文文案。"""
         ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
         ok, msg = self.t.members.command(self.t._me(), 'member',
                                          {'do': 'add', 'name': 'Scoped', 'repo': str(self.e.repo), 'intro': 'x', 'objective': 'y', 'tools': 'Read Bash'}, ctx)
@@ -333,7 +333,7 @@ class AgentTips(unittest.TestCase):
         zh_scope, zh_grant = self.t.tr('tasks.blocked_read_scope'), self.t.tr('tasks.blocked_read_grant')
         self.assertIn('tasks.py member --do set', zh); self.assertIn('没有这个文件', zh); self.assertIn('不用 `tasks.py grant`', zh)
         self.assertIn('一次性代读', zh_scope); self.assertIn('不改成员读范围', zh_scope); self.assertIn('tasks.py member --do set', zh_scope)
-        self.assertIn('一次性代读', zh_grant); self.assertIn('不改成员读范围', zh_grant); self.assertNotIn('tasks.py member --do set', zh_grant)
+        self.assertIn('一次性代读', zh_grant); self.assertIn('不改范围', zh_grant); self.assertNotIn('tasks.py member --do set', zh_grant)
         for h in ('claude', 'agy', 'devin', 'pi', 'zcode'):
             with self.subTest(harness=h):
                 txt = self.t.first_prompt(dict(scoped, agent=h, agent_first=h), 'origin/main')
@@ -357,7 +357,7 @@ class AgentTips(unittest.TestCase):
             self.assertNotRegex(en, r'[\u4e00-\u9fff]')
             self.assertIn('one-time read', en_scope); self.assertIn("does not change a member's read scope", en_scope)
             self.assertIn('tasks.py member --do set', en_scope); self.assertNotRegex(en_scope, r'[\u4e00-\u9fff]')
-            self.assertIn('one-time read', en_grant); self.assertIn("does not change a member's read scope", en_grant)
+            self.assertIn('one-time read', en_grant); self.assertIn('no scope change', en_grant)
             self.assertNotIn('tasks.py member --do set', en_grant); self.assertNotRegex(en_grant, r'[\u4e00-\u9fff]')
             for h in ('claude', 'agy', 'devin', 'pi', 'zcode'):
                 with self.subTest(harness=h, lang='en'):
