@@ -215,10 +215,8 @@ def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=N
             return "auto", r
         if r: tk.decide(tk.plabel("decision", "perm_rule_skipped", "zh"), subject=subject, category=kind, key=key[:200], rule=r.get("pid"), why=tk.plabel("decision", "perm_fingerprint_changed", "zh"))
     ttl = int(ttl_s or float(tk.T.get("approval_hours", 24)) * 3600)
-    kw = dict(kind=kind, title=title, lines=lines, exec_=exec_, subject=subject, key=key, agent=agent, can_always=can_always,
-              to=to, by=by, channel=channel, fp=fp, ttl=ttl)
-    if _in_lock: return _ask_locked(tk, **kw)
-    with _lock(tk): return _ask_locked(tk, **kw)
+    if _in_lock: return _ask_locked(tk, kind, title, lines, exec_, subject, key, can_always, to, by, channel, agent, fp, ttl)
+    with _lock(tk): return _ask_locked(tk, kind, title, lines, exec_, subject, key, can_always, to, by, channel, agent, fp, ttl)
 
 
 def _ask_locked(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=None, by="", channel=None, agent=None, fp="", ttl=0):

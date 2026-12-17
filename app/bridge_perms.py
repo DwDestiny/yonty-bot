@@ -137,6 +137,11 @@ def _schedread_fail_task(tk, tid, pid, text, only_waiting=True):
     return True
 
 
+def _perm_recovery_note(tk, tid, text, idem=""):
+    """给任务收件箱留一条恢复类说明：项目外仓库批准/拒绝/结果与 schedread 审批结果共用这一处调用。"""
+    tk.inbox_add(tid, tk.SERVICE_WHO, False, text, kind="留言", cls=tk.RECOVERY_CLS, **({"idem": idem} if idem else {}))
+
+
 def _ex_schedread(tk, x, yes, why):
     """独立/无归属定时任务的项目外读权限执行器：批准只把规范路径合并写进 schedules/<sid>/scope.json，并把等批的这一轮任务
     冻结范围放大、清 hold、改回 approved 续跑；拒绝或超时绝不改范围文件，只把等批任务按失败带原因交回。"""
@@ -184,8 +189,7 @@ def _ex_schedread(tk, x, yes, why):
         _schedread_fail_task(tk, tid, pid, tk.tr("schedread.failed_event", pid=pid, items=items, why=fail_msg))
         return {"failed": True, "final": True, "msg": fail_msg}
     if tid and tk.load(tid):
-        tk.inbox_add(tid, tk.SERVICE_WHO, False, tk.tr("schedread.inbox_approved", pid=pid, items=items),
-                     kind="留言", cls=tk.RECOVERY_CLS, idem=f"schedread-approved:{pid}:{tid}")
+        _perm_recovery_note(tk, tid, tk.tr("schedread.inbox_approved", pid=pid, items=items), idem=f"schedread-approved:{pid}:{tid}")
     if tid:
         with tk._Lock(os.path.join(tk.tdir(tid), ".lock")):
             t = tk.load(tid)
@@ -220,7 +224,7 @@ def _ex_fetchrepo(tk, x, yes, why):
             else: detail = ""
             note = tk.tr("fetch.inbox_result", repo=spec.get("input") or "", path="_ext/" + got["name"], detail=detail)
             reply = tk.tr("fetch.owner_done", ref=n, path="_ext/" + got["name"])
-    if t: br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, note, kind="留言", cls=tk.RECOVERY_CLS)
+    if t: _perm_recovery_note(br.tasks, t["id"], note)
     return reply
 
 

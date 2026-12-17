@@ -274,6 +274,15 @@ def patch(tk, sid, **kv):
         cur = _load1(sid)
         if not cur: return None
         cur.update(kv); save(cur)
+        if kv.get("member") and cur.get("member"):
+            sp = os.path.join(DIR, str(sid), "scope.json")
+            if os.path.isfile(sp):
+                try:
+                    with open(sp, encoding="utf-8") as f: obj = json.load(f)
+                except (OSError, ValueError): obj = None
+                if isinstance(obj, dict):
+                    obj["member"] = cur.get("member")
+                    tk.fsio.write_json(sp, obj, 1)
         return cur
 
 
@@ -369,11 +378,14 @@ def carry_runtime(sc, old, keyed=False):
 
 
 def member_trigger_scope(sc, eff):
-    """按成员当下有效权限重算一份定时触发器范围；投递目标不是权限，照触发器记录原来定下的留。"""
+    """按成员当下有效权限重算一份定时触发器范围；投递目标不是权限，照触发器记录原来定下的留。
+    成员归属只在定时任务确实挂在成员身上时写：独立/无归属的定时任务范围文件里没有 member 键。"""
     one = lambda k: list(dict.fromkeys(eff.get(k) or []))
-    return {"schedule": sc.get("ref") or "", "read": one("read"), "tools": one("tools"), "mcp": one("mcp"),
-            "devices": one("devices"), "actions": one("actions"), "to": sc.get("to") or eff.get("to") or "",
-            "member": sc.get("member") or "", "repo": sc.get("repo") or ""}
+    scope = {"schedule": sc.get("ref") or "", "read": one("read"), "tools": one("tools"), "mcp": one("mcp"),
+             "devices": one("devices"), "actions": one("actions"), "to": sc.get("to") or eff.get("to") or "",
+             "repo": sc.get("repo") or ""}
+    if sc.get("member"): scope["member"] = sc.get("member")
+    return scope
 
 
 def widen_read_request(tk, t, paths):
@@ -517,6 +529,7 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
             if key: preserve_state(sc, old)   # 同键只换内容，启停状态和暂停/停用信息一概不动
             sc["replaced"] = time.time()   # 创建者记成这次改的人：同事改的又要主人批，范围也是按这次的人核的
         if key: sc.update(key=key, key_spec=key_spec or {}, member=key_member, session=key_session)
+        if sc.get("member"): scope["member"] = sc.get("member")
         prior = (old.get("pending_update") or {}) if key and old else {}
         new_fp = live_fp = prior_fp = ""
         gen = 0

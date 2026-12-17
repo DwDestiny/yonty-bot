@@ -32,7 +32,7 @@ ALLOWED = Counter({
     ("app/bridge_turns.py", "hold_project", "恢复"): 1,
     ("app/actions.py", "approve", "恢复"): 1,
     ("app/members.py", "resolve_perm_wait", "恢复"): 1,   # 成员加宽申请批了以后给任务留恢复类说明：叫醒等批的任务接着干，和 _ex_fetchrepo 同一类，不进 adds
-    ("app/bridge_perms.py", "_ex_fetchrepo", "恢复"): 1,   # 项目外仓库批准/拒绝/结果回进任务收件箱（合成一处调用）：和动作审批结果一样，是叫醒任务接着干的恢复类
+    ("app/bridge_perms.py", "_perm_recovery_note", "恢复"): 1,   # 项目外仓库批准/拒绝/结果与 schedread 审批结果共用这一处恢复类调用回进任务收件箱：和动作审批结果一样，是叫醒任务接着干的恢复类
     ("app/grants.py", "approve", "材料"): 1,
 })
 # 不写 cls 的调用处（留言、投递、回报、主控的留言）：不进需求链；多一处、少一处同样要来改这张表。
