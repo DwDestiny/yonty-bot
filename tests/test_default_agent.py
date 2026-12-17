@@ -152,6 +152,31 @@ class ResolutionOrderTest(DefaultAgentCase):
         self.assertIn('来源：config.json 的 tasks.default_agent 固定', self.t.agents.default_line(self.t._me()))
 
 
+    def test_preferred_bad_messages_do_not_repeat_suffix_in_zh_or_en(self):
+        """主人定的/配置定的不能拼成“主人定的定的”“owner-chosen-chosen”；中英文都查，default_line 照旧显示来源。"""
+        self.set_tasks(default_agent='zcode')
+        d = self.direct()
+        self.assertIn('配置定的 zcode 不能用', d['why'])
+        self.assertNotIn('定的定的', d['why'])
+        self.set_tasks(default_agent='')
+        ok, msg = self.t.agents.set_owner_default(self.t._me(), 'devin')
+        self.assertTrue(ok, msg)
+        self.set_agents({'devin': False})
+        d = self.direct()
+        self.assertIn('主人定的 devin 不能用', d['why'])
+        self.assertNotIn('定的定的', d['why'])
+        tr = self.t.agents.tr
+        en_cfg = tr('agents.default_preferred_bad_config', lang='en', source=tr('agents.source_config', lang='en'), name='zcode', why='not configured')
+        en_owner = tr('agents.default_preferred_bad_owner', lang='en', source=tr('agents.source_owner', lang='en'), name='devin', why='disabled')
+        self.assertIn('the config-chosen zcode cannot be used', en_cfg)
+        self.assertIn('the owner-chosen devin cannot be used', en_owner)
+        self.assertNotIn('chosen-chosen', en_cfg + en_owner)
+        en_line = self.t.agents.default_line(self.t._me(), lang='en')
+        self.assertIn('Default agent:', en_line); self.assertNotIn('chosen-chosen', en_line)
+        zh_line = self.t.agents.default_line(self.t._me())
+        self.assertIn('缺省智能体：', zh_line); self.assertNotIn('定的定的', zh_line)
+
+
 class PurposeCapabilityTest(DefaultAgentCase):
     def test_every_purpose_skips_a_candidate_missing_the_needed_capability(self):
         self.hide_claude()

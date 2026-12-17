@@ -3911,7 +3911,7 @@ def default_for(src, purpose="task_run", repo=None, skip=()):
         if bad:
             skipped.append(bad)
             if source in ("config", "owner") and not preferred_bad:
-                preferred_bad = tr("agents.default_preferred_bad", source=tr("agents.source_" + source), name=name,
+                preferred_bad = tr("agents.default_preferred_bad_" + source, source=tr("agents.source_" + source), name=name,
                                    why=with_how(bad["why"] or bad["status"], name, bad.get("status")))
             continue
         degraded = bool(top_preferred and top_preferred != name)
