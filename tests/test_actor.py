@@ -192,6 +192,27 @@ class SecondaryAppOwnerTest(TB.ProductThreadsCase):
         cache.chmod(0o644)
         self.assertTrue(ini('ou_owner_ops2')['owner'])
 
+    def test_owner_cache_ttl_is_rechecked_on_memory_hit(self):
+        """内存缓存命中时也按当下的时间重算 7 天：文件没动、同一个进程跑过 8 天，缓存里的编号不再当主人（不靠重读文件）；
+        文件和配置没变期间一次都不重读缓存文件。"""
+        self.multiapp(with_cached=True)
+        def ini(sender):
+            return self.t._requester_initiator({'requester': {'channel': 'feishu', 'id': sender, 'name': 'x', 'owner': False}, 'origin': {'channel': 'feishu'}})
+        cache = self.e.inst / 'state' / 'feishu-owner-open-ids.json'
+        opened, real_open, real_time = [], open, time.time
+        def spy_open(p, *a, **k):
+            if os.fspath(p) == str(cache): opened.append(p)
+            return real_open(p, *a, **k)
+        base = real_time()
+        with mock.patch('builtins.open', spy_open):
+            self.assertTrue(ini('ou_owner_ops2')['owner'], '第一次：读文件，认得出')
+            self.assertTrue(ini('ou_owner_ops2')['owner'], '第二次：内存缓存命中')
+            self.assertEqual(len(opened), 1, '文件没动，不重读')
+            with mock.patch.object(time, 'time', lambda: base + 8 * 86400):
+                self.assertEqual(ini('ou_owner_ops2')['owner'], False, '过了 8 天：文件没动、内存缓存命中，过期的编号不再当主人')
+            self.assertTrue(ini('ou_owner_ops2')['owner'], '时间回来又认得出来：变的是过期判断，缓存没被清掉')
+            self.assertEqual(len(opened), 1, '整个过程缓存文件只读过一次')
+
     def test_menu_card_and_help_carry_the_app(self):
         """②菜单：在次要应用下点菜单的主人按那个应用认；help_text 也带 feishu_app；非主人不误认。"""
         self.multiapp()

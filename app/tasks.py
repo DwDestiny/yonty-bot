@@ -60,7 +60,7 @@ def _load_actor():
 
 
 actor = _load_actor()
-_OWNER_IDS_CACHE = []   # [缓存文件的 (inode, 修改时间, 大小) 和配置签名, 那一版里还能用的主人编号]：_requester_initiator 每轮巡检要跑很多遍，文件和配置都没变不重读
+_OWNER_IDS_CACHE = []   # [缓存文件的 (inode, 修改时间, 大小) 和配置签名, 那一版解析出的 (行, 配置指纹) 列表]：_requester_initiator 每轮巡检要跑很多遍，文件和配置都没变不重读；过没过期每次按当下的时间再算
 
 
 def _feishu_app_entries():
@@ -95,7 +95,8 @@ def _owner_app_id(entry):
 def _owner_ids_cached():
     """主人在各个飞书应用下的编号缓存（bridge_channels.feishu_owner_open_id 查到后写的 state/feishu-owner-open-ids.json）里还能用的：
     按这个应用现在的配置指纹（actor.feishu_owner_fp，和写缓存的那边同一个算）对得上、没满 7 天的。
-    读不到、写坏了当没有——只影响“认不认得出主人”，认不出按非主人走。缓存键带上配置签名：改了主人的编号、换了应用或凭据文件，缓存立刻作废。"""
+    读不到、写坏了当没有——只影响“认不认得出主人”，认不出按非主人走。缓存键带上配置签名：改了主人的编号、换了应用或凭据文件，缓存立刻作废。
+    内存缓存只省解析、不省过期判断：每次调用都按当下的时间把解析好的行再过一遍 7 天，文件一直没动、进程跑过了 7 天也不再认过期的编号。"""
     path = os.path.join(ROOT, "state", "feishu-owner-open-ids.json")
     if not os.path.isfile(path): return []   # 还没有缓存：主人在次要应用下的编号还没查过
     sig = []
@@ -103,26 +104,26 @@ def _owner_ids_cached():
         cs = os.stat(p) if p and os.path.isfile(p) else None   # 凭据文件的身份：换了文件签名就变；没有凭据文件的应用记 None
         sig.append((n, a, cs and (cs.st_ino, cs.st_mtime_ns, cs.st_size)))
     cfg_sig = (actor.feishu_owner_fp(CFG, ""), tuple(sig))
+    entries, d, err = None, None, ""
     try:
         st = os.stat(path)
-        if _OWNER_IDS_CACHE and _OWNER_IDS_CACHE[0] == (st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig): return _OWNER_IDS_CACHE[1]
-        with open(path, encoding="utf-8") as f: d = json.load(f)
-    except (OSError, ValueError) as e: d, err = None, type(e).__name__
-    else: err = ""
+        if _OWNER_IDS_CACHE and _OWNER_IDS_CACHE[0] == (st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig): entries = _OWNER_IDS_CACHE[1]
+        else:
+            with open(path, encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError) as e: err = type(e).__name__
     if err:
         logging.getLogger("bridge").warning("owner open_id cache unreadable, owner under secondary apps not recognized: %s", err)
         _OWNER_IDS_CACHE[:] = []
         return []   # 认不出主人按非主人走：多问一次，不放行
-    entries = _feishu_app_entries()
-    fp = {n: actor.feishu_owner_fp(CFG, _owner_app_id(x)) for x in entries for n in [x[0]]}
-    none = actor.feishu_owner_fp(CFG, "")
-    now, ids = time.time(), set()
-    rows = (d.get("apps") if isinstance(d, dict) and isinstance(d.get("apps"), dict) else {}) or {}
-    for app, r in rows.items():
-        if actor.feishu_owner_cache_hit(r, fp.get(str(app), none), now): ids.add(str(r["open_id"]))
-    ids = sorted(ids)
-    _OWNER_IDS_CACHE[:] = [(st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig), ids]
-    return ids
+    if entries is None:
+        apps = _feishu_app_entries()
+        fp = {n: actor.feishu_owner_fp(CFG, _owner_app_id(x)) for x in apps for n in [x[0]]}
+        none = actor.feishu_owner_fp(CFG, "")
+        rows = (d.get("apps") if isinstance(d, dict) and isinstance(d.get("apps"), dict) else {}) or {}
+        entries = [(r, fp.get(str(app), none)) for app, r in rows.items()]
+        _OWNER_IDS_CACHE[:] = [(st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig), entries]
+    now = time.time()
+    return sorted({str(r["open_id"]) for r, f in entries if actor.feishu_owner_cache_hit(r, f, now)})
 
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
