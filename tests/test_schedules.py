@@ -1177,3 +1177,22 @@ class ScheduleReadWidenTest(InstBase):
             row = i18n.TEXT[k]
             self.assertFalse(cjk.search(row['en']), (k, row['en']))
             self.assertEqual(i18n._fields(row['zh']), i18n._fields(row['en']), k)
+
+    def test_patch_member_logs_decision_when_scope_unreadable(self):
+        """给定时任务挂成员时 scope.json 写坏了：patch 不抛异常、返回改后的记录、坏文件原文不动，并记一条说明读不了的决策日志。"""
+        sc = self.make_sched(name='坏范围挂成员')
+        sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        broken = '{坏掉的 JSON'
+        sp.write_text(broken, encoding='utf-8')
+        n0 = len(self.e.decisions())
+        cur = self.sch.patch(self.tk, sc['id'], member=self.lead)
+        self.assertIsNotNone(cur)
+        self.assertEqual(cur.get('member'), self.lead)
+        self.assertEqual(self.sch.by_ref(sc['ref']).get('member'), self.lead)
+        self.assertEqual(sp.read_text(encoding='utf-8'), broken, '坏掉的 scope.json 不能被覆写')
+        logs = self.e.decisions()[n0:]
+        hit = [d for d in logs if d.get('schedule') == sc['ref'] and '范围文件读不了' in str(d.get('why') or '')]
+        self.assertEqual(len(hit), 1, json.dumps(logs, ensure_ascii=False))
+        why = hit[0]['why']
+        self.assertIn(sc['ref'], why)
+        self.assertIn('JSONDecodeError', why)
