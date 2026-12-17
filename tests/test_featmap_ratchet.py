@@ -475,20 +475,25 @@ def trace_markers_in_subject(marker, feature_root=FEATURES):
     return False
 
 
+PY_FILE_RE = re.compile(r'^[A-Za-z0-9_./-]+\.py$')          # 反引号里的 .py 文件名不是配置键
+VERSION_RE = re.compile(r'^v?\d+(?:\.\d+)+(?:[-+][A-Za-z0-9._-]+)?$')   # 版本号不是配置键
+
+
 def changelog_entry_markers(entry):
     """CHANGELOG 条目里能拿来精确对账的标识：/斜杠命令、tasks.py 子命令、点分或下划线配置键/标识，以及纯主题词。
-    普通函数名这类泛化反引号词不直接认成命令面；只有它正好是某份地图 covers 里声明的专属主题才算命中。"""
+    普通函数名这类泛化反引号词不直接认成命令面；.py 文件名和版本号也不算配置键（否则功能地图正文里的
+    tasks.py 之类会让只写了文件名的条目必然命中放行）；只有它正好是某份地图 covers 里声明的专属主题才算命中。"""
     out = []
     for tok in re.findall(r'`([^`]+)`', entry):
         t = tok.strip()
-        if len(t) < 2: continue
+        if len(t) < 2 or PY_FILE_RE.match(t) or VERSION_RE.match(t): continue
         m = re.match(r'^(/[A-Za-z][A-Za-z0-9_-]*)', t)
         if m:
             out.append(('command', m.group(1))); continue
         m = re.match(r'^tasks\.py\s+([A-Za-z0-9_-]+)(?:\s+--do\s+([A-Za-z0-9_-]+))?', t)
         if m:
             out.append(('command', f'tasks.py {m.group(1)}' + (f' --do {m.group(2)}' if m.group(2) else ''))); continue
-        if re.fullmatch(r'[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)+', t):
+        if re.fullmatch(r'[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)+', t) and re.search(r'[A-Za-z]', t):
             out.append(('key', t)); continue
         if re.fullmatch(r'[a-z0-9][a-z0-9._-]*', t):
             out.append(('topic', t))
@@ -633,6 +638,16 @@ class FeatureLayerRatchet(unittest.TestCase):
             p = root / 'perms.md'
             p.write_text(p.read_text(encoding='utf-8').replace('<!-- covers: ', '<!-- covers: post_private_hits, ', 1), encoding='utf-8')
             self.assertEqual([], unreleased_missing(root, [entry], {}, {}), '在 covers 里明确认领主题后放行')
+
+    def test_changelog_trace_rejects_py_filename_and_version_as_keys(self):
+        """反例：未发布条目只写 `tasks.py` 或版本号，不算可对账标识；即使功能地图“## 子功能”正文里到处是 tasks.py，
+        也必须判漏记，不能靠文件名必然命中放行。"""
+        entry_py = '修复 `tasks.py` 里的一处输出。'
+        self.assertEqual([], [v for k, v in changelog_entry_markers(entry_py) if k == 'key'], '.py 文件名不能当配置键')
+        self.assertTrue(unreleased_missing(entries=[entry_py], anchors={}, exempt={}),
+                        '只写 tasks.py 的未发布条目要判漏记，不能靠子功能正文里的 tasks.py 放行')
+        self.assertEqual([], changelog_entry_markers('发版 `6.1.2` 和 `v6.1.2-rc1`。'),
+                         '版本号形态不能当配置键或主题词')
 
     def test_current_feature_index_lists_every_map(self):
         """features/README.md 的编号索引列全每一份功能地图（22 份），一个不漏。"""
