@@ -18,7 +18,8 @@ def _s(v):
 def actor_of(ev, is_owner_fn=None, channel_of_fn=None):
     """事件字典或已有的发起人记录 → 唯一主体对象 {"type": "human"|"system", "channel": ..., "id": ..., "owner": ..., "app": ..., "name": ...}（system 另带 ref）。
     事件（带 sender_id）：编号、名字按发消息的人取；是不是主人问 is_owner_fn，没给就问渠道对象（channel_of_fn 给的）的 is_owner——整个事件原样交过去，
-    次要飞书应用的 feishu_app 跟着走，主应用的编号在别的应用下不被当成主人。两边都没给时只认事件自己写的 owner。
+    次要飞书应用的 feishu_app 跟着走，主应用的编号在别的应用下不被当成主人。两边都没给时只认事件自己写的 owner（带 sender_id 的事件才算；
+    没有 sender_id、type 又不是发起人记录的字典，自称的 owner 不认）。
     发起人记录（type 是 human，或定时、外部事件、服务）：照记录认，不再问——记录是服务当时认定的。"""
     d = ev if isinstance(ev, dict) else {}
     app, typ = _s(d.get("feishu_app")), d.get("type")
@@ -28,8 +29,10 @@ def actor_of(ev, is_owner_fn=None, channel_of_fn=None):
         return {"type": "human", "channel": _s(d.get("channel")), "id": _s(d.get("id")), "owner": d.get("owner") is True, "app": app, "name": _s(d.get("name"))}
     ch = channel_of_fn(d) if channel_of_fn is not None else None
     ask = is_owner_fn if is_owner_fn is not None else getattr(ch, "is_owner", None)
+    # 没人可问时只认事件自己写的 owner；连 sender_id 都没有的字典不是事件，它自称的主人没人校验过，不认
+    owner = bool(ask(d)) if ask is not None else d.get("owner") is True and _s(d.get("sender_id")) != ""
     return {"type": "human", "channel": _s(d.get("channel")) or _s(getattr(ch, "name", "")), "id": _s(d.get("sender_id")),
-            "owner": bool(ask(d)) if ask is not None else d.get("owner") is True, "app": app, "name": _s(d.get("sender_name"))}
+            "owner": owner, "app": app, "name": _s(d.get("sender_name"))}
 
 
 def owner_ids_of(cfg, extra_ids=()):

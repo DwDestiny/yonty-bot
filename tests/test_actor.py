@@ -84,6 +84,20 @@ class PureTest(TB.ProductThreadsCase):
         self.assertEqual(actor.actor_of({'type': 'schedule', 'name': 'schedule', 'ref': 's1'}), {'type': 'system', 'channel': '', 'id': '', 'owner': False, 'app': '', 'name': 'schedule', 'ref': 's1'})
         self.assertEqual(actor.actor_of('x'), {'type': 'human', 'channel': '', 'id': '', 'owner': False, 'app': '', 'name': ''})
 
+    def test_actor_of_does_not_trust_owner_without_sender(self):
+        """没有人可问（没给 is_owner_fn、没有渠道对象）时，没有 sender_id 的字典自称 owner 不算：type 不是发起人记录、又没有发消息的人，
+        它的 owner 没人校验过。带 sender_id 的事件、有人可问的、合法的发起人记录照旧。"""
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'app'))
+        import actor  # noqa: E402
+        self.assertEqual(actor.actor_of({'type': 'weird', 'owner': True}), {'type': 'human', 'channel': '', 'id': '', 'owner': False, 'app': '', 'name': ''})
+        self.assertFalse(actor.actor_of({'owner': True, 'channel': 'feishu'})['owner'], '连 type 都没有的也一样')
+        self.assertFalse(actor.actor_of({'type': 'weird', 'owner': True, 'sender_id': None})['owner'], 'sender_id 不是字符串，等于没有')
+        self.assertFalse(actor.actor_of({'type': 'weird', 'owner': True, 'sender_id': ''})['owner'], 'sender_id 是空串，等于没有')
+        self.assertTrue(actor.actor_of({'type': 'weird', 'owner': True, 'sender_id': 'ou_x'})['owner'], '带 sender_id 的事件照旧认自己写的 owner')
+        self.assertTrue(actor.actor_of({'type': 'weird', 'owner': False, 'sender_id': 'ou_x'}, is_owner_fn=lambda _e: True)['owner'], '有人可问就问它')
+        self.assertTrue(actor.actor_of(dict(HUMAN, owner=True, type='weird'), is_owner_fn=lambda _e: True)['owner'])
+        self.assertTrue(actor.actor_of(dict(HUMAN, owner=True))['owner'], '合法的发起人记录照记录认')
+
 
 class AlwaysKeyTest(ActorBase):
     def test_schedule_and_task_ask_share_one_key_by_id(self):
