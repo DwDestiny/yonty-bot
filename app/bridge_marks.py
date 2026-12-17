@@ -802,7 +802,7 @@ def task_cmd(me, op, req):
             return {"err": tk.tr("psecret.ask.lead_only", project=resolved_proj or own_proj)}
         name = str(req.get("name") or "").strip()
         purpose = str(req.get("why") or "").strip()
-        if not name: return {"err": tk.tr("psecret.bad_input")}
+        if not name or not purpose: return {"err": tk.tr("psecret.ask.why_required")}
         secret_names = set()
         if tk.platforms:
             for cls in tk.platforms.PLATFORMS.values():

@@ -4835,6 +4835,13 @@ def _secret_read_file(path):
         return "", tr("psecret.cli.from_file_open", path=path)
 
 
+def _secret_project_registered(proj):
+    """项目短名是否已登记：state/projects.json 的条目，或配置里显式登记的项目（CFG["projects"] 的键或列表项）。读不出、形状不对都不算登记。"""
+    if proj in members.pload(_me()): return True
+    reg = CFG.get("projects")
+    return proj in reg if isinstance(reg, (dict, list, tuple, set)) else False
+
+
 def secret_cli(argv):
     """tasks.py secret：主人本机终端 set/remove/list；任务/聊天回合只许交给操作表走 ask/list，set/remove 当场拒。"""
     argv = list(argv)
@@ -4857,6 +4864,9 @@ def secret_cli(argv):
             if err == "psecret.cli.usage":
                 print(tr(err)); return 1
             print(tr(err, path=rest[-1] if err == "psecret.cli.from_file_open" and rest else "")); return 1
+        rp = psecrets.resolve_project(_me(), proj)
+        if not _secret_project_registered(rp):
+            print(tr("psecret.cli.no_project", project=rp)); return 1
         if from_file is not None:
             value, err = _secret_read_file(from_file)
             if err:
@@ -4866,30 +4876,36 @@ def secret_cli(argv):
         if not value:
             print(tr("psecret.cli.stdin_empty")); return 1
         try:
-            meta = psecrets.set_secret(_me(), proj, name, value, note=note)
+            meta = psecrets.set_secret(_me(), rp, name, value, note=note)
         except (ValueError, psecrets.SecretStoreError) as e:
             print(str(e)); return 1
-        print(tr("psecret.cli.set_ok", project=psecrets.resolve_project(_me(), proj), name=name, fp=meta.get("fp", "")))
+        print(tr("psecret.cli.set_ok", project=rp, name=name, fp=meta.get("fp", "")))
         return 0
     if sub in ("remove", "rm"):
         if len(rest) != 2:
             print(tr("psecret.cli.usage")); return 1
         proj, name = rest
+        rp = psecrets.resolve_project(_me(), proj)
+        if not _secret_project_registered(rp) and not os.path.lexists(psecrets._dir(_me(), rp)):
+            print(tr("psecret.cli.no_project", project=rp)); return 1
         try:
-            ok = psecrets.remove_secret(_me(), proj, name)
+            ok = psecrets.remove_secret(_me(), rp, name)
         except (ValueError, psecrets.SecretStoreError) as e:
             print(str(e)); return 1
-        print(tr("psecret.cli.rm_ok" if ok else "psecret.cli.rm_missing", project=psecrets.resolve_project(_me(), proj), name=name))
+        print(tr("psecret.cli.rm_ok" if ok else "psecret.cli.rm_missing", project=rp, name=name))
         return 0 if ok else 1
     if sub == "list":
         if len(rest) != 1:
             print(tr("psecret.cli.usage")); return 1
+        rp = psecrets.resolve_project(_me(), rest[0])
+        if not _secret_project_registered(rp):
+            print(tr("psecret.cli.no_project", project=rp)); return 1
         try:
-            print(psecrets.list_text(_me(), rest[0]))
+            print(psecrets.list_text(_me(), rp))
         except (ValueError, psecrets.SecretStoreError) as e:
             print(str(e)); return 1
         return 0
-    print(tr("psecret.bad_input")); return 1
+    print(tr("psecret.cli.usage")); return 1
 
 
 def cli(cmd, argv):

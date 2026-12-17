@@ -206,7 +206,7 @@ def _ex_psecret(tk, x, yes, why):
     spec = dict((x.get("exec") or {}).get("spec") or {})
     project, name = str(spec.get("project") or ""), str(spec.get("name") or "")
     if yes:
-        cmd = "printf '%s\\n' " + shlex.quote(tk.tr("psecret.ask.placeholder")) + " | " + tk.TASKS_CMD + " secret set " + shlex.quote(project) + " " + shlex.quote(name)
+        cmd = tk.TASKS_CMD + " secret set " + shlex.quote(project) + " " + shlex.quote(name) + " --from-file " + tk.tr("psecret.ask.file_arg")
         tk.decide("psecret", id=x["id"], project=project, name=name, allowed=True)
         return tk.tr("psecret.ask.approved", cmd=cmd)
     reason = why or tk.plabel("perm_choice", "deny")

@@ -590,6 +590,63 @@ class Secrets(unittest.TestCase):
         for flag in ("--do", "--project", "--name", "--why"):
             self.assertTrue(desc(all_help, flag), f"总帮助里 {flag} 说明是空的：{all_help}")
 
+    def test_unknown_project_cli_set_list_reject_and_create_nothing(self):
+        """未知项目 typo-proj：主人终端 secret set / list 都退出 1 且不创建任何目录（也不建盐）；remove 无残余目录同样拒，有残余目录仍允许清掉。"""
+        P = self.P
+        before = sorted(x.name for x in self.root.iterdir()) if self.root.exists() else []
+        r = self.cli("secret", "set", "typo-proj", "k", stdin="VAL-NOPE\n")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("没有已登记的项目 typo-proj", r.stdout); self.assertIn("/projects", r.stdout)
+        self.assertNotIn("VAL-NOPE", r.stdout + r.stderr)
+        r = self.cli("secret", "list", "typo-proj")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("没有已登记的项目 typo-proj", r.stdout)
+        r = self.cli("secret", "remove", "typo-proj", "k")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("没有已登记的项目 typo-proj", r.stdout)
+        after = sorted(x.name for x in self.root.iterdir()) if self.root.exists() else []
+        self.assertEqual(before, after); self.assertFalse(os.path.lexists(self.salt))
+        self.assertFalse(os.path.lexists(self.root / "typo-proj"))
+        P.set_secret(self.me, "typo-proj", "k", "v")   # 撤/并项目留下的残余目录仍允许清掉
+        r = self.cli("secret", "remove", "typo-proj", "k")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("已删除项目 typo-proj 密钥 k", r.stdout)
+        self.assertIsNone(P.get_secret(self.me, "typo-proj", "k"))
+
+    def test_unknown_subcommand_prints_usage_and_exits_1(self):
+        """主人终端未知子命令打印用法（含 remove|rm）并退出 1，不报“项目短名、密钥名或密钥值不合法”。"""
+        r = self.cli("secret", "frobnicate")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        out = r.stdout + r.stderr
+        self.assertIn("tasks.py secret set", out); self.assertIn("remove|rm", out)
+        self.assertNotIn("项目短名、密钥名或密钥值不合法", out)
+
+    def test_ask_requires_why_and_name_and_sends_nothing(self):
+        """secret --do ask 缺 --why（或空白）或 --name：当场拒并返回 psecret.ask.why_required，绝不发出用途为空的权限请求。"""
+        self.e.meminfo(64, 60)
+        lead_task = self.e.wake_lead()
+        perms = self.tk._mod("perms")
+        n = len(perms.load(self.tk)["reqs"])
+        for req in ({"do": "ask", "project": "proj", "name": "fresh_key"},
+                    {"do": "ask", "project": "proj", "name": "fresh_key", "why": "   "},
+                    {"do": "ask", "project": "proj", "why": "调用支付接口"},
+                    {"do": "ask", "project": "proj", "name": "   ", "why": "调用支付接口"}):
+            r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret", req)
+            self.assertIn("err", r, r); self.assertIn("必须写清 --name", r["err"])
+        self.assertEqual(len(perms.load(self.tk)["reqs"]), n, "缺 --why/--name 当场退回，不发权限请求")
+
+    def test_approved_secret_receipt_has_no_printf_or_echo(self):
+        """_ex_psecret 批准回执不含 printf/echo（不把值写在命令行参数上），给的是 --from-file 安全写法。"""
+        self.e.meminfo(64, 60)
+        lead_task = self.e.wake_lead()
+        r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret",
+                              {"do": "ask", "project": "proj", "name": "deploy_key", "why": "部署用"})
+        self.assertIn("ok", r, r); pid = "p" + r["ok"].split("（p")[-1].split("）")[0]
+        reply = self.e.b.perm_decide(pid, "once")
+        self.assertIn("批准了", reply)
+        self.assertIn("secret set proj deploy_key --from-file", reply)
+        self.assertNotIn("printf", reply); self.assertNotIn("echo ", reply)
+
     def test_cli_help_and_missing_args_show_usage(self):
         """主人本机 tasks.py secret：--help/-h 退出 0 并打印用法；缺参数（裸命令、list 缺项目、set/remove 缺名、--note/--from-file 缺值）退出 1 并打印用法。"""
         marker = "tasks.py secret set"
@@ -626,7 +683,8 @@ class Secrets(unittest.TestCase):
         self.assertIn("调用支付接口", req["title"] + "\n".join(req["lines"]))
         self.assertNotIn("VAL-EXISTING-9", json.dumps(req, ensure_ascii=False))
         reply = self.e.b.perm_decide(pid, "once")
-        self.assertIn("批准了", reply); self.assertIn("secret set proj fresh_key", reply); self.assertIn("printf", reply)
+        self.assertIn("批准了", reply); self.assertIn("secret set proj fresh_key --from-file", reply)
+        self.assertNotIn("printf", reply); self.assertNotIn("echo ", reply)
         self.assertEqual(perms.get(self.tk, pid)["status"], "allowed")
         self.assertNotIn("fresh_key", P.names(self.me, "proj"), "批准只给命令，不写值")
         r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret",
