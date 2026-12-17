@@ -1,0 +1,6 @@
+{
+  "scope.read_boundary_unclear": {
+    "zh": "这条命令过长或嵌套过深、要读的路径过多，读边界无法拆清，已按拒绝处理：请拆成较短的简单命令；确实要读项目外的路径，请先按申请命令申请读权限。",
+    "en": "This command is too long, nested too deeply, or mentions too many read paths, so the read boundary cannot be determined clearly; treating it as denied. Split it into shorter, simpler commands; if you really need to read a path outside the project, apply for read permission first with the apply command."
+  }
+}

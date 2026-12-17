@@ -909,6 +909,117 @@ class ScopedCredentialReadTest(ScopeGuardFixture):
         self.assertEqual(rc, 0, out[-500:])
 
 
+    def test_shell_long_or_unparseable_commands_fail_closed_read_boundary(self):
+        """超长（>40000）或解析异常的 shell 命令：读边界拆不清就失败关闭，不静默放行，也不给具体路径的申请命令。"""
+        outside = self._outside_file("outside-lib", "long-outside.md")
+        long_cmd = "echo " + "x" * 40050 + "; cat " + shlex.quote(str(outside))
+        rc, out = self.call("claude", "Bash", {"command": long_cmd}, scope="exec")
+        self.assertEqual(rc, 2, out[-800:])
+        self.assertIn("读边界无法拆清", out)
+        self.assertNotIn("member --do set", out)
+        rc, out = self.call("claude", "Bash", {"command": "echo '"}, scope="exec")
+        self.assertEqual(rc, 2, out[-800:])
+        self.assertIn("读边界无法拆清", out)
+        self.assertNotIn("member --do set", out)
+        rc, out = self.call("claude", "Bash", {"command": "echo hi; cat " + shlex.quote(str(self.repo / "a.txt"))}, scope="exec")
+        self.assertEqual(rc, 0, out[-500:])
+
+    def test_shell_read_path_hits_reports_read_failed_on_parse_and_256_overflow(self):
+        """_shell_read_path_hits 的 read_failed：正常为 False；超长、解析异常、257 个有效读路径溢出 256 槽位为 True。"""
+        many = self.work / "outside-many"
+        many.mkdir(exist_ok=True)
+        files = []
+        for i in range(257):
+            f = many / ("file%d.txt" % i)
+            f.write_text("x\n", encoding="utf-8")
+            files.append(str(f))
+        overflow = "cat " + " ".join(shlex.quote(x) for x in files)
+        worker = r'''
+import io, json, os, sys
+req = json.load(sys.stdin)
+src = open(req["source"], encoding="utf-8").read()
+head = src[:src.index("sched, path = os.environ.get")]
+sys.stdin = io.StringIO(json.dumps(req["hook"]))
+ns = {"__file__": req["source"], "__name__": "sg_read_failed_worker"}
+sys.path.insert(0, req["hooks"])
+exec(compile(head, req["source"], "exec"), ns)
+out = []
+for c in req["commands"]:
+    h = ns["_shell_read_path_hits"](c, req["cwd"], instance_config=req["inst"])
+    out.append([bool(h.get("read_failed")), len(h.get("read_paths") or ())])
+print(json.dumps(out))
+'''
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "LANG": "C.UTF-8"}
+        req = {"source": str(ROOT / "app" / "hooks" / "scope_guard.py"), "hooks": str(ROOT / "app" / "hooks"),
+               "cwd": str(self.repo), "inst": str(self.config),
+               "hook": {"tool_name": "Read", "tool_input": {}, "cwd": str(self.repo)},
+               "commands": ["cat " + shlex.quote(str(self.repo / "a.txt")), "echo " + "x" * 40050 + "; cat a.txt",
+                            "echo '", overflow]}
+        r = subprocess.run([sys.executable, "-c", worker], input=json.dumps(req), capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        results = json.loads(r.stdout)
+        self.assertEqual(results[0], [False, 1])
+        self.assertEqual(results[1], [True, 0])
+        self.assertEqual(results[2], [True, 0])
+        self.assertEqual(results[3], [True, 256])
+
+    def test_shell_pwd_expands_to_current_cwd_for_read_boundary(self):
+        """带范围成员 shell 里 $PWD 按当前 cwd 展开：$PWD/../outside.txt 识别为项目外读目标并拦下给申请命令；仓库内照常。"""
+        outside = self._outside_file("outside-lib", "pwd-outside.md")
+        cmd = "cat $PWD/../outside-lib/pwd-outside.md"
+        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec")
+        self.assertEqual(rc, 2, out[-800:])
+        self.assertIn("member --do set", out)
+        self.assertIn(str(outside), out)
+        sub = self.repo / "sub"; sub.mkdir(exist_ok=True)
+        self.assert_rc_table([
+            ("claude", "Bash", {"command": "cat $PWD/a.txt"}, 0),
+            ("claude", "Bash", {"command": "cd sub && cat $PWD/../a.txt"}, 0),
+        ], "仓库内 $PWD 路径不误拦", scope="exec")
+
+    def test_shell_ls_find_tree_outside_paths_denied_with_apply_command(self):
+        """ls/find/tree 的路径参数纳入读目标：项目外存在的路径拦下并给申请命令，选项旗标跳过，仓库/系统/箱内 /tmp/不存在照常。"""
+        outside = self._outside_file("outside-lib", "listed.txt").parent
+        self.assert_rc_table([
+            ("claude", "Bash", {"command": "ls " + shlex.quote(str(outside))}, 2),
+            ("claude", "Bash", {"command": "ls -la " + shlex.quote(str(outside))}, 2),
+            ("claude", "Bash", {"command": "find " + shlex.quote(str(outside)) + " -type f"}, 2),
+            ("claude", "Bash", {"command": "find -L " + shlex.quote(str(outside)) + " -maxdepth 1 -type f"}, 2),
+            ("claude", "Bash", {"command": "tree -L 1 " + shlex.quote(str(outside))}, 2),
+        ], "ls/find/tree 项目外路径读目标要拦", scope="exec")
+        rc, out = self.call("claude", "Bash", {"command": "ls -la " + shlex.quote(str(outside))}, scope="exec")
+        self.assertIn("member --do set", out); self.assertIn(str(outside), out)
+        self.assert_rc_table([
+            ("claude", "Bash", {"command": "ls -la"}, 0),
+            ("claude", "Bash", {"command": "ls " + shlex.quote(str(self.public))}, 0),
+            ("claude", "Bash", {"command": "find . -name a.txt"}, 0),
+            ("claude", "Bash", {"command": "tree -L 1 ."}, 0),
+            ("claude", "Bash", {"command": "ls /etc"}, 0),
+            ("claude", "Bash", {"command": "ls " + shlex.quote(str(self.work / "missing-dir-not-there"))}, 0),
+        ], "ls/find/tree 正常列目录不误拦", scope="exec")
+        rc, out = self.call("claude", "Bash", {"command": "ls /tmp"}, scope="exec", env_extra={"YB_IN_BOX": "1"})
+        self.assertEqual(rc, 0, out[-500:])
+
+    def test_shell_instance_releases_paths_denied_as_instance_boundary_without_apply(self):
+        """实例目录软链指向 releases/ 的文件（hooks/、releases/<id>/tasks.py）按实例边界拒：不给 member --do set 申请命令；
+        运行本实例 tasks.py 命令不受影响。"""
+        rels = sorted(x for x in os.listdir(self.inst / "releases") if not x.startswith("."))
+        self.assertTrue(rels)
+        rel = self.inst / "releases" / rels[-1]
+        targets = [self.inst / "hooks" / "scope_guard.py", rel / "tasks.py"]
+        for target in targets:
+            with self.subTest(path=str(target)):
+                rc, out = self.call("claude", "Read", {"file_path": str(target)}, scope="exec")
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertIn("受实例边界保护", out); self.assertNotIn("member --do set", out); self.assertNotIn("读边界", out)
+                rc, out = self.call("claude", "Bash", {"command": "cat " + shlex.quote(str(target))}, scope="exec")
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertIn("受实例边界保护", out); self.assertNotIn("member --do set", out); self.assertNotIn("读边界", out)
+        rc, out = self.call("claude", "Bash", {"command": "python3 " + shlex.quote(str(self.inst / "tasks.py")) + " progress '普通进展'"}, scope="exec")
+        self.assertEqual(rc, 0, out[-500:])
+        rc, out = self.call("claude", "Bash", {"command": "python3 " + shlex.quote(str(self.inst / "tasks.py")) + " fetch https://example.invalid/o/r.git"}, scope="exec")
+        self.assertEqual(rc, 0, out[-500:])
+
 class CredentialGuardFixture(ScopeGuardFixture):
     """凭据护栏夹具：临时 HOME 里的假凭据；不带用例，回放只借这一份。"""
     @classmethod

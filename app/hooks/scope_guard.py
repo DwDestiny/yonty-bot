@@ -26,7 +26,7 @@ Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引�
         curl/install/sqlite3/ssh-keygen -y 这些间接读法）；粗规则说碰了凭据时默认拦，内嵌解释器代码和 awk 程序里的凭据路径不按纯文字放
         （python -c 没有 import/__import__/exec/eval/compile、~ 真的展不开是唯一例外），其余每一处也都要被新分析器认出来并归进 CRED_EXCEPTIONS 才放行，
         认不出或真读照拦。自己会话目录的 subagents/、tool-results/ 只读放行，
-        写入和原地改写照拦。超长命令（4 万字以上）只走第一层粗规则。
+        写入和原地改写照拦。超长命令（4 万字以上）只走第一层粗规则；带读边界时超长或解析失败按失败关闭，不因拆不清放行读边界。
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -324,7 +324,8 @@ def in_cred_dir(p, home=None, read=False):
     return any(q == d or q.startswith(d + os.sep) for d in protected)
 
 def private_shape(p, cfg, inst, read=False):
-    """实例通用护栏的私密路径形状：环境/凭据/实例状态。所有 harness 的结构化读写同判；read=True 时 ~/.claude 下的技能这类说明不算。"""
+    """实例通用护栏的私密路径形状：环境/凭据/实例目录及其 releases/（真实路径落入实例一律算）。所有 harness 的结构化读写同判；
+    read=True 时 ~/.claude 下的技能这类说明不算。"""
     base = os.path.basename(p)
     home = _real(os.path.expanduser("~"))
     if base == ".env" or base.startswith(".env."): return True
@@ -332,7 +333,7 @@ def private_shape(p, cfg, inst, read=False):
     fixed += [os.path.expanduser(x) for x in cfg.get("credential_paths") or [] if isinstance(x, str)]
     if any(under(p, x) for x in fixed): return True
     if in_cred_dir(p, home, read): return True
-    if p == os.path.join(inst, "config.json") or under(p, os.path.join(inst, "state")) or under(p, os.path.join(inst, "logs")): return True
+    if inst and under(_real(p), _real(inst)): return True
     return False
 
 def search_covers_home(paths):
@@ -751,7 +752,9 @@ def _expand_shell_word(w, st, home, limit=_CRED_WORD_LIMIT):
         if kind == "lit":
             out = [x + val for x in out]
             continue
-        vals = (home,) if val == "HOME" else (st.get("vars") or {}).get(val)
+        if val == "HOME": vals = (home,)
+        elif val == "PWD": vals = tuple(st.get("cwds") or ()) or None
+        else: vals = (st.get("vars") or {}).get(val)
         if vals is None: return None
         vals = list(vals) or [""]
         new = []
@@ -1007,16 +1010,24 @@ def _command_local_cwds(words, bases, home, st=None):
             elif x.startswith("--chdir="): move(x.split("=", 1)[1])
             elif x.startswith("-C") and len(x) > 2: move(x[2:])
     return _uniq_paths(out)
-def _mark_resolved(hits, p, home, target, read=True, collect=True):
+def _mark_resolved(hits, p, home, target, read=True, collect=True, instance_ok=False):
     # 读落点落在凭据里才拦；写只多拦自己这次 Claude 会话的输出（只读放行），别的凭据目录写的和主线一样放行。
     if read:
         _ok = hits.get("read_ok")
-        if collect and len(hits.setdefault("read_paths", set())) < 256 and not (_ok and _ok(p)): hits["read_paths"].add(p)
+        inst = hits.get("_instance_root") or ""
+        if inst and under(p, inst):
+            if not instance_ok: hits["instance_path"] = True
+        else:
+            if collect and not (_ok and _ok(p)):
+                rp = hits.setdefault("read_paths", set())
+                if p not in rp:
+                    if len(rp) >= 256: hits["read_failed"] = True
+                    else: rp.add(p)
         if in_cred_dir(p, home, read=True): hits["credentials"] = True
     elif _own_claude_output(p, home):
         hits["claude_output_write"] = True
     if target and p == target: hits["instance_config"] = True
-def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect=True):
+def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect=True, instance_ok=False):
     values = _expand_shell_word(w, st, home) if st is not None else [str(w or "")]
     if values is None:
         if hits.get("classify") and ("\0" in str(w) or re.search(r"\$(?:[A-Za-z_{]|'[A-Za-z_{])", str(w))): hits["unclassified"] = True
@@ -1040,7 +1051,7 @@ def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect
                 p = _resolve_shell_path(s, base, home, need_sep=False, links=(st or {}).get("links"))
                 if p:
                     own_output = own_output or _own_claude_output(p, home)
-                    _mark_resolved(hits, p, home, target, read=read, collect=collect)
+                    _mark_resolved(hits, p, home, target, read=read, collect=collect, instance_ok=instance_ok)
             if read and text_hit and not own_output: hits["credentials"] = True
 def _in_claude_projects(p, home):
     root = _real(os.path.join(home, ".claude", "projects"))
@@ -1112,8 +1123,35 @@ def _script_text_reads(script, cwds, home, target, rx, hits, st):
             _analyze_shell_text(re.sub(r"\\(.)", r"\1", m.group(2)), _state_copy(st), home, target, rx, hits, 6)
     for m in re.finditer(r"(?:^|[\s;{}\d$/!])[rR]\s*(\.{1,2}/[^\s;}]+)", text): _mark_literal_path(hits, m.group(1), cwds, home, target, rx)   # 相对路径按当前目录算落点
     return bool(re.search(r"(?:^|[\s;{}\d$/!])[rRwW]\s*~", text) and rx.search(text.casefold()))
+def _scan_listing_args(hits, cmdword, args, cwds, home, target, rx, st=None):
+    """ls/find/tree 只列目录也读路径：跳过选项旗标，只把路径参数纳入读目标；忽略规则照旧走 _shell_read_ignored。"""
+    args = [str(x or "") for x in args]
+    if cmdword == "find":
+        i = 0
+        while i < len(args) and args[i] in ("-H", "-L", "-P"): i += 1
+        while i < len(args):
+            if args[i] == "-D" and i + 1 < len(args): i += 2; continue
+            if args[i].startswith("-O"): i += 1; continue
+            break
+        if i < len(args) and args[i] == "--": i += 1
+        roots = []
+        while i < len(args) and args[i] not in ("!", "(", ")", ",") and not args[i].startswith("-"):
+            roots.append(args[i]); i += 1
+        for w in roots or ["."]: _mark_path_word(hits, w, cwds, home, target, rx, st)
+        return
+    takes = {"ls": ("-I", "-w", "-T", "--ignore", "--block-size", "--format", "--time-style", "--sort", "--color", "--quoting-style", "--hyperlink", "--hide", "--indicator-style", "--tabsize", "--width"),
+             "tree": ("-L", "-P", "-I", "-o", "-H", "-T", "--filelimit", "--timefmt", "--charset", "--sort", "--fromfile", "--gitignore", "--filesfrom")}[cmdword]
+    i, end = 0, False
+    while i < len(args):
+        x = args[i]
+        if not end and x == "--": end = True; i += 1; continue
+        if not end and x in takes: i += 2; continue
+        if not end and x.startswith("-") and x != "-": i += 1; continue
+        _mark_path_word(hits, x, cwds, home, target, rx, st); i += 1
+
 def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read=True):
     interp = CRED_CODE_FLAGS.get(cmdword)
+    script_pending = bool(interp) and not any(any(w == f or (f.startswith("-") and w.startswith(f) and len(w) > len(f)) for f in _code_flags(cmdword)) for w in args)
     if cmdword == "make":
         takes = ("-f", "--file", "--makefile")
         for i, w in enumerate(args):
@@ -1139,7 +1177,7 @@ def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read
             pattern_option = False
             continue
         if interp and not end_options and (w in _code_flags(cmdword) or (w.startswith(interp) and len(w) > len(interp) and k == 0)):
-            take = "code"; continue
+            script_pending = False; take = "code"; continue
         if cmdword in ("tar", "make") and w in ("-C", "--directory", "--chdir"): take = "skip"; continue
         if cmdword in CRED_SEARCH and w == "-F": continue
         if w in CRED_TAKES:
@@ -1157,7 +1195,8 @@ def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read
             continue
         first = False
         if cmdword in CRED_DEST_LAST and k == last: continue
-        _mark_path_word(hits, w, cwds, home, target, rx, st, read=read)
+        _mark_path_word(hits, w, cwds, home, target, rx, st, read=read, instance_ok=script_pending)
+        if script_pending: script_pending = False
 
 def _curl_payload_file(value, form=False):
     """curl 的数据参数里真正按文件读的那一段：-d/-F 的 @文件、-F 的 name=@文件；--data-raw/--form-string 不在这里。"""
@@ -1910,6 +1949,7 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
     elif cmdword == "install": _scan_reader_args(hits, cmdword, raws[1:], local, home, target, rx, st)
     elif cmdword == "sqlite3": _scan_sqlite_db(hits, raws[1:], local, home, target, rx, st)
     elif cmdword == "ssh-keygen": _scan_ssh_keygen_reads(hits, raws[1:], local, home, target, rx, st)
+    elif cmdword in ("ls", "find", "tree"): _scan_listing_args(hits, cmdword, raws[1:], local, home, target, rx, st)
     if mutating_plain:
         for w in raws[1:]:
             if str(w or "").startswith("-"): continue
@@ -2002,18 +2042,22 @@ def _analyze_shell_text(text, st, home, target, rx, hits, depth=0, uncertain=Fal
     tokens = _shell_tokens(text, home)
     items, _pos = _parse_shell_items(tokens)
     _analyze_block(items, st, home, target, rx, hits, uncertain, depth)
-def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None):
+def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None, instance_root=""):
     home, names = _cred_home(), _cred_home_names()
     rx, text = _cred_rx(home, names), str(cmd or "")
     target = _real(instance_config) if instance_config else ""
+    inst = _real(instance_root) if instance_root else (os.path.dirname(target) if target else "")
     coarse = shell_reads_credentials(text, cwd)
     def failclosed():
         return {"credentials": bool(coarse or rx.search(text.casefold())),
-                "instance_config": bool(target and target in text), "claude_output_write": False, "read_paths": []}
+                "instance_config": bool(target and target in text), "instance_path": bool(inst and inst in text),
+                "claude_output_write": False, "read_paths": [], "read_failed": True}
     if len(text) > 40000:
-        return {"credentials": bool(coarse), "instance_config": bool(target and target in text), "claude_output_write": False, "read_paths": []}
-    hits = {"credentials": False, "instance_config": False, "claude_output_write": False, "classify": bool(coarse),
-            "sightings": 0, "unclassified": False, "exc": set(), "read_paths": set()}
+        return {"credentials": bool(coarse), "instance_config": bool(target and target in text),
+                "instance_path": bool(inst and inst in text), "claude_output_write": False, "read_paths": [], "read_failed": True}
+    hits = {"credentials": False, "instance_config": False, "instance_path": False, "claude_output_write": False,
+            "classify": bool(coarse), "sightings": 0, "unclassified": False, "exc": set(), "read_paths": set(),
+            "read_failed": False, "_instance_root": inst}
     if read_ok is not None: hits["read_ok"] = read_ok
     try:
         st = _cwd_state(cwd)
@@ -2021,7 +2065,8 @@ def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None):
     except (ValueError, RecursionError): return failclosed()
     cred = hits["credentials"] or (hits["unclassified"] or hits["sightings"] == 0) if coarse else hits["credentials"]
     return {"credentials": bool(cred), "instance_config": hits["instance_config"],
-            "claude_output_write": hits["claude_output_write"], "read_paths": sorted(hits.get("read_paths") or ())}
+            "instance_path": bool(hits.get("instance_path")), "claude_output_write": hits["claude_output_write"],
+            "read_paths": sorted(hits.get("read_paths") or ()), "read_failed": bool(hits.get("read_failed"))}
 PATH_RULE_CAPS = {
     "fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list",
     "fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook",
@@ -2928,17 +2973,23 @@ def _shell_read_ignored(sc, cwd, cfg, inst):
         return False
     return ignored
 
-def shell_read_boundary_deny(read_paths, sc, cwd, cfg, inst):
+def shell_read_boundary_deny(shell_hits, sc, cwd, cfg, inst):
     """带范围成员的 shell 命令：读的路径在宿主上真存在、不在它看得到的范围里（工作树、仓库、已批准读范围、add_dirs、
     公共运行文件）也不在系统目录里，当场按 Read 同一口径拒绝并给出申请命令。只判解析器认出的读目标（写目标、说明文字、
     提交说明、安全 heredoc 正文不在里面）；宿主上不存在的路径放行让命令自己报没有这个文件（bwrap 箱内看不到宿主项目外
     文件，带 YB_IN_BOX=1 时不再按存在与否跳过，直接给出申请命令；箱内自己的 /tmp 不拦）；凭据、私密路径照旧由前面的
-    凭据/私密护栏拒，跳过去，不给申请命令也不透露它存不存在。忽略哪些路径只有 _shell_read_ignored 一份判法。"""
-    if not read_paths: return
+    凭据/私密护栏拒，跳过去，不给申请命令也不透露它存不存在。忽略哪些路径只有 _shell_read_ignored 一份判法。
+    解析失败（超长、嵌套过深）或有效读路径超过 256 个时 read_failed 为真：已经采集到的越界路径照旧逐个拒并给申请命令；
+    没有命中具体路径也按失败关闭拒绝，说明读边界拆不清请拆短命令。"""
+    shell_hits = shell_hits if isinstance(shell_hits, dict) else {}
+    read_paths = shell_hits.get("read_paths") or ()
+    if not read_paths and not shell_hits.get("read_failed"): return
     ignored = _shell_read_ignored(sc, cwd, cfg, inst)
-    for p in read_paths or ():
+    for p in read_paths:
+        if private_shape(p, cfg, inst, read=True): block(tr("scope.instance_path"))
         if ignored(p): continue
         block(read_boundary_deny(p, sc))
+    if shell_hits.get("read_failed"): block(tr("scope.read_boundary_unclear"))
 
 def read_boundary_ok(p, sc, cwd, cfg):
     """读边界：工作目录、项目仓库、已批准的项目外读、实例级额外工作根（add_dirs）、登记的公共运行文件，以及这次会话自己的
@@ -3070,9 +3121,9 @@ def instance_policy():
         read_ok = None
         if shell_read_boundary_on():
             read_ok = _shell_read_ignored(sc, cwd, cfg, inst)   # 最终会被忽略的路径不占 256 个 read_paths 名额，和拒绝时同一份判法
-        shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"), read_ok=read_ok)
+        shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"), read_ok=read_ok, instance_root=inst)
         if shell_hits["credentials"]: block(tr("scope.cred_bash"))
-        if shell_hits["instance_config"] or shell_hits.get("claude_output_write"): block(tr("scope.instance_path"))
+        if shell_hits["instance_config"] or shell_hits.get("instance_path") or shell_hits.get("claude_output_write"): block(tr("scope.instance_path"))
     if not paths: return shell_hits
     read = cap in ("fs.read.file", "fs.search.content", "fs.search.path") or tool in ("Read", "Grep", "Glob", "LS")
     if any(private_shape(p, cfg, inst, read) for p in paths): block(tr("scope.instance_path"))
@@ -3224,6 +3275,6 @@ if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sched) 
 # 靠钩子把 shell 改写进 bwrap 的家（agy、Devin，P1b MR6，进程带 YB_SHELL_BOX）不在这里按文本提前整拦，交给改写层的强边界挡；
 # 带范围成员（五家）的开工提示 tasks.scope_box_note 已写明项目外路径看不到或会被拦、要读怎么申请。
 if shell_read_boundary_on():
-    shell_read_boundary_deny(shell_hits.get("read_paths") or (), sc, cwd, cfg, inst)
+    shell_read_boundary_deny(shell_hits, sc, cwd, cfg, inst)
 
 ok()
