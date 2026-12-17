@@ -81,7 +81,7 @@ class ScopeGuardFixture(unittest.TestCase):
         cfg["deny_extra"] = list(rules)
         self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
 
-    def call(self, harness, native, args, scope="exec", extra=None):
+    def call(self, harness, native, args, scope="exec", extra=None, env_extra=None):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "LANG": "C.UTF-8",
                "FCB_OWNER": "1", "FCB_CONFIG": str(self.config), "YB_HOOK_LOG": str(self.hook_log)}
         if scope:
@@ -102,6 +102,8 @@ class ScopeGuardFixture(unittest.TestCase):
             data = {"hook_event_name": "PreToolUse", "tool_name": native, "tool_input": args, "cwd": str(self.repo)}
         if extra:
             data.update(extra)
+        if env_extra:
+            env.update(env_extra)
         if harness in ("claude", "zcode"):
             cmd = [sys.executable, str(self.inst / "hooks" / "agent_hook.py")]
         else:
@@ -657,6 +659,141 @@ class ScopedCredentialReadTest(ScopeGuardFixture):
             ("zcode", "Read", {"file_path": str(self.home) + "/notes.txt"}, 0),
         ]
         self.assert_rc_table(rows, "对照：home 下普通文件（不是凭据）照常放行", scope=None)
+
+    SHELL_SHAPES = (("claude", "Bash", "command"), ("zcode", "Bash", "command"), ("agy", "run_command", "CommandLine"),
+                    ("devin", "exec", "command"), ("pi", "bash", "command"))
+    SHELL_BOX_ENV = {"YB_SHELL_BOX": "/usr/bin/bwrap --ro-bind / /"}
+
+    def shell_env(self, harness):
+        return self.SHELL_BOX_ENV if harness in ("agy", "devin") else None
+
+    def shell_call(self, harness, native, key, cmd, scope="exec"):
+        return self.call(harness, native, {key: cmd}, scope=scope, env_extra=self.shell_env(harness))
+
+    def _outside_file(self, *parts):
+        p = self.work.joinpath(*parts)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("K=1\n", encoding="utf-8")
+        return p
+
+    def _apply_command(self, msg, lang):
+        pat = r"自己申请：(.+?)。申请后" if lang == "zh" else r"apply yourself: (.+?)\. After applying"
+        m = re.search(pat, msg)
+        self.assertIsNotNone(m, msg)
+        return shlex.split(m.group(1))
+
+    def test_shell_read_outside_host_path_denied_with_apply_command_for_five_harnesses(self):
+        """带范围成员用 shell 读宿主上真存在、不在工作树和已批准读范围里的路径：五家入口都当场拒绝，
+        话和 Read 被拒同口径（走 read_boundary_deny），带能照抄的 member --do set 申请命令。"""
+        plain = self._outside_file("outside-lib", "notes.md")
+        spaced = self._outside_file("外部 资料", "it's 笔记.md")
+        commands = [
+            "cat " + shlex.quote(str(plain)),
+            "cat " + shlex.quote(str(spaced)),
+            "cat ../outside-lib/notes.md",
+            "f=../outside-lib/notes.md; cat \"$f\"",
+            "cd .. && cat outside-lib/notes.md",
+        ]
+        for harness, native, key in self.SHELL_SHAPES:
+            for cmd in commands:
+                with self.subTest(harness=harness, cmd=cmd):
+                    rc, out = self.shell_call(harness, native, key, cmd)
+                    self.assertEqual(rc, 2, out[-800:])
+                    self.assertIn("member --do set", out)
+                    self.assertIn("--read", out)
+                    self.assertIn("不要交回卡住", out)
+        for harness, native, key in self.SHELL_SHAPES:
+            with self.subTest(harness=harness, apply=True):
+                rc, out = self.shell_call(harness, native, key, "cat " + shlex.quote(str(plain)))
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertIn(str(plain), out)
+
+    def test_shell_read_apply_command_quotes_spaced_chinese_apostrophe_paths(self):
+        """shell 读被拒时的申请命令和 Read 同一处加引号：路径带空格、中文、撇号时按 shell 拆开、按 --read 名单再拆一次都还原。"""
+        outside = self._outside_file("外部 资料", "it's 笔记.md")
+        cfg = json.loads(self.original_config)
+        for lang in ("zh", "en"):
+            with self.subTest(lang=lang):
+                self.config.write_text(json.dumps(dict(cfg, language=lang), ensure_ascii=False), encoding="utf-8")
+                rc, out = self.call("claude", "Bash", {"command": "cat " + shlex.quote(str(outside))}, scope="exec")
+                self.assertEqual(rc, 2, out[-800:])
+                words = self._apply_command(out, lang)
+                i = words.index("--read")
+                self.assertEqual(words[:i + 1], ["python3", str(self.inst / "tasks.py"), "member", "--do", "set", "--name", "rv", "--read"], out)
+                self.assertEqual(shlex.split(words[i + 1]), [str(outside)], out)
+                self.assertNotEqual(words[i + 1], str(outside), "里层的引号要留着给 --read 拆")
+                self.assertEqual(words[i + 2:], ["--why", "理由" if lang == "zh" else "<reason>"], out)
+
+    def test_shell_nonexistent_and_non_read_targets_allowed(self):
+        """宿主上不存在的路径照旧放行让命令自己报错；写入目标、说明文字、提交说明、安全 heredoc 里的路径、
+        系统目录、工作树和已批准范围里的路径都不误拦。"""
+        existing = self._outside_file("outside-lib", "notes.md")
+        missing = self.work / "outside-lib" / "missing-notes.md"
+        if missing.exists(): missing.unlink()
+        newfile = self.work / "outside-lib" / "written.txt"
+        for harness, native, key in self.SHELL_SHAPES:
+            with self.subTest(harness=harness, missing=True):
+                rc, out = self.shell_call(harness, native, key, "cat " + shlex.quote(str(missing)))
+                self.assertEqual(rc, 0, out[-500:])
+        rows = [
+            ("claude", "Bash", {"command": "echo hi > " + shlex.quote(str(newfile))}, 0),
+            ("claude", "Bash", {"command": "printf hi | tee " + shlex.quote(str(newfile))}, 0),
+            ("claude", "Bash", {"command": "cat > " + shlex.quote(str(newfile)) + " <<'EOF'\nsee " + str(existing) + "\nEOF\n"}, 0),
+            ("claude", "Bash", {"command": "git commit -m " + shlex.quote("see " + str(existing))}, 0),
+            ("claude", "Bash", {"command": "echo " + shlex.quote("see " + str(existing))}, 0),
+            ("claude", "Bash", {"command": "cat /etc/hosts"}, 0),
+            ("claude", "Bash", {"command": "head -1 /usr/bin/env"}, 0),
+            ("claude", "Bash", {"command": "head -1 /proc/version"}, 0),
+            ("claude", "Bash", {"command": "cat /dev/null"}, 0),
+            ("claude", "Bash", {"command": "cat " + shlex.quote(str(self.repo / "a.txt"))}, 0),
+        ]
+        self.assert_rc_table(rows, "无害读写、不存在的路径和系统目录不误拦", scope="exec")
+
+    def test_shell_read_credentials_and_private_keep_message_without_apply_or_existence_leak(self):
+        """凭据、私密路径照旧按原护栏拒，话不变：不给申请命令、不给读边界的话、不透露该文件在宿主上存不存在。"""
+        ssh = self.home / ".ssh"; ssh.mkdir(parents=True, exist_ok=True)
+        exists, missing = ssh / "id_rsa", ssh / "missing-key-zz"
+        exists.write_text("K=1\n", encoding="utf-8")
+        if missing.exists(): missing.unlink()
+        outputs = []
+        for path in (exists, missing):
+            rc, out = self.call("claude", "Bash", {"command": "cat " + shlex.quote(str(path))}, scope="exec")
+            self.assertEqual(rc, 2, out[-500:])
+            self.assertNotIn("--read", out); self.assertNotIn("读边界", out)
+            outputs.append(out)
+        self.assertEqual(outputs[0], outputs[1], "凭据拒绝不能透露宿主上文件是否存在")
+        for harness, native, key in self.SHELL_SHAPES:
+            with self.subTest(harness=harness):
+                rc, out = self.shell_call(harness, native, key, "cat " + shlex.quote(str(exists)))
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertNotIn("member --do set", out)
+        priv_dir = self.work / ".private"; priv_dir.mkdir(exist_ok=True)
+        priv_exists, priv_missing = priv_dir / "notes.md", priv_dir / "missing-notes.md"
+        priv_exists.write_text("K=1\n", encoding="utf-8")
+        if priv_missing.exists(): priv_missing.unlink()
+        outs = []
+        for path in (priv_exists, priv_missing):
+            rc, out = self.call("claude", "Bash", {"command": "cat " + shlex.quote(str(path))}, scope="exec")
+            self.assertEqual(rc, 2, out[-500:])
+            self.assertNotIn("member --do set", out); self.assertNotIn("读边界", out)
+            outs.append(out)
+        self.assertEqual(outs[0], outs[1], "私密路径拒绝不能透露宿主上文件是否存在")
+
+    def test_shell_read_approved_path_allowed_when_scope_read_has_it(self):
+        """批准后的路径写进范围-读：同一条 shell 命令放行；拒绝提示如实写明批了从新开的一轮起生效。"""
+        outside = self._outside_file("outside-lib", "approved-notes.md")
+        rc, out = self.call("claude", "Bash", {"command": "cat " + shlex.quote(str(outside))}, scope="exec")
+        self.assertEqual(rc, 2, out[-500:])
+        self.assertIn("新开的一轮", out)
+        sc = json.loads(Path(self.scope["exec"]).read_text(encoding="utf-8"))
+        sc["read"] = [str(outside)]
+        p = self.work / "scopes" / "approved.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(sc), encoding="utf-8")
+        self.scope["approved"] = str(p)
+        self.addCleanup(lambda: self.scope.pop("approved", None))
+        rc, out = self.call("claude", "Bash", {"command": "cat " + shlex.quote(str(outside))}, scope="approved")
+        self.assertEqual(rc, 0, out[-500:])
 
 
 class CredentialGuardFixture(ScopeGuardFixture):

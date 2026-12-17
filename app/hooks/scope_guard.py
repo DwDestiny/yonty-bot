@@ -1007,14 +1007,15 @@ def _command_local_cwds(words, bases, home, st=None):
             elif x.startswith("--chdir="): move(x.split("=", 1)[1])
             elif x.startswith("-C") and len(x) > 2: move(x[2:])
     return _uniq_paths(out)
-def _mark_resolved(hits, p, home, target, read=True):
+def _mark_resolved(hits, p, home, target, read=True, collect=True):
     # 读落点落在凭据里才拦；写只多拦自己这次 Claude 会话的输出（只读放行），别的凭据目录写的和主线一样放行。
     if read:
+        if collect and len(hits.setdefault("read_paths", set())) < 256: hits["read_paths"].add(p)
         if in_cred_dir(p, home, read=True): hits["credentials"] = True
     elif _own_claude_output(p, home):
         hits["claude_output_write"] = True
     if target and p == target: hits["instance_config"] = True
-def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True):
+def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect=True):
     values = _expand_shell_word(w, st, home) if st is not None else [str(w or "")]
     if values is None:
         if hits.get("classify") and ("\0" in str(w) or re.search(r"\$(?:[A-Za-z_{]|'[A-Za-z_{])", str(w))): hits["unclassified"] = True
@@ -1038,7 +1039,7 @@ def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True):
                 p = _resolve_shell_path(s, base, home, need_sep=False, links=(st or {}).get("links"))
                 if p:
                     own_output = own_output or _own_claude_output(p, home)
-                    _mark_resolved(hits, p, home, target, read=read)
+                    _mark_resolved(hits, p, home, target, read=read, collect=collect)
             if read and text_hit and not own_output: hits["credentials"] = True
 def _in_claude_projects(p, home):
     root = _real(os.path.join(home, ".claude", "projects"))
@@ -1870,7 +1871,7 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
     reader = _direct_reader(words)
     write_only = mutating_plain or in_place
     if arg_start and (reader or embedded_program):
-        for w in all_raws[:arg_start]: _mark_path_word(hits, w, local, home, target, rx, st)
+        for w in all_raws[:arg_start]: _mark_path_word(hits, w, local, home, target, rx, st, collect=False)   # 赋值前缀不是读目标
     if reader and not write_only and any(in_cred_dir(_realpath_cached(c), home, read=True) and not _own_claude_session_dir(_realpath_cached(c), home) for c in local): hits["credentials"] = True
     if cmdword == "find" and _find_exec_reads(words):
         for root in _find_root_words(words, raws): _mark_path_word(hits, root, local, home, target, rx, st)
@@ -2007,18 +2008,18 @@ def _shell_read_path_hits(cmd, cwd, instance_config=""):
     coarse = shell_reads_credentials(text, cwd)
     def failclosed():
         return {"credentials": bool(coarse or rx.search(text.casefold())),
-                "instance_config": bool(target and target in text), "claude_output_write": False}
+                "instance_config": bool(target and target in text), "claude_output_write": False, "read_paths": []}
     if len(text) > 40000:
-        return {"credentials": bool(coarse), "instance_config": bool(target and target in text), "claude_output_write": False}
+        return {"credentials": bool(coarse), "instance_config": bool(target and target in text), "claude_output_write": False, "read_paths": []}
     hits = {"credentials": False, "instance_config": False, "claude_output_write": False, "classify": bool(coarse),
-            "sightings": 0, "unclassified": False, "exc": set()}
+            "sightings": 0, "unclassified": False, "exc": set(), "read_paths": set()}
     try:
         st = _cwd_state(cwd)
         _analyze_shell_text(_scan_stdin_heredocs(hits, text, st, home, target, rx), st, home, target, rx, hits)
     except (ValueError, RecursionError): return failclosed()
     cred = hits["credentials"] or (hits["unclassified"] or hits["sightings"] == 0) if coarse else hits["credentials"]
     return {"credentials": bool(cred), "instance_config": hits["instance_config"],
-            "claude_output_write": hits["claude_output_write"]}
+            "claude_output_write": hits["claude_output_write"], "read_paths": sorted(hits.get("read_paths") or ())}
 PATH_RULE_CAPS = {
     "fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list",
     "fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook",
@@ -2895,6 +2896,33 @@ def ok(reason=""):
     elif reason: sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecisionReason": reason}}))
     sys.exit(0)
 
+_SYSTEM_DIRS_FALLBACK = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run", "/sbin", "/sys", "/usr", "/var", "/System")
+
+def _system_dirs():
+    """沙箱里本来就有的系统目录（唯一清单 wfpath.SYSTEM_DIRS；钩子沙箱里 wfpath 读不到时用内嵌兜底）。"""
+    w = _wfpath()
+    return tuple(getattr(w, "SYSTEM_DIRS", None) or _SYSTEM_DIRS_FALLBACK)
+
+def shell_read_boundary_deny(read_paths, sc, cwd, cfg, inst):
+    """带范围成员的 shell 命令：读的路径在宿主上真存在、不在它看得到的范围里（工作树、仓库、已批准读范围、add_dirs、
+    公共运行文件）也不在系统目录里，当场按 Read 同一口径拒绝并给出申请命令。只判解析器认出的读目标（写目标、说明文字、
+    提交说明、安全 heredoc 正文不在里面）；宿主上不存在的路径放行让命令自己报没有这个文件；凭据、私密路径照旧由前面的
+    凭据/私密护栏拒，跳过去，不给申请命令也不透露它存不存在。"""
+    if not read_paths: return
+    home = _cred_home()
+    sysdirs = _system_dirs()
+    w = _wfpath()
+    priv_rules = w.private_rules(cfg) if w is not None else None
+    for p in read_paths or ():
+        if not p or p == os.sep: continue
+        if any(under(p, d) for d in sysdirs): continue
+        if in_cred_dir(p, home, read=True): continue
+        if private_shape(p, cfg, inst, read=True): continue
+        if priv_rules is not None and (w.is_private(p, priv_rules) or w.named_private(p, priv_rules)): continue
+        if read_boundary_ok(p, sc, cwd, cfg): continue
+        if not os.path.exists(p): continue
+        block(read_boundary_deny(p, sc))
+
 def read_boundary_ok(p, sc, cwd, cfg):
     """读边界：工作目录、项目仓库、已批准的项目外读、实例级额外工作根（add_dirs）、登记的公共运行文件，以及这次会话自己的
     Claude 后台子任务输出/工具结果。私密、凭据、实例状态在前面已经拒了。"""
@@ -3008,13 +3036,14 @@ WRITE_CAPS = {"fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.no
 def instance_policy():
     """实例通用路径策略。 Claude 的默认/普通任务由原生 permissions 覆盖；这里不重判，保持钩子层零变化。其余范围和 harness 先过这一层。
     凭据护栏（secfix E）排在最前，任何轮次都判（主人私聊、没带范围的任务和成员、定时运行、带范围的成员都一样）：没带范围的本来就不进沙箱，
-    这里就是它们唯一的凭据边界。"""
+    这里就是它们唯一的凭据边界。返回这次 Bash 命令的解析结果（读边界后面复用同一份读路径）。"""
+    shell_hits = {}
     if cap in ("fs.search.content", "fs.search.path") and search_covers_home(paths): block(tr("scope.search_home"))
     if tool == "Bash":
         shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"))
         if shell_hits["credentials"]: block(tr("scope.cred_bash"))
         if shell_hits["instance_config"] or shell_hits.get("claude_output_write"): block(tr("scope.instance_path"))
-    if not paths: return
+    if not paths: return shell_hits
     read = cap in ("fs.read.file", "fs.search.content", "fs.search.path") or tool in ("Read", "Grep", "Glob", "LS")
     if any(private_shape(p, cfg, inst, read) for p in paths): block(tr("scope.instance_path"))
     if not read and any(in_cred_dir(p) for p in literal_paths(cwd)): block(tr("scope.instance_path"))   # 技能常是软链：落点在外面，写的还是智能体以后照做的说明
@@ -3022,6 +3051,7 @@ def instance_policy():
         if fetch_ext_hit(cwd): block(tr("scope.fetch_ext_write"))
         if any(under(p, inst) for p in paths): block(tr("scope.instance_write"))
         if any(any(under(p, w) for w in workflow_roots(cfg, inst)) for p in paths): block(tr("scope.workflow_write"))
+    return shell_hits
 
 # NUL 和控制字符先拒：钩子里的 shell 词法用 NUL 当内部哨兵，别的控制字符也不能保证拆开后和执行器看到的是同一条命令。
 if tool == "Bash" and shell_has_bad_control((data.get("tool_input") or {}).get("command", "")):
@@ -3032,7 +3062,7 @@ if upgrade_command_shape:
     block(tr("upgrade.cli_sandbox" if upgrade_command_shape == "direct" else "upgrade.cli_shape_unknown"))
 
 # 实例策略和 deny_extra 是实例级硬边界：不依赖成员有没有范围，也不等默认范围放行。
-instance_policy()
+shell_hits = instance_policy()
 if cap and extra_denied(cap, judge, cwd, cfg, failclosed=bool(harness), strict_shell=bool(harness)): block(tr("scope.deny_extra"))
 
 # 锁住的目录不能从上级目录露出来（P1b MR5 跟进项，只管非 Claude）：搜索、列目录的根盖住了被 deny_extra 锁住的目录时，能带排除就带上，带不了就拒。
@@ -3158,5 +3188,9 @@ if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap i
 if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
     for p in paths:
         if not read_boundary_ok(p, sc, cwd, cfg): block(read_boundary_deny(p, sc))
+
+# 带范围成员的 shell 读边界：读的路径在宿主上真存在、不在工作树和已批准读范围里、也不是凭据/私密/系统目录，当场按 Read 同口径拒绝（给申请命令）。
+if cap == "shell.exec" and sc.get("member") and not sched and (sc.get("enforce_read") or sc.get("profile") == "scoped"):
+    shell_read_boundary_deny(shell_hits.get("read_paths") or (), sc, cwd, cfg, inst)
 
 ok()
