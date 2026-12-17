@@ -24,7 +24,7 @@
 - `/upgrade`：主人私聊发起升级；`升级回执` 不写异常类名，要写清现在跑的版本、有没有回滚、下一步做什么。版本显示走唯一的显示函数：生成/升级实例时 `yonty-bot.json` 记 `builds`（当前提交离最后一次改 `VERSION` 的提交隔了几次主线合并，不依赖标签；浅克隆、没有 git、源码不是仓库就不写），中文写“6.0.0 之后第 20 次更新（a66f72b）”、英文写 “6.0.0 + 20 updates (a66f72b)”（1 次用单数），`builds` 0 次只写版本号，没有 `builds` 的老记录带短提交号“6.0.0（a66f72b）”；完成/失败/排队回执、`/status`、启动日志、自动更新提醒、`/updates` 都这样显示，升级回执写清从哪到哪（没有旧值只写新的）；守则抬头和写进提示词的地方不改，`diag --errors --versions` 仍按版本归类
 - 升级回执的旧提交号：升级记录没写时认 `prev`（升级前在用的 release 名），跟新的一样或取不到就只写版本号；“已批项目外权限现在跨 harness 有效”（`perms_cross_harness`）只发给从 5.4.1 以前升上来的实例
 - `/updates`：看版本更新和升级入口；`/retro`：看复盘汇总或触发复盘分析；`/decide`：看决策点模式和退回统计；`/persona`：看常驻提示词清单
-- `/listen`：旁听开关的默认命令写法（实例可配置）；只有主人能改，而且只在群里算命令：主人在群里发 `/listen`、`/listen status` 看这个群开没开，`/listen on`、`/listen off` 开关，都由服务直接答（不起模型）。群友在群里发这几种写法回「/listen 只有主人能改。」；私聊里发不当命令。旁听判断问后端时带的守则“群聊旁听”一节按实例语言认（标题词登记在 `app/i18n.py`，中英两种节都认；`tests/test_ambient.py` 的 `AmbientJudgeLanguage`）
+- `/listen`：旁听开关的默认命令写法（实例可配置）；只有主人能改，而且只在群里算命令：主人在群里发 `/listen`、`/listen status` 看这个群开没开，`/listen on`、`/listen off` 开关，都由服务直接答（不起模型）。群友在群里发这几种写法回「/listen 只有主人能改。」；私聊里发不当命令。旁听判断问后端时带的守则“群聊旁听”一节按实例语言认（标题词登记在 `app/i18n.py`，中英两种节都认；`tests/test_ambient.py` 的 `AmbientJudgeLanguage`）。旁听判断选有 `structured_output` 的一家：agy 走 stream-json 时有（零工具单轮带官方 `--json-schema`，只认交回的 `structured_output`；只回一段话的老版本不插话），`tasks.agents.agy.transport` 写 `acp` 时没有、自动关旁听（`tests/test_noclaude_chat.py` 的 `AgyOnlyChatTest`）
 - 英文界面按英文语法落地：带数量的词按单复数（`/retro`、定时、项目、权限等），引号统一；打断通知的抬头带原因；开工、完成、卡住这些回报的标题用真正对应节点的标题（对话轮代收了下级回报时写下级那件的标题），空标题记录进「最近结束」不留逗号前空格
 - 共同规矩：斜杠命令由服务直接回答，不调模型（不花额度）；多数主人命令只在主人私聊里算数
 
