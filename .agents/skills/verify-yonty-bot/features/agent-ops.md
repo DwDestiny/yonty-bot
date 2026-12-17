@@ -14,6 +14,7 @@
 - 收件格命令的成员引用和成批落盘：`handoff --to`、`dispatch --member`、`schedule --to` 可以写 `/members` 当前显示的新名字，收下时服务换成成员键；改名前的旧名字按「没有在岗的成员」拒。一批里有一条认不出或校验不过，整批都没收；落盘失败（盘满、写不进）也一条都不进内存和盘，回执说清，下一次写盘好了照旧收；收件格（`turn_marks`）收到字段不是文字的记录（命令名、正文、请求号在 JSON 里写成了对象或数字）和不是 JSON 对象的请求也当场退回，回执说清第几条、哪个字段，不带 Python 报错原文；校验不过拒写的原因带回执（管任务命令里状态转换被拒写明是哪件、从什么变成什么），别的异常只进日志
 - 命令行身份只按服务认出的链路算：任务单元按 cgroup、MainPID、InvocationID 和当前轮次一起核对（同名单元、写 cgroup.procs、单元退出后再起同名都冒充不了）；macOS 或没有 systemd 的 Linux 回退到独立进程组，由 bridge 登记 runner 后沿父进程认。`tasks.identity_fallback` 的 auto 只在非 systemd 机器和测试里按环境变量兜底，兜底也不带主人身份；服务在线但 `whoami` 没回话就是认不出，不落回按本进程猜。测试：`tests/test_identity.py` 的 `IdentityTest`、`UnitIdentityTest`，`tests/test_tasks.py` 的 `AskBridgeTimeoutTest.test_whoami_timeout`
 
+- `tasks.py diag --errors` 归类边界：十六进制哈希、UUID 紧挨汉字（如“负责人是abc12345已处理”）也认得出，边界只看英文字母数字下划线、归一成 `<hash>`；普通英文单词不受影响
 ## 怎么到这里（用户的角度）
 
 - 主人不直接记这些命令：主人在私聊里派活、叫停、让主控诊断或读文档；主控、成员和任务里的智能体照产品说明跑对应 `tasks.py` 命令，服务当场办或写进收件格
