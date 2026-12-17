@@ -19,7 +19,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = T('智能体换回 Claude。')   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "in_group", "can_see", "initiator_can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "private_origin_task", "private_origin_ref", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "in_group", "can_see", "initiator_can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "private_origin_task", "private_origin_ref", "private_origin_node", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -724,28 +724,39 @@ def private_origin_task(t):
     return bool(isinstance(t, dict) and tasks.origin_place(t.get("origin"), t)["chat_type"] == "p2p")
 
 
+REF_SUBS = ("brief", "info", "diff", "cancel", "redo", "clean", "close", "reassign", "void", "move")   # /task 子命令：紧跟在后面的那一个参数是任务编号
+
+
 def _detail_number(text):
-    """带编号的明细命令里要写哪个任务编号；不是明细命令返回空串。"""
+    """带编号的明细命令、带编号的操作命令里写的是哪个任务编号；不是这类命令返回空串。
+    操作命令（/task cancel|redo|clean|close|reassign|void|move 短名#N、/approve 短名#N、/reject 短名#N）后面还可以跟别的参数（oN、原因、--to 成员、文件名），
+    只认子命令后面那一个编号：群里对私聊起源的任务做这些操作和看明细同一个口径。"""
     parts = text.split()
     if br.slash_matches(text, "tree") and len(parts) == 2 and tasks.parse_ref(parts[1]): return parts[1]
     if br.slash_matches(text, "why") and len(parts) in (2, 3) and tasks.parse_ref(parts[1]): return parts[1]
     if br.slash_matches(text, "task"):
         arg = parts[1:]
         if len(arg) == 1 and tasks.parse_ref(arg[0]): return arg[0]
-        if len(arg) >= 2 and arg[0] in ("brief", "info", "diff") and tasks.parse_ref(arg[1]): return arg[1]
+        if len(arg) >= 2 and arg[0] in REF_SUBS and tasks.parse_ref(arg[1]): return arg[1]
+    if any(br.slash_matches(text, c) for c in ("approve", "reject")) and len(parts) == 2 and tasks.parse_ref(parts[1]): return parts[1]
     return ""
+
+
+def private_origin_node(t):
+    """这件任务本身，或者它所在的需求根，是不是私聊里发起的。"""
+    root = tasks.root_task(t) if t and not tasks.is_need_root(t) else t
+    return bool(t and (br.private_origin_task(t) or (root and br.private_origin_task(root))))
 
 
 def private_origin_ref(ref_text):
     """这个编号指的任务，或者它所在的需求根，是不是私聊里发起的。群里看明细的指路（group_detail）和主控代跑的 need、tree 读操作（bridge_marks）共用。"""
     t, cands = tasks.resolve(ref_text, tasks.all_tasks())
-    root = tasks.root_task(t) if t and not tasks.is_need_root(t) else t
-    return bool(t and (br.private_origin_task(t) or (root and br.private_origin_task(root))))
+    return br.private_origin_node(t)
 
 
 def group_detail(ev, owner, text):
-    """主人在群里发的明细命令：清单类不带参数或只写 list 挡回私聊；带编号的明细若任务是私聊起源，只回一句指路。
-    不是这种返回 None。"""
+    """主人在群里发的明细命令、带编号的操作命令：清单类不带参数或只写 list 挡回私聊；带编号的若任务是私聊起源（这件或它所在的需求根），
+    只回一句指路，不执行、不回显编号。不是这种返回 None。"""
     if not owner or ev.get("chat_type") == "p2p": return None
     parts = text.split()
     ref_text = _detail_number(text)
@@ -1500,6 +1511,7 @@ def task_approve(ev, yes, s):
         t = wait[0] if len(wait) == 1 else None
         if not t: return br.ambiguous(s, cands, br.in_group(ev))
     if not t: return T('没有这个任务。')
+    if br.in_group(ev) and br.private_origin_node(t): return tasks.tr("task.private_origin_group")   # 只写了号、同号里只有私聊起源的那件在等批：群里的候选不列它，也不替它批、不回显编号
     n, tid = tasks.ref(t), t["id"]
     if t.get("perm"): return br.perm_decide(t["perm"], "once" if yes else "deny", br.OWNER_NAME)   # 4.1：走权限请求
     if t["status"] != "pending": return T('{0} 现在是“{1}”，不用批。', n, tasks.LABEL.get(t['status']))

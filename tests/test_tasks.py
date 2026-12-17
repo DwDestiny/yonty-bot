@@ -3352,6 +3352,41 @@ class PrivateOriginDetailTest(unittest.TestCase):
         self.assertIn('群里派的活', self.group_cmd(f'/task {r}'))
         self.assertNotEqual('这件是私聊里派的，到私聊里看。', self.group_cmd(f'/why {r}'))
 
+    def test_private_origin_numbered_actions_bounce_in_group(self):
+        """主人在群里对私聊起源的任务发带编号的操作命令（/task cancel|redo|clean|close|reassign|void|move、/approve、/reject）：一律挡回私聊，
+        不执行、不回显私聊编号和新节点编号；群里起源的照常执行，主人回到私聊照常能操作。"""
+        priv = self.e.task(title='私聊里的标题', brief='私聊任务书SECRET', owner=True)
+        r, n = self.t.ref(priv), len(self.t.all_tasks())
+        st0 = self.t.load(priv['id'])['status']
+        cmds = (f'/task cancel {r}', f'/task redo {r}', f'/task clean {r}', f'/task clean {r} archive', f'/task close {r}', f'/task reassign {r} --to x',
+                f'/task void {r} o1 原因', f'/task move {r} o1 new')
+        for cmd in cmds + (f'/approve {r}', f'/reject {r}'):
+            with self.subTest(task_command=cmd):
+                out = self.group_cmd(cmd)
+                self.assertEqual('这件是私聊里派的，到私聊里看。', out); self.assertNotIn('私聊里的标题', out)
+        for cmd in (f'/approve {r}', f'/reject {r}'):   # 这两条先进服务命令（perm_command）
+            with self.subTest(service_command=cmd):
+                self.assertEqual('这件是私聊里派的，到私聊里看。', self.b.service_command(self.e.ev(cmd, chat='oc_g', chat_type='group')))
+        self.assertEqual((self.t.load(priv['id'])['status'], len(self.t.all_tasks())), (st0, n), '一件都没被执行，也没有新建节点')
+        self.assertNotIn(r, str(self.e.enq))
+        grp = self.e.task(title='群里派的活', owner=True, chat='oc_g', chat_type='group')
+        self.assertIn('停了', self.group_cmd(f'/task cancel {self.t.ref(grp)}'), '群里起源的照常执行')
+        self.assertIn('停了', self.b.task_command(self.e.ev(f'/task cancel {r}', chat='oc_p', chat_type='p2p')), '主人回到私聊照常能取消')
+
+    def test_private_origin_pending_task_is_not_approved_by_bare_number_in_group(self):
+        """/approve 只写了号、同号里有私聊起源的那件在等批：群里的候选不列它，也不替它批、不回显编号；主人私聊里照旧能批。"""
+        priv = self.e.task(title='私聊里等批', owner=True, status='pending')
+        grp = self.e.task(title='群里派的活', owner=True, chat='oc_g', chat_type='group')
+        num = str(self.t.parse_ref(self.t.ref(priv))[1])
+        real = self.t.resolve
+        same_number = lambda s, pool=None: (None, [grp, priv]) if str(s).lstrip('#') == num else real(s, pool)   # noqa: E731  两个项目同号：只写号时有歧义
+        self.t.resolve = same_number; self.addCleanup(setattr, self.t, 'resolve', real)
+        for cmd in (f'/approve #{num}', f'/reject {num}'):
+            with self.subTest(cmd=cmd): self.assertEqual('这件是私聊里派的，到私聊里看。', self.group_cmd(cmd))   # 只写号的审批不走服务命令，直接进 task_command
+        self.assertEqual(self.t.load(priv['id'])['status'], 'pending', '没有替它批')
+        self.t.resolve = real
+        self.assertIn('批了', self.b.task_command(self.e.ev(f'/approve {num}', chat='oc_p', chat_type='p2p')), '主人私聊里照旧能批')
+
     def test_undo_in_group_leaves_private_need_roots_alone(self):
         """/undo 在群里只写动词：不碰私聊里发起的需求根的原话，也不把那句私聊原话交给群里的主控；群里发起的需求根照旧能撤。"""
         ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
