@@ -598,7 +598,7 @@ def _sandbox(t, inst=True):
     for w in tk.T.get("sandbox_write") or []:   # 实例配置里额外给定时运行写的目录（构建缓存之类）
         w = tk._rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
     a += sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + link_args + cover   # 软链先重建、私密后盖：冲突时私密边界赢，工具宁可不可用
-    if ag.boxed: return a + ag.binds(tk._me(), t) + ["--remount-ro", st, "--remount-ro", tk.ROOT]   # 别家的智能体看不到 Claude 的登录态和会话
+    if ag.boxed: return a + ag.binds(tk._me(), t) + ["--setenv", "YB_IN_BOX", "1", "--remount-ro", st, "--remount-ro", tk.ROOT]   # 别家的智能体看不到 Claude 的登录态和会话
     rf = tk.rules_for_task(t)   # 拼了常驻提示词的守则在 state/prompts/，state 盖掉了，单独放回（#103）
     if rf != tk.RULES and os.path.isfile(rf): a += ["--ro-bind", rf, rf]
     own = tk.transcript_dir(wt); os.makedirs(own, exist_ok=True)
@@ -607,7 +607,7 @@ def _sandbox(t, inst=True):
     prior = [tk.transcript_dir(x["worktree"]) for x in tk.all_tasks() if x["id"] != t["id"] and x.get("worktree") and same(x)]
     a += sum((["--ro-bind", p, p] for p in dict.fromkeys(prior) if os.path.isdir(p)), [])   # 同一个定时任务、同一个成员之前的运行：分叉、续接要读
     # 最后把盖在实例目录和 state 上的 tmpfs 变只读：放不进假的模块文件让钩子导入；箱里写状态直接报错，不会“写成了”其实没人看见
-    return a + ["--bind", own, own, "--remount-ro", st, "--remount-ro", tk.ROOT]
+    return a + ["--bind", own, own, "--setenv", "YB_IN_BOX", "1", "--remount-ro", st, "--remount-ro", tk.ROOT]
 
 
 def probe_box(scope_path, repo=None, files=()):

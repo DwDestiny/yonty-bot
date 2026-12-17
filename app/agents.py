@@ -1151,6 +1151,7 @@ def zero_turn(tk, choice, prompt, schema=None):
         cmd, stdin, why = ag.zero_chat(tk, ws, prompt, model, effort, tk.rules_for(), hl, schema)
         if why: raise RuntimeError(why)
         env = dict(tk.hook_env(False, False, ""), **ag.zero_env(model, hl))
+        if not (name == "agy" and schema and ag.transport() != "acp"): env.pop("YB_AGY_SCHEMA", None)   # 外部继承来的不许漏进非带 schema 的轮
         try: out, text, rc, tail = zero_launch(cmd, stdin, env, ag.chat_stream(model, hl, 80), ws, limit, name)
         except OSError as e: raise RuntimeError(f"{name} did not start: {e}")
     if not out or out.get("is_error") or rc: raise RuntimeError((tail or "")[-300:] or f"{name} exit code {rc}")

@@ -2705,5 +2705,7 @@
   "新版 Claude Code 的缓存检查没测成，没换。": "The cache check of the new Claude Code could not be completed, so it was not switched. ",
   "Claude Code {0} → {1}（参数、护栏自检和缓存检查都过了）": "Claude Code {0} -> {1} (flags, guard self-check and cache check passed)",
   "，要做护栏自检和缓存检查，几分钟。": ", it runs the guard self-check and the cache check, which takes a few minutes.",
-  "输出里有一行不是 JSON：{0}": "One line of the output is not JSON: {0}"
+  "输出里有一行不是 JSON：{0}": "One line of the output is not JSON: {0}",
+  "项目设了验收用 {0}，但它现在不可用（{1}），这次验收用 Claude。": "the project is configured to use {0} for acceptance, but it is currently unavailable ({1}); this acceptance uses Claude.",
+  "accept_agent={0} 现在不可用（{1}），用 Claude": "accept_agent={0} is currently unavailable ({1}); using Claude"
 }

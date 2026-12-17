@@ -750,6 +750,58 @@ class ScopedCredentialReadTest(ScopeGuardFixture):
                 self.assertNotEqual(words[i + 1], str(outside), "里层的引号要留着给 --read 拆")
                 self.assertEqual(words[i + 2:], ["--why", "理由" if lang == "zh" else "<reason>"], out)
 
+    def test_shell_read_in_box_hidden_host_path_denied_with_apply_command(self):
+        """bwrap 箱内（YB_IN_BOX=1）看不到未挂载的宿主项目外文件：os.path.exists 为假也照样拒绝并给申请命令；
+        箱内自己的 /tmp、工作树内不存在的文件不拦；凭据、私密路径照旧按原护栏拒且不给申请命令。"""
+        outside = "/home/fake-outside/notes.md"
+        self.assertFalse(os.path.exists(outside))
+        for harness, native, key in (("claude", "Bash", "command"), ("zcode", "Bash", "command"), ("pi", "bash", "command")):
+            with self.subTest(harness=harness, outside=True):
+                rc, out = self.call(harness, native, {key: "cat " + shlex.quote(outside)}, scope="exec", env_extra={"YB_IN_BOX": "1"})
+                self.assertEqual(rc, 2, out[-800:])
+                self.assertIn("member --do set", out)
+                self.assertIn("--read", out)
+                self.assertIn(outside, out)
+            with self.subTest(harness=harness, tmp=True):
+                rc, out = self.call(harness, native, {key: "cat /tmp/scratch.txt"}, scope="exec", env_extra={"YB_IN_BOX": "1"})
+                self.assertEqual(rc, 0, out[-500:])
+            with self.subTest(harness=harness, worktree_missing=True):
+                missing = str(self.repo / "missing-in-box.txt")
+                rc, out = self.call(harness, native, {key: "cat " + shlex.quote(missing)}, scope="exec", env_extra={"YB_IN_BOX": "1"})
+                self.assertEqual(rc, 0, out[-500:])
+            ssh = self.home / ".ssh"; ssh.mkdir(parents=True, exist_ok=True)
+            cred = ssh / "id_rsa"
+            if not cred.exists(): cred.write_text("K=1\n", encoding="utf-8")
+            with self.subTest(harness=harness, credentials=True):
+                rc, out = self.call(harness, native, {key: "cat " + shlex.quote(str(cred))}, scope="exec", env_extra={"YB_IN_BOX": "1"})
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertNotIn("--read", out); self.assertNotIn("读边界", out)
+            priv = self.work / ".private"
+            priv.mkdir(exist_ok=True)
+            pfile = priv / "notes.md"
+            if not pfile.exists(): pfile.write_text("K=1\n", encoding="utf-8")
+            with self.subTest(harness=harness, private=True):
+                rc, out = self.call(harness, native, {key: "cat " + shlex.quote(str(pfile))}, scope="exec", env_extra={"YB_IN_BOX": "1"})
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertNotIn("member --do set", out); self.assertNotIn("读边界", out)
+
+    def test_shell_read_256_worktree_paths_do_not_hide_outside_path(self):
+        """工作树内 256 个不同文件不占满 read_paths 名额：第 257 个项目外文件仍被收进读路径、拒绝并给申请命令。"""
+        outside = self._outside_file("outside-lib", "beyond-256.md")
+        d = self.repo / "many"
+        d.mkdir(exist_ok=True)
+        self.addCleanup(shutil.rmtree, d, True)
+        names = []
+        for i in range(256):
+            f = d / ("f%d.txt" % i)
+            f.write_text("K=1\n", encoding="utf-8")
+            names.append("many/f%d.txt" % i)
+        cmd = "cat " + " ".join(shlex.quote(x) for x in names) + " " + shlex.quote(str(outside))
+        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec")
+        self.assertEqual(rc, 2, out[-800:])
+        self.assertIn("member --do set", out)
+        self.assertIn(str(outside), out)
+
     def test_shell_nonexistent_and_non_read_targets_allowed(self):
         """宿主上不存在的路径照旧放行让命令自己报错；写入目标、说明文字、提交说明、安全 heredoc 里的路径、
         系统目录、工作树和已批准范围里的路径都不误拦。"""

@@ -62,6 +62,17 @@ class SandboxTest(unittest.TestCase):
         return subprocess.run(a + ['sh', '-c', cmd], cwd=t['worktree'], capture_output=True, text=True, timeout=60,
                               env=self.t.run_env(t))
 
+    def test_in_box_env_marker_only_for_process_sandbox(self):
+        """进程与钩子跑的沙箱（inst=True）在 --remount-ro 之前带 --setenv YB_IN_BOX 1；钩子改写 shell 的 shell_box（inst=False）不带。"""
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        i = a.index("--setenv")
+        self.assertEqual(a[i:i + 3], ["--setenv", "YB_IN_BOX", "1"])
+        self.assertLess(i, a.index("--remount-ro"))
+        sb = self.t.shell_box(self.run_)
+        self.assertTrue(sb, self.t.box_why(self.run_))
+        self.assertNotIn("YB_IN_BOX", sb)
+
     def test_tmp_and_run_user_are_isolated(self):
         sock = Path('/tmp') / f'yb-{uuid.uuid4().hex[:8]}'; sock.write_text('x'); self.addCleanup(sock.unlink)
         r = self.box(f'test -e {sock} && echo SEEN || echo GONE; ls /run/user | wc -l')
