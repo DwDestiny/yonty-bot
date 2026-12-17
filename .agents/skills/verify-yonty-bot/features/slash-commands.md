@@ -1,6 +1,7 @@
 # 斜杠命令
 
 > 1.5.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: slash-commands, help, task-clean-archive, task-detail, status-errors, upgrade-receipt, group-private-ops, structured-output, private-origin-detail, untitled-node-title -->
 
 ## 子功能
 

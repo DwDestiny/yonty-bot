@@ -1,6 +1,7 @@
 # 公开仓库可见性缓存：任务开工时后台刷新
 
 > 1.0.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: repo-visibility, visibility-cache, mr-large-body-scan, mr-body-limit, push-scan-cap, visibility-query -->
 
 ## 子功能
 

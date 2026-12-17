@@ -1,6 +1,7 @@
 # 主控私聊的常驻进程
 
 > 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+<!-- covers: keepalive, prime, turn-ms, chat-session-cache, warm-compact, prime-failure, upgrade-label -->
 
 ## 子功能
 

@@ -1,6 +1,7 @@
 # 菜谱（个人场景）
 
 > 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+<!-- covers: recipes, recipe-schedules, recipe-revoke -->
 
 ## 子功能
 

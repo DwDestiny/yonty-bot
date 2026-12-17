@@ -1,6 +1,7 @@
 # 任务来源缺字段时的回报去处
 
 > 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+<!-- covers: origin, origin-funnel, origin-channel-fallback -->
 
 ## 子功能
 

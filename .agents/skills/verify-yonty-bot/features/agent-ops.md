@@ -1,6 +1,7 @@
 # 智能体办事命令
 
 > 1.2.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: agent-ops, agent-commands, agent-diag, diag-hash-boundary, identity, batch, need, tree, cleanup, outbox-envelope, handover-wip -->
 
 ## 子功能
 

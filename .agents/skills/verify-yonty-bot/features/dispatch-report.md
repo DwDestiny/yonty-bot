@@ -1,6 +1,7 @@
 # 私聊派活到任务回报（主线）
 
 > 1.2.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: dispatch-report, dispatch-title, handback-commit, unverified-note, heredoc-handback, write-private-target, zero-request-failure, agy-handback-cwd, lead-direct -->
 
 ## 子功能
 

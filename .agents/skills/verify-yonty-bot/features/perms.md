@@ -1,6 +1,7 @@
 # 权限请求三选项
 
 > 1.5.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: perms, permission-requests, perm-timeout-late-click, public-post-guard, mr-public-scan, push-scan, scrub, scrub-appid-email, credential-guard, claude-readable-notes, guard-replay, permission-denial-text, allow-extra, command-guard, rules-language -->
 
 ## 子功能
 

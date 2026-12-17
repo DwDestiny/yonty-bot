@@ -1,6 +1,7 @@
 # 外部事件和盯着的工作
 
 > 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+<!-- covers: webhook, webhook-400, webhook-hooks, webhook-watch, webhook-hmac, webhook-config -->
 
 ## 子功能
 

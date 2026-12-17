@@ -1,6 +1,7 @@
 # ctl 验证工具：子命令一览
 
 > 1.0.0 · 2026-12-13 · 维护：Yonty Bot contributors
+<!-- covers: ctl-tooling, ctl-start, ctl-say, ctl-tick, ctl-doctor, ctl-stop, ctl-hook, ctl-task-cmd, ctl-prime, ctl-matched-zero -->
 
 ## 子功能
 

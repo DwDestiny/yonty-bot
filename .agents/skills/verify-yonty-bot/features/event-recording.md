@@ -1,6 +1,7 @@
 # 渠道事件形状录制和回放
 
 > 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
+<!-- covers: event-recording, recording-rotation, shape-export, shape-replay -->
 
 ## 子功能
 

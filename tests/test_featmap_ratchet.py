@@ -420,6 +420,108 @@ def features_full_text():
     return '\n'.join(p.read_text(encoding='utf-8') for p in sorted(FEATURES.glob('*.md')))
 
 
+COVERS_RE = re.compile(r'^<!--\s*covers:\s*(.*?)\s*-->\s*$')
+COVER_TOKEN_RE = re.compile(r'^[a-z0-9][a-z0-9._-]*$')
+
+
+def feature_covers(feature_root=FEATURES):
+    """每份功能地图（除 README）顶部的 covers: 语义登记。返回 ({文件名: [主题]}, [错误文字])。
+    格式固定为标题下元信息块里一行 <!-- covers: 主题, 主题 -->，主题只写小写字母数字和 ._-，不能重复、不能空壳。"""
+    root = Path(feature_root)
+    out, errors, seen = {}, [], {}
+    for path in sorted(root.glob('*.md')):
+        if path.name == 'README.md': continue
+        lines = path.read_text(encoding='utf-8').splitlines()
+        found = []
+        for lineno, line in enumerate(lines, 1):
+            m = COVERS_RE.match(line.strip())
+            if m: found.append((lineno, m.group(1)))
+        if len(found) != 1:
+            errors.append(f'{path.name}：要正好一行 <!-- covers: 主题, … -->（现在 {len(found)} 行）')
+            continue
+        lineno, raw = found[0]
+        if lineno > 12:
+            errors.append(f'{path.name}:{lineno}：covers 要写在标题下的固定元信息块里（前 12 行内）')
+        topics = [x.strip() for x in raw.split(',') if x.strip()]
+        if not topics:
+            errors.append(f'{path.name}:{lineno}：covers 是空壳，至少声明一个负责的主题')
+            continue
+        bad = [x for x in topics if not COVER_TOKEN_RE.match(x)]
+        if bad:
+            errors.append(f'{path.name}:{lineno}：covers 主题格式不对（{bad}），只写小写字母数字和 ._-')
+        for topic in topics:
+            if topic in seen and seen[topic] != path.name:
+                errors.append(f'{path.name}:{lineno}：covers 主题 {topic} 已被 {seen[topic]} 认领，专属主题不能跨文件重复')
+            else:
+                seen[topic] = path.name
+        out[path.name] = topics
+    return out, errors
+
+
+def all_covers(feature_root=FEATURES):
+    covers, _errors = feature_covers(feature_root)
+    return {t for ts in covers.values() for t in ts}
+
+
+def trace_markers_in_subject(marker, feature_root=FEATURES):
+    """命令/配置键在任意地图的“## 子功能”里精确出现：斜杠命令和 tasks.py 子命令认反引号标记，配置键认正文里的完整词。"""
+    root = Path(feature_root)
+    for path in sorted(root.glob('*.md')):
+        body = subject_section(path)
+        if marker.startswith('/') or marker.startswith('tasks.py '):
+            if has_marker(body, marker): return True
+        elif re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(marker) + r'(?![A-Za-z0-9_.-])', body):
+            return True
+    return False
+
+
+def changelog_entry_markers(entry):
+    """CHANGELOG 条目里能拿来精确对账的标识：/斜杠命令、tasks.py 子命令、点分或下划线配置键/标识，以及纯主题词。
+    普通函数名这类泛化反引号词不直接认成命令面；只有它正好是某份地图 covers 里声明的专属主题才算命中。"""
+    out = []
+    for tok in re.findall(r'`([^`]+)`', entry):
+        t = tok.strip()
+        if len(t) < 2: continue
+        m = re.match(r'^(/[A-Za-z][A-Za-z0-9_-]*)', t)
+        if m:
+            out.append(('command', m.group(1))); continue
+        m = re.match(r'^tasks\.py\s+([A-Za-z0-9_-]+)(?:\s+--do\s+([A-Za-z0-9_-]+))?', t)
+        if m:
+            out.append(('command', f'tasks.py {m.group(1)}' + (f' --do {m.group(2)}' if m.group(2) else ''))); continue
+        if re.fullmatch(r'[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)+', t):
+            out.append(('key', t)); continue
+        if re.fullmatch(r'[a-z0-9][a-z0-9._-]*', t):
+            out.append(('topic', t))
+    return out
+
+
+def unreleased_missing(feature_root=FEATURES, entries=None, anchors=None, exempt=None):
+    """CHANGELOG 未发布段对账：条目里的命令/配置键要在某份地图“## 子功能”里精确出现，或主题正好在该地图 covers 登记里；
+    没有可对账标识的条目必须由 CHANGELOG_ANCHORS 登记一个在 covers 或“## 子功能”里真正出现的关键词，或写明不改用户可见行为/登记例外。
+    返回找不到出处的条目列表（不改用户可见行为的和例外不算）。"""
+    root = Path(feature_root)
+    covers = all_covers(root)
+    anchors = CHANGELOG_ANCHORS if anchors is None else anchors
+    exempt = CHANGELOG_EXEMPT if exempt is None else exempt
+    entries = changelog_unreleased_entries() if entries is None else entries
+    missing = []
+    for entry in entries:
+        if '不改用户可见行为' in entry: continue
+        if entry in exempt: continue
+        hit = False
+        for kind, val in changelog_entry_markers(entry):
+            if kind == 'command' and trace_markers_in_subject(val, root): hit = True; break
+            if kind == 'key' and (val in covers or trace_markers_in_subject(val, root)): hit = True; break
+            if kind == 'topic' and val in covers: hit = True; break
+        if not hit:
+            for prefix, anchor in anchors.items():
+                if not entry.startswith(prefix): continue
+                if anchor in covers or trace_markers_in_subject(anchor, root): hit = True; break
+        if not hit:
+            missing.append(f'{entry[:60]}：把这项功能的条目（带命令、配置键或声明的 covers 主题）写进 features/ 对应文件的“## 子功能”或 covers；条目没有可对账标识时在 CHANGELOG_ANCHORS 按开头登记一个在 covers 或子功能里出现的关键词；确不改用户可见行为的在条目里写明或登记 CHANGELOG_EXEMPT')
+    return missing
+
+
 def ctl_subcommands():
     """ctl 的子命令面：argparse 登记表是唯一来源，测试不抄一份。"""
     src = (ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'ctl').read_text(encoding='utf-8')
@@ -470,7 +572,9 @@ CONFIG_KEY_EXEMPT_BASELINE = len(CONFIG_KEY_EXEMPT)   # 只许减
 
 # CHANGELOG 条目的关键词锚：条目本身没有反引号锚（命令、配置键）时，按条目开头登记一个地图里必须找得到的关键词。
 # 锚必须在功能地图全文里真的出现，所以这不是自证：地图没写这个功能，锚就跟着红。
-CHANGELOG_ANCHORS = {}
+CHANGELOG_ANCHORS = {
+    '上一条在真实的 agy 1.5.32': 'structured_output',
+}
 
 # CHANGELOG 条目例外：确实不改用户可见行为、又不便在条目里写明（极少见），登记理由，条数只许减。
 CHANGELOG_EXEMPT = {}
@@ -495,25 +599,51 @@ class FeatureLayerRatchet(unittest.TestCase):
 
     def test_changelog_unreleased_entries_traceable(self):
         """CHANGELOG [未发布] 每一条：反引号锚或登记锚至少一个能在功能地图全文找到；不改用户可见行为的条目写明这句话或登记例外。"""
-        body = features_full_text()
-        missing = []
-        for entry in changelog_unreleased_entries():
-            if '不改用户可见行为' in entry: continue
-            toks = [t for t in re.findall(r'`([^`]+)`', entry) if len(t) >= 2]
-            hit = any(t in body for t in toks)
-            if not hit:
-                for prefix, anchor in CHANGELOG_ANCHORS.items():
-                    if entry.startswith(prefix) and anchor in body: hit = True; break
-            if not hit and entry in CHANGELOG_EXEMPT: continue
-            if not hit:
-                missing.append(f'{entry[:60]}：把这项功能的条目（带反引号命令或配置键）写进 features/ 对应文件；条目没有反引号锚时在 CHANGELOG_ANCHORS 按开头登记地图里有的关键词；确不改用户可见行为的在条目里写明或登记 CHANGELOG_EXEMPT')
-        self.assertEqual([], missing, 'CHANGELOG 未发布段有找不到功能地图出处的条目：\n' + '\n'.join(missing))
+        missing = unreleased_missing()
+        self.assertEqual([], missing, 'CHANGELOG 未发布段有找不到功能地图出处的条目：\n' + '\n'.join(unreleased_missing()))
         live = changelog_unreleased_entries()
         stale = sorted(k for k in CHANGELOG_EXEMPT if k not in live)
         self.assertEqual([], stale, 'CHANGELOG_EXEMPT 里有未发布段已经没有的死登记')
         self.assertLessEqual(len(CHANGELOG_EXEMPT), CHANGELOG_EXEMPT_BASELINE, 'CHANGELOG 例外只许减')
         stale_a = sorted(k for k in CHANGELOG_ANCHORS if not any(e.startswith(k) for e in live))
         self.assertEqual([], stale_a, 'CHANGELOG_ANCHORS 里有对不上未发布段条目的死登记：' + ', '.join(stale_a))
+        dead_a = sorted(k for k, a in CHANGELOG_ANCHORS.items()
+                        if not (a in all_covers() or trace_markers_in_subject(a)))
+        self.assertEqual([], dead_a, 'CHANGELOG_ANCHORS 里的锚在 covers 和“## 子功能”都找不到：' + ', '.join(dead_a))
+
+    def test_feature_maps_declare_unique_covers(self):
+        """每份功能地图（除 README）标题下都要有非空 covers: 语义登记行；专属主题不能跨文件重复认领，也不准留空壳。"""
+        covers, errors = feature_covers()
+        expected = {p.name for p in FEATURES.glob('*.md') if p.name != 'README.md'}
+        self.assertEqual(expected, set(covers), '有功能地图缺 covers 或漏扫')
+        self.assertEqual([], errors, 'covers 登记表有错：\n' + '\n'.join(errors))
+        for name, topics in covers.items():
+            self.assertTrue(topics, f'{name} covers 是空壳')
+        self.assertIn('covers:', (FEATURES / 'README.md').read_text(encoding='utf-8'), 'features/README.md 要写明 covers 约定')
+
+    def test_changelog_trace_is_semantic_not_generic_word_hit(self):
+        """反例：CHANGELOG 条目只有一个泛化函数名，它只在旧正文里出现（不在 covers、不在“## 子功能”），新棘轮要抓出来；
+        同一词登记进 covers 或子功能后才放行。"""
+        import shutil
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for path in FEATURES.glob('*.md'): shutil.copy(path, root / path.name)
+            (root / 'perms.md').write_text((root / 'perms.md').read_text(encoding='utf-8') + '\n\n`post_private_hits` 只在旧正文提过。\n', encoding='utf-8')
+            entry = '修了公开仓库扫描：`post_private_hits` 边界收紧'
+            self.assertTrue(unreleased_missing(root, [entry], {}, {}), '只在旧正文偶然出现的泛化词不能当功能地图出处')
+            p = root / 'perms.md'
+            p.write_text(p.read_text(encoding='utf-8').replace('<!-- covers: ', '<!-- covers: post_private_hits, ', 1), encoding='utf-8')
+            self.assertEqual([], unreleased_missing(root, [entry], {}, {}), '在 covers 里明确认领主题后放行')
+
+    def test_current_feature_index_lists_every_map(self):
+        """features/README.md 的编号索引列全每一份功能地图（22 份），一个不漏。"""
+        import re
+        listed = re.findall(r'^\d+\. \[[^]]+\]\(([^)]+\.md)\)', (FEATURES / 'README.md').read_text(encoding='utf-8'), re.M)
+        actual = sorted(p.name for p in FEATURES.glob('*.md') if p.name != 'README.md')
+        self.assertEqual(22, len(actual))
+        self.assertEqual(actual, sorted(listed))
+        self.assertEqual(listed, list(dict.fromkeys(listed)), '索引里不能重复列同一样')
 
     def test_ctl_subcommands_documented(self):
         """ctl 的每个子命令都要在 SKILL.md 里写得能照抄（ctl <子命令> 字样）；例外登记理由、只许减。"""

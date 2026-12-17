@@ -1,6 +1,7 @@
 # 成员和线
 
 > 1.1.0 · 2026-12-15 · 维护：Yonty Bot contributors
+<!-- covers: members, tool-scope, scope-unreadable, git-lfs, sandbox-symlink, sandbox-runroot-private, self-widen, temp-member-reservation, alias, member-retire, line-open, agy-acp-member, member-credential-boundary -->
 
 ## 子功能
 
