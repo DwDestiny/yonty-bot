@@ -5,7 +5,7 @@ Input:  test_accept_flow.Inst 的临时实例；test_ops_cmds.Harness（假 Clau
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, sys, time, unittest
+import json, os, subprocess, sys, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
 import test_ops_cmds as OC
@@ -763,3 +763,270 @@ class ProbeTest(V2Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ScheduleReadWidenTest(InstBase):
+    """定时任务缺读权限：挂在带权限成员上的走成员加宽；独立/无归属定时任务走 schedread 审批，绝不动项目主负责人权限。"""
+
+    def setUp(self):
+        super().setUp()
+        self.tk = self.t._me()
+        self.M = self.t.members
+        self.sch = self.t._mod('scheduler')
+        self.P = self.t._mod('perms')
+        self.lead = self.M.lead_of(self.tk, 'proj', str(self.e.repo))['name']
+
+    def ctx(self):
+        return {'by': '主人', 'project': '', 'write': True, 'notify': lambda s: None,
+                'creator': {'owner': True, 'private': True, 'name': '小王'}}
+
+    def make_member(self, name='定时员', tools='Read Grep Bash'):
+        ok, msg = self.M.command(self.tk, 'member', {'do': 'add', 'name': name, 'repo': str(self.e.repo), 'intro': '测', 'objective': '测'}, self.ctx())
+        self.assertTrue(ok, msg)
+        ok, msg = self.M.command(self.tk, 'member', {'do': 'set', 'name': name, 'tools': tools}, self.ctx())
+        self.assertTrue(ok, msg)
+        return self.M.by_name(self.tk, name)
+
+    def make_sched(self, member=None, tools='Read Grep Bash', name='看日志'):
+        f = {'仓库': str(self.e.repo), '时间表': '每 30 分钟', '名字': name, '标题': '看一遍日志', '任务书': '读日志',
+             '范围-工具': tools, '范围-读': '', '发给': '主控'}
+        made = []
+        ok, msg = self.sch.create(self.tk, f, owner_dm(self.e), made)
+        self.assertTrue(ok, msg)
+        sc = made[-1]
+        if member: self.sch.patch(self.tk, sc['id'], member=member)
+        return self.sch.by_ref(sc['ref'])
+
+    def fire_task(self, sc):
+        t = self.sch.fire(self.tk, self.sch.by_ref(sc['ref']))
+        self.assertTrue(t, '定时任务要能起一轮')
+        self.t.update(t['id'], status='running', turn=1, _force=True)
+        return self.t.load(t['id'])
+
+    def outside(self):
+        p = self.e.home / 'outside-lib' / 'notes.md'
+        p.parent.mkdir(parents=True, exist_ok=True); p.write_text('x\n', encoding='utf-8')
+        return p
+
+    def scoped(self, t, enforce=True):
+        """给冻结范围补上读边界的形状（测试手工造的范围没有 v2 头）。"""
+        p = Path(t['scope'])
+        obj = json.loads(p.read_text(encoding='utf-8'))
+        obj.setdefault('profile', 'scoped'); obj['enforce_read'] = bool(enforce)
+        p.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
+        return str(p)
+
+    def guard_read(self, scope, path, tid, sched=None, tool='Read', ti=None):
+        env = self.e.clean_env(FCB_SCOPE=scope, FCB_TASK_ID=str(tid),
+                               **({'FCB_SCHEDULE': sched} if sched else {}))
+        data = {'hook_event_name': 'PreToolUse', 'tool_name': tool,
+                'tool_input': ti or {'file_path': str(path)}, 'cwd': str(self.e.repo)}
+        return subprocess.run([sys.executable, str(self.e.inst / 'hooks' / 'scope_guard.py')],
+                              input=json.dumps(data), capture_output=True, text=True, env=env,
+                              cwd=str(self.e.repo), timeout=30)
+
+    def guard_denied(self, tid):
+        p = self.e.inst / 'state' / 'tasks' / str(tid) / 'outbox.jsonl'
+        return [json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()]
+
+    def reqs(self, typ):
+        return [x for x in self.P.load(self.tk)['reqs'] if (x.get('exec') or {}).get('type') == typ]
+
+    def scope_read(self, p):
+        return json.loads(Path(p).read_text(encoding='utf-8')).get('read') or []
+
+    def set_lead_powerful(self):
+        perms = {'read': [], 'tools': ['Read', 'Grep', 'Bash'], 'mcp': [], 'devices': ['testbox'], 'actions': ['note'], 'to': '主控'}
+        self.M.patch(self.tk, self.lead, perms=perms, approved={'read': [], 'mcp': [], 'devices': ['testbox'], 'actions': ['note'],
+                                                               'agent': 'claude', 'by': '测', 'at': 1})
+        return perms
+
+    def test_attached_member_schedule_denies_with_command_then_auto_widens_on_approval(self):
+        """挂在带权限成员上的定时任务：读项目外被拦给 member --do set 命令并记 guard_denied；blocked 自动提成员加宽、waiting；
+        批准后成员权限更新、本轮冻结范围放大、恢复 approved，下次 refresh_at_fire 带新读权限。"""
+        import shlex
+        m = self.make_member()
+        sc = self.make_sched(member=m['name'])
+        t = self.fire_task(sc)
+        frozen = json.loads(Path(t['scope']).read_text(encoding='utf-8'))
+        self.assertEqual((frozen.get('member'), frozen.get('repo')), (m['name'], str(self.e.repo)))
+        scope = self.scoped(t)
+        self.M.perm_round_start(self.tk, t['id'])
+        out = self.outside()
+        r = self.guard_read(scope, out, t['id'], sched=sc['ref'])
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('member --do set --name ' + shlex.quote(m['name']), r.stderr)
+        self.assertEqual([(x.get('op'), x.get('path')) for x in self.guard_denied(t['id'])], [('guard_denied', str(out))])
+        self.t._outbox_do(self.t.load(t['id']), {'op': 'guard_denied', 'path': str(out)})
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t['id'], {'verdict': 'blocked'}))
+        t = self.t.load(t['id'])
+        self.assertEqual(t['status'], 'waiting'); self.assertTrue(t.get('hold') and t.get('perm_auto'))
+        xs = self.reqs('member')
+        self.assertEqual(len(xs), 1)
+        pid = xs[0]['id']
+        self.assertIn('outside-lib/notes.md', '\n'.join(xs[0].get('lines') or []))
+        self.assertNotIn(str(out), self.M.by_name(self.tk, m['name'])['perms']['read'], '没批之前不能加权限')
+        msg = self.e.b.perm_decide(pid, 'once')
+        self.assertIn('批', msg)
+        m2 = self.M.by_name(self.tk, m['name'])
+        self.assertIn(str(out), m2['perms']['read'])
+        t = self.t.load(t['id'])
+        self.assertEqual((t['status'], t.get('hold')), ('approved', None))
+        self.assertIn(str(out), self.scope_read(t['scope']), '本轮冻结范围要放大')
+        self.sch.refresh_at_fire(self.tk, self.sch.by_ref(sc['ref']))
+        sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        self.assertIn(str(out), self.scope_read(sp), '下次触发按成员新权限重算范围')
+        self.assertEqual(json.loads(sp.read_text(encoding='utf-8')).get('member'), m['name'])
+
+    def test_attached_member_schedule_denial_fails_once_and_second_blocked_does_not_reapply(self):
+        """成员加宽被拒：任务 failed、成员权限不变；同一任务第二次 blocked 不重复申请。"""
+        m = self.make_member()
+        sc = self.make_sched(member=m['name'], name='拒绝测试')
+        t = self.fire_task(sc)
+        scope = self.scoped(t)
+        out = self.outside()
+        self.M.perm_round_start(self.tk, t['id'])
+        self.guard_read(scope, out, t['id'], sched=sc['ref'])
+        self.t._outbox_do(self.t.load(t['id']), {'op': 'guard_denied', 'path': str(out)})
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t['id'], {'verdict': 'blocked'}))
+        xs = self.reqs('member'); pid = xs[0]['id']
+        self.e.b.perm_decide(pid, 'deny')
+        t = self.t.load(t['id'])
+        self.assertEqual(t['status'], 'failed')
+        self.assertNotIn(str(out), self.M.by_name(self.tk, m['name'])['perms']['read'])
+        self.t.update(t['id'], status='running', _force=True)
+        self.t._outbox_do(self.t.load(t['id']), {'op': 'guard_denied', 'path': str(out)})
+        self.assertFalse(self.M.perm_auto_widen(self.tk, t['id'], {'verdict': 'blocked'}))
+        self.assertEqual(len(self.reqs('member')), 1)
+
+    def test_independent_schedule_denies_without_member_command_and_schedread_approval_widens_both_scopes(self):
+        """独立/无归属定时任务：被拦记 guard_denied、不给 member --do set；blocked 提 schedread、绝不动项目主负责人权限；
+        批准后 schedules/<sid>/scope.json 和本轮冻结范围都加上该路径并恢复 approved。"""
+        perms0 = self.set_lead_powerful()
+        sc = self.make_sched(name='独立定时')
+        t = self.fire_task(sc)
+        self.assertEqual((t.get('member'), t.get('scope_member')), (self.lead, ''))
+        sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        self.assertNotIn('member', json.loads(sp.read_text(encoding='utf-8')))
+        scope = self.scoped(t)
+        self.M.perm_round_start(self.tk, t['id'])
+        out = self.outside()
+        r = self.guard_read(scope, out, t['id'], sched=sc['ref'])
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertNotIn('member --do set', r.stderr)
+        self.assertEqual([x.get('path') for x in self.guard_denied(t['id'])], [str(out)])
+        self.assertFalse(self.M.perm_auto_widen(self.tk, t['id'], {'verdict': 'blocked'}))
+        # 真实流程里 outbox 由服务入账，手工补记后应走 schedread
+        self.t._outbox_do(self.t.load(t['id']), {'op': 'guard_denied', 'path': str(out)})
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t['id'], {'verdict': 'blocked'}))
+        t = self.t.load(t['id'])
+        self.assertEqual(t['status'], 'waiting'); self.assertTrue(t.get('hold') and t.get('perm_auto'))
+        xs = self.reqs('schedread'); self.assertEqual(len(xs), 1)
+        x = xs[0]; self.assertEqual(x['exec']['spec']['read'], [os.path.realpath(str(out))])
+        self.assertNotIn(str(out), self.scope_read(sp), '没批之前不改定时任务范围')
+        self.assertNotIn(str(out), self.scope_read(t['scope']), '没批之前不改本轮冻结范围')
+        self.assertEqual(self.M.by_name(self.tk, self.lead)['perms'], perms0, '绝不能改项目主负责人权限')
+        msg = self.e.b.perm_decide(x['id'], 'once')
+        self.assertIn('批', msg)
+        self.assertIn(str(out), self.scope_read(sp))
+        t = self.t.load(t['id'])
+        self.assertEqual((t['status'], t.get('hold')), ('approved', None))
+        self.assertIn(str(out), self.scope_read(t['scope']))
+        self.assertEqual(self.M.by_name(self.tk, self.lead)['perms'], perms0)
+        notes = [i for i in self.t.inbox_items(t['id']) if i.get('cls') == self.t.RECOVERY_CLS and '已批' in str(i.get('text'))]
+        self.assertTrue(notes, self.t.inbox_items(t['id']))
+
+    def test_independent_schedule_deny_stop_and_forbidden_paths(self):
+        """拒绝/停用绝不改范围文件；凭据、实例目录过滤不申请。"""
+        self.set_lead_powerful()
+        sc = self.make_sched(name='拒绝定时')
+        t = self.fire_task(sc)
+        sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        before = sp.read_text(encoding='utf-8')
+        out = self.outside()
+        self.t._outbox_do(self.t.load(t['id']), {'op': 'guard_denied', 'path': str(out)})
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t['id'], {'verdict': 'blocked'}))
+        x = self.reqs('schedread')[-1]
+        self.e.b.perm_decide(x['id'], 'deny')
+        t = self.t.load(t['id'])
+        self.assertEqual(t['status'], 'failed')
+        ev = self.t.events(t['id'])[-1]
+        self.assertEqual(ev['kind'], 'failed'); self.assertIn(x['id'], ev['text']); self.assertIn('拒绝', ev['text'])
+        self.assertEqual(sp.read_text(encoding='utf-8'), before)
+        # 已停用后批准：失败关闭，不改范围文件
+        sc2 = self.make_sched(name='停用定时')
+        t2 = self.fire_task(sc2)
+        sp2 = self.e.inst / 'state' / 'schedules' / str(sc2['id']) / 'scope.json'
+        before2 = sp2.read_text(encoding='utf-8')
+        self.t._outbox_do(self.t.load(t2['id']), {'op': 'guard_denied', 'path': str(out)})
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t2['id'], {'verdict': 'blocked'}))
+        x2 = self.reqs('schedread')[-1]
+        self.sch.stop_schedule(self.tk, sc2['id'], by='主人', why='测')
+        self.e.b.perm_decide(x2['id'], 'once')
+        self.assertEqual(sp2.read_text(encoding='utf-8'), before2)
+        self.assertEqual(self.t.load(t2['id'])['status'], 'failed')
+        # 只有实例目录这类不能申请的路径：不申请
+        sc3 = self.make_sched(name='过滤定时')
+        t3 = self.fire_task(sc3)
+        self.t._outbox_do(self.t.load(t3['id']), {'op': 'guard_denied', 'path': str(self.e.inst / 'config.json')})
+        n = len(self.reqs('schedread'))
+        self.assertFalse(self.M.perm_auto_widen(self.tk, t3['id'], {'verdict': 'blocked'}))
+        self.assertEqual(len(self.reqs('schedread')), n, '凭据、实例目录这类路径不申请')
+        # 混合路径时只申请能给的
+        sc4 = self.make_sched(name='混合定时')
+        t4 = self.fire_task(sc4)
+        self.t._outbox_do(self.t.load(t4['id']), {'op': 'guard_denied', 'path': str(self.e.inst / 'config.json')})
+        self.t._outbox_do(self.t.load(t4['id']), {'op': 'guard_denied', 'path': str(out)})
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t4['id'], {'verdict': 'blocked'}))
+        x4 = self.reqs('schedread')[-1]
+        self.assertEqual(x4['exec']['spec']['read'], [os.path.realpath(str(out))])
+
+    def test_independent_schedule_cannot_impersonate_report_member(self):
+        """独立定时任务调 task_cmd member --do set 冒充项目主负责人被拒，权限不变。"""
+        perms0 = self.set_lead_powerful()
+        sc = self.make_sched(name='冒充测试')
+        t = self.fire_task(sc)
+        rec = self.e.b.task_cmd({'task': t['id'], 'type': 'task'}, 'member', {'do': 'set', 'name': self.lead, 'tools': 'Read Bash'})
+        self.assertIn('err', rec)
+        self.assertIn('独立定时任务', rec['err'])
+        self.assertEqual(self.M.by_name(self.tk, self.lead)['perms'], perms0)
+
+    def test_waiting_permission_schedule_run_does_not_accumulate_skips_or_alert(self):
+        """等权限审批中的 waiting 定时运行连续 3 拍 _run：跳过但不累计 skips、不发卡住告警。"""
+        sc = self.make_sched(name='等批跳过')
+        t = self.fire_task(sc)
+        self.t.update(t['id'], status='waiting', _force=True, perm_auto={'pid': 'p1', 'at': time.time()})
+        cur = self.sch.by_ref(sc['ref']); cur['last_task'] = t['id']; self.sch.save(cur, self.tk)
+        for i in range(3):
+            alerts = []
+            self.assertFalse(self.sch._run(self.tk, self.sch.by_ref(sc['ref']), time.time(), alerts))
+            self.assertEqual(alerts, [], f'第 {i + 1} 拍不该发告警')
+        now = self.sch.by_ref(sc['ref'])
+        self.assertEqual(now.get('skips', 0), 0)
+        self.assertTrue(any(d.get('kind') == '跳过' and '等权限审批' in str(d.get('why') or '') for d in self.e.decisions()))
+
+    def test_scheduled_shell_read_boundary_blocks_and_records_without_member_command(self):
+        """定时任务的 shell 读项目外路径也在钩子层按读边界拦下并记 guard_denied；独立任务不给 member 命令。"""
+        self.set_lead_powerful()
+        sc = self.make_sched(name='shell定时')
+        t = self.fire_task(sc)
+        scope = self.scoped(t)
+        self.M.perm_round_start(self.tk, t['id'])
+        out = self.outside()
+        r = self.guard_read(scope, out, t['id'], sched=sc['ref'], tool='Bash', ti={'command': f'cat {out}'})
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertNotIn('member --do set', r.stderr)
+        self.assertTrue(any(x.get('op') == 'guard_denied' and x.get('path') == str(out) for x in self.guard_denied(t['id'])))
+
+    def test_scheduled_keys_have_english_and_matching_placeholders(self):
+        """新增定时权限文案英文不含汉字、占位符和中英一致。"""
+        import importlib.util, re as _re
+        spec = importlib.util.spec_from_file_location('yb_sched_i18n_test', str(Path(__file__).resolve().parents[1] / 'app' / 'i18n.py'))
+        i18n = importlib.util.module_from_spec(spec); spec.loader.exec_module(i18n)
+        cjk = _re.compile(r'[㐀-䶿一-鿿豈-﫿]')
+        keys = [k for k in i18n.TEXT if k.startswith('schedread.') or k == 'schedule.unowned.member_write']
+        self.assertTrue(keys)
+        for k in keys:
+            row = i18n.TEXT[k]
+            self.assertFalse(cjk.search(row['en']), (k, row['en']))
+            self.assertEqual(i18n._fields(row['zh']), i18n._fields(row['en']), k)

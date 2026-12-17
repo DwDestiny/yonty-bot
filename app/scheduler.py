@@ -372,7 +372,60 @@ def member_trigger_scope(sc, eff):
     """按成员当下有效权限重算一份定时触发器范围；投递目标不是权限，照触发器记录原来定下的留。"""
     one = lambda k: list(dict.fromkeys(eff.get(k) or []))
     return {"schedule": sc.get("ref") or "", "read": one("read"), "tools": one("tools"), "mcp": one("mcp"),
-            "devices": one("devices"), "actions": one("actions"), "to": sc.get("to") or eff.get("to") or ""}
+            "devices": one("devices"), "actions": one("actions"), "to": sc.get("to") or eff.get("to") or "",
+            "member": sc.get("member") or "", "repo": sc.get("repo") or ""}
+
+
+def widen_read_request(tk, t, paths):
+    """独立/无归属定时任务读项目外路径被拦后，服务替它发一条 schedread 审批，把任务挂起等批；不动任何成员档案。
+    路径先过滤：仓库内的、凭据/私密/实例目录这类 who 永远不给的都不申请。锁顺序固定先拿定时任务锁、再拿权限锁。"""
+    tid = int(t.get("id") or 0)
+    ref = t.get("schedule") or ""
+    if not tid or not ref: return False
+    mm = tk.members
+    repo = os.path.realpath(os.path.expanduser(t.get("repo") or "/"))
+    norm = []
+    for p in paths or []:
+        if not isinstance(p, str) or not p: continue
+        rp = os.path.realpath(os.path.expanduser(p))
+        if rp == repo or rp.startswith(repo.rstrip(os.sep) + os.sep): continue
+        if mm.never(tk, {"read": [rp]}): continue
+        if rp not in norm: norm.append(rp)
+    norm = sorted(norm)
+    if not norm: return False
+    P = tk._mod("perms")
+    first = mm.path_text(tk, norm[0])
+    shown = first if len(norm) == 1 else tk.tr("members.perm_widen.more_paths", first=first, n=len(norm))
+    why = tk.tr("schedread.why", path=shown)
+    by = tk.tr("schedread.by")
+    items = mm._want_text(tk, {"read": norm})
+    now = time.time()
+    with _lk(tk):
+        sc = by_ref(ref)
+        if not sc or sc.get("status") in ("stopped", "done"): return False
+        sref = sc.get("ref") or ref
+        cur0 = tk.load(tid)
+        if not cur0 or cur0.get("status") != "running" or cur0.get("perm_auto"): return False
+        with P._lock(tk):
+            spec = {"schedule": sref, "task": tid, "read": list(norm)}
+            fp = P.content_fp(spec)
+            lines = [tk.tr("schedread.line_schedule", ref=sref),
+                     tk.tr("schedread.line_task", task=tk.ref(t), title=t.get("title") or ""),
+                     tk.tr("schedread.line_add", items=items),
+                     tk.tr("schedread.line_why", why=why),
+                     tk.tr("schedread.line_by", by=by)]
+            st, pid = P.ask(tk, "项目外权限", tk.tr("schedread.title", ref=sref, task=tk.ref(t)), lines,
+                            {"type": "schedread", "ref": sref, "spec": spec}, subject=sref, key=fp,
+                            can_always=False, to={"task": tid}, by=by, _in_lock=True)
+    if st != "pending": return False
+    hold = {"why": tk.tr("schedread.hold", owner=tk.OWNER_NAME, pid=pid, items=items)[:300], "who": tk.SERVICE_WHO,
+            "on": [], "ts": now, "at": now, "told": 0, "pid": pid, "items": list(norm)}
+    with tk._Lock(os.path.join(tk.tdir(tid), ".lock")):
+        cur = tk.load(tid)
+        if not cur or cur.get("status") != "running" or cur.get("perm_auto"): return bool(cur)
+        tk._update_now(tid, status="waiting", perm_auto={"pid": pid, "aid": "", "at": now, "items": list(norm)}, hold=hold)
+    tk.decide(tk.tr("schedread.decided"), schedule=ref, task=tk.ref(t), perm=pid)
+    return True
 
 
 def create(tk, f, creator, made=None, key="", key_member="", key_session="", key_spec=None, outcome=None, keyed_perm=None, keyed_withdraw=None):
@@ -746,6 +799,9 @@ def _run(tk, sc, now, alerts, rd=None):
     if cur != "active":
         tk.decide(T('跳过'), schedule=sc["ref"], why=T('期间被改成了 {0}，不开运行', cur)); return False
     last = tk.load(sc["last_task"]) if sc.get("last_task") else None
+    if last and last.get("status") == "waiting" and (last.get("perm_wait") or last.get("perm_auto")):
+        tk.decide(T('跳过'), schedule=sc["ref"], why=tk.tr("schedread.skip_wait_perm", task=tk.ref(last)))
+        return False
     if last and last["status"] in tk.ACTIVE:
         sc["skips"] = sc.get("skips", 0) + 1
         tk.decide(T('跳过'), schedule=sc["ref"], why=T('上一次 {0} 还没跑完', tk.ref(last)))

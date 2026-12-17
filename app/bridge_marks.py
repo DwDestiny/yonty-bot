@@ -760,6 +760,12 @@ def task_cmd(me, op, req):
     tk, M = tasks._me(), tasks.members
     t = tasks.load(int(me["task"])) if me and me.get("task") else None
     if not t or t.get("status") != "running": return {"err": T('任务不在跑：只有在跑的任务能用这条命令。')}
+    if t.get("schedule") and not t.get("scope_member") and op in ("member", "line", "trigger", "project"):
+        do = str(req.get("do") or "").strip()
+        readonly = ((op == "member" and do in ("", "list", "show", "templates")) or (op in ("line", "trigger") and do in ("", "list"))
+                    or (op == "project" and do in ("", "list", "show")))
+        if not readonly:
+            return {"err": tasks.tr("schedule.unowned.member_write", op=op)}
     m = M.of_task(tk, t)
     if op == "skillhub":
         req = {k: v for k, v in req.items() if k != "op"}

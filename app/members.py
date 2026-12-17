@@ -2066,9 +2066,9 @@ def resolve_perm_wait(tk, x, yes, why=""):
 
 
 def perm_round_start(tk, tid):
-    """开一轮前：上一轮护栏记下的读边界拒绝不算这一轮的；带范围的成员任务把发件箱建好（箱里的护栏记拒绝只写得进它）。"""
+    """开一轮前：上一轮护栏记下的读边界拒绝不算这一轮的；带范围的成员任务（含定时任务）把发件箱建好（箱里的护栏记拒绝只写得进它）。"""
     t = tk.load(tid)
-    if not t or not t.get("member") or not t.get("scope"): return
+    if not t or not t.get("scope") or (not t.get("member") and not t.get("schedule")): return
     if t.get("guard_denied"): tk.update(tid, guard_denied=[])
     p = os.path.join(tk.tdir(tid), "outbox.jsonl")
     if not os.path.exists(p): tk.fsio.write(p, "")
@@ -2082,14 +2082,25 @@ def perm_auto_widen(tk, tid, hb):
     with tk._Lock(os.path.join(tk.tdir(tid), ".lock")):
         t = tk.load(tid)
         if not t or t.get("status") != "running" or (hb or {}).get("verdict") != "blocked": return False
-        m = by_name(tk, t.get("member") or "") if t.get("member") else None
-        if not m or m.get("status") != "active" or _perm_wait_rows(t) or t.get("perm_auto"): return False
-        repo = _rp(m.get("repo") or t.get("repo") or "/")
+        if _perm_wait_rows(t) or t.get("perm_auto"): return False
+        sched = bool(t.get("schedule"))
+        if sched:
+            sm = t.get("scope_member") or ""
+            m = by_name(tk, sm) if sm else None
+            use_member = bool(m and m.get("status") == "active" and m.get("perms"))
+        else:
+            m = by_name(tk, t.get("member") or "") if t.get("member") else None
+            if not m or m.get("status") != "active": return False
+            use_member = True
+        repo = _rp((m.get("repo") if use_member and m else "") or t.get("repo") or "/")
         paths = []
         for p in sorted({_rp(x["path"]) for x in t.get("guard_denied") or [] if isinstance(x, dict) and isinstance(x.get("path"), str) and x.get("path")}):
             if _under(p, [repo]) or never(tk, {"read": [p]}): continue
             paths.append(p)
         if not paths: return False
+        snapshot = dict(t)
+    if sched and not use_member:
+        return tk._mod("scheduler").widen_read_request(tk, snapshot, paths)
     first = path_text(tk, paths[0])
     shown = first if len(paths) == 1 else tk.tr("members.perm_widen.more_paths", first=first, n=len(paths))
     st, _msg, aid, pid, _created = widen_request(tk, m, {"read": paths}, tk.tr("members.perm_widen.auto_why", path=shown), tk.tr("members.perm_widen.auto_by"), tid, auto=True)
