@@ -9,9 +9,9 @@
 | 文件 | 管什么 |
 |---|---|
 | `bridge.py` | 配置、状态和入口 |
-| `bridge_channels.py` | 通道的底层传输：lark-cli、飞书共享网关和企微网关子进程、飞书任务和看板；回复转发给渠道对象 |
+| `bridge_channels.py` | 通道的底层传输：lark-cli、飞书共享网关和企微网关子进程、飞书任务和看板；回复转给渠道对象 |
 | `bridge_turns.py` | 聊天一轮 |
-| `bridge_keep.py` | 主控私聊的常驻进程：一个会话的进程（起、写一轮、读到 result、关、能不能接着用）和全实例的池子 |
+| `bridge_keep.py` | 主控私聊的常驻进程：会话进程的起、写、读、关和全实例的池子 |
 | `bridge_marks.py` | 命令记录和身份套接字 |
 | `bridge_commands.py` | 人发的命令和派活 |
 | `slash_registry.py` | 斜杠命令唯一登记表 |
@@ -24,10 +24,10 @@
 | `tasks.py` | 任务数据、状态机、存储和命令行 |
 | `tasks_quota.py` | 花费额度 |
 | `tasks_team.py` | 负责人和档案 |
-| `tasks_run.py` | 后台运行；开工提示里的附件行（附件在工作树的哪里） |
+| `tasks_run.py` | 后台运行；开工提示里的附件行 |
 | `tasks_box.py` | 沙箱（BoxSpec；开不开按范围种类定）；任务附件拷进工作树 |
 | `tasks_finish.py` | 闸门和收尾 |
-| `tasks_diag.py` | 服务异常诊断：按日期和类型归类日志里的异常 |
+| `tasks_diag.py` | 服务异常诊断：按日期和类型归类日志异常 |
 | `tasks_cloud.py` | 云端执行 |
 
 ## 其余模块和文件
@@ -35,7 +35,7 @@
 | 文件 | 管什么 |
 |---|---|
 | `actions.py` | 动作 |
-| `agent_updates.py` | Agent 版本检测、更新闭环（独立目录装新版、自测过了才换）和自检 |
+| `agent_updates.py` | Agent 版本检测、更新闭环（自测过了才换）和自检 |
 | `agents.py` | 智能体适配层（钩子入口、启动参数）；不可用原因的来源 |
 | `acp.py` | ACP v1 stdio JSON-RPC 客户端内核 |
 | `config.example.json` | 实例配置样例 |
@@ -56,12 +56,13 @@
 | `perms.py` | 权限请求和超时拒绝 |
 | `permcaps.py` | 成员权限的中立能力词表、harness 工具映射、真机探针证据编号、权限输入归一和旧工具名兼容翻译；路径名单（权限-读、范围-读）的拆和拼 |
 | `present.py` | 回执展示地基 |
+| `psecrets.py` | 项目密钥单文件存储（0600/0700）、加盐指纹、并/撤项目的迁移、失败关闭和体检 |
 | `resources.py` | 按资源放行 |
 | `replay.py` | 渠道事件形状的脱敏录制、导出检查和离线回放入口 |
 | `retro.py` | 复盘数据 |
 | `review.py` | PR 自动评审 |
 | `rules_size.py` | 规则文件拼法和字节核对；守则模板渲染和换语言（`render_rules`，scaffold 和服务共用） |
-| `scheduler.py` | 定时任务；看门狗（服务没心跳时经渠道层提醒主人） |
+| `scheduler.py` | 定时任务；看门狗（没心跳时提醒主人） |
 | `skillhub.py` | SkillHub 登记、哈希、挂载和完整性 |
 | `scrub.py` | 议题草稿脱敏的兜底：私人路径、ID、密钥类的串换成记号或打码 |
 | `setupjournal.py` | 换入日志和回滚事务记录 |
