@@ -19,7 +19,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import importlib.util, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
+import base64, importlib.util, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
 
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, outbox, res = tk.dl, tk.fsio, tk.outbox, tk.res   # tasks 里一次绑好、不再换的模块
@@ -1143,11 +1143,50 @@ def _finish_fetch_child(p, timeout):
     return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
-def _fetch_git(args, timeout=600):
-    """宿主机 git。起程序只认 agents._which_secure 解析出的绝对真实路径；GIT_NET_SAFE 留 GIT_SAFE 里挡仓库配置执行的几条，放开网络。"""
+_GIT_NOISY = re.compile(r"GIT_(?:TRACE\w*|CURL_VERBOSE|ASKPASS|CONFIG|CONFIG_COUNT|CONFIG_PARAMETERS|CONFIG_KEY_\w+|CONFIG_VALUE_\w+)")
+_CRED = "Authorization: Basic "
+
+
+def _auth_secrets(auth):
+    """这一步带的令牌在原话里可能出现的两种样子：原文、请求头里的 base64。"""
+    if not auth: return ()
+    return tuple(x for x in (auth[2], base64.b64encode((auth[1] + ":" + auth[2]).encode()).decode("ascii")) if x)
+
+
+def _fetch_env(auth):
+    """取仓库的子进程环境。不带令牌时只有 GIT_TERMINAL_PROMPT=0、LC_ALL=C（报错按英文原文判，不随系统语言变），其余照服务自己的环境。
+    带令牌时先清掉会把令牌印出来或带进别的凭据、配置的变量（GIT_TRACE*、GIT_CURL_VERBOSE 会把请求头写进日志；GIT_ASKPASS、GIT_CONFIG 一族），
+    再把这次的令牌经 GIT_CONFIG_COUNT 交给 git：只到 http.<来源>/.extraHeader 这一个键，不进参数、不进 .git/config，换别的来源的地址 git 不会带上它。"""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    if not auth: return env
+    for k in [k for k in env if _GIT_NOISY.fullmatch(k)]: del env[k]
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http." + auth[0] + "/.extraHeader", GIT_CONFIG_VALUE_0=_CRED + _auth_secrets(auth)[1])
+    return env
+
+
+def _redact(text, auth=None):
+    """git 原话脱敏：先剥地址里的 user:token@；这一步带了令牌的，令牌原文和它的 base64 也换成 ***。"""
+    text = _scrub_url_text(text)
+    for secret in _auth_secrets(auth): text = text.replace(secret, "***")
+    return text
+
+
+def _fetch_auth(t, spec):
+    """这次取仓库带不带主人为这个平台存在本机的令牌（#313）。批准范围已经判过、由 fetch_execute 调，这时才读令牌文件；
+    带不带按整理过的 spec 判（不看成员写的原文）：平台登记了、开关开着、交给 git 的地址和平台声明的来源一字不差、本机读得到令牌才带，
+    返回 (来源, 用户名, 令牌)，其余是 None。带了就在决策日志里记一条来源，不记令牌和它的路径。"""
+    platform = tk.platforms.get(spec.get("platform")) if tk.platforms and spec.get("platform") else None   # 平台名来自登记表自己，查不到就让它抛
+    auth = platform.git_auth(spec, tk.CFG) if platform and platform.enabled(tk.CFG) else None
+    if auth: tk.decide("fetch_host_token", task=tk.ref(t), repo=spec["input"], why=tk.tr("fetch.perm.host"))
+    return auth
+
+
+def _fetch_git(args, timeout=600, auth=None):
+    """宿主机 git。起程序只认 agents._which_secure 解析出的绝对真实路径；GIT_NET_SAFE 留 GIT_SAFE 里挡仓库配置执行的几条，放开网络。
+    auth=(来源, 用户名, 令牌) 只给走网络的 clone 和 fetch（#313）：令牌经环境变量交给 git，见 _fetch_env。"""
     exe = tk.agents._which_secure("git")
     if not exe: raise ValueError(tk.tr("fetch.git_missing"))
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")   # 报错按英文原文判，不随系统语言变
+    env = _fetch_env(auth)
     try:
         p = tk.agents._spawn_group([exe, *tk.GIT_NET_SAFE, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, env=env)
@@ -1173,13 +1212,14 @@ def _fetch_gh_run(cmd, **kw):
         raise
 
 
-def _git_fetch_ok(args, what, timeout=600, plain=None):
-    """plain 是 (文案键, 参数)：这步没办成时不说通用的“git … 失败”，改说清意味着什么（哪个合并请求、哪条分支没了、下一步）；git 原话脱敏后接在最后。"""
-    r = _fetch_git(args, timeout)
+def _git_fetch_ok(args, what, timeout=600, plain=None, auth=None):
+    """plain 是 (文案键, 参数)：这步没办成时不说通用的“git … 失败”，改说清意味着什么（哪个合并请求、哪条分支没了、下一步）；git 原话脱敏后接在最后。
+    auth 是这一步带的令牌：原话里它的原文和 base64 也打码。"""
+    r = _fetch_git(args, timeout, auth)
     if r.returncode:
         raw = (r.stderr or r.stdout or "").strip()
         if ("redirection" in raw and "asked for:" in raw) or re.search(r"returned error: 30\d", raw): raise ValueError(tk.tr("fetch.not_repo"))   # 被带去登录页或别的网页：原文是一长串转义过的网址，看不出原因
-        err = _scrub_url_text(raw)[-240:]
+        err = _redact(raw, auth)[-240:]
         if plain: raise ValueError(tk.tr(plain[0], **dict(plain[1], err=err or what)))
         raise ValueError(tk.tr("fetch.git_failed", what=what, err=err or what))
 
@@ -1357,6 +1397,9 @@ def fetch_perm_lines(t, spec, subject="", key=""):
     if subject: lines.append(tk.tr("fetch.perm_project", project=subject[len(tk._mod("perms").PROJECT):]))
     lines.append(tk.tr("fetch.perm_org", scope=key) if key else tk.tr("fetch.perm_scope"))
     if subject and key: lines.append(tk.tr("fetch.perm_always_scope", project=subject[len(tk._mod("perms").PROJECT):], scope=key))
+    platform = tk.platforms.get(spec["platform"]) if tk.platforms and spec.get("platform") else None   # 平台名来自登记表自己，查不到就让它抛
+    if platform and platform.enabled(tk.CFG) and platform.git_auth_accepts(spec):   # 只看地址（#313）：这里绝不打开令牌文件，有没有令牌到取的时候才知道
+        lines.append(tk.tr("fetch.perm.ask"))
     return lines
 
 
@@ -1405,17 +1448,17 @@ def _mr_detail(spec):
     return tk.tr("fetch.diff_detail", path=path, target=target, source=source)
 
 
-def _fetch_mr(new, spec):
-    """把合并请求的源和目标取进新克隆。目标照旧按分支名取；源一律按平台给的编号引用取，落到副本里还叫源分支名（本地分支和 refs/remotes/origin/<源分支>），
+def _fetch_mr(new, spec, auth=None):
+    """把合并请求的源和目标取进新克隆。auth 是这次带的令牌（#313），只给两次走网络的 fetch。目标照旧按分支名取；源一律按平台给的编号引用取，落到副本里还叫源分支名（本地分支和 refs/remotes/origin/<源分支>），
     本仓库里同名的别的分支盖不过它。平台没有编号引用时退回按源分支名取。哪一步没取到都说清是哪个合并请求、哪条分支没了、下一步怎么办。"""
     mr, url = spec["mr"], spec.get("input") or ""
     target, source, number_ref = mr["target"], mr["source"], _mr_number_ref(spec)
-    _git_fetch_ok(["-C", new, "fetch", "--quiet", "--no-tags", "origin", _fetch_refspec(target)], "fetch",
+    _git_fetch_ok(["-C", new, "fetch", "--quiet", "--no-tags", "origin", _fetch_refspec(target)], "fetch", auth=auth,
                   plain=("fetch.mr_target_failed", dict(url=url, target=target, ref="refs/heads/" + target)))
     local = source
     if number_ref and source == target: local = mr["alias"] = _mr_alias(new, mr)
     refspec = "+" + number_ref + ":refs/remotes/origin/" + local if number_ref else _fetch_refspec(source)
-    _git_fetch_ok(["-C", new, "fetch", "--quiet", "--no-tags", "origin", refspec], "fetch",
+    _git_fetch_ok(["-C", new, "fetch", "--quiet", "--no-tags", "origin", refspec], "fetch", auth=auth,
                   plain=("fetch.mr_source_failed", dict(url=url, source=source, ref=number_ref or "refs/heads/" + source)))
     _checkout_fetch_branch(new, target)
     _checkout_fetch_branch(new, local)
@@ -1499,13 +1542,14 @@ def fetch_execute(t, spec):
     base = _fetch_stage_base(wt)
     stage = tempfile.mkdtemp(prefix="fetch-", dir=base)
     new = os.path.join(stage, "new")
+    auth = _fetch_auth(t, spec)   # 到这里授权已经判过：这时才读本机存的令牌。只给 clone 和合并请求的两次 fetch，本地的 for-each-ref、checkout 不带
     try:
         args = ["clone", "--quiet", "--no-tags"]
         if spec.get("mr") or spec.get("ref"): args.append("--no-checkout")
         if spec.get("ref"): args += ["--branch", spec["ref"]]
-        _git_fetch_ok([*args, spec["clone"], new], "clone")
+        _git_fetch_ok([*args, spec["clone"], new], "clone", auth=auth)
         detail = ""
-        if spec.get("mr"): detail = _fetch_mr(new, spec)
+        if spec.get("mr"): detail = _fetch_mr(new, spec, auth)
         elif spec.get("ref"):
             _checkout_fetch_branch(new, spec["ref"])
             detail = tk.tr("fetch.branch_detail", branch=spec["ref"])
