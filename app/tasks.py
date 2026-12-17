@@ -60,76 +60,20 @@ def _load_actor():
 
 
 actor = _load_actor()
-_OWNER_IDS_CACHE = []   # [缓存文件的 (inode, 修改时间, 大小) 和配置签名, 那一版解析出的 (行, 配置指纹) 列表]：_requester_initiator 每轮巡检要跑很多遍，文件和配置都没变不重读；过没过期每次按当下的时间再算
-
-
-def _feishu_app_entries():
-    """配置里的飞书应用 (名称, 配置里写的 app_id, 凭据文件路径)。名称、缺省凭据文件的写法同 bridge_channels.feishu_gateway_apps。"""
-    fs = config_section(config_section(CFG, "channels"), "feishu")
-    entries = fs.get("apps")
-    if entries is None: entries = [{"name": "main", "credentials": os.path.join("state", "feishu-credentials.json")}]
-    elif isinstance(entries, dict): entries = [entries]
-    out = []
-    for i, e in enumerate(entries if isinstance(entries, list) else []):
-        if not isinstance(e, dict): continue
-        cred = str(e.get("credentials") or e.get("credentials_file") or "")
-        path = os.path.expanduser(cred) if cred else ""
-        if path and not os.path.isabs(path): path = os.path.join(ROOT, path)
-        out.append((str(e.get("name") or ("main" if i == 0 else f"app{i + 1}")), str(e.get("app_id") or ""), path))
-    return out
-
-
-def _owner_app_id(entry):
-    """这个飞书应用有效的 app_id，同 feishu_gateway_apps：配置里写了就用它，不然用凭据文件里的；凭据文件读不出、没有密钥的按空算（凭据不可用的应用）。
-    只在重建缓存时读凭据文件；读不出记一条日志（不带路径和凭据）。"""
-    name, app_id, path = entry
-    c = {}
-    try:
-        with open(path, encoding="utf-8") as f: c = json.load(f)
-    except Exception as x:
-        logging.getLogger("bridge").warning("feishu app %s credentials unreadable, owner open_id cache rows under it not trusted: %s", name, type(x).__name__)
-    c = c if isinstance(c, dict) else {}
-    return app_id or str(c.get("app_id") or "") if str(c.get("app_secret") or c.get("secret") or "") else ""
-
-
-def _owner_ids_cached():
-    """主人在各个飞书应用下的编号缓存（bridge_channels.feishu_owner_open_id 查到后写的 state/feishu-owner-open-ids.json）里还能用的：
-    按这个应用现在的配置指纹（actor.feishu_owner_fp，和写缓存的那边同一个算）对得上、没满 7 天的。
-    读不到、写坏了当没有——只影响“认不认得出主人”，认不出按非主人走。缓存键带上配置签名：改了主人的编号、换了应用或凭据文件，缓存立刻作废。
-    内存缓存只省解析、不省过期判断：每次调用都按当下的时间把解析好的行再过一遍 7 天，文件一直没动、进程跑过了 7 天也不再认过期的编号。"""
-    path = os.path.join(ROOT, "state", "feishu-owner-open-ids.json")
-    if not os.path.isfile(path): return []   # 还没有缓存：主人在次要应用下的编号还没查过
-    sig = []
-    for n, a, p in _feishu_app_entries():
-        cs = os.stat(p) if p and os.path.isfile(p) else None   # 凭据文件的身份：换了文件签名就变；没有凭据文件的应用记 None
-        sig.append((n, a, cs and (cs.st_ino, cs.st_mtime_ns, cs.st_size)))
-    cfg_sig = (actor.feishu_owner_fp(CFG, ""), tuple(sig))
-    entries, d, err = None, None, ""
-    try:
-        st = os.stat(path)
-        if _OWNER_IDS_CACHE and _OWNER_IDS_CACHE[0] == (st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig): entries = _OWNER_IDS_CACHE[1]
-        else:
-            with open(path, encoding="utf-8") as f: d = json.load(f)
-    except (OSError, ValueError) as e: err = type(e).__name__
-    if err:
-        logging.getLogger("bridge").warning("owner open_id cache unreadable, owner under secondary apps not recognized: %s", err)
-        _OWNER_IDS_CACHE[:] = []
-        return []   # 认不出主人按非主人走：多问一次，不放行
-    if entries is None:
-        apps = _feishu_app_entries()
-        fp = {n: actor.feishu_owner_fp(CFG, _owner_app_id(x)) for x in apps for n in [x[0]]}
-        none = actor.feishu_owner_fp(CFG, "")
-        rows = (d.get("apps") if isinstance(d, dict) and isinstance(d.get("apps"), dict) else {}) or {}
-        entries = [(r, fp.get(str(app), none)) for app, r in rows.items()]
-        _OWNER_IDS_CACHE[:] = [(st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig), entries]
-    now = time.time()
-    return sorted({str(r["open_id"]) for r, f in entries if actor.feishu_owner_cache_hit(r, f, now)})
 
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
     CFG = json.load(f)
+
+
+def _owner_ids_cached():
+    """主人在各渠道次要身份下还能用的额外编号（各渠道自己查到后留下的缓存）：问渠道登记表的 extra_owner_ids，
+    缓存在哪、怎么算指纹和过期都是渠道自己的事。读不到、写坏了按空给——只影响“认不认得出主人”，认不出按非主人走；
+    登记表没装、导不进来也按空。"""
+    ch = _channels()
+    return ch.extra_owner_ids(ROOT, CFG, actor) if ch else []
 
 
 def config_section(cfg, key):
