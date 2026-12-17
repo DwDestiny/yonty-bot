@@ -54,13 +54,25 @@ class CapabilityRegistrationTest(DefaultAgentCase):
         rows = self.avail()
         want = {
             'claude': dict.fromkeys(CAPS, True),
-            'agy': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': True},
+            # agy 走 stream-json：官方参数 --json-schema 让最终结果带 structured_output（2026-12-17 本机实测 agy 1.5.32）；ACP 传输没有这个参数，见下一条
+            'agy': {'oneshot': True, 'structured_output': True, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': True},
             'devin': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': True, 'terminal_handoff': False, 'quota': False, 'no_tools': True},
             'pi': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': False},
             'zcode': {'oneshot': True, 'structured_output': False, 'resume': True, 'compact': False, 'budget': False, 'cloud_control': False, 'terminal_handoff': False, 'quota': False, 'no_tools': False},
         }
         for name, caps in want.items():
             self.assertEqual(rows[name]['caps'], caps, name)
+
+    def test_agy_on_acp_transport_lists_no_structured_output(self):
+        """agy 按传输分两张能力表：没写传输和写了 stream-json 的有 structured_output，写了 acp 的没有（agy acp 子命令不认 --json-schema）。"""
+        Agy = self.t.agents.Agy
+        caps_of = self.t.agents.caps_of
+        self.assertTrue(caps_of(Agy)['structured_output']); self.assertTrue(caps_of(Agy, {'transport': 'stream-json'})['structured_output'])
+        acp = caps_of(Agy, {'transport': 'acp'})
+        self.assertEqual({k for k in CAPS if acp[k] != caps_of(Agy)[k]}, {'structured_output'}, '两种传输只差这一项')
+        self.set_agents({'agy': {'bin': str(self.dir / 'agy'), 'model': 'gemini-4-neon-high', 'transport': 'acp'}})
+        caps = self.avail()['agy']['caps']
+        self.assertEqual((caps['structured_output'], caps['no_tools']), (False, True), caps)
 
 
 class ResolutionOrderTest(DefaultAgentCase):

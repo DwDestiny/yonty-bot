@@ -1127,13 +1127,18 @@ def zero_turn(tk, choice, prompt, schema=None):
     命令、环境、起进程和边读边判（zero_launch）都在这里；内置适配器不经这里（它用自己的官方零工具参数）。
     不续会话；工作目录是实例目录外新建的空目录（用完就删），上级不一定属于主人，有别人的智能体配置就不起它；
     适配器的 zero_chat 出命令（不自动批准工具），zero_env 让钩子拒绝一切工具调用；环境不带主人身份。
-    返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。"""
+    schema（旁听、验收判断要的结构）只交给能力表里声明了 structured_output 的一家，不在这里绕过 default_for 点名没有的一家。
+    返回 (最后一个结果, 文本)；没跑成抛 RuntimeError，原因是可以给人看的一句话。带了 schema 的轮，文本是结果里 structured_output 的 JSON：
+    没有它（老版本不理约束、只回散文）就交回空文本，不把没受 schema 约束的话当 JSON 给调用方；不带 schema 的轮照旧交回它的回话。"""
     name = choice["agent"]
     cls = AGENTS.get(name)
     if not cls: raise RuntimeError(f"{name} has no zero-tool one-shot capability")
     info = profile(tk._me(), name, probe=False, bootstrap=False)
     if not info.get("usable"): raise RuntimeError(info.get("why") or f"{name} is not usable")
-    if not caps_of(cls, info.get("conf") or {}).get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
+    caps = caps_of(cls, info.get("conf") or {})
+    if not caps.get("no_tools"): raise RuntimeError(f"{name} has no zero-tool one-shot capability")
+    if schema and not caps.get("structured_output"):
+        raise RuntimeError(tr("agents.no_capability", label=getattr(cls, "label", name), capability="structured_output"))
     ag = cls(info.get("conf") or {})
     if not callable(getattr(ag, "zero_chat", None)): raise RuntimeError(f"{name} adapter has no zero-tool one-shot entry")
     model, effort = choice.get("model") or "", choice.get("effort") or ""
@@ -1149,6 +1154,9 @@ def zero_turn(tk, choice, prompt, schema=None):
         try: out, text, rc, tail = zero_launch(cmd, stdin, env, ag.chat_stream(model, hl, 80), ws, limit, name)
         except OSError as e: raise RuntimeError(f"{name} did not start: {e}")
     if not out or out.get("is_error") or rc: raise RuntimeError((tail or "")[-300:] or f"{name} exit code {rc}")
+    if schema:
+        so = out.get("structured_output")
+        return out, json.dumps(so, ensure_ascii=False) if isinstance(so, dict) else ""
     return out, (text or out.get("result") or "").strip()
 
 
@@ -1457,7 +1465,12 @@ def _agy_decide(name, args, cwd, model, sid, env):
     out = lambda dec: (dec, tool, target, raw_final)
     if not agy_model_ok(env.get("YB_AGY_MODEL") or "", model or ""):
         return out(no(T('要的模型是 {0}，实际是 {1}', env.get('YB_AGY_MODEL'), model)))
-    if env.get("YB_ZERO_TOOLS") == "1": return out(no("this turn must not use any tool"))
+    if env.get("YB_ZERO_TOOLS") == "1":
+        # 零工具单轮里工具一概拒绝，只有一处例外：agy 1.5.32 在 --json-schema 下用内置、无副作用的 finish 提交结构化结果（2026-12-17 真机实测；
+        # 拒了它就重试几轮后放弃，structured_output 恒为 None）。只给服务标明了带 schema 的 stream-json 轮（YB_AGY_SCHEMA，zero_env 给）；
+        # 复盘、决策轮和 ACP（没有 --json-schema）不给，别的工具照旧拒。名字差一个字节的不认。
+        if name == "finish" and env.get("YB_AGY_SCHEMA") == "1" and env.get("YB_AGY_TRANSPORT") != "acp": return out({"decision": "allow"})
+        return out(no("this turn must not use any tool"))
     mapped = AGY_TOOLS.get(name, "")
     if not mapped: return out(no(T('{0} 不在放行的工具里', name)))
     tool = mapped
@@ -1899,7 +1912,8 @@ def _perm_outcome(params, allow):
 class Agy:
     """Google 的 Antigravity CLI（agy），用主人自己登录的 Google 账号额度。服务是主人一个人的助理，用主人自己的账号做主人的工作。
     按官方条款（antigravity.google/docs/faq、/terms 第 6 条、/docs/cli/headless，2026-12-03 读）只做允许的事：原样调用官方的无头模式，
-    只用文档里有的参数（--input-format/--output-format stream-json、--model、--effort、--conversation、--dangerously-skip-permissions、--sandbox），
+    只用文档里有的参数（--input-format/--output-format stream-json、--model、--effort、--conversation、--dangerously-skip-permissions、--sandbox；
+    零工具单轮另带 --json-schema，见 caps 旁的依据），
     提示按官方 stream-json 格式从标准输入给（不进命令行，3.31）；用主人本机原本的 HOME 和
     agy 自己缓存的凭据（服务不读、不复制、不另挂），配置只用官方的工作区钩子 .agents/hooks.json，不动主人全局的 ~/.gemini。输出只读 stream-json 事件做展示和判定。
     2026-12-03 本机实测：
@@ -1925,10 +1939,16 @@ class Agy:
     rules_max, rules_head = AGY_RULES_MAX, AGY_RULES_HEAD   # 规则文件按字节截断的位置、写进文件的文件头（rules_size 读）
     # no_tools 的依据（都在上面实测过的官方机制里，没有另猜参数）：官方工作区钩子的 PreToolUse 回 deny 能硬拦，零工具单轮让它拒绝一切工具调用；
     # 官方参数 --dangerously-skip-permissions 是“自动批准”，不传它就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以这家的零工具靠钩子兜底。
-    caps = dict(NO_CAPS, oneshot=True, resume=True, no_tools=True, text_stream=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦（两种传输都是）
+    # structured_output 的依据（2026-12-17 本机实测 agy 1.5.32）：stream-json 的官方参数 --json-schema <schema>（--help：只作用于最终结果），
+    # 最终事件 result.structured_output 是按 schema 出的对象、json_schema 原样带回。只对 stream-json 登记：agy acp 子命令没有这个参数（caps_acp）。
+    # 结果是模型调内置、无副作用的 finish 交上来的（PreToolUse 的 toolCall.name 就是 finish）：零工具开关下只对带 schema 的轮放行它（_agy_decide，凭 zero_env 给的 YB_AGY_SCHEMA）。
+    # 老版本 agy 不认这个参数时非零退出，由 zero_turn 报出；不理约束只回散文的，最终事件里没有 structured_output，zero_turn 不把散文交给调用方。
+    caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, no_tools=True, text_stream=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦（两种传输都是）
     caps_acp = dict(caps, structured_output=False)   # ACP 没有结构化输出能力；stream-json 的能力表不动，老实例升级不改行为
 
-    def __init__(self, conf=None): self.conf, self.refused, self.workspace, self.config_digest = conf or {}, "", "", ""
+    def __init__(self, conf=None):
+        self.conf, self.refused, self.workspace, self.config_digest = conf or {}, "", "", ""
+        self._zero_schema = False   # 这一轮零工具单轮带不带 schema（只有 stream-json 带）：带的话 zero_env 给 YB_AGY_SCHEMA，钩子凭它放行提交结构化结果的 finish
 
     shell_rewrite = True   # 本机进程不进 bwrap：带读边界的 shell 命令由钩子改写进服务按同一份范围搭的 bwrap（P1b MR6）
 
@@ -2043,8 +2063,9 @@ class Agy:
         cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else (fork or ""), transport=self.transport(t))
         return cmd, self.stdin(prompt, t)
 
-    def _cmd(self, model, effort, conv, skip_permissions=True, zero=False, transport=None):
-        """按传输拼命令。stream-json 沿用官方无头模式；ACP 起本文件的外壳，提示只经 stdin 里的 JSON-RPC 发给 agy，不进 argv。"""
+    def _cmd(self, model, effort, conv, skip_permissions=True, zero=False, transport=None, schema=None):
+        """按传输拼命令。stream-json 沿用官方无头模式；ACP 起本文件的外壳，提示只经 stdin 里的 JSON-RPC 发给 agy，不进 argv。
+        schema 是旁听、验收判断要的结构化输出（只走零工具单轮）：stream-json 用官方的 --json-schema 交给它；ACP 没有这个参数，不带。"""
         if (transport or self.transport()) == "acp":
             cmd = [sys.executable, os.path.abspath(__file__), "agy-acp", "--bin", self.bin(), "--model", model]
             if effort in AGY_TIERS or agy_tiered(model): cmd += ["--effort", effort]
@@ -2056,6 +2077,7 @@ class Agy:
         cmd += ["--sandbox"]
         if effort in AGY_TIERS and not agy_tiered(model): cmd += ["--effort", effort]   # 模型名自带档位的（gemini-4-neon-high）再加 --effort agy 拒收（#127）：以模型名为准
         if conv: cmd += ["--conversation", conv]
+        if schema: cmd += ["--json-schema", schema]
         return cmd
 
     def stdin(self, prompt, t=None):
@@ -2064,6 +2086,7 @@ class Agy:
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         """主控的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
         self.workspace = os.path.realpath(ws)
+        self._zero_schema = False
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")   # 每轮重新核对钩子
@@ -2071,13 +2094,15 @@ class Agy:
 
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话；钩子和守则照对话轮写进工作区，但命令行不传 --dangerously-skip-permissions，不自动批准任何工具
-        （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听、验收判断要的结构化输出：agy 没有 structured_output 能力，这两个用途选不到它，这里用不上。"""
+        （工具调用一律由钩子拒绝，带 schema 的轮只多放行交结果的内置 finish，见 zero_env）。schema 是旁听、验收判断要的结构化输出：stream-json 用官方的 --json-schema 交给它
+        （2026-12-17 实测 agy 1.5.32）；ACP 没有这个参数，带了 schema 就不出命令。"""
         self.workspace = os.path.realpath(ws)
+        self._zero_schema = bool(schema) and self.transport() != "acp"
         if schema and self.transport() == "acp": return None, "", tr("agents.acp_no_structured")
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
-        return self._cmd(model or self.conf["model"], effort, "", skip_permissions=False, zero=True), self.stdin(prompt), ""
+        return self._cmd(model or self.conf["model"], effort, "", skip_permissions=False, zero=True, schema=schema), self.stdin(prompt), ""
 
     def chat_env(self, model, hook_log):
         e = {"YB_HOOK_LOG": hook_log, "YB_HOOK_LIMIT": "40", "YB_AGY_MODEL": model or self.conf["model"], "YB_AGY_DENY": "", "YB_AGY_TRANSPORT": self.transport()}
@@ -2086,8 +2111,13 @@ class Agy:
         return e
 
     def zero_env(self, model, hook_log):
-        """零工具单轮的环境：钩子继承 agy 的环境变量（实测），看到 YB_ZERO_TOOLS 就把每一个工具调用都回“拒绝”，不交给实例护栏判。"""
-        return dict(self.chat_env(model, hook_log), YB_ZERO_TOOLS="1")
+        """零工具单轮的环境：钩子继承 agy 的环境变量（实测），看到 YB_ZERO_TOOLS 就把每一个工具调用都回“拒绝”，不交给实例护栏判。
+        带 schema 的轮（zero_chat 记在 _zero_schema 上，只有 stream-json）另给 YB_AGY_SCHEMA=1：钩子凭它只放行提交结构化结果的内置 finish，别的照旧拒；
+        不带的轮（复盘、决策、ACP）这里一定不给，继承环境里有的也去掉。"""
+        e = dict(self.chat_env(model, hook_log), YB_ZERO_TOOLS="1")
+        if self._zero_schema: e["YB_AGY_SCHEMA"] = "1"
+        else: e.pop("YB_AGY_SCHEMA", None)
+        return e
 
     def chat_stream(self, model, hook_log, max_requests): return AgyStream(model or self.conf["model"], hook_log, max_requests)
 
@@ -2193,7 +2223,8 @@ class AgyStream:
             if r.get("status") != "SUCCESS": self.trouble = self.trouble or T('agy 报错：{0}', (r.get('error') or r.get('status') or '')[:200])
             else:
                 out.append({"type": "result", "result": r.get("response") or "", "session_id": r.get("conversation_id") or self.sid, "is_error": False, "total_cost_usd": 0,
-                            "usage": {"iterations": [{"input_tokens": self.usage["input"]}]}, "agent_usage": dict(self.usage, requests=self.requests)})
+                            "usage": {"iterations": [{"input_tokens": self.usage["input"]}]}, "agent_usage": dict(self.usage, requests=self.requests),
+                            **({"structured_output": r["structured_output"]} if isinstance(r.get("structured_output"), dict) else {})})   # 按 --json-schema 出的对象才带；散文、别的形状不带
         return out
 
     def _msg(self, content, usage=None):

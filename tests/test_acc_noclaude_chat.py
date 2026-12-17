@@ -464,6 +464,8 @@ class DefaultlessFeatureTest(Base):
         self.assertEqual([l for l in tail.splitlines() if ' ERROR ' in l], [], tail)
 
     def test_ambient_turns_off_without_structured_output_and_status_says_why(self):
+        # 用走 ACP 传输的 agy 代表“没有 structured_output”的一家：agy 走 stream-json 起有了这个能力（官方 --json-schema），agy acp 没有这个参数
+        self.t.T.setdefault('agents', {})['agy'] = dict(self.t.T['agents'].get('agy') or {}, transport='acp')
         self.ambient_off_check('agy')
 
     def test_ambient_turns_off_with_devin_only_too(self):
