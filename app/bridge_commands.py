@@ -618,7 +618,7 @@ def task_detail(t, owner, full=False, private=False):
     n = tasks.ref(t)
     st = tasks.tr("chat.active") if tasks.is_chat_task(t) else (tasks.LABEL.get(t["status"]) or tasks.present.status_word("task", t["status"], tasks.LANG))
     if t["status"] == "approved" and t.get("wait_why"): st += tasks.tr("task.wait_why", why=tasks.disp_wait_why(t["wait_why"]))
-    lines = ([tasks.tr("chat.not_delivery")] if tasks.is_chat_task(t) else []) + [f"{n} {t['title']}", st + (tasks.tr("task.elapsed", age=br.age_text(t)) if t.get("started") and t["status"] in tasks.ACTIVE else "")]
+    lines = ([tasks.tr("chat.not_delivery")] if tasks.is_chat_task(t) else []) + [f"{n} {tasks.node_title(t)}", st + (tasks.tr("task.elapsed", age=br.age_text(t)) if t.get("started") and t["status"] in tasks.ACTIVE else "")]   # 标题和 /tree、/tasks 同一个来源：没起标题的说“没起标题的需求 / 工作”，不留尾空格
     if not tasks.is_chat_task(t): lines += delivery_detail_lines(t)
     if t.get("superseded_by"): lines.append(tasks.tr("tree.superseded.by", ref=tasks.tref(t["superseded_by"])))   # 旧尝试只留一行：被谁顶替
     if t.get("redo_of"): lines.append(tasks.tr("tree.redo.from", ref=tasks.tref(t["redo_of"])))
