@@ -537,6 +537,35 @@ class RuleTest(Base):
         self.assertEqual(self.P.ask(self.tk, '读私密', 't', [], ex, subject='Kid', key='/data/notes/a.md', agent='claude')[0], 'pending', '别的成员不算')
         self.assertEqual(self.P.ask(self.tk, '改配置', 't', [], ex, subject='Max', key='x', can_always=False)[0], 'pending')
 
+    def _project_rules(self, merged):
+        """两条项目“总是允许”规则（原项目一条、旧短名一条）加对应的项目条目。merged=True：旧短名 shop-admin 还是 shop 的别名（并完、没拆）。"""
+        M = self.t.members
+        p = M.pload(self.tk)
+        p['shop'] = {'repo': '/w/shop', 'repos': ['/w/shop'], 'aliases': ['shop-admin'] if merged else []}
+        p['shop-admin'] = {'repo': '/w/shop-admin', 'repos': ['/w/shop-admin']}
+        M.psave(self.tk, p)
+        d = self.P.load(self.tk)
+        d['rules']['项目:shop-admin'] = [{'kind': '读私密', 'key': '/a', 'pid': 'p1'}]
+        d['rules']['项目:shop'] = [{'kind': '读私密', 'key': '/c', 'pid': 'p2'}]
+        self.P.save(self.tk, d)
+
+    def test_forget_project_clears_rules_under_the_project_and_all_its_old_names(self):
+        """撤项目：项目和并进来的旧短名名下的“总是允许”一起清；清过的短名不再盖得住。"""
+        self._project_rules(merged=True)
+        self.assertEqual(self.P.rule_for(self.tk, '项目:shop-admin', '读私密', '/a')['key'], '/a', '旧短名名下的规则并进去以后还认')
+        self.assertEqual(self.P.forget_project(self.tk, 'shop'), 2)
+        self.assertEqual(self.P.load(self.tk)['rules'], {})
+        self.assertIsNone(self.P.rule_for(self.tk, '项目:shop-admin', '读私密', '/a'))
+        self.assertIsNone(self.P.rule_for(self.tk, '项目:shop', '读私密', '/c'))
+
+    def test_forget_project_after_split_clears_only_the_old_name(self):
+        """拆项目写完 projects.json 才调 forget_project(旧短名)：旧短名已不是别名，只清它名下的，原项目的不动；短名复用不复活旧规则。"""
+        self._project_rules(merged=False)
+        self.assertEqual(self.P.forget_project(self.tk, 'shop-admin'), 1)
+        self.assertEqual(list(self.P.load(self.tk)['rules']), ['项目:shop'], '原项目的规则不动')
+        self.assertIsNone(self.P.rule_for(self.tk, '项目:shop-admin', '读私密', '/a'))
+        self.assertEqual(self.P.rule_for(self.tk, '项目:shop', '读私密', '/c')['key'], '/c')
+
 
 class AlwaysFingerprintTest(Base):
     def test_always_rule_does_not_cover_changed_spec(self):
