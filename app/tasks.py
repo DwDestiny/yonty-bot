@@ -28,7 +28,7 @@ def _T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import bisect, copy, difflib, errno, gzip, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
+import bisect, copy, difflib, errno, gzip, hashlib, json, logging, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
 
@@ -60,27 +60,64 @@ def _load_actor():
 
 
 actor = _load_actor()
-_OWNER_IDS_CACHE = []   # [缓存文件的 (inode, 修改时间, 大小), 那一版里没过期的主人编号]：_requester_initiator 每轮巡检要跑很多遍，文件没变不重读
+_OWNER_IDS_CACHE = []   # [缓存文件的 (inode, 修改时间, 大小) 和配置签名, 那一版里还能用的主人编号]：_requester_initiator 每轮巡检要跑很多遍，文件和配置都没变不重读
+
+
+def _feishu_app_entries():
+    """配置里的飞书应用 (名称, 配置里写的 app_id, 凭据文件路径)。名称、缺省凭据文件的写法同 bridge_channels.feishu_gateway_apps。"""
+    fs = config_section(config_section(CFG, "channels"), "feishu")
+    entries = fs.get("apps")
+    if entries is None: entries = [{"name": "main", "credentials": os.path.join("state", "feishu-credentials.json")}]
+    elif isinstance(entries, dict): entries = [entries]
+    out = []
+    for i, e in enumerate(entries if isinstance(entries, list) else []):
+        if not isinstance(e, dict): continue
+        cred = str(e.get("credentials") or e.get("credentials_file") or "")
+        path = os.path.expanduser(cred) if cred else ""
+        if path and not os.path.isabs(path): path = os.path.join(ROOT, path)
+        out.append((str(e.get("name") or ("main" if i == 0 else f"app{i + 1}")), str(e.get("app_id") or ""), path))
+    return out
+
+
+def _owner_app_id(entry):
+    """这个飞书应用有效的 app_id，同 feishu_gateway_apps：配置里写了就用它，不然用凭据文件里的；凭据文件读不出、没有密钥的按空算（凭据不可用的应用）。
+    只在重建缓存时读凭据文件。"""
+    name, app_id, path = entry
+    try:
+        with open(path, encoding="utf-8") as f: c = json.load(f)
+        return app_id or str(c.get("app_id") or "") if isinstance(c, dict) and str(c.get("app_secret") or c.get("secret") or "") else ""
+    except Exception: return ""
 
 
 def _owner_ids_cached():
     """主人在各个飞书应用下的编号缓存（bridge_channels.feishu_owner_open_id 查到后写的 state/feishu-owner-open-ids.json）里还能用的：
-    主应用编号没换、没满 7 天的。读不到、写坏了当没有——只影响“认不认得出主人”，认不出按非主人走。"""
+    按这个应用现在的配置指纹（actor.feishu_owner_fp，和写缓存的那边同一个算）对得上、没满 7 天的。
+    读不到、写坏了当没有——只影响“认不认得出主人”，认不出按非主人走。缓存键带上配置签名：改了主人的编号、换了应用或凭据文件，缓存立刻作废。"""
     path = os.path.join(ROOT, "state", "feishu-owner-open-ids.json")
     if not os.path.isfile(path): return []   # 还没有缓存：主人在次要应用下的编号还没查过
+    entries = _feishu_app_entries()
+    sig = []
+    for n, a, p in entries:
+        try: s = os.stat(p); cs = (s.st_ino, s.st_mtime_ns, s.st_size)
+        except OSError: cs = None
+        sig.append((n, a, cs))
+    cfg_sig = (actor.feishu_owner_fp(CFG, ""), tuple(sig))
     try:
         st = os.stat(path)
-        if _OWNER_IDS_CACHE and _OWNER_IDS_CACHE[0] == (st.st_ino, st.st_mtime_ns, st.st_size): return _OWNER_IDS_CACHE[1]
+        if _OWNER_IDS_CACHE and _OWNER_IDS_CACHE[0] == (st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig): return _OWNER_IDS_CACHE[1]
         with open(path, encoding="utf-8") as f: d = json.load(f)
-    except (OSError, ValueError) as e: d, err = None, type(e).__name__
-    else: err = ""
-    if err:
-        logging.getLogger("bridge").warning("owner open_id cache unreadable, owner under secondary apps not recognized: %s", err)
+    except (OSError, ValueError) as e:
+        logging.getLogger("bridge").warning("owner open_id cache unreadable, owner under secondary apps not recognized: %s", type(e).__name__)
+        _OWNER_IDS_CACHE[:] = []
         return []   # 认不出主人按非主人走：多问一次，不放行
-    main = str(CFG.get("owner_open_id") or "")
-    ids = sorted({str(r["open_id"]) for r in ((d.get("apps") if isinstance(d, dict) and isinstance(d.get("apps"), dict) else {}) or {}).values()
-                  if isinstance(r, dict) and r.get("open_id") and main and r.get("source_open_id") == main and time.time() - float(r.get("at") or 0) < 7 * 86400})
-    _OWNER_IDS_CACHE[:] = [(st.st_ino, st.st_mtime_ns, st.st_size), ids]
+    fp = {n: actor.feishu_owner_fp(CFG, _owner_app_id(x)) for x in entries for n in [x[0]]}
+    none = actor.feishu_owner_fp(CFG, "")
+    now, ids = time.time(), set()
+    rows = (d.get("apps") if isinstance(d, dict) and isinstance(d.get("apps"), dict) else {}) or {}
+    for app, r in rows.items():
+        if actor.feishu_owner_cache_hit(r, fp.get(str(app), none), now): ids.add(str(r["open_id"]))
+    ids = sorted(ids)
+    _OWNER_IDS_CACHE[:] = [(st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig), ids]
     return ids
 
 

@@ -1408,7 +1408,7 @@ def serve(run):
                     raw = dict(base, action_value=json.dumps({'cmd': args.get('text') or '/status'}, ensure_ascii=False),
                                operator_id=args['sender'], callback_token='ctk_' + uuid.uuid4().hex[:8])
                 else:
-                    raw = dict(base, event_key=args.get('text') or 'status')
+                    raw = dict(base, event_key=args.get('text') or 'status', operator_id=args['sender'])
                 note_source(raw)
                 r = e.b.feishu_lark_kind_event(raw, kind)
             else:

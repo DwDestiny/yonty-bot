@@ -104,6 +104,28 @@ class AlwaysKeyTest(ActorBase):
         self.assertEqual(self.b.perm_sched_ask({'ref': 's2', 'member': 'Max'}, dict(creator, name='改了名'), '再建一个'), ('auto', ''), '改显示名后仍命中')
         self.assertEqual(self.b.sch.command.call_args.args[:3], (self.t._me(), 'approve', 's2'))
 
+    def test_unrecognized_requester_never_gets_always(self):
+        """②认不出人的请求（键是空串）不带“总是允许”：定时任务和长任务两处都一样，不会存下一条谁都能套的空键规则。"""
+        self.b.sch.command = mock.Mock(return_value=(True, ''))
+        self.b.sch.scope_text = lambda sc, tk: '范围：无'
+        creator = {'owner': False, 'private': False, 'name': '', 'id': '', 'channel': '', 'origin': {}}
+        task = self.e.task(owner=False, status='pending', member='Max', thing='把活做好', title='认不出的人派的活')
+        self.assertEqual(self.b.perm_sched_ask({'ref': 's1', 'member': 'Max'}, creator, '建一个')[0], 'pending')
+        self.assertEqual(self.b.perm_task_ask(dict(task, requester={}, initiator=None), '', '认不出的人派的活')[0], 'pending')
+        self.assertEqual([(r['key'], r['can_always']) for r in self.reqs()], [('', False), ('', False)])
+
+    def test_schedule_without_member_is_always_allowable_by_project(self):
+        """③[定时] 块建的定时任务不挂成员：主体归到所属项目，“总是允许”发得出去；主人 /always 之后同一个同事改了显示名再建，直接批准。
+        （直接调 perm_sched_ask，sc 照 [定时] 路径建出来的形状：没有 member、有 project；没走 schedule_directive 全链。）"""
+        self.b.sch.command = mock.Mock(return_value=(True, ''))
+        self.b.sch.scope_text = lambda sc, tk: '范围：无'
+        creator = {'owner': False, 'private': False, 'name': '同事甲', 'id': MATE, 'channel': 'feishu', 'origin': {}}
+        self.assertEqual(self.b.perm_sched_ask({'ref': 's1', 'project': 'acc'}, creator, '建一个'), ('pending', 'p1'))
+        self.assertEqual([(r['subject'], r['can_always']) for r in self.reqs()], [('项目:acc', True)], '没挂成员也带上“总是允许”')
+        self.b.perm_decide('p1', 'always')
+        self.assertEqual(self.b.perm_sched_ask({'ref': 's2', 'project': 'acc'}, dict(creator, name='改了名'), '再建一个'), ('auto', ''), '改显示名后仍命中')
+        self.assertEqual(self.b.sch.command.call_args.args[:3], (self.t._me(), 'approve', 's2'))
+
 
 class SecondaryAppOwnerTest(TB.ProductThreadsCase):
     def setUp(self):
@@ -124,7 +146,7 @@ class SecondaryAppOwnerTest(TB.ProductThreadsCase):
         if with_cached:
             now = time.time()
             (self.e.inst / 'state' / 'feishu-owner-open-ids.json').write_text(json.dumps({'apps': {
-                'ops2': {'open_id': 'ou_owner_ops2', 'source_open_id': OWNER, 'at': now},
+                'ops2': {'open_id': 'ou_owner_ops2', 'source_open_id': OWNER, 'at': now, 'fp': self.b.actor.feishu_owner_fp(self.b.CFG, '')}   # ops2 没有凭据文件：有效 app_id 是空,   # 真缓存每行带写时的配置指纹
                 'old': {'open_id': 'ou_owner_old', 'source_open_id': OWNER, 'at': now - 8 * 86400},
                 'swap': {'open_id': 'ou_owner_swap', 'source_open_id': 'ou_other_main', 'at': now}}}), encoding='utf-8')
 
@@ -139,6 +161,36 @@ class SecondaryAppOwnerTest(TB.ProductThreadsCase):
         self.assertFalse(ini('ou_owner_old')['owner'], '过期的缓存不算主人')
         self.assertFalse(ini('ou_owner_swap')['owner'], '主应用编号换过之后，旧缓存的行不算')
         self.assertEqual(ini(MATE)['owner'], False, '同事不被误认成主人')
+
+    def test_owner_cache_degrades_and_follows_config(self):
+        """①缓存写坏了、读不到、时间不是数都不崩，认不出按非主人走；改了主人配置、换了应用凭据，缓存立刻作废（不看文件没变）。"""
+        self.multiapp(with_cached=True)
+        cache = self.e.inst / 'state' / 'feishu-owner-open-ids.json'
+        good = cache.read_text(encoding='utf-8')
+        def ini(sender):
+            return self.t._requester_initiator({'requester': {'channel': 'feishu', 'id': sender, 'name': 'x', 'owner': False}, 'origin': {'channel': 'feishu'}})
+        self.assertTrue(ini('ou_owner_ops2')['owner'], '指纹对得上才算主人')
+        self.t.CFG['owner_union_id'] = 'on_new'
+        self.assertEqual(ini('ou_owner_ops2')['owner'], False, '缓存文件没动，改了 owner_union_id 也立刻不认')
+        self.t.CFG['owner_union_id'] = ''
+        self.assertTrue(ini('ou_owner_ops2')['owner'], '改回去又认（空串和没写是一回事）')
+        del self.t.CFG['owner_union_id']
+        cred = self.e.inst / 'state' / 'feishu-ops2.json'
+        cred.write_text(json.dumps({'app_id': 'cli_other', 'app_secret': 'sec'}), encoding='utf-8')
+        self.assertEqual(ini('ou_owner_ops2')['owner'], False, '凭据文件换了应用（app_id 变了）')
+        cred.unlink()
+        self.assertTrue(ini('ou_owner_ops2')['owner'], '凭据文件撤了，回到写缓存时的配置')
+        row = json.loads(good)['apps']['ops2']
+        for bad in ('{broken', '[]', json.dumps({'apps': {'ops2': dict(row, at='yesterday'), 'ops': dict(row, at=True)}})):
+            cache.write_text(bad, encoding='utf-8')
+            self.assertEqual(ini('ou_owner_ops2')['owner'], False, bad)
+        self.assertTrue(ini(OWNER)['owner'], '主应用的编号不受缓存影响')
+        cache.write_text(good, encoding='utf-8')
+        cache.chmod(0)
+        self.addCleanup(lambda: cache.chmod(0o644) if cache.exists() else None)
+        self.assertEqual(ini('ou_owner_ops2')['owner'], False, '读不到')
+        cache.chmod(0o644)
+        self.assertTrue(ini('ou_owner_ops2')['owner'])
 
     def test_menu_card_and_help_carry_the_app(self):
         """②菜单：在次要应用下点菜单的主人按那个应用认；help_text 也带 feishu_app；非主人不误认。"""

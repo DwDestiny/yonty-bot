@@ -32,12 +32,10 @@ REGISTRY = {
     ('app/channels/feishu.py', 'is_owner', 'owner_id_for_app'): 1,   # 飞书渠道认主人的实现：按事件带的 feishu_app 问，actor_of 交事件给的就是它
     ('app/channels/feishu.py', 'card_handle', 'owner_id_for_app'): 1,   # 权限、对话、换智能体三种卡片按钮只认主人本人；事件带 feishu_app
     ('app/channels/feishu.py', 'tell_owner_standalone', 'owner_open_id'): 1,   # 服务进程不在时（定时器的看门狗）按配置直接发主人：没有渠道对象、没有实例状态可问
-    # 主人编号的来源：查某个应用下主人编号的实现自己和它的缓存指纹
-    ('app/bridge_channels.py', '_feishu_owner_fp', 'owner_open_id'): 1,   # 缓存指纹认的是配置原文：配置变了缓存作废
+    # 主人编号的来源：查某个应用下主人编号的实现自己（缓存指纹在 actor.feishu_owner_fp，不在这里读配置）
     ('app/bridge_channels.py', 'feishu_owner_open_id', 'owner_open_id'): 1,   # 各应用下主人编号的唯一来源；认人只经渠道 is_owner 和 actor.owner_ids_of
     # 提示怎么配：不是认人
     ('app/bridge_routing.py', 'feishu_owner_unrecognized_hint', 'owner_open_id'): 1,   # 主人在次要应用下认不出自己时提示去补哪一项配置
-    ('app/tasks.py', '_owner_ids_cached', 'owner_open_id'): 1,   # 主人编号缓存的行只认主应用编号没换过的：核对来源用配置原文，认人仍经 actor.owner_ids_of
     # 回报轮里圈“这一轮能代跑命令”的任务池：按 requester 编号配对（和 can_steer 的可见性口径不是同一个），改成 actor.can_steer 要另开一单
     ('app/bridge_relay.py', 'relay_followups', 'requester 编号'): 1,
     ('app/bridge_routing.py', 'turn_directives', 'requester 编号'): 1,

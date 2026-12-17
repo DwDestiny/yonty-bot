@@ -48,6 +48,23 @@ def owner_ids_of(cfg, extra_ids=()):
     return ids
 
 
+def feishu_owner_fp(cfg, app_id=""):
+    """主人编号缓存认的配置指纹：app_id、owner_open_id、owner_union_id、owner_user_id 任一变了缓存就失效重查。
+    指纹即原文拼接（不是密钥，不怕读）；空值和没写区分开。app_id 是这个应用有效的 app_id（凭据文件解析后的），调用方给；
+    bridge_channels 写缓存和 tasks 认主人都拿这一个算，两处不各写一套。"""
+    c = cfg if isinstance(cfg, dict) else {}
+    return "\x1f".join([str(app_id or ""), str(c.get("owner_open_id") or ""), str(c.get("owner_union_id") or ""), str(c.get("owner_user_id") or "")])
+
+
+def feishu_owner_cache_hit(row, fp, now, ttl=7 * 86400):
+    """一条主人编号缓存还能不能用：形状对、指纹对得上、没过期。at 不是数当过期：重查一遍，不当命中也不当永久失效。能用返回 row，不然 None。"""
+    if not isinstance(row, dict) or not row.get("open_id"): return None
+    if row.get("fp") != fp: return None
+    at = row.get("at")
+    if not isinstance(at, (int, float)) or now - at > ttl: return None
+    return row
+
+
 def always_key(actor):
     """"总是允许”规则的身份键 同事:<渠道>:<编号>，定时任务和长任务两处同一个写法。永远用编号；只有老历史记录里完全没编号的才退回显示名
     （改了显示名就不再命中，宁可多问一次）。渠道、编号、名字都没有的返回空串：认不出人的请求不发“总是允许”。"""

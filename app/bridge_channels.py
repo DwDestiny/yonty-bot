@@ -238,24 +238,17 @@ FEISHU_OWNER_CACHE_TTL = 7 * 86400   # 主人编号缓存 7 天过期：飞书�
 
 
 def _feishu_owner_fp(app=""):
-    """主人编号缓存认的配置指纹：app_id、owner_open_id、owner_union_id、owner_user_id 任一变了缓存就失效重查。
-    指纹即原文拼接（不是密钥，不怕读）；空值和没写区分开。"""
+    """主人编号缓存认的配置指纹，拼法在 actor.feishu_owner_fp（tasks 认主人用的同一份）。
+    有效 app_id 按凭据文件解析后的算：apps 底下换成另一个应用（app_id 变了）缓存即失效。"""
     app_id = ""
     for x in br.feishu_gateway_apps(log_errors=False):
-        if x.get("name") == app: app_id = str(x.get("app_id") or ""); break   # 有效 app_id 按凭据文件解析后的算：apps 底下换成另一个应用（app_id 变了）缓存即失效
-    parts = [app_id, str(br.CFG.get("owner_open_id") or ""),
-             str(br.CFG.get("owner_union_id") or ""), str(br.CFG.get("owner_user_id") or "")]
-    return "\x1f".join(parts)
+        if x.get("name") == app: app_id = str(x.get("app_id") or ""); break
+    return br.actor.feishu_owner_fp(br.CFG, app_id)
 
 
 def _feishu_owner_hit(row, fp):
-    """一条缓存还能不能用：形状对、指纹对得上、没过期。"""
-    if not isinstance(row, dict) or not row.get("open_id"): return None
-    if row.get("fp") != fp: return None
-    at = row.get("at")
-    age = time.time() - at if isinstance(at, (int, float)) else float("inf")   # at 坏了当过期：重查一遍，不当命中也不当永久失效
-    if age > FEISHU_OWNER_CACHE_TTL: return None
-    return row
+    """一条缓存还能不能用：形状对、指纹对得上、没过期。at 坏了当过期：重查一遍，不当命中也不当永久失效。"""
+    return br.actor.feishu_owner_cache_hit(row, fp, time.time(), FEISHU_OWNER_CACHE_TTL)
 
 
 def _feishu_owner_cache():
