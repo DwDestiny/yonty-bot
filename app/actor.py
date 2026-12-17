@@ -31,7 +31,7 @@ def actor_of(ev, is_owner_fn=None, channel_of_fn=None):
     ask = is_owner_fn if is_owner_fn is not None else getattr(ch, "is_owner", None)
     # 没人可问时只认事件自己写的 owner；连 sender_id 都没有的字典不是事件，它自称的主人没人校验过，不认
     owner = bool(ask(d)) if ask is not None else d.get("owner") is True and _s(d.get("sender_id")) != ""
-    return {"type": "human", "channel": _s(d.get("channel")) or _s(getattr(ch, "name", "")), "id": _s(d.get("sender_id")),
+    return {"type": "human", "channel": _s(d.get("channel")) or _s(ch.name if hasattr(ch, "name") else ""), "id": _s(d.get("sender_id")),
             "owner": owner, "app": app, "name": _s(d.get("sender_name"))}
 
 
