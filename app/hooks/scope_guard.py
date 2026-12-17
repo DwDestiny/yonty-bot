@@ -3194,7 +3194,7 @@ if cap not in caps:
 
 # 带范围成员的 shell 命令行不许直接碰 .git 元数据（heredoc 正文已经剥掉，通道命令在前面单独放行）。
 # 这一层按词法尽力判；路径写法和 shell 花样认不全时不往宽放。git 命令自己内部读写 .git 不在这条命令行里出现，不受影响。
-if cap == "shell.exec" and (sc.get("enforce_read") or sc.get("profile") == "scoped") and shell_touches_git_metadata(str(judge.get("command") or "")):
+if cap == "shell.exec" and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sched) and shell_touches_git_metadata(str(judge.get("command") or "")):
     block(tr("scope.git_metadata"))
 
 # 带限定的 shell（Bash(git:*)）：范围-工具里只有带限定的 shell、没有整个 Bash 时，整条命令必须是落在限定里的一条简单命令。
@@ -3210,12 +3210,12 @@ if qualifier[0]:
 
 # 写边界（#199）：带范围的权限给了写，也只许写工作目录和项目仓库。以前这一层只判能力，项目外的路径（~/.bashrc 这类）钩子放行、靠沙箱兜底，
 # agy、Devin 不进沙箱就真写成了。现在五家在钩子层同拦；有沙箱的照旧进沙箱，两层都在。
-if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in WRITE_CAPS:
+if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sched) and cap in WRITE_CAPS:
     for p in paths:
         if path_has_git_component(p): block(tr("scope.git_metadata"))
         if not write_boundary_ok(p, sc, cwd): block(tr("scope.write_boundary", path="".join(c if c.isprintable() else "?" for c in p)[:200]))
 
-if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
+if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sched) and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
     for p in paths:
         if not read_boundary_ok(p, sc, cwd, cfg): block(read_boundary_deny(p, sc))
 

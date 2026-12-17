@@ -5,7 +5,7 @@ Input:  test_accept_flow.Inst 的临时实例；test_ops_cmds.Harness（假 Clau
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import json, os, subprocess, sys, time, unittest
+import json, os, shlex, subprocess, sys, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A
 import test_ops_cmds as OC
@@ -808,14 +808,6 @@ class ScheduleReadWidenTest(InstBase):
         p.parent.mkdir(parents=True, exist_ok=True); p.write_text('x\n', encoding='utf-8')
         return p
 
-    def scoped(self, t, enforce=True):
-        """给冻结范围补上读边界的形状（测试手工造的范围没有 v2 头）。"""
-        p = Path(t['scope'])
-        obj = json.loads(p.read_text(encoding='utf-8'))
-        obj.setdefault('profile', 'scoped'); obj['enforce_read'] = bool(enforce)
-        p.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
-        return str(p)
-
     def guard_read(self, scope, path, tid, sched=None, tool='Read', ti=None):
         env = self.e.clean_env(FCB_SCOPE=scope, FCB_TASK_ID=str(tid),
                                **({'FCB_SCHEDULE': sched} if sched else {}))
@@ -850,7 +842,7 @@ class ScheduleReadWidenTest(InstBase):
         t = self.fire_task(sc)
         frozen = json.loads(Path(t['scope']).read_text(encoding='utf-8'))
         self.assertEqual((frozen.get('member'), frozen.get('repo')), (m['name'], str(self.e.repo)))
-        scope = self.scoped(t)
+        scope = t['scope']
         self.M.perm_round_start(self.tk, t['id'])
         out = self.outside()
         r = self.guard_read(scope, out, t['id'], sched=sc['ref'])
@@ -883,7 +875,7 @@ class ScheduleReadWidenTest(InstBase):
         m = self.make_member()
         sc = self.make_sched(member=m['name'], name='拒绝测试')
         t = self.fire_task(sc)
-        scope = self.scoped(t)
+        scope = t['scope']
         out = self.outside()
         self.M.perm_round_start(self.tk, t['id'])
         self.guard_read(scope, out, t['id'], sched=sc['ref'])
@@ -908,7 +900,7 @@ class ScheduleReadWidenTest(InstBase):
         self.assertEqual((t.get('member'), t.get('scope_member')), (self.lead, ''))
         sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
         self.assertNotIn('member', json.loads(sp.read_text(encoding='utf-8')))
-        scope = self.scoped(t)
+        scope = t['scope']
         self.M.perm_round_start(self.tk, t['id'])
         out = self.outside()
         r = self.guard_read(scope, out, t['id'], sched=sc['ref'])
@@ -1010,13 +1002,168 @@ class ScheduleReadWidenTest(InstBase):
         self.set_lead_powerful()
         sc = self.make_sched(name='shell定时')
         t = self.fire_task(sc)
-        scope = self.scoped(t)
+        scope = t['scope']
         self.M.perm_round_start(self.tk, t['id'])
         out = self.outside()
         r = self.guard_read(scope, out, t['id'], sched=sc['ref'], tool='Bash', ti={'command': f'cat {out}'})
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertNotIn('member --do set', r.stderr)
         self.assertTrue(any(x.get('op') == 'guard_denied' and x.get('path') == str(out) for x in self.guard_denied(t['id'])))
+
+    def assert_real_frozen(self, t, sc, member=''):
+        """真实用户路径冻结的范围：create 写 repo，fire 之后仍没有手拼的 profile/enforce_read，成员归属按实际带上。"""
+        frozen = json.loads(Path(t['scope']).read_text(encoding='utf-8'))
+        self.assertEqual(frozen.get('repo'), str(self.e.repo))
+        self.assertNotIn('profile', frozen)
+        self.assertNotIn('enforce_read', frozen)
+        self.assertEqual(frozen.get('member') or '', member)
+        sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        self.assertEqual(json.loads(sp.read_text(encoding='utf-8')).get('repo'), str(self.e.repo))
+
+    def structured_guard_matrix(self, t, sc, member=''):
+        """真实冻结范围：项目外 Read/Grep/Bash cat 都 exit 2 并各写一条 outbox guard_denied；仓库内 Read/Grep 放行。"""
+        self.M.perm_round_start(self.tk, t['id'])
+        out = self.outside()
+        scope = t['scope']
+        outside_calls = [
+            ('Read', {'file_path': str(out)}),
+            ('Grep', {'pattern': 'x', 'path': str(out)}),
+            ('Bash', {'command': 'cat ' + shlex.quote(str(out))}),
+        ]
+        for tool, ti in outside_calls:
+            with self.subTest(tool=tool, where='outside'):
+                r = self.guard_read(scope, out, t['id'], sched=sc['ref'], tool=tool, ti=ti)
+                self.assertEqual(r.returncode, 2, (tool, r.stdout, r.stderr))
+                if member:
+                    self.assertIn('member --do set --name ' + shlex.quote(member), r.stderr)
+                else:
+                    self.assertNotIn('member --do set', r.stderr)
+        self.assertEqual([x.get('path') for x in self.guard_denied(t['id']) if x.get('op') == 'guard_denied'], [str(out)] * 3)
+        repo_file = self.e.repo / 'a.txt'
+        for tool, ti in [('Read', {'file_path': str(repo_file)}), ('Grep', {'pattern': 'x', 'path': str(repo_file)})]:
+            with self.subTest(tool=tool, where='repo'):
+                r = self.guard_read(scope, repo_file, t['id'], sched=sc['ref'], tool=tool, ti=ti)
+                self.assertEqual(r.returncode, 0, (tool, r.stdout, r.stderr))
+        return out
+
+    def blocked_handback(self, tid):
+        """真的运行 tasks.py handback --verdict blocked，再取出这一轮交回的结局给服务收尾用。"""
+        r = self.e.cli('handback', '--verdict', 'blocked', '--text', '读项目外文件被拦住了', FCB_TASK_ID=str(tid))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        hb = self.t.handback_take(tid)
+        self.assertEqual((hb or {}).get('verdict'), 'blocked', hb)
+        return hb
+
+    def test_real_frozen_scope_independent_structured_reads_and_schedread_approve(self):
+        """独立定时任务不手拼 profile：真实冻结范围下项目外 Read/Grep/Bash cat 都被读边界拦住并记 guard_denied，
+        handback blocked 走 schedread 审批，批准后定时范围和本轮冻结范围放大、任务继续。"""
+        perms0 = self.set_lead_powerful()
+        sc = self.make_sched(name='真实独立批准')
+        t = self.fire_task(sc)
+        self.assert_real_frozen(t, sc)
+        out = self.structured_guard_matrix(t, sc)
+        self.assertEqual(self.t.outbox_drain(t['id']), 3)
+        self.assertEqual({x.get('path') for x in self.t.load(t['id']).get('guard_denied') or []}, {str(out)})
+        hb = self.blocked_handback(t['id'])
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t['id'], hb))
+        t = self.t.load(t['id'])
+        self.assertEqual(t['status'], 'waiting'); self.assertTrue(t.get('hold') and t.get('perm_auto'))
+        xs = self.reqs('schedread'); self.assertEqual(len(xs), 1)
+        x = xs[0]; self.assertEqual(x['exec']['spec']['read'], [os.path.realpath(str(out))])
+        sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        self.assertNotIn(str(out), self.scope_read(sp))
+        self.assertNotIn(str(out), self.scope_read(t['scope']))
+        self.assertEqual(self.M.by_name(self.tk, self.lead)['perms'], perms0, '绝不能改项目主负责人权限')
+        msg = self.e.b.perm_decide(x['id'], 'once')
+        self.assertIn('批', msg)
+        self.assertIn(str(out), self.scope_read(sp))
+        t = self.t.load(t['id'])
+        self.assertEqual((t['status'], t.get('hold')), ('approved', None))
+        self.assertIn(str(out), self.scope_read(t['scope']))
+        self.assertEqual(self.M.by_name(self.tk, self.lead)['perms'], perms0)
+
+    def test_real_frozen_scope_independent_handback_deny_fails(self):
+        """独立定时任务项目外 Read 被拦、handback blocked 提 schedread，拒绝后任务失败且范围文件不变。"""
+        self.set_lead_powerful()
+        sc = self.make_sched(name='真实独立拒绝')
+        t = self.fire_task(sc)
+        self.assert_real_frozen(t, sc)
+        self.M.perm_round_start(self.tk, t['id'])
+        out = self.outside()
+        r = self.guard_read(t['scope'], out, t['id'], sched=sc['ref'])
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(self.t.outbox_drain(t['id']), 1)
+        hb = self.blocked_handback(t['id'])
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t['id'], hb))
+        x = self.reqs('schedread')[-1]
+        sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        before = sp.read_text(encoding='utf-8')
+        self.e.b.perm_decide(x['id'], 'deny')
+        t = self.t.load(t['id'])
+        self.assertEqual(t['status'], 'failed')
+        ev = self.t.events(t['id'])[-1]
+        self.assertEqual(ev['kind'], 'failed'); self.assertIn(x['id'], ev['text']); self.assertIn('拒绝', ev['text'])
+        self.assertEqual(sp.read_text(encoding='utf-8'), before)
+
+    def test_real_frozen_scope_attached_member_structured_reads_and_widen_approve(self):
+        """挂成员定时任务不手拼 profile：真实冻结范围下项目外 Read/Grep/Bash cat 都被拦并记 guard_denied，
+        handback blocked 自动提成员加宽，批准后成员权限和两份范围放大、任务继续。"""
+        m = self.make_member(name='真实定时员')
+        sc = self.make_sched(member=m['name'], name='真实挂成员批准')
+        t = self.fire_task(sc)
+        self.assert_real_frozen(t, sc, member=m['name'])
+        out = self.structured_guard_matrix(t, sc, member=m['name'])
+        self.assertEqual(self.t.outbox_drain(t['id']), 3)
+        hb = self.blocked_handback(t['id'])
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t['id'], hb))
+        t = self.t.load(t['id'])
+        self.assertEqual(t['status'], 'waiting'); self.assertTrue(t.get('hold') and t.get('perm_auto'))
+        xs = self.reqs('member'); self.assertEqual(len(xs), 1)
+        pid = xs[0]['id']
+        self.assertNotIn(str(out), self.M.by_name(self.tk, m['name'])['perms']['read'], '没批之前不能加权限')
+        msg = self.e.b.perm_decide(pid, 'once')
+        self.assertIn('批', msg)
+        self.assertIn(str(out), self.M.by_name(self.tk, m['name'])['perms']['read'])
+        t = self.t.load(t['id'])
+        self.assertEqual((t['status'], t.get('hold')), ('approved', None))
+        self.assertIn(str(out), self.scope_read(t['scope']), '本轮冻结范围要放大')
+        self.sch.refresh_at_fire(self.tk, self.sch.by_ref(sc['ref']))
+        sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        self.assertIn(str(out), self.scope_read(sp), '下次触发按成员新权限重算范围')
+        self.assertEqual(json.loads(sp.read_text(encoding='utf-8')).get('member'), m['name'])
+
+    def test_real_frozen_scope_attached_member_handback_deny_fails(self):
+        """挂成员定时任务项目外 Read 被拦、handback blocked 提成员加宽，拒绝后任务失败、成员权限不变。"""
+        m = self.make_member(name='真实拒绝员')
+        sc = self.make_sched(member=m['name'], name='真实挂成员拒绝')
+        t = self.fire_task(sc)
+        self.assert_real_frozen(t, sc, member=m['name'])
+        self.M.perm_round_start(self.tk, t['id'])
+        out = self.outside()
+        r = self.guard_read(t['scope'], out, t['id'], sched=sc['ref'])
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('member --do set --name ' + shlex.quote(m['name']), r.stderr)
+        self.assertEqual(self.t.outbox_drain(t['id']), 1)
+        hb = self.blocked_handback(t['id'])
+        self.assertTrue(self.M.perm_auto_widen(self.tk, t['id'], hb))
+        xs = self.reqs('member'); self.assertEqual(len(xs), 1)
+        self.e.b.perm_decide(xs[0]['id'], 'deny')
+        t = self.t.load(t['id'])
+        self.assertEqual(t['status'], 'failed')
+        self.assertNotIn(str(out), self.M.by_name(self.tk, m['name'])['perms']['read'])
+
+    def test_real_frozen_scope_scheduled_write_boundary(self):
+        """定时任务真实冻结范围也受写边界管：写项目外路径 exit 2，写仓库内文件放行。"""
+        sc = self.make_sched(name='真实写边界', tools='Read Grep Bash Write Edit')
+        t = self.fire_task(sc)
+        self.assert_real_frozen(t, sc)
+        out = self.outside()
+        r = self.guard_read(t['scope'], out, t['id'], sched=sc['ref'], tool='Write', ti={'file_path': str(out), 'content': 'x'})
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('写边界', r.stderr)
+        repo_file = self.e.repo / 'a.txt'
+        r = self.guard_read(t['scope'], repo_file, t['id'], sched=sc['ref'], tool='Write', ti={'file_path': str(repo_file), 'content': 'x'})
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_scheduled_keys_have_english_and_matching_placeholders(self):
         """新增定时权限文案英文不含汉字、占位符和中英一致。"""

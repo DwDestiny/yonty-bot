@@ -503,7 +503,7 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
                 return False, T('定时任务没建：范围-工具 {0} 的限定执行不了，带参数限定只支持 shell（写成 Bash(git:*)）。', badt)
             return False, T('定时任务没建：认不出范围-工具 {0}。', verr.split(":", 1)[1])
         scope = {"schedule": ref, "read": reads, "tools": tools or ["Read", "Grep", "Glob"],
-                 "mcp": mcp, "devices": devs, "actions": acts, "to": to}
+                 "mcp": mcp, "devices": devs, "actions": acts, "to": to, "repo": repo}
         nxt = spec["at"] if spec["kind"] == "once" else next_time(spec, time.time(), cfg)
         sc = {"id": sid, "ref": ref, "project": proj, "name": name, "repo": repo,
               "title": f.get("标题") or f.get("名字") or T('定时任务'), "brief": f.get("任务书", ""), "when": f.get("时间表"), "spec": spec,
