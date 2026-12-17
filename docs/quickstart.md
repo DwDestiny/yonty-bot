@@ -2,7 +2,7 @@
 
 [中文](quickstart.md) | [English](en/quickstart.md)
 
-> 5.0.3 · 2026-12-07 · 维护：Yonty Bot contributors
+> 6.1.0 · 2026-12-17 · 维护：Yonty Bot contributors
 
 这篇走最短路径：跑命令行上手向导，接好智能体和 IM，生成实例，私聊机器人收到回复，再给新仓库指定主负责人并派一个后台任务。每一步都写“看到什么算成功”。文中的路径和名字是示例，换成你自己的。
 

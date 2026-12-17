@@ -3,7 +3,7 @@
 
 Input:  一格文字；实例语言；要换成记号的目录（实例目录、源码目录，不给就不换）；家目录（不给就用现在的）。说明那一格本来只由写死的句子和结构化字段拼，这里只是兜底
 Output: 换好的文字。网址、飞书的 ID（用户号、群号、应用 ID cli_…）、邮箱、@用户名换成记号；实例目录、源码目录连同后面的段整段换成各自的记号；以家目录、/home/、/Users/、/root/、/tmp/、~ 开头的路径
-        整段换成 <家目录>，不留后半段（第四轮审查：批 A 的草稿曾带出 <家目录>/.aws/credentials）；别的绝对路径整段换成 <路径>。路径带空格、冒号、括号的也整段吃掉；
+        整段换成 <家目录>，不留后半段（第四轮审查：批 A 的草稿曾带出 <家目录>/.aws/credentials）；别的绝对路径整段换成 <路径>（斜杠前紧挨汉字时至少要两段，`元/kg`、`中文/English` 这类单段不误遮）。路径带空格、冒号、括号的也整段吃掉；
         token= / key: / Authorization: 后面的值遮到行尾，单独的 Bearer / Basic 也是；单独出现的常见令牌（sk-…、ghp_…、github_pat_…、AKIA…、xox?-… 这些）和私钥块打码
 Pos:    纯函数，只认形状：不读盘、不联网、不写文件。agent_updates 的议题草稿调它。
         认不出的一律不归它管：没有固定形状的原文（聊天内容、主人名字、任务内容）本来就不进草稿，不靠这里挡
@@ -14,35 +14,57 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 MASK = "***"
 SEG = r"[\w.\-~@+%]+"   # 路径的一段
 GAP = r"[ \t():]"       # 一条路径里段和段之间可能夹着的：空格、冒号、括号（换行不算：两行里的两条路径不并成一条）
-EDGE = r"(?![\w.\-~@+%])"   # 一条路径到这里为止：后面还接着路径里的字符的不算完
+
+
+def _ascii_bound(extra="", right=False):
+    """ASCII 边界：左边/右边（right=True）不是这些 ASCII 字符；汉字不在字符集里，紧挨汉字照样认。"""
+    return ("(?!" if right else "(?<!") + "[A-Za-z0-9_" + re.escape(extra) + "])"
+
+
+LEFT = _ascii_bound()                 # (?<![A-Za-z0-9_])
+RIGHT = _ascii_bound(right=True)      # (?![A-Za-z0-9_])
+HEAD_HOME = _ascii_bound("<>.-")      # (?<![A-Za-z0-9_<>.\-])
+EDGE_HOME = _ascii_bound(".-~@+%", right=True)   # (?![A-Za-z0-9_.\-~@+%])
+EDGE = EDGE_HOME   # 一条路径到这里为止：后面还接着路径里的字符的不算完
 # 路径头之后的段：中间夹着空格、冒号、括号、再接上一个词和下一段的（/srv/private dir/x、/srv/paren(dir)/x）算同一条路径，整段吃掉
-TAIL = r"(?:(?:" + GAP + r"+(?:[\w.\-~@+%]+" + GAP + r"*)?)?/" + SEG + r")*/?"   # 词那一段必须有字，两边的空格才不会有多种分法（一长串空格会卡住）
-# 绝对路径：从 / 起一段或几段（这里的 \w 是故意的：斜杠两边都是普通中文时，如“主人/同事/主控”，不能当成路径）
-PATH = re.compile(r"(?<![\w<>.\-])/" + SEG + TAIL)
+TAIL_STEP = r"(?:(?:" + GAP + r"+(?:[\w.\-~@+%]+" + GAP + r"*)?)?/" + SEG + r")"   # 词那一段必须有字，两边的空格才不会有多种分法（一长串空格会卡住）
+TAIL = r"(?:" + TAIL_STEP + r")*/?"
+# 绝对路径：左边界只认 ASCII（不把汉字算单词字符）。斜杠前不是非 ASCII 单词字符（行首、空白、标点）时照旧连中文首段一起认，单段多段都遮；
+# 斜杠前是非 ASCII 单词字符（汉字等）时只认至少两段的路径（“/” + ASCII 路径首段 + 至少再跟一段），
+# 这样“见/etc/hosts”“读/srv/data/a.txt”照遮，“元/kg”“中文/English”“是/yes”和纯中文斜杠列举“主人/同事/主控”“允许/拒绝”不误遮；
+# 家目录 /home、/Users、/root、/tmp 仍由 HOME_HEADS 先遮。
+ASCII_PATH_START = r"A-Za-z0-9_.\-~@+%"
+# 非 ASCII 的单词字符（汉字等）：中文斜杠列举的斜杠前面是它，ASCII 标点不是。
+NON_ASCII_WORD_LEFT = r"(?<![^\W\x00-\x7f])"
+NON_ASCII_WORD_BEFORE = r"(?<=[^\W\x00-\x7f])"
+PATH = re.compile(HEAD_HOME + r"(?:"
+                   + NON_ASCII_WORD_BEFORE + r"/(?=[" + ASCII_PATH_START + r"])" + SEG + TAIL_STEP + TAIL
+                   + r"|" + NON_ASCII_WORD_LEFT + r"/" + SEG + TAIL + r")")
 # 家目录、实例目录、~ 开头的路径：左边界和路径头后面只看英文字母数字下划线（\w 把汉字也算单词字符，“负责人是/home/x”就认不出）。
 # 后面的段照旧连中文一起遮：中文用户名、中文文件名也是私人信息，路径后面紧挨着的几个汉字跟着遮掉，宁可多遮
-EDGE_HOME = r"(?![A-Za-z0-9_.\-~@+%])"
-HEAD_HOME = r"(?<![A-Za-z0-9_<>.\-])"
 URL = re.compile(r"https?://\S+")
 TILDE = re.compile(HEAD_HOME + r"~(?=/)" + TAIL)   # 以 ~ 开头的路径：连后面的段一起
 HOME_HEADS = ("/home", "/Users", "/root", "/tmp")   # 家目录和这几个目录下的一律当私人的：从目录头起整段换成家目录的记号
-FEISHU_ID = re.compile(r"(?<![A-Za-z0-9_])(?:(?:ou|oc|om|on)_[A-Za-z0-9_]{4,}|cli_[A-Za-z0-9_]{6,})")   # 用户号、群号、应用 ID；cli_ 后面要 6 个字起：cli_args 这类名字不当 ID
+FEISHU_ID = re.compile(LEFT + r"(?:(?:ou|oc|om|on)_[A-Za-z0-9_]{4,}|cli_[A-Za-z0-9_]{6,})" + RIGHT)   # 用户号、群号、应用 ID；cli_ 后面要 6 个字起：cli_args 这类名字不当 ID
 # 邮箱整段遮（口径同 replay.EMAIL）：本地段是 ASCII 的，或者以汉字这类非 ASCII 字母收尾的（张三@qq.com）；域名至少带一个点。排在 @用户名前面，不然邮箱在 @ 处被劈开、留下前缀
-EMAIL = re.compile(r"(?:(?<![A-Za-z0-9_.+-])[A-Za-z0-9_.+-]+|(?<![\w.+-])[\w.+-]*[^\W\x00-\x7f])@(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![A-Za-z0-9_])|[\w-]+(?:\.[\w-]+)+)")
-USER = re.compile(r"(?<![A-Za-z0-9_@])@(?:[A-Za-z0-9_.\-]{2,}|[\w.\-]{2,})")   # 英文名只遮英文那段；中文名（@张三）整段遮
+EMAIL_LEFT = _ascii_bound(".+-")
+# 中文本地段（张三@qq.com）要从这一段词的开头整段遮，不能从中间的汉字再起匹配（否则长串汉字会二次方回溯）。
+EMAIL_LOCAL_LEFT = EMAIL_LEFT + NON_ASCII_WORD_LEFT
+EMAIL = re.compile(r"(?:" + EMAIL_LEFT + r"[A-Za-z0-9_.+-]+|" + EMAIL_LOCAL_LEFT + r"[\w.+-]*[^\W\x00-\x7f])@(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+|[\w-]+(?:\.[\w-]+)+)" + RIGHT)
+USER = re.compile(_ascii_bound("@") + r"@(?:[A-Za-z0-9_.\-]{2,}|[\w.\-]{2,})" + RIGHT)   # 英文名只遮英文那段；中文名（@张三）整段遮
 # token=…、key: …、"api_key": "…"、Authorization: …：名字后面到行尾整段遮掉；
 # Python 异常类名（KeyError、SecretException 这类 XxxError/XxxException）是异常名，不是键名，后面的值不当成密钥整段遮掉
 NAMED = re.compile(r"((?P<name>(?:token|key|secret|passw(?:or)?d|authorization)[\w-]{0,100})[\"']?\s*[=:]\s*)(?P<rest>[^\n]*)", re.I)
-AUTH = re.compile(r"((?<![A-Za-z0-9_])(?:bearer|basic)\s+)(?:[!-~]+|\S+)", re.I)
+AUTH = re.compile(r"(" + LEFT + r"(?:bearer|basic)\s+)(?:[!-~]+|\S+)", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 # 单独出现的常见令牌：认前缀加足够长的主体
 TOKEN = re.compile("|".join((
-    r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_\-]{6,}",                                # OpenAI、Anthropic 风格
-    r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})",  # GitHub
-    r"(?<![A-Za-z0-9_])A[SKB]IA[0-9A-Z]{16}(?![A-Za-z0-9_])",                    # AWS 的访问密钥 ID
-    r"(?<![A-Za-z0-9_])xox[abposr]-[0-9]{8,}-[A-Za-z0-9-]{8,}",                  # Slack
-    r"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_\-]{30,}",                                 # Google 的 API key
-    r"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}",  # JWT
+    _ascii_bound("-") + r"sk-[A-Za-z0-9_\-]{6,}",                                # OpenAI、Anthropic 风格
+    LEFT + r"(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})",  # GitHub
+    LEFT + r"A[SKB]IA[0-9A-Z]{16}" + RIGHT,                                    # AWS 的访问密钥 ID
+    LEFT + r"xox[abposr]-[0-9]{8,}-[A-Za-z0-9-]{8,}",                          # Slack
+    LEFT + r"AIza[0-9A-Za-z_\-]{30,}",                                         # Google 的 API key
+    LEFT + r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}",  # JWT
 )))
 
 _i18n = None

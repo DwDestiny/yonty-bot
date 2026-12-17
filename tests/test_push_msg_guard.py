@@ -186,6 +186,8 @@ class PushMsgGuard(unittest.TestCase):
 
     # ---- 2500 个新提交 ----
     def test_2500_new_commits_in_two_seconds(self):
+        # 2500 个提交的临时仓库关掉后台 gc --auto：否则 TemporaryDirectory 退出时可能还在写 commit-graphs，偶发 Directory not empty
+        self.git('config', 'gc.auto', '0'); self.git('config', 'gc.auto', '0', cwd=self.bare)
         stream = ['blob\nmark :9000\ndata 5\nbase\n\n']
         for n in range(2500):   # 用 fast-import 一次建完 2500 个提交（树都一样），不带钩子、不起 2500 次 git commit
             stream.append(f'commit refs/heads/big\nmark :{n + 1}\nauthor t <t@t> {1700000000 + n} +0000\ncommitter t <t@t> {1700000000 + n} +0000\ndata <<EOF\n提交 {n}\nEOF\n'

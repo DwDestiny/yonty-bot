@@ -1744,17 +1744,19 @@ class IssueDraftTest(Base):
         return body
 
     def failing_version(self):
-        """装出来的那一份 --version 读不出版本号：输出原文里什么私人信息都有。"""
+        """装出来的那一份 --version 读不出版本号：输出原文里什么私人信息都有。末尾另放一个稳定标记：给主人看的说明只留输出末尾 160 字，
+        TMPDIR 很长时靠前的 SECRET-CHAT-CONTENT 会被截掉，这个标记保证断言不依赖临时目录长短。"""
         real = self.fake_run
-        self.au.run = lambda cmd, timeout=60, cwd=None: (1, 'pi: ' + self.sensitive) if cmd[1:] == ['--version'] and any(os.path.realpath(pp) == cmd[0] for _, pp, _ in self.extra) else real(cmd, timeout, cwd)
+        raw = 'pi: ' + self.sensitive + ' SECRET-RAW-OUTPUT-TAIL'
+        self.au.run = lambda cmd, timeout=60, cwd=None: (1, raw) if cmd[1:] == ['--version'] and any(os.path.realpath(pp) == cmd[0] for _, pp, _ in self.extra) else real(cmd, timeout, cwd)
 
     def test_raw_output_in_a_version_step_never_reaches_the_draft(self):
         self.new['pi'] = '1.8.0'; self.failing_version()
         self.au.check(self.conf, self.decide); ok, text = self.au.roll('pi', self.conf, lambda n: [], {}, self.decide)
-        self.assertFalse(ok); self.assertIn('版本号，读不出版本号（', text); self.assertIn('SECRET-CHAT-CONTENT', text, '前提：给主人看的说明带着输出原文，主人排错要看')
+        self.assertFalse(ok); self.assertIn('版本号，读不出版本号（', text); self.assertIn('SECRET-RAW-OUTPUT-TAIL', text, '前提：给主人看的说明带着输出原文，主人排错要看')
         body = self.assert_clean()
         self.assertIn('| 哪一步没过 | 版本号 |', body); self.assertIn('| 说明 | 读不出版本号（程序输出的原文不进议题） |', body)
-        self.assertIn('SECRET-CHAT-CONTENT', self.au.state()['agents']['pi']['fail']['detail'], '本机记录里原文照留')
+        self.assertIn('SECRET-RAW-OUTPUT-TAIL', self.au.state()['agents']['pi']['fail']['detail'], '本机记录里原文照留')
 
     def test_raw_output_from_the_installer_never_reaches_the_draft(self):
         self.new['devin'] = '3000.17.0'; self.iso_fail = self.sensitive

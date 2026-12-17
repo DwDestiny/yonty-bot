@@ -67,10 +67,12 @@ def _up_label(up, side, meta, lang=None):
 
 
 def _up_text(up, meta, kind):
-    """升级回执里“从哪升到哪”那一句，六种状态都走这里，不分新老记录。kind：announce（测试过了）、done（升好了）、attempted（没成或回滚了，本来要升到哪）。
+    """升级回执里“从哪升到哪”那一句，六种状态都走这里，不分新老记录。kind：announce（测试过了）、done（升好了）、attempted（没成或回滚了，本来要升到哪）、uptodate（已经是最新版，没动）。
     记录里没有旧值（老版本的升级单元写的）只写新的；没成而且还没走到知道目标版本那一步的，没有这一句。"""
     up = up or {}
     if kind == "attempted" and not up.get("to"): return ""
+    if kind == "uptodate":
+        return T('已经是最新版，没动：{0}。', _up_label(up, "to", meta) or tasks.i18n.version_label(meta, lang=tasks.LANG))
     old, new = _up_label(up, "from", meta), _up_label(up, "to", meta)
     return tasks.tr("upgrade." + kind + "_range", old=old, new=new) if old else tasks.tr("upgrade." + kind + "_new", new=new)
 
@@ -564,7 +566,7 @@ def upgrade_tick():
             cross, cross_why = perms_cross_harness()
             if cross: text += "\n" + tasks.tr("upgrade.perms_cross_harness", members=("、" if tasks.LANG == "zh" else ", ").join(cross))
             elif cross_why: text += "\n" + tasks.tr("upgrade.perms_cross_harness_unknown", why=clean_upgrade_detail(cross_why))
-    elif st == "uptodate": text = T('已经是最新版，没动：{0}。', _up_label(up, "to", br.META) or tasks.i18n.version_label(br.META, lang=tasks.LANG))
+    elif st == "uptodate": text = _up_text(up, br.META, "uptodate")
     elif st == "rolled_back":
         recovered = up.get("recovered")
         if recovered is None:
