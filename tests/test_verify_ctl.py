@@ -287,6 +287,74 @@ class VerifyCtlTest(unittest.TestCase):
             self.assertTrue((ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'features' / name).exists())
 
 
+    def test_start_prime_flag_config_off_state_and_bridge_started_log(self):
+        """ctl start 默认关 prime 并在 config_off.prime_off 标出，--prime 按真实例缺省打开；起好后 logs/bridge.log 有真实启动行，
+        tasks.py diag --errors 认得出 1 次启动。"""
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-prime'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        run, inst = start['run'], start['instance']
+        try:
+            d = self.ping(run)
+            self.assertTrue(d['config_off'].get('prime_off'), '默认 ctl 关 prime，config_off 要显式标岀')
+            st = json.loads(subprocess.run([str(CTL), 'state', '--run', run], capture_output=True, text=True, timeout=30).stdout)
+            self.assertTrue(st.get('config_off', {}).get('prime_off'), 'state 也要带 config_off.prime_off')
+            log = Path(inst) / 'logs' / 'bridge.log'
+            self.assertTrue(log.is_file() and 'bridge started:' in log.read_text(encoding='utf-8'))
+            diag = subprocess.run([sys.executable, str(Path(inst) / 'tasks.py'), 'diag', '--errors'], capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, diag.returncode, diag.stderr + diag.stdout)
+            self.assertIn('1 次启动', diag.stdout)
+        finally:
+            subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-prime-on', '--prime'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        try:
+            self.assertTrue(start.get('prime'))
+            d = self.ping(start['run'])
+            self.assertFalse(d['config_off'].get('prime_off'), '--prime 时 prime 是开的')
+        finally:
+            subprocess.run([str(CTL), 'stop', '--run', start['run']], capture_output=True, text=True, timeout=60)
+
+    def test_tick_runs_upgrade_tick_and_delivers_receipt(self):
+        """ctl tick 补调 upgrade_tick：实例 state/upgrade.json 写好了终态，tick 就把升级回执投给主人。"""
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-uptick'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        run, inst = start['run'], start['instance']
+        try:
+            up = {'status': 'done', 'origin': {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p',
+                                                'message_id': 'om_up', 'key': 'p2p:oc_p'},
+                  'requested': time.time(), 'updated': time.time(), 'agents_probed': True,
+                  'from': '6.0.0', 'to': '6.1.0', 'to_commit': 'aaaaaaa', 'new': 'aaaaaaa'}
+            (Path(inst) / 'state' / 'upgrade.json').write_text(json.dumps(up), encoding='utf-8')
+            t = subprocess.run([str(CTL), 'tick', '--run', run], capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, t.returncode, t.stderr + t.stdout)
+            text = '\n'.join(str(m.get('text') or '') for m in json.loads(t.stdout).get('messages') or [])
+            self.assertIn('升级好了：从 6.0.0 升到 6.1.0', text)
+        finally:
+            subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
+
+    def test_group_say_keeps_group_origin_on_tasks(self):
+        """群聊 ctl say --chat <群ID> --chat-type group 走成员直达派活后，任务的 origin 仍是 group + 对应 chat_id。"""
+        r = subprocess.run([str(CTL), 'start', '--name', 'unittest-ctl-group'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+        start = json.loads(r.stdout)
+        run, inst, repo = start['run'], start['instance'], start['repo']
+        try:
+            lead = f'[派活]\n仓库: {repo}\n标题: 写一页文档\n角色: 开发\n验证: true\n任务书:\n写一页文档。\n[/派活]'
+            self.assertEqual(0, subprocess.run([str(CTL), 'lead', '--run', run, '--text', lead], capture_output=True, text=True, timeout=30).returncode)
+            g = subprocess.run([str(CTL), 'say', '--run', run, '--chat', 'oc_group_x', '--chat-type', 'group', '负责人：做件事'],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, g.returncode, g.stderr + g.stdout)
+            tasks = [json.loads(p.read_text(encoding='utf-8')) for p in sorted((Path(inst) / 'state' / 'tasks').glob('*/task.json'))]
+            made = [x for x in tasks if x.get('title') == '写一页文档']
+            self.assertEqual(1, len(made), tasks)
+            self.assertEqual(('group', 'oc_group_x'), (made[0]['origin']['chat_type'], made[0]['origin']['chat_id']))
+        finally:
+            subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
+
+
 class CtlHookAndIdentityTest(unittest.TestCase):
     """ctl 的两个用户入口：A 外部事件监听和真 HTTP 投递（签对触发、签错不触发）；B 成员任务进程里的 tasks.py 走真身份套接字。"""
 
@@ -372,6 +440,22 @@ class CtlHookAndIdentityTest(unittest.TestCase):
         with self.assertRaises(OSError, msg='stop 后监听端口不能再连上'):
             s = socket.create_connection(('127.0.0.1', port), timeout=1)
             s.close()
+
+    def test_hook_send_filtered_zero_is_not_ok(self):
+        """带 --match 过滤的监听收到不匹配正文时 matched=0 且退回非零，不把空结果当验证通过。"""
+        start = self.start('unittest-ctl-hook-match')
+        run = start['run']
+        try:
+            r = self.run_ctl('hook-add', '--run', run, '--name', 'fwdm', '--member', '负责人', '--match', 'hello')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            r = self.run_ctl('hook-send', '--run', run, '--name', 'fwdm', '--body', '{"text":"unrelated"}')
+            self.assertNotEqual(0, r.returncode, '过滤条件下 0 条命中不能报 OK：' + r.stdout)
+            out = json.loads(r.stdout)
+            self.assertFalse(out['ok'])
+            self.assertEqual(0, out['matched'])
+            self.assertEqual([], out['fired'])
+        finally:
+            subprocess.run([str(CTL), 'stop', '--run', run], capture_output=True, text=True, timeout=60)
 
     def test_hook_task_watch_delivers_external_event_to_task_inbox(self):
         """--task 给既有任务挂 watch：签错不写收件箱，签对把外部事件当留言投进任务收件箱（不新增任务、不带权限）。"""
