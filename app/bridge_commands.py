@@ -431,10 +431,15 @@ def status_text(ev):
         if gw_key not in ("", "off", "not-gateway", "no-node") and br.feishu_transport() == "gateway":
             out.append(tasks.tr("status.gateway_unavailable", reason=tasks.tr(f"gateway.unavailable.{gw_key}", path=gw_detail)))   # 急退降级、依赖不全、主应用没凭据：node 那行管不着的原因在这里说
     except Exception: br.log.exception("gateway node status failed")
+    sec_bad = []   # 项目密钥库体检：坏的项目各摆一行（原因和修法，不带密钥值）；体检自己出错只记日志，不拖垮 /status
+    if br.TASKS_ON:
+        try: sec_bad = tasks.psecrets.health(tasks._me())
+        except Exception: br.log.exception("project secrets health failed")
+    out += ["· " + line for _, line in sec_bad]
     n = tasks.recent_errors(3600)
     if n: out.append(T('最近一小时服务报错 {0} 条，{1}/status log{2} 看原文', n, br.BT, br.BT))
-    elif not pj_problem: out.append(T('服务正常。'))
-    if br.TASKS_ON and not run and not pj_problem:
+    elif not pj_problem and not sec_bad: out.append(T('服务正常。'))
+    if br.TASKS_ON and not run and not pj_problem and not sec_bad:
         tk, M = tasks._me(), tasks.members
         ps = M.display_projects(tk)
         missing = [p for p in ps if not M.lead_of(tk, p)]

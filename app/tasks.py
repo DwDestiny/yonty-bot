@@ -438,6 +438,7 @@ def disp_wait_why(why):
 ops.agent_names = lambda agents=agents: tuple(agents.AGENTS)
 ops.translate = tr
 members = _mod("members")   # 成员、线、触发器、token 策略、产品说明（4.0）：函数第一个参数传 _me()
+psecrets = _mod("psecrets")   # 项目密钥的单文件存储（#313）：读写、指纹、并项目/撤项目时的迁移、体检；函数第一个参数传 _me()
 def agent_of(t): return agents.get(_me(), t)
 DECISIONS = os.path.join(ROOT, "state", "decisions.jsonl")
 

@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""项目密钥的单文件存储（#313）：每个项目一份 secrets.json，读不出就失败关闭，不回退主人的主机令牌。
+
+Input:  tk（tasks 模块，函数第一个参数传 _me()）、项目短名、密钥名、密钥值
+Output: set_secret / get_secret / token_row / meta / names / remove_secret 读写 state/project-secrets/<短名>/secrets.json（文件 0600、目录 0700）；
+        salt / fingerprint 加盐指纹（state/secret-salt，只有 set 和 fingerprint 碰盐，读密钥和取仓库路径不碰）；
+        resolve_codeup_token 项目令牌的唯一真源：项目文件坏了直接抛 SecretStoreError，主机令牌文件一次不读；
+        merge 并项目时的密钥并集（目标赢，源同名留作 <源>/<名>，重跑不重复）、forget 撤项目时删目录、health 给 /status 的体检
+Pos:    tasks 按路径加载（tasks.psecrets）。写盘只经 fsio.write / fsio.create_atomic，读只经 fsio.read，删只删自己根目录下认识的那几个名字。
+        失败关闭都抛 SecretStoreError，绝不当成“没配”：corrupt（JSON 坏）、shape（格式不对）、too_open（文件权限宽）、dir_too_open（目录权限宽）、
+        symlink / dir_symlink（软链接）、owner / dir_owner（属主不对）、unreadable（读不出）；盐另有 salt、salt_too_open、salt_owner、salt_symlink。
+        按项目查的入口（set、get、meta、names、remove）都先把短名归到当前归属（resolve_project）；merge、forget 是搬迁和清理，名字照给的原样用。
+"""
+import contextlib, hashlib, json, os, re, secrets, stat, time
+
+FP_RE = re.compile(r"^sha256:[0-9a-f]{12}$")
+FILE = "secrets.json"   # 每个项目目录下的文件名；它的随机临时名是 <文件名>.<十六进制>.tmp（fsio.write 起的）
+ROOT_NAME = "project-secrets"
+SALT_NAME = "secret-salt"
+
+
+class SecretStoreError(Exception):
+    """密钥库读不了、不信。code 是 psecret.<code> 的文案键，project、path 给日志和测试用；消息已经是给人看的中英文，带着修法。"""
+    def __init__(self, code, msg, project="", path=""):
+        super().__init__(msg)
+        self.code, self.project, self.path = code, project, path
+
+
+def _safe_proj(name): return isinstance(name, str) and bool(name) and name not in (".", "..") and not re.search(r"[/\\\0]", name)
+
+
+def _safe_key(name): return isinstance(name, str) and 0 < len(name) <= 100 and "\0" not in name and name.strip() == name and not name.startswith("/")
+
+
+def _good_row(row):
+    """一条密钥记录的形状：value 是非空白的字符串，fp 是加盐指纹。缺一个、坏一个都不当“没配”。"""
+    if not isinstance(row, dict): return False
+    v, fp = row.get("value"), row.get("fp")
+    return isinstance(v, str) and bool(v.strip()) and isinstance(fp, str) and bool(FP_RE.match(fp))
+
+
+def _meta(row): return {k: v for k, v in row.items() if k != "value"}
+
+
+def _root(tk): return os.path.join(tk.ROOT, "state", ROOT_NAME)
+def _dir(tk, proj): return os.path.join(_root(tk), proj)
+def _file(tk, proj): return os.path.join(_dir(tk, proj), FILE)
+def _salt_path(tk): return os.path.join(tk.ROOT, "state", SALT_NAME)
+
+
+def _unreadable(tk, proj, path, e):
+    raise SecretStoreError("unreadable", tk.tr("psecret.unreadable", project=proj, path=path, err=str(e) or type(e).__name__), proj, path)
+
+
+def _corrupt(tk, proj, path, e):
+    raise SecretStoreError("corrupt", tk.tr("psecret.corrupt", project=proj, path=path, err=str(e) or type(e).__name__), proj, path)
+
+
+def _expect(tk, st, kind, proj, path, tight=False, uid=None):
+    """失败关闭的核对，只看 lstat 的结果，不跟软链接。kind："" 是密钥文件，"dir" 是项目目录，"salt" 是盐，文案键是 psecret.<kind 前缀.><名>。
+    tight（文件和盐）：group、other 的任何位、setuid/setgid/sticky、任何执行位都算宽，0400 这种更严的照常放行（读不出来由 fsio.read 报 unreadable）；
+    目录：必须是目录且正好 0700。uid 不给就是运行服务的用户。"""
+    want = os.getuid() if uid is None else uid
+    mode = stat.S_IMODE(st.st_mode)
+    pre = kind + "_" if kind else ""
+
+    def fail(name):
+        raise SecretStoreError(pre + name, tk.tr("psecret." + pre + name, project=proj, path=path, mode=format(mode, "04o"), uid=want, gid=os.getgid(), err=""), proj, path)
+
+    if stat.S_ISLNK(st.st_mode): fail("symlink")
+    if tight:
+        if mode & 0o7077 or mode & 0o111: fail("too_open")
+    elif not stat.S_ISDIR(st.st_mode) or mode != 0o700: fail("too_open")
+    if st.st_uid != want: fail("owner")
+
+
+def _check_dir(tk, proj, uid=None):
+    """项目目录在就核它（软链接、过宽、属主不对都失败关闭），返回 True；不在返回 False。"""
+    d = _dir(tk, proj)
+    try: st = os.lstat(d)
+    except FileNotFoundError: return False
+    except OSError as e: _unreadable(tk, proj, d, e)
+    _expect(tk, st, "dir", proj, d, False, uid)
+    return True
+
+
+def _read(tk, proj, uid=None):
+    """读一个项目的密钥表。没配过（目录不在，或目录在、文件不在）返回 None；目录在就先核目录，再核文件、读内容、核形状，坏了抛 SecretStoreError。"""
+    if not _safe_proj(proj): return None
+    if not _check_dir(tk, proj, uid): return None
+    p = _file(tk, proj)
+    try: st = os.lstat(p)
+    except FileNotFoundError: return None
+    except OSError as e: _unreadable(tk, proj, p, e)
+    _expect(tk, st, "", proj, p, True, uid)
+    try: text = tk.fsio.read(p).decode("utf-8")
+    except OSError as e: _unreadable(tk, proj, p, e)
+    except ValueError as e: _corrupt(tk, proj, p, e)
+    try: data = json.loads(text)
+    except ValueError as e: _corrupt(tk, proj, p, e)
+    rows = data.get("secrets") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or isinstance(data.get("version"), bool) or data.get("version") != 1 or not isinstance(rows, dict):
+        raise SecretStoreError("shape", tk.tr("psecret.shape", project=proj, path=p, err=""), proj, p)
+    for k, v in rows.items():
+        if not _safe_key(k) or not _good_row(v):
+            raise SecretStoreError("shape", tk.tr("psecret.shape", project=proj, path=p, err=""), proj, p)
+    return data
+
+
+def _ensure_dir(tk, proj, uid=None):
+    """项目目录不在就建一个 0700 的；已经在了（别的进程刚建，或调用方先 _read 核过）就只核一遍，不改它的权限、不跟软链接。"""
+    d = _dir(tk, proj)
+    os.makedirs(os.path.dirname(d), mode=0o700, exist_ok=True)
+    try: os.mkdir(d, 0o700)
+    except FileExistsError:
+        if not _check_dir(tk, proj, uid): _unreadable(tk, proj, d, OSError("project secret directory vanished"))   # 刚建出来又被撤项目的进程删了：这次不写
+        return
+    os.chmod(d, 0o700)   # umask 可能收掉位：建出来的目录就是 0700
+
+
+def _lock(tk):
+    """写路径持 projects.json 的跨进程锁（members._plock）；members 不在（单独加载的测试）就没有锁。"""
+    m = getattr(tk, "members", None)
+    if m is not None and getattr(m, "_plock", None) and getattr(tk, "_Lock", None): return m._plock(tk)
+    return contextlib.nullcontext()
+
+
+def _dump(rows): return json.dumps({"version": 1, "secrets": rows}, ensure_ascii=False, indent=1, sort_keys=True)
+
+
+def _write(tk, proj, rows): tk.fsio.write(_file(tk, proj), _dump(rows), 0o600)
+
+
+def resolve_project(tk, proj):
+    """项目短名（含被并掉的旧短名）归到当前归属的短名：问 members.container_of_name。members 不在、问不出来、归出来的名字不能当目录名，都保留原名。"""
+    if not _safe_proj(proj): return proj
+    try: c = getattr(tk, "members").container_of_name(tk, proj)
+    except Exception: return proj
+    return c if _safe_proj(c) else proj
+
+
+def salt(tk, uid=None):
+    """密钥盐（state/secret-salt，0600）。不在就用 fsio.create_atomic 独占新建（并发的另一个进程先建好了就去读它那份）；
+    在就先核（软链接、过宽、带执行位、属主不对都抛），再读；内容短于 32 个字符或读不出也抛，提示主人删掉重建。"""
+    p = _salt_path(tk)
+
+    def bad(code, **kw):
+        raise SecretStoreError(code, tk.tr("psecret." + code, project="", path=p, uid=os.getuid(), gid=os.getgid(), err="", **kw), "", p)
+
+    for _ in range(3):
+        try: st = os.lstat(p)
+        except FileNotFoundError: st = None
+        except OSError as e: bad("salt", err=str(e))
+        if st is not None: break
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        try: tk.fsio.create_atomic(p, secrets.token_hex(32), 0o600)
+        except FileExistsError: continue   # 并发的另一个进程刚建好：再读一遍它那份
+    else: bad("salt")
+    _expect(tk, st, "salt", "", p, True, uid)
+    try: s = tk.fsio.read(p).decode("utf-8").strip()
+    except (OSError, ValueError): s = ""
+    if len(s) < 32: bad("salt")
+    return s
+
+
+def fingerprint(tk, value, uid=None):
+    """密钥值的加盐指纹（显示用）：sha256(盐 + \\0 + 值) 的前 12 位，同值在不同实例上不一样。"""
+    return "sha256:" + hashlib.sha256((salt(tk, uid=uid) + "\0" + value).encode("utf-8")).hexdigest()[:12]
+
+
+def set_secret(tk, proj, name, value, purpose="", by="owner", uid=None):
+    """存一条密钥：目录 0700、文件 0600。目录或文件已经在了先核（坏文件、软链接、过宽的不覆盖）。轮换时旧的指纹追加进 prev，迁入条目的 from、orig 留着。
+    返回的元信息剥掉了 value。短名、密钥名、值不合法抛 ValueError。"""
+    if not _safe_proj(proj) or not _safe_key(name) or not (isinstance(value, str) and value.strip()):
+        raise ValueError(tk.tr("psecret.bad_input"))
+    rp = resolve_project(tk, proj)
+    fp = fingerprint(tk, value, uid=uid)
+    with _lock(tk):
+        rows = dict((_read(tk, rp, uid=uid) or {}).get("secrets") or {})
+        old = rows.get(name) if isinstance(rows.get(name), dict) else {}
+        row = {k: old[k] for k in ("from", "orig") if k in old}
+        prev = [x for x in (old.get("prev") or []) if isinstance(x, str)] if isinstance(old.get("prev"), list) else []
+        if old.get("fp") and old["fp"] != fp and old["fp"] not in prev: prev.append(old["fp"])
+        row.update(value=value, purpose=purpose if purpose else (old.get("purpose") if isinstance(old.get("purpose"), str) else ""), fp=fp, len=len(value),
+                   updated_at=int(time.time()), by=by)
+        if prev: row["prev"] = prev
+        rows[name] = row
+        _ensure_dir(tk, rp, uid)
+        _write(tk, rp, rows)
+    out = _meta(row)
+    out["name"] = name
+    return out
+
+
+def token_row(tk, proj, name, uid=None):
+    """一条密钥的整条记录（含 value），只给服务办事的代码用：没有返回 None，文件坏了照抛。"""
+    rows = (_read(tk, resolve_project(tk, proj), uid=uid) or {}).get("secrets") or {}
+    return dict(rows[name]) if isinstance(rows.get(name), dict) else None
+
+
+def get_secret(tk, proj, name, uid=None):
+    """一条密钥的值：没配返回 None；读不出、坏了抛 SecretStoreError，绝不静默当成没配。"""
+    row = token_row(tk, proj, name, uid=uid)
+    return row["value"] if row else None
+
+
+def resolve_codeup_token(tk, proj, host_token_fn, secret_name="codeup_token", uid=None):
+    """建合并请求、取仓库用哪个令牌：项目自己配的赢，项目没配才用主机令牌文件。项目文件坏了直接抛 SecretStoreError，host_token_fn 一次都不调。
+    返回 (值, 来源 project / host / "", 归属短名)。"""
+    rp = resolve_project(tk, proj)
+    row = token_row(tk, rp, secret_name, uid=uid)
+    if row: return row["value"], "project", rp
+    host = host_token_fn() if host_token_fn else None
+    return (host, "host", rp) if host else (None, "", rp)
+
+
+def meta(tk, proj, uid=None):
+    """这个项目每条密钥的元信息（没有 value）：{密钥名: 记录}。文件坏了照抛。"""
+    rows = (_read(tk, resolve_project(tk, proj), uid=uid) or {}).get("secrets") or {}
+    return {k: _meta(v) for k, v in sorted(rows.items())}
+
+
+def names(tk, proj, uid=None): return sorted(meta(tk, proj, uid=uid))
+
+
+def remove_secret(tk, proj, name, uid=None):
+    """删一条密钥：有就原子写回、返回 True；没有返回 False（文件坏了照抛）。空目录留着，并项目、撤项目时才清。"""
+    rp = resolve_project(tk, proj)
+    with _lock(tk):
+        rows = dict((_read(tk, rp, uid=uid) or {}).get("secrets") or {})
+        if name not in rows: return False
+        rows.pop(name)
+        _write(tk, rp, rows)
+    return True
+
+
+def _already(trows, source, name, srow):
+    """源这一条上次已经迁进目标了（目标写好了、源目录还没来得及删）：目标里原名的或 <源>/<名> 的那条，来源对得上，或者指纹和长度一模一样。"""
+    for k in (name, f"{source}/{name}"):
+        r = trows.get(k)
+        if isinstance(r, dict) and ((r.get("from") == source and r.get("orig") == name)
+                                    or (r.get("fp") and r.get("fp") == srow.get("fp") and r.get("len") == srow.get("len"))): return True
+    return False
+
+
+def _drop_dir(tk, proj):
+    """删一个项目的密钥目录：只删 secrets.json 和它的随机临时名，再 rmdir；目录自己是软链接就只删链接；里面还有别的东西就留着不删。返回目录是不是没了。"""
+    d = _dir(tk, proj)
+    if os.path.islink(d): os.unlink(d); return True
+    try: names = sorted(os.listdir(d))
+    except (FileNotFoundError, NotADirectoryError): return True
+    except OSError: return False
+    for n in names:
+        if n == FILE or (n.startswith(FILE + ".") and n.endswith(tk.fsio.TMP_TAIL)):
+            try: os.unlink(os.path.join(d, n))
+            except OSError: pass
+    try: os.rmdir(d); return True
+    except OSError: return False
+
+
+def merge(tk, source, target, crash=None, uid=None):
+    """并项目：源的密钥并进目标，目标已有的同名键目标赢、源的改名留作 <源>/<名>（再撞加 -2、-3），迁入的条目记 from、orig。返回改名记录 ["shared->a/shared", …]。
+    重跑幂等：目标写好之后、删源之前被杀（crash 测试钩就在这两步之间），重跑时目标里已经有这一条（_already）就跳过，不会再生成一条 a/k1。
+    先原子写目标，再删源目录；两边的文件坏了都照抛，一个字节不动。"""
+    if not (_safe_proj(source) and _safe_proj(target)) or source == target: return []
+    moved = []
+    with _lock(tk):
+        srows = (_read(tk, source, uid=uid) or {}).get("secrets") or {}
+        trows = dict((_read(tk, target, uid=uid) or {}).get("secrets") or {})
+        for name, row in sorted(srows.items()):
+            if _already(trows, source, name, row): continue
+            new = dict(row); new.setdefault("from", source); new.setdefault("orig", name)
+            key = name
+            if key in trows:
+                key, i = f"{source}/{name}", 1
+                while key in trows: i += 1; key = f"{source}/{name}-{i}"
+                moved.append(f"{name}->{key}")
+            if not _safe_key(key): raise ValueError(tk.tr("psecret.bad_input"))
+            trows[key] = new
+        if srows:
+            _ensure_dir(tk, target, uid)
+            _write(tk, target, trows)
+        if crash: crash()
+        if os.path.lexists(_dir(tk, source)): _drop_dir(tk, source)
+    return moved
+
+
+def forget(tk, *names, uid=None):
+    """撤项目：删这个项目和它各个别名的密钥目录（名字照给的原样删，不归并归属）。文件坏的也照删，清单里记一条“文件坏了”。返回删掉的条目清单。"""
+    gone = []
+    for proj in dict.fromkeys(names):
+        if not _safe_proj(proj) or not os.path.lexists(_dir(tk, proj)): continue
+        try: gone += [f"{proj}/{k}" for k in sorted((_read(tk, proj, uid=uid) or {}).get("secrets") or {})]
+        except SecretStoreError: gone.append(tk.tr("psecret.broken_row", project=proj))
+        _drop_dir(tk, proj)
+    return gone
+
+
+def health(tk, uid=None):
+    """/status 的体检：project-secrets/ 下每个项目（目录或软链接）各读一遍，返回坏项目的 [(短名, 给人看的原因和修法), …]。单个项目坏了不中断，健康的不报，不带任何密钥值。"""
+    out = []
+    try: items = sorted(os.listdir(_root(tk)))
+    except OSError: return out
+    for n in items:
+        d = _dir(tk, n)
+        if not (os.path.islink(d) or os.path.isdir(d)): continue
+        try: _read(tk, n, uid=uid)
+        except SecretStoreError as e: out.append((n, str(e)))
+    return out
