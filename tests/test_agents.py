@@ -874,6 +874,49 @@ time.sleep(30)
         self.assertEqual(self.t.agents.agy_hook(json.dumps({'hookEventName': 'PostToolUse'}), {})['decision'], 'deny', '函数返回值同样不再用 {} 透传')
         self.assertEqual(run(ev(CommandLine='ls'), YB_HOOK_LOG='/nonexistent/x'), 'deny')
 
+    def test_agy_zero_tool_hook_allows_only_the_builtin_finish_of_a_schema_turn(self):
+        """零工具单轮里 agy 1.5.32 用内置、无副作用的 finish 提交 --json-schema 要的结构化结果（PreToolUse 的 toolCall.name == "finish"，真机实测）：
+        只有带 schema 的 stream-json 轮（YB_ZERO_TOOLS=1、YB_AGY_SCHEMA=1、不是 ACP）放它；别的工具、不带 schema 的复盘/决策轮、ACP 下的 finish 照旧硬拒；
+        名字差一个字节（大小写、空格、前后缀）的不认。模型不对、工作目录不一致时 finish 也照拒；放行和拒绝都照常记账。"""
+        log = self.e.base / 'zero-finish.log'; log.write_text('')
+        payload = {'reply_to': 'om_1', 'speak': True, 'text': '5'}
+        def run(name='finish', model=AGY_MODEL, cwd=None, **extra):
+            env = dict({'YB_HOOK_LOG': str(log), 'YB_AGY_MODEL': AGY_MODEL, 'HOME': self.e.home, 'YB_AGY_WORKSPACE': str(self.e.repo)}, **extra)
+            ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': name, 'args': dict(payload, **{'command': 'cat config.json'} if name == 'run_command' else {})},
+                  'stepIdx': 3, 'modelName': model, 'conversationId': 'c-1'}
+            if cwd is not None: ev['cwd'] = str(cwd)
+            return self.t.agents.agy_hook(json.dumps(ev), env)
+        schema_turn = dict(YB_ZERO_TOOLS='1', YB_AGY_SCHEMA='1', YB_AGY_TRANSPORT='stream-json')
+        no_tool = 'this turn must not use any tool'
+        self.assertEqual(run(cwd=self.e.repo, **schema_turn), {'decision': 'allow'}, '带 schema 的 stream-json 轮：放行内置的 finish')
+        self.assertEqual(run(**schema_turn)['decision'], 'allow', '没报 cwd：按工作区算，不拒')
+        for name in ('run_command', 'view_file', 'write_to_file', 'read_file', 'browser_click_element', 'Finish', 'FINISH', ' finish', 'finish ', 'finisher', 'my_finish', ''):
+            with self.subTest(name=name):
+                got = run(name=name, **schema_turn)
+                self.assertEqual(got, {'decision': 'deny', 'reason': no_tool}, f'{name!r} 必须还是零工具开关拒绝的')
+        rows = lambda: [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
+        for label, extra in (('不带 schema（复盘、决策轮）', dict(YB_ZERO_TOOLS='1', YB_AGY_TRANSPORT='stream-json')),
+                             ('schema 开关不是 1', dict(YB_ZERO_TOOLS='1', YB_AGY_SCHEMA='true', YB_AGY_TRANSPORT='stream-json')),
+                             ('ACP 传输', dict(YB_ZERO_TOOLS='1', YB_AGY_SCHEMA='1', YB_AGY_TRANSPORT='acp'))):
+            with self.subTest(label):
+                n = len(rows())
+                got = run(**extra)
+                self.assertEqual(got['decision'], 'deny', got)
+                self.assertEqual((rows()[n]['decision'], rows()[n]['why']), ('deny', no_tool), '判定本身是零工具开关拒的（ACP 另外因为没有内存账套接字报不上，回的原因更具体）')
+        got = run(YB_AGY_SCHEMA='1', YB_AGY_TRANSPORT='stream-json', YB_AGY_DENY='')
+        self.assertEqual((got['decision'], got['reason']), ('deny', 'finish 不在放行的工具里'), '带工具的轮里 finish 不是认得的工具，照旧拒')
+        wrong_model = run(model='gemini-4-other-low', **schema_turn)
+        self.assertEqual(wrong_model['decision'], 'deny', '模型不对：finish 也不放'); self.assertIn('要的模型是', wrong_model['reason'])
+        self.assertIn('工作目录', run(cwd=self.e.home, **schema_turn)['reason'], 'agy 报的 cwd 和这一轮的工作区不一致：finish 也不放')
+        (self.e.repo / 'sub').mkdir(exist_ok=True)
+        self.assertEqual(run(cwd=self.e.repo / 'sub', **schema_turn)['decision'], 'deny', '下一层目录也不算一致')
+        self.assertEqual(rows()[0]['tool'], 'finish'); self.assertEqual(rows()[0]['decision'], 'allow')
+        self.assertEqual((rows()[0].get('why', ''), rows()[0]['fp']), ('', self.t.agents._agy_fingerprint('finish', payload)), '放行照常记账：工具名记 finish、带完整参数指纹')
+        self.assertEqual((rows()[1]['tool'], rows()[1]['decision']), ('finish', 'allow'))
+        denied = [r for r in rows() if r['decision'] == 'deny']
+        self.assertTrue(denied and all(r.get('why') for r in denied), '拒绝都带原因')
+        self.assertEqual([r['tool'] for r in denied if r.get('why') == no_tool][:3], ['run_command', 'view_file', 'write_to_file'], '别的工具照常记账')
+
     def test_agy_hook_allows_reading_own_session_spill_outputs(self):
         """agy 把长输出落到自己会话目录 ~/.gemini/antigravity-cli/brain/<会话号>/.system_generated/steps/<步号>/output.txt，再用 Read 读回来（#296）：
         当前会话的放行。只放读：别的会话、登录凭据、这个目录以外的照旧拒；写、改照旧拒；steps 里软链指到外面的不放；
@@ -2666,7 +2709,8 @@ class NoClaudeDefaultTest(unittest.TestCase):
 import json, os, sys
 a = sys.argv[1:]
 open(os.environ['FCB_AGY_REC'], 'a').write(json.dumps({'argv': a, 'cwd': os.getcwd(), 'zero': os.environ.get('YB_ZERO_TOOLS'), 'owner': os.environ.get('FCB_OWNER'),
-    'private': os.environ.get('FCB_PRIVATE'), 'hook_log': os.environ.get('YB_HOOK_LOG'), 'schema': a[a.index('--json-schema') + 1] if '--json-schema' in a else None}) + '\n')
+    'private': os.environ.get('FCB_PRIVATE'), 'hook_log': os.environ.get('YB_HOOK_LOG'), 'schema': a[a.index('--json-schema') + 1] if '--json-schema' in a else None,
+    'schema_env': os.environ.get('YB_AGY_SCHEMA')}) + '\n')
 sys.stdin.readline()
 e = lambda **kw: print(json.dumps(kw), flush=True)
 e(event='init', conversation_id='judge', init={'model': os.environ['YB_AGY_MODEL']})
@@ -2684,6 +2728,29 @@ e = lambda **kw: print(json.dumps(kw), flush=True)
 e(event='init', conversation_id='judge', init={'model': os.environ['YB_AGY_MODEL']})
 e(event='result', result={'conversation_id': 'judge', 'status': 'SUCCESS', 'response': '先说两句：' + json.dumps({'summary': '测了登录', 'command': 'true', 'speak': True}, ensure_ascii=False), 'usage': {}})
 '''   # 老版本 agy：不认 --json-schema 给的约束，最终事件里只有一段话（哪怕是像 JSON 的文字）
+    FINISH_AGY = r'''
+import json, os, subprocess, sys
+a = sys.argv[1:]
+sys.stdin.readline()
+conv, out = 'judge', {'summary': '测了登录', 'command': 'true'}
+e = lambda **kw: print(json.dumps(kw), flush=True)
+e(event='init', conversation_id=conv, init={'model': os.environ['YB_AGY_MODEL']})
+# 照 2026-12-17 真机实测的 agy 1.5.32：--json-schema 下结构化结果经内置、无副作用的 finish 提交，提交前先过工作区的钩子（事件流里是 step_type 为 finish 的一步）；
+# 钩子不放行就换个步号重试，重试完还不行就放弃提交，最终事件里没有 structured_output
+hook = [h for g in json.load(open(os.path.join(os.getcwd(), '.agents', 'hooks.json'))).values() for grp in g['PreToolUse'] for h in grp['hooks']][0]['command']
+got = []
+for step in range(2, 7):
+    ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': 'finish', 'args': out}, 'cwd': os.getcwd(), 'modelName': os.environ['YB_AGY_MODEL'], 'stepIdx': step, 'conversationId': conv}
+    r = subprocess.run(hook, shell=True, input=json.dumps(ev), capture_output=True, text=True)
+    try: got.append(json.loads(r.stdout).get('decision') or 'deny')
+    except ValueError: got.append('deny')
+    e(event='step_update', step_update={'step_index': step, 'state': 'DONE' if got[-1] == 'allow' else 'ERROR', 'step_type': 'finish', 'tool_name': 'finish'})
+    if got[-1] == 'allow': break
+res = {'conversation_id': conv, 'status': 'SUCCESS', 'response': json.dumps(out, ensure_ascii=False), 'usage': {}}
+if got[-1] == 'allow': res.update(structured_output=out, json_schema=json.loads(a[a.index('--json-schema') + 1]))
+e(event='result', result=res)
+open(os.environ['FCB_AGY_REC'], 'a').write(json.dumps({'argv': a, 'cwd': os.getcwd(), 'zero': os.environ.get('YB_ZERO_TOOLS'), 'schema_env': os.environ.get('YB_AGY_SCHEMA'), 'finish': got}) + '\n')
+'''
 
     def structured_agy(self, **caps):
         """把假 agy 当成做一次性结构化输出的那家（stream-json 本来就有 structured_output；caps 另给，比如去掉 no_tools），测完把能力表改回。"""
@@ -2758,12 +2825,23 @@ e(event='result', result={'conversation_id': 'judge', 'status': 'SUCCESS', 'resp
         self.assertEqual(c['schema'], self.t.ACCEPT_SCHEMA, '--json-schema 原样交给它')
         self.assertNotIn('--dangerously-skip-permissions', c['argv']); self.assertNotIn('--conversation', c['argv'])
         self.assertEqual(c['zero'], '1', '照旧是零工具：钩子拒绝一切工具')
+        self.assertEqual(c['schema_env'], '1', '带 schema 的轮：钩子的环境带 YB_AGY_SCHEMA=1，钩子凭它放行提交结构化结果的 finish')
         self.assertEqual(out['structured_output'], {'summary': '测了登录', 'command': 'true'})
         self.assertEqual(json.loads(text), {'summary': '测了登录', 'command': 'true'}, text)
         self.assertNotIn('先说两句', text, 'response 那段话不当结构化结果')
         out2, text2, c2 = self.zero_ask(self.ZERO_JUDGE, None)
         self.assertIsNone(c2['schema'], '不带 schema 的轮不传 --json-schema')
+        self.assertIsNone(c2['schema_env'], '不带 schema 的轮（复盘、决策）不带 YB_AGY_SCHEMA：finish 照拒')
         self.assertEqual(text2, out2['result'], '不带 schema 的轮照旧交回 response')
+
+    def test_zero_turn_with_schema_gets_the_structured_output_submitted_through_the_builtin_finish(self):
+        """agy 1.5.32 在 --json-schema 下经内置、无副作用的 finish 提交结构化结果（2026-12-17 真机实测）：零工具开关把这个提交也拒了，它重试几轮后放弃，
+        result.structured_output 一直是 None，旁听、验收判断拿不到结构。带 schema 的轮放行 finish：结果原样交回。"""
+        out, text, c = self.zero_ask(self.FINISH_AGY, self.t.ACCEPT_SCHEMA)
+        self.assertEqual(c['finish'], ['allow'], '带 schema 的 stream-json 轮：第一次 finish 就放行，不用重试')
+        self.assertEqual((c['zero'], c['schema_env']), ('1', '1'), c)
+        self.assertEqual(out['structured_output'], {'summary': '测了登录', 'command': 'true'})
+        self.assertEqual(json.loads(text), {'summary': '测了登录', 'command': 'true'}, text)
 
     def test_zero_turn_with_schema_returns_no_text_when_the_result_has_no_structured_output(self):
         """老版本 agy 不理 --json-schema，最终事件里只有一段话（哪怕是像 JSON 的文字）：交回的文本是空的，这段话不交给旁听、验收判断去当 JSON 认。"""
@@ -2814,6 +2892,27 @@ e(event='result', result={'conversation_id': 'judge', 'status': 'SUCCESS', 'resp
         self.assertNotIn('--json-schema', agy._cmd('m', 'high', '', skip_permissions=False, zero=True), '没给 schema 就不传')
         acp = agents.Agy({'bin': '/x/agy', 'model': 'm', 'transport': 'acp'})
         self.assertEqual(acp.zero_chat(None, '/nonexistent/ws', 'p', 'm', '', '', '/nonexistent/ws/hook.log', schema='{}'), (None, '', agents.tr('agents.acp_no_structured')))
+
+    def test_agy_zero_env_carries_the_schema_flag_only_for_a_schema_turn_on_stream_json(self):
+        """Agy.zero_chat 带 schema（stream-json）→ zero_env 带 YB_AGY_SCHEMA=1：钩子凭它放行提交结构化结果的内置 finish。
+        不带 schema 的轮（复盘、决策）不带；ACP 没有 --json-schema，带了 schema 也不出命令、不带。同一个适配器换回不带 schema 的轮或对话轮就不再带。"""
+        ws = self.e.base / 'zero-ws'; ws.mkdir(exist_ok=True)
+        hook_log, rules = str(ws / 'hook.log'), str(ws / 'rules.md')
+        ask = lambda agy, schema=None: agy.zero_chat(self.t, str(ws), 'p', 'm', '', rules, hook_log, schema=schema)
+        for transport in ('stream-json', 'acp'):
+            with self.subTest(transport=transport):
+                agy = self.t.agents.Agy({'bin': '/x/agy', 'model': 'm', 'transport': transport})
+                cmd, _, why = ask(agy, '{"type": "object"}')
+                self.assertEqual(why, self.t.agents.tr('agents.acp_no_structured') if transport == 'acp' else '', why)
+                self.assertEqual(cmd is None, transport == 'acp')
+                env = agy.zero_env('m', hook_log)
+                self.assertEqual((env['YB_ZERO_TOOLS'], env['YB_AGY_TRANSPORT']), ('1', transport))
+                self.assertEqual(env.get('YB_AGY_SCHEMA'), '1' if transport == 'stream-json' else None, '只有带 schema 的 stream-json 轮带 YB_AGY_SCHEMA')
+                ask(agy)   # 不带 schema 的零工具轮（复盘、决策）
+                self.assertNotIn('YB_AGY_SCHEMA', agy.zero_env('m', hook_log), '不带 schema 的零工具轮不带')
+                ask(agy, '{"type": "object"}')
+                agy.chat(self.t, str(ws), 'p', '', 'm', '', rules, hook_log)   # 换回对话轮（带工具）
+                self.assertNotIn('YB_AGY_SCHEMA', agy.zero_env('m', hook_log), '对话轮不带：换回对话轮以后不再带')
 
     def test_acceptance_judgment_that_crashes_is_not_done_with_the_reason(self):
         """别家的验收判断没跑成（异常退出、没交结果）：验收记“未做”并写明原因，不记成验收失败，任务的工作树原样不动。"""

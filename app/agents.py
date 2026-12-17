@@ -1465,7 +1465,12 @@ def _agy_decide(name, args, cwd, model, sid, env):
     out = lambda dec: (dec, tool, target, raw_final)
     if not agy_model_ok(env.get("YB_AGY_MODEL") or "", model or ""):
         return out(no(T('要的模型是 {0}，实际是 {1}', env.get('YB_AGY_MODEL'), model)))
-    if env.get("YB_ZERO_TOOLS") == "1": return out(no("this turn must not use any tool"))
+    if env.get("YB_ZERO_TOOLS") == "1":
+        # 零工具单轮里工具一概拒绝，只有一处例外：agy 1.5.32 在 --json-schema 下用内置、无副作用的 finish 提交结构化结果（2026-12-17 真机实测；
+        # 拒了它就重试几轮后放弃，structured_output 恒为 None）。只给服务标明了带 schema 的 stream-json 轮（YB_AGY_SCHEMA，zero_env 给）；
+        # 复盘、决策轮和 ACP（没有 --json-schema）不给，别的工具照旧拒。名字差一个字节的不认。
+        if name == "finish" and env.get("YB_AGY_SCHEMA") == "1" and env.get("YB_AGY_TRANSPORT") != "acp": return out({"decision": "allow"})
+        return out(no("this turn must not use any tool"))
     mapped = AGY_TOOLS.get(name, "")
     if not mapped: return out(no(T('{0} 不在放行的工具里', name)))
     tool = mapped
@@ -1936,11 +1941,14 @@ class Agy:
     # 官方参数 --dangerously-skip-permissions 是“自动批准”，不传它就不自动批准任何工具。官方没有单独的“禁用工具”参数，所以这家的零工具靠钩子兜底。
     # structured_output 的依据（2026-12-17 本机实测 agy 1.5.32）：stream-json 的官方参数 --json-schema <schema>（--help：只作用于最终结果），
     # 最终事件 result.structured_output 是按 schema 出的对象、json_schema 原样带回。只对 stream-json 登记：agy acp 子命令没有这个参数（caps_acp）。
+    # 结果是模型调内置、无副作用的 finish 交上来的（PreToolUse 的 toolCall.name 就是 finish）：零工具开关下只对带 schema 的轮放行它（_agy_decide，凭 zero_env 给的 YB_AGY_SCHEMA）。
     # 老版本 agy 不认这个参数时非零退出，由 zero_turn 报出；不理约束只回散文的，最终事件里没有 structured_output，zero_turn 不把散文交给调用方。
     caps = dict(NO_CAPS, oneshot=True, structured_output=True, resume=True, no_tools=True, text_stream=True, shell_qualifier=True)   # 带限定的 shell 靠钩子按命令前缀拦（两种传输都是）
     caps_acp = dict(caps, structured_output=False)   # ACP 没有结构化输出能力；stream-json 的能力表不动，老实例升级不改行为
 
-    def __init__(self, conf=None): self.conf, self.refused, self.workspace, self.config_digest = conf or {}, "", "", ""
+    def __init__(self, conf=None):
+        self.conf, self.refused, self.workspace, self.config_digest = conf or {}, "", "", ""
+        self._zero_schema = False   # 这一轮零工具单轮带不带 schema（只有 stream-json 带）：带的话 zero_env 给 YB_AGY_SCHEMA，钩子凭它放行提交结构化结果的 finish
 
     shell_rewrite = True   # 本机进程不进 bwrap：带读边界的 shell 命令由钩子改写进服务按同一份范围搭的 bwrap（P1b MR6）
 
@@ -2078,6 +2086,7 @@ class Agy:
     def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
         """主控的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
         self.workspace = os.path.realpath(ws)
+        self._zero_schema = False
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")   # 每轮重新核对钩子
@@ -2085,9 +2094,10 @@ class Agy:
 
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话；钩子和守则照对话轮写进工作区，但命令行不传 --dangerously-skip-permissions，不自动批准任何工具
-        （工具调用一律由钩子拒绝，见 zero_env）。schema 是旁听、验收判断要的结构化输出：stream-json 用官方的 --json-schema 交给它（2026-12-17 实测 agy 1.5.32）；
-        ACP 没有这个参数，带了 schema 就不出命令。"""
+        （工具调用一律由钩子拒绝，带 schema 的轮只多放行交结果的内置 finish，见 zero_env）。schema 是旁听、验收判断要的结构化输出：stream-json 用官方的 --json-schema 交给它
+        （2026-12-17 实测 agy 1.5.32）；ACP 没有这个参数，带了 schema 就不出命令。"""
         self.workspace = os.path.realpath(ws)
+        self._zero_schema = bool(schema) and self.transport() != "acp"
         if schema and self.transport() == "acp": return None, "", tr("agents.acp_no_structured")
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
@@ -2101,8 +2111,13 @@ class Agy:
         return e
 
     def zero_env(self, model, hook_log):
-        """零工具单轮的环境：钩子继承 agy 的环境变量（实测），看到 YB_ZERO_TOOLS 就把每一个工具调用都回“拒绝”，不交给实例护栏判。"""
-        return dict(self.chat_env(model, hook_log), YB_ZERO_TOOLS="1")
+        """零工具单轮的环境：钩子继承 agy 的环境变量（实测），看到 YB_ZERO_TOOLS 就把每一个工具调用都回“拒绝”，不交给实例护栏判。
+        带 schema 的轮（zero_chat 记在 _zero_schema 上，只有 stream-json）另给 YB_AGY_SCHEMA=1：钩子凭它只放行提交结构化结果的内置 finish，别的照旧拒；
+        不带的轮（复盘、决策、ACP）这里一定不给，继承环境里有的也去掉。"""
+        e = dict(self.chat_env(model, hook_log), YB_ZERO_TOOLS="1")
+        if self._zero_schema: e["YB_AGY_SCHEMA"] = "1"
+        else: e.pop("YB_AGY_SCHEMA", None)
+        return e
 
     def chat_stream(self, model, hook_log, max_requests): return AgyStream(model or self.conf["model"], hook_log, max_requests)
 

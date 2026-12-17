@@ -287,7 +287,7 @@ agy、Devin 没有默认限制，同一段会话续接；Pi、ZCode 这一版不
 - 服务是主人一个人的助理，用的是主人自己的账号做主人的工作，谁派的活都一样。
 - 只原样调用官方的无头模式或官方 `agy acp`（ACP v1），不改 agy 本身。
 - `transport: "stream-json"` 是原来的传输：提示按官方无头模式的流式输入给（3.31），标准输入写一行 `{"event":"user","message":{"content":…}}`；`transport: "acp"` 走 `initialize → session/new（续接按能力用 session/resume 或 session/load）→ session/set_config_option → session/prompt`，提示只写进 stdin 的 JSON-RPC。两种传输都不把提示写进命令行，本机别的进程从进程表看不到。
-- stream-json 只用无头模式文档里列出的参数：`--input-format stream-json`、`--output-format stream-json`、`--model`、`--effort`、`--conversation`、`--dangerously-skip-permissions`、`--sandbox`；旁听、独立验收判断这类零工具单轮另带 `--json-schema`（只作用于最终结果）。ACP 用会话选项设置 Model 和 Thinking level，设置后按返回的选项回读核对；模型或思考档不符就不发提示。ACP 没有结构化输出能力（`agy acp` 不认 `--json-schema`），要 `structured_output` 的用途不会选它。
+- stream-json 只用无头模式文档里列出的参数：`--input-format stream-json`、`--output-format stream-json`、`--model`、`--effort`、`--conversation`、`--dangerously-skip-permissions`、`--sandbox`；旁听、独立验收判断这类零工具单轮另带 `--json-schema`（只作用于最终结果；agy 靠内置的 `finish` 交结果，这一类轮的钩子只放行它，别的工具照旧拒）。ACP 用会话选项设置 Model 和 Thinking level，设置后按返回的选项回读核对；模型或思考档不符就不发提示。ACP 没有结构化输出能力（`agy acp` 不认 `--json-schema`），要 `structured_output` 的用途不会选它。
 - agy 用主人本机原本的 HOME 和它自己缓存的登录凭据（官方：“Headless mode uses your cached credentials”）。
 - 服务不读、不复制、不另挂 agy 的登录凭据，也不另造 HOME；钩子还拦下智能体读写 `~/.gemini` 的文件工具和明着碰凭据文件的命令。
 - 配置只用官方支持的工作区位置：服务把钩子 `.agents/hooks.json` 和守则（含常驻提示词）`.agents/rules/yonty-bot.md` 写进任务工作树，加进这个工作树的 `.git/info/exclude`，不提交。主控用 agy 时（3.31），每个会话在实例目录 `chat-ws/<会话键的哈希>/` 有一个服务建的工作区，写法一样；钩子日志在 `state/chat-agents/`。agy 会从工作区一路往上读到 git 根目录的 `.agents`（2026-12-03 实测），上级目录里有别人的配置也不开工。
