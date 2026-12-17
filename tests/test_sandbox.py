@@ -682,6 +682,271 @@ class PackageLinkTest(Box):
         self.assertNotIn('SIBLING-PACKAGE-SECRET', r.stdout + r.stderr); self.assertIn('END', r.stdout)
 
 
+class SymlinkMountTest(Box):
+    """PATH 上的工具经父目录里的软链指过去：父目录已经整份只读放回时，不再按软链路径挂（往箱里的软链上 bind 会起不来），
+    改挂真实路径；真实路径已在放回目录里就不挂；落点没被放回就挂落点；默认没有父目录挂载时 argv 不变。
+    几条软链指到同一落点的只挂一份、不互相消掉；一条的落点在另一条落点里面的只挂外面那层；清单里有重复项的不丢不重挂；
+    指向私密目录的照旧全拦。"""
+
+    def setUp(self):
+        super().setUp()
+        self.old_path = os.environ.get('PATH', '')
+        self.addCleanup(lambda: os.environ.__setitem__('PATH', self.old_path))
+        self.parent = self.e.base / 'nodejs'
+        self.ver = self.parent / 'node-v24'
+        (self.ver / 'bin').mkdir(parents=True)
+        self.tool = self.ver / 'bin' / 'symtool'
+        self.tool.write_text('#!/bin/sh\necho SYM-OK\n'); self.tool.chmod(0o755)
+        (self.parent / 'current').symlink_to(self.ver)   # 绝对路径：往这个软链上 bind 真 bwrap 直接报错
+        self.bindir = self.e.base / 'symbin'
+        self.bindir.mkdir()
+        (self.bindir / 'symtool').symlink_to(self.parent / 'current' / 'bin' / 'symtool')
+
+    def set_path(self, *dirs):
+        os.environ['PATH'] = os.pathsep.join([*(str(d) for d in dirs), self.old_path])
+
+    def ro_binds(self, a):
+        return [(a[i + 1], a[i + 2]) for i, x in enumerate(a) if x == '--ro-bind' and i + 2 < len(a)]
+
+    def assert_link_path_not_mounted(self, a, link):
+        bad = [(s, d) for s, d in self.ro_binds(a) if s == str(link) or d == str(link) or s.startswith(str(link) + os.sep)]
+        self.assertEqual([], bad, f'argv 里还按软链路径挂载：{bad}')
+
+    def run_box(self, a, cmd):
+        return subprocess.run(a + ['sh', '-c', cmd], cwd=self.run_['worktree'], capture_output=True, text=True, timeout=60,
+                              env=self.t.run_env(self.run_))
+
+    def test_covered_link_path_is_not_mounted_and_tool_runs(self):
+        """父目录整份放回：不挂父目录里的软链路径；sandbox 和 shell_box 两条路都要能经 current 跑起来。"""
+        self.set_path(self.bindir)
+        self.t.T['sandbox_read'] = [str(self.parent)]
+        for name, args in (('sandbox', self.t.sandbox(self.run_)), ('shell_box', self.t.shell_box(self.run_))):
+            with self.subTest(box=name):
+                self.assertTrue(args, self.t.box_why(self.run_))
+                self.assert_link_path_not_mounted(args, self.parent / 'current')
+                self.assertIn((str(self.parent), str(self.parent)), self.ro_binds(args))
+                r = self.run_box(args, 'symtool')
+                self.assertIn('SYM-OK', r.stdout, r.stdout + r.stderr)
+
+    def test_scope_read_and_probe_box_do_not_mount_covered_link_path(self):
+        """范围-读整份放回父目录时，探针的箱也不按软链路径再挂、工具能跑。"""
+        self.set_path(self.bindir)
+        sp = Path(self.run_['scope'])
+        sc = json.loads(sp.read_text(encoding='utf-8')); sc['read'] = [str(self.parent.resolve())]
+        sp.write_text(json.dumps(sc), encoding='utf-8')
+        a = self.t.probe_box(str(sp), str(self.e.repo))
+        self.assertTrue(a)
+        self.assert_link_path_not_mounted(a, self.parent / 'current')
+        self.assertIn((str(self.parent), str(self.parent)), self.ro_binds(a))
+        r = subprocess.run(a + ['sh', '-c', 'symtool'], cwd=str(self.e.repo), capture_output=True, text=True, timeout=60,
+                           env=self.t.run_env(self.run_))
+        self.assertIn('SYM-OK', r.stdout, r.stdout + r.stderr)
+
+    def test_reversed_order_link_root_before_parent(self):
+        """软链路径在 ro 清单里排在父目录前面：照样不挂软链路径，父目录和工具都可用。"""
+        root = self.e.base / 'rt-order'
+        (root / 'node-v24' / 'bin').mkdir(parents=True)
+        (root / 'node-v24' / 'bin' / 'ordtool').write_text('#!/bin/sh\necho ORDER-OK\n')
+        (root / 'node-v24' / 'bin' / 'ordtool').chmod(0o755)
+        (root / 'current').symlink_to(root / 'node-v24')
+        (root / 'bin').mkdir()
+        (root / 'bin' / 'b').write_text('#!/bin/sh\nexit 0\n'); (root / 'bin' / 'b').chmod(0o755)
+        b = self.e.base / 'symbin-order'; b.mkdir()
+        (b / 'a').symlink_to(root / 'current' / 'bin' / 'ordtool')
+        (b / 'b').symlink_to(root / 'bin' / 'b')
+        self.set_path(b)
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        self.assert_link_path_not_mounted(a, root / 'current')
+        self.assertIn((str(root), str(root)), self.ro_binds(a))
+        r = self.run_box(a, 'a')
+        self.assertIn('ORDER-OK', r.stdout, r.stdout + r.stderr)
+
+    def test_symlink_chain_inside_parent(self):
+        """软链套软链都在已放回的父目录里：父目录整份放回自带两条软链，不按软链路径另挂，工具能跑。"""
+        parent = self.e.base / 'nodejs-inner'; parent.mkdir()
+        (parent / 'node-v24' / 'bin').mkdir(parents=True)
+        (parent / 'node-v24' / 'bin' / 'innertool').write_text('#!/bin/sh\necho INNER-OK\n')
+        (parent / 'node-v24' / 'bin' / 'innertool').chmod(0o755)
+        (parent / 'mid').symlink_to(parent / 'node-v24')
+        (parent / 'current').symlink_to(parent / 'mid')
+        b = self.e.base / 'symbin-inner'; b.mkdir()
+        (b / 'innertool').symlink_to(parent / 'current' / 'bin' / 'innertool')
+        self.set_path(b)
+        self.t.T['sandbox_read'] = [str(parent)]
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        self.assert_link_path_not_mounted(a, parent / 'current')
+        self.assertIn((str(parent), str(parent)), self.ro_binds(a))
+        r = self.run_box(a, 'innertool')
+        self.assertIn('INNER-OK', r.stdout, r.stdout + r.stderr)
+
+    def test_symlink_chain_target_outside_parent_mounts_real_path(self):
+        """软链套软链落到放回目录外面：挂真实落点并重建路上的软链，箱里经 current 能跑到程序。"""
+        parent = self.e.base / 'nodejs-chain'; parent.mkdir()
+        outside = self.e.base / 'outside-chain'
+        (outside / 'real' / 'bin').mkdir(parents=True)
+        (outside / 'real' / 'bin' / 'chaintool').write_text('#!/bin/sh\necho CHAIN-OK\n')
+        (outside / 'real' / 'bin' / 'chaintool').chmod(0o755)
+        (outside / 'mid').symlink_to(outside / 'real')
+        (parent / 'current').symlink_to(outside / 'mid')
+        b = self.e.base / 'symbin-chain'; b.mkdir()
+        (b / 'chaintool').symlink_to(parent / 'current' / 'bin' / 'chaintool')
+        self.set_path(b)
+        self.t.T['sandbox_read'] = [str(parent)]
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        self.assert_link_path_not_mounted(a, parent / 'current')
+        self.assertIn((str(outside / 'real'), str(outside / 'real')), self.ro_binds(a))
+        r = self.run_box(a, 'chaintool')
+        self.assertIn('CHAIN-OK', r.stdout, r.stdout + r.stderr)
+
+    def test_real_target_in_private_dir_is_not_mounted(self):
+        """父目录里的软链指向 ~/.ssh：换成的真实路径也要过私密检查，不放回，箱里看不到旁边的秘密。"""
+        parent = self.e.base / 'nodejs-priv'; parent.mkdir()
+        tools = self.e.home / '.ssh' / 'tools'
+        (tools / 'bin').mkdir(parents=True)
+        exe = tools / 'bin' / 'ptool'; exe.write_text('#!/bin/sh\necho PRIV-OK\n'); exe.chmod(0o755)
+        secret = tools / 'secret.txt'; secret.write_text('PRIVATE-SECRET')
+        (parent / 'current').symlink_to(tools)
+        b = self.e.base / 'symbin-priv'; b.mkdir()
+        (b / 'ptool').symlink_to(parent / 'current' / 'bin' / 'ptool')
+        self.set_path(b)
+        self.t.T['sandbox_read'] = [str(parent)]
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        self.assert_link_path_not_mounted(a, parent / 'current')
+        bad = [(s, d) for s, d in self.ro_binds(a) if s.startswith(str(tools)) or d.startswith(str(tools))]
+        self.assertEqual([], bad, f'私密落点挂进箱里了：{bad}')
+        r = self.run_box(a, f'ptool; cat {secret} 2>&1')
+        self.assertNotIn('PRIV-OK', r.stdout + r.stderr)
+        self.assertNotIn('PRIVATE-SECRET', r.stdout + r.stderr)
+
+    def test_sandbox_read_symlink_entry_mounts_real_target(self):
+        """sandbox_read 本身写的是软链路径：配置读进来就解析成真实路径放回，不按软链路径挂。"""
+        link = self.e.base / 'read-link'; link.symlink_to(self.ver)
+        self.set_path()
+        self.t.T['sandbox_read'] = [str(link)]
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        self.assert_link_path_not_mounted(a, link)
+        self.assertIn((str(self.ver), str(self.ver)), self.ro_binds(a))
+
+    def test_default_config_keeps_link_path_mount(self):
+        """默认配置（没有父目录挂载）：PATH 的安装根仍是软链路径时照旧按它挂，argv 和改之前一样。"""
+        self.set_path(self.bindir)
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        cur = self.parent / 'current'
+        refs = [x for x in a if x == str(cur)]
+        self.assertIn(str(cur), refs)
+        binds = self.ro_binds(a)
+        self.assertIn((str(cur), str(cur)), binds)
+        self.assertEqual([], [(s, d) for s, d in binds if s == str(self.parent) or d == str(self.parent)])
+
+    def outside_links(self, cur_to='v24', lts_to='v24'):
+        """父目录里两条软链 current、lts 指到父目录外的 out-v24 下（各指到哪一层由参数给：指到 bin/ 那一层的，程序就在它下面）；
+        PATH 目录里 symtool 经 current、ltool 经 lts。返回 (父目录, 落点目录 out-v24/v24, PATH 目录)。"""
+        out, par, b = self.e.base / 'out-v24', self.e.base / 'nodejs-two', self.e.base / 'symbin-two'
+        (out / 'v24' / 'bin').mkdir(parents=True); par.mkdir(); b.mkdir()
+        for link, tool, to in (('current', 'symtool', cur_to), ('lts', 'ltool', lts_to)):
+            f = out / 'v24' / 'bin' / tool; f.write_text(f'#!/bin/sh\necho {tool.upper()}-OK\n'); f.chmod(0o755)
+            (par / link).symlink_to(out / to)
+            (b / tool).symlink_to(par.joinpath(link, *(('bin',) if '/' not in to else ()), tool))   # 软链指到 v24/bin 那一层的，程序就在它下面
+        return par, out / 'v24', b
+
+    def test_two_links_to_same_outside_target_keep_it_once(self):
+        """父目录里两条软链指到同一个父目录外落点：落点保留恰好一次，不能互相判成“已被对方放回”而整条漏掉。"""
+        par, v24, _b = self.outside_links()
+        self.assertEqual(self.t._ro_mounts([str(par), str(par / 'current'), str(par / 'lts')], [str(par)]), ([str(par), str(v24)], {}))
+
+    def test_two_links_to_same_outside_target_tool_runs_in_box(self):
+        """真跑 bwrap：经 current 和经 lts 都能跑到程序，落点只挂一次，不按软链路径挂。"""
+        par, v24, b = self.outside_links()
+        self.set_path(b); self.t.T['sandbox_read'] = [str(par)]
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        self.assertEqual([(s, d) for s, d in self.ro_binds(a) if str(v24) in (s, d)], [(str(v24), str(v24))])
+        self.assertIn((str(par), str(par)), self.ro_binds(a))
+        for link in ('current', 'lts'): self.assert_link_path_not_mounted(a, par / link)
+        r = self.run_box(a, 'symtool; ltool')
+        self.assertIn('SYMTOOL-OK', r.stdout, r.stdout + r.stderr); self.assertIn('LTOOL-OK', r.stdout, r.stdout + r.stderr)
+
+    def test_probe_box_two_links_to_same_outside_target(self):
+        """探针的箱同理：范围-读整份放回父目录、里面两条软链同落点，落点只挂一次，经两条都跑得到程序。"""
+        par, v24, b = self.outside_links()
+        sp = Path(self.run_['scope']); sc = json.loads(sp.read_text(encoding='utf-8')); sc['read'] = [str(par)]
+        sp.write_text(json.dumps(sc), encoding='utf-8')
+        self.set_path(b)
+        a = self.t.probe_box(str(sp), str(self.e.repo))
+        self.assertTrue(a)
+        self.assertEqual([(s, d) for s, d in self.ro_binds(a) if str(v24) in (s, d)], [(str(v24), str(v24))])
+        for link in ('current', 'lts'): self.assert_link_path_not_mounted(a, par / link)
+        r = subprocess.run(a + ['sh', '-c', 'symtool; ltool'], cwd=str(self.e.repo), capture_output=True, text=True, timeout=60,
+                           env=self.t.run_env(self.run_))
+        self.assertIn('SYMTOOL-OK', r.stdout, r.stdout + r.stderr); self.assertIn('LTOOL-OK', r.stdout, r.stdout + r.stderr)
+
+    def test_link_to_subdir_of_another_links_target(self):
+        """一条软链指到另一条软链落点的子目录（current -> v24/bin、lts -> v24）：只挂大的那一层 v24，不另挂 v24/bin；清单里谁排前面都一样。"""
+        par, v24, _b = self.outside_links('v24/bin', 'v24')
+        for names in (('current', 'lts'), ('lts', 'current')):
+            with self.subTest(order=names):
+                self.assertEqual(self.t._ro_mounts([str(par), *(str(par / n) for n in names)], [str(par)]), ([str(par), str(v24)], {}))
+
+    def test_duplicate_roots_do_not_drop_or_double_mount(self):
+        """清单里有重复项：重复的软链路径、落点本身已经列在里面，都只挂一次、不丢。"""
+        par, v24, _b = self.outside_links(); cur, lts = str(par / 'current'), str(par / 'lts')
+        for roots in ([str(par), cur, cur], [str(par), lts, cur, lts], [str(par), str(v24), cur], [str(par), cur, str(par), str(v24)]):
+            with self.subTest(roots=roots): self.assertEqual(self.t._ro_mounts(roots, [str(par)]), ([str(par), str(v24)], {}))
+
+    def test_chain_inside_parent_to_outside_keeps_target_once(self):
+        """父目录里软链套软链指到父目录外（a -> b -> out），a、b 两条都在清单里：落点保留一次，a、b 都不当成挂载目标；真跑 bwrap 经两条都跑得到程序。"""
+        par, v24 = self.e.base / 'nodejs-nest', self.e.base / 'out-nest' / 'v24'
+        (v24 / 'bin').mkdir(parents=True); par.mkdir()
+        (v24 / 'bin' / 'nesttool').write_text('#!/bin/sh\necho NEST-OK\n'); (v24 / 'bin' / 'nesttool').chmod(0o755)
+        (par / 'b').symlink_to(v24); (par / 'a').symlink_to(par / 'b')
+        b = self.e.base / 'symbin-nest'; b.mkdir()
+        (b / 'atool').symlink_to(par / 'a' / 'bin' / 'nesttool'); (b / 'btool').symlink_to(par / 'b' / 'bin' / 'nesttool')
+        roots = [str(par), str(par / 'a'), str(par / 'b')]
+        for order in (roots, [roots[0], roots[2], roots[1]]):
+            with self.subTest(order=order): self.assertEqual(self.t._ro_mounts(order, [str(par)]), ([str(par), str(v24)], {}))
+        self.set_path(b); self.t.T['sandbox_read'] = [str(par)]
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        binds = self.ro_binds(a)
+        self.assertEqual([x for x in binds if str(v24) in x[0]], [(str(v24), str(v24))])
+        for link in ('a', 'b'):
+            self.assert_link_path_not_mounted(a, par / link); self.assertEqual([x for x in binds if str(par / link) in x], [])
+        r = self.run_box(a, 'atool; btool')
+        self.assertIn('NEST-OK', r.stdout, r.stdout + r.stderr)
+
+    def test_two_links_to_same_private_target_stay_blocked(self):
+        """两条软链指到同一个私密目录（~/.ssh/tools）：跟一条时一样全拦，不因为同落点要保留一份而放行；箱里两个程序都跑不了、看不到旁边的秘密。"""
+        par = self.e.base / 'nodejs-priv2'; par.mkdir()
+        tools = self.e.home / '.ssh' / 'tools'; (tools / 'bin').mkdir(parents=True)
+        for n in ('ptool', 'qtool'):
+            (tools / 'bin' / n).write_text(f'#!/bin/sh\necho {n.upper()}-OK\n'); (tools / 'bin' / n).chmod(0o755)
+        secret = tools / 'secret.txt'; secret.write_text('PRIVATE-SECRET')
+        (par / 'current').symlink_to(tools); (par / 'lts').symlink_to(tools)
+        b = self.e.base / 'symbin-priv2'; b.mkdir()
+        (b / 'ptool').symlink_to(par / 'current' / 'bin' / 'ptool'); (b / 'qtool').symlink_to(par / 'lts' / 'bin' / 'qtool')
+        self.assertEqual(self.t._ro_mounts([str(par), str(par / 'current'), str(par / 'lts')], [str(par)]), ([str(par)], {}))
+        self.set_path(b); self.t.T['sandbox_read'] = [str(par)]
+        a = self.t.sandbox(self.run_)
+        self.assertTrue(a, self.t.box_why(self.run_))
+        bad = [(s, d) for s, d in self.ro_binds(a) if s.startswith(str(tools)) or d.startswith(str(tools))]
+        self.assertEqual([], bad, f'私密落点挂进箱里了：{bad}')
+        for link in ('current', 'lts'): self.assert_link_path_not_mounted(a, par / link)
+        r = self.run_box(a, f'ptool; qtool; cat {secret} 2>&1')
+        for w in ('PTOOL-OK', 'QTOOL-OK', 'PRIVATE-SECRET'): self.assertNotIn(w, r.stdout + r.stderr)
+
+    def test_no_parent_mount_returns_roots_unchanged(self):
+        """没有父目录挂载（默认配置）：清单只去重，顺序和内容都不变，也不记要重建的软链。"""
+        cur = self.parent / 'current'
+        self.assertEqual(self.t._ro_mounts([str(self.ver), str(cur), str(cur), str(self.bindir), str(self.ver)], []),
+                         ([str(self.ver), str(cur), str(self.bindir)], {}))
+
+
 if __name__ == '__main__':
     unittest.main()
 
