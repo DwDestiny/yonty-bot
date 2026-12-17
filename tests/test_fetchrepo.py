@@ -3,19 +3,25 @@
 Input:  test_accept_flow.Inst 生成的临时实例；本地 bare 仓库摆在 github.com/<org>/<repo>.git 的镜像路径下
 Output: unittest 结果
 Pos:    tests/ 下按功能放的行为测试。同组织直接取、跨组织主人批准、MR 链接解析、只读副本、凭据不进回执和沙箱发件箱链路；取项目外仓库的“总是允许”从假 IM 走；
-        合并请求按编号取（GitHub 的 refs/pull、云效的 refs/changes 在镜像裸仓库里手工造）：源分支删了、fork 同名、强推后再取、源目标同名、没有编号引用时的人话报错
+        合并请求按编号取（GitHub 的 refs/pull、云效的 refs/changes 在镜像裸仓库里手工造）：源分支删了、fork 同名、强推后再取、源目标同名、没有编号引用时的人话报错；
+        取云效 HTTPS 仓库带上主人本机的云效令牌（#313）：回环 HTTPS 的 smart HTTP 服务只认带令牌的请求，真 git 取，令牌只在 clone 和两次 fetch 的环境里
 """
+import base64
+import dataclasses
 import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -683,6 +689,292 @@ class FetchAlwaysEnglishTest(FetchAlwaysBase):
         self.assertNotRegex(self.owner_says('/perms revoke project:proj 1'), r'[\u4e00-\u9fff]')   # 英文写法也认
         self.assertFalse(self.P.load(self.tk)['rules'], '收回了')
         self.assertNotIn('github://github.com/other', self.owner_says('/perms'))
+
+
+class TokenGitHTTP:
+    """回环 HTTPS 的 smart HTTP git 服务（#313）：自签证书（实例的测试家目录里关了 git 的证书校验），只认带指定 Authorization 的请求，
+    收到的每个请求（方法、路径、Authorization）都记下来；redirect 打开时一律 302 去别的主机。"""
+
+    def __init__(self, root, real_git, pem_dir, want):
+        self.root, self.real_git, self.want, self.redirect = str(root), real_git, want, False
+        self.seen, self.lock = [], threading.Lock()
+        pem_dir.mkdir(parents=True, exist_ok=True)
+        cert, key = str(pem_dir / 'cert.pem'), str(pem_dir / 'key.pem')
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=127.0.0.1'],
+                       check=True, capture_output=True)
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+
+            def finish(self):   # TLS 连接要发 close_notify 再关，不然 git（GnuTLS）报连接被非正常终止
+                try: self.wfile.flush(); self.connection.unwrap()
+                except (OSError, ssl.SSLError, AttributeError): pass
+                super().finish()
+
+            def refuse(self, code, extra=()):
+                self.send_response(code)
+                for k, v in extra: self.send_header(k, v)
+                self.end_headers()
+
+            def cgi(self):
+                path, _, query = self.path.partition('?')
+                with outer.lock: outer.seen.append((self.command, path, self.headers.get('authorization')))
+                if outer.redirect: return self.refuse(302, [('Location', 'https://other.example.net' + self.path)])
+                if self.headers.get('authorization') != outer.want: return self.refuse(401, [('WWW-Authenticate', 'Basic realm="codeup"')])
+                length = int(self.headers.get('content-length') or 0)
+                body = self.rfile.read(length) if length else b''
+                env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}   # 测试往服务环境里放的 git 跟踪变量不给服务端后端
+                env.update({'GIT_PROJECT_ROOT': outer.root, 'GIT_HTTP_EXPORT_ALL': '1', 'PATH_INFO': path,
+                            'REQUEST_METHOD': self.command, 'QUERY_STRING': query, 'CONTENT_TYPE': self.headers.get('content-type', '')})
+                backend = os.path.join(os.path.dirname(outer.real_git), 'git-http-backend')
+                if not os.path.exists(backend): backend = '/usr/lib/git-core/git-http-backend'
+                r = subprocess.run([backend], input=body, capture_output=True, env=env)
+                head, sep, payload = r.stdout.partition(b'\r\n\r\n')
+                if not sep: head, sep, payload = r.stdout.partition(b'\n\n')
+                status, headers = 200, []
+                for raw in head.replace(b'\r\n', b'\n').split(b'\n'):
+                    if not raw.strip() or b':' not in raw: continue
+                    k, value = raw.decode('latin1').split(':', 1)
+                    if k.lower() == 'status': status = int(value.strip().split()[0])
+                    else: headers.append((k, value.strip()))
+                self.send_response(status)
+                for k, value in headers: self.send_header(k, value)
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_GET = cgi
+            do_POST = cgi
+
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        self.httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.httpd.socket = ctx.wrap_socket(self.httpd.socket, server_side=True)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=2)
+
+
+class DeadChild:
+    """替身子进程：不起真 git，一律失败并带回给定的原话。"""
+    def __init__(self, argv, err):
+        self.args, self.returncode, self.pid, self.err = argv, 128, 0, err
+
+    def communicate(self, timeout=None):
+        return ('', self.err)
+
+
+class FetchTokenBase(FetchAlwaysBase):
+    """#313 的底座：云效站点取仓库的地点换成本机回环 HTTPS 服务（只认带令牌的请求），成员写的仍是云效的 https 地址；
+    实例配置里云效令牌指向测试建的一份；记下服务起的每个 git 子进程的参数和环境。"""
+
+    TOKEN = 'pt-token-SECRET-313'
+    NOISY = {'GIT_TRACE_CURL': '1', 'GIT_CURL_VERBOSE': '1', 'GIT_TRACE_REDACT': '0', 'GIT_ASKPASS': '/bin/false', 'GIT_CONFIG': '/tmp/nope-gitconfig',
+             'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'credential.helper', 'GIT_CONFIG_VALUE_0': 'store',   # 本身是合法的一组：不带令牌的本地步骤原样继承也还能跑
+             'GIT_CONFIG_KEY_1': 'user.name', 'GIT_CONFIG_VALUE_1': 'nope', 'GIT_CONFIG_PARAMETERS': "'user.name=nope'"}
+
+    def setUp(self):
+        super().setUp()
+        self.token_path = self.e.base / 'codeup-token'
+        self.token_path.write_text(self.TOKEN + '\n', encoding='utf-8')
+        self.tk.CFG.setdefault('platforms', {}).setdefault('codeup', {})['token'] = str(self.token_path)
+        self.server = TokenGitHTTP(self.mirror_root / 'codeup.aliyun.com', self.real_git, self.e.base / 'tls', self.basic('oauth2', self.TOKEN))
+        self.addCleanup(self.server.close)
+        self.origin = f'https://127.0.0.1:{self.server.port}'
+        (self.e.home / '.gitconfig').write_text('[http]\n\tsslVerify = false\n', encoding='utf-8')
+        cls = type(self.tk.platforms.get('codeup'))
+        real = cls.parse_remote
+
+        def parse_remote(platform, url, real=real, origin=self.origin):
+            got = real(platform, url)
+            return got and dataclasses.replace(got, clone_url=origin + '/' + got.path + '.git')
+        for patch in (mock.patch.object(cls, 'git_origin', self.origin), mock.patch.object(cls, 'parse_remote', parse_remote)):
+            patch.start(); self.addCleanup(patch.stop)
+        self.calls = []
+        spawn = self.tk.agents._spawn_group
+
+        def record(argv, **kw):
+            self.calls.append((list(argv), dict(kw.get('env') or {})))
+            return spawn(argv, **kw)
+        patch = mock.patch.object(self.tk.agents, '_spawn_group', record)
+        patch.start(); self.addCleanup(patch.stop)
+
+    def basic(self, user, token):
+        return 'Basic ' + base64.b64encode((user + ':' + token).encode()).decode()
+
+    def steps(self, *names):
+        """起过的 git 子进程里子命令是这些的：(参数, 环境)。clone、fetch 走网络；for-each-ref、checkout 只动本地。"""
+        return [(argv, env) for argv, env in self.calls if set(names) & set(argv)]
+
+    def assert_no_token(self, text):
+        for secret in (self.TOKEN, self.basic('oauth2', self.TOKEN)[6:], 'pt-token', 'extraHeader'):
+            self.assertNotIn(secret, text, f'令牌或它的 base64 漏进了给任务、给主人或落盘的文字：{secret!r}')
+
+
+class FetchHostTokenTest(FetchTokenBase):
+    """取云效 HTTPS 仓库时服务带上主人本机的云效令牌：令牌只在走网络的三步的环境里，不进参数、不进 .git/config、不进回执、任务记录、决策日志；
+    本机没有令牌时照旧失败；地址不是平台声明的那个来源时不带，环境和原来逐字一样；外围开着 git 跟踪时带令牌的那一步把它清掉；跳转不跟。"""
+
+    def approve_mr(self, task, number=7):
+        obj = self.tk.platforms.get('codeup')
+        with mock.patch.object(obj, 'mr_refs', lambda link, run=None, cfg=None, api=None: ('feature', 'main')):
+            out = self.task_fetch(task, f'https://codeup.aliyun.com/org/ns/lib/change/{number}')
+            self.assertNotIn('err', out, out)
+            ask = self.asks()[-1]
+            with mock.patch.dict(os.environ, self.NOISY):   # 服务自己的环境里开着 git 跟踪和配置注入
+                self.click(ask, '允许一次')
+        req = self.P.get(self.tk, ask['question']['id'])
+        return req, str(out) + '\n'.join(x.get('text', '') for x in self.t.inbox_items(task['id']))
+
+    def test_approved_fetch_carries_the_host_token_on_clone_and_both_fetches_only(self):
+        bare = self.make_remote('codeup.aliyun.com/org/ns/lib.git', branches=('feature',))
+        self.set_mr_head(bare, 'codeup', 7, git('-C', str(bare), 'rev-parse', 'refs/heads/feature').stdout.strip())
+        task = self.e.task(owner=False)
+        req, inbox = self.approve_mr(task)
+        self.assertEqual(req['status'], 'allowed', req)
+        self.assertNotIn('没取成', str(req.get('result') or ''), req)   # 没带令牌服务回 401，取不到
+        dest = self.ext(task)
+        self.assertEqual((dest / 'feature.txt').read_text(encoding='utf-8'), 'feature\n')
+        net, local = self.steps('clone', 'fetch'), self.steps('for-each-ref', 'checkout')
+        self.assertEqual(len(net), 3, [argv for argv, _ in net])
+        want = 'http.' + self.origin + '/.extraHeader'
+        for argv, env in net:
+            self.assertEqual((env.get('GIT_CONFIG_COUNT'), env.get('GIT_CONFIG_KEY_0'), env.get('GIT_CONFIG_VALUE_0')), ('1', want, 'Authorization: ' + self.basic('oauth2', self.TOKEN)))
+            self.assertEqual({k for k in env if k.startswith(('GIT_TRACE', 'GIT_CONFIG', 'GIT_CURL_VERBOSE', 'GIT_ASKPASS'))},   # 外围的跟踪、配置注入都清了，只剩本次这三个
+                             {'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'})
+        self.assertTrue(local, 'checkout 是本地步骤')
+        for argv, env in net + local:
+            self.assert_no_token(' '.join(argv))
+        for _argv, env in local:
+            self.assertEqual(env, dict(os.environ, **self.NOISY, GIT_TERMINAL_PROMPT='0', LC_ALL='C'), '本地步骤不带令牌：环境照旧（approve_mr 那一刻外围的变量都在），一个变量不加')
+        self.assertTrue(all(a == self.server.want for _m, _p, a in self.server.seen), self.server.seen)
+        self.assertGreaterEqual(len(self.server.seen), 4, 'clone 的 info/refs 和上传包，两次 fetch 各至少一次 info/refs')
+        self.assertIn(('POST', '/org/ns/lib.git/git-upload-pack', self.server.want), self.server.seen, '上传包那一步也带着令牌')
+        self.assert_no_token(inbox + json.dumps(req, ensure_ascii=False) + json.dumps(self.t.load(task['id']), ensure_ascii=False))
+        self.assert_no_token((dest / '.git' / 'config').read_text(encoding='utf-8'))
+        for root, _dirs, files in os.walk(dest / '.git'):
+            for name in files:
+                if name == 'config': self.assert_no_token((Path(root) / name).read_text(encoding='utf-8'))
+        log = (self.e.inst / 'state' / 'decisions.jsonl').read_text(encoding='utf-8')
+        self.assertIn('经主人本机的云效令牌取', log)
+        self.assert_no_token(log)
+        self.assertEqual([a for _m, _p, a in self.server.seen if a != self.server.want], [])
+
+    def test_without_a_token_file_the_fetch_fails_like_before_and_nothing_is_injected(self):
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        self.token_path.unlink()
+        task = self.e.task(owner=False)
+        out = self.task_fetch(task, 'https://codeup.aliyun.com/org/ns/lib.git')
+        ask = self.asks()[-1]
+        self.click(ask, '允许一次')
+        req = self.P.get(self.tk, ask['question']['id'])
+        text = str(out) + str(req) + '\n'.join(x.get('text', '') for x in self.t.inbox_items(task['id']))
+        self.assertIn('失败', text, text)
+        self.assertFalse(self.ext(task).exists(), '没令牌取不到，不落盘')
+        self.assert_no_token(text)
+        net, = self.steps('clone')
+        self.assertEqual(net[1], dict(os.environ, GIT_TERMINAL_PROMPT='0', LC_ALL='C'), '不注入的那一次，环境和原来逐字一致')
+        self.assertTrue([a for _m, _p, a in self.server.seen if a is None], self.server.seen)
+        self.assertNotIn('fetch_host_token', (self.e.inst / 'state' / 'decisions.jsonl').read_text(encoding='utf-8'))
+
+    def test_other_targets_never_get_the_token_and_the_env_is_unchanged(self):
+        task = self.e.task(owner=False)
+        self.t.make_worktree(task)
+        plain = self.tk.fetch_spec(task, {'repo': 'https://codeup.aliyun.com/org/ns/lib.git'})[0]
+        cases = [('https://codeup.aliyun.com/org/ns/lib.git', False)]   # 平台开关关着：同一个地址也不带
+        cases += [(url, True) for url in ('git@codeup.aliyun.com:org/ns/lib.git', 'ssh://git@codeup.aliyun.com/org/ns/lib.git',   # SSH、SCP
+                                          'https://codeup.aliyun.com.evil.io/org/ns/lib.git', 'https://codeup.aliyun.com:8443/org/ns/lib.git',   # 仿冒域名；非默认端口
+                                          'https://github.com/org/ns/lib.git')]   # GitHub：没声明带令牌的平台
+        cases.append((dict(plain, clone='https://user:pw-SECRET-313@codeup.aliyun.com/org/ns/lib.git'), True))   # 交给 git 的地址里还带着用户名密码
+        for url, on in cases:
+            with self.subTest(url=url):
+                self.tk.CFG['platforms']['codeup']['enabled'] = on
+                spec = self.tk.fetch_spec(task, {'repo': url})[0] if isinstance(url, str) else url
+                seen = []
+
+                def fail(argv, **kw):
+                    seen.append(kw['env'])
+                    return DeadChild(argv, "fatal: could not read Username for 'x': terminal prompts disabled")
+                with mock.patch.dict(os.environ, self.NOISY), mock.patch.object(self.tk.agents, '_spawn_group', fail):
+                    with self.assertRaises(ValueError): self.tk.fetch_execute(task, spec)
+                    self.assertEqual(len(seen), 1)
+                    self.assertEqual(seen[0], dict(os.environ, GIT_TERMINAL_PROMPT='0', LC_ALL='C'), '不注入：外围的 git 变量原样带走，一个不多一个不少')
+        self.tk.CFG['platforms']['codeup']['enabled'] = True   # 对照：同一个地址、开关开着就带，上面各条确实是因为地址不带
+        for url in ('https://codeup.aliyun.com/org/ns/lib.git', 'https://user:pw-SECRET-313@codeup.aliyun.com/org/ns/lib.git'):
+            # 成员写的用户名密码在 fetch_spec 就剥掉、换成平台给的地址：按整理后的地址判，和干净地址一样带主人本机的令牌，成员自己写的不用
+            with self.subTest(url=url):
+                seen = []
+
+                def fail(argv, **kw):
+                    seen.append((argv, kw['env']))
+                    return DeadChild(argv, 'fatal')
+                with mock.patch.object(self.tk.agents, '_spawn_group', fail):
+                    with self.assertRaises(ValueError): self.tk.fetch_execute(task, self.tk.fetch_spec(task, {'repo': url})[0])
+                self.assertEqual((seen[0][1].get('GIT_CONFIG_COUNT'), seen[0][1].get('GIT_CONFIG_VALUE_0')), ('1', 'Authorization: ' + self.basic('oauth2', self.TOKEN)))
+                self.assertNotIn('pw-SECRET-313', ' '.join(seen[0][0]))
+
+    def test_custom_git_user_is_used_and_default_is_oauth2(self):
+        task = self.e.task(owner=False)
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        self.server.want = self.basic('ali.yu', self.TOKEN)
+        self.tk.CFG['platforms']['codeup']['git_user'] = ' ali.yu '
+        self.task_fetch(task, 'https://codeup.aliyun.com/org/ns/lib.git')
+        self.click(self.asks()[-1], '允许一次')
+        self.assertNotIn('没取成', str(self.P.get(self.tk, 'p1').get('result') or ''), '服务只认 ali.yu 这个用户名')
+        self.assertEqual((self.ext(task) / 'a.txt').read_text(encoding='utf-8'), 'main\n', '服务按配置把用户名从 oauth2 换成了 ali.yu')
+        net, = self.steps('clone')
+        self.assertEqual(net[1]['GIT_CONFIG_VALUE_0'], 'Authorization: ' + self.basic('ali.yu', self.TOKEN))
+
+    def test_redirect_to_another_host_is_not_followed_with_the_token(self):
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        task = self.e.task(owner=False)
+        self.server.redirect = True
+        req, inbox = self.approve_mr(task)
+        text = str(req) + inbox
+        self.assertIn('转到了网页', text, text)
+        self.assertNotIn('other.example.net', text, '跳转目标不进回执')
+        self.assert_no_token(text)
+        self.assertEqual([p for _m, p, a in self.server.seen if a is not None], ['/org/ns/lib.git/info/refs'], '只发了第一个带令牌的请求，跳转目标一个都没发')
+
+
+class FetchPermTokenLineTest(FetchTokenBase):
+    """请求正文里那句带令牌的说明：云效 HTTPS 的项目外仓库有（中英文都有），别的没有；写正文时绝不打开令牌文件。"""
+
+    def test_codeup_https_ask_carries_the_token_line_without_opening_the_token_file(self):
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        self.make_remote('github.com/other/lib.git')
+        cls = type(self.tk.platforms.get('codeup'))
+        task = self.e.task(owner=False)
+        with mock.patch.object(cls, 'git_token', side_effect=AssertionError('写请求正文时不许读令牌文件')) as reader:
+            self.task_fetch(task, 'https://codeup.aliyun.com/org/ns/lib.git')
+            self.task_fetch(task, 'https://github.com/other/lib.git')
+            self.task_fetch(task, 'git@codeup.aliyun.com:org/ns/lib.git')
+        reader.assert_not_called()
+        cu, gh, ssh = [ask['question']['body'] for ask in self.asks()]
+        self.assertIn('批准后服务按项目优先、主机兜底的规则给这次取仓库带上云效访问令牌，令牌不进任务。', cu)
+        self.assertNotIn('云效访问令牌', '\n'.join(gh + ssh))
+        self.assert_no_token('\n'.join(cu))
+
+
+class FetchPermTokenLineEnglishTest(FetchTokenBase):
+    """英文实例的那一句是英文。"""
+
+    def cfg_patch(self, cfg):
+        super().cfg_patch(cfg)
+        cfg['language'] = 'en'
+
+    def test_english_ask_line(self):
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        task = self.e.task(owner=False)
+        self.task_fetch(task, 'https://codeup.aliyun.com/org/ns/lib.git')
+        body = '\n'.join(self.asks()[-1]['question']['body'])
+        self.assertIn('attaches the Codeup access token to this fetch', body, body)
+        self.assertNotRegex(body, r'[\u4e00-\u9fff]', body)
 
 
 class FetchRepoPlatformTest(unittest.TestCase):
