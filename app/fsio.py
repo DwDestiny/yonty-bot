@@ -2,7 +2,7 @@
 """读写状态文件：不跟着预先摆好的软链接走。写是随机临时名加 O_EXCL|O_NOFOLLOW 再换上去；独占新建和读也带着 O_NOFOLLOW。
 
 Input:  目标路径和内容
-Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；patch_json() 只改 JSON 里点名的键，原排版和权限留下；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；create() 独占新建一个文件，路径上已经有东西就报错、不覆盖；rotate_file() 顺次轮转有界日志且不覆盖旧轮转文件；read() 读一个普通文件的内容，是软链接就报错；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错；
+Output: write() 原子换掉目标文件（mode 是新文件的权限，默认跟 open 一样，只给本用户读写的传 0o600）；patch_json() 只改 JSON 里点名的键，原排版和权限留下；append() 往后加一行；bump() 只增不减的编号；opened() 打开来写（锁文件之类）；create() 独占新建一个文件，路径上已经有东西就报错、不覆盖；create_atomic() 独占新建且并发方看不到空文件（写满临时名再 link，盐这类一次生成的文件用）；rotate_file() 顺次轮转有界日志且不覆盖旧轮转文件；read() 读一个普通文件的内容，是软链接就报错；sha256_file() 给文件内容指纹。路径最后一段是软链接就报错；
         rmdir_under() 删目录（只删严格在该功能自己的根目录下的：目标、根目录都取真实路径再比，绝对路径和真实路径里带 .git、目标是仓库根、工作树根、裸仓库根、家目录的都拒绝、记一条日志、不删；
         目标路径中间任何一级是软链接都拒绝（即使仍指向根内）；目标自己是软链接时只删链接、不跟进去）；
         rmdir_owned() 只多放行“服务自己建的一次性工作区”：建的时候 mark_owned 在它顶上写了归属标记，带着标记的仓库根才删（探针工作区里服务自己 git init 过），
@@ -53,11 +53,13 @@ def check_state(path, text, appended=False):
 
 def write(path, text, mode=0o666, _checked=False):
     """写到同目录的随机临时名，再换上去。目标是软链接时换掉的是链接本身，不写它指的文件。调用方先建好上级目录。
-    state/ 下的 json、jsonl 落盘前先过 check_state（write_json 已经核过的传 _checked）。"""
+    state/ 下的 json、jsonl 落盘前先过 check_state（write_json 已经核过的传 _checked）。
+    传了 mode（密钥这类只给本用户的）：落盘权限就是它，不受 umask 影响；默认的 0o666 照旧按 umask 收。"""
     if not _checked: check_state(path, text)
     tmp = f"{path}.{secrets.token_hex(8)}{TMP_TAIL}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
+        if mode != 0o666: os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(text)
         os.replace(tmp, path)
     except BaseException:
@@ -162,6 +164,25 @@ def create(path, data):
         try: os.unlink(path)
         except OSError: pass
         raise
+
+
+def create_atomic(path, data, mode=0o600):
+    """独占新建一个文件，别的进程要么看不到它、要么看到写满的那一份：先写满同目录的随机临时名（权限就是 mode，不受 umask 影响），
+    再 os.link 到目标。目标路径上已经有东西（普通文件、软链接都算）就报 FileExistsError，不覆盖；并发的两个进程各写各的临时名，只有先 link 的那个成功，
+    另一个收到 FileExistsError 去读已建成的那份。成败都清掉临时文件。调用方先建好上级目录。"""
+    if isinstance(data, str): data = data.encode("utf-8")
+    tmp = f"{path}.{secrets.token_hex(8)}{TMP_TAIL}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as f: f.write(data)
+        os.link(tmp, path)
+    finally:
+        try: os.unlink(tmp)
+        except OSError as e:
+            if not isinstance(e, FileNotFoundError):   # 已经没了就是收尾到位；别的删不掉只记一条日志，盖不住 link 的结果，也盖不住原来的错
+                import logging
+                logging.getLogger("bridge").warning("create_atomic cleanup failed: %s (%s)", tmp, type(e).__name__)
 
 
 def read(path):

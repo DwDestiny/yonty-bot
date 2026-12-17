@@ -2712,6 +2712,50 @@ PROTOCOL_ALIASES = {
 }
 
 
+# 项目密钥库（psecrets.py）失败关闭时给人看的原因和修法。{mode} 是四位八进制（0644），{uid}:{gid} 是运行服务的用户；不带任何密钥值。
+TEXT.update({
+    "psecret.too_open": {"zh": "项目 {project} 的密钥文件权限是 {mode}，宽于 0600：取仓库、建合并请求停在这个项目，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上执行 chmod 600 {path}。",
+                         "en": "The secret file of project {project} has mode {mode}, wider than 0600: fetching repositories and creating merge requests stop for this project, with no fallback to the owner's Codeup token; other projects are not affected. Fix: The owner should run chmod 600 {path} on the host."},
+    "psecret.owner": {"zh": "项目 {project} 的密钥文件属主不是运行服务的用户：取仓库、建合并请求停在这个项目，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上执行 chown {uid}:{gid} {path}。",
+                      "en": "The secret file of project {project} is not owned by the user running the service: fetching repositories and creating merge requests stop for this project, with no fallback to the owner's Codeup token; other projects are not affected. Fix: The owner should run chown {uid}:{gid} {path} on the host."},
+    "psecret.symlink": {"zh": "项目 {project} 的密钥文件是软链接：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：删掉这个链接，主人重新 secret set。",
+                        "en": "The secret file of project {project} is a symlink: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: delete the link, then the owner runs secret set again."},
+    "psecret.corrupt": {"zh": "项目 {project} 的密钥文件损坏（{err}）：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人修好 {path}，或把它改名移走再 secret set（移走以后这个项目先用主人的云效令牌）。",
+                        "en": "The secret file of project {project} is damaged ({err}): this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: the owner repairs {path}, or moves it away and runs secret set again (after it is moved away, this project uses the owner's Codeup token for now)."},
+    "psecret.shape": {"zh": "项目 {project} 的密钥文件格式不对：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人修好 {path}，或把它改名移走再 secret set（移走以后这个项目先用主人的云效令牌）。",
+                      "en": "The secret file of project {project} has the wrong format: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: the owner repairs {path}, or moves it away and runs secret set again (after it is moved away, this project uses the owner's Codeup token for now)."},
+    "psecret.unreadable": {"zh": "项目 {project} 的密钥文件读不出（{err}）：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人修好 {path}，或把它改名移走再 secret set（移走以后这个项目先用主人的云效令牌）。",
+                           "en": "The secret file of project {project} cannot be read ({err}): this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: the owner repairs {path}, or moves it away and runs secret set again (after it is moved away, this project uses the owner's Codeup token for now)."},
+    "psecret.dir_too_open": {"zh": "项目 {project} 的密钥目录权限是 {mode}，不是 0700：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上执行 chmod 700 {path}。",
+                             "en": "The secret directory of project {project} has mode {mode}, not 0700: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: The owner should run chmod 700 {path} on the host."},
+    "psecret.dir_owner": {"zh": "项目 {project} 的密钥目录属主不是运行服务的用户：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上执行 chown {uid}:{gid} {path}。",
+                          "en": "The secret directory of project {project} is not owned by the user running the service: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: The owner should run chown {uid}:{gid} {path} on the host."},
+    "psecret.dir_symlink": {"zh": "项目 {project} 的密钥目录是软链接：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：删掉这个链接，主人重新 secret set。",
+                            "en": "The secret directory of project {project} is a symlink: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: delete the link, then the owner runs secret set again."},
+    "psecret.salt": {"zh": "密钥盐文件 {path} 读不出或是空的。修复：主人在主机上删掉它，下次用时重新生成（已有的指纹会对不上，只是显示，不影响用）。",
+                     "en": "The fingerprint salt file {path} cannot be read or is empty. Fix: the owner deletes it on the host; it is regenerated on next use (existing fingerprints will no longer match, which is display only and does not affect use)."},
+    "psecret.salt_too_open": {"zh": "密钥盐文件 {path} 的权限是 {mode}，宽于 0600 或带着执行位。修复：主人在主机上执行 chmod 600 {path}，或删掉它下次用时重新生成。",
+                              "en": "The fingerprint salt file {path} has mode {mode}, wider than 0600 or with execute bits. Fix: The owner should run chmod 600 {path} on the host, or delete it so it is regenerated on next use."},
+    "psecret.salt_owner": {"zh": "密钥盐文件 {path} 属主不是运行服务的用户。修复：主人在主机上执行 chown {uid}:{gid} {path}，或删掉它下次用时重新生成。",
+                           "en": "The fingerprint salt file {path} is not owned by the user running the service. Fix: The owner should run chown {uid}:{gid} {path} on the host, or delete it so it is regenerated on next use."},
+    "psecret.salt_symlink": {"zh": "密钥盐文件 {path} 是软链接。修复：删掉这个链接，下次用时重新生成。",
+                             "en": "The fingerprint salt file {path} is a symlink. Fix: delete the link; it is regenerated on next use."},
+    "psecret.bad_input": {"zh": "项目短名、密钥名或密钥值不合法：短名里不能有路径分隔符，密钥名 1 到 100 个字、首尾不留空白，值不能是空的。",
+                          "en": "Invalid project name, secret name or value: the project name must not contain path separators, the secret name must be 1 to 100 characters with no leading or trailing whitespace, and the value must not be empty."},
+    "psecret.broken_row": {"zh": "{project}/？（文件坏了）", "en": "{project}/? (file broken)"},
+    "psecret.dir_not_dir": {"zh": "项目 {project} 的密钥目录位置上是个普通文件，不是目录：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上把它改名移走再 secret set（移走以后这个项目先用主人的云效令牌）。",
+                            "en": "The secret directory of project {project} is a regular file, not a directory: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: the owner should rename and move it away on the host, then run secret set again (until then this project uses the owner's Codeup token)."},
+    "psecret.root_symlink": {"zh": "密钥根目录 {path} 是软链接：项目密钥会顺着它读写到别处，不在 0700 的独立目录里。修复：主人在主机上删掉这个链接，把真的目录挪回这个位置（丢了就 secret set 重建）。",
+                             "en": "The secret root directory {path} is a symbolic link: project secrets are read and written through it elsewhere, outside their own 0700 directory. Fix: the owner should remove the link on the host and move the real directory back to this place (or run secret set again to recreate it)."},
+    "psecret.root_not_dir": {"zh": "密钥根目录 {path} 不是目录（被普通文件占住了）：所有项目的密钥都读不了，各项目失败关闭，不回退主人的云效令牌。修复：主人在主机上把它改名移走，下次 secret set 时重建。",
+                             "en": "The secret root directory {path} is not a directory (a regular file is in its place): secrets of every project are unreadable and each project fails closed, with no fallback to the owner's Codeup token. Fix: the owner should rename and move it away on the host; it is recreated on the next secret set."},
+    "psecret.root_unreadable": {"zh": "密钥根目录 {path} 读不出（{err}）：所有项目的密钥都读不了，各项目失败关闭，不回退主人的云效令牌。修复：主人在主机上执行 chown {uid}:{gid} {path} 和 chmod 700 {path}。",
+                                "en": "The secret root directory {path} cannot be read ({err}): secrets of every project are unreadable and each project fails closed, with no fallback to the owner's Codeup token. Fix: the owner should run chown {uid}:{gid} {path} and chmod 700 {path} on the host."},
+    "psecret.drop_failed": {"zh": "项目 {project} 的密钥目录 {path} 删不掉（{err}）：并项目、撤项目停在这一步，没有假装删掉；修好后重跑不会重复。修复：主人在主机上看一眼 {path}，把自己的文件挪走，或执行 chown {uid}:{gid} {path} 再重跑。",
+                            "en": "The secret directory {path} of project {project} could not be removed ({err}): merging or dropping the project stops here and nothing is reported as removed; rerunning after the fix does not duplicate anything. Fix: the owner should look at {path} on the host, move their own files out, or run chown {uid}:{gid} {path}, then rerun."},
+})
+
+
 def _fields(text):
     return {part[1].split(".", 1)[0].split("[", 1)[0] for part in string.Formatter().parse(text) if part[1] is not None}
 
