@@ -47,6 +47,7 @@
 | [SECURITY.md](../SECURITY.md) | 发现安全问题怎么报 |
 | [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | 社区行为准则 |
 | [AGENTS.md](AGENTS.md) | 本目录的成员清单和维护规则（给智能体看） |
+| [plan-multirepo.md](plan-multirepo.md) | 一个项目挂多个仓库方案（5.6 已实现）：合并项目、挪仓库、拆回、撤项目 |
 | [archive/plan-2.0.md](archive/plan-2.0.md) | 2.0 方案归档（已实现）；原路径 `plan-2.0.md` 是跳转页 |
 | [archive/plan-5.0.md](archive/plan-5.0.md) | 5.0 实施规格归档（已实现）：主控只协调、项目主负责人、直达通道、飞书菜单、Devin、自动评审 |
 | [archive/plan-protocol.md](archive/plan-protocol.md) | 结构化调用方案归档（3.23–3.27 已实现）；原路径 `plan-protocol.md` 是跳转页 |

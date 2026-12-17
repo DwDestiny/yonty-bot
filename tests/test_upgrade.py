@@ -215,6 +215,19 @@ class ReceiptTest(unittest.TestCase):
         text = self.tick(**{'from': '1.0.0', 'to': '1.0.1', 'commit': 'abc123', 'agents_probed': True})
         self.assertIn('升级好了：从 1.0.0 升到 1.0.1（abc123）', text)
 
+    def test_uptodate_receipt_goes_through_up_text_and_falls_back_to_meta(self):
+        """六种状态都走 _up_text：uptodate 带 to 用记录里的目标版本；没有 to 时回退 meta 的版本显示。"""
+        bw = self.b._part('bridge_watch')
+        self.b.META.update(version='6.0.0', builds=20, commit='a66f72b26ebd16a75d722a27a84b59eb60840aec')
+        self.assertEqual(bw._up_text({'to': '6.0.0', 'to_builds': 21, 'to_commit': 'abcdef123456'}, self.b.META, 'uptodate'),
+                         '已经是最新版，没动：6.0.0 之后第 21 次更新（abcdef1）。')
+        self.assertEqual(bw._up_text({}, self.b.META, 'uptodate'),
+                         '已经是最新版，没动：6.0.0 之后第 20 次更新（a66f72b）。')
+        self.assertEqual(bw._up_text({'to': '6.0.0', 'to_builds': 21, 'to_commit': 'abcdef123456'}, {}, 'uptodate'),
+                         '已经是最新版，没动：6.0.0 之后第 21 次更新（abcdef1）。')
+        text = self.tick(status='uptodate')
+        self.assertIn('已经是最新版，没动：6.0.0 之后第 20 次更新（a66f72b）。', text)
+
     def test_old_commit_comes_from_release_name_not_from_pulled_source(self):
         """旧版升级单元写的记录没有 from_commit：旧提交号先认升级前 current 指的 release 名（prev）；有人先手动 git pull 过源码时 old 等于 new，不能拿它当旧提交号。"""
         new, a66 = '2a16370bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'a66f72b26ebd16a75d722a27a84b59eb60840aec'
