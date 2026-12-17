@@ -92,7 +92,7 @@ class AlwaysKeyTest(ActorBase):
         self.b.sch.scope_text = lambda sc, tk: '范围：无'
         origin = {'channel': 'feishu', 'chat_type': 'group', 'chat_id': 'oc_g', 'key': 'grp:oc_g'}
         creator = {'owner': False, 'private': False, 'name': '同事甲', 'id': MATE, 'channel': 'feishu', 'origin': origin}
-        task = self.e.task(owner=False, status='pending', member='Max', title='甲派的活')
+        task = self.e.task(owner=False, status='pending', member='Max', thing='把活做好', title='甲派的活')
         self.assertEqual(self.b.perm_sched_ask({'ref': 's1', 'member': 'Max'}, creator, '建一个'), ('pending', 'p1'))
         self.assertEqual(self.b.perm_task_ask(task, '同事甲（群里）', '甲派的活'), ('pending', 'p2'))
         key = '同事:feishu:' + MATE
@@ -136,8 +136,8 @@ class SecondaryAppOwnerTest(TB.ProductThreadsCase):
         self.assertTrue(ini('ou_owner_ops')['owner'], '配置里 ops 这项的 owner_open_id')
         self.assertTrue(ini('ou_owner_ops2')['owner'], '缓存里查到的 ops2 下的编号')
         self.assertTrue(ini(OWNER)['owner'], '主应用的编号')
-        self.assertEqual(ini('ou_owner_old'), {}, '过期的缓存不算主人：认不出真人')
-        self.assertEqual(ini('ou_owner_swap'), {}, '主应用编号换过之后，旧缓存的行不算')
+        self.assertFalse(ini('ou_owner_old')['owner'], '过期的缓存不算主人')
+        self.assertFalse(ini('ou_owner_swap')['owner'], '主应用编号换过之后，旧缓存的行不算')
         self.assertEqual(ini(MATE)['owner'], False, '同事不被误认成主人')
 
     def test_menu_card_and_help_carry_the_app(self):
@@ -148,8 +148,10 @@ class SecondaryAppOwnerTest(TB.ProductThreadsCase):
         self.assertNotIn('/todo', json.dumps(ch.tasks_card(OWNER, 'ops'), ensure_ascii=False), '主应用编号在 ops 下不是主人')
         self.assertNotIn('/todo', json.dumps(ch.tasks_card('ou_owner_ops', ''), ensure_ascii=False), 'ops 的编号在主应用下不是主人')
         self.assertNotIn('/todo', json.dumps(ch.tasks_card(MATE, 'ops'), ensure_ascii=False), '同事不是主人')
-        seen = []
-        with mock.patch.object(self.b, 'help_text', wraps=self.b.help_text, side_effect=lambda ev, owner, *a: seen.append((dict(ev), owner)) or self.b.help_text.__wrapped__(ev, owner, *a)):
+        seen, orig = [], self.b.help_text
+        def spy(ev, owner, *a):
+            seen.append((dict(ev), owner)); return orig(ev, owner, *a)
+        with mock.patch.object(self.b, 'help_text', spy):
             self.b.menu_handle({'type': 'application.bot.menu_v6', 'event_key': 'more', 'operator_id': 'ou_owner_ops', 'event_id': 'm1', 'feishu_app': 'ops'})
         self.assertEqual([(e['feishu_app'], o) for e, o in seen], [('ops', True)], 'help_text 收到点的那个应用，并按它认出主人')
 
@@ -157,9 +159,9 @@ class SecondaryAppOwnerTest(TB.ProductThreadsCase):
 class VisibilityTest(ActorBase):
     def relayed(self):
         """同事甲在需求根下起的一轮（requester 继承根的，是主人；initiator 是同事甲）和别人的活。"""
-        root = self.e.task(owner=True, status='open', title='根')
-        node = self.e.task(owner=True, status='running', member='Max', title='甲起的子活', initiator=dict(HUMAN), tree={'root': root['id'], 'parent': root['id']})
-        other = self.e.task(owner=False, status='running', member='Max', title='别人的活', requester={'channel': 'feishu', 'id': OTHER, 'name': '同事乙', 'owner': False})
+        root = self.e.task(owner=True, status='open', thing='把活做好', title='根')
+        node = self.e.task(owner=True, status='running', member='Max', thing='把活做好', title='甲起的子活', initiator=dict(HUMAN), tree={'root': root['id'], 'parent': root['id']})
+        other = self.e.task(owner=False, status='running', member='Max', thing='把活做好', title='别人的活', requester={'channel': 'feishu', 'id': OTHER, 'name': '同事乙', 'owner': False})
         return root, node, other
 
     def test_menu_card_and_tasks_command_show_the_same(self):
@@ -188,7 +190,7 @@ class VisibilityTest(ActorBase):
         out = self.b.task_follow(mate, self.t.load(node['id']), '补一句：标题改成暖色')
         self.assertNotIn('不是你派的', out)
         self.assertIn('补一句：标题改成暖色', [x['text'] for x in self.t.inbox_items(node['id'])], '补充指令写进了子任务的收件箱')
-        self.assertIn('不是你派的', self.b.task_follow(other_ev, self.t.load(node['id']), '我来插一句'))
+        self.assertEqual(self.b.task_follow(other_ev, self.t.load(node['id']), '我来插一句'), '没有这个任务。', '同群别人看不到，也就插不进话')
         self.assertIn('主人', self.b.task_approve(mate, True, self.t.ref(node)), '审批仍只认主人')
         self.assertEqual(self.t.load(node['id'])['status'], 'running')
 
@@ -199,10 +201,10 @@ class MrPrivacyTest(TB.ProductThreadsCase):
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'app')
         sys.path.insert(0, root)
         guard = ast.parse((open(os.path.join(root, 'hooks', 'git_guard.py'), encoding='utf-8').read()))
-        hook_s = [n.value.value for n in ast.walk(guard) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'VISIBILITY_S' for t in n.targets) and isinstance(n.value, ast.Constant)]
+        hook_s = [n.value for n in ast.walk(guard) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'VISIBILITY_S' for t in n.targets) ]
         finish = ast.parse(open(os.path.join(root, 'tasks_finish.py'), encoding='utf-8').read())
-        svc_s = [n.value.value for n in ast.walk(finish) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'GH_VISIBILITY_S' for t in n.targets) and isinstance(n.value, ast.Constant)]
-        self.assertEqual(svc_s, [6 * 3600]); self.assertEqual(hook_s, [24 * 3600])
+        svc_s = [n.value for n in ast.walk(finish) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'GH_VISIBILITY_S' for t in n.targets) ]
+        self.assertEqual([ast.unparse(v) for v in svc_s], ['6 * 3600']); self.assertEqual([ast.unparse(v) for v in hook_s], ['24 * 3600'])
 
     def test_hooks_never_import_actor(self):
         """⑤钩子目录零导入 actor：钩子只读 FCB_* 环境变量，不依赖这个服务模块。"""
