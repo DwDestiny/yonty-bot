@@ -908,12 +908,14 @@ def _qualified_shell_scope(t):
     """(这道闸管不管这个任务, 这时候读到的范围文件)。只管冻结范围里有带限定的 shell（Bash(git:*)）、没有整个 Bash 的：这样的成员别的程序起不了，
     只能借仓库配置让 git 替他起。有整个 Bash 的任务本来什么程序都能跑，没有 shell 的碰不到 git，都不用管。
     没有范围文件的任务不带限制，不管；有范围文件读不了、形状不对、判不出时管（失败关闭）。判法跟护栏同一份（permcaps.shell_scope_rules），
-    每次调用都现读：任务中途换成员、改范围以后按新的算。"""
+    每次调用都现读：任务中途换成员、改范围以后按新的算。
+    例外是要套沙箱的智能体（agy 这些）碰上读不了的范围文件：它的沙箱按范围文件搭，这时判不出范围里有没有带限定的 shell，不能拿仓库配置
+    报 git_config_unsafe（规则还列成空的）；照 scope_unreadable 的分工，交给后面搭沙箱、交接那一步去说范围文件的原因。"""
     if not t.get("scope"): return False, None
     try:
         sc = tk.members._read_scope(tk._me(), t["scope"])
         state = tk.members._pc().shell_scope_rules(sc.get("tools"))
-    except Exception: return True, None
+    except Exception: return not tk.agent_of(t).boxed, None
     return bool(state["qualified"]) and not state["whole"], sc
 
 

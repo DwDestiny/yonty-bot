@@ -1664,6 +1664,30 @@ class TaskTest(unittest.TestCase):
             self.assertIn(word, row)
         self.assertNotIn('Fix the repository', row)
 
+    def test_boxed_agent_with_broken_scope_is_not_blamed_on_repo_git_config(self):
+        """要套沙箱的智能体（agy）碰上范围文件坏了：不开工前不拿仓库的 husky 配置报 git_config_unsafe（那样规则还列成空的），交给后面搭沙箱那一步说原因；
+        范围文件完好、里面真有 Bash(git:*) 的照旧按仓库配置拒。"""
+        tag = uuid.uuid4().hex[:4]
+        original = self.git_config_write(self.GIT_CFG_EXEC[0][1])   # husky
+        try:
+            n = self.git_config_task('gcb' + tag, 'Read Bash(git:*)')
+            sp = Path(self.t.load(n)['scope']); keep = sp.read_bytes()
+            self.t.update(n, agent='agy')
+            sp.write_text('{bad json', encoding='utf-8')
+            try: self.t.run(n)
+            finally: sp.write_bytes(keep)
+            texts = [x.get('text') or '' for x in self.t.events(n)]
+            self.assertEqual(self.t.load(n)['status'], 'failed', texts)
+            for text in texts: self.assertNotIn('外部程序', text, texts)
+            self.assertTrue(self.t.git_config_block(self.t.load(n)), '范围文件完好的同类任务，闸照旧管')
+            n2 = self.git_config_task('gcc' + tag, 'Read Bash(git:*)')
+            self.t.update(n2, agent='agy')
+            self.t.run(n2)
+            self.assertEqual(self.t.load(n2)['status'], 'failed')
+            for word in ('外部程序', 'Bash(git:*)'): self.assertIn(word, self.t.events(n2)[-1]['text'])
+        finally:
+            (self.repo / '.git' / 'config').write_bytes(original)
+
     # ---------- 范围文件读不了、沙箱没搭成、缺 git-lfs：开工前判、按任务类型说人话（gitcfg61 返工） ----------
     SCOPE_ROWS = (('member', ['Read', 'Write'], False), ('default', None, False), ('schedule', '', True), ('task', '', False))   # (种类, 成员范围里给不给工具, 是不是定时)
 
