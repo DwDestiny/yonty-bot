@@ -683,8 +683,9 @@ class ScopedCredentialReadTest(ScopeGuardFixture):
         return shlex.split(m.group(1))
 
     def test_shell_read_outside_host_path_denied_with_apply_command_for_five_harnesses(self):
-        """带范围成员用 shell 读宿主上真存在、不在工作树和已批准读范围里的路径：五家入口都当场拒绝，
-        话和 Read 被拒同口径（走 read_boundary_deny），带能照抄的 member --do set 申请命令。"""
+        """带范围成员用 shell 读宿主上真存在、不在工作树和已批准读范围里的路径：不进改写箱的三家（claude、zcode、pi）
+        在钩子层当场拒绝，话和 Read 被拒同口径（走 read_boundary_deny），带能照抄的 member --do set 申请命令；
+        agy、Devin 带 YB_SHELL_BOX（产品的起法）放行交给改写层套进 bwrap，不在钩子里提前按文本整拦。"""
         plain = self._outside_file("outside-lib", "notes.md")
         spaced = self._outside_file("外部 资料", "it's 笔记.md")
         commands = [
@@ -698,15 +699,40 @@ class ScopedCredentialReadTest(ScopeGuardFixture):
             for cmd in commands:
                 with self.subTest(harness=harness, cmd=cmd):
                     rc, out = self.shell_call(harness, native, key, cmd)
+                    if harness in ("agy", "devin"):
+                        self.assertEqual(rc, 0, out[-800:])
+                        self.assertIn(self.SHELL_BOX_ENV["YB_SHELL_BOX"], out, "带改写箱要放行交给改写层")
+                        self.assertNotIn("member --do set", out, "带改写箱不能靠钩子文本提前整拦")
+                        continue
                     self.assertEqual(rc, 2, out[-800:])
                     self.assertIn("member --do set", out)
                     self.assertIn("--read", out)
                     self.assertIn("不要交回卡住", out)
         for harness, native, key in self.SHELL_SHAPES:
+            if harness in ("agy", "devin"):
+                continue
             with self.subTest(harness=harness, apply=True):
                 rc, out = self.shell_call(harness, native, key, "cat " + shlex.quote(str(plain)))
                 self.assertEqual(rc, 2, out[-500:])
                 self.assertIn(str(plain), out)
+
+    def test_shell_read_boundary_defers_to_shell_rewrite_when_box_is_set(self):
+        """MR6：靠钩子把 shell 改写进 bwrap 的家（agy、Devin）进程带 YB_SHELL_BOX 时，普通未批项目外路径的读命令不走
+        shell_read_boundary_deny（放行交给改写层套进真 bwrap 阻挡）；不带 YB_SHELL_BOX 时照旧在钩子层拒绝并给申请命令。"""
+        outside = self._outside_file("outside-lib", "unapproved-notes.md")
+        for harness, native, key in (("agy", "run_command", "CommandLine"), ("devin", "exec", "command")):
+            cmd = "cat " + shlex.quote(str(outside))
+            with self.subTest(harness=harness, boxed=True):
+                rc, out = self.call(harness, native, {key: cmd}, scope="exec", env_extra=self.SHELL_BOX_ENV)
+                self.assertEqual(rc, 0, out[-800:])
+                self.assertIn(self.SHELL_BOX_ENV["YB_SHELL_BOX"], out, "带 YB_SHELL_BOX 要放行并交给改写层")
+                self.assertNotIn("member --do set", out, "带 YB_SHELL_BOX 不能靠钩子文本提前整拦")
+            with self.subTest(harness=harness, boxed=False):
+                rc, out = self.call(harness, native, {key: cmd}, scope="exec")
+                self.assertEqual(rc, 2, out[-800:])
+                self.assertIn("member --do set", out)
+                self.assertIn("--read", out)
+                self.assertIn(str(outside), out)
 
     def test_shell_read_apply_command_quotes_spaced_chinese_apostrophe_paths(self):
         """shell 读被拒时的申请命令和 Read 同一处加引号：路径带空格、中文、撇号时按 shell 拆开、按 --read 名单再拆一次都还原。"""

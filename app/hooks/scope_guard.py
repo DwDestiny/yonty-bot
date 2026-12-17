@@ -3190,7 +3190,9 @@ if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap i
         if not read_boundary_ok(p, sc, cwd, cfg): block(read_boundary_deny(p, sc))
 
 # 带范围成员的 shell 读边界：读的路径在宿主上真存在、不在工作树和已批准读范围里、也不是凭据/私密/系统目录，当场按 Read 同口径拒绝（给申请命令）。
-if cap == "shell.exec" and sc.get("member") and not sched and (sc.get("enforce_read") or sc.get("profile") == "scoped"):
+# 靠钩子把 shell 改写进 bwrap 的家（agy、Devin，P1b MR6，进程带 YB_SHELL_BOX）不在这里按文本提前整拦，交给改写层的强边界挡；
+# 这几家带范围成员的开工提示 tasks.scope_box_note 已写明项目外路径看不到、要读怎么申请。
+if cap == "shell.exec" and sc.get("member") and not sched and (sc.get("enforce_read") or sc.get("profile") == "scoped") and not os.environ.get("YB_SHELL_BOX"):
     shell_read_boundary_deny(shell_hits.get("read_paths") or (), sc, cwd, cfg, inst)
 
 ok()
