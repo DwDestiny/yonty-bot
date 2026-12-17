@@ -319,6 +319,39 @@ class AgentTips(unittest.TestCase):
             self.assertNotIn('说话风格', p); self.assertNotIn('按守则', p); self.assertNotIn('Bash', p)
             self.assertIn('tasks.py progress', p); self.assertIn('只在重大节点', p)
 
+    def test_scope_box_note_only_for_boxed_harnesses_with_scoped_member(self):
+        """本来就在箱里跑的四家（agy、Devin、Pi、ZCode）带范围成员：开工提示说明项目外路径在沙箱里看不到、
+        命令会报没有这个文件、真需要读按 member --do set 申请；无范围成员、非成员任务和 Claude 不写；英文用英文文案。"""
+        ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
+        ok, msg = self.t.members.command(self.t._me(), 'member',
+                                         {'do': 'add', 'name': 'Scoped', 'repo': str(self.e.repo), 'intro': 'x', 'objective': 'y', 'tools': 'Read Bash'}, ctx)
+        self.assertTrue(ok, msg)
+        scoped = self.t.load(self.e.task(member='Scoped', thing='带范围')['id'])
+        self.assertTrue(self.t.member_perm_scope(scoped))
+        zh = self.t.tr('tasks.scope_box_note')
+        self.assertIn('tasks.py member --do set', zh); self.assertIn('没有这个文件', zh)
+        for h in ('agy', 'devin', 'pi', 'zcode'):
+            with self.subTest(harness=h):
+                txt = self.t.first_prompt(dict(scoped, agent=h, agent_first=h), 'origin/main')
+                self.assertIn(zh, txt)
+        self.assertNotIn(zh, self.t.first_prompt(dict(scoped, agent='claude'), 'origin/main'))
+        plain = self.t.load(self.e.task(member='负责人', thing='无范围')['id'])
+        self.assertFalse(self.t.member_perm_scope(plain))
+        for h in ('agy', 'devin', 'pi', 'zcode'):
+            with self.subTest(harness=h, no_scope=True):
+                self.assertNotIn(zh, self.t.first_prompt(dict(plain, agent=h, agent_first=h), 'origin/main'))
+        loose = self.t.load(self.e.task(thing='非成员')['id'])
+        self.assertNotIn(zh, self.t.first_prompt(dict(loose, agent='agy', agent_first='agy'), 'origin/main'))
+        old = self.t.LANG
+        self.t.LANG = 'en'
+        try:
+            en = self.t.tr('tasks.scope_box_note')
+            self.assertIn('tasks.py member --do set', en); self.assertIn('next round', en)
+            self.assertNotRegex(en, r'[\u4e00-\u9fff]')
+            self.assertIn(en, self.t.first_prompt(dict(scoped, agent='devin', agent_first='devin'), 'origin/main'))
+        finally:
+            self.t.LANG = old
+
 
 class AgyLimit(unittest.TestCase):
     def setUp(self):

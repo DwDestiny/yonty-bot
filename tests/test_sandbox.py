@@ -179,6 +179,37 @@ class SandboxTest(unittest.TestCase):
         self.assertIn(str(root / 'bin' / 'tool'), r.stdout, r.stdout + r.stderr)
         self.assertIn('TARGET', r.stdout, r.stdout + r.stderr)
 
+    def test_approved_outside_read_needs_new_sandbox_round_and_is_mounted_then(self):
+        """成员申请读项目外路径并获批：已开工的沙箱挂载表不变（旧箱读不到），收尾结算后任务重新排队，
+        新一开的沙箱把获批路径挂进来，同一条 shell 命令读得到了。"""
+        ctx = {'by': '测试', 'project': '', 'write': True, 'notify': lambda s: None, 'creator': {}}
+        ok, msg = self.t.members.command(self.t._me(), 'member',
+                                         {'do': 'add', 'name': '读手', 'repo': str(self.e.repo), 'intro': 'i', 'objective': 'o', 'tools': 'Read Bash'}, ctx)
+        self.assertTrue(ok, msg)
+        x = self.e.task(member='读手', thing='读项目外', status='running')
+        t = self.t.ensure_task_scope(self.t.load(x['id']))
+        self.t.make_worktree(t)
+        t = self.t.load(x['id'])
+        outside = self.e.work / 'outside-lib' / 'notes.md'
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_text('OUTSIDE-DATA\n', encoding='utf-8')
+        cmd = 'cat ' + str(outside)
+        run = lambda box: subprocess.run(box + ['sh', '-c', cmd], cwd=t['worktree'], capture_output=True, text=True, timeout=60, env=self.t.run_env(t))
+        box1 = self.t.sandbox(t); self.assertTrue(box1, self.t.box_why(t))
+        r1 = run(box1); self.assertNotIn('OUTSIDE-DATA', r1.stdout, r1.stdout + r1.stderr)
+        m = self.t.members.get(self.t._me(), '读手')
+        st, wmsg, aid, pid, created = self.t.members.widen_request(self.t._me(), m, {'read': [str(outside)]}, '读项目外文件', '测试', task=t['id'])
+        self.assertEqual(st, 'pending', (st, wmsg))
+        self.t.members.approve(self.t._me(), aid)
+        self.assertTrue(self.t.members.perm_wait_close(self.t._me(), t['id']))
+        t2 = self.t.load(x['id'])
+        self.assertEqual(t2['status'], 'approved')
+        sc = json.loads(Path(t2['scope']).read_text(encoding='utf-8'))
+        self.assertIn(os.path.realpath(str(outside)), [os.path.realpath(p) for p in (sc.get('read') or [])])
+        r_old = run(box1); self.assertNotIn('OUTSIDE-DATA', r_old.stdout, '已开工的箱挂载表不热加')
+        box2 = self.t.sandbox(t2); self.assertTrue(box2, self.t.box_why(t2))
+        r2 = run(box2); self.assertIn('OUTSIDE-DATA', r2.stdout, r2.stdout + r2.stderr)
+
     def test_fire_always_own_thing(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('sch_t', self.e.inst / 'scheduler.py')
