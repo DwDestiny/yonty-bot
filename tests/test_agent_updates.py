@@ -2406,6 +2406,19 @@ class ClaudeGuardTest(Base):
 
     def rec(self): return self.au.state()['agents']['claude']
 
+    def test_not_tested_records_exactly_one_truthful_install_step(self):
+        """没测成只记一条安装步骤，不再一成一败各记一条：自测阶段没测成（护栏自检没登录）安装是过的，记成过的；装之前就没下好记成没装成的、带着原因。"""
+        def installs(): return [(x['ok'], x['detail']) for x in self.au.state()['history'][-1]['steps'] if x['step'] == '安装']
+        self.mode('login', FAKE_LOGGED='false')
+        self.assertEqual(self.roll(), (None, ''))
+        steps = self.au.state()['history'][-1]['steps']
+        self.assertEqual(installs(), [(True, '')]); self.assertEqual(steps[0]['step'], '安装', '安装那一条排在自测步骤前面')
+        self.mode(); self.u.fetch_claude = lambda v: (False, 'npm 取不到')
+        self.assertEqual(self.roll(), (None, ''))
+        steps = self.au.state()['history'][-1]['steps']
+        self.assertEqual([(x['step'], x['ok']) for x in steps], [('安装', False)]); self.assertIn('没下好', steps[0]['detail']); self.assertIn('npm 取不到', steps[0]['detail'])
+        self.assertTrue(steps[0]['public'], '没装成的那一条进议题草稿的说明是写死的句子')
+
     def test_all_checks_pass_in_order_quickly_and_never_start_unittest(self):
         """全过：装、版本号、参数、护栏自检（钩子被叫到、文件没建出来、init/result/usage 都在、--resume 接上）、缓存检查、换。整趟 30 秒内，不起 unittest。"""
         self.mode()
