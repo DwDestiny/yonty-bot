@@ -5,11 +5,13 @@ Output: unittest 结果
 Pos:    tests/ 下按功能放的行为测试。同组织直接取、跨组织主人批准、MR 链接解析、只读副本、凭据不进回执和沙箱发件箱链路；取项目外仓库的“总是允许”从假 IM 走；
         合并请求按编号取（GitHub 的 refs/pull、云效的 refs/changes 在镜像裸仓库里手工造）：源分支删了、fork 同名、强推后再取、源目标同名、没有编号引用时的人话报错；
         取云效 HTTPS 仓库带上主人本机的云效令牌（#313）：回环 HTTPS 的 smart HTTP 服务只认带令牌的请求，真 git 取，令牌只在 clone 和两次 fetch 的环境里；
-        平台层只对声明的 https 来源带令牌（http、ssh、仿冒域名、非默认端口、带用户名密码的都不带）；http:// 的地址一发就退回，不起 git 不读令牌；git 原话里印着令牌时各处回执只剩 ***
+        平台层只对声明的 https 来源带令牌（http、ssh、仿冒域名、非默认端口、带用户名密码的都不带）；http:// 的地址一发就退回，不起 git 不读令牌；git 原话里印着令牌时各处回执只剩 ***；
+        地址写坏了照旧回答 False、不抛，另记一条不带地址的 warning；令牌文件不存在不报噪声，读不了或不是 UTF-8 记一条不带令牌和路径的 warning
 """
 import base64
 import dataclasses
 import json
+import logging
 import os
 import re
 import shutil
@@ -1049,6 +1051,57 @@ class FetchRepoPlatformTest(unittest.TestCase):
                 self.assertIsNone(cu.git_auth({'clone': url}, cfg), url)
         for url in ('https://github.com/org/ns/lib.git', 'https://codeup.aliyun.com/org/ns/lib.git'):
             self.assertIsNone(gh.git_auth({'clone': url}, {'platforms': {'github': {'token': tok}}}), '没声明来源的平台永远不带')
+
+    def warnings(self):
+        """收 bridge 记录器的日志记录。自己挂处理器，不用 assertNoLogs（README 写的是 Python 3.9 起，它 3.10 才有）。"""
+        rows, handler = [], logging.Handler()
+        handler.emit = rows.append
+        logger = logging.getLogger('bridge')
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        return rows
+
+    def test_malformed_address_is_answered_false_with_one_warning_that_carries_no_address(self):
+        """平台层：写坏了的地址（端口不是数字或超出范围、方括号不配对、NFKC 归一后变样的字符）照旧回答 False、不抛，不带令牌；
+        原先这一条是静默的，现在每条记一条 warning：只带错误的种类，不带地址——地址里可能带着用户名密码，ValueError 的原文里也有 netloc。
+        写得好但不是声明的来源的（http、别的端口、带用户名密码、带查询串、片段）照旧 False，不记日志；没声明来源的平台连日志也不记。"""
+        cu, gh, rows = platforms.get('codeup'), platforms.get('github'), self.warnings()
+        cfg = {'platforms': {'codeup': {}}}   # 令牌文件走默认路径：这里只判地址，不该读到令牌
+        for url in ('https://codeup.aliyun.com:bad/org/ns/lib.git', 'https://codeup.aliyun.com:99999/org/ns/lib.git', 'https://codeup.aliyun.com:-1/org/ns/lib.git',
+                    'https://codeup.aliyun.com:443:5/org/ns/lib.git', 'https://[codeup.aliyun.com/org/ns/lib.git', 'https://codeup.aliyun.com]/org/ns/lib.git',
+                    'https://ali:pw-SECRET-313@codeup.aliyun.com：443/org/ns/lib.git'):   # 全角冒号：NFKC 那条 ValueError 的原文里带着 netloc（含密码）
+            with self.subTest(url=url):
+                self.assertIs(cu.git_auth_accepts({'clone': url}), False)
+                self.assertIsNone(cu.git_auth({'clone': url}, cfg))
+        said = [(logging.WARNING, 'git token origin check turned away a malformed address (ValueError)')]
+        self.assertEqual([(r.levelno, r.getMessage()) for r in rows], said * 14, '每条地址判两次（直接一次、git_auth 里再一次），各记一条 warning')
+        for url in ('http://codeup.aliyun.com/org/ns/lib.git', 'https://codeup.aliyun.com:8443/org/ns/lib.git', 'https://user:pw@codeup.aliyun.com/org/ns/lib.git',
+                    'https://codeup.aliyun.com/org/ns/lib.git?x=1', 'https://codeup.aliyun.com/org/ns/lib.git#frag', 'git@codeup.aliyun.com:org/ns/lib.git',
+                    'https://github.com/org/ns/lib.git', '', None):
+            self.assertIs(cu.git_auth_accepts({'clone': url}), False, url)
+        self.assertIs(gh.git_auth_accepts({'clone': 'https://github.com:bad/org/ns/lib.git'}), False)
+        self.assertIs(cu.git_auth_accepts({'clone': 'https://codeup.aliyun.com/org/ns/lib.git'}), True)
+        self.assertIs(cu.git_auth_accepts({'clone': 'https://codeup.aliyun.com:443/org/ns/lib.git'}), True)
+        self.assertEqual(len(rows), 14, '写得好但不是声明的来源、没声明来源的平台、收得下的地址：都不记日志')
+
+    def test_missing_token_file_is_quiet_and_an_unreadable_or_undecodable_one_says_so_without_the_token_or_path(self):
+        """平台层：令牌文件不存在返回空串、不记日志（正常的没配，取仓库那一头像原来一样失败，不报噪声）；文件在却读不了（这里是个目录）、
+        或不是 UTF-8，也返回空串、不抛，但各记一条 warning：只带错误的种类，不带令牌内容，也不带文件路径（路径是凭据的位置，OSError 的原文里有它）。
+        这几种之下取仓库都不带令牌。"""
+        cu, d, rows = platforms.get('codeup'), tempfile.mkdtemp(), self.warnings()
+        folder, junk = os.path.join(d, 'token-is-a-directory'), os.path.join(d, 'token-not-utf8')
+        os.mkdir(folder)
+        Path(junk).write_bytes(b'\xff\xfe tok-SECRET-313\n')
+        want = []   # 日志记录一路累加，期望值也累加
+        for token, why in ((os.path.join(d, 'no-such-token'), None), (folder, 'IsADirectoryError'), (junk, 'UnicodeDecodeError')):
+            with self.subTest(token=os.path.basename(token)):
+                cfg = {'platforms': {'codeup': {'token': token}}}
+                self.assertEqual(cu.git_token(cfg), '')
+                self.assertIsNone(cu.git_auth({'clone': 'https://codeup.aliyun.com/org/ns/lib.git'}, cfg))
+                if why: want += [(logging.WARNING, f'codeup token file cannot be read ({why}): fetching without the host token')] * 2   # 直接读一次、git_auth 里再读一次，各记一条
+                self.assertEqual([(r.levelno, r.getMessage()) for r in rows], want, '文件不存在不报噪声；读不了、编码坏各记一条')
+        said = ' '.join(r.getMessage() for r in rows)
+        for secret in ('tok-SECRET-313', d, 'token-not-utf8', 'token-is-a-directory', 'no-such-token'): self.assertNotIn(secret, said, secret)
 
     def test_mr_lookup_failures_carry_a_reason_and_the_platform_words(self):
         """平台层：gh 的回话按字样认原因（404 找不到、没登录或 403 没权限、连不上、回的不是 JSON），云效接口的 SystemExit 在 mr_refs 里收成原因错；

@@ -7,6 +7,7 @@ Pos:    app/platforms/ 的平台适配器。建合并请求由 tasks_finish 走�
 """
 
 import json
+import logging
 import os
 import re
 import urllib.error
@@ -49,10 +50,13 @@ class CodeupPlatform(Platform):
 
     def git_token(self, cfg=None):
         """本机为云效存的个人令牌，和建合并请求、查合并请求是同一个文件（token_path）。没配、文件不存在、读不了、内容空白都返回空串，不抛：
-        取仓库那一头按“本机没有令牌”办，和原来不带令牌的取法一样。"""
+        取仓库那一头按“本机没有令牌”办，和原来不带令牌的取法一样。文件不存在是正常的没配，不记日志；文件在却读不了、或不是 UTF-8，
+        记一条 warning：只带错误的种类，不带令牌，也不带文件路径（路径是凭据的位置，OSError 的原文里有它）。"""
         try:
             with open(os.path.expanduser(self.token_path(cfg)), encoding="utf-8") as f: return f.read().strip()
-        except (OSError, UnicodeError): return ""
+        except (OSError, UnicodeError) as e:   # 没有、读不了、编码坏：都按“本机没有令牌”
+            if not isinstance(e, FileNotFoundError): logging.getLogger("bridge").warning("codeup token file cannot be read (%s): fetching without the host token", type(e).__name__)
+        return ""
 
     def parse_remote(self, url):
         text = str(url or "").strip()

@@ -7,6 +7,7 @@ Pos:    app/platforms/ 的地基。模型是数据，不带凭据；平台适配
 """
 
 from dataclasses import dataclass
+import logging
 import re
 import urllib.parse
 
@@ -161,15 +162,18 @@ class Platform:
 
     def git_auth_accepts(self, spec):
         """这次取仓库的地址在不在本平台声明带令牌的来源里。只看整理过的 spec["clone"]：https、不带用户名密码、不带查询串，
-        scheme、host、端口和 git_origin 一字不差（默认端口写不写算一样）才算；没声明 git_origin 的平台不算。不读令牌，请求正文也用它。"""
+        scheme、host、端口和 git_origin 一字不差（默认端口写不写算一样）才算；没声明 git_origin 的平台不算。不读令牌，请求正文也用它。
+        地址写坏了（端口不是数字或超出范围、方括号不配对、NFKC 归一后变样的字符）回答 False、不抛：记一条 warning，只带错误的种类，
+        不带地址（它可能带着用户名密码，ValueError 的原文里也有 netloc）。"""
         if not self.git_origin: return False
         try:
             u, o = urllib.parse.urlsplit(str((spec or {}).get("clone") or "")), urllib.parse.urlsplit(self.git_origin)
             port = lambda x: x.port or {"https": 443, "http": 80}.get(x.scheme)
             if (u.scheme, u.hostname, port(u)) != (o.scheme, o.hostname, port(o)): return False
             return u.scheme == "https" and u.username is None and u.password is None and not u.query and not u.fragment
-        except ValueError:   # 端口之类的写坏了
-            return False
+        except ValueError as e:   # 端口不是数字或超出范围、方括号不配对、NFKC 里变样：写坏了的地址不在声明的来源里，不带令牌
+            logging.getLogger("bridge").warning("git token origin check turned away a malformed address (%s)", type(e).__name__)
+        return False
 
     def git_auth(self, spec, cfg=None):
         """取仓库带不带本平台的令牌：地址收得下（git_auth_accepts）且本机读得到令牌，返回 (来源, 用户名, 令牌)，否则 None。"""
