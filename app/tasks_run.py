@@ -481,9 +481,9 @@ def run_accept(tid):
     want_builtin = bool(getattr(want_cls, "builtin", False))
     selected = ""
     if not want_builtin:
-        if "no_tools" in agents.missing_caps(want_cls, need):   # 没有零工具办法的一家不许做验收判断：不派它，也不回落到别家
+        if "no_tools" in agents.missing_caps(want_cls, need, want_info.get("conf")):   # 没有零工具办法的一家不许做验收判断：不派它，也不回落到别家
             return give_up(tk.tr("agents.no_capability", label=want_info.get("label") or want, capability="no_tools"), "not_done")
-        capable = bool(want_info.get("usable")) and not agents.missing_caps(want_cls, need)
+        capable = bool(want_info.get("usable")) and not agents.missing_caps(want_cls, need, want_info.get("conf"))
         if capable:
             selected = want
         else:
@@ -495,7 +495,7 @@ def run_accept(tid):
                     tk.event(tid, "progress", T('项目设了验收用 {0}，它有零工具办法（no_tools）但还没有一次性带结构化输出的验收入口，这次验收用 Claude。', want), quiet=True)
                     tk.decide(T('验收回退'), task=tk.ref(t), why=T('accept_agent={0} 有 no_tools、缺结构化输出，用 Claude', want))
             else:
-                why = want_info.get("why") or tk.tr("agents.no_capability", label=want_info.get("label") or want, capability=", ".join(agents.missing_caps(want_cls, need)))
+                why = want_info.get("why") or tk.tr("agents.no_capability", label=want_info.get("label") or want, capability=", ".join(agents.missing_caps(want_cls, need, want_info.get("conf"))))
                 return give_up(why, "not_done")
     else:
         ch = agents.default_for(tk._me(), "accept", t.get("repo") or t.get("project"))
@@ -506,7 +506,7 @@ def run_accept(tid):
     cls = agents.AGENTS.get(selected)
     info = agents.profile(tk._me(), selected, probe=False)
     ag = cls(info.get("conf") or {})
-    missing = agents.missing_caps(cls, need)
+    missing = agents.missing_caps(cls, need, info.get("conf"))
     if missing:   # 派之前按用途表再核一遍：表上加了要求，上面哪条路选出来的都要过
         return give_up(tk.tr("agents.no_capability", label=info.get("label") or selected, capability=", ".join(missing)), "not_done")
     if not t.get("accept_from"):   # 只记一次：没有远端时 base 是“HEAD”，要记下验收开工时的提交

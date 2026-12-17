@@ -1191,8 +1191,27 @@ class Switches(Base):
         self.assertFalse(ok); self.assertIn('只能是', msg)
 
     def test_accept_agent_without_adapter_falls_back_to_claude_and_says_why(self):
-        """点名的验收智能体可用、但没有一次性带结构化输出的验收入口：验收回退 Claude，任务事件里写明原因。"""
-        A.vendor_fakes(self.e, ('agy',))   # 点名的验收智能体要可用，这个开关才设得下；夹具的 PATH 里没有真的 agy
+        """点名的验收智能体可用、有 no_tools 但缺 structured_output（devin）：验收回退 Claude，任务事件里写明原因。"""
+        A.vendor_fakes(self.e, ('devin',))   # 点名的验收智能体要可用，这个开关才设得下；夹具的 PATH 里没有真的 devin
+        ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'accept-agent': 'devin'}, self.ctx)
+        self.assertTrue(ok, msg)
+        x = self.e.task(status='running', accept=True, member=LEAD, thing='成员-负责人')
+        self.t.make_worktree(x)
+        try: self.t.run_accept(x['id'])
+        except Exception: pass   # 假 Claude 不会写验收测试，后面怎么收尾不是这里要看的
+        ev = [e['text'] for e in self.t.events(x['id'])]
+        self.assertTrue(any('验收用 devin' in s and '用 Claude' in s for s in ev), ev)
+
+    def test_accept_agent_agy_acp_falls_back_to_claude_while_stream_json_does_not(self):
+        """agy 配成 ACP 时 caps_acp 缺 structured_output：验收回退 Claude 并记事件；默认 stream-json 有能力，直接走 agy 零工具单轮，不记回退。"""
+        A.vendor_fakes(self.e, ('agy',))
+        agents = self.t.T.setdefault('agents', {})
+        had, saved = 'agy' in agents, agents.get('agy')
+        def restore():
+            if had: agents['agy'] = saved
+            else: agents.pop('agy', None)
+        self.addCleanup(restore)
+        agents['agy'] = {'bin': str(self.e.bin / 'agy'), 'model': 'gemini-4-neon-medium', 'transport': 'acp'}
         ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'accept-agent': 'agy'}, self.ctx)
         self.assertTrue(ok, msg)
         x = self.e.task(status='running', accept=True, member=LEAD, thing='成员-负责人')
@@ -1201,6 +1220,32 @@ class Switches(Base):
         except Exception: pass   # 假 Claude 不会写验收测试，后面怎么收尾不是这里要看的
         ev = [e['text'] for e in self.t.events(x['id'])]
         self.assertTrue(any('验收用 agy' in s and '用 Claude' in s for s in ev), ev)
+
+        agents['agy'] = {'bin': str(self.e.bin / 'agy'), 'model': 'gemini-4-neon-medium', 'transport': 'stream-json'}   # 显式换回 stream-json
+        judge = self.e.bin / 'agy'
+        judge.write_text(f'#!{sys.executable}\n' + """import json, os, sys
+sys.stdin.readline()
+e = lambda **kw: print(json.dumps(kw), flush=True)
+e(event='init', conversation_id='judge', init={'model': os.environ['YB_AGY_MODEL']})
+out = {'summary': '只做了判断', 'command': ''}
+a = sys.argv[1:]
+schema = a[a.index('--json-schema') + 1] if '--json-schema' in a else None
+res = {'conversation_id': 'judge', 'status': 'SUCCESS', 'response': json.dumps(out, ensure_ascii=False), 'usage': {}}
+if schema: res.update(structured_output=out, json_schema=json.loads(schema))
+e(event='result', result=res)
+""")
+        judge.chmod(0o755)
+        y = self.e.task(status='running', accept=True, member=LEAD, thing='成员-负责人')
+        self.t.make_worktree(y)
+        n0 = len(list(self.e.fake_state.glob('call*.json')))
+        self.t.run_accept(y['id'])
+        ev = [e['text'] for e in self.t.events(y['id'])]
+        self.assertFalse(any('用 Claude' in s for s in ev), ev)
+        self.assertTrue(any('零工具单轮' in s and '只做了判断' in s for s in ev), ev)
+        t = self.t.load(y['id'])
+        self.assertEqual(t['accept_state'], 'not_done')
+        self.assertIn('零工具', t['accept_not_done'])
+        self.assertEqual(len(list(self.e.fake_state.glob('call*.json'))), n0, 'stream-json 下不回退 Claude')
 
     def test_unavailable_accept_agent_is_not_done_and_never_swapped_for_default(self):
         """开关设下以后点名的验收智能体不能用了：验收明确记为“未做”，写明点名要谁、为什么不可用；不悄悄换成默认。"""
