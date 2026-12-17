@@ -148,7 +148,8 @@ def _ro_mounts(roots, open_=()):
     """只读放回清单的收口：一条路径中间或末尾经过软链、而这条软链所在的目录已经被另一条只读挂载整份放回时，
     不按软链路径再挂（往箱里的软链上 bind 会起不来）：改挂它的真实路径；真实路径已经在某个放回目录里就不挂。
     真实路径照样过 _keep_public 的私密检查；落点在放回目录外时把路上没被放回的软链记下来（调用方用 --symlink 原样重建），
-    箱子里的软链才不会断。没有父目录挂载的清单原样返回（不改顺序、不改内容）。返回 (路径清单, 要重建的软链)。"""
+    箱子里的软链才不会断。几条触发软链指到同一落点的只挂一份，不互相消掉；一条的落点在另一条落点里面的，只挂外面那层。
+    没有父目录挂载的清单原样返回（不改顺序、不改内容）。返回 (路径清单, 要重建的软链)。"""
     roots = [os.path.normpath(p) for p in roots]
     hops = [_path_links(p) for p in roots]
     real = [os.path.realpath(p) for p in roots]
@@ -164,11 +165,14 @@ def _ro_mounts(roots, open_=()):
         kept, _blocked = tk._keep_public([r], open_)
         if kept: kept_trig.add(i)
     def covered(r, i):
+        """落点 r 是不是已经被别的条目整份放回：被放回的目录、别的留下的触发软链的落点盖住就算。落点相同的另一条触发软链不算：
+        _under 对相等的路径也回 True，两条指到同一落点的会互相判成“已被对方放回”，一起消掉，落点整条漏挂；它们共用下面去重后的那一份。"""
         for j, p in enumerate(roots):
             if j == i: continue
             if j in trig:
                 if j not in kept_trig: continue
                 q = trig[j]
+                if q == r: continue
             else:
                 q = p
             if tk._under(r, [q]): return True
