@@ -1881,6 +1881,42 @@ class ProjectSecretHooksTest(Base):
         self.assertIn('k1->shop-admin/k1', msg, '回执带改名记录')
         for value in ('OLD-VALUE', 'NEW-VALUE'): self.assertNotIn(value, msg, '回执零明文')
 
+    def test_split_crashed_after_writing_projects_json_leaves_no_stale_origin(self):
+        """merge -> split 写完 projects.json 之后进程中止（收尾没跑）：目标密钥里上一轮的 from=源 必须已经摘掉。
+        旧短名复用成新项目、配同名密钥、再 merge：目标留着原来那条，新项目的新值改名留作 <源>/<名>，不当成上一轮迁过的跳掉。"""
+        shop, admin = self.pair()
+        P = self.t.psecrets
+        self.secret('shop-admin', 'k1', 'OLD-VALUE')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.meta(self.t, 'shop')['k1'].get('from'), 'shop-admin', '前提：并进来的条目记着出处')
+        M = self.t._mod('projects')
+        real = M._write_split
+        def dying(tk, project, source, repo):
+            real(tk, project, source, repo)
+            raise KeyboardInterrupt   # 崩在 projects.json 写好之后、其后的收尾之前
+        M._write_split = dying
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                M.command(self.t, dict(do='split', project='shop', source='shop-admin', repo=admin, confirm=True), self.merge_ctx())
+        finally:
+            M._write_split = real
+        p = self.projects()
+        self.assertEqual(p['shop-admin']['repos'], [admin], '前提：projects.json 已经拆开')
+        self.assertNotIn('shop-admin', p['shop'].get('aliases') or [])
+        self.assertNotIn('from', P.meta(self.t, 'shop')['k1'], '拆开落盘的同时出处已摘净：这一条从此算 shop 自己的')
+        self.assertEqual(P.get_secret(self.t, 'shop', 'k1'), 'OLD-VALUE', '中止不丢原有密钥')
+        self.secret('shop-admin', 'k1', 'NEW-VALUE')
+        self.assertEqual(self.exact('shop-admin'), ['k1'], '前提：新项目的密钥落在它自己的目录')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.get_secret(self.t, 'shop', 'k1'), 'OLD-VALUE', '目标原来那条留着')
+        self.assertEqual(P.get_secret(self.t, 'shop', 'shop-admin/k1'), 'NEW-VALUE', '新项目配的新值改名保留，一个字不丢')
+        self.assertEqual(self.exact('shop'), ['k1', 'shop-admin/k1'])
+        self.assertIsNone(self.exact('shop-admin'))
+        self.assertIn('k1->shop-admin/k1', msg, '回执带改名记录')
+        for value in ('OLD-VALUE', 'NEW-VALUE'): self.assertNotIn(value, msg, '回执零明文')
+
     def test_merge_reports_undeletable_source_dir_as_merged_not_stuck(self):
         """目标已经写好、只是源目录没删净（里面留着主人自己的东西）：回执说“已并进、源目录没删净”，不说“没并进”。"""
         shop, admin = self.pair()
