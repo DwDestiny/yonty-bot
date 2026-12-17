@@ -146,7 +146,7 @@ class SecondaryAppOwnerTest(TB.ProductThreadsCase):
         if with_cached:
             now = time.time()
             (self.e.inst / 'state' / 'feishu-owner-open-ids.json').write_text(json.dumps({'apps': {
-                'ops2': {'open_id': 'ou_owner_ops2', 'source_open_id': OWNER, 'at': now, 'fp': self.b.actor.feishu_owner_fp(self.b.CFG, '')}   # ops2 没有凭据文件：有效 app_id 是空,   # 真缓存每行带写时的配置指纹
+                'ops2': {'open_id': 'ou_owner_ops2', 'source_open_id': OWNER, 'at': now, 'fp': self.b.actor.feishu_owner_fp(self.b.CFG, '')},   # 真缓存每行带写时的配置指纹；ops2 没有凭据文件，有效 app_id 是空
                 'old': {'open_id': 'ou_owner_old', 'source_open_id': OWNER, 'at': now - 8 * 86400},
                 'swap': {'open_id': 'ou_owner_swap', 'source_open_id': 'ou_other_main', 'at': now}}}), encoding='utf-8')
 
