@@ -2743,6 +2743,16 @@ TEXT.update({
     "psecret.bad_input": {"zh": "项目短名、密钥名或密钥值不合法：短名里不能有路径分隔符，密钥名 1 到 100 个字、首尾不留空白，值不能是空的。",
                           "en": "Invalid project name, secret name or value: the project name must not contain path separators, the secret name must be 1 to 100 characters with no leading or trailing whitespace, and the value must not be empty."},
     "psecret.broken_row": {"zh": "{project}/？（文件坏了）", "en": "{project}/? (file broken)"},
+    "psecret.dir_not_dir": {"zh": "项目 {project} 的密钥目录位置上是个普通文件，不是目录：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上把它改名移走再 secret set（移走以后这个项目先用主人的云效令牌）。",
+                            "en": "The secret directory of project {project} is a regular file, not a directory: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: the owner should rename and move it away on the host, then run secret set again (until then this project uses the owner's Codeup token)."},
+    "psecret.root_symlink": {"zh": "密钥根目录 {path} 是软链接：项目密钥会顺着它读写到别处，不在 0700 的独立目录里。修复：主人在主机上删掉这个链接，把真的目录挪回这个位置（丢了就 secret set 重建）。",
+                             "en": "The secret root directory {path} is a symbolic link: project secrets are read and written through it elsewhere, outside their own 0700 directory. Fix: the owner should remove the link on the host and move the real directory back to this place (or run secret set again to recreate it)."},
+    "psecret.root_not_dir": {"zh": "密钥根目录 {path} 不是目录（被普通文件占住了）：所有项目的密钥都读不了，各项目失败关闭，不回退主人的云效令牌。修复：主人在主机上把它改名移走，下次 secret set 时重建。",
+                             "en": "The secret root directory {path} is not a directory (a regular file is in its place): secrets of every project are unreadable and each project fails closed, with no fallback to the owner's Codeup token. Fix: the owner should rename and move it away on the host; it is recreated on the next secret set."},
+    "psecret.root_unreadable": {"zh": "密钥根目录 {path} 读不出（{err}）：所有项目的密钥都读不了，各项目失败关闭，不回退主人的云效令牌。修复：主人在主机上执行 chown {uid}:{gid} {path} 和 chmod 700 {path}。",
+                                "en": "The secret root directory {path} cannot be read ({err}): secrets of every project are unreadable and each project fails closed, with no fallback to the owner's Codeup token. Fix: the owner should run chown {uid}:{gid} {path} and chmod 700 {path} on the host."},
+    "psecret.drop_failed": {"zh": "项目 {project} 的密钥目录 {path} 删不掉（{err}）：并项目、撤项目停在这一步，没有假装删掉；修好后重跑不会重复。修复：主人在主机上看一眼 {path}，把自己的文件挪走，或执行 chown {uid}:{gid} {path} 再重跑。",
+                            "en": "The secret directory {path} of project {project} could not be removed ({err}): merging or dropping the project stops here and nothing is reported as removed; rerunning after the fix does not duplicate anything. Fix: the owner should look at {path} on the host, move their own files out, or run chown {uid}:{gid} {path}, then rerun."},
 })
 
 

@@ -284,16 +284,76 @@ class Secrets(unittest.TestCase):
         self.assertEqual(P.names(self.me, "e"), ["c/x", "d/x", "x"]); self.assertFalse(os.path.lexists(self.d("d")))
         self.assertEqual([P.get_secret(self.me, "e", k) for k in ("x", "d/x", "c/x")], ["e1", "d1", "c1"])
 
+    def test_merge_rerun_after_rotation_does_not_duplicate(self):
+        """崩在删源之前，主人把目标里刚迁入的那条轮换了（指纹变了，from、orig 还在）：重跑认得出它，不再生成第二条 a/k1-2。"""
+        P = self.P
+        def crash(): raise KeyboardInterrupt
+        P.set_secret(self.me, "a", "k1", "a1"); P.set_secret(self.me, "b", "k1", "b1")
+        with self.assertRaises(KeyboardInterrupt): P.merge(self.me, "a", "b", crash=crash)
+        fp0 = P.meta(self.me, "b")["a/k1"]["fp"]
+        P.set_secret(self.me, "b", "a/k1", "a1-rotated")
+        m = P.meta(self.me, "b")["a/k1"]
+        self.assertEqual((m["from"], m["orig"], m["prev"]), ("a", "k1", [fp0]))   # 指纹变了、出处还在：只认得出处，认不了指纹
+        self.assertEqual(P.merge(self.me, "a", "b"), [])
+        self.assertEqual(P.names(self.me, "b"), ["a/k1", "k1"]); self.assertFalse(os.path.lexists(self.d("a")))
+        self.assertEqual((P.get_secret(self.me, "b", "a/k1"), P.get_secret(self.me, "b", "k1")), ("a1-rotated", "b1"))
+
+    def test_health_reports_a_broken_root_and_names_a_project_dir_taken_by_a_file(self):
+        """根目录坏了所有项目都受影响，/status 要看得到：根目录是普通文件、软链接、读不出，都报 (project-secrets, 原因和修法)，不带密钥值；
+        根目录不在是没配过，健康。目录的位置上是个普通文件（根目录、单个项目的都一样）：说的是“不是目录”，不误报 chmod 700。"""
+        P = self.P
+        self.assertEqual(P.health(self.me), [])   # 根目录不在：没配过
+        self.seed("bad", "good"); real = self.root.with_name("kept-root")
+        def back():   # 真目录挪回来、权限恢复，后面的用例照常
+            if self.root.is_symlink() or (self.root.exists() and not self.root.is_dir()): os.unlink(self.root)
+            elif self.root.is_dir(): shutil.rmtree(self.root)
+            if real.exists(): shutil.move(str(real), str(self.root))
+            if self.root.is_dir(): os.chmod(self.root, 0o700)
+        self.addCleanup(back)
+        shutil.move(str(self.root), str(real)); self.root.write_text("not a directory", encoding="utf-8")
+        rows = P.health(self.me)
+        self.assertEqual([p for p, _ in rows], ["project-secrets"]); self.assertIn("密钥根目录 " + str(self.root) + " 不是目录", rows[0][1])
+        for no in ("chmod 700", "bad-val-plain", "good-val"): self.assertNotIn(no, rows[0][1])
+        with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "good", "codeup_token")   # 读单个项目：说的也是根目录
+        self.assertEqual((cm.exception.code, cm.exception.path), ("root_not_dir", str(self.root))); self.assertIn(str(self.root), str(cm.exception))
+        text = self.e.b.status_text(self.e.ev("/status"))
+        self.assertIn("· 密钥根目录 " + str(self.root) + " 不是目录", text); self.assertNotIn("服务正常。", text)
+        for v in ("bad-val-plain", "good-val"): self.assertNotIn(v, text)
+        os.unlink(self.root); self.root.symlink_to(real, target_is_directory=True)
+        rows = P.health(self.me); self.assertEqual([p for p, _ in rows], ["project-secrets"]); self.assertIn("密钥根目录 " + str(self.root) + " 是软链接", rows[0][1])
+        os.unlink(self.root); shutil.move(str(real), str(self.root)); os.chmod(self.root, 0o000)
+        with self.assertRaises(OSError): os.listdir(self.root)   # 前提：真的读不出
+        rows = P.health(self.me)
+        self.assertEqual([p for p, _ in rows], ["project-secrets"]); self.assertIn("密钥根目录 " + str(self.root) + " 读不出", rows[0][1])
+        self.assertIn("chmod 700 " + str(self.root), rows[0][1])
+        os.chmod(self.root, 0o700); self.assertEqual(P.health(self.me), [])
+        self.d("stray2").write_text("not a directory", encoding="utf-8")
+        with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "stray2", "codeup_token")
+        self.assertEqual(cm.exception.code, "dir_not_dir"); self.assertIn("项目 stray2 的密钥目录", str(cm.exception))
+        self.assertIn("不是目录", str(cm.exception)); self.assertNotIn("chmod 700", str(cm.exception))
+
     def test_forget_removes_a_stray_file_and_reports_an_undeletable_directory(self):
-        """撤项目时坏文件照删：项目目录的位置上是个普通文件也删掉。目录里留了不认识的东西删不掉就抛出来，不假装删了
-        （认识的 secrets.json 已经删掉，主人自己的东西不动）。"""
+        """撤项目时坏文件照删：项目目录的位置上是个普通文件也删掉。目录删不掉（里面留着主人自己的东西、没权限）抛带路径和人话的
+        SecretStoreError，不甩裸 OSError，不假装删了（认识的 secrets.json 已经删掉，主人自己的东西不动）；修好后重跑不重复。"""
         P = self.P
         self.root.mkdir(mode=0o700)
         self.d("stray").write_text("not a directory", encoding="utf-8")
         self.assertEqual(P.forget(self.me, "stray"), ["stray/？（文件坏了）"]); self.assertFalse(os.path.lexists(self.d("stray")))
         P.set_secret(self.me, "kept", "k", "v"); (self.d("kept") / "notes.txt").write_text("owner's own file", encoding="utf-8")
-        with self.assertRaises(OSError): P.forget(self.me, "kept")
+        with self.assertRaises(P.SecretStoreError) as cm: P.forget(self.me, "kept")
+        self.assertEqual((cm.exception.code, cm.exception.project, cm.exception.path), ("drop_failed", "kept", str(self.d("kept"))))
+        self.assertIn(str(self.d("kept")), str(cm.exception)); self.assertIn("挪走", str(cm.exception))
         self.assertFalse(os.path.lexists(self.f("kept"))); self.assertEqual((self.d("kept") / "notes.txt").read_text(encoding="utf-8"), "owner's own file")
+        P.set_secret(self.me, "src", "k1", "v1"); P.set_secret(self.me, "dst", "k1", "d1"); (self.d("src") / "notes.txt").write_text("mine", encoding="utf-8")
+        with self.assertRaises(P.SecretStoreError) as cm: P.merge(self.me, "src", "dst")   # 并项目删不掉源目录：同一个人话，不甩 OSError
+        self.assertEqual((cm.exception.code, cm.exception.path), ("drop_failed", str(self.d("src"))))
+        self.assertEqual(P.names(self.me, "dst"), ["k1", "src/k1"]); self.assertTrue(self.d("src").is_dir())
+        os.unlink(self.d("src") / "notes.txt"); self.assertEqual(P.merge(self.me, "src", "dst"), []); self.assertFalse(os.path.lexists(self.d("src")))
+        self.assertEqual(P.names(self.me, "dst"), ["k1", "src/k1"])
+        os.chmod(self.d("dst"), 0o500)
+        with self.assertRaises(P.SecretStoreError) as cm: P.forget(self.me, "dst")   # 没权限删：原因里写 Permission denied
+        self.assertEqual(cm.exception.code, "drop_failed"); self.assertIn("Permission denied", str(cm.exception))
+        os.chmod(self.d("dst"), 0o700)
 
     def test_file_modes_ignore_umask(self):
         """umask 收不掉密钥文件的位：umask 0o777 下 fsio.write(…, 0o600)、fsio.create_atomic 写出来的、set_secret 存的、新建的盐，落盘都是严格的 0600。"""
@@ -362,15 +422,16 @@ class English(unittest.TestCase):
 
     def test_errors_are_english(self):
         P = self.P
+        tmp = str(Path(self.e.inst))   # 文案里的路径前缀先剥掉：TMPDIR 里有中文目录名不算文案夹中文
         P.set_secret(self.me, "p", "codeup_token", "v")
         for m in (0o644, 0o700):
             os.chmod(self.f, m)
             with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "p", "codeup_token")
             msg = str(cm.exception)
             self.assertIn("has mode %04o, wider than 0600" % m, msg); self.assertIn("no fallback to the owner's Codeup token", msg)
-            self.assertIn("The owner should run chmod 600 " + str(self.f) + " on the host.", msg); self.assertFalse(CJK.search(msg), msg)
+            self.assertIn("The owner should run chmod 600 " + str(self.f) + " on the host.", msg); self.assertFalse(CJK.search(msg.replace(tmp, "<tmp>")), msg)
         line = [ln for ln in self.e.b.status_text(self.e.ev("/status")).splitlines() if "secret file of project p" in ln]
-        self.assertEqual(len(line), 1); self.assertFalse(CJK.search(line[0]), line[0])
+        self.assertEqual(len(line), 1); self.assertFalse(CJK.search(line[0].replace(tmp, "<tmp>")), line[0])
 
 
 if __name__ == "__main__":
