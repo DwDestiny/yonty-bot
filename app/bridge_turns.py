@@ -590,6 +590,41 @@ def with_hooked(o, hooked):
     return dict(o, result="\n\n".join(keep + tail))
 
 
+def _prime_lines(text):
+    """prime 输出不是一个 JSON 文档时，逐行解析：JSON 行照原样，其它行按结果文本包装。"""
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line: continue
+        try:
+            o = json.loads(line)
+        except ValueError as e:
+            br.log.info("prime output line is not JSON: %s", e)
+            o = {"is_error": True, "result": line}
+        if isinstance(o, dict): out.append(o)
+    return out
+
+
+def _prime_results(text):
+    """把 prime 输出解析成和正式轮同形的结果对象：整段 JSON、逐行 JSON，或按行当纯文本结果。"""
+    text = (text or "").strip()
+    if not text: return []
+    try:
+        o = json.loads(text)
+    except ValueError as e:
+        br.log.info("prime output is not one JSON document: %s", e)
+        return _prime_lines(text)
+    return [o] if isinstance(o, dict) else []
+
+
+def _prime_quota(pr):
+    """prime 失败的输出是不是额度用完：解析成和正式轮同形的结果，交 tasks.quota_hit 判，不另写额度规则。"""
+    for text in (pr.stdout, pr.stderr):
+        for o in _prime_results(text):
+            if tasks.quota_hit(o): return True
+    return False
+
+
 def prime(sid):
     """新会话先发固定开场白：会话开头的上下文（CLAUDE.md、skill 清单等）跟着固定内容进缓存，下一个新会话直接命中。模型要跟后面的轮一致。"""
     try:
@@ -788,9 +823,23 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
             s.pop("agent"); s.update(id=str(uuid.uuid4()), started=False)
         sid, started = s["id"], s["started"]
     if not started and br.PRIME_ON:
-        pr = br.prime(sid)
-        if pr.returncode == 0: started = True
-        else: br.log.warning("prime failed: %s", (pr.stdout + pr.stderr)[-500:])
+        pr = None
+        try:
+            pr = br.prime(sid)
+        except subprocess.TimeoutExpired as e:
+            br.log.warning("prime failed: timeout after %ss", e.timeout)
+        except Exception as e:
+            br.log.warning("prime failed: %s", e)
+        else:
+            if pr.returncode == 0: started = True
+            else: br.log.warning("prime failed: %s", (pr.stdout + pr.stderr)[-500:])
+        if not started:
+            hit = bool(pr is not None and pr.returncode != 0 and _prime_quota(pr))
+            with br.lock:
+                s.update(id=str(uuid.uuid4()), started=False)
+                br.save(br.SESS_FILE, br.sessions)
+            sid = s["id"]
+            if hit: raise br.QuotaOut()
     cmd = br.base_cmd(stream=True) + (["--resume", sid] if started else ["--session-id", sid]) + (["--json-schema", br.AMB_SCHEMA] if key.startswith("amb:") else [])
     t0 = time.time()
     channel = br.channels.by_key(key).hook_channel()   # 钩子按渠道判断能不能跨 IM 读聊天记录
