@@ -1,11 +1,13 @@
 """Codeup 适配器：远端地址、个人令牌文件和云效 OpenAPI 的 changeRequests 形状。
 
 Input:  Codeup 远端 URL、实例配置 platforms.codeup / 旧键 tasks.codeup_token、合并请求参数
-Output: RepoRef、MergeRequest、凭据路径声明、按编号取合并请求代码的引用（review_ref）；评审事件、CI、合并状态和云端克隆能力按现状为无
+Output: RepoRef、MergeRequest、凭据路径声明、按编号取合并请求代码的引用（review_ref）、取仓库时带本机令牌的声明（#313：只给 https://codeup.aliyun.com 带，
+        用户名 platforms.codeup.git_user 缺省 oauth2，令牌读 token_path）；评审事件、CI、合并状态和云端克隆能力按现状为无
 Pos:    app/platforms/ 的平台适配器。建合并请求由 tasks_finish 走这里（MR-C2）：先 GET repository，再 POST changeRequests，只建草稿
 """
 
 import json
+import logging
 import os
 import re
 import urllib.error
@@ -39,6 +41,22 @@ class CodeupPlatform(Platform):
     caps = Caps(merge_request_create=True, merge_request_status=False, review_events=False,
                 review_comment=False, ci_status=False, cloud_clone=False, draft_mr=True,
                 parse_mr_url=True, mr_refs=True)
+    git_origin = "https://codeup.aliyun.com"   # 只给这个来源带上令牌：https、默认端口、host 一字不差（别的写法、别的站点、带用户名密码的都不带）
+    secret_name = "codeup_token"
+
+    def git_user(self, cfg=None):
+        """带上令牌时 HTTP Basic 的用户名：配置 platforms.codeup.git_user，不写或空白是 oauth2。"""
+        return str(self.config(cfg or {}).get("git_user") or "").strip() or "oauth2"
+
+    def git_token(self, cfg=None):
+        """本机为云效存的个人令牌，和建合并请求、查合并请求是同一个文件（token_path）。没配、文件不存在、读不了、内容空白都返回空串，不抛：
+        取仓库那一头按“本机没有令牌”办，和原来不带令牌的取法一样。文件不存在是正常的没配，不记日志；文件在却读不了、或不是 UTF-8，
+        记一条 warning：只带错误的种类，不带令牌，也不带文件路径（路径是凭据的位置，OSError 的原文里有它）。"""
+        try:
+            with open(os.path.expanduser(self.token_path(cfg)), encoding="utf-8") as f: return f.read().strip()
+        except (OSError, UnicodeError) as e:   # 没有、读不了、编码坏：都按“本机没有令牌”
+            if not isinstance(e, FileNotFoundError): logging.getLogger("bridge").warning("codeup token file cannot be read (%s): fetching without the host token", type(e).__name__)
+        return ""
 
     def parse_remote(self, url):
         text = str(url or "").strip()
