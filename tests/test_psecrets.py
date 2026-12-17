@@ -4,7 +4,8 @@ Input:  test_accept_flow.Inst 生成的临时实例（加载好的 bridge、task
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#313 PR2）。只看约定：盘上的权限和形状、抛的错的 code、host_token_fn 调了几次、/status 的文字。
 """
-import json, os, shutil, stat, sys, threading, unittest
+import json, os, shutil, stat, sys, threading, types, unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -72,7 +73,8 @@ class Secrets(unittest.TestCase):
         with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, proj, "codeup_token", uid=uid)
         self.assertEqual(cm.exception.code, code)
         calls = []
-        with self.assertRaises(P.SecretStoreError): P.resolve_codeup_token(self.me, proj, lambda: calls.append(1) or "host-token", uid=uid)
+        host = types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: calls.append(1) or "host-token")
+        with self.assertRaises(P.SecretStoreError): P.resolve_codeup_token(self.me, proj, platform=host, uid=uid)
         self.assertEqual(calls, [], "项目密钥文件坏了：主机令牌文件一次都不读")
         self.assertEqual(P.get_secret(self.me, "good", "codeup_token"), "good-val")
         self.assertNotIn("good-val", str(cm.exception))
@@ -117,7 +119,7 @@ class Secrets(unittest.TestCase):
         self.assertNotEqual(P.fingerprint(self.me, "v"), fp)   # 换了盐，同值指纹不同
         self.unlink_salt(); self.salt.symlink_to("/etc/hostname")   # 读密钥不碰盐：盐坏了照常读，只有 set / fingerprint 才报
         self.assertEqual(P.get_secret(self.me, "p", "codeup_token"), "v")
-        self.assertEqual(P.resolve_codeup_token(self.me, "p", lambda: "h"), ("v", "project", "p"))
+        self.assertEqual(P.resolve_codeup_token(self.me, "p", platform=types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: "h")), ("v", "project", "p"))
         for fn in (lambda: P.fingerprint(self.me, "v"), lambda: P.set_secret(self.me, "p", "k2", "x")):
             with self.assertRaises(P.SecretStoreError) as cm: fn()
             self.assertEqual(cm.exception.code, "salt_symlink")
@@ -193,7 +195,7 @@ class Secrets(unittest.TestCase):
             self.assertIn("chmod 600 " + str(self.f("bad")), str(self.closed("bad", "too_open")))
         os.chmod(self.f("bad"), 0o400)
         self.assertEqual(self.P.get_secret(self.me, "bad", "codeup_token"), "bad-val-plain")   # 更严的照常读通
-        self.assertEqual(self.P.resolve_codeup_token(self.me, "bad", lambda: "h"), ("bad-val-plain", "project", "bad"))
+        self.assertEqual(self.P.resolve_codeup_token(self.me, "bad", platform=types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: "h")), ("bad-val-plain", "project", "bad"))
         os.chmod(self.f("bad"), 0o200)
         e = self.closed("bad", "unreadable")   # 只剩写权限：读不出（EACCES），不是没配
         self.assertIn("读不出", str(e))
@@ -227,13 +229,13 @@ class Secrets(unittest.TestCase):
 
     def test_unsafe_project_names_never_touch_the_filesystem(self):
         P, calls = self.P, []
-        host = lambda: calls.append(1) or "host-val"
+        host = types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: calls.append(1) or "host-val")
         for name in ("../x", "a/b", "", ".", "..", "a\\b", None, 5, "x\0y", "x/y/../../z"):
-            self.assertEqual(P.resolve_codeup_token(self.me, name, host), ("host-val", "host", name))
+            self.assertEqual(P.resolve_codeup_token(self.me, name, platform=host), ("host-val", "host", name))
             self.assertIsNone(P.get_secret(self.me, name, "codeup_token")); self.assertEqual(P.names(self.me, name), [])
             self.assertEqual(P.meta(self.me, name), {}); self.assertFalse(P.remove_secret(self.me, name, "k"))
         self.assertEqual(len(calls), 10); self.assertFalse((self.root.parent / "x").exists()); self.assertFalse(self.root.exists())
-        self.assertEqual(P.resolve_codeup_token(self.me, "nomade", lambda: None), (None, "", "nomade"))
+        self.assertEqual(P.resolve_codeup_token(self.me, "nomade", platform=types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: None)), ("", "none", "nomade"))
 
     # ---- 4. 并项目、撤项目 ----
     def test_merge_target_wins_and_renamed_entries(self):
@@ -442,6 +444,43 @@ class Secrets(unittest.TestCase):
         P.set_secret(self.me, "q", "codeup_token", "v")
         self.assertEqual([mode_of(x) for x in (self.root, self.d("q"), self.f("q"))], [0o700, 0o700, 0o600]); self.assertEqual(P.health(self.me), [])
 
+    def test_resolve_codeup_token_full_table_and_never_reads_salt(self):
+        """唯一真源全表：项目覆盖赢主机、项目无保留名回退主机、项目坏了/0644/软链/空值抛 SecretStoreError 且主机令牌文件 0 次打开；
+        非法项目名不查项目文件直接回退主机；全程不创建、不读取盐文件。"""
+        P, host_file = self.P, self.root.parent / "host-token"
+        host_file.write_text("host-tok\n", encoding="utf-8")
+        cfg = {"platforms": {"codeup": {"token": str(host_file)}}}
+        P.set_secret(self.me, "p", "codeup_token", "proj-tok")
+        P.set_secret(self.me, "q", "other", "x"); self.unlink_salt()
+        self.assertEqual(P.resolve_codeup_token(self.me, "p", cfg=cfg), ("proj-tok", "project", "p"))
+        self.assertFalse(self.salt.exists(), "取令牌绝不创建盐文件")
+        self.assertEqual(P.resolve_codeup_token(self.me, "q", cfg=cfg), ("host-tok", "host", "q"))
+        self.assertFalse(self.salt.exists())
+        self.assertEqual(P.resolve_codeup_token(self.me, "bad-missing", cfg={"platforms": {"codeup": {"token": str(self.root.parent / "no-file")}}}), ("", "none", "bad-missing"))
+        self.seed()
+        def bad_file(obj=None, raw=None, mode=0o600):
+            if os.path.lexists(self.d("bad")): shutil.rmtree(self.d("bad"))
+            return self.write("bad", obj, mode=mode, raw=raw)
+        def bad_link():
+            if os.path.lexists(self.d("bad")): shutil.rmtree(self.d("bad"))
+            p = bad_file(); p.unlink(); p.symlink_to(host_file)
+        def bad_mode(): return bad_file({"version": 1, "secrets": {"codeup_token": self.good()}}, mode=0o644)
+        for make, code in ((lambda: bad_file(raw="{bad"), "corrupt"), (bad_mode, "too_open"), (bad_link, "symlink"),
+                           (lambda: bad_file({"version": 1, "secrets": {"codeup_token": {"value": " ", "fp": FP}}}), "shape")):
+            make()
+            real_open = open
+            def no_host(file, *a, **k):
+                if str(file) == str(host_file): raise AssertionError("项目密钥坏了却打开了主机令牌文件")
+                return real_open(file, *a, **k)
+            with mock.patch("builtins.open", no_host), mock.patch("io.open", no_host):
+                with self.assertRaises(P.SecretStoreError) as cm: P.resolve_codeup_token(self.me, "bad", cfg=cfg)
+            self.assertEqual(cm.exception.code, code)
+        if os.path.lexists(self.d("bad")): shutil.rmtree(self.d("bad"))
+        self.seed(); self.unlink_salt()
+        with mock.patch.object(P, "_read", side_effect=AssertionError("非法短名不查项目文件")):
+            self.assertEqual(P.resolve_codeup_token(self.me, "../x", cfg=cfg), ("host-tok", "host", "../x"))
+        self.assertFalse(self.salt.exists())
+
     def test_resolve_project_follows_project_aliases(self):
         """旧短名经 members（projects.json 里的 aliases）归到新项目：写、读、元信息、取令牌、删都落在新项目的目录里，旧短名自己不建目录。"""
         P = self.P
@@ -453,7 +492,7 @@ class Secrets(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.d("old"))); self.assertEqual(mode_of(self.d("new")), 0o700)
         self.assertEqual(P.get_secret(self.me, "old", "codeup_token"), "v-old"); self.assertEqual(P.get_secret(self.me, "new", "codeup_token"), "v-old")
         self.assertEqual(P.names(self.me, "old"), ["codeup_token"]); self.assertEqual(P.meta(self.me, "old"), P.meta(self.me, "new"))
-        self.assertEqual(P.resolve_codeup_token(self.me, "old", lambda: "host"), ("v-old", "project", "new"))
+        self.assertEqual(P.resolve_codeup_token(self.me, "old", platform=types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: "host")), ("v-old", "project", "new"))
         os.chmod(self.f("new"), 0o644)
         with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "old", "codeup_token")   # 归到同一个目录：坏就是坏，不当成没配
         self.assertEqual((cm.exception.code, cm.exception.project), ("too_open", "new"))

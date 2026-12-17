@@ -1171,14 +1171,35 @@ def _redact(text, auth=None):
     return text
 
 
+def _fetch_task_project(t):
+    """任务现在归属的项目短名：按项目归属表归并；问不出来退回任务记录里写的 project。"""
+    return tk.members.container_of_task(tk._me(), t) if getattr(tk, "members", None) else (t.get("project") or "")
+
+
+def _fetch_token(t, platform, spec=None):
+    """取仓库/查合并请求分支的唯一令牌真源：经 psecrets.resolve_codeup_token 取项目令牌，没配才回退主机令牌。
+    项目密钥坏了：决策日志记 fetch_secrets_broken（不带令牌值），转成 ValueError 拦下这次取仓库。返回 (值, 来源, 归属短名)。"""
+    project = _fetch_task_project(t) or t.get("project") or ""
+    try:
+        return tk.psecrets.resolve_codeup_token(tk._me(), project, cfg=tk.CFG, platform=platform)
+    except tk.psecrets.SecretStoreError as e:
+        if spec is not None:
+            tk.decide("fetch_secrets_broken", task=tk.ref(t), repo=spec.get("input", ""), why=str(e))
+        raise ValueError(tk.tr("fetch.secrets_broken", why=str(e))) from e
+
+
 def _fetch_auth(t, spec):
-    """这次取仓库带不带主人为这个平台存在本机的令牌（#313）。批准范围已经判过、由 fetch_execute 调，这时才读令牌文件；
-    带不带按整理过的 spec 判（不看成员写的原文）：平台登记了、开关开着、交给 git 的地址和平台声明的来源一字不差、本机读得到令牌才带，
-    返回 (来源, 用户名, 令牌)，其余是 None。带了就在决策日志里记一条来源，不记令牌和它的路径。"""
+    """这次取仓库带不带平台令牌（#313）。批准范围已经判过、由 fetch_execute 调，这时才读令牌文件；
+    带不带按整理过的 spec 判（不看成员写的原文）：平台登记了、开关开着、交给 git 的地址和平台声明的来源一字不差，
+    再按项目优先、主机兜底的唯一真源取令牌，有值才带。返回 (来源, 用户名, 令牌)，其余是 None。
+    带了就在决策日志里记一条来源（项目令牌写项目短名，主机令牌写主人本机），不记令牌和它的路径。"""
     platform = tk.platforms.get(spec.get("platform")) if tk.platforms and spec.get("platform") else None   # 平台名来自登记表自己，查不到就让它抛
-    auth = platform.git_auth(spec, tk.CFG) if platform and platform.enabled(tk.CFG) else None
-    if auth: tk.decide("fetch_host_token", task=tk.ref(t), repo=spec["input"], why=tk.tr("fetch.perm.host"))
-    return auth
+    if not (platform and platform.enabled(tk.CFG) and platform.git_auth_accepts(spec)): return None
+    token, source, project = _fetch_token(t, platform, spec)
+    if source == "none" or not token: return None
+    why = tk.tr("fetch.perm.project", project=project) if source == "project" else tk.tr("fetch.perm.host")
+    tk.decide("fetch_host_token", task=tk.ref(t), repo=spec["input"], why=why)
+    return (platform.git_origin, platform.git_user(tk.CFG), token)
 
 
 def _fetch_git(args, timeout=600, auth=None):
@@ -1351,8 +1372,13 @@ def fetch_spec(t, req, resolve=False):
             "path": ref.path if ref else "", "name": _fetch_repo_name(clean if not mr else ref.path)}
     if mr and resolve:
         platform = tk.platforms.get(mr["platform"])
+        token = None
+        if getattr(platform, "secret_name", ""):
+            tok, source_name, _project = _fetch_token(t, platform, spec)
+            if source_name == "project" and tok: token = tok
         try:
-            source, target = platform.mr_refs(link, run=_fetch_gh_run, cfg=tk.CFG)
+            kw = {"token": token} if token else {}
+            source, target = platform.mr_refs(link, run=_fetch_gh_run, cfg=tk.CFG, **kw)
         except (ValueError, KeyError, SystemExit) as e:
             raise ValueError(tk._mr_lookup_failed(mr["url"], platform, e)) from e
         if not (_valid_fetch_branch(source) and _valid_fetch_branch(target)) or (source == target and not _mr_number_ref(spec)):

@@ -988,6 +988,70 @@ class FetchHostTokenTest(FetchTokenBase):
                 self.assert_no_token((self.e.inst / 'state' / 'decisions.jsonl').read_text(encoding='utf-8'))
 
 
+class FetchProjectTokenTest(FetchTokenBase):
+    """项目自己的 codeup_token 是唯一真源：取仓库用项目令牌、决策日志写项目来源不带值；项目密钥坏了失败关闭、不回退主机、审批正文不碰任何令牌文件；别的正常项目照常用主机令牌。"""
+    PROJECT = 'pt-project-SECRET-313'
+
+    def test_project_token_is_used_for_fetch_and_logged_without_value(self):
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        task = self.e.task(owner=False)
+        proj = self.tk.members.container_of_task(self.tk._me(), task)
+        self.tk.psecrets.set_secret(self.tk._me(), proj, 'codeup_token', self.PROJECT)
+        self.server.want = self.basic('oauth2', self.PROJECT)
+        self.task_fetch(task, 'https://codeup.aliyun.com/org/ns/lib.git')
+        ask = self.asks()[-1]
+        self.click(ask, '允许一次')
+        req = self.P.get(self.tk, ask['question']['id'])
+        self.assertNotIn('没取成', str(req.get('result') or ''), req)
+        self.assertEqual((self.ext(task) / 'a.txt').read_text(encoding='utf-8'), 'main\n')
+        self.assertTrue(all(a == self.server.want for _m, _p, a in self.server.seen), self.server.seen)
+        log = (self.e.inst / 'state' / 'decisions.jsonl').read_text(encoding='utf-8')
+        self.assertIn(f'经项目 {proj} 自己的平台令牌取', log)
+        self.assertNotIn(self.PROJECT, log)
+        self.assert_no_token(log)
+
+    def test_broken_project_secret_fails_closed_and_perm_lines_open_no_token_file(self):
+        self.make_remote('codeup.aliyun.com/org/ns/lib.git')
+        task = self.e.task(owner=False)
+        proj = self.tk.members.container_of_task(self.tk._me(), task)
+        self.tk.psecrets.set_secret(self.tk._me(), proj, 'codeup_token', self.PROJECT)
+        sec = self.e.inst / 'state' / 'project-secrets' / proj / 'secrets.json'
+        os.chmod(sec, 0o644)
+        opened = []
+        real_open = open
+        targets = {str(sec), str(self.token_path)}
+        def counting(file, *a, **kw):
+            if str(file) in targets: opened.append(str(file))
+            return real_open(file, *a, **kw)
+        with mock.patch('builtins.open', counting), mock.patch('io.open', counting):
+            out = self.task_fetch(task, 'https://codeup.aliyun.com/org/ns/lib.git')
+        ask = self.asks()[-1]
+        self.assertEqual(opened, [], '审批正文 fetch_perm_lines 不打开项目或主机令牌文件')
+        with mock.patch('builtins.open', counting), mock.patch('io.open', counting):
+            self.click(ask, '允许一次')
+        req = self.P.get(self.tk, ask['question']['id'])
+        text = str(req) + '\n' + '\n'.join(x.get('text', '') for x in self.t.inbox_items(task['id']))
+        self.assertIn('取不了仓库', text)
+        self.assertIn('0644', text)
+        self.assertNotIn(self.PROJECT, text); self.assertNotIn(self.TOKEN, text)
+        self.assertNotIn(str(self.token_path), opened, '项目密钥坏了：主机令牌文件 0 次打开')
+        log = (self.e.inst / 'state' / 'decisions.jsonl').read_text(encoding='utf-8')
+        self.assertIn('fetch_secrets_broken', log); self.assertNotIn(self.PROJECT, log)
+        self.assert_no_token(text + log)
+        # 另一个正常项目照常用主机令牌
+        other = self.e.base / 'proj2'; shutil.copytree(self.e.repo, other)
+        task2 = self.e.task(owner=False, repo=str(other))
+        self.assertEqual(self.tk.members.container_of_task(self.tk._me(), task2) != proj, True)
+        self.server.want = self.basic('oauth2', self.TOKEN)
+        self.task_fetch(task2, 'https://codeup.aliyun.com/org/ns/lib.git')
+        ask2 = self.asks()[-1]
+        self.click(ask2, '允许一次')
+        req2 = self.P.get(self.tk, ask2['question']['id'])
+        self.assertNotIn('没取成', str(req2.get('result') or ''), req2)
+        log2 = (self.e.inst / 'state' / 'decisions.jsonl').read_text(encoding='utf-8')
+        self.assertIn('经主人本机的云效令牌取', log2)
+
+
 class FetchPermTokenLineTest(FetchTokenBase):
     """请求正文里那句带令牌的说明：云效 HTTPS 的项目外仓库有（中英文都有），别的没有；写正文时绝不打开令牌文件。"""
 

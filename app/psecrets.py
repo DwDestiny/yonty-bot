@@ -4,7 +4,7 @@
 Input:  tk（tasks 模块，函数第一个参数传 _me()）、项目短名、密钥名、密钥值
 Output: set_secret / get_secret / token_row / meta / names / remove_secret 读写 state/project-secrets/<短名>/secrets.json（文件 0600、目录 0700）；
         salt / fingerprint 加盐指纹（state/secret-salt，只有 set 和 fingerprint 碰盐，读密钥和取仓库路径不碰）；
-        resolve_codeup_token 项目令牌的唯一真源：项目文件坏了直接抛 SecretStoreError，主机令牌文件一次不读；
+        resolve_codeup_token(tk, project, cfg=None, platform=None, uid=None) 项目令牌的唯一真源：按归属短名读项目密钥，坏了抛 SecretStoreError、绝不回退主机令牌，没配才回退平台主机令牌；
         merge 并项目时的密钥并集（目标赢，源同名留作 <源>/<名>，重跑不重复）、clear_origin 拆项目后摘掉目标里的出处、forget 撤项目时删目录、health 给 /status 的体检
 Pos:    tasks 按路径加载（tasks.psecrets）。写盘只经 fsio.write / fsio.create_atomic，读只经 fsio.read，删只删自己根目录下认识的那几个名字（目录删不掉抛 SecretStoreError，不假装删了）。
         health 先看根目录 project-secrets/ 自己：不在是没配过；是软链接、不是目录、读不出都报一条 (project-secrets, 原因和修法)。
@@ -257,14 +257,36 @@ def get_secret(tk, proj, name, uid=None):
     return row["value"] if row else None
 
 
-def resolve_codeup_token(tk, proj, host_token_fn, secret_name="codeup_token", uid=None):
-    """建合并请求、取仓库用哪个令牌：项目自己配的赢，项目没配才用主机令牌文件。项目文件坏了直接抛 SecretStoreError，host_token_fn 一次都不调。
-    返回 (值, 来源 project / host / "", 归属短名)。"""
-    rp = resolve_project(tk, proj)
-    row = token_row(tk, rp, secret_name, uid=uid)
-    if row: return row["value"], "project", rp
-    host = host_token_fn() if host_token_fn else None
-    return (host, "host", rp) if host else (None, "", rp)
+def _host_platform(tk, platform):
+    """取主机令牌的平台对象：调用方给了就用它（字符串按登记表查），没给用 Codeup（tk.platforms 或旁边的 platforms 包）。"""
+    if isinstance(platform, str):
+        ps = getattr(tk, "platforms", None)
+        platform = ps.get(platform) if ps is not None else None
+    if platform is not None: return platform
+    ps = getattr(tk, "platforms", None)
+    if ps is None:
+        loader = getattr(tk, "_pkg", None)
+        ps = loader("platforms") if callable(loader) else None
+    if ps is not None: return ps.get("codeup")
+    from platforms.codeup import CodeupPlatform
+    return CodeupPlatform()
+
+
+def resolve_codeup_token(tk, project, cfg=None, platform=None, uid=None):
+    """取仓库、建/查合并请求用哪个令牌的唯一真源：项目自己配的赢，项目没配才回退平台的主机令牌。
+    project 先归到当前归属短名（resolve_project）；短名非法时不查项目文件，直接回退主机令牌。
+    项目密钥文件损坏、权限过宽、属主不符、软链接、形状错、读不出：SecretStoreError 直接抛，绝不回退主机令牌，绝不打平台令牌的主机文件。
+    返回 (值, 来源 "project" / "host" / "none", 归属短名)；主机令牌为空时值是空串。只用 _read 和平台的 git_token，绝不创建或读取盐文件。"""
+    rp = resolve_project(tk, project)
+    plat = _host_platform(tk, platform)
+    key = getattr(plat, "secret_name", "") or "codeup_token"
+    if _safe_proj(rp):
+        data = _read(tk, rp, uid=uid)
+        rows = (data or {}).get("secrets") if isinstance(data, dict) else None
+        if isinstance(rows, dict) and key in rows:
+            return rows[key]["value"], "project", rp
+    host = plat.git_token(cfg)
+    return (host, "host", rp) if host else ("", "none", rp)
 
 
 def meta(tk, proj, uid=None):
