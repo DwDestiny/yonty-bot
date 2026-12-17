@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 6.1.0 · 2026-12-17 · MIT · 中文 | [English](README.en.md)
+> 6.1.1 · 2026-12-17 · MIT · 中文 | [English](README.en.md)
 
 **在飞书、企业微信群里给编程智能体派活。** 主控只协调，每个项目有一个主负责人成员，一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。支持 Claude Code、Antigravity（agy）、Devin 等。
 
@@ -194,6 +194,8 @@
 - **先写好验收测试**：派活时写 `验收: 独立`，开工前由另一个角色看任务书和现有代码写测试。开发改了这些新测试，有验证命令时会被退回，你可以放开。测试没写成时照常开工，结论会写明。见 [docs/tasks.md](docs/tasks.md)。
 - **定时任务**：每个定时任务有自己的权限范围，不超过创建它的人。默认连续失败 3 次就暂停。限定了读取范围的要装 bwrap，没装就不跑。见 [docs/schedules.md](docs/schedules.md)。
 - **内存够才开工**：服务看内存余量和压力决定开不开新任务，发 `/why shop#3` 看理由（`shop#3` 是任务编号）。见 [docs/tasks.md](docs/tasks.md)。
+- **agy 也能做结构化判断**：agy 走 `stream-json` 时用原生结构化输出，没装 Claude 也能拿它做旁听插话判断和独立验收判断；它只回一段文字时不插话，老版本不认这个参数会说清原因、算这一轮没跑成。见 [docs/config.md](docs/config.md)。
+- **带范围成员读项目外文件**：带范围的成员用命令读项目外的文件时，在沙箱里看不到或会被读边界护栏当场拦下，回执给出可照抄的 `tasks.py member --do set` 申请命令（扩读范围用这条，不用 `tasks.py grant`；批了从新开的一轮起生效）；写文件、说明文字和已批准范围不受影响。见 [docs/members.md](docs/members.md)。
 - **旁听**：约 40 秒用你的飞书身份拉一次群消息，按“不是主人”的权限处理。插话之后冷却 10 分钟。见 [docs/boundary.md](docs/boundary.md)。
 - **省 token**：固定提示前缀、接着没过期的会话用、缓存过期前先压缩、便宜的活用便宜的模型。见 [docs/cache.md](docs/cache.md)。
 

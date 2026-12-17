@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 6.1.0 · 2026-12-17 · MIT · [中文](README.md) | English
+> 6.1.1 · 2026-12-17 · MIT · [中文](README.md) | English
 
 **Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes.
 
@@ -196,6 +196,8 @@ How jobs move and report back:
 - **Acceptance tests written first.** Write `验收: 独立` (independent acceptance) when you give the task. Before work starts, another role reads the task brief and the existing code and writes tests. If a developer changes these new tests and the task has a verify command, the task is sent back, and you can lift that rule. If the tests could not be written, work starts as usual and the result says so. See [docs/tasks.md](docs/tasks.md) (Chinese).
 - **Scheduled tasks.** Each scheduled task has its own permission scope, never wider than its creator's. By default it pauses after 3 failures in a row. A task with a limited read scope needs bwrap, and does not run without it. See [docs/en/schedules.md](docs/en/schedules.md).
 - **Start only when memory allows.** The service looks at free memory and pressure to decide whether to start a new task. Send `/why shop#3` to see the reason (`shop#3` is a task ID). See [docs/tasks.md](docs/tasks.md) (Chinese).
+- **Structured decisions with agy.** With the `stream-json` transport, agy uses native structured output, so you can use it for listen-mode speaking decisions and independent acceptance when Claude is not installed. If it replies with prose only, nothing is posted; an older agy that rejects the option reports the reason and the round counts as not run. See [docs/config.md](docs/config.md) (Chinese).
+- **Scoped members reading outside the project.** When a scoped member runs a command that reads a path outside the project, the path is hidden in the sandbox or blocked by the read-boundary guard, and the receipt gives a ready-to-copy `tasks.py member --do set` command to widen the member's read scope (use this rather than `tasks.py grant`; approval takes effect from the next round). Writes, explanations and paths already in scope are not affected. See [docs/en/members.md](docs/en/members.md).
 - **Listen mode.** About every 40 seconds it pulls group messages with your Feishu identity, and handles them with the permissions of "not the owner". After it speaks, it cools down for 10 minutes. See [docs/boundary.md](docs/boundary.md) (Chinese).
 - **Saving tokens.** A fixed prompt prefix, continuing sessions that have not expired, compacting before the cache expires, and cheaper models for cheap jobs. See [docs/cache.md](docs/cache.md) (Chinese).
 
