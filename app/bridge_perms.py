@@ -119,6 +119,88 @@ def _ex_schedupd(tk, x, yes, why):
         raise
 
 
+def _schedread_match(t, pid):
+    """这件任务是不是在等这条 schedread 权限申请：按任务记录上的 perm_auto 或 hold 里的 pid 认。"""
+    if not pid or not t: return False
+    return ((t.get("perm_auto") or {}).get("pid") == pid) or ((t.get("hold") or {}).get("pid") == pid)
+
+
+def _schedread_fail_task(tk, tid, pid, text, only_waiting=True):
+    """拒绝/超时/定时任务已停用：在任务锁下把仍在等这条 pid 的任务改成 failed 并发失败事件（含 pid 和原因）。"""
+    if not tid: return False
+    with tk._Lock(os.path.join(tk.tdir(tid), ".lock")):
+        t = tk.load(tid)
+        if not t or not _schedread_match(t, pid): return False
+        if only_waiting and t.get("status") != "waiting": return False
+        tk._update_now(tid, status="failed", hold=None, verify_round=0)
+    tk.event(tid, "failed", text)
+    return True
+
+
+def _perm_recovery_note(tk, tid, text, idem=""):
+    """给任务收件箱留一条恢复类说明：项目外仓库批准/拒绝/结果与 schedread 审批结果共用这一处调用。"""
+    tk.inbox_add(tid, tk.SERVICE_WHO, False, text, kind="留言", cls=tk.RECOVERY_CLS, **({"idem": idem} if idem else {}))
+
+
+def _ex_schedread(tk, x, yes, why):
+    """独立/无归属定时任务的项目外读权限执行器：批准只把规范路径合并写进 schedules/<sid>/scope.json，并把等批的这一轮任务
+    冻结范围放大、清 hold、改回 approved 续跑；拒绝或超时绝不改范围文件，只把等批任务按失败带原因交回。"""
+    ex = x.get("exec") or {}
+    spec = ex.get("spec") or {}
+    ref = str(spec.get("schedule") or ex.get("ref") or "")
+    tid = int(spec.get("task") or 0)
+    raw = [p for p in (spec.get("read") or []) if isinstance(p, str) and p]
+    paths = sorted(dict.fromkeys(os.path.realpath(os.path.expanduser(p)) for p in raw))
+    pid = x.get("id") or "?"
+    items = tk.members._want_text(tk, {"read": paths}) if paths else T('没写')
+    if not yes:
+        reason = (tk.tr("members.perm_widen.fail_timeout")
+                  if why == tk.plabel("perm", "timeout_auto_deny", "zh") or why == "超时自动拒绝"
+                  else tk.tr("members.perm_widen.fail_denied", owner=tk.OWNER_NAME))
+        _schedread_fail_task(tk, tid, pid, tk.tr("schedread.failed_event", pid=pid, items=items, why=reason))
+        return tk.tr("schedread.denied_owner", ref=ref, pid=pid)
+    fail_msg = ""
+    with br.sch._lk(tk):
+        sc = br.sch.by_ref(ref)
+        if not sc or sc.get("status") in ("stopped", "done"):
+            fail_msg = tk.tr("schedread.schedule_gone", ref=ref)
+        elif not paths:
+            fail_msg = tk.tr("schedread.no_paths", ref=ref)
+        elif tk.members.never(tk, {"read": paths}):
+            fail_msg = tk.tr("schedread.never_path", ref=ref)
+        else:
+            sp = os.path.join(br.sch.DIR, str(sc["id"]), "scope.json")
+            obj = None
+            try:
+                with open(sp, encoding="utf-8") as f: obj = json.load(f)
+                if not isinstance(obj, dict): raise ValueError("scope file is not an object")
+            except Exception as e:
+                fail_msg = tk.tr("schedread.scope_unreadable", ref=ref, error=f"{type(e).__name__}: {e}")
+            if not fail_msg:
+                cur = list(obj.get("read") or [])
+                roots = [os.path.realpath(os.path.expanduser(str(r))) for r in cur if isinstance(r, str) and r]
+                for p in paths:
+                    if not any(p == r or p.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+                        cur.append(p); roots.append(p)
+                obj["read"] = cur
+                try: tk.fsio.write_json(sp, obj, 1)
+                except Exception as e: fail_msg = tk.tr("schedread.scope_write_failed", ref=ref, error=f"{type(e).__name__}: {e}")
+    if fail_msg:
+        _schedread_fail_task(tk, tid, pid, tk.tr("schedread.failed_event", pid=pid, items=items, why=fail_msg))
+        return {"failed": True, "final": True, "msg": fail_msg}
+    if tid and tk.load(tid):
+        _perm_recovery_note(tk, tid, tk.tr("schedread.inbox_approved", pid=pid, items=items), idem=f"schedread-approved:{pid}:{tid}")
+    if tid:
+        with tk._Lock(os.path.join(tk.tdir(tid), ".lock")):
+            t = tk.load(tid)
+            if t and _schedread_match(t, pid) and t.get("status") in ("waiting", "failed"):
+                kv = tk.members.widen_task_scope(tk, t, {"read": paths})
+                kv.pop("perm_widen_failed", None)
+                kv.update(status="approved", hold=None, approved_at=time.time())
+                tk._update_now(tid, **kv)
+    return tk.tr("schedread.approved_owner", ref=ref, pid=pid, items=items)
+
+
 def _ex_fetchrepo(tk, x, yes, why):
     """项目外仓库的主人批准执行器（#284）：批了才解析 MR 分支并落盘；结果和失败都回进任务收件箱（恢复类，一处调用）。"""
     spec = dict((x.get("exec") or {}).get("spec") or {})
@@ -142,12 +224,13 @@ def _ex_fetchrepo(tk, x, yes, why):
             else: detail = ""
             note = tk.tr("fetch.inbox_result", repo=spec.get("input") or "", path="_ext/" + got["name"], detail=detail)
             reply = tk.tr("fetch.owner_done", ref=n, path="_ext/" + got["name"])
-    if t: br.tasks.inbox_add(t["id"], tk.SERVICE_WHO, False, note, kind="留言", cls=tk.RECOVERY_CLS)
+    if t: _perm_recovery_note(br.tasks, t["id"], note)
     return reply
 
 
 def perm_execs():
-    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "schedupd": _ex_schedupd, "reg": _ex_reg, "hook": _ex_hook, "fetchrepo": _ex_fetchrepo}
+    return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "schedupd": _ex_schedupd,
+            "schedread": _ex_schedread, "reg": _ex_reg, "hook": _ex_hook, "fetchrepo": _ex_fetchrepo}
 
 
 # ---------- 发给主人 ----------

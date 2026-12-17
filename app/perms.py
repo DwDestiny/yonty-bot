@@ -200,9 +200,10 @@ def act_scope_ok(tk, exec_, to, key):
         return False
 
 
-def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=None, ttl_s=None, agent=None, by="", channel=None):
+def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=None, ttl_s=None, agent=None, by="", channel=None, _in_lock=False):
     """记一条请求。主体有盖得住的“总是允许”就返回 ("auto", 规则)，由调用方当场照批了办；不然落单等 bridge 发给主人，返回 ("pending", pN)。
-    exec_：{"type": 执行器类型, "ref": 原来的编号}；to：超时挂起、补批叫醒的对象 {"task": 编号} 或 {"sender"}（主控的会话）。"""
+    exec_：{"type": 执行器类型, "ref": 原来的编号}；to：超时挂起、补批叫醒的对象 {"task": 编号} 或 {"sender"}（主控的会话）。
+    `_in_lock` 只给已按全仓库固定顺序（先 schedule 锁、再 perms 锁）拿着两把锁的调用方。"""
     if kind not in KINDS: kind = "改配置" if kind == "授权" else "对外"   # 认不出的一律当危险的问主人
     can_always = bool(can_always and subject)
     fp = spec_fp(exec_)
@@ -214,13 +215,18 @@ def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=N
             return "auto", r
         if r: tk.decide(tk.plabel("decision", "perm_rule_skipped", "zh"), subject=subject, category=kind, key=key[:200], rule=r.get("pid"), why=tk.plabel("decision", "perm_fingerprint_changed", "zh"))
     ttl = int(ttl_s or float(tk.T.get("approval_hours", 24)) * 3600)
-    with _lock(tk):
-        d = load(tk); d["seq"] += 1
-        pid = f"p{d['seq']}"
-        d["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300], "lines": [str(x)[:2000] for x in lines][:30], "exec": exec_,
-                          "subject": subject, "key": key, "agent": agent, "can_always": can_always, "to": to or {}, "by": by, "fp": fp,
-                          "status": "pending", "ts": time.time(), "ttl": ttl, "notified": False, **({"channel": channel} if channel else {})})
-        save(tk, d)
+    if _in_lock: return _ask_locked(tk, kind, title, lines, exec_, subject, key, can_always, to, by, channel, agent, fp, ttl)
+    with _lock(tk): return _ask_locked(tk, kind, title, lines, exec_, subject, key, can_always, to, by, channel, agent, fp, ttl)
+
+
+def _ask_locked(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=None, by="", channel=None, agent=None, fp="", ttl=0):
+    """ask 的落盘部分：调用方已经拿着 perms 锁（或显式 _in_lock）。"""
+    d = load(tk); d["seq"] += 1
+    pid = f"p{d['seq']}"
+    d["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300], "lines": [str(x)[:2000] for x in lines][:30], "exec": exec_,
+                      "subject": subject, "key": key, "agent": agent, "can_always": can_always, "to": to or {}, "by": by, "fp": fp,
+                      "status": "pending", "ts": time.time(), "ttl": ttl, "notified": False, **({"channel": channel} if channel else {})})
+    save(tk, d)
     tk.decide(T('权限请求'), id=pid, category=kind, subject=subject, by=by, title=title[:200])
     return "pending", pid
 

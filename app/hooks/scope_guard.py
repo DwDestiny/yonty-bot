@@ -2953,11 +2953,14 @@ def write_boundary_ok(p, sc, cwd):
     return any(under(p, x) for x in roots if isinstance(x, str) and x)
 
 def read_boundary_deny(p, sc):
-    """读边界拦下的原因。成员的任务（不是定时运行）把那条申请命令直接写进拒绝的话里，成员名、路径都填好：权限不够要主动申请，不该直接卡住。
-    凭据、实例目录这类申请不了的在 instance_policy 里已经先拒了，走不到这里。认得出是哪件任务（FCB_TASK_ID）时再把路径记进本任务的发件箱：
-    箱里只有它写得进服务；这一轮成员没自己申请就按卡住交回时，服务照记录替它申请（members.perm_auto_widen）。"""
-    if sched or not sc.get("member"): return tr("scope.read_boundary")
+    """读边界拦下的原因。有成员归属的任务（含挂在成员上的定时运行）把那条申请命令直接写进拒绝的话里，成员名、路径都填好：
+    权限不够要主动申请，不该直接卡住。独立/无归属（或挂在无权限成员上）的定时运行不给不存在的 member 命令，但同样把路径记进发件箱，
+    等交回卡住时服务按记录替它走 schedread 审批。凭据、实例目录这类申请不了的在 instance_policy 里已经先拒了，走不到这里。
+    认得出是哪件任务（FCB_TASK_ID）时再把路径记进本任务的发件箱：箱里只有它写得进服务。"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 钩子在实例的 hooks/ 下，tasks.py、outbox.py 在它上一层
+    if not sc.get("member"):
+        if sched: deny_record(root, p)
+        return tr("scope.read_boundary")
     failed = deny_record(root, p)
     # 每个要照抄进 shell 的词都过 shlex.quote：实例目录、成员名带空格时命令才拆得对。--read 是“空格分开的多个路径”：被拦的路径带空白、引号时要 quote 两层
     # （里层给 --read 的名单，走 permcaps.join_paths；外层给 shell），普通路径原样不变。--why 的占位不 quote（中文实例是 --why 理由），英文的 <reason> 词表里自带引号
@@ -3051,11 +3054,11 @@ paths = event_paths(ti, cwd)
 WRITE_CAPS = {"fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook"}
 
 def shell_read_boundary_on():
-    """带范围成员的 shell 读边界要不要在钩子层判（P1b MR6）：不是定时运行、带读边界并且给了 shell.exec；
+    """带范围成员（含定时运行）的 shell 读边界要不要在钩子层判（P1b MR6）：给了 shell.exec，并且是带读边界的成员或定时运行；
     靠钩子把 shell 改写进 bwrap 的家（agy、Devin，带 YB_SHELL_BOX）不在这里提前按文本整拦，交给改写层挡。"""
-    return bool(cap == "shell.exec" and sc.get("member") and not sched
-                and (sc.get("enforce_read") or sc.get("profile") == "scoped")
-                and not os.environ.get("YB_SHELL_BOX"))
+    if not (cap == "shell.exec" and not os.environ.get("YB_SHELL_BOX")): return False
+    if sched: return True
+    return bool(sc.get("member") and (sc.get("enforce_read") or sc.get("profile") == "scoped"))
 
 def instance_policy():
     """实例通用路径策略。 Claude 的默认/普通任务由原生 permissions 覆盖；这里不重判，保持钩子层零变化。其余范围和 harness 先过这一层。
@@ -3191,7 +3194,7 @@ if cap not in caps:
 
 # 带范围成员的 shell 命令行不许直接碰 .git 元数据（heredoc 正文已经剥掉，通道命令在前面单独放行）。
 # 这一层按词法尽力判；路径写法和 shell 花样认不全时不往宽放。git 命令自己内部读写 .git 不在这条命令行里出现，不受影响。
-if cap == "shell.exec" and (sc.get("enforce_read") or sc.get("profile") == "scoped") and shell_touches_git_metadata(str(judge.get("command") or "")):
+if cap == "shell.exec" and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sched) and shell_touches_git_metadata(str(judge.get("command") or "")):
     block(tr("scope.git_metadata"))
 
 # 带限定的 shell（Bash(git:*)）：范围-工具里只有带限定的 shell、没有整个 Bash 时，整条命令必须是落在限定里的一条简单命令。
@@ -3207,12 +3210,12 @@ if qualifier[0]:
 
 # 写边界（#199）：带范围的权限给了写，也只许写工作目录和项目仓库。以前这一层只判能力，项目外的路径（~/.bashrc 这类）钩子放行、靠沙箱兜底，
 # agy、Devin 不进沙箱就真写成了。现在五家在钩子层同拦；有沙箱的照旧进沙箱，两层都在。
-if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in WRITE_CAPS:
+if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sched) and cap in WRITE_CAPS:
     for p in paths:
         if path_has_git_component(p): block(tr("scope.git_metadata"))
         if not write_boundary_ok(p, sc, cwd): block(tr("scope.write_boundary", path="".join(c if c.isprintable() else "?" for c in p)[:200]))
 
-if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
+if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sched) and cap in ("fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list"):
     for p in paths:
         if not read_boundary_ok(p, sc, cwd, cfg): block(read_boundary_deny(p, sc))
 
