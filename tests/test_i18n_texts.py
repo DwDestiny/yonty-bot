@@ -119,6 +119,13 @@ class EnglishOutputTest(unittest.TestCase):
         two = i18n.tr("en", "retro.head", n=2, days=7, clean=2, failed=0, redo=2, next=2, cost="0.1")
         self.assertIn("2 tasks ended", two)
         self.assertEqual(i18n.tr("en", "retro.note.failed", n=1), "1 task did not succeed; check why they failed first.")
+
+    def test_english_count_sentences_use_singular_for_one(self):
+        """带次数占位符的英文句子：1 次写 “1 time”，3 次写 “3 times”，不出 “1 times”。"""
+        one = i18n.tr("en", "devices.chat_cap", calls=1, mins=1)
+        self.assertIn("at most 1 time and 1 minute", one)
+        self.assertNotIn("1 times", one)
+        self.assertIn("at most 3 times and 5 minutes", i18n.tr("en", "devices.chat_cap", calls=3, mins=5))
         self.assertIn("only 1 task,", i18n.tr("en", "retro.note.clean_few", n=1))
 
     def test_english_counted_plurals_and_quotes_are_cleaned(self):

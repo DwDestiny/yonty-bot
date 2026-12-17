@@ -188,7 +188,7 @@ TEXT = {
     "tree.view.rules": {"zh": "项目规矩 {n} 条", "en": "{n} project rule|rules"},
     "tree.view.none": {"zh": "没有", "en": "none"},
     "tree.view.child": {"zh": "子任务", "en": "child task"},
-    "tree.view.untitled_work": {"zh": "没起标题的工作", "en": "untitled work"},
+    "tree.view.untitled_work": {"zh": "没起标题的工作", "en": "Untitled work"},
     "tree.title.empty": {"zh": "要写一句话目标标题", "en": "a one-sentence goal title is required"},
     "tree.title.oneline": {"zh": "标题要是一句话，不能换行或带控制字符", "en": "the title must be one sentence without line breaks or control characters"},
     "tree.title.question": {"zh": "标题写目标，不写问句", "en": "the title must state a goal, not a question"},

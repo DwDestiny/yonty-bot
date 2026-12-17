@@ -61,7 +61,7 @@
  },
  "devices.chat_cap": {
   "zh": "聊天里一轮最多用设备 {calls} 次、{mins} 分钟。剩下的派成任务（tasks.py dispatch），任务能独占设备、等人时不占资源。",
-  "en": "A chat turn may use a device at most {calls} times and {mins} minutes. Dispatch the rest as a task (tasks.py dispatch); a task can hold the device exclusively and does not consume resources while waiting for people."
+  "en": "A chat turn may use a device at most {calls} time|times and {mins} minute|minutes. Dispatch the rest as a task (tasks.py dispatch); a task can hold the device exclusively and does not consume resources while waiting for people."
  },
  "devices.redline_mcp": {
   "zh": "红线：任何设备上都不运行 claude、不打开或登录 claude.ai（{name} 的 MCP）。被拦了不要绕路。",
