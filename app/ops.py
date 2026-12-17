@@ -124,7 +124,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CATS = ("授权", "花钱", "方向", "动作", "进展", "节点", "完成", "问题", "留言")   # 跟 delivery.CATS 一致，测试核对；机器可选值固定中文，给人看的写法在 shown() 按语言译
 BOX = ("instruct", "task", "drop-plan", "handoff", "stop", "resume", "plan", "dispatch", "schedule", "board", "handover",
        "send")   # cleanup、diag 当场办，不进收件格   # 聊天这几种会话交进这一轮收件格、收尾时执行的
-NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project", "skillhub", "attach", "need", "tree")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
+NOW = ("diag", "cleanup", "sched", "watch", "persona", "member", "line", "trigger", "hook", "project", "skillhub", "attach", "need", "tree", "secret")   # 当场办的：经身份套接字交，服务办完把结果回给这一轮
 MEMBER_ONLY = ("plan", "board", "handover")   # 聊天里不能交：方案、看板、交接是项目主负责人（和名下有线的成员）在自己的任务里用的，当场办
 
 # who：谁能调。task 是长任务（含定时运行），chat 是聊天、投递、任务回报这几种会话的主代理
@@ -349,6 +349,12 @@ OPS = {
         "args": {"repo": {"required": True, "help": "i18n:ops.fetch.arg.repo"},
                  "ref": {"help": "i18n:ops.fetch.arg.ref"}},
         "help": "i18n:ops.fetch.help",
+    },
+    "secret": {
+        "who": ("task",), "now": True,
+        "args": {"do": {"choices": ("ask", "list"), "required": True, "help": ""},
+                 "project": {"help": ""}, "name": {"help": ""}, "why": {"help": ""}},
+        "help": "",
     },
     "grant": {
         "who": ("chat", "task"), "now": True,

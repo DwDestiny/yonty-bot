@@ -316,6 +316,8 @@ def _box_now_impl(pid, op, req):
         time.sleep(0.1)
     else: return {"err": T('没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。'), "ctl": True}   # 只说给主控自己听：命令没进这一轮
     try:
+        if op == "secret":
+            return {"err": tasks.tr("psecret.ask.lead_only", project=str(req.get("project") or "")), "unowned": True}
         if op == "attach":   # 终端接手的命令里有完整路径和会话号：只给主人私聊这一轮的主控（这一轮启动时服务写下的 svc），别的会话一律拒。身份只按来访进程认，不看环境变量
             if not svc: return {"err": tasks.tr("attach.refused")}
             cmd, why = tasks.attach_text(str(req.get("task") or ""))
@@ -640,7 +642,7 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
-TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "fetch", "chatlog")   # 成员的任务能交的办事命令（5.0 S4）；history 看自己名下的任务历史
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "fetch", "chatlog", "secret")   # 成员的任务能交的办事命令（5.0 S4）；history 看自己名下的任务历史
 READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
 
 
@@ -785,6 +787,43 @@ def task_cmd(me, op, req):
     e = tasks.ops.check(op, dict(req))   # 套接字、发件箱两条路都在这里查字段
     if e: return {"err": e}
     rid = ((me.get("outbox_envelope") or {}) if isinstance(me, dict) else {}).get("rid") or ""
+    if op == "secret":
+        do = str(req.get("do") or "")
+        own = str(m.get("project") or "")
+        own_proj = tk.psecrets.resolve_project(tk, own) if own else ""
+        requested = str(req.get("project") or own)
+        resolved_proj = tk.psecrets.resolve_project(tk, requested) if requested else own_proj
+        if resolved_proj != own_proj:
+            return {"err": tk.tr("psecret.ask.lead_only", project=resolved_proj or own_proj)}
+        if do == "list":
+            try: return {"ok": tk.psecrets.list_text(tk, resolved_proj)}
+            except tk.psecrets.SecretStoreError as e: return {"err": str(e)}
+        if not (M.is_lead(tk, m) and resolved_proj == own_proj):
+            return {"err": tk.tr("psecret.ask.lead_only", project=resolved_proj or own_proj)}
+        name = str(req.get("name") or "").strip()
+        purpose = str(req.get("why") or "").strip()
+        if not name: return {"err": tk.tr("psecret.bad_input")}
+        secret_names = set()
+        if tk.platforms:
+            for cls in tk.platforms.PLATFORMS.values():
+                sn = getattr(cls, "secret_name", "") or ""
+                if sn: secret_names.add(sn)
+        if tk._mod("grants").SECRET_NAME.search(name) or name in secret_names:
+            return {"err": tk.tr("psecret.ask.never", name=name)}
+        try: rows = tk.psecrets.list_meta(tk, resolved_proj)
+        except tk.psecrets.SecretStoreError as e: return {"err": str(e)}
+        row = next((x for x in rows if x.get("name") == name), None)
+        if row:
+            body = tk.tr("psecret.ask.body_replace", project=resolved_proj, who=shown, name=name, fp=row.get("fp", ""), purpose=purpose)
+        else:
+            body = tk.tr("psecret.ask.body", project=resolved_proj, who=shown, name=name, purpose=purpose)
+        title = tk.tr("psecret.ask.title", project=resolved_proj, name=name)
+        P = tasks._mod("perms")
+        st, pid = P.ask(tk, "改配置", title, [body],
+                        {"type": "psecret", "ref": f"{resolved_proj}/{name}",
+                         "spec": {"project": resolved_proj, "name": name, "purpose": purpose, "who": shown, "task": t["id"]}},
+                        subject="", can_always=False, to={"task": t["id"]}, by=shown)
+        return {"ok": tk.tr("psecret.ask.sent", project=resolved_proj, name=name, pid=pid)}
     if op in ("need", "tree"):
         if op == "need" and str(req.get("do") or "brief") in ("close", "void"):   # 作废主人原话只有主人能办；移动上级也能办，但只能动自己所在的那件根（下面一句）
             return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}

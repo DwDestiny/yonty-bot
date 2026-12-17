@@ -4,7 +4,7 @@ Input:  test_accept_flow.Inst 生成的临时实例（加载好的 bridge、task
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#313 PR2）。只看约定：盘上的权限和形状、抛的错的 code、host_token_fn 调了几次、/status 的文字。
 """
-import json, os, shutil, stat, sys, threading, types, unittest
+import json, os, shutil, stat, subprocess, sys, threading, types, unittest
 from unittest import mock
 from pathlib import Path
 
@@ -521,6 +521,103 @@ class Secrets(unittest.TestCase):
         self.assertIn("项目 projbad 的密钥文件损坏", text); self.assertNotIn("服务正常。", text); self.assertNotIn("projbad-val-plain", text)
         os.unlink(self.f("projbad")); os.rmdir(self.d("projbad")); self.d("projbad").symlink_to(self.d("projgood"), target_is_directory=True)
         self.assertIn("项目 projbad 的密钥目录是软链接", self.e.b.status_text(self.e.ev("/status")))
+
+
+    # ---- 6. 主人 CLI 与负责人申请 ----
+    def cli(self, *args, stdin="", **env):
+        return subprocess.run([sys.executable, str(Path(self.e.inst) / "tasks.py"), *args], input=stdin, capture_output=True, text=True,
+                              env=self.e.clean_env(**env), cwd=str(self.e.inst), timeout=60)
+
+    def test_owner_cli_set_list_remove_and_rejections(self):
+        P = self.P
+        r = self.cli("secret", "set", "proj", "k1", "--note", "用于演示", stdin="VAL-PLAIN-ONE\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("已写入项目 proj 密钥 k1", r.stdout); self.assertIn("sha256:", r.stdout)
+        self.assertNotIn("VAL-PLAIN-ONE", r.stdout + r.stderr)
+        self.assertEqual(P.get_secret(self.me, "proj", "k1"), "VAL-PLAIN-ONE")
+        self.assertEqual(P.meta(self.me, "proj")["k1"]["purpose"], "用于演示")
+        r = self.cli("secret", "list", "proj")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("k1", r.stdout); self.assertIn(P.meta(self.me, "proj")["k1"]["fp"], r.stdout)
+        self.assertIn("用于演示", r.stdout); self.assertNotIn("VAL-PLAIN-ONE", r.stdout)
+        good = Path(self.e.base) / "secret-file"
+        good.write_text("VAL-FILE-TWO\n", encoding="utf-8"); good.chmod(0o600)
+        r = self.cli("secret", "set", "proj", "k2", "--from-file", str(good))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(P.get_secret(self.me, "proj", "k2"), "VAL-FILE-TWO")
+        self.assertNotIn("VAL-FILE-TWO", r.stdout + r.stderr)
+        good.chmod(0o644)
+        r = self.cli("secret", "set", "proj", "k3", "--from-file", str(good))
+        self.assertEqual(r.returncode, 1); self.assertIn("--from-file", r.stdout); self.assertFalse(P.names(self.me, "proj").count("k3"))
+        good.chmod(0o600)
+        link = Path(self.e.base) / "secret-link"; link.symlink_to(good)
+        r = self.cli("secret", "set", "proj", "k3", "--from-file", str(link))
+        self.assertEqual(r.returncode, 1); self.assertIn("--from-file", r.stdout); self.assertNotIn("k3", P.names(self.me, "proj"))
+        for args in (("secret", "set", "proj", "k3", "--value", "PLAIN-BAD"), ("secret", "set", "proj", "k3", "PLAIN-BAD")):
+            r = self.cli(*args)
+            self.assertEqual(r.returncode, 1); self.assertIn("禁止在命令行参数中传密钥值", r.stdout); self.assertNotIn("PLAIN-BAD", r.stdout)
+            self.assertNotIn("k3", P.names(self.me, "proj"))
+        r = self.cli("secret", "set", "proj", "k3", stdin="   \n")
+        self.assertEqual(r.returncode, 1); self.assertIn("密钥值不能为空", r.stdout)
+        r = self.cli("secret", "set", "proj", "k3", stdin="SHOULD-NOT-STORE", FCB_TASK_ID="1")
+        self.assertEqual(r.returncode, 1); self.assertIn("只允许主人在本机终端执行", r.stdout)
+        r = self.cli("secret", "rm", "proj", "k1")
+        self.assertEqual(r.returncode, 0, r.stdout); self.assertIn("已删除项目 proj 密钥 k1", r.stdout)
+        self.assertIsNone(P.get_secret(self.me, "proj", "k1"))
+        r = self.cli("secret", "remove", "proj", "not-there")
+        self.assertEqual(r.returncode, 1); self.assertIn("没有名为 not-there", r.stdout)
+        self.assertEqual(self.cli("secret", "remove", "proj", "k2").returncode, 0)
+        r = self.cli("secret", "list", "proj")
+        self.assertEqual(r.returncode, 0); self.assertIn("还没有项目密钥", r.stdout)
+
+    def test_member_secret_list_ask_and_executor(self):
+        self.e.meminfo(64, 60)
+        lead_task = self.e.wake_lead()
+        P = self.P
+        P.set_secret(self.me, "proj", "pay_key", "VAL-EXISTING-9", note="支付签名")
+        r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret", {"do": "list", "project": "proj"})
+        self.assertIn("ok", r, r)
+        self.assertIn("pay_key", r["ok"]); self.assertIn("sha256:", r["ok"])
+        self.assertNotIn("VAL-EXISTING-9", r["ok"])
+        r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret",
+                              {"do": "ask", "project": "proj", "name": "fresh_key", "why": "调用支付接口"})
+        self.assertIn("ok", r, r); pid = "p" + r["ok"].split("（p")[-1].split("）")[0]
+        perms = self.tk._mod("perms")
+        req = perms.get(self.tk, pid)
+        self.assertEqual(req["status"], "pending")
+        self.assertEqual(req["kind"], "改配置"); self.assertFalse(req["can_always"]); self.assertEqual(req["subject"], "")
+        self.assertEqual(req["exec"]["type"], "psecret"); self.assertEqual(req["exec"]["ref"], "proj/fresh_key")
+        spec = req["exec"]["spec"]
+        self.assertEqual((spec["project"], spec["name"], spec["purpose"], spec["task"]), ("proj", "fresh_key", "调用支付接口", lead_task["id"]))
+        self.assertEqual(spec["who"], self.tk.members.display(self.tk.members.of_task(self.tk, lead_task)))
+        self.assertIn("调用支付接口", req["title"] + "\n".join(req["lines"]))
+        self.assertNotIn("VAL-EXISTING-9", json.dumps(req, ensure_ascii=False))
+        reply = self.e.b.perm_decide(pid, "once")
+        self.assertIn("批准了", reply); self.assertIn("secret set proj fresh_key", reply); self.assertIn("printf", reply)
+        self.assertEqual(perms.get(self.tk, pid)["status"], "allowed")
+        self.assertNotIn("fresh_key", P.names(self.me, "proj"), "批准只给命令，不写值")
+        r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret",
+                              {"do": "ask", "project": "proj", "name": "pay_key", "why": "轮换"})
+        self.assertIn("ok", r, r); pid2 = "p" + r["ok"].split("（p")[-1].split("）")[0]
+        req2 = perms.get(self.tk, pid2)
+        self.assertIn(P.meta(self.me, "proj")["pay_key"]["fp"], "\n".join(req2["lines"]))
+        self.assertIn("更换已有密钥", "\n".join(req2["lines"]))
+        reply2 = self.e.b.perm_decide(pid2, "deny")
+        self.assertIn("主人拒绝了", reply2); self.assertEqual(perms.get(self.tk, pid2)["status"], "denied")
+        n = len(perms.load(self.tk)["reqs"])
+        for name in ("codeup_token", "api_secret", "some_token"):
+            r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret", {"do": "ask", "project": "proj", "name": name, "why": "x"})
+            self.assertIn("err", r, r); self.assertIn("保留名", r["err"])
+        self.assertEqual(len(perms.load(self.tk)["reqs"]), n, "保留名当场退回，不发权限请求")
+        ctx = {"by": "测试", "project": "", "write": True, "notify": lambda s: None, "creator": {}}
+        ok, msg = self.tk.members.command(self.tk._me(), "member", {"do": "add", "name": "小兵", "repo": str(self.e.repo), "intro": "普通成员", "objective": "干活"}, ctx)
+        self.assertTrue(ok, msg)
+        plain = self.e.task(owner=False, member="小兵", thing="小兵-活", status="running")
+        r = self.e.b.task_cmd({"task": plain["id"], "type": "task"}, "secret", {"do": "ask", "project": "proj", "name": "fresh_key", "why": "x"})
+        self.assertIn("err", r, r); self.assertIn("主负责人", r["err"])
+        r = self.e.b.task_cmd({"task": plain["id"], "type": "task"}, "secret", {"do": "list", "project": "proj"})
+        self.assertIn("ok", r, r); self.assertNotIn("VAL-EXISTING-9", r["ok"])
+        log = (Path(self.e.inst) / "state" / "decisions.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"psecret"', log); self.assertNotIn("VAL-EXISTING-9", log)
 
 
 class English(unittest.TestCase):

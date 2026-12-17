@@ -221,9 +221,10 @@ def fingerprint(tk, value, uid=None):
     return "sha256:" + hashlib.sha256((salt(tk, uid=uid) + "\0" + value).encode("utf-8")).hexdigest()[:12]
 
 
-def set_secret(tk, proj, name, value, purpose="", by="owner", uid=None):
+def set_secret(tk, proj, name, value, purpose="", by="owner", uid=None, note=None):
     """存一条密钥：目录 0700、文件 0600。目录或文件已经在了先核（坏文件、软链接、过宽的不覆盖）。轮换时旧的指纹追加进 prev，迁入条目的 from、orig 留着。
-    返回的元信息剥掉了 value。短名、密钥名、值不合法抛 ValueError。"""
+    返回的元信息剥掉了 value。短名、密钥名、值不合法抛 ValueError。note 是命令行 --note 的同义入口（存进 purpose）。"""
+    if note is not None: purpose = note
     if not _safe_proj(proj) or not _safe_key(name) or not (isinstance(value, str) and value.strip()):
         raise ValueError(tk.tr("psecret.bad_input"))
     rp = resolve_project(tk, proj)
@@ -296,6 +297,19 @@ def meta(tk, proj, uid=None):
 
 
 def names(tk, proj, uid=None): return sorted(meta(tk, proj, uid=uid))
+
+
+def list_meta(tk, proj, uid=None):
+    """项目密钥的元信息清单（按名字排序，每条带 name；note 是存下来的说明，零明文值）。"""
+    return [dict(row, name=k, note=row.get("purpose", "")) for k, row in meta(tk, proj, uid=uid).items()]
+
+
+def list_text(tk, proj, uid=None):
+    """密钥清单给人看的文字：每条名字、指纹、更新时间、说明；空表说还没有项目密钥。"""
+    rp = resolve_project(tk, proj)
+    rows = list_meta(tk, rp, uid=uid)
+    if not rows: return tk.tr("psecret.cli.list_empty", project=rp)
+    return "\n".join(f"{r.get('name', '')} {r.get('fp', '')} {r.get('updated_at', '')} {r.get('note', '')}".rstrip() for r in rows)
 
 
 def remove_secret(tk, proj, name, uid=None):
