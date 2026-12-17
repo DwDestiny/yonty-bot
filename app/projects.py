@@ -879,8 +879,8 @@ def _execute_split(tk, plan, hooks):
     except tk.psecrets.SecretStoreError as e: return False, str(e)
     tk.psecrets.clear_origin(tk, plan["project"], plan["source"])   # 密钥合并做完（源目录已删净）就摘，赶在写 projects.json 之前：上一轮从它迁入的从此归 project 自己，这个短名以后再并回来按新的一轮算。写盘之后任意一点被杀，from=源 都已摘净，不会留下“拆开了、出处还在”，新短名复用时新值被 _already 跳掉
     _write_split(tk, plan["project"], plan["source"], plan.get("repo") or "")
-    n = tk._mod("perms").forget_project(tk, plan["source"])
-    note = tk.tr("project.note.secrets_split", source=plan["source"], project=plan["project"], n=n)
+    # 旧短名名下的“总是允许”不清：授权跟着被授权的那个项目走，短名已不是别名，原项目自然不再承接；只有不可逆的 withdraw 才连规则一起清
+    note = tk.tr("project.note.secrets_split", source=plan["source"], project=plan["project"])
     return True, _done_text(tk, plan, [note]) + "\n" + tk.tr("project.done.split_relead", source=plan["source"])
 
 

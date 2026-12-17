@@ -1692,7 +1692,7 @@ class MultiRepoWriteTest(Base):
 
 
 class ProjectSecretHooksTest(Base):
-    """项目生命周期的密钥钩子（#313 PR4）：merge / move-repo 最后一个仓库 / align 迁密钥，坏文件单项目隔离；split 写前补完、写后清旧短名规则；
+    """项目生命周期的密钥钩子（#313 PR4）：merge / move-repo 最后一个仓库 / align 迁密钥，坏文件单项目隔离；split 写前补完、不动“总是允许”规则（授权跟着被授权的项目走）；
     withdraw 预演只列名字、执行连目录删。Input: 多仓库实例（shop、shop-admin）、project-secrets/ 下的密钥、perms.json 里项目名下的“总是允许”。
     Output: unittest 结果。Pos: 只看盘上的密钥目录、projects.json、perms.json 和回执文字；密钥值一个字都不许出现在回执里。"""
     make_repo = MultiRepoWriteTest.make_repo
@@ -1819,7 +1819,9 @@ class ProjectSecretHooksTest(Base):
         self.assertEqual((self.exact('shop-admin'), self.exact('shop')), (None, ['k1', 'own']), '最后一个仓库走了：和 merge 同一条路迁进目标、清掉源')
         self.assertIn('密钥已并进 shop（1 条）', msg)
 
-    def test_split_finishes_the_pending_secret_merge_before_writing_and_clears_old_name_rules(self):
+    def test_split_finishes_the_pending_secret_merge_before_writing_and_leaves_each_project_its_own_rules(self):
+        """拆项目：写 projects.json 之前把没做完的密钥合并做完，新项目不带密钥；“总是允许”一个不清，授权跟着被授权的那个项目走——
+        合并时的大项目 shop 不再承接 shop-admin 的规则，拆出来的 shop-admin 留着自己原有的（和 tests/test_acc_fetchalways_variants.py 同一条契约）。"""
         shop, admin = self.pair()
         self.secret('shop-admin', 'k1', 'V-ADMIN')
         self.rule('项目:shop-admin', '/a')
@@ -1827,6 +1829,7 @@ class ProjectSecretHooksTest(Base):
         self.rule('项目:shop', '/c')
         ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
         self.assertTrue(ok, msg)
+        self.assertEqual(self.P.rule_for(self.t, '项目:shop', '读私密', '/a')['key'], '/a', '并着的时候，大项目承接得到旧短名名下的规则')
         self.plant('shop-admin', 'k1', 'V-ADMIN')   # 上次合并没做完：目标已经有了，旧短名名下那份还留着
         req = dict(do='split', project='shop', source='shop-admin', repo=admin, confirm=True)
         ok, msg = self.t._mod('projects').command(self.t, req, self.merge_ctx())   # 直接下发：命令开头那次 align 不许替它做了
@@ -1836,10 +1839,12 @@ class ProjectSecretHooksTest(Base):
         self.assertNotIn('shop-admin', p['shop'].get('aliases') or [])
         self.assertEqual(self.exact('shop'), ['k1'], '写 projects.json 之前先把没做完的密钥合并做完，不留重复键')
         self.assertIsNone(self.exact('shop-admin'), '新项目不带密钥')
-        self.assertEqual(self.rules(), {'项目:shop': 1}, '只清旧短名名下的，原项目的不动')
-        self.assertIn('不带密钥', msg); self.assertIn('2 条', msg)
-        self.assertIsNone(self.P.rule_for(self.t, '项目:shop-admin', '读私密', '/a'), '短名复用不复活旧规则')
+        self.assertEqual(self.rules(), {'项目:shop-admin': 2, '项目:shop': 1}, '拆分不动“总是允许”：两边各留自己名下的')
+        self.assertEqual(self.P.rule_for(self.t, '项目:shop-admin', '读私密', '/a')['key'], '/a', '被授权的 shop-admin 拆回来，授权跟着它')
+        self.assertIsNone(self.P.rule_for(self.t, '项目:shop', '读私密', '/a'), '拆出去以后，合并时的大项目不再带走 shop-admin 的授权')
         self.assertEqual(self.P.rule_for(self.t, '项目:shop', '读私密', '/c')['key'], '/c')
+        self.assertIn('不带密钥', msg); self.assertIn('原项目 shop 不再承接 shop-admin 名下', msg)
+        self.assertNotIn('已清', msg)
 
     def test_split_with_broken_source_secrets_fails_and_changes_nothing(self):
         shop, admin = self.pair()
@@ -1956,6 +1961,7 @@ class ProjectSecretHooksTest(Base):
         self.assertIsNone(self.exact('shop'))
         self.assertFalse(os.path.lexists(self.root / 'shop-admin'), '坏文件连目录一并删掉')
         self.assertEqual(self.rules(), {}, '项目和旧短名名下的“总是允许”全清')
+        self.assertIsNone(self.P.rule_for(self.t, '项目:shop-admin', '读私密', '/a'), '撤了以后短名重建也不复活旧规则（拆项目才不清，见上一条）')
         self.assertIn('删掉的密钥（只列名字）：shop/k1', msg, '执行完的回执照旧说删掉了哪些')
         self.assertNotIn('将删除的密钥', msg)
         for value in ('V-ADMIN-ONE', 'V-SHOP-TWO'): self.assertNotIn(value, msg, '回执零明文')
