@@ -81,12 +81,15 @@ def _feishu_app_entries():
 
 def _owner_app_id(entry):
     """这个飞书应用有效的 app_id，同 feishu_gateway_apps：配置里写了就用它，不然用凭据文件里的；凭据文件读不出、没有密钥的按空算（凭据不可用的应用）。
-    只在重建缓存时读凭据文件。"""
+    只在重建缓存时读凭据文件；读不出记一条日志（不带路径和凭据）。"""
     name, app_id, path = entry
+    c = {}
     try:
         with open(path, encoding="utf-8") as f: c = json.load(f)
-        return app_id or str(c.get("app_id") or "") if isinstance(c, dict) and str(c.get("app_secret") or c.get("secret") or "") else ""
-    except Exception: return ""
+    except Exception as x:
+        logging.getLogger("bridge").warning("feishu app %s credentials unreadable, owner open_id cache rows under it not trusted: %s", name, type(x).__name__)
+    c = c if isinstance(c, dict) else {}
+    return app_id or str(c.get("app_id") or "") if str(c.get("app_secret") or c.get("secret") or "") else ""
 
 
 def _owner_ids_cached():
@@ -95,21 +98,22 @@ def _owner_ids_cached():
     读不到、写坏了当没有——只影响“认不认得出主人”，认不出按非主人走。缓存键带上配置签名：改了主人的编号、换了应用或凭据文件，缓存立刻作废。"""
     path = os.path.join(ROOT, "state", "feishu-owner-open-ids.json")
     if not os.path.isfile(path): return []   # 还没有缓存：主人在次要应用下的编号还没查过
-    entries = _feishu_app_entries()
     sig = []
-    for n, a, p in entries:
-        try: s = os.stat(p); cs = (s.st_ino, s.st_mtime_ns, s.st_size)
-        except OSError: cs = None
-        sig.append((n, a, cs))
+    for n, a, p in _feishu_app_entries():
+        cs = os.stat(p) if p and os.path.isfile(p) else None   # 凭据文件的身份：换了文件签名就变；没有凭据文件的应用记 None
+        sig.append((n, a, cs and (cs.st_ino, cs.st_mtime_ns, cs.st_size)))
     cfg_sig = (actor.feishu_owner_fp(CFG, ""), tuple(sig))
     try:
         st = os.stat(path)
         if _OWNER_IDS_CACHE and _OWNER_IDS_CACHE[0] == (st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig): return _OWNER_IDS_CACHE[1]
         with open(path, encoding="utf-8") as f: d = json.load(f)
-    except (OSError, ValueError) as e:
-        logging.getLogger("bridge").warning("owner open_id cache unreadable, owner under secondary apps not recognized: %s", type(e).__name__)
+    except (OSError, ValueError) as e: d, err = None, type(e).__name__
+    else: err = ""
+    if err:
+        logging.getLogger("bridge").warning("owner open_id cache unreadable, owner under secondary apps not recognized: %s", err)
         _OWNER_IDS_CACHE[:] = []
         return []   # 认不出主人按非主人走：多问一次，不放行
+    entries = _feishu_app_entries()
     fp = {n: actor.feishu_owner_fp(CFG, _owner_app_id(x)) for x in entries for n in [x[0]]}
     none = actor.feishu_owner_fp(CFG, "")
     now, ids = time.time(), set()
