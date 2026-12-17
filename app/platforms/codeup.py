@@ -97,6 +97,7 @@ class CodeupPlatform(Platform):
             try: return call("GET", path, **kw)
             except SystemExit as e: raise MrLookupError(_http_why(getattr(e, "status", "")), getattr(e, "detail", "")) from None
             except OSError as e:   # 令牌文件没有或读不了是 no_token；其余（URLError、超时、连接断开）是网络不通。都不带异常原文
+                if token: raise MrLookupError("offline") from e
                 tok_path = os.path.expanduser(token_path)
                 raise MrLookupError("offline" if os.path.isfile(tok_path) and os.access(tok_path, os.R_OK) else "no_token") from e
             except ValueError as e: raise MrLookupError("bad_reply") from e
