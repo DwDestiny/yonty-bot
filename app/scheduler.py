@@ -277,9 +277,11 @@ def patch(tk, sid, **kv):
         if kv.get("member") and cur.get("member"):
             sp = os.path.join(DIR, str(sid), "scope.json")
             if os.path.isfile(sp):
+                obj = None
                 try:
                     with open(sp, encoding="utf-8") as f: obj = json.load(f)
-                except (OSError, ValueError): obj = None
+                except (OSError, ValueError) as e:
+                    tk.decide(T('跳过'), schedule=cur.get("ref") or str(sid), why=tk.tr("schedread.scope_unreadable", ref=cur.get("ref") or str(sid), error=f"{type(e).__name__}: {e}"))
                 if isinstance(obj, dict):
                     obj["member"] = cur.get("member")
                     tk.fsio.write_json(sp, obj, 1)
