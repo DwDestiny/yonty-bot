@@ -425,7 +425,8 @@ def _merge_secrets(tk, target, source):
         count = len(_secret_rows_exact(tk, source))
         moved = tk.psecrets.merge(tk, source, target)
     except tk.psecrets.SecretStoreError as e:
-        return [tk.tr("project.note.secrets_stuck", source=source, target=target, why=str(e))]
+        key = "project.note.secrets_drop_failed" if e.code == "drop_failed" else "project.note.secrets_stuck"   # 目标已经写好、只是源目录没删净：不说“没并进”
+        return [tk.tr(key, source=source, target=target, why=str(e))]
     if moved: return [tk.tr("project.note.secrets_merged", target=target, items=_join(tk, moved))]
     if count: return [tk.tr("project.note.secrets_merged_plain", target=target, n=count)]
     return []
@@ -725,8 +726,8 @@ def plan_withdraw(tk, target_raw):
     plan["bindings"] = _binding_rows(tk, target)
     plan["skills"] = _mount_rows(tk, target)
     entry = M.pload(tk).get(target) or {}
-    plan["aliases"] = list(M.entry_aliases(entry))
-    plan["secrets"], plan["secrets_broken"] = _secret_scan(tk, target, plan["aliases"])
+    plan["withdraw_aliases"] = list(M.entry_aliases(entry))   # 撤销是连旧短名一起删：不放进 plan["aliases"]（那是“将写进 aliases”），预演不说反
+    plan["secrets"], plan["secrets_broken"] = _secret_scan(tk, target, plan["withdraw_aliases"])
     return plan
 
 
@@ -771,7 +772,7 @@ def _rows_preview(tk, plan):
         key = "project.preview.skills_clear" if plan["kind"] == "withdraw" else "project.preview.skills"
         rows.append(tk.tr(key, items=_join(tk, plan["skills"]), project=plan["project"]))
     if plan.get("skills_drop"): rows.append(tk.tr("project.preview.skills_drop", items=_join(tk, plan["skills_drop"])))
-    if plan.get("secrets"): rows.append(tk.tr("project.note.secrets_withdraw", items=_join(tk, plan["secrets"])))
+    if plan.get("secrets"): rows.append(tk.tr("project.note.secrets_withdraw_preview", items=_join(tk, plan["secrets"])))
     for name in plan.get("secrets_broken") or []: rows.append(tk.tr("project.note.secrets_withdraw_broken", project=name))
     if plan.get("discard"): rows.append(tk.tr("project.preview.discard", items=_join(tk, plan["discard"])))
     if plan.get("active"):
@@ -850,8 +851,7 @@ def withdraw_cleanup(tk, project, hooks=None, repos=()):
     if skills: notes.append(tk.tr("project.note.skills_cleared", items=_join(tk, skills), project=project))
     entry = M.pload(tk).get(project) or {}
     aliases = list(M.entry_aliases(entry))
-    _secret_scan(tk, project, aliases)   # 删之前先按项目自己和各个旧短名记一遍；回执用 forget 实际删掉的清单
-    gone = tk.psecrets.forget(tk, project, *aliases)
+    gone = tk.psecrets.forget(tk, project, *aliases)   # 回执列 forget 实际删掉的清单
     if gone: notes.append(tk.tr("project.note.secrets_withdraw", items=_join(tk, gone)))
     tk._mod("perms").forget_project(tk, project)
     why = tk.tr("project.withdraw.retire_why", project=project)
@@ -879,6 +879,7 @@ def _execute_split(tk, plan, hooks):
     except tk.psecrets.SecretStoreError as e: return False, str(e)
     _write_split(tk, plan["project"], plan["source"], plan.get("repo") or "")
     n = tk._mod("perms").forget_project(tk, plan["source"])
+    tk.psecrets.clear_origin(tk, plan["project"], plan["source"])   # 写完 projects.json 才摘：上一轮从它迁入的从此归 project 自己，这个短名以后再并回来按新的一轮算
     note = tk.tr("project.note.secrets_split", source=plan["source"], project=plan["project"], n=n)
     return True, _done_text(tk, plan, [note]) + "\n" + tk.tr("project.done.split_relead", source=plan["source"])
 

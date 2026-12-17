@@ -331,6 +331,34 @@ class Secrets(unittest.TestCase):
         self.assertEqual(P.names(self.me, "b"), ["a/x", "x", "z/x"]); self.assertFalse(os.path.lexists(self.d("a")))
         self.assertEqual([P.get_secret(self.me, "b", k) for k in ("x", "a/x", "z/x")], ["b1", "a1", "z1-rotated"])
 
+    def test_clear_origin_drops_provenance_of_one_old_name_only(self):
+        """拆项目后收尾：目标里从这个旧短名迁入的条目摘掉 from、orig（值、用途、指纹不动），别的出处的条目不动；返回摘掉的条数。
+        没配过、没有对得上的返回 0；文件坏了照抛 SecretStoreError，一个字节不动。摘掉以后同一个短名再并一次，同名的不再被当成上一轮迁过的跳掉。"""
+        P = self.P
+        for proj, kv in (("a", {"k1": "a1", "k2": "a2"}), ("b", {"k1": "b1"}), ("c", {"k1": "c1"})):
+            for k, v in kv.items(): P.set_secret(self.me, proj, k, v, purpose="for " + proj)
+        P.merge(self.me, "a", "b"); P.merge(self.me, "c", "b")
+        before = P.meta(self.me, "b")
+        self.assertEqual([before[k].get("from") for k in ("a/k1", "k2", "c/k1")], ["a", "a", "c"], "前提：两个出处的迁入条目，k1 是目标原生的")
+        self.assertEqual(P.clear_origin(self.me, "b", "a"), 2)
+        after = P.meta(self.me, "b")
+        keep = lambda m: {n: v for n, v in m.items() if n not in ("from", "orig")}
+        for k in ("a/k1", "k2"):
+            self.assertNotIn("from", after[k]); self.assertNotIn("orig", after[k]); self.assertEqual(keep(after[k]), keep(before[k]), k)
+        self.assertEqual((after["c/k1"].get("from"), after["c/k1"].get("orig")), ("c", "k1"), "别的出处的溯源标记留着")
+        self.assertNotIn("from", after["k1"])
+        self.assertEqual([P.get_secret(self.me, "b", k) for k in ("k1", "a/k1", "k2", "c/k1")], ["b1", "a1", "a2", "c1"])
+        self.assertEqual((mode_of(self.f("b")), mode_of(self.d("b"))), (0o600, 0o700))
+        self.assertEqual(P.clear_origin(self.me, "b", "a"), 0, "重跑不重复")
+        self.assertEqual((P.clear_origin(self.me, "never-set", "a"), P.clear_origin(self.me, "b", "nobody")), (0, 0))
+        self.write("d", None, raw="{broken")
+        with self.assertRaises(P.SecretStoreError) as cm: P.clear_origin(self.me, "d", "a")
+        self.assertEqual(cm.exception.code, "corrupt"); self.assertEqual(self.f("d").read_text(encoding="utf-8"), "{broken", "坏文件一个字节不动")
+        P.set_secret(self.me, "a", "k1", "a1-again")   # a 的目录第一轮已经清掉，这里是新项目 a 自己新配的
+        self.assertEqual(P.merge(self.me, "a", "b"), ["k1->a/k1-2"], "摘掉出处以后再并：同名的改名保留，不当成迁过的跳掉")
+        self.assertEqual([P.get_secret(self.me, "b", k) for k in ("a/k1", "a/k1-2")], ["a1", "a1-again"])
+        self.assertEqual(P.merge(self.me, "a", "b"), [], "这一轮再敲一遍还是这一条，不生成 a/k1-3")
+
     def test_health_reports_a_broken_root_and_names_a_project_dir_taken_by_a_file(self):
         """根目录坏了所有项目都受影响，/status 要看得到：根目录是普通文件、软链接、读不出，都报 (project-secrets, 原因和修法)，不带密钥值；
         根目录不在是没配过，健康。目录的位置上是个普通文件（根目录、单个项目的都一样）：说的是“不是目录”，不误报 chmod 700。"""

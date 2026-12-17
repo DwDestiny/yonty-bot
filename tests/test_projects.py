@@ -1859,6 +1859,42 @@ class ProjectSecretHooksTest(Base):
         self.assertIn('shop-admin', msg, '回执点名坏的是哪个旧短名')
         self.assertEqual(self.snap(), before, 'projects.json、权限规则、密钥文件一个字都不改')
 
+    def test_merge_again_after_split_with_a_reused_old_name_keeps_the_new_secrets(self):
+        """merge -> split -> 旧短名复用成新项目、配同名密钥 -> 再 merge：目标留着原来那条，新项目的新值改名留作 <源>/<名>，不当成上一轮迁过的跳掉。"""
+        shop, admin = self.pair()
+        P = self.t.psecrets
+        self.secret('shop-admin', 'k1', 'OLD-VALUE')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.meta(self.t, 'shop')['k1'].get('from'), 'shop-admin', '前提：并进来的条目记着出处')
+        ok, msg = self.project_cmd(do='split', project='shop', source='shop-admin', repo=admin, confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertNotIn('from', P.meta(self.t, 'shop')['k1'], '拆开以后这一条算 shop 自己的，出处摘掉')
+        self.secret('shop-admin', 'k1', 'NEW-VALUE')
+        self.assertEqual(self.exact('shop-admin'), ['k1'], '前提：新项目的密钥落在它自己的目录')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.get_secret(self.t, 'shop', 'k1'), 'OLD-VALUE', '目标原来那条留着')
+        self.assertEqual(P.get_secret(self.t, 'shop', 'shop-admin/k1'), 'NEW-VALUE', '新项目配的新值改名保留，一个字不丢')
+        self.assertEqual(self.exact('shop'), ['k1', 'shop-admin/k1'])
+        self.assertIsNone(self.exact('shop-admin'))
+        self.assertIn('k1->shop-admin/k1', msg, '回执带改名记录')
+        for value in ('OLD-VALUE', 'NEW-VALUE'): self.assertNotIn(value, msg, '回执零明文')
+
+    def test_merge_reports_undeletable_source_dir_as_merged_not_stuck(self):
+        """目标已经写好、只是源目录没删净（里面留着主人自己的东西）：回执说“已并进、源目录没删净”，不说“没并进”。"""
+        shop, admin = self.pair()
+        P = self.t.psecrets
+        self.secret('shop-admin', 'k1', 'V-ADMIN')
+        (self.root / 'shop-admin' / 'notes.txt').write_text("owner's own file", encoding='utf-8')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.get_secret(self.t, 'shop', 'k1'), 'V-ADMIN', '目标已经写入')
+        self.assertEqual((self.root / 'shop-admin' / 'notes.txt').read_text(encoding='utf-8'), "owner's own file", '主人自己的东西不动')
+        self.assertIn('旧短名 shop-admin 的密钥已并进 shop，但源密钥目录没删净', msg)
+        self.assertNotIn('没并进', msg, '已经并进去了，不许说没并进')
+        self.assertNotIn('V-ADMIN', msg, '回执零明文')
+
     def test_withdraw_preview_lists_secret_names_only_and_cleanup_removes_dirs_and_rules(self):
         shop, admin = self.pair()
         self.secret('shop-admin', 'k1', 'V-ADMIN-ONE')
@@ -1871,8 +1907,11 @@ class ProjectSecretHooksTest(Base):
         self.rule('项目:shop', '/c')
         ok, msg = self.project_cmd(do='withdraw', project='shop')
         self.assertTrue(ok, '坏文件不阻塞预演：' + msg)
-        self.assertIn('删掉的密钥（只列名字）', msg)
+        self.assertIn('将删除的密钥（只列名字）', msg, '预演说“将删除”，不用完成后的“删掉的”')
+        self.assertNotIn('删掉的密钥', msg)
         self.assertIn('shop/k1', msg); self.assertIn('shop/k2', msg)
+        self.assertNotIn('旧短名写进 aliases', msg, '撤销是删别名，预演不许说成写进 aliases')
+        self.assertNotIn('added to aliases', msg)
         self.assertIn('项目 shop-admin 的密钥文件已损坏', msg)
         for value in ('V-ADMIN-ONE', 'V-SHOP-TWO', 'V-OLD-THREE'): self.assertNotIn(value, msg, '预演零明文')
         self.assertEqual(self.exact('shop'), ['k1', 'k2'], '预演不删')
@@ -1881,6 +1920,8 @@ class ProjectSecretHooksTest(Base):
         self.assertIsNone(self.exact('shop'))
         self.assertFalse(os.path.lexists(self.root / 'shop-admin'), '坏文件连目录一并删掉')
         self.assertEqual(self.rules(), {}, '项目和旧短名名下的“总是允许”全清')
+        self.assertIn('删掉的密钥（只列名字）：shop/k1', msg, '执行完的回执照旧说删掉了哪些')
+        self.assertNotIn('将删除的密钥', msg)
         for value in ('V-ADMIN-ONE', 'V-SHOP-TWO'): self.assertNotIn(value, msg, '回执零明文')
         self.assertNotIn('shop', self.projects())
         ok, msg = self.cmd('member', do='add', name='ShopLead2', repo=shop, intro='接管的新负责人', objective='带好 shop')
