@@ -6,9 +6,12 @@ Pos:    tests/ 下按功能放的测试（#87）
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -16,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_accept_flow import Inst  # noqa: E402
 
 WHO = ['-c', 'user.name=a', '-c', 'user.email=b@c']
+CJK = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
 def git(repo, *a):
     return subprocess.run(['git', '-C', str(repo), *a], capture_output=True, text=True)
 
@@ -51,6 +55,151 @@ class CloneTest(unittest.TestCase):
         r = self.box('git -c user.name=a -c user.email=b@c commit -q --allow-empty -m boxed && echo COMMITTED')
         self.assertIn('COMMITTED', r.stdout, r.stderr)
         return git(self.wt, 'rev-parse', 'HEAD').stdout.strip()
+
+    def executable_hook(self, repo, rel):
+        p = Path(repo) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('#!/bin/sh\nexit 0\n')
+        p.chmod(0o755)
+        return p
+
+    def spawn(self, key):
+        d = self.e.inst / 'state' / 'schedules' / ('c' + str(key))
+        d.mkdir(parents=True, exist_ok=True)
+        (d / 'scope.json').write_text(json.dumps({'read': [], 'tools': ['Bash'], 'actions': []}))
+        x = self.e.task(owner=False, schedule='proj#SC' + str(key), scope=str(d / 'scope.json'), thing='定时-proj#SC' + str(key))
+        self.t.update(x['id'], base=self.t.make_worktree(x))
+        return self.t.load(x['id'])
+
+    def done_event(self, e=None, run=None, timeout=45):
+        """真跑任务到 done（假 Claude 交回，期间服务办掉沙箱发件箱），返回 done 事件。"""
+        e = e or self.e; t = e.t; run = run or self.run_
+        box = {}
+        def go():
+            try: box['ret'] = t.run(run['id'])
+            except BaseException as exc: box['err'] = exc
+        e.b.grant(os.getpid(), {'task': run['id']})
+        try:
+            rt = threading.Thread(target=go, daemon=True); rt.start(); t0 = time.time()
+            while rt.is_alive() and time.time() - t0 < timeout:
+                t.outbox_drain(run['id']); time.sleep(0.05)
+            rt.join(5)
+            t.outbox_drain(run['id'])
+        finally:
+            e.b.ungrant(os.getpid())
+        self.assertNotIn('err', box, box.get('err'))
+        self.assertFalse(rt.is_alive(), t.events(run['id']))
+        self.assertEqual(t.load(run['id'])['status'], 'done', t.events(run['id']))
+        return next(x for x in reversed(t.events(run['id'])) if x['kind'] == 'done')
+
+    def test_done_notes_hooks_path_hooks_not_run_in_clone(self):
+        """主仓库配 .husky 且 pre-commit 可执行：独立 clone 任务有新提交时，成员正文和上级注都提醒没跑这些钩子。"""
+        self.executable_hook(self.repo, '.husky/pre-commit')
+        self.assertEqual(git(self.repo, 'config', '--local', 'core.hooksPath', '.husky').returncode, 0)
+        self.commit()
+        ev = self.done_event()
+        for part in (ev['text'], ev['note']):
+            self.assertIn('.husky/pre-commit', part)
+            self.assertIn('没有在 clone 里执行', part)
+        self.assertNotIn('你', ev['note'])
+        self.assertNotIn('服务注', ev['note'])
+
+    def test_done_notes_hooks_after_service_auto_commit(self):
+        """交回时没提交的改动由服务代交成新提交：提醒照样要出（覆盖代交这一类新提交）。"""
+        self.executable_hook(self.repo, '.husky/pre-commit')
+        self.assertEqual(git(self.repo, 'config', '--local', 'core.hooksPath', '.husky').returncode, 0)
+        (self.wt / 'auto.txt').write_text('made by member\n')
+        ev = self.done_event()
+        self.assertEqual(git(self.wt, 'log', '-1', '--format=%s').stdout.strip(), '交回时还没提交的改动（服务代交）')
+        self.assertIn('.husky/pre-commit', ev['text'])
+        self.assertIn('.husky/pre-commit', ev['note'])
+
+    def test_done_notes_default_git_hooks(self):
+        """主仓库没配 core.hooksPath：默认 .git/hooks 里的可执行 pre-commit 也要提醒。"""
+        self.executable_hook(self.repo, '.git/hooks/pre-commit')
+        self.commit()
+        ev = self.done_event()
+        for part in (ev['text'], ev['note']):
+            self.assertIn('.git/hooks/pre-commit', part)
+            self.assertIn('没有在 clone 里执行', part)
+
+    def test_no_hook_reminder_without_new_commits(self):
+        """主仓库有可执行钩子，但独立 clone 任务没有新提交：纯只读完成不提醒。"""
+        self.executable_hook(self.repo, '.husky/pre-commit')
+        self.assertEqual(git(self.repo, 'config', '--local', 'core.hooksPath', '.husky').returncode, 0)
+        ev = self.done_event()
+        blob = ev['text'] + ev.get('note', '')
+        self.assertNotIn('没有在 clone 里执行', blob)
+        self.assertNotIn('提交钩子', blob)
+
+    def test_no_hook_reminder_for_nonexecutable_or_sample_hooks(self):
+        """反例：只有 pre-commit.sample 或钩子没有可执行权限，不算本地配置了可执行提交钩子。"""
+        hook = self.repo / '.git' / 'hooks' / 'pre-commit'
+        hook.write_text('#!/bin/sh\nexit 0\n'); hook.chmod(0o644)
+        self.executable_hook(self.repo, '.git/hooks/pre-commit.sample')
+        self.commit()
+        ev = self.done_event()
+        blob = ev['text'] + ev.get('note', '')
+        self.assertNotIn('没有在 clone 里执行', blob)
+        self.assertNotIn('提交钩子', blob)
+
+    def test_no_hook_reminder_for_instance_hooks_or_dev_null(self):
+        """反例：core.hooksPath 指向本实例 hooks/git 或 /dev/null 时，不提醒。"""
+        for i, path in enumerate((str(self.e.inst / 'hooks' / 'git'), '/dev/null'), 1):
+            with self.subTest(path=path):
+                self.assertEqual(git(self.repo, 'config', '--local', 'core.hooksPath', path).returncode, 0)
+                run = self.run_ if i == 1 else self.spawn(i)
+                if i == 1: self.commit()
+                else: self.assertEqual(git(run['worktree'], *WHO, 'commit', '-q', '--allow-empty', '-m', 'next').returncode, 0)
+                ev = self.done_event(run=run)
+                blob = ev['text'] + ev.get('note', '')
+                self.assertNotIn('没有在 clone 里执行', blob)
+                self.assertNotIn('提交钩子', blob)
+
+    def test_no_hook_reminder_when_clone_runs_same_hooks_path(self):
+        """反例：独立 clone 自己也配了同一个 core.hooksPath 且目录下有可执行钩子（会跑），不再误报。"""
+        self.executable_hook(self.repo, '.husky/pre-commit')
+        self.assertEqual(git(self.repo, 'config', '--local', 'core.hooksPath', '.husky').returncode, 0)
+        self.executable_hook(self.wt, '.husky/pre-commit')
+        self.assertEqual(git(self.wt, 'config', '--local', 'core.hooksPath', '.husky').returncode, 0)
+        self.commit()
+        ev = self.done_event()
+        blob = ev['text'] + ev.get('note', '')
+        self.assertNotIn('没有在 clone 里执行', blob)
+
+    def test_hook_reminder_outside_repo_uses_hook_name_only(self):
+        """core.hooksPath 指向仓库外目录：提示里只写钩子名，不泄露仓库外父目录路径。"""
+        outside = self.e.work / 'top-secret-parent' / 'team-hooks'
+        self.executable_hook(outside, 'commit-msg')
+        self.assertEqual(git(self.repo, 'config', '--local', 'core.hooksPath', str(outside)).returncode, 0)
+        self.commit()
+        ev = self.done_event()
+        blob = ev['text'] + ev.get('note', '')
+        self.assertIn('commit-msg', blob)
+        self.assertNotIn('top-secret-parent', blob)
+        self.assertNotIn('team-hooks', blob)
+        self.assertNotIn(str(outside), blob)
+
+    def test_hook_reminder_is_english_on_english_instance(self):
+        """英文实例（language=en）：提醒为纯英文、无汉字，占位符内容一致。"""
+        e = Inst(self, cfg_patch=lambda c: c.update(language='en'))
+        t, h = e.t, e.home
+        (h / '.claude' / 'projects').mkdir(parents=True, exist_ok=True); (h / '.claude.json').write_text('{}')
+        d = e.inst / 'state' / 'schedules' / '1'; d.mkdir(parents=True)
+        (d / 'scope.json').write_text(json.dumps({'read': [], 'tools': ['Bash'], 'actions': []}))
+        x = e.task(owner=False, schedule='proj#S1', scope=str(d / 'scope.json'), thing='定时-proj#S1')
+        t.update(x['id'], base=t.make_worktree(x)); run = t.load(x['id'])
+        self.executable_hook(e.repo, '.husky/pre-commit')
+        self.assertEqual(git(e.repo, 'config', '--local', 'core.hooksPath', '.husky').returncode, 0)
+        self.assertEqual(git(run['worktree'], *WHO, 'commit', '-q', '--allow-empty', '-m', 'x').returncode, 0)
+        e.fake_state.mkdir(parents=True, exist_ok=True)
+        (e.fake_state / f'reply-{run["id"]}.txt').write_text('done', encoding='utf-8')
+        ev = self.done_event(e, run)
+        blob = ev['text'] + ev.get('note', '')
+        self.assertIn('.husky/pre-commit', blob)
+        self.assertIn('Service note', ev['text'])
+        self.assertNotIn('服务注', blob)
+        self.assertIsNone(CJK.search(blob), blob)
 
     def rev(self, repo, ref):
         return git(repo, 'rev-parse', '--verify', '-q', ref).stdout.strip()

@@ -18,7 +18,7 @@ import importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, t
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, ops, res = tk.agents, tk.fsio, tk.ops, tk.res   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["unfinished_why", "round_err_tail", "shell_box_env", "shell_boundary_gate", "swap_plan", "git_config_gate_applies", "git_config_block", "task_who", "scope_read_why", "scope_unreadable", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "run", "_run"]
+__all__ = ["unfinished_why", "round_err_tail", "shell_box_env", "shell_boundary_gate", "swap_plan", "git_config_gate_applies", "git_config_block", "task_who", "scope_read_why", "scope_unreadable", "_runtime_path", "runtime", "parse_tier", "set_runtime", "retier", "session_cmd", "advisor_env", "compact_min", "compact_due", "compact_task", "cpu_ns", "check_repo", "directive_of", "tier_label", "model_label", "exec_request_text", "stray_scopes", "unit_name", "launch", "own_peak", "mem_current", "quiet", "admit", "accept_tampered", "run_accept", "accept_out", "accept_note", "zero_agent_turn", "verify_line", "workflow_note", "first_prompt", "hook_ctrl", "private_denied", "denied_note", "attach_prompt", "mail_prompt", "mail_seen", "usage_add", "part", "part_note", "mr_note", "plan_note", "_mod_team", "run_env", "agent_events", "clone_hooks_not_run", "run", "_run"]
 
 
 def attach_prompt(t):
@@ -989,6 +989,70 @@ def scope_unreadable(t):
                  result=tk.tr("tasks.scope_unreadable.result"), next=tk.tr("tasks.scope_unreadable.next"))
 
 
+COMMIT_HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit")
+
+
+def _commit_hook_names(hooks_dir):
+    """钩子目录里存在且可执行的提交钩子名（按 COMMIT_HOOKS 的顺序）。"""
+    out = []
+    for name in COMMIT_HOOKS:
+        p = os.path.join(hooks_dir, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK): out.append(name)
+    return out
+
+
+def _hooks_path_dir(base, value):
+    """按 git 语义把 core.hooksPath 解析成目录：相对路径相对 base。"""
+    return os.path.realpath(value if os.path.isabs(value) else os.path.join(base, value))
+
+
+def clone_hooks_not_run(t):
+    """独立 clone 任务相对 base_sha 有新提交时，主仓库本地配置的提交钩子没有在 clone 里执行的那些展示名。
+    没新提交、只读/对话任务、主仓库没有可执行提交钩子、配的是本实例 hooks/git 或 /dev/null、clone 自己也配了同一套钩子时返回空表。"""
+    if not t.get("clone") or tk.is_chat_task(t): return []
+    base_sha = t.get("base_sha") or ""
+    if not base_sha: return []
+    cnt = tk.clone_git(t, "rev-list", "--count", base_sha + "..HEAD", result=True)
+    if cnt is None or cnt.returncode != 0: return []
+    count = cnt.stdout.strip()
+    if not count.isdigit() or int(count) <= 0: return []
+    repo = t.get("repo") or ""
+    if not repo or not os.path.isdir(repo): return []
+    cfg = tk.git(repo, "config", "--local", "--get", "core.hooksPath")
+    if cfg.returncode == 0 and cfg.stdout.strip():
+        raw = cfg.stdout.strip()
+        if raw == "/dev/null": return []
+        hdir = _hooks_path_dir(repo, raw)
+        if hdir == os.path.realpath(os.path.join(tk.ROOT, "hooks", "git")): return []
+        names = _commit_hook_names(hdir)
+        if not names: return []
+        ccfg = tk.clone_git(t, "config", "--local", "--get", "core.hooksPath", result=True)
+        if ccfg is not None and ccfg.returncode == 0 and ccfg.stdout.strip():
+            craw = ccfg.stdout.strip()
+            wt = t.get("worktree") or ""
+            if wt:
+                cdir = _hooks_path_dir(wt, craw)
+                if cdir == hdir: return []
+                if craw == raw and not os.path.isabs(craw) and _commit_hook_names(cdir): return []
+        repo_real = os.path.realpath(repo)
+        out = []
+        for name in names:
+            p = os.path.realpath(os.path.join(hdir, name))
+            out.append(os.path.relpath(p, repo_real) if p == repo_real or p.startswith(repo_real + os.sep) else name)
+        return out
+    if cfg.returncode not in (0, 1): return []
+    gp = tk.git(repo, "rev-parse", "--git-path", "hooks")
+    if gp.returncode != 0 or not gp.stdout.strip(): return []
+    hdir = _hooks_path_dir(repo, gp.stdout.strip())
+    wt = t.get("worktree") or ""
+    out = []
+    for name in _commit_hook_names(hdir):
+        cp = os.path.join(wt, ".git", "hooks", name) if wt else ""
+        if cp and os.path.isfile(cp) and os.access(cp, os.X_OK): continue
+        out.append(".git/hooks/" + name)
+    return out
+
+
 def _run(tid):
     """跑一轮或几轮 Claude，把进展、提问、结果写成事件。"""
     t = tk.load(tid)
@@ -1408,6 +1472,9 @@ def _run(tid):
                     if pub: text += "\n\n" + pub
                     if not tk.load(tid).get("agent_out"): tk.update(tid, agent_out="pass")
                 if (tk.load(tid) or {}).get("review"): add_note("\n\n" + tk._mod("review").post(tk._me(), tk.load(tid), review_body))   # 评审意见由服务用登记过的动作贴到合并请求上
+                if hooks := tk.clone_hooks_not_run(cur):
+                    add_note(T('\n\n（服务注：这次任务是在独立 clone 里提交的，主仓库本地配置的提交钩子（{0}）没有在 clone 里执行；合并前请在主仓库复核或手工跑一遍这些检查。）', T('、').join(hooks)),
+                             '\n\n' + T('这次任务在独立 clone 里提交，主仓库本地配置的提交钩子（{0}）没有在 clone 里执行；合并前建议在主仓库复核或手工跑一遍这些检查。', T('、').join(hooks)))
                 tk.update(tid, status="done", finished=time.time(), verify_round=0); tk.event(tid, "done", text + cat_notes(0), body=text, note=cat_notes(1))
             return
     except Exception as e:
