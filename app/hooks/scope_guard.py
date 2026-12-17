@@ -2905,28 +2905,39 @@ def _system_dirs():
     w = _wfpath()
     return tuple(getattr(w, "SYSTEM_DIRS", None) or _SYSTEM_DIRS_FALLBACK)
 
+def _shell_read_ignored(sc, cwd, cfg, inst):
+    """带范围成员的 shell 读边界最终会忽略的路径（不拒）：系统目录、凭据、私密路径、已批准读范围、箱内自有 /tmp，
+    以及箱外宿主上不存在的路径。采集 read_paths 和 shell_read_boundary_deny 拒的时候共用这一份：这些路径不能占 256 个
+    名额把真正越界的路径挤掉（否则 256 个 /tmp 或不存在的路径就能让后面的项目外路径静默放行）。"""
+    home = _cred_home()
+    sysdirs = _system_dirs()
+    in_box = os.environ.get("YB_IN_BOX") == "1"
+    tmp = _real("/tmp")
+    w = _wfpath()
+    priv_rules = w.private_rules(cfg) if w is not None else None
+    def ignored(p):
+        if not p or p == os.sep: return True
+        if any(under(p, d) for d in sysdirs): return True
+        if in_cred_dir(p, home, read=True): return True
+        if private_shape(p, cfg, inst, read=True): return True
+        if priv_rules is not None and (w.is_private(p, priv_rules) or w.named_private(p, priv_rules)): return True
+        if read_boundary_ok(p, sc, cwd, cfg): return True
+        if in_box:
+            if under(p, tmp): return True
+        elif not os.path.exists(p): return True
+        return False
+    return ignored
+
 def shell_read_boundary_deny(read_paths, sc, cwd, cfg, inst):
     """带范围成员的 shell 命令：读的路径在宿主上真存在、不在它看得到的范围里（工作树、仓库、已批准读范围、add_dirs、
     公共运行文件）也不在系统目录里，当场按 Read 同一口径拒绝并给出申请命令。只判解析器认出的读目标（写目标、说明文字、
     提交说明、安全 heredoc 正文不在里面）；宿主上不存在的路径放行让命令自己报没有这个文件（bwrap 箱内看不到宿主项目外
     文件，带 YB_IN_BOX=1 时不再按存在与否跳过，直接给出申请命令；箱内自己的 /tmp 不拦）；凭据、私密路径照旧由前面的
-    凭据/私密护栏拒，跳过去，不给申请命令也不透露它存不存在。"""
+    凭据/私密护栏拒，跳过去，不给申请命令也不透露它存不存在。忽略哪些路径只有 _shell_read_ignored 一份判法。"""
     if not read_paths: return
-    home = _cred_home()
-    sysdirs = _system_dirs()
-    in_box = os.environ.get("YB_IN_BOX") == "1"
-    w = _wfpath()
-    priv_rules = w.private_rules(cfg) if w is not None else None
+    ignored = _shell_read_ignored(sc, cwd, cfg, inst)
     for p in read_paths or ():
-        if not p or p == os.sep: continue
-        if any(under(p, d) for d in sysdirs): continue
-        if in_cred_dir(p, home, read=True): continue
-        if private_shape(p, cfg, inst, read=True): continue
-        if priv_rules is not None and (w.is_private(p, priv_rules) or w.named_private(p, priv_rules)): continue
-        if read_boundary_ok(p, sc, cwd, cfg): continue
-        if in_box:
-            if under(p, _real("/tmp")): continue
-        elif not os.path.exists(p): continue
+        if ignored(p): continue
         block(read_boundary_deny(p, sc))
 
 def read_boundary_ok(p, sc, cwd, cfg):
@@ -3048,8 +3059,7 @@ def instance_policy():
     if tool == "Bash":
         read_ok = None
         if cap == "shell.exec" and sc.get("member") and not sched and (sc.get("enforce_read") or sc.get("profile") == "scoped") and not os.environ.get("YB_SHELL_BOX"):
-            _sysdirs = _system_dirs()
-            read_ok = lambda p: any(under(p, d) for d in _sysdirs) or read_boundary_ok(p, sc, cwd, cfg)
+            read_ok = _shell_read_ignored(sc, cwd, cfg, inst)   # 最终会被忽略的路径不占 256 个 read_paths 名额，和拒绝时同一份判法
         shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"), read_ok=read_ok)
         if shell_hits["credentials"]: block(tr("scope.cred_bash"))
         if shell_hits["instance_config"] or shell_hits.get("claude_output_write"): block(tr("scope.instance_path"))

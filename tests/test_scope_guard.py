@@ -802,6 +802,37 @@ class ScopedCredentialReadTest(ScopeGuardFixture):
         self.assertIn("member --do set", out)
         self.assertIn(str(outside), out)
 
+    def test_shell_read_256_ignored_paths_do_not_fill_quota(self):
+        """最终会被读边界忽略的路径不占 256 个 read_paths 名额：256 个 /tmp 路径（箱外宿主上不存在、箱内自有）、
+        256 个宿主上不存在的路径、256 个系统目录下的路径、256 个已批准读范围里的路径，都不能把第 257 个项目外路径挤出
+        read_paths；否则钩子静默放行不给申请命令。箱内（YB_IN_BOX=1）和宿主上都验。"""
+        outside = self._outside_file("outside-lib", "after-ignored-256.md")
+        sc = json.loads(Path(self.scope["exec"]).read_text(encoding="utf-8"))
+        approved_dir = self.work / "approved-fillers"
+        approved_dir.mkdir(exist_ok=True)
+        sc["read"] = [str(approved_dir)]
+        approved_scope = self.work / "scopes" / "ignored-fillers.json"
+        approved_scope.write_text(json.dumps(sc), encoding="utf-8")
+        self.scope["ignored_fillers"] = str(approved_scope)
+        self.addCleanup(lambda: self.scope.pop("ignored_fillers", None))
+        groups = [
+            ("tmp", [f"/tmp/yb-fill-missing-{i}.txt" for i in range(256)], False, True),
+            ("host_missing", [str(self.work / "missing-fillers" / f"m{i}.txt") for i in range(256)], False, False),
+            ("system_dir", [f"/usr/lib/yb-fill-missing-{i}" for i in range(256)], False, True),
+            ("approved", [str(approved_dir / f"a{i}.txt") for i in range(256)], True, True),
+        ]
+        for label, fillers, in_host, in_box in groups:
+            scope = "ignored_fillers" if label == "approved" else "exec"
+            cmd = "cat " + " ".join(shlex.quote(x) for x in fillers + [str(outside)])
+            for boxed in (False, True):
+                if (boxed and not in_box) or (not boxed and not in_host): continue
+                with self.subTest(kind=label, in_box=boxed):
+                    rc, out = self.call("claude", "Bash", {"command": cmd}, scope=scope,
+                                        env_extra={"YB_IN_BOX": "1"} if boxed else None)
+                    self.assertEqual(rc, 2, out[-800:])
+                    self.assertIn("member --do set", out)
+                    self.assertIn(str(outside), out)
+
     def test_shell_nonexistent_and_non_read_targets_allowed(self):
         """宿主上不存在的路径照旧放行让命令自己报错；写入目标、说明文字、提交说明、安全 heredoc 里的路径、
         系统目录、工作树和已批准范围里的路径都不误拦。"""
