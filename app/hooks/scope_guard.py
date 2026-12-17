@@ -3050,6 +3050,13 @@ paths = event_paths(ti, cwd)
 
 WRITE_CAPS = {"fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook"}
 
+def shell_read_boundary_on():
+    """带范围成员的 shell 读边界要不要在钩子层判（P1b MR6）：不是定时运行、带读边界并且给了 shell.exec；
+    靠钩子把 shell 改写进 bwrap 的家（agy、Devin，带 YB_SHELL_BOX）不在这里提前按文本整拦，交给改写层挡。"""
+    return bool(cap == "shell.exec" and sc.get("member") and not sched
+                and (sc.get("enforce_read") or sc.get("profile") == "scoped")
+                and not os.environ.get("YB_SHELL_BOX"))
+
 def instance_policy():
     """实例通用路径策略。 Claude 的默认/普通任务由原生 permissions 覆盖；这里不重判，保持钩子层零变化。其余范围和 harness 先过这一层。
     凭据护栏（secfix E）排在最前，任何轮次都判（主人私聊、没带范围的任务和成员、定时运行、带范围的成员都一样）：没带范围的本来就不进沙箱，
@@ -3058,7 +3065,7 @@ def instance_policy():
     if cap in ("fs.search.content", "fs.search.path") and search_covers_home(paths): block(tr("scope.search_home"))
     if tool == "Bash":
         read_ok = None
-        if cap == "shell.exec" and sc.get("member") and not sched and (sc.get("enforce_read") or sc.get("profile") == "scoped") and not os.environ.get("YB_SHELL_BOX"):
+        if shell_read_boundary_on():
             read_ok = _shell_read_ignored(sc, cwd, cfg, inst)   # 最终会被忽略的路径不占 256 个 read_paths 名额，和拒绝时同一份判法
         shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"), read_ok=read_ok)
         if shell_hits["credentials"]: block(tr("scope.cred_bash"))
@@ -3213,7 +3220,7 @@ if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped") and cap i
 # 也不是凭据/私密/系统目录，当场按 Read 同口径拒绝（给申请命令）。
 # 靠钩子把 shell 改写进 bwrap 的家（agy、Devin，P1b MR6，进程带 YB_SHELL_BOX）不在这里按文本提前整拦，交给改写层的强边界挡；
 # 带范围成员（五家）的开工提示 tasks.scope_box_note 已写明项目外路径看不到或会被拦、要读怎么申请。
-if cap == "shell.exec" and sc.get("member") and not sched and (sc.get("enforce_read") or sc.get("profile") == "scoped") and not os.environ.get("YB_SHELL_BOX"):
+if shell_read_boundary_on():
     shell_read_boundary_deny(shell_hits.get("read_paths") or (), sc, cwd, cfg, inst)
 
 ok()

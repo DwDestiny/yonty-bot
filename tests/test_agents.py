@@ -96,6 +96,7 @@ e(event="result", result={"conversation_id": "rogue", "status": "SUCCESS", "resp
 HOOKED_AGY = r'''
 import json, os, subprocess, sys
 D = os.environ["HOOKED_DIR"]
+a = sys.argv[1:]
 sys.stdin.readline()
 e = lambda **k: print(json.dumps(k), flush=True)
 hooks = [h["command"] for g in json.load(open(os.path.join(os.getcwd(), ".agents", "hooks.json"))).values() for grp in g["PreToolUse"] for h in grp["hooks"]]
@@ -115,7 +116,10 @@ for i, (name, args) in enumerate(todo, 2):
     e(event="step_update", step_update={"step_index": i, "state": "DONE" if ran else "ERROR", "step_type": "tool", "tool_name": name, "tool_info": {"parameters": args}})
 so = {"summary": "只做了判断", "command": "true"}
 e(event="step_update", step_update={"step_index": 99, "state": "DONE", "step_type": "agent_response", "text_delta": json.dumps(so), "usage": {}})
-e(event="result", result={"conversation_id": "hooked", "status": "SUCCESS", "response": json.dumps(so)})
+res = {"conversation_id": "hooked", "status": "SUCCESS", "response": json.dumps(so)}
+schema = a[a.index("--json-schema") + 1] if "--json-schema" in a else None
+if schema: res.update(structured_output=so, json_schema=json.loads(schema))
+e(event="result", result=res)
 '''
 
 
