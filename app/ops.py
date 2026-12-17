@@ -352,9 +352,11 @@ OPS = {
     },
     "secret": {
         "who": ("task",), "now": True,
-        "args": {"do": {"choices": ("ask", "list"), "required": True, "help": ""},
-                 "project": {"help": ""}, "name": {"help": ""}, "why": {"help": ""}},
-        "help": "",
+        "args": {"do": {"choices": ("ask", "list"), "required": True, "help": "i18n:ops.secret.arg.do"},
+                 "project": {"help": "i18n:ops.secret.arg.project"},
+                 "name": {"help": "i18n:ops.secret.arg.name"},
+                 "why": {"help": "i18n:ops.secret.arg.why"}},
+        "help": "i18n:ops.secret.help",
     },
     "grant": {
         "who": ("chat", "task"), "now": True,
