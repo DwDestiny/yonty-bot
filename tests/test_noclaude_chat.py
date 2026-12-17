@@ -93,6 +93,25 @@ for line in sys.stdin:
         w({"jsonrpc": "2.0", "id": i, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 2, "outputTokens": 1}}})
 '''.replace("__EVIL_TOOLS__", EVIL_TOOLS)
 
+# 旁听的零工具单轮用的假 agy：照 2026-12-17 本机实测的 agy 1.5.32——命令行给了 --json-schema，最终事件 result.structured_output 是按 schema 出的对象
+# （response 是同一份对象的 JSON 文本，json_schema 原样带回）。FAKE_AGY_PROSE=1 演老版本：不理这个参数给的约束，只回一段散文。
+AMBIENT_AGY = r'''
+import json, os, sys
+a = sys.argv[1:]
+line = sys.stdin.readline()
+open(os.environ["FAKE_AGY_LOG"], "a").write(json.dumps({"argv": a, "cwd": os.getcwd(), "zero": os.environ.get("YB_ZERO_TOOLS"), "hook_log": os.environ.get("YB_HOOK_LOG")}) + "\n")
+msg = json.loads(line)["message"]["content"]
+e = lambda **k: print(json.dumps(k), flush=True)
+e(event="init", init={"model": a[a.index("--model") + 1]}, conversation_id="conv-amb")
+res = {"conversation_id": "conv-amb", "status": "SUCCESS", "usage": {}}
+if os.environ.get("FAKE_AGY_PROSE") == "1":
+    res["response"] = "AGY-PROSE 我觉得不用插话"
+else:
+    out = {"reply_to": "om_1", "speak": "SPEAK" in msg, "text": "AGY-AMBIENT"}
+    res["response"] = json.dumps(out) + "\n"; res["structured_output"] = out; res["json_schema"] = json.loads(a[a.index("--json-schema") + 1])
+e(event="result", result=res)
+'''
+
 
 class CleanPath:
     def hide_claude(self):
@@ -215,13 +234,61 @@ class AgyOnlyChatTest(CleanPath, TT.Base):
         self.assertIn('不支持会话压缩', st)
         self.assertIn('自动跳过', st)
 
+    def ambient_turn(self, prompt):
+        """把假 agy 换成旁听用的那个，跑一轮旁听会话（amb:）。返回 (交给 amb_parse 的文本, 假 agy 记下的调用, 起进程时的 (命令, 环境, 工作目录))。"""
+        fake = self.e.home / 'fake-agy'; fake.write_text(f'#!{sys.executable}\n' + AMBIENT_AGY); fake.chmod(0o755)
+        seen = self.spawn_spy()
+        out = self.b.run_claude_once('amb:oc_g', self.b.get_session('amb:oc_g'), prompt, False, False, 'oc_g', quiet=True)
+        return out, self.calls()[-1], seen[-1]
+
+    def test_ambient_on_agy_passes_the_schema_to_the_zero_tool_turn_and_follows_structured_output(self):
+        """agy 走 stream-json 有 structured_output：旁听开得了、交给它。命令行带 --json-schema（旁听的结构），照旧是零工具单轮
+        （不自动批准工具、不续会话、钩子拒绝一切工具）。插不插话只认最终事件里的 structured_output：speak 为真才插话、接它点名的那条；为假不出声。"""
+        self.b.AMB['enabled'] = True
+        self.assertIn('开始旁听了', self.b.ambient_cmd('oc_g', '/listen on'))
+        self.assertEqual(self.b.ambient_agent().get('agent'), 'agy', self.b.ambient_agent())
+        self.assertIn('oc_g', self.b.ambient_chats())
+        msgs = [{'message_id': 'om_1', 'content': '第一句'}, {'message_id': 'om_2', 'content': '第二句'}]
+        for mark, speaks in (('SPEAK', True), ('QUIET', False)):
+            with self.subTest(mark=mark):
+                n = len(self.e.sent)
+                out, call, (cmd, env, cwd) = self.ambient_turn(f'群聊旁听 {mark}：[om_1] 第一句\n[om_2] 第二句')
+                self.assert_zero_tool_launch([(cmd, env, cwd)], call['cwd'])
+                self.assertNotIn('--dangerously-skip-permissions', cmd, '零工具单轮不自动批准任何工具')
+                self.assertEqual(cmd[cmd.index('--json-schema') + 1], self.b.AMB_SCHEMA, '旁听的结构原样交给 --json-schema')
+                self.assertEqual(json.loads(out), {'reply_to': 'om_1', 'speak': speaks, 'text': 'AGY-AMBIENT'}, out)
+                st = {}
+                self.b.ambient_say('oc_g', msgs, st, out)
+                self.e.drain()
+                self.assertEqual(st.get('said', 0), 1 if speaks else 0, 'speak 为假不出声')
+                said = [m for _, m, c in self.e.sent[n:] if 'AGY-AMBIENT' in str(c)]
+                self.assertEqual(said, ['om_1'] if speaks else [], '插话接它点名的那条消息；不插话时群里一个字都不发')
+
+    def test_ambient_on_agy_without_structured_output_in_the_result_never_speaks_prose(self):
+        """老版本 agy 不理 --json-schema、只回一段散文：这轮不算结构化结果，交给旁听的文本是空的，散文一个字不进群（不从文字里猜插不插话）。"""
+        self.b.AMB['enabled'] = True
+        self.assertIn('开始旁听了', self.b.ambient_cmd('oc_g', '/listen on'))
+        os.environ['FAKE_AGY_PROSE'] = '1'; self.addCleanup(lambda: os.environ.pop('FAKE_AGY_PROSE', None))
+        out, call, (cmd, _, _) = self.ambient_turn('群聊旁听：[om_1] 第一句')
+        self.assertIn('--json-schema', cmd, '结构照样交给它（它不认是它的事）')
+        self.assertEqual(out, '', '没有 structured_output 就不给旁听文本')
+        self.assertIsNone(self.b.amb_parse(out))
+        st = {}
+        self.b.ambient_say('oc_g', [{'message_id': 'om_1', 'content': '第一句'}], st, out)
+        self.e.drain()
+        self.assertEqual(st.get('said', 0), 0)
+        self.assertFalse([c for _, _, c in self.e.sent if 'AGY-PROSE' in str(c)], self.e.sent)
+
     def test_ambient_auto_off_without_structured_output(self):
+        """agy 走 ACP 传输时没有 structured_output（agy acp 不认 --json-schema）：跟以前一样自动关旁听，一次都不起它。"""
+        self.t.T['agents']['agy']['transport'] = 'acp'
         self.b.AMB['enabled'] = True
         out = self.b.ambient_cmd('oc_g', '/listen on')
         self.assertIn('支持结构化输出', out)
         self.assertNotIn('oc_g', self.b.ambient_chats())
         st = self.b.status_text(self.e.ev('/status'))
         self.assertIn('旁听：已自动关闭', st)
+        self.assertEqual(self.calls(), [], '没有 structured_output 能力时不该起旁听模型')
 
     def test_retro_analysis_uses_default_retro_agent(self):
         got = self.b.retro_ask('只回答 OK', 'opus')

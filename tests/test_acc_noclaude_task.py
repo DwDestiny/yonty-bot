@@ -427,9 +427,10 @@ class NoClaudeTask(OC.Harness):
 
     # ---------- 5：独立验收没有 structured_output 能力时标未做，任务照常 ----------
     def test_accept_task_without_structured_output_capability_is_marked_not_done(self):
-        self.environment('agy')
+        # 用 devin 代表“没有 structured_output”的一家：agy 走 stream-json 起有了这个能力（官方 --json-schema），不能再代表这一类
+        self.environment('devin')
         d = self.agents_default('accept', 'proj')
-        self.assertFalse(d['ok'], 'agy 没有 structured_output，accept 用途不该选中它：' + str(d))
+        self.assertFalse(d['ok'], 'devin 没有 structured_output，accept 用途不该选中它：' + str(d))
         ref, _, _ = self.dispatch_task('要独立验收', extra=('--accept',))
         self.run_task(ref)
         text = self.visible(ref)
@@ -437,7 +438,7 @@ class NoClaudeTask(OC.Harness):
         self.assertIn('独立验收未做', text, text)
         self.assertIn('structured_output', text, text)
         self.assertNotIn('独立验收通过', text.replace('独立验收未做', ''), text)
-        self.assertEqual(self.attempt_seq(), ['agy'], self.rows())
+        self.assertEqual(self.attempt_seq(), ['devin'], self.rows())
 
     # ---------- 6：装了 Claude 的守卫 ----------
     def test_claude_installed_unspecified_task_still_uses_claude_and_detail_is_unchanged(self):
