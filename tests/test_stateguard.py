@@ -59,7 +59,7 @@ METHODS = (
 )
 
 # 当前钩子链下放行且真的写成的格子数。等式是故意的：加固减少格子时必须把数字调小；变大就是回退。SkillHub 目标加入时矩阵多 11 格，钩子侧如实多 11 个已知绕过。
-KNOWN_HOOK_BYPASSES = 95
+KNOWN_HOOK_BYPASSES = 91
 
 IN, OUT, NA, CLOUD = '进箱', '不进箱', '不适用', '云端'
 
