@@ -239,7 +239,8 @@ class TurnIsNotDeliveredTask(Base):
                 self.assertIn('不是交付任务', first, f'第一行没写明不是交付任务：\n{first}')
 
     def test_stop_and_resume_task_level(self):
-        """任务级 /stop 短名#N 与 /resume 短名#N：停对话轮不混入交付清单，停单任务不影响同项目其他任务；无参回用法与候选。"""
+        """任务级 /stop 短名#N 与 /resume 短名#N：停对话轮不混入交付清单，停单任务不影响同项目其他任务；无参回用法与候选。
+        按 #349（2026-12-18 主人废除项目级停工并由主幕僚裁定同步更新验收契约），停复工改为指定具体任务项短名#N。"""
         turn, job = self.talk(), self.e.task(title=JOB)
         other = self.e.task(title='同项目另一件')
         tref, jref, oref = turn, self.t.ref(job), self.t.ref(other)
@@ -265,7 +266,8 @@ class TurnIsNotDeliveredTask(Base):
         self.assertRegex(status, self.re(oref))
 
     def test_stop_with_only_a_turn_going_replies_usage(self):
-        """只在跟成员说话、没有交付任务时发无参 /stop、/resume：回用法和候选，不动对话轮。"""
+        """只在跟成员说话、没有交付任务时发无参 /stop、/resume：回用法和候选，不动对话轮。
+        按 #349（2026-12-18 主人废除项目级停工并由主幕僚裁定同步更新验收契约），停复工改为指定具体任务项短名#N。"""
         turn = self.talk()
         for cmd, usage in (('/stop', '/stop 短名#N'), ('/resume', '/resume 短名#N')):
             with self.subTest(cmd=cmd):
