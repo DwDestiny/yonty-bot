@@ -238,6 +238,101 @@ class Rewrite(Base):
         self.assertTrue(ok, out)
         self.assertNotIn("bwrap", cmd, "默认范围的 shell 命令不改写")
 
+    def schedule_task(self, agent):
+        """带读边界和 Bash 的定时任务：底稿 scope.json 含 read:[repo]、tools:[Read,Bash]，按产品 scheduler.fire 落 member=lead。"""
+        sch = self.t._mod("scheduler")
+        os.makedirs(sch.DIR, exist_ok=True)
+        sid = 1 + max([int(p.stem) for p in Path(sch.DIR).glob("*.json") if p.stem.isdigit()] or [0])
+        ref = f"proj#S{sid}"
+        d = Path(sch.DIR) / str(sid); d.mkdir(parents=True, exist_ok=True)
+        (d / "scope.json").write_text(json.dumps({"schedule": ref, "read": [str(self.e.repo)], "tools": ["Read", "Bash"],
+                                                  "mcp": [], "devices": [], "actions": [], "to": "主控", "repo": str(self.e.repo)},
+                                                 ensure_ascii=False), encoding="utf-8")
+        rec = {"id": sid, "ref": ref, "project": "proj", "name": "定时" + agent, "repo": str(self.e.repo),
+               "title": "定时" + agent, "brief": "跑一遍", "when": "每天 09:00", "spec": {"kind": "cron"},
+               "status": "active", "to": "主控", "agent": agent,
+               "creator": {"owner": True, "private": True, "name": "主人",
+                           "origin": {"channel": "feishu", "chat_type": "p2p", "chat_id": "oc_p", "key": "p2p:oc_p"}},
+               "created": 1}
+        (Path(sch.DIR) / f"{sid}.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        made = sch.fire(self.t, rec)
+        self.assertTrue(isinstance(made, dict) and made.get("id"), "scheduler.fire 要建出定时运行任务")
+        task = self.t.load(made["id"])
+        lead = self.t.members.lead_of(self.t._me(), "proj")
+        self.assertTrue(lead, "夹具项目要有主负责人")
+        self.assertEqual((task.get("schedule"), task.get("agent"), task.get("member")), (ref, agent, lead["name"]))
+        self.worktree(task); self.hook_log(task)
+        return task
+
+    def test_agy_and_devin_schedule_service_channel_is_not_rewritten_into_bwrap(self):
+        """T01a：带读边界和 Bash 的定时任务，服务通道带 SERVICE_MARK 不改写进 bwrap；没箱时失败关闭但服务通道照旧。"""
+        tasks_py = os.path.realpath(str(self.e.inst / "tasks.py"))
+        handback = f"python3 {shlex.quote(tasks_py)} handback --verdict blocked --evidence 'read outside denied' <<'EOF'\n读不到\nEOF"
+        for agent in ("agy", "devin"):
+            with self.subTest(agent=agent):
+                task = self.schedule_task(agent)
+                if agent == "agy":
+                    def run(cmd, env): return self.agy_shell(task, cmd, env)
+                else:
+                    def run(cmd, env): return self.devin_shell(cmd, env)
+                boxed = self.hook_env(task, self.t.shell_box(task))
+                self.assertTrue(boxed.get("YB_SHELL_BOX", "").startswith("/usr/bin/bwrap"), boxed.get("YB_SHELL_BOX", "没有改写箱"))
+                ok, cmd, out = run(handback, boxed)
+                self.assertTrue(ok, "带箱的定时任务服务通道要放行：" + out)
+                self.assertNotIn("bwrap", cmd, "服务通道命令不改写进 bwrap")
+                ok, cmd, out = run("echo ok", boxed)
+                self.assertTrue(ok, out)
+                self.assertTrue(cmd.startswith(boxed["YB_SHELL_BOX"]), "普通命令要改写进箱：" + cmd)
+                bare = self.hook_env(task)
+                self.assertNotIn("YB_SHELL_BOX", bare)
+                ok, cmd, out = run(handback, bare)
+                self.assertTrue(ok, "没有箱时服务通道照旧放行：" + out)
+                self.assertNotIn("bwrap", cmd, "服务通道命令不改写进 bwrap")
+                ok, cmd, out = run("echo ok", bare)
+                self.assertFalse(ok, "没有箱时普通命令失败关闭：" + out)
+
+    def test_scoped_agy_and_devin_safe_tasks_ops_unboxed_while_chains_file_flags_and_no_bash_stay_guarded(self):
+        """T01b：带读边界和 Bash 的 agy/Devin 成员，纯服务子命令带 SERVICE_MARK 不送进 bwrap；拼接、文件参数、排除子命令照旧入箱。"""
+        tasks_py = os.path.realpath(str(self.e.inst / "tasks.py"))
+        allowed = [
+            f"python3 {shlex.quote(tasks_py)} member --do set --name target --read /tmp/outside.txt --why 理由",
+            f"python3 {shlex.quote(tasks_py)} secret --do list",
+            f"python3 {shlex.quote(tasks_py)} secret --do ask --name billing_key --why 理由",
+            f"python3 {shlex.quote(tasks_py)} grant --file /tmp/outside.txt --why 理由",
+        ]
+        still_guarded = [
+            f"python3 {shlex.quote(tasks_py)} member --do list && echo hi",
+            f"python3 {shlex.quote(tasks_py)} secret set proj k --from-file /tmp/a",
+            f"python3 {shlex.quote(tasks_py)} mr --body-file /tmp/a",
+            "echo ok",
+        ]
+        for agent in ("agy", "devin"):
+            with self.subTest(agent=agent):
+                task, _shared = self.shell_task("T01b" + agent, agent=agent)
+                env = self.hook_env(task, self.t.shell_box(task))
+                self.assertTrue(env.get("YB_SHELL_BOX", "").startswith("/usr/bin/bwrap"), env.get("YB_SHELL_BOX", "没有改写箱"))
+                if agent == "agy":
+                    def run(cmd): return self.agy_shell(task, cmd, env)
+                else:
+                    def run(cmd): return self.devin_shell(cmd, env)
+                for cmd in allowed:
+                    with self.subTest(cmd=cmd):
+                        ok, rewritten, out = run(cmd)
+                        self.assertTrue(ok, "已放行的服务命令要放行：" + out)
+                        self.assertNotIn("bwrap", rewritten, "服务命令不改写进 bwrap：" + rewritten)
+                for cmd in still_guarded:
+                    with self.subTest(cmd=cmd):
+                        ok, rewritten, out = run(cmd)
+                        self.assertTrue((not ok) or rewritten.startswith(env["YB_SHELL_BOX"]),
+                                        "拼接/文件参数/排除子命令/普通命令仍要改写或被拒：" + out + " | " + rewritten)
+        no_bash, _shared = self.shell_task("T01b无Bash", agent="agy", tools="Read")
+        env = self.hook_env(no_bash)
+        ok, _cmd, out = self.agy_shell(no_bash, f"python3 {shlex.quote(tasks_py)} member --do set --name target --read /tmp/outside.txt --why 理由", env)
+        self.assertFalse(ok, "没有 Bash 的只读成员仍被能力白名单拒绝：" + out)
+        ok, cmd, out = self.agy_shell(no_bash, f"python3 {shlex.quote(tasks_py)} handback --verdict done <<'EOF'\n做完了\nEOF", env)
+        self.assertTrue(ok, "没有 Bash 时 handback 服务通道仍放行：" + out)
+        self.assertNotIn("bwrap", cmd, "服务通道不改写")
+
 
 class AcpPrecheck(Base):
     """句 4、5：agy 配 ACP 时的 shell 边界失败关闭。"""

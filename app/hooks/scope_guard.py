@@ -26,7 +26,7 @@ Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引�
         curl/install/sqlite3/ssh-keygen -y 这些间接读法）；粗规则说碰了凭据时默认拦，内嵌解释器代码和 awk 程序里的凭据路径不按纯文字放
         （python -c 没有 import/__import__/exec/eval/compile、~ 真的展不开是唯一例外），其余每一处也都要被新分析器认出来并归进 CRED_EXCEPTIONS 才放行，
         认不出或真读照拦。自己会话目录的 subagents/、tool-results/ 只读放行，
-        写入和原地改写照拦。超长命令（4 万字以上）只走第一层粗规则。
+        写入和原地改写照拦。超长命令（4 万字以上）只走第一层粗规则；带读边界时超长或解析失败按失败关闭，不因拆不清放行读边界。
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -323,8 +323,53 @@ def in_cred_dir(p, home=None, read=False):
         return any(q == d or q.startswith(d + os.sep) for d in external)
     return any(q == d or q.startswith(d + os.sep) for d in protected)
 
+def _instance_private(p, inst, read=False):
+    """实例里不给读的路径形状：配置、状态、日志、项目密钥、钩子，以及 releases/、current 下的代码脚本。
+    read=True 时 releases/<版本>/docs-agent、releases/<版本>/workflows 是给智能体读的产品说明和内置工作流（实例根下的同名软链指向这里），不算私密。
+    实例根目录本身和 chat-ws/、守则.md、roles/、prompts/ 这类文档/运行工作区不在这里算私密；写边界照旧由 instance_policy 的 WRITE_CAPS 按 under(p, inst) 拦。"""
+    if not inst: return False
+    root = _real(inst)
+    q = _real(str(p or ""))
+    if not q or not under(q, root): return False
+    base = os.path.basename(q)
+    if base == ".env" or base.startswith(".env."): return True
+    for name in ("config.json", "state", "logs", "project-secrets", "hooks"):
+        if under(q, os.path.join(root, name)): return True
+    rel_root = _real(os.path.join(root, "releases"))
+    cur_root = _real(os.path.join(root, "current"))
+    for base, offset in ((rel_root, 1), (cur_root, 0)):
+        if not under(q, base): continue
+        if not read: return True
+        rel = os.path.relpath(q, base)
+        segs = [] if rel == "." else rel.split(os.sep)
+        if len(segs) > offset and segs[offset] in ("docs-agent", "workflows"): return False
+        return True
+    return False
+
+def _instance_private_literal(p, inst):
+    """按词面路径判（不解软链）是不是落在实例的私密名字下。实例目录下的 .env、config.json、state、logs、project-secrets、hooks
+    是指向实例外的软链时，_instance_private 按解开的落点判就不在实例里了；读它等于读实例外，照实例边界拦。releases/current 不在这里：
+    实例根下的同名软链本来就指向实例里，脚本豁免照旧按真实路径判。"""
+    if not inst: return False
+    q = os.path.normpath(os.path.abspath(str(p or "")))
+    inside = lambda x: x == q or q.startswith(x.rstrip(os.sep) + os.sep)   # 只比词面前缀：名字本身是指向实例外的软链时 under 会把它解开
+    for root in {os.path.abspath(inst), _real(inst)}:
+        if inside(root): break
+    else: return False
+    base = os.path.basename(q)
+    if base == ".env" or base.startswith(".env."): return True
+    return any(inside(os.path.join(root, n)) for n in ("config.json", "state", "logs", "project-secrets", "hooks"))
+
+def _instance_release_script(p, inst):
+    """真实路径是不是在实例的 releases/ 或 current/ 下（解释器第一个脚本位置只豁免这里的脚本，不豁免配置、状态、凭据这些实例敏感路径）。"""
+    if not inst: return False
+    q = _real(str(p or ""))
+    root = _real(inst)
+    return any(under(q, base) for base in (os.path.join(root, "releases"), os.path.join(root, "current")))
+
 def private_shape(p, cfg, inst, read=False):
-    """实例通用护栏的私密路径形状：环境/凭据/实例状态。所有 harness 的结构化读写同判；read=True 时 ~/.claude 下的技能这类说明不算。"""
+    """实例通用护栏的私密路径形状：环境/凭据/实例里真正不给读的配置、状态、日志、密钥、钩子和 releases/current 代码（见 _instance_private）。
+    所有 harness 的结构化读写同判；read=True 时 ~/.claude 下的技能这类说明和实例 releases 里的 docs-agent/workflows 不算。"""
     base = os.path.basename(p)
     home = _real(os.path.expanduser("~"))
     if base == ".env" or base.startswith(".env."): return True
@@ -332,7 +377,7 @@ def private_shape(p, cfg, inst, read=False):
     fixed += [os.path.expanduser(x) for x in cfg.get("credential_paths") or [] if isinstance(x, str)]
     if any(under(p, x) for x in fixed): return True
     if in_cred_dir(p, home, read): return True
-    if p == os.path.join(inst, "config.json") or under(p, os.path.join(inst, "state")) or under(p, os.path.join(inst, "logs")): return True
+    if _instance_private(p, inst, read): return True
     return False
 
 def search_covers_home(paths):
@@ -640,13 +685,19 @@ def _shell_tokens(text, home):
                     if nxt in '\\"$`':
                         buf.append(_LIT_DOLLAR if nxt == "$" else nxt); i += 2; continue
                     buf.append(ch); i += 1; continue
+                if ch == "$" and s.startswith("$((", i):
+                    r = _scan_arith(s, i)
+                    if not r: raise ValueError("unclosed arithmetic expansion")
+                    inner, i = r; buf.append("\0")
+                    _masked, subs = _extract_substitutions(inner)
+                    cur_nested.extend(subs); continue
                 if ch == "$" and i + 1 < len(s) and s[i + 1] == "(":
                     r = _scan_dollar_sub(s, i)
                     if not r: raise ValueError("unclosed command substitution")
                     inner, i = r; buf.append("\0"); cur_nested.append(inner); continue
                 if ch == "`":
                     r = _scan_backtick(s, i)
-                    if not r: raise ValueError("unclosed command substitution")
+                    if not r: buf.append("`"); i += 1; continue   # 双引号正则里未配对的字面反引号（bash 本身也跑不起来）：按文字，不把整条命令拆炸
                     inner, i = r; buf.append("\0"); cur_nested.append(inner.replace("\\`", "`")); continue
                 buf.append(_LIT_TILDE if ch == "~" else ch); i += 1
             else: raise ValueError("unclosed quote")
@@ -659,6 +710,12 @@ def _shell_tokens(text, home):
             if ansi: cooked = _ansi_cooked(raw)
             cooked = cooked.replace("$", _LIT_DOLLAR)
             cur.append(cooked.replace("~", _LIT_TILDE)); started = True; i = end; continue
+        if c == "$" and s.startswith("$((", i):
+            r = _scan_arith(s, i)
+            if not r: raise ValueError("unclosed arithmetic expansion")
+            inner, i = r; cur.append("\0")
+            _masked, subs = _extract_substitutions(inner)
+            cur_nested.extend(subs); started = True; continue
         if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
             r = _scan_dollar_sub(s, i)
             if not r: raise ValueError("unclosed command substitution")
@@ -751,7 +808,9 @@ def _expand_shell_word(w, st, home, limit=_CRED_WORD_LIMIT):
         if kind == "lit":
             out = [x + val for x in out]
             continue
-        vals = (home,) if val == "HOME" else (st.get("vars") or {}).get(val)
+        if val == "HOME": vals = (home,)
+        elif val == "PWD": vals = tuple(st.get("cwds") or ()) or None
+        else: vals = (st.get("vars") or {}).get(val)
         if vals is None: return None
         vals = list(vals) or [""]
         new = []
@@ -1007,16 +1066,34 @@ def _command_local_cwds(words, bases, home, st=None):
             elif x.startswith("--chdir="): move(x.split("=", 1)[1])
             elif x.startswith("-C") and len(x) > 2: move(x[2:])
     return _uniq_paths(out)
-def _mark_resolved(hits, p, home, target, read=True, collect=True):
+def _mark_resolved(hits, p, home, target, read=True, collect=True, instance_ok=False, boundary_only=False):
     # 读落点落在凭据里才拦；写只多拦自己这次 Claude 会话的输出（只读放行），别的凭据目录写的和主线一样放行。
     if read:
         _ok = hits.get("read_ok")
-        if collect and len(hits.setdefault("read_paths", set())) < 256 and not (_ok and _ok(p)): hits["read_paths"].add(p)
+        inst = hits.get("_instance_root") or ""
+        private_inst = bool(inst) and _instance_private(p, inst, read=True)
+        if boundary_only:
+            # ls/find/tree 列目录只收路径给带范围成员和定时任务判读边界，不触发凭据/实例配置/实例边界拦截。
+            # 实例私密路径不看 read_ok 过滤，交给 shell_read_boundary_deny 首行按实例边界拒（绝不给申请命令）。
+            if collect and (private_inst or not (_ok and _ok(p))):
+                rp = hits.setdefault("read_paths", set())
+                if p not in rp:
+                    if len(rp) >= 256: hits["read_failed"] = True
+                    else: rp.add(p)
+            return
+        if private_inst:
+            if not (instance_ok and _instance_release_script(p, inst)): hits["instance_path"] = True
+        else:
+            if collect and not (_ok and _ok(p)):
+                rp = hits.setdefault("read_paths", set())
+                if p not in rp:
+                    if len(rp) >= 256: hits["read_failed"] = True
+                    else: rp.add(p)
         if in_cred_dir(p, home, read=True): hits["credentials"] = True
     elif _own_claude_output(p, home):
         hits["claude_output_write"] = True
     if target and p == target: hits["instance_config"] = True
-def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect=True):
+def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect=True, instance_ok=False, boundary_only=False):
     values = _expand_shell_word(w, st, home) if st is not None else [str(w or "")]
     if values is None:
         if hits.get("classify") and ("\0" in str(w) or re.search(r"\$(?:[A-Za-z_{]|'[A-Za-z_{])", str(w))): hits["unclassified"] = True
@@ -1026,8 +1103,9 @@ def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect
         expanded_values = [value]
         if _path_patternish(value):
             expanded_values, glob_hits = _glob_word_scan(value, cwds, home, target=target)
-            if read and glob_hits["credentials"]: hits["credentials"] = True
-            if glob_hits["instance_config"]: hits["instance_config"] = True
+            if not boundary_only:
+                if read and glob_hits["credentials"]: hits["credentials"] = True
+                if glob_hits["instance_config"]: hits["instance_config"] = True
         for expanded in expanded_values:
             s = _shell_path_text(expanded, home)
             if not s or s == "-": continue
@@ -1040,8 +1118,15 @@ def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect
                 p = _resolve_shell_path(s, base, home, need_sep=False, links=(st or {}).get("links"))
                 if p:
                     own_output = own_output or _own_claude_output(p, home)
-                    _mark_resolved(hits, p, home, target, read=read, collect=collect)
-            if read and text_hit and not own_output: hits["credentials"] = True
+                    _mark_resolved(hits, p, home, target, read=read, collect=collect, instance_ok=instance_ok, boundary_only=boundary_only)
+                # 实例里的私密名字是指向实例外的软链时，上面按解开的落点判就漏了：按词面再判一遍，不给脚本豁免。
+                if read and not boundary_only and _instance_private_literal(os.path.join(base, _literal_home(s, home)), hits.get("_instance_root")):
+                    hits["instance_path"] = True
+            if read and text_hit and not own_output and not boundary_only: hits["credentials"] = True
+def _literal_home(s, home):
+    """路径文字里的 ~ 换成家目录，其余照词面（不解软链）。"""
+    if s == "~": return home
+    return os.path.join(home, s[2:].lstrip("/")) if s.startswith("~/") else s
 def _in_claude_projects(p, home):
     root = _real(os.path.join(home, ".claude", "projects"))
     q = _real(str(p or ""))
@@ -1112,8 +1197,37 @@ def _script_text_reads(script, cwds, home, target, rx, hits, st):
             _analyze_shell_text(re.sub(r"\\(.)", r"\1", m.group(2)), _state_copy(st), home, target, rx, hits, 6)
     for m in re.finditer(r"(?:^|[\s;{}\d$/!])[rR]\s*(\.{1,2}/[^\s;}]+)", text): _mark_literal_path(hits, m.group(1), cwds, home, target, rx)   # 相对路径按当前目录算落点
     return bool(re.search(r"(?:^|[\s;{}\d$/!])[rRwW]\s*~", text) and rx.search(text.casefold()))
+def _scan_listing_args(hits, cmdword, args, cwds, home, target, rx, st=None):
+    """ls/find/tree 只列目录也读路径：跳过选项旗标，只把路径参数纳入读目标；忽略规则照旧走 _shell_read_ignored。"""
+    args = [str(x or "") for x in args]
+    if cmdword == "find":
+        i = 0
+        while i < len(args) and args[i] in ("-H", "-L", "-P"): i += 1
+        while i < len(args):
+            if args[i] == "-D" and i + 1 < len(args): i += 2; continue
+            if args[i].startswith("-O"): i += 1; continue
+            break
+        if i < len(args) and args[i] == "--": i += 1
+        roots = []
+        while i < len(args) and args[i] not in ("!", "(", ")", ",") and not args[i].startswith("-"):
+            roots.append(args[i]); i += 1
+        for w in roots or ["."]: _mark_path_word(hits, w, cwds, home, target, rx, st, boundary_only=True)
+        return
+    # 只列目录按读路径收进读边界，不触发凭据/实例拦截。ls 的 --color/--hyperlink/--classify 参数值可选（--color=auto 是一个词，
+    # 单独写时下一个词是路径不是选项值），绝不能吞下一词；这里只留必带独立参数的选项。
+    takes = {"ls": ("-I", "-w", "-T", "--ignore", "--block-size", "--format", "--time-style", "--sort", "--quoting-style", "--hide", "--indicator-style", "--tabsize", "--width"),
+             "tree": ("-L", "-P", "-I", "-o", "-H", "-T", "--filelimit", "--timefmt", "--charset", "--sort", "--filesfrom")}[cmdword]
+    i, end = 0, False
+    while i < len(args):
+        x = args[i]
+        if not end and x == "--": end = True; i += 1; continue
+        if not end and x in takes: i += 2; continue
+        if not end and x.startswith("-") and x != "-": i += 1; continue
+        _mark_path_word(hits, x, cwds, home, target, rx, st, boundary_only=True); i += 1
+
 def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read=True):
     interp = CRED_CODE_FLAGS.get(cmdword)
+    script_pending = bool(interp) and not any(any(w == f or (f.startswith("-") and w.startswith(f) and len(w) > len(f)) for f in _code_flags(cmdword)) for w in args)
     if cmdword == "make":
         takes = ("-f", "--file", "--makefile")
         for i, w in enumerate(args):
@@ -1139,7 +1253,7 @@ def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read
             pattern_option = False
             continue
         if interp and not end_options and (w in _code_flags(cmdword) or (w.startswith(interp) and len(w) > len(interp) and k == 0)):
-            take = "code"; continue
+            script_pending = False; take = "code"; continue
         if cmdword in ("tar", "make") and w in ("-C", "--directory", "--chdir"): take = "skip"; continue
         if cmdword in CRED_SEARCH and w == "-F": continue
         if w in CRED_TAKES:
@@ -1157,7 +1271,8 @@ def _scan_reader_args(hits, cmdword, args, cwds, home, target, rx, st=None, read
             continue
         first = False
         if cmdword in CRED_DEST_LAST and k == last: continue
-        _mark_path_word(hits, w, cwds, home, target, rx, st, read=read)
+        _mark_path_word(hits, w, cwds, home, target, rx, st, read=read, instance_ok=script_pending)
+        if script_pending: script_pending = False
 
 def _curl_payload_file(value, form=False):
     """curl 的数据参数里真正按文件读的那一段：-d/-F 的 @文件、-F 的 name=@文件；--data-raw/--form-string 不在这里。"""
@@ -1452,6 +1567,47 @@ def _stdin_program_kinds(before, after):
     for p in parts: _part_heads(p, 0, heads)
     return {k for k in (_stdin_program_kind(w) for w, _clean in heads) if k}
 
+def _subst_close(s, tick):
+    """s 里收尾命令替换的那个 ) 或反引号在哪（引号里的、括号嵌套里的不算）；这一行没收尾返回 None。"""
+    q, depth, i = "", 0, 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and q != "'": i += 2; continue
+        if q:
+            if c == q: q = ""
+        elif c in "'\"": q = c
+        elif tick:
+            if c == "`": return i
+        elif c == "(": depth += 1
+        elif c == ")":
+            if not depth: return i
+            depth -= 1
+        i += 1
+    return None
+
+def _subst_heredoc_line(before, after):
+    """操作符所在行切不开时，<< 是不是开在还没收尾的命令替换里（--body "$(cat <<'EOF' … EOF)"、--body "`cat <<'EOF' … EOF`"）：
+    外层引号要等正文之后才闭合。从右往左找一个到 << 都没收尾的 $( 或反引号，返回 (替换里 << 之前、之后到收尾为止的两段)；不在开着的命令替换里返回 None。"""
+    for m in reversed(list(re.finditer(r"\$\(|`", before))):
+        head, tick = before[m.end():], m.group() == "`"
+        if _subst_close(head, tick) is not None: continue   # 这个替换在 << 之前就收尾了，<< 不在它里面
+        k = _subst_close(after, tick)
+        return head, after if k is None else after[:k]
+    return None
+
+def _stdin_program_kinds_checked(before, after):
+    """_stdin_program_kinds 的受检版：返回 (程序种类, 原因)，不抛错也不吞错。操作符所在行切不开时先把操作符后面词首 # 的注释去掉再切
+    （cat > f <<'EOF' # today's log），再看 << 是不是开在命令替换里，是就只按替换里那一段认程序。都切不开返回 (set(), 原因)，调用方按失败关闭办。"""
+    strip = getattr(_wfpath(), "_without_shell_comment", None)
+    cands, err = [], "heredoc command line is not lexable"
+    if strip and strip(after, word=True) != after: cands.append((before, strip(after, word=True)))
+    inner = _subst_heredoc_line(before, after)
+    if inner: cands.append(inner)
+    for b, a in [(before, after)] + cands:
+        try: return _stdin_program_kinds(b, a), ""
+        except ValueError as e: err = str(e)
+    return set(), err
+
 def _stdin_program_kind(words):
     """一条命令（词列）是不是把标准输入当程序跑：shell（没给 -c 也没给脚本）或 python/node/perl/ruby（没给脚本/给了 -）。"""
     cmd, args = os.path.basename(words[0]).casefold(), words[1:]
@@ -1506,10 +1662,12 @@ def _scan_stdin_heredocs(hits, text, st, home, target, rx, depth=0):
     for line, body, closed, at, literal in _stdin_heredocs(text):
         named = rx.search(body.replace("${HOME}", home).replace("$HOME", home).casefold())
         if not closed and not named: continue   # 引号里的 << 也会走到这里，没提凭据路径的不用判
-        kinds = _stdin_program_kinds(*line)
+        kinds, err = _stdin_program_kinds_checked(*line)
+        prose = closed and bool(sink and sink(*line) and (literal or not re.search(r"[$`]", body)))
+        if err and not prose and _subst_heredoc_line(*line): raise ValueError(err)   # 开在命令替换里却认不出正文交给谁：交回外层失败关闭。<< 开在没闭合的引号里的不是真 heredoc，交给后面 shell 词法
         for kind in kinds: _judge_stdin_program(hits, kind, body, st, home, target, rx, depth)
         if kinds == {"python"}: judged.update(at)
-        elif not kinds and closed and sink and sink(*line) and (literal or not re.search(r"[$`]", body)):   # 同一条命令里另一个 heredoc 是程序时，写进文件、提交说明的这个没被 cut_heredocs 剥掉
+        elif not kinds and prose:   # 同一条命令里另一个 heredoc 是程序时，写进文件、提交说明的这个没被 cut_heredocs 剥掉
             judged.update(at)
             if named: hits["sightings"] += 1; _cred_exc(hits, "plain_text")
     return "\n".join(x for i, x in enumerate(str(text or "").split("\n")) if i not in judged) if judged else text
@@ -1555,6 +1713,32 @@ def _find_root_words(words, raws):
         i += 1
     return roots or ["."]
 def _find_exec_reads(words): return any(x in ("-exec", "-execdir", "-ok") and _words_may_read(words[i + 1:]) for i, x in enumerate(words[1:], 1))
+def _shell_script_index(words):
+    """sh/bash 的词列里脚本文件的位置：没有 -c 时第一个非选项参数（跳过 -o/-O/--rcfile 这类带参数的选项）。"""
+    i, takes, end = 1, {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}, False
+    while i < len(words):
+        w = str(words[i] or "")
+        if not end and w == "--": end = True; i += 1; continue
+        if not end and w in takes: i += 2; continue
+        if not end and w.startswith("-") and w != "-": i += 1; continue
+        return i
+    return None
+def _python_script_index(cmdword, words):
+    """python 等解释器的脚本文件位置：没有 -c/-m/-e 这类内嵌代码开关时第一个非选项参数（跳过 -W/-X 这类带参数的选项）。"""
+    interp = CRED_CODE_FLAGS.get(cmdword)
+    if not interp: return None
+    flags = _code_flags(cmdword)
+    if any(any(w == f or (f.startswith("-") and w.startswith(f) and len(w) > len(f)) for f in flags) for w in words[1:]): return None
+    i, takes, end = 1, {"-W", "-X", "--check-hash-based-pycs", interp}, False
+    while i < len(words):
+        w = str(words[i] or "")
+        if not end and w == "--": end = True; i += 1; continue
+        if not end and w in takes:
+            if w == interp: return None
+            i += 2; continue
+        if not end and w.startswith("-") and w != "-": i += 1; continue
+        return i
+    return None
 def _xargs_command_index(words):
     takes = ("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
              "--arg-file", "--delimiter", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
@@ -1572,7 +1756,7 @@ def _producer_path_words(word_rows, st, home):
         elif i < len(words) and words[i] == "--": i += 1
         return raws[i:]
     if cmd == "ls":
-        takes = ("-I", "--ignore", "--block-size", "--format", "--time-style", "--sort", "--color", "--quoting-style", "--hyperlink")
+        takes = ("-I", "-w", "-T", "--ignore", "--block-size", "--format", "--time-style", "--sort", "--quoting-style", "--hide", "--indicator-style", "--tabsize", "--width")
         out, i = [], 1
         while i < len(words):
             x = words[i]
@@ -1876,6 +2060,12 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
     if reader and not write_only and any(in_cred_dir(_realpath_cached(c), home, read=True) and not _own_claude_session_dir(_realpath_cached(c), home) for c in local): hits["credentials"] = True
     if cmdword == "find" and _find_exec_reads(words):
         for root in _find_root_words(words, raws): _mark_path_word(hits, root, local, home, target, rx, st)
+    if cmdword in ("sh", "bash", "dash", "zsh", "ksh") and _shell_c_command_index(words) is None:
+        si = _shell_script_index(words)
+        if si is not None and si < len(raws): _mark_path_word(hits, raws[si], local, home, target, rx, st, collect=False, instance_ok=True)   # 被执行的脚本只判拦、不收进 read_paths
+    if cmdword in CRED_CODE_FLAGS:
+        si = _python_script_index(cmdword, words)
+        if si is not None and si < len(raws): _mark_path_word(hits, raws[si], local, home, target, rx, st, collect=False, instance_ok=True)   # 被执行的脚本只判拦、不收进 read_paths
     if cmdword == "xargs" and pipe_from is not None:
         xi = _xargs_command_index(words)
         if xi < len(words) and _words_may_read(words[xi:]):
@@ -1910,6 +2100,7 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
     elif cmdword == "install": _scan_reader_args(hits, cmdword, raws[1:], local, home, target, rx, st)
     elif cmdword == "sqlite3": _scan_sqlite_db(hits, raws[1:], local, home, target, rx, st)
     elif cmdword == "ssh-keygen": _scan_ssh_keygen_reads(hits, raws[1:], local, home, target, rx, st)
+    elif cmdword in ("ls", "find", "tree"): _scan_listing_args(hits, cmdword, raws[1:], local, home, target, rx, st)
     if mutating_plain:
         for w in raws[1:]:
             if str(w or "").startswith("-"): continue
@@ -1997,23 +2188,74 @@ def _analyze_block(items, st, home, target, rx, hits, uncertain=False, depth=0):
             for j in range(len(control) - 1, -1, -1):
                 if control[j] == head: del control[j]; break
         function_pending = function_pending or head == "function"
+def _heredoc_free_safe(text):
+    """判 shell 文字前剥 heredoc 正文：先走全仓统一 heredoc_free（写文件、提交说明、tasks.py 这些收文字的）；
+    它不剥的（如 $(cat <<'EOF' … EOF) 里交给 cat 的正文），对确认不是把标准输入当程序跑、且正文不会展开命令（引号结束标记或正文无 $/反引号）的
+    heredoc 也把正文行拿掉，避免正文里的引号/反引号把 shell 词法拆炸。交给 shell/python 等程序跑的 heredoc 照旧留在文字里判。"""
+    s = _hook_failclosed.heredoc_free(text)
+    if "<<" not in s: return s
+    lines = s.split("\n")
+    drop, cut = set(), {}
+    for line, body, closed, at, literal in _stdin_heredocs(s):
+        if not closed: continue
+        kinds, err = _stdin_program_kinds_checked(*line)
+        if err or kinds: continue   # 切不开、或正文是交给程序跑的：不剥，照旧留在文字里判
+        if not literal and any(ch in body for ch in "$`"): continue
+        drop.update(at)
+        op = at.start - 1   # 开在命令替换里的连操作符一起去掉：正文没了还留着 <<EOF，后面的 shell 词法会把它认成没收尾的替换
+        if _subst_heredoc_line(*line) and lines[op].startswith(line[0]) and lines[op].endswith(line[1]) and _HEREDOC_OP.fullmatch(lines[op][len(line[0]):len(lines[op]) - len(line[1])]): cut[op] = line[0] + line[1]
+    for i, t in cut.items(): lines[i] = t
+    return "\n".join(x for i, x in enumerate(lines) if i not in drop) if drop else s
 def _analyze_shell_text(text, st, home, target, rx, hits, depth=0, uncertain=False):
     if depth > 12: raise ValueError("shell text is nested too deeply")
+    # 递归解析 $(...) 里的 inner 时也先剥 heredoc 正文：外层 heredoc_free 只剥顶层，$(cat <<'EOF' ... EOF) 的 Markdown 正文
+    # 里未配对的引号/反引号会当 shell 词法拆炸。
+    text = _heredoc_free_safe(text)
     tokens = _shell_tokens(text, home)
     items, _pos = _parse_shell_items(tokens)
     _analyze_block(items, st, home, target, rx, hits, uncertain, depth)
-def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None):
+def _text_instance_private(text, inst, target):
+    """超长/解析失败兜底用的文字扫描：命令里明确出现实例 config.json（或 .env）或私密子目录/代码路径才算实例边界；
+    只提到实例根下的普通路径（例如 python3 <inst>/tasks.py、docs-agent、守则.md）不算，避免长 tasks.py 命令误报。返回 (instance_config, instance_path)。"""
+    if not inst: return False, False
+    t, root = str(text or ""), _real(inst).rstrip(os.sep)
+    conf = bool(target and target in t)
+    hit = conf
+    fixed = ("config.json", "state", "logs", "project-secrets", "hooks")
+    pos = 0
+    while root:
+        k = t.find(root, pos)
+        if k < 0: break
+        pos = k + len(root)
+        if pos >= len(t) or t[pos] != os.sep: continue
+        m = re.match(r"[^\s'\"`;|&<>()]+", t[pos + 1:])
+        tail = m.group(0) if m else ""
+        first, rest = (tail.split(os.sep, 1) + [""])[:2]
+        if first in fixed or first == ".env" or first.startswith(".env."):
+            hit = True
+        elif first in ("releases", "current"):
+            parts = rest.split(os.sep) if rest else []
+            if first == "releases": parts = parts[1:] if parts else []
+            if not parts or parts[0] not in ("docs-agent", "workflows"): hit = True
+    return conf, hit
+def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None, instance_root=""):
     home, names = _cred_home(), _cred_home_names()
     rx, text = _cred_rx(home, names), str(cmd or "")
     target = _real(instance_config) if instance_config else ""
+    inst = _real(instance_root) if instance_root else (os.path.dirname(target) if target else "")
     coarse = shell_reads_credentials(text, cwd)
     def failclosed():
+        ic, ip = _text_instance_private(text, inst, target)
         return {"credentials": bool(coarse or rx.search(text.casefold())),
-                "instance_config": bool(target and target in text), "claude_output_write": False, "read_paths": []}
+                "instance_config": ic, "instance_path": ip,
+                "claude_output_write": False, "read_paths": [], "read_failed": True}
     if len(text) > 40000:
-        return {"credentials": bool(coarse), "instance_config": bool(target and target in text), "claude_output_write": False, "read_paths": []}
-    hits = {"credentials": False, "instance_config": False, "claude_output_write": False, "classify": bool(coarse),
-            "sightings": 0, "unclassified": False, "exc": set(), "read_paths": set()}
+        ic, ip = _text_instance_private(text, inst, target)
+        return {"credentials": bool(coarse), "instance_config": ic,
+                "instance_path": ip, "claude_output_write": False, "read_paths": [], "read_failed": True}
+    hits = {"credentials": False, "instance_config": False, "instance_path": False, "claude_output_write": False,
+            "classify": bool(coarse), "sightings": 0, "unclassified": False, "exc": set(), "read_paths": set(),
+            "read_failed": False, "_instance_root": inst}
     if read_ok is not None: hits["read_ok"] = read_ok
     try:
         st = _cwd_state(cwd)
@@ -2021,29 +2263,71 @@ def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None):
     except (ValueError, RecursionError): return failclosed()
     cred = hits["credentials"] or (hits["unclassified"] or hits["sightings"] == 0) if coarse else hits["credentials"]
     return {"credentials": bool(cred), "instance_config": hits["instance_config"],
-            "claude_output_write": hits["claude_output_write"], "read_paths": sorted(hits.get("read_paths") or ())}
+            "instance_path": bool(hits.get("instance_path")), "claude_output_write": hits["claude_output_write"],
+            "read_paths": sorted(hits.get("read_paths") or ()), "read_failed": bool(hits.get("read_failed"))}
 PATH_RULE_CAPS = {
     "fs.read.file", "fs.read.notebook", "fs.search.content", "fs.search.path", "fs.search.list",
     "fs.write.file", "fs.edit.file", "fs.edit.file_multi", "fs.edit.notebook",
 }
 
+def _scan_arith(s, start):
+    """扫算术展开 $(( … ))：从 start 处的 $(( 开始，返回 (内部表达式, 结束下标)；括号配不平返回 None。
+    算术表达式里的普通括号按层数配对，结尾是第 0 层上的 ))，不把其中的 (( 当子命令解析。"""
+    depth, j = 0, start + 3
+    while j < len(s):
+        c = s[j]
+        if c == "\\": j += 2; continue
+        if c == "(": depth += 1; j += 1; continue
+        if c == ")":
+            if depth == 0:
+                if j + 1 < len(s) and s[j + 1] == ")": return s[start + 3:j], j + 2
+                return None
+            depth -= 1; j += 1; continue
+        j += 1
+    return None
+
+def _skip_heredoc_body(s, j):
+    """j 指向 << 操作符：跳过整段 heredoc 正文（行首到结束标记行尾），返回结束标记之后的扫描位置；没有结束标记返回 None。"""
+    m = _HEREDOC_OP.match(s, j)
+    if not m: return None
+    dash, term = m.group(1), m.group(3) or m.group(5)
+    nl = s.find("\n", m.end())
+    if nl < 0: return None
+    k = nl + 1
+    while k <= len(s):
+        e = s.find("\n", k)
+        line = s[k:] if e < 0 else s[k:e]
+        if (line.lstrip("\t") if dash else line) == term: return len(s) if e < 0 else e + 1
+        if e < 0: return None
+        k = e + 1
+    return None
 def _scan_dollar_sub(s, start):
-    depth, quote, esc = 1, "", False
-    for j in range(start + 2, len(s)):
+    depth, quote, esc, j = 1, "", False, start + 2
+    while j < len(s):
         c = s[j]
         if esc:
-            esc = False; continue
+            esc = False; j += 1; continue
         if c == "\\" and quote != "'":
-            esc = True; continue
+            esc = True; j += 1; continue
         if quote:
             if c == quote: quote = ""
-            continue
+            j += 1; continue
         if c in ("'", '"'):
-            quote = c; continue
-        if c == "(": depth += 1
-        elif c == ")":
+            quote = c; j += 1; continue
+        if s.startswith("$((", j):
+            r = _scan_arith(s, j)
+            if not r: return None
+            _inner, j = r; continue
+        if s.startswith("<<", j) and not s.startswith("<<<", j):
+            nxt = _skip_heredoc_body(s, j)
+            if nxt is None: return None
+            j = nxt; continue
+        if c == "(": depth += 1; j += 1; continue
+        if c == ")":
             depth -= 1
             if depth == 0: return s[start + 2:j], j + 1
+            j += 1; continue
+        j += 1
     return None
 
 def _scan_backtick(s, start):
@@ -2707,10 +2991,10 @@ def shell_qualifier_miss(sc, cmd, raw=None, cwd=None):
     """范围-工具只给了带限定的 shell（Bash(git:*)，没有不带限定的 Bash）时，返回 (第一个不匹配的词, 切不开的原因)；匹配两个都空。
     名单里有整个 Bash、或者没有限定时不用核。限定里判不了的写法（空限定、通配）不猜；命令不是一条简单命令也不猜：整条不放（第一个返回 ?）。
     cmd 是剥掉 heredoc 正文后的（wfpath.cut_heredocs，和别的护栏同一份）；剥不动（没有结束标记、bash 会展开、多行引号）按判不清整条不放。"""
-    if raw is not None and raw == cmd and re.search(r"<<-?[\'\"]?[A-Za-z_]", raw): return "?", "heredoc"
     pc = _pc()
     state = pc.shell_scope_rules(sc.get("tools")) if pc else {"whole": False, "qualified": []}
     if state["whole"] or not state["qualified"]: return "", ""
+    if raw is not None and raw == cmd and re.search(r"<<-?[\'\"]?[A-Za-z_]", raw): return "?", "heredoc"
     rules = [(spec, _spec_parts(spec)) for spec in state["qualified"]]
     judgeable = [(spec, parts) for spec, parts in rules if parts]
     if not judgeable: return "?", ""
@@ -2885,8 +3169,11 @@ SERVICE_MARK = "yb-service-control"   # 放行时交给适配器的标记：这�
 RUNTIME_PUBLIC = tuple(getattr(_wfpath(), "RUNTIME_PUBLIC", ()))
 
 def needs_shell_box():
-    """这份范围要不要 shell 读边界（P1b MR6）：非 Claude、不是定时运行、带读边界并且给了 shell.exec。默认范围、只为搭沙箱的范围、形状不对的不要。"""
-    if not harness or sched or sc.get("profile") == "default" or sc.get("caps") == "*": return False
+    """这份调用要不要 shell 读边界（P1b MR6）：Claude 不要；服务写了 YB_SHELL_BOX 就要（跟 agents.shell_boundary_required 单一真源一致，
+    定时任务同样带这个箱）；否则按范围判：非 Claude、不是默认范围、带读边界并且给了 shell.exec。只为搭沙箱的范围、形状不对的不要。"""
+    if not harness: return False
+    if str(os.environ.get("YB_SHELL_BOX") or "").strip(): return True
+    if sc.get("profile") == "default" or sc.get("caps") == "*": return False
     try: caps = set(scope_caps(sc))
     except ValueError: return True   # 范围的能力读不出：按要边界算（失败关闭），下面的能力白名单同样什么都不放
     return "shell.exec" in caps and bool(sc.get("profile") == "scoped" or sc.get("enforce_read") or sc.get("read"))
@@ -2920,6 +3207,7 @@ def _shell_read_ignored(sc, cwd, cfg, inst):
         if any(under(p, d) for d in sysdirs): return True
         if in_cred_dir(p, home, read=True): return True
         if private_shape(p, cfg, inst, read=True): return True
+        if inst and under(p, inst) and not _instance_private(p, inst, read=True): return True   # 实例里的合法可读文档/运行工作区
         if priv_rules is not None and (w.is_private(p, priv_rules) or w.named_private(p, priv_rules)): return True
         if read_boundary_ok(p, sc, cwd, cfg): return True
         if in_box:
@@ -2928,22 +3216,30 @@ def _shell_read_ignored(sc, cwd, cfg, inst):
         return False
     return ignored
 
-def shell_read_boundary_deny(read_paths, sc, cwd, cfg, inst):
+def shell_read_boundary_deny(shell_hits, sc, cwd, cfg, inst):
     """带范围成员的 shell 命令：读的路径在宿主上真存在、不在它看得到的范围里（工作树、仓库、已批准读范围、add_dirs、
     公共运行文件）也不在系统目录里，当场按 Read 同一口径拒绝并给出申请命令。只判解析器认出的读目标（写目标、说明文字、
     提交说明、安全 heredoc 正文不在里面）；宿主上不存在的路径放行让命令自己报没有这个文件（bwrap 箱内看不到宿主项目外
     文件，带 YB_IN_BOX=1 时不再按存在与否跳过，直接给出申请命令；箱内自己的 /tmp 不拦）；凭据、私密路径照旧由前面的
-    凭据/私密护栏拒，跳过去，不给申请命令也不透露它存不存在。忽略哪些路径只有 _shell_read_ignored 一份判法。"""
-    if not read_paths: return
+    凭据/私密护栏拒，跳过去，不给申请命令也不透露它存不存在。忽略哪些路径只有 _shell_read_ignored 一份判法。
+    解析失败（超长、嵌套过深）或有效读路径超过 256 个时 read_failed 为真：已经采集到的越界路径照旧逐个拒并给申请命令；
+    没有命中具体路径也按失败关闭拒绝，说明读边界拆不清请拆短命令。"""
+    shell_hits = shell_hits if isinstance(shell_hits, dict) else {}
+    read_paths = shell_hits.get("read_paths") or ()
+    if not read_paths and not shell_hits.get("read_failed"): return
     ignored = _shell_read_ignored(sc, cwd, cfg, inst)
-    for p in read_paths or ():
+    for p in read_paths:
+        if private_shape(p, cfg, inst, read=True): block(tr("scope.instance_path"))
         if ignored(p): continue
         block(read_boundary_deny(p, sc))
+    if shell_hits.get("read_failed"): block(tr("scope.read_boundary_unclear"))
 
 def read_boundary_ok(p, sc, cwd, cfg):
-    """读边界：工作目录、项目仓库、已批准的项目外读、实例级额外工作根（add_dirs）、登记的公共运行文件，以及这次会话自己的
-    Claude 后台子任务输出/工具结果。私密、凭据、实例状态在前面已经拒了。"""
+    """读边界：工作目录、项目仓库、已批准的项目外读、实例级额外工作根（add_dirs）、登记的公共运行文件、实例里的合法可读文档/工作区，
+    以及这次会话自己的 Claude 后台子任务输出/工具结果。私密、凭据、实例状态在前面已经拒了。"""
     if _own_claude_output(p, _cred_home()): return True
+    inst = instance_root(cfg) if cfg else ""
+    if inst and under(p, inst) and not _instance_private(p, inst, read=True): return True
     roots = [cwd, sc.get("repo") or ""] + list(sc.get("read") or []) + list(cfg.get("add_dirs") or []) + [_real(x) for x in RUNTIME_PUBLIC]
     return any(under(p, x) for x in roots if isinstance(x, str) and x)
 
@@ -3070,12 +3366,13 @@ def instance_policy():
         read_ok = None
         if shell_read_boundary_on():
             read_ok = _shell_read_ignored(sc, cwd, cfg, inst)   # 最终会被忽略的路径不占 256 个 read_paths 名额，和拒绝时同一份判法
-        shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"), read_ok=read_ok)
+        shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"), read_ok=read_ok, instance_root=inst)
         if shell_hits["credentials"]: block(tr("scope.cred_bash"))
-        if shell_hits["instance_config"] or shell_hits.get("claude_output_write"): block(tr("scope.instance_path"))
+        if shell_hits["instance_config"] or shell_hits.get("instance_path") or shell_hits.get("claude_output_write"): block(tr("scope.instance_path"))
     if not paths: return shell_hits
     read = cap in ("fs.read.file", "fs.search.content", "fs.search.path") or tool in ("Read", "Grep", "Glob", "LS")
     if any(private_shape(p, cfg, inst, read) for p in paths): block(tr("scope.instance_path"))
+    if read and any(_instance_private_literal(p, inst) for p in literal_paths(cwd)): block(tr("scope.instance_path"))   # 实例里的私密名字是指向实例外的软链：paths 已解开软链，按原样路径拦
     if not read and any(in_cred_dir(p) for p in literal_paths(cwd)): block(tr("scope.instance_path"))   # 技能常是软链：落点在外面，写的还是智能体以后照做的说明
     if cap in WRITE_CAPS or tool in WRITE:
         if fetch_ext_hit(cwd): block(tr("scope.fetch_ext_write"))
@@ -3121,36 +3418,55 @@ if is_internal(cap):
 # 不许接别的命令、管道、替换。定时运行本来就在沙箱里，放的也只是往发件箱写一行。
 # history（看自己名下任务的历史）同样放行：只读，由服务从任务记录里取，命令里只带任务编号；换智能体后的交接提示让成员用它，范围里没有 Bash 也要能跑。
 CTRL_OPS = ("handback", "progress", "ask", "handover", "send", "inbox", "history", "help")
+# 纯服务通道的其余子命令（T01b）：带范围又给了 Bash 的 agy/Devin 成员或定时任务跑这些只在箱外读本实例服务数据，
+# 通过全部能力/凭据/边界检查后带 SERVICE_MARK 放行、不送进 --tmpfs 的 bwrap。明确排除 upgrade、run、mr、attach、trigger、act、do、diag、res。
+SERVICE_OPS = ("member", "grant", "secret", "fetch", "need", "tree", "chatlog", "docs", "board", "line",
+               "project", "dispatch", "instruct", "plan", "task", "skillhub", "agents", "schedule", "watch")
+SERVICE_FILE_FLAGS = ("--from-file", "--body-file", "--secret-file")   # 箱外不认：绝不读任意本地文件
 # 不加引号的词：第一个字符不能是 #，后面可以带（任务编号写成 短名#N；bash 里词中间的 # 不是注释，词首的才是，所以词首的照旧不认）
 WORD = r"""(?:'[^'\n]*'|"[^"$`\\\n]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#](?:[^\s'"$`\\;&|<>(){}*?\[\]!]|#)*)"""
 HEAD = re.compile(r"\s*(?:cd\s+(" + WORD + r")\s*&&\s*)?python3\s+(" + WORD + r")\s+(" + "|".join(CTRL_OPS) + r")((?:\s+" + WORD + r")*)"
                   r"(?:\s*<<(-?)\s*(['\"])(\w+)\6)?\s*")
+SERVICE_HEAD = re.compile(r"\s*(?:cd\s+(" + WORD + r")\s*&&\s*)?python3\s+(" + WORD + r")\s+(" + "|".join(SERVICE_OPS) + r")((?:\s+" + WORD + r")*)"
+                        r"(?:\s*<<(-?)\s*(['\"])(\w+)\6)?\s*")
 
 def _unq(w): return w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w
 
-def _one(line, cwd):
-    """一行是不是一条本实例 tasks.py 的通道命令。是就返回 (heredoc 结束标记或 "", 是不是 <<-, 这行之后 shell 所在的目录)，不是返回 None。"""
-    m = HEAD.fullmatch(line)
+def _one(line, cwd, head=HEAD):
+    """一行是不是一条本实例 tasks.py 的通道命令（head 是通道名单那一份逐行全匹配正则）。
+    是就返回 (heredoc 结束标记或 "", 是不是 <<-, 这行之后 shell 所在的目录, 参数原文)，不是返回 None。"""
+    m = head.fullmatch(line)
     if not m: return None
     here = os.path.dirname(os.path.dirname(_real(__file__)))   # 钩子在实例的 hooks/ 下，tasks.py 在它上一层
     base = os.path.join(cwd, os.path.expanduser(_unq(m.group(1)))) if m.group(1) else cwd   # cd 之后的行在新目录里跑
     p = os.path.expanduser(_unq(m.group(2)))
     if os.path.basename(p) != "tasks.py" or _real(os.path.join(base, p)) != _real(os.path.join(here, "tasks.py")): return None
-    return m.group(7) or "", bool(m.group(5)), base
+    return m.group(7) or "", bool(m.group(5)), base, m.group(4) or ""
 
-def control_cmd(cmd, cwd):
-    """整条 Bash 只由通道命令组成（可以几条连着写，各带各的 heredoc；实测模型常把交回和交接写在同一次里）。"""
+def _only_lines(cmd, cwd, head, bad_flags=()):
+    """整条 Bash 只由 head 认的命令组成（可以几条连着写，各带各的 heredoc）；参数词命中 bad_flags 开头的一律不认。"""
     lines, i, n, cwd = (cmd or "").split("\n"), 0, 0, cwd or os.getcwd()
     while i < len(lines):
         if not lines[i].strip(): i += 1; continue
-        r = _one(lines[i], cwd)
+        r = _one(lines[i], cwd, head)
         if r is None: return False
-        (term, dash, cwd), n, i = r, n + 1, i + 1
+        term, dash, cwd, args = r
+        if bad_flags and any(_unq(w).startswith(bad_flags) for w in re.findall(WORD, args)): return False
+        n, i = n + 1, i + 1
         if term:   # 跟 bash 一样：结束标记得独占一整行，只有 <<- 能在前面有制表符
             while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != term: i += 1
             if i == len(lines): return False   # 没有结束标记：后面的都会被当成标准输入以外的东西，不认
             i += 1
     return n > 0
+
+def control_cmd(cmd, cwd):
+    """整条 Bash 只由通道命令组成（可以几条连着写，各带各的 heredoc；实测模型常把交回和交接写在同一次里）。"""
+    return _only_lines(cmd, cwd, HEAD)
+
+def service_cmd(cmd, cwd):
+    """整条 Bash 只由本实例 tasks.py 的纯服务通道子命令组成（可选 cd <WORD> &&、可选带引号结束标记的 heredoc，逐行全匹配）：
+    严禁 ; && || | 重定向、命令替换、$VAR、通配符；参数里带 --from-file/--body-file/--secret-file 的一律不认，箱外命令绝不读任意本地文件。"""
+    return _only_lines(cmd, cwd, SERVICE_HEAD, SERVICE_FILE_FLAGS)
 
 # 非 Claude 的四家：角色禁用的能力盖住这次调用，排在放行服务通道命令之前（#199）。角色禁用 shell 时五家一律连通道命令也拦：
 # Claude Code 的原生 --disallowedTools 带着 Bash，整个工具发不出去；agy、Devin、Pi 的适配器进护栏之前就按角色拒；ZCode 在这里判。
@@ -3224,6 +3540,6 @@ if paths and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sched) 
 # 靠钩子把 shell 改写进 bwrap 的家（agy、Devin，P1b MR6，进程带 YB_SHELL_BOX）不在这里按文本提前整拦，交给改写层的强边界挡；
 # 带范围成员（五家）的开工提示 tasks.scope_box_note 已写明项目外路径看不到或会被拦、要读怎么申请。
 if shell_read_boundary_on():
-    shell_read_boundary_deny(shell_hits.get("read_paths") or (), sc, cwd, cfg, inst)
+    shell_read_boundary_deny(shell_hits, sc, cwd, cfg, inst)
 
-ok()
+ok(SERVICE_MARK if tool == "Bash" and needs_shell_box() and service_cmd((data.get("tool_input") or {}).get("command", ""), data.get("cwd")) else "")

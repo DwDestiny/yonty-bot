@@ -670,6 +670,16 @@ class ScopedCredentialReadTest(ScopeGuardFixture):
     def shell_call(self, harness, native, key, cmd, scope="exec"):
         return self.call(harness, native, {key: cmd}, scope=scope, env_extra=self.shell_env(harness))
 
+    def raw_scope_call(self, native, args, scope="exec"):
+        """直接跑 scope_guard.py（不经 agent_hook 里排在它前面的别的护栏），单独核对这一层的判定。"""
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "LANG": "C.UTF-8", "FCB_OWNER": "1",
+               "FCB_CONFIG": str(self.config), "YB_HOOK_LOG": str(self.hook_log)}
+        if scope: env["FCB_SCOPE"] = self.scope[scope]
+        data = {"hook_event_name": "PreToolUse", "tool_name": native, "tool_input": args, "cwd": str(self.repo)}
+        r = subprocess.run([sys.executable, str(self.inst / "hooks" / "scope_guard.py")], input=json.dumps(data),
+                           capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=40)
+        return r.returncode, r.stdout + r.stderr
+
     def _outside_file(self, *parts):
         p = self.work.joinpath(*parts)
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -908,6 +918,279 @@ class ScopedCredentialReadTest(ScopeGuardFixture):
         rc, out = self.call("claude", "Bash", {"command": "cat " + shlex.quote(str(outside))}, scope="approved")
         self.assertEqual(rc, 0, out[-500:])
 
+
+    def test_shell_long_or_unparseable_commands_fail_closed_read_boundary(self):
+        """超长（>40000）或解析异常的 shell 命令：读边界拆不清就失败关闭，不静默放行，也不给具体路径的申请命令。"""
+        outside = self._outside_file("outside-lib", "long-outside.md")
+        long_cmd = "echo " + "x" * 40050 + "; cat " + shlex.quote(str(outside))
+        rc, out = self.call("claude", "Bash", {"command": long_cmd}, scope="exec")
+        self.assertEqual(rc, 2, out[-800:])
+        self.assertIn("读边界无法拆清", out)
+        self.assertNotIn("member --do set", out)
+        rc, out = self.call("claude", "Bash", {"command": "echo '"}, scope="exec")
+        self.assertEqual(rc, 2, out[-800:])
+        self.assertIn("读边界无法拆清", out)
+        self.assertNotIn("member --do set", out)
+        rc, out = self.call("claude", "Bash", {"command": "echo hi; cat " + shlex.quote(str(self.repo / "a.txt"))}, scope="exec")
+        self.assertEqual(rc, 0, out[-500:])
+
+    def test_shell_read_path_hits_reports_read_failed_on_parse_and_256_overflow(self):
+        """_shell_read_path_hits 的 read_failed：正常为 False；超长、解析异常、257 个有效读路径溢出 256 槽位为 True。"""
+        many = self.work / "outside-many"
+        many.mkdir(exist_ok=True)
+        files = []
+        for i in range(257):
+            f = many / ("file%d.txt" % i)
+            f.write_text("x\n", encoding="utf-8")
+            files.append(str(f))
+        overflow = "cat " + " ".join(shlex.quote(x) for x in files)
+        worker = r'''
+import io, json, os, sys
+req = json.load(sys.stdin)
+src = open(req["source"], encoding="utf-8").read()
+head = src[:src.index("sched, path = os.environ.get")]
+sys.stdin = io.StringIO(json.dumps(req["hook"]))
+ns = {"__file__": req["source"], "__name__": "sg_read_failed_worker"}
+sys.path.insert(0, req["hooks"])
+exec(compile(head, req["source"], "exec"), ns)
+out = []
+for c in req["commands"]:
+    h = ns["_shell_read_path_hits"](c, req["cwd"], instance_config=req["inst"])
+    out.append([bool(h.get("read_failed")), len(h.get("read_paths") or ())])
+print(json.dumps(out))
+'''
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "LANG": "C.UTF-8"}
+        req = {"source": str(ROOT / "app" / "hooks" / "scope_guard.py"), "hooks": str(ROOT / "app" / "hooks"),
+               "cwd": str(self.repo), "inst": str(self.config),
+               "hook": {"tool_name": "Read", "tool_input": {}, "cwd": str(self.repo)},
+               "commands": ["cat " + shlex.quote(str(self.repo / "a.txt")), "echo " + "x" * 40050 + "; cat a.txt",
+                            "echo '", overflow]}
+        r = subprocess.run([sys.executable, "-c", worker], input=json.dumps(req), capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        results = json.loads(r.stdout)
+        self.assertEqual(results[0], [False, 1])
+        self.assertEqual(results[1], [True, 0])
+        self.assertEqual(results[2], [True, 0])
+        self.assertEqual(results[3], [True, 256])
+
+    def test_shell_pwd_expands_to_current_cwd_for_read_boundary(self):
+        """带范围成员 shell 里 $PWD 按当前 cwd 展开：$PWD/../outside.txt 识别为项目外读目标并拦下给申请命令；仓库内照常。"""
+        outside = self._outside_file("outside-lib", "pwd-outside.md")
+        cmd = "cat $PWD/../outside-lib/pwd-outside.md"
+        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec")
+        self.assertEqual(rc, 2, out[-800:])
+        self.assertIn("member --do set", out)
+        self.assertIn(str(outside), out)
+        sub = self.repo / "sub"; sub.mkdir(exist_ok=True)
+        self.assert_rc_table([
+            ("claude", "Bash", {"command": "cat $PWD/a.txt"}, 0),
+            ("claude", "Bash", {"command": "cd sub && cat $PWD/../a.txt"}, 0),
+        ], "仓库内 $PWD 路径不误拦", scope="exec")
+
+    def test_shell_ls_find_tree_outside_paths_denied_with_apply_command(self):
+        """ls/find/tree 的路径参数纳入读目标：项目外存在的路径拦下并给申请命令，选项旗标跳过，仓库/系统/箱内 /tmp/不存在照常。"""
+        outside = self._outside_file("outside-lib", "listed.txt").parent
+        self.assert_rc_table([
+            ("claude", "Bash", {"command": "ls " + shlex.quote(str(outside))}, 2),
+            ("claude", "Bash", {"command": "ls -la " + shlex.quote(str(outside))}, 2),
+            ("claude", "Bash", {"command": "find " + shlex.quote(str(outside)) + " -type f"}, 2),
+            ("claude", "Bash", {"command": "find -L " + shlex.quote(str(outside)) + " -maxdepth 1 -type f"}, 2),
+            ("claude", "Bash", {"command": "tree -L 1 " + shlex.quote(str(outside))}, 2),
+        ], "ls/find/tree 项目外路径读目标要拦", scope="exec")
+        rc, out = self.call("claude", "Bash", {"command": "ls -la " + shlex.quote(str(outside))}, scope="exec")
+        self.assertIn("member --do set", out); self.assertIn(str(outside), out)
+        self.assert_rc_table([
+            ("claude", "Bash", {"command": "ls -la"}, 0),
+            ("claude", "Bash", {"command": "ls " + shlex.quote(str(self.public))}, 0),
+            ("claude", "Bash", {"command": "find . -name a.txt"}, 0),
+            ("claude", "Bash", {"command": "tree -L 1 ."}, 0),
+            ("claude", "Bash", {"command": "ls /etc"}, 0),
+            ("claude", "Bash", {"command": "ls " + shlex.quote(str(self.work / "missing-dir-not-there"))}, 0),
+        ], "ls/find/tree 正常列目录不误拦", scope="exec")
+        rc, out = self.call("claude", "Bash", {"command": "ls /tmp"}, scope="exec", env_extra={"YB_IN_BOX": "1"})
+        self.assertEqual(rc, 0, out[-500:])
+
+    def test_shell_instance_releases_paths_denied_as_instance_boundary_without_apply(self):
+        """实例目录软链指向 releases/ 的文件（hooks/、releases/<id>/tasks.py）按实例边界拒：不给 member --do set 申请命令；
+        运行本实例 tasks.py 命令不受影响。"""
+        rels = sorted(x for x in os.listdir(self.inst / "releases") if not x.startswith("."))
+        self.assertTrue(rels)
+        rel = self.inst / "releases" / rels[-1]
+        targets = [self.inst / "hooks" / "scope_guard.py", rel / "tasks.py"]
+        for target in targets:
+            with self.subTest(path=str(target)):
+                rc, out = self.call("claude", "Read", {"file_path": str(target)}, scope="exec")
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertIn("受实例边界保护", out); self.assertNotIn("member --do set", out); self.assertNotIn("读边界", out)
+                rc, out = self.call("claude", "Bash", {"command": "cat " + shlex.quote(str(target))}, scope="exec")
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertIn("受实例边界保护", out); self.assertNotIn("member --do set", out); self.assertNotIn("读边界", out)
+        rc, out = self.call("claude", "Bash", {"command": "python3 " + shlex.quote(str(self.inst / "tasks.py")) + " progress '普通进展'"}, scope="exec")
+        self.assertEqual(rc, 0, out[-500:])
+        rc, out = self.call("claude", "Bash", {"command": "python3 " + shlex.quote(str(self.inst / "tasks.py")) + " fetch https://example.invalid/o/r.git"}, scope="exec")
+        self.assertEqual(rc, 0, out[-500:])
+
+    def test_instance_readable_docs_workspace_and_sensitive_paths_split(self):
+        """实例里合法可读文档/运行工作区放行（Read/cat/无范围/带范围），敏感配置、状态、钩子和 releases 代码按实例边界拒且不给申请命令。"""
+        rels = sorted(x for x in os.listdir(self.inst / "releases") if not x.startswith("."))
+        rel = self.inst / "releases" / rels[-1]
+        rules = self.inst / "守则.md"; rules.write_text("规则\n", encoding="utf-8")
+        ws = self.inst / "chat-ws"; ws.mkdir(exist_ok=True); (ws / "note.txt").write_text("工作区\n", encoding="utf-8")
+        readable = [rel / "docs-agent" / "总览.md", rel / "workflows" / "开发.md", rules, ws / "note.txt", self.inst / "docs-agent" / "总览.md", self.inst / "workflows" / "开发.md"]
+        for scope in (None, "exec"):
+            for target in readable:
+                with self.subTest(scope=scope, path=str(target)):
+                    rc, out = self.call("claude", "Read", {"file_path": str(target)}, scope=scope)
+                    self.assertEqual(rc, 0, out[-500:])
+                    rc, out = self.call("claude", "Bash", {"command": "cat " + shlex.quote(str(target))}, scope=scope)
+                    self.assertEqual(rc, 0, out[-500:])
+        state_file = self.inst / "state" / "note.txt"
+        state_file.parent.mkdir(exist_ok=True); state_file.write_text("x\n", encoding="utf-8")
+        env_file = self.inst / ".env"; env_file.write_text("K=1\n", encoding="utf-8")
+        sensitive = [rel / "tasks.py", self.inst / "hooks" / "scope_guard.py", state_file, self.config]
+        for target in sensitive:
+            with self.subTest(path=str(target)):
+                for scope in (None, "exec"):
+                    rc, out = self.raw_scope_call("Read", {"file_path": str(target)}, scope=scope)
+                    self.assertEqual(rc, 2, out[-500:])
+                    self.assertIn("受实例边界保护", out); self.assertNotIn("member --do set", out)
+                    rc, out = self.raw_scope_call("Bash", {"command": "cat " + shlex.quote(str(target))}, scope=scope)
+                    self.assertEqual(rc, 2, out[-500:])
+                    self.assertIn("受实例边界保护", out); self.assertNotIn("member --do set", out)
+                rc, out = self.raw_scope_call("Bash", {"command": "ls -la " + shlex.quote(str(target))}, scope="exec")
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertIn("受实例边界保护", out); self.assertNotIn("member --do set", out)
+        for cmd in ("python3 " + shlex.quote(str(self.inst / "tasks.py")) + " progress '普通进展'",
+                    "python3 " + shlex.quote(str(rel / "tasks.py")) + " progress '普通进展'"):
+            with self.subTest(cmd=cmd):
+                rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec")
+                self.assertEqual(rc, 0, out[-500:])
+        for cmd in ("python3 " + shlex.quote(str(env_file)), "sh " + shlex.quote(str(self.config))):
+            with self.subTest(cmd=cmd):
+                rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec")
+                self.assertEqual(rc, 2, out[-500:])
+                self.assertIn("受实例边界保护", out); self.assertNotIn("member --do set", out)
+
+    def test_shell_interpreter_script_arg_not_collected_as_read_path(self):
+        """解释器/sh 的第一个脚本参数只做拦截判断、不收进 read_paths：FCB_CONFIG 指向原实例而脚本在影子实例的 new/releases/<id>/tasks.py
+        （guard_replay 影子实例），或实例的 tasks.py 软链指向实例外的代码目录时，带范围成员和定时任务执行
+        python3 <inst>/tasks.py handback/handover/member/need/help、bash ~/.claude/skills/<名>/run.sh 放行；同一条件下
+        <inst>/.env、<inst>/config.json、<inst>/state/x、~/.ssh/id_rsa 当脚本照旧按实例边界/凭据拦（rc=2，不给申请命令）。"""
+        rels = sorted(x for x in os.listdir(self.inst / "releases") if not x.startswith("."))
+        shadow = self.work / "shadow" / "new" / "releases" / rels[-1]      # 影子实例：配置仍指原实例
+        shadow.mkdir(parents=True, exist_ok=True); shutil.copy2(self.inst / "releases" / rels[-1] / "tasks.py", shadow / "tasks.py")
+        linked = self.work / "linked-inst"                                    # tasks.py 软链指向实例外的代码目录
+        linked.mkdir(exist_ok=True); (linked / "tasks.py").symlink_to(ROOT / "app" / "tasks.py")
+        (linked / "config.json").write_bytes(self.original_config)
+        for x in os.listdir(self.inst):                                        # 钩子要的其余文件照原实例
+            if x not in ("tasks.py", "config.json", "state", ".env") and not (linked / x).exists(): (linked / x).symlink_to(self.inst / x)
+        for root in (self.inst, linked):
+            (root / "state").mkdir(exist_ok=True); (root / "state" / "x").write_text("x\n", encoding="utf-8")
+            (root / ".env").write_text("K=1\n", encoding="utf-8")
+        skill = self.home / ".claude" / "skills" / "demo"; skill.mkdir(parents=True, exist_ok=True); (skill / "run.sh").write_text("echo hi\n", encoding="utf-8")
+        rows = [(self.inst, shadow / "tasks.py", {}), (linked, linked / "tasks.py", {"FCB_CONFIG": str(linked / "config.json")})]
+        for root, script, env in rows:
+            for who in ({"FCB_TASK_ID": "7"}, {"FCB_SCHEDULE": "1"}):
+                run_env = dict(env, **who)                               # 不动 rows 里的 env：定时任务那轮不带上一轮的任务号
+                q = lambda p: shlex.quote(str(p))
+                for cmd in ["python3 " + q(script) + x for x in (" handback --task a#1", " handover --task a#1", " member", " need", " help")] + ["bash " + q(skill / "run.sh")]:
+                    with self.subTest(root=str(root), who=who, cmd=cmd):
+                        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=run_env)
+                        self.assertEqual(rc, 0, out[-500:])
+                for cmd in ("python3 " + q(root / ".env"), "sh " + q(root / "config.json"), "bash -x " + q(root / "config.json"),
+                            "python3 " + q(root / "state" / "x"), "bash ~/.ssh/id_rsa", "bash -n ~/.config/foo"):
+                    with self.subTest(root=str(root), who=who, cmd=cmd):
+                        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=run_env)
+                        self.assertEqual(rc, 2, out[-500:])
+                        self.assertNotIn("member --do set", out, "实例敏感路径和凭据不给申请命令")
+
+    def test_instance_private_symlink_outside_denied(self):
+        """实例目录下的 .env、config.json 是指向实例外的软链时，按词面拦在实例边界内：解开软链后落点不在实例里，
+        只按真实路径判会放行。python3/sh 拿它当脚本、cat 读它、Read 读它都 rc=2，不给申请命令。"""
+        outside = self.work / "linked-outside"; outside.mkdir(exist_ok=True)
+        (outside / "secret.txt").write_text("K=1\n", encoding="utf-8"); (outside / "cfg.json").write_bytes(self.original_config)
+        linked = self.work / "linked-out-inst"; linked.mkdir(exist_ok=True)
+        for x in os.listdir(self.inst):                                        # 钩子要的其余文件照原实例
+            if x not in ("tasks.py", "config.json", "state", ".env") and not (linked / x).exists(): (linked / x).symlink_to(self.inst / x)
+        (linked / ".env").symlink_to(outside / "secret.txt"); (linked / "config.json").symlink_to(outside / "cfg.json")
+        env = {"FCB_CONFIG": str(linked / "config.json")}
+        for name in (".env", "config.json"):
+            q = shlex.quote(str(linked / name))
+            for cmd in ("python3 " + q, "sh " + q, "cat " + q):
+                with self.subTest(cmd=cmd):
+                    rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=env)
+                    self.assertEqual(rc, 2, out[-500:]); self.assertNotIn("member --do set", out)
+            with self.subTest(read=name):
+                rc, out = self.call("claude", "Read", {"file_path": str(linked / name)}, scope="exec", env_extra=env)
+                self.assertEqual(rc, 2, out[-500:]); self.assertNotIn("member --do set", out)
+
+    def test_shell_ls_boundary_only_and_optional_value_options(self):
+        """ls/find/tree 只收读边界：带范围成员项目外路径拦并给申请命令；--color/--hyperlink 不吞下一词；
+        无范围会话 ls ~/.config/foo、ls ~、ls ~/work/* -d 不误触凭据或实例边界。"""
+        outside = self._outside_file("outside-lib", "listed.txt").parent
+        rows = [
+            ("claude", "Bash", {"command": "ls " + shlex.quote(str(outside))}, 2),
+            ("claude", "Bash", {"command": "ls --color " + shlex.quote(str(outside))}, 2),
+            ("claude", "Bash", {"command": "ls --hyperlink " + shlex.quote(str(outside))}, 2),
+            ("claude", "Bash", {"command": "ls --color=auto " + shlex.quote(str(outside))}, 2),
+            ("claude", "Bash", {"command": "find " + shlex.quote(str(outside)) + " -type f"}, 2),
+            ("claude", "Bash", {"command": "tree " + shlex.quote(str(outside))}, 2),
+            ("claude", "Bash", {"command": "ls --color -la"}, 0),
+            ("claude", "Bash", {"command": "ls --color " + shlex.quote(str(self.repo))}, 0),
+        ]
+        self.assert_rc_table(rows, "ls/find/tree 路径按读边界拦，可选值选项不吞路径，仓库内照常", scope="exec")
+        for cmd in ("ls --color " + shlex.quote(str(outside)), "ls --hyperlink " + shlex.quote(str(outside))):
+            rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec")
+            self.assertIn("member --do set", out); self.assertIn(str(outside), out)
+        cfgd = self.home / ".config" / "yonty-seo"; cfgd.mkdir(parents=True, exist_ok=True)
+        workd = self.home / "work"; workd.mkdir(parents=True, exist_ok=True); (workd / "a.txt").write_text("x\n", encoding="utf-8")
+        self.assert_rc_table([
+            ("claude", "Bash", {"command": "ls -la ~/.config/yonty-seo/"}, 0),
+            ("claude", "Bash", {"command": "ls -la ~"}, 0),
+            ("claude", "Bash", {"command": "ls ~/work/* -d"}, 0),
+        ], "无范围会话列目录不触发凭据/实例边界", scope=None)
+
+    def test_shell_heredoc_arithmetic_and_regex_no_read_failed(self):
+        """正常命令里的 $(cat <<'EOF' ... EOF)、$((...)) 算术和双引号正则里未配对反引号不再触发 read_failed；长 tasks.py 不误报实例边界。"""
+        heredoc = "gh issue create --title 't' --body \"$(cat <<'EOF'\n含 \"孤立引号 和 `反引号\nEOF\n)\""
+        heredoc2 = "gh issue create --body \"$(cat <<'EOF'\n含\"和\\`\nEOF\n)\""
+        rg_cmd = 'rg -n "foo[\\"\'`]bar" .'
+        for cmd in (heredoc, heredoc2, "echo $((10-3))", "echo $((a-3181-i))", rg_cmd):
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw_scope_call("Bash", {"command": cmd}, scope="exec")
+                self.assertEqual(rc, 0, out[-500:])
+        long_cmd = "echo " + "x" * 40050 + "; python3 " + shlex.quote(str(self.inst / "tasks.py")) + " progress '普通进展'"
+        rc, out = self.raw_scope_call("Bash", {"command": long_cmd}, scope="exec")
+        self.assertEqual(rc, 2, out[-500:])
+        self.assertIn("读边界无法拆清", out); self.assertNotIn("受实例边界保护", out); self.assertNotIn("member --do set", out)
+
+    def test_heredoc_inside_command_substitution_judged_by_inner_program(self):
+        """操作符所在行切不开（--body "$(cat <<'EOF' … EOF)" 的外层引号、反引号替换、操作符后面带撇号的行尾注释）时，
+        按命令替换里那一段认程序：交给 cat 的正文照常放行，交给 python3/bash 的正文里读凭据就拦；
+        << 开在没闭合的引号里（不是真 heredoc）和写文件的照常。"""
+        cred = str(self.home) + "/.ssh/id_rsa"
+        read = "print(open(os.path.expanduser('~/.ssh/id_rsa')).read())"
+        rows = [
+            ("gh issue create --title 't' --body \"$(cat <<'EOF'\n含 \"孤立引号 和 `反引号\nEOF\n)\"", 0),
+            ("gh issue create --body \"$(cat <<'EOF'\n含 \"孤立引号 和 x\nEOF\n)\"", 0),
+            ("gh issue create --body \"$(cat $(date) <<'EOF'\nx\nEOF\n)\"", 0),
+            ("gh issue create --body \"`cat <<'EOF'\n含 \"孤立引号 和 x\nEOF\n`\"", 0),
+            ("echo \"see cat <<EOF\"\necho ~/.ssh/id_rsa", 0),
+            ("cat > n.md <<'EOF' # today's log\n提到 ~/.ssh/id_rsa\nEOF", 0),
+            ("gh issue create --title 't' --body \"$(cat <<'EOF'\n文档里提到 ~/.ssh/id_rsa，不是去读\nEOF\n)\"", 2),   # 和顶层 cat <<'EOF' 同判：不是收文字的
+            ("gh issue create --title 't' --body \"$(python3 <<'EOF'\nprint(open('" + cred + "').read())\nEOF\n)\"", 2),
+            ("gh issue create --title 't' --body \"$(python3 <<'EOF'\nimport os\n" + read + "\nEOF\n)\"", 2),
+            ("body=\"$(bash <<'EOF'\ncat ~/.ssh/id_rsa\nEOF\n)\"", 2),
+            ("gh issue create --title 't' --body \"$(cat <<'EOF' | python3\n" + read + "\nEOF\n)\"", 2),
+            ("gh issue create --body \"`cat <<'EOF' | python3\n" + read + "\nEOF\n`\"", 2),
+            ("body=\"`python3 <<'EOF'\nimport os\n" + read + "\nEOF\n`\"", 2),
+            ("python3 <<'EOF' # today's script\nimport os\n" + read + "\nEOF", 2),
+            ("cat <<'EOF' | python3 # it's fine\nimport os\n" + read + "\nEOF", 2),
+        ]
+        for cmd, want in rows:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw_scope_call("Bash", {"command": cmd}, scope="exec")
+                self.assertEqual(rc, want, out[-500:])
 
 class CredentialGuardFixture(ScopeGuardFixture):
     """凭据护栏夹具：临时 HOME 里的假凭据；不带用例，回放只借这一份。"""
