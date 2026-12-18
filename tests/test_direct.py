@@ -176,7 +176,7 @@ class RouteTest(DirectBase):
         """/STATUS、/STOP 按小写命令处理；大写拼错的 /STATU 同样给 /status 候选，都不起主控。"""
         state = self.e.inst / WELCOME
         state.parent.mkdir(exist_ok=True); state.write_text('{"done": true}', encoding='utf-8')
-        for text, want in (('/STATUS', '在跑的任务'), ('/STOP', '现在没有在干的项目')):
+        for text, want in (('/STATUS', '在跑的任务'), ('/STOP', '/stop 短名#N')):
             self.e.sent.clear(); n = len(self.e.streams)
             self.say(text)
             replies = [c for a, _, c in self.e.sent if a == 'reply']

@@ -1022,14 +1022,15 @@ class Dispatch(Base):
             self.assertFalse(rec['ok'], flag)
         self.assertEqual(self.t.inbox_items(self.made('活')['id']), [])
 
-    def test_other_project_refused_and_stop_is_respected(self):
+    def test_other_project_refused_and_task_hold_does_not_block_dispatch(self):
         other = self.e.work / 'other'; self.e.work.joinpath('other').mkdir()
         os.system(f'cd {other} && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m i')
         rec = self.go('dispatch', '--title', '串项目', '--repo', str(other), '--verify', '无', text='x')
         self.assertFalse(rec['ok']); self.assertIn('不是 proj 这个项目的', rec['error'])
-        self.b.team.set_held('proj', True)
-        rec = self.dispatch('停工中', ok=False)
-        self.assertFalse(rec['ok']); self.assertIn('停工', rec['error'])
+        held = self.e.task(project='proj', status='running', title='停住的那件')
+        self.t.pause_one_task(held, True)
+        rec = self.dispatch('别的活')
+        self.assertTrue(rec['ok'], rec)
 
     def test_outbox_path_checks_fields_too(self):
         t = self.t.load(self.cur)

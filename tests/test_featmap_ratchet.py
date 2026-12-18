@@ -193,8 +193,6 @@ PLAIN_OPS_DEFAULT_FILE = 'agent-ops.md'
 # EXTRA_REQUIRED 只登记“命令登记表的 token 收不进去、但主人地图必须单独验”的变体或结果。
 # 它不是第二张命令表：每条都要写清为什么普通 `/命令` 覆盖行挡不住。加普通命令请改 app/slash_registry.py，不要加这里。
 EXTRA_REQUIRED = {
-    'slash-stop-all': {'label': '/stop 全部', 'feature': 'slash-commands.md', 'why': '全部停工是不带项目参数的同义写法，单有 /stop 条目挡不住这个入口被漏验'},
-    'slash-resume-all': {'label': '/resume 全部', 'feature': 'slash-commands.md', 'why': '全部复工是不带项目参数的同义写法，单有 /resume 条目挡不住这个入口被漏验'},
     'upgrade-receipt': {'label': '升级回执', 'feature': 'slash-commands.md', 'why': '升级结果不是斜杠命令本身，而是事后给主人的回执；不写异常类名、说清版本和下一步'},
 }
 

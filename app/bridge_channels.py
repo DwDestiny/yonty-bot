@@ -1152,7 +1152,7 @@ def ftask_plan(ts):
         if not t: return tasks.plabel("board_outcome", "unassigned")
         s = t["status"]
         if cut and s in ("failed", "lost"): return tasks.plabel("board_outcome", "dropped")
-        if t.get("held") and s in tasks.ACTIVE: return tasks.plabel("board_outcome", "held")
+        if tasks.is_held(t) and s in tasks.ACTIVE: return tasks.plabel("board_outcome", "held")
         if s == "done": return tasks.plabel("board_outcome", "done") if tasks.accepted(t) else T('待验收')
         if s in ("failed", "lost"): return tasks.plabel("board_outcome", "not_done")
         if s in ("approved", "pending"): return tasks.plabel("board_outcome", "queued")
@@ -1175,13 +1175,13 @@ def board_rows():
     out = {}
     for t in pool:
         if tasks.is_need_root(t): continue   # 需求根只存需求，不是一件活
-        key = (len([k for k in br.BOARD.labels if k.startswith(f"{t['id']}:")]), t["status"], t.get("updated"), t.get("cost"), t.get("held"))
+        key = (len([k for k in br.BOARD.labels if k.startswith(f"{t['id']}:")]), t["status"], t.get("updated"), t.get("cost"), tasks.is_held(t))
         live = t["status"] not in ("done", "failed", "lost", "cancelled", "rejected", "expired")
         hit = br.BOARD.cache.get(t["id"])
         if hit and hit[0] == key and not live:
             rows[t["id"]] = out[t["id"]] = hit[1]; continue
         s, e = br.ftask_span(t)
-        if t.get("held") and live: st = tasks.plabel("board_outcome", "held")
+        if tasks.is_held(t) and live: st = tasks.plabel("board_outcome", "held")
         elif t["status"] == "done": st = tasks.plabel("board_outcome", "done")
         elif t["status"] in ("failed", "lost"): st = tasks.plabel("board_outcome", "not_done")
         elif t["status"] in ("cancelled", "rejected", "expired"): st = T('已取消')

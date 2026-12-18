@@ -1,0 +1,86 @@
+{
+ "stop.receipt.paused": {
+  "zh": "{ref} 停了，复工发 {bt}/resume {ref}{bt}",
+  "en": "{ref} paused; resume with {bt}/resume {ref}{bt}"
+ },
+ "stop.receipt.resumed": {
+  "zh": "{ref} 复工了。",
+  "en": "{ref} resumed."
+ },
+ "stop.receipt.already_held": {
+  "zh": "{ref} 已经停工中，没再改。",
+  "en": "{ref} is already on hold; nothing changed."
+ },
+ "stop.receipt.not_held": {
+  "zh": "{ref} 没有停工，不用复工。",
+  "en": "{ref} is not on hold; nothing to resume."
+ },
+ "stop.receipt.ended": {
+  "zh": "{ref} 已经结束，不能停工或复工。",
+  "en": "{ref} has already ended and cannot be paused or resumed."
+ },
+ "stop.other_group": {
+  "zh": "这件任务不是在本群发起的，不能在这里停工或复工。",
+  "en": "This task was not started in this group and cannot be paused or resumed here."
+ },
+ "stop.receipt.cloud_running": {
+  "zh": "{ref} 正在云端运行，停不了。",
+  "en": "{ref} is running in the cloud and cannot be paused."
+ },
+ "stop.receipt.schedule": {
+  "zh": "{ref} 是定时任务，不能这样停；用 /schedule pause 短名#SN。",
+  "en": "{ref} is a scheduled task and cannot be paused this way; use /schedule pause short-name#SN."
+ },
+ "stop.receipt.need_root": {
+  "zh": "{ref} 是需求根，请用它的子任务编号。",
+  "en": "{ref} is a need root; use one of its subtask references."
+ },
+ "stop.root.empty_pause": {
+  "zh": "需求根 {ref} 下没有可停的任务。",
+  "en": "Need root {ref} has no task to pause."
+ },
+ "stop.root.empty_resume": {
+  "zh": "需求根 {ref} 下没有可复工的任务。",
+  "en": "Need root {ref} has no task to resume."
+ },
+ "stop.root.pause_head": {
+  "zh": "需求根 {ref} 停工结果",
+  "en": "Need root {ref} pause result"
+ },
+ "stop.root.resume_head": {
+  "zh": "需求根 {ref} 复工结果",
+  "en": "Need root {ref} resume result"
+ },
+ "stop.code.already_held": {
+  "zh": "已经停工",
+  "en": "already on hold"
+ },
+ "stop.code.not_held": {
+  "zh": "没有停工",
+  "en": "not on hold"
+ },
+ "stop.code.ended": {
+  "zh": "已经结束",
+  "en": "already ended"
+ },
+ "stop.code.cloud_running": {
+  "zh": "云端运行中",
+  "en": "running in the cloud"
+ },
+ "stop.code.schedule": {
+  "zh": "定时任务",
+  "en": "scheduled task"
+ },
+ "stop.code.need_root": {
+  "zh": "需求根",
+  "en": "need root"
+ },
+ "stop.verb.pause": {
+  "zh": "停工",
+  "en": "pause"
+ },
+ "stop.verb.resume": {
+  "zh": "复工",
+  "en": "resume"
+ }
+}

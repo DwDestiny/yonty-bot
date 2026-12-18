@@ -22,7 +22,7 @@ import contextlib, hashlib, inspect, json, os, queue, re, shlex, statistics, sub
 br: object   # bridge.py 加载本模块前放进来
 acts, devices, grants, tasks, team = br.acts, br.devices, br.grants, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["needs_attribution", "pushback_lines", "member_names", "member_roster", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "speaker_name", "build_prompt", "idle_limit", "get_session", "mark_seen", "note_missed", "missed_rows", "missed_words", "missed_lines", "missed_note", "turn_done", "turn_failed", "log_row", "owner_ctx_note", "session_log", "chat_history", "chat_log", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "hold_project", "hold_all", "hold_marks", "worker", "stop_workers", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "dispatch_event", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
+__all__ = ["needs_attribution", "pushback_lines", "member_names", "member_roster", "claim_phrase", "claim_lines", "unassigned_lines", "empty_push", "someone_waiting", "session_key", "in_topic", "_ts", "fetch_context", "_line", "is_owner", "speaker_name", "build_prompt", "idle_limit", "get_session", "mark_seen", "note_missed", "missed_rows", "missed_words", "missed_lines", "missed_note", "turn_done", "turn_failed", "log_row", "owner_ctx_note", "session_log", "chat_history", "chat_log", "base_cmd", "ctrl_effective", "switchables", "switch_hint", "rotate_ctrl_sessions", "_session_can_compact", "AgentTrouble", "stream_claude", "_read_turn", "chat_stream", "stream_progress", "said_text", "hook_stop", "_flat", "with_hooked", "prime", "service_run", "service_once", "service_told", "service_unfinished", "run_claude", "_run_claude", "chat_tier", "run_claude_once", "chat_ws", "agent_stopped", "run_agent_once", "zero_agent_turn", "compact_sweep", "compact_chat", "handle", "react_off", "turn_cancelled_end", "run_marks", "process", "with_retry", "deliver", "turn_clock", "turn_timing_line", "finish_turn_timing", "with_board", "pause_task_cmd", "hold_marks", "worker", "stop_workers", "quota_skip", "human_made", "quota_wait", "should_handle", "dispatch", "dispatch_event", "cancel_cmd", "recall", "enqueue", "pend_id", "pend_put", "pend_mark", "pend_resume", "stream_note", "stream_unnote", "close_prior_stream", "retry_stream_closes", "kick_stream_close_retry", "close_turn_stream"]
 
 
 def session_key(ev):
@@ -1541,60 +1541,69 @@ def with_board(s, prompt, pm, show):
     return prompt + (T('\n\n[看板] 服务按任务状态生成，说进度只照它：\n{0}', b) if b else "") + (T('\n\n[抄送] 成员和{0}、上下级之间最近的往来（服务记的，你只看不用回；要你办的事会另外叫你）：\n{1}', br.OWNER_NAME, cc) if cc else "") + r
 
 
-def hold_project(p, on, show_private=True):
-    """停工：在跑的停在原地（分支、会话都留着），排队的不开；复工接着干。成员对话的一轮也停，只按数量写进回执。
-    按归属容器算：/stop 写被并掉的旧短名先归到新容器；停的是容器里全部仓库的活（旧编号的任务记录不改写，shop-admin#7 照停）。
-    没写进 aliases、也不是条目名的老短名不是容器别名：它只选中记录上本来就是这个短名的任务，免得把同仓库现在归属的项目一起停掉。
-    show_private=False 是群里的回执：私聊里发起的任务照样停、照样复工，只报件数、不列编号（编号不进群）。"""
-    tk = tasks._me()
-    raw = str(p or "").strip()
-    entries = tasks.members.pload(tk)
-    container = tasks.members.container_of_name(tk, raw)
-    raw_only = raw not in entries and container == raw   # 条目名、别名按容器；两头都不是的老短名只按任务记录自己的 project 选
-    p = container
-    team.set_held(p, on); n, chats, hidden = [], 0, 0
-    for t in tasks.all_tasks():
-        hit = t.get("project") == raw if raw_only else tasks.members.container_of_task(tk, t) == p
-        if not hit or t.get("schedule"): continue
-        chat = tasks.is_chat_task(t)
-        quiet = not chat and not show_private and br.private_origin_task(t)   # 群里的回执：私聊里发起的任务只计数
-        if on and t["status"] == "running" and t.get("exec") != "cloud":
-            tasks.update(t["id"], status="waiting", held=True); tasks.stop(t)
-            if chat: chats += 1
-            elif quiet: hidden += 1
-            else: n.append(tasks.ref(t))
-        elif not on and t.get("held"):
-            tasks.update(t["id"], held=False, waiting_since=time.time(), nudged=0)
-            if t["status"] == "waiting":
-                if not chat: tasks.inbox_add(t["id"], "服务", True, T('复工了，接着干，先看工作树里做到哪。'), upper=True, cls=tasks.RECOVERY_CLS)
-                tasks.update(t["id"], status="approved")
+def _pause_receipt(ref, code, on):
+    key = {"paused": "stop.receipt.paused" if on else "stop.receipt.resumed",
+           "resumed": "stop.receipt.resumed",
+           "already_held": "stop.receipt.already_held", "not_held": "stop.receipt.not_held",
+           "ended": "stop.receipt.ended", "cloud_running": "stop.receipt.cloud_running",
+           "schedule": "stop.receipt.schedule", "need_root": "stop.receipt.need_root"}.get(code, "stop.receipt.ended")
+    return tasks.tr(key, ref=ref, bt=br.BT)
+
+
+def pause_task_cmd(ref_text, on, ev=None):
+    """/stop、/resume 和主控交来的 stop/resume：按具体任务编号（或需求根）停工/复工，返回给人看的回执。
+    群聊里对私聊起源的任务（或需求根）直接拒绝、不回显编号；需求根逐个操作其下活跃的非根任务并汇总。"""
+    pool = tasks.all_tasks()
+    t, cands = tasks.resolve(ref_text, pool)
+    group = bool(ev and ev.get("chat_type") == "group")
+    if not t:
+        if len(cands) > 1: return br.ambiguous(ref_text, cands, br.in_group(ev), ev=ev)
+        return br.not_found(ref_text, pool, br.in_group(ev), ev=ev)
+    if group and br.private_origin_node(t):
+        return tasks.tr("task.private_origin_group")
+    if group and not br.group_task_visible(t, ev):
+        return tasks.tr("stop.other_group")
+    def record(task, code):
+        tasks.decide(T('任务停工') if on else T('任务复工'), task=tasks.ref(task), why=code)
+    if tasks.is_need_root(t):
+        kids = [x for x in tasks.tree_nodes(t["id"], pool) if x["id"] != t["id"] and not tasks.is_need_root(x)
+                and x.get("status") in tasks.ACTIVE + ("pending",) and not x.get("superseded_by")]
+        if group: kids = [x for x in kids if br.group_task_visible(x, ev)]
+        if not kids: return tasks.tr("stop.root.empty_pause" if on else "stop.root.empty_resume", ref=tasks.ref(t))
+        refs, chats, other = [], 0, {}
+        for child in kids:
+            code, after = tasks.pause_one_task(child, on)
+            record(after or child, code)
+            chat = tasks.is_chat_task(child)
+            if code in ("paused", "resumed"):
                 if chat: chats += 1
-                elif quiet: hidden += 1
-                else: n.append(tasks.ref(t))
-    items = n + ([tasks.tr("hold.chat_count", count=chats)] if chats else []) + ([tasks.tr("hold.private_count", count=hidden)] if hidden else [])
-    tasks.decide("停工" if on else T('复工'), to=p, why=T('、').join(items))
-    head = T('停了') if on else T('复工了')
-    sep = '、' if tasks.LANG == "zh" else ", "   # 列举分隔按语言：英文不用顿号
-    return T('{0} {1}：{2}。', p, head, sep.join(items)) if items else T('{0} {1}。', p, head)   # 标点跟整句走译文，英文实例不出全角
-
-
-def hold_all(arg):
-    """/stop、/resume 后面的词是协议词 scope/all（全部、all、full）或老写法“所有”，不分大小写：跟不带参数一个意思，对全部项目。"""
-    return str(arg or "").strip().lower() in {x.lower() for x in tasks.i18n.aliases("scope", "all")} | {"所有"}
+                else: refs.append(tasks.ref(after or child))
+            else:
+                if chat: chats += 1
+                else: other.setdefault(code, []).append(tasks.ref(after or child))
+        parts = []
+        if refs: parts.append(("、" if tasks.LANG == "zh" else ", ").join(refs))
+        if chats: parts.append(tasks.tr("hold.chat_count", count=chats))
+        for code, xs in other.items():
+            parts.append(tasks.tr("stop.code." + code) + ("：" if tasks.LANG == "zh" else ": ") + ("、" if tasks.LANG == "zh" else ", ").join(xs))
+        head = tasks.tr("stop.root.pause_head" if on else "stop.root.resume_head", ref=tasks.ref(t))
+        return head + ("：" if tasks.LANG == "zh" else ": ") + ("；" if tasks.LANG == "zh" else "; ").join(parts)
+    code, after = tasks.pause_one_task(t, on)
+    record(after or t, code)
+    return _pause_receipt(tasks.ref(after or t), code, on)
 
 
 def hold_marks(ev, result):
-    """主控替主人交的 tasks.py stop / resume：服务直接执行。"""
+    """主控替主人交的 tasks.py stop / resume：服务直接执行，按任务编号停/复工。"""
     if not any((team.rec_of(l) or {}).get("op") in ("stop", "resume") for l in (result or "").split("\n")): return result
     out = []
     for l in result.split("\n"):
         r = team.rec_of(l)
         if r is None or r.get("op") not in ("stop", "resume"): out.append(l); continue
-        what, p0 = ("停" if r["op"] == "stop" else "继续"), r["project"].strip()
-        if ev.get("proj") or (what == "继续" and ev.get("idem")): out.append(T('（{0} {1} 没执行：停工、复工要{2}亲口说，由主控交。）', what, p0, br.OWNER_NAME)); continue
+        what, ref_text = ("停" if r["op"] == "stop" else "继续"), str(r.get("task") or "").strip()
+        if ev.get("proj") or (what == "继续" and ev.get("idem")): out.append(T('（{0} {1} 没执行：停工、复工要{2}亲口说，由主控交。）', what, ref_text, br.OWNER_NAME)); continue
         if not br.is_owner(ev): out.append(T('（停工、复工只有主人能定，没执行。）')); continue
-        ps = sorted(br.projects()) if br.hold_all(p0) else [p0]
-        out += [br.hold_project(p, what == "停") if p in br.projects() else T('（没有项目 {0}，没执行。）', p) for p in ps]
+        out.append(br.pause_task_cmd(ref_text, what == "停", ev=ev))
     return "\n".join(out)
 
 

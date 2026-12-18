@@ -172,8 +172,8 @@ OPS = {
         "help": T('把主人这条消息原样交给成员（--to 成员名，或 --project 项目）。'),
     },
     "chatlog": {"who": ("task",), "args": {"limit": {"help": _otr("ops.arg.chatlog_limit")}}, "help": _otr("ops.chatlog.help")},
-    "stop": {"who": ("chat",), "args": {"project": {"required": True, "help": T('项目短名，或 全部')}}, "help": T('停工（原来的 [停]），只有主人的话能停。')},
-    "resume": {"who": ("chat",), "args": {"project": {"required": True, "help": T('项目短名，或 全部')}}, "help": T('复工（原来的 [继续]），只有主人亲口说的那一轮能复工。')},
+    "stop": {"who": ("chat",), "args": {"task": {"required": True, "help": T('短名#N')}}, "help": T('停一个任务（原来的 [停]），只有主人的话能停。')},
+    "resume": {"who": ("chat",), "args": {"task": {"required": True, "help": T('短名#N')}}, "help": T('让停住的一个任务复工（原来的 [继续]），只有主人亲口说的那一轮能复工。')},
     "plan": {
         "who": ("chat", "task"), "stdin": T('方案正文：定性（做什么、给谁、做到什么程度）和任务单。任务单写一行“任务:”，下面一行一个任务：- 标题 | 文件 | 依赖 | 第四栏（只有另开的写）'),
         "args": {"name": {"required": True, "help": T('方案名称；重发同名的就是往里补，任务单列全了就整份换新')},

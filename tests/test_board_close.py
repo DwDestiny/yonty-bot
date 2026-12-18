@@ -165,9 +165,11 @@ class DropPlanTest(Base):
         b, x = self.b, '[撤方案] proj 改版\n理由：x'
         self.assertEqual(b.team.visible('好\n' + x + '\n完'), '好\n完')
 
-    def test_held_project_can_drop_and_old_state_reads(self):
-        self.plan(); self.b.team.set_held('proj', True); self.drop('[撤方案] 改版\n理由：x'); self.assertTrue(self.gone())
-        self.assertTrue(self.b.team.held('proj')); self.b.team._change(lambda st: st['plans']['proj']['改版'].pop('dropped'))
+    def test_old_project_hold_state_does_not_block_drop_or_board(self):
+        self.plan(); self.b.team._change(lambda st: st.setdefault('held', {}).__setitem__('proj', 1.0))
+        self.drop('[撤方案] 改版\n理由：x'); self.assertTrue(self.gone())
+        self.assertNotIn('停工中', self.b.team.board(self.t))
+        self.b.team._change(lambda st: st['plans']['proj']['改版'].pop('dropped'))
         self.assertFalse(self.gone()); self.assertNotIn('已撤', self.gate())
 
 

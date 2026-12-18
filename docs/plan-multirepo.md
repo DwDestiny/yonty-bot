@@ -35,7 +35,7 @@
 - `container_of_name(tk, name)`：短名（含旧短名）归到哪个项目，别名赢，都不是是它自己。
 - `container_of_task(tk, t)`：先仓库后别名再记录自身。
 - `active_projects(tk)`：有条目的就是活的。
-- `project_held(tk, x)`：停工核对走容器。
+- `project_held(tk, x)`：停工核对走容器。（6.3.0 #349 起已移除项目级停工，改为单任务停工）
 - `projects_conflicts(tk)`：冲突报告行。
 - projects.json **按文件状态缓存**（st_ino + st_mtime_ns + st_size，和任务索引一个写法），每件任务每拍不许多读盘。
 
@@ -49,8 +49,8 @@
 
 | 处 | 改法 |
 |---|---|
-| 停工（hold_project、/stop、/resume） | 先归别名再停容器；停的是容器全部仓库的活，held 键是容器名 |
-| team.held 各核对点（排队、额度、催办、停滞、/tasks、待办） | 一律 project_held / container_of_task |
+| 停工（hold_project、/stop、/resume） | 先归别名再停容器；停的是容器全部仓库的活，held 键是容器名（6.3.0 #349 起已移除项目级停工，改为单任务停工） |
+| team.held 各核对点（排队、额度、催办、停滞、/tasks、待办） | 一律 project_held / container_of_task（6.3.0 #349 起已移除项目级停工，改为单任务停工） |
 | 找负责人（lead_of） | 短名先过别名；仓库对账走同一张归属表 |
 | 看板 team.board | 展示按容器归组；方案、笔记按原始名汇总 |
 | 复盘 retro“按项目” | report 加 cont 参数，调用处传 container_of_task |

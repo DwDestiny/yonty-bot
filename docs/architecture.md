@@ -49,13 +49,13 @@
 - 办事怎么交（3.21 起，3.24、3.25 改成命令）：转交、任务指令、管任务去留、撤方案、停工复工（`tasks.py handoff`、`instruct`、`task`、`drop-plan`、`stop`、`resume`），方案、派活、定时、看板、交接、投递（`plan`、`dispatch`、`schedule`、`board`、`handover`、`send`；`dismiss`、`not-mine` 5.0 随项目经理会话一起删了），几条一起交用 `batch`，字段按操作表校验。诊断和清理（`diag`、`cleanup`）当场办，结果在回执里。用法和字段对照见 tasks.md 2.4。都不写进回复；回复只写给人看的话，原样发出。服务只收主会话自己用 Bash 跑的那次调用（流里先看到这次 tool_use 才收），子代理、后台命令、任务进程交不进来。交来的命令在这一轮收尾时拼成带服务随机标签的记录行（模型仿写不了），接在回复后面，按字段执行、出回执，回复不会被吞掉。收下的命令按这一轮的幂等键存在 `state/turn_marks/`，额度用完、重启后重跑同一轮时还在。3.27 起写在回复里的标记和 `tasks.py do` 交的文字块一律不执行：老会话还写的，退回一次让它改用命令，还写就去掉标记、告诉对方没办。服务里的文字解析删了。
 - 回执：这一轮交的标记没办成，这条回复不发，带着原因退回同一会话重写，最多两次；还不行就把没成的原因发出来。所以“已转、已派”说出来就是真的。3.30 起管任务的命令（`task`、`drop-plan`）也在这一轮办，没办成同样退回；重写时再交一遍已办成的不重办（#88）。
 - 看板：服务按任务状态生成，变了才接在消息末尾（不动缓存前缀），说进度只照它。
-- 停工：主人单发“停”或 `/stop`，主控跑 `tasks.py stop --project 项目`，都由服务直接停：在跑的停在原地，排队的不开；`/resume` 或 `tasks.py resume` 接着干。
+- 停工：主人发 `/stop 短名#N` 或主控跑 `tasks.py stop --task 短名#N`，都由服务直接停一个任务：在跑的停在原地，排队的不开；`/resume 短名#N` 或 `tasks.py resume --task 短名#N` 接着干。项目本身没有停工。
 
 话在层之间走投递：`tasks.py send --to 目标 --kind 类别`，去重、限流，规则和字段见 tasks.md 和 config.md 的 `delivery`。任务的授权、动作审批仍由服务直接发给主人。
 
 路由顺序：
 
-1. 命令（含 `/talk`、`/back`、`/members`、`/projects`、`/todo`），以及主人私聊里单独的“停”。飞书的菜单点击和卡片按钮不走路由：菜单事件（`application.bot.menu_v6`）由 `bridge_menu.menu_handle` 直接回卡片，按钮点击由 `bridge_perms.card_handle` 办（见 [feishu-menu.md](feishu-menu.md)）。
+1. 命令（含 `/talk`、`/back`、`/members`、`/projects`、`/todo`）。飞书的菜单点击和卡片按钮不走路由：菜单事件（`application.bot.menu_v6`）由 `bridge_menu.menu_handle` 直接回卡片，按钮点击由 `bridge_perms.card_handle` 办（见 [feishu-menu.md](feishu-menu.md)）。
 2. 引用回复、`短名.q1` 这样的编号回复：直接回给发送方（发送方是成员就原话送回成员）。
 3. `/bind` 绑定的群：话直接给该项目的主负责人（成员），不带主人身份。
 4. 主人的话：以 `成员名：`、`成员名，帮我看下…` 或 `@成员名` 开头，或私聊正处在“对话中”，原话直达成员（名字是给人叫的，成员表的键是永久标识，见 [members.md](members.md) “成员的名字”）；`主控：` 开头跳出对话中，给主控。

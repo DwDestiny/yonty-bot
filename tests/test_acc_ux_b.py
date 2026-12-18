@@ -238,25 +238,44 @@ class TurnIsNotDeliveredTask(Base):
                 self.assertIn('成员对话', first, f'第一行没写明这是成员对话：\n{first}')
                 self.assertIn('不是交付任务', first, f'第一行没写明不是交付任务：\n{first}')
 
-    def test_stop_and_resume_lists_leave_out_turns(self):
-        """停复工清单只列交付任务，不含对话轮；但对话轮跟着停、跟着复工，回执里说清（裁定 2026-12-07：/stop 也停对话轮）。"""
+    def test_stop_and_resume_task_level(self):
+        """任务级 /stop 短名#N 与 /resume 短名#N：停对话轮不混入交付清单，停单任务不影响同项目其他任务；无参回用法与候选。
+        按 #349（2026-12-18 主人废除项目级停工并由主幕僚裁定同步更新验收契约），停复工改为指定具体任务项短名#N。"""
         turn, job = self.talk(), self.e.task(title=JOB)
-        out = self.say('/stop')
-        self.assertRegex(out, self.re(self.t.ref(job)), f'停工清单要列出停下的交付任务：\n{out}')
-        self.assertNotRegex(out, self.re(turn), f'停工清单不该列对话轮：\n{out}')
-        self.assertTrue([s for s in self.sentences(out) if '对话' in s and '停' in s], f'/stop 也停对话轮，停工回执要说清停了哪些：\n{out}')
-        out = self.say('/resume')
-        self.assertRegex(out, self.re(self.t.ref(job)), f'复工清单要列出复工的交付任务：\n{out}')
-        self.assertNotRegex(out, self.re(turn), f'复工清单不该列对话轮：\n{out}')
-        self.assertTrue([s for s in self.sentences(out) if '对话' in s and re.search(r'复工|恢复|继续|接着', s)], f'/resume 要复工停住的对话轮，复工回执要说清复工了哪些：\n{out}')
+        other = self.e.task(title='同项目另一件')
+        tref, jref, oref = turn, self.t.ref(job), self.t.ref(other)
+        out = self.say('/stop ' + tref)
+        self.assertRegex(out, self.re(tref), f'按编号停对话轮要回执：\n{out}')
+        self.assertRegex(out, '停', out)
+        after = self.say('/tasks')
+        self.assertNotRegex(after, self.re(tref), f'停住的对话轮不该混进交付清单：\n{after}')
+        self.assertRegex(after, self.re(jref)); self.assertRegex(after, self.re(oref))
+        out = self.say('/stop ' + jref)
+        self.assertRegex(out, self.re(jref), f'按编号停交付任务要有回执：\n{out}')
+        status = self.say('/status')
+        self.assertRegex(status, self.re(oref), f'停一件任务不影响同项目其他任务：\n{status}')
+        n = self.say('/stop')
+        self.assertIn('/stop 短名#N', n); self.assertRegex(n, self.re(oref))
+        r = self.say('/resume')
+        self.assertIn('/resume 短名#N', r); self.assertRegex(r, self.re(jref))
+        self.assertNotRegex(r, self.re(tref), f'候选不列对话轮：\n{r}')
+        out = self.say('/resume ' + jref)
+        self.assertRegex(out, self.re(jref), f'按编号复工要有回执：\n{out}')
+        self.assertRegex(out, '复工|恢复|继续|接着', out)
+        status = self.say('/status')
+        self.assertRegex(status, self.re(oref))
 
-    def test_stop_with_only_a_turn_going_does_not_list_it(self):
-        """只在跟成员说话、没有交付任务时发 /stop、/resume：清单里没有这轮对话。"""
+    def test_stop_with_only_a_turn_going_replies_usage(self):
+        """只在跟成员说话、没有交付任务时发无参 /stop、/resume：回用法和候选，不动对话轮。
+        按 #349（2026-12-18 主人废除项目级停工并由主幕僚裁定同步更新验收契约），停复工改为指定具体任务项短名#N。"""
         turn = self.talk()
-        for cmd in ('/stop', '/resume'):
+        for cmd, usage in (('/stop', '/stop 短名#N'), ('/resume', '/resume 短名#N')):
             with self.subTest(cmd=cmd):
                 out = self.say(cmd)
-                self.assertNotRegex(out, self.re(turn), f'{cmd} 的清单不该列对话轮：\n{out}')
+                self.assertIn(usage, out, f'{cmd} 要回用法：\n{out}')
+                self.assertNotRegex(out, self.re(turn), f'{cmd} 的候选不该列对话轮：\n{out}')
+        after = self.say('/tasks')
+        self.assertRegex(after, self.re(turn), f'无参 /stop、/resume 不动对话轮（还在对话清单里）：\n{after}')
 
 
 class TeamView(Base):

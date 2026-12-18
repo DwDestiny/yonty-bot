@@ -338,25 +338,6 @@ def _clear_mounts(tk, project, repos=()):
     return removed
 
 
-def _pause_container(tk, project):
-    for t in tk.all_tasks():
-        if _M(tk).container_of_task(tk, t) != project or t.get("schedule"): continue
-        if t.get("status") == "running" and t.get("exec") != "cloud":
-            tk.update(t["id"], status="waiting", held=True)
-            tk.stop(t)
-
-
-def _spread_hold(tk, source, target, hooks=None):
-    tm = tk._mod("team")
-    if not tm.held(source): return []
-    tm.set_held(target, True)
-    tm.set_held(source, False)
-    _pause_container(tk, target)
-    text = tk.tr("project.note.hold_spread", source=source, project=target)
-    _notify(hooks, text)
-    return [text]
-
-
 def _clear_mark(tk, key):
     with _M(tk).editing(tk) as (ms, d):
         if key in ms: ms[key].pop("retire_after", None)
@@ -435,7 +416,6 @@ def _merge_secrets(tk, target, source):
 def _align_alias(tk, target, source, hooks=None):
     notes = []
     notes += _merge_secrets(tk, target, source)
-    notes += _spread_hold(tk, source, target, hooks)
     leads = _align_members(tk, target, source)
     notes += _transfer_lines(tk, source, target, hooks)
     for key in leads:
@@ -548,7 +528,7 @@ def _mount_rows(tk, project):
 def _base_plan(kind, target):
     return {"kind": kind, "project": target, "refusals": [], "noop": False, "repos": [], "aliases": [], "roster": [], "children": [],
             "lead_name": "", "lead_busy": [], "active": [], "lines": [], "lines_close": [], "schedules": [], "schedules_stop": [], "watches": [], "watches_stop": [],
-            "bindings": [], "skills": [], "skills_drop": [], "discard": [], "held": False, "repo": "", "source": "", "source_left": False}
+            "bindings": [], "skills": [], "skills_drop": [], "discard": [], "repo": "", "source": "", "source_left": False}
 
 
 def _one_source(tk, source_raw, plan):
@@ -615,7 +595,6 @@ def plan_merge(tk, target_raw, source_raw, kind="merge"):
     plan["active"] = [tk.ref(t) for t in _project_tasks(tk, source, unfinished=True)]
     for key in ("workflow", "accept_agent"):
         if src_e.get(key): plan["discard"].append(f"{key}={tk.members._shown_misc(tk, src_e[key])}")   # 存盘机器词（内置/默认）显示按语言
-    plan["held"] = bool(tk._mod("team").held(source))
     for s in _open_lines(tk, source):
         name = s.get("thing") or ""
         old = M.get(tk, (s["line"] or {}).get("member") or "")
@@ -778,7 +757,6 @@ def _rows_preview(tk, plan):
     if plan.get("active"):
         key = "project.preview.active_block" if plan["kind"] == "withdraw" else "project.preview.active"
         rows.append(tk.tr(key, items=_join(tk, plan["active"])))
-    if plan.get("held"): rows.append(tk.tr("project.preview.held", source=plan.get("source") or "", project=plan.get("project") or ""))
     if plan["kind"] == "merge" and not plan.get("noop"): rows.append(tk.tr("project.preview.split_hint"))
     if not plan.get("refusals"):
         rows.append(tk.tr("project.preview.safe"))
@@ -858,7 +836,8 @@ def withdraw_cleanup(tk, project, hooks=None, repos=()):
     for key in member_keys: _force_retire(tk, key, why)
     tm = tk._mod("team")
     names = [project] + list(M.entry_aliases(M.pload(tk).get(project) or {}))
-    cleared = [n for n in names if tm.held(n) or n in (tm.load().get("notes") or {})]
+    notes_map = tm.load().get("notes") or {}
+    cleared = [n for n in names if n in notes_map]
     for n in names: tm.clear_project(n)
     if cleared: notes.append(tk.tr("project.note.hold_cleared", items=_join(tk, sorted(set(cleared))), project=project))
     return notes

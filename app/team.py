@@ -419,20 +419,28 @@ def _change(fn):
 
 def note(project, text): _change(lambda st: st.setdefault("notes", {}).__setitem__(project, text.strip()[:200]))
 def clear_project(project):
-    """撤项目的收尾：停工键和看板笔记一起抹掉——/stop 后撤掉、同名重建，新活不被旧的“项目停工”卡住。"""
+    """撤项目的收尾：旧停工键、迁移记号、看板笔记一起抹掉。"""
     def f(st):
-        if "held" in st: st["held"].pop(project, None)
-        if "notes" in st: st["notes"].pop(project, None)
+        for k in ("held", "held_migrated", "notes"):
+            if isinstance(st.get(k), dict): st[k].pop(project, None)
     _change(f)
 def handoff(key, text): _change(lambda st: st.setdefault("handoff", {}).__setitem__(key, text.strip()[-3000:]))
 def last_handoff(key): return (load().get("handoff") or {}).get(key, "")
-def held(project): return project in (load().get("held") or {})
-def set_held(project, on):
-    def f(st):
-        h = st.setdefault("held", {})
-        if on: h[project] = time.time()
-        else: h.pop(project, None)
-    _change(f)
+
+def _pending_legacy_held(st):
+    """旧项目级停工里还没迁过的项目：{项目: 时间戳}。held_migrated 记下迁过的时间戳，旧 held 原样留着支持回滚和按新时间戳补迁。"""
+    if not isinstance(st, dict): return {}
+    held, mig = st.get("held"), st.get("held_migrated")
+    if not isinstance(held, dict): return {}
+    if not isinstance(mig, dict): mig = {}
+    return {p: ts for p, ts in held.items() if mig.get(p) != ts}
+
+def matches_legacy_held(tk, t, pending):
+    """这个任务是否命中未迁的旧项目级停工：记录自己的 project 或归属容器在 pending 里都算。"""
+    if not pending or not isinstance(t, dict): return False
+    raw = t.get("project") or ""
+    container = tk.members.container_of_task(tk, t)
+    return bool(raw in pending or container in pending)
 
 # ---------- 方案 ----------
 ITEM = re.compile(r"^\s*[-*]\s+(.+)$")
@@ -810,7 +818,8 @@ def opened_on(tk, y, pool):
 
 def waits(tk, t, c, pool=None):
     """这个任务现在为什么先别开；空串就是可以开。pool 是调用方这一轮已经读好的全部任务，不传就现读。"""
-    if tk.members.project_held(tk, t): return T('项目停工')
+    if matches_legacy_held(tk, t, _pending_legacy_held(load())): return T('项目停工（迁移未完成）')
+    if tk.is_held(t): return T('任务停工')
     if t.get("hold"): return T('挂起：{0}', t['hold']['why'][:80])
     if not t.get("plan"): return ""
     pool = tk.all_tasks() if pool is None else pool
@@ -826,6 +835,23 @@ def waits(tk, t, c, pool=None):
             return T('跟 {0} 改同一块文件，等它', tk.ref(x))
     if sum(x["status"] == "running" for x in mine) >= c["max_parallel"]: return T('等名额：项目同时最多 {0} 个', c['max_parallel'])
     return ""
+
+def migrate_legacy_held(tk):
+    """把旧的 team3.json["held"]（项目级停工）逐项迁到命中的任务上（任务级 held）。全部落盘成功后才记 held_migrated；
+    磁盘上的旧 held 保留不动，支持回滚和“回滚—再停—再升”按新时间戳补迁。返回迁停的编号列表。"""
+    st = load(); pending = _pending_legacy_held(st)
+    if not pending: return []
+    moved = []
+    for t in tk.live_tasks():
+        if t.get("schedule") or tk.is_need_root(t) or not matches_legacy_held(tk, t, pending): continue
+        code, after = tk.pause_one_task(t, on=True)
+        if code == "paused": moved.append(tk.ref(after or t))
+        elif code == "cloud_running": tk.decide(T('旧项目停工跳过云端任务'), task=tk.ref(after or t), why=code)
+    _change(lambda s: s.setdefault("held_migrated", {}).update(pending))
+    tk.decide(T('迁移旧项目停工'), projects=T('、').join(sorted(pending)) if tk.LANG == "zh" else ", ".join(sorted(pending)),
+              tasks=T('、').join(moved) if tk.LANG == "zh" else ", ".join(moved))
+    return moved
+
 
 # ---------- 看板 ----------
 def board(tk, project=None, limit=1800):
@@ -844,11 +870,9 @@ def board(tk, project=None, limit=1800):
         if t.get("schedule") or (project and cont(t) != project) or t.get("cancelled_from") or t.get("superseded_by") or left_over(t): continue   # 被顶替的旧尝试不占看板的行
         if t["status"] in tk.ACTIVE + ("pending",) or (t["status"] in ("done", "failed", "lost", "cancelled") and now - (t.get("updated") or 0) < 12 * 3600 and not recreated_after(t)):
             by.setdefault(cont(t), []).append(t)
-    for p in st.get("held") or {}:
-        if not project or p == project: by.setdefault(p, [])
     out = []
     for p, ts in sorted(by.items()):
-        out.append(f"{p}" + (T('（停工中）') if p in (st.get("held") or {}) else "") + ("：" if tk.LANG == "zh" else ": ") + ((st.get("notes") or {}).get(p) or ""))
+        out.append(f"{p}" + ("：" if tk.LANG == "zh" else ": ") + ((st.get("notes") or {}).get(p) or ""))
         names = orig_names.get(p) or {p}
         rest = {}
         for on in names:

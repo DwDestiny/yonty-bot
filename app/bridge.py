@@ -451,9 +451,6 @@ RETRO_LABELS, RETRO_LAST, RETRO_BUSY = os.path.join(STATE, "retro_labels.json"),
 SCH_BUSY = threading.Lock()
 
 
-STOP_WORDS = re.compile(r"^(?:先|都|全部|全|赶紧)?(?:停|停下|停下来|停工|暂停|停一下|停掉)(?:吧|了)?[。.!！]*$")
-
-
 # ---------- 任务回报交给主控：后台任务的完成、提问、失败先进派活的那个会话，主控自己收尾，再对人汇报 ----------
 RELAY_ON = tasks.T.get("relay", True)
 OVERDUE = ("overdue", "overdue2")   # 跑太久，没停，等上级处置：先上级成员，没动静再升一级
@@ -545,6 +542,8 @@ def main():
             if heal_err: log.warning("SkillHub startup self-heal failed closed: %s", heal_err)
         except Exception: log.exception("SkillHub startup self-heal failed")
         migrate_start()
+        try: team.migrate_legacy_held(tasks._me())
+        except Exception: log.exception("legacy held migration failed")
         try:
             interrupted = tasks._mod("perms").recover_interrupted(tasks._me())
             if interrupted: log.warning("recovered interrupted permission executions: %s", ",".join(x["id"] for x in interrupted))

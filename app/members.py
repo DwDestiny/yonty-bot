@@ -889,16 +889,6 @@ def active_projects(tk):
     return sorted(_projects_cached(tk)[0])
 
 
-def project_held(tk, x):
-    """停工核对走归属容器：x 是任务字典按 container_of_task，是短名按 container_of_name。team 没加载（命令行模板目录）时当没停工。
-    未登记成别名的老短名可以单独停工（hold_project 只选中那批任务）：归属容器之外再核记录自己的短名，两个项目不互相停工。"""
-    tm = _team(tk)
-    if tm is None: return False
-    raw = ((x or {}).get("project") or "") if isinstance(x, dict) else str(x or "")
-    c = container_of_task(tk, x) if isinstance(x, dict) else container_of_name(tk, raw)
-    return tm.held(c) or bool(raw and raw != c and tm.held(raw))
-
-
 def projects_conflicts(tk):
     """归属冲突的报告行（日志、/status 用）：一个仓库被两条抢，按规矩赢的那条算，但不许无声。"""
     out = []

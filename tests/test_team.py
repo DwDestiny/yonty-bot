@@ -289,12 +289,14 @@ class LeadChainTest(Base):
         self.assertEqual(self.titles(), ['甲', '打包', '实测']); self.assertEqual(self.rcpts, [])
         self.assertFalse(self.by('打包')['requester']['owner'])   # 成员派的，不带主人身份
 
-    def test_held_project_not_dispatched(self):
-        """原 test_held_project_not_dispatched：停工的项目，主负责人也派不出去。"""
+    def test_held_task_does_not_block_project_dispatch(self):
+        """项目级停工已取消：停着某个任务不会挡住项目里其他任务派活。"""
         self.start()
-        self.b.team.set_held('proj', True); self.rcpts.clear(); self.wake_lead()
+        first = self.by('甲'); self.t.pause_one_task(first, True)
+        self.rcpts.clear(); self.wake_lead()
         self.e.as_lead(self.rel('打包'))
-        self.assertIn('停工', ' '.join(self.rcpts)); self.assertEqual(self.titles(), ['甲'])
+        self.assertEqual(self.titles(), ['甲', '打包'])
+        self.assertFalse(any('停工' in x for x in self.rcpts))
 
     def test_release_asks(self):
         """认发版的指令：有“发版:”那一行的、明说发版动作的认；只提到发版说明、打标签功能、正式环境，或者说先不要发的不认（3.19.7）。"""
@@ -415,30 +417,34 @@ class HoldTest(Base):
         self.say('开工'); self.e.tick()
 
     def test_stop_and_resume(self):
-        self.start()
-        self.layers(['停了\n[停] proj'], []); self.say('乱七八糟，你先停')
-        self.assertEqual(self.by('甲')['status'], 'waiting'); self.assertIn('停了', self.said())
-        self.t.update(self.by('丙')['id'], deps=[]); self.e.tick()
-        self.assertEqual(self.by('丙')['status'], 'approved', '停工期间不开新的')
-        self.say('/resume proj')
-        self.assertEqual(self.by('甲')['status'], 'approved'); self.assertTrue(self.t.inbox_items(self.by('甲')['id']))
+        self.start(); a = self.by('甲'); ref = self.t.ref(a)
+        self.layers(['停了\n[停] ' + ref], []); self.say('把甲停一下')
+        cur = self.t.load(a['id'])
+        self.assertEqual((cur['status'], cur.get('held'), cur.get('held_from')), ('waiting', True, 'running'))
+        self.assertIn('停了', self.said()); self.assertIn(ref, self.said())
+        self.say('/resume ' + ref)
+        cur = self.t.load(a['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('approved', False))
+        self.assertTrue(self.t.inbox_items(a['id']))
         self.e.tick(); self.assertEqual(self.by('甲')['status'], 'running')
 
-    def test_bare_stop_word(self):
-        """主人只说一个“停”：不经过主控，程序直接停；同事说、没在干活时说，照常聊天。"""
-        self.start(); n = len(self.e.streams); self.say('先停！')
-        self.assertEqual((self.by('甲')['status'], len(self.e.streams)), ('waiting', n)); self.assertIn('停了', self.said())
+    def test_bare_stop_word_is_chat(self):
+        """主人只说一个“停”不再直接停工（项目级停工取消）：照常交给主控这一轮。"""
+        self.start(); self.layers(['好'], []); self.say('先停！')
+        self.assertEqual(self.by('甲')['status'], 'running'); self.assertIn('好', self.said())
 
     def test_stop_word_in_sentence_is_chat(self):
         self.start(); self.layers(['好'], []); self.say('停车场那个页面改一下')
         self.assertEqual(self.by('甲')['status'], 'running')
 
     def test_pm_cannot_hold(self):
+        x = self.e.task(status='running', title='甲'); ref = self.t.ref(x)
         ev = dict(self.e.ev('x'), proj='proj')
-        self.assertIn('没执行', self.b.hold_marks(ev, '[停] proj')); self.assertFalse(self.b.team.held('proj'))
+        self.assertIn('没执行', self.b.hold_marks(ev, '[停] ' + ref)); self.assertFalse(self.t.is_held(self.t.load(x['id'])))
 
     def test_coworker_cannot_stop(self):
-        self.start(); self.layers(['[停] proj'], []); self.say('停', sender=A.MATE, chat='oc_mate')
+        self.start(); a = self.by('甲'); ref = self.t.ref(a)
+        self.layers(['[停] ' + ref], []); self.say('停', sender=A.MATE, chat='oc_mate')
         self.assertEqual(self.by('甲')['status'], 'running')
 
 
@@ -525,6 +531,160 @@ class ProjectSlotTest(unittest.TestCase):
         self.assertIn('等名额', why_now(waits[0]))
         self.t.update(run['id'], status='done')
         self.assertEqual(why_now(waits[0]), '')
+
+
+class StopRegressionTest(Base):
+    """#349 回归：项目级停工移除，停工/复工全部收口到任务级；旧项目停工逐项迁移且失败关闭。"""
+
+    def mk(self, status='running', **kw):
+        return self.e.task(title=kw.pop('title', '活'), status=status, **kw)
+
+    def seed_held(self, **mapping):
+        self.b.team._change(lambda st: st.setdefault('held', {}).update(mapping))
+
+    def test_legacy_held_migrates_four_states_and_new_task_not_locked(self):
+        stopped = []
+        real_stop = self.t.stop; self.t.stop = lambda t: stopped.append(t['id']); self.addCleanup(setattr, self.t, 'stop', real_stop)
+        rows = {s: self.mk(s, title='旧-' + s) for s in ('pending', 'approved', 'running', 'waiting')}
+        self.seed_held(proj=100.0)
+        moved = self.b.team.migrate_legacy_held(self.t._me())
+        self.assertEqual(len(moved), 4)
+        got = {s: (self.t.load(t['id'])['status'], self.t.load(t['id']).get('held'), self.t.load(t['id']).get('held_from')) for s, t in rows.items()}
+        self.assertEqual(got['pending'], ('pending', True, 'pending'))
+        self.assertEqual(got['approved'], ('approved', True, 'approved'))
+        self.assertEqual(got['running'], ('waiting', True, 'running'))
+        self.assertEqual(got['waiting'], ('waiting', True, 'waiting'))
+        self.assertEqual(stopped, [rows['running']['id']])
+        st = self.b.team.load()
+        self.assertEqual(st['held']['proj'], 100.0, '磁盘旧 held 保留支持回滚')
+        self.assertEqual(st['held_migrated']['proj'], 100.0)
+        new = self.mk('approved', title='新派')
+        why = self.b.team.waits(self.t, self.t.load(new['id']), self.b.TEAM, self.t.all_tasks())
+        self.assertEqual(why, '', '迁移完成后新任务不被旧项目停工锁住')
+        self.assertFalse(self.t.is_held(self.t.load(new['id'])))
+
+    def test_matches_by_raw_project_or_container(self):
+        real = self.t.members.container_of_task
+        self.addCleanup(setattr, self.t.members, 'container_of_task', real)
+        t = {'project': 'legacy'}
+        self.t.members.container_of_task = lambda tk, x: 'shop'
+        self.assertTrue(self.b.team.matches_legacy_held(self.t, t, {'legacy': 1}))
+        self.assertTrue(self.b.team.matches_legacy_held(self.t, t, {'shop': 1}))
+        self.assertFalse(self.b.team.matches_legacy_held(self.t, t, {'other': 1}))
+        # 容器命中与 raw project 命中一起进入迁移
+        self.seed_held(shop=10.0)
+        x = self.mk('approved', title='容器里的活'); self.t.update(x['id'], _force=True, project='legacy')
+        self.b.team.migrate_legacy_held(self.t._me())
+        cur = self.t.load(x['id'])
+        self.assertEqual((cur.get('held'), cur.get('held_from')), (True, 'approved'))
+
+    def test_failed_migration_fails_closed_then_retry_is_idempotent(self):
+        a = self.mk('running', title='先停'); b = self.mk('waiting', title='后停')
+        self.seed_held(proj=50.0)
+        self.t.stop = lambda t: None
+        real = self.t.pause_one_task; seen = []
+        def flaky(tk_task, on):
+            seen.append(tk_task['id'])
+            if len(seen) >= 2: raise RuntimeError('磁盘坏了')
+            return real(tk_task, on)
+        self.t.pause_one_task = flaky
+        with self.assertRaises(RuntimeError): self.b.team.migrate_legacy_held(self.t._me())
+        self.assertNotIn('proj', self.b.team.load().get('held_migrated') or {})
+        self.assertEqual(self.t.load(a['id']).get('held_from'), 'running')
+        self.assertNotEqual(self.t.load(b['id']).get('held'), True)
+        new = self.mk('approved', title='迁移未完成的新活')
+        self.assertIn('项目停工', self.b.team.waits(self.t, self.t.load(new['id']), self.b.TEAM, self.t.all_tasks()))
+        self.assertIn('项目停工', self.b.team.waits(self.t, self.t.load(a['id']), self.b.TEAM, self.t.all_tasks()))
+        self.t.pause_one_task = real
+        moved = self.b.team.migrate_legacy_held(self.t._me())
+        self.assertEqual(set(moved), {self.t.ref(b), self.t.ref(new)}, '已停的那件幂等跳过，只补迁后两件')
+        self.assertEqual(self.t.load(a['id']).get('held_from'), 'running', '不覆写已停原 running 的 held_from')
+        self.assertEqual(self.t.load(b['id']).get('held'), True)
+        self.assertEqual(self.b.team.load()['held_migrated']['proj'], 50.0)
+        fresh = self.mk('approved', title='迁移完成后的新活')
+        self.assertEqual(self.b.team.waits(self.t, self.t.load(fresh['id']), self.b.TEAM, self.t.all_tasks()), '')
+
+    def test_rollback_then_new_timestamp_migrates_again(self):
+        old = self.mk('approved', title='老停着的'); self.seed_held(proj=100.0)
+        self.b.team.migrate_legacy_held(self.t._me())
+        self.assertEqual(self.t.load(old['id']).get('held_from'), 'approved')
+        self.seed_held(proj=200.0)
+        fresh = self.mk('running', title='回滚后再停的')
+        moved = self.b.team.migrate_legacy_held(self.t._me())
+        self.assertEqual(moved, [self.t.ref(fresh)])
+        self.assertEqual(self.t.load(fresh['id']).get('held_from'), 'running')
+        self.assertEqual(self.t.load(old['id']).get('held_from'), 'approved')
+        st = self.b.team.load(); self.assertEqual(st['held']['proj'], 200.0); self.assertEqual(st['held_migrated']['proj'], 200.0)
+
+    def test_cloud_running_refused_and_migration_skips_with_decision(self):
+        cloud = self.mk('running', title='云端在跑', exec='cloud')
+        code, after = self.t.pause_one_task(cloud, True)
+        self.assertEqual(code, 'cloud_running'); self.assertEqual((after['status'], after.get('held')), ('running', None))
+        self.seed_held(proj=77.0)
+        self.b.team.migrate_legacy_held(self.t._me())
+        cur = self.t.load(cloud['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('running', None))
+        self.assertTrue(any(d.get('kind') == '旧项目停工跳过云端任务' for d in self.e.decisions()))
+        self.assertEqual(self.b.team.load()['held_migrated']['proj'], 77.0)
+
+    def test_waiting_task_resume_stays_waiting_without_inbox(self):
+        t = self.mk('waiting', title='等答复')
+        code, cur = self.t.pause_one_task(t, True)
+        self.assertEqual((code, cur['status'], cur.get('held_from')), ('paused', 'waiting', 'waiting'))
+        code, cur = self.t.pause_one_task(cur, False)
+        self.assertEqual((code, cur['status'], cur.get('held')), ('resumed', 'waiting', False))
+        self.assertEqual(self.t.inbox_items(t['id']), [], '原 waiting 复工不写恢复收件箱')
+
+    def test_non_held_and_duplicate_resume_are_strict_noops(self):
+        t = self.mk('approved', title='排队')
+        code, cur = self.t.pause_one_task(t, False)
+        self.assertEqual((code, cur['status'], cur.get('held')), ('not_held', 'approved', None))
+        self.assertEqual(self.t.inbox_items(t['id']), [])
+        code, cur = self.t.pause_one_task(t, True)
+        self.assertEqual((code, cur.get('held'), cur.get('held_from')), ('paused', True, 'approved'))
+        code, cur = self.t.pause_one_task(cur, True)
+        self.assertEqual((code, cur.get('held'), cur.get('held_from')), ('already_held', True, 'approved'))
+        code, cur = self.t.pause_one_task(cur, False)
+        self.assertEqual((code, cur['status'], cur.get('held')), ('resumed', 'approved', False))
+        n = len(self.t.inbox_items(t['id']))
+        code, cur = self.t.pause_one_task(cur, False)
+        self.assertEqual((code, cur['status'], cur.get('held')), ('not_held', 'approved', False))
+        self.assertEqual(len(self.t.inbox_items(t['id'])), n)
+        # 停工期间被回复变成 approved：复工只清 held 保持当前状态，不写收件箱
+        w = self.mk('waiting', title='等答复')
+        self.t.pause_one_task(w, True)
+        self.t.update(w['id'], status='approved', _from='waiting')
+        code, cur = self.t.pause_one_task(self.t.load(w['id']), False)
+        self.assertEqual((code, cur['status'], cur.get('held')), ('resumed', 'approved', False))
+        self.assertEqual(self.t.inbox_items(w['id']), [])
+
+    def test_chat_task_resume_returns_approved_without_delivery_inbox(self):
+        chat = self.mk('running', title='对话')
+        self.t.update(chat['id'], _force=True, chat='p2p:oc_p')
+        code, cur = self.t.pause_one_task(chat, True)
+        self.assertEqual((code, cur['status'], cur.get('held_from')), ('paused', 'waiting', 'running'))
+        code, cur = self.t.pause_one_task(cur, False)
+        self.assertEqual((code, cur['status'], cur.get('held')), ('resumed', 'approved', False))
+        self.assertEqual(self.t.inbox_items(chat['id']), [], '对话轮复工不写交付恢复收件箱')
+        job = self.mk('running', title='交付')
+        self.t.pause_one_task(job, True)
+        code, cur = self.t.pause_one_task(self.t.load(job['id']), False)
+        self.assertEqual((code, cur['status'], cur.get('held')), ('resumed', 'approved', False))
+        self.assertTrue(any(x.get('cls') == self.t.RECOVERY_CLS for x in self.t.inbox_items(job['id'])))
+
+    def test_prewrite_guards_for_ended_schedule_and_need_root(self):
+        for st in ('done', 'failed', 'lost', 'cancelled', 'closed'):
+            t = self.mk(st, title='结束-' + st)
+            code, cur = self.t.pause_one_task(t, True)
+            self.assertEqual((code, cur.get('held')), ('ended', None), st)
+            code, cur = self.t.pause_one_task(self.t.load(t['id']), False)
+            self.assertEqual((code, cur['status'], cur.get('held')), ('ended', st, None), st)
+        sch = self.mk('approved', title='定时', schedule='proj#S1')
+        code, cur = self.t.pause_one_task(sch, True)
+        self.assertEqual((code, cur.get('held')), ('schedule', None))
+        root = self.t.create_need_root(str(self.e.repo), '需求根', '原话', {'message_id': 'om_root'})
+        code, cur = self.t.pause_one_task(root, True)
+        self.assertEqual((code, cur.get('held')), ('need_root', None))
 
 
 if __name__ == '__main__':

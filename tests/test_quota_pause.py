@@ -90,8 +90,11 @@ class QuotaPause(unittest.TestCase):
 
     def test_owner_stop_survives(self):
         a = self.e.task(project='proj')['id']; self.use(0.96); self.tick()
-        self.b.hold_project('proj', True); self.refresh(); self.tick(2)
-        self.assertEqual(self.e.launched, []); self.b.hold_project('proj', False); self.tick(); self.assertEqual(self.e.launched, [a])
+        code, _ = self.t.pause_one_task(self.t.load(a), True); self.assertEqual(code, 'paused')
+        self.refresh(); self.tick(2)
+        self.assertEqual(self.e.launched, [])
+        code, _ = self.t.pause_one_task(self.t.load(a), False); self.assertEqual(code, 'resumed')
+        self.tick(); self.assertEqual(self.e.launched, [a])
 
     def test_gate_not_stopped_and_rework_parks(self):
         a = self.e.task()['id']; self.t.update(a, gate={'at': time.time()}); self.use(0.96); self.tick()

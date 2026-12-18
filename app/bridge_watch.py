@@ -462,8 +462,11 @@ def migrate_start():
 
 
 def migrate_late():
-    """每分钟看一眼：5.0 的迁移还没做、升级已经坐稳，就补上。"""
-    if not br.TASKS_ON or br.probation() or tasks.members.load(tasks._me()).get("migrated5"): return
+    """每分钟看一眼：旧项目停工迁移有未完成项就补跑；5.0 的迁移还没做、升级已经坐稳，就补上。"""
+    if not br.TASKS_ON: return
+    try: team.migrate_legacy_held(tasks._me())
+    except Exception: br.log.exception("legacy held migration failed")
+    if br.probation() or tasks.members.load(tasks._me()).get("migrated5"): return
     _migrate([(projects_align_start, "projects align"), (tasks.members.migrate5, "members migrate5")])
 
 
@@ -612,7 +615,7 @@ def quota_check(now):
         if key in sent: continue
         run = [t for t in tasks.live_tasks() if t["status"] == "running"]
         lines = [T('额度提醒：{0}，{1}后刷新。', why, tasks.left_text(max(0, reset - now)))]
-        if run: lines += [T('活先照常干，剩 {0}% 时自动暂停。在跑的：', round((1 - float(tasks.T.get('quota_pause', 0.95))) * 100)) if tasks.T.get("quota_pause", 0.95) else T('活照常干。在跑的：')] + [T('· {0} {1}（已用 {2}）', tasks.ref(t), br.short(t['title']), t.get('cost') or 0) for t in run] + [T('要省着用：{0}/stop{1} 停工，或 {2}/task cancel 短名#N{3} 取消一个', br.BT, br.BT, br.BT, br.BT)]
+        if run: lines += [T('活先照常干，剩 {0}% 时自动暂停。在跑的：', round((1 - float(tasks.T.get('quota_pause', 0.95))) * 100)) if tasks.T.get("quota_pause", 0.95) else T('活照常干。在跑的：')] + [T('· {0} {1}（已用 {2}）', tasks.ref(t), br.short(t['title']), t.get('cost') or 0) for t in run] + [T('要省着用：{0}/stop 短名#N{1} 停工一个，或 {2}/task cancel 短名#N{3} 取消一个', br.BT, br.BT, br.BT, br.BT)]
         if k != "seven_day" and (top := br.quota_top(reset - tasks.WINDOW_S["five_hour"])): lines.insert(1, top)
         br.owner_dm(br.channels.owner_default(), "\n".join(lines))
         sent[key] = now
@@ -646,14 +649,14 @@ def plan_watch(now):
         if not first:
             top = T('、').join(f"{tasks.ref(t)} {t.get('cost') or 0:.1f}" for t in sorted(ts, key=lambda t: -(t.get("cost") or 0))[:3])
             br.owner_dm(br.channels.owner_default(), T('花费提醒：{0} 的方案“{1}”已花 {2}（美元当量，只算任务），超过{3} {4}', proj, name, f"{cost:.1f}", T('估的') if said == line else T('预警线'), f"{line:g}") + (T(' 的 {0} 倍', f"{step:g}") if step > 1 else "")
-                     + T('。花得最多：{0}。还有 {1} 个没完：{2}。\n只提醒，不会停；要停发 {3}/stop {4}{5}。', top, len(live), T('、').join(tasks.ref(t) for t in live[:8]), br.BT, proj, br.BT))
+                     + T('。花得最多：{0}。还有 {1} 个没完：{2}。\n只提醒，不会停；要停工发 {3}/stop 短名#N{4}。', top, len(live), T('、').join(tasks.ref(t) for t in live[:8]), br.BT, br.BT))
         new[key] = step
     if first or new != sent: br.save(br.PLAN_SENT, dict(list(new.items())[-200:]))
 
 
 def quota_targets():
     """暂停着、要用 Claude 的任务：(退回排队的, 能换给别的智能体的)。"""
-    ts = [t for t in tasks.live_tasks() if t["status"] == "approved" and tasks.agent_of(t).name == "claude" and not tasks.members.project_held(tasks._me(), t) and t.get("exec") != "cloud"]
+    ts = [t for t in tasks.live_tasks() if t["status"] == "approved" and tasks.agent_of(t).name == "claude" and not tasks.is_held(t) and t.get("exec") != "cloud"]
     return [t for t in ts if t.get("quota_hold")], [t for t in ts if not tasks.agents.movable(tasks._me(), t)]
 
 
@@ -774,7 +777,7 @@ def stuck_step(t, now):
 def wait_watch(t, now):
     """等上级答复的任务：15 分钟没动静催一次上级，30 分钟还没有就告诉派活人一次。已经在等人的不催。"""
     n, since = t["id"], t.get("waiting_since") or now
-    if not t.get("v2") or t.get("held") or t.get("hold") or t.get("checkpoint") or now - since < br.NUDGE_S or (t.get("nudged") or 0) >= 2 or tasks.members.project_held(tasks._me(), t): return
+    if not t.get("v2") or tasks.is_held(t) or t.get("hold") or t.get("checkpoint") or now - since < br.NUDGE_S or (t.get("nudged") or 0) >= 2: return
     if len(tasks.events(n)) > (t.get("posted") or 0): return   # 提问还排着没处理
     if any((r["from"].get("task") == n or r.get("about") == n) and r.get("ts", 0) >= since - 60 and (r.get("need") or r["kind"] == "问题") for r in tasks.dl.load(tasks._me())): return
     if not t.get("nudged"):
@@ -820,7 +823,7 @@ def plan_sync(now):
             if e["kind"] == "progress": lines.append(T('{0} 进展：{1}', n, br.short(e['text'], 150)))
         if sig != seen["sig"] and not (st == "running" and t.get("quota_turn") == t.get("turn")) and st in ("running", "waiting", "done", "failed", "lost", "cancelled"):
             mates = [x for x in tasks.plan_pool(t.get("project"), t["plan"]) if x["status"] not in team.DEAD]
-            word = {"running": T('开工') if (t.get("turn") or 0) <= 1 else T('接着干'), "waiting": "停工" if t.get("held") else T('等答复')}.get(st) or tasks.LABEL.get(st, st)
+            word = {"running": T('开工') if (t.get("turn") or 0) <= 1 else T('接着干'), "waiting": "停工" if tasks.is_held(t) else T('等答复')}.get(st) or tasks.LABEL.get(st, st)
             lines.append(f"{n} {word}：{t['title']}" + (T('（{0}）', f"{t['plan']} {sum(x['status'] == 'done' for x in mates)}/{len(mates)}") if st == "done" else ""))
             if st in ("failed", "lost"): lines[-1] += "，" + br.short(next((e["text"] for e in reversed(evs) if e["kind"] == st), "").split("\n")[0], 100)
         if br.in_feishu_task(t): lines = []
@@ -978,7 +981,7 @@ def _task_tick():
                 why = team.waits(tasks._me(), t, br.TEAM, pool)
                 if not why: cands.append(t)
                 elif t.get("wait_why") != why: tasks.update(t["id"], _touch=False, wait_why=why)
-                if why and t.get("plan") and not tasks.members.project_held(tasks._me(), t):
+                if why and t.get("plan"):
                     try: br.blocked_watch(tasks.load(t["id"]), pool)
                     except Exception: br.log.exception("task #%s blocked check failed", t["id"])
             if paused: pass   # 上级这时候也跑不了，不催
@@ -1303,7 +1306,7 @@ def stall_tick():
         mine = [t for t in ts if br.owner_dm_task(t)]
         idle = now - max([pl.get("at") or 0] + [t.get("updated") or 0 for t in ts])
         sig = f"{name}|{'、'.join(left)}"   # 机器指纹（去重比对），不是给人看的，不译
-        if (not left or not mine or tasks.members.project_held(tasks._me(), p) or p in moving or idle < br.STALL_AFTER_S or idle > 2 * 86400
+        if (not left or not mine or p in moving or idle < br.STALL_AFTER_S or idle > 2 * 86400
                 or any(t["status"] in ("pending", "approved", "running", "waiting") for t in ts) or told.get(p) == sig): br.stall_seen.pop(p, None); continue
         if br.stall_seen.setdefault(p, (sig, now))[0] != sig or now - br.stall_seen[p][1] < 120: continue   # 连着看到两分钟才算，错开刚收尾那一下
         if br.owner_post(br.channels.owner_default(), T('{0}：方案“{1}”还有 {2} 条没派（{3}），已经 {4} 分钟没有任务在跑。要接着就回“继续 {5}”。', p, name, len(left), T('、').join(left[:6]), int(idle / 60), p), f"stall{int(pl.get('at') or 0)}-{len(left)}")[1] is not False:
