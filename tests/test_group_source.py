@@ -146,8 +146,9 @@ class GroupSourceTest(Base):
 
     def test_groupmate_unassigned_receipt_names_the_actual_speaker_not_the_owner(self):
         """群友 @主控 的话被转交时没写 --need：退回主控的提示和决策记录按服务记下的发话人写（小B），
-        不写成主人（小王）；正文里自称“我是小王”也不算。"""
-        self.script([('收到，请主人定。', []), ('好，这就安排。', [self.handoff()]),
+        不写成主人（小王）；正文里自称“我是小王”也不算。小B先在群 G 建自己的第一条需求根，候选池按小B可见的算：只列小B的根，不露小王的根。"""
+        self.script([('好，这就安排。', [(['handoff', '--to', LEAD, '--need', 'new', '--title', '小B群需求'], '')]),
+                     ('好，这就安排。', [self.handoff()]),
                      ('我理解了', [(['handoff', '--to', LEAD, '--title', '改回调地址'], '')]),
                      ('我理解了', []), ('我理解了', [])])
         self.post(G, 'om_long', LONG, '发布机器人', X_BOT, kind='app')
@@ -162,12 +163,35 @@ class GroupSourceTest(Base):
         self.assertIn('不要把事推回给小B', retry)
         self.assertNotIn('小王这句还没定属于哪件需求', retry)
         self.assertNotIn('不要把事推回给小王', retry)
+        self.assertIn('小B群需求', retry)
+        self.assertNotIn(TITLE, retry, '小B的候选里不能露小王的根标题')
         rows = [d for d in self.e.decisions() if d.get('kind') == '回执退回' and '这句还没定属于哪件需求' in str(d.get('why') or '')]
         self.assertTrue(rows, '决策记录里要有被拒的回执')
         for d in rows:
             self.assertIn('小B这句还没定属于哪件需求', d['why'])
             self.assertIn('不要把事推回给小B', d['why'])
             self.assertNotIn('小王', d['why'])
+
+    def test_groupmate_handoff_does_not_see_owner_root_in_same_group(self):
+        """仅小王在群 G 有需求根时，小B 的 handoff（不带 --need）在 rec_check 和 unassigned_lines 都看不到小王的根编号和标题，
+        也不会因为小王的根被要求写 --need。"""
+        self.script([('收到，请主人定。', []), ('好，这就安排。', [self.handoff()])])
+        self.post(G, 'om_long', LONG, '发布机器人', X_BOT, kind='app')
+        self.say('om_ask', ASK, '小B', B_ID)
+        self.say('om_give', GIVE, '小王', OWNER)
+        root, _node = self.need_of()
+        self.assertEqual(root['title'], TITLE)
+        bini = self.t.human_initiator(channel='fake', id=B_ID, name='小B', owner=False, chat_type='group', chat_id=G, key='fake:grp:' + G, message_id='om_b')
+        err = self.b.rec_check({'op': 'handoff', 'to': LEAD, 'title': '改回调地址'}, owner_text='把回调地址改一下', initiator=bini)
+        self.assertEqual(err, '', f'小B看不到小王的根，不该被要求 --need：{err}')
+        self.assertNotIn(TITLE, err); self.assertNotIn(self.t.ref(root), err)
+        ev_b = {'channel': 'fake', 'sender_id': B_ID, 'sender_name': '小B', 'chat_type': 'group', 'chat_id': G,
+                'content': '把回调地址改一下', 'message_id': 'om_b2'}
+        key = self.b.session_key(ev_b)
+        self.b.NEED_MISSING[key] = (LEAD, '把回调地址改一下', 1, '')
+        lines = self.b.unassigned_lines(ev_b, key)
+        joined = '\n'.join(str(x) for x in lines)
+        self.assertNotIn(TITLE, joined); self.assertNotIn(self.t.ref(root), joined)
 
     def test_speaker_without_a_known_name_is_called_a_colleague_not_the_owner(self):
         """查不到名字（只拿回编号）的人：写“同事”，不算到主人头上；主人照旧写主人。"""
@@ -568,7 +592,7 @@ class GroupSourceTest(Base):
         self.say('om_receipt', '请审查 MR', '小王', OWNER)
         out = '\n'.join(str(r.get('text')) for r in self.fake.outbox()[n0:] if r.get('op') not in ('thinking_on', 'thinking_off'))
         root = self.one_root(); node = self.kids(root['id'])[0]
-        line = self.b.group_handed_line([{'member': '负责人', 'names': ['负责人'], 'ref': self.t.ref(node), 'status_text': self.b._handed_status_text(node) if hasattr(self.b, '_handed_status_text') else ''}])
+        line = self.b.group_handed_line([{'member': '负责人', 'names': ['负责人'], 'ref': self.t.ref(node), 'status_text': self.t.status_word('task', node['status']) if node.get('status') == 'pending' else (self.t.disp_wait_why(node.get('wait_why') or '') if node.get('wait_why') else '')}])
         self.assertIn('已交给', out)
         self.assertIn(self.t.ref(node), out)
         self.assertIn('已交给', line)
@@ -714,3 +738,393 @@ class EnglishPendingReceiptTest(EnglishGroupBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Grpboard63CommandRegressionTest(unittest.TestCase):
+    """grpboard63 返工补的 F1–F4 与 A3 命令级回归：走 task_command / box_now / tasks.py / handover / deliver 等真实入口。"""
+
+    MATE = 'ou_' + '2' * 32
+    OTHER = 'ou_' + '3' * 32
+    G, GB = 'oc_g', 'oc_b'
+
+    def setUp(self):
+        from test_accept_flow import Inst
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+        self.addCleanup(self.b.ungrant, os.getpid())
+        self.b.BOX_WAIT = 0.5
+        self._seq = 0
+
+    # ---------- 小工具 ----------
+    def ev(self, text, sender=OWNER, chat=None, chat_type='group', name='小王'):
+        chat = chat or (self.G if chat_type == 'group' else 'oc_p')
+        x = self.e.ev(text, sender=sender, chat=chat, chat_type=chat_type)
+        x['sender_name'] = name
+        return x
+
+    def ini(self, sender=OWNER, name='小王', owner=True, chat_type='group', chat=None):
+        chat = chat or (self.G if chat_type == 'group' else ('oc_p' if owner else 'oc_mate'))
+        return self.t.human_initiator(channel='feishu', id=sender, name=name, owner=owner, chat_type=chat_type, chat_id=chat)
+
+    def group_task(self, title, chat=None, chat_type='group', sender=OWNER, name='小王', owner=True, **kw):
+        chat = chat or (self.G if chat_type == 'group' else 'oc_p')
+        o = {'channel': 'feishu', 'chat_id': chat, 'chat_type': chat_type, 'message_id': 'om_%d' % self._n(),
+             'key': ('grp:' if chat_type == 'group' else 'p2p:') + chat}
+        return self.e.task(owner=owner, title=title, origin=o, **kw)
+
+    def _n(self):
+        self._seq += 1; return self._seq
+
+    def root(self, title, words, chat=None, chat_type='group', sender=OWNER, name='小王', owner=True, num=None, project=None, **kw):
+        chat = chat or (self.G if chat_type == 'group' else 'oc_p')
+        ini = self.ini(sender, name, owner, chat_type, chat)
+        o = {'channel': 'feishu', 'chat_id': chat, 'chat_type': chat_type, 'message_id': 'om_%d' % self._n(),
+             'key': ('grp:' if chat_type == 'group' else 'p2p:') + chat}
+        r = self.t.create_need_root(str(self.e.repo), title, words, {'message_id': o['message_id']}, initiator=ini, origin=o,
+                                    requester={'channel': 'feishu', 'id': sender, 'name': name, 'owner': owner})
+        if num is not None or project is not None:
+            self.t.update(r['id'], _force=True, **({'num': num} if num is not None else {}), **({'project': project} if project is not None else {}))
+            r = self.t.load(r['id'])
+        return r
+
+    def mixed_root(self, chat=None):
+        chat = chat or self.G
+        priv = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        gini = self.ini()
+        o = {'channel': 'feishu', 'chat_id': chat, 'chat_type': 'group', 'message_id': 'om_%d' % self._n(), 'key': 'grp:' + chat}
+        r = self.t.create_need_root(str(self.e.repo), '混合根', '私聊原话SECRET', {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_p1'},
+                                    initiator=priv, origin=o, requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        r = self.t.append_need_origin(r, '群原话GROUP', {'channel': 'feishu', 'chat_id': chat, 'chat_type': 'group', 'message_id': 'om_g2'}, initiator=gini)
+        return self.t.load(r['id'])
+
+    def box_call(self, op, req, speaker, svc=False):
+        key = 'p2p:oc_p' if svc else ('grp:' + (speaker.get('chat_id') or self.G))
+        tok = self.b.box_open(key, 'm%d' % self._n(), svc=svc, aud=self.b.owner_private_aud() if svc else '')
+        with self.b.BOX_LOCK:
+            b = self.b.BOXES[tok]; b['speaker_initiator'] = speaker; b['slots']['b1'] = 1
+        self.b.grant(os.getpid(), {'key': key, 'box': tok})
+        return self.b.box_now(os.getpid(), op, req)
+
+    def cli_box(self, args, speaker, svc=False):
+        import socket
+        srv = self.b.ident_start()
+        key = 'p2p:oc_p' if svc else ('grp:' + (speaker.get('chat_id') or self.G))
+        tok = self.b.box_open(key, 'c%d' % time.time_ns(), svc=svc, aud=self.b.owner_private_aud() if svc else '')
+        with self.b.BOX_LOCK:
+            b = self.b.BOXES[tok]; b['speaker_initiator'] = speaker; b['slots']['b1'] = 1
+        self.b.grant(os.getpid(), {'key': key, 'box': tok})
+        try:
+            r = self.e.cli(*args)
+            return last_json(r)
+        finally:
+            try: srv.shutdown(socket.SHUT_RDWR)
+            except Exception: pass
+            srv.close()
+            self.b.ungrant(os.getpid())
+
+    # ---------- F1 ----------
+    def test_f1_mixed_source_numbering_and_entry_filtered_move_void(self):
+        """混合来源群 A 根：群 A need/tree 显示原始编号 2. 不露 o1；/task void|move 与 tasks.py need --do 对 o1 全拒、零通知、不改盘；
+        对 o2 正常放行。"""
+        root = self.mixed_root()
+        rr = self.t.ref(root)
+        child = self.e.task(owner=True, title='子活', member=LEAD, thing='成员-负责人', status='running', chat=self.G, chat_type='group',
+                            tree={'root': root['id'], 'parent': root['id']}, initiator=self.ini())
+        spk = self.ini()
+        got = self.cli_box(['need', '--task', rr], spk)
+        self.assertTrue(got.get('ok'), got)
+        self.assertIn('2. 群原话GROUP', got.get('msg') or '')
+        self.assertNotIn('私聊原话SECRET', got.get('msg') or '')
+        self.assertNotIn('1. 私聊', got.get('msg') or '')
+        got_t = self.b.task_command(self.ev('/tree ' + rr, sender=OWNER))
+        self.assertIn('o2 群原话GROUP', got_t)
+        self.assertNotIn('私聊原话SECRET', got_t)
+        n_tasks, n_inbox = len(self.t.all_tasks()), len(self.t.inbox_items(child['id']))
+        for cmd in (f'/task void {rr} o1', f'/task move {rr} o1 new'):
+            with self.subTest(cmd=cmd):
+                out = self.b.task_command(self.ev(cmd, sender=OWNER))
+                self.assertIn(self.t.tr('task.not_visible'), out)
+        for args in (['need', '--task', rr, '--do', 'void', '--n', '1'], ['need', '--task', rr, '--do', 'move', '--n', '1', '--to', 'new']):
+            with self.subTest(args=args):
+                got = self.cli_box(args, spk, svc=True)
+                self.assertFalse(got.get('ok'), got)
+                self.assertIn(self.t.tr('task.not_visible'), str(got.get('error') or got.get('msg') or got))
+        after = self.t.load(root['id'])
+        self.assertEqual([(x.get('n'), x.get('text'), bool(x.get('void')), x.get('moved_to')) for x in after['need']['origin']],
+                         [(1, '私聊原话SECRET', False, None), (2, '群原话GROUP', False, None)])
+        self.assertEqual(len(self.t.all_tasks()), n_tasks, '被拒的 move 不新建根')
+        self.assertEqual(len(self.t.inbox_items(child['id'])), n_inbox, '被拒的操作零收件箱通知')
+        out = self.b.task_command(self.ev(f'/task void {rr} o2', sender=OWNER))
+        self.assertNotIn(self.t.tr('task.not_visible'), out)
+        after = self.t.load(root['id'])
+        self.assertTrue(after['need']['origin'][1].get('void'), out)
+        root2 = self.mixed_root()
+        rr2 = self.t.ref(root2)
+        out = self.b.task_command(self.ev(f'/task move {rr2} o2 new', sender=OWNER))
+        self.assertTrue(self.t.load(root2['id'])['need']['origin'][1].get('moved_to'), out)
+
+    # ---------- F2 ----------
+    def test_f2_group_handoff_need_candidates_use_visible_pool(self):
+        """非主人群聊 handoff 缺 --need：小B只看到自己可见池里的根；小王的私密根编号标题不泄露。"""
+        owner_root = self.root('小王的秘密根', '小王的秘密原话')
+        bini = self.ini(self.MATE, '小B', False)
+        rec = {'op': 'handoff', 'to': LEAD, 'title': '改回调地址'}
+        err = self.b.rec_check(dict(rec), owner_text='把回调地址改一下', initiator=bini)
+        self.assertNotIn('小王的秘密根', err); self.assertNotIn(self.t.ref(owner_root), err)
+        self.assertEqual(err, '', '小B可见池里没有小王的根，不该被要求 --need')
+        ev_b = self.ev('把回调地址改一下', sender=self.MATE, name='小B')
+        key = self.b.session_key(ev_b)
+        self.b.NEED_MISSING[key] = (LEAD, '把回调地址改一下', 1, '')
+        joined = '\n'.join(str(x) for x in self.b.unassigned_lines(ev_b, key))
+        self.assertNotIn('小王的秘密根', joined); self.assertNotIn(self.t.ref(owner_root), joined)
+        errs = []
+        self.b.handover(self.ev('把回调地址改一下', sender=self.MATE, name='小B'), self.b.team.rec_line(rec), errs)
+        self.assertFalse(errs, errs)
+        roots = sorted(self.t.all_tasks(), key=lambda x: x['id'])
+        new_roots = [x for x in roots if self.t.is_need_root(x) and x['id'] != owner_root['id']]
+        self.assertEqual(len(new_roots), 1, '小B看不到小王的根，按新根办而不是被拒')
+        self.assertNotIn('小王的秘密根', str(new_roots[0]))
+
+    # ---------- A3: /why, /approve, /reject ----------
+    def test_a3_why_others_and_explicit_refs(self):
+        g1 = self.group_task('本群排队着', status='approved')
+        g2 = self.group_task('本群跑着二', status='running')
+        priv = self.group_task('私聊秘密跑着', chat='oc_p', chat_type='p2p', status='running')
+        other = self.group_task('他群秘密跑着', chat=self.GB, status='running')
+        out = self.b.task_command(self.ev('/why ' + self.t.ref(g1)))
+        self.assertIn(self.t.ref(g2), out, '/why others 只列本群可见的 running')
+        self.assertNotIn(self.t.ref(priv), out); self.assertNotIn('私聊秘密跑着', out)
+        self.assertNotIn(self.t.ref(other), out); self.assertNotIn('他群秘密跑着', out)
+        self.assertEqual(self.b.task_command(self.ev('/why ' + self.t.ref(priv))), self.t.tr('task.private_origin_group'))
+        self.assertEqual(self.b.task_command(self.ev('/why ' + self.t.ref(other))), self.t.tr('task.other_group_ref'))
+        num = self.t.load(priv['id'])['num']
+        gp = self.group_task('本群同号活', status='running')
+        self.t.update(gp['id'], _force=True, project='other', num=num)
+        out = self.b.task_command(self.ev(f'/why #{num}'))
+        self.assertIn('本群同号活', out); self.assertIn('私聊里派的 1 件', out)
+        self.assertNotIn('私聊秘密跑着', out); self.assertNotIn(self.t.ref(priv), out)
+
+    def test_a3_approve_reject_group_privacy(self):
+        p1 = self.group_task('群里等批一', status='pending')
+        p2 = self.group_task('群里等批二', status='pending')
+        priv = self.group_task('私聊等批', chat='oc_p', chat_type='p2p', status='pending')
+        other = self.group_task('他群等批', chat=self.GB, status='pending')
+        self.assertIn('批了', self.b.task_command(self.ev('/approve ' + self.t.ref(p1))))
+        self.assertEqual(self.t.load(p1['id'])['status'], 'approved')
+        self.assertIn('不做了', self.b.task_command(self.ev('/reject ' + self.t.ref(p2))))
+        self.assertEqual(self.t.load(p2['id'])['status'], 'rejected')
+        for cmd in ('/approve ' + self.t.ref(priv), '/reject ' + self.t.ref(priv)):
+            self.assertEqual(self.b.task_command(self.ev(cmd)), self.t.tr('task.private_origin_group'))
+        self.assertEqual(self.t.load(priv['id'])['status'], 'pending')
+        self.assertEqual(self.b.task_command(self.ev('/approve ' + self.t.ref(other))), self.t.tr('task.other_group_ref'))
+        self.assertEqual(self.t.load(other['id'])['status'], 'pending')
+        p3 = self.group_task('群友不能批', status='pending')
+        out = self.b.task_command(self.ev('/approve ' + self.t.ref(p3), sender=self.MATE, name='小B'))
+        self.assertIn('主人', out); self.assertEqual(self.t.load(p3['id'])['status'], 'pending')
+
+    # ---------- A3: /stop /resume ----------
+    def test_a3_stop_resume_explicit_and_bare_candidates(self):
+        s1 = self.group_task('本群停一', status='running')
+        priv = self.group_task('私聊停', chat='oc_p', chat_type='p2p', status='running')
+        other = self.group_task('他群停', chat=self.GB, status='running')
+        out = self.b.task_command(self.ev('/stop'))
+        self.assertIn(self.t.ref(s1), out)
+        self.assertNotIn(self.t.ref(priv), out); self.assertNotIn(self.t.ref(other), out)
+        self.assertEqual(self.b.task_command(self.ev('/stop ' + self.t.ref(priv))), self.t.tr('task.private_origin_group'))
+        self.assertEqual(self.b.task_command(self.ev('/stop ' + self.t.ref(other))), self.t.tr('stop.other_group'))
+        self.assertIn('停了', self.b.task_command(self.ev('/stop ' + self.t.ref(s1))))
+        self.assertTrue(self.t.is_held(self.t.load(s1['id'])))
+        out = self.b.task_command(self.ev('/resume'))
+        self.assertIn(self.t.ref(s1), out)
+        self.assertNotIn(self.t.ref(priv), out); self.assertNotIn(self.t.ref(other), out)
+        self.assertIn('复工', self.b.task_command(self.ev('/resume ' + self.t.ref(s1))))
+        self.assertFalse(self.t.is_held(self.t.load(s1['id'])))
+
+    # ---------- A3: handoff --need ----------
+    def test_a3_handoff_need_rejections_and_bare_number_old_vs_live(self):
+        old = self.root('群A旧根', '群A旧原话', num=7, project='proj')
+        self.t.update(old['id'], _touch=False, created=time.time() - 8 * 86400, updated=time.time() - 8 * 86400)
+        live = self.root('群B活跃根', '群B原话', chat=self.GB, num=7, project='other')
+        self.e.task(owner=True, title='群B在跑', chat=self.GB, chat_type='group', status='running',
+                    tree={'root': live['id'], 'parent': live['id']}, member=LEAD, thing='成员-负责人', initiator=self.ini())
+        ev = self.ev('把这件事接着做')
+        rec = {'op': 'handoff', 'to': LEAD, 'need': '#7'}
+        errs = []
+        self.b.handover(ev, self.b.team.rec_line(rec), errs)
+        self.assertFalse(errs, errs)
+        new = [t for t in self.t.all_tasks() if (t.get('tree') or {}).get('root') == old['id'] and t.get('title') == '群A旧根' and t['id'] not in (old['id'],)]
+        root_after = self.t.load(old['id'])
+        self.assertIn('把这件事接着做', [x.get('text') for x in root_after['need']['origin']], '裸 #N 命中群 A 旧根，不跟群 B 活跃根跑')
+        self.assertEqual(len(self.t.load(live['id'])['need']['origin']), 1, '群 B 根没被挂')
+        n_old = len(self.t.load(old['id'])['need']['origin'])
+        priv = self.root('私聊根', '私聊原话', chat='oc_p', chat_type='p2p')
+        gb_root = self.root('群B根', '群B根原话', chat=self.GB)
+        for ref, why in ((self.t.ref(priv), self.t.tr('task.private_origin_group')), (self.t.ref(gb_root), self.t.tr('task.other_group_ref'))):
+            errs = []
+            self.b.handover(self.ev('再看这件'), self.b.team.rec_line({'op': 'handoff', 'to': LEAD, 'need': ref}), errs)
+            self.assertTrue(errs, f'{ref} 应拒收'); self.assertIn(why, str(errs[0]), errs)
+        errs = []
+        self.b.handover(self.ev('再看这件', sender=self.MATE, name='小B'), self.b.team.rec_line({'op': 'handoff', 'to': LEAD, 'need': self.t.ref(old)}), errs)
+        self.assertTrue(errs); self.assertIn(self.t.tr('task.not_visible'), str(errs[0]), errs)
+        self.assertEqual(len(self.t.load(priv['id'])['need']['origin']), 1)
+        self.assertEqual(len(self.t.load(gb_root['id'])['need']['origin']), 1)
+        self.assertEqual(len(self.t.load(old['id'])['need']['origin']), n_old, '小B的拒收也没动小王的根')
+
+    # ---------- A3: cleanup ----------
+    def test_a3_cleanup_explicit_allowed_and_bare_ambiguous_hides(self):
+        self.t.git(str(self.e.repo), 'branch', 'bot/clean1')
+        done = self.e.task(owner=True, title='已合入清理', status='done', branch='bot/clean1')
+        spk = self.ev('', sender=self.MATE, name='小B')
+        r = self.box_call('cleanup', {'task': self.t.ref(done)}, self.ini(self.MATE, '小B', False))
+        self.assertIn('ok', r, r)
+        self.assertTrue(self.t.load(done['id']).get('cleaned'))
+        g = self.group_task('群里的清理活', status='done')
+        p = self.group_task('私聊秘密清理', chat='oc_p', chat_type='p2p', status='done')
+        o = self.group_task('他群秘密清理', chat=self.GB, status='done')
+        for x, proj in ((g, 'proj'), (p, 'other'), (o, 'third')):
+            self.t.update(x['id'], _force=True, project=proj, num=9)
+        r = self.box_call('cleanup', {'task': '#9'}, self.ini())
+        err = str(r.get('err') or '')
+        self.assertIn('群里的清理活', err); self.assertIn('私聊里派的 1 件', err)
+        self.assertNotIn('私聊秘密清理', err); self.assertNotIn(self.t.ref(p), err)
+        self.assertNotIn('他群秘密清理', err); self.assertNotIn(self.t.ref(o), err)
+
+    # ---------- A3: _need_read_denied + need_command + tree_command via box_now ----------
+    def test_a3_box_now_need_tree_bare_numbers(self):
+        spk = self.ini()
+        # 旧 + 活：群 A 旧根 vs 群 B 活跃根，同一个裸号命中群 A
+        old = self.root('群A旧根读', '群A旧原话', num=7, project='proj')
+        self.t.update(old['id'], _touch=False, created=time.time() - 8 * 86400, updated=time.time() - 8 * 86400)
+        live = self.root('群B活跃根读', '群B原话', chat=self.GB, num=7, project='other')
+        for op in ('need', 'tree'):
+            with self.subTest(op=op, case='old+live'):
+                r = self.box_call(op, {'task': '#7'}, spk)
+                msg = str(r.get('ok') or r.get('err') or '')
+                self.assertTrue(r.get('ok'), r)
+                self.assertNotIn('群B活跃根读', msg); self.assertNotIn(self.t.ref(live), msg)
+        # 双活：群 A 活根 + 私聊活根，同号，只用本群可见池
+        ga = self.root('群A双活根', '群A双活原话', num=8, project='proj')
+        pr = self.root('私聊双活根', '私聊双活原话', chat='oc_p', chat_type='p2p', num=8, project='other')
+        for op in ('need', 'tree'):
+            with self.subTest(op=op, case='double-live'):
+                r = self.box_call(op, {'task': '#8'}, spk)
+                msg = str(r.get('ok') or '')
+                self.assertTrue(r.get('ok'), r)
+                self.assertIn(self.t.ref(ga), msg); self.assertNotIn('私聊双活根', msg); self.assertNotIn(self.t.ref(pr), msg)
+        # 异源：私聊起源 / 他群起源都拒绝，不露内容
+        for op in ('need', 'tree'):
+            with self.subTest(op=op, case='private'):
+                r = self.box_call(op, {'task': self.t.ref(pr)}, spk)
+                self.assertEqual(r.get('err'), self.t.tr('task.private_origin_group'))
+                self.assertNotIn('私聊双活原话', str(r))
+            with self.subTest(op=op, case='other'):
+                r = self.box_call(op, {'task': self.t.ref(live)}, spk)
+                self.assertEqual(r.get('err'), self.t.tr('task.other_group_ref'))
+                self.assertNotIn('群B原话', str(r))
+
+    # ---------- A3: FOLLOW_RE ----------
+    def test_a3_follow_re_group_ambiguous_and_cross_group(self):
+        g = self.group_task('本群活', status='running')
+        p = self.group_task('私聊秘密活', chat='oc_p', chat_type='p2p', status='running')
+        num = self.t.load(p['id'])['num']
+        self.t.update(g['id'], _force=True, project='other', num=num)
+        out = self.b.task_command(self.ev(f'#{num} 补一句'))
+        self.assertIn('本群活', out); self.assertIn('私聊里派的 1 件', out)
+        self.assertNotIn('私聊秘密活', out); self.assertNotIn(self.t.ref(p), out)
+        self.assertEqual(self.t.inbox_items(g['id']), [], '歧义时不静默改本群任务')
+        self.assertEqual(self.t.inbox_items(p['id']), [])
+        gb = self.group_task('他群活', chat=self.GB, status='running')
+        ga = self.group_task('本群旧活', status='running')
+        num2 = self.t.load(gb['id'])['num']
+        self.t.update(ga['id'], _force=True, project='proj', num=num2); self.t.update(gb['id'], _force=True, project='other', num=num2)
+        ga, gb = self.t.load(ga['id']), self.t.load(gb['id'])
+        out = self.b.task_command(self.ev(f'#{num2} 接着做'))
+        self.assertIn('收到', out); self.assertNotIn('他群活', out); self.assertNotIn(self.t.ref(gb), out)
+        self.assertTrue(any('接着做' in str(x.get('text') or '') for x in self.t.inbox_items(ga['id'])), out)
+        self.assertEqual(self.t.inbox_items(gb['id']), [])
+        for cmd in (f'/task #{num2}', f'/tree #{num2}'):
+            out = self.b.task_command(self.ev(cmd))
+            self.assertIn('本群旧活', out); self.assertNotIn('他群活', out); self.assertNotIn(self.t.ref(gb), out)
+        p3 = self.group_task('私聊只此一件', chat='oc_p', chat_type='p2p', status='running')
+        out = self.b.task_command(self.ev(f'#{self.t.load(p3["id"])["num"]} 做一下'))
+        self.assertEqual(out, self.t.tr('task.private_origin_group'))
+        self.assertEqual(self.t.inbox_items(p3['id']), [])
+
+    # ---------- A3: relay_followups / turn_directives ----------
+    def test_a3_relay_followups_and_turn_directives_privacy(self):
+        """任务回报这一轮的转指令也按可见池：同群目标能转，私聊和他群目标不转、不露标题。"""
+        rep = self.group_task('回报任务', status='running')
+        g = self.group_task('同群目标', status='running')
+        p = self.group_task('私聊目标SECRET', chat='oc_p', chat_type='p2p', status='running')
+        o = self.group_task('他群目标SECRET', chat=self.GB, status='running')
+        line = lambda target, body: self.b.team.rec_line({'op': 'instruct', 'task': self.t.ref(target), 'text': body})
+        out = self.b.relay_followups(rep, line(g, '补一句'))
+        self.assertNotIn('不归这边管', out)
+        self.assertTrue(any('补一句' in str(x.get('text') or '') for x in self.t.inbox_items(g['id'])), out)
+        out = self.b.relay_followups(rep, line(p, '私聊别动'))
+        self.assertIn('不归这边管', out); self.assertNotIn('私聊目标SECRET', out)
+        self.assertEqual(self.t.inbox_items(p['id']), [])
+        out = self.b.turn_directives(rep, line(o, '他群别动'), 0, '主控')
+        self.assertIn('不归这边管', out); self.assertNotIn('他群目标SECRET', out)
+        self.assertEqual(self.t.inbox_items(o['id']), [])
+        out = self.b.turn_directives(rep, line(g, '再补一句'), 0, '主控')
+        self.assertNotIn('不归这边管', out)
+        self.assertTrue(any('再补一句' in str(x.get('text') or '') for x in self.t.inbox_items(g['id'])), out)
+
+    # ---------- A3: group handoff receipt real statuses ----------
+    def test_a3_handed_status_text_real_task_states(self):
+        from test_accept_flow import Inst  # noqa: F401
+        pending = self.e.task(owner=True, title='等批', status='pending')
+        self.assertEqual(self.b._handed_status_text(pending), self.t.LABEL.get('pending') or self.t.present.status_word('task', 'pending', self.t.LANG))
+        held = self.e.task(owner=True, title='停工中', status='approved', held=True)
+        self.assertEqual(self.b._handed_status_text(held), self.t.tr('handoff.status.held'))
+        wait = self.e.task(owner=True, title='等空位', status='approved', wait_why='member_slot')
+        self.assertEqual(self.b._handed_status_text(wait), self.t.disp_wait_why('member_slot'))
+        gate = self.e.task(owner=True, title='验证排队', status='running', gate={'at': time.time(), 'n': 2, 'queued': True, 'log': '/tmp/none'})
+        self.assertIn('第 2 次验证排队', self.b._handed_status_text(gate))
+        # 真走 handover：held 的任务回执带真实状态词
+        root = self.root('群状态根', '群状态原话')
+        child = self.e.task(owner=True, title='工作节点', member=LEAD, thing='成员-负责人', status='approved', held=True, chat=self.G, chat_type='group',
+                            tree={'root': root['id'], 'parent': root['id']}, initiator=self.ini(),
+                            requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        ev = self.ev('接着把它做完')
+        errs = []
+        self.b.handover(ev, self.b.team.rec_line({'op': 'handoff', 'to': LEAD, 'need': self.t.ref(root)}), errs)
+        self.assertFalse(errs, errs)
+        item = (ev.get('handed_detail') or [{}])[-1]
+        self.assertEqual(item.get('status_text'), self.t.tr('handoff.status.held'))
+
+    # ---------- F4 ----------
+    def test_f4_deliver_redo_none_appends_handed_line(self):
+        """deliver 走 process（redo=None）路径也要补群聊 handoff 缺失的归属行。"""
+        ev = self.ev('把这个交给负责人')
+        rec = {'op': 'handoff', 'to': LEAD, 'need': 'new', 'title': '交付标题'}
+        result = '已交给 负责人\n' + self.b.team.rec_line(rec)
+        sent = []
+        self.b.deliver(ev, self.b.session_key(ev), result, False, sent, redo=None)
+        self.assertTrue(sent)
+        out = self.e.sent[-1][2]
+        root = self.one_root() if hasattr(self, 'one_root') else next(t for t in self.t.all_tasks() if t.get('kind') == '需求')
+        node = next(t for t in self.t.all_tasks() if (t.get('tree') or {}).get('root') == root['id'] and t['id'] != root['id'])
+        self.assertIn(self.t.ref(node), out, out)
+        self.assertIn('已交给', out)
+        self.assertEqual(out.count('负责人'), 2, '只补一次，不重复补两次')
+
+    def test_f4_question_reply_still_appends_handed_line(self):
+        """回复是问句（要不要交给 负责人 shop#1？）或否定句时不算已归属，仍补齐真正的归属行。"""
+        for reply_tpl in ('要不要交给 负责人 {ref}？', '还没交给 负责人 {ref}'):
+            with self.subTest(reply=reply_tpl):
+                root = self.root('问句交付根', '问句交付原话')
+                child = self.e.task(owner=True, title='工作节点问句', member=LEAD, thing='成员-负责人', status='approved', chat=self.G, chat_type='group',
+                                    tree={'root': root['id'], 'parent': root['id']}, initiator=self.ini(),
+                                    requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+                ev = self.ev('把这个交给负责人')
+                reply = reply_tpl.format(ref=self.t.ref(child))
+                result = reply + '\n' + self.b.team.rec_line({'op': 'handoff', 'to': LEAD, 'need': self.t.ref(root)})
+                sent = []
+                self.b.deliver(ev, self.b.session_key(ev), result, False, sent, redo=None)
+                out = self.e.sent[-1][2]
+                self.assertIn(reply, out)
+                lines = [x for x in out.splitlines() if x.strip()]
+                self.assertGreater(len(lines), 1, f'问句/否定句仍要补真正的归属行：{out}')
+                self.assertIn(self.t.tr('tree.handoff.given', member='负责人'), out.replace(' ', ' ') if False else out)
+                self.assertIn(self.t.ref(child), out)

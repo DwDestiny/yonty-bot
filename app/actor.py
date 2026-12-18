@@ -117,7 +117,7 @@ def can_show(tk, t, actor, pool=None, by_id=None):
     if a["type"] != "human" or not a["id"] and not a["owner"]: return False
     if a["owner"]: return True
     vi = visibility_initiator(tk, t, pool, by_id=by_id)
-    return vi["type"] == "human" and bool(vi["id"]) and vi["channel"] == a["channel"] and vi["id"] == a["id"]
+    return vi.get("type") == "human" and bool(vi.get("id")) and vi.get("channel") == a["channel"] and vi.get("id") == a["id"]
 
 
 def can_steer(tk, t, actor, pool=None, by_id=None):

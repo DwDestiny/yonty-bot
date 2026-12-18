@@ -2831,7 +2831,7 @@ class TaskTest(unittest.TestCase):
             self.assertIn('没叫醒它', self.b.relay_followups(src, f'[任务指令] #{e} {what}'))
         x = self.t.load(e)
         self.assertEqual((x.get('budget'), x['status'], x['auto_follow']), (b0, 'waiting', 3))
-        self.assertIn('接着干', self.b.task_command(self.ev(f'#{e} 继续，预算加到 50')))   # 主人亲口（#N 直送）：加预算、放行；
+        self.assertIn('接着干', self.b.task_command(self.ev(f'#{e} 继续，预算加到 50', chat_type='p2p')))   # 主人亲口（#N 直送）：加预算、放行；
         x = self.t.load(e)
         self.assertEqual((x['budget'], x['status'], x['auto_follow']), (50.0, 'approved', 0))   # 人一说话，自动追加重新数
 
@@ -2884,7 +2884,7 @@ class TaskTest(unittest.TestCase):
         n = self.new_task(status='done', budget=10)
         self.t.update(n, cost=9)
         before = len(self.t.events(n))
-        r = self.b.task_command(self.ev(f'#{n} 做到哪了？'))
+        r = self.b.task_command(self.ev(f'#{n} 做到哪了？', chat_type='p2p'))
         t = self.t.load(n)
         self.assertEqual((t['budget'], t['status']), (10, 'done'))
         self.assertEqual(len(self.t.events(n)), before)
@@ -2894,19 +2894,19 @@ class TaskTest(unittest.TestCase):
         """主人说“继续”才让检查点自动续钱：当次回执用调整函数返回的前后数写明；只问进度不动上限。"""
         n = self.new_task(status='waiting', checkpoint=True, budget=10)
         self.t.update(n, cost=20)
-        ask = self.b.task_command(self.ev(f'#{n} 进度怎么样？'))
+        ask = self.b.task_command(self.ev(f'#{n} 进度怎么样？', chat_type='p2p'))
         self.assertEqual(self.t.load(n)['budget'], 10); self.assertNotIn('花费上限', ask)
-        r = self.b.task_command(self.ev(f'#{n} 继续'))
+        r = self.b.task_command(self.ev(f'#{n} 继续', chat_type='p2p'))
         self.assertEqual(self.t.load(n)['budget'], 30)
         self.assertIn('从 10 调到 30', r); self.assertIn(f'{self.t.ref(self.t.load(n))} 预算加到 30', r)
         d = self.new_task(status='done', budget=10)
         self.t.update(d, cost=9.5)
-        q2 = self.b.task_command(self.ev(f'#{d} 做到哪了？'))
+        q2 = self.b.task_command(self.ev(f'#{d} 做到哪了？', chat_type='p2p'))
         self.assertEqual((self.t.load(d)['budget'], self.t.load(d)['status']), (10, 'done')); self.assertNotIn('花费上限', q2)
         low = []   # 直接打进收件箱也一样：调整函数自己不能把“只问进度”当追加要求
         self.t.inbox_add(d, '小王', True, '进度怎么样？', budget_out=low)
         self.assertEqual((self.t.load(d)['budget'], low), (10, []))
-        r2 = self.b.task_command(self.ev(f'#{d} 再加个按钮'))
+        r2 = self.b.task_command(self.ev(f'#{d} 再加个按钮', chat_type='p2p'))
         self.assertEqual(self.t.load(d)['budget'], 14.5)
         self.assertIn('从 10 调到 14.5', r2); self.assertIn(f'{self.t.ref(self.t.load(d))} 预算加到 14.5', r2)
 
@@ -4669,24 +4669,6 @@ class GroupVisibilityHardeningTest(unittest.TestCase):
 
     def setUp(self):
         self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
-
-    def test_follow_re_ambiguous_and_cross_group_ref(self):
-        g = self.e.task(owner=True, status='running', title='本群活', chat='oc_g', chat_type='group')
-        b = self.e.task(owner=True, status='running', title='他群活', chat='oc_b', chat_type='group')
-        ev_g = self.e.ev('', chat='oc_g', chat_type='group')
-        self.assertIn(self.t.tr('task.other_group_ref'), self.b.task_command(dict(ev_g, content='#999 内容')) if False else self.b.group_ref_denied(self.t.ref(b), ev_g, *self.b.visible_pool(ev_g)))
-        seen, pool, by_id = self.b.visible_pool(ev_g)
-        self.assertEqual(self.b.group_ref_denied(self.t.ref(g), ev_g, seen, pool, by_id), '')
-        self.assertTrue(self.b.task_follow(ev_g, self.t.load(g['id']), '补一句').startswith('收到'))
-
-    def test_need_read_denied_and_cleanup_respect_group_pool(self):
-        priv = self.e.task(owner=True, status='running', chat='oc_p', chat_type='p2p')
-        other = self.e.task(owner=True, status='running', chat='oc_b', chat_type='group')
-        ev_g = self.e.ev('/task', chat='oc_g', chat_type='group')
-        seen, pool, by_id = self.b.visible_pool(ev_g)
-        denied = self.b.group_ref_denied(self.t.ref(priv), ev_g, seen, pool, by_id)
-        self.assertEqual(denied, self.t.tr('task.private_origin_group'))
-        self.assertEqual(self.b.group_ref_denied(self.t.ref(other), ev_g, seen, pool, by_id), self.t.tr('task.other_group_ref'))
 
     def test_non_owner_relay_cannot_steer_owner_or_other_tasks(self):
         t = self.e.task(owner=False, status='running', title='同事自己的活', chat='oc_m', chat_type='p2p',

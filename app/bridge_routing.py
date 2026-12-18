@@ -19,7 +19,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "session_key_private", "answer", "handoff_target", "unknown_member_prefix", "owner_words_of", "turn_source", "note_source", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "session_key_private", "answer", "handoff_target", "unknown_member_prefix", "owner_words_of", "turn_source", "note_source", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line", "_handed_status_text"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -629,7 +629,7 @@ def handover(ev, result, errs=None):
     gby = {x.get("id"): x for x in all_ts if isinstance(x, dict)}
     is_group = ev.get("chat_type") == "group"
     seen_g = [x for x in all_ts if br.group_visible_task(x, ev, pool=all_ts, by_id=gby)] if is_group else None
-    root_pool = tasks.same_group_pool(ev, pool=all_ts, by_id=gby) if is_group else all_ts
+    root_pool = seen_g if is_group else all_ts
     round_accept = (lambda x, ini=speaker_ini: tasks.round_open_to(x, ini, pool=all_ts, by_id=gby)) if speaker_ini else None
     def refuse(text): bad.append(ControllerNote(text))   # 只有命令写法类的拒收（--to、--need、--title 怎么写、挂哪件根的候选）只写给主控；说得出“转交给谁没成、原因”的照旧是给人的，走 bad.append
     if not recs: return result
@@ -706,8 +706,8 @@ def handover(ev, result, errs=None):
                     if tasks.same_group_task(t2, ch, cid, pool=all_ts, by_id=gby): det_ref = tasks.ref(t2)
                 names = [w for w in dict.fromkeys([m.get("name"), tasks.members.display(m), *tasks.members.aliases_of(m)]) if w]
                 rows = ev.setdefault("handed_detail", [])
-                if not any((x.get("member"), x.get("ref")) == (shown, det_ref) for x in rows):
-                    rows.append({"member": shown, "names": names, "ref": det_ref, "status_text": _handed_status_text(t2)})
+                if not any((x.get("key"), x.get("ref")) == (name, det_ref) for x in rows):
+                    rows.append({"member": shown, "key": name, "names": names, "ref": det_ref, "status_text": br._handed_status_text(t2)})
             br.cc_note(shown, T('主控转交'), text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
             try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id="", files=[]), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}", goal_title=goal_title, handoff=True)

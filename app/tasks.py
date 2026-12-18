@@ -2171,7 +2171,7 @@ def group_task_filters(ev_or_task, pool=None, by_id=None):
         o = origin_place(x.get("origin"), x)
         if o.get("chat_type") != "group": return pool, by_id, None, None
         ch, cid = o.get("channel") or "", origin_chat_id(o)
-        speaker = {"type": "human", "channel": ch, "chat_type": "group", "chat_id": cid}
+        speaker = human_initiator(channel=ch, id="", name="", owner=False, chat_type="group", chat_id=cid)
     else:
         if x.get("chat_type") != "group": return pool, by_id, None, None
         ch, cid = x.get("channel") or "", x.get("chat_id") or origin_chat_id(x)
@@ -2370,7 +2370,7 @@ def need_view(root, pool=None, node=None, node_filter=None, entry_filter=None):
     lines.append(tr("tree.view.origin"))
     origin = [x for x in (need.get("origin") or []) if _entry_ok(entry_filter, x, "origin")]
     if origin:
-        lines += [f"{i + 1}. {_marked(x)}" for i, x in enumerate(origin)]
+        lines += [f"{x.get('n') or (i + 1)}. {_marked(x)}" for i, x in enumerate(origin)]
     else:
         lines.append(tr("tree.need.missing"))
         if root.get("tree_legacy"): lines.append(tr("tree.need.selfroot"))
@@ -3193,14 +3193,15 @@ def _fire_under_root(root, text, member=None, initiator=None, pending=False):
     return (nt, "") if nt else (nt, "tree.reopen.fire_failed")
 
 
-def need_move(src, n, dst, who=""):
+def need_move(src, n, dst, who="", entry_filter=None):
     """移动（约定 2.8“挂错了怎么改”）：src 根的 oN 挪到 dst 根；dst 是 "new" 就先建一件新根（需求根加它下面排队的一轮，标题空）。
     src 上那条标 moved_to，dst 的 need.origin 添一条同 idem 的、标 moved_from：两边的文字都留着，不是删。
     dst 下有活节点就给它留一条服务留言（等答复的叫醒），没有活节点就在 dst 下再起一轮；src 下还活着的节点收一条“别按它办”的留言，不叫醒。
-    返回 (回执文字, 错误)。"""
+    entry_filter：群聊等受限场景按原话可见性过滤，目标行不可见直接拒操作、不改盘也不发留言。返回 (回执文字, 错误)。"""
     src = load(src["id"]) if src else None
     row, i = _origin_row(src, n)
     if not src or not is_need_root(src) or not row: return "", tr("tree.move.missing", ref=ref(src) if src else "", n=n)
+    if entry_filter is not None and not _entry_ok(entry_filter, row, "origin"): return "", tr("task.not_visible")
     if row.get("void"): return "", tr("tree.move.voided", ref=ref(src), n=n)
     member = (max(_nodes_under(src)[0], key=lambda x: x.get("created") or 0, default=None) or {}).get("member")   # 原来那件根是谁在办
     text, idem = row.get("text") or "", row.get("idem") or f"move-{src['id']}-o{n}"
@@ -3286,11 +3287,13 @@ def need_undo(who="", skip_private=False, pool=None, entry_filter=None):
     return root, n0, row.get("text") or "", ""
 
 
-def need_void(root, n, who="", why=""):
-    """作废（约定 2.8）：根的 oN 标 void{by, at, why}，原文留着。chain 里标“已作废”，重做不带、原件包不收。返回 (回执文字, 错误)。"""
+def need_void(root, n, who="", why="", entry_filter=None):
+    """作废（约定 2.8）：根的 oN 标 void{by, at, why}，原文留着。chain 里标“已作废”，重做不带、原件包不收。返回 (回执文字, 错误)。
+    entry_filter：群聊等受限场景按原话可见性过滤，目标行不可见直接拒操作、不改盘也不发留言。"""
     root = load(root["id"]) if root else None
     row, i = _origin_row(root, n)
     if not root or not is_need_root(root) or not row: return "", tr("tree.move.missing", ref=ref(root) if root else "", n=n)
+    if entry_filter is not None and not _entry_ok(entry_filter, row, "origin"): return "", tr("task.not_visible")
     if not row.get("void"):
         need = dict(root.get("need") or empty_need(True)); rows = list(need.get("origin") or [])
         rows[i] = dict(rows[i], void={"by": who, "at": time.time(), "why": why})
@@ -3356,12 +3359,12 @@ def need_command(req, task=None, pool=None, by_id=None, node_filter=None, entry_
         if not is_need_root(root): return False, tr("tree.need.not_root", ref=ref(root))
         who = str(req.get("who") or "")
         if do == "void":
-            msg, e = need_void(root, req.get("n"), who, str(req.get("text") or ""))
+            msg, e = need_void(root, req.get("n"), who, str(req.get("text") or ""), entry_filter=entry_filter)
             return (True, msg) if not e else (False, e)
         to = str(req.get("to") or "").strip()
         dst = "new" if to == "new" else resolve(to, all_tasks() if pool is None else pool)[0]
         if to != "new" and not dst: return False, tr("tree.need.ref_bad")
-        msg, e = need_move(root, req.get("n"), dst, who)
+        msg, e = need_move(root, req.get("n"), dst, who, entry_filter=entry_filter)
         return (True, msg) if not e else (False, e)
     return False, Usage(tr("tree.usage.need"))
 

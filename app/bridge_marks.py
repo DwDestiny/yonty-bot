@@ -192,7 +192,7 @@ def rec_check(r, owner_text="", initiator=None):
                 ini = tasks.clean_initiator(initiator)
                 all_ts = tasks.all_tasks()
                 by_id0 = {x.get("id"): x for x in all_ts if isinstance(x, dict)}
-                pool0 = tasks.same_group_pool(ini, pool=all_ts, by_id=by_id0) if ini.get("chat_type") == "group" else all_ts
+                pool0 = br.group_seen_pool(ini, pool=all_ts, by_id=by_id0) if ini.get("chat_type") == "group" else all_ts
                 accept = (lambda x, ini=ini: tasks.round_open_to(x, ini, pool=all_ts, by_id=by_id0)) if ini else None
                 new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"], accept=accept, pool=all_ts))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
                 if new_root and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
@@ -329,15 +329,8 @@ def _box_now_impl(pid, op, req):
             return {"ok": cmd} if cmd else {"err": why}
         if op == "cleanup":
             ref = str(req.get("task") or "")
-            if speaker:
-                cseen, cpool, cby = br.visible_pool(speaker)
-            else:
-                cseen = cpool = tasks.all_tasks(); cby = None
-            t, cands = tasks.resolve(ref, cseen)
+            t, cands = tasks.resolve(ref, tasks.all_tasks())
             if not t:
-                if speaker and speaker.get("chat_type") == "group" and not cands:
-                    denied = br.group_ref_denied(ref, speaker, cseen, cpool, cby)
-                    if denied: return {"err": denied}
                 return {"err": br.ambiguous(ref, cands, br.in_group(speaker), ev=speaker) if len(cands) > 1 else T('没有 {0} 这个任务', req.get('task'))}
             ok, msg = tasks.cleanup(t)
             return {"ok": msg} if ok else {"err": msg}

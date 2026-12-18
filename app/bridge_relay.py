@@ -365,8 +365,9 @@ def relay_ev(t):
 def relay_speaker(t, owner):
     """任务回报这一轮的说话人（发起人形状）：按派活人身份和会话，供可见性判断走统一口径。"""
     rev = br.relay_ev(t)
-    return {"type": "human", "channel": rev["channel"], "id": rev["sender_id"], "name": rev["sender_name"], "owner": bool(owner),
-            "chat_type": rev["chat_type"], "chat_id": rev["chat_id"], **({"feishu_app": rev["feishu_app"]} if rev.get("feishu_app") else {})}
+    ini = tasks.human_initiator(channel=rev["channel"], id=rev["sender_id"], name=rev["sender_name"], owner=bool(owner),
+                                chat_type=rev["chat_type"], chat_id=rev["chat_id"])
+    return dict(ini, **({"feishu_app": rev["feishu_app"]} if rev.get("feishu_app") else {}))
 
 
 # ---------- 5.0 回程：成员的话原样往上交，主控只收抄送 ----------
