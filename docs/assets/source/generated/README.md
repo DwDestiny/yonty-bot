@@ -84,7 +84,7 @@ python3 -I docs/assets/source/generated/check.py
 | 派活；回报、提问箭头 | `app/team.py` `gate`；`docs/tasks.md` §1 第 8 条 |
 | 后台任务：负责人、独立检查、评审，各有分支 | `docs/architecture.md` 1.1；`app/tasks.py` `plan_note`、`part_note`；`app/roles/评审.md` |
 | 红虚线：授权、花钱、方向直接问主人 | `app/delivery.py` `OWNER_CATS`；`docs/tasks.md` §2 投递规则 |
-| 服务：认身份、排队、跑验证和停工 | `app/bridge.py` `is_owner`；`app/resources.py` `admit`；`app/tasks.py` `run_verify`；`app/team.py` `set_held` |
+| 服务：认身份、排队、跑验证和停工 | `app/bridge.py` `is_owner`；`app/resources.py` `admit`；`app/tasks.py` `run_verify`；`app/tasks.py` `pause_one_task`（6.3.0 起任务级停工，原 `app/team.py` `set_held` 已移除） |
 
 ### 复跑验证（gate）
 
