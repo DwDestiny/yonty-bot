@@ -1,0 +1,6 @@
+{
+ "agents.drill.not_tested": {
+  "zh": "这次没测完（多为账号、额度或环境受限），不算适配失败。恢复后发 /agents drill {name} 再测。",
+  "en": "This run could not be completed (usually limited by account, quota or environment) and does not count as a compatibility failure. Once it recovers, send /agents drill {name} to test again."
+ }
+}
