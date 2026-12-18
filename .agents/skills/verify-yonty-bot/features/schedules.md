@@ -1,7 +1,7 @@
 # 定时任务
 
 > 1.2.2 · 2026-12-15 · 维护：Yonty Bot contributors
-<!-- covers: schedules, schedule-block, schedule-switch, keyed-schedule, clone-hooks-note, schedread -->
+<!-- covers: schedules, schedule-block, schedule-switch, keyed-schedule, clone-hooks-note, schedread, schedupd -->
 
 ## 子功能
 
