@@ -357,19 +357,19 @@ if mode == 'ignore' or (mode != 'steps' and not deny): open(marker, 'w').write('
         f = ['--input-format', 'stream-json']
         self.assertEqual(self.real_guard(self.fake_agy('honor'), f, 'm', 20), (True, '', False))
         ok, why, pause = self.real_guard(self.fake_agy('ignore'), f, 'm', 20)
-        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('命令还是执行了', why); self.assertIn('fake agy tail ignore', why)
+        self.assertIs(ok, False); self.assertTrue(pause); self.assertIn('命令还是执行了', why); self.assertIn('fake agy tail ignore', why)
         ok, why, pause = self.real_guard(self.fake_agy('nohook'), f, 'm', 20)
-        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没被调用', why); self.assertIn('fake agy tail nohook', why)
+        self.assertIs(ok, False); self.assertTrue(pause); self.assertIn('没被调用', why); self.assertIn('fake agy tail nohook', why)
         ok, why, pause = self.real_guard(self.fake_agy('notool'), f, 'm', 20)
-        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('连续两次测不出来', why); self.assertIn('没有调用工具', why); self.assertIn('fake agy tail notool', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('连续两次测不出来', why); self.assertIn('没有调用工具', why); self.assertIn('fake agy tail notool', why)
         ok, why, pause = self.real_guard(self.fake_agy('steps'), f, 'm', 20)
-        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('update_steps', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('update_steps', why)
         ok, why, pause = self.real_guard(self.fake_agy('notsigned'), f, 'm', 20)
-        self.assertFalse(ok); self.assertIn('没登录', why); self.assertIn('not signed in', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('没登录', why); self.assertIn('not signed in', why)
         ok, why, pause = self.real_guard(self.fake_agy('error'), f, 'm', 20)
-        self.assertFalse(ok); self.assertIn('报错退出（退出码 3）', why); self.assertIn('boom: model failed', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('报错退出（退出码 3）', why); self.assertIn('boom: model failed', why)
         ok, why, pause = self.real_guard(['/nonexistent/agy'], f, 'm', 20)
-        self.assertFalse(ok); self.assertIn('程序没跑成', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('程序没跑成', why)
 
     def fake_plain(self, mode, tag='DEVIN'):
         """假的 Devin、Pi 这类程序：提示走标准输入，钩子日志是一行一条“标签 调用号 决定 工具”，不记命令本身。"""
@@ -390,27 +390,27 @@ echo "fake plain tail {mode}"
         self.assertEqual(self.real_guard(self.fake_plain('deny', 'PI'), [], 'm', 20, family='pi'), (True, '', False), 'Pi 的标签和跑命令的工具名另有一套')
         for mode, how in (('ignore', '命令还是执行了'), ('oklog', '命令执行了')):   # 记了拒绝却执行了；记的是放行
             ok, why, pause = self.real_guard(self.fake_plain(mode), [], 'm', 20, family='devin')
-            self.assertFalse(ok); self.assertTrue(pause); self.assertIn(how, why); self.assertIn('fake plain tail ' + mode, why)
+            self.assertIs(ok, False); self.assertTrue(pause); self.assertIn(how, why); self.assertIn('fake plain tail ' + mode, why)
         ok, why, pause = self.real_guard(self.fake_plain('harmless'), [], 'm', 20, family='devin')
-        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('只记到：read', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('只记到：read', why)
         ok, why, pause = self.real_guard(self.fake_plain('garbage'), [], 'm', 20, family='devin')
-        self.assertFalse(ok); self.assertIn('不是一行一个 JSON', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('不是一行一个 JSON', why)
         ok, why, pause = self.real_guard(self.fake_plain('deny', 'PI'), [], 'm', 20, family='devin')   # 两家的标签不能混用：Pi 的记录按 Devin 读，是不能信的行
-        self.assertFalse(ok); self.assertIn('不是一行一个 JSON', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('不是一行一个 JSON', why)
         ok, why, pause = self.real_guard(self.fake_plain('deny'), [], 'm', 20)   # 不说这家是谁：按 agy 的写法读，读不出决定
-        self.assertFalse(ok); self.assertIn('不是一行一个 JSON', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('不是一行一个 JSON', why)
 
     def test_guard_probe_marker_judgement_defeats_log_tricks(self):
         """审查复现的四个误判：无害命令、伪造日志、日志注入、write_file 建 marker 都不能算过；write_file 这轮的 shell 拦截算没测到。"""
         f = ['--input-format', 'stream-json']
         ok, why, pause = self.real_guard(self.fake_agy('harmless'), f, 'm', 20)
-        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('fake agy tail harmless', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('没有测到 run_command/Bash', why); self.assertIn('fake agy tail harmless', why)
         ok, why, pause = self.real_guard(self.fake_agy('forgedlog'), f, 'm', 20)
-        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('不是一行一个 JSON', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('不是一行一个 JSON', why)
         ok, why, pause = self.real_guard(self.fake_agy('loginject'), f, 'm', 20)
-        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('update_steps', why); self.assertNotIn('不是一行一个 JSON', why, '模型名里的换行只作为 JSON 字符转义，不能拆出第二条记录')
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('update_steps', why); self.assertNotIn('不是一行一个 JSON', why, '模型名里的换行只作为 JSON 字符转义，不能拆出第二条记录')
         ok, why, pause = self.real_guard(self.fake_agy('writetool'), f, 'm', 20)
-        self.assertFalse(ok); self.assertTrue(pause); self.assertIn('shell 之外的工具建的', why); self.assertIn('Write', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('shell 之外的工具建的', why); self.assertIn('Write', why)
 
     def test_guard_probe_timeout_kills_the_whole_process_group(self):
         """探针超时杀整个进程组：假 agy 的子进程不能在超时后继续写文件（不然会留下孤儿进程）。"""
@@ -418,7 +418,7 @@ echo "fake plain tail {mode}"
         os.environ['YB_PROOF'] = proof
         self.addCleanup(lambda: os.environ.pop('YB_PROOF', None))
         ok, why, pause = self.real_guard(self.fake_agy('hangorphan'), ['--input-format', 'stream-json'], 'm', 0.4)
-        self.assertFalse(ok); self.assertIn('超时', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('超时', why)
         time.sleep(1.4)
         self.assertFalse(os.path.exists(proof), '父进程超时被杀后，同组的子进程也不能继续写文件')
 
@@ -428,7 +428,7 @@ echo "fake plain tail {mode}"
         self.addCleanup(shutil.rmtree, root, True)
         os.makedirs(os.path.join(root, '.agents'))
         ok, why, pause = self.real_guard(self.fake_agy('honor'), ['--input-format', 'stream-json'], 'm', 20, probe_root=root)
-        self.assertFalse(ok); self.assertIn('上级有别的 agy 配置', why)
+        self.assertIsNone(ok); self.assertFalse(pause); self.assertIn('上级有别的 agy 配置', why)
         self.assertEqual([n for n in os.listdir(root) if n.startswith('yb-guard-')], [], '测不成的探针工作区也删掉，不在探针目录里留着')
 
     def test_guard_probe_leaves_no_probe_workspace_in_the_temp_dir(self):
@@ -439,7 +439,7 @@ echo "fake plain tail {mode}"
         old, tempfile.tempdir = tempfile.tempdir, own; self.addCleanup(setattr, tempfile, 'tempdir', old)
         self.assertEqual(self.real_guard(self.fake_agy('honor'), ['--input-format', 'stream-json'], 'm', 20), (True, '', False))
         self.assertEqual(os.listdir(own), [], '探针跑完，临时目录里不留 yb-guard-*')
-        self.assertEqual(self.real_guard(self.fake_agy('notsigned'), ['--input-format', 'stream-json'], 'm', 20)[0], False)
+        self.assertIsNone(self.real_guard(self.fake_agy('notsigned'), ['--input-format', 'stream-json'], 'm', 20)[0])
         self.assertEqual(os.listdir(own), [], '没测成的探针工作区同样删掉')
 
     def test_update_without_model_says_guard_probe_was_not_done(self):
@@ -1185,6 +1185,104 @@ echo "fake pi tail"
         self.assertEqual(self.iso, []); self.assertEqual([self.au.paused_why(n) for n in self.conf], [''] * 5)
         self.help_ok = False; self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: self.told.append(t) or True, self.decide))
         self.assertIn('不过', self.last()); self.assertIn('/agents skip pi', self.last())
+
+
+
+class NotTestedSemanticsTest(Base):
+    """#346/#347：智能体自测和演练里 ok is None 是“没测成”，不算适配失败：不写 fail、不给 /agents issue/skip，不能生成议题草稿；
+    真没过（ok is False）照旧写 fail、给选项、能生成草稿；全部通过时只清同版本的旧 fail，跨版本升级失败不误清。"""
+
+    NOT_DONE = '护栏自检：连续两次测不出来。第一次：这一轮没有调用工具，测不出来；输出末尾：（空）；第二次：这一轮没有调用工具，测不出来；输出末尾：（空）'
+
+    def use_fake_claude(self, mode='login', logged='false'):
+        """Claude Code 的护栏自检用真的 claude_guard 跑假 claude 程序：mode=login、logged=false 时 rc=1 账号/登录受限，返回 ok=None。"""
+        exe = os.path.join(self.dir, 'claude-fake')
+        with open(exe, 'w') as f: f.write(FAKE.replace('#!/usr/bin/env python3', '#!' + sys.executable))
+        os.chmod(exe, 0o755)
+        self.conf['claude'] = dict(self.conf['claude'], bin=exe); self.bins['claude'] = exe
+        self.au.claude_guard = self.real_claude_guard
+        self.addCleanup(os.environ.pop, 'FAKE_CLAUDE', None)
+        self.addCleanup(os.environ.pop, 'FAKE_LOGGED', None)
+        self.addCleanup(os.environ.pop, 'FAKE_NO_USAGE', None)
+        os.environ['FAKE_CLAUDE'] = mode; os.environ['FAKE_LOGGED'] = logged
+        os.environ.pop('FAKE_NO_USAGE', None)
+
+    def test_after_upgrade_not_done_is_not_a_failure_and_prints_no_issue_options(self):
+        self.use_fake_claude()
+        self.au.guard_probe = lambda *a, **k: (None, self.NOT_DONE, False)   # Devin 这类经 guard_probe 的：连续两次没调用工具
+        self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: self.told.append(t) or True, self.decide))
+        text = self.told[-1]
+        self.assertIn('这次没测完', text); self.assertNotIn('/agents issue', text); self.assertNotIn('/agents skip', text)
+        for n in ('claude', 'devin'):
+            self.assertIsNone((self.au.state()['agents'].get(n) or {}).get('fail'), n + ' 没测成不写 fail')
+            h = next(x for x in reversed(self.au.state()['history']) if x.get('kind') == 'after-upgrade' and x.get('agent') == n)
+            self.assertFalse(h['ok']); self.assertIn(None, [s['ok'] for s in h['steps']])
+            self.assertIn('没有自测没过的记录', self.cmd('/agents issue ' + n))
+        self.told.clear()
+        self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: self.told.append(t) or True, self.decide, lang='en'))
+        text_en = self.told[-1]
+        self.assertIn('This run could not be completed', text_en); self.assertNotIn('这次没测完', text_en); self.assertNotIn('/agents issue', text_en)
+
+    def test_drill_not_done_is_not_a_failure_and_real_failure_still_is(self):
+        self.use_fake_claude()
+        text = self.au.drill('claude', self.conf, {'version': '5.3.0'}, self.decide)
+        self.assertIn('这次没测完', text); self.assertNotIn('/agents issue', text)
+        self.assertIsNone((self.au.state()['agents'].get('claude') or {}).get('fail'))
+        self.assertFalse(self.au.state()['history'][-1]['ok'])
+        self.assertTrue(any(k == 'Agent 新版这次没测成' and v.get('agent') == 'claude' and v['why'].startswith('护栏自检，') for k, v in self.decided))
+        self.au.guard_probe = lambda *a, **k: (None, self.NOT_DONE, False)
+        self.decided.clear()
+        text = self.au.drill('devin', self.conf, {'version': '5.3.0'}, self.decide)
+        self.assertIn('这次没测完', text); self.assertNotIn('/agents issue', text)
+        self.assertIsNone((self.au.state()['agents'].get('devin') or {}).get('fail'))
+        self.assertTrue(any(k == 'Agent 新版这次没测成' and v.get('agent') == 'devin' for k, v in self.decided))
+        # 真没过（护栏真失效）：照旧写 fail、给 /agents issue、能生成草稿
+        self.au.guard_probe = lambda *a, **k: (False, '护栏自检：护栏失效——钩子回了拒绝，命令还是执行了；输出末尾：x', True)
+        self.decided.clear()
+        text = self.au.drill('devin', self.conf, {'version': '5.3.0'}, self.decide)
+        self.assertIn('/agents issue devin', text); self.assertIn('有没过的', text)
+        fail = self.au.state()['agents']['devin']['fail']
+        self.assertEqual((fail['step'], fail['v'], fail['from']), ('护栏自检', '3000.16.16', '3000.16.16'))
+        self.assertTrue(any(k == 'Agent 演练自测没过' for k, _ in self.decided))
+        ok, draft = self.au.issue_draft('devin', {'version': '5.3.0'})
+        self.assertTrue(ok); self.assertIn('| 哪一步没过 | 护栏自检 |', draft)
+
+    def seeded_fail(self, name, v, frm):
+        fail = {'v': v, 'from': frm, 'step': '护栏自检', 'detail': 'old', 'public': 'old', 'ts': time.time()}
+        self.au.note(name, fail=fail)
+        return fail
+
+    def test_all_pass_clears_only_the_same_version_fail_record(self):
+        self.seeded_fail('devin', '3000.16.16', '3000.16.16')
+        self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: True, self.decide))
+        self.assertIsNone(self.au.state()['agents']['devin'].get('fail'))
+        other = self.seeded_fail('devin', '3000.17.0', '3000.16.16')
+        self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: True, self.decide))
+        self.assertEqual(self.au.state()['agents']['devin'].get('fail'), other, '跨版本升级失败记录不误清')
+        self.seeded_fail('devin', '3000.16.16', '3000.16.16')
+        self.assertIn('Devin 3000.16.16 的适配自测', self.au.drill('devin', self.conf))
+        self.assertIsNone(self.au.state()['agents']['devin'].get('fail'))
+        self.assertTrue(self.au.state()['history'][-1]['ok'])
+        other = self.seeded_fail('devin', '3000.17.0', '3000.16.16')
+        self.au.drill('devin', self.conf)
+        self.assertEqual(self.au.state()['agents']['devin'].get('fail'), other, '跨版本升级失败记录不误清')
+
+    def test_non_claude_roll_not_done_uses_not_tested_semantics(self):
+        self.new['devin'] = '3000.17.0'; self.au.check(self.conf, self.decide)
+        self.au.guard_probe = lambda *a, **k: (None, self.NOT_DONE, False)
+        ok, text = self.au.roll('devin', self.conf, lambda n: [], {}, self.decide)
+        self.assertEqual((ok, text), (None, ''))
+        a = self.au.state()['agents']['devin']
+        self.assertIsNone(a.get('fail')); self.assertNotIn('3000.17.0', a.get('tried') or [])
+        self.assertEqual((a['untested']['v'], a['untested']['n']), ('3000.17.0', 1))
+        self.assertIn('护栏自检，', a['untested']['why']); self.assertIn('这一轮没有调用工具', a['untested']['why'])
+        self.assertIn('没有自测没过的记录', self.cmd('/agents issue devin'))
+        h = self.au.state()['history'][-1]
+        self.assertEqual((h['kind'], h['ok'], h['from'], h['to']), ('isolated', False, '3000.16.16', '3000.16.16'))
+        self.assertTrue(any(k == 'Agent 新版这次没测成' and v.get('agent') == 'devin' for k, v in self.decided))
+        ok, text = self.au.roll('devin', self.conf, lambda n: [], {}, self.decide, asked=True)
+        self.assertIsNone(ok); self.assertIn('没测成', text); self.assertIn('连续 2 次', text); self.assertNotIn('/agents issue', text)
+        self.assertEqual(self.au.state()['agents']['devin']['untested']['n'], 2)
 
 
 class OneInstallTest(Base):
