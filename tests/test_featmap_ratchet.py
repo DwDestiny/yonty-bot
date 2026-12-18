@@ -464,15 +464,18 @@ def all_covers(feature_root=FEATURES):
     return {t for ts in covers.values() for t in ts}
 
 
+def marker_in_subject(marker, body):
+    """单个地图的“## 子功能”里精确出现：斜杠命令和 tasks.py 子命令认反引号标记，配置键/主题词认正文里的完整词。"""
+    if marker.startswith('/') or marker.startswith('tasks.py '):
+        return has_marker(body, marker)
+    return re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(marker) + r'(?![A-Za-z0-9_.-])', body) is not None
+
+
 def trace_markers_in_subject(marker, feature_root=FEATURES):
     """命令/配置键在任意地图的“## 子功能”里精确出现：斜杠命令和 tasks.py 子命令认反引号标记，配置键认正文里的完整词。"""
     root = Path(feature_root)
     for path in sorted(root.glob('*.md')):
-        body = subject_section(path)
-        if marker.startswith('/') or marker.startswith('tasks.py '):
-            if has_marker(body, marker): return True
-        elif re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(marker) + r'(?![A-Za-z0-9_.-])', body):
-            return True
+        if marker_in_subject(marker, subject_section(path)): return True
     return False
 
 
@@ -588,6 +591,119 @@ CHANGELOG_EXEMPT_BASELINE = 0   # 只许减
 CTL_EXEMPT = {}
 CTL_EXEMPT_BASELINE = 0   # 只许减
 
+# 权限请求执行器（app/bridge_perms.py 的 perm_execs()）-> 归属功能地图。键从代码现算，测试不手抄第二份全表；
+# 新增执行器没在这里登记目标地图就红，目标地图的 covers 或“## 子功能”里没精确写出这个键也红。
+PERM_EXEC_FEATURE_FILES = {
+    'act': 'perms.md',
+    'task': 'perms.md',
+    'reg': 'perms.md',
+    'grant': 'grants.md',
+    'member': 'members.md',
+    'psecret': 'perms.md',
+    'sched': 'schedules.md',
+    'schedupd': 'schedules.md',
+    'schedread': 'schedules.md',
+    'hook': 'webhook.md',
+    'fetchrepo': 'fetchrepo.md',
+}
+PERM_EXEC_EXEMPT = {}
+PERM_EXEC_EXEMPT_BASELINE = 0   # 只许减
+
+
+def perm_exec_keys(source_path=None):
+    """权限请求执行器键：从 app/bridge_perms.py 的 perm_execs() 返回字典直接 AST 解析，读不出就断言失败。"""
+    path = Path(source_path) if source_path else ROOT / 'app' / 'bridge_perms.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'), str(path))
+    fn = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == 'perm_execs'), None)
+    if fn is None:
+        raise AssertionError('app/bridge_perms.py 里没有 perm_execs()，读不出权限请求执行器键')
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Return): continue
+        if not isinstance(node.value, ast.Dict):
+            raise AssertionError('app/bridge_perms.py 的 perm_execs() 没有直接返回字典字面量，读不出权限请求执行器键')
+        keys = []
+        for key in node.value.keys:
+            if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                raise AssertionError('app/bridge_perms.py 的 perm_execs() 返回字典有非字符串键，读不出权限请求执行器键')
+            keys.append(key.value)
+        if not keys:
+            raise AssertionError('app/bridge_perms.py 的 perm_execs() 返回字典是空的，读不出权限请求执行器键')
+        if len(set(keys)) != len(keys):
+            raise AssertionError('app/bridge_perms.py 的 perm_execs() 返回字典有重复键：' + ', '.join(keys))
+        return keys
+    raise AssertionError('app/bridge_perms.py 的 perm_execs() 没有返回字典，读不出权限请求执行器键')
+
+
+def perm_exec_missing(feature_root=FEATURES):
+    """现算缺功能地图登记的权限请求执行器键：必须在目标地图的 covers 或“## 子功能”里精确出现。"""
+    root = Path(feature_root)
+    covers, _errors = feature_covers(root)
+    missing = []
+    for key in perm_exec_keys():
+        if key in PERM_EXEC_EXEMPT: continue
+        target = PERM_EXEC_FEATURE_FILES.get(key)
+        if not target:
+            missing.append(key); continue
+        path = root / target
+        if key in covers.get(target, []): continue
+        if path.exists() and marker_in_subject(key, subject_section(path)): continue
+        missing.append(key)
+    return missing
+
+
+def ctl_event_kinds(source_path=None):
+    """ctl event 子命令 --kind 的 choices：从 ctl 源码 AST 解析，不手抄列表；读不出就断言失败。"""
+    path = Path(source_path) if source_path else ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'ctl'
+    tree = ast.parse(path.read_text(encoding='utf-8'), str(path))
+    parsers = {}   # 变量名 -> 当前赋给它的 sub.add_parser 子命令名（ctl 里反复用 p = sub.add_parser(...)）
+    found = None
+    nodes = sorted((n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.Expr))), key=lambda n: (n.lineno, n.col_offset))
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name): continue
+            call = node.value
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == 'add_parser' and call.args): continue
+            name = call.args[0]
+            if isinstance(name, ast.Constant) and isinstance(name.value, str): parsers[node.targets[0].id] = name.value
+            continue
+        call = node.value
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == 'add_argument'): continue
+        if not isinstance(call.func.value, ast.Name) or parsers.get(call.func.value.id) != 'event': continue
+        if not call.args or not (isinstance(call.args[0], ast.Constant) and call.args[0].value == '--kind'): continue
+        for kw in call.keywords:
+            if kw.arg != 'choices': continue
+            if not isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
+                raise AssertionError('ctl 的 event --kind choices 不是字面列表，读不出 kind')
+            kinds = []
+            for elt in kw.value.elts:
+                if not (isinstance(elt, ast.Constant) and isinstance(elt.value, str)):
+                    raise AssertionError('ctl 的 event --kind choices 有非字符串项，读不出 kind')
+                kinds.append(elt.value)
+            if not kinds:
+                raise AssertionError('ctl 的 event --kind choices 是空的，读不出 kind')
+            if found is not None and found != kinds:
+                raise AssertionError('ctl 的 event --kind 有多处不一致的 choices：' + repr(found) + ' / ' + repr(kinds))
+            found = kinds
+    if not found:
+        raise AssertionError('ctl 里没有 event 子命令的 --kind choices，读不出 kind')
+    return found
+
+
+def ctl_event_kind_doc_missing(doc_text, kinds=None):
+    """ctl event --kind 的每个选择都要在 SKILL.md 里写得能照抄：`--kind <kind>`，或同一处把可选值明确列出来。"""
+    kinds = ctl_event_kinds() if kinds is None else kinds
+    missing = []
+    for kind in kinds:
+        if re.search(r'--kind\s+' + re.escape(kind) + r'(?![A-Za-z0-9_-])', doc_text): continue
+        listed = False
+        for line in doc_text.splitlines():
+            for m in re.finditer(r"--kind\s+([^\s`']+)", line):
+                if kind in re.split(r'[|/,，、]', m.group(1)):
+                    listed = True; break
+            if listed: break
+        if not listed: missing.append(kind)
+    return missing
+
 
 class FeatureLayerRatchet(unittest.TestCase):
     def test_config_keys_in_feature_map_or_exempt(self):
@@ -671,6 +787,63 @@ class FeatureLayerRatchet(unittest.TestCase):
         stale = sorted(set(CTL_EXEMPT) - set(ctl_subcommands()))
         self.assertEqual([], stale, 'CTL_EXEMPT 里有 ctl 已经没有的死登记：' + ', '.join(stale))
         self.assertLessEqual(len(CTL_EXEMPT), CTL_EXEMPT_BASELINE, 'ctl 例外只许减')
+
+    def test_perm_exec_keys_covered_in_target_feature_map(self):
+        """权限请求执行器键从 perm_execs() 现算：每个非豁免键都要在目标地图的 covers 或“## 子功能”里精确出现。"""
+        keys = perm_exec_keys()
+        self.assertTrue(keys, 'app/bridge_perms.py 的 perm_execs() 没读出任何权限请求执行器键')
+        missing = perm_exec_missing()
+        details = []
+        for key in missing:
+            target = PERM_EXEC_FEATURE_FILES.get(key)
+            details.append(f'{key}：写进 {target} 的 covers 或“## 子功能”' if target
+                           else f'{key}：没有登记该写进哪份地图；在 tests/test_featmap_ratchet.py 的 PERM_EXEC_FEATURE_FILES 登记')
+        self.assertEqual([], missing, '权限请求执行器缺功能地图登记：\n' + '\n'.join(details))
+        dead = sorted(set(PERM_EXEC_FEATURE_FILES) - set(keys))
+        self.assertEqual([], dead, 'PERM_EXEC_FEATURE_FILES 里有已删除执行器的死登记：' + ', '.join(dead))
+        dead_exempt = sorted(set(PERM_EXEC_EXEMPT) - set(keys))
+        self.assertEqual([], dead_exempt, 'PERM_EXEC_EXEMPT 里有已删除执行器的死登记：' + ', '.join(dead_exempt))
+        self.assertLessEqual(len(PERM_EXEC_EXEMPT), PERM_EXEC_EXEMPT_BASELINE, '权限请求执行器例外只许减：变多说明在靠豁免绕开补地图')
+
+    def test_perm_exec_coverage_catches_missing_registration(self):
+        """反例：临时目录复制 features/ 后从 perms.md 删掉 psecret 的登记，现算函数要精确点出它。"""
+        import shutil
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for path in FEATURES.glob('*.md'): shutil.copy(path, root / path.name)
+            self.assertEqual([], perm_exec_missing(root), '现在的地图不该缺权限请求执行器登记')
+            map_path = root / 'perms.md'
+            src = map_path.read_text(encoding='utf-8')
+            changed = re.sub(r'(?<![A-Za-z0-9_.-])psecret(?![A-Za-z0-9_.-])', '', src)
+            self.assertNotEqual(src, changed, 'perms.md 里本来要有 psecret 的执行器登记')
+            map_path.write_text(changed, encoding='utf-8')
+            self.assertEqual(['psecret'], perm_exec_missing(root), '地图删了 psecret 的登记，现算函数要点出它，别的执行器不受影响')
+
+    def test_ctl_event_kinds_documented(self):
+        """ctl event --kind 的 choices 从 ctl 现算：每个 kind 都要在 SKILL.md 里写得能照抄（--kind <kind> 或明确列出）。"""
+        kinds = ctl_event_kinds()
+        self.assertTrue(kinds, 'ctl event --kind 没读出任何 choices')
+        doc = (ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'SKILL.md').read_text(encoding='utf-8')
+        missing = ctl_event_kind_doc_missing(doc, kinds)
+        self.assertEqual([], missing, 'ctl event --kind 选项缺 SKILL.md 文档：\n' + '\n'.join(
+            f'--kind {kind}：在 .agents/skills/verify-yonty-bot/SKILL.md 补可照抄的用法' for kind in missing))
+
+    def test_ctl_event_kind_doc_catches_new_undocumented_kind(self):
+        """反例：临时副本里给 ctl event --kind choices 新增 toast 但 SKILL.md 没写，现算对账要点出 toast。"""
+        import tempfile
+        src = (ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'ctl').read_text(encoding='utf-8')
+        doc = (ROOT / '.agents' / 'skills' / 'verify-yonty-bot' / 'SKILL.md').read_text(encoding='utf-8')
+        altered_src, n = re.subn(r"(add_argument\('--kind',\s*choices=)\[([^\]]*)\]",
+                                 lambda m: m.group(1) + '[' + m.group(2) + ", 'toast']", src, count=1)
+        self.assertEqual(1, n, 'ctl 的 event --kind choices 写法变了：反例测试要跟上')
+        with tempfile.TemporaryDirectory() as d:
+            altered = Path(d) / 'ctl'
+            altered.write_text(altered_src, encoding='utf-8')
+            kinds = ctl_event_kinds(altered)
+            self.assertIn('toast', kinds, 'AST 解析要读出新增的 kind')
+            self.assertEqual(['toast'], ctl_event_kind_doc_missing(doc, kinds), '新增但 SKILL.md 没写的 kind 要点出 toast')
+            self.assertEqual([], ctl_event_kind_doc_missing(doc + '\nctl event --kind toast\n', kinds), '补进 SKILL.md 后放行')
 
 
 
