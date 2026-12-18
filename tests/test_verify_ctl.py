@@ -589,6 +589,34 @@ class CtlHookAndIdentityTest(unittest.TestCase):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
             self.assertNotEqual(0, c.connect_ex(str(sock)), '停了以后身份套接字连不上')
 
+    def test_stop_closes_identity_socket_without_private_bridge_helpers(self):
+        """ctl stop 收身份套接字不许再调 bridge 的私有 _ident_home/_ident_close（没挂在 bridge 模块上会 AttributeError）：
+        start 后经 task-cmd 用一次身份套接字，再 stop --keep，server.log 里没有 AttributeError/_ident_home，state/ident.sock 已清干净。"""
+        start = self.start('unittest-ctl-ident-close')
+        run, instance = start['run'], start['instance']
+        sock = Path(instance) / 'state' / 'ident.sock'
+        stopped = False
+        try:
+            self.assertTrue(sock.exists(), 'ctl start 后身份套接字要在')
+            r = self.run_ctl('fire', '--run', run, '--member', '负责人', '--title', 'probe', '--brief', '在 notes.md 写一行 hello')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            r = self.run_ctl('task-cmd', '--run', run, '--task', 'proj#1', '--', 'handback', '--verdict', 'done', '--evidence', 'log.txt')
+            self.assertEqual(0, r.returncode, r.stderr + r.stdout)
+            self.assertTrue(json.loads(r.stdout)['ok'])
+            sr = self.run_ctl('stop', '--run', run, '--keep')
+            stopped = True
+            self.assertEqual(0, sr.returncode, sr.stderr + sr.stdout)
+            stop = json.loads(sr.stdout)
+            self.assertTrue(stop['ok'], stop)
+            self.assertFalse(sock.exists(), 'stop 后 state/ident.sock 要清干净')
+            log = (Path(run) / 'server.log').read_text(encoding='utf-8', errors='replace')
+            self.assertNotIn('AttributeError', log, 'server.log 里不该有 AttributeError：' + log[-2000:])
+            self.assertNotIn('_ident_home', log, 'server.log 里不该再出现 _ident_home：' + log[-2000:])
+        finally:
+            if not stopped:
+                self.run_ctl('stop', '--run', run, '--keep')
+            shutil.rmtree(run, ignore_errors=True)
+
 
 class CtlStopRecoveryTest(unittest.TestCase):
     """ctl stop 在实例被强杀/卡死/pid 被占时的收尾：按 pid 核对身份、卡死先 TERM 等 5 秒再 KILL、只删自己临时目录下

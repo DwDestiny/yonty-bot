@@ -4,25 +4,25 @@
 
 索引，也是全面回归时从上到下走的顺序。每份功能文件四节：子功能、怎么到这里、用 ctl 怎么操作、容易看错的地方。每份功能文件（除本索引）标题下有一行 `<!-- covers: 主题, … -->`，声明这份地图负责的命令、配置键和子系统主题锚点；主题跨文件不重复，`tests/test_featmap_ratchet.py` 按它和“## 子功能”对账 CHANGELOG 未发布条目。操作工具 `ctl` 在 skill 目录里，用法见 [../SKILL.md](../SKILL.md)；所有命令都在仓库根目录跑，写完整路径，证据放 `_tmp/verify/evidence/`（不进仓库）。
 
-1. [斜杠命令](slash-commands.md)：/help、任务和需求树、停工复工、权限入口、升级回执
+1. [斜杠命令](slash-commands.md)：/help、任务和需求树、停工复工、权限入口、升级回执、/status 的 `project-secrets` 健康告警、/tasks 与菜单共用发起人可见性
 2. [私聊派活到任务回报](dispatch-report.md)：主线，主人私聊派活 → 主负责人拆活 → 任务后台跑 → 回报往上交
 3. [成员直达 /talk](talk.md)：主人直接跟成员说话，/back 回主控
-4. [权限请求三选项](perms.md)：允许一次、总是允许、拒绝
-5. [定时任务](schedules.md)：[定时] 块建任务、/schedules、开关
+4. [权限请求三选项](perms.md)：允许一次、总是允许、拒绝；发起人与可见性唯一入口 `app/actor.py`（次要飞书应用认主人、`always_key` 按用户 ID）
+5. [定时任务](schedules.md)：[定时] 块建任务、/schedules、开关、独立定时任务 `schedread` 读权限申请与等批
 6. [主控私聊的常驻进程](keepalive.md)：同一个会话接着用同一个模型进程，turn-ms 日志的 reuse=1；不认流式输入退回一轮一个
 7. [任务来源缺字段时的回报去处](origin.md)：origin 漏斗补齐、认不出按群补、渠道没登记按主人私聊并记决策
 8. [安装和升级前的系统前提预检](sysreq.md)：缺 tzdata/bwrap 一开始就拦，Node 只警告
 9. [菜谱（个人场景）](recipes.md)：主控照 recipes/ 建成员挂定时；收回权限下一轮生效
-10. [项目、多仓库和主负责人](projects.md)：/projects，合并、挪仓库、撤销、拆回
+10. [项目、多仓库和主负责人](projects.md)：/projects，合并、挪仓库、撤销、拆回与项目密钥全生命周期钩子（含失败印记与预演清理）
 11. [申请读文件和分页读](grants.md)：申请、批准、分页读、收回和安全复核
-12. [成员和线](members.md)：建改退成员、开收改线、改名后的归属
+12. [成员和线](members.md)：建改退成员、开收改线、改名后的归属、单文件项目密钥存储与 `/status` 体检、`secret` 命令权限边界
 13. [外部事件和盯着的工作](webhook.md)：hook 来源、watch 登记、验签和权限边界
 14. [渠道事件形状录制和回放](event-recording.md)：脱敏录制、大小上限和轮转、/status 提示、去重导出和离线回放
 15. [智能体办事命令](agent-ops.md)：tasks.py 无 --do 子命令的命令面，防代码和地图漂移
 16. [主控私聊改写、纯文字投递和聊天轮限时](ctrl-chat.md)：markdown 转纯文字、看板更正、chat_command_timeout_min
 17. [ctl 验证工具](ctl-tooling.md)：子命令一览，每个一行（干什么、什么时候用、回执看哪个字段）——start、doctor、say、event、script、lead、member、fire、run-task、tick、wait、ambient、out、state、tasks、restart、stop、hook-add、hook-send、task-cmd
 18. [上手向导](setup-wizard.md)：`scripts/setup.py` 交互或 `--answers` 生成实例；飞书应用配置进实例自己的 lark-cli 目录、服务起 lark-cli 带上它；登录判定、换入和回滚
-19. [任务取项目外仓库](fetchrepo.md)：tasks.py fetch、同组织直取、跨组织主人批准、MR 源目标分支（GitHub、云效按编号取，源分支删了或在别人 fork 里也取得到）、只读副本和凭据边界
+19. [任务取项目外仓库](fetchrepo.md)：tasks.py fetch、同组织直取、跨组织主人批准、MR 源目标分支（GitHub、云效按编号取，源分支删了或在别人 fork 里也取得到）、只读副本和凭据边界、云效项目令牌注入（项目密钥优先、主机兜底）
 20. [群里的活带来由](group-source.md)：转交时记来由（服务给主控看过的消息原文）、handoff --of 指明主人那一句、tasks.py chatlog 读来源会话
 21. [服务入口：bridge.py 的命令行](bridge-cli.md)：带错参数打印用法并非零退出；同实例服务在跑时第二份拒绝启动、不动身份套接字
 22. [公开仓库可见性缓存](repo-visibility.md)：任务开工时后台刷新（refresh_visibility），发帖护栏只读缓存，判不出的按公开算

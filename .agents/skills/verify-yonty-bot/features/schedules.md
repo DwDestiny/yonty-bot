@@ -1,7 +1,7 @@
 # 定时任务
 
 > 1.2.2 · 2026-12-15 · 维护：Yonty Bot contributors
-<!-- covers: schedules, schedule-block, schedule-switch, keyed-schedule, clone-hooks-note -->
+<!-- covers: schedules, schedule-block, schedule-switch, keyed-schedule, clone-hooks-note, schedread -->
 
 ## 子功能
 
@@ -18,6 +18,7 @@
 - `tasks.py trigger --do list`：列触发器
 - 建好后 state/schedules/ 下有记录和 scope.json；同一个项目里同名不另建，要改用 --replace
 - 同事建的定时任务是「同事请求」权限请求，主人批了才跑；触发器每次开火按成员当下权限现算，收回的权限下一轮就没有
+- 独立/无归属定时任务（`scope.json` 带 `repo`、不带 `member`）被读边界拦下后，护栏记 `guard_denied`，卡住交回时服务替它发 `schedread` 权限请求给主人（无“总是允许”）、挂起等批（等批期间定时跳拍不重开）；主人 `/allow pN` 仅更新 `state/schedules/<id>/scope.json` 的 `read` 并续跑，不改主负责人权限；主人 `/deny pN` 不改 `scope.json` 并按失败交回带 `pN`；挂在成员身上的定时任务照旧走成员 `member --do set` 加宽并同步下次触发范围；老 `scope.json` 缺 `repo` 在 `fire` 时补齐
 - `/schedules` 清单能带主人私聊里建的任务标题：非主人在群里发由服务拒（「只有主人能看」），不露出任何标题或任务书；主人在群里发清单也被请移步私聊
 - 定时和带权限范围的成员任务在独立 clone 加 bwrap 沙箱里跑：箱里 `--proc /proc` 是新 pid 名字空间里新挂的一份（只看得到自己的进程，Node 程序靠 `/proc/self` 找工作目录），`/proc/version`、`/proc/cpuinfo` 两个整机指纹被盖住
 - 独立 clone 任务正常交回且有新提交时，若主仓库配置了未在 clone 中运行的本地提交钩子（`core.hooksPath`/`.git/hooks/`），服务注会提醒合并前复核或手工执行（仓库外目录只报钩子名，不泄露宿主路径）
