@@ -1104,7 +1104,6 @@ print(json.dumps(out))
                         self.assertEqual(rc, 2, out[-500:])
                         self.assertNotIn("member --do set", out, "实例敏感路径和凭据不给申请命令")
 
-    def test_shell_ls_boundary_only_and_optional_value_options(self):
         """ls/find/tree 只收读边界：带范围成员项目外路径拦并给申请命令；--color/--hyperlink 不吞下一词；
         无范围会话 ls ~/.config/foo、ls ~、ls ~/work/* -d 不误触凭据或实例边界。"""
         outside = self._outside_file("outside-lib", "listed.txt").parent

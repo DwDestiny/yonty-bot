@@ -220,10 +220,7 @@ def config():
 def instance_root(cfg):
     cp = os.environ.get("FCB_CONFIG")
     if cp: return _real(os.path.dirname(os.path.abspath(cp)))
-    here = _real(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # hooks/ 是软链时真实落点是 <inst>/releases/<id>/hooks、<inst>/current/hooks
-    if os.path.basename(os.path.dirname(here)) == "releases": return os.path.dirname(os.path.dirname(here))
-    if os.path.basename(here) == "current": return os.path.dirname(here)
-    return here
+    return _real(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 def realpath(p, cwd):
     return _real(os.path.join(cwd, os.path.expanduser(str(p or ""))))
