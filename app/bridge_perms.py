@@ -364,10 +364,11 @@ def perm_task_ask(t, name, snap):
     ini = br.tasks.clean_initiator(t.get("initiator"))
     who = ini if ini.get("type") == "human" else {}
     channel = who.get("channel") or rq.get("channel")
-    actor_id = who.get("id") or rq.get("id")
     subject = t.get("member") or (t.get("pending_member") or {}).get("name") or ""
+    key = br.actor.always_key({"channel": channel, "id": who.get("id") or rq.get("id"), "name": who.get("name") or rq.get("name")})
     st, res = P().ask(tk, "同事请求", T('{0} 想派个长任务 {1}', name, br.tasks.ref(t)), snap.split("\n")[:20], {"type": "task", "ref": t["id"]},
-                      subject=subject, key='同事:{0}:{1}'.format(channel, actor_id), to={"task": t["id"]}, by=name, channel=channel)
+                      subject=subject, key=key, can_always=bool(subject and key),   # 认不出人（键是空串）不给“总是允许”：不然存下一条谁都能套的空键规则
+                      to={"task": t["id"]}, by=name, channel=channel)
     if st == "auto":
         t, slot_wait = approve_task_member(br.tasks.load(t["id"]) or t)
         br.tasks.update(t["id"], status="approved", approved_at=time.time())
@@ -380,9 +381,14 @@ def perm_task_ask(t, name, snap):
 
 
 def perm_sched_ask(sc, creator, msg):
+    """同事建的定时任务：发权限请求，主体有“总是允许这个同事”的直接批准。挂成员的定时任务按成员记主体；[定时] 块建的不挂成员，
+    归到所属项目（项目:<容器短名>），项目合并、改名、撤销跟着项目走——不然主体是空的，主人没法“总是允许”。"""
     tk = br.tasks._me()
+    member = sc.get("member") or ""
+    subject = member or (P().project_subject(tk, sc["project"]) if sc.get("project") else "")
+    key = br.actor.always_key(dict(creator, channel=creator.get("channel") or br.tasks.origin_place(creator.get("origin")).get("channel")))
     st, res = P().ask(tk, "同事请求", T('{0} 建了一个定时任务 {1}', creator.get('name'), sc['ref']), [msg] + br.sch.scope_text(sc, tk).split("\n")[:15],
-                      {"type": "sched", "ref": sc["ref"]}, subject=sc.get("member") or "", key='同事:{0}:{1}'.format(br.tasks.origin_place(creator.get('origin')).get('channel'), creator.get('name')),
+                      {"type": "sched", "ref": sc["ref"]}, subject=subject, key=key, can_always=bool(subject and key),   # 认不出人不给“总是允许”
                       by=creator.get("name") or "")
     if st == "auto":
         br.sch.command(tk, "approve", sc["ref"], True, _perm_exec=True)

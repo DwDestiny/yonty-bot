@@ -28,7 +28,7 @@ def _T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import bisect, copy, difflib, errno, gzip, hashlib, json, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
+import bisect, copy, difflib, errno, gzip, hashlib, json, logging, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
 
@@ -46,10 +46,34 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
+
+def _load_actor():
+    """同目录 actor.py（发起人认定和可见性的唯一入口，纯函数）。同 _load_wfpath：按真实文件身份共享，同一实例只执行一次。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "actor.py")
+    st = os.stat(path)
+    key = "yb_actor_file:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(path)))
+    m = sys.modules.get(key)
+    if m is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+    return m
+
+
+actor = _load_actor()
+
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(ROOT, "config.json")
 with open(CFG_PATH) as f:
     CFG = json.load(f)
+
+
+def _owner_ids_cached():
+    """主人在各渠道次要身份下还能用的额外编号（各渠道自己查到后留下的缓存）：问渠道登记表的 extra_owner_ids，
+    缓存在哪、怎么算指纹和过期都是渠道自己的事。读不到、写坏了按空给——只影响“认不认得出主人”，认不出按非主人走；
+    登记表没装、导不进来也按空。"""
+    ch = _channels()
+    return ch.extra_owner_ids(ROOT, CFG, actor) if ch else []
 
 
 def config_section(cfg, key):
@@ -2034,9 +2058,7 @@ def _requester_initiator(t):
     if t.get("schedule") or rid == "schedule": return system_initiator("schedule", ref=t.get("schedule") or "", name=req.get("name") or "schedule")
     if rid == "trigger": return system_initiator("webhook", name=req.get("name") or "webhook")
     o = t.get("origin") if isinstance(t.get("origin"), dict) else {}
-    owner_ids = {str(CFG.get("owner_open_id") or "")}
-    chans = CFG.get("channels") if isinstance(CFG.get("channels"), dict) else {}
-    owner_ids.update(str((c or {}).get("owner_id") or "") for c in chans.values() if isinstance(c, dict))
+    owner_ids = actor.owner_ids_of(CFG, _owner_ids_cached())   # 主应用、各渠道、各次要飞书应用下主人的编号：认主人只经 actor 这一个入口
     owner = req.get("owner") is True or req.get("type") == "owner" or bool(rid and rid in owner_ids)
     if not owner and (not rid or rid.startswith("member:")): return {}
     return human_initiator(channel=req.get("channel") or o.get("channel") or "", id=rid, name=req.get("name") or "",

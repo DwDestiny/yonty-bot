@@ -607,6 +607,7 @@ _bind(_part("bridge_channels"))
 _bind(_part("bridge_turns"))
 _bind(_part("bridge_keep"))
 _bind(_part("bridge_marks"))
+actor = _part("actor")   # 发起人认定和任务可见性的唯一入口（纯函数）：can_see、can_steer、飞书菜单、“总是允许”键都经它
 _bind(_part("bridge_commands"))
 tasks.HOME = owner_origin   # 没有来源聊天的话起的任务（下级的回报交闲着的上级）、缺字段的来源：回报去处按主人私聊
 _bind(_part("bridge_watch"))

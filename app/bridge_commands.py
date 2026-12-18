@@ -159,59 +159,23 @@ def same_chat(t, ev):
     return ev.get("channel") == o.get("channel") and ev.get("chat_id") == br.origin_chat(o)
 
 
-def _visibility_initiator(t, pool=None, seen=None):
-    """可见性口径的最初发起人：先沿上游链找派出这一轮的人，再看自己建轮时记下的 initiator，最后才看需求根；
-    不看后来塞进收件箱的话。混进主人轮的一句同事话会把派活批准口径从严，但不能因此把这件任务算成同事发起、
-    向他露出原任务内容；同事自己起的一轮（哪怕挂在别人的需求根下）和它派出的活，他本人看得到。"""
-    if not isinstance(t, dict): return {}
-    seen = set(seen or ())
-    tid = t.get("id")
-    if tid in seen: return {}
-    if tid is not None: seen.add(tid)
-    pool = tasks.all_tasks() if pool is None else pool
-
-    def human(x):
-        ini = tasks.clean_initiator(x)
-        return ini if ini.get("type") == "human" and ini.get("id") else {}
-
-    pid = (t.get("dispatched_by") or {}).get("task")
-    parent = None
-    if pid:
-        parent = next((x for x in pool if isinstance(x, dict) and x.get("id") == pid), None) or tasks.load(pid)
-        if ini := _visibility_initiator(parent, pool, seen): return ini
-    elif ini := human(t.get("initiator")):
-        return ini   # 不是谁派出的：这件任务本身就是一轮，建轮时记下的就是这一轮的发起人
-    root = tasks.root_task(t, pool)
-    if isinstance(root, dict) and root.get("id") != tid:
-        if ini := _visibility_initiator(root, pool, seen): return ini
-    for row in ((t.get("need") or {}).get("origin") or []):
-        if ini := human((row or {}).get("initiator")): return ini
-    if parent is None:
-        if ini := human(t.get("initiator")): return ini
-    return human(tasks._requester_initiator(t))
-
-
 def initiator_can_see(t, initiator):
     """服务认定的这一轮发起人能不能看这件任务：主人看全部；非主人只看最初发起人是自己的。
-    can_see 的聊天事件口径和主控代跑命令的说话人口径共用这一个判断。"""
-    ini = tasks.clean_initiator(initiator)
-    if ini.get("type") != "human" or not ini.get("id") and not ini.get("owner"): return False
-    if ini.get("owner"): return True
-    vi = _visibility_initiator(t)
-    return vi.get("type") == "human" and bool(vi.get("id")) and vi.get("channel") == ini.get("channel") and vi.get("id") == ini.get("id")
+    can_see 的聊天事件口径和主控代跑命令的说话人口径共用这一个判断（app/actor.py）。"""
+    return br.actor.can_show(tasks, t, initiator)
 
 
 def can_see(t, ev):
     """这条任务能不能给发消息的人看：主人看全部；非主人只按服务认定的最初发起人认自己发起的那几件。
     不按任务落在哪个聊天看，也不按后来混进同一轮的话看：成员替人转手的活，发起人在自己的私聊里也看得到；
-    同群别人发起的活不看。"""
-    return br.initiator_can_see(t, {"type": "human", "channel": ev.get("channel"), "id": ev.get("sender_id"), "owner": br.is_owner(ev)})
+    同群别人发起的活不看。口径在 app/actor.py，飞书菜单卡片和这里问的是同一个。"""
+    return br.actor.can_show(tasks, t, br.actor.actor_of(ev, is_owner_fn=br.is_owner))
 
 
 def can_steer(t, ev):
-    """谁能给任务补充指令、回答提问、取消：主人；同事派的活还有派活人本人。看发消息的 ID，不看内容。"""
-    r = t["requester"]
-    return br.is_owner(ev) or (not r.get("owner") and ev.get("channel") == r["channel"] and ev.get("sender_id") == r["id"])
+    """谁能给任务补充指令、回答提问、取消：和 can_see 同一个口径（app/actor.py）——主人管全部；同事对自己最初发起、
+    后来由负责人拆派的子任务一样管得了。主人专属的命令各自仍只认 is_owner。"""
+    return br.actor.can_steer(tasks, t, br.actor.actor_of(ev, is_owner_fn=br.is_owner))
 
 
 def mins(t): return int((time.time() - (t.get("started") or t["created"])) / 60)

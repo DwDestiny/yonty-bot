@@ -733,6 +733,7 @@ def schedule_directive(ev, result):
     """建定时任务：命令交来的可以有好几条，老写法的 [定时] 块一条回复一个。"""
     owner, out = br.is_owner(ev), []
     creator = {"owner": owner, "private": owner and ev.get("chat_type") == "p2p", "name": br.sender_name(ev.get("sender_id", "")),
+               "id": ev.get("sender_id") or "", "channel": br.channels.name_in(ev), "feishu_app": ev.get("feishu_app") or "",   # “总是允许”按编号认人（actor.always_key）
                "origin": tasks.origin_from({"channel": br.channels.name_in(ev), "chat_type": ev.get("chat_type"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id"), "key": br.session_key(ev)})}
     for _ in range(20):
         head, f = br.sched_block(result)

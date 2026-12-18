@@ -2,7 +2,8 @@
 
 Input:  bridge 模块（host）；底层传输是 host 上的 lark、_lark_post、react、unreact（起 lark-cli 的只有那里）；菜单和按钮事件已经归一成字典；
         给人看的文字取 host.tasks.tr
-Output: FeishuChannel；回复和提问的发送、改写；菜单点击、按钮点击的处理；事件来源、回放入口和按应用的角色编号；附件下载（file_refs、_quoted、_download、save_files）
+        主人在次要应用下的编号缓存（cached_owner_ids）自己读、不绑服务，认发起人经渠道登记表的 extra_owner_ids 来问
+Output: FeishuChannel；cached_owner_ids（主人各次要应用编号缓存里还能用的）；回复和提问的发送、改写；菜单点击、按钮点击的处理；事件来源、回放入口和按应用的角色编号；附件下载（file_refs、_quoted、_download、save_files）
 Pos:    app/channels/ 的飞书实现。host.reply、session_key、is_owner、should_handle 是一行转发，落到这里（收不收、会话键、主人身份从基类的能力表来）；
         host 上的名字全部调用时现取，测试加载后替换仍能生效。读前文的实现还在 host.fetch_context（静默兜底棘轮登记着那个位置），这里只转发。
         往任务来源会话发（to_origin）仍经 host.reply：那是测试和假 IM 替换的公开入口。卡片 JSON 的拼装只放这里；上层经渠道能力和 ask/resolve 使用，不按渠道名分支。
@@ -21,6 +22,7 @@ def T(zh, *args):
 
 import copy
 import json
+import logging
 import os
 import re
 import secrets
@@ -49,6 +51,77 @@ def lark_cli(args, stdin=None, timeout=60):
     """起一条真 lark-cli 命令，按名字起它的入口只有这里（实际起在 base.im_cli）：服务里的发送经 host 的 lark 转到这里，
     服务不在时的看门狗（单独的进程，没有 bridge）也用它。"""
     return im_cli("lark-cli", args, stdin, timeout)
+
+
+OWNER_IDS_CACHE = []   # [缓存文件的 (inode, 修改时间, 大小) 和配置签名, 那一版解析出的 (行, 配置指纹) 列表]：认发起人每轮巡检要跑很多遍，文件和配置都没变不重读；过没过期每次按当下的时间再算
+
+
+def _section(cfg, key):
+    """配置的一节：写 null（或写坏成非对象）按没写算。"""
+    v = (cfg or {}).get(key)
+    return v if isinstance(v, dict) else {}
+
+
+def _owner_app_entries(cfg, root):
+    """配置里的飞书应用 (名称, 配置里写的 app_id, 凭据文件路径)。名称、缺省凭据文件的写法同 bridge_channels.feishu_gateway_apps。"""
+    entries = _section(_section(cfg, "channels"), "feishu").get("apps")
+    if entries is None: entries = [{"name": "main", "credentials": os.path.join("state", "feishu-credentials.json")}]
+    elif isinstance(entries, dict): entries = [entries]
+    out = []
+    for i, e in enumerate(entries if isinstance(entries, list) else []):
+        if not isinstance(e, dict): continue
+        cred = str(e.get("credentials") or e.get("credentials_file") or "")
+        path = os.path.expanduser(cred) if cred else ""
+        if path and not os.path.isabs(path): path = os.path.join(root, path)
+        out.append((str(e.get("name") or ("main" if i == 0 else f"app{i + 1}")), str(e.get("app_id") or ""), path))
+    return out
+
+
+def _owner_app_id(entry):
+    """这个飞书应用有效的 app_id，同 feishu_gateway_apps：配置里写了就用它，不然用凭据文件里的；凭据文件读不出、没有密钥的按空算（凭据不可用的应用）。
+    只在重建缓存时读凭据文件；读不出记一条日志（不带路径和凭据）。"""
+    name, app_id, path = entry
+    c = {}
+    try:
+        with open(path, encoding="utf-8") as f: c = json.load(f)
+    except Exception as x:
+        logging.getLogger("bridge").warning("feishu app %s credentials unreadable, owner open_id cache rows under it not trusted: %s", name, type(x).__name__)
+    c = c if isinstance(c, dict) else {}
+    return app_id or str(c.get("app_id") or "") if str(c.get("app_secret") or c.get("secret") or "") else ""
+
+
+def cached_owner_ids(root, cfg, actor):
+    """主人在各个飞书应用下的编号缓存（bridge_channels.feishu_owner_open_id 查到后写的 state/feishu-owner-open-ids.json）里还能用的：
+    按这个应用现在的配置指纹（actor.feishu_owner_fp，和写缓存的那边同一个算）对得上、没满 7 天的。
+    读不到、写坏了当没有——只影响“认不认得出主人”，认不出按非主人走。缓存键带上配置签名：改了主人的编号、换了应用或凭据文件，缓存立刻作废。
+    内存缓存只省解析、不省过期判断：每次调用都按当下的时间把解析好的行再过一遍 7 天，文件一直没动、进程跑过了 7 天也不再认过期的编号。
+    不绑服务：认发起人（tasks._requester_initiator 经渠道登记表的 extra_owner_ids）在命令行进程里也调。"""
+    path = os.path.join(root, "state", "feishu-owner-open-ids.json")
+    if not os.path.isfile(path): return []   # 还没有缓存：主人在次要应用下的编号还没查过
+    sig = []
+    for n, a, p in _owner_app_entries(cfg, root):
+        cs = os.stat(p) if p and os.path.isfile(p) else None   # 凭据文件的身份：换了文件签名就变；没有凭据文件的应用记 None
+        sig.append((n, a, cs and (cs.st_ino, cs.st_mtime_ns, cs.st_size)))
+    cfg_sig = (actor.feishu_owner_fp(cfg, ""), tuple(sig))
+    entries, d, err = None, None, ""
+    try:
+        st = os.stat(path)
+        if OWNER_IDS_CACHE and OWNER_IDS_CACHE[0] == (st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig): entries = OWNER_IDS_CACHE[1]
+        else:
+            with open(path, encoding="utf-8") as f: d = json.load(f)
+    except (OSError, ValueError) as e: err = type(e).__name__
+    if err:
+        logging.getLogger("bridge").warning("owner open_id cache unreadable, owner under secondary apps not recognized: %s", err)
+        OWNER_IDS_CACHE[:] = []
+        return []   # 认不出主人按非主人走：多问一次，不放行
+    if entries is None:
+        fp = {n: actor.feishu_owner_fp(cfg, _owner_app_id(x)) for x in _owner_app_entries(cfg, root) for n in [x[0]]}
+        none = actor.feishu_owner_fp(cfg, "")
+        rows = (d.get("apps") if isinstance(d, dict) and isinstance(d.get("apps"), dict) else {}) or {}
+        entries = [(r, fp.get(str(app), none)) for app, r in rows.items()]
+        OWNER_IDS_CACHE[:] = [(st.st_ino, st.st_mtime_ns, st.st_size, cfg_sig), entries]
+    now = time.time()
+    return sorted({str(r["open_id"]) for r, f in entries if actor.feishu_owner_cache_hit(r, f, now)})
 
 
 class FeishuCardStream:
@@ -674,13 +747,17 @@ class FeishuChannel(Channel):
         return self._frame(T('待办（{0}）', len(need)) if need else "待办", [self._md(self._clip(self.host.need_text(need)))] + self.btn_rows([self.card_btn(T('权限请求'), {"cmd": "/perms"}), self.card_btn("任务", {"cmd": "/tasks"})]),
                            "orange" if need else "green")
 
+    def _menu_actor(self, who, app=""):
+        """点菜单的人在服务眼里的身份（app/actor.py）：是不是主人按他点的那个飞书应用问，不拿主应用的编号当别的应用下的主人。"""
+        return self.host.actor.actor_of({"channel": self.name, "chat_id": "", "sender_id": who, "feishu_app": app}, channel_of_fn=lambda _ev: self)
+
     def menu_tasks(self, who, app=""):
-        """这个人能看的任务：主人看全部；别人只看自己在这个渠道派的。"""
+        """这个人能看的任务：和 /tasks 同一个口径（host.can_see → actor.can_show）——主人看全部；别人看自己最初发起的，含成员转手、拆派出去的子任务。"""
         ev = {"channel": self.name, "chat_id": "", "sender_id": who, "feishu_app": app}
-        return [t for t in self.host.tasks.all_tasks() if self.host.is_owner(ev) or (self.owns(t.get("requester")) and (t.get("requester") or {}).get("id") == who)]
+        return [t for t in self.host.tasks.all_tasks() if self.host.can_see(t, ev)]
 
     def tasks_card(self, who, app=""):
-        owner = bool(who) and who == self.owner_id_for_app(app)
+        owner = self._menu_actor(who, app)["owner"]
         btns = ([self.card_btn("待办", {"cmd": "/todo"}), self.card_btn(T('定时任务'), {"cmd": "/schedules"})] if owner else []) + [self.card_btn(T('全部命令'), {"cmd": "/help"})]
         return self._frame("任务", [self._md(self._clip(self.host.tasks_text(self.menu_tasks(who, app))))] + self.btn_rows(btns))
 
@@ -712,8 +789,8 @@ class FeishuChannel(Channel):
             self.host.MENU_SEEN.append(eid); del self.host.MENU_SEEN[:-200]
         if key not in MENU_KEYS: self.host.log.warning("menu key ignored: %r", key); return
         app = ev.get("feishu_app") or ""
-        owner = bool(who) and who == self.owner_id_for_app(app)
-        if key == "more": return self.menu_send(who, self.more_card(owner), self.host.help_text({"channel": self.name, "chat_type": "p2p", "sender_id": who}, owner))
+        owner = self._menu_actor(who, app)["owner"]
+        if key == "more": return self.menu_send(who, self.more_card(owner), self.host.help_text({"channel": self.name, "chat_type": "p2p", "sender_id": who, "feishu_app": app}, owner))
         if not owner or key == "tasks":
             return self.menu_send(who, self.tasks_card(who, app), self.host.tasks_text(self.menu_tasks(who, app)))
         if key == "members":

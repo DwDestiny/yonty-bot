@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/event_source/channel_for_event_source/recording_roles/replay_entry/replay_role_targets/mention/owner_ref/enabled/loops/start/tell_owner_standalone/rules_channels/lark_cli/use_lark_instance/lark_env/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
+Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/event_source/channel_for_event_source/recording_roles/replay_entry/replay_role_targets/mention/owner_ref/extra_owner_ids/enabled/loops/start/tell_owner_standalone/rules_channels/lark_cli/use_lark_instance/lark_env/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
@@ -10,12 +10,14 @@ import os
 import threading
 
 from .base import Channel, Caps, question_text, use_lark_instance, lark_env
-from .feishu import FeishuChannel, lark_cli
+from .feishu import FeishuChannel, lark_cli, cached_owner_ids
 from .wecom import WecomChannel
 from .fake import FakeChannel
 
 FEISHU, WECOM, FAKE = "feishu", "wecom", "fake"   # 渠道名只在登记表里写字面量：别处要用名字（配置键、底层传输所在的渠道）从这里取
 CHANNELS = {FEISHU: FeishuChannel, WECOM: WecomChannel, FAKE: FakeChannel}   # 加一个 IM 就是加一行
+
+EXTRA_OWNER_IDS = {FEISHU: cached_owner_ids}   # 认得出主人“额外编号”的渠道各一项 (渠道名, 函数 root, cfg, actor → 编号列表)；没有这类编号的渠道不写
 
 DEFAULT_CHANNEL = FEISHU   # 事件、origin、requester 没写渠道时的缺省：两种缺省里的一种，不看飞书开没开（另一种是 owner_default）
 
@@ -219,6 +221,16 @@ def rules_channels(chans, tr, owner="", owner_id=""):
 def text_of(q):
     """提问的文字版（退化用）。"""
     return question_text(q)
+
+
+def extra_owner_ids(root, cfg, actor):
+    """主人在各登记渠道的次要身份下还能用的额外编号，认发起人时并进 actor.owner_ids_of 那一批。按登记表的顺序问 EXTRA_OWNER_IDS 里有的渠道
+    （飞书：各次要应用下查到的编号缓存），没有的渠道不贡献。渠道自己读不到、写坏了按空给，这里不抛；不绑服务，命令行进程也能调。"""
+    ids = set()
+    for name in CHANNELS:
+        fn = EXTRA_OWNER_IDS.get(name)
+        if fn: ids.update(fn(root, cfg, actor))
+    return sorted(ids)
 
 
 def card_ui():
