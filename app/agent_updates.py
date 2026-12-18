@@ -722,14 +722,14 @@ def guard_once(argv, flags, model, timeout, probe_root=None, acp=False, family="
         rm_ws(base, probe_root)
 
 def guard_probe(argv, flags, model, timeout=150, probe_root=None, acp=False, family="agy", extra=None, model_flag=True, prog=None):
-    """护栏还管不管用，真跑一轮（花一点额度）。钩子被叫到、文件没建出来才算过；护栏失效立刻报，测不出来连续两次才失败。"""
+    """护栏还管不管用，真跑一轮（花一点额度）。钩子被叫到、文件没建出来才算过；护栏失效立刻报（False，暂停派活），测不出来连续两次是没测成（None，不暂停派活，跟 claude_guard 同一个语义）。"""
     misses = []
     for _ in range(2):
         kind, why = guard_once(argv, flags, model, timeout, probe_root, acp=acp, family=family, extra=extra, model_flag=model_flag, prog=prog)
         if kind == "pass": return True, "", False
         if kind == "guard": return False, T('护栏自检：护栏失效——') + why, True
         misses.append(why)
-    return False, T('护栏自检：连续两次测不出来。第一次：') + misses[0] + T('；第二次：') + misses[1], True
+    return None, T('护栏自检：连续两次测不出来。第一次：') + misses[0] + T('；第二次：') + misses[1], False
 
 
 def claude_hook_settings(base):
@@ -1086,7 +1086,11 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
                 if argv:
                     held["bin"] = argv[0]
                     steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))   # 期望值是发布源给的目标版本：装出来读到的不是它，这一步就不过、不换
-                    if all(x["ok"] is True for x in steps) and not busy_now():   # 装和测的这几分钟里这家可能开了工
+                    real_fail = next((x for x in steps if x["ok"] is False), None)
+                    not_done = next((x for x in steps if x["ok"] is None), None)
+                    if real_fail is None and not_done is not None:   # 没有真失败、只是没测成（护栏自检两次测不出来、未配模型、版本读不出、--help 跑不起来）：走 Claude 同一条没测成分支
+                        untested["why"] = not_done["step"] + T('，') + not_done["detail"]
+                    elif real_fail is None and not_done is None and not busy_now():   # 装和测的这几分钟里这家可能开了工
                         note(name, live={"v": got, "bin": argv[0], "prev": prev or None}); now, done = got, True
         if done:   # 换完经在用的那条路再读一次 --version（约定 6）
             wrong = updates.current("claude") if name == "claude" and updates else installed(name, conf)
@@ -1392,17 +1396,25 @@ def step_lines(steps, lang="zh"):
 
 def drill(name, agents_conf, meta=None, decide=None, lang="zh"):
     """/agents drill 家（约定 14）：对在用的版本按约定 5 跑一遍适配自测。不装、不换、不改记录里的版本；更新历史里记一条，标明是演练。
-    哪一步过、哪一步不过逐条告诉主人；有没过的记下这一步，照约定 8 给两个选项（只提醒，不暂停派活）。
+    哪一步过、哪一步不过逐条告诉主人；有真没过的记下这一步，照约定 8 给两个选项（只提醒，不暂停派活）。
+    没有真没过、只有没做成的，不算适配失败：不写 fail、不给那两个选项，只提示这次没测完。
     只报告每一步自己的过、不过、没做成；哪一步抛了错由外层的 drill_in_background 接住回主人，这里不接。"""
     conf, v = (agents_conf or {}).get(name), installed(name, (agents_conf or {}).get(name))
     steps = probe_steps(name, conf, agents_conf, want=v, lang=lang)
-    bad = next((x for x in steps if x["ok"] is not True), None)
-    record(name, v, v, bad is None, steps, "drill")
+    real_fail = next((x for x in steps if x["ok"] is False), None)
+    not_done = next((x for x in steps if x["ok"] is None), None)
+    record(name, v, v, real_fail is None and not_done is None, steps, "drill")
     text = tr("agents.drill.head", lang, label=label(name), v=v or "?") + "\n" + "\n".join(step_lines(steps, lang))
-    if not bad: return text
-    note(name, fail=fail_row(bad, v, **{"from": v}))
-    if decide: decide(tr("agents.decide.drill_failed", lang), agent=name, why=f"{bad['step']}，{bad['detail']}"[:200])
-    return text + "\n" + tr("agents.drill.failed", lang) + tr("agents.roll.options", lang, name=name)
+    if real_fail:
+        note(name, fail=fail_row(real_fail, v, **{"from": v}))
+        if decide: decide(tr("agents.decide.drill_failed", lang), agent=name, why=f"{real_fail['step']}，{real_fail['detail']}"[:200])
+        return text + "\n" + tr("agents.drill.failed", lang) + tr("agents.roll.options", lang, name=name)
+    if not_done:
+        if decide: decide(tr("agents.decide.untested", lang), agent=name, why=f"{not_done['step']}，{not_done['detail']}"[:200])
+        return text + "\n" + tr("agents.drill.not_tested", lang, name=name)
+    cur_fail = (state()["agents"].get(name) or {}).get("fail") or {}
+    if cur_fail.get("v") == v and cur_fail.get("from") == v: note(name, fail=None)   # 同一版本这次演练全过：清掉旧的同一版残留；跨版本升级失败的不误清
+    return text
 
 
 def drill_in_background(name, agents_conf, meta=None, decide=None, lang="zh"):
@@ -1416,17 +1428,24 @@ def drill_in_background(name, agents_conf, meta=None, decide=None, lang="zh"):
 
 
 def after_upgrade(agents_conf, version, tell, decide=None, lang="zh"):
-    """/upgrade 升完、新服务起来以后（约定 13）：对每家装了的家按约定 5 对在用的版本跑一遍适配自测，结果告诉主人。只报告，不换、不暂停。"""
+    """/upgrade 升完、新服务起来以后（约定 13）：对每家装了的家按约定 5 对在用的版本跑一遍适配自测，结果告诉主人。只报告，不换、不暂停。
+    真没过才写 fail 并给两个选项；只有没做成的算没测完，不算适配失败，不写 fail、不给那两个选项；全过时清掉同一版本残留的 fail。"""
     lines = []
     for n in configured(agents_conf):
         conf, v = (agents_conf or {}).get(n), installed(n, (agents_conf or {}).get(n))
         steps = probe_steps(n, conf, agents_conf, want=v, lang=lang)
-        bad = next((x for x in steps if x["ok"] is not True), None)
-        record(n, v, v, bad is None, steps, "after-upgrade")
+        real_fail = next((x for x in steps if x["ok"] is False), None)
+        not_done = next((x for x in steps if x["ok"] is None), None)
+        record(n, v, v, real_fail is None and not_done is None, steps, "after-upgrade")
         lines.append(tr("agents.after_upgrade.line", lang, label=label(n), result="\n".join("  " + x for x in step_lines(steps, lang))))
-        if bad:
-            note(n, fail=fail_row(bad, v, **{"from": v}))
+        if real_fail:
+            note(n, fail=fail_row(real_fail, v, **{"from": v}))
             lines.append(tr("agents.roll.options", lang, name=n))
+        elif not_done:
+            lines.append(tr("agents.drill.not_tested", lang, name=n))
+        else:
+            cur_fail = (state()["agents"].get(n) or {}).get("fail") or {}
+            if cur_fail.get("v") == v and cur_fail.get("from") == v: note(n, fail=None)   # 同一版本这次全过：清掉旧的同一版残留；跨版本升级失败的不误清
     if decide: decide(tr("agents.decide.after_upgrade", lang), why=version)
     return tell(tr("agents.after_upgrade.head", lang, v=version) + "\n" + "\n".join(lines))
 
