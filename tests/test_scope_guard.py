@@ -1071,6 +1071,39 @@ print(json.dumps(out))
                 self.assertEqual(rc, 2, out[-500:])
                 self.assertIn("受实例边界保护", out); self.assertNotIn("member --do set", out)
 
+    def test_shell_interpreter_script_arg_not_collected_as_read_path(self):
+        """解释器/sh 的第一个脚本参数只做拦截判断、不收进 read_paths：FCB_CONFIG 指向原实例而脚本在影子实例的 new/releases/<id>/tasks.py
+        （guard_replay 影子实例），或实例的 tasks.py 软链指向实例外的代码目录时，带范围成员和定时任务执行
+        python3 <inst>/tasks.py handback/handover/member/need/help、bash ~/.claude/skills/<名>/run.sh 放行；同一条件下
+        <inst>/.env、<inst>/config.json、<inst>/state/x、~/.ssh/id_rsa 当脚本照旧按实例边界/凭据拦（rc=2，不给申请命令）。"""
+        rels = sorted(x for x in os.listdir(self.inst / "releases") if not x.startswith("."))
+        shadow = self.work / "shadow" / "new" / "releases" / rels[-1]      # 影子实例：配置仍指原实例
+        shadow.mkdir(parents=True, exist_ok=True); shutil.copy2(self.inst / "releases" / rels[-1] / "tasks.py", shadow / "tasks.py")
+        linked = self.work / "linked-inst"                                    # tasks.py 软链指向实例外的代码目录
+        linked.mkdir(exist_ok=True); (linked / "tasks.py").symlink_to(ROOT / "app" / "tasks.py")
+        (linked / "config.json").write_bytes(self.original_config)
+        for x in os.listdir(self.inst):                                        # 钩子要的其余文件照原实例
+            if x not in ("tasks.py", "config.json", "state") and not (linked / x).exists(): (linked / x).symlink_to(self.inst / x)
+        for root in (self.inst, linked):
+            (root / "state").mkdir(exist_ok=True); (root / "state" / "x").write_text("x\n", encoding="utf-8")
+            (root / ".env").write_text("K=1\n", encoding="utf-8")
+        skill = self.home / ".claude" / "skills" / "demo"; skill.mkdir(parents=True, exist_ok=True); (skill / "run.sh").write_text("echo hi\n", encoding="utf-8")
+        rows = [(self.inst, shadow / "tasks.py", {}), (linked, linked / "tasks.py", {"FCB_CONFIG": str(linked / "config.json")})]
+        for root, script, env in rows:
+            for who in ({"FCB_TASK_ID": "7"}, {"FCB_SCHEDULE": "1"}):
+                env.update(who)
+                q = lambda p: shlex.quote(str(p))
+                for cmd in ["python3 " + q(script) + x for x in (" handback --task a#1", " handover --task a#1", " member", " need", " help")] + ["bash " + q(skill / "run.sh")]:
+                    with self.subTest(root=str(root), who=who, cmd=cmd):
+                        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=env)
+                        self.assertEqual(rc, 0, out[-500:])
+                for cmd in ("python3 " + q(root / ".env"), "sh " + q(root / "config.json"), "bash -x " + q(root / "config.json"),
+                            "python3 " + q(root / "state" / "x"), "bash ~/.ssh/id_rsa", "bash -n ~/.config/foo"):
+                    with self.subTest(root=str(root), who=who, cmd=cmd):
+                        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=env)
+                        self.assertEqual(rc, 2, out[-500:])
+                        self.assertNotIn("member --do set", out, "实例敏感路径和凭据不给申请命令")
+
     def test_shell_ls_boundary_only_and_optional_value_options(self):
         """ls/find/tree 只收读边界：带范围成员项目外路径拦并给申请命令；--color/--hyperlink 不吞下一词；
         无范围会话 ls ~/.config/foo、ls ~、ls ~/work/* -d 不误触凭据或实例边界。"""

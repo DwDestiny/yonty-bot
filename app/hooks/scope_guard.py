@@ -220,7 +220,10 @@ def config():
 def instance_root(cfg):
     cp = os.environ.get("FCB_CONFIG")
     if cp: return _real(os.path.dirname(os.path.abspath(cp)))
-    return _real(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    here = _real(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # hooks/ 是软链时真实落点是 <inst>/releases/<id>/hooks、<inst>/current/hooks
+    if os.path.basename(os.path.dirname(here)) == "releases": return os.path.dirname(os.path.dirname(here))
+    if os.path.basename(here) == "current": return os.path.dirname(here)
+    return here
 
 def realpath(p, cwd):
     return _real(os.path.join(cwd, os.path.expanduser(str(p or ""))))
@@ -1999,10 +2002,10 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
         for root in _find_root_words(words, raws): _mark_path_word(hits, root, local, home, target, rx, st)
     if cmdword in ("sh", "bash", "dash", "zsh", "ksh") and _shell_c_command_index(words) is None:
         si = _shell_script_index(words)
-        if si is not None and si < len(raws): _mark_path_word(hits, raws[si], local, home, target, rx, st, instance_ok=True)
+        if si is not None and si < len(raws): _mark_path_word(hits, raws[si], local, home, target, rx, st, collect=False, instance_ok=True)   # 被执行的脚本只判拦、不收进 read_paths
     if cmdword in CRED_CODE_FLAGS:
         si = _python_script_index(cmdword, words)
-        if si is not None and si < len(raws): _mark_path_word(hits, raws[si], local, home, target, rx, st, instance_ok=True)
+        if si is not None and si < len(raws): _mark_path_word(hits, raws[si], local, home, target, rx, st, collect=False, instance_ok=True)   # 被执行的脚本只判拦、不收进 read_paths
     if cmdword == "xargs" and pipe_from is not None:
         xi = _xargs_command_index(words)
         if xi < len(words) and _words_may_read(words[xi:]):
