@@ -3449,6 +3449,65 @@ class PrivateOriginDetailTest(unittest.TestCase):
         out = self.b.task_command(self.e.ev('/stop ' + ref, chat='oc_p', chat_type='p2p'))
         self.assertEqual(self.t.load(priv['id'])['status'], 'waiting', '主人私聊里按编号照常停'); self.assertIn(ref, out)
 
+    def test_stop_resume_in_group_rejects_other_group_tasks(self):
+        """群 A 发 /stop、/resume 指向群 B 起源任务：不执行、不回显群 B 编号和标题；/stop 查无此号也不列群 B 任务；本群任务照常可停可复工。"""
+        other = self.e.task(title='群B标题SECRET', owner=True, chat='oc_b', chat_type='group')
+        oref = self.t.ref(other)
+        for cmd in (f'/stop {oref}', f'/resume {oref}'):
+            with self.subTest(cmd=cmd):
+                out = self.group_cmd(cmd)
+                self.assertEqual('这件任务不是在本群发起的，不能在这里停工或复工。', out)
+                self.assertNotIn(oref, out); self.assertNotIn('群B标题SECRET', out)
+        cur = self.t.load(other['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('running', None), '他群任务没有被停或改')
+        out = self.group_cmd('/stop proj#999')
+        self.assertNotIn(oref, out); self.assertNotIn('群B标题SECRET', out, '/stop 查无此号不能列出他群任务')
+        mine = self.e.task(title='本群任务', owner=True, chat='oc_g', chat_type='group')
+        mref = self.t.ref(mine)
+        self.assertIn('停了', self.group_cmd('/stop ' + mref))
+        cur = self.t.load(mine['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('waiting', True))
+        self.assertIn('复工', self.group_cmd('/resume ' + mref))
+        cur = self.t.load(mine['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('approved', False))
+
+
+class PauseResumeEndedTest(unittest.TestCase):
+    """停工中的 pending/approved 任务被 /reject 或 /task cancel 结束后，陈旧的 held 要清掉；再 /resume 只回“已结束”，绝不谎报复工。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def cmd(self, text):
+        ev = self.e.ev(text, chat='oc_p', chat_type='p2p')
+        return self.b.task_command(ev) or self.b.service_command(ev)
+
+    def test_resume_after_reject_reports_ended_not_resumed(self):
+        x = self.e.task(title='等批任务', owner=True, status='pending')
+        ref = self.t.ref(x)
+        self.assertIn('停了', self.cmd('/stop ' + ref))
+        self.assertTrue(self.t.load(x['id']).get('held'))
+        self.assertIn('不做了', self.cmd('/reject ' + ref))
+        cur = self.t.load(x['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('rejected', False), '结束态不再留陈旧 held')
+        out = self.cmd('/resume ' + ref)
+        self.assertIn('已经结束', out); self.assertNotIn('复工了', out)
+        cur = self.t.load(x['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('rejected', False), '结束状态不再被改动')
+
+    def test_resume_after_cancel_reports_ended_not_resumed(self):
+        x = self.e.task(title='排队任务', owner=True, status='approved')
+        ref = self.t.ref(x)
+        self.assertIn('停了', self.cmd('/stop ' + ref))
+        self.assertTrue(self.t.load(x['id']).get('held'))
+        self.assertIn('停了', self.cmd('/task cancel ' + ref))
+        cur = self.t.load(x['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('cancelled', False), '结束态不再留陈旧 held')
+        out = self.cmd('/resume ' + ref)
+        self.assertIn('已经结束', out); self.assertNotIn('复工了', out)
+        cur = self.t.load(x['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('cancelled', False), '结束状态不再被改动')
+
 
 class GroupBareCommandSweepTest(unittest.TestCase):
     """“漏写编号就落到列清单”扫一遍：登记表里的斜杠命令在群里只写动词（或动词加一个不是编号的词），主人的回执里

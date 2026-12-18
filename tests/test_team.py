@@ -678,7 +678,7 @@ class StopRegressionTest(Base):
             code, cur = self.t.pause_one_task(t, True)
             self.assertEqual((code, cur.get('held')), ('ended', None), st)
             code, cur = self.t.pause_one_task(self.t.load(t['id']), False)
-            self.assertEqual(code, 'not_held', st)
+            self.assertEqual((code, cur['status'], cur.get('held')), ('ended', st, None), st)
         sch = self.mk('approved', title='定时', schedule='proj#S1')
         code, cur = self.t.pause_one_task(sch, True)
         self.assertEqual((code, cur.get('held')), ('schedule', None))

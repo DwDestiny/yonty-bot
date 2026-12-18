@@ -19,7 +19,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = T('智能体换回 Claude。')   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "in_group", "can_see", "initiator_can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "private_origin_task", "private_origin_ref", "private_origin_node", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "group_task_visible", "in_group", "can_see", "initiator_can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "private_origin_task", "private_origin_ref", "private_origin_node", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -157,6 +157,15 @@ def owner_post(channel, text, key=None, tries=0, app=None):
 def same_chat(t, ev):
     o = tasks.origin_place(t.get("origin"), t)
     return ev.get("channel") == o.get("channel") and ev.get("chat_id") == br.origin_chat(o)
+
+
+def group_task_visible(t, ev):
+    """群聊里能不能操作或列出这件任务：不是私聊起源、和这句话同群，所在需求根也在同群；私聊里不筛。"""
+    if not t: return False
+    if not ev or ev.get("chat_type") != "group": return True
+    if br.private_origin_node(t) or not br.same_chat(t, ev): return False
+    r = tasks.root_task(t)
+    return not r or br.same_chat(r, ev)
 
 
 def initiator_can_see(t, initiator):
@@ -481,12 +490,15 @@ def in_group(ev):
     return bool(ev) and (ev.get("chat_type") or "p2p") != "p2p"
 
 
-def ambiguous(s, cands, group=False):
-    """只写了号、好几个项目都有：列出候选，让对方带上项目名。group：回执发进群，私聊里派的只报件数，不带编号和标题。"""
+def ambiguous(s, cands, group=False, ev=None):
+    """只写了号、好几个项目都有：列出候选，让对方带上项目名。group：回执发进群，私聊里派的只报件数，不带编号和标题；
+    ev 给了就按群聊口径筛掉私聊起源和他群任务。"""
     n = tasks.parse_ref(s)[1]
-    show = sorted((t for t in cands if not (group and br.private_origin_task(t))), key=lambda t: (t.get("project") or "", t.get("num") or 0))
-    if not show: return tasks.tr("task.private_origin_group")
-    hidden = len(cands) - len(show)
+    keep = (lambda t: br.group_task_visible(t, ev)) if (group and ev is not None) else (lambda t: not (group and br.private_origin_task(t)))
+    show = sorted((t for t in cands if keep(t)), key=lambda t: (t.get("project") or "", t.get("num") or 0))
+    if not show:
+        return tasks.tr("stop.other_group") if group and ev is not None and not any(br.private_origin_node(t) for t in cands) else tasks.tr("task.private_origin_group")
+    hidden = (sum(1 for t in cands if t not in show and br.private_origin_node(t)) if (group and ev is not None) else len(cands) - len(show))
     shown = T('、').join([f"{tasks.ref(t)}（{t['title']}）" for t in show] + ([tasks.tr("hold.private_count", count=hidden)] if hidden else []))
     return T('编号 {0} 有好几个任务：{1}。带上项目名再说一遍，比如 {2}。', n, shown, tasks.ref(show[0]))
 
@@ -498,12 +510,14 @@ def find_task(s, pool, group=False):
     return None, (br.ambiguous(s, cands, group) if len(cands) > 1 else br.not_found(s, pool, group))
 
 
-def not_found(s, pool, group=False):
+def not_found(s, pool, group=False, ev=None):
     """/task 找不到：说清找的是哪个写法，列最近动过的 5 个相近任务（写了短名就只列这个项目的），给下一步。
-    只从 pool（这个人在这个聊天里看得到的）里列，别处的任务不外露；成员对话轮不是交付任务，不列。group：回执发进群，私聊里派的不列。"""
+    只从 pool（这个人在这个聊天里看得到的）里列，别处的任务不外露；成员对话轮不是交付任务，不列。group：回执发进群，私聊里派的不列；
+    ev 给了就按群聊口径筛掉私聊起源和他群任务。"""
     p = tasks.parse_ref(s) if isinstance(s, str) else s
     proj = p[0] if p else None
-    near = sorted((t for t in pool if not (group and br.private_origin_task(t)) and not tasks.is_chat_task(t) and (not proj or t.get("project") == proj)),
+    keep = (lambda t: br.group_task_visible(t, ev)) if (group and ev is not None) else (lambda t: not (group and br.private_origin_task(t)))
+    near = sorted((t for t in pool if keep(t) and not tasks.is_chat_task(t) and (not proj or t.get("project") == proj)),
                   key=lambda t: -(t.get("updated") or t.get("created") or 0))[:5]
     return "\n".join([tasks.tr("task.not_found" if near else "task.not_found_none", ref=s, count=len(near))]
                      + [f"· {tasks.ref(t)} {br.short(t['title'], 24)}" for t in near] + [tasks.tr("task.not_found_next", cmd=br.BT + "/tasks" + br.BT)])
@@ -2004,7 +2018,7 @@ def v2_command(ev, text, owner):
                     and t.get("status") in ("pending", "approved", "running", "waiting")]
         else:
             cand = [t for t in live if tasks.is_held(t) and not tasks.is_chat_task(t)]
-        if group: cand = [t for t in cand if not br.private_origin_node(t) and br.same_chat(t, ev)]
+        if group: cand = [t for t in cand if br.group_task_visible(t, ev)]
         cand = sorted(cand, key=lambda t: (t.get("project") or "", t.get("num") or 0))[:10]
         verb = tasks.tr("stop.verb.pause" if is_stop else "stop.verb.resume")
         if cand: lines.append(T('现在可以{0}的任务：{1}', verb, T('、').join(tasks.ref(t) for t in cand)))

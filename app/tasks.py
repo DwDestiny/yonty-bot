@@ -1326,6 +1326,8 @@ def _update_now(tid, _force=False, _touch=True, _from=None, _rehang=None, **kv):
         raise InvalidTransition(tr("tree.invalid.kind", ref=ref(t)))
     if not _force and t.get("tree") and kv.get("tree") and kv["tree"] != t.get("tree") and not _rehung(t.get("tree") or {}, kv["tree"], _rehang):
         raise InvalidTransition(tr("tree.invalid.tree", ref=ref(t)))
+    if new in ENDED and t.get("held") and "held" not in kv:
+        kv.update(held=False, held_from=None)
     t.update(kv)
     if new == "waiting" and old != "waiting": t.update(waiting_since=time.time(), wait_nudged=False, nudged=0)
     if _touch or not t.get("updated"): t["updated"] = time.time()
@@ -1372,6 +1374,9 @@ def pause_one_task(t, on):
                 if attempt == 0: continue
                 raise
         else:
+            if t.get("status") not in ("pending", "approved", "running", "waiting"):
+                if t.get("held") or t.get("held_from") is not None: update(tid, held=False, held_from=None)
+                return ("ended", load(tid) or t)
             if not is_held(t): return ("not_held", t)
             orig_from, st = t.get("held_from"), t.get("status")
             try:

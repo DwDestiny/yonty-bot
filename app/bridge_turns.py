@@ -1557,16 +1557,18 @@ def pause_task_cmd(ref_text, on, ev=None):
     t, cands = tasks.resolve(ref_text, pool)
     group = bool(ev and ev.get("chat_type") == "group")
     if not t:
-        if len(cands) > 1: return br.ambiguous(ref_text, cands, br.in_group(ev))
-        return br.not_found(ref_text, pool, br.in_group(ev))
+        if len(cands) > 1: return br.ambiguous(ref_text, cands, br.in_group(ev), ev=ev)
+        return br.not_found(ref_text, pool, br.in_group(ev), ev=ev)
     if group and br.private_origin_node(t):
         return tasks.tr("task.private_origin_group")
+    if group and not br.group_task_visible(t, ev):
+        return tasks.tr("stop.other_group")
     def record(task, code):
         tasks.decide(T('任务停工') if on else T('任务复工'), task=tasks.ref(task), why=code)
     if tasks.is_need_root(t):
         kids = [x for x in tasks.tree_nodes(t["id"], pool) if x["id"] != t["id"] and not tasks.is_need_root(x)
                 and x.get("status") in tasks.ACTIVE + ("pending",) and not x.get("superseded_by")]
-        if group: kids = [x for x in kids if not br.private_origin_node(x)]
+        if group: kids = [x for x in kids if br.group_task_visible(x, ev)]
         if not kids: return tasks.tr("stop.root.empty_pause" if on else "stop.root.empty_resume", ref=tasks.ref(t))
         refs, chats, other = [], 0, {}
         for child in kids:
