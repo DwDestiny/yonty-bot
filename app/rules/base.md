@@ -47,7 +47,7 @@
 - `tasks.py handoff --to 成员名 --need new --title 一句话目标`（或 `--project 项目短名`）：要人干的活都用它，原话直达；挂已有需求根用 `--need 短名#R`。
 - `tasks.py instruct --task 短名#N`：给任务留一句话（不叫醒它）。
 - `tasks.py task --do 处置 --task 短名#N`：管任务的去留。
-- `tasks.py stop --project 项目`、`tasks.py resume --project 项目`：{{OWNER}}叫停、复工；说不清先停 `全部`。
+- `tasks.py stop --task 短名#N`、`tasks.py resume --task 短名#N`：{{OWNER}}叫停、复工具体任务；项目本身没有停工，说不清就列出候选让{{OWNER}}指定。
 - `tasks.py trigger --do add --member 成员名`（老的 `tasks.py schedule` 还能用）：定时、外部事件，见 `tasks.py docs 触发器`。
 - `tasks.py dispatch`：同事要派的活，见 `tasks.py docs 派活`。
 - `tasks.py send --to 目标 --kind 类别`：给人或别的会话留话。

@@ -112,6 +112,10 @@ def is_chat_task(t):
     """这条任务记录是不是成员对话的一轮。对话轮不是交付任务：展示、停工和分支处理都只认这一个判断。"""
     return bool(isinstance(t, dict) and t.get("chat"))
 
+def is_held(t):
+    """任务级停工的唯一读口：只有具体任务项能停工，项目本身没有停工状态。"""
+    return bool(isinstance(t, dict) and t.get("held"))
+
 
 def team_lead_task(t):
     """这条任务是不是能带团队的负责人在做：项目主负责人，或名下有线的成员。全仓库判断负责人只有这里，成员级口径用 members.can_lead。"""
@@ -1341,6 +1345,53 @@ def update(tid, _force=False, _touch=True, _from=None, _rehang=None, **kv):
         try: members.retire_unstarted_temp(_me(), out)   # 没开工就被取消/拒绝的临时成员不再留名额；超时还能补批，不当场退
         except Exception: decide(tr("member.temp_retire_failed"), task=ref(out), member=out.get("member") or "")
     return out
+
+def pause_one_task(t, on):
+    """任务级停工/复工的唯一写口：返回 (状态码, 最新任务快照)。所有写前守卫先看最新快照；
+    停：schedule、need_root、already_held、ended、cloud_running，然后 running 先转 waiting 再 stop，其余只置 held；
+    复工：非 held 严格空操作；清 held 后按 held_from 和当前状态恢复（对话与交付 alike）。"""
+    if not isinstance(t, dict) or not t.get("id"): return ("ended", t if isinstance(t, dict) else {})
+    tid = t["id"]
+    for attempt in range(2):
+        t = load(tid) or t
+        if on:
+            if t.get("schedule"): return ("schedule", t)
+            if is_need_root(t): return ("need_root", t)
+            if is_held(t): return ("already_held", t)
+            st = t.get("status")
+            if st not in ("pending", "approved", "running", "waiting"): return ("ended", t)
+            if st == "running" and t.get("exec") == "cloud": return ("cloud_running", t)
+            try:
+                if st == "running":
+                    update(tid, status="waiting", held=True, held_from="running", _from="running")
+                    stop(load(tid) or t)
+                    return ("paused", load(tid) or t)
+                update(tid, held=True, held_from=st, _from=st)
+                return ("paused", load(tid) or t)
+            except InvalidTransition:
+                if attempt == 0: continue
+                raise
+        else:
+            if not is_held(t): return ("not_held", t)
+            orig_from, st = t.get("held_from"), t.get("status")
+            try:
+                update(tid, held=False, held_from=None, waiting_since=time.time(), nudged=0, _from=st)
+            except InvalidTransition:
+                if attempt == 0: continue
+                raise
+            cur = load(tid) or dict(t, held=False, held_from=None)
+            if cur.get("status") == "waiting" and orig_from in ("running", None):
+                if not is_chat_task(cur):
+                    inbox_add(tid, "服务", True, _T('复工了，接着干，先看工作树里做到哪。'), upper=True, cls=RECOVERY_CLS)
+                try:
+                    update(tid, status="approved", _from="waiting")
+                except InvalidTransition:
+                    cur2 = load(tid) or cur
+                    if cur2.get("status") == "waiting": update(tid, status="approved", _from="waiting")
+                return ("resumed", load(tid) or cur)
+            return ("resumed", cur)
+    return ("ended", t)
+
 
 def next_tier(t):
     """验证没过、认输之后换到哪一档；到顶了返回 None。按生效策略的 tiers 往后走：同一个模型里思考档不高于现在的最后一档算“现在”，下一档在它后面；

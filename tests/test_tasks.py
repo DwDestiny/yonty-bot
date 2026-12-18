@@ -155,12 +155,12 @@ class AskBridgeTimeoutTest(unittest.TestCase):
 
     def test_stop_timeout(self):
         e = Inst(self); self.hang(e)
-        code, rec = self.op(e, 'stop', ['--project', 'proj'])
+        code, rec = self.op(e, 'stop', ['--task', 'proj#1'])
         self.assertEqual(code, 1); self.assertFalse(rec['ok']); self.assert_said_timeout(rec['error'])
 
     def test_batch_timeout(self):
         e = Inst(self); self.hang(e)
-        code, rec = self.op(e, 'batch', [], '[{"op": "stop", "project": "proj"}]')
+        code, rec = self.op(e, 'batch', [], '[{"op": "stop", "task": "proj#1"}]')
         self.assertEqual(code, 1); self.assertFalse(rec['ok']); self.assert_said_timeout(rec['error'])
 
     def test_diag_timeout(self):
@@ -3221,14 +3221,14 @@ class ChatTaskDisplayTest(unittest.TestCase):
             self.assertNotIn(word, detail)
         self.assertIn('Claude Code', detail, '对话轮详情仍要写明智能体、模型和思考档')
 
-        stopped = self.b.hold_project(chat['project'], True)
-        self.assertNotIn(ref, stopped)
-        self.assertIn(self.t.ref(delivery), stopped)
-        self.assertIn('对话 1 个', stopped)
+        out = self.b.task_command(self.e.ev('/stop ' + ref))
+        self.assertIn('停了', out); self.assertIn(ref, out)
         chat_now = self.t.load(chat['id'])
-        self.assertEqual(chat_now['status'], 'waiting', '项目停工把正在跑的对话轮也停在原地')
+        self.assertEqual(chat_now['status'], 'waiting', '按任务编号停工会把对话轮停在原地')
         self.assertTrue(chat_now.get('held'))
-        self.assertEqual(self.t.load(delivery['id'])['status'], 'waiting')
+        self.assertEqual(self.t.load(delivery['id'])['status'], 'running', '停对话轮不影响同项目别的任务')
+        after = self.b.task_command(self.e.ev('/tasks'))
+        self.assertNotIn(ref, after, '停住的对话轮不混进交付清单')
 
     def test_chat_line_names_member_and_partner_and_age(self):
         """/tasks 的对话轮一行：成员的名字经名字入口取，改名后跟着变；跟谁说话写派活人的名字；多久前按最近一次动的时间。"""
@@ -3242,31 +3242,30 @@ class ChatTaskDisplayTest(unittest.TestCase):
             self.assertTrue(self.b.chat_line(self.t.load(chat['id'])).endswith(f'，{ago}'), self.b.chat_line(self.t.load(chat['id'])))
         self.assertNotIn('在干', '\n'.join(line))
 
-    def test_stop_word_with_only_a_chat_turn_stops_it(self):
-        """只有一轮成员对话在跑时，主人单发“停”也直接停工；回执不写对话轮编号，只写停了几轮对话。"""
-        chat = self.chat_task()
-        out = self.b.task_command(self.e.ev('停'))
-        self.assertIn('对话 1 个', out)
-        self.assertNotIn(self.t.ref(chat), out)
+    def test_stop_chat_turn_by_ref_and_no_arg_usage(self):
+        """对话轮按任务编号停；无参 /stop 只回用法和候选，不列对话轮也不停任何任务。"""
+        chat = self.chat_task(); ref = self.t.ref(chat)
+        out = self.b.task_command(self.e.ev('/stop'))
+        self.assertIn('/stop 短名#N', out); self.assertNotIn(ref, out)
+        self.assertEqual(self.t.load(chat['id'])['status'], 'running')
+        out = self.b.task_command(self.e.ev('/stop ' + ref))
+        self.assertIn(ref, out); self.assertIn('停了', out)
         chat_now = self.t.load(chat['id'])
-        self.assertEqual(chat_now['status'], 'waiting')
-        self.assertTrue(chat_now.get('held'))
+        self.assertEqual(chat_now['status'], 'waiting'); self.assertTrue(chat_now.get('held'))
 
     def test_resume_turn_held_by_old_version(self):
-        """升级前停住的对话轮（waiting + held）：/tasks 不把它当正在对话，/resume 能把它放回排队。"""
-        chat = self.chat_task()
+        """升级前停住的对话轮（waiting + held、没有 held_from）：/tasks 不把它当正在对话，按任务编号 /resume 能把它放回排队且不写恢复收件箱。"""
+        chat = self.chat_task(); ref = self.t.ref(chat)
         self.t.update(chat['id'], status='waiting', held=True)
-        self.b.team.set_held('proj', True)
         self.e.task(title='交付活')
         before = self.b.task_command(self.e.ev('/tasks'))
-        self.assertNotIn(self.t.ref(chat), before)
-
-        out = self.b.task_command(self.e.ev('/resume'))
-        self.assertIn('对话 1 个', out)
-        self.assertNotIn(self.t.ref(chat), out)
+        self.assertNotIn(ref, before)
+        out = self.b.task_command(self.e.ev('/resume ' + ref))
+        self.assertIn('复工', out); self.assertIn(ref, out)
         chat_now = self.t.load(chat['id'])
         self.assertEqual(chat_now['status'], 'approved')
         self.assertFalse(chat_now.get('held'))
+        self.assertEqual(self.t.inbox_items(chat['id']), [], '对话轮复工不写交付恢复收件箱')
 
     def test_team_shows_temp_member_purpose_not_internal_name(self):
         chat = self.chat_task('写一页文档')
@@ -3429,19 +3428,26 @@ class PrivateOriginDetailTest(unittest.TestCase):
         self.e.b.task_command(self.e.ev('/undo', chat='oc_p', chat_type='p2p'))
         self.assertEqual(len(voids(priv)), 1, '主人回到私聊照旧能撤')
 
-    def test_stop_and_resume_in_group_count_private_tasks_without_listing_them(self):
-        """/stop、/resume 在群里：私聊里派的任务照样停、照样复工，回执只报件数、不列它们的编号；主人私聊里照旧列编号。"""
-        priv = self.e.task(owner=True)
-        ref = self.t.ref(priv)
+    def test_stop_resume_in_group_only_touches_group_visible_tasks(self):
+        """/stop、/resume 在群里：私聊起源任务只回指路、不执行也不回显编号；无参候选只列本群非私聊起源且同会话的任务；本群起源任务可停可复工。"""
+        priv = self.e.task(owner=True); ref = self.t.ref(priv)
         out = self.group_cmd('/stop')
-        self.assertEqual(self.t.load(priv['id'])['status'], 'waiting', '私聊里派的任务照样停')
-        self.assertIn('私聊里派的 1 件', out); self.assertNotIn(ref, out)
-        out = self.group_cmd('/resume')
-        self.assertEqual(self.t.load(priv['id'])['status'], 'approved', '私聊里派的任务照样复工')
-        self.assertIn('私聊里派的 1 件', out); self.assertNotIn(ref, out)
-        again = self.e.task(owner=True)
-        out = self.b.task_command(self.e.ev('/stop', chat='oc_p', chat_type='p2p'))
-        self.assertIn(self.t.ref(again), out, '主人私聊里照旧列编号'); self.assertNotIn('私聊里派的', out)
+        self.assertIn('/stop 短名#N', out); self.assertNotIn(ref, out)
+        self.assertEqual(self.t.load(priv['id'])['status'], 'running')
+        out = self.group_cmd('/stop ' + ref)
+        self.assertEqual('这件是私聊里派的，到私聊里看。', out); self.assertNotIn(ref, out)
+        self.assertEqual(self.t.load(priv['id'])['status'], 'running')
+        grp = self.e.task(owner=True, chat='oc_g', chat_type='group'); gref = self.t.ref(grp)
+        out = self.group_cmd('/stop')
+        self.assertIn(gref, out); self.assertNotIn(ref, out)
+        out = self.group_cmd('/stop ' + gref)
+        cur = self.t.load(grp['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('waiting', True)); self.assertIn(gref, out)
+        out = self.group_cmd('/resume ' + gref)
+        cur = self.t.load(grp['id'])
+        self.assertEqual((cur['status'], cur.get('held')), ('approved', False)); self.assertIn(gref, out)
+        out = self.b.task_command(self.e.ev('/stop ' + ref, chat='oc_p', chat_type='p2p'))
+        self.assertEqual(self.t.load(priv['id'])['status'], 'waiting', '主人私聊里按编号照常停'); self.assertIn(ref, out)
 
 
 class GroupBareCommandSweepTest(unittest.TestCase):

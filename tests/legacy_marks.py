@@ -156,7 +156,7 @@ def translate(text, lead, b):
             r = {"op": "drop-plan", "name": arg.strip()} if lead or len(parts) < 2 else {"op": "drop-plan", "project": parts[0], "name": parts[1].strip()}
             if why: r["why"] = why
             recs.append(r); keep.extend(rest)
-        elif what in ("停", "继续"): recs.append({"op": "stop" if what == "停" else "resume", "project": arg.strip()}); keep.extend(body)
+        elif what in ("停", "继续"): recs.append({"op": "stop" if what == "停" else "resume", "task": arg.strip()}); keep.extend(body)
         elif what == "定时":
             f, brief = _fields(body, list(SCHED))
             recs.append({"op": "schedule", **{v: f[k] for k, v in SCHED.items() if f.get(k)}, "text": brief})

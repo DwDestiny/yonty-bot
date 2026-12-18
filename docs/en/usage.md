@@ -74,7 +74,7 @@ demo-shop#3 One more rule: the promotion cannot be combined with the member disc
 - When a task asks you a question (`tasks.py ask`), it stops and the task enters “waiting for an answer”. Answer directly, or use `<short-name>#N <your answer>`.
 - To learn why work has not started, use `/why demo-shop#3` and read the admission or reassignment reason. Before starting a new task, the service checks free memory and starts it only when there is room.
 - To stop a message you sent by mistake, use `/cancel` (or send the exact text `算了`) to stop your own running chat turn. The reply is “stopped”. Background tasks and member tasks are unaffected; use `/stop` or `/task cancel` for them. If `算了` is sent when no turn is running, it is treated as an ordinary message (it may be an answer to a question). Only `/cancel` replies “nothing is running”. Some things cannot be recalled: commands already completed in that turn (`cleanup`, `diag`, `act`, `mr`) and messages already sent. Recalling a message does not stop the turn (Feishu recall listening was removed in 3.30 because lark-cli does not receive recall events). To stop it, send `/cancel` or `算了`.
-- To stop work entirely, use `/stop`. `/stop demo-shop` stops one project. `/resume` resumes work. In your direct message, the exact text `停` also counts.
+- To pause one task, use `/stop demo-shop#3`; `/resume demo-shop#3` resumes it. A project is never paused as a whole. Sending `/stop` without a task reference replies with usage and candidate task references.
 - The first line of a task completion message is the result: `PASS`, “no verify command set”, `BLOCKED`, or “checkpoint reached”. The coordinator retells it in its own words instead of forwarding it verbatim, so you may not always see the word `PASS` on the first line. To check it, use `/task <short-name>#N`.
 
 ## 5. The verify gate: saying “done” does not count
@@ -252,7 +252,7 @@ Send `/help` to see what is currently available. The first screen groups command
 | `/perms` | You | Permission requests waiting for you and “always allow” rules. `/perms revoke <subject> <number>` revokes one |
 | `/why <short-name>#N` | You | Why it is queued or reassigned |
 | `/cancel`, `算了` | The sender | Stop the sender's own running chat turn; background tasks are not touched |
-| `/stop [short-name]`, `/resume [short-name]` | You | Stop and resume work |
+| `/stop short-name#N`, `/resume short-name#N` | You | Pause one task and resume one task (project-level pauses are gone) |
 | `/listen on｜off｜status` | You (@-mention it in a Feishu group) | Listen-mode switch |
 | `/quota` | You (direct message) | Quota and choices after a pause |
 | `/status` | You (direct message) | Quota, running tasks and recent errors; one extra line when Yonty Bot has a new version |

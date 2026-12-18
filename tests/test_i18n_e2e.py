@@ -489,8 +489,10 @@ class EnSlashTest(Inst2):
     OWNER_NAME = 'Boss'
 
     def test_tasks_status_stop_resume_replies_are_english(self):
-        self.e.task(status='running')
-        for cmd in ('/tasks', '/status'):
+        t = self.e.task(status='running')
+        self.e.task(status='running', title='other task')
+        ref = self.t.ref(t)
+        for cmd in ('/tasks', '/status', '/stop ' + ref, '/status', '/resume ' + ref, '/stop', '/resume'):
             n = len(self.owner_texts())
             self.say(cmd)
             new = self.owner_texts()[n:]
@@ -678,7 +680,9 @@ class EnPrivateDispatchDay(EnDay):
         self.assertEqual(sub['status'], 'running', 'the dispatched job starts in the background' + self.table())
         self.assertEqual(sub['role'], '开发', 'the English role word is stored as the canonical one')
         self.assert_english(since=n0, what='拆活到开工')
-        for cmd in ('/status', '/tasks', '/why ' + self.t.ref(sub), '/stop proj', '/status', '/resume proj'):
+        pause_me = self.e.task(title='Pause me', status='approved',
+                               requester={'channel': 'feishu', 'id': A.OWNER, 'name': 'Boss', 'owner': True})
+        for cmd in ('/status', '/tasks', '/why ' + self.t.ref(sub), '/stop ' + self.t.ref(pause_me), '/status', '/resume ' + self.t.ref(pause_me)):
             n = len(self.owner_saw()); self.say(cmd); self.assert_english(since=n, what=cmd)
         self.script_reply(sub['id'], 'The user guide is written: docs/usage-page.md')
         self.assertEqual(self.run_task(sub)['status'], 'done', self.t.events(sub['id']))
@@ -765,13 +769,14 @@ class EnH3Test(Inst2):
 
     def test_hold_resume_no_fullwidth(self):
         """/stop /resume 的回执：英文实例没有全角冒号、顿号、句号。"""
+        t = self.e.task(status='running'); ref = self.t.ref(t)
         n = len(self.owner_texts())
-        self.say('/stop proj')
+        self.say('/stop ' + ref)
         out = self.owner_texts()[n:]
         self.assertTrue(out, '停工要有回执')
         self.assert_no_fw(out, what='/stop 回执')
         n = len(self.owner_texts())
-        self.say('/resume proj')
+        self.say('/resume ' + ref)
         self.assert_no_fw(self.owner_texts()[n:], what='/resume 回执')
 
     def test_reroute_receipt_translated(self):
@@ -810,8 +815,9 @@ class ZhEnH3Test(EnH3Test):
         pass
 
     def test_hold_resume_no_fullwidth(self):
+        t = self.e.task(status='running'); ref = self.t.ref(t)
         n = len(self.owner_texts())
-        self.say('/stop proj')
+        self.say('/stop ' + ref)
         out = self.owner_texts()[n:]
         self.assertTrue(any('停' in x for x in out), '中文实例停工回执还是中文：' + str(out))
 
@@ -1291,7 +1297,7 @@ class EnH4ScanTest(EnDay):
         self.own = []
         cmds = ['/help', '/model', '/usage', '/status', '/status log', '/tasks',
                 '/task info ' + self.t.ref(t), '/team', '/members', '/todo',
-                '/agents check', '/stop proj', '/resume proj', '/why ' + self.t.ref(t), '/perms']
+                '/agents check', '/stop ' + self.t.ref(t), '/resume ' + self.t.ref(t), '/why ' + self.t.ref(t), '/perms']
         for cmd in cmds:
             n = len(self.owner_saw())
             self.say(cmd)

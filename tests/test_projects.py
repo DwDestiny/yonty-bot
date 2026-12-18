@@ -785,23 +785,20 @@ class MultiRepoContainerTest(Base):
         self.M.psave(self.me, d)
         return second
 
-    def test_stop_resume_all_words_mean_no_argument(self):
-        """/stop、/resume 后面的 全部、所有、all 跟不带参数一个意思（multirepo-2 第 3 条）：不回“没有项目 全部”，停工的真能复工。"""
-        self.assertEqual(self.say('/stop all'), '现在没有在干的项目。')   # 没有在干的：回的跟不带参数一样，不说“没有项目”
-        self.assertEqual(self.say('/resume ALL'), '没有停工的项目。')
+    def test_stop_resume_all_words_return_usage_and_never_stop_whole_project(self):
+        """不带编号、写 全部/all 的 /stop、/resume 只回用法和候选，不停任何任务（项目级停工已取消）。"""
         t = self.e.task(title='在跑的活', status='running')
         for word in ('全部', '所有', 'all', 'ALL'):
-            for verb, status, held in (('stop', 'waiting', True), ('resume', 'approved', False)):
-                out = self.say(f'/{verb} {word}')
-                self.assertNotIn('没有项目', out, f'/{verb} {word}：{out}')
-                self.assertIn('proj 停了：proj#' if verb == 'stop' else 'proj 复工了：proj#', out, f'/{verb} {word}：{out}')   # 跟不带参数一样点名这件活
-                cur = self.t.load(t['id'])
-                self.assertEqual((cur['status'], bool(cur.get('held'))), (status, held), f'/{verb} {word}')
-                if verb == 'resume': self.t.update(t['id'], status='running')   # 下一轮再从在跑开始
+            out = self.say('/stop ' + word)
+            self.assertIn('/stop 短名#N', out, out); self.assertNotIn('没有项目', out)
+            cur = self.t.load(t['id'])
+            self.assertEqual((cur['status'], bool(cur.get('held'))), ('running', False), f'/stop {word}')
+        out = self.say('/resume ALL')
+        self.assertIn('/resume 短名#N', out, out)
+        self.assertEqual(self.t.load(t['id'])['status'], 'running')
 
     def test_stop_legacy_task_name_with_explicit_repos_owner_entry(self):
-        """回归：条目的 repos 已把仓库归 proj，但 legacy 没写进 aliases。主人 /stop legacy 仍按任务自己的短名停住 legacy#3，
-        不把同一个仓库现在的 proj 活一起停掉；/resume legacy 能恢复。"""
+        """回归：/stop 写旧短名（不是任务编号）不再停工；按编号 /stop legacy#3 只停那一件，不动同仓库现在的 proj 活。"""
         repo = self.e.work / 'dirrepo'
         A.git_repo(repo, self.e.base / 'dirrepo.git')
         old = self.e.task(repo=str(repo), title='老任务')
@@ -810,18 +807,18 @@ class MultiRepoContainerTest(Base):
         cur = self.e.task(repo=str(repo), title='proj 的活')
         self.assertEqual(cur['project'], 'proj')
         out = self.say('/stop legacy')
+        self.assertIn('/stop 短名#N', out)
+        self.assertEqual((self.t.load(old['id'])['status'], self.t.load(cur['id'])['status']), ('running', 'running'))
+        out = self.say('/stop legacy#3')
         old, cur = self.t.load(old['id']), self.t.load(cur['id'])
         self.assertIn('legacy#3', out)
         self.assertEqual((old['status'], old.get('held')), ('waiting', True))
-        self.assertTrue(self.M.project_held(self.me, old))
-        self.assertFalse(self.M.project_held(self.me, cur))
-        self.assertEqual((cur['status'], bool(cur.get('held'))), ('running', False), 'legacy 不是 proj 的别名：停 legacy 不能停 proj')
-        out = self.say('/resume legacy')
+        self.assertEqual((cur['status'], bool(cur.get('held'))), ('running', False), '停 legacy#3 不能动 proj')
+        out = self.say('/resume legacy#3')
         old, cur = self.t.load(old['id']), self.t.load(cur['id'])
         self.assertIn('legacy#3', out)
         self.assertEqual((old['status'], old.get('held')), ('approved', False))
-        self.assertFalse(self.M.project_held(self.me, old))
-        self.assertEqual((cur['status'], bool(cur.get('held'))), ('running', False), '复工 legacy 也不能动 proj')
+        self.assertEqual((cur['status'], bool(cur.get('held'))), ('running', False), '复工 legacy#3 也不能动 proj')
 
     def test_projects_and_team_group_by_container_owner_entry(self):
         """人看的 /projects、/team 用和模型看板同一套归属：shop-admin 是 shop 的别名，不单独占行，计数并入 shop。"""
@@ -890,22 +887,24 @@ class MultiRepoContainerTest(Base):
         self.assertEqual(self.M.proj_of(self.me, repo), 'shop')
         self.assertEqual(self.e.task(repo=repo, title='冲突新活')['project'], 'shop')
 
-    def test_stop_container_holds_aliased_tasks(self):
-        """主人 /stop shop：仓库归 shop 的老任务 shop-admin#N 真的变成 waiting 加 held；/stop 写旧短名 shop-admin 也停得住。"""
+    def test_stop_container_task_by_ref_stays_task_level(self):
+        """合并后按任务编号 /stop shop-admin#7 停的只是这件任务，不写项目级停工键。"""
         second = self.e.work / 'shop-admin'
         t = self.e.task(project='shop-admin', repo=str(second), num=7)   # 合并前在跑的老任务
         self.merge()
         self.t.update(t['id'], status='running', _force=True)
-        self.b.hold_project('shop', True)
+        ref = self.t.ref(self.t.load(t['id']))
+        out = self.say('/stop ' + ref)
+        self.assertEqual(self.t.load(t['id'])['status'], 'waiting')
         t = self.t.load(t['id'])
-        self.assertEqual((t['status'], t.get('held')), ('waiting', True))   # 断言任务状态，不只断言回执
-        self.b.hold_project('shop', False)
-        self.t.update(t['id'], status='running', _force=True)
-        self.b.hold_project('shop-admin', True)   # 旧短名也停得住（先归到容器再停）
+        self.assertEqual((t['status'], t.get('held'), t.get('held_from')), ('waiting', True, 'running'))
+        self.assertIn('停了', out)
+        tp = self.e.inst / 'state' / 'team3.json'
+        st = json.loads(tp.read_text(encoding='utf-8')) if tp.exists() else {}
+        self.assertNotIn('shop', st.get('held') or {})   # 不再写项目级停工键
+        out = self.say('/resume ' + ref)
         t = self.t.load(t['id'])
-        self.assertEqual((t['status'], t.get('held')), ('waiting', True))
-        st = json.loads((self.e.inst / 'state' / 'team3.json').read_text(encoding='utf-8'))
-        self.assertIn('shop', st.get('held') or {})   # 停工记的是容器名
+        self.assertEqual((t['status'], t.get('held')), ('approved', False))
 
     def test_report_finds_container_lead(self):
         """shop-admin 成员的回报找 shop 的负责人：parent_of 经 lead_of 的别名解析归到容器的主负责人。"""
@@ -963,10 +962,11 @@ class MultiRepoContainerTest(Base):
         board = self.b.team.board(self.t)
         self.assertIn('legacy：', board)
         self.assertNotIn('proj：', board)
-        self.b.hold_project('legacy', True)
-        got = [(t['status'], t.get('held')) for t in self.t.all_tasks() if t.get('repo') == repo]
-        self.assertEqual(got, [('waiting', True), ('waiting', True)])
-        self.b.hold_project('legacy', False)
+        self.t.update(new['id'], status='running', _force=True)
+        self.say('/stop ' + self.t.ref(old))
+        got = {t['num']: (t['status'], bool(t.get('held'))) for t in self.t.all_tasks() if t.get('repo') == repo}
+        self.assertEqual(got, {2: ('waiting', True), 3: ('running', False)})
+        self.say('/resume ' + self.t.ref(old))
 
     def test_single_repo_instance_config_alias_still_wins(self):
         """同一老实例配了 tasks.project_alias：origin/main 上核过的期望是别名优先，新活 shop#1，条目 proj 不盖它。"""
@@ -1125,7 +1125,6 @@ class MultiRepoCacheAndCorruptTest(Base):
             t = {'repo': str(self.repo), 'project': 'shop-admin'}
             self.assertEqual(self.M.container_of_task(self.me, t), 'shop-admin')   # 退回记录自己，不往宽处猜容器
             self.assertEqual(self.M.container_of_repo(self.me, str(self.repo)), '')   # 读不出来不认归属，宁可退回窄处
-            self.assertIs(self.M.project_held(self.me, 'proj'), False)   # 损坏时不崩、按没停工算（停工键和 projects.json 无关）
         finally:
             (self.e.inst / 'state' / 'projects.json').write_text(good, encoding='utf-8')
         self.assertEqual(self.M.projects_file_error(self.me), '')
@@ -1401,16 +1400,18 @@ class MultiRepoWriteTest(Base):
         self.assertEqual(new['project'], 'shop', new)
         self.assertTrue(self.t.ref(new).startswith('shop#'), self.t.ref(new))
 
-    def test_source_hold_spreads_to_target_and_receipt_says_how_to_resume(self):
+    def test_merge_does_not_spread_or_create_project_hold(self):
+        """合并项目不产生项目级停工：在跑的任务照跑，回执不让人 /resume 整个项目。"""
         shop, admin = self.pair()
         running = self.e.task(project='shop', repo=shop, title='shop 在跑', status='running')
-        self.b.hold_project('shop-admin', True)
+        self.b.team._change(lambda st: st.setdefault('held', {}).__setitem__('shop-admin', 1.0))
         ok, msg = self.cmd('project', self.merge_ctx(), do='merge', project='shop', source='shop-admin', confirm=True)
         self.assertTrue(ok, msg)
-        self.assertIn('/resume shop', msg)
-        self.assertTrue(self.b.team.held('shop'))
+        self.assertNotIn('/resume shop', msg)
         cur = self.t.load(running['id'])
-        self.assertEqual((cur['status'], cur.get('held')), ('waiting', True), '源项目原来停着，整个目标跟着停，排队的活不许自己开跑')
+        self.assertEqual((cur['status'], bool(cur.get('held'))), ('running', False))
+        st = json.loads((self.e.inst / 'state' / 'team3.json').read_text(encoding='utf-8'))
+        self.assertNotIn('shop', st.get('held') or {})
 
     def test_restart_align_finishes_after_crash_between_atomic_write_and_cleanup(self):
         """注入式崩溃点：projects.json 已原子写完、成员归属刚改完，服务在转移和退场前死掉。重跑对齐补齐到同一结果。"""
@@ -1510,9 +1511,8 @@ class MultiRepoWriteTest(Base):
         self.assertTrue(ok, msg)
         TB.edit_member(self.t, 'Amy', project='legacy-x')   # 仓库在容器里、档案 project 是别的短名
         self.assertEqual(self.M.container_of_member(self.me, self.M.get(self.me, 'Amy')), 'shop')
-        self.b.team.set_held('shop', True)
-        self.b.team.set_held('shop-admin', True)
-        self.b.team.note('shop', '看板笔记')
+        self.b.team._change(lambda st: (st.setdefault('held', {}).update({'shop': 1.0, 'shop-admin': 2.0}),
+                                        st.setdefault('held_migrated', {}).update({'shop': 1.0}), st.setdefault('notes', {}).update({'shop': '看板笔记', 'shop-admin': '旧笔记'})))
         ok, msg = self.cmd('project', self.merge_ctx(), do='withdraw', project='shop')
         self.assertTrue(ok, msg)
         self.assertIn('Amy', msg, '预演按归属列出并进来的成员')
@@ -1522,7 +1522,9 @@ class MultiRepoWriteTest(Base):
         st = json.loads((self.e.inst / 'state' / 'team3.json').read_text(encoding='utf-8'))
         self.assertNotIn('shop', st.get('held') or {})
         self.assertNotIn('shop-admin', st.get('held') or {}, '别名的停工键也清掉')
+        self.assertNotIn('shop', st.get('held_migrated') or {})
         self.assertNotIn('shop', st.get('notes') or {})
+        self.assertNotIn('shop-admin', st.get('notes') or {})
 
     def test_corrupt_bindings_file_receipt_says_what_broke(self):
         """state/bindings.json 不是合法 JSON：回执用 project.cmd.bindings_bad 说清哪坏了，不抛原始解析异常。"""
@@ -1670,16 +1672,18 @@ class MultiRepoWriteTest(Base):
         tb = self.b.team.board(self.t)
         self.assertNotIn('老活', tb)
 
-    def test_resume_dedupes_containers(self):
-        """停工键留在 shop 和别名 shop-admin 两处时（合并后老任务的 project 还是旧短名），/resume 全部只回一遍复工。"""
+    def test_resume_no_arg_lists_each_held_task_once(self):
+        """合并后按任务列候选：每件停工任务只出现一次，/resume 不带编号只回用法和候选。"""
         shop, admin = self.pair()
-        self.e.task(project='shop-admin', repo=admin, title='老活', status='done')
+        t1 = self.e.task(project='shop-admin', repo=admin, title='老活', status='running')
+        self.t.pause_one_task(t1, True)
         ok, msg = self.cmd('project', self.merge_ctx(), do='merge', project='shop', source='shop-admin', confirm=True)
         self.assertTrue(ok, msg)
-        self.b.team.set_held('shop', True)
-        self.b.team.set_held('shop-admin', True)
+        t2 = self.e.task(project='shop', repo=shop, title='新活', status='running')
+        self.t.pause_one_task(t2, True)
         out = self.say('/resume')
-        self.assertEqual(out.count('复工'), 1, out)
+        self.assertEqual(out.count(self.t.ref(t1)), 1, out); self.assertEqual(out.count(self.t.ref(t2)), 1, out)
+        self.assertTrue(any(t.get('held') for t in (self.t.load(t1['id']), self.t.load(t2['id']))))
 
     def test_merge_move_withdraw_reject_member_and_non_owner_contexts(self):
         self.pair()

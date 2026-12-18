@@ -22,7 +22,7 @@
 - `/usage`、`/quota`：看花费和额度；额度暂停时按回执换后端或继续
 - `/cancel`：中止这个会话里正在跑的那一轮
 - `/new`：结束当前话题，下一条开新会话。只有私聊里算命令：主人、同事都能在自己和 bot 的私聊里用，各管自己那个会话，回「好，翻篇了，新话题请讲。」（服务直接答，不起模型）。群友在群里发回「/new 只有主人能改。」；主人在群里发不当命令，照常交给主控（`tests/test_ambient.py` 的 `SlashRefusalTest`）
-- `/stop`、`/resume`：停工和复工；不带项目名是全部，`/stop 全部`、`/resume 全部` 同义。在跑的停在原地，排队的不开，复工接着干
+- `/stop 短名#N`、`/resume 短名#N`：停一个任务和复工一个任务；项目级停工已取消。不带编号、写项目名或 `全部` 都只回用法和最多 10 条候选，不停任何任务。在跑的停在原地，排队的不开，复工接着干
 - `/upgrade`：主人私聊发起升级；`升级回执` 不写异常类名，要写清现在跑的版本、有没有回滚、下一步做什么。版本显示走唯一的显示函数：生成/升级实例时 `yonty-bot.json` 记 `builds`（当前提交离最后一次改 `VERSION` 的提交隔了几次主线合并，不依赖标签；浅克隆、没有 git、源码不是仓库就不写），中文写“6.0.0 之后第 20 次更新（a66f72b）”、英文写 “6.0.0 + 20 updates (a66f72b)”（1 次用单数），`builds` 0 次只写版本号，没有 `builds` 的老记录带短提交号“6.0.0（a66f72b）”；完成/失败/排队回执、`/status`、启动日志、自动更新提醒、`/updates` 都这样显示，升级回执写清从哪到哪（没有旧值只写新的）；守则抬头和写进提示词的地方不改，`diag --errors --versions` 仍按版本归类
 - 升级回执的旧提交号：升级记录没写时认 `prev`（升级前在用的 release 名），跟新的一样或取不到就只写版本号；“已批项目外权限现在跨 harness 有效”（`perms_cross_harness`）只发给从 5.4.1 以前升上来的实例
 - `/updates`：看版本更新和升级入口；`/retro`：看复盘汇总或触发复盘分析；`/decide`：看决策点模式和退回统计；`/persona`：看常驻提示词清单
@@ -57,8 +57,8 @@
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/perms' --out _tmp/verify/evidence/perms-list.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/why proj#1' --out _tmp/verify/evidence/why.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/allow p1' --out _tmp/verify/evidence/allow-none.json
-./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/stop proj' --out _tmp/verify/evidence/stop.json
-./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/resume proj' --out _tmp/verify/evidence/resume.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/stop proj#1' --out _tmp/verify/evidence/stop.json
+./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/resume proj#1' --out _tmp/verify/evidence/resume.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/stop' --out _tmp/verify/evidence/stop-all.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/resume' --out _tmp/verify/evidence/resume-all.json
 ./.agents/skills/verify-yonty-bot/ctl say --run "$R" '/stop 全部' --out _tmp/verify/evidence/stop-all-word.json
@@ -72,7 +72,7 @@
 - `/model` 的回执第一行以「主控：」开头（没固定模型时是「主控：Claude Code · 模型和思考档未固定，由 Claude Code 当场决定」），后面有换法（`/model 主控 opus xhigh`）
 - `/status` 的回执里有「服务正常。」；没有待办时写「没有要你处理的事。」
 - `/members` 的回执里有主负责人「负责人」；`/tasks` 在没有任务时说没任务；`/team` 服务直接答（`model_calls_added` 是 0）；初始实例还没有长期工作，回“还没有…可显示”的空状态，任务跑完后列出正在做事的成员（含临时成员）
-- 这六条也都是服务直接答（`model_calls_added` 是 0）：`/todo` 没有待办时回「没有要你处理的事。」；`/perms` 回「没有等你定的权限请求。」；`/why proj#1` 没有这个编号时回「没有这个任务：找的是“proj#1”。」（和看不到的任务回得一样，不拿决策记录承认它）；`/allow p1` 没有这条请求时回「没有 p1 这条请求。」（不是报错出去给模型）；`/stop proj` 回「proj 停了。」、`/resume proj` 回「proj 复工了。」；不带项目名的 `/stop`、`/resume` 逐个项目停和复工；`/stop 全部`、`/resume 全部` 回执同样
+- 这六条也都是服务直接答（`model_calls_added` 是 0）：`/todo` 没有待办时回「没有要你处理的事。」；`/perms` 回「没有等你定的权限请求。」；`/why proj#1` 没有这个编号时回「没有这个任务：找的是“proj#1”。」（和看不到的任务回得一样，不拿决策记录承认它）；`/allow p1` 没有这条请求时回「没有 p1 这条请求。」（不是报错出去给模型）；`/stop proj#1`、`/resume proj#1` 按任务编号停/复工；不带编号、写项目名或 `全部` 的 `/stop`、`/resume` 只回用法和候选任务编号，不停任何任务
 
 
 ### `/tasks` 的最近结束和 `/task` 的固定交付段
@@ -250,4 +250,4 @@ chmod a-x "$CLAUDE_DIR/claude"   # 假 Claude 还在原处但不可执行：对�
 
 - 主人在群里点编号看明细（`/task info`、`/task brief`、`/why`、`/tree`）：任务是私聊里发起的（origin 是私聊，或它所在的需求根是私聊起源）只回一句“这件是私聊里派的，到私聊里看”，标题、任务书、原话不进群；群里发起的照旧能看。判私聊起源只走 `private_origin_task`（看 origin 的 chat_type）。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest`。
 - 斜杠命令在群里只写动词不写编号：登记表里的命令逐个裸发一遍，回执不带私聊里派的标题、事名和私聊里建的定时任务（`/team` 请回私聊，`/model` 不列在干的任务，其余是回用法或请回私聊）；主人私聊里照旧。行为在 `tests/test_tasks.py` 的 `GroupBareCommandSweepTest`。
-- `/undo` 在群里只撤群里发起的需求根上最近那句原话，不碰私聊里发起的需求根（撤了要把那句私聊原话交给群里的主控）；主人私聊里照旧。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest.test_undo_in_group_leaves_private_need_roots_alone`。`/stop`、`/resume` 在群里：私聊里派的任务照样停、照样复工，回执只写“私聊里派的 N 件”、不列它们的编号（`hold_project` 的 `show_private`）；主人私聊里照旧列编号。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest.test_stop_and_resume_in_group_count_private_tasks_without_listing_them`。
+- `/undo` 在群里只撤群里发起的需求根上最近那句原话，不碰私聊里发起的需求根（撤了要把那句私聊原话交给群里的主控）；主人私聊里照旧。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest.test_undo_in_group_leaves_private_need_roots_alone`。`/stop`、`/resume` 在群里：只能操作本群非私聊起源的任务；对私聊起源任务只回“这件是私聊里派的，到私聊里看。”，不执行也不回显编号；不带编号的候选只列本群非私聊起源且同会话的任务。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest`。

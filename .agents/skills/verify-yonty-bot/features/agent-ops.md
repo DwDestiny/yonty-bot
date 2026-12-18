@@ -11,7 +11,7 @@
 - 转交和投递：`tasks.py handoff` 把主人这条消息原样交给成员；`tasks.py send` 把一条消息投给聊天、主人或任务收件箱
 - 一轮的收尾：`tasks.py ask` 提问后等答；`tasks.py handback` 交回这一轮结局；`tasks.py progress` 在重大节点报进展；`tasks.py quiet` 明确这一轮不回话
 - 跨会话连续：`tasks.py handover` 写下一段会话要看的交接（英文实例的交接栏名与用法、解析表同一套写法）；`tasks.py persona` 写主人定的常驻提示词
-- 停工、复工和清理：`tasks.py stop` 停工；`tasks.py resume` 复工；`tasks.py cleanup` 清理已合并任务的工作树和分支
+- 停工、复工和清理：`tasks.py stop --task 短名#N` 停一个任务；`tasks.py resume --task 短名#N` 复工一个任务；`tasks.py cleanup` 清理已合并任务的工作树和分支
 - 收件格命令的成员引用和成批落盘：`handoff --to`、`dispatch --member`、`schedule --to` 可以写 `/members` 当前显示的新名字，收下时服务换成成员键；改名前的旧名字按「没有在岗的成员」拒。一批里有一条认不出或校验不过，整批都没收；落盘失败（盘满、写不进）也一条都不进内存和盘，回执说清，下一次写盘好了照旧收；收件格（`turn_marks`）收到字段不是文字的记录（命令名、正文、请求号在 JSON 里写成了对象或数字）和不是 JSON 对象的请求也当场退回，回执说清第几条、哪个字段，不带 Python 报错原文；校验不过拒写的原因带回执（管任务命令里状态转换被拒写明是哪件、从什么变成什么），别的异常只进日志
 - 命令行身份只按服务认出的链路算：任务单元按 cgroup、MainPID、InvocationID 和当前轮次一起核对（同名单元、写 cgroup.procs、单元退出后再起同名都冒充不了）；macOS 或没有 systemd 的 Linux 回退到独立进程组，由 bridge 登记 runner 后沿父进程认。`tasks.identity_fallback` 的 auto 只在非 systemd 机器和测试里按环境变量兜底，兜底也不带主人身份；服务在线但 `whoami` 没回话就是认不出，不落回按本进程猜。测试：`tests/test_identity.py` 的 `IdentityTest`、`UnitIdentityTest`，`tests/test_tasks.py` 的 `AskBridgeTimeoutTest.test_whoami_timeout`
 

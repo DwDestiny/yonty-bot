@@ -880,7 +880,6 @@ def task_cmd(me, op, req):
                 if M.proj_of(tk, repo) not in allowed: return {"err": T('“{0}”的仓库不是 {1} 这个项目的：成员只在自己的项目里派活', d['title'], proj)}
             elif os.path.realpath(os.path.expanduser(repo)) != os.path.realpath(os.path.expanduser(m.get("repo") or "")):
                 return {"err": tasks.tr("dispatch.plain_member_own_repo", title=d['title'])}
-            if M.project_held(tk, proj): return {"err": T('{0} 停工中，不派', proj)}
             for k, w in (("budget", T('不能自己定预算，按默认检查点')), ("forced", T('不能指定模型：模型是主人才能定的')), ("review_ok", T('--review-again 成员派活不能带')), ("release", T('--now 只有主人能用'))):
                 if d.get(k): return {"err": f"“{d['title']}”{w}"}
             if team.LIVE_RELEASE.search(d["title"]): return {"err": T('“{0}”是正式发布，要{1}点头，成员派不了', d['title'], br.OWNER_NAME)}

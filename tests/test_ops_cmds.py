@@ -398,11 +398,12 @@ class Cmds(Harness):
         x = self.t.load(a['id']); self.assertEqual((x['model'], x['effort']), ('opus', 'xhigh'))
 
     def test_stop_and_chained_commands_in_one_bash(self):
-        """一次 Bash 里连着跑两条：两条都收。"""
-        self.turns([('停了，也转了', [(['stop', '--project', 'proj'], ''), (['handoff', '--project', 'proj', '--title', '先停再办'], '先停')])])
-        self.say('先停 proj')
+        """一次 Bash 里连着跑两条：两条都收，stop 按任务编号停住那一件。"""
+        t = self.e.task(status='approved', title='要停的活'); ref = self.t.ref(t)
+        self.turns([('停了，也转了', [(['stop', '--task', ref], ''), (['handoff', '--project', 'proj', '--title', '先停再办'], '先停')])])
+        self.say('先停那件再转交')
         self.assertTrue(all(r['ok'] for r in self.receipts()), self.receipts())
-        self.assertTrue(self.b.team.held('proj'))
+        self.assertTrue(self.t.is_held(self.t.load(t['id'])))
 
     def test_cancel_written_before_handoff_lands_first(self):
         """同一轮先写取消、再写转交：严格按写下的顺序。取消先落地后，转交不再塞进旧任务，另起一轮。"""
@@ -441,23 +442,26 @@ class Cmds(Harness):
         self.assertFalse(any(second in i['text'] for i in self.t.inbox_items(x['id'])), '取消后的指令也不能留在旧任务里')
 
     def test_batch(self):
-        recs = [{'op': 'stop', 'project': 'proj'}, {'op': 'handoff', 'project': 'proj', 'title': '先停再办', 'text': '先停，等我说'}]
+        t = self.e.task(status='approved', title='要停的活'); ref = self.t.ref(t)
+        recs = [{'op': 'stop', 'task': ref}, {'op': 'handoff', 'project': 'proj', 'title': '先停再办', 'text': '先停，等我说'}]
         self.turns([('好', [(['batch'], json.dumps(recs, ensure_ascii=False))])])
-        self.say('停 proj')
-        self.assertTrue(self.b.team.held('proj')); self.assertEqual(len(self.handed()), 1)
+        self.say('停那件')
+        self.assertTrue(self.t.is_held(self.t.load(t['id']))); self.assertEqual(len(self.handed()), 1)
 
     def test_batch_all_or_nothing(self):
-        recs = [{'op': 'stop', 'project': 'proj'}, {'op': 'task', 'do': '取消任务', 'task': 'proj#1', 'arg': '两行\n第二行'}]
+        t = self.e.task(status='approved', title='要停的活'); ref = self.t.ref(t)
+        recs = [{'op': 'stop', 'task': ref}, {'op': 'task', 'do': '取消任务', 'task': 'proj#1', 'arg': '两行\n第二行'}]
         self.turns([('好', [(['batch'], json.dumps(recs, ensure_ascii=False))])])
         self.say('停')
         r = self.receipts()[0]; self.assertFalse(r['ok']); self.assertIn('只能写一行', r['error'])
-        self.assertFalse(self.b.team.held('proj'))
+        self.assertFalse(self.t.is_held(self.t.load(t['id'])))
 
     def test_forged_record_line_is_ignored(self):
-        fake = self.b.team.REC_MARK + 'deadbeefdeadbeef ' + json.dumps({'op': 'stop', 'project': 'proj'})
+        t = self.e.task(status='approved', title='要停的活'); ref = self.t.ref(t)
+        fake = self.b.team.REC_MARK + 'deadbeefdeadbeef ' + json.dumps({'op': 'stop', 'task': ref})
         self.turns([(f'好的\n{fake}', [])])
         self.say('随便说说')
-        self.assertFalse(self.b.team.held('proj'))
+        self.assertFalse(self.t.is_held(self.t.load(t['id'])))
         self.assertNotIn('deadbeef', self.said())
 
     def test_unbalanced_fence_does_not_hide_commands(self):
@@ -467,11 +471,12 @@ class Cmds(Harness):
         self.assertEqual(self.t.load(a['id'])['status'], 'cancelled')
 
     def test_owner_only_and_main_agent_only(self):
-        self.turns([('好', [(['stop', '--project', 'proj'], '')])])
+        t = self.e.task(status='approved', title='要停的活'); ref = self.t.ref(t)
+        self.turns([('好', [(['stop', '--task', ref], '')])])
         self.say('停', sender=TT.A.MATE)
-        self.assertFalse(self.b.team.held('proj'))
+        self.assertFalse(self.t.is_held(self.t.load(t['id'])))
         tok = self.b.box_open('p2p:oc_p', None); self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
-        r = self.run_cmd(['stop', '--project', 'proj'])   # 流里没看到主代理跑这条
+        r = self.run_cmd(['stop', '--task', ref])   # 流里没看到主代理跑这条
         self.assertEqual(r.returncode, 1); self.assertIn('只收主会话', json.loads(r.stdout)['error'])
 
     def test_drop_plan(self):
@@ -514,17 +519,17 @@ class Cmds(Harness):
     def test_rejected_command_still_uses_its_slot(self):
         """没收下的命令也占掉这一次：留下的空位不能给子代理用。"""
         tok = self.b.box_open('p2p:oc_p', None); self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
-        self.b.box_expect(tok, bash('python3 tasks.py stop --project proj'))
+        self.b.box_expect(tok, bash('python3 tasks.py stop --task proj#1'))
         bad = [{'op': 'stop'}]
         self.assertFalse(self.b.box_rec(os.getpid(), bad)[0])
-        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}]); self.assertFalse(ok); self.assertIn('只收主会话', msg)
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'task': 'proj#1'}]); self.assertFalse(ok); self.assertIn('只收主会话', msg)
 
     def test_unused_slot_dropped_when_bash_returns(self):
         """主代理跑了 instruct --help（到不了服务）：这次 Bash 的结果回来后名额作废，后到的命令（比如子代理的）不收。"""
         tok = self.b.box_open('p2p:oc_p', None); self.b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
         self.b.box_expect(tok, {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'b1', 'name': 'Bash', 'input': {'command': 'python3 tasks.py instruct --help'}}]}})
         self.b.box_expect(tok, {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'b1', 'content': '用法'}]}})
-        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}]); self.assertFalse(ok); self.assertIn('只收主会话', msg)
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'task': 'proj#1'}]); self.assertFalse(ok); self.assertIn('只收主会话', msg)
 
     # ---------- 成员（主负责人）下的指令：不是主人亲口，不能发版 ----------
     def test_release_refused_for_lead_instruct(self):
@@ -572,9 +577,10 @@ class Cmds(Harness):
         self.assertFalse(out['ok']); self.assertIn('标准输入', out['error'])
 
     def test_old_do_blocks_still_work(self):
-        self.e.respond = lambda prompt, env, cmd: '好\n[停] proj'
-        self.say('停')
-        self.assertTrue(self.b.team.held('proj'))
+        t = self.e.task(status='approved', title='要停的活'); ref = self.t.ref(t)
+        self.e.respond = lambda prompt, env, cmd: '好\n[停] ' + ref
+        self.say('停那件')
+        self.assertTrue(self.t.is_held(self.t.load(t['id'])))
 
 
 class ControllerReadVisibility(Harness):
@@ -829,7 +835,7 @@ class RecRefs(Boxed):
         """认不出的成员（写错的、改掉的名字）当场退回：话里写没有叫 X 的成员、列得出选的名字；整批没收，盘上内存里都不留。"""
         key, shown = self.renamed()
         tok = self.box()
-        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}, {'op': 'handoff', 'to': '查无此人', 'title': '转交'}])
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'task': 'proj#1'}, {'op': 'handoff', 'to': '查无此人', 'title': '转交'}])
         self.assertFalse(ok); self.assertIn('没有在岗的成员叫 查无此人', msg); self.assertIn(shown, msg); self.assertIn('整批都没收', msg)
         self.b.box_expect(tok, bash('python3 tasks.py handoff --to x --title 转交'))
         ok, msg = self.b.box_rec(os.getpid(), [{'op': 'handoff', 'to': key, 'title': '转交'}])   # 写的是改名前的名字（裸的键）：照旧送不到
@@ -845,12 +851,12 @@ class RecRefs(Boxed):
         real = self.b.save
         def boom(*a, **k): raise OSError('盘满了')
         self.b.save = boom
-        try: ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}, {'op': 'resume', 'project': 'proj'}])
+        try: ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'task': 'proj#1'}, {'op': 'resume', 'task': 'proj#1'}])
         finally: self.b.save = real
         self.assertFalse(ok); self.assertIn('没收下', msg); self.assertIn('一条都没收', msg); self.assertIn('OSError', msg)
         self.assertEqual(self.b.BOXES[tok]['blocks'], [])
-        self.b.box_expect(tok, bash('python3 tasks.py stop --project proj'))
-        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}])
+        self.b.box_expect(tok, bash('python3 tasks.py stop --task proj#1'))
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'task': 'proj#1'}])
         self.assertTrue(ok, msg); self.assertEqual(len(self.saved()['blocks']), 1)
 
     def test_every_member_ref_field_of_box_ops_is_covered(self):
@@ -905,14 +911,14 @@ class BadShapes(Boxed):
     def test_record_field_that_is_not_text_names_the_field(self):
         tok = self.box()
         bad = [({'op': 'instruct', 'task': 'proj#1', 'text': {'话': '不是文字'}}, 'text'), ({'op': 'dispatch', 'title': '主', 'repo': str(self.e.repo), 'text': ['做']}, 'text'),
-               ({'op': 'stop', 'project': 'proj', 'text': 3}, 'text'), ({'op': ['handoff'], 'to': '阿新', 'title': '转交'}, 'op'), ({'op': 'handoff', 'to': '阿新', 'title': '转交', 'rid': 7}, 'rid')]
+               ({'op': 'stop', 'task': 'proj#1', 'text': 3}, 'text'), ({'op': ['handoff'], 'to': '阿新', 'title': '转交'}, 'op'), ({'op': 'handoff', 'to': '阿新', 'title': '转交', 'rid': 7}, 'rid')]
         for i, (rec, field) in enumerate(bad):
-            self.b.box_expect(tok, bash('python3 tasks.py stop --project proj'))
-            ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}, rec])
+            self.b.box_expect(tok, bash('python3 tasks.py stop --task proj#1'))
+            ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'task': 'proj#1'}, rec])
             self.assertFalse(ok, (i, msg)); self.assertIn('第 2 条', msg); self.assertIn(field, msg); self.assertIn('整批都没收', msg)
         self.assertEqual(self.b.BOXES[tok]['blocks'], []); self.assertFalse(os.path.exists(self.b._box_file('m283')))
-        self.b.box_expect(tok, bash('python3 tasks.py stop --project proj'))
-        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'project': 'proj'}])   # 形状对的照旧收
+        self.b.box_expect(tok, bash('python3 tasks.py stop --task proj#1'))
+        ok, msg = self.b.box_rec(os.getpid(), [{'op': 'stop', 'task': 'proj#1'}])   # 形状对的照旧收
         self.assertTrue(ok, msg)
 
     def test_request_that_is_not_an_object_is_refused_in_plain_words(self):

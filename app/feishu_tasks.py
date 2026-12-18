@@ -40,6 +40,11 @@ def _i18n():
     return _I18N
 
 
+def _is_held(t):
+    """任务级停工的读法（和 tasks.is_held 同一口径；本模块单文件加载，不依赖 tasks 模块）。"""
+    return bool(isinstance(t, dict) and t.get("held"))
+
+
 def _tr(key, **kw):
     m = _i18n()
     try: lang = m.language()
@@ -427,13 +432,13 @@ class FeishuTasks:
             got = self.progress(t); n = prog.get(str(t["id"]), 0)
             if not first: texts += [f"{ref(t)} {x}" for x in got[n:]]   # 任务输出里的 [进展]，服务本来就在解析
             prog[str(t["id"])] = len(got)
-        live = [t for t in ts if t["status"] not in ENDED and not t.get("held")]
+        live = [t for t in ts if t["status"] not in ENDED and not _is_held(t)]
         done = [t for t in ts if t["status"] == "done"]
         off = [t for t in ts if t["status"] in ("cancelled", "rejected", "expired") or self.dropped(t)]
         if not ts: want = (CONFIRM, T('已答复')) if rec.get("replied") and now - rec["replied"] > GRACE_S else (DOING, T('正在处理'))
         elif any(t["status"] != "waiting" for t in live): want = (DOING, f"{len(done)}/{len(ts)}")
         elif live: want = (CONFIRM, T('等你答复'))
-        elif any(t.get("held") for t in ts): want = (CONFIRM, T('停工中'))
+        elif any(_is_held(t) for t in ts): want = (CONFIRM, T('停工中'))
         elif any(unplanned(t) for t in ts) or now - max(t.get("updated") or 0 for t in ts) < GRACE_S: want = (DOING, f"{len(done)}/{len(ts)}")
         elif len(done) == len(ts) - len(off) and done: want = (FINISHED, T('执行完成'))
         elif len(off) == len(ts): want = (FINISHED, T('已取消'))
@@ -448,7 +453,7 @@ class FeishuTasks:
             except Exception as e: self.log.warning("subtasks failed: %s", str(e)[:200])   # 清单写不上不耽误整条任务的状态，下一拍再补
         told = None
         sig = "|".join(sorted(f"{t['id']}:{t['status']}:{t.get('turn') or 0}" for t in ts))
-        if ts and want[0] != DOING and not live and not any(t.get("held") for t in ts) and rec.get("told") != sig:
+        if ts and want[0] != DOING and not live and not any(_is_held(t) for t in ts) and rec.get("told") != sig:
             if rec.get("own"): texts += [T('{0} 结论：{1}', ref(t), result(t)) for t in ts if result(t)]   # 结果主控会在私聊里汇报，评论会再提醒主人一次，所以只写进步骤
             else: self.comment(guid, "\n".join(f"{ref(t)} {label(t)}：{t['title']}\n{result(t)}".strip() for t in ts))
             told = sig

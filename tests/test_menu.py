@@ -176,7 +176,7 @@ class LayoutTest(MenuBase):
             'talk': '/talk Max', 'back': '/back', 'bind': '/bind proj', 'unbind': '/unbind', 'listen': '/listen off',
             'schedules': '/schedules', 'schedule': '/schedule pause proj#S1', 'webhook': '/webhook', 'webhook_list': '/webhook',
             'perms': '/perms', 'perm_decide': '/allow p1', 'model': '/model', 'usage': '/usage', 'quota': '/quota', 'agents': '/agents',
-            'cancel': '/cancel', 'new': '/new', 'stop': '/stop proj', 'resume': '/resume proj',
+            'cancel': '/cancel', 'new': '/new', 'stop': '/stop proj#1', 'resume': '/resume proj#1',
             'upgrade': '/upgrade', 'updates': '/updates', 'retro': '/retro', 'decide': '/decide', 'persona': '/persona',
         }
         commands, _groups = self.b.help_registry()
