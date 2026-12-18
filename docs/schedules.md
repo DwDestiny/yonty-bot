@@ -74,7 +74,7 @@ EOF
 - 私密目录只有“主人私聊里的创建者”能放进 `--read`。同事、群里创建的不行。
 - 运行时的环境变量：`FCB_OWNER=0`（定时运行不当主人）、`FCB_SCHEDULE`（运行编号）、`FCB_SCOPE`（范围文件）。钩子按它们拦，见 boundary.md。
 - 读范围用 bwrap 落实，钩子（`private_guard`、`scope_guard`）是第二道。原因和实测见 boundary.md“沙箱实测”。
-- 定时和带权限范围的成员任务在独立 clone 里跑：独立 clone 任务正常交回且有新提交时，若主仓库配置了未在 clone 中运行的本地提交钩子（`core.hooksPath`/`.git/hooks/`），服务注会提醒合并前复核或手工执行（仓库外目录只报钩子名）。
+- 定时和带权限范围的成员任务在独立 clone 里跑：独立 clone 任务正常交回且有新提交时，若主仓库生效的提交钩子配置（含本地/全局/系统 `core.hooksPath` 与 `.git/hooks/`）没有在 clone 中运行，服务注会提醒合并前复核或手工执行；钩子目录在仓库外只报钩子名、不泄露宿主路径，全局 `core.hooksPath` 配成 `/dev/null` 时不提醒。
 - 运行里的投递只能给 `--to` 写的（和只进决策日志的）；动作要在 `--actions`；设备要在 `--devices`。这些都走发件箱，服务在箱外核对后办，箱里等到回执才算办成（boundary.md“定时运行的沙箱”）。挂了成员的定时任务再和成员当前已批范围取交；没挂成员的只用定时任务自己的范围，服务为了回报补写的项目主负责人不算权限所属。
 - 机器上没有 bwrap 时，带读范围的定时运行不跑。装法：Debian/Ubuntu 用 `sudo apt install bubblewrap`，Rocky/Fedora 用 `sudo dnf install bubblewrap`。
 - 跟服务说话的命令不算工具（3.29）：`--tools` 里没有 Bash，运行照样能用 Bash 跑本实例的 `tasks.py handback`、`progress`、`ask`、`handover`、`send`、`inbox`、`help`。只认整条都是这些命令的（可以几条连着写，标准输入只认结束标记带引号的 heredoc），夹了别的命令、管道、`$(…)` 的照拦。3.23 起没交回结局算失败，以前范围里没有 Bash 的定时任务因此每次都判失败。
