@@ -401,21 +401,23 @@ class Secrets(unittest.TestCase):
         self.assertIn("不是目录", str(cm.exception)); self.assertNotIn("chmod 700", str(cm.exception))
 
     def root_closed(self, proj, code, uid=None, hint=None):
-        """根目录坏了：每个入口都以 code 失败关闭、不回退主机令牌、/status 也报根目录，错误路径指向根目录。"""
+        """根目录坏了：每个入口都以 code 失败关闭、不回退主机令牌、/status 也报根目录，错误路径指向根目录；set_secret 绝不碰/新建盐。"""
         P = self.P
+        self.unlink_salt()
         got = []
-        for fn in (lambda: P.get_secret(self.me, proj, "codeup_token", uid=uid),
-                   lambda: P.set_secret(self.me, proj, "new_key", "new-val", uid=uid),
-                   lambda: P.remove_secret(self.me, proj, "codeup_token", uid=uid),
-                   lambda: P.merge(self.me, proj, "dst", uid=uid),
-                   lambda: P.clear_origin(self.me, proj, "old", uid=uid),
-                   lambda: P.forget(self.me, proj, uid=uid),
-                   lambda: P._drop_dir(self.me, proj, uid=uid),
-                   lambda: P._ensure_dir(self.me, "newproj", uid=uid)):
+        for name, fn in (("get_secret", lambda: P.get_secret(self.me, proj, "codeup_token", uid=uid)),
+                   ("set_secret", lambda: P.set_secret(self.me, proj, "new_key", "new-val", uid=uid)),
+                   ("remove_secret", lambda: P.remove_secret(self.me, proj, "codeup_token", uid=uid)),
+                   ("merge", lambda: P.merge(self.me, proj, "dst", uid=uid)),
+                   ("clear_origin", lambda: P.clear_origin(self.me, proj, "old", uid=uid)),
+                   ("forget", lambda: P.forget(self.me, proj, uid=uid)),
+                   ("_drop_dir", lambda: P._drop_dir(self.me, proj, uid=uid)),
+                   ("_ensure_dir", lambda: P._ensure_dir(self.me, "newproj", uid=uid))):
             with self.assertRaises(P.SecretStoreError) as cm: fn()
             self.assertEqual(cm.exception.code, code, str(cm.exception))
             self.assertEqual(cm.exception.path, str(self.root))
             if hint: self.assertIn(hint, str(cm.exception))
+            if name == "set_secret": self.assertFalse(os.path.lexists(self.salt), "坏根目录下 set_secret 绝不碰/新建盐")
             got.append(cm.exception)
         calls = []
         host = types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: calls.append(1) or "host-token")
@@ -472,8 +474,10 @@ class Secrets(unittest.TestCase):
             os.chmod(self.root, 0o000)
             with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "victim", "codeup_token")
             self.assertEqual((cm.exception.code, cm.exception.path), ("root_unreadable", str(self.root)))
+            self.unlink_salt()
             with self.assertRaises(P.SecretStoreError) as cm: P.set_secret(self.me, "victim", "k2", "v")
             self.assertEqual(cm.exception.code, "root_unreadable")
+            self.assertFalse(os.path.lexists(self.salt), "坏根目录下 set_secret 绝不碰/新建盐")
             with self.assertRaises(P.SecretStoreError) as cm: P.forget(self.me, "victim")
             self.assertEqual(cm.exception.code, "root_unreadable")
             rows = P.health(self.me)
@@ -750,12 +754,15 @@ class Secrets(unittest.TestCase):
         self.assertNotIn("printf", reply); self.assertNotIn("echo ", reply)
 
     def test_cli_help_and_missing_args_show_usage(self):
-        """主人本机 tasks.py secret：--help/-h 退出 0 并打印用法；缺参数（裸命令、list 缺项目、set/remove 缺名、--note/--from-file 缺值）退出 1 并打印用法。"""
+        """主人本机 tasks.py secret：--help/-h 退出 0 并打印主机和成员用法；缺参数（裸命令、list 缺项目、set/remove 缺名、--note/--from-file 缺值）退出 1 并打印用法。"""
         marker = "tasks.py secret set"
+        markers = (marker, "tasks.py secret list", "remove|rm",
+                   "tasks.py secret --do list", "tasks.py secret --do ask --name", "--why", "tasks.py help secret")
         for args in (("secret", "--help"), ("secret", "-h")):
             r = self.cli(*args)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn(marker, r.stdout + r.stderr)
+            out = r.stdout + r.stderr
+            for m in markers: self.assertIn(m, out)
         for args in (("secret",), ("secret", "list"), ("secret", "set", "proj"), ("secret", "remove", "proj"),
                      ("secret", "set", "proj", "k", "--note"), ("secret", "set", "proj", "k", "--from-file")):
             r = self.cli(*args)
@@ -822,6 +829,21 @@ class English(unittest.TestCase):
         cls.addClassCleanup(cls.shim.run_cleanups)
         cls.tk, cls.me, cls.P = cls.e.t, cls.e.t._me(), cls.e.t.psecrets
         cls.f = Path(cls.e.inst) / "state" / "project-secrets" / "p" / FILE
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(Path(self.e.inst) / "tasks.py"), *args], capture_output=True, text=True,
+                              env=self.e.clean_env(), cwd=str(self.e.inst), timeout=60)
+
+    def test_cli_help_is_english(self):
+        """英文实例 tasks.py secret --help/-h：包含主机和成员用法及 help secret 指引，且没有汉字。"""
+        markers = ("tasks.py secret set", "tasks.py secret list", "remove|rm",
+                   "tasks.py secret --do list", "tasks.py secret --do ask --name", "--why", "tasks.py help secret")
+        for args in (("secret", "--help"), ("secret", "-h")):
+            r = self.cli(*args)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out = r.stdout + r.stderr
+            for m in markers: self.assertIn(m, out)
+            self.assertIsNone(CJK.search(out), out)
 
     def test_errors_are_english(self):
         P = self.P

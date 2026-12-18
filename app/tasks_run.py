@@ -1007,7 +1007,7 @@ def _hooks_path_dir(base, value):
 
 
 def clone_hooks_not_run(t):
-    """独立 clone 任务相对 base_sha 有新提交时，主仓库本地配置的提交钩子没有在 clone 里执行的那些展示名。
+    """独立 clone 任务相对 base_sha 有新提交时，主仓库生效配置（本地或全局/系统）的提交钩子没有在 clone 里执行的那些展示名。
     没新提交、只读/对话任务、主仓库没有可执行提交钩子、配的是本实例 hooks/git 或 /dev/null、clone 自己也配了同一套钩子时返回空表。"""
     if not t.get("clone") or tk.is_chat_task(t): return []
     base_sha = t.get("base_sha") or ""
@@ -1018,7 +1018,7 @@ def clone_hooks_not_run(t):
     if not count.isdigit() or int(count) <= 0: return []
     repo = t.get("repo") or ""
     if not repo or not os.path.isdir(repo): return []
-    cfg = tk.git(repo, "config", "--local", "--get", "core.hooksPath")
+    cfg = tk.git(repo, "config", "--get", "core.hooksPath")
     if cfg.returncode == 0 and cfg.stdout.strip():
         raw = cfg.stdout.strip()
         if raw == "/dev/null": return []
@@ -1040,7 +1040,7 @@ def clone_hooks_not_run(t):
             p = os.path.realpath(os.path.join(hdir, name))
             out.append(os.path.relpath(p, repo_real) if p == repo_real or p.startswith(repo_real + os.sep) else name)
         return out
-    if cfg.returncode not in (0, 1): return []
+    if cfg.returncode != 1: return []
     gp = tk.git(repo, "rev-parse", "--git-path", "hooks")
     if gp.returncode != 0 or not gp.stdout.strip(): return []
     hdir = _hooks_path_dir(repo, gp.stdout.strip())
