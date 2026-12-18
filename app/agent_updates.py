@@ -997,8 +997,9 @@ def prune(name, keep=KEEP):
 
 
 def probe_reason(steps, sep="，"):
-    """自测里第一个没过的步骤：'步骤，说明'；都过了是空串。"""
-    bad = next((s for s in steps if s["ok"] is not True), None)
+    """自测里第一个真没过的步骤（没有真没过才退到没做成的）：'步骤，说明'；都过了是空串。"""
+    bad = next((s for s in steps if s["ok"] is False), None)
+    if bad is None: bad = next((s for s in steps if s["ok"] is not True), None)
     return bad["step"] + (sep + bad["detail"] if bad and bad["detail"] else "") if bad else ""
 
 
@@ -1065,8 +1066,9 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
                 def pre(argv):   # 新版还在独立目录里时就测，花费小的在前：版本号、--help 参数、护栏自检那一轮（连着核 stream-json 的 init、result、usage 和 --resume）。全过了 updates.py 才往下做缓存检查
                     held["bin"] = argv[0]
                     steps.extend(probe_steps(name, conf, agents_conf, argv=argv, want=new, lang=lang))
-                    bad = next((s for s in steps if s["ok"] is not True), None)
-                    if bad and bad["ok"] is None and bad["step"] == tr("agents.step.guard", lang): raise updates.NotTested(bad["step"] + T('，') + bad["detail"])   # 护栏自检没测成（没登录、额度用完、超时、没调用工具）：不算没过
+                    real_fail = next((s for s in steps if s["ok"] is False), None)
+                    not_done = next((s for s in steps if s["ok"] is None), None)
+                    if real_fail is None and not_done is not None: raise updates.NotTested(not_done["step"] + T('，') + not_done["detail"])   # 没测成（没登录、额度用完、超时、没调用工具、版本读不出、--help 跑不起来）：不算没过
                     return probe_reason(steps)
                 def gate():   # 缓存检查也过了、马上要换：这一刻有在跑的任务就推迟
                     if busy_now(): raise updates.Hold(steps[-1]["detail"])   # 只是这一刻不能换：updates.py 不记成“装过没成”
@@ -1125,7 +1127,9 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         note(name, installed=now, fail=None, untested=None); prune(name)   # 换上了：ready 在上面 finally 里已经清掉
         if decide: decide(tr("agents.decide.updated", lang), agent=name, why=f"{old} → {now}")
         return True, tr("agents.roll.done", lang, label=lb, old=old, new=now, steps=T('、').join(x["step"] for x in steps))
-    note(name, fail=fail_row(next(x for x in steps if x["ok"] is not True), new, **{"from": old}), untested=None)
+    bad_row = next((x for x in steps if x["ok"] is False), None)
+    if bad_row is None: bad_row = next((x for x in steps if x["ok"] is not True), None)
+    note(name, fail=fail_row(bad_row, new, **{"from": old}), untested=None)
     if decide: decide(tr("agents.decide.probe_failed", lang), agent=name, why=bad[:200])
     return False, tr("agents.roll.failed", lang, label=lb, v=new, step=bad.partition("，")[0], detail=bad.partition("，")[2], old=old,
                      options=tr("agents.roll.options", lang, name=name))

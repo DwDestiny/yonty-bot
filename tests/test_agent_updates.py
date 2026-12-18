@@ -1284,6 +1284,79 @@ class NotTestedSemanticsTest(Base):
         self.assertIsNone(ok); self.assertIn('没测成', text); self.assertIn('连续 2 次', text); self.assertNotIn('/agents issue', text)
         self.assertEqual(self.au.state()['agents']['devin']['untested']['n'], 2)
 
+    def claude_roll_fake(self):
+        """Claude roll 用的假 updates.apply：pre 里按 self._pre_fail 让指定探测没测成；其余跟 RollTest.claude_apply 同一套约定。"""
+        self.new['claude'] = '2.2.0'
+        exe = os.path.join(self.dir, 'claude-new')
+        with open(exe, 'w') as f: f.write('#!/bin/sh\n')
+        os.chmod(exe, 0o755)
+        self.bins['claude'] = exe; self.conf['claude'] = dict(self.conf['claude'], bin=exe)
+        self._pre_fail, self._in_pre = {}, False
+        real_run = self.fake_run
+        def fake_apply(tool, v, meta, pre=None, tested=False, gate=None):
+            old = self.have['claude']
+            if pre:
+                self.have['claude'] = v; self._in_pre = True
+                try: why = pre([exe])
+                except Exception:
+                    self.have['claude'] = old; raise
+                finally: self._in_pre = False
+                if why: self.have['claude'] = old; return False, why
+                if gate:
+                    try: gate()
+                    except self.b.updates.Hold as e: self.have['claude'] = old; return False, str(e)
+            self.have['claude'] = v
+            return True, 'ok'
+        def fake_run(cmd, timeout=60, cwd=None):
+            if self._in_pre and len(cmd) == 2 and cmd[1] in self._pre_fail: return self._pre_fail[cmd[1]]
+            return real_run(cmd, timeout, cwd)
+        self.au.run = fake_run
+        self.b.updates.apply = fake_apply
+        self.au.check(self.conf, self.decide)
+
+    def assert_claude_roll_not_tested(self, pre_fail, step, detail):
+        self.claude_roll_fake(); self._pre_fail.update(pre_fail)
+        ok, text = self.au.roll('claude', self.conf, lambda n: [], {}, self.decide)
+        self.assertEqual((ok, text), (None, ''))
+        self.assertNotIn('/agents skip', text); self.assertNotIn('/agents issue', text)
+        a = self.au.state()['agents']['claude']
+        self.assertIsNone(a.get('fail'))
+        self.assertNotIn('2.2.0', a.get('tried') or [])
+        self.assertIn(step, a['untested']['why']); self.assertIn(detail, a['untested']['why'])
+        h = self.au.state()['history'][-1]
+        self.assertFalse(h['ok'])
+        row = next(s for s in h['steps'] if s['step'] == step)
+        self.assertIsNone(row['ok']); self.assertIn(detail, row['detail'])
+        self.assertIn('没有自测没过的记录', self.cmd('/agents issue claude'))
+        ok, text = self.au.roll('claude', self.conf, lambda n: [], {}, self.decide, asked=True)
+        self.assertIsNone(ok); self.assertIn('没测成', text); self.assertNotIn('/agents issue', text); self.assertNotIn('/agents skip', text)
+
+    def test_claude_roll_version_unreadable_is_not_tested(self):
+        self.assert_claude_roll_not_tested({'--version': (1, 'boom')}, '版本号', '读不出版本号（boom）')
+
+    def test_claude_roll_help_that_does_not_run_is_not_tested(self):
+        self.assert_claude_roll_not_tested({'--help': (1, '')}, '--help', '--help 跑不起来')
+
+    def test_mixed_not_done_and_real_failure_blames_the_real_failure(self):
+        """版本号读不出（ok=None）在前、--help 缺参数（ok=False）在后：非 Claude 和 Claude 都记 / 指向 --help。"""
+        self.new['pi'] = '1.8.0'; self.au.check(self.conf, self.decide); self.help_ok = False
+        real = self.fake_run; new_bin = os.path.realpath(os.path.join(self.dir, 'iso', 'pi', '1.8.0', 'pi'))
+        self.au.run = lambda cmd, timeout=60, cwd=None: (1, 'boom') if cmd[1:] == ['--version'] and os.path.realpath(cmd[0]) == new_bin else real(cmd, timeout, cwd)
+        ok, text = self.au.roll('pi', self.conf, lambda n: [], {}, self.decide)
+        self.assertIs(ok, False); self.assertIn('没换成：--help', text); self.assertNotIn('没换成：版本号', text)
+        fail = self.au.state()['agents']['pi']['fail']
+        self.assertEqual(fail['step'], '--help')
+        steps = {s['step']: s for s in self.au.state()['history'][-1]['steps']}
+        self.assertIsNone(steps['版本号']['ok']); self.assertIs(steps['--help']['ok'], False)
+
+        self.claude_roll_fake(); self._pre_fail.update({'--version': (1, 'boom')})
+        ok, text = self.au.roll('claude', self.conf, lambda n: [], {}, self.decide)
+        self.assertIs(ok, False); self.assertIn('没换成：--help', text); self.assertNotIn('没换成：版本号', text)
+        fail = self.au.state()['agents']['claude']['fail']
+        self.assertEqual(fail['step'], '--help')
+        steps = {s['step']: s for s in self.au.state()['history'][-1]['steps']}
+        self.assertIsNone(steps['版本号']['ok']); self.assertIs(steps['--help']['ok'], False)
+
 
 class OneInstallTest(Base):
     """审查“不能合”第 3 条：同一家同一时间只装一个——服务自动开始和主人的命令共用一把锁；“这一版试过了”在开始安装之前就落盘。"""
