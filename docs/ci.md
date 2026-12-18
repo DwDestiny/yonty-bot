@@ -1,6 +1,6 @@
 # CI
 
-> 6.2.1 · 2026-12-18 · 维护：Yonty Bot contributors
+> 6.3.0 · 2026-12-19 · 维护：Yonty Bot contributors
 
 工作流只有一个：`.github/workflows/ci.yml`。每次触发都跑全量测试、文档检查、隐私扫描和页面检查；改到 `app/`、`scripts/`、`UPGRADE.json`、`.github/workflows/ci.yml`，在 `release/**` 分支上或手动触发时，另跑 Linux 容器矩阵。全量测试按预估时长自动切片，各片同时在 GitHub 自带的 `ubuntu-24.04` 机器上跑。CI 不部署，不带外部凭证，不使用专用机。
 

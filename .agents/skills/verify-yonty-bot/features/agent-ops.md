@@ -17,6 +17,7 @@
 
 - `tasks.py diag --errors` 归类边界：十六进制哈希、UUID 紧挨汉字（如“负责人是abc12345已处理”）也认得出，边界只看英文字母数字下划线、归一成 `<hash>`；普通英文单词不受影响
 - 零工具单轮与 agy stream-json 口径（#330/#331）：旁听、独立验收等零工具判断只认智能体按 schema 交回的 `structured_output`（不再把散文 `result` 当 JSON 摘要；agy 只回散文（`rc=0` 但缺 `structured_output`）时不插话、散文不进群）；失败回退按 `usable` 与 `missing_caps` 分开写原因，不把可用性或可执行性问题混成“缺结构化输出”；非 schema 的零工具轮清除继承的 `YB_AGY_SCHEMA`，不把带 schema 的放行漏进普通零工具轮；`finish` 仅在 `YB_AGY_SCHEMA=1`、非 ACP 传输且模型和工作目录核对通过时放行，别的工具照旧拒，ACP 传输和不带 schema 的轮照旧拒；老版 `agy` 不认 `--json-schema` 而非零报错退出时，按该轮没跑成处理并在回执写明原因（docs/usage.md、docs/config.md 同口径）
+- 智能体自测与演练的没测成口径（#346/#347）：账号停用、额度用完、网络或环境缺失等没测成（`ok is None`）不写 `fail`、不写 `tried`、不推 `/agents skip`/`/agents issue`、不算适配失败；只有确认真失败才写 `fail` 并给选项；混合步骤真失败优先于没测成；同一版本全部通过清掉残留 `fail`（`/agents drill`、更新自测和升级后自测同口径）。
 
 ## 怎么到这里（用户的角度）
 
