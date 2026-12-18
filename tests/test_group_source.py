@@ -1128,3 +1128,133 @@ class Grpboard63CommandRegressionTest(unittest.TestCase):
                 self.assertGreater(len(lines), 1, f'问句/否定句仍要补真正的归属行：{out}')
                 self.assertIn(self.t.tr('tree.handoff.given', member='负责人'), out.replace(' ', ' ') if False else out)
                 self.assertIn(self.t.ref(child), out)
+
+    # ---------- F1（第 2 轮返工）：群聊 need --do origin 记本群来源和发起人 ----------
+    def test_f1_group_need_origin_receipt_and_followup_show_appended_line(self):
+        """群聊 need --task X#R --do origin：当场回执、随后的群聊 need/tree 都能看到刚追加的原话行；
+        成员任务里追加也记下本群发起人，群聊照样可见。"""
+        root = self.root('群根F1', '群原话F1')
+        rr = self.t.ref(root)
+        spk = self.ini()
+        got = self.cli_box(['need', '--task', rr, '--do', 'origin', '--text', '群聊追加原话F1'], spk, svc=True)
+        self.assertTrue(got.get('ok'), got)
+        self.assertIn('群聊追加原话F1', got.get('msg') or '')
+        row = self.t.load(root['id'])['need']['origin'][-1]
+        self.assertEqual(row['text'], '群聊追加原话F1')
+        self.assertEqual((row.get('src') or {}).get('ref'), 'need-command')
+        self.assertEqual(((row.get('src') or {}).get('channel'), (row.get('src') or {}).get('chat_id')), ('feishu', self.G))
+        self.assertEqual((row.get('initiator') or {}).get('chat_id'), self.G)
+        r = self.cli_box(['need', '--task', rr], spk)
+        self.assertTrue(r.get('ok'), r)
+        self.assertIn('群聊追加原话F1', r.get('msg') or '')
+        self.assertIn('群聊追加原话F1', self.b.task_command(self.ev('/tree ' + rr, sender=OWNER)))
+        mt = self.e.task(owner=True, title='群成员任务F1', member=LEAD, thing='成员-' + LEAD, status='running', chat=self.G, chat_type='group',
+                         tree={'root': root['id'], 'parent': root['id']}, initiator=spk)
+        self.assertIn('成员追加原话F1', self.t.task_op(mt, 'need', {'task': rr, 'do': 'origin', 'text': '成员追加原话F1'}))
+        rec = self.b.task_cmd({'task': mt['id'], 'type': 'task'}, 'need', {'task': rr, 'do': 'origin', 'text': '成员命令追加原话F1'})
+        self.assertTrue(rec.get('ok'), rec)
+        r = self.cli_box(['need', '--task', rr], spk)
+        msg = r.get('msg') or ''
+        self.assertIn('成员追加原话F1', msg); self.assertIn('成员命令追加原话F1', msg)
+        row2 = self.t.load(root['id'])['need']['origin'][-1]
+        self.assertEqual((row2.get('initiator') or {}).get('chat_id'), self.G)
+        self.assertEqual((row2.get('src') or {}).get('chat_id'), self.G)
+
+    # ---------- F2：need_move 搬运历史无 initiator 原话 ----------
+    def test_f2_legacy_group_origin_move_stays_visible_in_same_group(self):
+        """同群老根没有 initiator 的原话搬走后，行上按原根群位置写 need-move 的 src，群聊 need/tree 仍看得见。"""
+        o = {'channel': 'feishu', 'chat_id': self.G, 'chat_type': 'group', 'message_id': 'om_oldg', 'key': 'grp:' + self.G}
+        oldg = self.t.create_need_root(str(self.e.repo), '老群根F2', '老群原话F2', {'message_id': 'om_oldg'}, origin=o,
+                                       requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        self.assertFalse(oldg['need']['origin'][0].get('initiator'))
+        ok, msg = self.t.need_command({'task': self.t.ref(oldg), 'do': 'move', 'n': 1, 'to': 'new'})
+        self.assertTrue(ok, msg)
+        newg = max((x for x in self.t.all_tasks() if self.t.is_need_root(x) and x['id'] != oldg['id']), key=lambda x: x['id'])
+        row = newg['need']['origin'][0]
+        self.assertEqual(row.get('text'), '老群原话F2')
+        self.assertFalse(row.get('initiator'))
+        self.assertEqual(row.get('src'), {'ref': 'need-move', 'channel': 'feishu', 'chat_id': self.G})
+        spk = self.ini()
+        r = self.cli_box(['need', '--task', self.t.ref(newg)], spk)
+        self.assertTrue(r.get('ok'), r)
+        self.assertIn('老群原话F2', r.get('msg') or '')
+        rt = self.b.task_command(self.ev('/tree ' + self.t.ref(newg), sender=OWNER))
+        self.assertIn('老群原话F2', rt)
+
+    def test_f2_legacy_private_origin_move_stays_hidden_in_group(self):
+        """私聊老根没有 initiator 的原话搬到群根后，不写群 src，群聊 need/tree 仍隐藏（fail-closed）。"""
+        o = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_oldp', 'key': 'p2p:oc_p'}
+        oldp = self.t.create_need_root(str(self.e.repo), '老私聊根F2', '老私聊原话SECRET', {'message_id': 'om_oldp'}, origin=o,
+                                       requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        dst = self.root('群目标根F2', '群目标原话F2')
+        ok, msg = self.t.need_command({'task': self.t.ref(oldp), 'do': 'move', 'n': 1, 'to': self.t.ref(dst)})
+        self.assertTrue(ok, msg)
+        dst2 = self.t.load(dst['id'])
+        row = next(x for x in dst2['need']['origin'] if x.get('text') == '老私聊原话SECRET')
+        self.assertFalse(row.get('initiator'))
+        self.assertNotEqual((row.get('src') or {}).get('ref'), 'need-move')
+        self.assertNotEqual((row.get('src') or {}).get('chat_id'), self.G)
+        spk = self.ini()
+        r = self.cli_box(['need', '--task', self.t.ref(dst2)], spk)
+        self.assertTrue(r.get('ok'), r)
+        self.assertNotIn('老私聊原话SECRET', r.get('msg') or '')
+        rt = self.b.task_command(self.ev('/tree ' + self.t.ref(dst2), sender=OWNER))
+        self.assertNotIn('老私聊原话SECRET', rt)
+        self.assertFalse(self.t.group_entry_visible(row, {'channel': 'feishu', 'chat_id': self.G, 'chat_type': 'group'}))
+
+    # ---------- F4：精确否定/问句边界 + 同一 ev 只补一次 ----------
+    def _handed_deliver(self, ev, result, sent):
+        self.b.deliver(ev, self.b.session_key(ev), result, False, sent, redo=None)
+        return self.e.sent[-1][2]
+
+    def test_f4_handed_clause_precise_negative_and_question_boundaries(self):
+        """没问题/别忘/未来不算否定；英文普通 not 与中文问句/否定照旧不算已归属、要补行。"""
+        def handed(reply):
+            ev = self.ev('把这个交给小明')
+            ev['handed_detail'] = [{'member': '小明', 'key': '小明', 'names': ['小明'], 'ref': 'shop#1', 'status_text': ''}]
+            return self._handed_deliver(ev, reply, [])
+        for reply in ('没问题，已交给小明 shop#1', '别忘跟进，已交给小明 shop#1', '没问题已交给小明 shop#1',
+                      '别忘跟进已交给小明 shop#1', '未来已交给小明 shop#1'):
+            with self.subTest(reply=reply):
+                out = handed(reply)
+                self.assertEqual(out.strip(), reply, f'不该再补行：{out}')
+        for reply in ('not handed to 小明 shop#1', '要不要交给小明 shop#1？', '未交给小明 shop#1'):
+            with self.subTest(reply=reply):
+                out = handed(reply)
+                self.assertNotEqual(out.strip(), reply)
+                self.assertIn('已交给', out)
+                self.assertIn('shop#1', out)
+
+    def test_f4_same_event_deliver_twice_appends_handed_line_once(self):
+        """同一 ev 连续两次 deliver：第一次补的“已交给 …”登记后，第二次不再重复追加。"""
+        ev = self.ev('把这个交给小明')
+        ev['handed_detail'] = [{'member': '小明', 'key': '小明', 'names': ['小明'], 'ref': 'shop#1', 'status_text': ''}]
+        sent = []
+        first = self._handed_deliver(ev, '收到，去办了。', sent)
+        self.assertIn('已交给', first); self.assertIn('shop#1', first)
+        second = self._handed_deliver(ev, '收到，去办了。', sent)
+        self.assertEqual(second.strip(), '收到，去办了。')
+        self.assertNotIn('已交给', second)
+
+    # ---------- F5：群聊成员 dispatch --need 只认同群根 ----------
+    def test_f5_group_member_dispatch_need_limited_to_same_group_roots(self):
+        """群 A 成员任务用 --need 挂群 B 根或私聊根都拒收且统一回 tree.need.ref_bad；同群根照常放行。"""
+        lead = self.t.members.lead_of(self.t._me(), 'proj')
+        parent = self.e.task(owner=True, title='群A成员任务F5', member=lead['name'], thing='成员-' + lead['name'], status='running',
+                             chat=self.G, chat_type='group', initiator=self.ini())
+        m = self.t.members.of_task(self.t._me(), parent)
+        gb = self.root('群B根F5', '群B原话F5', chat=self.GB)
+        priv = self.root('私聊根F5', '私聊原话F5', chat='oc_p', chat_type='p2p')
+        for label, target in (('other-group', gb), ('private', priv)):
+            with self.subTest(target=label):
+                d = self.t.directive_of({'title': '越群挂根F5', 'repo': str(self.e.repo), 'text': '任务书：做', 'verify': '无', 'need': self.t.ref(target)})
+                out = self.b.dispatch_one(self.b.member_ev(m, self.t.load(parent['id'])), d)
+                self.assertIn(self.t.tr('tree.need.ref_bad'), str(out))
+                self.assertNotIn(target['title'], str(out))
+                self.assertFalse([x for x in self.t.all_tasks() if x.get('title') == '越群挂根F5'], '被拒的派活不建任务')
+        ga = self.root('群A根F5', '群A原话F5')
+        d = self.t.directive_of({'title': '同群挂根F5', 'repo': str(self.e.repo), 'text': '任务书：做', 'verify': '无', 'need': self.t.ref(ga)})
+        out = self.b.dispatch_one(self.b.member_ev(m, self.t.load(parent['id'])), d)
+        x = next((t for t in self.t.all_tasks() if t.get('title') == '同群挂根F5'), None)
+        self.assertIsNotNone(x, out)
+        self.assertEqual((x.get('tree') or {}).get('parent'), ga['id'])

@@ -2011,8 +2011,16 @@ def dispatch_one(ev, d, to_owner=None):
             tree_kw = {}
             if d.get("need"):
                 _np, _nby = None, None
-                if ev.get("chat_type") == "group" and not ev.get("by_member"):
-                    _np, _all, _nby = br.visible_pool(ev)
+                if ev.get("chat_type") == "group":
+                    if ev.get("by_member"):
+                        ch, cid = ev.get("channel") or "", ev.get("chat_id") or tasks.origin_chat_id(ev)
+                        _all = tasks.all_tasks()
+                        _nby = {x.get("id"): x for x in _all if isinstance(x, dict)}
+                        _np = [x for x in _all if ch and cid and (tasks.same_group_task(x, ch, cid, pool=_all, by_id=_nby)
+                               or (isinstance(x.get("initiator"), dict) and x["initiator"].get("chat_type") == "group"
+                                   and x["initiator"].get("channel") == ch and x["initiator"].get("chat_id") == cid))] if ch and cid else []
+                    else:
+                        _np, _all, _nby = br.visible_pool(ev)
                 need_root, need_why = tasks.need_root_ref(d.get("need"), repo, pool=_np, by_id=_nby)
                 if not need_root: return dispatch_failed(head, need_why)
                 tree_kw["tree"] = {"parent": need_root["id"]}

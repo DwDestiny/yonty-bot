@@ -440,5 +440,5 @@ Claude 任务用的是机器的 Claude 登录态；成员或任务改用别家�
 
 - 群聊里 `tasks.py handoff --need 短名#R` 只在同群且可见的需求根里解析；别群或私聊起源走 `group_ref_denied`（`task.other_group_ref` / `task.private_origin_group`），不泄露编号和标题。群聊 `handoff` 成功后在回复里核对每个成员：同分句有归属词和成员名/别名、精确 `短名#N`（同群任务）、真实状态词（停工中、等待批准、等待原因等），缺的由 `group_handed_line` 补一行“已交给 X”。
 - 群聊里不带编号的 `tasks.py tree` 列本群可见任务树：按根及可见子节点最大 `updated` 倒序，最多 20 棵 / 1800 字；空回 `tree.group.empty`。带编号时 `need`/`tree` 的节点和 `origin`/`adds` 都经 `node_filter`/`entry_filter` 只显示本群来源；私聊无参仍回用法。
-- 成员任务里的 `need`/`tree`、主控代查的 `need`/`tree`、`/tree`、`/task info`、`/why` 进度、`/approve`、`/reject`、`/stop`、`/resume`、`cleanup`、`/undo` 都按 `visible_pool` / 同群可见性解析；`/undo` 在群里不碰私聊/他群来源的原话。
+- 成员任务里的 `need`/`tree`、主控代查的 `need`/`tree`、`/tree`、`/task info`、`/why` 进度、`/approve`、`/reject`、`/stop`、`/resume`、`/undo` 都按 `visible_pool` / 同群可见性解析；`/undo` 在群里不碰私聊/他群来源的原话。`cleanup` 权限按任务记录判（已合入的任务可按显式 `短名#N` 清理，群聊仅裸 `#N` 撞号时隐藏私聊/他群标题）。
 - 任务回报里的 `[任务指令]` 候选池用 `relay_speaker` 和 `group_visible_task`：非主人私聊回报不能操作主人或他人任务，群 A 主人回报可管同群同事任务但不能管群 B/私聊任务。

@@ -1391,7 +1391,7 @@ def failure_reason_said(result, err):
     return bool(owner) and owner in str(result or "")
 
 
-_HANDED_NEG = ("要不要", "是否", "还没", "未", "没有", "别", "不要", "should i", "not yet", "haven't", "didn't", "won't")
+_HANDED_NEG = re.compile(r"要不要|是否|还没|尚未|未交|未转|没有交|没有转|没交|没转|不要交|不要转|别交|别转|[？?]|\b(?:not|never|haven't|hasn't|didn't|won't|don't|should\s+i|whether)\b", re.I)
 
 
 def _handed_in_clause(result, item):
@@ -1406,7 +1406,7 @@ def _handed_in_clause(result, item):
         clause, term = parts[i], parts[i + 1] if i + 1 < len(parts) else ""
         if "?" in term or "？" in term: continue
         low = clause.lower()
-        if any(w in low for w in _HANDED_NEG): continue
+        if _HANDED_NEG.search(low): continue
         if any(w and w in low for w in words) and any(n in low for n in names): return True
     return False
 
@@ -1429,8 +1429,12 @@ def group_handed_finish(ev, result):
     """群聊 handoff 成功、回复却缺归属行：统一在这里补一行（deliver 在 with_retry/process 之后跑一次；空回复或 [不回] 跳过）。"""
     if not isinstance(ev, dict) or ev.get("chat_type") != "group" or not ev.get("handed_detail"): return result
     if not result or not str(result).strip() or team.SILENT.match(str(result)): return result
-    missing = group_handed_missing(result, ev.get("handed_detail") or [])
-    return ((str(result).strip() + "\n" + br.group_handed_line(missing)).strip()) if missing else result
+    done = ev.setdefault("_handed_appended", set())
+    key = lambda it: (it.get("key") or it.get("member"), it.get("ref"))
+    missing = [it for it in group_handed_missing(result, ev.get("handed_detail") or []) if key(it) not in done]
+    if not missing: return result
+    for it in missing: done.add(key(it))
+    return ((str(result).strip() + "\n" + br.group_handed_line(missing)).strip())
 
 
 def with_retry(ev, key, result, redo, follow=True):

@@ -359,7 +359,8 @@ def _box_now_impl(pid, op, req):
             nf = ef = None
             if speaker and speaker.get("chat_type") == "group":
                 _p, _b, nf, ef = tasks.group_task_filters(speaker, pool=pool, by_id=by_id)
-            ok, msg = fn({k: v for k, v in req.items() if k != "op"}, pool=seen, by_id=by_id, node_filter=nf, entry_filter=ef)
+            ok, msg = fn({k: v for k, v in req.items() if k != "op"}, pool=seen, by_id=by_id, node_filter=nf, entry_filter=ef,
+                         **(dict(speaker=speaker) if op == "need" else {}))
             return {"ok": msg} if ok else {"err": msg, "usage": isinstance(msg, tasks.Usage)}   # 用法写错：主控自己的事，不进主人必看
         ctl_by = "主控"
         if op == "skillhub":
@@ -860,7 +861,8 @@ def task_cmd(me, op, req):
         if root and cur and root.get("id") != cur.get("id") and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", ""):
             return {"err": tasks.tr("tree.need.not_root", ref=tasks.ref(root))}
         fn = tasks.need_command if op == "need" else tasks.tree_command
-        ok, msg = fn(req, t, pool=gpool, by_id=gby, node_filter=nf, entry_filter=ef)
+        ok, msg = fn(req, t, pool=gpool, by_id=gby, node_filter=nf, entry_filter=ef,
+                     **(dict(speaker=tasks.inherited_initiator(t)) if op == "need" else {}))
         return {"ok": msg} if ok else {"err": msg, "usage": isinstance(msg, tasks.Usage)}
     if (req.get("do") or "list") in READ_DO.get(op, ()):
         ok, msg = M.command(tk, op, req, {"by": shown, "project": m.get("project") or "", "write": False, "caller": m["name"]})

@@ -296,7 +296,7 @@ def task_op(t, name, req):
             root, why = tk.tree_target(req.get("task"), t, pool=gpool, by_id=gby)
             if root and cur and root["id"] != cur["id"]: raise ValueError(tk.tr("tree.cmd.task_other"))
             if req.get("do") == "close": raise ValueError(tk.tr("tree.owner_only", owner=tk.OWNER_NAME))
-        ok, msg = tk.need_command(req, task=t, pool=gpool, by_id=gby, node_filter=nf, entry_filter=ef)
+        ok, msg = tk.need_command(req, task=t, pool=gpool, by_id=gby, node_filter=nf, entry_filter=ef, speaker=tk.inherited_initiator(t))
         if not ok: raise ValueError(msg)
         return msg
     if name in tk.MEMBER_OPS: raise ValueError(T('服务没在跑，{0} 没办：这条命令要服务按任务记录认人再办，等它起来再交', name))

@@ -2146,18 +2146,20 @@ def group_entry_visible(row, speaker, root=None, kind="origin"):
         ini = clean_initiator(ini)
         return (ini.get("type") == "human" and ini.get("channel") == ch and ini.get("chat_type") == "group"
                 and (ini.get("chat_id") or origin_chat_id(ini)) == cid)
+    def _src_match(s):
+        if not isinstance(s, dict): return False
+        s_ch = s.get("channel") or ""
+        s_cid = s.get("chat_id") or origin_chat_id(s)
+        s_type = s.get("chat_type") or ("group" if s_cid and s.get("key") and ":grp:" in str(s.get("key")) else "")
+        return bool(s_ch == ch and s_cid == cid and s_type != "p2p")
     ini = clean_initiator(row.get("initiator"))
     if kind == "adds":
         return _ini_match(ini)
     src = row.get("src") if isinstance(row.get("src"), dict) else None
     if row.get("moved_from") or (src and src.get("ref") == "need-move"):
-        return _ini_match(ini)
+        return _ini_match(ini) if row.get("initiator") else _src_match(src)
     if _ini_match(ini): return True
-    if src is not None:
-        s_ch = src.get("channel") or ""
-        s_cid = src.get("chat_id") or origin_chat_id(src)
-        s_type = src.get("chat_type") or ("group" if s_cid and src.get("key") and ":grp:" in str(src.get("key")) else "")
-        if s_ch == ch and s_cid == cid and s_type != "p2p" and (not ini or _ini_match(ini)): return True
+    if _src_match(src) and (not ini or _ini_match(ini)): return True
     if not ini and not src and int(row.get("n") or 0) == 1: return True
     return False
 
@@ -3205,9 +3207,13 @@ def need_move(src, n, dst, who="", entry_filter=None):
     if row.get("void"): return "", tr("tree.move.voided", ref=ref(src), n=n)
     member = (max(_nodes_under(src)[0], key=lambda x: x.get("created") or 0, default=None) or {}).get("member")   # 原来那件根是谁在办
     text, idem = row.get("text") or "", row.get("idem") or f"move-{src['id']}-o{n}"
+    so = origin_place(src.get("origin"), src)
+    gch, gcid = so.get("channel") or "", origin_chat_id(so)
+    legacy_group_src = ({"ref": "need-move", "channel": gch, "chat_id": gcid}
+                        if not row.get("initiator") and so.get("chat_type") == "group" and gch and gcid else None)
     fresh = dst == "new"
     if fresh:
-        new = create_need_root(src.get("repo") or "", "", text, {"ref": "need-move"}, idem, src.get("requester"), src.get("origin"), "legacy", initiator=row.get("initiator"))
+        new = create_need_root(src.get("repo") or "", "", text, legacy_group_src or {"ref": "need-move"}, idem, src.get("requester"), src.get("origin"), "legacy", initiator=row.get("initiator"))
         rows, m = list((new.get("need") or {}).get("origin") or []), 1
     else:
         new = load(dst["id"]) if dst else None
@@ -3215,7 +3221,7 @@ def need_move(src, n, dst, who="", entry_filter=None):
         if new.get("status") == "closed": new = update(new["id"], status="open")
         need, rows = dict(new.get("need") or empty_need(True)), list((new.get("need") or {}).get("origin") or [])
         if any(x.get("idem") == idem for x in rows): return "", tr("tree.need.ref_bad")
-        rows.append(dict(need_origin(text, row.get("src"), idem, row.get("ts"), initiator=row.get("initiator")), n=len(rows) + 1, moved_from=f"{ref(src)} o{n}"))
+        rows.append(dict(need_origin(text, legacy_group_src or row.get("src"), idem, row.get("ts"), initiator=row.get("initiator")), n=len(rows) + 1, moved_from=f"{ref(src)} o{n}"))
         m = len(rows)
         new = update(new["id"], need=dict(need, origin=rows, origin_missing=False))
     if fresh:
@@ -3327,10 +3333,10 @@ def tree_full_text(root, pool=None, node_filter=None, entry_filter=None):
     return "\n".join(out)
 
 
-def need_command(req, task=None, pool=None, by_id=None, node_filter=None, entry_filter=None):
+def need_command(req, task=None, pool=None, by_id=None, node_filter=None, entry_filter=None, speaker=None):
     """tasks.py need 的服务端实现：brief（缺省）、close、goal、origin、list-adds、单条打印。返回 (ok, 文字)。
     在任务里不带参数：打印这个任务目录里的原件包 need.txt 全文（开工时现生成的那一份；没有就现拼）。恢复类、材料类不进这份包。
-    pool/by_id/node_filter/entry_filter：群聊等受限场景的可见池和内容过滤。"""
+    pool/by_id/node_filter/entry_filter：群聊等受限场景的可见池和内容过滤。speaker：这一轮的说话人，群聊追加原话时记来源和发起人。"""
     explicit = bool(str(req.get("task") or "").strip())
     filtered = node_filter is not None or entry_filter is not None
     if not explicit and task and str(req.get("do") or "") in ("", "brief", "show") and not req.get("entry") and not filtered:
@@ -3350,7 +3356,15 @@ def need_command(req, task=None, pool=None, by_id=None, node_filter=None, entry_
         t, e = set_need_goal(root, str(req.get("text") or ""))
         return (True, need_view(t, pool=pool, node_filter=node_filter, entry_filter=entry_filter)) if t else (False, e)
     if do == "origin":
-        t = append_need_origin(root, str(req.get("text") or ""), {"ref": "need-command"}, str(req.get("idem") or ""))
+        ini = clean_initiator(speaker) or (inherited_initiator(task) if task else {})
+        src = {"ref": "need-command"}
+        o = origin_place(task.get("origin"), task) if task else {}
+        if ini.get("chat_type") == "group" or o.get("chat_type") == "group":
+            ch = (ini.get("channel") or "") if ini.get("chat_type") == "group" else ""
+            cid = ((ini.get("chat_id") or origin_chat_id(ini)) if ini.get("chat_type") == "group" else "")
+            if not (ch and cid) and o.get("chat_type") == "group": ch, cid = o.get("channel") or "", origin_chat_id(o)
+            src.update(channel=ch, chat_id=cid)
+        t = append_need_origin(root, str(req.get("text") or ""), src, str(req.get("idem") or ""), initiator=ini)
         return (True, need_view(t, pool=pool, node_filter=node_filter, entry_filter=entry_filter)) if t else (False, tr("tree.title.empty"))
     if do == "list-adds":
         rows = [x for x in need_adds(root) if _entry_ok(entry_filter, x, "adds")]
