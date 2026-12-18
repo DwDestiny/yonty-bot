@@ -13,7 +13,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, os, re, secrets, subprocess, time
+import json, os, re, secrets, shlex, subprocess, time
 
 __all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
            "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "agents_view_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop"]
@@ -201,6 +201,19 @@ def _ex_schedread(tk, x, yes, why):
     return tk.tr("schedread.approved_owner", ref=ref, pid=pid, items=items)
 
 
+def _ex_psecret(tk, x, yes, why):
+    """项目密钥申请的执行器：批了只给主机上设值的命令，不写值、不改权限；拒了说原因；决策日志不带任何密钥值。"""
+    spec = dict((x.get("exec") or {}).get("spec") or {})
+    project, name = str(spec.get("project") or ""), str(spec.get("name") or "")
+    if yes:
+        cmd = tk.TASKS_CMD + " secret set " + shlex.quote(project) + " " + shlex.quote(name) + " --from-file " + tk.tr("psecret.ask.file_arg")
+        tk.decide("psecret", id=x["id"], project=project, name=name, allowed=True)
+        return tk.tr("psecret.ask.approved", cmd=cmd)
+    reason = why or tk.plabel("perm_choice", "deny")
+    tk.decide("psecret", id=x["id"], project=project, name=name, allowed=False, why=why)
+    return tk.tr("psecret.ask.denied", reason=reason)
+
+
 def _ex_fetchrepo(tk, x, yes, why):
     """项目外仓库的主人批准执行器（#284）：批了才解析 MR 分支并落盘；结果和失败都回进任务收件箱（恢复类，一处调用）。"""
     spec = dict((x.get("exec") or {}).get("spec") or {})
@@ -230,7 +243,7 @@ def _ex_fetchrepo(tk, x, yes, why):
 
 def perm_execs():
     return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "schedupd": _ex_schedupd,
-            "schedread": _ex_schedread, "reg": _ex_reg, "hook": _ex_hook, "fetchrepo": _ex_fetchrepo}
+            "schedread": _ex_schedread, "reg": _ex_reg, "hook": _ex_hook, "fetchrepo": _ex_fetchrepo, "psecret": _ex_psecret}
 
 
 # ---------- 发给主人 ----------

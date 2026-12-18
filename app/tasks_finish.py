@@ -323,11 +323,36 @@ def mr_cmd(t, base="", relay=False):
     return (f"cd {shlex.quote(t['repo'])} && git push -u origin {t['branch']} && " if relay and t.get("clone") else "") + T("python3 {0} mr --title '<标题>' --body-file <说明文件>", shlex.quote(os.path.abspath(tk.__file__))) + (f" --target {tg}" if tg else "") + (f" --branch {t['branch']}" if relay and t.get("clone") else "")
 
 
-def _plat_cfg():
+def _plat_cfg(project=""):
     """平台对象读的实例配置。platforms.<平台>.token / api 是新键；没写新键时沿用迁移前的两个名字的现值：
-    tasks.CODEUP_TOKEN（配置里的 tasks.codeup_token，没写是默认的 ~/.config/codeup/token）和 tasks.CODEUP_API。"""
+    tasks.CODEUP_TOKEN（配置里的 tasks.codeup_token，没写是默认的 ~/.config/codeup/token）和 tasks.CODEUP_API。
+    project 是当前任务所属项目短名，令牌由 resolve_codeup_token 单独解析后经 platform 的 token 参数传入。"""
     own = dict(((tk.CFG.get("platforms") or {}).get("codeup") or {}))
     return dict(tk.CFG, platforms=dict(tk.CFG.get("platforms") or {}, codeup=dict(own, token=own.get("token") or tk.CODEUP_TOKEN, api=own.get("api") or tk.CODEUP_API)))
+
+
+def _mr_project(cwd, task=None):
+    """当前建合并请求的任务所属项目短名：先按这棵工作树的任务算归属，再按仓库相同的任务，再按项目的仓库归属表，最后按仓库短名。"""
+    if task is None:
+        ts = tk.all_tasks()
+        task = next((x for x in ts if x.get("worktree") and tk._under(cwd, [tk._rp(x["worktree"])])), None)
+        if task is None: task = next((x for x in ts if x.get("repo") and tk._rp(x["repo"]) == cwd), None)
+    if task is not None:
+        p = tk.members.container_of_task(tk._me(), task)
+        if p: return p
+    p = tk.members.container_of_repo(tk._me(), cwd) if getattr(tk, "members", None) else ""
+    return p or tk.members.proj_of(tk._me(), cwd)
+
+
+def _mr_token(platform, project, cfg):
+    """建合并请求用的平台令牌（唯一真源）：平台有项目级密钥保留名时走 resolve_codeup_token。
+    返回 (要传给平台的 token 或 None, 来源)；项目密钥坏了以 mr.secrets_broken 停住，不回退也不打开主机令牌文件。"""
+    if not getattr(platform, "secret_name", ""): return None, "none"
+    try:
+        token, source, _rp = tk.psecrets.resolve_codeup_token(tk._me(), project, cfg=cfg, platform=platform)
+    except tk.psecrets.SecretStoreError as e:
+        raise SystemExit(tk.tr("mr.secrets_broken", why=str(e))) from e
+    return (token if token else None), source
 
 
 def _mr_public(platform, url):
@@ -512,6 +537,7 @@ def create_mr(argv, owner=False, auto=False):
     a = ap.parse_args(argv)
     body, cwd = open(tk.X(a.body_file)).read() if a.body_file else a.body, os.path.realpath(tk.X(a.repo))
     ct = next((x for x in tk.all_tasks() if x.get("clone") and tk._under(cwd, [tk._rp(x["worktree"])])), None)
+    task = ct or next((x for x in tk.all_tasks() if x.get("worktree") and tk._under(cwd, [tk._rp(x["worktree"])])), None)
     if ct: cwd = ct["repo"]; a.branch = a.branch or ct["branch"]   # 定时运行的 clone 里不跑 git，到主仓库里用拉回来的分支
     branch = a.branch or tk.git(cwd, "branch", "--show-current").stdout.strip()
     if not branch: sys.exit(T('当前不在分支上'))
@@ -531,7 +557,11 @@ def create_mr(argv, owner=False, auto=False):
     if why: raise MrRefused(why, getattr(why, "branch_hit", False))
     if platform.caps.mr_body_max_chars and len(body or title) > platform.caps.mr_body_max_chars:   # 平台有出处明确的正文上限：建之前就拒，不把平台的报错原样甩出来
         sys.exit(T('{0} 的合并请求正文最多 {1} 个字符，现在有 {2} 个，没建。把正文删短再跑；分支和已推的代码没动。', getattr(platform, "label", platform.name), platform.caps.mr_body_max_chars, len(body or title)))
-    text = platform.create_mr(url, branch, a.target, title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=_plat_cfg()).text
+    project = _mr_project(cwd, task)
+    cfg = _plat_cfg(project)
+    token, _source = _mr_token(platform, project, cfg)
+    kw = {"token": token} if token else {}
+    text = platform.create_mr(url, branch, a.target, title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=cfg, **kw).text
     return text + ("\n" + T('标题或正文里的私人信息（{0}）已换成通用写法。', T('、').join(fixed)) if fixed else "")
 
 

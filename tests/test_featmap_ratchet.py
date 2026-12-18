@@ -181,6 +181,7 @@ OPS_FEATURE_FILES = {
     'hook': 'webhook.md',
     'project': 'projects.md',
     'grant': 'grants.md',
+    'secret': 'members.md',
 }
 
 

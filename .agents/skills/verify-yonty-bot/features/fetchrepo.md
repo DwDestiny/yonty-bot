@@ -1,7 +1,7 @@
 # 任务取项目外仓库
 
 > 1.2.0 · 2026-12-15 · 维护：Yonty Bot contributors
-<!-- covers: fetchrepo, fetch-always, fetch-mr-ref, fetch-credential-boundary -->
+<!-- covers: fetchrepo, fetch-always, fetch-mr-ref, fetch-credential-boundary, psecret-fetch -->
 
 ## 子功能
 
@@ -16,6 +16,7 @@
 - 取不到时说人话：哪个合并请求、哪条分支在远端已经没有了（删了、改名了、在别人 fork 里）、或者账号没有读权限、下一步怎么办；git 原话脱敏后放在最后，地址里的用户名和令牌照旧不出现
 - 再取同一仓库是更新：服务在 `state/fetch-stage` 重新克隆，整份换进 `_ext/<仓库名>/`，不在旧副本里跑 git（任务改得动它的 git 配置）；同一个合并请求期间有新提交或强推也取到最新；取失败时旧副本原样留着
 - `_ext/` 副本落盘后去掉写权限，Write/Edit 被护栏拒；地址里的用户名和令牌不使用、不进回执和权限状态，凭据也不进任务
+- 云效（Codeup）HTTPS 取仓库与合并请求链接的令牌注入：项目密钥 `codeup_token` 优先、主机兜底（单一真源 `resolve_codeup_token`），项目没配才回退主机 `platforms.codeup.token`；只有平台声明的 HTTPS 来源和默认端口才注入，其它来源、SSH、SCP、非默认端口、带用户名密码的地址不注入；带令牌的 git 子进程清掉 `GIT_CONFIG*`、`GIT_TRACE*`、`GIT_CURL_VERBOSE`、`GIT_ASKPASS` 再只放回本次注入，令牌不进任务、回执和决策日志；项目密钥坏文件失败关闭，报 `fetch.secrets_broken`，不回退主机令牌；项目令牌认证失败明确点名项目自己的令牌并指引 `tasks.py secret set <项目> <密钥名>`，不误报成主机账号没登录
 
 ## 怎么到这里（用户的角度）
 

@@ -4,7 +4,8 @@ Input:  test_accept_flow.Inst 生成的临时实例（加载好的 bridge、task
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#313 PR2）。只看约定：盘上的权限和形状、抛的错的 code、host_token_fn 调了几次、/status 的文字。
 """
-import json, os, shutil, stat, sys, threading, unittest
+import json, os, shutil, stat, subprocess, sys, threading, types, unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -72,7 +73,8 @@ class Secrets(unittest.TestCase):
         with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, proj, "codeup_token", uid=uid)
         self.assertEqual(cm.exception.code, code)
         calls = []
-        with self.assertRaises(P.SecretStoreError): P.resolve_codeup_token(self.me, proj, lambda: calls.append(1) or "host-token", uid=uid)
+        host = types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: calls.append(1) or "host-token")
+        with self.assertRaises(P.SecretStoreError): P.resolve_codeup_token(self.me, proj, platform=host, uid=uid)
         self.assertEqual(calls, [], "项目密钥文件坏了：主机令牌文件一次都不读")
         self.assertEqual(P.get_secret(self.me, "good", "codeup_token"), "good-val")
         self.assertNotIn("good-val", str(cm.exception))
@@ -117,7 +119,7 @@ class Secrets(unittest.TestCase):
         self.assertNotEqual(P.fingerprint(self.me, "v"), fp)   # 换了盐，同值指纹不同
         self.unlink_salt(); self.salt.symlink_to("/etc/hostname")   # 读密钥不碰盐：盐坏了照常读，只有 set / fingerprint 才报
         self.assertEqual(P.get_secret(self.me, "p", "codeup_token"), "v")
-        self.assertEqual(P.resolve_codeup_token(self.me, "p", lambda: "h"), ("v", "project", "p"))
+        self.assertEqual(P.resolve_codeup_token(self.me, "p", platform=types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: "h")), ("v", "project", "p"))
         for fn in (lambda: P.fingerprint(self.me, "v"), lambda: P.set_secret(self.me, "p", "k2", "x")):
             with self.assertRaises(P.SecretStoreError) as cm: fn()
             self.assertEqual(cm.exception.code, "salt_symlink")
@@ -193,7 +195,7 @@ class Secrets(unittest.TestCase):
             self.assertIn("chmod 600 " + str(self.f("bad")), str(self.closed("bad", "too_open")))
         os.chmod(self.f("bad"), 0o400)
         self.assertEqual(self.P.get_secret(self.me, "bad", "codeup_token"), "bad-val-plain")   # 更严的照常读通
-        self.assertEqual(self.P.resolve_codeup_token(self.me, "bad", lambda: "h"), ("bad-val-plain", "project", "bad"))
+        self.assertEqual(self.P.resolve_codeup_token(self.me, "bad", platform=types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: "h")), ("bad-val-plain", "project", "bad"))
         os.chmod(self.f("bad"), 0o200)
         e = self.closed("bad", "unreadable")   # 只剩写权限：读不出（EACCES），不是没配
         self.assertIn("读不出", str(e))
@@ -227,13 +229,13 @@ class Secrets(unittest.TestCase):
 
     def test_unsafe_project_names_never_touch_the_filesystem(self):
         P, calls = self.P, []
-        host = lambda: calls.append(1) or "host-val"
+        host = types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: calls.append(1) or "host-val")
         for name in ("../x", "a/b", "", ".", "..", "a\\b", None, 5, "x\0y", "x/y/../../z"):
-            self.assertEqual(P.resolve_codeup_token(self.me, name, host), ("host-val", "host", name))
+            self.assertEqual(P.resolve_codeup_token(self.me, name, platform=host), ("host-val", "host", name))
             self.assertIsNone(P.get_secret(self.me, name, "codeup_token")); self.assertEqual(P.names(self.me, name), [])
             self.assertEqual(P.meta(self.me, name), {}); self.assertFalse(P.remove_secret(self.me, name, "k"))
         self.assertEqual(len(calls), 10); self.assertFalse((self.root.parent / "x").exists()); self.assertFalse(self.root.exists())
-        self.assertEqual(P.resolve_codeup_token(self.me, "nomade", lambda: None), (None, "", "nomade"))
+        self.assertEqual(P.resolve_codeup_token(self.me, "nomade", platform=types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: None)), ("", "none", "nomade"))
 
     # ---- 4. 并项目、撤项目 ----
     def test_merge_target_wins_and_renamed_entries(self):
@@ -442,6 +444,43 @@ class Secrets(unittest.TestCase):
         P.set_secret(self.me, "q", "codeup_token", "v")
         self.assertEqual([mode_of(x) for x in (self.root, self.d("q"), self.f("q"))], [0o700, 0o700, 0o600]); self.assertEqual(P.health(self.me), [])
 
+    def test_resolve_codeup_token_full_table_and_never_reads_salt(self):
+        """唯一真源全表：项目覆盖赢主机、项目无保留名回退主机、项目坏了/0644/软链/空值抛 SecretStoreError 且主机令牌文件 0 次打开；
+        非法项目名不查项目文件直接回退主机；全程不创建、不读取盐文件。"""
+        P, host_file = self.P, self.root.parent / "host-token"
+        host_file.write_text("host-tok\n", encoding="utf-8")
+        cfg = {"platforms": {"codeup": {"token": str(host_file)}}}
+        P.set_secret(self.me, "p", "codeup_token", "proj-tok")
+        P.set_secret(self.me, "q", "other", "x"); self.unlink_salt()
+        self.assertEqual(P.resolve_codeup_token(self.me, "p", cfg=cfg), ("proj-tok", "project", "p"))
+        self.assertFalse(self.salt.exists(), "取令牌绝不创建盐文件")
+        self.assertEqual(P.resolve_codeup_token(self.me, "q", cfg=cfg), ("host-tok", "host", "q"))
+        self.assertFalse(self.salt.exists())
+        self.assertEqual(P.resolve_codeup_token(self.me, "bad-missing", cfg={"platforms": {"codeup": {"token": str(self.root.parent / "no-file")}}}), ("", "none", "bad-missing"))
+        self.seed()
+        def bad_file(obj=None, raw=None, mode=0o600):
+            if os.path.lexists(self.d("bad")): shutil.rmtree(self.d("bad"))
+            return self.write("bad", obj, mode=mode, raw=raw)
+        def bad_link():
+            if os.path.lexists(self.d("bad")): shutil.rmtree(self.d("bad"))
+            p = bad_file(); p.unlink(); p.symlink_to(host_file)
+        def bad_mode(): return bad_file({"version": 1, "secrets": {"codeup_token": self.good()}}, mode=0o644)
+        for make, code in ((lambda: bad_file(raw="{bad"), "corrupt"), (bad_mode, "too_open"), (bad_link, "symlink"),
+                           (lambda: bad_file({"version": 1, "secrets": {"codeup_token": {"value": " ", "fp": FP}}}), "shape")):
+            make()
+            real_open = open
+            def no_host(file, *a, **k):
+                if str(file) == str(host_file): raise AssertionError("项目密钥坏了却打开了主机令牌文件")
+                return real_open(file, *a, **k)
+            with mock.patch("builtins.open", no_host), mock.patch("io.open", no_host):
+                with self.assertRaises(P.SecretStoreError) as cm: P.resolve_codeup_token(self.me, "bad", cfg=cfg)
+            self.assertEqual(cm.exception.code, code)
+        if os.path.lexists(self.d("bad")): shutil.rmtree(self.d("bad"))
+        self.seed(); self.unlink_salt()
+        with mock.patch.object(P, "_read", side_effect=AssertionError("非法短名不查项目文件")):
+            self.assertEqual(P.resolve_codeup_token(self.me, "../x", cfg=cfg), ("host-tok", "host", "../x"))
+        self.assertFalse(self.salt.exists())
+
     def test_resolve_project_follows_project_aliases(self):
         """旧短名经 members（projects.json 里的 aliases）归到新项目：写、读、元信息、取令牌、删都落在新项目的目录里，旧短名自己不建目录。"""
         P = self.P
@@ -453,7 +492,7 @@ class Secrets(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.d("old"))); self.assertEqual(mode_of(self.d("new")), 0o700)
         self.assertEqual(P.get_secret(self.me, "old", "codeup_token"), "v-old"); self.assertEqual(P.get_secret(self.me, "new", "codeup_token"), "v-old")
         self.assertEqual(P.names(self.me, "old"), ["codeup_token"]); self.assertEqual(P.meta(self.me, "old"), P.meta(self.me, "new"))
-        self.assertEqual(P.resolve_codeup_token(self.me, "old", lambda: "host"), ("v-old", "project", "new"))
+        self.assertEqual(P.resolve_codeup_token(self.me, "old", platform=types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: "host")), ("v-old", "project", "new"))
         os.chmod(self.f("new"), 0o644)
         with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "old", "codeup_token")   # 归到同一个目录：坏就是坏，不当成没配
         self.assertEqual((cm.exception.code, cm.exception.project), ("too_open", "new"))
@@ -482,6 +521,195 @@ class Secrets(unittest.TestCase):
         self.assertIn("项目 projbad 的密钥文件损坏", text); self.assertNotIn("服务正常。", text); self.assertNotIn("projbad-val-plain", text)
         os.unlink(self.f("projbad")); os.rmdir(self.d("projbad")); self.d("projbad").symlink_to(self.d("projgood"), target_is_directory=True)
         self.assertIn("项目 projbad 的密钥目录是软链接", self.e.b.status_text(self.e.ev("/status")))
+
+
+    # ---- 6. 主人 CLI 与负责人申请 ----
+    def cli(self, *args, stdin="", **env):
+        return subprocess.run([sys.executable, str(Path(self.e.inst) / "tasks.py"), *args], input=stdin, capture_output=True, text=True,
+                              env=self.e.clean_env(**env), cwd=str(self.e.inst), timeout=60)
+
+    def test_owner_cli_set_list_remove_and_rejections(self):
+        P = self.P
+        r = self.cli("secret", "set", "proj", "k1", "--note", "用于演示", stdin="VAL-PLAIN-ONE\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("已写入项目 proj 密钥 k1", r.stdout); self.assertIn("sha256:", r.stdout)
+        self.assertNotIn("VAL-PLAIN-ONE", r.stdout + r.stderr)
+        self.assertEqual(P.get_secret(self.me, "proj", "k1"), "VAL-PLAIN-ONE")
+        self.assertEqual(P.meta(self.me, "proj")["k1"]["purpose"], "用于演示")
+        r = self.cli("secret", "list", "proj")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("k1", r.stdout); self.assertIn(P.meta(self.me, "proj")["k1"]["fp"], r.stdout)
+        self.assertIn("用于演示", r.stdout); self.assertNotIn("VAL-PLAIN-ONE", r.stdout)
+        good = Path(self.e.base) / "secret-file"
+        good.write_text("VAL-FILE-TWO\n", encoding="utf-8"); good.chmod(0o600)
+        r = self.cli("secret", "set", "proj", "k2", "--from-file", str(good))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(P.get_secret(self.me, "proj", "k2"), "VAL-FILE-TWO")
+        self.assertNotIn("VAL-FILE-TWO", r.stdout + r.stderr)
+        good.chmod(0o644)
+        r = self.cli("secret", "set", "proj", "k3", "--from-file", str(good))
+        self.assertEqual(r.returncode, 1); self.assertIn("--from-file", r.stdout); self.assertFalse(P.names(self.me, "proj").count("k3"))
+        good.chmod(0o600)
+        link = Path(self.e.base) / "secret-link"; link.symlink_to(good)
+        r = self.cli("secret", "set", "proj", "k3", "--from-file", str(link))
+        self.assertEqual(r.returncode, 1); self.assertIn("--from-file", r.stdout); self.assertNotIn("k3", P.names(self.me, "proj"))
+        for args in (("secret", "set", "proj", "k3", "--value", "PLAIN-BAD"), ("secret", "set", "proj", "k3", "PLAIN-BAD")):
+            r = self.cli(*args)
+            self.assertEqual(r.returncode, 1); self.assertIn("禁止在命令行参数中传密钥值", r.stdout); self.assertNotIn("PLAIN-BAD", r.stdout)
+            self.assertNotIn("k3", P.names(self.me, "proj"))
+        r = self.cli("secret", "set", "proj", "k3", stdin="   \n")
+        self.assertEqual(r.returncode, 1); self.assertIn("密钥值不能为空", r.stdout)
+        r = self.cli("secret", "set", "proj", "k3", stdin="SHOULD-NOT-STORE", FCB_TASK_ID="1")
+        self.assertEqual(r.returncode, 1); self.assertIn("只允许主人在本机终端执行", r.stdout)
+        r = self.cli("secret", "rm", "proj", "k1")
+        self.assertEqual(r.returncode, 0, r.stdout); self.assertIn("已删除项目 proj 密钥 k1", r.stdout)
+        self.assertIsNone(P.get_secret(self.me, "proj", "k1"))
+        r = self.cli("secret", "remove", "proj", "not-there")
+        self.assertEqual(r.returncode, 1); self.assertIn("没有名为 not-there", r.stdout)
+        self.assertEqual(self.cli("secret", "remove", "proj", "k2").returncode, 0)
+        r = self.cli("secret", "list", "proj")
+        self.assertEqual(r.returncode, 0); self.assertIn("还没有项目密钥", r.stdout)
+
+    def test_help_documents_secret_command_and_args(self):
+        """ops.help_text('secret') 和总帮助里 secret 的说明及 --do/--project/--name/--why 都不是空白，也不漏 i18n: 坏键。"""
+        ops = self.tk.ops
+        def desc(text, flag):
+            line = next((x for x in text.splitlines() if x.strip().startswith(flag + "：") or x.strip().startswith(flag + ":")), "")
+            self.assertTrue(line, f"帮助缺 {flag}：{text}")
+            body = line.split("：", 1)[1] if "：" in line else line.split(":", 1)[1]
+            for tail in ("（必填）", "(required)"):
+                if body.endswith(tail): body = body[:-len(tail)]
+            return body.strip()
+        one = ops.help_text("secret")
+        self.assertTrue(one.splitlines()[1].strip(), "secret 命令主说明不能为空：" + one)
+        for flag in ("--do", "--project", "--name", "--why"):
+            self.assertTrue(desc(one, flag), f"{flag} 说明是空的：{one}")
+        self.assertNotIn("i18n:", one)
+        all_help = ops.help_text()
+        self.assertIn("tasks.py secret", all_help)
+        self.assertNotIn("i18n:", all_help)
+        for flag in ("--do", "--project", "--name", "--why"):
+            self.assertTrue(desc(all_help, flag), f"总帮助里 {flag} 说明是空的：{all_help}")
+
+    def test_unknown_project_cli_set_list_reject_and_create_nothing(self):
+        """未知项目 typo-proj：主人终端 secret set / list 都退出 1 且不创建任何目录（也不建盐）；remove 无残余目录同样拒，有残余目录仍允许清掉。"""
+        P = self.P
+        before = sorted(x.name for x in self.root.iterdir()) if self.root.exists() else []
+        r = self.cli("secret", "set", "typo-proj", "k", stdin="VAL-NOPE\n")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("没有已登记的项目 typo-proj", r.stdout); self.assertIn("/projects", r.stdout)
+        self.assertNotIn("VAL-NOPE", r.stdout + r.stderr)
+        r = self.cli("secret", "list", "typo-proj")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("没有已登记的项目 typo-proj", r.stdout)
+        r = self.cli("secret", "remove", "typo-proj", "k")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("没有已登记的项目 typo-proj", r.stdout)
+        after = sorted(x.name for x in self.root.iterdir()) if self.root.exists() else []
+        self.assertEqual(before, after); self.assertFalse(os.path.lexists(self.salt))
+        self.assertFalse(os.path.lexists(self.root / "typo-proj"))
+        P.set_secret(self.me, "typo-proj", "k", "v")   # 撤/并项目留下的残余目录仍允许清掉
+        r = self.cli("secret", "remove", "typo-proj", "k")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("已删除项目 typo-proj 密钥 k", r.stdout)
+        self.assertIsNone(P.get_secret(self.me, "typo-proj", "k"))
+
+    def test_unknown_subcommand_prints_usage_and_exits_1(self):
+        """主人终端未知子命令打印用法（含 remove|rm）并退出 1，不报“项目短名、密钥名或密钥值不合法”。"""
+        r = self.cli("secret", "frobnicate")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        out = r.stdout + r.stderr
+        self.assertIn("tasks.py secret set", out); self.assertIn("remove|rm", out)
+        self.assertNotIn("项目短名、密钥名或密钥值不合法", out)
+
+    def test_ask_requires_why_and_name_and_sends_nothing(self):
+        """secret --do ask 缺 --why（或空白）或 --name：当场拒并返回 psecret.ask.why_required，绝不发出用途为空的权限请求。"""
+        self.e.meminfo(64, 60)
+        lead_task = self.e.wake_lead()
+        perms = self.tk._mod("perms")
+        n = len(perms.load(self.tk)["reqs"])
+        for req in ({"do": "ask", "project": "proj", "name": "fresh_key"},
+                    {"do": "ask", "project": "proj", "name": "fresh_key", "why": "   "},
+                    {"do": "ask", "project": "proj", "why": "调用支付接口"},
+                    {"do": "ask", "project": "proj", "name": "   ", "why": "调用支付接口"}):
+            r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret", req)
+            self.assertIn("err", r, r); self.assertIn("必须写清 --name", r["err"])
+        self.assertEqual(len(perms.load(self.tk)["reqs"]), n, "缺 --why/--name 当场退回，不发权限请求")
+
+    def test_approved_secret_receipt_has_no_printf_or_echo(self):
+        """_ex_psecret 批准回执不含 printf/echo（不把值写在命令行参数上），给的是 --from-file 安全写法。"""
+        self.e.meminfo(64, 60)
+        lead_task = self.e.wake_lead()
+        r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret",
+                              {"do": "ask", "project": "proj", "name": "deploy_key", "why": "部署用"})
+        self.assertIn("ok", r, r); pid = "p" + r["ok"].split("（p")[-1].split("）")[0]
+        reply = self.e.b.perm_decide(pid, "once")
+        self.assertIn("批准了", reply)
+        self.assertIn("secret set proj deploy_key --from-file", reply)
+        self.assertNotIn("printf", reply); self.assertNotIn("echo ", reply)
+
+    def test_cli_help_and_missing_args_show_usage(self):
+        """主人本机 tasks.py secret：--help/-h 退出 0 并打印用法；缺参数（裸命令、list 缺项目、set/remove 缺名、--note/--from-file 缺值）退出 1 并打印用法。"""
+        marker = "tasks.py secret set"
+        for args in (("secret", "--help"), ("secret", "-h")):
+            r = self.cli(*args)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(marker, r.stdout + r.stderr)
+        for args in (("secret",), ("secret", "list"), ("secret", "set", "proj"), ("secret", "remove", "proj"),
+                     ("secret", "set", "proj", "k", "--note"), ("secret", "set", "proj", "k", "--from-file")):
+            r = self.cli(*args)
+            self.assertNotEqual(r.returncode, 0, f"{args} 应该失败：{r.stdout}{r.stderr}")
+            self.assertIn(marker, r.stdout + r.stderr, f"{args} 缺参时要打印用法")
+
+    def test_member_secret_list_ask_and_executor(self):
+        self.e.meminfo(64, 60)
+        lead_task = self.e.wake_lead()
+        P = self.P
+        P.set_secret(self.me, "proj", "pay_key", "VAL-EXISTING-9", note="支付签名")
+        r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret", {"do": "list", "project": "proj"})
+        self.assertIn("ok", r, r)
+        self.assertIn("pay_key", r["ok"]); self.assertIn("sha256:", r["ok"])
+        self.assertNotIn("VAL-EXISTING-9", r["ok"])
+        r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret",
+                              {"do": "ask", "project": "proj", "name": "fresh_key", "why": "调用支付接口"})
+        self.assertIn("ok", r, r); pid = "p" + r["ok"].split("（p")[-1].split("）")[0]
+        perms = self.tk._mod("perms")
+        req = perms.get(self.tk, pid)
+        self.assertEqual(req["status"], "pending")
+        self.assertEqual(req["kind"], "改配置"); self.assertFalse(req["can_always"]); self.assertEqual(req["subject"], "")
+        self.assertEqual(req["exec"]["type"], "psecret"); self.assertEqual(req["exec"]["ref"], "proj/fresh_key")
+        spec = req["exec"]["spec"]
+        self.assertEqual((spec["project"], spec["name"], spec["purpose"], spec["task"]), ("proj", "fresh_key", "调用支付接口", lead_task["id"]))
+        self.assertEqual(spec["who"], self.tk.members.display(self.tk.members.of_task(self.tk, lead_task)))
+        self.assertIn("调用支付接口", req["title"] + "\n".join(req["lines"]))
+        self.assertNotIn("VAL-EXISTING-9", json.dumps(req, ensure_ascii=False))
+        reply = self.e.b.perm_decide(pid, "once")
+        self.assertIn("批准了", reply); self.assertIn("secret set proj fresh_key --from-file", reply)
+        self.assertNotIn("printf", reply); self.assertNotIn("echo ", reply)
+        self.assertEqual(perms.get(self.tk, pid)["status"], "allowed")
+        self.assertNotIn("fresh_key", P.names(self.me, "proj"), "批准只给命令，不写值")
+        r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret",
+                              {"do": "ask", "project": "proj", "name": "pay_key", "why": "轮换"})
+        self.assertIn("ok", r, r); pid2 = "p" + r["ok"].split("（p")[-1].split("）")[0]
+        req2 = perms.get(self.tk, pid2)
+        self.assertIn(P.meta(self.me, "proj")["pay_key"]["fp"], "\n".join(req2["lines"]))
+        self.assertIn("更换已有密钥", "\n".join(req2["lines"]))
+        reply2 = self.e.b.perm_decide(pid2, "deny")
+        self.assertIn("主人拒绝了", reply2); self.assertEqual(perms.get(self.tk, pid2)["status"], "denied")
+        n = len(perms.load(self.tk)["reqs"])
+        for name in ("codeup_token", "api_secret", "some_token"):
+            r = self.e.b.task_cmd({"task": lead_task["id"], "type": "task"}, "secret", {"do": "ask", "project": "proj", "name": name, "why": "x"})
+            self.assertIn("err", r, r); self.assertIn("保留名", r["err"])
+        self.assertEqual(len(perms.load(self.tk)["reqs"]), n, "保留名当场退回，不发权限请求")
+        ctx = {"by": "测试", "project": "", "write": True, "notify": lambda s: None, "creator": {}}
+        ok, msg = self.tk.members.command(self.tk._me(), "member", {"do": "add", "name": "小兵", "repo": str(self.e.repo), "intro": "普通成员", "objective": "干活"}, ctx)
+        self.assertTrue(ok, msg)
+        plain = self.e.task(owner=False, member="小兵", thing="小兵-活", status="running")
+        r = self.e.b.task_cmd({"task": plain["id"], "type": "task"}, "secret", {"do": "ask", "project": "proj", "name": "fresh_key", "why": "x"})
+        self.assertIn("err", r, r); self.assertIn("主负责人", r["err"])
+        r = self.e.b.task_cmd({"task": plain["id"], "type": "task"}, "secret", {"do": "list", "project": "proj"})
+        self.assertIn("ok", r, r); self.assertNotIn("VAL-EXISTING-9", r["ok"])
+        log = (Path(self.e.inst) / "state" / "decisions.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"psecret"', log); self.assertNotIn("VAL-EXISTING-9", log)
 
 
 class English(unittest.TestCase):

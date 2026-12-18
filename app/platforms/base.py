@@ -69,7 +69,7 @@ class MergeRequest:
 MRResult = MergeRequest
 
 
-LOOKUP_WHY = ("missing", "no_access", "no_token", "offline", "bad_reply", "same_name", "timeout", "no_tool", "unknown")   # 各平台通用的原因码
+LOOKUP_WHY = ("missing", "no_access", "auth", "no_token", "offline", "bad_reply", "same_name", "timeout", "no_tool", "unknown")   # 各平台通用的原因码
 
 
 class MrLookupError(ValueError):

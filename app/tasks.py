@@ -28,7 +28,7 @@ def _T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import bisect, copy, difflib, errno, gzip, hashlib, json, logging, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, fcntl, socket, contextlib, contextvars
+import bisect, copy, difflib, errno, gzip, hashlib, json, logging, math, os, re, secrets, subprocess, sys, threading, time, uuid, shutil, shlex, platform, signal, stat, fcntl, socket, contextlib, contextvars
 
 import importlib.util, types
 
@@ -4500,7 +4500,7 @@ SOCK = os.path.join(ROOT, "state", "ident.sock")
 ON_LAUNCH = None   # bridge 设：popen 起任务时登记 runner 的进程号
 MEMBER_CMD = None   # bridge 设：成员的任务办 MEMBER_OPS 里的命令（5.0）：(任务的发送方, 操作, 请求) -> {"ok"|"err"}
 FOLLOW_PUT = None   # bridge 设：根下再起一轮时把主人原话写进新节点收件箱：(任务号, 谁, 是不是主人, 原话, 幂等键, 来源, 预算回执)。写口是 bridge_commands.task_follow_put 已登记的那一处
-MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "grant", "fetch", "chatlog")
+MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "grant", "fetch", "chatlog", "secret")
 
 def _stat(pid):
     try:
@@ -4804,6 +4804,110 @@ def attach_text(s):
     if not t: return "", tr("attach.not_found", ref=s)
     return attach_command(t)
 
+def _secret_arg_parse(rest):
+    """secret set 的参数：只收位置参数里的项目、密钥名和 --from-file/--note；--value 和多余位置参数当场拒。返回 (proj, name, from_file, note, err_key)。"""
+    if any(a == "--value" or a.startswith("--value=") for a in rest): return None, None, None, "", "psecret.cli.no_value_arg"
+    pos, from_file, note, i = [], None, "", 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--from-file":
+            if i + 1 >= len(rest): return None, None, None, "", "psecret.cli.usage"
+            from_file, i = rest[i + 1], i + 2; continue
+        if a.startswith("--from-file="): from_file, i = a.split("=", 1)[1], i + 1; continue
+        if a == "--note":
+            if i + 1 >= len(rest): return None, None, None, "", "psecret.cli.usage"
+            note, i = rest[i + 1], i + 2; continue
+        if a.startswith("--note="): note, i = a.split("=", 1)[1], i + 1; continue
+        if a.startswith("-"): return None, None, None, "", "psecret.cli.no_value_arg"
+        pos.append(a); i += 1
+    if len(pos) != 2: return None, None, None, "", "psecret.cli.no_value_arg" if len(pos) > 2 else "psecret.cli.usage"
+    return pos[0], pos[1], from_file, note, ""
+
+
+def _secret_read_file(path):
+    """严格校验 --from-file：非软链、普通文件、属主是当前用户、权限不被组/其他或执行位打开；读不出同样拒。返回 (值, 错误)。"""
+    try:
+        st = os.lstat(path)
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o177) != 0):
+            return "", tr("psecret.cli.from_file_open", path=path)
+        with open(path, encoding="utf-8") as f: return f.read().strip(), ""
+    except (OSError, UnicodeError):
+        return "", tr("psecret.cli.from_file_open", path=path)
+
+
+def _secret_project_registered(proj):
+    """项目短名是否已登记：state/projects.json 的条目，或配置里显式登记的项目（CFG["projects"] 的键或列表项）。读不出、形状不对都不算登记。"""
+    if proj in members.pload(_me()): return True
+    reg = CFG.get("projects")
+    return proj in reg if isinstance(reg, (dict, list, tuple, set)) else False
+
+
+def secret_cli(argv):
+    """tasks.py secret：主人本机终端 set/remove/list；任务/聊天回合只许交给操作表走 ask/list，set/remove 当场拒。"""
+    argv = list(argv)
+    if argv and argv[0] in ("--help", "-h"):
+        print(tr("psecret.cli.usage")); return 0
+    if os.environ.get("FCB_TASK_ID") or os.environ.get("FCB_SOCK"):
+        if argv and argv[0] in ("set", "remove", "rm"):
+            print(tr("psecret.ask.owner_only")); return 1
+        if not argv:
+            print(tr("psecret.cli.usage")); return 1
+        return op_cli("secret", argv)
+    if not argv:
+        print(tr("psecret.cli.usage")); return 1
+    if any(a == "--value" or a.startswith("--value=") for a in argv):
+        print(tr("psecret.cli.no_value_arg")); return 1
+    sub, rest = argv[0], argv[1:]
+    if sub == "set":
+        proj, name, from_file, note, err = _secret_arg_parse(rest)
+        if err:
+            if err == "psecret.cli.usage":
+                print(tr(err)); return 1
+            print(tr(err, path=rest[-1] if err == "psecret.cli.from_file_open" and rest else "")); return 1
+        rp = psecrets.resolve_project(_me(), proj)
+        if not _secret_project_registered(rp):
+            print(tr("psecret.cli.no_project", project=rp)); return 1
+        if from_file is not None:
+            value, err = _secret_read_file(from_file)
+            if err:
+                print(err); return 1
+        else:
+            value = sys.stdin.read().strip()
+        if not value:
+            print(tr("psecret.cli.stdin_empty")); return 1
+        try:
+            meta = psecrets.set_secret(_me(), rp, name, value, note=note)
+        except (ValueError, psecrets.SecretStoreError) as e:
+            print(str(e)); return 1
+        print(tr("psecret.cli.set_ok", project=rp, name=name, fp=meta.get("fp", "")))
+        return 0
+    if sub in ("remove", "rm"):
+        if len(rest) != 2:
+            print(tr("psecret.cli.usage")); return 1
+        proj, name = rest
+        rp = psecrets.resolve_project(_me(), proj)
+        if not _secret_project_registered(rp) and not os.path.lexists(psecrets._dir(_me(), rp)):
+            print(tr("psecret.cli.no_project", project=rp)); return 1
+        try:
+            ok = psecrets.remove_secret(_me(), rp, name)
+        except (ValueError, psecrets.SecretStoreError) as e:
+            print(str(e)); return 1
+        print(tr("psecret.cli.rm_ok" if ok else "psecret.cli.rm_missing", project=rp, name=name))
+        return 0 if ok else 1
+    if sub == "list":
+        if len(rest) != 1:
+            print(tr("psecret.cli.usage")); return 1
+        rp = psecrets.resolve_project(_me(), rest[0])
+        if not _secret_project_registered(rp):
+            print(tr("psecret.cli.no_project", project=rp)); return 1
+        try:
+            print(psecrets.list_text(_me(), rp))
+        except (ValueError, psecrets.SecretStoreError) as e:
+            print(str(e)); return 1
+        return 0
+    print(tr("psecret.cli.usage")); return 1
+
+
 def cli(cmd, argv):
     if cmd == "inbox":
         me = whoami()
@@ -4834,6 +4938,8 @@ def cli(cmd, argv):
     elif cmd == "docs":   # 产品说明（4.0）：本地读，不经服务
         w = [x for x in argv if not x.startswith("--")]
         print(members.docs(_me(), (argv[argv.index("--topic") + 1] if "--topic" in argv[:-1] else w[0] if w else "")))
+    elif cmd == "secret":
+        sys.exit(secret_cli(argv))
     elif cmd in ops.OPS:
         sys.exit(op_cli(cmd, argv))
     elif cmd == "upgrade":

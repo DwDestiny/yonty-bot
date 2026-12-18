@@ -245,6 +245,30 @@ class CodeupAdapterTest(unittest.TestCase):
         self.assertEqual(p.token_path({'tasks': {'codeup_token': '~/old'}}), '~/old')
         self.assertEqual(p.token_path({'tasks': {'codeup_token': '~/old'}, 'platforms': {'codeup': {'token': '~/new'}}}), '~/new')
 
+    def test_explicit_token_is_used_without_opening_token_path(self):
+        """显式 token 直接进 x-yunxiao-token 头，不打开 token_path；create_mr / mr_refs 也把它传给两次 API。"""
+        cu = platforms.get('codeup')
+        seen = []
+        class R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b'{"id": 42, "localId": 7, "sourceBranch": "f", "targetBranch": "m"}'
+        def open_url(req, timeout=None):
+            seen.append((req.get_method(), req.full_url, req.headers['X-yunxiao-token'])); return R()
+        with mock.patch.object(urllib.request, 'urlopen', open_url), mock.patch('builtins.open', side_effect=AssertionError('不该打开 token_path')):
+            cu.api('GET', 'https://x/a', token='proj-tok', token_path='/no/such/token')
+        self.assertEqual(seen[-1][2], 'proj-tok')
+        calls = []
+        def api(method, url, body=None, token_path='', token=''):
+            calls.append((method, token, token_path))
+            if method == 'GET' and '/repositories/org' in url: return {'id': 42}
+            if method == 'POST': return {'localId': 7}
+            return {'id': 42, 'sourceBranch': 'f', 'targetBranch': 'm'}
+        cu.create_mr(platforms.ref(CU_URL), 'bot/x', '', '标题', '正文', cfg={'platforms': {'codeup': {'token': '/host'}}}, api=api, token='proj-tok')
+        self.assertEqual([(t, p) for _m, t, p in calls], [('proj-tok', ''), ('proj-tok', '')])
+        calls.clear(); cu.mr_refs(cu.parse_mr_url('https://codeup.aliyun.com/org/path/repo/change/9'), cfg={'platforms': {'codeup': {'token': '/host'}}}, api=api, token='proj-tok')
+        self.assertEqual([(t, p) for _m, t, p in calls], [('proj-tok', ''), ('proj-tok', '')])
+
     def test_create_mr_uses_repository_lookup_then_change_requests(self):
         calls = []
         def api(method, url, body=None, token_path=''):
@@ -350,6 +374,7 @@ class TasksCase(unittest.TestCase):
         for d in (self.home, self.inst, self.bin, self.bin / 'decoy'): d.mkdir(parents=True)
         app = Path(platforms.__file__).resolve().parent.parent
         for f in app.glob('*.py'): shutil.copy(f, self.inst / f.name)
+        shutil.copytree(app / 'texts', self.inst / 'texts')
         os.symlink(app / 'platforms', self.inst / 'platforms')
         self.log = self.root / 'gh.log'
         self.real_git = shutil.which('git', path='/usr/bin:/bin')
@@ -486,6 +511,27 @@ class CreateMrViaPlatformTest(TasksCase):
         http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7}])
         self.t.create_mr(['--title', '只有标题', '--repo', str(self.repo), '--branch', 'bot/x-1'])
         self.assertEqual(http[1][4]['description'], '只有标题')   # 没给正文时描述就是标题
+
+    def test_codeup_project_token_wins_and_broken_project_secret_fails_closed(self):
+        """项目配了 codeup_token：建 MR 的 OpenAPI 两次请求都用项目令牌；项目密钥文件坏了停住，以 mr.secrets_broken 报错，主机令牌文件 0 次打开。"""
+        self.origin(CU_URL)
+        proj = self.t.members.proj_of(self.t._me(), str(self.repo))
+        self.t.psecrets.set_secret(self.t._me(), proj, "codeup_token", "tok-project")
+        http = self.fake_http([{'id': 42, 'defaultBranch': 'master'}, {'localId': 7, 'detailUrl': 'https://codeup.example/mr/7'}])
+        self.assertTrue(self.t.create_mr(self.mr_args()).startswith('草稿合并请求 !7'))
+        self.assertEqual(sorted({row[2] for row in http}), ['tok-project'])
+        path = Path(str(self.t.ROOT)) if hasattr(self.t, 'ROOT') else None
+        sec = Path(self.inst) / 'state' / 'project-secrets' / proj / 'secrets.json'
+        os.chmod(sec, 0o644)
+        host_file = self.tok['tok-default']
+        real_open = open
+        def no_host(file, *a, **kw):
+            if str(file) == str(host_file): raise AssertionError('项目密钥坏了却打开了主机令牌文件')
+            return real_open(file, *a, **kw)
+        with mock.patch('builtins.open', no_host), mock.patch('io.open', no_host):
+            with self.assertRaises(SystemExit) as c: self.t.create_mr(self.mr_args())
+        self.assertIn('建不了合并请求', str(c.exception.code))
+        self.assertIn('0644', str(c.exception.code))
 
     def test_codeup_token_file_platforms_key_then_tasks_key_then_default(self):
         self.origin(CU_URL)

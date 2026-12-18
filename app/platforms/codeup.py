@@ -79,8 +79,8 @@ class CodeupPlatform(Platform):
         ref = self.parse_remote("https://codeup.aliyun.com/" + m.group(1).strip("/"))
         return MRLink(repo=ref, number=m.group(2), url=text.split("?", 1)[0].split("#", 1)[0]) if ref else None
 
-    def mr_refs(self, link, run=None, cfg=None, api=None):
-        """经云效 OpenAPI 取源分支和目标分支。先按路径查仓库号，再 GET changeRequests/<localId>。
+    def mr_refs(self, link, run=None, cfg=None, api=None, token=None):
+        """经云效 OpenAPI 取源分支和目标分支。先按路径查仓库号，再 GET changeRequests/<localId>。token 非空时用它（项目令牌），否则读 token_path。
         查不到时抛 MrLookupError（是 ValueError）：接口的 HTTP 错误按状态码认原因，令牌文件没有或读不了、网络不通各认各的；
         平台原话只带接口回的正文，不带异常原文（令牌文件的路径在里头）。接口的 SystemExit 到这里为止，不往取仓库的路上漏。"""
         if isinstance(link, str): link = self.parse_mr_url(link)
@@ -93,11 +93,17 @@ class CodeupPlatform(Platform):
         def get(path):
             """一次接口调用。接口的 SystemExit（HTTP 错误）到这里为止：按状态码认原因、只带接口回的正文；不往取仓库的路上漏。
             别的错不带异常原文（令牌文件的路径在里头）：网络不通、回的不是 JSON 各认各的，认不出的归 unknown。"""
-            try: return call("GET", path, token_path=token_path)
-            except SystemExit as e: raise MrLookupError(_http_why(getattr(e, "status", "")), getattr(e, "detail", "")) from None
+            kw = {"token": token} if token else {"token_path": token_path}
+            try: return call("GET", path, **kw)
+            except SystemExit as e:
+                why, detail = _http_why(getattr(e, "status", "")), getattr(e, "detail", "")
+                if token and (why == "no_access" or re.search(r"invalid[ _-]?token", str(detail), re.I)):
+                    raise MrLookupError("auth", detail) from None
+                raise MrLookupError(why, detail) from None
             except OSError as e:   # 令牌文件没有或读不了是 no_token；其余（URLError、超时、连接断开）是网络不通。都不带异常原文
-                token = os.path.expanduser(token_path)
-                raise MrLookupError("offline" if os.path.isfile(token) and os.access(token, os.R_OK) else "no_token") from e
+                if token: raise MrLookupError("offline") from e
+                tok_path = os.path.expanduser(token_path)
+                raise MrLookupError("offline" if os.path.isfile(tok_path) and os.access(tok_path, os.R_OK) else "no_token") from e
             except ValueError as e: raise MrLookupError("bad_reply") from e
             except Exception: raise MrLookupError("unknown") from None
 
@@ -126,8 +132,9 @@ class CodeupPlatform(Platform):
         token = self.token_path(cfg)
         return [os.path.dirname(token)] if token == DEFAULT_TOKEN else [token]
 
-    def api(self, method, url, body=None, token_path=""):
-        tok = open(os.path.expanduser(token_path or DEFAULT_TOKEN), encoding="utf-8").read().strip()
+    def api(self, method, url, body=None, token_path="", token=""):
+        """调云效 OpenAPI。token 非空时直接用它（项目令牌）；否则才打开 token_path（主机令牌文件）。"""
+        tok = token.strip() if token else open(os.path.expanduser(token_path or DEFAULT_TOKEN), encoding="utf-8").read().strip()
         req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"x-yunxiao-token": tok, "Content-Type": "application/json"})
         try:
@@ -136,15 +143,16 @@ class CodeupPlatform(Platform):
             detail = e.read().decode(errors="replace")[:300]
             raise CodeupApiError(e.code, detail)
 
-    def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None, api=None):
-        """建草稿合并请求：先 GET repository（拿仓库编号和默认分支），再 POST changeRequests。run、cwd 是调用方给所有平台的，这里用不着。"""
+    def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None, api=None, token=None):
+        """建草稿合并请求：先 GET repository（拿仓库编号和默认分支），再 POST changeRequests。run、cwd 是调用方给所有平台的，这里用不着。
+        token 非空时两次请求都用它（项目令牌），否则按 token_path 读主机令牌。"""
         ref = self.ensure_ref(repo)
         org = ref.path.split("/", 1)[0]
         call = api or self.api
         base = self.api_base(cfg)
         token_path = self.token_path(cfg)
-        data = call("GET", base + "/" + org + "/repositories/" + urllib.parse.quote(ref.path, safe=""),
-                    token_path=token_path)
+        kw = {"token": token} if token else {"token_path": token_path}
+        data = call("GET", base + "/" + org + "/repositories/" + urllib.parse.quote(ref.path, safe=""), **kw)
         rid = data.get("id")
         if not rid: raise SystemExit(tr("zh", "platform.codeup.repo_not_found"))
         target = target or data.get("defaultBranch") or "main"
@@ -152,7 +160,7 @@ class CodeupPlatform(Platform):
         result = call("POST", base + "/" + org + "/repositories/" + str(rid) + "/changeRequests",
                       {"title": title, "description": body or title, "sourceBranch": source, "targetBranch": target,
                        "sourceProjectId": rid, "targetProjectId": rid, "workInProgress": bool(draft)},
-                      token_path=token_path)
+                      **kw)
         local, url = result.get("localId"), result.get("detailUrl") or ""   # 回执照命令行原来的印法：缺号印 None、缺地址印空行
         text = tr("zh", "platform.codeup.mr_created", number=local, source=source, target=target, url=url)
         return MergeRequest(platform=self.name, repo=ref, source=source, target=target, title=title,
