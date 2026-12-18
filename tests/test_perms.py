@@ -112,6 +112,58 @@ class SlashPrivacyTest(Base):
         t = self.e.task(chat='oc_g', chat_type='group')
         self.assertNotRegex(self.answer(f'/task {self.t.ref(t)}'), r'移步私聊|请移步')
 
+    def test_bare_and_malformed_approve_reject_print_usage(self):
+        """/approve、/reject 缺编号或参数不合法：task_command 当场回用法，不返回 None 掉给主控，也不泄露任务；
+        中英文、主人/非主人、私聊/群聊一个口径。"""
+        bad = ('/approve', '/reject', '/approve bad', '/approve p', '/approve p1', '/reject foo', '/approve a b',
+               '/approve\nbad', '/reject\nbad', '/approve\u3000bad', '/reject\u3000bad')
+        other = A.Inst(self, cfg_patch=lambda c: c.update(language='en'))
+        for lang, e in (('zh', self.e), ('en', other)):
+            secret = e.task(title='不能让外人看到的任务标题', status='pending')
+            for sender in (OWNER, MATE):
+                for chat_type in ('p2p', 'group'):
+                    for text in bad:
+                        with self.subTest(lang=lang, owner=sender == OWNER, chat_type=chat_type, text=text):
+                            ev = e.ev(text, sender=sender, chat='oc_p' if chat_type == 'p2p' else 'oc_g', chat_type=chat_type)
+                            out = e.b.task_command(ev)
+                            cmd = text.split()[0]
+                            want = (f'用法：{e.b.BT}{cmd} 短名#N{e.b.BT}' if lang == 'zh'
+                                    else f'Usage: {e.b.BT}{cmd} short-name#N{e.b.BT}')
+                            self.assertEqual(out, want, f'{text} 应回用法')
+                            self.assertNotIn('不能让外人看到的任务标题', out or '')
+                            self.assertNotIn(e.t.ref(secret), out or '')
+            self.assertEqual(e.t.load(secret['id'])['status'], 'pending', '回用法不碰任务状态')
+            for text in ('/approved', '/rejected'):
+                with self.subTest(lang=lang, text=text):
+                    out = e.b.task_command(e.ev(text, sender=OWNER, chat='oc_p', chat_type='p2p'))
+                    self.assertNotIn('用法', out or '', f'{text} 不该当成 /approve 或 /reject 回用法')
+                    self.assertNotIn('Usage', out or '', f'{text} 不该当成 /approve 或 /reject 回用法')
+
+    def test_valid_approve_forms_keep_original_handling(self):
+        """合法的 /approve 短名#N、g1、m1 仍走原逻辑：不变成用法提示，任务照批、非主人仍被拒；私聊起源任务在群里仍隔离。"""
+        t = self.e.task(owner=False, status='pending', title='等批任务')
+        out = self.b.task_command(self.e.ev(f'/approve {self.t.ref(t)}'))
+        self.assertNotIn('用法', out)
+        self.assertIn('排上了', out)
+        self.assertEqual(self.t.load(t['id'])['status'], 'approved')
+        t2 = self.e.task(owner=True, status='pending', title='同事不能批')
+        out = self.b.task_command(self.e.ev(f'/approve {self.t.ref(t2)}', sender=MATE))
+        self.assertIn('只有主人能批', out)
+        self.assertEqual(self.t.load(t2['id'])['status'], 'pending')
+        t3 = self.e.task(owner=False, status='pending', title='不做的任务')
+        out = self.b.task_command(self.e.ev(f'/reject {self.t.ref(t3)}'))
+        self.assertIn('不做了', out)
+        self.assertEqual(self.t.load(t3['id'])['status'], 'rejected')
+        for text, want in (('/approve g1', '没有读权限申请 g1'), ('/approve m1', '没有 m1 这条申请')):
+            with self.subTest(text=text):
+                out = self.b.task_command(self.e.ev(text))
+                self.assertNotIn('用法', out)
+                self.assertIn(want, out)
+        t4 = self.e.task(owner=True, chat='oc_p', chat_type='p2p', status='pending', title='私聊里派的')
+        out = self.b.task_command(self.e.ev(f'/approve {self.t.ref(t4)}', chat='oc_g', chat_type='group'))
+        self.assertIn('私聊里看', out)
+        self.assertEqual(self.t.load(t4['id'])['status'], 'pending')
+
 
 class FingerprintTest(Base):
     def test_unicode_nfc_and_integer_floats_normalize(self):

@@ -11,6 +11,9 @@ Pos:    Yonty Bot 的生成器
 """
 import difflib, fcntl, importlib.util, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile
 
+if len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help"):
+    print(__doc__.strip()); sys.exit(0)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = os.path.join(ROOT, "app")
 VERSION = open(os.path.join(ROOT, "VERSION"), encoding="utf-8").read().strip()
