@@ -2195,13 +2195,16 @@ def _heredoc_free_safe(text):
     s = _hook_failclosed.heredoc_free(text)
     if "<<" not in s: return s
     lines = s.split("\n")
-    drop = set()
+    drop, cut = set(), {}
     for line, body, closed, at, literal in _stdin_heredocs(s):
         if not closed: continue
         kinds, err = _stdin_program_kinds_checked(*line)
         if err or kinds: continue   # 切不开、或正文是交给程序跑的：不剥，照旧留在文字里判
         if not literal and any(ch in body for ch in "$`"): continue
         drop.update(at)
+        op = at.start - 1   # 开在命令替换里的连操作符一起去掉：正文没了还留着 <<EOF，后面的 shell 词法会把它认成没收尾的替换
+        if _subst_heredoc_line(*line) and lines[op].startswith(line[0]) and lines[op].endswith(line[1]) and _HEREDOC_OP.fullmatch(lines[op][len(line[0]):len(lines[op]) - len(line[1])]): cut[op] = line[0] + line[1]
+    for i, t in cut.items(): lines[i] = t
     return "\n".join(x for i, x in enumerate(lines) if i not in drop) if drop else s
 def _analyze_shell_text(text, st, home, target, rx, hits, depth=0, uncertain=False):
     if depth > 12: raise ValueError("shell text is nested too deeply")
