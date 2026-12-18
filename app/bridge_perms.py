@@ -209,7 +209,14 @@ def _ex_psecret(tk, x, yes, why):
         cmd = tk.TASKS_CMD + " secret set " + shlex.quote(project) + " " + shlex.quote(name) + " --from-file " + tk.tr("psecret.ask.file_arg")
         tk.decide("psecret", id=x["id"], project=project, name=name, allowed=True)
         return tk.tr("psecret.ask.approved", cmd=cmd)
-    reason = why or tk.plabel("perm_choice", "deny")
+    # 主人选择/超时传进来的 why 是内部协议词，按当前实例语言归一后再给人看：
+    # 英文实例里 perms.decide 传的是“主人Deny”，超时传的是中文“超时自动拒绝”，都不能原样漏进回执。
+    if why == "超时自动拒绝" or why == tk.plabel("perm", "timeout_auto_deny", "zh"):
+        reason = tk.plabel("perm", "timeout_auto_deny")
+    elif not why or why.startswith("主人"):
+        reason = tk.plabel("perm_choice", "deny")
+    else:
+        reason = why
     tk.decide("psecret", id=x["id"], project=project, name=name, allowed=False, why=why)
     return tk.tr("psecret.ask.denied", reason=reason)
 
