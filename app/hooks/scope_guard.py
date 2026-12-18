@@ -346,6 +346,20 @@ def _instance_private(p, inst, read=False):
         return True
     return False
 
+def _instance_private_literal(p, inst):
+    """按词面路径判（不解软链）是不是落在实例的私密名字下。实例目录下的 .env、config.json、state、logs、project-secrets、hooks
+    是指向实例外的软链时，_instance_private 按解开的落点判就不在实例里了；读它等于读实例外，照实例边界拦。releases/current 不在这里：
+    实例根下的同名软链本来就指向实例里，脚本豁免照旧按真实路径判。"""
+    if not inst: return False
+    q = os.path.normpath(os.path.abspath(str(p or "")))
+    inside = lambda x: x == q or q.startswith(x.rstrip(os.sep) + os.sep)   # 只比词面前缀：名字本身是指向实例外的软链时 under 会把它解开
+    for root in {os.path.abspath(inst), _real(inst)}:
+        if inside(root): break
+    else: return False
+    base = os.path.basename(q)
+    if base == ".env" or base.startswith(".env."): return True
+    return any(inside(os.path.join(root, n)) for n in ("config.json", "state", "logs", "project-secrets", "hooks"))
+
 def _instance_release_script(p, inst):
     """真实路径是不是在实例的 releases/ 或 current/ 下（解释器第一个脚本位置只豁免这里的脚本，不豁免配置、状态、凭据这些实例敏感路径）。"""
     if not inst: return False
@@ -1105,7 +1119,14 @@ def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect
                 if p:
                     own_output = own_output or _own_claude_output(p, home)
                     _mark_resolved(hits, p, home, target, read=read, collect=collect, instance_ok=instance_ok, boundary_only=boundary_only)
+                # 实例里的私密名字是指向实例外的软链时，上面按解开的落点判就漏了：按词面再判一遍，不给脚本豁免。
+                if read and not boundary_only and _instance_private_literal(os.path.join(base, _literal_home(s, home)), hits.get("_instance_root")):
+                    hits["instance_path"] = True
             if read and text_hit and not own_output and not boundary_only: hits["credentials"] = True
+def _literal_home(s, home):
+    """路径文字里的 ~ 换成家目录，其余照词面（不解软链）。"""
+    if s == "~": return home
+    return os.path.join(home, s[2:].lstrip("/")) if s.startswith("~/") else s
 def _in_claude_projects(p, home):
     root = _real(os.path.join(home, ".claude", "projects"))
     q = _real(str(p or ""))
@@ -3304,6 +3325,7 @@ def instance_policy():
     if not paths: return shell_hits
     read = cap in ("fs.read.file", "fs.search.content", "fs.search.path") or tool in ("Read", "Grep", "Glob", "LS")
     if any(private_shape(p, cfg, inst, read) for p in paths): block(tr("scope.instance_path"))
+    if read and any(_instance_private_literal(p, inst) for p in literal_paths(cwd)): block(tr("scope.instance_path"))   # 实例里的私密名字是指向实例外的软链：paths 已解开软链，按原样路径拦
     if not read and any(in_cred_dir(p) for p in literal_paths(cwd)): block(tr("scope.instance_path"))   # 技能常是软链：落点在外面，写的还是智能体以后照做的说明
     if cap in WRITE_CAPS or tool in WRITE:
         if fetch_ext_hit(cwd): block(tr("scope.fetch_ext_write"))

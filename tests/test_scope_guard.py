@@ -1083,7 +1083,7 @@ print(json.dumps(out))
         linked.mkdir(exist_ok=True); (linked / "tasks.py").symlink_to(ROOT / "app" / "tasks.py")
         (linked / "config.json").write_bytes(self.original_config)
         for x in os.listdir(self.inst):                                        # 钩子要的其余文件照原实例
-            if x not in ("tasks.py", "config.json", "state") and not (linked / x).exists(): (linked / x).symlink_to(self.inst / x)
+            if x not in ("tasks.py", "config.json", "state", ".env") and not (linked / x).exists(): (linked / x).symlink_to(self.inst / x)
         for root in (self.inst, linked):
             (root / "state").mkdir(exist_ok=True); (root / "state" / "x").write_text("x\n", encoding="utf-8")
             (root / ".env").write_text("K=1\n", encoding="utf-8")
@@ -1091,18 +1091,38 @@ print(json.dumps(out))
         rows = [(self.inst, shadow / "tasks.py", {}), (linked, linked / "tasks.py", {"FCB_CONFIG": str(linked / "config.json")})]
         for root, script, env in rows:
             for who in ({"FCB_TASK_ID": "7"}, {"FCB_SCHEDULE": "1"}):
-                env.update(who)
+                run_env = dict(env, **who)                               # 不动 rows 里的 env：定时任务那轮不带上一轮的任务号
                 q = lambda p: shlex.quote(str(p))
                 for cmd in ["python3 " + q(script) + x for x in (" handback --task a#1", " handover --task a#1", " member", " need", " help")] + ["bash " + q(skill / "run.sh")]:
                     with self.subTest(root=str(root), who=who, cmd=cmd):
-                        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=env)
+                        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=run_env)
                         self.assertEqual(rc, 0, out[-500:])
                 for cmd in ("python3 " + q(root / ".env"), "sh " + q(root / "config.json"), "bash -x " + q(root / "config.json"),
                             "python3 " + q(root / "state" / "x"), "bash ~/.ssh/id_rsa", "bash -n ~/.config/foo"):
                     with self.subTest(root=str(root), who=who, cmd=cmd):
-                        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=env)
+                        rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=run_env)
                         self.assertEqual(rc, 2, out[-500:])
                         self.assertNotIn("member --do set", out, "实例敏感路径和凭据不给申请命令")
+
+    def test_instance_private_symlink_outside_denied(self):
+        """实例目录下的 .env、config.json 是指向实例外的软链时，按词面拦在实例边界内：解开软链后落点不在实例里，
+        只按真实路径判会放行。python3/sh 拿它当脚本、cat 读它、Read 读它都 rc=2，不给申请命令。"""
+        outside = self.work / "linked-outside"; outside.mkdir(exist_ok=True)
+        (outside / "secret.txt").write_text("K=1\n", encoding="utf-8"); (outside / "cfg.json").write_bytes(self.original_config)
+        linked = self.work / "linked-out-inst"; linked.mkdir(exist_ok=True)
+        for x in os.listdir(self.inst):                                        # 钩子要的其余文件照原实例
+            if x not in ("tasks.py", "config.json", "state", ".env") and not (linked / x).exists(): (linked / x).symlink_to(self.inst / x)
+        (linked / ".env").symlink_to(outside / "secret.txt"); (linked / "config.json").symlink_to(outside / "cfg.json")
+        env = {"FCB_CONFIG": str(linked / "config.json")}
+        for name in (".env", "config.json"):
+            q = shlex.quote(str(linked / name))
+            for cmd in ("python3 " + q, "sh " + q, "cat " + q):
+                with self.subTest(cmd=cmd):
+                    rc, out = self.call("claude", "Bash", {"command": cmd}, scope="exec", env_extra=env)
+                    self.assertEqual(rc, 2, out[-500:]); self.assertNotIn("member --do set", out)
+            with self.subTest(read=name):
+                rc, out = self.call("claude", "Read", {"file_path": str(linked / name)}, scope="exec", env_extra=env)
+                self.assertEqual(rc, 2, out[-500:]); self.assertNotIn("member --do set", out)
 
     def test_shell_ls_boundary_only_and_optional_value_options(self):
         """ls/find/tree 只收读边界：带范围成员项目外路径拦并给申请命令；--color/--hyperlink 不吞下一词；
