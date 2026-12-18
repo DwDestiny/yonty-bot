@@ -1020,6 +1020,26 @@ class ScheduleReadWidenTest(InstBase):
         sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
         self.assertEqual(json.loads(sp.read_text(encoding='utf-8')).get('repo'), str(self.e.repo))
 
+    def test_old_schedule_scope_missing_repo_backfills_frozen_scope(self):
+        """升级前旧格式 schedules/<sid>/scope.json 缺 repo：fire 冻结本轮范围时补上 repo，任务从非仓库 cwd 也能读项目主仓库文件。"""
+        sc = self.make_sched(name='旧格式缺仓库')
+        sp = self.e.inst / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        obj = json.loads(sp.read_text(encoding='utf-8'))
+        obj.pop('repo', None)
+        sp.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
+        t = self.fire_task(sc)
+        frozen = json.loads(Path(t['scope']).read_text(encoding='utf-8'))
+        self.assertEqual(frozen.get('repo'), str(self.e.repo))
+        self.assertEqual(json.loads(sp.read_text(encoding='utf-8')).get('repo'), str(self.e.repo))
+        work = self.e.inst / 'work'; work.mkdir(exist_ok=True)
+        repo_file = self.e.repo / 'a.txt'
+        env = self.e.clean_env(FCB_SCOPE=t['scope'], FCB_TASK_ID=str(t['id']), FCB_SCHEDULE=sc['ref'])
+        data = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
+                'tool_input': {'command': 'cat ' + shlex.quote(str(repo_file))}, 'cwd': str(work)}
+        r = subprocess.run([sys.executable, str(self.e.inst / 'hooks' / 'scope_guard.py')], input=json.dumps(data),
+                           capture_output=True, text=True, env=env, cwd=str(work), timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def structured_guard_matrix(self, t, sc, member=''):
         """真实冻结范围：项目外 Read/Grep/Bash cat 都 exit 2 并各写一条 outbox guard_denied；仓库内 Read/Grep 放行。"""
         self.M.perm_round_start(self.tk, t['id'])
