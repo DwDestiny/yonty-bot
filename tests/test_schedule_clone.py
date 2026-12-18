@@ -180,6 +180,40 @@ class CloneTest(unittest.TestCase):
         self.assertNotIn('team-hooks', blob)
         self.assertNotIn(str(outside), blob)
 
+    def set_global_hooks_path(self, value):
+        cfg = self.e.base / 'global-hooks.gitconfig'
+        self.assertEqual(git(self.repo, 'config', '--file', str(cfg), 'core.hooksPath', value).returncode, 0)
+        old = os.environ.get('GIT_CONFIG_GLOBAL')
+        os.environ['GIT_CONFIG_GLOBAL'] = str(cfg)
+        self.addCleanup(lambda: os.environ.__setitem__('GIT_CONFIG_GLOBAL', old) if old is not None else os.environ.pop('GIT_CONFIG_GLOBAL', None))
+
+    def test_global_hooks_path_outside_repo_reports_only_global_hook_name(self):
+        """仅全局配置 core.hooksPath 指向仓库外目录：只报全局目录里的 pre-commit，不误报 .git/hooks，也不泄露外部父目录。"""
+        outside = self.e.work / 'top-secret-global-parent' / 'team-hooks'
+        self.executable_hook(outside, 'pre-commit')
+        self.executable_hook(self.repo, '.git/hooks/commit-msg')
+        self.set_global_hooks_path(str(outside))
+        self.commit()
+        ev = self.done_event()
+        blob = ev['text'] + ev.get('note', '')
+        self.assertIn('pre-commit', blob)
+        self.assertIn('没有在 clone 里执行', blob)
+        self.assertNotIn('.git/hooks/pre-commit', blob)
+        self.assertNotIn('commit-msg', blob)
+        self.assertNotIn('top-secret-global-parent', blob)
+        self.assertNotIn('team-hooks', blob)
+        self.assertNotIn(str(outside), blob)
+
+    def test_global_hooks_path_dev_null_suppresses_default_hooks(self):
+        """仅全局配置 core.hooksPath=/dev/null 时，仓库默认 .git/hooks/pre-commit 可执行也不触发提醒。"""
+        self.executable_hook(self.repo, '.git/hooks/pre-commit')
+        self.set_global_hooks_path('/dev/null')
+        self.commit()
+        ev = self.done_event()
+        blob = ev['text'] + ev.get('note', '')
+        self.assertNotIn('没有在 clone 里执行', blob)
+        self.assertNotIn('提交钩子', blob)
+
     def test_hook_reminder_is_english_on_english_instance(self):
         """英文实例（language=en）：提醒为纯英文、无汉字，占位符内容一致。"""
         e = Inst(self, cfg_patch=lambda c: c.update(language='en'))
