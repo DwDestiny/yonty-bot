@@ -1354,7 +1354,10 @@ def task_command(ev):
         return br.team_view()
     m = br.APPROVE_RE.match(text)
     if m: return br.task_approve(ev, m.group(1) == br.APPROVE_CMD, m.group(2))
-    if text in tuple(tasks.present.approval_cmd(v) for v in ("approve", "reject")): return T('用法：{0}{1} 短名#N{2}', br.BT, text, br.BT)
+    for v in ("approve", "reject"):
+        tok = tasks.present.approval_cmd(v)
+        if text == tok or (text.startswith(tok) and len(text) > len(tok) and text[len(tok)].isspace()):
+            return T('用法：{0}{1} 短名#N{2}', br.BT, tok, br.BT)
     m = br.FOLLOW_RE.match(text)
     if m and owner:   # 主人的话直接转给任务；没有这个任务（议题号、“问题#3”）就照常交给聊天，不吞
         t, cands = tasks.resolve(m.group(1), tasks.all_tasks())

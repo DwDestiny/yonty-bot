@@ -162,6 +162,21 @@ class CheckTest(Base):
         shutil.rmtree(self.inst); r = self.run_()
         self.assertNotEqual(r.returncode, 0); self.assertNotIn('Traceback', r.stderr); self.assertFalse(self.inst.exists())
 
+    def test_help_flag_prints_usage_without_touching_disk(self):
+        """--help / -h：打印用法退出 0，不把参数当实例目录，也不新建或改动任何文件；无参数仍退出非 0 并带用法。"""
+        before = tree(self.d)
+        for flag in ('--help', '-h'):
+            with self.subTest(flag=flag):
+                r = subprocess.run([sys.executable, str(SCAFFOLD), flag], capture_output=True, text=True, env=self.env(), timeout=60)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn('scaffold.py', r.stdout)
+                self.assertIn('用法', r.stdout)
+                self.assertEqual(tree(self.d), before, '看用法不该动任何文件')
+        r = subprocess.run([sys.executable, str(SCAFFOLD)], capture_output=True, text=True, env=self.env(), timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('scaffold.py', r.stdout + r.stderr)
+        self.assertIn('用法', r.stdout + r.stderr)
+
     def test_broken_meta(self):
         self.ok(); (self.inst / 'yonty-bot.json').write_text('{'); self.assertIn('yonty-bot.json', self.fails())
 
