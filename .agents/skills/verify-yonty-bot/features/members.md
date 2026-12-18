@@ -6,7 +6,8 @@
 ## 子功能
 
 - `tasks.py member --do add`：建成员，写名字、介绍、行为目标、项目、Agent、模型、权限和上级
-- 单文件项目密钥存储 `state/project-secrets/<项目短名>/secrets.json`（目录 `0700`、文件 `0600`、脱敏指纹 `sha256`、坏文件失败关闭；更新持 `projects.json` 跨进程锁原子换入，`psecrets.py` 纳进实例锁定代码清单、`claude-settings.json` 等实例文件写保护）；`/status` 的 `project-secrets` 健康体检列出根目录或项目密钥文件损坏的项目、原因和修法（零明文值）
+- 单文件项目密钥存储 `state/project-secrets/<项目短名>/secrets.json`（目录 `0700`、文件 `0600`、脱敏指纹 `sha256`、坏文件失败关闭；更新持 `projects.json` 跨进程锁原子换入，`psecrets.py` 纳进实例锁定代码清单、`claude-settings.json` 等实例文件写保护）；`state/project-secrets` 根目录是软链接、非目录、权限过宽或属主不符时全入口失败关闭（只停坏项目、不回退主机令牌），`/status` 的 `project-secrets` 健康体检列出根目录或项目密钥文件损坏的项目、原因和修法（含 `chmod 700` / `chown`，零明文值）
+- 读边界失败关闭与沙箱放行：带范围成员的 shell 命令超过 40000 字节、解析异常、待判读路径超过 256 条溢出时一律按拒绝处理并给申请指引；`ls` / `find` / `tree` 的路径参数（含 `--color`、`--hyperlink` 等吞词选项和 shell `$PWD` 展开）纳入读边界判定；经软链接读实例私密路径拦下；纯文本 `$(cat <<'EOF')` 放行，执行型 `$(python3 <<'EOF')` 拦下；`agy` / `Devin` 定时任务与已放行的纯 `tasks.py` 服务子命令免入 `--tmpfs <inst>` 沙箱
 - `tasks.py secret --do list`：在岗成员查自己所属项目的密钥元信息（名字、指纹、更新时间、说明；零明文值）
 - `tasks.py secret --do ask --name 密钥名 --why 用途`：项目主负责人申请新密钥或更换已有密钥，发主人“改配置”权限请求（不带值、不给“总是允许”）；保留名（`codeup_token`、`api_secret` 等）当场退回，不请主人批；批准后回主机上 `secret set` 的命令，值只由主人在主机终端设
 - `tasks.py secret set/remove/list`：主人本机终端设、删、列项目密钥（`set` 值走标准输入或 0600 `--from-file`，禁止命令行传值；任务或聊天回合里 `set` / `remove` 一律拒；值不经 IM 和任务通道）

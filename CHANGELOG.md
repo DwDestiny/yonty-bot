@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.2.0 · 2026-12-18 · 维护：Yonty Bot contributors
+> 6.2.1 · 2026-12-18 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,19 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.2.1] - 2026-12-18
+
+这一版集中修三处小问题：生成脚本的 `--help`、审批命令带非法参数时的用法回执、独立 clone 交回时的提交钩子提醒；同时补齐成员密钥命令帮助。升级不用等任务跑完，没有人工步骤。
+
+### 修复
+- `scripts/scaffold.py --help`（也认 `-h`）现在打印用法并以退出码 0 退出，不触碰实例目录和 `config.json`；不带参数仍按原有错误退出。
+- `/approve`、`/reject` 后面无论用空格、Tab、换行还是全角空格分隔，只要参数不合法就当场回用法提示，不再交给主控模型；`/approved` 这类前缀词、合法审批和非主人/群聊权限边界不受影响。
+- 独立 clone 交回时的提交钩子提醒改为看主仓库生效的提交钩子配置（含全局和系统 `core.hooksPath` 以及 `.git/hooks/`）：只设全局配置时不再误报成仓库内钩子，仓库外目录只报钩子名、不泄露路径，全局配成 `/dev/null` 时不再误报默认钩子。
+- `tasks.py secret` 的帮助补上成员任务内 `tasks.py secret --do list`、`tasks.py secret --do ask` 和 `tasks.py help secret` 的用法。
+
+### 变更
+- 功能地图对账改为直接从代码现算权限请求执行器与验证工具 `ctl event --kind` 的选项，相关功能地图和文档同步补齐。
 
 ## [6.2.0] - 2026-12-18
 
