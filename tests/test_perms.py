@@ -7,6 +7,7 @@ Pos:    tests/ 下按功能放的测试
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -1414,3 +1415,44 @@ class LateDenyTest(Base):
         allow = self.owner(f'/allow {pid}')
         self.assertIn('已拒绝', allow)
         self.assertEqual(self.t.load(t['id'])['status'], 'rejected')
+
+
+class PsecretDenyI18nTest(unittest.TestCase):
+    """项目密钥申请的主人拒绝/超时自动拒绝回执按实例语言归一：英文不漏中文协议词，中文不把“主人”重复两遍。"""
+
+    CJK = re.compile(r'[㐀-䶿一-鿿豈-﫿]')
+
+    def receipts(self, lang):
+        """同一套申请走两次拒绝：perms.decide 的主人拒绝，和 perms.tick 的超时自动拒绝。"""
+        e = A.Inst(self, cfg_patch=lambda c: c.update(language=lang))
+        e.meminfo(64, 60)
+        lead = e.wake_lead()
+        tk, P = e.t, e.t._mod('perms')
+        out = []
+        for name in ('deny_key', 'timeout_key'):
+            r = e.b.task_cmd({'task': lead['id'], 'type': 'task'}, 'secret',
+                             {'do': 'ask', 'project': 'proj', 'name': name, 'why': 'deploy'})
+            self.assertIn('ok', r, r)
+            pid = re.search(r'\bp(\d+)\b', r['ok']).group()
+            if name == 'deny_key':
+                out.append(e.b.perm_decide(pid, 'deny'))
+            else:
+                P.tick(tk, e.b.perm_execs(), now=time.time() + 10 ** 6)
+                x = P.get(tk, pid)
+                self.assertEqual(x['status'], 'expired')
+                out.append(x['result'])
+        return out
+
+    def test_en_deny_and_timeout_are_english(self):
+        deny, timeout = self.receipts('en')
+        self.assertIn('Denied by the owner: deny', deny)
+        self.assertIn('automatic denial on timeout', timeout)
+        for got in (deny, timeout):
+            self.assertFalse(self.CJK.search(got), got)
+            self.assertNotIn('主人', got)
+
+    def test_zh_deny_and_timeout_do_not_repeat_owner(self):
+        deny, timeout = self.receipts('zh')
+        self.assertIn('主人拒绝了：拒绝', deny)
+        self.assertNotIn('主人拒绝了：主人拒绝', deny)
+        self.assertIn('主人拒绝了：超时自动拒绝', timeout)
