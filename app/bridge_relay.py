@@ -17,7 +17,7 @@ import json, re, shlex, time
 br: object   # bridge.py 加载本模块前放进来
 tasks, team = br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "cancel_notes", "ctl_redo", "ctl_reassign", "ctl_deps", "origin_key", "origin_chat", "relay_prompt", "note_briefed", "relay_ev", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
+__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "cancel_notes", "ctl_redo", "ctl_reassign", "ctl_deps", "origin_key", "origin_chat", "relay_prompt", "note_briefed", "relay_ev", "relay_speaker", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
 
 
 def split_taskcmds(text):
@@ -69,8 +69,8 @@ def ctl_said(bad):
     return "\n".join(T('（') + tasks.sentence_body(br.ctl_human(x)) + T('。') + T('）') for x in bad)
 
 
-def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None, group=False):
-    """执行命令交来的管任务记录（task、drop-plan），返回 (剩下的文字, 没办成的说明)。pool：这一轮能管的任务；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）；group：说明会发进群，撞号时不列私聊里派的。"""
+def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None, group=False, ev=None):
+    """执行命令交来的管任务记录（task、drop-plan），返回 (剩下的文字, 没办成的说明)。pool：这一轮能管的任务；told：取消要不要告诉派活人；own：主人的话（同事那边不许动验证闸门）；group：说明会发进群，撞号时不列私聊里派的；ev：说话的群/人，撞号列候选时按它筛。"""
     if not text or not any((team.rec_of(l) or {}).get("op") in ("task", "drop-plan") for l in text.split("\n")): return text, []
     keep, bad, n = [], [], 0
     for l in text.split("\n"):
@@ -87,7 +87,7 @@ def apply_ctl(text, pool, who, idem="", told=True, own=False, done=None, group=F
         n += 1
         if what == "改验证" and not own: bad.append(T('[改验证] {0}：', s) + br.owner_refusal(tasks.tr("owner.change_verify"), "do") + T('，没办')); continue
         t, cands = tasks.resolve(s, pool)
-        if not t: bad.append(f"[{what}] {s}" + T('：') + (br.ambiguous(s, cands, group) if len(cands) > 1 else T('不归这边管')) + T('，没办')); continue
+        if not t: bad.append(f"[{what}] {s}" + T('：') + (br.ambiguous(s, cands, group, ev=ev) if len(cands) > 1 else T('不归这边管')) + T('，没办')); continue
         key = f"{idem}:c{n}" if idem else ""
         if key and key in (t.get("ctl_seen") or []): continue   # 这一轮是重送，办过了
         dk = (what, t["id"], arg)
@@ -358,7 +358,15 @@ def relay_ev(t):
     """主控这一轮按派活人的身份跑：派活人、会话都按原来的。"""
     r, o = t["requester"], tasks.origin_place(t.get("origin"), t)
     return {"channel": br.channels.name_in(o), "chat_id": br.origin_chat(o), "chat_type": o["chat_type"], "message_id": o.get("message_id", ""),
-            "sender_id": r["id"], "sender_name": r["name"], "thread_id": o.get("thread_id"), "root_id": o.get("root_id")}
+            "sender_id": r["id"], "sender_name": r["name"], "thread_id": o.get("thread_id"), "root_id": o.get("root_id"),
+            **({"feishu_app": o["feishu_app"]} if o.get("feishu_app") else {})}
+
+
+def relay_speaker(t, owner):
+    """任务回报这一轮的说话人（发起人形状）：按派活人身份和会话，供可见性判断走统一口径。"""
+    rev = br.relay_ev(t)
+    return {"type": "human", "channel": rev["channel"], "id": rev["sender_id"], "name": rev["sender_name"], "owner": bool(owner),
+            "chat_type": rev["chat_type"], "chat_id": rev["chat_id"], **({"feishu_app": rev["feishu_app"]} if rev.get("feishu_app") else {})}
 
 
 # ---------- 5.0 回程：成员的话原样往上交，主控只收抄送 ----------
@@ -505,14 +513,18 @@ def relay_post(t, idx, text):
 def relay_followups(t, text, who=None, hop=None, idem=None, cli=False):
     """主控回复里的 [任务指令] 短名#N 内容：转给任务接着跑。只能指挥派活人能指挥的任务，每个任务有上限。
     idem：这一轮的幂等键，同一轮重跑（529、服务重启）再出一次同一条指令不转两次。cli 见 turn_directives。"""
-    owner, group = bool(t["requester"].get("owner")) and not cli, not br.private_origin_task(t)
-    pool = [x for x in tasks.indexed_tasks() if x["requester"].get("id") == t["requester"].get("id") or owner] if not cli else [t]   # 回报线程不在一轮里：用内存索引保持“全部任务”语义，不逐件读终态任务
-    text, bad = br.apply_ctl(text, [] if cli else pool, who or ('主控（替' + t['requester']['name'] + '）'), idem or "", told=bool(who), own=owner, group=group)
+    owner = bool(t["requester"].get("owner")) and not cli
+    rs = br.relay_speaker(t, owner)
+    group = not br.private_origin_task(t)
+    raw_pool = tasks.indexed_tasks()   # 回报线程不在一轮里：用内存索引保持“全部任务”语义，不逐件读终态任务
+    by_id = {x.get("id"): x for x in raw_pool if isinstance(x, dict)}
+    pool = [x for x in raw_pool if br.group_visible_task(x, rs, pool=raw_pool, by_id=by_id)] if not cli else [t]
+    text, bad = br.apply_ctl(text, [] if cli else pool, who or ('主控（替' + t['requester']['name'] + '）'), idem or "", told=bool(who), own=owner, group=group, ev=rs)
     if bad: text += "\n\n" + br.ctl_said(bad)
     count = {}
     def apply(s, body):
         x, cands = tasks.resolve(s, pool)
-        if not x: return T('（{0}没转。）', br.ambiguous(s, cands, group)) if len(cands) > 1 else T('（{0} 不归这边管，没转。）', s)
+        if not x: return T('（{0}没转。）', br.ambiguous(s, cands, group, ev=rs)) if len(cands) > 1 else T('（{0} 不归这边管，没转。）', s)
         n, tid = tasks.ref(x), x["id"]
         key = br.idem_key(idem, tid, count, body)
         if tasks.inbox_seen(tid, key):

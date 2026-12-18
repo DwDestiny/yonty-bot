@@ -238,6 +238,20 @@ class MenuEventTest(MenuBase):
         self.menu('members', eid='same'); self.menu('members', eid='same'); self.menu('nope'); self.menu('', eid='x')
         self.assertEqual(len(self.sent_cards()), 1); self.assertEqual(self.sent_texts(), [])
 
+    def test_menu_tasks_reads_task_pool_once(self):
+        """飞书菜单任务卡 O(N)：menu_tasks 只读一次全部任务，按可见池筛，不逐件重扫。"""
+        self.cards_ready()
+        for i in range(15):
+            self.e.task(title=f'菜单活{i}', owner=False, chat='oc_m', member='Max', thing='主线')
+        orig = self.t.all_tasks; calls = []
+        def wrapped(*a, **k):
+            calls.append(1); return orig(*a, **k)
+        self.t.all_tasks = wrapped
+        ch = self.b.channels.get('feishu')
+        got = ch.menu_tasks(MATE)
+        self.assertEqual(len(got), 15)
+        self.assertEqual(len(calls), 1, '菜单卡只读一遍任务池')
+
     def test_stranger_only_gets_own_tasks(self):
         self.cards_ready()
         self.e.task(title='主人的秘密活', member='Max', thing='主线')

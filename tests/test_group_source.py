@@ -555,12 +555,102 @@ class GroupSourceTest(Base):
         self.assertNotIn(GIVE, out, f'撤回的那句不进 chatlog：{out}')
 
 
+    # ---------- grpboard63：群聊 handoff 回执、无参 tree、可见池 ----------
+    def _gtask(self, chat, chat_type, **kw):
+        o = {'channel': 'fake', 'chat_id': chat, 'chat_type': chat_type, 'message_id': 'om_' + str(len(self.records()) + 1), 'key': ('grp:' if chat_type == 'group' else 'p2p:') + chat}
+        if chat_type == 'group': o['key'] = 'fake:grp:' + chat
+        return self.e.task(origin=o, **kw)
+
+    def test_group_handover_receipt_appends_missing_ref_and_status(self):
+        """群聊 handoff 成功：主控回复只说“已交给 负责人”缺编号，服务核对后补一行含成员、编号和状态的归属行。"""
+        self.script([('已交给 负责人', [self.handoff()])])
+        n0 = len(self.fake.outbox())
+        self.say('om_receipt', '请审查 MR', '小王', OWNER)
+        out = '\n'.join(str(r.get('text')) for r in self.fake.outbox()[n0:] if r.get('op') not in ('thinking_on', 'thinking_off'))
+        root = self.one_root(); node = self.kids(root['id'])[0]
+        line = self.b.group_handed_line([{'member': '负责人', 'names': ['负责人'], 'ref': self.t.ref(node), 'status_text': self.b._handed_status_text(node) if hasattr(self.b, '_handed_status_text') else ''}])
+        self.assertIn('已交给', out)
+        self.assertIn(self.t.ref(node), out)
+        self.assertIn('已交给', line)
+
+    def test_group_tree_without_ref_lists_same_group_visible_trees_only(self):
+        here = self._gtask(G, 'group', owner=True, status='done', title='本群任务树')
+        other = self._gtask(G2, 'group', owner=True, status='done', title='他群秘密树')
+        ev = {'channel': 'fake', 'sender_id': OWNER, 'sender_name': '小王', 'chat_type': 'group', 'chat_id': G}
+        out = self.b.group_tree_text(ev)
+        self.assertIn('本群任务树', out); self.assertIn(self.t.ref(here), out)
+        self.assertNotIn('他群秘密树', out); self.assertNotIn(self.t.ref(other), out)
+        empty = self.b.group_tree_text({'channel': 'fake', 'sender_id': OWNER, 'sender_name': '小王', 'chat_type': 'group', 'chat_id': 'oc_empty'})
+        self.assertEqual(empty, self.t.tr('tree.group.empty'))
+
+    def test_group_entry_visible_mixed_sources_and_member_filters(self):
+        ev = {'channel': 'fake', 'sender_id': OWNER, 'sender_name': '小王', 'chat_type': 'group', 'chat_id': G}
+        same = self.t.human_initiator(channel='fake', id=OWNER, name='小王', owner=True, chat_type='group', chat_id=G)
+        priv = self.t.human_initiator(channel='fake', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        self.assertTrue(self.b.group_entry_visible({'initiator': same, 'text': 'a'}, ev, kind='adds'))
+        self.assertFalse(self.b.group_entry_visible({'initiator': priv, 'text': 'b'}, ev, kind='adds'))
+        self.assertTrue(self.b.group_entry_visible({'n': 1, 'src': {}, 'text': '老根首条'}, ev, root={'id': 1}))
+        self.assertFalse(self.b.group_entry_visible({'n': 2, 'src': {}, 'text': '老根第二条'}, ev, root={'id': 1}))
+        self.assertFalse(self.b.group_entry_visible({'n': 1, 'src': {'channel': 'fake', 'chat_id': 'oc_p', 'chat_type': 'p2p'}, 'text': '私聊来源'}, ev))
+        self.assertTrue(self.b.group_entry_visible({'n': 1, 'src': {'channel': 'fake', 'chat_id': G, 'chat_type': 'group'}, 'text': '本群来源'}, ev))
+        self.assertFalse(self.b.group_entry_visible({'n': 1, 'src': {'channel': 'fake', 'chat_id': G, 'chat_type': 'group'}, 'initiator': priv, 'text': '异源'}, ev))
+
+    def test_group_a_without_root_never_injects_group_b_or_private_task(self):
+        ev_a = {'channel': 'fake', 'sender_id': OWNER, 'sender_name': '小王', 'chat_type': 'group', 'chat_id': G}
+        gb = self._gtask(G2, 'group', owner=True, status='running')
+        priv = self._gtask('oc_p', 'p2p', owner=True, status='running')
+        ga = self._gtask(G, 'group', owner=True, status='running')
+        seen, pool, by_id = self.b.visible_pool(ev_a)
+        self.assertIn(ga['id'], [x['id'] for x in seen])
+        self.assertNotIn(gb['id'], [x['id'] for x in seen]); self.assertNotIn(priv['id'], [x['id'] for x in seen])
+        ini = self.t.human_initiator(channel='fake', id=OWNER, name='小王', owner=True, chat_type='group', chat_id=G)
+        self.assertFalse(self.t.round_open_to(gb, ini, pool=pool, by_id=by_id))
+        self.assertFalse(self.t.round_open_to(priv, ini, pool=pool, by_id=by_id))
+        self.assertTrue(self.t.round_open_to(ga, ini, pool=pool, by_id=by_id))
+
+    def test_bare_number_across_groups_picks_visible_same_group_task(self):
+        old = self._gtask(G, 'group', owner=True, status='done', title='本群旧活')
+        other = self._gtask(G2, 'group', owner=True, status='running', title='他群活')
+        # 两个不同项目同号：只看本群可见池时不会被他群活跃任务抢走
+        self.t.update(old['id'], _touch=False, num=7); self.t.update(other['id'], _touch=False, num=7)
+        ev_a = {'channel': 'fake', 'sender_id': OWNER, 'sender_name': '小王', 'chat_type': 'group', 'chat_id': G}
+        seen, pool, by_id = self.b.visible_pool(ev_a)
+        t, cands = self.t.resolve('#7', seen)
+        self.assertEqual((t or {}).get('id'), old['id'])
+        self.assertEqual(self.b.group_ref_denied('#999', ev_a, seen, pool, by_id), '')
+        self.t.update(other['id'], _touch=False, num=8)
+        other = self.t.load(other['id'])
+        seen2, pool2, by2 = self.b.visible_pool(ev_a)
+        self.assertEqual(self.b.group_ref_denied(self.t.ref(other), ev_a, seen2, pool2, by2), self.t.tr('task.other_group_ref'))
+
+    def test_mixed_source_need_and_tree_only_show_group_entries(self):
+        same = self.t.human_initiator(channel='fake', id=OWNER, name='小王', owner=True, chat_type='group', chat_id=G)
+        priv = self.t.human_initiator(channel='fake', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        root = self.t.create_need_root(str(self.e.repo), '混合根', '本群原话', {'channel': 'fake', 'chat_id': G, 'chat_type': 'group', 'message_id': 'om1'}, initiator=same,
+                                      origin={'channel': 'fake', 'chat_id': G, 'chat_type': 'group', 'message_id': 'om1', 'key': 'fake:grp:' + G})
+        self.t.append_need_origin(root, '私聊原话SECRET', {'channel': 'fake', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om2'}, initiator=priv)
+        root = self.t.load(root['id'])
+        node = self._gtask(G, 'group', owner=True, status='running', tree={'root': root['id'], 'parent': root['id']}, title='子活', initiator=same)
+        self.t.inbox_add(node['id'], '小王', True, '本群追加', cls=self.t.NEED_CLS, initiator=same)
+        self.t.inbox_add(node['id'], '小王', True, '私聊追加SECRET', cls=self.t.NEED_CLS, initiator=priv)
+        ev = {'channel': 'fake', 'sender_id': OWNER, 'sender_name': '小王', 'chat_type': 'group', 'chat_id': G}
+        seen, pool, by_id = self.b.visible_pool(ev)
+        gp = self.t.same_group_pool(ev, pool=pool, by_id=by_id)
+        gby = {x['id']: x for x in gp}
+        p, b, nf, ef = self.t.group_task_filters(ev, pool=gp, by_id=gby)
+        ok, msg = self.t.need_command({'task': self.t.ref(root)}, pool=p, by_id=b, node_filter=nf, entry_filter=ef)
+        self.assertTrue(ok, msg)
+        self.assertIn('本群原话', msg); self.assertNotIn('私聊原话SECRET', msg)
+        ft = self.t.tree_full_text(root, pool=p, node_filter=nf, entry_filter=ef)
+        self.assertIn('本群追加', ft); self.assertNotIn('私聊追加SECRET', ft)
+
 class EnglishGroupBase(Base):
     """英文实例（假 IM）底座。"""
 
     def cfg_patch(self, cfg):
         super().cfg_patch(cfg)
         cfg.update(language='en', owner_name='Boss')
+
 
 
 class EnglishNeedPackageTest(EnglishGroupBase):

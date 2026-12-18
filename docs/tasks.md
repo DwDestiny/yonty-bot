@@ -435,3 +435,10 @@ Claude 任务用的是机器的 Claude 登录态；成员或任务改用别家�
 ## 飞书任务同步
 
 `feishu_tasks.enabled` 打开后，`feishu_tasks.py` 把主人私聊派的活同步成飞书任务：一个方案一条，不在方案里的一个任务一条，机器人负责、主人关注。状态、步骤、进展、结论、时间和自定义字段（子任务也写）都由服务照任务状态写，不走模型；做完服务勾掉。主人在飞书任务里指派给机器人，等于私聊派活；只接主人建的、没有别人参与、不在清单里（机器人看得到的）的任务，评论只认主人的。每条任务往来源私聊发一行带标题的任务链接（会进会话侧栏的“任务”；卡片、会话成员都进不去，2026-11-24 实测），只发一次，进度看侧栏里的任务。在飞书自动给智能体建的清单“智能体负责的”里，一个项目一个分组；要机器人身份的 `task:tasklist:write`，没有就只是不分组。第一次打开时，以前结束的活补成已完成的任务，按项目各发一条清单。另可配 `feishu_tasks.board: {"base": 多维表格 token, "table": 表 ID}`，服务把每个任务写成表里一行（字段见 `bridge.board_rows`），仪表盘的图表由多维表格自己算。主人勾掉的不再重建；勾掉不等于取消，要停写 `/task cancel`。
+
+## 群聊里的任务可见与回执（grpboard63）
+
+- 群聊里 `tasks.py handoff --need 短名#R` 只在同群且可见的需求根里解析；别群或私聊起源走 `group_ref_denied`（`task.other_group_ref` / `task.private_origin_group`），不泄露编号和标题。群聊 `handoff` 成功后在回复里核对每个成员：同分句有归属词和成员名/别名、精确 `短名#N`（同群任务）、真实状态词（停工中、等待批准、等待原因等），缺的由 `group_handed_line` 补一行“已交给 X”。
+- 群聊里不带编号的 `tasks.py tree` 列本群可见任务树：按根及可见子节点最大 `updated` 倒序，最多 20 棵 / 1800 字；空回 `tree.group.empty`。带编号时 `need`/`tree` 的节点和 `origin`/`adds` 都经 `node_filter`/`entry_filter` 只显示本群来源；私聊无参仍回用法。
+- 成员任务里的 `need`/`tree`、主控代查的 `need`/`tree`、`/tree`、`/task info`、`/why` 进度、`/approve`、`/reject`、`/stop`、`/resume`、`cleanup`、`/undo` 都按 `visible_pool` / 同群可见性解析；`/undo` 在群里不碰私聊/他群来源的原话。
+- 任务回报里的 `[任务指令]` 候选池用 `relay_speaker` 和 `group_visible_task`：非主人私聊回报不能操作主人或他人任务，群 A 主人回报可管同群同事任务但不能管群 B/私聊任务。

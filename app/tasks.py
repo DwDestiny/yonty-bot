@@ -207,9 +207,14 @@ def round_initiator(t):
     return clean_initiator((t or {}).get("initiator")) or _requester_initiator(t or {})
 
 
-def round_open_to(t, initiator):
-    """这一轮收不收这个真人的直达话：一轮只有一个发起人；主人谁起的轮都能插话，非发起人另起一轮。非真人（回报、服务留言）不受这条限制。"""
+def round_open_to(t, initiator, pool=None, by_id=None):
+    """这一轮收不收这个真人的直达话：一轮只有一个发起人；主人谁起的轮都能插话，非发起人另起一轮。非真人（回报、服务留言）不受这条限制。
+    群聊里的轮次还要同群：发起人、任务和所在需求根都在同一个群，跨群/私聊的轮次不收。"""
     init = clean_initiator(initiator)
+    if init.get("type") == "human" and init.get("chat_type") == "group":
+        ch = init.get("channel") or ""
+        cid = init.get("chat_id") or origin_chat_id(init)
+        if not same_group_task(t, ch, cid, pool=pool, by_id=by_id): return False
     if init.get("type") != "human" or init.get("owner"): return True
     return same_human(round_initiator(t), init)
 
@@ -2097,12 +2102,113 @@ def is_need_root(t):
     return bool(isinstance(t, dict) and t.get("kind") == NEED_KIND and (t.get("tree") or {}).get("parent") is None)
 
 
-def root_task(t, pool=None):
+def root_task(t, pool=None, by_id=None):
     if not t: return None
     rid = (t.get("tree") or {}).get("root")
     if not rid: return None
+    if by_id is not None:
+        x = by_id.get(rid)
+        if x is not None: return x
+        return load(rid)
     pool = all_tasks() if pool is None else pool
     return next((x for x in pool if x.get("id") == rid), None) or load(rid)
+
+
+def origin_chat_id(o):
+    """来源记录的聊天 ID：优先 chat_id，缺时从会话键 p2p/grp 段取（和 bridge_relay.origin_chat 同口径，tasks 底层纯原语不导入 bridge）。"""
+    o = o if isinstance(o, dict) else {}
+    if o.get("chat_id"): return o["chat_id"]
+    _ch, ps = _key_parts(o.get("key") or "")
+    return ps[1] if len(ps) > 1 and ps[0] in ("p2p", "grp") else ""
+
+
+def _origin_group(o):
+    o = origin_place(o)
+    return (o.get("channel") or "", origin_chat_id(o)) if o.get("chat_type") == "group" else ("", "")
+def _group_speaker(ev_or_task):
+    """从事件或任务记录取群位置：返回 (channel, chat_id)，不是群或缺字段给 ("", "")。"""
+    x = ev_or_task if isinstance(ev_or_task, dict) else {}
+    if isinstance(x.get("origin"), dict):
+        o = origin_place(x.get("origin"), x)
+        return (o.get("channel") or "", origin_chat_id(o)) if o.get("chat_type") == "group" else ("", "")
+    return x.get("channel") or "", x.get("chat_id") or origin_chat_id(x)
+
+
+def group_entry_visible(row, speaker, root=None, kind="origin"):
+    """群聊里每一条原话/追加给不给这句群消息看（严格失败关闭）：渠道或聊天号空一律 False。
+    adds 只认发起人在本群的；origin 遇 moved_from/need-move 只认本群发起人；普通原话认本群发起人、
+    同群 src 且没有异源 initiator、或历史老根首条 n==1；其余一律 False。"""
+    if not isinstance(row, dict) or not isinstance(speaker, dict) or speaker.get("chat_type") != "group": return False
+    ch = speaker.get("channel") or ""
+    cid = speaker.get("chat_id") or origin_chat_id(speaker)
+    if not ch or not cid: return False
+    def _ini_match(ini):
+        ini = clean_initiator(ini)
+        return (ini.get("type") == "human" and ini.get("channel") == ch and ini.get("chat_type") == "group"
+                and (ini.get("chat_id") or origin_chat_id(ini)) == cid)
+    ini = clean_initiator(row.get("initiator"))
+    if kind == "adds":
+        return _ini_match(ini)
+    src = row.get("src") if isinstance(row.get("src"), dict) else None
+    if row.get("moved_from") or (src and src.get("ref") == "need-move"):
+        return _ini_match(ini)
+    if _ini_match(ini): return True
+    if src is not None:
+        s_ch = src.get("channel") or ""
+        s_cid = src.get("chat_id") or origin_chat_id(src)
+        s_type = src.get("chat_type") or ("group" if s_cid and src.get("key") and ":grp:" in str(src.get("key")) else "")
+        if s_ch == ch and s_cid == cid and s_type != "p2p" and (not ini or _ini_match(ini)): return True
+    if not ini and not src and int(row.get("n") or 0) == 1: return True
+    return False
+
+
+def group_task_filters(ev_or_task, pool=None, by_id=None):
+    """群聊任务读口用的 (pool, by_id, node_filter, entry_filter)；不是群返回 (pool, by_id, None, None)。"""
+    x = ev_or_task if isinstance(ev_or_task, dict) else {}
+    pool = all_tasks() if pool is None else pool
+    if by_id is None: by_id = {t.get("id"): t for t in pool if isinstance(t, dict)}
+    if isinstance(x.get("origin"), dict):
+        o = origin_place(x.get("origin"), x)
+        if o.get("chat_type") != "group": return pool, by_id, None, None
+        ch, cid = o.get("channel") or "", origin_chat_id(o)
+        speaker = {"type": "human", "channel": ch, "chat_type": "group", "chat_id": cid}
+    else:
+        if x.get("chat_type") != "group": return pool, by_id, None, None
+        ch, cid = x.get("channel") or "", x.get("chat_id") or origin_chat_id(x)
+        speaker = dict(x, chat_type="group")
+    if not ch or not cid: return pool, by_id, None, None
+    nf = lambda t: same_group_task(t, ch, cid, pool=pool, by_id=by_id)
+    ef = lambda row, kind="origin": group_entry_visible(row, speaker, kind=kind)
+    return pool, by_id, nf, ef
+
+
+
+
+def same_group_task(t, ch, cid, pool=None, by_id=None):
+    """任务 t 和它所在的根都属于群里 (ch, cid)：严格失败关闭，渠道或聊天号空、根找不到、任一方不是同群都给 False。"""
+    if not isinstance(t, dict) or not ch or not cid: return False
+    root = root_task(t, pool=pool, by_id=by_id)
+    if not isinstance(root, dict): return False
+    for x in (t, root):
+        o = origin_place(x.get("origin"), x)
+        if o.get("chat_type") != "group" or o.get("channel") != ch or origin_chat_id(o) != cid: return False
+    return True
+
+
+def same_group_pool(ev_or_task, pool=None, by_id=None):
+    """单遍过滤出同群的非私聊任务列表：事件给 channel/chat_id/key，任务记录给 origin。"""
+    x = ev_or_task if isinstance(ev_or_task, dict) else {}
+    if isinstance(x.get("origin"), dict):
+        o = origin_place(x.get("origin"), x)
+        ch, cid = (o.get("channel") or "", origin_chat_id(o)) if o.get("chat_type") == "group" else ("", "")
+    else:
+        if x.get("chat_type") != "group": return []
+        ch = x.get("channel") or ""
+        cid = x.get("chat_id") or origin_chat_id(x)
+    pool = all_tasks() if pool is None else pool
+    if by_id is None: by_id = {t.get("id"): t for t in pool if isinstance(t, dict)}
+    if not ch or not cid: return []
+    return [t for t in pool if same_group_task(t, ch, cid, pool=pool, by_id=by_id)]
 
 
 def _requester_initiator(t):
@@ -2181,11 +2287,22 @@ def node_title(t):
     return tr("tree.untitled", kind=tr("tree.need.kind")) if is_need_root(t) else tr("tree.view.untitled_work")
 
 
-def tree_text(root, pool=None):
-    """一棵树的纯文字视图：根一行，下面按父子缩进；状态只是展示，不改树的结构。"""
+def _node_ok(f, t):
+    return True if f is None else bool(f(t))
+
+
+def _entry_ok(f, row, kind):
+    if f is None: return True
+    try: return bool(f(row, kind=kind))
+    except TypeError: return bool(f(row))
+
+
+def tree_text(root, pool=None, node_filter=None, entry_filter=None):
+    """一棵树的纯文字视图：根一行，下面按父子缩进；状态只是展示，不改树的结构。node_filter 过滤不可见节点。"""
     if not root: return ""
     pool = all_tasks() if pool is None else pool
-    nodes = [x for x in tree_nodes(root["id"], pool) if not x.get("superseded_by")]   # 被顶替的旧尝试不算当前节点：折叠进顶替它的那一行
+    nodes = [x for x in tree_nodes(root["id"], pool) if not x.get("superseded_by") and _node_ok(node_filter, x)]   # 被顶替的旧尝试不算当前节点：折叠进顶替它的那一行
+    if not _node_ok(node_filter, root): return ""
     kids = {}
     for x in nodes:
         if x["id"] != root["id"]: kids.setdefault((x.get("tree") or {}).get("parent"), []).append(x)
@@ -2194,6 +2311,7 @@ def tree_text(root, pool=None):
         st = LABEL.get(x.get("status"), x.get("status") or "")
         out.append("  " * indent + f"{ref(x)} {st} · {node_title(x)}")
         for y in attempts_of(x, pool):   # 旧尝试一行一个：编号加结论，原话、追加、报告都还在它的记录里
+            if not _node_ok(node_filter, y): continue
             out.append("  " * indent + tr("tree.view.prior_attempt", ref=ref(y), text=_prior_of(y).get("head") or tr("tree.view.no_report")))
         for y in sorted(kids.get(x["id"], []), key=lambda z: (z.get("created") or 0, z.get("id") or 0)): one(y, indent + 1)
     one(root, 0)
@@ -2239,26 +2357,27 @@ def _chain_path(node, pool):
     return out[::-1]
 
 
-def need_view(root, pool=None, node=None):
+def need_view(root, pool=None, node=None, node_filter=None, entry_filter=None):
     """需求根的完整查看：目标、树现在的节点、主人原话、补充和当时的项目规矩清单。缺原话就明说缺。
     node：看的是根下某个工作节点时，沿途（根到它）每个祖先和它自己的 adds 都列出来，各带去向和来路；不看节点时取最近的一个当前工作节点。
-    只读 need.origin 和 adds：恢复类、材料类的收件箱条目不在这里，授权材料不随全貌扩散。"""
+    只读 need.origin 和 adds：恢复类、材料类的收件箱条目不在这里，授权材料不随全貌扩散。node_filter/entry_filter 过滤不可见内容。"""
     if not root: return ""
     pool = all_tasks() if pool is None else pool
     need = root.get("need") or empty_need(True)
     lines = [tr("tree.view.need", title=node_title(root)), tr("tree.view.goal", title=node_title(root))]
-    lines.append(tr("tree.view.current", lines="\n" + tree_text(root, pool)))
+    lines.append(tr("tree.view.current", lines="\n" + tree_text(root, pool, node_filter=node_filter)))
     lines.append(tr("tree.view.rules", n=len(need.get("rules") or [])))
     lines.append(tr("tree.view.origin"))
-    if need.get("origin"):
-        lines += [f"{i + 1}. {_marked(x)}" for i, x in enumerate(need.get("origin") or [])]
+    origin = [x for x in (need.get("origin") or []) if _entry_ok(entry_filter, x, "origin")]
+    if origin:
+        lines += [f"{i + 1}. {_marked(x)}" for i, x in enumerate(origin)]
     else:
         lines.append(tr("tree.need.missing"))
         if root.get("tree_legacy"): lines.append(tr("tree.need.selfroot"))
-    if node is None: node = next((x for x in reversed(tree_nodes(root["id"], pool)) if not x.get("superseded_by") and not is_need_root(x)), None)
-    path = _chain_path(node, pool)
+    if node is None: node = next((x for x in reversed(tree_nodes(root["id"], pool)) if not x.get("superseded_by") and not is_need_root(x) and _node_ok(node_filter, x)), None)
+    path = _chain_path(node, pool) if node else []
     if not is_need_root(root) and not any(a["id"] == root["id"] for a in path): path.append(root)   # 升级前的自根工作节点：它自己的追加也列
-    rows = [(a, x) for a in path for x in need_adds(a) if _chain_row(x)]   # 恢复、材料两类不进全貌（双写时就不进 adds；这里再拦一道）
+    rows = [(a, x) for a in path if _node_ok(node_filter, a) for x in need_adds(a) if _chain_row(x) and _entry_ok(entry_filter, x, "adds")]   # 恢复、材料两类不进全貌（双写时就不进 adds；这里再拦一道）
     if rows:
         lines.append(tr("tree.view.adds"))
         lines += [f"{ref(a)} i{x.get('n')} {_marked(x)}" for a, x in rows[-40:]]
@@ -2664,31 +2783,34 @@ def need_file_text(t):
     except (OSError, UnicodeDecodeError): return need_package_text(t) if t else ""
 
 
-def need_entry_text(root, node, entry):
-    """单条打印：oN 是根上的主人原话，iN 是点到那个节点 adds 里的追加。全文，不截。"""
+def need_entry_text(root, node, entry, pool=None, by_id=None, entry_filter=None):
+    """单条打印：oN 是根上的主人原话，iN 是点到那个节点 adds 里的追加。全文，不截。entry_filter 过滤不可见条目。"""
     m = re.fullmatch(r"([oi])(\d+)", str(entry or "").strip())
     if not m or not root: return ""
     kind, n = m.group(1), int(m.group(2))
     if kind == "o":
         row = next((x for x in ((root.get("need") or {}).get("origin") or []) if int(x.get("n") or 0) == n), None)
+        if row and not _entry_ok(entry_filter, row, "origin"): row = None
         return _owner_line(row) + "\n" if row else ""
     node = node if node and not is_need_root(node) else root
     row = next((x for x in need_adds(node) if int(x.get("n") or 0) == n), None)
+    if row and not _entry_ok(entry_filter, row, "adds"): row = None
     return _add_line(node, row) + "\n" if row else ""
 
 
-def member_need_roots(member):
-    """一个成员名下的需求根：根下任何一个工作节点记了这个成员就算。主控 handoff 不写 --need 时用它列候选。"""
-    ts = all_tasks()
+def member_need_roots(member, pool=None):
+    """一个成员名下的需求根：根下任何一个工作节点记了这个成员就算。主控 handoff 不写 --need 时用它列候选。pool 是可见任务池。"""
+    ts = all_tasks() if pool is None else pool
     out = []
     for r in ts:
         if is_need_root(r) and any((x.get("tree") or {}).get("root") == r["id"] and x.get("member") == member for x in ts): out.append(r)
     return sorted(out, key=lambda x: -(x.get("updated") or x.get("created") or 0))
 
 
-def need_root_ref(v, repo=""):
-    """按短名#R 找一棵开着的本仓库需求根；返回 (根, 拒绝原因)。"""
-    t, cands = resolve(v, all_tasks())
+def need_root_ref(v, repo="", pool=None, by_id=None):
+    """按短名#R 找一棵开着的本仓库需求根；返回 (根, 拒绝原因)。只在 pool（缺省全量）里解析。"""
+    pool = all_tasks() if pool is None else pool
+    t, cands = resolve(v, pool)
     if not t or not is_need_root(t): return None, tr("tree.need.ref_bad") if not t else tr("tree.need.not_root", ref=ref(t))
     if repo and os.path.realpath(X(t.get("repo") or "")) != os.path.realpath(X(repo)): return None, tr("tree.need.repo_mismatch")
     if t.get("status") == "closed": return None, tr("tree.need.closed")
@@ -2706,14 +2828,15 @@ def append_need_origin(root, text, src=None, idem="", initiator=None):
     return update(root["id"], need=need)
 
 
-def tree_target(ref_text="", task=None):
-    """tree/need 命令找根：给了编号按编号；在任务里没给编号，就取这个任务所在的根。返回 (根, 错误)。"""
+def tree_target(ref_text="", task=None, pool=None, by_id=None):
+    """tree/need 命令找根：给了编号按编号；在任务里没给编号，就取这个任务所在的根。只在 pool（缺省全量）内解析。返回 (根, 错误)。"""
+    pool = all_tasks() if pool is None else pool
     if ref_text:
-        t, cands = resolve(ref_text, all_tasks())
+        t, cands = resolve(ref_text, pool)
         if not t: return None, tr("tree.need.ref_bad")
-        return root_task(t) if not is_need_root(t) else t, ""
+        return root_task(t, pool, by_id) if not is_need_root(t) else t, ""
     if task:
-        r = root_task(task)
+        r = root_task(task, pool, by_id)
         if r: return r, ""
     return None, Usage(tr("tree.usage.tree"))
 
@@ -2743,9 +2866,10 @@ def set_need_goal(root, title):
     return update(root["id"], title=title_text(title), title_source="goal", untitled=False), ""
 
 
-def _viewed_node(s, task, root):
+def _viewed_node(s, task, root, pool=None, by_id=None):
     """need 命令点到的那条任务：是根下的工作节点就返回它（根自己、别的树的、没点编号都算没点。）。"""
-    t = resolve(s, all_tasks())[0] if s else task
+    pool = all_tasks() if pool is None else pool
+    t = resolve(s, pool)[0] if s else task
     return t if t and not is_need_root(t) and t["id"] != root["id"] and (t.get("tree") or {}).get("root") == root["id"] else None
 
 
@@ -3138,17 +3262,18 @@ def _void_inbox_origin(root, n, row, note, all_live=False):
     return told
 
 
-def need_undo(who="", skip_private=False):
+def need_undo(who="", skip_private=False, pool=None, entry_filter=None):
     """/undo（约定 4.5 第 15 句）：最近一次归属的那条主人原话标 void，根下活着的节点各收一条“别按它办”的留言（不叫醒）。
     找的是各件需求根的原话里最近的一条（按 ts）：已作废的、已经转走的（moved_to，不在这件根上了）不算，被重做顶替的旧根不算。
     skip_private：在群里撤的不碰私聊里发起的需求根（撤了就得把那句私聊原话交给群里的主控）。改交主控由调用方做。
-    返回 (根, 条号, 原话, 错误)：没有可撤的那条时根是空的。"""
+    pool/entry_filter：群聊只在这个人看得到的任务和原话里撤。返回 (根, 条号, 原话, 错误)：没有可撤的那条时根是空的。"""
     hit = None
-    for r in all_tasks():
+    for r in (all_tasks() if pool is None else pool):
         if not is_need_root(r) or r.get("superseded_by"): continue
         if skip_private and origin_place(r.get("origin"), r)["chat_type"] == "p2p": continue
         for i, x in enumerate((r.get("need") or {}).get("origin") or []):
             if x.get("void") or x.get("moved_to"): continue
+            if entry_filter is not None and not _entry_ok(entry_filter, x, "origin"): continue
             k = (x.get("ts") or 0, r["id"], i)
             if hit is None or k > hit[0]: hit = (k, r, i)
     if not hit: return None, 0, "", tr("tree.undo.none")
@@ -3175,53 +3300,57 @@ def need_void(root, n, who="", why=""):
     return tr("tree.void.done", ref=ref(root), n=n), ""
 
 
-def tree_full_text(root, pool=None):
+def tree_full_text(root, pool=None, node_filter=None, entry_filter=None):
     """/tree 短名#R（约定 4.5 第 23 句）：树一行一个当前节点，下面是主人原话逐条（每条 200 字，作废和转走的标出来）和沿途的追加。
-    只读 need.origin 和 adds：恢复类、材料类的收件箱条目不在这里。"""
+    只读 need.origin 和 adds：恢复类、材料类的收件箱条目不在这里。node_filter/entry_filter 过滤不可见内容。"""
     if not root: return ""
     pool = all_tasks() if pool is None else pool
     def cut(x):
         y = dict(x, text=(x.get("text") or "")[:200])
         if str(y.get("moved_to") or "").startswith(ref(root) + " "): y["moved_to"] = y["moved_to"][len(ref(root)):].strip()   # 转到同一件根的另一条：标记里不重复写这件根的编号
         return _marked(y)
-    lines = tree_text(root, pool).split("\n")
-    adds = [(a, [f"    i{x.get('n')} {cut(x)}" for x in need_adds(a)][-40:]) for a in tree_nodes(root["id"], pool) if not a.get("superseded_by")]
+    lines = tree_text(root, pool, node_filter=node_filter).split("\n")
+    adds = [(a, [f"    i{x.get('n')} {cut(x)}" for x in need_adds(a) if _entry_ok(entry_filter, x, "adds")][-40:])
+            for a in tree_nodes(root["id"], pool) if not a.get("superseded_by") and _node_ok(node_filter, a)]
     out = []   # 追加缩进跟在它那个节点的行下面；原话和追加的行里不再写编号：一行一个当前节点
     for l in lines:
         out.append(l)
         hit = next((rows for a, rows in adds if l.strip().startswith(ref(a) + " ")), [])
         out += [" " * (len(l) - len(l.lstrip()) + 2) + r.lstrip() for r in hit]
-    if (root.get("need") or {}).get("origin"):
+    origin = [x for x in ((root.get("need") or {}).get("origin") or []) if _entry_ok(entry_filter, x, "origin")]
+    if origin:
         out.append(tr("tree.view.origin"))
-        out += [f"o{x.get('n')} {cut(x)}" for x in root["need"]["origin"]]
+        out += [f"o{x.get('n')} {cut(x)}" for x in origin]
     return "\n".join(out)
 
 
-def need_command(req, task=None):
+def need_command(req, task=None, pool=None, by_id=None, node_filter=None, entry_filter=None):
     """tasks.py need 的服务端实现：brief（缺省）、close、goal、origin、list-adds、单条打印。返回 (ok, 文字)。
-    在任务里不带参数：打印这个任务目录里的原件包 need.txt 全文（开工时现生成的那一份；没有就现拼）。恢复类、材料类不进这份包。"""
+    在任务里不带参数：打印这个任务目录里的原件包 need.txt 全文（开工时现生成的那一份；没有就现拼）。恢复类、材料类不进这份包。
+    pool/by_id/node_filter/entry_filter：群聊等受限场景的可见池和内容过滤。"""
     explicit = bool(str(req.get("task") or "").strip())
-    if not explicit and task and str(req.get("do") or "") in ("", "brief", "show") and not req.get("entry"):
+    filtered = node_filter is not None or entry_filter is not None
+    if not explicit and task and str(req.get("do") or "") in ("", "brief", "show") and not req.get("entry") and not filtered:
         return True, need_file_text(task)
-    root, err = tree_target(str(req.get("task") or ""), task)
+    root, err = tree_target(str(req.get("task") or ""), task, pool, by_id)
     if not root: return False, err
-    node = _viewed_node(str(req.get("task") or ""), task, root)   # 看的是根下某个工作节点：全貌带它沿途的追加
+    node = _viewed_node(str(req.get("task") or ""), task, root, pool, by_id)   # 看的是根下某个工作节点：全貌带它沿途的追加
     if req.get("entry"):
-        text = need_entry_text(root, node, str(req.get("entry")))
+        text = need_entry_text(root, node, str(req.get("entry")), pool=pool, by_id=by_id, entry_filter=entry_filter)
         return (True, text) if text else (False, tr("tree.need.ref_bad"))
     do = str(req.get("do") or "brief")
-    if do in ("brief", "show", ""): return True, need_view(root, node=node)
+    if do in ("brief", "show", ""): return True, need_view(root, pool=pool, node=node, node_filter=node_filter, entry_filter=entry_filter)
     if do == "close":
         t, e = close_need_root(root)
         return (True, close_need_text(t)) if t else (False, e)
     if do == "goal":
         t, e = set_need_goal(root, str(req.get("text") or ""))
-        return (True, need_view(t)) if t else (False, e)
+        return (True, need_view(t, pool=pool, node_filter=node_filter, entry_filter=entry_filter)) if t else (False, e)
     if do == "origin":
         t = append_need_origin(root, str(req.get("text") or ""), {"ref": "need-command"}, str(req.get("idem") or ""))
-        return (True, need_view(t)) if t else (False, tr("tree.title.empty"))
+        return (True, need_view(t, pool=pool, node_filter=node_filter, entry_filter=entry_filter)) if t else (False, tr("tree.title.empty"))
     if do == "list-adds":
-        rows = need_adds(root)
+        rows = [x for x in need_adds(root) if _entry_ok(entry_filter, x, "adds")]
         return True, "\n".join(f"i{x.get('n')} {x.get('text') or ''}" for x in rows) or tr("tree.view.none")
     if do in ("move", "void"):   # 移动、作废（约定 2.8）：只对需求根的原话；move 的 --to 写 短名#K 或 new
         if not is_need_root(root): return False, tr("tree.need.not_root", ref=ref(root))
@@ -3230,7 +3359,7 @@ def need_command(req, task=None):
             msg, e = need_void(root, req.get("n"), who, str(req.get("text") or ""))
             return (True, msg) if not e else (False, e)
         to = str(req.get("to") or "").strip()
-        dst = "new" if to == "new" else resolve(to, all_tasks())[0]
+        dst = "new" if to == "new" else resolve(to, all_tasks() if pool is None else pool)[0]
         if to != "new" and not dst: return False, tr("tree.need.ref_bad")
         msg, e = need_move(root, req.get("n"), dst, who)
         return (True, msg) if not e else (False, e)
@@ -3242,10 +3371,10 @@ class Usage(str):
     bridge_marks 给结果打 usage 标，收尾时不附给主人（主人不必看主控自己的用法错）。"""
 
 
-def tree_command(req, task=None):
-    """tasks.py tree 的服务端实现：一棵树一节点一行。"""
-    root, err = tree_target(str(req.get("task") or ""), task)
-    return (True, tree_text(root)) if root else (False, err)
+def tree_command(req, task=None, pool=None, by_id=None, node_filter=None, entry_filter=None):
+    """tasks.py tree 的服务端实现：一棵树一节点一行。pool/by_id/node_filter/entry_filter 同 need_command。"""
+    root, err = tree_target(str(req.get("task") or ""), task, pool, by_id)
+    return (True, tree_text(root, pool=pool, node_filter=node_filter, entry_filter=entry_filter)) if root else (False, err)
 
 
 def _agent_choice(fields):

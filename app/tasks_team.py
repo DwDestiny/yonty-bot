@@ -281,15 +281,22 @@ def task_op(t, name, req):
     if name in ("need", "tree"):
         if not t or t.get("status") != "running": raise ValueError(tk.tr("tree.cmd.not_running"))
         cur = tk.root_task(t)
+        o = tk.origin_place(t.get("origin"), t)
+        if o.get("chat_type") == "group":
+            gpool = tk.same_group_pool(t)
+            gby = {x.get("id"): x for x in gpool if isinstance(x, dict)}
+            _p, _b, nf, ef = tk.group_task_filters(t, pool=gpool, by_id=gby)
+        else:
+            gpool, gby, nf, ef = None, None, None, None
         if name == "tree":
-            root, why = tk.tree_target(req.get("task"), t)
+            root, why = tk.tree_target(req.get("task"), t, pool=gpool, by_id=gby)
             if not root: raise ValueError(why)
-            return tk.tree_text(root)
+            return tk.tree_text(root, pool=gpool, node_filter=nf, entry_filter=ef)
         if req.get("do") not in ("brief", "show", "list-adds", "", None):
-            root, why = tk.tree_target(req.get("task"), t)
+            root, why = tk.tree_target(req.get("task"), t, pool=gpool, by_id=gby)
             if root and cur and root["id"] != cur["id"]: raise ValueError(tk.tr("tree.cmd.task_other"))
             if req.get("do") == "close": raise ValueError(tk.tr("tree.owner_only", owner=tk.OWNER_NAME))
-        ok, msg = tk.need_command(req, task=t)
+        ok, msg = tk.need_command(req, task=t, pool=gpool, by_id=gby, node_filter=nf, entry_filter=ef)
         if not ok: raise ValueError(msg)
         return msg
     if name in tk.MEMBER_OPS: raise ValueError(T('服务没在跑，{0} 没办：这条命令要服务按任务记录认人再办，等它起来再交', name))

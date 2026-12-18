@@ -305,13 +305,13 @@ def pure_question(text, t=None):
     return tk.owner_asks_progress(text, t)
 
 
-def tree_progress_text(root, node=None):
+def tree_progress_text(root, node=None, pool=None, by_id=None, node_filter=None, entry_filter=None):
     """照任务树答进度（约定 2.14 短版）：根目标一行，下面一行一个当前节点（被顶替的旧尝试不列），末尾是最近一份报告的结论。
     node：问到的就是根下这个节点时，先说它自己（照旧是 owner_progress_text：状态加最近一条进展，回答以它的编号开头——#213 的矩阵用例钉着这个），
-    再列它所在的件；升级前的自根工作节点只有它自己这一行。"""
+    再列它所在的件；升级前的自根工作节点只有它自己这一行。pool/by_id/node_filter/entry_filter：受限场景的可见池和内容过滤。"""
     if not root: return tk.tr("owner.progress.none")
-    pool = tk.all_tasks()
-    nodes = [x for x in tk.tree_nodes(root["id"], pool) if not x.get("superseded_by")]
+    pool = tk.all_tasks() if pool is None else pool
+    nodes = [x for x in tk.tree_nodes(root["id"], pool) if not x.get("superseded_by") and tk._node_ok(node_filter, x)]
     out = []
     if node is not None and node["id"] != root["id"]:
         out.append(tk.owner_progress_text(node)); out.append(tk.tr("tree.progress.in_tree"))
@@ -335,21 +335,21 @@ def tree_progress_text(root, node=None):
     return "\n".join(out)
 
 
-def member_progress_text(member, t=None):
+def member_progress_text(member, t=None, pool=None, by_id=None, node_filter=None, entry_filter=None):
     """点到成员的问进度（约定 2.9）：它名下有活节点的需求根，一件就展开，几件各一行；有问到的那件就先说它。
     没有在办的就说它最近一件的状态和结论；一件任务都没有也照实说。问进度不建任务、不叫醒任何人。"""
     shown = tk.members.name_of(tk._me(), member) or member
-    pool, active = tk.all_tasks(), tk.ACTIVE
-    mine = [x for x in pool if x.get("member") == member and not x.get("superseded_by")]
+    pool, active = (tk.all_tasks() if pool is None else pool), tk.ACTIVE
+    mine = [x for x in pool if x.get("member") == member and not x.get("superseded_by") and tk._node_ok(node_filter, x)]
     roots = []
     for x in mine:
-        r = tk.root_task(x, pool)
+        r = tk.root_task(x, pool, by_id)
         if r is not None and x["status"] in active and r["id"] not in [y["id"] for y in roots]: roots.append(r)
     if t is not None and len(roots) > 1: return tk.owner_progress_text(t) + "\n" + _root_rows(shown, roots, mine, pool, active)
-    if len(roots) == 1: return tk.tree_progress_text(roots[0], t)
+    if len(roots) == 1: return tk.tree_progress_text(roots[0], t, pool=pool, by_id=by_id, node_filter=node_filter, entry_filter=entry_filter)
     if len(roots) > 1: return _root_rows(shown, roots, mine, pool, active)
     last = max(mine, key=lambda x: x.get("updated") or x.get("created") or 0, default=None)
-    return tk.tree_progress_text(tk.root_task(last, pool), last) if last else tk.tr("tree.progress.none", name=shown)
+    return tk.tree_progress_text(tk.root_task(last, pool, by_id), last, pool=pool, by_id=by_id, node_filter=node_filter, entry_filter=entry_filter) if last else tk.tr("tree.progress.none", name=shown)
 
 
 def _root_rows(shown, roots, mine, pool, active):

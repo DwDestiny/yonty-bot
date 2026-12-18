@@ -36,9 +36,6 @@ REGISTRY = {
     ('app/bridge_channels.py', 'feishu_owner_open_id', 'owner_open_id'): 1,   # 各应用下主人编号的唯一来源；认人只经渠道 is_owner 和 actor.owner_ids_of
     # 提示怎么配：不是认人
     ('app/bridge_routing.py', 'feishu_owner_unrecognized_hint', 'owner_open_id'): 1,   # 主人在次要应用下认不出自己时提示去补哪一项配置
-    # 回报轮里圈“这一轮能代跑命令”的任务池：按 requester 编号配对（和 can_steer 的可见性口径不是同一个），改成 actor.can_steer 要另开一单
-    ('app/bridge_relay.py', 'relay_followups', 'requester 编号'): 1,
-    ('app/bridge_routing.py', 'turn_directives', 'requester 编号'): 1,
 }
 
 

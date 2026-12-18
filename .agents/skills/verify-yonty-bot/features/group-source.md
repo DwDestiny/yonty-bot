@@ -41,3 +41,9 @@ python3 -m unittest tests.test_group_source -v
 - 没有还没被接住的主人话时，不写 `--of` 主人原话照旧是叫起主控这一轮的那条消息（私聊和群里都一样，老用法不变）；有的时候服务不替主控猜这一轮回应的是哪一句，转交必须写 `--of`
 - 来由是转交那一刻拍的，不是开工时的“最近消息”：转交之后群里说什么都不改已经派出去的活；要后文用 `tasks.py chatlog`
 - `chatlog` 读的是任务记录里的来源会话，定时、触发的运行没有来源会话，直接回“没有来源会话可读”
+
+- 群聊可见性统一口径（grpboard63）：群聊列表、明细、操作、need/tree 读口都按 `group_visible_task`（先按发起人 `actor.can_show`，再按 `same_group_task` 要求任务与需求根同群）过滤；私聊非主人不越权看主人/他人任务，群 A 主人回报能管同群同事任务、不能管群 B/私聊任务。
+- 群聊 `handoff` 办成后核对回复：同分句有归属词和该成员名/别名、非空同群编号用 ASCII 边界精确命中、非空状态词（停工中/等待批准/等待原因等）在正文里；缺的补 `group_handed_line` 一行“已交给 …”。
+- 群聊无参 `tasks.py tree` 列本群可见树（最多 20 棵 / 1800 字，按根及可见子节点最大 updated 倒序），空回 `tree.group.empty`；私聊无参仍回用法。
+- 群 A 无根、成员在群 B 或私聊有活跃/近期任务时，群 A `handoff` 不带 `--need` 必建群 A 新根，绝不注入群 B/私聊任务；`--need` 跨群/私聊或无权走 `group_ref_denied`。
+- 成员任务 `need`/`tree` 群聊限 `same_group_pool(t)` 并传 `node_filter`/`entry_filter`（`group_entry_visible`）：本群发起人/同群来源/历史老根首条才显示，混合来源不泄露私聊/他群原话与追加。

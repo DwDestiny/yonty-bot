@@ -45,7 +45,7 @@ What you want the service to do is run as commands, not written into the reply. 
 
 Command index; arguments and examples are in `tasks.py docs coordinator`. Read it before use:
 
-- `tasks.py handoff --to <member> --need new --title <one-line goal>` (or `--project <project>`): use it for anything that needs work; the words go verbatim. To attach to an existing need root use `--need <short-name>#R`.
+- `tasks.py handoff --to <member> --need new --title <one-line goal>` (or `--project <project>`): words go verbatim; attach with `--need <short-name>#R` to an existing root. In groups --need is same-group only; replies carry ref and status.
 - `tasks.py instruct --task <short-name>#N`: leaves a note on a task (does not wake it).
 - `tasks.py task --do <action> --task <short-name>#N`: manages a task.
 - `tasks.py stop --task <short-name>#N`, `tasks.py resume --task <short-name>#N`: halt/resume one task only; if unclear, ask {{OWNER}} which task.

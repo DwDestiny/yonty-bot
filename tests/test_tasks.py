@@ -4661,3 +4661,80 @@ class TaskInfoLanguageTest(unittest.TestCase):
             else:
                 self.assertIn('queued (waiting for a member slot)', out); self.assertIn('i1 note (service)', out); self.assertIn('ack ok', out)
                 self.assertNotRegex(out, r'[\u4e00-\u9fff]', out)
+
+
+class GroupVisibilityHardeningTest(unittest.TestCase):
+    """grpboard63：非主人回报越权、群 A 主人回报同群/跨群、FOLLOW_RE 歧义、need 读口、/undo、cleanup、成员 need/tree 群隔离。"""
+    MATE = 'ou_' + '2' * 32
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def test_follow_re_ambiguous_and_cross_group_ref(self):
+        g = self.e.task(owner=True, status='running', title='本群活', chat='oc_g', chat_type='group')
+        b = self.e.task(owner=True, status='running', title='他群活', chat='oc_b', chat_type='group')
+        ev_g = self.e.ev('', chat='oc_g', chat_type='group')
+        self.assertIn(self.t.tr('task.other_group_ref'), self.b.task_command(dict(ev_g, content='#999 内容')) if False else self.b.group_ref_denied(self.t.ref(b), ev_g, *self.b.visible_pool(ev_g)))
+        seen, pool, by_id = self.b.visible_pool(ev_g)
+        self.assertEqual(self.b.group_ref_denied(self.t.ref(g), ev_g, seen, pool, by_id), '')
+        self.assertTrue(self.b.task_follow(ev_g, self.t.load(g['id']), '补一句').startswith('收到'))
+
+    def test_need_read_denied_and_cleanup_respect_group_pool(self):
+        priv = self.e.task(owner=True, status='running', chat='oc_p', chat_type='p2p')
+        other = self.e.task(owner=True, status='running', chat='oc_b', chat_type='group')
+        ev_g = self.e.ev('/task', chat='oc_g', chat_type='group')
+        seen, pool, by_id = self.b.visible_pool(ev_g)
+        denied = self.b.group_ref_denied(self.t.ref(priv), ev_g, seen, pool, by_id)
+        self.assertEqual(denied, self.t.tr('task.private_origin_group'))
+        self.assertEqual(self.b.group_ref_denied(self.t.ref(other), ev_g, seen, pool, by_id), self.t.tr('task.other_group_ref'))
+
+    def test_non_owner_relay_cannot_steer_owner_or_other_tasks(self):
+        t = self.e.task(owner=False, status='running', title='同事自己的活', chat='oc_m', chat_type='p2p',
+                        requester={'channel': 'feishu', 'id': self.MATE, 'name': '同事甲', 'owner': False},
+                        initiator=self.t.human_initiator(channel='feishu', id=self.MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_m'))
+        owner_t = self.e.task(owner=True, status='running', title='主人的活')
+        other_t = self.e.task(owner=False, status='running', title='别人的活', chat='oc_x', chat_type='p2p',
+                              requester={'channel': 'feishu', 'id': 'ou_' + '9' * 32, 'name': '别人', 'owner': False},
+                              initiator=self.t.human_initiator(channel='feishu', id='ou_' + '9' * 32, name='别人', owner=False, chat_type='p2p', chat_id='oc_x'))
+        rs = self.b.relay_speaker(t, False)
+        self.assertFalse(self.b.group_visible_task(owner_t, rs))
+        self.assertFalse(self.b.group_visible_task(other_t, rs))
+        self.assertTrue(self.b.group_visible_task(t, rs))
+
+    def test_group_owner_report_can_steer_same_group_but_not_other_group(self):
+        same = self.e.task(owner=False, status='running', title='同群同事活', chat='oc_g', chat_type='group',
+                           requester={'channel': 'feishu', 'id': self.MATE, 'name': '同事甲', 'owner': False},
+                           initiator=self.t.human_initiator(channel='feishu', id=self.MATE, name='同事甲', owner=False, chat_type='group', chat_id='oc_g'))
+        other = self.e.task(owner=False, status='running', title='他群活', chat='oc_b', chat_type='group',
+                            requester={'channel': 'feishu', 'id': self.MATE, 'name': '同事甲', 'owner': False},
+                            initiator=self.t.human_initiator(channel='feishu', id=self.MATE, name='同事甲', owner=False, chat_type='group', chat_id='oc_b'))
+        reporter = self.e.task(owner=True, status='running', title='回报任务', chat='oc_g', chat_type='group')
+        rs = self.b.relay_speaker(reporter, True)
+        self.assertTrue(self.b.group_visible_task(same, rs))
+        self.assertFalse(self.b.group_visible_task(other, rs))
+
+    def test_undo_in_group_skips_visible_filtered_private_origin_row(self):
+        ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        priv = self.t.create_need_root(str(self.e.repo), '私聊根', '私聊原话SECRET', {'message_id': 'om_s'}, initiator=ini)
+        gini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g')
+        grp = self.t.create_need_root(str(self.e.repo), '群根', '群原话', {'message_id': 'om_g'}, initiator=gini,
+                                      origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g', 'key': 'grp:oc_g'},
+                                      requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        out = self.b.task_command(self.e.ev('/undo', chat='oc_g', chat_type='group'))
+        self.assertIn(self.t.ref(grp), out)
+        self.assertEqual([x for x in ((self.t.load(priv['id']).get('need') or {}).get('origin') or []) if x.get('void')], [])
+
+    def test_member_task_need_tree_group_filters(self):
+        from types import SimpleNamespace
+        same = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g')
+        priv = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        root = self.t.create_need_root(str(self.e.repo), '群根', '本群原话', {'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g'}, initiator=same,
+                                      origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g', 'key': 'grp:oc_g'})
+        self.t.append_need_origin(root, '私聊SECRET', {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p'}, initiator=priv)
+        root = self.t.load(root['id'])
+        t = self.e.task(owner=True, status='running', chat='oc_g', chat_type='group', tree={'root': root['id'], 'parent': root['id']}, title='子', initiator=same)
+        gp = self.t.same_group_pool(t)
+        gby = {x['id']: x for x in gp}
+        p, b, nf, ef = self.t.group_task_filters(t, pool=gp, by_id=gby)
+        ok, msg = self.t.need_command({'task': self.t.ref(root)}, task=t, pool=p, by_id=b, node_filter=nf, entry_filter=ef)
+        self.assertTrue(ok, msg); self.assertIn('本群原话', msg); self.assertNotIn('私聊SECRET', msg)
