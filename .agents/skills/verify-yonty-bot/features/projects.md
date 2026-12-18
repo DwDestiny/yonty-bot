@@ -1,7 +1,7 @@
 # 项目、多仓库和主负责人
 
 > 1.0.0 · 2026-12-12 · 维护：Yonty Bot contributors
-<!-- covers: projects, project-alias, project-merge-split -->
+<!-- covers: projects, project-alias, project-merge-split, project-secrets-lifecycle -->
 
 ## 子功能
 
@@ -14,6 +14,7 @@
 - `tasks.py project --do withdraw`：撤掉一个项目；还有没做完的活先拒，空的才撤干净
 - `tasks.py project --do split`：合并错了把某个来源仓库和旧短名拆回去；预演和确认分开
 - 合并、挪仓库、撤销、拆回只在主人私聊这条链上办；执行中断后服务重启要补完，补完后再重启不重复改
+- 项目全生命周期密钥钩子：`merge` 目标键赢，冲突键改名为 `<源>/<名>` 并记录 `clear_origin`，失败记 `drop_failed`/`secrets_stuck` 不静默吞；`move-repo` 单仓迁出按合并走密钥迁移；`split` 密钥保留在容器项目并清掉来源项目的“总是允许”继承；`withdraw` 预演列出将清理的密钥元信息，确认后连同项目密钥文件清理
 
 ## 怎么到这里（用户的角度）
 

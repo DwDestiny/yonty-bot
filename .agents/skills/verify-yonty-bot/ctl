@@ -1820,13 +1820,19 @@ def serve(run):
     def close_identity():
         """收掉身份套接字：关监听、摘掉 state/ident.sock；--keep / restart 保留实例目录时也不留残留套接字。"""
         try:
-            home = e.b._ident_home(e.t.SOCK)
+            home = sys.modules.get('yb_ident_sock:' + os.path.realpath(e.t.SOCK))
             srv = ident_srv
-            if srv is None and getattr(home, 'sock', None):
+            if srv is None and home is not None and getattr(home, 'sock', None):
                 srv = home.sock()
             if srv is not None:
-                e.b._ident_close(srv)
-            home.sock = None
+                if sys.platform.startswith('linux') and srv.fileno() >= 0:
+                    try:
+                        srv.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                srv.close()
+            if home is not None:
+                home.sock = None
         except Exception:
             import traceback
             traceback.print_exc()

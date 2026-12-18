@@ -64,7 +64,7 @@ PID=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.st
 ./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind message --text '在吗'
 ./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind message --as mate --chat oc_g --chat-type group --text '大家好'
 ./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind card --text '/status'        # 卡片按钮回调，--text 是按钮 value 里的 cmd
-./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind menu --text 'status'          # 菜单事件，--text 是 event_key
+./.agents/skills/verify-yonty-bot/ctl event --run "$R" --kind menu --text 'status'          # 菜单事件，--text 是 event_key；加 --as mate 可设置 operator_id 验证非主人/主人菜单权限
 # 外部事件（webhook）：hook-add 走主人私聊建监听那条路（hook --do add 生权限请求，主人 /allow pN 后服务当场起真 HTTP 监听，
 # 只绑 127.0.0.1 的随机端口）；--member 或 --task 顺手挂上事件来了交给谁。hook-send 用真签名打真 HTTP POST 到那个端口；
 # --bad-signature 故意签错。回执里 status 200 才算收下、401 是签名不对；fired 是触发的 watch，new_tasks 是新起的活。
