@@ -1716,8 +1716,10 @@ class ProjectSecretHooksTest(Base):
 
     def plant(self, proj, name, value):
         """绕过别名归并，按短名直接在盘上摆一条密钥：并完以后还留在旧短名名下的那份（上次没迁完）只能这样造。"""
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
         d = self.root / proj
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        d.mkdir(mode=0o700, exist_ok=True)
         os.chmod(d, 0o700)
         row = {'value': value, 'purpose': '', 'fp': self.t.psecrets.fingerprint(self.t, value), 'len': len(value), 'updated_at': 1, 'by': 'owner'}
         p = d / 'secrets.json'

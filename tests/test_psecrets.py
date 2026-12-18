@@ -54,6 +54,8 @@ class Secrets(unittest.TestCase):
     def d(self, proj): return self.root / proj
     def f(self, proj): return self.root / proj / FILE
     def write(self, proj, obj, mode=0o600, raw=None):
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
         self.d(proj).mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.d(proj), 0o700)
         p = self.f(proj)
@@ -219,7 +221,10 @@ class Secrets(unittest.TestCase):
         with self.assertRaises(P.SecretStoreError) as cm:   # 文件的属主：目录先核，所以这一条直接核文件
             P._expect(self.me, os.lstat(self.f("bad")), "", "bad", str(self.f("bad")), True, os.getuid() + 1)
         self.assertEqual(cm.exception.code, "owner"); self.assertIn(f"chown {os.getuid() + 1}:", str(cm.exception))
-        self.assertIn(f"chown {os.getuid() + 1}:", str(self.closed("bad", "dir_owner", uid=os.getuid() + 1)))
+        self.assertIn(f"chown {os.getuid() + 1}:", str(self.closed("bad", "root_owner", uid=os.getuid() + 1)))
+        with self.assertRaises(P.SecretStoreError) as cm:   # 目录的属主：根目录先核，所以这一条直接核项目目录
+            P._expect(self.me, os.lstat(self.d("bad")), "dir", "bad", str(self.d("bad")), False, os.getuid() + 1)
+        self.assertEqual(cm.exception.code, "dir_owner"); self.assertIn(f"chown {os.getuid() + 1}:", str(cm.exception))
         self.assertEqual(P.get_secret(self.me, "bad", "codeup_token"), "bad-val-plain")   # 服务自己的 uid 照常读
         for m in (0o755, 0o750, 0o4700, 0o2700, 0o1700):
             os.chmod(self.d("bad"), m)
@@ -395,11 +400,108 @@ class Secrets(unittest.TestCase):
         self.assertEqual(cm.exception.code, "dir_not_dir"); self.assertIn("项目 stray2 的密钥目录", str(cm.exception))
         self.assertIn("不是目录", str(cm.exception)); self.assertNotIn("chmod 700", str(cm.exception))
 
+    def root_closed(self, proj, code, uid=None, hint=None):
+        """根目录坏了：每个入口都以 code 失败关闭、不回退主机令牌、/status 也报根目录，错误路径指向根目录。"""
+        P = self.P
+        got = []
+        for fn in (lambda: P.get_secret(self.me, proj, "codeup_token", uid=uid),
+                   lambda: P.set_secret(self.me, proj, "new_key", "new-val", uid=uid),
+                   lambda: P.remove_secret(self.me, proj, "codeup_token", uid=uid),
+                   lambda: P.merge(self.me, proj, "dst", uid=uid),
+                   lambda: P.clear_origin(self.me, proj, "old", uid=uid),
+                   lambda: P.forget(self.me, proj, uid=uid),
+                   lambda: P._drop_dir(self.me, proj, uid=uid),
+                   lambda: P._ensure_dir(self.me, "newproj", uid=uid)):
+            with self.assertRaises(P.SecretStoreError) as cm: fn()
+            self.assertEqual(cm.exception.code, code, str(cm.exception))
+            self.assertEqual(cm.exception.path, str(self.root))
+            if hint: self.assertIn(hint, str(cm.exception))
+            got.append(cm.exception)
+        calls = []
+        host = types.SimpleNamespace(secret_name="codeup_token", git_token=lambda cfg=None: calls.append(1) or "host-token")
+        with self.assertRaises(P.SecretStoreError) as cm: P.resolve_codeup_token(self.me, proj, platform=host, uid=uid)
+        self.assertEqual(cm.exception.code, code); self.assertEqual(calls, [], "根目录坏了不回退主机令牌")
+        self.assertEqual(cm.exception.path, str(self.root))
+        if hint: self.assertIn(hint, str(cm.exception))
+        rows = P.health(self.me, uid=uid)
+        self.assertEqual([p for p, _ in rows], ["project-secrets"])
+        if hint: self.assertIn(hint, rows[0][1])
+        self.assertFalse(any("victim-secret" in m or "new-val" in m for m in [str(x) for x in got] + [rows[0][1]]), "文案不带密钥值")
+        return got
+
+    def test_bad_root_symlink_fails_closed_everywhere(self):
+        """根目录是软链接指向实例外完好目录：读写、取令牌、删条目、并项目、撤项目、体检全部 root_symlink 失败关闭，目标里不增不删。"""
+        P = self.P
+        P.set_secret(self.me, "victim", "codeup_token", "victim-secret")
+        outside = Path(self.e.base) / "outside-project-secrets"
+        if os.path.lexists(outside): shutil.rmtree(outside)
+        shutil.move(str(self.root), str(outside))
+        (outside / "victim" / "owner.txt").write_text("keep", encoding="utf-8")
+        self.root.symlink_to(outside, target_is_directory=True)
+        def restore():
+            if self.root.is_symlink(): os.unlink(self.root)
+            elif os.path.lexists(self.root): shutil.rmtree(self.root) if self.root.is_dir() else os.unlink(self.root)
+            if os.path.lexists(outside): shutil.move(str(outside), str(self.root))
+            if os.path.lexists(self.root): os.chmod(self.root, 0o700)
+        self.addCleanup(restore)
+        def snap():
+            return sorted((str(p.relative_to(outside)), p.is_dir(), p.read_bytes() if p.is_file() else b"") for p in outside.rglob("*"))
+        before = snap()
+        rows = P.health(self.me)
+        self.assertEqual([p for p, _ in rows], ["project-secrets"])
+        self.assertIn("密钥根目录 " + str(self.root) + " 是软链接", rows[0][1])
+        self.root_closed("victim", "root_symlink")
+        self.assertIn("软链接", P.health(self.me)[0][1])
+        self.assertEqual(snap(), before, "软链接根目录外的文件既没被写也没被删")
+        self.assertFalse(os.path.lexists(outside / "newproj"), "没有往软链接目标里建目录")
+
+    def test_bad_root_modes_fail_closed(self):
+        """根目录权限过宽（组/其他位或特殊位）：所有入口 root_too_open、带 chmod 700 修复提示；0o000 仍是 root_unreadable。"""
+        P = self.P
+        P.set_secret(self.me, "victim", "codeup_token", "victim-secret")
+        before = self.f("victim").read_bytes()
+        try:
+            for m in (0o777, 0o755, 0o750, 0o770, 0o1700):
+                os.chmod(self.root, m)
+                hint = "chmod 700 " + str(self.root)
+                got = self.root_closed("victim", "root_too_open", hint=hint)
+                self.assertIn(f"权限是 {m:04o}", str(got[0]))
+                self.assertIn("chmod 700 " + str(self.root), P.health(self.me)[0][1])
+                self.assertEqual(self.f("victim").read_bytes(), before, "宽权限根目录下不写盘")
+                self.assertFalse(os.path.lexists(self.root / "dst"))
+            os.chmod(self.root, 0o000)
+            with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "victim", "codeup_token")
+            self.assertEqual((cm.exception.code, cm.exception.path), ("root_unreadable", str(self.root)))
+            with self.assertRaises(P.SecretStoreError) as cm: P.set_secret(self.me, "victim", "k2", "v")
+            self.assertEqual(cm.exception.code, "root_unreadable")
+            with self.assertRaises(P.SecretStoreError) as cm: P.forget(self.me, "victim")
+            self.assertEqual(cm.exception.code, "root_unreadable")
+            rows = P.health(self.me)
+            self.assertEqual([p for p, _ in rows], ["project-secrets"])
+            self.assertIn("密钥根目录 " + str(self.root) + " 读不出", rows[0][1])
+            self.assertIn("chmod 700 " + str(self.root), rows[0][1])
+        finally:
+            os.chmod(self.root, 0o700)
+        self.assertEqual(self.f("victim").read_bytes(), before)
+
+    def test_bad_root_owner_fails_closed(self):
+        """根目录属主不符（探测 uid 不同）：所有入口 root_owner 失败关闭，带 chown 修复提示。"""
+        P = self.P
+        P.set_secret(self.me, "victim", "codeup_token", "victim-secret")
+        other = os.getuid() + 1
+        hint = f"chown {other}:"
+        got = self.root_closed("victim", "root_owner", uid=other, hint=hint)
+        self.assertIn(f"chown {other}:{os.getgid()}", str(got[0]))
+        self.assertIn(f"chown {other}:{os.getgid()}", P.health(self.me, uid=other)[0][1])
+        self.assertEqual(P.get_secret(self.me, "victim", "codeup_token"), "victim-secret")
+        self.assertEqual(P.health(self.me), [])
+
     def test_forget_removes_a_stray_file_and_reports_an_undeletable_directory(self):
         """撤项目时坏文件照删：项目目录的位置上是个普通文件也删掉。目录删不掉（里面留着主人自己的东西、没权限）抛带路径和人话的
         SecretStoreError，不甩裸 OSError，不假装删了（认识的 secrets.json 已经删掉，主人自己的东西不动）；修好后重跑不重复。"""
         P = self.P
         self.root.mkdir(mode=0o700)
+        os.chmod(self.root, 0o700)
         self.d("stray").write_text("not a directory", encoding="utf-8")
         self.assertEqual(P.forget(self.me, "stray"), ["stray/？（文件坏了）"]); self.assertFalse(os.path.lexists(self.d("stray")))
         P.set_secret(self.me, "kept", "k", "v"); (self.d("kept") / "notes.txt").write_text("owner's own file", encoding="utf-8")
@@ -733,6 +835,37 @@ class English(unittest.TestCase):
             self.assertIn("The owner should run chmod 600 " + str(self.f) + " on the host.", msg); self.assertFalse(CJK.search(msg.replace(tmp, "<tmp>")), msg)
         line = [ln for ln in self.e.b.status_text(self.e.ev("/status")).splitlines() if "secret file of project p" in ln]
         self.assertEqual(len(line), 1); self.assertFalse(CJK.search(line[0].replace(tmp, "<tmp>")), line[0])
+        os.chmod(self.f, 0o600)
+
+    def test_root_errors_are_english(self):
+        """英文实例的 root_too_open / root_owner：带正确的 chmod/chown 修复命令、零汉字。"""
+        P = self.P
+        root = Path(self.e.inst) / "state" / "project-secrets"
+        tmp = str(Path(self.e.inst))
+        P.set_secret(self.me, "p", "codeup_token", "v")
+        try:
+            os.chmod(root, 0o755)
+            with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "p", "codeup_token")
+            msg = str(cm.exception)
+            self.assertEqual(cm.exception.code, "root_too_open")
+            self.assertIn("has mode 0755", msg); self.assertIn("run chmod 700 " + str(root), msg)
+            self.assertFalse(CJK.search(msg.replace(tmp, "<tmp>")), msg)
+            rows = P.health(self.me)
+            self.assertEqual([p for p, _ in rows], ["project-secrets"])
+            self.assertIn("run chmod 700 " + str(root), rows[0][1])
+            self.assertFalse(CJK.search(rows[0][1].replace(tmp, "<tmp>")), rows[0][1])
+        finally:
+            os.chmod(root, 0o700)
+        other = os.getuid() + 1
+        with self.assertRaises(P.SecretStoreError) as cm: P.get_secret(self.me, "p", "codeup_token", uid=other)
+        msg = str(cm.exception)
+        self.assertEqual(cm.exception.code, "root_owner")
+        self.assertIn("run chown %d:%d %s" % (other, os.getgid(), root), msg)
+        self.assertFalse(CJK.search(msg.replace(tmp, "<tmp>")), msg)
+        rows = P.health(self.me, uid=other)
+        self.assertEqual([p for p, _ in rows], ["project-secrets"])
+        self.assertIn("run chown %d:%d %s" % (other, os.getgid(), root), rows[0][1])
+        self.assertFalse(CJK.search(rows[0][1].replace(tmp, "<tmp>")), rows[0][1])
 
 
 if __name__ == "__main__":

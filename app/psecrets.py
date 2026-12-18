@@ -7,10 +7,13 @@ Output: set_secret / get_secret / token_row / meta / names / remove_secret 读�
         resolve_codeup_token(tk, project, cfg=None, platform=None, uid=None) 项目令牌的唯一真源：按归属短名读项目密钥，坏了抛 SecretStoreError、绝不回退主机令牌，没配才回退平台主机令牌；
         merge 并项目时的密钥并集（目标赢，源同名留作 <源>/<名>，重跑不重复）、clear_origin 拆项目后摘掉目标里的出处、forget 撤项目时删目录、health 给 /status 的体检
 Pos:    tasks 按路径加载（tasks.psecrets）。写盘只经 fsio.write / fsio.create_atomic，读只经 fsio.read，删只删自己根目录下认识的那几个名字（目录删不掉抛 SecretStoreError，不假装删了）。
-        health 先看根目录 project-secrets/ 自己：不在是没配过；是软链接、不是目录、读不出都报一条 (project-secrets, 原因和修法)。
+        所有读写、建目录、删目录、体检在碰 _dir() 前先核根目录 project-secrets/（_root_bad / _check_root）：是软链接、不是目录、组/其他权限或特殊位、属主不对、读不出都失败关闭，
+        绝不穿过软链接或宽权限根目录去读写、删除实例外的文件；根目录不存在由 _check_root 返回 False，只有 _ensure_dir 新建时创建（并复核并发建出的根目录）。
+        health 先看根目录 project-secrets/ 自己：不在是没配过；是软链接、不是目录、权限过宽、属主不对、读不出都报一条 (project-secrets, 原因和修法)。
         路径上没有东西（没配过、刚被并项目或撤项目的进程删了）由 _lstat 给出 None；别的读错（没权限、路上不是目录）一律抛，不当成没配。
         失败关闭都抛 SecretStoreError，绝不当成“没配”：corrupt（JSON 坏）、shape（格式不对）、too_open（文件权限宽）、dir_too_open（目录权限宽）、
-        symlink / dir_symlink（软链接）、owner / dir_owner（属主不对）、unreadable（读不出）；盐另有 salt、salt_too_open、salt_owner、salt_symlink。
+        symlink / dir_symlink（软链接）、owner / dir_owner（属主不对）、unreadable（读不出）；根目录另有 root_symlink、root_not_dir、root_too_open、root_owner、root_unreadable；
+        盐另有 salt、salt_too_open、salt_owner、salt_symlink。
         按项目查的入口（set、get、meta、names、remove）都先把短名归到当前归属（resolve_project）；merge、forget 是搬迁和清理，名字照给的原样用。
 """
 import contextlib, errno, hashlib, json, os, re, secrets, stat, time
@@ -73,29 +76,59 @@ def _lstat(path):
     return st
 
 
-def _root_bad(tk):
-    """根目录 project-secrets/ 自己的毛病（软链接、被普通文件占住）：(文案键, 给人看的原因和修法)；不在、是目录返回 None。
+def _root_bad(tk, uid=None):
+    """根目录 project-secrets/ 自己的毛病：(文案键, 给人看的原因和修法)；不在、健康返回 None。
+    依次看软链接、不是目录、组/其他权限或特殊位（0o7077；0000 不算宽，留给读操作报读不出）、属主不符。
     读不出（不是“没有”）照常抛 OSError，由调用方报。不带任何密钥值。"""
     st = _lstat(_root(tk))
-    if st is not None and not stat.S_ISDIR(st.st_mode):
-        code = "root_symlink" if stat.S_ISLNK(st.st_mode) else "root_not_dir"
-        return code, tk.tr("psecret." + code, project="", path=_root(tk), mode="", uid=os.getuid(), gid=os.getgid(), err="")
+    if st is None: return None
+    want = os.getuid() if uid is None else uid
+    mode = stat.S_IMODE(st.st_mode)
+    if stat.S_ISLNK(st.st_mode): code = "root_symlink"
+    elif not stat.S_ISDIR(st.st_mode): code = "root_not_dir"
+    elif mode & 0o7077: code = "root_too_open"
+    elif st.st_uid != want: code = "root_owner"
+    else: return None
+    return code, tk.tr("psecret." + code, project="", path=_root(tk), mode=format(mode, "04o"), uid=want, gid=os.getgid(), err="")
 
 
-def _root_taken(tk, proj, path, e):
-    """路径上说“不是目录”（根目录被普通文件占住了，哪个项目都会这样）：根目录自己的毛病照它报（code 是 root_symlink / root_not_dir，path 是根目录），
-    不叫人去修项目的目录；根目录自己也读不出、或没查出它的毛病，照原样报 unreadable。"""
-    try: bad = _root_bad(tk)
-    except OSError as e2: _unreadable(tk, proj, path, e2)
+def _root_unreadable(tk, uid, e):
+    """根目录自己读不出：所有项目失败关闭，报 root_unreadable，带修法（chown/chmod）。"""
+    want = os.getuid() if uid is None else uid
+    p = _root(tk)
+    raise SecretStoreError("root_unreadable", tk.tr("psecret.root_unreadable", project="", path=p, mode="", uid=want, gid=os.getgid(), err=str(e) or type(e).__name__), "", p)
+
+
+def _check_root(tk, uid=None):
+    """核根目录 project-secrets/：有毛病抛 SecretStoreError（root_symlink / root_not_dir / root_too_open / root_owner / root_unreadable），
+    不存在返回 False，存在且健康可读可进入返回 True。所有碰项目目录的入口先过这里。"""
+    root = _root(tk)
+    try:
+        bad = _root_bad(tk, uid=uid)
+        if bad: raise SecretStoreError(bad[0], bad[1], "", root)
+        st = _lstat(root)
+    except OSError as e:
+        _root_unreadable(tk, uid, e)
+    if st is None: return False
+    if not os.access(root, os.R_OK | os.X_OK):
+        _root_unreadable(tk, uid, PermissionError(errno.EACCES, os.strerror(errno.EACCES), root))
+    return True
+
+
+def _root_taken(tk, proj, path, e, uid=None):
+    """路径上说“不是目录”（根目录被普通文件占住了，哪个项目都会这样）：根目录自己的毛病照它报（code 是根目录的毛病，path 是根目录），
+    不叫人去修项目的目录；根目录自己也读不出照 root_unreadable 报；没查出毛病照原样报 unreadable。"""
+    try: bad = _root_bad(tk, uid=uid)
+    except OSError as e2: _root_unreadable(tk, uid, e2)
     if bad: raise SecretStoreError(bad[0], bad[1], "", _root(tk)) from e
     _unreadable(tk, proj, path, e)
 
 
-def _stat(tk, proj, path):
+def _stat(tk, proj, path, uid=None):
     """项目的密钥目录、密钥文件的 _lstat：读不出（不是“没有”）报 unreadable。路上不是目录是根目录被普通文件占住了：报根目录。"""
     try: return _lstat(path)
     except OSError as e:
-        if isinstance(e, NotADirectoryError): _root_taken(tk, proj, path, e)
+        if isinstance(e, NotADirectoryError): _root_taken(tk, proj, path, e, uid=uid)
         _unreadable(tk, proj, path, e)
 
 
@@ -119,9 +152,10 @@ def _expect(tk, st, kind, proj, path, tight=False, uid=None):
 
 
 def _check_dir(tk, proj, uid=None):
-    """项目目录在就核它（软链接、过宽、属主不对都失败关闭），返回 True；不在返回 False；读不出抛 unreadable。"""
+    """先核根目录（坏了抛 SecretStoreError，不在返回 False）；项目目录在就核它（软链接、过宽、属主不对都失败关闭），返回 True；不在返回 False；读不出抛 unreadable。"""
+    if not _check_root(tk, uid=uid): return False
     d = _dir(tk, proj)
-    st = _stat(tk, proj, d)
+    st = _stat(tk, proj, d, uid=uid)
     if st is None: return False
     _expect(tk, st, "dir", proj, d, False, uid)
     return True
@@ -132,7 +166,7 @@ def _read(tk, proj, uid=None):
     if not _safe_proj(proj): return None
     if not _check_dir(tk, proj, uid): return None
     p = _file(tk, proj)
-    st = _stat(tk, proj, p)
+    st = _stat(tk, proj, p, uid=uid)
     if st is None: return None
     _expect(tk, st, "", proj, p, True, uid)
     try: text = tk.fsio.read(p).decode("utf-8")
@@ -159,12 +193,15 @@ def _mkdir(path):
 
 def _ensure_dir(tk, proj, uid=None):
     """项目目录不在就建一个 0700 的；已经在了（别的进程刚建，或调用方先 _read 核过）就只核一遍，不改它的权限、不跟软链接。
-    根目录 project-secrets/ 不在就先建一个 0700 的（_mkdir 建完定权限，umask 收不掉位；全新实例在 umask 0o777 下不会建出 0000 的根目录），
-    已经在的不动它（软链接、被文件占住照旧由读路径报出来）。核的时候发现又没了（撤项目的进程刚删了）：这次不写，报出来。"""
+    先核根目录 project-secrets/，坏了抛不建；根目录不在就先建一个 0700 的（_mkdir 建完定权限，umask 收不掉位；全新实例在 umask 0o777 下不会建出 0000 的根目录），
+    并发的进程抢先建了（_mkdir 返回 exists）再核一遍，确认不是软链接、不是坏目录、权限属主都对才往里面建子目录。
+    核的时候发现又没了（撤项目的进程刚删了）：这次不写，报出来。"""
     d = _dir(tk, proj)
     root = _root(tk)
-    os.makedirs(os.path.dirname(root), mode=0o700, exist_ok=True)
-    _mkdir(root)
+    if not _check_root(tk, uid=uid):
+        os.makedirs(os.path.dirname(root), mode=0o700, exist_ok=True)
+        if _mkdir(root) == "exists" and not _check_root(tk, uid=uid):
+            _root_unreadable(tk, uid, FileNotFoundError(errno.ENOENT, "project secrets root directory vanished"))
     if _mkdir(d) == "created": return
     if not _check_dir(tk, proj, uid): _unreadable(tk, proj, d, FileNotFoundError(errno.ENOENT, "project secret directory vanished"))
 
@@ -179,7 +216,9 @@ def _lock(tk):
 def _dump(rows): return json.dumps({"version": 1, "secrets": rows}, ensure_ascii=False, indent=1, sort_keys=True)
 
 
-def _write(tk, proj, rows): tk.fsio.write(_file(tk, proj), _dump(rows), 0o600)
+def _write(tk, proj, rows, uid=None):
+    if not _check_root(tk, uid=uid): _root_unreadable(tk, uid, FileNotFoundError(errno.ENOENT, "project secrets root directory vanished"))
+    tk.fsio.write(_file(tk, proj), _dump(rows), 0o600)
 
 
 def resolve_project(tk, proj):
@@ -228,6 +267,7 @@ def set_secret(tk, proj, name, value, purpose="", by="owner", uid=None, note=Non
     if not _safe_proj(proj) or not _safe_key(name) or not (isinstance(value, str) and value.strip()):
         raise ValueError(tk.tr("psecret.bad_input"))
     rp = resolve_project(tk, proj)
+    _check_root(tk, uid=uid)   # 根目录坏了先报根目录（root_symlink / root_too_open / root_owner 等），不先碰盐也不写盘
     fp = fingerprint(tk, value, uid=uid)
     with _lock(tk):
         rows = dict((_read(tk, rp, uid=uid) or {}).get("secrets") or {})
@@ -240,7 +280,7 @@ def set_secret(tk, proj, name, value, purpose="", by="owner", uid=None, note=Non
         if prev: row["prev"] = prev
         rows[name] = row
         _ensure_dir(tk, rp, uid)
-        _write(tk, rp, rows)
+        _write(tk, rp, rows, uid=uid)
     out = _meta(row)
     out["name"] = name
     return out
@@ -319,7 +359,7 @@ def remove_secret(tk, proj, name, uid=None):
         rows = dict((_read(tk, rp, uid=uid) or {}).get("secrets") or {})
         if name not in rows: return False
         rows.pop(name)
-        _write(tk, rp, rows)
+        _write(tk, rp, rows, uid=uid)
     return True
 
 
@@ -337,9 +377,11 @@ def _already(trows, source, name, srow):
     return False
 
 
-def _drop_dir(tk, proj):
-    """删一个项目的密钥目录：目录自己是软链接就只删链接；路径上是个普通文件（坏文件）也删掉；是目录就只删 secrets.json 和它的随机临时名，再 rmdir
+def _drop_dir(tk, proj, uid=None):
+    """删一个项目的密钥目录：先核根目录，根目录不存在直接返回，根目录坏了照抛（绝不穿过软链接根目录删实例外文件）。
+    目录自己是软链接就只删链接；路径上是个普通文件（坏文件）也删掉；是目录就只删 secrets.json 和它的随机临时名，再 rmdir
     （里面留了别的东西 rmdir 会失败）。已经不在了（撤项目的进程刚删过）就算删了。删不掉抛 SecretStoreError（drop_failed，带路径和原因），不假装删了。"""
+    if not _check_root(tk, uid=uid): return
     d = _dir(tk, proj)
     try:
         st = _lstat(d)
@@ -373,9 +415,9 @@ def merge(tk, source, target, crash=None, uid=None):
             trows[key] = new
         if srows:
             _ensure_dir(tk, target, uid)
-            _write(tk, target, trows)
+            _write(tk, target, trows, uid=uid)
         if crash: crash()
-        _drop_dir(tk, source)
+        _drop_dir(tk, source, uid=uid)
     return moved
 
 
@@ -388,31 +430,33 @@ def clear_origin(tk, project, source, uid=None):
         rows = dict((_read(tk, project, uid=uid) or {}).get("secrets") or {})
         hit = [k for k, r in rows.items() if r.get("from") == source]
         for k in hit: rows[k] = {n: v for n, v in rows[k].items() if n not in ("from", "orig")}
-        if hit: _write(tk, project, rows)
+        if hit: _write(tk, project, rows, uid=uid)
         return len(hit)
 
 
 def forget(tk, *names, uid=None):
-    """撤项目：删这个项目和它各个别名的密钥目录（名字照给的原样删，不归并归属）。文件坏的也照删，清单里记一条“文件坏了”。返回删掉的条目清单。"""
+    """撤项目：删这个项目和它各个别名的密钥目录（名字照给的原样删，不归并归属）。先核根目录：不存在直接返回 []，坏了照抛，
+    绝不穿过软链接根目录去碰实例外文件。文件坏的也照删，清单里记一条“文件坏了”。返回删掉的条目清单。"""
+    if not _check_root(tk, uid=uid): return []
     gone = []
     for proj in dict.fromkeys(names):
         if not _safe_proj(proj) or not os.path.lexists(_dir(tk, proj)): continue
         try: gone += [f"{proj}/{k}" for k in sorted((_read(tk, proj, uid=uid) or {}).get("secrets") or {})]
         except SecretStoreError: gone.append(tk.tr("psecret.broken_row", project=proj))
-        _drop_dir(tk, proj)
+        _drop_dir(tk, proj, uid=uid)
     return gone
 
 
 def health(tk, uid=None):
     """/status 的体检：project-secrets/ 下每个项目（目录或软链接）各读一遍，返回坏项目的 [(短名, 给人看的原因和修法), …]。单个项目坏了不中断，健康的不报，不带任何密钥值。
-    根目录自己坏了（软链接、被普通文件占住、读不出）所有项目都受影响，报一条 (project-secrets, 原因和修法)；根目录不在是没配过，健康。"""
+    根目录自己坏了（软链接、不是目录、权限过宽、属主不对、读不出）所有项目都受影响，报一条 (project-secrets, 原因和修法)；根目录不在是没配过，健康。"""
     out = []
     try:
-        bad = _root_bad(tk)
+        bad = _root_bad(tk, uid=uid)
         if bad: return [(ROOT_NAME, bad[1])]
         items = sorted(os.listdir(_root(tk)))
     except FileNotFoundError: return out
-    except OSError as e: return [(ROOT_NAME, tk.tr("psecret.root_unreadable", project="", path=_root(tk), mode="", uid=os.getuid(), gid=os.getgid(), err=str(e) or type(e).__name__))]
+    except OSError as e: return [(ROOT_NAME, tk.tr("psecret.root_unreadable", project="", path=_root(tk), mode="", uid=os.getuid() if uid is None else uid, gid=os.getgid(), err=str(e) or type(e).__name__))]
     for n in items:
         d = _dir(tk, n)
         if not (os.path.islink(d) or os.path.isdir(d)): continue
