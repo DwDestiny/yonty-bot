@@ -405,8 +405,36 @@ def finish_retirements(tk, hooks=None):
     return out
 
 
+def _secret_rows_exact(tk, project):
+    """按所写短名读密钥表，不经过别名归并：合并/撤销要分清项目自己和各个旧短名。只给项目生命周期钩子用。"""
+    return (tk.psecrets._read(tk, project) or {}).get("secrets") or {}
+
+
+def _secret_scan(tk, project, aliases=()):
+    """项目和各个旧短名名下的密钥名（带所属短名前缀，绝不带值）。坏文件不阻塞撤销：坏的名字单列出来。"""
+    names, broken = [], []
+    for name in dict.fromkeys([project] + list(aliases or [])):
+        try: names += [name + "/" + k for k in sorted(_secret_rows_exact(tk, name))]
+        except tk.psecrets.SecretStoreError: broken.append(name)
+    return sorted(names), broken
+
+
+def _merge_secrets(tk, target, source):
+    """并项目/对齐时的密钥一步：源文件坏了只回一条“没并进”，别的对齐步骤和别的项目照常。返回回执行。"""
+    try:
+        count = len(_secret_rows_exact(tk, source))
+        moved = tk.psecrets.merge(tk, source, target)
+    except tk.psecrets.SecretStoreError as e:
+        key = "project.note.secrets_drop_failed" if e.code == "drop_failed" else "project.note.secrets_stuck"   # 目标已经写好、只是源目录没删净：不说“没并进”
+        return [tk.tr(key, source=source, target=target, why=str(e))]
+    if moved: return [tk.tr("project.note.secrets_merged", target=target, items=_join(tk, moved))]
+    if count: return [tk.tr("project.note.secrets_merged_plain", target=target, n=count)]
+    return []
+
+
 def _align_alias(tk, target, source, hooks=None):
     notes = []
+    notes += _merge_secrets(tk, target, source)
     notes += _spread_hold(tk, source, target, hooks)
     leads = _align_members(tk, target, source)
     notes += _transfer_lines(tk, source, target, hooks)
@@ -697,6 +725,9 @@ def plan_withdraw(tk, target_raw):
     plan["watches"] = sorted({x["ref"] for x in watches if x.get("project") == target or x.get("member") in member_set})
     plan["bindings"] = _binding_rows(tk, target)
     plan["skills"] = _mount_rows(tk, target)
+    entry = M.pload(tk).get(target) or {}
+    plan["withdraw_aliases"] = list(M.entry_aliases(entry))   # 撤销是连旧短名一起删：不放进 plan["aliases"]（那是“将写进 aliases”），预演不说反
+    plan["secrets"], plan["secrets_broken"] = _secret_scan(tk, target, plan["withdraw_aliases"])
     return plan
 
 
@@ -741,6 +772,8 @@ def _rows_preview(tk, plan):
         key = "project.preview.skills_clear" if plan["kind"] == "withdraw" else "project.preview.skills"
         rows.append(tk.tr(key, items=_join(tk, plan["skills"]), project=plan["project"]))
     if plan.get("skills_drop"): rows.append(tk.tr("project.preview.skills_drop", items=_join(tk, plan["skills_drop"])))
+    if plan.get("secrets"): rows.append(tk.tr("project.note.secrets_withdraw_preview", items=_join(tk, plan["secrets"])))
+    for name in plan.get("secrets_broken") or []: rows.append(tk.tr("project.note.secrets_withdraw_broken", project=name))
     if plan.get("discard"): rows.append(tk.tr("project.preview.discard", items=_join(tk, plan["discard"])))
     if plan.get("active"):
         key = "project.preview.active_block" if plan["kind"] == "withdraw" else "project.preview.active"
@@ -816,6 +849,10 @@ def withdraw_cleanup(tk, project, hooks=None, repos=()):
     if chats: notes.append(tk.tr("project.note.bindings_unbound", items=_join(tk, chats), project=project))
     skills = _clear_mounts(tk, project, repos)
     if skills: notes.append(tk.tr("project.note.skills_cleared", items=_join(tk, skills), project=project))
+    entry = M.pload(tk).get(project) or {}
+    aliases = list(M.entry_aliases(entry))
+    gone = tk.psecrets.forget(tk, project, *aliases)   # 回执列 forget 实际删掉的清单
+    if gone: notes.append(tk.tr("project.note.secrets_withdraw", items=_join(tk, gone)))
     tk._mod("perms").forget_project(tk, project)
     why = tk.tr("project.withdraw.retire_why", project=project)
     for key in member_keys: _force_retire(tk, key, why)
@@ -838,8 +875,13 @@ def _execute_withdraw(tk, plan, hooks):
 
 def _execute_split(tk, plan, hooks):
     if plan.get("noop"): return True, tk.tr("project.done.noop")
+    try: tk.psecrets.merge(tk, plan["source"], plan["project"])
+    except tk.psecrets.SecretStoreError as e: return False, str(e)
+    tk.psecrets.clear_origin(tk, plan["project"], plan["source"])   # 密钥合并做完（源目录已删净）就摘，赶在写 projects.json 之前：上一轮从它迁入的从此归 project 自己，这个短名以后再并回来按新的一轮算。写盘之后任意一点被杀，from=源 都已摘净，不会留下“拆开了、出处还在”，新短名复用时新值被 _already 跳掉
     _write_split(tk, plan["project"], plan["source"], plan.get("repo") or "")
-    return True, _done_text(tk, plan, []) + "\n" + tk.tr("project.done.split_relead", source=plan["source"])
+    # 旧短名名下的“总是允许”不清：授权跟着被授权的那个项目走，短名已不是别名，原项目自然不再承接；只有不可逆的 withdraw 才连规则一起清
+    note = tk.tr("project.note.secrets_split", source=plan["source"], project=plan["project"])
+    return True, _done_text(tk, plan, [note]) + "\n" + tk.tr("project.done.split_relead", source=plan["source"])
 
 
 def _build_plan(tk, req):

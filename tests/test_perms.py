@@ -537,6 +537,38 @@ class RuleTest(Base):
         self.assertEqual(self.P.ask(self.tk, '读私密', 't', [], ex, subject='Kid', key='/data/notes/a.md', agent='claude')[0], 'pending', '别的成员不算')
         self.assertEqual(self.P.ask(self.tk, '改配置', 't', [], ex, subject='Max', key='x', can_always=False)[0], 'pending')
 
+    def _project_rules(self, merged):
+        """两条项目“总是允许”规则（原项目一条、旧短名一条）加对应的项目条目。merged=True：旧短名 shop-admin 还是 shop 的别名（并完、没拆）。"""
+        M = self.t.members
+        p = M.pload(self.tk)
+        p['shop'] = {'repo': '/w/shop', 'repos': ['/w/shop'], 'aliases': ['shop-admin'] if merged else []}
+        p['shop-admin'] = {'repo': '/w/shop-admin', 'repos': ['/w/shop-admin']}
+        M.psave(self.tk, p)
+        d = self.P.load(self.tk)
+        d['rules']['项目:shop-admin'] = [{'kind': '读私密', 'key': '/a', 'pid': 'p1'}]
+        d['rules']['项目:shop'] = [{'kind': '读私密', 'key': '/c', 'pid': 'p2'}]
+        self.P.save(self.tk, d)
+
+    def test_forget_project_clears_rules_under_the_project_and_all_its_old_names(self):
+        """撤项目：项目和并进来的旧短名名下的“总是允许”一起清；清过的短名不再盖得住。"""
+        self._project_rules(merged=True)
+        self.assertEqual(self.P.rule_for(self.tk, '项目:shop-admin', '读私密', '/a')['key'], '/a', '旧短名名下的规则并进去以后还认')
+        self.assertEqual(self.P.forget_project(self.tk, 'shop'), 2)
+        self.assertEqual(self.P.load(self.tk)['rules'], {})
+        self.assertIsNone(self.P.rule_for(self.tk, '项目:shop-admin', '读私密', '/a'))
+        self.assertIsNone(self.P.rule_for(self.tk, '项目:shop', '读私密', '/c'))
+
+    def test_split_off_project_keeps_its_own_rules_and_the_merged_one_stops_covering_them(self):
+        """拆项目不清“总是允许”：授权跟着被授权的那个项目走。旧短名一不再是别名，合并时的大项目就不再承接它名下的规则，
+        拆出来的项目自己原有的规则还在（和 tests/test_acc_fetchalways_variants.py 同一条契约）。撤项目才连规则一起清，见上一条。"""
+        self._project_rules(merged=True)
+        self.assertEqual(self.P.rule_for(self.tk, '项目:shop', '读私密', '/a')['key'], '/a', '并着的时候，大项目承接得到旧短名名下的规则')
+        self._project_rules(merged=False)   # 拆开以后：两边的规则一个不动
+        self.assertEqual(list(self.P.load(self.tk)['rules']), ['项目:shop-admin', '项目:shop'])
+        self.assertIsNone(self.P.rule_for(self.tk, '项目:shop', '读私密', '/a'), '拆出去以后，合并时的大项目不再带走 shop-admin 的授权')
+        self.assertEqual(self.P.rule_for(self.tk, '项目:shop-admin', '读私密', '/a')['key'], '/a', '被授权的 shop-admin 拆回来后授权跟着它')
+        self.assertEqual(self.P.rule_for(self.tk, '项目:shop', '读私密', '/c')['key'], '/c', '原项目自己的规则不动')
+
 
 class AlwaysFingerprintTest(Base):
     def test_always_rule_does_not_cover_changed_spec(self):

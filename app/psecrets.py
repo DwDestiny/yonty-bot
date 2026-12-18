@@ -5,7 +5,7 @@ Input:  tk（tasks 模块，函数第一个参数传 _me()）、项目短名、�
 Output: set_secret / get_secret / token_row / meta / names / remove_secret 读写 state/project-secrets/<短名>/secrets.json（文件 0600、目录 0700）；
         salt / fingerprint 加盐指纹（state/secret-salt，只有 set 和 fingerprint 碰盐，读密钥和取仓库路径不碰）；
         resolve_codeup_token 项目令牌的唯一真源：项目文件坏了直接抛 SecretStoreError，主机令牌文件一次不读；
-        merge 并项目时的密钥并集（目标赢，源同名留作 <源>/<名>，重跑不重复）、forget 撤项目时删目录、health 给 /status 的体检
+        merge 并项目时的密钥并集（目标赢，源同名留作 <源>/<名>，重跑不重复）、clear_origin 拆项目后摘掉目标里的出处、forget 撤项目时删目录、health 给 /status 的体检
 Pos:    tasks 按路径加载（tasks.psecrets）。写盘只经 fsio.write / fsio.create_atomic，读只经 fsio.read，删只删自己根目录下认识的那几个名字（目录删不掉抛 SecretStoreError，不假装删了）。
         health 先看根目录 project-secrets/ 自己：不在是没配过；是软链接、不是目录、读不出都报一条 (project-secrets, 原因和修法)。
         路径上没有东西（没配过、刚被并项目或撤项目的进程删了）由 _lstat 给出 None；别的读错（没权限、路上不是目录）一律抛，不当成没配。
@@ -341,6 +341,19 @@ def merge(tk, source, target, crash=None, uid=None):
         if crash: crash()
         _drop_dir(tk, source)
     return moved
+
+
+def clear_origin(tk, project, source, uid=None):
+    """拆项目之后收尾：目标里上一轮从 source 迁入的条目（from == source）摘掉 from、orig，从此算目标原生所有，返回摘掉的条数。
+    不摘的话，旧短名拆出去成了新项目、再配同名密钥、再并回来时，merge 会把它当成“上一轮迁过的”跳掉，源目录还照删，新值就丢了。
+    目标没配过（文件不在）返回 0；文件坏了照抛 SecretStoreError，一个字节不动。名字照给的原样用（跟 merge 一对）。"""
+    if not (_safe_proj(project) and _safe_proj(source)): return 0
+    with _lock(tk):
+        rows = dict((_read(tk, project, uid=uid) or {}).get("secrets") or {})
+        hit = [k for k, r in rows.items() if r.get("from") == source]
+        for k in hit: rows[k] = {n: v for n, v in rows[k].items() if n not in ("from", "orig")}
+        if hit: _write(tk, project, rows)
+        return len(hit)
 
 
 def forget(tk, *names, uid=None):

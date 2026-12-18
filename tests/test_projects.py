@@ -6,6 +6,7 @@ Pos:    tests/ 下的行为测试，内容全是虚构的
 """
 import json
 import os
+import stat
 import sys
 import time
 import unittest
@@ -1688,3 +1689,287 @@ class MultiRepoWriteTest(Base):
             ok, msg = self.cmd('project', dict(self.ctx, caller='ShopLead', project='shop'), do=do, project='shop', **extra)
             self.assertFalse(ok); self.assertIn('主人私聊', msg)
         self.assertIn('shop-admin', self.projects())
+
+
+class ProjectSecretHooksTest(Base):
+    """项目生命周期的密钥钩子（#313 PR4）：merge / move-repo 最后一个仓库 / align 迁密钥，坏文件单项目隔离；split 写前补完、不动“总是允许”规则（授权跟着被授权的项目走）；
+    withdraw 预演只列名字、执行连目录删。Input: 多仓库实例（shop、shop-admin）、project-secrets/ 下的密钥、perms.json 里项目名下的“总是允许”。
+    Output: unittest 结果。Pos: 只看盘上的密钥目录、projects.json、perms.json 和回执文字；密钥值一个字都不许出现在回执里。"""
+    make_repo = MultiRepoWriteTest.make_repo
+    make_project = MultiRepoWriteTest.make_project
+    pair = MultiRepoWriteTest.pair
+    merge_ctx = MultiRepoWriteTest.merge_ctx
+    snap = MultiRepoWriteTest.snap
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(self.e.inst) / 'state' / 'project-secrets'
+        self.P = self.t._mod('perms')
+
+    def exact(self, proj):
+        """按短名直接读盘上的密钥名，不经别名归并；文件不在返回 None。"""
+        p = self.root / proj / 'secrets.json'
+        return sorted(json.loads(p.read_text(encoding='utf-8'))['secrets']) if p.exists() else None
+
+    def secret(self, proj, name, value):
+        return self.t.psecrets.set_secret(self.t, proj, name, value)
+
+    def plant(self, proj, name, value):
+        """绕过别名归并，按短名直接在盘上摆一条密钥：并完以后还留在旧短名名下的那份（上次没迁完）只能这样造。"""
+        d = self.root / proj
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+        row = {'value': value, 'purpose': '', 'fp': self.t.psecrets.fingerprint(self.t, value), 'len': len(value), 'updated_at': 1, 'by': 'owner'}
+        p = d / 'secrets.json'
+        p.write_text(json.dumps({'version': 1, 'secrets': {name: row}}, ensure_ascii=False), encoding='utf-8')
+        os.chmod(p, 0o600)
+
+    def rule(self, subject, key):
+        with self.P._lock(self.t):
+            d = self.P.load(self.t)
+            d['rules'].setdefault(subject, []).append({'kind': '读私密', 'key': key, 'pid': 'p9'})
+            self.P.save(self.t, d)
+
+    def rules(self): return {s: len(rs) for s, rs in self.P.load(self.t)['rules'].items()}
+
+    def project_cmd(self, **req):
+        return self.cmd('project', self.merge_ctx(), **req)
+
+    def test_merge_moves_secrets_target_wins_and_receipt_lists_renames_without_values(self):
+        shop, admin = self.pair()
+        self.secret('shop', 'shared', 'TARGET-VALUE')
+        self.secret('shop-admin', 'shared', 'SOURCE-VALUE')
+        self.secret('shop-admin', 'only', 'ONLY-VALUE')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.exact('shop'), ['only', 'shared', 'shop-admin/shared'])
+        self.assertIsNone(self.exact('shop-admin'), '源的密钥目录清掉')
+        P = self.t.psecrets
+        self.assertEqual(P.get_secret(self.t, 'shop', 'shared'), 'TARGET-VALUE', '目标已有同名的留着目标')
+        self.assertEqual(P.get_secret(self.t, 'shop', 'shop-admin/shared'), 'SOURCE-VALUE', '源的那份改名保留')
+        self.assertIn('密钥并进 shop', msg)
+        self.assertIn('shared->shop-admin/shared', msg, '回执列改名记录')
+        for value in ('TARGET-VALUE', 'SOURCE-VALUE', 'ONLY-VALUE'):
+            self.assertNotIn(value, msg, '回执绝不带密钥值')
+
+    def test_merge_crashed_before_dropping_source_is_finished_by_rerun_without_duplicates(self):
+        shop, admin = self.pair()
+        self.secret('shop-admin', 'k1', 'V-ONE')
+        real = self.t.psecrets.merge
+        def crashing(tk, source, target, crash=None, uid=None):
+            def boom(): raise KeyboardInterrupt   # 崩在目标写好之后、删源之前
+            return real(tk, source, target, crash=boom, uid=uid)
+        self.t.psecrets.merge = crashing
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        finally:
+            self.t.psecrets.merge = real
+        self.assertIn('shop-admin', self.projects()['shop']['aliases'], 'projects.json 已经写了')
+        self.assertEqual((self.exact('shop'), self.exact('shop-admin')), (['k1'], ['k1']), '目标写好了、源目录还没删')
+        notes = self.t._mod('projects').align(self.t)   # 服务重启、下一条 project 命令开头都会跑
+        self.assertEqual((self.exact('shop'), self.exact('shop-admin')), (['k1'], None), '接着做完：认出上次迁过的，不再生成 shop-admin/k1')
+        self.assertIn('密钥已并进 shop（1 条）', '\n'.join(notes), notes)
+        again = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(again[0], again[1])
+        self.assertEqual((self.exact('shop'), self.exact('shop-admin')), (['k1'], None), '同一条 merge 再敲一遍还是这一条')
+
+    def test_align_keeps_going_when_one_old_name_has_broken_secrets(self):
+        shop, admin = self.pair()
+        plugin = self.make_project('shop-plugin', 'PluginLead')
+        self.secret('shop-admin', 'k1', 'V-ADMIN')
+        self.secret('shop-plugin', 'k2', 'V-PLUGIN')
+        d = self.M.pload(self.me)
+        d['shop'] = dict(d['shop'], repos=[shop, admin, plugin], aliases=['shop-admin', 'shop-plugin'])
+        for name in ('shop-admin', 'shop-plugin'): d.pop(name)
+        self.M.psave(self.me, d)
+        os.chmod(self.root / 'shop-admin' / 'secrets.json', 0o644)   # 排在前面的旧短名：文件权限太宽，读不了
+        notes = self.t._mod('projects').align(self.t)
+        stuck = [x for x in notes if '没并进' in x]
+        self.assertEqual(len(stuck), 1, notes)
+        self.assertTrue(stuck[0].startswith('旧短名 shop-admin 的密钥没并进 shop'), stuck[0])
+        self.assertNotIn('V-ADMIN', '\n'.join(notes))
+        self.assertEqual(stat.S_IMODE(os.lstat(self.root / 'shop-admin' / 'secrets.json').st_mode), 0o644, '坏的源文件不动')
+        self.assertEqual(self.exact('shop-admin'), ['k1'], '坏的源目录留着不动')
+        self.assertEqual(self.exact('shop'), ['k2'], '排在后面的旧短名照常迁完')
+        self.assertIsNone(self.exact('shop-plugin'))
+        self.assertEqual(self.M.get(self.me, 'PluginLead')['project'], 'shop', '别的对齐步骤照常做完')
+        self.assertEqual(self.projects()['shop']['aliases'], ['shop-admin', 'shop-plugin'], '不回滚 projects.json')
+        os.chmod(self.root / 'shop-admin' / 'secrets.json', 0o600)
+        notes = self.t._mod('projects').align(self.t)
+        self.assertEqual([x for x in notes if '没并进' in x], [], notes)
+        self.assertEqual((self.exact('shop'), self.exact('shop-admin')), (['k1', 'k2'], None), '修好以后重跑 align 补齐')
+
+    def test_move_repo_merges_secrets_only_when_the_last_repo_leaves(self):
+        shop, admin = self.pair()
+        extra = str(self.make_repo('shop-extra'))
+        d = self.M.pload(self.me)
+        d['shop-admin'].update(repos=[admin, extra], repo=admin)
+        self.M.psave(self.me, d)
+        self.secret('shop-admin', 'k1', 'V-ADMIN')
+        self.secret('shop', 'own', 'V-SHOP')
+        ok, msg = self.project_cmd(do='move-repo', project='shop', repo=admin, confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertIn('shop-admin', self.projects(), '源项目还有仓库：不成别名')
+        self.assertEqual((self.exact('shop-admin'), self.exact('shop')), (['k1'], ['own']), '不成别名就不迁：两边的密钥都不动')
+        self.assertNotIn('密钥', msg)
+        ok, msg = self.project_cmd(do='move-repo', project='shop', repo=extra, confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertIn('shop-admin', self.projects()['shop']['aliases'])
+        self.assertEqual((self.exact('shop-admin'), self.exact('shop')), (None, ['k1', 'own']), '最后一个仓库走了：和 merge 同一条路迁进目标、清掉源')
+        self.assertIn('密钥已并进 shop（1 条）', msg)
+
+    def test_split_finishes_the_pending_secret_merge_before_writing_and_leaves_each_project_its_own_rules(self):
+        """拆项目：写 projects.json 之前把没做完的密钥合并做完，新项目不带密钥；“总是允许”一个不清，授权跟着被授权的那个项目走——
+        合并时的大项目 shop 不再承接 shop-admin 的规则，拆出来的 shop-admin 留着自己原有的（和 tests/test_acc_fetchalways_variants.py 同一条契约）。"""
+        shop, admin = self.pair()
+        self.secret('shop-admin', 'k1', 'V-ADMIN')
+        self.rule('项目:shop-admin', '/a')
+        self.rule('项目:shop-admin', '/b')
+        self.rule('项目:shop', '/c')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.P.rule_for(self.t, '项目:shop', '读私密', '/a')['key'], '/a', '并着的时候，大项目承接得到旧短名名下的规则')
+        self.plant('shop-admin', 'k1', 'V-ADMIN')   # 上次合并没做完：目标已经有了，旧短名名下那份还留着
+        req = dict(do='split', project='shop', source='shop-admin', repo=admin, confirm=True)
+        ok, msg = self.t._mod('projects').command(self.t, req, self.merge_ctx())   # 直接下发：命令开头那次 align 不许替它做了
+        self.assertTrue(ok, msg)
+        p = self.projects()
+        self.assertEqual(p['shop-admin']['repos'], [admin])
+        self.assertNotIn('shop-admin', p['shop'].get('aliases') or [])
+        self.assertEqual(self.exact('shop'), ['k1'], '写 projects.json 之前先把没做完的密钥合并做完，不留重复键')
+        self.assertIsNone(self.exact('shop-admin'), '新项目不带密钥')
+        self.assertEqual(self.rules(), {'项目:shop-admin': 2, '项目:shop': 1}, '拆分不动“总是允许”：两边各留自己名下的')
+        self.assertEqual(self.P.rule_for(self.t, '项目:shop-admin', '读私密', '/a')['key'], '/a', '被授权的 shop-admin 拆回来，授权跟着它')
+        self.assertIsNone(self.P.rule_for(self.t, '项目:shop', '读私密', '/a'), '拆出去以后，合并时的大项目不再带走 shop-admin 的授权')
+        self.assertEqual(self.P.rule_for(self.t, '项目:shop', '读私密', '/c')['key'], '/c')
+        self.assertIn('不带密钥', msg); self.assertIn('原项目 shop 不再承接 shop-admin 名下', msg)
+        self.assertNotIn('已清', msg)
+
+    def test_split_with_broken_source_secrets_fails_and_changes_nothing(self):
+        shop, admin = self.pair()
+        self.secret('shop-admin', 'k1', 'V-ADMIN')
+        self.rule('项目:shop-admin', '/a')
+        self.rule('项目:shop', '/c')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.plant('shop-admin', 'old', 'V-OLD')
+        (self.root / 'shop-admin' / 'secrets.json').write_text('{broken', encoding='utf-8')
+        req = dict(do='split', project='shop', source='shop-admin', repo=admin)
+        ok, msg = self.project_cmd(**req)
+        self.assertTrue(ok, msg)
+        before = self.snap()   # 预演已经让命令开头的 align 跑过：之后盘面再变，只可能是 split 改的
+        ok, msg = self.project_cmd(**dict(req, confirm=True))
+        self.assertFalse(ok, msg)
+        self.assertIn('shop-admin', msg, '回执点名坏的是哪个旧短名')
+        self.assertEqual(self.snap(), before, 'projects.json、权限规则、密钥文件一个字都不改')
+
+    def test_merge_again_after_split_with_a_reused_old_name_keeps_the_new_secrets(self):
+        """merge -> split -> 旧短名复用成新项目、配同名密钥 -> 再 merge：目标留着原来那条，新项目的新值改名留作 <源>/<名>，不当成上一轮迁过的跳掉。"""
+        shop, admin = self.pair()
+        P = self.t.psecrets
+        self.secret('shop-admin', 'k1', 'OLD-VALUE')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.meta(self.t, 'shop')['k1'].get('from'), 'shop-admin', '前提：并进来的条目记着出处')
+        ok, msg = self.project_cmd(do='split', project='shop', source='shop-admin', repo=admin, confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertNotIn('from', P.meta(self.t, 'shop')['k1'], '拆开以后这一条算 shop 自己的，出处摘掉')
+        self.secret('shop-admin', 'k1', 'NEW-VALUE')
+        self.assertEqual(self.exact('shop-admin'), ['k1'], '前提：新项目的密钥落在它自己的目录')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.get_secret(self.t, 'shop', 'k1'), 'OLD-VALUE', '目标原来那条留着')
+        self.assertEqual(P.get_secret(self.t, 'shop', 'shop-admin/k1'), 'NEW-VALUE', '新项目配的新值改名保留，一个字不丢')
+        self.assertEqual(self.exact('shop'), ['k1', 'shop-admin/k1'])
+        self.assertIsNone(self.exact('shop-admin'))
+        self.assertIn('k1->shop-admin/k1', msg, '回执带改名记录')
+        for value in ('OLD-VALUE', 'NEW-VALUE'): self.assertNotIn(value, msg, '回执零明文')
+
+    def test_split_crashed_after_writing_projects_json_leaves_no_stale_origin(self):
+        """merge -> split 写完 projects.json 之后进程中止（收尾没跑）：目标密钥里上一轮的 from=源 必须已经摘掉。
+        旧短名复用成新项目、配同名密钥、再 merge：目标留着原来那条，新项目的新值改名留作 <源>/<名>，不当成上一轮迁过的跳掉。"""
+        shop, admin = self.pair()
+        P = self.t.psecrets
+        self.secret('shop-admin', 'k1', 'OLD-VALUE')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.meta(self.t, 'shop')['k1'].get('from'), 'shop-admin', '前提：并进来的条目记着出处')
+        M = self.t._mod('projects')
+        real = M._write_split
+        def dying(tk, project, source, repo):
+            real(tk, project, source, repo)
+            raise KeyboardInterrupt   # 崩在 projects.json 写好之后、其后的收尾之前
+        M._write_split = dying
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                M.command(self.t, dict(do='split', project='shop', source='shop-admin', repo=admin, confirm=True), self.merge_ctx())
+        finally:
+            M._write_split = real
+        p = self.projects()
+        self.assertEqual(p['shop-admin']['repos'], [admin], '前提：projects.json 已经拆开')
+        self.assertNotIn('shop-admin', p['shop'].get('aliases') or [])
+        self.assertNotIn('from', P.meta(self.t, 'shop')['k1'], '拆开落盘的同时出处已摘净：这一条从此算 shop 自己的')
+        self.assertEqual(P.get_secret(self.t, 'shop', 'k1'), 'OLD-VALUE', '中止不丢原有密钥')
+        self.secret('shop-admin', 'k1', 'NEW-VALUE')
+        self.assertEqual(self.exact('shop-admin'), ['k1'], '前提：新项目的密钥落在它自己的目录')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.get_secret(self.t, 'shop', 'k1'), 'OLD-VALUE', '目标原来那条留着')
+        self.assertEqual(P.get_secret(self.t, 'shop', 'shop-admin/k1'), 'NEW-VALUE', '新项目配的新值改名保留，一个字不丢')
+        self.assertEqual(self.exact('shop'), ['k1', 'shop-admin/k1'])
+        self.assertIsNone(self.exact('shop-admin'))
+        self.assertIn('k1->shop-admin/k1', msg, '回执带改名记录')
+        for value in ('OLD-VALUE', 'NEW-VALUE'): self.assertNotIn(value, msg, '回执零明文')
+
+    def test_merge_reports_undeletable_source_dir_as_merged_not_stuck(self):
+        """目标已经写好、只是源目录没删净（里面留着主人自己的东西）：回执说“已并进、源目录没删净”，不说“没并进”。"""
+        shop, admin = self.pair()
+        P = self.t.psecrets
+        self.secret('shop-admin', 'k1', 'V-ADMIN')
+        (self.root / 'shop-admin' / 'notes.txt').write_text("owner's own file", encoding='utf-8')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(P.get_secret(self.t, 'shop', 'k1'), 'V-ADMIN', '目标已经写入')
+        self.assertEqual((self.root / 'shop-admin' / 'notes.txt').read_text(encoding='utf-8'), "owner's own file", '主人自己的东西不动')
+        self.assertIn('旧短名 shop-admin 的密钥已并进 shop，但源密钥目录没删净', msg)
+        self.assertNotIn('没并进', msg, '已经并进去了，不许说没并进')
+        self.assertNotIn('V-ADMIN', msg, '回执零明文')
+
+    def test_withdraw_preview_lists_secret_names_only_and_cleanup_removes_dirs_and_rules(self):
+        shop, admin = self.pair()
+        self.secret('shop-admin', 'k1', 'V-ADMIN-ONE')
+        ok, msg = self.project_cmd(do='merge', project='shop', source='shop-admin', confirm=True)
+        self.assertTrue(ok, msg)
+        self.secret('shop', 'k2', 'V-SHOP-TWO')
+        self.plant('shop-admin', 'old', 'V-OLD-THREE')
+        (self.root / 'shop-admin' / 'secrets.json').write_text('{broken', encoding='utf-8')   # 旧短名名下一份坏文件
+        self.rule('项目:shop-admin', '/a')
+        self.rule('项目:shop', '/c')
+        ok, msg = self.project_cmd(do='withdraw', project='shop')
+        self.assertTrue(ok, '坏文件不阻塞预演：' + msg)
+        self.assertIn('将删除的密钥（只列名字）', msg, '预演说“将删除”，不用完成后的“删掉的”')
+        self.assertNotIn('删掉的密钥', msg)
+        self.assertIn('shop/k1', msg); self.assertIn('shop/k2', msg)
+        self.assertNotIn('旧短名写进 aliases', msg, '撤销是删别名，预演不许说成写进 aliases')
+        self.assertNotIn('added to aliases', msg)
+        self.assertIn('项目 shop-admin 的密钥文件已损坏', msg)
+        for value in ('V-ADMIN-ONE', 'V-SHOP-TWO', 'V-OLD-THREE'): self.assertNotIn(value, msg, '预演零明文')
+        self.assertEqual(self.exact('shop'), ['k1', 'k2'], '预演不删')
+        ok, msg = self.project_cmd(do='withdraw', project='shop', confirm=True)
+        self.assertTrue(ok, msg)
+        self.assertIsNone(self.exact('shop'))
+        self.assertFalse(os.path.lexists(self.root / 'shop-admin'), '坏文件连目录一并删掉')
+        self.assertEqual(self.rules(), {}, '项目和旧短名名下的“总是允许”全清')
+        self.assertIsNone(self.P.rule_for(self.t, '项目:shop-admin', '读私密', '/a'), '撤了以后短名重建也不复活旧规则（拆项目才不清，见上一条）')
+        self.assertIn('删掉的密钥（只列名字）：shop/k1', msg, '执行完的回执照旧说删掉了哪些')
+        self.assertNotIn('将删除的密钥', msg)
+        for value in ('V-ADMIN-ONE', 'V-SHOP-TWO'): self.assertNotIn(value, msg, '回执零明文')
+        self.assertNotIn('shop', self.projects())
+        ok, msg = self.cmd('member', do='add', name='ShopLead2', repo=shop, intro='接管的新负责人', objective='带好 shop')
+        self.assertTrue(ok, msg)
+        ok, msg = self.project_cmd(do='set', project='shop', member='ShopLead2')
+        self.assertTrue(ok, msg)
+        self.assertIn('shop', self.projects())
+        self.assertIsNone(self.exact('shop'), '短名重建后是干净的：不带旧密钥')
+        self.assertIsNone(self.P.rule_for(self.t, '项目:shop', '读私密', '/c'), '短名重建后是干净的：不继承旧规则')
