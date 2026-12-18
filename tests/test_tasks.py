@@ -2831,7 +2831,7 @@ class TaskTest(unittest.TestCase):
             self.assertIn('没叫醒它', self.b.relay_followups(src, f'[任务指令] #{e} {what}'))
         x = self.t.load(e)
         self.assertEqual((x.get('budget'), x['status'], x['auto_follow']), (b0, 'waiting', 3))
-        self.assertIn('接着干', self.b.task_command(self.ev(f'#{e} 继续，预算加到 50')))   # 主人亲口（#N 直送）：加预算、放行；
+        self.assertIn('接着干', self.b.task_command(self.ev(f'#{e} 继续，预算加到 50', chat_type='p2p')))   # 主人亲口（#N 直送）：加预算、放行；
         x = self.t.load(e)
         self.assertEqual((x['budget'], x['status'], x['auto_follow']), (50.0, 'approved', 0))   # 人一说话，自动追加重新数
 
@@ -2884,7 +2884,7 @@ class TaskTest(unittest.TestCase):
         n = self.new_task(status='done', budget=10)
         self.t.update(n, cost=9)
         before = len(self.t.events(n))
-        r = self.b.task_command(self.ev(f'#{n} 做到哪了？'))
+        r = self.b.task_command(self.ev(f'#{n} 做到哪了？', chat_type='p2p'))
         t = self.t.load(n)
         self.assertEqual((t['budget'], t['status']), (10, 'done'))
         self.assertEqual(len(self.t.events(n)), before)
@@ -2894,19 +2894,19 @@ class TaskTest(unittest.TestCase):
         """主人说“继续”才让检查点自动续钱：当次回执用调整函数返回的前后数写明；只问进度不动上限。"""
         n = self.new_task(status='waiting', checkpoint=True, budget=10)
         self.t.update(n, cost=20)
-        ask = self.b.task_command(self.ev(f'#{n} 进度怎么样？'))
+        ask = self.b.task_command(self.ev(f'#{n} 进度怎么样？', chat_type='p2p'))
         self.assertEqual(self.t.load(n)['budget'], 10); self.assertNotIn('花费上限', ask)
-        r = self.b.task_command(self.ev(f'#{n} 继续'))
+        r = self.b.task_command(self.ev(f'#{n} 继续', chat_type='p2p'))
         self.assertEqual(self.t.load(n)['budget'], 30)
         self.assertIn('从 10 调到 30', r); self.assertIn(f'{self.t.ref(self.t.load(n))} 预算加到 30', r)
         d = self.new_task(status='done', budget=10)
         self.t.update(d, cost=9.5)
-        q2 = self.b.task_command(self.ev(f'#{d} 做到哪了？'))
+        q2 = self.b.task_command(self.ev(f'#{d} 做到哪了？', chat_type='p2p'))
         self.assertEqual((self.t.load(d)['budget'], self.t.load(d)['status']), (10, 'done')); self.assertNotIn('花费上限', q2)
         low = []   # 直接打进收件箱也一样：调整函数自己不能把“只问进度”当追加要求
         self.t.inbox_add(d, '小王', True, '进度怎么样？', budget_out=low)
         self.assertEqual((self.t.load(d)['budget'], low), (10, []))
-        r2 = self.b.task_command(self.ev(f'#{d} 再加个按钮'))
+        r2 = self.b.task_command(self.ev(f'#{d} 再加个按钮', chat_type='p2p'))
         self.assertEqual(self.t.load(d)['budget'], 14.5)
         self.assertIn('从 10 调到 14.5', r2); self.assertIn(f'{self.t.ref(self.t.load(d))} 预算加到 14.5', r2)
 
@@ -4661,3 +4661,62 @@ class TaskInfoLanguageTest(unittest.TestCase):
             else:
                 self.assertIn('queued (waiting for a member slot)', out); self.assertIn('i1 note (service)', out); self.assertIn('ack ok', out)
                 self.assertNotRegex(out, r'[\u4e00-\u9fff]', out)
+
+
+class GroupVisibilityHardeningTest(unittest.TestCase):
+    """grpboard63：非主人回报越权、群 A 主人回报同群/跨群、FOLLOW_RE 歧义、need 读口、/undo、cleanup、成员 need/tree 群隔离。"""
+    MATE = 'ou_' + '2' * 32
+
+    def setUp(self):
+        self.e = Inst(self); self.t = self.e.t; self.b = self.e.b
+
+    def test_non_owner_relay_cannot_steer_owner_or_other_tasks(self):
+        t = self.e.task(owner=False, status='running', title='同事自己的活', chat='oc_m', chat_type='p2p',
+                        requester={'channel': 'feishu', 'id': self.MATE, 'name': '同事甲', 'owner': False},
+                        initiator=self.t.human_initiator(channel='feishu', id=self.MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_m'))
+        owner_t = self.e.task(owner=True, status='running', title='主人的活')
+        other_t = self.e.task(owner=False, status='running', title='别人的活', chat='oc_x', chat_type='p2p',
+                              requester={'channel': 'feishu', 'id': 'ou_' + '9' * 32, 'name': '别人', 'owner': False},
+                              initiator=self.t.human_initiator(channel='feishu', id='ou_' + '9' * 32, name='别人', owner=False, chat_type='p2p', chat_id='oc_x'))
+        rs = self.b.relay_speaker(t, False)
+        self.assertFalse(self.b.group_visible_task(owner_t, rs))
+        self.assertFalse(self.b.group_visible_task(other_t, rs))
+        self.assertTrue(self.b.group_visible_task(t, rs))
+
+    def test_group_owner_report_can_steer_same_group_but_not_other_group(self):
+        same = self.e.task(owner=False, status='running', title='同群同事活', chat='oc_g', chat_type='group',
+                           requester={'channel': 'feishu', 'id': self.MATE, 'name': '同事甲', 'owner': False},
+                           initiator=self.t.human_initiator(channel='feishu', id=self.MATE, name='同事甲', owner=False, chat_type='group', chat_id='oc_g'))
+        other = self.e.task(owner=False, status='running', title='他群活', chat='oc_b', chat_type='group',
+                            requester={'channel': 'feishu', 'id': self.MATE, 'name': '同事甲', 'owner': False},
+                            initiator=self.t.human_initiator(channel='feishu', id=self.MATE, name='同事甲', owner=False, chat_type='group', chat_id='oc_b'))
+        reporter = self.e.task(owner=True, status='running', title='回报任务', chat='oc_g', chat_type='group')
+        rs = self.b.relay_speaker(reporter, True)
+        self.assertTrue(self.b.group_visible_task(same, rs))
+        self.assertFalse(self.b.group_visible_task(other, rs))
+
+    def test_undo_in_group_skips_visible_filtered_private_origin_row(self):
+        ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        priv = self.t.create_need_root(str(self.e.repo), '私聊根', '私聊原话SECRET', {'message_id': 'om_s'}, initiator=ini)
+        gini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g')
+        grp = self.t.create_need_root(str(self.e.repo), '群根', '群原话', {'message_id': 'om_g'}, initiator=gini,
+                                      origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g', 'key': 'grp:oc_g'},
+                                      requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        out = self.b.task_command(self.e.ev('/undo', chat='oc_g', chat_type='group'))
+        self.assertIn(self.t.ref(grp), out)
+        self.assertEqual([x for x in ((self.t.load(priv['id']).get('need') or {}).get('origin') or []) if x.get('void')], [])
+
+    def test_member_task_need_tree_group_filters(self):
+        from types import SimpleNamespace
+        same = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g')
+        priv = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        root = self.t.create_need_root(str(self.e.repo), '群根', '本群原话', {'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g'}, initiator=same,
+                                      origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g', 'key': 'grp:oc_g'})
+        self.t.append_need_origin(root, '私聊SECRET', {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p'}, initiator=priv)
+        root = self.t.load(root['id'])
+        t = self.e.task(owner=True, status='running', chat='oc_g', chat_type='group', tree={'root': root['id'], 'parent': root['id']}, title='子', initiator=same)
+        gp = self.t.same_group_pool(t)
+        gby = {x['id']: x for x in gp}
+        p, b, nf, ef = self.t.group_task_filters(t, pool=gp, by_id=gby)
+        ok, msg = self.t.need_command({'task': self.t.ref(root)}, task=t, pool=p, by_id=b, node_filter=nf, entry_filter=ef)
+        self.assertTrue(ok, msg); self.assertIn('本群原话', msg); self.assertNotIn('私聊SECRET', msg)

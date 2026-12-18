@@ -251,3 +251,5 @@ chmod a-x "$CLAUDE_DIR/claude"   # 假 Claude 还在原处但不可执行：对�
 - 主人在群里点编号看明细（`/task info`、`/task brief`、`/why`、`/tree`）：任务是私聊里发起的（origin 是私聊，或它所在的需求根是私聊起源）只回一句“这件是私聊里派的，到私聊里看”，标题、任务书、原话不进群；群里发起的照旧能看。判私聊起源只走 `private_origin_task`（看 origin 的 chat_type）。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest`。
 - 斜杠命令在群里只写动词不写编号：登记表里的命令逐个裸发一遍，回执不带私聊里派的标题、事名和私聊里建的定时任务（`/team` 请回私聊，`/model` 不列在干的任务，其余是回用法或请回私聊）；主人私聊里照旧。行为在 `tests/test_tasks.py` 的 `GroupBareCommandSweepTest`。
 - `/undo` 在群里只撤群里发起的需求根上最近那句原话，不碰私聊里发起的需求根（撤了要把那句私聊原话交给群里的主控）；主人私聊里照旧。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest.test_undo_in_group_leaves_private_need_roots_alone`。`/stop`、`/resume` 在群里：只能操作本群非私聊起源的任务；对私聊起源任务只回“这件是私聊里派的，到私聊里看。”，不执行也不回显编号；不带编号的候选只列本群非私聊起源且同会话的任务。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest`。
+
+- 群聊可见性与回执（grpboard63）：`/task`、`/why`、`/tree`、`/approve`、`/reject`、`/stop`、`/resume`、`/undo`、裸 `短名#N`/`#N` 在群里先按 `visible_pool` 解析同群且可见的任务；私聊起源指回私聊，他群拒收，不露编号/标题/原话。`/undo` 行级按 `group_entry_visible` 过滤来源；`/stop`、`/resume` 和群无参 `tasks.py tree` 走同一可见性口径，`tasks.py tree` 无参空回 `tree.group.empty`。

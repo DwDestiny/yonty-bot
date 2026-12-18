@@ -19,7 +19,7 @@ acts, dm, retro, sch, tasks, team, updates, upg = br.acts, br.dm, br.retro, br.s
 
 BACK_CLAUDE = T('智能体换回 Claude。')   # 有 Claude 时 /model 的回执逐字不变；别家回执走 i18n 的动态缺省文案
 
-__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "group_task_visible", "in_group", "can_see", "initiator_can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "private_origin_task", "private_origin_ref", "private_origin_node", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
+__all__ = ["plain", "mention", "owner_ref", "owner_as", "owner_refusal", "internal_error", "rules_refusal", "owner_origin", "drop_tell_owner", "task_say", "owner_dm", "owner_channel", "owner_post", "same_chat", "group_task_visible", "group_visible_task", "speaker_actor", "visible_pool", "group_seen_pool", "command_resolve_pool", "group_read_denied", "group_ref_denied", "group_entry_visible", "group_tree_text", "group_handed_line", "in_group", "can_see", "initiator_can_see", "can_steer", "mins", "short", "age_text", "started", "task_line", "chat_line", "age_ago", "tasks_text", "status_text", "feishu_multibot_warnings", "project_conflict_lines", "need_list", "need_text", "member_facts", "members_facts", "members_text", "projects_facts", "projects_text", "ambiguous", "display_path", "find_task", "not_found", "diff_text", "task_detail", "fold_detail", "decision_rows", "why_row", "why_facts", "why_body", "why_records", "why_text", "help_usage", "help_text", "help_registry", "slash_matches", "group_detail", "private_origin_task", "private_origin_ref", "private_origin_node", "CARD_ONLY", "unknown_command", "owner_welcome", "welcome_backfill", "project_init_command", "usage_text", "model_command", "service_command", "task_command", "mid_task_ref", "mid_task", "sibling_container", "team_view", "stale_task", "stale_sibling", "task_approve", "idem_key", "unfit_note", "task_follow_put", "task_follow", "FailText", "OkText", "ctl_turn", "chat_followups", "unmarked_release", "task_directive", "dispatch_block", "dispatch_one", "plan_thing", "owner_dm_task", "thing_line", "task_event_text", "heartbeat_text", "talk_command", "v2_command"]
 
 
 def plain(ev):
@@ -48,7 +48,8 @@ def mid_task(ev, text):
     （私聊里没点成员的交主控，由它用 instruct 带原因决定要不要重开；成员名前缀、/talk 的照旧送成员）。开头就写 短名#N 的不受影响。"""
     refid = br.mid_task_ref(ev, text)
     if not refid: return None
-    t, cands = tasks.resolve(refid, [x for x in tasks.all_tasks() if br.can_see(x, ev)])
+    seen, pool, by_id = br.visible_pool(ev)
+    t, cands = tasks.resolve(refid, seen)
     if not t or (t.get("status") in MID_ENDED and not tasks.is_need_root(t)): return None
     return t
 
@@ -159,32 +160,159 @@ def same_chat(t, ev):
     return ev.get("channel") == o.get("channel") and ev.get("chat_id") == br.origin_chat(o)
 
 
-def group_task_visible(t, ev):
-    """群聊里能不能操作或列出这件任务：不是私聊起源、和这句话同群，所在需求根也在同群；私聊里不筛。"""
+def speaker_actor(who):
+    """统一说话人规范化：成员合成事件（含 by_member 且带合法 initiator）按继承的发起人认，其余按事件本身认。"""
+    if isinstance(who, dict) and who.get("by_member"):
+        ini = tasks.clean_initiator(who.get("initiator"))
+        if ini:
+            return br.actor.actor_of(ini, is_owner_fn=br.is_owner)
+    return br.actor.actor_of(who, is_owner_fn=br.is_owner)
+
+
+def group_visible_task(t, speaker, pool=None, by_id=None):
+    """群聊里一条任务能不能给这个说话人看：先按发起人认（主人全部、非主人只认自己最初发起的），
+    说话人是群消息时再要求任务和所在需求根都在同一个群；私聊里只走发起人口径，非主人绝不越权看别人的。"""
+    if not t or not br.initiator_can_see(t, speaker, pool=pool, by_id=by_id): return False
+    if not isinstance(speaker, dict) or speaker.get("chat_type") != "group": return True
+    ch = speaker.get("channel") or ""
+    cid = speaker.get("chat_id") or tasks.origin_chat_id(speaker)
+    return tasks.same_group_task(t, ch, cid, pool=pool, by_id=by_id)
+
+
+def group_seen_pool(speaker, pool=None, by_id=None):
+    """这个说话人看得到的任务列表（同群 + initiator_can_see）：群聊的读口和候选池统一用它，不在群聊里按发起人口径。"""
+    pool = tasks.all_tasks() if pool is None else pool
+    if by_id is None: by_id = {t.get("id"): t for t in pool if isinstance(t, dict)}
+    return [t for t in pool if br.group_visible_task(t, speaker, pool=pool, by_id=by_id)]
+
+
+def visible_pool(ev):
+    """单遍读全部任务、建编号索引，返回 (这个说话人看得到的任务列表, 全部任务, 编号索引)。"""
+    pool = tasks.all_tasks()
+    by_id = {t.get("id"): t for t in pool if isinstance(t, dict)}
+    return br.group_seen_pool(ev, pool=pool, by_id=by_id), pool, by_id
+
+
+def command_resolve_pool(ev, pool, by_id):
+    """带编号的命令解析用池：非主人一律只用见得到的 seen；主人在群里再加上私聊起源的任务（好让 ambiguous 分清
+    本群候选和私聊件数），但绝不把他群任务算进来；主人不在群里就是全部 pool。"""
+    if not isinstance(ev, dict): return pool
+    seen = br.group_seen_pool(ev, pool=pool, by_id=by_id)
+    if ev.get("chat_type") != "group" or not _speaker_is_owner(ev): return seen
+    seen_ids = {t.get("id") for t in seen}
+    return [t for t in pool if t.get("id") in seen_ids or br.private_origin_node(t, pool=pool, by_id=by_id)]
+
+
+def group_task_visible(t, ev, pool=None, by_id=None):
+    """群聊里能不能操作或列出这件任务：和 group_visible_task 同一口径（私聊不筛群限制，仍按发起人）。"""
     if not t: return False
     if not ev or ev.get("chat_type") != "group": return True
-    if br.private_origin_node(t) or not br.same_chat(t, ev): return False
-    r = tasks.root_task(t)
-    return not r or br.same_chat(r, ev)
+    return br.group_visible_task(t, ev, pool=pool, by_id=by_id)
 
 
-def initiator_can_see(t, initiator):
+def group_entry_visible(row, speaker, root=None, kind="origin"):
+    return tasks.group_entry_visible(row, speaker, root=root, kind=kind)
+
+
+def group_read_denied(t, speaker, pool=None, by_id=None):
+    """群聊读一条已解析任务的拒绝原因：看得到的同群任务返回空串；私聊起源指回私聊；别的群回他群拒绝。"""
+    if not t or not isinstance(speaker, dict) or speaker.get("chat_type") != "group": return ""
+    if br.private_origin_node(t, pool=pool, by_id=by_id): return tasks.tr("task.private_origin_group")
+    if not br.group_visible_task(t, speaker, pool=pool, by_id=by_id):
+        if not br.initiator_can_see(t, speaker, pool=pool, by_id=by_id): return tasks.tr("task.not_visible")
+        return tasks.tr("task.other_group_ref")
+    return ""
+
+
+def _speaker_is_owner(speaker):
+    if isinstance(speaker, dict) and speaker.get("type") == "human" and "sender_id" not in speaker:
+        return speaker.get("owner") is True
+    return bool(speaker) and br.is_owner(speaker)
+
+
+def group_ref_denied(ref_text, speaker, seen, pool, by_id=None):
+    """群聊按编号读/操作时的统一拒绝：先在这个人可见的 seen 里解析，唯一命中或本群多候选歧义放行；
+    seen 0 命中时非主人一律 task.not_visible，主人查全量 pool 分辨私聊起源、他群还是不存在。"""
+    t, cands = tasks.resolve(ref_text, seen)
+    if t or len(cands) > 1: return ""
+    speaker = speaker if isinstance(speaker, dict) else {}
+    if not _speaker_is_owner(speaker): return tasks.tr("task.not_visible")
+    t2, cands2 = tasks.resolve(ref_text, pool)
+    if t2: return br.group_read_denied(t2, speaker, pool=pool, by_id=by_id)
+    if len(cands2) > 1:
+        reasons = [br.group_read_denied(x, speaker, pool=pool, by_id=by_id) for x in cands2]
+        priv, other = tasks.tr("task.private_origin_group"), tasks.tr("task.other_group_ref")
+        if reasons and all(x == priv for x in reasons): return priv
+        if reasons and all(x == other for x in reasons): return other
+        return tasks.tr("task.not_visible")
+    return ""
+
+
+def initiator_can_see(t, initiator, pool=None, by_id=None):
     """服务认定的这一轮发起人能不能看这件任务：主人看全部；非主人只看最初发起人是自己的。
     can_see 的聊天事件口径和主控代跑命令的说话人口径共用这一个判断（app/actor.py）。"""
-    return br.actor.can_show(tasks, t, initiator)
+    return br.actor.can_show(tasks, t, br.speaker_actor(initiator), pool=pool, by_id=by_id)
 
 
-def can_see(t, ev):
-    """这条任务能不能给发消息的人看：主人看全部；非主人只按服务认定的最初发起人认自己发起的那几件。
-    不按任务落在哪个聊天看，也不按后来混进同一轮的话看：成员替人转手的活，发起人在自己的私聊里也看得到；
-    同群别人发起的活不看。口径在 app/actor.py，飞书菜单卡片和这里问的是同一个。"""
-    return br.actor.can_show(tasks, t, br.actor.actor_of(ev, is_owner_fn=br.is_owner))
+def can_see(t, ev, pool=None, by_id=None):
+    """这条任务能不能给发消息的人看：主人看全部；非主人只按服务认定的最初发起人认自己发起的那几件；
+    群聊还要同群。口径在 app/actor.py 和 group_visible_task，飞书菜单卡片和这里问的是同一个。"""
+    return br.group_visible_task(t, ev, pool=pool, by_id=by_id)
 
 
-def can_steer(t, ev):
-    """谁能给任务补充指令、回答提问、取消：和 can_see 同一个口径（app/actor.py）——主人管全部；同事对自己最初发起、
-    后来由负责人拆派的子任务一样管得了。主人专属的命令各自仍只认 is_owner。"""
-    return br.actor.can_steer(tasks, t, br.actor.actor_of(ev, is_owner_fn=br.is_owner))
+def can_steer(t, ev, pool=None, by_id=None):
+    """谁能给任务补充指令、回答提问、取消：和 can_see 同一个口径——主人管全部；同事对自己最初发起、
+    后来由负责人拆派的子任务一样管得了；群聊还要同群。主人专属的命令各自仍只认 is_owner。"""
+    return br.group_visible_task(t, ev, pool=pool, by_id=by_id) and br.actor.can_steer(tasks, t, br.speaker_actor(ev), pool=pool, by_id=by_id)
+
+
+def group_tree_text(speaker, pool=None, by_id=None):
+    """群聊无参 tasks.py tree：只列这个说话人看得到的树（根和可见子节点），按根及可见子节点最大 updated 倒序，
+    最多 20 棵树、1800 字；空返 tree.group.empty。"""
+    pool = tasks.all_tasks() if pool is None else pool
+    if by_id is None: by_id = {t.get("id"): t for t in pool if isinstance(t, dict)}
+    vis = [t for t in pool if br.group_visible_task(t, speaker, pool=pool, by_id=by_id)]
+    vis_ids = {t.get("id") for t in vis}
+    by_id_vis = {t.get("id"): t for t in vis}
+    roots, seen_r = [], set()
+    for t in vis:
+        r = tasks.root_task(t, pool, by_id)
+        if not r or not tasks.is_need_root(r): r = t
+        if r.get("id") in seen_r: continue
+        seen_r.add(r.get("id")); roots.append(r)
+    def latest(r):
+        xs = [x for x in vis if x.get("id") == r.get("id") or (x.get("tree") or {}).get("root") == r.get("id")]
+        return max((x.get("updated") or x.get("created") or 0 for x in xs), default=0)
+    roots.sort(key=lambda r: -latest(r))
+    nf = lambda x: x.get("id") in vis_ids
+    ef = lambda row, kind="origin": br.group_entry_visible(row, speaker, kind=kind)
+    out, chars = [], 0
+    for r in roots[:20]:
+        text = tasks.tree_text(r, pool=pool, node_filter=nf, entry_filter=ef)
+        if not text: continue
+        add = ("" if not out else "\n") + text
+        if chars + len(add) > 1800:
+            room = 1800 - chars - (1 if out else 0)
+            if room > 0 and not out: out.append(add[1:][:room]) if add.startswith("\n") else out.append(add[:room])
+            break
+        out.append(add); chars += len(add)
+    return "".join(out) if out else tasks.tr("tree.group.empty")
+
+
+def group_handed_line(missing_items):
+    """群聊 handoff 办成后，回复里缺的归属行一次性补齐：每项写成员名，带编号/状态时一并写。"""
+    tk = tasks._me()
+    parts = []
+    for it in missing_items or []:
+        member = it.get("member") or ""
+        detail = []
+        if it.get("ref"): detail.append(it["ref"])
+        if it.get("status_text"): detail.append(it["status_text"])
+        if detail:
+            parts.append(tasks.tr("handoff.group.item", member=member, detail=tasks.tr("misc.join").join(detail)))
+        else:
+            parts.append(member)
+    return tasks.tr("tree.handoff.given", member=tasks.tr("misc.join").join(parts)) if parts else ""
 
 
 def mins(t): return int((time.time() - (t.get("started") or t["created"])) / 60)
@@ -494,7 +622,7 @@ def ambiguous(s, cands, group=False, ev=None):
     """只写了号、好几个项目都有：列出候选，让对方带上项目名。group：回执发进群，私聊里派的只报件数，不带编号和标题；
     ev 给了就按群聊口径筛掉私聊起源和他群任务。"""
     n = tasks.parse_ref(s)[1]
-    keep = (lambda t: br.group_task_visible(t, ev)) if (group and ev is not None) else (lambda t: not (group and br.private_origin_task(t)))
+    keep = (lambda t: br.group_visible_task(t, ev)) if (group and ev is not None) else (lambda t: not (group and br.private_origin_task(t)))
     show = sorted((t for t in cands if keep(t)), key=lambda t: (t.get("project") or "", t.get("num") or 0))
     if not show:
         return tasks.tr("stop.other_group") if group and ev is not None and not any(br.private_origin_node(t) for t in cands) else tasks.tr("task.private_origin_group")
@@ -503,11 +631,11 @@ def ambiguous(s, cands, group=False, ev=None):
     return T('编号 {0} 有好几个任务：{1}。带上项目名再说一遍，比如 {2}。', n, shown, tasks.ref(show[0]))
 
 
-def find_task(s, pool, group=False):
+def find_task(s, pool, group=False, ev=None):
     """(任务, 回给人的话)：找到了话是 None；没找到或有歧义时任务是 None。group 见 ambiguous。"""
     t, cands = tasks.resolve(s, pool)
     if t: return t, None
-    return None, (br.ambiguous(s, cands, group) if len(cands) > 1 else br.not_found(s, pool, group))
+    return None, (br.ambiguous(s, cands, group, ev=ev) if len(cands) > 1 else br.not_found(s, pool, group, ev=ev))
 
 
 def not_found(s, pool, group=False, ev=None):
@@ -516,7 +644,7 @@ def not_found(s, pool, group=False, ev=None):
     ev 给了就按群聊口径筛掉私聊起源和他群任务。"""
     p = tasks.parse_ref(s) if isinstance(s, str) else s
     proj = p[0] if p else None
-    keep = (lambda t: br.group_task_visible(t, ev)) if (group and ev is not None) else (lambda t: not (group and br.private_origin_task(t)))
+    keep = (lambda t: br.group_visible_task(t, ev)) if (group and ev is not None) else (lambda t: not (group and br.private_origin_task(t)))
     near = sorted((t for t in pool if keep(t) and not tasks.is_chat_task(t) and (not proj or t.get("project") == proj)),
                   key=lambda t: -(t.get("updated") or t.get("created") or 0))[:5]
     return "\n".join([tasks.tr("task.not_found" if near else "task.not_found_none", ref=s, count=len(near))]
@@ -595,7 +723,7 @@ def delivery_detail_lines(t):
     return lines
 
 
-def task_detail(t, owner, full=False, private=False):
+def task_detail(t, owner, full=False, private=False, ev=None):
     """/task：现在在干什么、多久了、要不要人管。full（/task info）再加仓库、验证命令、收件箱这些。
     private：这句话是不是主人在私聊里问的。终端接手的真命令（完整路径、会话号）只在这时候给；同事和群里只说主人能在私聊里拿到。"""
     n = tasks.ref(t)
@@ -667,7 +795,13 @@ def task_detail(t, owner, full=False, private=False):
     if cmd:   # 终端接手：真命令（完整路径、会话号）只在主人私聊里给；同事和群里不给命令，只说主人能在私聊里拿到
         lines.append(tasks.tr("task.attach", cmd=br.BT + cmd + br.BT) if owner and private else tasks.tr("task.attach_owner_only", owner=br.owner_as(owner)))
     root = tasks.root_task(t)
-    if full and root and tasks.is_need_root(root): lines.append(tasks.need_view(root))
+    if full and root and tasks.is_need_root(root):
+        nf = ef = None
+        if isinstance(ev, dict) and ev.get("chat_type") == "group":
+            _seen, pool, by_id = br.visible_pool(ev)
+            _p, _b, nf, ef = tasks.group_task_filters(ev, pool=pool, by_id=by_id)
+            root = tasks.root_task(t, _p, _b) or root
+        lines.append(tasks.need_view(root, node_filter=nf, entry_filter=ef))
     return "\n".join(lines)
 
 
@@ -725,26 +859,38 @@ def _detail_number(text):
     return ""
 
 
-def private_origin_node(t):
+def private_origin_node(t, pool=None, by_id=None):
     """这件任务本身，或者它所在的需求根，是不是私聊里发起的。"""
-    root = tasks.root_task(t) if t and not tasks.is_need_root(t) else t
+    root = tasks.root_task(t, pool, by_id) if t and not tasks.is_need_root(t) else t
     return bool(t and (br.private_origin_task(t) or (root and br.private_origin_task(root))))
 
 
-def private_origin_ref(ref_text):
-    """这个编号指的任务，或者它所在的需求根，是不是私聊里发起的。群里看明细的指路（group_detail）和主控代跑的 need、tree 读操作（bridge_marks）共用。"""
-    t, cands = tasks.resolve(ref_text, tasks.all_tasks())
-    return br.private_origin_node(t)
+def private_origin_ref(ref_text, pool=None, by_id=None):
+    """这个编号指的任务，或者它所在的需求根，是不是私聊里发起的。"""
+    t, cands = tasks.resolve(ref_text, tasks.all_tasks() if pool is None else pool)
+    return br.private_origin_node(t, pool=pool, by_id=by_id)
 
 
 def group_detail(ev, owner, text):
-    """主人在群里发的明细命令、带编号的操作命令：清单类不带参数或只写 list 挡回私聊；带编号的若任务是私聊起源（这件或它所在的需求根），
-    只回一句指路，不执行、不回显编号。不是这种返回 None。"""
+    """主人在群里发的明细命令、带编号的操作命令：清单类不带参数或只写 list 挡回私聊；带编号的若任务是私聊起源（这件或它所在的需求根）
+    或别的群的，只回一句指路/拒绝，不执行、不回显编号；同号有本群候选和私聊候选时放行给下游 ambiguous 分清件数。
+    不是这种返回 None。"""
     if not owner or ev.get("chat_type") == "p2p": return None
     parts = text.split()
     ref_text = _detail_number(text)
     if ref_text:
-        return tasks.tr("task.private_origin_group") if br.private_origin_ref(ref_text) else None
+        seen, pool, by_id = br.visible_pool(ev)
+        cpool = br.command_resolve_pool(ev, pool, by_id)
+        t, cands = tasks.resolve(ref_text, cpool)
+        if t:
+            denied = br.group_read_denied(t, ev, pool=pool, by_id=by_id)
+        elif len(cands) > 1:
+            denied = ""
+        else:
+            denied = br.group_ref_denied(ref_text, ev, seen, pool, by_id)
+        if denied and any(br.slash_matches(text, c) for c in ("stop", "resume")) and denied == tasks.tr("task.other_group_ref"):
+            denied = tasks.tr("stop.other_group")
+        return denied or None
     if len(parts) > 2 or (len(parts) == 2 and parts[1].lower() != "list"): return None
     if not any(br.slash_matches(text, c) for c in DETAIL_CMDS): return None
     return tasks.tr("owner.group_private", cmd=slash_token(parts[0].lstrip("/")))
@@ -1290,31 +1436,37 @@ def task_command(ev):
     usage = tasks.tr("task.usage", bt=br.BT, clean=tasks.tr("task.usage.clean", bt=br.BT) if owner else "")
     v2 = br.v2_command(ev, text, owner)
     if v2 is not None: return v2
+    seen, pool, by_id = br.visible_pool(ev)
+    cpool = br.command_resolve_pool(ev, pool, by_id)
     if slash_exact(text, "tasks"):
-        mine = [t for t in tasks.all_tasks() if br.can_see(t, ev) and not t.get("superseded_by")]   # 被顶替的旧尝试不列成一行：看 /task、/tree 里折叠的那一行
+        mine = [t for t in seen if not t.get("superseded_by")]   # 被顶替的旧尝试不列成一行：看 /task、/tree 里折叠的那一行
         return br.tasks_text(mine, own_only=not owner)
     if br.slash_matches(text, "tree"):
         arg = text[len(slash_token("tree")):].split()
         if len(arg) != 1 or not tasks.parse_ref(arg[0]): return tasks.tr("tree.usage.slash")
-        t, err = br.find_task(arg[0], [t for t in tasks.all_tasks() if br.can_see(t, ev)], br.in_group(ev))
+        t, err = br.find_task(arg[0], cpool, br.in_group(ev), ev=ev)
         if not t: return err
-        root = t if tasks.is_need_root(t) else tasks.root_task(t)
-        return tasks.tree_full_text(root) if root else tasks.tr("tree.usage.slash")   # 树加下面的原话和追加（约定 4.5 第 23 句）
+        root = t if tasks.is_need_root(t) else tasks.root_task(t, pool, by_id)
+        if not root: return tasks.tr("tree.usage.slash")
+        nf = ef = None
+        if ev.get("chat_type") == "group":
+            _p, _b, nf, ef = tasks.group_task_filters(ev, pool=pool, by_id=by_id)
+        return tasks.tree_full_text(root, pool=pool, node_filter=nf, entry_filter=ef)   # 树加下面的原话和追加（约定 4.5 第 23 句）
     if slash_exact(text, "undo"): return task_undo(ev, owner)   # /undo：撤回最近一次归属的那条原话，改交主控（约定 4.5 第 15 句）
     if br.slash_matches(text, "task"):
         arg = text[len(slash_token("task")):].split()
         if arg and arg[0] in ("move", "void"): return task_move_void(arg, ev, owner)   # /task move 短名#R oN 短名#K|new；/task void 短名#R oN [原因]
         if arg and arg[0] == "diff" and len(arg) >= 2 and tasks.parse_ref(arg[1]):   # /task diff 短名#N [文件]（#107）
-            t, err = br.find_task(arg[1], [t for t in tasks.all_tasks() if br.can_see(t, ev)], br.in_group(ev))
+            t, err = br.find_task(arg[1], cpool, br.in_group(ev), ev=ev)
             if not t: return err
             return br.diff_text(t, " ".join(arg[2:]))
         if arg and arg[0] == "reassign":   # /task reassign 短名#N --to 成员
             if len(arg) != 4 or arg[2] != "--to" or not tasks.parse_ref(arg[1]): return tasks.tr("tree.reassign.usage")
             return task_reassign(arg[1], arg[3], ev, owner)
         if arg and arg[0] == "redo" and len(arg) >= 2 and tasks.parse_ref(arg[1]):   # /task redo 短名#N [理由]
-            t, err = br.find_task(arg[1], [t for t in tasks.all_tasks() if br.can_see(t, ev)], br.in_group(ev))
+            t, err = br.find_task(arg[1], cpool, br.in_group(ev), ev=ev)
             if not t: return err
-            if not br.can_steer(t, ev): return br.owner_refusal(tasks.tr("owner.clean_worktree"), "do")   # 和 /task clean 同一种拒绝：只有主人、派活人
+            if not br.can_steer(t, ev, pool=pool, by_id=by_id): return br.owner_refusal(tasks.tr("owner.clean_worktree"), "do")   # 和 /task clean 同一种拒绝：只有主人、派活人
             who = ev.get("sender_name") or (br.OWNER_NAME if owner else str(ev.get("sender_id") or ""))
             new, e = tasks.redo_node(t, " ".join(arg[2:]), who)
             if e: return f"{tasks.ref(t)} {e}"
@@ -1324,18 +1476,18 @@ def task_command(ev):
         if archive: arg = arg[:2]
         if not arg or len(arg) > 2 or (len(arg) == 2 and arg[0] not in ("brief", "cancel", "clean", "close", "info")) or not tasks.parse_ref(arg[-1]):
             return usage
-        t, err = br.find_task(arg[-1], [t for t in tasks.all_tasks() if br.can_see(t, ev)], br.in_group(ev))
+        t, err = br.find_task(arg[-1], cpool, br.in_group(ev), ev=ev)
         if not t: return err
         n = tasks.ref(t)
-        if len(arg) == 1: return br.task_detail(t, owner)
-        if arg[0] == "info": return br.task_detail(t, owner, True, private=ev.get("chat_type") == "p2p")
+        if len(arg) == 1: return br.task_detail(t, owner, ev=ev)
+        if arg[0] == "info": return br.task_detail(t, owner, True, private=ev.get("chat_type") == "p2p", ev=ev)
         if arg[0] == "brief": return T('{0} {1} 的任务书：\n{2}', n, t['title'], t['brief'])
         if arg[0] == "close":
             if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
             closed, close_err = tasks.close_need_root(t)
             return tasks.close_need_text(closed) if closed else close_err
         if arg[0] == "cancel":
-            if not br.can_steer(t, ev): return T('{0} 不是你派的，取消找{1}或{2}。', n, t['requester']['name'], br.owner_as(False))
+            if not br.can_steer(t, ev, pool=pool, by_id=by_id): return T('{0} 不是你派的，取消找{1}或{2}。', n, t['requester']['name'], br.owner_as(False))
             no = br.cancel_no(t)
             if no: return f"{n} {no}" + T('。')
             moved, target, stopped = br.cancel_task(t)
@@ -1374,9 +1526,13 @@ def task_command(ev):
             return T('用法：{0}{1} 短名#N{2}', br.BT, tok, br.BT)
     m = br.FOLLOW_RE.match(text)
     if m and owner:   # 主人的话直接转给任务；没有这个任务（议题号、“问题#3”）就照常交给聊天，不吞
-        t, cands = tasks.resolve(m.group(1), tasks.all_tasks())
+        t, cands = tasks.resolve(m.group(1), cpool)
+        if t and ev.get("chat_type") == "group" and br.private_origin_node(t, pool=pool, by_id=by_id): return tasks.tr("task.private_origin_group")
         if t: return br.task_follow(ev, t, m.group(2).strip())
-        if len(cands) > 1: return br.ambiguous(m.group(1), cands, br.in_group(ev))
+        if len(cands) > 1: return br.ambiguous(m.group(1), cands, br.in_group(ev), ev=ev)
+        if ev.get("chat_type") == "group":
+            denied = br.group_ref_denied(m.group(1), ev, seen, pool, by_id)
+            if denied: return denied
     if t := br.mid_task(ev, text):   # 句中点名的 短名#N 在本实例里解析得到才优先于成员名前缀和 /talk 的当前根（约定 4.5 第 12 句、裁定 7、MR3 复审后 1）；解析不到的是普通文字
         mp = br.member_prefix(ev)
         return br.task_follow(ev, t, mp[1] if mp else text)   # 成员名前缀仍是路由记号，剥掉；/talk、无前缀的整句逐字进
@@ -1451,7 +1607,12 @@ def task_undo(ev, owner):
     """/undo：撤回最近一次归属（约定 4.5 第 15 句）。那条原话标 void，根下活着的节点收一条不叫醒的“别按它办”留言，
     这句话改交主控定（同一条会话的队列里排在 /undo 后面，照“没送到、转主控”的写法带一行 [服务]）。只有主人。"""
     if not owner: return br.owner_refusal(tasks.tr("tree.owner_only", owner=br.owner_as(False)), "do")
-    root, n, text, e = tasks.need_undo(ev.get("sender_name") or br.OWNER_NAME, skip_private=ev.get("chat_type") != "p2p")   # 群里撤的不碰私聊里发起的需求根：它的原话不进群
+    pool = ef = None
+    if ev.get("chat_type") == "group":
+        seen, _pool, by_id = br.visible_pool(ev)
+        pool = seen
+        ef = lambda row, kind="origin": br.group_entry_visible(row, ev, kind=kind)
+    root, n, text, e = tasks.need_undo(ev.get("sender_name") or br.OWNER_NAME, skip_private=ev.get("chat_type") != "p2p", pool=pool, entry_filter=ef)   # 群里撤的不碰私聊/他群的需求根和不可见原话
     if e or not root: return e
     br.enqueue(br.session_key(ev), dict(ev, no_route=True, handover_text=text, content=tasks.tr("tree.undo.hand", owner=br.OWNER_NAME, ref=tasks.ref(root), n=n) + "\n" + text))
     return tasks.tr("tree.undo.done", ref=tasks.ref(root), n=n)
@@ -1464,22 +1625,31 @@ def task_move_void(arg, ev, owner):
     shape = (len(arg) >= 3 and bool(tasks.parse_ref(arg[1])) and bool(re.fullmatch(r"o\d+", arg[2]))
              and ((len(arg) == 4 and (arg[3] == "new" or bool(tasks.parse_ref(arg[3])))) if mv else True))
     if not shape: return tasks.tr("tree.move.usage" if mv else "tree.void.usage")
-    seen = [t for t in tasks.all_tasks() if br.can_see(t, ev)]
-    t, err = br.find_task(arg[1], seen, br.in_group(ev))
-    if not t: return err
+    seen, pool, by_id = br.visible_pool(ev)
+    group = ev.get("chat_type") == "group"
+    t, err = br.find_task(arg[1], seen, br.in_group(ev), ev=ev)
+    if not t:
+        if group and (denied := br.group_ref_denied(arg[1], ev, seen, pool, by_id)): return denied
+        return err
     if not tasks.is_need_root(t): return f"{tasks.ref(t)} {tasks.tr('tree.move.root_only')}"
     who = ev.get("sender_name") or br.OWNER_NAME
     dst = arg[3] if mv else ""
     t2, cands = (None, []) if dst in ("", "new") else tasks.resolve(dst, seen)
-    if mv and dst != "new" and not t2: return br.ambiguous(dst, cands, br.in_group(ev)) if len(cands) > 1 else f"{tasks.tr('tree.need.ref_bad')}"
-    msg, e = tasks.need_move(t, arg[2][1:], dst if dst == "new" else t2, who) if mv else tasks.need_void(t, arg[2][1:], who, " ".join(arg[3:]))
+    if mv and dst != "new" and not t2:
+        if len(cands) > 1: return br.ambiguous(dst, cands, br.in_group(ev), ev=ev)
+        if group and (denied := br.group_ref_denied(dst, ev, seen, pool, by_id)): return denied
+        return f"{tasks.tr('tree.need.ref_bad')}"
+    ef = (lambda row, kind="origin": br.group_entry_visible(row, ev, root=t, kind=kind)) if group else None
+    msg, e = (tasks.need_move(t, arg[2][1:], dst if dst == "new" else t2, who, entry_filter=ef) if mv
+              else tasks.need_void(t, arg[2][1:], who, " ".join(arg[3:]), entry_filter=ef))
     return f"{tasks.ref(t)} {e}" if e else msg
 
 
 def task_reassign(ref, to, ev, owner):
     """/task reassign 短名#N --to 成员：只有主人。没开工的直接换人（别的字段不变）；开过工的旧节点停下、新节点给新的人。
     旧节点的收件箱不转给旧成员：进需求链的追加由新节点直接带上，恢复类、材料类留在旧节点那里。"""
-    t, err = br.find_task(ref, [t for t in tasks.all_tasks() if br.can_see(t, ev)], br.in_group(ev))
+    seen, pool, by_id = br.visible_pool(ev)
+    t, err = br.find_task(ref, br.command_resolve_pool(ev, pool, by_id), br.in_group(ev), ev=ev)
     if not t: return err
     n = tasks.ref(t)
     if not owner: return br.owner_refusal(tasks.tr("owner.clean_worktree"), "do")
@@ -1491,13 +1661,18 @@ def task_reassign(ref, to, ev, owner):
 
 def task_approve(ev, yes, s):
     if not br.is_owner(ev): return br.owner_refusal(tasks.tr("owner.this_approval"), "approve")   # 先认人：候选列表里有别的聊天的任务名
-    t, cands = tasks.resolve(s)
+    seen, pool, by_id = br.visible_pool(ev)
+    t, cands = tasks.resolve(s, br.command_resolve_pool(ev, pool, by_id))
     if not t and len(cands) > 1:   # 只写了号：只有一个在等批的就是它
         wait = [x for x in cands if x["status"] == "pending"]
         t = wait[0] if len(wait) == 1 else None
-        if not t: return br.ambiguous(s, cands, br.in_group(ev))
-    if not t: return T('没有这个任务。')
-    if br.in_group(ev) and br.private_origin_node(t): return tasks.tr("task.private_origin_group")   # 只写了号、同号里只有私聊起源的那件在等批：群里的候选不列它，也不替它批、不回显编号
+        if not t: return br.ambiguous(s, cands, br.in_group(ev), ev=ev)
+    if not t:
+        if ev.get("chat_type") == "group":
+            denied = br.group_ref_denied(s, ev, seen, pool, by_id)
+            if denied: return denied
+        return T('没有这个任务。')
+    if br.in_group(ev) and br.private_origin_node(t, pool=pool, by_id=by_id): return tasks.tr("task.private_origin_group")   # 只写了号、同号里只有私聊起源的那件在等批：群里的候选不列它，也不替它批、不回显编号
     n, tid = tasks.ref(t), t["id"]
     if t.get("perm"): return br.perm_decide(t["perm"], "once" if yes else "deny", br.OWNER_NAME)   # 4.1：走权限请求
     if t["status"] != "pending": return T('{0} 现在是“{1}”，不用批。', n, tasks.LABEL.get(t['status']))
@@ -1526,13 +1701,18 @@ def task_follow_put(tid, who, own, text, idem=None, src=None, budget_out=None, m
                            cls=tasks.INSTRUCTION_CLS if memo else (tasks.NEED_CLS if own else ""), proxy=memo or proxy, initiator=initiator, **({"kind": "留言"} if memo else {}))
 
 
-def task_follow(ev, t, text, idem=None, note=False):
-    if not t or not br.can_see(t, ev): return T('没有这个任务。')
+def task_follow(ev, t, text, idem=None, note=False, pool=None, by_id=None):
+    if not t or not br.can_see(t, ev, pool=pool, by_id=by_id): return T('没有这个任务。')
     n, tid = tasks.ref(t), t["id"]
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
-    if not br.can_steer(t, ev): return T('{0} 不是你派的，有想法找{1}或{2}。', n, t['requester']['name'], br.owner_as(False))
+    if not br.can_steer(t, ev, pool=pool, by_id=by_id): return T('{0} 不是你派的，有想法找{1}或{2}。', n, t['requester']['name'], br.owner_as(False))
     if br.is_owner(ev) and tasks.pure_question(text, None if tasks.is_need_root(t) else t):   # 单纯问进度（约定 2.9）：排在归属之前，照任务树答，不往下发
-        return tasks.tree_progress_text(tasks.root_task(t), None if tasks.is_need_root(t) else t)
+        seen, pool, by_id = br.visible_pool(ev)
+        root = tasks.root_task(t, pool, by_id)
+        nf = ef = None
+        if ev.get("chat_type") == "group":
+            _p, _b, nf, ef = tasks.group_task_filters(ev, pool=pool, by_id=by_id)
+        return tasks.tree_progress_text(root, None if tasks.is_need_root(t) else t, pool=pool, by_id=by_id, node_filter=nf, entry_filter=ef)
     reopen, src, said = None, None, ""   # reopen：(根, 落到的节点, 原本就活着)。主人对需求根说的话落到它下面的一个节点：写收件箱那一步和直达共用下面同一处调用（约定 2.11 登记的是两处）
     if tasks.is_need_root(t):   # 人对需求根再说话：原话续进原件链；关着的根重新打开，根下没有活节点就再起一轮
         words_src = {"channel": ev.get("channel"), "chat_id": ev.get("chat_id"), "message_id": ev.get("message_id")}
@@ -1602,9 +1782,10 @@ def task_follow(ev, t, text, idem=None, note=False):
 def ctl_turn(ev, result, errs):
     """聊天这一轮交的管任务命令（task、drop-plan）：当场办，没办成的放进 errs 退回重写。权限同 chat_followups。"""
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
-    pool = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)]
+    seen, raw_pool, by_id = br.visible_pool(ev)
+    pool = [t for t in seen if br.can_steer(t, ev, pool=raw_pool, by_id=by_id)]
     k = ev["ctl_try"] = ev.get("ctl_try", -1) + 1   # 重写后再交的命令换一个幂等键，不被当成重送跳过
-    result, bad = br.apply_ctl(result, pool, '主控（替' + name + '）', f"chat{ev.get('idem') or ev.get('message_id') or ''}" + (f"#{k}" if k else ""), told=False, own=br.is_owner(ev), done=ev.setdefault("ctl_done", {}), group=br.in_group(ev))
+    result, bad = br.apply_ctl(result, pool, '主控（替' + name + '）', f"chat{ev.get('idem') or ev.get('message_id') or ''}" + (f"#{k}" if k else ""), told=False, own=br.is_owner(ev), done=ev.setdefault("ctl_done", {}), group=br.in_group(ev), ev=ev)
     errs.extend(br.ctl_human(x) for x in bad)
     return result
 
@@ -1613,8 +1794,9 @@ def chat_followups(ev, result, count=None):
     """聊天回复里的 [任务指令] 短名#N 内容：主控替发消息的人转给任务。权限跟这个人自己发 短名#N 一样（只能管他能管的任务）。
     count：同一轮逐条执行时跨记录接着数，同一内容写几遍就分出第几遍，重写时再交同一条能按同一个幂等键认出。"""
     name = ev.get("sender_name") or br.sender_name(ev.get("sender_id", ""))
-    pool, count = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)], {} if count is None else count
-    result, bad = br.apply_ctl(result, pool, '主控（替' + name + '）', f"chat{ev.get('idem') or ev.get('message_id') or ''}", told=False, own=br.is_owner(ev), group=br.in_group(ev))
+    seen, raw_pool, by_id = br.visible_pool(ev)
+    pool, count = [t for t in seen if br.can_steer(t, ev, pool=raw_pool, by_id=by_id)], {} if count is None else count
+    result, bad = br.apply_ctl(result, pool, '主控（替' + name + '）', f"chat{ev.get('idem') or ev.get('message_id') or ''}", told=False, own=br.is_owner(ev), group=br.in_group(ev), ev=ev)
     if bad: result += "\n\n" + br.ctl_said(bad)
     def apply(s, body):
         t, cands = tasks.resolve(s, pool)
@@ -1632,7 +1814,8 @@ def unmarked_release(ev, result):
     """有人说过话的这一轮：[任务指令] 明说要主人派的负责人发版，却没写“发版:”那一行的，退回重写（这时候指令还没执行，3.19.7）。"""
     cmds = [(s, body) for s, body in br.split_taskcmds(result) if s is not None and body]
     if not cmds: return []
-    pool, out = [t for t in tasks.all_tasks() if br.can_see(t, ev) and br.can_steer(t, ev)], []
+    seen, raw_pool, by_id = br.visible_pool(ev)
+    pool, out = [t for t in seen if br.can_steer(t, ev, pool=raw_pool, by_id=by_id)], []
     for s, body in cmds:
         t, _ = tasks.resolve(s, pool)
         if t and (w := team.release_unmarked(t, body)): out.append(T('给 {0} 的指令要发版（{1}）：{2}', tasks.ref(t), w, team.RELEASE_HOW))
@@ -1827,7 +2010,18 @@ def dispatch_one(ev, d, to_owner=None):
             if ev.get("proj") and team.dropped(ev["proj"], d["plan"]): return br.FailText((head + T('\n\n（派活没成：方案“{0}”已撤。）', d['plan'])).strip(), reason="plan_dropped")   # 同上：失败要 FailText
             tree_kw = {}
             if d.get("need"):
-                need_root, need_why = tasks.need_root_ref(d.get("need"), repo)
+                _np, _nby = None, None
+                if ev.get("chat_type") == "group":
+                    if ev.get("by_member"):
+                        ch, cid = ev.get("channel") or "", ev.get("chat_id") or tasks.origin_chat_id(ev)
+                        _all = tasks.all_tasks()
+                        _nby = {x.get("id"): x for x in _all if isinstance(x, dict)}
+                        _np = [x for x in _all if ch and cid and (tasks.same_group_task(x, ch, cid, pool=_all, by_id=_nby)
+                               or (isinstance(x.get("initiator"), dict) and x["initiator"].get("chat_type") == "group"
+                                   and x["initiator"].get("channel") == ch and x["initiator"].get("chat_id") == cid))] if ch and cid else []
+                    else:
+                        _np, _all, _nby = br.visible_pool(ev)
+                need_root, need_why = tasks.need_root_ref(d.get("need"), repo, pool=_np, by_id=_nby)
                 if not need_root: return dispatch_failed(head, need_why)
                 tree_kw["tree"] = {"parent": need_root["id"]}
             ckw = dict(title=d["title"], repo=repo, brief=d["brief"], **pm, **tree_kw,
@@ -2003,7 +2197,8 @@ def v2_command(ev, text, owner):
     if m:
         if not owner: return br.owner_refusal("/" + m.group(1))
         is_stop, arg = m.group(1) == "stop", (m.group(2) or "").strip()
-        if arg and (tasks.parse_ref(arg) or tasks.resolve(arg, [t for t in tasks.all_tasks() if br.can_see(t, ev)])[0]):
+        _seen, _pool, _by_id = br.visible_pool(ev)
+        if arg and (tasks.parse_ref(arg) or tasks.resolve(arg, br.command_resolve_pool(ev, _pool, _by_id))[0]):
             return br.pause_task_cmd(arg, is_stop, ev=ev)
         tk = tasks._me()
         all_words = {x.lower() for x in tasks.i18n.aliases("scope", "all")} | {"所有"}
@@ -2018,7 +2213,7 @@ def v2_command(ev, text, owner):
                     and t.get("status") in ("pending", "approved", "running", "waiting")]
         else:
             cand = [t for t in live if tasks.is_held(t) and not tasks.is_chat_task(t)]
-        if group: cand = [t for t in cand if br.group_task_visible(t, ev)]
+        if group: cand = [t for t in cand if br.group_task_visible(t, ev, pool=_pool, by_id=_by_id)]
         cand = sorted(cand, key=lambda t: (t.get("project") or "", t.get("num") or 0))[:10]
         verb = tasks.tr("stop.verb.pause" if is_stop else "stop.verb.resume")
         if cand: lines.append(T('现在可以{0}的任务：{1}', verb, T('、').join(tasks.ref(t) for t in cand)))
@@ -2076,7 +2271,9 @@ def why_row(r):
 
 def why_facts(t, ev):
     """/why 的结论和能做的事：(一句话结论, [能做的事])。结论先说在等什么、预计何时轮到；能做的事只列这个人真能发的命令，主人的命令不替同事写。"""
-    n, BT, owner, can = tasks.ref(t), br.BT, br.is_owner(ev), br.can_steer(t, ev)
+    n, BT, owner = tasks.ref(t), br.BT, br.is_owner(ev)
+    _seen, _pool, _by_id = br.visible_pool(ev)
+    can = br.can_steer(t, ev, pool=_pool, by_id=_by_id)
     st, why, proj = t["status"], t.get("wait_why") or "", t.get("project") or ""
     cmd = lambda c: BT + c + BT
     acts = []
@@ -2096,7 +2293,7 @@ def why_facts(t, ev):
             else: acts.append(tasks.tr("why.do_ask_owner", owner=br.owner_as(False), cmd=cmd("/quota")))
         else:
             concl = tasks.tr("why.waiting", ref=n, why=tasks.disp_wait_why(why)) if why else tasks.tr("why.queued", ref=n)
-            others = [tasks.ref(x) for x in tasks.all_tasks() if x["status"] == "running" and x["id"] != t["id"] and not tasks.is_chat_task(x) and br.can_steer(x, ev)][:3]
+            others = [tasks.ref(x) for x in _seen if x["status"] == "running" and x["id"] != t["id"] and not tasks.is_chat_task(x) and br.can_steer(x, ev, pool=_pool, by_id=_by_id)][:3]
             acts.append(tasks.tr("why.do_cancel", cmds=join_words(cmd(f"/task cancel {x}") for x in others)) if others else tasks.tr("why.do_nothing"))
     elif st == "running":
         concl = tasks.tr("why.running", ref=n, age=br.age_text(t))
@@ -2132,11 +2329,17 @@ def why_text(s, ev, full=False):
     （最近的在前，只留 3 条），写“全部”或“详情”才展开（最多 20 条，超了写明一共多少条）。
     企微没有折叠：默认只发结论和能做的事，详情要用“/why 短名#N 详情”单独看。
     找不到这个任务，或者说话的人看不到它（别的聊天的）：都按没有此任务回，不说它的近况，也不拿决策记录承认它存在（两种情况只差编号）。"""
-    seen_pool = [x for x in tasks.all_tasks() if br.can_see(x, ev)]
-    t, cands = tasks.resolve(s, seen_pool)
+    seen_pool, pool, by_id = br.visible_pool(ev)
+    t, cands = tasks.resolve(s, br.command_resolve_pool(ev, pool, by_id))
+    if t and ev.get("chat_type") == "group" and br.private_origin_node(t, pool=pool, by_id=by_id):
+        return tasks.tr("task.private_origin_group")
     plain, seen = not br.channels.of(ev).caps.fold, bool(t)   # 不支持折叠的渠道（企微）不带折叠详情
     if not seen:   # 编号不存在和被藏的一样回，不留差别；和 /task 一样只从这个人在这个聊天里看得到的任务里列相近的
-        return br.not_found(s, [x for x in tasks.all_tasks() if br.can_see(x, ev)], br.in_group(ev))
+        if len(cands) > 1: return br.ambiguous(s, cands, br.in_group(ev), ev=ev)
+        if ev.get("chat_type") == "group":
+            denied = br.group_ref_denied(s, ev, seen_pool, pool, by_id)
+            if denied: return denied
+        return br.not_found(s, seen_pool, br.in_group(ev), ev=ev)
     rows = br.decision_rows(s)
     ref = tasks.ref(t)
     if plain and not full:   # 企微：详情不带出去，只留一句怎么单独要

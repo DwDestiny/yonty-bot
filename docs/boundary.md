@@ -354,3 +354,10 @@ wecom-cli 带着主人的企微授权（读邮件、文档、日程、微盘）�
 **私人助理**反过来：默认什么都不对别人说，只有通用问题能聊。
 
 两种人设都要写清“哪些事要主人点头”，并给出用机器人身份私聊主人的命令。
+
+## 群聊任务的可见边界（grpboard63）
+
+- 群聊里列出、查看、操作任务只认同群：`tasks.same_group_task` 要求任务与所在需求根经 `origin_place` 都是同一个渠道的同一个群；`group_visible_task` 先按 `actor.can_show` 认发起人，再按同群收口，私聊非主人不会因任务落在别处而越权看到主人或他人的任务。
+- 群聊读取 `need`/`tree` 和 `tasks.py tree` 无参时按 `visible_pool` 单遍过滤，`node_filter`/`entry_filter`（`group_entry_visible`）逐条判断节点与 `origin`/`adds`：本群发起人、本群来源消息、历史老根首条才可见，私聊和他群来源不显示；`group_read_denied` / `group_ref_denied` 统一给私聊起源或他群任务指路/拒收，不泄露编号和标题。
+- 群聊 `handoff --need` 只在可见池里解析；`relay_followups`、`turn_directives` 等任务回报轮用 `relay_speaker` 按说话人可见性圈候选池，不再直接比 `requester` 编号；群聊回执由 `group_handed_line` 补齐归属词、成员名、编号和真实状态。
+- 这些限制不改 `with_board`：共享群会话不会被动塞 `[本群看板]`；看板仍只在主人私聊启用。

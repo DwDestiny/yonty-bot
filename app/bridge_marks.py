@@ -190,11 +190,14 @@ def rec_check(r, owner_text="", initiator=None):
             if goal_title and (bad_title := tasks.check_title(goal_title, owner_text)): return tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))
             if owner_text and not tasks.pure_question(owner_text):   # 单纯问进度排在归属之前（约定 4.5 第 2 句）：不建根，也就不查 --need 和标题
                 ini = tasks.clean_initiator(initiator)
-                accept = (lambda x, ini=ini: tasks.round_open_to(x, ini)) if ini else None
-                new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"], accept=accept))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
+                all_ts = tasks.all_tasks()
+                by_id0 = {x.get("id"): x for x in all_ts if isinstance(x, dict)}
+                pool0 = br.group_seen_pool(ini, pool=all_ts, by_id=by_id0) if ini.get("chat_type") == "group" else all_ts
+                accept = (lambda x, ini=ini: tasks.round_open_to(x, ini, pool=all_ts, by_id=by_id0)) if ini else None
+                new_root = need_ref == "new" or (not need_ref and not tasks.members._chat_target(tasks._me(), m0["name"], accept=accept, pool=all_ts))   # 写进在办对话轮时不建需求根，标题不是必填；根真新建时才要派活方的一句话目标
                 if new_root and not goal_title: return tasks.tr("tree.handoff.title_missing", what=what)
                 if not need_ref and to:
-                    roots0 = tasks.member_need_roots(m0["name"])
+                    roots0 = tasks.member_need_roots(m0["name"], pool=pool0)
                     if roots0:
                         cand0 = T('、').join(tasks.ref(x) + " " + tasks.node_title(x) for x in roots0[:5])
                         r["_need_missing"] = m0["name"]   # 记在记录上：收件格拒收时据此记下这一轮该归属给谁（约定 2.8 硬的第 2、3 条）
@@ -258,13 +261,15 @@ def _internal_read_refusal(op, speaker):
     return ""
 
 
-def _need_read_denied(req, speaker):
+def _need_read_denied(req, speaker, seen=None, pool=None, by_id=None):
     """need/tree 的读操作给不给这一轮说话人看，和本人发斜杠命令（/tree、/task 短名#N）一个口径。返回空串是能看，不然是回给主控的那一句。
-    非主人只看得到自己发起的；查不到和不能看同一个说法，不借回执泄露有没有这件。主人在群里看不到私聊里发起的（这件或它所在的需求根），指回私聊。"""
+    非主人只看得到自己发起的；查不到和不能看同一个说法，不借回执泄露有没有这件。群聊里统一按 group_ref_denied 分辨私聊、他群和同群。"""
     if not speaker: return ""
     ref = str(req.get("task") or "")
-    if speaker.get("owner"):
-        return tasks.tr("task.private_origin_group") if speaker.get("chat_type") != "p2p" and br.private_origin_ref(ref) else ""
+    if speaker.get("chat_type") == "group":
+        if seen is None: seen, pool, by_id = br.visible_pool(speaker)
+        return br.group_ref_denied(ref, speaker, seen, pool, by_id)
+    if speaker.get("owner"): return ""
     root, _err = tasks.tree_target(ref, None)
     return "" if root and br.initiator_can_see(root, speaker) else tasks.tr("task.not_visible")
 
@@ -323,8 +328,10 @@ def _box_now_impl(pid, op, req):
             cmd, why = tasks.attach_text(str(req.get("task") or ""))
             return {"ok": cmd} if cmd else {"err": why}
         if op == "cleanup":
-            t, cands = tasks.resolve(str(req.get("task") or ""))
-            if not t: return {"err": br.ambiguous(req.get("task"), cands, br.in_group(speaker)) if len(cands) > 1 else T('没有 {0} 这个任务', req.get('task'))}
+            ref = str(req.get("task") or "")
+            t, cands = tasks.resolve(ref, tasks.all_tasks())
+            if not t:
+                return {"err": br.ambiguous(ref, cands, br.in_group(speaker), ev=speaker) if len(cands) > 1 else T('没有 {0} 这个任务', req.get('task'))}
             ok, msg = tasks.cleanup(t)
             return {"ok": msg} if ok else {"err": msg}
         if op == "persona":
@@ -342,11 +349,18 @@ def _box_now_impl(pid, op, req):
             return {"ok": msg} if ok else {"err": msg}
         if op in ("need", "tree"):
             fn = tasks.need_command if op == "need" else tasks.tree_command
+            if op == "tree" and not str(req.get("task") or "").strip() and speaker.get("chat_type") == "group":
+                return {"ok": br.group_tree_text(speaker)}
+            seen, pool, by_id = br.visible_pool(speaker) if speaker else (None, None, None)
             read_op = op == "tree" or str(req.get("do") or "brief") in ("brief", "show", "list-adds", "")
-            if read_op and (denied := _need_read_denied(req, speaker)): return {"err": denied}
+            if read_op and (denied := _need_read_denied(req, speaker, seen=seen, pool=pool, by_id=by_id)): return {"err": denied}
             if op == "need" and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", "") and not br.owner_chain_write(key, svc, aud):
                 return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
-            ok, msg = fn({k: v for k, v in req.items() if k != "op"})
+            nf = ef = None
+            if speaker and speaker.get("chat_type") == "group":
+                _p, _b, nf, ef = tasks.group_task_filters(speaker, pool=pool, by_id=by_id)
+            ok, msg = fn({k: v for k, v in req.items() if k != "op"}, pool=seen, by_id=by_id, node_filter=nf, entry_filter=ef,
+                         **(dict(speaker=speaker) if op == "need" else {}))
             return {"ok": msg} if ok else {"err": msg, "usage": isinstance(msg, tasks.Usage)}   # 用法写错：主控自己的事，不进主人必看
         ctl_by = "主控"
         if op == "skillhub":
@@ -836,11 +850,19 @@ def task_cmd(me, op, req):
                 allow = bool(target and tasks.is_need_root(target) and any(x.get("member") == m.get("name") for x in tasks.all_tasks() if (x.get("tree") or {}).get("root") == target["id"]))   # 挪进已有的根：那件的执行也归它负责；否则只有主人能跨根并线
             if not allow: return {"err": tasks.tr("tree.owner_only", owner=br.OWNER_NAME)}
         cur = tasks.root_task(t)
-        root, root_err = tasks.tree_target(str(req.get("task") or ""), t)
+        o = tasks.origin_place(t.get("origin"), t)
+        if o.get("chat_type") == "group":
+            gpool = tasks.same_group_pool(t)
+            gby = {x.get("id"): x for x in gpool if isinstance(x, dict)}
+            _p, _b, nf, ef = tasks.group_task_filters(t, pool=gpool, by_id=gby)
+        else:
+            gpool, gby, nf, ef = None, None, None, None
+        root, root_err = tasks.tree_target(str(req.get("task") or ""), t, pool=gpool, by_id=gby)
         if root and cur and root.get("id") != cur.get("id") and str(req.get("do") or "brief") not in ("brief", "show", "list-adds", ""):
             return {"err": tasks.tr("tree.need.not_root", ref=tasks.ref(root))}
         fn = tasks.need_command if op == "need" else tasks.tree_command
-        ok, msg = fn(req, t)
+        ok, msg = fn(req, t, pool=gpool, by_id=gby, node_filter=nf, entry_filter=ef,
+                     **(dict(speaker=tasks.inherited_initiator(t)) if op == "need" else {}))
         return {"ok": msg} if ok else {"err": msg, "usage": isinstance(msg, tasks.Usage)}
     if (req.get("do") or "list") in READ_DO.get(op, ()):
         ok, msg = M.command(tk, op, req, {"by": shown, "project": m.get("project") or "", "write": False, "caller": m["name"]})

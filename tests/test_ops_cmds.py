@@ -664,11 +664,14 @@ class ControllerReadVisibility(Harness):
     NOT_VISIBLE, PRIVATE_ORIGIN = '没有这件或不归你看。', '这件是私聊里派的，到私聊里看。'
 
     def world(self):
-        """主人私聊里发起的需求根和普通任务、同事甲（派活的）发起的需求根、主人在群里发起的需求根、主人私聊里建的定时任务。"""
+        """主人私聊里发起的需求根和普通任务、同事甲（派活的）发起的需求根、主人在群里发起的需求根、同事甲在群里发起的需求根、主人私聊里建的定时任务。"""
         self.owner_root = self.root('主人的需求根', '主人原话SECRET', self.ini('feishu', TT.A.OWNER, '小王', True, 'p2p', 'oc_p'))
         self.mate_root = self.root('同事甲的需求根', '同事甲原话VISIBLE', self.ini('feishu', TT.A.MATE, '同事甲', False, 'p2p', 'oc_mate'))
         self.group_root = self.t.create_need_root(str(self.e.repo), '群里的需求根', '群里原话VISIBLE', {'message_id': 'om_g1'}, initiator=self.ini('feishu', TT.A.OWNER, '小王', True, 'group', 'oc_g'),
                                                   origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g1', 'key': 'grp:oc_g'})
+        self.mate_group_root = self.t.create_need_root(str(self.e.repo), '群G需求根', '同事甲群G原话VISIBLE', {'message_id': 'om_g2'},
+                                                       initiator=self.ini('feishu', TT.A.MATE, '同事甲', False, 'group', 'oc_g'),
+                                                       origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g2', 'key': 'grp:oc_g'})
         self.wecom_root = self.t.create_need_root(str(self.e.repo), '同事甲在企微的需求根', '同事甲企微原话VISIBLE', {'message_id': 'm_w1'},
                                                   initiator=self.ini('wecom', 'wx-mate', '同事甲', False, 'p2p', 'wx-mate'),
                                                   origin={'channel': 'wecom', 'chat_id': 'wx-mate', 'chat_type': 'p2p', 'message_id': 'm_w1', 'key': 'wx:p2p:wx-mate'})
@@ -676,8 +679,9 @@ class ControllerReadVisibility(Harness):
         self.sched = self.schedule()
         self.targets = {'owner_root': (self.t.ref(self.owner_root), '主人的需求根', '主人原话SECRET'), 'mate_root': (self.t.ref(self.mate_root), '同事甲的需求根', '同事甲原话VISIBLE'),
                         'group_root': (self.t.ref(self.group_root), '群里的需求根', '群里原话VISIBLE'),
+                        'mate_group_root': (self.t.ref(self.mate_group_root), '群G需求根', '同事甲群G原话VISIBLE'),
                         'wecom_root': (self.t.ref(self.wecom_root), '同事甲在企微的需求根', '同事甲企微原话VISIBLE')}
-        self.mine = {'mate_root', 'wecom_root'}   # 同事甲发起的两根：飞书身份和企微身份是两个人，各看各的
+        self.mine = {'mate_root', 'mate_group_root', 'wecom_root'}   # 同事甲发起的三根：飞书身份和企微身份是两个人，各看各的
         self.addCleanup(setattr, self.b, 'FEISHU_ON', self.b.FEISHU_ON)
         self.addCleanup(setattr, self.b, 'WECOM', self.b.WECOM)
 
@@ -755,12 +759,14 @@ class ControllerReadVisibility(Harness):
         self.world()
         for place in ('feishu_p2p', 'wecom_p2p'): self.check_need_reads('owner', place, set(self.targets))
         self.assertNotIn('同事甲企微原话VISIBLE', self.t.need_command({'task': self.targets['mate_root'][0]})[1])
-        self.check_need_reads('owner', 'feishu_group', {'group_root'})
+        self.check_need_reads('owner', 'feishu_group', {'group_root', 'mate_group_root'})
 
     def test_need_tree_read_matrix_dispatching_coworker(self):
-        """派活的同事甲经主控只看得到自己发起的需求根；主人私聊里的、群里的、别人的都回“没有这件或不归你看”，三种渠道一样。"""
+        """派活的同事甲经主控只看得到自己发起的需求根：飞书群里只看到群里的那根（私聊根不泄进公群），飞书私聊看得到自己两根，
+        企微私聊只看到企微那根；主人私聊里的、别人的都回“没有这件或不归你看”。"""
         self.world()
-        for place in self.PLACES: self.check_need_reads('mate', place, {'wecom_root' if place == 'wecom_p2p' else 'mate_root'})
+        want = {'feishu_p2p': {'mate_root', 'mate_group_root'}, 'feishu_group': {'mate_group_root'}, 'wecom_p2p': {'wecom_root'}}
+        for place in self.PLACES: self.check_need_reads('mate', place, want[place])
 
     def test_need_tree_read_matrix_other_coworker(self):
         """别的同事乙经主控什么都看不到，三种渠道一样。"""

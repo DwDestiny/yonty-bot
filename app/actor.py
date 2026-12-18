@@ -77,16 +77,17 @@ def always_key(actor):
     return "同事:{0}:{1}".format(_s(a.get("channel")), who) if who else ""
 
 
-def visibility_initiator(tk, t, pool=None, seen=None):
+def visibility_initiator(tk, t, pool=None, seen=None, by_id=None):
     """可见性口径的最初发起人：先沿上游链找派出这一轮的人，再看自己建轮时记下的 initiator，最后才看需求根；
     不看后来塞进收件箱的话。混进主人轮的一句同事话会把派活批准口径从严，但不能因此把这件任务算成同事发起、
-    向他露出原任务内容；同事自己起的一轮（哪怕挂在别人的需求根下）和它派出的活，他本人看得到。"""
+    向他露出原任务内容；同事自己起的一轮（哪怕挂在别人的需求根下）和它派出的活，他本人看得到。
+    pool/by_id 给了就只用这一份快照，不再重扫全部任务。"""
     if not isinstance(t, dict): return {}
     seen = set(seen or ())
     tid = t.get("id")
     if tid in seen: return {}
     if tid is not None: seen.add(tid)
-    pool = tk.all_tasks() if pool is None else pool
+    if pool is None and by_id is None: pool = tk.all_tasks()
 
     def human(x):
         ini = tk.clean_initiator(x)
@@ -95,13 +96,13 @@ def visibility_initiator(tk, t, pool=None, seen=None):
     pid = (t.get("dispatched_by") or {}).get("task")
     parent = None
     if pid:
-        parent = next((x for x in pool if isinstance(x, dict) and x.get("id") == pid), None) or tk.load(pid)
-        if ini := visibility_initiator(tk, parent, pool, seen): return ini
+        parent = (by_id.get(pid) if by_id is not None else next((x for x in pool if isinstance(x, dict) and x.get("id") == pid), None)) or tk.load(pid)
+        if ini := visibility_initiator(tk, parent, pool, seen, by_id): return ini
     elif ini := human(t.get("initiator")):
         return ini   # 不是谁派出的：这件任务本身就是一轮，建轮时记下的就是这一轮的发起人
-    root = tk.root_task(t, pool)
+    root = tk.root_task(t, pool, by_id)
     if isinstance(root, dict) and root.get("id") != tid:
-        if ini := visibility_initiator(tk, root, pool, seen): return ini
+        if ini := visibility_initiator(tk, root, pool, seen, by_id): return ini
     for row in ((t.get("need") or {}).get("origin") or []):
         if ini := human((row or {}).get("initiator")): return ini
     if parent is None:
@@ -109,17 +110,17 @@ def visibility_initiator(tk, t, pool=None, seen=None):
     return human(tk._requester_initiator(t))
 
 
-def can_show(tk, t, actor, pool=None):
+def can_show(tk, t, actor, pool=None, by_id=None):
     """actor 能不能看到任务 t：主人看全部；非主人真人只看服务认定的最初发起人是自己的那几件（比渠道和编号，不看任务落在哪个聊天、
     不看后来混进同一轮的话）。成员替人转手的活，发起人在自己的私聊里也看得到；同群别人发起的活看不到。"""
     a = actor_of(actor)
     if a["type"] != "human" or not a["id"] and not a["owner"]: return False
     if a["owner"]: return True
-    vi = visibility_initiator(tk, t, pool)
-    return vi["type"] == "human" and bool(vi["id"]) and vi["channel"] == a["channel"] and vi["id"] == a["id"]
+    vi = visibility_initiator(tk, t, pool, by_id=by_id)
+    return vi.get("type") == "human" and bool(vi.get("id")) and vi.get("channel") == a["channel"] and vi.get("id") == a["id"]
 
 
-def can_steer(tk, t, actor, pool=None):
+def can_steer(tk, t, actor, pool=None, by_id=None):
     """actor 能不能给任务 t 补充指令、回答提问、取消：和 can_show 同一个口径。主人管全部；同事对自己最初发起、后来由负责人拆派的子任务
     （和转手给别人的活）一样管得了——看得到就管得了。同群别人既看不到也管不了。主人专属的事（/task close、reassign、放开预算）不在这里放，各自仍只认 owner。"""
-    return can_show(tk, t, actor, pool)
+    return can_show(tk, t, actor, pool, by_id=by_id)

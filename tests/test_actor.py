@@ -311,3 +311,50 @@ class MrPrivacyTest(TB.ProductThreadsCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GroupVisibilityTest(ActorBase):
+    """grpboard63：群聊可见性统一口径，非主人私聊不越权，O(1) 索引不重扫全部任务。"""
+
+    def test_p2p_non_owner_only_sees_own_tasks_and_group_owner_same_group_only(self):
+        own = self.e.task(owner=False, status='running', initiator=self.t.human_initiator(channel='feishu', id=MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_m'), requester={'channel': 'feishu', 'id': MATE, 'name': '同事甲', 'owner': False})
+        owner_t = self.e.task(owner=True, status='running')
+        own_g = self.e.task(owner=False, status='running', chat='oc_g', chat_type='group', initiator=self.t.human_initiator(channel='feishu', id=MATE, name='同事甲', owner=False, chat_type='group', chat_id='oc_g'), requester={'channel': 'feishu', 'id': MATE, 'name': '同事甲', 'owner': False})
+        p2p_mate = {'channel': 'feishu', 'sender_id': MATE, 'sender_name': '同事甲', 'chat_type': 'p2p', 'chat_id': 'oc_m'}
+        self.assertTrue(self.b.can_see(own, p2p_mate)); self.assertTrue(self.b.can_steer(own, p2p_mate))
+        self.assertFalse(self.b.can_see(owner_t, p2p_mate)); self.assertFalse(self.b.can_steer(owner_t, p2p_mate))
+        self.assertTrue(self.b.can_see(own_g, p2p_mate), '自己的任务在私聊也能看到')
+        g_owner = {'channel': 'feishu', 'sender_id': OWNER, 'sender_name': '小王', 'chat_type': 'group', 'chat_id': 'oc_g'}
+        colleague_g = self.e.task(owner=False, status='running', chat='oc_g', chat_type='group', initiator=self.t.human_initiator(channel='feishu', id=MATE, name='同事甲', owner=False, chat_type='group', chat_id='oc_g'), requester={'channel': 'feishu', 'id': MATE, 'name': '同事甲', 'owner': False})
+        other_g = self.e.task(owner=True, status='running', chat='oc_b', chat_type='group')
+        self.assertTrue(self.b.can_steer(colleague_g, g_owner), '群 A 主人能管同群同事任务')
+        self.assertFalse(self.b.can_steer(other_g, g_owner), '群 A 主人不能管群 B 任务')
+        self.assertTrue(self.b.can_steer(other_g, {'channel': 'feishu', 'sender_id': OWNER, 'sender_name': '小王', 'chat_type': 'p2p', 'chat_id': 'oc_p'}))
+        self.assertEqual(self.b.group_entry_visible({'initiator': self.t.human_initiator(channel='feishu', id=MATE, name='同事甲', owner=False, chat_type='group', chat_id='oc_g')}, {'chat_type': 'group', 'channel': 'feishu', 'chat_id': 'oc_g'}, kind='adds'), True)
+        self.assertFalse(self.b.group_entry_visible({'initiator': self.t.human_initiator(channel='feishu', id=MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_m')}, {'chat_type': 'group', 'channel': 'feishu', 'chat_id': 'oc_g'}, kind='adds'))
+
+    def test_visible_pool_and_menu_do_not_rescan_all_tasks(self):
+        for i in range(16):
+            self.e.task(owner=False, status='running', title=f'活{i}', initiator=self.t.human_initiator(channel='feishu', id=MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_m'), requester={'channel': 'feishu', 'id': MATE, 'name': '同事甲', 'owner': False})
+        orig = self.t.all_tasks; calls = []
+        def wrapped(*a, **k):
+            calls.append(1); return orig(*a, **k)
+        self.t.all_tasks = wrapped
+        ev = {'channel': 'feishu', 'sender_id': MATE, 'sender_name': '同事甲', 'chat_type': 'p2p', 'chat_id': 'oc_m'}
+        seen, pool, by_id = self.b.visible_pool(ev)
+        self.assertEqual(len(seen), 16)
+        self.assertEqual(len(calls), 1, '单遍读全部任务建索引')
+        self.assertEqual(set(by_id), {x['id'] for x in pool})
+
+    def test_group_ref_denied_uses_seen_then_owner_full_pool(self):
+        g = self.e.task(owner=True, status='done', chat='oc_g', chat_type='group')
+        b = self.e.task(owner=True, status='running', chat='oc_b', chat_type='group')
+        priv = self.e.task(owner=True, status='running')
+        ev_g = {'channel': 'feishu', 'sender_id': OWNER, 'sender_name': '小王', 'chat_type': 'group', 'chat_id': 'oc_g'}
+        seen, pool, by_id = self.b.visible_pool(ev_g)
+        self.assertEqual(self.b.group_ref_denied(self.t.ref(g), ev_g, seen, pool, by_id), '')
+        self.assertEqual(self.b.group_ref_denied(self.t.ref(b), ev_g, seen, pool, by_id), self.t.tr('task.other_group_ref'))
+        self.assertEqual(self.b.group_ref_denied(self.t.ref(priv), ev_g, seen, pool, by_id), self.t.tr('task.private_origin_group'))
+        ev_m = {'channel': 'feishu', 'sender_id': MATE, 'sender_name': '同事甲', 'chat_type': 'group', 'chat_id': 'oc_g'}
+        seen2, pool2, by2 = self.b.visible_pool(ev_m)
+        self.assertEqual(self.b.group_ref_denied(self.t.ref(g), ev_m, seen2, pool2, by2), self.t.tr('task.not_visible'))

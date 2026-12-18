@@ -1,0 +1,18 @@
+{
+  "tree.group.empty": {
+    "zh": "本群还没有可看的任务树。",
+    "en": "No task trees are visible in this group yet."
+  },
+  "task.other_group_ref": {
+    "zh": "这件任务不是在本群发起的，到它所在的群或私聊里看。",
+    "en": "This task was not started in this group; view it in its own group or direct message."
+  },
+  "handoff.group.item": {
+    "zh": "{member}（{detail}）",
+    "en": "{member} ({detail})"
+  },
+  "handoff.status.held": {
+    "zh": "停工中",
+    "en": "On hold"
+  }
+}

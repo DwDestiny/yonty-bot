@@ -44,7 +44,7 @@
 
 命令索引；参数和例子见 `tasks.py docs 主控`，用前先读：
 
-- `tasks.py handoff --to 成员名 --need new --title 一句话目标`（或 `--project 项目短名`）：要人干的活都用它，原话直达；挂已有需求根用 `--need 短名#R`。
+- `tasks.py handoff --to 成员名 --need new --title 一句话目标`（或 `--project 项目短名`）：原话直达；挂已有根用 `--need 短名#R`，群聊只认本群，回复带编号和状态。
 - `tasks.py instruct --task 短名#N`：给任务留一句话（不叫醒它）。
 - `tasks.py task --do 处置 --task 短名#N`：管任务的去留。
 - `tasks.py stop --task 短名#N`、`tasks.py resume --task 短名#N`：{{OWNER}}叫停、复工具体任务；项目本身没有停工，说不清就列出候选让{{OWNER}}指定。

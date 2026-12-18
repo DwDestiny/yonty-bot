@@ -754,7 +754,8 @@ class FeishuChannel(Channel):
     def menu_tasks(self, who, app=""):
         """这个人能看的任务：和 /tasks 同一个口径（host.can_see → actor.can_show）——主人看全部；别人看自己最初发起的，含成员转手、拆派出去的子任务。"""
         ev = {"channel": self.name, "chat_id": "", "sender_id": who, "feishu_app": app}
-        return [t for t in self.host.tasks.all_tasks() if self.host.can_see(t, ev)]
+        seen, _pool, _by = self.host.visible_pool(ev)
+        return seen
 
     def tasks_card(self, who, app=""):
         owner = self._menu_actor(who, app)["owner"]

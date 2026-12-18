@@ -19,7 +19,7 @@ import hashlib, json, os, re, time, uuid
 br: object   # bridge.py 加载本模块前放进来
 sch, tasks, team, upg, wh = br.sch, br.tasks, br.team, br.upg, br.wh   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "session_key_private", "answer", "handoff_target", "unknown_member_prefix", "owner_words_of", "turn_source", "note_source", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line"]
+__all__ = ["OwnerMustSee", "DualNote", "deps_missing", "feishu_gateway_missing", "workflow_problem_lines", "hook_handle", "watch_fire", "watch_command", "post_note", "quoted_rec", "projects", "talk_load", "talk_get", "talk_until", "talk_set", "talk_touch", "talk_clear", "member_prefix", "member_text", "member_info", "member_turn", "feishu_owner_unrecognized_hint", "feishu_bound_member", "feishu_unbound_bot_mention", "feishu_mentioned_app", "route", "can_answer", "close_requests", "own_private", "session_key_private", "answer", "handoff_target", "unknown_member_prefix", "owner_words_of", "turn_source", "note_source", "handover", "schedule_directive", "delivery_turn", "_delivery_turn", "pending_marks", "take_handoffs", "talk_only", "reply_target", "turn_directives", "hook_command", "hook_apply", "hook_reload", "hook_staged", "need_fallback", "handed_line", "_handed_status_text"]
 
 def deps_missing():
     """这台机器上缺的系统依赖（#67，清单 deps.json）：启动时报一次，/status 里一直列着。
@@ -608,6 +608,16 @@ def note_source(ev, t, named=()):
     except Exception: br.log.exception("need source not recorded")
 
 
+def _handed_status_text(t):
+    """群聊 handoff 回执里写任务现在的真实状态：停工中、等批、等的原因或闸门说明，其余空。"""
+    if not isinstance(t, dict) or not t: return ""
+    if tasks.is_held(t): return tasks.tr("handoff.status.held")
+    st = t.get("status")
+    if st == "pending": return tasks.LABEL.get("pending") or tasks.present.status_word("task", "pending", tasks.LANG)
+    if st == "approved" and t.get("wait_why"): return tasks.disp_wait_why(t["wait_why"])
+    return tasks.gate_text(t, True) or ""
+
+
 def handover(ev, result, errs=None):
     """主控交的 handoff --to 成员名（或 --project 项目，等于该项目主负责人）：主人这条消息的原话直达那个成员（带主人身份，一个字不改），
     标准输入是可选的协调留言（不超过 300 字，kind=留言、署名主控、不带主人身份）。这一轮没有主人的消息（投递叫醒的、命令行的）只送留言。
@@ -615,7 +625,12 @@ def handover(ev, result, errs=None):
     result, recs = team.rec_take(result or "", {"handoff"})
     bad, tk, budget_notes, noted = [], tasks._me(), [], False
     speaker_ini = tasks.clean_initiator(br.member_info(ev).get("initiator"))
-    round_accept = (lambda x, ini=speaker_ini: tasks.round_open_to(x, ini)) if speaker_ini else None
+    all_ts = tasks.all_tasks()
+    gby = {x.get("id"): x for x in all_ts if isinstance(x, dict)}
+    is_group = ev.get("chat_type") == "group"
+    seen_g = [x for x in all_ts if br.group_visible_task(x, ev, pool=all_ts, by_id=gby)] if is_group else None
+    root_pool = seen_g if is_group else all_ts
+    round_accept = (lambda x, ini=speaker_ini: tasks.round_open_to(x, ini, pool=all_ts, by_id=gby)) if speaker_ini else None
     def refuse(text): bad.append(ControllerNote(text))   # 只有命令写法类的拒收（--to、--need、--title 怎么写、挂哪件根的候选）只写给主控；说得出“转交给谁没成、原因”的照旧是给人的，走 bad.append
     if not recs: return result
     for r in recs:
@@ -641,10 +656,10 @@ def handover(ev, result, errs=None):
         has_owner_words = bool(mid and not ev.get("deliver") and not ev.get("no_handover") and (ev.get("content") or "").strip())
         if has_owner_words:   # 服务自己发起的转交没有主人原话，不建需求根，也不要求标题
             just_asking = tasks.pure_question(br.member_text(ev, m["name"])[0])   # 单纯问进度排在归属之前（约定 4.5 第 2 句）：不建根、不建任务，也就不查 --need 和标题；下面 deliver 照树答
-            new_root = not just_asking and (need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"], accept=round_accept)))
+            new_root = not just_asking and (need_ref == "new" or (not need_ref and not tasks.members._chat_target(tk, m["name"], accept=round_accept, pool=all_ts)))
             if new_root and not goal_title:
                 refuse(tasks.tr("tree.handoff.title_missing", what=what)); continue
-            existing_roots = tasks.member_need_roots(m["name"])
+            existing_roots = tasks.member_need_roots(m["name"], pool=root_pool)
             if existing_roots and not need_ref and not just_asking:
                 if has_owner_words and not noted: noted = True; br.note_need_missing(br.session_key(ev), m["name"], (ev.get("content") or "").strip(), r.get("of"))   # 重写的那几轮收件格没有主人原话、拦不到，在这里拒：同样记一次被拒（一批只记一次）
                 cand = T('、').join(tasks.ref(x) + " " + tasks.node_title(x) for x in existing_roots[:5])
@@ -672,14 +687,27 @@ def handover(ev, result, errs=None):
             if not text.strip(): bad.append(T('转交 {0} 没成：这条消息没有内容可转', what)); continue
             if goal_title and not just_asking and (bad_title := tasks.check_title(goal_title, text)):
                 refuse(tasks.tr("tree.handoff.title_bad", what=what, why=tasks.title_error(bad_title))); continue
+            need_pool = seen_g if is_group else None
+            if need_ref and need_ref != "new" and is_group:
+                denied = br.group_ref_denied(need_ref, ev, seen_g, all_ts, gby)
+                if denied: bad.append(T('转交 {0} 没成：{1}', what, denied)); continue
             meta = {}
-            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{named[0][0] if named else mid}-{name}", meta=meta, need="" if just_asking else need_ref, goal_title=goal_title, handoff=True)
+            try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{named[0][0] if named else mid}-{name}", meta=meta, need="" if just_asking else need_ref, goal_title=goal_title, handoff=True, need_pool=need_pool)
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
             if st not in ("inbox", "resumed", "fired", "dup", "answered", "held"): bad.append(T('转交 {0} 没成：{1}', what, msg)); continue
             if st == "answered": budget_notes.append(msg); continue   # 单纯问进度（约定 4.5 第 2 句）：不建根、不建任务，进度答回给主人，不往下发
             if meta.get("budget_note"): budget_notes.append(meta["budget_note"])
             tasks.decide("转交", to=name, why=T('原话直达（{0}）：{1}', st, text[:80]))
             if st != "dup": br.note_source(ev, t2, named)   # 办成了：这一轮的来由（服务给主控看过的群消息原文）记到这件活的需求根上
+            if t2 is not None and st in ("inbox", "resumed", "fired", "dup", "held"):
+                det_ref = ""
+                if is_group and not br.private_origin_task(t2):
+                    ch, cid = ev.get("channel") or "", ev.get("chat_id") or tasks.origin_chat_id(ev)   # 任务 t2 和所在根都在本群
+                    if tasks.same_group_task(t2, ch, cid, pool=all_ts, by_id=gby): det_ref = tasks.ref(t2)
+                names = [w for w in dict.fromkeys([m.get("name"), tasks.members.display(m), *tasks.members.aliases_of(m)]) if w]
+                rows = ev.setdefault("handed_detail", [])
+                if not any((x.get("key"), x.get("ref")) == (name, det_ref) for x in rows):
+                    rows.append({"member": shown, "key": name, "names": names, "ref": det_ref, "status_text": br._handed_status_text(t2)})
             br.cc_note(shown, T('主控转交'), text)
         if memo:   # 协调留言：署名主控，不带主人身份，是材料不是指令
             try: st2, t3, msg2 = tasks.members.deliver(tk, name, memo, dict(info, owner=False, message_id="", files=[]), kind="留言", who="主控", wake=t2 is None, task=(t2 or {}).get("id"), idem=f"memo-{mid or idem0 or time.time()}-{name}-{memo_h}", goal_title=goal_title, handoff=True)
@@ -856,7 +884,10 @@ def turn_directives(t, result, hop, who, idem=None, cli=False):
     mx = tasks.dl.conf(br.CFG)["max_hops"]
     if hop >= mx and not cli:   # 管理标记不算再转一跳，照办
         ow = bool(t["requester"].get("owner"))
-        result, bad = br.apply_ctl(result, [x for x in tasks.all_tasks() if ow or x["requester"].get("id") == t["requester"].get("id")], who, idem or "", own=ow, group=not br.private_origin_task(t))
+        rs = br.relay_speaker(t, ow)
+        raw_pool = tasks.all_tasks()
+        by_id = {x.get("id"): x for x in raw_pool if isinstance(x, dict)}
+        result, bad = br.apply_ctl(result, [x for x in raw_pool if br.group_visible_task(x, rs, pool=raw_pool, by_id=by_id)], who, idem or "", own=ow, group=not br.private_origin_task(t), ev=rs)
         if bad: result += "\n\n" + br.ctl_said(bad)
     if hop >= mx:
         if [s for s, _ in br.split_taskcmds(result) if s] or br.directive1(result)[1]:

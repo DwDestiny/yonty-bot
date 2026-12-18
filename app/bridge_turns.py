@@ -1364,7 +1364,8 @@ def unassigned_lines(ev, key):
     带着候选退回重写。只认这一轮自己被拒的那条（会话键和主人这句都对得上）。"""
     miss = br.NEED_MISSING.get(key)
     if not miss or miss[1] != (ev.get("content") or "").strip() or tasks.words_attributed(ev.get("message_id")): return []
-    cand = T('、').join(tasks.ref(x) + " " + tasks.node_title(x) for x in tasks.member_need_roots(miss[0])[:5])
+    npool = br.group_seen_pool(ev) if ev.get("chat_type") == "group" else None
+    cand = T('、').join(tasks.ref(x) + " " + tasks.node_title(x) for x in tasks.member_need_roots(miss[0], pool=npool)[:5])
     return [tasks.tr("tree.unassigned.receipt", member=tasks.members.name_of(tasks._me(), miss[0]) or miss[0], candidates=cand, owner=br.speaker_name(ev))]
 
 
@@ -1390,9 +1391,56 @@ def failure_reason_said(result, err):
     return bool(owner) and owner in str(result or "")
 
 
+_HANDED_NEG = re.compile(r"要不要|是否|还没|尚未|未交|未转|没有交|没有转|没交|没转|不要交|不要转|别交|别转|[？?]|\b(?:not|never|haven't|hasn't|didn't|won't|don't|should\s+i|whether)\b", re.I)
+
+
+def _handed_in_clause(result, item):
+    """群聊 handoff 归属行核对：同分句含归属词和这个成员的名字/别名，且不是问句或否定句（“要不要交给小明 shop#1？”不算）。"""
+    names = [str(x).casefold() for x in item.get("names") or () if x]
+    if not names: return False
+    zc = lambda ns, ident: [w.lower() for w in tasks.i18n.aliases(ns, ident, "zh") if w]
+    em = lambda ns, ident: [w.lower() for w in tasks.i18n.aliases(ns, ident, "en") if w]
+    words = zc("tree_claim", "phrase") + em("tree_claim", "phrase") + zc("tree_claim", "verb") + em("tree_claim", "verb")
+    parts = re.split(r"([，。；,;!！?？\n]+)", br.talk_only(result or ""))
+    for i in range(0, len(parts), 2):
+        clause, term = parts[i], parts[i + 1] if i + 1 < len(parts) else ""
+        if "?" in term or "？" in term: continue
+        low = clause.lower()
+        if _HANDED_NEG.search(low): continue
+        if any(w and w in low for w in words) and any(n in low for n in names): return True
+    return False
+
+
+def group_handed_missing(result, items):
+    """群聊 handoff 成功的每一项都必须在回复里说清（归属词+成员名、精确编号、状态词）；缺的列出来补一行。"""
+    missing = []
+    for it in items or []:
+        ok = _handed_in_clause(result, it)
+        ref = it.get("ref") or ""
+        if ok and ref:
+            ok = bool(re.search(r'(?<![A-Za-z0-9_#.-])' + re.escape(ref) + r'(?![0-9A-Za-z_])', result or ""))
+        if ok and it.get("status_text"):
+            ok = it["status_text"] in (result or "")
+        if not ok: missing.append(it)
+    return missing
+
+
+def group_handed_finish(ev, result):
+    """群聊 handoff 成功、回复却缺归属行：统一在这里补一行（deliver 在 with_retry/process 之后跑一次；空回复或 [不回] 跳过）。"""
+    if not isinstance(ev, dict) or ev.get("chat_type") != "group" or not ev.get("handed_detail"): return result
+    if not result or not str(result).strip() or team.SILENT.match(str(result)): return result
+    done = ev.setdefault("_handed_appended", set())
+    key = lambda it: (it.get("key") or it.get("member"), it.get("ref"))
+    missing = [it for it in group_handed_missing(result, ev.get("handed_detail") or []) if key(it) not in done]
+    if not missing: return result
+    for it in missing: done.add(key(it))
+    return ((str(result).strip() + "\n" + br.group_handed_line(missing)).strip())
+
+
 def with_retry(ev, key, result, redo, follow=True):
     """[方案]、[转交]、[派活] 没办成时，回复先不发：把回执交回同一个会话重写，最多两次。人看到的“已派、已转”都是真办成的。
     [任务指令]、[停]、[定时] 等最后定稿那条才执行，重写不会重复执行。follow=False：[任务指令] 由调用方按任务回报的限次处理。"""
+    orig_ev = ev
     ev, notes = dict(ev, handed=set(), handed_need=set(), made=0, ctl_done={}, ctl_try=-1), []
     sticky = []   # 这一轮里主人必须看到的失败（跨轮累计）：主控重写改口、把没成的命令整个丢掉，失败和原因照样附在给主人的话后面
     def sticky_add(xs):
@@ -1445,6 +1493,8 @@ def with_retry(ev, key, result, redo, follow=True):
         sticky_add(br.TURN_FAILS.get(key) or [])   # 重写这一轮里又敲了没办成的命令：一并带上
     br.TURN_FAILS.pop(key, None)
     miss = br.NEED_MISSING.pop(key, None)
+    if ev.get("handed_detail") is not None and ev.get("handed_detail") is not orig_ev.get("handed_detail"):
+        orig_ev["handed_detail"] = ev.get("handed_detail")   # deliver 在 with_retry 之后统一核对群聊归属行
     fallback = i == 2 and redo is not None and bool(miss and len(miss) > 2 and miss[2] >= 2)   # 三次都没办成，而且这句被拒过两次（只拒一次、后面改口不交了的不算）
     if follow and fallback and miss and miss[1] == (ev.get("content") or "").strip() and not tasks.words_attributed((miss[3] if len(miss) > 3 else "") or ev.get("message_id")):
         try: result = ((result or "").strip() + "\n" + br.need_fallback(ev, miss[0], miss[3] if len(miss) > 3 else "")).strip()   # 同一句被拒两次还不定：服务按新根办（约定 2.8 硬的第 3 条）；只拒一次不算。转交写了 --of 的，原话是它指的那一句
@@ -1493,6 +1543,7 @@ def deliver(ev, key, result, in_thread, sent, redo=None):
     """一个结果发回聊天：先拆 [任务指令]、[转交]、[派活]，再回复。一轮里中途的结果和最后的结果走同一条路。
     同一条消息第二次起换幂等键；企微第二次起改成往会话里发，不再引用回复。"""
     if br.TASKS_ON and result: result = br.with_retry(ev, key, result, redo) if redo else br.process(ev, result)
+    result = group_handed_finish(ev, result)
     result = team.visible(result or "")
     if result and not team.SILENT.match(result):
         correction = board_progress_correction(ev, result)
@@ -1552,23 +1603,31 @@ def _pause_receipt(ref, code, on):
 
 def pause_task_cmd(ref_text, on, ev=None):
     """/stop、/resume 和主控交来的 stop/resume：按具体任务编号（或需求根）停工/复工，返回给人看的回执。
-    群聊里对私聊起源的任务（或需求根）直接拒绝、不回显编号；需求根逐个操作其下活跃的非根任务并汇总。"""
+    群聊里按同群和发起人可见性解析，私聊起源、他群和无权都拒绝、不回显编号；需求根逐个操作其下活跃的非根任务并汇总。"""
     pool = tasks.all_tasks()
-    t, cands = tasks.resolve(ref_text, pool)
     group = bool(ev and ev.get("chat_type") == "group")
+    seen_g = by_id = None
+    if group:
+        seen_g, pool, by_id = br.visible_pool(ev)
+        t, cands = tasks.resolve(ref_text, br.command_resolve_pool(ev, pool, by_id))
+    else:
+        t, cands = tasks.resolve(ref_text, pool)
     if not t:
         if len(cands) > 1: return br.ambiguous(ref_text, cands, br.in_group(ev), ev=ev)
-        return br.not_found(ref_text, pool, br.in_group(ev), ev=ev)
-    if group and br.private_origin_node(t):
+        if group:
+            denied = br.group_ref_denied(ref_text, ev, seen_g, pool, by_id)
+            if denied: return denied
+        return br.not_found(ref_text, seen_g if group else pool, br.in_group(ev), ev=ev)
+    if group and br.private_origin_node(t, pool=pool, by_id=by_id):
         return tasks.tr("task.private_origin_group")
-    if group and not br.group_task_visible(t, ev):
+    if group and not br.group_task_visible(t, ev, pool=pool, by_id=by_id):
         return tasks.tr("stop.other_group")
     def record(task, code):
         tasks.decide(T('任务停工') if on else T('任务复工'), task=tasks.ref(task), why=code)
     if tasks.is_need_root(t):
         kids = [x for x in tasks.tree_nodes(t["id"], pool) if x["id"] != t["id"] and not tasks.is_need_root(x)
                 and x.get("status") in tasks.ACTIVE + ("pending",) and not x.get("superseded_by")]
-        if group: kids = [x for x in kids if br.group_task_visible(x, ev)]
+        if group: kids = [x for x in kids if br.group_task_visible(x, ev, pool=pool, by_id=by_id)]
         if not kids: return tasks.tr("stop.root.empty_pause" if on else "stop.root.empty_resume", ref=tasks.ref(t))
         refs, chats, other = [], 0, {}
         for child in kids:
