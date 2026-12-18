@@ -1849,12 +1849,18 @@ class IssueDraftTest(Base):
         self.au.run = lambda cmd, timeout=60, cwd=None: (1, raw) if cmd[1:] == ['--version'] and any(os.path.realpath(pp) == cmd[0] for _, pp, _ in self.extra) else real(cmd, timeout, cwd)
 
     def test_raw_output_in_a_version_step_never_reaches_the_draft(self):
+        """版本号读不出来是没测成（ok=None），不算没过：原文只留在本机历史步骤说明里，不写 fail、没有议题草稿可写。"""
         self.new['pi'] = '1.8.0'; self.failing_version()
         self.au.check(self.conf, self.decide); ok, text = self.au.roll('pi', self.conf, lambda n: [], {}, self.decide)
-        self.assertFalse(ok); self.assertIn('版本号，读不出版本号（', text); self.assertIn('SECRET-RAW-OUTPUT-TAIL', text, '前提：给主人看的说明带着输出原文，主人排错要看')
-        body = self.assert_clean()
-        self.assertIn('| 哪一步没过 | 版本号 |', body); self.assertIn('| 说明 | 读不出版本号（程序输出的原文不进议题） |', body)
-        self.assertIn('SECRET-RAW-OUTPUT-TAIL', self.au.state()['agents']['pi']['fail']['detail'], '本机记录里原文照留')
+        self.assertEqual((ok, text), (None, ''), '版本读不出属于没测成，不算适配失败')
+        self.assertIsNone((self.au.state()['agents'].get('pi') or {}).get('fail'))
+        steps = self.au.state()['history'][-1]['steps']
+        version = next(s for s in steps if s['step'] == '版本号')
+        self.assertIsNone(version['ok']); self.assertIn('SECRET-RAW-OUTPUT-TAIL', version['detail'], '前提：给主人看的说明带着输出原文，主人排错要看')
+        self.assertEqual(self.au.state()['agents']['pi']['untested']['v'], '1.8.0')
+        ok, draft = self.au.issue_draft('pi', {'version': '5.3.0'})
+        self.assertFalse(ok); self.assertIn('没有自测没过的记录', draft)
+        self.assertNotIn('SECRET-RAW-OUTPUT-TAIL', draft); self.assertNotIn('secret_', draft)
 
     def test_raw_output_from_the_installer_never_reaches_the_draft(self):
         self.new['devin'] = '3000.17.0'; self.iso_fail = self.sensitive
