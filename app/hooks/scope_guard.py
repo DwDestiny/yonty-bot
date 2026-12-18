@@ -1567,6 +1567,47 @@ def _stdin_program_kinds(before, after):
     for p in parts: _part_heads(p, 0, heads)
     return {k for k in (_stdin_program_kind(w) for w, _clean in heads) if k}
 
+def _subst_close(s, tick):
+    """s 里收尾命令替换的那个 ) 或反引号在哪（引号里的、括号嵌套里的不算）；这一行没收尾返回 None。"""
+    q, depth, i = "", 0, 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and q != "'": i += 2; continue
+        if q:
+            if c == q: q = ""
+        elif c in "'\"": q = c
+        elif tick:
+            if c == "`": return i
+        elif c == "(": depth += 1
+        elif c == ")":
+            if not depth: return i
+            depth -= 1
+        i += 1
+    return None
+
+def _subst_heredoc_line(before, after):
+    """操作符所在行切不开时，<< 是不是开在还没收尾的命令替换里（--body "$(cat <<'EOF' … EOF)"、--body "`cat <<'EOF' … EOF`"）：
+    外层引号要等正文之后才闭合。从右往左找一个到 << 都没收尾的 $( 或反引号，返回 (替换里 << 之前、之后到收尾为止的两段)；不在开着的命令替换里返回 None。"""
+    for m in reversed(list(re.finditer(r"\$\(|`", before))):
+        head, tick = before[m.end():], m.group() == "`"
+        if _subst_close(head, tick) is not None: continue   # 这个替换在 << 之前就收尾了，<< 不在它里面
+        k = _subst_close(after, tick)
+        return head, after if k is None else after[:k]
+    return None
+
+def _stdin_program_kinds_checked(before, after):
+    """_stdin_program_kinds 的受检版：返回 (程序种类, 原因)，不抛错也不吞错。操作符所在行切不开时先把操作符后面词首 # 的注释去掉再切
+    （cat > f <<'EOF' # today's log），再看 << 是不是开在命令替换里，是就只按替换里那一段认程序。都切不开返回 (set(), 原因)，调用方按失败关闭办。"""
+    strip = getattr(_wfpath(), "_without_shell_comment", None)
+    cands, err = [], "heredoc command line is not lexable"
+    if strip and strip(after, word=True) != after: cands.append((before, strip(after, word=True)))
+    inner = _subst_heredoc_line(before, after)
+    if inner: cands.append(inner)
+    for b, a in [(before, after)] + cands:
+        try: return _stdin_program_kinds(b, a), ""
+        except ValueError as e: err = str(e)
+    return set(), err
+
 def _stdin_program_kind(words):
     """一条命令（词列）是不是把标准输入当程序跑：shell（没给 -c 也没给脚本）或 python/node/perl/ruby（没给脚本/给了 -）。"""
     cmd, args = os.path.basename(words[0]).casefold(), words[1:]
@@ -1621,11 +1662,12 @@ def _scan_stdin_heredocs(hits, text, st, home, target, rx, depth=0):
     for line, body, closed, at, literal in _stdin_heredocs(text):
         named = rx.search(body.replace("${HOME}", home).replace("$HOME", home).casefold())
         if not closed and not named: continue   # 引号里的 << 也会走到这里，没提凭据路径的不用判
-        try: kinds = _stdin_program_kinds(*line)
-        except ValueError: kinds = set()   # 命令行本身引号没闭合（如 "$(cat <<'EOF' …)"）：切不开不在这里拦，交给后面 shell 词法按失败关闭或正常拆
+        kinds, err = _stdin_program_kinds_checked(*line)
+        prose = closed and bool(sink and sink(*line) and (literal or not re.search(r"[$`]", body)))
+        if err and not prose and _subst_heredoc_line(*line): raise ValueError(err)   # 开在命令替换里却认不出正文交给谁：交回外层失败关闭。<< 开在没闭合的引号里的不是真 heredoc，交给后面 shell 词法
         for kind in kinds: _judge_stdin_program(hits, kind, body, st, home, target, rx, depth)
         if kinds == {"python"}: judged.update(at)
-        elif not kinds and closed and sink and sink(*line) and (literal or not re.search(r"[$`]", body)):   # 同一条命令里另一个 heredoc 是程序时，写进文件、提交说明的这个没被 cut_heredocs 剥掉
+        elif not kinds and prose:   # 同一条命令里另一个 heredoc 是程序时，写进文件、提交说明的这个没被 cut_heredocs 剥掉
             judged.update(at)
             if named: hits["sightings"] += 1; _cred_exc(hits, "plain_text")
     return "\n".join(x for i, x in enumerate(str(text or "").split("\n")) if i not in judged) if judged else text
@@ -2156,9 +2198,8 @@ def _heredoc_free_safe(text):
     drop = set()
     for line, body, closed, at, literal in _stdin_heredocs(s):
         if not closed: continue
-        try: kinds = _stdin_program_kinds(*line)
-        except ValueError: continue
-        if kinds: continue
+        kinds, err = _stdin_program_kinds_checked(*line)
+        if err or kinds: continue   # 切不开、或正文是交给程序跑的：不剥，照旧留在文字里判
         if not literal and any(ch in body for ch in "$`"): continue
         drop.update(at)
     return "\n".join(x for i, x in enumerate(lines) if i not in drop) if drop else s
