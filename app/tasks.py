@@ -1370,9 +1370,9 @@ def pause_one_task(t, on):
                     return ("paused", load(tid) or t)
                 update(tid, held=True, held_from=st, _from=st)
                 return ("paused", load(tid) or t)
-            except InvalidTransition:
-                if attempt == 0: continue
-                raise
+            except InvalidTransition as ex:
+                if attempt > 0: raise
+                decide("pause_one_task_retry", task=ref(t), action="stop", err=str(ex))
         else:
             if t.get("status") not in ("pending", "approved", "running", "waiting"):
                 if t.get("held") or t.get("held_from") is not None: update(tid, held=False, held_from=None)
@@ -1381,20 +1381,21 @@ def pause_one_task(t, on):
             orig_from, st = t.get("held_from"), t.get("status")
             try:
                 update(tid, held=False, held_from=None, waiting_since=time.time(), nudged=0, _from=st)
-            except InvalidTransition:
-                if attempt == 0: continue
-                raise
-            cur = load(tid) or dict(t, held=False, held_from=None)
-            if cur.get("status") == "waiting" and orig_from in ("running", None):
-                if not is_chat_task(cur):
-                    inbox_add(tid, "服务", True, _T('复工了，接着干，先看工作树里做到哪。'), upper=True, cls=RECOVERY_CLS)
-                try:
-                    update(tid, status="approved", _from="waiting")
-                except InvalidTransition:
-                    cur2 = load(tid) or cur
-                    if cur2.get("status") == "waiting": update(tid, status="approved", _from="waiting")
-                return ("resumed", load(tid) or cur)
-            return ("resumed", cur)
+            except InvalidTransition as ex:
+                if attempt > 0: raise
+                decide("pause_one_task_retry", task=ref(t), action="resume", err=str(ex))
+            else:
+                cur = load(tid) or dict(t, held=False, held_from=None)
+                if cur.get("status") == "waiting" and orig_from in ("running", None):
+                    if not is_chat_task(cur):
+                        inbox_add(tid, "服务", True, _T('复工了，接着干，先看工作树里做到哪。'), upper=True, cls=RECOVERY_CLS)
+                    try:
+                        update(tid, status="approved", _from="waiting")
+                    except InvalidTransition:
+                        cur2 = load(tid) or cur
+                        if cur2.get("status") == "waiting": update(tid, status="approved", _from="waiting")
+                    return ("resumed", load(tid) or cur)
+                return ("resumed", cur)
     return ("ended", t)
 
 

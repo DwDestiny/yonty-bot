@@ -48,7 +48,7 @@ Command index; arguments and examples are in `tasks.py docs coordinator`. Read i
 - `tasks.py handoff --to <member> --need new --title <one-line goal>` (or `--project <project>`): use it for anything that needs work; the words go verbatim. To attach to an existing need root use `--need <short-name>#R`.
 - `tasks.py instruct --task <short-name>#N`: leaves a note on a task (does not wake it).
 - `tasks.py task --do <action> --task <short-name>#N`: manages a task.
-- `tasks.py stop --task <short-name>#N`, `tasks.py resume --task <short-name>#N`: when {{OWNER}} calls a halt or a restart for one task; a project is never paused as a whole, so list candidates and ask {{OWNER}} which task if unclear.
+- `tasks.py stop --task <short-name>#N`, `tasks.py resume --task <short-name>#N`: halt/resume one task only; if unclear, ask {{OWNER}} which task.
 - `tasks.py trigger --do add --member <member>` (the old `tasks.py schedule` still works): schedules and external events; see `tasks.py docs triggers`.
 - `tasks.py dispatch`: work teammates want assigned. See `tasks.py docs assign`.
 - `tasks.py send --to <target> --kind <kind>`: leaves a message for a person or another session.
