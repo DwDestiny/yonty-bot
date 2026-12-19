@@ -1,0 +1,734 @@
+{
+  "tree.need.kind": {
+    "zh": "需求",
+    "en": "need"
+  },
+  "tree.untitled": {
+    "zh": "没起标题的{kind}",
+    "en": "Untitled {kind}"
+  },
+  "tree.need.missing": {
+    "zh": "原话没记上",
+    "en": "The original words were not recorded"
+  },
+  "tree.need.selfroot": {
+    "zh": "升级前建的，没有主人的原始需求",
+    "en": "Created before the upgrade; the owner's original need is missing"
+  },
+  "tree.view.need": {
+    "zh": "需求根：{title}",
+    "en": "Need root: {title}"
+  },
+  "tree.view.goal": {
+    "zh": "目标：{title}",
+    "en": "Goal: {title}"
+  },
+  "tree.view.current": {
+    "zh": "现在：{lines}",
+    "en": "Current: {lines}"
+  },
+  "tree.view.origin": {
+    "zh": "主人原话：",
+    "en": "Owner's original words:"
+  },
+  "tree.view.adds": {
+    "zh": "补充：",
+    "en": "Additions:"
+  },
+  "tree.view.rules": {
+    "zh": "项目规矩 {n} 条",
+    "en": "{n} project rule|rules"
+  },
+  "tree.view.none": {
+    "zh": "没有",
+    "en": "none"
+  },
+  "tree.view.child": {
+    "zh": "子任务",
+    "en": "child task"
+  },
+  "tree.view.untitled_work": {
+    "zh": "没起标题的工作",
+    "en": "Untitled work"
+  },
+  "tree.title.empty": {
+    "zh": "要写一句话目标标题",
+    "en": "a one-sentence goal title is required"
+  },
+  "tree.title.oneline": {
+    "zh": "标题要是一句话，不能换行或带控制字符",
+    "en": "the title must be one sentence without line breaks or control characters"
+  },
+  "tree.title.question": {
+    "zh": "标题写目标，不写问句",
+    "en": "the title must state a goal, not a question"
+  },
+  "tree.title.number": {
+    "zh": "标题写目标，不写编号",
+    "en": "the title must state a goal, not a number"
+  },
+  "tree.title.prefix": {
+    "zh": "标题别带派活标记或方括号前缀",
+    "en": "do not include dispatch markers or bracketed prefixes in the title"
+  },
+  "tree.title.copy": {
+    "zh": "标题别照抄整句原话，压成一句话目标",
+    "en": "do not copy the whole original message; condense it into a one-sentence goal"
+  },
+  "tree.title.short": {
+    "zh": "标题太短：写清这句话的目标",
+    "en": "the title is too short: state the goal clearly"
+  },
+  "tree.title.long": {
+    "zh": "标题太长：压成一句话目标",
+    "en": "the title is too long: condense it into a one-sentence goal"
+  },
+  "tree.title.required": {
+    "zh": "建需求根必须带 --title；要接到已有需求根用 --need 短名#R，--need 不带标题。",
+    "en": "Creating a need root requires --title; use --need short-name#R to attach to an existing root without a title."
+  },
+  "tree.need.ref_bad": {
+    "zh": "--need 要写成已有需求根的 短名#R。",
+    "en": "--need must be the short-name#R of an existing need root."
+  },
+  "tree.need.not_root": {
+    "zh": "{ref} 不是需求根。",
+    "en": "{ref} is not a need root."
+  },
+  "tree.need.repo_mismatch": {
+    "zh": "这棵需求根不属于这个仓库。",
+    "en": "This need root does not belong to this repository."
+  },
+  "tree.need.closed": {
+    "zh": "这棵需求根已经关闭。",
+    "en": "This need root is closed."
+  },
+  "tree.close.done": {
+    "zh": "{ref} 已关闭。",
+    "en": "{ref} is closed."
+  },
+  "tree.close.done_with": {
+    "zh": "{ref} 已关闭；取消了 {nodes}。",
+    "en": "{ref} is closed; cancelled {nodes}."
+  },
+  "tree.reopen.sent": {
+    "zh": "收到，记进 {ref} 的原话链，并转给还在进行的 {task}。",
+    "en": "Recorded in {ref} and forwarded to the active {task}."
+  },
+  "tree.reopen.started": {
+    "zh": "收到，{ref} 重新打开，起了 {task} 接着办。",
+    "en": "Recorded; {ref} reopened and {task} started."
+  },
+  "tree.reopen.no_member": {
+    "zh": "收到，{ref} 重新打开了；但原来负责的成员不在岗，还没起新节点。",
+    "en": "Recorded and {ref} reopened, but the original member is inactive, so no new node was started."
+  },
+  "tree.reopen.fire_failed": {
+    "zh": "收到，{ref} 重新打开了；新节点没起成：{why}",
+    "en": "Recorded and {ref} reopened, but the new node did not start: {why}"
+  },
+  "tree.close.not_root": {
+    "zh": "{ref} 不是需求根，/task close 只关需求根。",
+    "en": "{ref} is not a need root; /task close only closes need roots."
+  },
+  "tree.close.already": {
+    "zh": "{ref} 已经关闭了。",
+    "en": "{ref} is already closed."
+  },
+  "tree.usage.need": {
+    "zh": "用法：tasks.py need [短名#R] [--do brief|close|origin|list-adds|move|void] [--text 内容] [--n 序号] [--to 短名#K 或 new]；move、void 只对需求根的原话（oN）",
+    "en": "Usage: tasks.py need [short-name#R] [--do brief|close|origin|list-adds|move|void] [--text text] [--n number] [--to short-name#K or new]; move and void only apply to a need root's original lines (oN)"
+  },
+  "tree.usage.tree": {
+    "zh": "用法：tasks.py tree [短名#R]",
+    "en": "Usage: tasks.py tree [short-name#R]"
+  },
+  "tree.invalid.status": {
+    "zh": "{ref} 不认识状态 {status}",
+    "en": "{ref}: unknown status {status}"
+  },
+  "tree.invalid.kind": {
+    "zh": "{ref} 的节点种类不能改",
+    "en": "the node kind of {ref} cannot be changed"
+  },
+  "tree.invalid.tree": {
+    "zh": "{ref} 的父边和根不能改",
+    "en": "the parent edge and root of {ref} cannot be changed"
+  },
+  "tree.handoff.title_bad": {
+    "zh": "转交 {what} 没成：{why}",
+    "en": "Handoff to {what} failed: {why}"
+  },
+  "tree.handoff.title_with_need": {
+    "zh": "转交 {what} 没成：--need 挂到已有需求根时不带 --title",
+    "en": "Handoff to {what} failed: --need attaching to an existing root does not take --title"
+  },
+  "tree.handoff.title_missing": {
+    "zh": "转交 {what} 没成：新建需求根必须写 --title 一句话目标；挂到已有需求根写 --need 短名#R，不带 --title",
+    "en": "Handoff to {what} failed: creating a need root requires --title; attaching to an existing root uses --need short-name#R without --title"
+  },
+  "tree.owner_only": {
+    "zh": "只有{owner}能改需求根。",
+    "en": "Only {owner} can change a need root."
+  },
+  "tree.cmd.task_other": {
+    "zh": "任务里只能改自己所在的需求根。",
+    "en": "A task can only change the need root it belongs to."
+  },
+  "tree.cmd.not_running": {
+    "zh": "任务不在跑：看树、看需求、写目标只在任务自己的这一轮里用",
+    "en": "The task is not running: tree, need inspection, and goal setting only work during its own turn."
+  },
+  "tree.handoff.need_required": {
+    "zh": "转交 {what} 没成：{member}名下已有需求根。写明 --need new --title 一句话目标 开新需求，或 --need 短名#R 挂到已有根（不带 --title）。候选：{candidates}",
+    "en": "Handoff to {what} failed: {member} already has need roots. Use --need new --title goal for a new need, or --need short-name#R without --title to attach. Candidates: {candidates}"
+  },
+  "tree.goal.missing": {
+    "zh": "还没写目标",
+    "en": "No goal yet"
+  },
+  "tree.dispatch.goal_missing": {
+    "zh": "这件需求还没写目标：先跑 tasks.py need --do goal --text 一句话目标，再派活。",
+    "en": "This need has no goal yet: run tasks.py need --do goal --text one-sentence-goal before dispatching."
+  },
+  "tree.rules.updated": {
+    "zh": "\n项目规则已更新：常驻提示词。最新版全文在任务目录的 rules-new.md；需求根里存的是提出时那一版。\n",
+    "en": "\nProject rules updated: standing prompt. The full current text is in rules-new.md in the task directory; the need root keeps the version from when it was filed.\n"
+  },
+  "tree.usage.slash": {
+    "zh": "用法：/tree 短名#R 看一棵任务树。",
+    "en": "Usage: /tree short-name#R shows a task tree."
+  },
+  "tree.adds.void": {
+    "zh": "已作废",
+    "en": "voided"
+  },
+  "tree.adds.moved_to": {
+    "zh": "已转到 {ref}",
+    "en": "moved to {ref}"
+  },
+  "tree.adds.moved_from": {
+    "zh": "移自 {ref}",
+    "en": "moved from {ref}"
+  },
+  "tree.view.prior_attempt": {
+    "zh": "上次尝试 {ref}：{text}",
+    "en": "Previous attempt {ref}: {text}"
+  },
+  "tree.view.no_report": {
+    "zh": "没有报告",
+    "en": "no report"
+  },
+  "tree.redo.superseded": {
+    "zh": "{ref} 已经由 {new} 顶替了，重做 {new}。",
+    "en": "{ref} has already been superseded by {new}; redo {new}."
+  },
+  "tree.redo.untitled": {
+    "zh": "{ref} 还没有目标，不重做：对话轮要它接着办，直接对它或它的需求根说话；需求根先写目标（tasks.py need --do goal --text …）。",
+    "en": "{ref} has no goal yet and cannot be redone: to continue a chat round, speak to it or to its need root; for a need root, set a goal first (tasks.py need --do goal --text …)."
+  },
+  "tree.redo.active": {
+    "zh": "{ref} 还活着（排队、在跑、等答复），不用重做；不要了先取消它。",
+    "en": "{ref} is still alive (queued, running or waiting); no redo needed. Cancel it first if it should stop."
+  },
+  "tree.redo.live_kids": {
+    "zh": "{ref} 下面还有活着的 {nodes}，先收掉它们再重做。",
+    "en": "{ref} still has live children {nodes}; cancel them before redoing it."
+  },
+  "tree.redo.done": {
+    "zh": "{ref} 重做了：新节点 {new} 排队，带着没作废的原话、追加和上一份报告。",
+    "en": "{ref} redone: new node {new} is queued, carrying the original words and additions that were not voided, plus the last report."
+  },
+  "tree.redo.root_done": {
+    "zh": "{ref} 重做了：新根 {new}，它下面的节点都改挂到新根上，规矩快照原样带过去。",
+    "en": "{ref} redone: new root {new}; the nodes under it now hang under the new root, and the rules snapshot is carried over unchanged."
+  },
+  "tree.reassign.usage": {
+    "zh": "用法：/task reassign 短名#N --to 成员名（换了人：没开工的直接换，开了工的旧节点停下、新节点给新人）",
+    "en": "Usage: /task reassign short-name#N --to member (not started: switched in place; started: the old node stops and a new node goes to the new member)"
+  },
+  "tree.reassign.to_required": {
+    "zh": "要写换给谁（成员名）",
+    "en": "name the member to hand the task to"
+  },
+  "tree.reassign.not_member": {
+    "zh": "{name} 不是在岗的成员，换不了。",
+    "en": "{name} is not an active member; cannot reassign."
+  },
+  "tree.reassign.other_project": {
+    "zh": "{name} 不是这个项目的成员，换不了。",
+    "en": "{name} is not a member of this project; cannot reassign."
+  },
+  "tree.reassign.same": {
+    "zh": "{ref} 本来就是 {name} 的，不用换。",
+    "en": "{ref} already belongs to {name}; no reassignment needed."
+  },
+  "tree.reassign.done": {
+    "zh": "{ref} 换给了 {name}，别的没变。",
+    "en": "{ref} reassigned to {name}; nothing else changed."
+  },
+  "tree.reassign.started": {
+    "zh": "{ref} 开过工：旧节点停下，新节点 {new} 给 {name}，带着没作废的原话、追加和上一份报告。",
+    "en": "{ref} had started: the old node stops and new node {new} goes to {name}, carrying the original words and additions that were not voided, plus the last report."
+  },
+  "tree.reassign.why": {
+    "zh": "换人接手",
+    "en": "handing over to another member"
+  },
+  "tree.superseded.by": {
+    "zh": "已由 {ref} 顶替",
+    "en": "superseded by {ref}"
+  },
+  "tree.ctx.belongs": {
+    "zh": "[来龙去脉] 这件活属于 {root}「{title}」的第 {depth} 层，上级是 {parent}「{parent_title}」。",
+    "en": "[Context] This work is at layer {depth} of {root} \"{title}\"; its parent is {parent} \"{parent_title}\"."
+  },
+  "tree.ctx.self": {
+    "zh": "[来龙去脉] 这件活是 {root}「{title}」。",
+    "en": "[Context] This work is {root} \"{title}\"."
+  },
+  "tree.ctx.owner_words": {
+    "zh": "主人的原话（逐条、只增不删{hint}）：",
+    "en": "The owner's original words (append-only{hint}):"
+  },
+  "tree.ctx.full_hint": {
+    "zh": "；全文 tasks.py need",
+    "en": "; full text: tasks.py need"
+  },
+  "tree.ctx.origin_missing": {
+    "zh": "这件需求是升级前建的，没有主人的原始需求。",
+    "en": "This need was created before the upgrade; the owner's original words are missing."
+  },
+  "tree.ctx.brief_head": {
+    "zh": "任务书开头（不是主人原话）：",
+    "en": "Beginning of the brief (not the owner's original words):"
+  },
+  "tree.ctx.path_adds": {
+    "zh": "沿途追加给这件事的（原话的头）：",
+    "en": "Additions along the path to this work (first lines):"
+  },
+  "tree.ctx.rules": {
+    "zh": "项目规矩（原件，不转述）：",
+    "en": "Project rules (originals, not paraphrased):"
+  },
+  "tree.ctx.rule_prompt": {
+    "zh": "· 内联：项目的常驻提示词（已经在你这段会话的系统提示里）",
+    "en": "- Inline: the project's standing prompt (already in this session's system prompt)"
+  },
+  "tree.ctx.rule_rules": {
+    "zh": "· 内联：实例守则的共享节（已经在你这段会话的系统提示里）",
+    "en": "- Inline: the shared sections of the instance rules (already in this session's system prompt)"
+  },
+  "tree.ctx.rule_workflow": {
+    "zh": "· 命令：tasks.py docs {name}（项目的工作流，按需读）",
+    "en": "- Command: tasks.py docs {name} (the project workflow; read when needed)"
+  },
+  "tree.ctx.rules_updated": {
+    "zh": "项目规则已更新：{kind}（提出时 {old}，现在 {new}）",
+    "en": "Project rules updated: {kind} (when filed {old}, now {new})"
+  },
+  "tree.ctx.rules_new_file": {
+    "zh": "最新版全文在任务目录的 rules-new.md",
+    "en": "the full current text is in rules-new.md in the task directory"
+  },
+  "tree.ctx.redo": {
+    "zh": "重做自 {ref}：上一份报告的摘录：{text} 全文在 tasks.py need 的末尾",
+    "en": "Redone from {ref}: excerpt of the previous report: {text} Full text at the end of tasks.py need"
+  },
+  "tree.ctx.redo_cloud": {
+    "zh": "重做自 {ref}：上一份报告的摘录：{text}",
+    "en": "Redone from {ref}: excerpt of the previous report: {text}"
+  },
+  "tree.ctx.summary": {
+    "zh": "共 {n} 条：全文 {full} 条、截断 {cut} 条、只列索引 {indexed} 条",
+    "en": "{n} item|items in total: {full} full, {cut} truncated, {indexed} index-only"
+  },
+  "tree.pkg.title": {
+    "zh": "原件包 {ref}",
+    "en": "Originals package {ref}"
+  },
+  "tree.pkg.owner_words": {
+    "zh": "主人的原话（逐条、只增不删，全文）：",
+    "en": "The owner's original words (append-only, full text):"
+  },
+  "tree.pkg.source": {
+    "zh": "来由（这件活是哪几句聊天消息带出来的：服务给主控看过的原文，按时间先后，谁说的、什么时候；不是转述）：",
+    "en": "Provenance (the chat messages this work came from: originals the service showed the coordinator, in order, with who and when; not paraphrased):"
+  },
+  "tree.entry.source_line": {
+    "zh": "{time} {who}：{text}",
+    "en": "{time} {who}: {text}"
+  },
+  "tree.ctx.source_hint": {
+    "zh": "这件活是从聊天里带出来的：带出它的消息原文（被引用的那条、群友的话、主人那句）在原件包的“来由”一节，全文 tasks.py need",
+    "en": "This work came out of a chat: the messages that brought it about (the quoted message, other people's words, the owner's words) are in the Provenance section of the originals package; full text: tasks.py need"
+  },
+  "tree.entry.source_owner": {
+    "zh": "{name}（主人）",
+    "en": "{name} (owner)"
+  },
+  "chat.owner_ctx_line": {
+    "zh": "[服务] 前文里有{owner}说的话（不是叫起这一轮的这一条）。这一轮办的事要是它们，handoff 写 --of 消息号（多句用逗号分开），服务按消息号取原文；不写 --of，主人原话记的是叫起这一轮的这一条：",
+    "en": "[Service] The context above contains words from the {owner} (not the message that triggered this turn). If this turn's work answers them, write --of <message-id> on the handoff (comma-separate several); the service fetches the text by ID. Without --of, the owner's words recorded are the message that triggered this turn:"
+  },
+  "chat.owner_ctx_row": {
+    "zh": "[{time}] {mid} {text}",
+    "en": "[{time}] {mid} {text}"
+  },
+  "chat.missed_line": {
+    "zh": "[服务] 这个会话里有{owner}的话还没被接住（说它那一轮主控没跑成）。这一轮要转交就必须写 --of 点明办的是哪一句，不写会被拒收：办的是它们，--of 写它们的消息号（多句用逗号分开）；办的是叫起这一轮的这一条，--of 写 {mid}。",
+    "en": "[Service] This chat still has words from the {owner} that no completed turn has taken (the turn they triggered failed). Any handoff in this turn must name the one it answers with --of, or it will be refused: for one of them write its message ID (comma-separate several); for the message that triggered this turn write --of {mid}."
+  },
+  "chatlog.line": {
+    "zh": "[{time}] {who}：{text}",
+    "en": "[{time}] {who}: {text}"
+  },
+  "chatlog.owner": {
+    "zh": "{name}（主人）",
+    "en": "{name} (owner)"
+  },
+  "chatlog.no_origin": {
+    "zh": "这件活不是从聊天里来的（定时、触发的运行），没有来源会话可读。",
+    "en": "This work did not come from a chat (a scheduled or triggered run); there is no source chat to read."
+  },
+  "chatlog.unavailable": {
+    "zh": "来源会话的消息现在读不到：这个渠道读不了前文，服务也没给主控看过这个会话的消息。",
+    "en": "The source chat cannot be read right now: this channel has no history access, and the service has not shown the coordinator any message from this chat."
+  },
+  "chatlog.fallback": {
+    "zh": "（现场没读到来源会话的消息，下面是服务给主控看过的那几条：{why}）",
+    "en": "(The chat could not be read live; below is what the service showed the coordinator: {why})"
+  },
+  "chatlog.limit_bad": {
+    "zh": "--limit 要写 1 到 {max} 的整数。",
+    "en": "--limit must be a whole number from 1 to {max}."
+  },
+  "chatlog.limit_range": {
+    "zh": "--limit {given} 超出范围：要写 1 到 {max} 的整数，越界的不按边界值读。",
+    "en": "--limit {given} is out of range: it must be a whole number from 1 to {max}; an out-of-range value is not read as the nearest bound."
+  },
+  "tree.pkg.path_adds": {
+    "zh": "沿途追加给这件事的（全文）：",
+    "en": "Additions along the path to this work (full text):"
+  },
+  "tree.pkg.rules": {
+    "zh": "项目规矩快照（原件，不转述）：",
+    "en": "Project rules snapshot (originals, not paraphrased):"
+  },
+  "tree.pkg.rules_new": {
+    "zh": "项目规则当前版（开工时与提出时不同）：",
+    "en": "Current project rules (different at startup from when the need was filed):"
+  },
+  "tree.pkg.report": {
+    "zh": "上一份报告（重做自 {ref}）：",
+    "en": "Previous report (redone from {ref}):"
+  },
+  "tree.pkg.none": {
+    "zh": "没有",
+    "en": "none"
+  },
+  "tree.rules.truncated": {
+    "zh": "共 {n} 字，只给前 {m} 字",
+    "en": "{n} character|characters in total; only the first {m} are included"
+  },
+  "tree.rules.kind.prompt": {
+    "zh": "常驻提示词",
+    "en": "standing prompt"
+  },
+  "tree.rules.kind.rules": {
+    "zh": "守则共享节",
+    "en": "shared rules"
+  },
+  "tree.rules.kind.workflow": {
+    "zh": "工作流",
+    "en": "workflow"
+  },
+  "tree.rules.workflow_outer": {
+    "zh": "项目的工作流由上级掌握：只听上级的任务书。",
+    "en": "The project workflow is held by your parent: follow the parent's brief."
+  },
+  "tree.rules.snapshot_part": {
+    "zh": "提出时：",
+    "en": "When filed:"
+  },
+  "tree.rules.current_part": {
+    "zh": "现在：",
+    "en": "Current:"
+  },
+  "tree.entry.owner_line": {
+    "zh": "o{n}（主人，{time}）：{text}",
+    "en": "o{n} (owner, {time}): {text}"
+  },
+  "tree.entry.add_line": {
+    "zh": "{ref} i{n}（{who}，{time}）：{text}",
+    "en": "{ref} i{n} ({who}, {time}): {text}"
+  },
+  "tree.entry.index_line": {
+    "zh": "o{n} {time} 主人 {head}",
+    "en": "o{n} {time} owner {head}"
+  },
+  "tree.entry.index_one": {
+    "zh": "o{n} 索引：{head}",
+    "en": "o{n} index: {head}"
+  },
+  "tree.entry.index_range": {
+    "zh": "o{a}–o{b} 索引：{heads}",
+    "en": "o{a}–o{b} index: {heads}"
+  },
+  "tree.ctx.adds_more": {
+    "zh": "其余 {n} 条追加在 tasks.py need 的全文里",
+    "en": "the other additions are in the full text of tasks.py need: {n}"
+  },
+  "tree.ctx.adds_more_cloud": {
+    "zh": "其余 {n} 条追加没带进来",
+    "en": "the other additions are not included: {n}"
+  },
+  "tree.ctx.rest_need": {
+    "zh": "还有 {n} 条，见 need.txt",
+    "en": "{n} more item|items: see need.txt"
+  },
+  "tree.ctx.rest_cloud": {
+    "zh": "还有 {n} 条没带进来",
+    "en": "{n} more item|items not included"
+  },
+  "tree.ctx.first_cut": {
+    "zh": "……（全文见 need.txt）",
+    "en": "… (full text in need.txt)"
+  },
+  "tree.ctx.redo_missing": {
+    "zh": "重做自 {ref}：上一份报告这次没带进来{hint}",
+    "en": "Redone from {ref}: the previous report is not included this time{hint}"
+  },
+  "tree.ctx.local_path": {
+    "zh": "<本机路径>",
+    "en": "<local path>"
+  },
+  "tree.redo.from": {
+    "zh": "重做自 {ref}",
+    "en": "redone from {ref}"
+  },
+  "tree.redo.escalate": {
+    "zh": "做完的任务连着退回 {n} 回",
+    "en": "the finished task has been sent back {n} time|times in a row"
+  },
+  "tree.redo.escalated": {
+    "zh": "{why}，新节点一建就在高一档上（{model}，思考 {effort}）。",
+    "en": "{why}; the new node starts one tier up ({model}, {effort} effort)."
+  },
+  "tree.prior.head": {
+    "zh": "上一份报告（{ref}）：{head}",
+    "en": "Last report ({ref}): {head}"
+  },
+  "tree.forward.superseded": {
+    "zh": "{old} 已由 {new} 顶替，记到它上面了。",
+    "en": "{old} has been superseded by {new}; recorded there."
+  },
+  "tree.move.usage": {
+    "zh": "用法：/task move 短名#R oN 短名#K，把记错的那条原话挪到另一件需求；目标写 new 是分出去成一件新需求",
+    "en": "Usage: /task move short-name#R oN short-name#K moves a misattributed original line to another need; use new to split it out as a new need"
+  },
+  "tree.void.usage": {
+    "zh": "用法：/task void 短名#R oN [原因]，把那条原话作废（原文留着）",
+    "en": "Usage: /task void short-name#R oN [reason] voids that original line (the text stays)"
+  },
+  "tree.move.missing": {
+    "zh": "{ref} 没有第 {n} 条原话。",
+    "en": "{ref} has no original line {n}."
+  },
+  "tree.move.voided": {
+    "zh": "{ref} o{n} 已经作废了，不能再移。",
+    "en": "{ref} o{n} is voided and cannot be moved."
+  },
+  "tree.move.done": {
+    "zh": "{src} o{n} 移到了 {dst} o{m}，两处都留着记录。",
+    "en": "{src} o{n} moved to {dst} o{m}; both sides keep a record."
+  },
+  "tree.move.done_new": {
+    "zh": "{src} o{n} 分出去成了新需求 {dst}，记到 o{m}，两处都留着记录。",
+    "en": "{src} o{n} split out as the new need {dst}, recorded as o{m}; both sides keep a record."
+  },
+  "tree.move.round": {
+    "zh": "{dst} 下起了一轮接着办。",
+    "en": "A new round was started under {dst} to take it on."
+  },
+  "tree.move.note_dst": {
+    "zh": "服务：主人把一句原话移到了这件事（{dst} o{m}）：{text}",
+    "en": "Service: the owner moved an original line to this need ({dst} o{m}): {text}"
+  },
+  "tree.move.note_src": {
+    "zh": "服务：主人把 {src} o{n} 移到了 {dst}，别按它办。",
+    "en": "Service: the owner moved {src} o{n} to {dst}; do not act on it."
+  },
+  "tree.void.done": {
+    "zh": "{ref} o{n} 已作废，原文还留着；之后的重做、原件包都不带它。",
+    "en": "{ref} o{n} voided; the text stays, and later redos and original-word packages leave it out."
+  },
+  "tree.void.note": {
+    "zh": "服务：主人作废了 {ref} o{n} 那句话（{text}），别按它办。",
+    "en": "Service: the owner voided the line {ref} o{n} ({text}); do not act on it."
+  },
+  "tree.recorded": {
+    "zh": "记到 {ref} o{n}",
+    "en": "Recorded at {ref} o{n}"
+  },
+  "tree.progress.node": {
+    "zh": "{ref} {state}：{title}",
+    "en": "{ref} {state}: {title}"
+  },
+  "tree.progress.in_tree": {
+    "zh": "它所在的件：",
+    "en": "Its need:"
+  },
+  "tree.progress.last": {
+    "zh": "最近一份报告（{ref}）：{head}",
+    "en": "Latest report ({ref}): {head}"
+  },
+  "tree.progress.last_here": {
+    "zh": "最近一份报告：{head}",
+    "en": "Latest report: {head}"
+  },
+  "tree.handoff.given": {
+    "zh": "已交给 {member}",
+    "en": "Handed to {member}"
+  },
+  "tree.progress.no_report": {
+    "zh": "最近没有报告。",
+    "en": "No report yet."
+  },
+  "tree.move.root_only": {
+    "zh": "不是需求根：移动、作废只对需求根的原话（短名#R oN）。",
+    "en": "Not a need root: move and void only apply to a need root's original lines (short-name#R oN)."
+  },
+  "tree.pushback.receipt": {
+    "zh": "回复里有“{phrase}”：{owner}这句没点到成员、任务、项目，属于哪件需求由你定，不要把事推回给{owner}。用一条 tasks.py handoff --to 成员 --need 短名#R 定（新需求写 --need new --title 一句话目标）",
+    "en": "The reply contains \"{phrase}\": this message from the {owner} names no member, task or project, so you decide which need it belongs to; do not push it back. Decide with one tasks.py handoff --to member --need short-name#R (or --need new --title one-sentence goal)"
+  },
+  "tree.need.service_line": {
+    "zh": "[服务] {owner}这句没点到成员、任务、项目，属于哪件需求由你定：用 tasks.py handoff --to 成员 --need 短名#R 交给负责人（另一件需求写 --need new --title 一句话目标），不要把事推回给{owner}。回复只写一句你的理解，别复述{owner}的原话，别添要求。",
+    "en": "[Service] This message from the {owner} names no member, task or project, so you decide which need it belongs to: hand it to the lead with tasks.py handoff --to member --need short-name#R (another need: --need new --title one-sentence goal), and do not push it back to the {owner}. Reply with one sentence of your understanding only: do not repeat the {owner}'s words or add requirements."
+  },
+  "tree.decide.list": {
+    "zh": "这句先没记进去：它名下有在等你答复的，怕记错是答哪一条。\n{rows}\n引用回复那一条，或者回 短名#N.q编号。",
+    "en": "This message was not recorded yet: some of its tasks are waiting for your answer, and the service will not guess which one.\n{rows}\nQuote-reply to that message, or answer with short-name#N.q<number>."
+  },
+  "tree.claim.receipt": {
+    "zh": "回复里说已经转交、派了活（“{phrase}”），但这一轮没有办成任何转交：{owner}这句还没定属于哪件需求。要交出去就用一条 tasks.py handoff --to 成员 --need 短名#R 真办（新需求写 --need new --title 一句话目标）；只是闲聊、问答，照实直接回答，别写成已经交了",
+    "en": "The reply says it was handed off or dispatched (\"{phrase}\"), but no handoff went through this round: this message from the {owner} is still unattributed. To hand it off, actually run one tasks.py handoff --to member --need short-name#R (a new need: --need new --title one-sentence goal); for small talk or questions, answer directly and do not say it was handed off"
+  },
+  "tree.claim.owner_note": {
+    "zh": "上面说的转交、派活没有办成：这句还没交给任何人",
+    "en": "The handoff or dispatch mentioned above did not go through: this message has not been handed to anyone yet"
+  },
+  "tree.unassigned.receipt": {
+    "zh": "转交 {member} 没写 --need、被拒收，{owner}这句还没定属于哪件需求。候选：{candidates}。用 tasks.py handoff --to {member} --need 短名#R 挂到其中一件（不带 --title），或者 --need new --title 一句话目标 开新需求；不要把事推回给{owner}",
+    "en": "The handoff to {member} was refused for missing --need, and this message from the {owner} is still unattributed. Candidates: {candidates}. Hand it off with tasks.py handoff --to {member} --need short-name#R (no --title), or --need new --title one-sentence goal for a new need; do not push it back to the {owner}"
+  },
+  "tree.unknown_member.receipt": {
+    "zh": "主人这句以“{name}：”开头，像是在交给成员 {name}；{missing}如果开头这段不是人名，handoff/dispatch 重交时加 --not-name；如果真是人名，不要改派负责人，也不要按普通派活处理，先问主人：是改派负责人，还是先建成员 {name}。主人明确答复后再办。",
+    "en": "The owner's message starts with “{name}:”, as if addressed to member {name}. {missing} If the opening word is not a person's name, resubmit the handoff/dispatch with --not-name; if it really is a name, do not reassign it to the team lead or treat it as ordinary work: first ask the owner whether to reassign it to the team lead or create member {name}. Act only after the owner answers explicitly."
+  },
+  "tree.fallback.done": {
+    "zh": "已交给 {member}，记到 {ref} o{n}（新需求）；要并进别的发 /task move {ref} o{n} 短名#K",
+    "en": "Handed to {member} and recorded at {ref} o{n} (new need); to merge it into another need, send /task move {ref} o{n} short-name#K"
+  },
+  "tree.fallback.failed": {
+    "zh": "{member} 没收到这句（{why}）；这句属于哪件需求还没定",
+    "en": "{member} did not receive this message ({why}); which need it belongs to is still undecided"
+  },
+  "tree.undo.none": {
+    "zh": "没有可撤的：最近没有记到需求上的原话。",
+    "en": "Nothing to undo: no original line has been recorded on a need yet."
+  },
+  "tree.undo.done": {
+    "zh": "{ref} o{n} 已作废，改给主控了。",
+    "en": "{ref} o{n} voided and handed to the coordinator."
+  },
+  "tree.undo.note": {
+    "zh": "服务：主人撤回了 {ref} o{n} 那句话（{text}），改交主控了，别按它办。",
+    "en": "Service: the owner withdrew the line {ref} o{n} ({text}) and handed it to the coordinator; do not act on it."
+  },
+  "tree.undo.hand": {
+    "zh": "[服务] {owner}撤回了刚记到 {ref} o{n} 的那句话（已作废，成员不会按它办），改交你定它归哪件需求：",
+    "en": "[Service] The {owner} withdrew the line just recorded at {ref} o{n} (voided; the member will not act on it). You decide which need it belongs to:"
+  },
+  "tree.note.who": {
+    "zh": "服务",
+    "en": "Service"
+  },
+  "tree.progress.none": {
+    "zh": "{name} 名下还没有任务。",
+    "en": "{name} has no tasks yet."
+  },
+  "tree.progress.roots": {
+    "zh": "{name} 名下在办 {n} 件需求，各一件：",
+    "en": "{name} has {n} needs in progress, one line each:"
+  },
+  "tree.progress.root_row": {
+    "zh": "{ref} {title}（{k} 件在办）",
+    "en": "{ref} {title} ({k} in progress)"
+  },
+  "chat.not_delivery": {
+    "zh": "这是成员对话，不是交付任务。",
+    "en": "This is a member conversation, not a delivery task."
+  },
+  "chat.active": {
+    "zh": "对话中",
+    "en": "in conversation"
+  },
+  "chat.owner_unrecognized_member_bot": {
+    "zh": "认不出你是主人：这个机器人还没查到你在它下面的编号。去主机器人里配 owner_open_id，或给主应用开通讯录权限。",
+    "en": "Cannot recognize you as the owner: this bot has not looked up your open_id under it yet. Configure owner_open_id for the main bot, or grant the main app contact-read permission."
+  },
+  "chat.empty_acks": {
+    "zh": "收到|好的|好|嗯|行",
+    "en": "ok|okay|got it|received|sure"
+  },
+  "chat.stream_interrupted": {
+    "zh": "已中断，见下条",
+    "en": "Interrupted; continued in the next message"
+  },
+  "chat.member_conversation": {
+    "zh": "成员对话",
+    "en": "member conversation"
+  },
+  "origin.place.decide": {
+    "zh": "来源缺字段",
+    "en": "origin fields missing"
+  },
+  "origin.make.channel": {
+    "zh": "建任务来源：渠道必填",
+    "en": "origin: channel is required"
+  },
+  "origin.make.chat_type": {
+    "zh": "建任务来源：私聊还是群（p2p/group）必填",
+    "en": "origin: chat_type must be p2p or group"
+  },
+  "origin.make.type": {
+    "zh": "建任务来源：{field} 必须是字符串",
+    "en": "origin: {field} must be a string"
+  },
+  "origin.channel_unknown": {
+    "zh": "来源渠道没登记，按主人私聊投递",
+    "en": "origin channel unregistered, delivering to owner DM"
+  },
+  "origin.place.why": {
+    "zh": "任务的来源缺 {fields}，按主人私聊处理",
+    "en": "the task origin is missing {fields}; treated as the owner's direct message"
+  },
+  "origin.place.why_partial": {
+    "zh": "任务的来源缺 {fields}，按来源里已有的聊天或会话键补齐",
+    "en": "the task origin is missing {fields}; filled from the chat or session key already present in the origin"
+  },
+  "origin.place.why_message": {
+    "zh": "任务的来源缺 {fields}，没有聊天号和会话键；能按原消息回就回，回不了按主人私聊处理",
+    "en": "the task origin is missing {fields} and has neither chat ID nor session key; reply to the original message when possible, otherwise use the owner's private chat"
+  },
+  "origin.registry.decide": {
+    "zh": "渠道登记表导不进来",
+    "en": "channels registry not importable"
+  },
+  "origin.registry.why": {
+    "zh": "读任务来源要用渠道登记表，但实例的 channels/ 导不进来（{error}）：认不出的会话键渠道原样留着，不猜成飞书。修好 channels/ 或重跑 scripts/scaffold.py",
+    "en": "reading a task origin needs the channels registry, but the instance's channels/ could not be imported ({error}): a session key's channel that cannot be recognized is kept as written and is not guessed to be the default channel. Fix channels/ or rerun scripts/scaffold.py"
+  }
+}

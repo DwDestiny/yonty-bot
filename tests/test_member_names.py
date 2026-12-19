@@ -1779,6 +1779,7 @@ class I18nFallback(unittest.TestCase):
         from bases import repo_files
         for p in repo_files('app/*.py'):
             if p.parent == ROOT / 'app': shutil.copy(p, os.path.join(d, p.name))   # members 按目录现取兄弟模块，整套抄过来
+        shutil.copytree(ROOT / 'app' / 'texts', os.path.join(d, 'texts'))
         spec = importlib.util.spec_from_file_location('yb_mem_fb_' + uuid.uuid4().hex[:8], os.path.join(d, 'members.py'))
         m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
         return m

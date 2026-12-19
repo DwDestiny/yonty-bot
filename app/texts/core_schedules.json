@@ -1,0 +1,430 @@
+{
+  "trigger.perm.intro": {
+    "zh": "触发器：{ref}（成员 {member}，稳定键 {stable_key}）",
+    "en": "Trigger: {ref} (member {member}, stable key {stable_key})"
+  },
+  "trigger.perm.sensitive": {
+    "zh": "这次更新涉及要主人批准的部分：{fields}",
+    "en": "This update changes parts that require owner approval: {fields}"
+  },
+  "trigger.perm.old_live": {
+    "zh": "批下来之前，现在生效的旧内容不变；批准后才整份换成下面这份。",
+    "en": "Until it is approved, the current live content stays unchanged; after approval, it is replaced as a whole with the content below."
+  },
+  "trigger.perm.when": {
+    "zh": "时间表：{when}",
+    "en": "Schedule: {when}"
+  },
+  "trigger.perm.brief": {
+    "zh": "任务书：{brief}",
+    "en": "Brief: {brief}"
+  },
+  "trigger.perm.verify": {
+    "zh": "验证：{verify}",
+    "en": "Verification: {verify}"
+  },
+  "trigger.perm.probe": {
+    "zh": "探针：{probe}",
+    "en": "Probe: {probe}"
+  },
+  "trigger.perm.read": {
+    "zh": "范围-读：{items}",
+    "en": "Read scope: {items}"
+  },
+  "trigger.perm.tools": {
+    "zh": "范围-工具：{items}",
+    "en": "Tool scope: {items}"
+  },
+  "trigger.perm.mcp": {
+    "zh": "范围-MCP：{items}",
+    "en": "MCP scope: {items}"
+  },
+  "trigger.perm.devices": {
+    "zh": "范围-设备：{items}",
+    "en": "Device scope: {items}"
+  },
+  "trigger.perm.actions": {
+    "zh": "范围-动作：{items}",
+    "en": "Action scope: {items}"
+  },
+  "trigger.perm.title": {
+    "zh": "{by} 要更新触发器 {ref}",
+    "en": "{by} wants to update trigger {ref}"
+  },
+  "trigger.perm.reply": {
+    "zh": "定时触发器 {ref} 的更新涉及需要主人批准的内容，已交权限请求 {pid}；批下来之前旧内容继续生效。",
+    "en": "The update to scheduled trigger {ref} changes content that requires owner approval; permission request {pid} was submitted. The old content stays live until approval."
+  },
+  "trigger.list.key": {
+    "zh": "，键 {stable_key}",
+    "en": ", key {stable_key}"
+  },
+  "trigger.list.state": {
+    "zh": "，状态 {status}",
+    "en": ", status {status}"
+  },
+  "trigger.list.pending": {
+    "zh": "，生效版 {live}｜待批版 {pending}（{fields}）",
+    "en": ", live version {live} | pending version {pending} ({fields})"
+  },
+  "schedule.keyed.project_mismatch": {
+    "zh": "定时任务没改：{ref} 是 {old_project} 的，这次交的仓库在 {project}。",
+    "en": "Scheduled task unchanged: {ref} belongs to {old_project}, but this submission is for a repository in {project}."
+  },
+  "schedule.keyed.state": {
+    "zh": "定时任务没改：{ref} 现在是 {status}。",
+    "en": "Scheduled task unchanged: {ref} is currently {status}."
+  },
+  "schedule.keyed.noop": {
+    "zh": "定时任务 {ref}「{name}」已经是最新的，没动。",
+    "en": "Scheduled task {ref} '{name}' is already up to date; nothing changed."
+  },
+  "schedule.keyed.state_kept": {
+    "zh": "这条现在是 {status}；同键提交只换内容，没改启停。",
+    "en": "It is currently {status}; resubmitting the key changed content only, not its run state."
+  },
+  "schedule.keyed.pending_same": {
+    "zh": "定时任务 {ref}「{name}」的这份更新已经在等主人批，没再交一份。",
+    "en": "This update to scheduled task {ref} '{name}' is already waiting for owner approval; it was not submitted again."
+  },
+  "schedule.keyed.pending_sensitive": {
+    "zh": "定时任务 {ref}「{name}」的更新涉及需要主人批准的内容（{fields}）：先存成待批更新，批下来之前旧内容继续生效。",
+    "en": "The update to scheduled task {ref} '{name}' changes content that requires owner approval ({fields}): it is stored as a pending update, and the old content stays live until approval."
+  },
+  "schedule.keyed.missing": {
+    "zh": "{ref} 不在了，没执行。下一步：重新提交这个定时任务；这条审批单不用再看。",
+    "en": "{ref} no longer exists; nothing was executed."
+  },
+  "schedule.keyed.stale": {
+    "zh": "这份待批内容已被新内容取代，没执行。下一步：看最新那条审批；还要这份内容就重新提交。",
+    "en": "This pending content has been superseded by newer content; nothing was executed."
+  },
+  "schedule.keyed.candidate_missing": {
+    "zh": "待批内容不在了，没执行。下一步：重新提交，让主人再看一遍。",
+    "en": "The pending content no longer exists; nothing was executed."
+  },
+  "schedule.keyed.probe_changed": {
+    "zh": "探针命令或脚本在批准后又变了：没执行。重新提交让主人再看一遍",
+    "en": "The probe command or script changed after approval: nothing was executed. Resubmit it so the owner can review it again"
+  },
+  "schedule.keyed.approved": {
+    "zh": "{ref} 按主人批准的新内容更新了。",
+    "en": "{ref} was updated with the new content approved by the owner."
+  },
+  "schedule.stopped.no_need": {
+    "zh": "{ref} 已经停掉了，这条不用再批。",
+    "en": "{ref} has already been stopped; this approval is no longer needed."
+  },
+  "schedule.keyed.denied": {
+    "zh": "{ref} 这次更新没批，旧内容继续生效。",
+    "en": "This update to {ref} was not approved; the old content stays live."
+  },
+  "schedread.title": {
+    "zh": "定时任务 {ref} 要项目外读权限（{task}）",
+    "en": "Scheduled task {ref} requests outside-project read access ({task})"
+  },
+  "schedread.line_schedule": {
+    "zh": "定时任务：{ref}",
+    "en": "Scheduled task: {ref}"
+  },
+  "schedread.line_task": {
+    "zh": "这次运行：{task}（{title}）",
+    "en": "This run: {task} ({title})"
+  },
+  "schedread.line_add": {
+    "zh": "要加宽：{items}",
+    "en": "Requested additions: {items}"
+  },
+  "schedread.line_why": {
+    "zh": "理由：{why}",
+    "en": "Reason: {why}"
+  },
+  "schedread.line_by": {
+    "zh": "提的人：{by}",
+    "en": "Requested by: {by}"
+  },
+  "schedread.by": {
+    "zh": "服务（替定时任务申请）",
+    "en": "the service (on the scheduled task's behalf)"
+  },
+  "schedread.why": {
+    "zh": "定时运行读 {path} 时被读边界拦下，服务替它申请",
+    "en": "The scheduled run was blocked by the read boundary while reading {path}; the service applies on its behalf"
+  },
+  "schedread.hold": {
+    "zh": "等{owner}定权限申请 {pid}（加宽：{items}）",
+    "en": "waiting for {owner} to decide permission request {pid} (widening: {items})"
+  },
+  "schedread.inbox_approved": {
+    "zh": "主人已批 {pid}：{items}。服务已把这几项加进定时任务的范围；这一轮接着做。",
+    "en": "The owner approved {pid}: {items}. The service added exactly those items to the scheduled task's scope; continue this round."
+  },
+  "schedread.approved_owner": {
+    "zh": "批了 {pid}：已把 {items} 加进定时任务 {ref} 的范围，任务会接着做。",
+    "en": "Approved {pid}: {items} were added to the scope of scheduled task {ref}; the task will continue."
+  },
+  "schedread.denied_owner": {
+    "zh": "没批 {pid}：定时任务 {ref} 的范围没改，任务会带原因交回。",
+    "en": "Denied {pid}: scheduled task {ref}'s scope is unchanged, and the task will be handed back with the reason."
+  },
+  "schedread.failed_event": {
+    "zh": "结论：BLOCKED（权限申请 {pid} 没批：{items}。{why}）",
+    "en": "Conclusion: BLOCKED (permission request {pid} was not approved: {items}. {why})"
+  },
+  "schedread.schedule_gone": {
+    "zh": "定时任务 {ref} 已经不在了、停用了或跑完了，不能加范围。",
+    "en": "Scheduled task {ref} no longer exists, is stopped, or is done; its scope cannot be widened."
+  },
+  "schedread.no_paths": {
+    "zh": "定时任务 {ref} 的这次申请没有能加的路径。",
+    "en": "This request for scheduled task {ref} has no paths that can be added."
+  },
+  "schedread.never_path": {
+    "zh": "定时任务 {ref} 的申请里有不能给的路径（凭据、私密目录或机器人自己的目录）。",
+    "en": "The request for scheduled task {ref} contains paths that cannot be granted (credentials, private paths, or the bot's own directory)."
+  },
+  "schedread.scope_unreadable": {
+    "zh": "定时任务 {ref} 的范围文件读不了（{error}），没有改。",
+    "en": "The scope file for scheduled task {ref} cannot be read ({error}); nothing was changed."
+  },
+  "schedread.scope_write_failed": {
+    "zh": "定时任务 {ref} 的范围文件写不上（{error}），没有改。",
+    "en": "The scope file for scheduled task {ref} could not be written ({error}); nothing was changed."
+  },
+  "schedread.skip_wait_perm": {
+    "zh": "上一次 {task} 在等权限审批，不开新运行",
+    "en": "The previous run {task} is waiting for permission approval; not starting a new run"
+  },
+  "schedread.decided": {
+    "zh": "定时任务权限申请",
+    "en": "scheduled task permission request"
+  },
+  "schedule.unowned.member_write": {
+    "zh": "这是没有所属成员的独立定时任务，不能替回报用的项目主负责人执行成员写操作（{op}）。",
+    "en": "This is an independent scheduled task with no owning member; it cannot perform member write operations ({op}) on behalf of the report lead."
+  },
+  "schedule.bad_when": {
+    "zh": "定时任务没建：时间表看不懂。可以写“每天 09:00”“每 30 分钟”“cron 0 9 * * *”“一次 2026-12-01 09:00”或“自定 最短 10 分钟 最长 1 天”。",
+    "en": "Scheduled task not created: I cannot understand the schedule. Use one of the documented daily, interval, once, cron, or bounded self-paced forms."
+  },
+  "schedule.when.daily": {
+    "zh": "每天 {hm}",
+    "en": "daily at {hm}"
+  },
+  "schedule.when.every": {
+    "zh": "每 {duration}",
+    "en": "every {duration}"
+  },
+  "schedule.when.once": {
+    "zh": "一次 {at}",
+    "en": "once at {at}"
+  },
+  "schedule.when.self": {
+    "zh": "自定节奏（最短 {min}，最长 {max}）",
+    "en": "self-paced (minimum {min}, maximum {max})"
+  },
+  "schedule.when.cron_complex": {
+    "zh": "按 cron 规则运行",
+    "en": "on a custom cron schedule"
+  },
+  "schedule.when.cron_suffix": {
+    "zh": "（{tz}；cron {expr}）",
+    "en": " ({tz}; cron {expr})"
+  },
+  "schedule.when.tz_suffix": {
+    "zh": "（{tz}）",
+    "en": " ({tz})"
+  },
+  "schedule.when.weekly": {
+    "zh": "每周{day} {hm}",
+    "en": "every {day} at {hm}"
+  },
+  "schedule.weekday.0": {
+    "zh": "日",
+    "en": "Sunday"
+  },
+  "schedule.weekday.1": {
+    "zh": "一",
+    "en": "Monday"
+  },
+  "schedule.weekday.2": {
+    "zh": "二",
+    "en": "Tuesday"
+  },
+  "schedule.weekday.3": {
+    "zh": "三",
+    "en": "Wednesday"
+  },
+  "schedule.weekday.4": {
+    "zh": "四",
+    "en": "Thursday"
+  },
+  "schedule.weekday.5": {
+    "zh": "五",
+    "en": "Friday"
+  },
+  "schedule.weekday.6": {
+    "zh": "六",
+    "en": "Saturday"
+  },
+  "schedule.next": {
+    "zh": "下次 {time}（{tz}）",
+    "en": "next run {time} ({tz})"
+  },
+  "schedule.ref": {
+    "zh": "短名#SN",
+    "en": "short-name#SN"
+  },
+  "schedule.next.none": {
+    "zh": "下一次未定",
+    "en": "next run not scheduled"
+  },
+  "schedule.next.paused": {
+    "zh": "恢复后按原时间继续；恢复：{cmd}",
+    "en": "resumes at the original schedule after it is resumed; resume: {cmd}"
+  },
+  "schedule.next.proposed": {
+    "zh": "已请主人批准，批准后才会运行",
+    "en": "owner approval has been requested; it runs only after approval"
+  },
+  "schedule.next.stopped": {
+    "zh": "不会再运行",
+    "en": "will not run again"
+  },
+  "schedule.executor.lead": {
+    "zh": "项目主负责人",
+    "en": "the project lead"
+  },
+  "schedule.state.running": {
+    "zh": "正在执行",
+    "en": "running now"
+  },
+  "schedule.row": {
+    "zh": "{ref}「{name}」：{title}；{when}，{status}，交给{member}；{next}；跑过 {runs} 次",
+    "en": "{ref} '{name}': {title}; {when}, {status}, assigned to {member}; {next}; {runs} completed run|runs"
+  },
+  "schedule.row.full_suffix": {
+    "zh": "｜连续失败 {fails} 次｜验证：{verify}",
+    "en": " | consecutive failures: {fails} | verification: {verify}"
+  },
+  "schedule.list.empty": {
+    "zh": "还没有定时任务。直接告诉我，例如：“每天早上 9 点看一下 demo-shop 的 CI，有红就告诉我；只读。”",
+    "en": "No scheduled tasks yet. Tell me directly, for example: “Every morning at 9, check demo-shop CI and tell me if anything is red; read-only.”"
+  },
+  "schedule.usage.user": {
+    "zh": "你能发：`/schedules` 看全部；`/schedule pause {sref}` 暂停；`/schedule resume {sref}` 恢复；`/schedule stop {sref}` 停用（之后不会再运行；历史还在）；批准后才会运行；有权限请求时只回 `/allow pN` 批准。",
+    "en": "You can send: `/schedules` to list all; `/schedule pause {sref}` to pause; `/schedule resume {sref}` to resume; `/schedule stop {sref}` to disable (it will not run again; history is kept); it runs only after approval; when a permission request exists, approve it with `/allow pN` only."
+  },
+  "schedule.usage.unknown": {
+    "zh": "看不懂“{verb}”：这里只能写 pause、resume、stop。例子：`/schedule pause proj#S1`。",
+    "en": "Cannot understand “{verb}”: use pause, resume, or stop. Example: `/schedule pause proj#S1`."
+  },
+  "schedule.command.result": {
+    "zh": "{ref}「{name}」现在是：{status}；{next}。",
+    "en": "{ref} '{name}' is now: {status}; {next}."
+  },
+  "schedule.command.stop_result": {
+    "zh": "{ref}「{name}」已停用：之后不会再运行；历史还在。",
+    "en": "{ref} '{name}' has been disabled: it will not run again; its history is kept."
+  },
+  "schedule.probe.changed": {
+    "zh": "定时任务 {ref} 的探针内容变了（命令或脚本跟建的时候对不上），视为没批过，先暂停了。确认改动没问题后主人发 {cmd}，按现在的内容重新记哈希。",
+    "en": "The probe for scheduled task {ref} changed (its command or script no longer matches the approved one), so it was treated as unapproved and paused. If the change is intended, the owner can send {cmd}; the current content will be recorded as the approved hash."
+  },
+  "schedule.probe.changed_perm_read_failed": {
+    "zh": "定时任务 {ref} 的探针内容变了（命令或脚本跟建的时候对不上），视为没批过，先暂停了。权限请求读不出来（{why}），先按还在等主人批准处理；修好权限记录后，主人发 {cmd}，按现在的内容重新记哈希。",
+    "en": "The probe for scheduled task {ref} changed (its command or script no longer matches the approved one), so it was treated as unapproved and paused. The permission request cannot be read ({why}); treat it as still waiting for the owner. After the permission store is fixed, the owner can send {cmd}; the current content will be recorded as the approved hash."
+  },
+  "schedule.next.perm_read_failed": {
+    "zh": "权限请求读不出来（{why}），先按还在等主人批准处理；修好权限记录后才能重新批准",
+    "en": "the permission request cannot be read ({why}); treat it as still waiting for the owner, and fix the permission store before approval"
+  },
+  "schedule.approve.perm_read_failed": {
+    "zh": "{ref} 的权限请求读不出来（{why}），先按还在等主人批准处理；这次没有批准。修好权限记录后再试。",
+    "en": "The permission request for {ref} cannot be read ({why}); treat it as still waiting for the owner. It was not approved this time. Fix the permission store and try again."
+  },
+  "schedule.approve.waiting_perm": {
+    "zh": "{ref} 有权限请求 {pid} 等主人定；批准：{allow}，拒绝：{deny}。",
+    "en": "{ref} has permission request {pid} waiting for the owner; approve: {allow}; deny: {deny}."
+  },
+  "schedule.resume.perm_read_failed": {
+    "zh": "{ref} 的权限请求读不出来（{why}），先按还在等主人批准处理；这次没有恢复。修好权限记录后再试。",
+    "en": "The permission request for {ref} cannot be read ({why}); treat it as still waiting for the owner. It was not resumed this time. Fix the permission store and try again."
+  },
+  "schedule.resume.proposed_perm": {
+    "zh": "{ref} 还在等你批：{allow}。",
+    "en": "{ref} is still waiting for your approval: {allow}."
+  },
+  "schedule.resume.proposed": {
+    "zh": "{ref} 还没批，批了才跑（{cmd}）。",
+    "en": "{ref} is not approved yet and runs only after approval ({cmd})."
+  },
+  "schedule.created": {
+    "zh": "定时任务 {ref}「{name}」{action}：{when}，{next}。",
+    "en": "Scheduled task {ref} '{name}' {action}: {when}, {next}."
+  },
+  "schedule.action.create": {
+    "zh": "建好了",
+    "en": "created"
+  },
+  "schedule.action.replace": {
+    "zh": "改好了，内容整份换成了这次的",
+    "en": "updated as a whole replacement"
+  },
+  "trigger.session.continue": {
+    "zh": "沿用{member}之前的经验",
+    "en": "continues with {member}'s previous experience"
+  },
+  "trigger.session.new": {
+    "zh": "每次新开一个会话",
+    "en": "starts a new session each time"
+  },
+  "trigger.added.tail": {
+    "zh": "内容是“{brief}”，交给{member}执行，{session_text}，权限不超出{member}已有范围。",
+    "en": "Task: “{brief}”. Assigned to {member}: {session_text}; permissions stay within {member}'s approved scope."
+  },
+  "trigger.source.added": {
+    "zh": "{ref}：当 {source} 的事件{match}时，交给{member}做“{brief}”；{status}，{session_text}。",
+    "en": "{ref}: when an event from {source} {match}occurs, {member} will handle: “{brief}”; {status}; {session_text}."
+  },
+  "trigger.match.contains": {
+    "zh": "含“{match}”",
+    "en": "matching “{match}” "
+  },
+  "trigger.match.any": {
+    "zh": "到来",
+    "en": ""
+  },
+  "trigger.list.schedule_row": {
+    "zh": "- {ref}「{name}」：{title}；{when}交给{member}，{status}，{next}；{session_text}",
+    "en": "- {ref} '{name}': {title}; {when}, assigned to {member}, {status}, {next}; {session_text}"
+  },
+  "trigger.list.source_row": {
+    "zh": "- {ref}：当 {source} 的事件{match}时，交给{member}做“{brief}”；{status}，{session_text}",
+    "en": "- {ref}: when an event from {source} {match}occurs, {member} will handle: “{brief}”; {status}; {session_text}"
+  },
+  "trigger.list.empty": {
+    "zh": "成员身上还没挂触发器。直接告诉我，例如：“让 Max 每天 09:00 看一次数据”。",
+    "en": "No triggers are attached to members yet. Tell me directly, for example: “Ask Max to check the data every day at 09:00”."
+  },
+  "trigger.stopped": {
+    "zh": "{ref} 已停止：之后不会再触发；已经跑过的历史还在。",
+    "en": "{ref} has been stopped: it will not trigger again; its past run history is kept."
+  },
+  "schedule.tick_error": {
+    "zh": "定时任务 {ref}「{name}」这一拍处理出错，已先暂停：{why}。若是配置或探针脚本写错，按原因改 config.json、范围文件或脚本；修好后主人发 /schedule resume {ref}，不要了发 /schedule stop {ref}。同一拍的别的定时任务不受影响。",
+    "en": "Scheduled task {ref} '{name}' failed while being processed in this tick and has been paused: {why}. If the configuration, scope file, or probe script is wrong, fix it as indicated; then the owner can send /schedule resume {ref}, or /schedule stop {ref} if it is no longer needed. Other scheduled tasks in the same tick are unaffected."
+  },
+  "schedule.who": {
+    "zh": "定时任务 {ref}「{name}」",
+    "en": "scheduled task {ref} '{name}'"
+  },
+  "schedule.scope_unreadable.result": {
+    "zh": "这一轮没有开工，已先暂停",
+    "en": "this run was not started and the schedule has been paused"
+  },
+  "schedule.scope_unreadable.next": {
+    "zh": "把这个定时任务整份重交一次（主控用 tasks.py schedule --replace {ref}），范围文件会按这次交的重写，重交后照常运行；只恢复（/schedule resume {ref}）不会重写文件，下一拍照样这样暂停",
+    "en": "resubmit this schedule in full (the coordinator runs tasks.py schedule --replace {ref}); the scope file is rewritten from what is submitted and the schedule runs again. Merely resuming it (/schedule resume {ref}) does not rewrite the file, and the next run pauses the same way"
+  }
+}

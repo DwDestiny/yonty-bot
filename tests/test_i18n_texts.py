@@ -2,7 +2,7 @@
 
 Input:  app/i18n.py、app/tr.py、app/texts/*.json、scripts/scaffold.py
 Output: unittest 结果
-Pos:    英文版第一批（5.8.0）的词表基建验收。i18n.validate() 载入时已查占位符一致；这里补英文质量和两处部署形态。
+Pos:    英文版第一批（5.8.0）的词表基建验收。占位符一致由显式调用 i18n.validate() 检查（导入时不再自动跑）；这里补英文质量和两处部署形态。
 """
 import ast, importlib.util, json, os, re, subprocess, sys, tempfile, unittest
 
@@ -36,7 +36,7 @@ class TextsTableTest(unittest.TestCase):
         self.assertEqual([], bad)
 
     def test_placeholders_match(self):
-        """中英命名占位符一致（validate 载入时已拦；这里再钉一条显式行为断言）。"""
+        """中英命名占位符一致（显式调用 validate() 时拦；这里再钉一条显式行为断言）。"""
         bad = []
         for k, row in i18n.TEXT.items():
             if i18n._fields(row["zh"]) != i18n._fields(row["en"]): bad.append(k)
@@ -180,6 +180,20 @@ class TWrapperInstanceTest(unittest.TestCase):
             self.assertEqual("English sentence", m.T("中文句子"))
             self.assertEqual("with 7 param", m.T("带{0}参数", 7))
             self.assertEqual("没翻过的", m.T("没翻过的"))   # 缺的退回中文
+
+    def test_english_stop_resume_empty_candidates_are_grammatical(self):
+        """英文 /stop、/resume 没有可操作任务时的 T 回执：代入 pause/resume 语法正确、句首大写、无中文残留。"""
+        with open(os.path.join(ROOT, "app", "texts", "en.json"), encoding="utf-8") as f:
+            en_rows = json.load(f)
+        with tempfile.TemporaryDirectory() as td:
+            self._make(td, en_rows, "en")
+            m = _load(os.path.join(td, "i18n.py"), "yb_en_stop_resume_empty_test")
+            for verb in ("pause", "resume"):
+                with self.subTest(verb=verb):
+                    out = m.T("现在没有可以{0}的任务。", verb)
+                    self.assertEqual(f"There are currently no tasks to {verb}.", out)
+                    self.assertRegex(out, r"^[A-Z]")
+                    self.assertFalse(CJK.search(out), out)
 
     def test_zh_byte_identical(self):
         import tempfile

@@ -1,0 +1,1230 @@
+{
+  "model.current": {
+    "zh": "{who}：{agent} · {model}{effort}",
+    "en": "{who}: {agent} · {model}{effort}"
+  },
+  "model.live_tasks": {
+    "zh": "在干的任务：{items}",
+    "en": "Active tasks: {items}"
+  },
+  "model.effort": {
+    "zh": " · 思考 {effort}",
+    "en": " · effort {effort}"
+  },
+  "model.effort_short": {
+    "zh": "思考 {effort}",
+    "en": "effort {effort}"
+  },
+  "model.usage": {
+    "zh": "换：`/model 主控 opus xhigh`、`/model 短名#N agy`、`/model 主控 默认`",
+    "en": "Change: `/model coordinator opus xhigh`, `/model short-name#N agy`, `/model coordinator default`"
+  },
+  "model.unfixed_both": {
+    "zh": "模型和思考档未固定，由 {label} 当场决定",
+    "en": "model and thinking level are not fixed; {label} decides when it runs"
+  },
+  "model.unfixed_model": {
+    "zh": "模型未固定，由 {label} 当场决定",
+    "en": "model is not fixed; {label} decides when it runs"
+  },
+  "model.unfixed_effort": {
+    "zh": "思考档未固定，由 {label} 当场决定",
+    "en": "thinking level is not fixed; {label} decides when it runs"
+  },
+  "model.fix_hint": {
+    "zh": "固定：{command}",
+    "en": "pin it: {command}"
+  },
+  "model.no_chat_adapter": {
+    "zh": "{agent} 的适配器还不能做{who}的对话轮，{who}先不换智能体；模型和思考档可以换",
+    "en": "The {agent} adapter cannot run {who} chat turns yet, so {who} keeps its agent; model and effort can still change"
+  },
+  "model.not_configured": {
+    "zh": "没配 {agent}（config.json 的 tasks.agents.{agent}）",
+    "en": "{agent} is not configured (tasks.agents.{agent} in config.json)"
+  },
+  "model.not_installed": {
+    "zh": "{agent} 在这台机器上没装好，先不换",
+    "en": "{agent} is not installed correctly on this machine; keeping the current agent"
+  },
+  "model.changed": {
+    "zh": "{who}换成 {agent} · {model}{effort}，下一轮生效。",
+    "en": "{who} now uses {agent} · {model}{effort}; it takes effect on the next turn."
+  },
+  "model.no_such_target": {
+    "zh": "没有 {target}：写 主控，或任务的 短名#N",
+    "en": "No {target}: use coordinator, or a task short-name#N"
+  },
+  "model.bad_word": {
+    "zh": "看不懂“{word}”：写智能体、模型名或思考档，或者写 默认",
+    "en": "Cannot understand {word!r}: use an agent, model, effort level, or default"
+  },
+  "agents.no_model": {
+    "zh": "还没选模型",
+    "en": "no model chosen yet"
+  },
+  "agents.need_model": {
+    "zh": "{label} 要先指定模型",
+    "en": "{label} requires a model to be specified first"
+  },
+  "agents.need_model_why": {
+    "zh": "{label} {why}；要先指定模型",
+    "en": "{label} {why}; specify a model first"
+  },
+  "agents.need_model_member": {
+    "zh": "；给成员单独指定：在 member 命令里写 --model <模型>，或主人发 /model <成员名> <智能体> <模型>。",
+    "en": "; to specify one for a member, write --model <model> in the member command, or the owner can send /model <member> <agent> <model>."
+  },
+  "agents.choose": {
+    "zh": "发 {command} 定一个；可选：{choices}",
+    "en": "run {command} to choose one; options: {choices}"
+  },
+  "agents.disabled": {
+    "zh": "主人关掉了（config.json 的 tasks.agents.{name} 是 false）",
+    "en": "disabled by the owner (config.json tasks.agents.{name} is false)"
+  },
+  "agents.not_installed": {
+    "zh": "没装（PATH 里找不到 {bin}）",
+    "en": "not installed ({bin} is not on PATH)"
+  },
+  "agents.not_configured": {
+    "zh": "没配 {name}：不支持自动发现，要在 config.json 的 tasks.agents.{name} 写配置",
+    "en": "{name} is not configured: automatic discovery is not supported; configure tasks.agents.{name} in config.json"
+  },
+  "agents.missing_config": {
+    "zh": "配置缺 {missing}",
+    "en": "configuration is missing {missing}"
+  },
+  "agents.not_logged_in": {
+    "zh": "装了但没登录",
+    "en": "installed but not logged in"
+  },
+  "agents.unusable": {
+    "zh": "装了但用不了{tail}",
+    "en": "installed but unusable{tail}"
+  },
+  "agents.login_unknown": {
+    "zh": "装了，但看不出登录状态{tail}",
+    "en": "installed, but its sign-in state cannot be read{tail}"
+  },
+  "agents.not_ready": {
+    "zh": "程序或运行环境没准备好",
+    "en": "the program or runtime environment is not ready"
+  },
+  "agents.how_install": {
+    "zh": "装法：{install}。装好以后发 /agents refresh 重查",
+    "en": "Install: {install}. After installing, send /agents refresh to re-check"
+  },
+  "agents.install_doc": {
+    "zh": "见 docs/setup.md 第 5 节",
+    "en": "see docs/setup.md, section 5"
+  },
+  "agents.how_install_broken": {
+    "zh": "装法查不了：bot 自带的依赖清单 app/deps.json 读不出来（{error}）；{install}，再把 deps.json 修好或重装 bot。装好以后发 /agents refresh 重查",
+    "en": "Install: can't be looked up because the bot's own dependency manifest app/deps.json can't be read ({error}); {install}, then repair deps.json or reinstall the bot. After installing, send /agents refresh to re-check"
+  },
+  "agents.how_login": {
+    "zh": "在你自己的终端里跑 `{cmd}` 登录，登录以后发 /agents refresh 重查",
+    "en": "Run `{cmd}` in your own terminal to log in, then send /agents refresh to re-check"
+  },
+  "agents.how_login_none": {
+    "zh": "在你自己的终端里登录 {label}，登录以后发 /agents refresh 重查",
+    "en": "Log in to {label} in your own terminal, then send /agents refresh to re-check"
+  },
+  "agents.how_unusable": {
+    "zh": "装好、登录以后发 /agents refresh 重查，还是不行看上面的报错",
+    "en": "Once it is installed and logged in, send /agents refresh to re-check; if it still fails, see the error above"
+  },
+  "agents.config_wins": {
+    "zh": "配置文件里已经写了 model，以它为准；这次没改。当前是 {model}",
+    "en": "config.json already sets model, so it wins; nothing was changed. Current model: {model}"
+  },
+  "agents.bad_model": {
+    "zh": "{model} 不在 {label} 的模型清单里；可选：{choices}",
+    "en": "{model} is not in the {label} model list; options: {choices}"
+  },
+  "agents.bad_effort": {
+    "zh": "思考档只能是：{efforts}",
+    "en": "thinking level must be one of: {efforts}"
+  },
+  "agents.unsupported_default": {
+    "zh": "{label} 不支持自动发现和 /agents default，要在 config.json 里写 model",
+    "en": "{label} does not support automatic discovery or /agents default; set model in config.json"
+  },
+  "agents.default_saved": {
+    "zh": "{label} 定下了 {model}{effort}。存在实例 state 里，config.json 没改。",
+    "en": "{label} is now set to {model}{effort}. It is stored in the instance state; config.json was not changed."
+  },
+  "agents.refreshed": {
+    "zh": "模型清单重查好了。",
+    "en": "Model lists refreshed."
+  },
+  "agents.models_usage": {
+    "zh": "写法：/agents models [名字]｜/agents default 名字 模型 [思考档]｜/agents use 名字｜/agents use auto｜/agents refresh",
+    "en": "Usage: /agents models [name] | /agents default name model [thinking-level] | /agents use name | /agents use auto | /agents refresh"
+  },
+  "agents.command_usage": {
+    "zh": "写法：/agents｜/agents check｜/agents update 名字｜/agents resume 名字｜/agents drill 名字｜/agents skip 名字｜/agents issue 名字 [send]｜/agents models [名字]｜/agents default 名字 模型 [思考档]｜/agents use 名字｜/agents use auto｜/agents refresh。名字：{names}",
+    "en": "Usage: /agents | /agents check | /agents update name | /agents resume name | /agents drill name | /agents skip name | /agents issue name [send] | /agents models [name] | /agents default name model [thinking-level] | /agents use name | /agents use auto | /agents refresh. Names: {names}"
+  },
+  "agents.unknown": {
+    "zh": "没有这个 Agent：{name}",
+    "en": "unknown agent: {name}"
+  },
+  "agents.models_total": {
+    "zh": "模型（共 {total} 个）：",
+    "en": "models ({total} in total):"
+  },
+  "agents.more": {
+    "zh": "只列前 {shown} 个",
+    "en": "showing the first {shown}"
+  },
+  "agents.efforts": {
+    "zh": "思考档：{efforts}",
+    "en": "thinking levels: {efforts}"
+  },
+  "agents.set_command": {
+    "zh": "定模型：/agents default {name} <模型>",
+    "en": "choose a model: /agents default {name} <model>"
+  },
+  "agents.paid": {
+    "zh": "付费",
+    "en": "paid"
+  },
+  "agents.price_unknown": {
+    "zh": "价格未知",
+    "en": "price unknown"
+  },
+  "agents.subscription": {
+    "zh": "走订阅额度",
+    "en": "uses the subscription quota"
+  },
+  "agents.subscription_usage": {
+    "zh": "走订阅额度，用量看 /usage",
+    "en": "uses the subscription quota; see /usage"
+  },
+  "agents.available": {
+    "zh": "可用",
+    "en": "available"
+  },
+  "agents.builtin": {
+    "zh": "内置；模型和思考档可由 /model 固定，未固定时由 Claude Code 当场决定",
+    "en": "built in; model and thinking level can be pinned with /model; if unfixed, Claude Code decides when it runs"
+  },
+  "agents.cannot_start": {
+    "zh": "{cmd} 起不来：{why}",
+    "en": "{cmd} could not start: {why}"
+  },
+  "agents.cannot_start.not_found": {
+    "zh": "找不到程序",
+    "en": "the program was not found"
+  },
+  "agents.cannot_start.no_exec": {
+    "zh": "没有执行权限",
+    "en": "no permission to run it"
+  },
+  "agents.cannot_start.exit": {
+    "zh": "报错退出（退出码 {rc}）",
+    "en": "it exited with an error (exit code {rc})"
+  },
+  "agents.cannot_start.signal": {
+    "zh": "被信号 {sig} 结束",
+    "en": "it was killed by signal {sig}"
+  },
+  "agents.output_tail": {
+    "zh": "；输出末尾：{tail}",
+    "en": "; output tail: {tail}"
+  },
+  "agents.timeout": {
+    "zh": "{cmd} 超过 {secs} 秒没回话",
+    "en": "{cmd} did not answer within {secs} seconds"
+  },
+  "agents.acp_bad_json": {
+    "zh": "ACP 对端发的不是合法 JSON",
+    "en": "the ACP peer sent invalid JSON"
+  },
+  "agents.acp_too_long": {
+    "zh": "ACP 单条消息超过 8MB",
+    "en": "an ACP message exceeded 8MB"
+  },
+  "agents.acp_eof": {
+    "zh": "ACP 进程没回完话就退出了{detail}",
+    "en": "the ACP process exited before answering{detail}"
+  },
+  "agents.acp_id_mismatch": {
+    "zh": "ACP 响应和请求对不上",
+    "en": "the ACP response did not match the request"
+  },
+  "agents.acp_protocol_version": {
+    "zh": "ACP 握手版本不是 1（{detail}）",
+    "en": "the ACP handshake protocol version is not 1 ({detail})"
+  },
+  "agents.acp_cancelled": {
+    "zh": "这一轮被停",
+    "en": "this turn was stopped"
+  },
+  "agents.acp_io": {
+    "zh": "ACP 管道读写出错",
+    "en": "the ACP pipe failed"
+  },
+  "agents.acp_error": {
+    "zh": "ACP 出错",
+    "en": "ACP error"
+  },
+  "agents.transport": {
+    "zh": "传输 {transport}",
+    "en": "transport {transport}"
+  },
+  "agents.acp_no_structured": {
+    "zh": "agy 的 ACP 传输没有结构化输出能力",
+    "en": "agy's ACP transport has no structured output capability"
+  },
+  "agents.acp_model_mismatch": {
+    "zh": "要的模型/思考档是 {want_model}/{want_th}，实际是 {got_model}/{got_th}",
+    "en": "wanted model/thinking {want_model}/{want_th}, got {got_model}/{got_th}"
+  },
+  "agents.acp_mode_mismatch": {
+    "zh": "要的执行模式是 {want_mode}，实际是 {got_mode}",
+    "en": "wanted execution mode {want_mode}, got {got_mode}"
+  },
+  "agents.acp_client_error": {
+    "zh": "ACP 客户端出错",
+    "en": "ACP client error"
+  },
+  "agents.acp_session_gone": {
+    "zh": "agy 的上一段会话已经不在了（被停掉的会话续不回来），换新会话也没开成，这一轮没跑。下一条消息会开新会话。",
+    "en": "agy's previous session is gone (a stopped session cannot be resumed) and a new session could not be opened either, so this turn did not run. The next message will start a new session."
+  },
+  "agents.acp_session_reset": {
+    "zh": "[服务] 上一段会话续不上了，这一轮换成了新会话：先看任务书和档案（tasks.py history 能查之前的记录）再动手，已经做过的动作别重复。",
+    "en": "[Service] The previous session could not be resumed, so this turn runs in a new session: read the brief and the record first (tasks.py history shows what happened before), and do not repeat actions already taken."
+  },
+  "agents.agy_unhooked_workspace_read": {
+    "zh": "服务事后判定：agy 没问权限也没过钩子；只读工作区内文件，记下后放过",
+    "en": "service post-hoc decision: agy neither asked permission nor ran the hook; read-only file inside the workspace, recorded and allowed"
+  },
+  "agents.agy_posthoc_source": {
+    "zh": "服务事后判定",
+    "en": "service post-hoc decision"
+  },
+  "agents.agy_unmediated_tool": {
+    "zh": "agy 有工具调用没问权限也没过钩子，这一轮取消",
+    "en": "agy ran a tool call without asking permission or running the hook; this turn is cancelled"
+  },
+  "agents.acp_bad_stop": {
+    "zh": "agy 没正常结束（{stop}）",
+    "en": "agy did not finish normally ({stop})"
+  },
+  "agents.acp_log_tail": {
+    "zh": "（agy 日志末尾：{tail}）",
+    "en": " (agy log tail: {tail})"
+  },
+  "agents.agy_denied_rewrite": {
+    "zh": "护栏要改写参数，ACP 下改不了请求，按拒绝",
+    "en": "the guard wanted to rewrite the arguments and ACP cannot rewrite the request, so it was denied"
+  },
+  "agents.agy_denied_before": {
+    "zh": "钩子拒过这一步，或者权限请求跟工具调用的通知对不上",
+    "en": "the hook already denied this step, or the permission request did not match the tool call notification"
+  },
+  "agents.agy_denied_nudge": {
+    "zh": "[服务] 上一步被拒：{tool}（{target}）没有执行，原因：{why}。之后 {idle} 秒没有新步骤，上一条提示已取消，这一条是续发的。换个做法，或者把进展写清楚交回；同一步不要再试。",
+    "en": "[Service] The previous step was denied: {tool} ({target}) did not run. Reason: {why}. No new step followed for {idle} seconds, so the previous prompt was cancelled and this one was sent. Try another approach, or write up the progress and hand back; do not retry the same step."
+  },
+  "agents.agy_denied_note": {
+    "zh": "[服务] 第 {step} 步 {tool}（{target}）被拒：{why}。agy 之后 {idle} 秒没有新步骤，已提示它换个做法或交回。",
+    "en": "[Service] Step {step} {tool} ({target}) was denied: {why}. agy then produced no new step for {idle} seconds and was told to try another approach or hand back."
+  },
+  "agents.agy_denied_stalled": {
+    "zh": "第 {step} 步 {tool}（{target}）被拒：{why}。agy 之后 {idle} 秒没有新步骤，提示过一次还是没动，这一轮按没跑完收尾",
+    "en": "Step {step} {tool} ({target}) was denied: {why}. agy then produced no new step for {idle} seconds; it was nudged once and still did not move, so this turn is closed as unfinished"
+  },
+  "agents.agy_denied_cancel_ignored": {
+    "zh": "第 {step} 步 {tool}（{target}）被拒：{why}。agy 之后 {idle} 秒没有新步骤，发了取消也不理，这一轮按没跑完收尾",
+    "en": "Step {step} {tool} ({target}) was denied: {why}. agy then produced no new step for {idle} seconds and ignored the cancel, so this turn is closed as unfinished"
+  },
+  "agents.agy_cwd_mismatch": {
+    "zh": "agy 报的工作目录和服务给这轮的工作区不一致",
+    "en": "the working directory reported by agy differs from the session workspace given by the service"
+  },
+  "agents.agy_config_dir": {
+    "zh": "agy 的配置目录不能改",
+    "en": "agy's configuration directories must not be modified"
+  },
+  "agents.agy_workspace_changed": {
+    "zh": "agy 的工作区配置被改了",
+    "en": "agy's workspace configuration was changed"
+  },
+  "agents.agy_decision_report_failed": {
+    "zh": "钩子判定没能报给服务，按拦下处理",
+    "en": "the hook decision could not be reported to the service, so it is denied"
+  },
+  "agents.agy_foreign_config": {
+    "zh": "上级目录里有别的 agy 配置（{path}），这一轮停下",
+    "en": "another agy configuration exists in a parent directory ({path}); this turn is stopped"
+  },
+  "agents.git_error.agy_check": {
+    "zh": "查上级 agy 配置时{error}，这一轮停下",
+    "en": "while checking parent agy configuration, {error}; this turn is stopped"
+  },
+  "agents.choice_need_prefer": {
+    "zh": "--prefer 要写推荐用的智能体",
+    "en": "--prefer must name the recommended agent"
+  },
+  "agents.choice_bad_do": {
+    "zh": "--do 只能是 list、choose 或 default",
+    "en": "--do must be list, choose, or default"
+  },
+  "agents.bad_default_agent": {
+    "zh": "config.json 的 tasks.default_agent 写错了：没有这个 Agent（{name}），解析时忽略。",
+    "en": "config.json tasks.default_agent is wrong: unknown agent ({name}); it is ignored during resolution."
+  },
+  "agents.bad_agents_order_type": {
+    "zh": "config.json 的 tasks.agents_order 写错了：要是名字数组，解析时按缺省顺序。",
+    "en": "config.json tasks.agents_order is wrong: it must be an array of names; the default order is used."
+  },
+  "agents.bad_agents_order_names": {
+    "zh": "config.json 的 tasks.agents_order 里有不认识的 Agent：{names}，解析时忽略。",
+    "en": "config.json tasks.agents_order contains unknown agents: {names}; they are ignored during resolution."
+  },
+  "policy.line": {
+    "zh": "config.json 的 {cfgkey} 写错了：{error}。这一段按内置缺省处理；改 config.json 后重启服务",
+    "en": "config.json {cfgkey} is wrong: {error}. This section uses the built-in defaults; restart the service after changing config.json"
+  },
+  "policy.err.object": {
+    "zh": "要写成对象",
+    "en": "it must be an object"
+  },
+  "policy.err.list": {
+    "zh": "要写成列表",
+    "en": "it must be an array"
+  },
+  "policy.err.string_list": {
+    "zh": "要写成字符串列表",
+    "en": "it must be an array of strings"
+  },
+  "policy.err.unknown_key": {
+    "zh": "没有这个键",
+    "en": "there is no such key"
+  },
+  "policy.err.keys": {
+    "zh": "要写成对象，只含 {keys} 这几项",
+    "en": "it must be an object with exactly these keys: {keys}"
+  },
+  "policy.err.tier": {
+    "zh": "要写成 {{model: 模型别名, effort: 思考档}}",
+    "en": "it must be written as {{model: alias, effort: level}}"
+  },
+  "policy.err.tiers": {
+    "zh": "档位要 1 到 4 档，现在是 {n} 档",
+    "en": "tiers needs 1 to 4 entries; it has {n}"
+  },
+  "policy.err.model": {
+    "zh": "模型 {got} 不在 tasks.models 里",
+    "en": "model {got} is not in tasks.models"
+  },
+  "policy.err.effort": {
+    "zh": "思考档 {got} 不是 low、medium、high、xhigh、max 之一",
+    "en": "effort {got} is not one of low, medium, high, xhigh, max"
+  },
+  "policy.err.efforts": {
+    "zh": "要写成思考档的列表（low、medium、high、xhigh、max），不能为空",
+    "en": "it must be a non-empty array of effort levels (low, medium, high, xhigh, max)"
+  },
+  "policy.err.number": {
+    "zh": "要是{want}，现在是 {got}",
+    "en": "it must be {want}; it is {got}"
+  },
+  "policy.err.agent": {
+    "zh": "没有这个 Agent（{got}）",
+    "en": "there is no such agent ({got})"
+  },
+  "policy.err.regex": {
+    "zh": "正则写错了",
+    "en": "the regular expression is invalid"
+  },
+  "policy.err.enum": {
+    "zh": "只能写 {allowed}，现在是 {got}",
+    "en": "it must be {allowed}; it is {got}"
+  },
+  "policy.want.int0": {
+    "zh": "不小于 0 的整数",
+    "en": "an integer of at least 0"
+  },
+  "policy.want.int1": {
+    "zh": "正整数",
+    "en": "a positive integer"
+  },
+  "policy.want.rate": {
+    "zh": "0 到 1 的数字",
+    "en": "a number from 0 to 1"
+  },
+  "policy.want.positive": {
+    "zh": "大于 0 的数字",
+    "en": "a number greater than 0"
+  },
+  "agents.use_cleared": {
+    "zh": "已清掉主人定的缺省智能体，改按顺序选。",
+    "en": "The owner-chosen default agent was cleared; resolution falls back to the order."
+  },
+  "agents.use_config_locked": {
+    "zh": "config.json 已经写了 tasks.default_agent，/agents use 不改它；请改配置文件。",
+    "en": "config.json already sets tasks.default_agent; /agents use cannot override it. Edit the config file instead."
+  },
+  "agents.use_not_saved": {
+    "zh": "。没保存。",
+    "en": ". Not saved."
+  },
+  "agents.use_saved": {
+    "zh": "缺省智能体定为 {label}（{name}）。存在实例 state 里，config.json 没改。",
+    "en": "The default agent is now {label} ({name}). It is stored in the instance state; config.json was not changed."
+  },
+  "agents.no_capability": {
+    "zh": "{label} 不具备 {capability} 能力",
+    "en": "{label} does not provide the {capability} capability"
+  },
+  "agents.unknown_purpose": {
+    "zh": "不认识这个用途：{purpose}",
+    "en": "unknown purpose: {purpose}"
+  },
+  "agents.default_preferred_bad_config": {
+    "zh": "{source}定的 {name} 不能用：{why}",
+    "en": "the {source}-chosen {name} cannot be used: {why}"
+  },
+  "agents.default_preferred_bad_owner": {
+    "zh": "{source} {name} 不能用：{why}",
+    "en": "the {source} {name} cannot be used: {why}"
+  },
+  "agents.default_none": {
+    "zh": "没有满足 {purpose} 的缺省智能体：{reasons}",
+    "en": "no default agent satisfies {purpose}: {reasons}"
+  },
+  "agents.default_line": {
+    "zh": "缺省智能体：{label}（{name}）（{source}）",
+    "en": "Default agent: {label} ({name}) ({source})"
+  },
+  "agents.default_line_none": {
+    "zh": "缺省智能体：暂无可用",
+    "en": "Default agent: none available"
+  },
+  "agents.default_explain_config": {
+    "zh": "来源：config.json 的 tasks.default_agent 固定。改动：编辑 config.json；主人 /agents use 不会生效。",
+    "en": "Source: pinned by tasks.default_agent in config.json. Change it by editing config.json; owner /agents use does not take effect."
+  },
+  "agents.default_explain_owner": {
+    "zh": "来源：主人用 /agents use 固定。换一家：/agents use 名字；恢复自动：/agents use auto；自动时的顺序：config.json 的 tasks.agents_order。",
+    "en": "Source: pinned by the owner with /agents use. Change: /agents use name; restore automatic choice: /agents use auto; automatic order: tasks.agents_order in config.json."
+  },
+  "agents.default_explain_order": {
+    "zh": "来源：按顺序自动选的第一家可用。固定当前这家：/agents use {name}；固定别家：/agents use 名字；恢复自动：/agents use auto；改顺序：编辑 config.json 的 tasks.agents_order。",
+    "en": "Source: the first usable agent chosen automatically in order. Pin this one: /agents use {name}; pin another: /agents use name; restore automatic choice: /agents use auto; change the order: edit tasks.agents_order in config.json."
+  },
+  "agents.default_degraded": {
+    "zh": "你定的是 {preferred}，因为 {preferred} 不能用（{why}），这次用 {label}（{name}）。",
+    "en": "You chose {preferred}; because {preferred} cannot be used ({why}), this time {label} ({name}) is used."
+  },
+  "agents.default_degraded_config": {
+    "zh": "config.json 里定的是 {preferred}，因为 {preferred} 不能用（{why}），这次用 {label}（{name}）。",
+    "en": "config.json sets {preferred}; because {preferred} cannot be used ({why}), this time {label} ({name}) is used."
+  },
+  "agents.default_explain_config_degraded": {
+    "zh": "改动：改 config.json 的 tasks.default_agent；或删掉这一项，交给 /agents use 管。",
+    "en": "Change it by editing tasks.default_agent in config.json, or remove that entry and let /agents use manage it."
+  },
+  "agents.source_config": {
+    "zh": "配置",
+    "en": "config"
+  },
+  "agents.source_owner": {
+    "zh": "主人定的",
+    "en": "owner-chosen"
+  },
+  "agents.source_order": {
+    "zh": "按顺序第一家可用",
+    "en": "first available by order"
+  },
+  "agents.bad_assignment": {
+    "zh": "{kind} 要写成 名字=值，几个用逗号分开：{value}",
+    "en": "write {kind} as name=value, comma-separated: {value}"
+  },
+  "agents.model_unknown": {
+    "zh": "{model} 不在 {label} 的模型清单里",
+    "en": "{model} is not in {label}'s model list"
+  },
+  "agents.model_not_allowed": {
+    "zh": "{model} 不符合代办规则：只有免费模型、订阅制清单内模型，或主人已定的默认模型",
+    "en": "{model} is not allowed for delegated use: only a free model, a listed subscription model, or the owner's chosen default qualifies"
+  },
+  "agents.choice_reason": {
+    "zh": "{name}：{why}",
+    "en": "{name}: {why}"
+  },
+  "agents.choice_note": {
+    "zh": "推荐 {recommended}，实际用 {agent}，因为{why}",
+    "en": "recommended {recommended}; using {agent} because {why}"
+  },
+  "agents.choice_none": {
+    "zh": "没有可用的智能体：{reasons}",
+    "en": "no usable agent: {reasons}"
+  },
+  "agents.usage_crashed": {
+    "zh": "{cmd} 没查成。原因：命令没能启动或超时。下一步：核对 {label} 已安装并能登录，再发 `/usage`；仍失败就发 `/status log` 看服务日志。",
+    "en": "Could not check {cmd}. Why: the command could not start or timed out. Next: verify that {label} is installed and signed in, then send `/usage` again; if it still fails, send `/status log` for the service log."
+  },
+  "agents.git_error.agy_write": {
+    "zh": "查上级 agy 配置时{error}，没法确认钩子边界，不开工",
+    "en": "While checking parent agy configuration, {error}; the hook boundary cannot be confirmed, so work is refused"
+  },
+  "agents.git_error.devin_command": {
+    "zh": "查仓库上级 Devin 配置时{error}，没法确认钩子边界，不起 Devin",
+    "en": "While checking parent Devin configuration for the repository, {error}; the hook boundary cannot be confirmed, so Devin is not started"
+  },
+  "agents.git_error.devin_chat": {
+    "zh": "查工作区上级 Devin 配置时{error}，没法确认钩子边界，不起 Devin",
+    "en": "While checking parent Devin configuration for the workspace, {error}; the hook boundary cannot be confirmed, so Devin is not started"
+  },
+  "agents.git_error.probe": {
+    "zh": "查探针工作区上级 agy 配置时{error}，测不出来",
+    "en": "While checking parent agy configuration for the probe workspace, {error}; the probe cannot run"
+  },
+  "agents.step.program": {
+    "zh": "程序",
+    "en": "program"
+  },
+  "agents.step.version": {
+    "zh": "版本号",
+    "en": "version"
+  },
+  "agents.step.acp": {
+    "zh": "ACP 会话",
+    "en": "ACP session"
+  },
+  "agents.step.cache": {
+    "zh": "缓存检查",
+    "en": "cache check"
+  },
+  "agents.step.guard": {
+    "zh": "护栏自检",
+    "en": "guard self-check"
+  },
+  "agents.probe.no_program": {
+    "zh": "找不到程序",
+    "en": "program not found"
+  },
+  "agents.probe.version_unreadable": {
+    "zh": "读不出版本号（{tail}）",
+    "en": "cannot read a version number ({tail})"
+  },
+  "agents.probe.version_other": {
+    "zh": "读出来是 {got}，不是 {want}",
+    "en": "reads {got}, not {want}"
+  },
+  "agents.probe.help_broken": {
+    "zh": "--help 跑不起来",
+    "en": "--help does not run"
+  },
+  "agents.probe.help_missing": {
+    "zh": "没有我们要用的参数：{miss}",
+    "en": "missing flags we use: {miss}"
+  },
+  "agents.probe.guard_skipped": {
+    "zh": "前面有一步没过，没做护栏自检",
+    "en": "an earlier step did not pass, so the guard self-check was not run"
+  },
+  "agents.tick.auto": {
+    "zh": "，没任务在跑时自动更新（装进独立目录、自测过了才换）",
+    "en": ", updates automatically when no task is running (installed into its own directory, switched over only if the self-tests pass)"
+  },
+  "agents.list.new_auto": {
+    "zh": "，有新版 {new}（没任务在跑时自动更新）",
+    "en": ", new version {new} (updates automatically when no task is running)"
+  },
+  "agents.list.new_skipped": {
+    "zh": "，有新版 {new}（这一版先不升）",
+    "en": ", new version {new} (skipped for now)"
+  },
+  "agents.list.new_ready": {
+    "zh": "，有新版 {new}（已装好、自测都过，等名下任务跑完就换）",
+    "en": ", new version {new} (installed and self-tested; switched over once this agent's running tasks finish)"
+  },
+  "agents.skip.none": {
+    "zh": "{label} 现在没有待升的新版。",
+    "en": "{label} has no pending new version."
+  },
+  "agents.skip.done": {
+    "zh": "{label} {v} 先不升：不再提醒这一版，也不再自动试这一版。",
+    "en": "{label} {v} is skipped: no more reminders and no automatic retry for this version."
+  },
+  "agents.issue.detail_hidden": {
+    "zh": "这一步的说明带着程序输出的原文，不进议题；本机发 /agents drill {name} 能重看。",
+    "en": "This step's explanation contains raw program output and is left out; run /agents drill {name} locally to see it."
+  },
+  "agents.probe.version_unreadable_public": {
+    "zh": "读不出版本号（程序输出的原文不进议题）",
+    "en": "Cannot read a version number (the program's raw output is not included)"
+  },
+  "agents.probe.acp_error_public": {
+    "zh": "ACP 没握上手或没开成会话（程序回的报错原文不进议题）",
+    "en": "The ACP handshake or session creation did not succeed (the program's raw error text is not included)"
+  },
+  "agents.probe.guard_failed_public": {
+    "zh": "护栏自检没过或没测成（程序输出的原文不进议题）",
+    "en": "The guard self-check failed or was inconclusive (the program's raw output is not included)"
+  },
+  "agents.roll.cache_failed_public": {
+    "zh": "缓存检查没过（输出原文不进议题）",
+    "en": "The cache check did not pass (its raw output is not included)"
+  },
+  "agents.roll.install_failed_public": {
+    "zh": "没装成（安装程序的输出原文不进议题）",
+    "en": "Not installed (the installer's raw output is not included)"
+  },
+  "agents.issue.title": {
+    "zh": "{label} {v} 的适配自测没过",
+    "en": "{label} {v} failed the compatibility self-test"
+  },
+  "agents.issue.head": {
+    "zh": "项 | 值",
+    "en": "Item | Value"
+  },
+  "agents.issue.row_program": {
+    "zh": "哪家程序",
+    "en": "Program"
+  },
+  "agents.issue.row_version": {
+    "zh": "从哪版到哪版",
+    "en": "From → to"
+  },
+  "agents.issue.row_os": {
+    "zh": "操作系统和机器架构",
+    "en": "OS and architecture"
+  },
+  "agents.issue.row_step": {
+    "zh": "哪一步没过",
+    "en": "Failed step"
+  },
+  "agents.issue.row_detail": {
+    "zh": "说明",
+    "en": "Detail"
+  },
+  "agents.issue.row_drill": {
+    "zh": "复现用的演练命令",
+    "en": "Command to reproduce"
+  },
+  "agents.issue.row_bot": {
+    "zh": "Yonty Bot 的版本",
+    "en": "Yonty Bot version"
+  },
+  "agents.issue.none": {
+    "zh": "{label} 没有自测没过的记录，没东西可写。要现在测一遍发 /agents drill {name}。",
+    "en": "{label} has no failed self-test on record, so there is nothing to draft. To test now, send /agents drill {name}."
+  },
+  "agents.issue.no_repo_draft": {
+    "zh": "没配 updates.issue_repo，只给这份草稿，请自己贴到仓库。",
+    "en": "updates.issue_repo is not set, so this is only a draft; paste it into the repository yourself."
+  },
+  "agents.issue.confirm": {
+    "zh": "看过没问题就在私聊回 /agents issue {name} send，提交到 {repo}；要改就自己贴。你回之前谁都不提交。",
+    "en": "If it looks right, reply /agents issue {name} send in this direct message to submit it to {repo}; edit and paste it yourself otherwise. Nothing is submitted until you reply."
+  },
+  "agents.issue.no_draft": {
+    "zh": "没有 /agents issue {name} 生成的草稿（或没过的记录已经变了），先发 /agents issue {name}。",
+    "en": "There is no draft from /agents issue {name} (or the failed record changed); send /agents issue {name} first."
+  },
+  "agents.issue.no_repo": {
+    "zh": "没配 updates.issue_repo，没提交。草稿在 {path}，请自己贴到仓库。",
+    "en": "updates.issue_repo is not set, so nothing was submitted. The draft is at {path}; paste it into the repository yourself."
+  },
+  "agents.issue.gh_missing": {
+    "zh": "本机的 gh 没装或没登录，没提交。草稿在 {path}，请自己贴到仓库。",
+    "en": "gh is not installed or not logged in on this machine, so nothing was submitted. The draft is at {path}; paste it into the repository yourself."
+  },
+  "agents.issue.gh_failed": {
+    "zh": "gh 没提交成：{tail}",
+    "en": "gh could not submit: {tail}"
+  },
+  "agents.issue.submitted": {
+    "zh": "议题已提交：{url}",
+    "en": "Issue submitted: {url}"
+  },
+  "agents.drill.started": {
+    "zh": "在演练 {label} 在用版本的适配自测，做完逐条告诉你。",
+    "en": "Running the compatibility self-test on the {label} version in use; every step will be reported when it finishes."
+  },
+  "agents.drill.head": {
+    "zh": "{label} {v} 的适配自测（演练：不装、不换、不改记录）：",
+    "en": "{label} {v} compatibility self-test (drill: nothing installed, switched or recorded):"
+  },
+  "agents.drill.ok": {
+    "zh": "· {step}：过",
+    "en": "- {step}: pass"
+  },
+  "agents.drill.fail": {
+    "zh": "· {step}：不过（{detail}）",
+    "en": "- {step}: FAIL ({detail})"
+  },
+  "agents.drill.not_done": {
+    "zh": "· {step}：没做成（{detail}）",
+    "en": "- {step}: not done ({detail})"
+  },
+  "agents.drill.failed": {
+    "zh": "有没过的。在用的不变，照常派活。",
+    "en": "Some step did not pass. The version in use is unchanged and dispatch continues."
+  },
+  "agents.drill.crashed": {
+    "zh": "{label} 演练没做完：{why}\n在用的不变，照常派活。",
+    "en": "{label} drill did not finish: {why}\nThe version in use is unchanged and dispatch continues."
+  },
+  "agents.decide.drill_failed": {
+    "zh": "Agent 演练自测没过",
+    "en": "Agent drill self-check failed"
+  },
+  "agents.after_upgrade.head": {
+    "zh": "升到 {v} 以后，对在用的 Agent 程序各跑了一遍适配自测（只报告，不换、不暂停）：",
+    "en": "After upgrading to {v}, the compatibility self-test was run on each agent program in use (report only; nothing switched or paused):"
+  },
+  "agents.after_upgrade.line": {
+    "zh": "{label}{result}",
+    "en": "{label}{result}"
+  },
+  "agents.decide.after_upgrade": {
+    "zh": "升级后 Agent 自测",
+    "en": "Post-upgrade agent self-test"
+  },
+  "agents.decide.updated": {
+    "zh": "Agent 已更新",
+    "en": "Agent updated"
+  },
+  "agents.decide.probe_failed": {
+    "zh": "Agent 更新自检没过",
+    "en": "Agent update self-check failed"
+  },
+  "agents.decide.untested": {
+    "zh": "Agent 新版这次没测成",
+    "en": "The new Agent version could not be tested this time"
+  },
+  "agents.step.install": {
+    "zh": "安装",
+    "en": "install"
+  },
+  "agents.step.verify": {
+    "zh": "换后复读版本号",
+    "en": "version re-read after switching"
+  },
+  "agents.step.switch": {
+    "zh": "切换在用的版本",
+    "en": "switching the version in use"
+  },
+  "agents.roll.deferred": {
+    "zh": "{label} {new} 装好了、自测都过，但切换的时候名下有 {n} 个任务在跑，这次没换，在用的还是 {old}。等它们跑完，服务自己再换。",
+    "en": "{label} {new} is installed and passed every self-test, but running tasks at switch time: {n}; it was not switched and {old} stays in use. The service switches over by itself once they finish."
+  },
+  "agents.roll.deferred_unknown": {
+    "zh": "{label} {new} 装好了、自测都过，但切换的时候查不了名下有没有任务在跑，当作有在跑，这次没换，在用的还是 {old}。稍后服务自己再换。",
+    "en": "{label} {new} is installed and passed every self-test, but running tasks could not be checked when it was time to switch, so it is treated as busy and {old} stays in use. The service switches over by itself later."
+  },
+  "agents.decide.deferred": {
+    "zh": "Agent 新版自测都过、切换前发现在跑的任务，这次没换",
+    "en": "The new Agent version passed its self-tests but running tasks were found before switching, so it was not switched"
+  },
+  "agents.update.not_installed": {
+    "zh": "{label} 没装好，查不到版本号，这里不更新。",
+    "en": "{label} is not installed properly and no version can be read, so it is not updated."
+  },
+  "agents.roll.no_latest": {
+    "zh": "{label} 查不到最新版本，这里不更新。",
+    "en": "{label}: the latest version is unknown, so it is not updated."
+  },
+  "agents.roll.tasks_running": {
+    "zh": "{label} 名下还有 {n} 个任务在跑，等它们跑完再发 /agents update {name}。",
+    "en": "{label} still has {n} running task|tasks; wait for them to finish, then send /agents update {name}."
+  },
+  "agents.roll.busy_other": {
+    "zh": "已经有一个在更新，等它做完。",
+    "en": "Another update is in progress; wait for it to finish."
+  },
+  "agents.roll.busy_self": {
+    "zh": "{label} 正在更新，做完会告诉你，不用再发命令。",
+    "en": "{label} is being updated; you will be told when it finishes. There is no need to send the command again."
+  },
+  "agents.roll.running_unknown": {
+    "zh": "{label} 这次没开始更新：查不了名下有没有任务在跑，当作有在跑。稍后再发 /agents update {name}。",
+    "en": "{label} was not updated this time: running tasks could not be checked, so it is treated as busy. Send /agents update {name} again later."
+  },
+  "agents.decide.running_unknown": {
+    "zh": "Agent 更新前查不了在跑的任务",
+    "en": "Running tasks could not be checked before the Agent update"
+  },
+  "agents.running_unknown.no_check": {
+    "zh": "没有查在跑任务的函数",
+    "en": "no function to check running tasks"
+  },
+  "agents.roll.no_npm": {
+    "zh": "没装成：找不到 npm",
+    "en": "Not installed: npm not found"
+  },
+  "agents.shared.hold": {
+    "zh": "同一用户下有几个实例在共用 Agent 版本目录，旧版本不自动清理（别的实例在用哪一版这里查不到；只剩一个实例时照常清）。",
+    "en": "Several instances share the Agent version directory under this user, so old versions are not cleaned up automatically (which versions the other instances use cannot be checked here; cleanup resumes when only one instance is left)."
+  },
+  "agents.roll.retry_shared": {
+    "zh": "{v} 这一版的目录已经在：同一用户下还有别的实例共用 Agent 版本目录，可能正在用它，这次不重装",
+    "en": "{v}: this version's directory already exists, and other instances share the Agent version directory under this user and may be using it, so it is not reinstalled now"
+  },
+  "agents.roll.retry_held": {
+    "zh": "{v} 这一版的目录还有没结束的任务在用（或者就是在用的、上一版），这次不重装，等它们跑完再发一次",
+    "en": "{v}: this version's directory is still used by unfinished tasks (or is the version in use or the previous one), so it is not reinstalled now; send it again after they finish"
+  },
+  "agents.record.broken": {
+    "zh": "Agent 版本记录坏了，读不出来：{path}（{why}）。修好以前不查更新、不换版本、不删旧版，新开的任务读到它按失败交回。办法：照原样改好；或者把这个文件挪走再发 /agents check（挪走后记过的在用版本、试过哪几版都没了：先换回 PATH 里的那一版，有新版会重新装、重新换）。",
+    "en": "The Agent version record is broken and cannot be read: {path} ({why}). Until it is fixed, versions are not checked, switched or cleaned up, and new tasks that hit it fail. Fix: repair the file, or move it away and send /agents check (after moving it, the recorded in-use version and tried versions are gone: the PATH version is used again, and a new version is installed and switched to again)."
+  },
+  "agents.roll.retry_unknown": {
+    "zh": "{v} 这一版的目录已经在，但查不了哪些任务还钉着它（{why}），这次不重装；修好以后再发一次",
+    "en": "{v}: this version's directory already exists, but the tasks still pinning it cannot be checked ({why}), so it is not reinstalled this time; fix that and send the command again"
+  },
+  "agents.roll.install_timeout": {
+    "zh": "安装超时，没装成",
+    "en": "Install timed out; not installed"
+  },
+  "agents.roll.no_method": {
+    "zh": "deps.json 没给这家写独立目录的装法",
+    "en": "deps.json has no isolated install method for this agent"
+  },
+  "agents.roll.done": {
+    "zh": "{label} {old} → {new}，自测都过（{steps}），已换上。新起的任务和会话用它，在跑的不受影响。",
+    "en": "{label} {old} → {new}: every self-test passed ({steps}); switched over. New tasks and sessions use it; running ones are unaffected."
+  },
+  "agents.roll.options": {
+    "zh": "\n· /agents skip {name}：这一版先不升，不再提醒\n· /agents issue {name}：生成议题草稿",
+    "en": "\n- /agents skip {name}: leave this version for now and stop reminding\n- /agents issue {name}: draft an issue"
+  },
+  "agents.roll.failed": {
+    "zh": "{label} {v} 没换成：{step}，{detail}。在用的还是 {old}，照常派活；同一版不再自动试。{options}",
+    "en": "{label} {v} was not switched over: {step}, {detail}. {old} stays in use and dispatch continues; this version is not retried automatically.{options}"
+  },
+  "agents.roll.untested": {
+    "zh": "{label} {v} 这次没测成，同一版已经连续 {n} 次：{why}。没换成，现在还用 {old}，能用；下次每日检查再试。",
+    "en": "{label} {v} could not be tested this time, {n} times in a row for this version: {why}. It was not switched over; {old} is still in use and works. It will be retried at the next daily check."
+  },
+  "agents.roll.verify_failed": {
+    "zh": "{label} 换上 {new} 以后，在用的那条路读出来的是 {got}，已换回 {old}，照常派活。{options}",
+    "en": "After {label} {new} was switched over, the version in use reads {got}; switched back to {old} and dispatch continues.{options}"
+  },
+  "agents.roll.started": {
+    "zh": "开始更新 {label} {version}：装进独立目录、跑自测，过了才换。",
+    "en": "Updating {label} {version}: installing into its own directory and running the self-tests; switched over only if all pass."
+  },
+  "model.ctrl_no_agent": {
+    "zh": "主控：还没有可用的智能体（/agents 看原因）",
+    "en": "Coordinator: no agent is available yet (see /agents)"
+  },
+  "model.reset_default": {
+    "zh": "{who}换回缺省智能体，下一轮生效。",
+    "en": "{who} will use the default agent from the next turn."
+  },
+  "model.back_to_agent": {
+    "zh": "智能体换回 {label}（{name}）。",
+    "en": "Agent switched back to {label} ({name})."
+  },
+  "model.back_to_none": {
+    "zh": "智能体换回缺省，但现在还没有可用的智能体；发 /agents 看原因。",
+    "en": "Agent switched back to the default, but no agent is available yet; send /agents to see why."
+  },
+  "decide.why.key_missing": {
+    "zh": "没配钥匙",
+    "en": "no key configured"
+  },
+  "decide.why.program_missing": {
+    "zh": "没找到 {program}",
+    "en": "{program} not found"
+  },
+  "decide.why.bad_key_file": {
+    "zh": "key_file 写得不对",
+    "en": "key_file is misconfigured"
+  },
+  "decide.report_fallback": {
+    "zh": "退回本机规则 {n} 次（后端开跑前要用的东西不在，这些没算进上面的判断）。",
+    "en": "Fell back to local rules {n} time|times (what the backend needs was missing; these are not counted above)."
+  },
+  "decide.summary_head": {
+    "zh": "决策点实验：",
+    "en": "Decision-point experiments:"
+  },
+  "decide.summary_line": {
+    "zh": "{point}：{mode}。{mean}",
+    "en": "{point}: {mode}. {mean}"
+  },
+  "decide.summary_fallback": {
+    "zh": "退回本机规则 {n} 次（后端开跑前要用的东西不在；这些没算进正常判断：判了 {judged} 批，出错 {errors} 次）。",
+    "en": "Fell back to local rules {n} time|times (what the backend needs was missing; these are not counted as normal judgments: {judged} batches judged, {errors} errors)."
+  },
+  "decide.usage": {
+    "zh": "用法：/decide 看摘要；/decide detail 看具体数字",
+    "en": "Usage: /decide for a summary; /decide detail for the figures"
+  },
+  "decide.mode.off": {
+    "zh": "关着",
+    "en": "turned off"
+  },
+  "decide.mode.shadow": {
+    "zh": "只记录",
+    "en": "shadow"
+  },
+  "decide.mode.on": {
+    "zh": "开",
+    "en": "on"
+  },
+  "decide.ambient": {
+    "zh": "旁听开口",
+    "en": "ambient speaking"
+  },
+  "decide.task": {
+    "zh": "任务选模型",
+    "en": "task model selection"
+  },
+  "decide.mean.off": {
+    "zh": "不按这个实验改变行为。",
+    "en": "This experiment does not change behavior."
+  },
+  "decide.mean.shadow.ambient": {
+    "zh": "只记录便宜模型会怎么判断，实际仍照原路开口或沉默。",
+    "en": "It only records what the cheap model would decide; actual speaking behavior is unchanged."
+  },
+  "decide.mean.shadow.task": {
+    "zh": "只记录便宜模型会怎么判断，实际仍按原规则选模型。",
+    "en": "It only records what the cheap model would decide; model selection is unchanged."
+  },
+  "decide.mean.on.ambient": {
+    "zh": "便宜模型先判断该不该开口；明显不该就不叫醒，拿不准或出错仍照原路。",
+    "en": "The cheap model decides first; clearly quiet messages do not wake the assistant, while uncertain cases and errors keep the old path."
+  },
+  "decide.mean.on.task": {
+    "zh": "便宜模型先估计任务难度，再按结果影响起步模型；拿不准或出错仍按原规则。",
+    "en": "The cheap model estimates task difficulty first and can affect the starting model; uncertain cases and errors keep the old rules."
+  },
+  "decide.detail_hint": {
+    "zh": "看具体数字：/decide detail",
+    "en": "See the figures: /decide detail"
+  },
+  "retro.no_finished": {
+    "zh": "最近 {days} 天没有结束的任务。",
+    "en": "No tasks ended in the last {days} days."
+  },
+  "retro.head": {
+    "zh": "最近 {days} 天结束 {n} 个任务：一次过 {clean}，没做成 {failed}，返工 {redo} 轮（另有 {next} 轮是正常下一步，不算），花费 {cost} 美元当量。",
+    "en": "{n} task|tasks ended in the last {days} days: {clean} passed first time, {failed} did not succeed, {redo} rework round|rounds (plus {next} normal next-step round|rounds, not counted), cost {cost} USD equivalent."
+  },
+  "retro.causes": {
+    "zh": "返工原因（按轮，一轮可有几个）：{causes}",
+    "en": "Rework causes (by round; one round can have several): {causes}"
+  },
+  "retro.opus_craft": {
+    "zh": "用 Opus 的 {opus_n} 个，占花费 {opus_share}；写了“画面:”、从 Opus 起步的 {craft_n} 个，占花费 {craft_share}。",
+    "en": "{opus_n} used Opus, accounting for {opus_share} of cost; {craft_n} had “craft:” and started on Opus, accounting for {craft_share} of cost."
+  },
+  "retro.note": {
+    "zh": "最值得注意：{text}",
+    "en": "Most notable: {text}"
+  },
+  "retro.note.cause": {
+    "zh": "返工主要是“{cause}”（{n} 轮），先查这个环节。",
+    "en": "rework is mostly “{cause}” ({n} round|rounds); check this part first."
+  },
+  "retro.note.unmarked": {
+    "zh": "有 {n} 轮返工还没标原因，先补标，不然看不出问题在哪。",
+    "en": "{n} rework round|rounds without a cause label; label them first or the data will not show where the problem is."
+  },
+  "retro.note.failed": {
+    "zh": "{n} 个任务没做成，先看失败原因。",
+    "en": "{n} task|tasks did not succeed; check why they failed first."
+  },
+  "retro.note.verify": {
+    "zh": "验证没过 {n} 次，先看验证为什么拦。",
+    "en": "verification failed {n} time|times; check why it blocked completion first."
+  },
+  "retro.note.clean_few": {
+    "zh": "这一期没有返工；样本只有 {n} 个，别急着下结论。",
+    "en": "there was no rework in this period, but the sample is only {n} task|tasks, so do not draw conclusions yet."
+  },
+  "retro.note.clean": {
+    "zh": "这一期没有返工，保持现在的任务书、分配和验收。",
+    "en": "there was no rework in this period; keep the current briefs, assignments, and acceptance checks."
+  },
+  "retro.summary_hint": {
+    "zh": "角色、模型、思考等级、方案分工和项目分组在 /retro full。",
+    "en": "Role, model, effort, plan-part, and project breakdowns are in /retro full."
+  },
+  "retro.usage": {
+    "zh": "用法：/retro [天数] 看摘要；/retro full [天数] 看分组详情；/retro 复盘 [天数] 让模型分析一次",
+    "en": "Usage: /retro [days] for a summary; /retro full [days] for detailed breakdowns; /retro review [days] for one model analysis"
+  },
+  "model.no_target": {
+    "zh": "没有 {target}：写 {ctrl}，或任务的 短名#N",
+    "en": "No {target}: use {ctrl}, or the task short-name#N"
+  },
+  "retro.no_agent": {
+    "zh": "没有可用的智能体做分析，只看数据；发 /agents 看原因。",
+    "en": "No agent is available for analysis, so this is data only; send /agents to see why."
+  },
+  "agents.zero_unreadable": {
+    "zh": "{agent} 的输出读不懂（{why}），零工具单轮里不当正常输出放过",
+    "en": "{agent}'s output could not be read ({why}); a zero-tool turn does not pass that as normal output"
+  },
+  "agents.zero_bad_head": {
+    "zh": "JSON 对象之间出现了别的字符，开头是 {head}",
+    "en": "characters other than a JSON object appeared between events, starting with {head}"
+  },
+  "agents.zero_bad_json": {
+    "zh": "有一段括号闭合了，但不是合法的 JSON",
+    "en": "a bracket-closed segment is not valid JSON"
+  },
+  "agents.zero_too_long": {
+    "zh": "一个事件超过 {cap} 字节还没结束",
+    "en": "one event is over {cap} bytes and still not finished"
+  },
+  "agents.zero_truncated": {
+    "zh": "输出到一半就断了，最后是 {tail}",
+    "en": "the output ended in the middle of an event, with {tail} at the end"
+  },
+  "agents.zero_bad_utf8": {
+    "zh": "不是 UTF-8",
+    "en": "it is not valid UTF-8"
+  },
+  "agents.zero_own_group": {
+    "zh": "要杀的进程组 {pgid} 就是护栏自己所在的组，没有杀它，只按进程号结束了被测程序；这一轮按没跑成交回",
+    "en": "the process group to kill ({pgid}) is the guard's own group, so it was left alone and only the tested program was ended by pid; this turn is reported as not finished"
+  },
+  "agents.zero_kill_failed": {
+    "zh": "收尾时没能确认被测程序那一组已经杀掉（{error}），这一轮按没跑成交回",
+    "en": "cleanup could not confirm that the tested program's process group was killed ({error}); this turn is reported as not finished"
+  },
+  "agents.zero_pipe_error": {
+    "zh": "{agent} 的 {stream} 管道读写出错（{error}），零工具单轮按没跑成交回",
+    "en": "the {stream} pipe of {agent} failed ({error}); the zero-tool turn is reported as not finished"
+  },
+  "agents.zero_report_missing": {
+    "zh": "{agent} 的看护进程没报上被测程序的进程组，不能确认围栏边界；这一轮按没跑成交回",
+    "en": "the supervisor of {agent} did not report the tested program's process group, so the fence boundary cannot be confirmed; this turn is reported as not finished"
+  },
+  "agents.none_available": {
+    "zh": "没有",
+    "en": "none"
+  },
+  "agents.auto_dev_roles_only": {
+    "zh": "自动选只接开发的活",
+    "en": "auto-selection only takes development work"
+  },
+  "agents.report": {
+    "zh": "{label}：派了 {n} 个，结束 {end} 个，一次过 {ok} 个，没跑成（不算成绩）{bad} 个；用量：输入 {input}（缓存 {cached}），输出 {output}。",
+    "en": "{label}: {n} dispatched, {end} finished, {ok} passed first time, {bad} did not run (not counted); usage: input {input} (cached {cached}), output {output}."
+  },
+  "agents.explicit_unknown": {
+    "zh": "点名要 {name}，但没有这个智能体。现在可用于这个项目的有：{avail}。",
+    "en": "{name} was explicitly requested, but there is no such agent. Available for this project: {avail}."
+  },
+  "agents.explicit_unavailable": {
+    "zh": "点名要 {label}，但 {why}。现在可用于这个项目的有：{avail}。",
+    "en": "{label} was explicitly requested, but {why}. Available for this project: {avail}."
+  },
+  "agents.task_out_of_scope": {
+    "zh": "这件活不在它的接手范围里",
+    "en": "this task is outside what it can take"
+  },
+  "model.rules_refuse": {
+    "zh": "先不换：{label} 装不下{who}的规则文件，换了下一轮也开不了工。{why}",
+    "en": "Not switched: {label} cannot hold the rules file for {who}, so it could not start on the next turn. {why}"
+  },
+  "model.rules_refuse_use": {
+    "zh": "先不换：缺省智能体不改成 {label}，它装不下{who}的规则文件，换了新会话也开不了工。{why}",
+    "en": "Not switched: the default agent stays, because {label} cannot hold the rules file for {who} and a new session could not start. {why}"
+  },
+  "model.rules_stays": {
+    "zh": "{who}照旧，没动。",
+    "en": "{who} is unchanged."
+  },
+  "model.rules_stays_use": {
+    "zh": "缺省智能体照旧，没动。",
+    "en": "The default agent is unchanged."
+  },
+  "model.rules_others": {
+    "zh": "精简好以后再换，或者现在换给装得下的：{others}。",
+    "en": "Trim the rules and switch then, or switch now to one that fits: {others}."
+  },
+  "model.rules_none": {
+    "zh": "精简好以后再换；现在没有别的装得下的智能体，/agents 看各家状态。",
+    "en": "Trim the rules and switch then; no other agent fits right now (see /agents)."
+  },
+  "model.rules_refuse_member": {
+    "zh": "先不换：{label} 装不下 {name} 的规则文件，换了它下一轮也开不了工。{why}{name} 照旧，没动。",
+    "en": "Not switched: {label} cannot hold the rules file for {name}, so it could not start on its next turn. {why}{name} is unchanged."
+  },
+  "model.rules_refuse_add": {
+    "zh": "先不建：{label} 装不下 {name} 建成以后的规则文件，建了它第一轮也开不了工。{why}没建成，什么都没留。",
+    "en": "Not created: {label} cannot hold the rules file {name} would have, so it could not start on its first turn. {why}Nothing was created."
+  },
+  "model.no_switch_task": {
+    "zh": "先不换别家：这个任务的智能体是点名的 {label}，不换别家接手。{why}",
+    "en": "Not switching: this task was given {label} by name, so it is not handed to another agent. {why}"
+  },
+  "model.switch_reason_code": {
+    "zh": "（原因码：{code}）",
+    "en": "(reason code: {code})"
+  },
+  "model.cannot_switch": {
+    "zh": "不能换给 {name}：{why}",
+    "en": "{name} cannot take over: {why}"
+  },
+  "model.resume_unsupported": {
+    "zh": "不能换给 {label}：这一轮成员对话在等人回话，接手就得续上原来的会话，可它不能续接会话。",
+    "en": "{label} cannot take over: this conversation turn is waiting for a reply, so the next agent has to resume its session, and {label} cannot resume sessions."
+  },
+  "model.scope_capability_missing": {
+    "zh": "不能换给 {label}：这个成员的权限范围里有 {caps}，它没有对应的工具，换了它这份范围就做不全（范围本身没有改窄）。",
+    "en": "{label} cannot take over: the member's permission scope includes {caps}, and {label} has no matching tools, so it could not carry the whole scope (the scope itself is unchanged)."
+  },
+  "agents.shell_boundary_unsupported": {
+    "zh": "权限范围带读边界、又要跑 shell，可它跑 shell 不进服务沙箱，shell 命令会越过读边界。换一家能把 shell 放进沙箱的智能体。",
+    "en": "The permission scope has a read boundary and needs a shell, but this agent does not run shell commands inside the service sandbox, so they could cross the read boundary. Choose an agent that runs shell commands in a sandbox."
+  },
+  "agents.acp_shell_stream_unavailable": {
+    "zh": "agy ACP 不能改写 shell，stream-json 硬边界不可用：{why}。这个成员的权限范围带读边界、又要跑 shell，agy 接不了这件活：换一家能跑的，或把 tasks.agents.agy.transport 配成 stream-json（改完重启服务才生效）。",
+    "en": "agy ACP cannot rewrite shell commands and the stream-json hard boundary is unavailable: {why}. This member's permission scope has a read boundary and needs a shell, so agy cannot take this task: choose another agent, or set tasks.agents.agy.transport to stream-json (restart the service after changing it)."
+  },
+  "agents.acp_stream_not_configured": {
+    "zh": "agy 没有显式配成 stream-json；ACP 的 --help 预检不能证明硬边界真能跑",
+    "en": "agy is not explicitly configured to use stream-json; an ACP --help probe cannot prove that the hard boundary really runs"
+  },
+  "agents.shell_box_probe_failed": {
+    "zh": "按这份权限范围搭的服务沙箱起不来，{label} 跑的 shell 没有硬边界可用：{why}",
+    "en": "The service sandbox built from this permission scope could not start, so {label} has no hard shell boundary: {why}"
+  },
+  "agents.shell_box_missing": {
+    "zh": "这个任务的权限范围带读边界、又要跑 shell，可这一轮没有能给 shell 用的服务沙箱：命令不放行。",
+    "en": "This task's permission scope has a read boundary and needs a shell, but no service sandbox is available for shell commands this round: the command is not allowed."
+  },
+  "agents.shell_rewrite_unmappable": {
+    "zh": "护栏改了 shell 参数，换不回这家智能体的写法",
+    "en": "the guard changed the shell arguments and they cannot be mapped back to this agent's format"
+  },
+  "agents.probe_exit": {
+    "zh": "程序退出码 {rc}",
+    "en": "the program exited with code {rc}"
+  },
+  "model.cloud_member_unsupported": {
+    "zh": "这个任务要云端执行，云端带不上成员的权限范围。",
+    "en": "This task runs in the cloud, and the cloud cannot carry the member's permission scope."
+  },
+  "model.named_stays": {
+    "zh": "（{label} 接不了：{why}它的智能体是定下来的，没换别家：精简好以后再派。）",
+    "en": "({label} cannot take it: {why}Its agent was decided for it, so it was not switched: trim the rules and dispatch again.)"
+  },
+  "model.rules_unknown_member": {
+    "zh": "先不换：算不出 {name} 改完以后的规则文件有多大（{err}），核对不了 {label} 装不装得下，换了它可能第一轮就开不了工。{name} 照旧，没动。",
+    "en": "Not switched: the size of the rules file {name} would have could not be computed ({err}), so it cannot be checked against {label} and it might not start on its first turn. {name} is unchanged."
+  },
+  "model.rules_unknown_add": {
+    "zh": "先不建：算不出 {name} 建成以后的规则文件有多大（{err}），核对不了 {label} 装不装得下，建了它可能第一轮就开不了工。没建成，什么都没留。",
+    "en": "Not created: the size of the rules file {name} would have could not be computed ({err}), so it cannot be checked against {label} and it might not start on its first turn. Nothing was created."
+  }
+}

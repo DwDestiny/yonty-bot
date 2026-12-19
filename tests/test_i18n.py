@@ -41,6 +41,26 @@ class TextTest(unittest.TestCase):
                 self.assertEqual(zh, en, f'{key}: zh={sorted(zh)} en={sorted(en)}')
                 self.assertNotIn('', zh, '只用命名占位符')
 
+    def test_validate_full_table_passes(self):
+        """显式调用全量校验：键完整、占位符一致、协议词完整；import i18n 不再自动跑 validate。"""
+        self.assertIsNone(self.m.validate())
+        self.assertTrue(self.m.TEXT)
+        for key, row in self.m.TEXT.items():
+            with self.subTest(text=key):
+                self.assertEqual(set(row), {'zh', 'en'})
+                zh, en = fields(row['zh']), fields(row['en'])
+                self.assertEqual(zh, en)
+                self.assertNotIn('', zh)
+        self.assertTrue(self.m.PROTOCOL_ALIASES)
+        for ns, table in self.m.PROTOCOL_ALIASES.items():
+            self.assertTrue(table, ns)
+            for ident, row in table.items():
+                with self.subTest(protocol=f'{ns}/{ident}'):
+                    for lang in ('zh', 'en', 'legacy'):
+                        self.assertIsInstance(row.get(lang), list)
+                        self.assertTrue(all(isinstance(w, str) for w in row[lang]))
+                    self.assertEqual(self.m.canon(ns, ident), ident)
+
     def test_tr_renders_both_languages(self):
         kw = dict(who='主控', agent='claude', model='opus', effort='')
         self.assertEqual(self.m.tr('zh', 'model.changed', **kw), '主控换成 claude · opus，下一轮生效。')

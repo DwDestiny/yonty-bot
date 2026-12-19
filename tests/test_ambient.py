@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as A  # noqa: E402
-from bases import BOT, OWNER, TEMPLATES, scaffold_code  # noqa: E402
+from bases import BOT, OWNER, TEMPLATES, copy_code_dirs, scaffold_code  # noqa: E402
 from test_accept_flow import sys_path  # noqa: E402
 
 
@@ -77,6 +77,7 @@ class AmbientTest(unittest.TestCase):
         os.environ['PATH'] = str(bin_dir) + os.pathsep + sys_path()   # 干净 PATH：假 claude 在前，系统底座里也不许有真 claude
         for f in scaffold_code():
             (inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
+        copy_code_dirs(inst)
         spec = importlib.util.spec_from_file_location('fcb_bridge_test', inst / 'bridge.py')
         b = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(b)
