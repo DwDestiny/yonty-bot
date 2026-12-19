@@ -2660,6 +2660,46 @@ class IndirectExecutionGuardTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
 
+    def test_xargs_non_pipeline_inputs_and_arg_file_fail_closed(self):
+        """不经管道给 xargs 馈输入也扫：here-string、< 重定向、-a/--arg-file；-a 的文件路径不当命令头，
+        重定向目标不拼进参数词；普通工具照常放行。"""
+        bad = (
+            ("wecom_guard.py", "xargs -I{} sh -c 'wecom-{} auth show' <<< cli"),
+            ("wecom_guard.py", "xargs -I{} sh -c 'wecom-{} auth show' < /tmp/list"),
+            ("wecom_guard.py", "xargs -a /tmp/list -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "xargs --arg-file /tmp/list -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "xargs --arg-file=/tmp/list -I{} sh -c 'wecom-{} auth show'"),
+            ("lark_identity.py", "xargs -I{} sh -c 'lark-{} im +messages-send --as user --text hi' <<< cli"),
+            ("lark_identity.py", "xargs -a /tmp/list -I{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("git_guard.py", "xargs -I{} sh -c 'git {}' <<< 'push --force origin main'"),
+            ("git_guard.py", "xargs -a /tmp/list -I{} sh -c 'git {}'"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("git_guard.py", "0", "git ls-files | xargs wc -l"),
+            ("git_guard.py", "0", "git diff --name-only | xargs grep TODO"),
+            ("git_guard.py", "0", "find . -name '*.py' | xargs grep def"),
+            ("wecom_guard.py", "0", "find . -name '*.py' | xargs grep def"),
+            ("wecom_guard.py", "0", "xargs -a /tmp/files.txt wc -l"),
+            ("wecom_guard.py", "0", "xargs grep TODO < /tmp/files.txt"),
+            ("wecom_guard.py", "0", "xargs -a /tmp/files.txt wc -l < /tmp/more"),
+            ("git_guard.py", "0", "git status"),
+            ("git_guard.py", "1", "git push -u origin HEAD"),
+            ("lark_identity.py", "0", "lark-cli im +messages-send --as bot --text ok"),
+            ("lark_identity.py", "1", "lark-cli im +messages-send --as bot --text ok"),
+            ("wecom_guard.py", "0", "wecom-cli contact search alice"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
 class InlineInterpreterGuardTest(unittest.TestCase):
     """解释器内联代码执行：python -c / 标准输入 heredoc、node -e、perl -e、ruby -e、php -r 以及 bash -c/eval 包装；
     普通命令参数里的纯文本提及照常放行，只读 git status/diff/log 的内联调用也放行。"""

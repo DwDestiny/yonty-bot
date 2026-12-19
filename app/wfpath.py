@@ -1346,9 +1346,10 @@ def cut_heredocs(s):
 # 2) 定义了 shell 函数（name(){ / function name）同时整条命令提到受保护工具名；
 # 3) 管道下游是不带 -c、从标准输入读脚本的 shell，上游段里出现受保护工具名；
 # 4) 进程替换 `<(…)` 直接交给 shell / source / .（点命令）当脚本跑（解包后的命令头是它们）；
-# 5) 管道下游执行 xargs，整条管道提到受保护词根，且 xargs 要跑 shell/eval/source/.、受保护工具或动态占位符命令头（普通工具不管）。
+# 5) 执行 xargs（管道下游，或单段 xargs 经 <<< / < / -a/--arg-file 喂输入），整条管道提到受保护词根，
+#    且 xargs 要跑 shell/eval/source/.、受保护工具或含替换串的动态命令头（普通工具不管）。
 # 判法只有这一份：wecom_guard、git_guard、lark_identity 三家都经 indirect_shell 调；
-# mode="all" 判全部结构，"head" 只判变量命令头和 xargs 管道（用于工具词根 + 动态命令头收口），"proc" 只判进程替换（用于词根 + 进程替换收口）；xargs 管道各模式都判。
+# mode="all" 判全部结构，"head" 只判变量命令头和 xargs（用于工具词根 + 动态命令头收口），"proc" 只判进程替换（用于词根 + 进程替换收口）；xargs 各模式都判。
 _IND_OPS = ("<<<", "<<-", "&>>", "||", "|&", "&&", "<<", ">>", ">&", "<&", "<>", ">|", "&>", ";", "\n", "|", "&", "(", ")", "{", "}", "<", ">")
 _IND_REDIRS = frozenset(("<<<", "<<-", "<<", "&>>", "&>", ">>", ">", "<", ">&", "<&", "<>", ">|"))
 _IND_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -1679,12 +1680,12 @@ def _ind_xargs_parts(words):
 
 
 def _ind_xargs_hits(group, protected):
-    """管道下游执行 xargs：整条管道提到受保护词根，且 xargs 要跑 shell/eval/source/.、受保护工具或动态占位符命令头时命中。
-    普通工具（wc/grep/head 等）放行，避免 git ls-files | xargs wc -l 这类误拦。"""
-    if len(group) < 2: return False
+    """命令里执行 xargs（管道下游，或单段 xargs 带 <<< / < / -a/--arg-file 输入）：整条命令提到受保护词根，
+    且 xargs 要跑 shell/eval/source/.、受保护工具或含替换串的动态命令头时命中。
+    重定向目标不算 xargs 参数词，-a/--arg-file 的文件路径当选项值吃掉；普通工具（wc/grep/head 等）放行，避免 git ls-files | xargs wc -l 这类误拦。"""
     pipeline = " ".join(_ind_seg_text(seg) for seg in group)
     if not _ind_mentions(protected, pipeline): return False
-    for seg in group[1:]:
+    for seg in group:   # 每一段都扫：group[0] 也可能是单段 xargs（<<< / < / -a 喂输入）
         parts = _ind_xargs_parts(_ind_seg_words(seg))
         if parts is None: continue
         xargv, rep = parts
@@ -1728,8 +1729,8 @@ def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None):
 
 def indirect_shell(cmd, protected, mode="all", skip_pipes=None):
     """整条命令提到受保护工具名，且含受保护名称对应的间接执行结构时返回 True。
-    mode="all" 判全部结构（变量命令头、shell 函数包装、管道喂给 shell、进程替换喂给 shell/source/.、管道下游 xargs）；
-    mode="head" 只判变量/命令替换命令头和管道下游 xargs；mode="proc" 只判进程替换喂给 shell/source/.（xargs 管道照判）。
+    mode="all" 判全部结构（变量命令头、shell 函数包装、管道喂给 shell、进程替换喂给 shell/source/.、xargs）；
+    mode="head" 只判变量/命令替换命令头和 xargs；mode="proc" 只判进程替换喂给 shell/source/.（xargs 照判）。
     skip_pipes 是可选判断函数：收到管道上游各段的词列（list[list[str]]），返回 True 表示这段管道上游可由调用方精确展开后再判，不当间接执行一刀切；返回 False 照旧按间接执行拦下。
     protected 可以是正则/编译好的模式/判断函数；命令切不开（引号、替换没闭合）按命中处理（失败关闭）。"""
     text = str(cmd or "")
