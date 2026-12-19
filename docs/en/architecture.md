@@ -100,4 +100,4 @@ Cost units follow the runtime: USD equivalent for Claude, tokens for Codex. Chec
 
 ## 8. Roadmap
 
-Steps 0–4 (repository split, layered packages, route-based context, dossier validation/decision layer, Codex adapter) and the 2.0 plan (three agent roles, delivery, resource admission, device leases and irreversible gate, schedules and scope) are implemented; the 2.0 plan is archived at [archive/plan-2.0.md](../archive/plan-2.0.md). Step 5 is the Yonty sub-application. See the [Chinese reference](../architecture.md) section 8 for the full table.
+Steps 0–3 (repository split, layered packages, route-based context, dossier validation/decision layer) and the 2.0 plan (three agent roles, delivery, resource admission, device leases and irreversible gate, schedules and scope) are implemented; the 2.0 plan is archived at [archive/plan-2.0.md](../archive/plan-2.0.md). Step 4 (Codex adapter) is planned and not yet shipped; Step 5 is the Yonty sub-application. See the [Chinese reference](../architecture.md) section 8 for the full table.
