@@ -90,7 +90,7 @@ EOF2
 - `tasks.members.max_subs`：一个成员名下在岗的下级最多几个（临时成员建成后才算，待批预约和退场后都不占）
 - `tasks.members.max_total`：整个实例在岗的成员最多几个
 - `tasks.accept_agent`：独立验收用哪家 Agent，缺省 claude
-- `style`：`veteran` / `tsundere` / `warm` / `minimal`，对应 `assets/templates/rules/style-*.md`
+- `style`：`veteran` / `tsundere` / `warm` / `minimal`，对应 `app/rules/style-*.md`
 
 ## 容易看错的地方
 
