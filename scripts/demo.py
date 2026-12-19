@@ -137,6 +137,10 @@ class Demo:
         cfg["channels"].setdefault("wecom", {})["enabled"] = False
         cfg["ambient"] = dict(cfg.get("ambient") or {}, enabled=False)
         cfg.setdefault("tasks", {})["root"] = str(self.base / "tasks")
+        # 演示实例必须离线：关掉会自动发现并同步探测本机 CLI（agy models / devin auth status）的两家，/status 不阻塞
+        agent_conf = cfg.setdefault("tasks", {}).setdefault("agents", {})
+        agent_conf["agy"] = False
+        agent_conf["devin"] = False
         self._write_json(self.inst / "config.json", cfg)
         self._write_json(self.inst / "claude-settings.json", {
             "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/bin/true"}]}]}
@@ -148,11 +152,15 @@ class Demo:
         self._write_json(state / "updates.json", {"last": time.time(), "info": {}, "told": {}, "failed": {}})
         deps = json.loads((APP / "deps.json").read_text(encoding="utf-8"))
         for item in deps if isinstance(deps, list) else []:
-            name = item.get("cmd") if isinstance(item, dict) else ""
+            if not isinstance(item, dict):
+                continue
+            name = item.get("cmd") or ""
             if name and not shutil.which(name):
-                p = self.bin / name
-                p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-                p.chmod(0o755)
+                self._stub_bin(name)
+            # 所有 Agent CLI 都在隔离 bin 里放桩并排到 PATH 最前，本机装了什么都不会被演示调用
+            agent_bin = item.get("bin") if item.get("agent") else ""
+            if agent_bin:
+                self._stub_bin(agent_bin)
         self._old_env["PATH"] = os.environ.get("PATH")
         os.environ["PATH"] = str(self.bin) + os.pathsep + os.environ.get("PATH", "")
         spec = importlib.util.spec_from_file_location("yb_demo_bridge_" + uuid.uuid4().hex[:8], str(self.inst / "bridge.py"))
@@ -180,6 +188,13 @@ class Demo:
             out = {"type": "result", "result": text, "is_error": False, "usage": {}, "total_cost_usd": 0, "session_id": "demo-session"}
             return out, text, 0, ""
         self.b.stream_claude = stream
+
+    def _stub_bin(self, name):
+        if not name or os.path.basename(name) != name:
+            return
+        p = self.bin / name
+        p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        p.chmod(0o755)
 
     def _box_add(self, env, rec):
         tok = env.get("FCB_BOX")
