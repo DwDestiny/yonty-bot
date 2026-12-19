@@ -24,13 +24,13 @@ python3 -c "import json; p='_tmp/verify/sysreq-inst/config.json'; c=json.load(op
 python3 scripts/scaffold.py _tmp/verify/sysreq-inst --no-npm && echo scaffold-ok
 
 # 预检本身的注入测试（缺 tzdata/bwrap/低版本 Python 的判定）：
-python3 -m unittest tests.test_sysreq -v
+python3 -m unittest tests.test_sysreq.SysreqTest -v
 ```
 
 看到这些才算好的：
 
 - 前提齐全的机器上 scaffold 走完（打印 `scaffold-ok`），实例目录里生成 bridge.py、tasks.py、hooks/
-- tests.test_sysreq 全绿：缺 tzdata、缺 bwrap、Python 3.8 都被拦且说明里带装法；Node 缺失只警告不挡
+- tests.test_sysreq.SysreqTest 全绿：缺 tzdata、缺 bwrap、Python 3.8 都被拦且说明里带装法；Node 缺失只警告不挡
 
 ## 容易看错的地方
 
