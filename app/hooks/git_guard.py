@@ -31,6 +31,16 @@ import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
 
+def _shell_name_set():
+    """可递归解包的 shell 名称唯一清单（wfpath.SHELL_NAMES）；单文件沙箱取不到时用同一份兜底。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    return getattr(w, "SHELL_NAMES", None) or frozenset(("sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "rbash"))
+SHELL_NAMES = _shell_name_set()
+_NON_SHELL_C = frozenset(("git", "gh", "wecom-cli", "lark-cli", "grep", "egrep", "fgrep", "rg", "sed", "awk",
+                          "gawk", "mawk", "jq", "perl", "ruby", "node", "php", "ssh", "scp", "rsync", "curl", "wget",
+                          "tar", "zip", "unzip", "find", "xargs", "make", "cmake", "date", "sort", "cut", "tr", "wc",
+                          "diff", "patch", "nix", "column", "pr"))
+
 def _config_read_failed(e):
     """config.json 读不了/坏了的统一说法（走实例 wfpath.config_read_line 的双语词表；wfpath 读不到时用固定英文）。"""
     w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
@@ -483,6 +493,8 @@ def _extract_subs_g(text):
                 inner, j = _read_paren_g(s, i + 2)
                 if inner is None: raise ValueError("unclosed command substitution")
                 subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+            if c == "$" and i + 1 < len(s) and (s[i + 1].isalnum() or s[i + 1] in "_{@*#?$!-"):
+                out.append("__YBDYNAMIC__"); i += 1; continue
             if c == "`":
                 inner, j = _read_tick_g(s, i + 1)
                 if inner is None: raise ValueError("unclosed backtick")
@@ -494,6 +506,8 @@ def _extract_subs_g(text):
             inner, j = _read_paren_g(s, i + 2)
             if inner is None: raise ValueError("unclosed command substitution")
             subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+        if c == "$" and i + 1 < len(s) and (s[i + 1].isalnum() or s[i + 1] in "_{@*#?$!-"):
+            out.append("__YBDYNAMIC__"); i += 1; continue
         if c == "`":
             inner, j = _read_tick_g(s, i + 1)
             if inner is None: raise ValueError("unclosed backtick")
@@ -514,11 +528,41 @@ def _shell_c_script(words):
         return None
     return None
 
+def _heredoc_scripts(cmd):
+    """标准输入是 shell 程序的 heredoc（bash <<'EOF'、cat <<'EOF' | bash）：返回正文，交给 _rule_cmds 按 shell 再拆。"""
+    lines, out, i = str(cmd or "").split("\n"), [], 0
+    while i < len(lines):
+        line = lines[i]
+        ms = list(re.finditer(r"<<-?\s*(['\"]?)(\w+)\1", line)) if "<<" in line else []
+        if not ms:
+            i += 1; continue
+        at, progressed = i + 1, False
+        for m in ms:
+            dash = line[m.start():m.end()].startswith("<<-")
+            term, j = m.group(2), at
+            while j < len(lines) and (lines[j].lstrip("\t") if dash else lines[j]) != term: j += 1
+            if j >= len(lines): return out
+            body = "\n".join(lines[at:j])
+            head = line[:m.start()] + " " + line[m.end():]
+            cmds = _lex(head)
+            for words, _src, _pipe, _outs in cmds:
+                w = _unwrap_cmd([v for v, _p in words])
+                while w and os.path.basename(str(w[0])) == "busybox": w = w[1:]
+                if w and os.path.basename(str(w[0])) in SHELL_NAMES and _shell_c_script(w) is None:
+                    out.append(body); break
+            at, progressed = j + 1, True
+        i = at if progressed else i + 1
+    return out
+
 def _rule_cmds(cmd, depth=0):
-    """把命令按 shell 分隔和 shell 包装（bash/sh -c、eval、命令替换）递归拆成真正执行的词列。"""
+    """把命令按 shell 分隔和 shell 包装（bash/sh/ash… -c、eval、命令替换）递归拆成真正执行的词列；
+    返回 [(词列, 是不是经 xargs 接收标准输入参数)]。"""
     if depth > 8: raise ValueError("command wrappers are nested too deeply")
     masked, subs = _extract_subs_g(cmd)
     out = []
+    if "<<" in str(cmd or ""):
+        for body in _heredoc_scripts(cmd):
+            if re.search(r"\b(git|gh)\b", body): out.extend(_rule_cmds(body, depth + 1))
     for inner in subs:
         if re.search(r"\b(git|gh)\b", inner): out.extend(_rule_cmds(inner, depth + 1))
     for words, _src, _pipe, _outs in _lex(masked):
@@ -526,20 +570,24 @@ def _rule_cmds(cmd, depth=0):
         out.extend(_rule_from_words(vals, depth))
     return out
 
-def _rule_from_words(words, depth=0):
+def _carry_via(items, via):
+    return [(ws, v or via) for ws, v in items]
+
+def _rule_from_words(words, depth=0, via_xargs=False):
     if depth > 8: raise ValueError("command wrappers are nested too deeply")
     w = list(words)
+    via = via_xargs
     for _ in range(16):
         while w and ASSIGN.match(str(w[0] or "")): w.pop(0)
         if not w: return []
         base = os.path.basename(str(w[0]))
-        if base in ("bash", "sh", "dash", "zsh", "ksh"):
+        if base in SHELL_NAMES:
             script = _shell_c_script(w)
-            if script is not None: return _rule_cmds(script, depth + 1)
-            return [w]
+            if script is not None: return _carry_via(_rule_cmds(script, depth + 1), via)
+            return [(w, via)]
         if base == "eval":
             script = " ".join(str(x) for x in w[1:])
-            return _rule_cmds(script, depth + 1) if script else []
+            return _carry_via(_rule_cmds(script, depth + 1), via) if script else []
         if base == "sudo":
             rest = w[1:]
             takes = ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
@@ -567,7 +615,7 @@ def _rule_from_words(words, depth=0):
                     if opt in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0") and rest: rest.pop(0)
                 elif ASSIGN.match(a): rest.pop(0)
                 else: break
-            if split is not None: return _rule_cmds(split, depth + 1)
+            if split is not None: return _carry_via(_rule_cmds(split, depth + 1), via)
             w = rest; continue
         if base == "stdbuf":
             rest = w[1:]
@@ -586,7 +634,7 @@ def _rule_from_words(words, depth=0):
                 opt = str(rest.pop(0))
                 if opt == "--": break
                 if opt in takes and rest: rest.pop(0)
-            w = rest; continue
+            w = rest; via = True; continue
         if base == "time":
             rest = w[1:]
             while rest and str(rest[0]).startswith("-"):
@@ -616,8 +664,12 @@ def _rule_from_words(words, depth=0):
                 opt = str(rest.pop(0))
                 if opt in ("-n", "--adjustment") and rest: rest.pop(0)
             w = rest; continue
+        if base not in _NON_SHELL_C:
+            script = _shell_c_script(w)
+            if script is not None and re.search(r"\b(git|gh)\b", script):
+                return _carry_via(_rule_cmds(script, depth + 1), via)
         break
-    return [w] if w else []
+    return [(w, via)] if w else []
 
 def _git_parse(words):
     """剥掉环境变量赋值、包装命令和 git 全局选项；返回 (子命令, 子命令参数, -c 配置列表) 或 None。"""
@@ -684,16 +736,34 @@ def _draft_flag_ok(rest):
 try: rule_cmds = _rule_cmds(cmd)
 except ValueError:
     block(T('护栏拦下。'))
-for words in rule_cmds:
+for words, via_xargs in rule_cmds:
     gp = _git_parse(words)
     if gp is not None:
         sub, args, cfg_opts = gp
         if sub == "push":
             joined = " ".join(args)
-            force = re.search(r"(^|\s)(-f|--force\S*|--mirror|--delete|-d|--prune)(\s|$)|(^|\s)\+\S+|(^|\s):\S+", joined)
+            force = re.search(r"(^|\s)(-f|--force\S*|--mirror|--delete|-d|--prune)(\s|$)|(^|\s)\-[A-Za-z]*f[A-Za-z]*(?=\s|$)|(^|\s)\+\S+|(^|\s):\S+", joined)
             if owner:
                 if force and re.search(r"\b(main|master)\b", joined):
                     block(T('不能强推或删除 main/master。'))
+                if force:
+                    pos = _push_positionals(args)
+                    refs = pos[1:] if len(pos) > 1 else []
+                    if via_xargs or any(re.search(r"[$`]|__YBCMDSUB__|__YBDYNAMIC__", str(a)) for a in args):
+                        block(T('护栏拦下。'))
+                    if not refs:
+                        block(T('护栏拦下。'))
+                    for ref in refs:
+                        r = str(ref)
+                        if re.search(r"[$`]|__YBCMDSUB__|__YBDYNAMIC__", r):
+                            block(T('护栏拦下。'))
+                        dst = r[1:] if r.startswith("+") else r
+                        dst = dst.split(":", 1)[1] if ":" in dst else dst
+                        dst = dst.replace("refs/heads/", "")
+                        if re.search(r"(^|/)(main|master)$", dst):
+                            block(T('不能强推或删除 main/master。'))
+                        if not dst or dst in ("HEAD", "@") or dst.startswith("-"):
+                            block(T('护栏拦下。'))
             else:
                 if force or re.search(r"(^|\s)(--tags|--all|--follow-tags)(\s|$)", joined):
                     block(T('这个会话不是主人本人触发的：只能普通推送 bot/ 开头的分支，不能强推、删分支、推标签。'))
