@@ -35,6 +35,12 @@ def _shell_name_set():
     return getattr(w, "SHELL_NAMES", None) or frozenset(("sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "rbash"))
 SHELL_NAMES = _shell_name_set()
 
+def _inline_code_interpreter(raw):
+    """命令里有没有真正执行内联代码的解释器（wfpath.inline_code_execution，唯一判法）。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    fn = getattr(w, "inline_code_execution", None) if w is not None else None
+    return bool(fn and fn(raw))
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import i18n
 
@@ -52,7 +58,8 @@ def _probe_shell_text(text):
 
 
 data = json.load(sys.stdin)
-cmd = _hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command", ""))   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
+raw_cmd = (data.get("tool_input") or {}).get("command", "")
+cmd = _hook_failclosed.heredoc_free(raw_cmd)   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
 _cp = os.environ.get("FCB_CONFIG")
 if _cp:
     try:
@@ -63,7 +70,8 @@ if _cp:
 else:
     cfg = {}
 probe = _probe_shell_text(cmd)
-if "lark-cli" not in probe and not ("lark" in probe.lower() and ("$(" in cmd or "`" in cmd)):
+inline_raw = "lark-cli" in _probe_shell_text(raw_cmd) and _inline_code_interpreter(raw_cmd)
+if "lark-cli" not in probe and not ("lark" in probe.lower() and ("$(" in cmd or "`" in cmd)) and not inline_raw:
     sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行和 ANSI-C 转义再决定要不要完整扫；动态拼出的目标也放进来判
 pol = cfg.get("identity", {})
 # 跨 IM 读取（config.json 的 cross_im_read）：关闭时，企微来的会话不能用主人身份读飞书聊天记录
@@ -84,6 +92,9 @@ def is_help(seg):
 
 def block(msg):
     sys.stderr.write(T('机器人规则：') + msg + "\n"); sys.exit(2)
+
+if mode != "user" and inline_raw:
+    block(T('护栏拦下。'))
 
 def no_event_consume():
     """同一个应用同时只能有一个长连接收事件：成员或任务自己 consume 会随机抢走 bot 网关/接收进程的事件。"""
