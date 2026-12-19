@@ -19,7 +19,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, os, re, shlex, sys
+import base64, json, os, re, shlex, sys
 import hook_failclosed as _hook_failclosed
 _hook_failclosed.install()
 
@@ -56,6 +56,21 @@ def _probe_shell_text(text):
     text = re.sub(r"\\([0-7]{1,3})", lambda m: chr(int(m.group(1), 8)), text)
     return text
 
+def _base64_mentions_lark(text):
+    """命令里藏着的 base64 字面量解出来含 lark-cli 时也算提到，免得用编码绕过管道收口。"""
+    for m in re.finditer(r"[A-Za-z0-9+/]{8,}={0,2}", str(text or "")):
+        tok = m.group(0)
+        try:
+            decoded = base64.b64decode(tok + "=" * (-len(tok) % 4), validate=True).decode("utf-8", "ignore")
+        except Exception:
+            continue
+        if "lark-cli" in decoded.lower(): return True
+    return False
+
+def _lark_mentioned(text):
+    """整段文字算不算提到 lark-cli：粗还原后含 lark-cli，或藏着解出 lark-cli 的 base64 字面量。"""
+    return "lark-cli" in _probe_shell_text(text).lower() or _base64_mentions_lark(text)
+
 
 data = json.load(sys.stdin)
 raw_cmd = (data.get("tool_input") or {}).get("command", "")
@@ -72,9 +87,10 @@ else:
 probe = _probe_shell_text(cmd)
 inline_raw = "lark-cli" in _probe_shell_text(raw_cmd) and _inline_code_interpreter(raw_cmd)
 if ("lark-cli" not in probe.lower()
+        and not _base64_mentions_lark(cmd)
         and not ("lark" in probe.lower() and ("$" in cmd or "`" in cmd))
         and not inline_raw):
-    sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行和 ANSI-C 转义再决定要不要完整扫；动态拼出的目标也放进来判
+    sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行、ANSI-C 转义和 base64 字面量再决定要不要完整扫；动态拼出的目标也放进来判
 pol = cfg.get("identity", {})
 # 跨 IM 读取（config.json 的 cross_im_read）：关闭时，企微来的会话不能用主人身份读飞书聊天记录
 cross_ok = cfg.get("cross_im_read", False) or os.environ.get("FCB_CHANNEL", "feishu") == "feishu"
@@ -438,6 +454,64 @@ def _producer_payloads(words):
         return [_printf_output(parts)]
     return [x for x in (" ".join(parts), "\n".join(parts)) if x]
 
+_ECHO_OPTS = re.compile(r"-[neE]+")
+_LITERAL_ESCAPES = frozenset("abefnrtvE\\'\"?")
+
+def _printf_literal_exact(parts):
+    """printf 参数能不能被 _producer_payloads 精确还原：只认简单转义和 %s/%b/%%；选项、宽度、精度、八进制和 \\c 都可能还原偏，不放行。"""
+    if not parts: return False
+    fmt = str(parts[0])
+    if fmt.startswith("-"): return False
+    i = 0
+    while i < len(fmt):
+        c = fmt[i]
+        if c == "\\":
+            if i + 1 >= len(fmt) or fmt[i + 1] not in _LITERAL_ESCAPES: return False
+            i += 2; continue
+        if c == "%":
+            if i + 1 < len(fmt) and fmt[i + 1] == "%": i += 2; continue
+            if i + 1 < len(fmt) and fmt[i + 1] in "sb": i += 2; continue
+            return False
+        i += 1
+    for a in parts[1:]:
+        a = str(a); j = 0
+        while j < len(a):
+            if a[j] == "\\":
+                if j + 1 >= len(a) or a[j + 1] not in _LITERAL_ESCAPES: return False
+                j += 2; continue
+            j += 1
+    return True
+
+def _echo_literal_exact(parts):
+    """echo 带 -e 时的转义要能精确还原（和 _decode_backslash_escapes 对得上）；不带 -e 是原样输出。"""
+    args = [str(x) for x in parts]
+    decode = False
+    while args and _ECHO_OPTS.fullmatch(args[0]):
+        decode = decode or "e" in args[0][1:]
+        args.pop(0)
+    if not decode: return True
+    for a in args:
+        j = 0
+        while j < len(a):
+            if a[j] == "\\":
+                if j + 1 >= len(a) or a[j + 1] not in _LITERAL_ESCAPES: return False
+                j += 2; continue
+            j += 1
+    return True
+
+def _literal_shell_pipe(segs):
+    """管道喂给 shell 的上游每段都是纯字面量 echo/printf（不含 $、反引号、未解开的展开），且输出能被 _producer_payloads 精确还原。"""
+    for words in segs:
+        ws = [str(x) for x in words]
+        if not ws: return False
+        cmd = os.path.basename(ws[0])
+        if cmd not in ("echo", "printf"): return False
+        parts = ws[1:]
+        if any("$" in x or "`" in x or "__YBCMDSUB__" in x for x in parts): return False
+        if cmd == "printf" and not _printf_literal_exact(parts): return False
+        if cmd == "echo" and not _echo_literal_exact(parts): return False
+    return True
+
 
 def _pipe_consumer(toks, depth):
     """stdout 喂给 bash/sh/dash 时，左边生产者的参数不是普通文字，是会执行的 shell 文本。"""
@@ -549,7 +623,7 @@ if _w is None or _w.indirect_shell(cmd, r"lark", mode="head"):
     block(T('护栏拦下。'))
 if (mode != "user" or IM_SPEAK.search(cmd)) and (
         _w is None
-        or _w.indirect_shell(cmd, lambda x: "lark-cli" in _probe_shell_text(x))
+        or _w.indirect_shell(cmd, _lark_mentioned, skip_pipes=_literal_shell_pipe)
         or _w.indirect_shell(cmd, r"lark", mode="proc")):
     block(T('护栏拦下。'))
 

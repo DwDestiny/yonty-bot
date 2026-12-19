@@ -1629,11 +1629,11 @@ def _ind_mentions(protected, text):
     return bool(pat.search(str(text or "")))
 
 
-def _ind_scan_indirect(text, protected, depth, mode="all"):
+def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None):
     if depth > 8: return True
     toks, subs = _ind_scan(text)
     for inner in subs:
-        if _ind_scan_indirect(inner, protected, depth + 1, mode): return True
+        if _ind_scan_indirect(inner, protected, depth + 1, mode, skip_pipes): return True
     if mode == "all" and _ind_has_function(toks): return True
     if mode in ("all", "proc") and _ind_proc_sub_shell(toks): return True
     for group in _ind_pipelines(toks):
@@ -1641,23 +1641,28 @@ def _ind_scan_indirect(text, protected, depth, mode="all"):
             argv = _ind_strip(_ind_seg_words(seg))
             if mode in ("all", "head") and argv and ("$" in argv[0] or "`" in argv[0]): return True
             script = _ind_script(argv)
-            if script is not None and _ind_scan_indirect(script, protected, depth + 1, mode): return True
+            if script is not None and _ind_scan_indirect(script, protected, depth + 1, mode, skip_pipes): return True
         if mode == "all" and len(group) >= 2:
-            upstream = ""
+            upstream, segs = "", []
             for idx, seg in enumerate(group):
-                if idx and _ind_reads_stdin_shell(_ind_strip(_ind_seg_words(seg))) and _ind_mentions(protected, upstream): return True
+                if idx and _ind_reads_stdin_shell(_ind_strip(_ind_seg_words(seg))):
+                    if skip_pipes is not None:
+                        if not skip_pipes(segs): return True   # skip_pipes 只对能静态精确还原的纯字面量上游放行，由调用方按展开后的脚本再判；其余失败关闭
+                    elif _ind_mentions(protected, upstream): return True
                 upstream += " " + _ind_seg_text(seg)
+                segs.append(_ind_seg_words(seg))
     return False
 
 
-def indirect_shell(cmd, protected, mode="all"):
+def indirect_shell(cmd, protected, mode="all", skip_pipes=None):
     """整条命令提到受保护工具名，且含受保护名称对应的间接执行结构时返回 True。
     mode="all" 判全部结构（变量命令头、shell 函数包装、管道喂给 shell、进程替换喂给 shell/source/.）；
     mode="head" 只判变量/命令替换命令头；mode="proc" 只判进程替换喂给 shell/source/.。
+    skip_pipes 是可选判断函数：收到管道上游各段的词列（list[list[str]]），返回 True 表示这段管道上游可由调用方精确展开后再判，不当间接执行一刀切；返回 False 照旧按间接执行拦下。
     protected 可以是正则/编译好的模式/判断函数；命令切不开（引号、替换没闭合）按命中处理（失败关闭）。"""
     text = str(cmd or "")
     if not _ind_mentions(protected, text): return False
-    try: return _ind_scan_indirect(text, protected, 0, mode)
+    try: return _ind_scan_indirect(text, protected, 0, mode, skip_pipes)
     except (ValueError, RecursionError): return True
 
 
