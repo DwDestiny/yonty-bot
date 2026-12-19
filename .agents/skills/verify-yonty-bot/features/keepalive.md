@@ -6,7 +6,7 @@
 ## 子功能
 
 - 主控私聊的模型进程是常驻的：同一个会话接着用同一个进程，不用每轮冷起（省掉每次几秒的起进程时间）
-- 主人私聊的 `agy` ACP 也接入常驻进程复用（`reuse=1`）：`agy-acp --keepalive` 多轮循环、每轮状态/配置复查，`bridge_keep` 扩展支持 `cwd`/`term_first`/`extra_sig`/`feed` 与按程序禁用期；`/new`、`/model`、超时、异常与工作区篡改即时收掉旧进程，群聊或只读 `/status`、`/model` 等跨会话绝不误关主人粘性私聊的常驻进程；`CHAT_KEEPALIVE_MIN=0`（`chat_keepalive_min` 写 0）关闭常驻，回落一次性冷起并以会话号续接。行为锚：`tests.test_perf65_keep.AgyKeepaliveTest.test_reuses_warm_acp_process`、`tests.test_perf65_keep.AgyKeepaliveTest.test_keepalive_zero_disables_agy_pool_and_uses_cold_resume`
+- 主人私聊的 `agy` ACP 也接入常驻进程复用（`reuse=1`）：`agy-acp --keepalive` 多轮循环、每轮状态/配置复查，`bridge_keep` 扩展支持 `cwd`/`term_first`/`extra_sig`/`feed` 与按程序禁用期；`/new`、`/model`、超时、异常与工作区篡改即时收掉旧进程，群聊或只读 `/status`、`/model` 等跨会话绝不误关主人粘性私聊的常驻进程；`CHAT_KEEPALIVE_MIN=0`（`chat_keepalive_min` 写 0）关闭常驻，回落一次性冷起并以会话号续接；`bridge_keep._under()` 过滤已退出僵尸/死亡子进程（`Z`/`X` 状态），修复真实 `agy acp` 留下僵尸子进程导致常驻进程被误判有残留而每轮关闭的问题（真机验证连续轮次 `reuse=1`、`init=0ms`）。行为锚：`tests.test_perf65_keep.AgyKeepaliveTest.test_reuses_warm_acp_process`、`tests.test_perf65_keep.AgyKeepaliveTest.test_keepalive_zero_disables_agy_pool_and_uses_cold_resume`
 - 每轮结束实例日志写一行 `turn-ms`，最后一列 `reuse=1` 是接着用了常驻进程，`reuse=0` 是这一轮新起的
 - 程序不认流式输入（读到标准输入末尾才开工的那种）时退回一轮一个进程，不丢消息；日志写一行 `chat keepalive`
 - 设置、规则、会话变了冷起；到上限、闲置超时（`chat_keepalive_min`，缺省 15 分钟）、内存超线、服务停，都收掉

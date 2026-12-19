@@ -163,8 +163,9 @@
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
-- 6.5.0（2026-12-19）按 CHANGELOG 6.5.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：
+- 6.5.0（2026-12-20）按 CHANGELOG 6.5.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：
   - 主人私聊 `agy` ACP 常驻进程复用（perf65-keep，PR #364）：`agy-acp` 新增 `--keepalive` 多轮循环与每轮状态/配置复查，`bridge_keep` 扩展支持 `cwd`/`term_first`/`extra_sig`/`feed` 与按程序禁用期；主人私聊 `agy` ACP 连续对话复用同一常驻进程（`reuse=1`），消除每轮冷起握手与 `initialize` 开销；`/new`、`/model`、超时、异常与工作区篡改即时收掉旧进程，跨会话（群聊或只读 `/status`、`/model`）绝不误关主人粘性私聊的常驻进程；`chat_keepalive_min: 0` 时回落一次性冷起续接。
+  - 真实 agy 僵尸子进程常驻修复（trial650-fix）：`app/bridge_keep.py` 的 `_under()` 过滤已退出僵尸/死亡子进程（`Z`/`X` 状态），修复真实 `agy acp` 留下僵尸子进程导致常驻进程被误判有残留而每轮关闭的问题；真机验证连续轮次 `reuse=1`、`init=0ms`。
   - 内置护栏统一进程内缓存执行（perf65-hook，PR #363）：`app/hooks/agent_hook.py` 对全部内置白名单护栏脚本采用 stat 缓存 `compile()` + 干净命名空间 `exec()`，提供 `run_inproc(..., lock=None)` 入口与 `YB_HOOK_INPROC=0` 强制子进程回退开关；实测整条护栏链从 ~281ms 降至 ~6.9ms（提速 ~41×），7 天 11,418 条真实调用重放 0 新增拦截；`device_guard.py` 改为 `sys.exit(2)` 且非主线程跳过 `SIGALRM`、主线程恢复外层定时。
   - 飞书并发按流网关与低延迟推流（perf65-feishu，PR #363）：`feishu_gateway` 按 `stream_id` 串行、跨命令并发，私聊 `history` 支持 `since_ids`/`since_ts` 内存连续性判断；首块文本合并进 `stream_start` 一次开卡、增量单后台线程最新优先合并推送；`sender_name` 优先经网关 `contact_get`（失败无损回落 `lark-cli`）；主应用 `ws_ready` 后异步线程发送一次“飞书共享网关已恢复”私聊（发送成功再清记事）；非 Claude 主控 `/status` 改为温和正面的“会话整理：由引擎自动管理上下文，定时压缩会自动跳过，无需手动压缩”。
   - 企微真实流式分片回复（perf65-wecom，PR #363）：`wecom_gateway.mjs` 与 `app/channels/wecom.py` 接入 `stream_reply` 真流式分片推送（默认开启，可经 `channels.wecom.stream_reply: false` 退回一次性回复），超 6 分钟流式会话过期（846608）自动补推最终全文至原会话不丢字。
