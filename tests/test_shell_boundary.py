@@ -449,10 +449,16 @@ class WhitelistAndCleanEnv(Base):
             ("ENV", "/tmp/evil.sh", ""),
             ("PYTHONPATH", "/tmp/evil-py", ""),
             ("PROMPT_COMMAND", "echo evil", ""),
-            ("PATH", "/custom-bin:/usr/bin", "/custom-bin:/usr/bin"),
+            ("GIT_EDITOR", "evil-editor", ""),
+            ("GIT_SEQUENCE_EDITOR", "evil-editor", ""),
+            ("GIT_EXTERNAL_DIFF", "/tmp/evil-diff", ""),
+            ("GIT_CONFIG", "/tmp/evil-gitconfig", ""),
+            ("BASH_FUNC_git%%", "() { /tmp/evil; }", ""),
+            ("FCB_OWNER", "1", ""),
+            ("PATH", "/custom-bin:/usr/bin", ""),
             ("LANG", "C.UTF-8", "C.UTF-8"),
             ("TERM", "xterm", "xterm"),
-            ("FCB_TASK_ID", str(task["id"]), str(task["id"])),
+            ("FCB_TASK_ID", str(task["id"]), ""),
         ]
         raw_env = {k: v for k, v, _want in rows}
         raw_env["HOME"] = str(self.e.home)

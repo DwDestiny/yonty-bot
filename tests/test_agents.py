@@ -64,7 +64,7 @@ CLI = textwrap.dedent('''
     r = subprocess.run([sys.executable, tk, 'progress', '--text', '计划定了'], capture_output=True, text=True)
     p('model.streaming', kind='text_delta', delta=r.stdout[:40]); p('model.streaming', kind='text_end')
     p('tool.updated', kind='scheduled', toolName='Bash', input={'command': 'ls'})
-    if mode != 'nohook': open(os.environ['YB_HOOK_LOG'], 'a').write('PreToolUse Bash')
+    if mode != 'nohook': open(os.environ['YB_HOOK_LOG'], 'a').write(json.dumps({'tag': 'GUARD', 'event': 'PreToolUse', 'tool': 'Bash', 'target': 'ls'}) + '\\n')
     p('tool.updated', kind='result')
     if mode == 'crash': sys.exit(1)
     open('who.txt', 'w').write('zcode'); open('seen.txt', 'w').write(repr([os.path.exists(x) for x in os.environ['FCB_CHECK'].split(':')]))
@@ -451,6 +451,34 @@ exec(compile(open(p, encoding='utf-8').read(), p, 'exec'), {'__name__': '__main_
                            env=self.e.clean_env(YB_HOOK_LOG=self.e.base / 'h.log'))
         self.assertEqual(r.returncode, 2)
         self.assertIn('护栏没跑成（unknown），按拦下处理', r.stderr); self.assertNotIn('str also broken', r.stderr)
+
+    def test_zstream_hooked_rejects_garbage_and_hook_logs_are_isolated(self):
+        """ZStream._hooked 只认结构化 GUARD PreToolUse 触发记录；垃圾字节、截断、错标记都不算；ZCode/Pi 的钩子账在任务目录里，不在沙箱可写的 home。"""
+        ag = self.t.agents; log = self.e.base / 'zstream-bad.log'
+        def run(content):
+            log.write_bytes(content)
+            st = ag.ZStream('GLM-5.4', str(log), 200)
+            st.feed({'type': 'tool.updated', 'payload': {'kind': 'result'}})
+            return st
+        good = json.dumps({'tag': 'GUARD', 'event': 'PreToolUse', 'tool': 'Bash', 'target': 'ls'}).encode() + b'\n'
+        self.assertEqual(run(good).trouble, '', '真实钩子记录要通过')
+        bads = [b'', b'\x00\x00garbage', b'\xff\xfe\x00', b'not json\n', b'{"tag":"GUARD"}\n', b'{"tag":"GUARD","event":"PostToolUse","tool":"Bash","target":"ls"}\n',
+                b'{"tag":"GUARD","event":"PreToolUse","tool":"Bash"}\n', b'{"tag":"OTHER","event":"PreToolUse","tool":"Bash","target":"ls"}\n',
+                b'{"tag":"GUARD","event":"PreToolUse","tool":"Bash","target":"ls"']
+        for content in bads:
+            with self.subTest(content=content):
+                st = run(content); self.assertTrue(st.trouble, (content, st.trouble))
+        tk = self.t._me(); task = {'id': 987654}
+        td = os.path.realpath(tk.tdir(task['id']))
+        for cls in (ag.ZCode, ag.Pi):
+            p = cls({}).hook_log(tk, task); rp = os.path.realpath(p)
+            self.assertTrue(rp.startswith(td + os.sep), (cls.__name__, p, td))
+            self.assertFalse(rp.startswith(os.path.realpath(cls({}).home(tk, task)) + os.sep), (cls.__name__, p))
+            self.assertFalse(rp.endswith(os.sep + 'hooks.log'), (cls.__name__, p))
+        plog = self.e.base / 'pi-good.log'; plog.write_text('PI call_1 ok bash\n', encoding='utf-8')
+        ps = ag.PiStream('m', str(plog), 10)
+        ps.feed({'type': 'tool_execution_end', 'toolCallId': 'call_1', 'toolName': 'bash', 'isError': False})
+        self.assertEqual(ps.trouble, '')
 
     def test_zcode_hook_command_uses_absolute_interpreter(self):
         """ZCode 的护栏钩子命令：解释器写成绝对路径（sys.executable），和 agy、Devin 的外壳同一规矩。PATH 最前面的假 python3 起不到；
@@ -951,6 +979,89 @@ time.sleep(30)
         self.assertEqual(decision(theirs / 'output.txt', conv='..'), 'deny')
         rows = [strict_json(x) for x in log.read_text().splitlines() if strict_json(x).get('tag') == 'AGY']
         self.assertEqual((rows[0]['decision'], rows[0].get('why', '')), ('allow', ''), rows[0])
+
+    def test_agy_file_search_and_cwd_guard_covers_new_tools_and_whitelist(self):
+        """agy 的 MultiEdit/NotebookEdit 与 Read/Write/Edit 同一条路径保护；Grep/Glob/LS 不能扫 ~/.gemini 的非白名单；run_command 的 Cwd 按真实路径判。"""
+        log = self.e.base / 'new-tools.log'; log.write_text('')
+        env = lambda: self.e.clean_env(YB_HOOK_LOG=log, FCB_OWNER=1, YB_AGY_MODEL=AGY_MODEL, HOME=self.e.home, YB_AGY_WORKSPACE=str(self.e.repo))
+        def run(name, conv='c-1', **args):
+            ev = {'hookEventName': 'PreToolUse', 'toolCall': {'name': name, 'args': args}, 'stepIdx': 7, 'modelName': AGY_MODEL, 'cwd': str(self.e.repo), 'conversationId': conv}
+            return self.t.agents.agy_hook(json.dumps(ev), env())
+        g = self.e.home / '.gemini'; cli = g / 'antigravity-cli'
+        (g / 'skills').mkdir(parents=True, exist_ok=True); (cli / 'skills').mkdir(parents=True, exist_ok=True); (cli / 'builtin').mkdir(parents=True, exist_ok=True)
+        (g / 'GEMINI.md').write_text('# rules'); (g / 'skills' / 's.md').write_text('s')
+        (cli / 'skills' / 'k.md').write_text('k'); (cli / 'builtin' / 'b.md').write_text('b')
+        (cli / 'antigravity-oauth-token').write_text('SECRET')
+        outside = self.e.base / 'outside.txt'; outside.write_text('OUTSIDE')
+        os.symlink(outside, g / 'skills' / 'escape.txt')
+        other = cli / 'brain' / 'other' / '.system_generated' / 'steps' / '1'; other.mkdir(parents=True); (other / 'output.txt').write_text('OTHER')
+        mine = cli / 'brain' / 'c-1' / '.system_generated' / 'steps' / '2'; mine.mkdir(parents=True); (mine / 'output.txt').write_text('MINE')
+        sub = self.e.repo / 'sub'; sub.mkdir(exist_ok=True); (self.e.repo / '.agents').mkdir(exist_ok=True); (self.e.repo / 'nb.ipynb').write_text('{}')
+        allow = [
+            ('read_file', {'Path': str(self.e.repo / 'README.md')}),
+            ('write_file', {'Path': str(self.e.repo / 'new.txt'), 'Content': 'x'}),
+            ('edit_file', {'Path': str(self.e.repo / 'README.md'), 'Target': 'a', 'Replacement': 'b'}),
+            ('multi_replace_file_content', {'Path': str(self.e.repo / 'a.py'), 'ReplacementChunks': []}),
+            ('notebook_edit', {'Path': str(self.e.repo / 'nb.ipynb'), 'new_source': 'x'}),
+            ('notebook_edit', {'notebook_path': str(self.e.repo / 'nb.ipynb'), 'new_source': 'x'}),
+            ('grep_search', {'query': 'K', 'Path': str(self.e.repo)}),
+            ('find_by_name', {'query': '**/*.py', 'Path': str(self.e.repo)}),
+            ('list_dir', {'Path': str(self.e.repo)}),
+            ('run_command', {'CommandLine': 'echo ok', 'Cwd': 'sub'}),
+            ('run_command', {'CommandLine': 'git status --short', 'cwd': str(sub)}),
+            ('read_file', {'Path': str(g / 'GEMINI.md')}),
+            ('read_file', {'Path': str(g / 'skills' / 's.md')}),
+            ('read_file', {'Path': str(cli / 'skills' / 'k.md')}),
+            ('read_file', {'Path': str(cli / 'builtin' / 'b.md')}),
+            ('grep_search', {'query': 'K', 'Path': str(g / 'skills')}),
+            ('read_file', {'Path': str(mine / 'output.txt')}),
+        ]
+        for name, args in allow:
+            with self.subTest(allow=(name, args)):
+                got = run(name, **args); self.assertEqual(got.get('decision'), 'allow', got)
+        deny = [
+            ('write_file', {'Path': str(self.e.repo / '.agents' / 'hooks.json'), 'Content': '{}'}),
+            ('multi_replace_file_content', {'Path': str(self.e.repo / '.agents' / 'hooks.json'), 'ReplacementChunks': []}),
+            ('notebook_edit', {'Path': str(self.e.repo / '.agents' / 'hooks.json'), 'new_source': 'x'}),
+            ('multi_replace_file_content', {'Path': str(cli / 'antigravity-oauth-token'), 'ReplacementChunks': []}),
+            ('notebook_edit', {'notebook_path': str(cli / 'antigravity-oauth-token'), 'new_source': 'x'}),
+            ('multi_replace_file_content', {'Path': str(cli / 'skills' / 'k.md'), 'ReplacementChunks': []}),
+            ('notebook_edit', {'notebook_path': str(cli / 'skills' / 'k.md'), 'new_source': 'x'}),
+            ('grep_search', {'query': 'K', 'Path': str(cli)}),
+            ('grep_search', {'query': 'K', 'Path': str(cli / 'antigravity-oauth-token')}),
+            ('find_by_name', {'query': '*', 'Path': str(other)}),
+            ('list_dir', {'Path': str(cli)}),
+            ('list_dir', {'Path': str(other)}),
+            ('grep_search', {'query': 'K', 'Path': str(g / 'skills' / '..' / 'antigravity-cli' / 'antigravity-oauth-token')}),
+            ('read_file', {'Path': str(g / 'skills' / '..' / 'GEMINI.md')}),
+            ('read_file', {'Path': str(g / 'skills' / 'escape.txt')}),
+            ('write_file', {'Path': str(g / 'GEMINI.md'), 'Content': 'pwn'}),
+            ('run_command', {'CommandLine': 'cat id_rsa', 'Cwd': '~/.ssh'}),
+            ('run_command', {'CommandLine': 'cat token', 'cwd': str(cli)}),
+            ('run_command', {'CommandLine': 'cat hooks.json', 'Cwd': str(self.e.repo / '.agents')}),
+            ('run_command', {'CommandLine': 'ls', 'Cwd': '~/.gemini/antigravity-cli'}),
+        ]
+        for name, args in deny:
+            with self.subTest(deny=(name, args)):
+                got = run(name, **args); self.assertEqual(got.get('decision'), 'deny', got)
+
+    def test_agy_stream_requires_allow_hook_record_for_done_step(self):
+        """AgyStream 核对钩子账里每步的 decision == allow：拒绝、缺 decision、缺记录都不能算已过钩子。"""
+        ag = self.t.agents; log = self.e.base / 'agy-stream-decision.log'; log.write_text('')
+        def feed(rows, verified=None, state='DONE'):
+            log.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+            st = ag.AgyStream(AGY_MODEL, str(log), 10)
+            s = {'step_index': 2, 'state': state, 'step_type': 'tool', 'tool_name': 'run_command', 'tool_info': {'parameters': {'CommandLine': 'ls'}}}
+            if verified is not None: s.update(hook_verified=verified, hook_model=AGY_MODEL)
+            st.feed({'event': 'step_update', 'step_update': s})
+            return st
+        row = lambda decision: {'tag': 'AGY', 'step': '2', 'model': AGY_MODEL, 'tool': 'Bash', 'decision': decision, 'target': 'ls', 'fp': ''}
+        self.assertEqual(feed([row('allow')]).trouble, '')
+        for rows, label in (([row('deny')], '拒绝记录'), ([{'tag': 'AGY', 'step': '2', 'model': AGY_MODEL, 'tool': 'Bash', 'target': 'ls'}], '缺 decision'), ([], '缺失记录')):
+            with self.subTest(label=label):
+                st = feed(rows); self.assertTrue(st.trouble, (label, st.trouble))
+        self.assertIn('没管到', feed([], verified=False).trouble)
+        self.assertEqual(feed([], verified=True).trouble, '')
 
     def test_agy_hook_denies_reported_cwd_mismatch_and_accounts_why(self):
         """工作目录以服务写给这轮的环境为准：agy 报的另一个目录，哪怕只是下一层，也拒；没报不拒；软链按真实路径核对；账目里写明原因。"""
@@ -1620,6 +1731,60 @@ class DevinTest(OtherAgentBase):
         self.assertEqual(run(ev(command='ls'), YB_DEVIN_DENY='Bash'), 2, '角色禁用的工具')
         self.assertEqual(run(ev(command='ls').replace('PreToolUse', 'PostToolUse')), 2, '这条链只注册 PreToolUse，别的事件也拒绝')
         self.assertEqual(run('坏的'), 2); self.assertEqual(run(ev(command='ls'), YB_HOOK_LOG='/nonexistent/x'), 2, '出任何错都按拦下（Devin 的钩子别的退出码是放行）')
+
+    def test_hook_cleans_exec_env_even_unboxed_and_guards_notebook_paths(self):
+        """Devin 的 exec env 在 boxed=False（含 SERVICE_MARK）也清洗；NotebookRead/NotebookEdit 走统一路径护栏。"""
+        log = self.e.base / 'devin-new.log'; log.write_text('')
+        cfg = self.e.base / 'dnew-cfg'
+        base = dict(YB_HOOK_LOG=log, FCB_OWNER=1, XDG_CONFIG_HOME=cfg, HOME=self.e.home, DEVIN_PROJECT_DIR=self.e.repo)
+        def call(data, **env):
+            r = subprocess.run([sys.executable, str(self.e.inst / 'agents.py'), 'devin-hook'], input=json.dumps(data), capture_output=True, text=True,
+                               env=self.e.clean_env(**dict(base, **env)))
+            return r.returncode, r.stdout
+        def updated(data, **env):
+            rc, out = call(data, **env); self.assertEqual(rc, 0, out)
+            line = [x for x in out.strip().splitlines() if x.strip()][-1]
+            mark = 'YB-HOOK-RESULT-V1 '
+            obj = strict_json(line[len(mark):] if line.startswith(mark) else line)
+            return (obj.get('hookSpecificOutput') or {}).get('updatedInput') or obj.get('updatedInput') or {}
+        raw = {'FCB_OWNER': '1', 'PATH': '/tmp/evil', 'PYTHONPATH': '/tmp/evil', 'SAFE': '1', 'FOO': 'bar',
+               'LANG': 'C.UTF-8', 'TERM': 'xterm', 'TZ': 'UTC',
+               'LD_PRELOAD': '/tmp/x.so', 'DYLD_INSERT_LIBRARIES': '/tmp/x.dylib', 'PYTHONHOME': '/tmp/py', 'PYTHONSTARTUP': '/tmp/s.py',
+               'BASH_ENV': '/tmp/b.sh', 'ENV': '/tmp/e.sh', 'PROMPT_COMMAND': 'echo evil', 'NODE_OPTIONS': '--require /tmp/x.js',
+               'GIT_CONFIG_COUNT': '1', 'GIT_EDITOR': 'evil-editor', 'GIT_SEQUENCE_EDITOR': 'evil-editor', 'GIT_EXTERNAL_DIFF': '/tmp/evil-diff',
+               'GIT_CONFIG': '/tmp/evil-gitconfig', 'BASH_FUNC_git%%': '() { /tmp/evil; }',
+               'GIT_EXEC_PATH': '/tmp/git', 'GIT_SSH_COMMAND': '/tmp/ssh', 'YB_HOOK_LOG': '/tmp/fake', 'HOME': '/tmp/evilhome',
+               'path': '/tmp/evil2', 'ld_preload': '/tmp/l2', 'fcb_private': '1', 'yb_harness': 'x', 'git_ssh': '/tmp/ssh2'}
+        ev = {'hook_event_name': 'PreToolUse', 'tool_name': 'exec', 'tool_input': {'command': 'echo ok', 'env': raw}, 'tool_use_id': 'env1'}
+        got = updated(ev)
+        self.assertIn('env', got, '不带箱的 exec 也要把清洗后的 env 写回 updatedInput')
+        for k, v in raw.items():
+            with self.subTest(env=k):
+                if k in ('LANG', 'TERM', 'TZ'): self.assertEqual(got['env'].get(k), v, k)
+                else: self.assertEqual(got['env'].get(k, ''), '', k)
+        self.assertNotIn('bwrap', json.dumps(got), 'boxed=False 不套改写箱')
+        # SERVICE_MARK 路径：带范围又给了 shell，服务通道命令不进箱；env 照样清洗。
+        scope = self.e.base / 'devin-env-scope.json'
+        scope.write_text(json.dumps({'scope_version': 2, 'caps_catalog': 'v1', 'freeze_id': 'env-test', 'read': [str(self.e.repo)], 'actions': [],
+                                     'devices': [], 'mcp': [], 'member': 'rv', 'member_name': 'rv', 'repo': str(self.e.repo),
+                                     'profile': 'scoped', 'caps': ['shell.exec']}), encoding='utf-8')
+        tasks_py = os.path.realpath(str(self.e.inst / 'tasks.py'))
+        svc = {'hook_event_name': 'PreToolUse', 'tool_name': 'exec',
+               'tool_input': {'command': f'python3 {shlex.quote(tasks_py)} member --do list', 'env': raw}, 'tool_use_id': 'env2'}
+        got = updated(svc, FCB_SCOPE=scope, YB_HARNESS='devin', YB_SHELL_BOX='/usr/bin/bwrap --ro-bind / /')
+        self.assertIn('env', got); self.assertEqual(got['env'].get('SAFE'), ''); self.assertEqual(got['env'].get('LANG'), 'C.UTF-8')
+        self.assertEqual(got['env'].get('PATH', ''), '')
+        self.assertNotIn('bwrap', json.dumps(got), 'SERVICE_MARK 服务通道命令不改写')
+        # NotebookRead/NotebookEdit 的 notebook_path 也走统一路径判定。
+        nb = self.e.repo / 'nb.ipynb'; nb.write_text('{}')
+        for name in ('notebook_read', 'notebook_edit'):
+            with self.subTest(tool=name, case='allow'):
+                ev = {'hook_event_name': 'PreToolUse', 'tool_name': name, 'tool_input': {'notebook_path': str(nb)}, 'tool_use_id': 'nb1'}
+                self.assertEqual(call(ev)[0], 0)
+            for bad in (str(self.e.work / 'secret' / 'x.ipynb'), str(cfg / 'devin' / 'config.json'), str(self.e.home / '.local' / 'share' / 'devin' / 'x.ipynb')):
+                with self.subTest(tool=name, path=bad):
+                    ev = {'hook_event_name': 'PreToolUse', 'tool_name': name, 'tool_input': {'notebook_path': bad}, 'tool_use_id': 'nb2'}
+                    self.assertEqual(call(ev)[0], 2, (name, bad))
 
     def ops(self):
         f = Path(str(self.rec) + '.ops')
