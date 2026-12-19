@@ -57,13 +57,12 @@ def _probe_shell_text(text):
     return text
 
 def _base64_mentions_lark(text):
-    """命令里藏着的 base64 字面量解出来含 lark-cli 时也算提到，免得用编码绕过管道收口。"""
+    """命令里藏着的 base64 字面量解出来含 lark-cli 时也算提到，免得用编码绕过管道收口。
+    先按 base64 字符集和长度筛掉不可能是合法编码的片段，再解码，不靠吞异常跳过。"""
     for m in re.finditer(r"[A-Za-z0-9+/]{8,}={0,2}", str(text or "")):
-        tok = m.group(0)
-        try:
-            decoded = base64.b64decode(tok + "=" * (-len(tok) % 4), validate=True).decode("utf-8", "ignore")
-        except Exception:
-            continue
+        core = m.group(0).rstrip("=")
+        if len(core) % 4 == 1: continue   # 不是任何合法 base64 编码的长度
+        decoded = base64.b64decode(core + "=" * (-len(core) % 4), validate=True).decode("utf-8", "ignore")
         if "lark-cli" in decoded.lower(): return True
     return False
 
