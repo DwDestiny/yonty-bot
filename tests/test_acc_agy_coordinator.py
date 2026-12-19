@@ -161,6 +161,7 @@ class Base(TB.ProductThreadsCase):
         self.e = A.Inst(self)
         self.b, self.t = self.e.b, self.e.t
         self.b.stream_claude = self.e.real_stream   # 主人的聊天走真的调用链；只看假程序收到的调用
+        self.b.CHAT_KEEPALIVE_MIN = 0   # 6.5.0 主幕僚变更验收口径：agy ACP 接入常驻复用后，本夹具按每轮冷起验 session/resume 与 agy.mode，照 test_acc_ctrl_stream_card 关掉常驻
         self.fdir = Path(tempfile.mkdtemp(prefix='yb-fake-agyc-'))
         self.addCleanup(lambda: shutil.rmtree(self.fdir, ignore_errors=True))
         (self.fdir / 'agy.models').write_text(AGY_MODELS, encoding='utf-8')
