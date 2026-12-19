@@ -1,6 +1,6 @@
 # 外部事件和盯着的工作
 
-> 3.30.1 · 2026-12-07 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 外部服务（GitHub、X、你自己的转发器）可以把事件推给 Yonty Bot。服务验过签名，把事件交给你指定的任务接着办，这件事叫“盯着的工作”。本页讲怎么配来源和密钥、三种验法各要什么请求头、怎么用 Cloudflare Worker 转发 X 的事件、怎么挂盯着的工作，以及安全边界。代码在 `app/webhook.py`（验签、去重、限流、监听）和 `app/bridge.py` 的 `hook_handle`、`watch_fire`、`watch_command`。
 

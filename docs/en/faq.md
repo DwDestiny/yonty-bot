@@ -2,7 +2,7 @@
 
 [中文](../faq.md) | [English](faq.md)
 
-> 6.5.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 ## Getting started
 

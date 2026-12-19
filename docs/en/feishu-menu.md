@@ -2,7 +2,7 @@
 
 [中文](../feishu-menu.md) | [English](feishu-menu.md)
 
-> 5.0.0 · 2026-12-06 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 The shortcuts in Feishu are the custom menu at the bottom of the bot conversation. The menu has five items: Members, Projects, Todo, Tasks and More. One tap makes the bot reply with a card. Each person on the Members card has a “Talk” button.
 

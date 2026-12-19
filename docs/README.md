@@ -1,6 +1,6 @@
 # Yonty Bot 文档索引
 
-> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 **English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Thirteen docs have English versions under `en/` with the same filenames: quickstart, setup, usage, troubleshooting, members, schedules, wecom, feishu-menu, architecture, tasks, boundary, faq and comparison; start with [en/quickstart.md](en/quickstart.md). The remaining reference pages are written in Chinese. The English entry point is the [English README](../README.md).
 

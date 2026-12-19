@@ -2,7 +2,7 @@
 
 [中文](../tasks.md) | [English](tasks.md)
 
-> 6.5.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 When work is big (more than ten minutes, many files), the coordinator does not do it in the chat session. It dispatches a background task: the task runs in its own worktree and branch, and start, progress, questions and results go back to the owning chat. This English version summarizes the [Chinese reference](../tasks.md); commands, flags and config keys are unchanged.
 

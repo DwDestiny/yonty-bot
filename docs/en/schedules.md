@@ -2,7 +2,7 @@
 
 [中文](../schedules.md) | [English](schedules.md)
 
-> 3.29.0 · 2026-12-03 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 A schedule wakes a background task on a timetable. It runs once when due, and the result decides how the next run happens. Creation, permissions, inspection and stopping are all covered here.
 

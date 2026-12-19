@@ -2,7 +2,7 @@
 
 [中文](schedules.md) | [English](en/schedules.md)
 
-> 3.29.0 · 2026-12-03 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 定时任务按时间表叫醒一个后台任务，到点跑一次，跑完留下下次怎么跑。创建、权限、看和停都在这里。
 

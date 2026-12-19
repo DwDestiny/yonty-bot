@@ -1,6 +1,6 @@
 # config.json 字段
 
-> 5.5.0 · 2026-12-11 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 本页是配置键说明的唯一一份，列实例 `config.json` 的全部字段、含义和默认值。`app/config.example.json` 是上手样例（文件开头的 `_说明` 也指向本页），样例里的键都在本页有说明；两处不一致时以本页和代码为准。表后几节讲几个要多说几句的：`decide`、`webhook`、`retro.causes`，以及不在 `config.json` 里、但同样由主人管的实例文件 `prompts/`、`state/runtime.json` 和代码里的依赖清单 `app/deps.json`。
 

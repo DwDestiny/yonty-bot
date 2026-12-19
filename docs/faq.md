@@ -2,7 +2,7 @@
 
 [English](en/faq.md) | 中文
 
-> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 ## 上手
 

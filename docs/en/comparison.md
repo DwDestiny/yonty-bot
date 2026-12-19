@@ -2,7 +2,7 @@
 
 [中文](../comparison.md) | [English](comparison.md)
 
-> 6.5.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 This comparison only reflects READMEs and public notes read on 2026-11-25. A feature missing from a README does not mean the project lacks it. Read the other project's current docs and verify before choosing. Related projects:
 

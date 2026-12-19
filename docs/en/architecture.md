@@ -2,7 +2,7 @@
 
 [中文](../architecture.md) | [English](architecture.md)
 
-> 6.5.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 This page answers four questions: how the code is layered, how the team is organized (one job, one owner), how agents report and track progress, and how prompts, hooks and decisions are split by route. This English version summarizes the [Chinese reference](../architecture.md); commands and config keys are unchanged.
 

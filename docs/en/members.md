@@ -2,7 +2,7 @@
 
 [中文](../members.md) | [English](members.md)
 
-> 5.5.0 · 2026-12-11 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 In 4.0, “background tasks” became “team members”: long-running work is given to a named member. That member keeps its own sessions, permissions, schedules and external events, instead of splitting the work into a series of one-off tasks that do not know each other. This page is written for the owner and for people helping the owner configure it. The product notes read by agents are in `app/docs-agent/`; every session carries the overview page, and the rest is read with `tasks.py docs <topic>`.
 

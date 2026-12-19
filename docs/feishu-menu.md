@@ -2,7 +2,7 @@
 
 [中文](feishu-menu.md) | [English](en/feishu-menu.md)
 
-> 5.0.0 · 2026-12-06 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 飞书里的快捷入口是机器人底部的自定义菜单。菜单有五项：成员、项目、待办、任务、更多。点一下，机器人回一张卡片。成员卡片上每人有一个“对话”按钮。
 

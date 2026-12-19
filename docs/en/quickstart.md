@@ -2,7 +2,7 @@
 
 [中文](../quickstart.md) | [English](quickstart.md)
 
-> 6.1.0 · 2026-12-17 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 This page follows the shortest path: run the command-line setup wizard, connect the agents and the IM, generate an instance, receive a reply in a direct message, assign a lead to a new repository, and start one background task. Every step says what success looks like. Paths and names in the examples are examples; replace them with your own.
 
