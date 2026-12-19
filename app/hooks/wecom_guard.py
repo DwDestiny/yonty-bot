@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""PreToolUse 钩子：按发消息的人限制 wecom-cli（企业微信 CLI）。
+"""PreToolUse 钩子：按发消息的人限制企业微信 CLI。
 
 Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_OWNER（1 = 主人本人发的）
 Output: 违规时 exit 2，stderr 写原因（Claude 能看到）；否则 exit 0
-Pos:    机器人实例的硬限制，由 claude-settings.json 引用。不论是否启用企微渠道都挂上：本机装了 wecom-cli 并授权过，飞书里的会话也能调用它
+Pos:    机器人实例的硬限制，由 claude-settings.json 引用。不论是否启用企微渠道都挂上：本机装了企业微信 CLI 并授权过，飞书里的会话也能调用它
 规则:
-  wecom-cli 用的是“机器人代主人”的授权，能读主人的邮件、文档、日程、微盘。
+  企业微信 CLI 用的是“机器人代主人”的授权，能读主人的邮件、文档、日程、微盘。
   - 所有人：不能动授权（auth），不能以主人名义发 IM（message send）或发、回、转邮件（mail send/reply/forward）。
   - 主人本人发的：其余命令可用。
   - 其他人发的：只能用机器人发消息（message aibot）和查通讯录（contact）；读企微聊天记录（chat）按身份策略
@@ -62,8 +62,8 @@ _w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else Non
 _inline = getattr(_w, "inline_code_execution", None) if _w is not None else None
 if _inline is not None and (re.search(WECOM_CALL, raw_cmd, re.I) or re.search(WECOM_CALL, cmd, re.I)) and _inline(raw_cmd):
     block(T('护栏拦下。'))
-if not (re.search(WECOM_CALL, cmd, re.I) or "wecom-cli" in cmd.lower()
-        or ("wecom" in cmd.lower() and ("$" in cmd or "`" in cmd))):
+if not (re.search(WECOM_CALL, cmd, re.I)
+        or (_WECOM_ROOT.search(cmd) and ("$" in cmd or "`" in cmd))):
     sys.exit(0)
 if (_w is None or _w.indirect_shell(cmd, re.compile(WECOM_CALL, re.I))
         or _w.indirect_shell(cmd, _WECOM_ROOT, mode="head")
@@ -178,7 +178,7 @@ def _next_is_value(args, i):
     return low not in _SERVICES and low not in ("send", "reply", "forward", "list", "view", "show", "get", "search", "create", "delete")
 
 def _parse_wecom(args):
-    """从 wecom-cli 后面的词（引号已去掉）解析 (服务, 子命令)；跳过 flags 和它们带的值。
+    """从企业微信 CLI 后面的词（引号已去掉）解析 (服务, 子命令)；跳过 flags 和它们带的值。
     服务/子命令位置有命令替换、变量展开等动态写法时抛 ValueError（调用方失败关闭，绝不当空服务放行）。"""
     i, svc_i, svc = 0, None, ""
     while i < len(args):
@@ -187,7 +187,7 @@ def _parse_wecom(args):
             if a in _VALUE_OPTS: i += 2; continue
             if "=" in a or a in _BOOL_OPTS: i += 1; continue
             i += 2 if _next_is_value(args, i) else 1; continue
-        if _is_dynamic(a): raise ValueError("dynamic wecom service")
+        if _is_dynamic(a): raise ValueError("dynamic service")
         if a.lower() in _SERVICES:
             svc_i, svc = i, a.lower(); break
         i += 1
@@ -200,7 +200,7 @@ def _parse_wecom(args):
             if a in _VALUE_OPTS: j += 2; continue
             if "=" in a or a in _BOOL_OPTS: j += 1; continue
             j += 2 if _next_is_value(rest, j) else 1; continue
-        if _is_dynamic(a): raise ValueError("dynamic wecom subcommand")
+        if _is_dynamic(a): raise ValueError("dynamic subcommand")
         sub = a.lower(); break
     return svc, sub
 
