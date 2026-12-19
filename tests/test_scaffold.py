@@ -172,6 +172,39 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(g(o, 'rg -n wecom ~/work/app'), 0, '代码里出现 wecom 字样不拦')
         self.assertEqual(g(o, 'cat node_modules/@wecom/cli-linux-x64/bin/wecom mail'), 2)
 
+    def test_guard_wrapper_unwrapping_and_draft_final_value(self):
+        """wecom/git/lark 三家对 bash -c/sh -c/eval/sudo/env/xargs/stdbuf/busybox 的递归剥离；非主人合法命令不误拦；
+        gh --draft 按最终生效值判（任意 --draft=false/0/no/off 都拒绝）。"""
+        o, m = {'FCB_OWNER': '0'}, {'FCB_OWNER': '1'}
+        w = lambda env, c: self.bash('wecom_guard.py', env, c).returncode
+        for env in (o, m):
+            for cmd in ("wecom-cli auth show", "wecom-cli mail send", "bash -c 'wecom-cli mail send'",
+                        "sudo wecom-cli auth show", "env X=1 wecom-cli message send", "xargs wecom-cli mail reply",
+                        "stdbuf -o0 wecom-cli auth show", "busybox wecom-cli auth show"):
+                self.assertEqual(w(env, cmd), 2, (env, cmd))
+        self.assertEqual(w(o, "bash -c 'wecom-cli contact search x'"), 0)
+        self.assertEqual(w(o, "bash -c 'wecom-cli message aibot send --json {}'"), 0)
+        self.assertEqual(w(m, "wecom-cli -c mail auth show"), 2)
+        self.assertEqual(w(o, "echo $(wecom-cli auth show)"), 2)
+        self.assertEqual(w(m, "eval 'wecom-cli mail send'"), 2)
+        g = lambda env, c: self.bash('git_guard.py', env, c).returncode
+        for cmd in ("sudo git push --force origin main",):
+            self.assertEqual(g(m, cmd), 2, cmd)
+        for cmd in ("bash -c 'git push origin main'", "xargs git push origin main", "xargs git push --force origin main",
+                    "xargs gh pr merge 7", "bash -c 'git branch -D foo'", "eval 'git push --force origin main'",
+                    "sh -c 'git push origin main'", "stdbuf -o0 git push origin main", "busybox git push origin main"):
+            self.assertEqual(g(o, cmd), 2, cmd)
+        for cmd in ("gh pr create --draft --draft=false --title x", "gh pr create --draft=false --draft --title x",
+                    "gh pr create --draft=off --draft --title x", "gh pr create --draft=no --title x"):
+            self.assertEqual(g(o, cmd), 2, cmd)
+        self.assertEqual(g(o, "gh pr create --draft --title x"), 0)
+        self.assertEqual(g(o, "git push origin bot/feat-1"), 0)
+        l = lambda env, c: self.bash('lark_identity.py', env, c).returncode
+        self.assertEqual(l(o, "bash -c 'lark-cli calendar +agenda --as=bot'"), 0)
+        self.assertEqual(l(o, "sh -c 'lark-cli calendar +agenda --as bot'"), 0)
+        self.assertEqual(l(o, "bash -c 'lark-cli calendar +agenda'"), 2)
+        self.assertEqual(l(o, "bash -c 'lark-cli im +messages-send --as user --text \"--as bot\"'"), 2)
+
     def test_invalid_guard_regex_configs_fail_closed(self):
         """config.json 的护栏正则写错：钩子不当这条规则不存在，命令先拦下，stderr 写明哪项和怎么改。"""
         cfgp = self.inst / 'config.json'; orig = cfgp.read_text(encoding='utf-8')

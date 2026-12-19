@@ -496,24 +496,49 @@ def _has_bot_as(words):
         i += 1
     return False
 
-for words in segments:
+def _wrapper_script(words):
+    """bash/sh -c 的脚本文字、eval 的参数；不是这些 shell 包装返回空串。"""
+    w = _unwrap_command(words)
+    if not w: return ""
+    base = os.path.basename(w[0])
+    if base in ("bash", "sh", "dash"):
+        for j in range(1, len(w) - 1):
+            if re.fullmatch(r"-[A-Za-z]*c", w[j]):
+                k = j + 1 + (1 if w[j + 1] == "--" else 0)
+                if k < len(w): return w[k]
+    if base == "eval" and len(w) > 1: return " ".join(w[1:])
+    return ""
+
+def _check_words(words, depth=0):
+    if depth > 8:
+        block(T('这个场景只能用机器人身份。lark-cli 命令要显式加 --as bot，做不到的事请对方找主人。'))
     words = [x.replace(_ARITH_MARK, "") for x in words]
+    script = _wrapper_script(words)
+    if script:
+        try: inner = _shell_segments(_strip_heredocs(_lex_shell(script)))
+        except ValueError:
+            sys.stderr.write(i18n.tr(cfg.get("language", "zh"), "hook.bad_shell") + "\n"); sys.exit(2)
+        for w in inner: _check_words(w, depth + 1)
+        return
     seg = " ".join(words)
     if "lark-cli" not in seg:
-        continue
+        return
     if is_help(seg):   # 看帮助不算办事
-        continue
+        return
     if _has_bot_as(words):
-        continue
+        return
     if not cross_ok and IM_READ.search(seg):
         block(T('跨 IM 读取已关闭：企业微信里的会话不能用主人身份读飞书聊天记录。'))
     if mode == "user":
-        continue
+        return
     if mode == "user_no_speak":
         if IM_SPEAK.search(seg):
             block(T('不能以主人的名义在飞书发、改、撤消息。要发消息用 --as bot，或者请主人自己发。'))
-        continue
+        return
     if mode == "bot_read_im" and IM_READ.search(seg):
-        continue
+        return
     block(T('这个场景只能用机器人身份。lark-cli 命令要显式加 --as bot，做不到的事请对方找主人。'))
+
+for words in segments:
+    _check_words(words, 0)
 sys.exit(0)
