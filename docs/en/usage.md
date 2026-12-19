@@ -2,7 +2,7 @@
 
 [中文](../usage.md) | [English](usage.md)
 
-> 6.3.0 · 2026-12-19 · Maintained by: Yonty Bot contributors
+> 6.4.0 · 2026-12-19 · Maintained by: Yonty Bot contributors
 
 After installation, this page shows how to talk to the bot, what it does, and when it stops and waits for you. Each scenario has one line you can copy. Repository and person names in the examples are made up. If it is not installed yet, read [quickstart.md](quickstart.md) first.
 

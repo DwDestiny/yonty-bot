@@ -1,6 +1,6 @@
 # app/ · 目录说明（L2）
 
-> 6.3.0 · 2026-12-19 · 维护：Yonty Bot contributors
+> 6.4.0 · 2026-12-19 · 维护：Yonty Bot contributors
 
 `app/` 放运行代码和实例模板。层次见 [docs/architecture.md](../docs/architecture.md) 第 1 节；模块细节写文件头，加删改名后更新本表。
 
@@ -85,7 +85,7 @@
 | `channels/` | 渠道表、中立模型、能力表、渠道对象、假 IM 和传输；`feishu_gateway/` 共享网关源码和测试 |
 | `platforms/` | 代码平台表、中立模型、能力表、GitHub / Codeup 适配器、webhook 验签和云端克隆 |
 | `docs-agent/` | 给智能体读的说明和主题篇；`en/` 英文版；`recipes/` 菜谱 |
-| `texts/` | 按模块的 JSON 中英词表，i18n 合并进 TEXT，键重报错；`voice_styles.json` 是日常互动风格模板池 |
+| `texts/` | 拆分后的核心与按主题 JSON 中英词表（`core_*.json` 等），`i18n` 合并进 `TEXT`，键重报错；`voice_styles.json` 是日常互动风格模板池 |
 | `hooks/` | 护栏钩子，见下表 |
 | `roles/` | 角色模板（不含项目经理）；`en/` 英文版 |
 | `rules/` | 守则模板；`en/` 英文版 |
