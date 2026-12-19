@@ -2,7 +2,7 @@ Keep exactly the same infographic as the reference image: same layout, cards, ic
 Title: "Re-run check: “done” doesn't count".
 Top card: "The task says it is done" / "Nothing counts until the service looks".
 Red card: "The service runs the check itself" / "Edited acceptance tests fail it too".
-Left card: "Passed" / "Marked PASS" / "The manager reviews it".
+Left card: "Passed" / "Marked PASS" / "The project lead reviews it".
 Middle card: "Couldn't finish" / "Stopped, or blocked by a guard" / "No rework: BLOCKED".
 Right card, red title: "Failed" / "Sent back with the output" / "Twice at most by default".
 Bottom card, red title: "Still failing" / "Stronger model, if there is one" / "Otherwise BLOCKED".

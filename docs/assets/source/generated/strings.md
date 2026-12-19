@@ -1,6 +1,6 @@
 # 图上的字
 
-> 2026-11-26 · 维护：Yonty Bot contributors
+> 2026-12-19 · 维护：Yonty Bot contributors
 
 每张生成图上的字，按提示词里的顺序列出，数字徽章不单列。核对生成图时逐行对照；改图上的字，先改这里和 `prompts/` 里的提示词。
 
@@ -34,19 +34,19 @@
 2. 聊天里说一件事
 3. 你或者同事，在飞书、企业微信里说
 4. 主控接话
-5. 小事当场回答；大活聊清楚，转给项目经理
-6. 项目经理定版本
-7. 读代码、出方案，一个版本派一个负责人
+5. 小事当场回答；大活聊清楚，转给项目主负责人
+6. 项目主负责人拆活派工
+7. 读代码、定方案，一个版本派给对应成员
 8. 同事派的，等你批
 9. 你自己派的直接排队
-10. 负责人在后台从头做到尾
-11. 调研、写、自测，在自己的分支上建草稿合并请求
+10. 成员在后台从头做到尾
+11. 调研、写、自测，在独立分支建草稿合并请求
 12. 服务复跑验证命令
 13. 没过就在后台退回给任务改，不往群里发
 14. 评审
-15. 只读看改动；要改的退回同一个负责人
+15. 只读看改动；要改的退回同一个成员
 16. PASS 交回，合并由你决定
-17. 项目经理验收，主控告诉你结果和要你定的事
+17. 项目主负责人复核，主控告诉你结果和要你定的事
 18. 同事的活，主控也能直接派成单个任务：同样等你批，
 19. 由那个任务自己建草稿合并请求，再复跑验证。
 
@@ -56,84 +56,83 @@
 2. Someone asks in chat
 3. You or a teammate, in Feishu/Lark or WeCom
 4. The coordinator picks it up
-5. Quick answers now; big jobs are scoped, handed on
-6. The project manager plans
-7. Reads code, gives each version one lead
+5. Quick answers now; big jobs handed to the project lead
+6. The project lead scopes & dispatches
+7. Reads code, plans the version, assigns online members
 8. Teammate's job? You approve
 9. Your own jobs go straight into the queue
-10. One lead does the whole job
-11. Researches, writes, tests, opens a draft PR
+10. Workers finish in the background
+11. Research, code, self-test, open a draft PR on own branch
 12. The service re-runs the check
 13. Failures go back to the task, not to your chat
 14. Review
-15. Reads the diff; fixes go back to the lead
+15. Reads the diff; fixes go back to the same worker
 16. PASS comes back; merging is your call
-17. The manager reviews; the coordinator briefs you
-18. For a teammate, the coordinator may queue one task:
-19. you still approve it. It opens its own draft PR,
-20. then the check is re-run.
+17. The project lead reviews; the coordinator briefs you
+18. For a teammate, the coordinator may queue one task: you still approve it.
+19. It opens its own draft PR, then the check is re-run.
 
 ## `diagrams/layers.zh.webp`
 
-1. 主控、项目经理、负责人
+1. 主控、项目主负责人、后台成员
 2. 你和同事
-3. 在群里或私聊里说话
+3. 在飞书、企业微信群聊或私聊里说话
 4. 说事
 5. 结果
 6. 主控 · 每个聊天一个
-7. 答问题，做几分钟的小改动
-8. 记住你的决定，大活转出去
+7. 日常拌嘴，故障切战斗脸；答问题、做小改动
+8. 记住你的决定，大活转给项目主负责人
 9. 转交
 10. 完成、问题
-11. 项目经理 · 每个项目按聊天分开
-12. 读代码、定版本、派负责人、验收
-13. 不写代码
+11. 项目主负责人 · 成员档案
+12. 读代码、拆活、调度线上成员、复核验收
+13. 会话可换，档案常在，不自己写代码
 14. 派活
-15. 回报、提问
-16. 后台任务 · 各有各的分支
-17. 负责人
-18. 一个版本做到底
-19. 自己建合并请求
+15. 汇报、提问
+16. 后台任务 · 多引擎独立分支
+17. 执行成员
+18. 多引擎 CLI 都能接
+19. 各有分支，自己建合并请求
 20. 独立检查
-21. 扫描、装机这类
+21. 扫描、实机验证
 22. 跟写的人分开
-23. 评审
+23. 只读评审
 24. 只看改动
 25. 只提意见
 26. 红虚线：要授权、花钱、定方向时，任务直接问你
 27. 服务是普通程序，不是模型
-28. 它负责认身份、排队、跑验证和停工
+28. 负责认身份、进程内护栏、排队、复跑验证和停工
 
 ## `diagrams/layers.en.webp`
 
-1. Who does what
+1. Coordinator, Project Lead, Background Workers
 2. You and your teammates
-3. In a group or a direct message
+3. Chat in Feishu/Lark or WeCom — DMs or group chats
 4. request
 5. result
 6. Coordinator · one per chat
-7. Answers questions, makes few-minute edits
-8. Remembers decisions, hands big jobs on
+7. Playful in daily chat, crisp in crises; quick edits
+8. Remembers decisions, hands big jobs to the Lead
 9. handover
 10. done / problem
-11. Project manager · per project and chat
-12. Plans each version, assigns one lead
-13. Reviews; writes no code
-14. task
+11. Project Lead · member roster
+12. Reads code, scopes work, dispatches agents, reviews
+13. Sessions rotate, dossier stays; writes no code
+14. dispatch
 15. report / question
-16. Background tasks · each on its own branch
-17. Lead
-18. Does the whole version
-19. Opens its own PR
+16. Background tasks · multi-engine branches
+17. Workers
+18. Any coding CLI
+19. Own branch & PR
 20. Checks
-21. Scans, installs
+21. Scans, live tests
 22. Kept separate
 23. Review
 24. Reads diffs
 25. Only comments
 26. Red dashes: approvals, spending and direction come straight to you
-27. The service is ordinary code, not a model
-28. It handles identity, queueing, checks and stops
+27. The service is ordinary code, not an LLM
+28. Handles identity, in-process guards, queueing, checks and stops
 
 ## `diagrams/gate.zh.webp`
 
@@ -144,7 +143,7 @@
 5. 独立验收的测试被改过，也算没过
 6. 过了
 7. 结论写 PASS
-8. 交给项目经理验收
+8. 交给项目主负责人验收
 9. 没跑完
 10. 被叫停、被护栏拦了等
 11. 不返工，BLOCKED 上交
@@ -166,7 +165,7 @@
 5. Edited acceptance tests fail it too
 6. Passed
 7. Marked PASS
-8. The manager reviews it
+8. The project lead reviews it
 9. Couldn't finish
 10. Stopped, or blocked by a guard
 11. No rework: BLOCKED
@@ -184,53 +183,49 @@
 1. 权限边界：哪些拦得住，哪些拦不住
 2. 先认人
 3. 看飞书、企业微信给的账号，不看消息里怎么自称
-4. 钩子当场拦下（看命令和参数）
+4. 钩子当场拦下（进程内护栏，失败关闭）
 5. 以你的名义在飞书、企业微信发消息（默认设置）
 6. 不在你的私聊里，却要读你标成私密的目录
-7. 直接读代码平台凭据，直接绕过 git 钩子
-8. 同事的活：推 bot/ 以外的分支，合并，发版
-9. 推送的新增提交里有密钥：本机会话都查，你的也查
-10. 在登记过的设备上运行 claude
+7. 直接读代码平台凭据、改实例配置、绕过 git 钩子
+8. 用引号拆分、xargs、软链越界或损坏配置绕过：一律失败关闭
+9. 同事的活：推 bot/ 以外的分支，合并，发版
+10. 推送新增提交里的密钥，或在登记设备上运行 claude
 11. 要你批（服务卡着，不批不动）
 12. 同事派的任务，默认 24 小时没批就作废
 13. 批了也只按同事的权限跑
 14. 登记成“授权”类的动作
 15. 没有硬拦住（靠规矩，或者拦不全）
-16. 你派的任务不合并、不推主干、不发版，靠规矩；git 命令只拦强推和删除 main/master，外加密钥扫描
-17. 密钥扫描会漏报，出错放行；云端任务不过这道
-18. 写成脚本再执行，钩子看不出来
-19. 同事问话时能读到别处的聊天，不转述靠规矩
-20. 主干要在 GitHub 上开分支保护兜底
-21. 沙箱（定时运行用，普通 Claude 任务没有）
-22. 能写的：自己的工作树、发件箱、会话记录，加上你在配置里放开的目录
-23. 仍读得到本机的 Claude 登录凭据
-24. 仍读得到这个仓库的全部历史
-25. 网络没隔离：连得上本机端口和外网
+16. 你派的任务不合并、不推主干、不发版，靠规矩；git 钩子只拦强推和删主干，外加密钥扫描
+17. 密钥扫描会漏报；云端任务不过本地钩子
+18. 把命令写进自建脚本再执行，静态命令检查看不全
+19. 主干要在 GitHub 上开分支保护兜底
+20. 多引擎共用护栏与沙箱边界
+21. Claude / agy / Devin / Pi / ZCode 全走同一套进程内护栏
+22. 沙箱模式可写范围：自己的工作树、发件箱、会话记录与放开目录
+23. 默认仍读得到本机智能体登录态与仓库历史，网络未完全隔离
 
 ## `diagrams/boundary.en.webp`
 
 1. What is blocked, and what isn't
 2. First: who is asking?
 3. By Feishu or WeCom account, not by what they claim
-4. Blocked by hooks (they read commands)
+4. Blocked by hooks (in-process, fail-closed)
 5. Posting as you in Feishu or WeCom (default settings)
 6. Reading folders you marked private, outside your DM
-7. Reading code-host tokens; plainly skipping git hooks
-8. Teammates' jobs: non-bot/ pushes, merges, releases
-9. Secrets in new commits: local pushes, yours too
-10. Running claude on a registered device
+7. Reading code-host tokens, editing config, skipping git hooks
+8. Quote-splitting, xargs, symlink escape or corrupt config: fail-closed
+9. Teammates' jobs: non-bot/ pushes, merges, releases
+10. Secrets in new commits, or running claude on registered devices
 11. Held until you approve
 12. Teammates' tasks; unapproved ones lapse in 24 hours
 13. Once approved, they still run with teammate rights
 14. Actions registered as needing authorization
 15. Not enforced, or only partly
-16. Your own tasks: not merging, pushing main or releasing is only a rule; git hooks only stop force-push or delete of main/master, plus the secret scan
-17. Secret scan misses some, fails open, skips cloud
-18. Writing a script and running it slips past hooks
-19. Not retelling other chats to a teammate is a rule
-20. Turn on GitHub branch protection as the backstop
-21. Sandbox (scheduled runs only, not normal Claude tasks)
-22. Writes only its worktree, outbox, session log and folders you allow
-23. Can still read this machine's Claude login
-24. Can still read the repository's full history
-25. Network is open: local ports and the internet
+16. Your own tasks: no merge, main push or release is a rule; git hooks block force-push/main delete plus secret scan
+17. Secret scan can miss edge cases; cloud runs skip local hooks
+18. Writing a custom script and executing it slips past static command checks
+19. Turn on GitHub branch protection as the backstop
+20. Shared multi-engine guards & sandbox
+21. Claude / agy / Devin / Pi / ZCode all run the same in-process hook chain
+22. Sandbox writes only its worktree, outbox, session log and allowed folders
+23. Can still read local agent logins and git history; network stays open
