@@ -1343,8 +1343,10 @@ def cut_heredocs(s):
 # 间接执行（护栏统一失败关闭）：受保护工具名出现时，命令里只要有这几种结构之一就走不动了。
 # 1) 可执行段的命令头是 $X/`…`/$(…) 这类展开（剥掉前置 KEY=VAL 和 env/sudo/xargs/stdbuf/busybox 等包装后）；
 # 2) 定义了 shell 函数（name(){ / function name）同时整条命令提到受保护工具名；
-# 3) 管道下游是不带 -c、从标准输入读脚本的 shell，上游段里出现受保护工具名。
-# 判法只有这一份：wecom_guard、git_guard、lark_identity 三家都经 indirect_shell 调。
+# 3) 管道下游是不带 -c、从标准输入读脚本的 shell，上游段里出现受保护工具名；
+# 4) 进程替换 `<(…)` 直接交给 shell / source / .（点命令）当脚本跑（解包后的命令头是它们）。
+# 判法只有这一份：wecom_guard、git_guard、lark_identity 三家都经 indirect_shell 调；
+# mode="all" 判全部结构，"head" 只判变量命令头（用于工具词根 + 动态命令头收口），"proc" 只判进程替换（用于词根 + 进程替换收口）。
 _IND_OPS = ("<<<", "<<-", "&>>", "||", "|&", "&&", "<<", ">>", ">&", "<&", "<>", ">|", "&>", ";", "\n", "|", "&", "(", ")", "{", "}", "<", ">")
 _IND_REDIRS = frozenset(("<<<", "<<-", "<<", "&>>", "&>", ">>", ">", "<", ">&", "<&", "<>", ">|"))
 _IND_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -1515,6 +1517,23 @@ def _ind_strip(words):
     return w
 
 
+def _ind_proc_sub_shell(toks):
+    """命令里的进程替换 `<(…)` 是不是直接交给了 shell / source / . 当脚本跑：从 <( 往前找同一条命令的命令头（剥掉赋值、包装）。"""
+    for i in range(len(toks) - 1):
+        if toks[i] != ("o", "<") or toks[i + 1] != ("o", "("): continue
+        words = []
+        for kind, val in reversed(toks[:i]):
+            if kind == "o" and val in _IND_CTRL: break
+            if kind == "o" and val in _IND_REDIRS: continue
+            if kind == "w": words.append(val)
+        words.reverse()
+        argv = _ind_strip(words)
+        if not argv: continue
+        base = os.path.basename(argv[0])
+        if base in SHELL_NAMES or base in ("source", "."): return True
+    return False
+
+
 def _ind_pipelines(toks):
     """按命令分隔符和管道切：返回 [[段, …], …]，每个元素是一条管道（段是 token 列表）。"""
     groups, group, seg = [], [], []
@@ -1610,19 +1629,20 @@ def _ind_mentions(protected, text):
     return bool(pat.search(str(text or "")))
 
 
-def _ind_scan_indirect(text, protected, depth):
+def _ind_scan_indirect(text, protected, depth, mode="all"):
     if depth > 8: return True
     toks, subs = _ind_scan(text)
     for inner in subs:
-        if _ind_scan_indirect(inner, protected, depth + 1): return True
-    if _ind_has_function(toks): return True
+        if _ind_scan_indirect(inner, protected, depth + 1, mode): return True
+    if mode == "all" and _ind_has_function(toks): return True
+    if mode in ("all", "proc") and _ind_proc_sub_shell(toks): return True
     for group in _ind_pipelines(toks):
         for seg in group:
             argv = _ind_strip(_ind_seg_words(seg))
-            if argv and ("$" in argv[0] or "`" in argv[0]): return True
+            if mode in ("all", "head") and argv and ("$" in argv[0] or "`" in argv[0]): return True
             script = _ind_script(argv)
-            if script is not None and _ind_scan_indirect(script, protected, depth + 1): return True
-        if len(group) >= 2:
+            if script is not None and _ind_scan_indirect(script, protected, depth + 1, mode): return True
+        if mode == "all" and len(group) >= 2:
             upstream = ""
             for idx, seg in enumerate(group):
                 if idx and _ind_reads_stdin_shell(_ind_strip(_ind_seg_words(seg))) and _ind_mentions(protected, upstream): return True
@@ -1630,12 +1650,14 @@ def _ind_scan_indirect(text, protected, depth):
     return False
 
 
-def indirect_shell(cmd, protected):
-    """整条命令提到受保护工具名，且含三种间接执行结构之一（变量命令头、shell 函数包装、管道喂给 shell）时返回 True。
+def indirect_shell(cmd, protected, mode="all"):
+    """整条命令提到受保护工具名，且含受保护名称对应的间接执行结构时返回 True。
+    mode="all" 判全部结构（变量命令头、shell 函数包装、管道喂给 shell、进程替换喂给 shell/source/.）；
+    mode="head" 只判变量/命令替换命令头；mode="proc" 只判进程替换喂给 shell/source/.。
     protected 可以是正则/编译好的模式/判断函数；命令切不开（引号、替换没闭合）按命中处理（失败关闭）。"""
     text = str(cmd or "")
     if not _ind_mentions(protected, text): return False
-    try: return _ind_scan_indirect(text, protected, 0)
+    try: return _ind_scan_indirect(text, protected, 0, mode)
     except (ValueError, RecursionError): return True
 
 

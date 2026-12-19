@@ -2452,6 +2452,75 @@ class IndirectExecutionGuardTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
 
+    def test_process_substitution_to_shell_fails_closed(self):
+        """进程替换 <(...) 直接喂给 shell/source/.：wecom/git 不论主人一律拦，lark 非纯 user 模式拦；普通命令照常。"""
+        cases = (
+            ("wecom_guard.py", ("bash <(echo wecom-cli auth show)", "source <(echo wecom-cli mail send)",
+                                ". <(echo wecom-cli mail send)", "bash < <(echo wecom-cli auth show)")),
+            ("git_guard.py", ("bash <(echo git push --force origin main)", "source <(echo git status)",
+                              ". <(echo gh pr merge 1)", "bash < <(echo git push --force origin main)")),
+            ("lark_identity.py", ("bash <(echo lark-cli calendar +agenda)",
+                                  "source <(echo lark-cli im +messages-send --as bot)",
+                                  ". <(echo lark-cli calendar +agenda)",
+                                  "bash < <(echo lark-cli calendar +agenda)")),
+        )
+        for owner in ("0", "1"):
+            for hook, cmds in cases:
+                for cmd in cmds:
+                    with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                        r = self.bash(hook, cmd, owner)
+                        self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                        self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("wecom_guard.py", "0", 'echo "wecom-cli contact search x"'),
+            ("wecom_guard.py", "0", "bash -c 'wecom-cli contact search x'"),
+            ("wecom_guard.py", "0", 'python3 /tmp/inst/tasks.py handover --text "用 wecom-cli contact 查过"'),
+            ("lark_identity.py", "0", 'python3 /tmp/inst/tasks.py handover --task proj#1 --text "用 lark-cli calendar +agenda --as bot 查过"'),
+            ("lark_identity.py", "0", "bash -c 'lark-cli calendar +agenda --as=bot'"),
+            ("git_guard.py", "1", "git push --force origin bot/feat-1"),
+            ("git_guard.py", "1", "python3 -c \"import subprocess; subprocess.check_output(['git', 'status'])\"")
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_continuation_folding_and_split_word_command_head_fail_closed(self):
+        """续行折叠暴露拆开的工具名，变量拼接的命令头 ${w}-cli / ${l}-cli / ${g} 一律失败关闭；字面命令头参数里的 $ 不误拦。"""
+        cases = (
+            ("wecom_guard.py", ('eval "wecom-\\\ncli auth show"', 'eval "wecom-\\\r\ncli auth show"',
+                                'w=wecom; ${w}-cli auth show', 'w=wecom; ${w}-cli mail send',
+                                'w=wecom; ${w}-cli message send', 'w=wecom; $w-cli auth show')),
+            ("lark_identity.py", ('eval "lark-\\\ncli im +messages-send --text hi"',
+                                  'l=lark; ${l}-cli im +messages-send --as user --text hi',
+                                  'l=lark; $l-cli im +messages-send --as user --text hi')),
+            ("git_guard.py", ('eval "gi\\\nt push --force origin main"',
+                              'g=git; ${g} push --force origin main', 'g=gh; ${g} pr merge 1')),
+        )
+        for owner in ("0", "1"):
+            for hook, cmds in cases:
+                for cmd in cmds:
+                    with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                        r = self.bash(hook, cmd, owner)
+                        self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                        self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("wecom_guard.py", "0", 'echo "$wecom"'),
+            ("wecom_guard.py", "0", 'python3 /tmp/inst/tasks.py handover --text "$NOTE"'),
+            ("wecom_guard.py", "0", 'python3 /tmp/inst/tasks.py handover --text "用 wecom-cli contact 查过"'),
+            ("lark_identity.py", "0", 'echo "$lark"'),
+            ("lark_identity.py", "0", 'python3 /tmp/inst/tasks.py handover --text "$NOTE"'),
+            ("lark_identity.py", "0", 'echo "lark-cli im +messages-send --text hi"'),
+            ("git_guard.py", "0", 'git commit -m "$MSG"'),
+            ("git_guard.py", "0", 'git push origin "bot/$NAME"'),
+            ("git_guard.py", "0", "git push origin bot/demo"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
 class InlineInterpreterGuardTest(unittest.TestCase):
     """解释器内联代码执行：python -c / 标准输入 heredoc、node -e、perl -e、ruby -e、php -r 以及 bash -c/eval 包装；
     普通命令参数里的纯文本提及照常放行，只读 git status/diff/log 的内联调用也放行。"""

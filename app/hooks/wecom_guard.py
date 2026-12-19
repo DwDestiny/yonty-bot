@@ -38,8 +38,8 @@ def _config_read_failed(e):
     return "config.json unreadable: %s" % e
 
 data = json.load(sys.stdin)
-raw_cmd = (data.get("tool_input") or {}).get("command", "")
-cmd = _hook_failclosed.heredoc_free(raw_cmd)   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
+raw_cmd = str((data.get("tool_input") or {}).get("command", "") or "")
+cmd = re.sub(r"\\\r?\n", "", _hook_failclosed.heredoc_free(raw_cmd))   # 行末 heredoc 的正文不当命令判；续行折叠后露出拆开的工具名（如 wecom-\<换行>cli）
 _cp = os.environ.get("FCB_CONFIG")
 if _cp:
     try:
@@ -50,6 +50,7 @@ if _cp:
 else:
     cfg = {}
 WECOM_CALL = r"wecom-cli|@wecom/cli|cli-(linux|darwin|win32)-(x64|arm64)|\.config/wecom"   # 只认 wecom-cli 的各种调用写法，代码里出现 wecom 字样不算
+_WECOM_ROOT = re.compile(r"wecom", re.I)
 owner = os.environ.get("FCB_OWNER") == "1"
 cross_ok = cfg.get("cross_im_read", False) or os.environ.get("FCB_CHANNEL") == "wecom"
 others_read = cfg.get("identity", {}).get("others", "bot_read_im") == "bot_read_im"
@@ -59,11 +60,14 @@ def block(msg):
 
 _w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
 _inline = getattr(_w, "inline_code_execution", None) if _w is not None else None
-if _inline is not None and re.search(WECOM_CALL, raw_cmd, re.I) and _inline(raw_cmd):
+if _inline is not None and (re.search(WECOM_CALL, raw_cmd, re.I) or re.search(WECOM_CALL, cmd, re.I)) and _inline(raw_cmd):
     block(T('护栏拦下。'))
-if not re.search(WECOM_CALL, cmd, re.I):
+if not (re.search(WECOM_CALL, cmd, re.I) or "wecom-cli" in cmd.lower()
+        or ("wecom" in cmd.lower() and ("$" in cmd or "`" in cmd))):
     sys.exit(0)
-if _w is None or _w.indirect_shell(cmd, re.compile(WECOM_CALL, re.I)):
+if (_w is None or _w.indirect_shell(cmd, re.compile(WECOM_CALL, re.I))
+        or _w.indirect_shell(cmd, _WECOM_ROOT, mode="head")
+        or _w.indirect_shell(cmd, _WECOM_ROOT, mode="proc")):
     block(T('护栏拦下。'))
 
 def _shell_commands(text):

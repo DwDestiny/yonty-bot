@@ -45,8 +45,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import i18n
 
 def _probe_shell_text(text):
-    """提前退出用的粗还原：引号拼接、反斜杠续行和 ANSI-C 字符转义先化开；化出来像 lark-cli 才走完整 shell 扫描。"""
-    text = str(text or "").replace("\\\n", "")
+    """提前退出用的粗还原：引号拼接、反斜杠续行（含 CRLF）和 ANSI-C 字符转义先化开；化出来像 lark-cli 才走完整 shell 扫描。"""
+    text = re.sub(r"\\\r?\n", "", str(text or ""))
     text = re.sub(r"\$(?=')", "", text).replace("'", "").replace('"', "")
     simple = {"t": "\t", "n": "\n", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}
     text = re.sub(r"\\([tnrabfvEe])", lambda m: simple[m.group(1)], text)
@@ -59,7 +59,7 @@ def _probe_shell_text(text):
 
 data = json.load(sys.stdin)
 raw_cmd = (data.get("tool_input") or {}).get("command", "")
-cmd = _hook_failclosed.heredoc_free(raw_cmd)   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
+cmd = re.sub(r"\\\r?\n", "", _hook_failclosed.heredoc_free(raw_cmd))   # 行末 heredoc 的正文不当命令判；续行折叠后露出拆开的工具名
 _cp = os.environ.get("FCB_CONFIG")
 if _cp:
     try:
@@ -71,7 +71,9 @@ else:
     cfg = {}
 probe = _probe_shell_text(cmd)
 inline_raw = "lark-cli" in _probe_shell_text(raw_cmd) and _inline_code_interpreter(raw_cmd)
-if "lark-cli" not in probe and not ("lark" in probe.lower() and ("$(" in cmd or "`" in cmd)) and not inline_raw:
+if ("lark-cli" not in probe.lower()
+        and not ("lark" in probe.lower() and ("$" in cmd or "`" in cmd))
+        and not inline_raw):
     sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行和 ANSI-C 转义再决定要不要完整扫；动态拼出的目标也放进来判
 pol = cfg.get("identity", {})
 # 跨 IM 读取（config.json 的 cross_im_read）：关闭时，企微来的会话不能用主人身份读飞书聊天记录
@@ -92,9 +94,6 @@ def is_help(seg):
 
 def block(msg):
     sys.stderr.write(T('机器人规则：') + msg + "\n"); sys.exit(2)
-
-if mode != "user" and inline_raw:
-    block(T('护栏拦下。'))
 
 def no_event_consume():
     """同一个应用同时只能有一个长连接收事件：成员或任务自己 consume 会随机抢走 bot 网关/接收进程的事件。"""
@@ -541,11 +540,18 @@ def scans_event_consumer(cmd, depth=0):
     return False
 
 _w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
-if (mode != "user" or IM_SPEAK.search(cmd)) and (_w is None or _w.indirect_shell(cmd, lambda x: "lark-cli" in _probe_shell_text(x))):
-    block(T('护栏拦下。'))
-
 if scans_event_consumer(cmd):
-    sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)
+    sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)   # event consume 有专门回执：放在通用间接执行拦截前面
+
+if mode != "user" and inline_raw:
+    block(T('护栏拦下。'))
+if _w is None or _w.indirect_shell(cmd, r"lark", mode="head"):
+    block(T('护栏拦下。'))
+if (mode != "user" or IM_SPEAK.search(cmd)) and (
+        _w is None
+        or _w.indirect_shell(cmd, lambda x: "lark-cli" in _probe_shell_text(x))
+        or _w.indirect_shell(cmd, r"lark", mode="proc")):
+    block(T('护栏拦下。'))
 
 _LARK_VALUE_OPTS = frozenset(("--text", "--title", "--chat-id", "--message-id", "--user-id", "--open-id", "--union-id",
                               "--thread-id", "--content", "--json", "--data", "--body", "--file", "--path", "-q", "--query",
