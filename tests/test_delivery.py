@@ -341,5 +341,108 @@ class OriginKeyTest(V2Base):
         self.assertEqual(dl.origin_key({'origin': {'channel': 'fake', 'chat_id': 'g_7', 'chat_type': 'group', 'message_id': '', 'key': 'fake:grp:g_7'}}, tk), 'fake:grp:g_7')
 
 
+class DeliverySignatureTest(unittest.TestCase):
+    """sec64：投递载荷 MAC 覆盖身份/去向/正文，恒定时间校验；已送达的签名不能改回 new 再重放。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.tk = self.e.t._me(); self.dl = self.e.t.dl
+
+    def made(self, text='SIG-TEST'):
+        t = self.e.task()
+        self.dl.submit(self.tk, self.dl.task_sender(self.tk, t), '主控', '留言', text)
+        return [r for r in self.dl.load(self.tk) if r['text'] == text][-1]
+
+    def test_tampering_any_signed_field_is_rejected(self):
+        r = self.made()
+        self.assertTrue(self.dl.signed(r))
+        for k, v in (('text', 'EDITED'), ('full', 'EDITED'), ('kind', '授权'), ('to', {'to': '主人'}),
+                     ('from', dict(r['from'], id='attacker')), ('q', 999), ('need', True), ('hop', 9)):
+            with self.subTest(field=k):
+                self.assertFalse(self.dl.signed(dict(r, **{k: v})), f'改 {k} 后签名必须对不上')
+        self.assertFalse(self.dl.signed({'sig': 'x'}))
+        self.assertFalse(self.dl.signed(None))
+        self.assertFalse(self.dl.vouched_owner({'from': {'owner': True}}), '畸形记录不能崩、也不能算主人')
+
+    def test_numbered_request_is_signed_and_vouched_after_q_is_set(self):
+        """带编号 q=1 的权限请求：q 在 MAC_FIELDS 里，必须等 q 定稿后再签名，编号投递才算 bridge 自己写的、能带主人身份。"""
+        t = self.e.task(owner=True)
+        sender = self.dl.task_sender(self.tk, t)
+        self.assertTrue(sender['owner'])
+        self.dl.submit(self.tk, sender, '主人', '授权', 'Q-签名请求', need_reply=True)
+        rec = [r for r in self.dl.load(self.tk) if r['text'] == 'Q-签名请求'][-1]
+        self.assertEqual(rec.get('q'), 1)
+        self.assertTrue(self.dl.signed(rec), '带编号的请求签名必须有效')
+        self.assertTrue(self.dl.vouched_owner(rec), '主人任务发的带编号权限请求必须算主人身份')
+        self.assertFalse(self.dl.signed(dict(rec, q=2)), '改编号后签名必须失效')
+
+    def test_delivered_signature_cannot_be_replayed(self):
+        r = self.made('SIG-REPLAY')
+        self.dl.update(self.tk, r['id'], status='sent')
+        cur = self.dl.find(self.tk, r['id'])
+        self.assertIn(r['sig'], self.dl.USED, '送达后签名要记进已用集合')
+        self.assertFalse(self.dl.signed(cur), '送完的记录不能再当有效签名')
+        recs = self.dl.load(self.tk)
+        for x in recs:
+            if x['id'] == r['id']: x['status'] = 'new'   # 手改 records.json 把状态改回 new
+        self.dl.save(self.tk, recs)
+        self.assertFalse(self.dl.signed(self.dl.find(self.tk, r['id'])), '改回 new 重放也不认')
+
+    def test_terminal_statuses_cannot_be_replayed_as_new(self):
+        """sent/answered/dropped/digest/expired 终态都让签名失效；answered 走真实的 dl.answered（不经过 update）。"""
+        for status in ('sent', 'answered', 'dropped', 'digest', 'expired'):
+            with self.subTest(status=status):
+                r = self.made(f'SIG-TERM-{status}')
+                self.assertTrue(self.dl.signed(r))
+                if status == 'answered':
+                    self.dl.update(self.tk, r['id'], status='open')
+                    self.assertTrue(self.dl.signed(self.dl.find(self.tk, r['id'])), 'open 等回复期间签名仍有效')
+                    self.assertNotIn(r['sig'], self.dl.USED, 'open 不应把签名记进 USED')
+                    self.dl.answered(self.tk, r['id'])
+                else:
+                    self.dl.update(self.tk, r['id'], status=status)
+                self.assertIn(r['sig'], self.dl.USED, status + ' 终态签名要记进已用集合')
+                self.assertFalse(self.dl.signed(self.dl.find(self.tk, r['id'])), status + ' 终态签名必须失效')
+                recs = self.dl.load(self.tk)
+                for x in recs:
+                    if x['id'] == r['id']: x['status'] = 'new'
+                self.dl.save(self.tk, recs)
+                self.assertEqual(self.dl.find(self.tk, r['id'])['status'], 'new')
+                self.assertFalse(self.dl.signed(self.dl.find(self.tk, r['id'])), status + ' 改回 new 重放也不认')
+
+    def tickd(self):
+        st = self.dl.limits(self.tk); st['merge'] = {}; self.dl.limits_save(self.tk, st)
+        self.e.b.delivery_tick(); self.e.drain()
+
+    def test_open_numbered_question_keeps_owner_for_answer_and_handover(self):
+        """带编号 q=1 提问变 open 后签名仍有效：主人答复并转交，负责人收到的指令保留 owner=True；answered 后改回 new 拒重放。"""
+        import json, types
+        self.e.b.lark = lambda args, stdin=None, timeout=60: types.SimpleNamespace(returncode=0, stdout=json.dumps({'data': {'message_id': 'om_q1'}}), stderr='')
+        self.e.task(status='done')
+        self.e.respond = lambda p, env, cmd: '好，转了\n[转交] proj 备注：看下' if '回复了你的' in p else '收到'
+        sender = {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': 'p2p:oc_p', 'owner': False, 'hop': 0}
+        self.dl.submit(self.tk, sender, '主人', '授权', 'Q-OPEN-1')
+        self.tickd()
+        rec = [x for x in self.dl.load(self.tk) if x['text'] == 'Q-OPEN-1'][-1]
+        self.assertEqual((rec['q'], rec['status']), (1, 'open'))
+        self.assertTrue(self.dl.signed(rec), 'open 等回复期间签名必须仍为 True')
+        self.assertNotIn(rec['sig'], self.dl.USED, 'open 不应进 USED')
+        posted = [k for k, v in self.e.b.posted.items() if v == rec['id']]
+        self.assertEqual(len(posted), 1, '发出去的提问记了消息 ID')
+        self.e.b.dispatch(dict(self.e.ev('交给 proj 去做 WORDS-9'), parent_id=posted[0]))
+        self.e.drain(); self.tickd(); self.e.drain()
+        lead = self.e.t.members.lead_of(self.e.t._me(), 'proj')
+        items = [x for t in self.e.t.all_tasks() if t.get('member') == lead['name'] for x in self.e.t.inbox_items(t['id'])]
+        words = [x for x in items if x['kind'] == '指令']
+        self.assertEqual([(x['text'], x['owner']) for x in words], [('交给 proj 去做 WORDS-9', True)])
+        self.assertTrue(self.e.t.personal(words[0]), '主人私聊答复转交的指令算私聊来的')
+        self.assertEqual(self.dl.find(self.tk, rec['id'])['status'], 'answered')
+        self.assertIn(rec['sig'], self.dl.USED, 'answered 后签名记进已用集合')
+        recs = self.dl.load(self.tk)
+        for x in recs:
+            if x['id'] == rec['id']: x['status'] = 'new'
+        self.dl.save(self.tk, recs)
+        self.assertFalse(self.dl.signed(self.dl.find(self.tk, rec['id'])), 'answered 改回 new 也不能重放')
+
+
 if __name__ == '__main__':
     unittest.main()

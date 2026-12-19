@@ -118,6 +118,170 @@ class WecomTest(unittest.TestCase):
         self.assertLessEqual(len(c.encode('utf-8')), 20480)
         self.assertNotIn('<@all>', c)
 
+    def _owner_file(self, tag):
+        os.makedirs(self.b.MEDIA_DIR, exist_ok=True)
+        src = os.path.join(self.b.MEDIA_DIR, f"wx-{tag}-{os.getpid()}.bin")
+        with open(src, 'wb') as f: f.write(b'SECRET-ATTACHMENT')
+        return src
+
+    def _owner_event(self, src):
+        return self.b.wecom_event({'msgid': 'm_' + os.path.basename(src), 'chattype': 'single',
+                                   'userid': self.b.WECOM['owner_userid'], 'msgtype': 'image', 'files': [src]})
+
+    def test_owner_private_media_moves_to_private(self):
+        src = self._owner_file('move'); self.addCleanup(lambda: os.path.exists(src) and os.remove(src))
+        dst = os.path.join(self.b.MEDIA_DIR, 'private', os.path.basename(src))
+        self.addCleanup(lambda: os.path.exists(dst) and os.remove(dst))
+        ev = self._owner_event(src)
+        self.assertEqual(ev['files'], [dst])
+        self.assertFalse(os.path.exists(src), '源文件要离开公开 inbox')
+        with open(dst, 'rb') as f: self.assertEqual(f.read(), b'SECRET-ATTACHMENT')
+
+    def test_owner_private_media_exdev_falls_back_to_atomic_copy(self):
+        import errno
+        from unittest import mock
+        src = self._owner_file('exdev'); self.addCleanup(lambda: os.path.exists(src) and os.remove(src))
+        dst = os.path.join(self.b.MEDIA_DIR, 'private', os.path.basename(src))
+        self.addCleanup(lambda: os.path.exists(dst) and os.remove(dst))
+        real = os.replace
+        def flaky(a, b):
+            if os.path.abspath(a) == os.path.abspath(src): raise OSError(errno.EXDEV, 'cross-device')
+            return real(a, b)
+        with mock.patch('os.replace', side_effect=flaky):
+            ev = self._owner_event(src)
+        self.assertEqual(ev['files'], [dst], '跨分区时先复制到私密目录再原子改名')
+        self.assertFalse(os.path.exists(src))
+        with open(dst, 'rb') as f: self.assertEqual(f.read(), b'SECRET-ATTACHMENT')
+
+    def test_owner_private_media_source_delete_retries_then_keeps_private(self):
+        """跨分区复制后删源第一次返回 False：重试成功，私密附件照常放行，公开源已删。"""
+        import errno
+        from unittest import mock
+        src = self._owner_file('retry'); self.addCleanup(lambda: os.path.exists(src) and os.remove(src))
+        dst = os.path.join(self.b.MEDIA_DIR, 'private', os.path.basename(src))
+        self.addCleanup(lambda: os.path.exists(dst) and os.remove(dst))
+        real_replace, real_rm = os.replace, self.b.tasks.fsio.remove_under
+        def exdev(a, b):
+            if os.path.abspath(a) == os.path.abspath(src): raise OSError(errno.EXDEV, 'cross-device')
+            return real_replace(a, b)
+        calls = []
+        def flaky(target, root, why=""):
+            if os.path.abspath(target) == os.path.abspath(src):
+                calls.append(os.path.abspath(target))
+                if len(calls) == 1: return False
+            return real_rm(target, root, why)
+        with mock.patch('os.replace', side_effect=exdev), mock.patch.object(self.b.tasks.fsio, 'remove_under', side_effect=flaky):
+            ev = self._owner_event(src)
+        self.assertEqual(len(calls), 2, '删源失败要重试一次')
+        self.assertEqual(ev['files'], [dst])
+        self.assertFalse(os.path.exists(src), '重试成功后源离开公开 inbox')
+        with open(dst, 'rb') as f: self.assertEqual(f.read(), b'SECRET-ATTACHMENT')
+
+    def test_owner_private_media_source_delete_still_fails_closed(self):
+        """跨分区复制后删源重试仍失败：失败关闭，删掉刚复制的私密副本、不放进返回附件列表并记 warning。"""
+        import errno
+        from unittest import mock
+        src = self._owner_file('stuck'); self.addCleanup(lambda: os.path.exists(src) and os.remove(src))
+        dst = os.path.join(self.b.MEDIA_DIR, 'private', os.path.basename(src))
+        self.addCleanup(lambda: os.path.exists(dst) and os.remove(dst))
+        real_replace, real_rm = os.replace, self.b.tasks.fsio.remove_under
+        def exdev(a, b):
+            if os.path.abspath(a) == os.path.abspath(src): raise OSError(errno.EXDEV, 'cross-device')
+            return real_replace(a, b)
+        rm_calls = []
+        def stuck(target, root, why=""):
+            if os.path.abspath(target) == os.path.abspath(src):
+                rm_calls.append(os.path.abspath(target)); return False
+            return real_rm(target, root, why)
+        with mock.patch('os.replace', side_effect=exdev), mock.patch.object(self.b.tasks.fsio, 'remove_under', side_effect=stuck), \
+             mock.patch.object(self.b.log, 'warning') as warn:
+            ev = self._owner_event(src)
+        self.assertEqual(len(rm_calls), 2, '删源失败要重试一次再放弃')
+        self.assertEqual(ev['files'], [], '源删不掉时不能把公开副本当安全附件放行')
+        self.assertFalse(os.path.exists(dst), '失败关闭要删掉刚复制到私密目录的那份')
+        self.assertTrue(os.path.exists(src), '源确实删不掉（夹具模拟）')
+        self.assertTrue(warn.called, '失败关闭要记 warning')
+
+    def test_owner_private_media_copy_failure_fails_closed(self):
+        from unittest import mock
+        src = self._owner_file('fail'); self.addCleanup(lambda: os.path.exists(src) and os.remove(src))
+        dst = os.path.join(self.b.MEDIA_DIR, 'private', os.path.basename(src))
+        self.addCleanup(lambda: os.path.exists(dst) and os.remove(dst))
+        def fail_replace(a, b): raise OSError('EXDEV')
+        with mock.patch('os.replace', side_effect=fail_replace), \
+             mock.patch.object(self.b.tasks.fsio, 'atomic_writer', side_effect=OSError('copy failed')):
+            ev = self._owner_event(src)
+        self.assertEqual(ev['files'], [], '复制也失败时不能把公开路径交出去')
+        self.assertFalse(os.path.exists(src), '失败关闭要移除公开 inbox 里的源文件')
+        self.assertFalse(os.path.exists(dst))
+        self.assertNotIn(os.path.basename(src), os.listdir(self.b.MEDIA_DIR))
+
+
+class GatewaySecretsBoundTest(unittest.TestCase):
+    """飞书网关的 secrets 只增不减会随轮换无限涨：动态 token 只留最近 64 条，初始 app_secret 永不淘汰。"""
+
+    def test_200_dynamic_tokens_bounded_and_initial_secret_kept(self):
+        import shutil, tempfile
+        node = shutil.which('node')
+        if not node: self.skipTest('本机没有 node')
+        root = Path(__file__).resolve().parents[1] / 'app' / 'channels' / 'feishu_gateway'
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / 'gateway.mjs').write_text((root / 'gateway.mjs').read_text(encoding='utf-8'), encoding='utf-8')
+            pkg = td / 'node_modules' / '@larksuiteoapi' / 'node-sdk'
+            pkg.mkdir(parents=True)
+            (pkg / 'package.json').write_text(json.dumps({'name': '@larksuiteoapi/node-sdk', 'version': '0.0.0', 'type': 'module', 'main': 'index.mjs'}), encoding='utf-8')
+            (pkg / 'index.mjs').write_text(r"""
+export const LoggerLevel = { error: 0 };
+export class Client {
+  constructor(opts) {
+    if (opts && opts.cache) {
+      for (let i = 0; i < 200; i += 1) opts.cache.set('tenant_access_token', 'dyn_token_' + String(i).padStart(4, '0'), Date.now() + 3600000);
+    }
+  }
+}
+export class WSClient { constructor(opts) { this.opts = opts; } async start() { return; } }
+export class EventDispatcher { register() { return this; } }
+""", encoding='utf-8')
+            cfg = {'domain': 'http://127.0.0.1:9', 'apps': [{'name': 'alpha', 'app_id': 'cli_testapp', 'app_secret': 'initial_app_secret_xyz'}]}
+            p = subprocess.Popen([node, str(td / 'gateway.mjs')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=str(td))
+            try:
+                p.stdin.write(json.dumps(cfg) + '\n'); p.stdin.flush()
+                lines = []
+                deadline = time.time() + 8
+                while time.time() < deadline and not any(x.get('type') == 'ready' for x in lines):
+                    line = p.stdout.readline()
+                    if not line: break
+                    try: lines.append(json.loads(line))
+                    except ValueError: pass
+                self.assertTrue(any(x.get('type') == 'ready' for x in lines), lines)
+                probes = {'p_secret': 'initial_app_secret_xyz', 'p_old': 'dyn_token_0000',
+                          'p_edge_old': 'dyn_token_0135', 'p_edge_new': 'dyn_token_0136', 'p_new': 'dyn_token_0199'}
+                for pid, tok in probes.items():
+                    p.stdin.write(json.dumps({'id': pid, 'op': 'stream_push', 'app': 'alpha', 'stream_id': tok}) + '\n')
+                p.stdin.flush()
+                got = {}
+                while time.time() < deadline and len(got) < len(probes):
+                    line = p.stdout.readline()
+                    if not line: break
+                    try: obj = json.loads(line)
+                    except ValueError: continue
+                    if obj.get('type') == 'error' and obj.get('id') in probes: got[obj['id']] = obj.get('error', '')
+                self.assertEqual(set(got), set(probes), got)
+                self.assertNotIn('initial_app_secret_xyz', got['p_secret'], '初始 app_secret 永不淘汰')
+                self.assertNotIn('dyn_token_0199', got['p_new'])
+                self.assertNotIn('dyn_token_0136', got['p_edge_new'], '最近 64 条里的 token 仍要打码')
+                self.assertIn('dyn_token_0135', got['p_edge_old'], '最旧的动态 token 要淘汰')
+                self.assertIn('dyn_token_0000', got['p_old'])
+            finally:
+                for stream in (p.stdin, p.stdout, p.stderr):
+                    try: stream.close()
+                    except Exception: pass
+                try: p.terminate(); p.wait(timeout=3)
+                except Exception:
+                    try: p.kill()
+                    except Exception: pass
+
 
 if __name__ == '__main__':
     unittest.main()

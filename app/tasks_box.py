@@ -198,6 +198,21 @@ def _ro_mounts(roots, open_=()):
 def _under(p, ds): return any(p == d or p.startswith(d.rstrip(os.sep) + os.sep) for d in ds)
 
 
+def _td_lock_paths(td, create=False):
+    """任务目录里所有宿主会加 flock 的锁文件：.lock、.outbox.lock、.scope-freeze.lock 以及目录下现有的 *.lock。"""
+    names = {".lock", ".outbox.lock", ".scope-freeze.lock"}
+    if os.path.isdir(td):
+        for root, dirs, files in os.walk(td, followlinks=False):
+            for n in dirs + files:
+                if n.endswith(".lock"): names.add(os.path.relpath(os.path.join(root, n), td))
+    out = []
+    for rel in sorted(names):
+        p = os.path.join(td, rel)
+        if create and not os.path.lexists(p): tk.fsio.append(p, "")
+        out.append(p)
+    return out
+
+
 def _cover(p): return ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p]
 
 
@@ -571,7 +586,10 @@ def _sandbox(t, inst=True):
     if not inst:   # 钩子改写 shell 进的箱（shell_box）：实例目录整个盖掉、什么都不放回，可写的只有工作树和本任务的箱内 HOME
         a += ["--bind", wt, wt, "--tmpfs", tk.ROOT]
         td = tk.tdir(t["id"])
-        if os.path.isdir(td): a += ["--ro-bind", td, td]   # 本任务目录：提示、范围文件和箱内 HOME 的位置可见；config/state/logs 不在里面
+        if os.path.isdir(td):
+            a += ["--ro-bind", td, td]   # 本任务目录：提示、范围文件和箱内 HOME 的位置可见；config/state/logs 不在里面
+            for p in _td_lock_paths(td, create=True):   # 所有宿主会加 flock 的锁文件都盖成 /dev/null：只读文件也能加锁，箱里占着锁就能卡住服务
+                a += ["--ro-bind", "/dev/null", p]
         sh = tk.shell_home(t); os.makedirs(sh, mode=0o700, exist_ok=True); os.chmod(sh, 0o700)
         a += ["--bind", sh, sh]
         for w in tk.T.get("sandbox_write") or []:
@@ -594,7 +612,7 @@ def _sandbox(t, inst=True):
     vis = os.path.join(st, "gh-visibility.json")   # 仓库可见性缓存（只有仓库地址、公开还是私有、时间）只读放进箱：箱里的 tasks.py mr 先自己判可见性，私有、内部仓库不等服务扫
     if os.path.isfile(vis) and not os.path.islink(vis): a += ["--ro-bind", vis, vis]
     a += ["--bind", fs["outbox.jsonl"], fs["outbox.jsonl"]] + ([] if ag.boxed else ["--bind", fs["claude.json"], os.path.join(home, ".claude.json")])
-    a += sum((["--ro-bind", "/dev/null", fs[n]] for n in (".lock", ".outbox.lock")), [])   # 只读文件也能加锁：看得见就能占着锁卡住服务
+    a += sum((["--ro-bind", "/dev/null", p] for p in _td_lock_paths(tk.tdir(t["id"]), create=True)), [])   # 只读文件也能加锁：所有 *.lock 都遮住，看得见就能占着锁卡住服务
     for w in tk.T.get("sandbox_write") or []:   # 实例配置里额外给定时运行写的目录（构建缓存之类）
         w = tk._rp(w); os.makedirs(w, exist_ok=True); a += ["--bind", w, w]
     a += sum((["--tmpfs", p] for p in covered if os.path.isdir(p)), []) + link_args + cover   # 软链先重建、私密后盖：冲突时私密边界赢，工具宁可不可用

@@ -379,6 +379,20 @@ def carry_runtime(sc, old, keyed=False):
         if k in old: sc[k] = old[k]
 
 
+def _shell_boundary_scope(tk, scope, repo=""):
+    """定时任务带 shell 但没写范围-读时，把项目仓库写进 read 作为读边界。
+    agy、Devin 的 shell 读边界靠范围里的 read 判定（shell_boundary_scope）；read 为空时它们会把 shell 命令留宿主机裸跑，
+    和其他智能体的沙箱不一致。只补 repo 这一项，不动 profile/enforce_read，也不扩宽已有 read 名单。"""
+    if not isinstance(scope, dict): return scope
+    try: caps = tk.members.scope_caps(scope)
+    except (AttributeError, KeyError, ValueError): return scope   # 形状读不出按原样走，钩子和沙箱另有失败关闭
+    if "shell.exec" not in caps or scope.get("profile") == "scoped" or scope.get("enforce_read") or scope.get("read"): return scope
+    repo = (repo or scope.get("repo") or "").strip()
+    if not repo: return scope
+    out = dict(scope); out["read"] = [repo]
+    return out
+
+
 def member_trigger_scope(sc, eff):
     """按成员当下有效权限重算一份定时触发器范围；投递目标不是权限，照触发器记录原来定下的留。
     成员归属只在定时任务确实挂在成员身上时写：独立/无归属的定时任务范围文件里没有 member 键。"""
@@ -518,6 +532,7 @@ def create(tk, f, creator, made=None, key="", key_member="", key_session="", key
             return False, T('定时任务没建：认不出范围-工具 {0}。', verr.split(":", 1)[1])
         scope = {"schedule": ref, "read": reads, "tools": tools or ["Read", "Grep", "Glob"],
                  "mcp": mcp, "devices": devs, "actions": acts, "to": to, "repo": repo}
+        scope = _shell_boundary_scope(tk, scope, repo)
         nxt = spec["at"] if spec["kind"] == "once" else next_time(spec, time.time(), cfg)
         sc = {"id": sid, "ref": ref, "project": proj, "name": name, "repo": repo,
               "title": f.get("标题") or f.get("名字") or T('定时任务'), "brief": f.get("任务书", ""), "when": f.get("时间表"), "spec": spec,
@@ -663,7 +678,7 @@ def refresh_at_fire(tk, sc):
     m = mm.get(tk, name)
     if not m or m.get("status") != "active" or not m.get("perms"): return
     eff = mm.effective(tk, m)
-    scope = member_trigger_scope(sc, eff)
+    scope = _shell_boundary_scope(tk, member_trigger_scope(sc, eff), sc.get("repo") or "")
     fsio.write_json(os.path.join(DIR, str(sc["id"]), "scope.json"), scope, 1)
 
 
@@ -687,9 +702,11 @@ def fire(tk, sc, extra=""):
     sp = os.path.join(DIR, str(sc["id"]), "scope.json")
     if why := tk.scope_read_why(sp): raise ScopeUnreadable(why)   # 底稿范围文件坏了：不建运行任务（以前建任务冻结范围时抛原始 ValueError）
     with open(sp, encoding="utf-8") as f: frozen = json.load(f)
-    if isinstance(frozen, dict) and not frozen.get("repo") and sc.get("repo"):   # 升级前旧格式 scope.json 缺 repo：本轮冻结范围补上，读边界才放行项目主仓库
-        frozen["repo"] = sc["repo"]
-        fsio.write_json(sp, frozen, 1)
+    if isinstance(frozen, dict):
+        before = dict(frozen)
+        if not frozen.get("repo") and sc.get("repo"): frozen["repo"] = sc["repo"]   # 升级前旧格式 scope.json 缺 repo：本轮冻结范围补上，读边界才放行项目主仓库
+        frozen = _shell_boundary_scope(tk, frozen, sc.get("repo") or "")
+        if frozen != before: fsio.write_json(sp, frozen, 1)   # 旧记录缺读边界：就地补上，本轮和下次都用同一份
     pace = (T('\n最后单独起一行“[下次 N 分钟]”（或小时、天）说多久后再跑，服务夹在 {0} 分钟到 {1} 分钟之间；想更快要主人同意，慢下来随时可以。', sc['spec']['min'] // 60, sc['spec']['max'] // 60)) if sc["spec"]["kind"] == "self" else ""
     mm = tk.members   # “发给”存的是键（成员的）：范围文件照它给机器读；任务书里给人读的那句写它现在的名字
     shown_to = mm.shown_ref(tk, sc.get("to") or "")

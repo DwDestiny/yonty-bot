@@ -28,10 +28,25 @@ const streams = new Map();     // stream_id -> 流式卡片状态
 const STREAMS_MAX = 200;       // 流式状态上限兜底：正常关闭即删，这张表只兜着漏掉的；超了丢最老的
 const closedStreams = new Map();  // stream_id -> true：关过的留着认门（重复 stream_end 幂等成功），先进先出限 500
 const secrets = [];
+const appSecrets = new Set();   // 初始 app_secret 永不淘汰
+const SECRETS_DYNAMIC_MAX = 64;   // 动态 token 只留最近 64 条，长期运行不随轮换无限涨
 let cardRule = { toast: '已收到，正在处理' };
 const cardRules = new Map();   // 卡片消息/实体 ID -> 这张卡片点下去的同步应答；按钮值里不夹带规则键
 let started = false;
 let queue = Promise.resolve();
+
+function rememberSecret(value, { fixed = false } = {}) {
+  if (typeof value !== 'string' || !value) return;
+  if (fixed) appSecrets.add(value);
+  if (secrets.includes(value)) return;
+  secrets.push(value);
+  let extra = secrets.filter((x) => !appSecrets.has(x)).length - SECRETS_DYNAMIC_MAX;
+  for (let i = 0; i < secrets.length && extra > 0; ) {
+    if (appSecrets.has(secrets[i])) { i += 1; continue; }
+    secrets.splice(i, 1);
+    extra -= 1;
+  }
+}
 
 function scrubString(s) {
   let out = String(s);
@@ -282,11 +297,9 @@ async function startGateway(config) {
   for (const raw of config.apps) {
     if (!raw?.name || !raw?.app_id || !raw?.app_secret) throw new Error('每个应用要有 name、app_id、app_secret');
     if (apps.has(raw.name)) throw new Error(`应用名重复：${raw.name}`);
-    secrets.push(raw.app_secret);
+    rememberSecret(raw.app_secret, { fixed: true });
     const domain = raw.domain || config.domain;
-    const cache = new SecretCache((x) => {
-      if (!secrets.includes(x)) secrets.push(x);
-    });
+    const cache = new SecretCache((x) => rememberSecret(x));
     const common = {
       appId: raw.app_id,
       appSecret: raw.app_secret,

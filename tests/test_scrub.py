@@ -113,5 +113,45 @@ class LongRunPerformanceTest(unittest.TestCase):
             with self.subTest(head=text[:12], n=len(text)): self.assertLess(dt, 2.0, f"{dt:.2f}s")
 
 
+class SecretFormatAlignmentTest(unittest.TestCase):
+    """sec64：密钥格式覆盖对齐 hooks/git/fcb-githook 的 SCAN（私钥、AWS/阿里云/腾讯云等），正常中文和路径不误伤。"""
+
+    def test_cloud_and_private_key_formats_are_masked(self):
+        samples = (
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "AKIA" + "ABCDEFGHIJKLMNOP",
+            "ASIA" + "ABCDEFGHIJKLMNOP",
+            "LTAI" + "abcdefghijkl123456",
+            "AKID" + "a" * 32,
+            "glpat-" + "a" * 24,
+            "npm_" + "a" * 36,
+            "sk-ant-" + "a" * 24,
+            "rk_live_" + "a" * 20,
+            "xoxs-abcdefghij",
+        )
+        for tok in samples:
+            with self.subTest(tok=tok[:18]):
+                out = s("前" + tok + " 后")
+                self.assertNotIn(tok, out)
+                self.assertIn("***", out)
+
+    def test_gitlab_token_with_underscore_is_masked_as_a_whole(self):
+        tok = "glpat-abcdefghij_klmnopqrstuvwxyz"
+        self.assertEqual(s("前" + tok + " 后"), "前*** 后")
+        self.assertEqual(s("前glpat-" + "a" * 19 + " 后"), "前glpat-" + "a" * 19 + " 后", "不到 20 个字符的不算令牌")
+
+    def test_normal_chinese_and_short_prefixes_stay_visible(self):
+        for text in ("主人/同事/主控", "允许/拒绝", "元/kg", "中文/English", "见/etc/hosts", "AKIA1234", "LTAI短", "AKID短"):
+            with self.subTest(text=text):
+                if text == "见/etc/hosts": self.assertEqual(s(text), "见<路径>")
+                else: self.assertEqual(s(text), text)
+
+    def test_connection_string_password_is_masked(self):
+        out = s("数据库 postgres://user:supersecret@db.example.com/app 连上了")
+        self.assertNotIn("supersecret", out)
+        self.assertIn("postgres://***", out)
+
+
 if __name__ == "__main__":
     unittest.main()
