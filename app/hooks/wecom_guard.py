@@ -25,6 +25,12 @@ import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
 
+def _shell_name_set():
+    """可递归解包的 shell 名称唯一清单（wfpath.SHELL_NAMES）；单文件沙箱取不到时用同一份兜底。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    return getattr(w, "SHELL_NAMES", None) or frozenset(("sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "rbash"))
+SHELL_NAMES = _shell_name_set()
+
 def _config_read_failed(e):
     """config.json 读不了/坏了的统一说法（走实例 wfpath.config_read_line 的双语词表；wfpath 读不到时用固定英文）。"""
     w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
@@ -53,7 +59,7 @@ def block(msg):
     sys.stderr.write(T('机器人规则：') + msg + "\n"); sys.exit(2)
 
 def _shell_commands(text):
-    """把 Bash 命令按引号外分隔符切成各段的词（引号和转义已去掉）；引号不闭合抛 ValueError（失败关闭）。"""
+    """把 Bash 命令按引号外分隔符切成各段（词引号已去掉），带上前置分隔符和 <<< 的 here-string 脚本词；引号不闭合抛 ValueError（失败关闭）。"""
     s = str(text or "").replace("\r\n", "\n")
     buf, quote, esc = [], "", False
     for ch in s:
@@ -70,19 +76,43 @@ def _shell_commands(text):
     lex = shlex.shlex("".join(buf), posix=True, punctuation_chars=";&|<>()")
     lex.whitespace_split = True; lex.commenters = ""
     toks = list(lex)
-    segs, cur, i = [], [], 0
+    entries, cur, here, pending, i = [], [], [], "", 0
     while i < len(toks):
         t = toks[i]
         if t and set(t) <= set(";&|<>()"):
             if t in (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"):
-                if cur: segs.append(cur); cur = []
-                i += 1; continue
+                if cur or here: entries.append((pending, cur, here))
+                cur, here = [], []
+                pending = t; i += 1; continue
             i += 1
-            if i < len(toks) and toks[i] and not set(toks[i]) <= set(";&|<>()"): i += 1   # 重定向目标
+            target = None
+            if i < len(toks) and toks[i] and not set(toks[i]) <= set(";&|<>()"):
+                target = toks[i]; i += 1
+            if t == "<<<" and target is not None: here.append(target)
             continue
         cur.append(t); i += 1
-    if cur: segs.append(cur)
-    return segs
+    if cur or here: entries.append((pending, cur, here))
+    return entries
+
+def _producer_text(words):
+    """管道前面 echo/printf 打出来的文字；别的命令的输出算不出来，返回空串。"""
+    w = [str(x or "") for x in (words or [])]
+    k = 0
+    while k < len(w) and _ASSIGN.match(w[k]): k += 1
+    w = w[k:]
+    if not w: return ""
+    base, args = os.path.basename(w[0]), w[1:]
+    if base == "echo":
+        while args and re.fullmatch(r"-[neE]+", args[0]): args = args[1:]
+        return " ".join(args)
+    if base == "printf":
+        if args and args[0] == "--": args = args[1:]
+        return " ".join(args).replace("\\n", "\n")
+    return ""
+
+def _is_dynamic(a):
+    s = str(a or "")
+    return "__YBCMDSUB__" in s or "$" in s or "`" in s
 
 def _unwrap_words(words):
     w = list(words)
@@ -128,15 +158,16 @@ _VALUE_OPTS = frozenset(("-c", "--json", "--config", "--profile", "--chat-id", "
 _BOOL_OPTS = frozenset(("-h", "--help", "--version", "-v", "--verbose", "--debug", "--quiet", "--no-color", "-y", "--yes"))
 
 def _next_is_value(args, i):
-    """当前 token 是未知选项时：下一个不是选项、也不是服务/子命令动作，就当作它的值跳过。"""
+    """当前 token 是未知选项时：下一个不是选项、也不是服务/子命令动作或动态展开，就当作它的值跳过。"""
     if i + 1 >= len(args): return False
     nxt = str(args[i + 1] or "")
-    if not nxt or nxt.startswith("-"): return False
+    if not nxt or nxt.startswith("-") or _is_dynamic(nxt): return False
     low = nxt.lower()
     return low not in _SERVICES and low not in ("send", "reply", "forward", "list", "view", "show", "get", "search", "create", "delete")
 
 def _parse_wecom(args):
-    """从 wecom-cli 后面的词（引号已去掉）解析 (服务, 子命令)；跳过 flags 和它们带的值（引号包裹的 flag 值不算服务）。"""
+    """从 wecom-cli 后面的词（引号已去掉）解析 (服务, 子命令)；跳过 flags 和它们带的值。
+    服务/子命令位置有命令替换、变量展开等动态写法时抛 ValueError（调用方失败关闭，绝不当空服务放行）。"""
     i, svc_i, svc = 0, None, ""
     while i < len(args):
         a = str(args[i] or "")
@@ -144,6 +175,7 @@ def _parse_wecom(args):
             if a in _VALUE_OPTS: i += 2; continue
             if "=" in a or a in _BOOL_OPTS: i += 1; continue
             i += 2 if _next_is_value(args, i) else 1; continue
+        if _is_dynamic(a): raise ValueError("dynamic wecom service")
         if a.lower() in _SERVICES:
             svc_i, svc = i, a.lower(); break
         i += 1
@@ -156,8 +188,21 @@ def _parse_wecom(args):
             if a in _VALUE_OPTS: j += 2; continue
             if "=" in a or a in _BOOL_OPTS: j += 1; continue
             j += 2 if _next_is_value(rest, j) else 1; continue
+        if _is_dynamic(a): raise ValueError("dynamic wecom subcommand")
         sub = a.lower(); break
     return svc, sub
+
+def _wecom_positionals(args):
+    """跳过 flags 和它们的值后的位置参数（服务/子命令候选）。"""
+    out, i = [], 0
+    while i < len(args):
+        a = str(args[i] or "")
+        if a.startswith("-"):
+            if a in _VALUE_OPTS: i += 2; continue
+            if "=" in a or a in _BOOL_OPTS: i += 1; continue
+            i += 2 if _next_is_value(args, i) else 1; continue
+        out.append(a); i += 1
+    return out
 
 if ".config/wecom" in cmd:
     block(T('企业微信凭证目录不能碰。'))
@@ -337,7 +382,11 @@ def _analyze_words(seg, depth):
         return _analyze_text(w[1] if len(w) > 1 else "", depth + 1, strict=True)
     base = os.path.basename(str(w[0]))
     if re.search(WECOM_CALL, base, re.I):
-        svc, sub = _parse_wecom([str(x) for x in w[1:]])
+        args = [str(x) for x in w[1:]]
+        try:
+            svc, sub = _parse_wecom(args)
+        except ValueError:
+            _fail_closed()
         if svc == "auth":
             block(T('不能改企业微信授权。'))
         if svc == "mail" and sub in ("send", "reply", "forward"):
@@ -347,8 +396,9 @@ def _analyze_words(seg, depth):
         if svc == "chat" and not cross_ok:
             block(T('跨 IM 读取已关闭：飞书里的会话不能读企业微信聊天记录。'))
         if not owner:
-            help_only = svc in ("", "help") and any(x in ("-h", "--help") for x in w)
-            if not (svc == "contact" or (svc == "message" and sub == "aibot") or (svc == "chat" and others_read) or help_only or svc in ("", "help")):
+            pos = _wecom_positionals(args)
+            static_help = svc == "help" or (svc == "" and not pos and not any(_is_dynamic(x) for x in args))
+            if not (svc == "contact" or (svc == "message" and sub == "aibot") or (svc == "chat" and others_read) or static_help):
                 _nonowner_block()
         return True
     if not owner and any(re.search(WECOM_CALL, str(x), re.I) for x in w):
@@ -370,19 +420,32 @@ def _analyze_text(text, depth=0, strict=False):
             if not _analyze_text(inner, depth + 1, strict=True): _fail_closed()
             found = True
     try:
-        segs = _shell_commands(masked)
+        entries = _shell_commands(masked)
     except ValueError:
         if re.search(WECOM_CALL, str(text or ""), re.I): _fail_closed()
         return found
-    for seg in segs:
+    prev_words = []
+    for sep_before, seg, heres in entries:
+        cur_prev, prev_words = prev_words, [str(x) for x in seg]
         w = [str(x) for x in seg]
         a = _strip_wrappers(w)
         base = os.path.basename(str(a[0])) if a else ""
-        if base in ("bash", "sh", "dash", "zsh", "ksh"):
+        if base in SHELL_NAMES:
             script = _shell_c_script(a)
             if script is not None:
-                if not _analyze_text(script, depth + 1, strict=True): found = found or False
-                else: found = True
+                if re.search(WECOM_CALL, script, re.I):
+                    if not _analyze_text(script, depth + 1, strict=True): _fail_closed()
+                    else: found = True
+                continue
+            scripts = list(heres)
+            if sep_before == "|" and cur_prev:
+                text_in = _producer_text(cur_prev)
+                if text_in: scripts.append(text_in)
+            if scripts:
+                for sc in scripts:
+                    if re.search(WECOM_CALL, sc, re.I):
+                        if not _analyze_text(sc, depth + 1, strict=True): _fail_closed()
+                        else: found = True
                 continue
             if len(a) > 1 and re.search(WECOM_CALL, " ".join(str(x) for x in a[1:]), re.I):
                 # bash 带脚本文件或无法确认的调用：脚本里可能碰 wecom-cli，保守交给后续（非主人按提及拦）
@@ -402,11 +465,16 @@ def _analyze_text(text, depth=0, strict=False):
                 _fail_closed()
             elif re.search(WECOM_CALL, script, re.I): found = True
             continue
+        if not re.search(WECOM_CALL, base, re.I):
+            script = _shell_c_script(a)
+            if script is not None and re.search(WECOM_CALL, script, re.I):
+                if not _analyze_text(script, depth + 1, strict=True): _fail_closed()
+                else: found = True
+                continue
         if _analyze_words(seg, depth): found = True
     if (not found and re.search(WECOM_CALL, str(text or ""), re.I)
-            and (strict or re.search(r"(?i)(?:\beval\b|\b(?:bash|sh|dash|zsh|ksh)\b[^\n;|&]*\s-c\b|\$\(|`)", str(text or "")))):
+            and (strict or re.search(r"(?i)(?:\beval\b|\b(?:" + "|".join(sorted(SHELL_NAMES)) + r")\b[^\n;|&]*\s-c\b|\$\(|`)" , str(text or "")))):
         _fail_closed()
     return found
-
 _analyze_text(cmd, 0, False)
 sys.exit(0)

@@ -205,6 +205,52 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(l(o, "bash -c 'lark-cli calendar +agenda'"), 2)
         self.assertEqual(l(o, "bash -c 'lark-cli im +messages-send --as user --text \"--as bot\"'"), 2)
 
+    def test_wecom_shell_set_dynamic_and_stdin_script_fail_closed(self):
+        """同源收口：ash/mksh/fish/busybox ash 等 shell 名称统一解包；wecom 动态服务/子命令与标准输入脚本失败关闭；
+        静态 help/无子命令和非主人合法命令照常放行。"""
+        o, m = {'FCB_OWNER': '0'}, {'FCB_OWNER': '1'}
+        w = lambda env, c: self.bash('wecom_guard.py', env, c).returncode
+        for env in (o, m):
+            for cmd in ("busybox ash -c 'wecom-cli auth show'",
+                        "ash -c 'wecom-cli auth show'", "fish -c 'wecom-cli mail send'",
+                        "zsh -c 'wecom-cli message send'", "mksh -c 'wecom-cli mail reply'",
+                        "csh -c 'wecom-cli mail forward'",
+                        "wecom-cli $(echo auth) show", 'wecom-cli "$SVC" send', "wecom-cli auth $(echo show)",
+                        "bash <<< 'wecom-cli auth show'", "ash <<< 'wecom-cli mail send'",
+                        "echo 'wecom-cli auth show' | bash", "echo 'wecom-cli mail send' | sh",
+                        "echo 'wecom-cli message send' | ash"):
+                with self.subTest(env=env, cmd=cmd):
+                    self.assertEqual(w(env, cmd), 2, cmd)
+        for cmd in ("bash -c 'wecom-cli contact search x'", "bash -c 'wecom-cli message aibot send --json {}'",
+                    "busybox ash -c 'wecom-cli contact search x'", "wecom-cli --help", "wecom-cli"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(w(o, cmd), 0, cmd)
+        self.assertEqual(w(o, "wecom-cli foo"), 2, '静态未知服务不能当空服务放行')
+
+    def test_git_shell_set_and_owner_force_push_dynamic_fail_closed(self):
+        """ash/fish/busybox ash 统一解包；主人强推 main/master 对 xargs、动态目标和省掉 refspec 失败关闭；
+        静态非 main/master 照常放行。"""
+        o, m = {'FCB_OWNER': '0'}, {'FCB_OWNER': '1'}
+        g = lambda env, c: self.bash('git_guard.py', env, c).returncode
+        for cmd in ("busybox ash -c 'git push origin main'", "busybox ash -c 'gh pr merge 7'",
+                    "ash -c 'git push origin main'", "fish -c 'gh pr merge 7'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(g(o, cmd), 2, cmd)
+        for cmd in ("echo main | xargs git push --force origin",
+                    "git push --force origin $(echo main)", "git push -f origin $BRANCH",
+                    "git push --force-with-lease origin", "git push --force origin",
+                    "git push --force origin HEAD", "git push --force-if-includes origin $(echo bot/x)",
+                    "git push --force origin bot/a main", "busybox ash -c 'git push --force origin main'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(g(m, cmd), 2, cmd)
+        for cmd in ("git push --force origin bot/feat-1", "git push --force-with-lease origin feat/xyz",
+                    "git push --force-if-includes origin feat/xyz", "git push origin main"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(g(m, cmd), 0, cmd)
+        for cmd in ("git push origin bot/feat-1", "gh pr create --draft --title x"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(g(o, cmd), 0, cmd)
+
     def test_invalid_guard_regex_configs_fail_closed(self):
         """config.json 的护栏正则写错：钩子不当这条规则不存在，命令先拦下，stderr 写明哪项和怎么改。"""
         cfgp = self.inst / 'config.json'; orig = cfgp.read_text(encoding='utf-8')
