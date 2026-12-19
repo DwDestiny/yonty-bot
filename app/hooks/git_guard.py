@@ -31,6 +31,12 @@ import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
 
+def _config_read_failed(e):
+    """config.json 读不了/坏了的统一说法（走实例 wfpath.config_read_line 的双语词表；wfpath 读不到时用固定英文）。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    if w is not None: return w.config_read_line(e)
+    return "config.json unreadable: %s" % e
+
 data = json.load(sys.stdin)
 cmd = _hook_failclosed.heredoc_free(str((data.get("tool_input") or {}).get("command", "") or ""))   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）；直接交给 gh 的不剥，发帖时要看
 owner = os.environ.get("FCB_OWNER") == "1"
@@ -44,10 +50,15 @@ CRED_HINT = (T('这一整条命令都没跑，里面别的命令要单独再跑�
 
 # 代码平台凭据：谁触发的会话都不能直接读或拿去调接口（主人的令牌能合并、能删仓，同事任务拿到就越过了“只建草稿”）
 HOME = os.path.expanduser("~")
-try:
-    with open(os.environ["FCB_CONFIG"]) as f: cred = json.load(f).get("credential_paths", [])
-except Exception:
-    cred = []
+_full = {}
+_cp = os.environ.get("FCB_CONFIG")
+if _cp:
+    try:
+        with open(_cp, encoding="utf-8") as f: _full = json.load(f)
+        if not isinstance(_full, dict): raise ValueError(T('最外层不是对象'))
+    except Exception as e:
+        sys.stderr.write(T('机器人规则：') + _config_read_failed(e) + "\n"); sys.exit(2)
+cred = _full.get("credential_paths", [])
 norm = re.sub(r"(?<![\w/])~(?=/)", HOME, cmd.replace("${HOME}", HOME).replace("$HOME", HOME))
 for p in cred:
     p = os.path.expanduser(p).rstrip("/")
@@ -392,36 +403,150 @@ if text:
     hit = _private_hit(text)   # 拦下时说清是哪一类，换成“主人”“同事”“一个群”再发
     if hit: block(T('公开仓库的 issue、评论、合并请求和接口写入不许带实例的私人信息（{0}）。主人写“主人”，同事写“同事”，群写“一个群”，ID 和私人路径不要带。', hit))
 
-for seg in segs:
-    s = seg.strip()
-    m = re.search(r"(?:^|[\s/])git\s+(?:-C\s+\S+\s+)?push\b(.*)", s)
-    if m:
-        args = m.group(1)
-        force = re.search(r"(^|\s)(-f|--force\S*|--mirror|--delete|-d|--prune)(\s|$)|(^|\s)\+\S+|(^|\s):\S+", args)
-        if owner:
-            if force and re.search(r"\b(main|master)\b", args):
-                block(T('不能强推或删除 main/master。'))
-        else:
-            if force or re.search(r"(^|\s)(--tags|--all|--follow-tags)(\s|$)", args):
-                block(T('这个会话不是主人本人触发的：只能普通推送 bot/ 开头的分支，不能强推、删分支、推标签。'))
-            for ref in re.findall(r"(?:^|\s)(?!-)(\S*:\S+)", args):   # 写明了推到哪：目标必须是 bot/ 分支
-                if "@" in ref.split(":", 1)[0] or "://" in ref: continue   # 远端地址，不是 refspec
-                dst = ref.split(":", 1)[1].replace("refs/heads/", "")
-                if not dst.startswith("bot/"):
-                    block(T('这个会话不是主人本人触发的：只能推 bot/ 开头的分支，{0} 不行。', dst))
-    if owner:
-        continue
-    if re.search(r"(?:^|[\s/])git\s+(?:-C\s+\S+\s+)?(worktree\s+(remove|prune)|branch\s+.*(-D|-d|--delete)(\s|$))", s):
-        block(T('这个会话不是主人本人触发的：不能删工作树和分支（可能是别的任务正在用的）。清理请主人来。'))
-    for g in re.finditer(r"(?:^|[\s/])gh\s+(\S+)\s*(\S*)(.*)", s):
-        sub, act, rest = g.group(1), g.group(2), g.group(3)
-        ok = (sub == "pr" and act in ("view", "list", "diff", "checks", "status")) \
-            or (sub == "pr" and act == "create" and "--draft" in rest + " " + act) \
-            or (sub == "issue" and act in ("create", "view", "list", "comment", "status")) \
-            or (sub in ("repo",) and act == "view") \
-            or (sub == "run" and act in ("view", "list", "watch")) \
-            or (sub == "search") \
-            or (sub == "api" and not re.search(r"(-X|--method)\s*(?!GET\b)\S+", act + " " + rest) and not GH_WRITE.search(act + " " + rest))
-        if not ok:
-            block(T('这个会话不是主人本人触发的：gh 只能建草稿合并请求（gh pr create --draft）、看合并请求/issue/CI、提 issue 和评论。合并、发版、改设置请主人来。'))
+def _unwrap_cmd(words):
+    """剥掉命令前导的环境变量赋值和 env/timeout/nice 等包装，返回真正执行的词。"""
+    w = list(words)
+    for _ in range(8):
+        while w and ASSIGN.match(w[0]): w.pop(0)
+        if not w: break
+        base = os.path.basename(w[0])
+        if base in ("time", "command", "exec", "nohup", "setsid"):
+            w = w[1:]
+            if base == "command":
+                while w and w[0].startswith("-"): w = w[1:]
+            continue
+        if base == "env":
+            rest = w[1:]
+            while rest:
+                if rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string") and rest: rest.pop(0)
+                elif ASSIGN.match(rest[0]): rest.pop(0)
+                else: break
+            w = rest; continue
+        if base == "timeout":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-k", "-s", "--kill-after", "--signal") and rest: rest.pop(0)
+            if rest: rest.pop(0)
+            w = rest; continue
+        if base == "nice":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-n", "--adjustment") and rest: rest.pop(0)
+            w = rest; continue
+        break
+    return w
+
+
+def _git_parse(words):
+    """剥掉环境变量赋值、包装命令和 git 全局选项；返回 (子命令, 子命令参数, -c 配置列表) 或 None。"""
+    w = _unwrap_cmd(words)
+    if not w or os.path.basename(w[0]) != "git": return None
+    i, cfg_opts = 1, []
+    takes = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--config-env", "--attr-source", "--list-cmds")
+    while i < len(w):
+        x = w[i]
+        if x in takes:
+            if x == "-c" and i + 1 < len(w): cfg_opts.append(w[i + 1])
+            i += 2; continue
+        if x.startswith("-c") and len(x) > 2: cfg_opts.append(x[2:]); i += 1; continue
+        if x.startswith("-C") and len(x) > 2: i += 1; continue
+        if x.startswith("--") and "=" in x: i += 1; continue
+        if x.startswith("--") or (x.startswith("-") and x != "-"): i += 1; continue
+        break
+    if i >= len(w): return None
+    return w[i], w[i + 1:], cfg_opts
+
+
+def _push_positionals(args):
+    """git push 的位置参数（跳过选项和它们带的值）：第一个通常是远端，其余是 refspec。"""
+    takes = ("--repo", "--receive-pack", "--exec", "-o", "--push-option", "--signed", "--recurse-submodules",
+             "--shallow-since", "--shallow-exclude", "--deepen")
+    pos, i, end = [], 0, False
+    while i < len(args):
+        a = args[i]
+        if not end and a == "--": end = True; i += 1; continue
+        if not end and a in takes: i += 2; continue
+        if not end and a.startswith("--") and "=" in a: i += 1; continue
+        if not end and a.startswith("-") and a != "-": i += 1; continue
+        pos.append(a); i += 1
+    return pos
+
+
+def _gh_parse(words):
+    """剥掉环境变量赋值、包装和 gh 全局选项；返回 (子命令, 子命令后的词) 或 None。"""
+    w = _unwrap_cmd(words)
+    if not w or os.path.basename(w[0]) != "gh": return None
+    i, takes = 1, ("-R", "--repo", "--hostname")
+    while i < len(w):
+        x = w[i]
+        if x in takes: i += 2; continue
+        if x.startswith("--") and "=" in x: i += 1; continue
+        if x.startswith("-"): i += 1; continue
+        break
+    if i >= len(w): return None
+    return w[i], w[i + 1:]
+
+
+def _draft_flag_ok(rest):
+    """gh pr create 真的是草稿：只认 --draft 或 --draft=true/--draft=1，--draft=false、--draft=0 都不是。"""
+    for i, x in enumerate(rest):
+        y = str(x).lower()
+        if y in ("--draft", "--draft=true", "--draft=1"):
+            if y == "--draft" and i + 1 < len(rest) and str(rest[i + 1]).lower() in ("false", "0", "no", "off"): return False
+            return True
+    return False
+
+
+try: rule_cmds = [[v for v, _p in words] for words, _src, _pipe, _outs in _lex(cmd)]
+except ValueError: rule_cmds = [list(re.findall(r"\S+", x)) for x in segs if x.strip()]
+for words in rule_cmds:
+    gp = _git_parse(words)
+    if gp is not None:
+        sub, args, cfg_opts = gp
+        if sub == "push":
+            joined = " ".join(args)
+            force = re.search(r"(^|\s)(-f|--force\S*|--mirror|--delete|-d|--prune)(\s|$)|(^|\s)\+\S+|(^|\s):\S+", joined)
+            if owner:
+                if force and re.search(r"\b(main|master)\b", joined):
+                    block(T('不能强推或删除 main/master。'))
+            else:
+                if force or re.search(r"(^|\s)(--tags|--all|--follow-tags)(\s|$)", joined):
+                    block(T('这个会话不是主人本人触发的：只能普通推送 bot/ 开头的分支，不能强推、删分支、推标签。'))
+                pos = _push_positionals(args)
+                refs = pos[1:] if len(pos) > 1 else []
+                if not refs:
+                    block(T('这个会话不是主人本人触发的：只能推 bot/ 开头的分支，{0} 不行。', "(no refspec)"))
+                for ref in refs:
+                    if "@" in ref.split(":", 1)[0] or "://" in ref: continue   # 远端地址，不是 refspec
+                    ref = ref[1:] if ref.startswith("+") else ref
+                    if ":" in ref:
+                        dst = ref.split(":", 1)[1]
+                    else:
+                        dst = ref
+                    dst = dst.replace("refs/heads/", "")
+                    if not dst.startswith("bot/"):
+                        block(T('这个会话不是主人本人触发的：只能推 bot/ 开头的分支，{0} 不行。', dst))
+        if owner: continue
+        if sub == "worktree" and args[:1] in (["remove"], ["prune"]):
+            block(T('这个会话不是主人本人触发的：不能删工作树和分支（可能是别的任务正在用的）。清理请主人来。'))
+        if sub == "branch" and re.search(r"(^|\s)(-D|-d|--delete)(?=\s|$)", " ".join(args)):
+            block(T('这个会话不是主人本人触发的：不能删工作树和分支（可能是别的任务正在用的）。清理请主人来。'))
+    if owner: continue
+    gh = _gh_parse(words)
+    if gh is None: continue
+    sub, rest = gh
+    act = next((x for x in rest if not str(x).startswith("-")), "")
+    ok = (sub == "pr" and act in ("view", "list", "diff", "checks", "status")) \
+        or (sub == "pr" and act == "create" and _draft_flag_ok(rest[1:])) \
+        or (sub == "issue" and act in ("create", "view", "list", "comment", "status")) \
+        or (sub == "repo" and act == "view") \
+        or (sub == "run" and act in ("view", "list", "watch")) \
+        or (sub == "search") \
+        or (sub == "api" and not _api_write(rest))
+    if not ok:
+        block(T('这个会话不是主人本人触发的：gh 只能建草稿合并请求（gh pr create --draft）、看合并请求/issue/CI、提 issue 和评论。合并、发版、改设置请主人来。'))
 sys.exit(0)
