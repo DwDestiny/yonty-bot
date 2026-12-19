@@ -145,6 +145,15 @@ def _wfpath():
         except Exception: _WFPATH.append(None)
     return _WFPATH[0]
 
+# 可递归解包的 shell 名称唯一清单（同 wfpath.SHELL_NAMES）：ash/mksh/fish/csh/tcsh 等一样按 shell 解包；
+# busybox 剥离后的 applet 按真正的命令再判，未知 shell 带 -c 按脚本保守解包。
+_W = _wfpath()
+SHELL_NAMES = getattr(_W, "SHELL_NAMES", None) or frozenset(("sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "rbash"))
+_NON_SHELL_C = frozenset(("git", "gh", "wecom-cli", "lark-cli", "grep", "egrep", "fgrep", "rg", "sed", "awk",
+                          "gawk", "mawk", "jq", "perl", "ruby", "node", "php", "ssh", "scp", "rsync", "curl", "wget",
+                          "tar", "zip", "unzip", "find", "xargs", "make", "cmake", "date", "sort", "cut", "tr", "wc",
+                          "diff", "patch", "nix", "column", "pr"))
+
 def tr(key, **kw):
     """钩子里的拦截原因。实例语言读不到时按中文；词表缺失是护栏故障，交给失败关闭外壳。"""
     m = _i18n()
@@ -1716,7 +1725,7 @@ def _stdin_program_kinds_checked(before, after):
 def _stdin_program_kind(words):
     """一条命令（词列）是不是把标准输入当程序跑：shell（没给 -c 也没给脚本）或 python/node/perl/ruby（没给脚本/给了 -）。"""
     cmd, args = os.path.basename(words[0]).casefold(), words[1:]
-    if cmd in ("sh", "bash", "dash", "zsh", "ksh"): return "shell" if _shell_c_command_index(words) is None else ""
+    if cmd in SHELL_NAMES: return "shell" if _shell_c_command_index(words) is None else ""
     if cmd in ("source", "."): return "shell" if args[:1] == ["/dev/stdin"] else ""
     if cmd not in ("node", "perl", "ruby") and not re.fullmatch(r"python[\d.]*", cmd): return ""
     if any(x.startswith(f) for f in _code_flags("python3" if cmd.startswith("python") else cmd) for x in args): return ""
@@ -1993,7 +2002,7 @@ def _interp_code_indexes(cmdword, args):
 def _command_has_embedded_program(cmdword, words, raws):
     """这条命令是不是带着一段会被再解释的内嵌程序：解释器 -c/-e/-r、awk 程序、sh/bash -c。"""
     if _interp_code_indexes(cmdword, raws[1:]): return True
-    return cmdword in ("sh", "bash", "dash", "zsh", "ksh") and _shell_c_command_index(words) is not None
+    return cmdword in SHELL_NAMES and _shell_c_command_index(words) is not None
 
 def _classify_command(hits, cmdword, raws_all, arg_start, local, home, st, rx, target, reader, metadata, mutating, login_args, interp_code, redirs=(), embedded=False):
     login_args = {i + arg_start + 1 for i in login_args}
@@ -2171,7 +2180,7 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
         for root in _find_root_words(words, raws): _mark_path_word(hits, root, local, home, target, rx, st)
     if cmdword == "find" and any(str(x) == "-delete" for x in words[1:]):
         for root in _find_root_words(words, raws): _mark_path_word(hits, root, local, home, target, rx, st, read=False)
-    if cmdword in ("sh", "bash", "dash", "zsh", "ksh") and _shell_c_command_index(words) is None:
+    if cmdword in SHELL_NAMES and _shell_c_command_index(words) is None:
         si = _shell_script_index(words)
         if si is not None and si < len(raws): _mark_path_word(hits, raws[si], local, home, target, rx, st, collect=False, instance_ok=True)   # 被执行的脚本只判拦、不收进 read_paths
     if cmdword in CRED_CODE_FLAGS:
@@ -2782,7 +2791,12 @@ def _launcher_inner(words):
         if i < len(words):
             add(i + 1)
             if i + 1 < len(words): nested.append(" ".join(words[i + 1:]))
-    elif cmd in ("sh", "bash", "dash", "zsh", "ksh"):
+    elif cmd == "busybox":
+        add(1)
+    elif cmd in SHELL_NAMES:
+        k = _shell_c_command_index(words)
+        if k is not None and k < len(words): nested.append(words[k])
+    elif cmd not in _NON_SHELL_C:
         k = _shell_c_command_index(words)
         if k is not None and k < len(words): nested.append(words[k])
     elif cmd == "eval" and len(words) > 1:

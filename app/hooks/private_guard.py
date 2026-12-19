@@ -69,8 +69,12 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             sys.exit(2)
 
 # 非沙箱 Bash 写到实例受保护路径或工作流 skill：跟结构化写入同一条红线（守则只主人私聊可改，_tmp 和工作区照常）
+write_parse_error = None
 if inst and tool == "Bash":
-    wt = wfpath.shell_write_targets(str(ti.get("command") or ""), data.get("cwd") or os.getcwd(), HOME)
+    try:
+        wt = wfpath.shell_write_targets(str(ti.get("command") or ""), data.get("cwd") or os.getcwd(), HOME)
+    except ValueError as e:
+        wt, write_parse_error = [], e
     for target in wt:
         why = wfpath.instance_write_forbidden(target, inst, full, PRIVATE)
         if why == "workflow":
@@ -164,7 +168,9 @@ if kind == "root":
     block(T('对 {0} 整个目录只能用 rg 或 grep 搜索（会自动跳过私密目录），或者指定子目录。', hit['root']) if tool == "Bash"
           else T('不能用 {0} 对 {1} 整个目录搜索。改用 Bash 的 rg（会自动跳过私密目录），或者指定子目录。', tool, hit['root']))
 if kind == "rewrite":   # 搜根目录的 rg/grep：改成自动跳过私密目录以后放行
+    if write_parse_error is not None: raise write_parse_error
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                       "permissionDecisionReason": T('搜索已自动跳过私密目录'),
                       "updatedInput": dict(ti, command=hit)}}, ensure_ascii=False))
+if write_parse_error is not None: raise write_parse_error
 sys.exit(0)

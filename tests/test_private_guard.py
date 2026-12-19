@@ -127,6 +127,34 @@ class WorkflowGuardTest(unittest.TestCase):
                            env=self.e.clean_env(FCB_PRIVATE="0"), cwd=str(self.e.work))
         self.assertEqual(r.returncode, 2, r.stderr)
 
+    def test_shell_unpacking_and_dynamic_stdin_write_instance_protected(self):
+        """private_guard：busybox ash/ash/fish 等 shell -c、env -S、bash <<<、echo ... | bash/sh/ash、
+        python3 - <<'EOF' 写到实例受保护路径一律拦；_tmp/工作区放行。"""
+        inst = self.e.inst
+        bad = [f"busybox ash -c 'echo x > {inst}/config.json'",
+               f"busybox ash -c 'echo x > {inst}/hooks/git_guard.py'",
+               f"busybox sh -c 'echo x > {inst}/config.json'",
+               f"ash -c 'echo x > {inst}/config.json'",
+               f"fish -c 'echo x > {inst}/config.json'",
+               f"env -S 'echo x > {inst}/config.json'",
+               f"env --split-string='echo x > {inst}/hooks/git_guard.py'",
+               f"bash <<< 'echo x > {inst}/config.json'",
+               f"echo 'echo x > {inst}/config.json' | bash",
+               f"echo 'echo x > {inst}/hooks/git_guard.py' | sh",
+               f"echo 'echo x > {inst}/config.json' | ash",
+               f"python3 - <<'EOF'\nopen('{inst}/config.json','w').write('x')\nEOF\n",
+               f"python3 - <<'EOF'\nfrom pathlib import Path\nPath('{inst}/hooks/git_guard.py').write_text('x')\nEOF\n"]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, FCB_PRIVATE="0")
+                self.assertEqual(r.returncode, 2, r.stderr)
+        for cmd in (f"bash <<< 'echo x > {inst}/_tmp/a.txt'",
+                    f"env -S 'echo x > {inst}/_tmp/b.txt'",
+                    f"python3 - <<'EOF'\nopen('{inst}/_tmp/c.txt','w').write('x')\nEOF\n"):
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, FCB_PRIVATE="0")
+                self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_workflow_symlink_target_is_also_protected(self):
         """工作流路径配的是软链时，按 realpath 归一后写真实目录也拦。"""
         real = self.e.work / "wf-real"; real.mkdir(); (real / "SKILL.md").write_text("body", encoding="utf-8")

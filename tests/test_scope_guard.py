@@ -470,6 +470,32 @@ class InstanceProtectedWriteTest(ScopeGuardFixture):
         self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="1")[0], 0)
         self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="0")[0], 2)
 
+    def test_shell_set_and_dynamic_stdin_write_instance_protected(self):
+        """scope_guard：busybox ash/ash/fish 等 shell -c、env -S、bash <<<、echo ... | bash/sh/ash、
+        python3 - <<'EOF' 写到实例受保护路径一律拦；_tmp 放行。"""
+        inst = self.inst
+        bad = [f"busybox ash -c 'echo x > {inst}/config.json'",
+               f"busybox ash -c 'echo x > {inst}/hooks/git_guard.py'",
+               f"ash -c 'echo x > {inst}/config.json'",
+               f"fish -c 'echo x > {inst}/config.json'",
+               f"env -S 'echo x > {inst}/config.json'",
+               f"bash <<< 'echo x > {inst}/config.json'",
+               f"echo 'echo x > {inst}/config.json' | bash",
+               f"echo 'echo x > {inst}/config.json' | sh",
+               f"echo 'echo x > {inst}/config.json' | ash",
+               f"myshell -c 'echo x > {inst}/config.json'",
+               f"python3 - <<'EOF'\nopen('{inst}/config.json','w').write('x')\nEOF\n"]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 2, out[-500:])
+        for cmd in (f"echo x > {inst}/_tmp/a.txt",
+                    f"busybox ash -c 'echo x > {inst}/_tmp/b.txt'",
+                    f"bash <<< 'echo x > {inst}/_tmp/c.txt'"):
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 0, out[-500:])
+
     def test_redirect_variants_destructive_and_ancestor_workdir(self):
         """重定向所有写法（>|、&>>、&>、1>、2>、1>>、2>>、<>）、find -delete、Python 破坏性调用都拦；
         workdir 是实例根的上级祖先（比如 /tmp 而实例 /tmp/x）时绝不能豁免实例受保护路径。"""

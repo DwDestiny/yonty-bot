@@ -1185,7 +1185,10 @@ _HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
 # 拿标准输入当程序跑的命令：它们的 heredoc 正文本身就是命令，不剥。shell、eval、xargs、parallel、ssh 出现在哪个词的位置都算
 # （套在 env、timeout、find -exec 后面的、当参数给别的程序的都认不出标准输入最后给了谁，按会跑算：devcli sh、sudo -u bob bash、find -exec sh -c …）；
 # 解释器只在没带脚本时算（python3 -、python3 -c …、node …：后面没有别的词，或者脚本的位置上写的是选项），带了脚本（python3 tasks.py …）时正文是交给脚本的数据
-_STDIN_SHELL = frozenset(("sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh", "rbash", "busybox", "eval", "xargs", "parallel", "ssh", "source"))
+# 可递归解包的 shell 名称唯一清单：各护栏（wfpath 的写入扫描、scope_guard、wecom_guard、git_guard）都按这一份认；
+# busybox 剥离后带出的 ash/sh 也在这里。未知 shell 带 -c 时调用方按保守解包或失败关闭处理。
+SHELL_NAMES = frozenset(("sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "rbash"))
+_STDIN_SHELL = SHELL_NAMES | frozenset(("busybox", "eval", "xargs", "parallel", "ssh", "source"))
 _STDIN_INTERP = re.compile(r"^(?:python[\d.]*|perl|ruby|node|php|lua|deno|bun|tclsh|wish|osascript|Rscript|awk|gawk|mawk|sed|make)$")
 
 
@@ -1623,35 +1626,218 @@ def _shell_tokens_for_writes(text):
     return toks
 
 
-def shell_write_targets(cmd, cwd, home=None):
+_NON_SHELL_C = frozenset(("git", "gh", "wecom-cli", "lark-cli", "grep", "egrep", "fgrep", "rg", "sed", "awk",
+                          "gawk", "mawk", "jq", "perl", "ruby", "node", "php", "ssh", "scp", "rsync", "curl", "wget",
+                          "tar", "zip", "unzip", "find", "xargs", "make", "cmake", "date", "sort", "cut", "tr", "wc",
+                          "diff", "patch", "nix", "column", "pr"))
+
+
+def _shell_c_script_arg(args):
+    """shell 的词列（不含 shell 自己）里 -c 后面的脚本文本；没有 -c 返回 None。短选项可连写（-lc、-xc）。"""
+    i = 0
+    while i < len(args):
+        a = str(args[i] or "")
+        if a == "--": return str(args[i + 1]) if i + 1 < len(args) else None
+        if a in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+        if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+            k = i + 1 + (1 if i + 1 < len(args) and args[i + 1] == "--" else 0)
+            return str(args[k]) if k < len(args) else None
+        if a.startswith("-") or a.startswith("+"): i += 1; continue
+        return None
+    return None
+
+
+def _strip_simple_wrappers(words):
+    """剥掉前导赋值和会照原参数起后面命令的外壳（env -S 除外，那需要按脚本重解析）。"""
+    w = [str(x) for x in words]
+    for _ in range(10):
+        while w and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]): w.pop(0)
+        if not w: return w
+        base = os.path.basename(w[0])
+        if base == "sudo":
+            rest, takes, i = w[1:], ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
+                                     "-t", "--type", "-U", "--other-user", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot"), 0
+            while i < len(rest) and rest[i].startswith("-") and rest[i] != "--":
+                opt = rest[i]; i += 1
+                if opt in takes and i < len(rest): i += 1
+            if i < len(rest) and rest[i] == "--": i += 1
+            w = rest[i:]; continue
+        if base == "env":
+            rest, i = w[1:], 0
+            while i < len(rest):
+                a = rest[i]
+                if a == "--": i += 1; break
+                if a.startswith("-"):
+                    opt = a; i += 1
+                    if opt in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0") and i < len(rest): i += 1
+                    continue
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a): i += 1; continue
+                break
+            w = rest[i:]; continue
+        if base == "timeout":
+            rest, i = w[1:], 0
+            while i < len(rest) and rest[i].startswith("-"):
+                opt = rest[i]; i += 1
+                if opt in ("-k", "-s", "--kill-after", "--signal") and i < len(rest): i += 1
+            if i < len(rest): i += 1
+            w = rest[i:]; continue
+        if base == "nice":
+            rest, i = w[1:], 0
+            while i < len(rest) and rest[i].startswith("-"):
+                opt = rest[i]; i += 1
+                if opt in ("-n", "--adjustment") and i < len(rest): i += 1
+            w = rest[i:]; continue
+        if base in ("time", "command", "exec", "nohup", "setsid", "stdbuf"):
+            rest, i = w[1:], 0
+            if base == "exec":
+                while i < len(rest) and rest[i].startswith("-"):
+                    opt = rest[i]; i += 1
+                    if opt == "-a" and i < len(rest): i += 1
+            elif base == "stdbuf":
+                while i < len(rest) and rest[i].startswith("-"):
+                    opt = rest[i]; i += 1
+                    if opt in ("-i", "-o", "-e", "--input", "--output", "--error") and i < len(rest): i += 1
+            elif base == "time":
+                while i < len(rest) and rest[i].startswith("-"):
+                    opt = rest[i]; i += 1
+                    if opt in ("-f", "--format", "-o", "--output") and i < len(rest): i += 1
+            else:
+                while i < len(rest) and rest[i].startswith("-") and rest[i] != "--": i += 1
+                if i < len(rest) and rest[i] == "--": i += 1
+            w = rest[i:]; continue
+        if base == "busybox":
+            w = w[1:]; continue
+        break
+    return w
+
+
+def _literal_producer_text(words):
+    """管道前面 echo/printf 打出来的文字；别的命令的输出算不出来，返回空串。"""
+    w = [str(x or "") for x in (words or [])]
+    k = 0
+    while k < len(w) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[k]): k += 1
+    w = w[k:]
+    if not w: return ""
+    base, args = os.path.basename(w[0]), w[1:]
+    if base == "echo":
+        while args and re.fullmatch(r"-[neE]+", args[0]): args = args[1:]
+        return " ".join(args)
+    if base == "printf":
+        if args and args[0] == "--": args = args[1:]
+        return " ".join(args).replace("\\n", "\n")
+    return ""
+
+
+def _heredoc_rows(text):
+    """扫出 text 里每个 heredoc 的行位置和正文：[(行下标, 操作符起, 操作符止, 那一行, 正文, 加没加引号, 结束标记行, 是不是 <<-)]。"""
+    lines = str(text or "").split("\n")
+    rows, i = [], 0
+    while i < len(lines):
+        line = lines[i]
+        ms = list(_HEREDOC.finditer(line)) if "<<" in line else []
+        if not ms:
+            i += 1; continue
+        at, progressed = i + 1, False
+        for m in ms:
+            dash = line[m.start():m.end()].startswith("<<-")
+            term = m.group(2)
+            j = at
+            while j < len(lines) and (lines[j].lstrip("\t") if dash else lines[j]) != term: j += 1
+            if j >= len(lines): return rows
+            rows.append((i, m.start(), m.end(), line, "\n".join(lines[at:j]), bool(m.group(1)), j, dash))
+            at, progressed = j + 1, True
+        i = at if progressed else i + 1
+    return rows
+
+
+def _write_tokens_segments(toks):
+    """把写目标词法切出的词按分隔符/管道切成段（丢掉重定向标记本身，保留目标作为参数之外的东西）。"""
+    SEP = (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}")
+    REDIR = re.compile(r"^(?:\d+)?(&>>|&>|>>|>\||<>|>&|<<<|<<-|<<|<&|>|<)$")
+    segs, cur, i = [], [], 0
+    while i < len(toks):
+        t = toks[i]
+        if t in SEP:
+            if cur: segs.append(cur); cur = []
+            i += 1; continue
+        if REDIR.match(t):
+            i += 2 if i + 1 < len(toks) and toks[i + 1] not in SEP else 1
+            continue
+        cur.append(t); i += 1
+    if cur: segs.append(cur)
+    return segs
+
+
+def shell_write_targets(cmd, cwd, home=None, _depth=0):
     """Bash 命令文字里写到/删到/改到的文件目标（绝对真实路径列表，去重）。
     认重定向 > >> >| &> &>>、tee、cp/mv/ln/install、rm/chmod/chown/truncate/touch/mkdir/sed -i/perl -i、dd of=、python -c 的写入调用，
-    支持前置变量赋值、env/timeout 等包装、cd 跟踪、引号与 $HOME/${HOME}/~ 展开；切不开抛 ValueError（调用方按拦下处理）。"""
+    支持前置变量赋值、env -S、timeout 等包装、cd 跟踪、引号与 $HOME/${HOME}/~ 展开；shell 集合含 ash/mksh/fish 等（wfpath.SHELL_NAMES），
+    支持 bash <<<、echo ... | bash/sh/ash、bash/python3 - <<'EOF'（正文按内部程序再判）；未知 shell 带 -c 按脚本保守解包。
+    切不开抛 ValueError（调用方按拦下处理）。"""
+    if _depth > 16: raise ValueError("shell wrappers are nested too deeply")
     home = real_or_literal(home or os.path.expanduser("~"))
-    text = cut_heredocs(str(cmd or ""))[0]
+    raw = str(cmd or "")
+    cwd0 = cwd or os.getcwd()
+    extra = []
+
+    # 正文是脚本的 heredoc（交给 shell/python 标准输入）：正文按内部程序再判，并从普通命令文字里拿掉，免得正文里的标点拆坏后面的词法
+    lines = raw.split("\n")
+    drop = set()
+    for li, ms, me, head, body, quoted, term_li, dash in _heredoc_rows(raw):
+        pre_segs = _write_tokens_segments(_shell_tokens_for_writes(head[:ms]) if head[:ms].strip() else [])
+        owner = _strip_simple_wrappers(pre_segs[-1]) if pre_segs else []
+        post_segs = _write_tokens_segments(_shell_tokens_for_writes(head[me:]) if head[me:].strip() else []) if "|" in head[me:] else []
+
+        def script_targets(words):
+            ww = _strip_simple_wrappers(words)
+            if not ww: return None
+            base, args = os.path.basename(ww[0]), [str(x) for x in ww[1:]]
+            if re.fullmatch(r"python[\d.]*", base):
+                if any(a in ("-c", "-m") or a.startswith("-c") or a.startswith("-m") for a in args): return None
+                if any(not a.startswith("-") and a != "-" for a in args): return None
+                return _py_write_targets(body, cwd0, home)
+            if base in SHELL_NAMES:
+                if _shell_c_script_arg(args) is not None: return None
+                if any(not a.startswith("-") and a != "-" for a in args): return None
+                return shell_write_targets(body, cwd0, home, _depth + 1)
+            return None
+
+        got = script_targets(owner)
+        if got is None:
+            for seg in post_segs:
+                got = script_targets(seg)
+                if got is not None: break
+        if got is not None:
+            extra.extend(got)
+            lines[li] = lines[li][:ms] + " " + lines[li][me:]
+            drop.update(range(li + 1, term_li + 1))
+    clean = "\n".join(x for i, x in enumerate(lines) if i not in drop) if drop else raw
+
+    text = cut_heredocs(clean)[0]
     toks = _shell_tokens_for_writes(text)
-    segs, words, redirs = [], [], []
+    segs, words, redirs, heres, pending = [], [], [], [], ""
     i, n = 0, len(toks)
     SEP = (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}")
     REDIR = re.compile(r"^(?:\d+)?(&>>|&>|>>|>\||<>|>&|<<<|<<-|<<|<&|>|<)$")
 
     def flush():
-        nonlocal words, redirs
-        if words or redirs:
-            segs.append((words, redirs))
-        words, redirs = [], []
+        nonlocal words, redirs, heres, pending
+        if words or redirs or heres:
+            segs.append((pending, words, redirs, heres))
+        words, redirs, heres = [], [], []
 
     while i < n:
         t = toks[i]
         if t in SEP:
-            flush(); i += 1; continue
+            flush(); pending = t; i += 1; continue
         m = REDIR.match(t)
         if m:
             op = m.group(1)
             i += 1
             if i >= n or toks[i] in SEP: continue
             target = toks[i]
-            if op in ("<", "<<", "<<-", "<<<"): i += 1; continue
+            if op == "<<<": heres.append(target); i += 1; continue
+            if op in ("<", "<<", "<<-"): i += 1; continue
             if op in ("<&", ">&") and (target.isdigit() or target == "-"): i += 1; continue
             if op in (">", ">>", ">|", "&>", "&>>", "<>", ">&"):
                 redirs.append(target); i += 1; continue
@@ -1659,8 +1845,10 @@ def shell_write_targets(cmd, cwd, home=None):
         words.append(t); i += 1
     flush()
 
-    vars_, cwd_ = {"HOME": home}, cwd or os.getcwd()
+    vars_, cwd_ = {"HOME": home}, cwd0
     out, seen = [], set()
+    for p in extra:
+        if p and p not in seen: seen.add(p); out.append(p)
 
     def expand(raw, local_vars, base):
         s = str(raw or "")
@@ -1697,7 +1885,9 @@ def shell_write_targets(cmd, cwd, home=None):
             vals.append(a); i += 1
         return vals
 
-    for words0, redirs0 in segs:
+    prev_words = []
+    for sep_before, words0, redirs0, heres0 in segs:
+        cur_prev, prev_words = prev_words, words0
         local_vars = dict(vars_)
         w = [str(x) for x in words0]
         # 纯赋值段：记下变量
@@ -1715,12 +1905,43 @@ def shell_write_targets(cmd, cwd, home=None):
         w = w[k:]
         # 剥包装命令
         while w:
-            base = os.path.basename(w[0])
-            if base in ("env", "command", "exec", "nohup", "time", "setsid", "sudo"):
+            base = os.path.basename(str(w[0]))
+            if base == "env":
+                rest = w[1:]
+                split = None
+                j = 0
+                while j < len(rest):
+                    a = str(rest[j] or "")
+                    if a == "--": j += 1; break
+                    if a in ("-S", "--split-string"):
+                        split = str(rest[j + 1]) if j + 1 < len(rest) else ""
+                        j += 2; continue
+                    if a.startswith("--split-string="):
+                        split = a.split("=", 1)[1]; j += 1; continue
+                    if a.startswith("-S") and len(a) > 2:
+                        split = a[2:]; j += 1; continue
+                    if a.startswith("-"):
+                        opt = a; j += 1
+                        if opt in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0") and j < len(rest): j += 1
+                        continue
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a): j += 1; continue
+                    break
+                if split is not None:
+                    for p in shell_write_targets(split, cwd_, home, _depth + 1):
+                        if p not in seen: seen.add(p); out.append(p)
+                w = rest[j:]
+                while w and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]):
+                    name, val = w.pop(0).split("=", 1)
+                    local_vars[name] = expand(val, local_vars, cwd_)
+                continue
+            if base in ("command", "exec", "nohup", "time", "setsid", "sudo"):
                 w = w[1:]
                 while w and w[0].startswith("-"):
                     opt = w.pop(0)
-                    if base in ("env", "sudo") and opt in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-g", "-h", "-p") and w: w.pop(0)
+                    if base == "sudo" and opt in ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+                                                  "-C", "--close-from", "-r", "--role", "-t", "--type", "-U", "--other-user",
+                                                  "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot") and w: w.pop(0)
+                if base == "sudo" and w and w[0] == "--": w = w[1:]
                 while w and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]):
                     name, val = w.pop(0).split("=", 1)
                     local_vars[name] = expand(val, local_vars, cwd_)
@@ -1776,21 +1997,22 @@ def shell_write_targets(cmd, cwd, home=None):
             if target:
                 cwd_ = expand(target, local_vars, cwd_)
             continue
-        if cmd in ("bash", "sh", "dash", "zsh", "ksh"):
-            for j, a in enumerate(args):
-                if a == "-c" and j + 1 < len(args):
-                    k = j + 2 if args[j + 1] == "--" and j + 2 < len(args) else j + 1
-                    for p in shell_write_targets(args[k], cwd_, home):
-                        if p not in seen: seen.add(p); out.append(p)
-                    break
-                if a.startswith("-") and "c" in a[1:] and not a.startswith("--") and j + 1 < len(args):
-                    k = j + 2 if args[j + 1] == "--" and j + 2 < len(args) else j + 1
-                    for p in shell_write_targets(args[k], cwd_, home):
-                        if p not in seen: seen.add(p); out.append(p)
-                    break
+        if cmd in SHELL_NAMES:
+            script = _shell_c_script_arg(args)
+            if script is not None:
+                for p in shell_write_targets(script, cwd_, home, _depth + 1):
+                    if p not in seen: seen.add(p); out.append(p)
+                continue
+            scripts = list(heres0)
+            if sep_before == "|":
+                t = _literal_producer_text(cur_prev)
+                if t: scripts.append(t)
+            for sc in scripts:
+                for p in shell_write_targets(sc, cwd_, home, _depth + 1):
+                    if p not in seen: seen.add(p); out.append(p)
             continue
         if cmd == "eval" and args:
-            for p in shell_write_targets(" ".join(args), cwd_, home):
+            for p in shell_write_targets(" ".join(args), cwd_, home, _depth + 1):
                 if p not in seen: seen.add(p); out.append(p)
             continue
         if cmd == "tee":
@@ -1845,18 +2067,35 @@ def shell_write_targets(cmd, cwd, home=None):
             if cmd in ("chmod", "chown", "chgrp") and vals: vals = vals[1:]
             for a in vals: add(a, local_vars)
             continue
-        if cmd in ("python", "python3"):
+        if re.fullmatch(r"python[\d.]*", cmd):
+            has_code = False
             for j, a in enumerate(args):
                 code = None
                 if a == "-c" and j + 1 < len(args): code = args[j + 1]
                 elif a.startswith("-c") and len(a) > 2: code = a[2:]
                 if code is not None:
+                    has_code = True
                     for p in _py_write_targets(code, cwd_, home):
                         if p not in seen: seen.add(p); out.append(p)
                     break
+            if not has_code:
+                scripts = list(heres0)
+                if sep_before == "|":
+                    t = _literal_producer_text(cur_prev)
+                    if t: scripts.append(t)
+                reads_stdin = "-" in args or not any(not x.startswith("-") for x in args)
+                if reads_stdin:
+                    for sc in scripts:
+                        for p in _py_write_targets(sc, cwd_, home):
+                            if p not in seen: seen.add(p); out.append(p)
             continue
+        # 未知 shell 带 -c：按脚本保守解包（常见命令自己的 -c 另有含义，不按 shell 认）
+        if cmd not in _NON_SHELL_C:
+            script = _shell_c_script_arg(args)
+            if script is not None:
+                for p in shell_write_targets(script, cwd_, home, _depth + 1):
+                    if p not in seen: seen.add(p); out.append(p)
     return out
-
 
 _SHELL_BREAK = (";", "&&", "||", "|", "|&", "&", "(", ")")
 
