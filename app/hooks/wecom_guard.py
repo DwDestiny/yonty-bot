@@ -63,7 +63,7 @@ _inline = getattr(_w, "inline_code_execution", None) if _w is not None else None
 if _inline is not None and (re.search(WECOM_CALL, raw_cmd, re.I) or re.search(WECOM_CALL, cmd, re.I)) and _inline(raw_cmd):
     block(T('护栏拦下。'))
 if not (re.search(WECOM_CALL, cmd, re.I)
-        or (_WECOM_ROOT.search(cmd) and ("$" in cmd or "`" in cmd))):
+        or (_WECOM_ROOT.search(cmd) and ("$" in cmd or "`" in cmd or "xargs" in cmd))):
     sys.exit(0)
 if (_w is None or _w.indirect_shell(cmd, re.compile(WECOM_CALL, re.I))
         or _w.indirect_shell(cmd, _WECOM_ROOT, mode="head")

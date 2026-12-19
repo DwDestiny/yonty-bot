@@ -2561,6 +2561,43 @@ class IndirectExecutionGuardTest(unittest.TestCase):
                 r = self.bash(hook, cmd, owner)
                 self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
+    def test_xargs_pipeline_fails_closed_and_ordinary_tools_stay_allowed(self):
+        """管道喂给 xargs 动态拼装 shell 或受保护工具：整条管道提到受保护词根时失败关闭；xargs 跑普通工具的管道照常放行。"""
+        bad = (
+            ("git_guard.py", "printf 'git push --force origin main\\n' | xargs -I{} sh -c '{}'"),
+            ("git_guard.py", "printf 'push --force origin main\\n' | xargs -I{} sh -c 'git {}'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -I{} sh -c 'wecom-{} mail send'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -I{} sh -c 'wecom-{} message send'"),
+            ("wecom_guard.py", "printf 'auth\\n' | xargs -I{} wecom-cli {} show"),
+            ("wecom_guard.py", "printf 'mail send\\n' | xargs -I{} wecom-cli {}"),
+            ("wecom_guard.py", "printf 'message send\\n' | xargs -I{} wecom-cli {}"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs -I{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -I '{}' sh -c 'wecom-{} auth show'"),
+            ("git_guard.py", "printf 'git push --force origin main\\n' | xargs --replace={} sh -c '{}'"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("git_guard.py", "0", "git ls-files | xargs wc -l"),
+            ("git_guard.py", "0", "git diff --name-only | xargs grep TODO"),
+            ("git_guard.py", "0", "find . -name '*.py' | xargs grep foo"),
+            ("wecom_guard.py", "0", "find . -name '*.py' | xargs grep foo"),
+            ("wecom_guard.py", "0", "wecom-cli contact search alice"),
+            ("git_guard.py", "0", "git push -u origin HEAD"),
+            ("git_guard.py", "1", "git push -u origin HEAD"),
+            ("lark_identity.py", "0", "lark-cli calendar +agenda --as bot"),
+            ("lark_identity.py", "1", 'python3 tasks.py handover --text "不用 lark-cli"'),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
 
 class InlineInterpreterGuardTest(unittest.TestCase):
     """解释器内联代码执行：python -c / 标准输入 heredoc、node -e、perl -e、ruby -e、php -r 以及 bash -c/eval 包装；

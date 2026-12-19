@@ -87,7 +87,7 @@ probe = _probe_shell_text(cmd)
 inline_raw = "lark-cli" in _probe_shell_text(raw_cmd) and _inline_code_interpreter(raw_cmd)
 if ("lark-cli" not in probe.lower()
         and not _base64_mentions_lark(cmd)
-        and not ("lark" in probe.lower() and ("$" in cmd or "`" in cmd))
+        and not ("lark" in probe.lower() and ("$" in cmd or "`" in cmd or "xargs" in cmd))
         and not inline_raw):
     sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行、ANSI-C 转义和 base64 字面量再决定要不要完整扫；动态拼出的目标也放进来判
 pol = cfg.get("identity", {})

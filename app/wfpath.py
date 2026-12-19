@@ -1345,9 +1345,10 @@ def cut_heredocs(s):
 # 1) 可执行段的命令头是 $X/`…`/$(…) 这类展开（剥掉前置 KEY=VAL 和 env/sudo/xargs/stdbuf/busybox 等包装后）；
 # 2) 定义了 shell 函数（name(){ / function name）同时整条命令提到受保护工具名；
 # 3) 管道下游是不带 -c、从标准输入读脚本的 shell，上游段里出现受保护工具名；
-# 4) 进程替换 `<(…)` 直接交给 shell / source / .（点命令）当脚本跑（解包后的命令头是它们）。
+# 4) 进程替换 `<(…)` 直接交给 shell / source / .（点命令）当脚本跑（解包后的命令头是它们）；
+# 5) 管道下游执行 xargs，整条管道提到受保护词根，且 xargs 要跑 shell/eval/source/.、受保护工具或动态占位符命令头（普通工具不管）。
 # 判法只有这一份：wecom_guard、git_guard、lark_identity 三家都经 indirect_shell 调；
-# mode="all" 判全部结构，"head" 只判变量命令头（用于工具词根 + 动态命令头收口），"proc" 只判进程替换（用于词根 + 进程替换收口）。
+# mode="all" 判全部结构，"head" 只判变量命令头和 xargs 管道（用于工具词根 + 动态命令头收口），"proc" 只判进程替换（用于词根 + 进程替换收口）；xargs 管道各模式都判。
 _IND_OPS = ("<<<", "<<-", "&>>", "||", "|&", "&&", "<<", ">>", ">&", "<&", "<>", ">|", "&>", ";", "\n", "|", "&", "(", ")", "{", "}", "<", ">")
 _IND_REDIRS = frozenset(("<<<", "<<-", "<<", "&>>", "&>", ">>", ">", "<", ">&", "<&", "<>", ">|"))
 _IND_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -1438,6 +1439,10 @@ def _ind_scan(text):
             i = j; continue
         if c in " \t\r":
             flush(); i += 1; continue
+        if c in "{}" and (started or buf):
+            buf.append(c); started = True; i += 1; continue   # 词中间的花括号是字面量（-I{}、${w}、{a,b}）
+        if c == "{" and i + 1 < n and text[i + 1] == "}" and not (i and text[i - 1] == ")"):
+            buf.append("{}"); started = True; i += 2; continue   # 独立占位符 {}；函数名后紧跟的 {} 留给 _ind_has_function
         op = next((x for x in _IND_OPS if text.startswith(x, i)), None)
         if op:
             if op in _IND_REDIRS and buf and all(ch.isdigit() for ch in "".join(buf)): buf, started = [], False
@@ -1447,13 +1452,14 @@ def _ind_scan(text):
     return toks, subs
 
 
-def _ind_strip(words):
-    """剥掉命令前导的 KEY=VAL 赋值和 env/sudo/xargs/stdbuf/busybox 等包装，返回真正执行的词列。"""
+def _ind_strip(words, stop_xargs=False):
+    """剥掉命令前导的 KEY=VAL 赋值和 env/sudo/xargs/stdbuf/busybox 等包装，返回真正执行的词列；stop_xargs 时停在 xargs 本身。"""
     w = list(words)
     for _ in range(16):
         while w and _IND_ASSIGN.match(w[0]): w.pop(0)
         if not w: return w
         base = os.path.basename(w[0])
+        if base == "xargs" and stop_xargs: return w
         if base == "sudo":
             rest, takes = w[1:], ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
                                   "-t", "--type", "-U", "--other-user", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot")
@@ -1630,6 +1636,61 @@ def _ind_mentions(protected, text):
     return bool(pat.search(str(text or "")))
 
 
+_IND_XARGS_VALUE = frozenset(("-I", "-i", "-L", "-l", "-n", "-P", "-s", "-E", "-e", "-d", "-a",
+                              "--replace", "--max-args", "--max-lines", "--max-procs", "--max-chars",
+                              "--delimiter", "--eof", "--arg-file", "--process-slot-var"))
+
+
+def _ind_xargs_parts(words):
+    """下游段剥掉包装后实际执行 xargs 时返回 (要执行的子命令词列, 替换串)，否则 None。
+    替换串取 -I <rep> / -I<rep> / -i<rep> / --replace=<rep>，默认 {}；选项剥不干净时剩下的词仍按原顺序返回。"""
+    w = _ind_strip(words, stop_xargs=True)
+    if not w or os.path.basename(str(w[0] or "")) != "xargs": return None
+    rest, rep = w[1:], "{}"
+    while rest and str(rest[0]).startswith("-") and str(rest[0]) != "-":
+        opt = str(rest.pop(0))
+        if opt == "--": break
+        if opt.startswith("--"):
+            name, eq, val = opt.partition("=")
+            if name in _IND_XARGS_VALUE:
+                if not eq and rest: val = str(rest.pop(0))
+                if name == "--replace" and val: rep = val
+            continue
+        k = 1
+        while k < len(opt):
+            ch = "-" + opt[k]
+            if ch in _IND_XARGS_VALUE:
+                if k + 1 < len(opt): val, k = opt[k + 1:], len(opt)
+                elif rest: val, k = str(rest.pop(0)), k + 1
+                else: val, k = "", k + 1
+                if ch in ("-I", "-i") and val: rep = val
+                continue
+            k += 1
+    return rest, rep
+
+
+def _ind_xargs_hits(group, protected):
+    """管道下游执行 xargs：整条管道提到受保护词根，且 xargs 要跑 shell/eval/source/.、受保护工具或动态占位符命令头时命中。
+    普通工具（wc/grep/head 等）放行，避免 git ls-files | xargs wc -l 这类误拦。"""
+    if len(group) < 2: return False
+    pipeline = " ".join(_ind_seg_text(seg) for seg in group)
+    if not _ind_mentions(protected, pipeline): return False
+    for seg in group[1:]:
+        parts = _ind_xargs_parts(_ind_seg_words(seg))
+        if parts is None: continue
+        xargv, rep = parts
+        if not xargv: continue   # 空按 echo，不拦
+        xa = _ind_strip(xargv)
+        if not xa: continue
+        head, raw_head = str(xa[0] or ""), str(xargv[0] or "")
+        if raw_head.startswith("-"): return True   # 选项没剥干净：失败关闭
+        base = os.path.basename(head)
+        if base in SHELL_NAMES or base in ("eval", "source", "."): return True
+        if _ind_mentions(protected, head) or _ind_mentions(protected, raw_head): return True
+        if any(mark and (mark in head or mark in raw_head) for mark in ("$", "`", "{}", rep)): return True
+    return False
+
+
 def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None):
     if depth > 8: return True
     toks, subs = _ind_scan(text)
@@ -1643,6 +1704,7 @@ def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None):
             if mode in ("all", "head") and argv and ("$" in argv[0] or "`" in argv[0]): return True
             script = _ind_script(argv)
             if script is not None and _ind_scan_indirect(script, protected, depth + 1, mode, skip_pipes): return True
+        if _ind_xargs_hits(group, protected): return True
         if mode == "all" and len(group) >= 2:
             upstream, segs = "", []
             for idx, seg in enumerate(group):
@@ -1657,8 +1719,8 @@ def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None):
 
 def indirect_shell(cmd, protected, mode="all", skip_pipes=None):
     """整条命令提到受保护工具名，且含受保护名称对应的间接执行结构时返回 True。
-    mode="all" 判全部结构（变量命令头、shell 函数包装、管道喂给 shell、进程替换喂给 shell/source/.）；
-    mode="head" 只判变量/命令替换命令头；mode="proc" 只判进程替换喂给 shell/source/.。
+    mode="all" 判全部结构（变量命令头、shell 函数包装、管道喂给 shell、进程替换喂给 shell/source/.、管道下游 xargs）；
+    mode="head" 只判变量/命令替换命令头和管道下游 xargs；mode="proc" 只判进程替换喂给 shell/source/.（xargs 管道照判）。
     skip_pipes 是可选判断函数：收到管道上游各段的词列（list[list[str]]），返回 True 表示这段管道上游可由调用方精确展开后再判，不当间接执行一刀切；返回 False 照旧按间接执行拦下。
     protected 可以是正则/编译好的模式/判断函数；命令切不开（引号、替换没闭合）按命中处理（失败关闭）。"""
     text = str(cmd or "")
