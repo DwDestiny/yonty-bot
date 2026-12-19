@@ -2796,15 +2796,15 @@ def _launcher_inner(words):
     elif cmd in SHELL_NAMES:
         k = _shell_c_command_index(words)
         if k is not None and k < len(words): nested.append(words[k])
-    elif cmd not in _NON_SHELL_C:
-        k = _shell_c_command_index(words)
-        if k is not None and k < len(words): nested.append(words[k])
     elif cmd == "eval" and len(words) > 1:
         raw = " ".join(words[1:])
         nested.append(raw)
         grouped = " ".join(shlex.quote(x) if any(c.isspace() for c in x) else x for x in words[1:])
         if grouped != raw: nested.append(grouped)
         idx.append(1)
+    elif cmd not in _NON_SHELL_C:
+        k = _shell_c_command_index(words)
+        if k is not None and k < len(words): nested.append(words[k])
     return idx, nested
 
 def _command_word_variants(part):
