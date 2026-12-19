@@ -83,6 +83,10 @@ if chat and re.search(r"\bgit\b[^|;&\n]*\bpush\b|\bgh\s+pr\s+(create|ready)\b|\b
 if not re.search(r"\b(git|gh)\b", cmd):
     sys.exit(0)
 
+_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+if _w is None or _w.indirect_shell(cmd, r"\b(?:git|gh)\b"):
+    block(T('护栏拦下。'))
+
 # 公开仓库发帖（提 issue、发评论、建合并请求、改 issue、写接口）只认看得清正文的写法，看得清的照旧扫私人信息（主人真名、同事和群的名字、飞书 ID、私人路径）：
 #   - 标题、正文是字面文字：gh 这条命令里没有 $、反引号、进程替换；
 #   - 正文是定界符加引号的 heredoc 直接交给 gh（<<'EOF'，正文不展开）；

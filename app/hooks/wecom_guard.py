@@ -58,6 +58,10 @@ others_read = cfg.get("identity", {}).get("others", "bot_read_im") == "bot_read_
 def block(msg):
     sys.stderr.write(T('机器人规则：') + msg + "\n"); sys.exit(2)
 
+_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+if _w is None or _w.indirect_shell(cmd, re.compile(WECOM_CALL, re.I)):
+    block(T('护栏拦下。'))
+
 def _shell_commands(text):
     """把 Bash 命令按引号外分隔符切成各段（词引号已去掉），带上前置分隔符和 <<< 的 here-string 脚本词；引号不闭合抛 ValueError（失败关闭）。"""
     s = str(text or "").replace("\r\n", "\n")

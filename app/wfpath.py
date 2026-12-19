@@ -1340,6 +1340,305 @@ def cut_heredocs(s):
     return (s, []) if bodies and _stdin_runs_code(head) else (head, bodies)
 
 
+# 间接执行（护栏统一失败关闭）：受保护工具名出现时，命令里只要有这几种结构之一就走不动了。
+# 1) 可执行段的命令头是 $X/`…`/$(…) 这类展开（剥掉前置 KEY=VAL 和 env/sudo/xargs/stdbuf/busybox 等包装后）；
+# 2) 定义了 shell 函数（name(){ / function name）同时整条命令提到受保护工具名；
+# 3) 管道下游是不带 -c、从标准输入读脚本的 shell，上游段里出现受保护工具名。
+# 判法只有这一份：wecom_guard、git_guard、lark_identity 三家都经 indirect_shell 调。
+_IND_OPS = ("<<<", "<<-", "&>>", "||", "|&", "&&", "<<", ">>", ">&", "<&", "<>", ">|", "&>", ";", "\n", "|", "&", "(", ")", "{", "}", "<", ">")
+_IND_REDIRS = frozenset(("<<<", "<<-", "<<", "&>>", "&>", ">>", ">", "<", ">&", "<&", "<>", ">|"))
+_IND_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_IND_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_IND_CTRL = frozenset((";", "\n", "&", "&&", "||", "(", ")", "{", "}"))
+
+
+def _ind_read_paren(s, start):
+    """从 $( 之后的 start 起读到配对的 )；返回 (内部文字, 结束下标) 或 (None, start)。"""
+    depth, q, i, n = 1, "", start, len(s)
+    while i < n:
+        c = s[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < n: i += 2; continue
+            if c == q: q = ""
+            i += 1; continue
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c in "'\"": q = c; i += 1; continue
+        if c == "(": depth += 1; i += 1; continue
+        if c == ")":
+            depth -= 1
+            if not depth: return s[start:i], i + 1
+            i += 1; continue
+        i += 1
+    return None, start
+
+
+def _ind_read_tick(s, start):
+    """从反引号之后的 start 起读到结束反引号；返回 (内部文字, 结束下标) 或 (None, start)。"""
+    i, n = start, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c == "`": return s[start:i], i + 1
+        i += 1
+    return None, start
+
+
+def _ind_scan(text):
+    """把 shell 文字切成词/操作符（引号已去，$ 和反引号保留）并收出命令替换里的内层文字；切不开抛 ValueError。"""
+    toks, subs, buf, started, i, n = [], [], [], False, 0, len(text)
+
+    def flush():
+        nonlocal buf, started
+        if started or buf: toks.append(("w", "".join(buf)))
+        buf, started = [], False
+
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            if i + 1 < n:
+                if text[i + 1] == "\n": i += 2; continue
+                buf.append(text[i + 1]); started = True; i += 2; continue
+            i += 1; continue
+        if c == "'":
+            j = text.find("'", i + 1)
+            if j < 0: raise ValueError("unclosed quote")
+            buf.append(text[i + 1:j]); started = True; i = j + 1; continue
+        if c == '"':
+            i += 1; started = True
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    if text[i + 1] == "\n": i += 2; continue
+                    if text[i + 1] in '\\"$`': buf.append(text[i + 1]); i += 2; continue
+                    buf.append("\\"); i += 1; continue
+                if text[i] == "$" and i + 1 < n and text[i + 1] == "(":
+                    inner, j = _ind_read_paren(text, i + 2)
+                    if inner is None: raise ValueError("unclosed substitution")
+                    subs.append(inner); buf.append(text[i:j]); i = j; continue
+                if text[i] == "`":
+                    inner, j = _ind_read_tick(text, i + 1)
+                    if inner is None: raise ValueError("unclosed backtick")
+                    subs.append(inner); buf.append(text[i:j]); i = j; continue
+                buf.append(text[i]); i += 1
+            if i >= n: raise ValueError("unclosed quote")
+            i += 1; continue
+        if c == "`":
+            inner, j = _ind_read_tick(text, i + 1)
+            if inner is None: raise ValueError("unclosed backtick")
+            subs.append(inner); buf.append(text[i:j]); started = True; i = j; continue
+        if c == "$" and i + 1 < n and text[i + 1] == "(":
+            inner, j = _ind_read_paren(text, i + 2)
+            if inner is None: raise ValueError("unclosed substitution")
+            subs.append(inner); buf.append(text[i:j]); started = True; i = j; continue
+        if c == "#" and not started:
+            j = text.find("\n", i + 1)
+            if j < 0: break
+            i = j; continue
+        if c in " \t\r":
+            flush(); i += 1; continue
+        op = next((x for x in _IND_OPS if text.startswith(x, i)), None)
+        if op:
+            if op in _IND_REDIRS and buf and all(ch.isdigit() for ch in "".join(buf)): buf, started = [], False
+            flush(); toks.append(("o", op)); i += len(op); continue
+        buf.append(c); started = True; i += 1
+    flush()
+    return toks, subs
+
+
+def _ind_strip(words):
+    """剥掉命令前导的 KEY=VAL 赋值和 env/sudo/xargs/stdbuf/busybox 等包装，返回真正执行的词列。"""
+    w = list(words)
+    for _ in range(16):
+        while w and _IND_ASSIGN.match(w[0]): w.pop(0)
+        if not w: return w
+        base = os.path.basename(w[0])
+        if base == "sudo":
+            rest, takes = w[1:], ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
+                                  "-t", "--type", "-U", "--other-user", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot")
+            while rest and rest[0].startswith("-") and rest[0] != "--":
+                opt = rest.pop(0)
+                if opt in takes and rest: rest.pop(0)
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
+        if base == "env":
+            rest = w[1:]
+            while rest:
+                a = rest[0]
+                if a == "--": rest = rest[1:]; break
+                if a in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0"):
+                    rest = rest[2:] if len(rest) > 1 else []; continue
+                if a.startswith("-"): rest = rest[1:]; continue
+                if _IND_ASSIGN.match(a): rest = rest[1:]; continue
+                break
+            w = rest; continue
+        if base in ("stdbuf", "xargs"):
+            rest = w[1:]
+            takes = ("-i", "-o", "-e", "--input", "--output", "--error") if base == "stdbuf" else (
+                "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace",
+                "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt == "--": break
+                if opt in takes and rest: rest.pop(0)
+            w = rest; continue
+        if base == "busybox":
+            w = w[1:]; continue
+        if base == "time":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-f", "--format") and rest: rest.pop(0)
+            w = rest; continue
+        if base in ("command", "exec", "nohup", "setsid"):
+            rest = w[1:]
+            if base == "exec":
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt == "-a" and rest: rest.pop(0)
+            else:
+                while rest and rest[0].startswith("-") and rest[0] != "--": rest = rest[1:]
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
+        if base == "timeout":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-k", "-s", "--kill-after", "--signal") and rest: rest.pop(0)
+            if rest: rest.pop(0)
+            w = rest; continue
+        if base == "nice":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-n", "--adjustment") and rest: rest.pop(0)
+            w = rest; continue
+        break
+    return w
+
+
+def _ind_pipelines(toks):
+    """按命令分隔符和管道切：返回 [[段, …], …]，每个元素是一条管道（段是 token 列表）。"""
+    groups, group, seg = [], [], []
+
+    def end_seg():
+        nonlocal seg
+        if seg: group.append(seg)
+        seg = []
+
+    def end_group():
+        end_seg()
+        if group: groups.append(list(group)); group.clear()
+
+    for kind, val in toks:
+        if kind == "o" and val in ("|", "|&"):
+            end_seg(); continue
+        if kind == "o" and val in _IND_CTRL:
+            end_group(); continue
+        seg.append((kind, val))
+    end_group()
+    return groups
+
+
+def _ind_seg_words(seg):
+    """一段命令的参数词（重定向符和目标不算参数）。"""
+    words, skip = [], False
+    for kind, val in seg:
+        if kind == "o" and val in _IND_REDIRS:
+            skip = True; continue
+        if kind == "o": continue
+        if skip: skip = False; continue
+        words.append(val)
+    return words
+
+
+def _ind_seg_text(seg):
+    """一段命令的全部词/操作符文字（含重定向目标），用来判上游段有没有提到受保护工具名。"""
+    return " ".join(val for _kind, val in seg)
+
+
+def _ind_has_function(toks):
+    """有没有 shell 函数定义：name(){ … 或 function name（只在命令位置认，引号里的文字不是）。"""
+    def at_cmd_start(i):
+        if i == 0: return True
+        kind, val = toks[i - 1]
+        return kind == "o" and val in _IND_CTRL
+    for i, (kind, val) in enumerate(toks):
+        if kind != "w" or not at_cmd_start(i): continue
+        if val == "function":
+            if i + 1 < len(toks) and toks[i + 1][0] == "w" and _IND_IDENT.match(toks[i + 1][1]): return True
+        if _IND_IDENT.match(val) and i + 3 < len(toks) and toks[i + 1] == ("o", "(") and toks[i + 2] == ("o", ")") and toks[i + 3] == ("o", "{"):
+            return True
+    return False
+
+
+def _ind_script(argv):
+    """shell -c 的脚本或 eval 的参数；不是这两种返回 None。"""
+    if not argv: return None
+    base = os.path.basename(argv[0])
+    if base in SHELL_NAMES:
+        i = 1
+        while i < len(argv):
+            x = argv[i]
+            if x == "--": return argv[i + 1] if i + 1 < len(argv) else None
+            if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+            if x.startswith("-") and not x.startswith("--") and "c" in x[1:]:
+                k = i + 1 + (1 if i + 1 < len(argv) and argv[i + 1] == "--" else 0)
+                return argv[k] if k < len(argv) else None
+            if x.startswith("-") or x.startswith("+"): i += 1; continue
+            return None
+        return None
+    if base == "eval" and len(argv) > 1: return " ".join(argv[1:])
+    return None
+
+
+def _ind_reads_stdin_shell(argv):
+    """下游实际命令是不是不带 -c、没有脚本文件参数、从标准输入读脚本的 shell。"""
+    if not argv or os.path.basename(argv[0]) not in SHELL_NAMES: return False
+    i = 1
+    while i < len(argv):
+        x = argv[i]
+        if x == "--": return i + 1 >= len(argv)
+        if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+        if x.startswith("-") and not x.startswith("--") and "c" in x[1:]: return False
+        if x.startswith("-") or x.startswith("+"): i += 1; continue
+        return False
+    return True
+
+
+def _ind_mentions(protected, text):
+    if callable(protected): return bool(protected(str(text or "")))
+    pat = protected if hasattr(protected, "search") else re.compile(str(protected))
+    return bool(pat.search(str(text or "")))
+
+
+def _ind_scan_indirect(text, protected, depth):
+    if depth > 8: return True
+    toks, subs = _ind_scan(text)
+    for inner in subs:
+        if _ind_scan_indirect(inner, protected, depth + 1): return True
+    if _ind_has_function(toks): return True
+    for group in _ind_pipelines(toks):
+        for seg in group:
+            argv = _ind_strip(_ind_seg_words(seg))
+            if argv and ("$" in argv[0] or "`" in argv[0]): return True
+            script = _ind_script(argv)
+            if script is not None and _ind_scan_indirect(script, protected, depth + 1): return True
+        if len(group) >= 2:
+            upstream = ""
+            for idx, seg in enumerate(group):
+                if idx and _ind_reads_stdin_shell(_ind_strip(_ind_seg_words(seg))) and _ind_mentions(protected, upstream): return True
+                upstream += " " + _ind_seg_text(seg)
+    return False
+
+
+def indirect_shell(cmd, protected):
+    """整条命令提到受保护工具名，且含三种间接执行结构之一（变量命令头、shell 函数包装、管道喂给 shell）时返回 True。
+    protected 可以是正则/编译好的模式/判断函数；命令切不开（引号、替换没闭合）按命中处理（失败关闭）。"""
+    text = str(cmd or "")
+    if not _ind_mentions(protected, text): return False
+    try: return _ind_scan_indirect(text, protected, 0)
+    except (ValueError, RecursionError): return True
+
+
 # 参数里的一个词：单引号串（里面可以换行）、双引号串，或不加引号的普通词。不加引号的词第一个字符不能是 #，后面可以带：任务编号写成 短名#N，
 # bash 里词中间的 # 不是注释，词首的才是（跟 hooks/scope_guard.py 的通道命令同一个写法）
 _CTRL_WORD = r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#](?:[^\s'"$`\\;&|<>(){}*?\[\]!]|#)*)"""

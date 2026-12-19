@@ -529,6 +529,10 @@ def scans_event_consumer(cmd, depth=0):
         if direct or _recursive_consumer(words, depth): return True
     return False
 
+_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+if (mode != "user" or IM_SPEAK.search(cmd)) and (_w is None or _w.indirect_shell(cmd, lambda x: "lark-cli" in _probe_shell_text(x))):
+    block(T('护栏拦下。'))
+
 if scans_event_consumer(cmd):
     sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)
 
