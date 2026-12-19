@@ -365,7 +365,8 @@ def _close_stale_keeps(rt):
 def ctrl_effective(s=None):
     """主控这一轮实际用谁：/model 显式指定的优先；没指定就按 ctrl_chat 的缺省智能体。
     已经在用缺省智能体的会话跟着原那家走：/agents use 只影响新会话，不把聊了一半的会话悄悄换家。
-    控制运行时变了（/model 换模型、思考档或智能体）就立即收掉不合用的旧常驻进程。"""
+    显式指定的控制运行时变了（/model 换模型、思考档或智能体），或者真有一轮会话（s 给了）时运行时变了，就立即收掉不合用的旧常驻进程；
+    只读查询（s=None，如 /status、/model 列表）不按缺省智能体收：老会话可能还粘在原来的那家上，不能因为缺省变了误关它的常驻进程。"""
     rt = tasks.runtime("ctrl")
     if rt["agent"]:
         _close_stale_keeps(rt)
@@ -380,7 +381,8 @@ def ctrl_effective(s=None):
     if not sticky:
         eff["model"] = eff.get("model") or d.get("model") or ""
         eff["effort"] = eff.get("effort") or d.get("effort") or ""
-    _close_stale_keeps(eff)
+    if s is not None:
+        _close_stale_keeps(eff)
     return {"ok": True, "runtime": eff, "explicit": False, "default": d, "sticky": bool(sticky)}
 
 
