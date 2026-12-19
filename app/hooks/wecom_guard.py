@@ -119,7 +119,7 @@ def _unwrap_words(words):
 
 _SERVICES = ("auth", "mail", "message", "contact", "chat", "doc", "document", "schedule", "calendar", "meeting",
              "drive", "approval", "todo", "help")
-_VALUE_OPTS = frozenset(("--json", "--config", "--profile", "--chat-id", "--user-id", "--file", "--to", "--subject",
+_VALUE_OPTS = frozenset(("-c", "--json", "--config", "--profile", "--chat-id", "--user-id", "--file", "--to", "--subject",
                          "--body", "--content", "--format", "--output", "--token", "--timeout", "--limit", "--offset",
                          "--cursor", "--folder", "--attachment", "--cc", "--bcc", "--reply-to", "--msgtype", "--agentid",
                          "--media", "--image", "--link", "--markdown", "--template", "--department-id", "--name",
@@ -161,33 +161,252 @@ def _parse_wecom(args):
 
 if ".config/wecom" in cmd:
     block(T('企业微信凭证目录不能碰。'))
-parsed_wecom = []
-for seg in _shell_commands(cmd):
-    w = _unwrap_words(seg)
-    if not w: continue
-    cmdword = os.path.basename(w[0])
-    if re.search(WECOM_CALL, cmdword, re.I):
-        svc, sub = _parse_wecom(w[1:])
-        parsed_wecom.append((svc, sub, seg))
-    elif not owner and any(re.search(WECOM_CALL, str(x), re.I) for x in w):
-        block(T('这条消息不是主人本人发的，企业微信这边只能用机器人发消息（wecom-cli message aibot）和查通讯录（wecom-cli contact）。主人的邮件、文档、日程、微盘不能读，请对方找主人。'))
-if not owner:
-    for svc, sub, seg in parsed_wecom:
-        help_only = svc in ("", "help") and any(x in ("-h", "--help") for x in seg)
-        if not (svc == "contact" or (svc == "message" and sub == "aibot") or (svc == "chat" and others_read) or help_only):
-            block(T('这条消息不是主人本人发的，企业微信这边只能用机器人发消息（wecom-cli message aibot）和查通讯录（wecom-cli contact）。主人的邮件、文档、日程、微盘不能读，请对方找主人。'))
-    if not parsed_wecom and re.search(WECOM_CALL, cmd, re.I):
-        block(T('这条消息不是主人本人发的，企业微信这边只能用机器人发消息（wecom-cli message aibot）和查通讯录（wecom-cli contact）。主人的邮件、文档、日程、微盘不能读，请对方找主人。'))
-for svc, sub, seg in parsed_wecom:
-    if svc == "chat" and not cross_ok:
-        block(T('跨 IM 读取已关闭：飞书里的会话不能读企业微信聊天记录。'))
-    if svc == "auth":
-        block(T('不能改企业微信授权。'))
-    if svc == "message" and sub == "send":
-        block(T('不能以主人的名义在企业微信发消息。要发用 wecom-cli message aibot send（以机器人身份），或者请主人自己发。'))
-    if svc == "mail" and sub in ("send", "reply", "forward"):
-        block(T('不能以主人的名义发、回、转邮件。草拟好内容交给主人自己发。'))
-    if not owner and not (svc == "contact" or (svc == "message" and sub == "aibot") or (svc == "chat" and others_read)
-                          or svc in ("", "help")):
-        block(T('这条消息不是主人本人发的，企业微信这边只能用机器人发消息和查通讯录。主人的邮件、文档、日程、微盘不能读，请对方找主人。'))
+
+def _fail_closed():
+    block(T('护栏拦下。'))
+
+def _read_paren(s, start):
+    """从 $( 之后的 start 起读到配对的 )；返回 (内部文字, 结束下标) 或 (None, start)。"""
+    depth, q, i, n = 1, "", start, len(s)
+    while i < n:
+        c = s[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < n: i += 2; continue
+            if c == q: q = ""
+            i += 1; continue
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c in "'\"": q = c; i += 1; continue
+        if c == "(": depth += 1; i += 1; continue
+        if c == ")":
+            depth -= 1
+            if not depth: return s[start:i], i + 1
+            i += 1; continue
+        i += 1
+    return None, start
+
+def _read_tick(s, start):
+    i, n = start, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c == "`": return s[start:i], i + 1
+        i += 1
+    return None, start
+
+def _extract_subs(text):
+    """抽出引号外的 $(...) 和反引号（单引号里的不算），外层换成普通占位词；切不开抛 ValueError。"""
+    s, out, subs, q, i = str(text or ""), [], [], "", 0
+    while i < len(s):
+        c = s[i]
+        if q == "'":
+            out.append(c)
+            if c == "'": q = ""
+            i += 1; continue
+        if q == '"':
+            if c == "\\" and i + 1 < len(s): out.append(s[i:i + 2]); i += 2; continue
+            if c == '"': q = ""; out.append(c); i += 1; continue
+            if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
+                inner, j = _read_paren(s, i + 2)
+                if inner is None: raise ValueError("unclosed command substitution")
+                subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+            if c == "`":
+                inner, j = _read_tick(s, i + 1)
+                if inner is None: raise ValueError("unclosed backtick")
+                subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+            out.append(c); i += 1; continue
+        if c == "\\" and i + 1 < len(s): out.append(s[i:i + 2]); i += 2; continue
+        if c in ("'", '"'): q = c; out.append(c); i += 1; continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
+            inner, j = _read_paren(s, i + 2)
+            if inner is None: raise ValueError("unclosed command substitution")
+            subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+        if c == "`":
+            inner, j = _read_tick(s, i + 1)
+            if inner is None: raise ValueError("unclosed backtick")
+            subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+        out.append(c); i += 1
+    return "".join(out), subs
+
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+def _shell_c_script(words):
+    """bash/sh -c 后面的脚本文本；不是 -c 返回 None。"""
+    i = 1
+    while i < len(words):
+        x = str(words[i] or "")
+        if x == "--": return str(words[i + 1]) if i + 1 < len(words) else None
+        if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+        if x.startswith("-") and not x.startswith("--") and "c" in x[1:]:
+            k = i + 1 + (1 if i + 1 < len(words) and words[i + 1] == "--" else 0)
+            return str(words[k]) if k < len(words) else None
+        if x.startswith("-") or x.startswith("+"): i += 1; continue
+        return None
+    return None
+
+def _strip_wrappers(words):
+    """剥掉 sudo/env/xargs/stdbuf/busybox/timeout/nice/time/command/exec/nohup/setsid 这层包装，返回剩余命令词。"""
+    w = list(words)
+    for _ in range(16):
+        while w and _ASSIGN.match(str(w[0] or "")): w.pop(0)
+        if not w: return w
+        base = os.path.basename(str(w[0]))
+        if base == "sudo":
+            rest = w[1:]
+            takes = ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
+                     "-t", "--type", "-U", "--other-user", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot")
+            while rest and str(rest[0]).startswith("-") and rest[0] != "--":
+                opt = str(rest.pop(0))
+                if opt in takes and rest: rest.pop(0)
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
+        if base == "env":
+            rest = w[1:]
+            split = None
+            while rest:
+                a = str(rest[0] or "")
+                if a == "--": rest = rest[1:]; break
+                if a in ("-S", "--split-string"):
+                    split = str(rest[1]) if len(rest) > 1 else ""
+                    rest = []; break
+                if a.startswith("--split-string="):
+                    split = a.split("=", 1)[1]; rest = rest[1:]; break
+                if a.startswith("-S") and len(a) > 2:
+                    split = a[2:]; rest = rest[1:]; break
+                if a.startswith("-"):
+                    opt = str(rest.pop(0))
+                    if opt in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0") and rest: rest.pop(0)
+                elif _ASSIGN.match(a): rest.pop(0)
+                else: break
+            if split is not None: return ["__YB_EVAL__", split]
+            w = rest; continue
+        if base == "stdbuf":
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt == "--": break
+                if opt in ("-i", "-o", "-e", "--input", "--output", "--error") and rest: rest.pop(0)
+            w = rest; continue
+        if base == "busybox":
+            w = w[1:]; continue
+        if base == "xargs":
+            rest = w[1:]
+            takes = ("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace",
+                     "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt == "--": break
+                if opt in takes and rest: rest.pop(0)
+            w = rest; continue
+        if base in ("time",):
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"): rest = rest[1:]
+            w = rest; continue
+        if base in ("command", "exec", "nohup", "setsid"):
+            rest = w[1:]
+            if base == "exec":
+                while rest and str(rest[0]).startswith("-"):
+                    opt = str(rest.pop(0))
+                    if opt == "-a" and rest: rest.pop(0)
+            else:
+                while rest and str(rest[0]).startswith("-") and rest[0] != "--": rest = rest[1:]
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
+        if base == "timeout":
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt in ("-k", "-s", "--kill-after", "--signal") and rest: rest.pop(0)
+            if rest: rest.pop(0)
+            w = rest; continue
+        if base == "nice":
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt in ("-n", "--adjustment") and rest: rest.pop(0)
+            w = rest; continue
+        break
+    return w
+
+def _nonowner_block():
+    block(T('这条消息不是主人本人发的，企业微信这边只能用机器人发消息（wecom-cli message aibot）和查通讯录（wecom-cli contact）。主人的邮件、文档、日程、微盘不能读，请对方找主人。'))
+
+def _analyze_words(seg, depth):
+    w = _strip_wrappers(seg)
+    if not w: return False
+    if w[0] == "__YB_EVAL__":
+        return _analyze_text(w[1] if len(w) > 1 else "", depth + 1, strict=True)
+    base = os.path.basename(str(w[0]))
+    if re.search(WECOM_CALL, base, re.I):
+        svc, sub = _parse_wecom([str(x) for x in w[1:]])
+        if svc == "auth":
+            block(T('不能改企业微信授权。'))
+        if svc == "mail" and sub in ("send", "reply", "forward"):
+            block(T('不能以主人的名义发、回、转邮件。草拟好内容交给主人自己发。'))
+        if svc == "message" and sub == "send":
+            block(T('不能以主人的名义在企业微信发消息。要发用 wecom-cli message aibot send（以机器人身份），或者请主人自己发。'))
+        if svc == "chat" and not cross_ok:
+            block(T('跨 IM 读取已关闭：飞书里的会话不能读企业微信聊天记录。'))
+        if not owner:
+            help_only = svc in ("", "help") and any(x in ("-h", "--help") for x in w)
+            if not (svc == "contact" or (svc == "message" and sub == "aibot") or (svc == "chat" and others_read) or help_only or svc in ("", "help")):
+                _nonowner_block()
+        return True
+    if not owner and any(re.search(WECOM_CALL, str(x), re.I) for x in w):
+        _nonowner_block()
+    return False
+
+def _analyze_text(text, depth=0, strict=False):
+    if depth > 8:
+        if re.search(WECOM_CALL, str(text or ""), re.I): _fail_closed()
+        return False
+    try:
+        masked, subs = _extract_subs(text)
+    except ValueError:
+        if not re.search(WECOM_CALL, str(text or ""), re.I): raise
+        _fail_closed(); return True
+    found = False
+    for inner in subs:
+        if re.search(WECOM_CALL, inner, re.I):
+            if not _analyze_text(inner, depth + 1, strict=True): _fail_closed()
+            found = True
+    try:
+        segs = _shell_commands(masked)
+    except ValueError:
+        if re.search(WECOM_CALL, str(text or ""), re.I): _fail_closed()
+        return found
+    for seg in segs:
+        w = [str(x) for x in seg]
+        a = _strip_wrappers(w)
+        base = os.path.basename(str(a[0])) if a else ""
+        if base in ("bash", "sh", "dash", "zsh", "ksh"):
+            script = _shell_c_script(a)
+            if script is not None:
+                if not _analyze_text(script, depth + 1, strict=True): found = found or False
+                else: found = True
+                continue
+            if len(a) > 1 and re.search(WECOM_CALL, " ".join(str(x) for x in a[1:]), re.I):
+                # bash 带脚本文件或无法确认的调用：脚本里可能碰 wecom-cli，保守交给后续（非主人按提及拦）
+                if not owner: _nonowner_block()
+                _fail_closed()
+            continue
+        if base == "eval":
+            script = " ".join(str(x) for x in a[1:])
+            if script:
+                if not _analyze_text(script, depth + 1, strict=True):
+                    if re.search(WECOM_CALL, script, re.I): _fail_closed()
+                else: found = True
+            continue
+        if a[:1] == ["__YB_EVAL__"]:
+            script = a[1] if len(a) > 1 else ""
+            if not _analyze_text(script, depth + 1, strict=True) and re.search(WECOM_CALL, script, re.I):
+                _fail_closed()
+            elif re.search(WECOM_CALL, script, re.I): found = True
+            continue
+        if _analyze_words(seg, depth): found = True
+    if (not found and re.search(WECOM_CALL, str(text or ""), re.I)
+            and (strict or re.search(r"(?i)(?:\beval\b|\b(?:bash|sh|dash|zsh|ksh)\b[^\n;|&]*\s-c\b|\$\(|`)", str(text or "")))):
+        _fail_closed()
+    return found
+
+_analyze_text(cmd, 0, False)
 sys.exit(0)
