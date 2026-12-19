@@ -1,5 +1,5 @@
 {
-  "note": "ref 是生成时用的参考图，指那张图转 WebP、裁切之前的 PNG 原图。gate.en 的参考图是挪过弯钩之后的 gate.zh。",
+  "note": "ref 是生成时用的参考图，指那张图转 WebP、裁切之前的 PNG 原图。gate.en 的参考图是挪过弯钩之后的 gate.zh。demo 下两个 GIF 是脚本合成的演示动画，mode=derived，不登记提示词；hero/ 与 diagrams/ 的每张图都登记提示词和 strings.md 逐字记录。",
   "images": [
     {
       "file": "hero/hero.zh.webp",
@@ -48,7 +48,7 @@
         1536
       ],
       "model": "nano-banana",
-      "mode": "edit",
+      "mode": "gen",
       "requested_size": "1024x1536",
       "ref": null,
       "prompt": "prompts/flow.zh.txt",
@@ -84,7 +84,7 @@
         1536
       ],
       "model": "nano-banana",
-      "mode": "edit",
+      "mode": "gen",
       "requested_size": "1024x1536",
       "ref": null,
       "prompt": "prompts/layers.zh.txt",
@@ -120,7 +120,7 @@
         1536
       ],
       "model": "nano-banana",
-      "mode": "edit",
+      "mode": "gen",
       "requested_size": "1024x1536",
       "ref": null,
       "prompt": "prompts/gate.zh.txt",
@@ -156,7 +156,7 @@
         1536
       ],
       "model": "nano-banana",
-      "mode": "edit",
+      "mode": "gen",
       "requested_size": "1024x1536",
       "ref": null,
       "prompt": "prompts/boundary.zh.txt",
@@ -181,6 +181,42 @@
       "date": "2026-12-19",
       "after": [
         "转成 WebP，质量 90"
+      ]
+    },
+    {
+      "file": "demo/demo.en.gif",
+      "sha256": "415dc29f1f347b0cb654dcee7462dfe84b397d3df8183071823f185fa7b79ac8",
+      "bytes": 434621,
+      "pixels": [
+        960,
+        540
+      ],
+      "model": null,
+      "mode": "derived",
+      "requested_size": null,
+      "ref": null,
+      "prompt": null,
+      "date": "2026-12-19",
+      "after": [
+        "无头浏览器 + ffmpeg 合成 13 关键帧流式演示动画"
+      ]
+    },
+    {
+      "file": "demo/demo.zh.gif",
+      "sha256": "454b90a95294865e43192200d5a47168c23f18c7014b15a6605506875e8ea5a2",
+      "bytes": 403718,
+      "pixels": [
+        960,
+        540
+      ],
+      "model": null,
+      "mode": "derived",
+      "requested_size": null,
+      "ref": null,
+      "prompt": null,
+      "date": "2026-12-19",
+      "after": [
+        "无头浏览器 + ffmpeg 合成 13 关键帧流式演示动画"
       ]
     },
     {
