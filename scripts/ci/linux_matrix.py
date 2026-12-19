@@ -21,7 +21,7 @@ import uuid
 OWNER = "ou_matrixowner_fake_000000"
 BOT = "ou_matrixbot_fake_000000"
 APP_ID = "cli_matrixfakeappid000"
-APP_SECRET = "matrix-feishu-Zx9Qw4Ke7Lp2Vb6N"
+APP_SECRET = "matrix-feishu-fake-placeholder"
 FORMAL_TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
@@ -116,7 +116,7 @@ up.ci_state = lambda *a, **kw: {'state': 'green', 'detail': 'matrix injected gre
 up.restart = lambda slug: None
 up.healthy = lambda *a, **kw: True
 up.task_units = lambda slug: []
-os.environ['FCB_UPGRADE_TOKEN'] = 'matrix-token'
+os.environ['FCB_UPGRADE_TOKEN'] = 'matrix-fake-token'
 up.main()
 st = up.load(up.F, {}) or {}
 print(json.dumps(st, ensure_ascii=False, sort_keys=True))
@@ -332,7 +332,7 @@ def run_upgrade(base, inst, env):
     state = os.path.join(inst, 'state')
     os.makedirs(state, exist_ok=True)
     with open(os.path.join(state, 'upgrade.json'), 'w', encoding='utf-8') as f:
-        json.dump({'status': 'queued', 'token': 'matrix-token', 'announced': True,
+        json.dump({'status': 'queued', 'token': 'matrix-fake-token', 'announced': True,
                    'origin': {'channel': 'fake', 'chat_id': 'fake_p', 'message_id': ''}}, f)
     return sh([sys.executable, driver, inst], env=env, timeout=300)
 
