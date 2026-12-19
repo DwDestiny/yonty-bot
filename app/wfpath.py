@@ -1716,18 +1716,24 @@ def _ind_mentions(protected, text):
     return bool(pat.search(str(text or "")))
 
 
-_IND_XARGS_VALUE = frozenset(("-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a",
-                              "--max-args", "--max-lines", "--max-procs", "--max-chars",
-                              "--delimiter", "--arg-file", "--process-slot-var"))
-# GNU xargs 的可选值选项：只认紧贴（-iSTR / -lN / -eEND）或等号（--replace=STR / --max-lines=N）写法，
-# 单独出现时绝不吃下一个独立词；-i / --replace 没带值时替换串默认 {}。
-_IND_XARGS_OPT_VALUE = frozenset(("-i", "-l", "-e", "--replace", "--eof"))
+_IND_XARGS_VALUE = frozenset(("-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a"))
+# GNU xargs 的可选值短选项：只认紧贴（-iSTR / -lN / -eEND），单独出现时绝不吃下一个独立词；-i 没带值时替换串默认 {}。
+_IND_XARGS_OPT_VALUE = frozenset(("-i", "-l", "-e"))
+# GNU xargs 完整长选项表：required=必带值，optional=可选值，flag=无值开关。长选项支持 GNU 无歧义前缀匹配。
+_IND_XARGS_LONG = {
+    "arg-file": "required", "delimiter": "required", "max-args": "required",
+    "max-chars": "required", "max-procs": "required", "process-slot-var": "required",
+    "replace": "optional", "eof": "optional", "max-lines": "optional",
+    "exit": "flag", "interactive": "flag", "no-run-if-empty": "flag", "null": "flag",
+    "open-tty": "flag", "show-limits": "flag", "verbose": "flag", "help": "flag", "version": "flag",
+}
 
 
 def _ind_xargs_parts(words, env=None):
     """执行 xargs 的段剥掉包装后返回 (要执行的子命令词列, 替换串)，否则 None。
-    替换串取 -I <rep> / -I<rep> / -i<rep> / --replace=<rep>，默认 {}；-i/--replace/-l/-e/--eof 的可选值只认
-    紧贴或等号形式，单独出现时不吃下一个词；选项剥不干净时剩下的词仍按原顺序返回。
+    替换串取 -I <rep> / -I<rep> / -i<rep> / --replace[=rep] 及 GNU 无歧义缩写（如 --repl=Z），默认 {}；
+    -i/--replace/-l/-e/--eof/--max-lines 的可选值只认紧贴或等号形式，单独出现时不吃下一个词；
+    GNU 长选项按前缀唯一匹配：未知或歧义长选项放回 rest 头部并停止，交下游按选项没剥干净失败关闭。
     env 里的字面变量先展开命令头（X=xargs; $X ...）。"""
     w = _ind_strip(words, stop_xargs=True, env=env)
     if not w or os.path.basename(str(w[0] or "")) != "xargs": return None
@@ -1736,12 +1742,20 @@ def _ind_xargs_parts(words, env=None):
         opt = str(rest.pop(0))
         if opt == "--": break
         if opt.startswith("--"):
-            name, eq, val = opt.partition("=")
-            if name in _IND_XARGS_VALUE:
-                if not eq and rest: val = str(rest.pop(0))
-                if name == "--replace" and val: rep = val
-            elif name == "--replace" and eq and val:
-                rep = val
+            name, eq, val = opt[2:].partition("=")
+            matches = [k for k in _IND_XARGS_LONG if k.startswith(name)] if name else []
+            if len(matches) != 1:
+                rest.insert(0, opt)
+                break
+            full = matches[0]
+            kind = _IND_XARGS_LONG[full]
+            if full == "replace":
+                if eq:
+                    if val: rep = val
+                else:
+                    rep = "{}"
+            elif kind == "required":
+                if not eq and rest: rest.pop(0)
             continue
         k = 1
         while k < len(opt):
