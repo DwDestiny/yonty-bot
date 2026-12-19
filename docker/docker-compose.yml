@@ -1,0 +1,27 @@
+services:
+  yonty-bot:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: yonty-bot:local
+    container_name: yonty-bot
+    restart: unless-stopped
+    environment:
+      HOME: /home/yonty
+      # Do not embed secrets or tokens here. Keep credentials in the mounted instance
+      # directory (or host-mounted secret files) with restricted host permissions.
+    volumes:
+      - ./instance:/data/instance
+    working_dir: /data/instance
+    # Default image command runs the safe demo:
+    #   command: ["python3", "/app/scripts/cli.py", "demo", "--auto"]
+    # Production override after creating and configuring ./instance via `python3 scripts/setup.py`:
+    #   command: ["python3", "/data/instance/bridge.py"]
+    #
+    # Health check (enable after choosing a real readiness check for your deployment):
+    # healthcheck:
+    #   test: ["CMD", "python3", "-c", "import os; raise SystemExit(0 if os.path.isdir('/data/instance') else 1)"]
+    #   interval: 30s
+    #   timeout: 5s
+    #   retries: 3
+    #   start_period: 20s
