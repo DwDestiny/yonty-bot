@@ -79,6 +79,42 @@ Quickest start:
 """
 
 
+def _sub_help(command, lang="zh"):
+    """子命令的帮助文本：doctor 和 version 各自打印用法，不真的体检或报未知参数。"""
+    version = _read_version()
+    if command == "version":
+        if lang == "en":
+            return f"""yonty-bot {version} - version
+
+Usage: yonty-bot version [-h|--help]
+
+Print "yonty-bot <VERSION>".
+"""
+        return f"""yonty-bot {version} - 版本号
+
+用法：yonty-bot version [-h|--help]
+
+打印 "yonty-bot <VERSION>"。
+"""
+    if command == "doctor":
+        if lang == "en":
+            return """yonty-bot doctor - check the local environment
+
+Usage: yonty-bot doctor [--lang en|zh] [-h|--help]
+
+Checks Python, git, Node.js and the coding-agent CLIs (claude, agy, devin, pi, zcode).
+It only reads the environment; it does not change configuration or print credentials.
+"""
+        return """yonty-bot doctor - 检查本机环境
+
+用法：yonty-bot doctor [--lang en|zh] [-h|--help]
+
+检查本机 Python、git、Node.js 和编程智能体 CLI（claude、agy、devin、pi、zcode）。
+只读体检，不改配置，不打印凭据。
+"""
+    return _help(lang)
+
+
 def _lang_arg(args, default="zh"):
     """从参数里取 --lang en|zh，其余参数原样返回；语言非法时返回错误信息。"""
     lang = default
@@ -226,6 +262,13 @@ def main(argv=None):
 
     command, rest = args[0], args[1:]
     if command == "version":
+        if any(x in ("-h", "--help") for x in rest):
+            lang, _rest, err = _lang_arg(rest)
+            if err:
+                print(f"yonty-bot version: {err}", file=sys.stderr)
+                return 2
+            print(_sub_help("version", lang), end="")
+            return 0
         print(f"yonty-bot {_read_version()}")
         return 0
     if command == "demo":
@@ -237,6 +280,9 @@ def main(argv=None):
         if err:
             print(f"yonty-bot doctor: {err}", file=sys.stderr)
             return 2
+        if any(x in ("-h", "--help") for x in doctor_rest):
+            print(_sub_help("doctor", lang), end="")
+            return 0
         if doctor_rest:
             print(f"yonty-bot doctor: unexpected argument: {doctor_rest[0]}", file=sys.stderr)
             return 2

@@ -558,6 +558,7 @@
   "{0} 还有没收的任务：{1}。先收掉再退场": "{0} still has unfinished tasks: {1}. Collect them first, then retire it",
   "{0} 还没有改动（对比开工时的 {1}）。": "{0} has no changes yet (compared with {1} at start).",
   "{0} 还没结束。": "{0} has not finished yet.",
+  "{0} 还没开工，没有工作区可清理。": "{0} has not started yet, so there is no workspace to clean up.",
   "{0} 这一轮超过 {1}，没停，等你处置。已调工具 {2} 次，最近一次 {3}（{4}）。": "this round of {0} exceeded {1}; it was not stopped and is waiting for your decision. Tools have been called {2} time|times, most recently {3} ({4}).",
   "{0} 这件还没开工，没有工作区可存档。": "{0} has not started yet, so there is no workspace to archive.",
   "{0} 进展：{1}": "{0} progress: {1}",
