@@ -125,12 +125,28 @@ _VALUE_OPTS = frozenset(("--json", "--config", "--profile", "--chat-id", "--user
                          "--media", "--image", "--link", "--markdown", "--template", "--department-id", "--name",
                          "--email", "--mobile", "--start", "--end", "--title", "--description"))
 
+_BOOL_OPTS = frozenset(("-h", "--help", "--version", "-v", "--verbose", "--debug", "--quiet", "--no-color", "-y", "--yes"))
+
+def _next_is_value(args, i):
+    """当前 token 是未知选项时：下一个不是选项、也不是服务/子命令动作，就当作它的值跳过。"""
+    if i + 1 >= len(args): return False
+    nxt = str(args[i + 1] or "")
+    if not nxt or nxt.startswith("-"): return False
+    low = nxt.lower()
+    return low not in _SERVICES and low not in ("send", "reply", "forward", "list", "view", "show", "get", "search", "create", "delete")
+
 def _parse_wecom(args):
-    """从 wecom-cli 后面的词（引号已去掉）解析 (服务, 子命令)；跳过 flags 和它们带的值。"""
-    svc_i, svc = None, ""
-    for i, a in enumerate(args):
-        if str(a).lower() in _SERVICES:
-            svc_i, svc = i, str(a).lower(); break
+    """从 wecom-cli 后面的词（引号已去掉）解析 (服务, 子命令)；跳过 flags 和它们带的值（引号包裹的 flag 值不算服务）。"""
+    i, svc_i, svc = 0, None, ""
+    while i < len(args):
+        a = str(args[i] or "")
+        if a.startswith("-"):
+            if a in _VALUE_OPTS: i += 2; continue
+            if "=" in a or a in _BOOL_OPTS: i += 1; continue
+            i += 2 if _next_is_value(args, i) else 1; continue
+        if a.lower() in _SERVICES:
+            svc_i, svc = i, a.lower(); break
+        i += 1
     if svc_i is None: return "", ""
     rest = args[svc_i + 1:]
     j, sub = 0, ""
@@ -138,8 +154,8 @@ def _parse_wecom(args):
         a = str(rest[j] or "")
         if a.startswith("-"):
             if a in _VALUE_OPTS: j += 2; continue
-            if "=" in a: j += 1; continue
-            j += 1; continue
+            if "=" in a or a in _BOOL_OPTS: j += 1; continue
+            j += 2 if _next_is_value(rest, j) else 1; continue
         sub = a.lower(); break
     return svc, sub
 

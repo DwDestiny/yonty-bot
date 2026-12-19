@@ -165,6 +165,7 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(g(m, "wecom-cli --json '{}' 'mail' send"), 2, '带 flags 的子命令不能绕过')
         self.assertEqual(g(m, 'wecom-cli "message" "send" --chat-id x'), 2, '不以主人名义发企微消息')
         self.assertEqual(g(m, 'wecom-cli "auth" show'), 2)
+        self.assertEqual(g(m, 'wecom-cli --config mail "auth" show'), 2, 'flag 的值恰好叫 mail 也不能瞒过 auth')
         self.assertEqual(g(m, 'cat ~/.config/wecom/credentials.enc'), 2)
         self.assertEqual(g(m, 'wecom-cli auth show'), 2)
         self.assertEqual(g(o, 'echo hi'), 0)
