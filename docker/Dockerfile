@@ -1,8 +1,10 @@
 FROM python:3.12-slim AS base
 
-# System tools: git for tasks/worktrees, ca-certificates for HTTPS.
+# System tools: git for tasks/worktrees, ca-certificates for HTTPS,
+# bubblewrap/tzdata for the Linux sandbox and instance timezone support.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
+    && apt-get install -y --no-install-recommends git ca-certificates bubblewrap tzdata \
+    && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
 # Run as a non-root user; instance state and credentials stay outside the image.
@@ -23,7 +25,7 @@ USER yonty
 ENV PYTHONUNBUFFERED=1
 
 # Safe default: run the bundled demo without network access or instance credentials.
-CMD ["python3", "scripts/cli.py", "demo", "--auto"]
+CMD ["python3", "/app/scripts/cli.py", "demo", "--auto"]
 
 # Production usage: generate an instance on the host (python3 scripts/setup.py), then mount it
 # into the container and run bridge.py from that mounted instance:

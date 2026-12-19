@@ -1,7 +1,7 @@
 services:
   yonty-bot:
     build:
-      context: .
+      context: ..
       dockerfile: docker/Dockerfile
     image: yonty-bot:local
     container_name: yonty-bot
@@ -11,7 +11,7 @@ services:
       # Do not embed secrets or tokens here. Keep credentials in the mounted instance
       # directory (or host-mounted secret files) with restricted host permissions.
     volumes:
-      - ./instance:/data/instance
+      - ../instance:/data/instance
     working_dir: /data/instance
     # Default image command runs the safe demo:
     #   command: ["python3", "/app/scripts/cli.py", "demo", "--auto"]
