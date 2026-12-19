@@ -231,8 +231,9 @@ class AgyOnlyChatTest(CleanPath, TT.Base):
         self.b.compact_sweep(now)
         self.assertEqual(len(self.e.enq), before, 'agy 没有 compact 能力：到点直接跳过，不入队')
         st = self.b.status_text(self.e.ev('/status'))
-        self.assertIn('不支持会话压缩', st)
-        self.assertIn('自动跳过', st)
+        self.assertIn('会话整理', st)
+        self.assertIn('无需手动压缩', st)
+        self.assertNotIn('不支持会话压缩', st)
 
     def ambient_turn(self, prompt):
         """把假 agy 换成旁听用的那个，跑一轮旁听会话（amb:）。返回 (交给 amb_parse 的文本, 假 agy 记下的调用, 起进程时的 (命令, 环境, 工作目录))。"""
