@@ -2321,11 +2321,21 @@ class LarkIdentityTargetGuardTest(unittest.TestCase):
             "git commit -m \"fix lark-cli $(date)\"",
             "cat <<< 'lark-cli calendar +agenda'",
             "cat <<'EOF'\nlark-cli calendar +agenda\nEOF",
+            "echo 'lark-cli calendar +agenda --as bot' | bash",
         )
         for cmd in cases:
             with self.subTest(cmd=cmd):
                 r = self.bash(cmd)
                 self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_handover_text_mentioning_lark_cli_is_allowed(self):
+        """交回正文里提到 lark-cli 只是文字，不真执行，主人和非主人都放行。"""
+        for owner in ("0", "1"):
+            for cmd in ('python3 tasks.py handover --text "不用 lark-cli"',
+                        'python3 /tmp/inst/tasks.py handover --task proj#1 --text "用 lark-cli calendar +agenda --as bot 查过"'):
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash(cmd, owner=owner)
+                    self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
     def test_lark_identity_blocks_real_lark_cli_through_wrappers_and_substitutions(self):
         """非主人真正执行 lark-cli 且没显式加 --as bot 时拦下：含包装器、同一批 shell、命令替换/反引号/动态目标。"""
@@ -2354,7 +2364,6 @@ class LarkIdentityTargetGuardTest(unittest.TestCase):
             "bash <<< 'lark-cli calendar +agenda'",
             "ash <<< 'lark-cli calendar +agenda'",
             "echo 'lark-cli calendar +agenda' | bash",
-            "echo 'lark-cli calendar +agenda --as bot' | bash",
             "source <(echo 'lark-cli calendar +agenda')",
             "bash <(echo 'lark-cli calendar +agenda')",
             "bash <<'EOF'\nlark-cli calendar +agenda\nEOF",
@@ -2451,6 +2460,38 @@ class IndirectExecutionGuardTest(unittest.TestCase):
                 r = self.bash("lark_identity.py", cmd)
                 self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
+    def test_literal_echo_printf_pipes_are_checked_by_expanded_script(self):
+        """纯字面量 echo/printf 喂给 shell 交给展开后的脚本精确判：合法/文字打印放行，展开后真正执行违规 lark-cli 一律拦。"""
+        bad = (
+            "echo 'lark-cli im +messages-send --text hi' | bash",
+            "printf 'lark-cli %s\\n' 'im +messages-send' | bash",
+            "cmd='im +messages-send'; echo \"lark-cli $cmd\" | bash",
+            "cmd='lark-cli im +messages-send --text hi'; echo \"$cmd\" | bash",
+            "x='lark-cli im +messages-send --text hi'; printf '%s\\n' \"$x\" | bash",
+            "printf 'bGFyay1jbGk=' | base64 -d | bash",
+            "cat <<< 'lark-cli im +messages-send --text hi' | bash",
+            "cat <<'EOF' | bash\nlark-cli im +messages-send --text hi\nEOF",
+        )
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("lark_identity.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        r = self.bash("lark_identity.py", "echo 'lark-cli docs +fetch' | bash", "0")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        r = self.bash("lark_identity.py", 'python3 tasks.py handover --text "不用 lark-cli"', "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        allowed = (
+            r"echo 'lark-cli\tevent\tconsume im.message.receive_v1 --as bot\n' | bash",
+            r"printf 'echo %s\n' 'lark-cli event consume' | bash",
+            r"printf 'echo %s %s\n' lark-cli 'event consume' | bash",
+            r"printf '%s\n' 'lark-cli' 'event consume im.message.receive_v1 --as bot' | bash",
+        )
+        for cmd in allowed:
+            with self.subTest(owner="1", cmd=cmd):
+                r = self.bash("lark_identity.py", cmd, "1")
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
     def test_process_substitution_to_shell_fails_closed(self):
         """进程替换 <(...) 直接喂给 shell/source/.：wecom/git 不论主人一律拦，lark 非纯 user 模式拦；普通命令照常。"""
