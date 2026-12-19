@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 6.4.0 · 2026-12-19 · MIT · 中文 | [English](README.en.md)
+> 6.5.0 · 2026-12-19 · MIT · 中文 | [English](README.en.md)
 
 **在飞书、企业微信群里给编程智能体派活。** 主控只协调，每个项目有一个主负责人成员，一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。支持 Claude Code、Antigravity（agy）、Devin 等。
 
@@ -195,6 +195,7 @@
 - **agy 也能做结构化判断**：agy 走 `stream-json` 时用原生结构化输出，没装 Claude 也能拿它做旁听插话判断和独立验收判断；它只回一段文字时不插话，老版本不认这个参数会说清原因、算这一轮没跑成。见 [docs/config.md](docs/config.md)。
 - **带范围成员读项目外文件**：带范围的成员用命令读项目外的文件时，在沙箱里看不到或会被读边界护栏当场拦下，回执给出可照抄的 `tasks.py member --do set` 申请命令（扩读范围用这条，不用 `tasks.py grant`；批了从新开的一轮起生效）；写文件、说明文字和已批准范围不受影响。见 [docs/members.md](docs/members.md)。
 - **旁听**：约 40 秒用你的飞书身份拉一次群消息，按“不是主人”的权限处理。插话之后冷却 10 分钟。见 [docs/boundary.md](docs/boundary.md)。
+- **回复更快**：主人私聊的 agy ACP 复用常驻进程（`reuse=1`），内置护栏改为进程内缓存执行（整条护栏链约 281ms 降到 6.9ms），飞书共享网关按流串行、首块合卡低延迟推流，企业微信支持真流式分片回复（流式会话过期自动补推全文）。见 [CHANGELOG.md](CHANGELOG.md)。
 - **省 token**：固定提示前缀、接着没过期的会话用、缓存过期前先压缩、便宜的活用便宜的模型。见 [docs/cache.md](docs/cache.md)。
 
 ## 费用和订阅
