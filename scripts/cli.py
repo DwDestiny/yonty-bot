@@ -8,7 +8,6 @@ Pos:    pyproject.toml 的 console script `yonty-bot = scripts.cli:main`；scrip
 """
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -105,8 +104,14 @@ def _lang_arg(args, default="zh"):
 
 
 def _which(name):
-    found = shutil.which(name)
-    return os.path.abspath(found) if found else ""
+    """只在 PATH 的绝对路径项里查找可执行文件，返回 realpath 解析后的绝对真实路径；否则算未安装。"""
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        candidate = os.path.join(entry, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return os.path.realpath(candidate)
+    return ""
 
 
 def _safe_version(argv):

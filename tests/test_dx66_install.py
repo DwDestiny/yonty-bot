@@ -17,6 +17,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bases import repo_files  # noqa: E402
+
 try:
     import tomllib as _tomllib
 except ModuleNotFoundError:  # Python 3.9/3.10：有 tomli 就用，没有再退回内置的极简解析
@@ -243,7 +246,7 @@ class InstallArtifactsTest(unittest.TestCase):
             patterns.extend(package_data.get(key) or [])
         self.assertTrue(patterns, "package-data 必须覆盖 app/ 下的非 .py 运行时资源")
         missing = []
-        for path in sorted((ROOT / "app").rglob("*")):
+        for path in repo_files("app"):
             if not path.is_file() or path.suffix == ".py":
                 continue
             rel = path.relative_to(ROOT / "app").as_posix()
@@ -367,8 +370,11 @@ class InstallArtifactsTest(unittest.TestCase):
         self.assertIn("restart: unless-stopped", compose)
         self.assertIn("context: ..", compose)
         self.assertIn("dockerfile: docker/Dockerfile", compose)
-        self.assertIn("../instance:/data/instance", compose)
+        self.assertIn("${YONTY_INSTANCE_DIR:-../../yonty-instance}:/data/instance", compose)
+        self.assertIn("YONTY_INSTANCE_DIR", compose)
+        self.assertNotIn("../instance:/data/instance", compose)
         self.assertNotIn("- ./instance:/data/instance", compose)
+        self.assertNotIn("creating and configuring ./instance", compose)
         self.assertIn("healthcheck", compose)
         self.assertNotRegex(compose, r"(?m)^\s*(app_secret|bot_secret|password|token)\s*[:=]\s*\S+")
         self.assertNotRegex(compose, r"\bsk-[A-Za-z0-9]{8,}")

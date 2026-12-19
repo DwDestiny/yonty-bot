@@ -11,11 +11,13 @@ services:
       # Do not embed secrets or tokens here. Keep credentials in the mounted instance
       # directory (or host-mounted secret files) with restricted host permissions.
     volumes:
-      - ../instance:/data/instance
+      # 默认实例目录在源码检出之外（仓库相邻目录）；可用 YONTY_INSTANCE_DIR 指定任意仓库外路径，如 ~/work/mybot。
+      - ${YONTY_INSTANCE_DIR:-../../yonty-instance}:/data/instance
     working_dir: /data/instance
     # Default image command runs the safe demo:
     #   command: ["python3", "/app/scripts/cli.py", "demo", "--auto"]
-    # Production override after creating and configuring ./instance via `python3 scripts/setup.py`:
+    # Production override after creating and configuring an instance outside the checkout
+    # via `python3 scripts/setup.py` (default: sibling ../../yonty-instance; override YONTY_INSTANCE_DIR):
     #   command: ["python3", "/data/instance/bridge.py"]
     #
     # Health check (enable after choosing a real readiness check for your deployment):
