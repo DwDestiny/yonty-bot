@@ -1341,13 +1341,77 @@ def cut_heredocs(s):
     return (s, []) if bodies and _stdin_runs_code(head) else (head, bodies)
 
 
+def _decode_ansi_c_body(body):
+    """$'…' 里的 ANSI-C 转义解码（shell_probe_text / decode_ansi_c_quotes 共用这一份）。"""
+    s, out, i, n = str(body or ""), [], 0, len(str(body or ""))
+    simple = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+              "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+    while i < n:
+        if s[i] == "\\" and i + 1 < n:
+            e = s[i + 1]
+            if e in simple: out.append(simple[e]); i += 2; continue
+            if e == "x":
+                j = i + 2
+                while j < n and j < i + 4 and s[j] in "0123456789abcdefABCDEF": j += 1
+                if j > i + 2: out.append(chr(int(s[i + 2:j], 16))); i = j; continue
+            if e in "uU":
+                width = 4 if e == "u" else 8
+                hexs = s[i + 2:i + 2 + width]
+                if len(hexs) == width and all(ch in "0123456789abcdefABCDEF" for ch in hexs):
+                    cp = int(hexs, 16)
+                    if cp <= 0x10ffff: out.append(chr(cp)); i += 2 + width; continue
+            if e in "01234567":
+                j = i + 1
+                while j < n and j < i + 4 and s[j] in "01234567": j += 1
+                out.append(chr(int(s[i + 1:j], 8))); i = j; continue
+            out.append(e); i += 2; continue
+        out.append(s[i]); i += 1
+    return "".join(out)
+
+
+def decode_ansi_c_quotes(cmd):
+    """把 Bash ANSI-C 引号 $'…'（只在引号外，与 Bash 语义一致）解码后替换成 shlex.quote(decoded)。
+    单引号/双引号里的不算（双引号只跳过 \" / \\）；相邻拼接（$'\\x67'it → 'g'it）交给后续 shell 词法自然合成一个词；
+    $' 未闭合原样保留，交后续词法按切不开失败关闭。"""
+    s, out, i, n = str(cmd or ""), [], 0, len(str(cmd or ""))
+    quote = ""
+    while i < n:
+        c = s[i]
+        if quote == "'":
+            out.append(c); i += 1
+            if c == "'": quote = ""
+            continue
+        if quote == '"':
+            if c == "\\" and i + 1 < n and s[i + 1] in ('"', "\\"):
+                out.append(s[i:i + 2]); i += 2; continue
+            out.append(c); i += 1
+            if c == '"': quote = ""
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(s[i:i + 2]); i += 2; continue
+        if c in ("'", '"'):
+            quote = c; out.append(c); i += 1; continue
+        if c == "$" and i + 1 < n and s[i + 1] == "'":
+            j = i + 2
+            while j < n:
+                if s[j] == "\\":
+                    j += 2 if j + 1 < n else 1
+                    continue
+                if s[j] == "'": break
+                j += 1
+            if j >= n:
+                out.append(s[i:]); break
+            out.append(shlex.quote(_decode_ansi_c_body(s[i + 2:j])))
+            i = j + 1; continue
+        out.append(c); i += 1
+    return "".join(out)
+
+
 def shell_probe_text(cmd):
     """早退门的 shell 粗归一化：去掉引号拼接和反斜杠转义（保留被转义字符），解出 $'…' 的 ANSI-C 转义。
     只用来决定要不要完整扫（宁可多扫不早退），不代表真实执行语义；g''it / g\\it / x''args / w''ecom-cli 等都还原成连续词。"""
     s = str(cmd or "")
     out, i, n = [], 0, len(s)
-    simple = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
-              "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
     while i < n:
         c = s[i]
         if c == "\\" and i + 1 < n:
@@ -1355,28 +1419,15 @@ def shell_probe_text(cmd):
             if s[i + 1] == "\r" and i + 2 < n and s[i + 2] == "\n": i += 3; continue
             out.append(s[i + 1]); i += 2; continue
         if c == "$" and i + 1 < n and s[i + 1] == "'":
-            i += 2
-            while i < n and s[i] != "'":
-                if s[i] == "\\" and i + 1 < n:
-                    e = s[i + 1]
-                    if e in simple: out.append(simple[e]); i += 2; continue
-                    if e == "x":
-                        j = i + 2
-                        while j < n and j < i + 4 and s[j] in "0123456789abcdefABCDEF": j += 1
-                        if j > i + 2: out.append(chr(int(s[i + 2:j], 16))); i = j; continue
-                    if e in "uU":
-                        width = 4 if e == "u" else 8
-                        hexs = s[i + 2:i + 2 + width]
-                        if len(hexs) == width and all(ch in "0123456789abcdefABCDEF" for ch in hexs):
-                            cp = int(hexs, 16)
-                            if cp <= 0x10ffff: out.append(chr(cp)); i += 2 + width; continue
-                    if e in "01234567":
-                        j = i + 1
-                        while j < n and j < i + 4 and s[j] in "01234567": j += 1
-                        out.append(chr(int(s[i + 1:j], 8))); i = j; continue
-                    out.append(e); i += 2; continue
-                out.append(s[i]); i += 1
-            i += 1
+            j = i + 2
+            while j < n:
+                if s[j] == "\\":
+                    j += 2 if j + 1 < n else 1
+                    continue
+                if s[j] == "'": break
+                j += 1
+            out.append(_decode_ansi_c_body(s[i + 2:j]))
+            i = j + 1 if j < n else n
             continue
         if c in ("'", '"'): i += 1; continue
         out.append(c); i += 1
@@ -2153,7 +2204,7 @@ def _ind_unresolved_head_fallback(argv, seg_words):
 
 def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None, xargs_only=False):
     if depth > 8: return True
-    toks, subs = _ind_scan(text)
+    toks, subs = _ind_scan(decode_ansi_c_quotes(text))
     for inner in subs:
         if _ind_scan_indirect(inner, protected, depth + 1, mode, skip_pipes, xargs_only): return True
     if not xargs_only:
@@ -2190,7 +2241,7 @@ def indirect_shell(cmd, protected, mode="all", skip_pipes=None):
     mode="head" 只判变量/命令替换命令头和 xargs；mode="proc" 只判进程替换喂给 shell/source/.（xargs 照判）。
     skip_pipes 是可选判断函数：收到管道上游各段的词列（list[list[str]]），返回 True 表示这段管道上游可由调用方精确展开后再判，不当间接执行一刀切；返回 False 照旧按间接执行拦下。
     protected 可以是正则/编译好的模式/判断函数；命令切不开（引号、替换没闭合）按命中处理（失败关闭）。"""
-    text = str(cmd or "")
+    text = decode_ansi_c_quotes(cmd)
     has_protected = _ind_mentions(protected, text)
     # 拆词根拼装的 xargs 目标在原文/归一文本里可能没有连续受保护词根；归一后认到 xargs 就只走 xargs 语义扫描
     has_xargs = bool(re.search(r"\bxargs\b", shell_probe_text(text)))
@@ -2389,7 +2440,7 @@ def _inl_interp_inline(base, args):
 def _inl_scan(text, depth=0):
     if depth > 8: return False
     try:
-        toks, subs = _inl_tokenize(text)
+        toks, subs = _inl_tokenize(decode_ansi_c_quotes(text))
     except (ValueError, RecursionError):
         return True   # 切不开按内联处理（调用方只在提到受保护程序名时用）
     for inner in subs:
@@ -2436,7 +2487,7 @@ def _inl_scan(text, depth=0):
 def inline_code_execution(cmd):
     """整条命令里有没有真正执行内联代码的解释器（python/node/perl/ruby/php 带 -c/-e/-E/-r 或从标准输入读代码）。
     递归解包 shell -c、eval、env/sudo/xargs/busybox 等包装；普通命令参数里提到解释器不算。heredoc 正文先按语法剥掉再判。"""
-    return _inl_scan(str(cmd or ""), 0)
+    return _inl_scan(cmd, 0)
 
 
 # 参数里的一个词：单引号串（里面可以换行）、双引号串，或不加引号的普通词。不加引号的词第一个字符不能是 #，后面可以带：任务编号写成 短名#N，
