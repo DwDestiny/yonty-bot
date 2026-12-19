@@ -28,3 +28,15 @@
 22. [公开仓库可见性缓存](repo-visibility.md)：任务开工时后台刷新（refresh_visibility），发帖护栏只读缓存，判不出的按公开算
 
 命令面的对账由 `python3 -m unittest tests.test_featmap_ratchet` 管：tasks.py 的 --do 动词、无 --do 子命令、命令登记面和实现里直接答的斜杠命令、权限请求执行器（从 `perm_execs()` 现算）、`ctl event --kind` 选项、docs/config.md 列的用户可改配置键、CHANGELOG 未发布段每一条、ctl 子命令，缺地图条目（或登记的例外）会直接红，照着报错补到对应文件。还没写进地图的整块功能：旁听、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、复盘；完整升级流程（升级回执已写在[斜杠命令](slash-commands.md)）。6.3.0 的智能体自测/演练口径、任务级停复工和群聊可见性已补进现有地图（[斜杠命令](slash-commands.md)、[上手向导](setup-wizard.md)、[智能体办事命令](agent-ops.md)、[项目](projects.md)、[群里的活带来由](group-source.md)），不另列未映射条目。
+
+发版后 `CHANGELOG.md` 的 `## [未发布]` 段为空时，对账口径改为三处一起看：最近发版节（`## [x.y.z]`）里的条目关键词、代码登记表现算（`app/ops.py`、`app/slash_registry.py` 等，仍由上面的棘轮读）、以及每份功能文件 `## 子功能` 的位置守卫；`tests/test_featmap_ratchet.py` 的 `test_subfeature_items_not_appended_after_pitfalls` 会检查每份功能文件 `## 容易看错的地方`：抓空行隔开的新 bullet 块和带小写功能标记（如 `（grpboard63）`）的 bullet，全大写缩写（如 `（SHA256）`、`（HTTP2）`）不算标记；新功能条目不得写进 `## 容易看错的地方`，应写进 `## 子功能`，不能因为未发布段为空就跳过结构核对。
+
+## 核心使用场景基线（S1–S7，发版前必模拟）
+
+- **S1 主控私聊日常沟通**：含傲娇人味与事故/审批场景切“战斗脸”；核验入口：[ctrl-chat.md](ctrl-chat.md)、[talk.md](talk.md)、[perms.md](perms.md)，`ctl say/out` 回执
+- **S2 主控转交项目负责人**：`handoff` 归属与 `短名#N` 回执；核验入口：[dispatch-report.md](dispatch-report.md)、[group-source.md](group-source.md)
+- **S3 项目负责人拆活并驱动下属智能体干活**：常规 `Read`/`Edit`/`MultiEdit`/`Bash`/`git`/`tasks.py`/读技能/读工作区外已批路径零误拦；核验入口：[dispatch-report.md](dispatch-report.md)、[perms.md](perms.md)、[grants.md](grants.md)
+- **S4 验收红闸与复跑通过后提交 Draft PR**：核验入口：[dispatch-report.md](dispatch-report.md)、[projects.md](projects.md)
+- **S5 同事群聊看板/任务树隔离与权限审批放行/拒绝**：核验入口：[slash-commands.md](slash-commands.md)、[perms.md](perms.md)、[group-source.md](group-source.md)
+- **S6 定时任务作用域与项目密钥/安全取码（能用不能看）**：核验入口：[schedules.md](schedules.md)、[members.md](members.md)、[projects.md](projects.md)
+- **S7 新用户 30 秒本地试玩与向导上手**：核验入口：[setup-wizard.md](setup-wizard.md)、[quickstart](../../../../docs/quickstart.md)

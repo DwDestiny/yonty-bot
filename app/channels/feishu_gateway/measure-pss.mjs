@@ -1,4 +1,7 @@
 // PSS 测量：假开放平台 + 1/5 个长连接应用；不连真飞书、不用真凭据。
+// Input:  无命令行参数；启本地 gateway.mjs 和假开放平台，分别测 1/5 个长连接应用
+// Output: stdout 两行 JSON（apps、pss_kb、rss_kb）
+// Pos:    飞书共享网关的离线 PSS 测量脚本
 
 import { spawn } from 'node:child_process';
 import path from 'node:path';

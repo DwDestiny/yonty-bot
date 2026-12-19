@@ -36,6 +36,7 @@
 - 无标题节点的兜底名：`/task`、`/task info` 首行与 `/tree`、`/tasks` 用同一个名字（中文“没起标题的需求 / 没起标题的工作”，英文 `Untitled need` / `Untitled work`），不留尾空格；`/tasks` 的「最近结束」不留逗号前空格
 - `/updates` 更新历史只记一条准确步骤：Claude Code 换新版自测阶段没测成（`NotTested`）时，自测已启动记安装通过、下载阶段失败记未装成并带原因，不再出现一成一败两条矛盾记录
 - 智能体更新自测、`/agents drill` 与升级后自测统一没测成口径（`ok is None`）：账号停用、额度用完、网络或环境缺失等没测成不写 `fail`、不写 `tried`、不推 `/agents skip`/`/agents issue`、不算适配失败；只有确认真失败才写 `fail` 并给选项；混合步骤真失败优先于没测成；同一版本全部通过清掉残留 `fail`
+- 群聊可见性与回执（grpboard63）：`/task`、`/why`、`/tree`、`/approve`、`/reject`、`/stop`、`/resume`、`/undo`、裸 `短名#N`/`#N` 在群里先按 `visible_pool` 解析同群且可见的任务；私聊起源指回私聊，他群拒收，不露编号/标题/原话。`/undo` 行级按 `group_entry_visible` 过滤来源；`/stop`、`/resume` 和群无参 `tasks.py tree` 走同一可见性口径，`tasks.py tree` 无参空回 `tree.group.empty`。
 ## 怎么到这里（用户的角度）
 
 - 飞书里打开和 bot 的私聊，输入框敲 `/help` 发出去；其他命令同理
@@ -248,9 +249,7 @@ chmod a-x "$CLAUDE_DIR/claude"   # 假 Claude 还在原处但不可执行：对�
 - `/tasks` 在刚启动的实例里也可能列出主负责人的对话轮——那是成员会话不是派出去的活，看 `chat` 字段区分。
 - `/allow` 不带参数由服务直接回用法（「写法：/allow pN（权限请求的编号）。」，`model_calls_added` 是 0），不当普通话发给主控；主人在群里发则被请移步私聊。`/why` 不带参数同样由服务直接回用法；验任务排队答案要带上编号：`/why proj#1`。
 - 没有 p1 这条请求时 `/allow p1` 也走服务直接答（「没有 p1 这条请求。」），这不是失败：它在告诉你编号过期或没建过。
-
 - 主人在群里点编号看明细（`/task info`、`/task brief`、`/why`、`/tree`）：任务是私聊里发起的（origin 是私聊，或它所在的需求根是私聊起源）只回一句“这件是私聊里派的，到私聊里看”，标题、任务书、原话不进群；群里发起的照旧能看。判私聊起源只走 `private_origin_task`（看 origin 的 chat_type）。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest`。
 - 斜杠命令在群里只写动词不写编号：登记表里的命令逐个裸发一遍，回执不带私聊里派的标题、事名和私聊里建的定时任务（`/team` 请回私聊，`/model` 不列在干的任务，其余是回用法或请回私聊）；主人私聊里照旧。行为在 `tests/test_tasks.py` 的 `GroupBareCommandSweepTest`。
 - `/undo` 在群里只撤群里发起的需求根上最近那句原话，不碰私聊里发起的需求根（撤了要把那句私聊原话交给群里的主控）；主人私聊里照旧。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest.test_undo_in_group_leaves_private_need_roots_alone`。`/stop`、`/resume` 在群里：只能操作本群非私聊起源的任务；对私聊起源任务只回“这件是私聊里派的，到私聊里看。”，不执行也不回显编号；不带编号的候选只列本群非私聊起源且同会话的任务。行为在 `tests/test_tasks.py` 的 `PrivateOriginDetailTest`。
 
-- 群聊可见性与回执（grpboard63）：`/task`、`/why`、`/tree`、`/approve`、`/reject`、`/stop`、`/resume`、`/undo`、裸 `短名#N`/`#N` 在群里先按 `visible_pool` 解析同群且可见的任务；私聊起源指回私聊，他群拒收，不露编号/标题/原话。`/undo` 行级按 `group_entry_visible` 过滤来源；`/stop`、`/resume` 和群无参 `tasks.py tree` 走同一可见性口径，`tasks.py tree` 无参空回 `tree.group.empty`。

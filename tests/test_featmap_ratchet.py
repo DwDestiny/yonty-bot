@@ -10,6 +10,7 @@ Pos:    静态棘轮。功能地图条目只看各文件“## 子功能”一节
 import ast
 import importlib.util
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -469,6 +470,47 @@ def marker_in_subject(marker, body):
     return re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(marker) + r'(?![A-Za-z0-9_.-])', body) is not None
 
 
+PITFALL_HEADING = '## 容易看错的地方'
+# 只认真实的小写功能标记（如 （grpboard63））；全大写缩写（SHA256）、（HTTP2）不是功能标记。
+FEATURE_TAG_RE = re.compile(r'[（(][a-z][a-z0-9_-]*\d{2,}[）)]')
+
+
+def appended_pitfall_entries(feature_root=FEATURES):
+    """功能地图结构守卫：功能条目必须写在“## 子功能”里，不能挂在“## 容易看错的地方”末尾。
+    两条都查：空行隔开的新 bullet 块（不是紧接代码块的那种正常排版），以及带小写功能标记（如 （grpboard63））的 bullet；
+    全大写缩写（如 （SHA256）、（HTTP2））不算功能标记；不依赖 CHANGELOG [未发布] 是否为空。返回带文件和行号的错误文字。"""
+    root = Path(feature_root)
+    bad = []
+    for path in sorted(root.glob('*.md')):
+        if path.name == 'README.md': continue
+        lines = path.read_text(encoding='utf-8').splitlines()
+        start = next((i for i, line in enumerate(lines) if line.strip() == PITFALL_HEADING), None)
+        if start is None: continue
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith('## ')), len(lines))
+        in_fence = blank_since_bullet = after_fence = seen_bullet = False
+        for i in range(start + 1, end):
+            line = lines[i]
+            stripped = line.strip()
+            if stripped.startswith('```'):
+                in_fence = not in_fence
+                blank_since_bullet = False
+                after_fence = not in_fence
+                continue
+            if in_fence: continue
+            if not stripped:
+                blank_since_bullet = True
+                continue
+            is_bullet = re.match(r'[-*]\s', line) is not None
+            if is_bullet and seen_bullet and blank_since_bullet and not after_fence:
+                bad.append(f'{path.name}:{i + 1}：功能条目不能挂在“{PITFALL_HEADING}”末尾（应写进“## 子功能”）：{line[:60]}')
+            if is_bullet and FEATURE_TAG_RE.search(line):
+                bad.append(f'{path.name}:{i + 1}：功能条目标记应写在“## 子功能”：{line[:60]}')
+            if is_bullet: seen_bullet = True
+            blank_since_bullet = False
+            after_fence = False
+    return bad
+
+
 def trace_markers_in_subject(marker, feature_root=FEATURES):
     """命令/配置键在任意地图的“## 子功能”里精确出现：斜杠命令和 tasks.py 子命令认反引号标记，配置键认正文里的完整词。"""
     root = Path(feature_root)
@@ -728,6 +770,40 @@ class FeatureLayerRatchet(unittest.TestCase):
         dead_a = sorted(k for k, a in CHANGELOG_ANCHORS.items()
                         if not (a in all_covers() or trace_markers_in_subject(a)))
         self.assertEqual([], dead_a, 'CHANGELOG_ANCHORS 里的锚在 covers 和“## 子功能”都找不到：' + ', '.join(dead_a))
+
+    def test_subfeature_items_not_appended_after_pitfalls(self):
+        """结构守卫：所有功能地图的“## 容易看错的地方”末尾不挂新功能条目（CHANGELOG 未发布段为空也要查）。"""
+        self.assertEqual([], appended_pitfall_entries(),
+                         '功能地图把新功能条目误挂在“## 容易看错的地方”：\n' + '\n'.join(appended_pitfall_entries()))
+
+    def test_pitfall_append_guard_catches_regression(self):
+        """负向自测：分别单独验证空行新 bullet 块、带小写功能标记的 bullet 被抓，含（SHA256）的正常说明不误报。"""
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for path in FEATURES.glob('*.md'): shutil.copy(path, root / path.name)
+            self.assertEqual([], appended_pitfall_entries(root), '现在的地图不该报')
+            target = root / 'group-source.md'
+
+            def bad_for(extra):
+                base = target.read_text(encoding='utf-8').rstrip()
+                target.write_text(base + extra, encoding='utf-8')
+                bad = appended_pitfall_entries(root)
+                target.write_text(base + '\n', encoding='utf-8')
+                return bad
+
+            # (a) 空行隔开的新 bullet 块：没有功能标记也要抓
+            bad = bad_for('\n\n- 群聊可见性统一口径：误挂的功能条目。\n')
+            self.assertTrue(any('group-source.md' in x and '不能挂在' in x for x in bad),
+                            '空行隔开的新 bullet 块要被结构守卫抓出：' + repr(bad))
+            # (b) 紧接上一个 bullet（没有空行）也按功能标记抓
+            bad = bad_for('\n- 群聊可见性统一口径（grpboard63）：误挂的功能条目。\n')
+            self.assertTrue(any('group-source.md' in x and '标记' in x for x in bad),
+                            '带小写功能标记的 bullet 要被结构守卫抓出：' + repr(bad))
+            # (c) 全大写缩写不是功能标记，正常易错说明不误报
+            bad = bad_for('\n- 摘要（SHA256）和协议（HTTP2）的说明，不是新功能条目。\n')
+            self.assertEqual([], bad, '全大写缩写（SHA256）、（HTTP2）不能误判成功能标记：' + repr(bad))
+            self.assertFalse(any('slash-commands.md' in x for x in bad), '别的地图不受影响：' + repr(bad))
 
     def test_feature_maps_declare_unique_covers(self):
         """每份功能地图（除 README）标题下都要有非空 covers: 语义登记行；专属主题不能跨文件重复认领，也不准留空壳。"""
