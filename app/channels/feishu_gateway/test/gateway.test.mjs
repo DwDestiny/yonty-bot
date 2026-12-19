@@ -656,3 +656,127 @@ test('群聊内存判不完整：memory_only 回落，私聊照旧完整', { tim
   const p2p = await gw.result('hp');
   assert.equal(p2p.data.complete, true, '私聊内存照旧完整');
 });
+
+test('慢 stream_push 不阻塞其他命令，同流操作仍严格串行且序号单调', { timeout: 15000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + '1'.repeat(16)), app_secret: 'sec_alpha_conc' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 5000, 'ws_ready');
+
+  gw.send({ id: 's-start', op: 'stream_start', app: 'alpha', chat_id: 'oc_conc', text: '开' });
+  const started = await gw.result('s-start');
+  const streamId = started.data.stream_id;
+
+  const original = fake.handleHttp.bind(fake);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let seenResolve;
+  const seen = new Promise((resolve) => { seenResolve = resolve; });
+  let delay = true;
+  fake.handleHttp = async (req, res) => {
+    const path = new URL(req.url, fake.domain).pathname;
+    if (delay && req.method === 'PUT' && /\/cards\/[^/]+\/elements\/[^/]+\/content$/.test(path)) {
+      delay = false;
+      seenResolve();
+      await gate;
+    }
+    return original(req, res);
+  };
+  t.after(() => release());
+
+  gw.send({ id: 's-slow', op: 'stream_push', app: 'alpha', stream_id: streamId, content: '慢帧' });
+  await seen;
+
+  const startedAt = Date.now();
+  gw.send({ id: 'react-fast', op: 'react', app: 'alpha', message_id: 'om_react_any', emoji_type: 'THUMBSUP' });
+  gw.send({ id: 'history-fast', op: 'history', app: 'alpha', chat_id: 'oc_conc', n: 1 });
+  const [reactRes, histRes] = await Promise.all([
+    gw.result('react-fast', 1500),
+    gw.result('history-fast', 1500),
+  ]);
+  assert.equal(reactRes.ok, true);
+  assert.equal(histRes.ok, true);
+  assert.equal(histRes.data.source, 'memory');
+  assert.ok(Date.now() - startedAt < 1500, '慢推送期间 react / history 立即完成');
+
+  gw.send({ id: 's-next', op: 'stream_push', app: 'alpha', stream_id: streamId, content: '慢帧后' });
+  gw.send({ id: 's-end', op: 'stream_end', app: 'alpha', stream_id: streamId, summary: '慢帧后' });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(gw.lines.some((x) => x.type === 'result' && x.id === 's-next'), false, '同流下一帧排在慢推送之后');
+  assert.equal(gw.lines.some((x) => x.type === 'result' && x.id === 's-end'), false, '同流 stream_end 也排在慢推送之后');
+
+  release();
+  await gw.result('s-slow');
+  await gw.result('s-next');
+  await gw.result('s-end');
+
+  const pushes = fake.apiLog.filter((x) => x.method === 'PUT' && x.path.endsWith('/content'));
+  assert.deepEqual(pushes.map((x) => [x.body.sequence, x.body.content]), [[1, '慢帧'], [2, '慢帧后']]);
+  const settings = fake.apiLog.filter((x) => x.method === 'PATCH' && x.path.endsWith('/settings'));
+  assert.equal(settings.length, 1);
+  assert.equal(settings[0].body.sequence, 3);
+});
+
+test('私聊 history memory_only 命中 since_ids / since_ts 即完整，群聊仍不完整', { timeout: 10000 }, async (t) => {
+  const fake = new FakeOpenPlatform();
+  await fake.start();
+  const alpha = { name: 'alpha', app_id: ('cli_' + '4'.repeat(16)), app_secret: 'sec_alpha_since' };
+  const gw = new GatewayProcess({ domain: fake.domain, apps: [alpha] });
+  t.after(async () => {
+    await gw.stop();
+    await fake.close();
+  });
+  await gw.waitLine((x) => x.type === 'ready', 5000, 'ready');
+  await fake.waitConnected(alpha.app_id);
+  await gw.waitLine((x) => x.type === 'ws_ready' && x.app === 'alpha', 5000, 'ws_ready');
+
+  for (const [chat, chatType, tag] of [['oc_p2p_since', 'p2p', 'p'], ['oc_grp_since', 'group', 'g']]) {
+    for (let i = 1; i <= 3; i += 1) {
+      fake.sendEvent(alpha.app_id, eventV2('im.message.receive_v1', {
+        sender: { sender_id: { open_id: 'ou_user' }, sender_type: 'user' },
+        message: {
+          message_id: `om_${tag}_${i}`,
+          chat_id: chat,
+          chat_type: chatType,
+          message_type: 'text',
+          content: JSON.stringify({ text: `${tag}${i}` }),
+          create_time: String(1700000000000 + i),
+        },
+      }, alpha.app_id, `evt_${tag}_${i}`));
+    }
+  }
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_p_3');
+  await gw.waitLine((x) => x.type === 'event' && x.event?.message?.message_id === 'om_g_3');
+
+  gw.send({ id: 'same-p2p', op: 'history', app: 'alpha', chat_id: 'oc_p2p_since', n: 30, memory_only: true, since_ids: ['om_p_2'] });
+  const sameP2p = await gw.result('same-p2p');
+  assert.equal(sameP2p.data.complete, true, '私聊条数不到 30，命中见过的消息 ID 即完整');
+  assert.deepEqual(sameP2p.data.items.map((x) => x.message_id), ['om_p_3', 'om_p_2', 'om_p_1']);
+
+  gw.send({ id: 'same-p2p-single', op: 'history', app: 'alpha', chat_id: 'oc_p2p_since', n: 30, memory_only: true, since_id: 'om_p_3' });
+  const sameSingle = await gw.result('same-p2p-single');
+  assert.equal(sameSingle.data.complete, true, 'since_id 单个写法同样命中');
+
+  gw.send({ id: 'same-p2p-miss', op: 'history', app: 'alpha', chat_id: 'oc_p2p_since', n: 30, memory_only: true, since_ids: ['om_unknown'] });
+  const miss = await gw.result('same-p2p-miss');
+  assert.equal(miss.data.complete, false, '没见过的消息 ID 不能当连续');
+
+  const nowMs = Date.now();
+  gw.send({ id: 'same-p2p-ts-ok', op: 'history', app: 'alpha', chat_id: 'oc_p2p_since', n: 30, memory_only: true, since_ts: nowMs + 1000 });
+  const tsOk = await gw.result('same-p2p-ts-ok');
+  assert.equal(tsOk.data.complete, true, 'since_ts 在这次长连接就绪之后算连续');
+  gw.send({ id: 'same-p2p-ts-old', op: 'history', app: 'alpha', chat_id: 'oc_p2p_since', n: 30, memory_only: true, since_ts: nowMs - 60000 });
+  const tsOld = await gw.result('same-p2p-ts-old');
+  assert.equal(tsOld.data.complete, false, 'since_ts 早于就绪时刻可能有断档');
+
+  gw.send({ id: 'same-group', op: 'history', app: 'alpha', chat_id: 'oc_grp_since', n: 30, memory_only: true, since_ids: ['om_g_2'] });
+  const group = await gw.result('same-group');
+  assert.equal(group.data.complete, false, '群聊即便命中 since_ids 也不放宽');
+});

@@ -719,8 +719,10 @@ class ChannelsTest(unittest.TestCase):
         kinds = [x['op'] for x in ops]
         self.assertEqual('stream_start', kinds[0], '拿不到增量的家也用同一种卡片收尾')
         self.assertEqual('stream_end', kinds[-1])
-        pushes = [x['content'] for x in ops if x['op'] == 'stream_push']
-        self.assertEqual([final], pushes[-1:], ops)
+        starts = [x for x in ops if x['op'] == 'stream_start']
+        self.assertEqual(1, len(starts), ops)
+        self.assertEqual(final, starts[0].get('text'), '收尾一次写满：全文随首条 stream_start 发出')
+        self.assertEqual([], [x for x in ops if x['op'] == 'stream_push'], '全文已在 stream_start，不再发多余 stream_push')
         self.assertEqual(before, len([x for x in e.sent if x[0] == 'reply']), '卡片可用时不再退成普通文字回复')
 
     def test_stream_card_overflow_continues_without_changing_text(self):
@@ -2068,15 +2070,20 @@ class FeishuGatewayTest(unittest.TestCase):
         ev = dict(e.ev('在吗', sender='ou_owner_ops'), feishu_app='ops')
         rs = ch.stream_reply(ev, False)
         rs.push('半截话')
-        self.assertEqual(['stream_start', 'stream_push'], [x['op'] for x in ops])
-        self.assertEqual(['ops', 'ops'], [x['app'] for x in ops])
+        self.assertEqual(['stream_start'], [x['op'] for x in ops], '首块文本合进 stream_start，不再先发空卡和冗余 stream_push')
+        self.assertEqual(['ops'], [x['app'] for x in ops])
+        self.assertEqual('半截话', ops[0]['text'])
         mid = ev['message_id']
         self.assertEqual('ops', b.streams_open[mid]['app'])
+        rs.push('半截话，后面还有', force=True)
+        self.assertEqual(['stream_start', 'stream_push'], [x['op'] for x in ops])
+        self.assertEqual(['ops', 'ops'], [x['app'] for x in ops])
         b.TL.reply_stream = rs
         b.turn_cancelled_end(ev, None, '撤回')
         end = [x for x in ops if x['op'] == 'stream_end']
         self.assertEqual(1, len(end), '撤回收尾要关掉开着的流式卡片')
         self.assertEqual('ops', end[0]['app'])
+        self.assertTrue(all(x['app'] == 'ops' for x in ops), ops)
         self.assertNotIn(mid, b.streams_open)
 
     def test_member_app_without_bot_open_id_does_not_enter_member_on_unknown_group_mentions(self):

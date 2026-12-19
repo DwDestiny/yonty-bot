@@ -18,7 +18,7 @@ import json, os, queue, re, signal, subprocess, time
 br: object   # bridge.py 加载本模块前放进来
 retro, tasks, team = br.retro, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_note_unavailable", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_receive", "feishu_lark_message_event", "feishu_lark_kind_event", "wecom_message_event", "feishu_gateway_card_update", "lark", "sender_name", "remember_private_name", "react", "delivered_mark", "unreact", "ReactCall", "react_bg", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
+__all__ = ["feishu_transport", "stop_stale_feishu_transport", "feishu_gateway_apps", "feishu_gateway_node", "feishu_gateway_deps_complete", "feishu_gateway_unavailable_reason", "feishu_gateway_available", "feishu_gateway_note_unavailable", "feishu_gateway_note_recovered", "feishu_gateway_running", "feishu_gateway_default_app", "feishu_app_current", "use_feishu_app", "feishu_app_entry", "feishu_app_usable", "feishu_out_app", "feishu_owner_open_id", "feishu_owner_delivery", "feishu_gateway_call", "feishu_gateway_lark", "feishu_app_bot_id", "feishu_gateway_loop", "feishu_gateway_event", "feishu_gateway_receive", "feishu_lark_message_event", "feishu_lark_kind_event", "wecom_message_event", "feishu_gateway_card_update", "lark", "sender_name", "remember_private_name", "react", "delivered_mark", "unreact", "ReactCall", "react_bg", "no_at_all", "reply", "_lark_post", "wecom_send", "wecom_reply", "wecom_event", "wecom_clean_inbox", "wecom_loop", "feishu_loop", "ftask_notify", "ftask_post", "ftask_submit", "ftask_result", "ftask_unplanned", "ftask_text", "cst", "ftask_span", "ftask_meta", "ftask_plan", "board_rows", "board_tick", "ftask_tick", "ftask_loop", "feishu_task_loop"]
 
 def feishu_transport():
     """飞书传输：gateway（默认，一个共享 Node 长连接进程）或 lark-cli（旧的一个事件键一个 consume）。别的写法按 gateway。"""
@@ -186,13 +186,12 @@ def feishu_gateway_available():
 
 def feishu_gateway_note_unavailable():
     """配置要 gateway 但用不了：日志 WARNING 一行带原因；私聊主人一次（幂等键带原因，同一原因不刷屏）。
-    transport 明写 lark-cli 时什么都不说——那是主人自己选的。"""
+    transport 明写 lark-cli 时什么都不说——那是主人自己选的。配置/依赖齐了只说明能试，还没验证长连接，不算恢复；
+    恢复等主应用 ws_ready 后由 feishu_gateway_note_recovered 清记事并私聊。"""
     if br.feishu_transport() != "gateway": return
     key, detail = br.feishu_gateway_unavailable_reason()
     note_file = os.path.join(br.STATE, br.channels.FEISHU + "-gateway-note.json")   # 已私聊过的原因：重启、升级后同一原因不再私聊；网关恢复后清掉，下次出问题再说
-    if not key:
-        if br.load(note_file, {}).get("key"): br.save(note_file, {})
-        return
+    if not key: return
     if key in ("off", "not-gateway"): return
     reason = tasks.tr(f"gateway.unavailable.{key}", path=detail)
     br.log.warning("%s gateway unavailable, using lark-cli: %s", br.channels.FEISHU, reason)
@@ -202,6 +201,29 @@ def feishu_gateway_note_unavailable():
     try: br.owner_post(br.channels.owner_default(), tasks.tr("gateway.unavailable_dm", reason=reason), key=f"gw-unavailable-{key}")
     except Exception as e: err = e
     if err: br.log.warning("gateway unavailable notice failed: %s", err)
+
+
+def feishu_gateway_note_recovered():
+    """主应用长连接真接上（ws_ready）后：之前记过不可用才清记事并私聊主人一次“已恢复”；没记事不打扰。
+    配置/依赖齐了不等于连上：凭据无效或网络不通时 ws_ready 不会来，就不会先报恢复再报急退。"""
+    if br.feishu_transport() != "gateway": return
+    note_file = os.path.join(br.STATE, br.channels.FEISHU + "-gateway-note.json")
+    old = br.load(note_file, {})
+    old_key = str(old.get("key") or "") if isinstance(old, dict) else ""
+    if not old_key: return
+    res, err = None, None
+    try: res = br.owner_post(br.channels.owner_default(), tasks.tr("gateway.recovered_dm"), key=f"gw-recovered-{old_key}")
+    except Exception as e: err = e
+    if err:
+        br.log.warning("gateway recovered notice failed: %s", err)
+        return False
+    if isinstance(res, tuple) and len(res) >= 2: ok = (res[0] is not None) and (res[1] is not False)
+    else: ok = res is not False
+    if not ok:
+        br.log.warning("gateway recovered notice not sent: %s", res)
+        return
+    cur = br.load(note_file, {})
+    if isinstance(cur, dict) and str(cur.get("key") or "") == old_key: br.save(note_file, {})
 
 
 def feishu_gateway_running():
@@ -542,7 +564,14 @@ def feishu_gateway_lark(args, stdin=None, timeout=60, app=None):
     elif "+chat-messages-list" in args or "+threads-messages-list" in args:
         cmd = {"op": "history", "n": int(_after(args, "--page-size") or 30)}
         if "+threads-messages-list" in args: cmd["thread_id"] = _after(args, "--thread")
-        else: cmd["chat_id"] = _after(args, "--chat-id")
+        else:
+            cmd["chat_id"] = _after(args, "--chat-id")
+            if cmd["chat_id"]:   # 私聊会话最近见过的消息号带过去：网关内存连续命中就不用起 lark-cli 子进程
+                with br.lock:
+                    s_sess = br.sessions.get("p2p:" + cmd["chat_id"])
+                    ids = list(s_sess.get("ctx_ids") or [])[-10:] if isinstance(s_sess, dict) else []
+                ids = [x for x in ids if isinstance(x, str) and x]
+                if ids: cmd["since_ids"] = ids
     elif "+messages-mget" in args:
         cmd = {"op": "messages_get", "message_ids": _after(args, "--message-ids")}
     elif len(args) >= 3 and args[0] == "api" and args[1] == "PATCH" and re.fullmatch(r"/open-apis/im/v1/messages/[^/]+", args[2]):
@@ -630,6 +659,12 @@ def _gateway_fallback_to_lark_cli(stopping):
     if getattr(br, "feishu_gw_fallback", False): return
     br.feishu_gw_fallback = True
     br.log.warning("%s gateway fell back to lark-cli after repeated quick exits", br.channels.FEISHU)
+    try:   # 记下这次运行期降级：下次重连/重启主应用 ws_ready 后也发一次“已恢复”，不靠启动时的配置检查
+        note_file = os.path.join(br.STATE, br.channels.FEISHU + "-gateway-note.json")
+        old = br.load(note_file, {})
+        old_key = str(old.get("key") or "") if isinstance(old, dict) else ""
+        if old_key != "fallback": br.save(note_file, {"key": "fallback", "at": time.time()})
+    except Exception as e: br.log.warning("gateway fallback note failed: %s", e)
     try: br.owner_post(br.channels.owner_default(), tasks.tr("gateway.fallback"))
     except Exception: br.log.exception("gateway fallback notice failed")
     try: use_cards = br.channels.known(br.channels.FEISHU).cfg.get("cards", True)
@@ -794,6 +829,10 @@ def feishu_gateway_loop(stopping):
                     br.CARD_READY["at"] = br.CARD_READY["at"] or time.time(); br.MENU_READY["at"] = br.MENU_READY["at"] or time.time()   # ready 只是进程起了；卡片和菜单能走网关，要等主应用的长连接真接上
                     try: br.kick_stream_close_retry()   # 续跑开工那一下网关可能还没起：接上后把登记着的旧卡补关
                     except Exception: br.log.exception("stream close retry not started")
+                    def _notify_recovered():   # 在网关 stdout 读线程里：同步调 owner_post 会等这条线程读回 result，自锁死
+                        try: br.feishu_gateway_note_recovered()   # 长连接真接上后才报恢复：刚起进程或凭据错误时不算
+                        except Exception: br.log.exception("gateway recovered notice failed")
+                    br.threading.Thread(target=_notify_recovered, daemon=True).start()
             elif typ == "error": gateway_error_log(raw)
             elif typ == "event": events.put(raw)
         rc = p.wait()
@@ -835,12 +874,21 @@ def lark(args, stdin=None, timeout=60, app=None):
 def sender_name(open_id):
     if open_id in br.names: return br.names[open_id]
     name = open_id
-    try:   # 机器人身份通常没有通讯录权限，用主人的用户身份只读查名字
-        r = br.lark(["contact", "+get-user", "--user-id", open_id, "--as", "user", "--jq", ".data.user.name // .data.name"])
-        v = r.stdout.strip().strip('"')
-        if r.returncode == 0 and v and v != "null": name = v
-    except Exception as e:
-        br.log.warning("name lookup failed: %s", e)
+    if br.feishu_transport() == "gateway" and br.feishu_gateway_running():
+        ok, data, _err = False, None, ""
+        try: ok, data, _err = br.feishu_gateway_call({"op": "contact_get", "user_id": open_id, "user_id_type": "open_id", "app": br.feishu_app_current()}, timeout=5)
+        except Exception as e: br.log.warning("gateway name lookup failed: %s", e)
+        if ok and isinstance(data, dict):
+            user = data.get("user") if isinstance(data.get("user"), dict) else data
+            v = str(user.get("name") or "").strip()
+            if v and v != "null": name = v
+    if name == open_id:
+        try:   # 机器人身份通常没有通讯录权限，用主人的用户身份只读查名字
+            r = br.lark(["contact", "+get-user", "--user-id", open_id, "--as", "user", "--jq", ".data.user.name // .data.name"])
+            v = r.stdout.strip().strip('"')
+            if r.returncode == 0 and v and v != "null": name = v
+        except Exception as e:
+            br.log.warning("name lookup failed: %s", e)
     br.names[open_id] = name
     if not re.match(r"^(?:ou|oc|om|on)_", name): br.remember_private_name("people", name)   # 查到的是名字才记；查不到时留下的是编号，不算
     return name

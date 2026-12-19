@@ -33,7 +33,8 @@ const SECRETS_DYNAMIC_MAX = 64;   // 动态 token 只留最近 64 条，长期�
 let cardRule = { toast: '已收到，正在处理' };
 const cardRules = new Map();   // 卡片消息/实体 ID -> 这张卡片点下去的同步应答；按钮值里不夹带规则键
 let started = false;
-let queue = Promise.resolve();
+let readyPromise = null;
+const streamQueues = new Map();   // stream_id / card_id -> 这条流自己的串行链；完成即删，不跟着进程越积越多
 
 function rememberSecret(value, { fixed = false } = {}) {
   if (typeof value !== 'string' || !value) return;
@@ -129,6 +130,31 @@ function needApp(cmd) {
   const app = apps.get(cmd.app);
   if (!app) throw new Error(`未知应用：${cmd.app || '(空)'}`);
   return app;
+}
+
+function streamQueueKey(cmd) {
+  const op = cmd && cmd.op;
+  if (op === 'stream_start' || op === 'stream_push' || op === 'stream_end') {
+    return cmd.stream_id ? `stream:${cmd.stream_id}` : '';
+  }
+  if (op === 'stream_end_card') {
+    if (!cmd.card_id) return '';
+    for (const [streamId, stream] of streams.entries()) {
+      if (stream.card_id === cmd.card_id) return `stream:${streamId}`;   // 正在用的卡：和它的 push/end 同一条链
+    }
+    return `card:${cmd.card_id}`;   // 重启后不认识的旧卡：按卡片实体自己串行
+  }
+  return '';
+}
+
+function enqueueStream(key, run) {
+  if (!key) return run();
+  const prev = streamQueues.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(run);
+  const tail = next.catch(() => {});
+  streamQueues.set(key, tail);
+  tail.then(() => { if (streamQueues.get(key) === tail) streamQueues.delete(key); });
+  return next;
 }
 
 function historyKey(appName, chatId) {
@@ -311,6 +337,7 @@ async function startGateway(config) {
     const app = {
       ...raw,
       domain,
+      wsReadyAt: 0,   // 这个应用的主长连接最近一次就绪的时刻；重连/重启重新记，用来判断内存里 after 某个消息之后有没有断档
       client: new lark.Client({ ...common, disableTokenCache: false }),
       ws: null,
     };
@@ -318,8 +345,8 @@ async function startGateway(config) {
       ...common,
       autoReconnect: true,
       handshakeTimeoutMs: 5000,
-      onReady: () => { clearWsFailure(app); writeLine({ type: 'ws_ready', app: app.name }); },
-      onReconnected: () => { clearWsFailure(app); writeLine({ type: 'ws_ready', app: app.name }); },
+      onReady: () => { app.wsReadyAt = Date.now(); clearWsFailure(app); writeLine({ type: 'ws_ready', app: app.name }); },
+      onReconnected: () => { app.wsReadyAt = Date.now(); clearWsFailure(app); writeLine({ type: 'ws_ready', app: app.name }); },
       onError: (err) => (app.name === mainApp ? fatalError(err, { op: 'ws', app: app.name }) : secondaryWsError(app, err)),   // 副应用坏了不拖死主应用；错误行带应用名和连续失败次数
     });
     app.eventDispatcher = makeEventDispatcher(app);
@@ -535,7 +562,26 @@ async function history(app, cmd) {
   // 群聊内存永远不算完整：机器人没开“读取群内所有消息”时群里只收得到 @ 它的，
   // 条数凑够也不等于用户视角的全部；判完整只认私聊，同时消掉机器人视角和主人视角的差
   const groupish = local.some((x) => x.chat_type && x.chat_type !== 'p2p');
-  if (cmd.memory_only) return { source: 'memory', items: slice.reverse(), complete: !groupish && local.length >= n };
+  if (cmd.memory_only) {
+    let complete = !groupish && local.length >= n;
+    if (!complete && !groupish) {
+      const ids = [];
+      if (typeof cmd.since_id === 'string' && cmd.since_id) ids.push(cmd.since_id);
+      if (Array.isArray(cmd.since_ids)) ids.push(...cmd.since_ids.filter((x) => typeof x === 'string' && x));
+      else if (typeof cmd.since_ids === 'string' && cmd.since_ids) ids.push(cmd.since_ids);
+      const readyAt = Number(app.wsReadyAt || 0);
+      if (ids.length) {
+        const wanted = new Set(ids);
+        // 调用方见过的消息还在内存里，且它是在这次长连接就绪之后收到的：之后的消息没有断档（断线重连会刷新 wsReadyAt）
+        complete = local.some((x) => x && wanted.has(x.message_id) && (readyAt <= 0 || Number(x.at || 0) >= readyAt));
+      }
+      if (!complete && cmd.since_ts !== undefined && cmd.since_ts !== null) {
+        const sinceTs = Number(cmd.since_ts);
+        if (Number.isFinite(sinceTs) && (readyAt <= 0 || sinceTs >= readyAt)) complete = true;
+      }
+    }
+    return { source: 'memory', items: slice.reverse(), complete };
+  }
   if (local.length >= n) return { source: 'memory', items: slice.reverse() };
   const containerType = cmd.thread_id ? 'thread' : 'chat';
   const containerId = cmd.thread_id || cmd.chat_id;
@@ -649,7 +695,8 @@ async function handleLine(line) {
     return;
   }
   try {
-    const data = await handleCommand(cmd);
+    const key = streamQueueKey(cmd);
+    const data = key ? await enqueueStream(key, () => handleCommand(cmd)) : await handleCommand(cmd);
     if (cmd.id !== undefined) writeLine({ type: 'result', id: cmd.id, op: cmd.op, app: cmd.app, ok: true, data });
   } catch (e) {
     writeError(e, { id: cmd.id, op: cmd.op, app: cmd.app });
@@ -661,16 +708,20 @@ rl.on('line', (line) => {
   if (!line.trim()) return;
   if (!started) {
     started = true;
-    queue = (async () => {
+    readyPromise = (async () => {
       try {
         await startGateway(JSON.parse(line));
+        return true;
       } catch (e) {
         fatalError(e, { op: 'config' });
+        return false;
       }
     })();
     return;
   }
-  queue = queue.then(() => handleLine(line));
+  // 只等启动配置完成；之后的命令彼此并发，只有同一条流的操作在 streamQueues 里串行
+  const wait = readyPromise || Promise.resolve(false);
+  wait.then((ok) => (ok ? handleLine(line) : undefined)).catch((e) => writeError(e, { op: 'unhandled' }));
 });
 rl.on('close', () => {
   // 服务被 kill -9 时 stdin 的读端先断；网关不退出会留下继续占长连接的孤儿。

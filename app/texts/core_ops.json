@@ -291,6 +291,10 @@
     "zh": "飞书共享网关没启用：{reason}现在用 lark-cli 传输，消息收发照旧，流式卡片和按钮即时应答没开。",
     "en": "The shared Lark gateway is not enabled: {reason} Falling back to lark-cli transport; messaging still works, but streaming cards and synchronous card replies are off."
   },
+  "gateway.recovered_dm": {
+    "zh": "飞书共享网关已恢复，长连接、流式卡片和按钮即时应答已重新启用。",
+    "en": "Feishu shared gateway has recovered; WebSocket events, streaming cards, and instant button callbacks are active again."
+  },
   "gateway.fallback": {
     "zh": "飞书共享网关连续几次刚启动就退出，这次运行已退回 lark-cli 接收；消息会继续收发，卡片同步应答暂时不可用。重启服务后会再试共享网关。",
     "en": "The shared Lark gateway exited repeatedly right after startup, so this run has fallen back to lark-cli receiving. Messages will continue, but synchronous card replies are unavailable for now. The gateway will be tried again after the service restarts."
@@ -1536,8 +1540,8 @@
     "en": "Decision backend {backend} cannot find {program}, so local rules are used now. Install {program} and log in; the next decision will use it."
   },
   "status.compact_unsupported": {
-    "zh": "压缩：{label} 不支持会话压缩，到点会自动跳过。",
-    "en": "Compression: {label} does not support session compaction, so it is skipped when due."
+    "zh": "会话整理：{label} 由引擎自动管理上下文，定时压缩会自动跳过，无需手动压缩。",
+    "en": "Context management: {label} manages context automatically; no manual compaction needed."
   },
   "status.compact_no_agent": {
     "zh": "压缩：现在没有可用的主控智能体，压缩不会运行。",

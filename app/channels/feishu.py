@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 import uuid
 
@@ -126,9 +127,11 @@ def cached_owner_ids(root, cfg, actor):
 
 class FeishuCardStream:
     """一条飞书 CardKit 流式回复：推着写累积文本，结束时先写最终全文再关流式。
-    只在共享网关开着时用；任何一步不成，调用方退回原来的整条文字回复。"""
+    只在共享网关开着时用；任何一步不成，调用方退回原来的整条文字回复。
+    首块随 stream_start 直接发出；之后的增量由单后台线程按最新优先合并推送，主控读流线程不被 HTTP 往返阻塞。"""
 
     THROTTLE_SECONDS, THROTTLE_CHARS, PART_BYTES = 0.3, 80, 22000
+    DRAIN_TIMEOUT, WORKER_JOIN = 5.0, 1.0
 
     def __init__(self, channel, msg, in_thread=False):
         self.channel, self.msg, self.in_thread = channel, msg, in_thread
@@ -136,6 +139,9 @@ class FeishuCardStream:
         self.stream_id = self.message_id = self.card_id = ""
         self.started = self.closed = self.failed = self.final_complete = False
         self.text, self.last_push, self.raw_len = "", 0.0, 0
+        self._cv = threading.Condition()
+        self._pending, self._worker = None, None   # 合并槽里最新的待推文本；单后台推送线程
+        self._inflight, self._stop, self._epoch = 0, False, 0
 
     def _call(self, cmd, timeout=15):
         try:
@@ -149,35 +155,111 @@ class FeishuCardStream:
             self.host.log.warning("feishu stream %s failed: %s", cmd.get("op"), (err or "")[:200])
         return ok, data or {}
 
-    def _start(self):
+    def _start(self, initial=""):
         if self.started or self.failed: return not self.failed
         cmd = {"op": "stream_start", "message_id": self.msg.get("message_id"), "chat_id": self.msg.get("chat_id"),
-               "reply_in_thread": bool(self.in_thread), "text": "", "uuid": ("fcbs-" + (self.msg.get("message_id") or "") + "-" + uuid.uuid4().hex[:6])[:50]}
+               "reply_in_thread": bool(self.in_thread), "text": initial or "", "uuid": ("fcbs-" + (self.msg.get("message_id") or "") + "-" + uuid.uuid4().hex[:6])[:50]}
         ok, data = self._call(cmd, timeout=10)
         if not ok: return False
         self.started = True
         self.stream_id = data.get("stream_id") or ""
         self.message_id = data.get("message_id") or ""
         self.card_id = data.get("card_id") or ""
+        if initial:
+            with self._cv:
+                self.text, self.last_push = initial, time.monotonic()
         note = getattr(self.host, "stream_note", None)   # 登记开着的卡：服务重启后续跑能找到旧卡先关掉；card_id 给重启后的网关按实体关
         if callable(note) and self.stream_id: note(self.msg.get("message_id"), self.stream_id, self.msg.get("feishu_app") or "", card_id=self.card_id)
         return bool(self.stream_id)
 
+    def _push_loop(self):
+        """只有这一个后台线程：合并槽里永远只留最新一份待推文本，推流期间的新增量覆盖旧的，跳过过时中间帧。"""
+        try:
+            while True:
+                with self._cv:
+                    while not self._stop and self._pending is None:
+                        self._cv.wait()
+                    if self._pending is None:
+                        return
+                    if self.failed or self.closed:
+                        self._pending = None
+                        continue
+                    visible = self._pending
+                    self._pending = None
+                    if visible == self.text:
+                        continue
+                    self._inflight += 1
+                    epoch = self._epoch
+                ok, _ = self._call({"op": "stream_push", "stream_id": self.stream_id, "content": visible}, timeout=10)
+                now = time.monotonic()
+                with self._cv:
+                    self._inflight -= 1
+                    if ok and epoch == self._epoch: self.text, self.last_push = visible, now
+                    if not ok: self._pending = None
+                    self._cv.notify_all()
+        except Exception as e:
+            self.host.log.warning("feishu stream push worker stopped: %s", e)
+        finally:
+            with self._cv:
+                if self._worker is threading.current_thread(): self._worker = None
+                self._inflight = 0
+                self._cv.notify_all()
+
+    def _queue_push(self, visible):
+        with self._cv:
+            self._pending = visible
+            self._stop = False
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(target=self._push_loop, name="feishu-stream-push", daemon=True)
+                self._worker.start()
+            self._cv.notify_all()
+
+    def _drain(self, flush_pending=True):
+        """等后台推送收尾：默认先把合并槽里最新一帧推完再停，abort 传 False 丢掉没推的中间帧。
+        超时仍在路上的旧推送回来时用 epoch 拦住它覆盖 self.text，后续同步推最终全文照样按同流顺序走。"""
+        with self._cv:
+            if not flush_pending: self._pending = None
+            self._stop = True
+            self._cv.notify_all()
+            end = time.monotonic() + self.DRAIN_TIMEOUT
+            while (self._inflight > 0 or (flush_pending and self._pending is not None and self._worker is not None and self._worker.is_alive())) and time.monotonic() < end:
+                left = end - time.monotonic()
+                if left <= 0: break
+                self._cv.wait(left)
+            self._epoch += 1
+            self._pending = None
+            worker = self._worker
+            self._worker = None
+        if worker is not None and worker is not threading.current_thread() and worker.is_alive():
+            worker.join(timeout=self.WORKER_JOIN)
+
     def push(self, text, force=False):
-        """推一段累积文本。节流：距上次不到 300ms 且新增不到 80 字就先不推；force 用于收尾。
+        """推一段累积文本。第一次 push 直接把首块放进 stream_start 的 text（省一次 HTTP 往返）。
+        之后的增量节流：距上次不到 300ms 且新增不到 80 字就先不推；非 force 只更新合并槽，由后台线程异步推最新快照；force 先等后台收尾并同步推。
         累积文本超过单张卡片的保守上限时，卡片里先停在上限前；剩余部分收尾时按原回复路径续发。"""
         text = self.channel.limit(text or "")
         if self.failed or self.closed or not text: return not self.failed
-        if not self._start(): return False
+        if not self.started:
+            visible = self.parts(text)[0]
+            if not self._start(visible): return False
+            self.raw_len = len(text)
+            return True
         now = time.monotonic()
+        if force: self._drain()
+        if self.failed or self.closed: return False
         if not force and now - self.last_push < self.THROTTLE_SECONDS and len(text) - self.raw_len < self.THROTTLE_CHARS:
             return True
         visible = self.parts(text)[0]
         self.raw_len = len(text)
         if visible == self.text: return True
-        ok, _ = self._call({"op": "stream_push", "stream_id": self.stream_id, "content": visible}, timeout=10)
-        if not ok: return False
-        self.text, self.last_push = visible, now
+        if force:
+            ok, _ = self._call({"op": "stream_push", "stream_id": self.stream_id, "content": visible}, timeout=10)
+            if not ok: return False
+            with self._cv:
+                self._epoch += 1
+                self.text, self.last_push = visible, now
+            return True
+        self._queue_push(visible)
         return True
 
     @classmethod
@@ -194,11 +276,13 @@ class FeishuCardStream:
 
     def finish(self, result):
         """收尾成最终全文：文字规范化、@所有人和长度截断都走原来的 _text；超长按字节拆，后续部分按原回复路径续发。
+        先等后台增量推送收尾，再同步把最终全文推进卡片并关流式。
         全文已推进卡片但关流式超时：重试关一次，关上了就算发出——卡片里已是全文，不能再整发一条。"""
         if self.failed or self.closed: return False   # 没拿过增量也在这里第一次开卡：收尾一次写满，不退成纯文字
         final = self.channel._text(result or "")
         parts = self.parts(final)
         if not self.push(parts[0], force=True): return False
+        self._drain()
         self.final_complete = len(parts) == 1   # 只有单张卡片放得下全文时，关上以后才不用再按原路径补发
         ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=10)
         if not ok:
@@ -214,8 +298,10 @@ class FeishuCardStream:
         return self.message_id or True
 
     def abort(self):
-        """这一轮中止或出错：已经开了流式卡片就试着关掉，不让它一直转。刚才推失败不代表关流式也失败。返回最后是不是关上了。"""
+        """这一轮中止或出错：先停后台增量推送（没推的中间帧直接丢掉），已经开了流式卡片就试着关掉，不让它一直转。
+        刚才推失败不代表关流式也失败。返回最后是不是关上了。"""
         if self.started and not self.closed:
+            self._drain(flush_pending=False)
             ok, _ = self._call({"op": "stream_end", "stream_id": self.stream_id}, timeout=5)
             self.closed = bool(ok)
             if self.closed: self._unnote()
