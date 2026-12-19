@@ -278,8 +278,9 @@ class InstallArtifactsTest(unittest.TestCase):
             result = run_cli(*args)
             self.assertEqual(result.returncode, 0, result.stderr)
             text = result.stdout + result.stderr
-            for word in ("Python", "git", "Node.js", *(("claude", "agy", "codex", "devin", "pi", "zcode"))):
+            for word in ("Python", "git", "Node.js", *(("claude", "agy", "devin", "pi", "zcode"))):
                 self.assertIn(word, result.stdout)
+            self.assertNotIn("codex", result.stdout, "未支持的 codex 不应出现在 doctor 输出里")
             self.assertNotIn(home, text, "doctor 泄露了本机家目录")
             for value in sensitive_env:
                 self.assertNotIn(value, text, "doctor 泄露了环境里的敏感值")

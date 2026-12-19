@@ -14,7 +14,7 @@ NO_SETUP=0
 MIN_PYTHON_MAJOR=3
 MIN_PYTHON_MINOR=9
 MIN_NODE_MAJOR=18
-AGENT_CLIS="claude agy codex devin pi zcode"
+AGENT_CLIS="claude agy devin pi zcode"
 
 usage() {
     cat <<'EOF'
