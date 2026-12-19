@@ -1425,6 +1425,17 @@ def workflow_skill_roots(cfg, inst):
     return out
 
 
+def _instance_core_protected(ri, p):
+    """实例根下即使落在工作区里也绝不能当工作区放行的受保护路径：hooks/、state/、logs/、config.json、claude-settings.json、.env* 等。"""
+    for name in ("hooks", "state", "logs", "project-secrets", "releases", "current"):
+        d = os.path.join(ri, name)
+        if p == d or p.startswith(d + os.sep): return True
+    for name in ("config.json", "claude-settings.json"):
+        if p == os.path.join(ri, name): return True
+    b = os.path.basename(p)
+    return b == ".env" or b.startswith(".env.")
+
+
 def instance_write_forbidden(target, inst, cfg, private_owner=False):
     """真实路径 target 写进实例受保护范围的原因码："instance"（实例目录里除 _tmp、主人私聊守则、工作区外的路径，
     含 hooks/、claude-settings.json、config.json、state/）、"workflow"（已登记的工作流 skill 根）；能写返回空串。"""
@@ -1445,8 +1456,10 @@ def instance_write_forbidden(target, inst, cfg, private_owner=False):
             wp = os.path.expanduser(wd)
             if not os.path.isabs(wp): wp = os.path.join(ri, wp)
             wp = real_or_literal(wp)
-            # 工作区只有真在实例目录里面才放行；等于实例根或是实例根的上级祖先（workdir=/tmp、实例=/tmp/x）都不能豁免受保护路径
-            if wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (p == wp or p.startswith(wp + os.sep)): return ""
+            # 工作区只有真在实例目录里面、且目标不是实例受保护路径时才放行；等于实例根或是实例根的上级祖先
+            # （workdir=/tmp、实例=/tmp/x）都不能豁免受保护路径
+            if (wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (p == wp or p.startswith(wp + os.sep))
+                    and not _instance_core_protected(ri, p)): return ""
         return "instance"
     for w in workflow_skill_roots(cfg, inst):
         rw = real_or_literal(w)

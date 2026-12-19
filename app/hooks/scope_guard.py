@@ -1114,6 +1114,16 @@ def _command_local_cwds(words, bases, home, st=None):
             elif x.startswith("--chdir="): move(x.split("=", 1)[1])
             elif x.startswith("-C") and len(x) > 2: move(x[2:])
     return _uniq_paths(out)
+def _instance_core_protected(ri, p):
+    for name in ("hooks", "state", "logs", "project-secrets", "releases", "current"):
+        d = os.path.join(ri, name)
+        if p == d or p.startswith(d + os.sep): return True
+    for name in ("config.json", "claude-settings.json"):
+        if p == os.path.join(ri, name): return True
+    b = os.path.basename(p)
+    return b == ".env" or b.startswith(".env.")
+
+
 def _protected_write_hit(hits, p):
     """Bash 写/删/改落到实例受保护路径或工作流 skill 根：实例目录除 _tmp、主人私聊守则、工作区外的路径
     （含 hooks/、claude-settings.json、config.json、state/）一律拦；工作流 skill 根一律拦。"""
@@ -1135,8 +1145,9 @@ def _protected_write_hit(hits, p):
             wp = os.path.expanduser(wd)
             if not os.path.isabs(wp): wp = os.path.join(ri, wp)
             wp = _real(wp)
-            # 工作区必须在实例目录里面；等于实例根或是实例根的上级祖先（workdir=/tmp）不能豁免受保护路径
-            if wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (p == wp or p.startswith(wp + os.sep)): return
+            # 工作区必须在实例目录里面且目标不是实例受保护路径；等于实例根或是实例根的上级祖先（workdir=/tmp）不能豁免
+            if (wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (p == wp or p.startswith(wp + os.sep))
+                    and not _instance_core_protected(ri, p)): return
         hits["instance_path"] = True
         return
     try: roots = workflow_roots(cfg, inst)
@@ -3477,7 +3488,8 @@ def _instance_write_allowed(p, inst, cfg, private_owner=False):
         wp = os.path.expanduser(wd)
         if not os.path.isabs(wp): wp = os.path.join(ri, wp)
         wp = _real(wp)
-        if wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (q == wp or q.startswith(wp + os.sep)): return True
+        if (wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (q == wp or q.startswith(wp + os.sep))
+                and not _instance_core_protected(ri, q)): return True
     return False
 
 def instance_policy():
