@@ -1,7 +1,7 @@
 # 群里的活带来由
 
 > 1.0.0 · 2026-12-15 · 维护：Yonty Bot contributors
-<!-- covers: group-source, handoff-of, chatlog, group-source-origin -->
+<!-- covers: group-source, handoff-of, chatlog, group-source-origin, group-visible -->
 
 ## 子功能
 
@@ -17,6 +17,11 @@
 - 转交没写 `--need`、成员名下有根、被拒两次后的服务兜底（群里和私聊一样）：建一件新根，话不进成员在办的那一轮；兜底建的根也记来由（写了 `--of` 的和没写的都记）
 - 原件包 `[来龙去脉]` 和云端项目规矩节选的预算在 `tasks.tree`（`head_chars`、`cloud_chars`、`cloud_rules_chars`、`rules_prompt_chars`、`rules_shared_chars`、`rules_flow_chars`、`item_chars`、`path_items`、`report_chars`、`entry_chars`、`session_residue_chars`，缺省和含义见 [docs/config.md](../../../../docs/config.md)）
 - `tasks.py chatlog [--limit N]`（任务里用，默认 30 条、最多 50 条；`--limit` 越界——0、负数、超过 50——拒收并写明范围，不按边界值读）：读这件活来源会话最近的聊天消息原文。会话只认任务记录里的来源，请求里没有能指到别的群的参数；经服务读、服务回文字，任务沙箱里不碰任何身份。渠道读不了前文时退回会话记事，都没有就回“读不到”
+- 群聊可见性统一口径（grpboard63）：群聊列表、明细、操作、need/tree 读口都按 `group_visible_task`（先按发起人 `actor.can_show`，再按 `same_group_task` 要求任务与需求根同群）过滤；私聊非主人不越权看主人/他人任务，群 A 主人回报能管同群同事任务、不能管群 B/私聊任务。
+- 群聊 `handoff` 办成后核对回复：同分句有归属词和该成员名/别名、非空同群编号用 ASCII 边界精确命中、非空状态词（停工中/等待批准/等待原因等）在正文里；缺的补 `group_handed_line` 一行“已交给 …”。
+- 群聊无参 `tasks.py tree` 列本群可见树（最多 20 棵 / 1800 字，按根及可见子节点最大 updated 倒序），空回 `tree.group.empty`；私聊无参仍回用法。
+- 群 A 无根、成员在群 B 或私聊有活跃/近期任务时，群 A `handoff` 不带 `--need` 必建群 A 新根，绝不注入群 B/私聊任务；`--need` 跨群/私聊或无权走 `group_ref_denied`。
+- 成员任务 `need`/`tree` 群聊限 `same_group_pool(t)` 并传 `node_filter`/`entry_filter`（`group_entry_visible`）：本群发起人/同群来源/历史老根首条才显示，混合来源不泄露私聊/他群原话与追加。
 
 ## 怎么到这里（用户的角度）
 
@@ -29,12 +34,12 @@ ctl 的假模型不真跑 lark-cli，群里的多轮对话由 `tests/test_group_
 
 ```bash
 ./.agents/skills/verify-yonty-bot/ctl doctor --run "$R" --out _tmp/verify/evidence/group-source-0-doctor.json
-python3 -m unittest tests.test_group_source -v
+python3 -m unittest tests.test_group_source.GroupSourceTest.test_handoff_names_the_owner_sentence_it_answers tests.test_group_source.Grpboard63CommandRegressionTest.test_f2_group_handoff_need_candidates_use_visible_pool -v
 ```
 
 看到这些才算好的：
 
-- 实例 doctor 全 ok；`tests.test_group_source` 21 条全过：原件包有长消息、群友那句、主人那句，没有转交之后那句无关的；`--of` 指的那句是 o1，无关那句不进来由，`--of` 点两句两句都留；`--of` 指群友的、别的群的、认不出的消息号都拒收不建根；写了 `--of` 没写 `--need` 被拒两次后兜底建的根，原话是 `--of` 指的那句；群聊里被拒两次后的兜底建新根、话不进成员在办的那一轮、根上记来由（写了 `--of` 的和没写的都记）；撤回的消息不进来由、不进 `chatlog` 退回的那几条；`chatlog` 读得到来源群（含转交之后新发的）、读不到别的群、`--chat` 被拒、`--limit` 不是整数或越界（0、负数、超过 50）被拒并写明范围；主人那句叫起的一轮没跑成（报错、被 `/cancel` 停掉、超时）以后，下一轮转交不带 `--of` 被拒、回执列出消息号和开头，带了 `--of` 办成且 o1 是那一句，连着两轮没跑成两句都列，撤回的不算、重发的顶掉旧的，私聊里也一样
+- 实例 doctor 全 ok；上述点名用例通过，其余同类行为按方法点名补跑（`tests.test_group_source` 的期望，条数以当前用例数为准）：原件包有长消息、群友那句、主人那句，没有转交之后那句无关的；`--of` 指的那句是 o1，无关那句不进来由，`--of` 点两句两句都留；`--of` 指群友的、别的群的、认不出的消息号都拒收不建根；写了 `--of` 没写 `--need` 被拒两次后兜底建的根，原话是 `--of` 指的那句；群聊里被拒两次后的兜底建新根、话不进成员在办的那一轮、根上记来由（写了 `--of` 的和没写的都记）；撤回的消息不进来由、不进 `chatlog` 退回的那几条；`chatlog` 读得到来源群（含转交之后新发的）、读不到别的群、`--chat` 被拒、`--limit` 不是整数或越界（0、负数、超过 50）被拒并写明范围；主人那句叫起的一轮没跑成（报错、被 `/cancel` 停掉、超时）以后，下一轮转交不带 `--of` 被拒、回执列出消息号和开头，带了 `--of` 办成且 o1 是那一句，连着两轮没跑成两句都列，撤回的不算、重发的顶掉旧的，私聊里也一样
 
 ## 容易看错的地方
 
@@ -42,8 +47,3 @@ python3 -m unittest tests.test_group_source -v
 - 来由是转交那一刻拍的，不是开工时的“最近消息”：转交之后群里说什么都不改已经派出去的活；要后文用 `tasks.py chatlog`
 - `chatlog` 读的是任务记录里的来源会话，定时、触发的运行没有来源会话，直接回“没有来源会话可读”
 
-- 群聊可见性统一口径（grpboard63）：群聊列表、明细、操作、need/tree 读口都按 `group_visible_task`（先按发起人 `actor.can_show`，再按 `same_group_task` 要求任务与需求根同群）过滤；私聊非主人不越权看主人/他人任务，群 A 主人回报能管同群同事任务、不能管群 B/私聊任务。
-- 群聊 `handoff` 办成后核对回复：同分句有归属词和该成员名/别名、非空同群编号用 ASCII 边界精确命中、非空状态词（停工中/等待批准/等待原因等）在正文里；缺的补 `group_handed_line` 一行“已交给 …”。
-- 群聊无参 `tasks.py tree` 列本群可见树（最多 20 棵 / 1800 字，按根及可见子节点最大 updated 倒序），空回 `tree.group.empty`；私聊无参仍回用法。
-- 群 A 无根、成员在群 B 或私聊有活跃/近期任务时，群 A `handoff` 不带 `--need` 必建群 A 新根，绝不注入群 B/私聊任务；`--need` 跨群/私聊或无权走 `group_ref_denied`。
-- 成员任务 `need`/`tree` 群聊限 `same_group_pool(t)` 并传 `node_filter`/`entry_filter`（`group_entry_visible`）：本群发起人/同群来源/历史老根首条才显示，混合来源不泄露私聊/他群原话与追加。

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # 查机器人和主人（当前登录用户）的 open_id，填进 config.json。
 # 用法：bash ids.sh
+# Input:  无参数；调用 PATH 里的 lark-cli（需要已登录的机器人/主人身份）
+# Output: stdout 打印 bot/owner 的 open_id 和名字；任何一项取不到退出码 1
+# Pos:    scripts/ 下给实例配置找飞书 ID 的工具
 # 任何一项取不到或为空：照打取到的，说明是哪一项、怎么办，退出码 1。
 set -uo pipefail
 if ! command -v lark-cli >/dev/null 2>&1; then
