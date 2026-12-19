@@ -1305,8 +1305,42 @@ class CredentialGuardTest(CredentialGuardFixture):
             self.fail(path + " 里没有 " + name)
         self.assertEqual(const("app/hooks/scope_guard.py", "_CRED_FALLBACK"), const("app/wfpath.py", "CREDENTIAL_HOME_NAMES"))
         self.assertEqual(const("app/hooks/scope_guard.py", "_CLAUDE_READABLE_FALLBACK"), const("app/wfpath.py", "CLAUDE_READABLE"))
-        for name in (".azure", ".aliyun", ".tccli", ".google", ".boto", ".config/gcloud", ".kube", ".docker", ".oci", ".terraform.d", ".aws"):
+        self.assertEqual(const("app/hooks/scope_guard.py", "_GEMINI_READABLE_FALLBACK"), const("app/wfpath.py", "GEMINI_READABLE"))
+        for name in (".azure", ".aliyun", ".tccli", ".google", ".boto", ".config/gcloud", ".kube", ".docker", ".oci", ".terraform.d", ".aws",
+                     ".gemini", ".local/share/devin", ".codex", ".pi"):
             self.assertIn(name, const("app/wfpath.py", "CREDENTIAL_HOME_NAMES"))
+
+    def test_gemini_readonly_whitelist_and_new_credential_dirs(self):
+        """~/.gemini 的技能/说明只读放行，登录凭据和 brain、devin/codex/pi 的凭据照拦；写 GEMINI.md、软链逃逸都拦。"""
+        g = self.home / ".gemini"
+        for rel in ("GEMINI.md", "skills/a/SKILL.md", "antigravity-cli/skills/b/SKILL.md", "antigravity-cli/builtin/c.md",
+                    "antigravity-cli/antigravity-oauth-token", "antigravity-cli/brain/s1/.system_generated/steps/1/output.txt"):
+            f = g / rel
+        for rel in (".local/share/devin/credentials.toml", ".codex/auth.json", ".pi/agent/credentials.json"):
+            f = self.home / rel
+        for base, rel in ((g, "GEMINI.md"), (g, "skills/a/SKILL.md"), (g, "antigravity-cli/skills/b/SKILL.md"), (g, "antigravity-cli/builtin/c.md"),
+                          (g, "antigravity-cli/antigravity-oauth-token"), (g, "antigravity-cli/brain/s1/.system_generated/steps/1/output.txt"),
+                          (self.home, ".local/share/devin/credentials.toml"), (self.home, ".codex/auth.json"), (self.home, ".pi/agent/credentials.json")):
+            f = base / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_text("K=1\n", encoding="utf-8")
+        link = g / "skills" / "leak.md"
+        if not link.is_symlink(): link.symlink_to(g / "antigravity-cli" / "antigravity-oauth-token")
+        h = str(self.home)
+        ok = ("/GEMINI.md", "/skills/a/SKILL.md", "/antigravity-cli/skills/b/SKILL.md", "/antigravity-cli/builtin/c.md")
+        bad = ("/antigravity-cli/antigravity-oauth-token", "/antigravity-cli/brain/s1/.system_generated/steps/1/output.txt",
+               "/skills/../antigravity-cli/antigravity-oauth-token", "/skills/leak.md")
+        rows = [("claude", "Read", {"file_path": h + "/.gemini" + x}, 0) for x in ok]
+        rows += [("claude", "Read", {"file_path": h + "/.gemini" + x}, 2) for x in bad]
+        rows += [("claude", "Read", {"file_path": h + x}, 2) for x in ("/.local/share/devin/credentials.toml", "/.codex/auth.json", "/.pi/agent/credentials.json")]
+        rows += [("claude", "Write", {"file_path": h + "/.gemini/GEMINI.md", "content": "x"}, 2),
+                 ("claude", "Edit", {"file_path": h + "/.gemini/skills/a/SKILL.md", "old_string": "K", "new_string": "J"}, 2),
+                 ("claude", "MultiEdit", {"file_path": h + "/.gemini/skills/a/SKILL.md", "edits": []}, 2),
+                 ("claude", "NotebookEdit", {"notebook_path": h + "/.codex/auth.json", "new_source": "x"}, 2)]
+        self.assert_rc_table(rows, "gemini 只读白名单和新增凭据目录", scope=None)
+        cmds = [("cat ~/.gemini/GEMINI.md", 0), ("cat ~/.gemini/skills/a/SKILL.md", 0), ("cat ~/.gemini/antigravity-cli/skills/b/SKILL.md", 0),
+                ("cat ~/.gemini/antigravity-cli/antigravity-oauth-token", 2), ("cat ~/.gemini/antigravity-cli/brain/s1/x", 2),
+                ("cat ~/.local/share/devin/credentials.toml", 2), ("cat ~/.codex/auth.json", 2), ("cat ~/.pi/agent/credentials.json", 2),
+                ("echo x > ~/.gemini/GEMINI.md", 2), ("rm ~/.gemini/skills/a/SKILL.md", 2), ("cat ~/.gemini/skills/leak.md", 2)]
+        self.assert_rc_table([("claude", "Bash", {"command": c}, want) for c, want in cmds], "gemini 的读写命令行同判", scope=None)
 
     def test_skills_under_claude_dir_are_readable_but_login_state_is_not(self):
         """~/.claude 里的技能、命令、插件说明是给智能体读的，不是凭据；登录态、设置、会话记录照拦，写技能也照拦。"""

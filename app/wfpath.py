@@ -14,12 +14,16 @@ Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py
 # 云厂商的目录也在内（主人 2026-12-14 定）；名字按大小写不敏感比（家目录在不分大小写的文件系统上时，~/.SSH 就是 ~/.ssh）。
 CREDENTIAL_HOME_NAMES = (".claude", ".claude.json", ".ssh", ".aws", ".config", ".gnupg", ".docker", ".kube", ".lark-cli",
                          ".netrc", ".git-credentials", ".npmrc", ".pypirc",
-                         ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".config/gcloud", ".oci", ".terraform.d")
+                         ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".config/gcloud", ".oci", ".terraform.d",
+                         ".gemini", ".local/share/devin", ".codex", ".pi")
 
 
 # ~/.claude 里只有这几处是给智能体读的说明（技能、命令、子智能体、插件带的说明、总则），不是凭据：读放行，写照旧算凭据目录。
 # 登录态、设置、会话记录、历史都不在内；加新的只改这里，钩子里的兜底跟着改（测试卡着）。
 CLAUDE_READABLE = ("skills", "commands", "agents", "plugins/cache", "plugins/marketplaces", "claude.md")
+# ~/.gemini 下只读放行的技能/说明：GEMINI.md 只认这个文件本身，目录项只认下面这些根的子树。登录凭据、
+# antigravity-cli/antigravity-oauth-token、antigravity-cli/brain（agents.py 的 _agy_own_spill 另放当前会话 steps）都不在内。
+GEMINI_READABLE = ("GEMINI.md", "skills", "antigravity-cli/skills", "antigravity-cli/builtin")
 
 
 def real_or_literal(p):
@@ -44,15 +48,39 @@ def claude_readable(path, home=None):
     return any(p == d or p.startswith(d + os.sep) for b in home_forms(home, ".claude") for d in (os.path.join(b, *n.split("/")) for n in CLAUDE_READABLE))
 
 
+def gemini_readable(path, home=None):
+    """真实路径是不是 ~/.gemini 下只读放行的技能/说明：GEMINI.md、skills/**、antigravity-cli/skills/**、
+    antigravity-cli/builtin/**。路径按 realpath 校验必须在白名单根下（软链逃出根或指到登录凭据的都不算），
+    写入/删除/编辑不走这个豁免。"""
+    home = real_or_literal(home or os.path.expanduser("~"))
+    try: real = os.path.realpath(str(path or ""))
+    except OSError: real = os.path.normpath(os.path.abspath(str(path or "")))
+    q = os.path.normpath(real).casefold()
+    for b in home_forms(home, ".gemini"):
+        for n in GEMINI_READABLE:
+            d = os.path.join(b, *n.split("/")).casefold()
+            if n == "GEMINI.md":
+                if q == d: return True
+            elif q == d or q.startswith(d + os.sep): return True
+    return False
+
+
 def cred_hit(path, home=None, read=False):
     """一个真实路径是不是落在 home 下的凭据目录/文件里（清单：CREDENTIAL_HOME_NAMES）。整段路径按大小写不敏感比，名字后面必须是结尾或分隔符
-    （.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。read=True 是只读的判法：CLAUDE_READABLE 里的说明不算。各护栏共用这一份判法；path 要先 realpath。"""
+    （.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。read=True 是只读的判法：CLAUDE_READABLE 和 GEMINI_READABLE 里的说明不算；
+    path 要先 realpath（gemini_readable 自己再 realpath 校验一次白名单根）。各护栏共用这一份判法。"""
     home = real_or_literal(home or os.path.expanduser("~"))
     p = os.path.normpath(str(path or "")).casefold()
     if read and claude_readable(path, home): return ""
+    if read and gemini_readable(path, home): return ""
     for n in CREDENTIAL_HOME_NAMES:
         if any(p == d or p.startswith(d + os.sep) for d in home_forms(home, n)): return n
     return ""
+
+
+def is_credential_path(path, home=None, read=False):
+    """路径是不是凭据目录/文件（cred_hit 的布尔写法，只读白名单同 cred_hit）。"""
+    return bool(cred_hit(path, home, read=read))
 
 
 def claude_project_slug(cwd):

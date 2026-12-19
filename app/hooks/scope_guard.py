@@ -250,7 +250,8 @@ def event_paths(ti, cwd):
 
 _CRED_FALLBACK = (".claude", ".claude.json", ".ssh", ".aws", ".config", ".gnupg", ".docker", ".kube", ".lark-cli",
                   ".netrc", ".git-credentials", ".npmrc", ".pypirc",
-                  ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".config/gcloud", ".oci", ".terraform.d")
+                  ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".config/gcloud", ".oci", ".terraform.d",
+                  ".gemini", ".local/share/devin", ".codex", ".pi")
 
 def _cred_home_names():
     """home 下凭据类名字的唯一清单（secfix E）：wfpath.CREDENTIAL_HOME_NAMES，tasks.CRED、grants.NEVER_HOME 同一份。
@@ -264,6 +265,40 @@ def _claude_readable_names():
     """~/.claude 下给智能体读的说明：唯一清单是 wfpath.CLAUDE_READABLE，读不到时用内嵌兜底。"""
     w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
     return tuple(getattr(w, "CLAUDE_READABLE", None) or _CLAUDE_READABLE_FALLBACK)
+
+_GEMINI_READABLE_FALLBACK = ("GEMINI.md", "skills", "antigravity-cli/skills", "antigravity-cli/builtin")
+
+def _gemini_readable_names():
+    """~/.gemini 下只读放行的技能/说明：唯一清单是 wfpath.GEMINI_READABLE，读不到时用内嵌兜底。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    return tuple(getattr(w, "GEMINI_READABLE", None) or _GEMINI_READABLE_FALLBACK)
+
+@functools.lru_cache(maxsize=16)
+def _gemini_readable_roots(home):
+    files, dirs = [], []
+    for b in _home_forms(home, ".gemini"):
+        for n in _gemini_readable_names():
+            d = os.path.normpath(os.path.join(b, *n.split("/"))).casefold()
+            (files if n == "GEMINI.md" else dirs).append((d, n == "GEMINI.md"))
+    return tuple(files), tuple(dirs)
+
+def _gemini_readable_path(p, home):
+    """真实路径 p（调用方已解软链，这里再 realpath 一次防直接传入未解路径）是不是 ~/.gemini 的只读技能/说明白名单。"""
+    q = os.path.normpath(_real(str(p or ""))).casefold()
+    files, dirs = _gemini_readable_roots(home)
+    if any(q == d for d, _exact in files): return True
+    return any(q == d or q.startswith(d + os.sep) for d, _exact in dirs)
+
+def _own_agy_spill(p, home):
+    """这次工具调用自己的 agy 会话落盘工具输出（agents.py 的 _agy_own_spill 同形）：只读工具、会话号干净、
+    真实路径在 ~/.gemini/antigravity-cli/brain/<会话号>/.system_generated/steps/ 下且不是 steps 目录本身；别的方式拒。"""
+    if tool not in ("Read", "NotebookRead"): return False
+    sid = str((data or {}).get("session_id") or "")
+    if not sid or sid in (".", "..") or any(c and c in sid for c in (os.sep, os.altsep, "\0")): return False
+    gem = _real(os.path.join(home, ".gemini"))
+    steps = os.path.join(gem, "antigravity-cli", "brain", sid, ".system_generated", "steps")
+    q = _real(str(p or ""))
+    return bool(steps and q != steps and under(q, steps) and _real(steps) == steps)
 
 def _cred_home():
     return _real(os.path.expanduser("~"))
@@ -318,7 +353,9 @@ def in_cred_dir(p, home=None, read=False):
     readable, protected, external = _cred_prefixes(home)
     hq = os.path.normpath(home).casefold().rstrip(os.sep) + os.sep
     if read and any(q == d or q.startswith(d + os.sep) for d in readable): return False
+    if read and _gemini_readable_path(p, home): return False
     if read and _own_claude_output(p, home): return False
+    if read and _own_agy_spill(p, home): return False
     if not q.startswith(hq):
         return any(q == d or q.startswith(d + os.sep) for d in external)
     return any(q == d or q.startswith(d + os.sep) for d in protected)
@@ -406,8 +443,10 @@ CRED_TAKES = {"-e": "code", "--regexp": "code", "--expression": "code", "-f": "p
 def _cred_rx(home, names):
     """命令文字里凭据路径的写法：~/名字、~别的用户/名字、$HOME/名字、${HOME}/名字、家目录的绝对路径/名字。文字先 casefold 再搜，
     名字后面是结尾或分隔符。"""
-    # ~/.claude 下给智能体读的说明不算；后面带 .. 的照样算（会绕回登录态）
+    # ~/.claude、~/.gemini 下给智能体读的说明不算；后面带 .. 的照样算（会绕回登录态）
     docs = r"(?!(?<=\.claude)/(?:" + "|".join(re.escape(n.casefold()) for n in _claude_readable_names()) + r")(?![\w.-])(?![^\s'\"]*\.\.))"
+    gm = "|".join(re.escape(n.casefold()) for n in _gemini_readable_names() if n != "GEMINI.md")
+    docs += r"(?!(?<=\.gemini)/(?:(?:" + gm + r")(?![\w.-])|gemini\.md(?![\w./-]))(?![^\s'\"]*\.\.))"
     tok = r"(?:~[\w.-]*|\$HOME|\$\{HOME\}|" + re.escape(home.casefold()) + r")/(?:" + "|".join(re.escape(n.casefold()) for n in names) + r")(?![\w.-])" + docs
     return re.compile(r"(?<![\w.~/\\-])" + tok)
 
@@ -1090,6 +1129,8 @@ def _mark_resolved(hits, p, home, target, read=True, collect=True, instance_ok=F
                     if len(rp) >= 256: hits["read_failed"] = True
                     else: rp.add(p)
         if in_cred_dir(p, home, read=True): hits["credentials"] = True
+    elif in_cred_dir(p, home, read=False):
+        hits["credentials"] = True
     elif _own_claude_output(p, home):
         hits["claude_output_write"] = True
     if target and p == target: hits["instance_config"] = True
@@ -1140,6 +1181,7 @@ def _mark_write_path_word(hits, w, cwds, home, st=None):
             if not s or s == "-": continue
             for base in cwds:
                 p = _resolve_shell_path(s, base, home, need_sep=False, links=(st or {}).get("links"))
+                if p and in_cred_dir(p, home, read=False): hits["credentials"] = True
                 if p and _own_claude_output(p, home): hits["claude_output_write"] = True
 def _write_option_value(cmdword, args, i):
     w = str(args[i] or "")
@@ -1818,7 +1860,7 @@ def _track_ln_links(st, words, raws, home):
 def _claude_readable_path(p, home):
     readable, _protected, _external = _cred_prefixes(home)
     q = os.path.normpath(str(p or "")).casefold()
-    return any(q == d or q.startswith(d + os.sep) for d in readable)
+    return any(q == d or q.startswith(d + os.sep) for d in readable) or _gemini_readable_path(p, home)
 def _inplace_mutation(cmdword, args):
     if cmdword not in ("sed", "perl"): return False
     for w in args:
