@@ -441,6 +441,184 @@ def _unwrap_cmd(words):
     return w
 
 
+def _read_paren_g(s, start):
+    depth, q, i, n = 1, "", start, len(s)
+    while i < n:
+        c = s[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < n: i += 2; continue
+            if c == q: q = ""
+            i += 1; continue
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c in "'\"": q = c; i += 1; continue
+        if c == "(": depth += 1; i += 1; continue
+        if c == ")":
+            depth -= 1
+            if not depth: return s[start:i], i + 1
+            i += 1; continue
+        i += 1
+    return None, start
+
+def _read_tick_g(s, start):
+    i, n = start, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c == "`": return s[start:i], i + 1
+        i += 1
+    return None, start
+
+def _extract_subs_g(text):
+    s, out, subs, q, i = str(text or ""), [], [], "", 0
+    while i < len(s):
+        c = s[i]
+        if q == "'":
+            out.append(c)
+            if c == "'": q = ""
+            i += 1; continue
+        if q == '"':
+            if c == "\\" and i + 1 < len(s): out.append(s[i:i + 2]); i += 2; continue
+            if c == '"': q = ""; out.append(c); i += 1; continue
+            if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
+                inner, j = _read_paren_g(s, i + 2)
+                if inner is None: raise ValueError("unclosed command substitution")
+                subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+            if c == "`":
+                inner, j = _read_tick_g(s, i + 1)
+                if inner is None: raise ValueError("unclosed backtick")
+                subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+            out.append(c); i += 1; continue
+        if c == "\\" and i + 1 < len(s): out.append(s[i:i + 2]); i += 2; continue
+        if c in ("'", '"'): q = c; out.append(c); i += 1; continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
+            inner, j = _read_paren_g(s, i + 2)
+            if inner is None: raise ValueError("unclosed command substitution")
+            subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+        if c == "`":
+            inner, j = _read_tick_g(s, i + 1)
+            if inner is None: raise ValueError("unclosed backtick")
+            subs.append(inner); out.append(" __YBCMDSUB__ "); i = j; continue
+        out.append(c); i += 1
+    return "".join(out), subs
+
+def _shell_c_script(words):
+    i = 1
+    while i < len(words):
+        x = str(words[i] or "")
+        if x == "--": return str(words[i + 1]) if i + 1 < len(words) else None
+        if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+        if x.startswith("-") and not x.startswith("--") and "c" in x[1:]:
+            k = i + 1 + (1 if i + 1 < len(words) and words[i + 1] == "--" else 0)
+            return str(words[k]) if k < len(words) else None
+        if x.startswith("-") or x.startswith("+"): i += 1; continue
+        return None
+    return None
+
+def _rule_cmds(cmd, depth=0):
+    """把命令按 shell 分隔和 shell 包装（bash/sh -c、eval、命令替换）递归拆成真正执行的词列。"""
+    if depth > 8: raise ValueError("command wrappers are nested too deeply")
+    masked, subs = _extract_subs_g(cmd)
+    out = []
+    for inner in subs:
+        if re.search(r"\b(git|gh)\b", inner): out.extend(_rule_cmds(inner, depth + 1))
+    for words, _src, _pipe, _outs in _lex(masked):
+        vals = [v for v, _p in words]
+        out.extend(_rule_from_words(vals, depth))
+    return out
+
+def _rule_from_words(words, depth=0):
+    if depth > 8: raise ValueError("command wrappers are nested too deeply")
+    w = list(words)
+    for _ in range(16):
+        while w and ASSIGN.match(str(w[0] or "")): w.pop(0)
+        if not w: return []
+        base = os.path.basename(str(w[0]))
+        if base in ("bash", "sh", "dash", "zsh", "ksh"):
+            script = _shell_c_script(w)
+            if script is not None: return _rule_cmds(script, depth + 1)
+            return [w]
+        if base == "eval":
+            script = " ".join(str(x) for x in w[1:])
+            return _rule_cmds(script, depth + 1) if script else []
+        if base == "sudo":
+            rest = w[1:]
+            takes = ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
+                     "-t", "--type", "-U", "--other-user", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot")
+            while rest and str(rest[0]).startswith("-") and rest[0] != "--":
+                opt = str(rest.pop(0))
+                if opt in takes and rest: rest.pop(0)
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
+        if base == "env":
+            rest = w[1:]
+            split = None
+            while rest:
+                a = str(rest[0] or "")
+                if a == "--": rest = rest[1:]; break
+                if a in ("-S", "--split-string"):
+                    split = str(rest[1]) if len(rest) > 1 else ""
+                    rest = []; break
+                if a.startswith("--split-string="):
+                    split = a.split("=", 1)[1]; rest = rest[1:]; break
+                if a.startswith("-S") and len(a) > 2:
+                    split = a[2:]; rest = rest[1:]; break
+                if a.startswith("-"):
+                    opt = str(rest.pop(0))
+                    if opt in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0") and rest: rest.pop(0)
+                elif ASSIGN.match(a): rest.pop(0)
+                else: break
+            if split is not None: return _rule_cmds(split, depth + 1)
+            w = rest; continue
+        if base == "stdbuf":
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt == "--": break
+                if opt in ("-i", "-o", "-e", "--input", "--output", "--error") and rest: rest.pop(0)
+            w = rest; continue
+        if base == "busybox":
+            w = w[1:]; continue
+        if base == "xargs":
+            rest = w[1:]
+            takes = ("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace",
+                     "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt == "--": break
+                if opt in takes and rest: rest.pop(0)
+            w = rest; continue
+        if base == "time":
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt in ("-f", "--format") and rest: rest.pop(0)
+            w = rest; continue
+        if base in ("command", "exec", "nohup", "setsid"):
+            rest = w[1:]
+            if base == "exec":
+                while rest and str(rest[0]).startswith("-"):
+                    opt = str(rest.pop(0))
+                    if opt == "-a" and rest: rest.pop(0)
+            else:
+                while rest and str(rest[0]).startswith("-") and rest[0] != "--": rest = rest[1:]
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
+        if base == "timeout":
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt in ("-k", "-s", "--kill-after", "--signal") and rest: rest.pop(0)
+            if rest: rest.pop(0)
+            w = rest; continue
+        if base == "nice":
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt in ("-n", "--adjustment") and rest: rest.pop(0)
+            w = rest; continue
+        break
+    return [w] if w else []
+
 def _git_parse(words):
     """剥掉环境变量赋值、包装命令和 git 全局选项；返回 (子命令, 子命令参数, -c 配置列表) 或 None。"""
     w = _unwrap_cmd(words)
@@ -492,17 +670,20 @@ def _gh_parse(words):
 
 
 def _draft_flag_ok(rest):
-    """gh pr create 真的是草稿：只认 --draft 或 --draft=true/--draft=1，--draft=false、--draft=0 都不是。"""
-    for i, x in enumerate(rest):
-        y = str(x).lower()
-        if y in ("--draft", "--draft=true", "--draft=1"):
-            if y == "--draft" and i + 1 < len(rest) and str(rest[i + 1]).lower() in ("false", "0", "no", "off"): return False
-            return True
+    """gh pr create 最终生效是草稿：只要出现任意 --draft=false/0/no/off（或 --no-draft、--draft 后跟 false/0/no/off）就不是草稿；
+    否则要有 --draft、--draft=true、--draft=1。"""
+    vals = [str(x).lower() for x in rest]
+    for i, y in enumerate(vals):
+        if y in ("--draft=false", "--draft=0", "--draft=no", "--draft=off", "--no-draft"): return False
+        if y == "--draft" and i + 1 < len(vals) and vals[i + 1] in ("false", "0", "no", "off"): return False
+    for y in vals:
+        if y in ("--draft", "--draft=true", "--draft=1"): return True
     return False
 
 
-try: rule_cmds = [[v for v, _p in words] for words, _src, _pipe, _outs in _lex(cmd)]
-except ValueError: rule_cmds = [list(re.findall(r"\S+", x)) for x in segs if x.strip()]
+try: rule_cmds = _rule_cmds(cmd)
+except ValueError:
+    block(T('护栏拦下。'))
 for words in rule_cmds:
     gp = _git_parse(words)
     if gp is not None:
