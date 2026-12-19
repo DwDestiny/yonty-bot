@@ -4,17 +4,51 @@ Input:  test_accept_flow 的临时实例（Claude、systemd 都是假的）
 Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的
 """
-import importlib.util, json, os, socket, subprocess, sys, threading, time, unittest, uuid
+import hashlib, importlib.util, json, os, shutil, socket, subprocess, sys, tempfile, threading, time, unittest, uuid
 from unittest import mock
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bases import wait_until  # noqa: E402
+from bases import scaffold_manifest, wait_until  # noqa: E402
 import test_accept_flow as A
 
 
 def load_up(inst):
     spec = importlib.util.spec_from_file_location('up_' + uuid.uuid4().hex[:6], inst / 'upgrade.py')
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+
+TRACE = '''
+import hashlib, json, os
+inst, log = os.environ.get("YB_TRACE_INST"), os.environ.get("YB_TRACE_LOG")
+watch = json.loads(os.environ.get("YB_TRACE_WATCH", "[]"))
+if inst and log:
+    cur = os.path.join(inst, "current")
+    def snap():
+        out = {"current": os.readlink(cur) if os.path.islink(cur) else None, "paths": {}}
+        for name in watch:
+            p = os.path.join(inst, name)
+            d = {"lexists": os.path.lexists(p), "islink": os.path.islink(p)}
+            if d["islink"]: d["link"] = os.readlink(p)
+            elif os.path.isfile(p):
+                with open(p, "rb") as f: d["sha256"] = hashlib.sha256(f.read()).hexdigest()
+            out["paths"][name] = d
+        return out
+    def rec(ev):
+        with open(log, "a", encoding="utf-8") as f: f.write(json.dumps(ev, ensure_ascii=False) + "\\n")
+    _symlink, _replace, _rename, _remove = os.symlink, os.replace, os.rename, os.remove
+    def symlink(src, dst, *a, **k):
+        r = _symlink(src, dst, *a, **k); rec({"op": "symlink", "src": src, "dst": dst}); return r
+    def replace(src, dst, *a, **k):
+        r = _replace(src, dst, *a, **k)
+        ev = {"op": "replace", "src": src, "dst": dst}
+        if dst == cur: ev["snapshot"] = snap()
+        rec(ev); return r
+    def rename(src, dst, *a, **k):
+        r = _rename(src, dst, *a, **k); rec({"op": "rename", "src": src, "dst": dst}); return r
+    def remove(path, *a, **k):
+        r = _remove(path, *a, **k); rec({"op": "remove", "path": path}); return r
+    os.symlink, os.replace, os.rename, os.remove = symlink, replace, rename, remove
+'''
 
 
 class Base(unittest.TestCase):
@@ -30,6 +64,20 @@ class Base(unittest.TestCase):
     def scaffold(self):
         r = subprocess.run([sys.executable, str(A.ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'], capture_output=True, text=True, env=self.e.env)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def scaffold_traced(self, watch):
+        """跑一次 scaffold，临时 sitecustomize 包住 os.symlink/os.replace/os.rename/os.remove：记下顶层改动，
+        并在 os.replace 把 current 换到新 release 的那一刻给 watch 里的顶层路径拍快照（含文件内容 sha256）。"""
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / 'events.jsonl'
+            (Path(td) / 'sitecustomize.py').write_text(TRACE, encoding='utf-8')
+            env = dict(self.e.env)
+            env['PYTHONPATH'] = td + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+            env.update(YB_TRACE_INST=str(self.inst), YB_TRACE_LOG=str(log), YB_TRACE_WATCH=json.dumps(list(watch)))
+            r = subprocess.run([sys.executable, str(A.ROOT / 'scripts' / 'scaffold.py'), str(self.inst), '--no-npm'],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return [json.loads(x) for x in log.read_text(encoding='utf-8').splitlines()]
 
 
 class ReleaseTest(Base):
@@ -65,6 +113,60 @@ class ReleaseTest(Base):
         h = self.inst / 'hooks' / 'git_guard.py'; a = os.path.realpath(h)
         self.scaffold()
         self.assertNotEqual(os.path.realpath(h), a, '钩子立即用新版'); self.assertTrue(os.path.exists(a), '上一版还在，可以退回')
+
+    def test_new_code_link_created_before_current_swap(self):
+        """已有 current 的实例升级新增顶层软链：切 current 的那一刻新增软链已建好；已有实文件在切换前不被误动。"""
+        i = self.inst; new, real_file = 'bridge_relay.py', 'bridge_keep.py'
+        self.assertTrue((i / new).is_symlink())
+        (i / new).unlink()   # 模拟老实例还没有这一版新增的 CODE 顶层软链
+        content = '主人放在顶层的实文件，切 current 前不许动\n'
+        (i / real_file).unlink(); (i / real_file).write_text(content, encoding='utf-8')
+        old_current = os.readlink(i / 'current')
+        events = self.scaffold_traced([new, real_file])
+        swaps = [n for n, e in enumerate(events) if e['op'] == 'replace' and e['dst'] == str(i / 'current')]
+        self.assertEqual(len(swaps), 1, events)
+        swap_at = swaps[0]; snap = events[swap_at]['snapshot']
+        self.assertNotEqual(snap['current'], old_current); self.assertTrue(snap['current'].startswith('releases/'), snap)
+        self.assertEqual((snap['paths'][new]['lexists'], snap['paths'][new]['islink'], snap['paths'][new].get('link')),
+                         (True, True, f'current/{new}'), '切 current 时新增顶层软链还不存在／没指对，存在 ImportError 窗口')
+        self.assertEqual((snap['paths'][real_file]['islink'], snap['paths'][real_file].get('sha256')),
+                         (False, hashlib.sha256(content.encode()).hexdigest()), '已有实文件在切 current 前被误覆盖')
+        new_links = [n for n, e in enumerate(events) if e['op'] == 'symlink' and e['dst'] == str(i / new)]
+        self.assertTrue(new_links and new_links[0] < swap_at, '新增顶层软链不是切 current 前直接建的')
+        self.assertTrue(os.path.islink(i / new) and os.readlink(i / new) == f'current/{new}')
+        self.assertTrue(os.path.islink(i / real_file) and os.readlink(i / real_file) == f'current/{real_file}', '切完 current 后剩余不合目标的项要补齐')
+
+    def test_legacy_layout_creates_current_before_replacing_files(self):
+        """没有 current 的旧真文件布局：先建 current 指向新 release，再把旧真文件逐个原子换成指向 current/<f> 的软链。"""
+        i = self.inst
+        links = scaffold_manifest().INSTANCE_LINKS
+        old_hashes = {}
+        for f in links:   # 把顶层全部还原成旧布局：真文件／真目录，没有 current
+            p = i / f; real = os.path.realpath(p)
+            if os.path.isdir(real):
+                p.unlink(); shutil.copytree(real, p, symlinks=True)
+            else:
+                old_hashes[f] = hashlib.sha256(p.read_bytes()).hexdigest()
+                p.unlink(); shutil.copy2(real, p)
+        os.rename(i / 'releases', i.parent / 'old-releases-away'); (i / 'current').unlink()
+        events = self.scaffold_traced(links)
+        swaps = [n for n, e in enumerate(events) if e['op'] == 'replace' and e['dst'] == str(i / 'current')]
+        self.assertEqual(len(swaps), 1, events)
+        swap_at = swaps[0]; snap = events[swap_at]['snapshot']
+        self.assertTrue(snap['current'].startswith('releases/') and (i / snap['current']).is_dir(), snap)
+        for f in links:
+            self.assertFalse(snap['paths'][f]['islink'], f'建 current 时 {f} 应还是旧真文件／真目录')
+            self.assertEqual(snap['paths'][f]['lexists'], True)
+            if f in old_hashes: self.assertEqual(snap['paths'][f].get('sha256'), old_hashes[f], f'建 current 前 {f} 被替换了')
+        top = {str(i / f) for f in links}
+        touched = [n for n, e in enumerate(events) if e['op'] in ('replace', 'rename', 'remove') and (e.get('dst') or e.get('path')) in top]
+        self.assertTrue(touched and min(touched) > swap_at, '旧真文件在 current 建好之前就被动了')
+        for f in links:
+            p = i / f
+            self.assertTrue(os.path.islink(p) and os.readlink(p) == f'current/{f}', f)
+            self.assertTrue(os.path.exists(p), f)
+        up = load_up(i)
+        self.assertFalse(up.must_wait(str(A.ROOT), json.loads((A.ROOT / 'UPGRADE.json').read_text())['wait_below']))
 
 
 class SwitchTest(Base):
