@@ -216,6 +216,12 @@ class FeishuPerfTest(unittest.TestCase):
         self.assertEqual('fallback', observed[0][1], '副应用 ws_ready 不清记事')
         self.assertEqual(1, len(posts), '只有主应用 ws_ready 才发一次恢复私聊')
         self.assertEqual('gw-recovered-fallback', posts[0][2])
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                if json.loads(note_file.read_text(encoding='utf-8')) == {}: break
+            except (OSError, ValueError): pass
+            time.sleep(0.01)
         self.assertEqual({}, json.loads(note_file.read_text()), '主应用 ws_ready 后清掉旧记事')
 
     def test_gateway_loop_ws_ready_recovered_notice_does_not_deadlock_reader(self):
