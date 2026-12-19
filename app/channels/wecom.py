@@ -1,11 +1,13 @@
-"""企业微信渠道对象：能力表，回复、往会话发、私聊主人、thinking 流的实现，以及不在服务里的提醒。
+"""企业微信渠道对象：能力表，回复、往会话发、私聊主人、thinking 流与真流式回复，以及不在服务里的提醒。
 
 Input:  bridge 模块（host）；底层传输是 host 上的 wecom_send（往 wecom_gateway.mjs 的 stdin 写指令）；给人看的文字取 host.tasks.tr；
         不在服务里的看门狗只拿实例配置（channels.wecom.owner_userid），起 wecom-cli
-Output: WecomChannel、事件来源和回放入口、wecom_cli、standalone_log
-Pos:    app/channels/ 的企业微信实现。网关的 stdin 指令（thinking / reply / send）形状不变，拼在这里；
+Output: WecomChannel、WecomStream、事件来源和回放入口、wecom_cli、standalone_log
+Pos:    app/channels/ 的企业微信实现。网关的 stdin 指令（thinking / stream_push / reply / send）形状不变，拼在这里；
         收不收、会话键（带 wx: 前缀）、主人身份、读不了前文、钩子环境写 wecom，都从基类的能力表来；私聊的聊天 ID 就是主人 ID；
         host 上的名字全部调用时现取，测试加载后替换仍能生效。
+        流式回复走 thinking 打开的同一流：stream_push 推累积增量，reply 一次写最终全文收尾（finished=true）；
+        网关不在或配置 stream_reply 关掉时 stream_reply 返回 None，退回整条 reply。
         附件：网关把触发消息自己的下好随消息带来；被引用的那条只有文字，带附件也取不到，走基类的默认做法（写一句说明，让人把文件直接发来）。
         按名字起 wecom-cli 的只有本模块的 wecom_cli 一处（实际起在 base.im_cli）：只有不在服务里的看门狗（tell_owner_standalone）用它
 """
@@ -15,6 +17,7 @@ import json
 import os
 import re
 import sys
+import time
 
 from .base import Caps, Channel, im_cli
 
@@ -32,6 +35,53 @@ def standalone_log(cfg, key, **kw):
     spec = importlib.util.spec_from_file_location("fcb_i18n_channels_wecom", path)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     print(m.tr(m.language(cfg), key, **kw), file=sys.stderr, flush=True)
+
+
+class WecomStream:
+    """一条企业微信流式回复：thinking 已打开流，push 推累积文本，finish 用一条 reply 写最终全文收尾。
+    网关进程不在时不会创建；任何一步发送失败就标记 failed，调用方退回原有整条回复。"""
+
+    THROTTLE_SECONDS, THROTTLE_CHARS = 0.4, 80
+
+    def __init__(self, channel, msg, in_thread=False):
+        self.channel, self.msg, self.in_thread = channel, msg, in_thread
+        self.host = channel.host
+        self.msgid = self.message_id = msg.get("message_id") or ""
+        self.started = self.closed = self.failed = self.final_complete = False
+        self.text, self.last_push, self.raw_len = "", float("-inf"), 0
+
+    def push(self, text, force=False):
+        """推一段累积文本：清洗 @所有人、按字节上限截断、去重；节流到约 0.4 秒或新增 80 字才发。"""
+        text = text or ""
+        if self.failed or self.closed or not text: return not self.failed
+        visible = self.channel._format(text)
+        if not visible: return not self.failed
+        now = time.monotonic()
+        if not force and now - self.last_push < self.THROTTLE_SECONDS and len(visible) - self.raw_len < self.THROTTLE_CHARS:
+            return True
+        self.raw_len = len(visible)
+        if visible == self.text: return True
+        if not self.host.wecom_send({"op": "stream_push", "msgid": self.msgid, "content": visible}):
+            self.failed = True
+            return False
+        self.text, self.last_push, self.started = visible, now, True
+        return True
+
+    def finish(self, result):
+        """最终回复按 reply() 同一套规则处理，发一条 reply 结束流；成功返回 True，调用方不再另发整条回复。"""
+        if self.failed or self.closed: return False
+        final = self.channel._format(result, empty=True)
+        if not self.host.wecom_send({"op": "reply", "msgid": self.msgid, "content": final}):
+            self.failed = True
+            return False
+        self.text, self.started, self.closed, self.final_complete = final, True, True, True
+        return True
+
+    def abort(self):
+        """这一轮中止/出错：只标记关闭，不提前耗掉原消息的流式帧；后续的 reply 或收尾消息还能用同一 msgid 送出。"""
+        if self.started and not self.closed:
+            self.closed = True
+        return bool(self.closed)
 
 
 class WecomChannel(Channel):
@@ -88,13 +138,33 @@ class WecomChannel(Channel):
     def chat_is_private(self, chat_id):
         return bool(chat_id)
 
+    def _format(self, text, empty=False):
+        """回复正文的统一处理：空回复换提示（收尾时）、不许 @所有人、按字节截断。"""
+        host = self.host
+        text = text or ""
+        if empty: text = text.strip() or host.tasks.tr("send.empty")
+        text = re.sub(r"<@all>|@all\b", host.tasks.tr("send.at_all"), text)   # 不许 @所有人：换成普通文字
+        return self.limit(text)
+
     def reply(self, msg, text, in_thread=False, key=None):
         """回复一条消息：空回复换一句提示、不许 @所有人、按字节截断。交给了网关、拿不到消息 ID，所以返回 None。"""
-        host = self.host
-        text = (text or "").strip() or host.tasks.tr("send.empty")
-        text = re.sub(r"<@all>|@all\b", host.tasks.tr("send.at_all"), text)   # 不许 @所有人：换成普通文字
-        host.wecom_send({"op": "reply", "msgid": msg.get("message_id", ""), "content": self.limit(text)})
+        self.host.wecom_send({"op": "reply", "msgid": msg.get("message_id", ""), "content": self._format(text, empty=True)})
         return None
+
+    def stream_reply(self, msg, in_thread=False):
+        """这条消息能不能用企微真流式回复。开关关掉、没有消息 ID 或网关进程不在都返回 None，调用方走原有 reply()。"""
+        host = self.host
+        if not self.cfg.get("stream_reply", True): return None
+        if not msg or not msg.get("message_id"): return None
+        if hasattr(host, "wecom_proc"):
+            proc = host.wecom_proc
+            poll = getattr(proc, "poll", None)
+            running = proc is not None and callable(poll) and poll() is None
+        else:
+            # 没有进程句柄的测试/假传输：渠道启用且 wecom_send 可用时才走流式
+            running = bool(self.cfg.get("enabled")) and callable(getattr(host, "wecom_send", None))
+        if not running: return None
+        return WecomStream(self, msg, in_thread)
 
     def send(self, chat_id, text, key=None):
         return self.host.wecom_send({"op": "send", "chatid": chat_id, "content": self.limit(text), "ref": key or "send"})

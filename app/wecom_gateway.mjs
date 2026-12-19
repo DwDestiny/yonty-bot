@@ -4,6 +4,7 @@
  *
  * Input:  stdin 每行一条 JSON 指令（bridge.py 写入）：
  *           {"op":"thinking","msgid":...}            在原消息下先出“思考中”（流式消息，未结束）
+ *           {"op":"stream_push","msgid":...,"content":...}  流式块文推送（未结束），同一 msgid 串行不覆盖最终回复
  *           {"op":"reply","msgid":...,"content":...}  结束这条流式消息，换成最终回复；流已过期就主动推送到原会话
  *           {"op":"send","chatid":...,"content":...}  主动推送 Markdown 到单聊（userid）或群（chatid）
  *         凭证：环境变量 FCB_WECOM_CREDENTIALS = "wecom-cli"（读 wecom-cli auth init 存的加密凭证）或 JSON 文件路径 {"bot_id","secret"}
@@ -56,7 +57,7 @@ const ws = new AiBot.WSClient({
   logger: { debug() {}, info: (m) => log('[wecom]', m), warn: (m) => log('[wecom] WARN', m), error: (m) => log('[wecom] ERROR', m) },
 });
 
-const frames = new Map();               // msgid -> { frame, streamId, target, t }
+const frames = new Map();               // msgid -> { frame, streamId, target, t, streamed, expired, pushFailed, finalizing, queue }
 setInterval(() => {                     // 一小时前的帧不再需要
   const old = Date.now() - 3600_000;
   for (const [k, v] of frames) if (v.t < old) frames.delete(k);
@@ -104,7 +105,7 @@ ws.on('message', async (frame) => {
   const b = frame.body || {};
   if (!b.msgid) return;
   const target = b.chattype === 'group' ? b.chatid : b.from?.userid;
-  frames.set(b.msgid, { frame, streamId: generateReqId('stream'), target, t: Date.now(), streamed: false });
+  frames.set(b.msgid, { frame, streamId: generateReqId('stream'), target, t: Date.now(), streamed: false, expired: false, pushFailed: false, finalizing: false, queue: Promise.resolve() });
   const files = await saveMedia(b);
   out({
     type: 'message', msgid: b.msgid, chattype: b.chattype, chatid: b.chatid || '', userid: b.from?.userid || '',
@@ -124,32 +125,76 @@ async function push(target, content) {
   return ws.sendMessage(target, { msgtype: 'markdown', markdown: { content } });
 }
 
+function enqueue(f, task) {
+  // 同一个 msgid 的 thinking / stream_push / reply 严格按到达顺序串行：最终全文不会被执行较慢的中间增量覆盖
+  const next = f.queue.then(task).catch((e) => log('[wecom] ERROR', e?.message || e));
+  f.queue = next;
+  return next;
+}
+
+function streamExpired(e) {
+  if (Number(e?.errcode) === STREAM_EXPIRED) return true;
+  return String(e?.message || e || '').includes(String(STREAM_EXPIRED));
+}
+
 async function handle(cmd) {
   const f = cmd.msgid ? frames.get(cmd.msgid) : null;
   if (cmd.op === 'thinking') {
     if (!f) return;
-    try { await ws.replyStream(f.frame, f.streamId, THINKING, false); f.streamed = true; }
-    catch (e) { log('[wecom] thinking failed', cmd.msgid, e?.errcode || '', e?.message || e); }
-    return;
+    if (f.finalizing) return;
+    return enqueue(f, async () => {
+      if (f.expired) return;
+      try { await ws.replyStream(f.frame, f.streamId, THINKING, false); f.streamed = true; }
+      catch (e) {
+        log('[wecom] thinking failed', cmd.msgid, e?.errcode || '', e?.message || e);
+        if (streamExpired(e)) f.expired = true;
+      }
+    });
+  }
+  if (cmd.op === 'stream_push') {
+    if (!f) { log('[wecom] stream_push: 找不到原消息（重启过？）', cmd.msgid); return; }
+    if (f.finalizing) { log('[wecom] stream_push: 消息已收尾，跳过迟到增量', cmd.msgid); return; }
+    return enqueue(f, async () => {
+      if (f.expired || f.pushFailed) return;
+      const content = typeof cmd.content === 'string' ? cmd.content : '';
+      if (content === f.lastStreamContent) return;
+      try {
+        await ws.replyStream(f.frame, f.streamId, content, false);
+        f.streamed = true;
+        f.lastStreamContent = content;
+      } catch (e) {
+        log('[wecom] stream_push failed', cmd.msgid, e?.errcode || '', e?.message || e);
+        f.pushFailed = true;
+        if (streamExpired(e)) f.expired = true;
+      }
+    });
   }
   if (cmd.op === 'reply') {
     if (!f) { log('[wecom] reply: 找不到原消息（重启过？）', cmd.msgid); return; }
-    try {
-      await ws.replyStream(f.frame, f.streamId, cmd.content, true);
-      frames.delete(cmd.msgid);
-      return;
-    } catch (e) {
-      const msg = String(e?.message || e);
-      if (/ack timeout/i.test(msg)) {   // 发出去了但没等到回执：多半已送达，不再推送，免得发两遍
-        log('[wecom] WARN reply 未收到回执，不重发', cmd.msgid);
+    if (f.finalizing) { log('[wecom] reply: 重复的收尾，跳过', cmd.msgid); return; }
+    f.finalizing = true;
+    return enqueue(f, async () => {
+      if (f.expired) {   // 流已过期（超过 6 分钟）：不再调流式接口，直接主动推送最终全文
+        try { await push(f.target, cmd.content); } catch (e) { log('[wecom] ERROR push failed', cmd.msgid, e?.message || e); }
         frames.delete(cmd.msgid);
         return;
       }
-      log('[wecom] replyStream failed, 改为主动推送', cmd.msgid, msg);   // 常见：846608 流式消息已过期（>6 分钟）
-    }
-    try { await push(f.target, cmd.content); } catch (e) { log('[wecom] ERROR push failed', cmd.msgid, e?.message || e); }
-    frames.delete(cmd.msgid);
-    return;
+      try {
+        await ws.replyStream(f.frame, f.streamId, cmd.content, true);
+        frames.delete(cmd.msgid);
+        return;
+      } catch (e) {
+        const msg = String(e?.message || e);
+        if (/ack timeout/i.test(msg)) {   // 发出去了但没等到回执：多半已送达，不再推送，免得发两遍
+          log('[wecom] WARN reply 未收到回执，不重发', cmd.msgid);
+          frames.delete(cmd.msgid);
+          return;
+        }
+        log('[wecom] replyStream failed, 改为主动推送', cmd.msgid, msg);   // 常见：846608 流式消息已过期（>6 分钟）
+      }
+      try { await push(f.target, cmd.content); } catch (e) { log('[wecom] ERROR push failed', cmd.msgid, e?.message || e); }
+      frames.delete(cmd.msgid);
+    });
   }
   if (cmd.op === 'send') {   // 主动推送（长任务进度、审批）：把结果回给 bridge 记日志
     try { await push(cmd.chatid, cmd.content); out({ type: 'sent', ref: cmd.ref || '', ok: true }); }
