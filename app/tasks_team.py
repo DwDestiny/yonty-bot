@@ -278,25 +278,50 @@ def task_op(t, name, req):
     """任务请服务办的事。t 是认出来的本任务（按任务单元或发件箱认，不看请求里的字段）。返回回执文字，不该做的抛 ValueError。"""
     err = ops.check(name, req)
     if err: raise ValueError(err)
+    if name == "cleanup":   # 后台任务子进程清理：按任务自身的可见发起人 can_steer 判，不按聊天轮次放行
+        if not t or t.get("status") != "running": raise ValueError(tk.tr("tree.cmd.not_running"))
+        ref = str(req.get("task") or "")
+        alld = tk.all_tasks(); allby = {x.get("id"): x for x in alld if isinstance(x, dict)}
+        target, cands = tk.resolve(ref, alld)
+        if not target: raise ValueError(T('没有 {0} 这个任务', req.get('task')))
+        speaker = tk.task_caller_speaker(t, alld)
+        if not tk.task_caller_can_steer(t, target, speaker, pool=alld, by_id=allby):
+            raise ValueError(tk.tr("task.not_visible"))
+        ok, msg = tk.cleanup(target)
+        if not ok: raise ValueError(msg)
+        return msg
     if name in ("need", "tree"):
         if not t or t.get("status") != "running": raise ValueError(tk.tr("tree.cmd.not_running"))
         cur = tk.root_task(t)
-        o = tk.origin_place(t.get("origin"), t)
-        if o.get("chat_type") == "group":
-            gpool = tk.same_group_pool(t)
-            gby = {x.get("id"): x for x in gpool if isinstance(x, dict)}
-            _p, _b, nf, ef = tk.group_task_filters(t, pool=gpool, by_id=gby)
-        else:
-            gpool, gby, nf, ef = None, None, None, None
+        do = str(req.get("do") or "brief")
+        read_op = name == "tree" or do in ("brief", "show", "list-adds", "")
+        seen, seen_by, nf, ef, speaker, allp, allby = tk.task_need_scope(t)
         if name == "tree":
-            root, why = tk.tree_target(req.get("task"), t, pool=gpool, by_id=gby)
+            root, why = tk.tree_target(req.get("task"), t, pool=seen, by_id=seen_by)
             if not root: raise ValueError(why)
-            return tk.tree_text(root, pool=gpool, node_filter=nf, entry_filter=ef)
-        if req.get("do") not in ("brief", "show", "list-adds", "", None):
-            root, why = tk.tree_target(req.get("task"), t, pool=gpool, by_id=gby)
+            if root.get("id") not in seen_by: raise ValueError(tk.tr("task.not_visible"))
+            return tk.tree_text(root, pool=seen, node_filter=nf, entry_filter=ef)
+        if not read_op:
+            root, why = tk.tree_target(req.get("task"), t, pool=seen, by_id=seen_by)
+            if not root: raise ValueError(why)
+            if root.get("id") not in seen_by: raise ValueError(tk.tr("task.not_visible"))
             if root and cur and root["id"] != cur["id"]: raise ValueError(tk.tr("tree.cmd.task_other"))
-            if req.get("do") == "close": raise ValueError(tk.tr("tree.owner_only", owner=tk.OWNER_NAME))
-        ok, msg = tk.need_command(req, task=t, pool=gpool, by_id=gby, node_filter=nf, entry_filter=ef, speaker=tk.inherited_initiator(t))
+            if do == "close": raise ValueError(tk.tr("tree.owner_only", owner=tk.OWNER_NAME))
+            if not tk.task_caller_can_steer(t, root, speaker, pool=allp, by_id=allby): raise ValueError(tk.tr("task.not_visible"))
+            if do == "move":
+                to = str(req.get("to") or "").strip()
+                if to and to != "new":
+                    dst, _cands = tk.resolve(to, seen)
+                    if not dst or not tk.is_need_root(dst) or not tk.task_caller_can_steer(t, dst, speaker, pool=allp, by_id=allby):
+                        raise ValueError(tk.tr("task.not_visible"))
+        if read_op and not str(req.get("task") or "").strip():
+            root = tk.root_task(t, seen, seen_by)
+            if root is not None and root.get("id") not in seen_by: raise ValueError(tk.tr("task.not_visible"))
+        if read_op and str(req.get("task") or "").strip():
+            root, why = tk.tree_target(req.get("task"), t, pool=seen, by_id=seen_by)
+            if not root: raise ValueError(why)
+            if root.get("id") not in seen_by: raise ValueError(tk.tr("task.not_visible"))
+        ok, msg = tk.need_command(req, task=t, pool=seen, by_id=seen_by, node_filter=nf, entry_filter=ef, speaker=speaker)
         if not ok: raise ValueError(msg)
         return msg
     if name in tk.MEMBER_OPS: raise ValueError(T('服务没在跑，{0} 没办：这条命令要服务按任务记录认人再办，等它起来再交', name))

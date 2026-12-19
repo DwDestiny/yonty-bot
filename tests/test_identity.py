@@ -4,13 +4,17 @@ Input:  test_accept_flow.Inst 生成的临时实例；本机的 systemd 用户�
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#87）
 """
+import contextlib
+import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
 import unittest
 import uuid
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import InstBase  # noqa: E402
@@ -115,6 +119,140 @@ class AuthTest(InstBase):
         self.assertIn('ok', outs[0], outs)
         it = self.inbox(t)[-1]
         self.assertEqual((it['kind'], it['who'], it['owner']), ('指令', '负责人', False)); self.assertFalse(self.t.personal(it))
+
+    def test_need_without_args_ignores_forged_task_env(self):
+        """无沙箱普通进程伪造 FCB_TASK_ID 调无参 tasks.py need：不读本地原件包，走桥按进程身份鉴权拒绝。"""
+        victim = self.task(owner=True, status='running', title='别人的任务')
+        d = self.e.inst / 'state' / 'tasks' / str(victim['id']); d.mkdir(parents=True, exist_ok=True)
+        (d / 'need.txt').write_text('LOCAL-PACK-SECRET\n', encoding='utf-8')
+        scope = self.e.inst / 'state' / 'scope.json'; scope.write_text('{}', encoding='utf-8')
+        self.t.update(victim['id'], _force=True, scope=str(scope))
+        srv = self.e.b.ident_start()
+        self.addCleanup(lambda: (srv.shutdown(socket.SHUT_RDWR) if sys.platform.startswith('linux') else None, srv.close()))
+        self.addCleanup(self.e.b.ungrant, os.getpid())
+        r = self.e.cli('need', FCB_TASK_ID=victim['id'])
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn('LOCAL-PACK-SECRET', r.stdout + r.stderr)
+
+    def test_ident_of_allow_done_recognizes_terminal_task_unit_for_need(self):
+        """allow_done=True（只给无参 need 读自身原件包）认已收尾任务单元，按同样四道单元校验；默认仍只认在跑。"""
+        scope = self.e.inst / 'state' / 'scope.json'; scope.write_text('{}', encoding='utf-8')
+        t = self.task(owner=True, status='done', title='已收尾任务', invocation='inv-done', scope=str(scope))
+        self.t.update(t['id'], _force=True, turn=1)
+        d = self.e.inst / 'state' / 'tasks' / str(t['id']); d.mkdir(parents=True, exist_ok=True)
+        (d / 'need.txt').write_text('DONE-PACK-OK\n', encoding='utf-8')
+        base = '/user.slice/user-1000.slice/user@1000.service/app.slice/'
+        path = base + f"{self.t.SLUG}-task-{t['id']}-1.service"
+        real_cgroup, real_show = self.t._cgroup, self.t.unit_show
+        self.t._cgroup = lambda pid='self': f"0::{path}\n"
+        self.t.unit_show = lambda unit: {'MainPID': str(os.getpid()), 'InvocationID': 'inv-done', 'ControlGroup': path}
+        self.addCleanup(setattr, self.t, '_cgroup', real_cgroup); self.addCleanup(setattr, self.t, 'unit_show', real_show)
+        self.assertIsNone(self.e.b.ident_of(os.getpid()), '默认只认在跑的任务单元')
+        s = self.e.b.ident_of(os.getpid(), allow_done=True)
+        self.assertTrue(s and s.get('type') == 'task' and s.get('task') == t['id'], s)
+        self.assertFalse(s.get('owner'))
+        a, c = socket.socketpair(socket.AF_UNIX)
+        try:
+            a.settimeout(10); a.sendall(json.dumps({'op': 'need'}).encode() + b'\n')
+            self.e.b.ident_serve(c, None)
+            out = json.loads(a.recv(65536))
+        finally:
+            a.close(); c.close()
+        self.assertIn('ok', out, out); self.assertIn('DONE-PACK-OK', out['ok'])
+        self.t.unit_show = lambda unit: {'MainPID': str(os.getpid()), 'InvocationID': 'wrong', 'ControlGroup': path}
+        self.assertIsNone(self.e.b.ident_of(os.getpid(), allow_done=True), 'InvocationID 对不上仍不认')
+
+    def test_need_without_args_service_down_reads_own_pack_from_trusted_unit(self):
+        """服务没跑时无参 tasks.py need 仍按可信本机 unit_sender 认当前运行中任务单元，读回自己的 need.txt。"""
+        t = self.task(owner=True, status='running', title='本机任务', invocation='inv-local')
+        self.t.update(t['id'], _force=True, turn=1)
+        td = self.e.inst / 'state' / 'tasks' / str(t['id']); td.mkdir(parents=True, exist_ok=True)
+        (td / 'need.txt').write_text('LOCAL-PACK-OK\n', encoding='utf-8')
+        base = '/user.slice/user-1000.slice/user@1000.service/app.slice/'
+        path = base + f"{self.t.SLUG}-task-{t['id']}-1.service"
+        real_cgroup, real_show = self.t._cgroup, self.t.unit_show
+        self.t._cgroup = lambda pid='self': f"0::{path}\n"
+        self.t.unit_show = lambda unit: {'MainPID': str(os.getpid()), 'InvocationID': 'inv-local', 'ControlGroup': path}
+        self.addCleanup(setattr, self.t, '_cgroup', real_cgroup); self.addCleanup(setattr, self.t, 'unit_show', real_show)
+        self.assertFalse(os.path.exists(self.t.SOCK), '前提：服务没在跑（没有身份套接字）')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = self.t.op_cli('need', [])
+        out = buf.getvalue()
+        self.assertEqual(code, 0, out); self.assertIn('LOCAL-PACK-OK', out)
+
+    def test_need_without_args_service_down_rejects_forged_env(self):
+        """服务没跑且不在可信本机任务单元里：伪造 FCB_TASK_ID 仍被拒，不读本地原件包。"""
+        t = self.task(owner=True, status='running', title='别人的任务')
+        td = self.e.inst / 'state' / 'tasks' / str(t['id']); td.mkdir(parents=True, exist_ok=True)
+        (td / 'need.txt').write_text('FORGED-PACK-SECRET\n', encoding='utf-8')
+        real_cgroup = self.t._cgroup
+        self.t._cgroup = lambda pid='self': '0::/user.slice/user-1000.slice/user@1000.service/app.slice/unrelated.service\n'
+        self.addCleanup(setattr, self.t, '_cgroup', real_cgroup)
+        self.assertFalse(os.path.exists(self.t.SOCK), '前提：服务没在跑（没有身份套接字）')
+        with unittest.mock.patch.dict(os.environ, {'FCB_TASK_ID': str(t['id'])}):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = self.t.op_cli('need', [])
+            out = buf.getvalue()
+        self.assertNotEqual(code, 0, out); self.assertNotIn('FORGED-PACK-SECRET', out)
+
+    def test_ident_serve_passes_accept_probe_to_box_lookup(self):
+        """ident_serve 用 accept 当场留下的 probe 认 box_of：读请求时不再现读 /proc，短命进程 PID 复用窗口关掉。"""
+        b = self.e.b
+        tok = b.box_open('p2p:oc_p', 'probe-test')
+        with b.BOX_LOCK: b.BOXES[tok]['slots']['b1'] = 1
+        b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
+        self.addCleanup(b.ungrant, os.getpid())
+        probe = b.upgrade_probe(os.getpid())
+        real_stat, real_anc = self.t._stat, self.t._ancestors
+        def dead(*a, **k): raise AssertionError('ident_serve 走了现读 /proc')
+        self.t._stat = dead; self.t._ancestors = dead
+        self.addCleanup(setattr, self.t, '_stat', real_stat); self.addCleanup(setattr, self.t, '_ancestors', real_anc)
+        a, c = socket.socketpair(socket.AF_UNIX)
+        try:
+            a.settimeout(10); a.sendall(json.dumps({'op': 'quiet'}).encode() + b'\n')
+            b.ident_serve(c, probe)
+            out = json.loads(a.recv(65536))
+        finally:
+            a.close(); c.close()
+        self.assertTrue(out.get('ok'), out)
+        self.assertTrue(b.BOXES[tok].get('quiet'))
+
+    def test_ident_serve_used_is_a_copy_and_disk_io_outside_box_lock(self):
+        """_box_now_impl 交给 service_once 的 used 是拷贝，外部改它不污染内部；box_rec 写盘不在 BOX_LOCK 里。"""
+        b = self.e.b
+        tok = b.box_open('p2p:oc_p', 'used-test', svc=True, aud=b.owner_private_aud())
+        with b.BOX_LOCK: b.BOXES[tok]['slots']['b1'] = 1
+        b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
+        self.addCleanup(b.ungrant, os.getpid())
+        captured = {}
+        real_once = b.service_once
+        def fake(line, sess, turn, used):
+            captured['used'] = used
+            used['k1'] = 'k1'
+            return 'OK'
+        b.service_once = fake
+        self.addCleanup(setattr, b, 'service_once', real_once)
+        out = b.box_now(os.getpid(), 'diag', {'task': ''})
+        self.assertEqual(out, {'ok': 'OK'})
+        self.assertIn('k1', b.BOXES[tok]['used'])
+        self.assertIsNot(captured['used'], b.BOXES[tok]['used'], '传给 service_once 的 used 要是拷贝')
+        captured['used']['evil'] = 'x'
+        self.assertNotIn('evil', b.BOXES[tok]['used'], '外部改 used 不污染内部状态')
+        tok2 = b.box_open('p2p:oc_p', 'lock-io-test')
+        with b.BOX_LOCK: b.BOXES[tok2]['slots']['b1'] = 1
+        b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok2})
+        real_save = b.save; seen = []
+        def save(path, obj):
+            seen.append(b.BOX_LOCK.locked())
+            return real_save(path, obj)
+        b.save = save
+        self.addCleanup(setattr, b, 'save', real_save)
+        ok, msg = b.box_rec(os.getpid(), [{'op': 'stop', 'task': 'proj#1'}])
+        self.assertTrue(ok, msg)
+        self.assertEqual(seen, [False], 'box_rec 写盘时不能持有 BOX_LOCK')
+        b.ungrant(os.getpid())
 
     def test_lead_cannot_steer_owner_task_budget_or_accept(self):
         """5.0（原“同事会话里的项目经理那一轮动不了主人的任务”）：主负责人的话对主人派的任务也一样：不加预算、不放开验收，话只是留给任务的指令（上级成员的）。"""

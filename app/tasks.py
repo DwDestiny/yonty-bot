@@ -1364,9 +1364,13 @@ def pause_one_task(t, on):
         if on:
             if t.get("schedule"): return ("schedule", t)
             if is_need_root(t): return ("need_root", t)
-            if is_held(t): return ("already_held", t)
             st = t.get("status")
-            if st not in ("pending", "approved", "running", "waiting"): return ("ended", t)
+            if st not in ("pending", "approved", "running", "waiting"):
+                if t.get("held") or t.get("held_from") is not None:
+                    update(tid, held=False, held_from=None)
+                    t = load(tid) or t
+                return ("ended", t)
+            if is_held(t): return ("already_held", t)
             if st == "running" and t.get("exec") == "cloud": return ("cloud_running", t)
             try:
                 if st == "running":
@@ -2170,20 +2174,80 @@ def group_task_filters(ev_or_task, pool=None, by_id=None):
     pool = all_tasks() if pool is None else pool
     if by_id is None: by_id = {t.get("id"): t for t in pool if isinstance(t, dict)}
     if isinstance(x.get("origin"), dict):
-        o = origin_place(x.get("origin"), x)
-        if o.get("chat_type") != "group": return pool, by_id, None, None
-        ch, cid = o.get("channel") or "", origin_chat_id(o)
+        raw = x.get("origin")
+        o = origin_place(raw, x)
+        if raw.get("chat_type") != "group" and o.get("chat_type") != "group": return pool, by_id, None, None
+        ch, cid = ((raw.get("channel") or ""), (raw.get("chat_id") or "")) if raw.get("chat_type") == "group" else ((o.get("channel") or ""), origin_chat_id(o))
+        if not ch or not cid: return [], {}, (lambda _t: False), (lambda _row, kind="origin": False)
         speaker = human_initiator(channel=ch, id="", name="", owner=False, chat_type="group", chat_id=cid)
     else:
         if x.get("chat_type") != "group": return pool, by_id, None, None
         ch, cid = x.get("channel") or "", x.get("chat_id") or origin_chat_id(x)
+        if not ch or not cid: return [], {}, (lambda _t: False), (lambda _row, kind="origin": False)
         speaker = dict(x, chat_type="group")
-    if not ch or not cid: return pool, by_id, None, None
     nf = lambda t: same_group_task(t, ch, cid, pool=pool, by_id=by_id)
     ef = lambda row, kind="origin": group_entry_visible(row, speaker, kind=kind)
     return pool, by_id, nf, ef
 
 
+
+
+def task_caller_speaker(t, pool=None):
+    """任务代交 tree/need 时的调用方：可见性口径的最初发起人（不看请求字段，也不扫收件箱里后来混进来的话）。"""
+    return actor.visibility_initiator(_me(), t, pool)
+
+
+def _task_scope_can(t, x, speaker, pool=None, by_id=None, steer=False):
+    """任务代交 need/tree 的可见/可写判断：真人按 actor.can_show / can_steer，群聊再要求同群；
+    非真人（定时、外部事件、服务）只看自己所在的需求根树。"""
+    if not isinstance(x, dict) or not isinstance(t, dict): return False
+    if isinstance(speaker, dict) and speaker.get("type") == "human":
+        fn = actor.can_steer if steer else actor.can_show
+        if not fn(_me(), x, speaker, pool=pool, by_id=by_id): return False
+    else:
+        root = root_task(t, pool, by_id)
+        rid = (root or {}).get("id") if isinstance(root, dict) else t.get("id")
+        if rid is None or not (x.get("id") == rid or (x.get("tree") or {}).get("root") == rid): return False
+    if isinstance(speaker, dict) and speaker.get("chat_type") == "group":
+        ch = speaker.get("channel") or ""
+        cid = speaker.get("chat_id") or origin_chat_id(speaker)
+        if not ch or not cid: return False
+        if not same_group_task(x, ch, cid, pool=pool, by_id=by_id): return False
+    return True
+
+
+def task_caller_can_show(t, x, speaker=None, pool=None, by_id=None):
+    """任务代交 tree/need 的读权限：按调用方真实 actor 的 can_show（群聊还要同群）。"""
+    if not isinstance(speaker, dict) or not speaker: speaker = task_caller_speaker(t, pool)
+    return _task_scope_can(t, x, speaker, pool, by_id, steer=False)
+
+
+def task_caller_can_steer(t, x, speaker=None, pool=None, by_id=None):
+    """任务代交 tree/need 的写权限：按调用方真实 actor 的 can_steer（群聊还要同群）。"""
+    if not isinstance(speaker, dict) or not speaker: speaker = task_caller_speaker(t, pool)
+    return _task_scope_can(t, x, speaker, pool, by_id, steer=True)
+
+
+def task_need_scope(t, pool=None, by_id=None):
+    """任务代交 tree/need 的可见范围：(pool, by_id, node_filter, entry_filter, speaker, 全量池, 全量索引)。
+    严格按继承发起人这个真实 actor 的 can_show 过滤；群聊再套 group_task_filters，缺渠道或聊天号失败关闭。"""
+    allp = all_tasks() if pool is None else pool
+    if by_id is None: by_id = {x.get("id"): x for x in allp if isinstance(x, dict)}
+    speaker = task_caller_speaker(t, allp)
+    false_nf = lambda _t: False
+    false_ef = lambda _row, kind="origin": False
+    if isinstance(speaker, dict) and speaker.get("chat_type") == "group":
+        ch = speaker.get("channel") or ""
+        cid = speaker.get("chat_id") or origin_chat_id(speaker)
+        if not ch or not cid: return [], {}, false_nf, false_ef, speaker, allp, by_id
+        _p, _b, nf, ef = group_task_filters(speaker, pool=allp, by_id=by_id)
+    else:
+        nf = ef = None
+    seen = [x for x in allp if task_caller_can_show(t, x, speaker, pool=allp, by_id=by_id)]
+    seen_by = {x.get("id"): x for x in seen}
+    if isinstance(speaker, dict) and speaker.get("chat_type") == "group" and not seen:
+        return [], seen_by, false_nf, false_ef, speaker, allp, by_id
+    return seen, seen_by, nf, ef, speaker, allp, by_id
 
 
 def same_group_task(t, ch, cid, pool=None, by_id=None):
@@ -4754,10 +4818,7 @@ def unit_show(unit):
 
 UNIT_CG = re.compile(r"^0::(/user\.slice/user-\d+\.slice/user@\d+\.service/(?:[\w.@\\-]+\.slice/)*" + re.escape(SLUG) + r"-task-(\d+)-(\d+)\.service)$", re.M)
 
-def unit_sender(pid, facts=None):
-    """这个进程在不在本实例的任务单元里：(cgroup 像不像, 发送方或 None)。cgroup 只用来找是哪个单元，认要过四关：
-    路径跟 systemd 报的单元路径一字不差；任务在跑、轮次对得上；InvocationID 是服务起这个单元时记下的那个；进程是 MainPID 或它的后代。
-    光写别的单元的 cgroup.procs、建同名的子 cgroup、单元退出后起同名的单元，都过不了。facts 是调用方在 accept 当场留下的 cgroup/ancestors。"""
+def _unit_sender(pid, facts, allow_done):
     facts = facts or {}
     cg = facts["cgroup"] if "cgroup" in facts else _cgroup(pid)
     ancestors = facts["ancestors"] if "ancestors" in facts else _ancestors(pid)
@@ -4765,10 +4826,22 @@ def unit_sender(pid, facts=None):
     if not m: return False, None
     t, kv = load(int(m.group(2))), unit_show(os.path.basename(m.group(1)))
     main = int(kv["MainPID"]) if (kv.get("MainPID") or "").isdigit() else 0
-    ok = (t and t.get("status") == "running" and str(t.get("turn")) == m.group(3) and t.get("invocation")
+    live = t and (t.get("status") == "running" or (allow_done and t.get("status") in ENDED))
+    ok = (live and str(t.get("turn")) == m.group(3) and t.get("invocation")
           and kv.get("InvocationID") == t["invocation"] and kv.get("ControlGroup") == m.group(1)
           and main > 1 and (pid == main or main in ancestors))
     return True, (dict(dl.task_sender(_me(), t), owner=False) if ok else None)
+
+def unit_sender(pid, facts=None, allow_done=False):
+    """这个进程在不在本实例的任务单元里：(cgroup 像不像, 发送方或 None)。cgroup 只用来找是哪个单元，认要过四关：
+    路径跟 systemd 报的单元路径一字不差；任务在跑、轮次对得上；InvocationID 是服务起这个单元时记下的那个；进程是 MainPID 或它的后代。
+    光写别的单元的 cgroup.procs、建同名的子 cgroup、单元退出后起同名的单元，都过不了。facts 是调用方在 accept 当场留下的 cgroup/ancestors。
+    allow_done：已收尾（终态）任务单元也按同样四关认，只给无参 need 读自己原件包用。"""
+    return _unit_sender(pid, facts, allow_done)
+
+def unit_done_sender(pid, facts=None):
+    """已收尾（终态）任务单元也按同样的四道单元校验认，只给无参 need 读自己原件包用；别的命令照旧只认在跑的任务。"""
+    return _unit_sender(pid, facts, True)
 
 def _cgroup(pid="self"):
     try:
@@ -4957,13 +5030,18 @@ def op_cli(name, argv):
             if a0 is None: return out(False, ops._otr("ops.outbox_wait"))
             if not a0.get("ok"): return out(False, a0.get("msg") or "")
             return print_wire(a0.get("msg") or "")
-    if name == "need" and not any(req.get(k) for k in ("task", "do", "entry")):   # 不带参数就是读本任务自己的原件包：只读本地文件，不必经服务认一轮；沙箱里桥套接字被盖住也能读
+    if name == "need" and not any(req.get(k) for k in ("task", "do", "entry")):   # 不带参数就是读本任务自己的原件包：只信沙箱里认出的本任务，其余一律经服务按可信身份鉴权
         t0 = box_task()
-        if not t0:
-            tid = os.environ.get("FCB_TASK_ID") or ""
-            cand = load(int(tid)) if tid.isdigit() else None
-            if cand and cand.get("scope") and os.path.isfile(os.path.join(tdir(cand["id"]), "need.txt")): t0 = cand
         if t0: return out(True, need_file_text(t0))
+        r = ask_bridge(dict(req, op=name))
+        if r is None:   # 服务没在跑：只信本机任务单元（unit_sender 认出的运行中任务），不看环境变量
+            hit, me0 = unit_sender(os.getpid())
+            if hit and me0 and me0.get("type") in ("task", "schedule") and str(me0.get("task") or "").isdigit():
+                t1 = load(int(me0["task"]))
+                if t1 and t1.get("status") == "running": return out(True, need_file_text(t1))
+            return out(False, _T('认不出调用方：tasks.py {0} 只在任务里用，环境变量不算数。', name))
+        if r.get("wire") is not None: return print_wire(r.get("wire") or "")
+        return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     r = ask_bridge(dict(req, op=name))
     if r is not None:
         if r.get("wire") is not None: return print_wire(r.get("wire") or "")
