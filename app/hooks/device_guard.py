@@ -14,7 +14,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import importlib.util, json, os, signal, sys
+import importlib.util, json, os, signal, sys, threading, time
 import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
@@ -27,10 +27,28 @@ spec = importlib.util.spec_from_file_location("fcb_devices", os.path.join(root, 
 dev = importlib.util.module_from_spec(spec); spec.loader.exec_module(dev)
 def too_slow(*_):
     sys.stderr.write(T('命令太绕，设备钩子 {0} 秒没查完，按拦处理。拆成几条简单的命令再跑。\n', dev.SCAN_S)); sys.stderr.flush()
-    os._exit(2)
-signal.signal(signal.SIGALRM, too_slow); signal.setitimer(signal.ITIMER_REAL, dev.SCAN_S)
-try: rc, msg = dev.check(_hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command") or ""), scanned=lambda: signal.setitimer(signal.ITIMER_REAL, 0))
+    sys.exit(2)   # 独立脚本里同样是 exit 2、同样两句 stderr；进程内执行不能把宿主服务 os._exit 掉
+
+is_main = threading.current_thread() is threading.main_thread()
+old_handler = old_timer = None
+t0 = 0.0
+if is_main:
+    # 记下外层（agent_hook.py 整串护栏时限）的 SIGALRM 处理器和剩余时间，查完原样还回去
+    old_handler = signal.getsignal(signal.SIGALRM); old_timer = signal.getitimer(signal.ITIMER_REAL)
+    t0 = time.monotonic()
+    signal.signal(signal.SIGALRM, too_slow); signal.setitimer(signal.ITIMER_REAL, dev.SCAN_S)
+try:
+    scanned = (lambda: signal.setitimer(signal.ITIMER_REAL, 0)) if is_main else (lambda: None)
+    rc, msg = dev.check(_hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command") or ""), scanned=scanned)
 except RecursionError: rc, msg = 2, T('命令太绕（套的层数太多），设备钩子查不完，按拦处理。拆成几条简单的命令再跑。')
+finally:
+    if is_main:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old_handler)
+        if old_timer and old_timer[0] > 0:
+            left = old_timer[0] - (time.monotonic() - t0)
+            if left > 0: signal.setitimer(signal.ITIMER_REAL, left, old_timer[1])
+            else: signal.setitimer(signal.ITIMER_REAL, 0.0001)
 if rc:
     sys.stderr.write(msg + "\n")
 sys.exit(rc)
