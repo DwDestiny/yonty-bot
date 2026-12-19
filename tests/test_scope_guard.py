@@ -2629,6 +2629,36 @@ class IndirectExecutionGuardTest(unittest.TestCase):
                 r = self.bash(hook, cmd, owner)
                 self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
+    def test_xargs_early_exit_handles_quoted_or_escaped_spelling(self):
+        """早退门按 shell 去引号/反斜杠归一化：x''args / x\\args 以及 w''ecom-cli / l''ark-cli 都要进入完整扫描，
+        不能因为原文没有连着的 xargs/工具名就 exit 0。"""
+        bad = (
+            ("wecom_guard.py", "printf 'cli\\n' | x''args -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "printf 'cli\\n' | x\\args -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "w''ecom-cli auth show"),
+            ("lark_identity.py", "printf 'cli\\n' | x''args -I{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("lark_identity.py", "printf 'cli\\n' | x\\args -I{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("lark_identity.py", "l''ark-cli im +messages-send --as user --text hi"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("wecom_guard.py", "0", "w''ecom-cli contact search alice"),
+            ("wecom_guard.py", "0", "printf 'cli\\n' | x''args wc -l"),
+            ("lark_identity.py", "0", "l''ark-cli calendar +agenda --as bot"),
+            ("lark_identity.py", "0", "printf 'cli\\n' | x''args wc -l"),
+            ("wecom_guard.py", "0", "echo 'wecom-cli contact search x'"),
+            ("lark_identity.py", "0", "echo 'lark-cli im +messages-send --text hi'"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
 
 class InlineInterpreterGuardTest(unittest.TestCase):
     """解释器内联代码执行：python -c / 标准输入 heredoc、node -e、perl -e、ruby -e、php -r 以及 bash -c/eval 包装；

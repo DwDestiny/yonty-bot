@@ -58,12 +58,26 @@ others_read = cfg.get("identity", {}).get("others", "bot_read_im") == "bot_read_
 def block(msg):
     sys.stderr.write(T('机器人规则：') + msg + "\n"); sys.exit(2)
 
+def _shell_probe_text(text):
+    """早退门的 shell 粗归一化：去掉引号和反斜杠转义（保留被转义的字符），只用来决定要不要完整扫；宁可多扫不早退。"""
+    out, i, s = [], 0, str(text or "")
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            if s[i + 1] == "\n": i += 2; continue
+            out.append(s[i + 1]); i += 2; continue
+        if c in ("'", '"'): i += 1; continue
+        out.append(c); i += 1
+    return "".join(out)
+
 _w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
 _inline = getattr(_w, "inline_code_execution", None) if _w is not None else None
 if _inline is not None and (re.search(WECOM_CALL, raw_cmd, re.I) or re.search(WECOM_CALL, cmd, re.I)) and _inline(raw_cmd):
     block(T('护栏拦下。'))
-if not (re.search(WECOM_CALL, cmd, re.I)
-        or (_WECOM_ROOT.search(cmd) and ("$" in cmd or "`" in cmd or "xargs" in cmd))):
+probe = _shell_probe_text(cmd)
+if not (re.search(WECOM_CALL, cmd, re.I) or re.search(WECOM_CALL, probe, re.I)
+        or ((_WECOM_ROOT.search(cmd) or _WECOM_ROOT.search(probe))
+            and ("$" in cmd or "`" in cmd or "xargs" in probe))):
     sys.exit(0)
 if (_w is None or _w.indirect_shell(cmd, re.compile(WECOM_CALL, re.I))
         or _w.indirect_shell(cmd, _WECOM_ROOT, mode="head")
