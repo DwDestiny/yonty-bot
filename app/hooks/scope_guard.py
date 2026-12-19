@@ -1132,7 +1132,7 @@ def _protected_write_hit(hits, p):
     try: roots = workflow_roots(cfg, inst)
     except Exception:
         hits["instance_path"] = True
-        roots = ()
+        roots = (os.sep,)
     if any(under(p, r) for r in roots): hits["instance_path"] = True
 
 def _mark_resolved(hits, p, home, target, read=True, collect=True, instance_ok=False, boundary_only=False):

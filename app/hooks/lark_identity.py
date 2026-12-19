@@ -22,6 +22,12 @@ def T(zh, *args):
 import json, os, re, shlex, sys
 import hook_failclosed as _hook_failclosed
 _hook_failclosed.install()
+
+def _config_read_failed(e):
+    """config.json 读不了/坏了的统一说法（走实例 wfpath.config_read_line 的双语词表；wfpath 读不到时用固定英文）。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    if w is not None: return w.config_read_line(e)
+    return "config.json unreadable: %s" % e
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import i18n
 
@@ -40,12 +46,17 @@ def _probe_shell_text(text):
 
 data = json.load(sys.stdin)
 cmd = _hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command", ""))   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
+_cp = os.environ.get("FCB_CONFIG")
+if _cp:
+    try:
+        with open(_cp, encoding="utf-8") as f: cfg = json.load(f)
+        if not isinstance(cfg, dict): raise ValueError(T('最外层不是对象'))
+    except Exception as e:
+        sys.stderr.write(T('机器人规则：') + _config_read_failed(e) + "\n"); sys.exit(2)
+else:
+    cfg = {}
 if "lark-cli" not in _probe_shell_text(cmd):
     sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行和 ANSI-C 转义再决定要不要完整扫
-try:
-    with open(os.environ["FCB_CONFIG"]) as f: cfg = json.load(f)
-except Exception:
-    cfg = {}
 pol = cfg.get("identity", {})
 # 跨 IM 读取（config.json 的 cross_im_read）：关闭时，企微来的会话不能用主人身份读飞书聊天记录
 cross_ok = cfg.get("cross_im_read", False) or os.environ.get("FCB_CHANNEL", "feishu") == "feishu"
@@ -463,6 +474,28 @@ except ValueError as e:
     sys.stderr.write(i18n.tr(cfg.get("language", "zh"), "hook.bad_shell") + "\n"); sys.exit(2)
 if not segments:
     segments = [shlex.split(x) if x.strip() else [] for x in re.split(r"\|\||&&|[|;\n]", cmd)]
+
+_LARK_VALUE_OPTS = frozenset(("--text", "--title", "--chat-id", "--message-id", "--user-id", "--open-id", "--union-id",
+                              "--thread-id", "--content", "--json", "--data", "--body", "--file", "--path", "-q", "--query",
+                              "--page-size", "--page-token", "--receive-id", "--receive-id-type", "--folder-token",
+                              "--parent-node", "--token", "--config", "--profile", "--format", "--output"))
+
+def _has_bot_as(words):
+    """token 级识别真正的 --as bot / --as=bot：后面跟值的选项（如 --text）的值不算参数。"""
+    i = 0
+    while i < len(words):
+        w = str(words[i] or "")
+        lw = w.lower()
+        if lw == "--as":
+            if i + 1 < len(words) and str(words[i + 1] or "").lower() == "bot": return True
+            i += 2; continue
+        if lw == "--as=bot": return True
+        if w in _LARK_VALUE_OPTS:
+            i += 2; continue
+        if any(lw.startswith(opt + "=") for opt in _LARK_VALUE_OPTS): i += 1; continue
+        i += 1
+    return False
+
 for words in segments:
     words = [x.replace(_ARITH_MARK, "") for x in words]
     seg = " ".join(words)
@@ -470,7 +503,7 @@ for words in segments:
         continue
     if is_help(seg):   # 看帮助不算办事
         continue
-    if re.search(r"--as[ =]bot\b", seg):
+    if _has_bot_as(words):
         continue
     if not cross_ok and IM_READ.search(seg):
         block(T('跨 IM 读取已关闭：企业微信里的会话不能用主人身份读飞书聊天记录。'))

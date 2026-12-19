@@ -53,8 +53,7 @@ def gemini_readable(path, home=None):
     antigravity-cli/builtin/**。路径按 realpath 校验必须在白名单根下（软链逃出根或指到登录凭据的都不算），
     写入/删除/编辑不走这个豁免。"""
     home = real_or_literal(home or os.path.expanduser("~"))
-    try: real = os.path.realpath(str(path or ""))
-    except OSError: real = os.path.normpath(os.path.abspath(str(path or "")))
+    real = real_or_literal(str(path or ""))
     q = os.path.normpath(real).casefold()
     for b in home_forms(home, ".gemini"):
         for n in GEMINI_READABLE:

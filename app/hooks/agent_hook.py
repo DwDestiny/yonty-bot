@@ -69,10 +69,11 @@ def main():
     out = {"hookEventName": ev}
     if updated is not None: out.update(permissionDecision="allow", updatedInput=updated)
     if notes: out["additionalContext"] = "\n".join(notes)
-    if len(out) > 1: print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
-    # 适配器经 agents._guard 来问时（环境里有 YB_GUARD_CALL），把“服务通道命令”的标记带回去：agy、Devin 的适配器据此不把它改写进沙箱（P1b MR6）。
-    # 真 harness 的钩子调用没有这个环境，照旧什么都不多输出。
-    if service and os.environ.get("YB_GUARD_CALL") == "1": print(json.dumps({"hookSpecificOutput": out, "yb_service_control": True}, ensure_ascii=False))
+    payload = {"hookSpecificOutput": out}
+    # 适配器经 agents._guard 来问时（环境里有 YB_GUARD_CALL），把“服务通道命令”的标记合并进唯一一条 JSON 输出：
+    # agy、Devin 的适配器据此不把它改写进沙箱（P1b MR6）。真 harness 的钩子调用没有这个环境，照旧按 out 决定输出。
+    if service and os.environ.get("YB_GUARD_CALL") == "1": payload["yb_service_control"] = True
+    if len(out) > 1 or "yb_service_control" in payload: print(json.dumps(payload, ensure_ascii=False))
     return 0
 
 
