@@ -60,7 +60,8 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         in_wd = False
         if isinstance(wd, str) and wd.strip():
             wp = os.path.realpath(os.path.expanduser(wd) if os.path.isabs(os.path.expanduser(wd)) else os.path.join(inst, wd))
-            in_wd = wp != ri and (fp == wp or fp.startswith(wp + os.sep))
+            # 工作区必须是实例目录里面的一层；等于实例根或是它的上级祖先（workdir=/tmp、实例=/tmp/x）不能豁免实例受保护路径
+            in_wd = wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (fp == wp or fp.startswith(wp + os.sep))
         if not in_tmp and not in_wd:
             sys.stderr.write(T('机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)

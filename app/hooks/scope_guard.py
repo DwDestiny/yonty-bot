@@ -360,6 +360,11 @@ def in_cred_dir(p, home=None, read=False):
         return any(q == d or q.startswith(d + os.sep) for d in external)
     return any(q == d or q.startswith(d + os.sep) for d in protected)
 
+def _in_gemini_dir(p, home):
+    """路径是不是落在 ~/.gemini（只读说明/技能和凭据目录）：读按白名单放行，写也拦。"""
+    q = os.path.normpath(_real(str(p or ""))).casefold()
+    return any(q == d or q.startswith(d.rstrip(os.sep) + os.sep) for d in _home_forms(home, ".gemini"))
+
 def _instance_private(p, inst, read=False):
     """实例里不给读的路径形状：配置、状态、日志、项目密钥、钩子，以及 releases/、current 下的代码脚本。
     read=True 时 releases/<版本>/docs-agent、releases/<版本>/workflows 是给智能体读的产品说明和内置工作流（实例根下的同名软链指向这里），不算私密。
@@ -689,10 +694,16 @@ def _shell_tokens(text, home):
         if c == "\n": emit("op", ";"); i += 1; continue
         if c == "#" and not started:
             endword(); j = s.find("\n", i + 1); i = len(s) if j < 0 else j; continue
+        if not started and c.isdigit():
+            j = i
+            while j < len(s) and s[j].isdigit(): j += 1
+            if j < len(s) and s[j] in "<>":
+                op = next((o for o in ("&>>", "&>", "<<<", "<<-", "<<", "<>", "<&", ">>", ">|", ">&", ">", "<") if s.startswith(o, j)), "")
+                if op: emit("redir", s[i:j] + op); i = j + len(op); continue
         if c in ";&|":
-            two = s[i:i + 2]
-            if two in ("&&", "||", ";;", "|&"): emit("op", two); i += 2
-            else: emit("op", c); i += 1
+            endword()
+            op = next((o for o in ("&>>", "&>", "&&", "||", ";;", "|&") if s.startswith(o, i)), c)
+            emit("redir" if op in ("&>", "&>>") else "op", op); i += len(op)
             continue
         if c in "()": emit("op", c); i += 1; continue
         if c in "{}" and not started and (i + 1 == len(s) or s[i + 1] in " \t\r\n;&|"): emit("op", c); i += 1; continue
@@ -702,10 +713,8 @@ def _shell_tokens(text, home):
                 if not r: raise ValueError("unclosed process substitution")
                 inner, i = r; cur.append("\0"); cur_nested.append(inner); started = True; continue
             endword()
-            j = i + 1
-            if j < len(s) and s[j] in (c, "&"): j += 1
-            if c == "<" and j < len(s) and s[j] == "<": j += 1
-            emit("redir", s[i:j]); i = j; continue
+            op = next((o for o in ("<<<", "<<-", "<<", "<>", "<&", ">>", ">|", ">&", ">", "<") if s.startswith(o, i)), c)
+            emit("redir", op); i += len(op); continue
         if c == "\\":
             if i + 1 >= len(s): raise ValueError("dangling backslash")
             if s[i + 1] == "\n": i += 2; continue
@@ -1126,7 +1135,8 @@ def _protected_write_hit(hits, p):
             wp = os.path.expanduser(wd)
             if not os.path.isabs(wp): wp = os.path.join(ri, wp)
             wp = _real(wp)
-            if wp != ri and (p == wp or p.startswith(wp + os.sep)): return
+            # 工作区必须在实例目录里面；等于实例根或是实例根的上级祖先（workdir=/tmp）不能豁免受保护路径
+            if wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (p == wp or p.startswith(wp + os.sep)): return
         hits["instance_path"] = True
         return
     try: roots = workflow_roots(cfg, inst)
@@ -1136,7 +1146,8 @@ def _protected_write_hit(hits, p):
     if any(under(p, r) for r in roots): hits["instance_path"] = True
 
 def _mark_resolved(hits, p, home, target, read=True, collect=True, instance_ok=False, boundary_only=False):
-    # 读落点落在凭据里才拦；写只多拦自己这次 Claude 会话的输出（只读放行），别的凭据目录写的和主线一样放行。
+    # 读落点落在凭据里才拦；写只拦实例受保护路径（_protected_write_hit）、自己这次 Claude 会话的输出（只读放行）和
+    # ~/.gemini（它的技能/说明只读白名单，写也拦）；别的凭据目录写的和主线一样放行（写 ~/.claude/skills、~/.ssh、~/.config 不是读凭据）。
     if read:
         _ok = hits.get("read_ok")
         inst = hits.get("_instance_root") or ""
@@ -1161,8 +1172,8 @@ def _mark_resolved(hits, p, home, target, read=True, collect=True, instance_ok=F
         if in_cred_dir(p, home, read=True): hits["credentials"] = True
     else:
         _protected_write_hit(hits, p)
-        if in_cred_dir(p, home, read=False): hits["credentials"] = True
-        elif _own_claude_output(p, home): hits["claude_output_write"] = True
+        if _in_gemini_dir(p, home): hits["credentials"] = True
+        if _own_claude_output(p, home): hits["claude_output_write"] = True
     if target and p == target: hits["instance_config"] = True
 def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect=True, instance_ok=False, boundary_only=False):
     values = _expand_shell_word(w, st, home) if st is not None else [str(w or "")]
@@ -1212,7 +1223,7 @@ def _mark_write_path_word(hits, w, cwds, home, st=None, follow_links=True):
             for base in cwds:
                 p = _resolve_shell_path(s, base, home, need_sep=False, links=(st or {}).get("links") if follow_links else None)
                 if p: _protected_write_hit(hits, p)
-                if p and in_cred_dir(p, home, read=False): hits["credentials"] = True
+                if p and _in_gemini_dir(p, home): hits["credentials"] = True
                 if p and _own_claude_output(p, home): hits["claude_output_write"] = True
 def _write_option_value(cmdword, args, i):
     w = str(args[i] or "")
@@ -1459,7 +1470,8 @@ def _analyze_python_code(hits, code, cwds, home, target, rx):
     except (SyntaxError, ValueError) as e:
         raise ValueError("python -c code is not parseable") from e   # 切不开时交给外层失败关闭；跑不起来的代码不拿半套正则猜
     fs_names = {"open", "Path", "listdir", "scandir", "walk", "copyfile", "copy", "copy2", "move", "read_text", "read_bytes"}
-    write_names = {"write_text", "write_bytes", "unlink", "remove", "removedirs", "rename", "replace", "touch", "mkdir", "makedirs", "rmdir"}
+    write_names = {"write_text", "write_bytes", "unlink", "remove", "removedirs", "rename", "replace", "touch", "mkdir", "makedirs", "rmdir",
+                   "rmtree", "chmod", "chown", "lchmod", "lchown"}
     class Visit(ast.NodeVisitor):
         def visit_Call(self, node):
             nonlocal local
@@ -1474,6 +1486,8 @@ def _analyze_python_code(hits, code, cwds, home, target, rx):
             elif base in ("rename", "replace", "move"):
                 for v in vals[:2]:
                     if v is not None: _mark_literal_path(hits, v, local, home, target, rx, read=False)
+            elif base in ("symlink", "link"):
+                if len(vals) > 1 and vals[1] is not None: _mark_literal_path(hits, vals[1], local, home, target, rx, read=False)
             elif base in ("copy", "copy2", "copyfile", "copyfileobj"):
                 if vals and vals[0] is not None: _mark_literal_path(hits, vals[0], local, home, target, rx, read=True)
                 if len(vals) > 1 and vals[1] is not None: _mark_literal_path(hits, vals[1], local, home, target, rx, read=False)
@@ -2108,7 +2122,11 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
     raws = all_raws[arg_start:]
     if not raws or "\0" in raws[0]:
         for op, w, _nested in cmd.get("redirs") or []:
-            if str(op).startswith("<") and ">" not in str(op): _mark_path_word(hits, w, st["cwds"], home, target, rx, st)
+            op = str(op)
+            if op.endswith(">&") or op.endswith("<&"):
+                if re.fullmatch(r"\d+|-", str(w or "")): continue
+            if "<" in op: _mark_path_word(hits, w, st["cwds"], home, target, rx, st, read=op in ("<", "<>"))
+            if ">" in op or op == "<>" or op.endswith("&>"): _mark_path_word(hits, w, st["cwds"], home, target, rx, st, read=False)
         return False
     words = _plain_words(raws, st, home)
     cmdword = os.path.basename(words[0]).casefold() if words else ""
@@ -2140,6 +2158,8 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
     if reader and not write_only and any(in_cred_dir(_realpath_cached(c), home, read=True) and not _own_claude_session_dir(_realpath_cached(c), home) for c in local): hits["credentials"] = True
     if cmdword == "find" and _find_exec_reads(words):
         for root in _find_root_words(words, raws): _mark_path_word(hits, root, local, home, target, rx, st)
+    if cmdword == "find" and any(str(x) == "-delete" for x in words[1:]):
+        for root in _find_root_words(words, raws): _mark_path_word(hits, root, local, home, target, rx, st, read=False)
     if cmdword in ("sh", "bash", "dash", "zsh", "ksh") and _shell_c_command_index(words) is None:
         si = _shell_script_index(words)
         if si is not None and si < len(raws): _mark_path_word(hits, raws[si], local, home, target, rx, st, collect=False, instance_ok=True)   # 被执行的脚本只判拦、不收进 read_paths
@@ -2191,7 +2211,10 @@ def _analyze_simple_core(cmd, st, home, target, rx, hits, uncertain=False, depth
         for w in raws[1:]:
             if not str(w or "").startswith("-"): _mark_write_path_word(hits, w, local, home, st)
     for op, w, _nested in cmd.get("redirs") or []:
-        if op in ("<", "<>"): _mark_path_word(hits, w, local, home, target, rx, st)
+        op = str(op)
+        if op.endswith(">&") or op.endswith("<&"):
+            if re.fullmatch(r"\d+|-", str(w or "")): continue
+        if "<" in op: _mark_path_word(hits, w, local, home, target, rx, st)
         if ">" in op: _mark_write_path_word(hits, w, local, home, st)
     code_idx = _interp_code_indexes(cmdword, raws[1:])
     if reader and interp: _analyze_interpreter_code(hits, cmdword, raws[1:], local, home, target, rx, st)
@@ -3454,7 +3477,7 @@ def _instance_write_allowed(p, inst, cfg, private_owner=False):
         wp = os.path.expanduser(wd)
         if not os.path.isabs(wp): wp = os.path.join(ri, wp)
         wp = _real(wp)
-        if wp != ri and (q == wp or q.startswith(wp + os.sep)): return True
+        if wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (q == wp or q.startswith(wp + os.sep)): return True
     return False
 
 def instance_policy():

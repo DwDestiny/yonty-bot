@@ -470,6 +470,40 @@ class InstanceProtectedWriteTest(ScopeGuardFixture):
         self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="1")[0], 0)
         self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="0")[0], 2)
 
+    def test_redirect_variants_destructive_and_ancestor_workdir(self):
+        """重定向所有写法（>|、&>>、&>、1>、2>、1>>、2>>、<>）、find -delete、Python 破坏性调用都拦；
+        workdir 是实例根的上级祖先（比如 /tmp 而实例 /tmp/x）时绝不能豁免实例受保护路径。"""
+        cfg = json.loads(self.config.read_text(encoding="utf-8"))
+        cfg["workdir"] = str(self.inst.parent)
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        inst = self.inst
+        bad = [f"echo x >| {inst}/config.json", f"echo x &>> {inst}/config.json", f"echo x &> {inst}/claude-settings.json",
+               f"echo x 1> {inst}/config.json", f"echo x 2> {inst}/config.json", f"echo x 1>> {inst}/config.json",
+               f"echo x 2>> {inst}/config.json", f"echo x <> {inst}/config.json", f"cp /tmp/x {inst}/config.json 2>/dev/null",
+               f"find {inst}/hooks -name '*.py' -delete", f"find {inst}/state -delete",
+               f"python3 -c \"import shutil; shutil.rmtree('{inst}/state')\"",
+               f"python3 -c \"import os; os.chmod('{inst}/hooks/git_guard.py', 0o600)\"",
+               f"python3 -c \"import os; os.symlink('/tmp/x', '{inst}/config.json')\"",
+               f"python3 -c \"import os; os.unlink('{inst}/config.json')\"",
+               f"python3 -c \"import os; os.remove('{inst}/config.json')\"",
+               f"python3 -c \"import os; os.rename('{inst}/config.json', '/tmp/x')\"",
+               f"python3 -c \"import os; os.replace('/tmp/x', '{inst}/config.json')\"",
+               f"python3 -c \"from pathlib import Path; Path('{inst}/config.json').unlink()\"",
+               f"python3 -c \"from pathlib import Path; Path('{inst}/config.json').write_text('x')\"",
+               f"python3 -c \"from pathlib import Path; Path('{inst}/config.json').write_bytes(b'x')\""]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 2, out[-500:])
+        ok = [f"echo x > {inst}/_tmp/a.txt", f"echo x > {self.repo}/workspace.txt", f"find {self.repo} -name '*.tmp' -delete"]
+        for cmd in ok:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 0, out[-500:])
+        # 结构化写也受同一个祖先 workdir 规则约束：实例受保护路径照拦，实例外/工作区照常
+        self.assertEqual(self.raw("Write", {"file_path": str(inst / "hooks" / "git_guard.py"), "content": "x"})[0], 2)
+        self.assertEqual(self.raw("Write", {"file_path": str(self.repo / "ws.txt"), "content": "x"})[0], 0)
+
     def test_structured_edits_allow_owner_rules_tmp_and_workspace(self):
         """结构化写：主人私聊守则、所有身份 _tmp 和工作区放行；hooks/config/state/工作流和学生别的身份拦。"""
         rows = [("Edit", {"file_path": str(self.inst / "rules.md"), "old_string": "a", "new_string": "b"}, "1", 0),

@@ -1445,7 +1445,8 @@ def instance_write_forbidden(target, inst, cfg, private_owner=False):
             wp = os.path.expanduser(wd)
             if not os.path.isabs(wp): wp = os.path.join(ri, wp)
             wp = real_or_literal(wp)
-            if wp != ri and (p == wp or p.startswith(wp + os.sep)): return ""
+            # 工作区只有真在实例目录里面才放行；等于实例根或是实例根的上级祖先（workdir=/tmp、实例=/tmp/x）都不能豁免受保护路径
+            if wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (p == wp or p.startswith(wp + os.sep)): return ""
         return "instance"
     for w in workflow_skill_roots(cfg, inst):
         rw = real_or_literal(w)
@@ -1454,7 +1455,8 @@ def instance_write_forbidden(target, inst, cfg, private_owner=False):
 
 
 _PY_WRITE_ATTRS = frozenset(("write_text", "write_bytes", "unlink", "touch", "mkdir", "rmdir"))
-_PY_WRITE_FUNCS = frozenset(("remove", "unlink", "rmdir", "mkdir", "makedirs", "removedirs", "truncate", "touch"))
+_PY_WRITE_FUNCS = frozenset(("remove", "unlink", "rmdir", "mkdir", "makedirs", "removedirs", "truncate", "touch",
+                             "rmtree", "chmod", "chown", "lchmod", "lchown"))
 
 
 def _py_static_value(node, home, cwd, local):
@@ -1505,6 +1507,8 @@ def _py_static_value(node, home, cwd, local):
             vals = [_py_static_value(x, home, cwd, local) for x in node.args]
             if any(v is None for v in vals): return None
             return os.path.join(*vals)
+        if name in ("str", "fspath") and node.args:
+            return _py_static_value(node.args[0], home, cwd, local)
     return None
 
 
@@ -1536,12 +1540,14 @@ def _py_write_targets(code, cwd, home):
                 mode = _py_static_value(args[1], home, cwd, local) if len(args) > 1 else "r"
                 if isinstance(mode, str) and any(ch in mode for ch in "wax+"):
                     resolve(_py_static_value(args[0], home, cwd, local))
-            elif name in _PY_WRITE_ATTRS and owner is not None:
+            elif name in _PY_WRITE_ATTRS and owner is not None and _py_static_value(owner, home, cwd, local) is not None:
                 resolve(_py_static_value(owner, home, cwd, local))
             elif name in _PY_WRITE_FUNCS and args:
                 resolve(_py_static_value(args[0], home, cwd, local))
             elif name in ("rename", "replace", "move") and len(args) >= 2:
                 resolve(_py_static_value(args[0], home, cwd, local))
+                resolve(_py_static_value(args[1], home, cwd, local))
+            elif name in ("symlink", "link") and len(args) >= 2:
                 resolve(_py_static_value(args[1], home, cwd, local))
             elif name in ("copy", "copy2", "copyfile", "copyfileobj") and len(args) >= 2:
                 resolve(_py_static_value(args[1], home, cwd, local))
@@ -1552,32 +1558,55 @@ def _py_write_targets(code, cwd, home):
 
 
 def _shell_tokens_for_writes(text):
-    """写目标扫描用的 shell 词法：引号/转义按 POSIX 规则去掉，操作符和重定向分隔成词；引号没闭合抛 ValueError。"""
-    text = str(text or "").replace("\r\n", "\n")
-    buf, quote, esc = [], "", False
-    for ch in text:
-        if esc:
-            buf.append(ch); esc = False; continue
-        if ch == "\\" and quote != "'":
-            buf.append(ch); esc = True; continue
-        if quote:
-            buf.append(ch)
-            if ch == quote: quote = ""
-            continue
-        if ch in ("'", '"'):
-            quote = ch; buf.append(ch); continue
-        if ch == "\n": buf.append(" ; "); continue
-        buf.append(ch)
-    if quote: raise ValueError("unclosed quote")
-    lex = shlex.shlex("".join(buf), posix=True, punctuation_chars=";&|<>()")
-    lex.whitespace_split = True; lex.commenters = ""
-    toks = []
-    for t in lex:
-        if t and set(t) <= set(";&|<>()"):
-            if len(t) > 1 and not set(t) <= set("<>") and t not in ("&&", "||", "|&", ";;", ">>", "<<"):
-                for ch in t: toks.append(ch)
-            else: toks.append(t)
-        else: toks.append(t)
+    """写目标扫描用的 shell 词法：引号/转义按 POSIX 规则去掉，重定向连同前置数字合成一个词（>|、&>>、&>、2>、2>& 等），
+    操作符和重定向分隔成词；引号没闭合或反斜杠没收尾抛 ValueError。"""
+    s = str(text or "").replace("\r\n", "\n")
+    toks, cur, started, i, n = [], [], False, 0, len(s)
+
+    def flush():
+        nonlocal cur, started
+        if started:
+            toks.append("".join(cur)); cur, started = [], False
+
+    def quoted(q):
+        nonlocal i
+        i += 1
+        while i < n:
+            c = s[i]
+            if c == q: i += 1; return
+            if q == '"' and c == "\\" and i + 1 < n:
+                nx = s[i + 1]
+                if nx in '\\"$`': cur.append(nx); i += 2; continue
+                if nx == "\n": i += 2; continue
+                cur.append(c); i += 1; continue
+            cur.append(c); i += 1
+        raise ValueError("unclosed quote")
+
+    OPS = ("&>>", "&>", ";;", "&&", "||", "|&", "<<<", "<<-", "<<", "<>", "<&", ">>", ">|", ">&", ">", "<", "|", ";", "&", "(", ")")
+    while i < n:
+        c = s[i]
+        if c in " \t\r": flush(); i += 1; continue
+        if c == "\n": flush(); toks.append(";"); i += 1; continue
+        if not started and c.isdigit():
+            j = i
+            while j < n and s[j].isdigit(): j += 1
+            if j < n and s[j] in "<>":
+                op = next((o for o in OPS if o[0] in "<>" and s.startswith(o, j)), "")
+                if op:
+                    toks.append(s[i:j] + op); i = j + len(op); continue
+        if c in ";|&<>()":
+            flush()
+            op = next((o for o in OPS if s.startswith(o, i)), "")
+            if not op: raise ValueError("unknown shell operator")
+            toks.append(op); i += len(op); continue
+        if c in ("'", '"'):
+            started = True; quoted(c); continue
+        if c == "\\":
+            if i + 1 >= n: raise ValueError("dangling backslash")
+            if s[i + 1] == "\n": i += 2; continue
+            cur.append(s[i + 1]); started = True; i += 2; continue
+        cur.append(c); started = True; i += 1
+    flush()
     return toks
 
 
@@ -1590,8 +1619,8 @@ def shell_write_targets(cmd, cwd, home=None):
     toks = _shell_tokens_for_writes(text)
     segs, words, redirs = [], [], []
     i, n = 0, len(toks)
-    WRITE_OPS = (">", ">>", ">|", "&>", "&>>", "1>", "2>", "1>>", "2>>")
-    READ_OPS = ("<", "<<", "<<-", "<<<", "<&", "<>")
+    SEP = (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}")
+    REDIR = re.compile(r"^(?:\d+)?(&>>|&>|>>|>\||<>|>&|<<<|<<-|<<|<&|>|<)$")
 
     def flush():
         nonlocal words, redirs
@@ -1601,22 +1630,19 @@ def shell_write_targets(cmd, cwd, home=None):
 
     while i < n:
         t = toks[i]
-        if t in (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"):
+        if t in SEP:
             flush(); i += 1; continue
-        if t in WRITE_OPS or (t.endswith(">") and t[:-1].isdigit()) or (t.endswith(">>") and t[:-2].isdigit()):
+        m = REDIR.match(t)
+        if m:
+            op = m.group(1)
             i += 1
-            if i < n and toks[i] not in (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"):
-                redirs.append(toks[i]); i += 1
-            continue
-        if t in ("&>",) or t in READ_OPS or t in ("<", ">", ">>", ">|", "<<", "<<-", "<<<", "<&", ">&"):
-            if t == ">&" or t == "<&" or t == "<>":
-                i += 1
-                if i < n and (toks[i].isdigit() or toks[i] == "-"): i += 1
-                continue
-            i += 1
-            if i < n and toks[i] not in (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"): i += 1
-            continue
-        # 形如 2>&1 里的 & 组合：>& 已经在上面的 READ_OPS/t == ">&"
+            if i >= n or toks[i] in SEP: continue
+            target = toks[i]
+            if op in ("<", "<<", "<<-", "<<<"): i += 1; continue
+            if op in ("<&", ">&") and (target.isdigit() or target == "-"): i += 1; continue
+            if op in (">", ">>", ">|", "&>", "&>>", "<>", ">&"):
+                redirs.append(target); i += 1; continue
+            i += 1; continue
         words.append(t); i += 1
     flush()
 
@@ -1699,12 +1725,39 @@ def shell_write_targets(cmd, cwd, home=None):
                     opt = rest.pop(0)
                     if opt in ("-n", "--adjustment") and rest: rest.pop(0)
                 w = rest; continue
+            if base == "stdbuf":
+                rest = w[1:]
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in ("-i", "-o", "-e", "--input", "--output", "--error") and rest: rest.pop(0)
+                w = rest; continue
+            if base == "busybox":
+                w = w[1:]; continue
+            if base == "xargs":
+                rest = w[1:]
+                takes = ("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace",
+                         "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in takes and rest: rest.pop(0)
+                w = rest; continue
             break
         # 重定向目标
         for r in redirs0: add(r, local_vars)
         if not w: continue
         cmd = os.path.basename(w[0])
         args = w[1:]
+        if cmd == "find":
+            if "-delete" in args:
+                k = 0
+                while k < len(args) and args[k] in ("-H", "-L", "-P"): k += 1
+                roots = []
+                while k < len(args):
+                    x = str(args[k] or "")
+                    if x in ("!", "(", ")", ",") or x.startswith("-"): break
+                    roots.append(x); k += 1
+                for r in roots or ["."]: add(r, local_vars)
+            continue
         if cmd == "cd":
             target = next((a for a in args if not a.startswith("-")), None)
             if target:
@@ -1713,11 +1766,13 @@ def shell_write_targets(cmd, cwd, home=None):
         if cmd in ("bash", "sh", "dash", "zsh", "ksh"):
             for j, a in enumerate(args):
                 if a == "-c" and j + 1 < len(args):
-                    for p in shell_write_targets(args[j + 1], cwd_, home):
+                    k = j + 2 if args[j + 1] == "--" and j + 2 < len(args) else j + 1
+                    for p in shell_write_targets(args[k], cwd_, home):
                         if p not in seen: seen.add(p); out.append(p)
                     break
                 if a.startswith("-") and "c" in a[1:] and not a.startswith("--") and j + 1 < len(args):
-                    for p in shell_write_targets(args[j + 1], cwd_, home):
+                    k = j + 2 if args[j + 1] == "--" and j + 2 < len(args) else j + 1
+                    for p in shell_write_targets(args[k], cwd_, home):
                         if p not in seen: seen.add(p); out.append(p)
                     break
             continue

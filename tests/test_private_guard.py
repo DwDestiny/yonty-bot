@@ -98,6 +98,35 @@ class WorkflowGuardTest(unittest.TestCase):
         self.assertEqual(self.e.bash("private_guard.py", f"echo x >> {inst}/rules.md", FCB_PRIVATE="1").returncode, 0)
         self.assertEqual(self.e.bash("private_guard.py", f"echo x >> {inst}/rules.md", FCB_PRIVATE="0").returncode, 2)
 
+    def test_redirect_variants_destructive_and_ancestor_workdir(self):
+        """重定向变体、find -delete、Python 破坏性调用都拦住；workdir 是实例根上级祖先时不豁免实例受保护路径。"""
+        inst = self.e.inst
+        cfgp = self.e.inst / "config.json"
+        cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+        cfg["workdir"] = str(inst.parent)
+        cfgp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        bad = [f"echo x >| {inst}/config.json", f"echo x &>> {inst}/config.json", f"echo x &> {inst}/claude-settings.json",
+               f"echo x 1> {inst}/config.json", f"echo x 2>> {inst}/config.json", f"echo x <> {inst}/config.json",
+               f"cp /tmp/x {inst}/config.json 2>/dev/null", f"find {inst}/hooks -name '*.py' -delete",
+               f"python3 -c \"import shutil; shutil.rmtree('{inst}/state')\"",
+               f"python3 -c \"import os; os.chmod('{inst}/hooks/git_guard.py', 0o600)\"",
+               f"python3 -c \"import os; os.symlink('/tmp/x', '{inst}/config.json')\"",
+               f"python3 -c \"import os; os.unlink('{inst}/config.json')\"",
+               f"python3 -c \"import os; os.rename('{inst}/config.json', '/tmp/x')\"",
+               f"python3 -c \"from pathlib import Path; Path('{inst}/config.json').write_text('x')\""]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, FCB_PRIVATE="0")
+                self.assertEqual(r.returncode, 2, r.stderr)
+        for cmd in (f"echo x > {inst}/_tmp/a.txt", f"echo x > {self.e.work}/workspace.txt"):
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, FCB_PRIVATE="0")
+                self.assertEqual(r.returncode, 0, r.stderr)
+        inp = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(inst / "hooks" / "git_guard.py"), "content": "x"}, "cwd": str(self.e.work)})
+        r = subprocess.run([sys.executable, str(self.e.inst / "hooks" / "private_guard.py")], input=inp, capture_output=True, text=True,
+                           env=self.e.clean_env(FCB_PRIVATE="0"), cwd=str(self.e.work))
+        self.assertEqual(r.returncode, 2, r.stderr)
+
     def test_workflow_symlink_target_is_also_protected(self):
         """工作流路径配的是软链时，按 realpath 归一后写真实目录也拦。"""
         real = self.e.work / "wf-real"; real.mkdir(); (real / "SKILL.md").write_text("body", encoding="utf-8")
