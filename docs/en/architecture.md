@@ -27,7 +27,7 @@ Upper layers see capabilities, not which CLI sits below. Identity is established
 
 The adapter rules: the adapter layer is the bottom; adding a new agent means adding one adapter and registering it in `AGENTS`; before integrating an agent, read its official terms and call it only in officially allowed ways (for example headless CLI mode), never extracting or forwarding login tokens.
 
-Current state (6.x): subtasks select an agent through the adapter layer (Claude Code, ZCode, agy, Pi, Devin); the 5.0 coordinator/project-lead/member model still applies, and 6.x adds the in-process fail-closed guard chain, the verify gate, bilingual docs, the 30-second zero-config demo, `install.sh`, the `yonty-bot` CLI and Docker deployment. `/talk` addresses a member directly. Zero-tool single-turn judgments go through `agents.zero_turn` with hooks denying every tool call.
+Current state (6.x): subtasks select an agent through the adapter layer (Claude Code, ZCode, agy, Pi, Devin); the 5.0 coordinator/project-lead/member model still applies. On top of the existing foundation (including the 3.x verify gate and versioned releases), 6.x adds the in-process fail-closed guard chain, bilingual docs, the 30-second zero-config demo, `install.sh`, the `yonty-bot` CLI and Docker deployment. `/talk` addresses a member directly. Zero-tool single-turn judgments go through `agents.zero_turn` with hooks denying every tool call.
 
 ## 1.1 Three agent roles
 
