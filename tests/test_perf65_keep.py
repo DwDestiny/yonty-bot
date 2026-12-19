@@ -187,6 +187,41 @@ class AgyKeepaliveTest(InstBase):
         self.assertEqual(1, len(self.rows('initialize')))
         self.assertIn('AGY-REPLY-default-two', self.said(), self.said())
 
+    # ---- 1a. chat_keepalive_min=0：不进常驻池，每轮一次性进程冷起并凭会话号续接 ----
+    def test_keepalive_zero_disables_agy_pool_and_uses_cold_resume(self):
+        b = self.b
+        b.CHAT_KEEPALIVE_MIN = 0
+        self.say('MSG:zero-one')
+        self.assertIn('AGY-REPLY-zero-one', self.said(), self.said())
+        self.assertEqual({}, b.KEEPS, '常驻关掉：第一轮不进常驻池')
+        first = self.rows('prompt')[-1]
+        sess = self.sessions()
+        self.assertNotIn('--keepalive', sess[0]['argv'], '一次性进程不带 --keepalive')
+        self.assertEqual(['session/new'], [r['method'] for r in sess])
+        self.assertEqual(first['sid'], sess[0]['sid'])
+        self.assertEqual(first['sid'], b.sessions[self.KEY]['id'], '会话号存进会话表')
+        with self.assertLogs(b.log, level='INFO') as logs:
+            self.say('MSG:zero-two')
+        self.assertIn('AGY-REPLY-zero-two', self.said(), self.said())
+        line = next(x.getMessage() for x in logs.records if 'turn-ms' in x.getMessage())
+        self.assertIn('reuse=0', line, f'第二轮没有复用常驻进程：{line}')
+        self.assertNotIn('reuse=1', line, f'第二轮没有走常驻复用：{line}')
+        self.assertGreaterEqual(int(line.split(' init=')[1].split()[0]), 0, f'第二轮冷起了一次性进程：{line}')
+        self.assertEqual({}, b.KEEPS, '常驻关掉：两轮都不进常驻池')
+        rows = self.rows('prompt')
+        self.assertEqual(2, len(rows))
+        self.assertNotEqual(rows[0]['pid'], rows[1]['pid'], '每轮各起一次性进程')
+        sess = self.sessions()
+        self.assertEqual(2, len(sess))
+        self.assertNotIn('--keepalive', sess[1]['argv'], '第二轮也是一次性进程')
+        self.assertEqual(['session/new'], [sess[0]['method']])
+        self.assertIn(sess[1]['method'], ('session/resume', 'session/load'), sess)
+        self.assertEqual(sess[1]['sid'], sess[0]['sid'], '第二轮带着第一轮的会话号续接')
+        self.assertEqual(first['sid'], rows[1]['sid'], '第二轮提示发在续接的会话上')
+        self.assertNotEqual(sess[1]['pid'], sess[0]['pid'], '续接由新起的一次性进程完成')
+        self.assertEqual(2, len(self.rows('initialize')), '每轮一次性进程各自 initialize')
+        self.assertEqual(2, len(self.replies()))
+
     # ---- 2. settings / 规则 / 模型变化：关旧进程、冷起新进程 ----
     def test_changed_settings_rules_or_model_starts_a_new_process(self):
         b = self.b
