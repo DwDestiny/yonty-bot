@@ -147,11 +147,15 @@ The demo creates a temporary instance, drives the real router, approval gate, ta
 | Path | Command | Best for |
 |---|---|---|
 | CLI setup wizard (existing) | [`python3 scripts/setup.py`](scripts/setup.py) | Detects agents, validates Feishu/WeCom credentials, generates an instance |
-| One-line install | [`bash install.sh`](install.sh) | Fresh Linux server; checks prerequisites, clones/updates the repo and starts the setup wizard |
+| One-line install | [`bash install.sh`](install.sh) | Fresh Linux server; checks Python 3.9+ and git, clones/updates the repo and starts the interactive setup wizard |
 | Editable Python package | [`pip install -e .`](pyproject.toml) | Contributors and local development |
 | Containers | [`docker compose -f docker/docker-compose.yml up`](docker/docker-compose.yml) | Reproducible self-hosted deployments |
 
-The unified command-line entry is [scripts/cli.py](scripts/cli.py) (`yonty-bot version|demo|doctor|setup|help`); [pyproject.toml](pyproject.toml) packages `app/` and all of its runtime resources, and the container files live in [docker/](docker/). After `python3 -m pip install -e .`, run `yonty-bot doctor [--lang en|zh]` for a read-only check of Python, git, Node.js and the agent CLIs, or `yonty-bot --help` for the full command list. You can also run `python3 scripts/cli.py <command>` from a checkout.
+One-line install: `curl -fsSL https://raw.githubusercontent.com/DwDestiny/yonty-bot/main/install.sh | bash` (or `bash install.sh` in a cloned checkout) verifies Python 3.9+ and git, clones or updates the source, and starts the interactive [`scripts/setup.py`](scripts/setup.py) wizard. Pass `--demo` to run the 30-second local demo instead, `--dry-run` to check without writing, or `--no-setup` to only clone/update. The wizard generates the instance and prints the service install commands; it does not install or start the service for you.
+
+Containers: the image's default `CMD` runs the safe four-scenario demo (`cli.py demo --auto`), with no credentials required. For production self-hosting, create the instance outside the checkout (`python3 scripts/setup.py` defaults to `~/work/mybot`; set `YONTY_INSTANCE_DIR=~/work/mybot` to mount it into the compose default `${YONTY_INSTANCE_DIR:-../../yonty-instance}:/data/instance`) and override `command` as described in the comments in [docker/docker-compose.yml](docker/docker-compose.yml) to start `python3 /data/instance/bridge.py`. Run it from the repository root with `docker compose -f docker/docker-compose.yml up`.
+
+The unified command-line entry is [scripts/cli.py](scripts/cli.py) (`yonty-bot version|demo|doctor|setup|help`); [pyproject.toml](pyproject.toml) packages `app/` and all of its runtime resources, and the container files live in [docker/](docker/) ([Dockerfile](docker/Dockerfile), [docker-compose.yml](docker/docker-compose.yml)). After `python3 -m pip install -e .`, run `yonty-bot doctor [--lang en|zh]` for a read-only check of Python, git, Node.js and the agent CLIs, or `yonty-bot --help` for the full command list. You can also run `python3 scripts/cli.py <command>` from a checkout.
 
 You use your own Claude subscription. Before you install, read [When not to use it](#when-not-to-use-it), [Cost and subscription](#cost-and-subscription) and [Security boundaries](#security-boundaries).
 

@@ -46,7 +46,7 @@ python3 scripts/demo.py --auto --fast   # 非交互跑完四个场景，输出�
 - 新 Linux 服务器一行安装：`bash install.sh`（脚本见 [install.sh](../install.sh)）；先检查 Python `>= 3.9`、git、可选 Node.js 与编程智能体 CLI，再克隆/更新仓库并进入上手向导。`--demo` 改成装完直接演示，`--dry-run` 只检查不写盘，`--no-setup` 只克隆/更新。
 - 已有检出跑上手向导：`python3 scripts/setup.py`。
 - 可编辑包与 `yonty-bot` CLI：`python3 -m pip install -e .`（元数据见 [pyproject.toml](../pyproject.toml)，动态读取 `VERSION`，打包 `app/` 全部运行时资源）；之后可用 `yonty-bot version`、`yonty-bot demo`、`yonty-bot doctor [--lang en|zh]`、`yonty-bot setup`，入口在 [scripts/cli.py](../scripts/cli.py)。检出里不装也能直接 `python3 scripts/cli.py <子命令>`；`yonty-bot doctor` 只读体检本机 Python、git、Node.js 和常见智能体 CLI，不打印家目录或凭据。
-- 容器部署：配置在 [docker/docker-compose.yml](../docker/docker-compose.yml)（镜像见 [docker/Dockerfile](../docker/Dockerfile)），默认把实例目录挂在仓库外（`YONTY_INSTANCE_DIR`，默认 `../../yonty-instance`），镜像默认跑安全演示；在仓库根运行 `docker compose -f docker/docker-compose.yml up`。
+- 容器部署：配置在 [docker/docker-compose.yml](../docker/docker-compose.yml)（镜像见 [docker/Dockerfile](../docker/Dockerfile)）。镜像默认 `CMD` 运行安全的四场景演示（`scripts/cli.py demo --auto`）；`python3 scripts/setup.py` 默认把实例建在仓库外 `~/work/mybot`，自托管时设 `YONTY_INSTANCE_DIR=~/work/mybot` 挂到 compose 默认卷 `${YONTY_INSTANCE_DIR:-../../yonty-instance}:/data/instance`，并按 compose 注释覆盖 `command` 启动 `python3 /data/instance/bridge.py`；在仓库根运行 `docker compose -f docker/docker-compose.yml up`。
 
 ## 开工前问清六件事
 

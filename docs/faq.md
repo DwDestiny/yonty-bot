@@ -8,7 +8,7 @@
 
 **30 秒不装环境能看什么？** 在仓库根目录跑 `python3 scripts/demo.py --auto --fast`。它建一个临时实例，用假 IM 和确定性智能体桩驱动真实的路由、任务记录、审批闸门和复跑验证闸门；不需要 API Key、IM 凭据或网络，退出自动清理。交互式看完整过程去掉 `--auto --fast`。
 
-**只装一套要改哪里？** 先用 `python3 scripts/setup.py` 生成实例并照向导打印的命令装服务；`bash install.sh`、`pip install -e .`、`docker compose up` 是同一版本线提供的其他安装入口（见 [README](../README.md)）。完整步骤和验收见 [quickstart.md](quickstart.md)。
+**怎么安装？** 先跑 `python3 scripts/setup.py` 生成实例并按向导打印的命令装服务。新 Linux 服务器可以用 `curl -fsSL https://raw.githubusercontent.com/DwDestiny/yonty-bot/main/install.sh | bash`（或在已克隆的仓库里运行 `bash install.sh`）：脚本校验 Python 3.9+ 和 git，克隆或更新源码后启动交互式 `scripts/setup.py` 向导，`--demo` 可直接跑 30 秒本地演示。也可以 `pip install -e .` 使用 `yonty-bot` CLI，或按 [docker/docker-compose.yml](../docker/docker-compose.yml) 在仓库根运行 `docker compose -f docker/docker-compose.yml up`；镜像默认 `CMD` 跑安全的四场景演示（`cli.py demo --auto`），生产自托管时按 compose 注释挂载仓库外实例目录（默认 `~/work/mybot`，可设 `YONTY_INSTANCE_DIR=~/work/mybot`）并覆盖 `command` 启动 `bridge.py`（见 [README](../README.md)）。完整步骤和验收见 [quickstart.md](quickstart.md)。
 
 **支持哪些聊天渠道？** 飞书/Lark 和企业微信，可以同时接；两者共用一份守则和成员。Slack、Telegram 不支持。
 

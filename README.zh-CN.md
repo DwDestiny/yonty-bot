@@ -145,11 +145,15 @@ python3 scripts/demo.py --auto --fast   # 非交互，适合自动化检查
 | 方式 | 命令 | 适合 |
 |---|---|---|
 | 命令行上手向导（既有） | [`python3 scripts/setup.py`](scripts/setup.py) | 检测智能体、校验飞书/企业微信凭据、生成实例 |
-| 一行安装 | [`bash install.sh`](install.sh) | 新 Linux 服务器；检查依赖、克隆/更新仓库后进入上手向导 |
+| 一行安装 | [`bash install.sh`](install.sh) | 新 Linux 服务器；校验 Python 3.9+ 与 git、克隆/更新仓库后启动交互式上手向导 |
 | 可编辑 Python 包 | [`pip install -e .`](pyproject.toml) | 贡献代码和本地开发 |
 | 容器 | [`docker compose -f docker/docker-compose.yml up`](docker/docker-compose.yml) | 可复现的自托管部署 |
 
-统一命令行入口是 [scripts/cli.py](scripts/cli.py)（`yonty-bot version|demo|doctor|setup|help`）；[pyproject.toml](pyproject.toml) 打包 `app/` 及全部运行时资源，容器配置在 [docker/](docker/)。`python3 -m pip install -e .` 后可运行 `yonty-bot doctor [--lang en|zh]` 只读体检本机 Python、git、Node.js 和智能体 CLI，也可用 `yonty-bot --help` 看全部命令；检出里不装也能直接 `python3 scripts/cli.py <子命令>`。
+一行安装：`curl -fsSL https://raw.githubusercontent.com/DwDestiny/yonty-bot/main/install.sh | bash`（或在已克隆的仓库里运行 `bash install.sh`）会校验 Python 3.9+ 与 git，克隆或更新源码，然后启动交互式 [`scripts/setup.py`](scripts/setup.py) 向导。加 `--demo` 改为直接跑 30 秒本地演示，`--dry-run` 只检查不写盘，`--no-setup` 只克隆/更新。向导生成实例并打印服务安装命令，不替你安装或启动服务。
+
+容器：镜像默认 `CMD` 运行安全的四场景演示（`cli.py demo --auto`），不需要凭据。生产自托管时，在仓库外创建实例（`python3 scripts/setup.py` 默认落在 `~/work/mybot`；设置 `YONTY_INSTANCE_DIR=~/work/mybot` 挂载到 compose 默认卷 `${YONTY_INSTANCE_DIR:-../../yonty-instance}:/data/instance`），并按 [docker/docker-compose.yml](docker/docker-compose.yml) 注释覆盖 `command` 启动 `python3 /data/instance/bridge.py`；在仓库根运行 `docker compose -f docker/docker-compose.yml up`。
+
+统一命令行入口是 [scripts/cli.py](scripts/cli.py)（`yonty-bot version|demo|doctor|setup|help`）；[pyproject.toml](pyproject.toml) 打包 `app/` 及全部运行时资源，容器配置在 [docker/](docker/)（[Dockerfile](docker/Dockerfile)、[docker-compose.yml](docker/docker-compose.yml)）。`python3 -m pip install -e .` 后可运行 `yonty-bot doctor [--lang en|zh]` 只读体检本机 Python、git、Node.js 和智能体 CLI，也可用 `yonty-bot --help` 看全部命令；检出里不装也能直接 `python3 scripts/cli.py <子命令>`。
 
 要用你自己的 Claude 订阅。装之前先看[什么时候别用](#什么时候别用)、[费用和订阅](#费用和订阅)、[安全边界](#安全边界)。
 
