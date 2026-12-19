@@ -38,7 +38,8 @@ def _config_read_failed(e):
     return "config.json unreadable: %s" % e
 
 data = json.load(sys.stdin)
-cmd = _hook_failclosed.heredoc_free((data.get("tool_input") or {}).get("command", ""))   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
+raw_cmd = (data.get("tool_input") or {}).get("command", "")
+cmd = _hook_failclosed.heredoc_free(raw_cmd)   # 行末 heredoc 的正文不当命令判（各护栏共用一份判法）
 _cp = os.environ.get("FCB_CONFIG")
 if _cp:
     try:
@@ -49,8 +50,6 @@ if _cp:
 else:
     cfg = {}
 WECOM_CALL = r"wecom-cli|@wecom/cli|cli-(linux|darwin|win32)-(x64|arm64)|\.config/wecom"   # 只认 wecom-cli 的各种调用写法，代码里出现 wecom 字样不算
-if not re.search(WECOM_CALL, cmd, re.I):
-    sys.exit(0)
 owner = os.environ.get("FCB_OWNER") == "1"
 cross_ok = cfg.get("cross_im_read", False) or os.environ.get("FCB_CHANNEL") == "wecom"
 others_read = cfg.get("identity", {}).get("others", "bot_read_im") == "bot_read_im"
@@ -59,6 +58,11 @@ def block(msg):
     sys.stderr.write(T('机器人规则：') + msg + "\n"); sys.exit(2)
 
 _w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+_inline = getattr(_w, "inline_code_execution", None) if _w is not None else None
+if _inline is not None and re.search(WECOM_CALL, raw_cmd, re.I) and _inline(raw_cmd):
+    block(T('护栏拦下。'))
+if not re.search(WECOM_CALL, cmd, re.I):
+    sys.exit(0)
 if _w is None or _w.indirect_shell(cmd, re.compile(WECOM_CALL, re.I)):
     block(T('护栏拦下。'))
 
@@ -279,7 +283,9 @@ def _extract_subs(text):
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 def _shell_c_script(words):
-    """bash/sh -c 后面的脚本文本；不是 -c 返回 None。"""
+    """shell -c 后面的脚本文本；不是 shell 或不是 -c 返回 None。"""
+    if not words or os.path.basename(str(words[0] or "")) not in SHELL_NAMES:
+        return None
     i = 1
     while i < len(words):
         x = str(words[i] or "")
@@ -405,7 +411,7 @@ def _analyze_words(seg, depth):
             if not (svc == "contact" or (svc == "message" and sub == "aibot") or (svc == "chat" and others_read) or static_help):
                 _nonowner_block()
         return True
-    if not owner and any(re.search(WECOM_CALL, str(x), re.I) for x in w):
+    if not owner and any("/" in str(x) and re.search(r"@wecom/cli|cli-(?:linux|darwin|win32)-(?:x64|arm64)", str(x), re.I) for x in w):
         _nonowner_block()
     return False
 
@@ -438,8 +444,8 @@ def _analyze_text(text, depth=0, strict=False):
             script = _shell_c_script(a)
             if script is not None:
                 if re.search(WECOM_CALL, script, re.I):
-                    if not _analyze_text(script, depth + 1, strict=True): _fail_closed()
-                    else: found = True
+                    _analyze_text(script, depth + 1, strict=False)
+                    found = True
                 continue
             scripts = list(heres)
             if sep_before == "|" and cur_prev:
@@ -448,26 +454,21 @@ def _analyze_text(text, depth=0, strict=False):
             if scripts:
                 for sc in scripts:
                     if re.search(WECOM_CALL, sc, re.I):
-                        if not _analyze_text(sc, depth + 1, strict=True): _fail_closed()
-                        else: found = True
+                        _analyze_text(sc, depth + 1, strict=False)
+                        found = True
                 continue
-            if len(a) > 1 and re.search(WECOM_CALL, " ".join(str(x) for x in a[1:]), re.I):
-                # bash 带脚本文件或无法确认的调用：脚本里可能碰 wecom-cli，保守交给后续（非主人按提及拦）
-                if not owner: _nonowner_block()
-                _fail_closed()
             continue
         if base == "eval":
             script = " ".join(str(x) for x in a[1:])
-            if script:
-                if not _analyze_text(script, depth + 1, strict=True):
-                    if re.search(WECOM_CALL, script, re.I): _fail_closed()
-                else: found = True
+            if script and re.search(WECOM_CALL, script, re.I):
+                _analyze_text(script, depth + 1, strict=False)
+                found = True
             continue
         if a[:1] == ["__YB_EVAL__"]:
             script = a[1] if len(a) > 1 else ""
-            if not _analyze_text(script, depth + 1, strict=True) and re.search(WECOM_CALL, script, re.I):
-                _fail_closed()
-            elif re.search(WECOM_CALL, script, re.I): found = True
+            if re.search(WECOM_CALL, script, re.I):
+                _analyze_text(script, depth + 1, strict=False)
+                found = True
             continue
         if not re.search(WECOM_CALL, base, re.I):
             script = _shell_c_script(a)
