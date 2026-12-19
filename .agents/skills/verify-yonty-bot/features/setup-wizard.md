@@ -1,6 +1,6 @@
 # 上手向导
 
-> 1.4.0 · 2026-12-15 · 维护：Yonty Bot contributors
+> 1.5.0 · 2026-12-19 · 维护：Yonty Bot contributors
 <!-- covers: setup-wizard, wizard-answers, wizard-release-cleanup, wizard-lark-config -->
 
 ## 子功能
@@ -71,7 +71,14 @@ ls -la "$INST/state/lark-cli/config"; ls -la "$HOME/.lark-cli" 2>&1 | head -n 3
 沙箱里没有登录好的智能体、也不连 IM，这条真命令跑不到底；沙箱里验向导本身和“服务起 lark-cli 带实例配置目录”用测试：
 
 ```bash
-python3 -m unittest tests.test_setup_wizard.SetupWizardTest tests.test_channels.LarkInstanceConfigTest tests.test_channels.LarkReceiveLoopsTest
+python3 -m unittest \
+  tests.test_setup_wizard.SetupWizardTest.test_feishu_happy_path_noninteractive \
+  tests.test_channels.LarkInstanceConfigTest.test_launches_carry_the_instance_dirs_only_when_the_instance_has_its_own \
+  tests.test_channels.LarkInstanceConfigTest.test_every_place_that_launches_lark_cli_passes_the_instance_env \
+  tests.test_channels.LarkInstanceConfigTest.test_standalone_watchdog_registers_the_instance_it_was_loaded_from \
+  tests.test_channels.LarkReceiveLoopsTest.test_startup_launches_the_three_consumers_with_the_instance_dirs_on_a_new_instance \
+  tests.test_channels.LarkReceiveLoopsTest.test_startup_launches_the_three_consumers_with_nothing_extra_on_an_old_instance \
+  tests.test_channels.LarkReceiveLoopsTest.test_gateway_fallback_launches_the_three_consumers_with_the_instance_dirs
 ```
 
 看到这些才算好的：全绿。`LarkReceiveLoopsTest` 的三条是真起实例、假 lark-cli 记下收到的环境变量：新实例带实例的配置目录和数据目录，老实例什么都不带，共享网关急退回退到 lark-cli 后也一样带。
