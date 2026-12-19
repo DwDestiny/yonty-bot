@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 6.5.0 · 2026-12-19 · 维护：Yonty Bot contributors
+> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 ## 它是什么
 

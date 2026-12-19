@@ -2,7 +2,7 @@
 
 [中文](usage.md) | [English](en/usage.md)
 
-> 6.4.0 · 2026-12-19 · 维护：Yonty Bot contributors
+> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 装好以后怎么跟它说话、它会做什么、什么情况下停下来等你。每个场景给一句可以直接复制的话，示例里的仓库和人名都是虚构的。还没装好，先看 [quickstart.md](quickstart.md)。
 

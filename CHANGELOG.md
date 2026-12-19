@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.5.0 · 2026-12-19 · 维护：Yonty Bot contributors
+> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
