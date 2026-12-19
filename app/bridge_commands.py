@@ -1494,6 +1494,9 @@ def task_command(ev):
             return T('{0} 停了。', n) + "".join(x if x.endswith(("。", "！", "？", ".", "!", "?")) else x + T('。') for x in br.cancel_notes(t, moved, target, stopped)) + (T('分支 {0}{1}{2} 留着。', br.BT, t['branch'], br.BT) if t.get("session_started") else "")   # 收尾标点按语言：英文译文自带句点的不再加
         if not owner: return br.owner_refusal(tasks.tr("owner.clean_worktree"), "do")
         if t["status"] in tasks.ACTIVE: return T('{0} 还没结束。', n)
+        if not t.get("worktree"):   # 需求根这类没开工的：没有工作区，直接回人话，不去调 remove_worktree
+            if archive: return T('{0} 这件还没开工，没有工作区可存档。', n)
+            return T('{0} 还没开工，没有工作区可清理。', n)
         sha = ""
         if archive and not t.get("branch"): return T('{0} 这件还没开工，没有工作区可存档。', n)   # 需求根这类没开工的：没有工作区，谈不上存档
         if archive:   # 先存档：存不成就不删
@@ -1504,10 +1507,11 @@ def task_command(ev):
         ok, err = tasks.remove_worktree(t)
         if ok: tasks.update(t["id"], cleaned=True)
         if ok and err:   # 工作区已经清过了（上次清的，或者从来没用上）：不再说没删成，分支留没留照实说
-            left = tasks.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + (t.get("branch") or "")).returncode == 0
+            branch = t.get("branch") or ""
+            left = bool(branch and t.get("repo")) and tasks.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + branch).returncode == 0
             out = T('{0} 的工作区已经清过了', n) + (T('，改动已存成存档提交 {0}', archived) if archived else "")
-            return out + (T('（分支 {0} 还在）', t['branch']) if left else T('，分支也不在了'))
-        if ok and archived: return T('{0} 的改动存成了存档提交 {1}，工作树删了，分支 {2} 留着。', n, archived, t['branch'])
+            return out + (T('（分支 {0} 还在）', branch) if left else T('，分支也不在了'))
+        if ok and archived: return T('{0} 的改动存成了存档提交 {1}，工作树删了，分支 {2} 留着。', n, archived, t.get("branch") or "")
         if ok: return T('{0} 的工作树删了，分支留着。', n)
         dirty = tasks.uncommitted(t)   # git 因为没提交的改动拒删：说人话、列文件、给两条路，不回它的原话（用户入口没有 --force）
         if dirty and sha: return T('{0} 的改动存成了存档提交 {1}，工作树没删成：换人前留下的那一份里还有没提交的改动（{2}）。让负责人提交它，再清一次。', n, sha, tasks.uncommitted_text(dirty))

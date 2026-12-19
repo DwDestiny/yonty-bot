@@ -288,6 +288,13 @@ class InstallArtifactsTest(unittest.TestCase):
         zh = run_cli("doctor", "--lang", "zh")
         self.assertIn("Summary", en.stdout)
         self.assertIn("结论", zh.stdout)
+        for command in ("doctor", "version"):
+            for flag in ("--help", "-h"):
+                helped = run_cli(command, flag)
+                self.assertEqual(helped.returncode, 0, helped.stdout + helped.stderr)
+                self.assertIn(command, helped.stdout)
+                self.assertTrue("用法" in helped.stdout or "Usage" in helped.stdout, helped.stdout)
+                self.assertNotIn("unexpected argument", helped.stderr)
 
     def test_cli_demo_and_doctor_run(self):
         help_result = run_cli("demo", "--help")
