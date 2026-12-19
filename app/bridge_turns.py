@@ -157,15 +157,17 @@ def idle_limit(key):
 
 
 def get_session(key):
+    expired = False
     with br.lock:
         s = br.sessions.get(key)
         idle = br.idle_limit(key)
         if s and idle and time.time() - s.get("last", 0) > idle:
-            s = None
+            s, expired = None, True
         if not s:
             s = {"id": str(uuid.uuid4()), "started": False, "last": time.time(), "ctx_ids": []}
             br.sessions[key] = s
-        return s
+    if expired: br.keep_close(key, "the session timed out and was renewed")
+    return s
 
 
 def log_row(m, channel=""):
@@ -259,6 +261,7 @@ def turn_failed(key):
         if s and s.get("missed"):
             br.sessions[key] = {"id": str(uuid.uuid4()), "started": False, "last": time.time(), "ctx_ids": [], "missed": s["missed"]}
         br.save(br.SESS_FILE, br.sessions)
+    br.keep_close(key, "the turn failed and the session was renewed")
     br.TL.turn_failed = True
 
 
@@ -334,22 +337,66 @@ def _session_agent(s):
     return (s.get("agent") or (_builtin_agent_name() if s.get("started") else "")) if s is not None else ""
 
 
+def _keep_runtime_stale(k, rt):
+    """常驻进程命令行对得上现在的控制运行时吗：对不上（换模型、换思考档、换智能体）就立即收掉旧进程。
+    只认 agy ACP 外壳和 Claude 两家的命令行；空环境/默认运行时不误杀。"""
+    cmd = [str(x) for x in (getattr(k, "cmd", None) or ())]
+    def arg(flag):
+        i = next((j for j, x in enumerate(cmd) if x == flag), -1)
+        return cmd[i + 1] if 0 <= i and i + 1 < len(cmd) else ""
+    agent = rt.get("agent") or ""
+    if "agy-acp" in cmd:
+        if (agent or "claude") != "agy": return True
+        if (rt.get("model") or "") and arg("--model") != rt["model"]: return True
+        if (rt.get("effort") or "") and arg("--effort") != rt["effort"]: return True
+        return False
+    if agent and agent != "claude": return True
+    if (rt.get("model") or "") and arg("--model") != rt["model"]: return True
+    if (rt.get("effort") or "") and arg("--effort") != rt["effort"]: return True
+    return False
+
+
+def _session_default_eff(rt, d, s):
+    """这条会话自己该用的控制运行时底子（模型/思考档）和它在谁家：粘在别的智能体上时不把缺省的模型/思考档盖上去。"""
+    eff = dict(rt)
+    cur = _session_agent(s)
+    sticky = bool(cur and cur != d["agent"])
+    if not sticky:
+        eff["model"] = eff.get("model") or d.get("model") or ""
+        eff["effort"] = eff.get("effort") or d.get("effort") or ""
+    return eff, cur, sticky
+
+
+def _close_stale_keeps(rt, default=None):
+    """收掉和运行时对不上的常驻进程。显式分支（default=None）全池按 rt 判；缺省分支按每条常驻进程自己的会话算运行时，
+    不拿当前会话的 eff 去扫关别的会话（群聊、只读查询或别的会话都不会误关主人私聊粘在 agy 上的进程）。"""
+    with br.lock:
+        rows = list(br.KEEPS.items())
+        sessions = dict(br.sessions) if default is not None else None
+    for key, k in rows:
+        if default is None:
+            eff = rt
+        else:
+            base, cur, sticky = _session_default_eff(rt, default, sessions.get(key))
+            eff = dict(base, agent=cur if sticky else default["agent"])
+        if _keep_runtime_stale(k, eff): br.keep_close(key, "the controller model or effort changed")
+
+
 def ctrl_effective(s=None):
     """主控这一轮实际用谁：/model 显式指定的优先；没指定就按 ctrl_chat 的缺省智能体。
-    已经在用缺省智能体的会话跟着原那家走：/agents use 只影响新会话，不把聊了一半的会话悄悄换家。"""
+    已经在用缺省智能体的会话跟着原那家走：/agents use 只影响新会话，不把聊了一半的会话悄悄换家。
+    显式指定的控制运行时变了（/model 换模型、思考档或智能体）就全池收掉不合用的旧常驻进程；
+    缺省分支按每条常驻进程自己的会话判过期：只读查询（s=None，如 /status、/model 列表）、群聊或别的会话进来都不会误关粘在别家上的常驻进程。"""
     rt = tasks.runtime("ctrl")
     if rt["agent"]:
+        _close_stale_keeps(rt)
         return {"ok": True, "runtime": rt, "explicit": True, "default": None}
     d = tasks.agents.default_for(tasks._me(), "ctrl_chat")
     if not d.get("ok"):
         return {"ok": False, "runtime": rt, "explicit": False, "default": d}
-    eff = dict(rt)
-    cur = _session_agent(s)
-    sticky = bool(cur and cur != d["agent"])
+    eff, cur, sticky = _session_default_eff(rt, d, s)
     eff["agent"] = cur if sticky else d["agent"]
-    if not sticky:
-        eff["model"] = eff.get("model") or d.get("model") or ""
-        eff["effort"] = eff.get("effort") or d.get("effort") or ""
+    _close_stale_keeps(rt, default=d)
     return {"ok": True, "runtime": eff, "explicit": False, "default": d, "sticky": bool(sticky)}
 
 
@@ -378,14 +425,17 @@ def switch_hint(exclude="", who="主控", to_owner=False):
 
 
 def rotate_ctrl_sessions(agent):
-    """/model 主控 换回默认后，正在用别家的主控会话下一次从新会话开始；/agents use 不调它，所以旧会话照常续接。"""
+    """/model 主控 换回默认后，正在用别家的主控会话下一次从新会话开始；/agents use 不调它，所以旧会话照常续接。
+    被换掉的会话如果留着常驻进程，立刻收掉（不许旧智能体进程接着占着这个会话）。"""
+    closed = []
     with br.lock:
         for key, s in br.sessions.items():
             if key.startswith("amb:"): continue
             cur = _session_agent(s)
             if cur and cur != agent:
-                s.pop("agent", None); s.update(id=str(uuid.uuid4()), started=False)
+                s.pop("agent", None); s.update(id=str(uuid.uuid4()), started=False); closed.append(key)
         br.save(br.SESS_FILE, br.sessions)
+    for key in closed: br.keep_close(key, "the controller agent changed")
 
 
 def _session_can_compact(s):
@@ -420,7 +470,7 @@ def stream_claude(cmd, prompt, env, on_extra=None, feed=None, cwd=None, yield_to
     act = getattr(br.TL, "act", None)
     if act and act.get("cancel"): raise br.Cancelled()
     if keep is not None:
-        out = br.keep_turn(keep, prompt, env, box, yield_to, act, on_extra)
+        out = br.keep_turn(keep, prompt, env, box, yield_to, act, on_extra, feed=feed)
         if out is not None: return out   # None：这条消息没被接下，下面按一轮一个进程重跑
     br.turn_clock("spawn_at")
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -827,10 +877,12 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
                 br.log.error("ambient zero-tool agent failed: %s", e); return None
         return br.run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra, hop, box)   # 主控对话轮
     if any(x[2] for x in tasks.quota_over()): raise br.QuotaOut()
+    switched = False
     with br.lock:
         if s.get("agent") and s.get("agent") != _builtin_agent_name():   # 上一段是别家智能体的会话：换回内置适配器开新会话
-            s.pop("agent"); s.update(id=str(uuid.uuid4()), started=False)
+            s.pop("agent"); s.update(id=str(uuid.uuid4()), started=False); switched = True
         sid, started = s["id"], s["started"]
+    if switched: br.keep_close(key, "the controller agent changed")
     if not started and br.PRIME_ON:
         pr = None
         try:
@@ -848,6 +900,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
                 s.update(id=str(uuid.uuid4()), started=False)
                 br.save(br.SESS_FILE, br.sessions)
             sid = s["id"]
+            br.keep_close(key, "the session was renewed")
             if hit: raise br.QuotaOut()
     cmd = br.base_cmd(stream=True) + (["--resume", sid] if started else ["--session-id", sid]) + (["--json-schema", br.AMB_SCHEMA] if key.startswith("amb:") else [])
     t0 = time.time()
@@ -929,29 +982,42 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     conf = info.get("conf") or {}
     if not cls or not conf or not callable(getattr(cls, "chat", None)) or not info["usable"]:
         br.log.error("chat agent %s not usable for %s", name, key)
+        br.keep_close(key, "the chat agent is not usable")
         why = tasks.agents.with_how(info.get("why") or "", name, info.get("status")) or tasks.tr("agents.unknown", name=name)   # 没装、没登录的“怎么办”跟别处同一个来源
         return None if quiet else tasks.tr("ctrl.agent_not_usable", who=who, name=name, why=why, new=new_session_hint(name), back=back)
     rmodel = tasks.agents.resolve_launch_model(tasks._me(), name, rt.get("model") or "", rt.get("effort") or "", owner_override=True)
     if not rmodel["ok"]:
         br.log.error("chat agent %s model refused for %s: %s", name, key, rmodel["why"])
+        br.keep_close(key, "the chat agent model was refused")
         return None if quiet else tasks.tr("ctrl.agent_model_refused", who=who, name=name, why=rmodel["why"], back=back)
     rt = dict(rt, model=rmodel["model"], effort=rmodel["effort"])   # 运行时会话也只用复核后的模型；空值、非法旧值都不交给 CLI
     if why := tasks.rules_fit(name):   # 规则文件它装不下（主人后来加了常驻提示词、改了守则）：这一轮不开工，说清各节多大、怎么办；不悄悄换回别的智能体
         br.agent_stopped(key, name, why)
+        br.keep_close(key, "the rules changed and no longer fit")
         return None if quiet else tasks.tr("ctrl.agent_refused", who=who, name=name, why=why, back=back)
     ag = cls(conf)
+    switched = False
     with br.lock:
-        if s.get("agent") != name: s.update(agent=name, id="", started=False)   # 换了智能体：开新会话
+        if s.get("agent") != name: s.update(agent=name, id="", started=False); switched = True   # 换了智能体：开新会话
         conv = s["id"] if s.get("started") else ""
+    if switched: br.keep_close(key, "the controller agent changed")
     ws = br.chat_ws(key)
     hl = os.path.join(br.ROOT, "state", "chat-agents", os.path.basename(ws) + ".log")
     rules = tasks.rules_for(role="主控")
     if not conv: prompt = T('[服务] 你的工作区是服务建的空目录。干活的目录是 {0}：跑命令先 cd 过去，读写文件用绝对路径。\n\n', br.WORKDIR) + prompt
-    cmd, stdin, why = ag.chat(tasks, ws, prompt, conv, rt["model"], rt["effort"], rules, hl)
+    want_keep = bool(name == "agy" and conf.get("transport") == "acp" and owner and private and not key.startswith("amb:"))
+    keep_cmd = None
+    if want_keep:
+        keep_cmd, stdin, why = ag.chat(tasks, ws, prompt, conv, rt["model"], rt["effort"], rules, hl, keepalive=True)
+        cmd = [x for x in keep_cmd if x != "--keepalive"] if keep_cmd else keep_cmd   # 回落一次性进程不带 --keepalive
+    else:
+        cmd, stdin, why = ag.chat(tasks, ws, prompt, conv, rt["model"], rt["effort"], rules, hl)
     if why:
         br.agent_stopped(key, name, why)
+        br.keep_close(key, "the chat workspace configuration was refused")
         if any(os.path.lexists(os.path.join(ws, n)) for n in tasks.agents.AGY_DOTDIRS):
             # 工作区是服务自己的：被改过的整个挪开留证，下一轮重建、开新会话，不让这个聊天一直停着
+            br.keep_close(key, "the chat workspace was moved aside")
             bad = f"{ws}.bad-{int(time.time())}"
             os.rename(ws, bad)
             br.turn_failed(key)
@@ -961,11 +1027,14 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
     env = dict(br.hook_env(owner, private, chat_id, channel), FCB_SESSION_KEY=key, FCB_HOP=str(hop or 0), **ag.chat_env(rt["model"], hl))
     if box: env["FCB_BOX"] = box
     t0, out, text, trouble = time.time(), None, "", ""
+    keep = br.keep_spec(key, owner, private, conv, keep_cmd, env, cwd=ws, term_first=True, extra_sig=(ws,)) if want_keep else None
     stream_kw = {"feed": ag.chat_stream(rt["model"], hl, br.CHAT_MAX_TURNS or 200), "cwd": ws}
     try:
         params = inspect.signature(br.stream_claude).parameters
         if "term_first" in params or any(x.kind == inspect.Parameter.VAR_KEYWORD for x in params.values()): stream_kw["term_first"] = name == "agy" and conf.get("transport") == "acp"
-    except (TypeError, ValueError): stream_kw["term_first"] = name == "agy" and conf.get("transport") == "acp"
+        if "keep" in params or any(x.kind == inspect.Parameter.VAR_KEYWORD for x in params.values()): stream_kw["keep"] = keep
+    except (TypeError, ValueError):
+        stream_kw["term_first"] = name == "agy" and conf.get("transport") == "acp"; stream_kw["keep"] = keep
     try: out, text, rc, tail = br.stream_claude(cmd, stdin, env, on_extra, **stream_kw)
     except br.AgentTrouble as e: trouble, tail = str(e), ""
     except OSError as e:
@@ -1053,6 +1122,7 @@ def handle(ev):
     if not br.is_owner(ev) and ev.get("chat_type") != "p2p" and text in br.NEW_CMDS:
         br.reply(ev, br.owner_refusal(text.split()[0], "change"), in_thread); return
     if ev.get("chat_type") == "p2p" and text in br.NEW_CMDS:
+        br.keep_close(key, "the chat started a new session")
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
         br.reply(ev, _voice_line("new_chat", T('好，翻篇了，新话题请讲。')), False); return
     try: sr = br.service_command(ev)
