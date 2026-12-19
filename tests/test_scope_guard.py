@@ -2598,6 +2598,37 @@ class IndirectExecutionGuardTest(unittest.TestCase):
                 r = self.bash(hook, cmd, owner)
                 self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
+    def test_xargs_optional_value_options_do_not_swallow_command_head(self):
+        """GNU xargs 的 -i/--replace/-l/-e 是可选值选项：只认紧贴或等号写法，单独出现不吃掉下一个命令词；
+        -i/--replace 无值默认替换串 {}，继续检查命令头。"""
+        bad = (
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -i wecom-{} auth show"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs --replace sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -l wecom-{} auth show"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -e wecom-{} auth show"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs --replace lark-{} im +messages-send --as user --text hi"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs -i lark-{} im +messages-send --as user --text hi"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs -i{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs --replace={} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("wecom_guard.py", "0", "printf 'cli\\n' | xargs -i echo wecom-{}"),
+            ("wecom_guard.py", "0", "wecom-cli contact search alice"),
+            ("lark_identity.py", "0", "lark-cli im +messages-send --as bot --text ok"),
+            ("git_guard.py", "0", "git status"),
+            ("git_guard.py", "1", "git push -u origin HEAD"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
 
 class InlineInterpreterGuardTest(unittest.TestCase):
     """解释器内联代码执行：python -c / 标准输入 heredoc、node -e、perl -e、ruby -e、php -r 以及 bash -c/eval 包装；

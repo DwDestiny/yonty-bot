@@ -1479,16 +1479,18 @@ def _ind_strip(words, stop_xargs=False):
                 if _IND_ASSIGN.match(a): rest = rest[1:]; continue
                 break
             w = rest; continue
-        if base in ("stdbuf", "xargs"):
+        if base == "stdbuf":
             rest = w[1:]
-            takes = ("-i", "-o", "-e", "--input", "--output", "--error") if base == "stdbuf" else (
-                "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace",
-                "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+            takes = ("-i", "-o", "-e", "--input", "--output", "--error")
             while rest and rest[0].startswith("-"):
                 opt = rest.pop(0)
                 if opt == "--": break
                 if opt in takes and rest: rest.pop(0)
             w = rest; continue
+        if base == "xargs":
+            parts = _ind_xargs_parts(w)
+            w = parts[0] if parts else []
+            continue
         if base == "busybox":
             w = w[1:]; continue
         if base == "time":
@@ -1636,14 +1638,18 @@ def _ind_mentions(protected, text):
     return bool(pat.search(str(text or "")))
 
 
-_IND_XARGS_VALUE = frozenset(("-I", "-i", "-L", "-l", "-n", "-P", "-s", "-E", "-e", "-d", "-a",
-                              "--replace", "--max-args", "--max-lines", "--max-procs", "--max-chars",
-                              "--delimiter", "--eof", "--arg-file", "--process-slot-var"))
+_IND_XARGS_VALUE = frozenset(("-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a",
+                              "--max-args", "--max-lines", "--max-procs", "--max-chars",
+                              "--delimiter", "--arg-file", "--process-slot-var"))
+# GNU xargs 的可选值选项：只认紧贴（-iSTR / -lN / -eEND）或等号（--replace=STR / --max-lines=N）写法，
+# 单独出现时绝不吃下一个独立词；-i / --replace 没带值时替换串默认 {}。
+_IND_XARGS_OPT_VALUE = frozenset(("-i", "-l", "-e", "--replace", "--eof"))
 
 
 def _ind_xargs_parts(words):
-    """下游段剥掉包装后实际执行 xargs 时返回 (要执行的子命令词列, 替换串)，否则 None。
-    替换串取 -I <rep> / -I<rep> / -i<rep> / --replace=<rep>，默认 {}；选项剥不干净时剩下的词仍按原顺序返回。"""
+    """执行 xargs 的段剥掉包装后返回 (要执行的子命令词列, 替换串)，否则 None。
+    替换串取 -I <rep> / -I<rep> / -i<rep> / --replace=<rep>，默认 {}；-i/--replace/-l/-e/--eof 的可选值只认
+    紧贴或等号形式，单独出现时不吃下一个词；选项剥不干净时剩下的词仍按原顺序返回。"""
     w = _ind_strip(words, stop_xargs=True)
     if not w or os.path.basename(str(w[0] or "")) != "xargs": return None
     rest, rep = w[1:], "{}"
@@ -1655,13 +1661,16 @@ def _ind_xargs_parts(words):
             if name in _IND_XARGS_VALUE:
                 if not eq and rest: val = str(rest.pop(0))
                 if name == "--replace" and val: rep = val
+            elif name == "--replace" and eq and val:
+                rep = val
             continue
         k = 1
         while k < len(opt):
             ch = "-" + opt[k]
-            if ch in _IND_XARGS_VALUE:
+            if ch in _IND_XARGS_VALUE or ch in _IND_XARGS_OPT_VALUE:
+                optional = ch in _IND_XARGS_OPT_VALUE
                 if k + 1 < len(opt): val, k = opt[k + 1:], len(opt)
-                elif rest: val, k = str(rest.pop(0)), k + 1
+                elif not optional and rest: val, k = str(rest.pop(0)), k + 1
                 else: val, k = "", k + 1
                 if ch in ("-I", "-i") and val: rep = val
                 continue
