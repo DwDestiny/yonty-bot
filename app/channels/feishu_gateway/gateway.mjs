@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // 飞书多应用网关：stdin 第一行配置、之后一行一个命令；stdout 一行一个 JSON 事件或结果。
 // 只用官方 @larksuiteoapi/node-sdk 和官方开放接口形状，不读文件、不连实例、不写凭据。
+// Input:  stdin 第一行 JSON 配置（domain、apps），之后一行一个 JSON 命令
+// Output: stdout 一行一个 JSON 事件或结果；错误也走 JSON 行，启动失败退出码 1
+// Pos:    飞书共享网关的 Node 进程入口，由渠道层起子进程调用
 
 import readline from 'node:readline';
 import { readFile } from 'node:fs/promises';
