@@ -1,13 +1,17 @@
 # Version control and local scratch data
-.git
+.git/
 .gitignore
 _tmp/
 .factory/
+instance/
 instances/
+state/
+secrets/
 
 # Python and Node build noise
 __pycache__/
 **/__pycache__/
+*.pyc
 *.py[cod]
 *.egg-info/
 .venv/
@@ -23,9 +27,11 @@ _verify/
 # Sensitive or machine-local files (never bake into an image)
 .env
 .env.*
+config.json
 *.pem
 *.key
 *.p12
 credentials*.json
 *secret*.json
+*.secret*
 .DS_Store
