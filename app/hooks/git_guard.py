@@ -788,7 +788,7 @@ for words, via_xargs in rule_cmds:
                     else:
                         dst = ref
                     dst = dst.replace("refs/heads/", "")
-                    if not dst.startswith("bot/"):
+                    if dst != "HEAD" and not dst.startswith("bot/"):
                         block(T('这个会话不是主人本人触发的：只能推 bot/ 开头的分支，{0} 不行。', dst))
         if owner: continue
         if sub == "worktree" and args[:1] in (["remove"], ["prune"]):
