@@ -278,7 +278,8 @@ class ScaffoldTest(unittest.TestCase):
         """剥离前导赋值和 git 全局选项；无冒号 refspec 非 bot/ 拦；gh --draft=false/0 拦；正例照常放行。"""
         o = {'FCB_OWNER': '0'}
         g = lambda env, c: self.bash('git_guard.py', env, c).returncode
-        bad = ['git -c color.ui=false push origin main', 'FOO=1 git --no-pager push origin HEAD',
+        bad = ['git -c color.ui=false push origin main', 'FOO=1 git --no-pager push origin release',
+               'FOO=1 git --no-pager push origin HEAD:main',
                'git -c push.default=matching push', 'git --git-dir=.git --work-tree=. push origin main',
                'env FOO=1 git -C . push origin main', 'git worktree remove ../x', 'git branch -D main',
                'gh pr create --draft=false --title "x"', 'gh pr create --draft=0 --title "x"',
@@ -287,7 +288,8 @@ class ScaffoldTest(unittest.TestCase):
             with self.subTest(cmd=c):
                 self.assertEqual(g(o, c), 2, c)
         ok = ['git push origin bot/feat-1', 'git -c color.ui=false push origin HEAD:bot/feat',
-              'git push origin HEAD:refs/heads/bot/feat', 'gh pr create --draft --title "x"',
+              'git push origin HEAD:refs/heads/bot/feat', 'FOO=1 git --no-pager push origin HEAD',
+              'gh pr create --draft --title "x"',
               'gh pr list', 'git status --short']
         for c in ok:
             with self.subTest(cmd=c):
