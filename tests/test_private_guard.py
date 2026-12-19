@@ -71,6 +71,111 @@ class WorkflowGuardTest(unittest.TestCase):
         self.assertEqual((self.hook(f, private='0').returncode, self.hook(f, private='1').returncode), (2, 2))
         self.assertEqual(self.hook(self.e.work / 'other.txt').returncode, 0)
 
+    def test_bash_cannot_write_instance_protected_or_workflow_paths(self):
+        """非沙箱 Bash 的重定向/tee/cp/mv/rm/chmod/ln/sed -i/python -c 写到实例受保护路径或工作流 skill：一律拦；
+        _tmp、项目工作区、主人私聊守则照常放行。"""
+        inst, work = self.e.inst, self.e.work
+        wf = self.e.inst.parent / "wfout"
+        wf.mkdir(exist_ok=True); (wf / "SKILL.md").write_text("body", encoding="utf-8")
+        self.write_projects(str(wf))
+        private = {"FCB_PRIVATE": "0"}
+        bad = [f"echo x > {inst}/hooks/git_guard.py", f"echo x >> {inst}/claude-settings.json",
+               f"echo x > {inst}/config.json", f"tee -a {inst}/state/team3.json",
+               f"cp /tmp/x {inst}/hooks/git_guard.py", f"sed -i s/a/b/ {inst}/state/team3.json",
+               f"python3 -c \"open('{inst}/config.json','w').write('x')\"",
+               f"rm -f {inst}/config.json", f"chmod 600 {inst}/hooks/git_guard.py",
+               f"ln -sf /tmp/x {inst}/claude-settings.json", f"mv {inst}/config.json /tmp/x",
+               f"install -m 600 /tmp/x {inst}/claude-settings.json",
+               f"cd {inst} && echo x > hooks/git_guard.py", f"echo x > {wf}/SKILL.md"]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, **private)
+                self.assertEqual(r.returncode, 2, r.stderr)
+        ok = [(f"echo x > {inst}/_tmp/a.txt", "0"), (f"echo x > {work}/workspace.txt", "0")]
+        for cmd, priv in ok:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.e.bash("private_guard.py", cmd, FCB_PRIVATE=priv).returncode, 0)
+        self.assertEqual(self.e.bash("private_guard.py", f"echo x >> {inst}/rules.md", FCB_PRIVATE="1").returncode, 0)
+        self.assertEqual(self.e.bash("private_guard.py", f"echo x >> {inst}/rules.md", FCB_PRIVATE="0").returncode, 2)
+
+    def test_redirect_variants_destructive_and_ancestor_workdir(self):
+        """重定向变体、find -delete、Python 破坏性调用都拦住；workdir 是实例根上级祖先时不豁免实例受保护路径。"""
+        inst = self.e.inst
+        cfgp = self.e.inst / "config.json"
+        cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+        cfg["workdir"] = str(inst.parent)
+        cfgp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        bad = [f"echo x >| {inst}/config.json", f"echo x &>> {inst}/config.json", f"echo x &> {inst}/claude-settings.json",
+               f"echo x 1> {inst}/config.json", f"echo x 2>> {inst}/config.json", f"echo x <> {inst}/config.json",
+               f"cp /tmp/x {inst}/config.json 2>/dev/null", f"find {inst}/hooks -name '*.py' -delete",
+               f"python3 -c \"import shutil; shutil.rmtree('{inst}/state')\"",
+               f"python3 -c \"import os; os.chmod('{inst}/hooks/git_guard.py', 0o600)\"",
+               f"python3 -c \"import os; os.symlink('/tmp/x', '{inst}/config.json')\"",
+               f"python3 -c \"import os; os.unlink('{inst}/config.json')\"",
+               f"python3 -c \"import os; os.rename('{inst}/config.json', '/tmp/x')\"",
+               f"python3 -c \"from pathlib import Path; Path('{inst}/config.json').write_text('x')\""]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, FCB_PRIVATE="0")
+                self.assertEqual(r.returncode, 2, r.stderr)
+        for cmd in (f"echo x > {inst}/_tmp/a.txt", f"echo x > {self.e.work}/workspace.txt"):
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, FCB_PRIVATE="0")
+                self.assertEqual(r.returncode, 0, r.stderr)
+        inp = json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(inst / "hooks" / "git_guard.py"), "content": "x"}, "cwd": str(self.e.work)})
+        r = subprocess.run([sys.executable, str(self.e.inst / "hooks" / "private_guard.py")], input=inp, capture_output=True, text=True,
+                           env=self.e.clean_env(FCB_PRIVATE="0"), cwd=str(self.e.work))
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_shell_unpacking_and_dynamic_stdin_write_instance_protected(self):
+        """private_guard：busybox ash/ash/fish 等 shell -c、env -S、bash <<<、echo ... | bash/sh/ash、
+        python3 - <<'EOF' 写到实例受保护路径一律拦；_tmp/工作区放行。"""
+        inst = self.e.inst
+        bad = [f"busybox ash -c 'echo x > {inst}/config.json'",
+               f"busybox ash -c 'echo x > {inst}/hooks/git_guard.py'",
+               f"busybox sh -c 'echo x > {inst}/config.json'",
+               f"ash -c 'echo x > {inst}/config.json'",
+               f"fish -c 'echo x > {inst}/config.json'",
+               f"env -S 'echo x > {inst}/config.json'",
+               f"env --split-string='echo x > {inst}/hooks/git_guard.py'",
+               f"bash <<< 'echo x > {inst}/config.json'",
+               f"echo 'echo x > {inst}/config.json' | bash",
+               f"echo 'echo x > {inst}/hooks/git_guard.py' | sh",
+               f"echo 'echo x > {inst}/config.json' | ash",
+               f"python3 - <<'EOF'\nopen('{inst}/config.json','w').write('x')\nEOF\n",
+               f"python3 - <<'EOF'\nfrom pathlib import Path\nPath('{inst}/hooks/git_guard.py').write_text('x')\nEOF\n"]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, FCB_PRIVATE="0")
+                self.assertEqual(r.returncode, 2, r.stderr)
+        for cmd in (f"bash <<< 'echo x > {inst}/_tmp/a.txt'",
+                    f"env -S 'echo x > {inst}/_tmp/b.txt'",
+                    f"python3 - <<'EOF'\nopen('{inst}/_tmp/c.txt','w').write('x')\nEOF\n"):
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, FCB_PRIVATE="0")
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_workflow_symlink_target_is_also_protected(self):
+        """工作流路径配的是软链时，按 realpath 归一后写真实目录也拦。"""
+        real = self.e.work / "wf-real"; real.mkdir(); (real / "SKILL.md").write_text("body", encoding="utf-8")
+        link = self.e.work / "wf-link"
+        if not link.is_symlink(): link.symlink_to(real)
+        self.write_projects(str(link))
+        r = self.hook(real / "SKILL.md")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("工作流 skill", r.stderr)
+
+    def test_multiedit_and_notebookedit_are_guarded(self):
+        """MultiEdit/NotebookEdit 走跟 Write/Edit 同一条实例和工作流保护。"""
+        for tool, ti, priv in (("MultiEdit", {"file_path": str(self.e.inst / "hooks" / "git_guard.py"), "edits": []}, "1"),
+                               ("MultiEdit", {"file_path": str(self.e.inst / "rules.md"), "edits": []}, "0"),
+                               ("NotebookEdit", {"notebook_path": str(self.e.inst / "state" / "x.ipynb"), "new_source": "x"}, "1")):
+            with self.subTest(tool=tool, ti=ti):
+                inp = json.dumps({"tool_name": tool, "tool_input": ti, "cwd": str(self.e.work)})
+                r = subprocess.run([sys.executable, str(self.e.inst / "hooks" / "private_guard.py")], input=inp,
+                                   capture_output=True, text=True, env=self.e.clean_env(FCB_PRIVATE=priv), cwd=str(self.e.work))
+                self.assertEqual(r.returncode, 2, r.stderr)
+
     def test_empty_search_roots_mean_no_full_text_search_rule(self):
         """search_roots 为空就是没配全库搜索：搜索命令不被改写，Grep 也不按全库搜索拦。"""
         cfgp = self.e.inst / 'config.json'

@@ -54,7 +54,49 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         rules = os.path.realpath(os.path.join(inst, full.get("rules_file", "rules.md")))
         if fp == rules and PRIVATE:
             sys.exit(0)
-        if not fp.startswith(os.path.join(ri, "_tmp") + os.sep):
+        scratch_dir = os.path.join(ri, "_tmp")
+        in_tmp = fp == scratch_dir or fp.startswith(scratch_dir + os.sep)
+        chat_dir = os.path.join(ri, "chat-ws")
+        in_chat = fp.startswith(chat_dir + os.sep) and not wfpath._chat_ws_protected(ri, fp)
+        wd = full.get("workdir")
+        in_wd = False
+        if isinstance(wd, str) and wd.strip():
+            wp = os.path.realpath(os.path.expanduser(wd) if os.path.isabs(os.path.expanduser(wd)) else os.path.join(inst, wd))
+            # 工作区必须是实例目录里面的一层、且目标不是实例受保护路径；等于实例根或是它的上级祖先（workdir=/tmp、实例=/tmp/x）
+            # 不能豁免实例受保护路径
+            in_wd = (wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (fp == wp or fp.startswith(wp + os.sep))
+                     and not wfpath._instance_core_protected(ri, fp))
+        if not in_tmp and not in_chat and not in_wd:
+            sys.stderr.write(T('机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n'))
+            sys.exit(2)
+
+def _defer_write_parse_error(cmd):
+    """没有实例路径/工作流路径/写重定向的解析失败交给 scope_guard 的读边界失败关闭，不让本钩子先以异常拦下。
+    返回 (是否交给后面, 不能交的原因)。"""
+    text = str(cmd or "")
+    if any(c in text for c in "<>"): return False, "write redirect"
+    roots = [inst, os.path.realpath(inst)] if inst else []
+    if inst:
+        try: roots += wfpath.workflow_skill_roots(full, inst)
+        except Exception as e: return False, str(e) or type(e).__name__
+    for r in roots:
+        r = str(r or "").rstrip(os.sep)
+        if r and (r in text or os.path.normpath(r) in text): return False, "instance/workflow path"
+    return True, ""
+
+# 非沙箱 Bash 写到实例受保护路径或工作流 skill：跟结构化写入同一条红线（守则只主人私聊可改，_tmp 和工作区照常）
+write_parse_error = None
+if inst and tool == "Bash":
+    try:
+        wt = wfpath.shell_write_targets(str(ti.get("command") or ""), data.get("cwd") or os.getcwd(), HOME)
+    except ValueError as e:
+        wt, write_parse_error = [], e
+    for target in wt:
+        why = wfpath.instance_write_forbidden(target, inst, full, PRIVATE)
+        if why == "workflow":
+            sys.stderr.write(T('机器人红线：工作流 skill 只能主人在终端里改，被拦了不要绕路。\n'))
+            sys.exit(2)
+        if why == "instance":
             sys.stderr.write(T('机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)
 
@@ -80,8 +122,9 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
     fp = wfpath.real_or_literal(os.path.expanduser(str(ti.get("file_path") or ti.get("notebook_path") or "")))
     for wf in vals:
         if not wf or wf in ("无", "默认", "内置", "版本负责人"): continue
-        w = wfpath.absolute(wf, inst or os.sep)   # 老数据里的相对路径按实例目录解释，跟钩子进程的 cwd 无关；保护范围不做 realpath
+        w = wfpath.absolute(wf, inst or os.sep)   # 老数据里的相对路径按实例目录解释，跟钩子进程的 cwd 无关
         w = os.path.dirname(w) if w.endswith(".md") else w
+        w = os.path.realpath(w)   # 比较前归一真实路径，防软链或 .. 绕过
         if fp == w or fp.startswith(w + os.sep):
             sys.stderr.write(T('机器人红线：工作流 skill 只能主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)
@@ -141,7 +184,10 @@ if kind == "root":
     block(T('对 {0} 整个目录只能用 rg 或 grep 搜索（会自动跳过私密目录），或者指定子目录。', hit['root']) if tool == "Bash"
           else T('不能用 {0} 对 {1} 整个目录搜索。改用 Bash 的 rg（会自动跳过私密目录），或者指定子目录。', tool, hit['root']))
 if kind == "rewrite":   # 搜根目录的 rg/grep：改成自动跳过私密目录以后放行
+    if write_parse_error is not None: raise write_parse_error
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                       "permissionDecisionReason": T('搜索已自动跳过私密目录'),
                       "updatedInput": dict(ti, command=hit)}}, ensure_ascii=False))
+if write_parse_error is not None and not _defer_write_parse_error(ti.get("command"))[0]:
+    raise write_parse_error
 sys.exit(0)

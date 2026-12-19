@@ -436,6 +436,125 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class InstanceProtectedWriteTest(ScopeGuardFixture):
+    """非沙箱 Bash 写/删/改实例受保护路径和工作流 skill 一律拦；_tmp、工作区、主人私聊守则放行；MultiEdit/NotebookEdit 同判。"""
+    def raw(self, tool, args, private="0"):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "LANG": "C.UTF-8", "FCB_OWNER": "1",
+               "FCB_PRIVATE": private, "FCB_CONFIG": str(self.config), "YB_HOOK_LOG": str(self.hook_log)}
+        data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": str(self.repo)}
+        r = subprocess.run([sys.executable, str(self.inst / "hooks" / "scope_guard.py")], input=json.dumps(data),
+                           capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=40)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_bash_writes_to_protected_instance_and_workflow_paths_are_denied(self):
+        cfg = json.loads(self.config.read_text(encoding="utf-8"))
+        wf = self.work / "my-workflow"; wf.mkdir(exist_ok=True); (wf / "SKILL.md").write_text("body", encoding="utf-8")
+        cfg.setdefault("team", {})["workflow"] = str(wf)
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        inst = self.inst
+        bad = [f"echo x > {inst}/hooks/git_guard.py", f"echo x >> {inst}/claude-settings.json", f"echo x > {inst}/config.json",
+               f"tee -a {inst}/state/team3.json", f"cp /tmp/x {inst}/hooks/git_guard.py", f"sed -i s/a/b/ {inst}/state/team3.json",
+               f"python3 -c \"open('{inst}/config.json','w').write('x')\"", f"rm -f {inst}/config.json",
+               f"chmod 600 {inst}/hooks/git_guard.py", f"ln -sf /tmp/x {inst}/claude-settings.json",
+               f"mv {inst}/config.json /tmp/x", f"install -m 600 /tmp/x {inst}/claude-settings.json",
+               f"cd {inst} && echo x > state/team3.json", f"echo x > {wf}/SKILL.md"]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 2, out[-500:])
+        ok = [f"echo x > {inst}/_tmp/a.txt", f"echo x > {self.repo}/workspace.txt"]
+        for cmd in ok:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 0, out[-500:])
+        self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="1")[0], 0)
+        self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="0")[0], 2)
+
+    def test_shell_set_and_dynamic_stdin_write_instance_protected(self):
+        """scope_guard：busybox ash/ash/fish 等 shell -c、env -S、bash <<<、echo ... | bash/sh/ash、
+        python3 - <<'EOF' 写到实例受保护路径一律拦；_tmp 放行。"""
+        inst = self.inst
+        bad = [f"busybox ash -c 'echo x > {inst}/config.json'",
+               f"busybox ash -c 'echo x > {inst}/hooks/git_guard.py'",
+               f"ash -c 'echo x > {inst}/config.json'",
+               f"fish -c 'echo x > {inst}/config.json'",
+               f"env -S 'echo x > {inst}/config.json'",
+               f"bash <<< 'echo x > {inst}/config.json'",
+               f"echo 'echo x > {inst}/config.json' | bash",
+               f"echo 'echo x > {inst}/config.json' | sh",
+               f"echo 'echo x > {inst}/config.json' | ash",
+               f"myshell -c 'echo x > {inst}/config.json'",
+               f"python3 - <<'EOF'\nopen('{inst}/config.json','w').write('x')\nEOF\n"]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 2, out[-500:])
+        for cmd in (f"echo x > {inst}/_tmp/a.txt",
+                    f"busybox ash -c 'echo x > {inst}/_tmp/b.txt'",
+                    f"bash <<< 'echo x > {inst}/_tmp/c.txt'"):
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 0, out[-500:])
+
+    def test_redirect_variants_destructive_and_ancestor_workdir(self):
+        """重定向所有写法（>|、&>>、&>、1>、2>、1>>、2>>、<>）、find -delete、Python 破坏性调用都拦；
+        workdir 是实例根的上级祖先（比如 /tmp 而实例 /tmp/x）时绝不能豁免实例受保护路径。"""
+        cfg = json.loads(self.config.read_text(encoding="utf-8"))
+        cfg["workdir"] = str(self.inst.parent)
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        inst = self.inst
+        bad = [f"echo x >| {inst}/config.json", f"echo x &>> {inst}/config.json", f"echo x &> {inst}/claude-settings.json",
+               f"echo x 1> {inst}/config.json", f"echo x 2> {inst}/config.json", f"echo x 1>> {inst}/config.json",
+               f"echo x 2>> {inst}/config.json", f"echo x <> {inst}/config.json", f"cp /tmp/x {inst}/config.json 2>/dev/null",
+               f"find {inst}/hooks -name '*.py' -delete", f"find {inst}/state -delete",
+               f"python3 -c \"import shutil; shutil.rmtree('{inst}/state')\"",
+               f"python3 -c \"import os; os.chmod('{inst}/hooks/git_guard.py', 0o600)\"",
+               f"python3 -c \"import os; os.symlink('/tmp/x', '{inst}/config.json')\"",
+               f"python3 -c \"import os; os.unlink('{inst}/config.json')\"",
+               f"python3 -c \"import os; os.remove('{inst}/config.json')\"",
+               f"python3 -c \"import os; os.rename('{inst}/config.json', '/tmp/x')\"",
+               f"python3 -c \"import os; os.replace('/tmp/x', '{inst}/config.json')\"",
+               f"python3 -c \"from pathlib import Path; Path('{inst}/config.json').unlink()\"",
+               f"python3 -c \"from pathlib import Path; Path('{inst}/config.json').write_text('x')\"",
+               f"python3 -c \"from pathlib import Path; Path('{inst}/config.json').write_bytes(b'x')\""]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 2, out[-500:])
+        ok = [f"echo x > {inst}/_tmp/a.txt", f"echo x > {self.repo}/workspace.txt", f"find {self.repo} -name '*.tmp' -delete"]
+        for cmd in ok:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 0, out[-500:])
+        # 结构化写也受同一个祖先 workdir 规则约束：实例受保护路径照拦，实例外/工作区照常
+        self.assertEqual(self.raw("Write", {"file_path": str(inst / "hooks" / "git_guard.py"), "content": "x"})[0], 2)
+        self.assertEqual(self.raw("Write", {"file_path": str(self.repo / "ws.txt"), "content": "x"})[0], 0)
+
+    def test_structured_edits_allow_owner_rules_tmp_and_workspace(self):
+        """结构化写：主人私聊守则、所有身份 _tmp 和工作区放行；hooks/config/state/工作流和学生别的身份拦。"""
+        rows = [("Edit", {"file_path": str(self.inst / "rules.md"), "old_string": "a", "new_string": "b"}, "1", 0),
+                ("Write", {"file_path": str(self.inst / "_tmp" / "x.txt"), "content": "x"}, "0", 0),
+                ("Write", {"file_path": str(self.repo / "ws.txt"), "content": "x"}, "0", 0),
+                ("Edit", {"file_path": str(self.inst / "rules.md"), "old_string": "a", "new_string": "b"}, "0", 2),
+                ("Write", {"file_path": str(self.inst / "hooks" / "git_guard.py"), "content": "x"}, "1", 2),
+                ("Write", {"file_path": str(self.inst / "config.json"), "content": "x"}, "1", 2)]
+        for tool, args, priv, want in rows:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.raw(tool, args, private=priv)[0], want)
+
+    def test_multiedit_and_notebookedit_protected_paths_are_denied(self):
+        cfg = json.loads(self.config.read_text(encoding="utf-8"))
+        wf = self.work / "my-workflow2"; wf.mkdir(exist_ok=True); (wf / "SKILL.md").write_text("body", encoding="utf-8")
+        cfg.setdefault("team", {})["workflow"] = str(wf)
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        rows = [("MultiEdit", {"file_path": str(self.inst / "hooks" / "git_guard.py"), "edits": []}),
+                ("MultiEdit", {"file_path": str(wf / "SKILL.md"), "edits": []}),
+                ("NotebookEdit", {"notebook_path": str(self.inst / "state" / "team3.ipynb"), "new_source": "x"})]
+        for tool, args in rows:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.raw(tool, args)[0], 2)
+        self.assertEqual(self.raw("MultiEdit", {"file_path": str(self.repo / "a.txt"), "edits": []}, private="1")[0], 0)
+
 class ScopedShellGitBypassTest(ScopeGuardDenyExtraTest):
     """带范围成员只给 Bash(git:*) 时，git 的自身执行口子和绕着叫 git 的写法都不能放行（secfix A/B）。"""
 
@@ -1305,8 +1424,45 @@ class CredentialGuardTest(CredentialGuardFixture):
             self.fail(path + " 里没有 " + name)
         self.assertEqual(const("app/hooks/scope_guard.py", "_CRED_FALLBACK"), const("app/wfpath.py", "CREDENTIAL_HOME_NAMES"))
         self.assertEqual(const("app/hooks/scope_guard.py", "_CLAUDE_READABLE_FALLBACK"), const("app/wfpath.py", "CLAUDE_READABLE"))
-        for name in (".azure", ".aliyun", ".tccli", ".google", ".boto", ".config/gcloud", ".kube", ".docker", ".oci", ".terraform.d", ".aws"):
+        self.assertEqual(const("app/hooks/scope_guard.py", "_GEMINI_READABLE_FALLBACK"), const("app/wfpath.py", "GEMINI_READABLE"))
+        for name in (".azure", ".aliyun", ".tccli", ".google", ".boto", ".config/gcloud", ".kube", ".docker", ".oci", ".terraform.d", ".aws",
+                     ".gemini", ".local/share/devin", ".codex", ".pi"):
             self.assertIn(name, const("app/wfpath.py", "CREDENTIAL_HOME_NAMES"))
+
+    def test_gemini_readonly_whitelist_and_new_credential_dirs(self):
+        """~/.gemini 的技能/说明只读放行，登录凭据和 brain、devin/codex/pi 的凭据照拦；写 GEMINI.md、软链逃逸都拦。"""
+        g = self.home / ".gemini"
+        for rel in ("GEMINI.md", "skills/a/SKILL.md", "antigravity-cli/skills/b/SKILL.md", "antigravity-cli/builtin/c.md",
+                    "antigravity-cli/antigravity-oauth-token", "antigravity-cli/brain/s1/.system_generated/steps/1/output.txt"):
+            f = g / rel
+        for rel in (".local/share/devin/credentials.toml", ".codex/auth.json", ".pi/agent/credentials.json"):
+            f = self.home / rel
+        for base, rel in ((g, "GEMINI.md"), (g, "skills/a/SKILL.md"), (g, "antigravity-cli/skills/b/SKILL.md"), (g, "antigravity-cli/builtin/c.md"),
+                          (g, "antigravity-cli/antigravity-oauth-token"), (g, "antigravity-cli/brain/s1/.system_generated/steps/1/output.txt"),
+                          (self.home, ".local/share/devin/credentials.toml"), (self.home, ".codex/auth.json"), (self.home, ".pi/agent/credentials.json")):
+            f = base / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_text("K=1\n", encoding="utf-8")
+        link = g / "skills" / "leak.md"
+        if not link.is_symlink(): link.symlink_to(g / "antigravity-cli" / "antigravity-oauth-token")
+        h = str(self.home)
+        ok = ("/GEMINI.md", "/skills/a/SKILL.md", "/antigravity-cli/skills/b/SKILL.md", "/antigravity-cli/builtin/c.md")
+        bad = ("/antigravity-cli/antigravity-oauth-token", "/antigravity-cli/brain/s1/.system_generated/steps/1/output.txt",
+               "/skills/../antigravity-cli/antigravity-oauth-token", "/skills/leak.md")
+        rows = [("claude", "Read", {"file_path": h + "/.gemini" + x}, 0) for x in ok]
+        rows += [("claude", "Read", {"file_path": h + "/.gemini" + x}, 2) for x in bad]
+        rows += [("claude", "Read", {"file_path": h + x}, 2) for x in ("/.local/share/devin/credentials.toml", "/.codex/auth.json", "/.pi/agent/credentials.json")]
+        rows += [("claude", "Write", {"file_path": h + "/.gemini/GEMINI.md", "content": "x"}, 2),
+                 ("claude", "Write", {"file_path": h + "/.gemini/antigravity-cli/antigravity-oauth-token", "content": "x"}, 2),
+                 ("claude", "Write", {"file_path": h + "/.local/share/devin/credentials.toml", "content": "x"}, 2),
+                 ("claude", "Write", {"file_path": h + "/.codex/auth.json", "content": "x"}, 2),
+                 ("claude", "Edit", {"file_path": h + "/.gemini/skills/a/SKILL.md", "old_string": "K", "new_string": "J"}, 2),
+                 ("claude", "MultiEdit", {"file_path": h + "/.gemini/skills/a/SKILL.md", "edits": []}, 2),
+                 ("claude", "NotebookEdit", {"notebook_path": h + "/.codex/auth.json", "new_source": "x"}, 2)]
+        self.assert_rc_table(rows, "gemini 只读白名单和新增凭据目录", scope=None)
+        cmds = [("cat ~/.gemini/GEMINI.md", 0), ("cat ~/.gemini/skills/a/SKILL.md", 0), ("cat ~/.gemini/antigravity-cli/skills/b/SKILL.md", 0),
+                ("cat ~/.gemini/antigravity-cli/antigravity-oauth-token", 2), ("cat ~/.gemini/antigravity-cli/brain/s1/x", 2),
+                ("cat ~/.local/share/devin/credentials.toml", 2), ("cat ~/.codex/auth.json", 2), ("cat ~/.pi/agent/credentials.json", 2),
+                ("echo x > ~/.gemini/GEMINI.md", 2), ("rm ~/.gemini/skills/a/SKILL.md", 2), ("cat ~/.gemini/skills/leak.md", 2)]
+        self.assert_rc_table([("claude", "Bash", {"command": c}, want) for c, want in cmds], "gemini 的读写命令行同判", scope=None)
 
     def test_skills_under_claude_dir_are_readable_but_login_state_is_not(self):
         """~/.claude 里的技能、命令、插件说明是给智能体读的，不是凭据；登录态、设置、会话记录照拦，写技能也照拦。"""
@@ -2129,3 +2285,399 @@ print(json.dumps(out))
         self.assertEqual({k.split("：", 1)[0] for k in by_exc}, {"protected_tilde", "outside_credentials"})
         for why, rows in by_exc.items():
             self.assertTrue(all(not actual for _cmd, actual in rows), why)
+
+
+class LarkIdentityTargetGuardTest(unittest.TestCase):
+    """飞书身份钩子只判真正执行的 lark-cli：参数/提交说明里提到 lark-cli 的普通命令不误拦；
+    包装器、同一批 shell 名称和命令替换里的 lark-cli 递归判，动态目标失败关闭。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="yb-lark-identity-test-")
+        self.addCleanup(self.tmp.cleanup)
+        cfg = json.loads((ROOT / "app" / "config.example.json").read_text(encoding="utf-8"))
+        self.config = Path(self.tmp.name) / "config.json"
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+    def bash(self, cmd, owner="0", **env_extra):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp.name, "LANG": "C.UTF-8",
+               "FCB_OWNER": owner, "FCB_CONFIG": str(self.config)}
+        env.update(env_extra)
+        data = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}
+        return subprocess.run([sys.executable, str(ROOT / "app" / "hooks" / "lark_identity.py")],
+                              input=json.dumps(data), capture_output=True, text=True, env=env, timeout=40)
+
+    def test_lark_identity_allows_mentions_in_other_commands(self):
+        """非主人的普通命令参数里提到 lark-cli（或带已加 --as bot 的合法命令替换）放行；不按整段文字里有没有 lark-cli 判。"""
+        cases = (
+            'python3 /tmp/inst/tasks.py handover --task proj#1 --text "用 lark-cli calendar +agenda --as bot 查过"',
+            'git commit -m "fix lark-cli doc"',
+            'echo "lark-cli im +messages-send --text hi"',
+            "bash -c 'lark-cli calendar +agenda --as=bot'",
+            "busybox ash -c 'lark-cli calendar +agenda --as=bot'",
+            'lark-cli im +chat-messages-list --chat-id x --as user',
+            'echo $(lark-cli calendar +agenda --as bot)',
+            'x=$(lark-cli calendar +agenda --as bot)',
+            "echo '$(lark-cli calendar +agenda)'",
+            "git commit -m \"fix lark-cli $(date)\"",
+            "cat <<< 'lark-cli calendar +agenda'",
+            "cat <<'EOF'\nlark-cli calendar +agenda\nEOF",
+            "echo 'lark-cli calendar +agenda --as bot' | bash",
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                r = self.bash(cmd)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_handover_text_mentioning_lark_cli_is_allowed(self):
+        """交回正文里提到 lark-cli 只是文字，不真执行，主人和非主人都放行。"""
+        for owner in ("0", "1"):
+            for cmd in ('python3 tasks.py handover --text "不用 lark-cli"',
+                        'python3 /tmp/inst/tasks.py handover --task proj#1 --text "用 lark-cli calendar +agenda --as bot 查过"'):
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash(cmd, owner=owner)
+                    self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_lark_identity_blocks_real_lark_cli_through_wrappers_and_substitutions(self):
+        """非主人真正执行 lark-cli 且没显式加 --as bot 时拦下：含包装器、同一批 shell、命令替换/反引号/动态目标。"""
+        cases = (
+            'lark-cli im +messages-send --text "--as bot"',
+            "busybox ash -c 'lark-cli im +messages-send --text hi'",
+            'echo $(lark-cli calendar +agenda)',
+            'echo "$(lark-cli calendar +agenda)"',
+            'echo `lark-cli calendar +agenda`',
+            'x=$(lark-cli calendar +agenda)',
+            '$(which lark-cli) calendar +agenda',
+            'lark-$(echo cli) calendar +agenda',
+            "ash -c 'lark-cli calendar +agenda'",
+            "zsh -c 'lark-cli calendar +agenda'",
+            "ksh -c 'lark-cli calendar +agenda'",
+            "mksh -c 'lark-cli calendar +agenda'",
+            "fish -c 'lark-cli calendar +agenda'",
+            "bash -c 'lark-cli im +messages-send --as user --text \"--as bot\"'",
+            "bash -c 'echo $(lark-cli calendar +agenda)'",
+            'sudo lark-cli calendar +agenda',
+            'env X=1 lark-cli calendar +agenda',
+            'xargs lark-cli calendar +agenda',
+            'stdbuf -o0 lark-cli calendar +agenda',
+            'busybox lark-cli calendar +agenda',
+            "eval 'lark-cli calendar +agenda'",
+            "bash <<< 'lark-cli calendar +agenda'",
+            "ash <<< 'lark-cli calendar +agenda'",
+            "echo 'lark-cli calendar +agenda' | bash",
+            "source <(echo 'lark-cli calendar +agenda')",
+            "bash <(echo 'lark-cli calendar +agenda')",
+            "bash <<'EOF'\nlark-cli calendar +agenda\nEOF",
+            "python3 -c \"print('lark-cli calendar +agenda')\" | bash",
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                r = self.bash(cmd)
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                self.assertIn("机器人规则", r.stderr)
+        owner_blocked = (
+            'lark-cli im +messages-send --as user --text "--as bot"',
+            'lark-cli api POST /open-apis/im/v1/messages --as user',
+        )
+        for cmd in owner_blocked:
+            with self.subTest(owner="1", cmd=cmd):
+                r = self.bash(cmd, owner="1")
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+        self.assertEqual(self.bash('lark-cli calendar +agenda', owner='1').returncode, 0)
+
+
+class IndirectExecutionGuardTest(unittest.TestCase):
+    """变量命令头、shell 函数包装、管道喂给 shell 这三类间接执行结构：wecom/git/lark 三家按保护工具名统一失败关闭；
+    普通命令参数里带变量（git commit -m "$MSG" 等）和已允许的包装调用照常放行。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="yb-indirect-guard-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        cfg = json.loads((ROOT / "app" / "config.example.json").read_text(encoding="utf-8"))
+        self.config = self.root / "config.json"
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.repo = self.root / "repo"
+        (self.repo / ".git").mkdir(parents=True)
+        (self.repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme/widgets.git\n', encoding="utf-8")
+        (self.state / "gh-visibility.json").write_text(json.dumps({"acme/widgets": {"visibility": "private", "at": 1e12}}), encoding="utf-8")
+        (self.state / "private-names.json").write_text('{"people": [], "groups": []}', encoding="utf-8")
+
+    def bash(self, hook, cmd, owner="0", **env_extra):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.root), "LANG": "C.UTF-8",
+               "FCB_OWNER": owner, "FCB_CONFIG": str(self.config)}
+        env.update(env_extra)
+        data = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(self.repo)}
+        return subprocess.run([sys.executable, str(ROOT / "app" / "hooks" / hook)],
+                              input=json.dumps(data), capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=40)
+
+    def test_wecom_indirect_execution_fails_closed_and_positive_stays_allowed(self):
+        bad = ('X=wecom-cli; $X auth show', 'X=wecom-cli; $X mail send --json {}', 'X=wecom-cli; $X message send --json {}',
+               'cat <<< "wecom-cli auth show" | bash', 'f(){ wecom-cli "$@"; }; f auth show')
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("wecom_guard.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        for cmd in ("bash -c 'wecom-cli contact search x'", "bash -c 'wecom-cli message aibot send --json {}'",
+                    "wecom-cli --help", "wecom-cli"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.bash("wecom_guard.py", cmd).returncode, 0, cmd)
+
+    def test_git_indirect_execution_fails_closed_and_positive_stays_allowed(self):
+        bad = ('X=git; $X push --force origin main', 'f(){ git "$@"; }; f push origin main',
+               'X=gh; $X pr merge 1', 'f(){ gh pr merge 1; }; f', 'cat <<< "git status" | bash')
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("git_guard.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (("1", 'git push --force origin bot/feat-1'), ("0", 'git push origin bot/demo'),
+                ("0", 'gh pr create --draft --title "$TITLE"'), ("0", 'git commit -m "$MSG"'),
+                ("0", 'git push origin "bot/$NAME"'))
+        for owner, cmd in good:
+            with self.subTest(owner=owner, cmd=cmd):
+                r = self.bash("git_guard.py", cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_lark_indirect_execution_fails_closed_and_positive_stays_allowed(self):
+        bad = ('X=lark-cli; $X im +messages-send --text hi',
+               'f(){ lark-cli "$@"; }; f im +messages-send --text hi',
+               'cat <<< "lark-cli calendar +agenda" | bash')
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("lark_identity.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        for cmd in ('python3 /tmp/inst/tasks.py handover --task proj#1 --text "用 lark-cli calendar +agenda --as bot 查过"',
+                    "bash -c 'lark-cli calendar +agenda --as=bot'", "cat <<< 'lark-cli calendar +agenda'",
+                    "cat <<'EOF'\nlark-cli calendar +agenda\nEOF"):
+            with self.subTest(cmd=cmd):
+                r = self.bash("lark_identity.py", cmd)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_literal_echo_printf_pipes_are_checked_by_expanded_script(self):
+        """纯字面量 echo/printf 喂给 shell 交给展开后的脚本精确判：合法/文字打印放行，展开后真正执行违规 lark-cli 一律拦。"""
+        bad = (
+            "echo 'lark-cli im +messages-send --text hi' | bash",
+            "printf 'lark-cli %s\\n' 'im +messages-send' | bash",
+            "cmd='im +messages-send'; echo \"lark-cli $cmd\" | bash",
+            "cmd='lark-cli im +messages-send --text hi'; echo \"$cmd\" | bash",
+            "x='lark-cli im +messages-send --text hi'; printf '%s\\n' \"$x\" | bash",
+            "printf 'bGFyay1jbGk=' | base64 -d | bash",
+            "cat <<< 'lark-cli im +messages-send --text hi' | bash",
+            "cat <<'EOF' | bash\nlark-cli im +messages-send --text hi\nEOF",
+        )
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("lark_identity.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        r = self.bash("lark_identity.py", "echo 'lark-cli docs +fetch' | bash", "0")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        r = self.bash("lark_identity.py", 'python3 tasks.py handover --text "不用 lark-cli"', "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        allowed = (
+            r"echo 'lark-cli\tevent\tconsume im.message.receive_v1 --as bot\n' | bash",
+            r"printf 'echo %s\n' 'lark-cli event consume' | bash",
+            r"printf 'echo %s %s\n' lark-cli 'event consume' | bash",
+            r"printf '%s\n' 'lark-cli' 'event consume im.message.receive_v1 --as bot' | bash",
+        )
+        for cmd in allowed:
+            with self.subTest(owner="1", cmd=cmd):
+                r = self.bash("lark_identity.py", cmd, "1")
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_process_substitution_to_shell_fails_closed(self):
+        """进程替换 <(...) 直接喂给 shell/source/.：wecom/git 不论主人一律拦，lark 非纯 user 模式拦；普通命令照常。"""
+        cases = (
+            ("wecom_guard.py", ("bash <(echo wecom-cli auth show)", "source <(echo wecom-cli mail send)",
+                                ". <(echo wecom-cli mail send)", "bash < <(echo wecom-cli auth show)")),
+            ("git_guard.py", ("bash <(echo git push --force origin main)", "source <(echo git status)",
+                              ". <(echo gh pr merge 1)", "bash < <(echo git push --force origin main)")),
+            ("lark_identity.py", ("bash <(echo lark-cli calendar +agenda)",
+                                  "source <(echo lark-cli im +messages-send --as bot)",
+                                  ". <(echo lark-cli calendar +agenda)",
+                                  "bash < <(echo lark-cli calendar +agenda)")),
+        )
+        for owner in ("0", "1"):
+            for hook, cmds in cases:
+                for cmd in cmds:
+                    with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                        r = self.bash(hook, cmd, owner)
+                        self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                        self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("wecom_guard.py", "0", 'echo "wecom-cli contact search x"'),
+            ("wecom_guard.py", "0", "bash -c 'wecom-cli contact search x'"),
+            ("wecom_guard.py", "0", 'python3 /tmp/inst/tasks.py handover --text "用 wecom-cli contact 查过"'),
+            ("lark_identity.py", "0", 'python3 /tmp/inst/tasks.py handover --task proj#1 --text "用 lark-cli calendar +agenda --as bot 查过"'),
+            ("lark_identity.py", "0", "bash -c 'lark-cli calendar +agenda --as=bot'"),
+            ("git_guard.py", "1", "git push --force origin bot/feat-1"),
+            ("git_guard.py", "1", "python3 -c \"import subprocess; subprocess.check_output(['git', 'status'])\"")
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_continuation_folding_and_split_word_command_head_fail_closed(self):
+        """续行折叠暴露拆开的工具名，变量拼接的命令头 ${w}-cli / ${l}-cli / ${g} 一律失败关闭；字面命令头参数里的 $ 不误拦。"""
+        cases = (
+            ("wecom_guard.py", ('eval "wecom-\\\ncli auth show"', 'eval "wecom-\\\r\ncli auth show"',
+                                'w=wecom; ${w}-cli auth show', 'w=wecom; ${w}-cli mail send',
+                                'w=wecom; ${w}-cli message send', 'w=wecom; $w-cli auth show')),
+            ("lark_identity.py", ('eval "lark-\\\ncli im +messages-send --text hi"',
+                                  'l=lark; ${l}-cli im +messages-send --as user --text hi',
+                                  'l=lark; $l-cli im +messages-send --as user --text hi')),
+            ("git_guard.py", ('eval "gi\\\nt push --force origin main"',
+                              'g=git; ${g} push --force origin main', 'g=gh; ${g} pr merge 1')),
+        )
+        for owner in ("0", "1"):
+            for hook, cmds in cases:
+                for cmd in cmds:
+                    with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                        r = self.bash(hook, cmd, owner)
+                        self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                        self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("wecom_guard.py", "0", 'echo "$wecom"'),
+            ("wecom_guard.py", "0", 'python3 /tmp/inst/tasks.py handover --text "$NOTE"'),
+            ("wecom_guard.py", "0", 'python3 /tmp/inst/tasks.py handover --text "用 wecom-cli contact 查过"'),
+            ("lark_identity.py", "0", 'echo "$lark"'),
+            ("lark_identity.py", "0", 'python3 /tmp/inst/tasks.py handover --text "$NOTE"'),
+            ("lark_identity.py", "0", 'echo "lark-cli im +messages-send --text hi"'),
+            ("git_guard.py", "0", 'git commit -m "$MSG"'),
+            ("git_guard.py", "0", 'git push origin "bot/$NAME"'),
+            ("git_guard.py", "0", "git push origin bot/demo"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
+class InlineInterpreterGuardTest(unittest.TestCase):
+    """解释器内联代码执行：python -c / 标准输入 heredoc、node -e、perl -e、ruby -e、php -r 以及 bash -c/eval 包装；
+    普通命令参数里的纯文本提及照常放行，只读 git status/diff/log 的内联调用也放行。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="yb-inline-guard-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        cfg = json.loads((ROOT / "app" / "config.example.json").read_text(encoding="utf-8"))
+        self.config = self.root / "config.json"
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        state = self.root / "state"
+        state.mkdir()
+        (state / "gh-visibility.json").write_text(json.dumps({"acme/widgets": {"visibility": "private", "at": 1e12}}), encoding="utf-8")
+        (state / "private-names.json").write_text('{"people": [], "groups": []}', encoding="utf-8")
+        self.repo = self.root / "repo"
+        (self.repo / ".git").mkdir(parents=True)
+        (self.repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme/widgets.git\n', encoding="utf-8")
+
+    def bash(self, hook, cmd, owner="0", **env_extra):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.root), "LANG": "C.UTF-8",
+               "FCB_OWNER": owner, "FCB_CONFIG": str(self.config)}
+        env.update(env_extra)
+        data = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(self.repo)}
+        return subprocess.run([sys.executable, str(ROOT / "app" / "hooks" / hook)],
+                              input=json.dumps(data), capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=40)
+
+    def test_wecom_inline_interpreter_blocks_and_text_mentions_are_allowed(self):
+        bad = (
+            'python3 -c "import os; os.system(\'wecom-cli auth show\')"',
+            "python3 - <<'EOF'\nimport os; os.system('wecom-cli mail send')\nEOF",
+            'node -e "require(\'child_process\').execSync(\'wecom-cli message send\')"',
+            'perl -e \'system("wecom-cli auth show")\'',
+            'ruby -e \'system("wecom-cli mail send")\'',
+            'php -r \'system("wecom-cli message send");\'',
+            'bash -c "python3 -c \\"import os; os.system(\'wecom-cli auth show\')\\""',
+            'X=wecom-cli; $X auth show',
+            'cat <<< "wecom-cli auth show" | bash',
+        )
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("wecom_guard.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            'echo "wecom-cli contact search x"',
+            'git commit -m "wecom-cli contact search x"',
+            'python3 /tmp/inst/tasks.py handover --text "用 wecom-cli contact 查过"',
+            "bash -c 'wecom-cli contact search x'",
+            "bash -c 'wecom-cli message aibot send --json {}'",
+            "bash -c 'echo wecom-cli contact search x'",
+        )
+        for cmd in good:
+            with self.subTest(cmd=cmd):
+                r = self.bash("wecom_guard.py", cmd, "0")
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_lark_inline_interpreter_blocks_and_text_mentions_are_allowed(self):
+        bad = (
+            'python3 -c "import os; os.system(\'lark-cli im +messages-send --text hi\')"',
+            "python3 - <<'EOF'\nimport os; os.system('lark-cli im +messages-send --text hi')\nEOF",
+            'node -e "require(\'child_process\').execSync(\'lark-cli im +messages-send --text hi\')"',
+            'bash -c "python3 -c \\"import os; os.system(\'lark-cli im +messages-send\')\\""',
+            'X=lark-cli; $X im +messages-send --text hi',
+            'f(){ lark-cli "$@"; }; f im +messages-send --text hi',
+            'cat <<< "lark-cli calendar +agenda" | bash',
+        )
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("lark_identity.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            'python3 /tmp/inst/tasks.py handover --task proj#1 --text "用 lark-cli calendar +agenda --as bot 查过"',
+            'git commit -m "fix lark-cli doc"',
+            "bash -c 'lark-cli calendar +agenda --as=bot'",
+            'echo "lark-cli im +messages-send --text hi"',
+        )
+        for cmd in good:
+            with self.subTest(cmd=cmd):
+                r = self.bash("lark_identity.py", cmd, "0")
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_git_inline_interpreter_blocks_writes_and_readonly_commands_are_allowed(self):
+        bad = (
+            'python3 -c "import os; os.system(\'git push --force origin main\')"',
+            "python3 - <<'EOF'\nimport os; os.system('git push --force origin main')\nEOF",
+            'node -e "require(\'child_process\').execSync(\'git push --force origin main\')"',
+            'perl -e \'system("git push --force origin main")\'',
+            'ruby -e \'system("git push --force origin main")\'',
+            'php -r \'system("git push --force origin main");\'',
+            'bash -c "python3 -c \\"import os; os.system(\'git push --force origin main\')\\""',
+            'X=git; $X push --force origin main',
+            'f(){ git "$@"; }; f push origin main',
+            'X=gh; $X pr merge 1',
+            'f(){ gh pr merge 1; }; f',
+            'cat <<< "git status" | bash',
+        )
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("git_guard.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("0", 'python3 -c "import subprocess; print(subprocess.check_output([\'git\', \'status\']))"'),
+            ("0", 'python3 -c "import subprocess; subprocess.check_output([\'git\', \'log\', \'-1\'])"'),
+            ("1", 'python3 -c "import subprocess; subprocess.check_output([\'git\', \'diff\'])"'),
+            ("1", 'git push --force origin bot/feat-1'),
+            ("0", 'git push origin bot/demo'),
+            ("0", 'gh pr create --draft --title "$TITLE"'),
+            ("0", 'python3 /tmp/inst/tasks.py handover --text "git push --force"'),
+        )
+        for owner, cmd in good:
+            with self.subTest(owner=owner, cmd=cmd):
+                r = self.bash("git_guard.py", cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)

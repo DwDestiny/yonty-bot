@@ -23,8 +23,23 @@ import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
 
+def _config_read_failed(e):
+    """config.json 读不了/坏了的统一说法（走实例 wfpath.config_read_line 的双语词表；wfpath 读不到时用固定英文）。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    if w is not None: return w.config_read_line(e)
+    return "config.json unreadable: %s" % e
+
 data = json.load(sys.stdin)
 name = data.get("tool_name", "")
+_cp = os.environ.get("FCB_CONFIG")
+if _cp:
+    try:
+        with open(_cp, encoding="utf-8") as f: cfg = json.load(f)
+        if not isinstance(cfg, dict): raise ValueError(T('最外层不是对象'))
+    except Exception as e:
+        sys.stderr.write(T('机器人规则：') + _config_read_failed(e) + "\n"); sys.exit(2)
+else:
+    cfg = {}
 if name.startswith("mcp__") and name.count("__") >= 2:   # 设备的 MCP：红线按参数内容拦，主人也一样（设备侧包装脚本是主防线）
     import importlib.util
     _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,10 +65,6 @@ sched = os.environ.get("FCB_SCHEDULE")
 scoped = bool(sched) or (bool(os.environ.get("FCB_SCOPE")) and not (not sched and _default_scope()))   # 带权限范围（定时运行、带范围的成员）才只放“范围-MCP”
 if os.environ.get("FCB_OWNER") == "1" and not scoped:
     sys.exit(0)
-try:
-    with open(os.environ["FCB_CONFIG"]) as f: cfg = json.load(f)
-except Exception:
-    cfg = {}
 server = name.split("__")[1] if name.count("__") >= 2 else ""
 if scoped:   # 带权限范围的运行（定时任务、带范围的成员）：只放“范围-MCP”里列的服务器
     try:

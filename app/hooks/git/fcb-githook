@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """git 钩子分发器：机器人会话通过 GIT_CONFIG_* 把 core.hooksPath 指到这里。
 
-Input:  git 调用钩子时的参数和 stdin；所在目录（git-owner 是主人的会话）、环境变量 FCB_OWNER
+Input:  git 调用钩子时的参数和 stdin；所在目录（git-owner 是主人的会话，OWNER 只看真实脚本目录；没有 git-owner 目录的最小旧夹具才退回 FCB_OWNER）
 Output: pre-push 时：非主人会话推送非 bot/ 分支 exit 1；新增的内容里有密钥 exit 1（主人会话也查）；推往公开仓库的新提交说明（整段：标题、正文、署名行，
         连代码块、行内代码、网址里的字）有实例的私人信息 exit 1（成员自己推、主控推、服务替成员推都走这里，主人会话也查；没命中不问可见性，命中了才看：
         私有、internal、云效不拦）；其余情况转给仓库原来的钩子（.git/hooks 或仓库自己配的 core.hooksPath）
@@ -11,11 +11,15 @@ import json, os, re, subprocess, sys, time
 
 name = os.path.basename(sys.argv[0])
 data = sys.stdin.buffer.read() if name in ("pre-push", "post-rewrite", "reference-transaction") else None   # 3.17 起只有 pre-push 指到这里，别的钩子走 fcb-forward
-OWNER = os.path.basename(os.path.dirname(os.path.abspath(__file__))) == "git-owner"   # 主人的会话指到 hooks/git-owner：看目录，不看环境变量（任务里跑的测试会清掉 FCB_*）
+_hook_dir = os.path.dirname(os.path.abspath(__file__))
+_has_owner_dir = os.path.isdir(os.path.join(os.path.dirname(_hook_dir), "git-owner"))
+# 真实实例 hooks/git、hooks/git-owner 两个目录都在：只认脚本所在目录，完全无视 FCB_OWNER；
+# 只在没有 git-owner 目录的最小旧夹具（测试只建了 hooks/git）才退回环境变量。
+OWNER = (os.path.basename(_hook_dir) == "git-owner") if _has_owner_dir else (os.environ.get("FCB_OWNER") == "1")
 if name == "pre-push" and os.environ.get("FCB_CHAT") == "1":   # 5.0：对话的一轮不推分支，主人的会话也一样（服务端再拦一道，钩子之外的路也走这里）
     sys.stderr.write("机器人规则：这一轮是跟人说话（对话），不是交付，不能推送分支。\n")
     sys.exit(1)
-if name == "pre-push" and not OWNER and os.environ.get("FCB_OWNER") != "1":
+if name == "pre-push" and not OWNER:
     for line in data.decode(errors="ignore").splitlines():
         parts = line.split()
         if len(parts) == 4 and not parts[2].startswith("refs/heads/bot/"):
@@ -122,11 +126,31 @@ def push_scan(lines):
 # 测试里造不出挂载点：环境变量 FCB_PUSH_SCAN_SERVICE=<秒> 强制走请服务扫的那条路、等回执这么多秒（缺省 30）。只会多拦、不会少扫：箱外的会话设了它，没有任务发件箱就被拦。
 MSG_MARK = "[push-msg-guard]"   # 跟 wfpath.PUSH_MSG_MARK 同一个值（钩子起在先，取不到 wfpath 时也要打得出）：服务代推（tasks.agent_publish）认它
 def _root():
-    """实例目录：按 FCB_CONFIG 的目录算；没有就从钩子的真实位置往上找第一个放着 wfpath.py 的目录（实例里是 hooks/git 往上两层，仓库里是 app/hooks/git 往上三层）。"""
-    if os.environ.get("FCB_CONFIG"): return os.path.dirname(os.environ["FCB_CONFIG"])
-    d = os.path.dirname(os.path.realpath(__file__))
-    while not os.path.isfile(os.path.join(d, "wfpath.py")) and os.path.dirname(d) != d: d = os.path.dirname(d)
-    return d
+    """实例目录：先看未解软链的调用路径（<inst>/hooks/git/pre-push 往上两级就是 <inst>；软链部署时 realpath 会跳到
+    releases/版本 或仓库，认不出实例），那个目录有 config.json、wfpath.py 或 state/ 就认作实例根；
+    否则再从本钩子的 realpath 往上找同时放着 wfpath.py 和 config.json 的目录（仓库里没有 config.json，退回第一个放着 wfpath.py 的目录）。
+    绝不信任子进程能改的 FCB_CONFIG 来加载别处的 wfpath.py 或 config.json。"""
+    cands = []
+    for raw in (sys.argv[0], __file__):
+        if not isinstance(raw, str) or not raw: continue
+        p = os.path.abspath(raw)
+        d = os.path.dirname(p)
+        for _ in range(2):
+            d = os.path.dirname(d)
+        if d and d not in cands: cands.append(d)
+    for d in cands:
+        if (os.path.isfile(os.path.join(d, "config.json")) or os.path.isfile(os.path.join(d, "wfpath.py"))
+                or os.path.isdir(os.path.join(d, "state"))):
+            return d
+    start = os.path.dirname(os.path.realpath(__file__))
+    d, first_wf = start, ""
+    while True:
+        has_wf = os.path.isfile(os.path.join(d, "wfpath.py"))
+        if has_wf and not first_wf: first_wf = d
+        if has_wf and os.path.isfile(os.path.join(d, "config.json")): return d
+        up = os.path.dirname(d)
+        if up == d: return first_wf or start
+        d = up
 ROOT = _root()
 VIS_S = 6 * 3600   # 可见性缓存多久算数，跟 tasks_finish.GH_VISIBILITY_S 一样
 HEX = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")   # 提交号：SHA-1 是 40 位，SHA-256 是 64 位
@@ -214,7 +238,7 @@ def _msg_scan(data):
     if by_service and _vis(slug) in ("private", "internal"): return   # 箱里读不到名字文件、没法先扫：缓存记着是私有仓库就直接放行
     w = _load("wfpath")
     cfg, names = {}, {}
-    cpath = os.environ.get("FCB_CONFIG") or os.path.join(ROOT, "config.json")
+    cpath = os.path.join(ROOT, "config.json")
     if os.path.isfile(cpath):
         with open(cpath, encoding="utf-8") as f: cfg = json.load(f)
     npath = os.path.join(ROOT, "state", "private-names.json")   # 不在按“没有名字”，坏了、读不了抛出去，按拦下（跟 tasks.py mr 一样）

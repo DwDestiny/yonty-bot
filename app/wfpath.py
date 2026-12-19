@@ -14,12 +14,16 @@ Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py
 # 云厂商的目录也在内（主人 2026-12-14 定）；名字按大小写不敏感比（家目录在不分大小写的文件系统上时，~/.SSH 就是 ~/.ssh）。
 CREDENTIAL_HOME_NAMES = (".claude", ".claude.json", ".ssh", ".aws", ".config", ".gnupg", ".docker", ".kube", ".lark-cli",
                          ".netrc", ".git-credentials", ".npmrc", ".pypirc",
-                         ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".config/gcloud", ".oci", ".terraform.d")
+                         ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".config/gcloud", ".oci", ".terraform.d",
+                         ".gemini", ".local/share/devin", ".codex", ".pi")
 
 
 # ~/.claude 里只有这几处是给智能体读的说明（技能、命令、子智能体、插件带的说明、总则），不是凭据：读放行，写照旧算凭据目录。
 # 登录态、设置、会话记录、历史都不在内；加新的只改这里，钩子里的兜底跟着改（测试卡着）。
 CLAUDE_READABLE = ("skills", "commands", "agents", "plugins/cache", "plugins/marketplaces", "claude.md")
+# ~/.gemini 下只读放行的技能/说明：GEMINI.md 只认这个文件本身，目录项只认下面这些根的子树。登录凭据、
+# antigravity-cli/antigravity-oauth-token、antigravity-cli/brain（agents.py 的 _agy_own_spill 另放当前会话 steps）都不在内。
+GEMINI_READABLE = ("GEMINI.md", "skills", "antigravity-cli/skills", "antigravity-cli/builtin")
 
 
 def real_or_literal(p):
@@ -44,15 +48,38 @@ def claude_readable(path, home=None):
     return any(p == d or p.startswith(d + os.sep) for b in home_forms(home, ".claude") for d in (os.path.join(b, *n.split("/")) for n in CLAUDE_READABLE))
 
 
+def gemini_readable(path, home=None):
+    """真实路径是不是 ~/.gemini 下只读放行的技能/说明：GEMINI.md、skills/**、antigravity-cli/skills/**、
+    antigravity-cli/builtin/**。路径按 realpath 校验必须在白名单根下（软链逃出根或指到登录凭据的都不算），
+    写入/删除/编辑不走这个豁免。"""
+    home = real_or_literal(home or os.path.expanduser("~"))
+    real = real_or_literal(str(path or ""))
+    q = os.path.normpath(real).casefold()
+    for b in home_forms(home, ".gemini"):
+        for n in GEMINI_READABLE:
+            d = os.path.join(b, *n.split("/")).casefold()
+            if n == "GEMINI.md":
+                if q == d: return True
+            elif q == d or q.startswith(d + os.sep): return True
+    return False
+
+
 def cred_hit(path, home=None, read=False):
     """一个真实路径是不是落在 home 下的凭据目录/文件里（清单：CREDENTIAL_HOME_NAMES）。整段路径按大小写不敏感比，名字后面必须是结尾或分隔符
-    （.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。read=True 是只读的判法：CLAUDE_READABLE 里的说明不算。各护栏共用这一份判法；path 要先 realpath。"""
+    （.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。read=True 是只读的判法：CLAUDE_READABLE 和 GEMINI_READABLE 里的说明不算；
+    path 要先 realpath（gemini_readable 自己再 realpath 校验一次白名单根）。各护栏共用这一份判法。"""
     home = real_or_literal(home or os.path.expanduser("~"))
     p = os.path.normpath(str(path or "")).casefold()
     if read and claude_readable(path, home): return ""
+    if read and gemini_readable(path, home): return ""
     for n in CREDENTIAL_HOME_NAMES:
         if any(p == d or p.startswith(d + os.sep) for d in home_forms(home, n)): return n
     return ""
+
+
+def is_credential_path(path, home=None, read=False):
+    """路径是不是凭据目录/文件（cred_hit 的布尔写法，只读白名单同 cred_hit）。"""
+    return bool(cred_hit(path, home, read=read))
 
 
 def claude_project_slug(cwd):
@@ -199,7 +226,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import errno, importlib.util, os, re, secrets, shlex, stat, unicodedata
+import errno, importlib.util, json, os, re, secrets, shlex, stat, unicodedata
 
 MAX_BYTES = 256 * 1024   # 工作流正文最多读多少；超过按不能用处理
 
@@ -1158,7 +1185,10 @@ _HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
 # 拿标准输入当程序跑的命令：它们的 heredoc 正文本身就是命令，不剥。shell、eval、xargs、parallel、ssh 出现在哪个词的位置都算
 # （套在 env、timeout、find -exec 后面的、当参数给别的程序的都认不出标准输入最后给了谁，按会跑算：devcli sh、sudo -u bob bash、find -exec sh -c …）；
 # 解释器只在没带脚本时算（python3 -、python3 -c …、node …：后面没有别的词，或者脚本的位置上写的是选项），带了脚本（python3 tasks.py …）时正文是交给脚本的数据
-_STDIN_SHELL = frozenset(("sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh", "rbash", "busybox", "eval", "xargs", "parallel", "ssh", "source"))
+# 可递归解包的 shell 名称唯一清单：各护栏（wfpath 的写入扫描、scope_guard、wecom_guard、git_guard）都按这一份认；
+# busybox 剥离后带出的 ash/sh 也在这里。未知 shell 带 -c 时调用方按保守解包或失败关闭处理。
+SHELL_NAMES = frozenset(("sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "rbash"))
+_STDIN_SHELL = SHELL_NAMES | frozenset(("busybox", "eval", "xargs", "parallel", "ssh", "source"))
 _STDIN_INTERP = re.compile(r"^(?:python[\d.]*|perl|ruby|node|php|lua|deno|bun|tclsh|wish|osascript|Rscript|awk|gawk|mawk|sed|make)$")
 
 
@@ -1255,6 +1285,7 @@ def cut_heredocs(s):
     hooks/ 下看 Bash 命令行的护栏（hook_failclosed.heredoc_free）、隐私钩子认通道命令（control_cmd）和判路径规则（private_hit）、agents.py 的 agy 配置目录护栏
     都用这一份：正文是交给程序的话（交回、进展、提交说明），里面提到 claude、配置目录、私密路径不是在做它。"""
     s = str(s or "")
+    if "<<" not in s and "#" not in s: return s, []   # 没有 heredoc 也没有注释：原样返回，不做逐字符扫描
     lines, out, bodies, i = s.split("\n"), [], [], 0
     q, esc_ok = "", True
     sub = tick = arith = param = 0   # 没闭合的 $(、<(、>(（命令替换、进程替换）；在反引号里；在 ((…)) 里；在 ${…} 里的层数
@@ -1310,6 +1341,572 @@ def cut_heredocs(s):
     return (s, []) if bodies and _stdin_runs_code(head) else (head, bodies)
 
 
+# 间接执行（护栏统一失败关闭）：受保护工具名出现时，命令里只要有这几种结构之一就走不动了。
+# 1) 可执行段的命令头是 $X/`…`/$(…) 这类展开（剥掉前置 KEY=VAL 和 env/sudo/xargs/stdbuf/busybox 等包装后）；
+# 2) 定义了 shell 函数（name(){ / function name）同时整条命令提到受保护工具名；
+# 3) 管道下游是不带 -c、从标准输入读脚本的 shell，上游段里出现受保护工具名；
+# 4) 进程替换 `<(…)` 直接交给 shell / source / .（点命令）当脚本跑（解包后的命令头是它们）。
+# 判法只有这一份：wecom_guard、git_guard、lark_identity 三家都经 indirect_shell 调；
+# mode="all" 判全部结构，"head" 只判变量命令头（用于工具词根 + 动态命令头收口），"proc" 只判进程替换（用于词根 + 进程替换收口）。
+_IND_OPS = ("<<<", "<<-", "&>>", "||", "|&", "&&", "<<", ">>", ">&", "<&", "<>", ">|", "&>", ";", "\n", "|", "&", "(", ")", "{", "}", "<", ">")
+_IND_REDIRS = frozenset(("<<<", "<<-", "<<", "&>>", "&>", ">>", ">", "<", ">&", "<&", "<>", ">|"))
+_IND_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_IND_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_IND_CTRL = frozenset((";", "\n", "&", "&&", "||", "(", ")", "{", "}"))
+
+
+def _ind_read_paren(s, start):
+    """从 $( 之后的 start 起读到配对的 )；返回 (内部文字, 结束下标) 或 (None, start)。"""
+    depth, q, i, n = 1, "", start, len(s)
+    while i < n:
+        c = s[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < n: i += 2; continue
+            if c == q: q = ""
+            i += 1; continue
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c in "'\"": q = c; i += 1; continue
+        if c == "(": depth += 1; i += 1; continue
+        if c == ")":
+            depth -= 1
+            if not depth: return s[start:i], i + 1
+            i += 1; continue
+        i += 1
+    return None, start
+
+
+def _ind_read_tick(s, start):
+    """从反引号之后的 start 起读到结束反引号；返回 (内部文字, 结束下标) 或 (None, start)。"""
+    i, n = start, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c == "`": return s[start:i], i + 1
+        i += 1
+    return None, start
+
+
+def _ind_scan(text):
+    """把 shell 文字切成词/操作符（引号已去，$ 和反引号保留）并收出命令替换里的内层文字；切不开抛 ValueError。"""
+    toks, subs, buf, started, i, n = [], [], [], False, 0, len(text)
+
+    def flush():
+        nonlocal buf, started
+        if started or buf: toks.append(("w", "".join(buf)))
+        buf, started = [], False
+
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            if i + 1 < n:
+                if text[i + 1] == "\n": i += 2; continue
+                buf.append(text[i + 1]); started = True; i += 2; continue
+            i += 1; continue
+        if c == "'":
+            j = text.find("'", i + 1)
+            if j < 0: raise ValueError("unclosed quote")
+            buf.append(text[i + 1:j]); started = True; i = j + 1; continue
+        if c == '"':
+            i += 1; started = True
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    if text[i + 1] == "\n": i += 2; continue
+                    if text[i + 1] in '\\"$`': buf.append(text[i + 1]); i += 2; continue
+                    buf.append("\\"); i += 1; continue
+                if text[i] == "$" and i + 1 < n and text[i + 1] == "(":
+                    inner, j = _ind_read_paren(text, i + 2)
+                    if inner is None: raise ValueError("unclosed substitution")
+                    subs.append(inner); buf.append(text[i:j]); i = j; continue
+                if text[i] == "`":
+                    inner, j = _ind_read_tick(text, i + 1)
+                    if inner is None: raise ValueError("unclosed backtick")
+                    subs.append(inner); buf.append(text[i:j]); i = j; continue
+                buf.append(text[i]); i += 1
+            if i >= n: raise ValueError("unclosed quote")
+            i += 1; continue
+        if c == "`":
+            inner, j = _ind_read_tick(text, i + 1)
+            if inner is None: raise ValueError("unclosed backtick")
+            subs.append(inner); buf.append(text[i:j]); started = True; i = j; continue
+        if c == "$" and i + 1 < n and text[i + 1] == "(":
+            inner, j = _ind_read_paren(text, i + 2)
+            if inner is None: raise ValueError("unclosed substitution")
+            subs.append(inner); buf.append(text[i:j]); started = True; i = j; continue
+        if c == "#" and not started:
+            j = text.find("\n", i + 1)
+            if j < 0: break
+            i = j; continue
+        if c in " \t\r":
+            flush(); i += 1; continue
+        op = next((x for x in _IND_OPS if text.startswith(x, i)), None)
+        if op:
+            if op in _IND_REDIRS and buf and all(ch.isdigit() for ch in "".join(buf)): buf, started = [], False
+            flush(); toks.append(("o", op)); i += len(op); continue
+        buf.append(c); started = True; i += 1
+    flush()
+    return toks, subs
+
+
+def _ind_strip(words):
+    """剥掉命令前导的 KEY=VAL 赋值和 env/sudo/xargs/stdbuf/busybox 等包装，返回真正执行的词列。"""
+    w = list(words)
+    for _ in range(16):
+        while w and _IND_ASSIGN.match(w[0]): w.pop(0)
+        if not w: return w
+        base = os.path.basename(w[0])
+        if base == "sudo":
+            rest, takes = w[1:], ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
+                                  "-t", "--type", "-U", "--other-user", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot")
+            while rest and rest[0].startswith("-") and rest[0] != "--":
+                opt = rest.pop(0)
+                if opt in takes and rest: rest.pop(0)
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
+        if base == "env":
+            rest = w[1:]
+            while rest:
+                a = rest[0]
+                if a == "--": rest = rest[1:]; break
+                if a in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0"):
+                    rest = rest[2:] if len(rest) > 1 else []; continue
+                if a.startswith("-"): rest = rest[1:]; continue
+                if _IND_ASSIGN.match(a): rest = rest[1:]; continue
+                break
+            w = rest; continue
+        if base in ("stdbuf", "xargs"):
+            rest = w[1:]
+            takes = ("-i", "-o", "-e", "--input", "--output", "--error") if base == "stdbuf" else (
+                "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace",
+                "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt == "--": break
+                if opt in takes and rest: rest.pop(0)
+            w = rest; continue
+        if base == "busybox":
+            w = w[1:]; continue
+        if base == "time":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-f", "--format") and rest: rest.pop(0)
+            w = rest; continue
+        if base in ("command", "exec", "nohup", "setsid"):
+            rest = w[1:]
+            if base == "exec":
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt == "-a" and rest: rest.pop(0)
+            else:
+                while rest and rest[0].startswith("-") and rest[0] != "--": rest = rest[1:]
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
+        if base == "timeout":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-k", "-s", "--kill-after", "--signal") and rest: rest.pop(0)
+            if rest: rest.pop(0)
+            w = rest; continue
+        if base == "nice":
+            rest = w[1:]
+            while rest and rest[0].startswith("-"):
+                opt = rest.pop(0)
+                if opt in ("-n", "--adjustment") and rest: rest.pop(0)
+            w = rest; continue
+        break
+    return w
+
+
+def _ind_proc_sub_shell(toks):
+    """命令里的进程替换 `<(…)` 是不是直接交给了 shell / source / . 当脚本跑：从 <( 往前找同一条命令的命令头（剥掉赋值、包装）。"""
+    for i in range(len(toks) - 1):
+        if toks[i] != ("o", "<") or toks[i + 1] != ("o", "("): continue
+        words = []
+        for kind, val in reversed(toks[:i]):
+            if kind == "o" and val in _IND_CTRL: break
+            if kind == "o" and val in _IND_REDIRS: continue
+            if kind == "w": words.append(val)
+        words.reverse()
+        argv = _ind_strip(words)
+        if not argv: continue
+        base = os.path.basename(argv[0])
+        if base in SHELL_NAMES or base in ("source", "."): return True
+    return False
+
+
+def _ind_pipelines(toks):
+    """按命令分隔符和管道切：返回 [[段, …], …]，每个元素是一条管道（段是 token 列表）。"""
+    groups, group, seg = [], [], []
+
+    def end_seg():
+        nonlocal seg
+        if seg: group.append(seg)
+        seg = []
+
+    def end_group():
+        end_seg()
+        if group: groups.append(list(group)); group.clear()
+
+    for kind, val in toks:
+        if kind == "o" and val in ("|", "|&"):
+            end_seg(); continue
+        if kind == "o" and val in _IND_CTRL:
+            end_group(); continue
+        seg.append((kind, val))
+    end_group()
+    return groups
+
+
+def _ind_seg_words(seg):
+    """一段命令的参数词（重定向符和目标不算参数）。"""
+    words, skip = [], False
+    for kind, val in seg:
+        if kind == "o" and val in _IND_REDIRS:
+            skip = True; continue
+        if kind == "o": continue
+        if skip: skip = False; continue
+        words.append(val)
+    return words
+
+
+def _ind_seg_text(seg):
+    """一段命令的全部词/操作符文字（含重定向目标），用来判上游段有没有提到受保护工具名。"""
+    return " ".join(val for _kind, val in seg)
+
+
+def _ind_has_function(toks):
+    """有没有 shell 函数定义：name(){ … 或 function name（只在命令位置认，引号里的文字不是）。"""
+    def at_cmd_start(i):
+        if i == 0: return True
+        kind, val = toks[i - 1]
+        return kind == "o" and val in _IND_CTRL
+    for i, (kind, val) in enumerate(toks):
+        if kind != "w" or not at_cmd_start(i): continue
+        if val == "function":
+            if i + 1 < len(toks) and toks[i + 1][0] == "w" and _IND_IDENT.match(toks[i + 1][1]): return True
+        if _IND_IDENT.match(val) and i + 3 < len(toks) and toks[i + 1] == ("o", "(") and toks[i + 2] == ("o", ")") and toks[i + 3] == ("o", "{"):
+            return True
+    return False
+
+
+def _ind_script(argv):
+    """shell -c 的脚本或 eval 的参数；不是这两种返回 None。"""
+    if not argv: return None
+    base = os.path.basename(argv[0])
+    if base in SHELL_NAMES:
+        i = 1
+        while i < len(argv):
+            x = argv[i]
+            if x == "--": return argv[i + 1] if i + 1 < len(argv) else None
+            if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+            if x.startswith("-") and not x.startswith("--") and "c" in x[1:]:
+                k = i + 1 + (1 if i + 1 < len(argv) and argv[i + 1] == "--" else 0)
+                return argv[k] if k < len(argv) else None
+            if x.startswith("-") or x.startswith("+"): i += 1; continue
+            return None
+        return None
+    if base == "eval" and len(argv) > 1: return " ".join(argv[1:])
+    return None
+
+
+def _ind_reads_stdin_shell(argv):
+    """下游实际命令是不是不带 -c、没有脚本文件参数、从标准输入读脚本的 shell。"""
+    if not argv or os.path.basename(argv[0]) not in SHELL_NAMES: return False
+    i = 1
+    while i < len(argv):
+        x = argv[i]
+        if x == "--": return i + 1 >= len(argv)
+        if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+        if x.startswith("-") and not x.startswith("--") and "c" in x[1:]: return False
+        if x.startswith("-") or x.startswith("+"): i += 1; continue
+        return False
+    return True
+
+
+def _ind_mentions(protected, text):
+    if callable(protected): return bool(protected(str(text or "")))
+    pat = protected if hasattr(protected, "search") else re.compile(str(protected))
+    return bool(pat.search(str(text or "")))
+
+
+def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None):
+    if depth > 8: return True
+    toks, subs = _ind_scan(text)
+    for inner in subs:
+        if _ind_scan_indirect(inner, protected, depth + 1, mode, skip_pipes): return True
+    if mode == "all" and _ind_has_function(toks): return True
+    if mode in ("all", "proc") and _ind_proc_sub_shell(toks): return True
+    for group in _ind_pipelines(toks):
+        for seg in group:
+            argv = _ind_strip(_ind_seg_words(seg))
+            if mode in ("all", "head") and argv and ("$" in argv[0] or "`" in argv[0]): return True
+            script = _ind_script(argv)
+            if script is not None and _ind_scan_indirect(script, protected, depth + 1, mode, skip_pipes): return True
+        if mode == "all" and len(group) >= 2:
+            upstream, segs = "", []
+            for idx, seg in enumerate(group):
+                if idx and _ind_reads_stdin_shell(_ind_strip(_ind_seg_words(seg))):
+                    if skip_pipes is not None:
+                        if not skip_pipes(segs): return True   # skip_pipes 只对能静态精确还原的纯字面量上游放行，由调用方按展开后的脚本再判；其余失败关闭
+                    elif _ind_mentions(protected, upstream): return True
+                upstream += " " + _ind_seg_text(seg)
+                segs.append(_ind_seg_words(seg))
+    return False
+
+
+def indirect_shell(cmd, protected, mode="all", skip_pipes=None):
+    """整条命令提到受保护工具名，且含受保护名称对应的间接执行结构时返回 True。
+    mode="all" 判全部结构（变量命令头、shell 函数包装、管道喂给 shell、进程替换喂给 shell/source/.）；
+    mode="head" 只判变量/命令替换命令头；mode="proc" 只判进程替换喂给 shell/source/.。
+    skip_pipes 是可选判断函数：收到管道上游各段的词列（list[list[str]]），返回 True 表示这段管道上游可由调用方精确展开后再判，不当间接执行一刀切；返回 False 照旧按间接执行拦下。
+    protected 可以是正则/编译好的模式/判断函数；命令切不开（引号、替换没闭合）按命中处理（失败关闭）。"""
+    text = str(cmd or "")
+    if not _ind_mentions(protected, text): return False
+    try: return _ind_scan_indirect(text, protected, 0, mode, skip_pipes)
+    except (ValueError, RecursionError): return True
+
+
+# 内联代码解释器执行：解释器参数带 -c/-e/-E/-r 内联选项，或者从标准输入读代码（没有脚本文件参数、参数是 -）。
+# 只认真正执行到解释器的命令位置，递归解包 shell -c、eval 和 env/sudo/xargs/busybox 等包装；普通命令参数里提到程序名只是文字。
+_INL_INTERP = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|node|perl|ruby|php)$")
+_INL_OPS = ("<<<", "<<-", "<<", "&>>", "&&", "||", "|&", "&>", "<>", ">&", "<&", ">>", ">|",
+            ";", "\n", "|", "&", "(", ")", "{", "}", "<", ">")
+_INL_REDIR = frozenset(("<<<", "<<-", "<<", "&>>", "&>", ">>", ">&", "<&", "<>", ">|", "<", ">"))
+
+
+def _inl_tokenize(text):
+    """带 heredoc 正文剥离的 shell 词法：返回 (词/操作符列表, 命令替换里的内层文字)。heredoc 正文不扫，否则正文里一行 python3 -c 会误当命令。"""
+    s = str(text or "")
+    toks, subs, buf = [], [], []
+    started, pending, heredoc_wait = False, [], None
+    i, n = 0, len(s)
+
+    def flush():
+        nonlocal buf, started, heredoc_wait
+        if started or buf:
+            word = "".join(buf)
+            toks.append(("w", word))
+            if heredoc_wait is not None:
+                pending.append((word, heredoc_wait == "<<-"))
+                heredoc_wait = None
+        buf, started = [], False
+
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            if i + 1 < n:
+                if s[i + 1] == "\n": i += 2; continue
+                buf.append(s[i + 1]); started = True; i += 2; continue
+            i += 1; continue
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0: raise ValueError("unclosed quote")
+            buf.append(s[i + 1:j]); started = True; i = j + 1; continue
+        if c == "$" and i + 1 < n and s[i + 1] == "'":
+            j = i + 2
+            while j < n:
+                if s[j] == "\\": j += 2; continue
+                if s[j] == "'": break
+                j += 1
+            if j >= n: raise ValueError("unclosed quote")
+            buf.append(s[i + 2:j]); started = True; i = j + 1; continue
+        if c == '"':
+            i += 1; started = True
+            while i < n and s[i] != '"':
+                if s[i] == "\\" and i + 1 < n:
+                    nxt = s[i + 1]
+                    if nxt == "\n": i += 2; continue
+                    if nxt in '\\"$`': buf.append(nxt); i += 2; continue
+                    buf.append("\\"); i += 1; continue
+                if s[i] == "$" and i + 1 < n and s[i + 1] == "(":
+                    if i + 2 < n and s[i + 2] == "(":
+                        depth, j = 2, i + 3
+                        while j < n and depth:
+                            depth += s[j] == "("; depth -= s[j] == ")"; j += 1
+                        if depth: raise ValueError("unclosed arithmetic")
+                        buf.append(s[i:j]); i = j; continue
+                    inner, j = _ind_read_paren(s, i + 2)
+                    if inner is None: raise ValueError("unclosed substitution")
+                    subs.append(inner); buf.append("__INLSUB__"); i = j; continue
+                if s[i] == "`":
+                    inner, j = _ind_read_tick(s, i + 1)
+                    if inner is None: raise ValueError("unclosed backtick")
+                    subs.append(inner); buf.append("__INLSUB__"); i = j; continue
+                buf.append(s[i]); i += 1
+            if i >= n: raise ValueError("unclosed quote")
+            i += 1; continue
+        if c == "`":
+            inner, j = _ind_read_tick(s, i + 1)
+            if inner is None: raise ValueError("unclosed backtick")
+            subs.append(inner); buf.append("__INLSUB__"); started = True; i = j; continue
+        if c == "$" and i + 1 < n and s[i + 1] == "(":
+            if i + 2 < n and s[i + 2] == "(":
+                depth, j = 2, i + 3
+                while j < n and depth:
+                    depth += s[j] == "("; depth -= s[j] == ")"; j += 1
+                if depth: raise ValueError("unclosed arithmetic")
+                buf.append(s[i:j]); started = True; i = j; continue
+            inner, j = _ind_read_paren(s, i + 2)
+            if inner is None: raise ValueError("unclosed substitution")
+            subs.append(inner); buf.append("__INLSUB__"); started = True; i = j; continue
+        if c == "#" and not started:
+            j = s.find("\n", i + 1)
+            if j < 0: i = n; continue
+            i = j; continue
+        if c in " \t\r": flush(); i += 1; continue
+        if c == "\n":
+            flush(); toks.append(("o", "\n")); i += 1
+            if pending:
+                for term, strip_tabs in pending:
+                    while i < n:
+                        j = s.find("\n", i)
+                        end = n if j < 0 else j
+                        line = s[i:end]
+                        i = end + 1 if j >= 0 else n
+                        if (line.lstrip("\t") if strip_tabs else line) == term: break
+                pending.clear()
+            continue
+        op = next((x for x in _INL_OPS if s.startswith(x, i)), None)
+        if op:
+            if op in _INL_REDIR and buf and all(ch.isdigit() for ch in "".join(buf)): buf, started = [], False
+            flush(); toks.append(("o", op))
+            if op in ("<<", "<<-"): heredoc_wait = op
+            i += len(op); continue
+        buf.append(c); started = True; i += 1
+    flush()
+    return toks, subs
+
+
+def _inl_shell_c(words):
+    """shell -c 后面的脚本文本；不是 -c 返回 None。"""
+    i = 1
+    while i < len(words):
+        x = str(words[i] or "")
+        if x == "--": return str(words[i + 1]) if i + 1 < len(words) else None
+        if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+        if x.startswith("-") and not x.startswith("--") and "c" in x[1:]:
+            k = i + 1 + (1 if i + 1 < len(words) and words[i + 1] == "--" else 0)
+            return str(words[k]) if k < len(words) else None
+        if x.startswith("-") or x.startswith("+"): i += 1; continue
+        return None
+    return None
+
+
+def _inl_interp_inline(base, args):
+    """解释器调用是不是内联代码：带内联选项，或没有脚本文件参数（含参数 - / 从标准输入读代码）。"""
+    if base.startswith("python"):
+        i = 0
+        while i < len(args):
+            a = str(args[i] or "")
+            if a == "--": return False
+            if a == "-": return True
+            if a in ("-m", "--module") or a.startswith("-m"): return False
+            if a.startswith("--"): i += 1; continue
+            if a.startswith("-") and len(a) > 1:
+                letters = a[1:]
+                if letters[0] in "WXQ":
+                    i += 1 if len(letters) > 1 else 2; continue
+                for ch in letters:
+                    if ch == "c": return True
+                    if ch == "m": return False
+                i += 1; continue
+            return False
+        return True
+    if base in ("node", "perl", "ruby"):
+        val_short = {"node": ("r", "C"), "perl": ("I", "M", "m", "F"), "ruby": ("I", "r", "C", "F", "T")}[base]
+        i = 0
+        while i < len(args):
+            a = str(args[i] or "")
+            if a == "--": return i + 1 >= len(args)
+            if a == "-": return True
+            if a.startswith("--"):
+                if a in ("--eval", "--print") or a.startswith("--eval=") or a.startswith("--print="): return True
+                i += 1; continue
+            if a.startswith("-") and len(a) > 1:
+                letters = a[1:]
+                consumed = False
+                for ch in letters:
+                    if ch in ("e", "E"): return True
+                    if ch in val_short:
+                        if len(letters) == 1: i += 2
+                        else: i += 1
+                        consumed = True; break
+                if consumed: continue
+                i += 1; continue
+            return False
+        return True
+    if base == "php":
+        i = 0
+        while i < len(args):
+            a = str(args[i] or "")
+            if a == "--": return i + 1 >= len(args)
+            if a == "-": return True
+            if a.startswith("--"): i += 1; continue
+            if a.startswith("-") and len(a) > 1:
+                if a.startswith("-r"): return True
+                if a in ("-c", "-d", "-z"): i += 2; continue
+                if a.startswith(("-c", "-d", "-z")): i += 1; continue
+                if a.startswith("-f") or a == "-f" or a == "-l": return False
+                i += 1; continue
+            return False
+        return True
+    return False
+
+
+def _inl_scan(text, depth=0):
+    if depth > 8: return False
+    try:
+        toks, subs = _inl_tokenize(text)
+    except (ValueError, RecursionError):
+        return True   # 切不开按内联处理（调用方只在提到受保护程序名时用）
+    for inner in subs:
+        if _inl_scan(inner, depth + 1): return True
+    segments, words, skip = [], [], False
+    for kind, val in toks:
+        if kind == "o":
+            if val in _INL_REDIR:
+                skip = True
+            else:
+                if words: segments.append(words)
+                words, skip = [], False
+            continue
+        if skip:
+            skip = False; continue
+        words.append(val)
+    if words: segments.append(words)
+    for words in segments:
+        w = list(words)
+        for _ in range(8):
+            if not w: break
+            w = _ind_strip(w)
+            if not w: break
+            if len(w) == 1 and " " in str(w[0]):
+                try: parts = shlex.split(str(w[0]))
+                except ValueError: return True
+                if parts: w = parts; continue
+            base = os.path.basename(str(w[0] or ""))
+            if base in SHELL_NAMES:
+                script = _inl_shell_c(w)
+                if script is not None and _inl_scan(script, depth + 1): return True
+                break
+            if base == "eval":
+                script = " ".join(str(x) for x in w[1:])
+                if script and _inl_scan(script, depth + 1): return True
+                break
+            if _INL_INTERP.match(base):
+                if _inl_interp_inline(base, [str(x) for x in w[1:]]): return True
+                break
+            break
+    return False
+
+
+def inline_code_execution(cmd):
+    """整条命令里有没有真正执行内联代码的解释器（python/node/perl/ruby/php 带 -c/-e/-E/-r 或从标准输入读代码）。
+    递归解包 shell -c、eval、env/sudo/xargs/busybox 等包装；普通命令参数里提到解释器不算。heredoc 正文先按语法剥掉再判。"""
+    return _inl_scan(str(cmd or ""), 0)
+
+
 # 参数里的一个词：单引号串（里面可以换行）、双引号串，或不加引号的普通词。不加引号的词第一个字符不能是 #，后面可以带：任务编号写成 短名#N，
 # bash 里词中间的 # 不是注释，词首的才是（跟 hooks/scope_guard.py 的通道命令同一个写法）
 _CTRL_WORD = r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>(){}*?\[\]!#](?:[^\s'"$`\\;&|<>(){}*?\[\]!]|#)*)"""
@@ -1339,6 +1936,7 @@ def control_cmd(ops, cmd, base, tasks_py):
     切不开的，原文逐行认，带 heredoc 操作符的行不算。
     hooks/private_guard.py 放行、失败回执的服务注（tasks_run.private_denied）分清是谁拦的，两边共用这一份。tasks_py 是本实例 tasks.py 的路径。"""
     text = (cmd or "").strip()
+    if "tasks.py" not in text: return False   # 通道命令一定带本实例 tasks.py 字面
     whole = _CTRL_HEAD.fullmatch(text) if text else None
     if whole and not whole.group(7): return _ctrl_line(text, ops, base, tasks_py) is not None   # 不带 heredoc 的一条：引号串里的换行是参数内容
     head, bodies = cut_heredocs(text)
@@ -1368,6 +1966,729 @@ def _rx_hit(p, text):
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")   # 写入类工具（别家的写入进护栏前都归一成这几个名字）
 PATH_KEYS = ("file_path", "path", "notebook_path")
 
+
+def workflow_skill_roots(cfg, inst):
+    """实例和各项目配置的工作流 skill 根（写保护用）：相对路径按实例目录解释；内置/特殊名字不产生文件根。
+    projects.json 在却读不了或形状不对时抛 ValueError，调用方按写保护失败关闭处理。"""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    vals = []
+    team = cfg.get("team")
+    if isinstance(team, dict): vals.append(team.get("workflow"))
+    pj = os.path.join(str(inst or ""), "state", "projects.json")
+    if inst and os.path.isfile(pj):
+        try:
+            with open(pj, encoding="utf-8") as f: projects = json.load(f)
+        except Exception as e:
+            raise ValueError("projects.json is unreadable") from e
+        if not isinstance(projects, dict): raise ValueError("projects.json is not an object")
+        for row in projects.values():
+            if isinstance(row, dict): vals.append(row.get("workflow"))
+    specials = _i18n().tr(cfg_lang(cfg), "scope.workflow_specials").split("|")
+    out = []
+    for v in vals:
+        try: wf = workflow_text(v)
+        except ShapeError as e: raise ValueError(str(e)) from e
+        if not wf or wf in specials: continue
+        w = os.path.expanduser(wf)
+        if not os.path.isabs(w): w = os.path.join(str(inst), w)
+        w = os.path.normpath(w)
+        out.append(os.path.dirname(w) if w.endswith(".md") else w)
+    return out
+
+
+_CHAT_WS_PROTECTED = frozenset((".agents", ".gemini", ".devin", ".pi", ".zcode", ".claude",
+                                "hooks", "state", "logs", "project-secrets", "releases", "current",
+                                "config.json", "claude-settings.json"))
+
+
+def _chat_ws_protected(ri, p):
+    """<inst>/chat-ws/ 是 agy 会话的工作区：普通工作文件放行，智能体配置/钩子隐藏目录和实例受保护名字仍拦。"""
+    root = os.path.join(ri, "chat-ws")
+    if p == root: return True
+    if not p.startswith(root + os.sep): return False
+    for part in p[len(root) + 1:].split(os.sep):
+        if part in _CHAT_WS_PROTECTED or part == ".env" or part.startswith(".env."): return True
+    return False
+
+
+def _instance_core_protected(ri, p):
+    """实例根下即使落在工作区里也绝不能当工作区放行的受保护路径：hooks/、state/、logs/、config.json、claude-settings.json、.env* 等。"""
+    for name in ("hooks", "state", "logs", "project-secrets", "releases", "current"):
+        d = os.path.join(ri, name)
+        if p == d or p.startswith(d + os.sep): return True
+    for name in ("config.json", "claude-settings.json"):
+        if p == os.path.join(ri, name): return True
+    b = os.path.basename(p)
+    if b == ".env" or b.startswith(".env."): return True
+    return _chat_ws_protected(ri, p)
+
+
+def instance_write_forbidden(target, inst, cfg, private_owner=False):
+    """真实路径 target 写进实例受保护范围的原因码："instance"（实例目录里除 _tmp、主人私聊守则、工作区、chat-ws/ 普通工作文件外的路径，
+    含 hooks/、claude-settings.json、config.json、state/）、"workflow"（已登记的工作流 skill 根）；能写返回空串。"""
+    if not inst or not target: return ""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    ri = real_or_literal(inst)
+    p = real_or_literal(target)
+    if p == ri or p.startswith(ri.rstrip(os.sep) + os.sep):
+        tmp = os.path.join(ri, "_tmp")
+        if p == tmp or p.startswith(tmp + os.sep): return ""
+        chat_dir = os.path.join(ri, "chat-ws")
+        if p.startswith(chat_dir + os.sep) and not _chat_ws_protected(ri, p): return ""
+        rules = cfg.get("rules_file", "rules.md")
+        if not isinstance(rules, str) or not rules.strip(): rules = "rules.md"
+        rp = os.path.expanduser(rules)
+        if not os.path.isabs(rp): rp = os.path.join(ri, rp)
+        if private_owner and p == real_or_literal(rp): return ""
+        wd = cfg.get("workdir")
+        if isinstance(wd, str) and wd.strip():
+            wp = os.path.expanduser(wd)
+            if not os.path.isabs(wp): wp = os.path.join(ri, wp)
+            wp = real_or_literal(wp)
+            # 工作区只有真在实例目录里面、且目标不是实例受保护路径时才放行；等于实例根或是实例根的上级祖先
+            # （workdir=/tmp、实例=/tmp/x）都不能豁免受保护路径
+            if (wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (p == wp or p.startswith(wp + os.sep))
+                    and not _instance_core_protected(ri, p)): return ""
+        return "instance"
+    for w in workflow_skill_roots(cfg, inst):
+        rw = real_or_literal(w)
+        if p == rw or p.startswith(rw.rstrip(os.sep) + os.sep): return "workflow"
+    return ""
+
+
+_PY_WRITE_ATTRS = frozenset(("write_text", "write_bytes", "unlink", "touch", "mkdir", "rmdir"))
+_PY_WRITE_FUNCS = frozenset(("remove", "unlink", "rmdir", "mkdir", "makedirs", "removedirs", "truncate", "touch",
+                             "rmtree", "chmod", "chown", "lchmod", "lchown"))
+
+
+def _py_static_value(node, home, cwd, local):
+    import ast
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        v = node.value
+        if v == "~": v = home
+        elif v.startswith("~/"): v = os.path.join(home, v[2:].lstrip("/"))
+        return v
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for x in node.values:
+            if isinstance(x, ast.FormattedValue):
+                v = _py_static_value(x.value, home, cwd, local)
+                if v is None: return None
+                parts.append(v)
+            elif isinstance(x, ast.Constant) and isinstance(x.value, str): parts.append(x.value)
+            else: return None
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+        a = _py_static_value(node.left, home, cwd, local)
+        b = _py_static_value(node.right, home, cwd, local)
+        if a is None or b is None: return None
+        return os.path.join(a, b) if isinstance(node.op, ast.Div) else a + b
+    if isinstance(node, ast.Subscript):
+        if isinstance(node.value, ast.Attribute) and isinstance(node.value.value, ast.Name) and node.value.value.id == "os" and node.value.attr == "environ":
+            key = _py_static_value(node.slice, home, cwd, local)
+            if key == "HOME": return home
+        return None
+    if isinstance(node, ast.Call):
+        f = node.func
+        name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+        owner = getattr(f, "value", None)
+        if name == "expanduser" and node.args:
+            v = _py_static_value(node.args[0], home, cwd, local)
+            if v is None and owner is not None: v = _py_static_value(owner, home, cwd, local)
+            if v is None: return None
+            if v == "~": return home
+            if v.startswith("~/"): return os.path.join(home, v[2:].lstrip("/"))
+            return v
+        if name in ("Path", "PurePath") and node.args:
+            return _py_static_value(node.args[0], home, cwd, local)
+        if name == "home" and isinstance(owner, ast.Name) and owner.id == "Path":
+            return home
+        if name.endswith("home") and isinstance(owner, ast.Attribute) and owner.attr == "home":
+            return home
+        if name == "join" and node.args:
+            vals = [_py_static_value(x, home, cwd, local) for x in node.args]
+            if any(v is None for v in vals): return None
+            return os.path.join(*vals)
+        if name in ("str", "fspath") and node.args:
+            return _py_static_value(node.args[0], home, cwd, local)
+    return None
+
+
+def _py_write_targets(code, cwd, home):
+    """python -c 代码里会写/删/改的路径（字符串能静态定出来的）。语法不对抛 ValueError，调用方按拦下处理。"""
+    import ast
+    try: tree = ast.parse(str(code or ""))
+    except (SyntaxError, ValueError) as e: raise ValueError("python -c code is not parseable") from e
+    local = [cwd]
+    out = []
+
+    def resolve(v):
+        if v is None: return None
+        if not os.path.isabs(v):
+            for base in local: out.append(real_or_literal(os.path.join(base, v)))
+        else: out.append(real_or_literal(v))
+
+    class V(ast.NodeVisitor):
+        def visit_Call(self, node):
+            f = node.func
+            name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+            owner = getattr(f, "value", None)
+            args = [x for x in node.args]
+            if name == "chdir" and args:
+                v = _py_static_value(args[0], home, cwd, local)
+                if v is not None:
+                    local[:] = [real_or_literal(v if os.path.isabs(v) else os.path.join(local[0], v))]
+            elif name == "open" and args:
+                mode = _py_static_value(args[1], home, cwd, local) if len(args) > 1 else "r"
+                if isinstance(mode, str) and any(ch in mode for ch in "wax+"):
+                    resolve(_py_static_value(args[0], home, cwd, local))
+            elif name in _PY_WRITE_ATTRS and owner is not None and _py_static_value(owner, home, cwd, local) is not None:
+                resolve(_py_static_value(owner, home, cwd, local))
+            elif name in _PY_WRITE_FUNCS and args:
+                resolve(_py_static_value(args[0], home, cwd, local))
+            elif name in ("rename", "replace", "move") and len(args) >= 2:
+                resolve(_py_static_value(args[0], home, cwd, local))
+                resolve(_py_static_value(args[1], home, cwd, local))
+            elif name in ("symlink", "link") and len(args) >= 2:
+                resolve(_py_static_value(args[1], home, cwd, local))
+            elif name in ("copy", "copy2", "copyfile", "copyfileobj") and len(args) >= 2:
+                resolve(_py_static_value(args[1], home, cwd, local))
+            self.generic_visit(node)
+
+    V().visit(tree)
+    return out
+
+
+def _shell_tokens_for_writes(text):
+    """写目标扫描用的 shell 词法：引号/转义按 POSIX 规则去掉，重定向连同前置数字合成一个词（>|、&>>、&>、2>、2>& 等），
+    操作符和重定向分隔成词；引号没闭合或反斜杠没收尾抛 ValueError。"""
+    s = str(text or "").replace("\r\n", "\n")
+    toks, cur, started, i, n = [], [], False, 0, len(s)
+
+    def flush():
+        nonlocal cur, started
+        if started:
+            toks.append("".join(cur)); cur, started = [], False
+
+    def quoted(q):
+        nonlocal i
+        i += 1
+        while i < n:
+            c = s[i]
+            if c == q: i += 1; return
+            if q == '"' and c == "\\" and i + 1 < n:
+                nx = s[i + 1]
+                if nx in '\\"$`': cur.append(nx); i += 2; continue
+                if nx == "\n": i += 2; continue
+                cur.append(c); i += 1; continue
+            cur.append(c); i += 1
+        raise ValueError("unclosed quote")
+
+    OPS = ("&>>", "&>", ";;", "&&", "||", "|&", "<<<", "<<-", "<<", "<>", "<&", ">>", ">|", ">&", ">", "<", "|", ";", "&", "(", ")")
+    while i < n:
+        c = s[i]
+        if c in " \t\r": flush(); i += 1; continue
+        if c == "\n": flush(); toks.append(";"); i += 1; continue
+        if not started and c.isdigit():
+            j = i
+            while j < n and s[j].isdigit(): j += 1
+            if j < n and s[j] in "<>":
+                op = next((o for o in OPS if o[0] in "<>" and s.startswith(o, j)), "")
+                if op:
+                    toks.append(s[i:j] + op); i = j + len(op); continue
+        if c in ";|&<>()":
+            flush()
+            op = next((o for o in OPS if s.startswith(o, i)), "")
+            if not op: raise ValueError("unknown shell operator")
+            toks.append(op); i += len(op); continue
+        if c in ("'", '"'):
+            started = True; quoted(c); continue
+        if c == "\\":
+            if i + 1 >= n: raise ValueError("dangling backslash")
+            if s[i + 1] == "\n": i += 2; continue
+            cur.append(s[i + 1]); started = True; i += 2; continue
+        cur.append(c); started = True; i += 1
+    flush()
+    return toks
+
+
+_NON_SHELL_C = frozenset(("git", "gh", "wecom-cli", "lark-cli", "grep", "egrep", "fgrep", "rg", "sed", "awk",
+                          "gawk", "mawk", "jq", "perl", "ruby", "node", "php", "ssh", "scp", "rsync", "curl", "wget",
+                          "tar", "zip", "unzip", "find", "xargs", "make", "cmake", "date", "sort", "cut", "tr", "wc",
+                          "diff", "patch", "nix", "column", "pr"))
+
+
+def _shell_c_script_arg(args):
+    """shell 的词列（不含 shell 自己）里 -c 后面的脚本文本；没有 -c 返回 None。短选项可连写（-lc、-xc）。"""
+    i = 0
+    while i < len(args):
+        a = str(args[i] or "")
+        if a == "--": return str(args[i + 1]) if i + 1 < len(args) else None
+        if a in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+        if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+            k = i + 1 + (1 if i + 1 < len(args) and args[i + 1] == "--" else 0)
+            return str(args[k]) if k < len(args) else None
+        if a.startswith("-") or a.startswith("+"): i += 1; continue
+        return None
+    return None
+
+
+def _strip_simple_wrappers(words):
+    """剥掉前导赋值和会照原参数起后面命令的外壳（env -S 除外，那需要按脚本重解析）。"""
+    w = [str(x) for x in words]
+    for _ in range(10):
+        while w and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]): w.pop(0)
+        if not w: return w
+        base = os.path.basename(w[0])
+        if base == "sudo":
+            rest, takes, i = w[1:], ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
+                                     "-t", "--type", "-U", "--other-user", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot"), 0
+            while i < len(rest) and rest[i].startswith("-") and rest[i] != "--":
+                opt = rest[i]; i += 1
+                if opt in takes and i < len(rest): i += 1
+            if i < len(rest) and rest[i] == "--": i += 1
+            w = rest[i:]; continue
+        if base == "env":
+            rest, i = w[1:], 0
+            while i < len(rest):
+                a = rest[i]
+                if a == "--": i += 1; break
+                if a.startswith("-"):
+                    opt = a; i += 1
+                    if opt in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0") and i < len(rest): i += 1
+                    continue
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a): i += 1; continue
+                break
+            w = rest[i:]; continue
+        if base == "timeout":
+            rest, i = w[1:], 0
+            while i < len(rest) and rest[i].startswith("-"):
+                opt = rest[i]; i += 1
+                if opt in ("-k", "-s", "--kill-after", "--signal") and i < len(rest): i += 1
+            if i < len(rest): i += 1
+            w = rest[i:]; continue
+        if base == "nice":
+            rest, i = w[1:], 0
+            while i < len(rest) and rest[i].startswith("-"):
+                opt = rest[i]; i += 1
+                if opt in ("-n", "--adjustment") and i < len(rest): i += 1
+            w = rest[i:]; continue
+        if base in ("time", "command", "exec", "nohup", "setsid", "stdbuf"):
+            rest, i = w[1:], 0
+            if base == "exec":
+                while i < len(rest) and rest[i].startswith("-"):
+                    opt = rest[i]; i += 1
+                    if opt == "-a" and i < len(rest): i += 1
+            elif base == "stdbuf":
+                while i < len(rest) and rest[i].startswith("-"):
+                    opt = rest[i]; i += 1
+                    if opt in ("-i", "-o", "-e", "--input", "--output", "--error") and i < len(rest): i += 1
+            elif base == "time":
+                while i < len(rest) and rest[i].startswith("-"):
+                    opt = rest[i]; i += 1
+                    if opt in ("-f", "--format", "-o", "--output") and i < len(rest): i += 1
+            else:
+                while i < len(rest) and rest[i].startswith("-") and rest[i] != "--": i += 1
+                if i < len(rest) and rest[i] == "--": i += 1
+            w = rest[i:]; continue
+        if base == "busybox":
+            w = w[1:]; continue
+        break
+    return w
+
+
+def _literal_producer_text(words):
+    """管道前面 echo/printf 打出来的文字；别的命令的输出算不出来，返回空串。"""
+    w = [str(x or "") for x in (words or [])]
+    k = 0
+    while k < len(w) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[k]): k += 1
+    w = w[k:]
+    if not w: return ""
+    base, args = os.path.basename(w[0]), w[1:]
+    if base == "echo":
+        while args and re.fullmatch(r"-[neE]+", args[0]): args = args[1:]
+        return " ".join(args)
+    if base == "printf":
+        if args and args[0] == "--": args = args[1:]
+        return " ".join(args).replace("\\n", "\n")
+    return ""
+
+
+def _heredoc_rows(text):
+    """扫出 text 里每个 heredoc 的行位置和正文：[(行下标, 操作符起, 操作符止, 那一行, 正文, 加没加引号, 结束标记行, 是不是 <<-)]。"""
+    lines = str(text or "").split("\n")
+    rows, i = [], 0
+    while i < len(lines):
+        line = lines[i]
+        ms = list(_HEREDOC.finditer(line)) if "<<" in line else []
+        if not ms:
+            i += 1; continue
+        at, progressed = i + 1, False
+        for m in ms:
+            dash = line[m.start():m.end()].startswith("<<-")
+            term = m.group(2)
+            j = at
+            while j < len(lines) and (lines[j].lstrip("\t") if dash else lines[j]) != term: j += 1
+            if j >= len(lines): return rows
+            rows.append((i, m.start(), m.end(), line, "\n".join(lines[at:j]), bool(m.group(1)), j, dash))
+            at, progressed = j + 1, True
+        i = at if progressed else i + 1
+    return rows
+
+
+def _write_tokens_segments(toks):
+    """把写目标词法切出的词按分隔符/管道切成段（丢掉重定向标记本身，保留目标作为参数之外的东西）。"""
+    SEP = (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}")
+    REDIR = re.compile(r"^(?:\d+)?(&>>|&>|>>|>\||<>|>&|<<<|<<-|<<|<&|>|<)$")
+    segs, cur, i = [], [], 0
+    while i < len(toks):
+        t = toks[i]
+        if t in SEP:
+            if cur: segs.append(cur); cur = []
+            i += 1; continue
+        if REDIR.match(t):
+            i += 2 if i + 1 < len(toks) and toks[i + 1] not in SEP else 1
+            continue
+        cur.append(t); i += 1
+    if cur: segs.append(cur)
+    return segs
+
+
+def shell_write_targets(cmd, cwd, home=None, _depth=0):
+    """Bash 命令文字里写到/删到/改到的文件目标（绝对真实路径列表，去重）。
+    认重定向 > >> >| &> &>>、tee、cp/mv/ln/install、rm/chmod/chown/truncate/touch/mkdir/sed -i/perl -i、dd of=、python -c 的写入调用，
+    支持前置变量赋值、env -S、timeout 等包装、cd 跟踪、引号与 $HOME/${HOME}/~ 展开；shell 集合含 ash/mksh/fish 等（wfpath.SHELL_NAMES），
+    支持 bash <<<、echo ... | bash/sh/ash、bash/python3 - <<'EOF'（正文按内部程序再判）；未知 shell 带 -c 按脚本保守解包。
+    切不开抛 ValueError（调用方按拦下处理）。"""
+    if _depth > 16: raise ValueError("shell wrappers are nested too deeply")
+    home = real_or_literal(home or os.path.expanduser("~"))
+    raw = str(cmd or "")
+    cwd0 = cwd or os.getcwd()
+    extra = []
+
+    # 正文是脚本的 heredoc（交给 shell/python 标准输入）：正文按内部程序再判，并从普通命令文字里拿掉，免得正文里的标点拆坏后面的词法
+    lines = raw.split("\n")
+    drop = set()
+    for li, ms, me, head, body, quoted, term_li, dash in _heredoc_rows(raw):
+        pre_segs = _write_tokens_segments(_shell_tokens_for_writes(head[:ms]) if head[:ms].strip() else [])
+        owner = _strip_simple_wrappers(pre_segs[-1]) if pre_segs else []
+        post_segs = _write_tokens_segments(_shell_tokens_for_writes(head[me:]) if head[me:].strip() else []) if "|" in head[me:] else []
+
+        def script_targets(words):
+            ww = _strip_simple_wrappers(words)
+            if not ww: return None
+            base, args = os.path.basename(ww[0]), [str(x) for x in ww[1:]]
+            if re.fullmatch(r"python[\d.]*", base):
+                if any(a in ("-c", "-m") or a.startswith("-c") or a.startswith("-m") for a in args): return None
+                if any(not a.startswith("-") and a != "-" for a in args): return None
+                return _py_write_targets(body, cwd0, home)
+            if base in SHELL_NAMES:
+                if _shell_c_script_arg(args) is not None: return None
+                if any(not a.startswith("-") and a != "-" for a in args): return None
+                return shell_write_targets(body, cwd0, home, _depth + 1)
+            return None
+
+        got = script_targets(owner)
+        if got is None:
+            for seg in post_segs:
+                got = script_targets(seg)
+                if got is not None: break
+        if got is not None:
+            extra.extend(got)
+            lines[li] = lines[li][:ms] + " " + lines[li][me:]
+            drop.update(range(li + 1, term_li + 1))
+    clean = "\n".join(x for i, x in enumerate(lines) if i not in drop) if drop else raw
+
+    text = cut_heredocs(clean)[0]
+    toks = _shell_tokens_for_writes(text)
+    segs, words, redirs, heres, pending = [], [], [], [], ""
+    i, n = 0, len(toks)
+    SEP = (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}")
+    REDIR = re.compile(r"^(?:\d+)?(&>>|&>|>>|>\||<>|>&|<<<|<<-|<<|<&|>|<)$")
+
+    def flush():
+        nonlocal words, redirs, heres, pending
+        if words or redirs or heres:
+            segs.append((pending, words, redirs, heres))
+        words, redirs, heres = [], [], []
+
+    while i < n:
+        t = toks[i]
+        if t in SEP:
+            flush(); pending = t; i += 1; continue
+        m = REDIR.match(t)
+        if m:
+            op = m.group(1)
+            i += 1
+            if i >= n or toks[i] in SEP: continue
+            target = toks[i]
+            if op == "<<<": heres.append(target); i += 1; continue
+            if op in ("<", "<<", "<<-"): i += 1; continue
+            if op in ("<&", ">&") and (target.isdigit() or target == "-"): i += 1; continue
+            if op in (">", ">>", ">|", "&>", "&>>", "<>", ">&"):
+                redirs.append(target); i += 1; continue
+            i += 1; continue
+        words.append(t); i += 1
+    flush()
+
+    vars_, cwd_ = {"HOME": home}, cwd0
+    out, seen = [], set()
+    for p in extra:
+        if p and p not in seen: seen.add(p); out.append(p)
+    real_cache = {}
+
+    def expand(raw, local_vars, base):
+        s = str(raw or "")
+        s = s.replace("${HOME}", home).replace("$HOME", home)
+        def sub_var(m):
+            k = m.group(1) or m.group(2)
+            if k in local_vars: return str(local_vars[k])
+            return m.group(0)
+        s = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", sub_var, s)
+        if s == "~": s = home
+        elif s.startswith("~/"): s = os.path.join(home, s[2:].lstrip("/"))
+        if not os.path.isabs(s): s = os.path.join(base, s)
+        key = os.path.normpath(s)
+        got = real_cache.get(key)
+        if got is None:
+            got = real_or_literal(key)
+            if len(real_cache) < 4096: real_cache[key] = got
+        return got
+
+    def add(raw, local_vars, base=None):
+        if raw is None: return
+        raw = str(raw)
+        if not raw or raw.startswith("-") and raw != "-": return
+        p = expand(raw, local_vars, cwd_ if base is None else base)
+        if p and p not in seen:
+            seen.add(p); out.append(p)
+
+    def flagged(args, value_opts):
+        """(位置参数列表, 是否结束了选项)。"""
+        vals, end = [], False
+        i = 0
+        while i < len(args):
+            a = str(args[i] or "")
+            if not end and a == "--": end = True; i += 1; continue
+            if not end and a in value_opts:
+                i += 2; continue
+            if not end and a.startswith("--") and "=" in a: i += 1; continue
+            if not end and a.startswith("-") and a != "-": i += 1; continue
+            vals.append(a); i += 1
+        return vals
+
+    prev_words = []
+    assign_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+    for sep_before, words0, redirs0, heres0 in segs:
+        cur_prev, prev_words = prev_words, words0
+        w = [str(x) for x in words0]
+        k = 0
+        while k < len(w) and assign_re.match(w[k]): k += 1
+        if k == len(w):
+            # 纯赋值段：直接记进 vars_，不复制已有变量表（长命令避免 O(n²)）
+            for idx in range(k):
+                name, val = w[idx].split("=", 1)
+                vars_[name] = expand(val, vars_, cwd_) if val else ""
+            for r in redirs0: add(r, vars_)
+            continue
+        local_vars = dict(vars_)
+        for idx in range(k):
+            name, val = w[idx].split("=", 1)
+            local_vars[name] = expand(val, local_vars, cwd_) if val else ""
+        w = w[k:]
+        # 剥包装命令
+        while w:
+            base = os.path.basename(str(w[0]))
+            if base == "env":
+                rest = w[1:]
+                split = None
+                j = 0
+                while j < len(rest):
+                    a = str(rest[j] or "")
+                    if a == "--": j += 1; break
+                    if a in ("-S", "--split-string"):
+                        split = str(rest[j + 1]) if j + 1 < len(rest) else ""
+                        j += 2; continue
+                    if a.startswith("--split-string="):
+                        split = a.split("=", 1)[1]; j += 1; continue
+                    if a.startswith("-S") and len(a) > 2:
+                        split = a[2:]; j += 1; continue
+                    if a.startswith("-"):
+                        opt = a; j += 1
+                        if opt in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0") and j < len(rest): j += 1
+                        continue
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a): j += 1; continue
+                    break
+                if split is not None:
+                    for p in shell_write_targets(split, cwd_, home, _depth + 1):
+                        if p not in seen: seen.add(p); out.append(p)
+                w = rest[j:]
+                while w and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]):
+                    name, val = w.pop(0).split("=", 1)
+                    local_vars[name] = expand(val, local_vars, cwd_)
+                continue
+            if base in ("command", "exec", "nohup", "time", "setsid", "sudo"):
+                w = w[1:]
+                while w and w[0].startswith("-"):
+                    opt = w.pop(0)
+                    if base == "sudo" and opt in ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+                                                  "-C", "--close-from", "-r", "--role", "-t", "--type", "-U", "--other-user",
+                                                  "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot") and w: w.pop(0)
+                if base == "sudo" and w and w[0] == "--": w = w[1:]
+                while w and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]):
+                    name, val = w.pop(0).split("=", 1)
+                    local_vars[name] = expand(val, local_vars, cwd_)
+                continue
+            if base == "timeout":
+                rest = w[1:]
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in ("-k", "-s", "--kill-after", "--signal") and rest: rest.pop(0)
+                if rest: rest.pop(0)
+                w = rest; continue
+            if base == "nice":
+                rest = w[1:]
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in ("-n", "--adjustment") and rest: rest.pop(0)
+                w = rest; continue
+            if base == "stdbuf":
+                rest = w[1:]
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in ("-i", "-o", "-e", "--input", "--output", "--error") and rest: rest.pop(0)
+                w = rest; continue
+            if base == "busybox":
+                w = w[1:]; continue
+            if base == "xargs":
+                rest = w[1:]
+                takes = ("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace",
+                         "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in takes and rest: rest.pop(0)
+                w = rest; continue
+            break
+        # 重定向目标
+        for r in redirs0: add(r, local_vars)
+        if not w: continue
+        cmd = os.path.basename(w[0])
+        args = w[1:]
+        if cmd == "find":
+            if "-delete" in args:
+                k = 0
+                while k < len(args) and args[k] in ("-H", "-L", "-P"): k += 1
+                roots = []
+                while k < len(args):
+                    x = str(args[k] or "")
+                    if x in ("!", "(", ")", ",") or x.startswith("-"): break
+                    roots.append(x); k += 1
+                for r in roots or ["."]: add(r, local_vars)
+            continue
+        if cmd == "cd":
+            target = next((a for a in args if not a.startswith("-")), None)
+            if target:
+                cwd_ = expand(target, local_vars, cwd_)
+            continue
+        if cmd in SHELL_NAMES:
+            script = _shell_c_script_arg(args)
+            if script is not None:
+                for p in shell_write_targets(script, cwd_, home, _depth + 1):
+                    if p not in seen: seen.add(p); out.append(p)
+                continue
+            scripts = list(heres0)
+            if sep_before == "|":
+                t = _literal_producer_text(cur_prev)
+                if t: scripts.append(t)
+            for sc in scripts:
+                for p in shell_write_targets(sc, cwd_, home, _depth + 1):
+                    if p not in seen: seen.add(p); out.append(p)
+            continue
+        if cmd == "eval" and args:
+            for p in shell_write_targets(" ".join(args), cwd_, home, _depth + 1):
+                if p not in seen: seen.add(p); out.append(p)
+            continue
+        if cmd == "tee":
+            for a in flagged(args, ("--output-error", "-p", "--pread")):
+                add(a, local_vars)
+            continue
+        if cmd in ("cp", "install"):
+            tdir = []
+            for j, a in enumerate(args):
+                if a in ("-t", "--target-directory") and j + 1 < len(args): tdir.append(args[j + 1])
+                elif a.startswith("--target-directory="): tdir.append(a.split("=", 1)[1])
+            for d in tdir: add(d, local_vars)
+            pos = flagged(args, ("-S", "--suffix", "-t", "--target-directory", "-m", "-o", "-g", "--mode", "--owner", "--group"))
+            if pos: add(pos[-1], local_vars)
+            continue
+        if cmd in ("mv", "ln"):
+            tdir = []
+            for j, a in enumerate(args):
+                if a in ("-t", "--target-directory") and j + 1 < len(args): tdir.append(args[j + 1])
+                elif a.startswith("--target-directory="): tdir.append(a.split("=", 1)[1])
+            for d in tdir: add(d, local_vars)
+            pos = flagged(args, ("-S", "--suffix", "-t", "--target-directory", "-n", "-v"))
+            if cmd == "mv":
+                for a in pos: add(a, local_vars)
+            elif pos: add(pos[-1], local_vars)
+            continue
+        if cmd == "dd":
+            for a in args:
+                if str(a).startswith("of="): add(str(a)[3:], local_vars)
+            continue
+        if cmd in ("sed", "perl"):
+            inplace = False
+            script_given = False
+            skip_next = False
+            pos = []
+            for j, a in enumerate(args):
+                a = str(a)
+                if skip_next: skip_next = False; continue
+                if a in ("-e", "--expression", "-f", "--file"):
+                    script_given = script_given or a in ("-e", "--expression"); skip_next = True; continue
+                if a.startswith("-") and not a.startswith("--") and "i" in a[1:]: inplace = True; continue
+                if a == "--in-place" or a.startswith("--in-place="): inplace = True; continue
+                if a.startswith("--"): continue
+                if a.startswith("-"): continue
+                pos.append(a)
+            if inplace:
+                if cmd == "sed" and not script_given and pos: pos = pos[1:]
+                for a in pos: add(a, local_vars)
+            continue
+        if cmd in ("rm", "rmdir", "unlink", "shred", "truncate", "chmod", "chown", "chgrp", "touch", "mkdir"):
+            vals = flagged(args, ("-n", "-s", "--size", "-m", "--mode", "-o", "--owner", "-g", "--group", "-d", "--date", "-r", "--reference"))
+            if cmd in ("chmod", "chown", "chgrp") and vals: vals = vals[1:]
+            for a in vals: add(a, local_vars)
+            continue
+        if re.fullmatch(r"python[\d.]*", cmd):
+            has_code = False
+            for j, a in enumerate(args):
+                code = None
+                if a == "-c" and j + 1 < len(args): code = args[j + 1]
+                elif a.startswith("-c") and len(a) > 2: code = a[2:]
+                if code is not None:
+                    has_code = True
+                    for p in _py_write_targets(code, cwd_, home):
+                        if p not in seen: seen.add(p); out.append(p)
+                    break
+            if not has_code:
+                scripts = list(heres0)
+                if sep_before == "|":
+                    t = _literal_producer_text(cur_prev)
+                    if t: scripts.append(t)
+                reads_stdin = "-" in args or not any(not x.startswith("-") for x in args)
+                if reads_stdin:
+                    for sc in scripts:
+                        for p in _py_write_targets(sc, cwd_, home):
+                            if p not in seen: seen.add(p); out.append(p)
+            continue
+        # 未知 shell 带 -c：按脚本保守解包（常见命令自己的 -c 另有含义，不按 shell 认）
+        if cmd not in _NON_SHELL_C:
+            script = _shell_c_script_arg(args)
+            if script is not None:
+                for p in shell_write_targets(script, cwd_, home, _depth + 1):
+                    if p not in seen: seen.add(p); out.append(p)
+    return out
 
 _SHELL_BREAK = (";", "&&", "||", "|", "|&", "&", "(", ")")
 

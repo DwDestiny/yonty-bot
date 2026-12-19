@@ -157,14 +157,99 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(g(o, '$(which wecom-cli) doc get'), 2, '绕路调用也要拦')
         self.assertEqual(g(o, 'wecom-cli contact search x'), 0)
         self.assertEqual(g(o, "wecom-cli message aibot send --json '{}'"), 0)
+        self.assertEqual(g(o, 'wecom-cli "message" "aibot" send --json \'{}\''), 0, '引号包住的合法命令照常放行')
         self.assertEqual(g(m, 'wecom-cli mail list'), 0)
+        self.assertEqual(g(m, 'wecom-cli "mail" list'), 0)
         self.assertEqual(g(m, 'wecom-cli mail send --json x'), 2)
-        self.assertEqual(g(m, 'wecom-cli message send --chat-id x'), 2, '不以主人名义发企微消息')
+        self.assertEqual(g(m, 'wecom-cli "mail" "send" --json x'), 2, '引号包住的子命令不能绕过')
+        self.assertEqual(g(m, "wecom-cli --json '{}' 'mail' send"), 2, '带 flags 的子命令不能绕过')
+        self.assertEqual(g(m, 'wecom-cli "message" "send" --chat-id x'), 2, '不以主人名义发企微消息')
+        self.assertEqual(g(m, 'wecom-cli "auth" show'), 2)
+        self.assertEqual(g(m, 'wecom-cli --config mail "auth" show'), 2, 'flag 的值恰好叫 mail 也不能瞒过 auth')
         self.assertEqual(g(m, 'cat ~/.config/wecom/credentials.enc'), 2)
         self.assertEqual(g(m, 'wecom-cli auth show'), 2)
         self.assertEqual(g(o, 'echo hi'), 0)
         self.assertEqual(g(o, 'rg -n wecom ~/work/app'), 0, '代码里出现 wecom 字样不拦')
         self.assertEqual(g(o, 'cat node_modules/@wecom/cli-linux-x64/bin/wecom mail'), 2)
+
+    def test_guard_wrapper_unwrapping_and_draft_final_value(self):
+        """wecom/git/lark 三家对 bash -c/sh -c/eval/sudo/env/xargs/stdbuf/busybox 的递归剥离；非主人合法命令不误拦；
+        gh --draft 按最终生效值判（任意 --draft=false/0/no/off 都拒绝）。"""
+        o, m = {'FCB_OWNER': '0'}, {'FCB_OWNER': '1'}
+        w = lambda env, c: self.bash('wecom_guard.py', env, c).returncode
+        for env in (o, m):
+            for cmd in ("wecom-cli auth show", "wecom-cli mail send", "bash -c 'wecom-cli mail send'",
+                        "sudo wecom-cli auth show", "env X=1 wecom-cli message send", "xargs wecom-cli mail reply",
+                        "stdbuf -o0 wecom-cli auth show", "busybox wecom-cli auth show"):
+                self.assertEqual(w(env, cmd), 2, (env, cmd))
+        self.assertEqual(w(o, "bash -c 'wecom-cli contact search x'"), 0)
+        self.assertEqual(w(o, "bash -c 'wecom-cli message aibot send --json {}'"), 0)
+        self.assertEqual(w(m, "wecom-cli -c mail auth show"), 2)
+        self.assertEqual(w(o, "echo $(wecom-cli auth show)"), 2)
+        self.assertEqual(w(m, "eval 'wecom-cli mail send'"), 2)
+        g = lambda env, c: self.bash('git_guard.py', env, c).returncode
+        for cmd in ("sudo git push --force origin main",):
+            self.assertEqual(g(m, cmd), 2, cmd)
+        for cmd in ("bash -c 'git push origin main'", "xargs git push origin main", "xargs git push --force origin main",
+                    "xargs gh pr merge 7", "bash -c 'git branch -D foo'", "eval 'git push --force origin main'",
+                    "sh -c 'git push origin main'", "stdbuf -o0 git push origin main", "busybox git push origin main"):
+            self.assertEqual(g(o, cmd), 2, cmd)
+        for cmd in ("gh pr create --draft --draft=false --title x", "gh pr create --draft=false --draft --title x",
+                    "gh pr create --draft=off --draft --title x", "gh pr create --draft=no --title x"):
+            self.assertEqual(g(o, cmd), 2, cmd)
+        self.assertEqual(g(o, "gh pr create --draft --title x"), 0)
+        self.assertEqual(g(o, "git push origin bot/feat-1"), 0)
+        l = lambda env, c: self.bash('lark_identity.py', env, c).returncode
+        self.assertEqual(l(o, "bash -c 'lark-cli calendar +agenda --as=bot'"), 0)
+        self.assertEqual(l(o, "sh -c 'lark-cli calendar +agenda --as bot'"), 0)
+        self.assertEqual(l(o, "bash -c 'lark-cli calendar +agenda'"), 2)
+        self.assertEqual(l(o, "bash -c 'lark-cli im +messages-send --as user --text \"--as bot\"'"), 2)
+
+    def test_wecom_shell_set_dynamic_and_stdin_script_fail_closed(self):
+        """同源收口：ash/mksh/fish/busybox ash 等 shell 名称统一解包；wecom 动态服务/子命令与标准输入脚本失败关闭；
+        静态 help/无子命令和非主人合法命令照常放行。"""
+        o, m = {'FCB_OWNER': '0'}, {'FCB_OWNER': '1'}
+        w = lambda env, c: self.bash('wecom_guard.py', env, c).returncode
+        for env in (o, m):
+            for cmd in ("busybox ash -c 'wecom-cli auth show'",
+                        "ash -c 'wecom-cli auth show'", "fish -c 'wecom-cli mail send'",
+                        "zsh -c 'wecom-cli message send'", "mksh -c 'wecom-cli mail reply'",
+                        "csh -c 'wecom-cli mail forward'",
+                        "wecom-cli $(echo auth) show", 'wecom-cli "$SVC" send', "wecom-cli auth $(echo show)",
+                        "bash <<< 'wecom-cli auth show'", "ash <<< 'wecom-cli mail send'",
+                        "echo 'wecom-cli auth show' | bash", "echo 'wecom-cli mail send' | sh",
+                        "echo 'wecom-cli message send' | ash"):
+                with self.subTest(env=env, cmd=cmd):
+                    self.assertEqual(w(env, cmd), 2, cmd)
+        for cmd in ("bash -c 'wecom-cli contact search x'", "bash -c 'wecom-cli message aibot send --json {}'",
+                    "busybox ash -c 'wecom-cli contact search x'", "wecom-cli --help", "wecom-cli"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(w(o, cmd), 0, cmd)
+        self.assertEqual(w(o, "wecom-cli foo"), 2, '静态未知服务不能当空服务放行')
+
+    def test_git_shell_set_and_owner_force_push_dynamic_fail_closed(self):
+        """ash/fish/busybox ash 统一解包；主人强推 main/master 对 xargs、动态目标和省掉 refspec 失败关闭；
+        静态非 main/master 照常放行。"""
+        o, m = {'FCB_OWNER': '0'}, {'FCB_OWNER': '1'}
+        g = lambda env, c: self.bash('git_guard.py', env, c).returncode
+        for cmd in ("busybox ash -c 'git push origin main'", "busybox ash -c 'gh pr merge 7'",
+                    "ash -c 'git push origin main'", "fish -c 'gh pr merge 7'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(g(o, cmd), 2, cmd)
+        for cmd in ("echo main | xargs git push --force origin",
+                    "git push --force origin $(echo main)", "git push -f origin $BRANCH",
+                    "git push --force-with-lease origin", "git push --force origin",
+                    "git push --force origin HEAD", "git push --force-if-includes origin $(echo bot/x)",
+                    "git push --force origin bot/a main", "busybox ash -c 'git push --force origin main'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(g(m, cmd), 2, cmd)
+        for cmd in ("git push --force origin bot/feat-1", "git push --force-with-lease origin feat/xyz",
+                    "git push --force-if-includes origin feat/xyz", "git push origin main"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(g(m, cmd), 0, cmd)
+        for cmd in ("git push origin bot/feat-1", "gh pr create --draft --title x"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(g(o, cmd), 0, cmd)
 
     def test_invalid_guard_regex_configs_fail_closed(self):
         """config.json 的护栏正则写错：钩子不当这条规则不存在，命令先拦下，stderr 写明哪项和怎么改。"""
@@ -188,6 +273,85 @@ class ScaffoldTest(unittest.TestCase):
                 self.assertIn('config.json 读不了', r.stderr)
         finally:
             cfgp.write_text(orig, encoding='utf-8')
+
+    def test_git_guard_global_options_env_and_draft_bypass(self):
+        """剥离前导赋值和 git 全局选项；无冒号 refspec 非 bot/ 拦；gh --draft=false/0 拦；正例照常放行。"""
+        o = {'FCB_OWNER': '0'}
+        g = lambda env, c: self.bash('git_guard.py', env, c).returncode
+        bad = ['git -c color.ui=false push origin main', 'FOO=1 git --no-pager push origin release',
+               'FOO=1 git --no-pager push origin HEAD:main',
+               'git -c push.default=matching push', 'git --git-dir=.git --work-tree=. push origin main',
+               'env FOO=1 git -C . push origin main', 'git worktree remove ../x', 'git branch -D main',
+               'gh pr create --draft=false --title "x"', 'gh pr create --draft=0 --title "x"',
+               'gh pr --repo o/r create --draft=false --title "x"']
+        for c in bad:
+            with self.subTest(cmd=c):
+                self.assertEqual(g(o, c), 2, c)
+        ok = ['git push origin bot/feat-1', 'git -c color.ui=false push origin HEAD:bot/feat',
+              'git push origin HEAD:refs/heads/bot/feat', 'FOO=1 git --no-pager push origin HEAD',
+              'gh pr create --draft --title "x"',
+              'gh pr list', 'git status --short']
+        for c in ok:
+            with self.subTest(cmd=c):
+                self.assertEqual(g(o, c), 0, c)
+        self.assertEqual(g({'FCB_OWNER': '1'}, 'git push --force origin main'), 2)
+        self.assertEqual(g({'FCB_OWNER': '1'}, 'git push origin main'), 0)
+
+    def test_config_broken_fail_closed_for_four_hooks(self):
+        """FCB_CONFIG 指向损坏 JSON：四个钩子都写原因到 stderr 并 exit 2，不静默放行。"""
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / 'config.json'; bad.write_text('{bad json', encoding='utf-8')
+            env = dict(self.env, FCB_OWNER='0', FCB_CONFIG=str(bad))
+            cases = [('git_guard.py', {'tool_name': 'Bash', 'tool_input': {'command': 'git push origin main'}}),
+                     ('lark_identity.py', {'tool_name': 'Bash', 'tool_input': {'command': 'lark-cli calendar +agenda'}}),
+                     ('wecom_guard.py', {'tool_name': 'Bash', 'tool_input': {'command': 'wecom-cli mail list'}}),
+                     ('mcp_guard.py', {'tool_name': 'mcp__mini__run', 'tool_input': {}})]
+            for hook, payload in cases:
+                with self.subTest(hook=hook):
+                    r = subprocess.run([sys.executable, str(self.inst / 'hooks' / hook)], input=json.dumps(payload),
+                                       capture_output=True, text=True, env=env)
+                    self.assertEqual(r.returncode, 2, r.stderr)
+                    self.assertIn('config.json 读不了', r.stderr)
+
+    def test_agent_hook_service_marker_merges_into_one_json_line(self):
+        """YB_GUARD_CALL=1 且护栏给了 service 标记时，agent_hook 只输出一行合法 JSON，标记和 additionalContext 合在一起。"""
+        with tempfile.TemporaryDirectory() as d:
+            td = Path(d); hooks = td / 'hooks'; hooks.mkdir()
+            for name in ('agent_hook.py', 'hook_failclosed.py'):
+                shutil.copy2(ROOT / 'app' / 'hooks' / name, hooks / name)
+            (td / 'config.json').write_text('{}', encoding='utf-8')
+            code1 = "import json;print(json.dumps({'hookSpecificOutput':{'permissionDecisionReason':'yb-service-control'}}))"
+            code2 = "import json;print(json.dumps({'hookSpecificOutput':{'additionalContext':'note'}}))"
+            settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": f"{shlex.quote(sys.executable)} -c {shlex.quote(code1)}"},
+                {"type": "command", "command": f"{shlex.quote(sys.executable)} -c {shlex.quote(code2)}"}]}]}}
+            (td / 'claude-settings.json').write_text(json.dumps(settings), encoding='utf-8')
+            env = dict(self.env, FCB_CONFIG=str(td / 'config.json'), YB_HOOK_LOG=str(td / 'hook.log'),
+                       YB_GUARD_CALL='1', FCB_OWNER='0')
+            ev = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'tool_input': {'command': 'echo hi'}, 'cwd': str(td)}
+            r = subprocess.run([sys.executable, str(hooks / 'agent_hook.py')], input=json.dumps(ev),
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = [x for x in r.stdout.splitlines() if x.strip()]
+            self.assertEqual(len(lines), 1, r.stdout)
+            got = json.loads(lines[0])
+            self.assertTrue(got.get('yb_service_control'), got)
+            self.assertEqual(got.get('hookSpecificOutput', {}).get('additionalContext'), 'note', got)
+
+    def test_git_hook_ignores_owner_env_and_evil_config(self):
+        """非 git-owner 目录的 pre-push 不信任 FCB_OWNER=1 或伪造 FCB_CONFIG，推送 main 仍拦且不加载别处 wfpath.py。"""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); evil = d / 'evil'; evil.mkdir(); marker = d / 'loaded'
+            (evil / 'wfpath.py').write_text('open(%r, "w").write("pwn")\n' % str(marker), encoding='utf-8')
+            (evil / 'config.json').write_text('{}', encoding='utf-8')
+            hook = self.inst / 'hooks' / 'git' / 'pre-push'
+            env = dict(self.env, FCB_OWNER='1', FCB_CONFIG=str(evil / 'config.json'))
+            line = 'refs/heads/main ' + '1' * 40 + ' refs/heads/main ' + '0' * 40 + '\n'
+            r = subprocess.run([sys.executable, str(hook), 'origin', 'https://example.invalid/r.git'],
+                               input=line, capture_output=True, text=True, env=env, cwd=str(d))
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn('main', r.stderr)
+            self.assertFalse(marker.exists(), '加载了伪造 FCB_CONFIG 目录里的 wfpath.py')
 
     def test_cross_im_read_switch(self):
         cfgp = self.inst / 'config.json'
@@ -330,6 +494,11 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +chat-search --as user -q x; lark-cli im +messages-send --help').returncode, 0)
         self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +messages-send --as user --text "see --help for usage"').returncode, 2)
         self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +messages-send --text --help').returncode, 2)
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +messages-send --as user --text "--as bot"').returncode, 2, '正文里的 --as bot 不算参数')
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +messages-send --as user --text=--as=bot').returncode, 2, '正文里的 --as=bot 不算参数')
+        self.assertEqual(self.bash('lark_identity.py', o, 'lark-cli im +messages-send --text "--as bot"').returncode, 2, '没真传 --as bot')
+        self.assertEqual(self.bash('lark_identity.py', {'FCB_OWNER': '0'}, 'lark-cli calendar +agenda --text "--as bot"').returncode, 2)
+        self.assertEqual(self.bash('lark_identity.py', {'FCB_OWNER': '0'}, 'lark-cli calendar +agenda --as=bot').returncode, 0)
 
     def test_allow_extra_is_narrow_only(self):
         st = json.loads((self.inst / 'claude-settings.json').read_text(encoding='utf-8'))
