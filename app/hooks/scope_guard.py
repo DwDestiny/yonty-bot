@@ -1105,6 +1105,36 @@ def _command_local_cwds(words, bases, home, st=None):
             elif x.startswith("--chdir="): move(x.split("=", 1)[1])
             elif x.startswith("-C") and len(x) > 2: move(x[2:])
     return _uniq_paths(out)
+def _protected_write_hit(hits, p):
+    """Bash 写/删/改落到实例受保护路径或工作流 skill 根：实例目录除 _tmp、主人私聊守则、工作区外的路径
+    （含 hooks/、claude-settings.json、config.json、state/）一律拦；工作流 skill 根一律拦。"""
+    inst = hits.get("_instance_root") or ""
+    if not inst or not p: return
+    cfg = hits.get("_cfg")
+    cfg = cfg if isinstance(cfg, dict) else {}
+    ri = _real(inst)
+    if p == ri or p.startswith(ri.rstrip(os.sep) + os.sep):
+        tmp = os.path.join(ri, "_tmp")
+        if p == tmp or p.startswith(tmp + os.sep): return
+        rules = cfg.get("rules_file", "rules.md")
+        if not isinstance(rules, str) or not rules.strip(): rules = "rules.md"
+        rp = os.path.expanduser(rules)
+        if not os.path.isabs(rp): rp = os.path.join(ri, rp)
+        if hits.get("_private_owner") and p == _real(rp): return
+        wd = cfg.get("workdir")
+        if isinstance(wd, str) and wd.strip():
+            wp = os.path.expanduser(wd)
+            if not os.path.isabs(wp): wp = os.path.join(ri, wp)
+            wp = _real(wp)
+            if wp != ri and (p == wp or p.startswith(wp + os.sep)): return
+        hits["instance_path"] = True
+        return
+    try: roots = workflow_roots(cfg, inst)
+    except Exception:
+        hits["instance_path"] = True
+        roots = ()
+    if any(under(p, r) for r in roots): hits["instance_path"] = True
+
 def _mark_resolved(hits, p, home, target, read=True, collect=True, instance_ok=False, boundary_only=False):
     # 读落点落在凭据里才拦；写只多拦自己这次 Claude 会话的输出（只读放行），别的凭据目录写的和主线一样放行。
     if read:
@@ -1129,10 +1159,10 @@ def _mark_resolved(hits, p, home, target, read=True, collect=True, instance_ok=F
                     if len(rp) >= 256: hits["read_failed"] = True
                     else: rp.add(p)
         if in_cred_dir(p, home, read=True): hits["credentials"] = True
-    elif in_cred_dir(p, home, read=False):
-        hits["credentials"] = True
-    elif _own_claude_output(p, home):
-        hits["claude_output_write"] = True
+    else:
+        _protected_write_hit(hits, p)
+        if in_cred_dir(p, home, read=False): hits["credentials"] = True
+        elif _own_claude_output(p, home): hits["claude_output_write"] = True
     if target and p == target: hits["instance_config"] = True
 def _mark_path_word(hits, w, cwds, home, target, rx, st=None, read=True, collect=True, instance_ok=False, boundary_only=False):
     values = _expand_shell_word(w, st, home) if st is not None else [str(w or "")]
@@ -1172,7 +1202,7 @@ def _in_claude_projects(p, home):
     root = _real(os.path.join(home, ".claude", "projects"))
     q = _real(str(p or ""))
     return bool(root) and (q == root or q.startswith(root.rstrip(os.sep) + os.sep))
-def _mark_write_path_word(hits, w, cwds, home, st=None):
+def _mark_write_path_word(hits, w, cwds, home, st=None, follow_links=True):
     values = _expand_shell_word(w, st, home) if st is not None else [str(w or "")]
     if values is None: values = [str(w or "")]
     for value in values:
@@ -1180,7 +1210,8 @@ def _mark_write_path_word(hits, w, cwds, home, st=None):
             s = _shell_path_text(expanded, home)
             if not s or s == "-": continue
             for base in cwds:
-                p = _resolve_shell_path(s, base, home, need_sep=False, links=(st or {}).get("links"))
+                p = _resolve_shell_path(s, base, home, need_sep=False, links=(st or {}).get("links") if follow_links else None)
+                if p: _protected_write_hit(hits, p)
                 if p and in_cred_dir(p, home, read=False): hits["credentials"] = True
                 if p and _own_claude_output(p, home): hits["claude_output_write"] = True
 def _write_option_value(cmdword, args, i):
@@ -1209,10 +1240,11 @@ def _mark_command_write_targets(hits, cmdword, args, cwds, home, st=None):
         for w in args:
             if str(w).startswith("of="): _mark_write_path_word(hits, str(w).split("=", 1)[1], cwds, home, st)
         return
+    follow = cmdword != "ln"
     for i, w in enumerate(args):
         v = _write_option_value(cmdword, args, i)
-        if v: _mark_write_path_word(hits, v, cwds, home, st)
-    for w in _positional_write_words(cmdword, args): _mark_write_path_word(hits, w, cwds, home, st)
+        if v: _mark_write_path_word(hits, v, cwds, home, st, follow_links=follow)
+    for w in _positional_write_words(cmdword, args): _mark_write_path_word(hits, w, cwds, home, st, follow_links=follow)
 def _mark_literal_path(hits, s, cwds, home, target, rx, read=True):
     s = str(s or "")
     if not s or "\0" in s or len(s) > 4096: return
@@ -2280,7 +2312,7 @@ def _text_instance_private(text, inst, target):
             if first == "releases": parts = parts[1:] if parts else []
             if not parts or parts[0] not in ("docs-agent", "workflows"): hit = True
     return conf, hit
-def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None, instance_root=""):
+def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None, instance_root="", cfg=None, private_owner=False):
     home, names = _cred_home(), _cred_home_names()
     rx, text = _cred_rx(home, names), str(cmd or "")
     target = _real(instance_config) if instance_config else ""
@@ -2297,7 +2329,8 @@ def _shell_read_path_hits(cmd, cwd, instance_config="", read_ok=None, instance_r
                 "instance_path": ip, "claude_output_write": False, "read_paths": [], "read_failed": True}
     hits = {"credentials": False, "instance_config": False, "instance_path": False, "claude_output_write": False,
             "classify": bool(coarse), "sightings": 0, "unclassified": False, "exc": set(), "read_paths": set(),
-            "read_failed": False, "_instance_root": inst}
+            "read_failed": False, "_instance_root": inst, "_cfg": cfg if isinstance(cfg, dict) else {},
+            "_private_owner": bool(private_owner)}
     if read_ok is not None: hits["read_ok"] = read_ok
     try:
         st = _cwd_state(cwd)
@@ -3408,7 +3441,8 @@ def instance_policy():
         read_ok = None
         if shell_read_boundary_on():
             read_ok = _shell_read_ignored(sc, cwd, cfg, inst)   # 最终会被忽略的路径不占 256 个 read_paths 名额，和拒绝时同一份判法
-        shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"), read_ok=read_ok, instance_root=inst)
+        shell_hits = _shell_read_path_hits(str(judge.get("command") or ""), cwd, instance_config=os.path.join(inst, "config.json"), read_ok=read_ok, instance_root=inst,
+                                           cfg=cfg, private_owner=os.environ.get("FCB_PRIVATE") == "1")
         if shell_hits["credentials"]: block(tr("scope.cred_bash"))
         if shell_hits["instance_config"] or shell_hits.get("instance_path") or shell_hits.get("claude_output_write"): block(tr("scope.instance_path"))
     if not paths: return shell_hits

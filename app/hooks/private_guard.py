@@ -58,6 +58,18 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             sys.stderr.write(T('机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)
 
+# 非沙箱 Bash 写到实例受保护路径或工作流 skill：跟结构化写入同一条红线（守则只主人私聊可改，_tmp 和工作区照常）
+if inst and tool == "Bash":
+    wt = wfpath.shell_write_targets(str(ti.get("command") or ""), data.get("cwd") or os.getcwd(), HOME)
+    for target in wt:
+        why = wfpath.instance_write_forbidden(target, inst, full, PRIVATE)
+        if why == "workflow":
+            sys.stderr.write(T('机器人红线：工作流 skill 只能主人在终端里改，被拦了不要绕路。\n'))
+            sys.exit(2)
+        if why == "instance":
+            sys.stderr.write(T('机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n'))
+            sys.exit(2)
+
 # 用户自己的工作流 skill（实例缺省和各项目自己设的）会进成员和任务的提示词：机器人会话谁都不能改，跟角色文件一样，要改主人在终端里改
 if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
     projects, broken = {}, ""
@@ -80,8 +92,9 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
     fp = wfpath.real_or_literal(os.path.expanduser(str(ti.get("file_path") or ti.get("notebook_path") or "")))
     for wf in vals:
         if not wf or wf in ("无", "默认", "内置", "版本负责人"): continue
-        w = wfpath.absolute(wf, inst or os.sep)   # 老数据里的相对路径按实例目录解释，跟钩子进程的 cwd 无关；保护范围不做 realpath
+        w = wfpath.absolute(wf, inst or os.sep)   # 老数据里的相对路径按实例目录解释，跟钩子进程的 cwd 无关
         w = os.path.dirname(w) if w.endswith(".md") else w
+        w = os.path.realpath(w)   # 比较前归一真实路径，防软链或 .. 绕过
         if fp == w or fp.startswith(w + os.sep):
             sys.stderr.write(T('机器人红线：工作流 skill 只能主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)

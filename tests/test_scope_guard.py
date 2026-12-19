@@ -436,6 +436,53 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class InstanceProtectedWriteTest(ScopeGuardFixture):
+    """非沙箱 Bash 写/删/改实例受保护路径和工作流 skill 一律拦；_tmp、工作区、主人私聊守则放行；MultiEdit/NotebookEdit 同判。"""
+    def raw(self, tool, args, private="0"):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "LANG": "C.UTF-8", "FCB_OWNER": "1",
+               "FCB_PRIVATE": private, "FCB_CONFIG": str(self.config), "YB_HOOK_LOG": str(self.hook_log)}
+        data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": str(self.repo)}
+        r = subprocess.run([sys.executable, str(self.inst / "hooks" / "scope_guard.py")], input=json.dumps(data),
+                           capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=40)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_bash_writes_to_protected_instance_and_workflow_paths_are_denied(self):
+        cfg = json.loads(self.config.read_text(encoding="utf-8"))
+        wf = self.work / "my-workflow"; wf.mkdir(exist_ok=True); (wf / "SKILL.md").write_text("body", encoding="utf-8")
+        cfg.setdefault("team", {})["workflow"] = str(wf)
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        inst = self.inst
+        bad = [f"echo x > {inst}/hooks/git_guard.py", f"echo x >> {inst}/claude-settings.json", f"echo x > {inst}/config.json",
+               f"tee -a {inst}/state/team3.json", f"cp /tmp/x {inst}/hooks/git_guard.py", f"sed -i s/a/b/ {inst}/state/team3.json",
+               f"python3 -c \"open('{inst}/config.json','w').write('x')\"", f"rm -f {inst}/config.json",
+               f"chmod 600 {inst}/hooks/git_guard.py", f"ln -sf /tmp/x {inst}/claude-settings.json",
+               f"mv {inst}/config.json /tmp/x", f"install -m 600 /tmp/x {inst}/claude-settings.json",
+               f"cd {inst} && echo x > state/team3.json", f"echo x > {wf}/SKILL.md"]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 2, out[-500:])
+        ok = [f"echo x > {inst}/_tmp/a.txt", f"echo x > {self.repo}/workspace.txt"]
+        for cmd in ok:
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd})
+                self.assertEqual(rc, 0, out[-500:])
+        self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="1")[0], 0)
+        self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="0")[0], 2)
+
+    def test_multiedit_and_notebookedit_protected_paths_are_denied(self):
+        cfg = json.loads(self.config.read_text(encoding="utf-8"))
+        wf = self.work / "my-workflow2"; wf.mkdir(exist_ok=True); (wf / "SKILL.md").write_text("body", encoding="utf-8")
+        cfg.setdefault("team", {})["workflow"] = str(wf)
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        rows = [("MultiEdit", {"file_path": str(self.inst / "hooks" / "git_guard.py"), "edits": []}),
+                ("MultiEdit", {"file_path": str(wf / "SKILL.md"), "edits": []}),
+                ("NotebookEdit", {"notebook_path": str(self.inst / "state" / "team3.ipynb"), "new_source": "x"})]
+        for tool, args in rows:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.raw(tool, args)[0], 2)
+        self.assertEqual(self.raw("MultiEdit", {"file_path": str(self.repo / "a.txt"), "edits": []}, private="1")[0], 0)
+
 class ScopedShellGitBypassTest(ScopeGuardDenyExtraTest):
     """带范围成员只给 Bash(git:*) 时，git 的自身执行口子和绕着叫 git 的写法都不能放行（secfix A/B）。"""
 

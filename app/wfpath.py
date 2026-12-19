@@ -227,7 +227,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import errno, importlib.util, os, re, secrets, shlex, stat, unicodedata
+import errno, importlib.util, json, os, re, secrets, shlex, stat, unicodedata
 
 MAX_BYTES = 256 * 1024   # 工作流正文最多读多少；超过按不能用处理
 
@@ -1395,6 +1395,400 @@ def _rx_hit(p, text):
 
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")   # 写入类工具（别家的写入进护栏前都归一成这几个名字）
 PATH_KEYS = ("file_path", "path", "notebook_path")
+
+
+def workflow_skill_roots(cfg, inst):
+    """实例和各项目配置的工作流 skill 根（写保护用）：相对路径按实例目录解释；内置/特殊名字不产生文件根。
+    projects.json 在却读不了或形状不对时抛 ValueError，调用方按写保护失败关闭处理。"""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    vals = []
+    team = cfg.get("team")
+    if isinstance(team, dict): vals.append(team.get("workflow"))
+    pj = os.path.join(str(inst or ""), "state", "projects.json")
+    if inst and os.path.isfile(pj):
+        try:
+            with open(pj, encoding="utf-8") as f: projects = json.load(f)
+        except Exception as e:
+            raise ValueError("projects.json is unreadable") from e
+        if not isinstance(projects, dict): raise ValueError("projects.json is not an object")
+        for row in projects.values():
+            if isinstance(row, dict): vals.append(row.get("workflow"))
+    specials = _i18n().tr(cfg_lang(cfg), "scope.workflow_specials").split("|")
+    out = []
+    for v in vals:
+        try: wf = workflow_text(v)
+        except ShapeError as e: raise ValueError(str(e)) from e
+        if not wf or wf in specials: continue
+        w = os.path.expanduser(wf)
+        if not os.path.isabs(w): w = os.path.join(str(inst), w)
+        w = os.path.normpath(w)
+        out.append(os.path.dirname(w) if w.endswith(".md") else w)
+    return out
+
+
+def instance_write_forbidden(target, inst, cfg, private_owner=False):
+    """真实路径 target 写进实例受保护范围的原因码："instance"（实例目录里除 _tmp、主人私聊守则、工作区外的路径，
+    含 hooks/、claude-settings.json、config.json、state/）、"workflow"（已登记的工作流 skill 根）；能写返回空串。"""
+    if not inst or not target: return ""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    ri = real_or_literal(inst)
+    p = real_or_literal(target)
+    if p == ri or p.startswith(ri.rstrip(os.sep) + os.sep):
+        tmp = os.path.join(ri, "_tmp")
+        if p == tmp or p.startswith(tmp + os.sep): return ""
+        rules = cfg.get("rules_file", "rules.md")
+        if not isinstance(rules, str) or not rules.strip(): rules = "rules.md"
+        rp = os.path.expanduser(rules)
+        if not os.path.isabs(rp): rp = os.path.join(ri, rp)
+        if private_owner and p == real_or_literal(rp): return ""
+        wd = cfg.get("workdir")
+        if isinstance(wd, str) and wd.strip():
+            wp = os.path.expanduser(wd)
+            if not os.path.isabs(wp): wp = os.path.join(ri, wp)
+            wp = real_or_literal(wp)
+            if wp != ri and (p == wp or p.startswith(wp + os.sep)): return ""
+        return "instance"
+    for w in workflow_skill_roots(cfg, inst):
+        rw = real_or_literal(w)
+        if p == rw or p.startswith(rw.rstrip(os.sep) + os.sep): return "workflow"
+    return ""
+
+
+_PY_WRITE_ATTRS = frozenset(("write_text", "write_bytes", "unlink", "touch", "mkdir", "rmdir"))
+_PY_WRITE_FUNCS = frozenset(("remove", "unlink", "rmdir", "mkdir", "makedirs", "removedirs", "truncate", "touch"))
+
+
+def _py_static_value(node, home, cwd, local):
+    import ast
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        v = node.value
+        if v == "~": v = home
+        elif v.startswith("~/"): v = os.path.join(home, v[2:].lstrip("/"))
+        return v
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for x in node.values:
+            if isinstance(x, ast.FormattedValue):
+                v = _py_static_value(x.value, home, cwd, local)
+                if v is None: return None
+                parts.append(v)
+            elif isinstance(x, ast.Constant) and isinstance(x.value, str): parts.append(x.value)
+            else: return None
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+        a = _py_static_value(node.left, home, cwd, local)
+        b = _py_static_value(node.right, home, cwd, local)
+        if a is None or b is None: return None
+        return os.path.join(a, b) if isinstance(node.op, ast.Div) else a + b
+    if isinstance(node, ast.Subscript):
+        if isinstance(node.value, ast.Attribute) and isinstance(node.value.value, ast.Name) and node.value.value.id == "os" and node.value.attr == "environ":
+            key = _py_static_value(node.slice, home, cwd, local)
+            if key == "HOME": return home
+        return None
+    if isinstance(node, ast.Call):
+        f = node.func
+        name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+        owner = getattr(f, "value", None)
+        if name == "expanduser" and node.args:
+            v = _py_static_value(node.args[0], home, cwd, local)
+            if v is None and owner is not None: v = _py_static_value(owner, home, cwd, local)
+            if v is None: return None
+            if v == "~": return home
+            if v.startswith("~/"): return os.path.join(home, v[2:].lstrip("/"))
+            return v
+        if name in ("Path", "PurePath") and node.args:
+            return _py_static_value(node.args[0], home, cwd, local)
+        if name == "home" and isinstance(owner, ast.Name) and owner.id == "Path":
+            return home
+        if name.endswith("home") and isinstance(owner, ast.Attribute) and owner.attr == "home":
+            return home
+        if name == "join" and node.args:
+            vals = [_py_static_value(x, home, cwd, local) for x in node.args]
+            if any(v is None for v in vals): return None
+            return os.path.join(*vals)
+    return None
+
+
+def _py_write_targets(code, cwd, home):
+    """python -c 代码里会写/删/改的路径（字符串能静态定出来的）。语法不对抛 ValueError，调用方按拦下处理。"""
+    import ast
+    try: tree = ast.parse(str(code or ""))
+    except (SyntaxError, ValueError) as e: raise ValueError("python -c code is not parseable") from e
+    local = [cwd]
+    out = []
+
+    def resolve(v):
+        if v is None: return None
+        if not os.path.isabs(v):
+            for base in local: out.append(real_or_literal(os.path.join(base, v)))
+        else: out.append(real_or_literal(v))
+
+    class V(ast.NodeVisitor):
+        def visit_Call(self, node):
+            f = node.func
+            name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+            owner = getattr(f, "value", None)
+            args = [x for x in node.args]
+            if name == "chdir" and args:
+                v = _py_static_value(args[0], home, cwd, local)
+                if v is not None:
+                    local[:] = [real_or_literal(v if os.path.isabs(v) else os.path.join(local[0], v))]
+            elif name == "open" and args:
+                mode = _py_static_value(args[1], home, cwd, local) if len(args) > 1 else "r"
+                if isinstance(mode, str) and any(ch in mode for ch in "wax+"):
+                    resolve(_py_static_value(args[0], home, cwd, local))
+            elif name in _PY_WRITE_ATTRS and owner is not None:
+                resolve(_py_static_value(owner, home, cwd, local))
+            elif name in _PY_WRITE_FUNCS and args:
+                resolve(_py_static_value(args[0], home, cwd, local))
+            elif name in ("rename", "replace", "move") and len(args) >= 2:
+                resolve(_py_static_value(args[0], home, cwd, local))
+                resolve(_py_static_value(args[1], home, cwd, local))
+            elif name in ("copy", "copy2", "copyfile", "copyfileobj") and len(args) >= 2:
+                resolve(_py_static_value(args[1], home, cwd, local))
+            self.generic_visit(node)
+
+    V().visit(tree)
+    return out
+
+
+def _shell_tokens_for_writes(text):
+    """写目标扫描用的 shell 词法：引号/转义按 POSIX 规则去掉，操作符和重定向分隔成词；引号没闭合抛 ValueError。"""
+    text = str(text or "").replace("\r\n", "\n")
+    buf, quote, esc = [], "", False
+    for ch in text:
+        if esc:
+            buf.append(ch); esc = False; continue
+        if ch == "\\" and quote != "'":
+            buf.append(ch); esc = True; continue
+        if quote:
+            buf.append(ch)
+            if ch == quote: quote = ""
+            continue
+        if ch in ("'", '"'):
+            quote = ch; buf.append(ch); continue
+        if ch == "\n": buf.append(" ; "); continue
+        buf.append(ch)
+    if quote: raise ValueError("unclosed quote")
+    lex = shlex.shlex("".join(buf), posix=True, punctuation_chars=";&|<>()")
+    lex.whitespace_split = True; lex.commenters = ""
+    toks = []
+    for t in lex:
+        if t and set(t) <= set(";&|<>()"):
+            if len(t) > 1 and not set(t) <= set("<>") and t not in ("&&", "||", "|&", ";;", ">>", "<<"):
+                for ch in t: toks.append(ch)
+            else: toks.append(t)
+        else: toks.append(t)
+    return toks
+
+
+def shell_write_targets(cmd, cwd, home=None):
+    """Bash 命令文字里写到/删到/改到的文件目标（绝对真实路径列表，去重）。
+    认重定向 > >> >| &> &>>、tee、cp/mv/ln/install、rm/chmod/chown/truncate/touch/mkdir/sed -i/perl -i、dd of=、python -c 的写入调用，
+    支持前置变量赋值、env/timeout 等包装、cd 跟踪、引号与 $HOME/${HOME}/~ 展开；切不开抛 ValueError（调用方按拦下处理）。"""
+    home = real_or_literal(home or os.path.expanduser("~"))
+    text = cut_heredocs(str(cmd or ""))[0]
+    toks = _shell_tokens_for_writes(text)
+    segs, words, redirs = [], [], []
+    i, n = 0, len(toks)
+    WRITE_OPS = (">", ">>", ">|", "&>", "&>>", "1>", "2>", "1>>", "2>>")
+    READ_OPS = ("<", "<<", "<<-", "<<<", "<&", "<>")
+
+    def flush():
+        nonlocal words, redirs
+        if words or redirs:
+            segs.append((words, redirs))
+        words, redirs = [], []
+
+    while i < n:
+        t = toks[i]
+        if t in (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"):
+            flush(); i += 1; continue
+        if t in WRITE_OPS or (t.endswith(">") and t[:-1].isdigit()) or (t.endswith(">>") and t[:-2].isdigit()):
+            i += 1
+            if i < n and toks[i] not in (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"):
+                redirs.append(toks[i]); i += 1
+            continue
+        if t in ("&>",) or t in READ_OPS or t in ("<", ">", ">>", ">|", "<<", "<<-", "<<<", "<&", ">&"):
+            if t == ">&" or t == "<&" or t == "<>":
+                i += 1
+                if i < n and (toks[i].isdigit() or toks[i] == "-"): i += 1
+                continue
+            i += 1
+            if i < n and toks[i] not in (";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"): i += 1
+            continue
+        # 形如 2>&1 里的 & 组合：>& 已经在上面的 READ_OPS/t == ">&"
+        words.append(t); i += 1
+    flush()
+
+    vars_, cwd_ = {"HOME": home}, cwd or os.getcwd()
+    out, seen = [], set()
+
+    def expand(raw, local_vars, base):
+        s = str(raw or "")
+        s = s.replace("${HOME}", home).replace("$HOME", home)
+        def sub_var(m):
+            k = m.group(1) or m.group(2)
+            if k in local_vars: return str(local_vars[k])
+            return m.group(0)
+        s = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", sub_var, s)
+        if s == "~": s = home
+        elif s.startswith("~/"): s = os.path.join(home, s[2:].lstrip("/"))
+        if not os.path.isabs(s): s = os.path.join(base, s)
+        return real_or_literal(os.path.normpath(s))
+
+    def add(raw, local_vars, base=None):
+        if raw is None: return
+        raw = str(raw)
+        if not raw or raw.startswith("-") and raw != "-": return
+        p = expand(raw, local_vars, cwd_ if base is None else base)
+        if p and p not in seen:
+            seen.add(p); out.append(p)
+
+    def flagged(args, value_opts):
+        """(位置参数列表, 是否结束了选项)。"""
+        vals, end = [], False
+        i = 0
+        while i < len(args):
+            a = str(args[i] or "")
+            if not end and a == "--": end = True; i += 1; continue
+            if not end and a in value_opts:
+                i += 2; continue
+            if not end and a.startswith("--") and "=" in a: i += 1; continue
+            if not end and a.startswith("-") and a != "-": i += 1; continue
+            vals.append(a); i += 1
+        return vals
+
+    for words0, redirs0 in segs:
+        local_vars = dict(vars_)
+        w = [str(x) for x in words0]
+        # 纯赋值段：记下变量
+        only_assign = bool(w)
+        k = 0
+        while k < len(w) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[k]):
+            name, val = w[k].split("=", 1)
+            local_vars[name] = expand(val, local_vars, cwd_) if val else ""
+            k += 1
+        if k == len(w):
+            if only_assign:
+                vars_.update(local_vars)
+            for r in redirs0: add(r, local_vars)
+            continue
+        w = w[k:]
+        # 剥包装命令
+        while w:
+            base = os.path.basename(w[0])
+            if base in ("env", "command", "exec", "nohup", "time", "setsid", "sudo"):
+                w = w[1:]
+                while w and w[0].startswith("-"):
+                    opt = w.pop(0)
+                    if base in ("env", "sudo") and opt in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-g", "-h", "-p") and w: w.pop(0)
+                while w and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]):
+                    name, val = w.pop(0).split("=", 1)
+                    local_vars[name] = expand(val, local_vars, cwd_)
+                continue
+            if base == "timeout":
+                rest = w[1:]
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in ("-k", "-s", "--kill-after", "--signal") and rest: rest.pop(0)
+                if rest: rest.pop(0)
+                w = rest; continue
+            if base == "nice":
+                rest = w[1:]
+                while rest and rest[0].startswith("-"):
+                    opt = rest.pop(0)
+                    if opt in ("-n", "--adjustment") and rest: rest.pop(0)
+                w = rest; continue
+            break
+        # 重定向目标
+        for r in redirs0: add(r, local_vars)
+        if not w: continue
+        cmd = os.path.basename(w[0])
+        args = w[1:]
+        if cmd == "cd":
+            target = next((a for a in args if not a.startswith("-")), None)
+            if target:
+                cwd_ = expand(target, local_vars, cwd_)
+            continue
+        if cmd in ("bash", "sh", "dash", "zsh", "ksh"):
+            for j, a in enumerate(args):
+                if a == "-c" and j + 1 < len(args):
+                    for p in shell_write_targets(args[j + 1], cwd_, home):
+                        if p not in seen: seen.add(p); out.append(p)
+                    break
+                if a.startswith("-") and "c" in a[1:] and not a.startswith("--") and j + 1 < len(args):
+                    for p in shell_write_targets(args[j + 1], cwd_, home):
+                        if p not in seen: seen.add(p); out.append(p)
+                    break
+            continue
+        if cmd == "eval" and args:
+            for p in shell_write_targets(" ".join(args), cwd_, home):
+                if p not in seen: seen.add(p); out.append(p)
+            continue
+        if cmd == "tee":
+            for a in flagged(args, ("--output-error", "-p", "--pread")):
+                add(a, local_vars)
+            continue
+        if cmd in ("cp", "install"):
+            tdir = []
+            for j, a in enumerate(args):
+                if a in ("-t", "--target-directory") and j + 1 < len(args): tdir.append(args[j + 1])
+                elif a.startswith("--target-directory="): tdir.append(a.split("=", 1)[1])
+            for d in tdir: add(d, local_vars)
+            pos = flagged(args, ("-S", "--suffix", "-t", "--target-directory", "-m", "-o", "-g", "--mode", "--owner", "--group"))
+            if pos: add(pos[-1], local_vars)
+            continue
+        if cmd in ("mv", "ln"):
+            tdir = []
+            for j, a in enumerate(args):
+                if a in ("-t", "--target-directory") and j + 1 < len(args): tdir.append(args[j + 1])
+                elif a.startswith("--target-directory="): tdir.append(a.split("=", 1)[1])
+            for d in tdir: add(d, local_vars)
+            pos = flagged(args, ("-S", "--suffix", "-t", "--target-directory", "-n", "-v"))
+            if cmd == "mv":
+                for a in pos: add(a, local_vars)
+            elif pos: add(pos[-1], local_vars)
+            continue
+        if cmd == "dd":
+            for a in args:
+                if str(a).startswith("of="): add(str(a)[3:], local_vars)
+            continue
+        if cmd in ("sed", "perl"):
+            inplace = False
+            script_given = False
+            skip_next = False
+            pos = []
+            for j, a in enumerate(args):
+                a = str(a)
+                if skip_next: skip_next = False; continue
+                if a in ("-e", "--expression", "-f", "--file"):
+                    script_given = script_given or a in ("-e", "--expression"); skip_next = True; continue
+                if a.startswith("-") and not a.startswith("--") and "i" in a[1:]: inplace = True; continue
+                if a == "--in-place" or a.startswith("--in-place="): inplace = True; continue
+                if a.startswith("--"): continue
+                if a.startswith("-"): continue
+                pos.append(a)
+            if inplace:
+                if cmd == "sed" and not script_given and pos: pos = pos[1:]
+                for a in pos: add(a, local_vars)
+            continue
+        if cmd in ("rm", "rmdir", "unlink", "shred", "truncate", "chmod", "chown", "chgrp", "touch", "mkdir"):
+            vals = flagged(args, ("-n", "-s", "--size", "-m", "--mode", "-o", "--owner", "-g", "--group", "-d", "--date", "-r", "--reference"))
+            if cmd in ("chmod", "chown", "chgrp") and vals: vals = vals[1:]
+            for a in vals: add(a, local_vars)
+            continue
+        if cmd in ("python", "python3"):
+            for j, a in enumerate(args):
+                code = None
+                if a == "-c" and j + 1 < len(args): code = args[j + 1]
+                elif a.startswith("-c") and len(a) > 2: code = a[2:]
+                if code is not None:
+                    for p in _py_write_targets(code, cwd_, home):
+                        if p not in seen: seen.add(p); out.append(p)
+                    break
+            continue
+    return out
 
 
 _SHELL_BREAK = (";", "&&", "||", "|", "|&", "&", "(", ")")

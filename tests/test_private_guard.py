@@ -71,6 +71,54 @@ class WorkflowGuardTest(unittest.TestCase):
         self.assertEqual((self.hook(f, private='0').returncode, self.hook(f, private='1').returncode), (2, 2))
         self.assertEqual(self.hook(self.e.work / 'other.txt').returncode, 0)
 
+    def test_bash_cannot_write_instance_protected_or_workflow_paths(self):
+        """非沙箱 Bash 的重定向/tee/cp/mv/rm/chmod/ln/sed -i/python -c 写到实例受保护路径或工作流 skill：一律拦；
+        _tmp、项目工作区、主人私聊守则照常放行。"""
+        inst, work = self.e.inst, self.e.work
+        wf = self.e.inst.parent / "wfout"
+        wf.mkdir(exist_ok=True); (wf / "SKILL.md").write_text("body", encoding="utf-8")
+        self.write_projects(str(wf))
+        private = {"FCB_PRIVATE": "0"}
+        bad = [f"echo x > {inst}/hooks/git_guard.py", f"echo x >> {inst}/claude-settings.json",
+               f"echo x > {inst}/config.json", f"tee -a {inst}/state/team3.json",
+               f"cp /tmp/x {inst}/hooks/git_guard.py", f"sed -i s/a/b/ {inst}/state/team3.json",
+               f"python3 -c \"open('{inst}/config.json','w').write('x')\"",
+               f"rm -f {inst}/config.json", f"chmod 600 {inst}/hooks/git_guard.py",
+               f"ln -sf /tmp/x {inst}/claude-settings.json", f"mv {inst}/config.json /tmp/x",
+               f"install -m 600 /tmp/x {inst}/claude-settings.json",
+               f"cd {inst} && echo x > hooks/git_guard.py", f"echo x > {wf}/SKILL.md"]
+        for cmd in bad:
+            with self.subTest(cmd=cmd):
+                r = self.e.bash("private_guard.py", cmd, **private)
+                self.assertEqual(r.returncode, 2, r.stderr)
+        ok = [(f"echo x > {inst}/_tmp/a.txt", "0"), (f"echo x > {work}/workspace.txt", "0")]
+        for cmd, priv in ok:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.e.bash("private_guard.py", cmd, FCB_PRIVATE=priv).returncode, 0)
+        self.assertEqual(self.e.bash("private_guard.py", f"echo x >> {inst}/rules.md", FCB_PRIVATE="1").returncode, 0)
+        self.assertEqual(self.e.bash("private_guard.py", f"echo x >> {inst}/rules.md", FCB_PRIVATE="0").returncode, 2)
+
+    def test_workflow_symlink_target_is_also_protected(self):
+        """工作流路径配的是软链时，按 realpath 归一后写真实目录也拦。"""
+        real = self.e.work / "wf-real"; real.mkdir(); (real / "SKILL.md").write_text("body", encoding="utf-8")
+        link = self.e.work / "wf-link"
+        if not link.is_symlink(): link.symlink_to(real)
+        self.write_projects(str(link))
+        r = self.hook(real / "SKILL.md")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("工作流 skill", r.stderr)
+
+    def test_multiedit_and_notebookedit_are_guarded(self):
+        """MultiEdit/NotebookEdit 走跟 Write/Edit 同一条实例和工作流保护。"""
+        for tool, ti, priv in (("MultiEdit", {"file_path": str(self.e.inst / "hooks" / "git_guard.py"), "edits": []}, "1"),
+                               ("MultiEdit", {"file_path": str(self.e.inst / "rules.md"), "edits": []}, "0"),
+                               ("NotebookEdit", {"notebook_path": str(self.e.inst / "state" / "x.ipynb"), "new_source": "x"}, "1")):
+            with self.subTest(tool=tool, ti=ti):
+                inp = json.dumps({"tool_name": tool, "tool_input": ti, "cwd": str(self.e.work)})
+                r = subprocess.run([sys.executable, str(self.e.inst / "hooks" / "private_guard.py")], input=inp,
+                                   capture_output=True, text=True, env=self.e.clean_env(FCB_PRIVATE=priv), cwd=str(self.e.work))
+                self.assertEqual(r.returncode, 2, r.stderr)
+
     def test_empty_search_roots_mean_no_full_text_search_rule(self):
         """search_roots 为空就是没配全库搜索：搜索命令不被改写，Grep 也不按全库搜索拦。"""
         cfgp = self.e.inst / 'config.json'
