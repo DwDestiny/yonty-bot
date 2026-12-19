@@ -88,7 +88,8 @@ def _under(pid):
     for d in os.listdir("/proc"):
         if not d.isdigit(): continue
         st = br.tasks._stat(d)
-        if len(st) > 19: kids.setdefault(int(st[1]), []).append((int(d), st[19]))
+        # 僵尸/死亡进程（Z/X）不是活的后台进程：真 agy acp 跑完可能暂留没 wait 的子进程，不能因此关掉常驻进程
+        if len(st) > 19 and st[0] not in ("Z", "X"): kids.setdefault(int(st[1]), []).append((int(d), st[19]))
     out, todo = set(), [pid]
     while todo:
         for c in kids.get(todo.pop(), []):
