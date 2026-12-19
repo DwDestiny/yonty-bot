@@ -2,7 +2,7 @@
 
 [中文](../quickstart.md) | [English](quickstart.md)
 
-> 6.1.0 · 2026-12-17 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 This page follows the shortest path: run the command-line setup wizard, connect the agents and the IM, generate an instance, receive a reply in a direct message, assign a lead to a new repository, and start one background task. Every step says what success looks like. Paths and names in the examples are examples; replace them with your own.
 
@@ -17,6 +17,17 @@ This page follows the shortest path: run the command-line setup wizard, connect 
 - The **project lead** is one member in each project. If a project has no lead, `handoff` and `dispatch` do not start work.
 
 The bot uses the agent accounts and quota already signed in on this machine. Sessions that can run commands use the same system user as you. Install the service on a machine you trust.
+
+## 0.1 Try it in 30 seconds, or choose an install path
+
+No dependencies, network or credentials needed: from the repository root run `python3 scripts/demo.py` (interactive) or `python3 scripts/demo.py --auto --fast` (non-interactive, runs all four scenarios and cleans up the temporary instance). See [scripts/demo.py](../../scripts/demo.py).
+
+Pick the install path that fits:
+
+- One-line install for a fresh Linux server: `curl -fsSL https://raw.githubusercontent.com/DwDestiny/yonty-bot/main/install.sh | bash` (or `bash install.sh` in a cloned checkout; see [install.sh](../../install.sh)). It verifies Python 3.9+ and git, clones or updates the source, then starts the interactive `scripts/setup.py` wizard (`--demo` runs the 30-second local demo instead; `--dry-run` checks without writing). The wizard generates the instance and prints the service install commands; it does not install or start the service for you.
+- Setup wizard in an existing checkout: `python3 scripts/setup.py` (section 3 below).
+- Editable package and `yonty-bot` CLI: `python3 -m pip install -e .` (see [pyproject.toml](../../pyproject.toml)); then use `yonty-bot version`, `yonty-bot doctor [--lang en|zh]`, `yonty-bot demo` and `yonty-bot setup`. The entry point is [scripts/cli.py](../../scripts/cli.py); you can also run `python3 scripts/cli.py <command>` from a checkout without installing.
+- Containers: from the repository root run `docker compose -f docker/docker-compose.yml up` (see [docker/docker-compose.yml](../../docker/docker-compose.yml)). The image's default `CMD` runs the safe four-scenario demo (`scripts/cli.py demo --auto`); for production self-hosting, follow the compose comments to mount an instance outside the checkout (`python3 scripts/setup.py` creates `~/work/mybot` by default; set `YONTY_INSTANCE_DIR=~/work/mybot`) and override `command` to start `python3 /data/instance/bridge.py`.
 
 ## 1. Prepare the machine
 

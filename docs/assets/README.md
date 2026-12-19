@@ -1,6 +1,6 @@
 # docs/assets · 素材目录（L2）
 
-> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 README 和文档用到的图片：主视觉、示意图、演示动画、截图、群聊场景，以及生成图和场景图的记录。
 

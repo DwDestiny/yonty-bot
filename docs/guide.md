@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -29,6 +29,24 @@
 **长任务**：大活儿不在聊天里干。主控用 `tasks.py dispatch` 派成任务，主人派的直接开工；同事派的先发权限请求私聊主人。任务在独立工作树和 `bot/` 分支上后台跑，开工、进展、提问、结果都回到原会话，做完推分支、建草稿合并请求。模型和思考档由主控在 `tasks.py dispatch` 的参数里按活儿挑，便宜的活用 haiku、sonnet。任务号按项目分开编，写成 `短名#N`。命令 `/tasks`、`/task 短名#N`、`/approve 短名#N`、`短名#N 内容`，`/help` 列出全部。见 [tasks.md](tasks.md)。
 
 **旁听**：默认所有群只收 @ 机器人的消息。主人在某个群里发 `@机器人 /listen on`，这个群就进白名单：没 @ 的消息也读，每 40 秒拉一次，群里安静 25 秒后整批交给有结构化输出能力的缺省智能体，由它决定接不接话（接梗、吐槽、提到主人或机器人时），默认不出声，插话后冷却 10 分钟。`/listen off` 关闭，`/listen status` 查看。权限见 [boundary.md](boundary.md) 第 4 节。
+
+## 先试 30 秒，再选安装入口
+
+不装依赖、不联网、不需要凭据，先在仓库根目录跑一遍：
+
+```bash
+python3 scripts/demo.py                 # 交互式走一遍（/help、/status、/tasks、/approve、/quit）
+python3 scripts/demo.py --auto --fast   # 非交互跑完四个场景，输出结构化摘要
+```
+
+演示脚本在 [scripts/demo.py](../scripts/demo.py)：建一个临时实例，用假 IM 和确定性智能体桩驱动真实的路由、审批闸门、任务记录和复跑验证，中英双语四个场景完整闭环（日常对话与战斗脸、派活后复跑验证自动返工并 PASS、同事审批闸门、`/status` 和 `/tasks`），退出自动清理；零外部依赖，不读写用户家目录或真实实例，不联网，不需要 API Key 或 IM 凭据。
+
+装的时候按机器和场景选：
+
+- 新 Linux 服务器一行安装：`bash install.sh`（脚本见 [install.sh](../install.sh)）；先检查 Python `>= 3.9`、git、可选 Node.js 与编程智能体 CLI，再克隆/更新仓库并进入上手向导。`--demo` 改成装完直接演示，`--dry-run` 只检查不写盘，`--no-setup` 只克隆/更新。
+- 已有检出跑上手向导：`python3 scripts/setup.py`。
+- 可编辑包与 `yonty-bot` CLI：`python3 -m pip install -e .`（元数据见 [pyproject.toml](../pyproject.toml)，动态读取 `VERSION`，打包 `app/` 全部运行时资源）；之后可用 `yonty-bot version`、`yonty-bot demo`、`yonty-bot doctor [--lang en|zh]`、`yonty-bot setup`，入口在 [scripts/cli.py](../scripts/cli.py)。检出里不装也能直接 `python3 scripts/cli.py <子命令>`；`yonty-bot doctor` 只读体检本机 Python、git、Node.js 和常见智能体 CLI，不打印家目录或凭据。
+- 容器部署：配置在 [docker/docker-compose.yml](../docker/docker-compose.yml)（镜像见 [docker/Dockerfile](../docker/Dockerfile)）。镜像默认 `CMD` 运行安全的四场景演示（`scripts/cli.py demo --auto`）；`python3 scripts/setup.py` 默认把实例建在仓库外 `~/work/mybot`，自托管时设 `YONTY_INSTANCE_DIR=~/work/mybot` 挂到 compose 默认卷 `${YONTY_INSTANCE_DIR:-../../yonty-instance}:/data/instance`，并按 compose 注释覆盖 `command` 启动 `python3 /data/instance/bridge.py`；在仓库根运行 `docker compose -f docker/docker-compose.yml up`。
 
 ## 开工前问清六件事
 
@@ -152,17 +170,23 @@
 - `../app/rules/base.md` + `persona-*.md` + `style-*.md`：拼成 `rules.md`。新增风格就加一个 `style-<名字>.md`，首行写 `<!-- label: 中文名 -->`。
 - `../app/config.example.json`：配置样例，字段说明见 [config.md](config.md)。
 - `../scripts/scaffold.py`、`../scripts/ids.sh`：生成器和查 ID。
-- 人读的介绍和安装方法见仓库根目录的 `README.md`（中文）和 `README.en.md`（英文）。
+- `../install.sh`、`../scripts/cli.py`、`../scripts/demo.py`、`../pyproject.toml`、`../docker/`：一键安装、统一命令行入口、30 秒零配置演示、打包和容器配置。
+- 人读的介绍和安装方法见仓库根目录的 [README.md](../README.md)（英文首页）、[README.zh-CN.md](../README.zh-CN.md)（中文首页）和 [README.en.md](../README.en.md)（旧英文链接兼容页）。
 
 ## 维护
 
 新踩的坑写进“踩过的坑”表；改模板后跑仓库测试 `python3 -m unittest discover tests`，再用一个临时实例跑 `--cache-check`。
-- 发版：改动行为或模板时升版本号（新功能升次版本，修正升修订号）。版本号只写在根目录 `VERSION`，同步改两份 README 和本文开头的版本行，并在“变更记录”加一条，再打 `v<版本>` 标签、发 GitHub Release。
+- 发版：改动行为或模板时升版本号（新功能升次版本，修正升修订号）。版本号只写在根目录 `VERSION`，同步改 README.md、README.zh-CN.md、README.en.md 和本文开头的版本行，并在“变更记录”加一条，再打 `v<版本>` 标签、发 GitHub Release。
 
 ## 变更记录
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 6.6.0（2026-12-20）按 CHANGELOG 6.6.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：
+  - 30 秒零配置本机交互试玩（PR #367）：新增 `scripts/demo.py`，中英双语四场景完整闭环（日常对话与战斗脸、派活后复跑验证失败自动返工并 PASS、同事审批闸门、`/status` 和 `/tasks`），`--auto --fast` 非交互输出结构化摘要；临时实例、假 IM 和确定性智能体桩驱动真实路由、审批闸门、任务记录和复跑验证，零外部依赖，退出自动清理，不读写用户家目录或真实实例，不联网、不需要 API Key 或 IM 凭据。
+  - 一键安装、标准打包、统一 CLI 与容器部署（PR #368）：新增 `install.sh`（检查 Python `>= 3.9`、git、可选 Node.js 与编程智能体 CLI，克隆/更新仓库后进入上手向导或 `--demo` 演示，`--dry-run` 只检查不写盘）、`pyproject.toml`（动态读取 `VERSION`，打包 `app/` 与 `scripts/` 并含 `app/` 全部运行时资源）、`yonty-bot` CLI（`version`/`demo`/`doctor`/`setup`/`help`，`doctor --lang en|zh` 只读体检且不泄露家目录或凭据）以及仓库外挂载的 `docker/Dockerfile`、`docker/docker-compose.yml` 和 `.dockerignore`。
+  - 英文优先双语开源首页与视觉文档体系（PR #369）：`README.md` 改为英文优先首页，新增 `README.zh-CN.md` 中文首页，`README.en.md` 保留为旧英文链接兼容页；更新 8 张 6.x 新架构 WebP 图与 2 个 13 关键帧流式动画 GIF；新增 `CITATION.cff`、`docs/faq.md`、`docs/comparison.md` 与 `docs/en/{architecture,tasks,boundary,faq,comparison}.md`；把 `1.x–4.x` 变更日志归档到 `docs/archive/CHANGELOG-1x-4x.md`。
+  - 回滚办法：没有状态格式和既有配置键变化，可直接回退 `6.5.0`，不用先改配置或迁移数据；新增安装入口和文档不影响服务运行。
 - 6.5.0（2026-12-20）按 CHANGELOG 6.5.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：
   - 主人私聊 `agy` ACP 常驻进程复用（perf65-keep，PR #364）：`agy-acp` 新增 `--keepalive` 多轮循环与每轮状态/配置复查，`bridge_keep` 扩展支持 `cwd`/`term_first`/`extra_sig`/`feed` 与按程序禁用期；主人私聊 `agy` ACP 连续对话复用同一常驻进程（`reuse=1`），消除每轮冷起握手与 `initialize` 开销；`/new`、`/model`、超时、异常与工作区篡改即时收掉旧进程，跨会话（群聊或只读 `/status`、`/model`）绝不误关主人粘性私聊的常驻进程；`chat_keepalive_min: 0` 时回落一次性冷起续接。
   - 真实 agy 僵尸子进程常驻修复（trial650-fix）：`app/bridge_keep.py` 的 `_under()` 过滤已退出僵尸/死亡子进程（`Z`/`X` 状态），修复真实 `agy acp` 留下僵尸子进程导致常驻进程被误判有残留而每轮关闭的问题；真机验证连续轮次 `reuse=1`、`init=0ms`。

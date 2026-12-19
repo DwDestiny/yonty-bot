@@ -2,7 +2,7 @@
 
 [English](en/comparison.md) | 中文
 
-> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 下面只比较 2026-11-25 读过的 README 和公开说明；README 没写不等于项目没有。选型前请读对方最新文档并自行验证。相关项目入口：
 

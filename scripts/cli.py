@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MIN_PYTHON = (3, 9)
 MIN_NODE_MAJOR = 18
-AGENT_CLIS = ("claude", "agy", "codex", "devin", "pi", "zcode")
+AGENT_CLIS = ("claude", "agy", "devin", "pi", "zcode")
 
 
 def _read_version():

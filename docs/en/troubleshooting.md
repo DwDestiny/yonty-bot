@@ -2,7 +2,7 @@
 
 [中文](../troubleshooting.md) | [English](troubleshooting.md)
 
-> 3.31.0 · 2026-12-03 · Maintained by: Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
 This page is organized as “what you see → why → what to do”. It is based on an installation test run on 2026-11-25 in a clean sandbox without systemd or bwrap, and on the corresponding code. Not tested live: real Feishu and WeCom, a real Claude sign-in, a real systemd start, and macOS. Those parts are judgments from reading the code and are marked as such. For installation steps, see [guide.md](../guide.md) (Chinese).
 

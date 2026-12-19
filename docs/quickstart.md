@@ -2,7 +2,7 @@
 
 [中文](quickstart.md) | [English](en/quickstart.md)
 
-> 6.1.0 · 2026-12-17 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 这篇走最短路径：跑命令行上手向导，接好智能体和 IM，生成实例，私聊机器人收到回复，再给新仓库指定主负责人并派一个后台任务。每一步都写“看到什么算成功”。文中的路径和名字是示例，换成你自己的。
 
@@ -17,6 +17,17 @@
 - **项目主负责人**是每个项目里的一个成员。项目没有主负责人，`handoff` 和 `dispatch` 都不会开工。
 
 机器人用这台机器上登录好的智能体账号和额度。能跑命令的会话和你用同一个系统用户，请把服务放在可信的机器上。
+
+## 0.1 先试 30 秒，或选安装入口
+
+不装依赖、不联网、不需要凭据，先在仓库根目录跑 `python3 scripts/demo.py`（交互式）或 `python3 scripts/demo.py --auto --fast`（非交互，四个场景完整跑完并清理临时实例），脚本见 [scripts/demo.py](../scripts/demo.py)。
+
+正式安装按机器和场景选：
+
+- 新 Linux 服务器一键安装：`curl -fsSL https://raw.githubusercontent.com/DwDestiny/yonty-bot/main/install.sh | bash`（或在已克隆的仓库运行 `bash install.sh`，见 [install.sh](../install.sh)）。脚本校验 Python 3.9+ 和 git，克隆或更新源码后启动交互式 `scripts/setup.py` 向导（`--demo` 直接跑 30 秒本地演示，`--dry-run` 只检查不写盘）；向导生成实例并打印服务安装命令，不替你安装或启动服务。
+- 已有检出跑上手向导：`python3 scripts/setup.py`（本页第 3 节）。
+- 可编辑包与 `yonty-bot` CLI：`python3 -m pip install -e .`（见 [pyproject.toml](../pyproject.toml)），之后可用 `yonty-bot version`、`yonty-bot doctor [--lang en|zh]`、`yonty-bot demo`、`yonty-bot setup`；入口在 [scripts/cli.py](../scripts/cli.py)，检出里不装也能直接 `python3 scripts/cli.py <子命令>`。
+- 容器部署：在仓库根运行 `docker compose -f docker/docker-compose.yml up`（见 [docker/docker-compose.yml](../docker/docker-compose.yml)）。镜像默认 `CMD` 跑安全的四场景演示（`scripts/cli.py demo --auto`）；生产自托管时按 compose 注释挂载仓库外实例目录（`python3 scripts/setup.py` 默认建在 `~/work/mybot`，设 `YONTY_INSTANCE_DIR=~/work/mybot`）并覆盖 `command` 启动 `python3 /data/instance/bridge.py`。
 
 ## 1. 准备机器
 

@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,15 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.6.0] - 2026-12-20
+
+这一版集中降低上手门槛、补齐对外文档：30 秒零配置本机交互试玩，一行安装脚本、标准打包、统一 `yonty-bot` CLI 与仓库外挂载的 Docker/Compose 部署，英文优先双语开源首页、6.x 新架构图与流式动画、FAQ/对比和英文核心文档。升级不用等任务跑完，没有人工步骤。
+
+### 新增
+- 30 秒零配置本机交互试玩（PR #367）：新增 `scripts/demo.py`，建临时实例并用假 IM 和确定性智能体桩驱动真实路由、审批闸门、任务记录和复跑验证；中英双语四场景完整闭环（日常对话与战斗脸、派活后复跑验证失败自动返工并 PASS、同事审批闸门、`/status` 与 `/tasks`），支持 `--auto --fast` 非交互输出结构化摘要。零外部依赖，退出自动清理，不读写用户家目录或真实实例，不联网、不需要 API Key 或 IM 凭据。
+- 一键安装、标准打包、统一 CLI 与容器部署（PR #368）：新增 `install.sh`（检查 Python `>= 3.9`、git、可选 Node.js 与编程智能体 CLI，克隆/更新仓库后进入上手向导或 `--demo` 直接演示，`--dry-run` 只检查不写盘）；新增 `pyproject.toml` 标准打包（动态读取 `VERSION`，打包 `app/` 与 `scripts/` 并含 `app/` 全部运行时资源）；新增 `yonty-bot` CLI（`version`/`demo`/`doctor`/`setup`/`help`，`doctor --lang en|zh` 只读体检且不泄露家目录或凭据）；新增仓库外挂载的 `docker/Dockerfile`、`docker/docker-compose.yml` 与 `.dockerignore`（镜像默认跑安全演示，生产按宿主机生成的实例挂载运行）。
+- 英文优先双语开源首页与文档体系（PR #369）：`README.md` 改为英文优先首页，新增 `README.zh-CN.md` 中文首页，`README.en.md` 保留为旧英文链接兼容页；更新 8 张 6.x 新架构 WebP 图与 2 个 13 关键帧流式动画 GIF；新增 `CITATION.cff`、`docs/faq.md`、`docs/comparison.md` 与 `docs/en/{architecture,tasks,boundary,faq,comparison}.md`；把 `1.x–4.x` 变更日志归档到 `docs/archive/CHANGELOG-1x-4x.md`。
 
 ## [6.5.0] - 2026-12-20
 

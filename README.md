@@ -2,7 +2,7 @@
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文 (README.zh-CN.md)</a></p>
 
-> 6.5.0 · 2026-12-20 · MIT · **English** | [简体中文](README.zh-CN.md)
+> 6.6.0 · 2026-12-20 · MIT · **English** | [简体中文](README.zh-CN.md)
 
 **Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes.
 
@@ -24,7 +24,7 @@ Feishu is the Chinese workplace chat from ByteDance (its international version i
 1. **Verify-Gate: "done" doesn't count.** When a task says it is done, the service re-runs the verify command you set when assigning it. Failures go back to the same worker with the output, twice by default, and a task that still fails comes back as BLOCKED. Read the result, not the claim.
 2. **Bring ANY coding agent.** Claude Code, Antigravity (agy), Devin, Pi and ZCode all sit behind one adapter layer, with the same in-process, fail-closed guard chain and sandbox boundary around each engine. Add an adapter, not a new workflow.
 3. **Dual-gear personality and sub-2s warm replies.** The default `tsundere` style is playful and protective in daily chat and switches to a no-nonsense battle face on failures, approvals and boundary refusals. Warm processes reuse the owner's agy ACP session, built-in guards run cached in-process (about 281 ms to 6.9 ms), and the Feishu gateway streams the first chunk into one card update.
-4. **30-second zero-config local demo and 1-line install.** `python3 scripts/demo.py --auto --fast` drives a temporary instance with the real router, task store, approval gate and verify gate, with no credentials, network or API key. Then install with `bash install.sh`, or use `python3 scripts/setup.py`, `pip install -e .` or `docker compose up`.
+4. **30-second zero-config local demo and 1-line install.** [`python3 scripts/demo.py --auto --fast`](scripts/demo.py) drives a temporary instance with the real router, task store, approval gate and verify gate, with no credentials, network or API key. Then install with [`bash install.sh`](install.sh), or use [`python3 scripts/setup.py`](scripts/setup.py), [`pip install -e .`](pyproject.toml) or [`docker compose -f docker/docker-compose.yml up`](docker/docker-compose.yml).
 
 ## Demo
 
@@ -146,12 +146,16 @@ The demo creates a temporary instance, drives the real router, approval gate, ta
 
 | Path | Command | Best for |
 |---|---|---|
-| CLI setup wizard (existing) | `python3 scripts/setup.py` | Detects agents, validates Feishu/WeCom credentials, generates an instance |
-| One-line install | `bash install.sh` | Fresh Linux server; wires the service and prints the first message |
-| Editable Python package | `pip install -e .` | Contributors and local development |
-| Containers | `docker compose up` | Reproducible self-hosted deployments |
+| CLI setup wizard (existing) | [`python3 scripts/setup.py`](scripts/setup.py) | Detects agents, validates Feishu/WeCom credentials, generates an instance |
+| One-line install | [`bash install.sh`](install.sh) | Fresh Linux server; checks Python 3.9+ and git, clones/updates the repo and starts the interactive setup wizard |
+| Editable Python package | [`pip install -e .`](pyproject.toml) | Contributors and local development |
+| Containers | [`docker compose -f docker/docker-compose.yml up`](docker/docker-compose.yml) | Reproducible self-hosted deployments |
 
-`install.sh`, `pyproject.toml`, `docker/` and `scripts/cli.py` are delivered by the installation pack in the same release wave. Until they land in your checkout, use `python3 scripts/setup.py` or the demo.
+One-line install: `curl -fsSL https://raw.githubusercontent.com/DwDestiny/yonty-bot/main/install.sh | bash` (or `bash install.sh` in a cloned checkout) verifies Python 3.9+ and git, clones or updates the source, and starts the interactive [`scripts/setup.py`](scripts/setup.py) wizard. Pass `--demo` to run the 30-second local demo instead, `--dry-run` to check without writing, or `--no-setup` to only clone/update. The wizard generates the instance and prints the service install commands; it does not install or start the service for you.
+
+Containers: the image's default `CMD` runs the safe four-scenario demo (`cli.py demo --auto`), with no credentials required. For production self-hosting, create the instance outside the checkout (`python3 scripts/setup.py` defaults to `~/work/mybot`; set `YONTY_INSTANCE_DIR=~/work/mybot` to mount it into the compose default `${YONTY_INSTANCE_DIR:-../../yonty-instance}:/data/instance`) and override `command` as described in the comments in [docker/docker-compose.yml](docker/docker-compose.yml) to start `python3 /data/instance/bridge.py`. Run it from the repository root with `docker compose -f docker/docker-compose.yml up`.
+
+The unified command-line entry is [scripts/cli.py](scripts/cli.py) (`yonty-bot version|demo|doctor|setup|help`); [pyproject.toml](pyproject.toml) packages `app/` and all of its runtime resources, and the container files live in [docker/](docker/) ([Dockerfile](docker/Dockerfile), [docker-compose.yml](docker/docker-compose.yml)). After `python3 -m pip install -e .`, run `yonty-bot doctor [--lang en|zh]` for a read-only check of Python, git, Node.js and the agent CLIs, or `yonty-bot --help` for the full command list. You can also run `python3 scripts/cli.py <command>` from a checkout.
 
 You use your own Claude subscription. Before you install, read [When not to use it](#when-not-to-use-it), [Cost and subscription](#cost-and-subscription) and [Security boundaries](#security-boundaries).
 

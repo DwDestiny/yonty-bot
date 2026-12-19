@@ -14,7 +14,7 @@ NO_SETUP=0
 MIN_PYTHON_MAJOR=3
 MIN_PYTHON_MINOR=9
 MIN_NODE_MAJOR=18
-AGENT_CLIS="claude agy codex devin pi zcode"
+AGENT_CLIS="claude agy devin pi zcode"
 
 usage() {
     cat <<'EOF'
@@ -218,11 +218,22 @@ if [ "$RUN_DEMO" -eq 1 ]; then
     printf '\n== Running the 30-second demo ==\n'
     "$PYTHON" "$INSTALL_DIR/scripts/cli.py" demo
 elif [ "$NO_SETUP" -eq 0 ]; then
-    printf '\n== Starting the setup wizard ==\n'
-    (
-        cd "$INSTALL_DIR"
-        "$PYTHON" scripts/setup.py
-    )
+    if [ -t 0 ]; then
+        printf '\n== Starting the setup wizard ==\n'
+        (
+            cd "$INSTALL_DIR"
+            "$PYTHON" scripts/setup.py
+        )
+    elif ( : < /dev/tty ) 2>/dev/null; then
+        printf '\n== Starting the setup wizard ==\n'
+        (
+            cd "$INSTALL_DIR"
+            "$PYTHON" scripts/setup.py < /dev/tty
+        )
+    else
+        printf '\nNon-interactive stdin (no /dev/tty); skipped setup wizard.\n'
+        printf 'Next: cd "%s" && python3 scripts/setup.py\n' "$INSTALL_DIR"
+    fi
 else
     printf '\nInstalled at %s. Next: cd "%s" && python3 scripts/setup.py\n' "$INSTALL_DIR" "$INSTALL_DIR"
 fi

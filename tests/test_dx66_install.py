@@ -278,8 +278,9 @@ class InstallArtifactsTest(unittest.TestCase):
             result = run_cli(*args)
             self.assertEqual(result.returncode, 0, result.stderr)
             text = result.stdout + result.stderr
-            for word in ("Python", "git", "Node.js", *(("claude", "agy", "codex", "devin", "pi", "zcode"))):
+            for word in ("Python", "git", "Node.js", *(("claude", "agy", "devin", "pi", "zcode"))):
                 self.assertIn(word, result.stdout)
+            self.assertNotIn("codex", result.stdout, "未支持的 codex 不应出现在 doctor 输出里")
             self.assertNotIn(home, text, "doctor 泄露了本机家目录")
             for value in sensitive_env:
                 self.assertNotIn(value, text, "doctor 泄露了环境里的敏感值")
@@ -342,6 +343,60 @@ class InstallArtifactsTest(unittest.TestCase):
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         for flag in ("--dir", "--repo", "--ref", "--dry-run", "--demo", "--no-setup"):
             self.assertIn(flag, help_result.stdout)
+
+    def test_install_script_piped_stdin_without_tty_exits_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "src"
+            target = Path(tmp) / "inst"
+            setup = repo / "scripts" / "setup.py"
+            setup.parent.mkdir(parents=True)
+            setup.write_text(
+                "import sys\n"
+                "print('SETUP_WIZARD_INVOKED', flush=True)\n"
+                "line = sys.stdin.readline()\n"
+                "if line == '':\n"
+                "    print('EOFError: setup wizard got end of input', file=sys.stderr, flush=True)\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            (repo / "VERSION").write_text("6.6.0\n", encoding="utf-8")
+            for args in (
+                ["init", "-q", "-b", "main", str(repo)],
+                ["-C", str(repo), "add", "."],
+                ["-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "init"],
+            ):
+                git = subprocess.run(["git", *args], cwd=str(ROOT), capture_output=True,
+                                     text=True, timeout=30)
+                self.assertEqual(git.returncode, 0, git.stdout + git.stderr)
+
+            env = os.environ.copy()
+            for key in ("YONTY_BOT_DIR", "YONTY_BOT_REPO", "YONTY_BOT_REF", "YB_DIR", "YB_REPO", "YB_REF"):
+                env.pop(key, None)
+            proc = subprocess.Popen(
+                ["bash", "-c",
+                 'cat "$1" | bash -s -- --dir "$2" --repo "$3" --ref main',
+                 "bash", str(INSTALL), str(target), str(repo)],
+                cwd=str(ROOT), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, start_new_session=True,
+            )
+            stdout, stderr = proc.communicate(input="", timeout=60)
+            output = stdout + stderr
+            self.assertEqual(proc.returncode, 0, output)
+            self.assertTrue((target / ".git").is_dir(), "本地仓应克隆成功：" + output)
+            self.assertEqual(read(target / "VERSION").strip(), "6.6.0")
+            self.assertIn("Cloning", stdout)
+            self.assertIn("Non-interactive stdin (no /dev/tty); skipped setup wizard.", stdout)
+            self.assertIn(f'Next: cd "{target}" && python3 scripts/setup.py', stdout)
+            self.assertNotIn("SETUP_WIZARD_INVOKED", output)
+            self.assertNotIn("EOFError", output)
+
+        install_text = read(INSTALL)
+        self.assertIn("[ -t 0 ]", install_text, "install.sh 需要区分 stdin 是否终端")
+        self.assertIn("< /dev/tty", install_text, "管道执行时向导要能从控制终端读输入")
+        syntax = subprocess.run(["bash", "-n", str(INSTALL)], cwd=str(ROOT),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
     def test_docker_files_non_root_and_clean(self):
         for path in (DOCKERFILE, COMPOSE, DOCKERIGNORE):
