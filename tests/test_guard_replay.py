@@ -77,9 +77,9 @@ def copy_guard_tree(dst, mutate_old_skill_lock):
         shutil.copy2(ROOT / "scripts" / name, dst / "scripts" / name)
     shutil.copy2(ROOT / "VERSION", dst / "VERSION")
     if not mutate_old_skill_lock: return
-    p = dst / "app" / "hooks" / "scope_guard.py"
+    p = dst / "app" / "hooks" / "scope_guard_cred.py"
     s = p.read_text(encoding="utf-8")
-    old = "    home = home or _cred_home()\n    q = os.path.normpath"
+    old = "    home = home or sg._cred_home()\n    q = os.path.normpath"
     assert old in s
     s = s.replace(old, "    read = False\n" + old, 1)
     old_rx = ' + r")(?![\\w.-])" + docs\n'

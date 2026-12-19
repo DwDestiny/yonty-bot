@@ -579,7 +579,9 @@ def scan_text(text, rel='<memory>'):
                 rows.append((rel, fn.name, 'or-default', _src(text, n), n.lineno))
     return rows
 
-SUPPORT_HOOKS = {'hook_failclosed.py', 'hook_supervisor.py', 'wire_check.py'}
+SUPPORT_HOOKS = {'hook_failclosed.py', 'hook_supervisor.py', 'wire_check.py',
+                 'scope_guard_paths.py', 'scope_guard_cred.py', 'scope_guard_cred_scan.py', 'scope_guard_lex.py',
+                 'scope_guard_readers.py', 'scope_guard_classify.py', 'scope_guard_git.py', 'scope_guard_eval.py'}
 
 
 def tracked_py(dirpath):

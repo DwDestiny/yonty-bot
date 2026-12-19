@@ -8,7 +8,9 @@ Pos:    scripts/ 下的共享清单；改实例顶层结构只改这里
 CODE = ("bridge.py", "tasks.py", "actor.py", "rules_size.py", "wfpath.py", "bridge_channels.py", "bridge_turns.py", "bridge_keep.py", "bridge_marks.py", "bridge_commands.py", "slash_registry.py", "bridge_watch.py", "bridge_routing.py", "bridge_relay.py", "bridge_ambient.py", "bridge_perms.py", "bridge_menu.py", "tasks_quota.py", "tasks_team.py", "tasks_run.py", "tasks_box.py", "tasks_finish.py", "tasks_diag.py", "tasks_cloud.py", "upgrade.py", "delivery.py", "resources.py", "devices.py", "scheduler.py", "actions.py", "fsio.py", "outbox.py", "team.py", "updates.py", "agent_updates.py", "decide.py", "agents.py", "acp.py", "gate.py", "ops.py", "feishu_tasks.py", "retro.py", "grants.py", "webhook.py", "members.py", "projects.py", "perms.py", "permcaps.py", "review.py", "i18n.py", "tr.py", "voice.py", "present.py", "psecrets.py", "sysreq.py", "tz.py", "scrub.py", "replay.py", "keyed.py", "skillhub.py", "setupjournal.py", "deps.json")
 CODE_DIRS = ("channels", "platforms", "texts")   # 代码目录另列：CODE 里只放文件，实例和测试夹具都照它逐个 read_text/copy
 HOOKS = ("hook_failclosed.py", "lark_identity.py", "private_guard.py", "wecom_guard.py", "git_guard.py", "task_inbox.py", "mcp_guard.py", "command_guard.py",
-         "device_guard.py", "irreversible_gate.py", "scope_guard.py", "agent_hook.py", "hook_supervisor.py", "wire_check.py", "agy_hook.sh", "devin_hook.sh", "pi_guard.mjs")
+         "device_guard.py", "irreversible_gate.py", "scope_guard.py", "scope_guard_paths.py", "scope_guard_cred.py",
+         "scope_guard_cred_scan.py", "scope_guard_lex.py", "scope_guard_readers.py", "scope_guard_classify.py",
+         "scope_guard_git.py", "scope_guard_eval.py", "agent_hook.py", "hook_supervisor.py", "wire_check.py", "agy_hook.sh", "devin_hook.sh", "pi_guard.mjs")
 # scaffold 在实例顶层建的软链：顶层的 current 另有专门处理，不在这份清单里
 INSTANCE_LINKS = CODE + CODE_DIRS + ("hooks", "workflows", "docs-agent")
 # 退役的顶层软链：以前在清单里、后来删了的（pack.py 随模式包整套删掉）。升级和 scaffold 时清掉——

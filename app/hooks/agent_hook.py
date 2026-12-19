@@ -160,6 +160,13 @@ def _compiled(real, st):
     return code
 
 
+def _load_code(path):
+    """进程内护栏加载同级部件用的编译缓存回调：按 (realpath, ino, mtime_ns, size) 命中 _CODE_CACHE，文件换了自然失效。"""
+    real = os.path.realpath(path)
+    st = os.stat(real)
+    return _compiled(real, st)
+
+
 def _helper_module(path, extra=()):
     """按文件状态缓存实例里的辅助模块（hook_failclosed.py、i18n.py）；不存在返回 _MISSING。"""
     if not os.path.isfile(path): return _MISSING
@@ -287,7 +294,7 @@ def _run_guard(real, script_abs, st, hooks_dir, root, payload):
         try:
             code = _compiled(real, st)
             # __file__ 用命令调用的路径（跟独立子进程一致）：实例 hooks/ 是通往 releases/<版本>/ 的软链，护栏按 __file__ 找实例根
-            ns = {"__name__": "__main__", "__file__": script_abs, "__package__": None, "__spec__": None}
+            ns = {"__name__": "__main__", "__file__": script_abs, "__package__": None, "__spec__": None, "_YB_LOAD_CODE": _load_code}
             exec(code, ns)
             rc = 0
         except SystemExit as e:
