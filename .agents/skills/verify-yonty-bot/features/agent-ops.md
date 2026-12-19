@@ -21,7 +21,7 @@
 - 6.4.0 任务内权限与可见性收口：`tasks.py tree`、`tasks.py need` 的跨可见性读写按本机可信身份与所属人校验，移除 `need` 无参环境变量捷径（保留服务在线/离线本机可信身份与 `ident_of(allow_done=True)`，结束任务仍可读原件包）；`tasks.py cleanup` 的鉴权收口到后台任务子进程，主控与同事群轮次的正常清理行为不变。
 - 6.4.0 五家适配层护栏与严格白名单 env 清洗：agy 补 `MultiEdit`/`NotebookEdit`/`Grep`/`Glob`/`LS` 的 `.gemini` 凭据保护、技能白名单、`Cwd` 校验与 `AgyStream` `hook_decision` 校验；Devin 补 `NotebookRead`/`NotebookEdit`，全路径（含 `boxed=False`/`SERVICE_MARK`）强制经 `clean_exec_env` 严格白名单并置空 `PATH`/`FCB_*`/`YB_*`/`GIT_EDITOR`/`BASH_FUNC_*`/`PROMPT_COMMAND` 等高危键；ZCode/Pi 独立钩子账与 `_hooked` 校验。
 - 6.4.0 全护栏失败关闭与递归解包：四大护栏、`scope_guard`、`agent_hook`、`fcb-githook` 配置损坏、非对象或异常 stdin 一律失败关闭，`agent_hook` 日志改单行 JSON；递归解包 shell 包装、变量/命令替换命令头、进程替换 `<(...)`、shell 函数、续行折叠、内联解释器与 `| xargs` 动态命令头统一失败关闭；`KNOWN_HOOK_BYPASSES` 79→11；保持 `chat-ws/` 普通写入、`git push -u origin HEAD`、`git ls-files | xargs wc -l`、纯字面量 `echo/printf | bash` 等日常开发放行。
-- 6.4.0 主控专属角色提示词与文案层：主控聊天、`zero_turn`、`rules_fit`、`rules_oversize`、`bridge_keep._sig` 统一加载 `prompts/角色/主控.md`；守则单行 `<!-- voice-anchor: ... -->` 自动置顶到准则之后、总览与硬规则之前；`app/voice.py` 白名单双语模板池、实例 `prompts/voice-copy.json` 覆盖、确定性轮换与 `seed`、异常记日志回退 `default`，接入 `/new` 与 `/cancel`。
+- 6.4.0 主控专属角色提示词与文案层：主控聊天、`zero_turn`、`rules_fit`、`rules_oversize`、`bridge_keep._sig` 统一加载 `prompts/角色/主控.md`；守则单行 `<!-- voice-anchor: ... -->` 自动置顶到准则之后、总览与硬规则之前；`app/voice.py` 白名单双语模板池、实例 `prompts/voice-copy.json` 覆盖、确定性轮换与 `seed`、坏 JSON 记日志回退内置模板（不可用再回退 `default`），仅非默认风格启用、默认风格保持原样，已接入 `/new` 与 `/cancel` 日常回执。
 
 ## 怎么到这里（用户的角度）
 
