@@ -1387,8 +1387,10 @@ def shell_probe_text(cmd):
 # 2) 定义了 shell 函数（name(){ / function name）同时整条命令提到受保护工具名；
 # 3) 管道下游是不带 -c、从标准输入读脚本的 shell，上游段里出现受保护工具名；
 # 4) 进程替换 `<(…)` 直接交给 shell / source / .（点命令）当脚本跑（解包后的命令头是它们）；
-# 5) 执行 xargs（管道下游，或单段 xargs 经 <<< / < / -a/--arg-file 喂输入），整条管道提到受保护词根，
-#    且 xargs 要跑 shell/eval/source/.、受保护工具或含替换串的动态命令头（普通工具不管）。
+# 5) 执行 xargs（管道下游，或单段 xargs 经 <<< / < / -a/--arg-file 喂输入）按所执行目标语义分层判定：
+#    A 动态命令头（含替换串或 $/`/__YBCMDSUB__）一律命中；B 壳解释器从 stdin 读脚本，或 -c 脚本/位置参数里带入替换串一律命中，
+#    带 -c 的静态脚本不判动态命中、交上层照常递归扫描；C 直接运行受保护工具一律命中；D 常规非壳非受保护工具放行。
+#    不再要求整条命令文本出现连续受保护词根（拆词根拼装也能认）。
 # 判法只有这一份：wecom_guard、git_guard、lark_identity 三家都经 indirect_shell 调；
 # mode="all" 判全部结构，"head" 只判变量命令头和 xargs（用于工具词根 + 动态命令头收口），"proc" 只判进程替换（用于词根 + 进程替换收口）；xargs 各模式都判。
 _IND_OPS = ("<<<", "<<-", "&>>", "||", "|&", "&&", "<<", ">>", ">&", "<&", "<>", ">|", "&>", ";", "\n", "|", "&", "(", ")", "{", "}", "<", ">")
@@ -1640,24 +1642,30 @@ def _ind_has_function(toks):
     return False
 
 
-def _ind_script(argv):
-    """shell -c 的脚本或 eval 的参数；不是这两种返回 None。"""
+def _ind_script_parts(argv):
+    """shell -c 的 (脚本文本, 脚本之后的位置参数) 或 eval 的 (参数文字, [])；不是这两种返回 None。"""
     if not argv: return None
     base = os.path.basename(argv[0])
     if base in SHELL_NAMES:
         i = 1
         while i < len(argv):
             x = argv[i]
-            if x == "--": return argv[i + 1] if i + 1 < len(argv) else None
+            if x == "--": return (argv[i + 1], argv[i + 2:]) if i + 1 < len(argv) else None
             if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
             if x.startswith("-") and not x.startswith("--") and "c" in x[1:]:
                 k = i + 1 + (1 if i + 1 < len(argv) and argv[i + 1] == "--" else 0)
-                return argv[k] if k < len(argv) else None
+                return (argv[k], argv[k + 1:]) if k < len(argv) else None
             if x.startswith("-") or x.startswith("+"): i += 1; continue
             return None
         return None
-    if base == "eval" and len(argv) > 1: return " ".join(argv[1:])
+    if base == "eval" and len(argv) > 1: return " ".join(argv[1:]), []
     return None
+
+
+def _ind_script(argv):
+    """shell -c 的脚本或 eval 的参数；不是这两种返回 None。"""
+    parts = _ind_script_parts(argv)
+    return parts[0] if parts else None
 
 
 def _ind_reads_stdin_shell(argv):
@@ -1720,12 +1728,22 @@ def _ind_xargs_parts(words):
     return rest, rep
 
 
+_IND_XARGS_SHELLS = SHELL_NAMES | frozenset(("eval", "source", "."))
+
+
+def _ind_xargs_head_protected(xargv, head, raw_head, protected):
+    """xargs 剥完选项后的命令头是不是调用方关心的受保护工具（git/gh 等）。"""
+    if _ind_mentions(protected, head) or _ind_mentions(protected, raw_head): return True
+    if os.path.basename(head) == "gh":
+        return _ind_mentions(protected, " ".join(str(x) for x in xargv))
+    return False
+
+
 def _ind_xargs_hits(group, protected):
-    """命令里执行 xargs（管道下游，或单段 xargs 带 <<< / < / -a/--arg-file 输入）：整条命令提到受保护词根，
-    且 xargs 要跑 shell/eval/source/.、受保护工具或含替换串的动态命令头时命中。
-    重定向目标不算 xargs 参数词，-a/--arg-file 的文件路径当选项值吃掉；普通工具（wc/grep/head 等）放行，避免 git ls-files | xargs wc -l 这类误拦。"""
-    pipeline = " ".join(_ind_seg_text(seg) for seg in group)
-    if not _ind_mentions(protected, pipeline): return False
+    """命令里执行 xargs（管道下游，或单段 xargs 带 <<< / < / -a/--arg-file 输入）按目标语义分层判定：
+    A 动态命令头含替换串/展开一律命中；B 壳解释器无 -c 或 -c 脚本/位置参数带替换串一律命中（静态 -c 脚本交上层递归）；
+    C 直接运行受保护工具一律命中；D 常规非壳非受保护工具放行。
+    不再要求整条命令文本出现连续受保护词根，拆词根拼装也能判；重定向目标与 -a/--arg-file 的路径不当命令头。"""
     for seg in group:   # 每一段都扫：group[0] 也可能是单段 xargs（<<< / < / -a 喂输入）
         parts = _ind_xargs_parts(_ind_seg_words(seg))
         if parts is None: continue
@@ -1735,28 +1753,45 @@ def _ind_xargs_hits(group, protected):
         if not xa: continue
         head, raw_head = str(xa[0] or ""), str(xargv[0] or "")
         if raw_head.startswith("-"): return True   # 选项没剥干净：失败关闭
+        # A. 动态命令头：含替换串或 $/反引号/命令替换标记，一律命中
+        if any(mark and (mark in head or mark in raw_head) for mark in (rep, "$", "`", "__YBCMDSUB__")):
+            return True
         base = os.path.basename(head)
-        if base in SHELL_NAMES or base in ("eval", "source", "."): return True
-        if _ind_mentions(protected, head) or _ind_mentions(protected, raw_head): return True
-        if any(mark and (mark in head or mark in raw_head) for mark in ("$", "`", "{}", rep)): return True
+        # B. 壳解释器
+        if base in _IND_XARGS_SHELLS:
+            if base in ("source", "."): return True   # 没有 -c 脚本，直接把标准输入的词当脚本/文件
+            sp = _ind_script_parts(xa)
+            if sp is None:
+                return True   # 没有 -c 脚本：从 stdin 读脚本/命令；eval 无参数也按失败关闭
+            script, pos = sp
+            if rep and rep in script: return True
+            if (rep and any(rep in str(p) for p in pos)
+                    and re.search(r"\$(?:[0-9]+|[@*]|\{[0-9]+\}|\{[@*]\})", script)):
+                return True
+            continue   # 带 -c 的静态脚本不算 xargs 动态命中，交上层照常递归检查
+        # C. 直接运行受保护工具
+        if _ind_xargs_head_protected(xargv, head, raw_head, protected):
+            return True
+        # D. 常规非壳非受保护工具：放行
     return False
 
 
-def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None):
+def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None, xargs_only=False):
     if depth > 8: return True
     toks, subs = _ind_scan(text)
     for inner in subs:
-        if _ind_scan_indirect(inner, protected, depth + 1, mode, skip_pipes): return True
-    if mode == "all" and _ind_has_function(toks): return True
-    if mode in ("all", "proc") and _ind_proc_sub_shell(toks): return True
+        if _ind_scan_indirect(inner, protected, depth + 1, mode, skip_pipes, xargs_only): return True
+    if not xargs_only:
+        if mode == "all" and _ind_has_function(toks): return True
+        if mode in ("all", "proc") and _ind_proc_sub_shell(toks): return True
     for group in _ind_pipelines(toks):
         for seg in group:
             argv = _ind_strip(_ind_seg_words(seg))
-            if mode in ("all", "head") and argv and ("$" in argv[0] or "`" in argv[0]): return True
+            if not xargs_only and mode in ("all", "head") and argv and ("$" in argv[0] or "`" in argv[0]): return True
             script = _ind_script(argv)
-            if script is not None and _ind_scan_indirect(script, protected, depth + 1, mode, skip_pipes): return True
+            if script is not None and _ind_scan_indirect(script, protected, depth + 1, mode, skip_pipes, xargs_only): return True
         if _ind_xargs_hits(group, protected): return True
-        if mode == "all" and len(group) >= 2:
+        if not xargs_only and mode == "all" and len(group) >= 2:
             upstream, segs = "", []
             for idx, seg in enumerate(group):
                 if idx and _ind_reads_stdin_shell(_ind_strip(_ind_seg_words(seg))):
@@ -1775,8 +1810,11 @@ def indirect_shell(cmd, protected, mode="all", skip_pipes=None):
     skip_pipes 是可选判断函数：收到管道上游各段的词列（list[list[str]]），返回 True 表示这段管道上游可由调用方精确展开后再判，不当间接执行一刀切；返回 False 照旧按间接执行拦下。
     protected 可以是正则/编译好的模式/判断函数；命令切不开（引号、替换没闭合）按命中处理（失败关闭）。"""
     text = str(cmd or "")
-    if not _ind_mentions(protected, text): return False
-    try: return _ind_scan_indirect(text, protected, 0, mode, skip_pipes)
+    has_protected = _ind_mentions(protected, text)
+    # 拆词根拼装的 xargs 目标在原文/归一文本里可能没有连续受保护词根；归一后认到 xargs 就只走 xargs 语义扫描
+    has_xargs = bool(re.search(r"\bxargs\b", shell_probe_text(text)))
+    if not has_protected and not has_xargs: return False
+    try: return _ind_scan_indirect(text, protected, 0, mode, skip_pipes, xargs_only=not has_protected)
     except (ValueError, RecursionError): return True
 
 
