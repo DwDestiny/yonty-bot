@@ -470,6 +470,18 @@ class InstanceProtectedWriteTest(ScopeGuardFixture):
         self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="1")[0], 0)
         self.assertEqual(self.raw("Bash", {"command": f"echo x >> {inst}/rules.md"}, private="0")[0], 2)
 
+    def test_structured_edits_allow_owner_rules_tmp_and_workspace(self):
+        """结构化写：主人私聊守则、所有身份 _tmp 和工作区放行；hooks/config/state/工作流和学生别的身份拦。"""
+        rows = [("Edit", {"file_path": str(self.inst / "rules.md"), "old_string": "a", "new_string": "b"}, "1", 0),
+                ("Write", {"file_path": str(self.inst / "_tmp" / "x.txt"), "content": "x"}, "0", 0),
+                ("Write", {"file_path": str(self.repo / "ws.txt"), "content": "x"}, "0", 0),
+                ("Edit", {"file_path": str(self.inst / "rules.md"), "old_string": "a", "new_string": "b"}, "0", 2),
+                ("Write", {"file_path": str(self.inst / "hooks" / "git_guard.py"), "content": "x"}, "1", 2),
+                ("Write", {"file_path": str(self.inst / "config.json"), "content": "x"}, "1", 2)]
+        for tool, args, priv, want in rows:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.raw(tool, args, private=priv)[0], want)
+
     def test_multiedit_and_notebookedit_protected_paths_are_denied(self):
         cfg = json.loads(self.config.read_text(encoding="utf-8"))
         wf = self.work / "my-workflow2"; wf.mkdir(exist_ok=True); (wf / "SKILL.md").write_text("body", encoding="utf-8")
@@ -1379,6 +1391,9 @@ class CredentialGuardTest(CredentialGuardFixture):
         rows += [("claude", "Read", {"file_path": h + "/.gemini" + x}, 2) for x in bad]
         rows += [("claude", "Read", {"file_path": h + x}, 2) for x in ("/.local/share/devin/credentials.toml", "/.codex/auth.json", "/.pi/agent/credentials.json")]
         rows += [("claude", "Write", {"file_path": h + "/.gemini/GEMINI.md", "content": "x"}, 2),
+                 ("claude", "Write", {"file_path": h + "/.gemini/antigravity-cli/antigravity-oauth-token", "content": "x"}, 2),
+                 ("claude", "Write", {"file_path": h + "/.local/share/devin/credentials.toml", "content": "x"}, 2),
+                 ("claude", "Write", {"file_path": h + "/.codex/auth.json", "content": "x"}, 2),
                  ("claude", "Edit", {"file_path": h + "/.gemini/skills/a/SKILL.md", "old_string": "K", "new_string": "J"}, 2),
                  ("claude", "MultiEdit", {"file_path": h + "/.gemini/skills/a/SKILL.md", "edits": []}, 2),
                  ("claude", "NotebookEdit", {"notebook_path": h + "/.codex/auth.json", "new_source": "x"}, 2)]

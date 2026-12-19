@@ -1458,8 +1458,8 @@ def _analyze_python_code(hits, code, cwds, home, target, rx):
     try: tree = ast.parse(str(code or ""))
     except (SyntaxError, ValueError) as e:
         raise ValueError("python -c code is not parseable") from e   # 切不开时交给外层失败关闭；跑不起来的代码不拿半套正则猜
-    fs_names = {"open", "Path", "listdir", "scandir", "walk", "copyfile", "copy", "read_text", "read_bytes"}
-    write_names = {"write_text", "write_bytes", "unlink", "rename", "replace", "touch", "mkdir", "rmdir"}
+    fs_names = {"open", "Path", "listdir", "scandir", "walk", "copyfile", "copy", "copy2", "move", "read_text", "read_bytes"}
+    write_names = {"write_text", "write_bytes", "unlink", "remove", "removedirs", "rename", "replace", "touch", "mkdir", "makedirs", "rmdir"}
     class Visit(ast.NodeVisitor):
         def visit_Call(self, node):
             nonlocal local
@@ -1471,8 +1471,14 @@ def _analyze_python_code(hits, code, cwds, home, target, rx):
             if base == "open" and len(vals) > 1 and vals[1] and any(ch in vals[1] for ch in "wax+"): write = True
             if name.endswith("os.chdir") or base == "chdir":
                 if vals and vals[0] is not None: local = _chdir_cwds(local, vals[0], home)
+            elif base in ("rename", "replace", "move"):
+                for v in vals[:2]:
+                    if v is not None: _mark_literal_path(hits, v, local, home, target, rx, read=False)
+            elif base in ("copy", "copy2", "copyfile", "copyfileobj"):
+                if vals and vals[0] is not None: _mark_literal_path(hits, vals[0], local, home, target, rx, read=True)
+                if len(vals) > 1 and vals[1] is not None: _mark_literal_path(hits, vals[1], local, home, target, rx, read=False)
             elif base in fs_names or base in write_names:
-                path = owner if owner is not None and base in ("read_text", "read_bytes", "write_text", "write_bytes", "unlink", "rename", "replace", "touch", "mkdir", "rmdir") else (vals[0] if vals else None)
+                path = owner if owner is not None and base in ("read_text", "read_bytes", "write_text", "write_bytes", "unlink", "remove", "rename", "replace", "touch", "mkdir", "makedirs", "rmdir", "removedirs") else (vals[0] if vals else None)
                 if path is not None: _mark_literal_path(hits, path, local, home, target, rx, read=not write)
             self.generic_visit(node)
     Visit().visit(tree)
@@ -3431,6 +3437,26 @@ def shell_read_boundary_on():
     if sched: return True
     return bool(sc.get("member") and (sc.get("enforce_read") or sc.get("profile") == "scoped"))
 
+def _instance_write_allowed(p, inst, cfg, private_owner=False):
+    """结构化写实例目录里放行的：_tmp/（所有身份）、主人私聊的守则文件、项目工作区（workdir 在实例内时）。"""
+    if not inst: return False
+    ri, q = _real(inst), _real(str(p or ""))
+    tmp = os.path.join(ri, "_tmp")
+    if q == tmp or q.startswith(tmp + os.sep): return True
+    if private_owner:
+        rules = cfg.get("rules_file", "rules.md") if isinstance(cfg, dict) else "rules.md"
+        if not isinstance(rules, str) or not rules.strip(): rules = "rules.md"
+        rp = os.path.expanduser(rules)
+        if not os.path.isabs(rp): rp = os.path.join(ri, rp)
+        if q == _real(rp): return True
+    wd = cfg.get("workdir") if isinstance(cfg, dict) else None
+    if isinstance(wd, str) and wd.strip():
+        wp = os.path.expanduser(wd)
+        if not os.path.isabs(wp): wp = os.path.join(ri, wp)
+        wp = _real(wp)
+        if wp != ri and (q == wp or q.startswith(wp + os.sep)): return True
+    return False
+
 def instance_policy():
     """实例通用路径策略。 Claude 的默认/普通任务由原生 permissions 覆盖；这里不重判，保持钩子层零变化。其余范围和 harness 先过这一层。
     凭据护栏（secfix E）排在最前，任何轮次都判（主人私聊、没带范围的任务和成员、定时运行、带范围的成员都一样）：没带范围的本来就不进沙箱，
@@ -3452,7 +3478,9 @@ def instance_policy():
     if not read and any(in_cred_dir(p) for p in literal_paths(cwd)): block(tr("scope.instance_path"))   # 技能常是软链：落点在外面，写的还是智能体以后照做的说明
     if cap in WRITE_CAPS or tool in WRITE:
         if fetch_ext_hit(cwd): block(tr("scope.fetch_ext_write"))
-        if any(under(p, inst) for p in paths): block(tr("scope.instance_write"))
+        private_owner = os.environ.get("FCB_PRIVATE") == "1"
+        for p in paths:
+            if under(p, inst) and not _instance_write_allowed(p, inst, cfg, private_owner): block(tr("scope.instance_write"))
         if any(any(under(p, w) for w in workflow_roots(cfg, inst)) for p in paths): block(tr("scope.workflow_write"))
     return shell_hits
 

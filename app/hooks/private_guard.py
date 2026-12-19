@@ -54,7 +54,14 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         rules = os.path.realpath(os.path.join(inst, full.get("rules_file", "rules.md")))
         if fp == rules and PRIVATE:
             sys.exit(0)
-        if not fp.startswith(os.path.join(ri, "_tmp") + os.sep):
+        tmp = os.path.join(ri, "_tmp")
+        in_tmp = fp == tmp or fp.startswith(tmp + os.sep)
+        wd = full.get("workdir")
+        in_wd = False
+        if isinstance(wd, str) and wd.strip():
+            wp = os.path.realpath(os.path.expanduser(wd) if os.path.isabs(os.path.expanduser(wd)) else os.path.join(inst, wd))
+            in_wd = wp != ri and (fp == wp or fp.startswith(wp + os.sep))
+        if not in_tmp and not in_wd:
             sys.stderr.write(T('机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)
 

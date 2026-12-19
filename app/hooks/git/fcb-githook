@@ -122,11 +122,18 @@ def push_scan(lines):
 # 测试里造不出挂载点：环境变量 FCB_PUSH_SCAN_SERVICE=<秒> 强制走请服务扫的那条路、等回执这么多秒（缺省 30）。只会多拦、不会少扫：箱外的会话设了它，没有任务发件箱就被拦。
 MSG_MARK = "[push-msg-guard]"   # 跟 wfpath.PUSH_MSG_MARK 同一个值（钩子起在先，取不到 wfpath 时也要打得出）：服务代推（tasks.agent_publish）认它
 def _root():
-    """实例目录：只从本钩子的 realpath 往上找第一个放着 wfpath.py 的目录（实例里是 hooks/git 往上两层，仓库里是 app/hooks/git 往上三层）。
+    """实例目录：只从本钩子的 realpath 往上找同时放着 wfpath.py 和 config.json 的目录（实例里 hooks 是指向 releases/<版本> 的软链，
+    往上会越过版本目录回到实例根；仓库里没有 config.json，退回第一个放着 wfpath.py 的目录）。
     绝不信任子进程能改的 FCB_CONFIG 来加载别处的 wfpath.py 或 config.json。"""
-    d = os.path.dirname(os.path.realpath(__file__))
-    while not os.path.isfile(os.path.join(d, "wfpath.py")) and os.path.dirname(d) != d: d = os.path.dirname(d)
-    return d
+    start = os.path.dirname(os.path.realpath(__file__))
+    d, first_wf = start, ""
+    while True:
+        has_wf = os.path.isfile(os.path.join(d, "wfpath.py"))
+        if has_wf and not first_wf: first_wf = d
+        if has_wf and os.path.isfile(os.path.join(d, "config.json")): return d
+        up = os.path.dirname(d)
+        if up == d: return first_wf or start
+        d = up
 ROOT = _root()
 VIS_S = 6 * 3600   # 可见性缓存多久算数，跟 tasks_finish.GH_VISIBILITY_S 一样
 HEX = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")   # 提交号：SHA-1 是 40 位，SHA-256 是 64 位
