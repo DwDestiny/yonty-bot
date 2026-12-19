@@ -70,6 +70,19 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             sys.stderr.write(T('机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)
 
+def _defer_write_parse_error(cmd):
+    """没有实例路径/工作流路径/写重定向的解析失败交给 scope_guard 的读边界失败关闭，不让本钩子先以异常拦下。"""
+    text = str(cmd or "")
+    if any(c in text for c in "<>"): return False
+    roots = [inst, os.path.realpath(inst)] if inst else []
+    if inst:
+        try: roots += wfpath.workflow_skill_roots(full, inst)
+        except Exception: return False
+    for r in roots:
+        r = str(r or "").rstrip(os.sep)
+        if r and (r in text or os.path.normpath(r) in text): return False
+    return True
+
 # 非沙箱 Bash 写到实例受保护路径或工作流 skill：跟结构化写入同一条红线（守则只主人私聊可改，_tmp 和工作区照常）
 write_parse_error = None
 if inst and tool == "Bash":
@@ -174,5 +187,6 @@ if kind == "rewrite":   # 搜根目录的 rg/grep：改成自动跳过私密目�
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                       "permissionDecisionReason": T('搜索已自动跳过私密目录'),
                       "updatedInput": dict(ti, command=hit)}}, ensure_ascii=False))
-if write_parse_error is not None: raise write_parse_error
+if write_parse_error is not None and not _defer_write_parse_error(ti.get("command")):
+    raise write_parse_error
 sys.exit(0)
