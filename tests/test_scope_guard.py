@@ -2450,3 +2450,124 @@ class IndirectExecutionGuardTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 r = self.bash("lark_identity.py", cmd)
                 self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
+class InlineInterpreterGuardTest(unittest.TestCase):
+    """解释器内联代码执行：python -c / 标准输入 heredoc、node -e、perl -e、ruby -e、php -r 以及 bash -c/eval 包装；
+    普通命令参数里的纯文本提及照常放行，只读 git status/diff/log 的内联调用也放行。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="yb-inline-guard-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        cfg = json.loads((ROOT / "app" / "config.example.json").read_text(encoding="utf-8"))
+        self.config = self.root / "config.json"
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        state = self.root / "state"
+        state.mkdir()
+        (state / "gh-visibility.json").write_text(json.dumps({"acme/widgets": {"visibility": "private", "at": 1e12}}), encoding="utf-8")
+        (state / "private-names.json").write_text('{"people": [], "groups": []}', encoding="utf-8")
+        self.repo = self.root / "repo"
+        (self.repo / ".git").mkdir(parents=True)
+        (self.repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme/widgets.git\n', encoding="utf-8")
+
+    def bash(self, hook, cmd, owner="0", **env_extra):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.root), "LANG": "C.UTF-8",
+               "FCB_OWNER": owner, "FCB_CONFIG": str(self.config)}
+        env.update(env_extra)
+        data = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(self.repo)}
+        return subprocess.run([sys.executable, str(ROOT / "app" / "hooks" / hook)],
+                              input=json.dumps(data), capture_output=True, text=True, env=env, cwd=str(self.repo), timeout=40)
+
+    def test_wecom_inline_interpreter_blocks_and_text_mentions_are_allowed(self):
+        bad = (
+            'python3 -c "import os; os.system(\'wecom-cli auth show\')"',
+            "python3 - <<'EOF'\nimport os; os.system('wecom-cli mail send')\nEOF",
+            'node -e "require(\'child_process\').execSync(\'wecom-cli message send\')"',
+            'perl -e \'system("wecom-cli auth show")\'',
+            'ruby -e \'system("wecom-cli mail send")\'',
+            'php -r \'system("wecom-cli message send");\'',
+            'bash -c "python3 -c \\"import os; os.system(\'wecom-cli auth show\')\\""',
+            'X=wecom-cli; $X auth show',
+            'cat <<< "wecom-cli auth show" | bash',
+        )
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("wecom_guard.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            'echo "wecom-cli contact search x"',
+            'git commit -m "wecom-cli contact search x"',
+            'python3 /tmp/inst/tasks.py handover --text "用 wecom-cli contact 查过"',
+            "bash -c 'wecom-cli contact search x'",
+            "bash -c 'wecom-cli message aibot send --json {}'",
+            "bash -c 'echo wecom-cli contact search x'",
+        )
+        for cmd in good:
+            with self.subTest(cmd=cmd):
+                r = self.bash("wecom_guard.py", cmd, "0")
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_lark_inline_interpreter_blocks_and_text_mentions_are_allowed(self):
+        bad = (
+            'python3 -c "import os; os.system(\'lark-cli im +messages-send --text hi\')"',
+            "python3 - <<'EOF'\nimport os; os.system('lark-cli im +messages-send --text hi')\nEOF",
+            'node -e "require(\'child_process\').execSync(\'lark-cli im +messages-send --text hi\')"',
+            'bash -c "python3 -c \\"import os; os.system(\'lark-cli im +messages-send\')\\""',
+            'X=lark-cli; $X im +messages-send --text hi',
+            'f(){ lark-cli "$@"; }; f im +messages-send --text hi',
+            'cat <<< "lark-cli calendar +agenda" | bash',
+        )
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("lark_identity.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            'python3 /tmp/inst/tasks.py handover --task proj#1 --text "用 lark-cli calendar +agenda --as bot 查过"',
+            'git commit -m "fix lark-cli doc"',
+            "bash -c 'lark-cli calendar +agenda --as=bot'",
+            'echo "lark-cli im +messages-send --text hi"',
+        )
+        for cmd in good:
+            with self.subTest(cmd=cmd):
+                r = self.bash("lark_identity.py", cmd, "0")
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_git_inline_interpreter_blocks_writes_and_readonly_commands_are_allowed(self):
+        bad = (
+            'python3 -c "import os; os.system(\'git push --force origin main\')"',
+            "python3 - <<'EOF'\nimport os; os.system('git push --force origin main')\nEOF",
+            'node -e "require(\'child_process\').execSync(\'git push --force origin main\')"',
+            'perl -e \'system("git push --force origin main")\'',
+            'ruby -e \'system("git push --force origin main")\'',
+            'php -r \'system("git push --force origin main");\'',
+            'bash -c "python3 -c \\"import os; os.system(\'git push --force origin main\')\\""',
+            'X=git; $X push --force origin main',
+            'f(){ git "$@"; }; f push origin main',
+            'X=gh; $X pr merge 1',
+            'f(){ gh pr merge 1; }; f',
+            'cat <<< "git status" | bash',
+        )
+        for owner in ("0", "1"):
+            for cmd in bad:
+                with self.subTest(owner=owner, cmd=cmd):
+                    r = self.bash("git_guard.py", cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("0", 'python3 -c "import subprocess; print(subprocess.check_output([\'git\', \'status\']))"'),
+            ("0", 'python3 -c "import subprocess; subprocess.check_output([\'git\', \'log\', \'-1\'])"'),
+            ("1", 'python3 -c "import subprocess; subprocess.check_output([\'git\', \'diff\'])"'),
+            ("1", 'git push --force origin bot/feat-1'),
+            ("0", 'git push origin bot/demo'),
+            ("0", 'gh pr create --draft --title "$TITLE"'),
+            ("0", 'python3 /tmp/inst/tasks.py handover --text "git push --force"'),
+        )
+        for owner, cmd in good:
+            with self.subTest(owner=owner, cmd=cmd):
+                r = self.bash("git_guard.py", cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
