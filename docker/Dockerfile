@@ -1,24 +1,25 @@
-FROM node:20-slim AS node20
-
-FROM python:3.12-slim
+FROM python:3.12-slim AS base
 
 # System tools: git for tasks/worktrees, ca-certificates for HTTPS.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Run as a non-root user; instance state and credentials stay outside the image.
+RUN useradd --create-home --shell /bin/bash --uid 10001 yonty
+WORKDIR /app
+COPY --chown=yonty:yonty . /app
+
 # Node.js 20 LTS is used by the Feishu/WeCom shared gateway.
+FROM node:20-slim AS node20
+
+FROM base
 COPY --from=node20 /usr/local/bin/node /usr/local/bin/node
 COPY --from=node20 /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
-# Run as a non-root user; instance state and credentials stay outside the image.
-RUN useradd --create-home --shell /bin/bash --uid 10001 yonty
-WORKDIR /app
-COPY --chown=yonty:yonty . /app
 USER yonty
-
 ENV PYTHONUNBUFFERED=1
 
 # Safe default: run the bundled demo without network access or instance credentials.
