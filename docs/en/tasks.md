@@ -4,12 +4,12 @@
 
 > 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
 
-When work is big (more than ten minutes, many files), the coordinator does not do it in the chat session. It dispatches a background task: the task runs in its own worktree and branch, and start, progress, questions and results go back to the owning chat. This English version summarizes the [Chinese reference](../tasks.md); commands, flags and config keys are unchanged.
+When work is big (more than ten minutes, many files), the coordinator does not do it in the chat session. The coordinator talks with the user and hands work off to the project lead via `tasks.py handoff`; it does not dispatch worker tasks itself. The project lead breaks down the work and dispatches background tasks: the task runs in its own worktree and branch, and start, progress, questions and results go back to the owning chat. This English version summarizes the [Chinese reference](../tasks.md); commands, flags and config keys are unchanged.
 
 ## 1. Flow
 
 1. Agree on goal, scope, repository and acceptance criteria in chat.
-2. Run `tasks.py dispatch`, passing the task brief on stdin and other fields as flags (since 3.25; field/flag mapping is in section 2.4 of the Chinese reference). The bridge validates flags, checks the repository and creates the task. The service picks model and effort according to `tasks.model_policy`.
+2. The project lead runs `tasks.py dispatch`, passing the task brief on stdin and other fields as flags (since 3.25; field/flag mapping is in section 2.4 of the Chinese reference). The bridge validates flags, checks the repository and creates the task. The service picks model and effort according to `tasks.model_policy`.
 3. Approval:
    - Owner-dispatched tasks queue directly.
    - Teammate-dispatched tasks (group or direct message) send the owner a permission request with a brief snapshot. The owner replies `/allow pN` or `/approve short#N` to start, `/deny pN` or `/reject short#N` to drop; "always allow" lets future tasks from that teammate to the same member start directly. Only the owner's sender ID counts. Unanswered requests expire after 24 hours by default (`tasks.approval_hours`); the owner can still approve within 7 days.

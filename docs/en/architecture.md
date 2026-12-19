@@ -27,13 +27,13 @@ Upper layers see capabilities, not which CLI sits below. Identity is established
 
 The adapter rules: the adapter layer is the bottom; adding a new agent means adding one adapter and registering it in `AGENTS`; before integrating an agent, read its official terms and call it only in officially allowed ways (for example headless CLI mode), never extracting or forwarding login tokens.
 
-Current state (5.0): subtasks select an agent through the adapter layer (Claude Code, ZCode, agy, Pi, Devin). `/talk` addresses a member directly. Zero-tool single-turn judgments go through `agents.zero_turn` with hooks denying every tool call.
+Current state (6.x): subtasks select an agent through the adapter layer (Claude Code, ZCode, agy, Pi, Devin); the 5.0 coordinator/project-lead/member model still applies, and 6.x adds the in-process fail-closed guard chain, the verify gate, bilingual docs, the 30-second zero-config demo, `install.sh`, the `yonty-bot` CLI and Docker deployment. `/talk` addresses a member directly. Zero-tool single-turn judgments go through `agents.zero_turn` with hooks denying every tool call.
 
 ## 1.1 Three agent roles
 
 Since 5.0 there is only one mode (no `team.strict` switch; code in `app/team.py`):
 
-- **Coordinator:** one per chat, coordinates only. Owner requests that need a member go through `tasks.py handoff --to <member>` (or `--project <project>`) with the owner's original words unchanged; it does not rewrite and does not dispatch tasks itself. A member's words go straight to the owner.
+- **Coordinator:** one per chat, coordinates only. Owner requests that need a member go through `tasks.py handoff --to <member>` (or `--project <project>`) with the owner's original words unchanged; it does not rewrite and does not dispatch worker tasks itself. The project lead breaks down and dispatches background tasks. A member's words go straight to the owner.
 - **Member (5.0):** a standing agent with a dossier, permissions and a superior. A project's first member is the **project lead**: reads code, sets the version, registers the plan (`tasks.py plan` with a task sheet), dispatches per the sheet (`tasks.py dispatch`) and accepts results. Owner words reach it unchanged and its words go straight to the owner. Projects without a lead do not start. Details in [members.md](members.md).
 - **Lead / worker (3.19):** one version gets one lead task: research, decide, write, self-test, run the full check and open the PR. Large reading happens through subagents in its own session. Review fixes go back to the same lead.
 - **Separate tasks (3.19):** only two kinds, with a reason in the fourth column of the task sheet: `检查：理由` for independent checks (secret/privacy scan, clean install following the docs, independent acceptance tests) and `独立：理由` for genuinely independent blocks (another machine, another toolset). Separate tasks push their own branches and the lead merges them. The service checks only that a reason exists, plus a wide cap: at most `team.max_tasks` items per version (default 8, finished ones included, review excluded). Each task has its own worktree; conflicting files or unfinished dependencies queue automatically; each project runs at most `team.max_parallel` (default 4) at once.
@@ -52,7 +52,7 @@ Messages between layers use delivery: `tasks.py send --to <target> --kind <categ
 
 - **Job:** a long-lived area in a project (a module, a business line) or something with an end (a migration).
 - **Owner:** job + its dossier. A session is only the current body: if the cache is warm, continue the previous session; if cold, start a new session and read the dossier. To the outside it is always the same owner.
-- **Coordinator:** one session per chat; talks to people, decides which job a request belongs to, dispatches, receives reports, reports to people. It writes no code.
+- **Coordinator:** one session per chat; talks with the user, decides which job a request belongs to, hands off work to the project lead via `tasks.py handoff`, receives reports and reports to people. It writes no code and does not dispatch worker tasks itself; the project lead breaks down and dispatches background tasks.
 - **Helper:** a fresh session for a fresh pair of eyes, such as review; writes no code, does not replace the owner, writes opinions into the dossier.
 
 Why: storing state in files and reading them in a fresh context is more reliable than relying on compaction alone (Anthropic, "Effective harnesses for long-running agents"); cache expires in one hour while chats are usually spaced further apart; the same job from any chat should be the same owner while permissions differ. Dossiers live in `state/team/<project>/<job>.json` and are written only by the service, merging sections from `tasks.py handover`.
