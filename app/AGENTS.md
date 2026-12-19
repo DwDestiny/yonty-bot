@@ -77,6 +77,14 @@
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关 |
 | `wfpath.py` | 工作流安全读取、原子写、隐私路径和凭据清单 |
+| `wfpath_tree.py` | 路径规范、禁区、逐级安全打开和删除 |
+| `wfpath_heredoc.py` | heredoc、注释和重定向解析 |
+| `wfpath_ind_strip.py` | 间接命令剥壳和脚本切分 |
+| `wfpath_ind_scan.py` | 间接执行结构扫描 |
+| `wfpath_ind_xargs.py` | xargs 和内联解释器解析 |
+| `wfpath_inline.py` | 内联代码执行判定 |
+| `wfpath_writes.py` | 写目标识别和校验 |
+| `wfpath_commit.py` | 私密路径、发帖和提交说明检查 |
 
 ## 子目录
 
