@@ -612,12 +612,13 @@ class ZCode:
 
     def home(self, tk, t): return os.path.join(tk.TASK_ROOT, "agents", str(t["id"]))
 
-    def hook_log(self, tk, t): return os.path.join(self.home(tk, t), "hooks.log")
+    def hook_log(self, tk, t): return os.path.join(tk.tdir(t["id"]), "zcode-hooks.log")
 
     def prepare(self, tk, t):
         """会话目录（每个任务一个，续接要用）。钩子配置和守则每次开工重写，进沙箱后只读。"""
         h = self.home(tk, t); cli = os.path.join(h, ".zcode", "cli")
         os.makedirs(cli, mode=0o700, exist_ok=True); os.chmod(h, 0o700); os.chmod(os.path.join(h, ".zcode"), 0o700)
+        os.makedirs(os.path.dirname(self.hook_log(tk, t)), exist_ok=True)
         # 解释器写绝对路径，和 agy、Devin 的钩子外壳（agy_hook_cmd、devin_hook_cmd）同一规矩：按名字写 python3 会被排在 PATH 前面的假 python3 顶替
         hook = [{"matcher": "*", "hooks": [{"type": "command", "command": f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(tk.ROOT, 'hooks', 'agent_hook.py'))}", "timeoutMs": 60000}]}]
         tk.fsio.write(os.path.join(cli, "config.json"), json.dumps({
@@ -634,8 +635,8 @@ class ZCode:
 
     def binds(self, tk, t):
         """沙箱里另外挂的：会话目录可写，里面的钩子配置和守则只读；共用的构建缓存可写（只给沙箱里的智能体用）。"""
-        h = self.prepare(tk, t)
-        a = ["--bind", h, h]
+        h = self.prepare(tk, t); log = self.hook_log(tk, t)
+        a = ["--bind", h, h, "--bind", log, log]   # 钩子账在任务目录（箱里目录只读）：只把这一份文件绑回去给箱里的钩子追加，任务命令改不了别的
         for p in (os.path.join(h, ".zcode", "cli", "config.json"), os.path.join(h, ".zcode", "AGENTS.md")): a += ["--ro-bind", p, p]
         for p in self.conf.get("write") or []:
             p = os.path.realpath(os.path.expanduser(p)); os.makedirs(p, exist_ok=True); a += ["--bind", p, p]
@@ -651,6 +652,7 @@ class ZCode:
 
     def command(self, tk, t, prompt, resume, fork, box):
         if not box: raise RuntimeError(T('{0} 只在沙箱里跑，沙箱没搭成', self.label))
+        os.makedirs(os.path.dirname(self.hook_log(tk, t)), exist_ok=True)
         tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
         bf = os.path.join(tk.tdir(t["id"]), "box.json")
         tk.fsio.write(bf, json.dumps({"argv": box, "home": self.home(tk, t)}))
@@ -719,7 +721,12 @@ class ZStream:
     def _msg(self, b): return {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [b]}}
 
     def _hooked(self):
-        try: return os.path.getsize(self.hook_log) > 0
+        """钩子账里要有这一轮真写下的结构化 GUARD 触发记录；空文件、垃圾字节、被截断/改坏的行都不算。"""
+        try:
+            with open(self.hook_log, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if _agy_hook_row(line, "GUARD"): return True
+            return False
         except OSError: return False
 
 
@@ -728,6 +735,8 @@ class ZStream:
 AGY_TOOLS = permcaps.native_tool_map("agy")
 AGY_KEYS = {"Bash": {"CommandLine": "command"}, "Write": {"Content": "content"}, "Edit": {"Target": "old_string", "Replacement": "new_string"}}
 AGY_PATH = ("Path", "AbsolutePath", "TargetFile", "FilePath", "File")
+AGY_PATH_KEYS = AGY_PATH + ("notebook_path",)
+AGY_FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit")   # 归一成 Claude 形状的文件类工具：读写走同一套路径护栏
 AGY_DOTDIRS = (".agents", ".agent", "_agents", "_agent")   # agy 从工作目录往上到仓库根找这些目录里的配置：另一份同名钩子写 enabled false 就能关掉我们的（实测）
 FOREIGN_DIRS = AGY_DOTDIRS + (".devin",)   # agy、Devin 会一并加载的上级配置目录：里面的钩子能关掉服务的，或者在本机直接跑、不过护栏
 HOOK_LOG_TARGET_MAX = 500
@@ -1184,23 +1193,23 @@ def _merge_aliases(args, keymap):
 
 def _agy_keymap(tool):
     keys = dict(AGY_KEYS.get(tool) or {})
-    if tool in ("Read", "Write", "Edit"):
-        for k in AGY_PATH: keys[k] = "file_path"
+    if tool in AGY_FILE_TOOLS:
+        for k in AGY_PATH_KEYS: keys[k] = "file_path"
     return keys
 
 
 def _agy_backmap(tool, args):
     """Claude 参数名换回 agy 参数名。路径按本次事件里实际用的写法换；别名碰撞已经在归一时拦掉。"""
     back = {v: k for k, v in (AGY_KEYS.get(tool) or {}).items()}
-    if tool in ("Read", "Write", "Edit"):
-        back["file_path"] = "file_path" if "file_path" in args else next((k for k in AGY_PATH if k in args), "Path")
+    if tool in AGY_FILE_TOOLS:
+        back["file_path"] = "file_path" if "file_path" in args else next((k for k in AGY_PATH_KEYS if k in args), "Path")
     return back
 
 
 def _hook_target_text(tool, args):
     """日志里记下的被判对象：Bash 是命令，文件工具是路径，别的工具是要紧参数的一行 JSON。截断；控制字符由 JSON 转义。"""
     if tool == "Bash": v = args.get("command")
-    elif tool in ("Read", "Write", "Edit"): v = args.get("file_path")
+    elif tool in AGY_FILE_TOOLS: v = args.get("file_path")
     else: v = args
     if not isinstance(v, str):
         try: v = _canonical(v)
@@ -1430,11 +1439,17 @@ def _agy_same_workspace(reported, workspace):
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
-def _agy_hook_row(line):
-    """一行结构化 agy 钩子账；不是 JSON、不是这套字段都不算。"""
+def _agy_hook_row(line, tag="AGY"):
+    """一行结构化钩子账；不是 JSON、不是这套字段都不算。tag 是 "AGY" 时认 agy 的步号账，是 "GUARD" 时认实例护栏的触发账（ZCode 核对钩子真的跑过）。"""
     try: row = json.loads(line)
     except ValueError: return None
-    if not isinstance(row, dict) or row.get("tag") != "AGY": return None
+    if not isinstance(row, dict) or row.get("tag") != tag: return None
+    if tag == "GUARD":
+        if row.get("event") != "PreToolUse": return None
+        if not all(isinstance(row.get(k), str) for k in ("tool", "target")): return None
+        if not row.get("tool"): return None
+        return row
+    if tag != "AGY": return None
     if row.get("decision") not in ("allow", "deny"): return None
     if not all(isinstance(row.get(k), str) for k in ("step", "model", "tool", "target")): return None
     if "fp" in row and not isinstance(row.get("fp"), str): return None
@@ -1456,6 +1471,70 @@ def _agy_own_spill(fp, sid, gemini):
     所以 steps 里放着软链、指到登录凭据或别的会话的文件不放。别的会话、~/.gemini 下的其他文件都进不了这个目录，照旧拒。"""
     steps = _agy_spill_steps(sid, gemini)
     return bool(steps and fp != steps and _under(fp, steps) and os.path.realpath(steps) == steps)
+
+
+_AGY_CRED_FALLBACK = (".claude", ".claude.json", ".ssh", ".aws", ".config", ".gnupg", ".docker", ".kube", ".lark-cli",
+                      ".netrc", ".git-credentials", ".npmrc", ".pypirc",
+                      ".azure", ".aliyun", ".tccli", ".huaweicloud", ".google", ".boto", ".oci", ".terraform.d")
+
+
+def _agy_credential_names():
+    """wfpath 的那份凭据目录清单（读不到时用同口径的兜底表，只许多不许少）。"""
+    w = _wfpath()
+    return tuple(getattr(w, "CREDENTIAL_HOME_NAMES", None) or _AGY_CRED_FALLBACK)
+
+
+def _agy_expand(cwd, p, env, real=True):
+    """agy 给的路径按这一轮的工作区和环境里的 HOME 解析软链/家目录；real=True 返回真实路径，False 只做词法归一（判有没有从 ~/.gemini 里逃出去）。"""
+    home = os.path.realpath(env.get("HOME") or os.path.expanduser("~"))
+    s = str(p)
+    if s == "~": s = home
+    elif s.startswith("~/"): s = os.path.join(home, s[2:])
+    else: s = os.path.expanduser(s)
+    p2 = os.path.join(os.path.realpath(cwd) if not real else cwd, s)
+    return os.path.realpath(p2) if real else os.path.normpath(p2)
+
+
+def _agy_has_dotdot(p):
+    return ".." in str(p).replace("\\", "/").split("/")
+
+
+def _agy_gemini_root(env):
+    return os.path.realpath(os.path.join(env.get("HOME") or os.path.expanduser("~"), ".gemini"))
+
+
+def _agy_gemini_readable(fp, sid, gemini, raw_path):
+    """~/.gemini 下允许 agy 只读的位置：当前会话自己的溢出输出、GEMINI.md、skills、antigravity-cli/skills、antigravity-cli/builtin。
+    路径已取真实路径；原样路径含 .. 一律不算白名单，软链逃出白名单根目录也不在根目录下。"""
+    if _agy_own_spill(fp, sid, gemini): return True
+    if _agy_has_dotdot(raw_path): return False
+    if fp == os.path.join(gemini, "GEMINI.md"): return True
+    for d in ("skills", os.path.join("antigravity-cli", "skills"), os.path.join("antigravity-cli", "builtin")):
+        if _under(fp, os.path.join(gemini, d)): return True
+    return False
+
+
+def _agy_search_paths(tool, args, cwd, env):
+    """Grep/Glob/LS 这次调用可能扫到的目标目录（真实路径, 原样路径, 词法路径）；没写路径时是当前工作目录。"""
+    out, content = [], ({"pattern", "regex", "query"} if tool == "Grep" else set())
+    path_keys = set(AGY_PATH_KEYS) | {"path", "root", "directory", "dir", "cwd"}
+    for k, v in args.items():
+        if k in content or not isinstance(v, str) or not v: continue
+        if k in path_keys or v.startswith(("/", "~")) or _agy_has_dotdot(v):
+            out.append((_agy_expand(cwd, v, env), v, _agy_expand(cwd, v, env, real=False)))
+    if not out:
+        w = os.path.realpath(cwd); out.append((w, "", w))
+    return out
+
+
+def _agy_credential_path(fp, env):
+    """真实路径是不是落在主人家目录下的凭据目录里。"""
+    home = os.path.realpath(env.get("HOME") or os.path.expanduser("~"))
+    p = os.path.normpath(str(fp)).casefold()
+    for n in _agy_credential_names():
+        d = os.path.normpath(os.path.join(home, n)).casefold()
+        if p == d or p.startswith(d + os.sep): return True
+    return False
 
 
 def _agy_decide(name, args, cwd, model, sid, env):
@@ -1480,18 +1559,35 @@ def _agy_decide(name, args, cwd, model, sid, env):
     if conflict: return out(no(T('参数有两种写法且内容不一致：') + T('、').join(conflict)))
     target = _hook_target_text(tool, cl)
     if capability and capability in permcaps._deny_capabilities(env.get("YB_AGY_DENY") or env.get("YB_ROLE_DENY")): return out(no(T('这个角色不能用 {0}', tool)))
-    if tool in ("Read", "Write", "Edit"):
-        if not cl.get("file_path"): return out(no(T('认不出要读写的路径，按拦下处理')))
-        fp = os.path.realpath(os.path.join(cwd, os.path.expanduser(str(cl["file_path"]))))
+    g = _agy_gemini_root(env)
+    if tool in AGY_FILE_TOOLS:
+        if not isinstance(cl.get("file_path"), str) or not cl.get("file_path"): return out(no(T('认不出要读写的路径，按拦下处理')))
+        fp = _agy_expand(cwd, cl["file_path"], env); lex = _agy_expand(cwd, cl["file_path"], env, real=False)
         if tool != "Read" and any(p in AGY_DOTDIRS for p in fp.split(os.sep)): return out(no(tr("agents.agy_config_dir")))
-        g = os.path.realpath(os.path.join(env.get("HOME") or "/nonexistent", ".gemini"))
-        if (fp == g or fp.startswith(g + os.sep)) and not (tool == "Read" and _agy_own_spill(fp, sid, g)): return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
-    if tool == "Bash" and _agy_bash_refs_config(cl.get("command")): return out(no(tr("agents.agy_config_dir")))
-    if tool == "Bash" and "antigravity-oauth-token" in str(cl.get("command")): return out(no(T('不能碰 agy 的登录凭据')))
+        if (_under(fp, g) or _under(lex, g)) and not (tool == "Read" and _agy_gemini_readable(fp, sid, g, cl["file_path"])):
+            return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
+    if tool in ("Grep", "Glob", "LS"):
+        for fp, raw, lex in _agy_search_paths(tool, cl, cwd, env):
+            if (_under(fp, g) or _under(lex, g)) and not _agy_gemini_readable(fp, sid, g, raw):
+                return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
+    bash_cwd = os.path.realpath(cwd)
+    if tool == "Bash":
+        if _agy_bash_refs_config(cl.get("command")): return out(no(tr("agents.agy_config_dir")))
+        if "antigravity-oauth-token" in str(cl.get("command")): return out(no(T('不能碰 agy 的登录凭据')))
+        # run_command 自带的 Cwd/cwd：按当前工作目录解析成真实路径；指向 ~/.gemini、agy 配置目录或凭据目录直接拒绝，
+        # 并把有效工作目录交给护栏，避免 Cwd=~/.ssh 后用相对路径绕过路径检查。
+        ck = [k for k in args if str(k).lower() == "cwd"]
+        if len(ck) > 1 and len({_canonical(args[k]) for k in ck if isinstance(args[k], str)}) > 1:
+            return out(no(T('参数有两种写法且内容不一致：') + T('、').join(sorted(str(k) for k in ck))))
+        if ck:
+            if not isinstance(args[ck[0]], str) or not args[ck[0]]: return out(no(tr("agents.shell_rewrite_unmappable")))
+            bash_cwd = _agy_expand(cwd, args[ck[0]], env)
+        if any(p in AGY_DOTDIRS for p in bash_cwd.split(os.sep)): return out(no(tr("agents.agy_config_dir")))
+        if _under(bash_cwd, g) or _agy_credential_path(bash_cwd, env): return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
     # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行就不放行，不退回只在护栏层判。
     # 实例护栏照旧判原命令；ACP 答不了改写（agy_acp 的权限应答只在 allow 且不改写时放行），这类活开工前就改走 stream-json 或不开工。
     boxed = tool == "Bash" and shell_boundary_required(env)
-    ok, why, upd = _guard(tool, cl, cwd, sid or "", env, capability, name)
+    ok, why, upd = _guard(tool, cl, bash_cwd, sid or "", env, capability, name)
     if not ok: return out(no(why))
     if boxed and guard_reason() == SERVICE_MARK: boxed = False   # 本实例的服务通道命令：形状精确、带不了别的命令，照旧在箱外跑（箱里写不了成员任务的状态）
     if boxed and not str(env.get("YB_SHELL_BOX") or "").strip(): return out(no(tr("agents.shell_box_missing")))
@@ -2209,16 +2305,19 @@ class AgyStream:
                     bad_model = lambda actual: T('要的模型是 {0}，实际用了 {1}', self.model, actual)
                     missed = T('护栏钩子没管到第 %s 步（%s）')
                     if "hook_verified" in s:
-                        if s.get("state") == "DONE" and not s.get("hook_verified"):
+                        bad_dec = s.get("hook_decision") is not None and s.get("hook_decision") != "allow"
+                        if s.get("state") == "DONE" and (s.get("hook_verified") is not True or bad_dec):
                             self.trouble = missed % (s.get("step_index"), s.get("tool_name"))
-                        elif s.get("hook_verified") and not agy_model_ok(self.model, s.get("hook_model") or ""):
+                        elif s.get("hook_verified") is True and not bad_dec and not agy_model_ok(self.model, s.get("hook_model") or ""):
                             self.trouble = bad_model(s.get("hook_model"))
                     else:
                         seen = self._hooked()
-                        bad = [m for _, m in seen if not agy_model_ok(self.model, m or "")]
+                        bad = [r.get("model") for r in seen if not agy_model_ok(self.model, r.get("model") or "")]
                         if bad: self.trouble = bad_model(bad[0])
-                        elif s.get("state") == "DONE" and str(s.get("step_index")) not in {i for i, _ in seen}:
-                            self.trouble = missed % (s.get("step_index"), s.get("tool_name")) if seen else T('护栏钩子一次都没触发')
+                        elif s.get("state") == "DONE":
+                            hits = [r for r in seen if str(r.get("step")) == str(s.get("step_index"))]
+                            if not hits or any(r.get("decision") != "allow" for r in hits):
+                                self.trouble = missed % (s.get("step_index"), s.get("tool_name")) if seen else T('护栏钩子一次都没触发')
         elif ev == "result":
             r = o.get("result") or {}
             if r.get("status") != "SUCCESS": self.trouble = self.trouble or T('agy 报错：{0}', (r.get('error') or r.get('status') or '')[:200])
@@ -2234,9 +2333,9 @@ class AgyStream:
         return {"type": "assistant", "parent_tool_use_id": None, "message": m}
 
     def _hooked(self):
-        """钩子日志里记的 [(步号, 模型)]；只认一行一个 JSON 的结构化记录。"""
+        """钩子日志里的结构化记录（步号、模型、决定）；只认一行一个合法 JSON 的 AGY 账，拒绝和缺失都不算已放行。"""
         try:
-            with open(self.hook_log, encoding="utf-8") as f: return [(r["step"], r["model"]) for r in (_agy_hook_row(l) for l in f) if r]
+            with open(self.hook_log, encoding="utf-8", errors="replace") as f: return [r for r in (_agy_hook_row(l) for l in f) if r]
         except OSError: return []
 
 
@@ -2323,20 +2422,20 @@ def shell_boundary_required(env):
     return shell_boundary_scope(sc)
 
 
-EXEC_ENV_KEEP = ("PATH", "HOME", "LANG", "TERM")
+EXEC_ENV_WHITELIST = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "NO_COLOR", "TZ")
 
 
 def clean_exec_env(raw, box_home=""):
-    """Devin exec 自带的 env 按白名单收敛。updatedInput 在许多客户端里是浅合并：不在白名单里的键不能只是省略，要显式写成空串盖掉原值。"""
+    """Devin exec 自带的 env 严格白名单：只原样放行只影响显示/时区的 LANG、LC_ALL、LC_CTYPE、TERM、COLORTERM、NO_COLOR、TZ；
+    白名单外的一律置空（包括 PATH、FCB_*/YB_*、LD_*/DYLD_*、PYTHON*、BASH_ENV、ENV、PROMPT_COMMAND、GIT_EDITOR、
+    GIT_SEQUENCE_EDITOR、GIT_EXTERNAL_DIFF、GIT_CONFIG*、GIT_EXEC_PATH、GIT_SSH*、BASH_FUNC_* 以及任意其他未列键），
+    以适配 updatedInput.env 的浅合并（被剔除的键不能只是省略，要显式写成空串盖掉原值）。提供 box_home 时 HOME 强制设为 box_home。"""
     out = {}
     if not isinstance(raw, dict): return out
+    safe = set(EXEC_ENV_WHITELIST)
     for k, v in raw.items():
         k = str(k)
-        if k in EXEC_ENV_KEEP or k.startswith("FCB_") or k.startswith("YB_"):
-            if isinstance(v, str): out[k] = v
-            else: out[k] = ""
-        else:
-            out[k] = ""
+        out[k] = (v if isinstance(v, str) else "") if k in safe else ""
     if box_home: out["HOME"] = box_home
     return out
 
@@ -2436,7 +2535,7 @@ class Pi:
 
     def home(self, tk, t): return os.path.join(tk.TASK_ROOT, "agents", str(t["id"]))
 
-    def hook_log(self, tk, t): return os.path.join(self.home(tk, t), "hooks.log")
+    def hook_log(self, tk, t): return os.path.join(tk.tdir(t["id"]), "pi-hooks.log")
 
     def _agent_dir(self, tk, d, rules_file):
         """Pi 的配置目录：models.json（主人配的提供方）、settings.json、守则。每轮重写。"""
@@ -2461,8 +2560,9 @@ class Pi:
         """会话目录、配置目录可写（Pi 要在配置目录里写锁和 auth.json，只读就起不来，2026-12-04 实测）；配置每轮由服务重写，文件工具改它由护栏拦；共用的构建缓存可写。"""
         h = self.home(tk, t); os.makedirs(os.path.join(h, "sessions"), mode=0o700, exist_ok=True); os.chmod(h, 0o700)
         ad = self._agent_dir(tk, os.path.join(h, "agent"), tk.rules_for_task(t))
-        if not os.path.exists(self.hook_log(tk, t)): tk.fsio.write(self.hook_log(tk, t), "")
-        a = ["--bind", h, h]
+        log = self.hook_log(tk, t); os.makedirs(os.path.dirname(log), exist_ok=True)
+        if not os.path.exists(log): tk.fsio.write(log, "")
+        a = ["--bind", h, h, "--bind", log, log]   # 钩子账在任务目录（箱里目录只读）：只把这一份文件绑回去给箱里的钩子追加
         for p in self.conf.get("write") or []:
             p = os.path.realpath(os.path.expanduser(p)); os.makedirs(p, exist_ok=True); a += ["--bind", p, p]
         return a
@@ -2506,6 +2606,7 @@ class Pi:
     def command(self, tk, t, prompt, resume, fork, box):
         """沙箱里跑 pi --mode json。提示走标准输入，不进命令行。同一个 --session-id：有就接着，没有就新开。"""
         if not box: raise RuntimeError(T('{0} 只在沙箱里跑，沙箱没搭成', self.label))
+        os.makedirs(os.path.dirname(self.hook_log(tk, t)), exist_ok=True)
         tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
         h = self.home(tk, t)
         return box + ["env", f"HOME={h}"] + self._cmd(os.path.join(h, "agent"), os.path.join(h, "sessions"), t["session_id"], self.model(t), t.get("effort") or "", self.launch_tools(t)), prompt
@@ -2785,11 +2886,15 @@ def devin_hook(stdin, env=None):
             if capability and capability in permcaps._deny_capabilities(env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY")): dec = no(T('这个角色不能用 {0}', tool)); return dec
             raw = ""
             own = [os.path.realpath(x) for x in (env.get("XDG_CONFIG_HOME"), os.path.join(env.get("HOME") or "/nonexistent", ".local", "share", "devin")) if x]
-            if tool in ("Read", "Write", "Edit"):
-                if not args.get("file_path"): dec = no(T('认不出要读写的路径，按拦下处理')); return dec
-                fp = _abs(cwd, args["file_path"])
-                if any(_under(fp, o) for o in own): dec = no(T('Devin 自己的配置和登录目录不能碰')); return dec
-                raw, args["file_path"] = _lexical(cwd, args["file_path"]), fp
+            if tool in ("Read", "Write", "Edit", "NotebookRead", "NotebookEdit"):
+                pkeys = [k for k in ("file_path", "notebook_path") if k in args]
+                if not pkeys: dec = no(T('认不出要读写的路径，按拦下处理')); return dec
+                for k in pkeys:
+                    if not isinstance(args.get(k), str) or not args.get(k): dec = no(T('认不出要读写的路径，按拦下处理')); return dec
+                    fp = _abs(cwd, args[k])
+                    if any(_under(fp, o) for o in own): dec = no(T('Devin 自己的配置和登录目录不能碰')); return dec
+                    if not raw: raw = _lexical(cwd, args[k])
+                    args[k] = fp
             if tool == "Bash" and any(x in str(args.get("command")) for x in ("credentials.toml", ".local/share/devin", env.get("XDG_CONFIG_HOME") or "\0")):
                 dec = no(T('不能碰 Devin 的配置和登录凭据')); return dec
             # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行、或者改写表达不了，就不放行原命令。
@@ -2798,6 +2903,10 @@ def devin_hook(stdin, env=None):
             if not ok: dec = no(why); return dec
             if boxed and guard_reason() == SERVICE_MARK: boxed = False   # 服务通道命令不改写，照旧在箱外跑
             if boxed and not str(env.get("YB_SHELL_BOX") or "").strip(): dec = no(tr("agents.shell_box_missing")); return dec
+            env_upd = None   # exec/Bash 的 env 不论是否进改写箱都按同一份清洗收敛（含 SERVICE_MARK 箱外路径）
+            if tool == "Bash" and "env" in args:
+                if not isinstance(args.get("env"), dict): dec = no(tr("agents.shell_rewrite_unmappable")); return dec
+                env_upd = clean_exec_env(args.get("env"), env.get("YB_SHELL_HOME") or "")
             # 搜索带上排除（P1b MR5 裁定 1）会给 grep 加 glob_pattern：它是 Devin grep 自己的参数，换得回去；别的多出来的键换不回
             if upd and any(k not in args for k in upd) and not (name == "grep" and set(upd) - set(args) <= {"glob_pattern"}): dec = no(T('护栏改了参数，换不回 Devin 的写法')); return dec
             if tool == "Bash" and "YB_XDG_ORIG" in env:   # devin 进程的 XDG_CONFIG_HOME 是服务给的，它跑的命令换回主人原来的（git、gh 照常找配置）
@@ -2807,9 +2916,7 @@ def devin_hook(stdin, env=None):
             if boxed:
                 if not isinstance((upd or args).get("command"), str): dec = no(tr("agents.shell_rewrite_unmappable")); return dec
                 upd = dict(upd or {}, command=boxed_shell(env, (upd or args).get("command") or ""))
-                if "env" in args:
-                    if not isinstance(args.get("env"), dict): dec = no(tr("agents.shell_rewrite_unmappable")); return dec
-                    upd["env"] = clean_exec_env(args.get("env"), env.get("YB_SHELL_HOME") or "")
+            if env_upd is not None: upd = dict(upd or {}, env=env_upd)
             if not upd: dec = (0, ""); return dec
             dec = (0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": upd}}, ensure_ascii=False)); return dec
         finally:
