@@ -8,8 +8,10 @@
 |---|---|---|
 | `README.md` | 文档索引：五类分类，每篇一句话 | 入口 |
 | `quickstart.md` | 命令行上手向导、非交互答案、首次验收 | 现行 |
+| `faq.md` | 常见问题：演示、安装、验证闸门、费用、安全边界、英文文档 | 现行 |
 | `usage.md` | 日常使用和场景 | 现行 |
 | `troubleshooting.md` | 按现象排障 | 现行 |
+| `comparison.md` | 与同类项目的维度对照、适合谁、不覆盖什么 | 现行 |
 | `releasing.md` | 发版流程和发布说明写法 | 现行 |
 | `ci.md` | CI：每次必跑全量，测试分片在 GitHub 自带机器并行跑，外加页面检查和外部合并请求验法 | 现行 |
 | `architecture.md` | 分层、团队（一件事一个负责人）、智能体之间的消息、路由、决策点、路线 | 现行 |
@@ -25,11 +27,11 @@
 | `wecom.md` | 企业微信渠道 | 现行 |
 | `feishu-menu.md` | 飞书菜单和卡片：开发者后台怎么配菜单和订阅事件、各菜单项回什么卡片、“对话”按钮、没配时怎么退化、卡片按钮在手机上怎么排 | 现行 |
 | `webhook.md` | 外部事件和盯着的工作：来源和密钥、三种验法、公网地址、Worker 转发、安全边界 | 现行 |
-| `en/` | 8 篇用户文档的英文版，文件名同中文原文：quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu；命令、配置键和中文协议词不改写 | 现行 |
+| `en/` | 13 篇英文版，文件名同中文原文：quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu、architecture、tasks、boundary、faq、comparison；命令、配置键和中文协议词不改写 | 现行 |
 | `plan-protocol.md` | 跳转页：结构化调用方案已实现（3.23–3.27），正文在 `archive/plan-protocol.md` | 跳转 |
 | `plan-2.0.md` | 跳转页，指向 `archive/plan-2.0.md`，保住旧链接 | 跳转 |
 | `plan-multirepo.md` | 方案：一个项目挂多个仓库，合并项目、挪仓库、拆回、撤项目（5.6 已实现） | 方案 |
-| `archive/` | 已实现的方案，只读归档。现有：`plan-2.0.md`（2.0 方案：三层智能体、投递、资源放行、定时任务和权限范围；对话原文和真实场景已改成转述）、`plan-protocol.md`（结构化调用：操作表、JSON 回执、交回、读权限申请、删文字解析，3.23–3.27）、`plan-5.0.md`（5.0 实施规格：主控只协调、项目主负责人、直达通道、系统提示分层、飞书菜单、Devin 适配和云端、自动评审、Agent 程序更新） | 归档 |
+| `archive/` | 已实现的方案，只读归档。现有：`plan-2.0.md`（2.0 方案：三层智能体、投递、资源放行、定时任务和权限范围；对话原文和真实场景已改成转述）、`plan-protocol.md`（结构化调用：操作表、JSON 回执、交回、读权限申请、删文字解析，3.23–3.27）、`plan-5.0.md`（5.0 实施规格：主控只协调、项目主负责人、直达通道、系统提示分层、飞书菜单、Devin 适配和云端、自动评审、Agent 程序更新）、`CHANGELOG-1x-4x.md`（1.x–4.x 更新日志） | 归档 |
 | `assets/` | 图片、示意图、截图、群聊场景，以及它们的记录，成员见 [assets/README.md](assets/README.md) | 素材 |
 
 规则：
