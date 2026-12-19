@@ -24,7 +24,7 @@
 ### 变更
 - 内置护栏统一进程内缓存执行（PR #363 `perf65-hook`）：`app/hooks/agent_hook.py` 对全部内置白名单护栏脚本采用 stat 缓存 `compile()` + 干净命名空间 `exec()`，提供 `run_inproc(..., lock=None)` 入口与 `YB_HOOK_INPROC=0` 强制子进程回退开关；实测整条护栏链从 ~281ms 降至 ~6.9ms（提速 ~41×），7 天 11,418 条真实调用重放 0 新增拦截。`device_guard.py` 改为 `sys.exit(2)` 且非主线程跳过 `SIGALRM`、主线程恢复外层定时。
 - 飞书并发按流网关与低延迟推流（PR #363 `perf65-feishu`）：`feishu_gateway` 按 `stream_id` 串行、跨命令并发（慢 `stream_push` 不阻塞其他命令），私聊 `history` 支持 `since_ids`/`since_ts` 内存连续性判断；首块文本合并进 `stream_start` 一次开卡（省 1 次开卡 RTT）、增量改为单后台线程最新优先合并推送；`sender_name` 优先经网关 `contact_get` 获取（失败无损回落 `lark-cli`）。
-- 非 Claude 主控 `/status` 改为温和正面的“会话整理：由引擎自动管理上下文，定时压缩会自动跳过，无需手动干预”。
+- 非 Claude 主控 `/status` 改为温和正面的“会话整理：由引擎自动管理上下文，定时压缩会自动跳过，无需手动压缩”。
 - 同步验收口径（PR #361 / #362）：冷起 `agy` ACP 验收夹具按既有惯例显式关闭常驻以继续检验冷起 `session/resume` 与逐轮模式。
 
 ## [6.4.0] - 2026-12-19
