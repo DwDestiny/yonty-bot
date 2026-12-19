@@ -1378,6 +1378,10 @@ class _AgyDecisionService:
         """同一个调用号、或同一份完整参数指纹，有没有在这一轮的内存账里拒过。"""
         return any(r.get("decision") == "deny" and ((step and r.get("step") == step) or (fp and r.get("fp") == fp)) for r in self.rows)
 
+    def reset(self):
+        """清空上一轮的判定记忆（常驻进程每轮开始前调）：旧调用号、旧指纹不串到下一轮。"""
+        self.rows.clear()
+
     def close(self):
         try: self.sock.close()
         except OSError: pass
@@ -1746,6 +1750,9 @@ def _agy_deny_stall_s():
 
 def agy_acp(argv, stdin, stdout):
     """服务和 agy acp 之间的客户端：提示只走 stdin 的 JSON-RPC；输出翻成 agy stream-json 的事件形状，上层仍用 AgyStream。
+    --keepalive 时同一个 agy acp 进程常驻：一次 initialize/开会话/设模型，之后按行读 stdin 的 JSON 用户消息（Claude stream-json 同形），
+    每轮重置局部判定状态并先复查工作区配置，再发 init、跑 session/prompt、发 result；发生配置改动、异常取消、被拒后停住、非正常 stopReason
+    或协议错误就发完 ERROR 后退出循环关进程，绝不复用被污染的进程。不带 --keepalive 时是一次性单轮，行为不变。
     钩子入口把每次判定（调用号、工具、完整参数、放行/拒绝、原因）经这一轮自己的 Unix 套接字报进内存账；这份账只能加拒绝：
     同一调用号或同一指纹报过 deny 就 reject_once，allow 只作展示，不作放行依据。Allow 的唯一依据是服务当场用生产护栏链判这次请求：
     工具名取 tool_call 通知和请求本身（两处一致），参数取请求里的完整 rawInput，工作区、身份、角色、会话用服务自己知道的值；
@@ -1754,9 +1761,9 @@ def agy_acp(argv, stdin, stdout):
     协议错误、模型或思考档不符都不发提示、不回落旧传输。"""
     import argparse, signal, tempfile
     acp = _acp_core()
-    a = argparse.ArgumentParser(); a.add_argument("--bin", required=True); a.add_argument("--model", required=True); a.add_argument("--effort", default=""); a.add_argument("--session", default=""); a.add_argument("--zero", action="store_true")
+    a = argparse.ArgumentParser(); a.add_argument("--bin", required=True); a.add_argument("--model", required=True); a.add_argument("--effort", default=""); a.add_argument("--session", default=""); a.add_argument("--zero", action="store_true"); a.add_argument("--keepalive", action="store_true")
     o = a.parse_args(argv)
-    prompt = stdin.read()
+    prompt = None if o.keepalive else stdin.read()
     errf = tempfile.TemporaryFile()
     decisions = _AgyDecisionService()
     env = dict(os.environ, YB_AGY_TRANSPORT="acp", YB_AGY_DECISION_SOCK=decisions.path)
@@ -1764,7 +1771,8 @@ def agy_acp(argv, stdin, stdout):
     proc = _spawn_group([o.bin, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, cwd=os.getcwd(), env=env)
     decisions.root = proc.pid
     client, sidbox, done = acp.Client(proc), [""], [False]
-    def on_term(*_): client.interrupt()
+    stop = [False]
+    def on_term(*_): stop[0] = True; client.interrupt()
     signal.signal(signal.SIGTERM, on_term)
     def emit(**k): stdout.write(json.dumps(k, ensure_ascii=False) + "\n"); stdout.flush()
     def fail(msg, tail=True):
@@ -1773,6 +1781,7 @@ def agy_acp(argv, stdin, stdout):
         emit(event="result", result={"status": "ERROR", "error": (str(msg) + (tr("agents.acp_log_tail", tail=log) if log else ""))[:500]})
     permission_seen, permission_allowed, tool_calls, tool_call_conflicts = set(), set(), {}, set()
     config_changed, posthoc_cancel = [""], [""]
+    session_note = [""]
     def workspace_config_changed(ws):
         """每次答权限前核对：工作区里的 agy 配置仍是服务这一轮写的那份。hash 在 agy-acp 的初始环境里，会话改不掉。"""
         if config_changed[0]: return True
@@ -1880,6 +1889,14 @@ def agy_acp(argv, stdin, stdout):
     if not o.zero and os.environ.get("YB_ZERO_TOOLS") != "1":
         watch = type("_Watch", (), {"every": min(1.0, deny_stall_s / 4), "check": staticmethod(check)})()
     text, usage = [], {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0}
+    def reset_turn():
+        """常驻每轮开始前重置本轮局部状态：权限账、配置改动、停住状态、文字和用量、判定服务里上一轮的记忆都清掉。"""
+        permission_seen.clear(); permission_allowed.clear(); tool_calls.clear(); tool_call_conflicts.clear()
+        config_changed[0], posthoc_cancel[0], stall_why[0] = "", "", ""
+        stall.update({"denied": None, "alive": time.time(), "ids": set(), "nudged": 0, "nudging": 0.0, "last": {}, "note": ""})
+        text.clear()
+        for k in usage: usage[k] = 0
+        decisions.reset()
     def update(u, _params=None):
         stall["alive"] = time.time()
         k = u.get("sessionUpdate")
@@ -1923,6 +1940,35 @@ def agy_acp(argv, stdin, stdout):
             emit(event="step_update", step_update={"step_type": "tool", "state": "DONE" if u.get("status") == "completed" else "ERROR", "step_index": tid, "tool_name": uname if uname != "?" else (note[0] if note else ""),
                                                    "hook_verified": verified, "hook_model": hook.get("model") or os.environ.get("YB_AGY_MODEL") or o.model, "hook_error": hook_error})
             if unapproved and not verified: cancel_unapproved_tool()
+    def prompt_turn(prompt_text):
+        """跑一条 session/prompt（含被拒后推一次的重试）并发 result。返回 success/bad_stop/fatal（fatal 已发过 ERROR）。"""
+        while True:
+            r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt_text}]}, update, watch)
+            if not (stall["nudging"] and r.get("stopReason") == "cancelled"): break
+            # 推它一下：这一条是被外壳取消的、对端答了 cancelled。会话还能用：续发“上一步被拒…换个做法或交回”，接着读这一轮
+            stall["nudging"], stall["alive"] = 0.0, time.time()
+            client.rearm(sid)
+            prompt_text = tr("agents.agy_denied_nudge", **stall["last"], idle=int(deny_stall_s))
+        if config_changed[0] or posthoc_cancel[0]:
+            fail(config_changed[0] or posthoc_cancel[0]); return "fatal"
+        emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": dict(usage)})
+        stop_reason = r.get("stopReason") or ""
+        if stop_reason in ("end_turn", "max_tokens", "max_turn_requests"):
+            response = "".join(text)
+            if stall["note"] and response.strip() and not AGY_SILENT_REPLY.fullmatch(response):
+                response = stall["note"] + "\n\n" + response   # 推过一下：回执开头写明被拒的是哪一步、为什么（“不回”的照旧不回）
+            emit(event="result", result={"status": "SUCCESS", "response": response, "conversation_id": sid})
+            return "success"
+        emit(event="result", result={"status": "ERROR", "error": tr("agents.acp_bad_stop", stop=stop_reason or "unknown"), "conversation_id": sid})
+        return "bad_stop"
+    def read_request():
+        """常驻模式按行读 stdin：SIGTERM 时最多 0.2 秒就醒过来退出，不被阻塞的读拖住。"""
+        if stop[0]: return None
+        ready = select.select([stdin], [], [], 0.2)[0]
+        if stop[0]: return None
+        if not ready: return ""
+        line = stdin.readline()
+        return line if line else None
     try:
         init = client.initialize()
         new_session = lambda: call("session/new", {"cwd": os.getcwd(), "mcpServers": []})
@@ -1937,7 +1983,7 @@ def agy_acp(argv, stdin, stdout):
                 # 上一轮被服务停掉的会话续不回来（对端回 NOT_FOUND 404，#296）：另开一个新会话把这一轮跑完，只换一次；
                 # 结果里的会话号是新会话的，调用方存下它，下一轮续的就是新会话。提示开头说明换了新会话，别让它把“继续”当成接着上一段。
                 r, sid = new_session(), None
-                prompt = tr("agents.acp_session_reset") + "\n\n" + prompt
+                session_note[0] = tr("agents.acp_session_reset")
         else:
             r, sid = new_session(), None
         if sid is None: sid = r.get("sessionId") or ""   # 新开的会话号由对端给；续上的会话号就是 --session 给的那个
@@ -1960,25 +2006,32 @@ def agy_acp(argv, stdin, stdout):
         if got_model != want_model or (want_th and got_th != want_th): return fail(tr("agents.acp_model_mismatch", want_model=want_model, want_th=want_th or "default", got_model=got_model, got_th=got_th or "default"))
         if modeid and cur.get(modeid) != want_mode: return fail(tr("agents.acp_mode_mismatch", want_mode=want_mode, got_mode=cur.get(modeid) or "default"))
         full = got_model + ("-" + got_th if got_th and not agy_tiered(got_model) else "")
-        emit(event="init", conversation_id=sid, init={"model": full})
-        while True:
-            r = call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, update, watch)
-            if not (stall["nudging"] and r.get("stopReason") == "cancelled"): break
-            # 推它一下：这一条是被外壳取消的、对端答了 cancelled。会话还能用：续发“上一步被拒…换个做法或交回”，接着读这一轮
-            stall["nudging"], stall["alive"] = 0.0, time.time()
-            client.rearm(sid)
-            prompt = tr("agents.agy_denied_nudge", **stall["last"], idle=int(deny_stall_s))
-        if config_changed[0] or posthoc_cancel[0]: return fail(config_changed[0] or posthoc_cancel[0])
-        emit(event="step_update", step_update={"step_type": "agent_response", "state": "DONE", "text_delta": "", "usage": dict(usage)})
-        stop = r.get("stopReason") or ""
-        if stop in ("end_turn", "max_tokens", "max_turn_requests"):
-            response = "".join(text)
-            if stall["note"] and response.strip() and not AGY_SILENT_REPLY.fullmatch(response):
-                response = stall["note"] + "\n\n" + response   # 推过一下：回执开头写明被拒的是哪一步、为什么（“不回”的照旧不回）
-            emit(event="result", result={"status": "SUCCESS", "response": response, "conversation_id": sid})
+        if o.keepalive:
+            done[0] = True   # 空闲时没有进行中的这一轮：stdin EOF/SIGTERM 直接关进程，不用发 session/cancel
+            while not stop[0]:
+                line = read_request()
+                if line is None: break
+                if line == "": continue
+                req = json.loads(line)
+                msg = req.get("message") if isinstance(req, dict) else None
+                prompt = msg.get("content") if isinstance(msg, dict) else None
+                if not isinstance(prompt, str): raise ValueError("user message content must be a string")
+                reset_turn()
+                ws = os.path.realpath(os.path.expanduser(os.environ.get("YB_AGY_WORKSPACE") or os.getcwd()))
+                if workspace_config_changed(ws):
+                    fail(config_changed[0]); break   # 被污染的进程绝不复用：发完 ERROR 立即退出循环关闭
+                if session_note[0]:
+                    prompt = session_note[0] + "\n\n" + prompt; session_note[0] = ""
+                emit(event="init", conversation_id=sid, init={"model": full})
+                done[0] = False   # session/prompt 在跑：这时收到 SIGTERM 要走取消（先 session/cancel 再杀）
+                outcome = prompt_turn(prompt)
+                done[0] = True
+                if outcome != "success": break
         else:
-            emit(event="result", result={"status": "ERROR", "error": tr("agents.acp_bad_stop", stop=stop or "unknown"), "conversation_id": sid})
-        done[0] = True
+            if session_note[0]: prompt = session_note[0] + "\n\n" + prompt
+            emit(event="init", conversation_id=sid, init={"model": full})
+            outcome = prompt_turn(prompt)
+            if outcome != "fatal": done[0] = True
     except acp.AcpError as e:
         # 会话不在了：给人看的一句说得清的话，不附对端的 404 原话（#296）
         fail(stall_why[0] or config_changed[0] or posthoc_cancel[0] or (tr("agents.acp_session_gone") if _acp_not_found(e) else acp_reason(e)), tail=not _acp_not_found(e))
@@ -1989,7 +2042,6 @@ def agy_acp(argv, stdin, stdout):
         finally:
             _kill_orphaned_children()
             decisions.close()
-
 
 ACP_NOT_FOUND = re.compile(r"not[_ ]?found|requested entity|\(code\s*404\)|\b404\b", re.I)
 
@@ -2098,6 +2150,20 @@ class Agy:
         if why := tk.rules_size.check(rules, rules, self.__class__, lang=getattr(tk, "LANG", "zh")): return why   # 装不下就不写：字节只在 rules_size 一处算
         a = os.path.join(ws, ".agents")
         hook = agy_hook_spec()
+        # 常驻进程每轮都会再进这里：上一轮写的配置一个字没动（规则、钩子规格都还是这份），就原样保留 .agents/ 和 config_digest，
+        # 让 YB_AGY_CONFIG_SHA256 不因随机钩子名每轮变化而命中不了常驻 _sig；任何内容不符仍按下面原逻辑失败关闭或全量重写。
+        if now and now == mine:
+            hj, rb = None, None
+            try:
+                with open(os.path.join(a, "hooks.json"), encoding="utf-8") as f: hj = json.load(f)
+                with open(os.path.join(a, "rules", "yonty-bot.md"), "rb") as f: rb = f.read()
+            except (OSError, ValueError) as e:
+                log.info("agy workspace config could not be re-read (%s); rewriting it", type(e).__name__)
+            keys = list(hj) if isinstance(hj, dict) else []
+            if (len(keys) == 1 and keys[0].startswith("yb-guard-") and hj[keys[0]] == {"PreToolUse": [hook]}
+                    and rb == (AGY_RULES_HEAD + rules).encode("utf-8")):
+                self.config_digest = _agy_config_digest(now)
+                return ""
         os.makedirs(os.path.join(a, "rules"), exist_ok=True)
         tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
         tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), AGY_RULES_HEAD + rules)   # 官方的工作区规则；不写 always_on 不加载（实测）
@@ -2160,14 +2226,16 @@ class Agy:
         cmd = self._cmd(self.model(t), t.get("effort") or "", t["session_id"] if resume else (fork or ""), transport=self.transport(t))
         return cmd, self.stdin(prompt, t)
 
-    def _cmd(self, model, effort, conv, skip_permissions=True, zero=False, transport=None, schema=None):
+    def _cmd(self, model, effort, conv, skip_permissions=True, zero=False, transport=None, schema=None, keepalive=False):
         """按传输拼命令。stream-json 沿用官方无头模式；ACP 起本文件的外壳，提示只经 stdin 里的 JSON-RPC 发给 agy，不进 argv。
-        schema 是旁听、验收判断要的结构化输出（只走零工具单轮）：stream-json 用官方的 --json-schema 交给它；ACP 没有这个参数，不带。"""
+        schema 是旁听、验收判断要的结构化输出（只走零工具单轮）：stream-json 用官方的 --json-schema 交给它；ACP 没有这个参数，不带。
+        keepalive=True 只给 ACP 外壳多一个 --keepalive（主人私聊常驻多轮）；不传时和原来一字不差。"""
         if (transport or self.transport()) == "acp":
             cmd = [sys.executable, os.path.abspath(__file__), "agy-acp", "--bin", self.bin(), "--model", model]
             if effort in AGY_TIERS or agy_tiered(model): cmd += ["--effort", effort]
             if conv: cmd += ["--session", conv]
             if zero: cmd += ["--zero"]
+            if keepalive: cmd += ["--keepalive"]
             return cmd
         cmd = [self.bin(), "--input-format", "stream-json", "--output-format", "stream-json", "--model", model]
         if skip_permissions: cmd += ["--dangerously-skip-permissions"]
@@ -2180,14 +2248,15 @@ class Agy:
     def stdin(self, prompt, t=None):
         return prompt if self.transport(t) == "acp" else json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
 
-    def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
-        """主控的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。"""
+    def chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log, keepalive=False):
+        """主控的一轮对话：工作区是服务给这个会话单独建的目录（ws），钩子和守则写在里面。返回 (命令, 标准输入, 不开工的原因)。
+        keepalive=True：ACP 模式下命令多带 --keepalive（主人私聊常驻多轮）；标准输入仍是回落一次性进程用的原样提示。"""
         self.workspace = os.path.realpath(ws)
         self._zero_schema = False
         why = self._write_ws(tk, ws, rules_file, hook_log[:-4] + ".agents.json")
         if why: return None, "", why
         os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")   # 每轮重新核对钩子
-        return self._cmd(model or self.conf["model"], effort, conv), self.stdin(prompt), ""
+        return self._cmd(model or self.conf["model"], effort, conv, keepalive=keepalive), self.stdin(prompt), ""
 
     def zero_chat(self, tk, ws, prompt, model, effort, rules_file, hook_log, schema=None):
         """零工具单轮：一次性、不续会话；钩子和守则照对话轮写进工作区，但命令行不传 --dangerously-skip-permissions，不自动批准任何工具
