@@ -169,6 +169,12 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 | 磁盘写满、文件被锁这类系统故障 | 替身只能换目录、改权限模拟 | 真实例上用 `chattr +i` 或小分区复现 |
 | 合并请求、评审、云端（`app/platforms/`、`tasks_cloud.py`） | gh、网络、云端都是假的 | 测试仓库上真开一次合并请求 |
 
+## 验收必检
+
+- 先看 `git diff` 本分支改过的 `features/` 行，逐行核对不得跳过；收紧定义或安全类改动必须双头核验：负向拦截（该拦的拦住、失败回执可执行下一步）与 S1–S6 正常可用性（常规 `Read`/`Edit`/`MultiEdit`/`Bash`/`git`/`tasks.py`/读技能/读工作区外已批路径不误拦），两头都要有证据。
+- 测试命令按 `tests.模块.类.方法` 点名（纯静态棘轮和 `test_acc_*` 整文件除外）；跑 `test_prompt_size_ratchet` 时带短路径 `TMPDIR=/tmp`。
+- 改到功能地图或 `CHANGELOG` 对账时，发版后未发布段为空也要对照最近发版节、代码登记表和 `## 子功能` 位置守卫（`test_subfeature_items_not_appended_after_pitfalls`）。
+
 ## 小工具
 
 `ctl` 在 `.agents/skills/verify-yonty-bot/` 下，可执行。`./.agents/skills/verify-yonty-bot/ctl --help` 和 `./.agents/skills/verify-yonty-bot/ctl say --help` 这类子命令帮助写全了参数。报错里带下一步该做什么（hint 字段）。常用序列：
