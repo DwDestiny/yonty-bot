@@ -50,7 +50,7 @@ python3 -I docs/assets/source/generated/check.py
 - `hero/`、`diagrams/` 里的每个文件都登记在清单里。
 - 生成的图都有提示词文件，在 `strings.md` 里有逐字记录。
 - `docs/assets/` 里单个文件不超过 5 MB，合计不超过 15 MB。
-- 两份 README 引用的 `docs/assets/` 路径都存在。
+- 三份 README（`README.md`、`README.zh-CN.md`、`README.en.md`）引用的 `docs/assets/` 路径都存在。
 
 图上的字对不对，脚本查不了，要人按第 3 步看。
 
