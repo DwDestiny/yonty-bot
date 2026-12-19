@@ -268,6 +268,7 @@ class AgyAcp(TT.Base):
         self.t.T.setdefault('agents', {})['agy'] = self.conf
         self.addCleanup(lambda: self.t.T['agents'].pop('agy', None))
         self.b.stream_claude = self.e.real_stream   # 别家智能体的轮走真的读流
+        self.b.CHAT_KEEPALIVE_MIN = 0   # 6.5.0 主幕僚变更验收口径：agy ACP 接入常驻复用后，本夹具按每轮冷起读 acp.mode 并验冷启动 session/resume，照 test_acc_ctrl_stream_card 关掉常驻
         self.pids = set()
 
     def fdir_cleanup(self):
