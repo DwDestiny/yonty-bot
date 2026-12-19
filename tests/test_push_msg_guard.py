@@ -72,7 +72,8 @@ class PushMsgGuard(unittest.TestCase):
         for k, v in (('user.email', 't@t'), ('user.name', 't'), ('commit.gpgsign', 'false'), ('core.hooksPath', str(self.hooks)), ('core.sshCommand', str(ssh)),
                      ('remote.origin.url', GITHUB), ('remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')):
             self.git('config', k, v)
-        self.commit('a', 'base\n'); self.git('push', '-q', 'origin', 'main')
+        self.commit('a', 'base\n')
+        self.git('-c', 'core.hooksPath=/dev/null', 'push', '-q', 'origin', 'main')   # 夹具初始推送不带钩子：非主人钩子本来就不许推 main
 
     # ---- 小工具 ----
     def git(self, *a, env=None, cwd=None):
