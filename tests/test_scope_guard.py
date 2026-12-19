@@ -2660,6 +2660,32 @@ class IndirectExecutionGuardTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
 
+
+    def test_quoted_or_escaped_git_and_gh_spelling_is_scanned(self):
+        """git_guard 早退门按 wfpath.shell_probe_text 归一：g''it / g\\it / g''h 都要进入完整扫描并按规则拦下。"""
+        bad = (
+            ("git_guard.py", "1", "g''it push --force origin main"),
+            ("git_guard.py", "0", "g''it push --force origin main"),
+            ("git_guard.py", "1", "g\\it push --force origin main"),
+            ("git_guard.py", "0", "g\\it push --force origin main"),
+            ("git_guard.py", "0", "g''h pr merge 1"),
+        )
+        for hook, owner, cmd in bad:
+            with self.subTest(owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("0", "g''it status"),
+            ("1", "g\\it status"),
+            ("0", "g''h pr view 1"),
+        )
+        for owner, cmd in good:
+            with self.subTest(owner=owner, cmd=cmd):
+                r = self.bash("git_guard.py", cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
     def test_xargs_non_pipeline_inputs_and_arg_file_fail_closed(self):
         """不经管道给 xargs 馈输入也扫：here-string、< 重定向、-a/--arg-file；-a 的文件路径不当命令头，
         重定向目标不拼进参数词；普通工具照常放行。"""

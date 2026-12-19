@@ -86,7 +86,9 @@ _w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else Non
 _inline = getattr(_w, "inline_code_execution", None) if _w is not None else None
 if _inline is not None and re.search(r"\b(?:git|gh)\b", cmd) and _GIT_WRITE_KW.search(cmd) and _inline(raw_cmd):
     block(T('护栏拦下。'))
-if not re.search(r"\b(git|gh)\b", cmd):
+probe = _w.shell_probe_text(cmd) if _w is not None and hasattr(_w, "shell_probe_text") else cmd
+if not (re.search(r"\b(git|gh)\b", cmd) or re.search(r"\b(git|gh)\b", probe)
+        or re.search(r"\bxargs\b", probe)):
     sys.exit(0)
 
 # 间接执行只覆盖 git 和受控的 gh 危险/写动作：单纯 gh issue create/comment/edit 交给后面的

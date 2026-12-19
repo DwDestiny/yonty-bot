@@ -1341,6 +1341,47 @@ def cut_heredocs(s):
     return (s, []) if bodies and _stdin_runs_code(head) else (head, bodies)
 
 
+def shell_probe_text(cmd):
+    """早退门的 shell 粗归一化：去掉引号拼接和反斜杠转义（保留被转义字符），解出 $'…' 的 ANSI-C 转义。
+    只用来决定要不要完整扫（宁可多扫不早退），不代表真实执行语义；g''it / g\\it / x''args / w''ecom-cli 等都还原成连续词。"""
+    s = str(cmd or "")
+    out, i, n = [], 0, len(s)
+    simple = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+              "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n:
+            if s[i + 1] == "\n": i += 2; continue
+            if s[i + 1] == "\r" and i + 2 < n and s[i + 2] == "\n": i += 3; continue
+            out.append(s[i + 1]); i += 2; continue
+        if c == "$" and i + 1 < n and s[i + 1] == "'":
+            i += 2
+            while i < n and s[i] != "'":
+                if s[i] == "\\" and i + 1 < n:
+                    e = s[i + 1]
+                    if e in simple: out.append(simple[e]); i += 2; continue
+                    if e == "x":
+                        j = i + 2
+                        while j < n and j < i + 4 and s[j] in "0123456789abcdefABCDEF": j += 1
+                        if j > i + 2: out.append(chr(int(s[i + 2:j], 16))); i = j; continue
+                    if e in "uU":
+                        width = 4 if e == "u" else 8
+                        hexs = s[i + 2:i + 2 + width]
+                        if len(hexs) == width and all(ch in "0123456789abcdefABCDEF" for ch in hexs):
+                            cp = int(hexs, 16)
+                            if cp <= 0x10ffff: out.append(chr(cp)); i += 2 + width; continue
+                    if e in "01234567":
+                        j = i + 1
+                        while j < n and j < i + 4 and s[j] in "01234567": j += 1
+                        out.append(chr(int(s[i + 1:j], 8))); i = j; continue
+                    out.append(e); i += 2; continue
+                out.append(s[i]); i += 1
+            i += 1
+            continue
+        if c in ("'", '"'): i += 1; continue
+        out.append(c); i += 1
+    return "".join(out)
+
 # 间接执行（护栏统一失败关闭）：受保护工具名出现时，命令里只要有这几种结构之一就走不动了。
 # 1) 可执行段的命令头是 $X/`…`/$(…) 这类展开（剥掉前置 KEY=VAL 和 env/sudo/xargs/stdbuf/busybox 等包装后）；
 # 2) 定义了 shell 函数（name(){ / function name）同时整条命令提到受保护工具名；

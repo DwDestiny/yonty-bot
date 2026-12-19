@@ -56,18 +56,6 @@ def _probe_shell_text(text):
     text = re.sub(r"\\([0-7]{1,3})", lambda m: chr(int(m.group(1), 8)), text)
     return text
 
-def _shell_probe_text(text):
-    """早退门的 shell 粗归一化：去掉引号和反斜杠转义（保留被转义的字符），只用来决定要不要完整扫；宁可多扫不早退。"""
-    out, i, s = [], 0, str(text or "")
-    while i < len(s):
-        c = s[i]
-        if c == "\\" and i + 1 < len(s):
-            if s[i + 1] == "\n": i += 2; continue
-            out.append(s[i + 1]); i += 2; continue
-        if c in ("'", '"'): i += 1; continue
-        out.append(c); i += 1
-    return "".join(out)
-
 def _base64_mentions_lark(text):
     """命令里藏着的 base64 字面量解出来含 lark-cli 时也算提到，免得用编码绕过管道收口。
     先按 base64 字符集和长度筛掉不可能是合法编码的片段，再解码，不靠吞异常跳过。"""
@@ -95,13 +83,15 @@ if _cp:
         sys.stderr.write(T('机器人规则：') + _config_read_failed(e) + "\n"); sys.exit(2)
 else:
     cfg = {}
+_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
 probe = _probe_shell_text(cmd)
-norm = _shell_probe_text(cmd)
+norm = _w.shell_probe_text(cmd) if _w is not None and hasattr(_w, "shell_probe_text") else cmd
 inline_raw = "lark-cli" in _probe_shell_text(raw_cmd) and _inline_code_interpreter(raw_cmd)
 if ("lark-cli" not in probe.lower() and "lark-cli" not in norm.lower()
         and not _base64_mentions_lark(cmd)
         and not (("lark" in probe.lower() or "lark" in norm.lower())
                  and ("$" in cmd or "`" in cmd or "xargs" in norm))
+        and not re.search(r"\bxargs\b", norm)
         and not inline_raw):
     sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、反斜杠拆写、续行、ANSI-C 转义和 base64 字面量再决定要不要完整扫；动态拼出的目标也放进来判
 pol = cfg.get("identity", {})
@@ -626,7 +616,6 @@ def scans_event_consumer(cmd, depth=0):
         if direct or _recursive_consumer(words, depth): return True
     return False
 
-_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
 if scans_event_consumer(cmd):
     sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)   # event consume 有专门回执：放在通用间接执行拦截前面
 
