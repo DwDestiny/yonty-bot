@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MIN_PYTHON = (3, 11)
+MIN_PYTHON = (3, 9)
 MIN_NODE_MAJOR = 18
 AGENT_CLIS = ("claude", "agy", "codex", "devin", "pi", "zcode")
 
@@ -139,9 +139,9 @@ def _doctor(lang):
                     else "Python：{have} 低于 {need}（请安装 Python {need} 或更新）").format(
             have=py_have, need=".".join(str(x) for x in MIN_PYTHON)))
         if zh:
-            out.append("  macOS: brew install python@3.12；Ubuntu/Debian: sudo apt update && sudo apt install python3 python3-venv")
+            out.append("  macOS: brew install python；Ubuntu/Debian: sudo apt update && sudo apt install python3 python3-venv")
         else:
-            out.append("  macOS: brew install python@3.12; Ubuntu/Debian: sudo apt update && sudo apt install python3 python3-venv")
+            out.append("  macOS: brew install python; Ubuntu/Debian: sudo apt update && sudo apt install python3 python3-venv")
 
     git_bin = _which("git")
     if git_bin:

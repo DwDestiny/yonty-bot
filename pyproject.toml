@@ -7,7 +7,7 @@ name = "yonty-bot"
 dynamic = ["version"]
 description = "Bring your logged-in coding-agent CLI into IM as a team with a coordinator, project owners and background tasks."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.9"
 license = {text = "MIT"}
 authors = [{name = "Yonty Bot contributors"}]
 keywords = [
@@ -28,6 +28,8 @@ classifiers = [
   "Operating System :: POSIX :: Linux",
   "Operating System :: MacOS",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",

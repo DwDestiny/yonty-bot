@@ -12,7 +12,7 @@ DRY_RUN=0
 RUN_DEMO=0
 NO_SETUP=0
 MIN_PYTHON_MAJOR=3
-MIN_PYTHON_MINOR=11
+MIN_PYTHON_MINOR=9
 MIN_NODE_MAJOR=18
 AGENT_CLIS="claude agy codex devin pi zcode"
 
@@ -139,10 +139,10 @@ else
         printf '[MISSING] python3 >= %d.%d (not found)\n' "$MIN_PYTHON_MAJOR" "$MIN_PYTHON_MINOR"
     fi
     cat <<'EOF'
-  Python install hints:
-    macOS (Homebrew):          brew install python@3.12
-    Ubuntu 24.04+/Debian 12+:  sudo apt update && sudo apt install python3 python3-venv
-    Ubuntu 22.04 (older):      use deadsnakes or python.org Python 3.11+; then rerun
+  Python install hints (3.9+ required):
+    macOS (Homebrew):          brew install python
+    Ubuntu 22.04+/Debian 12+:  sudo apt update && sudo apt install python3 python3-venv
+    Other Linux:               install Python 3.9+ (python.org or distro packages); then rerun
 EOF
 fi
 if [ "$GIT_OK" -eq 1 ]; then
