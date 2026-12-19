@@ -22,6 +22,7 @@
 | `channels.wecom.enabled` | `false` | 收企业微信消息，见 [wecom.md](wecom.md) |
 | `channels.wecom.owner_userid` | 启用企微时必填 | 主人的企微 userid，从日志 `recv` 行看 |
 | `channels.wecom.credentials` | `wecom-cli` | 机器人凭证来源：`wecom-cli`（读 `wecom-cli auth init` 存的）或 JSON 文件路径 |
+| `channels.wecom.stream_reply` | `true` | 布尔开关，控制企微聊天回复是否走真流式分片推送：默认 `true`，边生成边更新同一条回复；设为 `false` 退回原来的一次性回复（先“思考中”，结束时更新为结果）。流式会话超过 6 分钟过期（846608）时自动把最终全文补推到原会话，不丢字 |
 | `cross_im_read` | `false` | 两个渠道都启用时：会话能不能读另一个 IM 的聊天记录。打开要主人确认，见 boundary.md |
 | `tasks.enabled` | `true` | 长任务开关，见 tasks.md |
 | `tasks.default_agent` | 没有 | 缺省智能体的正式名字（`claude`、`agy`、`devin`、`pi`、`zcode`）。写了就由配置定，主人不能用 `/agents use` 改；不认识的名字在 `/status` 报配置错，解析时忽略 |
