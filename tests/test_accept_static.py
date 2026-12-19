@@ -86,7 +86,7 @@ class VersionAndConfigTest(unittest.TestCase):
                 text = read(f)
                 for w in bad:
                     self.assertNotIn(w, text, f'{f.relative_to(ROOT)} 含实例数据：{w}')
-        for f in (ROOT / 'README.md', ROOT / 'README.en.md', ROOT / 'AGENTS.md'):
+        for f in (ROOT / 'README.md', ROOT / 'README.zh-CN.md', ROOT / 'README.en.md', ROOT / 'AGENTS.md'):
             for w in bad:
                 self.assertNotIn(w, read(f), f'{f.name} 含实例数据：{w}')
 
@@ -169,6 +169,7 @@ class DocsTest(unittest.TestCase):
         self.assertIn('投递', arch)
         self.assertNotIn('proj:<短名>', arch, 'architecture.md 还写着项目经理会话键')
         self.assertIn('/talk', read(ROOT / 'README.md'))
+        self.assertIn('/talk', read(ROOT / 'README.zh-CN.md'))
         self.assertRegex(read(ROOT / 'README.en.md').lower(), r'/talk')
 
     def test_schedules_doc_and_directory_map(self):
