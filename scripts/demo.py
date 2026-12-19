@@ -308,8 +308,8 @@ class Demo:
                       "场景 1 · 流式回复 + 日常傲娇 / 故障切战斗脸双档主控"),
             2: self.L("Scenario 2 · Controller → project lead → background member + Verify-Gate (auto-rework → PASS)",
                       "场景 2 · 主控转交 → 项目主负责人 → 后台成员 ·“说做完不算数”复跑验证闸门（自动返工 → PASS）"),
-            3: self.L("Scenario 3 · Coworker dispatch approval gate + permission boundary",
-                      "场景 3 · 同事派活审批闸门与权限边界隔离"),
+            3: self.L("Scenario 3 · Coworker dispatch approval gate + permission boundary (approve with /approve)",
+                      "场景 3 · 同事派活审批闸门与权限边界隔离（用 /approve 批准）"),
             4: self.L("Scenario 4 · /status and /tasks dashboards", "场景 4 · /status 与 /tasks 看板"),
         }[n]
 
@@ -416,7 +416,7 @@ class Demo:
                          f"任务记录：{self.tasks.ref(cur)} 状态={cur['status']} 验证失败次数={cur.get('verify_fails')} 分支={cur.get('branch')}"), "dim")
 
     # ---------- 场景 3 ----------
-    def scenario3(self, header=True):
+    def scenario3(self, header=True, auto_approve=True):
         if header:
             self.heading(self.scenario_title(3))
         before_ids = {t["id"] for t in self.tasks.all_tasks()}
@@ -440,10 +440,20 @@ class Demo:
             q = asks[-1].get("question") or {}
             self.line(self.L("Owner card: ", "主人收到审批卡：") + str(q.get("title") or ""), "dim")
         self.pause()
+        if not auto_approve:
+            self.line(self.L(f"Run /approve {ref} (or just /approve) to approve the held task and see the permission boundary.",
+                             f"输入 /approve {ref}（或直接 /approve）批准这笔被扣留的任务，并查看权限边界。"), "warn")
+            return
+        self._approve_task(t["id"], ref)
+
+    def _approve_task(self, task_id, ref):
         approve_entries = self._send_owner("/approve " + ref)
         for text in self._texts(approve_entries):
             self.line(self.L("Owner > /approve ", "主人 > /approve ") + ref + "  →  " + text, "label")
-        cur = self.tasks.load(t["id"]) or {}
+        self._approval_result(task_id, ref)
+
+    def _approval_result(self, task_id, ref):
+        cur = self.tasks.load(task_id) or {}
         if cur.get("status") not in ("approved", "running"):
             raise RuntimeError(f"demo scenario 3 approval did not move the task forward: {cur.get('status')}")
         member = ""
@@ -496,7 +506,8 @@ class Demo:
                          "日常对话 + 流式回复 + 故障切战斗脸")),
             ("2", self.L("Assign → “saying done is not enough” Verify-Gate → auto-rework → PASS → draft PR ready",
                          "派活 → “说做完不算数”复跑验证闸门 → 自动返工 → PASS → 草稿 PR 就绪")),
-            ("3", self.L("Coworker dispatch approval gate + permission boundary", "同事派活审批闸门与权限边界隔离")),
+            ("3", self.L("Coworker dispatch approval gate + permission boundary (leaves a pending task for /approve)",
+                         "同事派活审批闸门与权限边界隔离（留下待审批任务给 /approve）")),
             ("4", self.L("/status and /tasks dashboards", "/status 与 /tasks 看板")),
         ]
         for n, title in rows:
@@ -511,8 +522,8 @@ class Demo:
                          "  /status             通过假 IM 走真实 /status 回复"))
         self.line(self.L("  /tasks              real /tasks reply through the fake IM",
                          "  /tasks              通过假 IM 走真实 /tasks 回复"))
-        self.line(self.L("  /approve [ref]      approve a pending task (latest one if no ref)",
-                         "  /approve [编号]     批准待审批的任务（不写编号就批最新一件）"))
+        self.line(self.L("  /approve [ref]      approve a pending task (latest one if no ref; scenario 3 leaves one)",
+                         "  /approve [编号]     批准待审批的任务（不写编号就批最新一件；场景 3 会留下 pending）"))
         self.line(self.L("  /quit               exit and remove the temporary instance",
                          "  /quit               退出并清理临时实例"))
         self.line(self.L("  any other text      sent to the deterministic demo controller",
@@ -535,7 +546,10 @@ class Demo:
                 break
             try:
                 if text in ("1", "2", "3", "4"):
-                    getattr(self, f"scenario{text}")(header=True)
+                    if text == "3":
+                        self.scenario3(header=True, auto_approve=False)
+                    else:
+                        getattr(self, f"scenario{text}")(header=True)
                     self.line("")
                     continue
                 if low == "/help":
@@ -559,20 +573,21 @@ class Demo:
     def interactive_approve(self, text):
         parts = text.split(None, 1)
         arg = parts[1].strip() if len(parts) > 1 else ""
-        target = None
-        if arg:
-            target = arg
-        else:
+        target = arg
+        if not target:
             pending = [t for t in self.tasks.all_tasks() if t.get("status") == "pending"]
             if pending:
                 target = self.tasks.ref(max(pending, key=lambda x: x.get("id") or 0))
         if not target:
-            self.line(self.L("No pending tasks to approve. Run scenario 3 first.",
-                             "现在没有待审批的任务，先运行场景 3。"), "warn")
+            self.line(self.L("No pending tasks to approve. Run scenario 3 first (it keeps the coworker request pending for /approve).",
+                             "现在没有待审批的任务，先运行场景 3（它会把同事派活扣在 pending 等 /approve）。"), "warn")
             return
         entries = self._send_owner("/approve " + target)
         for reply in self._texts(entries):
             self.line(reply)
+        cur_task = next((t for t in self.tasks.all_tasks() if self.tasks.ref(t) == target), None)
+        if cur_task is not None and (self.tasks.load(cur_task["id"]) or {}).get("status") in ("approved", "running"):
+            self._approval_result(cur_task["id"], target)
 
     def run_all(self):
         self.line(self.L("Yonty Bot · zero-config local demo (auto mode)", "Yonty Bot · 零配置本机演示（自动模式）"), "heading")

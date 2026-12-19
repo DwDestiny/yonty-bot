@@ -57,6 +57,17 @@ class DemoCliTest(unittest.TestCase):
             self.assertFalse(calls.exists(), f"演示调用了本机 Agent CLI：{calls.read_text(encoding='utf-8') if calls.exists() else ''}")
             self.assertLess(elapsed, 30, f"演示耗时 {elapsed:.1f}s，超过 30 秒预期")
 
+    def test_interactive_scenario3_leaves_pending_for_slash_approve(self):
+        """交互模式场景 3 留下 pending，/approve 真能批准并给出权限边界，而不是回“没有待审批任务”。"""
+        feed = "3\n/status\n/approve\n/quit\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.run_demo(["--lang", "en", "--no-color", "--fast"], stdin=feed, tmp=tmp)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn("status=pending", r.stdout, r.stdout)
+            self.assertNotIn("No pending tasks to approve", r.stdout, r.stdout)
+            self.assertIn("status=approved", r.stdout, r.stdout)
+            self.assertIn("Permission boundary", r.stdout, r.stdout)
+
     def test_interactive_stdin_and_help_exit_cleanly(self):
         """交互模式吃下 1、2、3、4 和 /status /tasks /approve /help /quit，正常退出并清理；--help 列全参数。"""
         feed = "1\n2\n3\n4\n/status\n/tasks\n/approve\n/help\n/quit\n"
