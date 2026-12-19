@@ -7,6 +7,7 @@ Pos:    tests/ 下按功能放的测试（#87）
 import sys
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -79,6 +80,54 @@ class SandboxTest(unittest.TestCase):
                 sb = self.t.shell_box(task)
                 self.assertTrue(sb, self.t.box_why(task))
                 self.assertNotIn("YB_IN_BOX", sb)
+
+    def test_shell_box_masks_lock_files(self):
+        """shell_box（钩子改写 shell 进的箱）也要把任务目录里所有 *.lock 锁文件盖成 /dev/null，箱里不能破坏锁文件。"""
+        td = self.t.tdir(self.run_["id"])
+        os.makedirs(os.path.join(td, "sub"), exist_ok=True)
+        names = (".lock", ".outbox.lock", ".scope-freeze.lock", "custom.lock", os.path.join("sub", "nested.lock"))
+        for n in names:
+            with open(os.path.join(td, n), "w", encoding="utf-8") as f: f.write("ORIG")
+        sb = self.t.shell_box(self.run_)
+        self.assertTrue(sb, self.t.box_why(self.run_))
+        triples = {tuple(sb[i:i + 3]) for i in range(len(sb) - 2)}
+        for n in names:
+            p = os.path.join(td, n)
+            self.assertIn(("--ro-bind", "/dev/null", p), triples, f"shell_box 要遮住 {n}")
+        cmd = "; ".join(f"printf PWN > {shlex.quote(os.path.join(td, n))}" for n in names)
+        subprocess.run(sb + ["sh", "-c", cmd], cwd=self.run_["worktree"], capture_output=True, text=True, timeout=60, env=self.t.run_env(self.run_))
+        for n in names:
+            self.assertEqual(Path(td, n).read_text(encoding="utf-8"), "ORIG", f"宿主 {n} 不能被箱内进程破坏")
+
+    def test_shell_box_lock_mask_does_not_block_host_flock(self):
+        """箱内对着锁文件加 flock 不能占住宿主真正的锁文件：宿主仍能立刻加锁。"""
+        import fcntl
+        td = self.t.tdir(self.run_["id"])
+        os.makedirs(os.path.join(td, "sub"), exist_ok=True)
+        names = (".lock", ".outbox.lock", ".scope-freeze.lock", "custom.lock", os.path.join("sub", "nested.lock"))
+        for n in names:
+            Path(td, n).write_text("ORIG", encoding="utf-8")
+        sb = self.t.shell_box(self.run_)
+        self.assertTrue(sb, self.t.box_why(self.run_))
+        code = ("import fcntl,sys,time\n"
+                "fs=[]\n"
+                "for p in sys.argv[1:]:\n"
+                "  try: f=open(p); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); fs.append(f)\n"
+                "  except OSError: pass\n"
+                "print('LOCKED',flush=True); time.sleep(20)\n")
+        p = subprocess.Popen(sb + ["python3", "-c", code, *[os.path.join(td, n) for n in names]],
+                             cwd=self.run_["worktree"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=self.t.run_env(self.run_))
+        try:
+            self.assertEqual(p.stdout.readline().strip(), "LOCKED")
+            for n in names:
+                with open(os.path.join(td, n), "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(f, fcntl.LOCK_UN)
+        finally:
+            if p.poll() is None: p.terminate()
+            p.wait(timeout=5)
+            p.stdout.close(); p.stderr.close()
 
     def test_tmp_and_run_user_are_isolated(self):
         sock = Path('/tmp') / f'yb-{uuid.uuid4().hex[:8]}'; sock.write_text('x'); self.addCleanup(sock.unlink)

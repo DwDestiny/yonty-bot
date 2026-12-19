@@ -117,8 +117,13 @@ def watch_fire(w, name, info, body):
         return
     idem = f"wh:{info['delivery']}:{w['id']}"
     if tasks.inbox_seen(t["id"], idem): return
+    # 外部事件只在被它唤醒的这一轮压掉主人身份：任务上记下目标轮次，run_env 只对那一轮把 FCB_OWNER 设成 0；
+    # requester.owner 保持原样，后续主人再触发时仍是主人身份（私聊附件、cleanup 等权限不受影响）。
     tasks.inbox_add(t["id"], T('外部事件 {0}（{1}）', name, w['ref']), False, (T('盯着的工作：{0}\n', w['note']) if w.get("note") else "") + wh.event_text(name, info, body), kind="留言", idem=idem)
-    if t["status"] in ("done", "failed", "lost", "waiting"): tasks.update(t["id"], status="approved")
+    if t["status"] in ("done", "failed", "lost", "waiting"):
+        t = tasks.update(t["id"], status="approved", ext_owner_turn=(t.get("turn") or 0) + 1)
+    elif t["status"] == "approved":
+        t = tasks.update(t["id"], _touch=False, ext_owner_turn=(t.get("turn") or 0) + 1)
     wh.fired(br.ROOT, w["id"])
     tasks.decide(T('外部事件交给任务'), task=tasks.ref(t), why=T('{0}：{1} 投递 {2}', w['ref'], name, info['delivery']))
 

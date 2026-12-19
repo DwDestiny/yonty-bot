@@ -1216,3 +1216,68 @@ class ScheduleReadWidenTest(InstBase):
         why = hit[0]['why']
         self.assertIn(sc['ref'], why)
         self.assertIn('JSONDecodeError', why)
+
+
+class ShellBoundaryScopeTest(unittest.TestCase):
+    """sec64：带 scope 但未配置范围-读的定时任务，也要有仓库读边界：agy/Devin 上不因 read 为空而静默降级为无边界 shell。"""
+
+    def setUp(self):
+        self.e = A.Inst(self); self.s = self.e.b.sch; self.tk = self.e.t._me()
+        self.M = self.e.t.members
+
+    def owner_dm(self):
+        ev = self.e.ev('建个定时任务')
+        return {'owner': True, 'private': True, 'name': '小王', 'origin': {'channel': 'feishu', 'chat_id': ev['chat_id'], 'chat_type': 'p2p', 'key': self.e.b.session_key(ev)}}
+
+    def ctx(self):
+        return {'by': '主人', 'project': '', 'write': True, 'notify': lambda s: None,
+                'creator': {'owner': True, 'private': True, 'name': '小王'}}
+
+    def test_schedule_without_read_gets_repo_boundary_for_agy_and_devin(self):
+        A.vendor_fakes(self.e, ('agy', 'devin'))
+        agents_cfg = {'agy': {'bin': str(self.e.bin / 'agy'), 'model': 'gemini-4-neon-medium', 'transport': 'stream-json', 'max_min': 60},
+                      'devin': {'bin': str(self.e.bin / 'devin'), 'model': 'swe-2-1-max', 'max_min': 60}}
+        cfg_path = self.e.inst / 'config.json'
+        cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+        cfg.setdefault('tasks', {})['agents'] = agents_cfg
+        cfg['tasks']['agents_order'] = ['claude', 'agy', 'devin']
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        self.e.t.T['agents'] = agents_cfg; self.e.t.T['agents_order'] = ['claude', 'agy', 'devin']
+        for agent in ('agy', 'devin'):
+            with self.subTest(agent=agent):
+                name = '定时' + agent
+                ok, msg = self.M.command(self.tk, 'member', dict(do='add', name=name, repo=str(self.e.repo), agent=agent, intro='测', objective='测'), self.ctx())
+                self.assertTrue(ok, msg)
+                ok, msg = self.M.command(self.tk, 'member', dict(do='set', name=name, tools='Read Bash'), self.ctx())
+                self.assertTrue(ok, msg)
+                made = []
+                f = fields(self.e.repo, 名字='壳' + agent, **{'范围-工具': 'Read Bash', '范围-读': ''})
+                ok, msg = self.s.create(self.tk, f, self.owner_dm(), made)
+                self.assertTrue(ok, msg); sc = made[-1]
+                self.s.patch(self.tk, sc['id'], member=name)
+                self.s.refresh_at_fire(self.tk, self.s.by_ref(sc['ref']))
+                sp = Path(self.e.inst) / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+                obj = json.loads(sp.read_text(encoding='utf-8'))
+                self.assertIn(str(self.e.repo), obj.get('read') or [], '未配置范围-读时要补上项目仓库读边界')
+                self.assertNotIn('profile', obj); self.assertNotIn('enforce_read', obj)
+                self.assertTrue(self.e.t.agents.shell_boundary_scope(obj), f'{agent} 上的定时范围要启用 shell 边界')
+                t = self.s.fire(self.tk, self.s.by_ref(sc['ref']))
+                self.assertTrue(t, '定时任务要能起一轮')
+                frozen = json.loads(Path(t['scope']).read_text(encoding='utf-8'))
+                self.assertIn(str(self.e.repo), frozen.get('read') or [])
+                self.assertTrue(self.e.t.agents.shell_boundary_scope(frozen))
+
+    def test_old_schedule_scope_with_empty_read_is_backfilled_on_fire(self):
+        made = []
+        f = fields(self.e.repo, 名字='旧裸壳', **{'范围-工具': 'Read Bash', '范围-读': ''})
+        ok, msg = self.s.create(self.tk, f, self.owner_dm(), made)
+        self.assertTrue(ok, msg); sc = made[-1]
+        sp = Path(self.e.inst) / 'state' / 'schedules' / str(sc['id']) / 'scope.json'
+        obj = json.loads(sp.read_text(encoding='utf-8'))
+        obj['read'] = []   # 模拟升级前存下的没有读边界的定时范围
+        sp.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
+        t = self.s.fire(self.tk, self.s.by_ref(sc['ref']))
+        self.assertTrue(t)
+        frozen = json.loads(Path(t['scope']).read_text(encoding='utf-8'))
+        self.assertIn(str(self.e.repo), frozen.get('read') or [])
+        self.assertIn(str(self.e.repo), (json.loads(sp.read_text(encoding='utf-8')).get('read') or []))

@@ -57,15 +57,23 @@ USER = re.compile(_ascii_bound("@") + r"@(?:[A-Za-z0-9_.\-]{2,}|[\w.\-]{2,})" + 
 NAMED = re.compile(r"((?P<name>(?:token|key|secret|passw(?:or)?d|authorization)[\w-]{0,100})[\"']?\s*[=:]\s*)(?P<rest>[^\n]*)", re.I)
 AUTH = re.compile(r"(" + LEFT + r"(?:bearer|basic)\s+)(?:[!-~]+|\S+)", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
-# 单独出现的常见令牌：认前缀加足够长的主体
+# 单独出现的常见令牌：认前缀加足够长的主体（口径对齐 hooks/git/fcb-githook 的 SCAN 表）
 TOKEN = re.compile("|".join((
     _ascii_bound("-") + r"sk-[A-Za-z0-9_\-]{6,}",                                # OpenAI、Anthropic 风格
+    LEFT + r"sk-ant-[A-Za-z0-9_\-]{20,}" + RIGHT,                              # Anthropic
     LEFT + r"(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})",  # GitHub
-    LEFT + r"A[SKB]IA[0-9A-Z]{16}" + RIGHT,                                    # AWS 的访问密钥 ID
-    LEFT + r"xox[abposr]-[0-9]{8,}-[A-Za-z0-9-]{8,}",                          # Slack
-    LEFT + r"AIza[0-9A-Za-z_\-]{30,}",                                         # Google 的 API key
+    LEFT + r"glpat-[A-Za-z0-9_-]{20,}" + RIGHT,                              # GitLab
+    LEFT + r"npm_[A-Za-z0-9]{36}" + RIGHT,                                    # npm
+    LEFT + r"(?:AKIA|ASIA)[0-9A-Z]{16}" + RIGHT,                              # AWS 的访问密钥 ID
+    LEFT + r"LTAI[A-Za-z0-9]{12,30}" + RIGHT,                                 # 阿里云
+    LEFT + r"AKID[A-Za-z0-9]{32}" + RIGHT,                                    # 腾讯云
+    LEFT + r"(?:sk|rk)_live_[A-Za-z0-9]{20,}" + RIGHT,                        # Stripe
+    LEFT + r"xox[abprs]-[A-Za-z0-9-]{10,}" + RIGHT,                           # Slack
+    LEFT + r"AIza[0-9A-Za-z_\-]{30,}" + RIGHT,                                # Google 的 API key
     LEFT + r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}",  # JWT
 )))
+# 连接串里的密码（同 githook 的口径，本机 localhost/127.0.0.1 不遮）：整条地址遮成 scheme://***
+CONN = re.compile(_ascii_bound("-") + r"(?P<scheme>(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://)[^\s:/@\"']*:[^\s@/\"'${}<>%]{8,}@(?!localhost\b|127\.|0\.0\.0\.0)[^\s]*", re.I)
 
 _i18n = None
 _PRIV = {}   # 家目录 -> 编译好的“家目录、/home、/Users、/root、/tmp 开头的路径”（每次调的时候按当时的家目录取，不在导入时定死）
@@ -107,6 +115,7 @@ def scrub(text, lang="zh", instance=None, source=None, home=None):
     顺序是实例目录、源码目录先换（它们在家目录、临时目录下面的也换成自己的记号，比“家目录”说得清），再换其余以家目录开头的。"""
     s = str(text or "")
     s = URL.sub(lambda _: _tr("scrub.url_ph", lang), s)
+    s = CONN.sub(lambda m: m.group("scheme") + MASK, s)
     s = _named_sub(s)
     s = AUTH.sub(r"\1" + MASK, s)
     for path, key in ((instance, "scrub.instance_ph"), (source, "scrub.source_ph")):

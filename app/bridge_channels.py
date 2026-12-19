@@ -984,6 +984,42 @@ def wecom_reply(ev, text):
     return br.reply(ev, text, False)
 
 
+def _wecom_private_media(files):
+    """主人私聊附件挪进 inbox/private/。os.replace 失败（比如 EXDEV）先原子复制再删源；复制失败、或者删源重试两次仍删不掉，
+    都失败关闭：记 warning、删掉刚复制的私密副本、不把它放进返回的文件列表，绝不留下公开 inbox 副本还当安全附件放行。"""
+    priv = os.path.join(br.MEDIA_DIR, "private")
+    os.makedirs(priv, exist_ok=True)
+    moved = []
+    for f in files:
+        dst = os.path.join(priv, os.path.basename(str(f)))
+        try:
+            os.replace(f, dst)
+        except OSError as e:
+            br.log.warning("owner private media replace failed, copying %s: %s", os.path.basename(str(f)), e)
+        else:
+            moved.append(dst); continue
+        try:
+            with open(f, "rb") as src:
+                with tasks.fsio.atomic_writer(dst, binary=True, mode=0o600) as out:
+                    while True:
+                        chunk = src.read(1024 * 1024)
+                        if not chunk: break
+                        out.write(chunk)
+            deleted = tasks.fsio.remove_under(f, br.MEDIA_DIR, "owner private media source removed after copy")
+            if not deleted:
+                deleted = tasks.fsio.remove_under(f, br.MEDIA_DIR, "owner private media source removed after copy retry")
+            if not deleted:
+                br.log.warning("owner private media source still in inbox, dropping private copy: %s", os.path.basename(str(f)))
+                if not tasks.fsio.remove_under(dst, br.MEDIA_DIR, "owner private media copied file dropped after source delete failed"):
+                    br.log.warning("owner private media copied file still in private: %s", os.path.basename(str(f)))
+                continue
+            moved.append(dst)
+        except Exception as e:   # 复制或换名失败：失败关闭，不留公开路径
+            br.log.warning("owner private media move failed, dropping %s: %s", os.path.basename(str(f)), e)
+            tasks.fsio.remove_under(f, br.MEDIA_DIR, "owner private media move failed, drop public copy")
+    return moved
+
+
 def wecom_event(raw):
     """网关事件 -> 统一事件格式（字段名和飞书事件对齐，handle 不用区分渠道）。"""
     group = raw.get("chattype") == "group"
@@ -995,14 +1031,8 @@ def wecom_event(raw):
         text = re.sub(r"^\s*@" + re.escape(br.NAME) + r"\s*", "", text)
     files = raw.get("files") or []
     if files and not group and br.WECOM["owner_userid"] and uid == br.WECOM["owner_userid"]:
-        # 主人私聊发来的附件挪到 inbox/private/，钩子会挡住别的会话去读
-        os.makedirs(os.path.join(br.MEDIA_DIR, "private"), exist_ok=True)
-        moved = []
-        for f in files:
-            dst = os.path.join(br.MEDIA_DIR, "private", os.path.basename(f))
-            try: os.replace(f, dst); moved.append(dst)
-            except OSError: moved.append(f)
-        files = moved
+        # 主人私聊发来的附件挪到 inbox/private/，钩子会挡住别的会话去读；挪不过去就失败关闭
+        files = _wecom_private_media(files)
     q = raw.get("quote") or {}
     quoted = {"content": q.get("text") or f"[{q.get('msgtype')}]", "sender": {}, "create_time": "", "message_type": q.get("msgtype")} if q else None
     return {"channel": br.channels.WECOM, "message_id": raw.get("msgid"), "chat_type": "group" if group else "p2p",

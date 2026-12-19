@@ -128,6 +128,28 @@ class NumberTest(LarkBase):
         self.dl.update(self.tk, a['id'], status='answered'); self.dl.update(self.tk, b['id'], q=a['q'], status='open')
         self.assertEqual(self.dl.by_qid(self.tk, f"主控.q{a['q']}")['text'], 'B')
 
+    def test_owner_reply_to_numbered_question(self):
+        """主人回复带编号 q=1 的提问并转交：open 期间签名仍有效，负责人收到的指令保留 owner=True；answered 后改回 new 拒重放。"""
+        self.e.task(status='done')
+        self.e.respond = lambda p, env, cmd: '好，转了\n[转交] proj 备注：看下' if '回复了你的' in p else '收到'
+        rec = self.ask('p2p:oc_p', 'Q-1')[0]
+        self.assertEqual((rec['q'], self.st(rec)), (1, 'open'))
+        self.assertTrue(self.dl.signed(rec), 'open 等回复期间签名必须仍为 True')
+        self.assertNotIn(rec['sig'], self.dl.USED, 'open 不应进 USED')
+        self.b.dispatch(dict(self.e.ev('交给 proj 去做 WORDS-9'), parent_id=self.posted_id(rec)))
+        self.e.drain(); self.tickd(); self.e.drain()
+        m = self.t.members.lead_of(self.t._me(), 'proj')
+        items = [x for t in self.t.all_tasks() if t.get('member') == m['name'] for x in self.t.inbox_items(t['id'])]
+        words = [x for x in items if x['kind'] == '指令']
+        self.assertEqual([(x['text'], x['owner']) for x in words], [('交给 proj 去做 WORDS-9', True)])
+        self.assertTrue(self.t.personal(words[0]))
+        self.assertEqual(self.st(rec), 'answered')
+        recs = self.dl.load(self.tk)
+        for x in recs:
+            if x['id'] == rec['id']: x['status'] = 'new'
+        self.dl.save(self.tk, recs)
+        self.assertFalse(self.dl.signed(self.dl.find(self.tk, rec['id'])), 'answered 改回 new 重放也不认')
+
     def test_action_ids(self):
         """同类：动作审批编号按条数算，裁到 500 条后重号；待批的不裁。"""
         (self.e.inst / 'actions' / 'ask.json').write_text(json.dumps({'script': 'true', 'category': '授权'}))

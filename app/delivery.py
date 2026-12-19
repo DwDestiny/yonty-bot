@@ -31,29 +31,38 @@ TARGETS = T('主人、派活人、聊天、主控、上级、成员 名字、短
 CC = None   # bridge 设：抄送账的记法 (谁, 方向, 正文)，真送到了才调（5.0 规格 12.8）
 KEY = None   # bridge 进程启动时生成，只在它内存里：它写的投递记录带签名，送的时候只有签名对得上的才带主人身份
 
-USED = set()   # 已经处理完的签名（bridge 内存里）：状态不在签名里，送完的记录改回 new 再送不带主人身份
+USED = set()   # 已经了结的签名（bridge 内存里）：状态不在签名里，了结的记录改回 new 再送不带主人身份
 
 
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("delivery") or {}))
 
 
+MAC_FIELDS = ("id", "ts", "from", "to", "kind", "text", "full", "hop", "need", "about", "im", "src_im", "direct",
+              "note", "svc", "via", "grant", "q", "idem", "asker")
+
+
 def _mac(rec):
-    body = json.dumps([rec["id"], rec["ts"], rec["from"], rec["to"], rec["kind"], rec.get("text"), rec.get("full"),
-                       rec.get("hop"), rec.get("need"), rec.get("about"), rec.get("im"), rec.get("src_im"), rec.get("direct"), rec.get("note"), rec.get("svc"),
-                       rec.get("via"), rec.get("grant")],
-                      ensure_ascii=False, sort_keys=True)
+    """记录里跟身份、去向、正文、回复编号有关的那几项做 MAC；状态、重试次数、送达时间这类可变的字段不签。"""
+    if not KEY or not isinstance(rec, dict): return ""
+    body = json.dumps([rec.get(k) for k in MAC_FIELDS], ensure_ascii=False, sort_keys=True, default=str)
     return hmac.new(KEY, body.encode(), hashlib.sha256).hexdigest()
 
 
 def signed(rec):
     """这条记录是本进程（bridge）写的，没被改过，也不是送完又改回来的。"""
-    return bool(KEY and rec.get("sig") and rec["sig"] not in USED and hmac.compare_digest(str(rec["sig"]), _mac(rec)))
+    if not KEY or not isinstance(rec, dict): return False
+    sig = rec.get("sig")
+    if not isinstance(sig, str) or not sig or sig in USED: return False
+    expect = _mac(rec)
+    if not expect: return False
+    return hmac.compare_digest(sig.encode("utf-8"), expect.encode("utf-8"))
 
 
 def vouched_owner(rec):
     """这条投递送的时候能不能带主人身份：发送方是主人，而且是 bridge 自己写的（签名对得上）。
     命令行、任务进程在 bridge 外写的，手写进 records.json 的，改过字的，送完又改回 new 的，bridge 重启前写的，一律不带。"""
-    return bool(rec["from"].get("owner")) and signed(rec)
+    fr = rec.get("from") if isinstance(rec, dict) else None
+    return bool(isinstance(fr, dict) and fr.get("owner")) and signed(rec)
 
 
 def _dir(tk): return os.path.join(tk.ROOT, "state", "deliveries")
@@ -71,6 +80,9 @@ def load(tk):
 
 def save(tk, recs):
     os.makedirs(_dir(tk), exist_ok=True)
+    for r in recs:   # 落盘时凡是终态的签名都记进 USED：到达终态不只走 update（answered/_close/close_all/close_ended 也直接改状态）
+        sig = r.get("sig")
+        if isinstance(sig, str) and sig and r.get("status") in _USED_STATUS: USED.add(sig)
     live = lambda r: r["status"] in ("new", "queued", "handing", "open")
     old = {id(r) for r in [r for r in recs if not live(r) and time.time() - r["ts"] < 7 * 86400][-2000:]}   # 只裁已经了结的：没送的、等回复的不丢
     keep = [r for r in recs if live(r) or id(r) in old]
@@ -337,7 +349,6 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
                 return "".join(n + T('；') for n in notes) + T('去重：{0} 分钟内已经送过一样的话，这条不再送。', c['dedup_min'])
         rec = dict(extra or {}, id=_next_id(tk, recs), ts=now, **{"from": sender}, to=tg, kind=kind,
                    text=text, full=full, hop=nh, need=need, status="new")
-        if KEY: rec["sig"] = _mac(rec)
         receipt = T('已交给{0}', disp_target(tg['to'])) + (f" {tg.get('ref') or ''}" if tg["to"] == "任务" else "") + T('，下一拍送到。')   # 目标是机器词，显示才译
         if tg["to"] == "任务":
             t2, _ = tk.resolve(tg["ref"])
@@ -363,15 +374,22 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
                 tk.decide(T('排队'), sender=sender["ref"], category=kind, why=T('排在第 {0}', len(ahead) + 1))
             else:
                 receipt = T('下一拍发给主人（编号 {0}）。主人的回复会进你的收件箱，先做别的。', qid(sender, rec['q']))
+        if KEY: rec["sig"] = _mac(rec)   # 等 q 等所有 MAC_FIELDS 字段定稿后再签
         recs.append(rec); save(tk, recs)
     return "".join(n + T('；') for n in notes) + receipt
+
+
+_USED_STATUS = ("sent", "answered", "dropped", "digest", "expired")   # 终态：签名不再能重放；new、handing、open 等回复期间仍允许 signed(cur) 为 True
 
 
 def update(tk, rid, **kv):
     with lock(tk):
         recs = load(tk)
         for r in recs:
-            if r["id"] == rid: r.update(kv)
+            if r["id"] == rid:
+                old_sig = r.get("sig")
+                r.update(kv)
+                if isinstance(old_sig, str) and old_sig and r.get("status") in _USED_STATUS: USED.add(old_sig)
         save(tk, recs)
 
 

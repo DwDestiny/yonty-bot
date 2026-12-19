@@ -164,8 +164,8 @@ class WebhookMatrixReplayTest(unittest.TestCase):
             # 超大正文（413 too large）是 HTTP 那一层先挡的，hook_handle 本身不看大小：这一格只能在真监听上验（r6 用真 HTTP 打过，见 _tmp/evidence/b-webhook-hmac-http.txt）
             ("gh", self.gh_hdr(b"\xff\xfe", "r6-7"), b"\xff\xfe", (400, "rejected"), False),
             ("gh", dict(self.gh_hdr(good, "r6-8"), **{"X-Hub-Signature-256": "sha256=" + "0" * 64}), good, (401, "rejected"), False),
-            ("cu", self.b64_hdr(b"c3", good), good, (200, "ok"), True),
-            ("cu", self.b64_hdr(b"c3", b"not json"), b"not json", (400, "rejected"), False),
+            ("cu", self.b64_hdr(b"c3", good), good, (401, "rejected"), False),   # 平台 codeup 无 webhook_verify：不得 fallthrough 到 X 验签
+            ("cu", self.b64_hdr(b"c3", b"not json"), b"not json", (401, "rejected"), False),   # 同上：无验法的平台一律 401 拒收，不触发
             ("xsrc", self.x_hdr(good), good, (200, "ok"), True),
             ("xsrc", self.x_hdr(b"[1]"), b"[1]", (400, "rejected"), False),
             ("fwd", self.hmac_hdr(form, "r6-13"), form, (200, "ok"), True),     # hmac 纯文本照旧收（有意约定）

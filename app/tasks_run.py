@@ -802,7 +802,15 @@ def _mod_team():
 def run_env(t):
     """任务这一轮的环境：钩子按它判断。定时任务的一次运行按同事权限跑，范围文件交给钩子和沙箱（方案 6.6）。"""
     o = tk.origin_place(t.get("origin"), t)
-    env = tk.hook_env(t["requester"].get("owner"), False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, t["id"])
+    owner = bool((t.get("requester") or {}).get("owner"))
+    et = t.get("ext_owner_turn")   # 外部事件只压掉它唤醒的那一轮的主人身份；任务本身的 requester.owner 不动
+    if owner and et is not None:
+        here = (t.get("turn") or 0) + (0 if t.get("status") == "running" else 1)
+        if et == here:
+            # 同一轮里已有主人亲自写的指令（未取）就以主人身份跑：外部事件只是材料，不能把同轮主人触发降权
+            if not any(x.get("owner") and not x.get("fetched") for x in tk.inbox_items(t["id"])):
+                owner = False
+    env = tk.hook_env(owner, False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, t["id"])
     if tk.agent_of(t).boxed: env.update(tk.agent_of(t).env(tk._me(), t))
     if tk.agent_of(t).name != "claude": env["YB_HARNESS"] = tk.agent_of(t).name   # 钩子按这家的原生工具映射表判；Claude 不写，保持默认成员原行为
     if t.get("schedule"): env.update(FCB_OWNER="0", FCB_SCHEDULE=t["schedule"], FCB_SCOPE=t.get("scope") or "")
