@@ -2285,3 +2285,92 @@ print(json.dumps(out))
         self.assertEqual({k.split("：", 1)[0] for k in by_exc}, {"protected_tilde", "outside_credentials"})
         for why, rows in by_exc.items():
             self.assertTrue(all(not actual for _cmd, actual in rows), why)
+
+
+class LarkIdentityTargetGuardTest(unittest.TestCase):
+    """飞书身份钩子只判真正执行的 lark-cli：参数/提交说明里提到 lark-cli 的普通命令不误拦；
+    包装器、同一批 shell 名称和命令替换里的 lark-cli 递归判，动态目标失败关闭。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="yb-lark-identity-test-")
+        self.addCleanup(self.tmp.cleanup)
+        cfg = json.loads((ROOT / "app" / "config.example.json").read_text(encoding="utf-8"))
+        self.config = Path(self.tmp.name) / "config.json"
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+    def bash(self, cmd, owner="0", **env_extra):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp.name, "LANG": "C.UTF-8",
+               "FCB_OWNER": owner, "FCB_CONFIG": str(self.config)}
+        env.update(env_extra)
+        data = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}
+        return subprocess.run([sys.executable, str(ROOT / "app" / "hooks" / "lark_identity.py")],
+                              input=json.dumps(data), capture_output=True, text=True, env=env, timeout=40)
+
+    def test_lark_identity_allows_mentions_in_other_commands(self):
+        """非主人的普通命令参数里提到 lark-cli（或带已加 --as bot 的合法命令替换）放行；不按整段文字里有没有 lark-cli 判。"""
+        cases = (
+            'python3 /tmp/inst/tasks.py handover --task proj#1 --text "用 lark-cli calendar +agenda --as bot 查过"',
+            'git commit -m "fix lark-cli doc"',
+            'echo "lark-cli im +messages-send --text hi"',
+            "bash -c 'lark-cli calendar +agenda --as=bot'",
+            "busybox ash -c 'lark-cli calendar +agenda --as=bot'",
+            'lark-cli im +chat-messages-list --chat-id x --as user',
+            'echo $(lark-cli calendar +agenda --as bot)',
+            'x=$(lark-cli calendar +agenda --as bot)',
+            "echo '$(lark-cli calendar +agenda)'",
+            "git commit -m \"fix lark-cli $(date)\"",
+            "cat <<< 'lark-cli calendar +agenda'",
+            "cat <<'EOF'\nlark-cli calendar +agenda\nEOF",
+            "echo 'lark-cli calendar +agenda --as bot' | bash",
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                r = self.bash(cmd)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_lark_identity_blocks_real_lark_cli_through_wrappers_and_substitutions(self):
+        """非主人真正执行 lark-cli 且没显式加 --as bot 时拦下：含包装器、同一批 shell、命令替换/反引号/动态目标。"""
+        cases = (
+            'lark-cli im +messages-send --text "--as bot"',
+            "busybox ash -c 'lark-cli im +messages-send --text hi'",
+            'echo $(lark-cli calendar +agenda)',
+            'echo "$(lark-cli calendar +agenda)"',
+            'echo `lark-cli calendar +agenda`',
+            'x=$(lark-cli calendar +agenda)',
+            '$(which lark-cli) calendar +agenda',
+            'lark-$(echo cli) calendar +agenda',
+            "ash -c 'lark-cli calendar +agenda'",
+            "zsh -c 'lark-cli calendar +agenda'",
+            "ksh -c 'lark-cli calendar +agenda'",
+            "mksh -c 'lark-cli calendar +agenda'",
+            "fish -c 'lark-cli calendar +agenda'",
+            "bash -c 'lark-cli im +messages-send --as user --text \"--as bot\"'",
+            "bash -c 'echo $(lark-cli calendar +agenda)'",
+            'sudo lark-cli calendar +agenda',
+            'env X=1 lark-cli calendar +agenda',
+            'xargs lark-cli calendar +agenda',
+            'stdbuf -o0 lark-cli calendar +agenda',
+            'busybox lark-cli calendar +agenda',
+            "eval 'lark-cli calendar +agenda'",
+            "bash <<< 'lark-cli calendar +agenda'",
+            "ash <<< 'lark-cli calendar +agenda'",
+            "echo 'lark-cli calendar +agenda' | bash",
+            "source <(echo 'lark-cli calendar +agenda')",
+            "bash <(echo 'lark-cli calendar +agenda')",
+            "bash <<'EOF'\nlark-cli calendar +agenda\nEOF",
+            "python3 -c \"print('lark-cli calendar +agenda')\" | bash",
+        )
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                r = self.bash(cmd)
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                self.assertIn("机器人规则", r.stderr)
+        owner_blocked = (
+            'lark-cli im +messages-send --as user --text "--as bot"',
+            'lark-cli api POST /open-apis/im/v1/messages --as user',
+        )
+        for cmd in owner_blocked:
+            with self.subTest(owner="1", cmd=cmd):
+                r = self.bash(cmd, owner="1")
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+        self.assertEqual(self.bash('lark-cli calendar +agenda', owner='1').returncode, 0)

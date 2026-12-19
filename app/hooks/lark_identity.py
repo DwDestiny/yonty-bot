@@ -28,6 +28,13 @@ def _config_read_failed(e):
     w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
     if w is not None: return w.config_read_line(e)
     return "config.json unreadable: %s" % e
+
+def _shell_name_set():
+    """可递归解包的 shell 名称唯一清单（wfpath.SHELL_NAMES）；单文件沙箱取不到时用同一份兜底。"""
+    w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+    return getattr(w, "SHELL_NAMES", None) or frozenset(("sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "rbash"))
+SHELL_NAMES = _shell_name_set()
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import i18n
 
@@ -55,8 +62,9 @@ if _cp:
         sys.stderr.write(T('机器人规则：') + _config_read_failed(e) + "\n"); sys.exit(2)
 else:
     cfg = {}
-if "lark-cli" not in _probe_shell_text(cmd):
-    sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行和 ANSI-C 转义再决定要不要完整扫
+probe = _probe_shell_text(cmd)
+if "lark-cli" not in probe and not ("lark" in probe.lower() and ("$(" in cmd or "`" in cmd)):
+    sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行和 ANSI-C 转义再决定要不要完整扫；动态拼出的目标也放进来判
 pol = cfg.get("identity", {})
 # 跨 IM 读取（config.json 的 cross_im_read）：关闭时，企微来的会话不能用主人身份读飞书聊天记录
 cross_ok = cfg.get("cross_im_read", False) or os.environ.get("FCB_CHANNEL", "feishu") == "feishu"
@@ -208,7 +216,7 @@ def _strip_heredocs(toks):
         out.append((kind, text))
         if kind == "o" and text in ("<<", "<<-") and i + 1 < len(toks) and toks[i + 1][0] == "w":
             words = current_command_words()
-            shell_target = any(os.path.basename(w) in ("bash", "sh", "eval", "source") for w in words)
+            shell_target = any(os.path.basename(w) in SHELL_NAMES or w in ("eval", "source") for w in words)
             if not shell_target: pending.append(toks[i + 1][1])
         if kind == "o" and text == "\n" and pending:
             active = pending.pop(0)
@@ -270,35 +278,91 @@ def _decode_backslash_escapes(text):
     return "".join(out)
 
 
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
 def _unwrap_command(words):
-    """timeout/env/nice/nohup/setsid/command/exec 这层包装剥掉，返回真正要执行的命令词。"""
+    """剥掉前导赋值和 env/sudo/xargs/stdbuf/busybox/time/timeout/nice/command/exec/nohup/setsid 包装，返回真正要执行的命令词。"""
     w = list(words)
-    for _ in range(8):
-        while w and re.match(r"^[A-Za-z_]\w*=", w[0]): w.pop(0)
+    for _ in range(16):
+        while w and _ASSIGN.match(str(w[0] or "")): w.pop(0)
         if not w: return []
-        base = os.path.basename(w[0])
-        if base in ("nohup", "setsid", "command", "exec"):
-            w.pop(0); continue
+        base = os.path.basename(str(w[0] or ""))
+        if base == "sudo":
+            rest = w[1:]
+            takes = ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
+                     "-t", "--type", "-U", "--other-user", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot")
+            while rest and str(rest[0]).startswith("-") and rest[0] != "--":
+                opt = str(rest.pop(0))
+                if opt in takes and rest: rest.pop(0)
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
+        if base == "env":
+            rest = w[1:]; split = None
+            while rest:
+                a = str(rest[0] or "")
+                if a == "--": rest = rest[1:]; break
+                if a in ("-S", "--split-string"):
+                    split = str(rest[1]) if len(rest) > 1 else ""
+                    rest = []; break
+                if a.startswith("--split-string="):
+                    split = a.split("=", 1)[1]; rest = rest[1:]; break
+                if a.startswith("-S") and len(a) > 2:
+                    split = a[2:]; rest = rest[1:]; break
+                if a.startswith("-"):
+                    opt = str(rest.pop(0))
+                    if opt in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0") and rest: rest.pop(0)
+                elif _ASSIGN.match(a): rest.pop(0)
+                else: break
+            if split is not None:
+                try: w = shlex.split(split)
+                except ValueError: return [split]
+                continue
+            w = rest; continue
+        if base == "stdbuf":
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt == "--": break
+                if opt in ("-i", "-o", "-e", "--input", "--output", "--error") and rest: rest.pop(0)
+            w = rest; continue
+        if base == "busybox":
+            w = w[1:]; continue
+        if base == "xargs":
+            rest = w[1:]
+            takes = ("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace",
+                     "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt == "--": break
+                if opt in takes and rest: rest.pop(0)
+            w = rest; continue
+        if base == "time":
+            rest = w[1:]
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
+                if opt in ("-f", "--format") and rest: rest.pop(0)
+            w = rest; continue
+        if base in ("command", "exec", "nohup", "setsid"):
+            rest = w[1:]
+            if base == "exec":
+                while rest and str(rest[0]).startswith("-"):
+                    opt = str(rest.pop(0))
+                    if opt == "-a" and rest: rest.pop(0)
+            else:
+                while rest and str(rest[0]).startswith("-") and rest[0] != "--": rest = rest[1:]
+            if rest and rest[0] == "--": rest = rest[1:]
+            w = rest; continue
         if base == "timeout":
             rest = w[1:]
-            while rest and rest[0].startswith("-"):
-                opt = rest.pop(0)
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
                 if opt in ("-k", "-s", "--kill-after", "--signal") and rest: rest.pop(0)
             if rest: rest.pop(0)   # timeout 的时长
             w = rest; continue
-        if base == "env":
-            rest = w[1:]
-            while rest:
-                if rest[0].startswith("-"):
-                    opt = rest.pop(0)
-                    if opt in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string") and rest: rest.pop(0)
-                elif re.match(r"^[A-Za-z_]\w*=", rest[0]): rest.pop(0)
-                else: break
-            w = rest; continue
         if base == "nice":
             rest = w[1:]
-            while rest and rest[0].startswith("-"):
-                opt = rest.pop(0)
+            while rest and str(rest[0]).startswith("-"):
+                opt = str(rest.pop(0))
                 if opt in ("-n", "--adjustment") and rest: rest.pop(0)
             w = rest; continue
         break
@@ -306,9 +370,9 @@ def _unwrap_command(words):
 
 
 def _shell_receiver(words):
-    """管道/进程替换接收端（可带包装词）是不是 bash/sh/dash。"""
+    """管道/进程替换接收端（可带包装词）是不是 shell。"""
     w = _unwrap_command(words)
-    return bool(w) and os.path.basename(w[0]) in ("bash", "sh", "dash")
+    return bool(w) and os.path.basename(str(w[0])) in SHELL_NAMES
 
 
 def _printf_output(parts):
@@ -385,7 +449,7 @@ def _pipe_consumer(toks, depth):
 def _process_substitution_consumer(toks, depth):
     """bash < <(echo '…') 把生产者输出当 bash 的标准输入；目标真是 shell 时扫生产者参数。"""
     if depth >= 8: return True
-    shells = ("bash", "sh", "dash")
+    shells = SHELL_NAMES
     for i in range(len(toks) - 1):
         if toks[i] != ("o", "<") or toks[i + 1] != ("o", "("): continue
         before = []
@@ -434,7 +498,7 @@ def _herestring_consumer(toks, depth):
             if k == "o" and x in (";", "\n", "&", "|", "&&", "||", "|&", "(", ")", "{", "}"): break
             if k == "w": words.append(x)
         words.reverse()
-        if any(os.path.basename(w) in ("bash", "sh", "dash", "eval", "source") for w in words):
+        if any(os.path.basename(w) in SHELL_NAMES or w in ("eval", "source") for w in words):
             if scans_event_consumer(toks[i + 1][1], depth + 1): return True
     return False
 
@@ -444,7 +508,7 @@ def _recursive_consumer(words, depth):
     if depth >= 8: return True   # 包得太深切不清，按有消费进程处理（失败关闭）
     for i, w in enumerate(words):
         base = os.path.basename(w)
-        if base in ("bash", "sh", "dash"):
+        if base in SHELL_NAMES:
             for j in range(i + 1, len(words) - 1):
                 if re.fullmatch(r"-[A-Za-z]*c", words[j]):
                     k = j + 1 + (1 if j + 1 < len(words) and words[j + 1] == "--" else 0)
@@ -468,13 +532,6 @@ def scans_event_consumer(cmd, depth=0):
 if scans_event_consumer(cmd):
     sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)
 
-try:
-    segments = _shell_segments(_strip_heredocs(_lex_shell(cmd)))
-except ValueError as e:
-    sys.stderr.write(i18n.tr(cfg.get("language", "zh"), "hook.bad_shell") + "\n"); sys.exit(2)
-if not segments:
-    segments = [shlex.split(x) if x.strip() else [] for x in re.split(r"\|\||&&|[|;\n]", cmd)]
-
 _LARK_VALUE_OPTS = frozenset(("--text", "--title", "--chat-id", "--message-id", "--user-id", "--open-id", "--union-id",
                               "--thread-id", "--content", "--json", "--data", "--body", "--file", "--path", "-q", "--query",
                               "--page-size", "--page-token", "--receive-id", "--receive-id-type", "--folder-token",
@@ -496,36 +553,179 @@ def _has_bot_as(words):
         i += 1
     return False
 
+def _read_paren(s, start):
+    """从 $( 之后的 start 起读到配对的 )；返回 (内部文字, 结束下标) 或 (None, start)。"""
+    depth, q, i, n = 1, "", start, len(s)
+    while i < n:
+        c = s[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < n: i += 2; continue
+            if c == q: q = ""
+            i += 1; continue
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c in "'\"": q = c; i += 1; continue
+        if c == "(": depth += 1; i += 1; continue
+        if c == ")":
+            depth -= 1
+            if not depth: return s[start:i], i + 1
+            i += 1; continue
+        i += 1
+    return None, start
+
+def _read_tick(s, start):
+    i, n = start, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n: i += 2; continue
+        if c == "`": return s[start:i], i + 1
+        i += 1
+    return None, start
+
+def _extract_subs(text):
+    """抽出引号外的 $(...) 和反引号（单引号里的不算），外层换成普通占位词；切不开抛 ValueError。"""
+    s, out, subs, q, i = str(text or ""), [], [], "", 0
+    while i < len(s):
+        c = s[i]
+        if q == "'":
+            out.append(c)
+            if c == "'": q = ""
+            i += 1; continue
+        if q == '"':
+            if c == "\\" and i + 1 < len(s): out.append(s[i:i + 2]); i += 2; continue
+            if c == '"': q = ""; out.append(c); i += 1; continue
+            if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
+                inner, j = _read_paren(s, i + 2)
+                if inner is None: raise ValueError("unclosed command substitution")
+                subs.append(inner); out.append("__YBCMDSUB__"); i = j; continue
+            if c == "`":
+                inner, j = _read_tick(s, i + 1)
+                if inner is None: raise ValueError("unclosed backtick")
+                subs.append(inner); out.append("__YBCMDSUB__"); i = j; continue
+            out.append(c); i += 1; continue
+        if c == "\\" and i + 1 < len(s): out.append(s[i:i + 2]); i += 2; continue
+        if c in ("'", '"'): q = c; out.append(c); i += 1; continue
+        if c == "$" and i + 1 < len(s) and s[i + 1] == "(":
+            inner, j = _read_paren(s, i + 2)
+            if inner is None: raise ValueError("unclosed command substitution")
+            subs.append(inner); out.append("__YBCMDSUB__"); i = j; continue
+        if c == "`":
+            inner, j = _read_tick(s, i + 1)
+            if inner is None: raise ValueError("unclosed backtick")
+            subs.append(inner); out.append("__YBCMDSUB__"); i = j; continue
+        out.append(c); i += 1
+    return "".join(out), subs
+
+def _shell_input_scripts(toks):
+    """返回会交给 shell 当脚本执行的标准输入文字：管道生产者输出、here-string、进程替换。"""
+    out = []
+    for pipe in _pipelines(toks):
+        for idx, seg in enumerate(pipe):
+            if idx == 0 or not seg or not _shell_receiver(seg): continue
+            for src in pipe[:idx]:
+                producer = os.path.basename(str(src[0])) if src else ""
+                if producer in ("echo", "printf", "cat"):
+                    out.extend(_producer_payloads(src))
+                else:
+                    hint = _probe_shell_text("\n".join(str(x) for x in src[1:]))
+                    m = re.search(r"\blark-cli\b.*", hint, re.I | re.S)
+                    if m: out.append(m.group(0))
+    for i, (kind, text) in enumerate(toks):
+        if kind != "o" or text != "<<<" or i + 1 >= len(toks) or toks[i + 1][0] != "w": continue
+        words = []
+        for k, x in reversed(toks[:i]):
+            if k == "o" and x in (";", "\n", "&", "|", "&&", "||", "|&", "(", ")", "{", "}"): break
+            if k == "w": words.append(x)
+        words.reverse()
+        if any(os.path.basename(str(w)) in SHELL_NAMES or str(w) in ("eval", "source") for w in words):
+            out.append(toks[i + 1][1])
+    for i in range(len(toks) - 1):
+        if toks[i] != ("o", "<") or toks[i + 1] != ("o", "("): continue
+        before = []
+        for kind, x in reversed(toks[:i]):
+            if kind == "o" and x in (";", "\n", "&", "|", "&&", "||", "|&", "(", ")", "{", "}"): break
+            if kind == "w": before.append(x)
+        before.reverse()
+        target = _unwrap_command(before)
+        if not target or not (os.path.basename(str(target[0])) in SHELL_NAMES or target[0] in ("source", ".")): continue
+        depth_par, inner, j = 1, [], i + 2
+        while j < len(toks) and depth_par:
+            kind, x = toks[j]
+            if kind == "o" and x == "(": depth_par += 1
+            elif kind == "o" and x == ")":
+                depth_par -= 1
+                if not depth_par: break
+            inner.append((kind, x)); j += 1
+        words = [x for kind, x in inner if kind == "w"]
+        out.extend(_producer_payloads(words))
+    return out
+
+def _shell_c_script(words):
+    """shell -c 后面的脚本文本；不是 -c 返回 None。"""
+    i = 1
+    while i < len(words):
+        x = str(words[i] or "")
+        if x == "--": return str(words[i + 1]) if i + 1 < len(words) else None
+        if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
+        if x.startswith("-") and not x.startswith("--") and "c" in x[1:]:
+            k = i + 1 + (1 if i + 1 < len(words) and words[i + 1] == "--" else 0)
+            return str(words[k]) if k < len(words) else None
+        if x.startswith("-") or x.startswith("+"): i += 1; continue
+        return None
+    return None
+
 def _wrapper_script(words):
-    """bash/sh -c 的脚本文字、eval 的参数；不是这些 shell 包装返回空串。"""
+    """shell -c 的脚本文字、eval 的参数；不是这些 shell 包装返回空串。"""
     w = _unwrap_command(words)
     if not w: return ""
-    base = os.path.basename(w[0])
-    if base in ("bash", "sh", "dash"):
-        for j in range(1, len(w) - 1):
-            if re.fullmatch(r"-[A-Za-z]*c", w[j]):
-                k = j + 1 + (1 if w[j + 1] == "--" else 0)
-                if k < len(w): return w[k]
-    if base == "eval" and len(w) > 1: return " ".join(w[1:])
+    base = os.path.basename(str(w[0]))
+    if base in SHELL_NAMES:
+        script = _shell_c_script(w)
+        if script is not None: return script
+    if base == "eval" and len(w) > 1: return " ".join(str(x) for x in w[1:])
     return ""
+
+def _check_script(text, depth=0):
+    """一段 shell 文字：先抽命令替换/反引号递归查内部，再按引号分段查每段。"""
+    if depth > 8:
+        block(T('这个场景只能用机器人身份。lark-cli 命令要显式加 --as bot，做不到的事请对方找主人。'))
+    try:
+        masked, subs = _extract_subs(_hook_failclosed.heredoc_free(text))
+    except ValueError:
+        sys.stderr.write(i18n.tr(cfg.get("language", "zh"), "hook.bad_shell") + "\n"); sys.exit(2)
+    try:
+        toks = _strip_heredocs(_lex_shell(masked))
+        segments = _shell_segments(toks)
+    except ValueError:
+        sys.stderr.write(i18n.tr(cfg.get("language", "zh"), "hook.bad_shell") + "\n"); sys.exit(2)
+    for inner in subs:
+        _check_script(inner, depth + 1)
+    for fed in _shell_input_scripts(toks):
+        _check_script(fed, depth + 1)
+    if not segments:
+        try: segments = [shlex.split(x) if x.strip() else [] for x in re.split(r"\|\||&&|[|;\n]", masked)]
+        except ValueError:
+            sys.stderr.write(i18n.tr(cfg.get("language", "zh"), "hook.bad_shell") + "\n"); sys.exit(2)
+    for words in segments:
+        _check_words(words, depth)
 
 def _check_words(words, depth=0):
     if depth > 8:
         block(T('这个场景只能用机器人身份。lark-cli 命令要显式加 --as bot，做不到的事请对方找主人。'))
     words = [x.replace(_ARITH_MARK, "") for x in words]
     script = _wrapper_script(words)
-    if script:
-        try: inner = _shell_segments(_strip_heredocs(_lex_shell(script)))
-        except ValueError:
-            sys.stderr.write(i18n.tr(cfg.get("language", "zh"), "hook.bad_shell") + "\n"); sys.exit(2)
-        for w in inner: _check_words(w, depth + 1)
+    if script != "":
+        _check_script(script, depth + 1)
         return
-    seg = " ".join(words)
-    if "lark-cli" not in seg:
-        return
+    u = _unwrap_command(words)
+    if not u: return
+    target = str(u[0] or "")
+    dynamic = bool(re.search(r"[$`]|__YBCMDSUB__", target))   # 命令替换/变量拼出的目标可能指向 lark-cli，按身份规则失败关闭
+    if os.path.basename(target) != "lark-cli" and not dynamic:
+        return   # 实际执行的不是 lark-cli：参数里提到 lark-cli 只是文字，不按身份规则拦
+    seg = " ".join(str(x) for x in u)
     if is_help(seg):   # 看帮助不算办事
         return
-    if _has_bot_as(words):
+    if _has_bot_as(u):
         return
     if not cross_ok and IM_READ.search(seg):
         block(T('跨 IM 读取已关闭：企业微信里的会话不能用主人身份读飞书聊天记录。'))
@@ -539,6 +739,5 @@ def _check_words(words, depth=0):
         return
     block(T('这个场景只能用机器人身份。lark-cli 命令要显式加 --as bot，做不到的事请对方找主人。'))
 
-for words in segments:
-    _check_words(words, 0)
+_check_script(cmd, 0)
 sys.exit(0)
