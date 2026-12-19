@@ -551,6 +551,11 @@ def _shell_c_script(words):
         return None
     return None
 
+def _head_cmds(head):
+    """heredoc 那一行的命令词；这一行本身引号切不开时返回 (None, 原因)，由调用方显式处理。"""
+    try: return _lex(head), ""
+    except ValueError as e: return None, str(e) or type(e).__name__
+
 def _heredoc_scripts(cmd):
     """标准输入是 shell 程序的 heredoc（bash <<'EOF'、cat <<'EOF' | bash）：返回正文，交给 _rule_cmds 按 shell 再拆。"""
     lines, out, i = str(cmd or "").split("\n"), [], 0
@@ -567,8 +572,8 @@ def _heredoc_scripts(cmd):
             if j >= len(lines): return out
             body = "\n".join(lines[at:j])
             head = line[:m.start()] + " " + line[m.end():]
-            try: cmds = _lex(head)
-            except ValueError: continue   # 操作符在引号里（如 bash -c '... <<'EOF''）：不是本层 heredoc，外层 _lex 照常判
+            cmds, err = _head_cmds(head)
+            if err: continue   # 操作符在引号里（如 bash -c '... <<'EOF''）：不是本层 heredoc，外层 _lex 照常判
             for words, _src, _pipe, _outs in cmds:
                 w = _unwrap_cmd([v for v, _p in words])
                 while w and os.path.basename(str(w[0])) == "busybox": w = w[1:]

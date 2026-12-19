@@ -71,17 +71,18 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             sys.exit(2)
 
 def _defer_write_parse_error(cmd):
-    """没有实例路径/工作流路径/写重定向的解析失败交给 scope_guard 的读边界失败关闭，不让本钩子先以异常拦下。"""
+    """没有实例路径/工作流路径/写重定向的解析失败交给 scope_guard 的读边界失败关闭，不让本钩子先以异常拦下。
+    返回 (是否交给后面, 不能交的原因)。"""
     text = str(cmd or "")
-    if any(c in text for c in "<>"): return False
+    if any(c in text for c in "<>"): return False, "write redirect"
     roots = [inst, os.path.realpath(inst)] if inst else []
     if inst:
         try: roots += wfpath.workflow_skill_roots(full, inst)
-        except Exception: return False
+        except Exception as e: return False, str(e) or type(e).__name__
     for r in roots:
         r = str(r or "").rstrip(os.sep)
-        if r and (r in text or os.path.normpath(r) in text): return False
-    return True
+        if r and (r in text or os.path.normpath(r) in text): return False, "instance/workflow path"
+    return True, ""
 
 # 非沙箱 Bash 写到实例受保护路径或工作流 skill：跟结构化写入同一条红线（守则只主人私聊可改，_tmp 和工作区照常）
 write_parse_error = None
@@ -187,6 +188,6 @@ if kind == "rewrite":   # 搜根目录的 rg/grep：改成自动跳过私密目�
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                       "permissionDecisionReason": T('搜索已自动跳过私密目录'),
                       "updatedInput": dict(ti, command=hit)}}, ensure_ascii=False))
-if write_parse_error is not None and not _defer_write_parse_error(ti.get("command")):
+if write_parse_error is not None and not _defer_write_parse_error(ti.get("command"))[0]:
     raise write_parse_error
 sys.exit(0)
