@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -186,6 +187,28 @@ class AgyKeepaliveTest(InstBase):
         self.assertEqual(rows[0]['pid'], rows[1]['pid'], '缺省模型下同样复用常驻进程')
         self.assertEqual(1, len(self.rows('initialize')))
         self.assertIn('AGY-REPLY-default-two', self.said(), self.said())
+
+    # ---- 1-zombie. 已退出的僵尸/死亡子进程不算残留活进程，但活子进程照常检出 ----
+    def test_under_ignores_zombie_descendants_but_still_catches_live_ones(self):
+        b = self.b
+        k = b.KeepProc({"key": self.KEY, "sid": "s", "cmd": [], "env": {}, "sig": ()})
+        k.p = types.SimpleNamespace(pid=424242, poll=lambda: None)
+        k.base, k.base_set = {(777, "T0")}, True   # init 时自带的活子进程
+        row = lambda state, ppid, start: [state, str(ppid)] + ["0"] * 17 + [start]   # 和 tasks._stat 一样：第 1 项状态，第 2 项父进程号，第 20 项启动时间
+        rows = {"777": row("S", 424242, "T0"), "778": row("Z", 424242, "T1"),
+                "779": row("Z", 424242, "T2"), "780": row("X", 424242, "T3")}
+        g = b.keep_turn.__globals__; real_os, real_stat = g["os"], b.tasks._stat
+        g["os"], b.tasks._stat = types.SimpleNamespace(listdir=lambda _p: list(rows)), (lambda pid: rows.get(pid, []))
+        self.addCleanup(lambda: (g.__setitem__("os", real_os), setattr(b.tasks, "_stat", real_stat)))
+        closed = []
+        k.close = lambda why: closed.append(why)
+        self.assertEqual(set(), k.left(), 'base 里的活子进程之外只有 Z/X 僵尸：left() 是空集，常驻进程不被误关')
+        k._end(None, None)
+        self.assertEqual([], closed, '只有僵尸不触发关闭')
+        rows["781"] = row("S", 424242, "T4")   # 非 base 的活子进程
+        self.assertEqual({(781, "T4")}, k.left(), '非 base 的活子进程立即检出')
+        k._end(None, None)
+        self.assertEqual(['processes from this turn are still under it'], closed, '有活子进程残留：_end 正常触发关闭')
 
     # ---- 1a. chat_keepalive_min=0：不进常驻池，每轮一次性进程冷起并凭会话号续接 ----
     def test_keepalive_zero_disables_agy_pool_and_uses_cold_resume(self):
