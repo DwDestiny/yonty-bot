@@ -35,6 +35,15 @@ def in_topic(ev):
     return bool(ev.get("thread_id") and ev.get("root_id"))
 
 
+def _voice_line(key, default):
+    """纯日常无风险回执的风格化文案：style 未配置或 default 时原样返回 default，读不了实例自定义文案由 voice 记日志并回退。"""
+    vo = getattr(br, "_voice_mod", None)
+    if vo is None: vo = br._voice_mod = br.tasks._mod("voice")
+    style = br.tasks.CFG.get("style", "")
+    lang = br.tasks.wfpath.cfg_lang(br.tasks.CFG)
+    return vo.pick(key, style, lang, default=default, inst_dir=br.ROOT)
+
+
 def _ts(m):
     try: return tasks.tz.parse_system_naive(m.get("create_time", ""), "%Y-%m-%d %H:%M")   # lark-cli 的前文时间是按系统本地时间格式化的机器输入
     except (TypeError, ValueError, OverflowError, OSError) as e:
@@ -1045,7 +1054,7 @@ def handle(ev):
         br.reply(ev, br.owner_refusal(text.split()[0], "change"), in_thread); return
     if ev.get("chat_type") == "p2p" and text in br.NEW_CMDS:
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
-        br.reply(ev, T('好，翻篇了，新话题请讲。'), False); return
+        br.reply(ev, _voice_line("new_chat", T('好，翻篇了，新话题请讲。')), False); return
     try: sr = br.service_command(ev)
     except Exception:
         br.log.exception("service command failed"); sr = br.internal_error(ev, "service_command")
@@ -1775,7 +1784,9 @@ def cancel_cmd(ev, say=True):
     hit = [a for a in list(br.ACTIVE.values()) if a["chat"] == ev.get("chat_id") and a["sender"] == ev.get("sender_id")]
     for a in hit: br.cancel_turn(a)
     tasks.decide(T('聊天中止'), session=br.session_key(ev), why=T('/cancel：中止 {0} 轮', len(hit)))
-    if hit or say: br.reply(ev, T('停了') if hit else T('没有在跑的'), br.in_topic(ev))
+    if hit or say:
+        default = T('停了') if hit else T('没有在跑的')
+        br.reply(ev, _voice_line("cancel_ack" if hit else "cancel_idle", default), br.in_topic(ev))
     return bool(hit)
 
 

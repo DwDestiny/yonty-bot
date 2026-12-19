@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / 'app'
 sys.path.insert(0, str(APP))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import voice  # noqa: E402
 
 CJK = re.compile(r'[㐀-䶿一-鿿豈-﫿]')
@@ -143,6 +144,82 @@ class VoiceTest(unittest.TestCase):
             self.assertEqual(os.readlink(inst / 'voice.py'), 'current/voice.py')
             settings = json.loads((inst / 'claude-settings.json').read_text(encoding='utf-8'))
             self.assertIn(f'Edit(/{inst}/voice.py)', settings['permissions']['deny'], 'voice.py 要锁进实例拒绝表')
+
+
+class VoiceBridgeReplyTest(unittest.TestCase):
+    """bridge_turns 的 /new 与 /cancel 日常回执接 voice.py：默认风格原样不变，tsundere 走内置/实例文案，坏 JSON 记日志回退。"""
+
+    def _builtin(self, key, lang='zh'):
+        rows = json.loads((APP / 'texts' / 'voice_styles.json').read_text(encoding='utf-8'))
+        v = rows[f'voice.tsundere.{key}'][lang]
+        return {v} if isinstance(v, str) else set(v)
+
+    def _last_reply(self, e, action):
+        e.sent.clear(); action()
+        replies = [x[2] for x in e.sent if x[0] == 'reply']
+        self.assertTrue(replies, '没有发出回复')
+        return replies[-1]
+
+    def _cancel_with_hit(self, e, action):
+        ev = e.ev('/cancel')
+        e.b.ACTIVE['om_voice_fake'] = {'chat': ev['chat_id'], 'sender': ev['sender_id'], 'cancel': False, 'p': None}
+        try:
+            return action(ev)
+        finally:
+            e.b.ACTIVE.pop('om_voice_fake', None)
+
+    def test_bridge_new_and_cancel_keep_default_copy_when_style_default_or_unset(self):
+        import test_accept_flow as A
+        e = A.Inst(self)
+        b = e.b
+        for style in ('veteran', 'default', None):
+            if style is None: b.tasks.CFG.pop('style', None)
+            else: b.tasks.CFG['style'] = style
+            with self.subTest(style=style):
+                self.assertEqual(self._last_reply(e, lambda: b.handle(e.ev('/new'))), '好，翻篇了，新话题请讲。')
+                self.assertEqual(self._last_reply(e, lambda: b.dispatch(e.ev('/cancel'))), '没有在跑的')
+                self.assertEqual(self._cancel_with_hit(e, lambda ev: self._last_reply(e, lambda: b.dispatch(ev))), '停了')
+
+    def test_bridge_voice_style_uses_builtin_custom_and_bad_file_falls_back_with_log(self):
+        import test_accept_flow as A
+        e = A.Inst(self, cfg_patch=lambda c: c.update(style='tsundere'))
+        b = e.b
+        out = self._last_reply(e, lambda: b.handle(e.ev('/new')))
+        self.assertIn(out, self._builtin('new_chat')); self.assertNotEqual(out, '好，翻篇了，新话题请讲。')
+        out = self._last_reply(e, lambda: b.dispatch(e.ev('/cancel')))
+        self.assertIn(out, self._builtin('cancel_idle'))
+        out = self._cancel_with_hit(e, lambda ev: self._last_reply(e, lambda: b.dispatch(ev)))
+        self.assertIn(out, self._builtin('cancel_ack'))
+        b.tasks.CFG['language'] = 'en'
+        self.assertIn(self._last_reply(e, lambda: b.handle(e.ev('/new'))), self._builtin('new_chat', 'en'))
+        b.tasks.CFG['language'] = 'zh'
+
+        write_copy(e.inst, {
+            'voice.tsundere.new_chat': {'zh': '自定义新对话', 'en': 'Custom new chat'},
+            'voice.tsundere.cancel_ack': {'zh': '自定义取消', 'en': 'Custom cancel'},
+            'voice.tsundere.cancel_idle': {'zh': '自定义空闲', 'en': 'Custom idle'},
+        })
+        self.assertEqual(self._last_reply(e, lambda: b.handle(e.ev('/new'))), '自定义新对话')
+        self.assertEqual(self._last_reply(e, lambda: b.dispatch(e.ev('/cancel'))), '自定义空闲')
+        self.assertEqual(self._cancel_with_hit(e, lambda ev: self._last_reply(e, lambda: b.dispatch(ev))), '自定义取消')
+        b.tasks.CFG['language'] = 'en'
+        self.assertEqual(self._last_reply(e, lambda: b.handle(e.ev('/new'))), 'Custom new chat')
+        b.tasks.CFG['language'] = 'zh'
+
+        p = Path(e.inst) / 'prompts' / 'voice-copy.json'
+        p.write_text('{broken', encoding='utf-8')
+        with self.assertLogs('voice', level='WARNING') as cm:
+            out = self._last_reply(e, lambda: b.handle(e.ev('/new')))
+        self.assertIn(out, self._builtin('new_chat'))
+        self.assertTrue(any('cannot read' in m and 'voice-copy.json' in m for m in cm.output), cm.output)
+        with self.assertLogs('voice', level='WARNING') as cm:
+            out = self._last_reply(e, lambda: b.dispatch(e.ev('/cancel')))
+        self.assertIn(out, self._builtin('cancel_idle'))
+        self.assertTrue(any('cannot read' in m and 'voice-copy.json' in m for m in cm.output), cm.output)
+        with self.assertLogs('voice', level='WARNING') as cm:
+            out = self._cancel_with_hit(e, lambda ev: self._last_reply(e, lambda: b.dispatch(ev)))
+        self.assertIn(out, self._builtin('cancel_ack'))
+        self.assertTrue(any('cannot read' in m for m in cm.output), cm.output)
 
 
 if __name__ == '__main__':

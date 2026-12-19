@@ -40,6 +40,9 @@ def _config_read_failed(e):
 data = json.load(sys.stdin)
 raw_cmd = str((data.get("tool_input") or {}).get("command", "") or "")
 cmd = re.sub(r"\\\r?\n", "", _hook_failclosed.heredoc_free(raw_cmd))   # 行末 heredoc 的正文不当命令判；续行折叠后露出拆开的工具名（如 wecom-\<换行>cli）
+_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+if _w is not None and hasattr(_w, "decode_ansi_c_quotes"):
+    cmd = _w.decode_ansi_c_quotes(cmd)   # ANSI-C 引号 $'…' 在进入解析和规则判定前统一解码
 _cp = os.environ.get("FCB_CONFIG")
 if _cp:
     try:
@@ -58,12 +61,14 @@ others_read = cfg.get("identity", {}).get("others", "bot_read_im") == "bot_read_
 def block(msg):
     sys.stderr.write(T('机器人规则：') + msg + "\n"); sys.exit(2)
 
-_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
 _inline = getattr(_w, "inline_code_execution", None) if _w is not None else None
 if _inline is not None and (re.search(WECOM_CALL, raw_cmd, re.I) or re.search(WECOM_CALL, cmd, re.I)) and _inline(raw_cmd):
     block(T('护栏拦下。'))
-if not (re.search(WECOM_CALL, cmd, re.I)
-        or (_WECOM_ROOT.search(cmd) and ("$" in cmd or "`" in cmd))):
+probe = _w.shell_probe_text(cmd) if _w is not None and hasattr(_w, "shell_probe_text") else cmd
+if not (re.search(WECOM_CALL, cmd, re.I) or re.search(WECOM_CALL, probe, re.I)
+        or ((_WECOM_ROOT.search(cmd) or _WECOM_ROOT.search(probe))
+            and ("$" in cmd or "`" in cmd or "xargs" in probe))
+        or re.search(r"\bxargs\b", probe)):
     sys.exit(0)
 if (_w is None or _w.indirect_shell(cmd, re.compile(WECOM_CALL, re.I))
         or _w.indirect_shell(cmd, _WECOM_ROOT, mode="head")

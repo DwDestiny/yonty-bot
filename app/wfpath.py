@@ -1341,13 +1341,109 @@ def cut_heredocs(s):
     return (s, []) if bodies and _stdin_runs_code(head) else (head, bodies)
 
 
+def _decode_ansi_c_body(body):
+    """$'…' 里的 ANSI-C 转义解码（shell_probe_text / decode_ansi_c_quotes 共用这一份）。"""
+    s, out, i, n = str(body or ""), [], 0, len(str(body or ""))
+    simple = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+              "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+    while i < n:
+        if s[i] == "\\" and i + 1 < n:
+            e = s[i + 1]
+            if e in simple: out.append(simple[e]); i += 2; continue
+            if e == "x":
+                j = i + 2
+                while j < n and j < i + 4 and s[j] in "0123456789abcdefABCDEF": j += 1
+                if j > i + 2: out.append(chr(int(s[i + 2:j], 16))); i = j; continue
+            if e in "uU":
+                width = 4 if e == "u" else 8
+                hexs = s[i + 2:i + 2 + width]
+                if len(hexs) == width and all(ch in "0123456789abcdefABCDEF" for ch in hexs):
+                    cp = int(hexs, 16)
+                    if cp <= 0x10ffff: out.append(chr(cp)); i += 2 + width; continue
+            if e in "01234567":
+                j = i + 1
+                while j < n and j < i + 4 and s[j] in "01234567": j += 1
+                out.append(chr(int(s[i + 1:j], 8))); i = j; continue
+            out.append(e); i += 2; continue
+        out.append(s[i]); i += 1
+    return "".join(out)
+
+
+def decode_ansi_c_quotes(cmd):
+    """把 Bash ANSI-C 引号 $'…'（只在引号外，与 Bash 语义一致）解码后替换成 shlex.quote(decoded)。
+    单引号/双引号里的不算（双引号只跳过 \" / \\）；相邻拼接（$'\\x67'it → 'g'it）交给后续 shell 词法自然合成一个词；
+    $' 未闭合原样保留，交后续词法按切不开失败关闭。"""
+    s, out, i, n = str(cmd or ""), [], 0, len(str(cmd or ""))
+    quote = ""
+    while i < n:
+        c = s[i]
+        if quote == "'":
+            out.append(c); i += 1
+            if c == "'": quote = ""
+            continue
+        if quote == '"':
+            if c == "\\" and i + 1 < n and s[i + 1] in ('"', "\\"):
+                out.append(s[i:i + 2]); i += 2; continue
+            out.append(c); i += 1
+            if c == '"': quote = ""
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(s[i:i + 2]); i += 2; continue
+        if c in ("'", '"'):
+            quote = c; out.append(c); i += 1; continue
+        if c == "$" and i + 1 < n and s[i + 1] == "'":
+            j = i + 2
+            while j < n:
+                if s[j] == "\\":
+                    j += 2 if j + 1 < n else 1
+                    continue
+                if s[j] == "'": break
+                j += 1
+            if j >= n:
+                out.append(s[i:]); break
+            out.append(shlex.quote(_decode_ansi_c_body(s[i + 2:j])))
+            i = j + 1; continue
+        out.append(c); i += 1
+    return "".join(out)
+
+
+def shell_probe_text(cmd):
+    """早退门的 shell 粗归一化：去掉引号拼接和反斜杠转义（保留被转义字符），解出 $'…' 的 ANSI-C 转义。
+    只用来决定要不要完整扫（宁可多扫不早退），不代表真实执行语义；g''it / g\\it / x''args / w''ecom-cli 等都还原成连续词。"""
+    s = str(cmd or "")
+    out, i, n = [], 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n:
+            if s[i + 1] == "\n": i += 2; continue
+            if s[i + 1] == "\r" and i + 2 < n and s[i + 2] == "\n": i += 3; continue
+            out.append(s[i + 1]); i += 2; continue
+        if c == "$" and i + 1 < n and s[i + 1] == "'":
+            j = i + 2
+            while j < n:
+                if s[j] == "\\":
+                    j += 2 if j + 1 < n else 1
+                    continue
+                if s[j] == "'": break
+                j += 1
+            out.append(_decode_ansi_c_body(s[i + 2:j]))
+            i = j + 1 if j < n else n
+            continue
+        if c in ("'", '"'): i += 1; continue
+        out.append(c); i += 1
+    return "".join(out)
+
 # 间接执行（护栏统一失败关闭）：受保护工具名出现时，命令里只要有这几种结构之一就走不动了。
 # 1) 可执行段的命令头是 $X/`…`/$(…) 这类展开（剥掉前置 KEY=VAL 和 env/sudo/xargs/stdbuf/busybox 等包装后）；
 # 2) 定义了 shell 函数（name(){ / function name）同时整条命令提到受保护工具名；
 # 3) 管道下游是不带 -c、从标准输入读脚本的 shell，上游段里出现受保护工具名；
-# 4) 进程替换 `<(…)` 直接交给 shell / source / .（点命令）当脚本跑（解包后的命令头是它们）。
+# 4) 进程替换 `<(…)` 直接交给 shell / source / .（点命令）当脚本跑（解包后的命令头是它们）；
+# 5) 执行 xargs（管道下游，或单段 xargs 经 <<< / < / -a/--arg-file 喂输入）按所执行目标语义分层判定：
+#    A 动态命令头（含替换串或 $/`/__YBCMDSUB__）一律命中；B 壳解释器从 stdin 读脚本，或 -c 脚本/位置参数里带入替换串一律命中，
+#    带 -c 的静态脚本不判动态命中、交上层照常递归扫描；C 直接运行受保护工具一律命中；D 常规非壳非受保护工具放行。
+#    不再要求整条命令文本出现连续受保护词根（拆词根拼装也能认）。
 # 判法只有这一份：wecom_guard、git_guard、lark_identity 三家都经 indirect_shell 调；
-# mode="all" 判全部结构，"head" 只判变量命令头（用于工具词根 + 动态命令头收口），"proc" 只判进程替换（用于词根 + 进程替换收口）。
+# mode="all" 判全部结构，"head" 只判变量命令头和 xargs（用于工具词根 + 动态命令头收口），"proc" 只判进程替换（用于词根 + 进程替换收口）；xargs 各模式都判。
 _IND_OPS = ("<<<", "<<-", "&>>", "||", "|&", "&&", "<<", ">>", ">&", "<&", "<>", ">|", "&>", ";", "\n", "|", "&", "(", ")", "{", "}", "<", ">")
 _IND_REDIRS = frozenset(("<<<", "<<-", "<<", "&>>", "&>", ">>", ">", "<", ">&", "<&", "<>", ">|"))
 _IND_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -1438,6 +1534,10 @@ def _ind_scan(text):
             i = j; continue
         if c in " \t\r":
             flush(); i += 1; continue
+        if c in "{}" and (started or buf):
+            buf.append(c); started = True; i += 1; continue   # 词中间的花括号是字面量（-I{}、${w}、{a,b}）
+        if c == "{" and i + 1 < n and text[i + 1] == "}" and not (i and text[i - 1] == ")"):
+            buf.append("{}"); started = True; i += 2; continue   # 独立占位符 {}；函数名后紧跟的 {} 留给 _ind_has_function
         op = next((x for x in _IND_OPS if text.startswith(x, i)), None)
         if op:
             if op in _IND_REDIRS and buf and all(ch.isdigit() for ch in "".join(buf)): buf, started = [], False
@@ -1447,13 +1547,42 @@ def _ind_scan(text):
     return toks, subs
 
 
-def _ind_strip(words):
-    """剥掉命令前导的 KEY=VAL 赋值和 env/sudo/xargs/stdbuf/busybox 等包装，返回真正执行的词列。"""
+def _ind_var_word_name(word):
+    """词是不是正好是 $VAR / ${VAR} 形式，是则返回变量名。"""
+    m = re.fullmatch(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})", str(word or ""))
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def _ind_apply_assignments(words, env):
+    """收集顺序段开头的简单字面赋值：只认 KEY=VAL 且值纯字面（不含 $/反引号/命令替换）；
+    后续重新赋值更新，含展开或空值的清空；unset 也清。"""
+    for w in words:
+        s = str(w or "")
+        if not _IND_ASSIGN.match(s): break
+        name, val = s.split("=", 1)
+        if val and "$" not in val and "`" not in val and "__YBCMDSUB__" not in val:
+            env[name] = val
+        else:
+            env.pop(name, None)
+    if words and os.path.basename(str(words[0] or "")) == "unset":
+        for w in words[1:]:
+            s = str(w or "")
+            if s and not s.startswith("-") and _IND_IDENT.match(s):
+                env.pop(s, None)
+
+
+def _ind_strip(words, stop_xargs=False, env=None):
+    """剥掉命令前导的 KEY=VAL 赋值和 env/sudo/xargs/stdbuf/busybox 等包装，返回真正执行的词列；stop_xargs 时停在 xargs 本身。
+    env 是有字面值的变量表，命令头是 $VAR/${VAR} 且表里有值时先展开。"""
     w = list(words)
     for _ in range(16):
-        while w and _IND_ASSIGN.match(w[0]): w.pop(0)
+        while w and _IND_ASSIGN.match(str(w[0] or "")): w.pop(0)
         if not w: return w
-        base = os.path.basename(w[0])
+        if env:
+            vn = _ind_var_word_name(w[0])
+            if vn is not None and vn in env: w[0] = env[vn]
+        base = os.path.basename(str(w[0] or ""))
+        if base == "xargs" and stop_xargs: return w
         if base == "sudo":
             rest, takes = w[1:], ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-r", "--role",
                                   "-t", "--type", "-U", "--other-user", "-T", "--command-timeout", "-D", "--chdir", "-R", "--chroot")
@@ -1473,16 +1602,18 @@ def _ind_strip(words):
                 if _IND_ASSIGN.match(a): rest = rest[1:]; continue
                 break
             w = rest; continue
-        if base in ("stdbuf", "xargs"):
+        if base == "stdbuf":
             rest = w[1:]
-            takes = ("-i", "-o", "-e", "--input", "--output", "--error") if base == "stdbuf" else (
-                "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof", "--replace",
-                "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var")
+            takes = ("-i", "-o", "-e", "--input", "--output", "--error")
             while rest and rest[0].startswith("-"):
                 opt = rest.pop(0)
                 if opt == "--": break
                 if opt in takes and rest: rest.pop(0)
             w = rest; continue
+        if base == "xargs":
+            parts = _ind_xargs_parts(w)
+            w = parts[0] if parts else []
+            continue
         if base == "busybox":
             w = w[1:]; continue
         if base == "time":
@@ -1590,24 +1721,30 @@ def _ind_has_function(toks):
     return False
 
 
-def _ind_script(argv):
-    """shell -c 的脚本或 eval 的参数；不是这两种返回 None。"""
+def _ind_script_parts(argv):
+    """shell -c 的 (脚本文本, 脚本之后的位置参数) 或 eval 的 (参数文字, [])；不是这两种返回 None。"""
     if not argv: return None
     base = os.path.basename(argv[0])
     if base in SHELL_NAMES:
         i = 1
         while i < len(argv):
             x = argv[i]
-            if x == "--": return argv[i + 1] if i + 1 < len(argv) else None
+            if x == "--": return (argv[i + 1], argv[i + 2:]) if i + 1 < len(argv) else None
             if x in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"): i += 2; continue
             if x.startswith("-") and not x.startswith("--") and "c" in x[1:]:
                 k = i + 1 + (1 if i + 1 < len(argv) and argv[i + 1] == "--" else 0)
-                return argv[k] if k < len(argv) else None
+                return (argv[k], argv[k + 1:]) if k < len(argv) else None
             if x.startswith("-") or x.startswith("+"): i += 1; continue
             return None
         return None
-    if base == "eval" and len(argv) > 1: return " ".join(argv[1:])
+    if base == "eval" and len(argv) > 1: return " ".join(argv[1:]), []
     return None
+
+
+def _ind_script(argv):
+    """shell -c 的脚本或 eval 的参数；不是这两种返回 None。"""
+    parts = _ind_script_parts(argv)
+    return parts[0] if parts else None
 
 
 def _ind_reads_stdin_shell(argv):
@@ -1630,20 +1767,463 @@ def _ind_mentions(protected, text):
     return bool(pat.search(str(text or "")))
 
 
-def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None):
+_IND_XARGS_VALUE = frozenset(("-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a"))
+# GNU xargs 的可选值短选项：只认紧贴（-iSTR / -lN / -eEND），单独出现时绝不吃下一个独立词；-i 没带值时替换串默认 {}。
+_IND_XARGS_OPT_VALUE = frozenset(("-i", "-l", "-e"))
+# GNU xargs 完整长选项表：required=必带值，optional=可选值，flag=无值开关。长选项支持 GNU 无歧义前缀匹配。
+_IND_XARGS_LONG = {
+    "arg-file": "required", "delimiter": "required", "max-args": "required",
+    "max-chars": "required", "max-procs": "required", "process-slot-var": "required",
+    "replace": "optional", "eof": "optional", "max-lines": "optional",
+    "exit": "flag", "interactive": "flag", "no-run-if-empty": "flag", "null": "flag",
+    "open-tty": "flag", "show-limits": "flag", "verbose": "flag", "help": "flag", "version": "flag",
+}
+
+
+def _ind_xargs_parts(words, env=None):
+    """执行 xargs 的段剥掉包装后返回 (要执行的子命令词列, 替换串)，否则 None。
+    替换串取 -I <rep> / -I<rep> / -i<rep> / --replace[=rep] 及 GNU 无歧义缩写（如 --repl=Z），默认 {}；
+    -i/--replace/-l/-e/--eof/--max-lines 的可选值只认紧贴或等号形式，单独出现时不吃下一个词；
+    GNU 长选项按前缀唯一匹配：未知或歧义长选项放回 rest 头部并停止，交下游按选项没剥干净失败关闭。
+    env 里的字面变量先展开命令头（X=xargs; $X ...）。"""
+    w = _ind_strip(words, stop_xargs=True, env=env)
+    if not w or os.path.basename(str(w[0] or "")) != "xargs": return None
+    rest, rep = w[1:], "{}"
+    while rest and str(rest[0]).startswith("-") and str(rest[0]) != "-":
+        opt = str(rest.pop(0))
+        if opt == "--": break
+        if opt.startswith("--"):
+            name, eq, val = opt[2:].partition("=")
+            matches = [k for k in _IND_XARGS_LONG if k.startswith(name)] if name else []
+            if len(matches) != 1:
+                rest.insert(0, opt)
+                break
+            full = matches[0]
+            kind = _IND_XARGS_LONG[full]
+            if full == "replace":
+                if eq:
+                    if val: rep = val
+                else:
+                    rep = "{}"
+            elif kind == "required":
+                if not eq and rest: rest.pop(0)
+            continue
+        k = 1
+        while k < len(opt):
+            ch = "-" + opt[k]
+            if ch in _IND_XARGS_VALUE or ch in _IND_XARGS_OPT_VALUE:
+                optional = ch in _IND_XARGS_OPT_VALUE
+                if k + 1 < len(opt): val, k = opt[k + 1:], len(opt)
+                elif not optional and rest: val, k = str(rest.pop(0)), k + 1
+                else: val, k = "", k + 1
+                if ch in ("-I", "-i") and val: rep = val
+                continue
+            k += 1
+    return rest, rep
+
+
+_IND_XARGS_SHELLS = SHELL_NAMES | frozenset(("eval", "source", "."))
+
+
+def _ind_xargs_head_protected(xargv, head, raw_head, protected):
+    """xargs 剥完选项后的命令头是不是调用方关心的受保护工具（git/gh 等）。"""
+    if _ind_mentions(protected, head) or _ind_mentions(protected, raw_head): return True
+    if os.path.basename(head) == "gh":
+        return _ind_mentions(protected, " ".join(str(x) for x in xargv))
+    return False
+
+
+def _ind_decode_backslash_escapes(text):
+    """printf 格式串/echo -e 会解释的基本转义还原；不认识的序列保留反斜杠。"""
+    s, out, i, n = str(text or ""), [], 0, len(str(text or ""))
+    simple = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+              "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+    while i < n:
+        if s[i] == "\\" and i + 1 < n:
+            c = s[i + 1]
+            if c in simple: out.append(simple[c]); i += 2; continue
+            if c == "x":
+                j = i + 2
+                while j < n and j < i + 4 and s[j] in "0123456789abcdefABCDEF": j += 1
+                if j > i + 2: out.append(chr(int(s[i + 2:j], 16))); i = j; continue
+            if c in "01234567":
+                j = i + 1
+                while j < n and j < i + 4 and s[j] in "01234567": j += 1
+                out.append(chr(int(s[i + 1:j], 8))); i = j; continue
+            out.append("\\"); i += 1; continue
+        out.append(s[i]); i += 1
+    return "".join(out)
+
+
+def _ind_echo_output(args):
+    """纯字面 echo 参数输出文本（含 -n/-e/-E）。"""
+    args = [str(x) for x in args]
+    decode, newline = False, True
+    while args and re.fullmatch(r"-[neE]+", args[0] or ""):
+        opt = args.pop(0)
+        if "n" in opt[1:]: newline = False
+        if "e" in opt[1:]: decode = True
+    text = " ".join(args)
+    if decode: text = _ind_decode_backslash_escapes(text)
+    return text + ("\n" if newline else "")
+
+
+def _ind_printf_output(parts):
+    """纯字面 printf 参数输出文本：覆盖基本转义、%s/%b/%% 和格式串重复；不认识的格式按原文。"""
+    parts = [str(x) for x in parts]
+    if not parts: return None
+    fmt = _ind_decode_backslash_escapes(parts[0])
+    args = parts[1:]
+    out, pos = [], 0
+
+    def one_pass():
+        nonlocal pos
+        piece, conversions, i = [], 0, 0
+        while i < len(fmt):
+            if fmt[i] != "%": piece.append(fmt[i]); i += 1; continue
+            if i + 1 < len(fmt) and fmt[i + 1] == "%": piece.append("%"); i += 2; continue
+            j = i + 1
+            while j < len(fmt) and fmt[j] in "-+ #0": j += 1
+            while j < len(fmt) and fmt[j].isdigit(): j += 1
+            if j < len(fmt) and fmt[j] == ".":
+                j += 1
+                while j < len(fmt) and fmt[j].isdigit(): j += 1
+            if j >= len(fmt) or fmt[j] not in "bcdiouxXsq":
+                piece.append(fmt[i]); i += 1; continue
+            conv = fmt[j]; i = j + 1; conversions += 1
+            val = args[pos] if pos < len(args) else ""
+            if pos < len(args): pos += 1
+            if conv == "b": val = _ind_decode_backslash_escapes(val)
+            elif conv == "q": val = shlex.quote(val)
+            piece.append(val)
+        return "".join(piece), conversions
+
+    while True:
+        piece, conversions = one_pass()
+        out.append(piece)
+        if not conversions or pos >= len(args): break
+    return "".join(out)
+
+
+def _ind_xargs_literal_inputs(group, seg_idx):
+    """尝试静态还原 xargs 的输入载荷列表；还原不了（文件/重定向/cat/find/命令替换等）返回 None 表示不透明。
+    同段有 <<< 字面 here-string 就用它；否则上游紧邻段是纯字面 echo/printf 时按行还原输出。"""
+    if seg_idx < 0 or seg_idx >= len(group): return None
+    seg = group[seg_idx]
+    seg_words = [str(x) for x in _ind_seg_words(seg)]
+    for w in seg_words:   # -a/--arg-file 从文件读输入，不透明
+        if w in ("-a", "--arg-file") or w.startswith("--arg-file=") or re.match(r"^-[^-]*a", w):
+            return None
+    for kind, val in seg:   # 同段输入重定向（<、<<、<<-、<>、<&）不透明
+        if kind == "o" and val in ("<", "<<", "<<-", "<>", "<&"): return None
+    for i, tok in enumerate(seg):
+        if tok == ("o", "<<<"):
+            if i + 1 < len(seg) and seg[i + 1][0] == "w":
+                w = str(seg[i + 1][1] or "")
+                if "$" not in w and "`" not in w and "__YBCMDSUB__" not in w: return [w]
+            return None
+    if seg_idx > 0:
+        up = [str(x) for x in _ind_seg_words(group[seg_idx - 1])]
+        if not up: return None
+        cmd = os.path.basename(up[0] or "")
+        if cmd not in ("echo", "printf"): return None
+        args = up[1:]
+        if any("$" in a or "`" in a or "__YBCMDSUB__" in a for a in args): return None
+        out = _ind_echo_output(args) if cmd == "echo" else _ind_printf_output(args)
+        if out is None: return None
+        lines = out.split("\n")
+        while lines and lines[-1] == "": lines.pop()
+        return lines
+    return None
+
+
+def _ind_expand_script_with_lit(script, pos, rep, lit):
+    """把 shell -c 脚本里的 rep 替换成 lit，并把 xargs 传给 $0/$1/$@ 的位置参数代入脚本。"""
+    s = str(script or "")
+    if rep: s = s.replace(rep, lit)
+    pos2 = [str(p).replace(rep, lit) if rep else str(p) for p in pos]
+    if pos2 and re.search(r"\$(?:[0-9]+|[@*]|\{[0-9]+\}|\{[@*]\})", s):
+        def repl(m):
+            key = m.group(0)
+            if key in ("$@", "$*", "${@}", "${*}"): return " ".join(pos2)
+            num = key[1:]
+            if num.startswith("{") and num.endswith("}"): num = num[1:-1]
+            if num.isdigit():
+                idx = int(num)
+                return pos2[idx] if idx < len(pos2) else ""
+            return key
+        s = re.sub(r"\$(?:[0-9]+|[@*]|\{[0-9]+\}|\{[@*]\})", repl, s)
+    return s
+
+
+def _ind_expanded_hits(expanded, protected, depth):
+    """展开后的脚本/代码是否命中受保护目标，或自身含动态命令头/壳函数/内联解释器等间接执行。"""
+    s = str(expanded or "")
+    if _ind_mentions(protected, s) or _ind_mentions(protected, shell_probe_text(s)): return True
     if depth > 8: return True
-    toks, subs = _ind_scan(text)
-    for inner in subs:
-        if _ind_scan_indirect(inner, protected, depth + 1, mode, skip_pipes): return True
-    if mode == "all" and _ind_has_function(toks): return True
-    if mode in ("all", "proc") and _ind_proc_sub_shell(toks): return True
+    try:
+        if _ind_scan_indirect(s, protected, depth + 1, "all", None, xargs_only=False): return True
+    except (ValueError, RecursionError):
+        return True
+    return False
+
+
+def _ind_xargs_opaque_script_hits(script, rep, protected):
+    """输入不透明时按脚本内每段子命令的命令头判：命令头含替换串/展开、提到受保护目标、或嵌套壳/解释器带替换串都拦；
+    全是固定无害工具（echo/wc/grep 等）且没提受保护目标则放行。"""
+    s = str(script or "")
+    if _ind_mentions(protected, s) or _ind_mentions(protected, shell_probe_text(s)): return True
+    try:
+        toks, _subs = _ind_scan(s)
+    except (ValueError, RecursionError):
+        return True
     for group in _ind_pipelines(toks):
         for seg in group:
-            argv = _ind_strip(_ind_seg_words(seg))
-            if mode in ("all", "head") and argv and ("$" in argv[0] or "`" in argv[0]): return True
+            words = _ind_seg_words(seg)
+            if not words: continue
+            argv = _ind_strip(words)
+            if not argv: continue
+            head = str(argv[0] or "")
+            if (rep and rep in head) or any(mark in head for mark in ("$", "`", "__YBCMDSUB__")):
+                return True
+            base = os.path.basename(head)
+            if (base in _IND_XARGS_SHELLS or _INL_INTERP.match(base)) and rep and any(rep in str(w) for w in argv):
+                return True
+    return False
+
+
+def _ind_interp_code(base, args):
+    """解释器是否执行内联代码：返回 (kind, code, rest)。
+    kind="inline" 带内联代码（code 是代码，rest 是脚本参数）；kind="stdin" 从标准输入读代码；None 是脚本文件/模块。"""
+    args = [str(a or "") for a in args]
+    if base.startswith("python"):
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--": return ("stdin", "", args[i + 1:]) if i + 1 >= len(args) else (None, "", [])
+            if a == "-": return ("stdin", "", args[i + 1:])
+            if a in ("-m", "--module") or a.startswith("-m"): return (None, "", [])
+            if a.startswith("--"): i += 1; continue
+            if a.startswith("-") and len(a) > 1:
+                letters = a[1:]
+                if letters[0] in "WXQ":
+                    i += 1 if len(letters) > 1 else 2; continue
+                for k, ch in enumerate(letters):
+                    if ch == "c":
+                        tail = letters[k + 1:]
+                        if tail: return ("inline", tail, args[i + 1:])
+                        if i + 1 < len(args): return ("inline", args[i + 1], args[i + 2:])
+                        return ("inline", "", [])
+                    if ch == "m": return (None, "", [])
+                i += 1; continue
+            return (None, "", [])
+        return ("stdin", "", args)
+    if base in ("node", "perl", "ruby"):
+        val_short = {"node": ("r", "C"), "perl": ("I", "M", "m", "F"), "ruby": ("I", "r", "C", "F", "T")}[base]
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--": return ("stdin", "", args[i + 1:]) if i + 1 >= len(args) else (None, "", [])
+            if a == "-": return ("stdin", "", args[i + 1:])
+            if a.startswith("--"):
+                if a in ("--eval", "--print"):
+                    return ("inline", args[i + 1], args[i + 2:]) if i + 1 < len(args) else ("inline", "", [])
+                if a.startswith("--eval="): return ("inline", a.split("=", 1)[1], args[i + 1:])
+                if a.startswith("--print="): return ("inline", a.split("=", 1)[1], args[i + 1:])
+                i += 1; continue
+            if a.startswith("-") and len(a) > 1:
+                letters = a[1:]
+                consumed = False
+                for k, ch in enumerate(letters):
+                    if ch in ("e", "E"):
+                        tail = letters[k + 1:]
+                        if tail: return ("inline", tail, args[i + 1:])
+                        if i + 1 < len(args): return ("inline", args[i + 1], args[i + 2:])
+                        return ("inline", "", [])
+                    if ch in val_short:
+                        i += 2 if len(letters) == 1 else 1
+                        consumed = True; break
+                if consumed: continue
+                i += 1; continue
+            return (None, "", [])
+        return ("stdin", "", args)
+    if base == "php":
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--": return ("stdin", "", args[i + 1:]) if i + 1 >= len(args) else (None, "", [])
+            if a == "-": return ("stdin", "", args[i + 1:])
+            if a.startswith("--"): i += 1; continue
+            if a.startswith("-") and len(a) > 1:
+                if a.startswith("-r"):
+                    tail = a[2:]
+                    if tail: return ("inline", tail, args[i + 1:])
+                    if i + 1 < len(args): return ("inline", args[i + 1], args[i + 2:])
+                    return ("inline", "", [])
+                if a in ("-c", "-d", "-z"): i += 2; continue
+                if a.startswith(("-c", "-d", "-z")): i += 1; continue
+                if a.startswith("-f") or a == "-l": return (None, "", [])
+                i += 1; continue
+            return (None, "", [])
+        return ("stdin", "", args)
+    return (None, "", [])
+
+
+_INL_EXEC_RE = re.compile(r"\b(?:system|popen|subprocess|exec\w*|spawn\w*|eval|child_process|backticks?|qx)\b|`", re.I)
+
+
+def _ind_xargs_expanded_cmd_hits(words, protected, depth):
+    """Case A：xargs 直接命令头含替换串，按静态载荷展开后的命令是否命中受保护目标或壳/解释器间接执行。"""
+    w = _ind_strip(words)
+    if not w: return False
+    head = str(w[0] or "")
+    base = os.path.basename(head)
+    if base in _IND_XARGS_SHELLS:
+        if base in ("source", "."): return True
+        sp = _ind_script_parts(w)
+        if sp is None: return True
+        script, _pos = sp
+        return _ind_expanded_hits(script, protected, depth)
+    if _INL_INTERP.match(base):
+        kind, code, _rest = _ind_interp_code(base, [str(x) for x in w[1:]])
+        if kind is None: return False
+        if kind == "stdin": return True
+        return _ind_expanded_hits(code, protected, depth)
+    return _ind_xargs_head_protected(w, head, str(words[0] or ""), protected)
+
+
+def _ind_xargs_hits(group, protected, env=None, depth=0):
+    """命令里执行 xargs（管道下游，或单段 xargs 带 <<< / < / -a/--arg-file 输入）按目标语义分层判定：
+    A 动态命令头含替换串：静态字面载荷展开后判 protected/壳/解释器，不透明失败关闭；
+    B 壳解释器：静态载荷展开脚本后再判，不透明按子命令头/受保护目标/嵌套解释器判，固定无害工具放行；
+    B2 内联解释器 python*/node/perl/ruby/php：静态载荷展开内联代码后再判，不透明且带替换串看代码是否提 protected 或含执行特征；
+    C 直接运行受保护工具一律命中；D 常规非壳非受保护工具放行。
+    不再要求整条命令文本出现连续受保护词根，拆词根拼装也能判；重定向目标与 -a/--arg-file 的路径不当命令头。"""
+    if depth > 8: return True
+    env = dict(env or {})
+    for seg_idx, seg in enumerate(group):   # 每一段都扫：group[0] 也可能是单段 xargs（<<< / < / -a 喂输入）
+        words = _ind_seg_words(seg)
+        _ind_apply_assignments(words, env)
+        parts = _ind_xargs_parts(words, env=env)
+        if parts is None: continue
+        xargv, rep = parts
+        if not xargv: continue   # 空按 echo，不拦
+        xa = _ind_strip(xargv, env=env)
+        if not xa: continue
+        head, raw_head = str(xa[0] or ""), str(xargv[0] or "")
+        if raw_head.startswith("-"): return True   # 选项没剥干净：失败关闭
+        # 命令头仍是未能静态展开的变量/命令替换：失败关闭
+        if any(mark and (mark in head or mark in raw_head) for mark in ("$", "`", "__YBCMDSUB__")):
+            return True
+        base = os.path.basename(head)
+        # A. 命令头含替换串：有静态字面载荷按每个 lit 展开后判；不透明凡含替换串失败关闭
+        if rep and (rep in head or rep in raw_head):
+            lits = _ind_xargs_literal_inputs(group, seg_idx)
+            if lits is None: return True
+            for lit in lits:
+                lit = str(lit)
+                ex = [str(w).replace(rep, lit) for w in xargv]
+                if _ind_xargs_expanded_cmd_hits(ex, protected, depth): return True
+            continue
+        # B. 壳解释器
+        if base in _IND_XARGS_SHELLS:
+            if base in ("source", "."): return True   # 没有 -c 脚本，直接把标准输入的词当脚本/文件
+            sp = _ind_script_parts(xa)
+            if sp is None:
+                lits = _ind_xargs_literal_inputs(group, seg_idx)
+                if lits is None: return True   # 从 stdin 读脚本且输入不透明：失败关闭
+                script_text = "\n".join(str(x) for x in lits)
+                if _ind_expanded_hits(script_text, protected, depth): return True
+                continue
+            script, pos = sp
+            uses_pos = bool(re.search(r"\$(?:[0-9]+|[@*]|\{[0-9]+\}|\{[@*]\})", str(script or "")))
+            rep_in_script = bool(rep) and rep in str(script or "")
+            rep_in_pos = bool(rep) and any(rep in str(p) for p in pos)
+            if not (rep_in_script or (rep_in_pos and uses_pos)):
+                continue   # 带 -c 的静态脚本不涉及替换串，交上层照常递归检查
+            lits = _ind_xargs_literal_inputs(group, seg_idx)
+            if lits is not None:
+                for lit in lits:
+                    expanded = _ind_expand_script_with_lit(script, pos, rep, str(lit))
+                    if _ind_expanded_hits(expanded, protected, depth): return True
+                continue
+            if _ind_xargs_opaque_script_hits(script, rep, protected): return True
+            continue
+        # B2. 内联解释器（python*/node/perl/ruby/php）
+        if _INL_INTERP.match(base):
+            kind, code, rest = _ind_interp_code(base, [str(x) for x in xa[1:]])
+            if kind == "stdin":
+                lits = _ind_xargs_literal_inputs(group, seg_idx)
+                if lits is None: return True
+                text = "\n".join(str(x) for x in lits)
+                if _ind_expanded_hits(text, protected, depth): return True
+                continue
+            if kind == "inline":
+                code = str(code or "")
+                rep_in_code = bool(rep) and rep in code
+                rep_in_rest = bool(rep) and any(rep in str(p) for p in rest)
+                if not (rep_in_code or rep_in_rest): continue
+                lits = _ind_xargs_literal_inputs(group, seg_idx)
+                if lits is not None:
+                    for lit in lits:
+                        lit = str(lit)
+                        expanded_code = code.replace(rep, lit) if rep else code
+                        expanded_rest = [str(p).replace(rep, lit) if rep else str(p) for p in rest]
+                        expanded = expanded_code + ((" " + " ".join(expanded_rest)) if expanded_rest else "")
+                        if _ind_expanded_hits(expanded, protected, depth): return True
+                    continue
+                if rep_in_code:
+                    if (_ind_mentions(protected, code) or _ind_mentions(protected, shell_probe_text(code))
+                            or _INL_EXEC_RE.search(code)):
+                        return True
+                elif _ind_mentions(protected, code) or _INL_EXEC_RE.search(code):
+                    return True
+                continue
+            continue
+        # C. 直接运行受保护工具
+        if _ind_xargs_head_protected(xargv, head, raw_head, protected):
+            return True
+        # D. 常规非壳非受保护工具：放行
+    return False
+
+def _ind_unresolved_head_fallback(argv, seg_words):
+    """xargs_only 下命令头仍是未展开变量/命令替换时：后面带 -I/-i/--replace 或目标含壳/解释器/替换串就失败关闭。"""
+    if not argv: return False
+    head = str(argv[0] or "")
+    if not any(mark in head for mark in ("$", "`", "__YBCMDSUB__")): return False
+    words = [str(x) for x in seg_words]
+    args = words[1:]
+    for a in args:
+        if a in ("-I", "-i", "--replace") or a.startswith("-I") or a.startswith("-i") or a.startswith("--replace"):
+            return True
+        b = os.path.basename(a)
+        if b in _IND_XARGS_SHELLS or _INL_INTERP.match(b): return True
+        if "{}" in a or "__YBCMDSUB__" in a: return True
+    return False
+
+
+def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None, xargs_only=False):
+    if depth > 8: return True
+    toks, subs = _ind_scan(decode_ansi_c_quotes(text))
+    for inner in subs:
+        if _ind_scan_indirect(inner, protected, depth + 1, mode, skip_pipes, xargs_only): return True
+    if not xargs_only:
+        if mode == "all" and _ind_has_function(toks): return True
+        if mode in ("all", "proc") and _ind_proc_sub_shell(toks): return True
+    env = {}
+    for group in _ind_pipelines(toks):
+        group_env = dict(env)
+        for seg in group:
+            words = _ind_seg_words(seg)
+            _ind_apply_assignments(words, env)
+            raw_argv = _ind_strip(words)
+            argv = _ind_strip(words, env=env)
+            if not xargs_only and mode in ("all", "head") and raw_argv and ("$" in raw_argv[0] or "`" in raw_argv[0]): return True
+            if xargs_only and _ind_unresolved_head_fallback(argv, words): return True
             script = _ind_script(argv)
-            if script is not None and _ind_scan_indirect(script, protected, depth + 1, mode, skip_pipes): return True
-        if mode == "all" and len(group) >= 2:
+            if script is not None and _ind_scan_indirect(script, protected, depth + 1, mode, skip_pipes, xargs_only): return True
+        if _ind_xargs_hits(group, protected, group_env, depth): return True
+        if not xargs_only and mode == "all" and len(group) >= 2:
             upstream, segs = "", []
             for idx, seg in enumerate(group):
                 if idx and _ind_reads_stdin_shell(_ind_strip(_ind_seg_words(seg))):
@@ -1657,13 +2237,16 @@ def _ind_scan_indirect(text, protected, depth, mode="all", skip_pipes=None):
 
 def indirect_shell(cmd, protected, mode="all", skip_pipes=None):
     """整条命令提到受保护工具名，且含受保护名称对应的间接执行结构时返回 True。
-    mode="all" 判全部结构（变量命令头、shell 函数包装、管道喂给 shell、进程替换喂给 shell/source/.）；
-    mode="head" 只判变量/命令替换命令头；mode="proc" 只判进程替换喂给 shell/source/.。
+    mode="all" 判全部结构（变量命令头、shell 函数包装、管道喂给 shell、进程替换喂给 shell/source/.、xargs）；
+    mode="head" 只判变量/命令替换命令头和 xargs；mode="proc" 只判进程替换喂给 shell/source/.（xargs 照判）。
     skip_pipes 是可选判断函数：收到管道上游各段的词列（list[list[str]]），返回 True 表示这段管道上游可由调用方精确展开后再判，不当间接执行一刀切；返回 False 照旧按间接执行拦下。
     protected 可以是正则/编译好的模式/判断函数；命令切不开（引号、替换没闭合）按命中处理（失败关闭）。"""
-    text = str(cmd or "")
-    if not _ind_mentions(protected, text): return False
-    try: return _ind_scan_indirect(text, protected, 0, mode, skip_pipes)
+    text = decode_ansi_c_quotes(cmd)
+    has_protected = _ind_mentions(protected, text)
+    # 拆词根拼装的 xargs 目标在原文/归一文本里可能没有连续受保护词根；归一后认到 xargs 就只走 xargs 语义扫描
+    has_xargs = bool(re.search(r"\bxargs\b", shell_probe_text(text)))
+    if not has_protected and not has_xargs: return False
+    try: return _ind_scan_indirect(text, protected, 0, mode, skip_pipes, xargs_only=not has_protected)
     except (ValueError, RecursionError): return True
 
 
@@ -1857,7 +2440,7 @@ def _inl_interp_inline(base, args):
 def _inl_scan(text, depth=0):
     if depth > 8: return False
     try:
-        toks, subs = _inl_tokenize(text)
+        toks, subs = _inl_tokenize(decode_ansi_c_quotes(text))
     except (ValueError, RecursionError):
         return True   # 切不开按内联处理（调用方只在提到受保护程序名时用）
     for inner in subs:
@@ -1904,7 +2487,7 @@ def _inl_scan(text, depth=0):
 def inline_code_execution(cmd):
     """整条命令里有没有真正执行内联代码的解释器（python/node/perl/ruby/php 带 -c/-e/-E/-r 或从标准输入读代码）。
     递归解包 shell -c、eval、env/sudo/xargs/busybox 等包装；普通命令参数里提到解释器不算。heredoc 正文先按语法剥掉再判。"""
-    return _inl_scan(str(cmd or ""), 0)
+    return _inl_scan(cmd, 0)
 
 
 # 参数里的一个词：单引号串（里面可以换行）、双引号串，或不加引号的普通词。不加引号的词第一个字符不能是 #，后面可以带：任务编号写成 短名#N，

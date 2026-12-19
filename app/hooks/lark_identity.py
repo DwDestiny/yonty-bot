@@ -74,6 +74,9 @@ def _lark_mentioned(text):
 data = json.load(sys.stdin)
 raw_cmd = (data.get("tool_input") or {}).get("command", "")
 cmd = re.sub(r"\\\r?\n", "", _hook_failclosed.heredoc_free(raw_cmd))   # 行末 heredoc 的正文不当命令判；续行折叠后露出拆开的工具名
+_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+if _w is not None and hasattr(_w, "decode_ansi_c_quotes"):
+    cmd = _w.decode_ansi_c_quotes(cmd)   # ANSI-C 引号 $'…' 在进入解析和规则判定前统一解码
 _cp = os.environ.get("FCB_CONFIG")
 if _cp:
     try:
@@ -84,12 +87,15 @@ if _cp:
 else:
     cfg = {}
 probe = _probe_shell_text(cmd)
+norm = _w.shell_probe_text(cmd) if _w is not None and hasattr(_w, "shell_probe_text") else cmd
 inline_raw = "lark-cli" in _probe_shell_text(raw_cmd) and _inline_code_interpreter(raw_cmd)
-if ("lark-cli" not in probe.lower()
+if ("lark-cli" not in probe.lower() and "lark-cli" not in norm.lower()
         and not _base64_mentions_lark(cmd)
-        and not ("lark" in probe.lower() and ("$" in cmd or "`" in cmd))
+        and not (("lark" in probe.lower() or "lark" in norm.lower())
+                 and ("$" in cmd or "`" in cmd or "xargs" in norm))
+        and not re.search(r"\bxargs\b", norm)
         and not inline_raw):
-    sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、续行、ANSI-C 转义和 base64 字面量再决定要不要完整扫；动态拼出的目标也放进来判
+    sys.exit(0)   # 原文里不一定有连着的 lark-cli：先化开引号拼接、反斜杠拆写、续行、ANSI-C 转义和 base64 字面量再决定要不要完整扫；动态拼出的目标也放进来判
 pol = cfg.get("identity", {})
 # 跨 IM 读取（config.json 的 cross_im_read）：关闭时，企微来的会话不能用主人身份读飞书聊天记录
 cross_ok = cfg.get("cross_im_read", False) or os.environ.get("FCB_CHANNEL", "feishu") == "feishu"
@@ -612,7 +618,6 @@ def scans_event_consumer(cmd, depth=0):
         if direct or _recursive_consumer(words, depth): return True
     return False
 
-_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
 if scans_event_consumer(cmd):
     sys.stderr.write(no_event_consume() + "\n"); sys.exit(2)   # event consume 有专门回执：放在通用间接执行拦截前面
 

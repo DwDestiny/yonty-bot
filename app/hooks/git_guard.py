@@ -50,6 +50,9 @@ def _config_read_failed(e):
 data = json.load(sys.stdin)
 raw_cmd = str((data.get("tool_input") or {}).get("command", "") or "")
 cmd = re.sub(r"\\\r?\n", "", _hook_failclosed.heredoc_free(raw_cmd))   # 行末 heredoc 的正文不当命令判；续行折叠后露出拆开的工具名（直接交给 gh 的不剥，发帖时要看）
+_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
+if _w is not None and hasattr(_w, "decode_ansi_c_quotes"):
+    cmd = _w.decode_ansi_c_quotes(cmd)   # ANSI-C 引号 $'…' 在进入解析和规则判定前统一解码
 owner = os.environ.get("FCB_OWNER") == "1"
 chat = os.environ.get("FCB_CHAT") == "1"
 
@@ -82,11 +85,12 @@ if chat and re.search(r"\bgit\b[^|;&\n]*\bpush\b|\bgh\s+pr\s+(create|ready)\b|\b
     block(T('这一轮是跟人说话（对话），不是交付：不能推分支、不能建合并请求，也不能改写运行环境绕开这条。要交付改动，请对方派一个任务。'))
 
 _GIT_WRITE_KW = re.compile(r"\b(?:push|branch|tag|merge|pr|release|reset|rebase|checkout)\b|(?<![A-Za-z0-9_-])-[dD](?![A-Za-z0-9_-])", re.I)
-_w = _hook_failclosed._wfpath() if hasattr(_hook_failclosed, "_wfpath") else None
 _inline = getattr(_w, "inline_code_execution", None) if _w is not None else None
 if _inline is not None and re.search(r"\b(?:git|gh)\b", cmd) and _GIT_WRITE_KW.search(cmd) and _inline(raw_cmd):
     block(T('护栏拦下。'))
-if not re.search(r"\b(git|gh)\b", cmd):
+probe = _w.shell_probe_text(cmd) if _w is not None and hasattr(_w, "shell_probe_text") else cmd
+if not (re.search(r"\b(git|gh)\b", cmd) or re.search(r"\b(git|gh)\b", probe)
+        or re.search(r"\bxargs\b", probe)):
     sys.exit(0)
 
 # 间接执行只覆盖 git 和受控的 gh 危险/写动作：单纯 gh issue create/comment/edit 交给后面的

@@ -2561,6 +2561,403 @@ class IndirectExecutionGuardTest(unittest.TestCase):
                 r = self.bash(hook, cmd, owner)
                 self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
 
+    def test_xargs_pipeline_fails_closed_and_ordinary_tools_stay_allowed(self):
+        """管道喂给 xargs 动态拼装 shell 或受保护工具、或替换串进入脚本时失败关闭；xargs 跑普通工具的管道照常放行。"""
+        bad = (
+            ("git_guard.py", "printf 'git push --force origin main\\n' | xargs -I{} sh -c '{}'"),
+            ("git_guard.py", "printf 'push --force origin main\\n' | xargs -I{} sh -c 'git {}'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -I{} sh -c 'wecom-{} mail send'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -I{} sh -c 'wecom-{} message send'"),
+            ("wecom_guard.py", "printf 'auth\\n' | xargs -I{} wecom-cli {} show"),
+            ("wecom_guard.py", "printf 'mail send\\n' | xargs -I{} wecom-cli {}"),
+            ("wecom_guard.py", "printf 'message send\\n' | xargs -I{} wecom-cli {}"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs -I{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -I '{}' sh -c 'wecom-{} auth show'"),
+            ("git_guard.py", "printf 'git push --force origin main\\n' | xargs --replace={} sh -c '{}'"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("git_guard.py", "0", "git ls-files | xargs wc -l"),
+            ("git_guard.py", "0", "git diff --name-only | xargs grep TODO"),
+            ("git_guard.py", "0", "find . -name '*.py' | xargs grep foo"),
+            ("wecom_guard.py", "0", "find . -name '*.py' | xargs grep foo"),
+            ("wecom_guard.py", "0", "wecom-cli contact search alice"),
+            ("git_guard.py", "0", "git push -u origin HEAD"),
+            ("git_guard.py", "1", "git push -u origin HEAD"),
+            ("lark_identity.py", "0", "lark-cli calendar +agenda --as bot"),
+            ("lark_identity.py", "1", 'python3 tasks.py handover --text "不用 lark-cli"'),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_xargs_optional_value_options_do_not_swallow_command_head(self):
+        """GNU xargs 的 -i/--replace/-l/-e 是可选值选项：只认紧贴或等号写法，单独出现不吃掉下一个命令词；
+        -i/--replace 无值默认替换串 {}，继续检查命令头。"""
+        bad = (
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -i wecom-{} auth show"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs --replace sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -l wecom-{} auth show"),
+            ("wecom_guard.py", "printf 'cli\\n' | xargs -e wecom-{} auth show"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs --replace lark-{} im +messages-send --as user --text hi"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs -i lark-{} im +messages-send --as user --text hi"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs -i{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("lark_identity.py", "printf 'cli\\n' | xargs --replace={} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("wecom_guard.py", "0", "printf 'cli\\n' | xargs -i echo wecom-{}"),
+            ("wecom_guard.py", "0", "wecom-cli contact search alice"),
+            ("lark_identity.py", "0", "lark-cli im +messages-send --as bot --text ok"),
+            ("git_guard.py", "0", "git status"),
+            ("git_guard.py", "1", "git push -u origin HEAD"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_xargs_early_exit_handles_quoted_or_escaped_spelling(self):
+        """早退门按 shell 去引号/反斜杠归一化：x''args / x\\args 以及 w''ecom-cli / l''ark-cli 都要进入完整扫描，
+        不能因为原文没有连着的 xargs/工具名就 exit 0。"""
+        bad = (
+            ("wecom_guard.py", "printf 'cli\\n' | x''args -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "printf 'cli\\n' | x\\args -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "w''ecom-cli auth show"),
+            ("lark_identity.py", "printf 'cli\\n' | x''args -I{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("lark_identity.py", "printf 'cli\\n' | x\\args -I{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("lark_identity.py", "l''ark-cli im +messages-send --as user --text hi"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("wecom_guard.py", "0", "w''ecom-cli contact search alice"),
+            ("wecom_guard.py", "0", "printf 'cli\\n' | x''args wc -l"),
+            ("lark_identity.py", "0", "l''ark-cli calendar +agenda --as bot"),
+            ("lark_identity.py", "0", "printf 'cli\\n' | x''args wc -l"),
+            ("wecom_guard.py", "0", "echo 'wecom-cli contact search x'"),
+            ("lark_identity.py", "0", "echo 'lark-cli im +messages-send --text hi'"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
+
+    def test_quoted_or_escaped_git_and_gh_spelling_is_scanned(self):
+        """git_guard 早退门按 wfpath.shell_probe_text 归一：g''it / g\\it / g''h 都要进入完整扫描并按规则拦下。"""
+        bad = (
+            ("git_guard.py", "1", "g''it push --force origin main"),
+            ("git_guard.py", "0", "g''it push --force origin main"),
+            ("git_guard.py", "1", "g\\it push --force origin main"),
+            ("git_guard.py", "0", "g\\it push --force origin main"),
+            ("git_guard.py", "0", "g''h pr merge 1"),
+        )
+        for hook, owner, cmd in bad:
+            with self.subTest(owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("0", "g''it status"),
+            ("1", "g\\it status"),
+            ("0", "g''h pr view 1"),
+        )
+        for owner, cmd in good:
+            with self.subTest(owner=owner, cmd=cmd):
+                r = self.bash("git_guard.py", cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
+    def test_xargs_non_pipeline_inputs_and_arg_file_fail_closed(self):
+        """不经管道给 xargs 馈输入也扫：here-string、< 重定向、-a/--arg-file；-a 的文件路径不当命令头，
+        重定向目标不拼进参数词；普通工具照常放行。"""
+        bad = (
+            ("wecom_guard.py", "xargs -I{} sh -c 'wecom-{} auth show' <<< cli"),
+            ("wecom_guard.py", "xargs -I{} sh -c 'wecom-{} auth show' < /tmp/list"),
+            ("wecom_guard.py", "xargs -a /tmp/list -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "xargs --arg-file /tmp/list -I{} sh -c 'wecom-{} auth show'"),
+            ("wecom_guard.py", "xargs --arg-file=/tmp/list -I{} sh -c 'wecom-{} auth show'"),
+            ("lark_identity.py", "xargs -I{} sh -c 'lark-{} im +messages-send --as user --text hi' <<< cli"),
+            ("lark_identity.py", "xargs -a /tmp/list -I{} sh -c 'lark-{} im +messages-send --as user --text hi'"),
+            ("git_guard.py", "xargs -I{} sh -c 'git {}' <<< 'push --force origin main'"),
+            ("git_guard.py", "xargs -a /tmp/list -I{} sh -c 'git {}'"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("git_guard.py", "0", "git ls-files | xargs wc -l"),
+            ("git_guard.py", "0", "git diff --name-only | xargs grep TODO"),
+            ("git_guard.py", "0", "find . -name '*.py' | xargs grep def"),
+            ("wecom_guard.py", "0", "find . -name '*.py' | xargs grep def"),
+            ("wecom_guard.py", "0", "xargs -a /tmp/files.txt wc -l"),
+            ("wecom_guard.py", "0", "xargs grep TODO < /tmp/files.txt"),
+            ("wecom_guard.py", "0", "xargs -a /tmp/files.txt wc -l < /tmp/more"),
+            ("git_guard.py", "0", "git status"),
+            ("git_guard.py", "1", "git push -u origin HEAD"),
+            ("lark_identity.py", "0", "lark-cli im +messages-send --as bot --text ok"),
+            ("lark_identity.py", "1", "lark-cli im +messages-send --as bot --text ok"),
+            ("wecom_guard.py", "0", "wecom-cli contact search alice"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
+    def test_xargs_split_root_and_semantic_layers(self):
+        """xargs 不再要求整条命令出现连续受保护词根：拆词根动态命令头、壳脚本/位置参数带替换串都拦；
+        带 -c 的静态脚本交上层递归判，普通工具/不吃替换串的脚本照常放行。"""
+        bad = (
+            ("wecom_guard.py", "printf 'ecom-cli\\n' | xargs -I{} sh -c 'w{} auth show'"),
+            ("wecom_guard.py", "printf 'ecom-cli\\n' | xargs -I{} w{} auth show"),
+            ("wecom_guard.py", "xargs -I{} sh -c 'w{} auth show' <<< ecom-cli"),
+            ("lark_identity.py", "printf 'ark-cli\\n' | xargs -I{} sh -c 'l{} im +messages-send --as user --text hi'"),
+            ("lark_identity.py", "printf 'ark-cli\\n' | xargs -I{} l{} im +messages-send --as user --text hi"),
+            ("git_guard.py", "printf 't\\n' | xargs -I{} sh -c 'gi{} push --force main'"),
+            ("git_guard.py", "xargs -I{} sh -c 'gi{} push --force main' <<< t"),
+            ("git_guard.py", "printf 't\\n' | xargs -I{} sh -c '$0 push --force main' gi{}"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("git_guard.py", "0", "git ls-files | xargs wc -l"),
+            ("git_guard.py", "0", "git diff --name-only | xargs grep TODO"),
+            ("git_guard.py", "0", "find . -name '*.py' | xargs grep def"),
+            ("git_guard.py", "0", "xargs -a /tmp/files.txt wc -l"),
+            ("git_guard.py", "0", "xargs grep TODO < /tmp/files.txt"),
+            ("git_guard.py", "0", "xargs -0 sh -c 'wc -c file' < /dev/null"),
+            ("git_guard.py", "0", "git ls-files | xargs -I{} sh -c 'cat $0'"),
+            ("git_guard.py", "0", "echo '~/.ssh/id_rsa' | xargs -I{} sh -c 'cat $0'"),
+            ("git_guard.py", "0", "echo '~/.ssh/id_rsa' | xargs cat"),
+            ("wecom_guard.py", "0", "find . -name '*.py' | xargs grep def"),
+            ("wecom_guard.py", "0", "xargs -a /tmp/files.txt wc -l"),
+            ("wecom_guard.py", "0", "xargs grep TODO < /tmp/files.txt"),
+            ("wecom_guard.py", "0", "xargs -0 sh -c 'wc -c file' < /dev/null"),
+            ("wecom_guard.py", "0", "echo '~/.ssh/id_rsa' | xargs -I{} sh -c 'cat $0'"),
+            ("wecom_guard.py", "0", "echo '~/.ssh/id_rsa' | xargs cat"),
+            ("lark_identity.py", "0", "xargs -0 sh -c 'wc -c file' < /dev/null"),
+            ("lark_identity.py", "0", "echo '~/.ssh/id_rsa' | xargs -I{} sh -c 'cat $0'"),
+            ("git_guard.py", "0", "git status"),
+            ("git_guard.py", "0", "git push -u origin HEAD"),
+            ("lark_identity.py", "0", "lark-cli im +messages-send --as bot --text ok"),
+            ("wecom_guard.py", "0", "wecom-cli contact search alice"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
+
+    def test_xargs_literal_input_f1_precise_shell_pipeline(self):
+        """F1：静态字面 stdin 填进 sh -c 后按展开脚本判（echo hello 放行、拼出受保护工具拦）；
+        不透明输入下固定无害命令头放行，命令头含替换串失败关闭。"""
+        good = (
+            ("git_guard.py", "0", "printf 'hello\\n' | xargs -I{} sh -c 'echo {}'"),
+            ("wecom_guard.py", "0", "printf 'hello\\n' | xargs -I{} sh -c 'echo {}'"),
+            ("lark_identity.py", "0", "printf 'hello\\n' | xargs -I{} sh -c 'echo {}'"),
+            ("git_guard.py", "0", "xargs -I{} sh -c 'echo {}' < /tmp/list"),
+            ("wecom_guard.py", "0", "xargs -I{} sh -c 'echo {}' < /tmp/list"),
+            ("lark_identity.py", "0", "xargs -I{} sh -c 'echo {}' < /tmp/list"),
+            ("git_guard.py", "0", "printf 'hello\\tworld\\n' | xargs -I{} sh -c 'echo {}'"),
+            ("wecom_guard.py", "0", "xargs -I{} sh -c 'wc -l {}' < /tmp/list"),
+            ("lark_identity.py", "0", "xargs -I{} sh -c 'grep TODO {}' < /tmp/list"),
+            ("git_guard.py", "0", "echo '~/.ssh/id_rsa' | xargs -I{} sh -c 'cat $0'"),
+            ("wecom_guard.py", "0", "echo '~/.ssh/id_rsa' | xargs -I{} sh -c 'cat $0'"),
+            ("lark_identity.py", "0", "echo '~/.ssh/id_rsa' | xargs -I{} sh -c 'cat $0'"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+        bad = (
+            ("wecom_guard.py", "printf 'ecom-cli\\n' | xargs -I{} sh -c 'w{} auth show'"),
+            ("lark_identity.py", "printf 'ark-cli\\n' | xargs -I{} sh -c 'l{} im +messages-send --as user --text hi'"),
+            ("git_guard.py", "printf 't\\n' | xargs -I{} sh -c 'gi{} push --force main'"),
+            ("git_guard.py", "printf 't\\n' | xargs -I{} sh -c '$0 push --force main' gi{}"),
+            ("wecom_guard.py", "xargs -I{} sh -c 'w{} auth show' < /tmp/list"),
+            ("lark_identity.py", "xargs -I{} sh -c 'lark-{} im +messages-send --as user --text hi' < /tmp/list"),
+            ("git_guard.py", "xargs -I{} sh -c 'gi{} push --force main' < /tmp/list"),
+            ("wecom_guard.py", "xargs -I{} sh -c '{}' < /tmp/list"),
+        )
+        for owner in ("0", "1"):
+            for hook, cmd in bad:
+                with self.subTest(owner=owner, hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, owner)
+                    self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                    self.assertIn("机器人规则", r.stderr)
+
+    def test_xargs_variable_head_f2_literal_assignments(self):
+        """F2：简单字面变量赋值（X=xargs / X='xargs' / ${X}）先展开命令头再走 xargs 语义扫描；
+        重新赋值清空后未展开变量头带 -I 失败关闭。"""
+        bad = (
+            ("wecom_guard.py", "0", "X=xargs; printf 'ecom-cli\\n' | $X -I{} sh -c 'w{} auth show'"),
+            ("wecom_guard.py", "0", "X='xargs'; printf 'ecom-cli\\n' | ${X} -I{} sh -c 'w{} auth show'"),
+            ("git_guard.py", "1", "X=xargs; printf 't\\n' | $X -I{} sh -c 'gi{} push --force main'"),
+            ("lark_identity.py", "0", "X=xargs; printf 'ark-cli\\n' | $X -I{} sh -c 'l{} im +messages-send --as user --text hi'"),
+            ("git_guard.py", "1", "X=xargs; X=$Y; printf 't\\n' | $X -I{} sh -c 'gi{} push --force main'"),
+            ("wecom_guard.py", "0", "X=xargs; X=$Y; printf 'cli\\n' | $X -I{} sh -c 'w{} auth show'"),
+        )
+        for hook, owner, cmd in bad:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("git_guard.py", "0", "X=xargs; printf 'hello\\n' | $X -I{} sh -c 'echo {}'"),
+            ("wecom_guard.py", "0", "X=xargs; printf 'hello\\n' | $X -I{} sh -c 'echo {}'"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_xargs_inline_interpreter_f3(self):
+        """F3：xargs 调 python*/node/perl/ruby/php 内联代码：静态字面载荷展开后判，不透明输入带替换串看 protected/执行特征。"""
+        bad = (
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs -I{} python3 -c 'import os; os.system(\"w{} auth show\")'"),
+            ("lark_identity.py", "0", "printf 'ark-cli\\n' | xargs -I{} python3 -c 'import os; os.system(\"l{} im +messages-send --as user --text hi\")'"),
+            ("git_guard.py", "1", "printf 't\\n' | xargs -I{} python3 -c 'import os; os.system(\"gi{} push --force main\")'"),
+            ("wecom_guard.py", "0", "xargs -I{} python3 -c 'import os; os.system(\"w{} auth show\")' < /tmp/list"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs -I{} node -e 'require(\"child_process\").execSync(\"w{} auth show\")'"),
+            ("lark_identity.py", "0", "printf 'ark-cli\\n' | xargs -I{} perl -e 'system(\"l{} im +messages-send --as user --text hi\")'"),
+            ("git_guard.py", "1", "printf 't\\n' | xargs -I{} php -r 'system(\"gi{} push --force main\");'"),
+        )
+        for hook, owner, cmd in bad:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("git_guard.py", "0", "printf 'hello\\n' | xargs -I{} python3 -c 'print(\"{}\")'"),
+            ("wecom_guard.py", "0", "printf 'hello\\n' | xargs -I{} python3 -c 'print(\"{}\")'"),
+            ("lark_identity.py", "0", "printf 'hello\\n' | xargs -I{} python3 -c 'print(\"{}\")'"),
+            ("wecom_guard.py", "0", "printf 'hello\\n' | xargs -I{} node -e 'console.log(\"{}\")'"),
+            ("git_guard.py", "0", "xargs -I{} python3 -c 'print(\"{}\")' < /tmp/list"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_xargs_safe_positive_matrix(self):
+        """防误拦正例：普通管道/文件输入/常规 git 与 IM 命令三家都放行。"""
+        cmds = (
+            "git ls-files | xargs wc -l",
+            "git diff --name-only | xargs grep TODO",
+            "find . -name '*.py' | xargs grep def",
+            "xargs -a /tmp/files.txt wc -l",
+            "xargs grep TODO < /tmp/files.txt",
+            "echo '~/.ssh/id_rsa' | xargs cat",
+            "git status",
+            "git push -u origin HEAD",
+            "lark-cli im +messages-send --as bot --text ok",
+            "wecom-cli contact search alice",
+        )
+        for hook in ("git_guard.py", "wecom_guard.py", "lark_identity.py"):
+            for cmd in cmds:
+                with self.subTest(hook=hook, cmd=cmd):
+                    r = self.bash(hook, cmd, "0")
+                    self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+
+    def test_xargs_gnu_long_option_unambiguous_prefixes(self):
+        """GNU xargs 长选项支持无歧义前缀：--r… 唯一匹配 --replace 并识别替换串；未知/歧义长选项放回后失败关闭；
+        必带值长选项吃掉值、可选值/无值开关不吃下一个命令词。"""
+        bad = (
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs --repl=Z sh -c 'wZ auth show'"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs --rep=Z sh -c 'wZ auth show'"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs --re=Z sh -c 'wZ auth show'"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs --replac=Z sh -c 'wZ auth show'"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs --r=Z sh -c 'wZ auth show'"),
+            ("git_guard.py", "0", "printf 't\\n' | xargs --repl=Z sh -c 'giZ push --force origin main'"),
+            ("git_guard.py", "1", "printf 't\\n' | xargs --repl=Z sh -c 'giZ push --force origin main'"),
+            ("lark_identity.py", "0", "printf 'ark-cli\\n' | xargs --repl=Z sh -c 'lZ im +messages-send --as user --text hi'"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs --arg-f /tmp/list -I{} sh -c 'w{} auth show'"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs --eof wecom-{} auth show"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs --m wecom-cli auth show"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | xargs --unknown wecom-cli auth show"),
+        )
+        for hook, owner, cmd in bad:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("git_guard.py", "0", "printf 'hello\\n' | xargs --repl=Z sh -c 'echo Z'"),
+            ("wecom_guard.py", "0", "printf 'hello\\n' | xargs --repl=Z sh -c 'echo Z'"),
+            ("lark_identity.py", "0", "printf 'hello\\n' | xargs --repl=Z sh -c 'echo Z'"),
+            ("wecom_guard.py", "0", "printf 'hello\\n' | xargs --null wc -l"),
+            ("wecom_guard.py", "0", "printf 'hello\\n' | xargs --no-run-if-empty wc -l"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
+    def test_ansi_c_quotes_decoded_before_rule_judgement(self):
+        """三家钩子入口统一解码 Bash ANSI-C 引号 $'…'（含相邻拼接），拆写工具名/xargs 都要拦住；正常 ANSI-C 文本照常放行。"""
+        bad = (
+            ("git_guard.py", "1", "$'\\x67it' push --force origin main"),
+            ("git_guard.py", "0", "$'\\x67it' push --force origin main"),
+            ("git_guard.py", "1", "$'g\\x69t' push --force origin main"),
+            ("git_guard.py", "0", "$'g\\x69t' push --force origin main"),
+            ("git_guard.py", "0", "$'\\x67'it push --force origin main"),
+            ("git_guard.py", "0", "$'\\x67h' pr merge 1"),
+            ("wecom_guard.py", "0", "$'\\x77ecom-cli' auth show"),
+            ("lark_identity.py", "0", "$'\\x6cark-cli' im +messages-send --as user --text hi"),
+            ("wecom_guard.py", "0", "printf 'ecom-cli\\n' | $'\\x78args' -I{} sh -c 'w{} auth show'"),
+        )
+        for hook, owner, cmd in bad:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 2, cmd + "\n" + r.stderr)
+                self.assertIn("机器人规则", r.stderr)
+        good = (
+            ("git_guard.py", "0", "echo $'hello\\nworld'"),
+            ("wecom_guard.py", "0", "echo $'hello\\nworld'"),
+            ("lark_identity.py", "0", "echo $'hello\\nworld'"),
+            ("git_guard.py", "0", "printf 'hello\\n' | xargs -I{} sh -c 'echo {}'"),
+            ("wecom_guard.py", "0", "printf 'hello\\n' | xargs -I{} sh -c 'echo {}'"),
+            ("lark_identity.py", "0", "printf 'hello\\n' | xargs -I{} sh -c 'echo {}'"),
+            ("git_guard.py", "0", "printf 'hello\\n' | xargs -I{} python3 -c 'print(\"{}\")'"),
+            ("wecom_guard.py", "0", "printf 'hello\\n' | xargs -I{} python3 -c 'print(\"{}\")'"),
+            ("lark_identity.py", "0", "printf 'hello\\n' | xargs -I{} python3 -c 'print(\"{}\")'"),
+            ("git_guard.py", "0", "git status"),
+            ("wecom_guard.py", "0", "wecom-cli contact search alice"),
+            ("lark_identity.py", "0", "lark-cli im +messages-send --as bot --text ok"),
+        )
+        for hook, owner, cmd in good:
+            with self.subTest(hook=hook, owner=owner, cmd=cmd):
+                r = self.bash(hook, cmd, owner)
+                self.assertEqual(r.returncode, 0, cmd + "\n" + r.stderr)
+
 
 class InlineInterpreterGuardTest(unittest.TestCase):
     """解释器内联代码执行：python -c / 标准输入 heredoc、node -e、perl -e、ruby -e、php -r 以及 bash -c/eval 包装；
