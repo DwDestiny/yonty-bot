@@ -71,7 +71,7 @@ ls -la "$INST/state/lark-cli/config"; ls -la "$HOME/.lark-cli" 2>&1 | head -n 3
 沙箱里没有登录好的智能体、也不连 IM，这条真命令跑不到底；沙箱里验向导本身和“服务起 lark-cli 带实例配置目录”用测试：
 
 ```bash
-python3 -m unittest tests.test_setup_wizard tests.test_channels.LarkInstanceConfigTest tests.test_channels.LarkReceiveLoopsTest
+python3 -m unittest tests.test_setup_wizard.SetupWizardTest tests.test_channels.LarkInstanceConfigTest tests.test_channels.LarkReceiveLoopsTest
 ```
 
 看到这些才算好的：全绿。`LarkReceiveLoopsTest` 的三条是真起实例、假 lark-cli 记下收到的环境变量：新实例带实例的配置目录和数据目录，老实例什么都不带，共享网关急退回退到 lark-cli 后也一样带。

@@ -80,7 +80,7 @@
 | `chat_max_turns` | `60` | 聊天一轮最多走多少步。到了不硬停，再给 4 步让它把剩下的派成任务；`0` 不限。步数由 Claude Code 自己数，按每条消息算（主控私聊的常驻进程里也一样，见 `chat_keepalive_min`）；到了就关掉常驻进程，收尾另起一个进程接着这个会话 |
 | `service_name` | `fcb-<目录名>` | systemd 服务名 / launchd 标签后缀 |
 | `persona` | `work` | `work` 工作分身 / `personal` 私人助理 |
-| `style` | `veteran` | `veteran` / `tsundere` / `warm` / `minimal`，对应 `assets/templates/rules/style-*.md` |
+| `style` | `veteran` | `veteran` / `tsundere` / `warm` / `minimal`，对应 `app/rules/style-*.md` |
 | `rules_file` | `rules.md` | 守则文件名 |
 | `rules.shared` | `["隐私和安全", "安全底线"]` | 守则里哪些 `##` 节要带进成员和任务会话（5.0 起它们不再带守则全文）。按标题原样取，运行时抽，改了守则下一个会话就变；一节都没抽到时只带准则，决策日志记一条“守则共享节”。和 `rules_file` 并存，老实例没写照默认 |
 | `workdir` | `~` | Claude 会话的工作目录，不能是实例目录 |

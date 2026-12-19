@@ -2,7 +2,7 @@
 
 [中文](../setup.md) | [English](setup.md)
 
-> 6.3.0 · 2026-12-19 · Maintained by: Yonty Bot contributors
+> 6.4.0 · 2026-12-19 · Maintained by: Yonty Bot contributors
 
 ## 0. Run the command-line setup wizard first
 

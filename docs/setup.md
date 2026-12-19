@@ -2,7 +2,7 @@
 
 [中文](setup.md) | [English](en/setup.md)
 
-> 6.3.0 · 2026-12-19 · 维护：Yonty Bot contributors
+> 6.4.0 · 2026-12-19 · 维护：Yonty Bot contributors
 
 ## 0. 先跑命令行上手向导
 
