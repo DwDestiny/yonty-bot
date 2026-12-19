@@ -686,6 +686,38 @@ class StopRegressionTest(Base):
         code, cur = self.t.pause_one_task(root, True)
         self.assertEqual((code, cur.get('held')), ('need_root', None))
 
+    def test_terminal_task_with_stale_held_clears_held_and_returns_ended(self):
+        """终态任务残留旧 held=True：pause_one_task(t, True) 先清 held 再回 ended，不再误返回 already_held。"""
+        for st in ('done', 'cancelled', 'failed', 'lost', 'rejected', 'expired'):
+            with self.subTest(status=st):
+                t = self.mk(st, title='终态-' + st)
+                self.t.update(t['id'], _force=True, held=True, held_from='running')
+                code, cur = self.t.pause_one_task(t, True)
+                self.assertEqual(code, 'ended')
+                self.assertFalse(cur.get('held')); self.assertIsNone(cur.get('held_from'))
+                loaded = self.t.load(t['id'])
+                self.assertFalse(loaded.get('held')); self.assertIsNone(loaded.get('held_from'))
+                self.assertEqual(loaded['status'], st)
+
+    def test_positive_active_tasks_pause_resume_and_already_held(self):
+        """未 held 的 pending/approved/waiting/running 正常置停；已 held 的进行中任务再停仍回 already_held，复工正常。"""
+        for st in ('pending', 'approved', 'waiting'):
+            with self.subTest(status=st):
+                t = self.mk(st, title='停-' + st)
+                code, cur = self.t.pause_one_task(t, True)
+                self.assertEqual((code, cur.get('held')), ('paused', True))
+                code, cur = self.t.pause_one_task(self.t.load(t['id']), True)
+                self.assertEqual(code, 'already_held')
+                code, cur = self.t.pause_one_task(self.t.load(t['id']), False)
+                self.assertEqual((code, cur.get('held')), ('resumed', False))
+        real_stop = self.t.stop; self.t.stop = lambda t: None
+        self.addCleanup(setattr, self.t, 'stop', real_stop)
+        r = self.mk('running', title='停在跑的')
+        code, cur = self.t.pause_one_task(r, True)
+        self.assertEqual((code, cur['status'], cur.get('held'), cur.get('held_from')), ('paused', 'waiting', True, 'running'))
+        code, cur = self.t.pause_one_task(self.t.load(r['id']), True)
+        self.assertEqual(code, 'already_held')
+
 
 if __name__ == '__main__':
     unittest.main()

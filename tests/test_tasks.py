@@ -4721,3 +4721,54 @@ class GroupVisibilityHardeningTest(unittest.TestCase):
         p, b, nf, ef = self.t.group_task_filters(t, pool=gp, by_id=gby)
         ok, msg = self.t.need_command({'task': self.t.ref(root)}, task=t, pool=p, by_id=b, node_filter=nf, entry_filter=ef)
         self.assertTrue(ok, msg); self.assertIn('本群原话', msg); self.assertNotIn('私聊SECRET', msg)
+
+    def test_group_task_filters_missing_channel_or_chat_id_fail_closed(self):
+        """group_task_filters 收到群事件/群任务但缺 channel 或 chat_id：返回空池和恒假过滤，绝不 fail-open 回全量。"""
+        gini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g')
+        root = self.t.create_need_root(str(self.e.repo), '群根', '群原话', {'message_id': 'om_g'}, initiator=gini,
+                                      origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_g', 'key': 'grp:oc_g'})
+        other = self.e.task(owner=True, title='别的任务', origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_o', 'key': 'grp:oc_g'})
+        cases = ({'chat_type': 'group'}, {'chat_type': 'group', 'channel': 'feishu'}, {'chat_type': 'group', 'chat_id': 'oc_g'},
+                 {'chat_type': 'group', 'channel': '', 'chat_id': ''})
+        for ev in cases:
+            with self.subTest(ev=ev):
+                pool, by_id, nf, ef = self.t.group_task_filters(ev, pool=[root, other])
+                self.assertEqual(pool, [])
+                self.assertEqual(by_id, {})
+                self.assertFalse(nf(root)); self.assertFalse(nf(other))
+                row = {'n': 1, 'text': '群原话', 'initiator': gini}
+                self.assertFalse(ef(row, 'origin')); self.assertFalse(ef(row, 'adds'))
+        tbad = {'kind': '需求', 'tree': {'parent': None}, 'origin': {'chat_type': 'group'}}
+        pool, by_id, nf, ef = self.t.group_task_filters(tbad, pool=[root, other])
+        self.assertEqual((pool, by_id), ([], {}))
+        self.assertFalse(nf(root)); self.assertFalse(ef({'n': 1, 'text': 'x'}, 'origin'))
+
+    def test_task_caller_speaker_uses_visibility_not_inbox_colleague(self):
+        """主人任务收件箱混入同事留言后，task_caller_speaker 仍按可见性口径认主人：代交 tree/need 读得回自己的根树与原件包；
+        同事自己发起的任务仍看不到主人私聊或他群任务。"""
+        owner_ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p')
+        mate_ini = self.t.human_initiator(channel='feishu', id=self.MATE, name='同事甲', owner=False, chat_type='p2p', chat_id='oc_m')
+        root = self.t.create_need_root(str(self.e.repo), '主人根', '主人原话SECRET', {'message_id': 'om_root'}, initiator=owner_ini)
+        task = self.e.task(owner=True, status='running', title='主人任务', chat='oc_p', chat_type='p2p',
+                           tree={'root': root['id'], 'parent': root['id']}, initiator=owner_ini)
+        self.t.inbox_add(task['id'], '同事甲', False, '同事留言', kind='留言', initiator=mate_ini)
+        task = self.t.load(task['id'])
+        sp = self.t.task_caller_speaker(task)
+        self.assertEqual((sp.get('type'), sp.get('id'), sp.get('owner')), ('human', OWNER, True), sp)
+        self.assertIn('主人根', self.t.task_op(task, 'tree', {}))
+        self.assertIn('主人原话SECRET', self.t.task_op(task, 'need', {}))
+        # 同事自己发起的任务：仍看不到主人私聊根和他群根
+        owner_grp_ini = self.t.human_initiator(channel='feishu', id=OWNER, name='小王', owner=True, chat_type='group', chat_id='oc_g')
+        other_grp = self.t.create_need_root(str(self.e.repo), '他群主人根', '他群原话SECRET', {'message_id': 'om_og'}, initiator=owner_grp_ini,
+                                            origin={'channel': 'feishu', 'chat_id': 'oc_g', 'chat_type': 'group', 'message_id': 'om_og', 'key': 'grp:oc_g'})
+        mate_root = self.t.create_need_root(str(self.e.repo), '同事根', '同事原话', {'message_id': 'om_mr'}, initiator=mate_ini)
+        mate_task = self.e.task(owner=False, status='running', title='同事任务', chat='oc_m', chat_type='p2p',
+                                tree={'root': mate_root['id'], 'parent': mate_root['id']}, initiator=mate_ini,
+                                requester={'channel': 'feishu', 'id': self.MATE, 'name': '同事甲', 'owner': False})
+        for target in (root, other_grp):
+            for op in ('tree', 'need'):
+                with self.assertRaises(ValueError) as cm:
+                    self.t.task_op(mate_task, op, {'task': self.t.ref(target)})
+                self.assertNotIn('SECRET', str(cm.exception))
+            self.assertFalse(self.t.task_caller_can_show(mate_task, target))
+        self.assertIn('同事原话', self.t.task_op(mate_task, 'need', {}))

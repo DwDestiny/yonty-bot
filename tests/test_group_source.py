@@ -973,8 +973,7 @@ class Grpboard63CommandRegressionTest(unittest.TestCase):
     def test_a3_cleanup_explicit_allowed_and_bare_ambiguous_hides(self):
         self.t.git(str(self.e.repo), 'branch', 'bot/clean1')
         done = self.e.task(owner=True, title='已合入清理', status='done', branch='bot/clean1')
-        spk = self.ev('', sender=self.MATE, name='小B')
-        r = self.box_call('cleanup', {'task': self.t.ref(done)}, self.ini(self.MATE, '小B', False))
+        r = self.box_call('cleanup', {'task': self.t.ref(done)}, self.ini())
         self.assertIn('ok', r, r)
         self.assertTrue(self.t.load(done['id']).get('cleaned'))
         g = self.group_task('群里的清理活', status='done')
@@ -987,6 +986,120 @@ class Grpboard63CommandRegressionTest(unittest.TestCase):
         self.assertIn('群里的清理活', err); self.assertIn('私聊里派的 1 件', err)
         self.assertNotIn('私聊秘密清理', err); self.assertNotIn(self.t.ref(p), err)
         self.assertNotIn('他群秘密清理', err); self.assertNotIn(self.t.ref(o), err)
+
+    def test_cleanup_chat_turn_uses_task_record_not_speaker(self):
+        """主控聊天轮次（含同事群轮次）调 cleanup 按任务记录安全校验放行：已合主人任务同事群轮次能清；记录不合规拒绝且不动笔记/分支。"""
+        self.t.git(str(self.e.repo), 'branch', 'bot/clean2')
+        done = self.e.task(owner=True, title='已合入清理', status='done', branch='bot/clean2', chat=self.G, chat_type='group',
+                           origin={'channel': 'feishu', 'chat_id': self.G, 'chat_type': 'group', 'message_id': 'om_c2', 'key': 'grp:' + self.G},
+                           requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True}, initiator=self.ini())
+        r = self.box_call('cleanup', {'task': self.t.ref(done)}, self.ini(self.MATE, '小B', False))
+        self.assertIn('ok', r, r)
+        self.assertTrue(self.t.load(done['id']).get('cleaned'))
+        self.t.git(str(self.e.repo), 'branch', 'bot/clean3')
+        live = self.e.task(owner=True, title='还没跑完', status='running', branch='bot/clean3', chat=self.G, chat_type='group',
+                           origin={'channel': 'feishu', 'chat_id': self.G, 'chat_type': 'group', 'message_id': 'om_c3', 'key': 'grp:' + self.G},
+                           requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True}, initiator=self.ini())
+        self.b.team.note('proj', '看板笔记不动')
+        before = dict(self.b.team.load().get('notes') or {})
+        r = self.box_call('cleanup', {'task': self.t.ref(live)}, self.ini(self.MATE, '小B', False))
+        self.assertTrue(r.get('err'), r); self.assertNotIn('ok', r)
+        self.assertFalse(self.t.load(live['id']).get('cleaned'))
+        self.assertEqual((self.b.team.load().get('notes') or {}).get('proj'), before.get('proj'))
+        self.assertEqual(self.t.git(str(self.e.repo), 'rev-parse', '--verify', '--quiet', 'refs/heads/bot/clean3').returncode, 0)
+
+    def test_cleanup_task_subprocess_requires_can_steer(self):
+        """后台任务子进程调 cleanup：普通同事任务子进程不得越权清主人任务；主人发起的任务子进程按 can_steer 放行。任务子进程走服务链路。"""
+        import socket
+        self.t.git(str(self.e.repo), 'branch', 'bot/clean4')
+        target = self.e.task(owner=True, title='主人已合入任务', status='done', branch='bot/clean4', chat=self.G, chat_type='group',
+                             origin={'channel': 'feishu', 'chat_id': self.G, 'chat_type': 'group', 'message_id': 'om_c4', 'key': 'grp:' + self.G},
+                             requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True}, initiator=self.ini())
+        mate = self.ini(self.MATE, '小B', False)
+        caller = self.e.task(owner=False, status='running', title='同事自己的任务', chat=self.G, chat_type='group',
+                             origin={'channel': 'feishu', 'chat_id': self.G, 'chat_type': 'group', 'message_id': 'om_c5', 'key': 'grp:' + self.G},
+                             requester={'channel': 'feishu', 'id': self.MATE, 'name': '小B', 'owner': False}, initiator=mate)
+        with self.assertRaises(ValueError):
+            self.t.task_op(caller, 'cleanup', {'task': self.t.ref(target)})
+        self.assertFalse(self.t.load(target['id']).get('cleaned'))
+        self.assertEqual(self.t.git(str(self.e.repo), 'rev-parse', '--verify', '--quiet', 'refs/heads/bot/clean4').returncode, 0)
+        # 走服务链路：任务子进程（grant 登记的任务身份）同样按 can_steer 拒
+        self.b.grant(os.getpid(), {'task': caller['id']}); self.addCleanup(self.b.ungrant, os.getpid())
+        a, c = socket.socketpair(socket.AF_UNIX)
+        try:
+            a.settimeout(10); a.sendall(json.dumps({'op': 'cleanup', 'task': self.t.ref(target)}).encode() + b'\n')
+            self.b.ident_serve(c, None)
+            out = json.loads(a.recv(65536))
+        finally:
+            a.close(); c.close()
+        self.assertTrue(out.get('err'), out); self.assertNotIn('ok', out)
+        self.assertFalse(self.t.load(target['id']).get('cleaned'))
+        self.b.ungrant(os.getpid())
+        owner_task = self.e.task(owner=True, status='running', title='主人发起的任务', initiator=self.ini())
+        self.b.grant(os.getpid(), {'task': owner_task['id']}); self.addCleanup(self.b.ungrant, os.getpid())
+        a, c = socket.socketpair(socket.AF_UNIX)
+        try:
+            a.settimeout(10); a.sendall(json.dumps({'op': 'cleanup', 'task': self.t.ref(target)}).encode() + b'\n')
+            self.b.ident_serve(c, None)
+            out = json.loads(a.recv(65536))
+        finally:
+            a.close(); c.close()
+        self.assertIn('ok', out, out)
+        self.assertTrue(self.t.load(target['id']).get('cleaned'))
+
+    def test_non_owner_private_and_group_colleague_need_tree_writes_denied(self):
+        """非主人私聊任务与同群同事任务调 tree/need（含 void/move）指向主人/他人任务：拒收且不露标题、原话，不改盘。"""
+        owner_p2p = self.root('主人私聊SECRET根', '主人私聊SECRET原话', chat='oc_p', chat_type='p2p')
+        owner_grp = self.root('主人群根SECRET', '主人群原话SECRET')
+        mate = self.ini(self.MATE, '小B', False)
+        priv_task = self.e.task(owner=False, status='running', title='同事私聊任务',
+                                chat='oc_mate', chat_type='p2p', requester={'channel': 'feishu', 'id': self.MATE, 'name': '小B', 'owner': False},
+                                origin={'channel': 'feishu', 'chat_id': 'oc_mate', 'chat_type': 'p2p', 'message_id': 'om_pm', 'key': 'p2p:oc_mate'},
+                                initiator=self.ini(self.MATE, '小B', False, chat_type='p2p'))
+        grp_task = self.e.task(owner=False, status='running', title='同群同事任务', chat=self.G, chat_type='group',
+                               origin={'channel': 'feishu', 'chat_id': self.G, 'chat_type': 'group', 'message_id': 'om_gt', 'key': 'grp:' + self.G},
+                               requester={'channel': 'feishu', 'id': self.MATE, 'name': '小B', 'owner': False}, initiator=mate)
+        own_grp = self.root('小B自己的群根', '小B自己的原话', sender=self.MATE, name='小B', owner=False)
+        for target in (owner_p2p, owner_grp):
+            for op in ('need', 'tree'):
+                with self.assertRaises(ValueError) as cm:
+                    self.t.task_op(priv_task, op, {'task': self.t.ref(target)})
+                self.assertNotIn('SECRET', str(cm.exception))
+            for do, extra in (('void', {'n': 1}), ('move', {'n': 1, 'to': 'new'})):
+                before = [(x['id'], (x.get('need') or {}).get('origin')) for x in self.t.all_tasks()]
+                with self.assertRaises(ValueError) as cm:
+                    self.t.task_op(priv_task, 'need', {'task': self.t.ref(target), 'do': do, **extra})
+                self.assertNotIn('SECRET', str(cm.exception))
+                self.assertEqual([(x['id'], (x.get('need') or {}).get('origin')) for x in self.t.all_tasks()], before)
+        msg = self.t.task_op(grp_task, 'need', {'task': self.t.ref(own_grp)})
+        self.assertIn('小B自己的原话', msg)
+        self.assertIn('小B自己的群根', self.t.task_op(grp_task, 'tree', {'task': self.t.ref(own_grp)}))
+        for target in (owner_p2p, owner_grp):
+            for op in ('need', 'tree'):
+                with self.assertRaises(ValueError) as cm:
+                    self.t.task_op(grp_task, op, {'task': self.t.ref(target)})
+                self.assertNotIn('SECRET', str(cm.exception))
+            for do, extra in (('void', {'n': 1}), ('move', {'n': 1, 'to': 'new'})):
+                before = [(x['id'], (x.get('need') or {}).get('origin')) for x in self.t.all_tasks()]
+                with self.assertRaises(ValueError) as cm:
+                    self.t.task_op(grp_task, 'need', {'task': self.t.ref(target), 'do': do, **extra})
+                self.assertNotIn('SECRET', str(cm.exception))
+                self.assertEqual([(x['id'], (x.get('need') or {}).get('origin')) for x in self.t.all_tasks()], before)
+        mt = self.e.task(owner=False, title='同事成员任务', member=LEAD, thing='成员-' + LEAD, status='running', chat=self.G, chat_type='group',
+                         origin={'channel': 'feishu', 'chat_id': self.G, 'chat_type': 'group', 'message_id': 'om_mt2', 'key': 'grp:' + self.G},
+                         tree={'root': own_grp['id'], 'parent': own_grp['id']},
+                         requester={'channel': 'feishu', 'id': self.MATE, 'name': '小B', 'owner': False}, initiator=mate)
+        for target in (owner_p2p, owner_grp):
+            for op in ('need', 'tree'):
+                rec = self.b.task_cmd({'task': mt['id'], 'type': 'task'}, op, {'task': self.t.ref(target)})
+                self.assertTrue(rec.get('err'), rec); self.assertNotIn('SECRET', str(rec))
+            for do, extra in (('void', {'n': 1}), ('move', {'n': 1, 'to': 'new'})):
+                before = [(x['id'], (x.get('need') or {}).get('origin')) for x in self.t.all_tasks()]
+                rec = self.b.task_cmd({'task': mt['id'], 'type': 'task'}, 'need', {'task': self.t.ref(target), 'do': do, **extra})
+                self.assertTrue(rec.get('err'), rec); self.assertNotIn('SECRET', str(rec))
+                self.assertEqual([(x['id'], (x.get('need') or {}).get('origin')) for x in self.t.all_tasks()], before)
+        rec = self.b.task_cmd({'task': mt['id'], 'type': 'task'}, 'need', {'task': self.t.ref(own_grp)})
+        self.assertIn('ok', rec, rec); self.assertIn('小B自己的原话', rec['ok'])
 
     # ---------- A3: _need_read_denied + need_command + tree_command via box_now ----------
     def test_a3_box_now_need_tree_bare_numbers(self):
