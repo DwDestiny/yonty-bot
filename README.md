@@ -1,297 +1,369 @@
 # Yonty Bot
 
-> 6.5.0 · 2026-12-20 · MIT · 中文 | [English](README.en.md)
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文 (README.zh-CN.md)</a></p>
 
-**在飞书、企业微信群里给编程智能体派活。** 主控只协调，每个项目有一个主负责人成员，一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。支持 Claude Code、Antigravity（agy）、Devin 等。
+> 6.5.0 · 2026-12-20 · MIT · **English** | [简体中文](README.zh-CN.md)
+
+**Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/DwDestiny/yonty-bot/ci.yml?branch=main&label=CI)](https://github.com/DwDestiny/yonty-bot/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/DwDestiny/yonty-bot?label=release)](https://github.com/DwDestiny/yonty-bot/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/en/quickstart.md)
 
 <p align="center">
-<img src="docs/assets/hero/hero.zh.webp" alt="说做完，不算数。服务自己复跑一遍验证命令，没过就退回。图里的路上立着“聊天派活”“开工”“说做完了”三块牌子，红色道闸拦下了任务，旁边的小票写着 npm test · 1 failed, 11 passed，闸后的“PASS”和“你来合并”还过不去。" width="100%">
+<img src="docs/assets/hero/hero.en.webp" alt="“Done” doesn't count. The service re-runs the check itself. Fail, and it goes back. Signs along a road read Chat request, Start and Says done. A red barrier stops the task, a receipt reads npm test · 1 failed, 11 passed, and PASS and You merge wait beyond the barrier." width="100%">
 </p>
 
-自己部署，MIT 许可。你和同事在同一个群里用：同事问代码，它当场回答，同事要改代码，你批了才开工。没写验证命令的任务，服务不复核，结论里会写明。
+Self-hosted, MIT. You and your teammates share one group: a teammate's code question gets an answer on the spot, and a teammate's code change starts only after you approve. If a task has no verify command, the service does not re-check it, and the result says so.
+
+Feishu is the Chinese workplace chat from ByteDance (its international version is Lark). WeCom is Tencent's enterprise WeChat. Yonty Bot connects to both. It has no link to either company.
+
+## Four reasons teams pick Yonty Bot
+
+1. **Verify-Gate: "done" doesn't count.** When a task says it is done, the service re-runs the verify command you set when assigning it. Failures go back to the same worker with the output, twice by default, and a task that still fails comes back as BLOCKED. Read the result, not the claim.
+2. **Bring ANY coding agent.** Claude Code, Antigravity (agy), Devin, Pi and ZCode all sit behind one adapter layer, with the same in-process, fail-closed guard chain and sandbox boundary around each engine. Add an adapter, not a new workflow.
+3. **Dual-gear personality and sub-2s warm replies.** The default `tsundere` style is playful and protective in daily chat and switches to a no-nonsense battle face on failures, approvals and boundary refusals. Warm processes reuse the owner's agy ACP session, built-in guards run cached in-process (about 281 ms to 6.9 ms), and the Feishu gateway streams the first chunk into one card update.
+4. **30-second zero-config local demo and 1-line install.** `python3 scripts/demo.py --auto --fast` drives a temporary instance with the real router, task store, approval gate and verify gate, with no credentials, network or API key. Then install with `bash install.sh`, or use `python3 scripts/setup.py`, `pip install -e .` or `docker compose up`.
+
+## Demo
 
 <p align="center">
-  <a href="#一件活怎么走完">一件活怎么走完</a> ·
-  <a href="#群聊示例">群聊示例</a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#它怎么干活">它怎么干活</a> ·
-  <a href="#安全边界">安全边界</a> ·
-  <a href="#文档">文档</a>
+<img src="docs/assets/demo/demo.en.gif" alt="13-keyframe animated walkthrough of a real session: the coordinator streams a reply with the tsundere and battle-face switch, a background member says it is done, the service re-runs the verify command, the failed test is sent back for rework, PASS returns, and a draft pull request is ready for the owner." width="100%">
 </p>
 
-## 一件活怎么走完
+The animation is generated from the same flow exercised by `python3 scripts/demo.py`: a streaming reply with the dual-gear voice, a background task that fails its verify re-run and is reworked, then PASS and a draft pull request. It contains no real names, company names or IDs, and no unreleased version header.
+
+## Architecture in four diagrams (6.x)
 
 <p align="center">
-  <img src="docs/assets/screenshots/feishu-task.png" alt="飞书网页版的真实截图，节选。左边是私聊：主人说“然后你今天就先把开源推广相关的事情做了吧”，机器人回话开工；后来主人说“能合你就给合了吧”，机器人回报 3.18.0 已合进主干，附合并请求卡片，再发来飞书任务链接“yonty-bot · 开源推广一期”。右边是这条飞书任务：已完成，由智能体负责，“任务执行”里逐条列着已完成的子任务。人名和头像换过，水印去掉了，中间无关的消息和合并那条回复的后两段省掉了。" width="100%">
+<img src="docs/assets/diagrams/flow.en.webp" alt="From one message to a pull request (6.x diagram): someone asks in chat, the coordinator picks it up, the project lead scopes and dispatches, a teammate's job waits for your approval while your own jobs queue directly, workers finish in the background on their own branch and open a draft PR, the service re-runs the check and sends failures back to the task (not to your chat), a read-only review returns fixes to the same worker, PASS comes back and merging is your call. Footnote: for a teammate's job the coordinator can also queue one task; you still approve it, and that task opens its own draft PR before the check is re-run." width="640">
 </p>
 
-上图是真实截图（节选），来自作者自己的实例。左边是私聊：一句话派活，它回话开工；后来你说能合就合，它合进主干，再发来飞书任务的链接。右边是这条飞书任务：已完成，子任务做完一条记一条。人名、头像换过，水印去掉了。中间无关的消息省掉了，合进主干那条回复只留了第一段。
+<p align="center">
+<img src="docs/assets/diagrams/layers.en.webp" alt="Coordinator, Project Lead, Background Workers (6.x diagram): you and your teammates chat in Feishu/Lark or WeCom; one coordinator per chat is playful in daily chat and crisp in crises, answers questions, does quick edits, remembers decisions and hands big jobs to the project lead; the project lead keeps a member roster, reads code, scopes work, dispatches online members and reviews without writing code (sessions rotate, the dossier stays); background tasks run on multi-engine branches with workers, independent checks kept separate, and read-only review; red dashes show approvals, spending and direction coming straight to you; the service is ordinary code, not an LLM, and handles identity, in-process guards, queueing, re-runs and stops." width="640">
+</p>
 
-从头到尾的步骤：
+<p align="center">
+<img src="docs/assets/diagrams/gate.en.webp" alt="Re-run check: done doesn't count (6.x diagram): the task says it is done, nothing counts until the service runs the check itself; edited acceptance tests fail it too; passed is marked PASS and goes to the project lead; could not finish (stopped or blocked by a guard) is BLOCKED with no rework; failed goes back with the output, twice at most by default; still failing switches to a stronger model if there is one, otherwise BLOCKED; with no check command the report says so, and read-only roles that commit nothing skip the check." width="640">
+</p>
 
-1. 你在私聊或群里说要做什么，写上验证命令。
-2. 你的话原样交给项目的主负责人（一个常驻成员），它读代码，定下这个版本做什么，自己做或分给别的成员。
-3. 负责人在后台的独立分支上从头做到尾：调研、改代码、跑测试，建草稿合并请求。
-4. 它说做完后，服务复跑验证命令，没过就在后台退回。过了再派一个评审只读看改动，要改的退回同一个负责人。
-5. 复跑通过，结论写 PASS。机器人在你派活的那个会话里汇报，附上草稿合并请求的链接。
+<p align="center">
+<img src="docs/assets/diagrams/boundary.en.webp" alt="What is blocked and what isn't (6.x diagram): first, who is asking, by Feishu or WeCom account, not by what they claim. Hooks block in-process and fail-closed: posting as you, reading private folders outside your DM, reading code-host tokens, editing config or skipping git hooks; quote-splitting, xargs, symlink escape or corrupt config fail closed; teammates' non-bot/ pushes, merges, releases, secrets in new commits, or running claude on registered devices are blocked. Teammates' tasks wait for your approval and lapse in 24 hours unapproved; once approved they still run with teammate rights; actions registered as needing authorization are held. Not enforced or only partly: your own tasks' no-merge/main-push/release rules, secret-scan misses, cloud runs skipping local hooks, custom scripts executed after writing, branch protection as backstop. Shared multi-engine guards and sandbox: Claude/agy/Devin/Pi/ZCode run the same in-process hook chain; sandbox writes only its worktree, outbox, session log and allowed folders, and can still read local agent logins and git history; network stays open." width="640">
+</p>
 
-## 四个特点
+<p align="center">
+  <a href="#how-a-job-runs">How a job runs</a> ·
+  <a href="#group-chat-examples">Group chat examples</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#security-boundaries">Security boundaries</a> ·
+  <a href="#comparison">Comparison</a> ·
+  <a href="#docs">Docs</a>
+</p>
 
-**说做完，不算数。** 派活时写了验证命令的任务，说做完后由服务再跑一遍这条命令。没过就退回返工，默认最多退回 2 次，再不过就写 BLOCKED 交回。没写验证命令的任务，结论写“没定验证命令，服务没复核”。
+## How a job runs
 
-**派一件事，收一个草稿合并请求。** 项目主负责人定版本、拆活、验收；项目类的活一个版本一个方案、一个负责人、一个合并请求。要读很多资料时，负责人在自己的会话里开子代理，不拆成一堆任务。只有独立检查、换机器换工具的块和评审才另开。建的是草稿，合不合由你决定，见 [docs/tasks.md](docs/tasks.md)。
+<p align="center">
+  <img src="docs/assets/screenshots/feishu-task.png" alt="Real screenshot from Feishu on the web, an excerpt with a Chinese interface. Left: a direct message. The owner asks the bot to start on the open-source launch, and the bot replies that it has started. Later the owner says to merge when it is ready. The bot reports that 3.18.0 is merged into main, with a pull request card, and then posts the Feishu task link 'yonty-bot · 开源推广一期'. Right: that Feishu task, marked done and owned by the agent. Its execution log lists the finished subtasks. Names and avatars are replaced and the watermark is removed. Unrelated messages in between, and the last two paragraphs of the merge reply, are left out." width="100%">
+</p>
 
-**群里一起用。** 同事 @ 它问代码，不用你批，它直接查了回答。同事要改代码，它写好任务书，等你批了才开工，默认 24 小时没批就作废。谁是你，只看飞书、企业微信给的发送人 ID，消息里自称不算。
+This is a real screenshot (an excerpt) from the author's own instance. The interface is in Chinese. On the left is a direct message: a one-line request, and the bot starts. Later you say to merge when it is ready, and it merges into main and posts a link to the Feishu task. On the right is that Feishu task: done, with one line for each finished subtask. Names and avatars are replaced and the watermark is removed. Unrelated messages in between are left out, and the merge reply keeps only its first paragraph.
 
-**进度记在飞书任务里。** 打开飞书任务同步后，你私聊派的活会变成飞书任务，一个方案一条，机器人负责，你关注。子任务做完一条记一条；时间、模型、花费和合并请求由服务写进任务说明，不经过模型。活做完，任务自动勾掉。你在飞书任务里把任务指派给机器人，也算派活。默认关，要给应用另开任务权限，见 [docs/usage.md](docs/usage.md#10-飞书任务同步)。
+The steps from start to finish:
 
-## 群聊示例
+1. You say what you want built, in a direct message or a group, with a verify command.
+2. Your words go to the project lead (a standing team member) unchanged. It reads the code, decides what this version covers, and does the work or splits it among other members.
+3. The lead works on its own branch in the background from start to finish: research, code, tests and a draft pull request.
+4. When the lead says it is done, the service re-runs the verify command and sends the task back in the background if it fails. Then a reviewer reads the diff, and fixes go back to the same lead.
+5. The re-run passes, so the result says PASS. The bot reports back in the chat where you gave the job, with a link to the draft pull request.
+
+## Four highlights
+
+**"Done" doesn't count.** For a task that has a verify command, the service runs that command again when the task says it is done. If it fails, the task goes back for rework, up to 2 times by default. If it still fails, the task comes back as BLOCKED. For a task without a verify command, the result says "no verify command set, not re-checked by the service".
+
+**One job in, one draft pull request out.** The project lead sets the version, splits the work and accepts the results. A project job gets one plan, one lead and one pull request per version. When the lead must read a lot, it starts subagents in its own session instead of splitting the job into many tasks. Only independent checks, blocks that need another machine or toolset, and the review run as separate tasks. The pull request is a draft, and you decide whether to merge. See [docs/tasks.md](docs/tasks.md) (Chinese).
+
+**Use it together in a group.** A teammate @-mentions it with a code question. It looks and answers, with no approval from you. When a teammate wants a code change, it writes a task brief and waits for your approval before it starts. An approval that nobody gives expires after 24 hours by default. Who you are comes only from the sender ID that Feishu or WeCom provides. A message that claims "I'm the owner" counts for nothing.
+
+**Progress shows up in Feishu Tasks.** With Feishu Tasks sync on, each job you give it in a direct message becomes a Feishu task: one per plan, with the bot as the assignee and you as a follower. Each finished subtask adds a line. The service, not the model, writes the time, models, cost and pull requests into the task description, and checks the task off when the work is done. Assigning a Feishu task to the bot also counts as giving it a job. Sync is off by default, and the app needs extra task permissions. See [docs/en/usage.md](docs/en/usage.md#10-feishu-tasks-sync).
+
+## Group chat examples
 
 <table>
   <tr>
-    <td width="50%" valign="top"><img src="docs/assets/scenes/group-banter.png" alt="摆拍的飞书群聊“shop 项目群”。老陈问早上登录一直超时，昨晚谁动的登录；小林说自己只改了个按钮颜色。老陈 @小助理 问谁改了登录超时，小助理查了提交记录：昨晚 21:40 合进主干的 #128 把登录超时从 30 秒改成了 3 秒，提交人是小林，提交说明写的是“顺手调一下按钮颜色”。两人斗嘴，老陈说“我那是信任你”，没人 @ 小助理，它接了一句“这份信任，3 秒就超时了。”小林 @ 它改回 30 秒、补一条超时测试，它回了一份等周宇批的任务书。周宇回 /approve shop#31，它回“批了，shop#31 排上了。”最后周宇说这周奶茶老陈和小林请。" width="100%"></td>
-    <td width="50%" valign="top"><img src="docs/assets/scenes/group-work.png" alt="摆拍的飞书群聊“shop 项目群”。周宇 @小助理：下单页库存剩 5 件以内时显示“仅剩 N 件”，验证用 npm test。小助理回复转给 shop 的项目经理，接着一条“【shop】”开头的消息说这一版只做这一件，派了 shop#32。小苏 @ 它问库存不够时下单接口返回什么，它答返回 409，错误码 STOCK_NOT_ENOUGH，在 src/order/create.ts 的 createOrder 里。后来它回报做好了：服务复跑 npm test 通过，评审也过了，附上合并请求链接，建议合并。小苏说：“这么快？我需求文档还没写完。”周宇说：“你先写着，我看完改动就合。”（这张摆拍图是 4.x 的画法，图里的项目经理对应现在的项目主负责人。）" width="100%"></td>
+    <td width="50%" valign="top"><img src="docs/assets/scenes/group-banter.png" alt="Staged Feishu group chat in Chinese, named shop 项目群. Lao Chen asks who touched login last night, because login keeps timing out. Xiao Lin claims to have changed only a button color. Lao Chen @-mentions the bot (小助理), which checks the commits: #128, merged into main at 21:40 last night by Xiao Lin with the message 'tweak the button color while I'm at it', cut the login timeout from 30 seconds to 3. The two bicker. Lao Chen says 'I trusted you', and the bot, with no @-mention, adds: 'That trust timed out in 3 seconds.' Xiao Lin @-mentions it to restore 30 seconds and add a timeout test. It replies with a task brief that waits for Zhou Yu to approve. Zhou Yu sends /approve shop#31, the bot replies 'Approved, shop#31 is queued', and Zhou Yu says Lao Chen and Xiao Lin buy the bubble tea this week." width="100%"></td>
+    <td width="50%" valign="top"><img src="docs/assets/scenes/group-work.png" alt="Staged Feishu group chat in Chinese, named shop 项目群. Zhou Yu @-mentions the bot (小助理): show 'only N left' on the order page when stock is 5 or fewer, and verify with npm test. The bot hands it to shop's project lead. Then a message that starts with 【shop】 says this version does only this job, and assigns shop#32. Xiao Su @-mentions the bot to ask what the order API returns when stock is too low. It answers: 409, error code STOCK_NOT_ENOUGH, in createOrder in src/order/create.ts. Later the bot reports the job done: the service re-ran npm test and it passed, the review passed too, here is the pull request link, and it suggests merging. Xiao Su: 'That fast? I haven't finished the requirements doc.' Zhou Yu: 'Keep writing. I'll merge after I read the diff.'" width="100%"></td>
   </tr>
 </table>
 
-- **斗嘴（左图）。** 登录超时，老陈和小林互相甩锅。机器人查了提交记录，找出是谁改的。这个群开了旁听，没人 @ 它，它也接了一句梗。小林要改回去，它写好任务书在群里 @ 你，你批了才开工。
-- **干活（右图）。** 你在群里派活，机器人把话原样转给绑定项目的主负责人（一个常驻成员）。它在群里回话（图里是“【shop】”开头的那条），派一个负责人。负责人干活时，同事 @ 它问接口，它当场回答。做完后服务复跑 `npm test`，评审也过了，它在你那条消息下面汇报，附上合并请求。
+- **Banter (left).** Login keeps timing out, and Lao Chen and Xiao Lin blame each other. The bot checks the commits and finds who changed the timeout. Listen mode is on in this group, so the bot adds a joke without being @-mentioned. Xiao Lin asks it to change the timeout back. It writes a task brief and @-mentions you in the group, and the work starts only after you approve.
+- **Work (right).** You give a job in the group. The bot hands your words, unchanged, to the project lead bound to that group (a standing team member), which replies in the group (the message that starts with "【shop】" in the picture) and assigns one lead. While the lead works, a teammate asks the bot about an API, and it answers on the spot. When the lead is done, the service re-runs `npm test`, the review passes, and the bot reports under your message with the pull request link.
 
-两张图是摆拍：人名、群名、台词都是编的，界面是飞书网页版。蓝色气泡的“周宇”是你，深色“Y”头像的“小助理”是机器人。机器人的话里，等你批的任务书、“批了，……排上了”，以及“【shop】”开头和“派了 ……”这一句，是服务的固定格式，照代码原样写。其余几句是编的例子，真用时由模型自己写。逐条对照见 [docs/assets/source/scenes/README.md](docs/assets/source/scenes/README.md)。
+Both pictures are staged. The names, the group and the dialogue are made up. The interface is Feishu on the web, and everything is in Chinese because the staged example uses a Chinese instance. 周宇 (Zhou Yu, blue bubbles) is you, and 小助理 (the dark "Y" avatar) is the bot. In the bot's messages, the task brief that waits for your approval, "批了，……排上了" (approved, queued), the "【shop】" prefix and the "派了 ……" (assigned …) line are the service's fixed wording, copied from the code. The other bot lines are made-up examples. In real use, the model writes them. For each line and where it comes from in the code, see [docs/assets/source/scenes/README.md](docs/assets/source/scenes/README.md).
 
-## 适合的场景
+## Where it fits
 
-下面的原话可以直接复制，`shop` 换成你的仓库名。
+You can copy the lines below as they are. Replace `shop` with your repo name.
 
-**一个人管几个仓库。** 私聊派活。
+**You manage several repos alone.** Give work in a private chat.
 
-> 给 shop 的登录接口加失败次数限制，5 次后锁 10 分钟。补测试，用 `npm test` 验证。
+> Add a failed-attempt limit to the login API in shop: lock for 10 minutes after 5 failures. Add tests and verify with `npm test`.
 
-**团队群里问代码。** 同事 @ 它就行。
+**Your team group has code questions.** A teammate just @-mentions it.
 
-> @小助理 shop 的下单接口在哪个文件？库存不足时返回什么错误码？
+> @assistant Which file holds the order API in shop? What error code does it return when stock is too low?
 
-**想让它在飞书群里看着，但别吵。** 这个功能叫旁听：没 @ 它的消息它也看，默认不出声。只有飞书群有，默认没有群打开，由你逐群打开。
+**You want it in a Feishu group, but quiet.** This is called listen mode: it also reads messages that don't @-mention it, and stays silent by default. It exists only for Feishu groups. No group has it by default, and you turn it on group by group.
 
-> @小助理 /listen on
+> @assistant /listen on
 
-**飞书和企业微信都用。** 两边可以同时接，共用一份规则文件，里面写人设、语气和边界。
+**You use both Feishu and WeCom.** You can connect both at once. They share one rules file, which holds the persona, tone and boundaries.
 
-> 把今天 shop 在做的任务列一下，说说各自到哪一步了。
+> List the tasks running in shop today and say which step each one is on.
 
-### 什么时候别用
+### When not to use it
 
-- 你要网页管理后台。这里没有，操作都在聊天里。
-- 你没有一台能常开的机器。
-- 你要用的智能体不在支持的几家里（见[现在的限制](#现在的限制)）。
-- 你要接 Slack、Telegram。这里只有飞书和企业微信。
-- 群里有你不信任的人，又没法收窄应用的可用范围。机器人没有发送人名单，能找到它的人就能让它在你的机器上读代码、跑命令。
-- 你想用别人的账号跑。
+- You want a web admin console. There is none here. Everything happens in chat.
+- You have no machine that can stay on.
+- You need an agent that is not among the supported ones (see [Current limits](#current-limits)).
+- You need Slack or Telegram. Only Feishu and WeCom are supported.
+- Your group has people you don't trust, and you cannot narrow the app's availability scope. The bot has no allow-list of senders. Anyone who can reach it can make it read code and run commands on your machine.
+- You want to run it on someone else's account.
 
-## 快速开始
+## Quick start
 
-要用你自己的 Claude 订阅。装之前先看[什么时候别用](#什么时候别用)、[费用和订阅](#费用和订阅)、[安全边界](#安全边界)。
+### Try it in 30 seconds, with no credentials
 
-先备好一台常开的机器（推荐 Linux 服务器）、装好并登录的 Claude Code 和 `lark-cli`、一个已发布的飞书自建应用。版本要求和可选组件见下面的清单。
+```bash
+python3 scripts/demo.py              # interactive walkthrough
+python3 scripts/demo.py --auto --fast   # non-interactive, fits an automated check
+```
+
+The demo creates a temporary instance, drives the real router, approval gate, task records and verify gate with a fake IM and deterministic agent stub, and cleans up on exit. It never reads your home directory or any real instance and needs no network, API key or IM credentials. See [scripts/demo.py](scripts/demo.py).
+
+### Installation paths
+
+| Path | Command | Best for |
+|---|---|---|
+| CLI setup wizard (existing) | `python3 scripts/setup.py` | Detects agents, validates Feishu/WeCom credentials, generates an instance |
+| One-line install | `bash install.sh` | Fresh Linux server; wires the service and prints the first message |
+| Editable Python package | `pip install -e .` | Contributors and local development |
+| Containers | `docker compose up` | Reproducible self-hosted deployments |
+
+`install.sh`, `pyproject.toml`, `docker/` and `scripts/cli.py` are delivered by the installation pack in the same release wave. Until they land in your checkout, use `python3 scripts/setup.py` or the demo.
+
+You use your own Claude subscription. Before you install, read [When not to use it](#when-not-to-use-it), [Cost and subscription](#cost-and-subscription) and [Security boundaries](#security-boundaries).
+
+Prepare an always-on machine (a Linux server is recommended), Claude Code and `lark-cli` installed and signed in, and a published Feishu custom app. The list below has the version requirements and the optional parts.
 
 <details>
-<summary><b>前置清单</b>：机器、命令行工具、飞书应用、Node.js 版本、可选组件</summary>
+<summary><b>Prerequisites</b>: machine, command-line tools, Feishu app, Node.js versions, optional parts</summary>
 
-- **一台常开的机器**：推荐有 systemd 的 Linux 服务器。受支持的 Linux 是 Debian 12/13、Ubuntu 22.04/24.04、Rocky Linux 9、Fedora 最新（CI 在这六个官方容器镜像里真装、真升级、起服务自检）；Windows 和 Alpine 不支持。退出登录后还要跑，需执行 `sudo loginctl enable-linger`。Mac 可以试，部分功能没有，合上盖子收不到消息。
-- **Claude Code**：照[官方说明](https://code.claude.com/docs/en/setup)装好并登录。机器人用它的账号和额度。npm 包 2.1.332 要求 Node 22 以上。
-- **`lark-cli`**：npm 包 [`@larksuite/cli`](https://www.npmjs.com/package/@larksuite/cli)，要 Node 16 以上。装好并登录。
-- **飞书自建应用**：开机器人能力、加权限、订阅事件、发布版本，四项都要人在后台做，见 [docs/setup.md](docs/setup.md)。用长连接，不需要公网回调地址。
-- **Node.js**：三个 npm 包要求不同，`lark-cli` 16 以上，`wecom-cli` 18 以上，Claude Code 的 npm 包 22 以上。都装就直接用 22 或更新的。
-- **Python 3.9 以上、git**
-- **其他智能体（可选）**：Antigravity（`agy`）、Devin、Pi、ZCode 要自己装并登录，在 `tasks.agents` 里配，见 [docs/config.md](docs/config.md)。
-- **`gh`（可选）**：在 GitHub 上建草稿合并请求要用。
-- **bwrap**（Linux 必装；Debian/Ubuntu：`sudo apt install bubblewrap`，Rocky/Fedora：`sudo dnf install bubblewrap`）：限定了读取范围的定时任务、ZCode 任务要用；Linux 上缺了它 `/upgrade` 不升。
-- **企业微信（可选）**：`wecom-cli` 1.3.4 要 Node 18 以上。扫码建智能机器人，同一个机器人只能有一条长连接，见 [docs/wecom.md](docs/wecom.md)。
+- **An always-on machine:** A Linux server with systemd is recommended. Supported Linux systems are Debian 12/13, Ubuntu 22.04/24.04, Rocky Linux 9 and the latest Fedora (CI really installs, upgrades and starts the service in these six official container images); Windows and Alpine are not supported. To keep running after you log out, run `sudo loginctl enable-linger`. A Mac can work, but some features are missing, and it misses messages while the lid is closed.
+- **Claude Code:** Install and sign in as described in the [official guide](https://code.claude.com/docs/en/setup). The bot uses its account and quota. npm package 2.1.332 needs Node 22 or later.
+- **`lark-cli`:** The npm package [`@larksuite/cli`](https://www.npmjs.com/package/@larksuite/cli), needs Node 16 or later. Install it and sign in.
+- **A Feishu custom app:** Turn on the bot capability, add permissions, subscribe to events and publish a version. A person has to do all four in the console. See [docs/en/setup.md](docs/en/setup.md). It uses a long connection, so no public callback URL is needed.
+- **Node.js:** The three npm packages differ. `lark-cli` needs 16 or later, `wecom-cli` 18 or later, and the Claude Code npm package 22 or later. If you install all three, use 22 or newer.
+- **Python 3.9 or later, git**
+- **Other agents (optional):** Antigravity (`agy`), Devin, Pi and ZCode need to be installed and signed in by you, and set up under `tasks.agents`. See [docs/config.md](docs/config.md) (Chinese).
+- **`gh` (optional):** Needed to open draft pull requests on GitHub.
+- **bwrap** (required on Linux; Debian/Ubuntu: `sudo apt install bubblewrap`, Rocky/Fedora: `sudo dnf install bubblewrap`): Needed for scheduled tasks with a limited read scope, and for ZCode tasks. On Linux, `/upgrade` refuses to upgrade without it.
+- **WeCom (optional):** `wecom-cli` 1.3.4 needs Node 18 or later. You scan a QR code to create a smart bot. One bot can have only one long connection. See [docs/en/wecom.md](docs/en/wecom.md).
 
 </details>
 
 > [!IMPORTANT]
-> 拉群之前，先在飞书后台收窄应用的可用范围。机器人私聊全收，群里 @ 它就收。
+> Before you add the bot to a group, narrow the app's availability scope in the Feishu console. The bot accepts every private message, and accepts a group message when someone @-mentions it.
 
-前置备好后：
+When the prerequisites are ready:
 
-1. 克隆仓库，进入目录。
+1. Clone the repo and enter the folder.
 
    ```bash
    git clone https://github.com/DwDestiny/yonty-bot.git && cd yonty-bot
    ```
 
-2. 跑命令行上手向导：
+2. Run the command-line setup wizard:
 
    ```bash
    python3 scripts/setup.py
    ```
 
-   它会检测已装、已登录的智能体，校验飞书或企业微信凭据，生成实例并做依赖体检。它只告诉你该自己跑哪条登录命令，不替你登录。
-3. 照向导打印的命令装好服务。向导只生成文件、打印命令，不替你启动服务。
-4. 在聊天里发向导打印的第一句话，再按 [docs/quickstart.md](docs/quickstart.md) 逐条验收。
+   It detects installed and signed-in agents, validates Feishu or WeCom credentials, generates the instance and checks runtime dependencies. It never signs in for you; it only prints the login command you should run yourself.
+3. Install the service with the commands printed by the wizard. The wizard only generates files and prints commands. It does not start the service for you.
+4. Send the first message printed by the wizard, then follow [docs/en/quickstart.md](docs/en/quickstart.md) to verify the setup in a real chat.
 
-完整步骤、非交互 `--answers` 模式和手工排障见 [docs/quickstart.md](docs/quickstart.md)。先装好并登录要用的智能体；换了 CLI 安装位置要重新生成实例。也可以让 Claude Code 照 [docs/guide.md](docs/guide.md) 帮你装。
+The full steps, the non-interactive `--answers` mode and manual troubleshooting are in [docs/en/quickstart.md](docs/en/quickstart.md). Install and sign in to the agents you want first. If you change a CLI install location, generate the instance again. Claude Code can also follow [docs/guide.md](docs/guide.md) (Chinese) and install it with you.
 
-**补丁版默认自动装**：`lark-cli`、`wecom-cli`、`mcporter` 出补丁版会自动更新。Claude Code 的新版在它名下没有任务在跑时自动换（装进独立目录、自测过了才换）；其余非补丁版先问你。`updates.enabled` 设成 `false` 就关掉。Yonty Bot 自己有新版只私聊提醒你，发 `/upgrade` 升；想让它自己升补丁版，开 `updates.auto_patch`。
+**Patch versions install automatically by default.** `lark-cli`, `wecom-cli` and `mcporter` update on their own for patch versions. Claude Code switches to a new version on its own when it has no running tasks (installed into its own directory and switched over only if the self-tests pass); for other non-patch versions it asks you first. Set `updates.enabled` to `false` to turn this off. A new Yonty Bot version only gets a private reminder; send `/upgrade` to upgrade, or turn on `updates.auto_patch` to let it upgrade patch versions by itself.
 
-## 它怎么干活
+## How it works
 
 <p align="center">
-<img src="docs/assets/diagrams/flow.zh.webp" alt="派活流程：聊天里说一件事，主控接话，项目经理定版本、派一个负责人；同事派的要你批；负责人在后台做完，建草稿合并请求；服务复跑验证命令，没过退回；评审之后 PASS 交回，合并由你决定。（图还是 4.x 的画法，图里的项目经理对应现在的项目主负责人。）" width="640">
+<img src="docs/assets/diagrams/flow.en.webp" alt="From one message to a pull request (6.x diagram): someone asks in chat, the coordinator picks it up, the project lead scopes and dispatches, a teammate's job waits for your approval while your own jobs queue directly, workers finish in the background on their own branch and open a draft PR, the service re-runs the check and sends failures back to the task (not to your chat), a read-only review returns fixes to the same worker, PASS comes back and merging is your call." width="640">
 </p>
 
-你是装机器人的人，文档里叫“主人”。各个角色这样分工：
+You are the person who installed the bot, called the "owner" in the docs. The roles split the work like this:
 
-- **主控**：聊天里跟你和同事说话的那个。答问题，做几分钟的小改动。大活先问清目标、范围和怎么算做完，再用 handoff 把你的原话原样交给这个项目的成员，不改写、不转述。
-- **成员（项目主负责人）**：常驻的智能体，可以是任意一家支持的 Agent（Claude Code、agy、Devin 等），有自己的上下文、权限和档案。你的话原样直达它，它读代码、定版本、拆活、验收，也能派下级成员；你可以用 `/talk 成员名` 直接和它对话。
-- **负责人**：在后台用自己的工作树和 `bot/` 分支，把一个版本从调研、改代码、跑测试一直做到建草稿合并请求。
-- **评审**：负责人做完后，由负责人派来只读看改动。要改的退回同一个负责人。
-- **独立检查**：跟写代码的人分开做的检查，例如密钥扫描、干净环境照文档装一遍。各推各的分支，由负责人合进来。
-- **服务**：普通程序，不是模型。认身份、排队、复跑验证命令、停工，都由它执行。
+- **Coordinator:** the agent that talks with you and your teammates in chat. It answers questions and makes changes that take a few minutes. For a big job, it first asks for the goal, the scope and what counts as done, then hands your original words, unchanged, to the project's member with the handoff command.
+- **Member (project lead):** a standing agent that can be any supported one (Claude Code, agy, Devin and others), with its own context, permissions and file. Your words reach it unchanged. It reads the code, sets the version, splits the work, accepts the result and can assign junior members. Use `/talk <member>` to talk to it directly.
+- **Lead:** works in the background in its own worktree on its own `bot/` branch, and takes one version from research to code to tests to a draft pull request.
+- **Review:** started by the lead when the work is done. It only reads the diff. Fixes go back to the same lead.
+- **Independent checks:** checks kept apart from the writer, such as a secret scan, or a clean install that follows the docs. Each pushes its own branch, and the lead merges them in.
+- **The service:** ordinary code, not a model. It handles identity, queueing, the verify re-run and stops.
 
-派活和回报：
+How jobs move and report back:
 
-- **同事派的活**：主控写任务书，你批了才开工。
-- **排队**：文件撞了，或者前一个没做完，后面的排队。
-- **回报**：任务说做完后，服务复跑验证命令。回报的第一行是结论：PASS，或者卡在哪。主控用几句话告诉你结果和要你拍板的事。
-- **合并请求**：一个版本只建一个草稿合并请求，合不合由你决定。
+- **A job a teammate gives:** the coordinator writes the task brief, and work starts only after you approve.
+- **Queueing:** tasks that touch the same files, or that wait on an earlier task, queue.
+- **Reports:** when a task says it is done, the service re-runs the verify command. The first line of the report is the result: PASS, or where it got stuck. The coordinator tells you the result and anything you need to decide, in a few lines.
+- **Pull requests:** each version gets one draft pull request, and you decide whether to merge.
 
 > [!NOTE]
-> 看到草稿合并请求，不代表验证过了，要看结论。默认的 Claude 任务先推分支、建草稿合并请求，然后服务才复跑验证。在 Claude 云端跑的任务和 ZCode 任务反过来，复跑过了才由服务建。建草稿支持 GitHub 和阿里云 Codeup，别的平台给你分支名。
+> A draft pull request does not mean the work was verified. Read the result. A default Claude task pushes its branch and opens the draft pull request first, and the service re-runs verification after that. Tasks that run in the Claude cloud and ZCode tasks work the other way around: the service opens the draft only after the re-run passes. Opening drafts works with GitHub and Alibaba Cloud Codeup. On other platforms you get the branch name.
 
 <details>
-<summary><b>复跑验证的几种结果</b>：过了、没过、还是没过、没跑完</summary>
+<summary><b>Verify re-run outcomes</b>: passed, failed, still failing, couldn't finish</summary>
 
 <p align="center">
-<img src="docs/assets/diagrams/gate.zh.webp" alt="复跑验证：任务说做完了先不算，服务在后台自己跑验证命令。过了写 PASS；没跑完不返工，写 BLOCKED；没过带着失败输出退回，默认最多 2 次，还是没过就换更强的模型，不能换就写 BLOCKED。没定验证命令的不复核，结论里写明。" width="640">
+<img src="docs/assets/diagrams/gate.en.webp" alt="Re-run check: done doesn't count (6.x diagram): the task says it is done; the service runs the check itself; edited acceptance tests fail it too; passed is marked PASS and goes to the project lead; could not finish (stopped or blocked by a guard) is BLOCKED; failed goes back with the output twice at most by default; still failing switches to a stronger model or BLOCKED; with no check command the report says so; read-only roles that commit nothing skip the check." width="640">
 </p>
 
 </details>
 
 <details>
-<summary><b>分工图</b>：主控、成员（项目主负责人）、负责人，以及服务管的事（图还是 4.x 的画法，项目经理一栏对应现在的项目主负责人）</summary>
+<summary><b>Who does what</b>: coordinator, project lead (member roster), background workers on multi-engine branches, and what the service handles</summary>
 
 <p align="center">
-<img src="docs/assets/diagrams/layers.zh.webp" alt="分工：你和同事说事；每个聊天一个主控；项目经理按项目和聊天分开，不写代码；后台任务各有分支，有负责人、独立检查和评审。要授权、花钱、定方向时，任务直接问你。服务是普通程序，负责认身份、排队、跑验证和停工。（图还是 4.x 的画法，图里的项目经理对应现在的项目主负责人。）" width="640">
+<img src="docs/assets/diagrams/layers.en.webp" alt="Coordinator, Project Lead, Background Workers (6.x diagram): you and your teammates chat; the coordinator handles each chat with a dual-gear voice; the project lead keeps a member roster and does not write code; background tasks run on multi-engine branches with workers, independent checks and read-only review; approvals, spending and direction come straight to you; the service is ordinary code that handles identity, in-process guards, queueing, checks and stops." width="640">
 </p>
 
 </details>
 
-## 更多能力
+## More features
 
-- **飞书菜单和卡片**：在飞书开发者后台配好自定义菜单后，点一下就能看成员名单、项目、等你处理的事和任务，也能从成员卡片上直接开始跟某个成员对话（`/talk 成员名`，`/back` 回主控）。卡片的按钮在手机上会自动换行。菜单要你自己在后台配，见 [docs/feishu-menu.md](docs/feishu-menu.md)。
-- **多家 Agent**：成员和任务可以用 Claude Code、Antigravity（agy）、Devin、Pi、ZCode，服务对每一家都用同一套护栏拦。`/agents` 看各家程序的已装版本和有没有新版：Claude Code、agy、Devin、Pi 没任务在跑时自动换，装进独立目录、自测过了才换，没过不换并给 `skip`、`issue` 两个选项；在跑的任务一直用它开工时那一份程序。别的家主人点一下原地更新，更新后自检不过就暂停这家派活。见 [docs/config.md](docs/config.md)。
-- **Devin 云端会话（可选，默认关）**：需要 macOS、Windows 或显卡的活可以放到 Devin 的云端机器上做。只有你列进名单的 GitHub 仓库能上云，云端不过本机的钩子，按 Devin 套餐额度计。见 [docs/config.md](docs/config.md)。
-- **自动评审合并请求**：GitHub 的合并请求打开或有新推送时，由一个只读的评审成员评审，意见发到合并请求上。要自己配 webhook，见 [docs/webhook.md](docs/webhook.md)。
-- **固定负责人和记录**：一块长期的工作（例如登录、支付对账）有固定负责人。它能接着上次的会话就接着干，换了新会话就先读记录：现状、待办、上次定了什么。见 [docs/tasks.md](docs/tasks.md)。
-- **先写好验收测试**：派活时写 `验收: 独立`，开工前由另一个角色看任务书和现有代码写测试。开发改了这些新测试，有验证命令时会被退回，你可以放开。测试没写成时照常开工，结论会写明。见 [docs/tasks.md](docs/tasks.md)。
-- **定时任务**：每个定时任务有自己的权限范围，不超过创建它的人。默认连续失败 3 次就暂停。限定了读取范围的要装 bwrap，没装就不跑。见 [docs/schedules.md](docs/schedules.md)。
-- **内存够才开工**：服务看内存余量和压力决定开不开新任务，发 `/why shop#3` 看理由（`shop#3` 是任务编号）。见 [docs/tasks.md](docs/tasks.md)。
-- **agy 也能做结构化判断**：agy 走 `stream-json` 时用原生结构化输出，没装 Claude 也能拿它做旁听插话判断和独立验收判断；它只回一段文字时不插话，老版本不认这个参数会说清原因、算这一轮没跑成。见 [docs/config.md](docs/config.md)。
-- **带范围成员读项目外文件**：带范围的成员用命令读项目外的文件时，在沙箱里看不到或会被读边界护栏当场拦下，回执给出可照抄的 `tasks.py member --do set` 申请命令（扩读范围用这条，不用 `tasks.py grant`；批了从新开的一轮起生效）；写文件、说明文字和已批准范围不受影响。见 [docs/members.md](docs/members.md)。
-- **旁听**：约 40 秒用你的飞书身份拉一次群消息，按“不是主人”的权限处理。插话之后冷却 10 分钟。见 [docs/boundary.md](docs/boundary.md)。
-- **回复更快**：主人私聊的 agy ACP 复用常驻进程（`reuse=1`），内置护栏改为进程内缓存执行（整条护栏链约 281ms 降到 6.9ms），飞书共享网关按流串行、首块合卡低延迟推流，企业微信支持真流式分片回复（流式会话过期自动补推全文）。见 [CHANGELOG.md](CHANGELOG.md)。
-- **省 token**：固定提示前缀、接着没过期的会话用、缓存过期前先压缩、便宜的活用便宜的模型。见 [docs/cache.md](docs/cache.md)。
+- **Feishu menu and cards.** After you set up a custom menu in the Feishu developer console, one tap shows the member roster, the projects, what waits for you and the tasks. A member card also has a button that starts a direct conversation with that member (`/talk <member>`, and `/back` returns to the coordinator). Card buttons wrap on a phone. You set up the menu yourself in the console. See [docs/en/feishu-menu.md](docs/en/feishu-menu.md).
+- **Several agents.** Members and tasks can use Claude Code, Antigravity (agy), Devin, Pi or ZCode, and the service applies the same guards to each. `/agents` shows each agent program's installed version and whether a newer one exists. Claude Code, agy, Devin and Pi switch over on their own when they have no running tasks (installed into their own directory, switched over only if every self-test passes; otherwise nothing is switched and you get the `skip` and `issue` options), and running tasks keep the program they started with. For the others you tap to update in place, and if the self-check after an update fails, the service stops giving that agent new work. See [docs/config.md](docs/config.md) (Chinese).
+- **Devin cloud sessions (optional, off by default).** Jobs that need macOS, Windows or a GPU can run on a Devin cloud machine. Only the GitHub repos you list can go to the cloud, the cloud does not pass the local hooks, and it counts against your Devin plan quota. See [docs/config.md](docs/config.md) (Chinese).
+- **Automatic pull request review.** When a GitHub pull request is opened or gets new pushes, a read-only review member reviews it and posts its comments on the pull request. You set up the webhook yourself. See [docs/webhook.md](docs/webhook.md) (Chinese).
+- **Fixed leads and records.** A long-running area of work (for example login, or payment reconciliation) has a fixed lead. If it can continue the last session, it does. With a new session, it first reads the record: current status, open items and what was decided last time. See [docs/tasks.md](docs/tasks.md) (Chinese).
+- **Acceptance tests written first.** Write `验收: 独立` (independent acceptance) when you give the task. Before work starts, another role reads the task brief and the existing code and writes tests. If a developer changes these new tests and the task has a verify command, the task is sent back, and you can lift that rule. If the tests could not be written, work starts as usual and the result says so. See [docs/tasks.md](docs/tasks.md) (Chinese).
+- **Scheduled tasks.** Each scheduled task has its own permission scope, never wider than its creator's. By default it pauses after 3 failures in a row. A task with a limited read scope needs bwrap, and does not run without it. See [docs/en/schedules.md](docs/en/schedules.md).
+- **Start only when memory allows.** The service looks at free memory and pressure to decide whether to start a new task. Send `/why shop#3` to see the reason (`shop#3` is a task ID). See [docs/tasks.md](docs/tasks.md) (Chinese).
+- **Structured decisions with agy.** With the `stream-json` transport, agy uses native structured output, so you can use it for listen-mode speaking decisions and independent acceptance when Claude is not installed. If it replies with prose only, nothing is posted; an older agy that rejects the option reports the reason and the round counts as not run. See [docs/config.md](docs/config.md) (Chinese).
+- **Scoped members reading outside the project.** When a scoped member runs a command that reads a path outside the project, the path is hidden in the sandbox or blocked by the read-boundary guard, and the receipt gives a ready-to-copy `tasks.py member --do set` command to widen the member's read scope (use this rather than `tasks.py grant`; approval takes effect from the next round). Writes, explanations and paths already in scope are not affected. See [docs/en/members.md](docs/en/members.md).
+- **Listen mode.** About every 40 seconds it pulls group messages with your Feishu identity, and handles them with the permissions of "not the owner". After it speaks, it cools down for 10 minutes. See [docs/boundary.md](docs/boundary.md) (Chinese).
+- **Faster replies.** Direct messages to agy over ACP reuse a warm process (`reuse=1`), built-in guards run cached in-process (the guard chain drops from about 281ms to 6.9ms), the Feishu shared gateway serializes per stream and opens the card in one first-chunk update, and WeCom streams replies in fragments (re-pushing the full text if a stream expires). See [CHANGELOG.md](CHANGELOG.md).
+- **Saving tokens.** A fixed prompt prefix, continuing sessions that have not expired, compacting before the cache expires, and cheaper models for cheap jobs. See [docs/cache.md](docs/cache.md) (Chinese).
 
-## 费用和订阅
+## Cost and subscription
 
-- Yonty Bot 免费，MIT 许可。
-- 要你自己的 Claude 订阅。不管谁 @ 它，都用这台机器上登录的 Claude 账号和额度。成员或任务换用 agy、Devin 等别家 Agent 时，用的是你在这台机器上登录的那家账号和额度。
-- Anthropic 目前把 `claude -p` 计入订阅额度，官方用词是“For now”，规则可能变。见[官方说明](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)（2026-11-25 查看）。
-- 后台任务到预估花费就停下交回，主控可以决定续不续。聊天没有这个上限。
-- 订阅额度用得快、方案花超了，它会私聊提醒你，只提醒，不停活。
-- 任一额度窗口用到 95%，或者撞了限额，服务自动暂停 Claude 任务，私聊告诉你，额度刷新后接着干。在 Claude 云端跑的任务停不了。`tasks.quota_pause` 改这条线，设成 0 关掉。
-- 可选的判断接口默认关。缺省后端 `rules` 在本机判断，不联网、不花钱；升级上来的老实例没写过后端、但 jev 钥匙文件已经配好的，沿用 jev（外部付费接口）。ZCode 任务用你自己的配置。
+- Yonty Bot is free, under the MIT license.
+- You need your own Claude subscription. No matter who @-mentions it, it uses the Claude account and quota that is signed in on this machine. When a member or task uses another agent such as agy or Devin, it uses the account and quota you signed in to for that agent on this machine.
+- Anthropic currently counts `claude -p` against your subscription quota. Its wording is "For now", so the rule may change. See the [official note](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) (checked 2026-11-25).
+- A background task stops at its estimated cost and hands back, and the coordinator can decide whether to continue. Chat has no such cap.
+- If subscription quota is being used fast, or a plan has gone over its estimate, it sends you a private message. It only warns. It does not stop work.
+- When any quota window reaches 95%, or a limit is hit, the service pauses Claude tasks automatically, tells you in a private chat, and resumes when the quota refreshes. Tasks running in the Claude cloud cannot be paused. `tasks.quota_pause` sets this line, and 0 turns it off.
+- The optional decision API is off by default. The default `rules` backend decides locally, with no network traffic and no cost. Instances upgraded from older versions that never set a backend keep using jev (an external paid API) only if its key file is already in place. ZCode tasks use your own configuration.
 
-## 安全边界
+## Security boundaries
 
 <p align="center">
-<img src="docs/assets/diagrams/boundary.zh.webp" alt="权限边界：先按飞书、企业微信的账号认人；钩子当场拦下的，要你批的，没有硬拦住的，以及定时运行的沙箱里仍然读得到的。" width="640">
+<img src="docs/assets/diagrams/boundary.en.webp" alt="What is blocked and what isn't (6.x diagram): who is asking; hooks block in-process and fail-closed (posting as you, private folders, code-host tokens, config edits, git hooks; quote-splitting, xargs, symlink escape and corrupt config fail closed; non-bot/ pushes, merges, releases, secrets and running claude on devices); approval holds for teammates' tasks and key actions; what is not enforced; shared multi-engine guards and sandbox writes and reads." width="640">
 </p>
 
-### 谁能让它干什么
+### Who can make it do what
 
-- 身份只看飞书、企业微信给的发送人 ID。机器人没有发送人名单，谁能找到它，由应用可用范围和拉没拉进群决定。
-- 同事不用你批就能问。同事触发的会话能在这台机器上读代码、跑命令，受权限模式（默认 `auto`）和钩子限制。
-- 同事触发的会话和任务只能推 `bot/` 分支，`gh` 只能建草稿、查看、提 issue 和评论。你触发的，`git` 命令不能强推或删除 main/master，普通推送不限分支。“不合并、不推主干”对你的任务只是提示词规矩，**主干请再开分支保护**。
-- 本机会话推送前，钩子查新增提交里有没有密钥，命中就拦，你触发的也查。它只认固定格式的令牌、私钥、密钥文件和写死的长密钥，会漏报，扫描出错时放行。在 Claude 云端跑的任务不过这个钩子。
-- 默认由钩子拦住：以你的名义发、改、撤飞书消息，以你的名义发企业微信消息和邮件。`identity.owner` 设成 `user` 会放开飞书这条。
-- 在你的私聊以外读私密路径，由钩子和拒绝表拦。哪些算私密由你配置。
+- Identity comes only from the sender ID that Feishu or WeCom provides. The bot has no allow-list of senders. Who can reach it depends on the app's availability scope and on whether it was added to a group.
+- Teammates can ask without your approval. A session that a teammate triggers can read code and run commands on this machine, limited by the permission mode (`auto` by default) and by hooks.
+- Sessions and tasks that teammates trigger can push only `bot/` branches, and `gh` can only open drafts, view, file issues and comment. For sessions you trigger, `git` commands cannot force-push or delete main/master, and a normal push is allowed on any branch. "Do not merge, do not push to the main branch" is only a prompt rule for your tasks, so **turn on branch protection for the main branch**.
+- Before a local session pushes, a hook checks the new commits for secrets and blocks the push on a match. It checks your sessions too. It recognizes only fixed token formats, private keys, key files and hard-coded long secrets, so it misses some. If the scan itself fails, the push goes through. Tasks that run in the Claude cloud do not pass this hook.
+- Hooks block these by default: sending, editing or recalling Feishu messages as you, and sending WeCom messages and email as you. Setting `identity.owner` to `user` lifts the Feishu one.
+- Reading private paths outside your private chat is blocked by hooks and a deny list. You configure what counts as private.
 
 > [!WARNING]
-> 不接受同事触发的会话用你的身份读飞书聊天记录，就把 `identity.others` 改成 `bot`。默认设置下，同事触发时能用你的身份读，不转述只靠规则文件。
+> If you do not want sessions that teammates trigger to read Feishu chat history with your identity, change `identity.others` to `bot`. With the default setting they can, and only the rules file keeps them from passing it on.
 
-### 拦得住和拦不住
+### What is blocked and what is not
 
-- 钩子按命令文字拦，挡得住直接做法，挡不住写脚本再执行、`python -c` 这类绕法。
-- 默认的聊天和普通任务不在沙箱里，跟你用同一个系统用户。带权限范围的定时任务和 ZCode 任务进沙箱。沙箱不隔离网络。
-- 能跑命令的 Claude 会话读得到这台机器上的登录凭据，定时任务的沙箱里也一样。请用可信的机器。
+- Hooks block by command text. They stop the direct way, but not workarounds such as writing a script and running it, or `python -c`.
+- Default chats and ordinary tasks run outside a sandbox, as the same system user as you. Scheduled tasks with a permission scope, and ZCode tasks, run in a sandbox. The sandbox does not isolate the network.
+- A Claude session that can run commands can read the login credentials on this machine, and that includes the sandbox of a scheduled task. Use a machine you trust.
 
-### 内容发到哪里
+### Where content goes
 
-- 会话内容、读到的代码、前文和旁听消息，由 `claude` 发给 Anthropic。飞书群默认带最近 2 小时最多 20 条前文，私聊带 24 小时。企业微信没有前文。
-- 每天查一次更新，访问官方 npm 源、GitHub 和源码仓库。
-- 可选的判断接口（配置里叫 `decide`）默认关。`decide.enabled` 一改成 `true`，模板里的 `points.ambient` 是 `shadow`，旁听判断就开始跑；缺省后端 `rules` 在本机判断，不外发。`shadow` 的意思是结果只记录、不生效；换成外部后端时，内容照样发出去。
+- Session content, code it has read, earlier messages and listen-mode messages are sent by `claude` to Anthropic. A Feishu group gets up to 20 messages from the last 2 hours by default, and a private chat gets 24 hours. WeCom has no earlier messages.
+- It checks for updates once a day, which reaches the official npm registry, GitHub and the source repository.
+- The optional decision API (called `decide` in the config) is off by default. As soon as `decide.enabled` is changed to `true`, the template has `points.ambient` set to `shadow`, and listen-mode decisions start running. The default `rules` backend decides locally and sends nothing out. `shadow` means the result is only recorded and has no effect; if you switch to an external backend, the content is still sent.
 
 <details>
-<summary><b>判断接口打开后发什么、发到哪里、怎么关</b></summary>
+<summary><b>What the decision API sends, where it goes, and how to turn it off</b></summary>
 
-- **`points.ambient`（旁听）**：机器人和主人的名字。每条消息的时分、发送人名字、用户 ID 和文字，单条最多 400 字。规则文件里旁听那一节的前 3000 字。整批最多 2 万字。
-- **`points.task`（派活，模板里没有，要自己加）**：任务标题和完整任务书，最多 2 万字。只有 `jev` 后端会发，只对服务自动定模型的开发活。同事派的，你批准之前就会发。
+- **`points.ambient` (listen mode):** The names of the bot and the owner. For each message: the time (hour and minute), sender name, user ID and text, at most 400 characters per message. The first 3,000 characters of the listen section in the rules file. At most 20,000 characters per batch.
+- **`points.task` (task dispatch; not in the template, add it yourself):** The task title and the full task brief, at most 20,000 characters. Sent only by the `jev` backend, and only for development jobs where the service picks the model. For a task a teammate gave, it is sent before you approve.
 
-- 消息文字和任务书里的密钥按格式替换。手机号、邮箱、IP 原样发。
-- 缺省后端 `rules` 只在本地判断。选 `jev` 发给外部接口，选 `openai` 发给你填的地址，选 `haiku` 时旁听内容由本机 `claude` 发给 Anthropic。
-- 要关：把 `decide.enabled` 设成 `false`，或者把对应的 `points.*` 改成 `off`，然后重启服务。
+- Secrets in message text and task briefs are replaced by pattern. Phone numbers, email addresses and IPs are sent as they are.
+- The default `rules` backend decides locally only. `jev` sends to an external API, and `openai` sends to the address you set. With `haiku`, listen-mode content is sent to Anthropic by the local `claude`.
+- To turn it off: set `decide.enabled` to `false`, or set the matching `points.*` to `off`, then restart the service.
 
 </details>
 
-### 登录和条款
+### Sign-in and terms
 
-Yonty Bot 是独立项目，与 Anthropic 无关。它是驱动本机官方命令行的连接工具。Claude 部分运行你在这台机器上装好、登录好的 `claude` 命令，Yonty Bot 的服务不抽取、不转发 Claude 登录令牌。
+Yonty Bot is an independent project and has no link to Anthropic. It is a connector that drives the official command-line tool on your machine. For the Claude part, it runs the `claude` command that you installed and signed in to on this machine. The Yonty Bot service does not extract or forward Claude login tokens.
 
-使用者自行阅读并遵守所用服务的条款，例如 [Claude Code 法律与合规](https://code.claude.com/docs/en/legal-and-compliance) 和 [Anthropic 消费者条款](https://www.anthropic.com/legal/consumer-terms)。
+You read and follow the terms of the services you use, for example [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) and the [Anthropic consumer terms](https://www.anthropic.com/legal/consumer-terms).
 
-细节见 [docs/boundary.md](docs/boundary.md)。配置、聊天状态和任务数据在实例目录里，不进本仓库。
+Details are in [docs/boundary.md](docs/boundary.md) (Chinese). Config, chat state and task data live in the instance folder, not in this repo.
 
-## 现在的限制
+## Current limits
 
-- 主线是 Claude Code。Antigravity（agy）、Devin、Pi 能当成员和任务的智能体，细节见 [docs/config.md](docs/config.md)；ZCode 默认关闭，启动器要自己提供。Codex 还没有实现。
-- Devin 云端会话（可选）按套餐额度计，不过本机的钩子；云端免费档官方不让服务开的会话用。
-- 没写验证命令的任务，服务不复核。只读角色没有提交时也不跑验证。
-- 固定负责人的记录、先写验收测试，在真实项目上的数据还在积累。
-- Mac 没有实测，服务挂掉后的报警和 `/upgrade` 升级命令靠 systemd，Mac 上没有。
-- 没有网页后台。
-- 服务固定回执默认中文；`language: en` 时，已迁入 `app/i18n.py` 的界面和回执用英文，还没迁移完的仍是中文。模型自己写的话跟模型走。
-- 文档以中文为主；quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu 这 8 篇用户文档已有英文版（`docs/en/`）。
+- Claude Code is the main line. Antigravity (agy), Devin and Pi can act as the agent of a member or task; see [docs/config.md](docs/config.md) (Chinese). ZCode is off by default, and you have to supply the launcher. Codex is not implemented yet.
+- Devin cloud sessions (optional) count against the plan quota and do not pass the local hooks. The free cloud mode is not available to sessions that the service starts, because Devin does not allow it.
+- A task with no verify command is not re-checked by the service. A read-only role that made no commit also gets no verification run.
+- Data from real projects on fixed-lead records and on writing acceptance tests first is still being collected.
+- The Mac is not tested in practice. The alert when the service dies and the `/upgrade` command rely on systemd, which a Mac does not have.
+- There is no web console.
+- Service-composed messages are Chinese by default. With `language: en`, the interface text and receipts already moved into `app/i18n.py` are in English; text not yet migrated remains Chinese. Text written by the model follows the model.
+- The docs are mostly in Chinese; English versions under `docs/en/` now cover quickstart, setup, usage, troubleshooting, members, schedules, wecom, feishu-menu, architecture, tasks, boundary, faq and comparison.
 
-## 跟同类的关系
+## Comparison
 
-下面只说 2026-11-25 读过 README 的项目。README 没写，不等于没有。
+Yonty Bot is opinionated about one path: chat request to verified draft pull request. The table summarizes what each project's README said on 2026-11-25; a feature missing from a README does not mean the project lacks it. Details and caveats are in [docs/en/comparison.md](docs/en/comparison.md).
 
-- 要多种智能体、多个聊天平台或网页后台，看 [cc-connect](https://github.com/chenhg5/cc-connect)。要桌面工作台，看 [emdash](https://github.com/generalaction/emdash)。
-- 要一条命令加扫码的飞书桥接，带用户、群和管理员名单，看 [lark-coding-agent-bridge](https://github.com/zarazhangrui/lark-coding-agent-bridge)。要逐次审批工具调用和审计记录，看 [wardendeck](https://github.com/bocoboho/wardendeck)。
-- 要多智能体分工或换厂商的模型复核，看 [orcha](https://github.com/Ink-dark/orcha) 和 [cc-lark](https://github.com/yixin-1024/feishu-claude-code)。
-- Yonty Bot 做的是从聊天派活到验证：项目主负责人把一个版本交给一个负责人，后台在独立分支上做，服务复跑派活时定的命令，交回草稿合并请求。
+| Project | Chat surfaces | Coding agents | Verify gate (service re-runs your command) | One job -> one draft PR on its own branch | Owner approval for teammate changes | Self-hosted / license |
+|---|---|---|---|---|---|---|
+| **Yonty Bot** | Feishu/Lark, WeCom | Claude Code, agy, Devin, Pi, ZCode | **Yes, fail-closed, with rework and escalation** | **Yes, per version** | **Yes, with permission scope and expiry** | MIT |
+| cc-connect | Multiple (README) | Multiple (README) | Not described | Not described | Not described | Self-hosted |
+| lark-coding-agent-bridge | Feishu/Lark | Claude Code | Not described | Not described | Per-call approval via wardendeck | Self-hosted |
+| wardendeck | Not a chat bridge | Tool-use guard/audit | n/a | n/a | Per-call approval and audit | Self-hosted |
+| emdash | Desktop workbench | Multiple (README) | Not described | Not described | Not described | Desktop app |
+| orcha / cc-lark | Feishu/Lark | Multi-agent / Claude | Not described | Not described | Not described | Self-hosted |
 
-## 文档
+What is different in Yonty Bot:
 
-- 照着搭一个，逐条验收，日常运维：[docs/guide.md](docs/guide.md)
-- 手动安装，从零到第一条回复：[docs/quickstart.md](docs/quickstart.md)
-- 配飞书后台：[docs/setup.md](docs/setup.md)
-- 接企业微信：[docs/wecom.md](docs/wecom.md)
-- 学怎么问、派活、批准、看进度，查命令表：[docs/usage.md](docs/usage.md)
-- 了解后台任务、编号、审批、复跑验证：[docs/tasks.md](docs/tasks.md)
-- 建定时任务，设权限范围：[docs/schedules.md](docs/schedules.md)
-- 查身份、私密内容、权限边界：[docs/boundary.md](docs/boundary.md)
-- 查全部配置项：[docs/config.md](docs/config.md)
-- 看架构和路线：[docs/architecture.md](docs/architecture.md)
-- 看缓存怎么省 token、怎么验证：[docs/cache.md](docs/cache.md)
-- 按现象查问题：[docs/troubleshooting.md](docs/troubleshooting.md)
-- 看全部文档的索引：[docs/README.md](docs/README.md)
+- The **project lead** is a standing member with a dossier, and each version has one owner and one draft pull request. Sessions can rotate; the dossier stays.
+- The **service, not the model**, re-runs the verify command, sends failures back to the same worker, and records PASS or BLOCKED in the result.
+- A **teammate's** code change waits for the owner's approval and runs with teammate rights even after approval; identity comes from the IM sender ID, never from a claim in the message.
+- The same **in-process, fail-closed guard chain** and sandbox boundary apply across all supported engines.
 
-贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题见 [SECURITY.md](SECURITY.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。许可：[MIT](LICENSE)。README 里的主视觉和示意图是 AI 生成的，不在 MIT 许可范围内，见 [docs/assets/README.md](docs/assets/README.md#来源与许可)。
+## Docs
+
+Start with the [documentation index](docs/README.md). English user docs live under `docs/en/`; the full reference set is mostly Chinese and marked below.
+
+- 30-second demo and first install: [docs/en/quickstart.md](docs/en/quickstart.md), [docs/setup.md](docs/setup.md), [docs/guide.md](docs/guide.md)
+- How the layers, team and routing fit together: [docs/en/architecture.md](docs/en/architecture.md)
+- Background tasks, IDs, approvals and the verify re-run: [docs/en/tasks.md](docs/en/tasks.md)
+- Identity, private content, hooks and sandbox boundaries: [docs/en/boundary.md](docs/en/boundary.md)
+- Scheduled tasks and permission scopes: [docs/en/schedules.md](docs/en/schedules.md)
+- Daily use and the command table: [docs/en/usage.md](docs/en/usage.md)
+- Feishu console and WeCom: [docs/en/setup.md](docs/en/setup.md), [docs/en/wecom.md](docs/en/wecom.md), [docs/en/feishu-menu.md](docs/en/feishu-menu.md)
+- Members, lines and triggers: [docs/en/members.md](docs/en/members.md)
+- FAQ: [docs/en/faq.md](docs/en/faq.md) (Chinese: [docs/faq.md](docs/faq.md))
+- Comparison notes: [docs/en/comparison.md](docs/en/comparison.md) (Chinese: [docs/comparison.md](docs/comparison.md))
+- Every setting: [docs/config.md](docs/config.md) (Chinese)
+- Caching and tokens: [docs/cache.md](docs/cache.md) (Chinese)
+- Troubleshooting by symptom: [docs/en/troubleshooting.md](docs/en/troubleshooting.md)
+
+For contributing, see [CONTRIBUTING.md](CONTRIBUTING.md). For security problems, see [SECURITY.md](SECURITY.md). For changes between versions, see [CHANGELOG.md](CHANGELOG.md). License: [MIT](LICENSE). The hero image and diagrams in this README are AI-generated and are not covered by the MIT license; see [docs/assets/README.md](docs/assets/README.md#来源与许可).
