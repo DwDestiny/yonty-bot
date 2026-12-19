@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.4.0 · 2026-12-19 · 维护：Yonty Bot contributors
+> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,24 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.5.0] - 2026-12-20
+
+这一版集中给回复链路提速：主人私聊的 `agy` ACP 接入常驻进程复用，内置护栏改为进程内缓存执行，飞书共享网关按流并发并低延迟推流，企微接入真实流式分片回复。升级不用等任务跑完，没有人工步骤。
+
+### 新增
+- 主人私聊 `agy` ACP 常驻进程复用（PR #364 `perf65-keep`）：`agy-acp` 新增 `--keepalive` 多轮循环与每轮状态/配置复查，`bridge_keep` 扩展支持 `cwd`/`term_first`/`extra_sig`/`feed` 与按程序禁用期；主人私聊 `agy` ACP 连续对话复用同一常驻进程（`reuse=1`），消除每轮冷起握手与 `initialize` 开销。`/new`、`/model`、超时、异常与工作区篡改即时收掉旧进程，跨会话（群聊或只读 `/status`、`/model`）绝不误关主人粘性私聊的常驻进程；`chat_keepalive_min: 0` 时回落一次性冷起续接。
+- 企微真实流式分片回复（PR #363 `perf65-wecom`）：`wecom_gateway.mjs` 与 `app/channels/wecom.py` 接入 `stream_reply` 真流式分片推送（默认开启，可经 `channels.wecom.stream_reply: false` 退回一次性回复），超 6 分钟流式会话过期（846608）自动补推最终全文至原会话不丢字。
+- 飞书共享网关恢复通知：主应用 `ws_ready` 后异步线程发送一次“飞书共享网关已恢复”私聊（发送成功再清记事，避免读线程自死锁）。
+
+### 变更
+- 内置护栏统一进程内缓存执行（PR #363 `perf65-hook`）：`app/hooks/agent_hook.py` 对全部内置白名单护栏脚本采用 stat 缓存 `compile()` + 干净命名空间 `exec()`，提供 `run_inproc(..., lock=None)` 入口与 `YB_HOOK_INPROC=0` 强制子进程回退开关；实测整条护栏链从 ~281ms 降至 ~6.9ms（提速 ~41×），7 天 11,418 条真实调用重放 0 新增拦截。`device_guard.py` 改为 `sys.exit(2)` 且非主线程跳过 `SIGALRM`、主线程恢复外层定时。
+- 飞书并发按流网关与低延迟推流（PR #363 `perf65-feishu`）：`feishu_gateway` 按 `stream_id` 串行、跨命令并发（慢 `stream_push` 不阻塞其他命令），私聊 `history` 支持 `since_ids`/`since_ts` 内存连续性判断；首块文本合并进 `stream_start` 一次开卡（省 1 次开卡 RTT）、增量改为单后台线程最新优先合并推送；`sender_name` 优先经网关 `contact_get` 获取（失败无损回落 `lark-cli`）。
+- 非 Claude 主控 `/status` 改为温和正面的“会话整理：{label} 由引擎自动管理上下文，定时压缩会自动跳过，无需手动压缩。”
+- 同步验收口径（PR #361 / #362）：冷起 `agy` ACP 验收夹具按既有惯例显式关闭常驻以继续检验冷起 `session/resume` 与逐轮模式。
+
+### 修复
+- 修复真实 `agy acp` 留下僵尸子进程导致主人私聊常驻进程被误判有残留而每轮关闭的问题（PR #365 `trial650-fix`，a138e30c）：`app/bridge_keep.py` 的 `_under()` 过滤已退出僵尸/死亡子进程（`Z`/`X` 状态），不再把遗留的已退出子进程当成仍在运行的残留；真机验证连续轮次 `reuse=1`、`init=0ms`。
 
 ## [6.4.0] - 2026-12-19
 

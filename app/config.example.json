@@ -19,7 +19,8 @@
     "wecom": {
       "enabled": false,
       "owner_userid": "主人的企微 userid（启用后主人私聊机器人一句，在日志 recv 行里看）",
-      "credentials": "wecom-cli"
+      "credentials": "wecom-cli",
+      "stream_reply": true
     }
   },
   "cross_im_read": false,

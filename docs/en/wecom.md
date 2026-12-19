@@ -35,12 +35,14 @@ Feishu ──shared gateway / lark-cli ──NDJSON─────────�
 |---|---|
 | One bot can have only one long connection at a time. A new connection displaces the old one (the server first pushes `disconnected_event`) | Stop the service before testing. When the gateway is displaced, it exits with code 3, and bridge waits 5 minutes before reconnecting so the two sides do not keep displacing each other |
 | Groups push only messages that @-mention the bot | WeCom has no listen mode. Groups also have no context; quoted messages arrive with the message itself |
-| A streaming reply expires if it is not updated for more than 6 minutes (errcode 846608) | The gateway first replies “thinking”, then updates it with the result. If it expires, the gateway switches to actively pushing the result to the original conversation (the official OpenClaw plugin does the same) |
+| A streaming reply expires if it is not updated for more than 6 minutes (errcode 846608) | Replies use true streaming by default (the same reply is updated as text arrives, cutting first-word latency). If a streaming reply expires after 6 minutes, the gateway pushes the final full text to the original conversation so no text is lost (the official OpenClaw plugin does the same) |
 | Markdown is limited to 20480 bytes (UTF-8) | bridge truncates by byte count |
 | Actively pushed messages have no message ID, and quotes do not have one either | A request that needs a reply says to send “<number> <your answer>”. Quoting the beginning of the request in the owner's direct message is also recognized. Deliveries reported by the gateway as unsent are retried (a sent `ref` is the recorded `sent_key` and is recognized by it) |
 | Download URLs for images and files are valid for 5 minutes, and the content is AES-encrypted | The gateway downloads and decrypts them when they arrive, stores them in the instance's `inbox/`, and deletes them after 3 days. Files received in the owner's direct message go to `inbox/private/`, which other sessions cannot read |
 | A bot can actively send messages only to conversations with recent activity | The rules state this. Before sending a direct message to the owner, run `wecom-cli message aibot sessions list`. The watchdog does the same: when the service has no heartbeat, it first checks whether the direct conversation with the owner exists, and only then sends the alert through wecom-cli |
 | The SDK gives up after 10 reconnects by default | The gateway sets unlimited reconnects |
+
+`channels.wecom.stream_reply` controls WeCom streaming replies. It defaults to `true` (true streaming fragments, updating the same reply as text arrives). Set it to `false` to fall back to a one-shot reply: the gateway first replies “thinking”, then updates it with the result.
 
 ## 4. wecom-cli permissions
 

@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 6.4.0 · 2026-12-19 · MIT · [中文](README.md) | English
+> 6.5.0 · 2026-12-20 · MIT · [中文](README.md) | English
 
 **Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes.
 
@@ -197,6 +197,7 @@ How jobs move and report back:
 - **Structured decisions with agy.** With the `stream-json` transport, agy uses native structured output, so you can use it for listen-mode speaking decisions and independent acceptance when Claude is not installed. If it replies with prose only, nothing is posted; an older agy that rejects the option reports the reason and the round counts as not run. See [docs/config.md](docs/config.md) (Chinese).
 - **Scoped members reading outside the project.** When a scoped member runs a command that reads a path outside the project, the path is hidden in the sandbox or blocked by the read-boundary guard, and the receipt gives a ready-to-copy `tasks.py member --do set` command to widen the member's read scope (use this rather than `tasks.py grant`; approval takes effect from the next round). Writes, explanations and paths already in scope are not affected. See [docs/en/members.md](docs/en/members.md).
 - **Listen mode.** About every 40 seconds it pulls group messages with your Feishu identity, and handles them with the permissions of "not the owner". After it speaks, it cools down for 10 minutes. See [docs/boundary.md](docs/boundary.md) (Chinese).
+- **Faster replies.** Direct messages to agy over ACP reuse a warm process (`reuse=1`), built-in guards run cached in-process (the guard chain drops from about 281ms to 6.9ms), the Feishu shared gateway serializes per stream and opens the card in one first-chunk update, and WeCom streams replies in fragments (re-pushing the full text if a stream expires). See [CHANGELOG.md](CHANGELOG.md).
 - **Saving tokens.** A fixed prompt prefix, continuing sessions that have not expired, compacting before the cache expires, and cheaper models for cheap jobs. See [docs/cache.md](docs/cache.md) (Chinese).
 
 ## Cost and subscription
