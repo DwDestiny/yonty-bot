@@ -89,7 +89,21 @@ if _inline is not None and re.search(r"\b(?:git|gh)\b", cmd) and _GIT_WRITE_KW.s
 if not re.search(r"\b(git|gh)\b", cmd):
     sys.exit(0)
 
-if _w is None or _w.indirect_shell(cmd, r"\b(?:git|gh)\b"):
+# 间接执行只覆盖 git 和受控的 gh 危险/写动作：单纯 gh issue create/comment/edit 交给后面的
+# 正文可见性检查（主幕僚 12-15 裁定：bash -c、eval 包住整条 gh 发帖的不追）。
+_CONTROLLED_GH = r"(?:pr|release|repo|auth|api|secret|variable|workflow|ssh-key|gpg-key|config)"
+_DIRECT_GH = re.compile(r"\bgh\s+(?:(?:(?:-R|--repo|--hostname)(?:=|\s+)\S+|-R\S+)\s+)*" + _CONTROLLED_GH + r"\b")
+_GH_ASSIGN = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*['\"]?gh['\"]?")
+
+def _indirect_target(text):
+    """命令提到 git，或提到受控的 gh 危险/写动作（含变量拼接的命令头）才算间接执行目标；单纯 gh issue/comment/edit 不算。"""
+    s = str(text or "")
+    if re.search(r"\bgit\b", s) or _DIRECT_GH.search(s): return True
+    for m in _GH_ASSIGN.finditer(s):
+        if re.search(r"\$\{?" + re.escape(m.group(1)) + r"\}?\s+" + _CONTROLLED_GH + r"\b", s): return True
+    return False
+
+if _w is None or _w.indirect_shell(cmd, _indirect_target):
     block(T('护栏拦下。'))
 
 # 公开仓库发帖（提 issue、发评论、建合并请求、改 issue、写接口）只认看得清正文的写法，看得清的照旧扫私人信息（主人真名、同事和群的名字、飞书 ID、私人路径）：
@@ -553,7 +567,8 @@ def _heredoc_scripts(cmd):
             if j >= len(lines): return out
             body = "\n".join(lines[at:j])
             head = line[:m.start()] + " " + line[m.end():]
-            cmds = _lex(head)
+            try: cmds = _lex(head)
+            except ValueError: continue   # 操作符在引号里（如 bash -c '... <<'EOF''）：不是本层 heredoc，外层 _lex 照常判
             for words, _src, _pipe, _outs in cmds:
                 w = _unwrap_cmd([v for v, _p in words])
                 while w and os.path.basename(str(w[0])) == "busybox": w = w[1:]
