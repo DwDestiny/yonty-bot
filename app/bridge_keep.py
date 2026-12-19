@@ -4,7 +4,7 @@
 Input:  bridge.py 加载时放进来的 br；run_claude_once 经 keep_spec 给的“起进程时的样子”；读流是 bridge_turns._read_turn（和一轮一个进程同一份）
 Output: keep_spec（这一轮能不能常驻）、keep_turn（交给常驻进程跑一轮）、keep_close / keep_sweep / keep_close_all（收掉）、KeepProc
 Pos:    bridge.py 拆出来的一块。只放代码不放状态：池子在 br.KEEPS、开关在 br.CHAT_KEEPALIVE_MIN、禁用到几点在 br.keep_banned，都经 br.X 现取。
-        只做主人私聊：群聊、旁听、别家智能体照旧一轮一个进程（run_agent_once 不经这里）。
+        只做主人私聊：Claude 与 agy ACP 的主人私聊都会复用常驻进程（agy 经 run_agent_once 传 keep_spec）；其余智能体和群聊、旁听、同事私聊仍按单轮进程跑。
         能接着用的条件一样都不能少：命令行、环境变量（主人、私聊、会话、渠道这些身份相关的都在里面）、规则文件和设置文件的内容、会话号；
         任何一项不同就关掉旧的、按同一条路冷起。宁可冷起，不带错身份或权限。
         每轮会变的不进进程的环境变量：第几跳（FCB_HOP）和收件格每轮开始登记在 br.grant（服务内存里按 pid），结束撤销；
