@@ -471,7 +471,12 @@ def write_meta(rules_commit="", rules_left=(), rules_oversize="", harness_lists_
 RELEASE = build_release()
 try: _prev = os.path.basename(os.readlink(os.path.join(INST, "current")))
 except OSError: _prev = ""
-swap_link(os.path.join("releases", RELEASE), os.path.join(INST, "current"))
+CUR = os.path.join(INST, "current")
+if os.path.islink(CUR):   # 已有 current：先把这一版新增的顶层软链补好（只建不存在的，不碰实文件和已有软链），再切 current，切完不存在缺新模块的窗口
+    for f in INSTANCE_LINKS:
+        p = os.path.join(INST, f)
+        if not os.path.lexists(p): os.symlink(os.path.join("current", f), p)
+swap_link(os.path.join("releases", RELEASE), CUR)   # 没有 current 的旧真文件布局也先在这里建好 current，再逐项把旧真文件原子换成软链
 for f in INSTANCE_LINKS:
     p = os.path.join(INST, f)
     if not (os.path.islink(p) and os.readlink(p) == os.path.join("current", f)): swap_link(os.path.join("current", f), p)
