@@ -2,7 +2,7 @@
 
 > 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
-**English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Eight user docs have English versions under `en/` with the same filenames: quickstart, setup, usage, troubleshooting, members, schedules, wecom, and feishu-menu; start with [en/quickstart.md](en/quickstart.md). The other pages are written in Chinese. The English entry point is the [English README](../README.en.md).
+**English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Thirteen docs have English versions under `en/` with the same filenames: quickstart, setup, usage, troubleshooting, members, schedules, wecom, feishu-menu, architecture, tasks, boundary, faq and comparison; start with [en/quickstart.md](en/quickstart.md). The remaining reference pages are written in Chinese. The English entry point is the [English README](../README.md).
 
 先看哪一类：第一次用，从“上手”开始；想知道能拿它干什么，看“场景”；想知道它为什么这样设计，看“原理”；查字段、命令、版本和协作规矩，看“参考”；出了问题看“排障”。
 
@@ -11,6 +11,7 @@
 | 文档 | 一句话 |
 |---|---|
 | [quickstart.md](quickstart.md) | 从零搭起一个实例，指定项目主负责人，跑通第一个后台任务 |
+| [faq.md](faq.md) | 常见问题：演示、安装、验证闸门、费用、安全边界、英文文档（[English](en/faq.md)） |
 | [setup.md](setup.md) | 安装：上手向导、跑在服务器还是本机、飞书应用、后台配置、系统依赖 |
 | [guide.md](guide.md) | 搭建指南，给帮你安装的智能体看，含各版本升级说明 |
 
@@ -40,9 +41,11 @@
 | 文档 | 一句话 |
 |---|---|
 | [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json`、Agent 程序的版本和更新 |
+| [comparison.md](comparison.md) | 与同类项目的维度对照、适合谁、不覆盖什么（[English](en/comparison.md)） |
 | [releasing.md](releasing.md) | 发版流程和发布说明的写法 |
 | [ci.md](ci.md) | CI 怎么跑：每次必跑全量，测试分片在 GitHub 自带机器并行跑，外加页面检查和外部合并请求验法 |
-| [CHANGELOG.md](../CHANGELOG.md) | 每个版本改了什么 |
+| [CHANGELOG.md](../CHANGELOG.md) | 5.x–6.x 每个版本改了什么；更早的历史见 [archive/CHANGELOG-1x-4x.md](archive/CHANGELOG-1x-4x.md) |
+| [archive/CHANGELOG-1x-4x.md](archive/CHANGELOG-1x-4x.md) | 1.x–4.x 更新日志只读归档 |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | 怎么提议题、改代码、提合并请求 |
 | [SECURITY.md](../SECURITY.md) | 发现安全问题怎么报 |
 | [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | 社区行为准则 |

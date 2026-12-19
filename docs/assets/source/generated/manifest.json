@@ -1,5 +1,5 @@
 {
-  "note": "ref 是生成时用的参考图，指那张图转 WebP、裁切之前的 PNG 原图。gate.en 的参考图是挪过弯钩之后的 gate.zh。",
+  "note": "ref 是生成时用的参考图，指那张图转 WebP、裁切之前的 PNG 原图。gate.en 的参考图是挪过弯钩之后的 gate.zh。demo 下两个 GIF 是脚本合成的演示动画，mode=derived，不登记提示词；hero/ 与 diagrams/ 的每张图都登记提示词和 strings.md 逐字记录。",
   "images": [
     {
       "file": "hero/hero.zh.webp",
@@ -41,147 +41,182 @@
     },
     {
       "file": "diagrams/flow.zh.webp",
-      "sha256": "b0a6897223ca3b6e9615eaa887e87139baf1f7afa68f3de9800f6d560f4577d2",
-      "bytes": 163090,
+      "sha256": "b7e909b431d7267fbc3c764d26f9816f4abf7f5b8e69201e34fc6a9522dfc085",
+      "bytes": 164864,
       "pixels": [
         1024,
         1536
       ],
-      "model": "gpt-image-2.5",
+      "model": "nano-banana",
       "mode": "gen",
       "requested_size": "1024x1536",
       "ref": null,
       "prompt": "prompts/flow.zh.txt",
-      "date": "2026-11-26",
+      "date": "2026-12-19",
       "after": [
         "转成 WebP，质量 90"
       ]
     },
     {
       "file": "diagrams/flow.en.webp",
-      "sha256": "aca810807f6923638e5d217307a864e595411ee58f9f28acbd4559c84574fc62",
-      "bytes": 162048,
+      "sha256": "bff6225933dd59d1f753dbcc864f475a6460ddf514a39003010caa877a0a4293",
+      "bytes": 149548,
       "pixels": [
         1024,
-        1535
+        1536
       ],
-      "model": "gpt-image-2.6",
+      "model": "nano-banana",
       "mode": "edit",
       "requested_size": "1024x1536",
       "ref": "diagrams/flow.zh.webp",
       "prompt": "prompts/flow.en.txt",
-      "date": "2026-11-26",
+      "date": "2026-12-19",
       "after": [
         "转成 WebP，质量 90"
       ]
     },
     {
       "file": "diagrams/layers.zh.webp",
-      "sha256": "e5ada66b2efc5ed9b6926353694c0901197dea7e13803dba16002810fdb023bb",
-      "bytes": 164170,
+      "sha256": "88395dd65df2a4f57cb3bbf6251eedc915a12bf4ff221a9e02a7020253dd7e14",
+      "bytes": 180410,
       "pixels": [
         1024,
         1536
       ],
-      "model": "gpt-image-2.5",
+      "model": "nano-banana",
       "mode": "gen",
       "requested_size": "1024x1536",
       "ref": null,
       "prompt": "prompts/layers.zh.txt",
-      "date": "2026-11-26",
+      "date": "2026-12-19",
       "after": [
         "转成 WebP，质量 90"
       ]
     },
     {
       "file": "diagrams/layers.en.webp",
-      "sha256": "ca2d1015310c0c894317a6192368f22933308ee3a6af4cc9806f53208207fd53",
-      "bytes": 159540,
+      "sha256": "2fc10618b6abcdf61eda02fd8074f48ce6e85aec065231d98fbeda4b92914ff5",
+      "bytes": 163784,
       "pixels": [
         1024,
-        1535
+        1536
       ],
-      "model": "gpt-image-2.6",
+      "model": "nano-banana",
       "mode": "edit",
       "requested_size": "1024x1536",
       "ref": "diagrams/layers.zh.webp",
       "prompt": "prompts/layers.en.txt",
-      "date": "2026-11-26",
+      "date": "2026-12-19",
       "after": [
         "转成 WebP，质量 90"
       ]
     },
     {
       "file": "diagrams/gate.zh.webp",
-      "sha256": "8ee59b638a7cad34c503bc87965f3717ab1ec74bfae526a73efba37f576e7591",
-      "bytes": 179302,
+      "sha256": "8ca2a3866c753d106d833455d0e5d3cbb25c5711a7315587f174243254bc1a61",
+      "bytes": 161496,
       "pixels": [
         1024,
         1536
       ],
-      "model": "gpt-image-2.5",
+      "model": "nano-banana",
       "mode": "gen",
       "requested_size": "1024x1536",
       "ref": null,
       "prompt": "prompts/gate.zh.txt",
-      "date": "2026-11-26",
+      "date": "2026-12-19",
       "after": [
-        "红虚线的弯钩原本连在“还是没过”上，挪到“没过”右侧，擦掉下面那段虚线",
         "转成 WebP，质量 90"
       ]
     },
     {
       "file": "diagrams/gate.en.webp",
-      "sha256": "a68e1789ee027c4de4068cc916ab83089c4d263c495d7a7b2b9dc8ede9ff6d5a",
-      "bytes": 166152,
+      "sha256": "01ccd2b9ae28e5bf6c8de456d3b4a181363c7a40304b471dc8e09ef7a0d1d5bd",
+      "bytes": 140760,
       "pixels": [
         1024,
-        1535
+        1536
       ],
-      "model": "gpt-image-2.6",
+      "model": "nano-banana",
       "mode": "edit",
       "requested_size": "1024x1536",
       "ref": "diagrams/gate.zh.webp",
       "prompt": "prompts/gate.en.txt",
-      "date": "2026-11-26",
+      "date": "2026-12-19",
       "after": [
         "转成 WebP，质量 90"
       ]
     },
     {
       "file": "diagrams/boundary.zh.webp",
-      "sha256": "2f59cf2d70b4315f7f002142b6f88129e8186f068a021d7cb5acfcd6d510723b",
-      "bytes": 212586,
+      "sha256": "3cd6c5f6eb4cacf01d085d887ff5bd8902fda586519b2dbff2ae00e3a305d577",
+      "bytes": 214312,
       "pixels": [
         1024,
         1536
       ],
-      "model": "gpt-image-2.5",
+      "model": "nano-banana",
       "mode": "gen",
       "requested_size": "1024x1536",
       "ref": null,
       "prompt": "prompts/boundary.zh.txt",
-      "date": "2026-11-26",
+      "date": "2026-12-19",
       "after": [
         "转成 WebP，质量 90"
       ]
     },
     {
       "file": "diagrams/boundary.en.webp",
-      "sha256": "95e426520fe4c02cf78087583fe26f39fcc1e2886abfdd1d13236fb38b1417da",
-      "bytes": 190226,
+      "sha256": "99f756b618effb0b5bc00c25edfe059fc54fb4f0658aa5a4420900778440f0da",
+      "bytes": 182452,
       "pixels": [
         1024,
-        1535
+        1536
       ],
-      "model": "gpt-image-2.6",
+      "model": "nano-banana",
       "mode": "edit",
       "requested_size": "1024x1536",
       "ref": "diagrams/boundary.zh.webp",
       "prompt": "prompts/boundary.en.txt",
-      "date": "2026-11-26",
+      "date": "2026-12-19",
       "after": [
         "转成 WebP，质量 90"
+      ]
+    },
+    {
+      "file": "demo/demo.en.gif",
+      "sha256": "415dc29f1f347b0cb654dcee7462dfe84b397d3df8183071823f185fa7b79ac8",
+      "bytes": 434621,
+      "pixels": [
+        960,
+        540
+      ],
+      "model": null,
+      "mode": "derived",
+      "requested_size": null,
+      "ref": null,
+      "prompt": null,
+      "date": "2026-12-19",
+      "after": [
+        "无头浏览器 + ffmpeg 合成 13 关键帧流式演示动画"
+      ]
+    },
+    {
+      "file": "demo/demo.zh.gif",
+      "sha256": "454b90a95294865e43192200d5a47168c23f18c7014b15a6605506875e8ea5a2",
+      "bytes": 403718,
+      "pixels": [
+        960,
+        540
+      ],
+      "model": null,
+      "mode": "derived",
+      "requested_size": null,
+      "ref": null,
+      "prompt": null,
+      "date": "2026-12-19",
+      "after": [
+        "无头浏览器 + ffmpeg 合成 13 关键帧流式演示动画"
       ]
     },
     {

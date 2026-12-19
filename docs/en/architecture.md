@@ -1,0 +1,103 @@
+# Architecture and roadmap
+
+[中文](../architecture.md) | [English](architecture.md)
+
+> 6.5.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
+
+This page answers four questions: how the code is layered, how the team is organized (one job, one owner), how agents report and track progress, and how prompts, hooks and decisions are split by route. This English version summarizes the [Chinese reference](../architecture.md); commands and config keys are unchanged.
+
+## 1. Layers
+
+| Layer | What it owns | Where it lives |
+|---|---|---|
+| 1 Agent adapters | Calls each agent CLI and normalizes output into events (start, text, tool, usage, quota, result). Each adapter declares capabilities so adding an agent is one adapter, not an upper-layer change | `app/agents.py`, task command builders, stream parsing |
+| 2 Scheduling and optimization | Session storage, cache policy (fixed prefix, warm-up, warm fork, compact before expiry), checkpoints, quota notices, stuck detection, verify gate, cloud execution | `bridge*` session tables and compaction, `tasks*` budget/quota/verify/cloud, `platforms/` (PRs, review events, webhook signatures, cloud clones) |
+| 3 Team | Job + owner, dossier, helpers, task state machine, agent-to-agent messages, task-tree origin packet (owner's original words and additions travel unchanged) | `tasks*` roles, sibling records, events/inbox, `need_*`, `rules-snap.json`, `need.txt`; `members.py` |
+| 4 Channels and identity | Messages in/out, identity, per-route prompt/hook/tool selection; Feishu shared gateway and WeCom | `channels/`, `bridge*` routing, ambient listen, task commands |
+| 5 Resource admission | Every 5 seconds checks free memory and pressure, admits tasks by estimate, logs `state/decisions.jsonl` | `resources.py` |
+| 6 Hook guards | Device leases, irreversible gate, permission scope, actions | `devices.py`, `actions.py`, `hooks/` |
+| 7 Agent roles (5.0) | Coordinator (one per chat, coordinates only), members (standing, each with dossier, permissions and superior; project lead is a project's first member), execution layer | `bridge*`, `members.py` |
+| 8 Delivery | Agent-to-agent messages by target and category, deduplicated, rate-limited, length-limited | `delivery.py` |
+| 9 Schedules | Wakes background tasks on a timetable with a permission scope | `scheduler.py`, see [schedules.md](schedules.md) |
+| 10 Standing prompts | Owner-defined long-term requirements assembled into the system prompt. Chats get rules, overview, rules file and prompts; members/tasks get rules, shared sections, member dossier, prompts and the product-doc list | `tasks.rules_for`, `rules_for_task`, `persona_*`; instance `prompts/` |
+| 11 External events | Verifies, deduplicates and rate-limits incoming events, then passes them to the selected task as untrusted messages without identity | `webhook.py`, `bridge.hook_handle`, `watch_*` |
+| Decision layer | Collects judgment points, keeps default behavior, can be swapped for a user decision model | rules and code, see `decide` in [config.md](../config.md) (Chinese) |
+
+Upper layers see capabilities, not which CLI sits below. Identity is established once in layer 4; lower layers only see the route.
+
+The adapter rules: the adapter layer is the bottom; adding a new agent means adding one adapter and registering it in `AGENTS`; before integrating an agent, read its official terms and call it only in officially allowed ways (for example headless CLI mode), never extracting or forwarding login tokens.
+
+Current state (5.0): subtasks select an agent through the adapter layer (Claude Code, ZCode, agy, Pi, Devin). `/talk` addresses a member directly. Zero-tool single-turn judgments go through `agents.zero_turn` with hooks denying every tool call.
+
+## 1.1 Three agent roles
+
+Since 5.0 there is only one mode (no `team.strict` switch; code in `app/team.py`):
+
+- **Coordinator:** one per chat, coordinates only. Owner requests that need a member go through `tasks.py handoff --to <member>` (or `--project <project>`) with the owner's original words unchanged; it does not rewrite and does not dispatch tasks itself. A member's words go straight to the owner.
+- **Member (5.0):** a standing agent with a dossier, permissions and a superior. A project's first member is the **project lead**: reads code, sets the version, registers the plan (`tasks.py plan` with a task sheet), dispatches per the sheet (`tasks.py dispatch`) and accepts results. Owner words reach it unchanged and its words go straight to the owner. Projects without a lead do not start. Details in [members.md](members.md).
+- **Lead / worker (3.19):** one version gets one lead task: research, decide, write, self-test, run the full check and open the PR. Large reading happens through subagents in its own session. Review fixes go back to the same lead.
+- **Separate tasks (3.19):** only two kinds, with a reason in the fourth column of the task sheet: `检查：理由` for independent checks (secret/privacy scan, clean install following the docs, independent acceptance tests) and `独立：理由` for genuinely independent blocks (another machine, another toolset). Separate tasks push their own branches and the lead merges them. The service checks only that a reason exists, plus a wide cap: at most `team.max_tasks` items per version (default 8, finished ones included, review excluded). Each task has its own worktree; conflicting files or unfinished dependencies queue automatically; each project runs at most `team.max_parallel` (default 4) at once.
+- **Version:** a project job gets one plan, one lead and one PR per version; tests, CI, review and release happen once per version. A project runs one version at a time (3.17); the next version can be registered only after review starts (3.19). Release after merge also belongs to the lead and is not a separate task.
+- **Review (3.19):** starts only after the lead and every separate task have finished; it merges only the lead's branch; separate branches not merged into the lead's branch count as required fixes. Round two keeps "review" in its title and shares one dossier with round one.
+- **Workflow (3.22):** "one version, one lead, four-part task sheet, two review rounds" is the built-in workflow "release lead", not a bot rule. The project lead's description is split into `app/docs-agent/项目负责人参考.md` plus `--help` as the fixed interface, and the workflow skill body which can be replaced by a project's own skill; bot rules still cover identity, permissions, task state, verify gate, dispatch basics and "only one person changes the same thing at a time". See [workflow.md](../workflow.md) (Chinese).
+- **Task tree and origin:** the owner's original words are stored verbatim in `need.origin`, append-only; additions by superiors along the way are recorded in each node's `adds`. Tasks receive the original packet bounded in `[来龙去脉]`, and the full text in `need.txt`; cloud tasks get the packet inline with local paths replaced. Reports from each level are passed up unchanged.
+- **Close-out:** plans registered before 3.19 still close out the old way; new plans since 3.19 do not create a close-out task.
+- **Operations commands (3.21–3.27):** `tasks.py handoff`, `instruct`, `task`, `drop-plan`, `stop`, `resume`, `plan`, `dispatch`, `schedule`, `board`, `handover`, `send`, `batch`; diagnostics `diag` and `cleanup` run immediately. Commands are collected from the main session's own Bash call, tagged by the service with a random turn marker, validated by field and stored under `state/turn_marks/`; text markers inside replies are no longer executed (3.27).
+- **Receipts:** if a command submitted in a turn fails, the reply is not sent; the same session is asked to rewrite, at most twice, then the failure reason is sent. So "handed over / dispatched" means it really happened.
+- **Board and stop:** the service builds the board from task state and appends it only when it changes. Owners stop/resume one task with `/stop <short>#N` and `/resume <short>#N` (or `tasks.py stop/resume --task`); there is no project-level stop.
+
+Messages between layers use delivery: `tasks.py send --to <target> --kind <category>`, deduplicated and rate-limited, see `delivery` in [config.md](../config.md) (Chinese). Task authorization and action approvals always go from the service straight to the owner.
+
+## 2. Team: one job, one owner
+
+- **Job:** a long-lived area in a project (a module, a business line) or something with an end (a migration).
+- **Owner:** job + its dossier. A session is only the current body: if the cache is warm, continue the previous session; if cold, start a new session and read the dossier. To the outside it is always the same owner.
+- **Coordinator:** one session per chat; talks to people, decides which job a request belongs to, dispatches, receives reports, reports to people. It writes no code.
+- **Helper:** a fresh session for a fresh pair of eyes, such as review; writes no code, does not replace the owner, writes opinions into the dossier.
+
+Why: storing state in files and reading them in a fresh context is more reliable than relying on compaction alone (Anthropic, "Effective harnesses for long-running agents"); cache expires in one hour while chats are usually spaced further apart; the same job from any chat should be the same owner while permissions differ. Dossiers live in `state/team/<project>/<job>.json` and are written only by the service, merging sections from `tasks.py handover`.
+
+Since 4.0 the owner became a named **member** and a job became a **line** (version lines end, standing lines do not); schedules and external events became **triggers** attached to a member. 5.0 adds member dossiers (intro, goal, persona, title) rendered into the member's system prompt, and the project lead replaces the old fixed project-manager session.
+
+## 3. Messages between agents
+
+`from`/`to` can be a person, coordinator, owner or helper. Owners do not talk to each other directly; cross-job messages go into the other's dossier; owner-coordinator messages go through storage. Delivery supports categories, deduplication, rate limits and length limits. See `delivery` in [config.md](../config.md) (Chinese) and section 2 of [tasks.md](tasks.md).
+
+## 4. Routing: split context by identity and scenario
+
+Routing order:
+
+1. Commands (including `/talk`, `/back`, `/members`, `/projects`, `/todo`). Feishu menu events and card buttons bypass routing; menu events return cards, button clicks are handled by the permission card handler. See [feishu-menu.md](feishu-menu.md).
+2. Quoted replies and numbered replies such as `short.q1` go back to the sender (or back to the member unchanged if the sender is a member).
+3. A group bound with `/bind`: words go directly to the project's lead member, without owner identity.
+4. Owner's words starting with `Member:` / `@member` or in an active `/talk` conversation go straight to the member. `Coordinator:` leaves direct talk.
+5. A short reply to exactly one waiting action.
+6. Everything else goes to the coordinator.
+
+Each route selects the prompt, hooks, tool list and model policy for that context. See section 2.1 and 4.1 for the detailed table in the [Chinese reference](../architecture.md).
+
+## 5. Decision points
+
+Judgment points (classification, risk, ambient speaking, verification escalation and so on) are collected behind one decision layer. The default `rules` backend runs locally with no network and no cost; optional external backends (`jev`, `openai`, `haiku`) are off by default and configured under `decide` in [config.md](../config.md) (Chinese). A decision log is written from day one; external backends start in shadow mode, recording without effect, then switch point by point.
+
+## 6. Task state machine
+
+Allowed transitions live in the `TRANSITIONS` table in `app/tasks.py`; every state change goes through `tasks.update`, and transitions not in the table raise an error. Tests walk the table.
+
+## 7. Runtime: Claude Code and Codex
+
+| Capability | Claude Code (tested) | Codex (from docs, unverified) |
+|---|---|---|
+| Headless run and streaming events | `claude -p --output-format stream-json` | `codex exec --json` or app-server JSON-RPC |
+| Resume | `--resume <id>` | `codex exec resume <id>` |
+| Fork | `--fork-session` with cumulative cost | `codex fork` (interactive); no headless form found |
+| Compaction | headless `/compact`, `--autocompact` | automatic compaction; headless manual compaction unknown |
+| Spend cap | `--max-budget-usd` | none; cap by tokens yourself |
+| Hooks | settings PreToolUse etc. | `hooks.json` or `config.toml` `[hooks]` |
+| Quota | stream-json `rate_limit_event` | app-server `account/rateLimits/read` |
+
+Cost units follow the runtime: USD equivalent for Claude, tokens for Codex. Checkpoints use "percentage of subscription quota" so both can share one unit. This is a judgment to verify when the Codex adapter is implemented.
+
+## 8. Roadmap
+
+Steps 0–3 (repository split, layered packages, route-based context, dossier validation/decision layer) and the 2.0 plan (three agent roles, delivery, resource admission, device leases and irreversible gate, schedules and scope) are implemented; the 2.0 plan is archived at [archive/plan-2.0.md](../archive/plan-2.0.md). Step 4 (Codex adapter) is planned and not yet shipped; Step 5 is the Yonty sub-application. See the [Chinese reference](../architecture.md) section 8 for the full table.

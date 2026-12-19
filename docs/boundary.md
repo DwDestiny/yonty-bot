@@ -1,5 +1,7 @@
 # 边界：人设、身份、私密资料
 
+[English](en/boundary.md) | 中文
+
 > 3.30.0 · 2026-12-03 · 维护：Yonty Bot contributors
 
 ## 1. 三层防线

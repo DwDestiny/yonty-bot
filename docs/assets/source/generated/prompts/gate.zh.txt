@@ -3,7 +3,7 @@ Title at top, large bold, with a thin charcoal rule under it: "复跑验证：�
 Top card, cream with a charcoal border, icon a paper task card with a small speech bubble: "任务说：做完了" / "先不算，等服务自己查".
 A charcoal down arrow to a solid red card with cream text and a clay barrier-gate icon: "服务在后台自己跑验证命令" / "独立验收的测试被改过，也算没过".
 Below the red card, a row of three outcome cards side by side, each with its own short arrow coming down from the red card (left arrow charcoal, middle arrow charcoal, right arrow red):
-Left card, charcoal border, green check-mark icon: "过了" / "结论写 PASS" / "交给项目经理验收".
+Left card, charcoal border, green check-mark icon: "过了" / "结论写 PASS" / "交给项目主负责人验收".
 Middle card, charcoal border, charcoal pause-sign icon: "没跑完" / "被叫停、被护栏拦了等" / "不返工，BLOCKED 上交".
 Right card, red border, red cross icon, red title: "没过" / "带着失败输出退回任务" / "默认最多退 2 次". A dashed red curved arrow goes from the right side of this card up along the right margin back to the right side of the top card.
 Under the right card, a red arrow down to one more card with a red border, red cross icon, red title: "还是没过" / "能换更强的模型就换" / "不能就 BLOCKED 上交".

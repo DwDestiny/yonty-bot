@@ -1,13 +1,14 @@
 # docs/assets · 素材目录（L2）
 
-> 3.19.10 · 2026-11-26 · 维护：Yonty Bot contributors
+> 6.5.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
-README 和文档用到的图片：主视觉、示意图、截图、群聊场景，以及生成图和场景图的记录。
+README 和文档用到的图片：主视觉、示意图、演示动画、截图、群聊场景，以及生成图和场景图的记录。
 
 | 路径 | 放什么 |
 |---|---|
 | `hero/` | 主视觉 `hero.zh.webp`、`hero.en.webp`（README 首屏），社交卡片 `social-card.jpg`（1280×640，在仓库设置里上传后，分享链接时显示） |
 | `diagrams/` | 正文配图：派活流程（`flow`）、三层分工（`layers`）、复跑验证（`gate`）、权限边界（`boundary`），中英各一张，WebP |
+| `demo/` | 16:9 交互演示动画 `demo.en.gif`、`demo.zh.gif`（960×540，13 个关键帧流式版，用无头浏览器 + ffmpeg 合成）：覆盖主控流式对话、复跑验证自动返工、草稿 PR 与故障切战斗脸；不含真实人名、公司名或 ID，页眉不写未发布版本号 |
 | `screenshots/` | 真实截图。`feishu-task.png`：README“一件活怎么走完”用，飞书网页版里的私聊和飞书任务，中英文 README 共用。怎么截的见下面“截图” |
 | `scenes/` | 群聊场景，摆拍：`group-banter.png`（斗嘴）、`group-work.png`（干活）。README“群聊示例”用，中英文 README 共用。界面是飞书网页版，人名和台词是编的 |
 | `source/generated/` | 生成图的记录：提示词、模型、图上的字、对应的代码，以及检查脚本 `check.py`。见 [source/generated/README.md](source/generated/README.md) |
@@ -25,6 +26,8 @@ README 和文档用到的图片：主视觉、示意图、截图、群聊场景�
 ## 来源与许可
 
 - `hero/` 和 `diagrams/` 里的图用生图模型生成（`gpt-image-2.5`、`gpt-image-2.6`），2026-11-26。每张图的提示词和模型记在 `source/generated/`。
+- 2026-12-19 使用 `nano-banana` 升级 8 张 6.x 配图（`diagrams/{layers,flow,gate,boundary}.{zh,en}.webp`）：4 张中文图按提示词 `gen` 重出，4 张英文图以中文图为参考 `edit` 换字；提示词、逐字记录和清单见 `source/generated/`。
+- 2026-12-19 用无头浏览器 + ffmpeg 把 `demo/demo.{en,zh}.gif` 更新为 13 个关键帧的流式动画版，帧和文字取自 `scripts/demo.py` 的真实流式输出；`source/generated/manifest.json` 按 `derived` 登记哈希和字节数。
 - 生成图的版权归属在法律上还不确定。这些图不在本仓库 MIT 许可的范围内，本仓库也不对它们另作授权。
 - 社交卡片上的“Yonty Bot”用的字体是 Noto Sans CJK SC Bold（SIL Open Font License 1.1）。
 

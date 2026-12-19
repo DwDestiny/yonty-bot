@@ -106,8 +106,8 @@ def size_message(over):
 
 class RepoDocsTest(unittest.TestCase):
     def test_linked_files_exist(self):
-        for doc in [ROOT / 'README.md', ROOT / 'README.en.md', ROOT / 'AGENTS.md', ROOT / 'app' / 'AGENTS.md',
-                    *(p for p in git_repo_files('docs') if p.parent == ROOT / 'docs' and p.suffix == '.md')]:
+        for doc in [ROOT / 'README.md', ROOT / 'README.zh-CN.md', ROOT / 'README.en.md', ROOT / 'AGENTS.md', ROOT / 'app' / 'AGENTS.md',
+                    *(p for p in git_repo_files('docs') if p.parent in (ROOT / 'docs', ROOT / 'docs' / 'archive') and p.suffix == '.md')]:
             text = doc.read_text(encoding='utf-8')
             for rel in re.findall(r'\]\(([^)#:]+)\)', text):
                 self.assertTrue((doc.parent / rel).exists(), f'{doc.name} 链接失效：{rel}')
@@ -251,6 +251,15 @@ class RepoDocsTest(unittest.TestCase):
                 if isinstance(v, dict): walk(v, path)
         walk(ex)
         self.assertEqual([], missing, 'config.example.json 的键在 docs/config.md 没有说明：\n' + '\n'.join(missing))
+
+    def test_readme_zh_cn_talk_and_no_real_ids(self):
+        """README.zh-CN.md 写到 /talk，且不含真实 ID 和实例数据（主人名字、用户名、设备名、家目录）。"""
+        text = (ROOT / 'README.zh-CN.md').read_text(encoding='utf-8')
+        self.assertIn('/talk', text)
+        self.assertNotRegex(text, REAL_ID, 'README.zh-CN.md 含疑似真实 ID')
+        sys.path.insert(0, str(ROOT / 'tests')); from test_accept_static import instance_words
+        for w in instance_words():
+            self.assertNotIn(w, text, f'README.zh-CN.md 含实例数据：{w}')
 
     def test_no_real_ids_in_repo(self):
         sys.path.insert(0, str(ROOT / 'tests')); from test_accept_static import instance_words

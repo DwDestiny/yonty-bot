@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Input: 本目录的 manifest.json、prompts/、strings.md；docs/assets/ 下的素材；仓库根目录的 README.md、README.en.md
+"""Input: 本目录的 manifest.json、prompts/、strings.md；docs/assets/ 下的素材；仓库根目录的 README.md、README.zh-CN.md、README.en.md
 Output: 都通过时打印“过”，退出码 0；没过时逐条打印原因，退出码 1
 Pos: CI 的“页面检查”在改到 docs/assets/ 时逐个运行 docs/assets/source/*/check.py；本地运行 python3 -I docs/assets/source/generated/check.py
 """
@@ -59,7 +59,7 @@ def main():
                 errs.append(f"超过 5 MB：{os.path.relpath(os.path.join(dirpath, fn), ROOT)}")
     if total > MAX_TOTAL:
         errs.append(f"docs/assets 合计 {total / 1048576:.1f} MB，超过 15 MB")
-    for readme in ("README.md", "README.en.md"):
+    for readme in ("README.md", "README.zh-CN.md", "README.en.md"):
         text = read(os.path.join(ROOT, readme))
         refs = re.findall(r'(?:src|srcset|href)="(docs/assets/[^"#?]+)', text) + re.findall(r"\]\((docs/assets/[^)#?\s]+)", text)
         for ref in sorted(set(refs)):
