@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yonty-bot"
+dynamic = ["version"]
+description = "Bring your logged-in coding-agent CLI into IM as a team with a coordinator, project owners and background tasks."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [{name = "Yonty Bot contributors"}]
+keywords = [
+  "yonty-bot",
+  "ai-agent",
+  "coding-agent",
+  "chatbot",
+  "feishu",
+  "wecom",
+  "automation",
+  "cli",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Communications :: Chat",
+  "Topic :: Software Development",
+  "Topic :: System :: Systems Administration",
+]
+dependencies = []
+
+[project.scripts]
+yonty-bot = "scripts.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/DwDestiny/yonty-bot"
+Repository = "https://github.com/DwDestiny/yonty-bot"
+Issues = "https://github.com/DwDestiny/yonty-bot/issues"
+Documentation = "https://github.com/DwDestiny/yonty-bot/tree/main/docs"
+Changelog = "https://github.com/DwDestiny/yonty-bot/blob/main/CHANGELOG.md"
+
+[tool.setuptools.dynamic]
+version = {file = ["VERSION"]}
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app", "app.*", "scripts", "scripts.*"]
+namespaces = true
