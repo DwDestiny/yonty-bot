@@ -107,7 +107,7 @@ def size_message(over):
 class RepoDocsTest(unittest.TestCase):
     def test_linked_files_exist(self):
         for doc in [ROOT / 'README.md', ROOT / 'README.zh-CN.md', ROOT / 'README.en.md', ROOT / 'AGENTS.md', ROOT / 'app' / 'AGENTS.md',
-                    *(p for p in git_repo_files('docs') if p.parent == ROOT / 'docs' and p.suffix == '.md')]:
+                    *(p for p in git_repo_files('docs') if p.parent in (ROOT / 'docs', ROOT / 'docs' / 'archive') and p.suffix == '.md')]:
             text = doc.read_text(encoding='utf-8')
             for rel in re.findall(r'\]\(([^)#:]+)\)', text):
                 self.assertTrue((doc.parent / rel).exists(), f'{doc.name} 链接失效：{rel}')

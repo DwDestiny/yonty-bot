@@ -32,7 +32,7 @@
 
 ## [4.1.0] - 2026-12-05
 
-要你点头的事统一成一种“权限请求”，三个选项：允许一次、总是允许、拒绝。说明见 [docs/boundary.md](docs/boundary.md) 4.3。
+要你点头的事统一成一种“权限请求”，三个选项：允许一次、总是允许、拒绝。说明见 [docs/boundary.md](../boundary.md) 4.3。
 
 ### 新增
 - 权限请求（#114）：花钱、用你的名义对外（发版、推 main、发包、发帖、给别人发消息）、读私密或项目外的东西、不可逆的、改机器人配置、同事发起的，这几类发给你定，编号 pN。回 `/allow pN` 允许一次，`/always pN` 总是允许，`/deny pN` 拒绝。不在这几类里的，主控自己调，不再问你。
@@ -64,14 +64,14 @@
 
 ## [4.0.0] - 2026-12-05 **需要人工步骤**
 
-一直要做的事交给有名字的成员长期干，不再拆成一串互不认识的一次性任务。说明见 [docs/members.md](docs/members.md)。
+一直要做的事交给有名字的成员长期干，不再拆成一串互不认识的一次性任务。说明见 [docs/members.md](../members.md)。
 
 ### 新增
 - 成员：有名字的智能体，记它用哪个 Agent（Claude、agy、Pi、Devin、ZCode）、模型、思考档、负责哪条线、上级、权限和会话方式。主控和项目经理用 `tasks.py member` 建、改、退场；五个模板（探查、执行、评审、调研、协调）给默认值。
 - 线：项目里一个负责人从头做到尾的工作。版本线有做完的一天，常驻线一直做。派活写 `--line` 交给线上的成员，接着它的会话；写错线名会退回并列出开着的线。登记一个负责人的方案时，服务自动给负责人建成员、开版本线。
 - 触发器：定时和外部事件挂在成员身上（`tasks.py trigger`），每次选“接着”成员的会话或“新开”。
 - 成员权限：默认只到自己的项目；超出的私聊主人审批，主人回 `/approve mN` 或 `/reject mN`。已获批的成员给下级同等或更小的权限不用再批。换 Agent 后以前批的作废，审批单写明内容会发给哪家厂商。
-- 成员的 token 策略：Claude 成员缓存凉了但上下文小也接着上一段会话，线空闲快到缓存过期时服务趁热压一次；agy 成员续接同一段对话。数字可在 `tasks.agents.<名字>.token` 和成员上改，见 [docs/config.md](docs/config.md)。
+- 成员的 token 策略：Claude 成员缓存凉了但上下文小也接着上一段会话，线空闲快到缓存过期时服务趁热压一次；agy 成员续接同一段对话。数字可在 `tasks.agents.<名字>.token` 和成员上改，见 [docs/config.md](../config.md)。
 - 产品说明给智能体读：每个会话自带一页总览，其余用 `tasks.py docs 主题` 读。
 - 飞书任务多一个“成员”字段。
 
@@ -94,8 +94,8 @@
 ## [3.33.0] - 2026-12-04
 
 ### 新增
-- 接上 Pi：用便宜的第三方模型（OpenAI 兼容接口之类，按 token 付费）跑开发任务，也能做主控、项目经理。派活写 `--agent pi`，或主人发 `/model 主控 pi`。任务里整个 Pi 进程在服务的沙箱里跑；每次工具调用由服务的扩展交给实例护栏，出错按拦下；服务按调用号核对每一步都过了护栏，模型不对就停。配置写在 `tasks.agents.pi`，见 [docs/config.md](docs/config.md) 的“Pi 的边界”。
-- 接上 Devin：用主人自己登录的 Devin CLI 跑开发任务，也能做主控、项目经理。派活写 `--agent devin`，或主人发 `/model 主控 devin`。服务经 Devin 官方的 ACP 接口驱动它，每轮写一份自己的 Devin 配置：不导入主人的 Claude 配置和 MCP，每次工具调用先过实例护栏（Devin 的钩子出错是放行，服务这边兜住按拦下）。云端会话这一版不接。见 [docs/config.md](docs/config.md) 的“Devin 的边界”。
+- 接上 Pi：用便宜的第三方模型（OpenAI 兼容接口之类，按 token 付费）跑开发任务，也能做主控、项目经理。派活写 `--agent pi`，或主人发 `/model 主控 pi`。任务里整个 Pi 进程在服务的沙箱里跑；每次工具调用由服务的扩展交给实例护栏，出错按拦下；服务按调用号核对每一步都过了护栏，模型不对就停。配置写在 `tasks.agents.pi`，见 [docs/config.md](../config.md) 的“Pi 的边界”。
+- 接上 Devin：用主人自己登录的 Devin CLI 跑开发任务，也能做主控、项目经理。派活写 `--agent devin`，或主人发 `/model 主控 devin`。服务经 Devin 官方的 ACP 接口驱动它，每轮写一份自己的 Devin 配置：不导入主人的 Claude 配置和 MCP，每次工具调用先过实例护栏（Devin 的钩子出错是放行，服务这边兜住按拦下）。云端会话这一版不接。见 [docs/config.md](../config.md) 的“Devin 的边界”。
 - 两家都只在点名时用，仓库要在各自的 `repos` 里；验证没过、跑不完、护栏没管到、模型不对，都换 Claude 接手。
 
 ### 修复
@@ -115,7 +115,7 @@
 ## [3.31.0] - 2026-12-03
 
 ### 新增
-- 主控、项目经理能换成 agy：主人发 `/model 主控 agy`、`/model 项目经理 agy 模型 思考档`，换回发 `/model 主控 claude`。服务给每个会话在实例目录 `chat-ws/` 下建一个工作区，写进护栏钩子和守则（含常驻提示词）；每一步工具都要经过钩子，有一步没经过就停下，告诉主人怎么换回。换智能体开新会话。旁听一直用 Claude。见 [docs/usage.md](docs/usage.md) 第 15 节、[docs/config.md](docs/config.md) 的“agy 的边界”。
+- 主控、项目经理能换成 agy：主人发 `/model 主控 agy`、`/model 项目经理 agy 模型 思考档`，换回发 `/model 主控 claude`。服务给每个会话在实例目录 `chat-ws/` 下建一个工作区，写进护栏钩子和守则（含常驻提示词）；每一步工具都要经过钩子，有一步没经过就停下，告诉主人怎么换回。换智能体开新会话。旁听一直用 Claude。见 [docs/usage.md](../usage.md) 第 15 节、[docs/config.md](../config.md) 的“agy 的边界”。
 - 派活分开写开工基准和合并目标（#105）：`tasks.py dispatch --base 分支` 从这个分支切出来（远端没有就用本机的），`--target` 只管合并请求指向哪。
 - `/task info` 看全一个任务（#106）：仓库、工作树路径、从哪个分支切出、合并到哪；`/task` 详情带分支和卡在谁那儿，`/tasks` 每行带分支。
 - `/task diff 短名#N [文件]`（#107）：列出任务改了哪些文件和增删行数，含没提交的、新建的；后面写文件名看这个文件的 diff。私密路径和像凭据的文件不给看。
@@ -130,8 +130,8 @@
 ## [3.30.0] - 2026-12-03 · **升级会等任务跑完**
 
 ### 新增
-- 外部事件入口和“盯着的工作”（#90、#102）：配置 `webhook.listen` 和 `webhook.sources`、把密钥写进实例的 `state/webhook-secrets.json` 后，服务在 `/hook/<来源>` 收事件，按来源验签（hmac、GitHub、X 三种），去重、限大小，验过签的才算限流名额。主人让某个任务“盯着”一个来源（`tasks.py watch`），事件到了就按留言交给接这件事的任务，用它原来的权限接着办；事件本身是数据，不带任何权限。见 [docs/webhook.md](docs/webhook.md)。
-- 执行层可选 Antigravity CLI（agy，#84）：按官方条款只原样调用 `agy -p`、只用无头模式文档里的参数、用主人本机自己的登录，护栏走官方的工作区钩子；谁派的活都能交给它，定时运行不交。配置 `tasks.agents.agy`，见 [docs/config.md](docs/config.md)。
+- 外部事件入口和“盯着的工作”（#90、#102）：配置 `webhook.listen` 和 `webhook.sources`、把密钥写进实例的 `state/webhook-secrets.json` 后，服务在 `/hook/<来源>` 收事件，按来源验签（hmac、GitHub、X 三种），去重、限大小，验过签的才算限流名额。主人让某个任务“盯着”一个来源（`tasks.py watch`），事件到了就按留言交给接这件事的任务，用它原来的权限接着办；事件本身是数据，不带任何权限。见 [docs/webhook.md](../webhook.md)。
+- 执行层可选 Antigravity CLI（agy，#84）：按官方条款只原样调用 `agy -p`、只用无头模式文档里的参数、用主人本机自己的登录，护栏走官方的工作区钩子；谁派的活都能交给它，定时运行不交。配置 `tasks.agents.agy`，见 [docs/config.md](../config.md)。
 - `/usage`：各家智能体的剩余额度（#95）。
 - 常驻提示词（#103）：实例目录 `prompts/项目经理.md`、`prompts/角色/<角色>.md`、`prompts/项目/<短名>.md` 各写一份，开会话时由服务拼进守则主动带上，不靠智能体自己去读。主人用 `/persona` 改，智能体只读。
 - 换智能体、模型、思考档：主人发 `/model`，主控用 `tasks.py task --do 换模型`，分别换主控、项目经理和单个任务的；设置存在 `state/runtime.json`，重启不丢。换任务的智能体照派活时的边界查。主控、项目经理的对话轮暂时只能是 Claude（只换模型和思考档）：别家智能体的适配器要先证明护栏在对话目录里也生效，才开这一项。
@@ -265,7 +265,7 @@
 ## [3.22.0] - 2026-11-30
 
 ### 新增
-- 项目经理的工作流可以换成你自己的 skill。“一个版本一个负责人、任务书写已核实/边界/验收/交回、评审最多两轮”这套做法挪进了内置工作流“版本负责人”；在 `config.json` 的 `team.workflow` 写上你的 skill 路径，项目经理就照你的干，内置的那几条检查一起关掉。身份、权限、验证闸门这些 bot 本身的规矩不变。怎么写、怎么换见 [docs/workflow.md](docs/workflow.md)。
+- 项目经理的工作流可以换成你自己的 skill。“一个版本一个负责人、任务书写已核实/边界/验收/交回、评审最多两轮”这套做法挪进了内置工作流“版本负责人”；在 `config.json` 的 `team.workflow` 写上你的 skill 路径，项目经理就照你的干，内置的那几条检查一起关掉。身份、权限、验证闸门这些 bot 本身的规矩不变。怎么写、怎么换见 [docs/workflow.md](../workflow.md)。
 
 ### 变了什么
 - `roles/项目经理.md` 只留跟服务打交道的部分（标记怎么写、服务会退回什么），做法挪进 `workflows/版本负责人/SKILL.md`。不换工作流时，项目经理拿到的内容跟原来一样，只是分成了接口和工作流两段。
@@ -394,8 +394,8 @@
 ### 新增
 - `[撤方案] 项目短名 名称`：登记错了的方案可以撤掉。撤掉的方案不再占版本号，不挡新方案；方案里还有没完的任务时不让撤，先收掉。同名重新登记就恢复。
 - 失败、中断的任务也能取消；`/task` 这类命令遇到不存在的编号，回“没有这个任务”；你发 `短名#N 内容` 而编号不存在时，原话交给主控，不再吞掉。
-- 仓库有了 CI：专用机跑大部分测试和页面检查，GitHub 自带机器跑要起沙箱的测试，两边相加等于全量，一条不跳。说明见 [docs/ci.md](docs/ci.md)。
-- 文档：重写中英文 README（首屏图、三个特点、什么时候别用、费用和订阅），新增手动安装（[quickstart.md](docs/quickstart.md)）、日常使用（[usage.md](docs/usage.md)）、按现象排障（[troubleshooting.md](docs/troubleshooting.md)）和发版写法（[releasing.md](docs/releasing.md)）；新增协作指南、安全问题报告、行为准则和议题、合并请求模板。
+- 仓库有了 CI：专用机跑大部分测试和页面检查，GitHub 自带机器跑要起沙箱的测试，两边相加等于全量，一条不跳。说明见 [docs/ci.md](../ci.md)。
+- 文档：重写中英文 README（首屏图、三个特点、什么时候别用、费用和订阅），新增手动安装（[quickstart.md](../quickstart.md)）、日常使用（[usage.md](../usage.md)）、按现象排障（[troubleshooting.md](../troubleshooting.md)）和发版写法（[releasing.md](../releasing.md)）；新增协作指南、安全问题报告、行为准则和议题、合并请求模板。
 
 ### 变更
 - `scaffold.py` 先检查再写文件：配置缺项、新装时 `workdir` 不存在、启用企微却没有 npm，都报错退出，实例目录不动；没装 `claude` 或 `lark-cli` 不拦，生成完在末尾列出“还差几样”。守则是空的会按模板补回，服务原来用的 Python 不能用了会换成现在这个。
@@ -572,7 +572,7 @@
 
 ### 新增
 - 智能体适配层（`agents.py`）：任务可以用不同的智能体命令行来跑，目前有 Claude Code 和 ZCode。开工时选定，中途不换；不得不换时，前一个写压缩摘要，Claude 开新会话接手。
-- ZCode 默认不开，配了 `tasks.agents.zcode` 才用，见 [docs/tasks.md](docs/tasks.md)。
+- ZCode 默认不开，配了 `tasks.agents.zcode` 才用，见 [docs/tasks.md](../tasks.md)。
 
 ## [3.6.0] - 2026-11-24
 
@@ -648,7 +648,7 @@
 ## [3.0.0] - 2026-11-23
 
 ### 变更
-- 组织改成“主控 → 项目经理 → 开发”两层，见 [docs/architecture.md](docs/architecture.md) 1.1。主人的话都进主控，项目经理不再直接跟主人说话，去掉原来的 30 分钟粘住。
+- 组织改成“主控 → 项目经理 → 开发”两层，见 [docs/architecture.md](../architecture.md) 1.1。主人的话都进主控，项目经理不再直接跟主人说话，去掉原来的 30 分钟粘住。
 - 项目经理先登记方案再派活；小任务按文件并行；收口任务统一建合并请求。
 - 一条回复可以写多个 `[派活]`、多个 `[转交]`（备注可多行）；没办成的退回重写，不再悄悄丢。`[看板]`、`[交接]`、`[不回]` 等内部标记在所有出口统一拦下。
 - 额度统一写成“剩 21%，1 小时 48 分后刷新”。
@@ -691,7 +691,7 @@
 - 同事派的任务找主人：请求发到主人私聊，派活人的会话只收到一句“已转给主人”。
 - 请求、审批、定时任务的编号只增不减。
 - 起线程失败会放锁；原来悄悄截短的内容（给事的留言、档案、摘要、验证命令等）改成写明或不截。`tasks.walk_max` 默认 100 万。
-- 状态文件新增 `state/deliveries/seq.json` 等，详见 [docs/architecture.md](docs/architecture.md)。
+- 状态文件新增 `state/deliveries/seq.json` 等，详见 [docs/architecture.md](../architecture.md)。
 
 ### 修复
 - 主人答复会话的请求，只有主人自己私聊会话发的、在同一个私聊里答复才带主人身份。
@@ -708,7 +708,7 @@
 > 升级要求（人工步骤）。从 1.3.0 升上来 `/upgrade` 能直接升，代码、钩子、`claude-settings.json`、缺的角色模板由升级补上，状态目录自动迁移（旧收件箱条目按位置编号 i1、i2…；1.3.0 建的老任务照旧回报给原聊天的主控）。`/upgrade` 做不了的有这几步：
 > 1. 2.0.0 的 `/upgrade` 不碰 `rules.md`（2.0.1 起自动合并）。要用主控的新写法，在终端跑 `python3 scripts/scaffold.py <实例> --rules`，或把 `app/rules/base.md` 新增的“分流和转交（2.0）”一节手工并进去。
 > 2. 看门狗定时器只生成不启用。在终端跑：`ln -sf <实例>/<服务名>-yb-watchdog.service <实例>/<服务名>-yb-watchdog.timer ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now <服务名>-yb-watchdog.timer`。
-> 3. 要用设备和不可逆闸门时，在 `config.json` 写 `devices`、`irreversible`，见 [docs/config.md](docs/config.md)。
+> 3. 要用设备和不可逆闸门时，在 `config.json` 写 `devices`、`irreversible`，见 [docs/config.md](../config.md)。
 > 4. 带读范围的定时任务，机器上要有 bwrap：`apt install bubblewrap`。没有它，定时任务按失败交回，不降级。
 >
 > 这四步写在 `docs/guide.md`，没进 `UPGRADE.json` 的 `notes`（`UPGRADE.json` 3.1.0 才出现）。
@@ -786,4 +786,4 @@
 
 ---
 
-1.0.0 以前（feishu-claude-bot skill 时期，1.0.0 到 3.2.2）的记录不在本页，见 [docs/guide.md](docs/guide.md) 变更记录末尾。
+1.0.0 以前（feishu-claude-bot skill 时期，1.0.0 到 3.2.2）的记录不在本页，见 [docs/guide.md](../guide.md) 变更记录末尾。
