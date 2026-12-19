@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 6.5.0 · 2026-12-20 · MIT · English is now the default in [README.md](README.md) · [简体中文](README.zh-CN.md)
+> 6.6.0 · 2026-12-20 · MIT · English is now the default in [README.md](README.md) · [简体中文](README.zh-CN.md)
 
 **This file is kept for compatibility with old links.** The full English-first homepage, screenshots, comparison table and installation paths moved to [README.md](README.md). The Chinese homepage is [README.zh-CN.md](README.zh-CN.md).
 
@@ -17,7 +17,7 @@
 - **Verify-Gate:** when a task says it is done, the service re-runs the verify command, sends failures back to the same worker (twice by default), and reports PASS or BLOCKED.
 - **Bring ANY coding agent:** Claude Code, Antigravity (agy), Devin, Pi and ZCode share one adapter layer and the same in-process, fail-closed guard chain.
 - **Dual-gear personality and sub-2s warm replies:** daily playful `tsundere` voice, battle face on failures or approvals, warm process reuse and in-process cached guards.
-- **30-second local demo and 1-line install:** `python3 scripts/demo.py --auto --fast` needs no credentials or network; install paths include `bash install.sh`, `python3 scripts/setup.py`, `pip install -e .` and `docker compose up`.
+- **30-second local demo and 1-line install:** [`python3 scripts/demo.py --auto --fast`](scripts/demo.py) needs no credentials or network; install paths include [`bash install.sh`](install.sh), [`python3 scripts/setup.py`](scripts/setup.py), [`pip install -e .`](pyproject.toml) and [`docker compose -f docker/docker-compose.yml up`](docker/docker-compose.yml). The unified CLI entry is [scripts/cli.py](scripts/cli.py) (`yonty-bot version|demo|doctor|setup|help`).
 
 <p align="center">
 <img src="docs/assets/demo/demo.en.gif" alt="13-keyframe animated walkthrough: streaming coordinator reply with the tsundere/battle-face switch, a background worker says done, the service re-runs the verify command, a failed test is sent back for rework, PASS returns and a draft pull request is ready." width="100%">

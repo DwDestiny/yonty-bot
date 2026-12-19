@@ -2,7 +2,7 @@
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
 
-> 6.5.0 · 2026-12-20 · MIT · [English](README.md) | **简体中文**
+> 6.6.0 · 2026-12-20 · MIT · [English](README.md) | **简体中文**
 
 **在飞书、企业微信群里给编程智能体派活。** 主控只协调，每个项目有一个主负责人成员，一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。支持 Claude Code、Antigravity（agy）、Devin 等。
 
@@ -22,7 +22,7 @@
 1. **复跑验证闸门：说做完，不算数。** 派活时写下的验证命令，任务说做完后由服务自己再跑一遍。没过就带着失败输出退回同一个负责人返工，默认最多 2 次；还是没过就换更强的模型，不能换就 BLOCKED 交回。看结论，不看口头汇报。
 2. **任意编程智能体都能接。** Claude Code、Antigravity（agy）、Devin、Pi、ZCode 共用同一层适配器，每家的进程内失败关闭护栏和沙箱边界一致；加一家只加适配器，不加新流程。
 3. **双档傲娇/战斗脸 + 亚 2 秒热响应。** 默认 `tsundere` 日常轻度傲娇护短，遇到故障、审批、边界拒绝或对方着急自动切战斗脸。主人私聊 agy ACP 复用常驻进程，内置护栏进程内缓存执行（约 281ms 降到 6.9ms），飞书共享网关首块合卡低延迟推流。
-4. **30 秒零配置本机演示 + 一行安装。** `python3 scripts/demo.py --auto --fast` 用临时实例驱动真实路由、任务记录、审批闸门和复跑验证，不需要凭据、网络、API Key，退出自动清理；装的时候可以用 `bash install.sh`，或者既有的 `python3 scripts/setup.py`、`pip install -e .`、`docker compose up`。
+4. **30 秒零配置本机演示 + 一行安装。** [`python3 scripts/demo.py --auto --fast`](scripts/demo.py) 用临时实例驱动真实路由、任务记录、审批闸门和复跑验证，不需要凭据、网络、API Key，退出自动清理；装的时候可以用 [`bash install.sh`](install.sh)，或者既有的 [`python3 scripts/setup.py`](scripts/setup.py)、[`pip install -e .`](pyproject.toml)、[`docker compose -f docker/docker-compose.yml up`](docker/docker-compose.yml)。
 
 ## 演示动画
 
@@ -144,12 +144,12 @@ python3 scripts/demo.py --auto --fast   # 非交互，适合自动化检查
 
 | 方式 | 命令 | 适合 |
 |---|---|---|
-| 命令行上手向导（既有） | `python3 scripts/setup.py` | 检测智能体、校验飞书/企业微信凭据、生成实例 |
-| 一行安装 | `bash install.sh` | 新 Linux 服务器；装好服务并打印第一句话 |
-| 可编辑 Python 包 | `pip install -e .` | 贡献代码和本地开发 |
-| 容器 | `docker compose up` | 可复现的自托管部署 |
+| 命令行上手向导（既有） | [`python3 scripts/setup.py`](scripts/setup.py) | 检测智能体、校验飞书/企业微信凭据、生成实例 |
+| 一行安装 | [`bash install.sh`](install.sh) | 新 Linux 服务器；检查依赖、克隆/更新仓库后进入上手向导 |
+| 可编辑 Python 包 | [`pip install -e .`](pyproject.toml) | 贡献代码和本地开发 |
+| 容器 | [`docker compose -f docker/docker-compose.yml up`](docker/docker-compose.yml) | 可复现的自托管部署 |
 
-`install.sh`、`pyproject.toml`、`docker/` 和 `scripts/cli.py` 由同一波安装包提供；还没落到你的检出时，先用 `python3 scripts/setup.py` 或演示脚本。
+统一命令行入口是 [scripts/cli.py](scripts/cli.py)（`yonty-bot version|demo|doctor|setup|help`）；[pyproject.toml](pyproject.toml) 打包 `app/` 及全部运行时资源，容器配置在 [docker/](docker/)。`python3 -m pip install -e .` 后可运行 `yonty-bot doctor [--lang en|zh]` 只读体检本机 Python、git、Node.js 和智能体 CLI，也可用 `yonty-bot --help` 看全部命令；检出里不装也能直接 `python3 scripts/cli.py <子命令>`。
 
 要用你自己的 Claude 订阅。装之前先看[什么时候别用](#什么时候别用)、[费用和订阅](#费用和订阅)、[安全边界](#安全边界)。
 
