@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""yonty-bot 统一命令行入口：分发 version、demo、setup、doctor、help。
+
+Input:  命令行参数、仓库 VERSION 文件、本机 PATH 里的 python3/git/node 与编程智能体 CLI
+Output: 版本号、帮助、中英体检结论；demo/setup 转发 scripts/ 下脚本的输出和退出码
+Pos:    pyproject.toml 的 console script `yonty-bot = scripts.cli:main`；scripts/ 下的统一入口，
+        只做分发和只读体检，不导入实例运行态、不写配置、不打印路径或凭据
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MIN_PYTHON = (3, 9)
+MIN_NODE_MAJOR = 18
+AGENT_CLIS = ("claude", "agy", "codex", "devin", "pi", "zcode")
+
+
+def _read_version():
+    version_file = ROOT / "VERSION"
+    if version_file.is_file():
+        return version_file.read_text(encoding="utf-8").strip()
+    try:
+        from importlib.metadata import version
+        return version("yonty-bot")
+    except Exception:
+        return "unknown"
+
+
+def _script(name):
+    """优先仓库脚本目录；把包装成可安装包时也认包内同目录脚本。"""
+    candidate = ROOT / "scripts" / name
+    if candidate.is_file():
+        return candidate
+    beside = Path(__file__).resolve().with_name(name)
+    return beside if beside.is_file() else candidate
+
+
+def _help(lang="zh"):
+    version = _read_version()
+    if lang == "en":
+        return f"""yonty-bot {version} - unified command line entry
+
+Usage: yonty-bot <command> [options]
+
+Commands:
+  version              Print "yonty-bot <VERSION>"
+  demo [args...]       Run the 30-second interactive demo (scripts/demo.py)
+  setup [args...]      Run the interactive setup wizard (scripts/setup.py)
+  doctor [--lang en|zh] Check Python, git, Node.js and coding-agent CLIs
+  help [command]       Show this help
+
+Quickest start:
+  git clone https://github.com/DwDestiny/yonty-bot.git && cd yonty-bot
+  ./install.sh --demo          # clone/update, then try the demo
+  ./install.sh                 # clone/update, then run the setup wizard
+  python3 scripts/setup.py     # or run the wizard directly in a checkout
+  python3 -m pip install -e .  # optional: install the yonty-bot command
+"""
+    return f"""yonty-bot {version} - 统一命令行入口
+
+用法：yonty-bot <子命令> [参数]
+
+子命令：
+  version              打印 "yonty-bot <VERSION>"
+  demo [参数...]       运行 30 秒交互演示（scripts/demo.py）
+  setup [参数...]      运行交互上手向导（scripts/setup.py）
+  doctor [--lang en|zh] 检查本机 Python、git、Node.js 和编程智能体 CLI
+  help [子命令]        显示本帮助
+
+最快上手：
+  git clone https://github.com/DwDestiny/yonty-bot.git && cd yonty-bot
+  ./install.sh --demo          # 克隆/更新后直接跑演示
+  ./install.sh                 # 克隆/更新后进入上手向导
+  python3 scripts/setup.py     # 也可以直接在检出目录里跑向导
+  python3 -m pip install -e .  # 可选：安装 yonty-bot 命令
+"""
+
+
+def _lang_arg(args, default="zh"):
+    """从参数里取 --lang en|zh，其余参数原样返回；语言非法时返回错误信息。"""
+    lang = default
+    rest = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--lang":
+            if i + 1 >= len(args):
+                return None, None, "--lang needs en or zh"
+            lang = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--lang="):
+            lang = arg.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    if lang not in ("zh", "en"):
+        return None, None, f"unsupported language: {lang} (use en or zh)"
+    return lang, rest, None
+
+
+def _which(name):
+    """只在 PATH 的绝对路径项里查找可执行文件，返回 realpath 解析后的绝对真实路径；否则算未安装。"""
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        candidate = os.path.join(entry, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return os.path.realpath(candidate)
+    return ""
+
+
+def _safe_version(argv):
+    """只留下版本号形状的抬头，避免把本机路径或配置内容带进体检输出。"""
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    lines = (result.stdout or result.stderr or "").strip().splitlines()
+    if not lines:
+        return ""
+    match = re.search(r"\bv?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z._-]+)?\b", lines[0])
+    return match.group(0) if match else ""
+
+
+def _doctor(lang):
+    zh = lang == "zh"
+    out = []
+    warnings = 0
+    out.append("yonty-bot doctor")
+    out.append("")
+
+    py_have = ".".join(str(x) for x in sys.version_info[:3])
+    if sys.version_info >= MIN_PYTHON:
+        out.append(("Python: OK {have} (>= {need})" if not zh else "Python：正常 {have}（要求 >= {need}）").format(
+            have=py_have, need=".".join(str(x) for x in MIN_PYTHON)))
+    else:
+        warnings += 1
+        out.append(("Python: {have} is older than {need} (install Python {need}+)" if not zh
+                    else "Python：{have} 低于 {need}（请安装 Python {need} 或更新）").format(
+            have=py_have, need=".".join(str(x) for x in MIN_PYTHON)))
+        if zh:
+            out.append("  macOS: brew install python；Ubuntu/Debian: sudo apt update && sudo apt install python3 python3-venv")
+        else:
+            out.append("  macOS: brew install python; Ubuntu/Debian: sudo apt update && sudo apt install python3 python3-venv")
+
+    git_bin = _which("git")
+    if git_bin:
+        git_ver = _safe_version([git_bin, "--version"])
+        out.append((f"git: OK {git_ver}".rstrip() if not zh else f"git：正常 {git_ver}".rstrip()))
+    else:
+        warnings += 1
+        out.append("git: missing" if not zh else "git：未安装")
+        if zh:
+            out.append("  macOS: brew install git；Ubuntu/Debian: sudo apt update && sudo apt install git")
+        else:
+            out.append("  macOS: brew install git; Ubuntu/Debian: sudo apt update && sudo apt install git")
+
+    node_bin = _which("node")
+    node_ver = ""
+    node_major = 0
+    if node_bin:
+        raw = _safe_version([node_bin, "--version"])
+        node_ver = raw
+        digits = re.match(r"v?(\d+)", raw)
+        node_major = int(digits.group(1)) if digits else 0
+    if not node_bin:
+        out.append(("Node.js: missing (optional; needed for the Feishu/WeCom shared gateway)" if not zh
+                    else "Node.js：未安装（可选；飞书/企微共享网关需要）"))
+    elif node_major and node_major < MIN_NODE_MAJOR:
+        warnings += 1
+        out.append((f"Node.js: {node_ver} is older than {MIN_NODE_MAJOR} (optional)" if not zh
+                    else f"Node.js：{node_ver} 低于 {MIN_NODE_MAJOR}（可选）"))
+    else:
+        out.append((f"Node.js: OK {node_ver} (optional)" if not zh
+                    else f"Node.js：正常 {node_ver}（可选）").rstrip())
+
+    out.append("")
+    out.append("Coding-agent CLIs:" if not zh else "编程智能体 CLI：")
+    for name in AGENT_CLIS:
+        # 只查 PATH 里有没有，不替主人启动这些智能体 CLI（登录态和会话由主人自己管）。
+        if not _which(name):
+            out.append(f"  {name}: missing" if not zh else f"  {name}：未安装")
+            continue
+        out.append(f"  {name}: installed" if not zh else f"  {name}：已安装")
+
+    out.append("")
+    if warnings:
+        out.append((f"Summary: {warnings} item(s) need attention." if not zh
+                    else f"结论：有 {warnings} 项需要注意。"))
+    elif zh:
+        out.append("结论：基础环境可用。")
+    else:
+        out.append("Summary: the basic environment is ready.")
+    return "\n".join(out)
+
+
+def _forward(script_name, args, label):
+    script = _script(script_name)
+    if not script.is_file():
+        print(f"{label}: scripts/{script_name} not found / 找不到 scripts/{script_name}", file=sys.stderr)
+        print("Run `yonty-bot setup` for the setup wizard, or clone the full repository first.", file=sys.stderr)
+        print("先运行 `yonty-bot setup` 进入上手向导，或确认仓库是完整检出。", file=sys.stderr)
+        return 1
+    try:
+        result = subprocess.run([sys.executable, str(script), *args], cwd=str(ROOT))
+    except OSError as exc:
+        print(f"{label}: could not start {script.name}: {exc}", file=sys.stderr)
+        return 1
+    return result.returncode
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help", "help"):
+        lang, _rest, err = _lang_arg(args[1:] if args and args[0] not in ("-h", "--help") else args)
+        if err:
+            print(f"yonty-bot: {err}", file=sys.stderr)
+            return 2
+        print(_help(lang or "zh"), end="")
+        return 0
+
+    command, rest = args[0], args[1:]
+    if command == "version":
+        print(f"yonty-bot {_read_version()}")
+        return 0
+    if command == "demo":
+        return _forward("demo.py", rest, "demo")
+    if command == "setup":
+        return _forward("setup.py", rest, "setup")
+    if command == "doctor":
+        lang, doctor_rest, err = _lang_arg(rest)
+        if err:
+            print(f"yonty-bot doctor: {err}", file=sys.stderr)
+            return 2
+        if doctor_rest:
+            print(f"yonty-bot doctor: unexpected argument: {doctor_rest[0]}", file=sys.stderr)
+            return 2
+        print(_doctor(lang))
+        return 0
+
+    print(f"yonty-bot: unknown command: {command}", file=sys.stderr)
+    print("Run `yonty-bot --help` for available commands.", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
