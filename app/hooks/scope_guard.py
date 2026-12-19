@@ -1123,6 +1123,19 @@ def _command_local_cwds(words, bases, home, st=None):
             elif x.startswith("--chdir="): move(x.split("=", 1)[1])
             elif x.startswith("-C") and len(x) > 2: move(x[2:])
     return _uniq_paths(out)
+_CHAT_WS_PROTECTED = frozenset((".agents", ".gemini", ".devin", ".pi", ".zcode", ".claude",
+                                "hooks", "state", "logs", "project-secrets", "releases", "current",
+                                "config.json", "claude-settings.json"))
+
+def _chat_ws_protected(ri, p):
+    """<inst>/chat-ws/ 是 agy 会话的工作区：普通工作文件放行，智能体配置/钩子隐藏目录和实例受保护名字仍拦。"""
+    root = os.path.join(ri, "chat-ws")
+    if p == root: return True
+    if not p.startswith(root + os.sep): return False
+    for part in p[len(root) + 1:].split(os.sep):
+        if part in _CHAT_WS_PROTECTED or part == ".env" or part.startswith(".env."): return True
+    return False
+
 def _instance_core_protected(ri, p):
     for name in ("hooks", "state", "logs", "project-secrets", "releases", "current"):
         d = os.path.join(ri, name)
@@ -1130,11 +1143,12 @@ def _instance_core_protected(ri, p):
     for name in ("config.json", "claude-settings.json"):
         if p == os.path.join(ri, name): return True
     b = os.path.basename(p)
-    return b == ".env" or b.startswith(".env.")
+    if b == ".env" or b.startswith(".env."): return True
+    return _chat_ws_protected(ri, p)
 
 
 def _protected_write_hit(hits, p):
-    """Bash 写/删/改落到实例受保护路径或工作流 skill 根：实例目录除 _tmp、主人私聊守则、工作区外的路径
+    """Bash 写/删/改落到实例受保护路径或工作流 skill 根：实例目录除 _tmp、主人私聊守则、工作区、chat-ws/ 普通工作文件外的路径
     （含 hooks/、claude-settings.json、config.json、state/）一律拦；工作流 skill 根一律拦。"""
     inst = hits.get("_instance_root") or ""
     if not inst or not p: return
@@ -1144,6 +1158,8 @@ def _protected_write_hit(hits, p):
     if p == ri or p.startswith(ri.rstrip(os.sep) + os.sep):
         scratch_dir = os.path.join(ri, "_tmp")
         if p == scratch_dir or p.startswith(scratch_dir + os.sep): return
+        chat_dir = os.path.join(ri, "chat-ws")
+        if p.startswith(chat_dir + os.sep) and not _chat_ws_protected(ri, p): return
         rules = cfg.get("rules_file", "rules.md")
         if not isinstance(rules, str) or not rules.strip(): rules = "rules.md"
         rp = os.path.expanduser(rules)
@@ -3486,11 +3502,13 @@ def shell_read_boundary_on():
     return bool(sc.get("member") and (sc.get("enforce_read") or sc.get("profile") == "scoped"))
 
 def _instance_write_allowed(p, inst, cfg, private_owner=False):
-    """结构化写实例目录里放行的：_tmp/（所有身份）、主人私聊的守则文件、项目工作区（workdir 在实例内时）。"""
+    """结构化写实例目录里放行的：_tmp/（所有身份）、chat-ws/ 普通工作文件、主人私聊的守则文件、项目工作区（workdir 在实例内时）。"""
     if not inst: return False
     ri, q = _real(inst), _real(str(p or ""))
     scratch_dir = os.path.join(ri, "_tmp")
     if q == scratch_dir or q.startswith(scratch_dir + os.sep): return True
+    chat_dir = os.path.join(ri, "chat-ws")
+    if q.startswith(chat_dir + os.sep) and not _chat_ws_protected(ri, q): return True
     if private_owner:
         rules = cfg.get("rules_file", "rules.md") if isinstance(cfg, dict) else "rules.md"
         if not isinstance(rules, str) or not rules.strip(): rules = "rules.md"

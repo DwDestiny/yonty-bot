@@ -1994,6 +1994,21 @@ def workflow_skill_roots(cfg, inst):
     return out
 
 
+_CHAT_WS_PROTECTED = frozenset((".agents", ".gemini", ".devin", ".pi", ".zcode", ".claude",
+                                "hooks", "state", "logs", "project-secrets", "releases", "current",
+                                "config.json", "claude-settings.json"))
+
+
+def _chat_ws_protected(ri, p):
+    """<inst>/chat-ws/ 是 agy 会话的工作区：普通工作文件放行，智能体配置/钩子隐藏目录和实例受保护名字仍拦。"""
+    root = os.path.join(ri, "chat-ws")
+    if p == root: return True
+    if not p.startswith(root + os.sep): return False
+    for part in p[len(root) + 1:].split(os.sep):
+        if part in _CHAT_WS_PROTECTED or part == ".env" or part.startswith(".env."): return True
+    return False
+
+
 def _instance_core_protected(ri, p):
     """实例根下即使落在工作区里也绝不能当工作区放行的受保护路径：hooks/、state/、logs/、config.json、claude-settings.json、.env* 等。"""
     for name in ("hooks", "state", "logs", "project-secrets", "releases", "current"):
@@ -2002,11 +2017,12 @@ def _instance_core_protected(ri, p):
     for name in ("config.json", "claude-settings.json"):
         if p == os.path.join(ri, name): return True
     b = os.path.basename(p)
-    return b == ".env" or b.startswith(".env.")
+    if b == ".env" or b.startswith(".env."): return True
+    return _chat_ws_protected(ri, p)
 
 
 def instance_write_forbidden(target, inst, cfg, private_owner=False):
-    """真实路径 target 写进实例受保护范围的原因码："instance"（实例目录里除 _tmp、主人私聊守则、工作区外的路径，
+    """真实路径 target 写进实例受保护范围的原因码："instance"（实例目录里除 _tmp、主人私聊守则、工作区、chat-ws/ 普通工作文件外的路径，
     含 hooks/、claude-settings.json、config.json、state/）、"workflow"（已登记的工作流 skill 根）；能写返回空串。"""
     if not inst or not target: return ""
     cfg = cfg if isinstance(cfg, dict) else {}
@@ -2015,6 +2031,8 @@ def instance_write_forbidden(target, inst, cfg, private_owner=False):
     if p == ri or p.startswith(ri.rstrip(os.sep) + os.sep):
         tmp = os.path.join(ri, "_tmp")
         if p == tmp or p.startswith(tmp + os.sep): return ""
+        chat_dir = os.path.join(ri, "chat-ws")
+        if p.startswith(chat_dir + os.sep) and not _chat_ws_protected(ri, p): return ""
         rules = cfg.get("rules_file", "rules.md")
         if not isinstance(rules, str) or not rules.strip(): rules = "rules.md"
         rp = os.path.expanduser(rules)

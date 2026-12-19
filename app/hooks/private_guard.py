@@ -56,6 +56,8 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             sys.exit(0)
         scratch_dir = os.path.join(ri, "_tmp")
         in_tmp = fp == scratch_dir or fp.startswith(scratch_dir + os.sep)
+        chat_dir = os.path.join(ri, "chat-ws")
+        in_chat = fp.startswith(chat_dir + os.sep) and not wfpath._chat_ws_protected(ri, fp)
         wd = full.get("workdir")
         in_wd = False
         if isinstance(wd, str) and wd.strip():
@@ -64,7 +66,7 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             # 不能豁免实例受保护路径
             in_wd = (wp != ri and wp.startswith(ri.rstrip(os.sep) + os.sep) and (fp == wp or fp.startswith(wp + os.sep))
                      and not wfpath._instance_core_protected(ri, fp))
-        if not in_tmp and not in_wd:
+        if not in_tmp and not in_chat and not in_wd:
             sys.stderr.write(T('机器人红线：实例目录里只有守则能改，而且只在主人私聊里。代码、钩子、配置要主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)
 
