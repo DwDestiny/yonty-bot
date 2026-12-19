@@ -54,8 +54,8 @@ if inst and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         rules = os.path.realpath(os.path.join(inst, full.get("rules_file", "rules.md")))
         if fp == rules and PRIVATE:
             sys.exit(0)
-        tmp = os.path.join(ri, "_tmp")
-        in_tmp = fp == tmp or fp.startswith(tmp + os.sep)
+        scratch_dir = os.path.join(ri, "_tmp")
+        in_tmp = fp == scratch_dir or fp.startswith(scratch_dir + os.sep)
         wd = full.get("workdir")
         in_wd = False
         if isinstance(wd, str) and wd.strip():

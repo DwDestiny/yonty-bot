@@ -1142,8 +1142,8 @@ def _protected_write_hit(hits, p):
     cfg = cfg if isinstance(cfg, dict) else {}
     ri = _real(inst)
     if p == ri or p.startswith(ri.rstrip(os.sep) + os.sep):
-        tmp = os.path.join(ri, "_tmp")
-        if p == tmp or p.startswith(tmp + os.sep): return
+        scratch_dir = os.path.join(ri, "_tmp")
+        if p == scratch_dir or p.startswith(scratch_dir + os.sep): return
         rules = cfg.get("rules_file", "rules.md")
         if not isinstance(rules, str) or not rules.strip(): rules = "rules.md"
         rp = os.path.expanduser(rules)
@@ -3489,8 +3489,8 @@ def _instance_write_allowed(p, inst, cfg, private_owner=False):
     """结构化写实例目录里放行的：_tmp/（所有身份）、主人私聊的守则文件、项目工作区（workdir 在实例内时）。"""
     if not inst: return False
     ri, q = _real(inst), _real(str(p or ""))
-    tmp = os.path.join(ri, "_tmp")
-    if q == tmp or q.startswith(tmp + os.sep): return True
+    scratch_dir = os.path.join(ri, "_tmp")
+    if q == scratch_dir or q.startswith(scratch_dir + os.sep): return True
     if private_owner:
         rules = cfg.get("rules_file", "rules.md") if isinstance(cfg, dict) else "rules.md"
         if not isinstance(rules, str) or not rules.strip(): rules = "rules.md"
