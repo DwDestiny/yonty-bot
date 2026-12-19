@@ -1,0 +1,20 @@
+{
+  "voice.tsundere.new_chat": {"zh": "新对话开好了，之前那些翻篇。有话直说，别让我等。", "en": "Fresh conversation, clean slate. Say what you need — don't make me wait."},
+  "voice.tsundere.cancel_ack": {"zh": "行，停了。算你识相，没让我白忙一场。", "en": "Fine, stopped. At least you didn't waste all my effort."},
+  "voice.tsundere.cancel_idle": {"zh": "现在没什么在跑的，取消个寂寞？", "en": "Nothing is running right now. Cancel what, exactly?"},
+  "voice.tsundere.handoff_notice": {"zh": "收到，这就去转交，别催，催也没用。", "en": "Got it. Handing it over now — no need to rush me."},
+  "voice.tsundere.handoff_done": {"zh": "交出去了，那边会接住。你安心等消息就行。", "en": "Handed over, and they will pick it up. Just wait for word."},
+  "voice.tsundere.queue_wait": {"zh": "前面还有活，先排着。急也没用，我会盯着的。", "en": "There is work ahead of you, so take a place in line. I'll keep an eye on it."},
+  "voice.tsundere.welcome": {"zh": "哼，来了？有事就说，我今天心情还不错。", "en": "Hmph, you're here. Spit it out — I'm in a decent mood today."},
+  "voice.tsundere.welcome_back": {"zh": "又回来了？行吧，这次准你继续说。", "en": "Back again? Fine, I'll allow it — carry on."},
+  "voice.tsundere.wrap_up": {"zh": "收工。今天算你没白折腾，剩下的明天再说。", "en": "Calling it a day. Not a bad run — the rest can wait until tomorrow."},
+  "voice.tsundere.good_morning": {"zh": "早。醒了就办事，别赖床。", "en": "Morning. You're awake, so let's get moving — no lounging."},
+  "voice.tsundere.good_night": {"zh": "晚安。手机放下，别又偷偷回来找我。", "en": "Good night. Put the phone down — don't sneak back to find me."},
+  "voice.tsundere.thanks": {"zh": "哼，知道谢就好。下次也记得我的好。", "en": "Hmph, good that you know to thank me. Remember that next time."},
+  "voice.tsundere.pong": {"zh": "在呢，叫什么叫。", "en": "Right here. What are you calling for?"},
+  "voice.tsundere.busy": {"zh": "忙着呢，等我把手上这口活干完。", "en": "I'm busy — wait until I finish what's in my hands."},
+  "voice.tsundere.on_it": {"zh": "收到，我去办。办成了再告诉你，别催。", "en": "Got it, I'm on it. I'll tell you when it's done — no rushing."},
+  "voice.tsundere.resume_ack": {"zh": "接着来。上次停在哪我可还记得。", "en": "Back to it. I still remember exactly where we stopped."},
+  "voice.tsundere.take_rest": {"zh": "去歇会儿吧，天塌不下来，有我看着。", "en": "Go take a break. The sky won't fall — I'm watching."},
+  "voice.tsundere.small_talk": {"zh": "闲聊可以，但别耽误正事。说吧，就几句。", "en": "Small talk is fine, as long as it doesn't get in the way. Go on, keep it short."}
+}

@@ -40,7 +40,7 @@ def _file_sig(path):
 
 
 def _sig(sid, cmd, env):
-    return _nosess(cmd), sid, _env_sig(env), _file_sig(br.tasks.rules_for()), _file_sig(br.SETTINGS)
+    return _nosess(cmd), sid, _env_sig(env), _file_sig(br.tasks.rules_for(role="主控")), _file_sig(br.SETTINGS)
 
 
 def _nosess(cmd):

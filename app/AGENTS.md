@@ -70,6 +70,7 @@
 | `sysreq.py` | 安装和升级前的系统前提检查 |
 | `team.py` | 方案、看板、停工和派活闸门 |
 | `tr.py` | 人可见文案按实例语言翻译 |
+| `voice.py` | 风格化日常互动文案层（白名单、实例自定义提示词） |
 | `tz.py` | 实例时区入口 |
 | `updates.py` | 查装更新、新版提醒、补丁自动升 |
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |
@@ -84,7 +85,7 @@
 | `channels/` | 渠道表、中立模型、能力表、渠道对象、假 IM 和传输；`feishu_gateway/` 共享网关源码和测试 |
 | `platforms/` | 代码平台表、中立模型、能力表、GitHub / Codeup 适配器、webhook 验签和云端克隆 |
 | `docs-agent/` | 给智能体读的说明和主题篇；`en/` 英文版；`recipes/` 菜谱 |
-| `texts/` | 按模块的 JSON 中英词表，i18n 合并进 TEXT，键重报错 |
+| `texts/` | 按模块的 JSON 中英词表，i18n 合并进 TEXT，键重报错；`voice_styles.json` 是日常互动风格模板池 |
 | `hooks/` | 护栏钩子，见下表 |
 | `roles/` | 角色模板（不含项目经理）；`en/` 英文版 |
 | `rules/` | 守则模板；`en/` 英文版 |

@@ -1,4 +1,4 @@
-"""规则文件的拼法和字节核对，只有这一处。主控聊天按 准则 → 总览 → 守则（开头和第一节不动，硬规矩的节紧随其后）→ 常驻提示词；
+"""规则文件的拼法和字节核对，只有这一处。主控聊天按 准则 → 人设基调锚点（voice-anchor，单行、最长 160 字符）→ 总览 → 守则（开头和第一节不动，硬规矩的节紧随其后）→ 常驻提示词；
 成员和任务按 准则 → 守则里的共享节 → 成员档案 → 常驻提示词 → skill 清单。每家智能体拿到多大的文件、硬规矩到哪一字节、装不装得下，也只在这里算。
 实例守则（rules.md）按模板渲染成哪一种语言也只在这里（render_rules）：scripts/scaffold.py 写守则、服务在实例换语言后换守则，用的是同一个写法。
 
@@ -67,11 +67,37 @@ def hard_first(rules):
     return "".join(t.rstrip("\n") + ("\n" if i == len(ordered) - 1 else "\n\n") for i, (_, t) in enumerate(ordered))
 
 
+VOICE_ANCHOR_MAX = 160   # 规则里单行注释锚点的最长字符数：防止多塞一大段把首屏撑大
+VOICE_ANCHOR_RE = re.compile(r"^[ \t]*<!--[ \t]*voice-anchor[ \t]*[:：][ \t]*(.*?)[ \t]*-->[ \t]*\r?(?:\n|$)", re.M)   # 单行注释锚点；整行认，跨行的不算
+
+
+def voice_anchor(rules):
+    """规则文本里第一条单行注释锚点 <!-- voice-anchor: ... --> 的内容（去掉首尾空白，最长 160 字符）；
+    没有、空的、跨行的都不算（空串），多了只认第一条。"""
+    m = VOICE_ANCHOR_RE.search(rules or "")
+    return m.group(1).strip()[:VOICE_ANCHOR_MAX] if m else ""
+
+
+extract_voice_anchor = voice_anchor   # 兼容别名：按名字取锚点的调用方用哪个都认
+
+
+def _without_voice_anchor(rules):
+    """去掉规则里的 voice-anchor 注释行（置顶以后不在原文里重复出现）。"""
+    return VOICE_ANCHOR_RE.sub("", rules or "")
+
+
 def join_chat(charter, overview, rules, parts=()):
     """准则和总览放最前面：守则长，规则文件超过上限会截断后面的，截掉的该是主人自己加的那部分，不是准则。
+    守则的 voice-anchor 单行注释置顶到准则之后、总览和硬规矩之前（原文里不再重复），让首屏先抓住人设基调；
     守则的开头和第一节不动，硬规矩的节紧随其后（hard_first），常驻提示词排在守则后面。"""
-    head = "".join(x.strip() + "\n\n" for x in (charter, overview) if x and x.strip())
-    return head + hard_first(rules).rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
+    anchor = voice_anchor(rules)
+    body = _without_voice_anchor(rules) if anchor else rules
+    items = [x.strip() for x in (charter, overview) if x and x.strip()]
+    if anchor:
+        line = f"<!-- voice-anchor: {anchor} -->"
+        items.insert(1 if charter and charter.strip() else 0, line)   # 准则之后；没有准则就排最前，总览还在它后面
+    head = "".join(x + "\n\n" for x in items)
+    return head + hard_first(body).rstrip() + "".join(f"\n\n## {h}\n\n{b}" for h, b in parts) + "\n"
 
 
 def join_task(parts):

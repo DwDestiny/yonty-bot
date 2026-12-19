@@ -1157,7 +1157,7 @@ def zero_turn(tk, choice, prompt, schema=None):
         up = foreign_above(ws)   # 工作区在实例目录外，上级不一定属于主人：上级里有别家智能体的配置就不起它
         if up: raise RuntimeError(f"the workspace {ws} has a foreign agent config above it ({up}), not starting {name}")
         hl = os.path.join(ws, "hook.log")
-        cmd, stdin, why = ag.zero_chat(tk, ws, prompt, model, effort, tk.rules_for(), hl, schema)
+        cmd, stdin, why = ag.zero_chat(tk, ws, prompt, model, effort, tk.rules_for(role="主控"), hl, schema)
         if why: raise RuntimeError(why)
         env = dict(tk.hook_env(False, False, ""), **ag.zero_env(model, hl))
         if not (name == "agy" and schema and ag.transport() != "acp"): env.pop("YB_AGY_SCHEMA", None)   # 外部继承来的不许漏进非带 schema 的轮

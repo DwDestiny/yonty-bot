@@ -598,18 +598,18 @@ def rules_overrun():
     cls = agents.AGENTS.get(runtime("ctrl")["agent"])
     if not cls or not rules_size.limit_of(cls): return ""
     rules = rules_text()
-    return rules_size.overrun(rules_size.join_chat(charter(), overview(), rules), rules, agent=cls, lang=LANG)
+    return rules_size.overrun(chat_text(role="主控") or rules, rules, agent=cls, lang=LANG)
 
 def rules_fit(agent, t=None):
     """这家智能体开工用的规则文件装不装得下——“换智能体”和“用某家开工”的地方都只问这里（入口登记在 tests/test_rules_layers.py 的 EntryPoints），
     字节只在 rules_size 一处算。t 是开工时实际要用的那一份数据，核对和开工读的是同一个取法（task_rules_input）：
-    不给（None）是主控聊天，用 chat_text()；给了就是任务的字段或任务记录（project、role、member、存下来的 profile），开工时 rules_for_task(t) 读的就是它。
+    不给（None）是主控聊天，用 chat_text(role="主控")（和实际发送的那份提示口径一致）；给了就是任务的字段或任务记录（project、role、member、存下来的 profile），开工时 rules_for_task(t) 读的就是它。
     返回给主人看的原因（各节多大、精简哪里），空串是装得下；这家不认识、或者没有字节上限，也是空串。"""
     cls = agents.AGENTS.get(agent)
     if not cls or not rules_size.limit_of(cls): return ""
     if t is None:
         rules = rules_text()
-        return rules_size.check(chat_text() or rules, rules, cls, lang=LANG, kind="chat")
+        return rules_size.check(chat_text(role="主控") or rules, rules, cls, lang=LANG, kind="chat")
     return rules_size.check(task_text(*task_rules_input(t)), "", cls, lang=LANG, kind="task")
 
 def may_switch_agent(t, new_agent=None, why=""):
