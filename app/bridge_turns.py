@@ -311,7 +311,7 @@ def base_cmd(stream=False):
     # 参数和后台任务共用一份。聊天一轮用流式输出：一轮里起了后台命令（Bash 后台、Monitor、Workflow），
     # 它跑完会再出一个结果。只看最后一个结果的话，中间写给人的话就丢了（2026-11-22：三条任务回报没送到）。
     # 三种会话的系统提示（5.0）：这里是主控聊天和旁听，都是 kind="chat"（准则 + 总览 + 守则全文 + 常驻提示词）；成员和任务走 tasks.rules_for_task，别在这里传 kind="task"
-    rules = tasks.rules_for()
+    rules = tasks.rules_for(role="主控")   # 实例 prompts/角色/主控.md 对主控生效；没有这个文件时和原来同一份提示
     return tasks.claude_args(rules) + (["--output-format", "stream-json", "--verbose", "--include-partial-messages"] if stream else ["--output-format", "json"])
 
 
@@ -936,7 +936,7 @@ def run_agent_once(rt, key, s, prompt, owner, private, chat_id, quiet, on_extra,
         conv = s["id"] if s.get("started") else ""
     ws = br.chat_ws(key)
     hl = os.path.join(br.ROOT, "state", "chat-agents", os.path.basename(ws) + ".log")
-    rules = tasks.rules_for()
+    rules = tasks.rules_for(role="主控")
     if not conv: prompt = T('[服务] 你的工作区是服务建的空目录。干活的目录是 {0}：跑命令先 cd 过去，读写文件用绝对路径。\n\n', br.WORKDIR) + prompt
     cmd, stdin, why = ag.chat(tasks, ws, prompt, conv, rt["model"], rt["effort"], rules, hl)
     if why:

@@ -602,6 +602,20 @@ def load_app(name):
     spec = importlib.util.spec_from_file_location("app_" + name, os.path.join(T, name + ".py"))
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
+def controller_parts():
+    """主控角色提示词（prompts/角色/主控.md）：和 tasks.chat_text(..., role="主控") 里的 persona_parts 同一份标题和正文拼法，没有就不带。"""
+    p = os.path.join(INST, "prompts", "角色", "主控.md")
+    try:
+        with open(p, encoding="utf-8") as f: body = f.read().strip()
+    except OSError: return []
+    if not body: return []
+    title = "{0}{1}的常驻提示词（{2}定的）"
+    if wfpath.cfg_lang(CFG) == "en":
+        try:
+            with open(os.path.join(T, "texts", "en.json"), encoding="utf-8") as f: title = json.load(f).get(title, title)
+        except (OSError, ValueError, TypeError): pass
+    return [(title.format("角色", "：主控", CFG.get("owner_name", "主人")), body)]
+
 def rules_oversize():
     try:
         with open(os.path.join(INST, "state", "runtime.json"), encoding="utf-8") as f: ctrl = (json.load(f).get("ctrl") or {}).get("agent")
@@ -610,7 +624,7 @@ def rules_oversize():
         doc = lambda n: open(wfpath.doc_path(os.path.join(T, "docs-agent"), n, CFG), encoding="utf-8").read().replace("{{OWNER}}", CFG.get("owner_name", "主人")).replace("{{INSTANCE}}", INST)
         rs, ag = load_app("rules_size"), load_app("agents")
         rs._exe = which_abs   # 超限提示里“Claude 在不在”只认 PATH 的绝对项，跟服务里一样走同一个规矩
-        return rs.overrun(rs.join_chat(doc("准则.md"), doc("总览.md"), mine), mine, ag.AGY_RULES_MAX, ag.AGY_RULES_HEAD)
+        return rs.overrun(rs.join_chat(doc("准则.md"), doc("总览.md"), mine, controller_parts()), mine, ag.AGY_RULES_MAX, ag.AGY_RULES_HEAD)
     except (OSError, ValueError, AttributeError): return ""   # 没有 state、没有 docs-agent、读不了：不拦升级，/status 里还会再查
 RULES_OVERSIZE = rules_oversize()
 if RULES_OVERSIZE: print("主控提示超限：", RULES_OVERSIZE); NOTES.append(RULES_OVERSIZE)

@@ -78,6 +78,39 @@ class Layers(unittest.TestCase):
         self.assertTrue(text.index('## 安全底线') < idx[3])
         self.assertNotIn('面向开发者', self.t.chat_text())
 
+    def test_voice_anchor_extracted_and_capped(self):
+        """规则文本的单行 voice-anchor 注释：提取内容、内容去掉首尾空白、最长 160 字符，跨行和空的不算。"""
+        rs = self.t.rules_size
+        self.assertEqual(rs.voice_anchor('<!-- voice-anchor: 嘴硬心软 -->\n## A\n'), '嘴硬心软')
+        self.assertEqual(rs.voice_anchor('  <!--voice-anchor： 挤一下  -->  \n'), '挤一下')
+        self.assertEqual(rs.voice_anchor('<!-- voice-anchor: x -->\n<!-- voice-anchor: y -->\n'), 'x')
+        self.assertEqual(rs.voice_anchor('<!-- voice-anchor: -->\n'), '')
+        self.assertEqual(rs.voice_anchor('<!-- voice-anchor:\n跨行\n-->\n'), '')
+        self.assertEqual(rs.voice_anchor('前言 <!-- voice-anchor: 不算 -->\n'), '')
+        self.assertEqual(rs.voice_anchor('没有锚点'), '')
+        self.assertEqual(rs.voice_anchor('<!-- voice-anchor: ' + 'x' * 300 + ' -->\n'), 'x' * 160)
+        self.assertEqual(rs.VOICE_ANCHOR_MAX, 160)
+
+    def test_voice_anchor_placed_after_charter_before_overview_and_rules(self):
+        """join_chat 把人设锚点置顶到准则之后、总览和长硬规则之前，原文里不重复；没有锚点时行为和原来逐字一样。"""
+        rs = self.t.rules_size
+        rules = '<!-- voice-anchor: 嘴硬心软 -->\n## A\n\nbody\n'
+        text = rs.join_chat('C', 'O', rules)
+        self.assertEqual(text.count('嘴硬心软'), 1)
+        self.assertTrue(text.startswith('C\n\n<!-- voice-anchor: 嘴硬心软 -->\n\nO\n\n## A'), text)
+        self.assertTrue(rs.join_chat('', 'O', rules).startswith('<!-- voice-anchor: 嘴硬心软 -->\n\nO\n\n## A'))
+        self.assertEqual(rs.join_chat('C', 'O', '## A\n\nbody\n'), 'C\n\nO\n\n## A\n\nbody\n')
+        long = rs.join_chat('C', '', '<!-- voice-anchor: ' + 'x' * 300 + ' -->\n## A\n\nb\n')
+        self.assertIn('x' * 160, long); self.assertNotIn('x' * 161, long)
+        # 主控系统提示里：准则 → 锚点 → 总览 → 守则（硬规矩仍在前面）
+        f = Path(self.t.RULES)
+        f.write_text(read(f) + '\n<!-- voice-anchor: 嘴硬心软先给结论 -->\n', encoding='utf-8')
+        chat = self.t.chat_text()
+        marks = ['# 系统准则', '<!-- voice-anchor: 嘴硬心软先给结论 -->', '# Yonty Bot 产品说明', '## 安全底线']
+        idx = [chat.index(m) for m in marks]
+        self.assertEqual(idx, sorted(idx), idx)
+        self.assertEqual(chat.count('嘴硬心软先给结论'), 1)
+
     def test_shared_sections_follow_config_and_missing_is_recorded(self):
         self.t.CFG['rules'] = {'shared': ['怎么回']}
         task = self.task_text()
@@ -772,7 +805,10 @@ class AgentEntries(unittest.TestCase):
         self.assertTrue(starts, '开工处（各适配器、任务命令、沙箱）都经 rules_for_task')
         for n in starts: self.assertEqual((len(n.args), len(n.keywords)), (1, 0), '开工只收任务记录本身，不一项项传')
         for n in [n for node in funcs.values() for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'rules_for']:
-            self.assertEqual((len(n.args), len(n.keywords)), (0, 0), '主控聊天那一份不给数据；按项拼任务那一份（kind="task"）的旧写法不许再用')
+            role = [k for k in n.keywords if k.arg == 'role']
+            ok = (not n.args and not n.keywords) or (not n.args and len(n.keywords) == 1 and len(role) == 1
+                                                     and isinstance(role[0].value, ast.Constant) and role[0].value.value == '主控')
+            self.assertTrue(ok, '主控聊天那一份只许 rules_for() 或 rules_for(role="主控")；不给按项拼任务的数据（kind="task" 的旧写法也不许再用）')
 
     def test_switching_agents_asks_one_function(self):
         """换不换家只问 tasks.may_switch_agent：开工前换人接手（task_agent_unfit）和跑到一半换人（hand_over）都得先问它，谁也不自己定。"""

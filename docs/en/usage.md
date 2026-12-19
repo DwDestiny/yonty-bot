@@ -302,7 +302,7 @@ Set long-term requirements for a role or a project, for example “people in thi
 - `/persona`: list what exists and how long each one is.
 - To write or change one, tell the coordinator in a direct message, for example “the standing prompt for project demo-shop: write tests before every change”. The coordinator runs `tasks.py persona --target "项目 demo-shop"` and passes the body on standard input; the service writes it. `--target` is `角色 <name>` or `项目 <short-name>`. An empty body deletes it.
 - You can also edit files under the instance's `prompts/` directory directly. For paths, see the “prompts/” section of [config.md](../config.md) (Chinese).
-- Only newly started sessions carry them. Open sessions do not change. The coordinator itself does not carry standing prompts.
+- Only newly started sessions carry them. Open sessions do not change. The coordinator (and listen mode, which shares `base_cmd`) loads the instance's `prompts/角色/主控.md` if it exists (behaving as before when it does not), but does not carry project standing prompts.
 - Agents cannot change these files themselves. A command handed in by the coordinator is valid only in that direct-message turn.
 
 ### 15.3 Watched work
