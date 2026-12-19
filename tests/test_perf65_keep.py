@@ -329,6 +329,45 @@ class AgyKeepaliveTest(InstBase):
         self.assertEqual(rows[0]['sid'], rows[-1]['sid'], '仍是同一个会话')
         self.assertEqual(keep_pid, b.KEEPS[self.KEY].p.pid, '常驻外壳仍是同一个 PID')
 
+    # ---- 4a-2. 缺省切回 Claude 后，群聊进入 ctrl_effective 不误关主人私聊粘着的 agy 常驻进程 ----
+    def test_group_turn_after_default_switch_keeps_sticky_owner_agy_alive(self):
+        b = self.b
+        self.t.set_runtime('ctrl', '小王', '测试回到缺省', agent='', model='', effort='')
+        self.t.T['default_agent'] = 'agy'
+        self.say('MSG:sticky-owner-one')
+        self.assertIn('AGY-REPLY-sticky-owner-one', self.said(), self.said())
+        first = self.rows('prompt')[-1]
+        pid = first['pid']
+        self.assertEqual([self.KEY], list(b.KEEPS), '主人私聊 agy ACP 进了常驻池')
+        keep_pid = b.KEEPS[self.KEY].p.pid
+        self.assertTrue(b.KEEPS[self.KEY].alive(), '第一轮结束时常驻进程还在')
+        # 缺省切回 Claude：主人私聊当前会话仍粘在 agy 上，常驻进程还在
+        self.t.T['default_agent'] = 'claude'
+        d = self.t.agents.default_for(self.t._me(), 'ctrl_chat')
+        self.assertEqual((True, 'claude'), (d.get('ok'), d.get('agent')), d)
+        # 群聊走一次 ctrl_effective：不能拿群聊自己的 eff（Claude）去扫关主人私聊的 agy 常驻进程
+        ev = self.e.ev('MSG:group-after-switch', chat='oc_g', chat_type='group')
+        group_sess = b.get_session(b.session_key(ev))
+        eff = b.ctrl_effective(group_sess)
+        self.assertTrue(eff.get('ok'), eff)
+        self.assertEqual('claude', eff['runtime']['agent'], '群聊这一轮按新缺省 Claude')
+        self.assertIn(self.KEY, b.KEEPS, '群聊不误关主人私聊粘在 agy 上的常驻进程')
+        self.assertTrue(b.KEEPS[self.KEY].alive(), '常驻进程仍在运行')
+        self.assertEqual(keep_pid, b.KEEPS[self.KEY].p.pid, '常驻外壳 PID 未变')
+        self.assertFalse(self.gone(keep_pid, s=0.2), '原常驻进程还在跑')
+        self.assertFalse(self.gone(pid, s=0.2), '原 agy 会话子进程还在跑')
+        # 主人私聊再发一句：仍复用同一个 PID（reuse=1）
+        with self.assertLogs(b.log, level='INFO') as logs:
+            self.say('MSG:sticky-owner-two')
+        line = next(x.getMessage() for x in logs.records if 'turn-ms' in x.getMessage())
+        self.assertTrue(line.endswith('reuse=1'), f'粘性会话接着用原常驻进程：{line}')
+        self.assertIn('AGY-REPLY-sticky-owner-two', self.said(), self.said())
+        rows = self.rows('prompt')
+        self.assertEqual(2, len(rows))
+        self.assertEqual(pid, rows[-1]['pid'], '主人私聊仍由同一个 agy 进程接')
+        self.assertEqual(first['sid'], rows[-1]['sid'], '仍是同一个会话')
+        self.assertEqual(keep_pid, b.KEEPS[self.KEY].p.pid, '常驻外壳仍是同一个 PID')
+
     # ---- 4b. /model 换模型/思考档立即收掉旧常驻进程 ----
     def test_model_command_closes_keep_immediately(self):
         b = self.b

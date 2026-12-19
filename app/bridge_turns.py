@@ -356,17 +356,37 @@ def _keep_runtime_stale(k, rt):
     return False
 
 
-def _close_stale_keeps(rt):
-    with br.lock: rows = list(br.KEEPS.items())
+def _session_default_eff(rt, d, s):
+    """这条会话自己该用的控制运行时底子（模型/思考档）和它在谁家：粘在别的智能体上时不把缺省的模型/思考档盖上去。"""
+    eff = dict(rt)
+    cur = _session_agent(s)
+    sticky = bool(cur and cur != d["agent"])
+    if not sticky:
+        eff["model"] = eff.get("model") or d.get("model") or ""
+        eff["effort"] = eff.get("effort") or d.get("effort") or ""
+    return eff, cur, sticky
+
+
+def _close_stale_keeps(rt, default=None):
+    """收掉和运行时对不上的常驻进程。显式分支（default=None）全池按 rt 判；缺省分支按每条常驻进程自己的会话算运行时，
+    不拿当前会话的 eff 去扫关别的会话（群聊、只读查询或别的会话都不会误关主人私聊粘在 agy 上的进程）。"""
+    with br.lock:
+        rows = list(br.KEEPS.items())
+        sessions = dict(br.sessions) if default is not None else None
     for key, k in rows:
-        if _keep_runtime_stale(k, rt): br.keep_close(key, "the controller model or effort changed")
+        if default is None:
+            eff = rt
+        else:
+            base, cur, sticky = _session_default_eff(rt, default, sessions.get(key))
+            eff = dict(base, agent=cur if sticky else default["agent"])
+        if _keep_runtime_stale(k, eff): br.keep_close(key, "the controller model or effort changed")
 
 
 def ctrl_effective(s=None):
     """主控这一轮实际用谁：/model 显式指定的优先；没指定就按 ctrl_chat 的缺省智能体。
     已经在用缺省智能体的会话跟着原那家走：/agents use 只影响新会话，不把聊了一半的会话悄悄换家。
-    显式指定的控制运行时变了（/model 换模型、思考档或智能体），或者真有一轮会话（s 给了）时运行时变了，就立即收掉不合用的旧常驻进程；
-    只读查询（s=None，如 /status、/model 列表）不按缺省智能体收：老会话可能还粘在原来的那家上，不能因为缺省变了误关它的常驻进程。"""
+    显式指定的控制运行时变了（/model 换模型、思考档或智能体）就全池收掉不合用的旧常驻进程；
+    缺省分支按每条常驻进程自己的会话判过期：只读查询（s=None，如 /status、/model 列表）、群聊或别的会话进来都不会误关粘在别家上的常驻进程。"""
     rt = tasks.runtime("ctrl")
     if rt["agent"]:
         _close_stale_keeps(rt)
@@ -374,15 +394,9 @@ def ctrl_effective(s=None):
     d = tasks.agents.default_for(tasks._me(), "ctrl_chat")
     if not d.get("ok"):
         return {"ok": False, "runtime": rt, "explicit": False, "default": d}
-    eff = dict(rt)
-    cur = _session_agent(s)
-    sticky = bool(cur and cur != d["agent"])
+    eff, cur, sticky = _session_default_eff(rt, d, s)
     eff["agent"] = cur if sticky else d["agent"]
-    if not sticky:
-        eff["model"] = eff.get("model") or d.get("model") or ""
-        eff["effort"] = eff.get("effort") or d.get("effort") or ""
-    if s is not None:
-        _close_stale_keeps(eff)
+    _close_stale_keeps(rt, default=d)
     return {"ok": True, "runtime": eff, "explicit": False, "default": d, "sticky": bool(sticky)}
 
 
