@@ -2714,7 +2714,7 @@
   "用法：{0}/stop 短名#N{1} 停一个任务，{0}/resume 短名#N{1} 复工。": "Usage: {0}/stop short-name#N{1} pauses one task, {0}/resume short-name#N{1} resumes it.",
   "项目级停工已取消：整个项目不会一起停，请指定具体任务的 短名#N。": "Project-level pausing is gone: a whole project is not paused together; name a specific task with short-name#N.",
   "现在可以{0}的任务：{1}": "Tasks you can currently {0}: {1}",
-  "现在没有可以{0}的任务。": "No task can currently be {0}.",
+  "现在没有可以{0}的任务。": "There are currently no tasks to {0}.",
   "停一个任务（原来的 [停]），只有主人的话能停。": "Pause one task (formerly [stop]). Only the owner can do this.",
   "让停住的一个任务复工（原来的 [继续]），只有主人亲口说的那一轮能复工。": "Resume one paused task (formerly [resume]). Only a turn where the owner says so in person can resume it.",
   "任务停工": "Pause task",

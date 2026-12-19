@@ -4047,6 +4047,7 @@ def policy_module(test, patch=None):
     (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
     for f in scaffold_code():   # 跟脚手架同一份清单：模块不漏
         (inst / f).write_text((TEMPLATES / f).read_text(encoding='utf-8'), encoding='utf-8')
+    copy_code_dirs(inst)
     shutil.copytree(TEMPLATES / 'roles', inst / 'roles')
     spec = importlib.util.spec_from_file_location('fcb_model_policy_' + uuid.uuid4().hex[:8], inst / 'tasks.py')
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)

@@ -1,0 +1,1830 @@
+{
+  "ctrl.command_timeout": {
+    "zh": "这条聊天轮里有命令跑了超过 {minutes} 分钟还没结束，服务已停掉这一轮。要跑这么久的活请让我转交后台任务。",
+    "en": "The command ran for more than {minutes} minute|minutes in this chat turn without finishing, so the service stopped the turn. For work that takes this long, hand it off to a background task."
+  },
+  "fetch.bad_target": {
+    "zh": "仓库地址或合并请求链接看不懂：写 https、ssh:// 或 git@主机:路径 的远端地址，或已登记平台的 MR 链接。",
+    "en": "Cannot understand the repository URL or merge-request link: use a remote https, ssh:// or git@host:path URL, or an MR link on a registered platform."
+  },
+  "fetch.unknown_caller": {
+    "zh": "认不出调用方：tasks.py fetch 只在任务里用。",
+    "en": "Cannot identify the caller: tasks.py fetch is only for use inside a task."
+  },
+  "fetch.bad_ref": {
+    "zh": "--ref 不是一个能安全使用的分支名。",
+    "en": "--ref is not a branch name that can be used safely."
+  },
+  "fetch.local_relative": {
+    "zh": "fetch 只取远端仓库（https、ssh:// 或 git@主机:路径）；本机路径请用 tasks.py grant 申请读。",
+    "en": "fetch only accepts remote repositories (https, ssh:// or git@host:path); use tasks.py grant to request access to a local path."
+  },
+  "fetch.git_missing": {
+    "zh": "宿主机找不到能安全执行的 git。",
+    "en": "No safely executable git was found on the host."
+  },
+  "fetch.gh_missing": {
+    "zh": "宿主机找不到能安全执行的 gh，认不出 GitHub 合并请求的分支。",
+    "en": "No safely executable gh was found on the host, so the GitHub merge-request branches cannot be resolved."
+  },
+  "fetch.timeout": {
+    "zh": "取仓库超时，没取完。",
+    "en": "Fetching the repository timed out before it finished."
+  },
+  "fetch.not_repo": {
+    "zh": "没取成：这个地址被转到了网页，不是仓库本身，或者这台机器的账号没有读它的权限。请给仓库的 https 地址，或合并请求的链接。",
+    "en": "Not fetched: this address redirected to a web page. Either it is not a repository, or this machine's account cannot read it. Use the repository's https address or the merge-request link."
+  },
+  "fetch.git_failed": {
+    "zh": "git {what} 失败：{err}",
+    "en": "git {what} failed: {err}"
+  },
+  "fetch.mr_refs_failed": {
+    "zh": "没取成合并请求 {url}：平台查不到它的源分支和目标分支，没取。可能的原因：{reason}。下一步：{next}{detail}",
+    "en": "Merge request {url} was not fetched: the platform could not resolve its source and target branches, so nothing was fetched. Possible cause: {reason}. Next: {next}{detail}"
+  },
+  "fetch.mr_detail": {
+    "zh": "。{platform} 原话：{detail}",
+    "en": ". {platform} said: {detail}"
+  },
+  "fetch.mr_why_missing": {
+    "zh": "仓库里没有这个编号的合并请求（编号或仓库路径写错了），或者它已经删了；私有的仓库对读不了它的账号也回“找不到”",
+    "en": "the repository has no merge request with this number (the number or repository path is wrong), or it was deleted; for a private repository, an account that cannot read it also gets “not found”"
+  },
+  "fetch.mr_why_no_access": {
+    "zh": "这台机器在 {platform} 上的账号没登录、登录过期了，或者没有读这个仓库的权限",
+    "en": "this machine's {platform} account is not logged in, its login has expired, or it has no read access to this repository"
+  },
+  "fetch.mr_why_no_token": {
+    "zh": "这台机器没有能读的 {platform} 个人令牌（没配，或者令牌文件读不了）",
+    "en": "this machine has no readable {platform} personal token (not configured, or the token file cannot be read)"
+  },
+  "fetch.mr_why_offline": {
+    "zh": "这台机器连不上 {platform}（网络不通、域名解析不了或者超时）",
+    "en": "this machine cannot reach {platform} (network down, name resolution failed, or timed out)"
+  },
+  "fetch.mr_why_bad_reply": {
+    "zh": "{platform} 回的内容不对（不是预期的格式，或者里面没有分支名）",
+    "en": "{platform} returned something unexpected (not the expected format, or no branch names in it)"
+  },
+  "fetch.mr_why_same_name": {
+    "zh": "源分支和目标分支同名（fork 的 main 合到 main 这类），这个平台没有按编号取合并请求代码的引用，分不开",
+    "en": "the source and target branches have the same name (such as a fork's main merged into main), and this platform has no ref to fetch the merge request by number, so they cannot be told apart"
+  },
+  "fetch.mr_why_timeout": {
+    "zh": "等 {platform} 回话超时了",
+    "en": "timed out waiting for {platform}"
+  },
+  "fetch.mr_why_unknown": {
+    "zh": "{platform} 没给出认得出的原因",
+    "en": "{platform} gave no recognizable reason"
+  },
+  "fetch.mr_next_missing": {
+    "zh": "核对链接里的仓库路径和编号，改对后再取一次",
+    "en": "check the repository path and number in the link, correct them, and fetch again"
+  },
+  "fetch.mr_next_no_access": {
+    "zh": "在服务所在的机器上重新登录 {platform} 或换一个有效的个人令牌，确认这个账号读得到这个仓库，再取一次",
+    "en": "log in to {platform} again on the machine running the service or provide a valid personal token, make sure that account can read this repository, then fetch again"
+  },
+  "fetch.mr_next_no_token": {
+    "zh": "给服务所在的机器配上 {platform} 的个人令牌（实例配置里这个平台的 token），再取一次",
+    "en": "provide a {platform} personal token on the machine running the service (the platform's token setting in the instance config), then fetch again"
+  },
+  "fetch.mr_next_offline": {
+    "zh": "确认服务所在的机器连得上 {platform}，网络恢复后再取一次",
+    "en": "make sure the machine running the service can reach {platform}, and fetch again once the network is back"
+  },
+  "fetch.mr_next_bad_reply": {
+    "zh": "稍后再取一次；还不行就把原话交给维护者看",
+    "en": "try again later; if it keeps happening, pass the platform's words to the maintainer"
+  },
+  "fetch.mr_next_same_name": {
+    "zh": "等这个平台支持按编号取合并请求代码，或者用 --ref 取一个还在的分支",
+    "en": "wait until this platform supports fetching merge-request code by number, or use --ref to fetch a branch that still exists"
+  },
+  "fetch.mr_next_no_tool": {
+    "zh": "在服务所在的宿主机上装好 gh，再取一次",
+    "en": "install gh on the host running the service, then fetch again"
+  },
+  "fetch.mr_next_timeout": {
+    "zh": "稍后再取一次；网络不好就先换网络",
+    "en": "try again later; if the network is poor, switch to a better one first"
+  },
+  "fetch.mr_next_unknown": {
+    "zh": "核对链接，确认这台机器的账号读得到这个仓库，再取一次；还不行就看服务日志",
+    "en": "check the link, make sure this machine's account can read the repository, then fetch again; if it still fails, check the service log"
+  },
+  "fetch.dest_busy": {
+    "zh": "_ext/{name} 已经存在，而且不是这项功能管的仓库副本；换个仓库名或先移走它。",
+    "en": "_ext/{name} already exists and is not a repository copy managed by this feature; use another repository name or move it away first."
+  },
+  "fetch.copy_left": {
+    "zh": "副本或它的标记没删净",
+    "en": "the copy or its marker was not fully removed"
+  },
+  "fetch.cleanup_failed": {
+    "zh": "取仓库失败（{cause}）；清理副本也没完成：{error}",
+    "en": "Fetching failed ({cause}); cleaning up the copy also failed: {error}"
+  },
+  "fetch.worktree_missing": {
+    "zh": "任务工作树不在，取不了。",
+    "en": "The task worktree is missing, so nothing can be fetched."
+  },
+  "fetch.done": {
+    "zh": "已取到 {path}/，这份是只读副本。{detail}",
+    "en": "Fetched into {path}/ as a read-only copy. {detail}"
+  },
+  "fetch.branch_detail": {
+    "zh": "当前在分支 {branch}。",
+    "en": "It is on branch {branch}."
+  },
+  "fetch.diff_detail": {
+    "zh": "diff 用 git -C {path} diff {target}...{source}",
+    "en": "For the diff use git -C {path} diff {target}...{source}"
+  },
+  "fetch.diff_detail_same": {
+    "zh": "源分支和目标分支都叫 {name}，合并请求的代码放在本地分支 {source}，远端的 {name} 没动。diff 用 git -C {path} diff {target}...{source}",
+    "en": "The source and target branches are both named {name}, so the merge request's code is on local branch {source}; the remote branch {name} is untouched. For the diff use git -C {path} diff {target}...{source}"
+  },
+  "fetch.mr_source_failed": {
+    "zh": "没取成合并请求 {url}：源分支 {source} 在远端已经没有了（多半是合并后删了，或者它在别人 fork 里），或者账号没有读权限；取 {ref} 失败。下一步：核对链接里的仓库和编号，确认这台机器的账号读得到这个仓库，再取一次；仍然不行，请作者把源分支推回这个仓库，或者用 --ref 取一个还在的分支。git 原话：{err}",
+    "en": "Merge request {url} was not fetched: source branch {source} is gone from the remote (usually deleted after the merge, or it lives in someone's fork), or the account has no read access; fetching {ref} failed. Next: check the repository and number in the link, make sure this machine's account can read the repository, and fetch again; if it still fails, ask the author to push the source branch back to this repository, or fetch a branch that still exists with --ref. git said: {err}"
+  },
+  "fetch.mr_target_failed": {
+    "zh": "没取成合并请求 {url}：目标分支 {target} 在远端已经没有了（删了或者改名了），或者账号没有读权限；取 {ref} 失败。下一步：核对合并请求的目标分支名；改名了就让作者把合并请求改到新的分支，再取一次。git 原话：{err}",
+    "en": "Merge request {url} was not fetched: target branch {target} is gone from the remote (deleted or renamed), or the account has no read access; fetching {ref} failed. Next: check the merge request's target branch; if it was renamed, have the author retarget the merge request to the new branch, then fetch again. git said: {err}"
+  },
+  "fetch.perm_title": {
+    "zh": "{ref} 要取项目外仓库 {repo}",
+    "en": "{ref} asks to fetch outside-project repository {repo}"
+  },
+  "fetch.perm_repo": {
+    "zh": "仓库：{repo}",
+    "en": "Repository: {repo}"
+  },
+  "fetch.perm_task": {
+    "zh": "任务：{ref}（{title}）",
+    "en": "Task: {ref} ({title})"
+  },
+  "fetch.perm_project": {
+    "zh": "项目：{project}",
+    "en": "Project: {project}"
+  },
+  "fetch.perm_org": {
+    "zh": "组织：{scope}（同平台、同 host、这个组织路径下的仓库；只取只读副本，凭据不进任务）",
+    "en": "Organization: {scope} (repositories under this organization path on the same platform and host; only a read-only copy is fetched, and credentials never enter the task)"
+  },
+  "fetch.perm_always_scope": {
+    "zh": "选“总是允许”：项目 {project} 以后取 {scope} 下的仓库不再问；只读，别的项目、别的组织、上级和兄弟路径都不受影响，/perms 里能收回。",
+    "en": "Choose “Always allow”: project {project} will not be asked again when fetching repositories under {scope}; read-only, and other projects, organizations, parent and sibling paths are not affected. Revoke it in /perms."
+  },
+  "fetch.perm_scope": {
+    "zh": "这个仓库不在本项目已登记仓库的组织/命名空间里；批准以后服务只取只读副本，凭据不进任务。",
+    "en": "This repository is outside the organization/namespace of the repositories registered for this project; after approval the service only fetches a read-only copy, and credentials never enter the task."
+  },
+  "fetch.perm.ask": {
+    "zh": "批准后服务按项目优先、主机兜底的规则给这次取仓库带上云效访问令牌，令牌不进任务。",
+    "en": "After approval the service attaches the Codeup access token to this fetch (a project token first, otherwise the one stored on this machine); the token never enters the task."
+  },
+  "fetch.perm.host": {
+    "zh": "经主人本机的云效令牌取。",
+    "en": "Fetched with the owner's Codeup token stored on this machine."
+  },
+  "fetch.pending": {
+    "zh": "要主人批准。权限请求 {pid} 已发出；批准后服务再取，结果会进本任务收件箱。",
+    "en": "Owner approval is required. Permission request {pid} has been sent; after approval the service fetches it and puts the result in this task's inbox."
+  },
+  "fetch.unsent": {
+    "zh": "权限请求发不到主人，没取。",
+    "en": "The permission request could not be sent to the owner, so nothing was fetched."
+  },
+  "fetch.owner_done": {
+    "zh": "{ref} 的项目外仓库已取到 {path}/（只读）。",
+    "en": "The outside-project repository for {ref} has been fetched into {path}/ (read-only)."
+  },
+  "fetch.owner_failed": {
+    "zh": "{ref} 的项目外仓库没取成：{error}",
+    "en": "The outside-project repository for {ref} could not be fetched: {error}"
+  },
+  "fetch.denied": {
+    "zh": "{ref} 要取的项目外仓库没批，没取。",
+    "en": "The outside-project repository requested by {ref} was not approved, so nothing was fetched."
+  },
+  "fetch.inbox_result": {
+    "zh": "项目外仓库 {repo} 已取到 {path}/（只读）。{detail}",
+    "en": "Outside-project repository {repo} has been fetched into {path}/ (read-only). {detail}"
+  },
+  "fetch.inbox_failed": {
+    "zh": "项目外仓库 {repo} 没取成：{error}",
+    "en": "Outside-project repository {repo} could not be fetched: {error}"
+  },
+  "fakeim.status": {
+    "zh": "假 IM 实例：只收发假 IM，不和真 IM 说话。",
+    "en": "Fake IM instance: only fake IM is received or sent; real IM is not used."
+  },
+  "status.event_recording": {
+    "zh": "提示：正在录事件形状；只保存脱敏形状，不保存事件原文。",
+    "en": "Note: event shape recording is on; only sanitized shapes are stored, not original event content."
+  },
+  "status.event_recording_full": {
+    "zh": "提示：事件形状录制已到大小上限，已停录；导出或清理 state/event-shapes.jsonl 及其轮转文件后继续。",
+    "en": "Note: event shape recording reached its size limit and is stopped; export or remove state/event-shapes.jsonl and its rotated files to continue."
+  },
+  "status.rules_lang_failed": {
+    "zh": "提示：守则语言没查成（{why}），守则照现在的用；看服务日志。",
+    "en": "Note: could not check the rules language ({why}); the current rules file is used as is. See the service log."
+  },
+  "status.event_recording_write_error": {
+    "zh": "提示：事件形状录制写不进去，已停；消息收发不受影响。修好 state/event-shapes.jsonl 的写权限或类型后，下一条事件会自动继续。",
+    "en": "Note: event shape recording cannot be written and is stopped; message handling is unaffected. After state/event-shapes.jsonl is made writable as a regular file, recording resumes on the next event."
+  },
+  "status.event_recording_runtime_error": {
+    "zh": "提示：事件形状录制出错（{reason}），已停；消息收发不受影响。重启服务后会重试，反复出现请把这一行报修。",
+    "en": "Note: event shape recording failed ({reason}) and is stopped; message handling is unaffected. It retries after the service restarts; if this repeats, report this line."
+  },
+  "fakeim.log_tag": {
+    "zh": "假 IM 实例",
+    "en": "fake IM instance"
+  },
+  "send.empty": {
+    "zh": "（空回复，再问一次？）",
+    "en": "(Empty reply. Ask again?)"
+  },
+  "cardtoast.agent_update": {
+    "zh": "已开始更新",
+    "en": "Update started"
+  },
+  "cardtoast.processing": {
+    "zh": "已收到，正在处理",
+    "en": "Received, processing"
+  },
+  "cardtoast.owner_only": {
+    "zh": "只有主人本人能批。",
+    "en": "Only the owner can approve this."
+  },
+  "cardtoast.perm_stale": {
+    "zh": "这张审批卡已经失效，请用最新的审批卡。",
+    "en": "This approval card is out of date. Use the latest approval card."
+  },
+  "gateway.unavailable.fallback": {
+    "zh": "连续几次刚启动就退出，这次运行已降级；重启服务后会再试。",
+    "en": "it exited repeatedly right after startup and has been downgraded for this run; it will be retried after the service restarts."
+  },
+  "gateway.unavailable.no-node": {
+    "zh": "没有能用的 node（版本要 18 以上）。装好 Node 后重启服务。",
+    "en": "no usable node (version 18 or newer required). Install Node and restart the service."
+  },
+  "gateway.unavailable.files": {
+    "zh": "网关文件或依赖不完整。补法：cd {path} && npm ci --omit=dev --no-audit --no-fund，然后重启服务。",
+    "en": "The gateway files or dependencies are incomplete. Fix: cd {path} && npm ci --omit=dev --no-audit --no-fund, then restart the service."
+  },
+  "gateway.unavailable.no-credentials": {
+    "zh": "主应用没有可用凭据（应在 {path}）。补法：在源码目录运行 python3 scripts/setup.py 重填飞书 App Secret，或自己写 {path}，内容 {{\"app_id\":..., \"app_secret\":...}}，权限 600，然后重启服务。",
+    "en": "the main app has no usable credentials (expected at {path}). Fix: run python3 scripts/setup.py in the source directory and re-enter the Lark App Secret, or write {path} yourself with content {{\"app_id\":..., \"app_secret\":...}} and mode 600, then restart the service."
+  },
+  "status.gateway_unavailable": {
+    "zh": "提示：共享网关没启用：{reason}现在用 lark-cli 传输，消息收发照旧。",
+    "en": "Note: the shared gateway is not enabled: {reason} Falling back to lark-cli transport; messaging still works."
+  },
+  "gateway.unavailable_dm": {
+    "zh": "飞书共享网关没启用：{reason}现在用 lark-cli 传输，消息收发照旧，流式卡片和按钮即时应答没开。",
+    "en": "The shared Lark gateway is not enabled: {reason} Falling back to lark-cli transport; messaging still works, but streaming cards and synchronous card replies are off."
+  },
+  "gateway.fallback": {
+    "zh": "飞书共享网关连续几次刚启动就退出，这次运行已退回 lark-cli 接收；消息会继续收发，卡片同步应答暂时不可用。重启服务后会再试共享网关。",
+    "en": "The shared Lark gateway exited repeatedly right after startup, so this run has fallen back to lark-cli receiving. Messages will continue, but synchronous card replies are unavailable for now. The gateway will be tried again after the service restarts."
+  },
+  "status.gateway_node_missing": {
+    "zh": "提示：飞书共享网关没启用：{missing}。服务退回 lark-cli 传输，消息收发不受影响。",
+    "en": "Note: the shared Lark gateway is not enabled: {missing}. The service falls back to lark-cli transport, so messaging still works."
+  },
+  "status.feishu_owner_open_id_missing": {
+    "zh": "提示：机器人 {app} 还不知道主人在它下面的 open_id：在这项应用配置里补 owner_open_id，或给它开通讯录读取权限让服务自动查（没配 owner_union_id/owner_user_id 时第一次查询用主应用凭据，主应用也要这个权限）。",
+    "en": "Note: bot {app} does not know the owner's open_id under that app yet: add owner_open_id to this app entry, or grant it contact-read permission so the service can look it up (without owner_union_id/owner_user_id the first lookup uses the main app's credentials, so the main app needs the permission too)."
+  },
+  "status.feishu_bot_open_id_missing": {
+    "zh": "提示：机器人 {app} 没配 bot_open_id，群里认不出 @ 的是不是它：在这项应用配置里补 bot_open_id。",
+    "en": "Note: bot {app} has no bot_open_id, so group messages cannot tell whether it is the mentioned bot: add bot_open_id to this app entry."
+  },
+  "status.feishu_bound_app_unavailable": {
+    "zh": "提示：成员 {member} 绑定的飞书机器人 {app} 当前不可用；外发先回主应用，请检查这项的凭据文件和网关配置。",
+    "en": "Note: bot {app} bound to member {member} is currently unavailable; outbound messages fall back to the main app. Check its credential file and gateway configuration."
+  },
+  "gateway.bad_json": {
+    "zh": "命令里的 JSON 参数不是合法 JSON：{error}",
+    "en": "The JSON parameter in the command is not valid JSON: {error}"
+  },
+  "gateway.bad_json_object": {
+    "zh": "命令里的 JSON 参数要是对象。",
+    "en": "The JSON parameter in the command must be an object."
+  },
+  "gateway.bad_reaction_type": {
+    "zh": "命令里的 reaction_type 要是对象。",
+    "en": "The reaction_type in the command must be an object."
+  },
+  "gateway.bad_emoji_type": {
+    "zh": "命令里的 emoji_type 要是非空字符串。",
+    "en": "The emoji_type in the command must be a non-empty string."
+  },
+  "gateway.bad_content_string": {
+    "zh": "命令里的 content 要是字符串。",
+    "en": "The content in the command must be a string."
+  },
+  "send.too_long": {
+    "zh": "……太长了，后面截掉了。",
+    "en": "…Too long, so the rest was cut off."
+  },
+  "send.at_all": {
+    "zh": "@所有人",
+    "en": "@everyone"
+  },
+  "fakeim.watchdog_skip": {
+    "zh": "看门狗：{msg}（假 IM 实例，不发给真 IM）",
+    "en": "Watchdog: {msg} (fake IM instance; not sent to a real IM)"
+  },
+  "standalone.bad_output": {
+    "zh": "看门狗：{tool} 列会话的输出不是 JSON，这次提醒没发出去，下一拍再试。",
+    "en": "Watchdog: {tool}'s session list output is not JSON; the alert was not sent and will be retried on the next tick."
+  },
+  "fakeim.registry_missing": {
+    "zh": "config.json 开了 channels.fake，但实例的 channels/ 登记表没装上（{path} 不存在）。服务不启动，也不退回真渠道：重跑 scripts/scaffold.py 修好实例；要临时退回真渠道，先把 channels.fake.enabled 关掉。",
+    "en": "config.json enables channels.fake, but the instance channels/ registry is not installed ({path} does not exist). The service does not start and does not fall back to real channels: rerun scripts/scaffold.py to repair the instance; to fall back temporarily, turn channels.fake.enabled off first."
+  },
+  "fakeim.registry_broken": {
+    "zh": "config.json 开了 channels.fake，但实例的 channels/ 登记表导入失败（{error}）。服务不启动，也不退回真渠道：修好 channels/ 或重跑 scripts/scaffold.py；要临时退回真渠道，先把 channels.fake.enabled 关掉。",
+    "en": "config.json enables channels.fake, but importing the instance channels/ registry failed ({error}). The service does not start and does not fall back to real channels: fix channels/ or rerun scripts/scaffold.py; to fall back temporarily, turn channels.fake.enabled off first."
+  },
+  "platform.unsupported_host": {
+    "zh": "{host} 还不支持自动建合并请求，把分支名告诉派活人",
+    "en": "{host} cannot create merge requests automatically yet; send the branch name to the dispatcher"
+  },
+  "platform.same_branch": {
+    "zh": "源分支和目标分支一样",
+    "en": "the source and target branches are the same"
+  },
+  "webhook.bad_signature": {
+    "zh": "签名不对",
+    "en": "invalid signature"
+  },
+  "webhook.no_delivery": {
+    "zh": "没有投递号",
+    "en": "missing delivery id"
+  },
+  "review.no_remote_ref": {
+    "zh": "这个平台给不出合并请求的远端 ref",
+    "en": "this platform cannot name a remote ref for the merge request"
+  },
+  "platform.codeup.repo_not_found": {
+    "zh": "查不到仓库",
+    "en": "repository not found"
+  },
+  "platform.codeup.api_error": {
+    "zh": "Codeup 接口 {code}：{detail}",
+    "en": "Codeup API {code}: {detail}"
+  },
+  "platform.codeup.mr_created": {
+    "zh": "草稿合并请求 !{number}：{source} → {target}\n{url}",
+    "en": "draft merge request !{number}: {source} → {target}\n{url}"
+  },
+  "bridge.cli_usage": {
+    "zh": "用法：python3 bridge.py（常驻服务）；python3 bridge.py --cache-check [次数]（缓存检查，默认 3 个会话）",
+    "en": "Usage: python3 bridge.py (long-running service); python3 bridge.py --cache-check [count] (cache check, 3 sessions by default)"
+  },
+  "bridge.cli_unknown_args": {
+    "zh": "不认识的参数：{args}",
+    "en": "Unknown arguments: {args}"
+  },
+  "bridge.cli_already_running": {
+    "zh": "这个实例的服务已经在跑（state/ident.sock 能连上），这次没启动，也没有动那个套接字；要重启先停旧服务。",
+    "en": "This instance's service is already running (state/ident.sock accepted a connection), so this copy was not started and that socket was left untouched; stop the old service before restarting."
+  },
+  "status.version": {
+    "zh": "版本：{v}",
+    "en": "Version: {v}"
+  },
+  "help.webhook.cmd": {
+    "zh": "外部事件",
+    "en": "external events"
+  },
+  "help.webhook.desc": {
+    "zh": "用 webhook 接；接通后说交给谁",
+    "en": "received with webhook; after connecting, say who should handle them"
+  },
+  "actions.scope_out": {
+    "zh": "动作 {name} 不在这个成员或定时任务的权限范围里",
+    "en": "action {name} is outside the permission scope of this member or scheduled task"
+  },
+  "actions.regex_slow": {
+    "zh": "动作登记里的正则太慢，这次没执行；请主人把参数正则改简单后再提。",
+    "en": "A regex in this action registration is too slow; the action was not run. Ask the owner to simplify the parameter regex and submit again."
+  },
+  "actions.regex_busy": {
+    "zh": "别的动作还在校验参数，这次没执行；过几秒再提一次。",
+    "en": "Other actions are still being validated; this one was not run. Submit it again in a few seconds."
+  },
+  "actions.regex_bad": {
+    "zh": "动作 {name} 登记里的参数正则看不懂，这次没执行；请主人改登记。",
+    "en": "A parameter regex registered for action {name} is invalid; the action was not run. Ask the owner to fix the registration."
+  },
+  "actions.scope_waiting": {
+    "zh": "；已在等主人批准，批下来后直接重试（{pid}）；别再交一份。",
+    "en": "; it is already waiting for owner approval, so retry directly after approval ({pid}) and do not submit another copy"
+  },
+  "actions.scope_legacy": {
+    "zh": "；这个任务是升级前派的，按升级当时的旧范围冻结，后来批的权限这一轮用不上：等这一轮跑完，或者重派以后，新权限才生效",
+    "en": "; this task was dispatched before the upgrade and is frozen on its scope from that time, so permissions approved later do not apply to this round: they take effect after this round finishes or the task is dispatched again"
+  },
+  "actions.scope_legacy_waiting": {
+    "zh": "；这个任务是升级前派的，按升级当时的旧范围冻结，后来批的权限这一轮用不上（申请 {pid} 还在等主人定）：等这一轮跑完，或者重派以后，新权限才生效",
+    "en": "; this task was dispatched before the upgrade and is frozen on its scope from that time, so permissions approved later do not apply to this round (request {pid} is still waiting for the owner): they take effect after this round finishes or the task is dispatched again"
+  },
+  "actions.scope_revoked": {
+    "zh": "动作 {name} 不在这个成员当前的有效权限范围里，没执行",
+    "en": "action {name} is outside this member's current effective scope; it was not executed"
+  },
+  "actions.register_invalid": {
+    "zh": "登记没办成：{why}。下一步：改正登记内容后重新提交。",
+    "en": "Registration was not completed: {why}. Next: correct the registration and submit it again."
+  },
+  "skillhub.mounted": {
+    "zh": "## 已挂载的 skill\n\n{rows}",
+    "en": "## Mounted skills\n\n{rows}"
+  },
+  "skillhub.row": {
+    "zh": "- {name}：{summary}。SKILL.md：{path}",
+    "en": "- {name}: {summary}. SKILL.md: {path}"
+  },
+  "skillhub.alert": {
+    "zh": "SkillHub 的 {name} 内容跟登记哈希对不上，新任务没有挂载它；检查实例目录的 skillhub/{name}，确认后用 skillhub register --replace 重新登记。",
+    "en": "SkillHub skill {name} no longer matches its registered hash, so new tasks did not mount it; inspect skillhub/{name} in the instance directory and register it again with --replace if the change is intended."
+  },
+  "skillhub.timeout": {
+    "zh": "SkillHub 为项目 {project} 准备任务工作树超过 {seconds} 秒，这次任务没有挂载 skill、照常启动；请检查是否有登记或挂载操作卡住。",
+    "en": "SkillHub spent more than {seconds} seconds preparing a task worktree for project {project}; this task started without mounted skills. Check whether a register or mount operation is stuck."
+  },
+  "relay.cost.checkpoint": {
+    "zh": "花费：已用 {cost} 美元当量，检查点 {budget}（{why}）；\n",
+    "en": "Spend: {cost} USD-equivalent used; checkpoint {budget} ({why});\n"
+  },
+  "relay.cost.lead": {
+    "zh": "花费：已用 {cost} 美元当量；负责人任务不设单任务检查点；\n",
+    "en": "Spend: {cost} USD-equivalent used; no per-task checkpoint for this team-lead task;\n"
+  },
+  "help.number": {
+    "zh": "编号",
+    "en": "number"
+  },
+  "help.intro": {
+    "zh": "命令马上回，不花额度。按你想做的事看：",
+    "en": "Commands answer immediately and cost no model quota. Pick what you want to do:"
+  },
+  "help.mate.rule1": {
+    "zh": "你能直接问代码和进度；改代码、跑任务会先请主人批准。",
+    "en": "You can ask about code and progress directly; changing code or starting work first asks the owner for approval."
+  },
+  "help.mate.rule2": {
+    "zh": "下面这些是你能用的；别的命令只有主人能用。",
+    "en": "The commands below are available to you; the rest are owner-only."
+  },
+  "help.footer": {
+    "zh": "发 `/help 组名` 看这一组的全部命令；`/help all` 看全部。",
+    "en": "Run `/help group-name` for every command in one group, or `/help all` for everything."
+  },
+  "help.example": {
+    "zh": "；例：{example}",
+    "en": "; example: {example}"
+  },
+  "help.group_line": {
+    "zh": "· {group}：{summary}{example}",
+    "en": "· {group}: {summary}{example}"
+  },
+  "help.none": {
+    "zh": "没有这个帮助组“{arg}”。组名：{groups}。",
+    "en": "There is no help group called {arg!r}. Groups: {groups}."
+  },
+  "help.detail_head": {
+    "zh": "{group}：",
+    "en": "{group}:"
+  },
+  "help.all_head": {
+    "zh": "全部命令：",
+    "en": "All commands:"
+  },
+  "help.unknown_command": {
+    "zh": "没有 {cmd} 这条命令。{choices}{plain}",
+    "en": "There is no {cmd} command. {choices} {plain}"
+  },
+  "help.unknown_help": {
+    "zh": "发 {help} 看可用命令。",
+    "en": "Send {help} to see the available commands."
+  },
+  "help.unknown_plain": {
+    "zh": "如果是想把这段文字发给智能体，去掉开头的 `/` 再发。",
+    "en": "If you meant to send this text to the agent, remove the leading `/` and send it again."
+  },
+  "help.suggest": {
+    "zh": "你是不是想用：{choices}？",
+    "en": "Did you mean: {choices}?"
+  },
+  "help.summary.assign": {
+    "zh": "建负责人、直接派活。",
+    "en": "Create a lead and assign work directly."
+  },
+  "help.summary.progress": {
+    "zh": "看现在在干什么、卡在哪、改了什么。",
+    "en": "See what is running, blocked, or changed."
+  },
+  "help.summary.members": {
+    "zh": "看团队、给成员改名、进直接对话、把群绑到项目。",
+    "en": "See the team, rename a member, talk directly, or bind a group to a project."
+  },
+  "help.summary.automation": {
+    "zh": "看和管定时任务；外部事件用自然语言交代。",
+    "en": "See and control schedules; describe external events in plain language."
+  },
+  "help.summary.perms": {
+    "zh": "批任务、权限和登记过的动作。",
+    "en": "Approve tasks, permissions, and registered actions."
+  },
+  "help.summary.agents": {
+    "zh": "看各家智能体、模型和额度。",
+    "en": "Check agents, models, and quota."
+  },
+  "help.summary.system": {
+    "zh": "控制聊天、停工复工、升级和复盘。",
+    "en": "Control chats, pause or resume work, upgrade, and review."
+  },
+  "help.usage.help": {
+    "zh": "/help [组名]",
+    "en": "/help [group]"
+  },
+  "help.usage.projects_init": {
+    "zh": "/projects init <仓库路径> [成员名]",
+    "en": "/projects init <repository-path> [member-name]"
+  },
+  "help.usage.member_prefix": {
+    "zh": "成员名：内容 / 成员名 内容",
+    "en": "member-name: message / member-name message"
+  },
+  "help.usage.task_follow": {
+    "zh": "短名#N 内容",
+    "en": "short-name#N message"
+  },
+  "help.usage.tasks": {
+    "zh": "/tasks",
+    "en": "/tasks"
+  },
+  "help.usage.task": {
+    "zh": "/task [info|diff|brief|cancel|clean] 短名#N",
+    "en": "/task [info|diff|brief|cancel|clean] short-name#N"
+  },
+  "help.usage.task_clean_archive": {
+    "zh": "/task clean 短名#N 存档后清",
+    "en": "/task clean short-name#N archive"
+  },
+  "help.usage.todo": {
+    "zh": "/todo",
+    "en": "/todo"
+  },
+  "help.usage.status": {
+    "zh": "/status [log]",
+    "en": "/status [log]"
+  },
+  "help.usage.why": {
+    "zh": "/why 短名#N",
+    "en": "/why short-name#N"
+  },
+  "help.usage.team": {
+    "zh": "/team",
+    "en": "/team"
+  },
+  "help.usage.members": {
+    "zh": "/members [全部]",
+    "en": "/members [all]"
+  },
+  "help.usage.projects": {
+    "zh": "/projects",
+    "en": "/projects"
+  },
+  "help.usage.talk": {
+    "zh": "/talk 成员名",
+    "en": "/talk member-name"
+  },
+  "help.usage.back": {
+    "zh": "/back",
+    "en": "/back"
+  },
+  "help.usage.bind": {
+    "zh": "/bind 项目短名",
+    "en": "/bind project-short-name"
+  },
+  "help.usage.unbind": {
+    "zh": "/unbind",
+    "en": "/unbind"
+  },
+  "help.usage.listen": {
+    "zh": "{listen} on|off|status",
+    "en": "{listen} on|off|status"
+  },
+  "help.usage.schedules": {
+    "zh": "/schedules",
+    "en": "/schedules"
+  },
+  "help.usage.schedule": {
+    "zh": "/schedule pause|resume|stop 短名#SN",
+    "en": "/schedule pause|resume|stop short-name#SN"
+  },
+  "help.usage.webhook": {
+    "zh": "“来源 的事件交给 成员名”",
+    "en": "“send source events to member-name”"
+  },
+  "help.usage.webhook_list": {
+    "zh": "/webhook",
+    "en": "/webhook"
+  },
+  "help.usage.perms": {
+    "zh": "/perms",
+    "en": "/perms"
+  },
+  "help.usage.perm_decide": {
+    "zh": "{decide}",
+    "en": "{decide}"
+  },
+  "help.usage.approve": {
+    "zh": "{cmd}",
+    "en": "{cmd}"
+  },
+  "help.usage.reject": {
+    "zh": "{cmd}",
+    "en": "{cmd}"
+  },
+  "help.usage.model": {
+    "zh": "/model",
+    "en": "/model"
+  },
+  "help.usage.agents": {
+    "zh": "/agents",
+    "en": "/agents"
+  },
+  "help.usage.usage": {
+    "zh": "/usage",
+    "en": "/usage"
+  },
+  "help.usage.quota": {
+    "zh": "/quota",
+    "en": "/quota"
+  },
+  "help.usage.cancel": {
+    "zh": "/cancel",
+    "en": "/cancel"
+  },
+  "help.usage.new": {
+    "zh": "/new",
+    "en": "/new"
+  },
+  "help.usage.stop": {
+    "zh": "/stop 短名#N",
+    "en": "/stop short-name#N"
+  },
+  "help.usage.resume": {
+    "zh": "/resume 短名#N",
+    "en": "/resume short-name#N"
+  },
+  "help.usage.upgrade": {
+    "zh": "/upgrade",
+    "en": "/upgrade"
+  },
+  "help.usage.updates": {
+    "zh": "/updates",
+    "en": "/updates"
+  },
+  "help.usage.retro": {
+    "zh": "/retro [full|复盘] [天数]",
+    "en": "/retro [full|review] [days]"
+  },
+  "help.usage.decide": {
+    "zh": "/decide",
+    "en": "/decide"
+  },
+  "help.usage.persona": {
+    "zh": "/persona",
+    "en": "/persona"
+  },
+  "status.example_dispatch": {
+    "zh": "{lead}：看一下 {project}，告诉我怎么开始",
+    "en": "{lead}: look at {project} and tell me how to start"
+  },
+  "help.cmd.help": {
+    "zh": "按组看帮助",
+    "en": "browse help by goal"
+  },
+  "help.cmd.projects_init": {
+    "zh": "给一个仓库建主负责人；不写成员名，服务从内置名字表里取一个",
+    "en": "create a project lead for a repository; if no member name is given, the service picks one from its built-in name list"
+  },
+  "help.usage.member_rename": {
+    "zh": "/member rename 旧名字 新名字",
+    "en": "/member rename old-name new-name"
+  },
+  "help.cmd.member_rename": {
+    "zh": "给成员改名字：档案、会话、任务、触发器和已批权限都跟着走",
+    "en": "rename a member; profile, sessions, tasks, triggers, and approved permissions follow along"
+  },
+  "help.usage.member_alias": {
+    "zh": "/member alias 成员名 别名（/member unalias 成员名 别名 删）",
+    "en": "/member alias member-name alias (use /member unalias member-name alias to remove)"
+  },
+  "help.cmd.member_alias": {
+    "zh": "给在岗成员加、删别名：叫名字或别名都认到它；名单和详情里列出别名",
+    "en": "add or remove an alias for an active member: addressing by name or alias both reach it; aliases are listed in the roster and detail"
+  },
+  "help.cmd.member_prefix": {
+    "zh": "原样直接交给这个成员，不经主控",
+    "en": "send the message directly to that member, bypassing the coordinator"
+  },
+  "help.cmd.task_follow": {
+    "zh": "给这个任务补一句或回答它的问题",
+    "en": "add an instruction or answer this task"
+  },
+  "help.cmd.tasks": {
+    "zh": "任务列表：等人处理的在前",
+    "en": "task list, with items needing people first"
+  },
+  "help.cmd.task": {
+    "zh": "一个任务的详情、改动、任务书、取消或清理",
+    "en": "details, diff, brief, cancellation, or cleanup for one task"
+  },
+  "help.cmd.task_clean_archive": {
+    "zh": "删工作树；工作区里有没提交的改动时，先存成任务分支上的存档提交再删",
+    "en": "remove the worktree; if it has uncommitted changes, save them as an archive commit on the task branch first"
+  },
+  "help.cmd.todo": {
+    "zh": "现在等你处理的事",
+    "en": "items waiting for you"
+  },
+  "help.cmd.status": {
+    "zh": "要等的事、在跑任务、额度和服务状态",
+    "en": "waiting items, running tasks, quota, and service health"
+  },
+  "help.cmd.why": {
+    "zh": "为什么排队、改投或没开工",
+    "en": "why work queued, rerouted, or did not start"
+  },
+  "help.cmd.team": {
+    "zh": "角色和各项目的长期工作",
+    "en": "roles and long-running work by project"
+  },
+  "help.cmd.members": {
+    "zh": "成员名单；飞书上可点按钮直接对话",
+    "en": "member list; cards can start direct conversations"
+  },
+  "help.cmd.projects": {
+    "zh": "项目、主负责人和在跑数量",
+    "en": "projects, leads, and running counts"
+  },
+  "help.cmd.talk": {
+    "zh": "之后的话直接送给这个成员",
+    "en": "send later messages directly to this member"
+  },
+  "help.cmd.back": {
+    "zh": "退出成员直接对话，回到主控",
+    "en": "leave the direct member conversation and return to the coordinator"
+  },
+  "help.cmd.bind": {
+    "zh": "在群里发：这个群的消息直接交给项目主负责人",
+    "en": "send inside a group: route its messages to the project lead"
+  },
+  "help.cmd.unbind": {
+    "zh": "解除这个群和项目的绑定",
+    "en": "unbind this group from its project"
+  },
+  "help.cmd.listen": {
+    "zh": "在群里发：开、关或查看旁听",
+    "en": "send inside a group: enable, disable, or check ambient listening"
+  },
+  "help.cmd.schedules": {
+    "zh": "定时任务列表",
+    "en": "list scheduled tasks"
+  },
+  "help.cmd.schedule": {
+    "zh": "暂停、恢复、停掉或批准定时任务",
+    "en": "pause, resume, stop, or approve a scheduled task"
+  },
+  "help.cmd.webhook": {
+    "zh": "例：“gh 的 PR 事件交给 Max”，让 webhook 和触发器叫醒成员",
+    "en": "example: “send gh PR events to Max”, letting webhooks and triggers wake a member"
+  },
+  "help.cmd.webhook_list": {
+    "zh": "看外部事件来源和本机监听状态",
+    "en": "list external event sources and the local listener status"
+  },
+  "help.cmd.perms": {
+    "zh": "等你定的权限请求和总是允许的规则",
+    "en": "permission requests and always-allow rules waiting for you"
+  },
+  "help.cmd.perm_decide": {
+    "zh": "允许一次、总是允许或拒绝权限请求",
+    "en": "allow once, always allow, or deny a permission request"
+  },
+  "help.cmd.approve": {
+    "zh": "批准任务、读权限、成员权限或动作",
+    "en": "approve a task, read grant, member permission, or action"
+  },
+  "help.cmd.reject": {
+    "zh": "不批准对应编号的请求",
+    "en": "reject the numbered request"
+  },
+  "help.cmd.model": {
+    "zh": "看或换主控、任务的智能体、模型、思考档",
+    "en": "view or change agents, models, and effort for coordinator or tasks"
+  },
+  "help.cmd.agents": {
+    "zh": "各家 Agent 程序、默认模型和更新",
+    "en": "agent programs, default models, and updates"
+  },
+  "help.cmd.usage": {
+    "zh": "各家智能体的剩余额度",
+    "en": "remaining quota for each agent"
+  },
+  "help.cmd.quota": {
+    "zh": "额度暂停时怎么处理",
+    "en": "what to do when quota pauses work"
+  },
+  "help.cmd.cancel": {
+    "zh": "中止这条聊天正在跑的一轮",
+    "en": "stop the current coordinator turn in this chat"
+  },
+  "help.cmd.new": {
+    "zh": "清空这段私聊的上下文，开新会话",
+    "en": "clear this direct message context and start a new session"
+  },
+  "help.cmd.stop": {
+    "zh": "停一个任务",
+    "en": "pause one task"
+  },
+  "help.cmd.resume": {
+    "zh": "让停住的一个任务复工",
+    "en": "resume a paused task"
+  },
+  "help.cmd.upgrade": {
+    "zh": "升级机器人",
+    "en": "upgrade the bot"
+  },
+  "help.cmd.updates": {
+    "zh": "新版本和自动更新",
+    "en": "new versions and automatic updates"
+  },
+  "help.cmd.retro": {
+    "zh": "返工、花费、耗时；可让模型复盘",
+    "en": "rework, cost, and duration data; optionally ask the model to review"
+  },
+  "help.cmd.decide": {
+    "zh": "省令牌实验的数据",
+    "en": "data for token-saving experiments"
+  },
+  "help.cmd.persona": {
+    "zh": "常驻提示词（人设）",
+    "en": "standing prompts (persona)"
+  },
+  "menu.talk_card": {
+    "zh": "已进入和 **{name}** 的直接对话。你接下来的消息会直接给他；他空下来后回复。{until}",
+    "en": "You are now in a direct conversation with **{name}**. Your next messages go straight to them, and they reply when free. {until}"
+  },
+  "menu.talk_until": {
+    "zh": "\n{until} 前不说话会退出，每说一句顺延。",
+    "en": "\nIt ends if you stay silent past {until}; every message extends it."
+  },
+  "menu.members_footer": {
+    "zh": "点“对话”进入和这个成员的直接对话：之后的话直接给他；也可以发 `/talk 成员名`。",
+    "en": "Choose Talk to start a direct conversation with that member; later messages go straight to them. `/talk member-name` also works."
+  },
+  "menu.members_full": {
+    "zh": "人多，每人只写一行；发 `/members 全部` 看完整介绍。",
+    "en": "There are many members, so each gets one line; send `/members all` for full introductions."
+  },
+  "menu.members_sent": {
+    "zh": "上面是名单。点“对话”进入直接对话；也可以发 `/talk 成员名`。",
+    "en": "The list is above. Choose Talk for a direct conversation, or send `/talk member-name`."
+  },
+  "status.next_no_lead": {
+    "zh": "下一步：先给一个仓库建主负责人，例如 `{example}`；建好后直接对负责人说要做的事。",
+    "en": "Next step: create a project lead for a repository, for example `{example}`; then tell the lead what should be done."
+  },
+  "status.next_dispatch": {
+    "zh": "下一步：直接说要做什么，例如 `{example}`。",
+    "en": "Next step: say what should be done, for example `{example}`."
+  },
+  "status.turn_times": {
+    "zh": "回复速度（最近 {n} 轮中位数）：收到→表情 {react}ms，收到→首字 {first}ms，智能体结束→发出 {send}ms。",
+    "en": "Reply latency (median of the last {n} turn|turns): receive→reaction {react}ms, receive→first text {first}ms, agent done→sent {send}ms."
+  },
+  "talk.enter": {
+    "zh": "已进入和 {name} 的直接对话。你接下来的消息会直接给他；他空下来后回复。发 `/back` 结束。",
+    "en": "You are now in a direct conversation with {name}. Your next messages go straight to them, and they reply when free. Send `/back` to end it."
+  },
+  "talk.status": {
+    "zh": "正在和 {name} 直接对话（{until} 前不说话会退出）。发 `/back` 结束。",
+    "en": "You are in a direct conversation with {name} (it ends if you stay silent past {until}). Send `/back` to end it."
+  },
+  "talk.none": {
+    "zh": "现在没有在跟成员对话。发 `/members` 看能对话的成员，或 `/talk 成员名` 开始。",
+    "en": "You are not in a direct member conversation. Send `/members` to see available members, or `/talk member-name` to start one."
+  },
+  "talk.back": {
+    "zh": "回到主控了，{name} 的对话结束。",
+    "en": "Back with the coordinator; the conversation with {name} has ended."
+  },
+  "talk.back_none": {
+    "zh": "本来就没在跟成员对话，话都是对主控说的。",
+    "en": "You were not in a member conversation; messages were already going to the coordinator."
+  },
+  "talk.not_member": {
+    "zh": "没有这个在岗成员。发 `/members` 看现在能对话的成员；如果你刚改过名字，用新名字再试。{suggest}",
+    "en": "There is no active member with that name. Send `/members` to see who you can talk to; if you renamed someone recently, try the new name. {suggest}"
+  },
+  "project_init.intro": {
+    "zh": "{project} 的主负责人",
+    "en": "project lead for {project}"
+  },
+  "project_init.objective": {
+    "zh": "把这个项目的活拆好、派好、验收到位",
+    "en": "break down, delegate, and verify this project's work well"
+  },
+  "project_init.usage": {
+    "zh": "用法：`/projects init <仓库路径> [成员名]`。成员名不写，服务从内置名字表里取一个。",
+    "en": "Usage: `/projects init <repository-path> [member-name]`. If the member name is omitted, the service picks one from its built-in name list."
+  },
+  "project_init.no_perm": {
+    "zh": "/projects init 只有{owner}能用。",
+    "en": "Only {owner} can use /projects init."
+  },
+  "project_init.not_private": {
+    "zh": "/projects init 会登记你的仓库路径，请在你和我的私聊里发。",
+    "en": "/projects init registers one of your repository paths; send it in our direct message."
+  },
+  "project_init.bad_repo": {
+    "zh": "仓库不对：{err}",
+    "en": "Invalid repository: {err}"
+  },
+  "project_init.exists": {
+    "zh": "{project} 已经有主负责人 {lead}。直接对它说要做什么，或用 `/talk {lead}` 跟它说。",
+    "en": "{project} already has project lead {lead}. Tell it what should be done directly, or use `/talk {lead}`."
+  },
+  "project_init.member_failed": {
+    "zh": "成员没建成：{msg}",
+    "en": "The member was not created: {msg}"
+  },
+  "project_init.project_failed": {
+    "zh": "成员 {name} 建好了，但指定主负责人没成功：{msg}。发 `/members` 看清况后再指定。",
+    "en": "Member {name} was created, but setting the project lead failed: {msg}. Check `/members` before assigning it again."
+  },
+  "project_init.success": {
+    "zh": "{project} 的主负责人 {name} 建好了（仓库 {repo}）。下一步：直接说“{name}：看一下这个项目，告诉我怎么开始”。",
+    "en": "{name} is now the project lead for {project} (repository {repo}). Next step: say “{name}: look at this project and tell me how to start”."
+  },
+  "project_init.bad_name": {
+    "zh": "成员名 1–12 个字，只用文字、数字和 . _ -，不含空白和 @#/ 这些会跟命令冲突的符号",
+    "en": "member names must be 1-12 characters using letters, digits, and . _ - only (no whitespace or command symbols such as @ # /)"
+  },
+  "project_init.name_taken": {
+    "zh": "已经有叫 {name} 的在岗成员：换个名字（退场的成员不占名字）",
+    "en": "An active member is already named {name}: choose another name (retired members do not keep theirs)"
+  },
+  "project_init.project_file_bad": {
+    "zh": "指定主负责人没成功：projects.json {err}。没有建成员；主人在终端修好它。",
+    "en": "The project lead was not assigned: projects.json {err}. No member was created; the owner should fix it in the terminal."
+  },
+  "project_init.rolled_back": {
+    "zh": "指定主负责人没成功：{msg}。已撤回刚建的成员 {name}，没有留下半个成员。",
+    "en": "The project lead was not assigned: {msg}. The new member {name} was rolled back, so no partial member was left behind."
+  },
+  "project_init.rollback_failed": {
+    "zh": "指定主负责人没成功：{msg}；撤回刚建的成员 {name} 也没成功，请发 `/members` 核对后手工退场。",
+    "en": "The project lead was not assigned: {msg}; rolling back the new member {name} also failed. Check `/members` and retire it manually."
+  },
+  "status.rules_left": {
+    "zh": "守则还有 {n} 处没合（模板的改动跟你改过的地方撞了，下次升级会再试）。",
+    "en": "{n} place|places in the rules are still unmerged (template changes conflict with your edits; the next upgrade will retry)."
+  },
+  "status.rules_lang": {
+    "zh": "守则和当前语言的模板对不上（可能你改过，或是旧版模板），没自动换：要{now}版删掉 {file} 后重启。",
+    "en": "The rules do not match the current language's template (you may have edited them, or they come from an older template), so they were not switched: for the {now} version, delete {file} and restart."
+  },
+  "status.rules_lang.zh": {
+    "zh": "中文",
+    "en": "Chinese"
+  },
+  "status.rules_lang.en": {
+    "zh": "英文",
+    "en": "English"
+  },
+  "deliver.scope_only": {
+    "zh": "这个定时任务只能投给 {to}（范围里的“发给”），没送",
+    "en": "This scheduled run may only deliver to {to} (the “to” in its scope file); not sent"
+  },
+  "repo.outside_workdir": {
+    "zh": "仓库要在工作目录 {workdir} 里",
+    "en": "the repository must be inside the work directory {workdir}"
+  },
+  "repo.inside_bot": {
+    "zh": "不能在机器人自己的目录里干活",
+    "en": "work cannot be done inside the bot's own directory"
+  },
+  "repo.private": {
+    "zh": "这个目录是私密的",
+    "en": "this directory is private"
+  },
+  "repo.not_git": {
+    "zh": "不是 git 仓库（长任务要在独立分支上干）",
+    "en": "not a git repository (background work needs its own branch)"
+  },
+  "projects.file_broken": {
+    "zh": "state/projects.json 写坏了：{err}，先修好",
+    "en": "state/projects.json is broken: {err}; fix it first"
+  },
+  "projects.file_broken_dispatch": {
+    "zh": "活没派出去。state/projects.json 写坏了：{err}。主人在终端把这份文件改好（内容是 JSON，每个项目一条；repos 是仓库路径列表，aliases 是旧短名列表），改好前派不出活，改好后把刚才的话再发一遍",
+    "en": "Nothing was dispatched. state/projects.json is broken: {err}. The owner should fix the file in a terminal (it is JSON, one entry per project; repos is a list of repository paths and aliases a list of old short names); nothing can be dispatched until it is fixed — resend the message afterwards"
+  },
+  "projects.file_unreadable": {
+    "zh": "读不了或已经损坏（{err}）",
+    "en": "cannot be read or is corrupted ({err})"
+  },
+  "projects.file_shape": {
+    "zh": "形状不对（{err}）",
+    "en": "has an invalid shape ({err})"
+  },
+  "projects.shape.repo": {
+    "zh": "项目 {project} 的 repo 只能是字符串",
+    "en": "project {project} repo must be a string"
+  },
+  "projects.shape.repos": {
+    "zh": "项目 {project} 的 repos 只能是非空仓库路径字符串列表",
+    "en": "project {project} repos must be a non-empty list of repository path strings"
+  },
+  "projects.shape.aliases": {
+    "zh": "项目 {project} 的 aliases 只能是短名字符串列表",
+    "en": "project {project} aliases must be a list of short-name strings"
+  },
+  "projects.repo_conflict": {
+    "zh": "仓库 {repo} 同时写在项目 {winner} 和 {loser} 里，按规矩归 {winner}：主人在终端改 projects.json，一个仓库只能归一个项目",
+    "en": "repository {repo} is listed in both project {winner} and project {loser}; {winner} wins by rule: the owner should fix projects.json in the terminal so a repository belongs to exactly one project"
+  },
+  "project.owner_only": {
+    "zh": "合并、挪仓库、撤项目只在主人私聊这条链上做（主控那一轮）",
+    "en": "merge, move-repo, and withdraw are only available on the owner's private controller chain"
+  },
+  "project.cmd.bindings_bad": {
+    "zh": "state/bindings.json 写坏了：不是合法 JSON 或最外层不是对象，先修好",
+    "en": "state/bindings.json is broken: not valid JSON or the top level is not an object; fix it first"
+  },
+  "project.cmd.no_project": {
+    "zh": "没有项目 {project}，有：{items}；新仓库写路径",
+    "en": "No project {project}; existing projects: {items}; use a path for a new repository"
+  },
+  "project.cmd.alias_in_use": {
+    "zh": "{name} 是项目 {project} 合并后保留的旧短名，不能直接拿来建同名项目；先让主人在 projects.json 里从 {project} 的 aliases 摘掉它",
+    "en": "{name} is an old short name retained by project {project} after a merge; it cannot be reused for a new project until the owner removes it from the aliases of {project} in projects.json"
+  },
+  "project.cmd.no_source": {
+    "zh": "没有源项目 {source}",
+    "en": "No source project {source}"
+  },
+  "project.cmd.same_project": {
+    "zh": "源项目和目标项目是同一个",
+    "en": "source and target are the same project"
+  },
+  "project.cmd.alias_clash": {
+    "zh": "短名 {name} 已经是项目 {project} 的条目，不能把它并成别名",
+    "en": "short name {name} already has its own project entry {project} and cannot become an alias"
+  },
+  "project.cmd.repo_clash": {
+    "zh": "仓库 {repo} 已经归项目 {project}，先挪仓库或改 projects.json",
+    "en": "repository {repo} already belongs to project {project}; move the repository or fix projects.json first"
+  },
+  "project.cmd.target_no_lead": {
+    "zh": "目标项目 {project} 没有主负责人，先指定",
+    "en": "target project {project} has no project lead; assign one first"
+  },
+  "project.cmd.too_many_subs": {
+    "zh": "合并后 {project} 主负责人的直属下级超过上限 {count} 个，先精简团队",
+    "en": "after the merge the lead of {project} would have more than {count} direct report|reports; slim the team first"
+  },
+  "project.cmd.too_deep": {
+    "zh": "合并后 {project} 的团队超过层级上限 {count} 层，先调整团队",
+    "en": "after the merge the team of {project} would exceed the depth limit of {count}; adjust the team first"
+  },
+  "project.cmd.withdraw_active": {
+    "zh": "还有没做完的活：{items}。先收掉再撤",
+    "en": "unfinished work remains: {items}. Finish or cancel it before withdrawing"
+  },
+  "project.cmd.bad_do": {
+    "zh": "--do 只能是 merge、move-repo、withdraw、split",
+    "en": "--do must be merge, move-repo, withdraw, or split"
+  },
+  "project.cmd.multi_source": {
+    "zh": "--source 写了不止一个：一次只并一个项目，分几条命令并",
+    "en": "--source was given more than once: merge one project at a time, use separate commands"
+  },
+  "project.cmd.move_to_alias": {
+    "zh": "{name} 现在是 {project} 合并后保留的旧短名，不是项目：仓库本来就在 {project}。合错了要拆用 project --do split --project {project} --source {name} --repo 仓库",
+    "en": "{name} is now an old short name retained by {project} after a merge, not a project: the repository is already in {project}. To undo a merge use project --do split --project {project} --source {name} --repo <repository>"
+  },
+  "project.cmd.split_no_source": {
+    "zh": "split 要写 --source 短名（拆出来的项目叫什么）",
+    "en": "split requires --source (the short name of the project to split out)"
+  },
+  "project.cmd.split_source_exists": {
+    "zh": "{source} 已经是一个项目，不用拆",
+    "en": "{source} is already a project; nothing to split"
+  },
+  "project.cmd.split_repo_not_in": {
+    "zh": "仓库 {repo} 不在项目 {project} 里",
+    "en": "repository {repo} is not in project {project}"
+  },
+  "project.cmd.split_last_repo": {
+    "zh": "项目 {project} 只剩这一个仓库，拆了就空了；要撤掉整个项目用 withdraw",
+    "en": "project {project} has only this one repository left; use withdraw to remove the whole project"
+  },
+  "project.cmd.split_name_not_in": {
+    "zh": "{source} 不是 {project} 合并进来的旧短名：split 只拆合进来的；自由起名先 move-repo 再 projects init",
+    "en": "{source} is not an old short name merged into {project}: split only undoes merges"
+  },
+  "project.preview.what.bare": {
+    "zh": "项目操作",
+    "en": "project operation"
+  },
+  "project.preview.what.split": {
+    "zh": "把仓库 {repo} 和短名 {source} 从 {project} 拆出来",
+    "en": "split repository {repo} and short name {source} out of {project}"
+  },
+  "project.preview.split_hint": {
+    "zh": "合错了可以用 split 拆回来，退场的负责人要重新请。",
+    "en": "A mistaken merge can be undone with split; retired leads must be assigned again."
+  },
+  "project.done.split": {
+    "zh": "拆分完成：仓库 {repo} 和短名 {source} 从 {project} 拿出来，{source} 自己成一个项目。老编号自动归回去。",
+    "en": "Split complete: repository {repo} and short name {source} were taken out of {project}; {source} is now its own project. Old task numbers reassign automatically."
+  },
+  "project.done.split_relead": {
+    "zh": "退了场的负责人不自动请回：重新指定主负责人（project --do set --project {source} --member 成员名；没有成员先 member --do add）。",
+    "en": "retired leads are not restored automatically: assign a new project lead (project --do set --project {source} --member <name>; add a member first if there is none)."
+  },
+  "project.done.split_hint": {
+    "zh": "合错了可以用 split 拆回来，退场的负责人要重新请。",
+    "en": "A mistaken merge can be undone with split; retired leads must be assigned again."
+  },
+  "project.done.withdraw_numbering": {
+    "zh": "同名重建的话编号接着排（不重号），老项目的“最近结束”不带进新项目。",
+    "en": "If you recreate a project with the same name, numbering continues (no reuse); the old project's recently finished tasks do not carry over."
+  },
+  "project.preview.what.merge": {
+    "zh": "把 {source} 并入 {project}",
+    "en": "merge {source} into {project}"
+  },
+  "project.preview.what.move-repo": {
+    "zh": "把仓库 {repo} 挪进 {project}",
+    "en": "move repository {repo} into {project}"
+  },
+  "project.preview.what.withdraw": {
+    "zh": "撤掉项目 {project}",
+    "en": "withdraw project {project}"
+  },
+  "project.preview.title": {
+    "zh": "预演：{what}。不带 --confirm 不改任何东西。",
+    "en": "Preview: {what}. Without --confirm nothing is changed."
+  },
+  "project.preview.noop": {
+    "zh": "已经是这个结果了：没有要做的事。",
+    "en": "This is already the resulting state; nothing needs to be done."
+  },
+  "project.preview.refusal": {
+    "zh": "拒绝的原因：{why}",
+    "en": "Reason for refusal: {why}"
+  },
+  "project.preview.repos": {
+    "zh": "仓库并进 {project}：{items}",
+    "en": "repositories merged into {project}: {items}"
+  },
+  "project.preview.repo": {
+    "zh": "仓库挪进 {project}：{repo}",
+    "en": "repository moved into {project}: {repo}"
+  },
+  "project.preview.repo_keep": {
+    "zh": "仓库挪进 {project}：{repo}；源项目 {source} 还有别的仓库，条目保留",
+    "en": "repository moved into {project}: {repo}; source project {source} keeps its entry because it still has other repositories"
+  },
+  "project.preview.aliases": {
+    "zh": "旧短名写进 aliases：{items}",
+    "en": "old short names added to aliases: {items}"
+  },
+  "project.preview.members": {
+    "zh": "成员改归 {project}：{items}；仓库、权限、审批、会话不动",
+    "en": "members reassigned to {project}: {items}; repositories, permissions, approvals, and sessions are unchanged"
+  },
+  "project.preview.members_retire": {
+    "zh": "成员退场：{items}",
+    "en": "members retiring: {items}"
+  },
+  "project.preview.lead_retire": {
+    "zh": "源负责人 {name} 手上没活，合并后退场",
+    "en": "source lead {name} has no active work and will retire after the merge"
+  },
+  "project.preview.lead_demote": {
+    "zh": "源负责人 {name} 还有 {tasks}，先改成普通成员、汇报给 {project} 的主负责人，活完自动退场",
+    "en": "source lead {name} still has {tasks}; they become a plain member reporting to the lead of {project} and retire automatically when done"
+  },
+  "project.preview.children": {
+    "zh": "直属下级改汇报给 {project} 的主负责人：{items}",
+    "en": "direct reports re-report to the lead of {project}: {items}"
+  },
+  "project.preview.lines": {
+    "zh": "在开的线转给 {project} 的主负责人：{items}",
+    "en": "open lines transferred to the lead of {project}: {items}"
+  },
+  "project.preview.lines_close_withdraw": {
+    "zh": "在开的线关掉：{items}",
+    "en": "open lines closed: {items}"
+  },
+  "project.preview.lines_close": {
+    "zh": "转过去权限会变宽的线先停掉：{items}",
+    "en": "lines whose transfer would widen permissions are closed first: {items}"
+  },
+  "project.preview.schedules": {
+    "zh": "定时转给 {project} 的主负责人：{items}",
+    "en": "schedules transferred to the lead of {project}: {items}"
+  },
+  "project.preview.schedules_stop_withdraw": {
+    "zh": "定时停掉：{items}",
+    "en": "schedules stopped: {items}"
+  },
+  "project.preview.schedules_stop": {
+    "zh": "转过去权限会变宽的定时先停掉：{items}",
+    "en": "schedules whose transfer would widen permissions are stopped first: {items}"
+  },
+  "project.preview.watches": {
+    "zh": "外部触发转给 {project} 的主负责人：{items}",
+    "en": "watches transferred to the lead of {project}: {items}"
+  },
+  "project.preview.watches_stop_withdraw": {
+    "zh": "外部触发停掉：{items}",
+    "en": "watches stopped: {items}"
+  },
+  "project.preview.watches_stop": {
+    "zh": "转过去权限会变宽的外部触发先停掉：{items}",
+    "en": "watches whose transfer would widen permissions are stopped first: {items}"
+  },
+  "project.preview.bindings": {
+    "zh": "群绑定改到 {project}：{items}",
+    "en": "group bindings retargeted to {project}: {items}"
+  },
+  "project.preview.bindings_unbind": {
+    "zh": "群绑定解除：{items}",
+    "en": "group bindings removed: {items}"
+  },
+  "project.preview.skills": {
+    "zh": "SkillHub 挂载改到 {project}：{items}",
+    "en": "SkillHub mounts retargeted to {project}: {items}"
+  },
+  "project.preview.skills_clear": {
+    "zh": "SkillHub 挂载清掉：{items}",
+    "en": "SkillHub mounts cleared: {items}"
+  },
+  "project.preview.skills_drop": {
+    "zh": "同名 skill 留目标项目的，源项目挂载丢弃：{items}",
+    "en": "for same-name skills the target mount wins and the source mount is dropped: {items}"
+  },
+  "project.preview.discard": {
+    "zh": "丢弃的源项目设置：{items}",
+    "en": "source project settings discarded: {items}"
+  },
+  "project.preview.active": {
+    "zh": "在跑的活不中断：{items}；回报改找新项目的负责人",
+    "en": "active work continues uninterrupted: {items}; reports go to the new project's lead"
+  },
+  "project.preview.active_block": {
+    "zh": "没做完的活：{items}",
+    "en": "unfinished work: {items}"
+  },
+  "project.preview.safe": {
+    "zh": "任务、定时、触发记录里的项目名和编号不改写；旧编号照样能查能回。",
+    "en": "project names and numbering in task, schedule, and watch records are never rewritten; old references remain usable."
+  },
+  "project.preview.confirm": {
+    "zh": "确认执行请重发同一条命令并加 --confirm。",
+    "en": "To execute, send the same command again with --confirm."
+  },
+  "project.done.merge": {
+    "zh": "合并完成：{source} 并入 {project}。",
+    "en": "Merge complete: {source} is now part of {project}."
+  },
+  "project.done.move-repo": {
+    "zh": "挪仓库完成：{repo} 归 {project}。",
+    "en": "Repository move complete: {repo} now belongs to {project}."
+  },
+  "project.done.withdraw": {
+    "zh": "项目 {project} 撤掉了。",
+    "en": "Project {project} has been withdrawn."
+  },
+  "project.done.noop": {
+    "zh": "已经是这个结果了，没有再改。",
+    "en": "Already in the resulting state; nothing changed."
+  },
+  "project.done.numbers": {
+    "zh": "旧编号不改写，照样能查能回。",
+    "en": "Old numbering is not rewritten and remains queryable and replyable."
+  },
+  "project.align.line_widened": {
+    "zh": "项目合并后线 {line} 转交会让权限变宽（{items}），先收掉",
+    "en": "transferring line {line} after the project merge would widen permissions ({items}); closed first"
+  },
+  "project.align.trigger_widened": {
+    "zh": "项目合并后转交会让权限变宽（{items}），先停掉",
+    "en": "transfer after the project merge would widen permissions ({items}); stopped first"
+  },
+  "project.align.retire_why": {
+    "zh": "项目并入 {project}，多余的负责人退场",
+    "en": "project merged into {project}; retiring the redundant lead"
+  },
+  "project.note.line_closed": {
+    "zh": "线 {line} 没有转给 {project} 的主负责人：转过去权限会变宽（{items}），已先停掉。",
+    "en": "line {line} was not transferred to the lead of {project}: the transfer would widen permissions ({items}), so it was closed first."
+  },
+  "project.note.schedule_stopped": {
+    "zh": "定时 {ref} 没有转给 {project} 的主负责人：转过去权限会变宽（{items}），已先停掉。",
+    "en": "schedule {ref} was not transferred to the lead of {project}: the transfer would widen permissions ({items}), so it was stopped first."
+  },
+  "project.note.watch_stopped": {
+    "zh": "外部触发 {ref} 没有转给 {project} 的主负责人：转过去权限会变宽（{items}），已先停掉。",
+    "en": "watch {ref} was not transferred to the lead of {project}: the transfer would widen permissions ({items}), so it was stopped first."
+  },
+  "project.note.bindings": {
+    "zh": "群绑定改到 {project}：{items}。",
+    "en": "group bindings retargeted to {project}: {items}."
+  },
+  "project.note.skills_moved": {
+    "zh": "SkillHub 挂载改到 {project}：{items}。",
+    "en": "SkillHub mounts retargeted to {project}: {items}."
+  },
+  "project.note.skills_dropped": {
+    "zh": "同名 skill 留 {project} 的，源项目挂载丢弃：{items}。",
+    "en": "same-name skills keep the {project} mount; source mounts dropped: {items}."
+  },
+  "project.note.bindings_unbound": {
+    "zh": "群绑定解除：{items}。",
+    "en": "group bindings removed: {items}."
+  },
+  "project.note.hold_cleared": {
+    "zh": "看板笔记清掉：{items}。",
+    "en": "Board notes cleared: {items}."
+  },
+  "project.note.skills_cleared": {
+    "zh": "SkillHub 挂载清掉：{items}。",
+    "en": "SkillHub mounts cleared: {items}."
+  },
+  "project.withdraw.stop_why": {
+    "zh": "项目 {project} 撤掉了",
+    "en": "project {project} was withdrawn"
+  },
+  "project.withdraw.retire_why": {
+    "zh": "项目 {project} 撤掉了",
+    "en": "project {project} was withdrawn"
+  },
+  "projects.line.no_lead": {
+    "zh": "{project}：没有主负责人（成员 {count} 个）。先指定：tasks.py project --do set --project {project} --member 成员名",
+    "en": "{project}: no project lead ({count} member|members). Assign one first: tasks.py project --do set --project {project} --member member-name"
+  },
+  "projects.line": {
+    "zh": "{project}：主负责人 {lead}{title}；成员 {count} 个；仓库 {repos}{workflow}",
+    "en": "{project}: lead {lead}{title}; {count} member|members; repositories {repos}{workflow}"
+  },
+  "projects.title_suffix": {
+    "zh": "「{title}」",
+    "en": " [{title}]"
+  },
+  "projects.workflow_suffix": {
+    "zh": "；工作流 {workflow}",
+    "en": "; workflow {workflow}"
+  },
+  "status.unknown": {
+    "zh": "状态未知",
+    "en": "unknown state"
+  },
+  "status.perfective": {
+    "zh": "已",
+    "en": ""
+  },
+  "ctrl.no_agent": {
+    "zh": "这台机器现在还没有可用的智能体。发 /agents 看各家没装、没登录或没选模型的原因；有一家可用后我再回话。",
+    "en": "No agent is available on this machine yet. Send /agents to see what is missing; I will reply once one is usable."
+  },
+  "ctrl.switch_claude": {
+    "zh": "要换回 Claude，{owner}发 /model {who} claude。",
+    "en": "To switch back to Claude, {owner} should send /model {who} claude."
+  },
+  "ctrl.switch_agent": {
+    "zh": "要改用 {label}，{owner}发 /model {who} {name}。",
+    "en": "To use {label}, {owner} should send /model {who} {name}."
+  },
+  "ctrl.switch_none": {
+    "zh": "现在没有别的可用智能体，{owner}发 /agents 看各家状态和怎么办。",
+    "en": "No other agent is usable now; {owner} can send /agents to see each agent's status and what to do."
+  },
+  "hooksettings.problem.missing": {
+    "zh": "缺失",
+    "en": "is missing"
+  },
+  "hooksettings.problem.unreadable": {
+    "zh": "读不了（{error}）",
+    "en": "cannot be read ({error})"
+  },
+  "hooksettings.problem.empty": {
+    "zh": "是空的",
+    "en": "is empty"
+  },
+  "hooksettings.problem.bad_json": {
+    "zh": "不是合法 JSON（{error}）",
+    "en": "is not valid JSON ({error})"
+  },
+  "hooksettings.problem.bad_shape": {
+    "zh": "最外层要是一个对象（花括号）",
+    "en": "must be a JSON object at the top level"
+  },
+  "hooksettings.shape.hooks_object": {
+    "zh": "hooks 要写成对象",
+    "en": "hooks must be an object"
+  },
+  "hooksettings.shape.pre_list": {
+    "zh": "hooks.PreToolUse 要写成列表",
+    "en": "hooks.PreToolUse must be a list"
+  },
+  "hooksettings.shape.group_object": {
+    "zh": "hooks.PreToolUse 第 {group} 组要写成对象",
+    "en": "hooks.PreToolUse group {group} must be an object"
+  },
+  "hooksettings.shape.matcher_string": {
+    "zh": "hooks.PreToolUse 第 {group} 组的 matcher 要写成字符串",
+    "en": "the matcher of hooks.PreToolUse group {group} must be a string"
+  },
+  "hooksettings.shape.group_hooks_list": {
+    "zh": "hooks.PreToolUse 第 {group} 组的 hooks 要写成列表",
+    "en": "the hooks of hooks.PreToolUse group {group} must be a list"
+  },
+  "hooksettings.shape.hook_object": {
+    "zh": "hooks.PreToolUse 第 {group} 组第 {index} 条钩子要写成对象",
+    "en": "hook {index} in hooks.PreToolUse group {group} must be an object"
+  },
+  "hooksettings.shape.hook_type_string": {
+    "zh": "hooks.PreToolUse 第 {group} 组第 {index} 条钩子的 type 要写成字符串",
+    "en": "the type of hook {index} in hooks.PreToolUse group {group} must be a string"
+  },
+  "hooksettings.shape.hook_command_string": {
+    "zh": "hooks.PreToolUse 第 {group} 组第 {index} 条钩子的 command 要写成字符串",
+    "en": "the command of hook {index} in hooks.PreToolUse group {group} must be a string"
+  },
+  "hooksettings.problem.shape": {
+    "zh": "形状不对（{error}）",
+    "en": "has the wrong shape ({error})"
+  },
+  "hooksettings.problem.no_pre": {
+    "zh": "里没有能在 Bash 上跑的 PreToolUse 钩子",
+    "en": "contains no PreToolUse hooks that can run for Bash"
+  },
+  "hooksettings.line": {
+    "zh": "钩子配置 {path} {problem}：所有验证都会被拦下；重跑 scaffold 升级会补上（也可以修好这个文件后重启服务）",
+    "en": "Hook configuration {path} {problem}: all verification will be blocked; rerunning the scaffold upgrade restores it (or fix this file and restart the service)"
+  },
+  "ctrl.new_session_default": {
+    "zh": "发 /new 开新会话，会改用 {label}。",
+    "en": "Send /new to start a new session, which will use {label}. "
+  },
+  "ctrl.agent_not_usable": {
+    "zh": "{who}设成了 {name}，可它现在不能用：{why}。{new}{back}",
+    "en": "{who} is set to {name}, but it cannot be used now: {why}. {new}{back}"
+  },
+  "ctrl.agent_model_refused": {
+    "zh": "{who}设成了 {name}，但{why}。{back}",
+    "en": "{who} is set to {name}, but {why}. {back}"
+  },
+  "ctrl.agent_refused": {
+    "zh": "{who}的 {name} 这一轮没开工：{why}。{back}",
+    "en": "The {name} turn for {who} did not start: {why}. {back}"
+  },
+  "ctrl.agent_failed": {
+    "zh": "{who}的 {name} 这一轮没跑成{tail}。{back}",
+    "en": "The {name} turn for {who} did not finish{tail}. {back}"
+  },
+  "ctrl.spawn_failed": {
+    "zh": "{who}的 {label} 启动不了（程序不在 PATH 里，或工作区不在了）。{back}",
+    "en": "Could not start {label} for {who} (the program is not on PATH or the workspace is missing). {back}"
+  },
+  "status.ambient_off": {
+    "zh": "旁听：已自动关闭（现在没有支持结构化输出的可用智能体；/agents 查看原因）。",
+    "en": "Ambient listening: automatically off (no usable agent supports structured output; see /agents)."
+  },
+  "status.decide_key_missing": {
+    "zh": "判断后端 {backend} 没配钥匙，现在用本机规则。把密钥文件放在 {path}，里面只写密钥一行；放下后下一次判断就会用。",
+    "en": "Decision backend {backend} has no key configured, so local rules are used now. Put the key file at {path}, with only the key on one line; the next decision will use it."
+  },
+  "status.decide_key_bad": {
+    "zh": "判断后端 {backend} 的 key_file 写得不对（要写钥匙文件的路径），现在用本机规则。改好 config.json 后下一次判断就会用。",
+    "en": "The key_file of decision backend {backend} is misconfigured (it must be the path to the key file), so local rules are used now. Fix config.json and the next decision will use it."
+  },
+  "status.decide_program_missing": {
+    "zh": "判断后端 {backend} 没找到 {program}，现在用本机规则。装好并登录 {program} 后，下一次判断就会用。",
+    "en": "Decision backend {backend} cannot find {program}, so local rules are used now. Install {program} and log in; the next decision will use it."
+  },
+  "status.compact_unsupported": {
+    "zh": "压缩：{label} 不支持会话压缩，到点会自动跳过。",
+    "en": "Compression: {label} does not support session compaction, so it is skipped when due."
+  },
+  "status.compact_no_agent": {
+    "zh": "压缩：现在没有可用的主控智能体，压缩不会运行。",
+    "en": "Compression: no usable coordinator agent now, so compression will not run."
+  },
+  "status.menu_unsubscribed": {
+    "zh": "飞书菜单没订阅事件，见 {doc}。",
+    "en": "Bot menu events are not subscribed; see {doc}."
+  },
+  "ambient.no_structured": {
+    "zh": "旁听开不了：现在没有支持结构化输出的可用智能体。发 /agents 看各家状态和怎么办。",
+    "en": "Ambient listening cannot be enabled: no usable agent supports structured output. Send /agents to see each agent's status and what to do."
+  },
+  "bridge.explicit_reject": {
+    "zh": "（派活没成：点名要 {label}，但 {why}。现在可用于这个项目的有：{avail}。）",
+    "en": "(Dispatch failed: {label} was explicitly requested, but {why}. Available for this project: {avail}.)"
+  },
+  "bridge.fatal_note": {
+    "zh": "（{why}。）",
+    "en": "({why}.)"
+  },
+  "bridge.err_note": {
+    "zh": "（{why}。）",
+    "en": "({why}.)"
+  },
+  "bridge.dispatch_fallback": {
+    "zh": "（{label} 接不了：{why}，改用 {fallback}。）",
+    "en": "({label} cannot take it: {why}; using {fallback} instead.)"
+  },
+  "bridge.dispatch_no_default": {
+    "zh": "（{label} 接不了：{why}；也没有可改用的缺省智能体：{fallback_why}）",
+    "en": "({label} cannot take it: {why}; and there is no default agent to use instead: {fallback_why})"
+  },
+  "bridge.no_reply_timeout": {
+    "zh": "服务在跑但这条没回话（等了 {secs} 秒），可能还在办，先别重交；用 tasks.py diag 看看",
+    "en": "The service is running but did not answer this one (waited {secs} s); it may still be working on it, so don't resubmit yet. Run tasks.py diag to check"
+  },
+  "diag.errors.summary": {
+    "zh": "近 {days} 天服务异常 {classes} 类、{total} 次。",
+    "en": "Service errors in the last {days} day|days: {classes} type|types, {total} time|times."
+  },
+  "diag.errors.summary_bad": {
+    "zh": "近 {days} 天服务异常：{notes}。",
+    "en": "Service errors in the last {days} day|days: {notes}."
+  },
+  "diag.errors.counts": {
+    "zh": "窗口内经过 {versions} 个版本、{startups} 次启动。",
+    "en": " The window saw {versions} version|versions, {startups} startup|startups."
+  },
+  "diag.errors.startup_none": {
+    "zh": "这次启动（{time}，{ver}）以后没有新的。",
+    "en": " Nothing new since this startup ({time}, {ver})."
+  },
+  "diag.errors.startup_new": {
+    "zh": "这次启动（{time}，{ver}）以后又出现 {classes} 类、{total} 次。",
+    "en": " {classes} type|types, {total} time|times since this startup ({time}, {ver})."
+  },
+  "diag.errors.startup_unknown": {
+    "zh": "找不到最近一次启动的时间。",
+    "en": " Could not find the latest startup time."
+  },
+  "diag.errors.line2": {
+    "zh": "看到 {now} 为止，窗口内 {lines} 行；日志从 {first} 起都在。",
+    "en": "Viewed up to {now}; {lines} line|lines in the window; the log is complete from {first}."
+  },
+  "diag.errors.line2_notes": {
+    "zh": "看到 {now} 为止，窗口内 {lines} 行；日志从 {first} 起；注意：{notes}",
+    "en": "Viewed up to {now}; {lines} line|lines in the window; log from {first}; note: {notes}"
+  },
+  "diag.errors.line2_empty": {
+    "zh": "看到 {now} 为止，窗口内 {lines} 行。",
+    "en": "Viewed up to {now}; {lines} line|lines in the window."
+  },
+  "diag.errors.notes": {
+    "zh": "注意：{notes}",
+    "en": " note: {notes}"
+  },
+  "diag.errors.notes_sep": {
+    "zh": "；",
+    "en": "; "
+  },
+  "diag.errors.versions_sep": {
+    "zh": "、",
+    "en": ", "
+  },
+  "diag.errors.version_item": {
+    "zh": "{v}（启动 {times}）",
+    "en": "{v} (started {times})"
+  },
+  "diag.errors.versions_list_head": {
+    "zh": "各版本启动时间：{versions}",
+    "en": "Startup times by version: {versions}"
+  },
+  "diag.errors.versions_none": {
+    "zh": "未见启动记录",
+    "en": "no startup record"
+  },
+  "diag.errors.key_tb": {
+    "zh": "{etype}，{file} 的 {func}",
+    "en": "{etype} in {func} at {file}"
+  },
+  "diag.errors.row": {
+    "zh": "{idx}. {what}：{total} 次（{dates}）{after}。最后一次 {last}，当时是 {ver}",
+    "en": "{idx}. {what}: {total} time|times ({dates}){after}. Last at {last}, version {ver}"
+  },
+  "diag.errors.after": {
+    "zh": "，这次启动后 {n} 次",
+    "en": ", {n} time|times since this startup"
+  },
+  "diag.errors.date_item": {
+    "zh": "{d} {n} 次",
+    "en": "{d} {n} time|times"
+  },
+  "diag.errors.dates_sep": {
+    "zh": "、",
+    "en": ", "
+  },
+  "diag.errors.more_days": {
+    "zh": "另有 {n} 天",
+    "en": "{n} more day|days"
+  },
+  "diag.errors.ellipsis": {
+    "zh": "…",
+    "en": "..."
+  },
+  "diag.errors.ver_unknown": {
+    "zh": "不详",
+    "en": "unknown"
+  },
+  "diag.errors.session_ph": {
+    "zh": "<会话键>",
+    "en": "<session key>"
+  },
+  "diag.errors.unconfirmed": {
+    "zh": "日志缺失或读不了，没法确认有没有异常。",
+    "en": "The log is missing or unreadable, so it cannot be confirmed whether there were any errors."
+  },
+  "diag.errors.none": {
+    "zh": "窗口内没有异常。",
+    "en": "No errors in the window."
+  },
+  "diag.errors.more": {
+    "zh": "还有 {n} 类、共 {m} 次。",
+    "en": "{n} more type|types, {m} occurrence|occurrences in total."
+  },
+  "diag.errors.detail_head": {
+    "zh": "{what}（最近一条，{time}）的原文：",
+    "en": "Latest record for {what} ({time}):"
+  },
+  "diag.errors.detail_missing": {
+    "zh": "没有第 {n} 类；现在一共 {classes} 类，先不加 --detail 看列表。",
+    "en": "There is no type number {n}; there are {classes} type|types in total; run without --detail to see the list."
+  },
+  "diag.errors.bad_days": {
+    "zh": "--days 要写 1 到 60 的整数。",
+    "en": "--days must be an integer from 1 to 60."
+  },
+  "diag.errors.bad_detail": {
+    "zh": "--detail 要写正整数的序号。",
+    "en": "--detail must be a positive integer type number."
+  },
+  "diag.errors.note.missing": {
+    "zh": "日志缺失",
+    "en": "log missing"
+  },
+  "diag.errors.note.unreadable": {
+    "zh": "日志读不了：{name}",
+    "en": "log unreadable: {name}"
+  },
+  "diag.errors.note.rotated_gap": {
+    "zh": "轮转日志缺了第 {n} 个",
+    "en": "rotated log {n} is missing"
+  },
+  "diag.errors.note.gap": {
+    "zh": "时间戳不连续：{a} 到 {b}",
+    "en": "timestamps are discontinuous: {a} to {b}"
+  },
+  "diag.errors.note.silent": {
+    "zh": "最后一行日志是 {last}，之后一直没有新的",
+    "en": "the last log line is from {last}; nothing since"
+  },
+  "diag.errors.bad_form": {
+    "zh": "正文不是 JSON",
+    "en": "body is not JSON"
+  },
+  "diag.errors.empty_body": {
+    "zh": "空正文",
+    "en": "empty body"
+  },
+  "diag.errors.missing_payload": {
+    "zh": "表单里没有 payload",
+    "en": "form has no payload"
+  },
+  "diag.errors.bad_payload": {
+    "zh": "payload 不是 JSON",
+    "en": "payload is not JSON"
+  },
+  "diag.errors.failed": {
+    "zh": "诊断出错：{error}",
+    "en": "Diagnostics failed: {error}"
+  },
+  "psecret.too_open": {
+    "zh": "项目 {project} 的密钥文件权限是 {mode}，宽于 0600：取仓库、建合并请求停在这个项目，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上执行 chmod 600 {path}。",
+    "en": "The secret file of project {project} has mode {mode}, wider than 0600: fetching repositories and creating merge requests stop for this project, with no fallback to the owner's Codeup token; other projects are not affected. Fix: The owner should run chmod 600 {path} on the host."
+  },
+  "psecret.owner": {
+    "zh": "项目 {project} 的密钥文件属主不是运行服务的用户：取仓库、建合并请求停在这个项目，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上执行 chown {uid}:{gid} {path}。",
+    "en": "The secret file of project {project} is not owned by the user running the service: fetching repositories and creating merge requests stop for this project, with no fallback to the owner's Codeup token; other projects are not affected. Fix: The owner should run chown {uid}:{gid} {path} on the host."
+  },
+  "psecret.symlink": {
+    "zh": "项目 {project} 的密钥文件是软链接：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：删掉这个链接，主人重新 secret set。",
+    "en": "The secret file of project {project} is a symlink: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: delete the link, then the owner runs secret set again."
+  },
+  "psecret.corrupt": {
+    "zh": "项目 {project} 的密钥文件损坏（{err}）：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人修好 {path}，或把它改名移走再 secret set（移走以后这个项目先用主人的云效令牌）。",
+    "en": "The secret file of project {project} is damaged ({err}): this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: the owner repairs {path}, or moves it away and runs secret set again (after it is moved away, this project uses the owner's Codeup token for now)."
+  },
+  "psecret.shape": {
+    "zh": "项目 {project} 的密钥文件格式不对：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人修好 {path}，或把它改名移走再 secret set（移走以后这个项目先用主人的云效令牌）。",
+    "en": "The secret file of project {project} has the wrong format: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: the owner repairs {path}, or moves it away and runs secret set again (after it is moved away, this project uses the owner's Codeup token for now)."
+  },
+  "psecret.unreadable": {
+    "zh": "项目 {project} 的密钥文件读不出（{err}）：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人修好 {path}，或把它改名移走再 secret set（移走以后这个项目先用主人的云效令牌）。",
+    "en": "The secret file of project {project} cannot be read ({err}): this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: the owner repairs {path}, or moves it away and runs secret set again (after it is moved away, this project uses the owner's Codeup token for now)."
+  },
+  "psecret.dir_too_open": {
+    "zh": "项目 {project} 的密钥目录权限是 {mode}，不是 0700：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上执行 chmod 700 {path}。",
+    "en": "The secret directory of project {project} has mode {mode}, not 0700: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: The owner should run chmod 700 {path} on the host."
+  },
+  "psecret.dir_owner": {
+    "zh": "项目 {project} 的密钥目录属主不是运行服务的用户：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上执行 chown {uid}:{gid} {path}。",
+    "en": "The secret directory of project {project} is not owned by the user running the service: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: The owner should run chown {uid}:{gid} {path} on the host."
+  },
+  "psecret.dir_symlink": {
+    "zh": "项目 {project} 的密钥目录是软链接：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：删掉这个链接，主人重新 secret set。",
+    "en": "The secret directory of project {project} is a symlink: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: delete the link, then the owner runs secret set again."
+  },
+  "psecret.salt": {
+    "zh": "密钥盐文件 {path} 读不出或是空的。修复：主人在主机上删掉它，下次用时重新生成（已有的指纹会对不上，只是显示，不影响用）。",
+    "en": "The fingerprint salt file {path} cannot be read or is empty. Fix: the owner deletes it on the host; it is regenerated on next use (existing fingerprints will no longer match, which is display only and does not affect use)."
+  },
+  "psecret.salt_too_open": {
+    "zh": "密钥盐文件 {path} 的权限是 {mode}，宽于 0600 或带着执行位。修复：主人在主机上执行 chmod 600 {path}，或删掉它下次用时重新生成。",
+    "en": "The fingerprint salt file {path} has mode {mode}, wider than 0600 or with execute bits. Fix: The owner should run chmod 600 {path} on the host, or delete it so it is regenerated on next use."
+  },
+  "psecret.salt_owner": {
+    "zh": "密钥盐文件 {path} 属主不是运行服务的用户。修复：主人在主机上执行 chown {uid}:{gid} {path}，或删掉它下次用时重新生成。",
+    "en": "The fingerprint salt file {path} is not owned by the user running the service. Fix: The owner should run chown {uid}:{gid} {path} on the host, or delete it so it is regenerated on next use."
+  },
+  "psecret.salt_symlink": {
+    "zh": "密钥盐文件 {path} 是软链接。修复：删掉这个链接，下次用时重新生成。",
+    "en": "The fingerprint salt file {path} is a symlink. Fix: delete the link; it is regenerated on next use."
+  },
+  "psecret.bad_input": {
+    "zh": "项目短名、密钥名或密钥值不合法：短名里不能有路径分隔符，密钥名 1 到 100 个字、首尾不留空白，值不能是空的。",
+    "en": "Invalid project name, secret name or value: the project name must not contain path separators, the secret name must be 1 to 100 characters with no leading or trailing whitespace, and the value must not be empty."
+  },
+  "psecret.broken_row": {
+    "zh": "{project}/？（文件坏了）",
+    "en": "{project}/? (file broken)"
+  },
+  "psecret.dir_not_dir": {
+    "zh": "项目 {project} 的密钥目录位置上是个普通文件，不是目录：这个项目失败关闭，不回退主人的云效令牌，别的项目不受影响。修复：主人在主机上把它改名移走再 secret set（移走以后这个项目先用主人的云效令牌）。",
+    "en": "The secret directory of project {project} is a regular file, not a directory: this project fails closed, with no fallback to the owner's Codeup token; other projects are not affected. Fix: the owner should rename and move it away on the host, then run secret set again (until then this project uses the owner's Codeup token)."
+  },
+  "psecret.root_symlink": {
+    "zh": "密钥根目录 {path} 是软链接：项目密钥会顺着它读写到别处，不在 0700 的独立目录里。修复：主人在主机上删掉这个链接，把真的目录挪回这个位置（丢了就 secret set 重建）。",
+    "en": "The secret root directory {path} is a symbolic link: project secrets are read and written through it elsewhere, outside their own 0700 directory. Fix: the owner should remove the link on the host and move the real directory back to this place (or run secret set again to recreate it)."
+  },
+  "psecret.root_not_dir": {
+    "zh": "密钥根目录 {path} 不是目录（被普通文件占住了）：所有项目的密钥都读不了，各项目失败关闭，不回退主人的云效令牌。修复：主人在主机上把它改名移走，下次 secret set 时重建。",
+    "en": "The secret root directory {path} is not a directory (a regular file is in its place): secrets of every project are unreadable and each project fails closed, with no fallback to the owner's Codeup token. Fix: the owner should rename and move it away on the host; it is recreated on the next secret set."
+  },
+  "psecret.root_unreadable": {
+    "zh": "密钥根目录 {path} 读不出（{err}）：所有项目的密钥都读不了，各项目失败关闭，不回退主人的云效令牌。修复：主人在主机上执行 chown {uid}:{gid} {path} 和 chmod 700 {path}。",
+    "en": "The secret root directory {path} cannot be read ({err}): secrets of every project are unreadable and each project fails closed, with no fallback to the owner's Codeup token. Fix: the owner should run chown {uid}:{gid} {path} and chmod 700 {path} on the host."
+  },
+  "psecret.root_too_open": {
+    "zh": "密钥根目录 {path} 的权限是 {mode}，带有组/其他权限或特殊位（应只有主人自己的 0700 权限，属主应为 {uid}:{gid}）：所有项目的密钥都读不了，各项目失败关闭，不回退主人的云效令牌。修复：主人在主机上执行 chmod 700 {path}。",
+    "en": "The secret root directory {path} has mode {mode}, with group/other permissions or special bits (it should only have the owner's 0700 permissions, owned by {uid}:{gid}): secrets of every project are unreadable and each project fails closed, with no fallback to the owner's Codeup token. Fix: The owner should run chmod 700 {path} on the host."
+  },
+  "psecret.root_owner": {
+    "zh": "密钥根目录 {path} 属主不是运行服务的用户（应为 {uid}:{gid}）：所有项目的密钥都读不了，各项目失败关闭，不回退主人的云效令牌。修复：主人在主机上执行 chown {uid}:{gid} {path}。",
+    "en": "The secret root directory {path} is not owned by the user running the service (it should be owned by {uid}:{gid}): secrets of every project are unreadable and each project fails closed, with no fallback to the owner's Codeup token. Fix: The owner should run chown {uid}:{gid} {path} on the host."
+  },
+  "psecret.drop_failed": {
+    "zh": "项目 {project} 的密钥目录 {path} 删不掉（{err}）：并项目、撤项目停在这一步，没有假装删掉；修好后重跑不会重复。修复：主人在主机上看一眼 {path}，把自己的文件挪走，或执行 chown {uid}:{gid} {path} 再重跑。",
+    "en": "The secret directory {path} of project {project} could not be removed ({err}): merging or dropping the project stops here and nothing is reported as removed; rerunning after the fix does not duplicate anything. Fix: the owner should look at {path} on the host, move their own files out, or run chown {uid}:{gid} {path}, then rerun."
+  }
+}
