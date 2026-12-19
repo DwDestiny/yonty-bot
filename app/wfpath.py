@@ -1285,6 +1285,7 @@ def cut_heredocs(s):
     hooks/ 下看 Bash 命令行的护栏（hook_failclosed.heredoc_free）、隐私钩子认通道命令（control_cmd）和判路径规则（private_hit）、agents.py 的 agy 配置目录护栏
     都用这一份：正文是交给程序的话（交回、进展、提交说明），里面提到 claude、配置目录、私密路径不是在做它。"""
     s = str(s or "")
+    if "<<" not in s and "#" not in s: return s, []   # 没有 heredoc 也没有注释：原样返回，不做逐字符扫描
     lines, out, bodies, i = s.split("\n"), [], [], 0
     q, esc_ok = "", True
     sub = tick = arith = param = 0   # 没闭合的 $(、<(、>(（命令替换、进程替换）；在反引号里；在 ((…)) 里；在 ${…} 里的层数
@@ -1935,6 +1936,7 @@ def control_cmd(ops, cmd, base, tasks_py):
     切不开的，原文逐行认，带 heredoc 操作符的行不算。
     hooks/private_guard.py 放行、失败回执的服务注（tasks_run.private_denied）分清是谁拦的，两边共用这一份。tasks_py 是本实例 tasks.py 的路径。"""
     text = (cmd or "").strip()
+    if "tasks.py" not in text: return False   # 通道命令一定带本实例 tasks.py 字面
     whole = _CTRL_HEAD.fullmatch(text) if text else None
     if whole and not whole.group(7): return _ctrl_line(text, ops, base, tasks_py) is not None   # 不带 heredoc 的一条：引号串里的换行是参数内容
     head, bodies = cut_heredocs(text)
@@ -2433,6 +2435,7 @@ def shell_write_targets(cmd, cwd, home=None, _depth=0):
     out, seen = [], set()
     for p in extra:
         if p and p not in seen: seen.add(p); out.append(p)
+    real_cache = {}
 
     def expand(raw, local_vars, base):
         s = str(raw or "")
@@ -2445,7 +2448,12 @@ def shell_write_targets(cmd, cwd, home=None, _depth=0):
         if s == "~": s = home
         elif s.startswith("~/"): s = os.path.join(home, s[2:].lstrip("/"))
         if not os.path.isabs(s): s = os.path.join(base, s)
-        return real_or_literal(os.path.normpath(s))
+        key = os.path.normpath(s)
+        got = real_cache.get(key)
+        if got is None:
+            got = real_or_literal(key)
+            if len(real_cache) < 4096: real_cache[key] = got
+        return got
 
     def add(raw, local_vars, base=None):
         if raw is None: return
@@ -2470,22 +2478,23 @@ def shell_write_targets(cmd, cwd, home=None, _depth=0):
         return vals
 
     prev_words = []
+    assign_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
     for sep_before, words0, redirs0, heres0 in segs:
         cur_prev, prev_words = prev_words, words0
-        local_vars = dict(vars_)
         w = [str(x) for x in words0]
-        # 纯赋值段：记下变量
-        only_assign = bool(w)
         k = 0
-        while k < len(w) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[k]):
-            name, val = w[k].split("=", 1)
-            local_vars[name] = expand(val, local_vars, cwd_) if val else ""
-            k += 1
+        while k < len(w) and assign_re.match(w[k]): k += 1
         if k == len(w):
-            if only_assign:
-                vars_.update(local_vars)
-            for r in redirs0: add(r, local_vars)
+            # 纯赋值段：直接记进 vars_，不复制已有变量表（长命令避免 O(n²)）
+            for idx in range(k):
+                name, val = w[idx].split("=", 1)
+                vars_[name] = expand(val, vars_, cwd_) if val else ""
+            for r in redirs0: add(r, vars_)
             continue
+        local_vars = dict(vars_)
+        for idx in range(k):
+            name, val = w[idx].split("=", 1)
+            local_vars[name] = expand(val, local_vars, cwd_) if val else ""
         w = w[k:]
         # 剥包装命令
         while w:

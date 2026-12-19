@@ -87,6 +87,8 @@ def tasks_upgrade_command(cmd):
     """命令里有没有直接调 tasks.py upgrade。按词判断：只有命令位置是 python/python3、参数里连着 tasks.py upgrade 才拦；
     引号里整段提到这句话只是 echo、commit、grep 的参数，不是命令。切不开、命令名由变量或命令替换拼出时，
     只有整条命令文字里同时出现以 tasks.py 结尾的词和 upgrade 词，才按可能升级拒绝。返回 direct/unknown/空串，调用方按原因给提示。"""
+    text = str(cmd or "")
+    if "tasks" not in text and "upgrade" not in text and "python" not in text: return ""   # 超长无关命令快筛
     try: segments = shell_word_segments(cmd)
     except ValueError: return "unknown" if _upgrade_text_hit(cmd) else ""
     unknown = False
@@ -568,9 +570,14 @@ def shell_reads_credentials(cmd, cwd):
     当前目录本身在凭据目录里时（上一步 cd 进去的），有读文件的命令就算读。"""
     home, names = _cred_home(), _cred_home_names()
     rx, text = _cred_rx(home, names), str(cmd or "")
-    try: segments = _cred_segments(text)
-    except ValueError: return bool(rx.search(text.casefold()))   # 切不开：失败关闭
     cwd_in = in_cred_dir(os.path.realpath(cwd), home, read=True)
+    folded = text.casefold()
+    # 命令文字里没有任何路径写法、家目录/转义，也不提凭据目录名（且当前目录不在凭据里）：不可能读到凭据，跳过逐段解析
+    if (not cwd_in and "/" not in text and "~" not in text and "\\" not in text
+            and not any(str(n).casefold() in folded for n in names)):
+        return False
+    try: segments = _cred_segments(text)
+    except ValueError: return bool(rx.search(folded))   # 切不开：失败关闭
     state = {"reader": False, "hit": False}
 
     def path_word(w, loose=False):
