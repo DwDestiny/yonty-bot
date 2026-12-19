@@ -223,14 +223,20 @@ class StaticBaselineTest(unittest.TestCase):
         self.assertEqual(list(walk(table)), [])
 
     def test_english_receipts_start_with_a_capital(self):
-        """英文实例里整句回执句首大写：命令行和斜杠命令直接回给人的那几句不许小写开头（en.json 平表和 i18n.py 的 TEXT 各查点名的几条）。"""
+        """英文实例里整句回执句首大写：命令行和斜杠命令直接回给人的那几句不许小写开头（en.json 平表、i18n.py 内置 TEXT 和 texts/ 行式词表一起查点名的几条）。"""
         en = en_table()
         low = [f'{k} -> {en.get(k)}' for k in self.RECEIPTS if re.match(r'^[a-z]', en.get(k, 'X'))]
+        rows = {}
         for node in ast.parse((ROOT / 'app' / 'i18n.py').read_text(encoding='utf-8')).body:
             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'TEXT' for t in node.targets):
-                rows = ast.literal_eval(node.value)
-                low += [f'{k} -> {rows[k]}' for k in self.KEYED if k in rows and re.match(r'^[a-z]', str(rows[k].get('en', 'X')))]
+                rows.update(ast.literal_eval(node.value))
                 break
+        for p in repo_files('app/texts'):
+            if p.suffix != '.json' or p.name == 'en.json': continue
+            rows.update(json.loads(p.read_text(encoding='utf-8')))
+        missing = [k for k in self.KEYED if k not in rows]
+        self.assertEqual([], missing, '英文回执登记键在词表里找不到：' + '；'.join(missing))
+        low += [f'{k} -> {rows[k]}' for k in self.KEYED if k in rows and re.match(r'^[a-z]', str(rows[k].get('en', 'X')))]
         self.assertEqual([], low, '英文回执句首要大写：' + '；'.join(low))
 
     KEYED = ('tasks.no_such_task', 'quota.switch_next', 'gateway.unavailable.files', 'decide.mean.off', 'decide.mean.on.ambient', 'decide.mean.on.task', 'decide.mean.shadow.ambient', 'decide.mean.shadow.task')   # scope.read_boundary 是接在前缀后面的后半句，不算句首

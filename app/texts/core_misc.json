@@ -1,0 +1,502 @@
+{
+  "scrub.url_ph": {
+    "zh": "<链接>",
+    "en": "<URL>"
+  },
+  "scrub.instance_ph": {
+    "zh": "<实例目录>",
+    "en": "<instance dir>"
+  },
+  "scrub.source_ph": {
+    "zh": "<源码目录>",
+    "en": "<source dir>"
+  },
+  "scrub.home_ph": {
+    "zh": "<家目录>",
+    "en": "<home>"
+  },
+  "scrub.path_ph": {
+    "zh": "<路径>",
+    "en": "<path>"
+  },
+  "scrub.id_ph": {
+    "zh": "<ID>",
+    "en": "<ID>"
+  },
+  "scrub.user_ph": {
+    "zh": "<用户名>",
+    "en": "<username>"
+  },
+  "scrub.email_ph": {
+    "zh": "<邮箱>",
+    "en": "<email>"
+  },
+  "why.all": {
+    "zh": "全部",
+    "en": "all"
+  },
+  "why.detail": {
+    "zh": "详情",
+    "en": "details"
+  },
+  "why.detail_hint": {
+    "zh": "详情：发 {cmd} 单独看",
+    "en": "Details: send {cmd} to see them separately"
+  },
+  "why.plain_head": {
+    "zh": "详情：",
+    "en": "details: "
+  },
+  "why.shown_of_total": {
+    "zh": "（只显示最近 {shown} 条，共 {total} 条）",
+    "en": " (showing the latest {shown} of {total})"
+  },
+  "why.no_records": {
+    "zh": "{ref} 还没有决策记录（放行、改投、去重、排队都会记）。",
+    "en": "{ref} has no decision records yet (admission, rerouting, deduplication and queueing are all logged)."
+  },
+  "why.pending": {
+    "zh": "{ref} 在等{owner}批，批了才排上。",
+    "en": "{ref} is waiting for {owner} to approve it; it is queued only after that."
+  },
+  "why.queued": {
+    "zh": "{ref} 排着队，下一拍就轮到它开。",
+    "en": "{ref} is queued and starts on the next scheduler tick."
+  },
+  "why.waiting": {
+    "zh": "{ref} 还没开工，{why}。预计等到了就轮到它，具体时间说不准。",
+    "en": "{ref} has not started: {why}. It is expected to get its turn once that clears; the exact timing is not predictable."
+  },
+  "why.quota": {
+    "zh": "{ref} 在等额度恢复：{until} 恢复后轮到它。",
+    "en": "{ref} is waiting for quota to reset; its turn comes after {until}."
+  },
+  "why.running": {
+    "zh": "{ref} 在跑，没在等什么，已经 {age}。",
+    "en": "{ref} is running and waiting for nothing; elapsed {age}."
+  },
+  "why.waiting_reply": {
+    "zh": "{ref} 停着，在等{who}回答它的问题。",
+    "en": "{ref} is paused, waiting for {who} to answer its question."
+  },
+  "why.held": {
+    "zh": "{ref} 没动：任务停工中，复工后接着排。",
+    "en": "{ref} is idle: the task is on hold; it goes back into the queue after it resumes."
+  },
+  "why.ended": {
+    "zh": "{ref} 已经{state}，没在排队。",
+    "en": "{ref} is already {state}; it is not queued."
+  },
+  "why.can": {
+    "zh": "能做的：",
+    "en": "What you can do:"
+  },
+  "why.do_nothing": {
+    "zh": "不用做什么，等着就行。",
+    "en": "Nothing to do; just wait."
+  },
+  "why.do_decide": {
+    "zh": "批或不批：{allow}、{deny}",
+    "en": "Approve or reject: {allow}, {deny}"
+  },
+  "why.do_quota": {
+    "zh": "换一家智能体接着干：{cmd}",
+    "en": "Switch to another agent so it continues now: {cmd}"
+  },
+  "why.do_quota_status": {
+    "zh": "看额度、把剩下的用完：{cmd}",
+    "en": "Check the quota or use up what is left: {cmd}"
+  },
+  "why.do_ask_owner": {
+    "zh": "想让它早点干：请{owner}换智能体（{cmd}）。",
+    "en": "To make it start sooner: ask {owner} to switch agents ({cmd})."
+  },
+  "why.do_cancel": {
+    "zh": "取消别的任务让它先上：{cmds}",
+    "en": "Cancel other tasks so it goes first: {cmds}"
+  },
+  "why.do_stop": {
+    "zh": "停掉它：{cmd}",
+    "en": "Stop it: {cmd}"
+  },
+  "why.do_reply": {
+    "zh": "回答它：{cmd}",
+    "en": "Answer it: {cmd}"
+  },
+  "why.do_continue": {
+    "zh": "要它接着干：{cmd}",
+    "en": "Have it continue: {cmd}"
+  },
+  "why.do_resume": {
+    "zh": "复工：{cmd}",
+    "en": "Resume: {cmd}"
+  },
+  "why.reply_word": {
+    "zh": "你的意见",
+    "en": "your answer"
+  },
+  "why.continue_word": {
+    "zh": "继续",
+    "en": "continue"
+  },
+  "why.records": {
+    "zh": "决策记录（内部怎么算的）",
+    "en": "decision log (how it was computed)"
+  },
+  "fold.detail_head": {
+    "zh": "折叠详情：",
+    "en": "details: "
+  },
+  "common.none": {
+    "zh": "无",
+    "en": "none"
+  },
+  "common.you": {
+    "zh": "你",
+    "en": "you"
+  },
+  "timezone.beijing": {
+    "zh": "北京时间",
+    "en": "Beijing time"
+  },
+  "timezone.other": {
+    "zh": "{name}",
+    "en": "{name}"
+  },
+  "owner.progress": {
+    "zh": "{ref} 现在{state}。{progress}",
+    "en": "{ref} is now {state}. {progress}"
+  },
+  "owner.progress.pending_state": {
+    "zh": "等批准（等你批）",
+    "en": "waiting for approval (yours)"
+  },
+  "owner.progress.none": {
+    "zh": "还没有新的进展记录。",
+    "en": "There is no newer progress entry yet."
+  },
+  "owner.hold": {
+    "zh": "好，{ref} 先不动；我记下了。要接着干再直接说。",
+    "en": "Understood. {ref} is left alone for now; I recorded it. Tell me directly when you want it to continue."
+  },
+  "owner.only.use": {
+    "zh": "{thing} 只有主人能用。{next}",
+    "en": "Only the owner can use {thing}. {next}"
+  },
+  "owner.only.change": {
+    "zh": "{thing} 只有主人能改。{next}",
+    "en": "Only the owner can change {thing}. {next}"
+  },
+  "owner.only.view": {
+    "zh": "{thing} 只有主人能看。{next}",
+    "en": "Only the owner can view {thing}. {next}"
+  },
+  "owner.only.do": {
+    "zh": "{thing} 只有主人能做。{next}",
+    "en": "Only the owner can do this: {thing}. {next}"
+  },
+  "owner.only.approve": {
+    "zh": "{thing} 只有主人能批。{next}",
+    "en": "Only the owner can approve {thing}. {next}"
+  },
+  "owner.only_next": {
+    "zh": "你可以请主人开通或转达；发 `/help` 看你现在能用的命令。",
+    "en": "You can ask the owner to enable it or relay it; send `/help` to see the commands available to you."
+  },
+  "owner.group_private": {
+    "zh": "{cmd} 可能包含任务和权限细节，为避免发到群里，请移步私聊。",
+    "en": "{cmd} may contain task and permission details. To avoid posting them in the group, please move to a direct message."
+  },
+  "owner.clean_worktree": {
+    "zh": "清理工作树",
+    "en": "cleaning worktrees"
+  },
+  "owner.this_approval": {
+    "zh": "这项批准",
+    "en": "this approval"
+  },
+  "owner.drop_plan": {
+    "zh": "撤方案",
+    "en": "withdrawing a plan"
+  },
+  "owner.change_verify": {
+    "zh": "改验证闸门",
+    "en": "changing the verification gate"
+  },
+  "error.internal_short": {
+    "zh": "服务内部出错",
+    "en": "internal service error"
+  },
+  "error.next_owner": {
+    "zh": "下一步：发 `/status log` 看服务日志，或稍后再发一次。",
+    "en": "Next: send `/status log` to inspect the service log, or try again later."
+  },
+  "error.next_mate": {
+    "zh": "下一步：重发一次；仍然失败就转告主人或管理员。",
+    "en": "Next: send it once more; if it still fails, tell the owner or an administrator."
+  },
+  "error.service_command": {
+    "zh": "这条命令服务没办成。原因：服务内部出错了，不是你的命令格式。{next}",
+    "en": "The service could not complete this command. Why: an internal service error occurred, not a command-format problem. {next}"
+  },
+  "error.task_command": {
+    "zh": "这条任务命令服务没办成。原因：服务内部出错了，不是你的命令格式。{next}",
+    "en": "The service could not complete this task command. Why: an internal service error occurred, not a command-format problem. {next}"
+  },
+  "error.controller": {
+    "zh": "这一轮服务没跑成。原因：服务内部出错了，不是你的话有问题。{next}",
+    "en": "This turn did not finish. Why: an internal service error occurred, not a problem with your message. {next}"
+  },
+  "error.handoff": {
+    "zh": "转交没办成。原因：服务内部出错了。{next}",
+    "en": "The handoff did not complete. Why: an internal service error occurred. {next}"
+  },
+  "misc.join": {
+    "zh": "、",
+    "en": ", "
+  },
+  "empty.members": {
+    "zh": "还没有成员。下一步：发 `/projects init <仓库路径> [成员名]`，先给一个仓库建主负责人。",
+    "en": "There are no members yet. Next step: run `/projects init <repository-path> [member-name]` to create a project lead first."
+  },
+  "empty.projects": {
+    "zh": "还没有项目。下一步：发 `/projects init <仓库路径> [成员名]`，先给一个仓库建主负责人。",
+    "en": "There are no projects yet. Next step: run `/projects init <repository-path> [member-name]` to create a project lead first."
+  },
+  "empty.tasks": {
+    "zh": "现在没有长任务。下一步：直接说要做什么，例如“Max：给 proj 补一个测试，验证命令用 python3 -m unittest”。",
+    "en": "There are no background tasks. Next step: say what should be done, for example: “Max: add a test to proj; use python3 -m unittest as the verification command”."
+  },
+  "empty.tasks.own": {
+    "zh": "你还没有发起过任务（这里只列你自己的任务）。下一步：直接说要做什么，例如“Max：给 proj 补一个测试，验证命令用 python3 -m unittest”。",
+    "en": "You have no tasks yet (this list only shows tasks you started). Next step: say what should be done, for example: “Max: add a test to proj; use python3 -m unittest as the verification command”."
+  },
+  "empty.schedules": {
+    "zh": "还没有定时任务。下一步：直接告诉我什么时候做什么，例如“每天早上 9 点让 Max 看一遍 proj 的合并请求”。",
+    "en": "There are no scheduled tasks yet. Next step: tell me when to do what, for example: “every morning at nine, ask Max to review proj merge requests”."
+  },
+  "empty.project_schedules": {
+    "zh": "{project} 没有定时任务。下一步：直接告诉我什么时候做什么，例如“每天早上 9 点让 Max 看一遍 proj 的合并请求”。",
+    "en": "{project} has no scheduled tasks. Next step: tell me when to do what, for example: “every morning at nine, ask Max to review proj merge requests”."
+  },
+  "empty.team": {
+    "zh": "还没有项目里的长期工作和版本负责人可显示。下一步：先派一件事；任务跑起来后再看 `/team`。",
+    "en": "There is no long-running project work or version owner to show yet. Next step: assign one piece of work, then check `/team` after it starts."
+  },
+  "why.usage": {
+    "zh": "写法：/why 短名#N（看一个任务在等什么、能做什么）。",
+    "en": "Usage: /why short-name#N (see what a task is waiting for and what can be done)."
+  },
+  "path.private": {
+    "zh": "私密路径",
+    "en": "private path"
+  },
+  "path.detail_head": {
+    "zh": "完整路径详情（仅主人私聊可见）：",
+    "en": "Full path details (owner direct message only):"
+  },
+  "path.detail_repo": {
+    "zh": "仓库完整路径：{path}",
+    "en": "Repository full path: {path}"
+  },
+  "path.detail_worktree": {
+    "zh": "工作目录完整路径：{path}",
+    "en": "Worktree full path: {path}"
+  },
+  "time.none": {
+    "zh": "无",
+    "en": "none"
+  },
+  "time.ago": {
+    "zh": "{text}前",
+    "en": "{text} ago"
+  },
+  "time.today": {
+    "zh": "今天 {hm}",
+    "en": "today at {hm}"
+  },
+  "time.tomorrow": {
+    "zh": "明天 {hm}",
+    "en": "tomorrow at {hm}"
+  },
+  "time.yesterday": {
+    "zh": "昨天 {hm}",
+    "en": "yesterday at {hm}"
+  },
+  "time.just_now": {
+    "zh": "刚刚",
+    "en": "just now"
+  },
+  "time.minute_ago": {
+    "zh": "{n} 分钟前",
+    "en": "{n} minute ago"
+  },
+  "time.minutes_ago": {
+    "zh": "{n} 分钟前",
+    "en": "{n} minute|minutes ago"
+  },
+  "duration.under_minute": {
+    "zh": "不到 1 分钟",
+    "en": "under 1 minute"
+  },
+  "duration.minute": {
+    "zh": "{n} 分钟",
+    "en": "{n} minute"
+  },
+  "duration.minutes": {
+    "zh": "{n} 分钟",
+    "en": "{n} minute|minutes"
+  },
+  "duration.hour": {
+    "zh": "{n} 小时",
+    "en": "{n} hour"
+  },
+  "duration.hours": {
+    "zh": "{n} 小时",
+    "en": "{n} hour|hours"
+  },
+  "duration.day": {
+    "zh": "{n} 天",
+    "en": "{n} day"
+  },
+  "duration.days": {
+    "zh": "{n} 天",
+    "en": "{n} day|days"
+  },
+  "duration.about": {
+    "zh": "约 {text}",
+    "en": "about {text}"
+  },
+  "fold.more": {
+    "zh": "…还有 {n} 行",
+    "en": "… {n} more line"
+  },
+  "fold.mores": {
+    "zh": "…还有 {n} 行",
+    "en": "… {n} more line|lines"
+  },
+  "fold.more_cmd": {
+    "zh": "…还有 {n} 行，{cmd} 看全部",
+    "en": "… {n} more line; see all with {cmd}"
+  },
+  "fold.mores_cmd": {
+    "zh": "…还有 {n} 行，{cmd} 看全部",
+    "en": "… {n} more line|lines; see all with {cmd}"
+  },
+  "path.instance": {
+    "zh": "实例",
+    "en": "instance"
+  },
+  "path.worktree": {
+    "zh": "任务工作树",
+    "en": "task worktree"
+  },
+  "path.workdir": {
+    "zh": "工作目录",
+    "en": "work directory"
+  },
+  "path.other_home": {
+    "zh": "其他用户目录",
+    "en": "another user's home"
+  },
+  "history.head": {
+    "zh": "你名下的任务，最近 {n} 件（新在前）。看一件的细节：{cmd} --task 短名#N",
+    "en": "Your own tasks, the most recent {n} (newest first). For one task's details: {cmd} --task short-name#N"
+  },
+  "history.empty": {
+    "zh": "你名下还没有任务。",
+    "en": "You have no tasks yet."
+  },
+  "history.row": {
+    "zh": "- {ref}｜{title}｜{agent}｜{span}｜{outcome}",
+    "en": "- {ref} | {title} | {agent} | {span} | {outcome}"
+  },
+  "history.detail": {
+    "zh": "{ref} {title}｜{agent}｜{span}｜{outcome}",
+    "en": "{ref} {title} | {agent} | {span} | {outcome}"
+  },
+  "history.agent_switched": {
+    "zh": "{agent}（这件先后用过：{all}）",
+    "en": "{agent} (Agents used on this task, in order: {all})"
+  },
+  "history.span": {
+    "zh": "{start} → {end}",
+    "en": "{start} to {end}"
+  },
+  "history.unfinished": {
+    "zh": "还没结束",
+    "en": "not finished"
+  },
+  "history.owner": {
+    "zh": "主人原话：",
+    "en": "The owner's words:"
+  },
+  "history.owner_item": {
+    "zh": "- i{n}（{at}{personal}）：{text}",
+    "en": "- i{n} ({at}{personal}): {text}"
+  },
+  "history.personal": {
+    "zh": "，主人本人",
+    "en": ", the owner in person"
+  },
+  "history.owner_brief": {
+    "zh": "- 任务书（主人直达，{at}）：{text}",
+    "en": "- Task brief (sent directly by the owner, {at}): {text}"
+  },
+  "history.replies": {
+    "zh": "它交给主人的回复（之前的轮次和进展，近几条）：",
+    "en": "Its replies to the owner (earlier turns and progress, most recent few):"
+  },
+  "history.reply": {
+    "zh": "- （{at}，{kind}）：{text}",
+    "en": "- ({at}, {kind}): {text}"
+  },
+  "history.kind.done": {
+    "zh": "做完",
+    "en": "done"
+  },
+  "history.kind.failed": {
+    "zh": "失败",
+    "en": "failed"
+  },
+  "history.kind.question": {
+    "zh": "提问",
+    "en": "asked"
+  },
+  "history.kind.progress": {
+    "zh": "进展",
+    "en": "progress"
+  },
+  "history.handovers": {
+    "zh": "交接记录：",
+    "en": "Handover notes:"
+  },
+  "history.handover": {
+    "zh": "- {at} 从 {old} 换到 {new}：{why}",
+    "en": "- {at} switched from {old} to {new}: {why}"
+  },
+  "history.handback": {
+    "zh": "交回总结（最后一轮，服务补的话也在里面）：",
+    "en": "Final summary (last turn, including what the service added):"
+  },
+  "history.none": {
+    "zh": "（没有）",
+    "en": "(none)"
+  },
+  "history.not_yours": {
+    "zh": "{ref} 不是你名下的任务：tasks.py history 只看得到自己名下的任务。",
+    "en": "{ref} is not one of your own tasks: tasks.py history only shows your own tasks."
+  },
+  "history.ambiguous": {
+    "zh": "有好几件对得上：{cands}。带上短名写成 短名#N。",
+    "en": "Several tasks match: {cands}. Add the short name and write short-name#N."
+  },
+  "history.bad_last": {
+    "zh": "--last 要写 1 到 {max} 的整数",
+    "en": "--last must be an integer from 1 to {max}"
+  },
+  "history.only_member_task": {
+    "zh": "tasks.py history 只在成员的任务里用：看的是这个成员自己名下的任务。",
+    "en": "tasks.py history is used inside a member's task only: it shows that member's own tasks."
+  }
+}
