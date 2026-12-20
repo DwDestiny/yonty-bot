@@ -8,8 +8,12 @@ Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
-if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
-    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 __all__ = ('billing_mode', 'subscription_billing', 'price_free', '_sorted_models', '_cost_state', '_config_model_rows', 'legal_model_rows', 'caps_of', 'missing_caps', '_confmap', 'profile', 'resolve_launch_model', '_choice_profiles', 'available', '_canon_name', 'assignment_map', '_canon_overrides', '_candidate_names', 'how_to', 'with_how', '_tried_reason', 'resolve_choice', 'check_member_model', 'config_warnings', 'choose_hint', 'refusal', 'model_rows_text', 'models_text', 'refresh_models', 'set_default', '_usage', 'unfit', 'shell_boundary_ok', 'scope_gap', 'frozen_scope', 'switch_unfit', 'movable', 'task_agent_availability', 'explicit_agent_error')
 __const__ = ('BILLING_SUBSCRIPTION', 'BILLING_PER_MODEL', 'CAP_KEYS', 'LISTED_CAPS', 'NO_CAPS')

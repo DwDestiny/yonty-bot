@@ -18,8 +18,12 @@ Pi 没有权限确认，只能靠扩展拦（官方 docs/security.md：安全边
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
-if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
-    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 __all__ = ('zcode_init', 'zcode_tips', 'zcode_ready', 'zcode_home', 'zcode_hook_log', 'zcode_prepare', 'zcode_reads', 'zcode_binds', 'zcode_env', 'zcode_command', 'zcode_usage', 'zcode_stream', 'ZStream', 'pi_init', 'pi_tips', 'pi_cli', 'pi_node', 'pi_argv0', 'pi_ready', 'pi_required_missing', 'pi_model', 'pi_home', 'pi_hook_log', 'pi__agent_dir', 'pi_reads', 'pi_binds', 'pi__env', 'pi_env', 'pi__cmd', 'pi_launch_tools', 'pi_cls_launch_tools', 'pi_command', 'pi_chat', 'pi_chat_env', 'pi_chat_stream', 'pi_stream', 'pi_usage', 'PiStream', 'guard_reason', '_guard', '_abs', '_lexical', '_under', 'scope_caps_of', 'shell_boundary_scope', 'shell_boundary_required', 'clean_exec_env', 'boxed_shell', '_hooked_ids', 'pi_hook')
 __const__ = ('EVENTS', 'HERE', 'SERVICE_MARK', 'GUARD_REASON', 'EXEC_ENV_WHITELIST', 'PI_TOOLS', 'PI_ORDER')

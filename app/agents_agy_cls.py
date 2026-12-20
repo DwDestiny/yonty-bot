@@ -26,8 +26,12 @@ agy 自己缓存的凭据（服务不读、不复制、不另挂），配置只�
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
-if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
-    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 __all__ = ('agy_init', 'agy_transport', 'agy_bin', 'agy_tips', 'agy_ready', 'agy_probe_models', 'agy_hook_log', 'agy__manifest', 'agy__files', 'agy__foreign', 'agy__write_ws', 'agy_prepare', 'agy_reads', 'agy_binds', 'agy_model', 'agy_env', 'agy_prepared_env', 'agy_command', 'agy__cmd', 'agy_stdin', 'agy_chat', 'agy_zero_chat', 'agy_chat_env', 'agy_zero_env', 'agy_chat_stream', 'agy_stream', 'agy_usage', '_agy_spill_steps', '_agy_own_spill', '_agy_credential_names', '_agy_expand', '_agy_has_dotdot', '_agy_gemini_root', '_agy_gemini_readable', '_agy_search_paths', '_agy_credential_path', '_agy_decide', 'agy_hook', 'agy_hook_cmd', 'agy_hook_spec')
 __const__ = ('_AGY_CRED_FALLBACK', 'HOOK_LIMIT_S')

@@ -8,8 +8,12 @@ Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
-if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
-    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+import importlib.util, os, sys   # i18n 包装助手用
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 __all__ = ('zero_launch', '_JsonObjects', '_fenced', '_own_pgid', '_kill_group', '_kids_of', '_tasks_conf', '_raw_config_default', 'config_default_agent', 'agents_order', 'agents_config_problems', 'owner_default_agent', 'set_owner_default', '_default_skip', 'default_for', 'default_line', 'command_payload', 'probe_background', '_read_json', 'paused', 'get', 'pin_path', 'task_pin', 'stats', 'report', '_explicit_agent_model', 'pick', 'summary')
 __const__ = ('ZERO_WRAP', 'ZERO_MAX_OBJECT', '_FENCE', 'DEFAULT_ORDER', 'PURPOSES', 'FRONT', 'RISKY')
