@@ -268,7 +268,7 @@ tasks.MEMBER_CMD = lambda me, op, req: task_cmd(me, op, req)   # 带范围的成
 BOXES, BOX_LOCK = {}, threading.Lock()
 BOX_DIR = os.path.join(STATE, "turn_marks")
 BOX_WAIT = 5.0
-DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|batch|act|mr|grant|" + "|".join(tasks.ops.BOX + tasks.ops.NOW) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
+DO_CMD = re.compile(r"(^|[\s/;&|(])tasks\.py\s+(do|quiet|reply|batch|act|mr|grant|" + "|".join(tasks.ops.BOX + tasks.ops.NOW) + r")\b")   # 交进收件格、当场办的命令；一次 Bash 里写几条就数几次
 BOX_TTL, BOX_SWEPT = 86400, [0.0]
 
 
@@ -307,8 +307,8 @@ BOOT = time.time()
 MARKS_NUDGE = (T('[服务回执] 这一条还没发出去：回复里写了标记行（{}）。3.27 起写在回复里的标记一律不执行，改用命令交给服务（python3 ') + os.path.join(ROOT, "tasks.py")
                + T(' help 看全部）：转交用 handoff，任务指令用 instruct，处置、改验证、取消任务、改依赖、挂起用 task，撤方案用 drop-plan，停工复工用 stop、resume，派活用 dispatch，方案用 plan，定时用 schedule，投递用 send，看板用 board，交接用 handover，诊断用 diag，动作用 act，合并请求用 mr。回复只写给人的话，会原样发出。前面已经交过的不要再交。重写整条回复。'))
 
-EMPTY_NUDGE = (T('[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来；确实不用回，运行 python3 ') + os.path.join(ROOT, "tasks.py")
-               + T(' quiet，回复留空。'))
+EMPTY_NUDGE = (T('[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来，或运行 python3 ') + os.path.join(ROOT, "tasks.py")
+               + T(' reply 交回复正文。'))
 
 CUT_NOTE = (T('[服务回执] 上一轮你的回复发出去以后，还有后台命令在跑；这时这个会话来了新消息，服务把它们停了，没有结果：{}。还要结果就重跑；要跑很久的派成任务，别在聊天里等。\n\n'))
 
