@@ -505,10 +505,11 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
     步数和用量这里都不数，信 CLI 报的：--max-turns 它按每条消息算，result 里的 usage 是这一条消息自己的（一条回话在流里是几个同 id 的 assistant 事件）。
     on_init：见到 init 叫一声（常驻进程只记第一次 init 时它下面挂着谁）。"""
     deadline, st = time.time() + br.CLAUDE_TIMEOUT, {"held": None, "last": None, "bg": 0, "said": "", "hooked": [], "bgd": [], "idle": False, "mute": False, "cut": None, "partial": "",
-                 "done": False}
+                 "msg_seq": 0, "stream_peak": 0, "done": False}
     shell_pending = {}
     tail = []
     def flush():   # 留着的那句发出去
+        if box and br.box_state(box)["muted"]: return
         h, st["held"] = st["held"], None
         if h is not None and on_extra and (h.get("result") or "").strip():
             try: on_extra(h["result"])
@@ -549,12 +550,18 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
                     br.turn_clock("model_at")   # 智能体吐出第一个事件：模型开始回话的时刻
                     if o.get("parent_tool_use_id"): continue   # 子代理的半截话不算主控要给这人的回复
                     se = o.get("event") or {}
-                    if se.get("type") == "message_start": st["partial"] = ""
+                    if se.get("type") == "message_start":
+                        st["msg_seq"] += 1; st["partial"] = ""
                     elif se.get("type") == "content_block_delta":
                         delta = se.get("delta") or {}
                         if delta.get("type") == "text_delta" and delta.get("text"):
                             st["partial"] += delta["text"]
+                            if box and br.box_state(box)["muted"]: continue
+                            plen = len(st["partial"].strip())
+                            if st["msg_seq"] > 1 and st["stream_peak"] >= 80 and plen < min(40, st["stream_peak"] // 4):
+                                continue   # 短尾不覆盖卡片正文，等长到够长再一次补推完整 partial
                             br.stream_progress(st["partial"])
+                            st["stream_peak"] = max(st["stream_peak"], plen)
                     continue
                 if o.get("type") == "system" and o.get("subtype") == "init":
                     br.turn_clock("init_at")
@@ -577,7 +584,7 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
                 elif o.get("type") == "user":
                     for x in (o.get("message") or {}).get("content") or []:
                         if isinstance(x, dict) and x.get("type") == "tool_result": shell_pending.pop(x.get("tool_use_id"), None)
-                    if box and not o.get("parent_tool_use_id") and br.empty_push(o) and br.box_peek(box)[1]: st["mute"] = True
+                    if box and not o.get("parent_tool_use_id") and br.empty_push(o) and br.box_state(box)["muted"]: st["mute"] = True
                     br.box_expect(box, o)   # Bash 的结果回来了：这次调用没用掉的名额作废
                 elif o.get("type") == "assistant":
                     if not o.get("parent_tool_use_id"): st["idle"] = False   # 又开了一轮（后台任务回来了）：不再是干等
@@ -775,16 +782,13 @@ def service_unfinished():
         br.save(br.SVC_FILE, st)
 
 
-def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, idem=None, owner_text="", interactive=True, grant="", initiator=None):
+def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=None, hop=0, idem=None, owner_text="", interactive=True, grant="", initiator=None, explicit_only=False):
     """跑一轮，返回回复；这一轮用命令交来的记录拼在回复后面，调用方交给管线执行。
     回复里还写着老写法的标记：退回一次改用命令；还写就去掉，回复末尾写明没办（3.27 起不执行写在文字里的标记）。"""
     aud = (br.owner_private_aud() if owner and private
            else tasks.tr("grant.aud.coworker_private") if private else tasks.tr("grant.aud.group"))
     tok = None if key.startswith("amb:") else br.box_open(key, idem, bool(owner and private),   # 旁听只决定插不插话，不办事
-                                                       aud, grant=grant)
-    if tok:
-        with br.BOX_LOCK:
-            if tok in br.BOXES: br.BOXES[tok]["interactive"] = interactive
+                                                       aud, interactive=interactive, grant=grant, explicit_only=explicit_only)
     if tok and (owner_text or initiator):
         with br.BOX_LOCK:
             if tok in br.BOXES:
@@ -809,8 +813,9 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
             if bad:   # 还写：标记和块去掉，不执行；告诉对方哪些没办，不让人以为办成了
                 tasks.decide(T('老写法没执行'), session=key, why=T('退回一次还写着：') + T('、').join(bad)[:200])
                 text = (team.visible(text) + T('\n\n（回复里写了 {0} 这类标记，3.27 起写在文字里的不执行，这些没办。）', T('、').join(bad[:3]))).strip()
-        if text is not None and not text.strip() and tok and br.box_peek(tok) == (False, False):   # 空回复又没说不回：退回一次，问清是忘了写还是真不用回
-            tasks.decide(T('回执退回'), session=key, why=T('回复是空的，也没跑 tasks.py quiet'))
+        st = br.box_state(tok) if tok else None
+        if text is not None and tok and interactive and not text.strip() and not st["has_blocks"] and not st["quiet"] and not st["has_reply"] and not st["yielded"]:   # 空回复又没说不回：退回一次，问清是忘了写还是真不用回
+            tasks.decide(T('回执退回'), session=key, why=T('回复是空的，也没用 tasks.py reply 交回复'))
             try: again = br.run_claude_once(key, s, br.EMPTY_NUDGE, owner, private, chat_id, True, None, hop, box=tok)
             except (br.QuotaOut, br.Cancelled): raise
             except Exception: br.log.exception("empty nudge failed"); again = None
@@ -828,10 +833,21 @@ def run_claude(key, s, prompt, owner, private, chat_id, quiet=False, on_extra=No
     if text is None:
         with br.BOX_LOCK: br.BOXES.pop(tok, None)
         return None
-    blocks, quiet = br.box_take(tok)
-    if quiet and text.strip() and text.strip() != br.AMB_SILENT:   # 跑了 quiet 又顺手写一句（“Nothing new for 某某 here.”）：不发，记一笔
-        tasks.decide(T('不回话那一轮写的字没发'), session=key, text=text.strip()[:300])
-    if quiet: text = br.AMB_SILENT
+    blocks, is_quiet, explicit_reply, yielded = br.box_take_turn(tok) if tok else ([], False, "", False)
+    if explicit_reply:   # 显式交的最终回复正文优先，尾音和残留 quiet 都不覆盖
+        text = explicit_reply
+    elif yielded:   # #110 让路：这一轮已经发过的话不重发
+        text = br.AMB_SILENT
+    elif interactive:   # 真人对话轮保留自由回复，忽略异常残留的 quiet
+        pass
+    elif explicit_only:   # 只收显式 reply 的轮次：没交 reply 的自由文本不外发，记一笔
+        if text.strip() and text.strip() != br.AMB_SILENT and not is_quiet:
+            tasks.decide(T('非对话轮未调 reply'), session=key, text=text.strip()[:300])
+        text = br.AMB_SILENT
+    else:   # im/src_im 等非 explicit_only 轮：跑了 quiet 就静音
+        if is_quiet and text.strip() and text.strip() != br.AMB_SILENT:   # 跑了 quiet 又顺手写一句（“Nothing new for 某某 here.”）：不发，记一笔
+            tasks.decide(T('不回话那一轮写的字没发'), session=key, text=text.strip()[:300])
+        if is_quiet: text = br.AMB_SILENT
     return br.with_blocks(text, blocks)
 
 
@@ -927,8 +943,7 @@ def run_claude_once(key, s, prompt, owner, private, chat_id, quiet=False, on_ext
     if out and out.get("yielded"):   # 结果已经发了，只剩后台命令：有人发来新消息，停掉让路（#110）
         tasks.decide(T('让路'), session=key, why=T('回复已发出，还在等 {0} 个后台任务；有新消息，连后台一起停了', len(out['yielded'])), text=T('；').join(out["yielded"])[:300])
         with br.lock: s["bg_cut"] = out["yielded"]
-        if box:
-            with br.BOX_LOCK: br.BOXES.setdefault(box, {})["quiet"] = True   # 要说的已经发了：别当空回复退回重跑
+        if box: br.box_mark_yielded(box)   # 要说的已经发了、只剩后台任务：记让路，不污染 quiet
         rc = 0
     if br.STOPPING.is_set() and (not out or rc):   # 服务在停，Claude 被一起停了：不当成失败、不丢会话，重启后接着做
         time.sleep(600)   # 等进程退出（线程是守护线程）：不返回，就不会回半截话，也不会被记成处理完
@@ -1221,6 +1236,7 @@ def handle(ev):
         br.close_turn_stream()
         br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
     finally:
+        br.close_turn_stream()   # 任何退出路径都清掉线程本地的流式卡片句柄，同线程下一轮不串推旧卡
         br.TL.react_call = None
         if not stream: br.react_off(ev["message_id"], rid)   # 这一轮到此都要撤表情：上面每条路都撤过了这里是空操作；异常冒出去、续跑也走到这里，不留表情
 
@@ -1246,7 +1262,7 @@ def turn_cancelled_end(ev, rid, why, said=False):
         s = br.sessions.get(br.session_key(ev))
         if s is not None and any(x.get("id") == ev.get("message_id") for x in s.get("missed") or []):
             s["missed"] = [x for x in s["missed"] if x.get("id") != ev.get("message_id")]; br.save(br.SESS_FILE, br.sessions)
-    if getattr(br.TL, "reply_stream", None): br.TL.reply_stream.abort()
+    br.close_turn_stream()
     br.ACTIVE.pop(ev.get("message_id"), None); br.TL.act = None
     if br.channels.of(ev).caps.typing == "stream":   # 流式的“在想”（企微）停了会一直转，中止也要有一条回复收尾
         if not said: br.channels.of(ev).reply(ev, T('（这一轮已中止，没有回复。）'))

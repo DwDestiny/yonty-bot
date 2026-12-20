@@ -193,37 +193,37 @@ class ChatQuiet(TT.Base):
         self.prompts = []
         self.e.respond = respond
 
-    def run_turn(self):
+    def run_turn(self, interactive=True):
         s = self.b.get_session('p2p:oc_q')
-        return self.b.run_claude('p2p:oc_q', s, 'x', True, True, 'oc_q', quiet=True)
+        return self.b.run_claude('p2p:oc_q', s, 'x', True, True, 'oc_q', quiet=True, interactive=interactive)
 
     def test_quiet_means_silent(self):
         self.respond_with(('', True))
-        self.assertTrue(self.b.team.SILENT.match(self.run_turn()))
+        self.assertTrue(self.b.team.SILENT.match(self.run_turn(interactive=False)))
         self.assertEqual(len(self.prompts), 1)
 
     def test_quiet_wins_over_trailing_words(self):
         """跑了 quiet 又顺手写一句（“Nothing new for 某某 here.”）：不发，写的字记进决策日志。"""
         self.respond_with(('Nothing new for 主人 here.', True))
-        self.assertTrue(self.b.team.SILENT.match(self.run_turn()))
+        self.assertTrue(self.b.team.SILENT.match(self.run_turn(interactive=False)))
         self.assertEqual(len(self.prompts), 1, '不当空回复退回')
         log = self.b.tasks.DECISIONS
         self.assertIn('Nothing new for', Path(log).read_text() if os.path.exists(log) else '')
 
     def test_empty_reply_without_quiet_is_sent_back_once(self):
         self.respond_with(('', False), ('补上的话', False))
-        self.assertEqual(self.run_turn(), '补上的话')
-        self.assertIn('tasks.py quiet', self.prompts[1])
+        self.assertEqual(self.run_turn(interactive=True), '补上的话')
+        self.assertIn('tasks.py reply', self.prompts[1]); self.assertNotIn('tasks.py quiet', self.prompts[1])
         self.respond_with(('', False), ('', False))
-        self.assertEqual(self.run_turn(), '')
+        self.assertEqual(self.run_turn(interactive=True), '')
         self.assertEqual(len(self.prompts), 2)
 
     def test_old_silent_marker_still_accepted(self):
         self.respond_with(('[不回]', False))
-        self.assertEqual(self.run_turn(), '[不回]'); self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(self.run_turn(interactive=True), '[不回]'); self.assertEqual(len(self.prompts), 1)
 
     def test_quiet_over_socket_only_from_the_main_agent(self):
-        tok = self.b.box_open('p2p:oc_q', 'om_q')
+        tok = self.b.box_open('p2p:oc_q', 'om_q', interactive=False)
         self.b.grant(os.getpid(), {'key': 'p2p:oc_q', 'box': tok}); self.addCleanup(self.b.ungrant, os.getpid())
         self.b.BOX_WAIT, old = 0.1, self.b.BOX_WAIT
         self.addCleanup(setattr, self.b, 'BOX_WAIT', old)

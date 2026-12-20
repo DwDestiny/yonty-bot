@@ -373,7 +373,7 @@ class FeatureMapRatchet(unittest.TestCase):
     def test_ops_without_do_join_reconciliation_by_command_name(self):
         """没有 --do 的 tasks.py 子命令也是服务命令面：低成本按子命令名纳入对账，不再靠口头清单。"""
         plain = plain_ops_names()
-        self.assertEqual(25, len(plain), '无 --do 子命令数量变了：先看该不该进对账，再改这个断言')
+        self.assertEqual(26, len(plain), '无 --do 子命令数量变了：先看该不该进对账，再改这个断言')
         covered = {key.split(':', 1)[1] for key, _label, _target, _marker in coverage_rows() if key.startswith('plain:')}
         self.assertEqual(set(plain), covered, '无 --do 子命令要按命令名进对账；缺：' + ', '.join(sorted(set(plain) - covered)))
 
