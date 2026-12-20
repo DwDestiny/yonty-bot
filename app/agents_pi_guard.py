@@ -21,7 +21,7 @@ import importlib.util
 if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
     def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
 
-__all__ = ('zcode_init', 'zcode_tips', 'zcode_ready', 'zcode_home', 'zcode_hook_log', 'zcode_prepare', 'zcode_reads', 'zcode_binds', 'zcode_env', 'zcode_command', 'zcode_usage', 'zcode_stream', 'ZStream', 'pi_init', 'pi_tips', 'pi_cli', 'pi_node', 'pi_argv0', 'pi_ready', 'pi_required_missing', 'pi_model', 'pi_home', 'pi_hook_log', 'pi__agent_dir', 'pi_reads', 'pi_binds', 'pi__env', 'pi_env', 'pi__cmd', 'pi_launch_tools', 'pi_command', 'pi_chat', 'pi_chat_env', 'pi_chat_stream', 'pi_stream', 'pi_usage', 'PiStream', 'guard_reason', '_guard', '_abs', '_lexical', '_under', 'scope_caps_of', 'shell_boundary_scope', 'shell_boundary_required', 'clean_exec_env', 'boxed_shell', '_hooked_ids', 'pi_hook')
+__all__ = ('zcode_init', 'zcode_tips', 'zcode_ready', 'zcode_home', 'zcode_hook_log', 'zcode_prepare', 'zcode_reads', 'zcode_binds', 'zcode_env', 'zcode_command', 'zcode_usage', 'zcode_stream', 'ZStream', 'pi_init', 'pi_tips', 'pi_cli', 'pi_node', 'pi_argv0', 'pi_ready', 'pi_required_missing', 'pi_model', 'pi_home', 'pi_hook_log', 'pi__agent_dir', 'pi_reads', 'pi_binds', 'pi__env', 'pi_env', 'pi__cmd', 'pi_launch_tools', 'pi_cls_launch_tools', 'pi_command', 'pi_chat', 'pi_chat_env', 'pi_chat_stream', 'pi_stream', 'pi_usage', 'PiStream', 'guard_reason', '_guard', '_abs', '_lexical', '_under', 'scope_caps_of', 'shell_boundary_scope', 'shell_boundary_required', 'clean_exec_env', 'boxed_shell', '_hooked_ids', 'pi_hook')
 __const__ = ('EVENTS', 'HERE', 'SERVICE_MARK', 'GUARD_REASON', 'EXEC_ENV_WHITELIST', 'PI_TOOLS', 'PI_ORDER')
 
 EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
@@ -359,8 +359,8 @@ def pi__cmd(self, agent_dir, sessions, sid, model, effort, tools=None):
                           "--tools", ",".join(tools or ag.PI_TOOLS), "--model", model, "--append-system-prompt", os.path.join(agent_dir, "rules.md")]
     return cmd + (["--thinking", effort] if effort in ("low", "medium", "high", "xhigh", "max") else [])
 
-def pi_launch_tools(self, t):
-    """这一轮的 --tools 按任务带的权限范围编译（P1b MR6，pi_launch_tools）。没有权限范围（只为搭沙箱的范围、默认范围）照旧四个；
+def pi_cls_launch_tools(self, t):
+    """这一轮的 --tools 按任务带的权限范围编译（P1b MR6，pi_cls_launch_tools）。没有权限范围（只为搭沙箱的范围、默认范围）照旧四个；
     带了范围读不出就只留服务通道 bash，钩子那边同样失败关闭，不放行任何普通命令。"""
     if not t.get("scope") or t.get("box_scope") or t.get("scope_profile") == "default": return list(ag.PI_ORDER)
     try:

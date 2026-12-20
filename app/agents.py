@@ -367,7 +367,7 @@ class Pi:
     def _env(self, *args, **kwargs): return ag.pi__env(self, *args, **kwargs)
     def env(self, *args, **kwargs): return ag.pi_env(self, *args, **kwargs)
     def _cmd(self, *args, **kwargs): return ag.pi__cmd(self, *args, **kwargs)
-    def launch_tools(self, *args, **kwargs): return ag.pi_launch_tools(self, *args, **kwargs)
+    def launch_tools(self, *args, **kwargs): return ag.pi_cls_launch_tools(self, *args, **kwargs)
     def command(self, *args, **kwargs): return ag.pi_command(self, *args, **kwargs)
     def chat(self, *args, **kwargs): return ag.pi_chat(self, *args, **kwargs)
     def chat_env(self, *args, **kwargs): return ag.pi_chat_env(self, *args, **kwargs)

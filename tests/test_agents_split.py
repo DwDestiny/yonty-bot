@@ -8,8 +8,10 @@ import ast
 import builtins
 import dis
 import importlib.util
+import json
 import os
 import sys
+import tempfile
 import threading
 import types
 import unittest
@@ -88,6 +90,35 @@ class AgentsSplitTest(unittest.TestCase):
         self.assertEqual([], bad)
         self.assertGreater(len(seen), 20, '扫到的 ag. 多级引用少得不对：扫描本身失效了')
         self.assertIn('permcaps.capability_of', seen)
+
+    def test_no_duplicate_top_level_definitions(self):
+        """每个文件内不得有同名顶层 def/class（同名后一个覆盖前一个，如 pi_launch_tools），跨部件 __all__ 导出名也不得重复。"""
+        for path in [APP / 'agents.py'] + [APP / name for name in PARTS]:
+            tree = ast.parse(path.read_text(encoding='utf-8'), str(path))
+            names = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+            dupes = sorted({name for name in names if names.count(name) > 1})
+            self.assertEqual([], dupes, f"{path.name} 有同名顶层定义：{dupes}")
+        seen = {}
+        for name in PARTS:
+            tree = ast.parse((APP / name).read_text(encoding='utf-8'), name)
+            alls = next(n for n in tree.body if isinstance(n, ast.Assign)
+                        and any(isinstance(t, ast.Name) and t.id == '__all__' for t in n.targets))
+            for exported in ast.literal_eval(alls.value):
+                self.assertNotIn(exported, seen, f"{name} 与 {seen.get(exported)} 重复导出 {exported}")
+                seen[exported] = name
+
+    def test_pi_launch_tools_with_non_default_scope(self):
+        """带非默认 scope 的 Pi.launch_tools 走类方法和模块级 pi_launch_tools 时互不遮蔽，按范围只给 bash/read。"""
+        sc = {"scope_version": 2, "caps_catalog": "v1", "freeze_id": "agents-split-pi-scope",
+              "read": ["/tmp/repo"], "actions": [], "devices": [], "mcp": [], "profile": "scoped",
+              "caps": ["fs.read.file", "shell.exec"], "tools": []}
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "scope.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(sc, f)
+            self.assertEqual(self.mod.pi_launch_tools(sc), ["bash", "read"])
+            got = self.mod.Pi().launch_tools({"scope": path})
+            self.assertEqual(got, ["bash", "read"])
 
     def test_patch_on_owner_reaches_parts(self):
         # 函数替换：_merge_aliases 在 agents_agy_core.py 里，经 ag._same_json_value 现取门面的实现
