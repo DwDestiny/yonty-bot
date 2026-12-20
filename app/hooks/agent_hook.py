@@ -295,7 +295,13 @@ def _run_guard(real, script_abs, st, hooks_dir, root, payload):
             code = _compiled(real, st)
             # __file__ 用命令调用的路径（跟独立子进程一致）：实例 hooks/ 是通往 releases/<版本>/ 的软链，护栏按 __file__ 找实例根
             ns = {"__name__": "__main__", "__file__": script_abs, "__package__": None, "__spec__": None, "_YB_LOAD_CODE": _load_code}
-            exec(code, ns)
+            old_load = getattr(sys, "_yb_load_code", _MISSING)
+            sys._yb_load_code = _load_code
+            try:
+                exec(code, ns)
+            finally:
+                if old_load is _MISSING: delattr(sys, "_yb_load_code")
+                else: sys._yb_load_code = old_load
             rc = 0
         except SystemExit as e:
             rc = _exit_code(e, err)

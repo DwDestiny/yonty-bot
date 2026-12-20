@@ -17,7 +17,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import importlib.util, json, os, sys
+import importlib.util, json, os, sys, types
 import hook_failclosed as _hook_failclosed
 
 _hook_failclosed.install()
@@ -27,6 +27,12 @@ PRIVATE = os.environ.get("FCB_PRIVATE") == "1"
 def _load_wfpath():
     base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # 钩子在实例的 hooks/ 下，wfpath.py 在它上一层
     p = os.path.join(base, "wfpath.py")
+    loader = globals().get("_YB_LOAD_CODE") or getattr(sys, "_yb_load_code", None)
+    if callable(loader):
+        m = types.ModuleType("wfpath_guard_" + os.path.abspath(p))
+        m.__file__ = p
+        exec(loader(p), m.__dict__)
+        return m
     spec = importlib.util.spec_from_file_location("wfpath_guard_" + os.path.abspath(p), p)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 

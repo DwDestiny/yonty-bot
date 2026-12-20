@@ -91,6 +91,10 @@ class SplitTest(unittest.TestCase):
     def test_tasks_parts(self):
         self.check(self.t, 'tk', ['tasks_box.py', 'tasks_cloud.py', 'tasks_diag.py', 'tasks_finish.py', 'tasks_quota.py', 'tasks_run.py', 'tasks_team.py'])
 
+    def test_wfpath_parts(self):
+        self.check(self.t.wfpath, 'wf', ['wfpath_commit.py', 'wfpath_heredoc.py', 'wfpath_ind_scan.py', 'wfpath_ind_strip.py',
+                                          'wfpath_ind_xargs.py', 'wfpath_inline.py', 'wfpath_tree.py', 'wfpath_writes.py'])
+
     def test_deep_cross_module_names_resolve_on_a_loaded_instance(self):
         """两级以上的跨模块引用在加载好的实例上逐级真的取得到：br.channels.lark_env、tk.members.aliases_of、渠道里的 self.host.tasks.tr。
         check 只核一级、按原模块的字典核：渠道包漏导出一个名字时，源码里的调用串写得没错，接收线程一起来才 AttributeError
@@ -100,7 +104,10 @@ class SplitTest(unittest.TestCase):
         one = lambda op, name: ((op, name),)   # 一条指令当起点
         on_bridge = [(one('LOAD_GLOBAL', 'br'), 'br.', b), (one('LOAD_GLOBAL', 'tasks'), 'tasks.', t), (one('LOAD_FAST', 'tasks'), 'tasks.', t)]
         on_tasks = [(one('LOAD_GLOBAL', 'tk'), 'tk.', t)]
+        w = self.t.wfpath
+        on_wf = [(one('LOAD_GLOBAL', 'wf'), 'wf.', w)]
         groups = [(pg, on_bridge) for pg, _ in self.parts(b, 'br')] + [(vars(b), on_bridge)] + [(pg, on_tasks) for pg, _ in self.parts(t, 'tk')] + [(vars(t), on_tasks)]
+        groups += [(pg, on_wf) for pg, _ in self.parts(w, 'wf')] + [(vars(w), on_wf)]
         host_head = (('LOAD_FAST', 'self'), ('LOAD_ATTR', 'host'))
         groups += [(vars(m), [(host_head, 'self.host.', b)]) for n, m in list(sys.modules.items()) if n.startswith(pkg)]
         local = threading.local
@@ -129,6 +136,11 @@ class SplitTest(unittest.TestCase):
         self.e.task(title='甲')
         self.b.task_line = lambda t, who=False: 'PATCHED-LINE'
         self.assertIn('PATCHED-LINE', self.b.tasks_text(self.t.all_tasks()))
+        w = self.t.wfpath
+        old_hit = w._rx_hit
+        self.addCleanup(setattr, w, '_rx_hit', old_hit)
+        w._rx_hit = lambda p, text: True
+        self.assertEqual(w.private_hit('Bash', {'command': 'echo x'}, {'paths': ['nomatch']}, '', '/home/nobody'), ('path', ''))
 
 
 if __name__ == '__main__':
