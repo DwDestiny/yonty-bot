@@ -66,7 +66,16 @@ class AnswerRetryTest(unittest.TestCase):
 
     def test_redelivery_does_not_steer_twice(self):
         t = self.e.task(owner=True, status='waiting')
-        self.e.respond = lambda p, env, cmd: f'好\n[任务指令] {self.t.ref(t)} 接着干'
+        def respond(p, env, cmd):
+            tok = env.get('FCB_BOX')
+            self.b.grant(os.getpid(), {'key': env.get('FCB_SESSION_KEY', ''), 'box': tok})
+            self.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {
+                'command': 'python3 tasks.py reply'}}]}})
+            ok, msg = self.b.box_reply(os.getpid(), '指令已经转给任务了。')
+            self.assertTrue(ok, msg)
+            self.b.ungrant(os.getpid())
+            return f'好\n[任务指令] {self.t.ref(t)} 接着干'
+        self.e.respond = respond
         self.dl.submit(self.tk, self.dl.task_sender(self.tk, t), '主控', '问题', 'Q-1')
         orig = self.b.task_say
         def crash(*a, **k): raise RuntimeError('转完指令、标已送之前出错')

@@ -820,23 +820,24 @@ def _delivery_turn(ev):
     # 身份按投递记录定，不按这个会话上一个说话的人：群里同事的任务回报不能带着主人的权限跑
     o_owner, bk = all(tasks.dl.vouched_owner(r) for r in batch), key or ""   # 主人身份只认 bridge 自己写的记录（签名），不信记录里的字
     im = rec.get("im")
+    explicit_only = not (im or rec.get("src_im"))   # 内部任务/成员投递轮默认静默：自由文本绝不外发，只有显式 tasks.py reply 才发人；人答复 im、转述 src_im 轮照旧照发
     if any(r.get("im") for r in batch): o_owner = bool(o_owner and im and len(batch) == 1 and br.own_private(im, key))   # 人答复叫起来的：只有主人自己私聊会话的请求、在同一个私聊里答复的
     o_priv, chat_id = o_owner and (bool(im) or br.session_key_private(bk)), im["chat_id"] if im and o_owner else (br.origin_chat(tasks.origin_place(t.get("origin"), t)) if t else (rec.get("src_im") or {}).get("chat_id") or bk.split(":", 1)[-1])
     hop = max(r.get("hop") or 0 for r in batch)
     prompt = "\n\n".join(
         T('[投递 来自 {0} · {1}{2}]\n{3}', r['from'].get('label', r['from'].get('ref')), r['kind'], T(' · 要回复') if r.get('need') else '', r['text'])
         for r in batch) + (T('\n（你的回复会发到 {0} 派活的那个聊天；完成、失败要对派活人汇报）', tasks.ref(t)) if t and rec["kind"] in ("完成", "问题") else "") \
-        + (T('\n（你给 {0} 的话只算留言（{1} instruct --task {2} 也一样），不叫醒它；要它接着干请主人直接发 {3} 加他的话。不用回就跑 tasks.py quiet，回复留空）', fr.get('ref'), br.TASKS_CMD, fr.get('ref'), fr.get('ref'))
-           if fr.get("task") else T('\n（你的回复会发给{0}；还要问主人就用 tasks.py send --to {1} …；不用回就跑 tasks.py quiet，回复留空）', fr.get('label'), br.reply_target(fr))
-           if im else T('\n（你的回复会发给{0}；要交给成员办就用 {1} handoff --to 成员名（或 --project 项目）；没有要说的就跑 tasks.py quiet，回复留空）', br.OWNER_NAME, br.TASKS_CMD)
-           if rec.get("src_im") else T('\n（要回它就用 tasks.py send --to {0} …；不用回就跑 tasks.py quiet，回复留空）', br.reply_target(fr)))
+        + (T('\n（你给 {0} 的话只算留言（{1} instruct --task {2} 也一样），不叫醒它；要它接着干请主人直接发 {3} 加他的话。本轮默认不对外发话，真要发给派活人请用 {4} reply（多行走标准输入）；不用回直接结束，不需要跑 quiet，也不用留空）', fr.get('ref'), br.TASKS_CMD, fr.get('ref'), fr.get('ref'), br.TASKS_CMD)
+           if fr.get("task") else T('\n（你的回复会发给{0}；也可以用 {1} reply 锁定回复；还要问主人就用 tasks.py send --to {2} …；不用回就跑 tasks.py quiet 直接结束，不用留空）', fr.get('label'), br.TASKS_CMD, br.reply_target(fr))
+           if im else T('\n（你的回复会发给{0}；也可以用 {1} reply 锁定回复；要交给成员办就用 {1} handoff --to 成员名（或 --project 项目）；没有要说的就跑 tasks.py quiet 直接结束，不用留空）', br.OWNER_NAME, br.TASKS_CMD)
+           if rec.get("src_im") else T('\n（本轮默认不对外发话：要回它就用 tasks.py send --to {0} …，要发给人请用 {1} reply（多行走标准输入）；不用回直接结束，不需要跑 quiet，也不用留空）', br.reply_target(fr), br.TASKS_CMD))
     wake = br.grants.wake_of(tasks._me(), batch, bk)   # 本服务为某次读批准发的叫醒：这一轮读得动这一个编号；合成一批的算不出来
-    with br.sem: result = br.run_claude(key, s, prompt, o_owner, o_priv, chat_id, quiet=True, hop=hop, idem=f"dl{rec['id']}-{int(rec['ts'])}", interactive=False, grant=wake)
+    with br.sem: result = br.run_claude(key, s, prompt, o_owner, o_priv, chat_id, quiet=True, hop=hop, idem=f"dl{rec['id']}-{int(rec['ts'])}", interactive=False, grant=wake, explicit_only=explicit_only)
     if result is None: return False   # 这一轮没成：调用方退回重送
     idem = f"dl{rec['id']}-{int(rec['ts'])}"
     if rec.get("src_im") and not t and not im:   # 转述：发回原来那条消息的聊天
         ev2 = dict(rec["src_im"], idem=idem, hop=hop + 1, no_handover=hop >= 2, **({} if o_owner else {"sender_id": ""}))
-        redo = lambda note: br.run_claude(key, s, note, o_owner, o_priv, chat_id, quiet=True, hop=hop, interactive=False)
+        redo = lambda note: br.run_claude(key, s, note, o_owner, o_priv, chat_id, quiet=True, hop=hop, interactive=False, explicit_only=explicit_only)
         br.deliver(ev2, key, result, br.in_topic(ev2), [1], redo); return
     if im and not t and len(batch) == 1 and result.strip() and result.strip() != br.AMB_SILENT:   # 人答复请求叫起来的那一轮：回在人答复的那个聊天里
         if br.session_key(im) == bk or (tasks.dl.signed(rec) and im.get("chat_type") == "p2p"):   # 本会话自己的聊天，或者主人的私聊
@@ -851,7 +852,8 @@ def _delivery_turn(ev):
         except Exception: br.log.exception("delivery turn handover failed")
         try: result = br.turn_directives(t, result, hop, "主控", idem=idem, cli=any(r.get("via") == "cli" for r in batch))
         except Exception: br.log.exception("delivery turn directives failed")
-        if result.strip(): br.task_say(t, result, f"dlr{rec['id']}")   # 跟投递本身的引用（dl 开头加编号）分开
+        said = team.visible(result)
+        if said: br.task_say(t, said, f"dlr{rec['id']}")   # 跟投递本身的引用（dl 开头加编号）分开；剥掉命令块和 [不回] 后真的还有话才发，静默轮绝不把 [不回] 发进 IM
 
 
 def pending_marks(result):

@@ -36,7 +36,19 @@ class ServiceActOnceTest(DeliveryBase):
 
     def test_redelivery_does_not_run_again(self):
         t = self.e.task(owner=True, status='waiting')
-        self.e.respond = self.acting()
+        def respond(p, env, cmd):
+            self.cmds(env, [['act', 'fix', '--n', '3']])
+            tok = env.get('FCB_BOX')
+            self.b.grant(os.getpid(), {'key': env.get('FCB_SESSION_KEY', ''), 'box': tok})
+            try:
+                self.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {
+                    'command': 'python3 tasks.py reply'}}]}})
+                ok, msg = self.b.box_reply(os.getpid(), '好')
+                self.assertTrue(ok, msg)
+            finally:
+                self.b.ungrant(os.getpid())
+            return '好'
+        self.e.respond = respond
         self.dl.submit(self.tk, self.dl.task_sender(self.tk, t), '主控', '问题', 'Q-1')
         orig = self.b.task_say
         self.b.task_say = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('标已送之前出错')); self.tickd()

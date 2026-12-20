@@ -7,9 +7,11 @@ Pos:    tests/ 下的行为测试，内容全是虚构的；覆盖正例、硬�
 import json
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -539,6 +541,172 @@ class ReplyChannelTest(TT.Base):
         b.handle(self.e.ev("下一轮"))
         self.assertEqual(old.pushes, before, "旧卡片没被同线程下一轮串推")
         self.assertTrue(made and "新回复" in made[-1].pushes)
+
+
+    # ---- 5. 内部机轮与任务回报：默认静默、显式 reply ----
+    def tickd(self):
+        tk = self.t._me()
+        st = self.t.dl.limits(tk); st["merge"] = {}; self.t.dl.limits_save(tk, st)
+        self.b.delivery_tick(); self.e.drain()
+
+    def box_reply_from_stream(self, env, text):
+        """假模型在流里用 Bash 跑一次 tasks.py reply，把正文交进这一轮收件格。"""
+        tok = env.get("FCB_BOX")
+        self.b.grant(os.getpid(), {"key": env.get("FCB_SESSION_KEY", ""), "box": tok})
+        try:
+            self.b.box_expect(tok, {"message": {"content": [{"type": "tool_use", "name": "Bash", "input": {
+                "command": "python3 tasks.py reply"}}]}})
+            ok, msg = self.b.box_reply(os.getpid(), text)
+            self.assertTrue(ok, msg)
+        finally:
+            self.b.ungrant(os.getpid())
+
+    def internal_delivery(self, sender, text, kind="节点"):
+        tk = self.t._me()
+        self.t.dl.submit(tk, self.t.dl.task_sender(tk, sender), "主控", kind, text)
+        self.tickd()
+
+    def test_machine_delivery_silent_by_default(self):
+        """内部任务投递轮默认静默：自由文本不外发、task_say 0 次、记轻量决策日志，但同轮 handoff/instruct 照常执行。"""
+        sender = self.e.task(title="内部投递的活", status="running")
+        target = self.e.task(title="被指令的活", status="running")
+        self.e.respond = lambda p, env, cmd: (
+            "FREE-DELIVERY-TEXT\n[转交] proj\nHANDOFF-SILENT\n[任务指令] " + self.t.ref(target) + " INSTRUCT-SILENT")
+        calls = []
+        orig = self.b.task_say
+        self.b.task_say = lambda t, text, key: calls.append((t.get("id"), text)) or orig(t, text, key)
+        self.addCleanup(setattr, self.b, "task_say", orig)
+        self.internal_delivery(sender, "SILENT-DELIVERY-TURN")
+        self.assertEqual(calls, [], "内部投递轮自由文本不外发：task_say 0 次调用")
+        self.assertFalse(any("[不回]" in c for a, b, c in self.e.sent), "静默轮有命令块时绝不把 [不回] 发进 IM")
+        self.assertTrue(any(d.get("kind") == "非对话轮未调 reply" and "FREE-DELIVERY-TEXT" in str(d.get("text", "")) for d in self.e.decisions()),
+                        "仅自由文本被静默时记轻量决策日志")
+        lead = self.t.members.lead_of(self.t._me(), "proj")["name"]
+        notes = [i["text"] for x in self.t.all_tasks() if x.get("member") == lead for i in self.t.inbox_items(x["id"]) if i["kind"] == "留言" and i["who"] == "主控"]
+        self.assertTrue(any("HANDOFF-SILENT" in n for n in notes), f"handoff 经 blocks 照常执行：{notes}")
+        self.assertTrue(any("INSTRUCT-SILENT" in i["text"] for i in self.t.inbox_items(target["id"])), "instruct 经 blocks 照常执行")
+        prompt = [s["prompt"] for s in self.e.streams if "SILENT-DELIVERY-TURN" in s["prompt"]][-1]
+        self.assertIn(f"{self.b.TASKS_CMD} reply", prompt)
+        self.assertNotIn("回复留空", prompt)
+
+    def test_machine_delivery_explicit_reply_sends(self):
+        """内部任务投递轮调 tasks.py reply：准确经 task_say 发给派活人，自由尾音不覆盖。"""
+        sender = self.e.task(title="要显式回复的活", status="running")
+        def respond(prompt, env, cmd):
+            self.box_reply_from_stream(env, "REPLY-TO-REQUESTER-一")
+            return "自由尾音不该发"
+        self.e.respond = respond
+        calls = []
+        orig = self.b.task_say
+        self.b.task_say = lambda t, text, key: calls.append((t.get("id"), text, key)) or orig(t, text, key)
+        self.addCleanup(setattr, self.b, "task_say", orig)
+        self.internal_delivery(sender, "EXPLICIT-REPLY-DELIVERY")
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual((calls[0][0], calls[0][1]), (sender["id"], "REPLY-TO-REQUESTER-一"))
+        out = self.e.out()
+        self.assertIn("REPLY-TO-REQUESTER-一", out)
+        self.assertNotIn("自由尾音不该发", out)
+
+    def test_task_relay_explicit_only_and_done_fallback(self):
+        """task_relay 切 explicit_only+on_extra=None：question 自由文本静默（中间 result 不外发），reply 正常发，done 未 reply 由 task_event_text 兜底。"""
+        orig_stream, orig_rc = self.b.stream_claude, self.b.run_claude
+        self.addCleanup(setattr, self.b, "stream_claude", orig_stream)
+        self.addCleanup(setattr, self.b, "run_claude", orig_rc)
+        kwargs, prompts, extra_seen = [], [], []
+        def rc(*a, **k):
+            kwargs.append(dict(k))
+            return orig_rc(*a, **k)
+        self.b.run_claude = rc
+        def make_stream(body, reply_text=None):
+            def stream(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
+                prompts.append(prompt); extra_seen.append(on_extra)
+                if on_extra: on_extra("MID-STEP-FREE-TEXT")
+                if reply_text is not None:
+                    self.box_reply_from_stream(env, reply_text)
+                    return {"result": "尾音不该发", "session_id": "s", "usage": {}}, "尾音不该发", 0, ""
+                return {"result": body, "session_id": "s", "usage": {}}, body, 0, ""
+            return stream
+        def relay(kind, event_text, result_text=None, reply_text=None):
+            t = self.e.task(title="回报-" + kind, status="waiting" if kind == "question" else "done")
+            self.t.event(t["id"], kind, event_text)
+            ev = {"relay": True, "task": t["id"], "idx": 0, "event": self.t.events(t["id"], 0)[0]}
+            self.b.stream_claude = make_stream(result_text or event_text, reply_text)
+            self.b.task_relay(ev)
+            return t
+        relay("question", "Q-FREE-EVENT", result_text="FREE-QUESTION-TEXT")
+        self.assertIsNone(extra_seen[-1], "task_relay 传 on_extra=None，中间 result 无法旁路外发")
+        self.assertIs(kwargs[-1].get("explicit_only"), True)
+        self.assertNotIn("FREE-QUESTION-TEXT", self.e.out())
+        self.assertNotIn("MID-STEP-FREE-TEXT", self.e.out())
+        self.assertTrue(any(d.get("kind") == "非对话轮未调 reply" and "FREE-QUESTION-TEXT" in str(d.get("text", "")) for d in self.e.decisions()))
+        self.assertIn(f"{self.b.TASKS_CMD} reply", prompts[-1]); self.assertNotIn("回复留空", prompts[-1])
+        rp = self.b.relay_prompt(self.e.task(title="看提示", status="waiting"), {"kind": "question", "text": "x"})
+        self.assertIn(f"{self.b.TASKS_CMD} reply", rp); self.assertNotIn("回复留空", rp)
+        self.e.sent.clear()
+        relay("question", "Q-REPLY-EVENT", result_text="尾音不该发", reply_text="ANSWER-EXPLICIT-一")
+        self.assertIn("ANSWER-EXPLICIT-一", self.e.out())
+        self.assertNotIn("尾音不该发", self.e.out())
+        self.e.sent.clear()
+        relay("done", "DONE-FALLBACK-BODY", result_text="FREE-DONE-TEXT")
+        self.assertIn("DONE-FALLBACK-BODY", self.e.out())
+        self.assertNotIn("FREE-DONE-TEXT", self.e.out())
+        self.assertNotIn("[不回]", self.e.out())
+
+    def test_cancel_then_same_thread_delivery_no_stream_leak(self):
+        """取消人消息轮后，同一 worker 线程紧接着跑内部投递轮：TL.reply_stream is None，绝不串推到旧卡片。"""
+        b = self.b
+        ch = b.channels.of(self.e.ev("x"))
+        made = []
+        orig_sr = ch.stream_reply
+        def fake_stream_reply(msg, in_thread=False):
+            rs = RecStream(started=True)
+            made.append(rs)
+            return rs
+        ch.stream_reply = fake_stream_reply
+        self.addCleanup(setattr, ch, "stream_reply", orig_sr)
+        orig_stream = b.stream_claude
+        threads, streams_seen = [], []
+        def stream(cmd, prompt, env, on_extra=None, feed=None, cwd=None):
+            threads.append(threading.get_ident())
+            streams_seen.append(getattr(b.TL, "reply_stream", "missing"))
+            if len(threads) == 1: raise b.Cancelled()
+            b.stream_progress("投递轮不该推旧卡")
+            return {"result": "投递自由文本", "session_id": "s-dl", "usage": {}}, "投递自由文本", 0, ""
+        b.stream_claude = stream
+        self.addCleanup(setattr, b, "stream_claude", orig_stream)
+        b.dispatch(self.e.ev("取消我"))
+        self.e.drain()
+        self.assertEqual(len(made), 1, "人消息轮开了流式卡片")
+        old = made[0]
+        self.assertTrue(old.aborted, "取消后旧卡片已中止")
+        before = list(old.pushes)
+        t = self.e.task(title="投递", status="running")
+        tk = self.t._me()
+        self.t.dl.submit(tk, self.t.dl.task_sender(tk, t), "主控", "节点", "DL-LEAK-CHECK")
+        rec = [x for x in self.t.dl.load(tk) if x["text"] == "DL-LEAK-CHECK"][-1]
+        key = b.session_key(self.e.ev("x"))
+        b.enqueue(key, {"deliver": rec, "batch": [rec], "key": key})
+        self.e.drain()
+        self.assertEqual(len(threads), 2, f"两轮都应跑到：{threads}")
+        self.assertEqual(threads[0], threads[1], "取消轮和投递轮在同一个 worker 线程")
+        self.assertIsNone(streams_seen[1], "内部投递轮开始时 TL.reply_stream 必须为 None")
+        self.assertEqual(old.pushes, before, "旧卡片没被同线程投递轮串推")
+
+    def test_delivery_prompt_with_chinese_instance_path(self):
+        """实例目录含中文时 TASKS_CMD 经 shell 引号包住路径，投递轮提示仍带完整可照抄的 reply 命令。"""
+        parent = tempfile.mkdtemp(prefix="yb-reply-cn-")
+        self.addCleanup(shutil.rmtree, parent, True)
+        cn = TT.A.Inst(self, base_dir=os.path.join(parent, "wt-acc-reply68-turns-验收"))
+        self.assertIn("'", cn.b.TASKS_CMD, f"中文路径的 TASKS_CMD 应被单引号包住：{cn.b.TASKS_CMD}")
+        cn.respond = lambda prompt, env, cmd: "FREE-CN-DIR"
+        tk = cn.t._me()
+        sender = cn.task(title="中文路径投递", status="running")
+        cn.t.dl.submit(tk, cn.t.dl.task_sender(tk, sender), "主控", "节点", "CN-DIR-DELIVERY")
+        st = cn.t.dl.limits(tk); st["merge"] = {}; cn.t.dl.limits_save(tk, st)
+        cn.b.delivery_tick(); cn.drain()
+        prompt = [s["prompt"] for s in cn.streams if "CN-DIR-DELIVERY" in s["prompt"]][-1]
+        self.assertIn(f"{cn.b.TASKS_CMD} reply", prompt)
+        self.assertNotIn("回复留空", prompt)
 
 
 if __name__ == "__main__":

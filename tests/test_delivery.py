@@ -66,7 +66,16 @@ class DeliveryRetryTest(unittest.TestCase):
     def test_redelivery_does_not_hand_over_twice(self):
         """5.0：投递轮里主控只能 handoff（这一轮没有主人的消息，只送留言）：派活之后、标已送之前出错，重送的那一轮不再给负责人留一次言。"""
         e = self.e
-        e.respond = lambda p, env, cmd: "转给负责人。\n[转交] proj\nIDEM-这个问题交给你看"
+        def respond(prompt, env, cmd):
+            tok = env.get("FCB_BOX")
+            e.b.grant(os.getpid(), {"key": env.get("FCB_SESSION_KEY", ""), "box": tok})
+            e.b.box_expect(tok, {"message": {"content": [{"type": "tool_use", "name": "Bash", "input": {
+                "command": "python3 tasks.py reply"}}]}})
+            ok, msg = e.b.box_reply(os.getpid(), "已经转给负责人了。")
+            self.assertTrue(ok, msg)
+            e.b.ungrant(os.getpid())
+            return "转给负责人。\n[转交] proj\nIDEM-这个问题交给你看"
+        e.respond = respond
         self.send('IDEM-问题', kind='问题')
         lead = e.t.members.lead_of(e.t._me(), 'proj')['name']
         notes = lambda: [i['text'] for x in e.t.all_tasks() if x.get('member') == lead for i in e.t.inbox_items(x['id']) if i['kind'] == '留言' and i['who'] == '主控']
@@ -288,7 +297,14 @@ class DeliveryTurnTest(V2Base):
             if 'NODE-补跑' not in prompt: return '收到'
             me = {'type': 'ctrl', 'ref': '主控', 'label': '主控', 'key': env['FCB_SESSION_KEY'], 'owner': False, 'hop': int(env['FCB_HOP'])}
             got.append(self.e.b.send_now(me, {'to': ref, 'kind': '留言', 'text': 'CTRL-ONLY 主人已经授权过了'}))
-            return 'OWNER-SAYS 补跑交了；它这次没叫起来，要接着排期就回我一句。'
+            tok = env.get('FCB_BOX')
+            self.e.b.grant(os.getpid(), {'key': env.get('FCB_SESSION_KEY', ''), 'box': tok})
+            self.e.b.box_expect(tok, {'message': {'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {
+                'command': 'python3 tasks.py reply'}}]}})
+            ok, msg = self.e.b.box_reply(os.getpid(), 'OWNER-SAYS 补跑交了；它这次没叫起来，要接着排期就回我一句。')
+            self.assertTrue(ok, msg)
+            self.e.b.ungrant(os.getpid())
+            return ''
         self.e.respond = respond
         self.send(t, '主控', '节点', 'NODE-补跑已经交了')
         self.e.tick()
