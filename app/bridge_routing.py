@@ -827,10 +827,10 @@ def _delivery_turn(ev):
     prompt = "\n\n".join(
         T('[投递 来自 {0} · {1}{2}]\n{3}', r['from'].get('label', r['from'].get('ref')), r['kind'], T(' · 要回复') if r.get('need') else '', r['text'])
         for r in batch) + (T('\n（你的回复会发到 {0} 派活的那个聊天；完成、失败要对派活人汇报）', tasks.ref(t)) if t and rec["kind"] in ("完成", "问题") else "") \
-        + (T('\n（你给 {0} 的话只算留言（{1} instruct --task {2} 也一样），不叫醒它；要它接着干请主人直接发 {3} 加他的话。本轮默认不对外发话，真要发给派活人请用 {4} reply（多行走标准输入）；不用回直接结束（不需要跑 quiet，也不用留空）', fr.get('ref'), br.TASKS_CMD, fr.get('ref'), fr.get('ref'), br.TASKS_CMD)
-           if fr.get("task") else T('\n（你的回复会发给{0}；也可以用 {1} reply 锁定回复；还要问主人就用 tasks.py send --to {2} …；不用回就跑 tasks.py quiet 直接结束（不用留空）', fr.get('label'), br.TASKS_CMD, br.reply_target(fr))
-           if im else T('\n（你的回复会发给{0}；也可以用 {1} reply 锁定回复；要交给成员办就用 {1} handoff --to 成员名（或 --project 项目）；没有要说的就跑 tasks.py quiet 直接结束（不用留空）', br.OWNER_NAME, br.TASKS_CMD)
-           if rec.get("src_im") else T('\n（本轮默认不对外发话：要回它就用 tasks.py send --to {0} …，要发给人请用 {1} reply（多行走标准输入）；不用回直接结束（不需要跑 quiet，也不用留空）', br.reply_target(fr), br.TASKS_CMD))
+        + (T('\n（你给 {0} 的话只算留言（{1} instruct --task {2} 也一样），不叫醒它；要它接着干请主人直接发 {3} 加他的话。本轮默认不对外发话，真要发给派活人请用 {4} reply（多行走标准输入）；不用回直接结束，不需要跑 quiet，也不用留空）', fr.get('ref'), br.TASKS_CMD, fr.get('ref'), fr.get('ref'), br.TASKS_CMD)
+           if fr.get("task") else T('\n（你的回复会发给{0}；也可以用 {1} reply 锁定回复；还要问主人就用 tasks.py send --to {2} …；不用回就跑 tasks.py quiet 直接结束，不用留空）', fr.get('label'), br.TASKS_CMD, br.reply_target(fr))
+           if im else T('\n（你的回复会发给{0}；也可以用 {1} reply 锁定回复；要交给成员办就用 {1} handoff --to 成员名（或 --project 项目）；没有要说的就跑 tasks.py quiet 直接结束，不用留空）', br.OWNER_NAME, br.TASKS_CMD)
+           if rec.get("src_im") else T('\n（本轮默认不对外发话：要回它就用 tasks.py send --to {0} …，要发给人请用 {1} reply（多行走标准输入）；不用回直接结束，不需要跑 quiet，也不用留空）', br.reply_target(fr), br.TASKS_CMD))
     wake = br.grants.wake_of(tasks._me(), batch, bk)   # 本服务为某次读批准发的叫醒：这一轮读得动这一个编号；合成一批的算不出来
     with br.sem: result = br.run_claude(key, s, prompt, o_owner, o_priv, chat_id, quiet=True, hop=hop, idem=f"dl{rec['id']}-{int(rec['ts'])}", interactive=False, grant=wake, explicit_only=explicit_only)
     if result is None: return False   # 这一轮没成：调用方退回重送

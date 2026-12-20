@@ -7,9 +7,11 @@ Pos:    tests/ 下的行为测试，内容全是虚构的；覆盖正例、硬�
 import json
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -584,7 +586,7 @@ class ReplyChannelTest(TT.Base):
         self.assertTrue(any("HANDOFF-SILENT" in n for n in notes), f"handoff 经 blocks 照常执行：{notes}")
         self.assertTrue(any("INSTRUCT-SILENT" in i["text"] for i in self.t.inbox_items(target["id"])), "instruct 经 blocks 照常执行")
         prompt = [s["prompt"] for s in self.e.streams if "SILENT-DELIVERY-TURN" in s["prompt"]][-1]
-        self.assertIn("tasks.py reply", prompt)
+        self.assertIn(f"{self.b.TASKS_CMD} reply", prompt)
         self.assertNotIn("回复留空", prompt)
 
     def test_machine_delivery_explicit_reply_sends(self):
@@ -637,9 +639,9 @@ class ReplyChannelTest(TT.Base):
         self.assertNotIn("FREE-QUESTION-TEXT", self.e.out())
         self.assertNotIn("MID-STEP-FREE-TEXT", self.e.out())
         self.assertTrue(any(d.get("kind") == "非对话轮未调 reply" and "FREE-QUESTION-TEXT" in str(d.get("text", "")) for d in self.e.decisions()))
-        self.assertIn("tasks.py reply", prompts[-1]); self.assertNotIn("回复留空", prompts[-1])
+        self.assertIn(f"{self.b.TASKS_CMD} reply", prompts[-1]); self.assertNotIn("回复留空", prompts[-1])
         rp = self.b.relay_prompt(self.e.task(title="看提示", status="waiting"), {"kind": "question", "text": "x"})
-        self.assertIn("tasks.py reply", rp); self.assertNotIn("回复留空", rp)
+        self.assertIn(f"{self.b.TASKS_CMD} reply", rp); self.assertNotIn("回复留空", rp)
         self.e.sent.clear()
         relay("question", "Q-REPLY-EVENT", result_text="尾音不该发", reply_text="ANSWER-EXPLICIT-一")
         self.assertIn("ANSWER-EXPLICIT-一", self.e.out())
@@ -689,6 +691,22 @@ class ReplyChannelTest(TT.Base):
         self.assertEqual(threads[0], threads[1], "取消轮和投递轮在同一个 worker 线程")
         self.assertIsNone(streams_seen[1], "内部投递轮开始时 TL.reply_stream 必须为 None")
         self.assertEqual(old.pushes, before, "旧卡片没被同线程投递轮串推")
+
+    def test_delivery_prompt_with_chinese_instance_path(self):
+        """实例目录含中文时 TASKS_CMD 经 shell 引号包住路径，投递轮提示仍带完整可照抄的 reply 命令。"""
+        parent = tempfile.mkdtemp(prefix="yb-reply-cn-")
+        self.addCleanup(shutil.rmtree, parent, True)
+        cn = TT.A.Inst(self, base_dir=os.path.join(parent, "wt-acc-reply68-turns-验收"))
+        self.assertIn("'", cn.b.TASKS_CMD, f"中文路径的 TASKS_CMD 应被单引号包住：{cn.b.TASKS_CMD}")
+        cn.respond = lambda prompt, env, cmd: "FREE-CN-DIR"
+        tk = cn.t._me()
+        sender = cn.task(title="中文路径投递", status="running")
+        cn.t.dl.submit(tk, cn.t.dl.task_sender(tk, sender), "主控", "节点", "CN-DIR-DELIVERY")
+        st = cn.t.dl.limits(tk); st["merge"] = {}; cn.t.dl.limits_save(tk, st)
+        cn.b.delivery_tick(); cn.drain()
+        prompt = [s["prompt"] for s in cn.streams if "CN-DIR-DELIVERY" in s["prompt"]][-1]
+        self.assertIn(f"{cn.b.TASKS_CMD} reply", prompt)
+        self.assertNotIn("回复留空", prompt)
 
 
 if __name__ == "__main__":
