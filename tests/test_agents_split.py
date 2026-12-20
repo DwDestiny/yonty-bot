@@ -25,7 +25,7 @@ PARTS = (
 )
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_split_modules import SplitTest, codes, deep_chains  # noqa: E402
+import test_split_modules as _tsm  # noqa: E402
 from bases import repo_files  # noqa: E402
 
 
@@ -61,7 +61,7 @@ class AgentsSplitTest(unittest.TestCase):
                 names = ast.literal_eval(alls.value)
                 self.assertTrue(names and all(isinstance(x, str) and x for x in names), f"{name} 的 __all__ 不是名字列表")
         # 复用拆分守卫：绑回门面的名字、__all__、LOAD_GLOBAL 只经 ag.、ag.X 在门面里真的存在
-        checker = SplitTest('test_bridge_parts')
+        checker = _tsm.SplitTest('test_bridge_parts')
         checker.check(self.mod, 'ag', list(PARTS))
         # 多级跨模块引用（ag.permcaps.native_tool_map 这类）在加载好的实例上逐级都取得到
         bad, seen = [], set()
@@ -73,8 +73,8 @@ class AgentsSplitTest(unittest.TestCase):
                 if isinstance(v, type):
                     fns += [(k + '.' + a, f) for a, f in vars(v).items() if isinstance(f, types.FunctionType) and f.__globals__ is pg]
             for k, fn in fns:
-                for co in codes(fn.__code__):
-                    for chain in deep_chains(co, (('LOAD_GLOBAL', 'ag'),)):
+                for co in _tsm.codes(fn.__code__):
+                    for chain in _tsm.deep_chains(co, (('LOAD_GLOBAL', 'ag'),)):
                         seen.add('.'.join(chain))
                         v = self.mod
                         for part in chain:

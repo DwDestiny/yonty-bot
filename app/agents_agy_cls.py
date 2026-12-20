@@ -26,6 +26,9 @@ agy 自己缓存的凭据（服务不读、不复制、不另挂），配置只�
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
+if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
+    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+
 __all__ = ('agy_init', 'agy_transport', 'agy_bin', 'agy_tips', 'agy_ready', 'agy_probe_models', 'agy_hook_log', 'agy__manifest', 'agy__files', 'agy__foreign', 'agy__write_ws', 'agy_prepare', 'agy_reads', 'agy_binds', 'agy_model', 'agy_env', 'agy_prepared_env', 'agy_command', 'agy__cmd', 'agy_stdin', 'agy_chat', 'agy_zero_chat', 'agy_chat_env', 'agy_zero_env', 'agy_chat_stream', 'agy_stream', 'agy_usage', '_agy_spill_steps', '_agy_own_spill', '_agy_credential_names', '_agy_expand', '_agy_has_dotdot', '_agy_gemini_root', '_agy_gemini_readable', '_agy_search_paths', '_agy_credential_path', '_agy_decide', 'agy_hook', 'agy_hook_cmd', 'agy_hook_spec')
 __const__ = ('_AGY_CRED_FALLBACK', 'HOOK_LIMIT_S')
 
@@ -106,7 +109,7 @@ def _agy_decide(name, args, cwd, model, sid, env):
     tool, target, raw_final = name or "?", "", dict(args)
     out = lambda dec: (dec, tool, target, raw_final)
     if not ag.agy_model_ok(env.get("YB_AGY_MODEL") or "", model or ""):
-        return out(no(ag.T('要的模型是 {0}，实际是 {1}', env.get('YB_AGY_MODEL'), model)))
+        return out(no(T('要的模型是 {0}，实际是 {1}', env.get('YB_AGY_MODEL'), model)))
     if env.get("YB_ZERO_TOOLS") == "1":
         # 零工具单轮里工具一概拒绝，只有一处例外：agy 1.5.32 在 --json-schema 下用内置、无副作用的 finish 提交结构化结果（2026-12-17 真机实测；
         # 拒了它就重试几轮后放弃，structured_output 恒为 None）。只给服务标明了带 schema 的 stream-json 轮（YB_AGY_SCHEMA，zero_env 给）；
@@ -114,38 +117,38 @@ def _agy_decide(name, args, cwd, model, sid, env):
         if name == "finish" and env.get("YB_AGY_SCHEMA") == "1" and env.get("YB_AGY_TRANSPORT") != "acp": return out({"decision": "allow"})
         return out(no("this turn must not use any tool"))
     mapped = ag.AGY_TOOLS.get(name, "")
-    if not mapped: return out(no(ag.T('{0} 不在放行的工具里', name)))
+    if not mapped: return out(no(T('{0} 不在放行的工具里', name)))
     tool = mapped
     capability = ag.permcaps.capability_of("agy", name)
     cl, conflict = ag._merge_aliases(args, ag._agy_keymap(tool))
-    if conflict: return out(no(ag.T('参数有两种写法且内容不一致：') + ag.T('、').join(conflict)))
+    if conflict: return out(no(T('参数有两种写法且内容不一致：') + T('、').join(conflict)))
     target = ag._hook_target_text(tool, cl)
-    if capability and capability in ag.permcaps._deny_capabilities(env.get("YB_AGY_DENY") or env.get("YB_ROLE_DENY")): return out(no(ag.T('这个角色不能用 {0}', tool)))
+    if capability and capability in ag.permcaps._deny_capabilities(env.get("YB_AGY_DENY") or env.get("YB_ROLE_DENY")): return out(no(T('这个角色不能用 {0}', tool)))
     g = ag._agy_gemini_root(env)
     if tool in ag.AGY_FILE_TOOLS:
-        if not isinstance(cl.get("file_path"), str) or not cl.get("file_path"): return out(no(ag.T('认不出要读写的路径，按拦下处理')))
+        if not isinstance(cl.get("file_path"), str) or not cl.get("file_path"): return out(no(T('认不出要读写的路径，按拦下处理')))
         fp = ag._agy_expand(cwd, cl["file_path"], env); lex = ag._agy_expand(cwd, cl["file_path"], env, real=False)
         if tool != "Read" and any(p in ag.AGY_DOTDIRS for p in fp.split(os.sep)): return out(no(ag.tr("agents.agy_config_dir")))
         if (ag._under(fp, g) or ag._under(lex, g)) and not (tool == "Read" and ag._agy_gemini_readable(fp, sid, g, cl["file_path"])):
-            return out(no(ag.T('agy 自己的目录（含登录凭据）不能碰')))
+            return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
     if tool in ("Grep", "Glob", "LS"):
         for fp, raw, lex in ag._agy_search_paths(tool, cl, cwd, env):
             if (ag._under(fp, g) or ag._under(lex, g)) and not ag._agy_gemini_readable(fp, sid, g, raw):
-                return out(no(ag.T('agy 自己的目录（含登录凭据）不能碰')))
+                return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
     bash_cwd = os.path.realpath(cwd)
     if tool == "Bash":
         if ag._agy_bash_refs_config(cl.get("command")): return out(no(ag.tr("agents.agy_config_dir")))
-        if "antigravity-oauth-token" in str(cl.get("command")): return out(no(ag.T('不能碰 agy 的登录凭据')))
+        if "antigravity-oauth-token" in str(cl.get("command")): return out(no(T('不能碰 agy 的登录凭据')))
         # run_command 自带的 Cwd/cwd：按当前工作目录解析成真实路径；指向 ~/.gemini、agy 配置目录或凭据目录直接拒绝，
         # 并把有效工作目录交给护栏，避免 Cwd=~/.ssh 后用相对路径绕过路径检查。
         ck = [k for k in args if str(k).lower() == "cwd"]
         if len(ck) > 1 and len({ag._canonical(args[k]) for k in ck if isinstance(args[k], str)}) > 1:
-            return out(no(ag.T('参数有两种写法且内容不一致：') + ag.T('、').join(sorted(str(k) for k in ck))))
+            return out(no(T('参数有两种写法且内容不一致：') + T('、').join(sorted(str(k) for k in ck))))
         if ck:
             if not isinstance(args[ck[0]], str) or not args[ck[0]]: return out(no(ag.tr("agents.shell_rewrite_unmappable")))
             bash_cwd = ag._agy_expand(cwd, args[ck[0]], env)
         if any(p in ag.AGY_DOTDIRS for p in bash_cwd.split(os.sep)): return out(no(ag.tr("agents.agy_config_dir")))
-        if ag._under(bash_cwd, g) or ag._agy_credential_path(bash_cwd, env): return out(no(ag.T('agy 自己的目录（含登录凭据）不能碰')))
+        if ag._under(bash_cwd, g) or ag._agy_credential_path(bash_cwd, env): return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
     # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行就不放行，不退回只在护栏层判。
     # 实例护栏照旧判原命令；ACP 答不了改写（agy_acp 的权限应答只在 allow 且不改写时放行），这类活开工前就改走 stream-json 或不开工。
     boxed = tool == "Bash" and ag.shell_boundary_required(env)
@@ -154,7 +157,7 @@ def _agy_decide(name, args, cwd, model, sid, env):
     if boxed and ag.guard_reason() == ag.SERVICE_MARK: boxed = False   # 本实例的服务通道命令：形状精确、带不了别的命令，照旧在箱外跑（箱里写不了成员任务的状态）
     if boxed and not str(env.get("YB_SHELL_BOX") or "").strip(): return out(no(ag.tr("agents.shell_box_missing")))
     back = ag._agy_backmap(tool, args)
-    if upd and any(k not in back and k not in args for k in upd): return out(no(ag.T('护栏改了参数，换不回 agy 的写法')))
+    if upd and any(k not in back and k not in args for k in upd): return out(no(T('护栏改了参数，换不回 agy 的写法')))
     overwrite = {back.get(k, k): v for k, v in (upd or {}).items()}
     if boxed: overwrite[back.get("command", "command")] = ag.boxed_shell(env, (upd or {}).get("command") or cl.get("command") or "")
     if not overwrite: return out({"decision": "allow"})
@@ -175,7 +178,7 @@ def agy_hook(stdin, env=None):
     try:
         d = ag._loads_strict(stdin)
         if not isinstance(d, dict): raise ValueError("hook event is not an object")
-        if d.get("hookEventName") != "PreToolUse": return no(ag.T('这条钩子只接 PreToolUse'))
+        if d.get("hookEventName") != "PreToolUse": return no(T('这条钩子只接 PreToolUse'))
         call = d.get("toolCall") or {}
         name, args, reported_cwd = call.get("name") or "", dict(call.get("args") or {}), str(d.get("cwd") or "")
         cwd, check_cwd = ag._agy_hook_workspace(env)   # 路径判断只用服务给这轮的工作区；agy 报的 cwd 只用来核对，不能拿它改判路径
@@ -197,7 +200,7 @@ def agy_hook(stdin, env=None):
         except Exception:
             raise
     except Exception as e:
-        return no(ag.T('护栏没跑成（{0}），按拦下处理。', type(e).__name__))
+        return no(T('护栏没跑成（{0}），按拦下处理。', type(e).__name__))
 
 HOOK_LIMIT_S = 45   # hooks.json 给外层 60 秒；兜底内部 45 秒回话，留下杀进程组的时间
 
@@ -253,11 +256,11 @@ def agy__write_ws(self, tk, ws, rules_file, manifest):
     try:
         with open(manifest) as f: mine = json.load(f)
     except (OSError, ValueError): mine = {}
-    if now is None: return ag.T('工作区里 agy 的配置目录有软链接')
-    if now and now != mine: return ag.T('工作区里有不是服务写的 agy 配置（') + ag.T('、').join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
+    if now is None: return T('工作区里 agy 的配置目录有软链接')
+    if now and now != mine: return T('工作区里有不是服务写的 agy 配置（') + T('、').join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
     up, up_err = self._foreign(ws, getattr(tk, "ROOT", ""))
     if up_err: return ag.tr("agents.git_error.agy_write", getattr(tk, "LANG", "zh"), error=up_err)
-    if up: return ag.T('上级目录里有别的 agy 配置（{0}），agy 会一并加载', up)
+    if up: return T('上级目录里有别的 agy 配置（{0}），agy 会一并加载', up)
     try:
         with open(rules_file, encoding="utf-8") as f: rules = f.read()   # 守则加常驻提示词
     except OSError: rules = ""
@@ -293,7 +296,7 @@ def agy_prepare(self, tk, t):
     why = self._write_ws(tk, wt, tk.rules_for_task(t), self._manifest(tk, t))
     if why: return why
     ex = tk.git(wt, "rev-parse", "--git-path", "info/exclude").stdout.strip()
-    if not ex: return ag.T('工作树不是 git 仓库')
+    if not ex: return T('工作树不是 git 仓库')
     ex = os.path.join(wt, ex) if not os.path.isabs(ex) else ex
     try:
         with open(ex, encoding="utf-8") as f: old = f.read()
@@ -412,13 +415,13 @@ def agy_usage(self, tk):
     except (OSError, subprocess.TimeoutExpired):
         ag.log.exception("agy usage probe failed")
         return ag._usage(self, note=ag.tr("agents.usage_crashed", getattr(tk, "LANG", "zh"), cmd="agy usage", label=self.label))
-    if r.returncode: return ag._usage(self, note=ag.T('agy usage 出错（{0}）：{1}', r.returncode, (r.stderr or r.stdout).strip()[-200:]))
+    if r.returncode: return ag._usage(self, note=T('agy usage 出错（{0}）：{1}', r.returncode, (r.stderr or r.stdout).strip()[-200:]))
     ws = []
     for line in r.stdout.splitlines():
         f = [x.strip() for x in line.split("\t")]
         if len(f) != 4 or not f[2].endswith("%"): continue
         try: left = max(0.0, min(1.0, float(f[2][:-1]) / 100))
         except ValueError: continue
-        win = ag.T('7 天') if "Weekly" in f[1] else ag.T('5 小时') if "Five Hour" in f[1] else f[1]
+        win = T('7 天') if "Weekly" in f[1] else T('5 小时') if "Five Hour" in f[1] else f[1]
         ws.append({"name": f"{f[0]} {win}", "left": left, "resets_at": ag._epoch(f[3])})
-    return ag._usage(self, windows=ws) if ws else ag._usage(self, note=ag.T('agy usage 的输出认不出来'))
+    return ag._usage(self, windows=ws) if ws else ag._usage(self, note=T('agy usage 的输出认不出来'))

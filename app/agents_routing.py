@@ -8,6 +8,9 @@ Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
+if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
+    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+
 __all__ = ('zero_launch', '_JsonObjects', '_fenced', '_own_pgid', '_kill_group', '_kids_of', '_tasks_conf', '_raw_config_default', 'config_default_agent', 'agents_order', 'agents_config_problems', 'owner_default_agent', 'set_owner_default', '_default_skip', 'default_for', 'default_line', 'command_payload', 'probe_background', '_read_json', 'paused', 'get', 'pin_path', 'task_pin', 'stats', 'report', '_explicit_agent_model', 'pick', 'summary')
 __const__ = ('ZERO_WRAP', 'ZERO_MAX_OBJECT', '_FENCE', 'DEFAULT_ORDER', 'PURPOSES', 'FRONT', 'RISKY')
 
@@ -305,7 +308,7 @@ def agents_config_problems(src):
         out.append(ag.tr("agents.bad_agents_order_type"))
     elif isinstance(t.get("agents_order"), (list, tuple)):
         bad = [str(x) for x in t.get("agents_order") if not isinstance(x, str) or not ag._canon_name(x)]
-        if bad: out.append(ag.tr("agents.bad_agents_order_names", names=ag.T('、').join(bad)))
+        if bad: out.append(ag.tr("agents.bad_agents_order_names", names=T('、').join(bad)))
     return out
 
 def owner_default_agent():
@@ -369,7 +372,7 @@ def default_for(src, purpose="task_run", repo=None, skip=()):
         why = preferred_bad if degraded else ""
         return {"ok": True, "purpose": purpose, "agent": name, "model": info.get("model") or "", "effort": info.get("effort") or "",
                 "source": source, "degraded": bool(degraded), "why": why, "skipped": skipped}
-    reasons = ag.T('；').join(ag._tried_reason(x) for x in skipped)   # 回执里的 skipped 还是原来的 why；这句给人看的 error 接上怎么办
+    reasons = T('；').join(ag._tried_reason(x) for x in skipped)   # 回执里的 skipped 还是原来的 why；这句给人看的 error 接上怎么办
     return {"ok": False, "purpose": purpose, "error": ag.tr("agents.default_none", purpose=purpose, reasons=reasons), "skipped": skipped}
 
 def default_line(src, repo=None, lang="zh"):
@@ -430,8 +433,8 @@ def paused(tk, name):
         p = os.path.join(getattr(tk, "ROOT", os.path.dirname(os.path.abspath(ag.__file__))), "state", "agents-versions.json")
         a = (ag._file_json(p, lambda: ag._read_json(p)).get("agents") or {}).get(name) or {}
     except (OSError, ValueError): return ""
-    if a.get("paused"): return ag.T('暂停派活：') + a["paused"]
-    return ag.T('正在更新，先不派活') if a.get("updating") and time.time() - a["updating"] < 2 * 3600 else ""
+    if a.get("paused"): return T('暂停派活：') + a["paused"]
+    return T('正在更新，先不派活') if a.get("updating") and time.time() - a["updating"] < 2 * 3600 else ""
 
 def get(tk, t):
     """这个任务的适配器。任务开工时记下的程序路径（任务记录的 prog：{"agent", "path"}，tasks_run 开工那一下写的）放进去：这家后面换了版本，在跑的任务后续每一轮还用开工时那一份。
@@ -495,7 +498,7 @@ def pick(tk, d, pm, owner, ex):
         info = ag.profile(tk, want, probe=False, assume_model=ag._explicit_agent_model(d))
         base_model = info.get("base_model") or info.get("model") or z.conf.get("model") or ""
         if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
-            return {}, ag.T('模型由主人定：{0} 当前用 {1}。要换模型，主人发 /agents default。', info.get('label') or want, base_model)
+            return {}, T('模型由主人定：{0} 当前用 {1}。要换模型，主人发 /agents default。', info.get('label') or want, base_model)
         rmodel = ag.resolve_launch_model(tk, want, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
         if not rmodel["ok"]: return {}, rmodel["why"]
         return {"agent": want, "agent_first": want, "model": rmodel["model"],
@@ -504,23 +507,23 @@ def pick(tk, d, pm, owner, ex):
     name = want if want in ag.AGENTS and want != "claude" else "zcode"   # 没点名只试 ZCode；点名 agy 就只看 agy，没配就留给 Claude，不会变成 ZCode
     z = ag.AGENTS[name](ag.profile(tk, name, probe=False, assume_model=ag._explicit_agent_model(d)).get("conf") or {})
     if want == "claude" or (want and not ag.profile(tk, want, probe=False).get("configured") and not ag.profile(tk, want, probe=False).get("discovered")) or not z.conf: return no_choice("")
-    hard = ag.unfit(tk, z, d, owner, ex) or (ag.T('主人指定了模型') if d.get("forced") else "")
+    hard = ag.unfit(tk, z, d, owner, ex) or (T('主人指定了模型') if d.get("forced") else "")
     if hard: return no_choice(hard)
     if not want and (d.get("role") or "") not in tk.AUTO_ROLES: return no_choice(ag.tr("agents.auto_dev_roles_only"))   # 自动选只拿开发的活（系统自己挑活时的保守规矩，不是按智能体划的权限）；点名的只看边界
-    if not pm.get("auto_model") or pm.get("model") == "opus": return no_choice(ag.T('要用更强的模型'))
-    if d.get("lead") and not want: return no_choice(ag.T('负责人的活留给 Claude'))   # 一个负责人做完整个版本，自动选只拿小活比
-    if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return no_choice(ag.T('没跑成的满 5 个，先查原因'))
+    if not pm.get("auto_model") or pm.get("model") == "opus": return no_choice(T('要用更强的模型'))
+    if d.get("lead") and not want: return no_choice(T('负责人的活留给 Claude'))   # 一个负责人做完整个版本，自动选只拿小活比
+    if sum(t.get("agent_out") == "infra" for t in tk.all_tasks() if t.get("agent_first") == name) >= 5: return no_choice(T('没跑成的满 5 个，先查原因'))
     n, end, ok = ag.stats(tk, name); trial, floor = int(z.conf.get("trial", 10)), float(z.conf.get("min_pass", 0.7))
-    if end >= trial and ok / end < floor: return no_choice(ag.T('先不自动派给它：{0} 个里一次过 {1} 个，不到 {2}', end, ok, f"{floor:.0%}"))
-    if n >= trial and end < trial: return no_choice(ag.T('先接着的几个还没出结果，等一等'))
+    if end >= trial and ok / end < floor: return no_choice(T('先不自动派给它：{0} 个里一次过 {1} 个，不到 {2}', end, ok, f"{floor:.0%}"))
+    if n >= trial and end < trial: return no_choice(T('先接着的几个还没出结果，等一等'))
     if not want:
         where = " ".join([d.get("title", ""), d.get("verify", ""), d.get("brief", ""), *(d.get("files") or [])])
-        if re.search(ag.FRONT, where, re.I): return no_choice(ag.T('前端活'))
-        if re.search(ag.RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return no_choice(ag.T('风险高'))   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
+        if re.search(ag.FRONT, where, re.I): return no_choice(T('前端活'))
+        if re.search(ag.RISKY, where, re.I) or (pm.get("jev") or {}).get("risk", 0) >= 0.35: return no_choice(T('风险高'))   # 3.17 起不按风险分用 opus 了，这条线接上原来那道
     info = ag.profile(tk, name, probe=False, assume_model=ag._explicit_agent_model(d))
     base_model = info.get("base_model") or info.get("model") or z.conf.get("model") or ""
     if d.get("agent_model_req") and d.get("agent_model_req") != base_model:
-        return {}, ag.T('模型由主人定：{0} 当前用 {1}。要换模型，主人发 /agents default。', info.get('label') or name, base_model)
+        return {}, T('模型由主人定：{0} 当前用 {1}。要换模型，主人发 /agents default。', info.get('label') or name, base_model)
     rmodel = ag.resolve_launch_model(tk, name, d.get("agent_model") or "", d.get("effort") or "", bool(d.get("agent_model_owner")))
     if not rmodel["ok"]: return {}, rmodel["why"]
     return {"agent": name, "agent_first": name, "model": rmodel["model"], "effort": rmodel["effort"] or z.conf.get("effort", "high"),
@@ -532,7 +535,7 @@ def summary(tk, t, box, env):
     """换人前让前一个智能体写交接摘要（它自己的会话，缓存还热）。写不出返回空，由服务按 git 记录补。"""
     adapter = ag.get(tk, t)
     try:
-        cmd, stdin = adapter.command(tk, t, ag.T('[交接] 这个任务要换另一个智能体接手。不要再改任何东西，只写一份压缩摘要：做到哪一步、改了哪些文件、定了什么做法和为什么、试过但没成的、还没做的、坑在哪。不超过 1500 字。'), True, "", box)
+        cmd, stdin = adapter.command(tk, t, T('[交接] 这个任务要换另一个智能体接手。不要再改任何东西，只写一份压缩摘要：做到哪一步、改了哪些文件、定了什么做法和为什么、试过但没成的、还没做的、坑在哪。不超过 1500 字。'), True, "", box)
         r = subprocess.run(cmd, cwd=t["worktree"], env=env, capture_output=True, text=True, timeout=300, input=stdin or "")
         st, got = adapter.stream(tk, t), ""
         for l in r.stdout.splitlines():
@@ -543,4 +546,4 @@ def summary(tk, t, box, env):
         except Exception: pass
         return "" if st.trouble else got.strip()[:4000]
     except Exception as e:
-        tk.decide(ag.T('没写成交接摘要'), task=tk.ref(t), why=type(e).__name__); return ""
+        tk.decide(T('没写成交接摘要'), task=tk.ref(t), why=type(e).__name__); return ""

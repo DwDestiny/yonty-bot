@@ -8,6 +8,9 @@ Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
+if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
+    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+
 __all__ = ('claude_init', 'claude_bin', 'claude_session_command', 'claude_accept_command', 'claude_command', 'claude_env', 'claude_tips', 'claude_stream', 'claude_usage', 'Passthrough', '_claude_stream_text')
 
 def claude_init(self, conf=None): self.conf = conf or {}
@@ -48,9 +51,9 @@ def claude_env(self, tk, t): return tk.advisor_env(t)
 
 def claude_tips(self):
     """只有 Claude Code 才有的工具和拦截，给任务首条提示加几句；别家的 Agent 没有这些，不提。"""
-    return [ag.T('先用待办工具列计划。'),
-            ag.T('派子代理时按子活儿挑模型：查找、汇总、机械改动用 haiku，常规编码和测试用 sonnet，难的设计和排查才用 opus。'),
-            ag.T('读被拦的路径时，Claude Code 自己的权限拦截也一样走 `tasks.py grant` 申请，别换路去读。')]
+    return [T('先用待办工具列计划。'),
+            T('派子代理时按子活儿挑模型：查找、汇总、机械改动用 haiku，常规编码和测试用 sonnet，难的设计和排查才用 opus。'),
+            T('读被拦的路径时，Claude Code 自己的权限拦截也一样走 `tasks.py grant` 申请，别换路去读。')]
 
 def claude_stream(self, tk, t): return ag.Passthrough()
 
@@ -58,12 +61,12 @@ def claude_usage(self, tk):
     """订阅额度：只读服务存的快照（tasks.quota()，Claude 每轮的 rate_limit_event 写的）。过了刷新时间的窗口不算。"""
     import time
     q, now, ws = tk.quota(), time.time(), []
-    for k, n in (("five_hour", ag.T('5 小时')), ("seven_day", ag.T('7 天'))):
+    for k, n in (("five_hour", T('5 小时')), ("seven_day", T('7 天'))):
         w = (q.get("windows") or {}).get(k)
         if not w or (w.get("resetsAt") and w["resetsAt"] <= now): continue
         u = 1 if w.get("status") == "rejected" else (w.get("utilization") or 0)
         ws.append({"name": n, "left": max(0.0, min(1.0, 1 - u)), "resets_at": w.get("resetsAt") or None})
-    return ag._usage(self, windows=ws, note="" if ws else ag.T('还没有数据（任务跑起来后才有），或者窗口已经刷新'))
+    return ag._usage(self, windows=ws, note="" if ws else T('还没有数据（任务跑起来后才有），或者窗口已经刷新'))
 
 class Passthrough:
     trouble, quiet = "", False

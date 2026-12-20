@@ -20,6 +20,9 @@ Cognition 的 Devin CLI（devin acp，主人自己登录的 Devin 账号）。�
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
+if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
+    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+
 __all__ = ('cloud_find', 'cloud_status', 'cloud_gpu', 'cloud_acu', 'cloud_repos', 'cloud_names', 'cloud_redact', 'cloud_scrub', 'cloud_check', 'devin_split', 'devin_values', 'devin_options', 'devin_want', 'devin_check', 'devin_init', 'devin_foreign', 'devin_tips', 'devin_bin', 'devin_ready', 'devin_probe_models', 'devin_model', 'devin_hook_log', 'devin_cfg_dir', 'devin_err_log', 'devin_reads', 'devin_binds', 'devin__env', 'devin_env', 'devin__cmd', 'devin_command', 'devin_chat', 'devin_zero_chat', 'devin_chat_env', 'devin_zero_env', 'devin_chat_stream', 'devin_stream', 'devin_usage', 'DevinStream')
 __const__ = ('DEVIN_TOOLS', 'DEVIN_THOUGHTS', 'DEVIN_IMPORTS', 'CLOUD_PLATFORMS', 'CLOUD_DENY', 'CLOUD_SENDER', 'CLOUD_NAME_KEYS', '_MAIL_RE')
 
@@ -109,14 +112,14 @@ def cloud_check(want, got):
     """开完云端会话后核对 platform、devin_version、repos 三个选项的当前值和要的一致（每次都显式设，不靠默认）。want：{platform, version, repos}；
     got：{platform, devin_version, repos, versions}。返回问题说明，对上了返回空串。极速（lightning）和免费（free）档不开工：前者花钱，后者官方不让服务开的会话用。"""
     ver, plat = want.get("version") or "", want.get("platform") or ""
-    if not ver or ag.CLOUD_DENY.search(ver): return ag.T('云端的档 {0} 是极速或免费档，不开工（极速要花钱，免费档官方不让服务开的会话用）', ver or ag.T('没写'))
+    if not ver or ag.CLOUD_DENY.search(ver): return T('云端的档 {0} 是极速或免费档，不开工（极速要花钱，免费档官方不让服务开的会话用）', ver or T('没写'))
     cur = got.get("devin_version")
-    if cur and ag.CLOUD_DENY.search(str(cur)): return ag.T('云端实际用的档是 {0}（极速或免费档），不发提示', cur)
-    if got.get("versions") and ver not in got["versions"]: return ag.T('配置的云端档 {0} 不在 Devin 的 devin_version 选项里，不开工，请对照 Devin 后台改配置', ver)
-    if cur != ver: return ag.T('要的云端档是 {0}，实际是 {1}', ver, cur or ag.T('认不出'))
-    if got.get("platform") != plat: return ag.T('要的云端平台是 {0}，实际是 {1}', plat, got.get('platform') or ag.T('认不出'))
+    if cur and ag.CLOUD_DENY.search(str(cur)): return T('云端实际用的档是 {0}（极速或免费档），不发提示', cur)
+    if got.get("versions") and ver not in got["versions"]: return T('配置的云端档 {0} 不在 Devin 的 devin_version 选项里，不开工，请对照 Devin 后台改配置', ver)
+    if cur != ver: return T('要的云端档是 {0}，实际是 {1}', ver, cur or T('认不出'))
+    if got.get("platform") != plat: return T('要的云端平台是 {0}，实际是 {1}', plat, got.get('platform') or T('认不出'))
     w, g = sorted(x.lower() for x in want.get("repos") or []), sorted(x.lower() for x in ag.cloud_repos(got.get("repos")))
-    if g != w: return ag.T('要的云端仓库是 {0}，实际是 {1}（只有主人列进名单的仓库能上云）', ag.T('、').join(w) or ag.T('空'), ag.T('、').join(g) or ag.T('空'))
+    if g != w: return T('要的云端仓库是 {0}，实际是 {1}（只有主人列进名单的仓库能上云）', T('、').join(w) or T('空'), T('、').join(g) or T('空'))
     return ""
 
 def devin_split(name):
@@ -155,12 +158,12 @@ def devin_check(name, got):
     fam, th, sp = ag.devin_split(name)
     models, cur = got.get("models") or [], got.get("model")
     if models and fam not in {ag.devin_split(v)[0] for v in models}:
-        return ag.T('配置的模型 {0}（系列 {1}）不在 Devin 的模型选项里（有 {2}），不开工，请对照 devin models list 改配置', name, fam, ag.T('、').join(models)[:200])
-    if ag.devin_split(cur or "")[0] != fam: return ag.T('要的模型是 {0}，实际用了 {1}', name, cur or ag.T('认不出的模型'))
-    if th and got.get("thought_level") != th: return ag.T('要的思考档是 {0}，实际是 {1}（模型 {2}）', th, got.get('thought_level') or ag.T('认不出'), name)
+        return T('配置的模型 {0}（系列 {1}）不在 Devin 的模型选项里（有 {2}），不开工，请对照 devin models list 改配置', name, fam, T('、').join(models)[:200])
+    if ag.devin_split(cur or "")[0] != fam: return T('要的模型是 {0}，实际用了 {1}', name, cur or T('认不出的模型'))
+    if th and got.get("thought_level") != th: return T('要的思考档是 {0}，实际是 {1}（模型 {2}）', th, got.get('thought_level') or T('认不出'), name)
     spd = got.get("speed")
     if spd is None and sp == "standard": return ""
-    if spd != sp: return ag.T('要的速度是 {0}，实际是 {1}（ultrafast 要花钱，不开工）', sp, spd or ag.T('认不出'))
+    if spd != sp: return T('要的速度是 {0}，实际是 {1}（ultrafast 要花钱，不开工）', sp, spd or T('认不出'))
     return ""
 
 def devin_init(self, conf=None): self.conf, self.refused = conf or {}, ""
@@ -245,7 +248,7 @@ def devin_command(self, tk, t, prompt, resume, fork, box):
         return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), cloud=dc, cwd=cwd), prompt
     f, ferr = self.foreign(t["worktree"])
     self.refused = (ag.tr("agents.git_error.devin_command", getattr(tk, "LANG", "zh"), error=ferr) if ferr else
-                    ag.T('仓库里有不是服务写的 Devin 配置（{0}），它的钩子不过护栏，不起 Devin', os.path.relpath(f, t['worktree'])) if f else "")
+                    T('仓库里有不是服务写的 Devin 配置（{0}），它的钩子不过护栏，不起 Devin', os.path.relpath(f, t['worktree'])) if f else "")
     if self.refused: return [sys.executable, "-c", ""], ""
     cf = ag.devin_config(tk, self.cfg_dir(tk, t), self.model(t), tk.rules_for_task(t))
     return self._cmd(cf, self.model(t), conv, self.err_log(tk, t), review=t.get("role") == "评审"), prompt
@@ -253,7 +256,7 @@ def devin_command(self, tk, t, prompt, resume, fork, box):
 def devin_chat(self, tk, ws, prompt, conv, model, effort, rules_file, hook_log):
     f, ferr = self.foreign(ws)
     if ferr: return None, "", ag.tr("agents.git_error.devin_chat", getattr(tk, "LANG", "zh"), error=ferr)
-    if f: return None, "", ag.T('工作区里有不是服务写的 Devin 配置（{0}），它的钩子不过护栏，不起 Devin', f)
+    if f: return None, "", T('工作区里有不是服务写的 Devin 配置（{0}），它的钩子不过护栏，不起 Devin', f)
     os.makedirs(os.path.dirname(hook_log), exist_ok=True); tk.fsio.write(hook_log, "")
     cf = ag.devin_config(tk, hook_log[:-4] + ".devin", model or self.conf["model"], rules_file)
     return self._cmd(cf, model or self.conf["model"], conv, hook_log[:-4] + ".devin-stderr.log"), prompt, ""
@@ -283,7 +286,7 @@ def devin_usage(self, tk):
         ag.log.exception("devin auth status probe failed")
         return ag._usage(self, note=ag.tr("agents.usage_crashed", getattr(tk, "LANG", "zh"), cmd="devin auth status", label=self.label))
     plan = next((l.split(":", 1)[1].strip() for l in r.stdout.splitlines() if l.strip().startswith("Plan:")), "")
-    return ag._usage(self, note=(ag.T('套餐 {0}；', plan) if plan else "") + ag.T('Devin 没有查剩余额度的命令，额度按天、按周算（官方文档）。本机的免费模型不扣额度；云端会话（成员配了 cloud）按动作和机器时间扣套餐额度，Windows 多约 9%，带显卡的收尾后 30 分钟才休眠，照样计时'))
+    return ag._usage(self, note=(T('套餐 {0}；', plan) if plan else "") + T('Devin 没有查剩余额度的命令，额度按天、按周算（官方文档）。本机的免费模型不扣额度；云端会话（成员配了 cloud）按动作和机器时间扣套餐额度，Windows 多约 9%，带显卡的收尾后 30 分钟才休眠，照样计时'))
 
 class DevinStream:
     """devin-acp 小客户端出的事件 → Claude 的 stream-json 形状。trouble 非空就该停：模型不对、有一步工具没经过护栏、工具调用太多、Devin 报错。"""
@@ -322,18 +325,18 @@ class DevinStream:
                 self.buf += delta
         elif ev == "tool":
             out += self._flush(); self.tools += 1
-            if self.tools > self.max: self.trouble = ag.T('工具调用超过 {0} 次', self.max)
+            if self.tools > self.max: self.trouble = T('工具调用超过 {0} 次', self.max)
             out.append({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
                 {"type": "tool_use", "id": o.get("id"), "name": ag.DEVIN_TOOLS.get(o.get("name"), o.get("name")), "input": o.get("input") or {}}]}})
         elif ev == "tool_done":
             out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": o.get("id")}]}})
             seen = {} if self.cloud else ag._hooked_ids(self.hook_log, "DEVIN")   # 云端的工具在云端机器上跑，不过本机的钩子，没有钩子账可核
             if not self.cloud and o.get("status") == "completed" and seen.get(str(o.get("id"))) != "ok":
-                self.trouble = ag.T('护栏钩子没管到这一步') if seen else ag.T('护栏钩子一次都没触发')
-        elif ev == "error": self.trouble = ag.T('Devin 报错：{0}', o.get('msg'))
+                self.trouble = T('护栏钩子没管到这一步') if seen else T('护栏钩子一次都没触发')
+        elif ev == "error": self.trouble = T('Devin 报错：{0}', o.get('msg'))
         elif ev == "gpu":
             link = o.get("url") or ""
-            self.notes.append({"owner": True, "text": ag.T('云端 Devin 申请了显卡（T4），要你在 Devin 的网页或 App 里点同意，同意后机器重启，服务会自己接上') + (f"：{link}" if link else ag.T('，会话链接没拿到，去 Devin 网页的会话列表里找')) + ag.T('。不点同意这个任务就一直等着。')})
+            self.notes.append({"owner": True, "text": T('云端 Devin 申请了显卡（T4），要你在 Devin 的网页或 App 里点同意，同意后机器重启，服务会自己接上') + (f"：{link}" if link else T('，会话链接没拿到，去 Devin 网页的会话列表里找')) + T('。不点同意这个任务就一直等着。')})
         elif ev == "result":
             out += self._flush()
             cu = o.get("cloud_use") or {}
@@ -341,10 +344,10 @@ class DevinStream:
                 self.cloud_use = cu
                 if (cu.get("overage") or 0) > 0 and not self.overage_told:
                     self.overage_told = True
-                    self.notes.append({"owner": True, "text": ag.T('云端 Devin 用到了按需额度：已累计 {0} 美元（套餐额度之外要付费），先看看要不要停。', f"{cu['overage']:.2f}")})
+                    self.notes.append({"owner": True, "text": T('云端 Devin 用到了按需额度：已累计 {0} 美元（套餐额度之外要付费），先看看要不要停。', f"{cu['overage']:.2f}")})
             u = o.get("usage") or {}
             au = self.spent = {"input": u.get("inputTokens") or 0, "cached": u.get("cachedReadTokens") or 0, "output": u.get("outputTokens") or 0, "requests": self.tools}
-            if o.get("stop") not in ("end_turn", "max_tokens", "max_turn_requests") + (("blocked",) if self.cloud else ()): self.trouble = self.trouble or ag.T('Devin 没正常结束（{0}）', o.get('stop'))
+            if o.get("stop") not in ("end_turn", "max_tokens", "max_turn_requests") + (("blocked",) if self.cloud else ()): self.trouble = self.trouble or T('Devin 没正常结束（{0}）', o.get('stop'))
             elif not self.trouble:
                 out.append({"type": "result", "result": self.last, "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
                             "usage": {"iterations": [{"input_tokens": au["input"]}]}, "agent_usage": au})

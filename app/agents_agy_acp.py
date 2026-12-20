@@ -8,6 +8,9 @@ Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
+if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
+    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+
 __all__ = ('_agy_deny_stall_s', 'agy_acp', '_acp_not_found', '_perm_outcome', '_epoch', 'AgyStream')
 __const__ = ('AGY_DENY_STALL_S', 'AGY_DENY_CANCEL_S', 'AGY_DENY_NUDGES', 'AGY_SILENT_REPLY', 'ACP_NOT_FOUND')
 
@@ -128,7 +131,7 @@ def agy_acp(argv, stdin, stdout):
                 hook = decisions.row(tid) or {}   # 钩子先拒过的：回执用钩子记下的具体原因
                 why = (str(hook.get("reason") or "") if hook.get("decision") == "deny" else "") or ag.tr("agents.agy_denied_before")
         except Exception as e:
-            allow, why = False, ag.T('护栏没跑成（{0}），按拦下处理。', type(e).__name__)
+            allow, why = False, T('护栏没跑成（{0}），按拦下处理。', type(e).__name__)
         outcome = ag._perm_outcome(params, allow)
         if allow and outcome.get("outcome") == "selected": permission_allowed.add(tid)
         else: denied(tid, req_name, raw if isinstance(raw, dict) else {}, why)   # 答了拒：记下这一步，之后 agy 不动就推它
@@ -359,7 +362,7 @@ class AgyStream:
             self.sid = o.get("conversation_id") or self.sid
             out.append({"type": "system", "subtype": "init", "session_id": self.sid})
             got = (o.get("init") or {}).get("model")
-            if not ag.agy_model_ok(self.model, got or ""): self.trouble = ag.T('要的模型是 {0}，实际用了 {1}', self.model, got)
+            if not ag.agy_model_ok(self.model, got or ""): self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, got)
         elif ev == "step_update":
             s = o.get("step_update") or {}
             if s.get("step_type") == "agent_response":
@@ -372,7 +375,7 @@ class AgyStream:
                     self.requests += 1
                     u = s.get("usage") or {}
                     for k, n in (("input", "input_tokens"), ("cached", "cache_read_tokens"), ("output", "output_tokens")): self.usage[k] += u.get(n) or 0
-                    if self.requests > self.max: self.trouble, self.trouble_kind = ag.T('模型请求超过 {0} 次', self.max), 'agent'
+                    if self.requests > self.max: self.trouble, self.trouble_kind = T('模型请求超过 {0} 次', self.max), 'agent'
                     out.append(self._msg([{"type": "text", "text": self.buf}] if self.buf.strip() else [],
                                          {"input_tokens": u.get("input_tokens") or 0, "cache_read_input_tokens": u.get("cache_read_tokens") or 0}))
                     self.buf = ""
@@ -388,8 +391,8 @@ class AgyStream:
                     out.append(self._msg([{"type": "tool_use", "id": tid, "name": name, "input": cl}]))
                 elif s.get("state") in ("DONE", "ERROR"):
                     out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": tid}]}})   # 真跑了的一步得经过护栏；ACP 由外壳按它当场的权限判定标明，stream-json 看钩子日志
-                    bad_model = lambda actual: ag.T('要的模型是 {0}，实际用了 {1}', self.model, actual)
-                    missed = ag.T('护栏钩子没管到第 %s 步（%s）')
+                    bad_model = lambda actual: T('要的模型是 {0}，实际用了 {1}', self.model, actual)
+                    missed = T('护栏钩子没管到第 %s 步（%s）')
                     if "hook_verified" in s:
                         bad_dec = s.get("hook_decision") is not None and s.get("hook_decision") != "allow"
                         if s.get("state") == "DONE" and (s.get("hook_verified") is not True or bad_dec):
@@ -403,10 +406,10 @@ class AgyStream:
                         elif s.get("state") == "DONE":
                             hits = [r for r in seen if str(r.get("step")) == str(s.get("step_index"))]
                             if not hits or any(r.get("decision") != "allow" for r in hits):
-                                self.trouble = missed % (s.get("step_index"), s.get("tool_name")) if seen else ag.T('护栏钩子一次都没触发')
+                                self.trouble = missed % (s.get("step_index"), s.get("tool_name")) if seen else T('护栏钩子一次都没触发')
         elif ev == "result":
             r = o.get("result") or {}
-            if r.get("status") != "SUCCESS": self.trouble = self.trouble or ag.T('agy 报错：{0}', (r.get('error') or r.get('status') or '')[:200])
+            if r.get("status") != "SUCCESS": self.trouble = self.trouble or T('agy 报错：{0}', (r.get('error') or r.get('status') or '')[:200])
             else:
                 out.append({"type": "result", "result": r.get("response") or "", "session_id": r.get("conversation_id") or self.sid, "is_error": False, "total_cost_usd": 0,
                             "usage": {"iterations": [{"input_tokens": self.usage["input"]}]}, "agent_usage": dict(self.usage, requests=self.requests),

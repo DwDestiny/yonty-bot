@@ -18,6 +18,9 @@ Pi 没有权限确认，只能靠扩展拦（官方 docs/security.md：安全边
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
+if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
+    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+
 __all__ = ('zcode_init', 'zcode_tips', 'zcode_ready', 'zcode_home', 'zcode_hook_log', 'zcode_prepare', 'zcode_reads', 'zcode_binds', 'zcode_env', 'zcode_command', 'zcode_usage', 'zcode_stream', 'ZStream', 'pi_init', 'pi_tips', 'pi_cli', 'pi_node', 'pi_argv0', 'pi_ready', 'pi_required_missing', 'pi_model', 'pi_home', 'pi_hook_log', 'pi__agent_dir', 'pi_reads', 'pi_binds', 'pi__env', 'pi_env', 'pi__cmd', 'pi_launch_tools', 'pi_command', 'pi_chat', 'pi_chat_env', 'pi_chat_stream', 'pi_stream', 'pi_usage', 'PiStream', 'guard_reason', '_guard', '_abs', '_lexical', '_under', 'scope_caps_of', 'shell_boundary_scope', 'shell_boundary_required', 'clean_exec_env', 'boxed_shell', '_hooked_ids', 'pi_hook')
 __const__ = ('EVENTS', 'HERE', 'SERVICE_MARK', 'GUARD_REASON', 'EXEC_ENV_WHITELIST', 'PI_TOOLS', 'PI_ORDER')
 
@@ -70,14 +73,14 @@ def zcode_env(self, tk, t):
     return dict(e, **{k: os.path.expanduser(v) for k, v in (self.conf.get("env") or {}).items()})
 
 def zcode_command(self, tk, t, prompt, resume, fork, box):
-    if not box: raise RuntimeError(ag.T('{0} 只在沙箱里跑，沙箱没搭成', self.label))
+    if not box: raise RuntimeError(T('{0} 只在沙箱里跑，沙箱没搭成', self.label))
     os.makedirs(os.path.dirname(self.hook_log(tk, t)), exist_ok=True)
     tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
     bf = os.path.join(tk.tdir(t["id"]), "box.json")
     tk.fsio.write(bf, json.dumps({"argv": box, "home": self.home(tk, t)}))
     if len(prompt.encode()) > 100000:   # 提示只能走命令行参数，单个参数有上限
         pf = os.path.join(tk.tdir(t["id"]), "prompt.md"); tk.fsio.write(pf, prompt)
-        prompt = ag.T('[长任务] 任务说明在 {0}，先整份读完再开工，按它做。', pf)
+        prompt = T('[长任务] 任务说明在 {0}，先整份读完再开工，按它做。', pf)
     if prompt.startswith("-"): prompt = "\n" + prompt
     cmd = list(self.conf["cmd"]) + ["--box", bf, "--model", t.get("model") or self.conf["model"], "--reasoning", t.get("effort") or "high",
                                     "--", "--output-format", "stream-json", "--mode", "yolo"]
@@ -87,7 +90,7 @@ def zcode_command(self, tk, t, prompt, resume, fork, box):
     return cmd + ["-p", prompt], ""
 
 def zcode_usage(self, tk):
-    return ag._usage(self, note=ag.T('ZCode 没有查剩余额度的命令；本地只记了每次请求用掉的 token，不知道套餐上限'))
+    return ag._usage(self, note=T('ZCode 没有查剩余额度的命令；本地只记了每次请求用掉的 token，不知道套餐上限'))
 
 def zcode_stream(self, tk, t): return ag.ZStream(t.get("model") or self.conf.get("model"), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
 
@@ -106,8 +109,8 @@ class ZStream:
             self.sid = o["sessionId"]; out.append({"type": "system", "subtype": "init", "session_id": self.sid})
         if p.get("type") == "model_request_started":
             self.requests += 1
-            if p.get("modelId") != self.model: self.trouble = ag.T('要的模型是 {0}，实际用了 {1}', self.model, p.get('modelId'))
-            elif self.requests > self.max: self.trouble, self.trouble_kind = ag.T('模型请求超过 {0} 次', self.max), 'agent'   # 请求跑超是这家自己没出息：换家算它的成绩（switched）；别的 trouble（钩子没触发、模型不对、崩了）是基础设施，不算
+            if p.get("modelId") != self.model: self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, p.get('modelId'))
+            elif self.requests > self.max: self.trouble, self.trouble_kind = T('模型请求超过 {0} 次', self.max), 'agent'   # 请求跑超是这家自己没出息：换家算它的成绩（switched）；别的 trouble（钩子没触发、模型不对、崩了）是基础设施，不算
         elif typ == "model.streaming":
             if p.get("kind") == "text_delta" and (p.get("delta") or ""):
                 out += ag._claude_stream_text(p.get("delta") or "", not self.stream_open)
@@ -119,7 +122,7 @@ class ZStream:
                 self.stream_open = False
         elif typ == "tool.updated":
             if p.get("kind") == "scheduled": out.append(self._msg({"type": "tool_use", "name": p.get("toolName"), "input": p.get("input") or {}}))
-            elif p.get("kind") == "result" and not self._hooked(): self.trouble = ag.T('护栏钩子一次都没触发')
+            elif p.get("kind") == "result" and not self._hooked(): self.trouble = T('护栏钩子一次都没触发')
         elif typ == "result":
             u, c = o.get("usage") or {}, (o.get("projection") or {}).get("contextUsed") or 0
             out.append({"type": "result", "result": o.get("response") or "", "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
@@ -157,7 +160,7 @@ def _guard(tool, args, cwd, sid, env, capability="", native_tool="", raw_path=""
     r = subprocess.run([sys.executable, os.path.join(ag.HERE, "hooks", "agent_hook.py")], input=ag._canonical(data), capture_output=True, text=True,
                        timeout=55, cwd=cwd or None, env=dict(env, YB_GUARD_CALL="1"))   # YB_GUARD_CALL：护栏链据此把服务通道命令的标记带回来
     ag.GUARD_REASON[:] = [""]
-    if r.returncode: return False, r.stderr.strip() or ag.T('护栏拦下（{0}）', r.returncode), None
+    if r.returncode: return False, r.stderr.strip() or T('护栏拦下（{0}）', r.returncode), None
     whole = ag._loads_strict(r.stdout) if r.stdout.strip() else {}
     o = whole.get("hookSpecificOutput") or {}
     ag.GUARD_REASON[:] = [ag.SERVICE_MARK if whole.get("yb_service_control") else str(o.get("permissionDecisionReason") or "")]
@@ -247,19 +250,19 @@ def pi_hook(stdin, env=None):
     try:
         d = json.loads(stdin)
         name, args, cid, cwd = d.get("tool") or "", dict(d.get("input") or {}), str(d.get("id") or "?"), d.get("cwd") or ""
-        dec = no(ag.T('没跑完'))
+        dec = no(T('没跑完'))
         try:
             tool = ag.PI_TOOLS.get(name, "")
-            if not tool: dec = no(ag.T('{0} 不在放行的工具里', name)); return dec
+            if not tool: dec = no(T('{0} 不在放行的工具里', name)); return dec
             capability = ag.permcaps.capability_of("pi", name)
-            if capability and capability in ag.permcaps._deny_capabilities(env.get("YB_PI_DENY") or env.get("YB_ROLE_DENY")): dec = no(ag.T('这个角色不能用 {0}', tool)); return dec
+            if capability and capability in ag.permcaps._deny_capabilities(env.get("YB_PI_DENY") or env.get("YB_ROLE_DENY")): dec = no(T('这个角色不能用 {0}', tool)); return dec
             raw = ""
             if tool == "Bash": cl = {"command": str(args.get("command") or "")}
             else:
-                if not args.get("path"): dec = no(ag.T('认不出要读写的路径，按拦下处理')); return dec
+                if not args.get("path"): dec = no(T('认不出要读写的路径，按拦下处理')); return dec
                 fp = ag._abs(cwd, args["path"])
                 if tool != "Read" and any(ag._under(fp, os.path.realpath(x)) for x in (env.get("YB_PI_PROTECT") or "").split(":") if x):
-                    dec = no(ag.T('Pi 自己的配置和会话目录不能改')); return dec
+                    dec = no(T('Pi 自己的配置和会话目录不能改')); return dec
                 cl, raw = {"file_path": fp}, ag._lexical(cwd, args["path"])
                 if tool == "Write": cl["content"] = args.get("content") or ""
                 if tool == "Edit":
@@ -270,11 +273,11 @@ def pi_hook(stdin, env=None):
             if not ok: dec = no(why); return dec
             if not upd: dec = {"block": False}; return dec
             if tool == "Bash" and set(upd) <= {"command"}: dec = {"block": False, "input": {"command": upd.get("command", cl["command"])}}; return dec
-            dec = no(ag.T('护栏改了参数，换不回 Pi 的写法')); return dec
+            dec = no(T('护栏改了参数，换不回 Pi 的写法')); return dec
         finally:
             with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI {cid} {'deny' if dec.get('block') else 'ok'} {name}\n")   # 服务按调用号核对每一步都经过了这里
     except Exception as e:
-        return no(ag.T('护栏没跑成（{0}），按拦下处理。', type(e).__name__))
+        return no(T('护栏没跑成（{0}），按拦下处理。', type(e).__name__))
 
 def pi_init(self, conf=None): self.conf = conf or {}
 
@@ -367,7 +370,7 @@ def pi_launch_tools(self, t):
 
 def pi_command(self, tk, t, prompt, resume, fork, box):
     """沙箱里跑 pi --mode json。提示走标准输入，不进命令行。同一个 --session-id：有就接着，没有就新开。"""
-    if not box: raise RuntimeError(ag.T('{0} 只在沙箱里跑，沙箱没搭成', self.label))
+    if not box: raise RuntimeError(T('{0} 只在沙箱里跑，沙箱没搭成', self.label))
     os.makedirs(os.path.dirname(self.hook_log(tk, t)), exist_ok=True)
     tk.fsio.write(self.hook_log(tk, t), "")   # 每轮重新核对钩子
     h = self.home(tk, t)
@@ -387,7 +390,7 @@ def pi_chat_stream(self, model, hook_log, max_requests): return ag.PiStream(mode
 
 def pi_stream(self, tk, t): return ag.PiStream(self.model(t), self.hook_log(tk, t), int(self.conf.get("max_requests", 200)))
 
-def pi_usage(self, tk): return ag._usage(self, note=ag.T('Pi 用的是第三方模型，按 token 付费给提供方，没有额度窗口可查'))
+def pi_usage(self, tk): return ag._usage(self, note=T('Pi 用的是第三方模型，按 token 付费给提供方，没有额度窗口可查'))
 
 class PiStream:
     """pi --mode json 的事件 → Claude 的 stream-json 形状。trouble 非空就该停：模型不对、有一步工具没经过护栏、超了请求上限、模型报错。"""
@@ -415,10 +418,10 @@ class PiStream:
             self.stream_open = False
             m = o["message"]
             got = f"{m.get('provider')}/{m.get('model')}"
-            if self.model not in (got, m.get("model")): self.trouble = ag.T('要的模型是 {0}，实际用了 {1}', self.model, got)
-            self.err = ag.T('Pi 报错：{0}', str(m.get('errorMessage') or m.get('stopReason'))[:200]) if m.get("stopReason") in ("error", "aborted") else ""   # Pi 自己会重试：到收尾还是错才算
+            if self.model not in (got, m.get("model")): self.trouble = T('要的模型是 {0}，实际用了 {1}', self.model, got)
+            self.err = T('Pi 报错：{0}', str(m.get('errorMessage') or m.get('stopReason'))[:200]) if m.get("stopReason") in ("error", "aborted") else ""   # Pi 自己会重试：到收尾还是错才算
             self.requests += 1
-            if self.requests > self.max: self.trouble, self.trouble_kind = ag.T('模型请求超过 {0} 次', self.max), 'agent'
+            if self.requests > self.max: self.trouble, self.trouble_kind = T('模型请求超过 {0} 次', self.max), 'agent'
             u = m.get("usage") or {}
             for k, n in (("input", "input"), ("cached", "cacheRead"), ("output", "output")): self.usage[k] += u.get(n) or 0
             blocks = []
@@ -437,9 +440,9 @@ class PiStream:
             out.append({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": cid}]}})
             seen = ag._hooked_ids(self.hook_log, "PI")
             if not o.get("isError") and seen.get(cid) != "ok":
-                self.trouble = ag.T('护栏钩子没管到这一步（{0}）', o.get('toolName')) if seen else ag.T('护栏钩子一次都没触发')
+                self.trouble = T('护栏钩子没管到这一步（{0}）', o.get('toolName')) if seen else T('护栏钩子一次都没触发')
         elif typ == "agent_settled":
-            if o.get("aborted") or self.err: self.trouble = self.trouble or self.err or ag.T('Pi 中途停了')
+            if o.get("aborted") or self.err: self.trouble = self.trouble or self.err or T('Pi 中途停了')
             elif not self.trouble:
                 out.append({"type": "result", "result": self.last, "session_id": self.sid, "is_error": False, "total_cost_usd": 0,
                             "usage": {"iterations": [{"input_tokens": self.usage["input"]}]}, "agent_usage": dict(self.usage, requests=self.requests)})

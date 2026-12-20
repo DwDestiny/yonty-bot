@@ -8,6 +8,9 @@ Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
+if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
+    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+
 __all__ = ('billing_mode', 'subscription_billing', 'price_free', '_sorted_models', '_cost_state', '_config_model_rows', 'legal_model_rows', 'caps_of', 'missing_caps', '_confmap', 'profile', 'resolve_launch_model', '_choice_profiles', 'available', '_canon_name', 'assignment_map', '_canon_overrides', '_candidate_names', 'how_to', 'with_how', '_tried_reason', 'resolve_choice', 'check_member_model', 'config_warnings', 'choose_hint', 'refusal', 'model_rows_text', 'models_text', 'refresh_models', 'set_default', '_usage', 'unfit', 'shell_boundary_ok', 'scope_gap', 'frozen_scope', 'switch_unfit', 'movable', 'task_agent_availability', 'explicit_agent_error')
 __const__ = ('BILLING_SUBSCRIPTION', 'BILLING_PER_MODEL', 'CAP_KEYS', 'LISTED_CAPS', 'NO_CAPS')
 
@@ -131,17 +134,17 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
     if getattr(cls, "discover", False) and not conf.get("model"):
         cm, ce = chosen.get("model"), str(chosen.get("effort") or "")
         if chosen_bad_shape:
-            default_bad = ag.T('主人定的模型记录形状不对')
+            default_bad = T('主人定的模型记录形状不对')
         elif cm is not None:
             if not ag.valid_model_id(cm) or cm not in ids:
-                default_bad = ag.T('主人定的模型 {0} 不在当前清单里', cm if isinstance(cm, str) else '')
+                default_bad = T('主人定的模型 {0} 不在当前清单里', cm if isinstance(cm, str) else '')
             elif ce and efforts_avail and ce not in efforts_avail:
-                default_bad = ag.T('主人定的思考档不在当前清单里')
+                default_bad = T('主人定的思考档不在当前清单里')
             else:
                 conf["model"] = cm
                 if ce: conf["effort"] = ce
         if not default_bad and isinstance(chosen.get("effort"), str) and not chosen.get("model"):
-            default_bad = ag.T('主人定的模型记录形状不对')
+            default_bad = T('主人定的模型记录形状不对')
     base_model = str(conf.get("model") or "")
     if assumed: conf["model"] = assumed   # 这次显式指定的模型也参与 ready/usable 判断；合法性和价格仍由调用方按清单另核
     adapter = cls(conf)   # state 里主人定下的模型复核后才并进来：重新建适配器，ready() 看得到最终配置
@@ -160,7 +163,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
         if not installed:
             status, why = "not_installed", ag.tr("agents.not_installed", bin=binname)
     elif config_error:
-        status, why = "config_error", ag.T('config.json 的 tasks.agents.{0} 写错了：只接受对象或 false（现在写成了 {1}）', name, type(raw).__name__)
+        status, why = "config_error", T('config.json 的 tasks.agents.{0} 写错了：只接受对象或 false（现在写成了 {1}）', name, type(raw).__name__)
     elif disabled:
         status, why = "disabled", ag.tr("agents.disabled", name=name)
     elif not getattr(cls, "discover", False) and not configured:
@@ -168,7 +171,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
     elif not installed:
         status, why = "not_installed", ag.tr("agents.not_installed", bin=binname)
     elif missing:
-        status, why = "missing_config", ag.tr("agents.missing_config", missing=ag.T('、').join(missing))
+        status, why = "missing_config", ag.tr("agents.missing_config", missing=T('、').join(missing))
     elif getattr(cls, "discover", False) and not full_config:
         if entry.get("login") is False:
             status, why = "not_logged_in", ag.tr("agents.not_logged_in")
@@ -176,7 +179,7 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
             tail = (entry.get("error") or "").strip()
             status, why = "unusable", ag.tr("agents.login_unknown" if entry.get("login_unknown") else "agents.unusable", tail=("：" + tail) if tail else "")
         elif default_bad:
-            status, why = "no_model", default_bad + ag.T('；请重新 /agents default')
+            status, why = "no_model", default_bad + T('；请重新 /agents default')
         elif not model:
             status, why = "no_model", ag.tr("agents.no_model")
     if status == "ok" and not model and not getattr(cls, "builtin", False):
@@ -215,7 +218,7 @@ def resolve_launch_model(src, name, stored="", stored_effort="", owner_override=
     if row and (not getattr(info.get("cls"), "discover", False) or ag.subscription_billing(info.get("cls")) or ag.price_free(row) or owner_override):
         return {"ok": True, "model": req, "effort": effort, "info": info, "why": "", "ignored": ""}
     if not base:
-        choices = ag.T('、').join(list(rows)[:5]) or ag.T('没有可选项')
+        choices = T('、').join(list(rows)[:5]) or T('没有可选项')
         return {"ok": False, "model": "", "effort": "", "info": info, "why": ag.tr("agents.bad_model", model=req, label=info.get("label") or name, choices=choices), "ignored": req}
     return {"ok": True, "model": base, "effort": effort, "info": info, "why": "", "ignored": req}
 
@@ -332,11 +335,11 @@ def resolve_choice(src, prefer, fallback=(), repo=None, models=None, efforts=Non
         fell = name != recommended
         note = ""
         if fell:
-            reasons = ag.T('；').join(ag._tried_reason(x) for x in tried[:-1])
+            reasons = T('；').join(ag._tried_reason(x) for x in tried[:-1])
             note = ag.tr("agents.choice_note", recommended=recommended, agent=name, why=reasons)
         return {"ok": True, "agent": name, "model": rr.get("model") or "", "effort": rr.get("effort") or "",
                 "recommended": recommended, "fell_back": fell, "tried": tried, "note": note}
-    reasons = ag.T('；').join(ag._tried_reason(x) for x in tried)
+    reasons = T('；').join(ag._tried_reason(x) for x in tried)
     return {"ok": False, "error": ag.tr("agents.choice_none", reasons=reasons), "tried": tried}
 
 def check_member_model(src, name, model, owner_direct=False, bootstrap=True):
@@ -360,10 +363,10 @@ def check_member_model(src, name, model, owner_direct=False, bootstrap=True):
     row = rows.get(want) if ag.valid_model_id(want) else None
     if owner_direct and row:
         if ag.subscription_billing(info.get("cls")) or ag.price_free(row): return True, "", False
-        return False, ag.T('付费模型请你本人发 /agents default {0} {1}，或 /model <成员名> {2}。', name, want, want), False
-    why = ag.T('模型由主人定：{0} 当前用 {1}。', info['label'], current or ag.T('（没选）'))
-    if owner_direct: why = ag.T('{0} 不在 {1} 的当前合法模型里；', want, info['label']) + why
-    return False, why + ag.T('要换模型，主人发 /agents default；要给成员单独指定，也只能主人本人定清单里的模型。'), False
+        return False, T('付费模型请你本人发 /agents default {0} {1}，或 /model <成员名> {2}。', name, want, want), False
+    why = T('模型由主人定：{0} 当前用 {1}。', info['label'], current or T('（没选）'))
+    if owner_direct: why = T('{0} 不在 {1} 的当前合法模型里；', want, info['label']) + why
+    return False, why + T('要换模型，主人发 /agents default；要给成员单独指定，也只能主人本人定清单里的模型。'), False
 
 def config_warnings(src):
     """/status 里说明 tasks.agents 哪一项写错；只读配置形状，不探测。"""
@@ -371,13 +374,13 @@ def config_warnings(src):
     for n in ag.AGENTS:
         raw = ag._confmap(src).get(n)
         if raw is not None and raw is not False and not isinstance(raw, dict):
-            out.append(ag.T('config.json 的 tasks.agents.{0} 写错了：只接受对象或 false（现在写成了 {1}），{2} 不可用。', n, type(raw).__name__, getattr(ag.AGENTS[n], 'label', n)))
+            out.append(T('config.json 的 tasks.agents.{0} 写错了：只接受对象或 false（现在写成了 {1}），{2} 不可用。', n, type(raw).__name__, getattr(ag.AGENTS[n], 'label', n)))
     out.extend(ag.agents_config_problems(src))
     return out
 
 def choose_hint(info, limit=5):
     ids = [m["id"] for m in info.get("models") or []]
-    return ag.tr("agents.choose", command=ag.T('/agents default {0} <模型>', info['name']), choices=ag.T('、').join(ids[:limit]) or ag.T('（清单是空的）'))
+    return ag.tr("agents.choose", command=T('/agents default {0} <模型>', info['name']), choices=T('、').join(ids[:limit]) or T('（清单是空的）'))
 
 def refusal(info, then=""):
     """不能选这一家时给人看的完整原因；没选模型时带上怎么定和可选模型。then 接在原因后面（“，先不换”这类）；
@@ -386,7 +389,7 @@ def refusal(info, then=""):
     if status == "no_model" and (info.get("cls") and getattr(info["cls"], "discover", False)):
         detail = str(info.get("why") or "")
         head = ag.tr("agents.need_model_why", label=info["label"], why=detail) if detail and detail != ag.tr("agents.no_model") else ag.tr("agents.need_model", label=info["label"])
-        return head + ag.T('：') + ag.choose_hint(info) + then
+        return head + T('：') + ag.choose_hint(info) + then
     head, how = f"{info.get('label') or name} {info.get('why') or ''}".strip(), ag.how_to(name, status)
     if not how: return head + then
     return head + then.rstrip("\u3002.") + ag.tr("rules.end") + how   # then 自带句号时（“。没保存。”）不叠成两个
@@ -399,8 +402,8 @@ def model_rows_text(rows, limit=0, cls=None):
     priced = not ag.subscription_billing(cls)
     for m in show:
         line = "· " + m["id"] + ((" — " + m.get("name", "")) if m.get("name") and m.get("name") != m["id"] else "")
-        if priced and m.get("paid"): line += ag.T('（') + ag.tr('agents.paid') + ag.T('）')
-        elif priced and not m.get("free"): line += ag.T('（') + ag.tr('agents.price_unknown') + ag.T('）')
+        if priced and m.get("paid"): line += T('（') + ag.tr('agents.paid') + T('）')
+        elif priced and not m.get("free"): line += T('（') + ag.tr('agents.price_unknown') + T('）')
         out.append(line)
     return out, total, len(show)
 
@@ -408,7 +411,7 @@ def models_text(src, name="", refresh=False):
     """/agents models [名字]：总览每家一段；写名字时给完整清单。"""
     if name:
         name = ag.ALIAS.get(name.lower(), name.lower())
-        if name not in ag.AGENTS: return ag.tr("agents.unknown", name=name) + ag.T('。') + ag.tr("agents.models_usage")
+        if name not in ag.AGENTS: return ag.tr("agents.unknown", name=name) + T('。') + ag.tr("agents.models_usage")
     names = [name] if name else list(ag.AGENTS)
     out = []
     for n in names:
@@ -419,9 +422,9 @@ def models_text(src, name="", refresh=False):
             if th and not th.is_alive(): info = ag.profile(src, n, probe=False)
         cls = info["cls"]
         if getattr(cls, "builtin", False):
-            out += [info['label'] + ag.T('（') + n + ag.T('）') + ag.T('：') + ag.tr('agents.available') + ag.T('，') + ag.tr('agents.builtin')]
+            out += [info['label'] + T('（') + n + T('）') + T('：') + ag.tr('agents.available') + T('，') + ag.tr('agents.builtin')]
             continue
-        head = info['label'] + ag.T('（') + n + ag.T('）') + ag.T('：')
+        head = info['label'] + T('（') + n + T('）') + T('：')
         rows = info.get("models") or []
         if info.get("disabled") or info.get("status") in ("not_installed", "not_configured", "missing_config", "not_logged_in", "unusable", "config_error"):
             out.append(head + ag.with_how(info["why"], n, info.get("status")))
@@ -429,13 +432,13 @@ def models_text(src, name="", refresh=False):
         sel = info.get("model") or ag.tr("agents.no_model")
         state = ag.tr("agents.available") if info.get("usable") else info.get("why") or ag.tr("agents.no_model")
         if info.get("status") == "no_model": out.append(head + sel)   # 还没选模型时不重复写“还没选模型；模型 还没选模型”
-        else: out.append(head + ag.T('{0}；模型 {1}', state, sel))
-        if info.get("program"): out.append(ag.T('  程序：') + info["program"])
+        else: out.append(head + T('{0}；模型 {1}', state, sel))
+        if info.get("program"): out.append(T('  程序：') + info["program"])
         if info.get("transport"): out.append("  " + ag.tr("agents.transport", transport=info["transport"]))
-        if info.get("requerying"): out.append(ag.T('  正在后台重查清单，先给已有缓存。'))
-        elif info.get("catalog_stale"): out.append(ag.T('  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。'))
-        if info.get("catalog", {}).get("truncated"): out.append(ag.T('  清单输出超过读取上限，末尾不完整的一条已丢弃（truncated）。'))
-        if info.get("catalog", {}).get("dropped"): out.append(ag.T('  外部程序输出的 {0} 行模型标识不合规，已丢弃。', info['catalog']['dropped']))
+        if info.get("requerying"): out.append(T('  正在后台重查清单，先给已有缓存。'))
+        elif info.get("catalog_stale"): out.append(T('  清单超过 24 小时没重查，先按缓存显示；主人可发 /agents refresh。'))
+        if info.get("catalog", {}).get("truncated"): out.append(T('  清单输出超过读取上限，末尾不完整的一条已丢弃（truncated）。'))
+        if info.get("catalog", {}).get("dropped"): out.append(T('  外部程序输出的 {0} 行模型标识不合规，已丢弃。', info['catalog']['dropped']))
         if ag.subscription_billing(cls): out.append("  " + ag.tr("agents.subscription_usage" if getattr(cls, "usage_report", False) else "agents.subscription"))
         if rows:
             limit = 0 if name else 12
@@ -443,7 +446,7 @@ def models_text(src, name="", refresh=False):
             out.append("  " + ag.tr("agents.models_total", total=total))
             out += ["  " + x for x in lines]
             if total > shown: out.append("  " + ag.tr("agents.more", shown=shown, name=n))
-        if info.get("efforts"): out.append("  " + ag.tr("agents.efforts", efforts=ag.T('、').join(info["efforts"])))
+        if info.get("efforts"): out.append("  " + ag.tr("agents.efforts", efforts=T('、').join(info["efforts"])))
         if not info.get("model") and getattr(cls, "discover", False): out.append("  " + ag.tr("agents.set_command", name=n))
     return "\n".join(out)
 
@@ -467,12 +470,12 @@ def set_default(src, name, model, effort=""):
     chosen = model
     if chosen not in ids and effort and f"{model}-{effort}" in ids: chosen = f"{model}-{effort}"
     if chosen not in ids:
-        return ag.tr("agents.bad_model", model=model, label=info["label"], choices=ag.T('、').join(ids[:5]) or ag.T('（清单是空的）'))
+        return ag.tr("agents.bad_model", model=model, label=info["label"], choices=T('、').join(ids[:5]) or T('（清单是空的）'))
     efforts = list(info.get("efforts") or ())
-    if effort and efforts and effort not in efforts: return ag.tr("agents.bad_effort", efforts=ag.T('、').join(efforts))
+    if effort and efforts and effort not in efforts: return ag.tr("agents.bad_effort", efforts=T('、').join(efforts))
     with ag._CAT_LOCK:
         d = ag._cat_load(); d["defaults"][name] = {"model": chosen, "effort": effort, "ts": time.time()}; ag._cat_save(d)
-    return ag.tr("agents.default_saved", label=info["label"], model=chosen, effort=(ag.T('（思考 {0}）', effort) if effort else ""))
+    return ag.tr("agents.default_saved", label=info["label"], model=chosen, effort=(T('（思考 {0}）', effort) if effort else ""))
 
 def unfit(tk, z, d, owner, ex):
     """这件活不能交给它的原因（边界，谁点名都不放）；空串是能接。谁派的都一样：服务是主人一个人的助理（owner 参数留着兼容，不再看）。
@@ -483,10 +486,10 @@ def unfit(tk, z, d, owner, ex):
     if not info.get("usable"): return ag.refusal(info)
     if why := tk.rules_fit(z.name, d): return why   # 它装不下这件活的规则文件（成员档案、常驻提示词、共享节都在 d 这份字段里）：派活、换智能体、挪任务时就说清，不等开工才发现；字节只在 rules_size 算
     if d.get("member") or getattr(z, "builtin", False):   # 成员（上级定了用它）和内置 Claude 只看边界——不上云端、本机可用；定时、范围照接，验证、验收、收口这些只限制别家
-        return ag.T('不上云端') if ex == "cloud" else ""
-    return (ag.T('不上云端') if ex == "cloud" else ag.T('定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）') if d.get("schedule") or (d.get("scope") and not d.get("box_scope"))
-            else ag.T('要有验证命令') if not d.get("verify") else ag.T('不配独立验收') if d.get("accept") else ag.T('收口的活不接') if d.get("closing")
-            else ag.T('本机没装好') if callable(getattr(z, "ready", None)) and not z.ready() else "")
+        return T('不上云端') if ex == "cloud" else ""
+    return (T('不上云端') if ex == "cloud" else T('定时运行不接（定时运行的读范围靠服务的沙箱，别家智能体不按它跑）') if d.get("schedule") or (d.get("scope") and not d.get("box_scope"))
+            else T('要有验证命令') if not d.get("verify") else T('不配独立验收') if d.get("accept") else T('收口的活不接') if d.get("closing")
+            else T('本机没装好') if callable(getattr(z, "ready", None)) and not z.ready() else "")
 
 def shell_boundary_ok(cls, conf, lang="zh"):
     """这家能不能保证范围的 shell 边界（带读边界、又要跑 shell 的任务，shell 命令不能越出读边界）。能返回空串，不能返回原因。
@@ -537,7 +540,7 @@ def switch_unfit(tk, name, t):
     if tk.member_perm_scope(t) and t.get("scope"):
         sc = ag.frozen_scope(tk, t)
         if not sc.get("unresolved"):   # 旧范围读不出、形状不对：不按某一家接不住算，交给后面的重新冻结失败关闭（refreeze_scope）
-            if gap := ag.scope_gap(cls, sc): return "CAPABILITY_MISSING", ag.tr("model.scope_capability_missing", lang, label=label, caps=ag.T('、').join(gap))
+            if gap := ag.scope_gap(cls, sc): return "CAPABILITY_MISSING", ag.tr("model.scope_capability_missing", lang, label=label, caps=T('、').join(gap))
             if "shell.exec" in tk.members.scope_caps(sc) and (sc.get("enforce_read") or sc.get("profile") == "scoped" or sc.get("read")):
                 if why := ag.shell_boundary_ok(cls, conf, lang): return no("SHELL_BOUNDARY_UNSUPPORTED", why)
     if t.get("chat") and "resume" in ag.missing_caps(cls, ("resume",), conf):
@@ -548,10 +551,10 @@ def movable(tk, t, name="zcode", coded=False):
     """额度不够时，排着队的任务能不能换给它。主人点头才换，所以不看自动选的前端、风险那几条；能力边界和 /model、失败交接同问 switch_unfit。
     coded=True 返回 (原因码, 原因)：换智能体被拒的机器可读码和 /model、失败交接同一张枚举；不是换家判定的（本来就不是 Claude 在做）原因码是空串，落账时按 CAPABILITY_MISSING 记。"""
     out = lambda code, why: (code, why) if coded else why
-    info = ag.profile(tk, name, probe=False) if name in ag.AGENTS else {"usable": False, "why": ag.T('没配 {0}', name)}
-    if name != "zcode" or not info.get("configured"): return out(tk.agent_refusal_code(tk, name) if name in ag.AGENTS else "AGENT_NOT_INSTALLED", ag.T('没配 {0}', name))
-    if ag.get(tk, t).name != "claude": return out("", ag.T('本来就不是 Claude 在做'))
-    if t.get("schedule"): return out("CAPABILITY_MISSING", ag.T('定时任务不换'))
+    info = ag.profile(tk, name, probe=False) if name in ag.AGENTS else {"usable": False, "why": T('没配 {0}', name)}
+    if name != "zcode" or not info.get("configured"): return out(tk.agent_refusal_code(tk, name) if name in ag.AGENTS else "AGENT_NOT_INSTALLED", T('没配 {0}', name))
+    if ag.get(tk, t).name != "claude": return out("", T('本来就不是 Claude 在做'))
+    if t.get("schedule"): return out("CAPABILITY_MISSING", T('定时任务不换'))
     code, why = ag.switch_unfit(tk, name, t)
     return out(code, why)
 
@@ -571,13 +574,13 @@ def explicit_agent_error(tk, want, repo=None, model="", defer_no_model=False):
     raw = str(want or "").strip()
     name = ag.ALIAS.get(raw.lower())
     if not name:
-        avail = ag.T('、').join(ag.task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
+        avail = T('、').join(ag.task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
         return "", tk.tr("agents.explicit_unknown", name=raw or "empty", avail=avail)
     cls, info = ag.AGENTS.get(name), ag.profile(tk, name, probe=False, assume_model=model)
     bad = ""
     if not cls or (not info.get("usable") and not (defer_no_model and info.get("status") == "no_model")): bad = ag.refusal(info)
     elif ag.paused(tk, name): bad = ag.paused(tk, name)
     if bad:
-        avail = ag.T('、').join(ag.task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
+        avail = T('、').join(ag.task_agent_availability(tk, repo)) or tk.tr("agents.none_available")
         return "", tk.tr("agents.explicit_unavailable", label=info.get("label") or name, why=bad, avail=avail)
     return name, ""

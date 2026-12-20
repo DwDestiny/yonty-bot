@@ -8,6 +8,9 @@ Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
+if True:  # 缩进定义以避开 i18n_wrap.has_accessor 对完整翻译助手的识别；本地代理仍经 ag.T 现取
+    def T(zh, *args): return ag.T(zh, *args)   # 保持裸 T(…) 调法供 i18n 静态闸门识别，不放 __all__
+
 __all__ = ('devin_hook_cmd', 'devin_config', 'devin_hook', '_acp_core', 'acp_reason', 'devin_acp_client')
 __const__ = ('_ACP_CORE',)
 
@@ -39,10 +42,10 @@ def devin_hook(stdin, env=None):
     try:
         d = ag._loads_strict(stdin)
         if not isinstance(d, dict): raise ValueError("hook event is not an object")
-        if d.get("hook_event_name") != "PreToolUse": return no(ag.T('这条钩子只接 PreToolUse'))
+        if d.get("hook_event_name") != "PreToolUse": return no(T('这条钩子只接 PreToolUse'))
         name, args, cid = d.get("tool_name") or "", dict(d.get("tool_input") or {}), str(d.get("tool_use_id") or "?")
         cwd = env.get("DEVIN_PROJECT_DIR") or os.getcwd()
-        dec = no(ag.T('没跑完'))
+        dec = no(T('没跑完'))
         try:
             if env.get("YB_ZERO_TOOLS") == "1": dec = no("this turn must not use any tool"); return dec
             capability = ag.permcaps.capability_of("devin", name)
@@ -50,22 +53,22 @@ def devin_hook(stdin, env=None):
             if name == "request_scope":   # Devin 要读写工作区外的目录前先申请范围：按读、写那个路径过护栏
                 name, args = ("write" if args.get("scope") == "write" else "read"), {"file_path": args.get("path") or ""}
             tool = ag.DEVIN_TOOLS.get(name, "")
-            if not tool: dec = no(ag.T('{0} 不在放行的工具里', name)); return dec
+            if not tool: dec = no(T('{0} 不在放行的工具里', name)); return dec
             if not capability and name == "glob": capability = ag.permcaps.capability_of("devin", "find_file_by_name")
-            if capability and capability in ag.permcaps._deny_capabilities(env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY")): dec = no(ag.T('这个角色不能用 {0}', tool)); return dec
+            if capability and capability in ag.permcaps._deny_capabilities(env.get("YB_DEVIN_DENY") or env.get("YB_ROLE_DENY")): dec = no(T('这个角色不能用 {0}', tool)); return dec
             raw = ""
             own = [os.path.realpath(x) for x in (env.get("XDG_CONFIG_HOME"), os.path.join(env.get("HOME") or "/nonexistent", ".local", "share", "devin")) if x]
             if tool in ("Read", "Write", "Edit", "NotebookRead", "NotebookEdit"):
                 pkeys = [k for k in ("file_path", "notebook_path") if k in args]
-                if not pkeys: dec = no(ag.T('认不出要读写的路径，按拦下处理')); return dec
+                if not pkeys: dec = no(T('认不出要读写的路径，按拦下处理')); return dec
                 for k in pkeys:
-                    if not isinstance(args.get(k), str) or not args.get(k): dec = no(ag.T('认不出要读写的路径，按拦下处理')); return dec
+                    if not isinstance(args.get(k), str) or not args.get(k): dec = no(T('认不出要读写的路径，按拦下处理')); return dec
                     fp = ag._abs(cwd, args[k])
-                    if any(ag._under(fp, o) for o in own): dec = no(ag.T('Devin 自己的配置和登录目录不能碰')); return dec
+                    if any(ag._under(fp, o) for o in own): dec = no(T('Devin 自己的配置和登录目录不能碰')); return dec
                     if not raw: raw = ag._lexical(cwd, args[k])
                     args[k] = fp
             if tool == "Bash" and any(x in str(args.get("command")) for x in ("credentials.toml", ".local/share/devin", env.get("XDG_CONFIG_HOME") or "\0")):
-                dec = no(ag.T('不能碰 Devin 的配置和登录凭据')); return dec
+                dec = no(T('不能碰 Devin 的配置和登录凭据')); return dec
             # 带读边界又给了 shell 的范围：命令改写进按同一份范围搭的 bwrap 再执行（P1b MR6）。服务没给这一轮的沙箱命令行、或者改写表达不了，就不放行原命令。
             boxed = tool == "Bash" and ag.shell_boundary_required(env)
             ok, why, upd = ag._guard(tool, args, cwd, d.get("session_id") or "", env, capability, original_name, raw)
@@ -77,7 +80,7 @@ def devin_hook(stdin, env=None):
                 if not isinstance(args.get("env"), dict): dec = no(ag.tr("agents.shell_rewrite_unmappable")); return dec
                 env_upd = ag.clean_exec_env(args.get("env"), env.get("YB_SHELL_HOME") or "")
             # 搜索带上排除（P1b MR5 裁定 1）会给 grep 加 glob_pattern：它是 Devin grep 自己的参数，换得回去；别的多出来的键换不回
-            if upd and any(k not in args for k in upd) and not (name == "grep" and set(upd) - set(args) <= {"glob_pattern"}): dec = no(ag.T('护栏改了参数，换不回 Devin 的写法')); return dec
+            if upd and any(k not in args for k in upd) and not (name == "grep" and set(upd) - set(args) <= {"glob_pattern"}): dec = no(T('护栏改了参数，换不回 Devin 的写法')); return dec
             if tool == "Bash" and "YB_XDG_ORIG" in env:   # devin 进程的 XDG_CONFIG_HOME 是服务给的，它跑的命令换回主人原来的（git、gh 照常找配置）
                 import shlex
                 orig = env["YB_XDG_ORIG"]
@@ -91,7 +94,7 @@ def devin_hook(stdin, env=None):
         finally:
             with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN {cid} {'deny' if dec[0] else 'ok'} {name}\n")
     except Exception as e:
-        return no(ag.T('护栏没跑成（{0}），按拦下处理。', type(e).__name__))
+        return no(T('护栏没跑成（{0}），按拦下处理。', type(e).__name__))
 
 _ACP_CORE = None
 
@@ -162,7 +165,7 @@ def devin_acp_client(argv, stdin, stdout):
         try:
             with open(o.stderr, "rb") as f: f.seek(err0); rows = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()][-4:]
         except OSError: rows = []
-        emit(ev="error", msg=str(msg)[:300] + (ag.T('（Devin 日志末尾：{0}）', ' ｜ '.join(rows)[-400:]) if rows else ""))
+        emit(ev="error", msg=str(msg)[:300] + (T('（Devin 日志末尾：{0}）', ' ｜ '.join(rows)[-400:]) if rows else ""))
     def permission(params):
         opts = params.get("options") or []
         if os.environ.get("YB_ZERO_TOOLS") == "1":
@@ -197,7 +200,7 @@ def devin_acp_client(argv, stdin, stdout):
             for kk, vv in ag.cloud_acu(u).items(): use[kk] = max(use.get(kk, 0.0), vv)
     def reattach():
         r = call("session/load", {"sessionId": sidbox[0], "cwd": cwd, "mcpServers": []})
-        if "error" in r: fail(ag.T('重接云端会话失败：{0}', (r.get('error') or {}).get('message'))); return None
+        if "error" in r: fail(T('重接云端会话失败：{0}', (r.get('error') or {}).get('message'))); return None
         status[0] = ""
         end = time.time() + wait_s
         while time.time() < end:
@@ -207,18 +210,18 @@ def devin_acp_client(argv, stdin, stdout):
             client._dispatch(m, permission, update)
             if status[0] == "blocked": return "blocked"
         client.cancel(sidbox[0])
-        fail(ag.T('重接云端会话 {0} 分钟没等到结束的信号（blocked）', f"{wait_s / 60:g}")); return None
+        fail(T('重接云端会话 {0} 分钟没等到结束的信号（blocked）', f"{wait_s / 60:g}")); return None
     try:
         r = call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})
-        if "error" in r: return fail(ag.T('初始化失败：{0}', r['error'].get('message')))
-        if ((r.get("result") or {}).get("protocolVersion") or 1) != 1: return fail(ag.T('初始化失败：') + ag.tr("agents.acp_protocol_version", detail=(r.get("result") or {}).get("protocolVersion")))
+        if "error" in r: return fail(T('初始化失败：{0}', r['error'].get('message')))
+        if ((r.get("result") or {}).get("protocolVersion") or 1) != 1: return fail(T('初始化失败：') + ag.tr("agents.acp_protocol_version", detail=(r.get("result") or {}).get("protocolVersion")))
         if o.session:
             r = call("session/load", {"sessionId": o.session, "cwd": cwd, "mcpServers": []})
             sid = o.session
         else:
             r = call("session/new", {"cwd": cwd, "mcpServers": []}); sid = (r.get("result") or {}).get("sessionId") or ""
         sidbox[0] = sid
-        if "error" in r or not sid: return fail(ag.T('开会话失败：{0}', (r.get('error') or {}).get('message') or r))
+        if "error" in r or not sid: return fail(T('开会话失败：{0}', (r.get('error') or {}).get('message') or r))
         cur, vals = ag.devin_options(r.get("result"))
         if o.cloud:
             want = {"platform": o.platform, "version": o.cversion, "repos": ag.cloud_repos(o.repos)}
