@@ -10,7 +10,7 @@ Pos:    members.py、team.py、tasks_box.py、tasks_run.py、scripts/scaffold.py
         本文件是门面：保留凭据/可读清单、W/T 原语和安全写删助手；实现拆在 8 个 wfpath_*.py 部件，按 __all__ 绑回，别处照旧用 wfpath.名字
 """
 
-import errno, functools, importlib.util, json, os, re, secrets, shlex, stat, sys, unicodedata, uuid
+import errno, functools, importlib.util, json, os, re, secrets, shlex, stat, sys, types, unicodedata, uuid
 
 # 凭据类目录/文件的唯一一份清单（secfix E）：home 下的名字，不带 ~/，可以带一级子目录（.config/gcloud）。tasks.CRED、grants.NEVER_HOME、
 # 各护栏的私密路径判定都从这份取；加新的只改这里。平台自己的凭据路径（credential_paths 配置）在这份之外另加。
@@ -560,7 +560,12 @@ class _Owner:
 
 
 def _part(name):
-    sp = importlib.util.spec_from_file_location(f"{name}_" + uuid.uuid4().hex[:8], os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"))
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+    loader = globals().get("_YB_LOAD_CODE") or getattr(sys, "_yb_load_code", None)
+    if callable(loader):
+        m = types.ModuleType(f"{name}_" + uuid.uuid4().hex[:8]); m.__file__ = p; m.wf = _Owner(globals())
+        exec(loader(p), m.__dict__); return m
+    sp = importlib.util.spec_from_file_location(f"{name}_" + uuid.uuid4().hex[:8], p)
     m = importlib.util.module_from_spec(sp); m.wf = _Owner(globals()); sp.loader.exec_module(m); return m
 
 
