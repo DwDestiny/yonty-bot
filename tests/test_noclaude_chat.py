@@ -639,12 +639,12 @@ class ZeroToolStructureTest(unittest.TestCase):
         for name in self.TOOLED: self.assertNotIn(name, self.calls(zero), f'零工具单轮不能绕回带工具的 {name}')
         # 起进程和边读边判也在那一份里（zero_launch）：被测程序经 _spawn_group 起（start_new_session，自成进程组；Linux 上再套一层看护进程 _fenced），
         # 判出不对、超时都杀整组，杀之前核对不是自己所在的组；判出、超时以后按 ZERO_WRAP 的收尾时限返回，不等管道 EOF；两个进程都不另写读流
-        launch = self.func('agents.py', 'zero_launch')
+        launch = self.func('agents_routing.py', 'zero_launch')
         self.assertIn('_spawn_group', self.calls(launch), '零工具单轮的进程经共用的入口起，自成进程组')
         self.assertIn('_fenced', self.calls(launch), '经看护进程（子收养）起：setsid 出去的后代也有人收拾')
         spawn = self.func('agents.py', '_spawn_group')
         self.assertIn('start_new_session', [k.arg for n in ast.walk(spawn) if isinstance(n, ast.Call) for k in n.keywords], '被测的零工具进程一律用 start_new_session=True 起')
-        names = {n.id for n in ast.walk(launch) if isinstance(n, ast.Name)}
+        names = {n.id for n in ast.walk(launch) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(launch) if isinstance(n, ast.Attribute)}
         self.assertTrue({'ZERO_WRAP', 'stop'} <= names, '判出、超时以后只等一个很短的收尾时限（ZERO_WRAP），读线程看 stop 就走，不等管道 EOF')
         self.assertGreaterEqual(self.calls(launch).count('kill'), 3, '读到不对的那一行就杀，超时也杀，收尾再清一遍整组')
         for name in self.TOOLED + ('stream_claude', 'summary'): self.assertNotIn(name, self.calls(launch), f'零工具单轮不能绕回带工具的 {name}')
@@ -725,10 +725,10 @@ class ZeroToolStructureTest(unittest.TestCase):
             auto = [k.arg for n in ast.walk(zc) if isinstance(n, ast.Call) for k in n.keywords if k.arg == 'skip_permissions' and not (isinstance(k.value, ast.Constant) and k.value.value is False)]
             self.assertEqual(auto, [], f'{cls.name}.zero_chat 不许自动批准工具（--dangerously-skip-permissions）')
         # 4 判出即停：zero_launch 读到 feed.trouble 的那一行就杀；杀的是整个进程组（_kill_group 里 os.killpg），杀之前核对那不是自己所在的组
-        launch = self.func('agents.py', 'zero_launch')
+        launch = self.func('agents_routing.py', 'zero_launch')
         stop = [n for n in ast.walk(launch) if isinstance(n, ast.If) and isinstance(n.test, ast.Attribute) and n.test.attr == 'trouble' and 'kill' in called(n)]
         self.assertEqual(len(stop), 1, '判出即停：读到 feed.trouble 的那一行就杀')
-        killg = self.func('agents.py', '_kill_group')
+        killg = self.func('agents_routing.py', '_kill_group')
         self.assertIn('killpg', called(killg), '杀的是整个进程组（os.killpg），不只杀它自己')
         self.assertIn('_own_pgid', called(killg), '杀之前核对：要杀的组就是自己所在的组就不杀')
         self.assertIn('_kill_group', called(launch))

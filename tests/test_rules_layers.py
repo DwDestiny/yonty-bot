@@ -648,8 +648,8 @@ class SingleEntry(unittest.TestCase):
         """静态守着：上限和文件头的常量只在适配层，比字节的只在 rules_size；tasks、bridge、members 只调 rules_fit / check。"""
         for p in app_top_py():
             src = p.read_text(encoding='utf-8')
-            if p.name != 'agents.py': self.assertNotRegex(src, r'AGY_RULES_(MAX|HEAD)', p.name)
-            if p.name not in ('agents.py', 'rules_size.py'): self.assertNotRegex(src, r'rules_max|rules_head', p.name)
+            if not (p.name.startswith('agents') and p.name.endswith('.py')): self.assertNotRegex(src, r'AGY_RULES_(MAX|HEAD)', p.name)
+            if not ((p.name.startswith('agents') and p.name.endswith('.py')) or p.name == 'rules_size.py'): self.assertNotRegex(src, r'rules_max|rules_head', p.name)
 
 
 # ---------- 入口登记：换智能体、用某家开工的地方都调同一个核对函数 ----------
@@ -677,12 +677,12 @@ AGENT_ENTRIES = {
     ("members.py", "agent_block"): "rules_fit",
     ("scheduler.py", "fire"): "task_agent_unfit",                # 老定时任务直接建一条任务的那条
     ("tasks_run.py", "retier"): "switch_unfit",                  # /model 短名#N agy、task --do 换模型：带着范围换家，原因码在 agents.switch_unfit
-    ("agents.py", "switch_unfit"): "unfit",                      # 换家的能力原因（P1b MR5 的原因码）：边界照旧问 unfit，再看范围、shell 边界、续接
+    ("agents_avail.py", "switch_unfit"): "unfit",                      # 换家的能力原因（P1b MR5 的原因码）：边界照旧问 unfit，再看范围、shell 边界、续接
     ("tasks_quota.py", "to_agent"): "movable",                   # 额度不够挪给别家
-    ("agents.py", "movable"): "switch_unfit",                  # 额度挪这条的能力边界和 /model、失败交接同一条判定（P1b MR5）
-    ("agents.py", "pick"): "unfit",                              # 派活时选智能体
-    ("agents.py", "unfit"): "rules_fit",
-    ("agents.py", "Agy._write_ws"): "check",                     # 开工前最后一道：写真文件之前核对就是要写的那份（rules_size.check）
+    ("agents_avail.py", "movable"): "switch_unfit",                  # 额度挪这条的能力边界和 /model、失败交接同一条判定（P1b MR5）
+    ("agents_routing.py", "pick"): "unfit",                              # 派活时选智能体
+    ("agents_avail.py", "unfit"): "rules_fit",
+    ("agents_agy_cls.py", "agy__write_ws"): "check",                     # 开工前最后一道：写真文件之前核对就是要写的那份（rules_size.check）
 }
 # 写了智能体、但不用核对的地方，写明为什么（结构测试认得这些位置；新位置不写进任何一张表就红）。
 # 扫描器按规矩不点的：换成 Claude 的（hand_over、task_agent_unfit 里那一句）不算“用别家开工”；只查缺省智能体是谁的（agents.default_for）不开工，
@@ -768,7 +768,7 @@ class AgentEntries(unittest.TestCase):
             with self.subTest(entry=f"{f}::{fn}"):
                 self.assertIn((f, fn), funcs, f'{f}::{fn} 不在了：改名或挪走了，登记要跟着改')
                 self.assertIn(checker, callees(funcs[(f, fn)]), f'{f}::{fn} 没调 {checker}')
-                if checker == 'check': self.assertEqual((f, fn), ("agents.py", "Agy._write_ws"), '直接核字节只许开工前最后一道')
+                if checker == 'check': self.assertEqual((f, fn), ("agents_agy_cls.py", "agy__write_ws"), '直接核字节只许开工前最后一道')
                 elif checker != 'rules_fit': self.assertIn(checker, [k[1] for k in AGENT_ENTRIES], f'{checker} 自己也得登记，最后靠 rules_fit')
         self.assertEqual(AGENT_ENTRIES[("tasks.py", "task_agent_unfit")], "rules_fit")
 

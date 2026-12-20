@@ -665,6 +665,7 @@ class AgyTest(unittest.TestCase):
         ag = self.t.agents
         dst = self.e.base / ('hook-entry-' + label)
         shutil.copytree(Path(ag.__file__).parent / 'hooks', dst / 'hooks')
+        for part in Path(ag.__file__).parent.glob('agents_*.py'): shutil.copy2(part, dst / part.name)
         (dst / 'agents.py').write_text(body)
         old_file, old_limit = ag.__file__, ag.HOOK_LIMIT_S
         ag.__file__, ag.HOOK_LIMIT_S = str(dst / 'agents.py'), 0.7
@@ -1621,6 +1622,7 @@ class DevinTest(OtherAgentBase):
         dst = self.e.base / ('devin-hook-entry-' + label)
         shutil.copytree(Path(ag.__file__).parent / 'hooks', dst / 'hooks')
         shutil.copy2(Path(ag.__file__).parent / 'acp.py', dst / 'acp.py')
+        for part in Path(ag.__file__).parent.glob('agents_*.py'): shutil.copy2(part, dst / part.name)
         src = Path(ag.__file__).read_text()
         old = ('elif __name__ == "__main__" and sys.argv[1:] == ["devin-hook"]:\n'
                '    rc, o = 2, ""\n'
@@ -1698,6 +1700,7 @@ class DevinTest(OtherAgentBase):
         ag = self.t.agents
         dst = self.e.base / '路径 带空格'; shutil.copytree(Path(ag.__file__).parent / 'hooks', dst / 'hooks')
         shutil.copy2(ag.__file__, dst / 'agents.py')
+        for part in Path(ag.__file__).parent.glob('agents_*.py'): shutil.copy2(part, dst / part.name)
         old = ag.__file__; ag.__file__ = str(dst / 'agents.py')
         try: cmd = ag.devin_hook_cmd()
         finally: ag.__file__ = old

@@ -38,6 +38,17 @@
 | `actions.py` | 动作 |
 | `agent_updates.py` | Agent 版本检测、更新闭环和自检 |
 | `agents.py` | 智能体适配层；不可用原因 |
+| `agents_claude.py` | Claude 适配 |
+| `agents_agy_core.py` | agy 基础配置 |
+| `agents_agy_svc.py` | agy 服务探活 |
+| `agents_agy_acp.py` | agy ACP 协议 |
+| `agents_agy_cls.py` | agy 适配钩子 |
+| `agents_pi_guard.py` | Pi/ZCode 护栏 |
+| `agents_devin_acp.py` | Devin ACP 协议 |
+| `agents_devin_cloud.py` | Devin 云端 |
+| `agents_discover.py` | CLI 探测版本 |
+| `agents_avail.py` | 可用性与模型 |
+| `agents_routing.py` | 路由运行时 |
 | `acp.py` | ACP v1 stdio JSON-RPC 客户端内核 |
 | `config.example.json` | 实例配置样例 |
 | `decide.py` | 决策点和影子记录 |
