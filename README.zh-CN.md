@@ -2,7 +2,7 @@
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
 
-> 6.6.0 · 2026-12-20 · MIT · [English](README.md) | **简体中文**
+> 6.7.0 · 2026-12-20 · MIT · [English](README.md) | **简体中文**
 
 **在飞书、企业微信群里给编程智能体派活。** 主控只协调，每个项目有一个主负责人成员，一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。支持 Claude Code、Antigravity（agy）、Devin 等。
 
@@ -10,6 +10,11 @@
 [![Release](https://img.shields.io/github/v/release/DwDestiny/yonty-bot?label=release)](https://github.com/DwDestiny/yonty-bot/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/quickstart.md)
+
+```bash
+python3 scripts/demo.py --auto --fast   # 30 秒零配置本机试玩
+curl -fsSL https://raw.githubusercontent.com/DwDestiny/yonty-bot/main/install.sh | bash
+```
 
 <p align="center">
 <img src="docs/assets/hero/hero.zh.webp" alt="说做完，不算数。服务自己复跑一遍验证命令，没过就退回。图里的路上立着“聊天派活”“开工”“说做完了”三块牌子，红色道闸拦下了任务，旁边的小票写着 npm test · 1 failed, 11 passed，闸后的“PASS”和“你来合并”还过不去。" width="100%">

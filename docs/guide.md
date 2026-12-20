@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.7.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -182,6 +182,7 @@ python3 scripts/demo.py --auto --fast   # 非交互跑完四个场景，输出�
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 6.7.0（2026-12-20）按 CHANGELOG 6.7.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：六大热点原生扁平拆分、全链路进程内字节码缓存（内置护栏热执行 ~301.7ms → ~4.82ms，提速 ~62.6×）、热升级软链安全顺序修复与日常打磨。
 - 6.6.0（2026-12-20）按 CHANGELOG 6.6.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：
   - 30 秒零配置本机交互试玩（PR #367）：新增 `scripts/demo.py`，中英双语四场景完整闭环（日常对话与战斗脸、派活后复跑验证失败自动返工并 PASS、同事审批闸门、`/status` 和 `/tasks`），`--auto --fast` 非交互输出结构化摘要；临时实例、假 IM 和确定性智能体桩驱动真实路由、审批闸门、任务记录和复跑验证，零外部依赖，退出自动清理，不读写用户家目录或真实实例，不联网、不需要 API Key 或 IM 凭据。
   - 一键安装、标准打包、统一 CLI 与容器部署（PR #368）：新增 `install.sh`（检查 Python `>= 3.9`、git、可选 Node.js 与编程智能体 CLI，克隆/更新仓库后进入上手向导或 `--demo` 演示，`--dry-run` 只检查不写盘）、`pyproject.toml`（动态读取 `VERSION`，打包 `app/` 与 `scripts/` 并含 `app/` 全部运行时资源）、`yonty-bot` CLI（`version`/`demo`/`doctor`/`setup`/`help`，`doctor --lang en|zh` 只读体检且不泄露家目录或凭据）以及仓库外挂载的 `docker/Dockerfile`、`docker/docker-compose.yml` 和 `.dockerignore`。

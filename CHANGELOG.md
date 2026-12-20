@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.7.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,16 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.7.0] - 2026-12-20
+
+这一版把六个超大热点文件原生扁平拆分，并让内置护栏走全链路进程内字节码缓存，同时修正热升级软链顺序。升级不用等任务跑完，没有人工步骤。
+
+### 变更
+- 六大超大热点原生扁平拆分（全部单文件 `<= 600` 行、0 循环依赖、对外接口与静态棘轮基线零回归）：`scripts/setup.py`（1,933 行 → 6 文件，最大 513 行，PR #371）、`app/hooks/scope_guard.py`（3,723 行 → 9 文件，最大 561 行，PR #371）、`app/wfpath.py`（3,510 行 → 9 文件，最大 582 行，PR #373）、`app/agents.py`（4,584 行 → 12 文件，最大 590 行，PR #375）、`app/members.py`（4,099 行 → 11 文件，最大 481 行，PR #376）、`app/tasks.py`（5,267 行 → 门面 + 12 新部件，最大 584 行，PR #377；既有 7 个 `tasks_*.py` 不动）。
+- 全链路进程内字节码缓存：`sys._yb_load_code` 贯通 `agent_hook.py`、`scope_guard`、`wfpath`、`agents`、`members`、`tasks` 部件加载；实测内置护栏热执行从 ~301.7ms 降至 ~4.82ms（提速 ~62.6×），7 天 11,417 条真实调用重放 0 新增拦截。
+- 热升级软链安全顺序修复与日常打磨：`scripts/scaffold.py` 先建 `CODE` 顶层软链再原子切换 `current`（PR #371）；`/task clean` 未开工缺 worktree 给出友好提示、`scripts/cli.py doctor/version --help` 退出 0、`docs/boundary.md` 路径同步（PR #372）。
+- 升级说明：升级不用等任务跑完，没有人工步骤。
 
 ## [6.6.0] - 2026-12-20
 
