@@ -229,6 +229,25 @@ class ScopeGuardSplitTest(unittest.TestCase):
         a = inproc(allow_read)
         self.assertEqual(a[0], 0, f"改 inode 后应重新加载原始逻辑放行 Read：{a!r}")
 
+        # wfpath 部件同样按 (realpath, inode, mtime_ns, size) 失效：同字节数只改 mtime
+        wpart = inst / "wfpath_commit.py"
+        worig = wpart.read_text(encoding="utf-8")
+        self.assertEqual(inproc(deny_cred)[0], 2, "原始 wfpath 部件应拦下凭据读取")
+        widx = worig.index("def claude_output_in_project(")
+        wpos = worig.index("    if not project: return False\n", widx)
+        wflipped = worig[:wpos] + "    if not project: return True \n" + worig[wpos + len("    if not project: return False\n"):]
+        self.assertEqual(len(wflipped.encode("utf-8")), len(worig.encode("utf-8")), "wfpath 测试开关要同字节数，才能单独验 mtime")
+        wst0 = wpart.stat()
+        wpart.write_text(wflipped, encoding="utf-8")
+        os.utime(wpart, ns=(wst0.st_atime_ns, wst0.st_mtime_ns + 2_000_000_000))
+        a = inproc(deny_cred)
+        self.assertEqual(a[0], 0, f"改 wfpath 部件 mtime 后应加载新逻辑放行凭据读：{a!r}")
+        wst1 = wpart.stat()
+        wpart.write_text(worig, encoding="utf-8")
+        os.utime(wpart, ns=(wst1.st_atime_ns, wst1.st_mtime_ns + 2_000_000_000))
+        a = inproc(deny_cred)
+        self.assertEqual(a[0], 2, f"恢复 wfpath 部件后应重新拦下凭据读：{a!r}")
+
 
 if __name__ == "__main__":
     unittest.main()
