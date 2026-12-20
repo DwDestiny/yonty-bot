@@ -5,12 +5,17 @@ Output: 成员档案渲染与摘要、名单行、规则输入与核对、派活
 Pos:    members.py 拆出来的档案部件（members_profile.py）。只放代码不放状态：门面常量和别的部件函数都经 mb. 现取，本文件不反向导入门面
 """
 
-import contextlib, copy, difflib, hashlib, importlib.util, json, logging, os, re, sys, time, unicodedata, uuid
+import importlib.util, os, sys   # i18n 包装助手用
+import json, os, time
 
 mb: object   # members.py 加载本模块前放进来，用到门面/别的部件的名字时现取
 __all__ = ['rules_input', '_rules_refusal', '_review_model', 'label', 'show', 'wanted_note', 'listing', 'title_text', 'intro_text', 'todo_goal', 'owned_lines', 'agent_warnings', 'profile', '_member_fields']
 
-def T(zh, *args): return mb.T(zh, *args)
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 def rules_input(tk, m):
     """这个成员的任务开工时跟规则文件有关的那份数据：project、role（没写按模板的）、member、profile，跟 fire 建任务时带的一样。

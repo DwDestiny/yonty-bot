@@ -5,12 +5,17 @@ Output: member add/撤回、云端设置、临时成员建收、4.0/5.0 升级�
 Pos:    members.py 拆出来的新增与迁移部件（members_add.py）。只放代码不放状态：门面常量和别的部件函数都经 mb. 现取，本文件不反向导入门面
 """
 
-import contextlib, copy, difflib, hashlib, importlib.util, json, logging, os, re, sys, time, unicodedata, uuid
+import importlib.util, os, sys   # i18n 包装助手用
+import json, os, re, time
 
 mb: object   # members.py 加载本模块前放进来，用到门面/别的部件的名字时现取
 __all__ = ['add', 'rollback_add', '_cloud_of', '_check_parent', 'TempMemberFull', '_temp_name', 'reserve_temp_member', 'temp_member', 'materialize_temp', 'retire_unstarted_temp', 'sweep_temp', 'migrate', '_backup5', '_pm_leftovers', '_projects5', 'migrate5']
 
-def T(zh, *args): return mb.T(zh, *args)
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 def add(tk, req, ctx):
     """建成员。ctx：{"by": 谁提的, "project": 成员任务所在的项目（主控是空）}。没给名字：从内置名字表里取一个没被占用的，回执里写明。返回 (ok, 说明)。"""

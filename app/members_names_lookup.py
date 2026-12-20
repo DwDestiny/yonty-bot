@@ -5,13 +5,18 @@ Output: get/at/display/name_of、resolve/by_name/locate/by_ref、投递目标解
 Pos:    members.py 拆出来的名字入口之一（members_names_lookup.py）。只放代码不放状态：门面常量和别的部件函数都经 mb. 现取，本文件不反向导入门面
 """
 
-import contextlib, copy, difflib, hashlib, importlib.util, json, logging, os, re, sys, time, unicodedata, uuid
+import importlib.util, os, sys   # i18n 包装助手用
+import difflib, os, re
 
 mb: object   # members.py 加载本模块前放进来，用到门面/别的部件的名字时现取
 # <名字入口>
 __all__ = ['get', 'at', 'display', 'name_of', 'scope_owner_gone', 'resolve', 'by_name', 'resolve_loose', 'locate', 'by_ref', '_member_word', '_active_key', 'ref_key', 'ref_text', 'shown_ref', 'ref_dest', 'scoped_target', 'typed_target', 'stored_to', 'names', 'near', 'missing', '_auto_base', 'placeholder', 'name_hint', 'thing_of', 'any_member', '_feishu_channel', 'feishu_default_app_name', 'feishu_app_names', 'feishu_app_of', 'feishu_app_member', '_feishu_app_change', 'subject_text', '_join']
 
-def T(zh, *args): return mb.T(zh, *args)
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 DISPLAY = "display"
 CLASH = "name_clash"   # 记录里：这个名字是服务为了区分重名临时加的，值是它原本的名字；/members 里提示主人给它改名

@@ -5,12 +5,17 @@ Output: load/save/strict_load、记录读写、别名/改名/重名整理与写�
 Pos:    members.py 拆出来的名字入口之一（members_names_store.py）。只放代码不放状态：门面常量和别的部件函数都经 mb. 现取，本文件不反向导入门面
 """
 
-import contextlib, copy, difflib, hashlib, importlib.util, json, logging, os, re, sys, time, unicodedata, uuid
+import importlib.util, os, sys   # i18n 包装助手用
+import contextlib, json, os, time, unicodedata
 
 mb: object   # members.py 加载本模块前放进来，用到门面/别的部件的名字时现取
 __all__ = ['_p', '_lock', 'load', 'table_of', '_norm', 'aliases_of', '_alias_hit', 'strict_load', 'rows', '_state_rel', '_is_name_not_key', 'name_not_keyed_as', 'name_not_key', 'check_state', 'state_not_json', '_read', 'clashes', '_spare_name', 'settle', 'member_name_error', 'name_problem', '_taken', '_taken_msg', 'taken', '_key', '_table_names', 'pick_name', 'create', 'patch', 'patch_agent', 'editing', '_project_names', 'alias_add', 'alias_remove', 'rename', 'save']
 
-def T(zh, *args): return mb.T(zh, *args)
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 # <名字入口>
 def _p(tk): return os.path.join(tk.ROOT, "state", "members.json")

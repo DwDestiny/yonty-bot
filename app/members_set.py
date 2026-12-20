@@ -5,12 +5,17 @@ Output: 属性与权限修改、模型与智能体切换、退场、线与项目
 Pos:    members.py 拆出来的修改入口部件（members_set.py）。只放代码不放状态：门面常量和别的部件函数都经 mb. 现取，本文件不反向导入门面
 """
 
-import contextlib, copy, difflib, hashlib, importlib.util, json, logging, os, re, sys, time, unicodedata, uuid
+import importlib.util, os, sys   # i18n 包装助手用
+import os, time
 
 mb: object   # members.py 加载本模块前放进来，用到门面/别的部件的名字时现取
 __all__ = ['_check_token', 'owner_direct', '_check_member_model', 'bind_line', 'agent_switch_note', 'set_model_owner', 'set_', 'retire', '_proj_of_req', 'set_lead', 'parent_shown', '_shown_misc', '_canon_misc', 'workflow_check', 'workflow_error', 'set_switches', 'pref_agent', 'path_text', 'project_text', 'project_command']
 
-def T(zh, *args): return mb.T(zh, *args)
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 def _check_token(raw):
     out = {}

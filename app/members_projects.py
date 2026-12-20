@@ -5,12 +5,17 @@ Output: 项目归属解析、主负责人、上级与投递目标、团队层数
 Pos:    members.py 拆出来的项目与线部件（members_projects.py）。只放代码不放状态：门面常量和别的部件函数都经 mb. 现取，本文件不反向导入门面
 """
 
-import contextlib, copy, difflib, hashlib, importlib.util, json, logging, os, re, sys, time, unicodedata, uuid
+import importlib.util, os, sys   # i18n 包装助手用
+import copy, json, os, time
 
 mb: object   # members.py 加载本模块前放进来，用到门面/别的部件的名字时现取
 __all__ = ['_pp', '_plock', 'pload', 'psave', '_projects_cached', 'entry_aliases', 'container_of_repo', 'container_of_name', 'container_of_task', 'active_projects', 'projects_conflicts', 'projects_file_error', 'projects_file_problem', 'projects_dispatch_problem', 'entry_repos', 'registered', 'withdrawn_projects', 'project_pool', 'proj_of', 'lead_of', 'is_lead', 'lead_gate', 'parent_of', 'dest_of', 'target_dest', 'children', 'limits', 'depth', 'height', 'guard_detail', 'guard', 'subtree', 'in_scope', 'can_lead', 'tools_cap', 'all_projects', 'container_of_member', 'live_in_container', 'display_projects', 'live', 'of_task', 'policy', 'claude_env', 'keep_head', '_arch', 'line_get', 'lines', 'line_open', 'line_close', 'line_set_member', 'assign_line', 'line_member']
 
-def T(zh, *args): return mb.T(zh, *args)
+def T(zh, *args):
+    """人可见文案的机器包装，转调同目录（hooks/、channels/ 往一层）的 tr.py，语义见 tr.T；tr.py 不在旁边（钩子沙箱只拷了单文件）退回中文原文，不崩。"""
+    d = os.path.dirname(os.path.abspath(__file__)); d = d if os.path.isfile(os.path.join(d, "tr.py")) else os.path.dirname(d); k = "yb_tr:" + d; m = sys.modules.get(k)
+    if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
+    return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 def _pp(tk): return os.path.join(tk.ROOT, "state", "projects.json")
 
