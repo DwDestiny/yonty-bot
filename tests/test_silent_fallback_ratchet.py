@@ -51,34 +51,34 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/acp.py', 'cancel', 'pass', 'pass'): 1,   # cancel 是收尾通知，管道已断时继续走硬杀，不能制造第二种失败
  ('app/acp.py', 'close', 'pass', 'pass'): 4,   # 进程退出竞态下的 reap；本轮结果已经由协议层或调用方交回
  ('app/acp.py', 'kill_group', 'pass', 'pass'): 2,   # 进程组已经退出是杀尾的正常竞态；权限错误也不能替代本轮原本的失败原因
- ('app/agents.py', '_agy_hook_row', 'return-default', 'return None'): 1,
- ('app/agents.py', '_accept', 'return-default', 'return'): 1,   # 套接字关闭后 accept 线程退出；每个连接自己的应答已经把失败告诉钩子
- ('app/agents.py', '_become_child_subreaper', 'pass', 'pass'): 1,   # 平台没有 subreaper 时仍按进程组清收；Linux 之外没有这个机制
- ('app/agents.py', '_is_agy_hook_process', 'return-default', 'return False'): 1,   # 身份读不出来就是不认，钩子会收到上报失败并判拒
- ('app/agents.py', '_kill_orphaned_children', 'pass', 'pass'): 2,   # 杀尾时进程退出和 waitpid 竞态是正常收尾
- ('app/agents.py', '_cli_meta', 'pass', 'pass'): 1,
- ('app/agents.py', '_env', 'pass', 'pass'): 1,
- ('app/agents.py', '_epoch', 'return-default', 'return None'): 1,
- ('app/agents.py', '_hooked', 'return-default', 'return False'): 1,
- ('app/agents.py', '_hooked', 'return-default', 'return []'): 1,
- ('app/agents.py', '_hooked_ids', 'return-default', 'return {}'): 1,
- ('app/agents.py', '_peer_pid', 'return-default', 'return None'): 2,   # 对端身份读不出来就是不认，钩子会收到上报失败并判拒
- ('app/agents.py', '_process_kids', 'continue', 'continue'): 1,   # /proc 里单个进程刚好退出是扫描竞态；身份核不出来会失败关闭
- ('app/agents.py', '_report_agy_decision', 'return-default', 'return False'): 2,   # 报不上就是钩子判拒；原因写进钩子给 agy 的应答
- ('app/agents.py', '_serve', 'assign-default', 'ok = False'): 1,   # 每一条连接都显式回 ok:false；调用方按判拒处理
- ('app/agents.py', '_serve', 'pass', 'pass'): 2,   # 连接收尾竞态；判定失败已经显式回给钩子
- ('app/agents.py', '_valid', 'return-default', 'return False'): 1,   # 形状不符就是拒绝这条上报，结果显式回给钩子
- ('app/agents.py', 'close', 'pass', 'pass'): 3,   # 临时套接字已经关掉或删掉是收尾竞态
- ('app/agents.py', '_program', 'return-default', 'return ""'): 1,
- ('app/agents.py', 'go', 'pass', 'pass'): 1,
- ('app/agents.py', 'paused', 'return-default', 'return ""'): 1,
- ('app/agents.py', 'reattach', 'continue', 'continue'): 1,
- ('app/agents.py', 'rescrub', 'pass', 'pass'): 1,
- ('app/agents.py', 'summary', 'continue', 'continue'): 1,
- ('app/agents.py', 'summary', 'pass', 'pass'): 1,
- ('app/agents.py', 'summary', 'return-default', 'return ""'): 1,
- ('app/agents.py', 'usage', 'continue', 'continue'): 1,
- ('app/agents.py', 'write_json', 'pass', 'pass'): 1,
+ ('app/agents_agy_svc.py', '_agy_hook_row', 'return-default', 'return None'): 1,
+ ('app/agents_agy_svc.py', '_accept', 'return-default', 'return'): 1,   # 套接字关闭后 accept 线程退出；每个连接自己的应答已经把失败告诉钩子
+ ('app/agents_agy_svc.py', '_become_child_subreaper', 'pass', 'pass'): 1,   # 平台没有 subreaper 时仍按进程组清收；Linux 之外没有这个机制
+ ('app/agents_agy_svc.py', '_is_agy_hook_process', 'return-default', 'return False'): 1,   # 身份读不出来就是不认，钩子会收到上报失败并判拒
+ ('app/agents_agy_svc.py', '_kill_orphaned_children', 'pass', 'pass'): 2,   # 杀尾时进程退出和 waitpid 竞态是正常收尾
+ ('app/agents_discover.py', '_cli_meta', 'pass', 'pass'): 1,
+ ('app/agents_pi_guard.py', 'pi__env', 'pass', 'pass'): 1,
+ ('app/agents_agy_acp.py', '_epoch', 'return-default', 'return None'): 1,
+ ('app/agents_pi_guard.py', '_hooked', 'return-default', 'return False'): 1,
+ ('app/agents_agy_acp.py', '_hooked', 'return-default', 'return []'): 1,
+ ('app/agents_pi_guard.py', '_hooked_ids', 'return-default', 'return {}'): 1,
+ ('app/agents_agy_svc.py', '_peer_pid', 'return-default', 'return None'): 2,   # 对端身份读不出来就是不认，钩子会收到上报失败并判拒
+ ('app/agents_agy_svc.py', '_process_kids', 'continue', 'continue'): 1,   # /proc 里单个进程刚好退出是扫描竞态；身份核不出来会失败关闭
+ ('app/agents_agy_svc.py', '_report_agy_decision', 'return-default', 'return False'): 2,   # 报不上就是钩子判拒；原因写进钩子给 agy 的应答
+ ('app/agents_agy_svc.py', '_serve', 'assign-default', 'ok = False'): 1,   # 每一条连接都显式回 ok:false；调用方按判拒处理
+ ('app/agents_agy_svc.py', '_serve', 'pass', 'pass'): 2,   # 连接收尾竞态；判定失败已经显式回给钩子
+ ('app/agents_agy_svc.py', '_valid', 'return-default', 'return False'): 1,   # 形状不符就是拒绝这条上报，结果显式回给钩子
+ ('app/agents_agy_svc.py', 'close', 'pass', 'pass'): 3,   # 临时套接字已经关掉或删掉是收尾竞态
+ ('app/agents_discover.py', '_program', 'return-default', 'return ""'): 1,
+ ('app/agents_routing.py', 'go', 'pass', 'pass'): 1,
+ ('app/agents_routing.py', 'paused', 'return-default', 'return ""'): 1,
+ ('app/agents_devin_acp.py', 'reattach', 'continue', 'continue'): 1,
+ ('app/agents_devin_acp.py', 'rescrub', 'pass', 'pass'): 1,
+ ('app/agents_routing.py', 'summary', 'continue', 'continue'): 1,
+ ('app/agents_routing.py', 'summary', 'pass', 'pass'): 1,
+ ('app/agents_routing.py', 'summary', 'return-default', 'return ""'): 1,
+ ('app/agents_agy_cls.py', 'agy_usage', 'continue', 'continue'): 1,
+ ('app/agents_discover.py', 'write_json', 'pass', 'pass'): 1,
  ('app/bridge.py', 'kill_tree', 'continue', 'continue'): 1,
  ('app/bridge.py', 'kill_tree', 'pass', 'pass'): 1,
  ('app/bridge_ambient.py', 'amb_parse', 'return-default', 'return None'): 1,
@@ -260,21 +260,21 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/wfpath.py', 'remove_tree_at', 'return-default', 'return'): 4,
  ('app/wfpath.py', 'resolved_path', 'return-default', 'return ""'): 1,
  ('app/wfpath.py', 'write_atomic', 'pass', 'pass'): 1,
- ('app/agents.py', '_agent_dir', 'assign-default', 'rules = ""'): 1,
- ('app/agents.py', 'load', 'assign-default', 'd = {}'): 1,   # 清单读坏按没查过重查；形状错误不写回、不覆盖原文件
- ('app/agents.py', 'load', 'return-default', 'return None'): 1,   # deps.json 读坏时调用方显式报错，不把失败写成“没有登记装法”
- ('app/agents.py', '_file_key', 'return-default', 'return None'): 1,   # 文件不存在本身就是缓存键不存在；调用方会重新走读取和错误路径
+ ('app/agents_pi_guard.py', 'pi__agent_dir', 'assign-default', 'rules = ""'): 1,
+ ('app/agents_discover.py', 'load', 'assign-default', 'd = {}'): 1,   # 清单读坏按没查过重查；形状错误不写回、不覆盖原文件
+ ('app/agents_discover.py', 'load', 'return-default', 'return None'): 1,   # deps.json 读坏时调用方显式报错，不把失败写成“没有登记装法”
+ ('app/agents_discover.py', '_file_key', 'return-default', 'return None'): 1,   # 文件不存在本身就是缓存键不存在；调用方会重新走读取和错误路径
  ('app/agents.py', '_devin_internal_payload', 'assign-default', 'reason = ""'): 1,
- ('app/agents.py', '_git_marker', 'pass', 'pass'): 1,
- ('app/agents.py', '_write_ws', 'assign-default', 'mine = {}'): 1,
- ('app/agents.py', '_write_ws', 'assign-default', 'rules = ""'): 1,
- ('app/agents.py', 'devin_config', 'assign-default', 'rules = ""'): 1,
- ('app/agents.py', 'fail', 'assign-default', 'rows = []'): 1,
- ('app/agents.py', 'prepare', 'assign-default', 'old = ""'): 1,
- ('app/agents.py', 'prepare', 'assign-default', 'rules = ""'): 1,
- ('app/agents.py', 'profile', 'assign-default', 'installed = False'): 1,
- ('app/agents.py', 'profile', 'assign-default', 'missing = []'): 1,
- ('app/agents.py', 'profile', 'assign-default', 'ready = False'): 1,
+ ('app/agents_agy_core.py', '_git_marker', 'pass', 'pass'): 1,
+ ('app/agents_agy_cls.py', 'agy__write_ws', 'assign-default', 'mine = {}'): 1,
+ ('app/agents_agy_cls.py', 'agy__write_ws', 'assign-default', 'rules = ""'): 1,
+ ('app/agents_devin_acp.py', 'devin_config', 'assign-default', 'rules = ""'): 1,
+ ('app/agents_devin_acp.py', 'fail', 'assign-default', 'rows = []'): 1,
+ ('app/agents_agy_cls.py', 'agy_prepare', 'assign-default', 'old = ""'): 1,
+ ('app/agents_pi_guard.py', 'zcode_prepare', 'assign-default', 'rules = ""'): 1,
+ ('app/agents_avail.py', 'profile', 'assign-default', 'installed = False'): 1,
+ ('app/agents_avail.py', 'profile', 'assign-default', 'missing = []'): 1,
+ ('app/agents_avail.py', 'profile', 'assign-default', 'ready = False'): 1,
  ('app/bridge_ambient.py', 'ambient_init', 'assign-default', 'ok = False'): 1,
  ('app/bridge_channels.py', '_lark_post', 'assign-default', 'mid = None'): 1,
  ('app/bridge_commands.py', 'owner_welcome', 'assign-default', 'st = {}'): 1,
@@ -367,22 +367,22 @@ REGISTRY.update({
 # #163 零工具单轮的正常收尾抢尾：对方已经退出、非阻塞管道 select 后偶发未就绪、收尾时 fd 已关上。
 # 这些不是把失败换成空结果接着跑；每一条只登记它自己的场景，别把新兜底塞进这一段。
 REGISTRY.update({
-    ('app/agents.py', '_kids_of', 'continue', 'continue'): 1,   # 扫 /proc 时那个进程先退出或 stat 还没读完：死了的不用杀，跳过它
-    ('app/agents.py', '_kill_group', 'pass', 'pass'): 1,   # 要杀的进程组已经退出：收尾目标已经达到
-    ('app/agents.py', 'drain', 'continue', 'continue'): 1,   # 非阻塞读在 select 后偶发仍未就绪：回到下一轮轮询
-    ('app/agents.py', 'drain', 'pass', 'pass'): 1,   # stderr 读端收尾时已经关上：只归这个线程关，重复关无害
-    ('app/agents.py', 'feed_in', 'continue', 'continue'): 1,   # 非阻塞写在 select 后偶发仍未就绪：回到下一轮轮询
-    ('app/agents.py', 'feed_in', 'pass', 'pass'): 2,   # 被测程序先关闭 stdin（BrokenPipe）或写端收尾时已经关上
-    ('app/agents.py', 'judge', 'continue', 'continue'): 1,   # 非阻塞读在 select 后偶发仍未就绪：回到下一轮轮询
-    ('app/agents.py', 'judge', 'pass', 'pass'): 1,   # stdout 读端收尾时已经关上：只归这个线程关，重复关无害
-    ('app/agents.py', 'kill_pid', 'pass', 'pass'): 1,   # 要补刀的进程已经退出：收尾目标已经达到
-    ('app/agents.py', 'zero_launch', 'pass', 'pass'): 2,   # 起进程失败时关闭还没交出去的管道；收尾关闭报告管道，重复关无害
+    ('app/agents_routing.py', '_kids_of', 'continue', 'continue'): 1,   # 扫 /proc 时那个进程先退出或 stat 还没读完：死了的不用杀，跳过它
+    ('app/agents_routing.py', '_kill_group', 'pass', 'pass'): 1,   # 要杀的进程组已经退出：收尾目标已经达到
+    ('app/agents_routing.py', 'drain', 'continue', 'continue'): 1,   # 非阻塞读在 select 后偶发仍未就绪：回到下一轮轮询
+    ('app/agents_routing.py', 'drain', 'pass', 'pass'): 1,   # stderr 读端收尾时已经关上：只归这个线程关，重复关无害
+    ('app/agents_routing.py', 'feed_in', 'continue', 'continue'): 1,   # 非阻塞写在 select 后偶发仍未就绪：回到下一轮轮询
+    ('app/agents_routing.py', 'feed_in', 'pass', 'pass'): 2,   # 被测程序先关闭 stdin（BrokenPipe）或写端收尾时已经关上
+    ('app/agents_routing.py', 'judge', 'continue', 'continue'): 1,   # 非阻塞读在 select 后偶发仍未就绪：回到下一轮轮询
+    ('app/agents_routing.py', 'judge', 'pass', 'pass'): 1,   # stdout 读端收尾时已经关上：只归这个线程关，重复关无害
+    ('app/agents_routing.py', 'kill_pid', 'pass', 'pass'): 1,   # 要补刀的进程已经退出：收尾目标已经达到
+    ('app/agents_routing.py', 'zero_launch', 'pass', 'pass'): 2,   # 起进程失败时关闭还没交出去的管道；收尾关闭报告管道，重复关无害
 })
 
 # #169 隐式模型/思考档只是展示前的只读探知：函数合同就是探不到返回空串、不猜。
 REGISTRY.update({
-    ('app/agents.py', 'implicit_model_effort', 'continue', 'continue'): 1,   # 用户级配置不存在、读不了或坏 JSON：跳过这份继续看下一处；探不到按合同返回空串
-    ('app/agents.py', 'implicit_model_effort', 'assign-default', 'stamp = 0'): 1,   # 程序文件 stat 失败只影响缓存键：按 0 让它失效重探，不把探测失败当成模型配置
+    ('app/agents_discover.py', 'implicit_model_effort', 'continue', 'continue'): 1,   # 用户级配置不存在、读不了或坏 JSON：跳过这份继续看下一处；探不到按合同返回空串
+    ('app/agents_discover.py', 'implicit_model_effort', 'assign-default', 'stamp = 0'): 1,   # 程序文件 stat 失败只影响缓存键：按 0 让它失效重探，不把探测失败当成模型配置
 })
 
 # R8 升级护栏：命令切不开时，文字里有 tasks.py 和 upgrade 就按可能升级拒绝；没有就交给其它规则，不能因为切不开就拦掉所有命令

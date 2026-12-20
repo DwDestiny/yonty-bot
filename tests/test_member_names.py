@@ -519,11 +519,11 @@ def ref_scan(root):
 # （tests/test_state_atomic_ratchet.py，管 os.open、os.replace 这些）和登记表里人读的理由；所以登记表里不许出现“写 state/ 下文件”的理由。
 DIRECT_WRITES = (
     ("app/agent_updates.py", 'with open(os.path.join(cwd, ".agents", "hooks.json"), "w") as f:', "写的是智能体工作目录里的钩子配置，不是实例状态"),
-    ("app/agents.py", 'errf, err0 = (open(o.stderr, "a")', "Devin 的日志（stderr 文件），不是实例状态"),
-    ("app/agents.py", 'with open(path, "a", encoding="utf-8") as f: f.write(_canonical(row)', "智能体版本检查的记录，不是实例状态"),
-    ("app/agents.py", 'with open(o.stderr, "r+b") as f:', "Devin 的日志文件：读出旧内容再截短，不是实例状态"),
-    ("app/agents.py", 'with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI ', "Pi 的钩子日志，不是实例状态"),
-    ("app/agents.py", 'with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN ', "Devin 的钩子日志，不是实例状态"),
+    ("app/agents_devin_acp.py", 'errf, err0 = (open(o.stderr, "a")', "Devin 的日志（stderr 文件），不是实例状态"),
+    ("app/agents_agy_core.py", 'with open(path, "a", encoding="utf-8") as f: f.write(ag._canonical(row)', "智能体版本检查的记录，不是实例状态"),
+    ("app/agents_devin_acp.py", 'with open(o.stderr, "r+b") as f:', "Devin 的日志文件：读出旧内容再截短，不是实例状态"),
+    ("app/agents_pi_guard.py", 'with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI ', "Pi 的钩子日志，不是实例状态"),
+    ("app/agents_devin_acp.py", 'with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN ', "Devin 的钩子日志，不是实例状态"),
     ("app/hooks/agent_hook.py", 'with open(os.environ["YB_HOOK_LOG"], "a", encoding="utf-8") as f:', "钩子自己的日志，不是实例状态"),
     ("app/tasks.py", 'open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\\n"', "负载自查的调试日志（没配就写 devnull），不是实例状态"),
 )

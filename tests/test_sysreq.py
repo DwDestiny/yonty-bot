@@ -234,7 +234,10 @@ class SysreqTest(unittest.TestCase):
             for name in ("sysreq.py", "i18n.py", "agents.py", "tz.py"):
                 shutil.copy(os.path.join(root, "app", name), os.path.join(src, "app", name))
             shutil.copy(os.path.join(root, "app", "i18n.py"), os.path.join(inst, "i18n.py"))
-            shutil.copy(os.path.join(root, "app", "agents.py"), os.path.join(inst, "agents.py"))
+            for name in os.listdir(os.path.join(root, "app")):
+                if name.startswith("agents") and name.endswith(".py"):
+                    shutil.copy(os.path.join(root, "app", name), os.path.join(src, "app", name))
+                    shutil.copy(os.path.join(root, "app", name), os.path.join(inst, name))
             with open(os.path.join(src, "VERSION"), "w") as f:
                 f.write("9.9.9\n")
             with open(os.path.join(src, "app", "deps.json"), "w") as f:

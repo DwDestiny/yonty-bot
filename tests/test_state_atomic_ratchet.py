@@ -376,7 +376,7 @@ def scan_app():
 CLEAN, DEBT = '不留后代：', '后代没保证杀净（H11 同类）：'
 DEBT_LOCK = '跨进程没锁（H1 同形）：'
 UPGRADE = '升级单元不能依赖 fsio（升级时 fsio.py 自己可能正被换）；写法跟 fsio.write 相同：随机名、O_EXCL、O_NOFOLLOW、os.replace'
-FALLBACK = 'fsio.write 的缩小版兜底：钩子测试把 agents.py 单独拷到临时目录、旁边没有 fsio.py 时才走得到；随机名、O_EXCL、O_NOFOLLOW、os.replace 都有'
+FALLBACK = 'fsio.write 的缩小版兜底：钩子测试把 agents 文件拷到临时目录、旁边没有 fsio.py 时才走得到；随机名、O_EXCL、O_NOFOLLOW、os.replace 都有'
 GIT = '不留后代：git 的客户端命令，不 fork；它起的 ssh、凭据助手在 git 被杀后随管道关闭退出'
 REGISTRY = (
     # ---- W：入口之外自己开的写句柄 ----
@@ -384,10 +384,10 @@ REGISTRY = (
      '探针的钩子日志：O_EXCL 建一个空文件（名字带 os.urandom），探针进程往里追加，不读改写'),
     ('W', 'app/agent_updates.py', 'guard_once', 'open(os.path.join(cwd, ".agents", "hooks.json"), "w")',
      '一次性探针工作区（tempfile.mkdtemp）里的钩子配置，跑完整个工作区删掉；不是实例状态'),
-    ('W', 'app/agents.py', 'rescrub', 'open(o.stderr, "r+b")',
+    ('W', 'app/agents_devin_acp.py', 'rescrub', 'open(o.stderr, "r+b")',
      '云端 Devin 的 stderr 日志收尾时就地洗掉姓名邮箱（同一个句柄读、截断、写回），进程已经退出；日志不是状态'),
-    ('W', 'app/agents.py', 'write_json', 'fd = os.open(tmp,', FALLBACK),
-    ('W', 'app/agents.py', 'write_json', 'with os.fdopen(fd, "w"', FALLBACK),
+    ('W', 'app/agents_discover.py', 'write_json', 'fd = os.open(tmp,', FALLBACK),
+    ('W', 'app/agents_discover.py', 'write_json', 'with os.fdopen(fd, "w"', FALLBACK),
     ('W', 'app/gate.py', 'lock', 'os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)',
      '验证闸门的跨进程锁文件：打开只为 flock，不写内容'),
     ('W', 'app/gate.py', 'run', 'os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "wb")',
@@ -409,7 +409,7 @@ REGISTRY = (
      '全机只跑一份重测试的锁文件 heavy.lock：打开只为 flock，不写内容'),
 
     # ---- T：入口之外起的临时名（都带随机量或纳秒时间） ----
-    ('T', 'app/agents.py', 'write_json', 'tmp = f"{path}.{secrets.token_hex(8)}.tmp"', FALLBACK),
+    ('T', 'app/agents_discover.py', 'write_json', 'tmp = f"{path}.{secrets.token_hex(8)}.tmp"', FALLBACK),
     ('T', 'app/skillhub.py', 'register', 'staging, backup, target_name = token + ".tmp", token + ".old", name',
      'SkillHub 登记的暂存目录和备份名：pid 加纳秒时间；在 Hub 的跨进程锁（flock）里用 os.mkdir 原子创建，重名直接失败，崩溃后按登记表里的名字清理'),
     ('T', 'app/updates.py', 'fetch_claude', 'tmp = f"{d}.{secrets.token_hex(8)}.tmp"',
@@ -426,13 +426,13 @@ REGISTRY = (
      '冒号后面是没接上 updates 时的退路：每次现起一把新锁，谁也挡不住，等于不互斥；bridge 起的实例和测试夹具都走不到它'),
     ('L', 'app/acp.py', '__init__', 'self.q, self._send_lock, self._nid, self._closed = queue.Queue(), threading.Lock()',
      '一个 ACP 会话里多线程往同一个 stdin 写 JSON-RPC 的互斥；管道是进程内的东西，没有文件'),
-    ('L', 'app/agents.py', '<module>', '_CAT_LOCK = threading.RLock()',
+    ('L', 'app/agents_discover.py', '<module>', '_CAT_LOCK = threading.RLock()',
      DEBT_LOCK + '模型清单缓存 state/agents-models.json 的读-改-写只有这把进程内的锁，没有 flock。服务进程在 /agents use、/agents default 里写它，'
      '任务进程冷启动补探测时也写它：两边同时读改写，后写的把先写的整份盖掉，丢的可能是主人刚定的缺省模型或一次探测结果。'
      '文件由 fsio 原子换，不会写坏。没改：要给清单加一把跨进程锁'),
-    ('L', 'app/agents.py', '<module>', '_PROBE_GATE = threading.Lock()',
+    ('L', 'app/agents_discover.py', '<module>', '_PROBE_GATE = threading.Lock()',
      '探测单飞：守进程内的 _PROBE_THREADS 表，同一家同时只跑一个探测线程'),
-    ('L', 'app/agents.py', '<module>', '_BG_LOCK = threading.Lock()',
+    ('L', 'app/agents_discover.py', '<module>', '_BG_LOCK = threading.Lock()',
      '守进程内的后台线程登记表 _BG_THREADS；没有文件'),
     ('L', 'app/bridge.py', '<module>', 'lock = threading.Lock()',
      '会话映射和已见消息（内存里的 sessions、seen，落盘到 sessions.json、seen.json）：只有服务进程写（5.0 迁移读一次），落盘走 fsio'),
@@ -480,13 +480,13 @@ REGISTRY = (
      DEBT + '主人定的动作脚本（shell=True）。超时后脚本的子进程还活不活要先定行为，没改'),
     ('P', 'app/agent_updates.py', 'run', 'subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd',
      DEBT + '--version、--help，以及主人点了才跑的更新命令（npm install 一类会起子进程）；没改'),
-    ('P', 'app/agents.py', 'usage', 'subprocess.run([self.bin(), "usage"]',
+    ('P', 'app/agents_agy_cls.py', 'agy_usage', 'subprocess.run([self.bin(), "usage"]',
      DEBT + 'agy usage，agy 自己会起子进程；改成 agents._cli_meta 要连超时时的文案一起定，没改'),
-    ('P', 'app/agents.py', '_guard', 'subprocess.run([sys.executable, os.path.join(HERE, "hooks", "agent_hook.py")]',
+    ('P', 'app/agents_pi_guard.py', '_guard', 'subprocess.run([sys.executable, os.path.join(ag.HERE, "hooks", "agent_hook.py")]',
      CLEAN + '护栏入口脚本 agent_hook.py；它的子进程是实例自己的钩子命令，各有 20 秒超时，最多比它多活十几秒'),
-    ('P', 'app/agents.py', 'usage', 'subprocess.run([self.bin(), "auth", "status"]',
+    ('P', 'app/agents_devin_cloud.py', 'devin_usage', 'subprocess.run([self.bin(), "auth", "status"]',
      DEBT + 'devin auth status，devin 自己会起子进程；改成 agents._cli_meta 要连超时时的文案一起定，没改'),
-    ('P', 'app/agents.py', 'summary', 'subprocess.run(cmd, cwd=t["worktree"], env=env, capture_output=True, text=True, timeout=300',
+    ('P', 'app/agents_routing.py', 'summary', 'subprocess.run(cmd, cwd=t["worktree"], env=env, capture_output=True, text=True, timeout=300',
      DEBT + '交接前让智能体写摘要，带它自己的全套工具（可能在沙箱里），没改'),
     ('P', 'app/bridge_ambient.py', 'cc_run', 'subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=br.WORKDIR',
      DEBT + '缓存检查的 Claude 单轮，带工具，它起的 Bash 留下；没改'),
