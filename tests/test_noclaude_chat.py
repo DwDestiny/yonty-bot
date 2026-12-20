@@ -614,6 +614,29 @@ class ZeroToolStructureTest(unittest.TestCase):
         tree = ast.parse((cls.APP / path).read_text(encoding='utf-8'))
         return next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
 
+    @classmethod
+    def parts_trees(cls):
+        return [ast.parse(p.read_text(encoding='utf-8'), str(p)) for p in sorted(cls.APP.glob('agents_*.py'))]
+
+    @classmethod
+    def resolved_method(cls, cls_name, method, agents_tree=None):
+        """门面薄壳方法（return ag.<part>(self, ...)）追到 agents_*.py 部件里的真实 FunctionDef；解析不到或真体为空都当场红。"""
+        agents_tree = agents_tree or ast.parse((cls.APP / 'agents.py').read_text(encoding='utf-8'))
+        cl = next(n for n in agents_tree.body if isinstance(n, ast.ClassDef) and n.name == cls_name)
+        m = next(n for n in cl.body if isinstance(n, ast.FunctionDef) and n.name == method)
+        body = [s for s in m.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+        if len(body) == 1 and isinstance(body[0], ast.Return) and isinstance(body[0].value, ast.Call):
+            fn = body[0].value.func
+            if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == 'ag':
+                found = [n for tree in cls.parts_trees() for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn.attr]
+                if len(found) != 1:
+                    raise AssertionError(f'{cls_name}.{method} 转调的 ag.{fn.attr} 在 agents_*.py 部件里找到 {len(found)} 个')
+                m = found[0]
+                body = [s for s in m.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+        if not body:
+            raise AssertionError(f'{cls_name}.{method} 解析到的真实实现是空壳')
+        return m
+
     @staticmethod
     def calls(node):
         return [n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id for n in ast.walk(node)
@@ -693,13 +716,17 @@ class ZeroToolStructureTest(unittest.TestCase):
 
     def test_every_other_adapter_declaring_no_tools_has_the_zero_tool_entry(self):
         """声明了 no_tools 的别家适配器必须真有专门的零工具入口（zero_chat 出命令、zero_env 让钩子拒绝一切）；拿不准的不许声明。"""
-        for cls in [n for n in ast.parse((self.APP / 'agents.py').read_text(encoding='utf-8')).body if isinstance(n, ast.ClassDef)]:
+        agents_tree = ast.parse((self.APP / 'agents.py').read_text(encoding='utf-8'))
+        for cls in [n for n in agents_tree.body if isinstance(n, ast.ClassDef)]:
             caps = next((n.value for n in cls.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'caps' for t in n.targets)), None)
             declared = isinstance(caps, ast.Call) and any(k.arg == 'no_tools' and isinstance(k.value, ast.Constant) and k.value.value is True for k in caps.keywords)
             builtin = any(isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'builtin' for t in n.targets) for n in cls.body)
             if not declared or builtin: continue   # 内置适配器的零工具是它自己调用上的官方参数（见上一条）
             methods = {n.name for n in cls.body if isinstance(n, ast.FunctionDef)}
             self.assertTrue({'zero_chat', 'zero_env'} <= methods, f'{cls.name} 声明了 no_tools，却没有零工具单轮入口')
+            for method in ('zero_chat', 'zero_env'):
+                resolved = self.resolved_method(cls.name, method, agents_tree)
+                self.assertTrue(len(resolved.body) > 0, f'{cls.name}.{method} 的真实实现是空壳')
 
     def test_four_rules_are_pinned_where_they_live(self):
         """零工具单轮的四条规则各钉在实现它的那一处（读 AST）。行为测试在 test_agents.NoClaudeDefaultTest 和上面的 AgyOnlyChatTest；
@@ -721,9 +748,13 @@ class ZeroToolStructureTest(unittest.TestCase):
             declared = isinstance(caps, ast.Call) and any(k.arg == 'no_tools' and isinstance(k.value, ast.Constant) and k.value.value is True for k in caps.keywords)
             builtin = any(isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'builtin' for t in n.targets) for n in cls.body)
             if not declared or builtin: continue
-            zc = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'zero_chat')
+            zc = self.resolved_method(cls.name, 'zero_chat', agents_tree)
             auto = [k.arg for n in ast.walk(zc) if isinstance(n, ast.Call) for k in n.keywords if k.arg == 'skip_permissions' and not (isinstance(k.value, ast.Constant) and k.value.value is False)]
             self.assertEqual(auto, [], f'{cls.name}.zero_chat 不许自动批准工具（--dangerously-skip-permissions）')
+            ze = self.resolved_method(cls.name, 'zero_env', agents_tree)
+            zero_env_flags = [(k.arg, k.value.value if isinstance(k.value, ast.Constant) else None)
+                              for n in ast.walk(ze) if isinstance(n, ast.Call) for k in n.keywords if k.arg == 'YB_ZERO_TOOLS']
+            self.assertIn(('YB_ZERO_TOOLS', '1'), zero_env_flags, f'{cls.name}.zero_env 必须给钩子 YB_ZERO_TOOLS=1 让所有工具调用被拒')
         # 4 判出即停：zero_launch 读到 feed.trouble 的那一行就杀；杀的是整个进程组（_kill_group 里 os.killpg），杀之前核对那不是自己所在的组
         launch = self.func('agents_routing.py', 'zero_launch')
         stop = [n for n in ast.walk(launch) if isinstance(n, ast.If) and isinstance(n.test, ast.Attribute) and n.test.attr == 'trouble' and 'kill' in called(n)]
