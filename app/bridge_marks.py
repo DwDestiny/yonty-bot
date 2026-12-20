@@ -26,13 +26,14 @@ def _box_file(idem):
 
 def _box_commit(tok, mutator):
     """收件格三元组（blocks、quiet、reply）的原子提交：锁内拍快照并调 mutator(b) 算新三元组，锁外原子写盘，锁内 CAS 核对快照后写回内存，冲突重试。
-    mutator 返回 (new_blocks, new_quiet, new_reply) 或拒收文字；返回 (True, "") 或 (False, 说明/写盘异常对象)。"""
+    mutator 返回 (new_blocks, new_quiet, new_reply)、拒收文字，或 None 表示无需变更（不写盘直接成功）；返回 (True, "") 或 (False, 说明/写盘异常对象)。"""
     while True:
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
             if not b: return False, T('这一轮已经收尾了，没收下。')
             prev_blocks, prev_quiet, prev_reply = list(b["blocks"]), bool(b.get("quiet")), str(b.get("reply") or "")
             res = mutator(b)
+            if res is None: return True, ""
             if isinstance(res, str): return False, res
             new_blocks, new_quiet, new_reply = res
             f, key = br._box_file(b["idem"]), b["key"]
@@ -226,8 +227,8 @@ def box_reply(pid, text, facts=None):
     if not clean: return False, T('没收下：回复正文是空的，要发给人的话写出来。')
     if team.SILENT.match(clean) or clean == br.AMB_SILENT:
         return False, T('没收下：回复正文不能只写 [不回]，要发给人就直接写正文。')
-    if len(raw) > br.MAX_REPLY_CHARS:
-        return False, T('没收下：回复正文 {0} 字，超过上限 {1} 字，写短一点。', len(raw), br.MAX_REPLY_CHARS)
+    if len(clean) > br.MAX_REPLY_CHARS:
+        return False, T('没收下：回复正文 {0} 字，超过上限 {1} 字，写短一点。', len(clean), br.MAX_REPLY_CHARS)
     def mutate(b):
         return (list(b["blocks"]), False, clean)
     ok, why = _box_commit(tok, mutate)
@@ -598,6 +599,7 @@ def box_rec(pid, recs, facts=None):
     def mutate(b):
         nonlocal added
         added = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
+        if not added: return None   # 没有新块：不写盘，也不受写盘故障影响
         return (list(b["blocks"]) + added, bool(b.get("quiet")), str(b.get("reply") or ""))
     ok, why = _box_commit(tok, mutate)
     if not ok:

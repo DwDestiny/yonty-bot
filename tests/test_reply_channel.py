@@ -250,6 +250,12 @@ class ReplyChannelTest(TT.Base):
         ok, msg = self.b.box_reply(os.getpid(), "x" * self.b.MAX_REPLY_CHARS)
         self.assertTrue(ok, msg)
         self.assertEqual(len(self.b.BOXES[tok3]["reply"]), self.b.MAX_REPLY_CHARS)
+        # 上限按 strip 后的正文算：末尾带换行的最大长度正文照常收下
+        tok4 = self.open_box()
+        self.grant_box(tok4, slots=1)
+        ok, msg = self.b.box_reply(os.getpid(), "y" * self.b.MAX_REPLY_CHARS + "\n")
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(self.b.BOXES[tok4]["reply"]), self.b.MAX_REPLY_CHARS)
 
     def test_box_open_clears_stale_disk_quiet(self):
         """box_open(interactive=True) 或盘上有 reply 时清掉旧残留 quiet=True；写盘失败只记日志不崩。"""
@@ -325,6 +331,29 @@ class ReplyChannelTest(TT.Base):
         disk = json.loads(Path(self.b._box_file("om_concurrent")).read_text(encoding="utf-8"))
         self.assertEqual(set(disk), {"key", "blocks", "quiet", "reply"})
         self.assertEqual((len(disk["blocks"]), disk["reply"], disk["quiet"]), (1, "并发回复", False))
+
+    def test_repeat_box_rec_skips_disk_write(self):
+        """同一批记录重复交：不写盘，写盘坏了也不影响“已经收下过了”的回执。"""
+        tok = self.open_box(idem="om_repeat_rec")
+        self.grant_box(tok, slots=2)
+        rec = [{"op": "stop", "task": "proj#1"}]
+        ok, msg = self.b.box_rec(os.getpid(), rec)
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(self.b.BOXES[tok]["blocks"]), 1)
+        real = self.b.save
+        calls = []
+        def fail(path, obj):
+            calls.append(path)
+            raise OSError("盘满了")
+        self.b.save = fail
+        try:
+            ok, msg = self.b.box_rec(os.getpid(), rec)
+        finally:
+            self.b.save = real
+        self.assertTrue(ok, msg)
+        self.assertIn("已经收下过了", msg)
+        self.assertEqual(calls, [], "重复交同一批不应写盘")
+        self.assertEqual(len(self.b.BOXES[tok]["blocks"]), 1)
 
     def test_explicit_only_blocks_side_channels_and_reply_sends(self):
         """explicit_only 轮自由文本不外发（含 flush/on_extra 旁路拦截）但 blocks 照常执行；调 reply 后正常外发。"""

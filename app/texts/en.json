@@ -2732,7 +2732,7 @@
   "显式交出这一轮要发给人的最终回复正文（支持 --text 单行或标准输入多行）。交了以后这一轮收尾按这条发，后续再吐出的文字不会覆盖或重复发。": "Explicitly hand in the final reply text to send to the person for this turn (supports a single line with --text or multiple lines on standard input). Once handed in, this turn will send this text at the end; any text emitted afterwards will not overwrite it or be sent again.",
   "没收下：只收主会话自己用 Bash 跑的 tasks.py reply，子代理、后台命令交不进来。": "Not accepted: only tasks.py reply run by the main session itself through Bash is accepted; subagents and background commands cannot submit it.",
   "没收下：回复正文 {0} 字，超过上限 {1} 字，写短一点。": "Not accepted: the reply text is {0} characters, over the limit of {1}; make it shorter.",
-  "没收下：回复正文不能只写 [不回]，要发给人就直接写正文。": "Not accepted: the reply text cannot be only \"[不回]\"; write the body directly if you want to send it to the person.",
+  "没收下：回复正文不能只写 [不回]，要发给人就直接写正文。": "Not accepted: the reply text cannot be only \"[no reply]\"; write the body directly if you want to send it to the person.",
   "没收下：回复正文是空的，要发给人的话写出来。": "Not accepted: the reply text is empty; write out what you want to send to the person.",
   "没收下：服务没能把回复正文写盘（{0}），这条没记下。": "Not accepted: the service could not write the reply text to disk ({0}), so it was not recorded.",
   "没收下：这一轮已经用 tasks.py reply 交过回复了，不能再 quiet。": "Not accepted: this turn already handed in a reply with tasks.py reply, so it cannot be quiet.",
