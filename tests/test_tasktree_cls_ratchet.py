@@ -24,14 +24,14 @@ ALLOWED = Counter({
     ("app/bridge_commands.py", "task_follow_put", "指令+需求"): 1,   # 写收件箱的那一处（约定 2.11 登记的是 task_follow 的第二处）：自己发的记需求；主控替人转的留言（memo）写指令（主幕僚裁定，MR2 审查后 1），
                                                                       # 聊天轮 task_follow、投递轮 relay_followups 都经它写，不另开调用处；kind 是留言，不进 adds
     ("app/bridge_routing.py", "answer", "需求"): 2,
-    ("app/members.py", "_owner_intent_intercept", "需求"): 1,
-    ("app/members.py", "deliver", "指令+需求"): 3,   # 主控 handoff 附的协调留言写指令（同上；kind 是留言，不进 adds）
+    ("app/members_mailbox.py", "_owner_intent_intercept", "需求"): 1,
+    ("app/members_mailbox.py", "deliver", "指令+需求"): 3,   # 主控 handoff 附的协调留言写指令（同上；kind 是留言，不进 adds）
     ("app/bridge_marks.py", "member_instruct", "指令"): 1,
     ("app/bridge_relay.py", "ctl_dispose", "恢复"): 1,
     ("app/bridge_relay.py", "ctl_deps", "恢复"): 1,
     ("app/tasks.py", "pause_one_task", "恢复"): 1,
     ("app/actions.py", "approve", "恢复"): 1,
-    ("app/members.py", "resolve_perm_wait", "恢复"): 1,   # 成员加宽申请批了以后给任务留恢复类说明：叫醒等批的任务接着干，和 _ex_fetchrepo 同一类，不进 adds
+    ("app/members_widen.py", "resolve_perm_wait", "恢复"): 1,   # 成员加宽申请批了以后给任务留恢复类说明：叫醒等批的任务接着干，和 _ex_fetchrepo 同一类，不进 adds
     ("app/bridge_perms.py", "_perm_recovery_note", "恢复"): 1,   # 项目外仓库批准/拒绝/结果与 schedread 审批结果共用这一处恢复类调用回进任务收件箱：和动作审批结果一样，是叫醒任务接着干的恢复类
     ("app/grants.py", "approve", "材料"): 1,
 })

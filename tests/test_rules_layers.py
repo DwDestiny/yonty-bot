@@ -669,12 +669,12 @@ AGENT_ENTRIES = {
     ("tasks.py", "create"): "launch_refusal",                      # 建任务：定下来的智能体装不下规则文件就不建（别的入口的兜底；派活、触发器进来之前已经问过）
     ("tasks.py", "launch_refusal"): "rules_fit",                   # 建任务之前的核对：读的就是交给 create 的那份字段
     ("tasks.py", "redo_node"): "create",                           # 重做、开了工的换人：按重做建新节点，用的智能体是 create 定的，核对也在 create
-    ("members.py", "set_model_owner"): "_rules_refusal",         # /model 成员名 智能体 模型
-    ("members.py", "add"): "_rules_refusal",                     # member add --agent
-    ("members.py", "set_"): "_rules_refusal",                    # member set --agent
-    ("members.py", "_rules_refusal"): "rules_fit",
-    ("members.py", "fire"): "rules_fit",                         # 触发器、定时、webhook、直达对话、PR 评审：建任务用的就是核对的那份字段，装不下就不建
-    ("members.py", "agent_block"): "rules_fit",
+    ("members_set.py", "set_model_owner"): "_rules_refusal",         # /model 成员名 智能体 模型
+    ("members_add.py", "add"): "_rules_refusal",                     # member add --agent
+    ("members_set.py", "set_"): "_rules_refusal",                    # member set --agent
+    ("members_profile.py", "_rules_refusal"): "rules_fit",
+    ("members_cli.py", "fire"): "rules_fit",                         # 触发器、定时、webhook、直达对话、PR 评审：建任务用的就是核对的那份字段，装不下就不建
+    ("members_cli.py", "agent_block"): "rules_fit",
     ("scheduler.py", "fire"): "task_agent_unfit",                # 老定时任务直接建一条任务的那条
     ("tasks_run.py", "retier"): "switch_unfit",                  # /model 短名#N agy、task --do 换模型：带着范围换家，原因码在 agents.switch_unfit
     ("agents_avail.py", "switch_unfit"): "unfit",                      # 换家的能力原因（P1b MR5 的原因码）：边界照旧问 unfit，再看范围、shell 边界、续接
@@ -692,9 +692,9 @@ AGENT_ENTRIES_EXEMPT = {
     ("tasks.py", "redo_root"): "重做的也是需求根，同 create_need_root：没有成员、会话和智能体，不开工，只是经 tasks.create 落库",
     ("tasks.py", "_agent_choice"): "只给要建的任务定用哪家（成员绑定的那家、点名的那家、按缺省链挑的一家），自己不开工；建任务的核对在 tasks.create（launch_refusal），没开工就换了人的任务开工前经 tasks_run._run、适配器开工那一道照常核对",
     ("agents.py", "default_task_choice"): "只给没指定智能体的任务按缺省链挑一家，不改已有任务的智能体；挑出来的那家装不下规则文件时系统选的许换，开工前 task_agent_unfit、交接链 hand_over 都经 may_switch_agent",
-    ("members.py", "_merge"): "批权限时原样带上成员现有的智能体，不选新的",
-    ("members.py", "_member_fields"): "只按成员档案拼派活的字段；派活在 dispatch_one 建好任务以后核对",
-    ("members.py", "lead_member"): "版本负责人是建完任务才挂上的，派活在 dispatch_one 建好任务以后核对；这个成员以后开工经 members.fire 核对",
+    ("members_widen.py", "_merge"): "批权限时原样带上成员现有的智能体，不选新的",
+    ("members_profile.py", "_member_fields"): "只按成员档案拼派活的字段；派活在 dispatch_one 建好任务以后核对",
+    ("members_mailbox.py", "lead_member"): "版本负责人是建完任务才挂上的，派活在 dispatch_one 建好任务以后核对；这个成员以后开工经 members.fire 核对",
     ("agent_updates.py", "_command"): "/agents use 只经 bridge_watch.agents_command 进来，核对在那里（command 先核版本记录读不读得出，再交给 _command）",
     ("bridge_turns.py", "ctrl_effective"): "只算这一轮该用谁；开工的核对在 run_agent_once",
     ("tasks_run.py", "parse_tier"): "只解析 /model 的参数",

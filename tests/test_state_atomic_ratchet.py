@@ -397,7 +397,7 @@ REGISTRY = (
     ('W', 'app/skillhub.py', '_read_tree', 'os.open(name, oflags, stat.S_IMODE(fst.st_mode), dir_fd=fr["dfd"])',
      '登记技能时边校验边把文件复制进 Hub 的暂存目录：dir_fd 相对的新建文件（O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW，模式取源文件），'
      'wfpath.open_file_fd 只收路径、收不了 dir_fd。写的是 Hub 里的新文件、整份写完再改名，不是读改写的实例状态'),
-    ('W', 'app/members.py', '_backup5', 'shutil.copy2(src, dst)',
+    ('W', 'app/members_add.py', '_backup5', 'shutil.copy2(src, dst)',
      '5.0 迁移前把原状态文件整份备份到 state/backup-5.0/：只复制、不读改写，已有的不覆盖（回滚要用最早的原件）'),
     ('W', 'app/upgrade.py', 'put', 'os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666), "w")',
      '升级进度和结果 state/upgrade.json。' + UPGRADE),
