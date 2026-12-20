@@ -62,6 +62,16 @@
 | `i18n.py` | 中英文案、别名和实例语言 |
 | `keyed.py` | 稳定键规范化代次登记 |
 | `members.py` | 成员、线、触发器、权限审批、token、TaskScope |
+| `members_names_store.py` | 名录存储 |
+| `members_names_lookup.py` | 名字查询 |
+| `members_projects.py` | 项目绑定 |
+| `members_perms.py` | 权限边界 |
+| `members_widen.py` | 权限放宽 |
+| `members_add.py` | 新增迁移 |
+| `members_set.py` | 属性修改 |
+| `members_profile.py` | 档案提示 |
+| `members_mailbox.py` | 收件投递 |
+| `members_cli.py` | 命令行 |
 | `projects.py` | 项目合并、挪仓库、撤销和原子写 |
 | `ops.py` | 智能体请服务办事的操作表 |
 | `outbox.py` | 沙箱发件箱 |

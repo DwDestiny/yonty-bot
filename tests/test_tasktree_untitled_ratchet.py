@@ -17,7 +17,7 @@ from bases import repo_files  # noqa: E402
 PAT = re.compile(r'(?:"untitled"\s*:\s*True|untitled"\]\s*=\s*True)')
 ALLOWED = {
     ("app/tasks.py", "create_need_root"),
-    ("app/members.py", "deliver"),
+    ("app/members_mailbox.py", "deliver"),
     ("app/tasks.py", "inbox_rescue"),
 }
 

@@ -1,4 +1,4 @@
-"""成员的名字（#134）：成员表的键不动，名字是记录里的字段；按键取人、按名字找人、给人看的名字都只走 members.py 的“名字入口”。
+"""成员的名字（#134）：成员表的键不动，名字是记录里的字段；按键取人、按名字找人、给人看的名字都只走 members.py 门面里的“名字入口”（实现分在 members_names_store.py 与 members_names_lookup.py）。
 
 Input:  test_acc_member_names 的底座（临时实例：scaffold 生成，Claude、lark-cli 都是假的）；退回测试用 git worktree 检出上一个发布 tag 的代码
 Output: unittest 结果
@@ -16,7 +16,7 @@ Pos:    tests/ 下的行为测试。验收测试 test_acc_member_names.py 按约
   - 跨行拆开的字面量；用 %、.format、"".join、变量拼出来的 "members"、"display"；转成 bytes、反转、编码以后再当键
   - 把成员表转存到别的文件再读，或经 JSON 来回一趟；exec、importlib 动态取模块；函数指针中转（g = M.get; g(tk, x)）
   - 语法树只看同一个函数里和它外层的直接赋值：a = b = …、三元、在容器里转一手、当参数传进另一个函数再回来，都不追
-  - 入口段（members.py 两行标记之间）里的代码不查：那里本来就要下标成员表。别的字典碰巧也有 members 这个键（飞书任务），
+  - 入口段（app/members_names_store.py 与 app/members_names_lookup.py 里 BEGIN、END 两行标记之间；对外调用仍经 app/members.py 门面）里的代码不查：那里本来就要下标成员表。别的字典碰巧也有 members 这个键（飞书任务），
     所以 .get("members") 只认得出历的：连着调用写的、load 的结果存进变量的；来历认不出的（参数、飞书任务的对象）不查
   - 标记要完好：两行标记被注掉，入口段的代码就按入口外查，会报一片；少了一行标记，守标记的那条测试先红。标记被人挪到别的位置，靠人审
 
@@ -56,6 +56,7 @@ import test_acc_member_names as AN  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BEGIN, END = "# <名字入口>", "# </名字入口>"
+ENTRY_FILES = ("app/members_names_store.py", "app/members_names_lookup.py")
 
 
 def app_py_files(root):
@@ -68,8 +69,8 @@ def app_py_files(root):
 # 每个文件查两遍：按行跑正则（RULES 里带正则的条目），再按语法树看一层变量的来历（RULES 里 scope 是 ast 的条目，实现在 _ast_hits）。
 # 看得见的（看不见的写在文件头）：
 #   - 摸成员表：["members"]；连着调用写的 .get("members")（load(tk).get("members")）；json.load、load 的结果存进变量再 .get("members")。
-#     members.py 之外的任何一处；members.py 里入口段之外对条目的 [k]、.get、.pop、.setdefault
-#   - members.py 之外的字面量 members.json（不经过入口直读、直写；members.py 自己写这个文件名不算，它就是管这个文件的）
+#     名字入口部件（members_names_store.py、members_names_lookup.py）之外的任何一处；入口部件里入口段之外对条目的 [k]、.get、.pop、.setdefault
+#   - 名字入口部件之外的字面量 members.json（不经过入口直读、直写；入口部件自己写这个文件名不算，它就是管这个文件的）
 #   - 字面量 "display"（名字字段）。同一行里拆开写的字面量（["mem" "bers"]、m.get("disp" "lay")）先拼回来再查
 #   - display(...) 的结果拿去 ==、!=、in，或拿去 startswith、match 这些
 #   - 成员的键（["name"]、.get("name")、["member"]、dict.get(x, "name")、itemgetter("name")）拿去和请求、消息里截出来的文字、字面量比：
@@ -78,13 +79,13 @@ def app_py_files(root):
 #   - getattr 读 name、member、display；对象是成员记录、成员模块而字段名不是字面量（for n in 模块.__all__ 绑回名字的循环不算）；
 #     成员记录 .get(键是个变量)；直接 import 成员模块；用常量（值是 name、member、display）当键
 #   - 把成员的键拼进字符串：f-string、+ 拼接、%、.format、.join。成员记录认两种来历：约定俗成的变量名（m、cm、pm、lm、wm、mm、mem、member；
-#     同一个函数里明写着它是从别处循环出来、赋值来的，就不算），或者从 members 的 get、by_name、of_task、lead_of、live 取出来的
-# “入口段”是 app/members.py 里 BEGIN、END 两行标记之间的代码，那里不查
+#     同一个函数里明写着它是从别处循环出来、赋值来的，就不算），或者从 members（含部件里的 mb 门面代理）的 get、by_name、of_task、lead_of、live 取出来的
+# “入口段”是 app/members_names_store.py 与 app/members_names_lookup.py 里 BEGIN、END 两行标记之间的代码（对外调用仍经 app/members.py 门面），那里不查
 KEYS = ("name", "member", "display")   # 成员记录的键（name）、任务里的 member、名字字段（display）
 TYPED_VARS = ("req", "argv", "text", "content", "raw", "body", "msg", "word", "arg", "line", "token", "prefix", "said")   # 请求、消息里截出来的文字
 MEMBER_BASES = ("m", "cm", "pm", "lm", "wm", "mm", "mem", "member")   # 约定俗成的成员记录变量名
 MEMBER_GETTERS = ("get", "by_name", "of_task", "lead_of", "live")      # members 上取成员记录的函数
-MODULES = ("M", "mm", "members", "mem")                                # 指向成员模块的变量名
+MODULES = ("M", "mm", "members", "mem", "mb")                         # 指向成员模块的变量名（mb 是部件里的 members 门面代理）
 LOADERS = ("load", "loads")                                            # 读整份文件进来的函数名
 TABLE = re.compile(r"""\[\s*["']members["']\s*\]|\)\s*\.\s*get\(\s*["']members["']""")
 TABLE_ITEM = re.compile(r"""\[\s*["']members["']\s*\]\s*(?:\[|\.get\(|\.pop\(|\.setdefault\()""")
@@ -95,11 +96,11 @@ SHOWN = r"(?:[A-Za-z_][\w.]*\.)?display\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)"
 KEYREAD = r"""(?:\[\s*["'](?:name|member)["']\s*\]|\.\s*get\(\s*["'](?:name|member)["'](?:\s*,[^()]*)?\)|\bget\(\s*[\w.]+\s*,\s*["'](?:name|member)["'](?:\s*,[^()]*)?\))"""
 TYPED = r"""(?:(?:\[\s*)?(?<![\w.])(?:req|argv|text|content|raw|body|msg|word|arg|line|token|prefix|said)\b|[\w.]*\.group\(\s*\d*\s*\)|["'][^"'\n]+["'])"""
 SEARCH = r"\.(?:startswith|endswith|find|rfind|index|count|split|rsplit|match|fullmatch|search|replace|strip)\("
-R_TABLE_ITEM, R_TABLE, R_FILE, R_FIELD = "按名字下标成员表的条目", "在 members.py 之外摸成员表", "不经过入口直读、直写 members.json", "读名字字段 display"
+R_TABLE_ITEM, R_TABLE, R_FILE, R_FIELD = "按名字下标成员表的条目", "在名字入口之外摸成员表", "不经过入口直读、直写 members.json", "读名字字段 display"
 R_NAME, R_KEY = "拿名字去比", "拿成员的键去比请求、消息里截出来的文字或字面量"
 R_KEY_RELAY = R_KEY + "（隔一个变量也算）"
-R_TEXT, R_GETATTR, R_CONST, R_IMPORT = "把成员的键拼进字符串", "getattr 读成员的键、名字字段，或者字段名不是字面量", "用常量当字段的键", "在 members.py 之外直接 import 成员模块"
-# (规矩, 管哪种文件, 正则)。members 只管 members.py，others 只管别的文件，all 都管，ast 走语法树
+R_TEXT, R_GETATTR, R_CONST, R_IMPORT = "把成员的键拼进字符串", "getattr 读成员的键、名字字段，或者字段名不是字面量", "用常量当字段的键", "在名字入口之外直接 import 成员模块"
+# (规矩, 管哪种文件, 正则)。members 只管名字入口部件（ENTRY_FILES），others 只管别的文件，all 都管，ast 走语法树
 RULES = (
     (R_TABLE_ITEM, "members", TABLE_ITEM),
     (R_TABLE, "others", TABLE),
@@ -126,7 +127,7 @@ EXCEPTIONS = (
     ("app/bridge_marks.py", 'x.get("name") == "Bash"', "流里工具调用的工具名"),
     ("app/tasks_run.py", 'if b.get("name") == "TodoWrite":', "流里工具调用的工具名"),
     ("app/bridge_marks.py", '"sender_id": "member:" + m["name"]', "sender_id 是内部标识；同一个字典里的 sender_name 写的是名字"),
-    ("app/members.py", 'key = f"{m[\'name\']}:{ag}:{r[\'ignored\']}"', "提示只发一次用的内部标识"),
+    ("app/members_profile.py", 'key = f"{m[\'name\']}:{ag}:{r[\'ignored\']}"', "提示只发一次用的内部标识"),
     ("app/rules_size.py", 'who = getattr(agent, "name", "") or name', "智能体适配器类的 name（哪一家智能体），不是成员"),
 )
 _LIT = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')"""
@@ -202,7 +203,7 @@ def _classify(e, env, rel):
         f = e.func
         if isinstance(f, ast.Name):
             if env.get(f.id) == "keyfn": return "key", any(_classify(a, env, rel)[1] for a in e.args)
-            if rel == "app/members.py" and f.id in MEMBER_GETTERS: return "member", True
+            if rel in ENTRY_FILES and f.id in MEMBER_GETTERS: return "member", True
         if isinstance(f, ast.Attribute):
             bk, bmem = _classify(f.value, env, rel)
             if f.attr == "get" and e.args and _lit(e.args[0]) == "members": return ("table" if bk == "loaded" or isinstance(f.value, ast.Call) else bk), False
@@ -289,7 +290,7 @@ def _ast_hits(tree, rel, entry, exc, raw):
             elif "name" in kinds and len(set(kinds) - {""}) > 1: hit(n, R_NAME)
         elif into_text(n, env): hit(n, R_TEXT)
         elif isinstance(n, ast.Name) and env.get(n.id) == "key-const": hit(n, R_CONST)
-        elif rel != "app/members.py" and kind(n, env)[0] == "table": hit(n, R_TABLE)
+        elif rel not in ENTRY_FILES and kind(n, env)[0] == "table": hit(n, R_TABLE)
         elif isinstance(n, ast.Call):
             f = n.func
             if isinstance(f, ast.Name) and f.id == "getattr" and len(n.args) > 1:
@@ -320,7 +321,7 @@ def scan(root):
             if on: entry.add(i + 1)
             if l.strip() == END: on = False
         exc = [frag for f, frag, _ in EXCEPTIONS if f == rel]
-        mine = rel == "app/members.py"
+        mine = rel in ENTRY_FILES
         for i, l in enumerate(code_only(p)):
             if i + 1 in entry or any(frag in l for frag in exc): continue
             for name, scope, rx in RULES:
@@ -333,7 +334,7 @@ def scan(root):
 
 # ---------- 结构测试：写进存储的成员引用字段，值必须是键 ----------
 # 为什么要查：存下来、日后要按它找人的引用记了名字，名字一换、一被别人复用就认错人（退回后旧版建了同名成员、定时任务的 --to 落到同名的新成员）。
-# 成员引用字段表 REF_FIELDS 定义在 app/members.py 的名字入口里（这里按路径加载来取）：静态棘轮和写盘前的运行时核对共用这一张表。
+# 成员引用字段表 REF_FIELDS 定义在 app/members.py 门面顶层（这里按路径加载来取）：静态棘轮和写盘前的运行时核对共用这一张表。
 # 现在表里是：to、dest、recipient（收件人）、subject（权限规则和请求的主体）、member、parent、scope_member、to_member、lead。
 # 新加一个存成员引用的字段：写进那张表，两边就都管上了；表外的字段写了名字由第二道查（见下）。
 # 查什么：app/ 里（名字入口段和 app/i18n.py 之外）写字典、dict(...)、.update(...)、x["to"] = … 时，键在 REF_FIELDS 里的，值必须是：
@@ -358,15 +359,15 @@ REF_FIELDS = _members_table().REF_FIELDS
 DISPLAY_KEYS = ("by", "content", "err", "label", "name", "sender_name", "member_name", "who", "lead_name")   # 本来就是给人看的键：可以写名字（lead 是 projects.json 里的主负责人，是成员引用，不在这里）
 REF_KEY_FUNCS = ("ref_key", "ref_text", "_active_key", "by_ref", "resolve", "parent_of", "lead_of", "target_dest", "dest_of", "pick_name", "stored_to", "_key")
 REF_NAME_FUNCS = ("display", "name_of", "shown_ref")
-REF_HOW = ("成员引用字段写键：成员的键用 m[\"name\"]、parent_of、lead_of，往下存的引用用 ref_key、ref_text（members.py 的名字入口）；"
+REF_HOW = ("成员引用字段写键：成员的键用 m[\"name\"]、parent_of、lead_of，往下存的引用用 ref_key、ref_text（members.py 门面里的名字入口）；"
            "给人看的名字写在别的字段或话里，不写进 to、dest、recipient")
 # 登记的例外：这个字段不是找人的引用，或者值到了名字入口才换成键。只许减少（下面有测试守着）
 REF_EXCEPTIONS = (
     ("app/tasks.py", 'if kind == "task": return _task_rules({"project": project, "role": role, "member": member, "profile": profile})', "拼规则文件的输入：member 是任务的成员键，参数传进来；这里不落盘"),
-    ("app/members.py", "lead=name, repo=repo, by=T('升级（5.0）')", "迁移时按项目定主负责人：name 是成员的键"),
+    ("app/members_add.py", "lead=name, repo=repo, by=T('升级（5.0）')", "迁移时按项目定主负责人：name 是成员的键"),
     ("app/team.py", 'keep = {"lead": lead,', "项目状态文件里的主负责人：lead 是成员的键（lead_of 给的）"),
-    ("app/members.py", 'ch["parent"] = par', "par 是换模型时算出来的上级的键"),
-    ("app/members.py", 'x["parent"] = name', "name 是迁移时这个成员的键"),
+    ("app/members_set.py", 'ch["parent"] = par', "par 是换模型时算出来的上级的键"),
+    ("app/members_add.py", 'x["parent"] = name', "name 是迁移时这个成员的键"),
     # 下面是成员的键，只是静态看不出来（变量、参数）：登记在案，只许减
     ("app/actions.py", 'tk.fsio.append(_lp(tk), ', "权限请求的主体 subject：who() 给的成员键，参数传进来"),
     ("app/actions.py", 'xs.append({"id": aid, "n', "权限请求的主体 subject：who() 给的成员键，参数传进来"),
@@ -375,15 +376,15 @@ REF_EXCEPTIONS = (
     ("app/bridge_commands.py", 'requester={"channel": ev', "bym 是派活成员的键（事件里带的 by_member）"),
     ("app/bridge_perms.py", 'return {"act": _ex_act, ', "权限请求执行器的对照表：这里的 member 是执行函数，不是成员"),
     ("app/delivery.py", 'sender = {"type": "membe', "name 是成员的键（direct 的参数：任务记录里的 member）"),
-    ("app/members.py", 's["line"] = dict(old, ki', "member 是负责这条线的成员的键（参数）"),
-    ("app/members.py", 'if s.get("line"): s["lin', "member 是负责这条线的成员的键（参数）"),
-    ("app/members.py", 'req = dict(req, parent=c', "caller 是派活成员的键"),
-    ("app/members.py", 'm = {"name": name, "template": tpl, "r', "par 是算出来的上级的键（parent_of 或调用它的成员）；name 在这里是临时的键（给规则文件核对看档案），create 里换成真正的键"),
-    ("app/members.py", 'return [dict(sc, member=', "触发器挂的成员的键：从定时记录原样读"),
-    ("app/members.py", 'cand.update(creator=dict', "caller 是挂触发器的成员的键，to_member 是它认过的上级的键"),
-    ("app/members.py", '**({"creator": dict(crea', "caller 是挂触发器的成员的键，to_member 是它认过的上级的键"),
-    ("app/members.py", 'return tk.update(t["id"], member=m', "mn 是临时成员的键"),
-    ("app/members.py", 'if owner: tk.update(t["i', "owner 是升级时按定时任务建的成员的键"),
+    ("app/members_projects.py", 's["line"] = dict(old, ki', "member 是负责这条线的成员的键（参数）"),
+    ("app/members_projects.py", 'if s.get("line"): s["lin', "member 是负责这条线的成员的键（参数）"),
+    ("app/members_add.py", 'req = dict(req, parent=c', "caller 是派活成员的键"),
+    ("app/members_add.py", 'm = {"name": name, "template": tpl, "r', "par 是算出来的上级的键（parent_of 或调用它的成员）；name 在这里是临时的键（给规则文件核对看档案），create 里换成真正的键"),
+    ("app/members_cli.py", 'return [dict(sc, member=', "触发器挂的成员的键：从定时记录原样读"),
+    ("app/members_cli.py", 'cand.update(creator=dict', "caller 是挂触发器的成员的键，to_member 是它认过的上级的键"),
+    ("app/members_cli.py", '**({"creator": dict(crea', "caller 是挂触发器的成员的键，to_member 是它认过的上级的键"),
+    ("app/members_mailbox.py", 'return tk.update(t["id"], member=m', "mn 是临时成员的键"),
+    ("app/members_add.py", 'if owner: tk.update(t["i', "owner 是升级时按定时任务建的成员的键"),
     ("app/perms.py", 'kw = dict(subject=subjec', "权限请求的主体 subject：成员的键，参数传进来"),
     ("app/perms.py", 'd["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300], "lines": [str(v', "权限请求的主体 subject：成员的键，参数传进来"),
     ("app/scheduler.py", 'if key: sc.update(key=ke', "key_member 是挂触发器的成员的键"),
@@ -398,7 +399,7 @@ REF_EXCEPTIONS = (
     ("app/delivery.py", 'rec = dict(extra or {}, id=_next_id(tk, recs), ts=now, **{"from": sender}, to=tg,', "tg 是整个投递目标字典（parse_target 的结果），成员的键在它的 name 里"),
     ("app/grants.py", 'xs.append({"id": gid, "paths": real, "why": why, "ttl": ttl, "by": sender.get("ref"), "to": to,', "读私密申请发给谁去批（叫醒对象：任务编号或会话），不是成员的引用"),
     ("app/perms.py", '"lines": [str(x)[:2000] for x in lines][:30], "exec": exec_,', "权限请求超时挂起、补批时叫醒的对象（任务编号或会话），不是成员的引用"),
-    ("app/members.py", 'perms=_perms_of(tk, {"to": req.get("to") or "主控"}, m.get("template") or "执行")) or m', "只是把命令里的 --to 交给 _perms_of，存下去的是 ref_key 换好的键"),
+    ("app/members_cli.py", 'perms=mb._perms_of(tk, {"to": req.get("to") or "主控"}, m.get("template") or "执行")) or m', "只是把命令里的 --to 交给 _perms_of，存下去的是 ref_key 换好的键"),
 )
 
 
@@ -559,11 +560,15 @@ def direct_writes(root):
 
 
 class NameEntryRatchet(unittest.TestCase):
-    """静态棘轮：app/ 里摸成员表、读名字字段、拿名字或成员的键去比、把键拼进字符串的写法，只许出现在 members.py 的名字入口那一段里。"""
+    """静态棘轮：app/ 里摸成员表、读名字字段、拿名字或成员的键去比、把键拼进字符串的写法，只许出现在名字入口部件（members_names_store.py、members_names_lookup.py）的那一段里。"""
+
+    def test_markers_still_in_place(self):
+        """名字入口的起止标记在两个部件里各一行：少一行入口外的代码会被当成入口段查错，多一行会把入口外的藏进去。"""
+        for rel in ENTRY_FILES:
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertEqual((src.count(BEGIN), src.count(END)), (1, 1), f"{rel} 名字入口的起止标记各一行")
 
     def test_name_lookup_and_comparison_only_in_the_name_entry(self):
-        src = (ROOT / "app" / "members.py").read_text(encoding="utf-8")
-        self.assertEqual((src.count(BEGIN), src.count(END)), (1, 1), "名字入口的起止标记各一行")
         hits = scan(ROOT)
         self.assertEqual(hits, [], "app/ 里有摸成员表、读名字字段、拿名字或键去比、把键拼进字符串的写法，出现在名字入口之外。%s。\n抓到的：\n%s"
                      % (HOW, "\n".join("  - %s:%d %s | %s" % h for h in hits)))
@@ -604,8 +609,9 @@ class NameEntryRatchet(unittest.TestCase):
             ("app/bridge_x.py", 'def f(tk): return {m["name"]: m for m in getattr(M, LOAD)(tk)["members"].values()}\n', R_GETATTR),
             ("app/bridge_x.py", 'from members import DISPLAY\ndef f(m): return m.get(DISPLAY) or m["name"]\n', R_IMPORT),
             ("app/bridge_x.py", 'NF = "name"\ndef f(m): return m[NF]\n', R_CONST),
-            ("app/members.py", 'def f(tk, k):\n    return load(tk)["members"][k]\n', R_TABLE_ITEM),
-            ("app/members.py", 'def g(tk, k):\n    with _lock(tk):\n        d = load(tk); d["members"][k]["line"] = ""\n', R_TABLE_ITEM),
+            ("app/members_names_store.py", 'def f(tk, k):\n    return load(tk)["members"][k]\n', R_TABLE_ITEM),
+            ("app/members_names_lookup.py", 'def g(tk, k):\n    with _lock(tk):\n        d = load(tk); d["members"][k]["line"] = ""\n', R_TABLE_ITEM),
+            ("app/members_add.py", 'def f(tk, k):\n    m = mb.get(tk, k)\n    return f"成员 {m[\'name\']} 走了"\n', R_TEXT),
         ]
         good = [
             ("app/bridge_x.py", 'k = tasks.members.resolve(tk, text)\nm = tasks.members.get(tk, k)\nhead = f"【{tasks.members.display(m)}】"\n'),
@@ -616,9 +622,10 @@ class NameEntryRatchet(unittest.TestCase):
             ("app/bridge_x.py", 'def f(x):\n    return x.get("title") == "主控" or x["name"] == x.get("name")\n'),
             ("app/bridge_x.py", '# 旧写法的例子，只是注释：d["members"][name]、m["display"] == text、mh.group(1)\n'),
             ("app/bridge_x.py", 'def h(m):\n    """docstring 里可以写旧写法：d["members"][name]、M.display(m) == text"""\n    return m["name"]\n'),
-            ("app/members.py", BEGIN + '\ndef resolve(tk, name):\n    return [m for m in load(tk)["members"].values() if display(m) == name]\n' + END + '\n'),
-            ("app/members.py", BEGIN + '\ndef at(d, key):\n    return d["members"].get(key)\n' + END + '\n'),
-            ("app/members.py", 'def live(tk):\n    return [m for m in load(tk)["members"].values() if m.get("status") == "active"]\n'),
+            ("app/members_names_lookup.py", BEGIN + '\ndef resolve(tk, name):\n    return [m for m in load(tk)["members"].values() if display(m) == name]\n' + END + '\n'),
+            ("app/members_names_store.py", BEGIN + '\ndef at(d, key):\n    return d["members"].get(key)\n' + END + '\n'),
+            ("app/members_names_lookup.py", 'def live(tk):\n    return [m for m in load(tk)["members"].values() if m.get("status") == "active"]\n'),
+            ("app/members_add.py", 'def g(tk, k):\n    m = mb.get(tk, k)\n    return mb.name_of(tk, m["name"]) if m else f"成员 {k}"\n'),
         ]
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="yb-ratchet-"))
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -636,8 +643,8 @@ class NameEntryRatchet(unittest.TestCase):
                 self.assertTrue(mine, f"没被抓到：{src!r}；抓到的是 {got}")
                 names = [h[2].replace("（隔一个变量也算）", "") for h in mine]   # 同一条规矩，写法直比和隔一个变量算一种
                 self.assertIn(want.replace("（隔一个变量也算）", ""), names, f"{src!r} 该按“{want}”抓，实际按 {mine}")
-        for rel in ("app/bridge_x.py", "app/tasks_x.py", "app/members.py"):
-            (tmp / rel).write_text("", encoding="utf-8")
+        for rel in {r for r, _, _ in bad} | set(ENTRY_FILES):
+            (tmp / rel).parent.mkdir(parents=True, exist_ok=True); (tmp / rel).write_text("", encoding="utf-8")
         for rel, src in good:
             (tmp / rel).parent.mkdir(parents=True, exist_ok=True); (tmp / rel).write_text(src, encoding="utf-8")
         self.assertEqual(scan(tmp), [])
@@ -671,7 +678,7 @@ class StoredRefRatchet(unittest.TestCase):
             ("app/tasks_x.py", 'def f(recipient):\n    return {"to": recipient}\n', "说不准"),
             ("app/bridge_x.py", 'def h(req):\n    req["dest"] = req.get("member")\n', "说不准"),   # 请求里的 member 字段是人写的名字
             ("app/bridge_x.py", 'def i(req):\n    return {"to": req["member"]}\n', "说不准"),
-            ("app/members.py", 'def j(tk, m, to):\n    return {"to": to}\n', "说不准"),
+            ("app/members_names_lookup.py", 'def j(tk, m, to):\n    return {"to": to}\n', "说不准"),
             ("app/bridge_x.py", 'def k(n):\n    return {"recipient": n}\n', "说不准"),
             ("app/tasks_x.py", 'def o(sp):\n    sp.update(dest=sp.get("发给"))\n', "说不准"),     # 读的不是成员引用字段：说不准
             ("app/tasks_x.py", 'def p(sub):\n    return {"subject": sub}\n', "说不准"),
@@ -692,11 +699,11 @@ class StoredRefRatchet(unittest.TestCase):
             ("app/bridge_x.py", 't_ = {"sender_name": M.display(m), "label": M.name_of(tk._me(), m["name"]), "member_name": M.display(m), "lead_name": M.display(m)}\n'),   # 登记过的给人看的键
             ("app/bridge_x.py", 'u = {"tree": {"parent": root["id"]}}\n'),   # 任务树关系里的 parent 是任务编号
             ("app/bridge_x.py", 'v = {"root": root["id"], "parent": root["id"], "depth": 1}\n'),
-            ("app/members.py", BEGIN + '\ndef stored_to(tk, m, to=""):\n    return {"to": f"成员 {to}", "member": M.display(m)}\n' + END + '\n'),
+            ("app/members_names_lookup.py", BEGIN + '\ndef stored_to(tk, m, to=""):\n    return {"to": f"成员 {to}", "member": M.display(m)}\n' + END + '\n'),
         ]
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="yb-ref-"))
         self.addCleanup(shutil.rmtree, tmp, True)
-        for rel in ("app/bridge_x.py", "app/tasks_x.py"):
+        for rel in ("app/bridge_x.py", "app/tasks_x.py", *ENTRY_FILES):
             (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
         for rel, src, _ in bad:
             with (tmp / rel).open("a", encoding="utf-8") as f: f.write("import tasks\nimport sys\nM = tasks.members\ntk = req = m = p = sp = scope = perms = None\nOWNER_PARENT = MEMBER = 'x'\n" + src)
