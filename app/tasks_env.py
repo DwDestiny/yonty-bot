@@ -19,7 +19,7 @@ import importlib.util, types
 tk: object   # tasks.py 加载本模块前放进来
 
 __all__ = ['_owner_ids_cached', 'CH_LABEL', 'plabel', 'disp_wait_why', 'DECISIONS', 'PROMPTS', 'PERSONA_KINDS', 'NAME_OK', 'persona_path',
-    'persona_parts', 'RULES_TASK_MAX', 'SHARED_DEFAULT', 'rules_for', 'chat_text', '_file_text', 'RULES_LANG', 'rules_text', 'rules_follow_lang',
+    'persona_parts', 'RULES_TASK_MAX', 'rules_for', 'chat_text', '_file_text', 'RULES_LANG', 'rules_text', 'rules_follow_lang',
     '_rules_lang_remind', '_rules_stamp', 'rules_lang_hint', 'rules_overrun', 'rules_fit', 'may_switch_agent', 'SWITCH_REASONS',
     'note_switch_refusal', 'switch_refused', 'agent_refusal_code', '_agent_decided', 'task_agent_unfit', 'launch_refusal', '_note_takeover',
     '_prompt_file', 'rules_for_task', 'task_rules_input', '_task_rules', 'task_text', 'charter', 'shared_titles', 'docs_oneliner', 'skill_list',
@@ -70,8 +70,6 @@ def persona_parts(project="", role=""):
     return out
 
 RULES_TASK_MAX = 12 * 1024   # 任务和成员会话的系统提示超过这个只记一条决策，不拦（agy 另有 24KB 的硬限制，在 agents.py）
-
-SHARED_DEFAULT = [T('隐私和安全'), T('安全底线')]
 
 def rules_for(project="", role="", kind="chat", member="", profile=""):
     """一份系统提示文件，按会话种类拼（5.0）。内容一样就是同一个文件（按内容取名），缓存前缀稳定。

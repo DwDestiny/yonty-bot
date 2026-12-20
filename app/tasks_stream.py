@@ -94,7 +94,7 @@ def stream_tmp_clean(tid):
 def _stream_writer_alive(t):
     """本机写 stream.log 的执行进程还在不在。云端例程不写本机原文（exec=cloud；Devin 云端仍由本机 runner 写，不能按这个算）。"""
     if t.get("exec") == "cloud": return False
-    return callable(globals().get("alive")) and tk.alive(t)
+    return callable(getattr(tk, "alive", None)) and tk.alive(t)
 
 def _stream_snap(path):
     """原文的快照：inode、大小、_mtime_ns。压缩前记一份，换上压缩包前再核——三个都没变才算原文没被动过。"""

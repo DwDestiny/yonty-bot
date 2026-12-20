@@ -211,6 +211,8 @@ except (OSError, ValueError): _cb = ""
 if _cb and os.path.exists(os.path.join(_cb, "claude")) and _cb not in os.environ.get("PATH", "").split(os.pathsep):
     os.environ["PATH"] = _cb + os.pathsep + os.environ.get("PATH", "")
 
+SHARED_DEFAULT = [_T('隐私和安全'), _T('安全底线')]
+
 def shared_sections():
     """从实例守则里按 ## 标题抽出共享节，原样拼在一起；一节都没抽到就是空串。运行时抽，主人改了守则下一个会话就变。
     没配 rules.shared 时硬规矩的节按中英两版标题都认（rules_size.HARD_TITLES）：英文实例的守则是 en/ 模板渲染的，标题是英文。"""
