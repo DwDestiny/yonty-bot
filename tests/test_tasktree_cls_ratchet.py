@@ -29,7 +29,7 @@ ALLOWED = Counter({
     ("app/bridge_marks.py", "member_instruct", "指令"): 1,
     ("app/bridge_relay.py", "ctl_dispose", "恢复"): 1,
     ("app/bridge_relay.py", "ctl_deps", "恢复"): 1,
-    ("app/tasks.py", "pause_one_task", "恢复"): 1,
+    ("app/tasks_lifecycle.py", "pause_one_task", "恢复"): 1,
     ("app/actions.py", "approve", "恢复"): 1,
     ("app/members_widen.py", "resolve_perm_wait", "恢复"): 1,   # 成员加宽申请批了以后给任务留恢复类说明：叫醒等批的任务接着干，和 _ex_fetchrepo 同一类，不进 adds
     ("app/bridge_perms.py", "_perm_recovery_note", "恢复"): 1,   # 项目外仓库批准/拒绝/结果与 schedread 审批结果共用这一处恢复类调用回进任务收件箱：和动作审批结果一样，是叫醒任务接着干的恢复类
@@ -40,7 +40,7 @@ ALLOWED = Counter({
 NO_CLASS = {
     ("app/bridge_perms.py", "perm_hold"), ("app/bridge_relay.py", "ctl_resume"), ("app/bridge_routing.py", "watch_fire"), ("app/bridge_watch.py", "direct_out"),
     ("app/bridge_watch.py", "not_sent"), ("app/bridge_watch.py", "v2_tick"), ("app/delivery.py", "submit"),
-    ("app/grants.py", "approve"), ("app/tasks.py", "inbox_rescue"), ("app/tasks_box.py", "_outbox_ack"),
+    ("app/grants.py", "approve"), ("app/tasks_team_ops.py", "inbox_rescue"), ("app/tasks_box.py", "_outbox_ack"),
 }
 
 
