@@ -557,11 +557,11 @@ def _read_turn(p, q, err, cmd, box, yield_to, act, term_first, on_extra, feed, s
                         if delta.get("type") == "text_delta" and delta.get("text"):
                             st["partial"] += delta["text"]
                             if box and br.box_state(box)["muted"]: continue
-                            tail = len(st["partial"].strip())
-                            if st["msg_seq"] > 1 and st["stream_peak"] >= 80 and tail < min(40, st["stream_peak"] // 4):
+                            plen = len(st["partial"].strip())
+                            if st["msg_seq"] > 1 and st["stream_peak"] >= 80 and plen < min(40, st["stream_peak"] // 4):
                                 continue   # 短尾不覆盖卡片正文，等长到够长再一次补推完整 partial
                             br.stream_progress(st["partial"])
-                            st["stream_peak"] = max(st["stream_peak"], tail)
+                            st["stream_peak"] = max(st["stream_peak"], plen)
                     continue
                 if o.get("type") == "system" and o.get("subtype") == "init":
                     br.turn_clock("init_at")
