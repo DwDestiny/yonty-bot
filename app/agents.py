@@ -209,9 +209,9 @@ def _part(name):
     spec.loader.exec_module(m)
     return m
 
-def _bind(m):
-    for n in m.__all__: globals()[n] = getattr(m, n)
-    for n in getattr(m, "__const__", ()): globals()[n] = getattr(m, n)
+def _bind(mod):
+    for n in mod.__all__: globals()[n] = getattr(mod, n)
+    for n in getattr(mod, "__const__", ()): globals()[n] = getattr(mod, n)
 
 
 _bind(_part("agents_claude"))
