@@ -184,37 +184,37 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/skillhub.py', 'register', 'pass', 'pass'): 2,
  ('app/skillhub.py', 'release_alert_pending', 'return-default', 'return False'): 1,
  ('app/skillhub.py', 'summary_of', 'return-default', 'return ""'): 1,
- ('app/tasks.py', '_task_file_key', 'return-default', 'return 0'): 1,   # task.json 刚好没了时版本按未知算，dirty 对账会按文件现状重建索引
- ('app/tasks.py', 'build', 'assign-default', 'self.store_key = None'): 1,   # 任务目录还没建就是空索引；下一次目录出现时 store_key 不同会重建
- ('app/tasks.py', 'build', 'assign-default', 'self.dirty_key, self.dirty_off = None, 0'): 1,   # 还没有任何跨进程改动时 dirty 文件不存在是正常空账
- ('app/tasks.py', 'refresh', 'assign-default', 'key = None'): 1,   # 任务目录不存在就是空店；下一次出现后目录键变化会重建
- ('app/tasks.py', 'refresh', 'assign-default', 'self.dirty_key, self.dirty_off = None, 0'): 1,   # dirty 文件被整个清掉时从空账重新接，不拿旧偏移硬读
- ('app/tasks.py', 'refresh', 'return-default', 'return'): 1,   # dirty 文件不存在就是没有外部改动；这本身是正常空账
- ('app/tasks.py', 'refresh', 'assign-default', 'data = b""'): 1,   # stat 后文件刚好被清掉：按这一轮没有新账处理，下一轮按新文件状态再读
- ('app/tasks.py', 'refresh', 'continue', 'continue'): 1,   # 单行坏账不挡住后面的任务号；坏行没有可核对的任务号，不能猜
- ('app/tasks.py', '_cgroup', 'return-default', 'return ""'): 1,
- ('app/tasks.py', '_file_text', 'return-default', 'return ""'): 1,
- ('app/tasks.py', '_freeze_scope', 'return-default', 'return'): 1,
- ('app/tasks.py', '_inbox_state', 'pass', 'pass'): 1,
- ('app/tasks.py', '_read', 'return-default', 'return []'): 2,
- ('app/tasks.py', '_stat', 'return-default', 'return []'): 1,
- ('app/tasks.py', 'ask_bridge', 'return-default', 'return None'): 1,
- ('app/tasks.py', 'charter', 'return-default', 'return ""'): 1,
- ('app/tasks.py', 'docs_oneliner', 'pass', 'pass'): 1,
- ('app/tasks.py', 'freeze_legacy_scope', 'return-default', 'return None'): 4,
+ ('app/tasks_index.py', '_task_file_key', 'return-default', 'return 0'): 1,   # task.json 刚好没了时版本按未知算，dirty 对账会按文件现状重建索引
+ ('app/tasks_index.py', 'build', 'assign-default', 'self.store_key = None'): 1,   # 任务目录还没建就是空索引；下一次目录出现时 store_key 不同会重建
+ ('app/tasks_index.py', 'build', 'assign-default', 'self.dirty_key, self.dirty_off = None, 0'): 1,   # 还没有任何跨进程改动时 dirty 文件不存在是正常空账
+ ('app/tasks_index.py', 'refresh', 'assign-default', 'key = None'): 1,   # 任务目录不存在就是空店；下一次出现后目录键变化会重建
+ ('app/tasks_index.py', 'refresh', 'assign-default', 'self.dirty_key, self.dirty_off = None, 0'): 1,   # dirty 文件被整个清掉时从空账重新接，不拿旧偏移硬读
+ ('app/tasks_index.py', 'refresh', 'return-default', 'return'): 1,   # dirty 文件不存在就是没有外部改动；这本身是正常空账
+ ('app/tasks_index.py', 'refresh', 'assign-default', 'data = b""'): 1,   # stat 后文件刚好被清掉：按这一轮没有新账处理，下一轮按新文件状态再读
+ ('app/tasks_index.py', 'refresh', 'continue', 'continue'): 1,   # 单行坏账不挡住后面的任务号；坏行没有可核对的任务号，不能猜
+ ('app/tasks_cli.py', '_cgroup', 'return-default', 'return ""'): 1,
+ ('app/tasks_env.py', '_file_text', 'return-default', 'return ""'): 1,
+ ('app/tasks_team_ops.py', '_freeze_scope', 'return-default', 'return'): 1,
+ ('app/tasks_team_ops.py', '_inbox_state', 'pass', 'pass'): 1,
+ ('app/tasks_lifecycle.py', '_read', 'return-default', 'return []'): 2,
+ ('app/tasks_cli.py', '_stat', 'return-default', 'return []'): 1,
+ ('app/tasks_cli.py', 'ask_bridge', 'return-default', 'return None'): 1,
+ ('app/tasks_env.py', 'charter', 'return-default', 'return ""'): 1,
+ ('app/tasks_env.py', 'docs_oneliner', 'pass', 'pass'): 1,
+ ('app/tasks_team_ops.py', 'freeze_legacy_scope', 'return-default', 'return None'): 4,
  ('app/tasks.py', 'load', 'return-default', 'return None'): 2,
- ('app/tasks.py', 'note_agent_model', 'pass', 'pass'): 1,
- ('app/tasks.py', 'overview', 'pass', 'pass'): 1,
- ('app/tasks.py', 'persona_parts', 'pass', 'pass'): 1,
- ('app/tasks.py', 'seen_agent_model', 'return-default', 'return ""'): 1,
- ('app/tasks.py', 'unit_show', 'return-default', 'return {}'): 1,
+ ('app/tasks_mcp.py', 'note_agent_model', 'pass', 'pass'): 1,
+ ('app/tasks_env.py', 'overview', 'pass', 'pass'): 1,
+ ('app/tasks_env.py', 'persona_parts', 'pass', 'pass'): 1,
+ ('app/tasks_mcp.py', 'seen_agent_model', 'return-default', 'return ""'): 1,
+ ('app/tasks_cli.py', 'unit_show', 'return-default', 'return {}'): 1,
  ('app/tasks_box.py', '_outbox_ack', 'pass', 'pass'): 1,
  ('app/tasks_box.py', '_private_cover', 'continue', 'continue'): 1,
  ('app/tasks_box.py', '_scope', 'return-default', 'return {}'): 1,
  ('app/tasks_box.py', 'alive', 'pass', 'pass'): 1,
  ('app/tasks_box.py', 'alive', 'return-default', 'return False'): 1,
- ('app/tasks.py', 'stream_finalize', 'return-default', 'return False'): 2,   # 压缩是后台巡检的幂等补做：任务锁被占时 False 只表示这一拍没做，任务留在重试集下一拍再来；不是真实失败，不占失败退避也不该刷决策日志
- ('app/tasks.py', 'stream_scan', 'continue', 'continue'): 1,   # stream.log 混着智能体 stderr 的普通文本；不是 JSON 的一行本来就不是用量事件，逐行记日志会把排障日志淹没
+ ('app/tasks_stream.py', 'stream_finalize', 'return-default', 'return False'): 2,   # 压缩是后台巡检的幂等补做：任务锁被占时 False 只表示这一拍没做，任务留在重试集下一拍再来；不是真实失败，不占失败退避也不该刷决策日志
+ ('app/tasks_stream.py', 'stream_scan', 'continue', 'continue'): 1,   # stream.log 混着智能体 stderr 的普通文本；不是 JSON 的一行本来就不是用量事件，逐行记日志会把排障日志淹没
  ('app/tasks_box.py', 'charge_killed', 'pass', 'pass'): 1,
  ('app/tasks_box.py', 'marks_drain', 'return-default', 'return 0'): 1,
  ('app/tasks_box.py', 'offset', 'return-default', 'return 0'): 1,
@@ -316,11 +316,11 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/scheduler.py', 'probe', 'assign-default', 'out = None'): 1,
  ('app/scheduler.py', 'scope_text', 'assign-default', 's = {}'): 1,
  ('app/scheduler.py', 'watchdog', 'assign-default', 'st = {}'): 1,
- ('app/tasks.py', 'cli', 'assign-default', 'ql = ""'): 1,
- ('app/tasks.py', 'freeze_legacy_scope', 'assign-default', 'same = False'): 2,
- ('app/tasks.py', 'freeze_legacy_scope', 'assign-default', 'sc = {}'): 1,
- ('app/tasks.py', 'note_agent_model', 'assign-default', 'd = {}'): 1,
- ('app/tasks.py', 'persona_list', 'assign-default', 'n = 0'): 1,
+ ('app/tasks_cli.py', 'cli', 'assign-default', 'ql = ""'): 1,
+ ('app/tasks_team_ops.py', 'freeze_legacy_scope', 'assign-default', 'same = False'): 2,
+ ('app/tasks_team_ops.py', 'freeze_legacy_scope', 'assign-default', 'sc = {}'): 1,
+ ('app/tasks_mcp.py', 'note_agent_model', 'assign-default', 'd = {}'): 1,
+ ('app/tasks_env.py', 'persona_list', 'assign-default', 'n = 0'): 1,
  ('app/tasks_box.py', '_outbox_ack', 'assign-default', 'late = False'): 1,
  ('app/tasks_box.py', '_private_cover', 'assign-default', 'isdir = False'): 1,
  ('app/tasks_box.py', '_sandbox', 'assign-default', 'hub_safe = False'): 1,
@@ -347,10 +347,10 @@ REGISTRY = {('app/actions.py', '_load', 'return-default', 'return []'): 1,
  ('app/skillhub.py', 'load_diag', 'assign-default', 'd, err = {}, ""'): 1,
  ('app/skillhub.py', 'mount', 'assign-default', 'cleanup = ""'): 1,
  ('app/tasks.py', '<module>', 'assign-default', '_cb = ""'): 1,
- ('app/tasks.py', 'freeze_legacy_scope', 'assign-default', 'same = False'): 2,
+ ('app/tasks_team_ops.py', 'freeze_legacy_scope', 'assign-default', 'same = False'): 2,
  ('app/wfpath.py', '_open_one', 'assign-default', 'is_link = False'): 1,
  ('app/wfpath_tree.py', '_open_secure', 'assign-default', 'rp = ""'): 2,
- ('app/tasks.py', '_inbox_state', 'assign-default', 'st = {"fetched": {}, "ack": {}}'): 1,
+ ('app/tasks_team_ops.py', '_inbox_state', 'assign-default', 'st = {"fetched": {}, "ack": {}}'): 1,
  ('app/wfpath_commit.py', 'link_hops', 'break', 'break'): 1,
 }
 

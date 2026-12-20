@@ -29,6 +29,18 @@
 | `tasks_finish.py` | 闸门和收尾 |
 | `tasks_diag.py` | 日志异常按日期和类型归类 |
 | `tasks_cloud.py` | 云端执行 |
+| `tasks_env.py` | 环境规则配置 |
+| `tasks_mcp.py` | 工具环境连接 |
+| `tasks_stream.py` | 流输出回执 |
+| `tasks_lifecycle.py` | 创建与流转 |
+| `tasks_tree_core.py` | 任务树模型 |
+| `tasks_tree_needs.py` | 需求与待办 |
+| `tasks_tree_ops.py` | 交接与重做 |
+| `tasks_index.py` | 索引与查询 |
+| `tasks_cost.py` | 用量额度统计 |
+| `tasks_team_ops.py` | 成员与收件箱 |
+| `tasks_sandbox.py` | 沙箱与工作区 |
+| `tasks_cli.py` | 子命令入口 |
 
 ## 其余模块和文件
 

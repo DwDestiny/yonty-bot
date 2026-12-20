@@ -51,9 +51,9 @@ class SplitTest(unittest.TestCase):
         for v in g.values():
             fg = getattr(v, '__globals__', None)
             if fg is not None and fg is not g and alias in fg and '__all__' in fg: out[fg['__name__']] = (fg, [])
-        for name, v in g.items():
-            m = v.__globals__['__name__'] if isinstance(v, types.FunctionType) else v.__module__ if isinstance(v, type) else None
-            if m in out: out[m][1].append(name)
+        for fg, bound in out.values():
+            for name in fg['__all__']:
+                if name in g and g[name] is fg.get(name): bound.append(name)
         return list(out.values())
 
     def check(self, owner, alias, files):
@@ -67,8 +67,9 @@ class SplitTest(unittest.TestCase):
             for name in pg['__all__']:
                 v = pg[name]
                 self.assertIs(g[name], v, f'{f}.{name} 没绑回原模块')
-                fns = [v] if isinstance(v, types.FunctionType) else [m for m in vars(v).values() if isinstance(m, types.FunctionType)]
+                fns = [v] if isinstance(v, types.FunctionType) else [m for m in vars(v).values() if isinstance(m, types.FunctionType)] if isinstance(v, type) else []
                 for fn in fns:
+                    while isinstance(fn, types.FunctionType) and isinstance(getattr(fn, '__wrapped__', None), types.FunctionType): fn = fn.__wrapped__   # contextmanager 包装壳是 stdlib 的 helper，要核的是任务代码本体
                     for co in codes(fn.__code__):
                         qname = getattr(co, 'co_qualname', co.co_name)   # Python 3.10 没有 co_qualname，报错定位退回函数名
                         ins = list(dis.get_instructions(co))
@@ -89,7 +90,15 @@ class SplitTest(unittest.TestCase):
                                     'bridge_routing.py', 'bridge_turns.py', 'bridge_watch.py'])
 
     def test_tasks_parts(self):
-        self.check(self.t, 'tk', ['tasks_box.py', 'tasks_cloud.py', 'tasks_diag.py', 'tasks_finish.py', 'tasks_quota.py', 'tasks_run.py', 'tasks_team.py'])
+        old = ['tasks_box.py', 'tasks_cloud.py', 'tasks_diag.py', 'tasks_finish.py', 'tasks_quota.py', 'tasks_run.py', 'tasks_team.py']
+        new = ['tasks_env.py', 'tasks_mcp.py', 'tasks_stream.py', 'tasks_lifecycle.py', 'tasks_tree_core.py', 'tasks_tree_needs.py', 'tasks_tree_ops.py',
+               'tasks_index.py', 'tasks_cost.py', 'tasks_team_ops.py', 'tasks_sandbox.py', 'tasks_cli.py']
+        self.check(self.t, 'tk', old + new)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for f in new:
+            with open(os.path.join(root, 'app', f), encoding='utf-8') as fh: src = fh.read()
+            self.assertLessEqual(len(src.splitlines()), 600, f)
+            self.assertNotRegex(src, r'^(?:from\s+tasks\b|import\s+tasks\b)', f + ' 不许反向 import tasks')
 
     def test_wfpath_parts(self):
         self.check(self.t.wfpath, 'wf', ['wfpath_commit.py', 'wfpath_heredoc.py', 'wfpath_ind_scan.py', 'wfpath_ind_strip.py',

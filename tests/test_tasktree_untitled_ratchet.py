@@ -16,9 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bases import repo_files  # noqa: E402
 PAT = re.compile(r'(?:"untitled"\s*:\s*True|untitled"\]\s*=\s*True)')
 ALLOWED = {
-    ("app/tasks.py", "create_need_root"),
+    ("app/tasks_tree_core.py", "create_need_root"),
     ("app/members_mailbox.py", "deliver"),
-    ("app/tasks.py", "inbox_rescue"),
+    ("app/tasks_team_ops.py", "inbox_rescue"),
 }
 
 

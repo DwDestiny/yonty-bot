@@ -304,12 +304,12 @@ class DefaultCommandReceiptTest(DefaultAgentCase):
 # 并把第 2 节点名的决策点 haiku 固定 Claude 一并登记。当前 24 处匹配（20 处写死名字，另 4 处 agent=""：语义上回落内置那家，单列在表尾），只许减少不许增加。
 HARDCODED_CLAUDE_BASELINE = 24
 HARDCODED_CLAUDE_POSITIONS = (
-    ('接不了回落内置那家', 'app/tasks.py', 'update(t["id"], agent="", '),   # 下面四行是 agent=""：语义上的兜底，跟写死名字一样只许减
+    ('接不了回落内置那家', 'app/tasks_env.py', 'tk.update(t["id"], agent="", '),   # 下面四行是 agent=""：语义上的兜底，跟写死名字一样只许减
     ('换回内置那家写空', 'app/tasks_run.py', 'kv.update(agent="" if new_ag == "claude" else new_ag'),
     ('模型命令默认写空', 'app/tasks_run.py', 'out = {"agent": "", "model": "", "effort": ""}'),
     ('缺省链没选成就写空', 'app/agents.py', 'ch.update(ok=False, error=rmodel.get("why") or ch.get("error") or "", agent="")'),
     ('缺省主控聊天命令', 'app/bridge_turns.py', 'return tasks.claude_args(rules)'),
-    ('Claude 命令本身写死程序名', 'app/tasks.py', 'cmd = ["claude", "-p"'),
+    ('Claude 命令本身写死程序名', 'app/tasks_mcp.py', 'cmd = ["claude", "-p"'),
     ('Claude 被当系统依赖', 'app/deps.json', '"cmd": "claude"'),
     ('云端例程用本机 Claude 发起', 'app/tasks_cloud.py', '["claude", "-p"'),
     ('旁听一轮固定 Claude 入口', 'app/bridge_ambient.py', 'out = br.run_claude('),
@@ -327,7 +327,7 @@ HARDCODED_CLAUDE_POSITIONS = (
     ('服务 PATH 固定带 Claude 目录', 'scripts/scaffold.py', 'tool_dir("claude")'),
     ('实例写 Claude 设置文件', 'scripts/scaffold.py', '_st = os.path.join(INST, "claude-settings.json")'),
     ('服务名固定 Claude', 'scripts/scaffold.py', 'Description=Feishu Claude bot'),
-    ('终端接手只写 Claude', 'app/tasks.py', 'claude --resume'),
+    ('终端接手只写 Claude', 'app/tasks_cli.py', 'claude --resume'),
 )
 
 

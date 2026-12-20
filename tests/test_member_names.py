@@ -363,7 +363,7 @@ REF_HOW = ("成员引用字段写键：成员的键用 m[\"name\"]、parent_of�
            "给人看的名字写在别的字段或话里，不写进 to、dest、recipient")
 # 登记的例外：这个字段不是找人的引用，或者值到了名字入口才换成键。只许减少（下面有测试守着）
 REF_EXCEPTIONS = (
-    ("app/tasks.py", 'if kind == "task": return _task_rules({"project": project, "role": role, "member": member, "profile": profile})', "拼规则文件的输入：member 是任务的成员键，参数传进来；这里不落盘"),
+    ("app/tasks_env.py", 'if kind == "task": return tk._task_rules({"project": project, "role": role, "member": member, "profile": profile})', "拼规则文件的输入：member 是任务的成员键，参数传进来；这里不落盘"),
     ("app/members_add.py", "lead=name, repo=repo, by=T('升级（5.0）')", "迁移时按项目定主负责人：name 是成员的键"),
     ("app/team.py", 'keep = {"lead": lead,', "项目状态文件里的主负责人：lead 是成员的键（lead_of 给的）"),
     ("app/members_set.py", 'ch["parent"] = par', "par 是换模型时算出来的上级的键"),
@@ -388,7 +388,7 @@ REF_EXCEPTIONS = (
     ("app/perms.py", 'kw = dict(subject=subjec', "权限请求的主体 subject：成员的键，参数传进来"),
     ("app/perms.py", 'd["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300], "lines": [str(v', "权限请求的主体 subject：成员的键，参数传进来"),
     ("app/scheduler.py", 'if key: sc.update(key=ke', "key_member 是挂触发器的成员的键"),
-    ("app/tasks.py", 'handover={"from": cur, "', "换智能体记录里的 to 是换到的智能体名，不是收件人"),
+    ("app/tasks_tree_ops.py", 'handover={"from": cur, "', "换智能体记录里的 to 是换到的智能体名，不是收件人"),
     ("app/tasks_run.py", 'return {"plan": (r.get("', "提示里带的成员：从任务记录里的键截短来的"),
     ("app/webhook.py", 'if member: old.update(me', "外部事件挂的成员的键（参数）"),
     ("app/webhook.py", '**({"member": member, "s', "外部事件挂的成员的键（参数）"),
@@ -526,7 +526,7 @@ DIRECT_WRITES = (
     ("app/agents_pi_guard.py", 'with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"PI ', "Pi 的钩子日志，不是实例状态"),
     ("app/agents_devin_acp.py", 'with open(env["YB_HOOK_LOG"], "a") as f: f.write(f"DEVIN ', "Devin 的钩子日志，不是实例状态"),
     ("app/hooks/agent_hook.py", 'with open(os.environ["YB_HOOK_LOG"], "a", encoding="utf-8") as f:', "钩子自己的日志，不是实例状态"),
-    ("app/tasks.py", 'open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\\n"', "负载自查的调试日志（没配就写 devnull），不是实例状态"),
+    ("app/tasks_lifecycle.py", 'open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\\n"', "负载自查的调试日志（没配就写 devnull），不是实例状态"),
 )
 DIRECT_HOW = "状态文件（state/ 下的 json、jsonl）只能经 fsio.write / write_json / append / create（要逐级确认父目录的用 wfpath.write_atomic）落盘：成员引用字段的核对接在那里"
 
