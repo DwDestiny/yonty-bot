@@ -11,6 +11,11 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/en/quickstart.md)
 
+```bash
+python3 scripts/demo.py --auto --fast   # 30-second zero-config local demo
+curl -fsSL https://raw.githubusercontent.com/DwDestiny/yonty-bot/main/install.sh | bash
+```
+
 <p align="center">
 <img src="docs/assets/hero/hero.en.webp" alt="“Done” doesn't count. The service re-runs the check itself. Fail, and it goes back. Signs along a road read Chat request, Start and Says done. A red barrier stops the task, a receipt reads npm test · 1 failed, 11 passed, and PASS and You merge wait beyond the barrier." width="100%">
 </p>
