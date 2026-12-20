@@ -1,6 +1,6 @@
 # app/ · 目录说明（L2）
 
-> 6.7.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.8.0 · 2026-12-21 · 维护：Yonty Bot contributors
 
 `app/` 放运行代码和实例模板。层次见 [docs/architecture.md](../docs/architecture.md) 第 1 节；模块细节写文件头，加删改名后更新本表。
 

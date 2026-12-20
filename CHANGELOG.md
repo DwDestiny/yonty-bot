@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.7.0 · 2026-12-20 · 维护：Yonty Bot contributors
+> 6.8.0 · 2026-12-21 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,16 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.8.0] - 2026-12-21
+
+这一版把对人发话和对服务办事两条通道分开：新增显式 `tasks.py reply` 通道与轮次边界治理，内部机轮和任务回报轮默认静默，并同步双语守则、主控说明、架构文档与功能地图。升级不用等任务跑完，没有人工步骤。
+
+### 变更
+- 显式对人发话通道与轮次边界治理（PR #379 `reply68-box`）：新增主代理独占的显式 `tasks.py reply`（`--text` 单行 / 标准输入多行）对人发话通道，与现有 `tasks.py <op>` 对服务指令正交分离；真人对话轮硬禁 `tasks.py quiet`（已交 `reply` 同拒），空回复提示改为引导 `tasks.py reply`，消除模型把自由文本与服务静音指令混为一谈导致的吞回复与假回执。收尾按 `显式 reply > 让路 > 交互自由文本 > 显式机轮默认静默 > quiet` 裁决；显式 `reply` 锁定最终正文并自动静音后续尾音，静音轮全程不推流式卡片（含 flush 和空推）；多步流式新增显著短尾不顶掉已推长文保护（已推 ≥80 字后，不到 40 字且不足峰值四分之一的短尾不覆盖，对齐 `app/bridge_turns.py` 与 `docs/architecture.md`），并把线程局部流句柄清理由 `try/finally` 收口防取消后串流。
+- 内部机轮默认静默与逐轮提示同步（PR #380 `reply68-turns`）：内部投递轮（`_delivery_turn` 对无 `im`/`src_im` 轮次）与任务回报轮（`task_relay`）全面切为 `explicit_only=True` 默认静默，移除回报轮中途 `more()` 自由文本旁路，保留 `done`/`failed`/`lost` 必达事件的 `task_event_text` 兜底，`task_say` 经 `team.visible()` 过滤防止 `[不回]` 外泄；重写四段逐轮提示与 `relay_prompt` 及对应 6 条英文翻译，不再要求“回复留空”；补齐中文实例路径下 `TASKS_CMD` 与内部机轮端到端回归测试（`tests/test_reply_channel.py` 等）。
+- 双语守则、主控说明、架构文档与功能地图同步（PR #381 `reply68-docs`）：同步更新中英 `app/rules/base.md` 并重渲染 6 份渲染快照（英文守则净减 35 字符，8428 → 8393，满足提示大小棘轮），更新中英主控手册、`docs/tasks.md`、中英 `docs/architecture.md`“显式发话（6.8.0）”契约说明，并在 `features/ctrl-chat.md` 补齐对应验收点。
+- 升级说明：升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。
 
 ## [6.7.0] - 2026-12-20
 
