@@ -276,9 +276,7 @@ def load(tid):
     key, hit = (st.st_ino, st.st_mtime_ns, st.st_size), _LOADED.get(p)
     if hit is not None and hit[0] == key and not _LOAD_CHECK: return dict(hit[1])   # 没变：最快的一条路（每轮巡检走的就是它）
     if hit and hit[0] == key:
-        if _LOAD_CHECK and json.dumps(hit[1], sort_keys=True) != hit[2]:
-            with open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\n" + "".join(__import__("traceback").format_stack(limit=6)) + "\n")
-            raise AssertionError(_T('{0} 的缓存被调用方原地改了', p))
+        if _LOAD_CHECK and json.dumps(hit[1], sort_keys=True) != hit[2]: _load_cache_mutated(p)
         return dict(hit[1])
     try:
         with open(p) as f: t = json.load(f)

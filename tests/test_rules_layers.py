@@ -660,15 +660,15 @@ AGENT_ENTRIES = {
     ("bridge_commands.py", "model_command"): "rules_refusal",     # /model 主控 X、/model 主控 默认
     ("bridge_commands.py", "rules_refusal"): "rules_fit",         # 主控聊天那一份
     ("bridge_commands.py", "dispatch_one"): "task_agent_unfit",   # 派活点名或选出别家：建好任务、挂上成员以后的那条记录
-    ("tasks.py", "task_agent_unfit"): "rules_fit",
+    ("tasks_env.py", "task_agent_unfit"): "rules_fit",
     ("bridge_watch.py", "agents_command"): "rules_refusal",       # /agents use X
     ("bridge_watch.py", "startup_check"): "rules_fit",            # 启动体检：在用的主控、在岗成员
     ("bridge_turns.py", "run_agent_once"): "rules_fit",           # 主控每一轮开工
     ("bridge_turns.py", "zero_agent_turn"): "zero_turn",           # 复盘、旁听的零工具单轮：开工、核对都在 agents.zero_turn 里（#163 起两边共用）
     ("agents.py", "zero_turn"): "rules_fit",                       # 零工具单轮开工前核对（同一份主控聊天的规则文件）
-    ("tasks.py", "create"): "launch_refusal",                      # 建任务：定下来的智能体装不下规则文件就不建（别的入口的兜底；派活、触发器进来之前已经问过）
-    ("tasks.py", "launch_refusal"): "rules_fit",                   # 建任务之前的核对：读的就是交给 create 的那份字段
-    ("tasks.py", "redo_node"): "create",                           # 重做、开了工的换人：按重做建新节点，用的智能体是 create 定的，核对也在 create
+    ("tasks_lifecycle.py", "create"): "launch_refusal",                      # 建任务：定下来的智能体装不下规则文件就不建（别的入口的兜底；派活、触发器进来之前已经问过）
+    ("tasks_env.py", "launch_refusal"): "rules_fit",                   # 建任务之前的核对：读的就是交给 create 的那份字段
+    ("tasks_tree_ops.py", "redo_node"): "create",                           # 重做、开了工的换人：按重做建新节点，用的智能体是 create 定的，核对也在 create
     ("members_set.py", "set_model_owner"): "_rules_refusal",         # /model 成员名 智能体 模型
     ("members_add.py", "add"): "_rules_refusal",                     # member add --agent
     ("members_set.py", "set_"): "_rules_refusal",                    # member set --agent
@@ -688,9 +688,9 @@ AGENT_ENTRIES = {
 # 扫描器按规矩不点的：换成 Claude 的（hand_over、task_agent_unfit 里那一句）不算“用别家开工”；只查缺省智能体是谁的（agents.default_for）不开工，
 # 它的结果在 run_agent_once、agents_command、startup_check 三处开工前都会核对。
 AGENT_ENTRIES_EXEMPT = {
-    ("tasks.py", "create_need_root"): "需求根不是工作节点，没有成员、会话和智能体，也不开工；它只是建根时经 tasks.create 落库，工作节点自己的开工核对在 members.fire、tasks.create",
-    ("tasks.py", "redo_root"): "重做的也是需求根，同 create_need_root：没有成员、会话和智能体，不开工，只是经 tasks.create 落库",
-    ("tasks.py", "_agent_choice"): "只给要建的任务定用哪家（成员绑定的那家、点名的那家、按缺省链挑的一家），自己不开工；建任务的核对在 tasks.create（launch_refusal），没开工就换了人的任务开工前经 tasks_run._run、适配器开工那一道照常核对",
+    ("tasks_tree_core.py", "create_need_root"): "需求根不是工作节点，没有成员、会话和智能体，也不开工；它只是建根时经 tasks.create 落库，工作节点自己的开工核对在 members.fire、tasks.create",
+    ("tasks_tree_ops.py", "redo_root"): "重做的也是需求根，同 create_need_root：没有成员、会话和智能体，不开工，只是经 tasks.create 落库",
+    ("tasks_lifecycle.py", "_agent_choice"): "只给要建的任务定用哪家（成员绑定的那家、点名的那家、按缺省链挑的一家），自己不开工；建任务的核对在 tasks.create（launch_refusal），没开工就换了人的任务开工前经 tasks_run._run、适配器开工那一道照常核对",
     ("agents.py", "default_task_choice"): "只给没指定智能体的任务按缺省链挑一家，不改已有任务的智能体；挑出来的那家装不下规则文件时系统选的许换，开工前 task_agent_unfit、交接链 hand_over 都经 may_switch_agent",
     ("members_widen.py", "_merge"): "批权限时原样带上成员现有的智能体，不选新的",
     ("members_profile.py", "_member_fields"): "只按成员档案拼派活的字段；派活在 dispatch_one 建好任务以后核对",
@@ -770,7 +770,7 @@ class AgentEntries(unittest.TestCase):
                 self.assertIn(checker, callees(funcs[(f, fn)]), f'{f}::{fn} 没调 {checker}')
                 if checker == 'check': self.assertEqual((f, fn), ("agents_agy_cls.py", "agy__write_ws"), '直接核字节只许开工前最后一道')
                 elif checker != 'rules_fit': self.assertIn(checker, [k[1] for k in AGENT_ENTRIES], f'{checker} 自己也得登记，最后靠 rules_fit')
-        self.assertEqual(AGENT_ENTRIES[("tasks.py", "task_agent_unfit")], "rules_fit")
+        self.assertEqual(AGENT_ENTRIES[("tasks_env.py", "task_agent_unfit")], "rules_fit")
 
     def test_new_agent_writing_site_is_red_until_registered(self):
         _, sites = scan_agent_sites()
@@ -791,15 +791,18 @@ class AgentEntries(unittest.TestCase):
         """核对和开工读的是同一个“开工输入”。任务那一份的正文只许两处拼：tasks.rules_fit（开工前核对）和 tasks._task_rules（开工写文件），
         两处都只收 tasks.task_rules_input(t) 的结果；开工（rules_for_task）只收任务记录本身，没有一项项传 project、role、member 的拼法。"""
         funcs, _ = scan_agent_sites()
+        def call_name(fn):
+            if isinstance(fn, ast.Name): return fn.id
+            return fn.attr if isinstance(fn, ast.Attribute) else ''
         built = [((f, fn), n) for (f, fn), node in funcs.items() for n in ast.walk(node)
-                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'task_text']
-        self.assertEqual(sorted(k for k, _ in built), [("tasks.py", "_task_rules"), ("tasks.py", "rules_fit")], '任务那一份的正文只许这两处拼：核对一处、开工一处')
+                 if isinstance(n, ast.Call) and call_name(n.func) == 'task_text']
+        self.assertEqual(sorted(k for k, _ in built), [("tasks_env.py", "_task_rules"), ("tasks_env.py", "rules_fit")], '任务那一份的正文只许这两处拼：核对一处、开工一处')
         for where, n in built:
             self.assertEqual((len(n.args), len(n.keywords)), (1, 0), f'{where}：只收 task_rules_input(t) 的结果')
             a = n.args[0]
             self.assertIsInstance(a, ast.Starred, f'{where}：原样展开 task_rules_input(t) 的结果')
             self.assertIsInstance(a.value, ast.Call)
-            self.assertEqual((a.value.func.id, len(a.value.args), len(a.value.keywords)), ('task_rules_input', 1, 0), f'{where}：开工输入只从 task_rules_input 取')
+            self.assertEqual((call_name(a.value.func), len(a.value.args), len(a.value.keywords)), ('task_rules_input', 1, 0), f'{where}：开工输入只从 task_rules_input 取')
         starts = [n for node in funcs.values() for n in ast.walk(node)
                   if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'rules_for_task']
         self.assertTrue(starts, '开工处（各适配器、任务命令、沙箱）都经 rules_for_task')
@@ -813,10 +816,14 @@ class AgentEntries(unittest.TestCase):
     def test_switching_agents_asks_one_function(self):
         """换不换家只问 tasks.may_switch_agent：开工前换人接手（task_agent_unfit）和跑到一半换人（hand_over）都得先问它，谁也不自己定。"""
         funcs, _ = scan_agent_sites()
-        for name in ('task_agent_unfit', 'hand_over'):
-            calls = {n.func.id for n in ast.walk(funcs[('tasks.py', name)]) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-            self.assertIn('may_switch_agent', calls, f'tasks.py::{name} 换智能体之前没问 may_switch_agent')
-        self.assertIn(('tasks.py', 'may_switch_agent'), funcs)
+        for rel, name in (('tasks_env.py', 'task_agent_unfit'), ('tasks_tree_ops.py', 'hand_over')):
+            calls = set()
+            for n in ast.walk(funcs[(rel, name)]):
+                if not isinstance(n, ast.Call): continue
+                if isinstance(n.func, ast.Name): calls.add(n.func.id)
+                elif isinstance(n.func, ast.Attribute): calls.add(n.func.attr)
+            self.assertIn('may_switch_agent', calls, f'{rel}::{name} 换智能体之前没问 may_switch_agent')
+        self.assertIn(('tasks_env.py', 'may_switch_agent'), funcs)
 
     def test_rules_fit_is_called_with_the_data_itself(self):
         """app/ 里调核对只许 tasks.rules_fit(agent)（主控聊天）或 tasks.rules_fit(agent, 那份数据)：不一个个传 project、role、member，免得漏掉哪一样。"""

@@ -122,8 +122,8 @@ POPEN_INVENTORY = {
 
 BOX_INVENTORY = {
     ('scheduler.py', 'probe', 'probe_box'): '定时范围健康探针（非会话）',
-    ('tasks.py', 'hand_over', 'sandbox'): '换智能体交接时临时取文件（非会话）',
-    ('tasks.py', 'agent_unbox', 'sandbox'): '非 Claude 收尾移交检查（非会话）',
+    ('tasks_tree_ops.py', 'hand_over', 'sandbox'): '换智能体交接时临时取文件（非会话）',
+    ('tasks_sandbox.py', 'agent_unbox', 'sandbox'): '非 Claude 收尾移交检查（非会话）',
     ('tasks_box.py', 'clone_git', 'sandbox'): '独立克隆里的服务 git（非会话）',
     ('tasks_box.py', 'clone_fetch', 'sandbox'): '独立克隆里的服务 git（非会话）',
     ('tasks_cloud.py', 'clone_uncommitted', 'sandbox'): '清理独立克隆前在箱里查有没有没提交的改动（非会话）',

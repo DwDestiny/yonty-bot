@@ -136,7 +136,7 @@ class GuardedAgentUpdateStructureTest(unittest.TestCase):
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call): continue
                 task_update = False
-                if isinstance(node.func, ast.Attribute) and node.func.attr == 'update' and isinstance(node.func.value, ast.Name) and node.func.value.id in ('tk', 'tasks'): task_update = True
+                if isinstance(node.func, ast.Attribute) and node.func.attr in ('update', '_update_now') and isinstance(node.func.value, ast.Name) and node.func.value.id in ('tk', 'tasks'): task_update = True
                 if isinstance(node.func, ast.Name) and node.func.id in ('update', '_update_now') and path.name == 'tasks.py': task_update = True
                 if not task_update: continue
                 has_agent = any(k.arg == 'agent' for k in node.keywords if k.arg)
@@ -150,15 +150,15 @@ class GuardedAgentUpdateStructureTest(unittest.TestCase):
                     if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)): fn = cur.name; break
                 if fn in ('hand_over', 'to_agent', 'retier', '_run', 'create', 'fire'): hits.append((path.name, fn, node.lineno))
         self.assertEqual({(f, fn) for f, fn, _ in hits},
-                         {('tasks.py', 'hand_over'), ('tasks_quota.py', 'to_agent'), ('tasks_run.py', '_run'), ('tasks.py', 'create')},
+                         {('tasks_tree_ops.py', 'hand_over'), ('tasks_quota.py', 'to_agent'), ('tasks_run.py', '_run'), ('tasks_lifecycle.py', 'create')},
                          '任务 agent 赋值点变了：先判断它是跨智能体还是初始解析，并更新这条结构测试；命中：' + repr(hits))
-        for rel, fn in (('tasks.py', 'hand_over'), ('tasks_quota.py', 'to_agent')):
+        for rel, fn in (('tasks_tree_ops.py', 'hand_over'), ('tasks_quota.py', 'to_agent')):
             src = (root / rel).read_text(encoding='utf-8')
             a = src.index('def ' + fn + '(')
             b = src.find('\ndef ', a + 1)
             body = src[a:b if b >= 0 else len(src)]
             guard = body.index('may_switch_agent')
-            upd = body.index('agent=nxt' if rel == 'tasks.py' else 'agent=name')
+            upd = body.index('agent=nxt' if rel == 'tasks_tree_ops.py' else 'agent=name')
             self.assertLess(guard, upd, f'{rel}:{fn} 里改任务 agent 前没有先过 may_switch_agent')
         rr = (root / 'tasks_run.py').read_text(encoding='utf-8')
         a = rr.index('def retier('); b = rr.find('\ndef ', a + 1); body = rr[a:b]

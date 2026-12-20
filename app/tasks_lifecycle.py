@@ -20,8 +20,8 @@ tk: object   # tasks.py 加载本模块前放进来
 
 __all__ = ['is_chat_task', 'is_held', 'team_lead_task', 'lead_budget_reset', 'explicit_budget', 'TurnReceipt', 'pause_one_task', 'started',
     '_agent_choice', 'create', 'UnreadableTask', '_grant_material_texts', '_migrate_material_cls', '_legacy_adds', '_merge_legacy_adds',
-    '_migrate_tree_locked', 'migrate_tree', 'migrate', '_append', '_read', 'cut', 'event', 'accepted', 'set_hold', 'events', 'ACCEPT_ROLE',
-    'ACCEPT_SCHEMA']
+    '_migrate_tree_locked', 'migrate_tree', 'migrate', '_append', '_read', '_load_cache_mutated', 'cut', 'event', 'accepted', 'set_hold', 'events',
+    'ACCEPT_ROLE', 'ACCEPT_SCHEMA']
 
 
 def is_chat_task(t):
@@ -330,6 +330,10 @@ def _append(tid, name, obj):
     with tk._Lock(os.path.join(tk.tdir(tid), ".lock")):
         tk.fsio.append(os.path.join(tk.tdir(tid), name), json.dumps(obj, ensure_ascii=False) + "\n")
 
+def _load_cache_mutated(p):
+    with open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\n" + "".join(__import__("traceback").format_stack(limit=6)) + "\n")
+    raise AssertionError(T('{0} 的缓存被调用方原地改了', p))
+
 def _read(tid, name):
     """读 events.jsonl 这类一行一条的文件。跟 load 一样按文件状态缓存（#119：巡检每 5 秒把每个任务的回报读一遍），每条给浅拷贝。"""
     p = os.path.join(tk.tdir(tid), name)
@@ -337,9 +341,7 @@ def _read(tid, name):
     except FileNotFoundError: tk._LOADED.pop(p, None); return []
     key, hit = (st.st_ino, st.st_mtime_ns, st.st_size), tk._LOADED.get(p)
     if hit and hit[0] == key:
-        if tk._LOAD_CHECK and json.dumps(hit[1], sort_keys=True) != hit[2]:
-            with open(os.environ.get("FCB_LOAD_CHECK_LOG") or os.devnull, "a") as f: f.write(p + "\n" + "".join(__import__("traceback").format_stack(limit=6)) + "\n")
-            raise AssertionError(T('{0} 的缓存被调用方原地改了', p))
+        if tk._LOAD_CHECK and json.dumps(hit[1], sort_keys=True) != hit[2]: tk._load_cache_mutated(p)
         return [dict(x) if isinstance(x, dict) else x for x in hit[1]]
     try:
         with open(p) as f: rows = [json.loads(l) for l in f if l.strip()]

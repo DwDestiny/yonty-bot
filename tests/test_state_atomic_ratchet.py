@@ -516,7 +516,7 @@ REGISTRY = (
      DEBT + '定时任务的健康探针（沙箱里 sh -c），超时只直接杀最外面一层；没改'),
     ('P', 'app/skillhub.py', 'write_exclude_result', '"rev-parse", "--git-path", "info/exclude"', GIT),
     ('P', 'app/skillhub.py', 'git_link_clean', '"status", "--porcelain", "--", line', GIT),
-    ('P', 'app/tasks.py', 'unit_show', 'subprocess.run(["systemctl", "--user", "show", unit',
+    ('P', 'app/tasks_cli.py', 'unit_show', 'subprocess.run(["systemctl", "--user", "show", unit',
      CLEAN + 'systemctl show，问一句就返回'),
     ('P', 'app/tasks_cloud.py', 'cloud_launch', 'subprocess.run(["claude", "-p", "--model", "haiku"',
      CLEAN + '云端例程创建的 Claude 单轮，--allowedTools 只有 Read 和 RemoteTrigger，没有 Bash'),
