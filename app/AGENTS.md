@@ -150,6 +150,14 @@
 | `mcp_guard.py` | MCP 工具只给主人本人会话 |
 | `private_guard.py` | 私密资料读取和全库搜索边界 |
 | `scope_guard.py` | “范围-工具”边界、写边界和凭据护栏 |
+| `scope_guard_paths.py` | 路径规范化、软链与边界判定 |
+| `scope_guard_cred.py` | 凭据名录、策略与入口判定 |
+| `scope_guard_cred_scan.py` | 命令和参数凭据读取扫描 |
+| `scope_guard_lex.py` | shell 词法与命令拆解 |
+| `scope_guard_readers.py` | 文件读取类命令参数解析 |
+| `scope_guard_classify.py` | 命令读写分类与危险模式识别 |
+| `scope_guard_git.py` | git 路径和子命令检查 |
+| `scope_guard_eval.py` | 主判定流程与回执组装 |
 | `task_inbox.py` | 任务收件箱未取条目提示 |
 | `git/fcb-githook` | pre-push 分发、分支和密钥检查 |
 | `git/fcb-forward` | 其余 git 钩子转发 |
