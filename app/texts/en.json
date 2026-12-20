@@ -2723,5 +2723,22 @@
   "项目停工（迁移未完成）": "Project paused (migration incomplete)",
   "旧项目停工跳过云端任务": "Legacy project pause skipped cloud task",
   "迁移旧项目停工": "Migrate legacy project pause",
-  "看板笔记清掉：{items}。": "Board notes cleared: {items}."
+  "看板笔记清掉：{items}。": "Board notes cleared: {items}.",
+  " reply 交回复正文。": " reply to hand in the reply text.",
+  "[服务回执] 这一轮的回复是空的，什么也没发出去。有话要说就把话写出来，或运行 python3 ": "[Service receipt] This turn produced an empty reply, so nothing was sent. If you have something to say, write it out, or run python3 ",
+  "只用于兼容的非对话轮（任务回报、投递这类没人在等你说话的轮次）。真人发来的消息禁跑 quiet：跑完直接结束即可，不用留空。": "Only for compatibility in non-conversational rounds (task reports, deliveries, and other rounds where nobody is waiting for you to speak). Do not run quiet on a message from a real person: just finish the turn; there is no need to leave the reply empty.",
+  "回复是空的，也没用 tasks.py reply 交回复": "The reply is empty and tasks.py reply was not used to hand in a reply",
+  "收下了 {0} 字：这一轮收尾按这条发给人，之后再吐字不覆盖也不重复发。": "Received {0} characters: this turn will send this as the final reply to the person, and any text emitted afterwards will not overwrite it or be sent again.",
+  "显式交出这一轮要发给人的最终回复正文（支持 --text 单行或标准输入多行）。交了以后这一轮收尾按这条发，后续再吐出的文字不会覆盖或重复发。": "Explicitly hand in the final reply text to send to the person for this turn (supports a single line with --text or multiple lines on standard input). Once handed in, this turn will send this text at the end; any text emitted afterwards will not overwrite it or be sent again.",
+  "没收下：只收主会话自己用 Bash 跑的 tasks.py reply，子代理、后台命令交不进来。": "Not accepted: only tasks.py reply run by the main session itself through Bash is accepted; subagents and background commands cannot submit it.",
+  "没收下：回复正文 {0} 字，超过上限 {1} 字，写短一点。": "Not accepted: the reply text is {0} characters, over the limit of {1}; make it shorter.",
+  "没收下：回复正文不能只写 [不回]，要发给人就直接写正文。": "Not accepted: the reply text cannot be only \"[不回]\"; write the body directly if you want to send it to the person.",
+  "没收下：回复正文是空的，要发给人的话写出来。": "Not accepted: the reply text is empty; write out what you want to send to the person.",
+  "没收下：服务没能把回复正文写盘（{0}），这条没记下。": "Not accepted: the service could not write the reply text to disk ({0}), so it was not recorded.",
+  "没收下：这一轮已经用 tasks.py reply 交过回复了，不能再 quiet。": "Not accepted: this turn already handed in a reply with tasks.py reply, so it cannot be quiet.",
+  "没收下：这是真人发来等回复的对话轮，不能用 quiet；要回复人直接写正文或跑 tasks.py reply。": "Not accepted: this is a conversational turn where a real person is waiting for a reply, so quiet cannot be used; write the body directly or run tasks.py reply.",
+  "要发给人的回复正文": "Reply text to send to the person",
+  "认不出是哪一轮：tasks.py reply 只在聊天、投递、任务回报这几种会话里用。": "Cannot identify the turn: tasks.py reply is only used in chat, delivery, and task report sessions.",
+  "记下了：这一轮不回话。直接结束即可，之后写的字也不会发出去。": "Recorded: no reply this turn. Just finish the turn; anything written afterwards will not be sent either.",
+  "非对话轮未调 reply": "Non-conversational turn did not call reply"
 }

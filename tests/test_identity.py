@@ -197,28 +197,6 @@ class AuthTest(InstBase):
             out = buf.getvalue()
         self.assertNotEqual(code, 0, out); self.assertNotIn('FORGED-PACK-SECRET', out)
 
-    def test_ident_serve_passes_accept_probe_to_box_lookup(self):
-        """ident_serve 用 accept 当场留下的 probe 认 box_of：读请求时不再现读 /proc，短命进程 PID 复用窗口关掉。"""
-        b = self.e.b
-        tok = b.box_open('p2p:oc_p', 'probe-test')
-        with b.BOX_LOCK: b.BOXES[tok]['slots']['b1'] = 1
-        b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
-        self.addCleanup(b.ungrant, os.getpid())
-        probe = b.upgrade_probe(os.getpid())
-        real_stat, real_anc = self.t._stat, self.t._ancestors
-        def dead(*a, **k): raise AssertionError('ident_serve 走了现读 /proc')
-        self.t._stat = dead; self.t._ancestors = dead
-        self.addCleanup(setattr, self.t, '_stat', real_stat); self.addCleanup(setattr, self.t, '_ancestors', real_anc)
-        a, c = socket.socketpair(socket.AF_UNIX)
-        try:
-            a.settimeout(10); a.sendall(json.dumps({'op': 'quiet'}).encode() + b'\n')
-            b.ident_serve(c, probe)
-            out = json.loads(a.recv(65536))
-        finally:
-            a.close(); c.close()
-        self.assertTrue(out.get('ok'), out)
-        self.assertTrue(b.BOXES[tok].get('quiet'))
-
     def test_ident_serve_used_is_a_copy_and_disk_io_outside_box_lock(self):
         """_box_now_impl 交给 service_once 的 used 是拷贝，外部改它不污染内部；box_rec 写盘不在 BOX_LOCK 里。"""
         b = self.e.b
@@ -323,6 +301,46 @@ class IdentityTest(unittest.TestCase):
         r = e.cli('send', '--to', '主控', '--kind', '问题', '--text', 'ESC-3', FCB_TASK_ID=done['id'])
         self.assertNotEqual(r.returncode, 0, '已结束的任务号不认')
         self.assertNotEqual(e.cli('diag', FCB_OWNER=1).returncode, 0)
+
+    def test_ident_serve_passes_accept_probe_to_box_lookup(self):
+        """ident_serve 用 accept 当场留下的 probe 认 box_of：读请求时不再现读 /proc，短命进程 PID 复用窗口关掉。"""
+        e = Inst(self); b, t = e.b, e.t
+        tok = b.box_open('p2p:oc_p', 'probe-test', interactive=False)
+        with b.BOX_LOCK: b.BOXES[tok]['slots']['b1'] = 1
+        b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
+        self.addCleanup(b.ungrant, os.getpid())
+        probe = b.upgrade_probe(os.getpid())
+        real_stat, real_anc = t._stat, t._ancestors
+        def dead(*a, **k): raise AssertionError('ident_serve 走了现读 /proc')
+        t._stat = dead; t._ancestors = dead
+        self.addCleanup(setattr, t, '_stat', real_stat); self.addCleanup(setattr, t, '_ancestors', real_anc)
+        a, c = socket.socketpair(socket.AF_UNIX)
+        try:
+            a.settimeout(10); a.sendall(json.dumps({'op': 'quiet'}).encode() + b'\n')
+            b.ident_serve(c, probe)
+            out = json.loads(a.recv(65536))
+        finally:
+            a.close(); c.close()
+        self.assertTrue(out.get('ok'), out)
+        self.assertTrue(b.BOXES[tok].get('quiet'))
+
+    def test_ident_serve_quiet_refused_on_interactive_turn(self):
+        """真人对话轮（interactive=True）不能跑 quiet：套接字回执硬拒，收件格不记 quiet。"""
+        e = Inst(self); b = e.b
+        tok = b.box_open('p2p:oc_p', 'probe-interactive')
+        with b.BOX_LOCK: b.BOXES[tok]['slots']['b1'] = 1
+        b.grant(os.getpid(), {'key': 'p2p:oc_p', 'box': tok})
+        self.addCleanup(b.ungrant, os.getpid())
+        a, c = socket.socketpair(socket.AF_UNIX)
+        try:
+            a.settimeout(10); a.sendall(json.dumps({'op': 'quiet'}).encode() + b'\n')
+            b.ident_serve(c)
+            out = json.loads(a.recv(65536))
+        finally:
+            a.close(); c.close()
+        self.assertFalse(out.get('ok'), out)
+        self.assertIn('真人发来等回复的对话轮', out.get('err', ''))
+        self.assertFalse(b.BOXES[tok].get('quiet'))
 
     def tickd(self, e):
         tk, dl = e.t._me(), e.t.dl
