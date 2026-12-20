@@ -17,23 +17,69 @@ import hashlib, json, os, re, socket, struct, sys, time, types, uuid, weakref
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_quiet", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "rec_shape", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "fetch_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_connects", "ident_start", "ident_reply"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_state", "box_mark_yielded", "box_take_turn", "box_quiet", "box_reply", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "rec_shape", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "fetch_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_connects", "ident_start", "ident_reply"]
 
 
 def _box_file(idem):
     return os.path.join(br.BOX_DIR, hashlib.sha1(idem.encode()).hexdigest()[:20] + ".json") if idem else None
 
 
-def box_open(key, idem, svc=False, aud="", interactive=True, grant=""):
-    """开这一轮的收件格。同一个 idem 重跑时带上上次收下、还没执行的块。svc：主人私聊里主控那一轮，diag、act、mr 按主人身份当场办。
-    grant：这一轮是服务为某次读批准发的叫醒时，读得动的那个批准编号（grants.wake_of 认出来的）。"""
+def _box_commit(tok, mutator):
+    """收件格三元组（blocks、quiet、reply）的原子提交：锁内拍快照并调 mutator(b) 算新三元组，锁外原子写盘，锁内 CAS 核对快照后写回内存，冲突重试。
+    mutator 返回 (new_blocks, new_quiet, new_reply) 或拒收文字；返回 (True, "") 或 (False, 说明/写盘异常对象)。"""
+    while True:
+        with br.BOX_LOCK:
+            b = br.BOXES.get(tok)
+            if not b: return False, T('这一轮已经收尾了，没收下。')
+            prev_blocks, prev_quiet, prev_reply = list(b["blocks"]), bool(b.get("quiet")), str(b.get("reply") or "")
+            res = mutator(b)
+            if isinstance(res, str): return False, res
+            new_blocks, new_quiet, new_reply = res
+            f, key = br._box_file(b["idem"]), b["key"]
+            data = {"key": key, "blocks": new_blocks, "quiet": bool(new_quiet), "reply": str(new_reply or "")}
+        if f:   # 锁外写盘：三字段始终一起写，写成了才回到锁里 CAS 改内存
+            try:
+                os.makedirs(br.BOX_DIR, exist_ok=True)
+                br.save(f, data)
+            except Exception as x:
+                br.log.exception("box commit write failed")
+                return False, x
+        with br.BOX_LOCK:
+            b = br.BOXES.get(tok)
+            if not b:
+                if f:
+                    try: os.unlink(f)
+                    except OSError as x: br.log.warning("box commit unlink failed: %s", x)
+                return False, T('这一轮已经收尾了，没收下。')
+            if list(b["blocks"]) == prev_blocks and bool(b.get("quiet")) == prev_quiet and str(b.get("reply") or "") == prev_reply:
+                b["blocks"], b["quiet"], b["reply"] = new_blocks, bool(new_quiet), str(new_reply or "")
+                return True, ""
+        # 快照被别人改过（比如同轮同时收命令和交回复）：回到锁里按新快照重算再写
+
+
+def box_open(key, idem, svc=False, aud="", interactive=True, grant="", explicit_only=False):
+    """开这一轮的收件格。同一个 idem 重跑时带上上次收下、还没执行的块、quiet 和 reply。svc：主人私聊里主控那一轮，diag、act、mr 按主人身份当场办。
+    grant：这一轮是服务为某次读批准发的叫醒时，读得动的那个批准编号（grants.wake_of 认出来的）。
+    interactive / explicit_only：这一轮是不是真人对话轮、是不是只收显式 reply 的轮次；老磁盘残留的 quiet 在真人轮或有 reply 时清掉。"""
     br.box_sweep()
     tok, f = uuid.uuid4().hex, br._box_file(idem)
     d = br.load(f, {}) if f else {}
     old = d.get("blocks") or []
     olds = [x for x in old if not isinstance(x, dict)]   # 3.24–3.26 用 tasks.py do 交的文字块：不执行，这一轮开头告诉会话改用命令重交
-    with br.BOX_LOCK: br.BOXES[tok] = {"key": key, "idem": idem, "blocks": [x for x in old if isinstance(x, dict)], "olds": olds, "expect": 0, "slots": {},
-                                 "quiet": bool(d.get("quiet")), "svc": svc, "used": {}, "aud": aud, "interactive": interactive, "grant": grant}
+    blocks = [x for x in old if isinstance(x, dict)]
+    reply = str(d.get("reply") or "")
+    quiet = bool(d.get("quiet"))
+    if (interactive or reply) and quiet:
+        quiet = False
+        if f:
+            try:
+                os.makedirs(br.BOX_DIR, exist_ok=True)
+                br.save(f, {"key": d.get("key") or key, "blocks": blocks, "quiet": False, "reply": reply})
+            except Exception:
+                br.log.exception("box_open quiet reset write failed")
+    with br.BOX_LOCK: br.BOXES[tok] = {"key": key, "idem": idem, "blocks": blocks, "olds": olds, "expect": 0, "slots": {},
+                                 "quiet": quiet, "reply": reply, "yielded": False, "svc": svc, "used": {}, "aud": aud,
+                                 "interactive": interactive, "explicit_only": explicit_only, "grant": grant}
     return tok
 
 
@@ -103,8 +149,40 @@ def box_peek(tok):
     return bool(b.get("blocks")), bool(b.get("quiet"))
 
 
+def box_state(tok):
+    """一次加锁取这一轮收件格的状态：有没有块、quiet、显式 reply、让路、只收显式回复、是否静音（muted 任一为真）。"""
+    with br.BOX_LOCK:
+        b = br.BOXES.get(tok) or {}
+        has_blocks = bool(b.get("blocks"))
+        quiet = bool(b.get("quiet"))
+        has_reply = bool(b.get("reply"))
+        yielded = bool(b.get("yielded"))
+        explicit_only = bool(b.get("explicit_only"))
+    return {"has_blocks": has_blocks, "quiet": quiet, "has_reply": has_reply, "yielded": yielded,
+            "explicit_only": explicit_only, "muted": bool(quiet or has_reply or yielded or explicit_only)}
+
+
+def box_mark_yielded(tok):
+    """#110 让路：这一轮已经说过的话发了、只剩后台任务时来了新消息，标记让路（不写 quiet）。"""
+    with br.BOX_LOCK:
+        b = br.BOXES.get(tok)
+        if b is not None: b["yielded"] = True
+
+
+def box_take_turn(tok):
+    """收尾：弹出这一轮收件格，删掉落盘文件，返回 (blocks, quiet, reply, yielded)。"""
+    with br.BOX_LOCK: b = br.BOXES.pop(tok, None)
+    if not b: return [], False, "", False
+    if b.get("used"): br.service_told(dict(b["used"]))
+    f = br._box_file(b["idem"])
+    if f:
+        try: os.unlink(f)
+        except FileNotFoundError as x: br.log.debug("box_take_turn unlink failed: %s", x)
+    return b["blocks"], bool(b.get("quiet", False)), str(b.get("reply") or ""), bool(b.get("yielded"))
+
+
 def box_quiet(pid, facts=None):
-    """套接字收到 tasks.py quiet：这一轮不回话。跟 tasks.py do 一样只收主会话自己用 Bash 跑的那一次。"""
+    """套接字收到 tasks.py quiet：只用于兼容的非对话轮。主代理用 Bash 跑，真人对话轮和已经 reply 的轮次硬拒。"""
     tok = br.box_of(pid, facts) if pid else None
     if not tok: return False, T('认不出是哪一轮：tasks.py quiet 只在聊天、投递、任务回报这几种会话里用。')
     for _ in range(max(1, int(br.BOX_WAIT * 10))):
@@ -112,33 +190,52 @@ def box_quiet(pid, facts=None):
             b = br.BOXES.get(tok)
             if not b: return False, T('这一轮已经收尾了，没收下。')
             if b["key"].startswith("amb:"): return False, T('旁听这一轮不办事：不插话就把 speak 写成 false。')
-            if br._use_slot(b):   # 先占掉这一次；落盘在锁外做，不和别的 I/O 一起堵住 BOX_LOCK
+            if br._use_slot(b):   # 先占掉这一次：没收下的也算用过，免得留给子代理
                 break
         time.sleep(0.1)
     else: return False, T('没收下：只收主会话自己用 Bash 跑的 tasks.py quiet，子代理、后台命令交不进来。')
-    while True:
+    def mutate(b):
+        if b.get("interactive"):
+            return T('没收下：这是真人发来等回复的对话轮，不能用 quiet；要回复人直接写正文或跑 tasks.py reply。')
+        if b.get("reply"):
+            return T('没收下：这一轮已经用 tasks.py reply 交过回复了，不能再 quiet。')
+        return (list(b["blocks"]), True, str(b.get("reply") or ""))
+    ok, why = _box_commit(tok, mutate)
+    if not ok:
+        if isinstance(why, Exception):
+            return False, T('没收下：服务没能把“这一轮不回话”写盘（{0}），回复照常发。', type(why).__name__)
+        return False, why
+    return True, T('记下了：这一轮不回话。直接结束即可，之后写的字也不会发出去。')
+
+
+def box_reply(pid, text, facts=None):
+    """套接字收到 tasks.py reply：显式交出这一轮要发给人的最终回复正文，锁定后收尾按它发，后续尾音不覆盖也不重复发。"""
+    tok = br.box_of(pid, facts) if pid else None
+    if not tok: return False, T('认不出是哪一轮：tasks.py reply 只在聊天、投递、任务回报这几种会话里用。')
+    for _ in range(max(1, int(br.BOX_WAIT * 10))):
         with br.BOX_LOCK:
             b = br.BOXES.get(tok)
             if not b: return False, T('这一轮已经收尾了，没收下。')
-            f = br._box_file(b["idem"])
-            prev_blocks, prev_quiet = list(b["blocks"]), bool(b.get("quiet"))
-            data = {"key": b["key"], "blocks": prev_blocks, "quiet": True}
-        if f:   # 跟 box_rec 一样先落盘、写成了才改内存：这一轮不回话没记下盘上，内存里也不算；写盘不在 BOX_LOCK 里
-            try: os.makedirs(br.BOX_DIR, exist_ok=True); br.save(f, data)
-            except Exception as x:
-                br.log.exception("box_quiet write failed")
-                return False, T('没收下：服务没能把“这一轮不回话”写盘（{0}），回复照常发。', type(x).__name__)
-        with br.BOX_LOCK:
-            b = br.BOXES.get(tok)
-            if not b:
-                if f:
-                    try: os.unlink(f)
-                    except OSError as x: br.log.warning("box_quiet unlink failed: %s", x)
-                return False, T('这一轮已经收尾了，没收下。')
-            if list(b["blocks"]) == prev_blocks and bool(b.get("quiet")) == prev_quiet:
-                b["quiet"] = True
+            if b["key"].startswith("amb:"): return False, T('旁听这一轮不办事：不插话就把 speak 写成 false。')
+            if br._use_slot(b):   # 跟 box_quiet 一样只认主会话自己用 Bash 跑的那一次
                 break
-    return True, T('记下了：这一轮不回话，回复留空。之后写的字也不发（4.2.3 起）：要说话就别跑 quiet。')
+        time.sleep(0.1)
+    else: return False, T('没收下：只收主会话自己用 Bash 跑的 tasks.py reply，子代理、后台命令交不进来。')
+    raw = str(text or "")
+    clean = raw.strip()
+    if not clean: return False, T('没收下：回复正文是空的，要发给人的话写出来。')
+    if team.SILENT.match(clean) or clean == br.AMB_SILENT:
+        return False, T('没收下：回复正文不能只写 [不回]，要发给人就直接写正文。')
+    if len(raw) > br.MAX_REPLY_CHARS:
+        return False, T('没收下：回复正文 {0} 字，超过上限 {1} 字，写短一点。', len(raw), br.MAX_REPLY_CHARS)
+    def mutate(b):
+        return (list(b["blocks"]), False, clean)
+    ok, why = _box_commit(tok, mutate)
+    if not ok:
+        if isinstance(why, Exception):
+            return False, T('没收下：服务没能把回复正文写盘（{0}），这条没记下。', type(why).__name__)
+        return False, why
+    return True, T('收下了 {0} 字：这一轮收尾按这条发给人，之后再吐字不覆盖也不重复发。', len(clean))
 
 
 def _fact_start(facts, pid):
@@ -497,31 +594,18 @@ def box_rec(pid, recs, facts=None):
         miss = next((r for r in recs if r.get("_need_missing")), None)   # 转交没写 --need 而成员名下有根：记下该归属给谁，这一轮收尾时退回重写
         if miss: br.note_need_missing(box_key, miss["_need_missing"], (owner_text or "").strip(), miss.get("of"))
         return False, e
-    while True:
-        with br.BOX_LOCK:
-            b = br.BOXES.get(tok)
-            if not b: return False, T('这一轮已经收尾了，没收下。')
-            new = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
-            if not new: return True, T('这几条已经收下过了，不再收一遍。')
-            f = br._box_file(b["idem"])
-            prev_blocks, prev_quiet = list(b["blocks"]), bool(b.get("quiet"))
-            data = {"key": b["key"], "blocks": prev_blocks + new, "quiet": prev_quiet}
-        if f:
-            try: os.makedirs(br.BOX_DIR, exist_ok=True); br.save(f, data)   # 锁外写：写成了才改内存
-            except Exception as x:
-                br.log.exception("box_rec write failed")
-                return False, T('没收下：服务没能把这一批写盘（{0}），这 {1} 条一条都没收，改好重新交。', type(x).__name__, len(new))
-        with br.BOX_LOCK:
-            b = br.BOXES.get(tok)
-            if not b:
-                if f:
-                    try: os.unlink(f)
-                    except OSError as x: br.log.warning("box_rec unlink failed: %s", x)
-                return False, T('这一轮已经收尾了，没收下。')
-            if list(b["blocks"]) == prev_blocks and bool(b.get("quiet")) == prev_quiet:
-                b["blocks"].extend(new)
-                break
-    return True, T('收下了 {0} 条。这一轮你写完回复后服务执行；没办成会退回给你，那时改好重新交。回复里不要说已经办成，也不要再写成标记块。', len(new))
+    added = []
+    def mutate(b):
+        nonlocal added
+        added = [r for r in recs if r not in b["blocks"]]   # 同一轮重跑时又交了一次
+        return (list(b["blocks"]) + added, bool(b.get("quiet")), str(b.get("reply") or ""))
+    ok, why = _box_commit(tok, mutate)
+    if not ok:
+        if isinstance(why, Exception):
+            return False, T('没收下：服务没能把这一批写盘（{0}），这 {1} 条一条都没收，改好重新交。', type(why).__name__, len(recs))
+        return False, why
+    if not added: return True, T('这几条已经收下过了，不再收一遍。')
+    return True, T('收下了 {0} 条。这一轮你写完回复后服务执行；没办成会退回给你，那时改好重新交。回复里不要说已经办成，也不要再写成标记块。', len(added))
 
 
 def with_blocks(text, blocks):
@@ -1006,6 +1090,9 @@ def ident_serve(conn, probe=None):
                 except ValueError as e: out = {"err": str(e)}
         elif req.get("op") == "quiet":
             ok, msg = br.box_quiet(pid, probe)
+            out = {"ok": msg} if ok else {"err": msg}
+        elif req.get("op") == "reply":
+            ok, msg = br.box_reply(pid, str(req.get("text") or ""), probe)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "grant": out = br.grant_now(pid, me, req, probe)
         elif req.get("op") == "upgrade":
