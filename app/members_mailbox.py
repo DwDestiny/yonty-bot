@@ -294,7 +294,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
             bad = tk.check_title(goal_title, text)
             if bad: return "unusable", None, tk.title_error(bad)
         root = tk.create_need_root(m.get("repo") or "", goal_title if handoff else "", text, origin, idem, req, origin, "command" if goal_title else "legacy", initiator=initiator)
-    work_title = goal_title if handoff else ""
+    work_title = (goal_title or ((root.get("title") or "") if root else "")) if handoff else ""   # 挂到已有需求根：工作节点继承根的目标标题（--need 短名#R 时不带 --title，不继承就成了空标题节点）
     extra = {"requester": req, "chat": True, **({"idem": idem} if idem else {}), "owner_text": text, **({"initiator": initiator} if initiator else {}), **({"chat_round": 1} if kind == tk.INSTRUCTION_KIND and initiator.get("type") == "human" else {}), **({"attachments": keep} if keep else {})}   # 附件记在根下的工作节点上：需求根不进运行队列，不干活
     if root: extra["tree"] = {"parent": root["id"]}
     if not work_title: extra["untitled"] = True   # 直达建根时根下的第一轮也没有派活方标题；登记在 deliver 这一入口
