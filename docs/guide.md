@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 6.8.0 · 2026-12-21 · 维护：Yonty Bot contributors
+> 6.8.1 · 2026-12-21 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -182,6 +182,7 @@ python3 scripts/demo.py --auto --fast   # 非交互跑完四个场景，输出�
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 6.8.1（2026-12-21）按 CHANGELOG 6.8.1，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：放行经校验的仓库 Agent Skills 并强化防篡改守卫（agy 工作树放行合法 `.agents/skills`/`.agent/skills` 的 SKILL.md 与指向真实非软链技能目录的相对软链，内容与软链目标纳入 manifest 与摘要校验，跨轮/ACP 轮内篡改拦截；禁止名、`_agents`/`_agent`、松散文件、逃逸/循环软链与 `chat-ws`/零工具工作区拒收；`.git/info/exclude` 收窄为精确两项）；支持显式禁用内置 `claude`（`config.json` `"claude": false` 与配置语法错在内置特判前生效）与失败交接说明（跨智能体交接后仍失败的任务在失败事件与主人直达回报附带一行交接轨迹）；`handoff` 挂已有带标题需求根未显式给 `--title` 时自动继承根标题，`--need` 误指节点/无效编号改走主控内部重写附所属需求根编号；补齐仓库级 CI 技能与相对软链。
 - 6.8.0（2026-12-21）按 CHANGELOG 6.8.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：显式对人发话通道 `tasks.py reply` 与轮次边界治理（真人对话轮硬禁 `quiet`、显式 reply 锁定最终正文、静音轮流式卡片全程不推字、多步流式短尾不顶长文、线程局部流句柄清理）、内部机轮与任务回报轮默认静默且逐轮提示同步、双语守则/主控说明/架构文档与功能地图同步。
 - 6.7.0（2026-12-20）按 CHANGELOG 6.7.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：六大热点原生扁平拆分、全链路进程内字节码缓存（内置护栏热执行 ~301.7ms → ~4.82ms，提速 ~62.6×）、热升级软链安全顺序修复与日常打磨。
 - 6.6.0（2026-12-20）按 CHANGELOG 6.6.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：
