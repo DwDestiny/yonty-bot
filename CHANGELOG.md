@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.8.0 · 2026-12-21 · 维护：Yonty Bot contributors
+> 6.8.1 · 2026-12-21 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,17 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.8.1] - 2026-12-21
+
+这一版放行经校验的仓库 Agent Skills 并强化防篡改守卫，支持显式禁用内置 `claude` 与失败交接说明，修正 `handoff` 挂已有需求根与 `--need` 误指节点的行为，并补齐仓库级 CI 技能与相对软链。升级不用等任务跑完，没有人工步骤。
+
+### 变更
+- 放行经校验的仓库 Agent Skills 并强化防篡改守卫（PR #383，`app/agents_agy_core.py`、`app/agents_agy_cls.py`）：任务工作树（不含 `chat-ws` 和零工具工作区）现放行合法 `.agents/skills/<name>/SKILL.md` 与 `.agent/skills/<name>/SKILL.md`，以及指向工作树真实非软链技能目录的相对软链，将其内容与软链目标全部纳入 `agy-agents.json` manifest 与 `YB_AGY_CONFIG_SHA256`（跨轮及 ACP 轮内任何篡改立即拦截）；禁止名（`hooks.json`/`plugin.json`/`mcp_config.json`/`rules.json`/`skills.json`/`hooks`/`rules`/`plugins` 等）、`_agents`/`_agent`、松散文件、绝对/仓外/断链/循环软链及 `chat-ws`/零工具工作区继续严格拒收；`.git/info/exclude` 收窄为精确 `/.agents/hooks.json` 与 `/.agents/rules/yonty-bot.md`。
+- 支持显式禁用内置 `claude` 与失败交接说明（`app/agents_avail.py`、`app/tasks_run.py`、`app/texts/core_tasks.json`）：`config.json` 中 `"claude": false`（以及配置语法错）在内置特判之前生效，避免被显式禁用的内置 `claude` 在交接或默认选型时仍被选中；经历跨智能体交接后仍以失败收场的任务在失败事件与主人直达回报附带一行交接轨迹与原因说明（`done`/`question` 及未交接任务不变）。
+- `handoff` 挂已有需求根自动继承标题、`--need` 误指节点改走主控内部重写（`app/members_mailbox.py`、`app/bridge_routing.py`）：挂到已有带标题需求根且未显式给 `--title` 时自动继承根标题，避免产出空白标题卡片；`--need` 误指工作节点或无效编号改经内部重写提示附所属需求根编号，不再把“不是需求根”泄露到面向主人的回复，运行态真实失败（成员不在岗、无主负责人、群越权引私聊根）照旧对主人可见。
+- 补齐仓库级 CI 技能与相对软链（`.agents/skills/ci-yonty-bot/SKILL.md`、`.claude/skills/ci-yonty-bot`、`.agent/skills/ci-yonty-bot`、`AGENTS.md`）。
+- 升级说明：升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。
 
 ## [6.8.0] - 2026-12-21
 
