@@ -70,6 +70,39 @@ class TaskTreeTest(TD.DirectBase):
         self.assertEqual(root['need']['origin'][0]['text'], words)
         self.assertTrue(os.path.isfile(os.path.join(self.t.tdir(root['id']), 'rules-snap.json')))
 
+    def test_handoff_to_a_titled_root_inherits_its_title(self):
+        """挂到已有带标题的需求根：新起的工作节点继承根的目标标题，不再是无标题节点。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        first = self.mine()[0]; root = self.t.load(first['tree']['parent'])
+        self.assertEqual(root['title'], '登录改成手机号')
+        self.t.update(first['id'], status='running')
+        self.t.update(first['id'], status='done', finished=time.time())
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '背景')])])
+        self.say('验证码改用阿里云的')
+        nodes = self.mine()
+        self.assertEqual(len(nodes), 2, '根下没有活节点：另起一件工作节点')
+        new = nodes[-1]
+        self.assertEqual(new['tree']['parent'], root['id'])
+        self.assertEqual(new['title'], root['title'], '工作节点继承需求根的标题')
+        self.assertFalse(new.get('untitled'), '有标题的根下不再登记无标题')
+
+    def test_handoff_to_an_untitled_root_keeps_the_untitled_work_node(self):
+        """挂到已有无标题的需求根：工作节点照旧建出来，仍是无标题行为。"""
+        self.say('Max：把首页改版')
+        first = self.mine()[0]; root = self.t.load(first['tree']['parent'])
+        self.assertEqual(root['title'], '')
+        self.t.update(first['id'], status='running')
+        self.t.update(first['id'], status='done', finished=time.time())
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '背景')])])
+        self.say('第二件事')
+        nodes = self.mine()
+        self.assertEqual(len(nodes), 2)
+        new = nodes[-1]
+        self.assertEqual(new['tree']['parent'], root['id'])
+        self.assertEqual(new['title'], '')
+        self.assertTrue(new.get('untitled'))
+
     def test_handoff_without_or_bad_title_is_refused(self):
         words = '把首页的价格表重写一遍。'
         self.turns([('转了', [(['handoff', '--to', 'Max'], '背景')])])
@@ -839,6 +872,31 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual([x['text'] for x in self.t.load(root['id'])['need']['origin']], ['把登录改成手机号', '验证码改用阿里云的'])
         self.assertNotIn('记到', self.said(), '主控转交的回复不多这一行（#213 的场景回放钉着主人收到的那句）')
 
+    def test_bad_need_ref_only_goes_to_the_controller_retry_prompt(self):
+        """--need 传成工作节点编号：退回提示里说“不是需求根”并指出所属需求根；第二轮改对后，主人收到的回复里不残留上一轮的报错。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        node = self.mine()[0]; root = self._root_of(node)
+        self.t.update(node['id'], status='running')
+        self.t.update(node['id'], status='done', finished=time.time())
+        self.e.sent.clear()
+        k = len(self.e.streams)
+        self.turns([('我想先挂到那件活上', [(['handoff', '--to', 'Max', '--need', self.t.ref(node)], '')]),
+                    ('换到这棵根上', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '')])])
+        self.say('验证码改用阿里云的')
+        prompts = [s['prompt'] for s in self.e.streams[k:]]
+        self.assertEqual(len(prompts), 2, '第一轮被拒，重写一轮办成')
+        retry = [x for x in prompts if '不是需求根' in x]
+        self.assertEqual(len(retry), 1, '退回提示里说了“不是需求根”')
+        self.assertIn(self.t.ref(root), retry[0], '内部回执顺带指出它所属的需求根')
+        said = self.said()
+        self.assertIn('换到这棵根上', said)
+        self.assertNotIn('不是需求根', said); self.assertNotIn('没成', said)
+        new = [x for x in self.mine() if x['id'] != node['id']]
+        self.assertEqual(len(new), 1, '改对后用起的这件工作节点')
+        self.assertEqual(new[0]['title'], root['title'], '新节点继承需求根标题')
+        self.assertFalse(new[0].get('untitled'), '有标题的根下不再登记无标题')
+
     def test_controller_handoff_receipt_names_the_member_without_the_root(self):
         """约定 4.5 第 18 句（主幕僚裁定，MR3 作者第一轮后 2）：待归属的话经主控 handoff --need 办成以后，主人回复末尾多一行“已交给 Max”，不带“记到 短名#R oN”。"""
         self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
@@ -850,6 +908,37 @@ class TaskTreeMR3Test(TD.DirectBase):
         lines = [x for x in self.said().splitlines() if x.strip()]
         self.assertEqual(lines[-1], '已交给 Max', lines)
         self.assertIn('我理解你是要验证码改用阿里云', lines)
+
+    def test_real_handoff_failures_stay_visible_to_the_owner(self):
+        """运行态的真实失败照旧对主人可见：成员不在岗、项目没有主负责人。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        node = self.mine()[0]; root = self._root_of(node)
+        self.t.update(node['id'], status='running')
+        self.t.update(node['id'], status='done', finished=time.time())   # 先收掉它的任务，成员才能退场
+        self.member('Sub')
+        ok, msg = self.M.command(self.me, 'project', {'do': 'set', 'project': 'proj', 'member': 'Sub'}, self.ctx); self.assertTrue(ok, msg)
+        ok, msg = self.M.command(self.me, 'member', {'do': 'retire', 'name': 'Max', 'why': '测试'}, self.ctx); self.assertTrue(ok, msg)
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '背景')])])
+        self.say('验证码改用阿里云的')
+        self.assertIn('没有在岗的成员叫 Max', self.said(), '成员不在岗：原因给主人看，不吞掉')
+
+    def test_handoff_to_a_member_without_a_lead_stays_visible(self):
+        """项目没有主负责人：转交失败照旧对主人可见。"""
+        self.M.psave(self.me, {})   # 项目没有主负责人了
+        self.assertIsNone(self.M.lead_of(self.me, 'proj'))
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        self.assertIn('主负责人', self.said(), self.said())
+
+    def test_group_handoff_cannot_reach_a_private_root(self):
+        """群聊里按编号引用私聊发起的任务：照旧拒，并对主人说清是私聊起源，不只悄悄退回。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        node = self.mine()[0]; root = self._root_of(node); self.t.update(node['id'], status='running')
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '背景')])])
+        self.say('验证码改用阿里云的', chat='oc_g', chat_type='group')
+        self.assertIn(self.t.tr('task.private_origin_group'), self.said(), self.said())
 
     def test_controller_reply_claiming_a_handoff_that_never_happened_is_bounced(self):
         """约定 2.8 硬的第 1 条（主幕僚裁定，MR3 合入盲验收后 6）：主控回复说“已经交给 Max 了”，这一轮却没交：回复不发，带着回执重写；真办成的那条才发。"""

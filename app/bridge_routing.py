@@ -696,6 +696,16 @@ def handover(ev, result, errs=None):
             if need_ref and need_ref != "new" and is_group:
                 denied = br.group_ref_denied(need_ref, ev, seen_g, all_ts, gby)
                 if denied: bad.append(T('转交 {0} 没成：{1}', what, denied)); continue
+            if need_ref and need_ref != "new" and not just_asking:   # --need 引用写错是命令写法问题：只进主控的重写提示，不写进给主人的回复
+                need_root, need_why = tasks.need_root_ref(need_ref, m.get("repo") or "", pool=need_pool)
+                if not need_root:
+                    if tasks.tr("tree.need.not_root", ref="") in need_why:
+                        pool0 = seen_g if is_group else all_ts
+                        hit, _ = tasks.resolve(need_ref, pool0)
+                        r0 = tasks.root_task(hit, pool0, gby) if hit else None
+                        if r0 and r0.get("status") != "closed" and (r0.get("repo") or "") == (m.get("repo") or "") and any(x.get("id") == r0.get("id") for x in pool0):
+                            need_why += T('（{0}）', tasks.tr('tree.progress.in_tree') + tasks.ref(r0))
+                    refuse(T('转交 {0} 没成：{1}', what, need_why)); continue
             meta = {}
             try: st, t2, msg = tasks.members.deliver(tk, name, text, info, idem=f"hand-{named[0][0] if named else mid}-{name}", meta=meta, need="" if just_asking else need_ref, goal_title=goal_title, handoff=True, need_pool=need_pool)
             except Exception as e: br.log.exception("handoff deliver failed"); bad.append(br.internal_error(ev, "handoff")); continue
