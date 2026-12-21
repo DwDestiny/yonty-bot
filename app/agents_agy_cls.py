@@ -246,23 +246,39 @@ def agy_hook_log(self, tk, t): return os.path.join(tk.tdir(t["id"]), "agy-hooks.
 
 def agy__manifest(self, tk, t): return os.path.join(tk.tdir(t["id"]), "agy-agents.json")
 
-def agy__files(self, tk, wt):
-    """工作树里 agy 会认的配置目录下的全部文件 {相对路径: sha256}；有软链接返回 None。"""
-    return ag._agy_config_hashes(wt)
+def agy__files(self, tk, wt, allow=True):
+    """工作树里 agy 会认的配置目录下的全部文件 {相对路径: sha256 或 symlink:目标}；有不合规软链接返回 None。
+    allow=True（任务工作树、ACP 复核）时收经严格校验的仓库技能；chat-ws、零工具单轮传 False，只认服务自己写的那两份。"""
+    return ag._agy_config_hashes(wt, allow)
 
-def agy__foreign(self, ws, inst_root=""):
+def agy__foreign(self, ws, inst_root="", allow_skills=True):
     """工作区上级到仓库根或实例根的外来 agy 配置；共用 agy_foreign_above，权限应答前也按同一口径现场复查。"""
-    return ag.agy_foreign_above(ws, inst_root)
+    return ag.agy_foreign_above(ws, inst_root, allow_skills)
 
-def agy__write_ws(self, tk, ws, rules_file, manifest):
-    """工作区里已有的 agy 配置必须正好是服务上一轮写的，上级目录里也不能有别人的，否则不开工（返回原因）。然后重写钩子和守则。"""
-    now = self._files(tk, ws)
+def agy__write_ws(self, tk, ws, rules_file, manifest, allow_skills=False):
+    """工作区里已有的 agy 配置必须正好是服务上一轮写的，上级目录里也不能有别人的，否则不开工（返回原因）。然后重写钩子和守则。
+    allow_skills=True 只给任务工作树（agy_prepare）：首轮除了服务文件，还允许仓库自带的 .agents/skills、.agent/skills
+    （含指向 skills 内部的仓内相对软链）；chat-ws 和零工具单轮传 False，只要出现服务文件以外的东西就不开工。
+    续跑轮不管 allow_skills 都要和上一轮的清单一模一样：首轮和次轮之间偷偷塞文件或改内容也拒。"""
+    now = self._files(tk, ws, allow_skills)
     try:
         with open(manifest) as f: mine = json.load(f)
     except (OSError, ValueError): mine = {}
     if now is None: return T('工作区里 agy 的配置目录有软链接')
-    if now and now != mine: return T('工作区里有不是服务写的 agy 配置（') + T('、').join(sorted(set(now) - set(mine)) or sorted(now))[:120] + "）"
-    up, up_err = self._foreign(ws, getattr(tk, "ROOT", ""))
+    if now:
+        if mine:
+            if now != mine:
+                # 工作树重建（仅剩与上次完全一致的合法仓库技能，服务写的两份文件均不在）允许重写服务文件；
+                # 其余任何增删改（只删一份服务文件、改钩子、改/加技能、加 _agents）一律拒收，且报错名单不为空。
+                own = (os.path.join(".agents", "hooks.json"), os.path.join(".agents", "rules", "yonty-bot.md"))
+                mine_skills = {k: v for k, v in mine.items() if k not in own}
+                if not (allow_skills and now == mine_skills and not ag._agy_bad_skill_entries(ws, now)):
+                    diff = sorted(set(now) - set(mine)) or sorted(set(mine) - set(now)) or sorted(now)
+                    return T('工作区里有不是服务写的 agy 配置（') + T('、').join(diff)[:120] + "）"
+        else:
+            bad = ag._agy_bad_skill_entries(ws, now) if allow_skills else sorted(now)
+            if bad: return T('工作区里有不是服务写的 agy 配置（') + T('、').join(bad)[:120] + "）"
+    up, up_err = self._foreign(ws, getattr(tk, "ROOT", ""), allow_skills)
     if up_err: return ag.tr("agents.git_error.agy_write", getattr(tk, "LANG", "zh"), error=up_err)
     if up: return T('上级目录里有别的 agy 配置（{0}），agy 会一并加载', up)
     try:
@@ -289,15 +305,16 @@ def agy__write_ws(self, tk, ws, rules_file, manifest):
     tk.fsio.write(os.path.join(a, "hooks.json"), json.dumps({"yb-guard-" + os.urandom(8).hex(): {"PreToolUse": [hook]}}))
     tk.fsio.write(os.path.join(a, "rules", "yonty-bot.md"), ag.AGY_RULES_HEAD + rules)   # 官方的工作区规则；不写 always_on 不加载（实测）
     os.makedirs(os.path.dirname(manifest), exist_ok=True)
-    files = self._files(tk, ws)
+    files = self._files(tk, ws, allow_skills)
     tk.fsio.write(manifest, json.dumps(files))
     self.config_digest = ag._agy_config_digest(files)
     return ""
 
 def agy_prepare(self, tk, t):
-    """开工前：查、写工作树里的 agy 配置（_write_ws），再把 .agents/ 加进 .git/info/exclude，不提交。"""
+    """开工前：查、写工作树里的 agy 配置（_write_ws，允许仓库自带技能），再把服务自己写的两份文件加进 .git/info/exclude，不提交。
+    只屏蔽这两行，不屏蔽整棵 .agents/：带已跟踪 .agents/skills/ 的仓库照样干净，误建的未跟踪文件也不会被隐藏。"""
     wt = t["worktree"]
-    why = self._write_ws(tk, wt, tk.rules_for_task(t), self._manifest(tk, t))
+    why = self._write_ws(tk, wt, tk.rules_for_task(t), self._manifest(tk, t), allow_skills=True)
     if why: return why
     ex = tk.git(wt, "rev-parse", "--git-path", "info/exclude").stdout.strip()
     if not ex: return T('工作树不是 git 仓库')
@@ -305,9 +322,14 @@ def agy_prepare(self, tk, t):
     try:
         with open(ex, encoding="utf-8") as f: old = f.read()
     except OSError: old = ""
-    if ".agents/" not in old.split("\n"):
-        os.makedirs(os.path.dirname(ex), exist_ok=True); tk.fsio.write(ex, old + ("" if not old or old.endswith("\n") else "\n") + ".agents/\n")
-    files = self._files(tk, wt)
+    lines = old.split("\n")
+    keep = [x for x in lines if x != ".agents/"]   # 旧版本屏蔽的是整棵 .agents/：换成下面两条精确的
+    add = [w for w in ("/.agents/hooks.json", "/.agents/rules/yonty-bot.md") if w not in keep]
+    if add or keep != lines:
+        body = "\n".join(keep).rstrip("\n")
+        os.makedirs(os.path.dirname(ex), exist_ok=True)
+        tk.fsio.write(ex, (body + "\n" if body else "") + "".join(w + "\n" for w in add))
+    files = self._files(tk, wt, True)
     tk.fsio.write(self._manifest(tk, t), json.dumps(files))
     self.config_digest = ag._agy_config_digest(files)
     return ""

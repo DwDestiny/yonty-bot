@@ -8,8 +8,8 @@ Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
-__all__ = ('_agy_config_hashes', '_agy_config_digest', '_wfpath', '_cut_heredocs', '_agy_bash_refs_config', '_git_marker', 'repo_root', '_instance_root_from_env', '_agy_scan_to_boundary', 'agy_foreign_above', 'foreign_above', '_same_json_value', '_merge_aliases', '_agy_keymap', '_agy_backmap', '_hook_target_text', '_agy_fingerprint', '_write_agy_hook_log', 'agy_tiered', 'agy_model_ok', '_acp_cap', '_acp_options', '_agy_acp_ids', '_agy_acp_mode_id', '_agy_acp_tool', '_agy_workspace_read_path')
-__const__ = ('AGY_TOOLS', 'AGY_KEYS', 'AGY_PATH', 'AGY_PATH_KEYS', 'AGY_FILE_TOOLS', 'AGY_DOTDIRS', 'FOREIGN_DIRS', 'HOOK_LOG_TARGET_MAX', '_WFPATH', 'AGY_TIERS', 'AGY_RULES_HEAD', 'AGY_RULES_MAX')
+__all__ = ('_agy_config_hashes', '_agy_config_digest', '_agy_sha', '_agy_skill_scope', '_agy_skill_file_ok', '_agy_skill_link', '_agy_collect_dir', '_agy_is_allowed_skill_entry', '_agy_bad_skill_entries', '_agy_dotdir_is_repo_skills', '_wfpath', '_cut_heredocs', '_agy_bash_refs_config', '_git_marker', 'repo_root', '_instance_root_from_env', '_agy_scan_to_boundary', 'agy_foreign_above', 'foreign_above', '_same_json_value', '_merge_aliases', '_agy_keymap', '_agy_backmap', '_hook_target_text', '_agy_fingerprint', '_write_agy_hook_log', 'agy_tiered', 'agy_model_ok', '_acp_cap', '_acp_options', '_agy_acp_ids', '_agy_acp_mode_id', '_agy_acp_tool', '_agy_workspace_read_path')
+__const__ = ('AGY_TOOLS', 'AGY_KEYS', 'AGY_PATH', 'AGY_PATH_KEYS', 'AGY_FILE_TOOLS', 'AGY_DOTDIRS', 'AGY_SKILL_DIRS', 'AGY_FORBIDDEN_SKILL_NAMES', 'FOREIGN_DIRS', 'HOOK_LOG_TARGET_MAX', '_WFPATH', 'AGY_TIERS', 'AGY_RULES_HEAD', 'AGY_RULES_MAX')
 
 AGY_TOOLS = ag.permcaps.native_tool_map("agy")
 
@@ -27,19 +27,134 @@ FOREIGN_DIRS = AGY_DOTDIRS + (".devin",)   # agy、Devin 会一并加载的上�
 
 HOOK_LOG_TARGET_MAX = 500
 
-def _agy_config_hashes(ws):
-    """工作区里 agy 会认的配置目录下全部文件的 {相对路径: sha256}；任何一级是软链接返回 None。"""
-    got = {}
+AGY_SKILL_DIRS = (".agents", ".agent")   # 仓库自带 Agent Skills 只认这两个目录名下的 skills/；_agents、_agent 下无论什么文件一律不收
+# 技能目录里任何一段路径命中这些名字就整条拒收（大小写无关）：agy 会当钩子、守则、插件、MCP 或清单加载的东西
+AGY_FORBIDDEN_SKILL_NAMES = frozenset(("hooks.json", "plugin.json", "plugins.json", "mcp_config.json", "mcp.json", "rules.json", "skills.json",
+                                      "config.json", "settings.json", "gemini-extension.json", ".antigravity-plugin", ".gemini-plugin", ".claude-plugin",
+                                      "hooks", "rules", "plugins"))
+
+def _agy_sha(path):
+    """一个普通文件的内容指纹。"""
+    with open(path, "rb") as h: return hashlib.sha256(h.read()).hexdigest()
+
+def _agy_skill_scope(parts):
+    """这条路径在不在仓库技能的范围里：.agents/skills 或 .agent/skills 本身及其下级。"""
+    return len(parts) >= 2 and parts[0] in ag.AGY_SKILL_DIRS and parts[1] == "skills"
+
+def _agy_skill_file_ok(ws, parts):
+    """普通文件是不是放行的仓库技能：在 skills/<技能名>/ 之下，路径段没有危险清单名，那个技能目录里有 SKILL.md 普通文件。
+    散落在 skills 根下的松散文件、没有 SKILL.md 的孤立目录都不算。"""
+    if len(parts) < 4 or not ag._agy_skill_scope(parts): return False
+    if any(str(p).casefold() in ag.AGY_FORBIDDEN_SKILL_NAMES for p in parts[2:]): return False
+    return os.path.isfile(os.path.join(ws, parts[0], "skills", parts[2], "SKILL.md"))
+
+def _agy_skill_link(ws, fp, parts):
+    """一条软链能不能放行：必须是仓内相对链（不以 /、NUL、~ 开头），目标存在、指回 skills 之内、不是循环。
+    skills 目录本身（.agent/skills -> ../.agents/skills）只许指到 .agents/skills 或 .agent/skills；下级的链必须严格在其内。
+    合法返回目标的真实路径，否则空串（绝对链、逃出 skills、断链、环一律不放）。"""
+    if not os.path.islink(fp): return ""
+    raw = os.readlink(fp)
+    if not raw or raw[0] in ("/", "\x00", "~"): return ""
+    ws = os.path.realpath(ws)
+    target = os.path.realpath(fp)
+    if not os.path.exists(target): return ""   # 断链、自己指自己的环
+    roots = [os.path.join(ws, d, "skills") for d in ag.AGY_SKILL_DIRS
+             if not os.path.islink(os.path.join(ws, d))
+             and not os.path.islink(os.path.join(ws, d, "skills"))
+             and os.path.isdir(os.path.join(ws, d, "skills"))]
+    if len(parts) == 2: return target if target in roots else ""
+    return target if any(ag._under(target, r) and target != r for r in roots) else ""
+
+def _agy_collect_dir(ws, path, parts, allow_skills, got, state):
+    """递归收一个真实目录下的条目，不跟随没校验的软链。返回 False：有不合规的软链、特殊文件或软链环。
+    普通文件（包括危险清单和松散文件）照收进 got，合不合规由 _agy_is_allowed_skill_entry 判；
+    allow_skills=False 时任何软链都拒收（与原行为一致），True 时只收经 _agy_skill_link 校验的软链，目标下的文件按真实路径一并哈希。
+    state 记着这条链上正在走的目录（防环）和已经走完的目录（软链指回已收过的目录不重复收）。"""
+    st = os.stat(path)
+    key = (st.st_dev, st.st_ino)
+    if key in state["active"]: return False
+    if key in state["done"]: return True
+    state["active"].add(key)
+    names = sorted(os.listdir(path))
+    ok = True
+    for n in names:
+        f = os.path.join(path, n); p = parts + (n,)
+        if os.path.islink(f):
+            if not allow_skills or not ag._agy_skill_scope(p): ok = False; break
+            target = ag._agy_skill_link(ws, f, p)
+            if not target: ok = False; break
+            got[os.path.relpath(f, ws)] = "symlink:" + os.readlink(f)
+            rp = tuple(os.path.relpath(target, ws).split(os.sep))
+            if os.path.isdir(target):
+                if not ag._agy_collect_dir(ws, target, rp, allow_skills, got, state): ok = False; break
+            elif os.path.isfile(target):
+                if not ag._agy_skill_file_ok(ws, rp): ok = False; break
+                got[os.path.relpath(target, ws)] = ag._agy_sha(target)
+            else: ok = False; break
+        elif os.path.isdir(f):
+            if not ag._agy_collect_dir(ws, f, p, allow_skills, got, state): ok = False; break
+        elif os.path.isfile(f):
+            got[os.path.relpath(f, ws)] = ag._agy_sha(f)
+        else: ok = False; break   # fifo、设备、套接字
+    state["active"].discard(key); state["done"].add(key)
+    return ok
+
+def _agy_config_hashes(ws, allow_skills=True):
+    """工作区里 agy 会认的配置目录下全部文件的 {相对路径: sha256 或 "symlink:目标"}；任何一级是不合规的软链接返回 None。
+    allow_skills=True 是缺省：ACP 权限复核（agents_agy_acp）每次答权限前用同一个函数重算指纹，必须和首轮写出的一致，所以它能收任务工作树里
+    经严格校验的仓库技能（.agents/skills、.agent/skills 及指向其内部的仓内相对软链）。chat-ws 与零工具单轮在 _write_ws 里显式传 False：
+    只认服务自己写的那两份文件，任何外来 skills/ 或软链都不放行。上级目录扫描（_agy_scan_to_boundary）另按 allow_skills 分开。
+    普通文件一律收进表里，合不合规由 _agy_is_allowed_skill_entry 判。"""
+    got, ws = {}, os.path.realpath(ws)
+    state = {"active": set(), "done": set()}
     for d in ag.AGY_DOTDIRS:
         p = os.path.join(ws, d)
         if os.path.islink(p): return None
-        for root, dirs, files in os.walk(p):
-            for n in dirs + files:
-                if os.path.islink(os.path.join(root, n)): return None
-            for n in files:
-                f = os.path.join(root, n)
-                with open(f, "rb") as h: got[os.path.relpath(f, ws)] = hashlib.sha256(h.read()).hexdigest()
+        if not os.path.lexists(p): continue
+        if not os.path.isdir(p): return None
+        if not ag._agy_collect_dir(ws, p, (d,), allow_skills, got, state): return None
     return got
+
+def _agy_is_allowed_skill_entry(ws, rel, val):
+    """哈希表里这一条是不是合法的仓库技能：落在 skills/<技能名>/ 之下、路径段没有危险清单名、技能目录里有 SKILL.md；
+    skills 目录本身的软链条目另按 _agy_skill_link 判；软链条目都按现在的软链重核一遍，被改过指向的不算。"""
+    ws = os.path.realpath(ws)
+    parts = tuple(str(rel).replace(os.sep, "/").split("/"))
+    if not str(val).startswith("symlink:") and len(parts) < 4: return False
+    if not ag._agy_skill_scope(parts): return False
+    if len(parts) == 2: return str(val).startswith("symlink:") and bool(ag._agy_skill_link(ws, os.path.join(ws, *parts), parts))
+    if any(str(p).casefold() in ag.AGY_FORBIDDEN_SKILL_NAMES for p in parts[2:]): return False
+    if not os.path.isfile(os.path.join(ws, parts[0], "skills", parts[2], "SKILL.md")): return False
+    if str(val).startswith("symlink:"): return bool(ag._agy_skill_link(ws, os.path.join(ws, *parts), parts))
+    return True
+
+def _agy_bad_skill_entries(ws, files, dots=None):
+    """首轮放行仓库技能前逐条核对：每条都得是合法技能文件或合法软链；skills 根下不许松散文件，每个技能目录都要有 SKILL.md
+    （空目录也算不合格）。返回不合格的相对路径（空列表就是全合规）。"""
+    ws = os.path.realpath(ws)
+    dots = ag.AGY_SKILL_DIRS if dots is None else dots
+    bad = sorted(r for r, v in (files or {}).items() if not ag._agy_is_allowed_skill_entry(ws, r, v))
+    if bad: return bad
+    for d in dots:
+        root = os.path.join(ws, d, "skills")
+        if not os.path.lexists(root): continue
+        if not os.path.isdir(root):
+            bad.append(os.path.join(d, "skills"))
+            continue
+        names = sorted(os.listdir(root))
+        for n in names:
+            p = os.path.join(root, n)
+            if not os.path.isfile(os.path.join(p, "SKILL.md")): bad.append(os.path.relpath(p, ws))
+    return bad
+
+def _agy_dotdir_is_repo_skills(top, name):
+    """上级目录里的一个 agy 配置目录是不是只装着合法的仓库技能（同一套校验）：空目录、有钩子/守则/插件/清单/_agents
+    或不合规软链都不算，照旧当外来配置。"""
+    got, top = {}, os.path.realpath(top)
+    p = os.path.join(top, name)
+    if os.path.islink(p) or not os.path.isdir(p): return False
+    if not ag._agy_collect_dir(top, p, (name,), True, got, {"active": set(), "done": set()}): return False
+    return bool(got) and not ag._agy_bad_skill_entries(top, got, (name,))
 
 def _agy_config_digest(files):
     """一份配置文件哈希表的稳定指纹：路径和内容差一个字节都不同。"""
@@ -106,26 +221,32 @@ def _instance_root_from_env():
     if not cfg: return ""
     return os.path.realpath(os.path.dirname(os.path.realpath(os.path.expanduser(cfg))))
 
-def _agy_scan_to_boundary(ws, boundary):
-    """扫 ws 的上级到 boundary（含 boundary）里的 agy 配置目录。ws 自己的配置由开工前核对，不在这里算外来。"""
+def _agy_scan_to_boundary(ws, boundary, allow_skills=False):
+    """扫 ws 的上级到 boundary（含 boundary）里的 agy 配置目录。ws 自己的配置由开工前核对，不在这里算外来。
+    allow_skills=True（任务工作树在 git 仓库里）时，只装着合法仓库技能的 .agents/.agent 不算外来配置；
+    有 _agents/_agent、钩子、守则、插件、清单或不安全软链的照旧返回命中的路径。"""
     d = os.path.dirname(ws)
     while ag._under(d, boundary):
         for n in ag.AGY_DOTDIRS:
-            if os.path.lexists(os.path.join(d, n)): return os.path.join(d, n)
+            p = os.path.join(d, n)
+            if not os.path.lexists(p): continue
+            if allow_skills and n in ag.AGY_SKILL_DIRS and ag._agy_dotdir_is_repo_skills(d, n): continue
+            return p
         if d == boundary: break
         up = os.path.dirname(d)
         if up == d: break
         d = up
     return ""
 
-def agy_foreign_above(ws, inst_root=""):
+def agy_foreign_above(ws, inst_root="", allow_skills=True):
     """ws 上级的别人的 agy 配置目录：(命中的路径, git 错误)。agy 会一并加载这些配置。
-    在 git 仓库里查到仓库根；不在仓库里只查到实例根（含实例根），不再往上碰主人自己的全局配置。实例根由服务给，
-    外壳里没有时从初始环境 FCB_CONFIG 推；既不归仓库也不归实例的临时目录不在这里扫（零工具单轮另有 foreign_above 查到根）。"""
+    在 git 仓库里查到仓库根：那里只有合法仓库技能的 .agents/.agent 不算外来（单仓子目录的工作区不误判）。
+    不在仓库里只查到实例根（含实例根），不再往上碰主人自己的全局配置；这一支和 zero-tool 的 foreign_above 都不放行任何上级技能目录。
+    实例根由服务给，外壳里没有时从初始环境 FCB_CONFIG 推；既不归仓库也不归实例的临时目录不在这里扫。"""
     ws = os.path.realpath(ws)
     top, err = ag.repo_root(ws)
     if err: return "", err
-    if top: return ag._agy_scan_to_boundary(ws, top), ""
+    if top: return ag._agy_scan_to_boundary(ws, top, allow_skills), ""
     inst = os.path.realpath(inst_root) if inst_root else ag._instance_root_from_env()
     if not inst or not ag._under(ws, inst): return "", ""
     return ag._agy_scan_to_boundary(ws, inst), ""
