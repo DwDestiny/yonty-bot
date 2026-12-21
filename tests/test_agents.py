@@ -698,6 +698,90 @@ class AgyTest(unittest.TestCase):
         (wt / '.agents' / 'hooks.json').unlink(); (wt / '_agents').mkdir(); (wt / '_agents' / 'hooks.json').write_text('{}')
         self.assertIn('不是服务写的', ag.prepare(tk, t), '别的写法的配置目录也看')
 
+    def test_prepare_rewrites_after_worktree_rebuild(self):
+        """工作树重建（删掉服务写的两份文件但保留完全一致的仓库技能）后 ag.prepare 能重写通过；
+        只删一份服务文件、或改动技能文件时照旧拒收且括号内有具体文件名。"""
+        # 正例：重建后重写
+        t = self.go(); ag = self.t.agent_of(dict(t, agent='agy')); tk = self.t._me(); wt = Path(t['worktree'])
+        sk = wt / '.agents' / 'skills' / 'ci-demo'; (sk / 'features').mkdir(parents=True, exist_ok=True)
+        (sk / 'SKILL.md').write_text('# demo\n'); (sk / 'features' / 'a.md').write_text('a')
+        (wt / '.agent' / 'skills').mkdir(parents=True, exist_ok=True)
+        os.symlink('../../.agents/skills/ci-demo', wt / '.agent' / 'skills' / 'ci-demo')
+        tk.fsio.write(Path(tk.tdir(t['id'])) / 'agy-agents.json', json.dumps(ag._files(tk, wt, True)))
+        (wt / '.agents' / 'hooks.json').unlink()
+        (wt / '.agents' / 'rules' / 'yonty-bot.md').unlink()
+        self.assertEqual(ag.prepare(tk, t), '', '重建后重写通过')
+        # 负例 1：只删 hooks.json，留 yonty-bot.md
+        t2 = self.go(); ag2 = self.t.agent_of(dict(t2, agent='agy')); tk2 = self.t._me(); wt2 = Path(t2['worktree'])
+        sk2 = wt2 / '.agents' / 'skills' / 'ci-demo'; (sk2 / 'features').mkdir(parents=True, exist_ok=True)
+        (sk2 / 'SKILL.md').write_text('# demo\n'); (sk2 / 'features' / 'a.md').write_text('a')
+        (wt2 / '.agent' / 'skills').mkdir(parents=True, exist_ok=True)
+        os.symlink('../../.agents/skills/ci-demo', wt2 / '.agent' / 'skills' / 'ci-demo')
+        tk2.fsio.write(Path(tk2.tdir(t2['id'])) / 'agy-agents.json', json.dumps(ag2._files(tk2, wt2, True)))
+        (wt2 / '.agents' / 'hooks.json').unlink()
+        why = ag2.prepare(tk2, t2)
+        self.assertIn('不是服务写的', why)
+        self.assertIn('hooks.json', why, '括号内要有具体文件名')
+        # 负例 2：改动技能文件
+        t3 = self.go(); ag3 = self.t.agent_of(dict(t3, agent='agy')); tk3 = self.t._me(); wt3 = Path(t3['worktree'])
+        sk3 = wt3 / '.agents' / 'skills' / 'ci-demo'; (sk3 / 'features').mkdir(parents=True, exist_ok=True)
+        (sk3 / 'SKILL.md').write_text('# demo\n'); (sk3 / 'features' / 'a.md').write_text('a')
+        (wt3 / '.agent' / 'skills').mkdir(parents=True, exist_ok=True)
+        os.symlink('../../.agents/skills/ci-demo', wt3 / '.agent' / 'skills' / 'ci-demo')
+        tk3.fsio.write(Path(tk3.tdir(t3['id'])) / 'agy-agents.json', json.dumps(ag3._files(tk3, wt3, True)))
+        (wt3 / '.agents' / 'skills' / 'ci-demo' / 'SKILL.md').write_text('# changed\n')
+        why3 = ag3.prepare(tk3, t3)
+        self.assertIn('不是服务写的', why3)
+        self.assertNotEqual(why3.split('（')[-1].rstrip('）').strip(), '', '括号内不能为空')
+
+    def test_prepare_allows_repo_skills_and_pins_them_by_fingerprint(self):
+        """仓库自带的 .agents/skills/<名>/SKILL.md 与 .agent/skills/<名> -> ../../.agents/skills/<名> 相对软链在任务工作树里放行，
+        且首轮写下的指纹把技能文件与软链指向都锁住：之后改内容、改指向、加文件都是“不是服务写的”。"""
+        t = self.go(); ag = self.t.agent_of(dict(t, agent='agy')); tk = self.t._me(); wt = Path(t['worktree'])
+        sk = wt / '.agents' / 'skills' / 'ci-demo'; (sk / 'features').mkdir(parents=True, exist_ok=True)
+        (sk / 'SKILL.md').write_text('# demo\n'); (sk / 'features' / 'a.md').write_text('a')
+        (wt / '.agent' / 'skills').mkdir(parents=True, exist_ok=True)
+        os.symlink('../../.agents/skills/ci-demo', wt / '.agent' / 'skills' / 'ci-demo')
+        # 首轮已写下的服务文件清单补上仓库技能，模拟技能随仓库进来
+        tk.fsio.write(Path(tk.tdir(t['id'])) / 'agy-agents.json', json.dumps(ag._files(tk, wt, True)))
+        self.assertEqual(ag.prepare(tk, t), '', '仓库自带的技能与仓内相对软链放行')
+        files = json.loads((Path(tk.tdir(t['id'])) / 'agy-agents.json').read_text())
+        self.assertEqual(files['.agent/skills/ci-demo'], 'symlink:../../.agents/skills/ci-demo')
+        self.assertIn('.agents/skills/ci-demo/SKILL.md', files)
+        self.assertEqual(ag.config_digest, self.t.agents._agy_config_digest(files))
+        self.assertEqual(ag.prepare(tk, t), '', '同一份再跑一轮照常')
+        (wt / '.agents' / 'skills' / 'ci-demo' / 'SKILL.md').write_text('# demo changed\n')
+        self.assertIn('不是服务写的', ag.prepare(tk, t), '技能内容被改：指纹对不上')
+        (wt / '.agents' / 'skills' / 'ci-demo' / 'SKILL.md').write_text('# demo\n')
+        os.makedirs(wt / '.agents' / 'skills' / 'other'); (wt / '.agents' / 'skills' / 'other' / 'SKILL.md').write_text('# other\n')
+        (wt / '.agent' / 'skills' / 'ci-demo').unlink(); os.symlink('../../.agents/skills/other', wt / '.agent' / 'skills' / 'ci-demo')
+        self.assertIn('不是服务写的', ag.prepare(tk, t), '软链改了指向：指纹对不上')
+
+    def test_prepare_refuses_unsafe_skill_shapes(self):
+        """技能目录里夹带危险清单、松散文件、没有 SKILL.md 的孤立目录、以及各种软链攻击一律拒收（只放行严格校验过的仓库技能）。"""
+        cases = {
+            'danger-list': lambda wt: (os.makedirs(wt / '.agents' / 'skills' / 'demo'), (wt / '.agents' / 'skills' / 'demo' / 'hooks.json').write_text('{}'), (wt / '.agents' / 'skills' / 'demo' / 'SKILL.md').write_text('x')),
+            'nested-rules': lambda wt: (os.makedirs(wt / '.agents' / 'skills' / 'demo' / 'Rules'), (wt / '.agents' / 'skills' / 'demo' / 'Rules' / 'r.md').write_text('x'), (wt / '.agents' / 'skills' / 'demo' / 'SKILL.md').write_text('x')),
+            'loose-file': lambda wt: (os.makedirs(wt / '.agents' / 'skills'), (wt / '.agents' / 'skills' / 'x.md').write_text('x')),
+            'orphan-dir': lambda wt: (os.makedirs(wt / '.agents' / 'skills' / 'orphan'), (wt / '.agents' / 'skills' / 'orphan' / 'readme.txt').write_text('x')),
+            'under-underscore': lambda wt: (os.makedirs(wt / '_agents' / 'skills' / 's'), (wt / '_agents' / 'skills' / 's' / 'SKILL.md').write_text('x')),
+            'dotdir-link': lambda wt: (shutil.rmtree(wt / '.agents', ignore_errors=True), os.makedirs(wt / 'real'), os.symlink('real', wt / '.agents')),
+            'absolute-link': lambda wt: (os.makedirs(wt / '.agents' / 'skills' / 'demo'), (wt / '.agents' / 'skills' / 'demo' / 'SKILL.md').write_text('x'), os.symlink('/etc/passwd', wt / '.agents' / 'skills' / 'demo' / 'bad')),
+            'escape-link': lambda wt: (os.makedirs(wt / '.agents' / 'skills' / 'demo'), (wt / '.agents' / 'skills' / 'demo' / 'SKILL.md').write_text('x'), os.symlink('../../a.txt', wt / '.agents' / 'skills' / 'demo' / 'bad')),
+            'to-hooks': lambda wt: (os.makedirs(wt / '.agents' / 'skills' / 'demo'), (wt / '.agents' / 'skills' / 'demo' / 'SKILL.md').write_text('x'), (wt / '.agents' / 'hooks.json').write_text('{}'), os.symlink('../hooks.json', wt / '.agents' / 'skills' / 'demo' / 'bad')),
+            'broken-link': lambda wt: (os.makedirs(wt / '.agents' / 'skills' / 'demo'), (wt / '.agents' / 'skills' / 'demo' / 'SKILL.md').write_text('x'), os.symlink('../nope', wt / '.agents' / 'skills' / 'demo' / 'bad')),
+            'loop-link': lambda wt: (os.makedirs(wt / '.agents' / 'skills' / 'demo'), (wt / '.agents' / 'skills' / 'demo' / 'SKILL.md').write_text('x'), os.symlink('.', wt / '.agents' / 'skills' / 'demo' / 'loop')),
+        }
+        for label, make in cases.items():
+            with self.subTest(label):
+                t = self.go(thing='skills-' + label); wt = Path(t['worktree'])
+                self.assertEqual(t['agent'], 'agy', self.t.events(t['id']))   # 第一次开工：那时还没有技能目录
+                tk, ag = self.t._me(), self.t.agent_of(dict(t, agent='agy'))
+                make(wt)
+                why = ag.prepare(tk, t)
+                self.assertTrue('不是服务写的' in why or '有软链接' in why, (label, why))
+                self.assertNotEqual(why, '', label)
+
     def test_failed_verify_hands_over_with_summary(self):
         t = self.go('bad')
         self.assertEqual((t['status'], t['agent'], t['model'], t['agent_out']), ('done', 'claude', 'sonnet', 'switched'), self.t.events(t['id']))
