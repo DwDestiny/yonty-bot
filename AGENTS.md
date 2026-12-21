@@ -22,8 +22,8 @@
 | `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md` | 更新日志；协作指南；安全问题怎么报；行为准则 | 是 |
 | `.github/` | `workflows/ci.yml`（唯一 CI 工作流）、议题和合并请求模板 | 是 |
 | `tests/` | 行为测试，不连 IM、不调真 Claude。按功能一个文件（`test_<功能>.py`），共用基类在 `bases.py`；验收测试 `test_acc_*.py` 只看约定写，负责人不要改；静态棘轮 `test_*_ratchet.py` 登记表和基线只许减。测试干什么看文件头 | 是 |
-| `.agents/skills/` | 仓库级 skill：`verify-yonty-bot/`（验证 skill：SKILL.md、`ctl`、`features/` 功能地图）、`split-yonty-bot/`（拆活要点）。改 app/ 后照验证 skill 自证 | 是 |
-| `.claude/skills/` | 指向 `.agents/skills/` 的相对软链接，不另放内容 | 是 |
+| `.agents/skills/` | 仓库级 skill：`verify-yonty-bot/`（验证 skill：SKILL.md、`ctl`、`features/` 功能地图）、`split-yonty-bot/`（拆活要点）、`ci-yonty-bot/`（CI 预检和分片核对）。改 app/ 后照验证 skill 自证 | 是 |
+| `.claude/skills/` / `.agent/skills/` | 指向 `.agents/skills/` 的相对软链接，不另放内容 | 是 |
 | `_tmp/verify/evidence/` | 验证证据 JSON 回执：合并请求正文贴关键证据，文件不提交 | 否 |
 | `_tmp/` | 临时产物，任务结束即删 | 否 |
 | 实例目录 | 配置、守则、`prompts/`（常驻提示词，见 [docs/config.md](docs/config.md)）、聊天和任务状态。在仓库外，不进 Git | 否 |
