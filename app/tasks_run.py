@@ -608,6 +608,19 @@ def handover_note(t):
     return tk.tr("tasks.handover_event", why=t.get("agent_why") or "", old=getattr(cls, "label", prev), new=cur.label) + "\n\n"
 
 
+def handover_fail_note(t):
+    """任务经历过跨智能体交接、又以失败收尾时，给上下级两边的一句说明（不带外层括号，也不自封“服务注”：
+    成员份由 add_note 包成（服务注：...），上级份由 relay/direct_out 统一包一层）：原智能体为什么没跑完 → 自动换哪家接手。
+    只用于 failed 出口，不混进 done、question。没交接过的任务返回空串，输出与以前一字不差。"""
+    h = t.get("handover") if isinstance(t.get("handover"), dict) else {}
+    tried = list(t.get("tried_agents") or [])
+    if h and h.get("from"): old, new, why = h.get("from"), h.get("to") or (t.get("agent") or ""), h.get("why") or t.get("agent_why") or ""
+    elif len(tried) >= 2: old, new, why = tried[-2], t.get("agent") or tried[-1], t.get("agent_why") or ""
+    else: return ""
+    label = lambda n: getattr(agents.AGENTS.get(n), "label", n)
+    return tk.tr("tasks.handover_fail_event", why=why, old=label(old), new=label(new))
+
+
 def accept_note(t):
     if not t.get("accept"): return ""
     if t.get("accept_state") == "not_done": return tk.tr("tasks.accept_not_done_note", why=t.get("accept_not_done") or tk.tr("tasks.accept_no_capable"))
@@ -1313,7 +1326,8 @@ def _run(tid):
                     prompt, resume = tk.inbox_hint(unf, gate=True), True
                     continue
                 tk.update(tid, status="failed")
-                tk.event(tid, "failed", T('结论：BLOCKED（续跑 2 次后指令 {0} 还没取，按失败交回）\n\n任务最后的总结：\n{1}', T('、').join('i%d' % x['n'] for x in unf), text))
+                hf = handover_fail_note(tk.load(tid))
+                tk.event(tid, "failed", T('结论：BLOCKED（续跑 2 次后指令 {0} 还没取，按失败交回）\n\n任务最后的总结：\n{1}', T('、').join('i%d' % x['n'] for x in unf), text) + ("\n\n" + hf if hf else ""), **({"note": hf} if hf else {}))
                 return
             priv = set(tk.private_denied(t, env, final.get("permission_denials") or []))   # 隐私钩子按路径规则拦的、权限范围拦的，分开写
             # 服务注按 (成员份, 上级份) 成对登记，发事件时才拼两份：不存在"定稿后再追加"的时机，加注不可能只进一份（enfixb-acc2）。
@@ -1323,6 +1337,9 @@ def _run(tid):
             def cat_notes(idx): return "".join(x[idx] for x in notes)
             add_note(tk.denied_note(priv, set(denied) - priv))
             if cloud_note: add_note("\n\n" + cloud_note)
+            def fail_note():   # 只在失败出口附交接链：成员份包服务注，上级份由 relay/direct_out 统一包；done、question 不附
+                hf = handover_fail_note(tk.load(tid))
+                if hf: add_note(T('\n\n（服务注：{0}）', hf), "\n\n" + hf)
             rc = tk.role_check(tk.load(tid))
             if rc: add_note("\n\n" + rc)
             if (tk.load(tid) or {}).get("status") == "cancelled": return   # 跑完这一轮之前被取消了
@@ -1341,9 +1358,11 @@ def _run(tid):
                 prompt, resume = up(tid, T('验证没过、它修不了') if cur.get("verify_round") else T('它按失败交回'), cur.get("verify_out", ""), text), False
                 continue
             if verdict == "failed":   # 写了按失败交回：结束，交回主控，不占着这件事
+                fail_note()
                 tk.update(tid, status="failed", verify_round=0); tk.event(tid, "failed", text + cat_notes(0), body=text, note=cat_notes(1))
                 return
             if verdict == "missing":   # 退回过一次还是没交：不算做完，等它的任务不开工
+                fail_note()
                 tk.update(tid, status="failed", verify_round=0)
                 tk.event(tid, "failed", T('结论：BLOCKED（任务没交回结局，退回一次还是没交；服务没法判断做没做成）\n\n任务最后的回复：\n{0}{1}', text, cat_notes(0)))
                 return
@@ -1351,6 +1370,7 @@ def _run(tid):
                 tk.update(tid, status="waiting")
                 tk.event(tid, "question", text + cat_notes(0), body=text, note=cat_notes(1))
             elif final.get("is_error"):
+                fail_note()
                 tk.update(tid, status="failed"); tk.event(tid, "failed", (text or final.get("subtype", "")) + cat_notes(0), body=text or final.get("subtype", ""), note=cat_notes(1))
             else:
                 t = tk.load(tid)
@@ -1445,6 +1465,7 @@ def _run(tid):
                             if why: add_note(T('\n\n分支没拉回主仓库：{0}', why))
                             if not t.get("agent_out"): tk.update(tid, agent_out="infra")
                         tk.update(tid, status="failed", verify_round=0)
+                        fail_note()
                         tk.event(tid, "failed", T('结论：BLOCKED（验证没跑完，不是没通过，没返工）\n验证命令：{0}\n{1}\n\n任务最后的总结：\n{2}{3}', t['verify'], out, text, cat_notes(0)))
                         return
                     rnd = t.get("verify_round", 0)
@@ -1460,6 +1481,7 @@ def _run(tid):
                         continue
                     if not ok:
                         tk.update(tid, status="failed", verify_round=0)
+                        fail_note()
                         tk.event(tid, "failed", T('结论：BLOCKED（返工 {0} 次后验证仍没过{1}）\n验证命令：{2}\n输出末尾：\n{3}\n完整输出：{4}\n\n任务最后的总结：\n{5}{6}', rnd, T('，失败的还是同一批') if same else '', t['verify'], tk.cut(out, 1500, True), t.get('verify_log') or '没有', text, cat_notes(0)))
                         return
                     unf = tk.inbox_unfetched(tid, "指令")
@@ -1488,4 +1510,5 @@ def _run(tid):
     except Exception as e:
         if (tk.load(tid) or {}).get("status") == "cancelled": return
         tk.update(tid, status="failed")
-        tk.event(tid, "failed", str(e)[-500:])
+        hf = handover_fail_note(tk.load(tid))
+        tk.event(tid, "failed", str(e)[-500:] + ("\n\n" + hf if hf else ""), **({"note": hf} if hf else {}))

@@ -2210,6 +2210,57 @@ class TaskTest(unittest.TestCase):
                    + HB + 'hb("done", "做完了")\n'
                    'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 1}))\n')
 
+    def test_handover_chain_reaches_failed_event_and_owner_note(self):
+        """失败回报透出交接链：任务先试了 agy、自动换 claude 接手，claude 因账号受限报错（is_error）收尾时，
+        failed 事件的 text 和 note、以及发给主人的直达卡片都要写明原用 Antigravity、为什么没跑完、是服务自动换 Claude 接手；
+        “服务注”只包一层（note 字段不自封），中英文都查一遍。"""
+        body = ('sys.stdin.read()\n'
+                'print(json.dumps({"type": "result", "result": "Your account is on hold and can\'t use Claude Code", "is_error": True, "total_cost_usd": 0.1}))\n')
+        bindir = self.fake_bin(body)
+        def handed(kind):
+            n = self.new_task(verify='true', member='负责人', thing='成员-负责人')
+            self.t.update(n, tried_agents=['agy', 'claude'], agent_why='agy 没登录', handover={'from': 'agy', 'to': 'claude', 'why': 'agy 没登录', 'at': 1})
+            self.run_with(bindir, n)
+            return n
+        n = handed('is_error')
+        self.assertEqual(self.t.load(n)['status'], 'failed')
+        ev = self.t.events(n)[-1]
+        self.assertEqual(ev['kind'], 'failed')
+        for part in ('Antigravity', 'agy 没登录', 'Claude'):
+            self.assertIn(part, ev['text'], ev['text']); self.assertIn(part, ev['note'], ev['note'])
+        self.assertIn('服务注', ev['text'])
+        self.assertNotIn('服务注', ev['note'], 'note 字段不自封，消费方统一包一层')
+        self.b.task_tick(); self.b.delivery_tick()
+        card = [s[1] for s in self.sent if 'on hold' in str(s[1])]
+        self.assertEqual(len(card), 1, self.sent)
+        for part in ('（服务注：', 'Antigravity', 'agy 没登录', 'Claude'):
+            self.assertIn(part, card[0], card[0])
+        self.assertEqual(card[0].count('服务注'), 1, '不能套两层')
+        en = self.t.i18n.tr('en', 'tasks.handover_fail_event', why='agy not logged in', old='Antigravity', new='Claude Code')
+        self.assertIn('Antigravity', en); self.assertIn('Claude Code', en); self.assertNotIn('服务注', en)
+
+    def test_plain_failure_without_handover_stays_unchanged(self):
+        """零回归：没交接过的任务失败，事件和以前一字不差，note 不附交接说明。"""
+        body = ('sys.stdin.read()\n'
+                'print(json.dumps({"type": "result", "result": "账号受限", "is_error": True, "total_cost_usd": 0.1}))\n')
+        n = self.new_task(verify='true')
+        self.run_with(self.fake_bin(body), n)
+        ev = self.t.events(n)[-1]
+        self.assertEqual(ev['kind'], 'failed')
+        self.assertEqual(ev['text'], '账号受限')
+        self.assertFalse(ev.get('note'))
+
+    def test_handover_chain_not_added_to_done_or_question(self):
+        """交接过的任务正常完成、或提问时，不附“这一轮还是没成”那句：只在失败出口。"""
+        body = ('sys.stdin.read()\n' + self.HB + 'hb("done", "做完了")\n'
+                'print(json.dumps({"type": "result", "result": "做完了", "is_error": False, "total_cost_usd": 0.1}))\n')
+        n = self.new_task(verify='true', member='负责人', thing='成员-负责人')
+        self.t.update(n, tried_agents=['agy', 'claude'], agent_why='agy 没登录', handover={'from': 'agy', 'to': 'claude', 'why': 'agy 没登录', 'at': 1})
+        self.run_with(self.fake_bin(body), n)
+        ev = self.t.events(n)[-1]
+        self.assertEqual(ev['kind'], 'done')
+        self.assertNotIn('没跑完', ev['text']); self.assertNotIn('没跑完', ev.get('note') or '')
+
     def test_independent_acceptance_locks_tests(self):
         bindir = self.fake_bin(self.FAKE_ACCEPT)
         _, d = legacy_marks.parse_directive(self.b, '好\n[派活]\n仓库: ~/x\n标题: t\n验收: 独立\n任务书:\n做')

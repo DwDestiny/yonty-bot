@@ -163,13 +163,13 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
     source = "explicit" if assumed else "config" if base.get("model") else "state" if chosen.get("model") and model == chosen.get("model") else ""
     status, why = "ok", ""
     binname = os.path.basename((base.get("bin") or ag._deps_bin(name) or name))
-    if getattr(cls, "builtin", False):
-        if not installed:
-            status, why = "not_installed", ag.tr("agents.not_installed", bin=binname)
-    elif config_error:
+    if config_error:   # 写错了、写了 false 的主人配置对内置那家同样算数：先判配置，再判是不是内置
         status, why = "config_error", T('config.json 的 tasks.agents.{0} 写错了：只接受对象或 false（现在写成了 {1}）', name, type(raw).__name__)
     elif disabled:
         status, why = "disabled", ag.tr("agents.disabled", name=name)
+    elif getattr(cls, "builtin", False):
+        if not installed:
+            status, why = "not_installed", ag.tr("agents.not_installed", bin=binname)
     elif not getattr(cls, "discover", False) and not configured:
         status, why = "not_configured", ag.tr("agents.not_configured", name=name)   # 不支持自动发现的：写没写配置在前，装没装在后面
     elif not installed:

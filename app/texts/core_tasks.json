@@ -683,6 +683,10 @@
     "zh": "{why}，从 {old} 换 {new} 接手。",
     "en": "{why}; handing over from {old} to {new}."
   },
+  "tasks.handover_fail_event": {
+    "zh": "这次先试了 {old}，没跑完：{why}。服务已自动换 {new} 接手，这一轮还是没成。",
+    "en": "this run first tried {old}, which did not finish: {why}. The service automatically handed it to {new}, and this round still did not succeed."
+  },
   "tasks.timeout_next": {
     "zh": "重跑会换 {agent} 接手。",
     "en": "The rerun will be handed to {agent}."

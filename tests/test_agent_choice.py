@@ -120,6 +120,40 @@ class ListCommandTest(ChoiceBase):
         with mock.patch.object(self.t.agents.shutil, 'which', lambda x: None if x == 'bwrap' else real_which(x)):
             self.assertEqual(st('agy'), 'not_ready')
 
+    def test_builtin_claude_honours_disabled_and_config_error(self):
+        """内置 Claude 也是配置里的一家：tasks.agents.claude 写 false 就是关掉（usable=False，不参与缺省选择、不接自动交接），
+        写了非法类型就是 config_error；不写这个键时跟以前完全一样（ok，还是缺省）。"""
+        ag, me = self.t.agents, self.t._me()
+        self.set_agents({})
+        keep = ag.profile(me, 'claude', probe=False)
+        self.assertEqual((keep['status'], keep['usable']), ('ok', True), '没配置就是原来的行为')
+        self.assertEqual(ag.default_for(me, 'task_run')['agent'], 'claude')
+        self.set_agents({'claude': False})
+        off = ag.profile(me, 'claude', probe=False)
+        self.assertEqual((off['status'], off['usable'], off['disabled']), ('disabled', False, True))
+        self.assertIn('claude', off['why'])
+        self.assertEqual(self.avail()['claude']['status'], 'disabled')
+        self.assertNotEqual(ag.default_for(me, 'task_run')['agent'], 'claude', '关掉了就不能当缺省')
+        self.assertFalse(ag.resolve_launch_model(me, 'claude')['ok'])
+        self.set_agents({'claude': 'bad'})
+        bad = ag.profile(me, 'claude', probe=False)
+        self.assertEqual((bad['status'], bad['usable'], bad['config_error']), ('config_error', False, True))
+        self.assertNotEqual(ag.default_for(me, 'task_run')['agent'], 'claude')
+        self.assertFalse(ag.resolve_launch_model(me, 'claude')['ok'])
+
+    def test_handover_choice_skips_disabled_claude(self):
+        """交接时：已试过的 agy 和被禁用的 claude 都跳过，按 default_for 的顺序找下一家能用、没试过的。"""
+        self.set_agents({'claude': False, 'agy': {'bin': str(self.dir / 'agy'), 'model': 'gemini-4-neon-high'},
+                         'devin': {'bin': str(self.dir / 'devin'), 'model': 'swe-2-1-max'}})
+        t = self.t.create(title='x', repo=str(self.e.repo), brief='b', status='running', turn=1, agent='agy', tried_agents=['agy'],
+                          requester={'channel': 'feishu', 'id': 'ou_x', 'name': '小王', 'owner': True},
+                          origin={'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'message_id': 'om_s'})
+        choice, tried, cur = self.t.handover_choice(self.t.load(t['id']))
+        self.assertTrue(choice['ok'], choice)
+        self.assertNotIn(choice['agent'], ('agy', 'claude'), '试过的不再试，关掉的不能接手')
+        self.assertEqual(choice['agent'], 'devin')
+        self.assertEqual((cur, tried), ('agy', ['agy']))
+
 
 class ChooseLogicTest(ChoiceBase):
     def fake_info(self, name, status, repos):
