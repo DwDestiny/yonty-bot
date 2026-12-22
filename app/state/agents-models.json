@@ -1,0 +1,23 @@
+{
+ "agents": {
+  "devin": {
+   "checked": 1797940989.0514493,
+   "supported": true,
+   "program": "/home/ubuntu/.local/share/devin/cli/_versions/3000.18.2/bin/devin",
+   "ok": false,
+   "login": false,
+   "login_unknown": false,
+   "cannot_start": false,
+   "models": [],
+   "efforts": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ],
+   "error": ""
+  }
+ },
+ "defaults": {}
+}
