@@ -249,6 +249,30 @@ class BlockedHarnessTest(unittest.TestCase):
             self.assertEqual([], spies.spawns)
             self.no_home_read(spies)
 
+    # ---------- A2（返工 6.9.0 / #385：npm 软链 claude -> cli.js）----------
+    def test_symlink_target_cli_js_blocked_by_link_basename(self):
+        """npm 全局装的 ~/.local/bin/claude 是指向 .../cli.js 的软链：realpath 文件名是 cli.js，要按软链自身文件名认出 claude；没禁的软链 zcode -> cli.js 零误拦。"""
+        ag = self.ag
+        pkgdir = os.path.join(self.tmp, "pkg"); os.makedirs(pkgdir)
+        cli = os.path.join(pkgdir, "cli.js")
+        with open(cli, "w", encoding="utf-8") as f: f.write("#!/usr/bin/env node\nconsole.log('9.9.9')\n")
+        os.chmod(cli, 0o755)
+        bindir = os.path.join(self.tmp, "bin"); os.makedirs(bindir)
+        claude_link = os.path.join(bindir, "claude")
+        os.symlink(cli, claude_link)
+        zcode_link = os.path.join(bindir, "zcode")
+        os.symlink(cli, zcode_link)
+        cfg = {"agents": {"blocked": ["claude"]}}
+        for label, env, src in (("env", {"YCP_BLOCKED_HARNESSES": "claude"}, None), ("config", {"YCP_BLOCKED_HARNESSES": ""}, cfg)):
+            with self.env(**env), Spies() as spies:
+                self.assertTrue(ag.is_blocked_harness(claude_link, src), f"{label}: 软链自身文件名 claude 要拦（realpath 是 cli.js）")
+                self.assertTrue(ag.is_blocked_harness("x", src, {"bin": claude_link}), f"{label}: 配置 bin 指到软链也要拦")
+                self.assertTrue(ag.is_blocked_harness("x", src, {"cmd": [claude_link, "-p", "hi"]}), f"{label}: cmd 第一个词指到软链也要拦")
+                self.assertFalse(ag.is_blocked_harness(zcode_link, src), f"{label}: 非禁软链 zcode -> cli.js 不许误拦")
+                self.assertFalse(ag.is_blocked_harness(cli, src), f"{label}: 真实目标 cli.js 本身不靠猜名字拦")
+                self.assertEqual([], spies.spawns)
+                self.no_home_read(spies)
+
     # ---------- A3 ----------
     def test_unblocked_harnesses_still_work(self):
         """没设环境变量、配置也没写 blocked：5 家照旧画像、名字照旧能查、版本照旧能查；只禁 claude 时别家零误拦。"""

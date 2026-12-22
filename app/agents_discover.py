@@ -135,7 +135,7 @@ def blocked_harnesses(src=None):
     return out
 
 def is_blocked_harness(name_or_path, src=None, conf=None):
-    """这个名字/路径是不是被禁的本机 CLI：规范适配器名、原始名、deps.json 的程序名，以及名字、配置里的 bin、cmd 第一个词在 realpath 之后的文件名，逐个对。
+    """这个名字/路径是不是被禁的本机 CLI：规范适配器名、原始名、deps.json 的程序名，以及名字、配置里的 bin、cmd 第一个词在软链自身文件名与 realpath 之后的文件名，逐个对。
     只读环境变量和配置：绝不启动子进程，也绝不读 ~/.<cli> 目录。realpath 解析不出来时按原样的文件名对，不因此算没命中。"""
     names = ag.blocked_harnesses(src)
     if not names: return False
@@ -145,8 +145,9 @@ def is_blocked_harness(name_or_path, src=None, conf=None):
         c = str(c or "").split("\x00")[0].strip()   # NUL 进不了路径：配置里写了也当截在那里，不拿它去 realpath
         if not c: continue
         if c.lower() in names: return True
-        base = os.path.basename(os.path.realpath(os.path.expanduser(c)))
-        if base and base.lower() in names: return True
+        p = os.path.expanduser(c)
+        for base in (os.path.basename(p), os.path.basename(os.path.realpath(p))):   # 软链自身名（npm 装的 claude -> cli.js）和指向的真实文件名都要核
+            if base and base.lower() in names: return True
     return False
 
 def _blocked_entry():
@@ -519,8 +520,7 @@ def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_p
             with ag._CAT_LOCK:
                 now = (ag._cat_load().get("agents") or {}).get(name)
                 now = dict(now) if isinstance(now, dict) else {}
-            if isinstance(now.get("checked"), (int, float)):
-                now["models"] = ag._entry_rows(now); return now
+            if isinstance(now.get("checked"), (int, float)): now["models"] = ag._entry_rows(now); return now
         out = dict(old, supported=True, stale=bool(isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] >= ag.CACHE_S)); out["models"] = ag._entry_rows(old)
         return out
     th, _new = ag.probe_thread_start(name, cls, conf, program)
