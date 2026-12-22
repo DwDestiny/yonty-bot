@@ -160,15 +160,16 @@ class BlockedHarnessTest(unittest.TestCase):
                 self.assertFalse(info["usable"] or info["installed"] or info["ready"] or info["discovered"])
                 self.assertEqual(([], "", "", False, False, ""), (info["models"], info["model"], info["paused"], info["config_error"], info["disabled"], info["program"]))
                 self.assertEqual(ag._blocked_entry(), info["catalog"])
-                self.assertEqual([], spies.spawns, f"{where}：走到 au.configured 之前零子进程")
-                self.no_home_read(spies)
                 self.assertEqual("", au.installed("claude", {}), f"{where}：单家 conf 也要拦住查版本")
-                # au.configured 会对没禁用的家做发现（装了 agy/devin 的测试机会起它们的只读命令），所以不要求这里零子进程；
-                # 但被禁的 claude 一条子进程都不许有，也不许读 ~/.claude。
-                self.assertNotIn("claude", au.configured({}), f"{where}：禁用的不进可更新清单")
                 with self.assertRaises(dec.KeyMissing) as cm:
                     dec.haiku("ambient", {"text": "hi"}, {}, {"enabled": True, "backend": "haiku"})
                 self.assertEqual("policy_blocked", cm.exception.info.get("why"), f"{where}：haiku 后端要按禁用拒绝")
+                # 走到 au.configured 之前：_cli_meta、auth_probe、implicit_model_effort、profile(claude)、au.installed、decide.haiku 全程零子进程、零读 ~/.claude
+                self.assertEqual([], spies.spawns, f"{where}：走到 au.configured 之前零子进程")
+                self.no_home_read(spies)
+                # au.configured 会对没禁用的家做发现（装了 agy/devin 的测试机会起它们的只读命令），所以不要求这里零子进程；
+                # 但被禁的 claude 一条子进程都不许有，也不许读 ~/.claude。
+                self.assertNotIn("claude", au.configured({}), f"{where}：禁用的不进可更新清单")
                 for n in ("agy", "devin", "pi", "zcode"):
                     self.assertFalse(ag.is_blocked_harness(n), f"{where}：只禁 claude 时 {n} 不许被拦")
                     self.assertNotEqual("blocked", ag.profile(None, n, probe=False, bootstrap=False)["status"])
