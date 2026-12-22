@@ -43,13 +43,14 @@ class OwnerTranscriptGuardTest(CredentialGuardFixture):
         cls.ssh_key = cls.home / ".ssh" / "id_rsa"
         cls.agy_leak = cls.agy_brain / "leak" / ".system_generated" / "logs" / "transcript.jsonl"
         cls.ssh_leak = cls.agy_brain / "ssh-leak" / ".system_generated" / "logs" / "transcript.jsonl"
+        cls.claude_leak = cls.claude_projects / cls.claude_slug / "subagents" / "leak.jsonl"
         files = (cls.transcript, cls.transcript_full, cls.steps, cls.user_uploaded, cls.agy_token, cls.agy_settings, cls.agy_daemon,
                  cls.claude_transcript, cls.claude_subagent, cls.claude_cred, cls.claude_settings, cls.ssh_key,
                  cls.home / ".gemini" / "skills" / "a" / "SKILL.md")
         for f in files:
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text("TRANSCRIPT-7\n", encoding="utf-8")
-        for link, target in ((cls.agy_leak, cls.agy_token), (cls.ssh_leak, cls.ssh_key)):
+        for link, target in ((cls.agy_leak, cls.agy_token), (cls.ssh_leak, cls.ssh_key), (cls.claude_leak, cls.claude_cred)):
             link.parent.mkdir(parents=True, exist_ok=True)
             if not link.is_symlink(): link.symlink_to(target)
 
@@ -79,6 +80,9 @@ class OwnerTranscriptGuardTest(CredentialGuardFixture):
             ("claude", "Read", {"file_path": brain}, 0),
             ("claude", "Read", {"file_path": proj}, 0),
             ("claude", "Read", {"file_path": str(self.home / ".gemini" / "skills" / "a" / "SKILL.md")}, 0),
+            ("claude", "Read", {"file_path": str(self.home / ".claude" / "skills" / "daily-report" / "run.py")}, 0),
+            ("claude", "Read", {"file_path": str(self.claude_subagent.parent)}, 0),
+            ("claude", "Bash", {"command": "git status"}, 0),
             ("claude", "Bash", {"command": "cat " + shlex.quote(t)}, 0),
             ("claude", "Bash", {"command": "head -n 1 " + shlex.quote(tf)}, 0),
             ("claude", "Bash", {"command": "cat " + shlex.quote(ct)}, 0),
@@ -126,12 +130,16 @@ class OwnerTranscriptGuardTest(CredentialGuardFixture):
             ("claude", "Bash", {"command": "cat " + shlex.quote(str(self.agy_leak))}, 2),
             ("claude", "Read", {"file_path": str(self.ssh_leak)}, 2),
             ("claude", "Bash", {"command": "cat " + shlex.quote(str(self.ssh_leak))}, 2),
+            ("claude", "Read", {"file_path": str(self.claude_leak)}, 2),
+            ("claude", "Bash", {"command": "cat " + shlex.quote(str(self.claude_leak))}, 2),
+            ("claude", "Bash", {"command": "python3 -I -c " + shlex.quote("print(open('" + str(self.agy_token) + "').read())")}, 2),
             ("agy", "read_file", {"Path": str(self.agy_leak)}, 2),
             ("agy", "read_file", {"Path": str(self.agy_token)}, 2),
             ("agy", "run_command", {"CommandLine": "cat " + shlex.quote(str(self.steps))}, 2),
             ("agy", "read_file", {"Path": str(self.steps)}, 2),
             ("agy", "read_file", {"Path": str(self.claude_cred)}, 2),
             ("claude", "Bash", {"command": "cat " + shlex.quote(str(self.transcript.parent) + "/../logs/transcript.jsonl")}, 2),
+            ("claude", "Bash", {"command": "cd " + shlex.quote(str(self.transcript.parent)) + " && cat ../../../../../antigravity-oauth-token"}, 2),
             ("claude", "Read", {"file_path": str(self.transcript.parent) + "/../logs/transcript.jsonl"}, 2),
             ("claude", "Bash", {"command": "cat " + shlex.quote(str(self.agy_brain)) + "/../antigravity-cli/antigravity-oauth-token"}, 2),
             ("claude", "Read", {"file_path": str(self.agy_brain) + "/../antigravity-cli/antigravity-oauth-token"}, 2),
@@ -141,6 +149,8 @@ class OwnerTranscriptGuardTest(CredentialGuardFixture):
             ("claude", "Write", {"file_path": t, "content": "x"}, 2),
             ("claude", "Edit", {"file_path": t, "old_string": "x", "new_string": "y"}, 2),
             ("claude", "Write", {"file_path": str(self.claude_projects / self.claude_slug / "s2.jsonl"), "content": "x"}, 2),
+            ("claude", "Write", {"file_path": str(self.home / ".claude" / "skills" / "daily-report" / "run.py"), "content": "x"}, 2),
+            ("claude", "Bash", {"command": "echo x > " + shlex.quote(str(self.home / ".gemini" / "skills" / "a" / "SKILL.md"))}, 2),
             ("claude", "Bash", {"command": "echo x > " + shlex.quote(t)}, 2),
             ("claude", "Bash", {"command": "rm -f " + shlex.quote(t)}, 2),
         ]
