@@ -244,19 +244,27 @@ class ProtoAppChannelTest(unittest.TestCase):
         self.assertIn('app_owner', reg.extra_owner_ids(e.inst, on, e.b.actor))
         self.assertIn('app_owner', e.b.actor.owner_ids_of(on, reg.extra_owner_ids(e.inst, on, e.b.actor)))
 
-        # F2：没绑发布器（没有 proto 客户端在线）只进内存缓冲，返回 False，不报假消息号
+        # F2：没绑发布器（没有 proto 客户端在线）只进内存缓冲，单向投递返回 False、权限提问按契约返回 failed 字典，不报假消息号
         c = reg.get(APP)
-        self.assertIs(False, c.reply({'channel': APP, 'message_id': 'om_off', 'turn_id': 'turn-off'}, '没人收'))
-        self.assertIs(False, c.send('app_chat', '往会话发'))
-        self.assertIs(False, c.send_user('app_user', '私聊一句'))
-        self.assertIs(False, c.ask({'id': 'q_off'}, {'owner': True}))
+        with self.assertLogs('bridge', level='WARNING') as caught:
+            self.assertIs(False, c.reply({'channel': APP, 'message_id': 'om_off', 'turn_id': 'turn-off'}, '没人收'))
+            self.assertIs(False, c.send('app_chat', '往会话发'))
+            self.assertIs(False, c.send_user('app_user', '私聊一句'))
+            ans = c.ask({'id': 'q_off'}, {'owner': True})
+        self.assertEqual({'how': 'failed', 'mid': None, 'channel': APP}, ans,
+                         'Channel.ask 的契约是字典，未绑发布器时返回 failed')
+        self.assertEqual('failed', ans.get('how'), 'bridge_perms 按 ans.get("how") 判失败，返回 False 会抛 AttributeError')
+        self.assertEqual(4, len(caught.output), '三次单向投递加一次权限提问各打一条告警：%r' % caught.output)
+        self.assertTrue(all('not delivered' in m for m in caught.output), caught.output)
         self.assertEqual(3, len(c.events), '没绑发布器时仍记进内部缓冲')
         # owner_post 不把未绑定 AppChannel 判为已送达
         owner_channel = e.b.channels.owner_default()
         self.assertEqual(APP, owner_channel)
-        ch, res = e.b.owner_post(owner_channel, '主人你好', key='k-unbound')
+        with self.assertLogs('bridge', level='WARNING') as caught:
+            ch, res = e.b.owner_post(owner_channel, '主人你好', key='k-unbound')
         self.assertEqual(APP, ch)
         self.assertIs(False, res, '未绑定发布器时 owner_post 结果必须是 False，不算已送达')
+        self.assertTrue(caught.output and 'not delivered' in caught.output[-1], caught.output)
         events = []
         c.bind_emitter(events.append)
         mid = c.reply({'channel': APP, 'message_id': 'om_on', 'turn_id': 'turn-on'}, '有人收')
