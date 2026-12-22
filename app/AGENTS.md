@@ -19,7 +19,7 @@
 | `bridge_routing.py` | 路由和成员直达 |
 | `bridge_relay.py` | 任务回报交上级 |
 | `bridge_ambient.py` | 旁听 |
-| `bridge_perms.py` | 权限执行器、卡片和菜单转发 |
+| `bridge_perms.py` | 权限执行器、卡片和菜单转发与接收 |
 | `bridge_menu.py` | 菜单卡片和“对话”按钮转发 |
 | `tasks.py` | 任务数据、状态机、存储和命令行 |
 | `tasks_quota.py` | 花费额度 |
@@ -73,7 +73,7 @@
 | `grants.py` | 读权限申请 |
 | `i18n.py` | 中英文案、别名和实例语言 |
 | `keyed.py` | 稳定键规范化代次登记 |
-| `members.py` | 成员、线、触发器、权限审批、TaskScope |
+| `members.py` | 成员、线、触发器、权限审批、token、TaskScope |
 | `members_names_store.py` | 名录存储 |
 | `members_names_lookup.py` | 名字查询 |
 | `members_projects.py` | 项目绑定 |
@@ -106,14 +106,14 @@
 | `sysreq.py` | 安装升级前的系统前提检查 |
 | `team.py` | 方案、看板、停工和派活闸门 |
 | `tr.py` | 人可见文案按实例语言翻译 |
-| `voice.py` | 风格化互动文案层 |
+| `voice.py` | 风格化互动文案层（白名单、实例自定义提示词） |
 | `tz.py` | 实例时区入口 |
 | `updates.py` | 查装更新、新版提醒、补丁自动升 |
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关 |
-| `wfpath.py` | 工作流安全读取、原子写和凭据清单 |
-| `wfpath_tree.py` | 路径规范、凭据判定、逐级安全打开 |
+| `wfpath.py` | 工作流安全读取、原子写、隐私路径和凭据清单 |
+| `wfpath_tree.py` | 路径规范、凭据判定、禁区、逐级安全打开与校验 |
 | `wfpath_heredoc.py` | heredoc、注释和重定向解析 |
 | `wfpath_ind_strip.py` | 间接命令剥壳和脚本切分 |
 | `wfpath_ind_scan.py` | 间接执行结构扫描 |
@@ -126,10 +126,10 @@
 
 | 目录 | 放什么 |
 |---|---|
-| `channels/` | 渠道表、能力表、渠道对象、假 IM 和传输；`feishu_gateway/` |
-| `platforms/` | 代码平台表、能力表、GitHub/Codeup 适配器、webhook 验签和云端克隆 |
-| `docs-agent/` | 给智能体读的说明和主题；`en/` 英文版 |
-| `texts/` | 拆分后的中英词表 JSON（`core_*.json`）：`i18n` 合并进 `TEXT`；`voice_styles.json` 风格模板池 |
+| `channels/` | 渠道表、中立模型、能力表、渠道对象、假 IM 和传输；`feishu_gateway/` 网关 |
+| `platforms/` | 代码平台表、中立模型、能力表、GitHub/Codeup 适配器、webhook 验签和云端克隆 |
+| `docs-agent/` | 给智能体读的说明和主题；`en/` 英文版；`recipes/` 菜谱 |
+| `texts/` | 拆分后的中英词表 JSON（`core_*.json` 等），`i18n` 合并进 `TEXT`，键重报错；`voice_styles.json` 是互动风格模板池 |
 | `hooks/` | 护栏钩子，见下表 |
 | `roles/` | 角色模板（不含项目经理）；`en/` 英文版 |
 | `rules/` | 守则模板；`en/` 英文版 |
@@ -141,7 +141,7 @@
 |---|---|
 | `agent_hook.py` | 别家智能体总钩子 |
 | `agy_hook.sh`、`devin_hook.sh` | agy、Devin 钩子兜底外壳 |
-| `hook_failclosed.py` | 护栏入口失败关闭；剥 heredoc |
+| `hook_failclosed.py` | 护栏入口失败关闭；剥 heredoc 正文 |
 | `hook_supervisor.py`、`wire_check.py` | 外壳监管和校验 |
 | `pi_guard.mjs` | Pi 护栏扩展 |
 | `command_guard.py` | 按 `command_guard` 限制 Bash 命令 |
@@ -152,7 +152,7 @@
 | `wecom_guard.py` | 按发信人限制 wecom-cli |
 | `mcp_guard.py` | MCP 工具只给主人本人会话 |
 | `private_guard.py` | 私密资料读取和全库搜索边界 |
-| `scope_guard.py` | “范围-工具”边界和凭据护栏 |
+| `scope_guard.py` | “范围-工具”边界、写边界和凭据护栏 |
 | `scope_guard_paths.py` | 路径规范化、软链与边界判定 |
 | `scope_guard_cred.py` | 凭据名录、策略与入口判定 |
 | `scope_guard_cred_scan.py` | 命令和参数凭据扫描 |
