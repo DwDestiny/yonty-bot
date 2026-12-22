@@ -843,6 +843,86 @@ def plan_sync(now):
         for t, _, s in g: tasks.update(t["id"], _touch=False, dm_seen=s)
 
 
+_PROTO_TASK_SEEN = {}   # 协议任务进度游标：task_id -> (status, 事件条数)，超 2000 条先淘汰最旧的
+_PROTO_MEMBER_SEEN = None   # 协议成员基线：member_id -> 不含 pendingCount 的签名；None 表示还没记过
+_PROTO_SEEN_ID = None   # 上面两份游标所属的 ProtoServer 实例 id；服务重启或测试切换 br.PROTO 就重置
+
+
+def _proto_watch_reset(proto):
+    """换了 proto 实例（服务重启 / 测试切换 br.PROTO）就清掉任务和成员游标，避免跨实例串扰。"""
+    global _PROTO_SEEN_ID, _PROTO_MEMBER_SEEN
+    if id(proto) == _PROTO_SEEN_ID: return
+    _PROTO_SEEN_ID = id(proto)
+    _PROTO_TASK_SEEN.clear()
+    _PROTO_MEMBER_SEEN = None
+
+
+def _proto_task_sync(every):
+    """任务新建、状态变化或有新事件时广播 bot.task.progress；起服务前的终态旧任务只记游标不补发。"""
+    proto = getattr(br, "PROTO", None)
+    if proto is None: return
+    _proto_watch_reset(proto)
+    for t in every:
+        tid = t.get("id")
+        if tid is None: continue
+        try:
+            evs = tasks.events(tid)
+            st = t.get("status") or ""
+            cur, seen = (st, len(evs)), _PROTO_TASK_SEEN.get(tid)
+            if seen == cur: continue
+            if not (seen is None and t.get("created", 0) < br.BOOT and st in tasks.ENDED):
+                last_ev = evs[-1] if evs else {}
+                origin_mid = tasks.origin_place(t.get("origin"), t).get("message_id") if t.get("origin") else ""
+                ext_ref = t.get("external_ref") or proto.handlers.external_ref_of(origin_mid)
+                payload = {"taskId": tid, "ref": tasks.ref(t), "project": t.get("project") or "", "status": st,
+                           "eventKind": last_ev.get("kind") or "", "summary": (last_ev.get("text") or t.get("title") or "")[:240]}
+                if ext_ref: payload["externalRef"] = ext_ref
+                proto.emit_task_progress(payload)
+            _PROTO_TASK_SEEN[tid] = cur
+            while len(_PROTO_TASK_SEEN) > 2000:
+                _PROTO_TASK_SEEN.pop(next(iter(_PROTO_TASK_SEEN)), None)
+        except Exception:
+            br.log.exception("proto task progress broadcast failed")
+
+
+def _proto_member_sync():
+    """成员新增、属性变化、退场或被移除时广播 bot.member.updated；首次看到该 proto 实例只记基线不刷屏。"""
+    proto = getattr(br, "PROTO", None)
+    if proto is None: return
+    global _PROTO_MEMBER_SEEN
+    _proto_watch_reset(proto)
+    try:
+        rows = proto.handlers.members_list().get("members") or []
+        cur = {}
+        for m in rows:
+            mid = m.get("id")
+            if mid is None: continue
+            sig = (m.get("displayName"), m.get("role"), m.get("project"), m.get("line"),
+                   m.get("harness"), m.get("model"), m.get("status"))
+            cur[mid] = (sig, m)
+        if _PROTO_MEMBER_SEEN is None:
+            _PROTO_MEMBER_SEEN = {mid: sig for mid, (sig, _) in cur.items()}
+            return
+        old = _PROTO_MEMBER_SEEN
+        for mid, (sig, member) in cur.items():
+            was = old.get(mid)
+            if was is None:
+                action = "added"
+            elif was == sig:
+                continue
+            elif sig[6] == "retired" and was[6] != "retired":
+                action = "retired"
+            else:
+                action = "updated"
+            proto.emit_member_updated({"memberId": mid, "action": action, "member": dict(member)})
+        for mid in old:
+            if mid not in cur:
+                proto.emit_member_updated({"memberId": mid, "action": "removed"})
+        _PROTO_MEMBER_SEEN = {mid: sig for mid, (sig, _) in cur.items()}
+    except Exception:
+        br.log.exception("proto member update broadcast failed")
+
+
 def task_tick():
     """任务巡检一拍。生产循环已经带快照；测试或直接调用时自己补同一张，游标口径和 task_loop 一致。"""
     if tasks.in_round(): return _task_tick()
@@ -859,7 +939,10 @@ def _task_tick():
     try: tasks.stream_sweep_bg()   # 终态日志压缩和过期清理由后台分批做；启动后的老任务也靠这几拍补上，不卡这里
     except Exception: br.log.exception("stream sweep not started")
     paused = tasks.quota_paused()
-    for t in tasks.round_tasks():
+    every = tasks.round_tasks()
+    _proto_task_sync(every)
+    _proto_member_sync()
+    for t in every:
         try:
             n = t["id"]
             for e in tasks.events(n, t.get("posted", 0)):
