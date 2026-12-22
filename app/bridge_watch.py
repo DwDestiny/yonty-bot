@@ -885,6 +885,44 @@ def _proto_task_sync(every):
             br.log.exception("proto task progress broadcast failed")
 
 
+def _proto_member_sync():
+    """成员新增、属性变化、退场或被移除时广播 bot.member.updated；首次看到该 proto 实例只记基线不刷屏。"""
+    proto = getattr(br, "PROTO", None)
+    if proto is None: return
+    global _PROTO_MEMBER_SEEN
+    _proto_watch_reset(proto)
+    try:
+        rows = proto.handlers.members_list().get("members") or []
+        cur = {}
+        for m in rows:
+            mid = m.get("id")
+            if mid is None: continue
+            sig = (m.get("displayName"), m.get("role"), m.get("project"), m.get("line"),
+                   m.get("harness"), m.get("model"), m.get("status"))
+            cur[mid] = (sig, m)
+        if _PROTO_MEMBER_SEEN is None:
+            _PROTO_MEMBER_SEEN = {mid: sig for mid, (sig, _) in cur.items()}
+            return
+        old = _PROTO_MEMBER_SEEN
+        for mid, (sig, member) in cur.items():
+            was = old.get(mid)
+            if was is None:
+                action = "added"
+            elif was == sig:
+                continue
+            elif sig[6] == "retired" and was[6] != "retired":
+                action = "retired"
+            else:
+                action = "updated"
+            proto.emit_member_updated({"memberId": mid, "action": action, "member": dict(member)})
+        for mid in old:
+            if mid not in cur:
+                proto.emit_member_updated({"memberId": mid, "action": "removed"})
+        _PROTO_MEMBER_SEEN = {mid: sig for mid, (sig, _) in cur.items()}
+    except Exception:
+        br.log.exception("proto member update broadcast failed")
+
+
 def task_tick():
     """任务巡检一拍。生产循环已经带快照；测试或直接调用时自己补同一张，游标口径和 task_loop 一致。"""
     if tasks.in_round(): return _task_tick()
@@ -903,6 +941,7 @@ def _task_tick():
     paused = tasks.quota_paused()
     every = tasks.round_tasks()
     _proto_task_sync(every)
+    _proto_member_sync()
     for t in every:
         try:
             n = t["id"]
