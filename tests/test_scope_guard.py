@@ -1508,6 +1508,24 @@ class CredentialGuardTest(CredentialGuardFixture):
         rc, out = self.call_private("claude", "Bash", {"command": "cat ~/.ssh/id_rsa"}, scope=None)
         self.assertEqual(rc, 2, "主人私聊那一轮，Bash 读凭据的常见读法照拦：" + out[-300:])
 
+    def test_credentials_blocked_for_all_sessions(self):
+        """凭据对每个轮次身份都硬拦：无范围、默认范围、带范围、主人私聊；普通文件照常。"""
+        home = str(self.home)
+        for rel in (".ssh/id_rsa", ".claude/.credentials.json", ".gemini/antigravity-cli/antigravity-oauth-token"):
+            f = self.home / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("K=1\n", encoding="utf-8")
+        rows = [("claude", "Read", {"file_path": home + p}, 2)
+                for p in ("/.ssh/id_rsa", "/.claude/.credentials.json", "/.gemini/antigravity-cli/antigravity-oauth-token")]
+        self.assert_rc_table(rows, "没有范围的任务读凭据硬拦", scope=None)
+        self.assert_rc_table(rows, "带默认范围的成员读凭据硬拦", scope="default")
+        self.assert_rc_table(rows[:2], "带范围的成员读凭据硬拦", scope="exec")
+        for row in rows:
+            with self.subTest(row=row):
+                rc, out = self.call_private(*row[:3], scope=None)
+                self.assertEqual(rc, 2, "主人私聊那一轮读凭据照拦：" + out[-300:])
+        self.assert_rc_table([("claude", "Read", {"file_path": home + "/notes.txt"}, 0)], "普通文件照常", scope=None)
+
     def test_search_rooted_at_home_or_above_denied(self):
         home, above = str(self.home), str(self.work)
         rows = [("claude", "Grep", {"pattern": "K", "path": home}, 2), ("claude", "Glob", {"pattern": "**/*", "path": home}, 2),

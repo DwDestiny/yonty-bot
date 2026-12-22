@@ -46,6 +46,10 @@ def _walk_chmod(tmp_dir, dmode, fmode):
 
 
 class ScopeGuardSplitTest(unittest.TestCase):
+    def test_parts_and_size(self):
+        """拆分文件不超过 600 行的命名入口（A4）：和 test_line_limits_and_no_cycles 同一份判法。"""
+        self.test_line_limits_and_no_cycles()
+
     def test_line_limits_and_no_cycles(self):
         files = sorted(HOOKS.glob("scope_guard*.py"))
         self.assertEqual(9, len(files), [f.name for f in files])

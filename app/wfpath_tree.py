@@ -13,7 +13,7 @@ def T(zh, *args):
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 wf: object   # wfpath.py 加载本模块前放进来，用到时现取
-__all__ = ['real_or_literal', 'home_forms', 'claude_readable', 'gemini_readable', 'cred_hit', 'is_credential_path', 'claude_project_slug', 'safe_display', 'X', 'under', '_i18n', 'cfg_lang', 'tr_cfg', 'doc_path', 'forbidden', 'TreeForbid', '_Forbid', 'fd_path', 'workflow_forbidden', 'zone_why', 'missing_why', '_shown', '_platform_error', '_dirfd_error', 'same_node', 'node_sig', 'open_child', 'check_regular_file', 'read_regular_fd', 'parent_fd', 'rel_parts', '_lstat_at', '_mkdir_if_absent', '_open_refused', 'parent_rel', 'check_target', '_fchmod_in', 'fchmod_at', 'fchmod_under', 'mkdir_at', 'write_atomic_under', 'open_secure_path', 'open_secure_dir', '_open_secure', 'SecureWorkflow', 'read_secure', 'read_body', 'module_dir', 'validate_detail', 'validate']
+__all__ = ['real_or_literal', 'home_forms', 'claude_readable', 'gemini_readable', 'owner_transcript_readable', 'cred_hit', 'is_credential_path', 'claude_project_slug', 'safe_display', 'X', 'under', '_i18n', 'cfg_lang', 'tr_cfg', 'doc_path', 'forbidden', 'TreeForbid', '_Forbid', 'fd_path', 'workflow_forbidden', 'zone_why', 'missing_why', '_shown', '_platform_error', '_dirfd_error', 'same_node', 'node_sig', 'open_child', 'check_regular_file', 'read_regular_fd', 'parent_fd', 'rel_parts', '_lstat_at', '_mkdir_if_absent', '_open_refused', 'parent_rel', 'check_target', '_fchmod_in', 'fchmod_at', 'fchmod_under', 'mkdir_at', 'write_atomic_under', 'open_secure_path', 'open_secure_dir', '_open_secure', 'SecureWorkflow', 'read_secure', 'read_body', 'module_dir', 'validate_detail', 'validate']
 
 def real_or_literal(p):
     """解软链；没权限解的（/proc/<别人的进程>/cwd 抛 PermissionError）按字面绝对路径判：判私密路径的几处用它，不让护栏整条崩掉。
@@ -47,6 +47,46 @@ def gemini_readable(path, home=None):
             if n == "GEMINI.md":
                 if q == d: return True
             elif q == d or q.startswith(d + os.sep): return True
+    return False
+
+def owner_transcript_readable(path, home=None):
+    """真实路径是不是主人私聊主控可以只读的会话记录：~/.gemini/antigravity-cli/brain 下的
+    transcript.jsonl / transcript_full.jsonl 和供 find、glob、listdir 扫描的那几层目录；
+    ~/.claude/projects 下会话的 .jsonl 和同样几层目录。登录凭据、steps、.user_uploaded、含 .. 的写法、
+    指向凭据或逃出白名单根的软链一律不算（path 先解软链再按形状比）。"""
+    raw = str(path or "")
+    if not raw or "\0" in raw or any(x == ".." for x in re.split(r"[/\\]", raw)): return False
+    home = wf.real_or_literal(home or os.path.expanduser("~"))
+    if raw == "~": raw = home
+    elif raw.startswith("~/"): raw = os.path.join(home, raw[2:])
+    real = os.path.normpath(wf.real_or_literal(raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw)))
+    q = real.casefold()
+    bad = ("antigravity-oauth-token", ".credentials.json", "settings.json", "settings.local.json", "history.jsonl",
+           "daemon", "conversations", "steps", ".user_uploaded", ".ssh")
+    if any(x.casefold() in bad for x in q.split(os.sep)): return False
+    isdir, exists = os.path.isdir(real), os.path.exists(real)
+    seg = lambda x: bool(x) and x not in (".", "..") and "\0" not in x
+    dir_ok = lambda: isdir or not exists
+    for b in wf.home_forms(home, ".gemini"):
+        r = os.path.join(b, "antigravity-cli", "brain")
+        if q == r: return dir_ok()
+        if not q.startswith(r + os.sep): continue
+        a = q[len(r) + 1:].split(os.sep)
+        if not seg(a[0]): continue
+        if len(a) == 1: return dir_ok()
+        if a[1:] in ([".system_generated"], [".system_generated", "logs"]): return dir_ok()
+        if (len(a) == 4 and a[1] == ".system_generated" and a[2] == "logs"
+                and a[3] in ("transcript.jsonl", "transcript_full.jsonl")): return not isdir
+    for b in wf.home_forms(home, ".claude"):
+        r = os.path.join(b, "projects")
+        if q == r: return dir_ok()
+        if not q.startswith(r + os.sep): continue
+        a = q[len(r) + 1:].split(os.sep)
+        if not seg(a[0]) or not all(seg(x) for x in a[1:]): continue
+        if len(a) == 1: return dir_ok()
+        if len(a) == 2: return (a[1].endswith(".jsonl") and not isdir) or dir_ok()
+        if len(a) == 3 and a[2] == "subagents": return dir_ok()
+        if len(a) == 4 and a[2] == "subagents" and a[3].endswith(".jsonl"): return not isdir
     return False
 
 def cred_hit(path, home=None, read=False):
