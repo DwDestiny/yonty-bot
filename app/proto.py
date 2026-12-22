@@ -119,7 +119,7 @@ class ProtoServer:
         text = str(text or "")
         if self._dedupe(turn_id, msg_seq): return None
         mid = self._message_id(channel, turn_id, msg_seq)
-        ext = _ref(external_ref)
+        ext = self._ref_of_turn(turn_id, external_ref)
         self._write_history(target, "assistant", text, turn_id, msg_seq, mid, channel or "app", ext, bool(aborted))
         data = {"turnId": str(turn_id or ""), "msgSeq": int(msg_seq or 0), "messageId": mid, "target": str(target or ""),
                 "sourceChannel": str(channel or "app"), "role": "assistant", "text": text}
@@ -134,7 +134,7 @@ class ProtoServer:
         if self._dedupe(turn_id, msg_seq): return None
         self._remember_target(turn_id, target)
         mid = str(message_id or self._message_id(source_channel, turn_id, msg_seq))
-        ext = _ref(external_ref)
+        ext = self._ref_of_turn(turn_id, external_ref)
         if history: self._write_history(target, "user", str(text or ""), turn_id, msg_seq, mid, source_channel or "app", ext)
         data = {"turnId": str(turn_id or ""), "msgSeq": int(msg_seq or 0), "messageId": mid, "target": str(target or ""),
                 "sourceChannel": str(source_channel or "app"), "role": "user", "text": str(text or "")}
@@ -143,13 +143,22 @@ class ProtoServer:
         return mid
 
     # ---------- 原生 app 渠道的注入点 ----------
+    def _ref_of_turn(self, turn_id, raw=None):
+        """externalRef：事件自己带的先认；没带就按 turnId 从 handlers 的索引里补上，链路下游（客户端、历史）不会丢这一栏。"""
+        ext = _ref(raw)
+        if ext is not None: return ext
+        if not str(turn_id or ""): return None
+        try: return _ref(self.handlers.external_ref_of(turn_id))
+        except Exception as exc: log.warning("proto externalRef lookup failed for turn %s: %s", turn_id, exc)
+        return None
+
     def _on_channel_event(self, ev):
         """AppChannel 发布的增量/收尾：转成冻结结构的 bot.message.delta / final。"""
         if not isinstance(ev, dict): return False
         typ, turn_id = ev.get("type"), str(ev.get("turnId") or "")
         seq = int(ev.get("msgSeq") or 0)
         channel = str(ev.get("channel") or "app")
-        ext = _ref(ev.get("externalRef"))
+        ext = self._ref_of_turn(turn_id, ev.get("externalRef"))
         if typ == "bot.message.delta":
             data = {"turnId": turn_id, "msgSeq": seq, "target": self._target_of(turn_id), "sourceChannel": channel,
                     "mode": "replace" if ev.get("mode") == "replace" else "append"}
@@ -172,22 +181,24 @@ class ProtoServer:
         """AppChannel 收尾后的历史记录：走同一条写盘入口，不另开第二条。"""
         rec = rec if isinstance(rec, dict) else {}
         turn_id, seq = str(rec.get("turnId") or ""), int(rec.get("msgSeq") or 0)
+        ext = self._ref_of_turn(turn_id, rec.get("externalRef"))
         with self._cond:   # 这条历史已经写过，(turnId, msgSeq) 记下来：后来的 record_outbound 不再重复写
             self._seen.setdefault((turn_id, seq), True)
             while len(self._seen) > 4000: self._seen.pop(next(iter(self._seen)))
         self._write_history(self._target_of(turn_id), "assistant", str(rec.get("text") or ""), turn_id, seq,
-                            str(rec.get("messageId") or self._message_id("app", turn_id, seq)), "app", None)
+                            str(rec.get("messageId") or self._message_id("app", turn_id, seq)), "app", ext)
         return True
 
     def bind_channels(self):
         """把 app 渠道的发布器和历史写入接到本服务上；没开 app 渠道或没登记表时什么都不做。"""
         ch = self._app_channel()
         if ch is None: return []
+        failed = ""
         try:
             ch.bind_emitter(self._on_channel_event); ch.bind_history(self._on_channel_history)
-        except Exception:
-            log.exception("proto channel binding failed"); return []
-        return [ch]
+        except Exception as exc:
+            log.exception("proto channel binding failed"); failed = "app channel binding: " + str(exc)
+        return [] if failed else [ch]
 
     def _app_channel(self):
         chs = getattr(self.br, "channels", None)
@@ -249,14 +260,16 @@ class ProtoServer:
         return ""
 
     def _alive(self):
-        """已有套接字在不在听（防抢活）：存在、是 socket、连得上。"""
+        """已有套接字在不在听（防抢活）：存在、是 socket、连得上；连不上就按没人听处理，原因写日志。"""
+        state = "absent"
         try:
-            if not stat.S_ISSOCK(os.lstat(self.path).st_mode): return False
-            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); probe.settimeout(1.0)
-            try: probe.connect(self.path)
-            finally: probe.close()
-            return True
-        except OSError: return False
+            if stat.S_ISSOCK(os.lstat(self.path).st_mode):
+                probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); probe.settimeout(1.0)
+                try: probe.connect(self.path)
+                finally: probe.close()
+                state = "listening"
+        except OSError as exc: log.debug("proto socket %s is not answering: %s", self.path, exc)
+        return state == "listening"
 
     def _bind(self, srv):
         """长路径在 Linux 上走 /proc/self/fd/<dir_fd>/<名字>；state/ 以 O_NOFOLLOW 打开，不跟随软链。"""
@@ -274,22 +287,26 @@ class ProtoServer:
             log.warning("proto service not started: %s", problem); return None
         if self._alive():
             log.warning("proto service already listening on %s; not starting a second one", self.path); return None
+        failed = ""
         if os.path.lexists(self.path):
             try:
                 if not stat.S_ISSOCK(os.lstat(self.path).st_mode): raise OSError("not a socket: " + self.path)
                 os.unlink(self.path)
             except OSError as exc:
-                log.warning("stale proto socket not removed: %s", exc); return None
+                log.warning("stale proto socket not removed: %s", exc); failed = "stale proto socket: " + str(exc)
+        if failed: return None
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         old_umask = os.umask(0o177)
         try: self._bind(srv)
         except OSError as exc:
-            log.warning("proto socket bind failed: %s", exc); srv.close(); return None
+            log.warning("proto socket bind failed: %s", exc); srv.close(); failed = "proto socket bind: " + str(exc)
         finally: os.umask(old_umask)
+        if failed: return None
         try:
             os.chmod(self.path, 0o600); srv.listen(MAX_CLIENTS); srv.settimeout(0.2)
         except OSError as exc:
-            log.warning("proto socket setup failed: %s", exc); srv.close(); self._unlink(); return None
+            log.warning("proto socket setup failed: %s", exc); srv.close(); self._unlink(); failed = "proto socket setup: " + str(exc)
+        if failed: return None
         self._srv, self._stopped = srv, False
         self.bind_channels()
         self._thread = threading.Thread(target=self._accept_loop, name="proto-accept", daemon=True)
@@ -297,11 +314,19 @@ class ProtoServer:
         log.info("proto service listening on %s", self.path)
         return self
 
+    def _accept_one(self):
+        """等下一根连接：(连接, "") 表示拿到来客；超时是轮询阴性，给 (None, "timeout")；监听套接字关了就写日志给 (None, "closed")。"""
+        try: return self._srv.accept(), ""
+        except socket.timeout: return None, "timeout"
+        except OSError as exc:
+            log.info("proto accept loop stopped: %s", exc)
+            return None, "closed"
+
     def _accept_loop(self):
         while not self._stopped:
-            try: conn, _ = self._srv.accept()
-            except socket.timeout: continue
-            except OSError: return
+            conn, why = self._accept_one()
+            if why == "timeout": continue
+            if why: return
             if not self._admit(conn): continue
             self._serve(conn)
 
@@ -331,10 +356,15 @@ class ProtoServer:
 
     def _unlink(self):
         """只删自己那份套接字：不是 socket、不是自己属主的都不动。"""
-        try:
-            st = os.lstat(self.path)
-            if stat.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid(): os.unlink(self.path)
-        except OSError: pass
+        gone = ""
+        try: st = os.lstat(self.path)
+        except OSError as exc:
+            log.debug("proto socket already gone: %s", exc); gone = "proto socket: " + str(exc)
+        if gone: return
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid():
+            log.warning("proto socket left in place: %s is not ours", self.path); return
+        try: os.unlink(self.path)
+        except OSError as exc: log.warning("proto socket not removed: %s", exc)
 
     def stop(self):
         """停服：客户端和监听套接字都先 shutdown(SHUT_RDWR) 再 close，等线程退出，最后删掉自己的套接字。"""
@@ -344,19 +374,19 @@ class ProtoServer:
         with self._cond: clients = list(self._clients.values()); self._clients.clear()
         for conn, session in clients:
             try: conn.shutdown(socket.SHUT_RDWR)
-            except OSError: pass
+            except OSError as exc: log.debug("proto client already closed: %s", exc)
             try: session.close("server_stop")
             except Exception: log.exception("proto session close failed")
             for worker in (getattr(session, "_writer", None), getattr(session, "_reader_thread", None)):
                 if isinstance(worker, threading.Thread) and worker is not threading.current_thread():
                     worker.join(2)
             try: conn.close()
-            except OSError: pass
+            except OSError as exc: log.debug("proto client close: %s", exc)
         if srv is not None:
             try: srv.shutdown(socket.SHUT_RDWR)
-            except OSError: pass
+            except OSError as exc: log.debug("proto listener shutdown: %s", exc)
             try: srv.close()
-            except OSError: pass
+            except OSError as exc: log.debug("proto listener close: %s", exc)
         if isinstance(thread, threading.Thread) and thread is not threading.current_thread(): thread.join(2)
         self._unlink()
         log.info("proto service stopped")
@@ -370,10 +400,11 @@ def proto_start(br):
     existing = getattr(br, "PROTO", None)
     if isinstance(existing, ProtoServer): return existing
     if _SERVER: return _SERVER[0]
+    failed, server = "", None
     try: server = ProtoServer(br).start()
-    except Exception:
-        log.exception("proto service failed to start"); return None
-    if server is None: return None
+    except Exception as exc:
+        log.exception("proto service failed to start"); failed = "proto service start: " + str(exc)
+    if failed or server is None: return None
     _SERVER.append(server)
     try: br.PROTO = server
     except Exception: log.warning("proto service not attached to br.PROTO")
@@ -406,7 +437,7 @@ def attach_stdio(br, in_fd, out_fd):
     def close_fn():
         for closer in (reader.close, lambda: os.close(wfd)):
             try: closer()
-            except OSError: pass
+            except OSError as exc: log.debug("proto stdio already closed: %s", exc)
 
     session = _wire.ClientSession(reader, write_fn, close_fn, server.hub, server.dispatch,
                                   server._server_info(), {"bot": True, "subscriptions": "ycp/subscribe"},

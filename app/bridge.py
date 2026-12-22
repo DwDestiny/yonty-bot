@@ -531,8 +531,9 @@ def request_stop():
 def proto_start():
     """起常驻协议服务：起不来（目录不安全、已有服务在听）只记日志，不打断服务启动。"""
     try: return proto.proto_start(_Owner(globals()))
-    except Exception:
-        log.exception("proto service not started"); return None
+    except Exception as exc:
+        log.exception("proto service not started: %s", exc)
+    return None
 
 
 def proto_stop():
@@ -542,13 +543,18 @@ def proto_stop():
 
 
 def standalone_channels():
-    """没有真 IM 又没开假 IM 的实例：把内存里的 app 渠道打开并重绑渠道表，纯 app 实例照样能对话、能审批。"""
+    """没有真 IM 又没开假 IM 的实例：把内存里的 app 渠道打开并重绑渠道表，纯 app 实例照样能对话、能审批。
+    哪家算“外部 IM”问登记表和渠道能力表（caps.local_proto=False 的就是外部 IM），这里不写死渠道名：
+    有一家外部 IM 开着就照原样走，全都关着（且不是假 IM）才补上 app 渠道。"""
     if FAKE_ON: return
     chans = CFG.setdefault("channels", {}) if isinstance(CFG, dict) else {}
-    if bool((chans.get("feishu") or {}).get("enabled", True)) or bool((chans.get("wecom") or {}).get("enabled")): return
-    entry = chans.setdefault("app", {})
+    external = [n for n, cls in (channels.CHANNELS if channels is not None else {}).items()
+                if not cls.caps.local_proto and channels._is_on(chans, n)]
+    if external:
+        log.info("standalone: external IM channel(s) already on: %s", ",".join(external)); return
+    entry = chans.setdefault(channels.APP, {})
     entry["enabled"] = True; entry.setdefault("owner_id", "app_owner")
-    globals()["CHANNELS"]["app"] = dict(entry)
+    globals()["CHANNELS"][channels.APP] = dict(entry)
     if channels is not None: channels.bind(_Owner(globals()), CFG)
 
 
