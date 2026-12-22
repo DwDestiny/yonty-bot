@@ -1821,8 +1821,11 @@ def should_handle(ev):
 def dispatch(ev):
     """收一条中立消息。返回入口结果词：queued/answered/member/cancelled 是处理了，skipped:<原因> 是明确不收；调用方忽略返回值时行为和原来一样。"""
     ev = dict(ev, recv_at=time.time())
-    if br.FAKE_ON and ev.get("sender_type") == "user" and ev.get("channel") != "fake":
-        br.log.info("skip non-fake message in fake IM instance: %s", ev.get("message_id")); return "skipped:non-fake-in-fake-instance"
+    if br.FAKE_ON and ev.get("sender_type") == "user":
+        chs = getattr(br, "channels", None)
+        ch = chs.known(ev.get("channel")) if chs is not None else None
+        if not (ch is not None and ch.caps.local_proto) and ev.get("channel") != getattr(chs, "FAKE", "fake"):
+            br.log.info("skip non-fake message in fake IM instance: %s", ev.get("message_id")); return "skipped:non-fake-in-fake-instance"
     if unbound := br.feishu_unbound_bot_mention(ev):
         br.log.info("group message %s mentioned unbound %s app %s; no member handles it", ev.get("message_id"), br.channels.FEISHU, unbound)
     if not br.should_handle(ev): return "skipped:not-addressed"

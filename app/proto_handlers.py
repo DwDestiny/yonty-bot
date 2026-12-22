@@ -367,24 +367,25 @@ class ProtoHandlers:
               "sender_name": str(getattr(self.br, "OWNER_NAME", "")), "chat_id": "proto", "content": text, "message_id": turn_id, "turn_id": turn_id,
               "create_time": str(int(time.time() * 1000))}
         if mentions is not None: ev["mentions"] = list(mentions)
-        if ext is not None: ev["external_ref"] = dict(ext)
+        if ext is not None:
+            ev["external_ref"] = dict(ext)
+            with self._cond:
+                _EXT_REFS[turn_id] = dict(ext)
+                while len(_EXT_REFS) > 1000: _EXT_REFS.pop(next(iter(_EXT_REFS)), None)
         if target == "coordinator": ev["proto_target"] = "coordinator"
         else: ev["proto_member"] = mkey
         try: res = self.br.dispatch(ev)
         except Exception as exc:
-            with self._cond: self._inflight.discard(client_id); self._cond.notify_all()
+            with self._cond: self._inflight.discard(client_id); _EXT_REFS.pop(turn_id, None); self._cond.notify_all()
             raise _err(-32000, "dispatch failed: " + (str(exc)[:160] or type(exc).__name__), "DISPATCH_FAILED") from exc
         if isinstance(res, str) and res.startswith("skipped:"):
-            with self._cond: self._inflight.discard(client_id); self._cond.notify_all()
+            with self._cond: self._inflight.discard(client_id); _EXT_REFS.pop(turn_id, None); self._cond.notify_all()
             raise _err(-32000, "message was not accepted: " + res[:160], "DISPATCH_FAILED", {"reason": res[:200]})
         with self._cond:
             try:
                 self._idem[client_id] = {"client_msg_id": client_id, "digest": digest, "result": dict(result), "ts": time.time(), "target": canon, "routed_to": canon}
                 self._prune_idem_locked()
-                if ext is not None:
-                    _EXT_REFS[turn_id] = dict(ext)
-                    while len(_EXT_REFS) > 1000: _EXT_REFS.pop(next(iter(_EXT_REFS)), None)
-                self.append_history(canon, "user", text, turn_id=turn_id, msg_seq=1, message_id=turn_id,
+                self.append_history(canon, "user", text, turn_id=turn_id, msg_seq=0, message_id=turn_id,
                                     source_channel="app", external_ref=ext, aborted=False)
                 self._save_idem_locked()
             finally:

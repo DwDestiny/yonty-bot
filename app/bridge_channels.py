@@ -985,12 +985,41 @@ def no_at_all(text):
     return re.sub(r'<at\s+(user_)?ids?\s*=\s*"?all"?\s*>.*?</at>', "@所有人", text)
 
 
+_OUT_SEQ = {}
+
+
+def _outbound_seq(turn_id):
+    """同一条消息回多次（进度、重写）时给每条一个序号：历史里按 (turnId, msgSeq) 各占一条。"""
+    n = _OUT_SEQ.pop(turn_id, 0) + 1
+    _OUT_SEQ[turn_id] = n
+    if len(_OUT_SEQ) > 512: _OUT_SEQ.pop(next(iter(_OUT_SEQ)), None)
+    return n
+
+
+def record_outbound(ev, text, out_id):
+    """真渠道发出去的回复收口到协议历史：只有确实发出去（拿到回执）、对端不是原生 app 渠道时才记。"""
+    proto = getattr(br, "PROTO", None)
+    if out_id is None or not out_id or proto is None: return
+    fn = getattr(proto, "record_outbound", None)
+    if not callable(fn): return
+    ev = ev or {}
+    if ev.get("channel") == br.channels.APP: return   # app 渠道自己发增量、自己记历史
+    turn_id = str(ev.get("turn_id") or ev.get("message_id") or "")
+    try:
+        fn(ev.get("channel") or "", ev.get("proto_target") or ev.get("proto_member") or "coordinator", str(text or ""),
+           turn_id, _outbound_seq(turn_id), ev.get("external_ref"), False, "")
+    except Exception: br.log.exception("proto outbound record failed")
+
+
 def reply(ev, text, in_thread, key=None):
     """回复 ev 那条消息，做法由消息来的渠道定（app/channels/）。key：同一条消息要回多次时（长任务的进度）用不同的 key，否则飞书按幂等键去重。"""
     fake = br.fake_im() if hasattr(br, "fake_im") else None
     if fake is not None: return fake._process_reply(ev, text, in_thread, key=key)
     if br.FAKE_ON: return False   # 半开的假实例失败关闭：不回真渠道
-    return br.channels.of(ev).reply(ev, text, in_thread, key=key)
+    out_id = br.channels.of(ev).reply(ev, text, in_thread, key=key)
+    try: record_outbound(ev, text, out_id)
+    except Exception: br.log.exception("proto outbound hook failed")
+    return out_id
 
 
 def _lark_post(args, text, app=None):

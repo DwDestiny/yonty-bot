@@ -90,6 +90,8 @@
 | `perms.py` | 权限请求和超时拒绝 |
 | `permcaps.py` | 能力词表、工具映射、路径名单拆拼 |
 | `present.py` | 回执展示地基 |
+| `proto.py` | 常驻协议服务端 proto.sock 与会话接线 |
+| `proto_handlers.py` | 11 个 bot.* 方法、历史与结构化审批 |
 | `proto_wire.py` | YCP v1 纯标准库传输与事件内核 |
 | `psecrets.py` | 项目密钥存储、指纹、迁移体检 |
 | `resources.py` | 按资源放行 |
