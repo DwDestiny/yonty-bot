@@ -111,17 +111,17 @@ def _inst_config():
     return d if isinstance(d, dict) else {}
 
 def _blocked_cfg(src):
-    """src（实例对象 / 整份配置 / 这家的配置字典 / decide 那一段）里写着的禁用清单：agents.blocked 和老的 tasks.agents.blocked。
-    src 没给、或只是子配置（单家 conf、decide 那一段）时补上当前实例 config.json（_inst_config）：底层入口拿到的常常只是子配置，
-    不能因此漏掉实例级写的 agents.blocked。认不出的形状当没写：这里只回答“写了哪些”，不替调用方判配置对不对。"""
-    top = src if isinstance(src, dict) else getattr(src, "CFG", None) or getattr(src, "T", None)
-    if not isinstance(top, dict) or not ("agents" in top or "tasks" in top): top = ag._inst_config()
+    """src 里的禁用清单（agents.blocked / tasks.agents.blocked）：显式整份配置（模块带 CFG、字典含 tasks 或显式 blocked 键）按显式为准，否则补读实例 config.json 合并。"""
+    mod = not isinstance(src, dict)
+    top = (getattr(src, "CFG", None) or getattr(src, "T", None)) if mod else src
+    if not isinstance(top, dict): top = {}
     tasks = top.get("tasks")
     nodes = [top, top.get("agents"), tasks.get("agents") if isinstance(tasks, dict) else None]
-    out = []
-    for n in nodes:
-        if isinstance(n, dict): out += ag._blocked_words(n.get("blocked"))
-    return out
+    explicit = (mod and hasattr(src, "CFG")) or (not mod and ("tasks" in top or any(isinstance(n, dict) and "blocked" in n for n in nodes)))
+    if not explicit:
+        d = ag._inst_config(); tasks = d.get("tasks") if isinstance(d, dict) else None
+        nodes += [d, d.get("agents") if isinstance(d, dict) else None, tasks.get("agents") if isinstance(tasks, dict) else None]
+    return [w for n in nodes if isinstance(n, dict) for w in ag._blocked_words(n.get("blocked"))]
 
 def blocked_harnesses(src=None):
     """这台机器上禁用的 CLI 名单：YCP_BLOCKED_HARNESSES 环境变量 + 配置里的 agents.blocked / tasks.agents.blocked（都认列表或逗号串）。

@@ -176,6 +176,25 @@ class BlockedHarnessTest(unittest.TestCase):
                 self.assertEqual([], [s for s in spies.spawns if s and "claude" in os.path.basename(str(s[0]))],
                                  f"{where}：被禁的 claude 不许起子进程")
                 self.no_home_read(spies)
+        # tasks_conf（只有 agents 键、没有 tasks 键）也要补读实例配置：/agents 与 /agents use 不能放行被禁的 claude
+        cfg = {"agents": {"blocked": ["claude"]}, "tasks": {"enabled": True, "agents": {"claude": {}}}}
+        with open(path, "w", encoding="utf-8") as f: json.dump(cfg, f)
+        with self.env(FCB_CONFIG=path), Spies() as spies:
+            os.environ.pop("YCP_BLOCKED_HARNESSES", None)
+            tasks_conf = cfg["tasks"]
+            info = ag.profile(tasks_conf, "claude", probe=False, bootstrap=False)
+            self.assertEqual("blocked", info["status"], "tasks_conf 也要补读实例配置的 agents.blocked")
+            self.assertIs(False, info.get("usable"))
+            line = ag.default_line(tasks_conf)
+            self.assertNotIn("claude", line.lower(), "tasks_conf 下缺省说明不能推 claude")
+            self.assertNotIn("Claude Code", line, "tasks_conf 下缺省说明不能推 Claude Code")
+            ok, msg = ag.set_owner_default(tasks_conf, "claude")
+            self.assertFalse(ok, "被禁的 claude 不能设为缺省")
+            self.assertIn(ag.tr("agents.policy_blocked", name="claude"), msg)
+            self.assertIn("没保存", msg)
+            self.assertNotEqual("claude", ag.owner_default_agent(), "拒绝时不许写入 default_agent")
+            self.assertEqual([], spies.spawns)
+            self.no_home_read(spies)
         # 没设 FCB_CONFIG 时读 agents.py 同目录的 config.json（实例根）
         with open(path, "w", encoding="utf-8") as f: json.dump({"agents": {"blocked": ["claude"]}}, f)
         with self.env(), mock.patch.object(ag, "__file__", os.path.join(inst, "agents.py")), Spies() as spies:
