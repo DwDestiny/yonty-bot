@@ -108,6 +108,26 @@ class WecomChannel(Channel):
     def loops(self):
         return [getattr(self.host, "wecom_loop")] if (getattr(self.host, "WECOM", {}) or {}).get("enabled") else []
 
+    # 对外状态和配置：owner_userid 只给“配没配”，不把主人的企微编号给出去
+    WECOM_SAFE_KEYS = ("enabled", "stream_reply", "owner_userid", "credentials", "transport")
+
+    def secret_keys(self):
+        return tuple(dict.fromkeys(super().secret_keys() + ("bot_secret",)))
+
+    def status_info(self):
+        return {"connected": bool((getattr(self.host, "WECOM", {}) or {}).get("enabled")), "transport": "gateway"}
+
+    def public_config(self):
+        return {"enabled": bool((getattr(self.host, "WECOM", {}) or {}).get("enabled")),
+                "stream_reply": bool(self.cfg.get("stream_reply", True)), "ownerConfigured": bool(self.owner_id)}
+
+    def apply_configure(self, patch):
+        """白名单校验：只受理开关、流式和主人编号；密钥归 secret_kv，由调用方闭环保存，不写进 config.json。"""
+        cfg, secrets, _ = super().apply_configure(patch)
+        extra = [k for k in cfg if k not in self.WECOM_SAFE_KEYS]
+        if extra: raise ValueError("unsupported wecom config key: " + ", ".join(sorted(extra)))
+        return cfg, secrets, bool(secrets) or "enabled" in cfg
+
     def normalize(self, raw):
         return self.host.wecom_event(raw)
 

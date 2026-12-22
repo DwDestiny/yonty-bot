@@ -1,7 +1,7 @@
 """渠道登记表：一个 IM 一行；对外的模块级入口。
 
 Input:  bridge 加载后 bind(host, config)；实例 config.json 的 channels.<渠道名>
-Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/event_source/channel_for_event_source/recording_roles/replay_entry/replay_role_targets/mention/owner_ref/extra_owner_ids/enabled/loops/start/tell_owner_standalone/rules_channels/lark_cli/use_lark_instance/lark_env/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE
+Output: get/known/of/name_in/has_ext/by_key/owner_default/owner_channel/event_source/channel_for_event_source/recording_roles/replay_entry/replay_role_targets/mention/owner_ref/extra_owner_ids/enabled/loops/start/tell_owner_standalone/rules_channels/lark_cli/use_lark_instance/lark_env/text_of/label、DEFAULT_CHANNEL、FEISHU/WECOM/FAKE/APP
 Pos:    渠道层入口。加一个 IM 是加 CHANNELS 一行和一个 app/channels/<名字>.py；登记表里没有的名字，get/of 抛 KeyError，不悄悄退回飞书；
         只有 mention、owner_ref 例外：存量状态里可能有手写的渠道名，退回迁移前的 <@id>（known）
 """
@@ -13,11 +13,12 @@ from .base import Channel, Caps, question_text, use_lark_instance, lark_env
 from .feishu import FeishuChannel, lark_cli, cached_owner_ids
 from .wecom import WecomChannel
 from .fake import FakeChannel
+from .proto_app import APP, AppChannel, app_owner_ids
 
 FEISHU, WECOM, FAKE = "feishu", "wecom", "fake"   # 渠道名只在登记表里写字面量：别处要用名字（配置键、底层传输所在的渠道）从这里取
-CHANNELS = {FEISHU: FeishuChannel, WECOM: WecomChannel, FAKE: FakeChannel}   # 加一个 IM 就是加一行
+CHANNELS = {FEISHU: FeishuChannel, WECOM: WecomChannel, FAKE: FakeChannel, APP: AppChannel}   # 加一个 IM 就是加一行
 
-EXTRA_OWNER_IDS = {FEISHU: cached_owner_ids}   # 认得出主人“额外编号”的渠道各一项 (渠道名, 函数 root, cfg, actor → 编号列表)；没有这类编号的渠道不写
+EXTRA_OWNER_IDS = {FEISHU: cached_owner_ids, APP: app_owner_ids}   # 认得出主人“额外编号”的渠道各一项 (渠道名, 函数 root, cfg, actor → 编号列表)；没有这类编号的渠道不写
 
 DEFAULT_CHANNEL = FEISHU   # 事件、origin、requester 没写渠道时的缺省：两种缺省里的一种，不看飞书开没开（另一种是 owner_default）
 
@@ -71,10 +72,11 @@ def has_ext(d, name):
 
 
 def by_key(key):
-    """会话键 → 渠道：wx: 企微、fake: 假 IM；不带前缀的是飞书。"""
+    """会话键 → 渠道：wx: 企微、fake: 假 IM、app: 本地协议；不带前缀的是飞书。"""
     key = key or ""
     if key.startswith("wx:"): return get(WECOM)
     if key.startswith("fake:"): return get(FAKE)
+    if key.startswith("app:"): return get(APP)
     return get(FEISHU)
 
 
@@ -145,17 +147,28 @@ def owner_ref(name, app=""):
 
 
 def owner_default():
-    """主人的默认渠道：飞书开着是 feishu，不然 wecom（保留今天两种缺省里的主人缺省）。"""
-    return "feishu" if getattr(_host(), "FEISHU_ON", False) else "wecom"
+    """主人的默认渠道：飞书开着是 feishu；否则企微开着是 wecom；否则只在 app 渠道开着时兜底到 app；都没开仍回 wecom（存量行为）。"""
+    host = _host()
+    if getattr(host, "FEISHU_ON", False): return FEISHU
+    chans = getattr(host, "CHANNELS", None)
+    if not isinstance(chans, dict): chans = ((_CFG or {}).get("channels") or {})
+    if _is_on(chans, WECOM): return WECOM
+    if _is_on(chans, APP): return APP
+    return WECOM
 
 
 def owner_channel(preferred, tries=0):
-    """私聊主人实际走哪个渠道，一个都没配返回 None。逻辑就是今天 bridge_commands.owner_channel 的。"""
+    """私聊主人实际走哪个渠道，一个都没配返回 None。逻辑就是今天 bridge_commands.owner_channel 的。
+    app 只在配置里真打开时才算数：它不做成第三家轮换，飞书/企微都配好时顺序一点不变，只在两者都不可用时兜底。"""
     host = _host()
     wecom = getattr(host, "WECOM", {}) or {}
+    chans = getattr(host, "CHANNELS", None)
+    if not isinstance(chans, dict): chans = ((_CFG or {}).get("channels") or {})
     on = {"wecom": wecom.get("enabled") and wecom.get("owner_userid"),
-          "feishu": getattr(host, "FEISHU_ON", False) and getattr(host, "OWNER_OPEN_ID", "")}
+          "feishu": getattr(host, "FEISHU_ON", False) and getattr(host, "OWNER_OPEN_ID", ""),
+          APP: _is_on(chans, APP)}
     order = ["wecom", "feishu"] if preferred == "wecom" else ["feishu", "wecom"]
+    if on[APP]: order = [APP] + order if preferred == APP else order + [APP]
     cs = [c for c in order if on[c]]
     return cs[tries % len(cs)] if cs else None
 
