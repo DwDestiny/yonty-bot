@@ -843,6 +843,35 @@ def plan_sync(now):
         for t, _, s in g: tasks.update(t["id"], _touch=False, dm_seen=s)
 
 
+_PROTO_TASK_SEEN = {}   # 协议任务进度游标：task_id -> (status, 事件条数)，超 2000 条先淘汰最旧的
+
+
+def _proto_task_sync(every):
+    """任务新建、状态变化或有新事件时广播 bot.task.progress；起服务前的终态旧任务只记游标不补发。"""
+    proto = getattr(br, "PROTO", None)
+    if proto is None: return
+    for t in every:
+        tid = t.get("id")
+        if tid is None: continue
+        try:
+            evs = tasks.events(tid)
+            st = t.get("status") or ""
+            cur, seen = (st, len(evs)), _PROTO_TASK_SEEN.get(tid)
+            if seen == cur: continue
+            if not (seen is None and t.get("created", 0) < br.BOOT and st in tasks.ENDED):
+                last_ev = evs[-1] if evs else {}
+                ext_ref = t.get("external_ref") or proto.handlers.external_ref_of((t.get("origin") or {}).get("message_id"))
+                payload = {"taskId": tid, "ref": tasks.ref(t), "project": t.get("project") or "", "status": st,
+                           "eventKind": last_ev.get("kind") or "", "summary": (last_ev.get("text") or t.get("title") or "")[:240]}
+                if ext_ref: payload["externalRef"] = ext_ref
+                proto.emit_task_progress(payload)
+            _PROTO_TASK_SEEN[tid] = cur
+            while len(_PROTO_TASK_SEEN) > 2000:
+                _PROTO_TASK_SEEN.pop(next(iter(_PROTO_TASK_SEEN)), None)
+        except Exception:
+            br.log.exception("proto task progress broadcast failed")
+
+
 def task_tick():
     """任务巡检一拍。生产循环已经带快照；测试或直接调用时自己补同一张，游标口径和 task_loop 一致。"""
     if tasks.in_round(): return _task_tick()
@@ -859,7 +888,9 @@ def _task_tick():
     try: tasks.stream_sweep_bg()   # 终态日志压缩和过期清理由后台分批做；启动后的老任务也靠这几拍补上，不卡这里
     except Exception: br.log.exception("stream sweep not started")
     paused = tasks.quota_paused()
-    for t in tasks.round_tasks():
+    every = tasks.round_tasks()
+    _proto_task_sync(every)
+    for t in every:
         try:
             n = t["id"]
             for e in tasks.events(n, t.get("posted", 0)):

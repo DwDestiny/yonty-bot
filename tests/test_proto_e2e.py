@@ -446,6 +446,69 @@ class ProtoE2ETest(unittest.TestCase):
         self.assertNotIn("Traceback", new_log)
         self.assertFalse((e.inst / "state" / "proto.sock").exists(), "standalone 停服要删掉自己的套接字")
 
+    def test_task_progress_event_broadcast_on_task_tick(self):
+        """任务新建、推进时 task_tick 广播 bot.task.progress（带 externalRef）；同状态重复 tick 不重复推。"""
+        e = A.Inst(self, cfg_patch=_fake_on, lead=True)
+        server = e.b.proto_start()
+        self.assertIsNotNone(server, "协议服务要能在假 IM 实例上起来")
+        self.addCleanup(lambda: e.b.proto_stop())
+        sock_path = e.inst / "state" / "proto.sock"
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(TIMEOUT)
+        sock.connect(str(sock_path))
+        self.addCleanup(sock.close)
+        client = _socket_client(sock)
+        client.wait_ready()
+        client.request("initialize", {"protocolVersion": "1.0", "clientInfo": {"name": "task-progress", "version": "1"}})
+        client.request("ycp/subscribe", {"types": ["bot.*"]})
+
+        ext = {"source": "app", "turnId": "ext-task-progress", "chatId": "chat-progress", "botTaskId": "bot-task-progress"}
+        sent = client.request("bot.chat.send", {"target": "coordinator", "text": "记一条进展",
+                                                "clientMsgId": "progress-seed", "externalRef": ext})
+        turn_id = sent["turnId"]
+        client.wait_event(lambda ev: ev.get("type") == "bot.message.final"
+                                      and ev["data"].get("turnId") == turn_id
+                                      and ev["data"].get("role") == "assistant")
+        self.assertEqual(ext, e.b.PROTO.handlers.external_ref_of(turn_id))
+
+        task = e.task(title="进展广播", status="running", launched=time.time(), origin={
+            "channel": "app", "chat_type": "p2p", "chat_id": "proto", "message_id": turn_id, "key": "p2p:proto"})
+        tid = task["id"]
+        e.t.event(tid, "progress", "第一段进展", quiet=True)
+        e.b.task_tick()
+        ev = client.wait_event(lambda x: x.get("type") == "bot.task.progress"
+                               and x["data"].get("taskId") == tid)
+        data, cur = ev["data"], e.t.load(tid)
+        self.assertEqual("running", data.get("status"))
+        self.assertEqual(e.t.ref(cur), data.get("ref"))
+        self.assertEqual(cur.get("project") or "", data.get("project"))
+        self.assertEqual("progress", data.get("eventKind"))
+        self.assertEqual("第一段进展", data.get("summary"))
+        self.assertEqual(ext, data.get("externalRef"))
+
+        e.b.task_tick()
+        e.b.PROTO.hub.publish("bot.test.marker", {"n": 1})
+        client.wait_event(lambda x: x.get("type") == "bot.test.marker" and x["data"].get("n") == 1)
+        hits = [x for x in client.events if x.get("type") == "bot.task.progress" and x["data"].get("taskId") == tid]
+        self.assertEqual(1, len(hits), "同状态重复 task_tick 不应重复推送")
+
+        e.t.update(tid, status="done")
+        e.t.event(tid, "done", "全部做完", quiet=True)
+        e.b.task_tick()
+        done = client.wait_event(lambda x: x.get("type") == "bot.task.progress"
+                                 and x["data"].get("taskId") == tid and x["data"].get("status") == "done")
+        self.assertEqual(e.t.ref(e.t.load(tid)), done["data"].get("ref"))
+        self.assertEqual(cur.get("project") or "", done["data"].get("project"))
+        self.assertEqual("done", done["data"].get("eventKind"))
+        self.assertEqual("全部做完", done["data"].get("summary"))
+        self.assertEqual(ext, done["data"].get("externalRef"))
+
+        e.b.task_tick()
+        e.b.PROTO.hub.publish("bot.test.marker", {"n": 2})
+        client.wait_event(lambda x: x.get("type") == "bot.test.marker" and x["data"].get("n") == 2)
+        hits = [x for x in client.events if x.get("type") == "bot.task.progress" and x["data"].get("taskId") == tid]
+        self.assertEqual(2, len(hits), "同状态重复 task_tick 不应重复推送")
+
     def test_approvals_bidirectional_sync_channels_configure_and_blocked_policy(self):
         e = A.Inst(self, cfg_patch=_fake_on, lead=True)
         server = e.b.proto_start()
