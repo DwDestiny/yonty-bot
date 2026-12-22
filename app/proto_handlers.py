@@ -73,6 +73,47 @@ def _check_secret_kv(tk, name, secret_kv):
         if not ok: raise _err(-32602, "invalid channel secret", "INVALID_PARAMS")
 
 
+def _patch_path_cfg(patch):
+    """补丁里指向凭据文件的路径配置（顶层或 secrets 里的 credentials/credentials_file）。"""
+    out = {}
+    for k, v in (patch.items() if isinstance(patch, dict) else ()):
+        if str(k) == "secrets":
+            if isinstance(v, dict): out.update({str(x): y for x, y in v.items() if str(x).lower() in _PATH_KEYS})
+        elif str(k).lower() in _PATH_KEYS: out[str(k)] = v
+    return out
+
+
+def _cred_snapshot(tasks, ch, patch, root):
+    """有 _credentials_path 的渠道（飞书）写盘前拍凭据文件快照：(路径, 原本是否存在, 原文)；路径必须落在实例根内。"""
+    fn = getattr(ch, "_credentials_path", None)
+    if not callable(fn): return None
+    raw_root = str(root or "")
+    if not raw_root or not os.path.isdir(raw_root): raise ValueError("instance root is not available")
+    real_root = os.path.realpath(raw_root); path = os.path.join(real_root, str(fn(_patch_path_cfg(patch)) or ""))
+    real = os.path.realpath(path)
+    if real != real_root and not real.startswith(real_root + os.sep): raise ValueError("credentials path escapes the instance")
+    existed = os.path.lexists(path)
+    return path, existed, (tasks.fsio.read(path).decode("utf-8") if existed else None)
+
+
+def _rollback_cred(tasks, cred):
+    if not cred: return
+    path, existed, old = cred
+    try:
+        if existed: tasks.fsio.write(path, old, mode=0o600)
+        elif os.path.lexists(path): os.unlink(path)
+    except Exception: log.exception("channel credentials rollback failed")
+
+
+def _rollback_secrets(tasks, tk, scope, name, written, old_secrets):
+    for k in reversed(written):
+        old = old_secrets.get(k)
+        try:
+            if old is not None: tasks.psecrets.set_secret(tk, scope, k, old["value"], purpose=old.get("purpose") or "channel:" + name, by="proto")
+            else: tasks.psecrets.remove_secret(tk, scope, k)
+        except Exception: log.exception("channel secret rollback failed: %s", k)
+
+
 class ProtoHandlers:
     def __init__(self, br, hub):
         self.br, self.hub = br, hub
@@ -463,22 +504,30 @@ class ProtoHandlers:
         chs = self.br.channels
         if name not in chs.CHANNELS: raise _err(-32002, "channel not found", "NOT_FOUND", {"resourceType": "channel", "channel": name})
         ch, tasks, tk = self._channel_instance(name), self._tasks(), self._tk()
-        _check_secret_kv(tk, name, _patch_secret_kv(ch, patch))
-        try: cfg_patch, secret_kv, restart = ch.apply_configure(patch)
-        except ValueError as exc: raise _err(-32602, str(exc)[:200] or "invalid channel config", "INVALID_PARAMS") from exc
-        if not isinstance(cfg_patch, dict) or not isinstance(secret_kv, dict): raise _err(-32602, "invalid channel config result", "INVALID_PARAMS")
-        _check_secret_kv(tk, name, secret_kv)
-        config_path = getattr(self.br, "CFG_PATH", None) or os.path.join(self._root(), "config.json"); fps, secret_names = {}, []
+        scope = "_channel_" + name; cfg_patch, secret_kv, restart, old_secrets, written_keys, fps, secret_names, cred = {}, {}, False, {}, [], {}, [], None
+        config_path = getattr(self.br, "CFG_PATH", None) or os.path.join(self._root(), "config.json")
         try:
+            patch_secrets = _patch_secret_kv(ch, patch); _check_secret_kv(tk, name, patch_secrets)
+            if patch_secrets:
+                tasks.psecrets.meta(tk, scope)
+                for k in patch_secrets: old_secrets[k] = tasks.psecrets.token_row(tk, scope, k)
+            cred = _cred_snapshot(tasks, ch, patch, self._root())
+            cfg_patch, secret_kv, restart = ch.apply_configure(patch)
+            if not isinstance(cfg_patch, dict) or not isinstance(secret_kv, dict): raise ValueError("invalid channel config result")
+            _check_secret_kv(tk, name, secret_kv)
+            for k in secret_kv:
+                if k not in old_secrets: old_secrets[k] = tasks.psecrets.token_row(tk, scope, k)
             for k, v in sorted(secret_kv.items()):
-                meta = tasks.psecrets.set_secret(tk, "_channel_" + name, k, v, purpose="channel:" + name, by="proto")
-                fps[k] = meta.get("fp") or ""; secret_names.append(k)
-        except ValueError as exc: raise _err(-32602, str(exc)[:200] or "invalid channel secret", "INVALID_PARAMS") from exc
-        writer = getattr(ch, "_write_credentials", None)
-        if secret_kv and callable(writer):
-            try: writer(cfg_patch, secret_kv)
-            except ValueError as exc: raise _err(-32602, str(exc)[:200] or "invalid credentials path", "INVALID_PARAMS") from exc
-        if cfg_patch: tasks.fsio.patch_json(config_path, {"channels": {name: cfg_patch}})
+                meta = tasks.psecrets.set_secret(tk, scope, k, v, purpose="channel:" + name, by="proto")
+                written_keys.append(k); fps[k] = meta.get("fp") or ""; secret_names.append(k)
+            writer = getattr(ch, "_write_credentials", None)
+            if secret_kv and callable(writer): writer(cfg_patch, secret_kv)
+            if cfg_patch: tasks.fsio.patch_json(config_path, {"channels": {name: cfg_patch}})
+        except Exception as exc:
+            _rollback_cred(tasks, cred); _rollback_secrets(tasks, tk, scope, name, written_keys, old_secrets)
+            if isinstance(exc, _pw.YcpError): raise
+            if isinstance(exc, ValueError): raise _err(-32602, str(exc)[:200] or "invalid channel config", "INVALID_PARAMS") from exc
+            raise _err(-32000, str(exc)[:200] or "channel configure failed", "INTERNAL_ERROR") from exc
         with self.br.lock:
             cfg = getattr(self.br, "CFG", None); entry = None
             if isinstance(cfg, dict):

@@ -104,7 +104,9 @@ class ProtoHandlersTest(unittest.TestCase):
         def fake_dispatch(ev):
             sent.append(dict(ev))
             p = os.path.join(self.e.inst, 'state', 'proto-idem.json')
-            idem_at_dispatch.append(json.loads(open(p, encoding='utf-8').read()) if os.path.exists(p) else None)
+            if os.path.exists(p):
+                with open(p, encoding='utf-8') as f: idem_at_dispatch.append(json.load(f))
+            else: idem_at_dispatch.append(None)
             return 'queued'
         self.b.dispatch = fake_dispatch
         ext = {'source': 'app', 'turnId': 'x1', 'chatId': 'c1', 'botTaskId': 'b' * 250, 'evil': 'drop'}
@@ -127,7 +129,8 @@ class ProtoHandlersTest(unittest.TestCase):
         with open(idem_path, encoding='utf-8') as f: idem = json.load(f)['c1']
         self.assertEqual({'client_msg_id', 'digest', 'result', 'ts', 'target', 'routed_to'}, set(idem))
         self.assertNotIn('text', idem)
-        raw_idem = open(os.path.join(self.e.inst, 'state', 'proto-idem.json'), encoding='utf-8').read()
+        with open(os.path.join(self.e.inst, 'state', 'proto-idem.json'), encoding='utf-8') as f:
+            raw_idem = f.read()
         self.assertNotIn('hello-idem', raw_idem)
 
         again = self.h.dispatch('bot.chat.send', {'target': 'coordinator', 'text': 'hello-idem',
@@ -243,7 +246,8 @@ class ProtoHandlersTest(unittest.TestCase):
         self.assertLessEqual(len(long_item['text'].encode('utf-8')), 65536)
         ref_fields = set(self.t.members.REF_FIELDS)
         path = os.path.join(self.e.inst, 'state', 'proto-history.jsonl')
-        for line in open(path, encoding='utf-8'):
+        with open(path, encoding='utf-8') as f: path_lines = f.readlines()
+        for line in path_lines:
             rec = json.loads(line)
             self.assertFalse(ref_fields & set(rec))
             if isinstance(rec.get('externalRef'), dict):
@@ -255,7 +259,7 @@ class ProtoHandlersTest(unittest.TestCase):
                 break
         self.assertGreater(self.h._earliest_hid, 1, '超过 4MiB 应触发原子压缩')
         self.assertLessEqual(os.path.getsize(path), 2 * 1024 * 1024)
-        lines = [l for l in open(path, encoding='utf-8') if l.strip()]
+        with open(path, encoding='utf-8') as f: lines = [l for l in f if l.strip()]
         self.assertLessEqual(len(lines), 2000)
         self.assertLessEqual(len(self.h._history_hot), 500)
         self.assertLessEqual(self.h._hot_bytes, 4 * 1024 * 1024)
@@ -367,7 +371,7 @@ class ProtoHandlersTest(unittest.TestCase):
         self.assertNotIn(plain, json.dumps(proto.channel_events, ensure_ascii=False))
         self.assertIs(app_obj, self.b.channels._OBJECTS.get('app'), '已构造渠道对象原地保留')
         self.assertFalse(app_obj.cfg.get('stream_reply'))
-        saved_cfg = json.loads(open(cfg_path, encoding='utf-8').read())
+        with open(cfg_path, encoding='utf-8') as f: saved_cfg = json.load(f)
         self.assertFalse(saved_cfg['channels']['app']['stream_reply'])
         self.assertNotIn('app_secret', saved_cfg['channels']['app'])
         meta = self.t.psecrets.meta(tk, '_channel_app')
@@ -418,6 +422,66 @@ class ProtoHandlersTest(unittest.TestCase):
                                                              'patch': {'stream_reply': True, 'app_secret': 'new-secret-value'}})
         with open(cfg_path, encoding='utf-8') as f: self.assertEqual(cfg_before_writer, f.read(), '写凭据失败不得改 config.json')
         self.assertFalse(app_obj.cfg.get('stream_reply'))
+        self.assertEqual(plain, self.t.psecrets.get_secret(tk, '_channel_app', 'app_secret'), 'writer 失败后旧密钥要还原')
+
+        with open(fe_path, 'rb') as f: fe_root_open_before = f.read()
+        with open(cfg_path, 'rb') as f: cfg_root_open_before = f.read()
+        priv_root = os.path.join(self.e.inst, 'state', 'project-secrets')
+        os.chmod(priv_root, 0o755)
+        try:
+            exc = self.expect_error(-32000, 'bot.channels.configure', {
+                'channel': 'feishu', 'patch': {'app_id': 'cli_root_open', 'credentials': 'state/feishu-credentials.json',
+                                               'app_secret': 'secret-root-open'}})
+            self.assertEqual('INTERNAL_ERROR', exc.data_code)
+        finally:
+            os.chmod(priv_root, 0o700)
+        with open(fe_path, 'rb') as f: self.assertEqual(fe_root_open_before, f.read(), 'root_too_open 不得先写凭据文件')
+        with open(cfg_path, 'rb') as f: self.assertEqual(cfg_root_open_before, f.read(), 'root_too_open 不得改 config.json')
+        self.assertEqual(fe_secret, self.t.psecrets.get_secret(tk, '_channel_feishu', 'app_secret'))
+
+        fe_obj = self.b.channels.get('feishu')
+        self.addCleanup(lambda: self.b.channels._OBJECTS.pop('feishu', None))
+        orig_writer = fe_obj._write_credentials
+        got_calls = []
+        def flaky_writer(cfg, secrets):
+            got_calls.append(dict(secrets))
+            if len(got_calls) == 1: return orig_writer(cfg, secrets)
+            raise ValueError('cannot write credentials after rotating')
+        with open(fe_path, 'rb') as f: fe_writer_before = f.read()
+        with open(cfg_path, 'rb') as f: cfg_writer_before = f.read()
+        fe_meta_writer_before = self.t.psecrets.meta(tk, '_channel_feishu')
+        with mock.patch.object(fe_obj, '_write_credentials', flaky_writer):
+            exc = self.expect_error(-32602, 'bot.channels.configure', {
+                'channel': 'feishu', 'patch': {'app_id': 'cli_writer_fail', 'stream_reply': False,
+                                               'credentials': 'state/feishu-credentials.json',
+                                               'app_secret': 'ROTATED-SECRET-2', 'encrypt_key': 'NEW-ENC-KEY'}})
+            self.assertEqual('INVALID_PARAMS', exc.data_code)
+        self.assertEqual(2, len(got_calls), 'apply_configure 落盘一次，闭环 writer 再幂等落盘时抛错')
+        self.assertEqual(fe_secret, self.t.psecrets.get_secret(tk, '_channel_feishu', 'app_secret'))
+        self.assertIsNone(self.t.psecrets.get_secret(tk, '_channel_feishu', 'encrypt_key'))
+        fe_meta_writer_after = self.t.psecrets.meta(tk, '_channel_feishu')
+        self.assertEqual(fe_meta_writer_before['app_secret']['fp'], fe_meta_writer_after['app_secret']['fp'])
+        self.assertNotIn('encrypt_key', fe_meta_writer_after)
+        with open(fe_path, 'rb') as f: self.assertEqual(fe_writer_before, f.read(), 'writer 失败后凭据文件要还原')
+        with open(cfg_path, 'rb') as f: self.assertEqual(cfg_writer_before, f.read(), 'writer 失败后 config.json 不变')
+
+        with open(fe_path, 'rb') as f: fe_patch_before = f.read()
+        with open(cfg_path, 'rb') as f: cfg_patch_before = f.read()
+        fe_meta_patch_before = self.t.psecrets.meta(tk, '_channel_feishu')
+        def boom_patch_json(*args, **kwargs): raise OSError('disk full')
+        with mock.patch.object(self.t.fsio, 'patch_json', boom_patch_json):
+            exc = self.expect_error(-32000, 'bot.channels.configure', {
+                'channel': 'feishu', 'patch': {'app_id': 'cli_patch_fail', 'stream_reply': True,
+                                               'credentials': 'state/feishu-credentials.json',
+                                               'app_secret': 'ROTATED-SECRET-3', 'verification_token': 'NEW-VERIFY'}})
+            self.assertEqual('INTERNAL_ERROR', exc.data_code)
+        self.assertEqual(fe_secret, self.t.psecrets.get_secret(tk, '_channel_feishu', 'app_secret'))
+        self.assertIsNone(self.t.psecrets.get_secret(tk, '_channel_feishu', 'verification_token'))
+        fe_meta_patch_after = self.t.psecrets.meta(tk, '_channel_feishu')
+        self.assertEqual(fe_meta_patch_before['app_secret']['fp'], fe_meta_patch_after['app_secret']['fp'])
+        self.assertNotIn('verification_token', fe_meta_patch_after)
+        with open(fe_path, 'rb') as f: self.assertEqual(fe_patch_before, f.read(), 'patch_json 失败后凭据文件要还原')
+        with open(cfg_path, 'rb') as f: self.assertEqual(cfg_patch_before, f.read(), 'patch_json 失败后 config.json 不变')
 
 
 if __name__ == '__main__':
