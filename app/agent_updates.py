@@ -252,11 +252,18 @@ def entries():
     return {k: dict(v) for k, v in out.items()}
 
 
+def blocked(name, agents_conf=None, conf=None):
+    """这家被本机策略禁用了吗（YCP_BLOCKED_HARNESSES 或配置里的 agents.blocked / tasks.agents.blocked）。
+    唯一真源在 agents 门面（agents_discover.is_blocked_harness）：这里不另写一套判断。"""
+    return bool(agent_adapters().is_blocked_harness(name, agents_conf, conf))
+
+
 def configured(agents_conf):
-    """实例里配了或自动发现的：Claude Code 一直算；主人写 false 关掉的不算。"""
+    """实例里配了或自动发现的：Claude Code 一直算；主人写 false 关掉的不算；本机策略禁用的不算（不查版本、不自测、不更新）。"""
     ent = entries()
     out = []
     for n in ent:
+        if blocked(n, agents_conf): continue
         if n == "claude": out.append(n); continue
         info = agent_adapters().profile(agents_conf or {}, n, probe=False)
         if info.get("configured") or info.get("discovered"): out.append(n)
@@ -362,6 +369,7 @@ def platform_key():
 
 # ---------- 查 ----------
 def installed(name, conf):
+    if blocked(name, None, conf): return ""   # 本机策略禁用：不跑它的 --version，当作读不到
     a = argv0(name, conf)
     if not a: return ""
     rc, out = run(a + ["--version"], 30)
@@ -472,6 +480,8 @@ def probe_steps(name, conf, agents_conf=None, argv=None, want="", lang=""):
     护栏自检用的模型跟开工一样走 resolve_launch_model：主人只用 /agents default 定过、配置里没写 model 的实例也能测。"""
     a, p = argv or argv0(name, conf), (entries().get(name) or {}).get("probe") or {}
     steps = []
+    if blocked(name, agents_conf, conf):   # 本机策略禁用：一步都不跑（--version、--help、护栏自检都是子进程），直接说原因
+        return [step_row(tr("agents.step.program", lang), False, tr("agents.policy_blocked", lang, name=name), False, "", lang, name)]
     def add(step, ok, detail="", pause=None, public=None): steps.append(step_row(step, ok, detail, pause, public, lang, name))
     if not a: add(tr("agents.step.program", lang), False, tr("agents.probe.no_program", lang), public=tr("agents.probe.no_program", lang)); return steps
     if want:
@@ -1163,6 +1173,7 @@ def update(name, agents_conf, running, meta, decide=None):
     Claude Code 不走这里的更新命令，跟服务自动换是同一条路（roll：装进独立目录、测过才换、记下试过哪一版）。
     前提：这家名下没有在跑的任务（running(name) 返回在跑的任务列表）。用官方的更新命令，更新后自检：版本号变了、探针过了；探针不过就暂停这家的派活，并写明哪一步不对。"""
     ent = entries().get(name)
+    if blocked(name, agents_conf, conf=(agents_conf or {}).get(name)): return False, tr("agents.policy_blocked", name=name)   # 本机策略禁用：不改它的文件，也不跑它的更新命令
     if not ent or name not in configured(agents_conf): return False, T('没有这个 Agent：{0}（可选：{1}）', name, T('、').join(configured(agents_conf)))
     if name == "claude":
         if not (state()["agents"].get(name) or {}).get("latest") and updates and (v := updates.latest("claude")[0]): note(name, latest=v)

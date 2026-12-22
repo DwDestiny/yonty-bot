@@ -105,11 +105,14 @@ def _confmap(src):
 def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_probe=True, bootstrap=True, assume_model=""):
     """这一家的配置、发现、模型清单和可用性收在一处。返回 dict：name/label/cls/conf（生效配置，含复核过的主人定下的模型）、raw、configured、
     disabled、discovered、program、installed、catalog、models、model/effort/model_source/config_locked、missing、paused、ready、usable、status、why。
-    status：ok、disabled、not_installed、not_configured、missing_config、not_logged_in、unusable、no_model、paused、not_ready、config_error。"""
+    status：ok、blocked、disabled、not_installed、not_configured、missing_config、not_logged_in、unusable、no_model、paused、not_ready、config_error。
+    本机策略禁用（blocked）时返回的键和正常分支齐平，见 agents_discover._blocked_profile。"""
     cls = ag.AGENTS.get(name)
     if not cls: return {"name": name, "usable": False, "status": "unknown", "why": ag.tr("agents.unknown", name=name), "models": [], "conf": {}}
     assumed = str(assume_model or "").strip()
     raw = ag._confmap(src).get(name)
+    if ag.is_blocked_harness(name, src, raw if isinstance(raw, dict) else None):   # 本机策略禁用：连程序路径都不找，不碰 ~/.<cli>
+        return ag._blocked_profile(name, cls, raw)
     config_error = raw is not None and raw is not False and not isinstance(raw, dict)
     configured, disabled = isinstance(raw, dict), raw is False
     base = dict(raw) if configured else {}

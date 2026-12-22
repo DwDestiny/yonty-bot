@@ -8,7 +8,7 @@ Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
 
-__all__ = ('RecordBroken', 'live_bin', '_pinned', '_bad_display_char', '_clean', '_tail', 'valid_model_id', 'safe_display', '_spawn_why', '_cannot_start_why', '_cli_meta', '_cli', '_run_failed', '_norm_key', '_json_login', '_first_json', '_text_login', 'auth_verdict', 'auth_probe', '_parse_tab_models', '_parse_devin_models', '_cat_path', '_load_fsio', '_file_key', '_file_json', '_Entries', '_cat_load', '_cat_save', '_deps_path', '_deps_rows', '_deps_bin', '_deps_install', '_program', 'bg_track', 'bg_start', 'background_threads', 'join_background', '_entry_rows', '_probe_now', 'probe_thread_start', '_catalog_entry', '_model_token', '_effort_token', '_valid_effort', 'implicit_model_effort')
+__all__ = ('RecordBroken', 'live_bin', '_pinned', '_bad_display_char', '_clean', '_tail', 'valid_model_id', 'safe_display', '_spawn_why', '_cannot_start_why', '_blocked_words', '_blocked_cfg', '_inst_config', 'blocked_harnesses', 'is_blocked_harness', '_blocked_entry', '_blocked_profile', '_cli_meta', '_cli', '_run_failed', '_norm_key', '_json_login', '_first_json', '_text_login', 'auth_verdict', 'auth_probe', '_parse_tab_models', '_parse_devin_models', '_cat_path', '_load_fsio', '_file_key', '_file_json', '_Entries', '_cat_load', '_cat_save', '_deps_path', '_deps_rows', '_deps_bin', '_deps_install', '_program', 'bg_track', 'bg_start', 'background_threads', 'join_background', '_entry_rows', '_probe_now', 'probe_thread_start', '_catalog_entry', '_model_token', '_effort_token', '_valid_effort', 'implicit_model_effort')
 __const__ = ('VERSIONS', '_LIVE', 'MODEL_ID_RE', 'MD_LINK_RE', 'CLI_CAP', 'LOGIN_BOOL_KEYS', 'LOGIN_STATE_WORDS', 'LOGIN_NONE_WORDS', 'LOGIN_OUT_WORDS', 'CACHE_S', 'PROBE_TIMEOUT', '_CAT_LOCK', 'fsio', '_FILE_MEMO', '_PROBE_GATE', '_PROBE_THREADS', '_BG_LOCK', '_BG_THREADS', '_IMPLICIT_MODEL_CACHE', '_IMPLICIT_MODEL_TTL')
 
 VERSIONS = os.path.join(os.path.dirname(os.path.abspath(ag.__file__)), "state", "agents-versions.json")   # 各家的版本记录，agent_updates.py 经 fsio 写（原子换上去）
@@ -33,8 +33,7 @@ def live_bin(name):
             ag._LIVE.clear(); raise ag.RecordBroken(f"{ag.VERSIONS}: {type(e).__name__}: {e}"[:300]) from e
         if not isinstance(d, dict): ag._LIVE.clear(); raise ag.RecordBroken(f"{ag.VERSIONS}: not an object"[:300])
         ag._LIVE.clear(); ag._LIVE["key"] = key
-        ag._LIVE["bins"] = {n: os.path.realpath(x["live"]["bin"]) for n, x in (d.get("agents") or {}).items()
-                         if isinstance(x, dict) and isinstance(x.get("live"), dict) and isinstance(x["live"].get("bin"), str) and x["live"]["bin"]}
+        ag._LIVE["bins"] = {n: os.path.realpath(x["live"]["bin"]) for n, x in (d.get("agents") or {}).items() if isinstance(x, dict) and isinstance(x.get("live"), dict) and isinstance(x["live"].get("bin"), str) and x["live"]["bin"]}
     b = ag._LIVE["bins"].get(name) or ""
     return b if b and os.path.exists(b) else ""
 
@@ -86,15 +85,91 @@ def _spawn_why(e):
     return "spawn", f"{type(e).__name__}: {e}"[:200]
 
 def _cannot_start_why(no_start, cmd, lang=""):
-    """"起不来"的原因那半句（接在“<程序> 起不来：”后面）：没在时限里回话、找不到程序、没有执行权限、起进程的别的错。"""
+    """"起不来"的原因那半句（接在“<程序> 起不来：”后面）：没在时限里回话、找不到程序、没有执行权限、本机策略禁用、起进程的别的错。"""
     kind, raw = no_start
     return ag.tr("agents.timeout", lang, secs=raw, cmd=cmd) if kind == "timeout" else raw if kind == "spawn" else ag.tr("agents.cannot_start." + kind, lang)
+
+def _blocked_words(x):
+    """禁用清单的一份：列表或逗号串都认（列表里的每项还可以再带逗号），去掉空白、转小写。别的形状当没写。"""
+    items = x.split(",") if isinstance(x, str) else list(x) if isinstance(x, (list, tuple)) else []
+    out = []
+    for y in items:
+        for z in (y.split(",") if isinstance(y, str) else []):
+            z = z.strip().lower()
+            if z: out.append(z)
+    return out
+
+def _inst_config():
+    """调用方没给整份配置时补的那一份：当前实例的 config.json（FCB_CONFIG 优先，其次 agents.py 同目录），按文件状态缓存。读不到、坏了当没写（这里只回答“写了哪些禁用”，不替调用方判配置对不对），不崩也不起子进程。"""
+    path = os.environ.get("FCB_CONFIG") or os.path.join(os.path.dirname(os.path.abspath(ag.__file__)), "config.json")
+    def load():
+        try:
+            with open(path, encoding="utf-8") as f: d = json.load(f)
+        except (OSError, ValueError) as e: d = {"error": f"{type(e).__name__}: {e}"}
+        return d
+    d = ag._file_json(path, load, cache_fresh=True)
+    return d if isinstance(d, dict) else {}
+
+def _blocked_cfg(src):
+    """src 里的禁用清单（agents.blocked / tasks.agents.blocked）：显式整份配置（模块带 CFG、字典含 tasks 或显式 blocked 键）按显式为准，否则补读实例 config.json 合并。"""
+    mod = not isinstance(src, dict)
+    top = (getattr(src, "CFG", None) or getattr(src, "T", None)) if mod else src
+    if not isinstance(top, dict): top = {}
+    tasks = top.get("tasks")
+    nodes = [top, top.get("agents"), tasks.get("agents") if isinstance(tasks, dict) else None]
+    explicit = (mod and hasattr(src, "CFG")) or (not mod and ("tasks" in top or any(isinstance(n, dict) and "blocked" in n for n in nodes)))
+    if not explicit:
+        d = ag._inst_config(); tasks = d.get("tasks") if isinstance(d, dict) else None
+        nodes += [d, d.get("agents") if isinstance(d, dict) else None, tasks.get("agents") if isinstance(tasks, dict) else None]
+    return [w for n in nodes if isinstance(n, dict) for w in ag._blocked_words(n.get("blocked"))]
+
+def blocked_harnesses(src=None):
+    """这台机器上禁用的 CLI 名单：YCP_BLOCKED_HARNESSES 环境变量 + 配置里的 agents.blocked / tasks.agents.blocked（都认列表或逗号串）。
+    返回小写名字集合：原始词、经 ALIAS 规范化后的适配器名、deps.json 里这一家对应的程序名都收进来——配置里写 alias、写程序名都算数。
+    只读环境变量和这几份配置，不起子进程，也不读 ~/.<cli> 目录。"""
+    out = set()
+    for w in ag._blocked_words(os.environ.get("YCP_BLOCKED_HARNESSES", "")) + ag._blocked_cfg(src):
+        n = str(ag.ALIAS.get(w) or w).strip().lower()
+        for x in (w, n, ag._deps_bin(n), ag._deps_bin(w)):
+            if x: out.add(str(x).strip().lower())
+    return out
+
+def is_blocked_harness(name_or_path, src=None, conf=None):
+    """这个名字/路径是不是被禁的本机 CLI：规范适配器名、原始名、deps.json 的程序名，以及名字、配置里的 bin、cmd 第一个词在 realpath 之后的文件名，逐个对。
+    只读环境变量和配置：绝不启动子进程，也绝不读 ~/.<cli> 目录。realpath 解析不出来时按原样的文件名对，不因此算没命中。"""
+    names = ag.blocked_harnesses(src)
+    if not names: return False
+    conf = conf if isinstance(conf, dict) else {}
+    cmd = conf.get("cmd")
+    for c in (name_or_path, conf.get("bin"), cmd[0] if isinstance(cmd, list) and cmd else None):
+        c = str(c or "").split("\x00")[0].strip()   # NUL 进不了路径：配置里写了也当截在那里，不拿它去 realpath
+        if not c: continue
+        if c.lower() in names: return True
+        base = os.path.basename(os.path.realpath(os.path.expanduser(c)))
+        if base and base.lower() in names: return True
+    return False
+
+def _blocked_entry():
+    """模型清单条目的“本机策略禁用”形状：supported、ok 都不成立，blocked 为真，模型和思考档都是空。"""
+    return {"supported": False, "ok": False, "blocked": True, "blockReason": "policy_blocked", "models": [], "efforts": []}
+
+def _blocked_profile(name, cls=None, raw=None):
+    """本机策略禁用时 profile() 的完整返回：键和正常分支齐平（usable/ready 为假、状态 blocked、原因 policy_blocked、清单是禁用形状），但不找程序、不读清单、不碰 ~/.<cli>。"""
+    cls = cls or ag.AGENTS.get(name)
+    base = dict(raw) if isinstance(raw, dict) else {}
+    return {"name": name, "label": getattr(cls, "label", name), "cls": cls, "conf": base, "raw": raw, "configured": isinstance(raw, dict),
+            "disabled": False, "config_error": False, "discovered": False, "program": "", "installed": False, "ready": False, "usable": False,
+            "status": "blocked", "blockReason": "policy_blocked", "why": ag.tr("agents.policy_blocked", name=name), "catalog": ag._blocked_entry(),
+            "models": [], "efforts": [], "model": "", "effort": "", "default_bad": "", "model_source": "", "base_model": str(base.get("model") or ""),
+            "config_locked": bool(base.get("model")), "missing": [], "paused": "", "catalog_stale": False, "requerying": False, "transport": ""}
 
 def _cli_meta(argv, timeout=None, cap=None):
     """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾, 是不是被 cap 截断, 起不来的原因)。
     第五项 None 是程序起来了、退出了：退出码和输出是它的。不是 None 就是根本没问到——程序起不来（找不到、没有执行权限、起进程的别的错）或者没在时限里回话
     （("timeout", 秒数)）：这时前三项只是凑数的（退出码 1、输出空或者一句超时），调用方要照第五项说“<程序> 起不来：原因”，不能拿空的输出去判“认不出”。
     输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；截断时丢掉最后一条不完整的行。超过 timeout 秒算用不了，说明里写清是超时。"""
+    if argv and ag.is_blocked_harness(argv[0]):   # 本机策略禁用：一个子进程都不起，原因照“起不来”那条路说
+        return 1, "", ag.tr("agents.policy_blocked", name=os.path.basename(str(argv[0]))), False, ("policy_blocked", "")
     import tempfile
     timeout = timeout if timeout is not None else (getattr(ag, "PROBE_TIMEOUT", None) or 30)   # 读的时候现取，测试能换小
     cap = ag.CLI_CAP if cap is None else cap
@@ -137,14 +212,11 @@ def _run_failed(argv, tail, no_start):
 
 LOGIN_BOOL_KEYS = ("loggedin", "signedin", "isloggedin", "issignedin", "authenticated", "isauthenticated")
 
-LOGIN_STATE_WORDS = {"loggedin": True, "signedin": True, "authenticated": True,
-                     "notloggedin": False, "notsignedin": False, "notauthenticated": False, "unauthenticated": False, "unauthorized": False,
-                     "loggedout": False, "signedout": False, "loginrequired": False}
+LOGIN_STATE_WORDS = {"loggedin": True, "signedin": True, "authenticated": True, "notloggedin": False, "notsignedin": False, "notauthenticated": False, "unauthenticated": False, "unauthorized": False, "loggedout": False, "signedout": False, "loginrequired": False}
 
 LOGIN_NONE_WORDS = ("none", "nologin", "notloggedin", "notsignedin", "loggedout", "signedout", "")   # authMethod 这类键的值：没登录
 
-LOGIN_OUT_WORDS = ("not logged in", "not signed in", "logged out", "signed out", "not authenticated", "unauthenticated", "unauthorized",
-                   "login required", "please login", "please log in", "authentication")   # 文本里出现就是没登录或登录失效
+LOGIN_OUT_WORDS = ("not logged in", "not signed in", "logged out", "signed out", "not authenticated", "unauthenticated", "unauthorized", "login required", "please login", "please log in", "authentication")   # 文本里出现就是没登录或登录失效
 
 def _norm_key(x):
     return re.sub(r"[\s_-]", "", str(x or "").lower())
@@ -174,7 +246,7 @@ def _first_json(text):
         try: obj, _end = dec.raw_decode(text, i)
         except ValueError: pos = i + 1   # 这个括号不是 JSON 的开头（提示文字里的括号）：往后找下一个括号。找遍了都没有就是认不出，调用方照实说“看不出”
         else:
-            if isinstance(obj, list): obj = next((x for x in obj if isinstance(x, dict)), None)
+            obj = next((x for x in obj if isinstance(x, dict)), None) if isinstance(obj, list) else obj
             return (obj, i) if isinstance(obj, dict) else (None, i)
     return None, 0
 
@@ -182,8 +254,7 @@ def _text_login(text):
     """文本兜底：首个非空行 Logged in / Signed in / Authenticated 才算登录（行首的勾、星号这类符号不算）；行首或全文里是没登录的说法才算没登录。"""
     line = next((x.strip() for x in text.splitlines() if x.strip()), "")
     word = re.sub(r"^[^a-z]+", "", line.lower())
-    if word.startswith(("not logged in", "not signed in", "logged out", "signed out", "not authenticated", "unauthenticated", "unauthorized",
-                        "login required", "please login", "please log in")): return False
+    if word.startswith(("not logged in", "not signed in", "logged out", "signed out", "not authenticated", "unauthenticated", "unauthorized", "login required", "please login", "please log in")): return False
     if word.startswith(("logged in", "signed in", "authenticated")): return True
     low = text.lower()
     if any(x in low for x in ag.LOGIN_OUT_WORDS): return False
@@ -208,6 +279,8 @@ def auth_probe(argv, timeout=8, lang=""):
     程序起不来时结论 None、原因写清是哪一种（找不到、没有执行权限、没在时限里回话）；起来了但没说出登录不登录就报错退出、被信号结束的也算没问成，
     原因带退出码和它自己的输出末尾。这些都不是“回答认不出”，不能并成“看不出登录状态”。只读探测，不登录、不起会话。"""
     cmd = os.path.basename(str(argv[0] if argv else ""))
+    if argv and ag.is_blocked_harness(argv[0]):   # 本机策略禁用：不起子进程，也不去碰它的登录态
+        return None, "", ag.tr("agents.cannot_start", lang, cmd=cmd, why=ag._cannot_start_why(("policy_blocked", ""), cmd, lang))
     rc, out, tail, _truncated, no_start = ag._cli_meta(argv, timeout=timeout)
     if no_start: return None, tail, ag.tr("agents.cannot_start", lang, cmd=cmd, why=ag._cannot_start_why(no_start, cmd, lang))
     login, text = ag.auth_verdict(rc, out, tail)
@@ -306,8 +379,7 @@ class _Entries(dict):
     """清单里 agents、defaults 两栏：取到的条目给一份浅拷贝，调用方原地改了也带不进缓存。"""
     def __getitem__(self, k): return dict(dict.__getitem__(self, k))
     def get(self, k, default=None):
-        v = dict.get(self, k, default)
-        return dict(v) if isinstance(v, dict) and default is not v else v
+        v = dict.get(self, k, default); return dict(v) if isinstance(v, dict) and default is not v else v
     def items(self): return [(k, dict(v) if isinstance(v, dict) else v) for k, v in dict.items(self)]
 
 def _cat_load():
@@ -327,8 +399,7 @@ def _cat_load():
 def _cat_save(d):
     """原子写（随机临时名再换上去）：两个请求同时触发重查，最多互相覆盖，文件不会写坏。换上去的是新文件，下一次 _cat_load 按状态认出来重读。"""
     with ag._CAT_LOCK:
-        os.makedirs(os.path.dirname(ag._cat_path()), exist_ok=True)
-        ag.fsio.write_json(ag._cat_path(), d, indent=1)
+        os.makedirs(os.path.dirname(ag._cat_path()), exist_ok=True); ag.fsio.write_json(ag._cat_path(), d, indent=1)
         ag._FILE_MEMO.pop(ag._cat_path(), None)
 
 def _deps_path(): return os.path.join(os.path.dirname(os.path.abspath(ag.__file__)), "deps.json")
@@ -360,8 +431,7 @@ def _program(adapter):
         if callable(getattr(adapter, "bin", None)): return ag._exe(adapter.bin())
         if callable(getattr(adapter, "cli", None)): return ag._exe(adapter.cli(), script_ok=True)
         return ag._exe(ag._deps_bin(adapter.name))
-    except Exception:
-        return ""
+    except Exception: return ""
 
 _PROBE_GATE = threading.Lock()
 
@@ -374,8 +444,7 @@ _BG_THREADS = []
 def bg_track(th):
     """登记一个已经建好、马上要 start 的线程；返回线程本身（可 join 的句柄）。"""
     with ag._BG_LOCK:
-        ag._BG_THREADS[:] = [x for x in ag._BG_THREADS if x.is_alive()]
-        ag._BG_THREADS.append(th)
+        ag._BG_THREADS[:] = [x for x in ag._BG_THREADS if x.is_alive()]; ag._BG_THREADS.append(th)
     return th
 
 def bg_start(name, target, args=(), kwargs=None):
@@ -412,6 +481,7 @@ def _entry_rows(entry):
 
 def _probe_now(name, cls, conf, program):
     """真正跑 CLI 的唯一地方，永远在这个后台线程里。写完清单后 _PROBE_THREADS 里这条线程自然结束。"""
+    if ag.is_blocked_harness(name, None, conf): return ag._blocked_entry()   # 本机策略禁用：连探测都不起
     try:
         got = cls(dict(conf)).probe_models()
     except Exception as e:
@@ -428,14 +498,14 @@ def probe_thread_start(name, cls, conf, program):
         th = ag._PROBE_THREADS.get(name)
         if th and th.is_alive(): return th, False
         th = threading.Thread(target=ag._probe_now, args=(name, cls, dict(conf or {}), program), daemon=True, name=f"yb-bg-agent-probe-{name}")
-        ag._PROBE_THREADS[name] = th
-        ag.bg_track(th)
+        ag._PROBE_THREADS[name] = th; ag.bg_track(th)
         th.start()
         return th, True
 
 def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_probe=True, program="", bootstrap=False):
     """读模型清单缓存。成员和任务路径 probe=False：已有缓存哪怕过期也照用、绝不重查；只有这家从来没有清单可查时，
     冷启动补一次初始探测（否则成员/任务命令连可选清单都拿不出来）。允许探测时只起后台单飞线程；wait_probe 为真才等它回来。"""
+    if ag.is_blocked_harness(name): return ag._blocked_entry()   # 本机策略禁用：也不拿旧缓存说可用
     if not getattr(cls, "discover", False):
         return {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
     with ag._CAT_LOCK:
@@ -451,8 +521,7 @@ def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_p
                 now = dict(now) if isinstance(now, dict) else {}
             if isinstance(now.get("checked"), (int, float)):
                 now["models"] = ag._entry_rows(now); return now
-        out = dict(old, supported=True); out["models"] = ag._entry_rows(old)
-        out["stale"] = bool(isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] >= ag.CACHE_S)
+        out = dict(old, supported=True, stale=bool(isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] >= ag.CACHE_S)); out["models"] = ag._entry_rows(old)
         return out
     th, _new = ag.probe_thread_start(name, cls, conf, program)
     if wait_probe:
@@ -462,8 +531,7 @@ def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_p
             now = dict(now) if isinstance(now, dict) else {}
         if isinstance(now.get("checked"), (int, float)) and now.get("checked") != old.get("checked"):
             now["models"] = ag._entry_rows(now); return now
-    out = dict(old, supported=True); out["models"] = ag._entry_rows(old)
-    out["stale"] = bool(isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] >= ag.CACHE_S)
+    out = dict(old, supported=True, stale=bool(isinstance(old.get("checked"), (int, float)) and time.time() - old["checked"] >= ag.CACHE_S)); out["models"] = ag._entry_rows(old)
     out["requerying"] = th.is_alive()
     return out
 
@@ -473,8 +541,7 @@ _IMPLICIT_MODEL_TTL = 60
 
 def _model_token(text):
     """外部程序或配置文本里认一个模型标识：优先 model: x / model=x（含 JSON 写法），其次 Claude 的 claude-* 型号名。"""
-    for pat in (r"(?i)[\"']?model[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9._:/@+-]{1,160})",
-                r"(?i)(?:^|\s)model\s+[\"']?([A-Za-z0-9._:/@+-]{1,160})"):
+    for pat in (r"(?i)[\"']?model[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9._:/@+-]{1,160})", r"(?i)(?:^|\s)model\s+[\"']?([A-Za-z0-9._:/@+-]{1,160})"):
         m = re.search(pat, text or "")
         if m and ag.valid_model_id(m.group(1)): return m.group(1)
     for tok in re.findall(r"\bclaude-[A-Za-z0-9._-]{1,120}\b", text or ""):
@@ -496,6 +563,7 @@ def implicit_model_effort(name, program=""):
     Claude 看环境变量和用户级 settings.json；再只读跑一次 --version 让测试里的假程序能自报 model/effort。结果按进程内短缓存，
     缓存键带程序、PATH 解析结果和配置文件修改时间：主人改完配置，下一屏就能看到，不给展示路径增加每次起程序的开销。"""
     name = str(name or "")
+    if ag.is_blocked_harness(name) or ag.is_blocked_harness(program): return "", ""   # 本机策略禁用：不读它的配置目录，也不为展示起一次程序
     if name != "claude": return "", ""
     env_model = os.environ.get("ANTHROPIC_MODEL") or ""
     env_effort = ""   # 思考档不认服务进程里碰巧存在的同名环境变量：只认配置文件和程序自报，免得把外层智能体的环境当成这家 CLI 的设置
@@ -522,13 +590,11 @@ def implicit_model_effort(name, program=""):
     try: stamp = os.stat(exe).st_mtime_ns if exe else 0
     except OSError: stamp = 0
     key = (name, exe, stamp, tuple(stamps), env_model, env_effort)
-    now = time.time()
-    hit = ag._IMPLICIT_MODEL_CACHE.get(key)
+    now = time.time(); hit = ag._IMPLICIT_MODEL_CACHE.get(key)
     if hit and now - hit[0] < ag._IMPLICIT_MODEL_TTL: return hit[1], hit[2]
     if exe:
         rc, out, _tail, truncated, _no_start = ag._cli_meta([exe, "--version"], timeout=2, cap=4096)
         if rc == 0 and not truncated:
-            model = model or ag._model_token(out)
-            effort = effort or ag._effort_token(out)
+            model, effort = model or ag._model_token(out), effort or ag._effort_token(out)
     ag._IMPLICIT_MODEL_CACHE[key] = (now, model, effort)
     return model, effort

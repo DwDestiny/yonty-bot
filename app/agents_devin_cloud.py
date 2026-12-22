@@ -285,6 +285,8 @@ def devin_stream(self, tk, t):
     return st
 
 def devin_usage(self, tk):
+    if ag.is_blocked_harness(self.name, tk, self.conf):   # 本机策略禁用：不跑 devin auth status
+        return ag._usage(self, note=ag.tr("agents.policy_blocked", getattr(tk, "LANG", "zh"), name=self.name))
     try: r = subprocess.run([self.bin(), "auth", "status"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         ag.log.exception("devin auth status probe failed")

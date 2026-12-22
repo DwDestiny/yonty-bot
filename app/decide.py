@@ -91,7 +91,8 @@ def _read_key(cfg):
     return key
 
 def _claude_exe():
-    """haiku 要用的 Claude Code：按名字找程序只走 agents._exe，返回绝对真实路径；没装或 PATH 里找不到时是空串。"""
+    """haiku 要用的 Claude Code：按名字找程序只走 agents._exe，返回绝对真实路径；没装、PATH 里找不到或被本机策略禁用时是空串。"""
+    if agents and agents.is_blocked_harness("claude"): return ""
     return agents._exe("claude") if agents else ""
 
 
@@ -136,7 +137,8 @@ def openai(point, facts, options, cfg):
     return _num(r["choices"][0]["message"]["content"]), (r.get("usage") or {}).get("prompt_tokens", 0)
 
 def haiku(point, facts, options, cfg):
-    """主人显式选的 haiku 后端（Claude 自己的模型名）。找不到 Claude Code 时按缺前置条件处理，这一次换本机规则。"""
+    """主人显式选的 haiku 后端（Claude 自己的模型名）。它被本机策略禁用或找不到 Claude Code 时按缺前置条件处理，这一次换本机规则。"""
+    if agents and agents.is_blocked_harness("claude", cfg): raise KeyMissing(dict(_haiku_missing(), why="policy_blocked", kind="program"))   # 本机策略禁用：连程序都不找、不起子进程，这次换本机规则
     exe = agents._exe("claude") if agents else ""   # 查到的是绝对真实路径，直接拿它起；查不到就报缺前置条件，不退回按名字起
     if not exe: raise KeyMissing(_haiku_missing())
     r = subprocess.run([exe, "-p", "--model", "haiku", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", "", "--no-session-persistence"],
