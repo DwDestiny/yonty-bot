@@ -555,12 +555,22 @@ def standalone_channels():
     entry = chans.setdefault(channels.APP, {})
     entry["enabled"] = True; entry.setdefault("owner_id", "app_owner")
     globals()["CHANNELS"][channels.APP] = dict(entry)
+    tcfg = getattr(tasks, "CFG", None)   # tasks 自己读了一份 config.json；内存启用 app 渠道要让守则渲染也看到
+    if isinstance(tcfg, dict):
+        tch = tcfg.setdefault("channels", {})
+        if isinstance(tch, dict):
+            tentry = tch.setdefault(channels.APP, {})
+            if isinstance(tentry, dict):
+                tentry["enabled"] = True; tentry.setdefault("owner_id", entry["owner_id"])
     if channels is not None: channels.bind(_Owner(globals()), CFG)
 
 
 def run_standalone_proto(in_fd, out_fd):
     """scripts/proto_proxy.py --standalone 的入口：就地起服务、把 stdio 挂上去；会话断开后停服，正常退出返回 0。"""
     standalone_channels()
+    if not _RULES_LANG_DONE and _rules_channels_ready():
+        try: tasks.rules_follow_lang()
+        except Exception: log.exception("rules follow language failed at startup")
     if proto_start() is None: return 1
     try: return proto.attach_stdio(_Owner(globals()), in_fd, out_fd)
     finally: proto_stop()
@@ -716,8 +726,19 @@ def fake_im():
 
 try: welcome_backfill()   # 升级上来的老实例已有聊天或成员：第一次私聊不补发新手欢迎
 except Exception: log.exception("owner welcome backfill failed")
-try: tasks.rules_follow_lang()   # 服务启动时做一次：实例换了语言（改 config.json 的 language 后重启），实例守则跟着换、结果写回 rules.md；之后每轮读守则（tasks.rules_text）只读文件
-except Exception: log.exception("rules follow language failed at startup")
+def _rules_channels_ready():
+    """渠道表里有没有至少一家启用渠道能渲染守则（只问登记表，不写渠道名）；全关时模块加载先不跑，等 standalone 补开 app 渠道并重绑后再跑。"""
+    if channels is None: return False
+    cfg = CFG if isinstance(CFG, dict) else {}
+    chans = cfg.get("channels") if isinstance(cfg.get("channels"), dict) else {}
+    tr = lambda key, **kw: tasks.i18n.tr(tasks.LANG, "rules.tpl." + key, **kw)
+    return bool(channels.rules_channels(chans, tr))
+
+_RULES_LANG_DONE = False
+if _rules_channels_ready():
+    try: tasks.rules_follow_lang()   # 服务启动时做一次：实例换了语言（改 config.json 的 language 后重启），实例守则跟着换、结果写回 rules.md；之后每轮读守则（tasks.rules_text）只读文件
+    except Exception: log.exception("rules follow language failed at startup")
+    _RULES_LANG_DONE = True
 
 
 def cli_main(argv):
