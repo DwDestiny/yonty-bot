@@ -844,12 +844,24 @@ def plan_sync(now):
 
 
 _PROTO_TASK_SEEN = {}   # 协议任务进度游标：task_id -> (status, 事件条数)，超 2000 条先淘汰最旧的
+_PROTO_MEMBER_SEEN = None   # 协议成员基线：member_id -> 不含 pendingCount 的签名；None 表示还没记过
+_PROTO_SEEN_ID = None   # 上面两份游标所属的 ProtoServer 实例 id；服务重启或测试切换 br.PROTO 就重置
+
+
+def _proto_watch_reset(proto):
+    """换了 proto 实例（服务重启 / 测试切换 br.PROTO）就清掉任务和成员游标，避免跨实例串扰。"""
+    global _PROTO_SEEN_ID, _PROTO_MEMBER_SEEN
+    if id(proto) == _PROTO_SEEN_ID: return
+    _PROTO_SEEN_ID = id(proto)
+    _PROTO_TASK_SEEN.clear()
+    _PROTO_MEMBER_SEEN = None
 
 
 def _proto_task_sync(every):
     """任务新建、状态变化或有新事件时广播 bot.task.progress；起服务前的终态旧任务只记游标不补发。"""
     proto = getattr(br, "PROTO", None)
     if proto is None: return
+    _proto_watch_reset(proto)
     for t in every:
         tid = t.get("id")
         if tid is None: continue
@@ -860,7 +872,8 @@ def _proto_task_sync(every):
             if seen == cur: continue
             if not (seen is None and t.get("created", 0) < br.BOOT and st in tasks.ENDED):
                 last_ev = evs[-1] if evs else {}
-                ext_ref = t.get("external_ref") or proto.handlers.external_ref_of((t.get("origin") or {}).get("message_id"))
+                origin_mid = tasks.origin_place(t.get("origin"), t).get("message_id") if t.get("origin") else ""
+                ext_ref = t.get("external_ref") or proto.handlers.external_ref_of(origin_mid)
                 payload = {"taskId": tid, "ref": tasks.ref(t), "project": t.get("project") or "", "status": st,
                            "eventKind": last_ev.get("kind") or "", "summary": (last_ev.get("text") or t.get("title") or "")[:240]}
                 if ext_ref: payload["externalRef"] = ext_ref
