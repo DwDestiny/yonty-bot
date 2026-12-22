@@ -137,10 +137,10 @@ def openai(point, facts, options, cfg):
     return _num(r["choices"][0]["message"]["content"]), (r.get("usage") or {}).get("prompt_tokens", 0)
 
 def haiku(point, facts, options, cfg):
-    """主人显式选的 haiku 后端（Claude 自己的模型名）。找不到 Claude Code 或它被本机策略禁用时按缺前置条件处理，这一次换本机规则。"""
+    """主人显式选的 haiku 后端（Claude 自己的模型名）。它被本机策略禁用或找不到 Claude Code 时按缺前置条件处理，这一次换本机规则。"""
+    if agents and agents.is_blocked_harness("claude", cfg): raise KeyMissing(dict(_haiku_missing(), why="policy_blocked", kind="program"))   # 本机策略禁用：连程序都不找、不起子进程，这次换本机规则
     exe = agents._exe("claude") if agents else ""   # 查到的是绝对真实路径，直接拿它起；查不到就报缺前置条件，不退回按名字起
     if not exe: raise KeyMissing(_haiku_missing())
-    if agents.is_blocked_harness("claude", cfg): raise KeyMissing(dict(_haiku_missing(), why="policy_blocked", kind="program"))   # 本机策略禁用：不起子进程，这次换本机规则
     r = subprocess.run([exe, "-p", "--model", "haiku", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", "", "--no-session-persistence"],
                        input=ASK.format(facts=facts, **ask(point, cfg)), capture_output=True, text=True, timeout=cfg.get("timeout", 60))
     return _num(r.stdout), 0

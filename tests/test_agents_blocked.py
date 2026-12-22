@@ -114,6 +114,59 @@ class BlockedHarnessTest(unittest.TestCase):
             self.assertEqual([], spies.spawns)
             self.no_home_read(spies)
 
+    # ---------- A1（返工 6.9.0 / #385）----------
+    def test_config_only_without_env_blocks_cli_meta_implicit_updates_and_decide(self):
+        """零 env、只在实例 config.json 写 agents.blocked（不经 YCP_BLOCKED_HARNESSES）：底层入口全链路前置短路。
+        _cli_meta、auth_probe、implicit_model_effort、agent_updates.installed（单家 conf）、decide.haiku（decide 那一段）都不起子进程、
+        不读 ~/.claude；profile 的键和正常分支齐平；同一份配置下 agy/devin/pi/zcode 零误拦。FCB_CONFIG 和同目录 config.json 两条来源都认。"""
+        ag = self.ag
+        inst = os.path.join(self.tmp, "inst"); os.makedirs(inst)
+        path = os.path.join(inst, "config.json")
+        au, dec = load(APP / "agent_updates.py"), load(APP / "decide.py")
+        dec.agents = ag   # 服务进程里由 bridge 放进 decide；这里照真实装配放进去
+        normal_keys = set(ag.profile({}, "pi", probe=False, bootstrap=False))   # 正常分支的键集合
+        shapes = [("agents", {"agents": {"blocked": ["claude"]}}),
+                  ("tasks.agents", {"agents": {}, "tasks": {"agents": {"blocked": ["claude"]}}})]
+        for where, cfg in shapes:
+            with open(path, "w", encoding="utf-8") as f: json.dump(cfg, f)
+            with self.env(FCB_CONFIG=path), Spies() as spies:
+                os.environ.pop("YCP_BLOCKED_HARNESSES", None)
+                self.assertIn("claude", ag.blocked_harnesses(), f"{where}：实例配置里的禁用名要认")
+                rc, out, tail, truncated, no_start = ag._cli_meta(["claude", "--version"])
+                self.assertEqual(("policy_blocked", ""), no_start, f"{where}：查版本不该起子进程")
+                self.assertEqual((1, "", False), (rc, out, truncated))
+                self.assertTrue(tail, "没问成要带上原因原文")
+                login, text, why = ag.auth_probe(["claude", "auth", "status"], timeout=1)
+                self.assertEqual((None, ""), (login, text), f"{where}：登录探测不该起子进程")
+                self.assertTrue(why, "登录探测也要说清楚")
+                self.assertEqual(("", ""), ag.implicit_model_effort("claude"), f"{where}：不该去读 ~/.claude")
+                info = ag.profile(None, "claude", probe=False)   # src 没给：只能靠实例 config.json 兜底
+                self.assertEqual("blocked", info["status"], f"{where}：画像要拦住")
+                self.assertEqual("policy_blocked", info["blockReason"])
+                self.assertTrue(normal_keys <= set(info), f"{where}：禁用时的键要和正常分支齐平，缺 {sorted(normal_keys - set(info))}")
+                self.assertFalse(info["usable"] or info["installed"] or info["ready"] or info["discovered"])
+                self.assertEqual(([], "", "", False, False, ""), (info["models"], info["model"], info["paused"], info["config_error"], info["disabled"], info["program"]))
+                self.assertEqual(ag._blocked_entry(), info["catalog"])
+                self.assertEqual("", au.installed("claude", {}), f"{where}：单家 conf 也要拦住查版本")
+                self.assertNotIn("claude", au.configured({}), f"{where}：禁用的不进可更新清单")
+                with self.assertRaises(dec.KeyMissing) as cm:
+                    dec.haiku("ambient", {"text": "hi"}, {}, {"enabled": True, "backend": "haiku"})
+                self.assertEqual("policy_blocked", cm.exception.info.get("why"), f"{where}：haiku 后端要按禁用拒绝")
+                for n in ("agy", "devin", "pi", "zcode"):
+                    self.assertFalse(ag.is_blocked_harness(n), f"{where}：只禁 claude 时 {n} 不许被拦")
+                    self.assertNotEqual("blocked", ag.profile(None, n, probe=False, bootstrap=False)["status"])
+                self.assertEqual([], spies.spawns, f"{where}：零子进程")
+                self.no_home_read(spies)
+        # 没设 FCB_CONFIG 时读 agents.py 同目录的 config.json（实例根）
+        with open(path, "w", encoding="utf-8") as f: json.dump({"agents": {"blocked": ["claude"]}}, f)
+        with self.env(), mock.patch.object(ag, "__file__", os.path.join(inst, "agents.py")), Spies() as spies:
+            os.environ.pop("FCB_CONFIG", None); os.environ.pop("YCP_BLOCKED_HARNESSES", None)
+            self.assertIn("claude", ag.blocked_harnesses(), "同目录 config.json 也要认")
+            self.assertEqual("policy_blocked", ag._cli_meta(["claude", "--version"])[4][0])
+            self.assertEqual("blocked", ag.profile(None, "claude", probe=False)["status"])
+            self.assertEqual([], spies.spawns)
+            self.no_home_read(spies)
+
     # ---------- A2 ----------
     def test_symlink_realpath_and_updates_usage_blocked(self):
         """软链经 realpath 认出来的名字也算命中；updates、agent_updates、agy/devin 用量全都不起子进程。"""
