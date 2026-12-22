@@ -72,12 +72,29 @@ def _merge_delta(sub, ev):
     old, new = tail.get("data") or {}, ev.get("data") or {}
     if (old.get("turnId"), old.get("msgSeq")) != (new.get("turnId"), new.get("msgSeq")):
         return False
-    if new.get("op") == "replace":
-        merged = new.get("delta") or ""
+    if "mode" in old or "mode" in new:
+        old_mode = old.get("mode") if "mode" in old else ("replace" if old.get("op") == "replace" else "append")
+        new_mode = new.get("mode") if "mode" in new else ("replace" if new.get("op") == "replace" else "append")
+        data = dict(old)
+        data.pop("delta", None)
+        data.pop("text", None)
+        if new_mode == "replace":
+            data["mode"] = "replace"
+            data["text"] = new.get("text") if new.get("text") is not None else (new.get("delta") or "")
+        elif old_mode == "replace":
+            data["mode"] = "replace"
+            data["text"] = (old.get("text") or "") + (new.get("delta") or "")
+        else:
+            data["mode"] = "append"
+            data["delta"] = (old.get("delta") or "") + (new.get("delta") or "")
+        folded = dict(tail, seq=ev.get("seq"), ts=ev.get("ts"), data=data)
     else:
-        merged = (old.get("delta") or "") + (new.get("delta") or "")
-    op = "replace" if "replace" in (old.get("op"), new.get("op")) else "append"
-    folded = dict(tail, seq=ev.get("seq"), ts=ev.get("ts"), data=dict(old, delta=merged, op=op))
+        if new.get("op") == "replace":
+            merged = new.get("delta") or ""
+        else:
+            merged = (old.get("delta") or "") + (new.get("delta") or "")
+        op = "replace" if "replace" in (old.get("op"), new.get("op")) else "append"
+        folded = dict(tail, seq=ev.get("seq"), ts=ev.get("ts"), data=dict(old, delta=merged, op=op))
     size = _size(folded)
     if sub["bytes"] - tail_size + size > CLIENT_QUEUE_BYTES:
         return False
