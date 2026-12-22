@@ -7,7 +7,7 @@ Output: dispatch(method, params, cancel_event) → 各 bot.* 的 JSON 结果；s
 Pos:    app/proto_handlers.py 与 proto_wire.py 同层，由 proto 服务端装配 ProtoHandlers(br, hub)；不反向依赖 bridge/proto 服务端，
         错误统一抛 proto_wire.YcpError。磁盘写只经 tasks.fsio.write_json/write/append，并发只由本实例一个 threading.Condition 串行保护。
 """
-import hashlib, json, logging, os, sys, threading, time, uuid
+import copy, hashlib, json, logging, os, sys, threading, time, uuid
 try:
     from . import proto_wire as _pw
 except ImportError:
@@ -25,7 +25,7 @@ except ImportError:
 
 log = logging.getLogger("bridge")
 __all__ = ["ProtoHandlers", "dispatch", "append_history", "external_ref_of", "sanitize_external_ref"]
-_K_DISPLAY = "displayName"; _REF_KEYS = ("source", "turnId", "botTaskId", "chatId")
+_K_DISPLAY = "displayName"; _REF_KEYS = ("source", "turnId", "botTaskId", "chatId"); _SNAP_UNSET = object()
 _IDEM_MAX = 5000; _IDEM_KEEP = 1000; _IDEM_TTL = 86400; _TEXT_MAX = 64 * 1024
 _PAGE_MAX = 4 * 1024 * 1024; _DISK_MAX = 4 * 1024 * 1024; _COMPACT_MAX = 2 * 1024 * 1024
 _HOT_MAX = 500; _HOT_BYTES = 4 * 1024 * 1024; _DEFAULT = None; _EXT_REFS = {}; _PATH_KEYS = ("credentials", "credentials_file")
@@ -105,13 +105,13 @@ def _rollback_cred(tasks, cred):
     except Exception: log.exception("channel credentials rollback failed")
 
 
-def _rollback_secrets(tasks, tk, scope, name, written, old_secrets):
-    for k in reversed(written):
-        old = old_secrets.get(k)
-        try:
-            if old is not None: tasks.psecrets.set_secret(tk, scope, k, old["value"], purpose=old.get("purpose") or "channel:" + name, by="proto")
-            else: tasks.psecrets.remove_secret(tk, scope, k)
-        except Exception: log.exception("channel secret rollback failed: %s", k)
+def _rollback_secrets(tasks, tk, scope, written, old_table):
+    if not written: return
+    try:
+        with tasks.psecrets._lock(tk):
+            if old_table is None: tasks.psecrets._drop_dir(tk, scope)
+            else: tasks.psecrets._write(tk, scope, old_table["secrets"])
+    except Exception: log.exception("channel secret rollback failed")
 
 
 class ProtoHandlers:
@@ -504,19 +504,16 @@ class ProtoHandlers:
         chs = self.br.channels
         if name not in chs.CHANNELS: raise _err(-32002, "channel not found", "NOT_FOUND", {"resourceType": "channel", "channel": name})
         ch, tasks, tk = self._channel_instance(name), self._tasks(), self._tk()
-        scope = "_channel_" + name; cfg_patch, secret_kv, restart, old_secrets, written_keys, fps, secret_names, cred = {}, {}, False, {}, [], {}, [], None
+        scope = "_channel_" + name; cfg_patch, secret_kv, restart, written_keys, fps, secret_names, cred, old_table = {}, {}, False, [], {}, [], None, _SNAP_UNSET
         config_path = getattr(self.br, "CFG_PATH", None) or os.path.join(self._root(), "config.json")
         try:
             patch_secrets = _patch_secret_kv(ch, patch); _check_secret_kv(tk, name, patch_secrets)
-            if patch_secrets:
-                tasks.psecrets.meta(tk, scope)
-                for k in patch_secrets: old_secrets[k] = tasks.psecrets.token_row(tk, scope, k)
+            if patch_secrets: tasks.psecrets.meta(tk, scope); old_table = copy.deepcopy(tasks.psecrets._read(tk, scope))
             cred = _cred_snapshot(tasks, ch, patch, self._root())
             cfg_patch, secret_kv, restart = ch.apply_configure(patch)
             if not isinstance(cfg_patch, dict) or not isinstance(secret_kv, dict): raise ValueError("invalid channel config result")
             _check_secret_kv(tk, name, secret_kv)
-            for k in secret_kv:
-                if k not in old_secrets: old_secrets[k] = tasks.psecrets.token_row(tk, scope, k)
+            if secret_kv and old_table is _SNAP_UNSET: tasks.psecrets.meta(tk, scope); old_table = copy.deepcopy(tasks.psecrets._read(tk, scope))
             for k, v in sorted(secret_kv.items()):
                 meta = tasks.psecrets.set_secret(tk, scope, k, v, purpose="channel:" + name, by="proto")
                 written_keys.append(k); fps[k] = meta.get("fp") or ""; secret_names.append(k)
@@ -524,7 +521,7 @@ class ProtoHandlers:
             if secret_kv and callable(writer): writer(cfg_patch, secret_kv)
             if cfg_patch: tasks.fsio.patch_json(config_path, {"channels": {name: cfg_patch}})
         except Exception as exc:
-            _rollback_cred(tasks, cred); _rollback_secrets(tasks, tk, scope, name, written_keys, old_secrets)
+            _rollback_cred(tasks, cred); _rollback_secrets(tasks, tk, scope, written_keys, old_table)
             if isinstance(exc, _pw.YcpError): raise
             if isinstance(exc, ValueError): raise _err(-32602, str(exc)[:200] or "invalid channel config", "INVALID_PARAMS") from exc
             raise _err(-32000, str(exc)[:200] or "channel configure failed", "INTERNAL_ERROR") from exc
