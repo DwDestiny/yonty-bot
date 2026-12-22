@@ -841,11 +841,11 @@ class FeatureLayerRatchet(unittest.TestCase):
                          '版本号形态不能当配置键或主题词')
 
     def test_current_feature_index_lists_every_map(self):
-        """features/README.md 的编号索引列全每一份功能地图（22 份），一个不漏。"""
+        """features/README.md 的编号索引列全每一份功能地图（23 份），一个不漏。"""
         import re
         listed = re.findall(r'^\d+\. \[[^]]+\]\(([^)]+\.md)\)', (FEATURES / 'README.md').read_text(encoding='utf-8'), re.M)
         actual = sorted(p.name for p in FEATURES.glob('*.md') if p.name != 'README.md')
-        self.assertEqual(22, len(actual))
+        self.assertEqual(23, len(actual))
         self.assertEqual(actual, sorted(listed))
         self.assertEqual(listed, list(dict.fromkeys(listed)), '索引里不能重复列同一样')
 

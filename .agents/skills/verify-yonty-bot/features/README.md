@@ -1,6 +1,6 @@
 # Yonty Bot 功能地图
 
-> 1.4.0 · 2026-12-19 · 维护：Yonty Bot contributors
+> 1.5.0 · 2026-12-22 · 维护：Yonty Bot contributors
 
 索引，也是全面回归时从上到下走的顺序。每份功能文件四节：子功能、怎么到这里、用 ctl 怎么操作、容易看错的地方。每份功能文件（除本索引）标题下有一行 `<!-- covers: 主题, … -->`，声明这份地图负责的命令、配置键和子系统主题锚点；主题跨文件不重复，`tests/test_featmap_ratchet.py` 按它和“## 子功能”对账 CHANGELOG 未发布条目。操作工具 `ctl` 在 skill 目录里，用法见 [../SKILL.md](../SKILL.md)；所有命令都在仓库根目录跑，写完整路径，证据放 `_tmp/verify/evidence/`（不进仓库）。
 
@@ -26,8 +26,9 @@
 20. [群里的活带来由](group-source.md)：转交时记来由（服务给主控看过的消息原文）、handoff --of 指明主人那一句、tasks.py chatlog 读来源会话
 21. [服务入口：bridge.py 的命令行](bridge-cli.md)：带错参数打印用法并非零退出；同实例服务在跑时第二份拒绝启动、不动身份套接字
 22. [公开仓库可见性缓存](repo-visibility.md)：任务开工时后台刷新（refresh_visibility），发帖护栏只读缓存，判不出的按公开算
+23. [开放控制协议 yonty-bot proto](proto.md)：YCP v1 的 `state/proto.sock`、Attach/`--standalone`、11 个 `bot.*` 方法、8 类事件、原生 `app` 渠道、`agents.blocked`/`YCP_BLOCKED_HARNESSES` 与参考客户端
 
-命令面的对账由 `python3 -m unittest tests.test_featmap_ratchet` 管：tasks.py 的 --do 动词、无 --do 子命令、命令登记面和实现里直接答的斜杠命令、权限请求执行器（从 `perm_execs()` 现算）、`ctl event --kind` 选项、docs/config.md 列的用户可改配置键、CHANGELOG 未发布段每一条、ctl 子命令，缺地图条目（或登记的例外）会直接红，照着报错补到对应文件。还没写进地图的整块功能：旁听、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、复盘；完整升级流程（升级回执已写在[斜杠命令](slash-commands.md)）。6.3.0 的智能体自测/演练口径、任务级停复工和群聊可见性已补进现有地图（[斜杠命令](slash-commands.md)、[上手向导](setup-wizard.md)、[智能体办事命令](agent-ops.md)、[项目](projects.md)、[群里的活带来由](group-source.md)），不另列未映射条目。6.4.0 的护栏与适配层加固、任务内 `need`/`tree`/`cleanup` 可见性、Webhook 加固、主控角色提示词与 `voice.py` 文案层也已补进现有地图（[智能体办事命令](agent-ops.md)、[外部事件和盯着的工作](webhook.md)），不另列未映射条目；同批只是同步校准了 [上手向导](setup-wizard.md)、[系统前提预检](sysreq.md) 里的测试命令类名（`tests.test_setup_wizard.SetupWizardTest`、`tests.test_sysreq.SysreqTest`），不是新增 6.4.0 功能条目。6.5.0 的主控私聊 agy ACP 常驻复用、内置护栏进程内缓存执行（`YB_HOOK_INPROC=0` 回退）与跨会话粘性保护已补进 [主控私聊的常驻进程](keepalive.md) 和 [智能体办事命令](agent-ops.md)；飞书共享网关并发按流串行、首块合卡、恢复通知与企微真流式分片回复（`channels.wecom.stream_reply`）摘要补进 [智能体办事命令](agent-ops.md)，企微通道其余部分、旁听、飞书任务同步、云端执行、PR 自动评审、设备租约、复盘仍未单独成图。
+命令面的对账由 `python3 -m unittest tests.test_featmap_ratchet` 管：tasks.py 的 --do 动词、无 --do 子命令、命令登记面和实现里直接答的斜杠命令、权限请求执行器（从 `perm_execs()` 现算）、`ctl event --kind` 选项、docs/config.md 列的用户可改配置键、CHANGELOG 未发布段每一条、ctl 子命令，缺地图条目（或登记的例外）会直接红，照着报错补到对应文件。还没写进地图的整块功能：旁听、企微通道、飞书任务同步、云端执行、PR 自动评审、设备租约、复盘；完整升级流程（升级回执已写在[斜杠命令](slash-commands.md)）。6.3.0 的智能体自测/演练口径、任务级停复工和群聊可见性已补进现有地图（[斜杠命令](slash-commands.md)、[上手向导](setup-wizard.md)、[智能体办事命令](agent-ops.md)、[项目](projects.md)、[群里的活带来由](group-source.md)），不另列未映射条目。6.4.0 的护栏与适配层加固、任务内 `need`/`tree`/`cleanup` 可见性、Webhook 加固、主控角色提示词与 `voice.py` 文案层也已补进现有地图（[智能体办事命令](agent-ops.md)、[外部事件和盯着的工作](webhook.md)），不另列未映射条目；同批只是同步校准了 [上手向导](setup-wizard.md)、[系统前提预检](sysreq.md) 里的测试命令类名（`tests.test_setup_wizard.SetupWizardTest`、`tests.test_sysreq.SysreqTest`），不是新增 6.4.0 功能条目。6.5.0 的主控私聊 agy ACP 常驻复用、内置护栏进程内缓存执行（`YB_HOOK_INPROC=0` 回退）与跨会话粘性保护已补进 [主控私聊的常驻进程](keepalive.md) 和 [智能体办事命令](agent-ops.md)；飞书共享网关并发按流串行、首块合卡、恢复通知与企微真流式分片回复（`channels.wecom.stream_reply`）摘要补进 [智能体办事命令](agent-ops.md)，6.6.0 的 30 秒零配置演示、安装脚本/统一 CLI/容器部署与双语参考文档，6.7.0 的六大热点拆分、进程内护栏缓存与软链切换修复，6.8.0 的显式 `reply` 发话通道与内部机轮静默，6.8.1 的仓库 Agent Skills 放行与失败交接说明，以及 6.9.0 新增的开放控制协议 `yonty-bot proto`（YCP v1、原生 `app` 渠道与 `agents.blocked`/`YCP_BLOCKED_HARNESSES` 策略护栏，见 [开放控制协议 yonty-bot proto](proto.md)）均已同步进上述功能地图或单独成图。
 
 发版后 `CHANGELOG.md` 的 `## [未发布]` 段为空时，对账口径改为三处一起看：最近发版节（`## [x.y.z]`）里的条目关键词、代码登记表现算（`app/ops.py`、`app/slash_registry.py` 等，仍由上面的棘轮读）、以及每份功能文件 `## 子功能` 的位置守卫；`tests/test_featmap_ratchet.py` 的 `test_subfeature_items_not_appended_after_pitfalls` 会检查每份功能文件 `## 容易看错的地方`：抓空行隔开的新 bullet 块和带小写功能标记（如 `（grpboard63）`）的 bullet，全大写缩写（如 `（SHA256）`、`（HTTP2）`）不算标记；新功能条目不得写进 `## 容易看错的地方`，应写进 `## 子功能`，不能因为未发布段为空就跳过结构核对。
 
