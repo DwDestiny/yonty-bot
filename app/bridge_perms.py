@@ -16,7 +16,7 @@ def T(zh, *args):
 import json, os, re, secrets, shlex, subprocess, time
 
 __all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_decide_structured", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
-           "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "agents_view_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop"]
+           "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "agents_view_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop", "approval_public"]
 
 _P = None
 def P():
@@ -288,9 +288,9 @@ def card_update(mid, card):
     return br.channels.card_ui().card_update(mid, card)
 
 
-_PROTO_REQUESTED = set()
+_PROTO_REQUESTED = {}   # 有序：超过 2048 条按插入先后淘汰最旧
 
-def _approval_public(x):
+def approval_public(x):
     """权限请求的脱敏快照：去掉卡片 nonce，decision 用协议词。"""
     out = dict(x or {})
     out.pop("nonce", None)
@@ -299,27 +299,32 @@ def _approval_public(x):
     return out
 
 def _proto_call(name, approval):
-    """有协议服务就广播一条权限事件；没有或方法不在就什么都不做。"""
+    """有协议服务就广播一条权限事件；没有、方法不在或广播抛异常都返 False。"""
     proto = getattr(br, "PROTO", None)
     fn = getattr(proto, name, None) if proto is not None else None
     if not callable(fn): return False
+    error = ""
     try: fn(approval)
-    except Exception: br.log.exception("PROTO.%s failed", name)
-    return True
+    except Exception as exc:
+        br.log.exception("PROTO.%s failed", name)
+        error = str(exc) or type(exc).__name__
+    return not error
 
 
 def perm_send(x):
     """把一条请求发给主人：渠道支持且卡片可用时发卡片；不支持、不可用或发不出去时发同一个提问的文字版。"""
     tk = br.tasks._me()
     cur = P().get(tk, x["id"])
-    if not (cur and cur.get("notified")) and x["id"] not in _PROTO_REQUESTED:
-        if _proto_call("emit_approval_requested", _approval_public(x)):
-            _PROTO_REQUESTED.add(x["id"])
-            if len(_PROTO_REQUESTED) > 2048: _PROTO_REQUESTED.pop()
+    proto_ok = x["id"] in _PROTO_REQUESTED or bool(cur and cur.get("notified") and cur.get("how") == "proto")
+    if not (cur and cur.get("notified")) and not proto_ok:
+        if _proto_call("emit_approval_requested", br.approval_public(x)):
+            proto_ok = True
+            _PROTO_REQUESTED[x["id"]] = time.time()
+            if len(_PROTO_REQUESTED) > 2048: _PROTO_REQUESTED.pop(next(iter(_PROTO_REQUESTED)), None)
     preferred = x.get("channel") or br.channels.owner_default()   # 发到请求来的那个渠道上主人的私聊；没配时 owner_channel 照老规矩换能用的
     cname = br.owner_channel(preferred)
     if not cname:
-        if getattr(br, "PROTO", None) is not None:
+        if proto_ok:
             P().mark_notified(tk, x["id"], None, "proto", "")
             return True
         return False
@@ -338,7 +343,7 @@ def perm_send(x):
     with br.use_feishu_app(app or br.feishu_gateway_default_app()):
         ans = ch.ask(q, {"owner": True}, key="perm-" + x["id"])
     if ans.get("how") == "failed":
-        if getattr(br, "PROTO", None) is not None:
+        if proto_ok:
             P().mark_notified(tk, x["id"], None, "proto", "")
             return True
         return False
@@ -386,7 +391,7 @@ def perm_tick():
     for x in P().tick(tk, br.perm_execs()):
         try:
             br.perm_hold(x)
-            _proto_call("emit_approval_resolved", _approval_public(x))
+            _proto_call("emit_approval_resolved", br.approval_public(x))
             line = T('超时没人定，自动拒绝并挂起（{0}）。还能补批。', x.get('result') or '')
             if x.get("how") == "card": br.perm_card_done(x, line)
             else:
@@ -406,19 +411,19 @@ def perm_decide_structured(pid, choice, by=None):
         return {"ok": False, "error": "not_found", "approval": None, "message": T('没有 {0} 这条请求。', pid)}
     if choice == "deny" and x0.get("status") == "allowed" and (x0.get("exec") or {}).get("type") == "grant":
         msg = br.grant_decide(x0["exec"]["ref"], False)   # 读权限批准以后是一段时间的能力：再点拒绝就是收回，不是重复拒绝原请求
-        return {"ok": True, "error": "", "approval": _approval_public(x0), "message": str(msg)}
+        return {"ok": True, "error": "", "approval": br.approval_public(x0), "message": str(msg)}
     msg, x = P_.decide(tk, pid, choice, by, br.perm_execs())
     if x:
         if x0.get("status") == "expired": br.perm_wake(x)
         br.perm_card_done(x, P_.choice_label(tk, choice) + T('（') + f"{by} {br.tasks.tzfmt('%m-%d %H:%M')}" + T('）'))
-        approval = _approval_public(x)
+        approval = br.approval_public(x)
         _proto_call("emit_approval_resolved", approval)
         return {"ok": True, "error": "", "approval": approval, "message": str(msg)}
     cur = P_.get(tk, pid) or x0
     st = cur.get("status")
     late = st == "expired" and time.time() - float(cur.get("at") or cur.get("ts") or 0) > P_.LATE_S
     conflict = st in ("allowed", "denied", "executing", "uncertain", "failed", "deciding", P_.SUPERSEDED) or late
-    return {"ok": False, "error": "conflict" if conflict else "", "approval": _approval_public(cur), "message": str(msg)}
+    return {"ok": False, "error": "conflict" if conflict else "", "approval": br.approval_public(cur), "message": str(msg)}
 
 
 def perm_decide(pid, choice, by="主人", terse=False):

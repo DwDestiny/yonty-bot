@@ -411,6 +411,8 @@ def route(ev):
     text, key = br.plain(ev), br.session_key(ev)
     br.owner_welcome(ev)   # 第一次私聊的固定欢迎在入口分发处发；欢迎不改写这句的去向
     if text.startswith("/"): return None
+    if ev.get("proto_member"): return ("member", ev["proto_member"])   # YCP bot.chat.send 直投成员/项目负责人
+    if ev.get("proto_target") == "coordinator": return None   # YCP bot.chat.send 发给主控
     if bm := br.feishu_bound_member(ev): return ("member", bm)   # 主人私聊成员自己的机器人、在群里 @它：等同直接对这个成员说
     if br.FOLLOW_RE.match(text) and not br.member_prefix(ev): return None   # 点了成员的（“成员名：订单号#123 …”这种外部编号紧贴前缀的也算）成员名前缀先认，不让开头的编号形状把它抢给主控（主幕僚裁定，MR3 复审后 1）；解析得到的句中编号由下面的 mid_task 接
     rec = br.quoted_rec(ev)

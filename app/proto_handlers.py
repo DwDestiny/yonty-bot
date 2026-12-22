@@ -28,7 +28,7 @@ __all__ = ["ProtoHandlers", "dispatch", "append_history", "external_ref_of", "sa
 _K_DISPLAY = "displayName"; _REF_KEYS = ("source", "turnId", "botTaskId", "chatId")
 _IDEM_MAX = 5000; _IDEM_KEEP = 1000; _IDEM_TTL = 86400; _TEXT_MAX = 64 * 1024
 _PAGE_MAX = 4 * 1024 * 1024; _DISK_MAX = 4 * 1024 * 1024; _COMPACT_MAX = 2 * 1024 * 1024
-_HOT_MAX = 500; _HOT_BYTES = 4 * 1024 * 1024; _DEFAULT = None; _EXT_REFS = {}
+_HOT_MAX = 500; _HOT_BYTES = 4 * 1024 * 1024; _DEFAULT = None; _EXT_REFS = {}; _PATH_KEYS = ("credentials", "credentials_file")
 
 
 def sanitize_external_ref(raw):
@@ -48,22 +48,35 @@ def external_ref_of(turn_id):
     return dict(val) if isinstance(val, dict) else None
 
 
-def _approval_public(x):
-    out = dict(x or {}); out.pop("nonce", None)
-    raw = out.get("choice") or out.get("decision")
-    out["decision"] = {"once": "allow_once", "always": "allow_always", "deny": "deny"}.get(raw)
-    return out
-
-
 def _err(code, message, data_code, data=None):
     extra = dict(data) if isinstance(data, dict) else {}; extra.setdefault("code", data_code)
     return _pw.YcpError(code, message, data_code, extra)
 
 
+def _patch_secret_kv(ch, patch):
+    """apply_configure 前先挑出补丁里的密钥值做预校验（飞书的 apply_configure 会先写凭据文件）。"""
+    g = next((fn.__globals__ for cls in type(ch).__mro__ if (fn := cls.__dict__.get("apply_configure")) is not None and "secret_key" in getattr(fn, "__globals__", {})), {})
+    sk = g.get("secret_key"); path_keys = set(g.get("CONFIG_PATH_KEYS") or _PATH_KEYS); keys = (ch.secret_keys() or ()) if hasattr(ch, "secret_keys") else (); out = {}
+    for k, v in patch.items():
+        if str(k) == "secrets":
+            if isinstance(v, dict): out.update({str(x): y for x, y in v.items() if str(x).lower() not in path_keys})
+        elif callable(sk) and sk(k, keys): out[str(k)] = v
+    return out
+
+
+def _check_secret_kv(tk, name, secret_kv):
+    """校验渠道密钥：键非空合规、值非空白字符串；不合格抛 -32602（调用方保证零写盘）。"""
+    ps = getattr(tk, "psecrets", None); good_key, good_proj = getattr(ps, "_safe_key", None), getattr(ps, "_safe_proj", None)
+    for k, v in secret_kv.items():
+        ok = isinstance(k, str) and bool(k) and k == k.strip() and not k.startswith("/") and "\0" not in k and isinstance(v, str) and bool(v.strip())
+        ok = ok and (not callable(good_key) or bool(good_key(k))) and (not callable(good_proj) or bool(good_proj("_channel_" + str(name))))
+        if not ok: raise _err(-32602, "invalid channel secret", "INVALID_PARAMS")
+
+
 class ProtoHandlers:
     def __init__(self, br, hub):
         self.br, self.hub = br, hub
-        self._cond = threading.Condition(); self._external_refs = {}; self._idem = {}
+        self._cond = threading.Condition(); self._inflight = set(); self._idem = {}
         self._history_hot = []; self._hot_bytes = 0; self._next_hid = 1; self._earliest_hid = 1
         self._state = os.path.join(self._root(), "state"); os.makedirs(self._state, exist_ok=True)
         self._idem_path = os.path.join(self._state, "proto-idem.json")
@@ -176,9 +189,7 @@ class ProtoHandlers:
             if os.path.getsize(self._hist_path) > _DISK_MAX: self._compact_history_locked()
             return dict(rec)
 
-    def external_ref_of(self, turn_id):
-        val = self._external_refs.get(str(turn_id or ""))
-        return dict(val) if isinstance(val, dict) else None
+    def external_ref_of(self, turn_id): return external_ref_of(turn_id)
 
     def _coordinator_harness(self, tk):
         t = self._tasks(); rt = t.runtime("ctrl") if callable(getattr(t, "runtime", None)) else {}
@@ -298,36 +309,46 @@ class ProtoHandlers:
         if raw_ext is not None and not isinstance(raw_ext, dict): raise _err(-32602, "externalRef must be an object", "INVALID_PARAMS")
         ext = sanitize_external_ref(raw_ext) if raw_ext is not None else None
         canon, mkey, harness, rec = self._resolve_target(target); self._blocked_or_raise(harness, rec)
-        digest_src = json.dumps({"target": canon, "text": text, "mentions": mentions, "externalRef": ext},
-                                ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        digest_src = json.dumps({"target": canon, "text": text, "mentions": mentions, "externalRef": ext}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()
         with self._cond:
+            while client_id in self._inflight: self._cond.wait()
             self._prune_idem_locked(); got = self._idem.get(client_id)
             if got is not None:
                 if got.get("digest") != digest:
                     raise _err(-32003, "clientMsgId already used with different parameters", "CONFLICT", {"clientMsgId": client_id})
                 return dict(got.get("result") or {})
-            turn_id = "turn_" + uuid.uuid4().hex[:12]; result = {"turnId": turn_id, "accepted": True, "routedTo": canon}
-            self._idem[client_id] = {"client_msg_id": client_id, "digest": digest, "result": dict(result),
-                                     "ts": time.time(), "target": canon, "routed_to": canon}
-            self._prune_idem_locked()
-            if ext is not None:
-                self._external_refs[turn_id] = dict(ext); _EXT_REFS[turn_id] = dict(ext)
-                while len(_EXT_REFS) > 1000: _EXT_REFS.pop(next(iter(_EXT_REFS)), None)
-            self.append_history(canon, "user", text, turn_id=turn_id, msg_seq=1, message_id=turn_id,
-                                source_channel="app", external_ref=ext, aborted=False)
-            self._save_idem_locked()
+            self._inflight.add(client_id)
+        turn_id = "turn_" + uuid.uuid4().hex[:12]; result = {"turnId": turn_id, "accepted": True, "routedTo": canon}
         cfg = getattr(self.br, "CFG", None) or {}
         app_cfg = ((cfg.get("channels") or {}).get("app") or {}) if isinstance(cfg, dict) else {}
-        ev = {"channel": "app", "sender_type": "user", "chat_type": "p2p",
-              "sender_id": str(app_cfg.get("owner_id") or "app_owner"), "sender_name": str(getattr(self.br, "OWNER_NAME", "")),
-              "chat_id": "proto", "content": text, "message_id": turn_id, "turn_id": turn_id,
+        ev = {"channel": "app", "sender_type": "user", "chat_type": "p2p", "sender_id": str(app_cfg.get("owner_id") or "app_owner"),
+              "sender_name": str(getattr(self.br, "OWNER_NAME", "")), "chat_id": "proto", "content": text, "message_id": turn_id, "turn_id": turn_id,
               "create_time": str(int(time.time() * 1000))}
         if mentions is not None: ev["mentions"] = list(mentions)
         if ext is not None: ev["external_ref"] = dict(ext)
         if target == "coordinator": ev["proto_target"] = "coordinator"
         else: ev["proto_member"] = mkey
-        self.br.dispatch(ev); return dict(result)
+        try: res = self.br.dispatch(ev)
+        except Exception as exc:
+            with self._cond: self._inflight.discard(client_id); self._cond.notify_all()
+            raise _err(-32000, "dispatch failed: " + (str(exc)[:160] or type(exc).__name__), "DISPATCH_FAILED") from exc
+        if isinstance(res, str) and res.startswith("skipped:"):
+            with self._cond: self._inflight.discard(client_id); self._cond.notify_all()
+            raise _err(-32000, "message was not accepted: " + res[:160], "DISPATCH_FAILED", {"reason": res[:200]})
+        with self._cond:
+            try:
+                self._idem[client_id] = {"client_msg_id": client_id, "digest": digest, "result": dict(result), "ts": time.time(), "target": canon, "routed_to": canon}
+                self._prune_idem_locked()
+                if ext is not None:
+                    _EXT_REFS[turn_id] = dict(ext)
+                    while len(_EXT_REFS) > 1000: _EXT_REFS.pop(next(iter(_EXT_REFS)), None)
+                self.append_history(canon, "user", text, turn_id=turn_id, msg_seq=1, message_id=turn_id,
+                                    source_channel="app", external_ref=ext, aborted=False)
+                self._save_idem_locked()
+            finally:
+                self._inflight.discard(client_id); self._cond.notify_all()
+        return dict(result)
 
     def chat_history(self, params=None, cancel_event=None):
         params = params if isinstance(params, dict) else {}; target = params.get("target")
@@ -361,7 +382,7 @@ class ProtoHandlers:
     def chat_cancel(self, params=None, cancel_event=None):
         params = params if isinstance(params, dict) else {}; turn_id = params.get("turnId")
         if not isinstance(turn_id, str) or not turn_id: raise _err(-32602, "turnId must be a non-empty string", "INVALID_PARAMS")
-        br = self.br; hit = False
+        br = self.br; hit = False; cancels = []
         with br.lock:
             pending = getattr(br, "pending", None)
             if isinstance(pending, dict):
@@ -372,9 +393,10 @@ class ProtoHandlers:
                         pending.pop(k, None); changed = True; hit = True
                 if changed and callable(getattr(br, "save", None)) and getattr(br, "PEND_FILE", None): br.save(br.PEND_FILE, pending)
             active = getattr(br, "ACTIVE", None); a = active.get(turn_id) if isinstance(active, dict) else None
-            if a: br.cancel_turn(a); hit = True
+            if a: cancels.append(a); hit = True
             if hit and isinstance(getattr(br, "RECALLED", None), list) and turn_id not in br.RECALLED:
                 br.RECALLED.append(turn_id); del br.RECALLED[:-500]
+        for a in cancels: br.cancel_turn(a)
         return {"cancelled": bool(hit)}
 
     def approvals_list(self, params=None, cancel_event=None):
@@ -386,7 +408,7 @@ class ProtoHandlers:
         if status == "all": rows += list(d.get("superseded") or [])
         else: rows = [x for x in rows if x.get("status") in ("pending", "expired")]
         rows.sort(key=lambda x: x.get("n") or 0)
-        return {"approvals": [_approval_public(x) for x in rows]}
+        return {"approvals": [self.br.approval_public(x) for x in rows]}
 
     def approvals_decide(self, params=None, cancel_event=None):
         params = params if isinstance(params, dict) else {}; aid, dec = params.get("approvalId"), params.get("decision")
@@ -440,19 +462,23 @@ class ProtoHandlers:
         if not isinstance(patch, dict): raise _err(-32602, "patch must be an object", "INVALID_PARAMS")
         chs = self.br.channels
         if name not in chs.CHANNELS: raise _err(-32002, "channel not found", "NOT_FOUND", {"resourceType": "channel", "channel": name})
-        ch = self._channel_instance(name)
+        ch, tasks, tk = self._channel_instance(name), self._tasks(), self._tk()
+        _check_secret_kv(tk, name, _patch_secret_kv(ch, patch))
         try: cfg_patch, secret_kv, restart = ch.apply_configure(patch)
         except ValueError as exc: raise _err(-32602, str(exc)[:200] or "invalid channel config", "INVALID_PARAMS") from exc
         if not isinstance(cfg_patch, dict) or not isinstance(secret_kv, dict): raise _err(-32602, "invalid channel config result", "INVALID_PARAMS")
-        tasks, tk = self._tasks(), self._tk()
-        config_path = getattr(self.br, "CFG_PATH", None) or os.path.join(self._root(), "config.json")
-        if cfg_patch: tasks.fsio.patch_json(config_path, {"channels": {name: cfg_patch}})
-        fps, secret_names = {}, []
+        _check_secret_kv(tk, name, secret_kv)
+        config_path = getattr(self.br, "CFG_PATH", None) or os.path.join(self._root(), "config.json"); fps, secret_names = {}, []
         try:
             for k, v in sorted(secret_kv.items()):
                 meta = tasks.psecrets.set_secret(tk, "_channel_" + name, k, v, purpose="channel:" + name, by="proto")
                 fps[k] = meta.get("fp") or ""; secret_names.append(k)
         except ValueError as exc: raise _err(-32602, str(exc)[:200] or "invalid channel secret", "INVALID_PARAMS") from exc
+        writer = getattr(ch, "_write_credentials", None)
+        if secret_kv and callable(writer):
+            try: writer(cfg_patch, secret_kv)
+            except ValueError as exc: raise _err(-32602, str(exc)[:200] or "invalid credentials path", "INVALID_PARAMS") from exc
+        if cfg_patch: tasks.fsio.patch_json(config_path, {"channels": {name: cfg_patch}})
         with self.br.lock:
             cfg = getattr(self.br, "CFG", None); entry = None
             if isinstance(cfg, dict):
@@ -470,12 +496,10 @@ class ProtoHandlers:
                 now_cfg = dict(((bch or {}).get(name) or {})) if isinstance(bch, dict) else {}; w = self.br.WECOM
                 if isinstance(w, dict): w.update(now_cfg)
                 else: self.br.WECOM = now_cfg
-            obj = getattr(chs, "_OBJECTS", {}).get(name)
-            if obj is not None and cfg_patch: obj.cfg.update(cfg_patch)
-        writer = getattr(ch, "_write_credentials", None)
-        if secret_kv and callable(writer):
-            try: writer(cfg_patch, secret_kv)
-            except ValueError as exc: raise _err(-32602, str(exc)[:200] or "invalid credentials path", "INVALID_PARAMS") from exc
+            if cfg_patch:
+                if isinstance(getattr(ch, "cfg", None), dict): ch.cfg.update(cfg_patch)
+                obj = getattr(chs, "_OBJECTS", {}).get(name)
+                if obj is not None and obj is not ch and isinstance(getattr(obj, "cfg", None), dict): obj.cfg.update(cfg_patch)
         info = dict(ch.status_info() or {}); pub = dict(ch.public_config() or {})
         payload = {"channel": name, "status": info, "config": pub, "secretsConfigured": secret_names, "fingerprints": fps, "secretFingerprints": fps, "restartRequired": bool(restart)}
         self._broadcast_channel_status(payload); out = dict(payload); out["ok"] = True; return out

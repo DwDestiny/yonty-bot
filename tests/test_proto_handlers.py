@@ -122,8 +122,9 @@ class ProtoHandlersTest(unittest.TestCase):
         self.assertEqual({'source', 'turnId', 'chatId', 'botTaskId'}, set(ev['external_ref']))
         self.assertEqual(200, len(ev['external_ref']['botTaskId']))
         self.assertEqual(ev['external_ref'], self.h.external_ref_of(res['turnId']))
-        self.assertIsNotNone(idem_at_dispatch[0], '必须在 dispatch 前先落盘幂等窗')
-        idem = idem_at_dispatch[0]['c1']
+        self.assertIsNone(idem_at_dispatch[0], '幂等窗必须在 dispatch 确认接收后才落盘')
+        idem_path = os.path.join(self.e.inst, 'state', 'proto-idem.json')
+        with open(idem_path, encoding='utf-8') as f: idem = json.load(f)['c1']
         self.assertEqual({'client_msg_id', 'digest', 'result', 'ts', 'target', 'routed_to'}, set(idem))
         self.assertNotIn('text', idem)
         raw_idem = open(os.path.join(self.e.inst, 'state', 'proto-idem.json'), encoding='utf-8').read()
@@ -167,18 +168,49 @@ class ProtoHandlersTest(unittest.TestCase):
                                                'clientMsgId': 'c3'}, threading.Event())
         self.assertEqual('project:proj', r3['routedTo'])
         self.assertEqual(lead, sent[-1]['proto_member'])
+        self.assertEqual(('member', lead), self.b.route(sent[1]), '真实 route 把 member:<id> 直达成员')
+        self.assertEqual(('member', lead), self.b.route(sent[2]), '真实 route 把 project:<id> 直达项目负责人')
+        self.assertIsNone(self.b.route(sent[0]), '真实 route 把 coordinator 交主控')
+        self.h.dispatch('bot.chat.send', {'target': 'member:' + lead, 'text': '/help','clientMsgId': 'c-slash'}, threading.Event())
+        self.assertIsNone(self.b.route(sent[-1]), '斜杠命令不被 proto_member 劫持')
+
+        with open(idem_path, encoding='utf-8') as f: idem_before = json.load(f)
+        self.b.dispatch = lambda ev: 'skipped:busy'
+        self.expect_error(-32000, 'bot.chat.send', {'target': 'coordinator', 'text': 'retry-me',
+                                                    'clientMsgId': 'c-skip'}, 'DISPATCH_FAILED')
+        with open(idem_path, encoding='utf-8') as f: self.assertNotIn('c-skip', json.load(f))
+        def boom(ev): raise RuntimeError('bridge down')
+        self.b.dispatch = boom
+        self.expect_error(-32000, 'bot.chat.send', {'target': 'coordinator', 'text': 'retry-me',
+                                                    'clientMsgId': 'c-boom'}, 'DISPATCH_FAILED')
+        with open(idem_path, encoding='utf-8') as f: self.assertEqual(idem_before, json.load(f))
+        hist_bad = self.h.dispatch('bot.chat.history', {'target': 'coordinator'}, threading.Event())['messages']
+        self.assertEqual(['hello-idem'], [m['text'] for m in hist_bad], '失败不写误导的已接受历史')
+        retried = []
+        def ok_dispatch(ev):
+            retried.append(dict(ev)); return 'queued'
+        self.b.dispatch = ok_dispatch
+        for cid in ('c-skip', 'c-boom'):
+            rr = self.h.dispatch('bot.chat.send', {'target': 'coordinator', 'text': 'retry-me', 'clientMsgId': cid}, threading.Event())
+            self.assertTrue(rr['accepted'])
+        self.assertEqual(2, len(retried), '失败后同一 clientMsgId 重试成功')
+        with open(idem_path, encoding='utf-8') as f: saved_idem = json.load(f)
+        self.assertIn('c-skip', saved_idem); self.assertIn('c-boom', saved_idem)
 
         ann = {'chat': 'proto', 'sender': 'x', 'cancel': False, 'p': None}
         self.b.pending['app:p2p:proto|turn_q'] = {'key': 'app:p2p:proto', 'ev': {'message_id': 'turn_q'},
                                                    'at': time.time(), 'tries': 0, 'started': False}
         self.b.ACTIVE['turn_a'] = ann
-        calls = []
-        self.b.cancel_turn = lambda a: calls.append(a)
+        calls, locks = [], []
+        def fake_cancel(a):
+            calls.append(a); locks.append(self.b.lock.locked())
+        self.b.cancel_turn = fake_cancel
         self.assertEqual({'cancelled': True}, self.h.dispatch('bot.chat.cancel', {'turnId': 'turn_q'}, threading.Event()))
         self.assertNotIn('app:p2p:proto|turn_q', self.b.pending)
         self.assertIn('turn_q', self.b.RECALLED)
         self.assertEqual({'cancelled': True}, self.h.dispatch('bot.chat.cancel', {'turnId': 'turn_a'}, threading.Event()))
         self.assertEqual([ann], calls)
+        self.assertEqual([False], locks, 'cancel_turn 必须在 br.lock 之外调用')
         self.assertIn('turn_a', self.b.RECALLED)
         self.assertEqual({'cancelled': False}, self.h.dispatch('bot.chat.cancel', {'turnId': 'turn_none'}, threading.Event()))
         self.expect_error(-32602, 'bot.chat.cancel', {'turnId': ''})
@@ -244,6 +276,13 @@ class ProtoHandlersTest(unittest.TestCase):
         proto = Proto()
         self.b.PROTO = proto
         self.addCleanup(setattr, self.b, 'PROTO', None)
+        self.assertTrue(callable(getattr(self.b, 'approval_public', None)), '唯一 approval_public 在 bridge_perms 并绑回 bridge')
+        pub_calls = []
+        real_pub = self.b.approval_public
+        def pub_spy(x):
+            pub_calls.append((x or {}).get('id')); return real_pub(x)
+        self.b.approval_public = pub_spy
+        self.addCleanup(setattr, self.b, 'approval_public', real_pub)
         card_calls = []
         orig_card = self.b.perm_card_done
         self.b.perm_card_done = lambda x, line: (card_calls.append((x.get('id'), line)), orig_card(x, line))[1]
@@ -262,6 +301,7 @@ class ProtoHandlersTest(unittest.TestCase):
         p1, p2, p3 = ask('r1'), ask('r2'), ask('r3')
         pending = self.h.dispatch('bot.approvals.list', {}, threading.Event())['approvals']
         self.assertTrue(any(x['id'] == p1 for x in pending))
+        self.assertIn(p1, pub_calls, 'proto_handlers 复用 bridge_perms.approval_public')
         self.assertTrue(all('nonce' not in x for x in pending))
         self.assertTrue(all(x.get('decision') is None for x in pending if x['status'] == 'pending'))
 
@@ -302,6 +342,17 @@ class ProtoHandlersTest(unittest.TestCase):
         self.assertEqual(1, sum(1 for x in proto.requested if x.get('id') == p_req), '请求广播去重')
         cur = self.b.tasks._mod('perms').get(tk, p_req)
         self.assertTrue(cur.get('notified'), '无 IM 客户端时 PROTO 存活仍算已通知')
+        p_fail = ask('r-fail')
+        xfail = P.get(tk, p_fail)
+        class BrokenProto:
+            def emit_approval_requested(self, approval): raise RuntimeError('broadcast down')
+        saved_proto = self.b.PROTO
+        self.b.PROTO = BrokenProto()
+        try:
+            self.assertFalse(self.b.perm_send(xfail))
+        finally:
+            self.b.PROTO = saved_proto
+        self.assertFalse(P.get(tk, p_fail).get('notified'), '_proto_call 失败时不能误标 notified')
 
         app_obj = self.b.channels.get('app')
         before_objs = dict(self.b.channels._OBJECTS)
@@ -325,6 +376,14 @@ class ProtoHandlersTest(unittest.TestCase):
         self.assertTrue(meta['app_secret']['fp'].startswith('sha256:'))
         self.assertIn(('bot.channel.status_changed', {'channel': 'app'}),
                       [(ev, {'channel': p['channel']}) for ev, p in proto.channel_events])
+        with open(cfg_path, encoding='utf-8') as f: cfg_before_bad = f.read()
+        meta_before_bad = self.t.psecrets.meta(tk, '_channel_app')
+        self.expect_error(-32602, 'bot.channels.configure', {'channel': 'app',
+                                                             'patch': {'stream_reply': True, 'app_secret': '   '}})
+        with open(cfg_path, encoding='utf-8') as f: self.assertEqual(cfg_before_bad, f.read(), '坏密钥不得半截改写 config.json')
+        self.assertFalse(app_obj.cfg.get('stream_reply'))
+        self.assertIs(False, self.b.CHANNELS['app'].get('stream_reply'))
+        self.assertEqual(meta_before_bad, self.t.psecrets.meta(tk, '_channel_app'))
 
         fe_secret = 'FEISHU-SECRET-999'
         fres = self.h.dispatch('bot.channels.configure', {'channel': 'feishu',
@@ -336,7 +395,13 @@ class ProtoHandlersTest(unittest.TestCase):
         fe_path = os.path.join(self.e.inst, 'state', 'feishu-credentials.json')
         self.assertTrue(os.path.isfile(fe_path))
         self.assertEqual(0o600, stat.S_IMODE(os.stat(fe_path).st_mode))
-        self.assertEqual(fe_secret, json.loads(open(fe_path, encoding='utf-8').read())['app_secret'])
+        with open(fe_path, encoding='utf-8') as f: self.assertEqual(fe_secret, json.load(f)['app_secret'])
+        with open(fe_path, 'rb') as f: fe_before_bad = f.read()
+        with open(cfg_path, encoding='utf-8') as f: cfg_before_fe_bad = f.read()
+        self.expect_error(-32602, 'bot.channels.configure', {'channel': 'feishu',
+                                                             'patch': {'stream_reply': False, 'app_secret': '   '}})
+        with open(fe_path, 'rb') as f: self.assertEqual(fe_before_bad, f.read(), '飞书坏密钥不得先写凭据文件')
+        with open(cfg_path, encoding='utf-8') as f: self.assertEqual(cfg_before_fe_bad, f.read())
         self.assertNotIn('feishu', self.b.channels._OBJECTS, '未构造渠道不因 configure 被缓存')
         self.expect_error(-32602, 'bot.channels.configure', {'channel': 'feishu', 'patch': {'credentials': '../x.json'}})
         self.expect_error(-32602, 'bot.channels.configure', {'channel': 'app', 'patch': {'unknown_key': 1}})
@@ -346,6 +411,13 @@ class ProtoHandlersTest(unittest.TestCase):
         self.assertNotIn(plain, blob)
         self.assertNotIn(fe_secret, blob)
         self.assertTrue(any(c['name'] == 'app' for c in listed['channels']))
+        with open(cfg_path, encoding='utf-8') as f: cfg_before_writer = f.read()
+        app_obj._write_credentials = lambda cfg, secrets: (_ for _ in ()).throw(ValueError('cannot write credentials'))
+        self.addCleanup(lambda: app_obj.__dict__.pop('_write_credentials', None))
+        self.expect_error(-32602, 'bot.channels.configure', {'channel': 'app',
+                                                             'patch': {'stream_reply': True, 'app_secret': 'new-secret-value'}})
+        with open(cfg_path, encoding='utf-8') as f: self.assertEqual(cfg_before_writer, f.read(), '写凭据失败不得改 config.json')
+        self.assertFalse(app_obj.cfg.get('stream_reply'))
 
 
 if __name__ == '__main__':
