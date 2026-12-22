@@ -272,6 +272,8 @@ class ProtoAppChannelTest(unittest.TestCase):
 
         # F2：没绑发布器（没有 proto 客户端在线）只进内存缓冲，单向投递返回 False、权限提问按契约返回 failed 字典，不报假消息号
         c = reg.get(APP)
+        self.assertIsNone(c.stream_reply({'channel': APP, 'message_id': 'om_off_stream', 'turn_id': 'turn-off-stream'}),
+                          '未绑发布器时 stream_reply 返回 None，让上层退回 reply()')
         with self.assertLogs('bridge', level='WARNING') as caught:
             self.assertIs(False, c.reply({'channel': APP, 'message_id': 'om_off', 'turn_id': 'turn-off'}, '没人收'))
             self.assertIs(False, c.send('app_chat', '往会话发'))
@@ -283,6 +285,16 @@ class ProtoAppChannelTest(unittest.TestCase):
         self.assertEqual(4, len(caught.output), '三次单向投递加一次权限提问各打一条告警：%r' % caught.output)
         self.assertTrue(all('not delivered' in m for m in caught.output), caught.output)
         self.assertEqual(3, len(c.events), '没绑发布器时仍记进内部缓冲')
+        # 直接构造的流：未绑发布器时 finish 也绝不返回 messageId，要告警并返回 False
+        proto = __import__(e.b.channels.__name__ + '.proto_app', fromlist=['AppReplyStream'])
+        before = len(c.events)
+        with self.assertLogs('bridge', level='WARNING') as caught_finish:
+            rs = proto.AppReplyStream(c, {'channel': APP, 'message_id': 'om_direct', 'turn_id': 'turn-direct'})
+            self.assertIs(False, rs.finish('直接构造的流收尾'), '未绑发布器时 finish 返回 False，不返回 messageId')
+        self.assertEqual(1, len(caught_finish.output), caught_finish.output)
+        self.assertIn('not delivered', caught_finish.output[0])
+        self.assertTrue(rs.closed)
+        self.assertEqual(before, len(c.events), '未绑发布器时 finish 不补发事件')
         # owner_post 不把未绑定 AppChannel 判为已送达
         owner_channel = e.b.channels.owner_default()
         self.assertEqual(APP, owner_channel)
@@ -299,6 +311,18 @@ class ProtoAppChannelTest(unittest.TestCase):
         self.assertTrue(c.send('app_chat', '往会话发'))
         self.assertTrue(c.send_user('app_user', '私聊一句'))
         self.assertEqual(3, len(events))
+
+        # F3：stream_reply=false 开关生效，退回整条 reply()
+        had_switch = 'stream_reply' in c.cfg
+        old_switch = c.cfg.get('stream_reply')
+        c.cfg['stream_reply'] = False
+        try:
+            self.assertIsNone(c.stream_reply({'channel': APP, 'message_id': 'om_off_switch', 'turn_id': 'turn-on'}),
+                              'stream_reply=false 时 stream_reply() 返回 None，让上层走整条 reply()')
+            self.assertEqual(3, len(events), '关掉流式不该发任何协议事件')
+        finally:
+            if had_switch: c.cfg['stream_reply'] = old_switch
+            else: c.cfg.pop('stream_reply', None)
 
         # F3：只开 channels.app（关飞书、关企微）也能生成实例；三家全关仍报“至少启用一个渠道”
         with tempfile.TemporaryDirectory() as d:

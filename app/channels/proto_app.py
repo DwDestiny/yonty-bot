@@ -10,7 +10,8 @@ Output: APP、AppChannel、app_owner_ids、app_loop、AppReplyStream
 Pos:    app/channels/ 的原生渠道。纯 app 实例（没配飞书/企微）靠 loops() 的常驻循环通过启动检查，owner_default/owner_channel 兜底到 app；
         文本只会变长时发 append，改写成别的发 replace（客户端整段替换，不叠字）；静默轮零事件，已经推过再撤稿发清屏，客户端不会留半截话。
         没绑发布器（没有 proto 客户端在线）时绝不误报已送达：单向投递（reply/send/send_user）返回 False、权限提问返回
-        {"how": "failed", "mid": None, "channel": "app"}（对齐 Channel.ask 与 bridge_perms 的 ans.get("how") 契约），并各打一条告警。
+        {"how": "failed", "mid": None, "channel": "app"}（对齐 Channel.ask 与 bridge_perms 的 ans.get("how") 契约），并各打一条告警；
+        stream_reply 在未绑发布器或配置 stream_reply=false 时返回 None，让上层退回整条 reply()。
 """
 
 import importlib.util
@@ -96,9 +97,15 @@ class AppReplyStream:
         return True
 
     def finish(self, result):
-        """收尾：静默/空结果时，推过就发清屏，没推过（6.8.0 静默机轮）就零发射；否则补最后一条增量、发 final、记 history。"""
+        """收尾：静默/空结果时，推过就发清屏，没推过（6.8.0 静默机轮）就零发射；否则补最后一条增量、发 final、记 history。
+        没绑发布器（直接构造的流）时告警并返回 False，绝不把没离开进程的内容报成已送达的 messageId。"""
         if self.closed: return False
         result = str(result or "")
+        if self.channel._emitter is None:
+            self.channel._warn("app channel message %r not delivered: protocol emitter not bound (no app client online)",
+                               self.message_id)
+            self.closed = True
+            return False
         if self._silent(result):
             if self.started: self._clear()
             self.closed = True
@@ -184,6 +191,9 @@ class AppChannel(Channel):
         return [app_loop]
 
     def stream_reply(self, msg, in_thread=False):
+        """配置关掉流式或没绑协议发布器时返回 None，让上层走整条 reply()（进而返回 False 并告警）。"""
+        if self.cfg.get("stream_reply", True) is False or self._emitter is None:
+            return None
         msg = dict(msg or {})
         turn = msg.get("turn_id") or msg.get("message_id") or ""
         return AppReplyStream(self, msg, in_thread, self._next_seq(turn))
