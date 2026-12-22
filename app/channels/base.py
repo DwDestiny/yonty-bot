@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import json
 import os
+import re
 import subprocess
 
 # 三个模型都是字典。这里只登记字段，不把字典包成类。
@@ -101,9 +102,36 @@ class Caps:
     max_chars: int | None = None
     max_bytes: int | None = None
     id_kind: str = "user"
+    local_proto: bool = False   # 自己的本地协议收发（原生 app 渠道）：假 IM 的进程隔离不截流它，消息由它自己的套接字线程收
 
 
 FILE_TYPES = ("file", "image", "media", "audio", "sticker")   # 正文不是文字、带一个资源的消息类型
+SECRET_WORDS = ("secret", "token", "password", "api_key", "credentials")   # 配置键里有这些字样的都算密钥：public_config 不往外给，apply_configure 归到 secret_kv（凭据文件路径键例外）
+CONFIG_PATH_KEYS = ("credentials", "credentials_file")   # 指向凭据文件的键：只许实例内的相对路径（apply_configure 拦绝对路径和 .. 穿越）；它们是路径配置不是密钥值，走 config_patch
+
+
+def secret_key(name, keys=()):
+    """这个配置键是不是密钥：CONFIG_PATH_KEYS 里的路径键不算密钥值；其余在渠道自己登记的键里，或名字里有密钥字样（不分大小写）。"""
+    low = str(name or "").lower()
+    if low in CONFIG_PATH_KEYS: return False
+    return low in {str(k).lower() for k in keys or ()} or any(w in low for w in SECRET_WORDS)
+
+
+def unsafe_path_problems(patch):
+    """patch 里指向凭据文件的键写没写绝对路径、~ 或 .. 穿越。返回这些键名；空列表是干净的。"""
+    bad = []
+    if isinstance(patch, dict):
+        for k, v in patch.items():
+            if str(k).lower() in CONFIG_PATH_KEYS:
+                text = v.strip() if isinstance(v, str) else ""
+                parts = text.replace("\\", "/").split("/")
+                if (not text or os.path.isabs(text) or text.startswith("~") or re.match(r"^[A-Za-z]:[\\/]", text)
+                        or any(p == ".." for p in parts)):
+                    bad.append(str(k))
+            bad += unsafe_path_problems(v)
+    elif isinstance(patch, (list, tuple)):
+        for v in patch: bad += unsafe_path_problems(v)
+    return bad
 
 
 def caps_copy(caps):
@@ -299,6 +327,43 @@ class Channel:
         """服务替自己起头的一句收尾（自动更新的回话）：有原消息回在原处，没有就私聊主人。"""
         if not o.get("message_id"): return self.host.owner_dm(self.name, text)
         return self.host.reply({"channel": self.name, "message_id": o.get("message_id", "")}, text, False, key=key)
+
+    # 对外状态和配置（多态脱敏：bot.channels.list / configure 只经这几个方法，不在渠道目录外写渠道名）
+    def status_info(self):
+        """这个渠道现在的连接状态，给人看的只有连没连上和走的哪种传输。默认没连、传输空着。"""
+        return {"connected": False, "transport": ""}
+
+    def public_config(self):
+        """能对外说的配置：密钥键一律不给，容器值（apps、列表）不给，只给安全标量和表示主人配没配的布尔。"""
+        keys = self.secret_keys()
+        out = {}
+        for k, v in (self.cfg or {}).items():
+            if secret_key(k, keys) or str(k).lower() in CONFIG_PATH_KEYS or isinstance(v, (dict, list, tuple, set)): continue
+            if v is None or isinstance(v, (bool, int, float, str)): out[str(k)] = v
+        out["ownerConfigured"] = bool(self.owner_id)
+        return out
+
+    def secret_keys(self):
+        """这个渠道的密钥配置键：这些键只走 secret_kv，不写 config.json、不进 public_config。"""
+        return ("secret", "token", "app_secret", "bot_secret", "api_key", "encrypt_key", "verification_token")
+
+    def apply_configure(self, patch):
+        """校验一份配置补丁，拆成要写 config.json 的 config_patch 和只交给调用方闭环保存的 secret_kv。
+        patch 不是 dict、secrets 不是 dict、凭据文件写成绝对路径或含 .. 都抛 ValueError；返回 (config_patch, secret_kv, restart_required)。"""
+        if not isinstance(patch, dict): raise ValueError("config patch must be an object")
+        bad = unsafe_path_problems(patch)
+        if bad: raise ValueError("unsafe credentials path: " + ", ".join(sorted(set(bad))))
+        keys = self.secret_keys()
+        config_patch, secret_kv = {}, {}
+        for k, v in patch.items():
+            if str(k) == "secrets":
+                if not isinstance(v, dict): raise ValueError("secrets must be an object")
+                for x, y in v.items():
+                    if str(x).lower() in CONFIG_PATH_KEYS: config_patch[str(x)] = y
+                    else: secret_kv[str(x)] = y
+            elif secret_key(k, keys): secret_kv[str(k)] = v
+            else: config_patch[str(k)] = v
+        return config_patch, secret_kv, False
 
     def thinking_on(self, msg):
         return None

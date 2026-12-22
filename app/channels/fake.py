@@ -123,6 +123,15 @@ class FakeChannel(Channel):
     def _would_send(self):
         return not self.fail_next
 
+    def status_info(self):
+        return {"connected": bool(self.cfg.get("enabled", False)), "transport": "memory"}
+
+    def public_config(self):
+        """假 IM 也走同一份脱敏：不把夹具里的密钥字段漏给调用方，只多给两项能力开关。"""
+        out = super().public_config()
+        out.update({"cards": bool(self.caps.cards), "reactions": bool(self.caps.reactions)})
+        return out
+
     def stream_reply(self, msg, in_thread=False):
         """验证实例显式开 channels.fake.stream_reply 时提供流式卡片；默认不开，老用例的投递形状不变。"""
         if not self.cfg.get("stream_reply", False) or not self.caps.cards: return None
@@ -235,8 +244,12 @@ class FakeChannel(Channel):
 
     # ---------- 整进程隔离 ----------
     def _process_reply(self, ev, text, in_thread=False, key=None):
-        """开了假 IM 的实例里，host.reply 无论原来要回哪个真渠道，都只进假 IM。卡片合成的 reply_chat 按聊天发。"""
+        """开了假 IM 的实例里，host.reply 无论原来要回哪个真渠道，都只进假 IM。卡片合成的 reply_chat 按聊天发。
+        自己的本地协议收发的渠道（原生 app）不截流：那是它自己进程里的回话，不是 IM 投递。"""
         ev = dict(ev or {})
+        target = self.host.channels.known(ev.get("channel"))
+        if target is not None and target.caps.local_proto:
+            return target.reply(ev, text, in_thread, key=key)
         chat = ev.get("reply_chat") or ev.get("chat_id") or ""
         if ev.get("reply_chat") or not ev.get("message_id"):
             return self.send(chat, text, key=key) if chat else False

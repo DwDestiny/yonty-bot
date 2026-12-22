@@ -1759,7 +1759,7 @@ def task_follow(ev, t, text, idem=None, note=False, pool=None, by_id=None):
         root, target, was_live = reopen
         cur = tasks.load(tid) or target
         if cur.get("status") == "pending" and not cur.get("perm") and tasks.initiator_needs_owner(ini):
-            where = T('群里') if ini.get("chat_type") != 'p2p' else br.CHANNEL_LABEL.get(ini.get("channel") or ev.get("channel"), "") + T('私聊')
+            where = T('群里') if ini.get("chat_type") != 'p2p' else br.CHANNEL_LABEL.get(ini.get("channel") or ev.get("channel"), (ini.get("channel") or ev.get("channel") or "")) + T('私聊')
             snap = "\n".join([f"{tasks.ref(cur)} {cur.get('title') or text.splitlines()[0][:80]}", text[:600]])
             st, pid = br.perm_task_ask(cur, (ini.get("name") or name) + T('（') + where + T('）'), snap)
             cur = tasks.load(tid) or cur
@@ -2101,7 +2101,7 @@ def dispatch_one(ev, d, to_owner=None):
         actor_name = ini.get("name") or name
         actor_channel = ini.get("channel") or ev.get("channel")
         actor_chat = ini.get("chat_type") or ev.get("chat_type")
-        where = T('群里') if actor_chat != 'p2p' else br.CHANNEL_LABEL[actor_channel] + T('私聊')
+        where = T('群里') if actor_chat != 'p2p' else br.CHANNEL_LABEL.get(actor_channel, actor_channel or "") + T('私聊')
         st, pid = br.perm_task_ask(t, actor_name + T('（') + where + T('）'), snap)   # 4.1：非主人真人请求走权限请求；成员转手的按原始发起人认人
         if st == "auto":
             shown_member = tasks.members.name_of(tasks._me(), t.get('member') or (t.get('pending_member') or {}).get('name') or '')

@@ -30,7 +30,7 @@ import threading
 import time
 import uuid
 
-from .base import Caps, Channel, question_text, im_cli
+from .base import Caps, Channel, CONFIG_PATH_KEYS, question_text, im_cli
 
 # “更多”卡片的按钮：只放不带参数、可撤回的命令；带参数的和不可逆的不做按钮。
 # 白名单写死在代码里，按钮回调只认这里有的命令，不信按钮值。按钮名最长 6 个汉字。
@@ -345,6 +345,61 @@ class FeishuChannel(Channel):
         else:
             open_id = self.owner_id
         return self.mention(open_id, getattr(self.host, "OWNER_NAME", open_id))
+
+    # 对外状态和配置：凭据文件路径与 app_secret 只留在服务里
+    FEISHU_SAFE_KEYS = ("enabled", "cards", "stream_reply", "app_id", "credentials", "credentials_file", "domain", "transport", "gateway_fallback")
+
+    def secret_keys(self):
+        return tuple(dict.fromkeys(super().secret_keys() + ("app_secret", "encrypt_key", "verification_token")))
+
+    def status_info(self):
+        return {"connected": bool(getattr(self.host, "FEISHU_ON", False)),
+                "transport": "gateway" if self.using_gateway() else "client"}
+
+    def public_config(self):
+        """对外只给开关、卡片、流式、传输和主人配没配；apps 里的凭据路径和 app_secret 一律不给。"""
+        return {"enabled": bool(getattr(self.host, "FEISHU_ON", False)), "cards": bool(self.cfg.get("cards", True)),
+                "stream_reply": bool(self.cfg.get("stream_reply", True)), "usingGateway": self.using_gateway(),
+                "ownerConfigured": bool(self.owner_id)}
+
+    def apply_configure(self, patch):
+        """校验补丁；改了密钥就同步落盘到凭据文件（0600，保留文件里原有的别的键），密钥绝不写进 config.json。
+        enabled 或密钥变了要重启服务才生效，restart_required 为真。"""
+        cfg, secrets, _ = super().apply_configure(patch)
+        extra = [k for k in cfg if k not in self.FEISHU_SAFE_KEYS]
+        if extra: raise ValueError("unsupported feishu config key: " + ", ".join(sorted(extra)))
+        if secrets: self._write_credentials(cfg, secrets)
+        return cfg, secrets, bool(secrets) or "enabled" in cfg
+
+    def _credentials_path(self, cfg):
+        """这次要写的凭据文件（实例内相对路径）：补丁点名的 > 第一个应用的 > 网关缺省。"""
+        rel = str(cfg.get("credentials") or cfg.get("credentials_file") or "")
+        if not rel:
+            apps = self.cfg.get("apps")
+            first = apps[0] if isinstance(apps, list) and apps else (apps if isinstance(apps, dict) else {})
+            rel = str((first or {}).get("credentials") or (first or {}).get("credentials_file") or "")
+        return rel or os.path.join("state", "feishu-credentials.json")
+
+    def _write_credentials(self, cfg, secrets):
+        """合并写凭据文件：老文件里的 app_id、domain 和别的字段留下，只改补丁点名的密钥；写权限 0600。"""
+        raw_root = str(getattr(self.host, "ROOT", "") or "")
+        if not raw_root or not os.path.isdir(raw_root): raise ValueError("instance root is not available")
+        root = os.path.realpath(raw_root)
+        path = os.path.join(root, self._credentials_path(cfg))
+        real = os.path.realpath(path)
+        if real != root and not real.startswith(root + os.sep): raise ValueError("credentials path escapes the instance")
+        fsio = getattr(getattr(self.host, "tasks", None), "fsio", None)
+        if fsio is None: raise ValueError("state writer is not available")
+        body = {}
+        if os.path.isfile(real):
+            body = json.loads(fsio.read(real))
+            if not isinstance(body, dict): raise ValueError("credentials file is not an object")
+        body.update({k: v for k, v in secrets.items()
+                     if v is not None and str(k).lower() not in CONFIG_PATH_KEYS})
+        for k in ("app_id", "domain"):
+            if cfg.get(k): body[k] = cfg[k]
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fsio.write(path, json.dumps(body, ensure_ascii=False, indent=1), mode=0o600)
 
     def loops(self):
         if not getattr(self.host, "FEISHU_ON", False): return []
