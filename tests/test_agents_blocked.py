@@ -66,6 +66,9 @@ class BlockedHarnessTest(unittest.TestCase):
         with open(os.path.join(self.home, ".claude", "settings.json"), "w", encoding="utf-8") as f:
             json.dump({"model": "claude-sonnet-4-6", "effort": "high"}, f)
         self.ag = load(APP / "agents.py")
+        # 清单缓存写进临时目录：测试机若装了没禁用的 CLI，探测会写缓存，绝不能落到仓库 app/state/agents-models.json
+        self.addCleanup(setattr, self.ag, "_cat_path", self.ag._cat_path)
+        self.ag._cat_path = lambda: os.path.join(self.tmp, "agents-models.json")
 
     def env(self, **kw):
         """换一个 HOME 和（可选的）YCP_BLOCKED_HARNESSES。"""
@@ -77,6 +80,13 @@ class BlockedHarnessTest(unittest.TestCase):
         """禁用时不许碰 ~/.<cli> 下的文件。"""
         bad = [p for p in spies.opened if os.sep + ".claude" + os.sep in p]
         self.assertEqual([], bad, "禁用时读了 CLI 的配置目录")
+
+    def load_au(self):
+        """agent_updates.py 照服务进程的装配接上本测试的 agents 门面（app/bridge.py 把 tasks.agents 放进 adapters）：
+        不然它自己另加载一份 agents.py，_cat_path 的打桩管不到，测试机装了没禁用的 CLI 时探测会把缓存写进仓库 app/state。"""
+        au = load(APP / "agent_updates.py")
+        au.adapters = self.ag
+        return au
 
     # ---------- A1 ----------
     def test_env_and_config_short_circuit_zero_spawn_and_zero_home_read(self):
@@ -122,7 +132,7 @@ class BlockedHarnessTest(unittest.TestCase):
         ag = self.ag
         inst = os.path.join(self.tmp, "inst"); os.makedirs(inst)
         path = os.path.join(inst, "config.json")
-        au, dec = load(APP / "agent_updates.py"), load(APP / "decide.py")
+        au, dec = self.load_au(), load(APP / "decide.py")
         dec.agents = ag   # 服务进程里由 bridge 放进 decide；这里照真实装配放进去
         normal_keys = set(ag.profile({}, "pi", probe=False, bootstrap=False))   # 正常分支的键集合
         shapes = [("agents", {"agents": {"blocked": ["claude"]}}),
@@ -131,7 +141,10 @@ class BlockedHarnessTest(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as f: json.dump(cfg, f)
             with self.env(FCB_CONFIG=path), Spies() as spies:
                 os.environ.pop("YCP_BLOCKED_HARNESSES", None)
+                # 先立基线：下面这些入口对 claude 必须零子进程、零读 ~/.claude
                 self.assertIn("claude", ag.blocked_harnesses(), f"{where}：实例配置里的禁用名要认")
+                self.assertEqual([], spies.spawns, f"{where}：查禁用名前后零子进程")
+                self.no_home_read(spies)
                 rc, out, tail, truncated, no_start = ag._cli_meta(["claude", "--version"])
                 self.assertEqual(("policy_blocked", ""), no_start, f"{where}：查版本不该起子进程")
                 self.assertEqual((1, "", False), (rc, out, truncated))
@@ -147,7 +160,11 @@ class BlockedHarnessTest(unittest.TestCase):
                 self.assertFalse(info["usable"] or info["installed"] or info["ready"] or info["discovered"])
                 self.assertEqual(([], "", "", False, False, ""), (info["models"], info["model"], info["paused"], info["config_error"], info["disabled"], info["program"]))
                 self.assertEqual(ag._blocked_entry(), info["catalog"])
+                self.assertEqual([], spies.spawns, f"{where}：走到 au.configured 之前零子进程")
+                self.no_home_read(spies)
                 self.assertEqual("", au.installed("claude", {}), f"{where}：单家 conf 也要拦住查版本")
+                # au.configured 会对没禁用的家做发现（装了 agy/devin 的测试机会起它们的只读命令），所以不要求这里零子进程；
+                # 但被禁的 claude 一条子进程都不许有，也不许读 ~/.claude。
                 self.assertNotIn("claude", au.configured({}), f"{where}：禁用的不进可更新清单")
                 with self.assertRaises(dec.KeyMissing) as cm:
                     dec.haiku("ambient", {"text": "hi"}, {}, {"enabled": True, "backend": "haiku"})
@@ -155,7 +172,8 @@ class BlockedHarnessTest(unittest.TestCase):
                 for n in ("agy", "devin", "pi", "zcode"):
                     self.assertFalse(ag.is_blocked_harness(n), f"{where}：只禁 claude 时 {n} 不许被拦")
                     self.assertNotEqual("blocked", ag.profile(None, n, probe=False, bootstrap=False)["status"])
-                self.assertEqual([], spies.spawns, f"{where}：零子进程")
+                self.assertEqual([], [s for s in spies.spawns if s and "claude" in os.path.basename(str(s[0]))],
+                                 f"{where}：被禁的 claude 不许起子进程")
                 self.no_home_read(spies)
         # 没设 FCB_CONFIG 时读 agents.py 同目录的 config.json（实例根）
         with open(path, "w", encoding="utf-8") as f: json.dump({"agents": {"blocked": ["claude"]}}, f)
@@ -195,7 +213,7 @@ class BlockedHarnessTest(unittest.TestCase):
             self.assertTrue(up.blocked_tool("claude"))
             self.assertEqual("", up.current("claude"), "禁用的查版本直接当没装，不跑 --version")
             self.assertFalse(up.blocked_tool("gh"))
-            au = load(APP / "agent_updates.py")
+            au = self.load_au()
             self.assertNotIn("claude", au.configured({}), "禁用的不进可更新清单")
             self.assertEqual("", au.installed("claude", {}))
             ok, why, pause = au.probe("claude", {}, {})
@@ -238,7 +256,7 @@ class BlockedHarnessTest(unittest.TestCase):
                 self.assertEqual("9.9.9", up.current("claude"), "没禁用的照旧查得到版本")
             finally:
                 os.environ["PATH"] = old
-            self.assertIn("claude", load(APP / "agent_updates.py").configured({}), "没禁用的照旧在可更新清单里")
+            self.assertIn("claude", self.load_au().configured({}), "没禁用的照旧在可更新清单里")
         with self.env(YCP_BLOCKED_HARNESSES="claude"), Spies() as spies:
             for n in ("agy", "devin", "pi", "zcode"):
                 self.assertFalse(ag.is_blocked_harness(n), f"只禁 claude 时 {n} 不许被拦")
