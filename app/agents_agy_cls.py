@@ -75,11 +75,28 @@ def _agy_has_dotdot(p):
 def _agy_gemini_root(env):
     return os.path.realpath(os.path.join(env.get("HOME") or os.path.expanduser("~"), ".gemini"))
 
-def _agy_gemini_readable(fp, sid, gemini, raw_path):
-    """~/.gemini 下允许 agy 只读的位置：当前会话自己的溢出输出、GEMINI.md、skills、antigravity-cli/skills、antigravity-cli/builtin。
+def _agy_gemini_readable(fp, sid, gemini, raw_path, env=None):
+    """~/.gemini 下允许 agy 只读的位置：当前会话自己的溢出输出、GEMINI.md、skills、antigravity-cli/skills、antigravity-cli/builtin；
+    主人私聊主控另放行只读会话记录（transcript.jsonl / transcript_full.jsonl 及其遍历目录，判法只有 wfpath.owner_transcript_readable 一份）。
     路径已取真实路径；原样路径含 .. 一律不算白名单，软链逃出白名单根目录也不在根目录下。"""
     if ag._agy_own_spill(fp, sid, gemini): return True
     if ag._agy_has_dotdot(raw_path): return False
+    env = os.environ if env is None else env
+    cfg = None
+    path = env.get("FCB_CONFIG")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except Exception:
+            pass
+    home = os.path.realpath(env.get("HOME") or os.path.expanduser("~"))
+    if (isinstance(cfg, dict) and cfg.get("owner_read_transcripts") is True
+            and env.get("FCB_OWNER") == "1" and env.get("FCB_PRIVATE") == "1" and not env.get("FCB_SCOPE")
+            and not env.get("FCB_SCHEDULE") and not env.get("FCB_TASK_ID")):
+        w = ag._wfpath()
+        fn = getattr(w, "owner_transcript_readable", None) if w is not None else None
+        if fn is not None and fn(fp, home): return True
     if fp == os.path.join(gemini, "GEMINI.md"): return True
     for d in ("skills", os.path.join("antigravity-cli", "skills"), os.path.join("antigravity-cli", "builtin")):
         if ag._under(fp, os.path.join(gemini, d)): return True
@@ -133,11 +150,11 @@ def _agy_decide(name, args, cwd, model, sid, env):
         if not isinstance(cl.get("file_path"), str) or not cl.get("file_path"): return out(no(T('认不出要读写的路径，按拦下处理')))
         fp = ag._agy_expand(cwd, cl["file_path"], env); lex = ag._agy_expand(cwd, cl["file_path"], env, real=False)
         if tool != "Read" and any(p in ag.AGY_DOTDIRS for p in fp.split(os.sep)): return out(no(ag.tr("agents.agy_config_dir")))
-        if (ag._under(fp, g) or ag._under(lex, g)) and not (tool == "Read" and ag._agy_gemini_readable(fp, sid, g, cl["file_path"])):
+        if (ag._under(fp, g) or ag._under(lex, g)) and not (tool == "Read" and ag._agy_gemini_readable(fp, sid, g, cl["file_path"], env)):
             return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
     if tool in ("Grep", "Glob", "LS"):
         for fp, raw, lex in ag._agy_search_paths(tool, cl, cwd, env):
-            if (ag._under(fp, g) or ag._under(lex, g)) and not ag._agy_gemini_readable(fp, sid, g, raw):
+            if (ag._under(fp, g) or ag._under(lex, g)) and not ag._agy_gemini_readable(fp, sid, g, raw, env):
                 return out(no(T('agy 自己的目录（含登录凭据）不能碰')))
     bash_cwd = os.path.realpath(cwd)
     if tool == "Bash":

@@ -68,8 +68,9 @@ def never(tk, p):
     if _under(p, os.path.realpath(tk.ROOT)): return tk.tr("grant.never_reason.instance")
     if any(_under(p, d) for d in NEVER_SYS): return tk.tr("grant.never_reason.system")
     cl = os.path.join(home, ".claude")
+    transcript_ok = wfpath.owner_transcript_readable(p, home)
     claude_ok = any(_under(p, os.path.join(cl, d)) for d in CLAUDE_OK) or wfpath.claude_readable(p, home)
-    if wfpath.cred_hit(p, home) and not claude_ok: return tk.tr("grant.never_reason.credentials")   # 清单按大小写不敏感比（wfpath.cred_hit）；projects 是会话记录例外
+    if wfpath.cred_hit(p, home) and not claude_ok and not transcript_ok: return tk.tr("grant.never_reason.credentials")   # 清单按大小写不敏感比（wfpath.cred_hit）；projects 是会话记录例外
     if _under(p, cl) and not claude_ok: return tk.tr("grant.never_reason.claude")
     creds = list(tk.CFG.get("credential_paths") or []) + [getattr(tk, "CODEUP_TOKEN", "")]
     if any(c and _under(p, os.path.realpath(os.path.expanduser(c))) for c in creds): return tk.tr("grant.never_reason.codeup")

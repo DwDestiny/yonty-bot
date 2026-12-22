@@ -11,7 +11,7 @@ import fnmatch, functools, importlib.util, json, os, re, shlex, sys, time, unico
 __all__ = (
     '_cred_home_names', '_claude_readable_names', '_gemini_readable_names', '_gemini_readable_roots',
     '_gemini_readable_path', '_own_agy_spill', '_OWN_CLAUDE_PROJECTS', '_own_claude_project',
-    '_own_claude_output', '_own_claude_session_dir', 'in_cred_dir', 'CRED_READERS',
+    '_own_claude_output', '_own_claude_session_dir', '_owner_dm', '_owner_transcript_enabled', '_owner_transcript_readable', 'in_cred_dir', 'CRED_READERS',
     'CRED_CODE_FLAGS', 'CRED_DEST_LAST', 'CRED_SEARCH', 'CRED_SCRIPT',
     'CRED_TAKES', '_cred_rx', '_cred_path_word', '_proc_sub_as_cmdsub',
     '_cred_segments', '_CLAUDE_PRIVATE', '_climbs_to_credentials', 'shell_reads_credentials',
@@ -88,12 +88,85 @@ def _own_claude_session_dir(p, home):
     q = os.path.normpath(str(p or "")).casefold()
     return q in (root, root + os.sep + "subagents", root + os.sep + "tool-results")
 
+def _owner_transcript_enabled(env=None):
+    """主人私聊主控只读会话记录的显式开关：默认失败关闭，只有实例 config.json 里 owner_read_transcripts 严格为 True（布尔）才放行。"""
+    env = os.environ if env is None else env
+    if not _owner_dm(env):
+        return False
+    cfg = sg.config()
+    if not isinstance(cfg, dict):
+        path = env.get("FCB_CONFIG")
+        if path:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    cfg = json.load(f)
+            except Exception:
+                return False
+    if not isinstance(cfg, dict):
+        return False
+    return cfg.get("owner_read_transcripts") is True
+
+
+def _owner_dm(env=None):
+    """这次工具调用是不是主人私聊主控的那一轮：FCB_OWNER=1、FCB_PRIVATE=1，且没有范围、定时或后台任务标记。"""
+    env = os.environ if env is None else env
+    return (env.get("FCB_OWNER") == "1" and env.get("FCB_PRIVATE") == "1" and not env.get("FCB_SCOPE")
+            and not env.get("FCB_SCHEDULE") and not env.get("FCB_TASK_ID"))
+
+def _owner_transcript_readable(p, home):
+    """主人私聊主控只读会话记录的唯一判法：优先走 wfpath.owner_transcript_readable；
+    钩子沙箱里 wfpath 读不到时按同一份形状在本地判（只许多拦，目标是 transcript(_full).jsonl 和那几层目录）。"""
+    w = sg._wfpath()
+    fn = getattr(w, "owner_transcript_readable", None) if w is not None else None
+    d = (getattr(sg, "ti", None), getattr(sg, "data", None))
+    for blob in d:
+        if not isinstance(blob, dict): continue
+        for name in ("file_path", "path", "notebook_path", "yb_raw_path"):
+            v = blob.get(name)
+            if isinstance(v, str) and any(x == ".." for x in re.split(r"[/\\]", v)): return False
+    if fn is not None: return bool(fn(p, home))
+    raw = str(p or "")
+    if not raw or "\0" in raw or any(x == ".." for x in re.split(r"[/\\]", raw)): return False
+    home = sg._real(home or os.path.expanduser("~"))
+    if raw == "~": raw = home
+    elif raw.startswith("~/"): raw = os.path.join(home, raw[2:])
+    real = os.path.normpath(sg._real(raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw)))
+    q = real.casefold()
+    bad = ("antigravity-oauth-token", ".credentials.json", "settings.json", "settings.local.json", "history.jsonl",
+           "daemon", "conversations", "steps", ".user_uploaded", ".ssh")
+    if any(x.casefold() in bad for x in q.split(os.sep)): return False
+    isdir, exists = os.path.isdir(real), os.path.exists(real)
+    seg = lambda x: bool(x) and x not in (".", "..") and "\0" not in x
+    dir_ok = lambda: isdir or not exists
+    for b in sg._home_forms(home, ".gemini"):
+        r = os.path.join(b, "antigravity-cli", "brain")
+        if q == r: return dir_ok()
+        if not q.startswith(r + os.sep): continue
+        a = q[len(r) + 1:].split(os.sep)
+        if not seg(a[0]): continue
+        if len(a) == 1: return dir_ok()
+        if a[1:] in ([".system_generated"], [".system_generated", "logs"]): return dir_ok()
+        if (len(a) == 4 and a[1] == ".system_generated" and a[2] == "logs"
+                and a[3] in ("transcript.jsonl", "transcript_full.jsonl")): return not isdir
+    for b in sg._home_forms(home, ".claude"):
+        r = os.path.join(b, "projects")
+        if q == r: return dir_ok()
+        if not q.startswith(r + os.sep): continue
+        a = q[len(r) + 1:].split(os.sep)
+        if not seg(a[0]) or not all(seg(x) for x in a[1:]): continue
+        if len(a) == 1: return dir_ok()
+        if len(a) == 2: return (a[1].endswith(".jsonl") and not isdir) or dir_ok()
+        if len(a) == 3 and a[2] == "subagents": return dir_ok()
+        if len(a) == 4 and a[2] == "subagents" and a[3].endswith(".jsonl"): return not isdir
+    return False
+
 def in_cred_dir(p, home=None, read=False):
     """路径是不是落在 home 下的凭据目录/文件里。整段路径大小写不敏感（家目录在不分大小写的文件系统上时 ~/.SSH 就是 ~/.ssh）；
     名字后面必须是结尾或分隔符（.claude.json 是单独一个清单项，不靠 ~/.claude 盖住）。read=True 是只读：~/.claude 下的技能这类说明、
     这次会话所在工作目录自己的后台子任务输出/工具结果不算。p 要先 realpath。"""
     home = home or sg._cred_home()
     q = os.path.normpath(str(p or "")).casefold()
+    if read and sg._owner_transcript_enabled() and sg._owner_transcript_readable(p, home): return False
     readable, protected, external = sg._cred_prefixes(home)
     hq = os.path.normpath(home).casefold().rstrip(os.sep) + os.sep
     if read and any(q == d or q.startswith(d + os.sep) for d in readable): return False
@@ -125,10 +198,14 @@ CRED_TAKES = {"-e": "code", "--regexp": "code", "--expression": "code", "-f": "p
 def _cred_rx(home, names):
     """命令文字里凭据路径的写法：~/名字、~别的用户/名字、$HOME/名字、${HOME}/名字、家目录的绝对路径/名字。文字先 casefold 再搜，
     名字后面是结尾或分隔符。"""
-    # ~/.claude、~/.gemini 下给智能体读的说明不算；后面带 .. 的照样算（会绕回登录态）
-    docs = r"(?!(?<=\.claude)/(?:" + "|".join(re.escape(n.casefold()) for n in sg._claude_readable_names()) + r")(?![\w.-])(?![^\s'\"]*\.\.))"
+    # ~/.claude、~/.gemini 下给智能体读的说明不算；后面带 .. 的照样算（会绕回登录态）。主人私聊主控另放行
+    # 只读会话记录（transcript(_full).jsonl 及遍历目录）和 ~/.claude/projects；任何 .. 仍然算凭据。
+    dm = sg._owner_transcript_enabled()
+    blog = r"|(?<=\.gemini)/antigravity-cli/brain(?![^\s'\"]*\.\.)(?:/[^\s'\"/]+/\.system_generated/logs/transcript(?:_full)?\.jsonl(?![\w./-]))?(?=$|/(?=$|[\s'\";|&<>(){}])|[\s'\";|&<>(){}])" if dm else ""
+    claude_alt = (r"(?:" + "|".join(re.escape(n.casefold()) for n in sg._claude_readable_names()) + (r"|projects(?![-\w.])(?![^\s'\"]*\.\.)(?![^\s'\"]*(?:\.credentials\.json|settings(?:\.local)?\.json|history\.jsonl|antigravity-oauth-token|daemon|conversations|\.user_uploaded)(?![\w.-]))(?![^\s'\"]*/steps(?:/|(?=[\s'\";|&<>(){}])))" if dm else "") + r")")
+    docs = r"(?!(?<=\.claude)/" + claude_alt + r"(?![\w.-])(?![^\s'\"]*\.\.))"
     gm = "|".join(re.escape(n.casefold()) for n in sg._gemini_readable_names() if n != "GEMINI.md")
-    docs += r"(?!(?<=\.gemini)/(?:(?:" + gm + r")(?![\w.-])|gemini\.md(?![\w./-]))(?![^\s'\"]*\.\.))"
+    docs += r"(?!(?<=\.gemini)/(?:(?:" + gm + r")(?![\w.-])|gemini\.md(?![\w./-]))(?![^\s'\"]*\.\.)" + blog + r")"
     tok = r"(?:~[\w.-]*|\$HOME|\$\{HOME\}|" + re.escape(home.casefold()) + r")/(?:" + "|".join(re.escape(n.casefold()) for n in names) + r")(?![\w.-])" + docs
     return re.compile(r"(?<![\w.~/\\-])" + tok)
 
