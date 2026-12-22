@@ -1106,6 +1106,10 @@ def _run(tid):
             tk.event(tid, "failed", tk.tr("tasks.no_default_agent", why=ch.get("error") or ""))
             return
     ag0 = tk.agent_of(t)
+    if agents.is_blocked_harness(ag0.name, tk._me()):   # 本机策略禁用：不拼命令、不起 CLI，直接按拒绝原因失败关闭
+        tk.update(tid, status="failed")
+        tk.event(tid, "failed", T('结论：BLOCKED（') + tk.tr("agents.policy_blocked", name=ag0.name) + "）")
+        return
     if ag0.name != "claude":
         rmodel = agents.resolve_launch_model(tk._me(), ag0.name, t.get("model") or "", t.get("effort") or "", bool(t.get("agent_model_owner")))
         if not rmodel["ok"]:

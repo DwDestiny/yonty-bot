@@ -110,6 +110,10 @@ def profile(src, name, refresh=False, probe=True, probe_configured=False, wait_p
     if not cls: return {"name": name, "usable": False, "status": "unknown", "why": ag.tr("agents.unknown", name=name), "models": [], "conf": {}}
     assumed = str(assume_model or "").strip()
     raw = ag._confmap(src).get(name)
+    if ag.is_blocked_harness(name, src, raw if isinstance(raw, dict) else None):   # 本机策略禁用：连程序路径都不找，不碰 ~/.<cli>
+        return {"name": name, "label": getattr(cls, "label", name), "cls": cls, "conf": dict(raw) if isinstance(raw, dict) else {}, "raw": raw, "configured": isinstance(raw, dict),
+                "discovered": False, "program": "", "installed": False, "ready": False, "usable": False, "status": "blocked", "blockReason": "policy_blocked", "models": [], "catalog": ag._blocked_entry(),
+                "why": ag.tr("agents.policy_blocked", name=name)}
     config_error = raw is not None and raw is not False and not isinstance(raw, dict)
     configured, disabled = isinstance(raw, dict), raw is False
     base = dict(raw) if configured else {}

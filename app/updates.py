@@ -128,8 +128,30 @@ def builds_of(src, rev="HEAD"):
     return m.builds_of(src, rev)
 
 # ---------- 查 ----------
+_AG = []   # 同目录 agents.py 门面加载过一次就放着（按真实文件身份在进程里只加载一次）
+
+def agents_mod():
+    """同目录的 agents.py 门面：只用来问“这台机器禁用了这个 CLI 吗”（唯一真源在 agents_discover，这里不另写一套）。
+    current() 每次查工具都会经过这里，所以按路径加载一次、放进 _AG 复用。"""
+    if not _AG:
+        p = os.path.join(ROOT, "agents.py"); st = os.stat(p)
+        key = "yb_updates_agents:{}:{}:{}:{}:{}".format(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, os.path.dirname(os.path.realpath(p)))
+        m = sys.modules.get(key)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(key, p)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.modules[key] = m
+        _AG.append(m)
+    return _AG[0]
+
+def blocked_tool(tool):
+    """这台机器的策略禁用了这个工具吗（YCP_BLOCKED_HARNESSES 或 config.json 的 agents.blocked / tasks.agents.blocked）。禁用的一律当没装：不起 --version。"""
+    t = TOOLS.get(tool) or {}
+    cfg = inst_cfg() if os.path.isfile(os.path.join(ROOT, "config.json")) else None
+    return bool(agents_mod().is_blocked_harness(t.get("bin") or tool, cfg))
+
 def current(tool):
     t = TOOLS[tool]
+    if blocked_tool(tool): return ""   # 本机策略禁用：不跑它的 --version，也读不到版本（跟没装同一个结果）
     if t.get("dep"):
         try:
             with open(os.path.join(ROOT, "node_modules", t["dep"], "package.json")) as f: return ver(json.load(f).get("version"))

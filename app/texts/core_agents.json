@@ -79,6 +79,14 @@
     "zh": "发 {command} 定一个；可选：{choices}",
     "en": "run {command} to choose one; options: {choices}"
   },
+  "agents.policy_blocked": {
+    "zh": "被本机策略禁用（YCP_BLOCKED_HARNESSES 或 config.json 的 agents.blocked 列了 {name}）",
+    "en": "blocked by local policy (YCP_BLOCKED_HARNESSES or agents.blocked in config.json lists {name})"
+  },
+  "agents.cannot_start.policy_blocked": {
+    "zh": "本机策略禁用了它",
+    "en": "local policy blocks it"
+  },
   "agents.disabled": {
     "zh": "主人关掉了（config.json 的 tasks.agents.{name} 是 false）",
     "en": "disabled by the owner (config.json tasks.agents.{name} is false)"

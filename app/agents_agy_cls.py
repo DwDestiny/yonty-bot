@@ -454,6 +454,8 @@ def agy_stream(self, tk, t):
 
 def agy_usage(self, tk):
     """agy usage 的输出：分组、窗口、剩余百分比、刷新时间，制表符分隔。刷新时间是 1970 的表示这组模型没在用。"""
+    if ag.is_blocked_harness(self.name, tk, self.conf):   # 本机策略禁用：不跑 agy usage
+        return ag._usage(self, note=ag.tr("agents.policy_blocked", getattr(tk, "LANG", "zh"), name=self.name))
     try: r = subprocess.run([self.bin(), "usage"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         ag.log.exception("agy usage probe failed")
