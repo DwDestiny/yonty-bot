@@ -392,6 +392,8 @@ def _mod(name):
 devices, sch, acts, team = _mod("devices"), _mod("scheduler"), _mod("actions"), _mod("team")
 wh = _mod("webhook")
 upg = _mod("upgrade")
+proto = _mod("proto")   # 常驻协议服务端（state/proto.sock）：只在 main/run_standalone_proto 里起，模块顶层绝不自启
+PROTO = None   # 起着的 ProtoServer；没起或起不来是 None
 
 WH = wh.conf(CFG, ROOT)
 WH_SRV = None   # 4.2：外部事件的监听；服务管的来源加上以后当场起（hook_reload）
@@ -521,15 +523,52 @@ UPD_FILES_KEY = None   # 上一拍看到的更新状态文件键：外部把到�
 UPD_FILES_MEMO = {}   # 更新状态文件刚写过时的内容指纹：跨过两秒新鲜窗口后键保持稳定，不白补一拍
 
 
+def request_stop():
+    """要服务停下来（信号处理器、stdio 会话断开后）：只置停止位，收尾仍在 main 的最后一步。"""
+    STOPPING.set()
+
+
+def proto_start():
+    """起常驻协议服务：起不来（目录不安全、已有服务在听）只记日志，不打断服务启动。"""
+    try: return proto.proto_start(_Owner(globals()))
+    except Exception:
+        log.exception("proto service not started"); return None
+
+
+def proto_stop():
+    """停常驻协议服务并删掉自己的套接字；没起过时什么都不做。"""
+    try: proto.proto_stop(_Owner(globals()))
+    except Exception: log.exception("proto service not stopped")
+
+
+def standalone_channels():
+    """没有真 IM 又没开假 IM 的实例：把内存里的 app 渠道打开并重绑渠道表，纯 app 实例照样能对话、能审批。"""
+    if FAKE_ON: return
+    chans = CFG.setdefault("channels", {}) if isinstance(CFG, dict) else {}
+    if bool((chans.get("feishu") or {}).get("enabled", True)) or bool((chans.get("wecom") or {}).get("enabled")): return
+    entry = chans.setdefault("app", {})
+    entry["enabled"] = True; entry.setdefault("owner_id", "app_owner")
+    globals()["CHANNELS"]["app"] = dict(entry)
+    if channels is not None: channels.bind(_Owner(globals()), CFG)
+
+
+def run_standalone_proto(in_fd, out_fd):
+    """scripts/proto_proxy.py --standalone 的入口：就地起服务、把 stdio 挂上去；会话断开后停服，正常退出返回 0。"""
+    standalone_channels()
+    if proto_start() is None: return 1
+    try: return proto.attach_stdio(_Owner(globals()), in_fd, out_fd)
+    finally: proto_stop()
+
+
 def main():
     """每个渠道一个线程，各自断线重连（由渠道声明、channels.start 统一起）；一个渠道挂了不影响另一个，也不打断正在跑的 Claude。"""
     if ident_connects(): sys.exit(tasks.tr("bridge.cli_already_running"))
     if FAKE_ON and CHANNELS_PROBLEM:
         log.error("%s", CHANNELS_PROBLEM)
         sys.exit(CHANNELS_PROBLEM)
-    stopping = threading.Event()
+    stopping = STOPPING; stopping.clear()
     def stop(*_):
-        stopping.set(); STOPPING.set()
+        request_stop()
         keep_close_all()   # 主控私聊的常驻进程跟着服务收掉，不留孤儿
         for p in [feishu_proc, feishu_gw_proc, wecom_proc, ftask_proc]:   # SIGTERM，让子进程正常收尾；不要 kill -9
             if p and p.poll() is None: p.terminate()
@@ -556,6 +595,8 @@ def main():
     try: hook_reload()
     except OSError: log.exception("webhook listen failed")
     ident_start()
+    try: proto_start()   # 常驻协议服务：state/proto.sock 0600，起不来只记日志
+    except Exception: log.exception("proto service start failed")
     try: tasks.agents.probe_background(tasks._me())   # 启动后后台补模型清单；成员和任务路径只读缓存
     except Exception: log.exception("agent catalog probe not started")
     try:
@@ -584,6 +625,8 @@ def main():
     save(STARTED_FILE, {"version": META.get("version"), "at": time.time(), "pid": os.getpid()})   # 升级单元靠它判断新服务起来了
     while not stopping.wait(3600): pass
     log.info("bridge stopping")
+    try: proto_stop()
+    except Exception: log.exception("proto service stop failed")
     sys.exit(0)
 
 # ---------- 拆出去的模块（#86）：只放代码，经 br 现取本模块的全局名字；搬走的名字在这里绑回本模块，别处照旧用 bridge.名字 ----------
