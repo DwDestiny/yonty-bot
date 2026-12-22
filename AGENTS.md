@@ -15,7 +15,7 @@
 | [install.sh](install.sh) / [pyproject.toml](pyproject.toml) / [docker/](docker/) | 安装入口：一行安装脚本（Python ≥3.9）、可编辑包元数据、仓库外挂载容器部署；与既有 `scripts/setup.py` 并存 | 是 |
 | `app/` | 运行代码和实例模板。两个主模块 `bridge`（配置、状态和入口）和 `tasks`（任务的数据、状态机、存储和命令行）；拆出的 `bridge_*`、`tasks_*` 只放代码，全局名字经 `br.`/`tk.` 现取，原模块按 `__all__` 绑回，别处照旧用 `bridge.名字`、`tasks.名字`。子目录 `channels/`（渠道和假 IM）、`platforms/`（代码平台适配器、合并请求、评审、webhook 和云端克隆）、`docs-agent/`（给智能体读的说明）、`hooks/`（护栏钩子）、`roles/`、`rules/`、`workflows/`（内置工作流“版本负责人”，可换成用户 skill，见 [docs/workflow.md](docs/workflow.md)）；`en/` 放英文版，缺了退回中文原件。模块清单见 [app/AGENTS.md](app/AGENTS.md)（L2）；分层见 [docs/architecture.md](docs/architecture.md) 第 1 节 | 是 |
 | `UPGRADE.json` | 发布说明：低于哪版升级要等任务跑完、哪些版本有人工步骤 | 是 |
-| `scripts/` | 统一命令行入口 [scripts/cli.py](scripts/cli.py)（`yonty-bot`）、30 秒零配置演示 [scripts/demo.py](scripts/demo.py)、安装向导、实例生成/升级、软链清单、换入回滚、事件形状导出、护栏重放、查 ID、设备命令入口（拒绝运行 claude） | 是 |
+| `scripts/` | 统一命令行入口 [scripts/cli.py](scripts/cli.py)（`yonty-bot`）、30 秒零配置演示 [scripts/demo.py](scripts/demo.py)、`yonty-bot proto` 双模代理 [scripts/proto_proxy.py](scripts/proto_proxy.py) 与参考客户端 [scripts/proto_client_example.py](scripts/proto_client_example.py)、安装向导、实例生成/升级、软链清单、换入回滚、事件形状导出、护栏重放、查 ID、设备命令入口（拒绝运行 claude） | 是 |
 | `scripts/ci/` | CI 分法和 Linux 容器矩阵，见 [docs/ci.md](docs/ci.md)；每次触发跑全量 | 是 |
 | `docs/` | 文档，入口见 [docs/README.md](docs/README.md)（上手、场景、原理、参考、排障）；定时任务见 `schedules.md`；`archive/` 放已实现方案和 1.x–4.x 更新日志归档，`en/` 放英文用户与核心文档。成员见 [docs/AGENTS.md](docs/AGENTS.md) | 是 |
 | `docs/assets/` | 图片和生成记录；单个 ≤5 MB，合计 ≤15 MB，更大走 Release 附件。见 [docs/assets/README.md](docs/assets/README.md) | 是 |

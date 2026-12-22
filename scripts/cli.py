@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""yonty-bot 统一命令行入口：分发 version、demo、setup、doctor、help。
+"""yonty-bot 统一命令行入口：分发 version、demo、setup、doctor、proto、help。
 
-Input:  命令行参数、仓库 VERSION 文件、本机 PATH 里的 python3/git/node 与编程智能体 CLI
-Output: 版本号、帮助、中英体检结论；demo/setup 转发 scripts/ 下脚本的输出和退出码
+Input:  命令行参数、仓库 VERSION 文件、本机 PATH 里的 python3/git/node、编程智能体 CLI 与
+        环境变量 YCP_BLOCKED_HARNESSES（策略禁用的 CLI 名单，逗号分隔）
+Output: 版本号、帮助、中英体检结论；demo/setup/proto 转发 scripts/ 下脚本的输出和退出码
 Pos:    pyproject.toml 的 console script `yonty-bot = scripts.cli:main`；scripts/ 下的统一入口，
         只做分发和只读体检，不导入实例运行态、不写配置、不打印路径或凭据
 """
@@ -50,6 +51,7 @@ Commands:
   demo [args...]       Run the 30-second interactive demo (scripts/demo.py)
   setup [args...]      Run the interactive setup wizard (scripts/setup.py)
   doctor [--lang en|zh] Check Python, git, Node.js and coding-agent CLIs
+  proto [options]      Attach stdio to an instance protocol socket (scripts/proto_proxy.py)
   help [command]       Show this help
 
 Quickest start:
@@ -68,6 +70,7 @@ Quickest start:
   demo [参数...]       运行 30 秒交互演示（scripts/demo.py）
   setup [参数...]      运行交互上手向导（scripts/setup.py）
   doctor [--lang en|zh] 检查本机 Python、git、Node.js 和编程智能体 CLI
+  proto [参数...]      把 stdio 接到实例的协议服务（scripts/proto_proxy.py）
   help [子命令]        显示本帮助
 
 最快上手：
@@ -103,6 +106,7 @@ Print "yonty-bot <VERSION>".
 Usage: yonty-bot doctor [--lang en|zh] [-h|--help]
 
 Checks Python, git, Node.js and the coding-agent CLIs (claude, agy, devin, pi, zcode).
+CLIs listed in YCP_BLOCKED_HARNESSES show as blocked (policy) and are not probed.
 It only reads the environment; it does not change configuration or print credentials.
 """
         return """yonty-bot doctor - 检查本机环境
@@ -110,7 +114,30 @@ It only reads the environment; it does not change configuration or print credent
 用法：yonty-bot doctor [--lang en|zh] [-h|--help]
 
 检查本机 Python、git、Node.js 和编程智能体 CLI（claude、agy、devin、pi、zcode）。
+YCP_BLOCKED_HARNESSES 里列出的 CLI 显示为已禁用（策略），不去探测。
 只读体检，不改配置，不打印凭据。
+"""
+    if command == "proto":
+        if lang == "en":
+            return """yonty-bot proto - attach this terminal to an instance's protocol service
+
+Usage: yonty-bot proto [--instance <dir>] [--standalone] [-h|--help]
+
+  --instance <dir>  instance directory (default: YONTY_BOT_INSTANCE, then the cwd)
+  --standalone      with no live proto.sock, load the instance bridge.py and serve here
+
+stdout carries protocol bytes only; diagnostics go to stderr. A local EOF closes only
+this connection, never the service; a live state/ident.sock refuses --standalone.
+"""
+        return """yonty-bot proto - 把当前终端接到实例的协议服务
+
+用法：yonty-bot proto [--instance <目录>] [--standalone] [-h|--help]
+
+  --instance <目录>  实例目录（缺省取 YONTY_BOT_INSTANCE，再缺省取当前目录）
+  --standalone       没有活着的 proto.sock 时，在当前进程加载实例 bridge.py 起服务
+
+stdout 只走协议字节，诊断都在 stderr。本地 EOF 只断这一条连接，不会停掉服务；
+state/ident.sock 还活着时拒绝 --standalone（防双开）。
 """
     return _help(lang)
 
@@ -217,8 +244,12 @@ def _doctor(lang):
 
     out.append("")
     out.append("Coding-agent CLIs:" if not zh else "编程智能体 CLI：")
+    blocked = {x.strip().lower() for x in os.environ.get("YCP_BLOCKED_HARNESSES", "").split(",") if x.strip()}
     for name in AGENT_CLIS:
-        # 只查 PATH 里有没有，不替主人启动这些智能体 CLI（登录态和会话由主人自己管）。
+        # 策略禁用的不探测（连 PATH 都不看）；其余只查 PATH 里有没有，不替主人启动。
+        if name in blocked:
+            out.append(f"  {name}: blocked (policy)" if not zh else f"  {name}：已禁用（策略）")
+            continue
         if not _which(name):
             out.append(f"  {name}: missing" if not zh else f"  {name}：未安装")
             continue
@@ -235,7 +266,7 @@ def _doctor(lang):
     return "\n".join(out)
 
 
-def _forward(script_name, args, label):
+def _forward(script_name, args, label, keep_cwd=False):
     script = _script(script_name)
     if not script.is_file():
         print(f"{label}: scripts/{script_name} not found / 找不到 scripts/{script_name}", file=sys.stderr)
@@ -243,7 +274,8 @@ def _forward(script_name, args, label):
         print("先运行 `yonty-bot setup` 进入上手向导，或确认仓库是完整检出。", file=sys.stderr)
         return 1
     try:
-        result = subprocess.run([sys.executable, str(script), *args], cwd=str(ROOT))
+        cwd = {} if keep_cwd else {"cwd": str(ROOT)}
+        result = subprocess.run([sys.executable, str(script), *args], **cwd)
     except OSError as exc:
         print(f"{label}: could not start {script.name}: {exc}", file=sys.stderr)
         return 1
@@ -252,6 +284,16 @@ def _forward(script_name, args, label):
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "help" and len(args) > 1 and args[1] in ("version", "doctor", "proto"):
+        lang, help_rest, err = _lang_arg(args[2:])
+        if err:
+            print(f"yonty-bot help: {err}", file=sys.stderr)
+            return 2
+        if help_rest:
+            print(f"yonty-bot help: unexpected argument: {help_rest[0]}", file=sys.stderr)
+            return 2
+        print(_sub_help(args[1], lang), end="")
+        return 0
     if not args or args[0] in ("-h", "--help", "help"):
         lang, _rest, err = _lang_arg(args[1:] if args and args[0] not in ("-h", "--help") else args)
         if err:
@@ -288,6 +330,15 @@ def main(argv=None):
             return 2
         print(_doctor(lang))
         return 0
+    if command == "proto":
+        lang, proto_rest, err = _lang_arg(rest)
+        if err:
+            print(f"yonty-bot proto: {err}", file=sys.stderr)
+            return 2
+        if any(x in ("-h", "--help") for x in proto_rest):
+            print(_sub_help("proto", lang), end="")
+            return 0
+        return _forward("proto_proxy.py", proto_rest, "proto", keep_cwd=True)
 
     print(f"yonty-bot: unknown command: {command}", file=sys.stderr)
     print("Run `yonty-bot --help` for available commands.", file=sys.stderr)
