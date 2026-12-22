@@ -85,10 +85,10 @@ class ProtoServer:
         self._stopped = True
 
     # ---------- 出站收口：历史只经 handlers.append_history，事件只在这里组装 ----------
-    def _dedupe(self, turn_id, msg_seq):
-        """(turnId, msgSeq) 幂等；turnId 为空的（通知、汇报）不去重。返回 True 表示已经记过。"""
+    def _dedupe(self, role, turn_id, msg_seq):
+        """(role, turnId, msgSeq) 幂等；用户入站固定 msgSeq=0，助手出站从 1 起，两方互不撞号。turnId 为空的（通知、汇报）不去重。返回 True 表示已经记过。"""
         if not str(turn_id or ""): return False
-        key = (str(turn_id), int(msg_seq or 0))
+        key = (str(role or ""), str(turn_id), int(msg_seq or 0))
         with self._cond:
             if key in self._seen: return True
             self._seen[key] = True
@@ -115,9 +115,9 @@ class ProtoServer:
         except Exception: log.exception("proto history write failed")
 
     def record_outbound(self, channel, target, text, turn_id, msg_seq, external_ref=None, aborted=False, in_reply_to=""):
-        """一条已发出去的回复：按 (turnId, msgSeq) 去重，写一条历史，再发 bot.message.final。"""
+        """一条已发出去的回复：按 (assistant, turnId, msgSeq) 去重，写一条历史，再发 bot.message.final。"""
         text = str(text or "")
-        if self._dedupe(turn_id, msg_seq): return None
+        if self._dedupe("assistant", turn_id, msg_seq): return None
         mid = self._message_id(channel, turn_id, msg_seq)
         ext = self._ref_of_turn(turn_id, external_ref)
         self._write_history(target, "assistant", text, turn_id, msg_seq, mid, channel or "app", ext, bool(aborted))
@@ -129,9 +129,9 @@ class ProtoServer:
         self.hub.publish("bot.message.final", data)
         return mid
 
-    def record_inbound(self, target, text, turn_id="", msg_seq=1, message_id="", source_channel="app", external_ref=None, history=True):
-        """一条进来的用户消息：写历史（append_history 已经是唯一写盘路径，history=False 时由调用方先写过）并发 final。"""
-        if self._dedupe(turn_id, msg_seq): return None
+    def record_inbound(self, target, text, turn_id="", msg_seq=0, message_id="", source_channel="app", external_ref=None, history=True):
+        """一条进来的用户消息（固定 msgSeq=0）：写历史（append_history 已经是唯一写盘路径，history=False 时由调用方先写过）并发 final。"""
+        if self._dedupe("user", turn_id, msg_seq): return None
         self._remember_target(turn_id, target)
         mid = str(message_id or self._message_id(source_channel, turn_id, msg_seq))
         ext = self._ref_of_turn(turn_id, external_ref)
@@ -182,8 +182,8 @@ class ProtoServer:
         rec = rec if isinstance(rec, dict) else {}
         turn_id, seq = str(rec.get("turnId") or ""), int(rec.get("msgSeq") or 0)
         ext = self._ref_of_turn(turn_id, rec.get("externalRef"))
-        with self._cond:   # 这条历史已经写过，(turnId, msgSeq) 记下来：后来的 record_outbound 不再重复写
-            self._seen.setdefault((turn_id, seq), True)
+        with self._cond:   # 这条历史已经写过，(assistant, turnId, msgSeq) 记下来：后来的 record_outbound 不再重复写
+            self._seen.setdefault(("assistant", turn_id, seq), True)
             while len(self._seen) > 4000: self._seen.pop(next(iter(self._seen)))
         self._write_history(self._target_of(turn_id), "assistant", str(rec.get("text") or ""), turn_id, seq,
                             str(rec.get("messageId") or self._message_id("app", turn_id, seq)), "app", ext)
@@ -243,7 +243,7 @@ class ProtoServer:
         """业务请求入口：bot.chat.send 接住以后立刻记一条进来的用户消息（历史由 chat_send 自己写过，只发事件）。"""
         res = self.handlers.dispatch(method, params, cancel_event)
         if method == "bot.chat.send" and isinstance(res, dict) and res.get("turnId"):
-            self.record_inbound(res.get("routedTo") or "coordinator", (params or {}).get("text") or "", res["turnId"], 1,
+            self.record_inbound(res.get("routedTo") or "coordinator", (params or {}).get("text") or "", res["turnId"], 0,
                                 res["turnId"], "app", (params or {}).get("externalRef"), history=False)
         return res
 
@@ -316,7 +316,7 @@ class ProtoServer:
 
     def _accept_one(self):
         """等下一根连接：(连接, "") 表示拿到来客；超时是轮询阴性，给 (None, "timeout")；监听套接字关了就写日志给 (None, "closed")。"""
-        try: return self._srv.accept(), ""
+        try: return self._srv.accept()[0], ""
         except socket.timeout: return None, "timeout"
         except OSError as exc:
             log.info("proto accept loop stopped: %s", exc)
