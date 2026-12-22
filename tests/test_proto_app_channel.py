@@ -8,7 +8,9 @@ Pos:    tests/ 下按功能放的测试（#385）：登记表和认主在 Regist
 import json
 import os
 import stat
+import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 
@@ -20,11 +22,11 @@ APP_OWNER = 'app_owner_test'
 
 
 def app_only(cfg):
-    """只让 app 渠道起作用：scaffold 要求配置里至少有一个渠道开着（它还不认识 app），所以这里保留飞书那行，
-    测试把运行态 FEISHU_ON 关掉，等价于纯 app 冷启动。"""
+    """只让 app 渠道起作用：飞书、企微都关掉，纯 app 实例（scaffold 也认 channels.app 了，不需要留飞书那行）。"""
     cfg['channels'].setdefault(APP, {})
     cfg['channels'][APP].update({'enabled': True, 'owner_id': APP_OWNER})
     cfg['channels']['wecom']['enabled'] = False
+    cfg['channels']['feishu']['enabled'] = False
 
 
 def text_of(events, kind):
@@ -34,7 +36,7 @@ def text_of(events, kind):
 class ProtoAppChannelTest(unittest.TestCase):
     def inst(self, patch=app_only):
         e = A.Inst(self, cfg_patch=patch, lead=False)
-        e.b.FEISHU_ON = False   # 纯 app 实例：飞书配置还在（scaffold 要求），运行态没开
+        e.b.FEISHU_ON = False   # 纯 app 实例：飞书配置也关着，运行态的开关再显式关一次
         return e
 
     def test_registry_loops_owner_channel_and_actor_ids(self):
@@ -206,6 +208,77 @@ class ProtoAppChannelTest(unittest.TestCase):
         self.assertEqual(0o600, stat.S_IMODE(os.stat(path).st_mode))
         with self.assertRaises(ValueError):
             fe.apply_configure({'unknown_key': 1})
+
+    @staticmethod
+    def _scaffold(root, chans):
+        """按给定的 channels 段跑一遍 scaffold.py（不装 npm）：返回 (完成结果, 实例目录)。"""
+        home = os.path.join(root, 'home')
+        inst, work = os.path.join(home, 'bots', 'demo'), os.path.join(home, 'work')
+        os.makedirs(inst); os.makedirs(work)
+        cfg = json.loads((A.APP / 'config.example.json').read_text(encoding='utf-8'))
+        cfg.update(name='test-assistant', owner_name='owner', workdir=work)
+        cfg['channels'].update(chans)
+        with open(os.path.join(inst, 'config.json'), 'w', encoding='utf-8') as f: json.dump(cfg, f, ensure_ascii=False)
+        r = subprocess.run([sys.executable, str(A.ROOT / 'scripts' / 'scaffold.py'), inst, '--no-npm'],
+                           capture_output=True, text=True, env=dict(os.environ, HOME=home))
+        return r, inst
+
+    def test_disabled_app_owner_unbound_send_scaffold_and_channel_label(self):
+        """F4/F2/F3/F5：关着的 app 不认 app_owner、没绑发布器不假装送出、纯 app 实例能生成、app 有渠道标签不 KeyError。"""
+        e = self.inst()
+        reg = e.b.channels
+
+        # F4：channels.app 关着、或配置里根本没有这一段，都不贡献编号；开了才用 owner_id 或缺省 app_owner
+        off = json.loads(json.dumps(e.b.CFG))
+        off['channels'][APP]['enabled'] = False
+        off['channels'][APP].pop('owner_id', None)
+        self.assertEqual([], reg.app_owner_ids(e.inst, off, e.b.actor), '关着的 app 一个编号都不给')
+        self.assertEqual([], reg.extra_owner_ids(e.inst, off, e.b.actor), '关着的 app 不往主人编号里加东西')
+        self.assertNotIn('app_owner', e.b.actor.owner_ids_of(off, reg.extra_owner_ids(e.inst, off, e.b.actor)),
+                         'app 没开时不能把缺省 app_owner 当成主人')
+        gone = json.loads(json.dumps(off)); gone['channels'].pop(APP)
+        self.assertEqual([], reg.app_owner_ids(e.inst, gone, e.b.actor), '配置里没有 channels.app 也给空')
+        self.assertNotIn('app_owner', e.b.actor.owner_ids_of(gone, reg.extra_owner_ids(e.inst, gone, e.b.actor)))
+        on = json.loads(json.dumps(off)); on['channels'][APP] = {'enabled': True}
+        self.assertEqual(['app_owner'], reg.app_owner_ids(e.inst, on, e.b.actor), '开了、没配 owner_id 才用缺省')
+        self.assertIn('app_owner', reg.extra_owner_ids(e.inst, on, e.b.actor))
+        self.assertIn('app_owner', e.b.actor.owner_ids_of(on, reg.extra_owner_ids(e.inst, on, e.b.actor)))
+
+        # F2：没绑发布器（没有 proto 客户端在线）只进内存缓冲，返回 falsy，不报假消息号
+        c = reg.get(APP)
+        self.assertEqual('', c.reply({'channel': APP, 'message_id': 'om_off', 'turn_id': 'turn-off'}, '没人收'))
+        self.assertFalse(c.send('app_chat', '往会话发'))
+        self.assertFalse(c.send_user('app_user', '私聊一句'))
+        self.assertEqual(3, len(c.events), '没绑发布器时仍记进内部缓冲')
+        events = []
+        c.bind_emitter(events.append)
+        mid = c.reply({'channel': APP, 'message_id': 'om_on', 'turn_id': 'turn-on'}, '有人收')
+        self.assertTrue(mid, '绑了发布器才有真消息号')
+        self.assertEqual(mid, events[-1]['messageId'])
+        self.assertTrue(c.send('app_chat', '往会话发'))
+        self.assertTrue(c.send_user('app_user', '私聊一句'))
+        self.assertEqual(3, len(events))
+
+        # F3：只开 channels.app（关飞书、关企微）也能生成实例；三家全关仍报“至少启用一个渠道”
+        with tempfile.TemporaryDirectory() as d:
+            r, inst = self._scaffold(os.path.join(d, 'app-only'),
+                                     {'feishu': {'enabled': False}, 'wecom': {'enabled': False}, 'app': {'enabled': True}})
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            for f in ('bridge.py', 'tasks.py', 'rules.md'):
+                self.assertTrue(os.path.exists(os.path.join(inst, f)), f)
+            with open(os.path.join(inst, 'rules.md'), encoding='utf-8') as f: rules = f.read()
+            self.assertIn('App', rules, '纯 app 实例的守则要写出这个渠道')
+            r2, inst2 = self._scaffold(os.path.join(d, 'all-off'),
+                                       {'feishu': {'enabled': False}, 'wecom': {'enabled': False}, 'app': {'enabled': False}})
+            self.assertNotEqual(0, r2.returncode)
+            self.assertIn('至少启用一个渠道', r2.stdout + r2.stderr)
+            self.assertFalse(os.path.exists(os.path.join(inst2, 'bridge.py')), '报错了就不生成实例')
+
+        # F5：app 渠道有给人看的名字；没登记的新渠道退回渠道名，不 KeyError
+        self.assertEqual('App', e.b.CHANNEL_LABEL['app'])
+        for name in reg.CHANNELS:
+            self.assertTrue(e.b.CHANNEL_LABEL.get(name, name), '登记了的渠道 %s 要能出个名字' % name)
+        self.assertEqual('wecom-future', e.b.CHANNEL_LABEL.get('wecom-future', 'wecom-future'))
 
 
 if __name__ == '__main__':

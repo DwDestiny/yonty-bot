@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""按 config.json 生成或更新一个 IM 机器人实例（飞书、企业微信，可同时启用）。
+"""按 config.json 生成或更新一个 IM 机器人实例（飞书、企业微信、内置 app 客户端，可同时启用）。
 
 Input:  实例目录（里面要有 config.json，样例见 app/config.example.json）
 Output: 在实例目录写 bridge.py、tasks.py、hooks/（含 hooks/git/ 钩子分发器）、rules.md、claude-settings.json、服务文件（Linux: systemd 用户服务，起 bridge 之前先用 ExecStartPre 调 scripts/recover_install.py 按换入日志回滚；macOS: launchd plist）；
@@ -136,8 +136,8 @@ def sub(d, key, name):
     return v
 
 CH = sub(CFG, "channels", "channels")
-_fs, _wx = sub(CH, "feishu", "channels.feishu"), sub(CH, "wecom", "channels.wecom")
-FEISHU_ON, WECOM_ON = _fs.get("enabled", True), _wx.get("enabled", False)
+_fs, _wx, _ap = sub(CH, "feishu", "channels.feishu"), sub(CH, "wecom", "channels.wecom"), sub(CH, "app", "channels.app")
+FEISHU_ON, WECOM_ON, APP_ON = _fs.get("enabled", True), _wx.get("enabled", False), bool(_ap.get("enabled"))
 FILL = {"name": "机器人的名字", "owner_name": "主人的名字", "owner_open_id": "主人的 open_id，scripts/ids.sh 能查", "bot_open_id": "机器人的 open_id，scripts/ids.sh 能查"}
 for k in ["name", "owner_name"] + (["owner_open_id", "bot_open_id"] if FEISHU_ON else []):
     if not CFG.get(k) or "（" in str(CFG[k]): bad(k, f"还没填：填{FILL[k]}")
@@ -151,7 +151,7 @@ if WECOM_ON:
     u = _wx.get("owner_userid")
     if not u or "（" in str(u): bad("channels.wecom.owner_userid", "还没填（主人私聊机器人一句，在 logs/bridge.log 的 recv 行里看）")
     elif not isinstance(u, str): bad("channels.wecom.owner_userid", "要写成字符串（加引号）")
-if not (FEISHU_ON or WECOM_ON): bad("channels", "里至少启用一个渠道")
+if not (FEISHU_ON or WECOM_ON or APP_ON): bad("channels", "里至少启用一个渠道")
 for k, d in (("workdir", "~"), ("rules_file", "rules.md")):
     if not isinstance(CFG.get(k, d), str) or not CFG.get(k, d): bad(k, "要写成非空的字符串"); CFG[k] = d
 if "/" in str(CFG.get("service_name") or ""): bad("service_name", "不能有 /：只写服务名")

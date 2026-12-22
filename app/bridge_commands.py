@@ -2101,7 +2101,7 @@ def dispatch_one(ev, d, to_owner=None):
         actor_name = ini.get("name") or name
         actor_channel = ini.get("channel") or ev.get("channel")
         actor_chat = ini.get("chat_type") or ev.get("chat_type")
-        where = T('群里') if actor_chat != 'p2p' else br.CHANNEL_LABEL[actor_channel] + T('私聊')
+        where = T('群里') if actor_chat != 'p2p' else br.CHANNEL_LABEL.get(actor_channel, actor_channel) + T('私聊')
         st, pid = br.perm_task_ask(t, actor_name + T('（') + where + T('）'), snap)   # 4.1：非主人真人请求走权限请求；成员转手的按原始发起人认人
         if st == "auto":
             shown_member = tasks.members.name_of(tasks._me(), t.get('member') or (t.get('pending_member') or {}).get('name') or '')

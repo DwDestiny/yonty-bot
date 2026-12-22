@@ -22,8 +22,11 @@ APP_SAFE_KEYS = ("enabled", "owner_id", "stream_reply")
 
 
 def app_owner_ids(root, cfg, actor):
-    """主人在 app 渠道上的编号：没配就按登记表的缺省 app_owner。只读配置，不绑服务，命令行进程也调得好。"""
-    return [str((((cfg or {}).get("channels") or {}).get(APP) or {}).get("owner_id") or "app_owner")]
+    """主人在 app 渠道上的编号：渠道开着才认，没配 owner_id 就按缺省 app_owner。只读配置，不绑服务，命令行进程也调得好。
+    关着的 app 不贡献任何编号：缺省的 app_owner 不能凭空进 actor.owner_ids_of，否则没装客户端的实例会把陌生人当主人。"""
+    app = ((cfg or {}).get("channels") or {}).get(APP) or {}
+    if not bool(app.get("enabled")): return []
+    return [str(app.get("owner_id") or "app_owner")]
 
 
 def _team_silent(host):
@@ -126,6 +129,11 @@ class AppChannel(Channel):
     def owner_id(self):
         return str(self.cfg.get("owner_id") or "app_owner")
 
+    @classmethod
+    def rules_bits(cls, tr, owner="", owner_id=""):
+        """进实例守则的三句：纯 app 实例（飞书、企微都关）也要能渲染出守则，否则 scaffold 不给生成实例。"""
+        return {"name": tr("channel.app"), "head": tr("head.app"), "dm": tr("dm_app")}
+
     # 接线：app/proto.py 在服务起来时注入事件发布器与历史写入
     def bind_emitter(self, fn):
         self._emitter = fn if callable(fn) else None
@@ -172,7 +180,8 @@ class AppChannel(Channel):
         return AppReplyStream(self, msg, in_thread, self._next_seq(turn))
 
     def _one_way(self, turn_id, text, in_thread=False, **where):
-        """不走增量的回话（斜杠命令、成员回报、定时投递）：按 (turnId, msgSeq) 发一条 final 并记 history。"""
+        """不走增量的回话（斜杠命令、成员回报、定时投递）：按 (turnId, msgSeq) 发一条 final 并记 history。
+        没绑发布器（没有 proto 客户端在线）时只进内存缓冲，返回空串：上层 owner_post 据此判“没送到”，不误报已送达。"""
         seq = self._next_seq(turn_id)
         mid = self.msg_id(turn_id, seq)
         ev = {"type": "bot.message.final", "channel": self.name, "turnId": turn_id, "msgSeq": seq,
@@ -180,7 +189,7 @@ class AppChannel(Channel):
         ev.update(where)
         self.publish(ev)
         self.note_history(turn_id, seq, mid, text)
-        return mid
+        return mid if self._emitter is not None else ""
 
     def reply(self, msg, text, in_thread=False, key=None):
         msg = dict(msg or {})

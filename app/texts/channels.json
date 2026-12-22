@@ -1,7 +1,10 @@
 {
     "rules.tpl.channel.feishu": {"zh": "飞书", "en": "Feishu"},
     "rules.tpl.channel.wecom": {"zh": "企业微信", "en": "WeCom"},
+    "rules.tpl.channel.app": {"zh": "App", "en": "App"},
     "rules.tpl.head.feishu": {"zh": "`[飞书消息]`", "en": "`[Feishu message]`"},
     "rules.tpl.head.wecom": {"zh": "`[企微消息]`", "en": "`[WeCom message]`"},
+    "rules.tpl.head.app": {"zh": "`[App 消息]`", "en": "`[App message]`"},
+    "rules.tpl.dm_app": {"zh": "在 App 客户端的会话里回（协议事件 `bot.message.final`），不用别的渠道发", "en": "Reply in the session of the App client (protocol event `bot.message.final`); do not send through another channel"},
     "rules.tpl.dm_wecom": {"zh": "先用 `wecom-cli message aibot sessions list` 找到和{owner}的单聊，再 `wecom-cli message aibot send`", "en": "First find the direct chat with {owner} using `wecom-cli message aibot sessions list`, then `wecom-cli message aibot send`"}
 }
