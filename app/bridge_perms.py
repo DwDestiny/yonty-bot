@@ -15,7 +15,7 @@ def T(zh, *args):
 
 import json, os, re, secrets, shlex, subprocess, time
 
-__all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
+__all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_decide_structured", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
            "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "agents_view_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop"]
 
 _P = None
@@ -288,12 +288,41 @@ def card_update(mid, card):
     return br.channels.card_ui().card_update(mid, card)
 
 
+_PROTO_REQUESTED = set()
+
+def _approval_public(x):
+    """权限请求的脱敏快照：去掉卡片 nonce，decision 用协议词。"""
+    out = dict(x or {})
+    out.pop("nonce", None)
+    raw = out.get("choice") or out.get("decision")
+    out["decision"] = {"once": "allow_once", "always": "allow_always", "deny": "deny"}.get(raw)
+    return out
+
+def _proto_call(name, approval):
+    """有协议服务就广播一条权限事件；没有或方法不在就什么都不做。"""
+    proto = getattr(br, "PROTO", None)
+    fn = getattr(proto, name, None) if proto is not None else None
+    if not callable(fn): return False
+    try: fn(approval)
+    except Exception: br.log.exception("PROTO.%s failed", name)
+    return True
+
+
 def perm_send(x):
     """把一条请求发给主人：渠道支持且卡片可用时发卡片；不支持、不可用或发不出去时发同一个提问的文字版。"""
     tk = br.tasks._me()
+    cur = P().get(tk, x["id"])
+    if not (cur and cur.get("notified")) and x["id"] not in _PROTO_REQUESTED:
+        if _proto_call("emit_approval_requested", _approval_public(x)):
+            _PROTO_REQUESTED.add(x["id"])
+            if len(_PROTO_REQUESTED) > 2048: _PROTO_REQUESTED.pop()
     preferred = x.get("channel") or br.channels.owner_default()   # 发到请求来的那个渠道上主人的私聊；没配时 owner_channel 照老规矩换能用的
     cname = br.owner_channel(preferred)
-    if not cname: return False
+    if not cname:
+        if getattr(br, "PROTO", None) is not None:
+            P().mark_notified(tk, x["id"], None, "proto", "")
+            return True
+        return False
     ch = br.channels.get(cname)
     q = _perm_question(x)
     if ch.can_card(q):
@@ -308,7 +337,11 @@ def perm_send(x):
     app = br.tasks.members.feishu_app_of(tk, x.get("subject") or "")
     with br.use_feishu_app(app or br.feishu_gateway_default_app()):
         ans = ch.ask(q, {"owner": True}, key="perm-" + x["id"])
-    if ans.get("how") == "failed": return False
+    if ans.get("how") == "failed":
+        if getattr(br, "PROTO", None) is not None:
+            P().mark_notified(tk, x["id"], None, "proto", "")
+            return True
+        return False
     P().mark_notified(tk, x["id"], ans.get("mid"), ans.get("how") or "", ans.get("channel") or cname, app=app)
     return True
 
@@ -353,6 +386,7 @@ def perm_tick():
     for x in P().tick(tk, br.perm_execs()):
         try:
             br.perm_hold(x)
+            _proto_call("emit_approval_resolved", _approval_public(x))
             line = T('超时没人定，自动拒绝并挂起（{0}）。还能补批。', x.get('result') or '')
             if x.get("how") == "card": br.perm_card_done(x, line)
             else:
@@ -361,18 +395,41 @@ def perm_tick():
         except Exception: br.log.exception("perm %s expire follow-up failed", x["id"])
 
 
+def perm_decide_structured(pid, choice, by=None):
+    """主人定了一条请求，返回结构化结果（供原命令和 bot.approvals.decide 共用）。
+    error：not_found / conflict / \"\"；状态落定后更新卡片并按需广播协议事件。"""
+    tk = br.tasks._me()
+    by = by or br.OWNER_NAME
+    P_ = P()
+    x0 = P_.get(tk, pid)
+    if not x0:
+        return {"ok": False, "error": "not_found", "approval": None, "message": T('没有 {0} 这条请求。', pid)}
+    if choice == "deny" and x0.get("status") == "allowed" and (x0.get("exec") or {}).get("type") == "grant":
+        msg = br.grant_decide(x0["exec"]["ref"], False)   # 读权限批准以后是一段时间的能力：再点拒绝就是收回，不是重复拒绝原请求
+        return {"ok": True, "error": "", "approval": _approval_public(x0), "message": str(msg)}
+    msg, x = P_.decide(tk, pid, choice, by, br.perm_execs())
+    if x:
+        if x0.get("status") == "expired": br.perm_wake(x)
+        br.perm_card_done(x, P_.choice_label(tk, choice) + T('（') + f"{by} {br.tasks.tzfmt('%m-%d %H:%M')}" + T('）'))
+        approval = _approval_public(x)
+        _proto_call("emit_approval_resolved", approval)
+        return {"ok": True, "error": "", "approval": approval, "message": str(msg)}
+    cur = P_.get(tk, pid) or x0
+    st = cur.get("status")
+    late = st == "expired" and time.time() - float(cur.get("at") or cur.get("ts") or 0) > P_.LATE_S
+    conflict = st in ("allowed", "denied", "executing", "uncertain", "failed", "deciding", P_.SUPERSEDED) or late
+    return {"ok": False, "error": "conflict" if conflict else "", "approval": _approval_public(cur), "message": str(msg)}
+
+
 def perm_decide(pid, choice, by="主人", terse=False):
     """terse（主人在群里回 /allow pN 这类）：办成了只回一句“已批准”“已拒绝”，请求和结果的明细不进群；
     没办成（没有这条、被顶替、办失败、结果不确定）照回原因，不装作批了。"""
     x0 = P().get(br.tasks._me(), pid)
-    if choice == "deny" and x0 and x0.get("status") == "allowed" and (x0.get("exec") or {}).get("type") == "grant":
-        return br.grant_decide(x0["exec"]["ref"], False)   # 读权限批准以后是一段时间的能力：再点拒绝就是收回，不是重复拒绝原请求
-    msg, x = P().decide(br.tasks._me(), pid, choice, by, br.perm_execs())
-    if x:
-        if x0 and x0["status"] == "expired": br.perm_wake(x)
-        br.perm_card_done(x, P().choice_label(br.tasks._me(), choice) + T('（') + f"{by} {br.tasks.tzfmt('%m-%d %H:%M')}" + T('）'))
-        if terse and x.get("status") == ("denied" if choice == "deny" else "allowed"): return T('已拒绝') if choice == "deny" else T('已批准')
-    return msg
+    res = br.perm_decide_structured(pid, choice, by)
+    if x0 and choice == "deny" and x0.get("status") == "allowed" and (x0.get("exec") or {}).get("type") == "grant": return res["message"]
+    if terse and res.get("ok") and (res.get("approval") or {}).get("status") == ("denied" if choice == "deny" else "allowed"):
+        return T('已拒绝') if choice == "deny" else T('已批准')
+    return res["message"]
 
 
 # ---------- 发起请求的几处 ----------
