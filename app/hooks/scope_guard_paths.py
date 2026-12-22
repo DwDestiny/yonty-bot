@@ -251,7 +251,7 @@ def _glob_direct_hits(pat, home, target=""):
     for prefix in protected:
         if not sg._glob_pattern_covers(pat, prefix): continue
         if any(sg._glob_literal_under(pat, r) for r in readable): continue   # ~/.claude/skills 这类说明目录本身可读；软链落点靠下面有限展开
-        if sg._owner_dm() and sg._owner_transcript_readable(pat, home): continue   # 主人私聊主控的通配会话记录；每个展开结果下面仍逐个判
+        if sg._owner_transcript_enabled() and sg._owner_transcript_readable(pat, home): continue   # 主人私聊主控的通配会话记录；每个展开结果下面仍逐个判
         hits["credentials"] = True
         break
     if target and sg._glob_pattern_covers(pat, target): hits["instance_config"] = True

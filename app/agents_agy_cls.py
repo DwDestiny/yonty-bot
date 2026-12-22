@@ -82,11 +82,21 @@ def _agy_gemini_readable(fp, sid, gemini, raw_path, env=None):
     if ag._agy_own_spill(fp, sid, gemini): return True
     if ag._agy_has_dotdot(raw_path): return False
     env = os.environ if env is None else env
-    if (env.get("FCB_OWNER") == "1" and env.get("FCB_PRIVATE") == "1" and not env.get("FCB_SCOPE")
+    cfg = None
+    path = env.get("FCB_CONFIG")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except Exception:
+            pass
+    home = os.path.realpath(env.get("HOME") or os.path.expanduser("~"))
+    if (isinstance(cfg, dict) and cfg.get("owner_read_transcripts") is True
+            and env.get("FCB_OWNER") == "1" and env.get("FCB_PRIVATE") == "1" and not env.get("FCB_SCOPE")
             and not env.get("FCB_SCHEDULE") and not env.get("FCB_TASK_ID")):
         w = ag._wfpath()
         fn = getattr(w, "owner_transcript_readable", None) if w is not None else None
-        if fn is not None and fn(fp, os.path.realpath(env.get("HOME") or os.path.expanduser("~"))): return True
+        if fn is not None and fn(fp, home): return True
     if fp == os.path.join(gemini, "GEMINI.md"): return True
     for d in ("skills", os.path.join("antigravity-cli", "skills"), os.path.join("antigravity-cli", "builtin")):
         if ag._under(fp, os.path.join(gemini, d)): return True

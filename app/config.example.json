@@ -24,6 +24,7 @@
     }
   },
   "cross_im_read": false,
+  "owner_read_transcripts": false,
   "rules": {
     "shared": [
       "隐私和安全",

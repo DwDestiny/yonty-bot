@@ -121,6 +121,7 @@
 | `timezone` | 空（跟运行机器的系统时区） | 定时任务、时间显示和交给智能体的 `TZ` 用的 IANA 时区，如 `Asia/Shanghai`、`UTC`。新建实例时 scaffold 会把探测到的系统时区写进来；不写或写空才按系统，取不到用 `UTC` |
 | `devices` | `[]` | 设备列表。每项 `name`、`match`（调用命令的正则，开头写 `^`；命令里任何一个词的位置都会试着匹配，套着、拆开的写法见 boundary.md）、`reset`、`release`、`idle_max_min`、`mcp`（这台设备的 MCP 服务器名，按它查参数）。模板为空，设备名是实例配置，见 boundary.md 4.1 |
 | `irreversible` | 见 app/config.example.json | 不可逆命令的正则。有没取的追加指令时 `irreversible_gate` 拦它们 |
+| `owner_read_transcripts` | `false` | 仅显式设为 `true` 时，主人私聊主控会话可只读本机 `agy`/`claude` 会话记录 `transcript.jsonl`；凭据/写入/非私聊仍一律硬拦。默认 `false`（失败关闭） |
 | `schedules` | 见说明 | `max_run_min` 120（一次运行从开工算起最长分钟数，续跑的轮次合起来算）、`fail_pause` 3（连续失败几次暂停）、`min_wake_min` 5（探针过线时两次叫醒最短间隔，自定节奏的用它自己的下限）、`probe_timeout_s` 60、`probe_mem_mb` 1024（探针的超时和地址空间上限）、`tick_wait_s` 3（到点处理在单独线程，任务线程最多等它这么久）。见 schedules.md |
 | `routing` | `{"talk_min": 30, "fast_path": {"max_chars": 20}}` | 路由：“对话中”（`/talk 成员名`）多久没说话过期，分钟；短消息快速路径的字数上限。见 architecture.md、members.md |
 | `team` | 见说明 | 组织规矩：`max_parallel` 4（每个项目同时几个任务），`max_tasks` 8（一个版本最多几项：负责人加另开的，做完的也算，评审不算；3.18 及以前登记的老方案按没做完的开发任务数算，另加收口、评审两个；超过就退回），`max_reviews` 2（每个方案的评审轮数，再多要主人同意），`brief_check` true（开发、排查活的任务书要有“已核实、边界、验收、交回”，缺了退回），`workflow` 空（缺省工作流，项目没单独设时用：写 `内置`/`版本负责人` 或你自己的 skill 目录、`.md` 路径，自定义路径按逐级打开确认过的绝对路径和安全边界检查。项目设 `无` 就是不要闸门；项目和 `team.workflow` 都没设就没有闸门。自定义工作流会关掉 `max_reviews`、`brief_check` 和版本那几条检查。项目自己的闸门用 `tasks.py project --do set --workflow …` 改；细节见 [workflow.md](workflow.md)） |

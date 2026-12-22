@@ -11,7 +11,7 @@ import fnmatch, functools, importlib.util, json, os, re, shlex, sys, time, unico
 __all__ = (
     '_cred_home_names', '_claude_readable_names', '_gemini_readable_names', '_gemini_readable_roots',
     '_gemini_readable_path', '_own_agy_spill', '_OWN_CLAUDE_PROJECTS', '_own_claude_project',
-    '_own_claude_output', '_own_claude_session_dir', '_owner_dm', '_owner_transcript_readable', 'in_cred_dir', 'CRED_READERS',
+    '_own_claude_output', '_own_claude_session_dir', '_owner_dm', '_owner_transcript_enabled', '_owner_transcript_readable', 'in_cred_dir', 'CRED_READERS',
     'CRED_CODE_FLAGS', 'CRED_DEST_LAST', 'CRED_SEARCH', 'CRED_SCRIPT',
     'CRED_TAKES', '_cred_rx', '_cred_path_word', '_proc_sub_as_cmdsub',
     '_cred_segments', '_CLAUDE_PRIVATE', '_climbs_to_credentials', 'shell_reads_credentials',
@@ -88,6 +88,25 @@ def _own_claude_session_dir(p, home):
     q = os.path.normpath(str(p or "")).casefold()
     return q in (root, root + os.sep + "subagents", root + os.sep + "tool-results")
 
+def _owner_transcript_enabled(env=None):
+    """主人私聊主控只读会话记录的显式开关：默认失败关闭，只有实例 config.json 里 owner_read_transcripts 严格为 True（布尔）才放行。"""
+    env = os.environ if env is None else env
+    if not _owner_dm(env):
+        return False
+    cfg = sg.config()
+    if not isinstance(cfg, dict):
+        path = env.get("FCB_CONFIG")
+        if path:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    cfg = json.load(f)
+            except Exception:
+                return False
+    if not isinstance(cfg, dict):
+        return False
+    return cfg.get("owner_read_transcripts") is True
+
+
 def _owner_dm(env=None):
     """这次工具调用是不是主人私聊主控的那一轮：FCB_OWNER=1、FCB_PRIVATE=1，且没有范围、定时或后台任务标记。"""
     env = os.environ if env is None else env
@@ -147,7 +166,7 @@ def in_cred_dir(p, home=None, read=False):
     这次会话所在工作目录自己的后台子任务输出/工具结果不算。p 要先 realpath。"""
     home = home or sg._cred_home()
     q = os.path.normpath(str(p or "")).casefold()
-    if read and sg._owner_dm() and sg._owner_transcript_readable(p, home): return False
+    if read and sg._owner_transcript_enabled() and sg._owner_transcript_readable(p, home): return False
     readable, protected, external = sg._cred_prefixes(home)
     hq = os.path.normpath(home).casefold().rstrip(os.sep) + os.sep
     if read and any(q == d or q.startswith(d + os.sep) for d in readable): return False
@@ -181,7 +200,7 @@ def _cred_rx(home, names):
     名字后面是结尾或分隔符。"""
     # ~/.claude、~/.gemini 下给智能体读的说明不算；后面带 .. 的照样算（会绕回登录态）。主人私聊主控另放行
     # 只读会话记录（transcript(_full).jsonl 及遍历目录）和 ~/.claude/projects；任何 .. 仍然算凭据。
-    dm = sg._owner_dm()
+    dm = sg._owner_transcript_enabled()
     blog = r"|(?<=\.gemini)/antigravity-cli/brain(?![^\s'\"]*\.\.)(?:/[^\s'\"/]+/\.system_generated/logs/transcript(?:_full)?\.jsonl(?![\w./-]))?(?=$|/(?=$|[\s'\";|&<>(){}])|[\s'\";|&<>(){}])" if dm else ""
     claude_alt = (r"(?:" + "|".join(re.escape(n.casefold()) for n in sg._claude_readable_names()) + (r"|projects(?![-\w.])(?![^\s'\"]*\.\.)(?![^\s'\"]*(?:\.credentials\.json|settings(?:\.local)?\.json|history\.jsonl|antigravity-oauth-token|daemon|conversations|\.user_uploaded)(?![\w.-]))(?![^\s'\"]*/steps(?:/|(?=[\s'\";|&<>(){}])))" if dm else "") + r")")
     docs = r"(?!(?<=\.claude)/" + claude_alt + r"(?![\w.-])(?![^\s'\"]*\.\.))"

@@ -5,6 +5,7 @@ Output: unittest 结果
 Pos:    tests/ 下按功能放的行为测试；A1/A2 分别守正例和负向矩阵，grants.never 用同一份形状判定
 """
 import importlib.util
+import json
 import os
 import shlex
 import sys
@@ -68,6 +69,9 @@ class OwnerTranscriptGuardTest(CredentialGuardFixture):
     def test_owner_dm_allows_agy_and_claude_transcripts_readonly(self):
         """主人私聊主控：Read/Bash/python3 -I/find/head/cat、agy read_file/run_command 读 transcript 全部放行；
         读技能说明零误拦，目录本身也能给 Path/find/glob/listdir 扫描。"""
+        cfg = json.loads(self.config.read_text(encoding="utf-8"))
+        cfg["owner_read_transcripts"] = True
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
         t, tf, brain = str(self.transcript), str(self.transcript_full), str(self.agy_brain)
         ct, proj = str(self.claude_transcript), str(self.claude_projects)
         code = ("import glob, os; [open(p, encoding='utf-8').read() for p in "
@@ -102,6 +106,24 @@ class OwnerTranscriptGuardTest(CredentialGuardFixture):
         """群聊/非主人/带范围/定时/后台任务、token、settings、steps、.credentials、软链逃逸、.. 和写操作全部 rc=2；
         grants.never 对 transcript 返回空串、对 token/steps 返回拒绝原因。"""
         t = str(self.transcript)
+        ct = str(self.claude_transcript)
+        # 默认关闭：缺省/false/非布尔 "true"/整数 1 一律 rc=2
+        for val in (None, False, "true", 1):
+            cfg = json.loads(self.config.read_text(encoding="utf-8"))
+            if val is None:
+                cfg.pop("owner_read_transcripts", None)
+            else:
+                cfg["owner_read_transcripts"] = val
+            self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            for fp in (t, ct):
+                rc, out = self.owner_call("claude", "Read", {"file_path": fp})
+                self.assertEqual(rc, 2, "default-closed " + repr(val) + " read " + fp + "\n" + out[-300:])
+                rc, out = self.owner_call("claude", "Bash", {"command": "cat " + shlex.quote(fp)})
+                self.assertEqual(rc, 2, "default-closed " + repr(val) + " bash " + fp + "\n" + out[-300:])
+        # 开启开关后跑阻断矩阵
+        cfg = json.loads(self.config.read_text(encoding="utf-8"))
+        cfg["owner_read_transcripts"] = True
+        self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
         blocked = [
             ("claude", "Read", {"file_path": t}, 2),
             ("claude", "Bash", {"command": "cat " + shlex.quote(t)}, 2),
