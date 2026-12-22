@@ -206,6 +206,32 @@ class ProtoAppChannelTest(unittest.TestCase):
         self.assertEqual('new-secret', saved['app_secret'])
         self.assertEqual('keep', saved['legacy_field'], '老格式里的别的键要留下')
         self.assertEqual(0o600, stat.S_IMODE(os.stat(path).st_mode))
+
+        # 自定义相对凭据路径：路径键进 config_patch（不进 secret_kv），凭据写到自定义文件且内容不含路径键
+        custom_rel = os.path.join('state', 'custom-feishu.json')
+        custom_path = os.path.join(e.inst, custom_rel)
+        self.assertFalse(os.path.exists(custom_path))
+        cfg, secrets, restart = fe.apply_configure({'credentials': custom_rel, 'app_id': 'cli_x', 'app_secret': 'sec_x'})
+        self.assertEqual(custom_rel, cfg.get('credentials'), 'credentials 是路径配置，不是密钥值')
+        self.assertEqual('cli_x', cfg.get('app_id'))
+        self.assertNotIn('credentials', secrets)
+        self.assertNotIn('credentials_file', secrets)
+        self.assertEqual('sec_x', secrets['app_secret'])
+        self.assertTrue(restart)
+        self.assertTrue(os.path.isfile(custom_path), '凭据要按补丁点名的自定义相对路径落盘')
+        saved_custom = json.loads(e.b.tasks.fsio.read(custom_path))
+        self.assertEqual('cli_x', saved_custom.get('app_id'))
+        self.assertEqual('sec_x', saved_custom.get('app_secret'))
+        self.assertNotIn('credentials', saved_custom)
+        self.assertNotIn('credentials_file', saved_custom)
+        self.assertNotIn(custom_rel, json.dumps(saved_custom, ensure_ascii=False))
+        default_saved = json.loads(e.b.tasks.fsio.read(path))
+        self.assertEqual('new-secret', default_saved.get('app_secret'), '自定义路径不覆盖默认凭据文件')
+        self.assertNotIn('credentials', default_saved, '路径串不能混进默认凭据文件')
+        for bad in ('/etc/passwd', '~/.ssh/id_rsa', '../x.json'):
+            with self.assertRaises(ValueError):
+                fe.apply_configure({'credentials': bad, 'app_secret': 'bad'})
+
         with self.assertRaises(ValueError):
             fe.apply_configure({'unknown_key': 1})
 

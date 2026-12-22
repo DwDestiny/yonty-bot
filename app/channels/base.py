@@ -106,13 +106,14 @@ class Caps:
 
 
 FILE_TYPES = ("file", "image", "media", "audio", "sticker")   # 正文不是文字、带一个资源的消息类型
-SECRET_WORDS = ("secret", "token", "password", "api_key", "credentials")   # 配置键里有这些字样的都算密钥：public_config 不往外给，apply_configure 归到 secret_kv
-CONFIG_PATH_KEYS = ("credentials", "credentials_file")   # 指向凭据文件的键：只许实例内的相对路径（apply_configure 拦绝对路径和 .. 穿越）
+SECRET_WORDS = ("secret", "token", "password", "api_key", "credentials")   # 配置键里有这些字样的都算密钥：public_config 不往外给，apply_configure 归到 secret_kv（凭据文件路径键例外）
+CONFIG_PATH_KEYS = ("credentials", "credentials_file")   # 指向凭据文件的键：只许实例内的相对路径（apply_configure 拦绝对路径和 .. 穿越）；它们是路径配置不是密钥值，走 config_patch
 
 
 def secret_key(name, keys=()):
-    """这个配置键是不是密钥：在渠道自己登记的键里，或名字里有密钥字样（不分大小写）。"""
+    """这个配置键是不是密钥：CONFIG_PATH_KEYS 里的路径键不算密钥值；其余在渠道自己登记的键里，或名字里有密钥字样（不分大小写）。"""
     low = str(name or "").lower()
+    if low in CONFIG_PATH_KEYS: return False
     return low in {str(k).lower() for k in keys or ()} or any(w in low for w in SECRET_WORDS)
 
 
@@ -337,7 +338,7 @@ class Channel:
         keys = self.secret_keys()
         out = {}
         for k, v in (self.cfg or {}).items():
-            if secret_key(k, keys) or isinstance(v, (dict, list, tuple, set)): continue
+            if secret_key(k, keys) or str(k).lower() in CONFIG_PATH_KEYS or isinstance(v, (dict, list, tuple, set)): continue
             if v is None or isinstance(v, (bool, int, float, str)): out[str(k)] = v
         out["ownerConfigured"] = bool(self.owner_id)
         return out
@@ -357,7 +358,9 @@ class Channel:
         for k, v in patch.items():
             if str(k) == "secrets":
                 if not isinstance(v, dict): raise ValueError("secrets must be an object")
-                secret_kv.update({str(x): y for x, y in v.items()})
+                for x, y in v.items():
+                    if str(x).lower() in CONFIG_PATH_KEYS: config_patch[str(x)] = y
+                    else: secret_kv[str(x)] = y
             elif secret_key(k, keys): secret_kv[str(k)] = v
             else: config_patch[str(k)] = v
         return config_patch, secret_kv, False

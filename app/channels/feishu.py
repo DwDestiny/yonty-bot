@@ -30,7 +30,7 @@ import threading
 import time
 import uuid
 
-from .base import Caps, Channel, question_text, im_cli
+from .base import Caps, Channel, CONFIG_PATH_KEYS, question_text, im_cli
 
 # “更多”卡片的按钮：只放不带参数、可撤回的命令；带参数的和不可逆的不做按钮。
 # 白名单写死在代码里，按钮回调只认这里有的命令，不信按钮值。按钮名最长 6 个汉字。
@@ -394,7 +394,8 @@ class FeishuChannel(Channel):
         if os.path.isfile(real):
             body = json.loads(fsio.read(real))
             if not isinstance(body, dict): raise ValueError("credentials file is not an object")
-        body.update({k: v for k, v in secrets.items() if v is not None})
+        body.update({k: v for k, v in secrets.items()
+                     if v is not None and str(k).lower() not in CONFIG_PATH_KEYS})
         for k in ("app_id", "domain"):
             if cfg.get(k): body[k] = cfg[k]
         os.makedirs(os.path.dirname(path), exist_ok=True)
