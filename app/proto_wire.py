@@ -280,10 +280,20 @@ class ClientSession:
             self._enqueue(frame)
 
     def _send_error(self, rid, code, message, data_code, extra=None):
+        """回一条错误帧；message/extra 大到超帧上限（或编不出来）就降级成最小安全错误帧，绝不让错误回执本身发不出去。"""
+        text = str(message)
         data = dict(extra) if isinstance(extra, dict) else {}
         data["code"] = data_code
-        self._enqueue(self._frame({"jsonrpc": "2.0", "id": rid,
-                                   "error": {"code": code, "message": str(message)[:200], "data": data}})[0])
+        frame, why = self._frame({"jsonrpc": "2.0", "id": rid,
+                                  "error": {"code": code, "message": text[:200], "data": data}})
+        if why:   # 超 8 MiB 或 extra 不可序列化：只留最小字段，标 truncated，保住 jsonrpc/id/code
+            frame, why = self._frame({"jsonrpc": "2.0", "id": rid,
+                                      "error": {"code": code, "message": text[:256],
+                                                "data": {"code": data_code, "truncated": True}}})
+        if why:
+            log.warning("ycp error frame dropped: %s", why)
+            return
+        self._enqueue(frame)
 
     def _send_event(self, ev):
         """发一条 ycp/event；超帧上限就改发一条 resync（事件不能把连接写死）。"""

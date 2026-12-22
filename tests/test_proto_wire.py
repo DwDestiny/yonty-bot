@@ -509,6 +509,37 @@ class ProtoWireTest(unittest.TestCase):
         odd.request(13, "bot.odd")
         self.expect_error(odd.read(), -32603, "SERIALIZATION_ERROR")
 
+    # ---- 错误体超 8 MiB 时降级成最小安全错误帧 ----
+    def test_send_error_oversize_fallback_within_max_line(self):
+        """_send_error 收到超 8 MiB 的 message / extra 时降级成最小安全错误帧：合法 NDJSON、字节数 <= MAX_LINE、error.code 正确、不抛异常。"""
+        conn, _ = self.connect()
+        conn.ready()
+        conn.initialize()
+        cases = [(12, -32000, "m" * (pw.MAX_LINE + 1), "BIG_MESSAGE", None, False),
+                 (13, -32602, "bad params", "BIG_EXTRA", {"blob": "x" * (pw.MAX_LINE + 1)}, True),
+                 (14, -32603, "internal error", "ODD_EXTRA", {"blob": object()}, True)]
+        for rid, code, message, data_code, extra, truncated in cases:
+            try:
+                conn.session._send_error(rid, code, message, data_code, extra)
+            except Exception as exc:   # noqa: BLE001
+                self.fail(f"_send_error 超长错误体抛了异常：{exc!r}")
+            raw = conn.writer.readline()
+            self.assertTrue(raw.endswith(b"\n") and raw.count(b"\n") == 1, "发出的是合法 NDJSON 单行帧")
+            self.assertLessEqual(len(raw) - 1, pw.MAX_LINE, "降级后错误帧字节数不能超 MAX_LINE")
+            msg = json.loads(raw)
+            self.assertEqual("2.0", msg["jsonrpc"])
+            self.assertEqual(rid, msg["id"])
+            self.assertEqual(code, msg["error"]["code"])
+            self.assertEqual(data_code, msg["error"]["data"]["code"])
+            self.assertLessEqual(len(msg["error"]["message"]), 256)
+            if truncated:
+                self.assertIs(True, msg["error"]["data"].get("truncated"))
+                self.assertEqual({"code", "truncated"}, set(msg["error"]["data"]), "降级时只留轻量 data")
+            else:
+                self.assertNotIn("truncated", msg["error"]["data"], "没超限的话不用降级")
+        conn.request(15, "ycp/ping")
+        self.assertTrue(conn.read()["result"]["pong"], "降级后连接还能接着用")
+
 
 if __name__ == "__main__":
     unittest.main()
