@@ -19,15 +19,15 @@
 | `bridge_routing.py` | 路由和成员直达 |
 | `bridge_relay.py` | 任务回报交上级 |
 | `bridge_ambient.py` | 旁听 |
-| `bridge_perms.py` | 权限执行器、卡片和菜单转发、卡片接收 |
-| `bridge_menu.py` | 菜单卡片和“对话”按钮入口转发 |
+| `bridge_perms.py` | 权限执行器、卡片和菜单转发与接收 |
+| `bridge_menu.py` | 菜单卡片和“对话”按钮转发 |
 | `tasks.py` | 任务数据、状态机、存储和命令行 |
 | `tasks_quota.py` | 花费额度 |
 | `tasks_team.py` | 负责人和档案 |
 | `tasks_run.py` | 后台运行和附件行 |
 | `tasks_box.py` | 沙箱 BoxSpec、附件拷进工作树 |
 | `tasks_finish.py` | 闸门和收尾 |
-| `tasks_diag.py` | 日志异常按日期和类型归类 |
+| `tasks_diag.py` | 日志异常按日期类型归类 |
 | `tasks_cloud.py` | 云端执行 |
 | `tasks_env.py` | 环境规则配置 |
 | `tasks_mcp.py` | 工具环境连接 |
@@ -48,7 +48,7 @@
 |---|---|
 | `actor.py` | 发起人认定、任务可见操控唯一入口 |
 | `actions.py` | 动作 |
-| `agent_updates.py` | Agent 版本检测、更新闭环和自检 |
+| `agent_updates.py` | Agent 版本检测、更新和自检 |
 | `agents.py` | 智能体适配层；不可用原因 |
 | `agents_claude.py` | Claude 适配 |
 | `agents_agy_core.py` | agy 基础配置 |
@@ -88,11 +88,12 @@
 | `ops.py` | 智能体请服务办事的操作表 |
 | `outbox.py` | 沙箱发件箱 |
 | `perms.py` | 权限请求和超时拒绝 |
-| `permcaps.py` | 权限能力词表、工具映射、路径名单拆拼 |
+| `permcaps.py` | 能力词表、工具映射、路径名单拆拼 |
 | `present.py` | 回执展示地基 |
+| `proto_wire.py` | YCP v1 纯标准库传输与事件内核 |
 | `psecrets.py` | 项目密钥存储、指纹、迁移体检 |
 | `resources.py` | 按资源放行 |
-| `replay.py` | 事件脱敏录制、导出检查和离线回放 |
+| `replay.py` | 事件脱敏录制、导出与离线回放 |
 | `retro.py` | 复盘数据 |
 | `review.py` | PR 自动评审 |
 | `rules_size.py` | 规则拼法、字节核对、渲染换语言 |
@@ -100,17 +101,17 @@
 | `skillhub.py` | SkillHub 登记、哈希、挂载和完整性 |
 | `scrub.py` | 议题草稿脱敏兜底 |
 | `setupjournal.py` | 换入日志和回滚事务 |
-| `sysreq.py` | 安装和升级前的系统前提检查 |
+| `sysreq.py` | 安装升级前的系统前提检查 |
 | `team.py` | 方案、看板、停工和派活闸门 |
 | `tr.py` | 人可见文案按实例语言翻译 |
-| `voice.py` | 风格化日常互动文案层（白名单、实例自定义提示词） |
+| `voice.py` | 风格化互动文案层（白名单、实例自定义提示词） |
 | `tz.py` | 实例时区入口 |
 | `updates.py` | 查装更新、新版提醒、补丁自动升 |
 | `upgrade.py` | `/upgrade` 升级单元和回滚 |
 | `webhook.py` | 外部事件入口和盯着的工作 |
 | `wecom_gateway.mjs` | 企业微信长连接网关 |
 | `wfpath.py` | 工作流安全读取、原子写、隐私路径和凭据清单 |
-| `wfpath_tree.py` | 路径规范、凭据判定、禁区、逐级安全打开和读取校验 |
+| `wfpath_tree.py` | 路径规范、凭据判定、禁区、逐级安全打开与校验 |
 | `wfpath_heredoc.py` | heredoc、注释和重定向解析 |
 | `wfpath_ind_strip.py` | 间接命令剥壳和脚本切分 |
 | `wfpath_ind_scan.py` | 间接执行结构扫描 |
@@ -123,10 +124,10 @@
 
 | 目录 | 放什么 |
 |---|---|
-| `channels/` | 渠道表、中立模型、能力表、渠道对象、假 IM 和传输；`feishu_gateway/` 共享网关源码和测试 |
-| `platforms/` | 代码平台表、中立模型、能力表、GitHub / Codeup 适配器、webhook 验签和云端克隆 |
-| `docs-agent/` | 给智能体读的说明和主题篇；`en/` 英文版；`recipes/` 菜谱 |
-| `texts/` | 拆分后的核心与按主题 JSON 中英词表（`core_*.json` 等），`i18n` 合并进 `TEXT`，键重报错；`voice_styles.json` 是日常互动风格模板池 |
+| `channels/` | 渠道表、中立模型、能力表、渠道对象、假 IM 和传输；`feishu_gateway/` 网关 |
+| `platforms/` | 代码平台表、中立模型、能力表、GitHub/Codeup 适配器、webhook 验签和云端克隆 |
+| `docs-agent/` | 给智能体读的说明和主题；`en/` 英文版；`recipes/` 菜谱 |
+| `texts/` | 拆分后的中英词表 JSON（`core_*.json` 等），`i18n` 合并进 `TEXT`，键重报错；`voice_styles.json` 是互动风格模板池 |
 | `hooks/` | 护栏钩子，见下表 |
 | `roles/` | 角色模板（不含项目经理）；`en/` 英文版 |
 | `rules/` | 守则模板；`en/` 英文版 |
@@ -136,7 +137,7 @@
 
 | 文件 | 拦什么 |
 |---|---|
-| `agent_hook.py` | 别家智能体的总钩子 |
+| `agent_hook.py` | 别家智能体总钩子 |
 | `agy_hook.sh`、`devin_hook.sh` | agy、Devin 钩子兜底外壳 |
 | `hook_failclosed.py` | 护栏入口失败关闭；剥 heredoc 正文 |
 | `hook_supervisor.py`、`wire_check.py` | 外壳监管和校验 |
@@ -152,13 +153,13 @@
 | `scope_guard.py` | “范围-工具”边界、写边界和凭据护栏 |
 | `scope_guard_paths.py` | 路径规范化、软链与边界判定 |
 | `scope_guard_cred.py` | 凭据名录、策略与入口判定 |
-| `scope_guard_cred_scan.py` | 命令和参数凭据读取扫描 |
+| `scope_guard_cred_scan.py` | 命令和参数凭据扫描 |
 | `scope_guard_lex.py` | shell 词法与命令拆解 |
 | `scope_guard_readers.py` | 文件读取类命令参数解析 |
-| `scope_guard_classify.py` | 命令读写分类与危险模式识别 |
+| `scope_guard_classify.py` | 命令读写分类和危险模式 |
 | `scope_guard_git.py` | git 路径和子命令检查 |
 | `scope_guard_eval.py` | 主判定流程与回执组装 |
-| `task_inbox.py` | 任务收件箱未取条目提示 |
+| `task_inbox.py` | 收件箱未取条目提示 |
 | `git/fcb-githook` | pre-push 分发、分支和密钥检查 |
 | `git/fcb-forward` | 其余 git 钩子转发 |
 
