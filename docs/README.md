@@ -2,7 +2,7 @@
 
 > 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
-**English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Thirteen docs have English versions under `en/` with the same filenames: quickstart, setup, usage, troubleshooting, members, schedules, wecom, feishu-menu, architecture, tasks, boundary, faq and comparison; start with [en/quickstart.md](en/quickstart.md). The remaining reference pages are written in Chinese. The English entry point is the [English README](../README.md).
+**English, in short:** this is the index of the Yonty Bot docs, grouped into five kinds: getting started, use cases, how it works, reference, and troubleshooting. Fourteen docs have English versions under `en/` with the same filenames: quickstart, setup, usage, troubleshooting, members, schedules, wecom, feishu-menu, architecture, tasks, boundary, faq, comparison and proto; start with [en/quickstart.md](en/quickstart.md). The remaining reference pages are written in Chinese. The English entry point is the [English README](../README.md).
 
 先看哪一类：第一次用，从“上手”开始；想知道能拿它干什么，看“场景”；想知道它为什么这样设计，看“原理”；查字段、命令、版本和协作规矩，看“参考”；出了问题看“排障”。
 
@@ -41,6 +41,7 @@
 | 文档 | 一句话 |
 |---|---|
 | [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json`、Agent 程序的版本和更新 |
+| [proto.md](proto.md) | 开放控制协议 `yonty-bot proto`（YCP v1）：进程模型与 Attach/`--standalone`、生命周期与无损切流、错误码、11 个 `bot.*` 方法、8 类事件、策略护栏、审批双通道、脱敏配置和参考客户端（[English](en/proto.md)） |
 | [comparison.md](comparison.md) | 与同类项目的维度对照、适合谁、不覆盖什么（[English](en/comparison.md)） |
 | [releasing.md](releasing.md) | 发版流程和发布说明的写法 |
 | [ci.md](ci.md) | CI 怎么跑：每次必跑全量，测试分片在 GitHub 自带机器并行跑，外加页面检查和外部合并请求验法 |

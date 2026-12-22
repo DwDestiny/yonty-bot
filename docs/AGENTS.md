@@ -20,6 +20,7 @@
 | `schedules.md` | 定时任务：怎么建、时间表、`[下次]`、探针、权限范围、怎么看和停 | 现行 |
 | `workflow.md` | 项目负责人的工作流：内置的“版本负责人”管什么、怎么换成自己的 skill、换了以后 bot 仍然管什么 | 现行 |
 | `config.md` | `config.json` 的全部字段；`prompts/`、`state/runtime.json`、`app/deps.json`；Agent 程序的版本和更新（`/agents`，5.0） | 现行 |
+| `proto.md` | 开放控制协议 `yonty-bot proto`（YCP v1）：进程模型、生命周期、错误码、`bot.*` 方法、事件、策略护栏、脱敏配置和参考客户端 | 现行 |
 | `boundary.md` | 人设、身份、私密资料、钩子的三层防线 | 现行 |
 | `cache.md` | 缓存的原理、验证、排查和花费预期 | 现行 |
 | `guide.md` | 搭建指南，给帮用户安装的智能体看 | 现行 |
@@ -27,7 +28,7 @@
 | `wecom.md` | 企业微信渠道 | 现行 |
 | `feishu-menu.md` | 飞书菜单和卡片：开发者后台怎么配菜单和订阅事件、各菜单项回什么卡片、“对话”按钮、没配时怎么退化、卡片按钮在手机上怎么排 | 现行 |
 | `webhook.md` | 外部事件和盯着的工作：来源和密钥、三种验法、公网地址、Worker 转发、安全边界 | 现行 |
-| `en/` | 13 篇英文版，文件名同中文原文：quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu、architecture、tasks、boundary、faq、comparison；命令、配置键和中文协议词不改写 | 现行 |
+| `en/` | 14 篇英文版，文件名同中文原文：quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu、architecture、tasks、boundary、faq、comparison、proto；命令、配置键和中文协议词不改写 | 现行 |
 | `plan-protocol.md` | 跳转页：结构化调用方案已实现（3.23–3.27），正文在 `archive/plan-protocol.md` | 跳转 |
 | `plan-2.0.md` | 跳转页，指向 `archive/plan-2.0.md`，保住旧链接 | 跳转 |
 | `plan-multirepo.md` | 方案：一个项目挂多个仓库，合并项目、挪仓库、拆回、撤项目（5.6 已实现） | 方案 |
