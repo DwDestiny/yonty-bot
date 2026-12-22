@@ -244,12 +244,19 @@ class ProtoAppChannelTest(unittest.TestCase):
         self.assertIn('app_owner', reg.extra_owner_ids(e.inst, on, e.b.actor))
         self.assertIn('app_owner', e.b.actor.owner_ids_of(on, reg.extra_owner_ids(e.inst, on, e.b.actor)))
 
-        # F2：没绑发布器（没有 proto 客户端在线）只进内存缓冲，返回 falsy，不报假消息号
+        # F2：没绑发布器（没有 proto 客户端在线）只进内存缓冲，返回 False，不报假消息号
         c = reg.get(APP)
-        self.assertEqual('', c.reply({'channel': APP, 'message_id': 'om_off', 'turn_id': 'turn-off'}, '没人收'))
-        self.assertFalse(c.send('app_chat', '往会话发'))
-        self.assertFalse(c.send_user('app_user', '私聊一句'))
+        self.assertIs(False, c.reply({'channel': APP, 'message_id': 'om_off', 'turn_id': 'turn-off'}, '没人收'))
+        self.assertIs(False, c.send('app_chat', '往会话发'))
+        self.assertIs(False, c.send_user('app_user', '私聊一句'))
+        self.assertIs(False, c.ask({'id': 'q_off'}, {'owner': True}))
         self.assertEqual(3, len(c.events), '没绑发布器时仍记进内部缓冲')
+        # owner_post 不把未绑定 AppChannel 判为已送达
+        owner_channel = e.b.channels.owner_default()
+        self.assertEqual(APP, owner_channel)
+        ch, res = e.b.owner_post(owner_channel, '主人你好', key='k-unbound')
+        self.assertEqual(APP, ch)
+        self.assertIs(False, res, '未绑定发布器时 owner_post 结果必须是 False，不算已送达')
         events = []
         c.bind_emitter(events.append)
         mid = c.reply({'channel': APP, 'message_id': 'om_on', 'turn_id': 'turn-on'}, '有人收')

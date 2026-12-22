@@ -181,7 +181,7 @@ class AppChannel(Channel):
 
     def _one_way(self, turn_id, text, in_thread=False, **where):
         """不走增量的回话（斜杠命令、成员回报、定时投递）：按 (turnId, msgSeq) 发一条 final 并记 history。
-        没绑发布器（没有 proto 客户端在线）时只进内存缓冲，返回空串：上层 owner_post 据此判“没送到”，不误报已送达。"""
+        没绑发布器（没有 proto 客户端在线）时只进内存缓冲，返回 False：上层 owner_post 据此判“没送到”，不误报已送达。"""
         seq = self._next_seq(turn_id)
         mid = self.msg_id(turn_id, seq)
         ev = {"type": "bot.message.final", "channel": self.name, "turnId": turn_id, "msgSeq": seq,
@@ -189,7 +189,7 @@ class AppChannel(Channel):
         ev.update(where)
         self.publish(ev)
         self.note_history(turn_id, seq, mid, text)
-        return mid if self._emitter is not None else ""
+        return mid if self._emitter is not None else False
 
     def reply(self, msg, text, in_thread=False, key=None):
         msg = dict(msg or {})
@@ -202,7 +202,8 @@ class AppChannel(Channel):
         return self._one_way("user:" + str(user_id or ""), text, userId=str(user_id or ""))
 
     def ask(self, q, to, key=None):
-        """本地协议里权限确认是客户端自己的卡片：给出卡片号，不走文字提问。"""
+        """本地协议里权限确认是客户端自己的卡片：给出卡片号，不走文字提问。没绑发布器（没有 proto 客户端在线）时返回 False，不算已送达。"""
+        if self._emitter is None: return False
         return {"how": "card", "mid": "app_perm_" + str((q or {}).get("id", "")), "channel": self.name}
 
     def resolve(self, q, mid, state_line):
