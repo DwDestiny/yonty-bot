@@ -21,6 +21,9 @@
       "owner_userid": "主人的企微 userid（启用后主人私聊机器人一句，在日志 recv 行里看）",
       "credentials": "wecom-cli",
       "stream_reply": true
+    },
+    "app": {
+      "enabled": false
     }
   },
   "cross_im_read": false,
@@ -90,6 +93,7 @@
     },
     "agents": {
       "_说明": "agy、devin 不用写：装好并登录就会自动发现，用 /agents models 看清单、/agents default 定模型；要固定模型或改其它项时才写这一段，写法见 docs/config.md。写 false 是主人关掉这家；新实例的 agy 缺省走 acp，老实例没写 transport 仍走 stream-json",
+      "blocked": [],
       "agy": {
         "transport": "acp"
       },
