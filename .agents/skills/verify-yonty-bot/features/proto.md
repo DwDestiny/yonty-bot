@@ -7,7 +7,7 @@
 
 - `yonty-bot proto`：把终端/stdio 接到实例常驻的 YCP v1 控制协议（`state/proto.sock`，权限 `0600`、Linux 核对对端 uid）；有活着的套接字时只做协议字节双向透传（Attach，stdin EOF 只断本条连接、不停服务），没有时加 `--standalone` 在当前进程加载实例 `bridge.py` 起服务（`state/ident.sock` 活着时拒绝，防双开）；stdout 只走协议，诊断走 stderr
 - `channels.app.enabled`：原生 `app` 渠道开关（缺省 `false`，`owner_id` 缺省 `app_owner`、`stream_reply` 缺省 `true`）；纯 app 实例由 `--standalone` 的内存渠道兜底启用，未绑定协议发布器时单向投递返回未送达并告警，不误报已送达
-- `agents.blocked`、兼容写法 `tasks.agents.blocked` 和环境变量 `YCP_BLOCKED_HARNESSES`：本机 CLI 策略护栏名单（列表或逗号分隔字符串，不区分大小写，别名/程序名/软链自身名/realpath 名都核对）；命中后不探测版本、不查模型、不读登录态、不起子进程，`yonty-bot doctor` 标 blocked/policy，`bot.agents.discover` 标 `policy_blocked`，`bot.chat.send` 回 `-32004 POLICY_BLOCKED`（`exitCode:126`）
+- `agents.blocked`、兼容写法 `tasks.agents.blocked` 和环境变量 `YCP_BLOCKED_HARNESSES`：本机 CLI 策略护栏名单（列表或逗号分隔字符串，不区分大小写，别名/程序名/软链自身名/realpath 名都核对）；命中后不探测版本、不查模型、不读登录态、不起子进程。`yonty-bot doctor` 不绑定具体实例，只读取环境变量 `YCP_BLOCKED_HARNESSES` 并标 blocked/policy（已禁用（策略））；实例内命令与接口（`bot.agents.discover`、`bot.chat.send`、`/agents`、`/agents use` 与任务派发）合并生效 `YCP_BLOCKED_HARNESSES`、`agents.blocked` 与 `tasks.agents.blocked`：`bot.agents.discover` 标 `policy_blocked`，`bot.chat.send` 回 `-32004 POLICY_BLOCKED`（`exitCode:126`）
 - 生命周期与无损切流：`ycp/ready` → `initialize`（只收 `1.x`）→ `ycp/subscribe`（`bootId`/`sinceSeq`/`types`，支持尾缀 `*`）→ `bot.snapshot`（记 `bootId`/`seq`）→ 丢弃 `seq <= snapshot.seq` 的事件 → `ycp/ping` → `ycp/shutdown` 或 `ycp/exit`；`$/cancelRequest` 取消在飞请求；重放与实时无空窗，`resyncRequired`/`ycp.stream.resync_required` 时重取快照再订阅
 - 11 个 `bot.*` 方法：`bot.snapshot`（原子快照）、`bot.status`（实例状态）、`bot.members.list`（成员/主控）、`bot.chat.send`（`coordinator`/`member:<id>`/`project:<id>` 路由，`clientMsgId` 幂等与冲突 `-32003`，`externalRef` 白名单 `source`/`turnId`/`botTaskId`/`chatId`）、`bot.chat.history`（`hid` 单调分页、64 KiB 截断、4 MiB 压缩、游标过期 `-32002`）、`bot.chat.cancel`（撤排队/在跑轮次）、`bot.approvals.list`（`pending`/`all` 脱敏）、`bot.approvals.decide`（`allow_once`/`allow_always`/`deny`）、`bot.channels.list`（脱敏配置）、`bot.channels.configure`（原子写配置与密钥、零明文回显）、`bot.agents.discover`（可选 `refresh`）
 - 8 类事件：`bot.message.delta`、`bot.message.final`、`bot.approval.requested`、`bot.approval.resolved`、`bot.task.progress`、`bot.member.updated`、`bot.channel.status_changed`、`ycp.stream.resync_required`；公共信封 `{bootId, seq, ts, type, data}`，用户入站固定 `msgSeq:0`、助手从 `1` 起，按 `(role, turnId, msgSeq)` 去重
@@ -20,7 +20,7 @@
 
 - 主人要在本机或经 SSH 接自己的实例：运行 `yonty-bot proto --instance <实例目录>`（或 `--standalone` 冷起），外部客户端即可读状态/成员/审批、收发消息、订阅增量事件和改渠道配置
 - 本机不想开飞书或企微、只用协议客户端对话：打开 `channels.app.enabled`，把 `channels.app.owner_id` 配成主人的 app 编号；权限审批仍会同时走 IM 和协议事件
-- 机器上要禁用某个编程智能体 CLI：在环境变量 `YCP_BLOCKED_HARNESSES`、`config.json` 的 `agents.blocked` 或 `tasks.agents.blocked` 写名单；`yonty-bot doctor`、模型发现和派活都会把它当禁用
+- 机器上要禁用某个编程智能体 CLI：在实例内合并生效的是环境变量 `YCP_BLOCKED_HARNESSES`、`config.json` 的 `agents.blocked` 与兼容别名 `tasks.agents.blocked`，`/agents`、`/agents use`、模型发现和任务派发都会把它当禁用；`yonty-bot doctor` 不绑定具体实例，只读环境变量 `YCP_BLOCKED_HARNESSES`，不读实例 `config.json`
 
 ## 用 ctl 怎么操作
 
@@ -64,4 +64,4 @@ YCP_BLOCKED_HARNESSES=claude python3 scripts/cli.py doctor
 - 8 个事件里 `ycp.stream.resync_required` 与 `ycp/ready` 都不是 `bot.*` 业务事件；收到 resync 必须重新取 `bot.snapshot` 并从新 `seq` 继续，不能把旧序号事件继续套在旧快照上
 - 静默轮不是“发空 final”：没推过任何内容就收尾时零事件；已经推过再静默/撤稿才发清屏 `replace` 增量加 `aborted:true` 的 final；客户端不要自己给空文本造消息
 - `bot.channels.configure` 的密钥值只去 `psecrets`（`_channel_<渠道名>`），回执和事件只带名字与指纹；不要在回执或日志里找明文密钥，那不是丢字段而是脱敏设计
-- `YCP_BLOCKED_HARNESSES`、`agents.blocked` 与 `tasks.agents.blocked` 合并生效，名字不区分大小写且会核对软链自身文件名与 `realpath` 后的文件名；被禁用不是“缺程序”，回执原因是 `policy_blocked`（`exitCode:126`），不要当安装或登录问题排查
+- 实例内 `YCP_BLOCKED_HARNESSES`、`agents.blocked` 与 `tasks.agents.blocked` 合并生效，名字不区分大小写且会核对软链自身文件名与 `realpath` 后的文件名；`yonty-bot doctor` 不绑定具体实例，只读环境变量 `YCP_BLOCKED_HARNESSES`，不读实例 `config.json`；被禁用不是“缺程序”，回执原因是 `policy_blocked`（`exitCode:126`），不要当安装或登录问题排查

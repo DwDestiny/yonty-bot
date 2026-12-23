@@ -85,7 +85,10 @@
 
 ## 6. 本机 CLI 策略护栏
 
-`YCP_BLOCKED_HARNESSES` 环境变量（逗号分隔）、配置 `agents.blocked` 以及兼容别名 `tasks.agents.blocked`（列表或逗号分隔字符串）都能声明本机禁用哪些智能体 CLI；名称不区分大小写，别名、`deps.json` 里的程序名、软链自身文件名和 `realpath` 后的文件名都参与核对。被禁用的一律当没装：不探测版本、不查登录态、不读模型清单、不起子进程；`yonty-bot doctor` 显示“已禁用（策略）”/`blocked (policy)`；`bot.agents.discover` 标 `policy_blocked`；`bot.chat.send` 的目标若落在被禁用的智能体上，直接回 `-32004 POLICY_BLOCKED` 并带 `exitCode:126`，不派发也不占幂等窗。
+`YCP_BLOCKED_HARNESSES` 环境变量（逗号分隔）、配置 `agents.blocked` 以及兼容别名 `tasks.agents.blocked`（列表或逗号分隔字符串）都能声明本机禁用哪些智能体 CLI；名称不区分大小写，别名、`deps.json` 里的程序名、软链自身文件名和 `realpath` 后的文件名都参与核对。被禁用的一律当没装：不探测版本、不查登录态、不读模型清单、不起子进程。
+
+- `yonty-bot doctor` 不绑定具体实例，只读取环境变量 `YCP_BLOCKED_HARNESSES`，命中时显示“已禁用（策略）”/`blocked (policy)`；它不读具体实例的 `config.json`，只在 `agents.blocked`/`tasks.agents.blocked` 里配置的名单不会改变 `doctor` 输出。
+- 实例内命令与接口（`bot.agents.discover`、`bot.chat.send`、`/agents`、`/agents use` 与任务派发）合并生效 `YCP_BLOCKED_HARNESSES`、`agents.blocked` 与 `tasks.agents.blocked`：`bot.agents.discover` 标 `policy_blocked`（`status:"blocked"`、`loginState:"blocked"`、`available:false`、`models:[]`）；`bot.chat.send` 的目标若落在被禁用的智能体上，直接回 `-32004 POLICY_BLOCKED` 并带 `exitCode:126`，不派发也不占幂等窗；`/agents`、`/agents use` 与任务派发同样按合并名单拒绝该智能体。
 
 ## 7. 审批双通道、脱敏配置与参考客户端
 

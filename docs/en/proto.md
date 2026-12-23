@@ -85,7 +85,10 @@ Events are delivered as `ycp/event` notifications; each `params` envelope is `{"
 
 ## 6. Local CLI policy guard
 
-`YCP_BLOCKED_HARNESSES` (comma-separated environment variable), config `agents.blocked` and its compatibility alias `tasks.agents.blocked` (list or comma-separated string) declare local agent CLIs that are disabled; matching is case-insensitive and checks aliases, program names from `deps.json`, symlink basenames and `realpath` basenames. A blocked harness is treated as not installed: no version probe, login probe, model catalog or subprocess; `yonty-bot doctor` prints "已禁用（策略）"/"blocked (policy)"; `bot.agents.discover` reports `policy_blocked`; `bot.chat.send` to a blocked target returns `-32004 POLICY_BLOCKED` with `exitCode:126` without dispatching or consuming the idempotency key.
+`YCP_BLOCKED_HARNESSES` (comma-separated environment variable), config `agents.blocked` and its compatibility alias `tasks.agents.blocked` (list or comma-separated string) declare local agent CLIs that are disabled; matching is case-insensitive and checks aliases, program names from `deps.json`, symlink basenames and `realpath` basenames. A blocked harness is treated as not installed: no version probe, login probe, model catalog or subprocess.
+
+- `yonty-bot doctor` is not bound to a specific instance: it reads only the `YCP_BLOCKED_HARNESSES` environment variable and prints "已禁用（策略）"/"blocked (policy)" when matched; it does not read an instance's `config.json`, so names configured only in `agents.blocked`/`tasks.agents.blocked` do not change `doctor` output.
+- In-instance commands and interfaces (`bot.agents.discover`, `bot.chat.send`, `/agents`, `/agents use` and task dispatch) apply `YCP_BLOCKED_HARNESSES`, `agents.blocked` and `tasks.agents.blocked` together: `bot.agents.discover` reports `policy_blocked` (`status:"blocked"`, `loginState:"blocked"`, `available:false`, `models:[]`); `bot.chat.send` to a blocked target returns `-32004 POLICY_BLOCKED` with `exitCode:126` without dispatching or consuming the idempotency key; `/agents`, `/agents use` and task dispatch likewise reject that agent per the merged list.
 
 ## 7. Dual-channel approvals, sanitized configuration and reference client
 
