@@ -69,12 +69,14 @@ class MergeRequest:
 MRResult = MergeRequest
 
 
-LOOKUP_WHY = ("missing", "no_access", "auth", "no_token", "offline", "bad_reply", "same_name", "timeout", "no_tool", "unknown")   # 各平台通用的原因码
+LOOKUP_WHY = ("missing", "no_access", "auth", "no_token", "offline", "bad_reply", "same_name", "timeout", "no_tool", "unknown",
+              "proxy_invalid", "proxy_unreachable", "proxy_timeout", "proxy_auth")   # 各平台通用的原因码；proxy_*（#389）是实例配置 platforms.codeup.proxy 这一层出的错，平台没答话，不是平台原话
 
 
 class MrLookupError(ValueError):
     """平台查不到合并请求的源分支和目标分支。why 是 LOOKUP_WHY 里的原因码（各平台通用，回执按它说可能的原因和下一步）；detail 是平台原话，
-    调用方脱敏后放回执最后；code 是平台回的状态码。令牌、令牌文件路径不许放进 detail。它是 ValueError：原来接 ValueError 的调用方照旧接得住。"""
+    调用方脱敏后放回执最后；code 是平台回的状态码。why 是 proxy_* 时 detail 是服务自己对代理的诊断（按实例语言，只有原因和配置项），不是平台原话，
+    回执不把它写成“平台说”。令牌、令牌文件路径不许放进 detail。它是 ValueError：原来接 ValueError 的调用方照旧接得住。"""
     def __init__(self, why="unknown", detail="", code=""):
         super().__init__(detail or why)
         self.why = why if why in LOOKUP_WHY else "unknown"

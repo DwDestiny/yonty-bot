@@ -132,6 +132,12 @@
     "issue_repo": "DwDestiny/yonty-bot",
     "ci_check": "ci-ok"
   },
+  "platforms": {
+    "_说明": "代码平台接入。codeup.proxy 是云效（Codeup）的按域代理，同时作用于云效 OpenAPI 调用和 tasks.py fetch 取云效 HTTPS 仓库；只支持 http://、socks5://、socks5h://，空串是直连。token、git_user、enabled 这些键不写就用默认值，写法见 docs/config.md",
+    "codeup": {
+      "proxy": ""
+    }
+  },
   "team": {
     "max_parallel": 4,
     "max_tasks": 8,

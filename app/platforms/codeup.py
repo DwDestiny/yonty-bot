@@ -36,6 +36,9 @@ PROXY_KEYS = {
     "auth": "platform.codeup.proxy_auth",
     "auth_too_long": "platform.codeup.proxy_auth_too_long",
 }
+# 查合并请求分支时代理这一层的错（CodeupProxyError.kind）→ 专用的原因码：不再混成 offline / timeout / auth（那是平台没答、令牌坏了的说法）；
+# 认不出的 kind（含“连上了代理但到不了目标”的 unreachable）归代理连不上
+PROXY_WHY = {"invalid": "proxy_invalid", "unreachable": "proxy_unreachable", "timeout": "proxy_timeout", "auth": "proxy_auth"}
 
 
 def _mentions_proxy_auth(*values):
@@ -116,7 +119,9 @@ class CodeupPlatform(Platform):
         return text
 
     def git_proxy(self, cfg=None):
-        """预留给后续 git 取仓库接线：proxy_url 的别名。目前 git 取仓库/推代码不自动读取 platforms.codeup.proxy。"""
+        """宿主机 tasks.py fetch 取云效 HTTPS 仓库时走的按域代理（tasks_box._fetch_proxy 问这里）：proxy_url 的别名，空串是直连。
+        只给和 git_origin 一字不差的 https 地址带（经 GIT_CONFIG_COUNT 注入 http.https://codeup.aliyun.com/.proxy），别的域名、SSH、SCP 不带；
+        任务外的手工 git 不受影响。不合法抛 ValueError：只说配置项，不回显地址和密码。"""
         return self.proxy_url(cfg)
 
     @staticmethod
@@ -172,6 +177,7 @@ class CodeupPlatform(Platform):
     def mr_refs(self, link, run=None, cfg=None, api=None, token=None):
         """经云效 OpenAPI 取源分支和目标分支。先按路径查仓库号，再 GET changeRequests/<localId>。token 非空时用它（项目令牌），否则读 token_path。
         查不到时抛 MrLookupError（是 ValueError）：接口的 HTTP 错误按状态码认原因，令牌文件没有或读不了、网络不通各认各的；
+        代理这一层（配置不合法、连不上、超时、认证失败）各认 proxy_* 原因码，原话是按实例语言的诊断，不说成平台的话；
         平台原话只带接口回的正文，不带异常原文（令牌文件的路径在里头）。接口的 SystemExit 到这里为止，不往取仓库的路上漏。"""
         if isinstance(link, str): link = self.parse_mr_url(link)
         if not isinstance(link, MRLink) or link.repo.platform != self.name: raise ValueError("not a Codeup merge-request link")
@@ -183,16 +189,16 @@ class CodeupPlatform(Platform):
         try:
             proxy = self.proxy_url(cfg)
         except ValueError:
-            raise MrLookupError("unknown", tr(lang, PROXY_KEYS["invalid"])) from None   # 明确说是 platforms.codeup.proxy 这个配置项
+            raise MrLookupError("proxy_invalid", tr(lang, PROXY_KEYS["invalid"])) from None   # 明确说是 platforms.codeup.proxy 这个配置项，不是令牌
         kw = self._with_proxy(call, {"token": token} if token else {"token_path": token_path}, proxy)
 
         def get(path):
             """一次接口调用。接口的 SystemExit（HTTP 错误）到这里为止：按状态码认原因、只带接口回的正文；不往取仓库的路上漏。
-            代理连不上、超时、认证失败各认各的原因（offline / timeout / auth），消息按实例语言只有配置项、没有代理地址和密码。
+            代理这一层的错（CodeupProxyError）各认各的原因码 proxy_*，原话是按实例语言的诊断、只有原因和配置项，没有代理地址和密码。
             别的错不带异常原文（令牌文件的路径在里头）：网络不通、回的不是 JSON 各认各的，认不出的归 unknown。"""
             try: return call("GET", path, **kw)
             except CodeupProxyError as e:
-                why = {"unreachable": "offline", "timeout": "timeout", "auth": "auth"}.get(e.kind, "unknown")
+                why = PROXY_WHY.get(e.kind, "proxy_unreachable")
                 key = e.key or PROXY_KEYS.get(e.kind, "")
                 detail = tr(lang, key) if key else str(e)
                 raise MrLookupError(why, detail) from None

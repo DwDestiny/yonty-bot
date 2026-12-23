@@ -115,6 +115,38 @@
     "zh": "核对链接，确认这台机器的账号读得到这个仓库，再取一次；还不行就看服务日志",
     "en": "check the link, make sure this machine's account can read the repository, then fetch again; if it still fails, check the service log"
   },
+  "fetch.mr_why_proxy_invalid": {
+    "zh": "实例配置的代理（platforms.codeup.proxy）不是有效的代理地址：只支持 http://、socks5:// 或 socks5h://，并且要带主机名。这是实例 config.json 这一层的问题，不是 {platform} 个人令牌的问题",
+    "en": "the proxy configured for this instance (platforms.codeup.proxy) is not a valid proxy URL: only http://, socks5:// or socks5h:// with a host are supported. This is a problem in the instance config.json, not with the {platform} personal token"
+  },
+  "fetch.mr_next_proxy_invalid": {
+    "zh": "请主人核对实例 config.json 里 platforms.codeup.proxy 的写法（只支持 http://、socks5:// 或 socks5h://，账号密码按 URL 百分号编码写），改好后再取一次",
+    "en": "ask the owner to check platforms.codeup.proxy in the instance config.json (only http://, socks5:// or socks5h://; credentials are percent-encoded in the URL), fix it, then fetch again"
+  },
+  "fetch.mr_why_proxy_unreachable": {
+    "zh": "连不上实例配置的代理（platforms.codeup.proxy）：连接被拒、主机名解析不了、TLS 失败，或者代理连上了但到不了 {platform}。这是实例配置或网络的问题，不是 {platform} 个人令牌的问题",
+    "en": "the proxy configured for this instance (platforms.codeup.proxy) cannot be reached: connection refused, unknown host, TLS failed, or the proxy is up but cannot reach {platform}. This is an instance configuration or network problem, not with the {platform} personal token"
+  },
+  "fetch.mr_next_proxy_unreachable": {
+    "zh": "请主人确认 platforms.codeup.proxy 里的代理地址和端口没写错、服务所在的机器连得上这个代理、这个代理到得了 {platform}，改好后再取一次",
+    "en": "ask the owner to make sure the proxy address and port in platforms.codeup.proxy are correct, that the machine running the service can reach the proxy and that the proxy can reach {platform}, then fetch again"
+  },
+  "fetch.mr_why_proxy_timeout": {
+    "zh": "实例配置的代理（platforms.codeup.proxy）没有及时回话：代理太慢或者卡住了。这是实例配置或网络的问题，不是 {platform} 个人令牌的问题",
+    "en": "the proxy configured for this instance (platforms.codeup.proxy) did not answer in time: the proxy is slow or stuck. This is an instance configuration or network problem, not with the {platform} personal token"
+  },
+  "fetch.mr_next_proxy_timeout": {
+    "zh": "请主人确认这个代理（platforms.codeup.proxy）还活着、网络是通的，稍后再取一次；还不行就换一个代理，或清空这个配置项改成直连",
+    "en": "ask the owner to make sure this proxy (platforms.codeup.proxy) is alive and the network works, then fetch again later; if it keeps happening, switch to another proxy or clear this setting to connect directly"
+  },
+  "fetch.mr_why_proxy_auth": {
+    "zh": "实例配置的代理（platforms.codeup.proxy）拒绝了代理自己的用户名/密码（代理认证失败）。被拒的是代理的账号密码，不是 {platform} 的个人令牌",
+    "en": "the proxy configured for this instance (platforms.codeup.proxy) rejected its own username/password (proxy authentication failed). What was rejected is the proxy account, not the {platform} personal token"
+  },
+  "fetch.mr_next_proxy_auth": {
+    "zh": "请主人核对 platforms.codeup.proxy 里代理的账号密码（按 URL 百分号编码写，比如 @ 写成 %40），改好后再取一次",
+    "en": "ask the owner to check the proxy account in platforms.codeup.proxy (percent-encoded in the URL, for example @ written as %40), fix it, then fetch again"
+  },
   "fetch.dest_busy": {
     "zh": "_ext/{name} 已经存在，而且不是这项功能管的仓库副本；换个仓库名或先移走它。",
     "en": "_ext/{name} already exists and is not a repository copy managed by this feature; use another repository name or move it away first."
