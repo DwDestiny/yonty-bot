@@ -181,12 +181,13 @@ class ProtoServer:
         """AppChannel 收尾后的历史记录：走同一条写盘入口，不另开第二条。"""
         rec = rec if isinstance(rec, dict) else {}
         turn_id, seq = str(rec.get("turnId") or ""), int(rec.get("msgSeq") or 0)
+        channel = str(rec.get("channel") or "app")
         ext = self._ref_of_turn(turn_id, rec.get("externalRef"))
         with self._cond:   # 这条历史已经写过，(assistant, turnId, msgSeq) 记下来：后来的 record_outbound 不再重复写
             self._seen.setdefault(("assistant", turn_id, seq), True)
             while len(self._seen) > 4000: self._seen.pop(next(iter(self._seen)))
         self._write_history(self._target_of(turn_id), "assistant", str(rec.get("text") or ""), turn_id, seq,
-                            str(rec.get("messageId") or self._message_id("app", turn_id, seq)), "app", ext)
+                            str(rec.get("messageId") or self._message_id(channel, turn_id, seq)), channel, ext)
         return True
 
     def bind_channels(self):
@@ -331,14 +332,16 @@ class ProtoServer:
             self._serve(conn)
 
     def _admit(self, conn):
-        """准入：跨 uid 立刻拒连；超过 MAX_CLIENTS 也直接关。"""
+        """准入：跨 uid 立刻拒连；超过 MAX_CLIENTS 也直接关；先占位登记槽位，防极速断连竞态。"""
         if not _verify_peer_uid(conn):
             log.warning("proto connection refused: peer uid is not %s", os.getuid())
             conn.close(); return False
+        key = id(conn)
         with self._cond:
             if len(self._clients) >= MAX_CLIENTS:
                 log.warning("proto connection refused: %d clients already connected", len(self._clients))
                 conn.close(); return False
+            self._clients[key] = (conn, None)
         return True
 
     def _serve(self, conn):
@@ -347,7 +350,9 @@ class ProtoServer:
             with self._cond: self._clients.pop(key, None)
         session = _wire.ClientSession(conn.makefile("rb"), conn.sendall, conn.close, self.hub, self.dispatch,
                                       self._server_info(), {"bot": True, "subscriptions": "ycp/subscribe"}, on_close=closed)
-        with self._cond: self._clients[key] = (conn, session)
+        with self._cond:
+            if key in self._clients and not getattr(session, "_finished", False):
+                self._clients[key] = (conn, session)
 
     def _server_info(self):
         meta = getattr(self.br, "META", None)
@@ -375,11 +380,12 @@ class ProtoServer:
         for conn, session in clients:
             try: conn.shutdown(socket.SHUT_RDWR)
             except OSError as exc: log.debug("proto client already closed: %s", exc)
-            try: session.close("server_stop")
-            except Exception: log.exception("proto session close failed")
-            for worker in (getattr(session, "_writer", None), getattr(session, "_reader_thread", None)):
-                if isinstance(worker, threading.Thread) and worker is not threading.current_thread():
-                    worker.join(2)
+            if session is not None:   # 刚经 _admit 占位的 (conn, None) 还没有会话：只关套接字
+                try: session.close("server_stop")
+                except Exception: log.exception("proto session close failed")
+                for worker in (getattr(session, "_writer", None), getattr(session, "_reader_thread", None)):
+                    if isinstance(worker, threading.Thread) and worker is not threading.current_thread():
+                        worker.join(2)
             try: conn.close()
             except OSError as exc: log.debug("proto client close: %s", exc)
         if srv is not None:

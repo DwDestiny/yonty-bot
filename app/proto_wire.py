@@ -195,6 +195,10 @@ class EventHub:
         with self._cond:
             self._subs.pop(sub_id, None)
 
+    def has_subscriber(self, sub_id):
+        with self._cond:
+            return sub_id in self._subs
+
     def next_event(self, sub_id, timeout=0.5):
         """等这个订阅者的下一条事件；超时或订阅已撤返回 None。"""
         deadline = time.monotonic() + max(0.0, float(timeout))
@@ -264,7 +268,7 @@ class ClientSession:
     def _frame(self, obj):
         """编码一帧；返回 (bytes, 原因)。原因非空表示这帧不能发（太大或不可序列化）。"""
         try:
-            data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            data = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         except (TypeError, ValueError) as exc:
             return None, f"encode_error: {exc}"
         if len(data) > MAX_LINE:
@@ -443,7 +447,11 @@ class ClientSession:
     def _pump(self, sub_id):
         while not self._closed:
             ev = self.hub.next_event(sub_id)
-            if ev is not None: self._send_event(ev)
+            if ev is not None:
+                self._send_event(ev)
+                continue
+            if not self.hub.has_subscriber(sub_id):
+                break
 
     def _submit(self, rid, method, params):
         """业务请求交给 8 线程池：慢调用绝不堵住读线程上的 ping 和其他请求。"""

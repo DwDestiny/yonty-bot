@@ -574,5 +574,48 @@ class ProtoWireTest(unittest.TestCase):
         self.assertTrue(conn.read()["result"]["pong"], "降级后连接还能接着用")
 
 
+    def test_pump_exits_on_unsubscribe_and_frame_rejects_nonfinite(self):
+        # 外部退订后 ycp-pump 线程 1 秒内退出，不空转
+        conn, hub = self.connect()
+        conn.ready()
+        conn.initialize()
+        conn.request(2, "ycp/subscribe", types=None)
+        sub_resp = conn.read()
+        self.assertTrue(sub_resp["result"]["subscribed"])
+        sub_id = conn.session._subs[0]
+        # 泵线程在订阅响应之后才起：最多等 1 秒等它出现（等状态，不假设读完响应就已存在）
+        deadline, pumps = time.monotonic() + 1.0, []
+        while True:
+            pumps = [t for t in threading.enumerate() if t.name == "ycp-pump" and t.is_alive()]
+            if pumps or time.monotonic() >= deadline: break
+            time.sleep(0.01)
+        self.assertTrue(pumps, "订阅后 1 秒内应有 ycp-pump 线程")
+        hub.unsubscribe(sub_id)
+        self.assertTrue(wait_for(lambda: not any(t.is_alive() for t in pumps), timeout=1.0),
+                        "外部退订后 ycp-pump 线程未在 1 秒内退出")
+
+        # dispatcher 返回非有限浮点时回 -32603 SERIALIZATION_ERROR，连接不断
+        def dispatcher(method, params, cancel_event):
+            if method == "bot.nan":
+                return {"value": float("nan")}
+            if method == "bot.inf":
+                return {"value": float("inf")}
+            return {"ok": True}
+
+        for rid, method in ((11, "bot.nan"), (12, "bot.inf")):
+            c, _ = self.connect(dispatcher=dispatcher)
+            c.ready()
+            c.initialize()
+            c.request(rid, method)
+            err = c.read()
+            self.assertEqual(rid, err["id"], err)
+            self.assertEqual(-32603, err["error"]["code"], err)
+            self.assertEqual("SERIALIZATION_ERROR", err["error"]["data"]["code"], err)
+            c.request(rid + 100, "ycp/ping")
+            self.assertTrue(c.read()["result"]["pong"], "连接应继续可用")
+            c.close()
+
+
+
 if __name__ == "__main__":
     unittest.main()

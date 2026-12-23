@@ -15,6 +15,7 @@ Pos:    app/channels/ 的原生渠道。纯 app 实例（没配飞书/企微）�
 """
 
 import importlib.util
+import itertools
 import logging
 import os
 import sys
@@ -182,8 +183,8 @@ class AppChannel(Channel):
         log.warning(msg, *args)
 
     def _next_seq(self, turn_id):
-        n = self._seqs.pop(turn_id, 0) + 1
-        self._seqs[turn_id] = n
+        counter = self._seqs.setdefault(turn_id, itertools.count(1))
+        n = next(counter)
         if len(self._seqs) > 512: self._seqs.pop(next(iter(self._seqs)), None)
         return n
 
