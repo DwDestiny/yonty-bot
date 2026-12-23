@@ -1,14 +1,11 @@
 """本机 CLI 探测、登录解析、版本记录与模型清单缓存（门面 app/agents.py 的部件）。
-
 Input:  门面 app/agents.py 绑定的全局名字（经 ag. 现取）与同目录辅助模块；不 import agents。
 Output: 门面绑回的顶层函数/类/常量。
 Pos:    由 app/agents.py 按同目录文件路径加载的扁平部件；只放代码，全局名字经 ag. 现取。
 """
-
 import codecs, errno, hashlib, json, logging, math, os, re, select, shlex, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import importlib.util
-
-__all__ = ('RecordBroken', 'live_bin', '_pinned', '_bad_display_char', '_clean', '_tail', 'valid_model_id', 'safe_display', '_spawn_why', '_cannot_start_why', '_blocked_words', '_blocked_cfg', '_inst_config', 'blocked_harnesses', 'is_blocked_harness', '_blocked_entry', '_blocked_profile', '_cli_meta', '_cli', '_run_failed', '_norm_key', '_json_login', '_first_json', '_text_login', 'auth_verdict', 'auth_probe', '_parse_tab_models', '_parse_devin_models', '_cat_path', '_load_fsio', '_file_key', '_file_json', '_Entries', '_cat_load', '_cat_save', '_deps_path', '_deps_rows', '_deps_bin', '_deps_install', '_program', 'bg_track', 'bg_start', 'background_threads', 'join_background', '_entry_rows', '_probe_now', 'probe_thread_start', '_catalog_entry', '_model_token', '_effort_token', '_valid_effort', 'implicit_model_effort')
+__all__ = ('RecordBroken', 'live_bin', '_pinned', '_bad_display_char', '_clean', '_tail', 'valid_model_id', 'safe_display', '_spawn_why', '_cannot_start_why', '_blocked_words', '_blocked_cfg', '_inst_config', 'blocked_harnesses', 'is_blocked_harness', '_pkg_dir_hit', '_blocked_entry', '_blocked_profile', '_cli_meta', '_cli', '_run_failed', '_norm_key', '_json_login', '_first_json', '_text_login', 'auth_verdict', 'auth_probe', '_parse_tab_models', '_parse_devin_models', '_cat_path', '_load_fsio', '_file_key', '_file_json', '_Entries', '_cat_load', '_cat_save', '_deps_path', '_deps_rows', '_deps_bin', '_deps_install', '_program', 'bg_track', 'bg_start', 'background_threads', 'join_background', '_entry_rows', '_probe_now', 'probe_thread_start', '_catalog_entry', '_model_token', '_effort_token', '_valid_effort', 'implicit_model_effort')
 __const__ = ('VERSIONS', '_LIVE', 'MODEL_ID_RE', 'MD_LINK_RE', 'CLI_CAP', 'LOGIN_BOOL_KEYS', 'LOGIN_STATE_WORDS', 'LOGIN_NONE_WORDS', 'LOGIN_OUT_WORDS', 'CACHE_S', 'PROBE_TIMEOUT', '_CAT_LOCK', 'fsio', '_FILE_MEMO', '_PROBE_GATE', '_PROBE_THREADS', '_BG_LOCK', '_BG_THREADS', '_IMPLICIT_MODEL_CACHE', '_IMPLICIT_MODEL_TTL')
 
 VERSIONS = os.path.join(os.path.dirname(os.path.abspath(ag.__file__)), "state", "agents-versions.json")   # 各家的版本记录，agent_updates.py 经 fsio 写（原子换上去）
@@ -20,8 +17,7 @@ class RecordBroken(RuntimeError):
     抛出这一种，任务 runner 按失败收尾（tasks_run.run），不留在 running。"""
 
 def live_bin(name):
-    """这家在用的独立目录版程序（更新闭环换上的：VERSIONS 里这家记的 live.bin）。以盘上的为准，每次都核对文件换没换：
-    任务 runner（python tasks.py run）是另一个进程，看不到服务进程的内存——换版以后新开的任务读盘就拿到新版，钉进任务记录的也是它；服务重启后也不用谁再放回来。
+    """这家在用的独立目录版程序（VERSIONS 里这家记的 live.bin）：以盘上的为准，每次都核对文件换没换——任务 runner 是另一个进程，看不到服务进程的内存，换版后新开的任务读盘就拿到新版。
     没换过、那一份程序已经不在了返回空串（照原来的查法）。记录文件坏了抛 RecordBroken，不吞成“没换过”。"""
     if not os.path.exists(ag.VERSIONS): return ""
     st = os.stat(ag.VERSIONS)
@@ -134,9 +130,18 @@ def blocked_harnesses(src=None):
             if x: out.add(str(x).strip().lower())
     return out
 
+_PKG_ENTRY = frozenset(("cli.js", "cli.mjs", "index.js", "main.js", "zcode.cjs"))   # 各家的通用脚本入口文件名
+_PKG_MARKS = (("/@anthropic-ai/claude-code/", "claude"), ("/@earendil-works/pi-coding-agent/", "pi"), ("/@google/antigravity/", "agy"), ("/@antigravity/", "agy"), ("/zcode/", "zcode"))   # 规范名对齐 blocked_harnesses
+
+def _pkg_dir_hit(rp, names):
+    """realpath 是不是某一家 npm 包的通用脚本入口：包目录特征和通用入口文件名（或 /zcode/ 下的 .js/.cjs）都命中才算；独立命名的可执行文件（父目录里碰巧带 devin/zcode/antigravity）不按包目录特征拦。"""
+    low, base = rp.lower().replace("\\", "/"), os.path.basename(rp.lower())
+    return any(key in names and mark in low and (base in _PKG_ENTRY or (mark == "/zcode/" and base.endswith((".js", ".cjs"))))
+               for mark, key in _PKG_MARKS)
+
 def is_blocked_harness(name_or_path, src=None, conf=None):
-    """这个名字/路径是不是被禁的本机 CLI：规范适配器名、原始名、deps.json 的程序名，以及名字、配置里的 bin、cmd 第一个词在软链自身文件名与 realpath 之后的文件名，逐个对。
-    只读环境变量和配置：绝不启动子进程，也绝不读 ~/.<cli> 目录。realpath 解析不出来时按原样的文件名对，不因此算没命中。"""
+    """这个名字/路径是不是被禁的本机 CLI：规范适配器名、原始名、deps.json 的程序名，以及名字、配置里的 bin、cmd 第一个词在软链自身文件名与 realpath 之后的文件名，逐个对；
+    realpath 指向 npm 包的通用脚本入口时按包目录特征认（与规范名对齐）。只读环境变量和配置：绝不启动子进程，也绝不读 ~/.<cli> 目录。realpath 解析不出来时按原样的文件名对，不因此算没命中。"""
     names = ag.blocked_harnesses(src)
     if not names: return False
     conf = conf if isinstance(conf, dict) else {}
@@ -146,8 +151,11 @@ def is_blocked_harness(name_or_path, src=None, conf=None):
         if not c: continue
         if c.lower() in names: return True
         p = os.path.expanduser(c)
-        for base in (os.path.basename(p), os.path.basename(os.path.realpath(p))):   # 软链自身名（npm 装的 claude -> cli.js）和指向的真实文件名都要核
+        try: rp = os.path.realpath(p)
+        except OSError: rp = p
+        for base in (os.path.basename(p), os.path.basename(rp)):   # 软链自身名（npm 装的 claude -> cli.js）和指向的真实文件名都要核
             if base and base.lower() in names: return True
+        if ag._pkg_dir_hit(rp, names): return True
     return False
 
 def _blocked_entry():
@@ -166,9 +174,8 @@ def _blocked_profile(name, cls=None, raw=None):
 
 def _cli_meta(argv, timeout=None, cap=None):
     """只读地跑一个智能体 CLI 子命令。返回 (退出码, stdout, stdout+stderr 的末尾, 是不是被 cap 截断, 起不来的原因)。
-    第五项 None 是程序起来了、退出了：退出码和输出是它的。不是 None 就是根本没问到——程序起不来（找不到、没有执行权限、起进程的别的错）或者没在时限里回话
-    （("timeout", 秒数)）：这时前三项只是凑数的（退出码 1、输出空或者一句超时），调用方要照第五项说“<程序> 起不来：原因”，不能拿空的输出去判“认不出”。
-    输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；截断时丢掉最后一条不完整的行。超过 timeout 秒算用不了，说明里写清是超时。"""
+    第五项 None 是程序起来了、退出了；不是 None 就是根本没问到（起不来或超时），前三项只是凑数的，调用方要照第五项说“<程序> 起不来：原因”。
+    输出落临时文件、最多读 cap 字节：程序失控狂吐不会撑爆内存；截断时丢掉最后一条不完整的行。超过 timeout 秒算用不了。"""
     if argv and ag.is_blocked_harness(argv[0]):   # 本机策略禁用：一个子进程都不起，原因照“起不来”那条路说
         return 1, "", ag.tr("agents.policy_blocked", name=os.path.basename(str(argv[0]))), False, ("policy_blocked", "")
     import tempfile
@@ -276,9 +283,7 @@ def auth_verdict(rc, out, tail=""):
 
 def auth_probe(argv, timeout=8, lang=""):
     """跑一次 <程序> auth status 并判登录（auth_verdict），上手向导、Devin 的自动发现、护栏自检共用这一个口径。返回 (结论, 原文, 没问成的原因)。
-    结论 True 已登录、False 没登录、None 看不出；原因是空串就是问到了（认不出的由调用方说“看不出登录状态”）。
-    程序起不来时结论 None、原因写清是哪一种（找不到、没有执行权限、没在时限里回话）；起来了但没说出登录不登录就报错退出、被信号结束的也算没问成，
-    原因带退出码和它自己的输出末尾。这些都不是“回答认不出”，不能并成“看不出登录状态”。只读探测，不登录、不起会话。"""
+    结论 True 已登录、False 没登录、None 看不出；程序起不来、报错退出、被信号结束都算没问成，原因写清是哪一种并带退出码和输出末尾，不能并成“看不出登录状态”。只读探测，不登录、不起会话。"""
     cmd = os.path.basename(str(argv[0] if argv else ""))
     if argv and ag.is_blocked_harness(argv[0]):   # 本机策略禁用：不起子进程，也不去碰它的登录态
         return None, "", ag.tr("agents.cannot_start", lang, cmd=cmd, why=ag._cannot_start_why(("policy_blocked", ""), cmd, lang))
@@ -325,8 +330,7 @@ def _cat_path():
     return os.path.join(os.path.dirname(os.path.abspath(ag.__file__)), "state", "agents-models.json")
 
 def _load_fsio():
-    """仓库写文件的原子写法（app/fsio.py，跟 agents.py 同一个目录、一起进实例）。钩子测试会把 agents.py 单独复制到临时目录，
-    那里没有 fsio.py：这种副本只需要能进钩子入口，清单写文件用同一个原子写法的缩小版兜底。"""
+    """仓库写文件的原子写法（app/fsio.py，跟 agents.py 同一个目录、一起进实例）；钩子测试把 agents.py 单独复制到临时目录时没有 fsio.py，用同一个原子写法的缩小版兜底。"""
     import importlib.util
     try:
         path = os.path.join(os.path.dirname(os.path.abspath(ag.__file__)), "fsio.py")
@@ -364,9 +368,8 @@ def _file_key(path):
 
 def _file_json(path, load, cache_fresh=False):
     """按文件状态缓存一份 JSON：键是 (inode, 修改时间, ctime, 大小)，变了才重新读、重新解析（load 读不出来返回 None，不缓存）。
-    刚写过的文件默认不缓存（和 tasks.load 同一口径）：原子换新正好复用 inode、时间又落在同一格时，文件状态认不出来。cache_fresh=True 只给安装清单用：
-    服务自己写清单时会顺手清缓存，deps.json 随安装换，都不是 agent-versions 这种两秒内反复改的状态文件。
-    读不到、读坏了不缓存：调用方照旧每回重试，等它出现。返回的是缓存里那一份，调用方只读、不改（要改先拷一份）。"""
+    刚写过的文件默认不缓存（和 tasks.load 同一口径）；cache_fresh=True 只给安装清单用，服务自己写清单时会顺手清缓存，deps.json 随安装换。
+    读不到、读坏了不缓存：调用方照旧每回重试。返回的是缓存里那一份，调用方只读、不改（要改先拷一份）。"""
     key = ag._file_key(path)
     if key is None: ag._FILE_MEMO.pop(path, None); return load()
     hit = ag._FILE_MEMO.get(path)
@@ -384,8 +387,7 @@ class _Entries(dict):
     def items(self): return [(k, dict(v) if isinstance(v, dict) else v) for k, v in dict.items(self)]
 
 def _cat_load():
-    """读清单文件。不是 JSON、形状不对（顶层不是字典、agents/defaults 不是字典）都按空的算：调用方就当没查过，重查。
-    文件没变就用上次解析好的（_file_json），每次给一份新的顶层字典：调用方改顶层、换掉某一栏的条目再存，都碰不到缓存。"""
+    """读清单文件。不是 JSON、形状不对（顶层不是字典、agents/defaults 不是字典）都按空的算：调用方就当没查过，重查。文件没变就用 _file_json 那份，每次给一份新的顶层字典，改顶层碰不到缓存。"""
     def load():
         try:
             with open(ag._cat_path(), encoding="utf-8") as f: d = json.load(f)
@@ -417,8 +419,7 @@ def _deps_bin(name):
     return next((r.get("bin") or name for r in ag._deps_rows() or [] if isinstance(r, dict) and r.get("agent") == name), name)
 
 def _deps_install(name):
-    """deps.json 里按各家登记的装法（官方安装脚本、命令或文档指引）；没登记返回空串。
-    deps.json 读不到、坏了就抛错，不当成没登记：原因由 how_to 写进回执。"""
+    """deps.json 里按各家登记的装法（官方安装脚本、命令或文档指引）；没登记返回空串，读不到、坏了就抛错，原因由 how_to 写进回执。"""
     rows = ag._deps_rows()
     if rows is None:   # 读不到、坏了：照旧抛错（原因由 how_to 写进回执）
         with open(ag._deps_path(), encoding="utf-8") as f: json.load(f)
@@ -504,8 +505,7 @@ def probe_thread_start(name, cls, conf, program):
         return th, True
 
 def _catalog_entry(name, cls, conf, installed, refresh=False, probe=True, wait_probe=True, program="", bootstrap=False):
-    """读模型清单缓存。成员和任务路径 probe=False：已有缓存哪怕过期也照用、绝不重查；只有这家从来没有清单可查时，
-    冷启动补一次初始探测（否则成员/任务命令连可选清单都拿不出来）。允许探测时只起后台单飞线程；wait_probe 为真才等它回来。"""
+    """读模型清单缓存。成员和任务路径 probe=False：已有缓存哪怕过期也照用；只有这家从来没查过时冷启动补一次初始探测。允许探测时只起后台单飞线程；wait_probe 为真才等它回来。"""
     if ag.is_blocked_harness(name): return ag._blocked_entry()   # 本机策略禁用：也不拿旧缓存说可用
     if not getattr(cls, "discover", False):
         return {"supported": False, "ok": False, "models": [], "efforts": list(getattr(cls, "efforts", ()) or ())}
@@ -560,8 +560,7 @@ def _valid_effort(x):
 
 def implicit_model_effort(name, program=""):
     """这家没显式指定时，尽力只读探知它自己会用哪个模型/思考档。探知不到返回空串，不猜、不把版本号当模型。
-    Claude 看环境变量和用户级 settings.json；再只读跑一次 --version 让测试里的假程序能自报 model/effort。结果按进程内短缓存，
-    缓存键带程序、PATH 解析结果和配置文件修改时间：主人改完配置，下一屏就能看到，不给展示路径增加每次起程序的开销。"""
+    Claude 看环境变量和用户级 settings.json，再只读跑一次 --version 让测试里的假程序能自报；结果按进程内短缓存，键带程序、PATH 解析结果和配置文件修改时间，改完配置下一屏就能看到。"""
     name = str(name or "")
     if ag.is_blocked_harness(name) or ag.is_blocked_harness(program): return "", ""   # 本机策略禁用：不读它的配置目录，也不为展示起一次程序
     if name != "claude": return "", ""

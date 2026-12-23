@@ -603,6 +603,8 @@ def main():
             interrupted = tasks._mod("perms").recover_interrupted(tasks._me())
             if interrupted: log.warning("recovered interrupted permission executions: %s", ",".join(x["id"] for x in interrupted))
         except Exception: log.exception("interrupted permission recovery failed")
+    try: ident_start()   # 先占身份套接字：已在跑的实例拒绝第二份，不打 Traceback、不启渠道/任务线程
+    except RuntimeError as e: sys.exit(str(e))
     channels.start(stopping)   # 各渠道的常驻线程：收事件，和只这个渠道有的功能（飞书的旁听、卡片按钮回调、菜单点击）
     try: feishu_gateway_note_unavailable()   # 配置要共享网关但用不了：启动就说清原因（日志一行、私聊主人一次），不静默退回 lark-cli
     except Exception: log.exception("gateway unavailable note failed")
@@ -610,7 +612,6 @@ def main():
     threading.Thread(target=task_loop, args=(stopping,), daemon=True).start()
     try: hook_reload()
     except OSError: log.exception("webhook listen failed")
-    ident_start()
     try: proto_start()   # 常驻协议服务：state/proto.sock 0600，起不来只记日志
     except Exception: log.exception("proto service start failed")
     try: tasks.agents.probe_background(tasks._me())   # 启动后后台补模型清单；成员和任务路径只读缓存
