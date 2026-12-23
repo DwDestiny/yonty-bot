@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -685,6 +686,38 @@ class ProtoE2ETest(unittest.TestCase):
         client.wait_ready()
         res = client.request("initialize", {"protocolVersion": "1.0"})
         self.assertEqual("1.0", res["protocolVersion"])
+
+    def test_app_channel_seq_monotonic_and_history_channel_prefix(self):
+        """审查回归：① AppChannel._next_seq 多线程多轮不撞号、从 1 连续递增；② 渠道收尾历史的 messageId 前缀与落盘渠道一致。"""
+        e = A.Inst(self, cfg_patch=_fake_on, lead=True)
+        server = e.b.proto_start()
+        self.assertIsNotNone(server, "协议服务要能在假 IM 实例上起来")
+        self.addCleanup(lambda: e.b.proto_stop())
+        ch = server._app_channel()
+        self.assertIsNotNone(ch, "app 渠道要能按登记表取到")
+
+        got, errors, per_thread = [], [], 25
+        def worker():
+            try: got.extend(ch._next_seq("turn-seq") for _ in range(per_thread))
+            except Exception as exc: errors.append(exc)
+        threads = [threading.Thread(target=worker, name="seq-probe") for _ in range(8)]
+        for t in threads: t.start()
+        for t in threads: t.join(TIMEOUT)
+        self.assertEqual([], errors)
+        total = per_thread * len(threads)
+        self.assertEqual(total, len(got), "每个线程每轮都应拿到一个号")
+        self.assertEqual(list(range(1, total + 1)), sorted(got), "_next_seq 发出的号不撞、从 1 连续递增")
+
+        cases = (("fake", "fake"), ("feishu", "feishu"), ("", "app"))   # (传入 channel, 期望前缀)：空的退回 app
+        for channel, _ in cases:
+            self.assertTrue(server._on_channel_history({"turnId": "turn-hist-" + (channel or "blank"), "msgSeq": 3,
+                                                        "text": "hi", "channel": channel}))
+        with open(server.handlers._hist_path, encoding="utf-8") as fh:
+            on_disk = {rec["turnId"]: rec for rec in map(json.loads, fh.read().splitlines())}
+        for channel, want in cases:
+            turn = "turn-hist-" + (channel or "blank")
+            rec = on_disk[turn]
+            self.assertEqual((want, "%s_%s_3" % (want, turn)), (rec["channel"], rec["messageId"]), rec)
 
     def test_peer_uid_reject_bad_parent_dir_and_manifest_code(self):
         e = A.Inst(self, cfg_patch=_fake_on, lead=False)
