@@ -550,6 +550,11 @@ def revoke(tk, subject, n, by):
     typed = subject
     subject = _subject_key(tk, typed)
     if not subject: return tk.members.missing(tk, typed)
+    if subject != CONTROLLER and not is_project(subject):
+        with _lock(tk):
+            d = load(tk)
+        if subject not in (d.get("rules") or {}) and not tk.members.get(tk, subject) and not tk.members.resolve(tk, typed):
+            return revoke_usage(tk, typed)
     rule = None
     with _lock(tk):
         d = load(tk)

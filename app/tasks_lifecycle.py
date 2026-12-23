@@ -175,6 +175,20 @@ def create(**fields):
             num = tk.next_num(proj, existing)
             fields["id"] = n
             owner_texts = [x.get("text") or "" for r in existing if tk.is_need_root(r) for x in ((r.get("need") or {}).get("origin") or []) if x.get("text")]
+            # 活跃对话轮里派子任务：父节点是普通对话任务而非需求根，把父对话轮收件箱/首条主人原话也纳入照抄原话检测
+            _parent_id = None
+            if isinstance(fields.get("tree"), dict): _parent_id = fields["tree"].get("parent")
+            if _parent_id is None: _parent_id = fields.get("parent")
+            if isinstance(_parent_id, int) and not isinstance(_parent_id, bool): pass
+            elif isinstance(_parent_id, str) and _parent_id.isdigit(): _parent_id = int(_parent_id)
+            else: _parent_id = None
+            if _parent_id is not None:
+                _parent_task = next((r for r in existing if isinstance(r, dict) and r.get("id") == _parent_id), None)
+                if _parent_task is not None and not tk.is_need_root(_parent_task):
+                    for _item in (tk.inbox_items(_parent_id) or []):
+                        if _item.get("text"): owner_texts.append(_item.get("text"))
+                    for _x in ((_parent_task.get("need") or {}).get("origin") or []):
+                        if _x.get("text"): owner_texts.append(_x.get("text"))
             if fields.get("redo_of"): owner_texts = []   # 重做、换人的标题是从被顶替的节点逐字抄来的，不再当新标题查“照抄原话”
             if fields.get("owner_text"): owner_texts.insert(0, fields["owner_text"])
             bad = tk.check_title(fields.get("title"), owner_texts[0] if owner_texts else "")

@@ -1148,9 +1148,15 @@ def ident_serve(conn, probe=None):
                 ok, msg = br.box_rec(pid, recs, probe)
                 out = {"ok": msg} if ok else {"err": msg}
         else: out = {"err": T('不认识的请求')}
-        conn.sendall((json.dumps(out, ensure_ascii=False) + "\n").encode())
+        try:
+            conn.sendall((json.dumps(out, ensure_ascii=False) + "\n").encode())
+        except (BrokenPipeError, ConnectionResetError):
+            br.log.debug("ident reply failed: peer disconnected")
     except Exception as x:
-        br.log.exception("ident request failed")
+        if isinstance(x, (BrokenPipeError, ConnectionResetError)):
+            br.log.debug("ident request failed: peer disconnected")
+        else:
+            br.log.exception("ident request failed")
         br.ident_reply(conn, {"err": T('服务办这条时出错：{0}', " ".join(str(x).split())[:200] or type(x).__name__)})   # 调用栈只进日志；命令行拿到的是一句原因，不说成“服务没在跑”
     finally: conn.close()
 
@@ -1158,6 +1164,7 @@ def ident_serve(conn, probe=None):
 def ident_reply(conn, out):
     """回一行 JSON 给命令行；对方已经走了（发不出去）只记日志，这一条到此为止。"""
     try: conn.sendall((json.dumps(out, ensure_ascii=False) + "\n").encode())
+    except (BrokenPipeError, ConnectionResetError): br.log.debug("ident reply failed: peer disconnected")
     except OSError: br.log.exception("ident reply failed")
 
 

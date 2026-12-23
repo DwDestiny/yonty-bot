@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import re
 import stat
 import sys
@@ -1067,7 +1068,7 @@ class AutoTest(Base):
         self.assertTrue(text.startswith(body), '草稿存在实例目录里，发给主人的就是这一份')
         self.assertNotIn(os.path.expanduser('~'), body, '私人路径不进去')
         self.assertEqual([l[2:].split(' | ')[0].strip() for l in body.splitlines()[4:]], ['哪家程序', '从哪版到哪版', '操作系统和机器架构', '哪一步没过', '说明', '复现用的演练命令', 'Yonty Bot 的版本'])
-        self.assertIn('| 1.7.0 → 1.8.0 |', body); self.assertIn('Linux x86_64', body)
+        self.assertIn('| 1.7.0 → 1.8.0 |', body); self.assertIn(f'{platform.system()} {platform.machine()}', body)
         gh = os.path.join(self.dir, 'gh')
         with open(gh, 'w') as f: f.write('\n'.join(['#!/bin/sh', 'printf "%s\\n" "$@" >> ' + self.dir + '/gh.argv', 'echo "created https://github.com/x/y/issues/1"', '']))
         os.chmod(gh, 0o755); self.au.exe = lambda prog: gh
