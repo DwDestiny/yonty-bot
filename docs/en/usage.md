@@ -233,7 +233,7 @@ Requirements: `tasks.cloud.environment_id` is configured; you personally assign 
 - Claude Code is the main line. agy, Devin and Pi can be agents for members and tasks (see [config.md](../config.md) (Chinese)). ZCode is off by default, and Codex is not implemented yet.
 - WeCom has no context and no listen mode. Sending and receiving passed a live test on 2026-11-20 and has not been re-tested in this period.
 - macOS can be tried, but a closed lid means missed messages. The watchdog and `/upgrade` depend on systemd, which macOS does not have. It has not been tested live.
-- There is no web console. The docs are mostly in Chinese; eight user docs already have English versions under `docs/en/`. Service-composed text is Chinese by default, and with `language: en` the parts already moved into `app/i18n.py` are in English.
+- There is no web console. The docs are mostly in Chinese; 14 user docs already have English versions under `docs/en/`. Service-composed text is Chinese by default, and with `language: en` the parts already moved into `app/i18n.py` are in English.
 - “Read the record and take over” and “independent acceptance” have automated tests. Data from real projects is still being accumulated. There is no performance data for cloud execution and automatic selection.
 
 ## 14. Command table

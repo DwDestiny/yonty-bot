@@ -38,7 +38,7 @@
 
 ## 文档与贡献
 
-**英文文档有哪些？** `docs/en/` 有 quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu、architecture、tasks、boundary、faq、comparison；其余参考以中文为主。入口见 [README](../README.md) 和 [文档索引](README.md)。
+**英文文档有哪些？** `docs/en/` 有 quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu、architecture、tasks、boundary、faq、comparison、proto；其余参考以中文为主。入口见 [README](../README.md) 和 [文档索引](README.md)。
 
 **发现安全漏洞怎么报？** 按 [SECURITY.md](../SECURITY.md) 私下报告，不要公开开 issue。
 

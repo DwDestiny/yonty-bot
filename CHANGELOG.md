@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.8.1 · 2026-12-21 · 维护：Yonty Bot contributors
+> 6.9.0 · 2026-12-23 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,22 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.9.0] - 2026-12-23
+
+这一版新增开放控制协议 `yonty-bot proto`（YCP v1 `bot.*` 能力域）与原生 `app` 渠道，支持外部桌面/Web/IDE 客户端安全接入运行中实例或按需独立启动；同时提供本机 CLI 策略护栏（`YCP_BLOCKED_HARNESSES` / `agents.blocked`）与显式开启的主人私聊会话记录只读开关（`owner_read_transcripts`）。升级不用等任务跑完，没有人工步骤。
+
+### 新增
+- `yonty-bot proto` 双模代理与纯标准库参考客户端（PR `#390`，`scripts/proto_proxy.py`、`scripts/cli.py`、`scripts/proto_client_example.py`）：Attach / `--standalone` 双模接入、`fd 1` 隔离、Attach 断连不停服、`ident.sock` 防双开、<=80 行参考客户端支持 `--socket`/`--cmd`（含 SSH 透传）并自动脱敏；
+- YCP v1 传输与无损切流事件中枢、常驻 `state/proto.sock`（`0600`、`SO_PEERCRED`/`LOCAL_PEERCRED`、最多 32 并发客户端、长路径兼容）与 11 个 `bot.*` 方法 / 8 类事件（PR `#390`、`#393`、`#394`、`#395`、`#397`、`#398`）：`ycp/ready` → `initialize` → `ycp/subscribe` → `bot.snapshot` 无损切流与背压合并（`bot.message.delta` 同轮合并、超载推 `ycp.stream.resync_required`）、`clientMsgId` 幂等与白名单 `externalRef`、`bot.chat.history` 单调 `hid` 分页与 4 MiB 自动压缩、`bot.approvals.decide` 与飞书/企微卡片及斜杠命令共用 `perm_decide_structured` 双通道同步且零 `nonce` 泄露、`bot.channels.configure` 走 `psecrets` 零回显与失败原子回滚、任务巡检与出站回复同步广播 `bot.task.progress` / `bot.member.updated` / `bot.message.final` / `bot.channel.status_changed`；
+- 原生 `app` 渠道（PR `#391`，`app/channels/proto_app.py`、`scripts/scaffold.py`）：默认关闭、`stream_reply` 默认 `true`，支持流式 `append`/`replace` 与 6.8.0 静默/撤稿规则，无客户端在线时失败关闭返回 `False` / `{"how":"failed"}` 并告警；纯 `app` 实例免 IM 凭据由 `scaffold.py` 生成；
+- 本机 CLI 策略护栏（PR `#392`、`#393`）：`YCP_BLOCKED_HARNESSES`、`agents.blocked` 与兼容别名 `tasks.agents.blocked`（含软链自身文件名与 `realpath`）全链路前置短路，被禁 CLI 零探测、零起子进程、不读登录目录，`bot.agents.discover` 标 `policy_blocked`，`bot.chat.send` 回 `-32004 POLICY_BLOCKED`（`exitCode: 126`）；
+- 双语协议文档与功能地图（PR `#396`）：新增 `docs/proto.md`、`docs/en/proto.md` 与 `.agents/skills/verify-yonty-bot/features/proto.md`，同步 `app/config.example.json`、`docs/config.md`、`docs/architecture.md`、`docs/README.md` 与 `app/AGENTS.md`。
+
+### 变更与修复
+- 显式失败关闭的主人私聊会话记录只读开关（PR `#388`）：新增 `config.json` 顶层 `owner_read_transcripts`（默认 `false`，严格只认布尔 `true`），仅主人私聊主控只读查阅本机 `agy`/`claude` 会话记录，其余身份/场景、凭据与写操作继续拦截；
+- 发版前并发与边界收口（PR `#398`）：修复 `ProtoServer` `MAX_CLIENTS` 占位竞态与停服空会话防护、`EventHub` 外部退订后 `_pump` 退出防忙等、`_on_channel_history` 渠道名一致性、`_EXT_REFS` 加锁读取、`AppChannel._next_seq` 原子递增、非有限数值与 `allow_nan=False` 拦截，以及 `bot.channels.configure` `OSError` 隐藏宿主机路径；
+- 升级说明：升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。
 
 ## [6.8.1] - 2026-12-21
 

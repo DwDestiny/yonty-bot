@@ -2,7 +2,7 @@
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文 (README.zh-CN.md)</a></p>
 
-> 6.8.1 · 2026-12-21 · MIT · **English** | [简体中文](README.zh-CN.md)
+> 6.9.0 · 2026-12-23 · MIT · **English** | [简体中文](README.zh-CN.md)
 
 **Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes.
 
@@ -160,7 +160,7 @@ One-line install: `curl -fsSL https://raw.githubusercontent.com/DwDestiny/yonty-
 
 Containers: the image's default `CMD` runs the safe four-scenario demo (`cli.py demo --auto`), with no credentials required. For production self-hosting, create the instance outside the checkout (`python3 scripts/setup.py` defaults to `~/work/mybot`; set `YONTY_INSTANCE_DIR=~/work/mybot` to mount it into the compose default `${YONTY_INSTANCE_DIR:-../../yonty-instance}:/data/instance`) and override `command` as described in the comments in [docker/docker-compose.yml](docker/docker-compose.yml) to start `python3 /data/instance/bridge.py`. Run it from the repository root with `docker compose -f docker/docker-compose.yml up`.
 
-The unified command-line entry is [scripts/cli.py](scripts/cli.py) (`yonty-bot version|demo|doctor|setup|help`); [pyproject.toml](pyproject.toml) packages `app/` and all of its runtime resources, and the container files live in [docker/](docker/) ([Dockerfile](docker/Dockerfile), [docker-compose.yml](docker/docker-compose.yml)). After `python3 -m pip install -e .`, run `yonty-bot doctor [--lang en|zh]` for a read-only check of Python, git, Node.js and the agent CLIs, or `yonty-bot --help` for the full command list. You can also run `python3 scripts/cli.py <command>` from a checkout.
+The unified command-line entry is [scripts/cli.py](scripts/cli.py) (`yonty-bot version|demo|doctor|setup|proto|help`); [pyproject.toml](pyproject.toml) packages `app/` and all of its runtime resources, and the container files live in [docker/](docker/) ([Dockerfile](docker/Dockerfile), [docker-compose.yml](docker/docker-compose.yml)). After `python3 -m pip install -e .`, run `yonty-bot doctor [--lang en|zh]` for a read-only check of Python, git, Node.js and the agent CLIs, or `yonty-bot --help` for the full command list. You can also run `python3 scripts/cli.py <command>` from a checkout.
 
 You use your own Claude subscription. Before you install, read [When not to use it](#when-not-to-use-it), [Cost and subscription](#cost-and-subscription) and [Security boundaries](#security-boundaries).
 
@@ -266,6 +266,8 @@ How jobs move and report back:
 - **Faster replies.** Direct messages to agy over ACP reuse a warm process (`reuse=1`), built-in guards run cached in-process (the guard chain drops from about 281ms to 6.9ms), the Feishu shared gateway serializes per stream and opens the card in one first-chunk update, and WeCom streams replies in fragments (re-pushing the full text if a stream expires). See [CHANGELOG.md](CHANGELOG.md).
 - **Saving tokens.** A fixed prompt prefix, continuing sessions that have not expired, compacting before the cache expires, and cheaper models for cheap jobs. See [docs/cache.md](docs/cache.md) (Chinese).
 
+- **Open control protocol.** `yonty-bot proto` exposes YCP v1 `bot.*` for external desktop/Web/IDE clients, attaching to a running instance or starting standalone; native `app` channel included. See [docs/en/proto.md](docs/en/proto.md).
+
 ## Cost and subscription
 
 - Yonty Bot is free, under the MIT license.
@@ -335,7 +337,7 @@ Details are in [docs/boundary.md](docs/boundary.md) (Chinese). Config, chat stat
 - The Mac is not tested in practice. The alert when the service dies and the `/upgrade` command rely on systemd, which a Mac does not have.
 - There is no web console.
 - Service-composed messages are Chinese by default. With `language: en`, the interface text and receipts already moved into `app/i18n.py` are in English; text not yet migrated remains Chinese. Text written by the model follows the model.
-- The docs are mostly in Chinese; English versions under `docs/en/` now cover quickstart, setup, usage, troubleshooting, members, schedules, wecom, feishu-menu, architecture, tasks, boundary, faq and comparison.
+- The docs are mostly in Chinese; English versions under `docs/en/` now cover quickstart, setup, usage, troubleshooting, members, schedules, wecom, feishu-menu, architecture, tasks, boundary, faq, comparison and proto.
 
 ## Comparison
 
@@ -374,5 +376,6 @@ Start with the [documentation index](docs/README.md). English user docs live und
 - Every setting: [docs/config.md](docs/config.md) (Chinese)
 - Caching and tokens: [docs/cache.md](docs/cache.md) (Chinese)
 - Troubleshooting by symptom: [docs/en/troubleshooting.md](docs/en/troubleshooting.md)
+- Open control protocol: [docs/en/proto.md](docs/en/proto.md) (Chinese: [docs/proto.md](docs/proto.md))
 
 For contributing, see [CONTRIBUTING.md](CONTRIBUTING.md). For security problems, see [SECURITY.md](SECURITY.md). For changes between versions, see [CHANGELOG.md](CHANGELOG.md). License: [MIT](LICENSE). The hero image and diagrams in this README are AI-generated and are not covered by the MIT license; see [docs/assets/README.md](docs/assets/README.md#来源与许可).
