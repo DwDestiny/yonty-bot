@@ -321,6 +321,8 @@ def revoke_scopes(tk, name):
     state, n, left = mb._rp(os.path.join(tk.ROOT, "state")), 0, []
     for p in dict.fromkeys(files):
         if not mb._under(mb._rp(p), [state]): continue
+        if not os.path.lexists(p):
+            continue
         sc, why = mb._scope_object(p)
         if why: left.append((p, why)); continue
         if sc.get("retired") is True: continue
