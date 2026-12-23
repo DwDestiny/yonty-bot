@@ -44,7 +44,7 @@ m = importlib.util.module_from_spec(spec); sys.modules['bridge'] = m; spec.loade
 m.ident_start(); print('ident.sock listening', flush=True); time.sleep(600)
 EOF2
 STANDBY=$!
-until [ -S "$SHORT/state/ident.sock" ]; do sleep 0.2; done
+until grep -q 'ident.sock listening' _tmp/verify/e/cli-3-standby.out 2>/dev/null; do sleep 0.2; done
 ls -i "$SHORT/state/ident.sock"                   # 记下 inode
 env HOME="$HOME1" PATH="$FB:$PATH" TMPDIR="$R/tmp" python3 "$SHORT/bridge.py"; echo "exit=$?"
 env HOME="$HOME1" PATH="$FB:$PATH" TMPDIR="$R/tmp" python3 "$SHORT/bridge.py" 2>&1 | head -1 > _tmp/verify/evidence/cli-5-second.txt

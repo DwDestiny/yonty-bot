@@ -15,6 +15,9 @@
 - 审批双通道同步：一份权限请求同时出现在 IM 私聊卡片/文字与 `bot.approval.requested`，无论在 IM 回 `/allow`/`/always`/`/deny` 还是调 `bot.approvals.decide`，都走同一个 `perm_decide_structured`，落定后更新 IM 卡片/回执并广播 `bot.approval.resolved`；超时拒绝、过期补批同样广播；记录和事件不含卡片 nonce
 - 脱敏配置与 `psecrets` 零回显：`bot.channels.list` 只给安全标量和布尔，密钥键、凭据路径键和容器值不返回；`bot.channels.configure` 校验后非密钥写 `config.json`、密钥存 `psecrets`（`_channel_<渠道名>`），只回 `secretsConfigured` 与指纹，失败回滚凭据文件和密钥，明文不进回执、事件和日志
 - 参考客户端 `scripts/proto_client_example.py`：纯标准库（<=80 行），支持 `--socket` 或 `--cmd`（`shlex` 拆参数，不经过 shell，可接 `ssh -T -o BatchMode=yes`），走完 ready/initialize/subscribe/snapshot/status/ping/shutdown 并输出一行脱敏 JSON 摘要，握手失败退出 1
+- 6.9.1 `--standalone` 的 EOF 回帧排空：stdin 是普通文件（如 `< 请求.jsonl`）、在途请求还没处理完就提前 EOF 时，先等已提交的在途 `bot.*` 请求把回帧按序排完再结束会话，零丢帧；EOF 后不按空闲超时提前退出，等所有回帧和服务端关闭才返回 0
+- 6.9.1 `AppChannel._next_seq` 并发安全：序号的查找、计数、淘汰和高水位记录在一把条件锁内原子完成（不依赖 host 锁，host 是空桩也安全）；普通轮从 1 递增（同轮再来一条接着数，计数器超 512 淘汰最老的键并记下高水位，老轮再来一条不会重发 `msgSeq 1`）；`send:` / `user:` 这类跨轮复用的会话键每键独立单调计数、永不淘汰
+- 6.9.1 `agents.blocked` 认包入口：软链自身文件名和 `realpath` 文件名逐个对名单之外，`realpath` 指向某一家 npm 包的通用脚本入口（如 `cli.js`）时按包目录特征认，指向它的任意别名软链同样拦截；独立命名的可执行文件（父目录里碰巧带 devin/zcode/antigravity）不按包目录特征拦，未禁的家不误拦
 
 ## 怎么到这里（用户的角度）
 

@@ -72,7 +72,7 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 - `ctlscene-1-member.json`：`ok: true`，`msg` 以「成员 宁宁 建好了」开头
 - `ctlscene-2-member-refused.json`：`ok: false`、`msg` 写「已经有叫 宁宁 的在岗成员」；回执里没有 `error` 键，照样算失败
 - `ctlscene-3-fire.json`：`ok: true`，`task.member` 是 宁宁、`task.status` 是 `approved`
-- `ctlscene-4-wait.json`：`settled: true`、`active` 是空；`tasks` 里这件活最后的状态和 `ctlscene-5-state.json` 的 `tasks[]` 对得上
+- `ctlscene-4-wait.json`：`settled: true`、`active` 是空；`tasks` 里这件活最后的状态和 `ctlscene-5-state.json` 的 `tasks[]` 对得上。假模式下 `fire → wait` 落定的终态是 `lost`（假成员只回一句「收到」不交回，这是假模式的正常结果，不是工具坏了）；要看真交回的 `done` 得用 `--agents real`
 - `ctlrestart-1-restart.json`：`old_pid` 和 `new_pid` 不同，`pid_exited`、`same_instance` 都是 `true`，`restart_count` 加一；`ctlrestart-2-doctor.json` 里「进程在」写的是新 pid
 - `ctlevent-1-message.json` 的回执和 `say` 一样带 `messages`（私聊文字会被主控应答），`entry_result.status` 是 `queued`，但事件先过了渠道入口：开录制时实例 `state/event-shapes.jsonl` 里多一条对应形状（脱敏后的占位，不是原文；`ctlevent-2-group.json` 是同事在群里 @ 的形状）
 - `ctlevent-3-card.json`：`entry_result.status` 是 `handled`（卡片回调在入口当场办完）
