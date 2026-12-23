@@ -23,10 +23,12 @@
 | `channels.wecom.owner_userid` | 启用企微时必填 | 主人的企微 userid，从日志 `recv` 行看 |
 | `channels.wecom.credentials` | `wecom-cli` | 机器人凭证来源：`wecom-cli`（读 `wecom-cli auth init` 存的）或 JSON 文件路径 |
 | `channels.wecom.stream_reply` | `true` | 布尔开关，控制企微聊天回复是否走真流式分片推送：默认 `true`，边生成边更新同一条回复；设为 `false` 退回原来的一次性回复（先“思考中”，结束时更新为结果）。流式会话超过 6 分钟过期（846608）时自动把最终全文补推到原会话，不丢字 |
+| `channels.app.enabled` | `false` | 启用原生 `app` 渠道，供 `yonty-bot proto` 的 YCP v1 客户端收发消息、审批和渠道配置。`channels.app.owner_id` 缺省 `app_owner`，`channels.app.stream_reply` 缺省 `true`（写 `false` 退回整条 final）；没有协议客户端在线时单向投递会告警并返回未送达。见 [proto.md](proto.md) |
 | `cross_im_read` | `false` | 两个渠道都启用时：会话能不能读另一个 IM 的聊天记录。打开要主人确认，见 boundary.md |
 | `tasks.enabled` | `true` | 长任务开关，见 tasks.md |
 | `tasks.default_agent` | 没有 | 缺省智能体的正式名字（`claude`、`agy`、`devin`、`pi`、`zcode`）。写了就由配置定，主人不能用 `/agents use` 改；不认识的名字在 `/status` 报配置错，解析时忽略 |
 | `tasks.agents_order` | `["claude","agy","devin","pi","zcode"]` | 没配缺省智能体时按这个顺序找第一家可用的。写了但漏掉几家，漏掉的按这个缺省顺序接在后面；不认识的名字在 `/status` 报配置错，解析时忽略 |
+| `agents.blocked` | `[]` | 本机禁用的智能体 CLI 名单，列表或逗号分隔字符串；同时支持兼容写法 `tasks.agents.blocked` 和环境变量 `YCP_BLOCKED_HARNESSES`。名称不区分大小写，别名、程序名、软链自身文件名和 `realpath` 后的文件名都参与核对；被禁用的一家不探测版本、不查模型、不起子进程，派活和 `bot.chat.send` 按策略拒绝。见 [proto.md](proto.md) |
 | `tasks.root` | `~/work/.bot-tasks` | 任务工作树放哪（按服务名分子目录）。不能在实例目录里 |
 | `tasks.stream_keep_days` | `30` | 终态任务的原始运行日志在压缩包 `stream.log.gz` 里按轮保留多少天；过期的前轮从压缩包前面剪掉，全部过期才删压缩包，`stream.summary.json` 里的复盘和花费摘要永久留。`0` 是压缩后不保留原始日志 |
 | `tasks.resources` | 见说明 | 按资源放行：`floor_gb` 1.5、`floor_pct` 10（可用内存底线取两者较大）、`pressure_pct` 20、`max_units` 8（单元总数上限）、`freeze_gb` 0.75、`freeze_pressure_pct` 60（可用低于 `freeze_gb` 或内存压力超过它就冻结一个单元）、`thaw_after_s` 60（冻满多久才解冻）、`thaw_margin_gb` 0.5 和 `thaw_pressure_pct` 40（可用回到 `freeze_gb` 加这个余量、压力不超过它才解冻）、`freeze_settle_s` 90（冻一个后至少等这么久、内存没见好才冻下一个）、`freeze_max_min` 20（冻满这么久就停掉单元，按中断交回）、`default_build_gb` 4、`default_light_gb` 1、`build_roles` `["开发","排查","验收"]`。见 tasks.md 第 1 节 |
