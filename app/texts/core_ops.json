@@ -391,6 +391,30 @@
     "zh": "草稿合并请求 !{number}：{source} → {target}\n{url}",
     "en": "draft merge request !{number}: {source} → {target}\n{url}"
   },
+  "platform.codeup.proxy_invalid": {
+    "zh": "platforms.codeup.proxy 不是有效的代理地址（只支持 http://、socks5:// 或 socks5h://，并带主机名）",
+    "en": "platforms.codeup.proxy is not a valid proxy URL (only http://, socks5:// or socks5h:// with a host are supported)"
+  },
+  "platform.codeup.proxy_unreachable": {
+    "zh": "连不上 platforms.codeup.proxy 配的代理（连接被拒、主机名解析不了或 TLS 失败）",
+    "en": "cannot reach the proxy in platforms.codeup.proxy (connection refused, unknown host, or TLS failed)"
+  },
+  "platform.codeup.proxy_target_unreachable": {
+    "zh": "已经连上 platforms.codeup.proxy 配的代理，但无法到达目标服务器",
+    "en": "connected to the proxy in platforms.codeup.proxy, but cannot reach the target server"
+  },
+  "platform.codeup.proxy_timeout": {
+    "zh": "platforms.codeup.proxy 配的代理没有及时回话",
+    "en": "the proxy in platforms.codeup.proxy did not answer in time"
+  },
+  "platform.codeup.proxy_auth": {
+    "zh": "platforms.codeup.proxy 配的代理拒绝了用户名/密码（认证失败）",
+    "en": "the proxy in platforms.codeup.proxy rejected the username/password"
+  },
+  "platform.codeup.proxy_auth_too_long": {
+    "zh": "platforms.codeup.proxy 里的用户名/密码超过 255 字节，SOCKS5 带不了",
+    "en": "the username/password in platforms.codeup.proxy is longer than 255 bytes, which SOCKS5 cannot carry"
+  },
   "bridge.cli_usage": {
     "zh": "用法：python3 bridge.py（常驻服务）；python3 bridge.py --cache-check [次数]（缓存检查，默认 3 个会话）",
     "en": "Usage: python3 bridge.py (long-running service); python3 bridge.py --cache-check [count] (cache check, 3 sessions by default)"
