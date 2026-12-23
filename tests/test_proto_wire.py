@@ -583,8 +583,13 @@ class ProtoWireTest(unittest.TestCase):
         sub_resp = conn.read()
         self.assertTrue(sub_resp["result"]["subscribed"])
         sub_id = conn.session._subs[0]
-        pumps = [t for t in threading.enumerate() if t.name == "ycp-pump" and t.is_alive()]
-        self.assertTrue(pumps, "订阅后应有 ycp-pump 线程")
+        # 泵线程在订阅响应之后才起：最多等 1 秒等它出现（等状态，不假设读完响应就已存在）
+        deadline, pumps = time.monotonic() + 1.0, []
+        while True:
+            pumps = [t for t in threading.enumerate() if t.name == "ycp-pump" and t.is_alive()]
+            if pumps or time.monotonic() >= deadline: break
+            time.sleep(0.01)
+        self.assertTrue(pumps, "订阅后 1 秒内应有 ycp-pump 线程")
         hub.unsubscribe(sub_id)
         self.assertTrue(wait_for(lambda: not any(t.is_alive() for t in pumps), timeout=1.0),
                         "外部退订后 ycp-pump 线程未在 1 秒内退出")
