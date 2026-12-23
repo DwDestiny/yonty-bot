@@ -320,12 +320,14 @@ def _keep_public(items, open_=()):
 
 
 def _keep_links(links, open_=()):
-    """中间软链同理：链本身或它指的落点落在私密路径里的不重建。返回 (留下的, 拦下的 [(链, 私密路径)])。"""
+    """中间软链同理：链本身或它指的落点落在私密路径里的不重建。返回 (留下的, 拦下的 [(链, 私密路径)])。
+    拦下的每一条和 _keep_public 一样记一条“沙箱不放回”决策日志：_tell_private_tools 压掉 progress 时，箱里为什么用不了这个命令要查得到。"""
     kept, blocked = {}, []
     for q, tgt in links.items():
         s = "" if any(tk._under(os.path.realpath(q), [o]) for o in open_) else tk._private_spot(q) or tk._private_spot(tgt)
         if s: blocked.append((q, s))
         else: kept[q] = tgt
+    for q, s in blocked: tk.decide(T('沙箱不放回'), path=q, why=T('装在私密目录 {0} 下', s))
     return kept, blocked
 
 
@@ -335,12 +337,80 @@ def _tool_names(p, path):
     return [os.path.basename(e) for e in es if any(tk._under(h, [p]) for h in (e, *tk.link_hops(e)))]
 
 
+def _owner_private_chat(o):
+    """这个来源聊天是不是主人私聊：记录自带 owner 标记，或聊天号就是服务知道的主人家私聊号（企微这类聊天号等于主人 ID 的渠道）。"""
+    if o.get("owner") is True: return True
+    cid = o.get("chat_id") or tk.origin_chat_id(o)
+    home = tk.owner_home()
+    return bool(cid and home.get("chat_id") and cid == home.get("chat_id"))
+
+
+def _same_origin_chat(a, b):
+    """两份来源是不是同一个聊天：先比聊天号（没有聊天号从会话键取）；没有聊天号的同渠道私聊按会话键/渠道比。"""
+    ac, bc = a.get("channel") or "", b.get("channel") or ""
+    if ac and bc and ac != bc: return False
+    ai, bi = a.get("chat_id") or tk.origin_chat_id(a), b.get("chat_id") or tk.origin_chat_id(b)
+    if ai and bi: return ai == bi
+    ak, bk = a.get("key") or "", b.get("key") or ""
+    if ai or bi: return bool(ak and bk and ak == bk)
+    return bool((ak and bk and ak == bk) or (ac and ac == bc and a.get("chat_type") == b.get("chat_type") == "p2p"))
+
+
+def _schedule_creator(t):
+    """定时运行任务记的 schedule 对应的定时记录（scheduler.py:718-720 只把原聊天抄进 origin，创建者主人身份留在 creator 上）。"""
+    ref = t.get("schedule") or ""
+    return (tk._mod("scheduler").by_ref(ref) or {}) if ref else {}
+
+
+def _quiet_private_hint(t):
+    """这句私密目录工具提醒要不要压掉：只压明确不是主人私聊的会话。群聊压；非主人的同事私聊压；
+    主人私聊、负责人替主人私聊拆出的子任务（派活人不是主人，但树上那件根任务是主人私聊发起的）、主人私聊建的定时运行照旧提醒一次；
+    同事私聊建的定时运行、同事私聊子任务也压掉；没有来源的老记录和测试任务照旧提醒一次。
+    是私聊还是群一律经 tk.origin_place 取（仓库唯一来源入口，不手读 chat_type）：只有 chat_id 没写 chat_type、又不是主人私聊的来源，
+    origin_place 按群判，这里照样压掉，别把宿主私密目录路径广播出去。"""
+    o = t.get("origin") if isinstance(t.get("origin"), dict) else {}
+    if not (o.get("chat_id") or o.get("key") or o.get("message_id")): return False   # 没有来源（或只有渠道）的老记录：照旧提醒一次，不按补出来的去处压
+    if tk.origin_place(o, t)["chat_type"] != "p2p": return True   # 群聊、只有聊天号看不出私聊的非主人来源：不广播宿主目录
+    req = t.get("requester") if isinstance(t.get("requester"), dict) else {}
+    if t.get("schedule"):
+        if o.get("owner") is True or req.get("owner") is True or _owner_private_chat(o): return False
+        sc = _schedule_creator(t)
+        if sc:
+            cr = sc.get("creator") if isinstance(sc.get("creator"), dict) else {}
+            co = cr.get("origin") if isinstance(cr.get("origin"), dict) else {}
+            if cr.get("owner") is True and (not co or _same_origin_chat(co, o)): return False   # 定时运行建在主人私聊
+            return True   # 同事私聊建的定时运行：不把宿主目录结构广播给同事
+        if o.get("owner") is False or req.get("id") in ("schedule", "trigger"): return True
+        return False   # 没有定时记录的直造老记录/测试任务：没有明确同事证据照旧提醒一次
+    if req.get("owner") is True or _owner_private_chat(o): return False
+    root = tk.root_task(t) or t
+    if root.get("id") == t.get("id"): return True   # 非主人同事私聊：不把宿主目录结构广播给同事
+    ro = root.get("origin") if isinstance(root.get("origin"), dict) else {}
+    rreq = root.get("requester") if isinstance(root.get("requester"), dict) else {}
+    if tk.origin_place(ro, root)["chat_type"] != "p2p" or not (rreq.get("owner") is True or _owner_private_chat(ro)): return True
+    cid, rid = o.get("chat_id") or tk.origin_chat_id(o), ro.get("chat_id") or tk.origin_chat_id(ro)
+    if not cid: return False   # 子任务来源没写聊天号：随根任务主人私聊
+    if not rid: return not _same_origin_chat(o, ro)
+    return bool(cid != rid or (o.get("channel") and ro.get("channel") and o.get("channel") != ro.get("channel")))   # 明确指向另一条同事私聊时压掉
+
+
 def _tell_private_tools(t, blocked, path):
-    """工具链落在私密目录下、箱里用不了：给主人说一句人话（任务回报里的一条）。每次搭箱都会走到这里：同一个任务同一句话只说一次。"""
+    """工具链落在私密目录下、箱里用不了：给主人说一句人话（任务回报里的一条）。每次搭箱都会走到这里：同一个任务同一句话只说一次。
+    其他智能体 CLI（不是当前任务所用的）落在私密目录里不广播；普通工具在群聊和非主人同事私聊里也不把宿主目录结构作为 progress 广播。
+    压掉的每一项在 _keep_public/_keep_links 里已经记过一条“沙箱不放回”的决策日志，这里只不再写 progress。"""
     home = tk._rp("~")
+    ag = tk.agent_of(t)
+    current = ag.name if ag is not None else None
+    other_agents = {n for n in (tk.agents.AGENTS or {}) if n != current}
     for p, s in blocked:
+        names = list(dict.fromkeys(tk._tool_names(p, path)))
+        if not names:
+            names = [os.path.basename(p)]
+        filtered = [n for n in names if n not in other_agents]   # 其他智能体的 CLI：不让这个任务替它报
+        if not filtered: continue   # 决策日志已有这一项，不写 progress
         text = T('{0} 装在私密目录 {1} 下，带范围的成员在沙箱里用不了它；要用请装到别处',
-                 T('、').join(dict.fromkeys(tk._tool_names(p, path))) or os.path.basename(p), s.replace(home, "~", 1) if s.startswith(home + os.sep) else s)
+                 T('、').join(filtered), s.replace(home, "~", 1) if s.startswith(home + os.sep) else s)
+        if _quiet_private_hint(t): continue   # 决策日志已有这一项，不写 progress
         if not any(e.get("private_tool") == p for e in tk.events(t["id"])): tk.event(t["id"], "progress", text, private_tool=p)   # 按放回目录（机器值）去重，不拿译文比
 
 
