@@ -7,7 +7,7 @@ authors:
 repository-code: "https://github.com/DwDestiny/yonty-bot"
 url: "https://github.com/DwDestiny/yonty-bot"
 license: MIT
-version: 6.9.0
+version: 6.9.1
 date-released: 2026-12-23
 abstract: "Self-hosted team layer that connects coding agent CLIs (Claude Code, Antigravity, Devin, Pi, ZCode) to Feishu/Lark and WeCom chats: a coordinator hands work to a standing project lead, each version goes to one worker on its own branch, and the service re-runs the verify command before reporting PASS."
 keywords:

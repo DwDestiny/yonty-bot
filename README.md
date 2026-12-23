@@ -2,7 +2,7 @@
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文 (README.zh-CN.md)</a></p>
 
-> 6.9.0 · 2026-12-23 · MIT · **English** | [简体中文](README.zh-CN.md)
+> 6.9.1 · 2026-12-23 · MIT · **English** | [简体中文](README.zh-CN.md)
 
 **Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes.
 

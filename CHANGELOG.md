@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.9.0 · 2026-12-23 · 维护：Yonty Bot contributors
+> 6.9.1 · 2026-12-23 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,20 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.9.1] - 2026-12-23
+
+这一版新增云效（Codeup）按域代理 `platforms.codeup.proxy`（同时覆盖 OpenAPI 与 `tasks.py fetch` 宿主机 git 拉码），修复带范围任务在群聊/同事私聊泄露其他智能体私密目录提醒、PTY 下 `git` 挂等凭据、协议模块拆分与 EOF 排空、以及 6.9.0 试跑与全量验证发现的边界问题。升级不用等任务跑完，没有人工步骤。
+
+### 新增
+- 云效（Codeup）按域代理 `platforms.codeup.proxy`（`#389`，PR `#401`、`#402`，`app/platforms/codeup.py`、`app/platforms/base.py`、`app/tasks_box.py`、`app/texts/core_ops.json`、`docs/config.md`、`app/config.example.json`）：纯 Python 标准库实现 `http://`、`socks5://`、`socks5h://`（明确拒绝不完整的 `https://` 代理写法），覆盖 OpenAPI（`tasks.py mr` 与 `mr_refs`）及 `tasks.py fetch` 精确匹配 `https://codeup.aliyun.com` 的网络 `clone`/`fetch`（经 `GIT_CONFIG_COUNT` 注入 `http.https://codeup.aliyun.com/.proxy`，不影响其他域名与 IM）；新增 4 个 `proxy_*` 专用 `LOOKUP_WHY` 原因码与中英双语脱敏诊断（不回显代理地址、密码与令牌，不误标“Codeup 原话”或令牌失效）。
+
+### 修复
+- 抑制非当前智能体私密目录提醒与群聊/同事私聊泄露（`#387`，PR `#401`，`app/tasks_box.py`、`app/members_perms.py`）：带范围任务搭箱时不再将宿主 PATH 中其他智能体 CLI（如 `devin`）的私密目录提醒作为 `progress` 广播，仅记决策日志；对当前智能体提醒统一按 `origin_place` 判别来源（含定时任务与子任务），群聊与同事私聊一律压掉 `progress`，仅主人私聊保留一次去重提醒；成员退场 `revoke_scopes` 跳过磁盘上本就不存在的 `scope-forced.json`。
+- 补齐 `GIT_ENV_PIN["GIT_TERMINAL_PROMPT"] = "0"`（PR `#401`，`app/tasks_mcp.py`）：防止宿主机任务环境与沙箱内 PTY 下 `git ls-remote` / `fetch` / `push` 访问需凭据 HTTPS 远端时死等 `/dev/tty` 直至心跳超时。
+- 开放控制协议与渠道层收口（PR `#400`，`app/proto_handlers.py` → `app/proto_channels.py`、`app/proto_wire.py`、`app/channels/proto_app.py`、`app/bridge_watch.py`、`scripts/proto_proxy.py`、`scripts/scaffold_manifest.py`）：拆出渠道方法层；`AppChannel._next_seq` 改用条件变量消除并发字典竞争且 `send:/user:` 持久键独立单调不淘汰；`ClientSession._read_loop` 在 EOF 前先等待在途请求回帧排空，修复 `--standalone < 请求.jsonl` 普通文件 stdin 丢帧；严格拒绝 `NaN`/`Infinity` 并统一 `1.x` 版本提示；`_proto_member_sync` 增加重入保护，`_proto_task_sync` 去除多余全局锁。
+- 启动竞态、断管异常与权限/拦截边界修复（PR `#400`、`#402`，`app/bridge.py`、`app/bridge_marks.py`、`app/perms.py`、`app/tasks_lifecycle.py`、`app/agents_discover.py`、`tests/test_agent_updates.py`）：提前 `ident_start()` 占位防止双开竞态、`ident_serve` 捕获客户端早断 `BrokenPipeError`/`ConnectionResetError`、`/perms revoke` 不存在成员改走官方入口给出清晰提示、负责人在活跃对话轮派子任务抄主人原话直接拒收、按规范包名与通用入口脚本（如 `cli.js`）收紧禁用名单防任意软链绕过且零误拦、修复 ARM64 测试平台断言，并同步修正 4 份功能地图的 6.9.0/6.9.1 实测口径。
+- 升级说明：升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。
 
 ## [6.9.0] - 2026-12-23
 
