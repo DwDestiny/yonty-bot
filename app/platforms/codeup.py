@@ -6,10 +6,14 @@ Output: RepoRef、MergeRequest、凭据路径声明、按编号取合并请求�
 Pos:    app/platforms/ 的平台适配器。建合并请求由 tasks_finish 走这里（MR-C2）：先 GET repository，再 POST changeRequests，只建草稿
 """
 
+import http.client
+import inspect
 import json
 import logging
 import os
 import re
+import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,6 +24,34 @@ DEFAULT_TOKEN = "~/.config/codeup/token"
 DEFAULT_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
 # 本地裸仓库的路径（可带 file://），目录是 …/codeup.aliyun.com/<org>/<repo>：测试和离线替身按 GitHub 镜像同一套认法
 MIRROR = re.compile(r"^(?:file://)?(?:.*/)?codeup\.aliyun\.com/([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+TIMEOUT = 30   # 接口和代理的等回话时间；测试把它调小，测真超时，不测写死的等待
+
+# 按域代理（platforms.codeup.proxy）的人话诊断：文案在 app/texts/core_ops.json，按实例语言经 tr() 取；
+# 只说原因和配置项：代理地址里可能有账号密码，令牌也不能跟着出去。
+PROXY_KEYS = {
+    "invalid": "platform.codeup.proxy_invalid",
+    "unreachable": "platform.codeup.proxy_unreachable",
+    "target_unreachable": "platform.codeup.proxy_target_unreachable",
+    "timeout": "platform.codeup.proxy_timeout",
+    "auth": "platform.codeup.proxy_auth",
+    "auth_too_long": "platform.codeup.proxy_auth_too_long",
+}
+
+
+def _mentions_proxy_auth(*values):
+    """HTTP 代理回 407（含 HTTPS CONNECT 隧道里的 Tunnel connection failed: 407）认成认证失败。"""
+    text = " ".join(str(v) for v in values if v is not None)
+    return "proxy authentication required" in text.lower() or re.search(r"\b407\b", text) is not None
+
+
+class CodeupProxyError(OSError):
+    """按域代理这一层出的错。kind 是 unreachable / timeout / auth / invalid：调用方按它认原因说人话。
+    它还是 OSError（原来接 OSError 的调用方照旧接得住）；消息只说原因和配置项 platforms.codeup.proxy，
+    不带代理地址（里头可能有密码），也不带令牌。key 是文案键，调用方换语言重说时还能用同一条原因。"""
+    def __init__(self, kind, message, key=""):
+        super().__init__(message)
+        self.kind = str(kind or "")
+        self.key = str(key or "")
 
 
 class CodeupApiError(SystemExit):
@@ -43,6 +75,64 @@ class CodeupPlatform(Platform):
                 parse_mr_url=True, mr_refs=True)
     git_origin = "https://codeup.aliyun.com"   # 只给这个来源带上令牌：https、默认端口、host 一字不差（别的写法、别的站点、带用户名密码的都不带）
     secret_name = "codeup_token"
+
+    @staticmethod
+    def _lang(cfg=None):
+        """实例语言：cfg.get("language")，缺省 zh（和 config.json 的约定一致）。"""
+        return (cfg or {}).get("language") or "zh"
+
+    @classmethod
+    def _proxy_error(cls, kind, key, lang):
+        """按语言取代理诊断文案并包成 CodeupProxyError，带上文案键供上层换语言重说。"""
+        name = PROXY_KEYS[key]
+        return CodeupProxyError(kind, tr(lang, name), name)
+
+    def proxy_url(self, cfg=None):
+        """按域代理地址（platforms.codeup.proxy），空串表示直连。只支持 http/socks5/socks5h（https:// 代理不做 TLS 握手，明确拒绝）；
+        账号密码按 URL 百分号编码（socks5h://u:p%40ss@host 发出去的是 p@ss，和 HTTP 分支、curl/git 一致）。
+        不合法抛 ValueError：只说配置项和该有的形状（只列这三个 scheme），不回显地址（里头可能有密码）。"""
+        own = self.config(cfg or {})
+        raw = own.get("proxy", "")
+        if raw is None:
+            raw = ""
+        text = str(raw).strip()
+        if not text:
+            return ""
+
+        def bad():
+            return ValueError(tr(self._lang(cfg), PROXY_KEYS["invalid"]))
+
+        if any(ord(c) < 0x20 or ord(c) == 0x7f or c.isspace() for c in text):
+            raise bad()
+        try:
+            u = urllib.parse.urlsplit(text)
+            port = u.port   # 非数字端口在这里就抛 ValueError（原文会带端口片段，换掉）
+        except ValueError:
+            raise bad() from None
+        if u.scheme not in ("http", "socks5", "socks5h") or not u.hostname:
+            raise bad()
+        if port is not None and not (1 <= int(port) <= 65535):
+            raise bad()
+        return text
+
+    def git_proxy(self, cfg=None):
+        """预留给后续 git 取仓库接线：proxy_url 的别名。目前 git 取仓库/推代码不自动读取 platforms.codeup.proxy。"""
+        return self.proxy_url(cfg)
+
+    @staticmethod
+    def _with_proxy(call, kw, proxy):
+        """把按域代理交给接口调用。proxy 为空时原样返回 kw，绝不往 kw 里塞 "proxy"（没配代理时和 6.9.0 直连完全一致）。
+        proxy 非空时一律看 call 的签名：收 proxy 或 **kwargs 才传，五参数老桩 / mock.patch.object 换掉的 api 都不被塞多余参数。
+        不能拿 `call is self.api` 认：每次取绑定方法都是新对象，mock 换掉以后更不是。"""
+        if not proxy:
+            return kw
+        try:
+            params = inspect.signature(call).parameters
+        except (TypeError, ValueError):
+            return kw
+        if "proxy" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            kw["proxy"] = proxy
+        return kw
 
     def git_user(self, cfg=None):
         """带上令牌时 HTTP Basic 的用户名：配置 platforms.codeup.git_user，不写或空白是 oauth2。"""
@@ -89,12 +179,23 @@ class CodeupPlatform(Platform):
         base = self.api_base(cfg)
         token_path = self.token_path(cfg)
         org = link.repo.path.split("/", 1)[0]
+        lang = self._lang(cfg)
+        try:
+            proxy = self.proxy_url(cfg)
+        except ValueError:
+            raise MrLookupError("unknown", tr(lang, PROXY_KEYS["invalid"])) from None   # 明确说是 platforms.codeup.proxy 这个配置项
+        kw = self._with_proxy(call, {"token": token} if token else {"token_path": token_path}, proxy)
 
         def get(path):
             """一次接口调用。接口的 SystemExit（HTTP 错误）到这里为止：按状态码认原因、只带接口回的正文；不往取仓库的路上漏。
+            代理连不上、超时、认证失败各认各的原因（offline / timeout / auth），消息按实例语言只有配置项、没有代理地址和密码。
             别的错不带异常原文（令牌文件的路径在里头）：网络不通、回的不是 JSON 各认各的，认不出的归 unknown。"""
-            kw = {"token": token} if token else {"token_path": token_path}
             try: return call("GET", path, **kw)
+            except CodeupProxyError as e:
+                why = {"unreachable": "offline", "timeout": "timeout", "auth": "auth"}.get(e.kind, "unknown")
+                key = e.key or PROXY_KEYS.get(e.kind, "")
+                detail = tr(lang, key) if key else str(e)
+                raise MrLookupError(why, detail) from None
             except SystemExit as e:
                 why, detail = _http_why(getattr(e, "status", "")), getattr(e, "detail", "")
                 if token and (why == "no_access" or re.search(r"invalid[ _-]?token", str(detail), re.I)):
@@ -132,16 +233,190 @@ class CodeupPlatform(Platform):
         token = self.token_path(cfg)
         return [os.path.dirname(token)] if token == DEFAULT_TOKEN else [token]
 
-    def api(self, method, url, body=None, token_path="", token=""):
-        """调云效 OpenAPI。token 非空时直接用它（项目令牌）；否则才打开 token_path（主机令牌文件）。"""
-        tok = token.strip() if token else open(os.path.expanduser(token_path or DEFAULT_TOKEN), encoding="utf-8").read().strip()
-        req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"x-yunxiao-token": tok, "Content-Type": "application/json"})
+    def api(self, method, url, body=None, token_path="", token="", cfg=None, proxy=""):
+        """调云效 OpenAPI。token 非空时直接用它（项目令牌）；否则才打开 token_path（主机令牌文件）。
+        proxy 为空时直连；只支持 http/socks5/socks5h 按域代理，不改全局 opener/环境变量。
+        代理这一层出错抛 CodeupProxyError（OSError），kind 分开 unreachable / timeout / auth / invalid：
+        消息按实例语言只说原因和配置项 platforms.codeup.proxy，不带代理地址（里头可能有密码）和令牌。"""
+        lang = self._lang(cfg)
+        if proxy or cfg is not None:
+            try:
+                proxy = self.proxy_url({"language": lang, "platforms": {self.name: {"proxy": proxy}}} if proxy else cfg)
+            except ValueError:
+                raise self._proxy_error("invalid", "invalid", lang) from None
+        if token:
+            tok = token.strip()
+        else:
+            with open(os.path.expanduser(token_path or DEFAULT_TOKEN), encoding="utf-8") as f:
+                tok = f.read().strip()
+        data_bytes = json.dumps(body).encode() if body is not None else None
+        headers = {"x-yunxiao-token": tok, "Content-Type": "application/json"}
+        u = urllib.parse.urlsplit(url)
+        target_host = u.hostname
+        target_port = u.port or (443 if u.scheme == "https" else 80)
+        path = u.path or "/"
+        if u.query:
+            path = path + "?" + u.query
+        is_https = (u.scheme == "https")
+
+        def _parse_json(raw):
+            return json.loads(raw or b"{}")
+
+        # http 代理：仅本次 opener
+        if proxy and urllib.parse.urlsplit(proxy).scheme == "http":
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+            req = urllib.request.Request(url, method=method, data=data_bytes, headers=headers)
+            try:
+                with opener.open(req, timeout=TIMEOUT) as r:
+                    return _parse_json(r.read())
+            except urllib.error.HTTPError as e:
+                if e.code == 407:   # 代理要认证（或者账号密码不对）：不是云效接口答的
+                    e.close()
+                    raise self._proxy_error("auth", "auth", lang) from None
+                detail = e.read().decode(errors="replace")[:300]
+                raise CodeupApiError(e.code, detail)
+            except urllib.error.URLError as e:
+                if isinstance(e.reason, (socket.timeout, TimeoutError)):
+                    raise self._proxy_error("timeout", "timeout", lang) from None
+                if _mentions_proxy_auth(e.reason, e):   # 含 HTTPS CONNECT 的 Tunnel connection failed: 407
+                    raise self._proxy_error("auth", "auth", lang) from None
+                raise self._proxy_error("unreachable", "unreachable", lang) from None
+            except (socket.timeout, TimeoutError):
+                raise self._proxy_error("timeout", "timeout", lang) from None
+            except (http.client.HTTPException, OSError) as e:
+                if _mentions_proxy_auth(e):
+                    raise self._proxy_error("auth", "auth", lang) from None
+                raise self._proxy_error("unreachable", "unreachable", lang) from None
+
+        # socks5/socks5h 代理
+        if proxy and urllib.parse.urlsplit(proxy).scheme in ("socks5", "socks5h"):
+            p = urllib.parse.urlsplit(proxy)
+            proxy_host = p.hostname
+            proxy_port = p.port or 1080
+            socks5h = (p.scheme == "socks5h")
+            need_auth = (p.username is not None or p.password is not None)
+            # 账号密码是 URL 百分号编码的：unquote 之后按 UTF-8 发给代理，和 HTTP 分支、curl/git 一致
+            user = urllib.parse.unquote(p.username or "").encode("utf-8")
+            pwd = urllib.parse.unquote(p.password or "").encode("utf-8")
+            if len(user) > 255 or len(pwd) > 255:   # RFC 1929 的一个字节长度：拒，并且不回显密码
+                raise self._proxy_error("auth", "auth_too_long", lang)
+            ctx = ssl.create_default_context()
+            # 建立 SOCKS5 隧道 socket
+            try:
+                raw_sock = socket.create_connection((proxy_host, proxy_port), timeout=TIMEOUT)
+            except (socket.timeout, TimeoutError):
+                raise self._proxy_error("timeout", "timeout", lang) from None
+            except OSError:
+                raise self._proxy_error("unreachable", "unreachable", lang) from None
+            conn = None
+            try:
+                raw_sock.settimeout(TIMEOUT)
+                # greeting：严格读满 2 字节，不能假定一次 recv 拿到整条应答
+                methods = b"\x00\x02" if need_auth else b"\x00"
+                raw_sock.sendall(bytes([5, len(methods)]) + methods)
+                resp = self._recv_exact(raw_sock, 2)
+                if resp[0] != 5:
+                    raise OSError("socks5 handshake failed")
+                if resp[1] == 0xFF:   # 服务端不接受我们给的方法（要求认证）
+                    raise self._proxy_error("auth", "auth", lang)
+                if resp[1] == 2:
+                    if not need_auth:   # 没给凭据却要求认证：绝不发空账号空密码
+                        raise self._proxy_error("auth", "auth", lang)
+                    raw_sock.sendall(bytes([1, len(user)]) + user + bytes([len(pwd)]) + pwd)
+                    auth_resp = self._recv_exact(raw_sock, 2)
+                    if auth_resp[0] != 1 or auth_resp[1] != 0:
+                        raise self._proxy_error("auth", "auth", lang)
+                elif resp[1] != 0:
+                    raise OSError("socks5 handshake failed")
+                # CONNECT request
+                if socks5h:
+                    host_bytes = target_host.encode()
+                    atyp = b"\x03"
+                    addr_field = bytes([len(host_bytes)]) + host_bytes
+                else:
+                    # 本机解析 IPv4/IPv6：解析不了是到不了目标，不是连不上代理
+                    try:
+                        atyp, addr_field = self._resolve_socks_addr(target_host)
+                    except OSError:
+                        raise self._proxy_error("unreachable", "target_unreachable", lang) from None
+                port_bytes = target_port.to_bytes(2, "big")
+                raw_sock.sendall(b"\x05\x01\x00" + atyp + addr_field + port_bytes)
+                # read response header
+                head = self._recv_exact(raw_sock, 4)
+                if head[0] != 5:
+                    raise OSError("socks5 connect failed")
+                if head[1] != 0:   # REP != 0：代理连上了，但到不了目标
+                    raise self._proxy_error("unreachable", "target_unreachable", lang)
+                atyp_resp = head[3]
+                if atyp_resp == 1:
+                    self._recv_exact(raw_sock, 4 + 2)
+                elif atyp_resp == 4:
+                    self._recv_exact(raw_sock, 16 + 2)
+                elif atyp_resp == 3:
+                    ln = self._recv_exact(raw_sock, 1)[0]
+                    self._recv_exact(raw_sock, ln + 2)
+                else:
+                    raise OSError("socks5 bad atyp")
+                # HTTPS 的 TLS 握手和 SOCKS5 握手共用同一套异常兜底与关 socket；失败不泄漏 FD
+                if is_https:
+                    raw_sock = ctx.wrap_socket(raw_sock, server_hostname=target_host)
+                    conn = http.client.HTTPSConnection(target_host, target_port, context=ctx, timeout=TIMEOUT)
+                    conn.sock = raw_sock
+                else:
+                    conn = http.client.HTTPConnection(target_host, target_port, timeout=TIMEOUT)
+                    conn.sock = raw_sock
+                conn.request(method, path, body=data_bytes, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                if resp.status >= 400:
+                    detail = raw.decode(errors="replace")[:300]
+                    raise CodeupApiError(resp.status, detail)
+                return _parse_json(raw)
+            except CodeupProxyError:
+                raise
+            except (socket.timeout, TimeoutError):
+                raise self._proxy_error("timeout", "timeout", lang) from None
+            except (ssl.SSLError, http.client.HTTPException, OSError):
+                raise self._proxy_error("unreachable", "unreachable", lang) from None
+            finally:
+                if conn is not None:
+                    conn.close()
+                else:
+                    raw_sock.close()
+
+        # 直连
+        req = urllib.request.Request(url, method=method, data=data_bytes, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=30) as r: return json.loads(r.read() or b"{}")
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                return _parse_json(r.read())
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
             raise CodeupApiError(e.code, detail)
+
+    @staticmethod
+    def _recv_exact(sock, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise OSError("connection closed")
+            buf += chunk
+        return buf
+
+    @staticmethod
+    def _resolve_socks_addr(host):
+        # 返回 (atyp_byte, addr_field_bytes)。getaddrinfo 原生同时认 IPv4/IPv6 字面量和主机名；
+        # 解析不了直接抛 socket.gaierror（OSError），由调用方归为代理到不了目标
+        infos = socket.getaddrinfo(host, None)
+        for family, _type, _proto, _canon, sockaddr in infos:
+            if family == socket.AF_INET:
+                ip = sockaddr[0]
+                return b"\x01", socket.inet_aton(ip)
+        for family, _type, _proto, _canon, sockaddr in infos:
+            if family == socket.AF_INET6:
+                ip = sockaddr[0]
+                return b"\x04", socket.inet_pton(socket.AF_INET6, ip)
+        raise OSError("cannot resolve host")
 
     def create_mr(self, repo, source, target, title, body, draft=True, run=None, cwd="", cfg=None, api=None, token=None):
         """建草稿合并请求：先 GET repository（拿仓库编号和默认分支），再 POST changeRequests。run、cwd 是调用方给所有平台的，这里用不着。
@@ -151,16 +426,28 @@ class CodeupPlatform(Platform):
         call = api or self.api
         base = self.api_base(cfg)
         token_path = self.token_path(cfg)
-        kw = {"token": token} if token else {"token_path": token_path}
-        data = call("GET", base + "/" + org + "/repositories/" + urllib.parse.quote(ref.path, safe=""), **kw)
+        lang = self._lang(cfg)
+        try:
+            proxy = self.proxy_url(cfg)
+        except ValueError:
+            raise SystemExit(tr(lang, PROXY_KEYS["invalid"])) from None   # 说清是哪个配置项坏了，不回显地址
+        kw = self._with_proxy(call, {"token": token} if token else {"token_path": token_path}, proxy)
+
+        def invoke(*args, **kwargs):
+            try: return call(*args, **kwargs)
+            except CodeupProxyError as e:
+                key = e.key or PROXY_KEYS.get(e.kind, "")
+                raise SystemExit(tr(lang, key) if key else str(e)) from None   # 说人话，不带代理地址和令牌
+
+        data = invoke("GET", base + "/" + org + "/repositories/" + urllib.parse.quote(ref.path, safe=""), **kw)
         rid = data.get("id")
         if not rid: raise SystemExit(tr("zh", "platform.codeup.repo_not_found"))
         target = target or data.get("defaultBranch") or "main"
         if target == source: raise SystemExit(tr("zh", "platform.same_branch"))
-        result = call("POST", base + "/" + org + "/repositories/" + str(rid) + "/changeRequests",
-                      {"title": title, "description": body or title, "sourceBranch": source, "targetBranch": target,
-                       "sourceProjectId": rid, "targetProjectId": rid, "workInProgress": bool(draft)},
-                      **kw)
+        result = invoke("POST", base + "/" + org + "/repositories/" + str(rid) + "/changeRequests",
+                        {"title": title, "description": body or title, "sourceBranch": source, "targetBranch": target,
+                         "sourceProjectId": rid, "targetProjectId": rid, "workInProgress": bool(draft)},
+                        **kw)
         local, url = result.get("localId"), result.get("detailUrl") or ""   # 回执照命令行原来的印法：缺号印 None、缺地址印空行
         text = tr("zh", "platform.codeup.mr_created", number=local, source=source, target=target, url=url)
         return MergeRequest(platform=self.name, repo=ref, source=source, target=target, title=title,
