@@ -892,7 +892,8 @@ def _proto_member_sync():
     global _PROTO_MEMBER_SEEN
     _proto_watch_reset(proto)
     try:
-        rows = proto.handlers.members_list().get("members") or []
+        listing = proto.handlers.members_list()
+        rows = listing.get("members") or []
         cur = {}
         for m in rows:
             mid = m.get("id")
