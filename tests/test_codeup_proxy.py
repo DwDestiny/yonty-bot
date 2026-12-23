@@ -508,7 +508,7 @@ class CodeupProxyTest(unittest.TestCase):
                 bad = self._cfg(bad_url, lang=lang)
                 with self.assertRaises(MrLookupError) as cm:   # MrLookupError 是 ValueError
                     self.cu.mr_refs(link, cfg=bad)
-                self.assertEqual(cm.exception.why, 'unknown')
+                self.assertEqual(cm.exception.why, 'proxy_invalid')   # 代理配置坏了是专用原因码，不再混成 unknown
                 self.assert_redacted(str(cm.exception), bad_url)
                 self.assertIn(PROXY_WORDS['invalid'][lang], str(cm.exception))
                 with self.assertRaises(SystemExit) as cm:
@@ -522,7 +522,7 @@ class CodeupProxyTest(unittest.TestCase):
                 dead = self._cfg(dead_url, lang=lang)
                 with self.assertRaises(MrLookupError) as cm:
                     self.cu.mr_refs(link, cfg=dead)
-                self.assertEqual(cm.exception.why, 'offline')
+                self.assertEqual(cm.exception.why, 'proxy_unreachable')   # 代理连不上不说成平台连不上（offline）
                 self.assert_redacted(str(cm.exception), dead_url)
                 self.assertIn(PROXY_WORDS['unreachable'][lang], str(cm.exception))
                 with self.assertRaises(SystemExit) as cm:
@@ -538,7 +538,7 @@ class CodeupProxyTest(unittest.TestCase):
                 with mock.patch.object(codeup, 'TIMEOUT', 0.2):
                     with self.assertRaises(MrLookupError) as cm:
                         self.cu.mr_refs(link, cfg=slow)
-                    self.assertEqual(cm.exception.why, 'timeout')
+                    self.assertEqual(cm.exception.why, 'proxy_timeout')
                     self.assert_redacted(str(cm.exception), slow_url)
                     self.assertIn(PROXY_WORDS['timeout'][lang], str(cm.exception))
                     with self.assertRaises(SystemExit) as cm:
@@ -553,7 +553,7 @@ class CodeupProxyTest(unittest.TestCase):
                 denied = self._cfg(deny_url, lang=lang)
                 with self.assertRaises(MrLookupError) as cm:
                     self.cu.mr_refs(link, cfg=denied)
-                self.assertEqual(cm.exception.why, 'auth')
+                self.assertEqual(cm.exception.why, 'proxy_auth')   # 代理要认证不是个人令牌坏了（auth）
                 self.assert_redacted(str(cm.exception), deny_url)
                 self.assertIn(PROXY_WORDS['auth'][lang], str(cm.exception))
                 with self.assertRaises(SystemExit) as cm:
@@ -567,7 +567,7 @@ class CodeupProxyTest(unittest.TestCase):
                 cfg = self._cfg('socks5h://127.0.0.1:%d' % srv.port, api='https://api.example/oapi', lang=lang)
                 with self.assertRaises(MrLookupError) as cm:
                     self.cu.mr_refs(link, cfg=cfg)
-                self.assertEqual(cm.exception.why, 'offline')
+                self.assertEqual(cm.exception.why, 'proxy_unreachable')
                 self.assert_redacted(str(cm.exception))
                 self.assertIn(PROXY_WORDS['unreachable'][lang], str(cm.exception))
                 with self.assertRaises(SystemExit) as cm:
@@ -582,7 +582,7 @@ class CodeupProxyTest(unittest.TestCase):
                 with mock.patch.object(codeup, 'TIMEOUT', 0.2):
                     with self.assertRaises(MrLookupError) as cm:
                         self.cu.mr_refs(link, cfg=cfg)
-                    self.assertEqual(cm.exception.why, 'timeout')
+                    self.assertEqual(cm.exception.why, 'proxy_timeout')
                     self.assert_redacted(str(cm.exception))
                     self.assertIn(PROXY_WORDS['timeout'][lang], str(cm.exception))
                     with self.assertRaises(SystemExit) as cm:
