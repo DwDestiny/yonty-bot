@@ -486,5 +486,30 @@ class ProtoHandlersTest(unittest.TestCase):
         with open(cfg_path, 'rb') as f: self.assertEqual(cfg_patch_before, f.read(), 'patch_json 失败后 config.json 不变')
 
 
+    def test_external_ref_rejects_nonfinite_and_configure_hides_host_path(self):
+        import math
+        self.assertEqual({}, PH.sanitize_external_ref({"source": float("nan")}))
+        self.assertEqual({}, PH.sanitize_external_ref({"source": float("inf")}))
+        self.assertEqual({}, PH.sanitize_external_ref({"source": float("-inf")}))
+        self.assertEqual({}, PH.sanitize_external_ref({"turnId": 10 ** 400}))
+        out = PH.sanitize_external_ref({"source": "abc", "turnId": 5, "botTaskId": True, "chatId": 1.5})
+        self.assertEqual({"source": "abc", "turnId": 5, "botTaskId": True, "chatId": 1.5}, out)
+        self.assertEqual({"turnId": "x"}, PH.sanitize_external_ref({"source": float("nan"), "turnId": "x"}))
+
+        fsio = self.h._fsio()
+        orig = fsio.patch_json
+        def boom(*a, **k):
+            raise PermissionError(13, "Permission denied", "/secret/path/config.json.tmp")
+        fsio.patch_json = boom
+        self.addCleanup(setattr, fsio, "patch_json", orig)
+        with self.assertRaises(PW.YcpError) as cm:
+            self.h.dispatch("bot.channels.configure", {"channel": "app", "patch": {"enabled": True}}, threading.Event())
+        self.assertEqual(-32000, cm.exception.code)
+        self.assertIn("channel configure write failed: Permission denied", str(cm.exception))
+        self.assertNotIn("/secret/path", str(cm.exception))
+        self.assertNotIn("config.json.tmp", str(cm.exception))
+
+
+
 if __name__ == '__main__':
     unittest.main()

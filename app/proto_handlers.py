@@ -7,7 +7,7 @@ Output: dispatch(method, params, cancel_event) → 各 bot.* 的 JSON 结果；s
 Pos:    app/proto_handlers.py 与 proto_wire.py 同层，由 proto 服务端装配 ProtoHandlers(br, hub)；不反向依赖 bridge/proto 服务端，
         错误统一抛 proto_wire.YcpError。磁盘写只经 tasks.fsio.write_json/write/append，并发只由本实例一个 threading.Condition 串行保护。
 """
-import copy, hashlib, json, logging, os, sys, threading, time, uuid
+import copy, hashlib, json, logging, math, os, sys, threading, time, uuid
 try:
     from . import proto_wire as _pw
 except ImportError:
@@ -30,7 +30,6 @@ _IDEM_MAX = 5000; _IDEM_KEEP = 1000; _IDEM_TTL = 86400; _TEXT_MAX = 64 * 1024
 _PAGE_MAX = 4 * 1024 * 1024; _DISK_MAX = 4 * 1024 * 1024; _COMPACT_MAX = 2 * 1024 * 1024
 _HOT_MAX = 500; _HOT_BYTES = 4 * 1024 * 1024; _DEFAULT = None; _EXT_REFS = {}; _PATH_KEYS = ("credentials", "credentials_file")
 
-
 def sanitize_external_ref(raw):
     """externalRef 只留白名单标量键 source/turnId/botTaskId/chatId，单值截到 200 字。"""
     if not isinstance(raw, dict): return {}
@@ -38,20 +37,25 @@ def sanitize_external_ref(raw):
     for k in _REF_KEYS:
         if k not in raw: continue
         v = raw[k]
-        if isinstance(v, bool) or isinstance(v, (int, float)): out[k] = v
-        elif isinstance(v, str): out[k] = v[:200]
+        if isinstance(v, bool):
+            out[k] = v
+        elif isinstance(v, str):
+            out[k] = v[:200]
+        elif isinstance(v, float):
+            if math.isfinite(v):
+                out[k] = v
+        elif isinstance(v, int):
+            if abs(v) <= (1 << 53):
+                out[k] = v
     return out
-
 
 def external_ref_of(turn_id):
     val = _EXT_REFS.get(str(turn_id or ""))
     return dict(val) if isinstance(val, dict) else None
 
-
 def _err(code, message, data_code, data=None):
     extra = dict(data) if isinstance(data, dict) else {}; extra.setdefault("code", data_code)
     return _pw.YcpError(code, message, data_code, extra)
-
 
 def _patch_secret_kv(ch, patch):
     """apply_configure 前先挑出补丁里的密钥值做预校验（飞书的 apply_configure 会先写凭据文件）。"""
@@ -63,7 +67,6 @@ def _patch_secret_kv(ch, patch):
         elif callable(sk) and sk(k, keys): out[str(k)] = v
     return out
 
-
 def _check_secret_kv(tk, name, secret_kv):
     """校验渠道密钥：键非空合规、值非空白字符串；不合格抛 -32602（调用方保证零写盘）。"""
     ps = getattr(tk, "psecrets", None); good_key, good_proj = getattr(ps, "_safe_key", None), getattr(ps, "_safe_proj", None)
@@ -71,7 +74,6 @@ def _check_secret_kv(tk, name, secret_kv):
         ok = isinstance(k, str) and bool(k) and k == k.strip() and not k.startswith("/") and "\0" not in k and isinstance(v, str) and bool(v.strip())
         ok = ok and (not callable(good_key) or bool(good_key(k))) and (not callable(good_proj) or bool(good_proj("_channel_" + str(name))))
         if not ok: raise _err(-32602, "invalid channel secret", "INVALID_PARAMS")
-
 
 def _patch_path_cfg(patch):
     """补丁里指向凭据文件的路径配置（顶层或 secrets 里的 credentials/credentials_file）。"""
@@ -81,7 +83,6 @@ def _patch_path_cfg(patch):
             if isinstance(v, dict): out.update({str(x): y for x, y in v.items() if str(x).lower() in _PATH_KEYS})
         elif str(k).lower() in _PATH_KEYS: out[str(k)] = v
     return out
-
 
 def _cred_snapshot(tasks, ch, patch, root):
     """有 _credentials_path 的渠道（飞书）写盘前拍凭据文件快照：(路径, 原本是否存在, 原文)；路径必须落在实例根内。"""
@@ -95,7 +96,6 @@ def _cred_snapshot(tasks, ch, patch, root):
     existed = os.path.lexists(path)
     return path, existed, (tasks.fsio.read(path).decode("utf-8") if existed else None)
 
-
 def _rollback_cred(tasks, cred):
     if not cred: return
     path, existed, old = cred
@@ -104,7 +104,6 @@ def _rollback_cred(tasks, cred):
         elif os.path.lexists(path): os.unlink(path)
     except Exception: log.exception("channel credentials rollback failed")
 
-
 def _rollback_secrets(tasks, tk, scope, written, old_table):
     if not written: return
     try:
@@ -112,7 +111,6 @@ def _rollback_secrets(tasks, tk, scope, written, old_table):
             if old_table is None: tasks.psecrets._drop_dir(tk, scope)
             else: tasks.psecrets._write(tk, scope, old_table["secrets"])
     except Exception: log.exception("channel secret rollback failed")
-
 
 class ProtoHandlers:
     def __init__(self, br, hub):
@@ -230,7 +228,10 @@ class ProtoHandlers:
             if os.path.getsize(self._hist_path) > _DISK_MAX: self._compact_history_locked()
             return dict(rec)
 
-    def external_ref_of(self, turn_id): return external_ref_of(turn_id)
+    def external_ref_of(self, turn_id):
+        with self._cond:
+            val = _EXT_REFS.get(str(turn_id or ""))
+        return dict(val) if isinstance(val, dict) else None
 
     def _coordinator_harness(self, tk):
         t = self._tasks(); rt = t.runtime("ctrl") if callable(getattr(t, "runtime", None)) else {}
@@ -525,6 +526,9 @@ class ProtoHandlers:
             _rollback_cred(tasks, cred); _rollback_secrets(tasks, tk, scope, written_keys, old_table)
             if isinstance(exc, _pw.YcpError): raise
             if isinstance(exc, ValueError): raise _err(-32602, str(exc)[:200] or "invalid channel config", "INVALID_PARAMS") from exc
+            if isinstance(exc, OSError):
+                log.exception("channel configure write failed")
+                raise _err(-32000, "channel configure write failed: " + (exc.strerror or type(exc).__name__), "INTERNAL_ERROR") from exc
             raise _err(-32000, str(exc)[:200] or "channel configure failed", "INTERNAL_ERROR") from exc
         with self.br.lock:
             cfg = getattr(self.br, "CFG", None); entry = None
@@ -585,11 +589,9 @@ class ProtoHandlers:
         if fn is None: raise _pw.YcpError(-32601, f"method not found: {method}", "METHOD_NOT_FOUND")
         return fn(params if isinstance(params, dict) else {}, cancel_event)
 
-
 def dispatch(method, params, cancel_event=None):
     if _DEFAULT is None: raise RuntimeError("ProtoHandlers is not initialized")
     return _DEFAULT.dispatch(method, params, cancel_event)
-
 
 def append_history(target, role, text, turn_id="", msg_seq=0, message_id="", source_channel="app", external_ref=None, aborted=False):
     if _DEFAULT is None: raise RuntimeError("ProtoHandlers is not initialized")

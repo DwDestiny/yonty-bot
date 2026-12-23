@@ -652,6 +652,40 @@ class ProtoE2ETest(unittest.TestCase):
             self.assertEqual(126, err.data.get("exitCode"))
             self.assertEqual("POLICY_BLOCKED", err.data.get("code"))
 
+    def test_rapid_disconnect_does_not_leak_client_slots(self):
+        e = A.Inst(self, cfg_patch=_fake_on, lead=True)
+        server = e.b.proto_start()
+        self.assertIsNotNone(server, "协议服务要能在假 IM 实例上起来")
+        self.addCleanup(lambda: e.b.proto_stop())
+        sock_path = str(e.inst / "state" / "proto.sock")
+        for _ in range(40):
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(sock_path)
+            s.close()
+        self.assertTrue(_wait(lambda: len(server._clients) == 0, timeout=5.0),
+                        "快速连续建连即断后槽位未清空")
+        deadline = time.monotonic() + 5.0
+        sock = None
+        while time.monotonic() < deadline:
+            try:
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.settimeout(1.0)
+                sock.connect(sock_path)
+                break
+            except OSError:
+                if sock is not None:
+                    try: sock.close()
+                    except OSError: pass
+                sock = None
+                time.sleep(0.05)
+        self.assertIsNotNone(sock, "新客户端无法连上")
+        sock.settimeout(TIMEOUT)
+        self.addCleanup(sock.close)
+        client = _socket_client(sock)
+        client.wait_ready()
+        res = client.request("initialize", {"protocolVersion": "1.0"})
+        self.assertEqual("1.0", res["protocolVersion"])
+
     def test_peer_uid_reject_bad_parent_dir_and_manifest_code(self):
         e = A.Inst(self, cfg_patch=_fake_on, lead=False)
         proto_mod = e.b.proto
