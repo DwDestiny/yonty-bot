@@ -858,7 +858,8 @@ def _proto_watch_reset(proto):
 
 
 def _proto_task_sync(every):
-    """任务新建、状态变化或有新事件时广播 bot.task.progress；起服务前的终态旧任务只记游标不补发。"""
+    """任务新建、状态变化或有新事件时广播 bot.task.progress；起服务前的终态旧任务只记游标不补发。
+    不持 br.lock：这一拍要读磁盘上的 events.jsonl，拿全局锁会把收消息和执行一起卡住。"""
     proto = getattr(br, "PROTO", None)
     if proto is None: return
     _proto_watch_reset(proto)
@@ -890,36 +891,37 @@ def _proto_member_sync():
     proto = getattr(br, "PROTO", None)
     if proto is None: return
     global _PROTO_MEMBER_SEEN
-    _proto_watch_reset(proto)
     try:
-        listing = proto.handlers.members_list()
-        rows = listing.get("members") or []
-        cur = {}
-        for m in rows:
-            mid = m.get("id")
-            if mid is None: continue
-            sig = (m.get("displayName"), m.get("role"), m.get("project"), m.get("line"),
-                   m.get("harness"), m.get("model"), m.get("status"))
-            cur[mid] = (sig, m)
-        if _PROTO_MEMBER_SEEN is None:
+        with br.lock:
+            _proto_watch_reset(proto)
+            listing = proto.handlers.members_list()
+            rows = listing.get("members") or []
+            cur = {}
+            for m in rows:
+                mid = m.get("id")
+                if mid is None: continue
+                sig = (m.get("displayName"), m.get("role"), m.get("project"), m.get("line"),
+                       m.get("harness"), m.get("model"), m.get("status"))
+                cur[mid] = (sig, m)
+            if _PROTO_MEMBER_SEEN is None:
+                _PROTO_MEMBER_SEEN = {mid: sig for mid, (sig, _) in cur.items()}
+                return
+            old = _PROTO_MEMBER_SEEN
+            for mid, (sig, member) in cur.items():
+                was = old.get(mid)
+                if was is None:
+                    action = "added"
+                elif was == sig:
+                    continue
+                elif sig[6] == "retired" and was[6] != "retired":
+                    action = "retired"
+                else:
+                    action = "updated"
+                proto.emit_member_updated({"memberId": mid, "action": action, "member": dict(member)})
+            for mid in old:
+                if mid not in cur:
+                    proto.emit_member_updated({"memberId": mid, "action": "removed"})
             _PROTO_MEMBER_SEEN = {mid: sig for mid, (sig, _) in cur.items()}
-            return
-        old = _PROTO_MEMBER_SEEN
-        for mid, (sig, member) in cur.items():
-            was = old.get(mid)
-            if was is None:
-                action = "added"
-            elif was == sig:
-                continue
-            elif sig[6] == "retired" and was[6] != "retired":
-                action = "retired"
-            else:
-                action = "updated"
-            proto.emit_member_updated({"memberId": mid, "action": action, "member": dict(member)})
-        for mid in old:
-            if mid not in cur:
-                proto.emit_member_updated({"memberId": mid, "action": "removed"})
-        _PROTO_MEMBER_SEEN = {mid: sig for mid, (sig, _) in cur.items()}
     except Exception:
         br.log.exception("proto member update broadcast failed")
 

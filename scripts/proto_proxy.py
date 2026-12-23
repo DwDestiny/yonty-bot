@@ -22,6 +22,7 @@ _M = {
     "needs_upgrade": "{path} has no run_standalone_proto; upgrade the instance / {path} 没有 run_standalone_proto，请升级实例",
     "bridge_failed": "could not load {path}: {reason} / 加载 {path} 失败：{reason}",
     "bad_arg": "--instance needs a directory / --instance 需要一个目录",
+    "attached": "attached to running service: {path} / 已连上正在运行的服务：{path}",
 }
 _HELP = """yonty-bot proto - stdio <-> instance protocol service / 把终端接到实例的协议服务
 用法：yonty-bot proto [--instance <目录>] [--standalone] [-h|--help]
@@ -173,16 +174,41 @@ def _send(sock, data):
     return _drain(sock.send, data)
 
 
-def proxy_stdio_to_socket(sock, in_fd, out_fd):
-    """双向非阻塞透传。stdin EOF 只关写半边并等最后回包（2s 空闲宽限，收到字节续期）；服务端断开就冲刷完返回 0。"""
-    sock.setblocking(False)
-    sel = selectors.DefaultSelector()
-    sel.register(in_fd, selectors.EVENT_READ, "in")
-    sel.register(sock, selectors.EVENT_READ, "sock")
-    pending, in_open = b"", True
+def _read_plain_file(fd):
+    """逐块读完一个普通文件（不能进 epoll 的输入）；读不了当 EOF，不甩 Traceback。"""
+    chunks = []
     try:
         while True:
-            events = sel.select(None if in_open or pending else 2.0)
+            chunk = os.read(fd, READ_SIZE)
+            if not chunk: break
+            chunks.append(chunk)
+    except OSError:
+        pass
+    return b"".join(chunks)
+
+
+def proxy_stdio_to_socket(sock, in_fd, out_fd):
+    """双向非阻塞透传。stdin EOF 只关写半边，等发完所有回包、服务端断开再冲刷返回 0；服务端断开就冲刷完返回 0。
+    stdin 是普通文件（`< req.jsonl`）或别的进不了 epoll 的 fd 时（register 抛 PermissionError），改为把文件逐块读净、
+    发完再关写半边，后面只等回包，不把 PermissionError 甩成 Traceback。"""
+    sock.setblocking(False)
+    sel = selectors.DefaultSelector()
+    pending, in_open = b"", True
+    try:
+        sel.register(sock, selectors.EVENT_READ, "sock")
+        try:
+            sel.register(in_fd, selectors.EVENT_READ, "in")
+        except (PermissionError, OSError):
+            in_open, pending = False, _read_plain_file(in_fd)
+        pending = _send(sock, pending)
+        if pending is None: return 0
+        if not in_open and not pending:
+            try:
+                sock.shutdown(socket.SHUT_WR)   # 请求已全部发出：只关本连接的写半边
+            except OSError:
+                return 0
+        while True:
+            events = sel.select(None)   # stdin 关掉后等所有回帧与服务端关闭，不按空闲超时提前退出
             for key, _mask in events:
                 if key.data == "sock":
                     data = _read(sock)
@@ -267,6 +293,9 @@ def run_cli(argv):
         if standalone and exc.errno in (errno.ENOENT, errno.ECONNREFUSED):
             return run_standalone(instance, in_fd, out_fd)
         return _fail(_M["connect"].format(path=sock_path, reason=exc.strerror or str(exc)))
+    if standalone:
+        sys.stderr.write(_M["attached"].format(path=sock_path) + "\n")
+        sys.stderr.flush()
     try:
         return proxy_stdio_to_socket(sock, in_fd, out_fd)
     finally:

@@ -19,12 +19,15 @@ import itertools
 import logging
 import os
 import sys
+import threading
 import time
 
 from .base import Caps, Channel
 
 APP = "app"
 APP_SAFE_KEYS = ("enabled", "owner_id", "stream_reply")
+_SEQ_MAX = 512   # 普通轮（turn_id）的序号计数器最多留这么多，超了淘汰最老的
+_PERSIST_SEQ_PREFIXES = ("send:", "user:")   # 跨轮复用的会话键：序号只增不减，永不淘汰
 
 
 def app_owner_ids(root, cfg, actor):
@@ -134,7 +137,9 @@ class AppChannel(Channel):
         super().__init__(host, cfg)
         self._emitter = self._history_fn = None
         self._silent_pat = None
-        self._seqs = {}
+        self._cond = threading.Condition()  # 串行保护 _next_seq 的查找、计数、淘汰和高水位记录
+        self._seqs, self._seq_hi = {}, {}   # 普通轮：turn_id -> count；被淘汰的键 -> 已经发到的高水位
+        self._persistent_seqs = {}          # send:<chat>/user:<user>：每键一个计数器，永不淘汰
         self.events, self.history = [], []
 
     @property
@@ -183,10 +188,29 @@ class AppChannel(Channel):
         log.warning(msg, *args)
 
     def _next_seq(self, turn_id):
-        counter = self._seqs.setdefault(turn_id, itertools.count(1))
-        n = next(counter)
-        if len(self._seqs) > 512: self._seqs.pop(next(iter(self._seqs)), None)
-        return n
+        """一轮消息的序号：普通轮从 1 起（同一轮再来一条接着数），send:/user: 这些跨轮复用的会话键单独记、永不淘汰。
+        普通轮计数超 512 时淘汰最老的键，但记下它的高水位：老轮再来一条也不会重发 msgSeq 1 被客户端按幂等丢掉。
+        并发：查找、计数、淘汰和高水位记录全部在 self._cond 内原子完成，不依赖 host.lock（host 是空桩也安全）；
+        满表并发淘汰零异常，同轮严格递增、全新轮必从 1 起，且绝不淘汰当前 key。"""
+        key = str(turn_id or "")
+        with self._cond:
+            if key.startswith(_PERSIST_SEQ_PREFIXES):
+                return next(self._persistent_seqs.setdefault(key, itertools.count(1)))
+            counter = self._seqs.get(key)
+            if counter is None:
+                counter = self._seqs.setdefault(key, itertools.count(self._seq_hi.get(key, 0) + 1))
+                self._seq_hi.pop(key, None)
+            n = next(counter)
+            if len(self._seqs) > _SEQ_MAX:
+                old = next(iter(self._seqs), None)
+                if old == key: old = next((k for k in self._seqs if k != key), None)
+                if old is not None:
+                    evicted = self._seqs.pop(old, None)
+                    if evicted is not None: self._seq_hi[old] = next(evicted) - 1
+                if len(self._seq_hi) > _SEQ_MAX:
+                    hi_old = next(iter(self._seq_hi), None)
+                    self._seq_hi.pop(hi_old, None)
+            return n
 
     def loops(self):
         return [app_loop]
@@ -249,5 +273,5 @@ class AppChannel(Channel):
     def apply_configure(self, patch):
         cfg, secrets, _ = super().apply_configure(patch)
         extra = [k for k in cfg if k not in APP_SAFE_KEYS]
-        if extra: raise ValueError("unsupported app config key: " + ", ".join(sorted(extra)))
+        if extra: raise ValueError("unsupported app config key: " + ", ".join(sorted(extra)) + "; allowed: " + ", ".join(sorted(APP_SAFE_KEYS)))
         return cfg, secrets, "enabled" in cfg
