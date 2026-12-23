@@ -1,35 +1,38 @@
 #!/usr/bin/env python3
-"""YCP v1 bot.* 方法：快照、状态、成员、聊天收发/历史/取消、审批、渠道和智能体发现。
+"""YCP v1 bot.* 方法：快照、状态、成员、聊天收发/历史/取消、审批、智能体发现；渠道配置已拆入 proto_channels.py。
 
 Input:  bridge 模块（br：tasks/channels/perms/PROTO/lock/ROOT/CFG）、proto_wire.EventHub（快照锚点）、请求 params 表
 Output: dispatch(method, params, cancel_event) → 各 bot.* 的 JSON 结果；state/proto-idem.json（幂等窗，只存参数摘要与轻量回执）和
         state/proto-history.jsonl（单调 hid 的聊天历史）；append_history/external_ref_of/sanitize_external_ref 供服务端共用
 Pos:    app/proto_handlers.py 与 proto_wire.py 同层，由 proto 服务端装配 ProtoHandlers(br, hub)；不反向依赖 bridge/proto 服务端，
-        错误统一抛 proto_wire.YcpError。磁盘写只经 tasks.fsio.write_json/write/append，并发只由本实例一个 threading.Condition 串行保护。
+        错误统一抛 proto_wire.YcpError。磁盘写只经 tasks.fsio.write_json/write/append。
 """
-import copy, hashlib, json, logging, math, os, sys, threading, time, uuid
+import hashlib, json, logging, math, os, sys, threading, time, uuid
+def _load_sibling(name, check):
+    """同目录模块按真实文件取：先认已加载的那份（测试 import app.proto_* 与实例里的是同一份），找不到再按文件加载并缓存。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"); real = os.path.realpath(path)
+    for mod in list(sys.modules.values()):
+        f = getattr(mod, "__file__", None)
+        if f and os.path.realpath(f) == real and hasattr(mod, check): return mod
+    import importlib.util
+    key = "yb_" + name + "_file:" + real; mod = sys.modules.get(key)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(key, path); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); sys.modules[key] = mod
+    return mod
 try:
     from . import proto_wire as _pw
 except ImportError:
-    def _load_pw():
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proto_wire.py"); real = os.path.realpath(path)
-        for mod in list(sys.modules.values()):
-            f = getattr(mod, "__file__", None)
-            if f and os.path.realpath(f) == real and hasattr(mod, "YcpError"): return mod
-        import importlib.util
-        key = "yb_proto_wire_file:" + real; mod = sys.modules.get(key)
-        if mod is None:
-            spec = importlib.util.spec_from_file_location(key, path); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); sys.modules[key] = mod
-        return mod
-    _pw = _load_pw()
-
+    _pw = _load_sibling("proto_wire", "YcpError")
+try:
+    from . import proto_channels as _pc
+except ImportError:
+    _pc = _load_sibling("proto_channels", "__name__")
 log = logging.getLogger("bridge")
 __all__ = ["ProtoHandlers", "dispatch", "append_history", "external_ref_of", "sanitize_external_ref"]
-_K_DISPLAY = "displayName"; _REF_KEYS = ("source", "turnId", "botTaskId", "chatId"); _SNAP_UNSET = object()
+_K_DISPLAY = "displayName"; _REF_KEYS = ("source", "turnId", "botTaskId", "chatId")
 _IDEM_MAX = 5000; _IDEM_KEEP = 1000; _IDEM_TTL = 86400; _TEXT_MAX = 64 * 1024
 _PAGE_MAX = 4 * 1024 * 1024; _DISK_MAX = 4 * 1024 * 1024; _COMPACT_MAX = 2 * 1024 * 1024
-_HOT_MAX = 500; _HOT_BYTES = 4 * 1024 * 1024; _DEFAULT = None; _EXT_REFS = {}; _PATH_KEYS = ("credentials", "credentials_file")
-
+_HOT_MAX = 500; _HOT_BYTES = 4 * 1024 * 1024; _DEFAULT = None; _EXT_REFS = {}
 def sanitize_external_ref(raw):
     """externalRef 只留白名单标量键 source/turnId/botTaskId/chatId，单值截到 200 字。"""
     if not isinstance(raw, dict): return {}
@@ -48,70 +51,12 @@ def sanitize_external_ref(raw):
             if abs(v) <= (1 << 53):
                 out[k] = v
     return out
-
 def external_ref_of(turn_id):
     val = _EXT_REFS.get(str(turn_id or ""))
     return dict(val) if isinstance(val, dict) else None
-
 def _err(code, message, data_code, data=None):
     extra = dict(data) if isinstance(data, dict) else {}; extra.setdefault("code", data_code)
     return _pw.YcpError(code, message, data_code, extra)
-
-def _patch_secret_kv(ch, patch):
-    """apply_configure 前先挑出补丁里的密钥值做预校验（飞书的 apply_configure 会先写凭据文件）。"""
-    g = next((fn.__globals__ for cls in type(ch).__mro__ if (fn := cls.__dict__.get("apply_configure")) is not None and "secret_key" in getattr(fn, "__globals__", {})), {})
-    sk = g.get("secret_key"); path_keys = set(g.get("CONFIG_PATH_KEYS") or _PATH_KEYS); keys = (ch.secret_keys() or ()) if hasattr(ch, "secret_keys") else (); out = {}
-    for k, v in patch.items():
-        if str(k) == "secrets":
-            if isinstance(v, dict): out.update({str(x): y for x, y in v.items() if str(x).lower() not in path_keys})
-        elif callable(sk) and sk(k, keys): out[str(k)] = v
-    return out
-
-def _check_secret_kv(tk, name, secret_kv):
-    """校验渠道密钥：键非空合规、值非空白字符串；不合格抛 -32602（调用方保证零写盘）。"""
-    ps = getattr(tk, "psecrets", None); good_key, good_proj = getattr(ps, "_safe_key", None), getattr(ps, "_safe_proj", None)
-    for k, v in secret_kv.items():
-        ok = isinstance(k, str) and bool(k) and k == k.strip() and not k.startswith("/") and "\0" not in k and isinstance(v, str) and bool(v.strip())
-        ok = ok and (not callable(good_key) or bool(good_key(k))) and (not callable(good_proj) or bool(good_proj("_channel_" + str(name))))
-        if not ok: raise _err(-32602, "invalid channel secret", "INVALID_PARAMS")
-
-def _patch_path_cfg(patch):
-    """补丁里指向凭据文件的路径配置（顶层或 secrets 里的 credentials/credentials_file）。"""
-    out = {}
-    for k, v in (patch.items() if isinstance(patch, dict) else ()):
-        if str(k) == "secrets":
-            if isinstance(v, dict): out.update({str(x): y for x, y in v.items() if str(x).lower() in _PATH_KEYS})
-        elif str(k).lower() in _PATH_KEYS: out[str(k)] = v
-    return out
-
-def _cred_snapshot(tasks, ch, patch, root):
-    """有 _credentials_path 的渠道（飞书）写盘前拍凭据文件快照：(路径, 原本是否存在, 原文)；路径必须落在实例根内。"""
-    fn = getattr(ch, "_credentials_path", None)
-    if not callable(fn): return None
-    raw_root = str(root or "")
-    if not raw_root or not os.path.isdir(raw_root): raise ValueError("instance root is not available")
-    real_root = os.path.realpath(raw_root); path = os.path.join(real_root, str(fn(_patch_path_cfg(patch)) or ""))
-    real = os.path.realpath(path)
-    if real != real_root and not real.startswith(real_root + os.sep): raise ValueError("credentials path escapes the instance")
-    existed = os.path.lexists(path)
-    return path, existed, (tasks.fsio.read(path).decode("utf-8") if existed else None)
-
-def _rollback_cred(tasks, cred):
-    if not cred: return
-    path, existed, old = cred
-    try:
-        if existed: tasks.fsio.write(path, old, mode=0o600)
-        elif os.path.lexists(path): os.unlink(path)
-    except Exception: log.exception("channel credentials rollback failed")
-
-def _rollback_secrets(tasks, tk, scope, written, old_table):
-    if not written: return
-    try:
-        with tasks.psecrets._lock(tk):
-            if old_table is None: tasks.psecrets._drop_dir(tk, scope)
-            else: tasks.psecrets._write(tk, scope, old_table["secrets"])
-    except Exception: log.exception("channel secret rollback failed")
-
 class ProtoHandlers:
     def __init__(self, br, hub):
         self.br, self.hub = br, hub
@@ -463,97 +408,12 @@ class ProtoHandlers:
         if not callable(fn): raise RuntimeError("perm_decide_structured is unavailable")
         res = fn(aid, mapped, by=by)
         if not res.get("ok"):
-            if res.get("error") == "not_found": raise _err(-32002, res.get("message") or "approval not found", "NOT_FOUND", {"resourceType": "approval", "approvalId": aid})
+            if res.get("error") == "not_found": raise _err(-32002, "approval not found", "NOT_FOUND", {"resourceType": "approval", "approvalId": aid})
             if res.get("error") == "conflict": raise _err(-32003, res.get("message") or "approval already decided", "CONFLICT", {"resourceType": "approval", "approvalId": aid})
         return {"ok": bool(res.get("ok")), "error": res.get("error", ""), "approval": res.get("approval"), "message": res.get("message", "")}
 
-    def _channel_instance(self, name):
-        chs = self.br.channels; obj = getattr(chs, "_OBJECTS", {}).get(name)
-        if obj is not None: return obj
-        cls = chs.CHANNELS[name]; host_fn = getattr(chs, "_host", None); cfg_fn = getattr(chs, "_channel_cfg", None)
-        if callable(host_fn) and callable(cfg_fn): return cls(host_fn(), cfg_fn(name))
-        return chs.get(name)
-
-    def channels_list(self, params=None, cancel_event=None):
-        chs = self.br.channels; out = []
-        for name in chs.CHANNELS:
-            ch = self._channel_instance(name); info = dict(ch.status_info() or {}); cfg = dict(ch.public_config() or {})
-            item = {"name": name, "status": info, "config": cfg}
-            for k, v in info.items(): item.setdefault(k, v)
-            for k, v in cfg.items(): item.setdefault(k, v)
-            out.append(item)
-        return {"channels": out}
-
-    def _broadcast_channel_status(self, payload):
-        proto = getattr(self.br, "PROTO", None)
-        if proto is None: return
-        fn = getattr(proto, "emit_channel_status_changed", None)
-        try:
-            if callable(fn): fn(payload); return
-            fn = getattr(proto, "publish", None)
-            if callable(fn): fn("bot.channel.status_changed", payload); return
-            fn = getattr(proto, "emit", None)
-            if callable(fn): fn("bot.channel.status_changed", payload); return
-            hub = getattr(proto, "hub", None); fn = getattr(hub, "publish", None)
-            if callable(fn): fn("bot.channel.status_changed", payload)
-        except Exception:
-            log.exception("channel status broadcast failed")
-
-    def channels_configure(self, params=None, cancel_event=None):
-        params = params if isinstance(params, dict) else {}; name, patch = params.get("channel"), params.get("patch")
-        if not isinstance(name, str) or not name: raise _err(-32602, "channel must be a non-empty string", "INVALID_PARAMS")
-        if not isinstance(patch, dict): raise _err(-32602, "patch must be an object", "INVALID_PARAMS")
-        chs = self.br.channels
-        if name not in chs.CHANNELS: raise _err(-32002, "channel not found", "NOT_FOUND", {"resourceType": "channel", "channel": name})
-        ch, tasks, tk = self._channel_instance(name), self._tasks(), self._tk()
-        scope = "_channel_" + name; cfg_patch, secret_kv, restart, written_keys, fps, secret_names, cred, old_table = {}, {}, False, [], {}, [], None, _SNAP_UNSET
-        config_path = getattr(self.br, "CFG_PATH", None) or os.path.join(self._root(), "config.json")
-        try:
-            patch_secrets = _patch_secret_kv(ch, patch); _check_secret_kv(tk, name, patch_secrets)
-            if patch_secrets: tasks.psecrets.meta(tk, scope); old_table = copy.deepcopy(tasks.psecrets._read(tk, scope))
-            cred = _cred_snapshot(tasks, ch, patch, self._root())
-            cfg_patch, secret_kv, restart = ch.apply_configure(patch)
-            if not isinstance(cfg_patch, dict) or not isinstance(secret_kv, dict): raise ValueError("invalid channel config result")
-            _check_secret_kv(tk, name, secret_kv)
-            if secret_kv and old_table is _SNAP_UNSET: tasks.psecrets.meta(tk, scope); old_table = copy.deepcopy(tasks.psecrets._read(tk, scope))
-            for k, v in sorted(secret_kv.items()):
-                meta = tasks.psecrets.set_secret(tk, scope, k, v, purpose="channel:" + name, by="proto")
-                written_keys.append(k); fps[k] = meta.get("fp") or ""; secret_names.append(k)
-            writer = getattr(ch, "_write_credentials", None)
-            if secret_kv and callable(writer): writer(cfg_patch, secret_kv)
-            if cfg_patch: tasks.fsio.patch_json(config_path, {"channels": {name: cfg_patch}})
-        except Exception as exc:
-            _rollback_cred(tasks, cred); _rollback_secrets(tasks, tk, scope, written_keys, old_table)
-            if isinstance(exc, _pw.YcpError): raise
-            if isinstance(exc, ValueError): raise _err(-32602, str(exc)[:200] or "invalid channel config", "INVALID_PARAMS") from exc
-            if isinstance(exc, OSError):
-                log.exception("channel configure failed")
-                raise _err(-32000, "channel configure failed: " + (exc.strerror or type(exc).__name__), "INTERNAL_ERROR") from exc
-            raise _err(-32000, str(exc)[:200] or "channel configure failed", "INTERNAL_ERROR") from exc
-        with self.br.lock:
-            cfg = getattr(self.br, "CFG", None); entry = None
-            if isinstance(cfg, dict):
-                chans = cfg.setdefault("channels", {})
-                if isinstance(chans, dict):
-                    entry = chans.setdefault(name, {})
-                    if isinstance(entry, dict): entry.update(cfg_patch)
-            bch = getattr(self.br, "CHANNELS", None)
-            if isinstance(bch, dict):
-                e2 = bch.setdefault(name, {})
-                if isinstance(e2, dict) and e2 is not entry: e2.update(cfg_patch)
-            feishu = chs.FEISHU; wecom = chs.WECOM
-            if feishu is not None and name == feishu and "enabled" in cfg_patch: self.br.FEISHU_ON = bool(cfg_patch.get("enabled"))
-            if wecom is not None and name == wecom:
-                now_cfg = dict(((bch or {}).get(name) or {})) if isinstance(bch, dict) else {}; w = self.br.WECOM
-                if isinstance(w, dict): w.update(now_cfg)
-                else: self.br.WECOM = now_cfg
-            if cfg_patch:
-                if isinstance(getattr(ch, "cfg", None), dict): ch.cfg.update(cfg_patch)
-                obj = getattr(chs, "_OBJECTS", {}).get(name)
-                if obj is not None and obj is not ch and isinstance(getattr(obj, "cfg", None), dict): obj.cfg.update(cfg_patch)
-        info = dict(ch.status_info() or {}); pub = dict(ch.public_config() or {})
-        payload = {"channel": name, "status": info, "config": pub, "secretsConfigured": secret_names, "fingerprints": fps, "secretFingerprints": fps, "restartRequired": bool(restart)}
-        self._broadcast_channel_status(payload); out = dict(payload); out["ok"] = True; return out
+    def channels_list(self, params=None, cancel_event=None): return _pc.channels_list(self, params, cancel_event)
+    def channels_configure(self, params=None, cancel_event=None): return _pc.channels_configure(self, params, cancel_event)
 
     def agents_discover(self, params=None, cancel_event=None):
         params = params if isinstance(params, dict) else {}; refresh = params.get("refresh") is True

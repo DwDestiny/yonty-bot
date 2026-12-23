@@ -92,6 +92,7 @@
 |`present.py`|回执展示地基|
 |`proto.py`|proto.sock 常驻协议服务端与会话接线|
 |`proto_handlers.py`|11 个 bot.* 方法、历史、结构化审批|
+|`proto_channels.py`|渠道列举、配置、密文校验与凭据回滚|
 |`proto_wire.py`|YCP v1 纯标准库传输、事件内核|
 |`psecrets.py`|项目密钥存储、指纹、迁移检查|
 |`resources.py`|按资源放行|

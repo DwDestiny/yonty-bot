@@ -50,6 +50,15 @@ def iso_now():
     return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
 
 
+def _reject_nonfinite_constant(value):
+    raise ValueError("non-finite constant not allowed: " + str(value))
+
+
+def _decode(text):
+    """解一帧 JSON；拒绝 NaN/Infinity/-Infinity 等非有限常量，抛 ValueError。"""
+    return json.loads(text, parse_constant=_reject_nonfinite_constant)
+
+
 def _size(obj):
     # 一条记录的线上字节数（不含换行）；落环缓前先算好，背压和重放共用
     return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
@@ -341,7 +350,10 @@ class ClientSession:
             if why:
                 log.warning("ycp session %s", why)
                 self.close("read_error"); return why
-            if not raw: self.close("eof"); return "eof"
+            if not raw:
+                if not self._closed:
+                    self._pool.shutdown(wait=True)   # 等已提交的在途业务请求把回帧排进 _out，再按序关连接
+                self.close("eof"); return "eof"
             try:
                 self._handle_line(raw)
             except Exception as exc:   # 协议内核不能把单帧的解析炸点变成整条连接静默停住
@@ -365,7 +377,7 @@ class ClientSession:
         except UnicodeDecodeError as exc:
             return None, (-32700, f"invalid utf-8: {exc.reason}", "INVALID_UTF8")
         try:
-            msg = json.loads(text)
+            msg = _decode(text)
         except ValueError as exc:
             return None, (-32700, f"invalid json: {exc}"[:160], "PARSE_ERROR")
         if not isinstance(msg, dict):
@@ -422,7 +434,7 @@ class ClientSession:
         ver = params.get("protocolVersion")
         if not isinstance(ver, str) or not _VERSION.match(ver):
             return self._send_error(rid, ERROR_CODES["UNSUPPORTED_VERSION"],
-                                    f"unsupported protocol version: {ver!r}", "UNSUPPORTED_VERSION")
+                                    f"unsupported protocol version: {ver!r}; supported: 1.x", "UNSUPPORTED_VERSION")
         self._initialized = True
         self._send_result(rid, {"protocolVersion": PROTOCOL_VERSION, "bootId": self.hub.boot_id, "domains": ["bot"],
                                 "serverInfo": dict(self.server_info), "capabilities": dict(self.capabilities),
