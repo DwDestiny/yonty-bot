@@ -527,8 +527,8 @@ class ProtoHandlers:
             if isinstance(exc, _pw.YcpError): raise
             if isinstance(exc, ValueError): raise _err(-32602, str(exc)[:200] or "invalid channel config", "INVALID_PARAMS") from exc
             if isinstance(exc, OSError):
-                log.exception("channel configure write failed")
-                raise _err(-32000, "channel configure write failed: " + (exc.strerror or type(exc).__name__), "INTERNAL_ERROR") from exc
+                log.exception("channel configure failed")
+                raise _err(-32000, "channel configure failed: " + (exc.strerror or type(exc).__name__), "INTERNAL_ERROR") from exc
             raise _err(-32000, str(exc)[:200] or "channel configure failed", "INTERNAL_ERROR") from exc
         with self.br.lock:
             cfg = getattr(self.br, "CFG", None); entry = None

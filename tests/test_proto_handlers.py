@@ -505,7 +505,7 @@ class ProtoHandlersTest(unittest.TestCase):
         with self.assertRaises(PW.YcpError) as cm:
             self.h.dispatch("bot.channels.configure", {"channel": "app", "patch": {"enabled": True}}, threading.Event())
         self.assertEqual(-32000, cm.exception.code)
-        self.assertIn("channel configure write failed: Permission denied", str(cm.exception))
+        self.assertIn("channel configure failed: Permission denied", str(cm.exception))
         self.assertNotIn("/secret/path", str(cm.exception))
         self.assertNotIn("config.json.tmp", str(cm.exception))
 
