@@ -24,21 +24,37 @@
 
 ## 用 ctl 怎么操作
 
-`ctl` 起的临时实例可直接验协议服务与参考客户端；完整生命周期、并发、背压、安全边界和脱敏由 `tests/test_proto_wire.py`、`tests/test_proto_handlers.py`、`tests/test_proto_cli.py`、`tests/test_proto_app_channel.py`、`tests/test_proto_e2e.py` 等行为测试覆盖，不连真 IM、不调真模型。先按 [../SKILL.md](../SKILL.md) 起实例并拿到运行目录 `$R` 和实例目录 `$INST`：
+`ctl start` 默认运行假 IM 模式（`fake.py`，不跑 `bridge.main()`），因此不会创建 `state/proto.sock`，但会起 `state/ident.sock`；不要在 `ctl` 临时实例里找 `state/proto.sock`。真服务 `state/proto.sock`（权限 `0600`）的 Attach 链路与“客户端连接断开不停服”由 `tests/test_proto_e2e.py` 及真进程实例验证覆盖。完整生命周期、并发、背压、安全边界和脱敏由 `tests/test_proto_wire.py`、`tests/test_proto_handlers.py`、`tests/test_proto_cli.py`、`tests/test_proto_app_channel.py`、`tests/test_proto_e2e.py` 等行为测试覆盖，不连真 IM、不调真模型。
+
+以下两段命令都可从仓库根目录逐字照抄跑通。
+
+**1. 临时纯 `app` 实例冷启动 + 参考客户端端到端握手**（`--standalone` 在当前进程加载实例 `bridge.py` 起服务）：
+
+```bash
+INST=_tmp/verify/proto-standalone
+rm -rf "$INST" && mkdir -p "$INST/state" && chmod 700 "$INST/state"
+printf '{"name":"ProtoDemo","owner_name":"Owner","channels":{"feishu":{"enabled":false},"wecom":{"enabled":false},"app":{"enabled":true}}}\n' > "$INST/config.json"
+python3 scripts/scaffold.py "$INST" --no-npm
+python3 scripts/proto_client_example.py --cmd "python3 scripts/cli.py proto --instance $INST --standalone"
+rm -rf "$INST"
+```
+
+**2. `ctl` 实例验防双开、帮助与 `doctor` 策略护栏**（`ctl` 假实例里 `state/ident.sock` 活着，`--standalone` 必须被拒绝；`doctor` 只看环境变量）：
 
 ```bash
 START=$(./.agents/skills/verify-yonty-bot/ctl start --name proto --out _tmp/verify/evidence/proto-0-start.json)
 R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['run'])")
 INST=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdin)['instance'])")
-python3 scripts/proto_client_example.py --socket "$INST/state/proto.sock"
+python3 scripts/cli.py proto --instance "$INST" --standalone && echo '不应启动成功' || echo '已按预期拒绝（防双开）'
+python3 scripts/cli.py proto --help
+YCP_BLOCKED_HARNESSES=claude python3 scripts/cli.py doctor
 ./.agents/skills/verify-yonty-bot/ctl stop --run "$R" --out _tmp/verify/evidence/proto-9-stop.json
 ```
 
 看到这些才算好的：
 
-- 实例起来后 `state/proto.sock` 存在、是 socket 且权限 `0600`；参考客户端输出含 `"ok": true`、`steps` 和 `"ycp/ready": true`，`summary` 里有 `initialize`、`ycp/subscribe`、`bot.snapshot`、`bot.status`、`ycp/ping`、`ycp/shutdown`，不含任何密钥或家目录绝对路径原文
-- 再开一个 Attach 客户端断开不会停掉服务：原套接字还在，新连接仍能收到 `ycp/ready` 并完成握手；直接跑 `python3 scripts/cli.py proto --help` 打印用法并退出 0
-- `YCP_BLOCKED_HARNESSES=claude yonty-bot doctor` 把 claude 标成已禁用（策略）/blocked (policy)，不显示 installed 或 missing；`bot.agents.discover` 对 claude 返回 `blocked`/`policy_blocked`/`available:false`/`models:[]`
+- 第 1 段：参考客户端退出 0，输出 JSON 含 `"ok": true`、`"steps": 7`、`"ycp/ready": true`，`summary` 里有 `initialize`、`ycp/subscribe`、`bot.snapshot`、`bot.status`、`ycp/ping`、`ycp/shutdown`，不含任何密钥或家目录绝对路径原文；收尾后 `_tmp/verify/proto-standalone` 无残留
+- 第 2 段：`ctl start` 后实例有 `state/ident.sock` 且没有 `state/proto.sock`；`proto --instance "$INST" --standalone` 非 0 退出，stderr 报 `ident.sock` 已在跑、拒绝再起一份；`python3 scripts/cli.py proto --help` 打印用法并退出 0；`YCP_BLOCKED_HARNESSES=claude python3 scripts/cli.py doctor` 把 `claude` 标成 `已禁用（策略）`/`blocked (policy)`，不显示 installed 或 missing；`ctl stop` 把进程和实例目录收干净
 
 ## 容易看错的地方
 
