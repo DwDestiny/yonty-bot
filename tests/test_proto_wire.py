@@ -366,6 +366,39 @@ class ProtoWireTest(unittest.TestCase):
         self.assertEqual("final", tail["data"]["delta"])
         self.assertEqual("replace", tail["data"]["op"])
 
+        # mode 形状（真实渠道事件）：append+append / append+replace / replace+append 按 mode/text/delta 折叠，环缓原记录不动
+        for first_data, second_data, want in (
+            ({"turnId": "m1", "msgSeq": 1, "mode": "append", "delta": "a"},
+             {"turnId": "m1", "msgSeq": 1, "mode": "append", "delta": "b"},
+             {"mode": "append", "delta": "ab"}),
+            ({"turnId": "m2", "msgSeq": 1, "mode": "append", "delta": "draft-"},
+             {"turnId": "m2", "msgSeq": 1, "mode": "replace", "text": "final"},
+             {"mode": "replace", "text": "final"}),
+            ({"turnId": "m3", "msgSeq": 1, "mode": "replace", "text": "base"},
+             {"turnId": "m3", "msgSeq": 1, "mode": "append", "delta": "more"},
+             {"mode": "replace", "text": "basemore"}),
+        ):
+            mh = pw.EventHub()
+            msid, _, _ = mh.subscribe()
+            for i in range(pw.CLIENT_QUEUE_CAP - 1):
+                mh.publish("task.status", {"i": i})
+            original = [dict(first_data), dict(second_data)]
+            e1 = mh.publish("bot.message.delta", first_data)
+            e2 = mh.publish("bot.message.delta", second_data)
+            seen = drain_events(mh, msid)
+            mtail = seen[-1]
+            self.assertEqual(e2["seq"], mtail["seq"], "合并后事件沿用后一条的 seq")
+            for key, val in want.items():
+                self.assertEqual(val, mtail["data"].get(key), (first_data, second_data, mtail))
+            if want["mode"] == "replace":
+                self.assertNotIn("delta", mtail["data"], mtail)
+            else:
+                self.assertNotIn("text", mtail["data"], mtail)
+            _, _, replay = mh.subscribe(mh.boot_id, e1["seq"] - 1)
+            self.assertEqual(original, [ev["data"] for ev in replay if ev["type"] == "bot.message.delta"],
+                             "环缓里的原始增量不能被背压合并改写")
+            self.assertEqual(original, [first_data, second_data], "原事件数据字典也不能被原地修改")
+
         # 会话层：subscribe → snapshot_anchor → 重放 + 实时，无丢包缝隙
         conn, chub = self.connect()
         conn.ready()
