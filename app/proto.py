@@ -380,11 +380,12 @@ class ProtoServer:
         for conn, session in clients:
             try: conn.shutdown(socket.SHUT_RDWR)
             except OSError as exc: log.debug("proto client already closed: %s", exc)
-            try: session.close("server_stop")
-            except Exception: log.exception("proto session close failed")
-            for worker in (getattr(session, "_writer", None), getattr(session, "_reader_thread", None)):
-                if isinstance(worker, threading.Thread) and worker is not threading.current_thread():
-                    worker.join(2)
+            if session is not None:   # 刚经 _admit 占位的 (conn, None) 还没有会话：只关套接字
+                try: session.close("server_stop")
+                except Exception: log.exception("proto session close failed")
+                for worker in (getattr(session, "_writer", None), getattr(session, "_reader_thread", None)):
+                    if isinstance(worker, threading.Thread) and worker is not threading.current_thread():
+                        worker.join(2)
             try: conn.close()
             except OSError as exc: log.debug("proto client close: %s", exc)
         if srv is not None:
