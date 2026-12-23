@@ -96,7 +96,8 @@ def mcp_status(init):
 
 # 任务和会话里的 git：系统/全局配置不进来的，分页器、编辑器、凭据提问都钉死；实例自己的 core.hooksPath 仍经 GIT_CONFIG_* 注入（secfix A）。
 GIT_ENV_PIN = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0", "GIT_PAGER": "cat",
-               "GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true", "GIT_ASKPASS": "/bin/false"}
+               "GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true", "GIT_ASKPASS": "/bin/false",
+               "GIT_TERMINAL_PROMPT": "0"}
 
 def hook_env(owner, private, chat_id, channel=tk.DEFAULT_CHANNEL, task_id=None):
     env = dict(os.environ, FCB="1", FCB_CONFIG=tk.CFG_PATH, FCB_OWNER="1" if owner else "0",
