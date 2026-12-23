@@ -2,7 +2,7 @@
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
 
-> 6.8.1 · 2026-12-21 · MIT · [English](README.md) | **简体中文**
+> 6.9.0 · 2026-12-23 · MIT · [English](README.md) | **简体中文**
 
 **在飞书、企业微信群里给编程智能体派活。** 主控只协调，每个项目有一个主负责人成员，一件事交给一个负责人，在后台的独立分支上做完。服务复跑你定的验证命令，过了才报 PASS。支持 Claude Code、Antigravity（agy）、Devin 等。
 
@@ -158,7 +158,7 @@ python3 scripts/demo.py --auto --fast   # 非交互，适合自动化检查
 
 容器：镜像默认 `CMD` 运行安全的四场景演示（`cli.py demo --auto`），不需要凭据。生产自托管时，在仓库外创建实例（`python3 scripts/setup.py` 默认落在 `~/work/mybot`；设置 `YONTY_INSTANCE_DIR=~/work/mybot` 挂载到 compose 默认卷 `${YONTY_INSTANCE_DIR:-../../yonty-instance}:/data/instance`），并按 [docker/docker-compose.yml](docker/docker-compose.yml) 注释覆盖 `command` 启动 `python3 /data/instance/bridge.py`；在仓库根运行 `docker compose -f docker/docker-compose.yml up`。
 
-统一命令行入口是 [scripts/cli.py](scripts/cli.py)（`yonty-bot version|demo|doctor|setup|help`）；[pyproject.toml](pyproject.toml) 打包 `app/` 及全部运行时资源，容器配置在 [docker/](docker/)（[Dockerfile](docker/Dockerfile)、[docker-compose.yml](docker/docker-compose.yml)）。`python3 -m pip install -e .` 后可运行 `yonty-bot doctor [--lang en|zh]` 只读体检本机 Python、git、Node.js 和智能体 CLI，也可用 `yonty-bot --help` 看全部命令；检出里不装也能直接 `python3 scripts/cli.py <子命令>`。
+统一命令行入口是 [scripts/cli.py](scripts/cli.py)（`yonty-bot version|demo|doctor|setup|proto|help`）；[pyproject.toml](pyproject.toml) 打包 `app/` 及全部运行时资源，容器配置在 [docker/](docker/)（[Dockerfile](docker/Dockerfile)、[docker-compose.yml](docker/docker-compose.yml)）。`python3 -m pip install -e .` 后可运行 `yonty-bot doctor [--lang en|zh]` 只读体检本机 Python、git、Node.js 和智能体 CLI，也可用 `yonty-bot --help` 看全部命令；检出里不装也能直接 `python3 scripts/cli.py <子命令>`。
 
 要用你自己的 Claude 订阅。装之前先看[什么时候别用](#什么时候别用)、[费用和订阅](#费用和订阅)、[安全边界](#安全边界)。
 
@@ -264,6 +264,8 @@ python3 scripts/demo.py --auto --fast   # 非交互，适合自动化检查
 - **回复更快**：主人私聊的 agy ACP 复用常驻进程（`reuse=1`），内置护栏改为进程内缓存执行（整条护栏链约 281ms 降到 6.9ms），飞书共享网关按流串行、首块合卡低延迟推流，企业微信支持真流式分片回复（流式会话过期自动补推全文）。见 [CHANGELOG.md](CHANGELOG.md)。
 - **省 token**：固定提示前缀、接着没过期的会话用、缓存过期前先压缩、便宜的活用便宜的模型。见 [docs/cache.md](docs/cache.md)。
 
+- **开放控制协议。** `yonty-bot proto` 为外部桌面/Web/IDE 客户端开放 YCP v1 `bot.*`，可附着运行中的实例或独立启动；含原生 `app` 渠道。见 [docs/proto.md](docs/proto.md)。
+
 ## 费用和订阅
 
 - Yonty Bot 免费，MIT 许可。
@@ -333,7 +335,7 @@ Yonty Bot 是独立项目，与 Anthropic 无关。它是驱动本机官方命�
 - Mac 没有实测，服务挂掉后的报警和 `/upgrade` 升级命令靠 systemd，Mac 上没有。
 - 没有网页后台。
 - 服务固定回执默认中文；`language: en` 时，已迁入 `app/i18n.py` 的界面和回执用英文，还没迁移完的仍是中文。模型自己写的话跟模型走。
-- 文档以中文为主；`docs/en/` 已有 quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu、architecture、tasks、boundary、faq、comparison 的英文版。
+- 文档以中文为主；`docs/en/` 已有 quickstart、setup、usage、troubleshooting、members、schedules、wecom、feishu-menu、architecture、tasks、boundary、faq、comparison、proto 的英文版。
 
 ## 对比
 
@@ -368,6 +370,7 @@ Yonty Bot 的不同之处：
 - 飞书后台、企业微信、飞书菜单：[docs/setup.md](docs/setup.md)、[docs/wecom.md](docs/wecom.md)（[English](docs/en/wecom.md)）、[docs/feishu-menu.md](docs/feishu-menu.md)（[English](docs/en/feishu-menu.md)）
 - 成员、线和触发器：[docs/members.md](docs/members.md)（[English](docs/en/members.md)）
 - 常见问题：[docs/faq.md](docs/faq.md)（[English](docs/en/faq.md)）
+- 开放控制协议：[docs/proto.md](docs/proto.md)（[English](docs/en/proto.md)）
 - 对比说明：[docs/comparison.md](docs/comparison.md)（[English](docs/en/comparison.md)）
 - 查全部配置项：[docs/config.md](docs/config.md)
 - 缓存和 token：[docs/cache.md](docs/cache.md)

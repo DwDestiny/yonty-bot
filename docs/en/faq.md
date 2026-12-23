@@ -38,7 +38,7 @@
 
 ## Docs and contributing
 
-**Which docs have English versions?** Under `docs/en/`: quickstart, setup, usage, troubleshooting, members, schedules, wecom, feishu-menu, architecture, tasks, boundary, faq and comparison. The remaining reference is mostly Chinese. Start from [README](../../README.md) and the [docs index](../README.md).
+**Which docs have English versions?** Under `docs/en/`: quickstart, setup, usage, troubleshooting, members, schedules, wecom, feishu-menu, architecture, tasks, boundary, faq, comparison and proto. The remaining reference is mostly Chinese. Start from [README](../../README.md) and the [docs index](../README.md).
 
 **How do I report a security issue?** Follow [SECURITY.md](../../SECURITY.md) and report it privately; do not open a public issue.
 

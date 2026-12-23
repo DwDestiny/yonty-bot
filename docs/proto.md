@@ -2,7 +2,7 @@
 
 [English](en/proto.md) | 中文
 
-> 6.9.0 · 2026-12-22 · 维护：Yonty Bot contributors
+> 6.9.0 · 2026-12-23 · 维护：Yonty Bot contributors
 
 `yonty-bot proto` 把实例接到一条本机 Unix 套接字协议上：外部客户端经 YCP v1（基于 JSON-RPC 2.0 的按行 NDJSON）查询状态、成员、审批和渠道配置，收发聊天消息，并订阅实时事件；实例同时获得原生 `app` 渠道。协议实现只用 Python 标准库，不调模型、不连外部 IM。相关配置见 [config.md](config.md)，实例各模块见 [app/AGENTS.md](../app/AGENTS.md)，分层见 [architecture.md](architecture.md)。
 

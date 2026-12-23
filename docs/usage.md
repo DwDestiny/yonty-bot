@@ -233,7 +233,7 @@ demo-shop#3 验证命令改成 python3 -m unittest tests.test_promo
 - Claude Code 是主线。agy、Devin、Pi 能当成员和任务的智能体（见 [config.md](config.md)）；ZCode 默认关闭，Codex 还没有实现。
 - 企业微信没有前文和旁听。收发在 2026-11-20 的实测里通过，本期没复测。
 - Mac 可以试，合盖就收不到消息；看门狗和 `/upgrade` 依赖 systemd，Mac 上没有。没实测。
-- 没有网页后台。文档以中文为主；8 篇用户文档已有英文版（`docs/en/`）。服务固定回执默认中文，`language: en` 时已迁入 `app/i18n.py` 的部分用英文。
+- 没有网页后台。文档以中文为主；14 篇用户文档已有英文版（`docs/en/`）。服务固定回执默认中文，`language: en` 时已迁入 `app/i18n.py` 的部分用英文。
 - “读档案接手”和“独立验收”已有自动化测试，真实项目上的数据还在积累。云端执行和自动选没有成绩数据。
 
 ## 14. 命令表
