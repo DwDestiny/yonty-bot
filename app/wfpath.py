@@ -369,6 +369,9 @@ def remove_tree_at(parentfd, name):
                 os.unlink(name, dir_fd=parentfd); return
             raise
         try:
+            fst = os.fstat(fd)
+            if (fst.st_mode & 0o700) != 0o700 and (fst.st_uid == os.geteuid() or os.geteuid() == 0):
+                os.fchmod(fd, stat.S_IMODE(fst.st_mode) | 0o700)
             for x in list(os.scandir(fd)): remove_tree_at(fd, x.name)
         finally:
             os.close(fd)

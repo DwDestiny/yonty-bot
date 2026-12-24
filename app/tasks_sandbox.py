@@ -36,7 +36,8 @@ def agent_unbox(t):
         if err: return err
         why = tk.clone_fetch(t)
         if why: return why
-    tk.fsio.rmdir_tree_under(wt, tk.TASK_ROOT, "task clone")   # 沙箱里的独立 clone 是仓库根，rmdir_under 不删：只删 TASK_ROOT 的下一级
+    if not tk.fsio.rmdir_tree_under(wt, tk.TASK_ROOT, "task clone"):   # 沙箱里的独立 clone 是仓库根，rmdir_under 不删：只删 TASK_ROOT 的下一级
+        return tk.tr("tasks.unbox_rm_failed")
     tk.git(repo, "worktree", "prune")
     if tk.git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + t["branch"]).returncode:
         tk.git(repo, "branch", t["branch"], t.get("base_sha") or t.get("base") or "HEAD")
