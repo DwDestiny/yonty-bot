@@ -167,7 +167,7 @@
 /* ---------- Responsive ---------- */
 @media (max-width: 768px) {
   .docs-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .docs-hero {

@@ -531,7 +531,7 @@ html[lang="zh-CN"] .hero__title {
 
 /* ---------- Responsive（只含本文件的板块） ---------- */
 @media (max-width: 1024px) {
-  .split { grid-template-columns: 1fr; }
+  .split { grid-template-columns: minmax(0, 1fr); }
   .layers-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -544,7 +544,7 @@ html[lang="zh-CN"] .hero__title {
   .metric-item:nth-child(2n) { border-right: 0; }
   .metric-item:nth-child(-n+2) { border-bottom: 1px solid var(--border-hairline); }
   .plate-grid,
-  .layers-grid { grid-template-columns: 1fr; }
+  .layers-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 430px) {
