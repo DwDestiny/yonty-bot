@@ -10,6 +10,8 @@
 [![Release](https://img.shields.io/github/v/release/DwDestiny/yonty-bot?label=release)](https://github.com/DwDestiny/yonty-bot/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/en/quickstart.md)
+[![Live Homepage](https://img.shields.io/badge/Live%20Homepage-dwdestiny.github.io%2Fyonty--bot-blue)](https://dwdestiny.github.io/yonty-bot/)
+[![Docs Hub](https://img.shields.io/badge/Docs%20Hub-dwdestiny.github.io%2Fyonty--bot%2Fdocs-blue)](https://dwdestiny.github.io/yonty-bot/docs/)
 
 ```bash
 python3 scripts/demo.py --auto --fast   # 30-second zero-config local demo
