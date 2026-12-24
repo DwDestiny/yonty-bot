@@ -7,9 +7,10 @@
  */
 
 /* 影片槽补丁（参考里的 <video> 是绝对定位盖住整个 viewport 的隐性槽位，不会真正播放）：
- * .film-stage__video 与 .film-stage__poster 同占媒体格 1/1，16:9 素材以 object-fit: cover
- * 铺满整个媒体格、不出黑边也不留空；载入成功后 .is-ready 淡入接管指针与字幕，载入失败就
- * 留在静态画板上。相框比例保持参考的 3:2，没有影片时与冻结参考逐像素一致。 */
+ * .film-stage__video 与 .film-stage__poster 同占媒体格 1/1。没有影片时保持参考的 3:2 画板，
+ * 与冻结参考逐像素一致；影片就绪（.is-ready）后淡入接管指针与字幕，画板随之切成影片原生
+ * 16:9，整幅画面铺满媒体格、不裁边也不 letterbox（影片左右各留约 5% 版边，按 3:2 cover
+ * 会切掉章节标和平台徽标）；载入失败就留在静态画板上。 */
 
 /* ---------- Verify-Gate Simulator（4 步状态机 + 边界按钮 + 终端输出卡 + 语义徽章） ---------- */
 
@@ -140,6 +141,9 @@
   aspect-ratio: 3 / 2; background: var(--bg-subtle);
 }
 
+/* 影片就绪后画板切成 16:9，整幅影片铺满媒体格（DOM 里 <video> 排在 .film-stage__poster 之前） */
+.film-stage__video.is-ready ~ .film-stage__poster { aspect-ratio: 16 / 9; }
+
 .film-stage__poster img { width: 100%; height: 100%; object-fit: cover; }
 
 .film-stage__storyboard {
@@ -169,9 +173,6 @@
   transition: width var(--duration-slow) var(--ease-out-quart);
 }
 
-.film-stage__video,
-.film-stage__poster { grid-area: 1 / 1; }
-
 /* 字幕压在画面上时保证可读 */
 .film-stage__video::cue {
   font-family: var(--font-sans); font-size: 0.8rem;
@@ -196,7 +197,6 @@
 .film-control:hover { border-color: var(--border-strong); color: var(--text-primary); }
 .film-control[aria-pressed="true"] { background: var(--text-primary); border-color: var(--text-primary); color: var(--text-inverse); }
 .film-control:disabled { opacity: 0.55; cursor: not-allowed; }
-.film-control__mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .film-controls__status { margin-left: auto; font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
 /* ---------- Five Engines & Security Boundaries（5 家 CLI 标签栏 + 4 层护栏表） ---------- */
