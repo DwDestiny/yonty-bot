@@ -10,8 +10,8 @@
   var lang = (document.documentElement.getAttribute("lang") || "en").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
   var t = DATA[lang] || DATA.en || {};
   var ui = lang === "zh"
-    ? { play: "播放", pause: "暂停", on: "字幕开", off: "字幕关", broken: "影片不可用 · 展示静态画板", still: "已按减少动效暂停 · 点播放", caps: "字幕" }
-    : { play: "Play", pause: "Pause", on: "Captions on", off: "Captions off", broken: "Video unavailable · still plates", still: "Reduced motion · press Play", caps: "Captions" };
+    ? { play: "播放", pause: "暂停", on: "字幕开", off: "字幕关", broken: "影片不可用 · 展示静态画板", still: "已按减少动效暂停 · 点播放", caps: "字幕", pinHint: "当前不支持跳时" }
+    : { play: "Play", pause: "Pause", on: "Captions on", off: "Captions off", broken: "Video unavailable · still plates", still: "Reduced motion · press Play", caps: "Captions", pinHint: "seek unsupported" };
 
   function all(sel, scope) { return Array.prototype.slice.call((scope ? scope : document).querySelectorAll(sel)); }
   function one(sel, scope) { return (scope ? scope : document).querySelector(sel); }
@@ -234,7 +234,6 @@
 
   var videoReady = false, videoBroken = false, captionsOn = false, playBtn = null, capBtn = null;
   var pendingSeek = null;   // 元数据未到先记秒数，loadedmetadata 后再跳
-  // 目标跳转状态机：不支持 HTTP Range 的服务器把 currentTime 钳回原处后影片还在放，落地核对不成就钉住所选章节
   var requestedSeek = null, pinnedChapter = null;
 
   function fmt(sec) {
@@ -263,7 +262,6 @@
     pinnedChapter = requestedSeek.idx; requestedSeek = null;
     renderChapter(pinnedChapter);
   }
-
   // 按章节起点算当前章：时间落在区间里就用那一章（末尾稍作宽容，避免边界抖动）
   function chapterAt(time) {
     var idx = 0;
@@ -275,7 +273,6 @@
     var ch = chapters[idx];
     if (!ch || !filmHeading) return;
     if (filmImg) {
-      // 静态画板：影片不可用或减少动效时展示的清晰首帧
       filmImg.src = asset(ch.plate || ch.poster);
       filmImg.alt = ch.alt || "";
     }
@@ -284,7 +281,6 @@
     setText(byId("film-log"), ch.log);
     var progress = byId("film-progress-fill");
     if (progress) progress.style.width = ch.progress || "0%";
-    // 章节点高亮：播放中的 timeupdate 与点击共用一份，不会两处写不同状态
     eachActive(all("[data-chapter]"), isCurrent("data-chapter", idx));
   }
 
@@ -340,7 +336,6 @@
     if (capBtn) capBtn.disabled = true;
   }
 
-  // <source> 逐个失败也走 error：还有备用源时不算坏，全部失败（NETWORK_NO_SOURCE）才退回画板
   function onMediaError() { if (filmVideo && filmVideo.networkState === 3) videoFailed(); }
 
   function mountVideo() {
@@ -360,7 +355,6 @@
     }
 
     if (!all("track", filmVideo).length) {
-      // 页面没挂字幕轨道时补当前语言 + 对侧语言两条，默认那条跟 <html lang> 走
       var langs = lang === "zh"
         ? [[media.zh, "zh", "简体中文"], [media.en, "en", "English"]]
         : [[media.en, "en", "English"], [media.zh, "zh", "简体中文"]];
@@ -375,6 +369,7 @@
 
     filmVideo.addEventListener("error", onMediaError);
     for (var e = 0; e < sources.length; e++) sources[e].addEventListener("error", onMediaError);
+    if (filmVideo.networkState === 3) videoFailed();   // 绑定监听前媒体已确认无可用源，别等 error 事件漏掉
     filmVideo.addEventListener("loadedmetadata", function () {
       if (pendingSeek !== null) { try { filmVideo.currentTime = pendingSeek; } catch (err) {} pendingSeek = null; }
       applyCaptions(captionsOn);
@@ -387,22 +382,26 @@
     filmVideo.addEventListener("seeked", function () { checkSeekLanded(filmVideo.currentTime || 0); });
     filmVideo.addEventListener("play", function () { showVideo(true); syncPlayBtn(); });
     filmVideo.addEventListener("pause", syncPlayBtn);
-    filmVideo.addEventListener("ended", syncPlayBtn);
+    filmVideo.addEventListener("ended", function () { pinnedChapter = null; renderChapter(chapterAt(filmVideo.currentTime || 0)); syncPlayBtn(); });
     filmVideo.addEventListener("timeupdate", function () {
       var time = filmVideo.currentTime || 0;
       checkSeekLanded(time);
-      // 钉住或跳转核对中：只更新状态时间，不按时间改章节，用户选的章节永远不弹回第 1 章
+      // 钉住后影片追上该章起点就自动解钉并恢复跟随：绝不字幕已到下一章而面板死锁在上章
+      if (pinnedChapter !== null) {
+        var pinSec = chapters[pinnedChapter] && chapters[pinnedChapter].seekSec;
+        if (typeof pinSec === "number" && time + 0.15 >= pinSec) pinnedChapter = null;
+      }
+      // 仍在 0s 到 pinSec 之间：保持用户所选章的标题/高亮/画板/进度，不弹回第 1 章
       if (pinnedChapter === null && requestedSeek === null) renderChapter(chapterAt(time));
-      setFilmStatus(fmt(time) + " / " + fmt(filmVideo.duration));
+      var status = fmt(time) + " / " + fmt(filmVideo.duration);
+      setFilmStatus(pinnedChapter !== null ? status + " · " + ui.pinHint : status);
     });
-    // Chrome 在轨异步加载/热切换时会自己改 mode，对侧语言轨重新 showing 就在这三处再按一次
     var trackList = filmVideo.textTracks, reapply = function () { if (!enforcingTracks) applyCaptions(captionsOn); };
     if (trackList && trackList.addEventListener) {
       trackList.addEventListener("addtrack", reapply); trackList.addEventListener("change", reapply);   // 浏览器异步开对侧轨
     }
 
     if (reducedMotion) {
-      // 减少动效偏好：不自动播，停在清晰静态首帧，用户手动点了才放
       filmVideo.removeAttribute("autoplay");
       filmVideo.autoplay = false;
       try { filmVideo.pause(); } catch (e) {}
@@ -411,7 +410,6 @@
     applyCaptions(!!one("track[default]", filmVideo));
   }
 
-  // 页面控制条上的按钮：先认语义属性，再按 aria-label / 文字里有没有 play|pause|caption|字幕 归类
   function controlRole(btn) {
     var sig = " " + (btn.textContent || "");
     for (var i = 0; i < btn.attributes.length; i++) sig += " " + btn.attributes[i].name + "=" + btn.attributes[i].value;
@@ -428,7 +426,6 @@
       if (role === "captions" && !capBtn) capBtn = found[i];
       else if (role === "play" && !playBtn) playBtn = found[i];
     }
-    // 页面给了控制条却没语义属性（纯图标按钮）时，按位置兜底：第一个是播放，第二个是字幕
     if (!playBtn || !capBtn) {
       var bar = one(".film-controls") || one("[data-film-controls]");
       var inBar = bar ? all("button", bar) : [];   // 只在这个控制条内部找，绝不回落到全页按钮
@@ -436,7 +433,6 @@
       if (!capBtn && inBar[1] && inBar[1] !== playBtn) capBtn = inBar[1];
     }
     if (!one(".film-controls")) {
-      // 页面没给控制条就补一条最小的，播放暂停与字幕开关在任何页面都在
       var bar = document.createElement("div");
       bar.className = "film-controls";
       playBtn = document.createElement("button");
@@ -456,9 +452,9 @@
 
   each("[data-chapter]", "click", function () {
     var idx = Number(this.getAttribute("data-chapter"));
+    if (!isFinite(idx) || idx < 0 || idx >= chapters.length) return;   // 非数字/越界的 data-chapter 不进状态机
     var seekAttr = this.getAttribute("data-seek");
     renderChapter(idx);
-    // 章节按钮写了 data-seek 就用它，否则回到数据层的 seekSec；都没给只钉章节不跳
     var target = seekAttr !== null && seekAttr !== "" ? Number(seekAttr)
       : (chapters[idx] && typeof chapters[idx].seekSec === "number" ? chapters[idx].seekSec : null);
     if (!filmVideo || videoBroken || target === null || !isFinite(target)) pinnedChapter = idx;
@@ -467,7 +463,6 @@
       requestedSeek = { idx: idx, target: Math.max(0, target), at: Date.now() };
       seekTo(target);
     }
-    // 减少动效偏好下停在清晰静态画板，等用户自己点播放
     if (!reducedMotion) showVideo(true);
   });
 
