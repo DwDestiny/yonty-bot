@@ -145,7 +145,7 @@
           title: "02 · Agent Organization",
           heading: "One enduring Project Lead dossier fans out isolated branches across Claude Code, Antigravity, and Devin behind the 6.9 ms fail-closed guard.",
           plate: "assets/plate-workers-branches.webp",
-          seekSec: 3.5,
+          seekSec: 3.6,
           alt: "Three distinct specialist robots coding in parallel at sunlit oak desks",
           progress: "50%",
           log: "[lead] TASK-042 · one enduring Project Lead dossier\n[split] isolated branches fanned out in parallel\n[workers] Claude Code · Antigravity · Devin\n[guard] 6.9 ms in-process check · fail-closed"
@@ -155,7 +155,7 @@
           title: "03 · Verify-Gate & Rework",
           heading: "\"Done\" doesn't count. An independent pytest run catches 1 failed, 11 passed, switches to Battle-Face, and bounces the work back to the same worker as Rework 1/2 until the checks turn green.",
           plate: "assets/plate-coordinator-lead.webp",
-          seekSec: 7.5,
+          seekSec: 7.6,
           alt: "Coordinator robot handing a frosted request card verbatim to the Project Lead robot beside a stack of dossiers",
           progress: "75%",
           log: "[worker] reported: \"done\" · not counted as verified\n[verify] independent pytest · EXIT 1 · 1 failed, 11 passed\n[tone] switched to Battle-Face\n[rework] 1/2 bounced back to the same worker"
@@ -165,7 +165,7 @@
           title: "04 · Verified PASS & Draft PR",
           heading: "12/12 checks green, 0 guard violations, and Draft PR #42 is ready for you to merge. Try it locally in 30 seconds with python3 scripts/demo.py --auto --fast.",
           plate: "assets/plate-verify-gate.webp",
-          seekSec: 11.2,
+          seekSec: 11.3,
           alt: "Verify-Gate inspector robot holding a glowing celadon crystal prism on a travertine podium",
           progress: "100%",
           log: "[verify] independent pytest · EXIT 0 · 12/12 checks green\n[guard] 0 violations\n[review] read-only diff review: clean\n[report] PASS · Draft PR #42 ready for you to merge"
@@ -428,7 +428,7 @@
           title: "02 · 组织分工",
           heading: "常驻项目主负责人保底档案，按独立分支并发分派给 Claude Code、Antigravity 与 Devin，全程 6.9ms 失败关闭护栏把关。",
           plate: "assets/plate-workers-branches.webp",
-          seekSec: 3.5,
+          seekSec: 3.6,
           alt: "三个不同配色指示灯的机器人坐在阳光木桌前并行写代码",
           progress: "50%",
           log: "[lead] TASK-042 · 常驻项目主负责人保底档案\n[split] 按独立分支并发分派\n[workers] Claude Code · Antigravity · Devin\n[guard] 6.9ms 进程内护栏 · 失败关闭"
@@ -438,7 +438,7 @@
           title: "03 · 复跑验证与返工",
           heading: "说“做完了”不算数。服务独立复跑 pytest 发现 1 failed, 11 passed，自动切战斗脸打回原工人返工（1/2）直至全绿。",
           plate: "assets/plate-coordinator-lead.webp",
-          seekSec: 7.5,
+          seekSec: 7.6,
           alt: "主控机器人把磨砂需求卡片原样递给拿着白色档案袋的项目主负责人机器人",
           progress: "75%",
           log: "[worker] 汇报“做完了”· 不算验证通过\n[verify] 独立复跑 pytest · EXIT 1 · 1 failed, 11 passed\n[tone] 已切战斗脸\n[rework] 1/2 打回原工人返工"
@@ -448,7 +448,7 @@
           title: "04 · 验证通过与草稿 PR",
           heading: "12/12 检查全绿、0 越界拦截，草稿 PR #42 就绪等你合并。运行 python3 scripts/demo.py --auto --fast 即可 30 秒本地体验。",
           plate: "assets/plate-verify-gate.webp",
-          seekSec: 11.2,
+          seekSec: 11.3,
           alt: "复跑验证机器人托起青绿半透明晶体棱镜进行验收",
           progress: "100%",
           log: "[verify] 独立复跑 pytest · EXIT 0 · 12/12 检查全绿\n[guard] 0 越界拦截\n[review] 只读评审：通过\n[report] PASS · 草稿 PR #42 就绪等你合并"
