@@ -19,8 +19,9 @@
 | `scripts/ci/` | CI 分法和 Linux 容器矩阵，见 [docs/ci.md](docs/ci.md)；每次触发跑全量 | 是 |
 | `docs/` | 文档，入口见 [docs/README.md](docs/README.md)（上手、场景、原理、参考、排障）；定时任务见 `schedules.md`；`archive/` 放已实现方案和 1.x–4.x 更新日志归档，`en/` 放英文用户与核心文档。成员见 [docs/AGENTS.md](docs/AGENTS.md) | 是 |
 | `docs/assets/` | 图片和生成记录；单个 ≤5 MB，合计 ≤15 MB，更大走 Release 附件。见 [docs/assets/README.md](docs/assets/README.md) | 是 |
+| `site/` | 零构建 GitHub Pages 双语官网与交互文档中心，成员清单见 [site/AGENTS.md](site/AGENTS.md) | 是 |
 | `CHANGELOG.md` / `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md` | 更新日志；协作指南；安全问题怎么报；行为准则 | 是 |
-| `.github/` | `workflows/ci.yml`（唯一 CI 工作流）、议题和合并请求模板 | 是 |
+| `.github/` | `workflows/ci.yml`（唯一 CI 工作流）、`workflows/pages.yml`（`site/` 静态官网 Pages 部署）、议题和合并请求模板 | 是 |
 | `tests/` | 行为测试，不连 IM、不调真 Claude。按功能一个文件（`test_<功能>.py`），共用基类在 `bases.py`；验收测试 `test_acc_*.py` 只看约定写，负责人不要改；静态棘轮 `test_*_ratchet.py` 登记表和基线只许减。测试干什么看文件头 | 是 |
 | `.agents/skills/` | 仓库级 skill：`verify-yonty-bot/`（验证 skill：SKILL.md、`ctl`、`features/` 功能地图）、`split-yonty-bot/`（拆活要点）、`ci-yonty-bot/`（CI 预检和分片核对）。改 app/ 后照验证 skill 自证 | 是 |
 | `.claude/skills/` / `.agent/skills/` | 指向 `.agents/skills/` 的相对软链接，不另放内容 | 是 |

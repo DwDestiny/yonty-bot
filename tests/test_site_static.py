@@ -25,9 +25,9 @@ from test_repo_docs import REAL_ID  # noqa: E402
 MAX_LINES = 600            # 新源码的行数上限
 L2_MAX = 8192              # site/AGENTS.md（L2）的字节数上限，同 test_repo_docs
 SEEK_MARGIN = 0.05         # 跳章秒数离字幕块起止边界至少这么远：正好跳到边界上，新旧两行字幕会叠在一起
-PENDING_PAGE = 'site/zh/index.html'   # sitemap 和首页 hreflang 已经声明、页面还没合入的那一页；落盘前指向它的链接先不算失效
+PAGES = ('site/index.html', 'site/zh/index.html', 'site/docs/index.html')   # 官网三页，缺任何一页测试就红
 MEDIA_SUFFIXES = ('.webp', '.png', '.svg', '.mp4', '.webm', '.vtt')
-HOME_PAGES = ('site/index.html', 'site/zh/index.html')   # 带首屏视频位和 60fps 影片的页面；zh 没落盘时只查 en
+HOME_PAGES = ('site/index.html', 'site/zh/index.html')   # 带首屏视频位和 60fps 影片的页面
 ENGLISH_PAGES = ('site/index.html', 'site/docs/index.html')
 TOKEN_FREE_CSS = ('site/css/base.css', 'site/css/sections-top.css', 'site/css/sections-bottom.css', 'site/css/docs.css')
 
@@ -145,7 +145,7 @@ def privacy_hits(rel, data, words):
 class SiteStaticTest(unittest.TestCase):
     def test_pages_exist_and_no_preview_scaffolding(self):
         pages = dict(site_files('.html'))
-        for rel in ('site/index.html', 'site/docs/index.html'):
+        for rel in PAGES:
             self.assertIn(rel, pages, f'缺 {rel}')
         for rel, path in pages.items():
             text, low = read_text(path), read_text(path).lower()
@@ -175,7 +175,7 @@ class SiteStaticTest(unittest.TestCase):
             text = read_text(path)
             for target in local_targets(rel, [v for _n, v in tag_attrs(text, 'href', 'src', 'poster')]):
                 self.assertTrue(target.startswith('site/') and '..' not in target.split('/'), f'{rel} 的引用跑出 site/：{target}')
-                if not (ROOT / target).is_file() and target != PENDING_PAGE:
+                if not (ROOT / target).is_file():
                     self.fail(f'{rel} 引用的文件不在：{target}')
             if rel not in HOME_PAGES:
                 continue

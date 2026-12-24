@@ -1,0 +1,49 @@
+# GEB-L3
+# Input: site/ 下提交即发布的全部文件；推送到 main 且改到 site/** 或本文件，或手动触发。
+# Output: 把 site/ 原样打包成 Pages 产物，发布到 GitHub Pages（环境 github-pages，地址取自部署步骤的 page_url）。不跑测试，不发仓库里的其他目录。
+# Pos: 官网部署流，不是 CI：测试门禁只在 workflows/ci.yml（见 docs/ci.md）。只认本仓 main 的推送和手动触发，fork 的代码不发布；
+#   四个动作都钉 40 位 commit SHA；除 Pages 部署要的三项权限外什么都不给，不带外部凭证。
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 检出
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: 读 Pages 站点配置
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+
+      - name: 打包 site/
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: site
+
+      - name: 发布
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        id: deployment

@@ -10,6 +10,8 @@
 [![Release](https://img.shields.io/github/v/release/DwDestiny/yonty-bot?label=release)](https://github.com/DwDestiny/yonty-bot/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/quickstart.md)
+[![中文官网](https://img.shields.io/badge/%E4%B8%AD%E6%96%87%E5%AE%98%E7%BD%91-dwdestiny.github.io%2Fyonty--bot%2Fzh-blue)](https://dwdestiny.github.io/yonty-bot/zh/)
+[![在线文档中心](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E6%96%87%E6%A1%A3%E4%B8%AD%E5%BF%83-dwdestiny.github.io%2Fyonty--bot%2Fdocs-blue)](https://dwdestiny.github.io/yonty-bot/docs/)
 
 ```bash
 python3 scripts/demo.py --auto --fast   # 30 秒零配置本机试玩
