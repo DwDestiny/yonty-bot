@@ -454,8 +454,8 @@ ACP_CWD_NOTE_MARK = "yb-acp-cwd-note:v1"   # 档案笔记里去重的机器标�
 
 
 def acp_cwd_note(tk, t, last):
-    """agy 走 ACP 时换工作树不续会话：在档案笔记里记一笔为什么新开（同一件事的同一个原因只记一次，不刷屏）。"""
-    mark = T('agy 走 ACP 续会话不能换工作目录')
+    """agy 换工作树不续会话（stream-json 和 acp 都一样）：在档案笔记里记一笔为什么新开（同一件事的同一个原因只记一次，不刷屏）。"""
+    mark = tk.tr("agents.agy_cwd_fresh_mark")
     line = f"\n## {tk.ref(t)} {t['title']}" + T('（') + tk.tzfmt('%Y-%m-%d') + T('）') + "\n" + \
         T('{0}：上一轮在 {1}（{2}），这轮工作区是 {3}，这轮新开会话，上一轮的上下文用 tasks.py history 查。', mark, last.get('worktree') or '?', tk.tref(last['id']), t.get('worktree') or '?') + \
         f"\n<!-- {ACP_CWD_NOTE_MARK} -->\n"
@@ -484,10 +484,11 @@ def sibling_fork(t):
     if not ag.fork:   # 续接同一段对话：上一个用它的任务必须收完（同一件事同时只有一个在跑，thing_busy 管）
         last = tk.load(h["task"]) if str(h.get("task") or "").isdigit() else None
         if not (last and last["id"] != t["id"] and last.get("status") == "done"): return ""
-        if ag.name == "agy" and callable(getattr(ag, "transport", None)) and ag.transport(t) == "acp" \
-                and os.path.realpath(last.get("worktree") or "") != os.path.realpath(t.get("worktree") or ""):
-            acp_cwd_note(tk, t, last)   # ACP 续的是服务端会话，cwd 换不了（session/load 带 cwd 也不挪）：换工作树新开，档案记一笔
-            return ""
+        if ag.name == "agy":
+            lw, tw = (last.get("worktree") or ""), (t.get("worktree") or "")
+            if (bool(lw) != bool(tw)) or (lw and tw and os.path.realpath(lw) != os.path.realpath(tw)):
+                acp_cwd_note(tk, t, last)   # agy 续的是服务端会话，cwd 换不了（两种传输都一样）：换工作树新开，档案记一笔
+                return ""
         return h["head"]
     for x in tk.all_tasks():
         if x.get("session_id") == h["head"] and x["id"] != t["id"]:

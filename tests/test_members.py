@@ -1280,39 +1280,44 @@ class TokenTest(Base):
 
     def test_agy_continues_same_conversation(self):
         self.add('Ann', agent='agy', line='写稿')
+        wt = str(self.e.work / 'wt-agy')
         a = self.e.task(member='Ann', thing='写稿', agent='agy', model='gemini-4-neon-medium', status='done')
-        self.t.update(a['id'], status='done', session_id='conv-1')
+        self.t.update(a['id'], status='done', session_id='conv-1', worktree=wt)
         self.head(self.t.load(a['id']), 0, 5 * 3600)
         b = self.e.task(member='Ann', thing='写稿', agent='agy', model='gemini-4-neon-medium', status='approved')
-        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'conv-1')
+        self.t.update(b['id'], worktree=wt)
+        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'conv-1')   # 同一工作树照旧续会话
         cmd, _ = self.t.agents.Agy({'model': 'gemini-4-neon-medium'})._cmd('gemini-4-neon-medium', '', 'conv-1'), None
         self.assertIn('--conversation', cmd)
         self.t.update(a['id'], status='failed')
         self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # 上一个没收完：不接半截的对话
 
     def test_agy_acp_resume_only_in_same_worktree(self):
-        """agy 走 ACP：session/load 续的是服务端会话，cwd 换不了（真机第三轮 proj#9：agy 报的还是上一件的目录，交回被 cwd 核对拦下）。
-        换工作树就不续会话（新开），档案里记一笔；同一工作树照续。stream-json 每轮进程就在新工作树里起，换工作树照续。"""
-        self.add('Ann', agent='agy', line='写稿')
-        a = self.e.task(member='Ann', thing='写稿', agent='agy', model='gemini-4-neon-medium', status='done')
-        self.t.update(a['id'], status='done', session_id='conv-1', worktree=str(self.e.work / 'wt-8'))
-        self.head(self.t.load(a['id']), 0, 5 * 3600)
-        b = self.e.task(member='Ann', thing='写稿', agent='agy', model='gemini-4-neon-medium', status='approved')
-        self.t.update(b['id'], worktree=str(self.e.work / 'wt-9'))
-        self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'conv-1')   # stream-json：换工作树照续
-        self.t.T['agents']['agy'].update(transport='acp')
-        try:
-            self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # ACP：换工作树新开，不续
-            notes = self.t._sib_path(self.t.load(b['id']), '.md')
-            text = Path(notes).read_text(encoding='utf-8')
-            self.assertIn('ACP', text, '档案里要记一笔为什么新开')
-            self.assertEqual(text.count('yb-acp-cwd-note:v1'), 1, '去重按固定机器标记，不按翻译后的句子')
-            self.t.update(b['id'], worktree=str(self.e.work / 'wt-10'))
-            self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # 又换工作树也不续
-            self.assertEqual(Path(notes).read_text(encoding='utf-8').count('yb-acp-cwd-note:v1'), 1, '同一个原因只记一次')
-            self.t.update(b['id'], worktree=str(self.e.work / 'wt-8'))
-            self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'conv-1')   # 同一工作树照续
-        finally: self.t.T['agents']['agy'].pop('transport', None)
+        """agy 换工作树不续旧会话（stream-json 和 ACP 都一样：续的是服务端会话，cwd 换不了；真机第三轮 proj#9 也实测 stream-json 绑原目录）。
+        换工作树新开，档案里记一笔（去重）；同一工作树照续。"""
+        for i, transport in enumerate(('stream-json', 'acp')):
+            with self.subTest(transport=transport):
+                self.t.T['agents']['agy']['transport'] = transport
+                try:
+                    name, thing = f'Ann{i}', f'写稿{i}'
+                    self.add(name, agent='agy', line=thing)
+                    wt_a, wt_b, wt_c = (str(self.e.work / f'wt-{transport}-{x}') for x in 'abc')
+                    a = self.e.task(member=name, thing=thing, agent='agy', model='gemini-4-neon-medium', status='done')
+                    self.t.update(a['id'], status='done', session_id='conv-1', worktree=wt_a)
+                    self.head(self.t.load(a['id']), 0, 5 * 3600)
+                    b = self.e.task(member=name, thing=thing, agent='agy', model='gemini-4-neon-medium', status='approved')
+                    self.t.update(b['id'], worktree=wt_b)
+                    self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '', '换工作树：两种传输都不续会话')
+                    notes = self.t._sib_path(self.t.load(b['id']), '.md')
+                    text = Path(notes).read_text(encoding='utf-8')
+                    self.assertIn('yb-acp-cwd-note:v1', text, '档案里要记一笔为什么新开')
+                    self.assertEqual(text.count('yb-acp-cwd-note:v1'), 1, '去重按固定机器标记，不按翻译后的句子')
+                    self.t.update(b['id'], worktree=wt_c)
+                    self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '')   # 又换工作树也不续
+                    self.assertEqual(Path(notes).read_text(encoding='utf-8').count('yb-acp-cwd-note:v1'), 1, '同一个原因只记一次')
+                    self.t.update(b['id'], worktree=wt_a)
+                    self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), 'conv-1')   # 同一工作树照续
+                finally: self.t.T['agents']['agy'].pop('transport', None)
 
     def test_devin_member_continues_same_session(self):
         """5.0 S6：Devin 成员跟 agy 一样接着同一段会话（session/load）：隔了很久、上下文不小也接着，成员选“新开”或上一个没收完就不接。"""

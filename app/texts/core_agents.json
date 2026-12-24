@@ -355,6 +355,10 @@
     "zh": "agy 报的工作目录和服务给这轮的工作区不一致",
     "en": "the working directory reported by agy differs from the session workspace given by the service"
   },
+  "agents.agy_cwd_fresh_mark": {
+    "zh": "agy 续会话不能换工作目录",
+    "en": "agy session resume cannot change working directory"
+  },
   "agents.agy_config_dir": {
     "zh": "agy 的配置目录不能改",
     "en": "agy's configuration directories must not be modified"
