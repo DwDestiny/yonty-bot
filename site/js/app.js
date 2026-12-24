@@ -21,6 +21,17 @@
   function mark(el, cls, on) { if (el) el.classList.toggle(cls, !!on); }
   function pressed(el, on) { if (el) el.setAttribute("aria-pressed", on ? "true" : "false"); }
 
+  // 一组标签/步骤按钮的高亮：选中状态只在一个地方写，避免各模块各写一套
+  function eachActive(list, isActive, attr) {
+    for (var i = 0; i < list.length; i++) {
+      var on = !!isActive(list[i]);
+      mark(list[i], "is-active", on); list[i].setAttribute(attr || "aria-pressed", on ? "true" : "false");
+    }
+  }
+  function isCurrent(attr, value) {
+    return function (el) { return Number.isNaN(Number(value)) ? el.getAttribute(attr) === value : Number(el.getAttribute(attr)) === Number(value); };
+  }
+
   // 页面根目录前缀：site/index.html 是 "./"，site/zh/index.html 与 site/docs/index.html 是 "../"
   function asset(path) {
     var base = String((document.body && document.body.getAttribute("data-asset-base")) || "./").trim();
@@ -171,11 +182,7 @@
       wrap.appendChild(who); wrap.appendChild(bubble); chatBody.appendChild(wrap);
     }
 
-    var btns = all("[data-gear]");
-    for (var b = 0; b < btns.length; b++) {
-      var active = btns[b].getAttribute("data-gear") === key;
-      mark(btns[b], "is-active", active); pressed(btns[b], active);
-    }
+    eachActive(all("[data-gear]"), isCurrent("data-gear", key));
   }
 
   var gearBtns = all("[data-gear]");
@@ -193,11 +200,7 @@
     gateStatus.className = item.badgeClass || "badge badge--neutral";
     gateStatus.textContent = item.status;
     setText(byId("gate-cmd"), item.cmd); setText(byId("gate-out"), item.out); setText(byId("gate-note"), item.note);
-    var steps = all("[data-gate-step]");
-    for (var i = 0; i < steps.length; i++) {
-      var active = Number(steps[i].getAttribute("data-gate-step")) === activeIndex;
-      mark(steps[i], "is-active", active); pressed(steps[i], active);
-    }
+    eachActive(all("[data-gate-step]"), isCurrent("data-gate-step", activeIndex));
   }
 
   var gateSteps = all("[data-gate-step]");
@@ -237,6 +240,7 @@
   try { reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { reducedMotion = false; }
 
   var videoReady = false, videoBroken = false, captionsOn = false, playBtn = null, capBtn = null;
+  var pendingSeek = null;   // 元数据还没到时先记下要跳的秒数，loadedmetadata 后再跳
 
   function fmt(sec) {
     if (typeof sec !== "number" || !isFinite(sec) || sec < 0) return "0:00";
@@ -245,6 +249,13 @@
   }
   function setFilmStatus(text) { setText(one("[data-film-status]") || one(".film-controls__status"), text); }
   function showVideo(on) { mark(filmVideo, "is-ready", !!on && videoReady && !videoBroken); }
+
+  // 章节跳转：readyState >= 1 才允许写 currentTime，否则先记下来（过早写会抛 InvalidStateError）
+  function seekTo(sec) {
+    if (!filmVideo || videoBroken || sec === null || !isFinite(sec)) return;
+    var at = Math.max(0, sec);
+    if (filmVideo.readyState >= 1) { try { filmVideo.currentTime = at; } catch (e) {} } else pendingSeek = at;
+  }
 
   // 按章节起点算当前章：时间落在区间里就用那一章（末尾稍作宽容，避免边界抖动）
   function chapterAt(time) {
@@ -266,11 +277,8 @@
     setText(byId("film-log"), ch.log);
     var progress = byId("film-progress-fill");
     if (progress) progress.style.width = ch.progress || "0%";
-    var btns = all("[data-chapter]");
-    for (var i = 0; i < btns.length; i++) {
-      var active = Number(btns[i].getAttribute("data-chapter")) === idx;
-      mark(btns[i], "is-active", active); pressed(btns[i], active);
-    }
+    // 章节点高亮：播放中的 timeupdate 与点击共用一份，不会两处写不同状态
+    eachActive(all("[data-chapter]"), isCurrent("data-chapter", idx));
   }
 
   function syncPlayBtn() {
@@ -319,10 +327,12 @@
     if (capBtn) capBtn.disabled = true;
   }
 
+  // <source> 逐个失败也走 error：还有备用源时不算坏，全部失败（NETWORK_NO_SOURCE）才退回画板
+  function onMediaError() { if (filmVideo && filmVideo.networkState === 3) videoFailed(); }
+
   function mountVideo() {
     if (!filmVideo) return;
     if (!filmVideo.getAttribute("poster")) filmVideo.setAttribute("poster", asset(media.poster));
-
     var sources = all("source", filmVideo);
     var hasSrc = !!filmVideo.getAttribute("src");
     for (var i = 0; i < sources.length; i++) if (sources[i].getAttribute("src")) hasSrc = true;
@@ -331,7 +341,7 @@
       for (var s = 0; s < variants.length; s++) {
         var src = document.createElement("source");
         src.setAttribute("src", asset(variants[s][0])); src.setAttribute("type", variants[s][1]);
-        src.addEventListener("error", videoFailed); filmVideo.appendChild(src);
+        src.addEventListener("error", onMediaError); filmVideo.appendChild(src);
       }
       sources = all("source", filmVideo);
     }
@@ -350,8 +360,11 @@
       }
     }
 
-    filmVideo.addEventListener("error", videoFailed);
-    for (var e = 0; e < sources.length; e++) sources[e].addEventListener("error", videoFailed);
+    filmVideo.addEventListener("error", onMediaError);
+    for (var e = 0; e < sources.length; e++) sources[e].addEventListener("error", onMediaError);
+    filmVideo.addEventListener("loadedmetadata", function () {
+      if (pendingSeek !== null) { try { filmVideo.currentTime = pendingSeek; } catch (err) {} pendingSeek = null; }
+    });
     filmVideo.addEventListener("canplay", function () {
       videoReady = true;
       if (!reducedMotion) showVideo(true);
@@ -391,6 +404,12 @@
       if (role === "captions" && !capBtn) capBtn = found[i];
       else if (role === "play" && !playBtn) playBtn = found[i];
     }
+    // 页面给了控制条却没语义属性（纯图标按钮）时，按位置兜底：第一个是播放，第二个是字幕
+    if (!playBtn || !capBtn) {
+      var inBar = all("button", one(".film-controls") || one("[data-film-controls]") || document);
+      if (!playBtn && inBar[0]) playBtn = inBar[0];
+      if (!capBtn && inBar[1] && inBar[1] !== playBtn) capBtn = inBar[1];
+    }
     if (filmVideo && !one(".film-controls")) {
       // 页面没给控制条就补一条最小的，播放暂停与字幕开关在任何页面都在
       var bar = document.createElement("div");
@@ -402,7 +421,8 @@
       var status = document.createElement("span");
       status.className = "film-controls__status"; status.setAttribute("data-film-status", "");
       bar.appendChild(playBtn); bar.appendChild(capBtn); bar.appendChild(status);
-      (one(".film-stage") || document.body).appendChild(bar);
+      var host = one(".film-stage") || document.body;
+      if (host) host.appendChild(bar);
     }
     if (playBtn) playBtn.addEventListener("click", togglePlay);
     if (capBtn) capBtn.addEventListener("click", function () { applyCaptions(!captionsOn); });
@@ -418,9 +438,10 @@
         // 章节按钮写了 data-seek 就用它，否则回到数据层的 seekSec
         var target = seekAttr !== null && seekAttr !== "" ? Number(seekAttr)
           : (chapters[idx] && typeof chapters[idx].seekSec === "number" ? chapters[idx].seekSec : null);
-        try { if (target !== null && isFinite(target)) filmVideo.currentTime = Math.max(0, target); } catch (e) {}
+        seekTo(target);
       }
-      showVideo(true);   // 平滑跳到该章起点；影片不可用时这里也只剩静态画板，零报错
+      // 减少动效偏好下停在清晰静态画板，等用户自己点播放
+      if (!reducedMotion) showVideo(true);
     });
   }
 
@@ -454,12 +475,7 @@
     }
     setText(byId("engine-role"), e.role); setText(byId("engine-guards"), e.guards);
     setText(byId("engine-updates"), e.updates); setText(byId("engine-caveat"), e.caveat);
-
-    var tabs = all("[data-engine]");
-    for (var i = 0; i < tabs.length; i++) {
-      var active = tabs[i].getAttribute("data-engine") === key;
-      mark(tabs[i], "is-active", active); tabs[i].setAttribute("aria-selected", active ? "true" : "false");
-    }
+    eachActive(all("[data-engine]"), isCurrent("data-engine", key), "aria-selected");
   }
 
   var engineTabs = all("[data-engine]");
@@ -473,6 +489,8 @@
   /* ---------- YCP v1：11 方法 / 8 事件抽屉 ---------- */
   var protoToggle = one("[data-proto-toggle]"), protoCatalog = byId("proto-catalog");
   if (protoToggle && protoCatalog) {
+    // 展开态以 DOM 实际 hidden 为准，首屏先对齐一次，回执里的 aria-expanded 不是猜的
+    protoToggle.setAttribute("aria-expanded", protoCatalog.hidden ? "false" : "true");
     protoToggle.addEventListener("click", function () {
       protoCatalog.hidden = !protoCatalog.hidden;
       protoToggle.setAttribute("aria-expanded", protoCatalog.hidden ? "false" : "true");
@@ -503,12 +521,7 @@
     // 4 个标签页共用同一个代码块与说明位，切页只换内容不换 DOM
     setText(byId("qs-label"), q.label); setText(byId("qs-note"), q.note);
     qsCode.textContent = q.code;
-    var tabs = all("[data-qs]");
-    for (var i = 0; i < tabs.length; i++) {
-      var active = tabs[i].getAttribute("data-qs") === key;
-      mark(tabs[i], "is-active", active);
-      tabs[i].setAttribute("aria-selected", active ? "true" : "false");
-    }
+    eachActive(all("[data-qs]"), isCurrent("data-qs", key), "aria-selected");
   }
 
   var qsTabs = all("[data-qs]");
@@ -529,12 +542,7 @@
     return shown;
   }
 
-  function syncDocFilters() {
-    for (var i = 0; i < docFilterBtns.length; i++) {
-      var active = docFilterBtns[i].getAttribute("data-doc-filter") === activeDocCat;
-      mark(docFilterBtns[i], "is-active", active); pressed(docFilterBtns[i], active);
-    }
-  }
+  function syncDocFilters() { eachActive(docFilterBtns, isCurrent("data-doc-filter", activeDocCat)); }
 
   function filterDocs() {
     if (!docCards.length) return;
