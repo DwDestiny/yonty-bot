@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 6.9.2 · 2026-12-24 · 维护：Yonty Bot contributors
+> 6.10.0 · 2026-12-24 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -182,6 +182,7 @@ python3 scripts/demo.py --auto --fast   # 非交互跑完四个场景，输出�
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 6.10.0（2026-12-24）按 CHANGELOG 6.10.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：新增零构建双语 GitHub Pages 官网和交互文档中心（`site/` 三页、60fps 演示短片与中英字幕）、钉 40 位 SHA 的 `pages.yml` 部署流与 8 条官网静态回归测试，不改运行代码；
 - 6.9.2（2026-12-24）按 CHANGELOG 6.9.2，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：修复 agy 全传输跨工作树复用旧会话导致工具全拦截、直达/talk/交接吞入旧停工任务并补显式停工复工提示、以及只读 _ext/ 目录删除与 agent_unbox 校验；
 - 6.9.1（2026-12-23）按 CHANGELOG 6.9.1，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：新增云效按域代理 platforms.codeup.proxy（覆盖 OpenAPI 与 tasks.py fetch）、抑制带范围任务跨智能体/群聊私密目录提醒泄露、补齐 GIT_TERMINAL_PROMPT=0、拆分协议渠道层并修复普通文件 stdin EOF 丢帧与多项 6.9.0 边界问题；
 - 6.9.0（2026-12-23）按 CHANGELOG 6.9.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：新增开放控制协议 `yonty-bot proto`（YCP v1 `bot.*`）与原生 `app` 渠道、本机 CLI 策略护栏、主人私聊会话记录只读开关；

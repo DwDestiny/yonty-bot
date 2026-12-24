@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.9.2 · 2026-12-24 · 维护：Yonty Bot contributors
+> 6.10.0 · 2026-12-24 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,25 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.10.0] - 2026-12-24
+
+这一版新增零构建的双语 GitHub Pages 官网和交互文档中心（`https://dwdestiny.github.io/yonty-bot/`）：英文首页、简体中文首页和覆盖 `docs/en/` 全部 14 篇英文指南的文档中心，暖光橡木 S1 极简工作室视觉，1080p 60fps 演示短片配中英双语字幕，由钉 40 位 commit SHA 的 `pages.yml` 自动部署。只加官网、部署流和它的静态回归测试，不改运行代码。升级不用等任务跑完，没有人工步骤。
+
+### 新增
+- 零构建双语官网三页（PR `#409`、`#410`、`#414`，`site/index.html`、`site/zh/index.html`、`site/docs/index.html`、`site/css/tokens.css`、`site/css/base.css`、`site/css/docs.css`、`site/css/sections-top.css`、`site/css/sections-bottom.css`、`site/js/data.js`、`site/js/app.js`）：不用 ES 模块和构建步骤，相对路径在 `file://` 和 GitHub Pages 子路径下表现一致；浅色与 `data-theme="dark"` 深色主题、移动抽屉、一键复制，双档对话（Dual-Gear）和验证闸（Verify-Gate，含 `no-verify`/`blocked` 边界态）交互、5 家智能体卡片、YCP v1 协议抽屉、Quickstart 标签和 FAQ 折叠；文档中心按分类筛选加关键词搜索，`bot.*` 方法表和支持矩阵表在窄屏自动卡片化；英文页不含中日韩文字，色值全部取自 `tokens.css` 变量；
+- 演示短片、素材和搜索索引（`site/assets/`、`site/sitemap.xml`、`site/robots.txt`、`site/AGENTS.md`）：14 秒 `1920×1080` 60fps 的 `walkthrough.mp4`（H.264）、`walkthrough.webm`（VP9）与海报，中英 WebVTT 字幕，章节跳转；场景画板、站点图标和社交预览图，来源和许可见 `site/assets/SOURCES.tsv`；两个首页带 `SoftwareApplication` 与 `FAQPage` JSON-LD，三页都有 `canonical` 和 `hreflang`；
+- GitHub Pages 部署流（PR `#414`，`.github/workflows/pages.yml`）：把 `site/` 自动部署到 GitHub Pages，全部 Actions 钉 40 位 commit SHA，权限只给 `contents: read`、`pages: write`、`id-token: write`；测试门禁仍只有 `ci.yml`，`pages.yml` 不跑测试；
+- 官网静态回归测试（`tests/test_site_static.py`、`scripts/ci/test-durations.txt`）：8 条纯标准库测试进 CI，三页缺一即红；另查资源路径、章节秒数、14 篇指南全覆盖、零硬编码色值、SEO 与 JSON-LD、素材 SHA-256 与许可口径、隐私红线；
+- 官网入口和目录地图（PR `#414`，`README.md`、`README.zh-CN.md`、`README.en.md`、`AGENTS.md`、`docs/ci.md`、`.agents/skills/ci-yonty-bot/SKILL.md`）：三份 README 顶部加官网和在线文档中心徽章；根 `AGENTS.md` 目录地图补 `site/` 和 `pages.yml`，写明两份工作流各管什么。
+
+### 修复
+- 窄屏下长命令撑宽页面（`a8d3ac2`，`site/css/sections-top.css`、`site/css/sections-bottom.css`、`site/css/docs.css`）：窄屏断点的单列网格统一用 `minmax(0, 1fr)`，代码框和网格子项补 `min-width: 0`，`390px` 下 Quickstart 长命令不再横向溢出；
+- `test_site_static` 认不出中文页的语言键（`b5974fd`，`tests/test_site_static.py`）：校对章节秒数时把 `zh-CN` 归一到 `site/js/data.js` 的 `zh` 键；
+- 官网终审的视觉和无障碍问题（`0b512f2`，`site/index.html`、`site/zh/index.html`、`site/css/tokens.css`、`site/css/sections-top.css`、`site/css/sections-bottom.css`、`site/js/app.js`）：演示短片默认关闭原生字幕，只留一键开关的单轨字幕，新增字幕遮罩令牌；协议目录右卡展开时锁定收起态高度，不再回缩跳动；标题换行不留孤词；补齐英文页引擎面板的 `aria-label`、`aria-controls`；
+- `pages.yml` 的上传步骤被钉 SHA 策略拒绝（`8155a5a`，`.github/workflows/pages.yml`）：`upload-pages-artifact` 升到 v5.0.1，内嵌的 `upload-artifact` 也钉了 40 位 SHA；
+- 更正 6.9.2 节三条修复的文件清单（PR `#407`，`CHANGELOG.md`）；
+- 升级说明：升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。
 
 ## [6.9.2] - 2026-12-24
 
