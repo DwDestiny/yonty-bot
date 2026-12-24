@@ -1194,17 +1194,32 @@ class Grpboard63CommandRegressionTest(unittest.TestCase):
         self.assertEqual(self.b._handed_status_text(wait), self.t.disp_wait_why('member_slot'))
         gate = self.e.task(owner=True, title='验证排队', status='running', gate={'at': time.time(), 'n': 2, 'queued': True, 'log': '/tmp/none'})
         self.assertIn('第 2 次验证排队', self.b._handed_status_text(gate))
-        # 真走 handover：held 的任务回执带真实状态词
+        # 场景 A（新语义）：根下只有 held 子节点时，handoff --to --need 跳过它另起活跃节点
         root = self.root('群状态根', '群状态原话')
         child = self.e.task(owner=True, title='工作节点', member=LEAD, thing='成员-负责人', status='approved', held=True, chat=self.G, chat_type='group',
                             tree={'root': root['id'], 'parent': root['id']}, initiator=self.ini(),
                             requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        inbox_before = [x['text'] for x in self.t.inbox_items(child['id'])]
         ev = self.ev('接着把它做完')
         errs = []
         self.b.handover(ev, self.b.team.rec_line({'op': 'handoff', 'to': LEAD, 'need': self.t.ref(root)}), errs)
         self.assertFalse(errs, errs)
         item = (ev.get('handed_detail') or [{}])[-1]
-        self.assertEqual(item.get('status_text'), self.t.tr('handoff.status.held'))
+        self.assertNotEqual(item.get('ref'), self.t.ref(child))
+        self.assertEqual(item.get('status_text'), '')
+        self.assertEqual([x['text'] for x in self.t.inbox_items(child['id'])], inbox_before)
+        self.assertTrue(self.t.is_held(self.t.load(child['id'])))
+        # 场景 B：另一件根下建一个非停工、带 wait_why='member_slot' 的 approved 子节点，handoff 落进该活跃节点，回执带真实 status_text
+        root2 = self.root('群状态根二', '群状态原话二')
+        child2 = self.e.task(owner=True, title='工作节点二', member=LEAD, thing='成员-负责人', status='approved', wait_why='member_slot', chat=self.G, chat_type='group',
+                             tree={'root': root2['id'], 'parent': root2['id']}, initiator=self.ini(),
+                             requester={'channel': 'feishu', 'id': OWNER, 'name': '小王', 'owner': True})
+        ev2 = self.ev('接着把它做完二')
+        errs2 = []
+        self.b.handover(ev2, self.b.team.rec_line({'op': 'handoff', 'to': LEAD, 'need': self.t.ref(root2)}), errs2)
+        self.assertFalse(errs2, errs2)
+        item2 = (ev2.get('handed_detail') or [{}])[-1]
+        self.assertEqual(item2.get('status_text'), self.t.disp_wait_why('member_slot'))
 
     # ---------- F4 ----------
     def test_f4_deliver_redo_none_appends_handed_line(self):

@@ -1727,7 +1727,7 @@ def task_follow(ev, t, text, idem=None, note=False, pool=None, by_id=None):
         said = "" if t is old else tasks.tr("tree.forward.superseded", old=tasks.ref(old), new=tasks.ref(t)) + "\n"
         if root.get("status") == "closed": root = tasks.update(root["id"], status="open")
         kids = [x for x in tasks.all_tasks() if (x.get("tree") or {}).get("root") == root["id"] and x["id"] != root["id"]]
-        live = [x for x in kids if x.get("status") in tasks.ACTIVE]
+        live = [x for x in kids if x.get("status") in tasks.ACTIVE and not tasks.is_held(x)]   # 停工的节点不算活节点：根下只剩停工节点时另起一轮，不写进它、不替它复工
         target = max(live or kids, key=lambda x: x.get("created") or 0, default=None)
         if not live:
             ini = br.member_info(ev).get("initiator")
@@ -1742,6 +1742,7 @@ def task_follow(ev, t, text, idem=None, note=False, pool=None, by_id=None):
     if note and not reopen:   # 5.0（规格 12.4）：主控替人转的话是留言：署主控的名、不带主人身份、不改任务状态、不叫醒；主人自己发的 短名#N 内容 才原样直送、才叫得醒
         br.task_follow_put(tid, None, False, text, idem, memo=True)
         br.close_requests(ev, t)
+        if tasks.is_held(t): return tasks.tr("task.follow.held", ref=n)   # 停工中：留言记进了收件箱，但它不会继续跑；普通 str，主控那一轮把它拼进回复（OkText 会被吞掉）
         if st in ("running", "approved"): return br.OkText(T('收到，留言放进 {0} 的收件箱了，它下一步读到。', n))
         return T('{0} 已经{1}，留言放进收件箱了，没叫醒它；要它接着干，请{2}直接说 {3} 加他的话，或由它的上级成员下指令。', n, tasks.ended_label(st), br.owner_as(False), n)
     if not reopen and br.is_owner(ev):
@@ -1771,6 +1772,9 @@ def task_follow(ev, t, text, idem=None, note=False, pool=None, by_id=None):
             return said + tasks.tr("tree.reopen.sent", ref=tasks.ref(root), task=tasks.ref(target))
         return said + tasks.tr("tree.reopen.started", ref=tasks.ref(root), task=tasks.ref(target))
     br.close_requests(ev, t)
+    if tasks.is_held(t):   # 停工中：话记进了收件箱，不改状态、不叫醒（复工只认 /resume）；普通 str，不当成“话已送到”的 OkText
+        note = tasks.budget_adjust_text(adjusted[-1], n) if adjusted else ""
+        return tasks.tr("task.follow.held", ref=n) + (("\n" + note) if note else "")
     hop = 0 if ev.get("hop") is None else max(t.get("hop") or 0, ev["hop"] + 1)   # 人发话归零；投递轮里转的接着数
     tasks.update(tid, auto_follow=0, hop=hop)   # 人亲自发话了：主控的自动追加次数重新算
     if st == "running" and t.get("exec") == "cloud": base = T('收到。{0} 在云端跑，这一轮交了结果后接着带上这条再跑。', n)
