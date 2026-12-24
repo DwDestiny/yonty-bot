@@ -2,7 +2,7 @@
 
 > 6.6.0 · 2026-12-20 · 维护：Yonty Bot contributors
 
-工作流只有一个：`.github/workflows/ci.yml`。每次触发都跑全量测试、文档检查、隐私扫描和页面检查；改到 `app/`、`scripts/`、`UPGRADE.json`、`.github/workflows/ci.yml`，在 `release/**` 分支上或手动触发时，另跑 Linux 容器矩阵。全量测试按预估时长自动切片，各片同时在 GitHub 自带的 `ubuntu-24.04` 机器上跑。CI 不部署，不带外部凭证，不使用专用机。
+CI 工作流只有一个：`.github/workflows/ci.yml`（另有一份 `.github/workflows/pages.yml` 仅负责 `site/` 静态官网的 GitHub Pages 部署，不参与代码测试门禁）。每次触发都跑全量测试、文档检查、隐私扫描和页面检查；改到 `app/`、`scripts/`、`UPGRADE.json`、`.github/workflows/ci.yml`，在 `release/**` 分支上或手动触发时，另跑 Linux 容器矩阵。全量测试按预估时长自动切片，各片同时在 GitHub 自带的 `ubuntu-24.04` 机器上跑。CI 不部署，不带外部凭证，不使用专用机。
 
 全量各片同时跑，最慢的一片决定总时长。公开仓库用 GitHub 标准规格机器不计费。因此 CI 不判断“纯文档”，也不查 main 上同一份代码是否已通过。没有“跳过全量”。
 

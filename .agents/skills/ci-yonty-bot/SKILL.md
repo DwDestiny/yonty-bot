@@ -7,7 +7,7 @@ description: Yonty Bot 的项目内 CI skill：本地预检、测试分片核对
 
 # ci-yonty-bot
 
-本仓库 CI 只有一个工作流 `.github/workflows/ci.yml`，分法和机器矩阵见 [docs/ci.md](../../../docs/ci.md)。它每次触发都跑全量，所以本地只做“改动涉及的”预检，全量交给 CI。
+本仓库测试与门禁 CI 只有一个工作流 `.github/workflows/ci.yml`（`.github/workflows/pages.yml` 只做 `site/` 静态官网部署），分法和机器矩阵见 [docs/ci.md](../../../docs/ci.md)。它每次触发都跑全量，所以本地只做“改动涉及的”预检，全量交给 CI。
 
 ## 触发和分支
 
