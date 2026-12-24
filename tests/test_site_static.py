@@ -65,6 +65,11 @@ def attr(tag, name):
     return m.group(1) if m else None
 
 
+def page_lang(text):
+    """页面 <html lang> 归一成 site/js/data.js 的语言键（en / zh），同 site/js/app.js：zh-CN、zh-Hant-TW 都算 zh，没写算 en。"""
+    return (attr(re.search(r'<html\b[^>]*>', text).group(), 'lang') or 'en').lower().split('-')[0]
+
+
 def tag_attrs(text, *names):
     """整份 HTML 里 names 这些属性的出现：[(属性名小写, 值)]，按出现顺序。"""
     return [(m.group(1).lower(), m.group(2)) for m in re.finditer(r'\b(' + '|'.join(names) + r')\s*=\s*["\']([^"\']*)["\']', text, re.I)]
@@ -174,7 +179,7 @@ class SiteStaticTest(unittest.TestCase):
                     self.fail(f'{rel} 引用的文件不在：{target}')
             if rel not in HOME_PAGES:
                 continue
-            lang = attr(re.search(r'<html\b[^>]*>', text).group(), 'lang') or 'en'
+            lang = page_lang(text)
             self.assertRegex(text, r'\bdata-veo-slot\s*=\s*["\']hero["\']', f'{rel} 缺首屏视频位 data-veo-slot="hero"')
             film = re.search(r'<video\b[^>]*\bdata-demo-slot\s*=\s*["\']walkthrough["\'][^>]*>(.*?)</video>', text, re.S)
             self.assertIsNotNone(film, f'{rel} 缺 data-demo-slot="walkthrough" 的影片')
@@ -189,6 +194,8 @@ class SiteStaticTest(unittest.TestCase):
         seek_lists += [(f'site/js/data.js {lang} seekSec', seeks) for lang, seeks in js_seeks(js).items()]
         self.assertIn('site/index.html data-seek', [name for name, _s in seek_lists], '自测：首页的 data-seek 要查得到')
         self.assertIn('site/js/data.js en seekSec', [name for name, _s in seek_lists], '自测：data.js 的 en 章节要查得到')
+        self.assertEqual([0.0, 3.6, 7.6, 11.3], js_seeks(js).get('zh-CN'.lower().split('-')[0]), '自测：data.js 的 zh 章节要查得到，zh-CN 首页归一以后查的就是它')
+        self.assertEqual(['en', 'zh'], [page_lang(t) for t in ('<html lang="en">', '<html lang="zh-CN">')], '自测：<html lang> 要归一成 data.js 的语言键，不归一 zh-CN 首页查不到章节')
         for name, seeks in seek_lists:
             for rel, cues in vtts.items():
                 self.assertLessEqual(len(seeks), len(cues), f'{name} 有 {len(seeks)} 章，{rel} 只有 {len(cues)} 块字幕，章节对不上字幕块')
