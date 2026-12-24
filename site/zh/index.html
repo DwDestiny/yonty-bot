@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yonty Bot — 在飞书与企业微信里运转的 AI 研发组织</title>
+  <meta name="description" content="自托管、MIT 许可。把飞书/Lark 和企业微信群变成有主控、有常驻项目主负责人、支持 5 家编程智能体的协作团队；服务自己复跑验证命令，过了才报 PASS。">
+  <meta name="theme-color" content="#FAF9F6">
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+  <link rel="canonical" href="https://dwdestiny.github.io/yonty-bot/zh/">
+  <link rel="alternate" hreflang="en" href="https://dwdestiny.github.io/yonty-bot/">
+  <link rel="alternate" hreflang="zh-CN" href="https://dwdestiny.github.io/yonty-bot/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://dwdestiny.github.io/yonty-bot/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:site_name" content="Yonty Bot">
+  <meta property="og:url" content="https://dwdestiny.github.io/yonty-bot/zh/">
+  <meta property="og:title" content="Yonty Bot — 说做完，不算数">
+  <meta property="og:description" content="在飞书或企业微信群里派活。支持 Claude Code、Antigravity（agy）、Devin、Pi、ZCode，服务复跑验证命令通过后才报 PASS。">
+  <meta property="og:image" content="https://dwdestiny.github.io/yonty-bot/assets/social-preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Yonty Bot — 说做完，不算数">
+  <meta name="twitter:description" content="面向飞书与企业微信的自托管 AI 研发协作桥接服务，带进程内失败关闭护栏与确定性复跑验证。">
+  <meta name="twitter:image" content="https://dwdestiny.github.io/yonty-bot/assets/social-preview.png">
+  <link rel="stylesheet" href="../css/tokens.css">
+  <link rel="stylesheet" href="../css/base.css">
+  <link rel="stylesheet" href="../css/sections-top.css">
+  <link rel="stylesheet" href="../css/sections-bottom.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Yonty Bot",
+    "softwareVersion": "6.9.2",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Linux",
+    "inLanguage": "zh-CN",
+    "license": "https://opensource.org/licenses/MIT",
+    "url": "https://dwdestiny.github.io/yonty-bot/zh/",
+    "codeRepository": "https://github.com/DwDestiny/yonty-bot",
+    "description": "自托管桥接服务，把飞书/Lark 与企业微信群接入 Claude Code、Antigravity（agy）、Devin、Pi、ZCode，带常驻项目主负责人档案、同事审批闸门、进程内失败关闭护栏和确定性复跑验证。",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "@id": "https://dwdestiny.github.io/yonty-bot/zh/#faq",
+    "mainEntity": [
+      { "@type": "Question", "name": "不装环境，30 秒能看到什么？", "acceptedAnswer": { "@type": "Answer", "text": "在仓库根目录运行 python3 scripts/demo.py --auto --fast。它会建一个临时实例，用假 IM 和确定性智能体桩跑通真实路由、任务记录、审批闸门和复跑验证，不联网也不需要任何凭据。" } },
+      { "@type": "Question", "name": "“说做完，不算数”具体做什么？", "acceptedAnswer": { "@type": "Answer", "text": "派活时写了验证命令的任务，任务说做完后由普通 Python 服务在工作树里再跑一遍。没过就带着输出退回同一个负责人返工，默认最多 2 次；还是没过会升档更强模型或返回 BLOCKED。没写验证命令的任务会在结论里写明服务没有复核。" } },
+      { "@type": "Question", "name": "支持哪些聊天渠道和编程智能体？", "acceptedAnswer": { "@type": "Answer", "text": "同时支持飞书/Lark 和企业微信。支持 Claude Code、Antigravity（agy）、Devin、Pi 和 ZCode；暂不支持 Slack、Telegram 和 Codex。" } },
+      { "@type": "Question", "name": "同事在群里派活怎么把关？", "acceptedAnswer": { "@type": "Answer", "text": "身份只看飞书或企业微信给的发送人 ID，消息里自称不算数。同事问代码当场回答；同事要改代码必须写任务书等你批准，默认 24 小时没批作废，批了之后也只按同事权限运行。" } },
+      { "@type": "Question", "name": "需要自己的订阅和 Linux 服务器吗？", "acceptedAnswer": { "@type": "Answer", "text": "需要。Yonty Bot 免费且采用 MIT 许可，但驱动的是你本机已登录的官方 CLI，消耗你自己的账号额度。推荐带 systemd 的 Linux 服务器（Debian 12/13、Ubuntu 22.04/24.04、Rocky Linux 9、Fedora 最新），不支持 Windows 和 Alpine。" } },
+      { "@type": "Question", "name": "有网页后台或开放控制协议吗？", "acceptedAnswer": { "@type": "Answer", "text": "没有内置网页管理后台，日常操作都在聊天里完成。外部桌面、Web 或 IDE 客户端可以通过 yonty-bot proto 走 YCP v1 接入（state/proto.sock 权限 0600，11 个 bot.* 方法和 8 类事件）。" } }
+    ]
+  }
+  </script>
+</head>
+<body data-lang="zh" data-page="home" data-asset-base="../">
+  <a class="skip-link" href="#main">跳到正文</a>
+
+  <header class="topbar" id="top">
+    <div class="container topbar__inner">
+      <a class="brand" href="./" aria-label="Yonty Bot 首页">
+        <span class="brand__mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3.2 3.5L8 8.4L12.8 3.5M8 8.4V12.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="3.2" cy="3.5" r="1.5" fill="var(--accent-warm)"/><circle cx="12.8" cy="3.5" r="1.5" fill="var(--accent-pass)"/></svg></span>
+        <span class="brand__name">Yonty Bot</span>
+        <span class="brand__ver">v6.9.2</span>
+      </a>
+
+      <nav class="topbar__nav" aria-label="主导航">
+        <a class="topbar__link" href="#organization">组织分工</a>
+        <a class="topbar__link" href="#verify-gate">复跑验证</a>
+        <a class="topbar__link" href="#security">安全边界</a>
+        <a class="topbar__link" href="#quickstart">快速开始</a>
+        <a class="topbar__link" href="../docs/" hreflang="en">文档（EN）</a>
+      </nav>
+
+      <div class="topbar__actions">
+        <div class="lang-switch" role="group" aria-label="切换语言">
+          <a class="lang-switch__item" href="../" hreflang="en" lang="en" aria-label="Switch to English">EN</a>
+          <span class="lang-switch__item is-active" aria-current="true">中文</span>
+        </div>
+
+        <button class="icon-btn" type="button" data-theme-toggle aria-label="切换浅色或深色主题" aria-pressed="false">
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/></svg>
+        </button>
+
+        <a class="btn btn--secondary btn--sm" href="https://github.com/DwDestiny/yonty-bot" target="_blank" rel="noopener noreferrer">GitHub</a>
+
+        <button class="icon-btn mobile-menu-btn" type="button" data-mobile-menu aria-label="打开导航菜单" aria-expanded="false" aria-controls="mobile-drawer">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="mobile-drawer" id="mobile-drawer" aria-label="移动端导航">
+    <div class="mobile-drawer__list">
+      <a class="mobile-drawer__link" href="#organization">组织分工</a>
+      <a class="mobile-drawer__link" href="#verify-gate">复跑验证</a>
+      <a class="mobile-drawer__link" href="#security">安全边界</a>
+      <a class="mobile-drawer__link" href="#quickstart">快速开始</a>
+      <a class="mobile-drawer__link" href="../docs/" hreflang="en">文档中心（英文）</a>
+      <a class="mobile-drawer__link" href="https://github.com/DwDestiny/yonty-bot" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="mobile-drawer__link" href="../" hreflang="en" lang="en">English (EN)</a>
+    </div>
+  </nav>
+
+  <main id="main">
+    <!-- 01 首屏 -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero__copy">
+          <div class="eyebrow eyebrow--pill">
+            <span class="dot dot--pass" aria-hidden="true"></span>
+            <span>自托管 &middot; MIT 许可 &middot; 飞书/Lark 与企业微信</span>
+          </div>
+          <h1 class="hero__title">
+            <span class="zh-phrase">飞书与企微里的</span> <span class="zh-phrase">AI 研发团队，</span><br>
+            <span class="serif-accent">说&ldquo;做完了&rdquo;</span>不算数。
+          </h1>
+          <p class="hero__subtitle">在群里直接给编程智能体派活。任务会在后台的独立分支上完成，并由服务复跑你定的验证命令，通过后才报 PASS。</p>
+          <div class="hero__actions">
+            <div class="cmd-pill">
+              <span class="cmd-pill__text"><span class="cmd-pill__prompt">$</span>python3 scripts/demo.py --auto --fast</span>
+              <button class="copy-btn" type="button" data-copy-text="python3 scripts/demo.py --auto --fast" data-copy-label="复制">复制</button>
+            </div>
+            <a class="btn btn--primary" href="#quickstart">快速开始</a>
+            <a class="btn btn--secondary" href="https://github.com/DwDestiny/yonty-bot" target="_blank" rel="noopener noreferrer">查看 GitHub</a>
+          </div>
+        </div>
+
+        <div class="hero-stage">
+          <div class="hero-stage__media">
+            <img class="hero-stage__img scene-media" src="../assets/hero-loft.webp" width="1536" height="1024" alt="晨光照进的暖木色 AI 工作室：白瓷机器人分别担任主控、带档案的项目主负责人、三个并行写代码的后台负责人，以及托起青绿晶体棱镜的复跑验证角色。" fetchpriority="high">
+            <video class="hero-stage__video" data-veo-slot="hero" muted loop playsinline preload="none" poster="../assets/hero-loft.webp" aria-hidden="true"></video>
+          </div>
+          <div class="hero-stage__bar">
+            <div class="stage-pills">
+              <span class="glass-pill"><span class="dot dot--warm" aria-hidden="true"></span>主控 <span class="glass-pill__sub">&middot; 双档语气</span></span>
+              <span class="glass-pill"><span class="dot dot--info" aria-hidden="true"></span>项目主负责人 <span class="glass-pill__sub">&middot; 常驻档案</span></span>
+              <span class="glass-pill"><span class="dot dot--muted" aria-hidden="true"></span>后台负责人 <span class="glass-pill__sub">&middot; 5 家引擎</span></span>
+            </div>
+            <span class="glass-pill"><span class="dot dot--pass" aria-hidden="true"></span>复跑验证 <span class="mono">PASS</span></span>
+          </div>
+        </div>
+
+        <div class="metric-strip" aria-label="核心指标">
+          <div class="metric-item"><div class="metric-item__value">6.9 ms</div><div class="metric-item__label">进程内护栏耗时（由约 281 ms 降下）</div></div>
+          <div class="metric-item"><div class="metric-item__value">5 家引擎</div><div class="metric-item__label">Claude Code、agy、Devin、Pi、ZCode</div></div>
+          <div class="metric-item"><div class="metric-item__value">2 次返工</div><div class="metric-item__label">复跑失败自动退回，再不过报 BLOCKED</div></div>
+          <div class="metric-item"><div class="metric-item__value">YCP v1</div><div class="metric-item__label">11 个 bot.* 方法与 8 类事件</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 双档主控与群聊派活 -->
+    <section class="section" id="coordinator">
+      <div class="container">
+        <div class="split">
+          <div>
+            <div class="eyebrow">02 &middot; 主控</div>
+            <h2 class="section-title">日常接话有温度，<br>出事立刻切战斗脸。</h2>
+            <p class="section-lead">每个飞书或企业微信聊天配一个主控。默认 <code>tsundere</code> 风格平时轻度傲娇护短，一遇到故障、审批或边界拒绝，就自动切到零废话的战斗脸模式。</p>
+            <div class="segmented" role="group" aria-label="主控语气模式">
+              <button class="segmented__btn is-active" type="button" data-gear="daily" aria-pressed="true"><span class="dot dot--warm" aria-hidden="true"></span>日常档 &middot; 轻度傲娇</button>
+              <button class="segmented__btn" type="button" data-gear="battle" aria-pressed="false"><span class="dot dot--alert" aria-hidden="true"></span>战斗脸 &middot; 故障与边界</button>
+            </div>
+            <ul class="gear-notes">
+              <li><span class="dot dot--pass" aria-hidden="true"></span><span><strong>同事问代码</strong>不用你批，它会直接查提交记录和代码文件当场回答。</span></li>
+              <li><span class="dot dot--warm" aria-hidden="true"></span><span><strong>同事改代码</strong>先写好任务书等你批准，默认 24 小时没批自动作废。</span></li>
+              <li><span class="dot dot--info" aria-hidden="true"></span><span><strong>亚 2 秒热响应</strong>通过复用主人 agy ACP 常驻进程和飞书首块合卡推流实现。</span></li>
+            </ul>
+          </div>
+
+          <div class="chat-frame" aria-live="polite">
+            <div class="chat-frame__head">
+              <div class="chat-frame__title"><span id="chat-group-title">shop 项目群</span><span class="chat-frame__meta" id="chat-group-meta">旁听已开 &middot; 飞书</span></div>
+              <span class="badge badge--warm" id="chat-mode-badge"><span class="dot dot--warm" aria-hidden="true"></span>日常档 &middot; 轻度傲娇</span>
+            </div>
+            <div class="chat-frame__body" id="chat-body"></div>
+            <div class="chat-frame__foot">
+              <span id="chat-foot-left">同事问代码，不走审批当场回答。</span>
+              <span id="chat-foot-right">改代码严格按 IM 发送人 ID 把关。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 三层 AI 研发组织 -->
+    <section class="section section--subtle" id="organization">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow">03 &middot; 组织架构</div>
+          <h2 class="section-title">派一件事，收一个草稿合并请求。</h2>
+          <p class="section-lead">每条群消息不会胡乱炸出一堆任务，而是分给三层明确的角色，最下面由确定性 Python 服务守住身份、队列、护栏和复跑验证。</p>
+        </div>
+
+        <div class="plate-grid">
+          <figure class="plate-card">
+            <div class="plate-card__media"><img class="scene-media" src="../assets/plate-coordinator-lead.webp" width="1280" height="853" alt="主控机器人把磨砂需求卡片原样递给拿着白色档案袋的项目主负责人机器人。" loading="lazy"></div>
+            <figcaption class="plate-card__cap"><span><strong>原话交接</strong> &middot; 主控转给项目主负责人</span><span class="mono">档案常在</span></figcaption>
+          </figure>
+          <figure class="plate-card">
+            <div class="plate-card__media"><img class="scene-media" src="../assets/plate-workers-branches.webp" width="1280" height="853" alt="三个不同配色指示灯的机器人坐在阳光木桌前并行写代码，代表独立分支与多引擎执行。" loading="lazy"></div>
+            <figcaption class="plate-card__cap"><span><strong>隔离工作树</strong> &middot; 多引擎并行分支</span><span class="mono">bot/*</span></figcaption>
+          </figure>
+        </div>
+
+        <div class="layers-grid">
+          <article class="layer-card">
+            <div class="layer-card__top"><span class="layer-card__num">LAYER 01</span><span class="badge badge--warm"><span class="dot dot--warm" aria-hidden="true"></span>每群一个</span></div>
+            <h3 class="layer-card__title">主控</h3>
+            <p class="layer-card__desc">在飞书/Lark 或企业微信里跟你和同事对话。负责答疑、几分钟的小改动、记下决策，并把大活的原话一字不改地交给项目主负责人，避免传话走样。</p>
+            <div class="layer-card__meta">飞书群可选开旁听 &middot; /back 回到主控</div>
+          </article>
+
+          <article class="layer-card">
+            <div class="layer-card__top"><span class="layer-card__num">LAYER 02</span><span class="badge badge--info"><span class="dot dot--info" aria-hidden="true"></span>常驻成员</span></div>
+            <h3 class="layer-card__title">项目主负责人</h3>
+            <p class="layer-card__desc">有独立档案、成员名单和权限范围。负责读代码、定版本、拆活派工和验收结果，不自己动手写代码。会话可以换，档案一直保留。</p>
+            <div class="layer-card__meta">/talk 成员名 直聊 &middot; 一个版本一个 PR</div>
+          </article>
+
+          <article class="layer-card">
+            <div class="layer-card__top"><span class="layer-card__num">LAYER 03</span><span class="badge badge--pass"><span class="dot dot--pass" aria-hidden="true"></span>独立分支</span></div>
+            <h3 class="layer-card__title">后台执行成员</h3>
+            <p class="layer-card__desc">在独立工作树和 <code>bot/</code> 分支里完成调研、改代码、跑测试并建草稿合并请求。独立检查与只读评审保持分离，不和作者混为一谈。</p>
+            <div class="layer-card__meta">Claude Code &middot; agy &middot; Devin &middot; Pi &middot; ZCode</div>
+          </article>
+        </div>
+
+        <div class="foundation-bar">
+          <div class="foundation-bar__title"><span class="dot dot--pass" aria-hidden="true"></span><span>底层服务 &mdash; 普通确定性 Python 程序，不是模型</span></div>
+          <div class="foundation-bar__tags">
+            <span>IM 发送人 ID 认人</span><span>6.9 ms 失败关闭护栏</span><span>内存感知排队</span><span>复跑验证</span><span>硬停工与额度暂停</span><span>24 小时审批作废</span>
+          </div>
+        </div>
+        <p class="footnote">草稿 PR 顺序说明：默认 Claude 任务先推分支建草稿 PR，再由服务复跑验证；Claude 云端和 ZCode 任务反过来，复跑通过后才建草稿 PR。支持 GitHub 和阿里云 Codeup。</p>
+      </div>
+    </section>
+
+    <!-- 04 复跑验证闸门与 60fps 演示影片 -->
+    <section class="section" id="verify-gate">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow">04 &middot; 复跑验证</div>
+          <h2 class="section-title">看验证回执，不看口头汇报。</h2>
+          <p class="section-lead">点一下走完后台验证流程。测试没过时不会往群里刷屏，而是把真实失败输出退回同一个负责人返工。</p>
+        </div>
+
+        <div class="gate-layout">
+          <div class="gate-workbench">
+            <div class="gate-head">
+              <span class="gate-head__label">复跑验证模拟器</span>
+              <span class="badge badge--alert" id="gate-status">FAIL &middot; 退回返工 1/2</span>
+            </div>
+
+            <div class="gate-steps" role="group" aria-label="验证阶段">
+              <button class="gate-step" type="button" data-gate-step="0" aria-pressed="false"><span class="gate-step__num">01</span><span class="gate-step__name">说做完了</span></button>
+              <button class="gate-step" type="button" data-gate-step="1" aria-pressed="false"><span class="gate-step__num">02</span><span class="gate-step__name">服务复跑</span></button>
+              <button class="gate-step is-alert is-active" type="button" data-gate-step="2" aria-pressed="true"><span class="gate-step__num">03</span><span class="gate-step__name">没过 &middot; 返工 1/2</span></button>
+              <button class="gate-step is-pass" type="button" data-gate-step="3" aria-pressed="false"><span class="gate-step__num">04</span><span class="gate-step__name">PASS &middot; PR #42</span></button>
+            </div>
+
+            <div class="gate-receipt" aria-live="polite">
+              <div class="gate-receipt__top"><span class="gate-receipt__cmd" id="gate-cmd"></span></div>
+              <pre class="gate-receipt__out" id="gate-out"></pre>
+              <p class="gate-receipt__note" id="gate-note"></p>
+            </div>
+
+            <div class="gate-controls">
+              <button class="btn btn--primary btn--sm" type="button" data-gate-next>下一步</button>
+              <button class="btn btn--secondary btn--sm" type="button" data-gate-reset>重置</button>
+              <button class="btn btn--secondary btn--sm" type="button" data-gate-edge="no-verify">模拟未设验证命令</button>
+              <button class="btn btn--secondary btn--sm" type="button" data-gate-edge="blocked">两次失败 &rarr; BLOCKED</button>
+            </div>
+          </div>
+
+          <figure class="gate-plate">
+            <div class="gate-plate__media"><img class="scene-media" src="../assets/plate-verify-gate.webp" width="1280" height="853" alt="复跑验证机器人站在浅色洞石台后，托起青绿色晶体棱镜查看验收结果。" loading="lazy"></div>
+            <figcaption class="gate-plate__cap"><strong>独立验收</strong> &middot; 独立验收测试被改过也直接算没过；只读角色没有提交改动时跳过复跑。</figcaption>
+          </figure>
+        </div>
+
+        <div class="film-stage">
+          <div class="film-stage__head">
+            <div class="film-stage__title"><span class="dot dot--pass" aria-hidden="true"></span><span>全流程演示影片 &middot; <span class="mono">scripts/demo.py</span></span></div>
+            <!-- 章节 data-seek = VTT 块起点 +0.1s：避开 ../assets/media/walkthrough.zh.vtt 的起止边界（3.5 / 7.5 / 11.2），正好落在边界上 Chrome 会把新旧两块同时当活跃字幕叠字；改时间轴时两处同步 -->
+            <div class="film-chapters" role="group" aria-label="演示章节">
+              <button class="chapter-btn is-active" type="button" data-chapter="0" data-seek="0" aria-pressed="true">01 群聊派活</button>
+              <button class="chapter-btn" type="button" data-chapter="1" data-seek="3.6" aria-pressed="false">02 组织分工</button>
+              <button class="chapter-btn" type="button" data-chapter="2" data-seek="7.6" aria-pressed="false">03 复跑验证</button>
+              <button class="chapter-btn" type="button" data-chapter="3" data-seek="11.3" aria-pressed="false">04 验证通过</button>
+            </div>
+          </div>
+
+          <div class="film-stage__progress" aria-hidden="true"><div class="film-stage__progress-fill" id="film-progress-fill"></div></div>
+
+          <div class="film-stage__viewport">
+            <video class="film-stage__video" data-demo-slot="walkthrough" muted loop playsinline autoplay preload="metadata" poster="../assets/media/walkthrough-poster.webp">
+              <source src="../assets/media/walkthrough.webm" type="video/webm">
+              <source src="../assets/media/walkthrough.mp4" type="video/mp4">
+              <track kind="captions" srclang="zh" label="简体中文" src="../assets/media/walkthrough.zh.vtt" default>
+              <track kind="captions" srclang="en" label="English" src="../assets/media/walkthrough.en.vtt">
+            </video>
+            <div class="film-stage__poster">
+              <img class="scene-media" id="film-poster-img" src="../assets/hero-loft.webp" width="1536" height="1024" alt="晨光照进的暖木色 AI 公司工作室里，白瓷机器人团队各自协作" loading="lazy">
+            </div>
+            <div class="film-stage__storyboard" aria-live="polite">
+              <div class="film-stage__kicker" id="film-kicker">章节 01 &middot; 群聊派活</div>
+              <h3 class="film-stage__heading" id="film-heading">飞书/企微群里一句话派活，主控（日常傲娇档）立项建档 TASK-042 并转交项目主负责人。</h3>
+              <pre class="film-stage__log" id="film-log">[im] 飞书/企微群消息进来 · IM 发送人 ID 已核验
+[router] 主控 = 日常傲娇档
+[coordinator] 立项建档 TASK-042
+[handoff] TASK-042 -> 项目主负责人</pre>
+            </div>
+          </div>
+
+          <div class="film-controls">
+            <button class="film-control" type="button" data-demo-play aria-pressed="true">暂停</button>
+            <button class="film-control" type="button" data-demo-captions aria-pressed="true">字幕开</button>
+            <span class="film-controls__status" data-film-status></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 五家编程智能体与坦诚边界 -->
+    <section class="section section--subtle" id="security">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow">05 &middot; 引擎与边界</div>
+          <h2 class="section-title">接任意编程智能体，<br>把拦得住和拦不住都摊开说。</h2>
+          <p class="section-lead">加一家引擎只加一层适配器，不改工作流。五家共用同一套进程内失败关闭护栏，同时也明确列出目前还拦不住的地方。</p>
+        </div>
+
+        <div class="engine-tabs" role="tablist" aria-label="支持的编程智能体">
+          <button class="engine-tab is-active" role="tab" type="button" data-engine="claude" aria-selected="true" aria-controls="engine-panel">Claude Code</button>
+          <button class="engine-tab" role="tab" type="button" data-engine="agy" aria-selected="false" aria-controls="engine-panel">Antigravity (agy)</button>
+          <button class="engine-tab" role="tab" type="button" data-engine="devin" aria-selected="false" aria-controls="engine-panel">Devin</button>
+          <button class="engine-tab" role="tab" type="button" data-engine="pi" aria-selected="false" aria-controls="engine-panel">Pi</button>
+          <button class="engine-tab" role="tab" type="button" data-engine="zcode" aria-selected="false" aria-controls="engine-panel">ZCode</button>
+        </div>
+
+        <div class="engine-panel">
+          <div class="engine-spec" id="engine-panel" role="tabpanel" aria-label="引擎说明">
+            <div class="engine-spec__head"><h3 class="engine-spec__title" id="engine-title">Claude Code</h3><span class="badge badge--pass" id="engine-badge">默认主线 &middot; 空闲自动切换</span></div>
+            <p class="engine-spec__desc" id="engine-desc">驱动本机已登录的官方 CLI（<code>claude -p</code>）。新版装进独立目录，自测全部通过且名下没有在跑任务时才自动切换。</p>
+            <div class="kv-grid">
+              <div><div class="kv-item__label">适用角色</div><div class="kv-item__val" id="engine-role">主控、项目主负责人、后台任务</div></div>
+              <div><div class="kv-item__label">护栏策略</div><div class="kv-item__val" id="engine-guards">共用进程内护栏（6.9 ms）</div></div>
+              <div><div class="kv-item__label">更新机制</div><div class="kv-item__val" id="engine-updates">空闲自测后自动切换</div></div>
+              <div><div class="kv-item__label">需注意</div><div class="kv-item__val" id="engine-caveat">云端任务不过本机钩子</div></div>
+            </div>
+          </div>
+
+          <div class="latency-card">
+            <div class="latency-card__label">进程内失败关闭护栏耗时</div>
+            <div class="latency-card__big tabular-nums">6.9 ms</div>
+            <div class="bar-row"><div class="bar-row__meta"><span>之前（每次起子进程）</span><span class="mono">281 ms</span></div><div class="bar-track"><div class="bar-fill bar-fill--before"></div></div></div>
+            <div class="bar-row"><div class="bar-row__meta"><span>现在（进程内缓存）</span><span class="mono">6.9 ms</span></div><div class="bar-track"><div class="bar-fill bar-fill--after"></div></div></div>
+          </div>
+        </div>
+
+        <div class="boundary-grid">
+          <div class="boundary-col">
+            <div class="boundary-col__head"><span class="dot dot--pass" aria-hidden="true"></span><span>服务里硬拦住的</span></div>
+            <ul class="boundary-list">
+              <li><span class="dot dot--pass" aria-hidden="true"></span><span><strong>IM 发送人 ID 认人。</strong>只认飞书或企业微信平台账号，消息里自称主人一律不算。</span></li>
+              <li><span class="dot dot--pass" aria-hidden="true"></span><span><strong>同事改代码需审批。</strong>等待主人批准（24 小时过期），批了以后仍按同事权限跑。</span></li>
+              <li><span class="dot dot--pass" aria-hidden="true"></span><span><strong>失败关闭命令护栏。</strong>拦住冒充你发消息、非私聊读私密目录、读凭据，对引号拆分、<code>xargs</code>、软链越界和损坏配置一律失败关闭。</span></li>
+              <li><span class="dot dot--pass" aria-hidden="true"></span><span><strong>分支与密钥扫描。</strong>同事会话只能推 <code>bot/</code> 分支；本机推送前扫描新增提交里的常见密钥格式。</span></li>
+              <li><span class="dot dot--pass" aria-hidden="true"></span><span><strong>bwrap 沙箱。</strong>限定读范围的定时任务和 ZCode 任务在 Linux 上必须装有 <code>bubblewrap</code>。</span></li>
+            </ul>
+          </div>
+
+          <div class="boundary-col">
+            <div class="boundary-col__head"><span class="dot dot--warm" aria-hidden="true"></span><span>现在的限制与没拦住的</span></div>
+            <ul class="boundary-list">
+              <li><span class="dot dot--warm" aria-hidden="true"></span><span><strong>主人任务靠规矩 + 分支保护。</strong>不合并、不推主干对主人任务只是提示词约束，请务必给主干开分支保护。</span></li>
+              <li><span class="dot dot--warm" aria-hidden="true"></span><span><strong>命令文本钩子可绕过。</strong>先写脚本再执行或用 <code>python -c</code> 这类做法，文本钩子看不全。</span></li>
+              <li><span class="dot dot--warm" aria-hidden="true"></span><span><strong>沙箱里仍可读凭据、未断网。</strong>本机智能体登录态与仓库历史依然可读，网络没有隔离。</span></li>
+              <li><span class="dot dot--warm" aria-hidden="true"></span><span><strong>云端会话跳过本机钩子。</strong>可选的 Devin 云端与 Claude 云端任务不走本地护栏。</span></li>
+              <li><span class="dot dot--warm" aria-hidden="true"></span><span><strong>平台与界面范围。</strong>没有网页管理后台；推荐 Linux systemd，Mac 未实测，暂不支持 Windows、Alpine、Slack、Telegram 和 Codex。</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06 开放控制协议 YCP v1 与快速开始 -->
+    <section class="section" id="quickstart">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow">06 &middot; 协议与快速开始</div>
+          <h2 class="section-title">30 秒零配置试玩，<br>或通过 YCP v1 接入你自己的端。</h2>
+          <p class="section-lead">试玩不需要任何账号、API Key 或网络。正式自托管时，除了飞书/企业微信，也可以让桌面、Web 或 IDE 客户端经 <code>yonty-bot proto</code> 接入。</p>
+        </div>
+
+        <div class="proto-grid">
+          <div class="panel-card">
+            <div class="panel-card__head"><h3 class="panel-card__title">yonty-bot proto &middot; YCP v1</h3><span class="badge badge--info">仅用标准库</span></div>
+            <p class="layer-card__desc" style="margin-bottom: var(--space-4)">基于本地 Unix 套接字的行分隔 JSON-RPC 2.0 协议，支持 <code>bootId</code> + <code>seq</code> 无损续订重同步，并自带原生 <code>app</code> 渠道。</p>
+            <div class="proto-specs">
+              <div class="spec-chip"><div class="spec-chip__k">套接字路径与权限</div><div class="spec-chip__v">state/proto.sock (0600)</div></div>
+              <div class="spec-chip"><div class="spec-chip__k">对端核验与并发</div><div class="spec-chip__v">SO_PEERCRED / 32 上限</div></div>
+              <div class="spec-chip"><div class="spec-chip__k">单帧硬上限</div><div class="spec-chip__v">8 MiB / 行 NDJSON</div></div>
+              <div class="spec-chip"><div class="spec-chip__k">事件环形缓冲</div><div class="spec-chip__v">2,048 条 / 16 MiB</div></div>
+            </div>
+            <button class="btn btn--secondary btn--sm" type="button" data-proto-toggle aria-expanded="false" aria-controls="proto-catalog">展开 11 个 bot.* 方法与 8 类事件</button>
+            <div id="proto-catalog" hidden style="margin-top: var(--space-5)">
+              <div class="kv-item__label">11 个 bot.* RPC 方法</div>
+              <div class="token-cloud">
+                <span class="token-chip">bot.snapshot</span>
+                <span class="token-chip">bot.status</span>
+                <span class="token-chip">bot.members.list</span>
+                <span class="token-chip">bot.chat.send</span>
+                <span class="token-chip">bot.chat.history</span>
+                <span class="token-chip">bot.chat.cancel</span>
+                <span class="token-chip">bot.approvals.list</span>
+                <span class="token-chip">bot.approvals.decide</span>
+                <span class="token-chip">bot.channels.list</span>
+                <span class="token-chip">bot.channels.configure</span>
+                <span class="token-chip">bot.agents.discover</span>
+              </div>
+              <div class="kv-item__label" style="margin-top: var(--space-4)">8 类实时事件</div>
+              <div class="token-cloud">
+                <span class="token-chip token-chip--event">bot.message.delta</span>
+                <span class="token-chip token-chip--event">bot.message.final</span>
+                <span class="token-chip token-chip--event">bot.approval.requested</span>
+                <span class="token-chip token-chip--event">bot.approval.resolved</span>
+                <span class="token-chip token-chip--event">bot.task.progress</span>
+                <span class="token-chip token-chip--event">bot.member.updated</span>
+                <span class="token-chip token-chip--event">bot.channel.status_changed</span>
+                <span class="token-chip token-chip--event">ycp.stream.resync_required</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-card__head"><h3 class="panel-card__title">快速开始</h3><span class="badge badge--neutral">Python 3.9+</span></div>
+            <div class="quickstart-tabs" role="tablist" aria-label="安装方式">
+              <button class="qs-tab is-active" role="tab" type="button" data-qs="demo" aria-selected="true">30 秒试玩</button>
+              <button class="qs-tab" role="tab" type="button" data-qs="install" aria-selected="false">一行安装</button>
+              <button class="qs-tab" role="tab" type="button" data-qs="proto" aria-selected="false">proto 接入</button>
+              <button class="qs-tab" role="tab" type="button" data-qs="docker" aria-selected="false">Docker</button>
+            </div>
+            <div class="code-box" role="tabpanel" aria-label="安装命令">
+              <div class="code-box__bar"><span id="qs-label">30 秒零配置本机试玩</span><button class="copy-btn" type="button" data-copy-target="#qs-code" data-copy-label="复制">复制</button></div>
+              <pre><code id="qs-code">python3 scripts/demo.py --auto --fast</code></pre>
+            </div>
+            <p class="qs-note" id="qs-note">用临时实例、假 IM 和确定性智能体桩跑通真实路由、审批闸门、任务记录和复跑验证。不联网、不读真实配置、不需要 API Key，退出自动清理。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 07 常见问题 -->
+    <section class="section section--subtle" id="faq">
+      <div class="container container--narrow">
+        <div class="section-header section-header--center">
+          <div class="eyebrow">07 &middot; 常见问题</div>
+          <h2 class="section-title">部署前把问题说清楚。</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>不装环境，30 秒能看到什么？</summary>
+            <div class="faq-item__body">在仓库根目录运行 <code>python3 scripts/demo.py --auto --fast</code>。它会建一个临时实例，用假 IM 和确定性智能体桩跑通真实路由、任务记录、审批闸门和复跑验证，不联网也不需要任何凭据。</div>
+          </details>
+          <details class="faq-item">
+            <summary>“说做完，不算数”具体做什么？</summary>
+            <div class="faq-item__body">派活时写了验证命令的任务，任务说做完后由普通 Python 服务在工作树里再跑一遍。没过就带着输出退回同一个负责人返工，默认最多 2 次；还是没过会升档更强模型或返回 <code>BLOCKED</code>。没写验证命令的任务会在结论里写明服务没有复核。</div>
+          </details>
+          <details class="faq-item">
+            <summary>支持哪些聊天渠道和编程智能体？</summary>
+            <div class="faq-item__body">同时支持飞书/Lark 和企业微信。支持 Claude Code、Antigravity（agy）、Devin、Pi 和 ZCode；暂不支持 Slack、Telegram 和 Codex。</div>
+          </details>
+          <details class="faq-item">
+            <summary>同事在群里派活怎么把关？</summary>
+            <div class="faq-item__body">身份只看飞书或企业微信给的发送人 ID，消息里自称不算数。同事问代码当场回答；同事要改代码必须写任务书等你批准，默认 24 小时没批作废，批了之后也只按同事权限运行。</div>
+          </details>
+          <details class="faq-item">
+            <summary>需要自己的订阅和 Linux 服务器吗？</summary>
+            <div class="faq-item__body">需要。Yonty Bot 免费且采用 MIT 许可，但驱动的是你本机已登录的官方 CLI，消耗你自己的账号额度。推荐带 systemd 的 Linux 服务器（Debian 12/13、Ubuntu 22.04/24.04、Rocky Linux 9、Fedora 最新），不支持 Windows 和 Alpine。</div>
+          </details>
+          <details class="faq-item">
+            <summary>有网页后台或开放控制协议吗？</summary>
+            <div class="faq-item__body">没有内置网页管理后台，日常操作都在聊天里完成。外部桌面、Web 或 IDE 客户端可以通过 <code>yonty-bot proto</code> 走 YCP v1 接入（<code>state/proto.sock</code> 权限 <code>0600</code>，11 个 <code>bot.*</code> 方法和 8 类事件）。</div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <div class="footer__inner">
+        <div class="footer__brand">
+          <a class="brand" href="./">
+            <span class="brand__mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3.2 3.5L8 8.4L12.8 3.5M8 8.4V12.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="3.2" cy="3.5" r="1.5" fill="var(--accent-warm)"/><circle cx="12.8" cy="3.5" r="1.5" fill="var(--accent-pass)"/></svg></span>
+            <span class="brand__name">Yonty Bot</span>
+            <span class="brand__ver">v6.9.2</span>
+          </a>
+          <p class="footer__note">面向飞书/Lark 与企业微信的自托管 AI 研发协作桥接服务。独立开源项目，与字节跳动、腾讯及 Anthropic 无关。</p>
+        </div>
+
+        <nav class="footer__links" aria-label="页脚导航">
+          <a href="../docs/" hreflang="en">文档中心（英文）</a>
+          <a href="../" hreflang="en" lang="en">English</a>
+          <a href="https://github.com/DwDestiny/yonty-bot" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/DwDestiny/yonty-bot/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">安全说明</a>
+          <a href="https://github.com/DwDestiny/yonty-bot/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">参与贡献</a>
+          <a href="https://github.com/DwDestiny/yonty-bot/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 许可</a>
+        </nav>
+      </div>
+
+      <div class="footer__bottom">
+        <span>代码采用 MIT 许可 &middot; v6.9.2 &middot; 工作室插画由 AI 生成（不在 MIT 许可范围内）。</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../js/data.js" defer></script>
+  <script src="../js/app.js" defer></script>
+</body>
+</html>
