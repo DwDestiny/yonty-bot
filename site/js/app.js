@@ -1,8 +1,7 @@
-/* Yonty Bot 官网交互引擎（纯经典脚本，零 ES 模块，file:// 与 GitHub Pages 子路径表现一致）
- * Input:  site/js/data.js 挂出的 window.YONTY_DATA（按 <html lang> 取 en / zh）与页面上的 data-* 钩子
- * Output: 主题、移动抽屉、复制、双档对话、Verify-Gate、60fps 影片分镜、5 家引擎、YCP 抽屉、Quickstart、Docs Hub
- * Pos:    官网唯一的正式交互脚本。媒体路径一律按 document.body[data-asset-base] 拼接，影片载入失败退回静态画板；
- *         预览脚手架不再渲染也不再监听，只保留 ?theme=dark|light 便于深浅色直达与视觉回归截图。
+/* Yonty Bot 官网交互引擎（纯经典脚本，零 ES 模块，file:// 与 GitHub Pages 子路径同表现）
+ * Input:  site/js/data.js 的 window.YONTY_DATA（按 <html lang> 取 en / zh）与页面的 data-* 钩子
+ * Output: 主题、抽屉、复制、双档对话、Verify-Gate、影片分镜、5 家引擎、YCP、Quickstart、Docs Hub
+ * Pos:    官网唯一正式交互脚本。媒体路径按 body[data-asset-base] 拼，影片坏了退回静态画板；只留 ?theme= 供截图。
  */
 (function () {
   "use strict";
@@ -28,6 +27,8 @@
       mark(list[i], "is-active", on); list[i].setAttribute(attr || "aria-pressed", on ? "true" : "false");
     }
   }
+  // 同选择器的一排按钮统一绑事件：每处只写“点了做什么”，不再各写一遍循环
+  function each(sel, ev, fn) { all(sel).forEach(function (el) { el.addEventListener(ev, fn); }); }
   function isCurrent(attr, value) {
     return function (el) { return Number.isNaN(Number(value)) ? el.getAttribute(attr) === value : Number(el.getAttribute(attr)) === Number(value); };
   }
@@ -70,14 +71,11 @@
     syncThemeButtons();
   }
 
-  var themeBtns = all("[data-theme-toggle]");
-  for (var tb = 0; tb < themeBtns.length; tb++) {
-    themeBtns[tb].addEventListener("click", function () {
-      var next = rootEl.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
-      applyTheme(next);
-    });
-  }
+  each("[data-theme-toggle]", "click", function () {
+    var next = rootEl.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+    applyTheme(next);
+  });
 
   // ?theme=dark|light 直达优先（视觉回归截图用），其次 localStorage，最后默认 light
   var themeFromUrl = null, savedTheme = null;
@@ -127,11 +125,14 @@
   }
 
   function copyText(text, btn) {
-    var original = btn.getAttribute("data-copy-label") || t.copy || "Copy";
+    // 原文字只认按钮自己：data-copy-label 优先，其次按钮当前文字（自定义文案如「复制安装命令」），最后才用通用词
+    var original = btn.getAttribute("data-copy-label") || (btn.textContent || "").trim() || t.copy || "Copy";
+    btn.setAttribute("data-copy-label", original);   // 立刻写回，提示期连点两次也不会把「已复制」当成原文字
     function done() {
       btn.textContent = t.copied || original;
       btn.classList.add("is-copied");
-      setTimeout(function () { btn.textContent = original; btn.classList.remove("is-copied"); }, 1600);
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(function () { btn.textContent = original; btn.classList.remove("is-copied"); }, 1600);
     }
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
     else fallbackCopy(text, done);   // file:// 或旧浏览器没有 clipboard API 时走回退
@@ -172,8 +173,7 @@
       var wrap = document.createElement("div");
       wrap.className = "msg" + (kind.indexOf("bot") >= 0 ? " msg--bot" : "") + (kind.indexOf("warm") >= 0 ? " msg--warm" : "") +
         (kind.indexOf("alert") >= 0 ? " msg--alert" : "");
-      var who = document.createElement("div");
-      who.className = "msg__who"; who.textContent = m.who + " · " + m.meta;
+      var who = document.createElement("div"); who.className = "msg__who"; who.textContent = m.who + " · " + m.meta;
       var bubble = document.createElement("div");
       bubble.className = "msg__bubble"; bubble.textContent = m.text;
       if (m.code) {
@@ -187,10 +187,7 @@
     eachActive(all("[data-gear]"), isCurrent("data-gear", key));
   }
 
-  var gearBtns = all("[data-gear]");
-  for (var gb = 0; gb < gearBtns.length; gb++) {
-    gearBtns[gb].addEventListener("click", function () { renderGear(this.getAttribute("data-gear")); });
-  }
+  each("[data-gear]", "click", function () { renderGear(this.getAttribute("data-gear")); });
   if (chatBody) renderGear("daily");
 
   /* ---------- Verify-Gate 模拟器（4 步 + No verify cmd + 2x fail -> BLOCKED） ---------- */
@@ -205,13 +202,10 @@
     eachActive(all("[data-gate-step]"), isCurrent("data-gate-step", activeIndex));
   }
 
-  var gateSteps = all("[data-gate-step]");
-  for (var gs = 0; gs < gateSteps.length; gs++) {
-    gateSteps[gs].addEventListener("click", function () {
-      currentGate = Number(this.getAttribute("data-gate-step"));
-      renderGate(gateList()[currentGate], currentGate);
-    });
-  }
+  each("[data-gate-step]", "click", function () {
+    currentGate = Number(this.getAttribute("data-gate-step"));
+    renderGate(gateList()[currentGate], currentGate);
+  });
   var gateNext = one("[data-gate-next]");
   if (gateNext) {
     gateNext.addEventListener("click", function () {
@@ -223,13 +217,10 @@
   }
   var gateReset = one("[data-gate-reset]");
   if (gateReset) gateReset.addEventListener("click", function () { currentGate = 0; renderGate(gateList()[0], 0); });
-  var gateEdges = all("[data-gate-edge]");
-  for (var ge = 0; ge < gateEdges.length; ge++) {
-    gateEdges[ge].addEventListener("click", function () {
-      var edge = (t.gateEdge || {})[this.getAttribute("data-gate-edge")];
-      if (edge) renderGate(edge, -1);
-    });
-  }
+  each("[data-gate-edge]", "click", function () {
+    var edge = (t.gateEdge || {})[this.getAttribute("data-gate-edge")];
+    if (edge) renderGate(edge, -1);
+  });
   if (gateStatus) renderGate(gateList()[currentGate], currentGate);
 
   /* ---------- 60fps 影片分镜联动（跳转 seekSec / 自动高亮 / 播放暂停 / 字幕开关） ---------- */
@@ -242,8 +233,9 @@
   try { reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { reducedMotion = false; }
 
   var videoReady = false, videoBroken = false, captionsOn = false, playBtn = null, capBtn = null;
-  var pendingSeek = null;   // 元数据还没到时先记下要跳的秒数，loadedmetadata 后再跳
-  var seekGraceUntil = 0;   // 手动跳转的宽限窗：不支持 HTTP Range 的静态服务器会把 currentTime 钳回 0
+  var pendingSeek = null;   // 元数据未到先记秒数，loadedmetadata 后再跳
+  // 目标跳转状态机：不支持 HTTP Range 的服务器把 currentTime 钳回原处后影片还在放，落地核对不成就钉住所选章节
+  var requestedSeek = null, pinnedChapter = null;
 
   function fmt(sec) {
     if (typeof sec !== "number" || !isFinite(sec) || sec < 0) return "0:00";
@@ -257,8 +249,19 @@
   function seekTo(sec) {
     if (!filmVideo || videoBroken || sec === null || !isFinite(sec)) return;
     var at = Math.max(0, sec);
-    if (at > 0.5) seekGraceUntil = Date.now() + 1200;   // 只在真跳向非零秒数时开窗，回第 1 章照常同步
-    if (filmVideo.readyState >= 1) { try { filmVideo.currentTime = at; } catch (e) {} } else pendingSeek = at;
+    if (filmVideo.readyState >= 1) {
+      try { filmVideo.currentTime = at; } catch (e) {}
+      if (requestedSeek) requestedSeek.at = Date.now();   // 从真写出 currentTime 才开始算落地超时
+    } else pendingSeek = at;
+  }
+
+  // 落地核对：靠近目标 = 支持 Range，恢复自动同步；超过 250ms 还不到 = 服务器钳回，钉住所选章节
+  function checkSeekLanded(time) {
+    if (!requestedSeek || pendingSeek !== null) return;   // 还没真跳出去就先不判
+    if (Math.abs(time - requestedSeek.target) <= 0.75) { requestedSeek = null; pinnedChapter = null; return; }
+    if (Date.now() - requestedSeek.at <= 250) return;
+    pinnedChapter = requestedSeek.idx; requestedSeek = null;
+    renderChapter(pinnedChapter);
   }
 
   // 按章节起点算当前章：时间落在区间里就用那一章（末尾稍作宽容，避免边界抖动）
@@ -310,15 +313,21 @@
     syncPlayBtn();
   }
 
+  // 浏览器会在轨异步加载后自己改 mode：加锁防重入，任何时候只允许第一条本语言轨 showing，其余全 disabled
+  var enforcingTracks = false;
   function applyCaptions(on) {
     captionsOn = !!on;
     var tracks = filmVideo && filmVideo.textTracks;
-    if (tracks) {
+    if (!tracks) { syncCapBtn(); return; }
+    enforcingTracks = true;
+    try {
+      var used = false;
       for (var i = 0; i < tracks.length; i++) {
-        var tag = String(tracks[i].language || "").toLowerCase();
-        tracks[i].mode = captionsOn && (!tag || tag.indexOf(lang.slice(0, 2)) === 0) ? "showing" : "disabled";
+        var mine = !used && String(tracks[i].language || "").toLowerCase().indexOf(lang.slice(0, 2)) === 0;
+        tracks[i].mode = captionsOn && mine ? "showing" : "disabled";
+        if (mine) used = true;
       }
-    }
+    } finally { enforcingTracks = false; }
     syncCapBtn();
   }
 
@@ -368,22 +377,29 @@
     for (var e = 0; e < sources.length; e++) sources[e].addEventListener("error", onMediaError);
     filmVideo.addEventListener("loadedmetadata", function () {
       if (pendingSeek !== null) { try { filmVideo.currentTime = pendingSeek; } catch (err) {} pendingSeek = null; }
+      applyCaptions(captionsOn);
     });
     filmVideo.addEventListener("canplay", function () {
       videoReady = true;
       if (!reducedMotion) showVideo(true);
-      syncPlayBtn();
+      syncPlayBtn(); applyCaptions(captionsOn);
     });
+    filmVideo.addEventListener("seeked", function () { checkSeekLanded(filmVideo.currentTime || 0); });
     filmVideo.addEventListener("play", function () { showVideo(true); syncPlayBtn(); });
     filmVideo.addEventListener("pause", syncPlayBtn);
     filmVideo.addEventListener("ended", syncPlayBtn);
     filmVideo.addEventListener("timeupdate", function () {
       var time = filmVideo.currentTime || 0;
-      // 宽限窗内仍停在 0 附近 = 服务器不支持 Range 把跳转回弹了，标题/高亮不跟着弹回第 1 章
-      var bounced = seekGraceUntil > 0 && Date.now() < seekGraceUntil && time <= 0.5;
-      if (!bounced) { seekGraceUntil = 0; renderChapter(chapterAt(time)); }
+      checkSeekLanded(time);
+      // 钉住或跳转核对中：只更新状态时间，不按时间改章节，用户选的章节永远不弹回第 1 章
+      if (pinnedChapter === null && requestedSeek === null) renderChapter(chapterAt(time));
       setFilmStatus(fmt(time) + " / " + fmt(filmVideo.duration));
     });
+    // Chrome 在轨异步加载/热切换时会自己改 mode，对侧语言轨重新 showing 就在这三处再按一次
+    var trackList = filmVideo.textTracks, reapply = function () { if (!enforcingTracks) applyCaptions(captionsOn); };
+    if (trackList && trackList.addEventListener) {
+      trackList.addEventListener("addtrack", reapply); trackList.addEventListener("change", reapply);   // 浏览器异步开对侧轨
+    }
 
     if (reducedMotion) {
       // 减少动效偏好：不自动播，停在清晰静态首帧，用户手动点了才放
@@ -438,22 +454,22 @@
     if (capBtn) capBtn.addEventListener("click", function () { applyCaptions(!captionsOn); });
   })();
 
-  var chapterBtns = all("[data-chapter]");
-  for (var cb = 0; cb < chapterBtns.length; cb++) {
-    chapterBtns[cb].addEventListener("click", function () {
-      var idx = Number(this.getAttribute("data-chapter"));
-      var seekAttr = this.getAttribute("data-seek");
-      renderChapter(idx);
-      if (filmVideo && !videoBroken) {
-        // 章节按钮写了 data-seek 就用它，否则回到数据层的 seekSec
-        var target = seekAttr !== null && seekAttr !== "" ? Number(seekAttr)
-          : (chapters[idx] && typeof chapters[idx].seekSec === "number" ? chapters[idx].seekSec : null);
-        seekTo(target);
-      }
-      // 减少动效偏好下停在清晰静态画板，等用户自己点播放
-      if (!reducedMotion) showVideo(true);
-    });
-  }
+  each("[data-chapter]", "click", function () {
+    var idx = Number(this.getAttribute("data-chapter"));
+    var seekAttr = this.getAttribute("data-seek");
+    renderChapter(idx);
+    // 章节按钮写了 data-seek 就用它，否则回到数据层的 seekSec；都没给只钉章节不跳
+    var target = seekAttr !== null && seekAttr !== "" ? Number(seekAttr)
+      : (chapters[idx] && typeof chapters[idx].seekSec === "number" ? chapters[idx].seekSec : null);
+    if (!filmVideo || videoBroken || target === null || !isFinite(target)) pinnedChapter = idx;
+    else {
+      if (target <= 0.5) pinnedChapter = null;   // 点回第 1 章：解钉，靠落地核对恢复同步
+      requestedSeek = { idx: idx, target: Math.max(0, target), at: Date.now() };
+      seekTo(target);
+    }
+    // 减少动效偏好下停在清晰静态画板，等用户自己点播放
+    if (!reducedMotion) showVideo(true);
+  });
 
   mountVideo(); syncPlayBtn(); syncCapBtn();
   if (chapters.length) renderChapter(chapterAt(filmVideo && !videoBroken ? filmVideo.currentTime || 0 : 0));
@@ -489,10 +505,8 @@
   }
 
   var engineTabs = all("[data-engine]");
-  for (var et = 0; et < engineTabs.length; et++) {
-    engineTabs[et].addEventListener("click", function () { renderEngine(this.getAttribute("data-engine")); });
-  }
-  // 首屏按页面标好的当前标签渲染一次：初始文案和点回来的内容同一份来源，不会对不上
+  engineTabs.forEach(function (b) { b.addEventListener("click", function () { renderEngine(b.getAttribute("data-engine")); }); });
+  // 首屏按页面标好的当前标签渲染一次，初始文案与点回来的内容同一份来源
   var initialEngine = engineTabs.filter(function (b) { return b.classList.contains("is-active") || b.getAttribute("aria-selected") === "true"; })[0];
   if (initialEngine) renderEngine(initialEngine.getAttribute("data-engine"));
 
@@ -535,7 +549,7 @@
   }
 
   var qsTabs = all("[data-qs]");
-  for (var qt = 0; qt < qsTabs.length; qt++) qsTabs[qt].addEventListener("click", function () { renderQuickstart(this.getAttribute("data-qs")); });
+  each("[data-qs]", "click", function () { renderQuickstart(this.getAttribute("data-qs")); });
   var initialQs = qsTabs.filter(function (b) { return b.classList.contains("is-active") || b.getAttribute("aria-selected") === "true"; })[0];
   if (initialQs) renderQuickstart(initialQs.getAttribute("data-qs"));
 
@@ -566,25 +580,20 @@
     }
     mark(docsEmpty, "is-visible", shown === 0);
   }
-  for (var df = 0; df < docFilterBtns.length; df++) {
-    docFilterBtns[df].addEventListener("click", function () {
-      var nextCat = this.getAttribute("data-doc-filter");
-      // 搜出 0 条时点 All guides：先把搜索框清空，否则点了还是 0 条
-      if (nextCat === "all" && searchTerm() && visibleDocs() === 0) docSearch.value = "";
-      activeDocCat = nextCat;
-      syncDocFilters(); filterDocs();
-    });
-  }
+  each("[data-doc-filter]", "click", function () {
+    var nextCat = this.getAttribute("data-doc-filter");
+    // 搜出 0 条时点 All guides：先把搜索框清空，否则点了还是 0 条
+    if (nextCat === "all" && searchTerm() && visibleDocs() === 0) docSearch.value = "";
+    activeDocCat = nextCat;
+    syncDocFilters(); filterDocs();
+  });
   if (docSearch) docSearch.addEventListener("input", filterDocs);
 
-  var clearBtns = all("[data-docs-clear]");
-  for (var cs = 0; cs < clearBtns.length; cs++) {
-    clearBtns[cs].addEventListener("click", function () {
-      // 清空按钮把分类也带回 All，否则只清搜索仍可能 0 条
-      activeDocCat = "all";
-      if (docSearch) docSearch.value = "";
-      syncDocFilters(); filterDocs();
-    });
-  }
+  each("[data-docs-clear]", "click", function () {
+    // 清空按钮把分类也带回 All，否则只清搜索仍可能 0 条
+    activeDocCat = "all";
+    if (docSearch) docSearch.value = "";
+    syncDocFilters(); filterDocs();
+  });
   if (docCards.length) filterDocs();
 })();
