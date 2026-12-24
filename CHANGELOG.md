@@ -17,9 +17,9 @@
 这一版紧急修复三处线上可用性阻断：`agy` 全传输跨工作树复用旧会话导致后续自动/续跑任务全工具被拦截、直达/`/talk` 与交接把新指令静默塞进旧停工（`held`）任务、以及 `tasks.py fetch` 落盘的只读 `_ext/` 目录在换人交接或清理工作树时删除失败导致 `already exists`。升级不用等任务跑完，没有人工步骤。
 
 ### 修复
-- `agy` 跨工作树禁止复用旧会话，覆盖全部传输模式（PR `#405`，`app/tasks_box.py`、`app/agents_agy.py`、`app/agents_box.py`、`app/texts/core_tasks.json`、`.agents/skills/verify-yonty-bot/features/members.md`）：`sibling_fork` 对 `agy` 任意传输（同时覆盖 `stream-json` 与 `acp`）在换工作树时不再沿用兄弟任务旧会话，消除后续/自动任务所有工具调用被 `agy_cwd_mismatch` 拦截的问题；同工作树续跑与会话残留检测保持不变，保留 `acp` 路径既有提示口径。
-- 跳过已停工（`held`）任务的隐式路由，对显式指向返回复工提示（PR `#404`，`app/members.py`、`app/bridge_turns.py`、`app/tasks.py`、`app/texts/core_tasks.json`、`.agents/skills/verify-yonty-bot/features/talk.md`）：`/talk`、成员直达、主负责人 `handoff`（含 `--need` 与需求根挂载）、收件箱兜底及待决检查自动跳过 `held=True` 停工任务，不再把新指令静默吞进旧停工任务；对显式指定（`prefer`、`task_follow`、`answer`）停工任务的调用返回带 `/resume <短名#N>` 的明确提示而不篡改任务状态。
-- 只读目录删除前经 `O_NOFOLLOW` 目录句柄恢复写位并校验解箱删除结果（PR `#404`，`app/wfpath.py`、`app/tasks_box.py`、`.agents/skills/verify-yonty-bot/features/fetchrepo.md`）：`wfpath.remove_tree_at` 递归删除前通过 `O_DIRECTORY | O_NOFOLLOW` 句柄调用 `os.fchmod` 恢复只读子目录（如 `tasks.py fetch` 落盘的 `0555` `_ext/<repo>`）写位，防止删除静默残留；`agent_unbox` 检查 `rmdir_tree_under` 返回值并在删除失败时立即中止，消除超时换人交接与工作树清理报 `already exists`。
+- `agy` 跨工作树禁止复用旧会话，覆盖全部传输模式（PR `#405`，`app/tasks_team.py`、`app/texts/core_agents.json`、`.agents/skills/verify-yonty-bot/features/members.md`）：`sibling_fork` 对 `agy` 任意传输（同时覆盖 `stream-json` 与 `acp`）在换工作树时不再沿用兄弟任务旧会话，消除后续/自动任务所有工具调用被 `agy_cwd_mismatch` 拦截的问题；同工作树续跑与会话残留检测保持不变，保留 `acp` 路径既有提示口径。
+- 跳过已停工（`held`）任务的隐式路由，对显式指向返回复工提示（PR `#404`，`app/bridge_commands.py`、`app/bridge_routing.py`、`app/members_mailbox.py`、`app/tasks_team_ops.py`、`app/texts/core_members.json`、`.agents/skills/verify-yonty-bot/features/talk.md`）：`/talk`、成员直达、主负责人 `handoff`（含 `--need` 与需求根挂载）、收件箱兜底及待决检查自动跳过 `held=True` 停工任务，不再把新指令静默吞进旧停工任务；对显式指定（`prefer`、`task_follow`、`answer`）停工任务的调用返回带 `/resume <短名#N>` 的明确提示而不篡改任务状态。
+- 只读目录删除前经 `O_NOFOLLOW` 目录句柄恢复写位并校验解箱删除结果（PR `#404`，`app/wfpath.py`、`app/tasks_sandbox.py`、`app/texts/core_tasks.json`、`.agents/skills/verify-yonty-bot/features/fetchrepo.md`）：`wfpath.remove_tree_at` 递归删除前通过 `O_DIRECTORY | O_NOFOLLOW` 句柄调用 `os.fchmod` 恢复只读子目录（如 `tasks.py fetch` 落盘的 `0555` `_ext/<repo>`）写位，防止删除静默残留；`agent_unbox` 检查 `fsio.rmdir_tree_under` 返回值并在删除失败时立即中止，消除超时换人交接与工作树清理报 `already exists`。
 - 升级说明：升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。
 
 ## [6.9.1] - 2026-12-23
