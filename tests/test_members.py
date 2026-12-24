@@ -1310,6 +1310,9 @@ class TokenTest(Base):
                     self.assertEqual(self.t.sibling_fork(self.t.load(b['id'])), '', '换工作树：两种传输都不续会话')
                     notes = self.t._sib_path(self.t.load(b['id']), '.md')
                     text = Path(notes).read_text(encoding='utf-8')
+                    expected = 'agy 走 ACP 续会话不能换工作目录' if transport == 'acp' else 'agy 续会话不能换工作目录'
+                    self.assertIn(expected, text, f'{transport} 的档案笔记用对应文案')
+                    if transport == 'stream-json': self.assertNotIn('走 ACP', text, 'stream-json 文案不误称仅 ACP')
                     self.assertIn('yb-acp-cwd-note:v1', text, '档案里要记一笔为什么新开')
                     self.assertEqual(text.count('yb-acp-cwd-note:v1'), 1, '去重按固定机器标记，不按翻译后的句子')
                     self.t.update(b['id'], worktree=wt_c)

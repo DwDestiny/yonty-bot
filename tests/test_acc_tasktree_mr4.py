@@ -407,16 +407,26 @@ class ResidueTest(Base):
         """根下同一件事（线）上的一件活，排队等开工。"""
         return self.e.task(title=name, member=LEAD, thing='登录线', status='approved', tree={'parent': root['id']}, brief='接着把登录做完')
 
-    def three_rows(self):
-        """同一件事上连着开工三件活，返回假 agy 记下的三条调用。第一件提示头过预算的一半，两件累计就超。"""
+    def three_rows(self, same_worktree=False):
+        """同一件事上连着开工三件活，返回假 agy 记下的三条调用。第一件提示头过预算的一半，两件累计就超。
+        same_worktree=True 时让三件共用第一件的工作树。"""
         self.agy()
         self.assertGreater(len(LONG_WORDS), 550)
         root, node = self.handoff_root(text=LONG_WORDS)
         self.finish(node)
         line = [self.same_line(root, name) for name in ('同线甲', '同线乙', '同线丙')]
-        a, a_prompt = self.start_prompt(line[0])
-        b = self.start_prompt(line[1])[0]
-        c = self.start_prompt(line[2])[0]
+        if same_worktree:
+            wt = line[0]['worktree']
+            for x in line[1:]: self.t.update(x['id'], worktree=wt)
+            line = [self.records()[x['id']] for x in line]
+        def next_row(i):
+            if same_worktree and i:   # 同一工作树沿用上一件服务写下的 agy 配置清单，不把自家 .agents 当外来配置
+                md = lambda tid: self.e.inst / 'state' / 'tasks' / str(tid) / 'agy-agents.json'
+                shutil.copyfile(md(line[i - 1]['id']), md(line[i]['id']))
+            return self.start_prompt(line[i])
+        a, a_prompt = next_row(0)
+        b = next_row(1)[0]
+        c = next_row(2)[0]
         self.assertGreater(len(self.block(a_prompt)), RESIDUE_CHARS // 2, '前提：一件的提示头就过预算的一半，两件就超')
         return line, a, b, c
 
@@ -437,12 +447,27 @@ class ResidueTest(Base):
         self.assertIn('yb-acp-cwd-note:v1', notes, '机器去重标记也在')
 
     def test_stream_json_tasks_continue_the_session_until_the_heads_add_up_past_the_budget(self):
-        """句 6（stream-json）：第一件新开、第二件接着上一件；提示头累计超预算，第三件新开。
-        假 agy 的 stream-json 记录里，续会话表现为 argv 带 --conversation <上一段会话号>，conversation 沿用同一个号。"""
-        _line, a, b, c = self.three_rows()
+        """句 6（stream-json，主幕僚 2026-12-24 裁定）：换工作树不续旧会话适用于 ACP 和 stream-json 两种传输。
+        三件跨工作树的活都新开、都不带 --conversation，各自 conversation 不同；第二件的档案记一笔换工作树所以新开。
+        预算上限本身体现在同工作树的另一条用例里。"""
+        line, a, b, c = self.three_rows()
+        for label, row in (('第一件', a), ('第二件', b), ('第三件', c)):
+            self.assertNotIn('--conversation', row.get('argv') or [], f'{label}跨工作树：不带上一段会话号')
+        self.assertNotEqual(b.get('conversation'), a.get('conversation'), '第二件新开独立会话')
+        self.assertNotEqual(c.get('conversation'), b.get('conversation'), '第三件新开独立会话')
+        self.assertNotEqual(c.get('conversation'), a.get('conversation'))
+        notes_path = self.t._sib_path(self.records()[line[1]['id']], '.md')
+        with open(notes_path, encoding='utf-8') as f: notes = f.read()
+        self.assertIn('agy 续会话不能换工作目录', notes, '写明换工作树所以新开的原因')
+        self.assertIn('yb-acp-cwd-note:v1', notes, '机器去重标记也在')
+
+    def test_stream_json_same_worktree_stops_continuing_once_heads_exceed_residue_budget(self):
+        """句 6（stream-json 同工作树，主幕僚 2026-12-24 裁定保留预算上限验证）：没到预算第二件带 --conversation 接第一件的会话；
+        提示头累计超过预算，第三件新开、不带 --conversation。"""
+        _line, a, b, c = self.three_rows(same_worktree=True)
         self.assertNotIn('--conversation', a.get('argv') or [], '第一件新开：不带上一段会话号')
         argv = b.get('argv') or []
-        self.assertIn('--conversation', argv, '没到预算的第二件接着上一件的会话')
+        self.assertIn('--conversation', argv, '没到预算的同工作树第二件接着上一件的会话')
         self.assertEqual(argv[argv.index('--conversation') + 1], a.get('conversation'), '接的是第一件的会话号')
         self.assertEqual(b.get('conversation'), a.get('conversation'))
         self.assertNotIn('--conversation', c.get('argv') or [], f'累计超过 {RESIDUE_CHARS} 字：第三件不带上一段会话号')

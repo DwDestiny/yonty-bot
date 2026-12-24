@@ -67,6 +67,21 @@ class AgyWorktreeResumeTest(Base):
         self.assertIn(en, en_notes, '英文实例档案里写英文原因')
         self.assertIn('yb-acp-cwd-note:v1', en_notes)
 
+    def test_acp_cross_worktree_keeps_acp_note_wording(self):
+        """ACP 换工作树也新开，档案笔记沿用既有 ACP 文案，机器去重标记照记。"""
+        self.t.T['agents']['agy']['transport'] = 'acp'
+        try:
+            self.assertEqual(self.t.agents.Agy(self.t.T['agents']['agy']).transport(), 'acp')
+            self.add('Ann', agent='agy', line='写稿')
+            wt = lambda x: str(self.e.work / f'wt-acp-{x}')
+            b = self.agy_pair('Ann', '写稿', wt('a'), wt('b'))
+            self.assertEqual(self.t.sibling_fork(b), '', 'ACP 换工作树：新开，不续旧会话')
+            text = Path(self.t._sib_path(b, '.md')).read_text(encoding='utf-8')
+            self.assertIn('agy 走 ACP 续会话不能换工作目录', text)
+            self.assertIn('yb-acp-cwd-note:v1', text)
+        finally:
+            self.t.T['agents']['agy'].pop('transport', None)
+
     def test_stream_json_and_acp_same_worktree_continue_session(self):
         """stream-json 与 acp 在同一工作树（含软链指向同一真实目录）下照旧续接；非 agy 的 cont 智能体不受影响。"""
         for i, transport in enumerate(('stream-json', 'acp')):

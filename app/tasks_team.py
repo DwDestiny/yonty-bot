@@ -454,8 +454,11 @@ ACP_CWD_NOTE_MARK = "yb-acp-cwd-note:v1"   # 档案笔记里去重的机器标�
 
 
 def acp_cwd_note(tk, t, last):
-    """agy 换工作树不续会话（stream-json 和 acp 都一样）：在档案笔记里记一笔为什么新开（同一件事的同一个原因只记一次，不刷屏）。"""
-    mark = tk.tr("agents.agy_cwd_fresh_mark")
+    """agy 换工作树不续会话（stream-json 和 acp 都一样）：在档案笔记里记一笔为什么新开（同一件事的同一个原因只记一次，不刷屏）。
+    ACP 沿用既有文案（兼容验收和 en.json），stream-json 用 agents.agy_cwd_fresh_mark。"""
+    ag = tk.agent_of(t)
+    is_acp = callable(getattr(ag, "transport", None)) and ag.transport(t) == "acp"
+    mark = T('agy 走 ACP 续会话不能换工作目录') if is_acp else tk.tr("agents.agy_cwd_fresh_mark")
     line = f"\n## {tk.ref(t)} {t['title']}" + T('（') + tk.tzfmt('%Y-%m-%d') + T('）') + "\n" + \
         T('{0}：上一轮在 {1}（{2}），这轮工作区是 {3}，这轮新开会话，上一轮的上下文用 tasks.py history 查。', mark, last.get('worktree') or '?', tk.tref(last['id']), t.get('worktree') or '?') + \
         f"\n<!-- {ACP_CWD_NOTE_MARK} -->\n"
