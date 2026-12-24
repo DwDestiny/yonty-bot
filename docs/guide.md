@@ -1,6 +1,6 @@
 # 搭建指南（给帮你安装的智能体看）
 
-> 6.9.1 · 2026-12-23 · 维护：Yonty Bot contributors
+> 6.9.2 · 2026-12-24 · 维护：Yonty Bot contributors
 
 ## 它是什么
 
@@ -182,6 +182,7 @@ python3 scripts/demo.py --auto --fast   # 非交互跑完四个场景，输出�
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
+- 6.9.2（2026-12-24）按 CHANGELOG 6.9.2，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：修复 agy 全传输跨工作树复用旧会话导致工具全拦截、直达/talk/交接吞入旧停工任务并补显式停工复工提示、以及只读 _ext/ 目录删除与 agent_unbox 校验；
 - 6.9.1（2026-12-23）按 CHANGELOG 6.9.1，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：新增云效按域代理 platforms.codeup.proxy（覆盖 OpenAPI 与 tasks.py fetch）、抑制带范围任务跨智能体/群聊私密目录提醒泄露、补齐 GIT_TERMINAL_PROMPT=0、拆分协议渠道层并修复普通文件 stdin EOF 丢帧与多项 6.9.0 边界问题；
 - 6.9.0（2026-12-23）按 CHANGELOG 6.9.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：新增开放控制协议 `yonty-bot proto`（YCP v1 `bot.*`）与原生 `app` 渠道、本机 CLI 策略护栏、主人私聊会话记录只读开关；
 - 6.8.1（2026-12-21）按 CHANGELOG 6.8.1，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：放行经校验的仓库 Agent Skills 并强化防篡改守卫（agy 工作树放行合法 `.agents/skills`/`.agent/skills` 的 SKILL.md 与指向真实非软链技能目录的相对软链，内容与软链目标纳入 manifest 与摘要校验，跨轮/ACP 轮内篡改拦截；禁止名、`_agents`/`_agent`、松散文件、逃逸/循环软链与 `chat-ws`/零工具工作区拒收；`.git/info/exclude` 收窄为精确两项）；支持显式禁用内置 `claude`（`config.json` `"claude": false` 与配置语法错在内置特判前生效）与失败交接说明（跨智能体交接后仍失败的任务在失败事件与主人直达回报附带一行交接轨迹）；`handoff` 挂已有带标题需求根未显式给 `--title` 时自动继承根标题，`--need` 误指节点/无效编号改走主控内部重写附所属需求根编号；补齐仓库级 CI 技能与相对软链。
