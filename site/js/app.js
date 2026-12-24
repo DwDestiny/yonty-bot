@@ -13,8 +13,9 @@
     ? { play: "播放", pause: "暂停", on: "字幕开", off: "字幕关", broken: "影片不可用 · 展示静态画板", still: "已按减少动效暂停 · 点播放", caps: "字幕", pinHint: "当前不支持跳时" }
     : { play: "Play", pause: "Pause", on: "Captions on", off: "Captions off", broken: "Video unavailable · still plates", still: "Reduced motion · press Play", caps: "Captions", pinHint: "seek unsupported" };
 
-  function all(sel, scope) { return Array.prototype.slice.call((scope ? scope : document).querySelectorAll(sel)); }
-  function one(sel, scope) { return (scope ? scope : document).querySelector(sel); }
+  // 空选择器直接返回空集/null：data-copy-target="" 这类钩子点击时不抛 querySelector("") 的 SyntaxError
+  function all(sel, scope) { if (!sel) return []; return Array.prototype.slice.call((scope ? scope : document).querySelectorAll(sel)); }
+  function one(sel, scope) { if (!sel) return null; return (scope ? scope : document).querySelector(sel); }
   function byId(id) { return document.getElementById(id); }
   function setText(el, v) { if (el) el.textContent = v === null || v === undefined ? "" : String(v); }
   function mark(el, cls, on) { if (el) el.classList.toggle(cls, !!on); }
@@ -23,8 +24,8 @@
   // 一组标签/步骤按钮的高亮：选中状态只在一个地方写，避免各模块各写一套
   function eachActive(list, isActive, attr) {
     for (var i = 0; i < list.length; i++) {
-      var on = !!isActive(list[i]);
-      mark(list[i], "is-active", on); list[i].setAttribute(attr || "aria-pressed", on ? "true" : "false");
+      var on = !!isActive(list[i]); mark(list[i], "is-active", on);
+      list[i].setAttribute(attr || "aria-pressed", on ? "true" : "false");
     }
   }
   // 同选择器的一排按钮统一绑事件：每处只写“点了做什么”，不再各写一遍循环
@@ -43,8 +44,7 @@
   }
 
   /* ---------- Light / Dark 主题（默认 light，localStorage 读不到就用默认） ---------- */
-  var rootEl = document.documentElement;
-  var THEME_KEY = "yonty-theme";
+  var rootEl = document.documentElement, THEME_KEY = "yonty-theme";
 
   function syncThemeColor() {
     var meta = one('meta[name="theme-color"]');
@@ -66,10 +66,7 @@
     syncThemeColor();
   }
 
-  function applyTheme(name) {
-    rootEl.setAttribute("data-theme", name === "dark" ? "dark" : "light");
-    syncThemeButtons();
-  }
+  function applyTheme(name) { rootEl.setAttribute("data-theme", name === "dark" ? "dark" : "light"); syncThemeButtons(); }
 
   each("[data-theme-toggle]", "click", function () {
     var next = rootEl.getAttribute("data-theme") === "dark" ? "light" : "dark";
@@ -89,15 +86,10 @@
 
   var menuBtn = one("[data-mobile-menu]"), drawer = one(".mobile-drawer");
   function isOpen() { return !!(drawer && drawer.classList.contains("is-open")); }
-  function closeDrawer() {
-    if (!drawer) return;
-    drawer.classList.remove("is-open");
-    if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
-  }
+  function closeDrawer() { if (!drawer) return; drawer.classList.remove("is-open"); if (menuBtn) menuBtn.setAttribute("aria-expanded", "false"); }
   if (menuBtn && drawer) {
     menuBtn.addEventListener("click", function () {
-      var open = drawer.classList.toggle("is-open");
-      menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      menuBtn.setAttribute("aria-expanded", drawer.classList.toggle("is-open") ? "true" : "false");
     });
     var drawerLinks = all("a", drawer);
     for (var dl = 0; dl < drawerLinks.length; dl++) drawerLinks[dl].addEventListener("click", closeDrawer);
@@ -128,11 +120,19 @@
     // 原文字只认按钮自己：data-copy-label 优先，其次按钮当前文字（自定义文案如「复制安装命令」），最后才用通用词
     var original = btn.getAttribute("data-copy-label") || (btn.textContent || "").trim() || t.copy || "Copy";
     btn.setAttribute("data-copy-label", original);   // 立刻写回，提示期连点两次也不会把「已复制」当成原文字
+    // 带图标（内含 <svg> 等子元素）的按钮绝不写 textContent：只改无障碍文案，图标原样保留
+    var icon = btn.children.length > 0, oldLabel = btn.getAttribute("aria-label"), oldTitle = btn.getAttribute("title");
     function done() {
-      btn.textContent = t.copied || original;
+      var label = t.copied || original;
       btn.classList.add("is-copied");
+      if (icon) { btn.setAttribute("aria-label", label); btn.setAttribute("title", label); } else btn.textContent = label;
       clearTimeout(btn._copyTimer);
-      btn._copyTimer = setTimeout(function () { btn.textContent = original; btn.classList.remove("is-copied"); }, 1600);
+      btn._copyTimer = setTimeout(function () {
+        btn.classList.remove("is-copied");
+        if (!icon) { btn.textContent = original; return; }
+        if (oldLabel === null) btn.removeAttribute("aria-label"); else btn.setAttribute("aria-label", oldLabel);
+        if (oldTitle === null) btn.removeAttribute("title"); else btn.setAttribute("title", oldTitle);
+      }, 1600);
     }
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
     else fallbackCopy(text, done);   // file:// 或旧浏览器没有 clipboard API 时走回退
@@ -193,11 +193,9 @@
   /* ---------- Verify-Gate 模拟器（4 步 + No verify cmd + 2x fail -> BLOCKED） ---------- */
   var gateStatus = byId("gate-status"), currentGate = 2;   // 默认停在签名帧「1 failed · rework 1/2」
   function gateList() { return t.gate || []; }
-
   function renderGate(item, activeIndex) {
     if (!item || !gateStatus) return;
-    gateStatus.className = item.badgeClass || "badge badge--neutral";
-    gateStatus.textContent = item.status;
+    gateStatus.className = item.badgeClass || "badge badge--neutral"; gateStatus.textContent = item.status;
     setText(byId("gate-cmd"), item.cmd); setText(byId("gate-out"), item.out); setText(byId("gate-note"), item.note);
     eachActive(all("[data-gate-step]"), isCurrent("data-gate-step", activeIndex));
   }
@@ -231,10 +229,8 @@
     mp4: "assets/media/walkthrough.mp4", en: "assets/media/walkthrough.en.vtt", zh: "assets/media/walkthrough.zh.vtt" };
   var reducedMotion = false;
   try { reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { reducedMotion = false; }
-
   var videoReady = false, videoBroken = false, captionsOn = false, playBtn = null, capBtn = null;
-  var pendingSeek = null;   // 元数据未到先记秒数，loadedmetadata 后再跳
-  var requestedSeek = null, pinnedChapter = null;
+  var pendingSeek = null, requestedSeek = null, pinnedChapter = null;   // pendingSeek：元数据未到先记秒数
 
   function fmt(sec) {
     if (typeof sec !== "number" || !isFinite(sec) || sec < 0) return "0:00";
@@ -338,6 +334,14 @@
 
   function onMediaError() { if (filmVideo && filmVideo.networkState === 3) videoFailed(); }
 
+  // 媒体后来真加载成功就绝不锁死在损坏态：清标记、放回两个按钮
+  function videoRecovered() {
+    if (!videoBroken) return;
+    videoBroken = false;
+    if (playBtn) playBtn.disabled = false;
+    if (capBtn) capBtn.disabled = false;
+  }
+
   function mountVideo() {
     if (!filmVideo) return;
     if (!filmVideo.getAttribute("poster")) filmVideo.setAttribute("poster", asset(media.poster));
@@ -369,12 +373,15 @@
 
     filmVideo.addEventListener("error", onMediaError);
     for (var e = 0; e < sources.length; e++) sources[e].addEventListener("error", onMediaError);
-    if (filmVideo.networkState === 3) videoFailed();   // 绑定监听前媒体已确认无可用源，别等 error 事件漏掉
+    // 只有页面 HTML 原本带的源在脚本运行前就全挂了才判坏；脚本刚注入 <source> 时 networkState 仍是 3，不能同步判
+    if (hasSrc && filmVideo.networkState === 3) videoFailed();
     filmVideo.addEventListener("loadedmetadata", function () {
+      videoRecovered();
       if (pendingSeek !== null) { try { filmVideo.currentTime = pendingSeek; } catch (err) {} pendingSeek = null; }
       applyCaptions(captionsOn);
     });
     filmVideo.addEventListener("canplay", function () {
+      videoRecovered();
       videoReady = true;
       if (!reducedMotion) showVideo(true);
       syncPlayBtn(); applyCaptions(captionsOn);
@@ -408,6 +415,7 @@
       setFilmStatus(ui.still);
     }
     applyCaptions(!!one("track[default]", filmVideo));
+    if (!hasSrc) try { filmVideo.load(); } catch (err) {}   // 动态注入完 <source> 且监听都已挂上，才启动选源
   }
 
   function controlRole(btn) {
@@ -533,7 +541,6 @@
 
   /* ---------- Quickstart 4 个标签页 ---------- */
   var qsCode = byId("qs-code");
-
   function renderQuickstart(key) {
     var q = (t.quickstart || {})[key];
     if (!q || !qsCode) return;
@@ -586,8 +593,7 @@
 
   each("[data-docs-clear]", "click", function () {
     // 清空按钮把分类也带回 All，否则只清搜索仍可能 0 条
-    activeDocCat = "all";
-    if (docSearch) docSearch.value = "";
+    activeDocCat = "all"; if (docSearch) docSearch.value = "";
     syncDocFilters(); filterDocs();
   });
   if (docCards.length) filterDocs();
