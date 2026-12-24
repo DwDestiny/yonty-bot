@@ -1,0 +1,13 @@
+WEBVTT
+
+00:00.000 --> 00:03.500
+01 · IM Dispatch — Message your team directly in Feishu/Lark or WeCom. Coordinator hands off TASK-042 to the Project Lead.
+
+00:03.500 --> 00:07.500
+02 · Agent Organization — One enduring Project Lead dossier fans out isolated branches across Claude Code, Antigravity, and Devin behind a 6.9ms fail-closed guard.
+
+00:07.500 --> 00:11.200
+03 · Verify-Gate — "Done" doesn't count. Failed pytest checks trigger Battle-Face Rework 1/2 back to the same worker until checks turn green.
+
+00:11.200 --> 00:14.000
+04 · Verified PASS — 12/12 checks green, 0 guard violations, Draft PR #42 ready to merge. Try it in 30 seconds with python3 scripts/demo.py --auto --fast.

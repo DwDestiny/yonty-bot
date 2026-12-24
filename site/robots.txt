@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://dwdestiny.github.io/yonty-bot/sitemap.xml

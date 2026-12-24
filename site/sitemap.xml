@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://dwdestiny.github.io/yonty-bot/</loc>
+    <lastmod>2026-12-24</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://dwdestiny.github.io/yonty-bot/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://dwdestiny.github.io/yonty-bot/"/>
+  </url>
+  <url>
+    <loc>https://dwdestiny.github.io/yonty-bot/zh/</loc>
+    <lastmod>2026-12-24</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://dwdestiny.github.io/yonty-bot/zh/"/>
+  </url>
+  <url>
+    <loc>https://dwdestiny.github.io/yonty-bot/docs/</loc>
+    <lastmod>2026-12-24</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://dwdestiny.github.io/yonty-bot/docs/"/>
+  </url>
+</urlset>
