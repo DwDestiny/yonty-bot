@@ -336,7 +336,7 @@ def member_turn(ev, name):
         if br.is_owner(ev) and ev.get("chat_type") == "p2p" and br.talk_get(br.session_key(ev)) == name: br.talk_touch(br.session_key(ev))   # 说一句续一次
         br.cc_note(shown, CC_OWNER_MEMBER, text)
         if st in ("inbox", "resumed") and br.delivered_mark(ev):
-            if meta.get("budget_adjusted") or meta.get("recorded"): return br.reply(ev, sentence(msg), br.in_topic(ev))   # 表情照加；钱变了、在跑的那一轮记到了哪件需求也补一条文字（约定 2.8 的 G 行）
+            if meta.get("budget_adjusted") or meta.get("recorded") or meta.get("held_target"): return br.reply(ev, sentence(msg), br.in_topic(ev))   # 表情照加；钱变了、在跑的那一轮记到了哪件需求也补一条文字（约定 2.8 的 G 行）；显式写进停工任务必发文字提醒
             if meta.get("record_note") and info.get("owner"):
                 br.owner_post(info.get("channel"), meta["record_note"], key=f"needrec-{ev.get('message_id')}-{(t or {}).get('id')}")   # 排队中的连续几句不重复回“已送到”；归属记录作为服务通知另发，主人仍知道记到了哪
             return None
@@ -492,7 +492,7 @@ def answer(ev, rid):
         if st in ("inbox", "resumed", "fired", "dup", "held"):
             tasks.dl.answered(tk, rid); br.cc_note(shown, CC_OWNER_MEMBER, txt)
             if st in ("inbox", "resumed") and br.delivered_mark(ev):
-                if meta.get("budget_adjusted"): return br.reply(ev, sentence(msg), br.in_topic(ev))
+                if meta.get("budget_adjusted") or meta.get("held_target"): return br.reply(ev, sentence(msg), br.in_topic(ev))   # 钱变了、话记进了停工任务：表情照加，文字也要发（提醒复工）
                 return None   # 同直达：送到了只加表情回应
             return br.reply(ev, sentence(msg), br.in_topic(ev))
         tasks.decide(T('直达没送到'), member=fr["member"], why=msg)
@@ -533,10 +533,12 @@ def answer(ev, rid):
         br.log.exception("answer to delivery %s not in inbox", rid)
         br.reply(ev, retry, br.in_topic(ev)); return
     tasks.update(t["id"], _touch=False, hop=0)   # 人回话了，这条链重新数
-    if t["status"] == "waiting": tasks.update(t["id"], status="approved")
+    held = tasks.is_held(t)   # 停工中：答复记进收件箱，不改状态、不叫醒（复工只认 /resume）
+    if t["status"] == "waiting" and not held: tasks.update(t["id"], status="approved")
     tasks.dl.answered(tk, rid)
     st, rf = t["status"], tasks.ref(t)
-    base = (T('交给 {0} 了（i{1}）。', rf, n) if st in tasks.ACTIVE else
+    base = (tasks.tr("task.answer.held", ref=rf, n=n) if held else
+            T('交给 {0} 了（i{1}）。', rf, n) if st in tasks.ACTIVE else
             T('记进 {0} 的收件箱了（i{1}），但它已经{2}，不会自己看。要它接着干，发 {3} 加你的话。', rf, n, tasks.ended_label(st), rf))
     note = tasks.budget_adjust_text(adjusted[-1], rf) if adjusted else ""
     br.reply(ev, base + (("\n" + note) if note else ""), br.in_topic(ev))

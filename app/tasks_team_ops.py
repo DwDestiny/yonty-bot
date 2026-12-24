@@ -440,7 +440,7 @@ def inbox_rescue(tid):
     moved, target = 0, None
     if fresh:
         root = (t.get("tree") or {}).get("root") or tid
-        same = {x["id"] for x in tk.all_tasks() if x.get("member") == name and x["id"] != tid and x["status"] in tk.ACTIVE and (x.get("tree") or {}).get("root") == root}
+        same = {x["id"] for x in tk.all_tasks() if x.get("member") == name and x["id"] != tid and x["status"] in tk.ACTIVE and not tk.is_held(x) and (x.get("tree") or {}).get("root") == root}
         pick = tk.members._chat_target(tk._me(), name)
         pool = [x for x in tk.all_tasks() if x["id"] in same]
         target = pick if pick and pick["id"] in same else (max([x for x in pool if x["status"] == "waiting"] or pool, key=lambda x: x.get("updated") or x.get("created") or 0) if pool else None)

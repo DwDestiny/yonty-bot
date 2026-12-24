@@ -742,5 +742,17 @@
   "member.switch_note_who": {
     "zh": "服务（换智能体的交接）",
     "en": "the service (Agent switch handover)"
+  },
+  "member.deliver.inbox_held": {
+    "zh": "已送到 {who}（{ref} 停工中，发 /resume {ref} 复工，i{n}）",
+    "en": "Delivered to {who} ({ref} is paused; send /resume {ref} to resume, i{n})"
+  },
+  "task.follow.held": {
+    "zh": "收到，已记进 {ref} 的收件箱，但它现在停工中，不会继续跑；发 /resume {ref} 复工。",
+    "en": "Noted and added to {ref}'s inbox, but it is paused and will not run; send /resume {ref} to resume."
+  },
+  "task.answer.held": {
+    "zh": "已记进 {ref} 的收件箱（i{n}），但它现在停工中，不会继续跑；发 /resume {ref} 复工。",
+    "en": "Added to {ref}'s inbox (i{n}), but it is paused and will not run; send /resume {ref} to resume."
   }
 }

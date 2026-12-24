@@ -105,6 +105,8 @@ def _chat_target(tk, name, prefer=None, accept=None, pool=None):
     if prefer:
         hit = [t for t in live if t["id"] == prefer]
         if hit: return hit[0] if accept is None or accept(hit[0]) else None
+    live = [t for t in live if not tk.is_held(t)]
+    if not live: return None
     if accept is not None: live = [t for t in live if accept(t)]
     if not live: return None
     m = mb.get(tk, name) or {}
@@ -135,7 +137,7 @@ def _owner_decisions(tk, name, hit, accept=None, pool=None, by_id=None):
     if by_id is None: by_id = {x.get("id"): x for x in pool if isinstance(x, dict)}
     keep = (lambda x: True) if accept is None else accept
     rid = (tk.root_task(hit, pool, by_id) or {}).get("id") if hit is not None else None
-    waiting = [x for x in pool if x.get("member") == name and not x.get("superseded_by") and x["status"] == "waiting" and keep(x) and (rid is None or (tk.root_task(x, pool, by_id) or {}).get("id") == rid)]
+    waiting = [x for x in pool if x.get("member") == name and not x.get("superseded_by") and x["status"] == "waiting" and not tk.is_held(x) and keep(x) and (rid is None or (tk.root_task(x, pool, by_id) or {}).get("id") == rid)]
     rows = []
     if len(waiting) >= 2:
         for x in sorted(waiting, key=lambda t: t.get("updated") or 0, reverse=True)[:5]:
@@ -237,7 +239,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
             root, why = tk.need_root_ref(need, m.get("repo") or "", pool=need_pool)
             if not root: return "unusable", None, why
             tk.append_need_origin(root, text, origin, idem, initiator=initiator)
-            live = [x for x in all_ts if x.get("member") == name and x["status"] in tk.ACTIVE and (x.get("tree") or {}).get("root") == root["id"] and _accept(x)]
+            live = [x for x in all_ts if x.get("member") == name and x["status"] in tk.ACTIVE and not tk.is_held(x) and (x.get("tree") or {}).get("root") == root["id"] and _accept(x)]
             if live: force_new, prefer = False, max(live, key=lambda x: x.get("updated") or x.get("created") or 0)["id"]   # 约定 2.3 第 4 条：根下有活节点就进它的收件箱并叫醒，不另起一轮
     t = None if force_new else mb._chat_target(tk, name, task or prefer, accept=_accept, pool=all_ts)
 
@@ -260,11 +262,13 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         n = tk.inbox_add(t["id"], who, owner, body, kind=kind, idem=idem or None, src=src or src0, budget_out=adjusted, cls=tk.NEED_CLS if owner and kind == tk.INSTRUCTION_KIND else (tk.INSTRUCTION_CLS if memo else ""), notes=notes, initiator=initiator)
         mb._attach(tk, t["id"], keep)
         _bump_chat_round(t["id"])
-        if t["status"] == "waiting" and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）
+        if tk.is_held(t) and meta is not None: meta["held_target"] = True
+        if t["status"] == "waiting" and not tk.is_held(t) and (kind == "指令" if wake is None else wake): tk.update(t["id"], status="approved")   # 留言（主控的协调留言）叫不醒在等答复的任务；下级的回报要叫醒上级（wake）；已停工任务不动状态、不动 held/held_from
         tk.decide(T('直达'), member=name, task=tk.ref(t), why=T('写进收件箱 i{0}', n))
         note = tk.budget_adjust_text(adjusted[-1], tk.ref(t)) if adjusted else ""
         if meta is not None and adjusted: meta.update(budget_adjusted=True, budget_note=note)
-        return "inbox", tk.load(t["id"]), T('已送到 {0}（{1} 在做，i{2}）', shown, tk.ref(t), n) + (("\n" + note) if note else "") + said0
+        msg = (tk.tr("member.deliver.inbox_held", who=shown, ref=tk.ref(t), n=n) if tk.is_held(t) else T('已送到 {0}（{1} 在做，i{2}）', shown, tk.ref(t), n))
+        return "inbox", tk.load(t["id"]), msg + (("\n" + note) if note else "") + said0
     now = time.time()
     recent = [x for x in all_ts if x.get("member") == name and tk.is_chat_task(x) and x["status"] in ("done", "failed", "lost")
               and now - (x.get("updated") or x.get("created") or 0) < mb.CHAT_REUSE_S and _accept(x)]
