@@ -311,6 +311,9 @@
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-8); align-items: start;
 }
 
+/* 单列断点下子项不按内容的最小宽度撑轨道，长命令只在 .code-box pre 里横向滚动 */
+.proto-grid > * { min-width: 0; max-width: 100%; }
+
 .panel-card {
   background: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: var(--radius-lg);
   padding: var(--space-6); box-shadow: var(--shadow-sm);
@@ -363,7 +366,7 @@
 
 .code-box {
   position: relative; border-radius: var(--radius-md); background: var(--bg-code);
-  border: 1px solid var(--border-hairline); overflow: hidden;
+  border: 1px solid var(--border-hairline); overflow: hidden; min-width: 0; max-width: 100%;
 }
 
 .code-box__bar {
@@ -417,7 +420,7 @@
   .gate-layout,
   .engine-panel,
   .proto-grid,
-  .film-stage__viewport { grid-template-columns: 1fr; }
+  .film-stage__viewport { grid-template-columns: minmax(0, 1fr); }
 
   .film-stage__poster { border-right: 0; border-bottom: 1px solid var(--border-hairline); }
 
@@ -427,9 +430,9 @@
 
 @media (max-width: 768px) {
   .gate-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .boundary-grid { grid-template-columns: 1fr; }
+  .boundary-grid { grid-template-columns: minmax(0, 1fr); }
   .kv-grid,
-  .proto-specs { grid-template-columns: 1fr; }
+  .proto-specs { grid-template-columns: minmax(0, 1fr); }
 
   .film-stage__head,
   .film-controls { padding-inline: var(--space-4); }
