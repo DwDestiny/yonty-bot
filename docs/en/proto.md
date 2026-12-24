@@ -2,7 +2,7 @@
 
 [中文](../proto.md) | English
 
-> 6.9.0 · 2026-12-23 · Maintained by: Yonty Bot contributors
+> 6.10.0 · 2026-12-24 · Maintained by: Yonty Bot contributors
 
 `yonty-bot proto` attaches an instance to a local Unix-socket protocol: external clients speak YCP v1 (line-delimited JSON-RPC 2.0 over NDJSON) to inspect status, members, approvals and channel configuration, send and receive chat messages, and subscribe to live events. The instance also gains a native `app` channel. The implementation uses only the Python standard library and calls no model or external IM. See [config.md](../config.md) for configuration, [app/AGENTS.md](../../app/AGENTS.md) for the module map, and [architecture.md](../architecture.md) for layering.
 

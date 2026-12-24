@@ -1,6 +1,6 @@
 # site/ · 目录说明（L2）
 
-> 6.9.2 · 2026-12-24 · 维护：Yonty Bot contributors
+> 6.10.0 · 2026-12-24 · 维护：Yonty Bot contributors
 
 官网：零构建的静态 GitHub Pages 站点，提交的文件原样发布。改到 `site/**` 的提交推到 `main` 后由 `.github/workflows/pages.yml` 部署。仓库总规矩见根目录 AGENTS.md。
 

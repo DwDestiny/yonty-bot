@@ -5,12 +5,15 @@
     <loc>https://dwdestiny.github.io/yonty-bot/</loc>
     <lastmod>2026-12-24</lastmod>
     <xhtml:link rel="alternate" hreflang="en" href="https://dwdestiny.github.io/yonty-bot/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://dwdestiny.github.io/yonty-bot/zh/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://dwdestiny.github.io/yonty-bot/"/>
   </url>
   <url>
     <loc>https://dwdestiny.github.io/yonty-bot/zh/</loc>
     <lastmod>2026-12-24</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://dwdestiny.github.io/yonty-bot/"/>
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://dwdestiny.github.io/yonty-bot/zh/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://dwdestiny.github.io/yonty-bot/"/>
   </url>
   <url>
     <loc>https://dwdestiny.github.io/yonty-bot/docs/</loc>
