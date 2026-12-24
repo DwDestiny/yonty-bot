@@ -14,8 +14,8 @@
     ? { play: "播放", pause: "暂停", on: "字幕开", off: "字幕关", broken: "影片不可用 · 展示静态画板", still: "已按减少动效暂停 · 点播放", caps: "字幕" }
     : { play: "Play", pause: "Pause", on: "Captions on", off: "Captions off", broken: "Video unavailable · still plates", still: "Reduced motion · press Play", caps: "Captions" };
 
-  function all(sel, scope) { return Array.prototype.slice.call((scope || document).querySelectorAll(sel)); }
-  function one(sel, scope) { return (scope || document).querySelector(sel); }
+  function all(sel, scope) { return Array.prototype.slice.call((scope ? scope : document).querySelectorAll(sel)); }
+  function one(sel, scope) { return (scope ? scope : document).querySelector(sel); }
   function byId(id) { return document.getElementById(id); }
   function setText(el, v) { if (el) el.textContent = v === null || v === undefined ? "" : String(v); }
   function mark(el, cls, on) { if (el) el.classList.toggle(cls, !!on); }
@@ -119,9 +119,11 @@
     var area = document.createElement("textarea");
     area.value = text; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.left = "-9999px";
     document.body.appendChild(area); area.select();
-    try { document.execCommand("copy"); } catch (e) {}
+    // execCommand 返回 false 就是没复制成功：不当成功报，回执只说真发生了的
+    var ok = false;
+    try { ok = !!document.execCommand("copy"); } catch (e) { ok = false; }
     document.body.removeChild(area);
-    done();
+    if (ok) done();
   }
 
   function copyText(text, btn) {
@@ -241,6 +243,7 @@
 
   var videoReady = false, videoBroken = false, captionsOn = false, playBtn = null, capBtn = null;
   var pendingSeek = null;   // 元数据还没到时先记下要跳的秒数，loadedmetadata 后再跳
+  var seekGraceUntil = 0;   // 手动跳转的宽限窗：不支持 HTTP Range 的静态服务器会把 currentTime 钳回 0
 
   function fmt(sec) {
     if (typeof sec !== "number" || !isFinite(sec) || sec < 0) return "0:00";
@@ -254,6 +257,7 @@
   function seekTo(sec) {
     if (!filmVideo || videoBroken || sec === null || !isFinite(sec)) return;
     var at = Math.max(0, sec);
+    if (at > 0.5) seekGraceUntil = Date.now() + 1200;   // 只在真跳向非零秒数时开窗，回第 1 章照常同步
     if (filmVideo.readyState >= 1) { try { filmVideo.currentTime = at; } catch (e) {} } else pendingSeek = at;
   }
 
@@ -374,8 +378,11 @@
     filmVideo.addEventListener("pause", syncPlayBtn);
     filmVideo.addEventListener("ended", syncPlayBtn);
     filmVideo.addEventListener("timeupdate", function () {
-      renderChapter(chapterAt(filmVideo.currentTime || 0));
-      setFilmStatus(fmt(filmVideo.currentTime) + " / " + fmt(filmVideo.duration));
+      var time = filmVideo.currentTime || 0;
+      // 宽限窗内仍停在 0 附近 = 服务器不支持 Range 把跳转回弹了，标题/高亮不跟着弹回第 1 章
+      var bounced = seekGraceUntil > 0 && Date.now() < seekGraceUntil && time <= 0.5;
+      if (!bounced) { seekGraceUntil = 0; renderChapter(chapterAt(time)); }
+      setFilmStatus(fmt(time) + " / " + fmt(filmVideo.duration));
     });
 
     if (reducedMotion) {
@@ -398,6 +405,7 @@
   }
 
   (function bindControls() {
+    if (!filmVideo) return;   // 页面没有影片就一个按钮都不碰：文档页顶栏按钮的 aria-label / 文字 / 事件原样保留
     var found = all("[data-demo-play], [data-play-toggle], [data-film-play], [data-demo-captions], [data-caption-toggle], [data-film-captions], .film-control");
     for (var i = 0; i < found.length; i++) {
       var role = controlRole(found[i]);
@@ -406,11 +414,12 @@
     }
     // 页面给了控制条却没语义属性（纯图标按钮）时，按位置兜底：第一个是播放，第二个是字幕
     if (!playBtn || !capBtn) {
-      var inBar = all("button", one(".film-controls") || one("[data-film-controls]") || document);
+      var bar = one(".film-controls") || one("[data-film-controls]");
+      var inBar = bar ? all("button", bar) : [];   // 只在这个控制条内部找，绝不回落到全页按钮
       if (!playBtn && inBar[0]) playBtn = inBar[0];
       if (!capBtn && inBar[1] && inBar[1] !== playBtn) capBtn = inBar[1];
     }
-    if (filmVideo && !one(".film-controls")) {
+    if (!one(".film-controls")) {
       // 页面没给控制条就补一条最小的，播放暂停与字幕开关在任何页面都在
       var bar = document.createElement("div");
       bar.className = "film-controls";
@@ -421,7 +430,8 @@
       var status = document.createElement("span");
       status.className = "film-controls__status"; status.setAttribute("data-film-status", "");
       bar.appendChild(playBtn); bar.appendChild(capBtn); bar.appendChild(status);
-      var host = one(".film-stage") || document.body;
+      var host = one(".film-stage");
+      if (!host) host = document.body;
       if (host) host.appendChild(bar);
     }
     if (playBtn) playBtn.addEventListener("click", togglePlay);
