@@ -779,6 +779,10 @@
     "zh": "点名智能体的模型不可用",
     "en": "the requested agent's model is unavailable"
   },
+  "tasks.unbox_rm_failed": {
+    "zh": "旧沙箱工作区没删掉，换人前无法重建工作树",
+    "en": "could not remove the previous sandbox workspace before rebuilding the worktree for handover"
+  },
   "task.profile_failed": {
     "zh": "先不建任务：算不出成员 {name} 的档案（{err}），建了它开工用的提示就不完整。稍后再派，或者请主人看这个成员的档案。",
     "en": "Task not created: the profile of member {name} could not be rendered ({err}), so its opening prompt would be incomplete. Try again later, or ask the owner to check this member."
