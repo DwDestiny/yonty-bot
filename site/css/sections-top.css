@@ -283,7 +283,7 @@ html[lang="zh-CN"] .hero__title {
 }
 
 .chat-frame__head {
-  display: flex;
+  display: flex; flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
@@ -292,14 +292,20 @@ html[lang="zh-CN"] .hero__title {
   background: var(--bg-subtle);
 }
 
+/* 切到长档位名时标题内部整体换行：档位名不拆词、徽章整块落到下一行，不挤成多行孤词 */
 .chat-frame__title {
-  display: flex;
+  display: flex; flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 2px 10px;
+  min-width: 0;
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary);
 }
+
+.chat-frame__title > span:first-child { white-space: nowrap; }
+
+.chat-frame__head .badge { flex: none; }
 
 .chat-frame__meta {
   font-family: var(--font-mono);
