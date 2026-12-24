@@ -519,6 +519,9 @@
     // 展开态以 DOM 实际 hidden 为准，首屏先对齐一次，回执里的 aria-expanded 不是猜的
     protoToggle.setAttribute("aria-expanded", protoCatalog.hidden ? "false" : "true");
     protoToggle.addEventListener("click", function () {
+      // 桌面双列下展开前把右卡钉在收起态高度：展开后网格改顶对齐，右卡不回缩；收起即解锁，回到自然等高
+      var grid = one(".proto-grid"), sibling = grid && grid.children[1];
+      if (sibling) sibling.style.minHeight = protoCatalog.hidden && window.innerWidth > 1024 ? sibling.getBoundingClientRect().height + "px" : "";
       protoCatalog.hidden = !protoCatalog.hidden;
       protoToggle.setAttribute("aria-expanded", protoCatalog.hidden ? "false" : "true");
     });
@@ -559,15 +562,12 @@
   var docFilterBtns = all("[data-doc-filter]"), docSearch = byId("docs-search");
   var docCards = all("[data-doc-category]"), docsEmpty = byId("docs-empty");
   var activeDocCat = "all";
-
   function searchTerm() { return docSearch ? String(docSearch.value || "").trim().toLowerCase() : ""; }
-
   function visibleDocs() {
     var shown = 0;
     for (var i = 0; i < docCards.length; i++) if (docCards[i].style.display !== "none") shown++;
     return shown;
   }
-
   function syncDocFilters() { eachActive(docFilterBtns, isCurrent("data-doc-filter", activeDocCat)); }
 
   function filterDocs() {

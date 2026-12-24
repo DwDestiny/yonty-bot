@@ -129,10 +129,11 @@
   background: var(--bg-canvas);
 }
 
-/* 视频槽与画板恒为同一个 16:9 框：height 用 auto 而不是 100%，行被右侧分镜撑高时也不跟着拉伸，
+/* 视频槽与画板恒为同一个 16:9 框：height 用 auto 而不是 100%，行被右侧分镜撑高时也不跟着拉伸，只垂直居中；
+ * 竖分割线画在分镜的 border-left 上、跟着行高走，不会被比行矮的画板截断。
  * 影片整幅铺满（DOM 里 <video> 排在 .film-stage__poster 之前，盖在画板上方） */
 .film-stage__video {
-  position: relative; z-index: 1; display: block; grid-area: 1 / 1; align-self: start;
+  position: relative; z-index: 1; display: block; grid-area: 1 / 1; align-self: center;
   width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; object-position: center;
   background: var(--bg-subtle); opacity: 0; pointer-events: none;
   transition: opacity var(--duration-base) var(--ease-out-quart);
@@ -141,15 +142,15 @@
 .film-stage__video.is-ready { opacity: 1; pointer-events: auto; }
 
 .film-stage__poster {
-  grid-area: 1 / 1; position: relative; align-self: start; overflow: hidden;
-  border-right: 1px solid var(--border-hairline); aspect-ratio: 16 / 9; background: var(--bg-subtle);
+  grid-area: 1 / 1; position: relative; align-self: center; overflow: hidden;
+  aspect-ratio: 16 / 9; background: var(--bg-subtle);
 }
 
 .film-stage__poster img { display: block; width: 100%; height: 100%; object-fit: cover; }
 
 .film-stage__storyboard {
   grid-area: 1 / 2; padding: var(--space-6); display: flex; flex-direction: column; justify-content: center;
-  gap: var(--space-4);
+  gap: var(--space-4); border-left: 1px solid var(--border-hairline);
 }
 
 .film-stage__kicker {
@@ -174,10 +175,10 @@
   transition: width var(--duration-slow) var(--ease-out-quart);
 }
 
-/* 字幕压在画面上时保证可读 */
+/* 字幕压在画面上时保证可读：半透明深底浅字，深浅主题都不反白（色值只在 tokens.css） */
 .film-stage__video::cue {
-  font-family: var(--font-sans); font-size: 0.8rem;
-  color: var(--text-inverse); background-color: var(--text-primary);
+  font-family: var(--font-sans); font-size: 0.78rem; line-height: 1.4;
+  color: var(--scrim-cue-ink); background-color: var(--scrim-cue);
 }
 
 /* 轻量控制条：Play/Pause 与字幕开关，按下态靠 aria-pressed 显形 */
@@ -305,19 +306,25 @@
 
 .boundary-list strong { color: var(--text-primary); font-weight: 600; }
 
-/* ---------- Proto YCP v1 & Quickstart（align-items: start 防抽屉拉空右栏） ---------- */
+/* ---------- Proto YCP v1 & Quickstart（收起态两卡等高；抽屉展开后改回 start，防拉空右栏） ---------- */
 
 .proto-grid {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-8); align-items: start;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-8); align-items: stretch;
 }
+
+/* 纯 CSS 跟随抽屉展开状态：#proto-catalog 一显示，左卡按内容顶对齐，右卡不再被拉成等高 */
+.proto-grid:has(#proto-catalog:not([hidden])) { align-items: start; }
 
 /* 单列断点下子项不按内容的最小宽度撑轨道，长命令只在 .code-box pre 里横向滚动 */
 .proto-grid > * { min-width: 0; max-width: 100%; }
 
 .panel-card {
   background: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: var(--radius-lg);
-  padding: var(--space-6); box-shadow: var(--shadow-sm);
+  padding: var(--space-6); box-shadow: var(--shadow-sm); display: flex; flex-direction: column;
 }
+
+/* 展开按钮按内容宽靠左，不随列方向拉伸成满宽 */
+.panel-card > [data-proto-toggle] { align-self: flex-start; }
 
 .panel-card__head {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3);
@@ -422,10 +429,13 @@
   .proto-grid,
   .film-stage__viewport { grid-template-columns: minmax(0, 1fr); }
 
-  .film-stage__poster { border-right: 0; border-bottom: 1px solid var(--border-hairline); }
+  /* 单列下不留桌面端展开时钉在右卡上的高度锁，免得缩窄后残留空白 */
+  .proto-grid .panel-card { min-height: 0 !important; }
 
-  /* 单列后画板在上、分镜在下，不再占第 2 列 */
-  .film-stage__storyboard { grid-area: auto; }
+  .film-stage__poster { border-bottom: 1px solid var(--border-hairline); }
+
+  /* 单列后画板在上、分镜在下，不再占第 2 列，竖分割线也不要 */
+  .film-stage__storyboard { grid-area: auto; border-left: 0; }
 }
 
 @media (max-width: 768px) {

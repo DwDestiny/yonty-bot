@@ -307,7 +307,7 @@
             <video class="film-stage__video" data-demo-slot="walkthrough" muted loop playsinline autoplay preload="metadata" poster="../assets/media/walkthrough-poster.webp">
               <source src="../assets/media/walkthrough.webm" type="video/webm">
               <source src="../assets/media/walkthrough.mp4" type="video/mp4">
-              <track kind="captions" srclang="zh" label="简体中文" src="../assets/media/walkthrough.zh.vtt" default>
+              <track kind="captions" srclang="zh" label="简体中文" src="../assets/media/walkthrough.zh.vtt">
               <track kind="captions" srclang="en" label="English" src="../assets/media/walkthrough.en.vtt">
             </video>
             <div class="film-stage__poster">
@@ -324,8 +324,8 @@
           </div>
 
           <div class="film-controls">
-            <button class="film-control" type="button" data-demo-play aria-pressed="true">暂停</button>
-            <button class="film-control" type="button" data-demo-captions aria-pressed="true">字幕开</button>
+            <button class="film-control" type="button" data-demo-play aria-pressed="false">播放</button>
+            <button class="film-control" type="button" data-demo-captions aria-pressed="false">字幕关</button>
             <span class="film-controls__status" data-film-status></span>
           </div>
         </div>
