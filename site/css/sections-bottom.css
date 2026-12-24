@@ -7,10 +7,11 @@
  */
 
 /* 影片槽补丁（参考里的 <video> 是绝对定位盖住整个 viewport 的隐性槽位，不会真正播放）：
- * .film-stage__video 与 .film-stage__poster 同占媒体格 1/1。没有影片时保持参考的 3:2 画板，
- * 与冻结参考逐像素一致；影片就绪（.is-ready）后淡入接管指针与字幕，画板随之切成影片原生
- * 16:9，整幅画面铺满媒体格、不裁边也不 letterbox（影片左右各留约 5% 版边，按 3:2 cover
- * 会切掉章节标和平台徽标）；载入失败就留在静态画板上。 */
+ * .film-stage__video 与 .film-stage__poster 同占媒体格 1/1，并且任何状态下都是同一个 16:9 的框
+ * （宽随栏宽、高按 aspect-ratio 算、顶对齐）：影片（1920x1080）与静态画板共用这个框，整幅画面
+ * 铺满、不裁边也不 letterbox，底部不留灰底（影片左右各留约 5% 版边，按参考的 3:2 cover 会切掉
+ * 章节标和平台徽标）。影片就绪（.is-ready）后淡入接管指针与字幕；载入失败或减少动效就停在
+ * 静态画板上。 */
 
 /* ---------- Verify-Gate Simulator（4 步状态机 + 边界按钮 + 终端输出卡 + 语义徽章） ---------- */
 
@@ -128,23 +129,23 @@
   background: var(--bg-canvas);
 }
 
+/* 视频槽与画板恒为同一个 16:9 框：height 用 auto 而不是 100%，行被右侧分镜撑高时也不跟着拉伸，
+ * 影片整幅铺满（DOM 里 <video> 排在 .film-stage__poster 之前，盖在画板上方） */
 .film-stage__video {
-  position: relative; z-index: 1; display: block; grid-area: 1 / 1; width: 100%; height: 100%; object-fit: cover;
-  object-position: center; background: var(--bg-subtle); opacity: 0; pointer-events: none;
+  position: relative; z-index: 1; display: block; grid-area: 1 / 1; align-self: start;
+  width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; object-position: center;
+  background: var(--bg-subtle); opacity: 0; pointer-events: none;
   transition: opacity var(--duration-base) var(--ease-out-quart);
 }
 
 .film-stage__video.is-ready { opacity: 1; pointer-events: auto; }
 
 .film-stage__poster {
-  grid-area: 1 / 1; position: relative; overflow: hidden; border-right: 1px solid var(--border-hairline);
-  aspect-ratio: 3 / 2; background: var(--bg-subtle);
+  grid-area: 1 / 1; position: relative; align-self: start; overflow: hidden;
+  border-right: 1px solid var(--border-hairline); aspect-ratio: 16 / 9; background: var(--bg-subtle);
 }
 
-/* 影片就绪后画板切成 16:9，整幅影片铺满媒体格（DOM 里 <video> 排在 .film-stage__poster 之前） */
-.film-stage__video.is-ready ~ .film-stage__poster { aspect-ratio: 16 / 9; }
-
-.film-stage__poster img { width: 100%; height: 100%; object-fit: cover; }
+.film-stage__poster img { display: block; width: 100%; height: 100%; object-fit: cover; }
 
 .film-stage__storyboard {
   grid-area: 1 / 2; padding: var(--space-6); display: flex; flex-direction: column; justify-content: center;
