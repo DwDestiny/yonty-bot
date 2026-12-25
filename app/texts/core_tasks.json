@@ -755,6 +755,10 @@
     "zh": "派活时定的验证命令：{verify}。\n",
     "en": "Verification command set at dispatch: {verify}.\n"
   },
+  "tasks.verify_line_chat": {
+    "zh": "- 对话轮不用跑 handback：把给派活人的完整答复直接写在最后一条回复里，服务会原样转交；只有卡住或做不成才用 `{handback}`（blocked/failed），要对方回答并保持等待用 `{ask}`。",
+    "en": "- Chat round — no handback needed: write the full reply for the requester in your final message and the service forwards it as-is; only run `{handback}` (blocked/failed) if stuck or unable to proceed, or `{ask}` when waiting for an answer."
+  },
   "tasks.accept_judge_failed": {
     "zh": "验收判断没跑成",
     "en": "acceptance judgment did not finish"

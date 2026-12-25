@@ -145,6 +145,119 @@ class TaskHandback(unittest.TestCase):
         self.assertNotIn('cd ' + str(self.e.t.ROOT), p, '提示里不让任务 cd 出工作树')
 
 
+LONG_REPLY = ('方案对比：\n' + '\n'.join(f'{i}. 方案{i}：改 {i * 3} 处，风险低，先做；测试写在 tests/test_plan{i}.py，单测通过。' for i in range(1, 9)))
+NO_VERIFY = '结论：没定验证命令，服务没复核'
+
+
+class ChatReplyDeliveryTest(unittest.TestCase):
+    """6.10.1：成员的对话轮（chat=True）不是交付。答复写在最后一条回复里就原样交，不被交回摘要盖掉、不贴交付的外壳；
+    交付轮（chat 不为真）照旧：没交回退回一次，没定验证命令贴结论。Input: test_accept_flow 的临时实例 + 假 Claude。"""
+
+    def setUp(self):
+        self.e = AF.Inst(self)
+        (self.e.bin / 'claude').write_text(FAKE)
+        self.e.fake_state.mkdir(parents=True, exist_ok=True)
+
+    def run_plan(self, plan, chat=True, **kw):
+        (self.e.fake_state / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False))
+        x = self.e.task(**kw)
+        if chat: self.e.t.update(x['id'], chat=True)   # 夹具的 chat 是聊天号：对话轮标记建完再打
+        self.e.t.run(x['id'])
+        return self.e.t.load(x['id']), self.e.t.events(x['id'])
+
+    def calls(self): return len(list(self.e.fake_state.glob('call*.json')))
+    def prompt(self, n): return json.loads((self.e.fake_state / f'call{n}.json').read_text())['prompt']
+
+    def check_as_is(self, e, guide, delivery):
+        """对话轮不跑 handback、直接写答复：只调一次模型，事件正文就是答复；提示词教的是对话轮的规矩（guide），不教交付的（delivery）。"""
+        (e.bin / 'claude').write_text(FAKE); e.fake_state.mkdir(parents=True, exist_ok=True)
+        (e.fake_state / 'plan.json').write_text(json.dumps([{'text': LONG_REPLY}], ensure_ascii=False))
+        x = e.task(); e.t.update(x['id'], chat=True); e.t.run(x['id'])
+        t, ev = e.t.load(x['id']), e.t.events(x['id'])
+        self.assertEqual(t['status'], 'done', ev); self.assertEqual(len(list(e.fake_state.glob('call*.json'))), 1)
+        self.assertEqual(ev[-1]['kind'], 'done'); self.assertEqual(ev[-1]['text'], LONG_REPLY)
+        p = json.loads((e.fake_state / 'call0.json').read_text())['prompt']
+        self.assertIn(guide, p); self.assertIn(e.t.ops.usage('handback', e.t.TASKS_CMD), p); self.assertIn(e.t.ops.usage('ask', e.t.TASKS_CMD), p)
+        self.assertNotIn(delivery, p)
+        return ev
+
+    def test_chat_reply_without_handback_is_delivered_as_is_in_both_languages(self):
+        ev = self.check_as_is(self.e, '对话轮不用跑 handback', '派活时没定验证命令')
+        self.assertNotIn(NO_VERIFY, ev[-1]['text']); self.assertNotIn('结论：BLOCKED', ev[-1]['text'])
+        en = AF.Inst(self, cfg_patch=lambda c: c.update(language='en'))   # 英文实例：同一条规矩用英文再核一次
+        self.check_as_is(en, 'Chat round — no handback needed', 'no verify command was set at dispatch')
+
+    def test_chat_handback_summary_does_not_swallow_the_final_reply(self):
+        plan = [{'cli': [HB('done', '等你定 4 件事，详见本轮答复')], 'text': '[收到 i1]\n' + LONG_REPLY}]
+        t, ev = self.run_plan(plan)
+        self.assertEqual(t['status'], 'done', ev)
+        self.assertTrue(ev[-1]['text'].startswith('[收到 i1]\n' + LONG_REPLY), ev[-1]['text'])   # 完整答复在前（收件标记是成员自己写的，原样留）
+        self.assertIn('等你定 4 件事，详见本轮答复', ev[-1]['text'])   # 交回的摘要也留着
+        self.assertNotIn(NO_VERIFY, ev[-1]['text']); self.assertNotIn('未经服务复跑', ev[-1]['text'])
+        sub = '我分析了选 A 方案的前提和风险，详见本轮答复'   # 审查 F1：摘要里出现了答复的字样，不算“摘要里已经有了”
+        t, ev = self.run_plan([{'cli': [HB('done', sub)], 'text': '选 A 方案'}])
+        self.assertEqual(t['status'], 'done', ev); self.assertTrue(ev[-1]['text'].startswith('选 A 方案\n\n' + sub), ev[-1]['text'])   # 答复在前、摘要在后
+        t, ev = self.run_plan([{'cli': [HB('done', sub)], 'text': '[收到 i1]\n\n选 A 方案'}])
+        self.assertEqual(t['status'], 'done', ev); self.assertEqual(ev[-1]['text'], '[收到 i1]\n\n选 A 方案\n\n' + sub, ev[-1]['text'])   # 两段俱在，谁也不多不少
+        t, ev = self.run_plan([{'cli': [HB('done', '选 A 方案')], 'text': '选 A 方案'}])   # 整段完全重复：只发一遍
+        self.assertEqual(t['status'], 'done', ev); self.assertEqual(ev[-1]['text'], '选 A 方案', ev[-1]['text'])
+        t, ev = self.run_plan([{'cli': [HB('done', '选 A 方案')], 'text': '[收到 i1]\n\n选 A 方案'}])   # 同一句话带着收件标记：也只一遍
+        self.assertEqual(t['status'], 'done', ev); self.assertEqual(ev[-1]['text'].count('选 A 方案'), 1, ev[-1]['text'])
+        _, ev = self.run_plan(plan, chat=False)   # 对照：同样的话在交付轮里，“单测通过”会被标“未经服务复跑”
+        self.assertIn('未经服务复跑', ev[-1]['text'])
+
+    def test_chat_short_substantive_reply_survives_a_longer_summary(self):
+        """验收 F1：对话轮里交回的指针摘要比最后一条答复长、答复又不足 30 字（“选 A 方案”），答复照样在前、不吞。"""
+        summary = '等你定 4 件事，详见本轮答复'
+        for short in ('选 A', '选 A 方案', '可以'):
+            t, ev = self.run_plan([{'cli': [HB('done', summary)], 'text': '[收到 i1]\n\n' + short}])
+            self.assertEqual(t['status'], 'done', ev)
+            self.assertEqual(ev[-1]['text'], '[收到 i1]\n\n' + short + '\n\n' + summary, ev[-1]['text'])   # 答复在前，摘要在后，两段都留
+        t, ev = self.run_plan([{'cli': [HB('done', summary)], 'text': '[收到 i1]\n\n'}])   # 最后一条回复只有收件标记：只发摘要，不把空标记拼进去
+        self.assertEqual(t['status'], 'done', ev); self.assertEqual(ev[-1]['text'], summary, ev[-1]['text'])
+        t, ev = self.run_plan([{'cli': [HB('done', summary)], 'text': '好了'}], chat=False)   # 对照：交付轮的短回执照旧不污染摘要
+        self.assertEqual(ev[-1]['text'], NO_VERIFY + '\n\n' + summary, ev[-1]['text'])
+
+    def test_chat_ask_and_blocked_still_wait_and_fail(self):
+        t, ev = self.run_plan([{'cli': [{'args': ['ask', '--text', '用 A 方案还是 B 方案？']}], 'text': LONG_REPLY}])
+        self.assertEqual(t['status'], 'waiting', ev); self.assertEqual(ev[-1]['kind'], 'question'); self.assertIn('用 A 方案还是 B 方案', ev[-1]['text'])
+        t, ev = self.run_plan([{'cli': [HB('blocked', '仓库读不到')], 'text': LONG_REPLY}])
+        self.assertEqual(t['status'], 'failed', ev); self.assertIn('结论：BLOCKED', ev[-1]['text']); self.assertIn('仓库读不到', ev[-1]['text'])
+
+    def test_chat_round_does_not_fetch_the_empty_clone_branch(self):
+        from unittest import mock
+        with mock.patch.object(self.e.t, 'clone_fetch', return_value='') as fetch:
+            t, ev = self.run_plan([{'text': LONG_REPLY}], clone=True)
+        self.assertEqual(t['status'], 'done', ev); fetch.assert_not_called()
+
+    def test_delivery_round_is_unchanged(self):
+        t, ev = self.run_plan([{'cli': [HB('done', '改好了登录页')], 'text': '好了'}], chat=False)   # 短回执：只发摘要
+        self.assertEqual((t['status'], ev[-1]['text']), ('done', NO_VERIFY + '\n\n改好了登录页'), ev)   # “好了”不拼进去
+        t, ev = self.run_plan([{'cli': [HB('done', '改好了登录页')], 'text': LONG_REPLY}], chat=False)   # 长报告不丢：摘要在前
+        self.assertEqual(t['status'], 'done', ev)
+        self.assertIn('改好了登录页\n\n' + LONG_REPLY.splitlines()[0], ev[-1]['text']); self.assertIn('方案 8'.replace(' ', ''), ev[-1]['text'])
+        n0 = self.calls()   # 假 Claude 的调用记录在同一实例里累计：只数这一轮新增的
+        t, ev = self.run_plan([{'text': '做完了'}], chat=False)   # 没交回：退回一次，再没有就失败
+        self.assertEqual((t['status'], self.calls() - n0), ('failed', 2), ev); self.assertTrue(self.prompt(n0 + 1).startswith('[交回]'))
+        self.assertIn('没交回结局', ev[-1]['text'])
+        t, ev = self.run_plan([{'cli': [HB('done', '改好了')]}], chat=False)   # 没定验证命令：结论照贴
+        self.assertEqual(t['status'], 'done', ev); self.assertTrue(ev[-1]['text'].startswith(NO_VERIFY + '\n\n改好了'), ev[-1]['text'])
+
+    def test_member_say_note_hides_the_virtual_branch_for_a_chat_round(self):
+        tk = self.e.t; lead = tk.members.lead_of(tk._me(), 'proj')['name']
+        x = self.e.task(thing='方案讨论', member=lead, status='done', branch='bot/chat-1'); self.e.t.update(x['id'], chat=True)
+        ev = {'kind': 'done', 'text': LONG_REPLY, 'body': LONG_REPLY}
+        self.assertTrue(self.e.b.member_say(tk.load(x['id']), ev, 0))
+        rec = [r for r in tk.dl.load(tk) if r.get('direct') and r['from'].get('tid') == x['id']][-1]
+        self.assertNotIn('分支 ', rec.get('note') or ''); self.assertIn(tk.ref(x), rec.get('note') or '')
+        y = self.e.task(thing='方案讨论', member=lead, status='done', branch='bot/real-9', title='下级的交付')   # 对话轮代收它的完成回报：分支是真的
+        tk.inbox_add(x['id'], '服务', False, tk.ref(y) + ' 完成', kind='留言', src={'ref': tk.ref(y), 'about': {'task': y['id'], 'kind': 'done'}})
+        done = {'kind': 'done', 'text': '下级的活做完了', 'body': '下级的活做完了'}   # 换一段正文：同一段话交过就不重复登记
+        self.assertTrue(self.e.b.member_say(tk.load(x['id']), done, 1))
+        rec = [r for r in tk.dl.load(tk) if r.get('direct') and r['from'].get('tid') == x['id']][-1]
+        self.assertIn('，分支 ' + tk.load(y['id'])['branch'], rec.get('note') or '')   # 建任务时分支名由服务定
+
+
 class OverSocket(unittest.TestCase):
     """生产上走的路：bridge 的套接字按来访进程认是哪个任务，不看环境变量。"""
 
