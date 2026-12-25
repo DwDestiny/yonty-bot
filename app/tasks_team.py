@@ -407,7 +407,8 @@ def _strip_reply_marks(s):
 
 
 def _done_body(rec, text, chat):
-    """done 时的正文怎么定。交回摘要和最后一条回复都有时：谁包含谁就留谁（不重复）；都不是包含关系时，对话轮把完整答复放前、交回摘要接后
+    """done 时的正文怎么定。交回摘要和最后一条回复都有时：交付轮谁包含谁就留谁（不重复）；对话轮只按整段重复去重（最后回复完整带着摘要就只留回复，
+    摘要里出现答复的字样不算重复），答复和摘要都留时完整答复放前、交回摘要接后
     （不设字数门槛：最后回复去了收件标记还有正文就留，“选 A”也不吞），交付轮只在最后回复是长报告（≥80 字、比摘要长）时摘要在前、长报告接后，
     短回执（“好了”“交了”）不拼。两边都不让一段被悄悄丢掉。"""
     hb_body = (rec.get("text") or "").strip()
@@ -415,9 +416,11 @@ def _done_body(rec, text, chat):
     if not hb_body: return reply
     if not reply: return hb_body
     ch, cr = _strip_reply_marks(hb_body), _strip_reply_marks(reply)
-    if not cr or tk._flat(cr) in tk._flat(ch): return hb_body   # 最后回复只是标记，或摘要里已经有了
+    if not cr: return hb_body   # 最后回复只是标记
+    if chat:   # 对话轮只按整段重复去重：答复的字样出现在摘要里（“选 A 方案”是“我分析了选 A 方案的前提…”的一部分）不算已经有了
+        return reply if not ch or tk._flat(ch) in tk._flat(cr) else f"{reply}\n\n{hb_body}"   # 交回只有标记，或最后回复已经完整带着交回摘要
+    if tk._flat(cr) in tk._flat(ch): return hb_body   # 交付轮：摘要里已经有了
     if not ch or tk._flat(ch) in tk._flat(cr): return reply   # 交回只有标记，或最后回复已经完整带着交回摘要
-    if chat: return f"{reply}\n\n{hb_body}"
     if len(cr) >= 80 and len(cr) > len(ch): return f"{hb_body}\n\n{reply}"
     return hb_body
 

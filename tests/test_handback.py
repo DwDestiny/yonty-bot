@@ -194,6 +194,15 @@ class ChatReplyDeliveryTest(unittest.TestCase):
         self.assertTrue(ev[-1]['text'].startswith('[收到 i1]\n' + LONG_REPLY), ev[-1]['text'])   # 完整答复在前（收件标记是成员自己写的，原样留）
         self.assertIn('等你定 4 件事，详见本轮答复', ev[-1]['text'])   # 交回的摘要也留着
         self.assertNotIn(NO_VERIFY, ev[-1]['text']); self.assertNotIn('未经服务复跑', ev[-1]['text'])
+        sub = '我分析了选 A 方案的前提和风险，详见本轮答复'   # 审查 F1：摘要里出现了答复的字样，不算“摘要里已经有了”
+        t, ev = self.run_plan([{'cli': [HB('done', sub)], 'text': '选 A 方案'}])
+        self.assertEqual(t['status'], 'done', ev); self.assertTrue(ev[-1]['text'].startswith('选 A 方案\n\n' + sub), ev[-1]['text'])   # 答复在前、摘要在后
+        t, ev = self.run_plan([{'cli': [HB('done', sub)], 'text': '[收到 i1]\n\n选 A 方案'}])
+        self.assertEqual(t['status'], 'done', ev); self.assertEqual(ev[-1]['text'], '[收到 i1]\n\n选 A 方案\n\n' + sub, ev[-1]['text'])   # 两段俱在，谁也不多不少
+        t, ev = self.run_plan([{'cli': [HB('done', '选 A 方案')], 'text': '选 A 方案'}])   # 整段完全重复：只发一遍
+        self.assertEqual(t['status'], 'done', ev); self.assertEqual(ev[-1]['text'], '选 A 方案', ev[-1]['text'])
+        t, ev = self.run_plan([{'cli': [HB('done', '选 A 方案')], 'text': '[收到 i1]\n\n选 A 方案'}])   # 同一句话带着收件标记：也只一遍
+        self.assertEqual(t['status'], 'done', ev); self.assertEqual(ev[-1]['text'].count('选 A 方案'), 1, ev[-1]['text'])
         _, ev = self.run_plan(plan, chat=False)   # 对照：同样的话在交付轮里，“单测通过”会被标“未经服务复跑”
         self.assertIn('未经服务复跑', ev[-1]['text'])
 
