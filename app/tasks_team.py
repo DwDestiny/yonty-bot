@@ -403,21 +403,22 @@ def verify_claims_marked(text, shell_cmds, service_verify=""):
 
 def _strip_reply_marks(s):
     """去掉回复里的收件标记（[收到 iN]、[ack iN]、[存疑 iN 理由]、[doubt iN …]，认法跟收件箱同一个 ACK_RE）：比较交回摘要和最后一条回复时只看正文字。"""
-    return tk.ACK_RE.sub("", s or "")
+    return tk.ACK_RE.sub("", s or "").strip()
 
 
 def _done_body(rec, text, chat):
-    """done 时的正文怎么定。交回摘要和最后一条回复都有时：谁包含谁就留谁（不重复）；都不是包含关系时，对话轮把完整答复放前、交回摘要接后，
-    交付轮只在最后回复是长报告（≥80 字、比摘要长）时摘要在前、长报告接后，短回执（“好了”“交了”）不拼。两边都不让一段被悄悄丢掉。"""
+    """done 时的正文怎么定。交回摘要和最后一条回复都有时：谁包含谁就留谁（不重复）；都不是包含关系时，对话轮把完整答复放前、交回摘要接后
+    （不设字数门槛：最后回复去了收件标记还有正文就留，“选 A”也不吞），交付轮只在最后回复是长报告（≥80 字、比摘要长）时摘要在前、长报告接后，
+    短回执（“好了”“交了”）不拼。两边都不让一段被悄悄丢掉。"""
     hb_body = (rec.get("text") or "").strip()
     reply = (text or "").strip()
     if not hb_body: return reply
     if not reply: return hb_body
     ch, cr = _strip_reply_marks(hb_body), _strip_reply_marks(reply)
     if not cr or tk._flat(cr) in tk._flat(ch): return hb_body   # 最后回复只是标记，或摘要里已经有了
-    if tk._flat(ch) in tk._flat(cr): return reply   # 最后回复已经完整带着交回摘要
-    if chat and (len(cr) > len(ch) or len(cr) >= 30): return f"{reply}\n\n{hb_body}"
-    if not chat and len(cr) >= 80 and len(cr) > len(ch): return f"{hb_body}\n\n{reply}"
+    if not ch or tk._flat(ch) in tk._flat(cr): return reply   # 交回只有标记，或最后回复已经完整带着交回摘要
+    if chat: return f"{reply}\n\n{hb_body}"
+    if len(cr) >= 80 and len(cr) > len(ch): return f"{hb_body}\n\n{reply}"
     return hb_body
 
 

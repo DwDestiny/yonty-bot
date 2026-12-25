@@ -197,6 +197,18 @@ class ChatReplyDeliveryTest(unittest.TestCase):
         _, ev = self.run_plan(plan, chat=False)   # 对照：同样的话在交付轮里，“单测通过”会被标“未经服务复跑”
         self.assertIn('未经服务复跑', ev[-1]['text'])
 
+    def test_chat_short_substantive_reply_survives_a_longer_summary(self):
+        """验收 F1：对话轮里交回的指针摘要比最后一条答复长、答复又不足 30 字（“选 A 方案”），答复照样在前、不吞。"""
+        summary = '等你定 4 件事，详见本轮答复'
+        for short in ('选 A', '选 A 方案', '可以'):
+            t, ev = self.run_plan([{'cli': [HB('done', summary)], 'text': '[收到 i1]\n\n' + short}])
+            self.assertEqual(t['status'], 'done', ev)
+            self.assertEqual(ev[-1]['text'], '[收到 i1]\n\n' + short + '\n\n' + summary, ev[-1]['text'])   # 答复在前，摘要在后，两段都留
+        t, ev = self.run_plan([{'cli': [HB('done', summary)], 'text': '[收到 i1]\n\n'}])   # 最后一条回复只有收件标记：只发摘要，不把空标记拼进去
+        self.assertEqual(t['status'], 'done', ev); self.assertEqual(ev[-1]['text'], summary, ev[-1]['text'])
+        t, ev = self.run_plan([{'cli': [HB('done', summary)], 'text': '好了'}], chat=False)   # 对照：交付轮的短回执照旧不污染摘要
+        self.assertEqual(ev[-1]['text'], NO_VERIFY + '\n\n' + summary, ev[-1]['text'])
+
     def test_chat_ask_and_blocked_still_wait_and_fail(self):
         t, ev = self.run_plan([{'cli': [{'args': ['ask', '--text', '用 A 方案还是 B 方案？']}], 'text': LONG_REPLY}])
         self.assertEqual(t['status'], 'waiting', ev); self.assertEqual(ev[-1]['kind'], 'question'); self.assertIn('用 A 方案还是 B 方案', ev[-1]['text'])
