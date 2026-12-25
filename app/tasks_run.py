@@ -633,6 +633,8 @@ def accept_note(t):
 
 
 def verify_line(t):
+    if tk.is_chat_task(t):   # 对话轮不是交付：不教交回规矩（会和“答复写在最后一条回复里”打架，6.10.1），只留卡住、提问时的出路
+        return tk.tr("tasks.verify_line_chat", handback=ops.usage('handback', tk.TASKS_CMD), ask=ops.usage('ask', tk.TASKS_CMD))
     hb = T('- 交回：每轮结束前运行 `{0}`。做成了 done，前置没满足、卡住了 blocked，做不成 failed，一轮只算最后一次。命令的输出是回执，ok 为 true 才算交上了。\n', ops.usage('handback', tk.TASKS_CMD))
     if not t.get("verify"): return (hb + T('- 派活时没定验证命令：按仓库自己的测试验，结果写进总结。不交回结局，服务没法判断做没做成，会按没做成算，等它的任务不开工。'))
     return (hb + T('- 验证命令：{0}。结束前自己先跑通。你交回 done 后，服务会在工作树里再跑一遍，没过会把输出退回给你返工（最多 {1} 次），再不过就按失败交回。', t['verify'], tk.T['verify_retries']))
@@ -1318,7 +1320,7 @@ def _run(tid):
                 tk.decide(T('老写法没执行'), task=tid, why=T('退回一次还写着：') + T('、').join(olds))
                 text += T('\n\n（任务回复里写了 {0} 这类老写法，3.27 起不执行，退回一次还是没改用命令。）', T('、').join(olds))
             hb = tk.handback_take(tid)   # 用命令交回的结局：总结换成交回的那段，服务补的话接在后面
-            if hb: text = tk.handback_text(hb, text, shell_cmds, (tk.load(tid) or {}).get("verify") or "")
+            if hb: text = tk.handback_text(hb, text, shell_cmds, (tk.load(tid) or {}).get("verify") or "", chat=tk.is_chat_task(tk.load(tid)))
             review_body = text   # 评审任务（9.2）：评审意见就是交回的正文，下面服务补的话不进评论
             if not tk.team_lead_task(cur) and cost > budget: text += T('\n\n（这一轮做完时已用 {0} 美元当量，超过派活时的估计 {1}。）', cost, budget)
             if tk.members.perm_wait_close(tk, tid): return   # 这轮在 member --do set 里申请过加宽：等批/补批续跑/没批交回都由服务按结构化登记结算，不认智能体自己写的结论
@@ -1350,7 +1352,7 @@ def _run(tid):
             cur = tk.load(tid)
             verdict = tk.HB_VERDICT[hb["verdict"]] if hb else None   # 只按命令交的字段算，不从文字里认（3.27）
             if not hb:
-                if not final.get("is_error") and not ag.boxed and not cur.get("verify"):   # 没交回、也没有验证命令兜底：退回一次让它交
+                if not final.get("is_error") and not ag.boxed and not cur.get("verify") and not tk.is_chat_task(cur):   # 没交回、也没有验证命令兜底：退回一次让它交（对话轮不跑 handback、答复就是交付）
                     if not hb_asked:
                         hb_asked, prompt, resume = True, tk.hb_nudge(), True
                         continue
@@ -1451,7 +1453,10 @@ def _run(tid):
                                         else:
                                             handback_commit_failed(T('git 提交没成'), st_r if st_r.returncode else head_r)
                 readonly = "Edit" in (tk.roles().get(t.get("role") or "", {}).get("deny") or [])
-                if readonly and t.get("verify") and not tk.committed(t):   # 只读角色不改代码，验证命令只会在基线上跑，基线已知挂的测试会让闸门一挂到底
+                if tk.is_chat_task(t):   # 对话轮：最后一条回复就是给派活人的答复，原样交；不贴“没定验证命令”，也不跑验证闸门
+                    hand = handover_note(tk.load(tid))
+                    if hand: text = hand + text
+                elif readonly and t.get("verify") and not tk.committed(t):   # 只读角色不改代码，验证命令只会在基线上跑，基线已知挂的测试会让闸门一挂到底
                     text = T('结论：只读角色，服务没跑验证闸门（{0}）\n\n{1}', t['verify'], text)
                 elif t.get("verify"):   # 验证闸门：服务自己跑派活时定的命令，任务说“做完了”不算数
                     bad = tk.accept_tampered(t)
@@ -1497,7 +1502,7 @@ def _run(tid):
                 else:
                     text = T('结论：没定验证命令，服务没复核') + tk.accept_note(t) + "\n\n" + handover_note(tk.load(tid)) + text
                 cur = tk.load(tid)
-                clone_why = tk.clone_fetch(cur) if cur.get("clone") else ""
+                clone_why = tk.clone_fetch(cur) if cur.get("clone") and not tk.is_chat_task(cur) else ""   # 对话轮的克隆分支是空的，不拉
                 if clone_why:
                     fw = tk.sentence_body(tk.git_step_why(cur, T('git 拉分支没成'), clone_why))
                     text += "\n\n" + T('分支没拉回主仓库：{0}。改动还在 clone 路径 {1}，先别删。', fw, cur.get("worktree") or "")
