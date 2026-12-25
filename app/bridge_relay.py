@@ -416,7 +416,7 @@ def member_say(t, e, idx):
     sref, stitle = tasks.ref(subject), tasks.node_title(subject)
     own = e["kind"] in ("done", "failed", "question") and "body" in e
     body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
-    note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{sref} {tasks.LABEL.get(subject['status'], subject['status'])}" + ((T('：') + stitle) if e["kind"] == "done" else "") + (T('，分支 {0}', subject['branch']) if e["kind"] == "done" and subject.get("branch") else "")] if x)) if own else ""
+    note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{sref} {tasks.LABEL.get(subject['status'], subject['status'])}" + ((T('：') + stitle) if e["kind"] == "done" else "") + (T('，分支 {0}', subject['branch']) if e["kind"] == "done" and subject.get("branch") and not tasks.is_chat_task(subject) else "")] if x)) if own else ""
     if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): note = " ".join(x for x in [note, unread] if x)
     if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('：') + body   # 服务自己的催办和提醒（规格 12.2）：不署成员的名，上级是主人就用服务的口吻写明是谁的哪个任务
     kind = {"done": "完成"}.get(e["kind"], "问题")
