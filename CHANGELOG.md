@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.10.0 · 2026-12-24 · 维护：Yonty Bot contributors
+> 6.10.1 · 2026-12-25 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,15 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.10.1] - 2026-12-25
+
+这一版紧急修复成员对话轮（`chat=True`）完整回复被交回摘要覆盖吞掉、误贴代码交付结论头与服务注附虚拟分支三处线上交互问题；升级不用等任务跑完，没有人工步骤。
+
+### 修复
+- 对话轮免强制 `handback`、不吞实质答复且不误套交付外壳（PR `#417`，`app/tasks_run.py`、`app/tasks_team.py`、`app/texts/core_tasks.json`、`app/docs-agent/项目负责人参考.md`、`app/docs-agent/en/项目负责人参考.md`、`.agents/skills/verify-yonty-bot/features/talk.md`、`tests/test_handback.py`）：对话轮（`is_chat_task`）不再注入交付验证命令提示、不触发 `hb_nudge` 退回、不贴「结论：没定验证命令，服务没复核」、不拉空克隆分支；`handback_text` 对 `done` 的对话轮改按整段去重（去 `[收到 iN]`/`[ack iN]` 标记与空白后，非整段重复一律答复在前、摘要在后，短答复即使字样巧合出现在摘要中也不被误吞，且不误贴「未经服务复跑」），非对话交付轮若最后回复写了长报告（≥80 字且长于交回摘要）同样保留不丢弃，短回执与 `ask`/`blocked`/`failed` 行为保持不变；
+- 纯对话轮的服务注隐藏虚拟分支名（PR `#417`，`app/bridge_relay.py`）：`member_say` 仅对非对话轮任务附加 `，分支 ...`，纯对话轮不再展示空虚拟分支，对话轮代收下级真实交付任务时仍保留下级分支；
+- 升级说明：升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。
 
 ## [6.10.0] - 2026-12-24
 
