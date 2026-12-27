@@ -64,6 +64,14 @@ Since 4.0 the owner became a named **member** and a job became a **line** (versi
 
 `from`/`to` can be a person, coordinator, owner or helper. Owners do not talk to each other directly; cross-job messages go into the other's dossier; owner-coordinator messages go through storage. Delivery supports categories, deduplication, rate limits and length limits. See `delivery` in [config.md](../config.md) (Chinese) and section 2 of [tasks.md](tasks.md).
 
+### Separating internal task audit from user-facing messages
+
+The audit surface and the user-facing communication surface are kept apart:
+
+- **Audit surface**: `tasks.py handback` → `events.jsonl`, `/task <number>`, subordinate→superior inbox, coordinator `relay_prompt`. Internal audit record retained for service replay, history and diagnostics.
+- **User-facing surface**: coordinator streaming/`reply`, real-person chat rounds (`chat=True`, handoff chain stripped), explicit `send`/`ask`, 1–2 line concise fallback receipts for asynchronous delivery, system-triggered tasks silent by default, and 30-minute chat-round isolation.
+- Automated background tasks (webhook/scheduled) are silent on normal `done`; real-person asynchronous delivery tasks without an explicit `send` get only a 1–2 line concise receipt plus `/task <number>`.
+
 ## 4. Routing: split context by identity and scenario
 
 Routing order:
