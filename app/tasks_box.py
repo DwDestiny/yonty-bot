@@ -913,9 +913,11 @@ def outbox_drain(tid, slow=None, budget=None):
 def outbox_has_pending_reply(tid):
     """纯只读：发件箱里有没有还没办的 reply 或 send 完成（只看不办、不改 outbox.off 和任何状态文件）。解析坏行跳过。"""
     d = tk.tdir(tid)
-    try:
-        with open(os.path.join(d, "outbox.off")) as f: off = int(f.read() or 0)
-    except (OSError, ValueError): off = 0
+    off_p = os.path.join(d, "outbox.off")
+    off = 0
+    if os.path.isfile(off_p):
+        with open(off_p) as f: raw = f.read().strip()
+        off = int(raw) if raw.isdigit() else 0
     rows, _end = outbox.tail(os.path.join(d, "outbox.jsonl"), off)
     done = outbox.handled(d)
     for line, _pos in rows:
