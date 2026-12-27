@@ -65,20 +65,18 @@ def _instance_core_protected(ri, p):
 
 def chat_write_allowed(path, worktree):
     """对话轮（FCB_CHAT=1）的结构化写仓护栏：只许写工作树 _tmp/ 目录里的文件（不是 _tmp 本身，也不是 _tmp2/、.. 穿越或指到外面的软链落点）。
-    失败关闭：path 或 worktree 不是非空字符串、含 NUL，_tmp 自己是指向工作树外的软链，或解析结果不在 _tmp/ 里，一律 False。"""
+    失败关闭：path 或 worktree 不是非空字符串、含 NUL，_tmp 自己是指向工作树外的软链，或解析结果不在 _tmp/ 里，一律 False；
+    意外异常不在这里吞掉，由钩子进程的 hook_failclosed.install() 兜底以退出码 2 失败关闭。"""
     if not isinstance(path, str) or not path or not isinstance(worktree, str) or not worktree: return False
     if "\0" in path or "\0" in worktree: return False
-    try:
-        wt = os.path.expanduser(worktree)
-        p = os.path.expanduser(path)
-        full = p if os.path.isabs(p) else os.path.join(wt, p)
-        rw = os.path.realpath(wt)
-        scratch_dir = os.path.join(rw, "_tmp")
-        scratch_real = os.path.realpath(scratch_dir)
-        if scratch_real != scratch_dir and not scratch_real.startswith(rw + os.sep): return False
-        return os.path.realpath(full).startswith(scratch_real + os.sep)
-    except (OSError, ValueError):
-        return False
+    wt = os.path.expanduser(worktree)
+    p = os.path.expanduser(path)
+    full = p if os.path.isabs(p) else os.path.join(wt, p)
+    rw = os.path.realpath(wt)
+    scratch_dir = os.path.join(rw, "_tmp")
+    scratch_real = os.path.realpath(scratch_dir)
+    if scratch_real != scratch_dir and not scratch_real.startswith(rw + os.sep): return False
+    return os.path.realpath(full).startswith(scratch_real + os.sep)
 
 def _py_static_value(node, home, cwd, local):
     import ast
