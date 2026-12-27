@@ -551,11 +551,9 @@ def _mr_parse_url(url):
             link = ps.get(name).parse_mr_url(clean)
             if link is not None:
                 return str(getattr(getattr(link, "repo", None), "platform", "") or name), _mr_number(getattr(link, "number", None))
-        detected = ps.detect(clean)
-        if detected is not None: return str(detected.platform or detected.name), None
     m = re.search(r"/pull/(\d{1,10})(?:[/?#]|$)", clean, re.I)
     if m: return "github", int(m.group(1))
-    m = re.search(r"/(?:change_requests|changeRequests|merge_requests|change)/(\d{1,10})(?:[/?#]|$)", clean)
+    m = re.search(r"/(?:change_requests|changeRequests|merge_requests|change|code-review)/(\d{1,10})(?:[/?#]|$)", clean)
     if m: return "codeup", int(m.group(1))
     return "", None
 
@@ -563,12 +561,13 @@ def _mr_parse_url(url):
 def _mr_record_from_parts(url, number, platform, branch, target, state="draft"):
     clean = _mr_clean_url(url)
     plat = str(platform or "")
-    if clean and (not plat or number is None):
+    num = _mr_number(number)
+    if clean and (not plat or num is None):
         parsed_plat, parsed_num = _mr_parse_url(clean)
         plat = plat or parsed_plat
-        if number is None: number = parsed_num
+        if num is None: num = parsed_num
     state = state if state in _MR_STATES else "draft"
-    return {"url": clean, "number": _mr_number(number), "platform": plat, "state": state,
+    return {"url": clean, "number": num, "platform": plat, "state": state,
             "branch": str(branch or ""), "target": str(target or "")}
 
 
@@ -577,7 +576,7 @@ def _mr_record(platform, res, branch, target):
     if not _mr_clean_url(url):
         m = _MR_URL_RE.search(str(getattr(res, "text", "") or ""))
         if m: url = m.group(0)
-    number = getattr(res, "number", None)
+    number = _mr_number(getattr(res, "number", None))
     name = getattr(res, "platform", "") or platform.name or ""
     target = getattr(res, "target", "") or target or ""
     state = "draft" if getattr(res, "draft", True) else "open"
@@ -585,12 +584,13 @@ def _mr_record(platform, res, branch, target):
 
 
 def mr_record_from_text(text, branch, target=""):
-    """Structured merge-request record parsed from a receipt text; empty dict when no URL is found."""
-    m = _MR_URL_RE.search(str(text or ""))
-    if not m: return {}
-    url = m.group(0)
-    platform, number = _mr_parse_url(url)
-    return _mr_record_from_parts(url, number, platform, branch, target, "draft")
+    """Structured merge-request record parsed from a receipt text; empty dict when no merge-request URL is found."""
+    for m in _MR_URL_RE.finditer(str(text or "")):
+        url = m.group(0)
+        platform, number = _mr_parse_url(url)
+        if platform or number is not None:
+            return _mr_record_from_parts(url, number, platform, branch, target, "draft")
+    return {}
 
 
 def create_mr(argv, owner=False, auto=False, task=None):
