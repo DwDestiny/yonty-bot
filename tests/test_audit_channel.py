@@ -191,6 +191,7 @@ class HumanEventChannelDecouplingTest(Base):
         self.e.sent.clear()
         self.finish_event(t, "done", "结论：做完了 SCHED-DONE-1\n\n多屏细节不该发出去")
         self.assertFalse(self.sent_texts("SCHED-DONE-1"), self.e.sent)
+        self.assertEqual([x for x in self.dms() if "SCHED-DONE-1" in x], [])
         rows = [d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == ref]
         self.assertTrue(rows, self.e.decisions())
         self.assertEqual((rows[-1].get("why"), rows[-1].get("member")), ("done", "Max"))
@@ -205,28 +206,37 @@ class HumanEventChannelDecouplingTest(Base):
         self.e.sent.clear()
         self.finish_event(w, "done", "结论：做完了 HOOK-DONE-1")
         self.assertFalse(self.sent_texts("HOOK-DONE-1"), self.e.sent)
+        self.assertEqual([x for x in self.dms() if "HOOK-DONE-1" in x], [])
         self.assertTrue([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == refw])
 
-        # 人类来源任务被 watch_fire 唤醒（带 ext_owner_turn + wh: 事件）：
-        # 无真人指令介入的唤醒轮静默；本轮有真人指令介入（n > wh_n）后按真人轮正常回精简回执
+        # 人类来源任务被 watch_fire 唤醒（带 ext_owner_turn + wh: 事件，无真人指令）：
+        # 不是系统发起的任务，完成仍发 1–2 行精简服务回执（不静默、不喷多屏审计全文）
         wh = self.t._mod("webhook")
         h = self.delivery(title="事件唤醒人类任务", status="done")
         refh = self.t.ref(h)
         turn = (h.get("turn") or 0) + 1
         ww = wh.add(self.t.ROOT, "proj", "gh", h["id"], "", "看看", "主人")
-        self.b.watch_fire(ww, "gh", {"delivery": "d-wake-human-silent"}, b'{"text": "hi @me"}')
+        self.b.watch_fire(ww, "gh", {"delivery": "d-wake-human-brief"}, b'{"text": "hi @me"}')
         hw = self.t.load(h["id"])
         self.assertEqual((hw["status"], hw.get("ext_owner_turn")), ("approved", turn), hw)
         self.assertTrue(self.t.is_system_task(hw))
         self.assertFalse(self.t.is_system_origin(hw))
         self.t.update(h["id"], status="running", turn=turn)
         hw = self.t.load(h["id"])
-        self.assertEqual(self.b.human_event_action(hw, {"kind": "done", "text": "结论：做完了 WAKE-SILENT-1", "body": "结论：做完了 WAKE-SILENT-1"}),
-                         ("silent", "", "system_task_silent"))
+        wake_raw = "结论：做完了 WAKE-BRIEF-1\n\n多屏细节不该发出去 WAKE-DETAIL-1"
+        action, brief_text, reason = self.b.human_event_action(hw, {"kind": "done", "text": wake_raw, "body": wake_raw})
+        self.assertEqual((action, reason), ("brief", ""))
+        self.assertLessEqual(len(brief_text.splitlines()), 3, brief_text)
+        self.assertIn("WAKE-BRIEF-1", brief_text); self.assertIn("/task " + refh, brief_text)
+        self.assertNotIn("WAKE-DETAIL-1", brief_text)
         self.e.sent.clear()
-        self.finish_event(self.t.load(h["id"]), "done", "结论：做完了 WAKE-SILENT-1")
-        self.assertFalse(self.sent_texts("WAKE-SILENT-1"), self.e.sent)
-        self.assertTrue([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == refh])
+        self.finish_event(self.t.load(h["id"]), "done", wake_raw)
+        got = [x for x in self.dms() if "WAKE-BRIEF-1" in x]
+        self.assertEqual(len(got), 1, self.dms())
+        self.assertLessEqual(len(got[0].splitlines()), 3, got[0])
+        self.assertIn("/task " + refh, got[0])
+        self.assertNotIn("WAKE-DETAIL-1", got[0])
+        self.assertFalse([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == refh])
 
         h2 = self.delivery(title="事件唤醒后人类介入", status="done")
         refh2 = self.t.ref(h2)
