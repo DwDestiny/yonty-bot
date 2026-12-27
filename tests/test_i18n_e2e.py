@@ -378,13 +378,20 @@ class EnMemberPromptTest(unittest.TestCase):
         self.assertTrue(ok, msg)
         prof = t.members.profile(t, t.members.get(t._me(), 'Max') or {})
         job = self.e.task(member='Max', role='开发', project='proj', thing=t.MAIN_THING)
-        texts = [t.task_text('proj', '开发', prof), t.first_prompt(job, 'base')]
+        chat_job = self.e.task(member='Max', role='开发', project='proj', thing=t.MAIN_THING)
+        t.update(chat_job['id'], chat=True); chat_job = t.load(chat_job['id'])
         opsm = t.ops if hasattr(t, 'ops') else t._mod('ops')
-        for cmd in ('handback', 'handover', 'progress', 'ask', 'send'):
+        texts = [t.task_text('proj', '开发', prof), t.first_prompt(job, 'base'), t.first_prompt(chat_job, 'base')]
+        chat_prompt = texts[2]
+        nudge = t.tr('tasks.reply_nudge', reply=opsm.usage('reply', t.TASKS_CMD))
+        texts += [nudge, t.tr('tasks.chat_dirty_audit', files='a.txt', worktree='/tmp/wt')]
+        for cmd in ('handback', 'handover', 'progress', 'ask', 'send', 'reply', 'dispatch'):
             texts.append(opsm.usage(cmd, t.TASKS_CMD))
         bad = zh_free(texts, allow=('负责人', '小王', '同事甲', 'Boss'))   # 小王、同事甲是夹具种子名（派活人署名），不是模板字
         self.assertEqual([], bad, '英文实例成员提示里有中文：' + '; '.join(b[1][:80] for b in bad[:5]))
+        self.assertFalse(zh_free([chat_prompt, nudge], allow=('负责人', '小王', '同事甲', 'Boss')), '英文实例 chat=True first_prompt 与 tasks.reply_nudge 必须零汉字')
         self.assertIn('in English', texts[1], '开工提示里要明确用实例语言回报')
+        self.assertIn('reply', chat_prompt); self.assertIn('dispatch', chat_prompt)
 
 
 class EnRelayHeadTest(unittest.TestCase):

@@ -24,6 +24,11 @@ import bases as TB  # noqa: E402
 import test_ops_cmds as OC  # noqa: E402
 from bases import OWNER  # noqa: E402
 
+_FAKE_HB = "if mode != 'no-handback' and not hit_cap:   # 3.23：结局用 tasks.py handback 交；被上限截停时真 CLI 不会交\n    subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'handback', '--verdict', 'done'], input=text, capture_output=True, text=True)"
+_FAKE_REPLY = "if os.environ.get('FCB_CHAT') == '1' and not hit_cap:\n    subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'reply'], input=text, capture_output=True, text=True)\nelif mode != 'no-handback' and not hit_cap:\n    subprocess.run([sys.executable, os.path.join(inst, 'tasks.py'), 'handback', '--verdict', 'done'], input=text, capture_output=True, text=True)"
+assert _FAKE_HB in A.FAKE_CLAUDE
+CHAT_FAKE = A.FAKE_CLAUDE.replace(_FAKE_HB, _FAKE_REPLY, 1)
+
 def dispatch(repo, title, brief, role='开发'):
     """项目主负责人拆活时交的 [派活] 块（照 docs/usage.md、验证 skill 里的写法）。"""
     return f"[派活]\n仓库: {repo}\n标题: {title}\n角色: {role}\n验证: true\n任务书:\n{brief}\n[/派活]"
@@ -119,6 +124,7 @@ class Day(Im, OC.Harness):   # Im 排在前面：老底座自己的 say 不盖�
 
     def setUp(self):
         super().setUp()
+        (self.e.bin / 'claude').write_text(CHAT_FAKE)   # 对话轮按新规矩用 tasks.py reply 交回复
         real_im(self, self.e)
         self.set_env('FAKE_LARK_IDS', '1')
         self.owner_msgs = set()
@@ -551,7 +557,11 @@ class DenialNoteDay(TB.ProductThreadsCase, Im):
     def setUp(self):
         super().setUp()
         self.e = A.Inst(self, cfg_patch=lambda c: c['private'].update(search_roots=[{'root': '~/notes', 'exclude': ['**/private/**']}]))
+        (self.e.bin / 'claude').write_text(CHAT_FAKE)   # 对话轮按新规矩用 tasks.py reply 交回复
         self.b, self.t = self.e.b, self.e.t
+        srv = self.b.ident_start()
+        self.addCleanup(srv.close)
+        self.addCleanup(self.b.ungrant, os.getpid())
         real_im(self, self.e); self.set_env('FAKE_LARK_IDS', '1'); self.owner_msgs = set()
         self.me = self.t._me()
         (self.e.home / 'notes').mkdir(parents=True, exist_ok=True)
@@ -587,8 +597,8 @@ class DenialNoteDay(TB.ProductThreadsCase, Im):
         self.assertNotIn('隐私规则拦下', both)
 
     def test_the_receipt_the_owner_gets_names_who_blocked_the_tool_call(self):
-        """同一条线走全程：主人在私聊让负责人查一件事，负责人的任务真跑，这一轮有个工具调用被拦；主人收到的回执里，服务注写明是隐私规则拦的、
-        还是权限范围拦的（以前一律写“被权限拦下了”）。"""
+        """同一条线走全程：主人在私聊让负责人查一件事，负责人的任务真跑，这一轮有个工具调用被拦；对话轮对人只发干净 reply，
+        隐私规则拦的和权限范围拦的分开写进内部审计（/task info 看得到），不混进给人私聊的正文。"""
         self.e.task(status='done')   # 有 proj 这个项目
         for k, (call, want, gone) in enumerate((({'tool_name': 'Bash', 'tool_input': {'command': 'find ~/notes'}}, '隐私规则拦下', '权限拦下'),
                                                 ({'tool_name': 'Bash', 'tool_input': {'command': 'echo hi'}}, '被权限拦下了：Bash', '隐私规则拦下'))):
@@ -605,8 +615,11 @@ class DenialNoteDay(TB.ProductThreadsCase, Im):
                 self.beat(3)
                 seen = self.owner_saw()[n0:]
                 self.assertTrue(any(x.startswith(f'【{LEAD}】') and f'第 {k + 1} 件事查不了。' in x for x in seen), seen)
-                self.assertTrue(any(want in x for x in seen), f'回执里要写“{want}”：' + json.dumps(seen, ensure_ascii=False))
-                self.assertFalse(any(gone in x for x in seen), seen)
+                ev = self.t.events(t['id'])[-1]
+                note = (ev.get('note') or '') + '\n' + (ev.get('text') or '')
+                self.assertIn(want, note, f'内部审计要写“{want}”：' + json.dumps(ev, ensure_ascii=False))
+                self.assertNotIn(gone, note)
+                self.assertFalse(any(want in x for x in seen), '服务注不混进给人私聊的正文：' + json.dumps(seen, ensure_ascii=False))
 
 
 # ================= 九、升级进度只报一次 =================
