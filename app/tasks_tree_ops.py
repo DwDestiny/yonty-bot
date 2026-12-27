@@ -497,10 +497,9 @@ def is_system_origin(t):
     if not isinstance(t, dict):
         return False
     ini = tk.clean_initiator(t.get("initiator"))
-    if ini:
-        base_sys = bool(t.get("schedule")) or (ini.get("type") in tk.SYSTEM_INITIATOR_TYPES)
-    else:
-        base_sys = bool(t.get("schedule")) or (not tk.is_chat_task(t) and (t.get("requester") or {}).get("id") in ("trigger", "schedule"))
+    if not ini and not tk.is_chat_task(t):
+        ini = tk.clean_initiator(tk._requester_initiator(t))
+    base_sys = bool(t.get("schedule")) or (ini.get("type") in tk.SYSTEM_INITIATOR_TYPES)
     if not base_sys:
         return False
     if t.get("id") and any(tk.is_human_instruction(x) for x in tk.inbox_items(t["id"])):
