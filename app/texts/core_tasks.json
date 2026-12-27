@@ -812,11 +812,11 @@
     "en": "silent finish ({ref})"
   },
   "receipt.done_member": {
-    "zh": "{who} 已完成 {ref}：{summary}",
-    "en": "{who} completed {ref}: {summary}"
+    "zh": "{who} · {ref} 完成：{summary}",
+    "en": "{who} · {ref} completed: {summary}"
   },
   "receipt.done_plain": {
-    "zh": "{ref} 已完成：{summary}",
+    "zh": "{ref} 完成：{summary}",
     "en": "{ref} completed: {summary}"
   },
   "receipt.failed_member": {

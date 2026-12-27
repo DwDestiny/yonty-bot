@@ -116,6 +116,8 @@ class AuditSummaryAndBriefReceiptTest(Base):
                     self.assertNotIn(bad, out)
         self.assertIn("任务回报 · 合并请求：", zh)
         self.assertIn("Task report · MR:", en)
+        self.assertIn("Max · proj#83 完成：", zh)
+        self.assertIn("Max · proj#83 completed:", en)
         self.assertEqual(self.b.audit_summary("结论：做完了 SILENT-1", kind="done"), "做完了 SILENT-1")
         self.assertEqual(self.b.audit_summary("结论：没定验证命令，服务没复核", kind="done"), "没定验证命令，服务没复核")
         self.assertEqual(self.b.audit_summary("## 完成报告\n已修复登录页按钮对齐", kind="done"), "已修复登录页按钮对齐")
