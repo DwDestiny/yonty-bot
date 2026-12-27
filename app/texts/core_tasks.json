@@ -832,12 +832,12 @@
     "en": "{ref} interrupted: {summary}"
   },
   "receipt.detail_line": {
-    "zh": "详情：/task {ref}",
-    "en": "Details: /task {ref}"
+    "zh": "任务回报 · 详情：/task {ref}",
+    "en": "Task report · Details: /task {ref}"
   },
   "receipt.detail_line_mr": {
-    "zh": "合并请求：{url} · 详情：/task {ref}",
-    "en": "MR: {url} · Details: /task {ref}"
+    "zh": "任务回报 · 合并请求：{url} · 详情：/task {ref}",
+    "en": "Task report · MR: {url} · Details: /task {ref}"
   },
   "receipt.resume_line": {
     "zh": "（未读指令待续跑，回复 {ref} 继续）",

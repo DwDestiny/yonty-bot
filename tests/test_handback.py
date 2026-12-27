@@ -660,7 +660,7 @@ class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
         hit = lambda text, *keys: bool(re.search(alt(*keys), text, re.I))
         self.assertNotIn('AUDIT_SHELL', mod.PROTOCOL_ALIASES)
         for ns in mod.PROTOCOL_ALIASES: self.assertNotIn('AUDIT_SHELL', mod.PROTOCOL_ALIASES[ns])
-        self.assertEqual(set(mod.AUDIT_SHELL), {'head', 'fail_empty', 'evidence', 'handover', 'section', 'note_internal'})
+        self.assertEqual(set(mod.AUDIT_SHELL), {'head', 'fail_empty', 'evidence', 'handover', 'section', 'note_internal', 'gate_shell'})
         for text in (tk.HB_HEAD['blocked'], tk.HB_HEAD['failed'],
                      'Conclusion: BLOCKED (task handback: stuck)', 'Conclusion: FAIL (task handback: cannot be done)',
                      'Outcome: BLOCKED (no activity)'):
