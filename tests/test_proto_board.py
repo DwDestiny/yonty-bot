@@ -1,12 +1,14 @@
 """YCP v1 看板、任务清单、PR 结构化落盘与对话自配置事件的行为测试。
 
 Input:  test_accept_flow.Inst 临时实例（纯 app 渠道、假命令）、app/proto_board.py、app/proto_handlers.py、app/proto.py、
-        app/tasks_finish.py、app/tasks_tree_ops.py
+        app/tasks_finish.py、app/tasks_tree_ops.py、scripts/scaffold.py、scripts/cli.py
 Output: unittest 结果
 Pos:    tests/ 下的行为测试。不连 IM、不调真模型；覆盖 bot.board.snapshot、bot.tasks.list、结构化 mr 写入、
-        空项目路由兜底、appliedOps/uiPrompt 与增强的 bot.task.progress、老任务懒解析与脱敏。
+        空项目路由兜底、appliedOps/uiPrompt 与增强的 bot.task.progress、老任务懒解析与脱敏、真实 scaffold
+        实例经 --standalone 子进程的端到端协议调用。
 """
-import json, os, socket, sys, threading, time, types, unittest
+import json, os, queue, socket, subprocess, sys, tempfile, threading, time, types, unittest
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -14,6 +16,20 @@ import test_accept_flow as A  # noqa: E402
 from app import proto as PP  # noqa: E402
 from app import proto_handlers as PH  # noqa: E402
 from app import proto_wire as PW  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _stop_proc(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try: proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill(); proc.wait(timeout=5)
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        try:
+            if stream is not None: stream.close()
+        except OSError: pass
 
 
 def app_only(cfg):
@@ -302,3 +318,81 @@ class TestProtoBoard(unittest.TestCase):
         self.assertEqual({'bootId', 'seq', 'generatedAt', 'range', 'summary', 'projects', 'columns', 'mergedDeliveries'}, set(board))
         sock.sendall((json.dumps({'jsonrpc': '2.0', 'id': 3, 'method': 'ycp/shutdown', 'params': {}}) + '\n').encode())
         self.assertEqual({'ok': True}, json.loads(rf.readline().decode('utf-8'))['result'])
+
+    def test_scaffolded_instance_runs_board_snapshot_over_standalone_proto(self):
+        """真实 scaffold 生成的实例顶层有 proto_board.py 软链；--standalone 子进程里看板与任务清单可用。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        home, inst, work = base / 'home', base / 'home' / 'bots' / 'demo', base / 'work'
+        inst.mkdir(parents=True); work.mkdir(); (inst / 'state').mkdir()
+        cfg = {'name': '测试助理', 'owner_name': '小王', 'language': 'zh', 'timezone': 'Asia/Shanghai',
+               'workdir': str(work), 'channels': {'feishu': {'enabled': False}, 'wecom': {'enabled': False},
+                                                   'app': {'enabled': True, 'owner_id': 'app_owner_test'}},
+               'tasks': {'enabled': False}, 'ambient': {'enabled': False}, 'private': {'paths': []}}
+        (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        env = {k: v for k, v in os.environ.items() if not k.startswith('FCB')}
+        env.update({'HOME': str(home), 'PATH': A.sys_path()})
+        r = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'scaffold.py'), str(inst), '--no-npm'],
+                           capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(0, r.returncode, (r.stdout + r.stderr)[-1000:])
+        link = inst / 'proto_board.py'
+        self.assertTrue(link.is_symlink(), 'scaffold 要在实例顶层建 proto_board.py 软链')
+        self.assertEqual('current/proto_board.py', os.readlink(link))
+        self.assertTrue(link.is_file(), 'proto_board.py 软链要指向有效文件')
+
+        err_path = base / 'standalone.stderr'
+        with open(err_path, 'wb') as errf:
+            proc = subprocess.Popen([sys.executable, str(ROOT / 'scripts' / 'cli.py'), 'proto', '--instance', str(inst), '--standalone'],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, env=env, cwd=str(inst))
+        self.addCleanup(_stop_proc, proc)
+        lines = queue.Queue()
+
+        def pump():
+            while True:
+                raw = proc.stdout.readline()
+                lines.put(raw or None)
+                if not raw: break
+        threading.Thread(target=pump, daemon=True).start()
+
+        def err_tail():
+            return err_path.read_text(encoding='utf-8', errors='replace')[-1000:]
+
+        def next_msg():
+            try: raw = lines.get(timeout=30)
+            except queue.Empty: self.fail('等待协议消息超时：' + err_tail())
+            self.assertIsNotNone(raw, '协议流提前关闭：' + err_tail())
+            msg = json.loads(raw.decode('utf-8'))
+            self.assertEqual('2.0', msg.get('jsonrpc'))
+            return msg
+
+        self.assertEqual('ycp/ready', next_msg().get('method'))
+        seq = 0
+
+        def rpc(method, params):
+            nonlocal seq
+            seq += 1
+            proc.stdin.write((json.dumps({'jsonrpc': '2.0', 'id': seq, 'method': method, 'params': params}) + '\n').encode('utf-8'))
+            proc.stdin.flush()
+            while True:
+                msg = next_msg()
+                if msg.get('id') == seq: return msg
+
+        init = rpc('initialize', {'protocolVersion': '1.0', 'clientInfo': {'name': 'board-e2e', 'version': '1'}})
+        self.assertNotIn('error', init, init)
+        self.assertIs(True, init['result']['capabilities'].get('board'))
+        snap_msg = rpc('bot.board.snapshot', {})
+        self.assertNotIn('board model is unavailable', json.dumps(snap_msg, ensure_ascii=False))
+        self.assertNotIn('error', snap_msg, snap_msg)
+        snap = snap_msg['result']
+        self.assertEqual({'bootId', 'seq', 'generatedAt', 'range', 'summary', 'projects', 'columns', 'mergedDeliveries'}, set(snap))
+        self.assertEqual({'queued', 'running', 'waiting_human', 'done_recent'}, set(snap['columns']))
+        tasks_msg = rpc('bot.tasks.list', {})
+        self.assertNotIn('board model is unavailable', json.dumps(tasks_msg, ensure_ascii=False))
+        self.assertNotIn('error', tasks_msg, tasks_msg)
+        self.assertEqual({'tasks': [], 'total': 0}, tasks_msg['result'])
+        down = rpc('ycp/shutdown', {})
+        self.assertEqual({'ok': True}, down['result'])
+        proc.stdin.close()
+        self.assertEqual(0, proc.wait(timeout=30), err_tail())
+        self.assertNotIn('Traceback', err_path.read_text(encoding='utf-8', errors='replace'))
