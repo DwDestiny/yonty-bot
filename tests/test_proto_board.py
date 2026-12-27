@@ -16,6 +16,7 @@ import test_accept_flow as A  # noqa: E402
 from app import proto as PP  # noqa: E402
 from app import proto_handlers as PH  # noqa: E402
 from app import proto_wire as PW  # noqa: E402
+from app.platforms.base import MergeRequest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -318,6 +319,41 @@ class TestProtoBoard(unittest.TestCase):
         self.assertEqual({'bootId', 'seq', 'generatedAt', 'range', 'summary', 'projects', 'columns', 'mergedDeliveries'}, set(board))
         sock.sendall((json.dumps({'jsonrpc': '2.0', 'id': 3, 'method': 'ycp/shutdown', 'params': {}}) + '\n').encode())
         self.assertEqual({'ok': True}, json.loads(rf.readline().decode('utf-8'))['result'])
+
+    def test_mr_github_empty_number_backfilled_and_non_mr_urls_ignored(self):
+        plain = self.e.task(title='只写了仓库和 issue', status='done')
+        self.t.event(plain['id'], 'done', '详见 https://github.com/acme/repo 和 https://github.com/acme/repo/issues/5')
+        snap = self.call('bot.board.snapshot', {})
+        item = next(x for x in snap['columns']['done_recent'] if x['taskId'] == plain['id'])
+        self.assertIsNone(item['mr'])
+        self.assertEqual(0, snap['summary']['openPrCount'])
+        with_pr = self.e.task(title='老任务带 PR', status='done')
+        self.t.event(with_pr['id'], 'done', '合并请求：https://github.com/acme/repo/pull/12')
+        snap = self.call('bot.board.snapshot', {})
+        item = next(x for x in snap['columns']['done_recent'] if x['taskId'] == with_pr['id'])
+        self.assertEqual((12, 'github'), (item['mr']['number'], item['mr']['platform']))
+        self.assertEqual(1, snap['summary']['openPrCount'])
+
+        task = self.e.task(title='GitHub 空号回填', status='running', base='origin/main')
+
+        def fake_git(repo, *a):
+            if a[:2] == ('remote', 'get-url'):
+                return types.SimpleNamespace(returncode=0, stdout='https://github.com/acme/repo.git\n', stderr='')
+            return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        def fake_create(repo, source, target, title, body, draft=True, run=None, cwd='', cfg=None, **kw):
+            url = 'https://github.com/acme/repo/pull/12'
+            return MergeRequest(platform='github', repo=self.t.platforms.ref('https://github.com/acme/repo.git'),
+                                source=source, target=target or 'main', title=title, body=body, draft=draft,
+                                number='', url=url, text=f'草稿合并请求：{url}')
+
+        codeup = self.t.platforms.get('codeup')
+        fake_platform = types.SimpleNamespace(name='github', caps=codeup.caps, create_mr=fake_create)
+        with mock.patch.object(self.t, 'git', side_effect=fake_git), mock.patch.object(self.t.platforms, 'of_repo', return_value=fake_platform):
+            self.t.create_mr(['--title', '标题', '--body', '正文', '--repo', str(self.e.repo), '--branch', task['branch']])
+        saved = self.t.load(task['id'])['mr']
+        self.assertEqual((12, 'github', 'https://github.com/acme/repo/pull/12'),
+                         (saved['number'], saved['platform'], saved['url']))
 
     def test_scaffolded_instance_runs_board_snapshot_over_standalone_proto(self):
         """真实 scaffold 生成的实例顶层有 proto_board.py 软链；--standalone 子进程里看板与任务清单可用。"""
