@@ -157,7 +157,10 @@ class SiteStaticTest(unittest.TestCase):
         text = read_text(ROOT / 'site/js/app.js')
         m = re.search(r'function videoRecovered\(\)\s*\{.*?\n  \}', text, re.S)
         self.assertIsNotNone(m, 'site/js/app.js 找不到 videoRecovered()')
-        self.assertIn('setFilmStatus("")', m.group(0), 'videoRecovered() 恢复时必须调用 setFilmStatus("") 清除损坏态文字')
+        call = re.search(r'setFilmStatus\((.*)\);', m.group(0))
+        self.assertIsNotNone(call, 'videoRecovered() 恢复时必须调用 setFilmStatus 清除损坏态文字')
+        # 减少动效开着时状态栏本来就是 ui.still（暂停提示）：恢复后放回去，不能一并抹掉；没开才清空
+        self.assertEqual(call.group(1), 'reducedMotion ? ui.still : ""', 'videoRecovered() 要按减少动效开关还原状态栏')
 
     def test_english_pages_zero_cjk(self):
         for rel in ENGLISH_PAGES:

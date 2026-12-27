@@ -337,7 +337,7 @@
   // 媒体后来真加载成功就绝不锁死在损坏态：清标记、放回两个按钮
   function videoRecovered() {
     if (!videoBroken) return;
-    videoBroken = false; setFilmStatus("");
+    videoBroken = false; setFilmStatus(reducedMotion ? ui.still : "");
     if (playBtn) playBtn.disabled = false;
     if (capBtn) capBtn.disabled = false;
   }
