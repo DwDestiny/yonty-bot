@@ -263,8 +263,15 @@ def direct(tk, t, kind, text, note="", idem="", svc=False, via=""):
     return T('已交给主人，下一拍原样发出。')
 
 
-def upper_gate(tk, sender, tg, kind, text, label, idem):
-    """成员任务的话往上交：上级是主人就原样直达，是成员就写进它的收件箱（它闲着就在它的线上起一轮）。返回回执，不是成员任务返回 None。"""
+def _reply_sent(tk, t):
+    """成员任务的 reply 确认送达后才记：同一轮收尾不再补发原始 done；turn 和 handover.at 都对得上才算。"""
+    if isinstance(t, dict) and t.get("id"):
+        tk.update(t["id"], _touch=False, reply_sent={"turn": int(t.get("turn") or 0), "at": time.time()})
+
+
+def upper_gate(tk, sender, tg, kind, text, label, idem, reply_op=False):
+    """成员任务的话往上交：上级是主人就原样直达，是成员就写进它的收件箱（它闲着就在它的线上起一轮）。返回回执，不是成员任务返回 None。
+    reply_op：tasks.py reply 交来的（不是普通 send）：只有确认送达（direct 落盘、或成员收件箱真的收下）才记 reply_sent。"""
     t, m = member_task(tk, sender)
     if not t or tg["to"] not in ("主人", "派活人", "主控", "上级", MEMBER): return None
     M = tk.members
@@ -272,16 +279,19 @@ def upper_gate(tk, sender, tg, kind, text, label, idem):
     if dest == M.OWNER_PARENT:
         r = direct(tk, t, kind, text, idem=idem, via=DIRECT_SEND_VIA)
         if r is None: return None
+        if reply_op: _reply_sent(tk, t)
         if (m.get("perms") or {}).get("to") == "主人" and (lead := M.lead_of(tk._me(), m.get("project") or "", m.get("repo") or "")) and lead["name"] != m["name"]:
             M.deliver(tk._me(), lead["name"], T('{0} 直接发给主人了：{1}', M.display(m), text[:80]), {"sender_name": M.display(m), "owner": False, "initiator": tk.inherited_initiator(t)}, kind="留言", who=M.display(m), idem=f"cc-{idem}" if idem else "")
         return r
-    return to_member(tk, f"{M.display(m)}（{kind}）", dest, kind, text, idem, who_name=M.display(m), initiator=tk.inherited_initiator(t))
+    return to_member(tk, f"{M.display(m)}（{kind}）", dest, kind, text, idem, who_name=M.display(m), initiator=tk.inherited_initiator(t), reply_op=reply_op, reply_t=t)
 
 
-def to_member(tk, label, dest, kind, text, idem, who_name="", initiator=None):
-    """写进成员 dest（键）的收件箱（kind=留言，署发送方，不带主人身份；它闲着就在它的线上起一轮）。返回回执。"""
+def to_member(tk, label, dest, kind, text, idem, who_name="", initiator=None, reply_op=False, reply_t=None):
+    """写进成员 dest（键）的收件箱（kind=留言，署发送方，不带主人身份；它闲着就在它的线上起一轮）。返回回执。
+    reply_op：tasks.py reply 交来的；只在确认送进在岗上级的收件箱（或同一请求已送过）后记 reply_sent，没送到绝不记。"""
     st, t2, msg = tk.members.deliver(tk._me(), dest, text, {"sender_name": who_name or label, "owner": False, **({"initiator": initiator} if tk.clean_initiator(initiator) else {})}, kind="留言", who=label, wake=True, idem=idem)
     if st not in ("inbox", "resumed", "fired", "dup"): return T('{0} 没送到（{1}）。别当成交过了：换个办法，或用 send --to 主人 --kind 问题 请主人定。', tk.members.name_of(tk._me(), dest), msg)   # 成员退场、项目没有主负责人
+    if reply_op: _reply_sent(tk, reply_t)
     if CC and st != "dup":
         try: CC(who_name or label, f"→{tk.members.name_of(tk._me(), dest)}", text)   # 主控抄送：真送到了才记（规格 12.8）
         except Exception: pass
@@ -294,6 +304,8 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     投给任务的一律按留言进收件箱（规格 12.4），不动预算、不放开验收、不改任务状态、不叫醒；叫得醒任务的只有主人的话和上级成员的指令（tasks.py instruct，走成员的检查）。
     hop：发送方这一轮是被第几跳叫起来的（不传就看 sender["hop"]），这条投递记成它加一。"""
     c = conf(tk.CFG)
+    reply_op = bool((extra or {}).get("reply_op"))   # 内部标记：tasks.py reply 才带；不进记录、不进 MAC_FIELDS，也不改 ops.check 协议
+    extra = {k: v for k, v in (extra or {}).items() if k != "reply_op"}
     hop = (sender.get("hop") or 0) if hop is None else hop
     ck = _canon_cat(kind)
     if ck: kind = ck
@@ -308,10 +320,10 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     text = (text or "").strip()
     if not text: raise ValueError(T('正文是空的'))
     if late:   # 任务书写下时指的不是它：交上级，回执里说清（写 =键 的明确指人，不走到这里）
-        r = upper_gate(tk, sender, {"to": UPPER}, kind, text, sender.get("label"), (extra or {}).get("idem") or "")
+        r = upper_gate(tk, sender, {"to": UPPER}, kind, text, sender.get("label"), (extra or {}).get("idem") or "", reply_op=reply_op)
         return f"{late}\n{r}" if r is not None else late
     if not (tg["to"] == "聊天" and kind == "进展"):   # 5.0：成员任务往上交（主人、派活人、主控、上级）：原样，不走下面的改投、截断、去重、排队
-        if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return r
+        if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "", reply_op=reply_op)) is not None: return r
     if tg["to"] == MEMBER and sender["type"] == "ctrl": raise ValueError(T('主控不直接给成员写话：用 handoff --to 成员名，主人这条消息的原话送过去，要补背景写在标准输入里（不超过 300 字）'))
     if tg["to"] == MEMBER and not member_task(tk, sender)[0]: raise ValueError(T('目标 成员 名字 只有成员的任务能写；别的往上交写 主控、主人'))
     notes = []
@@ -326,7 +338,7 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     if tg["to"] == "聊天" and kind != "进展":
         if member_task(tk, sender)[0]:   # 成员的任务：往上交，不叫醒主控
             reroute("上级", T('聊天只收进展，{0}交给上级', disp_cat(kind)))
-            if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "")) is not None: return "".join(n + T('；') for n in notes) + r
+            if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "", reply_op=reply_op)) is not None: return "".join(n + T('；') for n in notes) + r
         else: reroute("主控", T('聊天只收进展，{0}交给主控', disp_cat(kind)))
     nh, now = hop + 1, time.time()   # 服务给每次投递的跳数自动加一：人发的消息触发的那一轮是 0
     lim_h = c["max_hops"]
@@ -354,7 +366,8 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
     if tg["to"] == MEMBER:   # 5.0：写进成员的收件箱（它闲着就在它的线上起一轮），当场办完，不排队
         src_t, _src_m = member_task(tk, sender)
         return "".join(n + T('；') for n in notes) + to_member(tk, sender.get("label") or sender["ref"], tg["name"], kind, text, (extra or {}).get("idem") or "",
-                                                              initiator=tk.inherited_initiator(src_t) if src_t else None)
+                                                              initiator=tk.inherited_initiator(src_t) if src_t else None, reply_op=reply_op,
+                                                              reply_t=tk.load(sender["task"]) if reply_op and sender.get("task") else None)
     full = text
     lim = c["owner_max_chars"] if tg["to"] in ("主人", "聊天") else c["other_max_chars"]
     if (extra or {}).get("im") or (extra or {}).get("voice"): lim = len(text)   # 人的答复不截，全文送到

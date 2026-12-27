@@ -771,17 +771,29 @@ def grant_decide(gid, yes, late=False, why=""):
 
 
 def send_now(me, req):
-    """tasks.py send 当场送（任务、主控那一轮）：按来访进程认身份，不带主人身份；投给任务的按留言进收件箱。"""
+    """tasks.py send 当场送（任务、主控那一轮）：按来访进程认身份，不带主人身份；投给任务的按留言进收件箱。
+    reply_op：内部标记，tasks.py reply 走这条时传 True；不进 ops.check 的请求字段，只在确认送达后由 delivery 记 reply_sent。"""
     if not me: return {"err": T('认不出调用方：命令行只在任务或聊天会话里用，环境变量不算数。')}
-    e = tasks.ops.check("send", {k: v for k, v in req.items() if k != "op"})
+    reply_op = bool(req.get("reply_op"))
+    r0 = {k: v for k, v in req.items() if k not in ("op", "reply_op")}
+    e = tasks.ops.check("send", r0)
     if e: return {"err": e}
     if me.get("type") in ("task", "schedule"):
-        try: return {"ok": tasks.task_op(tasks.load(int(me["task"])), "send", {k: v for k, v in req.items() if k != "op"})}
+        try:
+            if reply_op:
+                t = tasks.load(int(me["task"]))
+                if not t or t.get("status") != "running": raise ValueError(T('任务不在跑：交回、提问、进展、交接、投递只在任务自己的这一轮里用'))
+                text = str(r0.get("text") or "").strip()
+                if not text: raise ValueError(T('要说的话是空的：从标准输入交，或写 --text'))
+                to = tasks._to_ok(t, r0.get("to", ""))
+                return {"ok": tasks.dl.submit(tasks._me(), dict(tasks.dl.task_sender(tasks._me(), t), owner=False), to or r0.get("to", ""), r0.get("kind", ""), text, None, None,
+                                               {"via": "cli", "reply_op": True, **({"idem": "ob-" + r0["rid"]} if r0.get("rid") else {})})}
+            return {"ok": tasks.task_op(tasks.load(int(me["task"])), "send", r0)}
         except ValueError as x: return {"err": str(x)}
-    if not str(req.get("text") or "").strip(): return {"err": T('要说的话是空的：从标准输入交，或写 --text')}
-    rp = req.get("reply")
-    try: return {"ok": tasks.dl.submit(tasks._me(), me, str(req.get("to") or ""), str(req.get("kind") or ""), str(req.get("text") or ""), None,
-                                       None if rp is None else rp in (True, "是"), {"via": "cli"})}
+    if not str(r0.get("text") or "").strip(): return {"err": T('要说的话是空的：从标准输入交，或写 --text')}
+    rp = r0.get("reply")
+    try: return {"ok": tasks.dl.submit(tasks._me(), me, str(r0.get("to") or ""), str(r0.get("kind") or ""), str(r0.get("text") or ""), None,
+                                       None if rp is None else rp in (True, "是"), {"via": "cli", **({"reply_op": True} if reply_op else {})})}
     except ValueError as x: return {"err": str(x)}
 
 
@@ -1101,11 +1113,7 @@ def ident_serve(conn, probe=None):
                 text = str(req.get("text") or "").strip()
                 if not text: out = {"err": T('要说的话是空的：从标准输入交，或写 --text')}
                 else:
-                    out = br.send_now(me, {"to": "上级", "kind": "完成", "text": text})
-                    if "ok" in out and tasks.dl.KEY:
-                        tid = int(me["task"])
-                        t = tasks.load(tid)
-                        tasks.update(tid, _touch=False, reply_sent={"turn": int((t or {}).get("turn") or 0), "at": time.time()})
+                    out = br.send_now(me, {"to": "上级", "kind": "完成", "text": text, "reply_op": True})
             else:
                 ok, msg = br.box_reply(pid, str(req.get("text") or ""), probe)
                 out = {"ok": msg} if ok else {"err": msg}

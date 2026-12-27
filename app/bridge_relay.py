@@ -588,13 +588,13 @@ def member_say(t, e, idx):
         r = tasks.dl.direct(tk, t, kind, body if own else T('服务提醒：{0} 的任务 {1}', M.display(m), body), note, idem, svc=not own)
         if r is None: return False
         return True   # 抄送账在 direct_out 真发出去之后才记（规格 12.8）
+    if (M.get(tk, dest) or {}).get("status") != "active": return False   # 上级不在岗先回退主控，绝不按 reply_sent 静默跳过
     if e["kind"] == "done":
         rs = t.get("reply_sent") if isinstance(t.get("reply_sent"), dict) else None
         if rs and int(rs.get("turn", -1)) == int(t.get("turn") or 0) and float(rs.get("at") or 0) >= float((t.get("handover") or {}).get("at") or 0):
             tasks.decide(tasks.plabel("decision", "explicit_direct_skip"), task=ref, member=name, why=e["kind"])
             br.cc_note(M.display(m), "→" + tasks.plabel("decision", "explicit_direct_skip"), tasks.tr("receipt.cc_silent", ref=ref))
             return True
-    if (M.get(tk, dest) or {}).get("status") != "active": return False
     st, t2, msg = M.deliver(tk, dest, body + (T('\n（服务注：{0}）', note) if note else ""), {"sender_name": M.display(m), "owner": False, "initiator": tasks.inherited_initiator(t)}, kind="留言", who=(M.display(m) + T('（') + f"{sref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('）') if own else T('服务（{0} 的 {1}）', M.display(m), ref)), wake=True, idem=idem,
                             src={"ref": sref, **({"about": {"task": subject["id"], "kind": "done"}} if e["kind"] == "done" else {})})
     if st not in ("inbox", "resumed", "fired", "dup"): return False   # 成员退场、项目没有主负责人（nolead）都是没送到：交主控，不推进 posted（规格 12.3）

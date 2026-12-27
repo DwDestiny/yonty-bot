@@ -788,8 +788,7 @@ def _outbox_do(t, r):
         to = tk._to_ok(t, "上级")
         note = tk._to_note(t) if to else ""
         receipt = dl.submit(tk._me(), me, to if to is not None else "上级", "完成", text, None, None,
-                            {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
-        tk.update(t["id"], _touch=False, reply_sent={"turn": int(t.get("turn") or 0), "at": time.time()})
+                            {"via": "cli", "reply_op": True, **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
         return receipt + (f"\n{note}" if note else "")
     if op == "agents":
         req = {k: v for k, v in body.items() if k != "op"}

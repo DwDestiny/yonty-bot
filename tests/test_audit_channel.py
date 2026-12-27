@@ -641,6 +641,43 @@ class HumanEventChannelDecouplingTest(Base):
         self.assertFalse([x for x in self.dms() if "SLOW-DONE-1" in x], self.dms())
         self.assertTrue([x for x in self.e.decisions() if x.get("kind") == self.t.plabel("decision", "explicit_direct_skip") and x.get("task") == self.t.ref(t)])
 
+    def test_member_say_upper_retired_falls_back_before_reply_sent_dedup(self):
+        """上级已退场：本轮 reply_sent 即使已写，member_say 也先判上级不在岗返回 False 回退主控，原始汇报不丢。"""
+        self.member("Bob", parent="Max")
+        mt = self.e.task(member="Max", thing="成员-Max", title="负责人对话", status="running")
+        bt = self.delivery(who="Bob", title="上级退场")
+        self.t.update(bt["id"], turn=2, reply_sent={"turn": 2, "at": time.time()}); bt = self.t.load(bt["id"])
+        TB.edit_member(self.t, "Max", status="retired")
+        orig = self.t.members.dest_of
+        self.t.members.dest_of = lambda tk, m: "Max"
+        self.addCleanup(setattr, self.t.members, "dest_of", orig)
+        ev = {"kind": "done", "text": "原始施工日志 RETIRED-1", "body": "原始施工日志 RETIRED-1", "note": ""}
+        self.assertFalse(self.b.member_say(bt, ev, 0), "上级不在岗：不按 reply_sent 静默跳过")
+        n0 = len(self.e.streams)
+        self.finish_event(bt, "done", "原始施工日志 RETIRED-1")
+        self.assertGreater(len(self.e.streams), n0, "回退主控，汇报不丢")
+        self.assertTrue(any("RETIRED-1" in s["prompt"] for s in self.e.streams[n0:]), self.e.streams[n0:])
+        self.assertFalse([x for x in self.t.inbox_items(mt["id"]) if "RETIRED-1" in x["text"]])
+
+    def test_member_say_upper_retired_after_reply_falls_back_to_controller(self):
+        """reply 时上级在岗并已写 reply_sent，收尾前上级退场：member_say 先判不在岗返回 False，回退主控不丢汇报。"""
+        self.member("Bob", parent="Max")
+        mt = self.e.task(member="Max", thing="成员-Max", title="负责人对话", status="running")
+        bt = self.delivery(who="Bob", title="回复后上级退场")
+        self.t.update(bt["id"], turn=2); bt = self.t.load(bt["id"])
+        res = self.cmd(bt, "reply", "--text", "下级结论 AFTER-REPLY-1 `[收到 i1]`")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self.t.load(bt["id"])["reply_sent"]["turn"], 2)
+        self.assertTrue([x for x in self.t.inbox_items(mt["id"]) if "AFTER-REPLY-1" in x["text"]])
+        TB.edit_member(self.t, "Max", status="retired")
+        orig = self.t.members.dest_of
+        self.t.members.dest_of = lambda tk, m: "Max"
+        self.addCleanup(setattr, self.t.members, "dest_of", orig)
+        n0 = len(self.e.streams)
+        self.finish_event(bt, "done", "原始施工日志 AFTER-DONE-1")
+        self.assertGreater(len(self.e.streams), n0, "上级收尾前退场：回退主控，汇报不丢")
+        self.assertTrue(any("AFTER-DONE-1" in s["prompt"] for s in self.e.streams[n0:]), self.e.streams[n0:])
+
     def test_direct_member_reply_via_cli_strips_mark_and_suppresses_done(self):
         """直属成员经 tasks.py reply 落 direct（via=direct_send、svc=False、署成员名、剥反引号标记），收尾 done 命中 explicit_direct_skip 零双发。"""
         t = self.delivery(who="Max", title="直属显式回复")
