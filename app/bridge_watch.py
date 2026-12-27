@@ -984,7 +984,16 @@ def _task_tick():
                     t = tasks.update(n, posted=t.get("posted", 0) + 1); continue
                 if e["kind"] == "progress" and t.get("v2") and tasks.dl.progress_gate(tasks._me(), t, e["text"]) != "send":
                     t = tasks.update(n, posted=t.get("posted", 0) + 1); continue   # 没到间隔留着到点再发，到了条数上限只进记录（7.5）
-                try: ok = br.task_say(t, br.task_event_text(t, e), f"t{n}e{t.get('posted', 0)}")
+                if e["kind"] in ("done", "failed", "lost"):
+                    action, brief_text, reason = br.human_event_action(t, e, with_at=True)
+                    if action == "silent":
+                        tasks.decide(tasks.plabel("decision", reason), task=tasks.ref(t), why=e["kind"])
+                        t = tasks.update(n, posted=t.get("posted", 0) + 1, last_post=now, post_fail=0)
+                        continue
+                    ev_text = brief_text if action == "brief" else br.task_event_text(t, e)
+                else:
+                    ev_text = br.task_event_text(t, e)
+                try: ok = br.task_say(t, ev_text, f"t{n}e{t.get('posted', 0)}")
                 except Exception: br.log.exception("task #%s post failed", n); ok = False
                 fails = 0 if ok else t.get("post_fail", 0) + 1
                 if not ok and fails < 20:   # 没发出去：下一轮重试（幂等键不变，飞书不会重复）

@@ -17,7 +17,7 @@ import json, re, shlex, time
 br: object   # bridge.py 加载本模块前放进来
 tasks, team = br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "cancel_notes", "ctl_redo", "ctl_reassign", "ctl_deps", "origin_key", "origin_chat", "relay_prompt", "note_briefed", "relay_ev", "relay_speaker", "cc_note", "cc_rows", "cc_text", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
+__all__ = ["split_taskcmds", "apply_taskcmds", "ctl_drop", "ctl_human", "ctl_said", "apply_ctl", "judge_unmet", "hold_task", "settled", "ctl_hold", "ctl_resume", "hold_watch", "ctl_dispose", "ctl_retier", "ctl_verify", "cancel_no", "cancel_task", "ctl_cancel", "cancel_notes", "ctl_redo", "ctl_reassign", "ctl_deps", "origin_key", "origin_chat", "relay_prompt", "note_briefed", "relay_ev", "relay_speaker", "cc_note", "cc_rows", "cc_text", "audit_summary", "brief_receipt", "human_event_action", "member_say", "task_relay", "relay_text", "relay_post", "relay_followups", "task_loop"]
 
 
 def split_taskcmds(text):
@@ -402,6 +402,147 @@ def cc_text():
 
 MEMBER_KINDS = ("done", "failed", "question", "overdue", "overdue2", "nudge", "blocked")
 
+_MR_URL_RE = re.compile(r"https?://[^\s<>()\[\]'\"）】，。；！？]+/(?:pulls?|merge_requests|change_requests|changeRequests|changes?)/\d+")
+_MR_URL_TAIL = ".,;:!?）】，。；！？"
+
+
+def _clean_audit_line(line):
+    """审计行去掉首尾空白和行首 markdown 列表/标题符（- 、* 、# ）。"""
+    s = (line or "").strip()
+    return re.sub(r"^[ \t]*(?:[-*#]+[ \t]+)+", "", s).strip()
+
+
+def _cut_summary(s, max_chars):
+    """摘要压平连续空白；超过 max_chars 截断并加 ...。"""
+    s = re.sub(r"\s+", " ", s or "").strip()
+    if max_chars and len(s) > max_chars:
+        keep = max(0, max_chars - 3)
+        s = s[:keep].rstrip() + "..."
+    return s
+
+
+def _empty_fail_shell(rest, fail_words):
+    """rest 是不是不含额外原因的空失败壳：去掉 BLOCKED/FAIL 和成对中英文括号后完全等于 fail_empty 任一词。"""
+    s = re.sub(r"^(?:blocked|failed|fail)\b[\s:：\-–—]*", "", (rest or "").strip(), flags=re.I).strip()
+    m = re.fullmatch(r"[（(]\s*(.*?)\s*[）)]", s, re.S)
+    if m: s = m.group(1).strip()
+    return s.lower() in fail_words
+
+
+def audit_summary(text, kind="done", max_chars=160):
+    """把多屏审计原文压成一行摘要：跳过证据行、跨智能体交接行和纯章节标题；门禁壳/空失败壳后面有实质行时跳过它。"""
+    clean = MARK_RE.sub("", text or "")
+    lines = [_clean_audit_line(x) for x in clean.splitlines()]
+    lines = [x for x in lines if x]
+    ev_alt = tasks.i18n.audit_shell_alt("evidence")
+    ho_alt = tasks.i18n.audit_shell_alt("handover")
+    sec_alt = tasks.i18n.audit_shell_alt("section")
+    head_alt = tasks.i18n.audit_shell_alt("head")
+    gate_alt = tasks.i18n.audit_shell_alt("gate_shell")
+    cands = []
+    for x in lines:
+        if re.match(r"(?:" + ev_alt + r")", x, re.I): continue
+        if re.search(ho_alt, x, re.I): continue
+        core = re.sub(r"[:：]\s*$", "", x).strip()
+        if re.fullmatch(r"(?:" + sec_alt + r")", core, re.I): continue
+        cands.append(x)
+    fail_words = {w.lower() for w in tasks.i18n.audit_shell("fail_empty")}
+    for i, x in enumerate(cands):
+        m = re.match(r"(?:" + head_alt + r")\s*", x, re.I)
+        if not m:
+            return _cut_summary(x, max_chars)
+        rest = x[m.end():].strip()
+        later = bool(cands[i + 1:])
+        if rest and kind == "done" and re.match(r"(?:" + gate_alt + r")", rest, re.I) and later:
+            continue
+        if rest and kind in ("failed", "lost") and _empty_fail_shell(rest, fail_words) and later:
+            continue
+        if rest:
+            return _cut_summary(rest, max_chars)
+    return tasks.tr("receipt.no_detail")
+
+
+def _extract_mr_url(text):
+    """提取首个合并请求链接（GitHub/GitLab/Codeup），剥掉尾随中英文标点；找不到返回空串。"""
+    m = _MR_URL_RE.search(text or "")
+    return m.group(0).rstrip(_MR_URL_TAIL) if m else ""
+
+
+def _actionable_note(note_text):
+    """只保留需要人动手处理的服务注，剔除内部交接失败/隐私权限拦截噪声段；无剩余返回空串。"""
+    s = (note_text or "").strip()
+    if not s: return ""
+    noise = tasks.i18n.audit_shell_alt("note_internal")
+    keep = []
+    for part in re.split(r"\n\s*\n", s):
+        part = part.strip()
+        if not part: continue
+        if noise and re.search(noise, part, re.I): continue
+        keep.append(part)
+    return "\n".join(keep).strip()
+
+
+def _handover_prefix(t):
+    """任务经过跨智能体交接时给摘要带一句紧凑的“旧 → 新”，保证人看到的交接顺序从谁到谁在前。"""
+    h = t.get("handover") if isinstance(t.get("handover"), dict) else {}
+    tried = list(t.get("tried_agents") or [])
+    if h and h.get("from"): old, new = h.get("from"), h.get("to") or t.get("agent") or ""
+    elif len(tried) >= 2: old, new = tried[-2], t.get("agent") or tried[-1]
+    else: return ""
+    label = lambda n: getattr(tasks.agents.AGENTS.get(n), "label", n) or str(n)
+    old_l, new_l = label(old), label(new)
+    return f"{old_l} → {new_l} · " if old_l and new_l else ""
+
+
+def brief_receipt(t, e, member_display="", with_at=False):
+    """1–2 行（失败带未读指令时 3 行）精简服务回执：摘要 + 合并请求/详情链接，绝不倒出多屏原始审计文本。"""
+    kind = e.get("kind") or "done"
+    ref = tasks.ref(t)
+    raw = e.get("body") if "body" in e else (e.get("text") or "")
+    summary = br.audit_summary(raw, kind=kind)
+    prefix = _handover_prefix(t)
+    if prefix and prefix.split(" · ")[0].lower() not in summary.lower():
+        summary = prefix + summary
+    mr_url = _extract_mr_url(raw or (e.get("text") or ""))
+    r, o = t["requester"], tasks.origin_place(t.get("origin"), t)
+    if kind == "lost":
+        line1 = tasks.tr("receipt.lost_plain", who=member_display, ref=ref, summary=summary)
+    elif kind == "failed":
+        line1 = tasks.tr("receipt.failed_member" if member_display else "receipt.failed_plain", who=member_display, ref=ref, summary=summary)
+    else:
+        line1 = tasks.tr("receipt.done_member" if member_display else "receipt.done_plain", who=member_display, ref=ref, summary=summary)
+    if with_at and o.get("chat_type") != "p2p":
+        line1 = br.mention(o["channel"], r["id"], r["name"]) + " " + line1
+    lines = [line1]
+    if mr_url: lines.append(tasks.tr("receipt.detail_line_mr", url=mr_url, ref=ref))
+    else: lines.append(tasks.tr("receipt.detail_line", ref=ref))
+    if kind == "failed" and tasks.inbox_unread_note(t):
+        lines.append(tasks.tr("receipt.resume_line_group" if o.get("chat_type") != "p2p" else "receipt.resume_line", ref=ref))
+    return "\n".join(lines)
+
+
+def human_event_action(t, e, member_display="", with_at=False, recs=None):
+    """外发层唯一裁决器：返回 (silent|verbatim|brief, 文本, 静默原因)。系统完成静默、显式直达完成跳过、真人对话轮原样、其余精简回执。"""
+    sys_task = tasks.is_system_task(t)
+    chat = tasks.is_chat_task(t)
+    kind = e.get("kind")
+    if sys_task and kind == "done":
+        return ("silent", "", "system_task_silent")
+    if kind == "done" and tasks.dl.has_explicit_direct(tasks._me(), t, kinds=("完成",), recs=recs):
+        return ("silent", "", "explicit_direct_skip")
+    if chat and not sys_task:
+        return ("verbatim", "", "")
+    return ("brief", br.brief_receipt(t, e, member_display=member_display, with_at=with_at), "")
+
+
+def _human_event_text(t, e, ref):
+    """主控兜底路径用：按 human_event_action 决定静默、精简回执还是原样事件文本。"""
+    action, brief_text, reason = br.human_event_action(t, e, with_at=True)
+    if action == "silent":
+        tasks.decide(tasks.plabel("decision", reason), task=ref, why=e["kind"])
+        return ""
+    return brief_text if action == "brief" else br.task_event_text(t, e)
+
 
 def member_say(t, e, idx):
     """任务回报（完成、失败、提问、催办）交给成员的上级，不起主控的模型：上级是主人就登记一条原样直达的记录（正文是成员交回的话，服务的话另放小字），
@@ -422,6 +563,23 @@ def member_say(t, e, idx):
     kind = {"done": "完成"}.get(e["kind"], "问题")
     dest = M.dest_of(tk, m)
     if dest == M.OWNER_PARENT:
+        if e["kind"] in ("done", "failed"):
+            recs = tasks.dl.load(tk)
+            shown = M.display(m) + (f" · {M.title_text(m)}" if M.title_text(m) else "")
+            action, brief_text, reason = br.human_event_action(t, e, member_display=shown, with_at=False, recs=recs)
+            if action == "silent":
+                tasks.decide(tasks.plabel("decision", reason), task=ref, member=name, why=e["kind"])
+                br.cc_note(M.display(m), "→" + tasks.plabel("decision", reason), tasks.tr("receipt.cc_silent", ref=ref))
+                return True
+            if action == "brief":
+                r = tasks.dl.direct(tk, t, kind, brief_text, _actionable_note(e.get("note")), idem, svc=True)
+                if r is None: return False
+                return True
+            if own and any(x.get("direct") and x["from"].get("tid") == t["id"] and x["kind"] == kind and x["text"] == body for x in recs):
+                return True   # 成员已经用 send 把同一段话交过了：收尾不再补一条一样的（不重复）
+            r = tasks.dl.direct(tk, t, kind, body if own else T('服务提醒：{0} 的任务 {1}', M.display(m), body), note, idem, svc=not own)
+            if r is None: return False
+            return True   # 抄送账在 direct_out 真发出去之后才记（规格 12.8）
         if own and any(x.get("direct") and x["from"].get("tid") == t["id"] and x["kind"] == kind and x["text"] == body for x in tasks.dl.load(tk)):
             return True   # 成员已经用 send 把同一段话交过了：收尾不再补一条一样的（不重复）
         r = tasks.dl.direct(tk, t, kind, body if own else T('服务提醒：{0} 的任务 {1}', M.display(m), body), note, idem, svc=not own)
@@ -460,10 +618,11 @@ def task_relay(ev):
         br.log.info("task #%s relay %s -> %s", n, e["kind"], "raw" if result is None else "orchestrated")
         if result is not None: br.note_briefed(key, n)
         if result is None:
-            text = br.task_event_text(t, e)   # 主控没跑成：原话照发，保证至少送到一次
+            text = _human_event_text(t, e, ref) if e["kind"] in ("done", "failed", "lost") else br.task_event_text(t, e)   # 主控没跑成：兜底至少送到一次
         else:
             text = br.relay_text(t, e, result, rev, f"t{n}e{idx}x0")
-            if not text and e["kind"] not in ("question", "blocked", "nudge") + br.OVERDUE: text = br.task_event_text(t, e)
+            if not text and e["kind"] not in ("question", "blocked", "nudge") + br.OVERDUE:
+                text = _human_event_text(t, e, ref) if e["kind"] in ("done", "failed", "lost") else br.task_event_text(t, e)
         br.relay_post(t, idx, text)
     finally:
         br.relaying.discard((n, idx))
