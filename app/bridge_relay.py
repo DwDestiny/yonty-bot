@@ -520,16 +520,19 @@ def brief_receipt(t, e, member_display="", with_at=False):
 
 
 def human_event_action(t, e, member_display="", with_at=False, recs=None):
-    """外发层唯一裁决器：返回 (silent|verbatim|brief, 文本, 静默原因)。仅系统发起的任务完成静默、显式直达完成跳过、真人对话轮原样、其余精简回执。"""
-    sys_origin = tasks.is_system_origin(t)
+    """外发层唯一裁决器：返回 (silent|verbatim|brief, 文本, 静默原因)。仅 webhook 发起的自动化任务完成默认静默；定时任务交付轮发精简回执（下级定时汇报唤醒的负责人对话轮原样）；显式直达完成跳过；真人对话轮原样；其余精简回执。"""
+    ini = tasks.clean_initiator(t.get("initiator"))
+    if not ini and not tasks.is_chat_task(t):
+        ini = tasks.clean_initiator(tasks._requester_initiator(t))
+    is_wh_origin = (not t.get("schedule")) and tasks.is_system_origin(t) and ini.get("type") == "webhook"
     ext_wh = tasks.is_ext_webhook_turn(t, include_fetched=True)
     chat = tasks.is_chat_task(t)
     kind = e.get("kind")
-    if sys_origin and kind == "done":
+    if is_wh_origin and kind == "done":
         return ("silent", "", "system_task_silent")
     if kind == "done" and tasks.dl.has_explicit_direct(tasks._me(), t, kinds=("完成",), recs=recs):
         return ("silent", "", "explicit_direct_skip")
-    if chat and not sys_origin and not ext_wh:
+    if chat and not is_wh_origin and not ext_wh:
         return ("verbatim", "", "")
     return ("brief", br.brief_receipt(t, e, member_display=member_display, with_at=with_at), "")
 

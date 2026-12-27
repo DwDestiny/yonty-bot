@@ -201,31 +201,52 @@ class AuditSummaryAndBriefReceiptTest(Base):
 
 class HumanEventChannelDecouplingTest(Base):
     def test_system_webhook_and_schedule_done_are_silent_but_explicit_send_and_failed_deliver(self):
-        """系统 webhook/定时完成静默（记决策与抄送、/task 可查全文）；显式 send 照送不重复；失败/中断发精简回执；下级→上级收件箱仍完整送达。"""
+        """webhook 发起任务 done 静默（记决策与抄送、/task 可查全文）；定时交付 done 发 1–2 行精简回执；人类任务 webhook 唤醒轮 done 发精简回执；webhook/定时 failed 发精简失败回执；显式 send 照送不重复；失败/中断发精简回执；下级→上级收件箱仍完整送达。"""
         silent_kind = self.t.plabel("decision", "system_task_silent")
         t = self.delivery(title="定时完成", schedule="proj#S1")
         self.t.update(t["id"], requester={"channel": "feishu", "id": "schedule", "name": "定时任务", "owner": False})
         t = self.t.load(t["id"]); ref = self.t.ref(t)
         self.e.sent.clear()
-        self.finish_event(t, "done", "结论：做完了 SCHED-DONE-1\n\n多屏细节不该发出去")
-        self.assertFalse(self.sent_texts("SCHED-DONE-1"), self.e.sent)
-        self.assertEqual([x for x in self.dms() if "SCHED-DONE-1" in x], [])
-        rows = [d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == ref]
-        self.assertTrue(rows, self.e.decisions())
-        self.assertEqual((rows[-1].get("why"), rows[-1].get("member")), ("done", "Max"))
-        cc = [r for r in self.b.cc_rows() if r["who"] == "Max" and r["dir"] == "→" + silent_kind]
-        self.assertTrue(cc, self.b.cc_rows())
-        self.assertIn(self.t.tr("receipt.cc_silent", ref=ref), cc[-1]["text"])
+        self.finish_event(t, "done", "结论：做完了 SCHED-DONE-1\n\n多屏细节不该发出去 SCHED-DETAIL-1")
+        got = self.sent_texts("SCHED-DONE-1")
+        self.assertEqual(len(got), 1, self.e.sent)
+        self.assertLessEqual(len(got[0].splitlines()), 3, got[0])
+        self.assertIn("/task " + ref, got[0])
+        self.assertNotIn("SCHED-DETAIL-1", got[0])
+        self.assertFalse([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == ref])
         detail = self.b.task_command(self.e.ev(f"/task info {ref}"))
         self.assertIn("SCHED-DONE-1", detail)
 
         w = self.delivery(title="事件完成", initiator=self.t.system_initiator("webhook", ref="hook-1"))
         refw = self.t.ref(w)
         self.e.sent.clear()
-        self.finish_event(w, "done", "结论：做完了 HOOK-DONE-1")
+        self.finish_event(w, "done", "结论：做完了 HOOK-DONE-1\n\n多屏细节不该发出去 HOOK-DETAIL-1")
         self.assertFalse(self.sent_texts("HOOK-DONE-1"), self.e.sent)
         self.assertEqual([x for x in self.dms() if "HOOK-DONE-1" in x], [])
-        self.assertTrue([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == refw])
+        rows = [d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == refw]
+        self.assertTrue(rows, self.e.decisions())
+        self.assertEqual((rows[-1].get("why"), rows[-1].get("member")), ("done", "Max"))
+        cc = [r for r in self.b.cc_rows() if r["who"] == "Max" and r["dir"] == "→" + silent_kind and self.t.tr("receipt.cc_silent", ref=refw) in r["text"]]
+        self.assertTrue(cc, self.b.cc_rows())
+
+        for label, kw, ref_key, raw in (
+            ("定时失败", {"schedule": "proj#S2"}, "SCHED-FAIL", "结论：BLOCKED（定时卡住 SCHED-FAIL-1）\n\n多屏细节 SCHED-FAIL-DETAIL-1"),
+            ("事件失败", {"initiator": self.t.system_initiator("webhook", ref="hook-f")}, "HOOK-FAIL", "结论：BLOCKED（事件卡住 HOOK-FAIL-1）\n\n多屏细节 HOOK-FAIL-DETAIL-1"),
+        ):
+            with self.subTest(label=label):
+                x = self.delivery(title=label, **kw)
+                if kw.get("schedule"):
+                    self.t.update(x["id"], requester={"channel": "feishu", "id": "schedule", "name": "定时任务", "owner": False})
+                    x = self.t.load(x["id"])
+                rx = self.t.ref(x)
+                self.e.sent.clear()
+                self.finish_event(x, "failed", raw)
+                msgs = self.sent_texts(rx)
+                self.assertEqual(len(msgs), 1, self.e.sent)
+                self.assertLessEqual(len(msgs[0].splitlines()), 3, msgs[0])
+                self.assertIn("失败", msgs[0]); self.assertIn(ref_key + "-1", msgs[0])
+                self.assertIn("/task " + rx, msgs[0]); self.assertNotIn(ref_key + "-DETAIL-1", msgs[0])
+                self.assertFalse([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == rx])
 
         # 人类来源任务被 watch_fire 唤醒（带 ext_owner_turn + wh: 事件，无真人指令）：
         # 不是系统发起的任务，完成仍发 1–2 行精简服务回执（不静默、不喷多屏审计全文）
@@ -409,14 +430,25 @@ class HumanEventChannelDecouplingTest(Base):
         self.assertIn("TAIL-2500-MARKER", self.b.task_command(self.e.ev(f"/task info {self.t.ref(w)}")))
 
     def test_task_relay_fallback_and_relay_off_use_human_event_action(self):
-        """task_relay 主控失败/静默兜底与 bridge_watch RELAY_ON=False 都按 human_event_action：系统 done 静默、交付 done/failed 精简回执、群聊带 @ 与群继续提示；主控显式 reply 照常送出。"""
-        s = self.e.task(title="系统兜底", status="running", schedule="proj#S9")
+        """task_relay 主控失败/静默兜底与 bridge_watch RELAY_ON=False 都按 human_event_action：webhook 发起任务 done 静默、定时 done 精简回执、交付 done/failed 精简回执、群聊带 @ 与群继续提示；主控显式 reply 照常送出。"""
+        s = self.e.task(title="系统兜底", status="running", initiator=self.t.system_initiator("webhook", ref="hook-9"))
         ref = self.t.ref(s)
         self.e.sent.clear()
         self.relay(s, "done", "结论：做完了 RELAY-SYS-1", result=None)
         self.assertFalse(self.sent_texts("RELAY-SYS-1"), self.e.sent)
         self.assertTrue([d for d in self.e.decisions() if d.get("kind") == self.t.plabel("decision", "system_task_silent") and d.get("task") == ref and d.get("why") == "done"])
         self.assertEqual(self.t.load(s["id"])["posted"], 1)
+
+        sc = self.e.task(title="定时兜底", status="running", schedule="proj#S9")
+        refsc = self.t.ref(sc)
+        self.e.sent.clear()
+        self.relay(sc, "done", "结论：做完了 RELAY-SCHED-1\n\n多屏细节 RELAY-SCHED-DETAIL-1", result=None)
+        msgs = self.sent_texts(refsc)
+        self.assertEqual(len(msgs), 1, self.e.sent)
+        self.assertLessEqual(len(msgs[0].splitlines()), 3, msgs[0])
+        self.assertIn("RELAY-SCHED-1", msgs[0]); self.assertIn("/task " + refsc, msgs[0])
+        self.assertNotIn("RELAY-SCHED-DETAIL-1", msgs[0])
+        self.assertFalse([d for d in self.e.decisions() if d.get("kind") == self.t.plabel("decision", "system_task_silent") and d.get("task") == refsc])
 
         d = self.e.task(title="交付兜底完成", status="running")
         refd = self.t.ref(d)
@@ -459,13 +491,24 @@ class HumanEventChannelDecouplingTest(Base):
         orig_on = self.b.RELAY_ON
         self.b.RELAY_ON = False
         try:
-            ws = self.delivery(title="看门狗系统完成", schedule="proj#S3")
+            ws = self.delivery(title="看门狗系统完成", initiator=self.t.system_initiator("webhook", ref="hook-watch"))
             refws = self.t.ref(ws)
             self.t.event(ws["id"], "done", "结论：做完了 WATCH-SYS-1")
             self.e.sent.clear(); self.e.tick()
             self.assertFalse(self.sent_texts("WATCH-SYS-1"), self.e.sent)
             self.assertTrue([d for d in self.e.decisions() if d.get("kind") == self.t.plabel("decision", "system_task_silent") and d.get("task") == refws])
             self.assertEqual(self.t.load(ws["id"])["posted"], 1)
+
+            wsc = self.delivery(title="看门狗定时完成", schedule="proj#S4")
+            refwsc = self.t.ref(wsc)
+            self.t.event(wsc["id"], "done", "结论：做完了 WATCH-SCHED-1\n\n多屏细节 WATCH-SCHED-DETAIL-1")
+            self.e.sent.clear(); self.e.tick()
+            msgs = self.sent_texts(refwsc)
+            self.assertEqual(len(msgs), 1, self.e.sent)
+            self.assertLessEqual(len(msgs[0].splitlines()), 3, msgs[0])
+            self.assertIn("WATCH-SCHED-1", msgs[0]); self.assertIn("/task " + refwsc, msgs[0])
+            self.assertNotIn("WATCH-SCHED-DETAIL-1", msgs[0])
+            self.assertFalse([d for d in self.e.decisions() if d.get("kind") == self.t.plabel("decision", "system_task_silent") and d.get("task") == refwsc])
 
             wd = self.delivery(title="看门狗交付完成")
             refwd = self.t.ref(wd)
