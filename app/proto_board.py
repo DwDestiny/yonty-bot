@@ -126,11 +126,9 @@ def _parse_mr_url(tk, url):
             link = ps.get(name).parse_mr_url(clean)
             if link is not None:
                 return str(getattr(getattr(link, "repo", None), "platform", "") or name), _number(getattr(link, "number", None))
-        detected = ps.detect(clean)
-        if detected is not None: return str(detected.platform or detected.name), None
     m = re.search(r"/pull/(\d{1,10})(?:[/?#]|$)", clean, re.I)
     if m: return "github", int(m.group(1))
-    m = re.search(r"/(?:change_requests|changeRequests|merge_requests|change)/(\d{1,10})(?:[/?#]|$)", clean)
+    m = re.search(r"/(?:change_requests|changeRequests|merge_requests|change|code-review)/(\d{1,10})(?:[/?#]|$)", clean)
     if m: return "codeup", int(m.group(1))
     return "", None
 
@@ -141,9 +139,6 @@ def _extract_mr_url(tk, text):
         if not clean: continue
         platform, number = _parse_mr_url(tk, clean)
         if platform or number is not None: return clean
-    for raw in urls:
-        clean = _clean_url(raw)
-        if clean and re.search(r"/(?:pull|change_requests|changeRequests|merge_requests|change)/\d+", clean): return clean
     return ""
 
 def _lazy_mr(tk, t):
@@ -330,7 +325,7 @@ def board_snapshot(ph, params=None, cancel_event=None):
             lead_harness = lead.get("agent") or "claude"; lead_model = lead.get("model") or ""
         st = stats.get(pid) or {"runningCount": 0, "openPrCount": 0, "waitingHumanCount": 0, "totalCount": 0}
         projects.append({"projectId": pid, "name": names.get(pid, pid), "leadMemberId": lead_id,
-                         "leadDisplayName": lead_display, "leadHarness": lead_harness, "leadModel": lead_model,
+                         "leadDisplayName": _clean_str(lead_display, 200), "leadHarness": lead_harness, "leadModel": lead_model,
                          "runningCount": st["runningCount"], "openPrCount": st["openPrCount"],
                          "waitingHumanCount": st["waitingHumanCount"], "totalCount": st["totalCount"]})
     summary = {"runningCount": sum(1 for it, _t in items if it["column"] == "running"),

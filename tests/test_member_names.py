@@ -356,7 +356,7 @@ def _members_table():
 
 
 REF_FIELDS = _members_table().REF_FIELDS
-DISPLAY_KEYS = ("by", "content", "err", "label", "name", "sender_name", "member_name", "who", "lead_name", "leadDisplayName", "assigneeName")   # 本来就是给人看的键：可以写名字（lead 是 projects.json 里的主负责人，是成员引用，不在这里）
+DISPLAY_KEYS = ("by", "content", "err", "label", "name", "sender_name", "member_name", "who", "lead_name")   # 本来就是给人看的键：可以写名字（lead 是 projects.json 里的主负责人，是成员引用，不在这里）
 REF_KEY_FUNCS = ("ref_key", "ref_text", "_active_key", "by_ref", "resolve", "parent_of", "lead_of", "target_dest", "dest_of", "pick_name", "stored_to", "_key")
 REF_NAME_FUNCS = ("display", "name_of", "shown_ref")
 REF_HOW = ("成员引用字段写键：成员的键用 m[\"name\"]、parent_of、lead_of，往下存的引用用 ref_key、ref_text（members.py 门面里的名字入口）；"
