@@ -5,12 +5,14 @@ Output: unittest 结果
 Pos:    tests/ 下的行为测试，内容全是虚构的（短名一律 proj#83）；验证多屏审计压缩、MR 链接提取、服务注过滤、
         系统任务静默、显式直达去重、真人对话轮原样、失败/中断精简回执、群聊 @ 与继续提示、/task 失败详情。
 """
+import json
 import os
 import sys
 import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bases as TB  # noqa: E402
 import test_direct_back as DB  # noqa: E402
 
 SAMPLE_HANDBACK = "\n".join([
@@ -413,8 +415,12 @@ class HumanEventChannelDecouplingTest(Base):
 
         z = self.e.task(member="Max", thing="成员-Max", title="对话完成", status="done")
         self.t.update(z["id"], chat=True)
+        zbody = "结论：做完了 CHAT-DONE-1\n\n任务最后的回复：\n完整对话正文 CHAT-DONE-BODY-1"
+        self.t.event(z["id"], "done", zbody, body=zbody, note="")
         detail3 = self.b.task_command(self.e.ev(f"/task info {self.t.ref(z)}"))
-        self.assertNotIn(self.t.tr("task.delivery.head"), detail3)
+        self.assertIn(self.t.tr("task.delivery.head"), detail3)
+        self.assertIn("CHAT-DONE-1", detail3); self.assertIn("CHAT-DONE-BODY-1", detail3)
+        self.assertIn(self.t.tr("task.unmet.head"), detail3)
 
         w = self.e.task(member="Max", thing="成员-Max", title="对话长回报", status="running")
         self.t.update(w["id"], chat=True)
@@ -531,6 +537,167 @@ class HumanEventChannelDecouplingTest(Base):
         finally:
             self.b.RELAY_ON = orig_on
 
+    def test_unspoken_chat_done_uses_brief_while_synthetic_and_subordinate_schedule_stay_verbatim(self):
+        """chat=True 且带 unspoken 的 done 走精简回执；无 unspoken 的合成事件与下级定时汇报唤醒轮仍原样；failed 不降级。"""
+        t = self.running()
+        raw = "结论：做完了 UNSPOKEN-1\n\n多屏细节不该原样发出 UNSPOKEN-DETAIL-1"
+        action, brief, reason = self.b.human_event_action(t, {"kind": "done", "text": raw, "body": raw, "unspoken": True}, member_display="Max")
+        self.assertEqual((action, reason), ("brief", ""))
+        self.assertLessEqual(len(brief.splitlines()), 3, brief)
+        self.assertIn("UNSPOKEN-1", brief); self.assertIn("/task " + self.t.ref(t), brief)
+        self.assertNotIn("UNSPOKEN-DETAIL-1", brief)
+        self.e.sent.clear()
+        self.finish_event(t, "done", raw, unspoken=True)
+        got = [x for x in self.dms() if "UNSPOKEN-1" in x]
+        self.assertEqual(len(got), 1, self.dms())
+        self.assertLessEqual(len(got[0].splitlines()), 3, got[0])
+        self.assertNotIn("UNSPOKEN-DETAIL-1", got[0])
+        # 无 unspoken 的 chat=True 合成事件（下级定时汇报唤醒负责人轮同形）仍走 verbatim
+        t2 = self.e.task(member="Max", thing="成员-Max", title="合成对话", status="running")
+        self.t.update(t2["id"], chat=True); t2 = self.t.load(t2["id"])
+        raw2 = "结论：做完了 SYNTH-1\n\n细节 SYNTH-DETAIL-1"
+        action2, text2, reason2 = self.b.human_event_action(t2, {"kind": "done", "text": raw2, "body": raw2})
+        self.assertEqual((action2, text2, reason2), ("verbatim", "", ""))
+        self.e.sent.clear()
+        self.finish_event(t2, "done", raw2)
+        got2 = [x for x in self.dms() if "SYNTH-1" in x]
+        self.assertEqual(len(got2), 1, self.dms())
+        self.assertIn("SYNTH-DETAIL-1", got2[0])
+        action3, text3, reason3 = self.b.human_event_action(t2, {"kind": "failed", "text": raw2, "body": raw2, "unspoken": True})
+        self.assertEqual((action3, text3, reason3), ("verbatim", "", ""))
+
+    def test_subordinate_reply_sent_dedup_only_for_current_turn_and_after_handover(self):
+        """下级 reply 写入上级收件箱并记 reply_sent；本轮 done 不再重复投递，跨 turn / 早于 handover.at 的旧 reply_sent 不误跳过。"""
+        self.member("Bob", parent="Max")
+        mt = self.e.task(member="Max", thing="成员-Max", title="负责人对话", status="running")
+        self.t.update(mt["id"], chat=True); mt = self.t.load(mt["id"])
+        bt = self.delivery(who="Bob", title="下级显式回复")
+        self.t.update(bt["id"], turn=2); bt = self.t.load(bt["id"])
+        res = self.cmd(bt, "reply", "--text", "下级结论 SUB-REPLY-1 `[收到 i1]`")
+        self.assertTrue(res["ok"], res)
+        rs = self.t.load(bt["id"]).get("reply_sent")
+        self.assertEqual(rs["turn"], 2); self.assertGreater(rs["at"], 0)
+        inbox = self.t.inbox_items(mt["id"])
+        self.assertTrue([x for x in inbox if "SUB-REPLY-1" in x["text"]], inbox)
+        self.finish_event(bt, "done", "原始施工日志 SUB-DONE-1")
+        self.assertFalse([x for x in self.t.inbox_items(mt["id"]) if "SUB-DONE-1" in x["text"]], self.t.inbox_items(mt["id"]))
+        skip = self.t.plabel("decision", "explicit_direct_skip")
+        self.assertTrue([d for d in self.e.decisions() if d.get("kind") == skip and d.get("task") == self.t.ref(bt) and d.get("member") == "Bob"])
+        self.assertTrue([r for r in self.b.cc_rows() if r["who"] == "Bob" and r["dir"] == "→" + skip and self.t.tr("receipt.cc_silent", ref=self.t.ref(bt)) in r["text"]])
+        delivered = lambda mark: any(mark in x["text"] for x in self.t.inbox_items(mt["id"]))
+        # 未 reply 的下级 done 仍正常投递上级
+        bt2 = self.delivery(who="Bob", title="下级未回复")
+        self.t.update(bt2["id"], turn=2); bt2 = self.t.load(bt2["id"])
+        self.finish_event(bt2, "done", "原始施工日志 SUB-DONE-2")
+        self.assertTrue(delivered("SUB-DONE-2"))
+        # 跨 turn 的旧 reply_sent 不误跳过
+        bt3 = self.delivery(who="Bob", title="跨轮旧回复")
+        self.t.update(bt3["id"], turn=3, reply_sent={"turn": 2, "at": time.time()}); bt3 = self.t.load(bt3["id"])
+        self.finish_event(bt3, "done", "原始施工日志 SUB-DONE-3")
+        self.assertTrue(delivered("SUB-DONE-3"))
+        # 早于 handover.at 的旧 reply_sent 不误跳过
+        bt4 = self.delivery(who="Bob", title="交接前旧回复")
+        self.t.update(bt4["id"], turn=2, handover={"from": "agy", "to": "claude", "at": time.time() + 1000},
+                      reply_sent={"turn": 2, "at": time.time()})
+        bt4 = self.t.load(bt4["id"])
+        self.finish_event(bt4, "done", "原始施工日志 SUB-DONE-4")
+        self.assertTrue(delivered("SUB-DONE-4"))
+
+    def test_member_say_drains_pending_outbox_slow_row_then_skips_original_done(self):
+        """慢行 act 在 reply 之前：outbox_has_pending_reply 只读为真且不改 off；member_say 异步起慢行并消费 reply 后显式直达跳过（慢行不丢、reply 不双发、原始 done 不喷出）。"""
+        act_dir = self.e.inst / "actions"; act_dir.mkdir(exist_ok=True)
+        (act_dir / "fix.json").write_text(json.dumps({"script": "true", "params": {}, "category": "修补"}, ensure_ascii=False), encoding="utf-8")
+        TB.edit_member(self.t, "Max", perms={"read": [], "tools": ["Read", "Grep", "Glob", "Bash"], "mcp": [], "devices": [], "actions": ["fix"], "to": "主人"},
+                       approved={"read": [], "mcp": [], "devices": [], "actions": ["fix"]})
+        t = self.delivery(who="Max", title="慢行先到", status="running")
+        self.t.update(t["id"], turn=2); t = self.t.load(t["id"])
+        d = self.t.tdir(t["id"])
+        rid_act, rid_reply = "a" * 32, "b" * 32
+        with open(os.path.join(d, "outbox.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"op": "act", "name": "fix", "params": {}, "rid": rid_act}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"op": "reply", "text": "慢行后的回复 SLOW-REPLY-1 `[收到 i1]`", "rid": rid_reply}, ensure_ascii=False) + "\n")
+        self.assertTrue(self.t.outbox_has_pending_reply(t["id"]))
+        self.assertFalse(os.path.exists(os.path.join(d, "outbox.off")), "只读探测不改 outbox.off")
+        self.e.sent.clear()
+        ev = {"kind": "done", "text": "原始施工日志 SLOW-DONE-1", "body": "原始施工日志 SLOW-DONE-1", "note": ""}
+        self.assertTrue(self.b.member_say(t, ev, 0))
+        ack_path = os.path.join(d, "outbox.ack.jsonl")
+        def acked():
+            if not os.path.exists(ack_path): return False
+            with open(ack_path, encoding="utf-8") as f: return any(json.loads(x).get("rid") == rid_act for x in f if x.strip())
+        TB.wait_until(self, acked, timeout=10, msg="慢行 act 没有回执")
+        with open(ack_path, encoding="utf-8") as f: acks = [json.loads(x) for x in f if x.strip()]
+        self.assertTrue(next(a for a in acks if a["rid"] == rid_act)["ok"], acks)
+        self.assertTrue(next(a for a in acks if a["rid"] == rid_reply)["ok"], acks)
+        recs = [r for r in self.t.dl.load(self.me) if r.get("direct") and "SLOW-REPLY-1" in r.get("text", "")]
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["text"], "慢行后的回复 SLOW-REPLY-1")
+        self.assertEqual(recs[0].get("via"), self.t.dl.DIRECT_SEND_VIA)
+        self.assertFalse(recs[0].get("svc"))
+        self.assertEqual(self.t.load(t["id"])["reply_sent"]["turn"], 2)
+        self.assertFalse(self.t.outbox_has_pending_reply(t["id"]))
+        self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([x for x in self.dms() if "SLOW-REPLY-1" in x]), 1, self.dms())
+        self.assertFalse([x for x in self.dms() if "SLOW-DONE-1" in x], self.dms())
+        self.assertTrue([x for x in self.e.decisions() if x.get("kind") == self.t.plabel("decision", "explicit_direct_skip") and x.get("task") == self.t.ref(t)])
+
+    def test_member_say_upper_retired_falls_back_before_reply_sent_dedup(self):
+        """上级已退场：本轮 reply_sent 即使已写，member_say 也先判上级不在岗返回 False 回退主控，原始汇报不丢。"""
+        self.member("Bob", parent="Max")
+        mt = self.e.task(member="Max", thing="成员-Max", title="负责人对话", status="running")
+        bt = self.delivery(who="Bob", title="上级退场")
+        self.t.update(bt["id"], turn=2, reply_sent={"turn": 2, "at": time.time()}); bt = self.t.load(bt["id"])
+        TB.edit_member(self.t, "Max", status="retired")
+        orig = self.t.members.dest_of
+        self.t.members.dest_of = lambda tk, m: "Max"
+        self.addCleanup(setattr, self.t.members, "dest_of", orig)
+        ev = {"kind": "done", "text": "原始施工日志 RETIRED-1", "body": "原始施工日志 RETIRED-1", "note": ""}
+        self.assertFalse(self.b.member_say(bt, ev, 0), "上级不在岗：不按 reply_sent 静默跳过")
+        n0 = len(self.e.streams)
+        self.finish_event(bt, "done", "原始施工日志 RETIRED-1")
+        self.assertGreater(len(self.e.streams), n0, "回退主控，汇报不丢")
+        self.assertTrue(any("RETIRED-1" in s["prompt"] for s in self.e.streams[n0:]), self.e.streams[n0:])
+        self.assertFalse([x for x in self.t.inbox_items(mt["id"]) if "RETIRED-1" in x["text"]])
+
+    def test_member_say_upper_retired_after_reply_falls_back_to_controller(self):
+        """reply 时上级在岗并已写 reply_sent，收尾前上级退场：member_say 先判不在岗返回 False，回退主控不丢汇报。"""
+        self.member("Bob", parent="Max")
+        mt = self.e.task(member="Max", thing="成员-Max", title="负责人对话", status="running")
+        bt = self.delivery(who="Bob", title="回复后上级退场")
+        self.t.update(bt["id"], turn=2); bt = self.t.load(bt["id"])
+        res = self.cmd(bt, "reply", "--text", "下级结论 AFTER-REPLY-1 `[收到 i1]`")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self.t.load(bt["id"])["reply_sent"]["turn"], 2)
+        self.assertTrue([x for x in self.t.inbox_items(mt["id"]) if "AFTER-REPLY-1" in x["text"]])
+        TB.edit_member(self.t, "Max", status="retired")
+        orig = self.t.members.dest_of
+        self.t.members.dest_of = lambda tk, m: "Max"
+        self.addCleanup(setattr, self.t.members, "dest_of", orig)
+        n0 = len(self.e.streams)
+        self.finish_event(bt, "done", "原始施工日志 AFTER-DONE-1")
+        self.assertGreater(len(self.e.streams), n0, "上级收尾前退场：回退主控，汇报不丢")
+        self.assertTrue(any("AFTER-DONE-1" in s["prompt"] for s in self.e.streams[n0:]), self.e.streams[n0:])
+
+    def test_direct_member_reply_via_cli_strips_mark_and_suppresses_done(self):
+        """直属成员经 tasks.py reply 落 direct（via=direct_send、svc=False、署成员名、剥反引号标记），收尾 done 命中 explicit_direct_skip 零双发。"""
+        t = self.delivery(who="Max", title="直属显式回复")
+        self.t.update(t["id"], turn=2); t = self.t.load(t["id"])
+        res = self.cmd(t, "reply", "--text", "直属结论 OWNER-REPLY-1 `[收到 i1]`")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self.t.load(t["id"])["reply_sent"]["turn"], 2)
+        self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([x for x in self.dms() if "OWNER-REPLY-1" in x]), 1, self.dms())
+        rec = next(r for r in self.t.dl.load(self.me) if r.get("direct") and "OWNER-REPLY-1" in r.get("text", ""))
+        self.assertEqual(rec["text"], "直属结论 OWNER-REPLY-1")
+        self.assertEqual(rec.get("via"), self.t.dl.DIRECT_SEND_VIA)
+        self.assertFalse(rec.get("svc"))
+        self.assertEqual(rec["from"].get("member"), "Max")
+        self.e.sent.clear()
+        self.finish_event(t, "done", "原始完成日志 OWNER-DONE-1")
+        self.assertEqual(len([x for x in self.dms() if "OWNER-REPLY-1" in x]), 0, self.dms())
+        self.assertFalse([x for x in self.dms() if "OWNER-DONE-1" in x], self.dms())
+        self.assertEqual(len([r for r in self.t.dl.load(self.me) if r.get("direct") and "OWNER-REPLY-1" in r.get("text", "")]), 1)
+        self.assertTrue([x for x in self.e.decisions() if x.get("kind") == self.t.plabel("decision", "explicit_direct_skip") and x.get("task") == self.t.ref(t)])
 
 if __name__ == "__main__":
     unittest.main()

@@ -1896,6 +1896,7 @@
   "的分支 {0} 还没合进 {1}（查过合并请求、提交记录和内容）": "branch {0} is not yet merged into {1} (checked the pull request, commit history and content)",
   "的合并请求合进去以后，分支上又有新提交": "the pull request was merged, but the branch has newer commits",
   "目录删不掉": "the directory cannot be deleted",
+  "目标 上级 只有成员的任务能写；别的往上交写 主控、主人": "Target upper is only for an active member's task; otherwise use coordinator or owner",
   "目标 成员 名字 只有成员的任务能写；别的往上交写 主控、主人": "Only a member's task can write to the target `member <name>`; anything else going up goes to `coordinator` or `owner`",
   "目标分支 {0} 远端没有：写对分支名，或者用 --base 指定从哪个分支开工": "target branch {0} does not exist on the remote: write the correct branch name, or use --base to choose the branch to start from",
   "目标分支的名字认不得": "target branch name not recognized",
@@ -2746,5 +2747,6 @@
   "\n（你的回复会发给{0}；也可以用 {1} reply 锁定回复；还要问主人就用 tasks.py send --to {2} …；不用回就跑 tasks.py quiet 直接结束，不用留空）": "\n(Your reply goes to {0}; you can also lock the reply with {1} reply; to ask the owner something, use tasks.py send --to {2} ...; if no reply is needed, run tasks.py quiet and just end the turn, no need to leave the reply empty)",
   "\n（你给 {0} 的话只算留言（{1} instruct --task {2} 也一样），不叫醒它；要它接着干请主人直接发 {3} 加他的话。本轮默认不对外发话，真要发给派活人请用 {4} reply（多行走标准输入）；不用回直接结束，不需要跑 quiet，也不用留空）": "\n(What you say to {0} counts only as a note ({1} instruct --task {2} is the same) and does not wake it; to have it continue, ask the owner to send {3} directly followed by the words. This turn is silent by default; to actually send to whoever assigned the task, use {4} reply (multiline via standard input); if no reply is needed, just end the turn, no need to run quiet, and no need to leave the reply empty)",
   "\n（本轮默认不对外发话：要回它就用 tasks.py send --to {0} …，要发给人请用 {1} reply（多行走标准输入）；不用回直接结束，不需要跑 quiet，也不用留空）": "\n(This turn is silent by default: to reply to it, use tasks.py send --to {0} ...; to send to a human, use {1} reply (multiline via standard input); if no reply is needed, just end the turn, no need to run quiet, and no need to leave the reply empty)",
-  "--- 按守则“任务回报”一节处理：能自己收尾的先办，再对派活人汇报 ---": "--- Follow the \"Task report\" section of the rules: finish what you can yourself first, then report to whoever assigned the task ---"
+  "--- 按守则“任务回报”一节处理：能自己收尾的先办，再对派活人汇报 ---": "--- Follow the \"Task report\" section of the rules: finish what you can yourself first, then report to whoever assigned the task ---",
+  "显式交出这一轮要发给人的最终回复正文（支持 --text 单行或标准输入多行）：主控聊天交给主人，成员任务交给上级。交了以后这一轮收尾按这条发，后续再吐出的文字不会覆盖或重复发。": "Explicitly hand in the final reply text to send to the person for this turn (supports a single line with --text or multiple lines on standard input): the main control chat sends it to the owner, and a member task sends it to its superior. Once handed in, this turn will send this text at the end; any text emitted afterwards will not overwrite it or be sent again."
 }

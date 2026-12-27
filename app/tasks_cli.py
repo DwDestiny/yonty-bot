@@ -238,6 +238,8 @@ def op_cli(name, argv):
         req["text"] = tk.stdin_text()
     err = tk.ops.check(name, req)
     if err: return out(False, err, tk.ops.usage(name))
+    if name == "reply" and not str(req.get("text") or "").strip():
+        return out(False, T('要说的话是空的：从标准输入交，或写 --text'))
     if name == "diag" and req.get("errors"):
         if tk.box_task() or tk.upgrade_in_sandbox() or os.environ.get("FCB_TASK_ID"):
             return out(False, T('诊断只在{0}私聊里由主控用。', tk.OWNER_NAME))
@@ -284,6 +286,7 @@ def op_cli(name, argv):
         return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     if "task" not in o["who"]: return out(False, T('服务没在跑，没收下。'))
     t = tk.box_task()
+    if name == "reply" and not t: return out(False, T('服务没在跑，没收下。'))   # reply 只由在线 bridge 或沙箱发件箱办；离线落盘会写出 to="上级" 的死记录
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
         a2 = tk.outbox.request(tk.tdir(t["id"]), dict(req, op=name), float(tk.T.get("outbox_wait_s", 60)))
         if a2 is None: return out(False, tk.ops._otr("ops.outbox_wait"))
