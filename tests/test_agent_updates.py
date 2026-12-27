@@ -2017,7 +2017,7 @@ class IssueDraftTest(Base):
         self.au.record('pi', self.sensitive, self.sensitive, False, [{"detail": self.sensitive}])
         body = self.assert_clean()
         self.assertIn('| 说明 | 这一步的说明带着程序输出的原文，不进议题；本机发 /agents drill pi 能重看。 |', body)
-        self.au.note('pi', fail={"v": "1.8.0", "step": "--help", "detail": "x", "public": ["不是字符串"], "ts": time.time()}); self.assert_clean(versions='| ? → 1.8.0 |')
+        self.au.note('pi', fail={"v": "1.8.0", "step": "--help", "detail": "x", "public": ["不是字符串"], "ts": time.time()}); self.assert_clean(versions='| 版本未知 → 1.8.0 |')
 
     def test_scrub_is_the_last_line_of_defence_for_each_private_kind(self):
         """兜底和模式包的议题草稿共用 app/scrub.py 那一份（批 B 合进来以后不再各写一套）：同一类私人信息换出同一个记号；密钥类的串遮到行尾；
