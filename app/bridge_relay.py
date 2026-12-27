@@ -563,6 +563,7 @@ def member_say(t, e, idx):
     kind = {"done": "完成"}.get(e["kind"], "问题")
     dest = M.dest_of(tk, m)
     if dest == M.OWNER_PARENT:
+        recs = None
         if e["kind"] in ("done", "failed"):
             recs = tasks.dl.load(tk)
             shown = M.display(m) + (f" · {M.title_text(m)}" if M.title_text(m) else "")
@@ -575,12 +576,7 @@ def member_say(t, e, idx):
                 r = tasks.dl.direct(tk, t, kind, brief_text, _actionable_note(e.get("note")), idem, svc=True)
                 if r is None: return False
                 return True
-            if own and any(x.get("direct") and x["from"].get("tid") == t["id"] and x["kind"] == kind and x["text"] == body for x in recs):
-                return True   # 成员已经用 send 把同一段话交过了：收尾不再补一条一样的（不重复）
-            r = tasks.dl.direct(tk, t, kind, body if own else T('服务提醒：{0} 的任务 {1}', M.display(m), body), note, idem, svc=not own)
-            if r is None: return False
-            return True   # 抄送账在 direct_out 真发出去之后才记（规格 12.8）
-        if own and any(x.get("direct") and x["from"].get("tid") == t["id"] and x["kind"] == kind and x["text"] == body for x in tasks.dl.load(tk)):
+        if own and any(x.get("direct") and x["from"].get("tid") == t["id"] and x["kind"] == kind and x["text"] == body for x in (tasks.dl.load(tk) if recs is None else recs)):
             return True   # 成员已经用 send 把同一段话交过了：收尾不再补一条一样的（不重复）
         r = tasks.dl.direct(tk, t, kind, body if own else T('服务提醒：{0} 的任务 {1}', M.display(m), body), note, idem, svc=not own)
         if r is None: return False
