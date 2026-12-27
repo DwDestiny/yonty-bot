@@ -695,6 +695,10 @@
     "zh": "{label} {v} 的适配自测没过",
     "en": "{label} {v} failed the compatibility self-test"
   },
+  "agents.version_unknown": {
+    "zh": "版本未知",
+    "en": "version unknown"
+  },
   "agents.issue.head": {
     "zh": "项 | 值",
     "en": "Item | Value"

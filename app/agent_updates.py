@@ -1107,7 +1107,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         if done:   # 换完经在用的那条路再读一次 --version（约定 6）
             wrong = updates.current("claude") if name == "claude" and updates else installed(name, conf)
             back = wrong != new
-            steps.append(step_row(tr("agents.step.verify", lang), not back, tr("agents.probe.version_other", lang, got=wrong or "?", want=new) if back else "", lang=lang, name=name))
+            steps.append(step_row(tr("agents.step.verify", lang), not back, tr("agents.probe.version_other", lang, got=wrong or tr("agents.version_unknown", lang), want=new) if back else "", lang=lang, name=name))
         held_back = bool(steps) and steps[-1]["step"] == tr("agents.step.switch", lang) and steps[-1]["ok"] is None
     except Exception as e:
         log.exception("agent roll %s failed", name); steps.append(step_row(tr("agents.step.install", lang), False, f"{type(e).__name__}: {e}"[:200], public=tr("agents.roll.install_failed_public", lang), lang=lang, name=name))
@@ -1131,7 +1131,7 @@ def roll(name, agents_conf, running, meta, decide=None, lang="zh", claimed=False
         if name != "claude":
             note(name, live=prev or None); rolled = installed(name, conf) or (prev.get("v") or "")
         note(name, installed=rolled or old, fail=fail_row(steps[-1], new), untested=None)
-        return False, tr("agents.roll.verify_failed", lang, label=lb, new=got, got=wrong or "?", old=rolled or old,
+        return False, tr("agents.roll.verify_failed", lang, label=lb, new=got, got=wrong or tr("agents.version_unknown", lang), old=rolled or old,
                          options=tr("agents.roll.options", lang, name=name))
     if done:
         note(name, installed=now, fail=None, untested=None); prune(name)   # 换上了：ready 在上面 finally 里已经清掉
@@ -1369,9 +1369,11 @@ def issue_text(name, fail, meta, lang="zh"):
     # 一条路径换成记号（同演练命令那一行：写死的命令不过兜底），只把它带进去的家名过一遍
     public = fail.get("public") if isinstance(fail.get("public"), str) and fail.get("public") else None
     detail = scrub(public, lang) if public is not None else tr("agents.issue.detail_hidden", lang, name=scrub(name, lang))
-    return "\n".join(["# " + tr("agents.issue.title", lang, label=label(name), v=fail["v"]), "",
+    unknown = tr("agents.version_unknown", lang)   # 记录里的版本号读不出（v、from 是空）：写“版本未知”，不留 ? 占位、不出双空格
+    v, frm = fail.get("v") or unknown, fail.get("from") or unknown
+    return "\n".join(["# " + tr("agents.issue.title", lang, label=label(name), v=v), "",
                       "| " + tr("agents.issue.head", lang), "| --- | --- |",
-                      row("agents.issue.row_program", label(name)), row("agents.issue.row_version", f"{fail.get('from') or '?'} → {fail['v']}"),
+                      row("agents.issue.row_program", label(name)), row("agents.issue.row_version", f"{frm} → {v}"),
                       row("agents.issue.row_os", f"{platform.system()} {platform.machine()}"), row("agents.issue.row_step", fail.get("step") or ""),
                       "| " + tr("agents.issue.row_detail", lang) + " | " + detail + " |", "| " + tr("agents.issue.row_drill", lang) + " | " + f"/agents drill {name}" + " |",
                       row("agents.issue.row_bot", agent_adapters()._i18n().version_label(meta, lang=lang))])
