@@ -1,0 +1,398 @@
+"""外发层唯一裁决器、精简 1–2 行服务回执与 /task 失败详情闭环（v6.11.0 Wave 2）。
+
+Input:  test_direct.DirectBase 生成的临时实例（项目 proj 的主负责人 Max，假 Claude、假 lark）
+Output: unittest 结果
+Pos:    tests/ 下的行为测试，内容全是虚构的（短名一律 proj#83）；验证多屏审计压缩、MR 链接提取、服务注过滤、
+        系统任务静默、显式直达去重、真人对话轮原样、失败/中断精简回执、群聊 @ 与继续提示、/task 失败详情。
+"""
+import os
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_direct_back as DB  # noqa: E402
+
+SAMPLE_HANDBACK = "\n".join([
+    "结论：没定验证命令，服务没复核",
+    "",
+    "它按失败交回，从 Pi 换 ZCode 接手。",
+    "",
+    "做了什么",
+    "- 把登录页的文案和按钮对齐改好",
+    "- 给 proj#83 补了回归测试",
+    "- 更新了 docs/guide.md 里过时的说明",
+    "- 顺手整理了 i18n 词表",
+    "- 检查了移动端的两处样式",
+    "- 把重复的常量收进一个文件",
+    "- 给失败分支补了日志",
+    "- 把旧的临时开关删掉",
+    "- 统一了错误提示的写法",
+    "- 确认没有动登录接口的入参",
+    "",
+    "怎么验证的",
+    "- 跑了 python3 -m unittest tests.test_proj_page",
+    "- 本地检查了 diff 没有多余文件",
+    "- 复跑了失败用例两次都过",
+    "- 确认测试没有联网",
+    "- 看了构建产物的大小",
+    "- 检查了没有新增依赖",
+    "- 确认格式检查通过",
+    "- 复核了接口兼容性",
+    "- 检查了日志里没有敏感信息",
+    "",
+    "分支和合并请求",
+    "- 分支 bot/proj-83-1225",
+    "- 合并请求 https://github.com/example/proj/pull/83",
+    "- 提交 1a2b3c4 已推送",
+    "- 远端分支与本地一致",
+    "- 没有合并主干",
+    "- 没有发版",
+    "",
+    "还剩什么",
+    "- 无",
+    "- 后续可补一条端到端用例",
+    "",
+    "证据：logs/test.log",
+    "证据：logs/diff.patch",
+    "证据：logs/style.txt",
+    "证据：logs/build.txt",
+    "证据：logs/compat.txt",
+    "",
+    "任务最后的总结：",
+    "把登录页的文案和按钮对齐改好，测试通过，已推送分支并建了合并请求。",
+])
+
+
+class Base(DB.Base):
+    def delivery(self, who="Max", **kw):
+        kw.setdefault("thing", f"成员-{who}")
+        return self.e.task(member=who, title=kw.pop("title", "交付任务"), status=kw.pop("status", "running"), **kw)
+
+    def finish_event(self, t, kind, text, **ev):
+        status = {"done": "done", "failed": "failed", "question": "waiting"}[kind]
+        self.t.update(t["id"], status=status, **({"finished": time.time()} if kind == "done" else {}))
+        self.t.event(t["id"], kind, text, **dict({"body": text, "note": ""}, **ev))
+        self.e.tick(); self.b.delivery_tick(); self.e.drain()
+
+    def relay(self, t, kind, text, result=None, **ev):
+        self.t.event(t["id"], kind, text, **dict({"body": text, "note": ""}, **ev))
+        idx = len(self.t.events(t["id"])) - 1
+        event = self.t.events(t["id"])[idx]
+        orig = self.b.run_claude
+        self.b.run_claude = lambda *a, **k: result
+        try:
+            self.b.task_relay({"relay": True, "task": t["id"], "idx": idx, "event": event})
+        finally:
+            self.b.run_claude = orig
+
+    def sent_texts(self, needle):
+        return [str(c) for a, mid, c in self.e.sent if needle in str(c)]
+
+
+class AuditSummaryAndBriefReceiptTest(Base):
+    def test_multiscreen_handback_condenses_to_two_line_receipt_zh_and_en(self):
+        """40 行多屏审计样本压成中英双语 2–3 行精简回执：含 /task proj#83 与摘要，绝不倒出内部审计原文和成员署名。"""
+        self.assertGreaterEqual(len(SAMPLE_HANDBACK.splitlines()), 40)
+        t = self.e.task(member="Max", thing="成员-Max", title="多屏审计", status="done")
+        self.t.update(t["id"], _touch=False, project="proj", num=83)
+        t = self.t.load(t["id"])
+        self.assertEqual(self.t.ref(t), "proj#83")
+        ev = {"kind": "done", "text": SAMPLE_HANDBACK, "body": SAMPLE_HANDBACK}
+        zh = self.b.brief_receipt(t, ev, member_display="Max")
+        old = self.t.LANG
+        try:
+            self.t.LANG = "en"
+            en = self.b.brief_receipt(t, ev, member_display="Max")
+        finally:
+            self.t.LANG = old
+        for lang, out in (("zh", zh), ("en", en)):
+            with self.subTest(lang=lang):
+                self.assertLessEqual(len(out.splitlines()), 3, out)
+                self.assertIn("/task proj#83", out)
+                self.assertIn("把登录页的文案和按钮对齐改好", out)
+                self.assertIn("https://github.com/example/proj/pull/83", out)
+                for bad in ("没定验证命令", "从 Pi 换 ZCode", "做了什么", "证据：", "【"):
+                    self.assertNotIn(bad, out)
+        self.assertIn("任务回报 · 合并请求：", zh)
+        self.assertIn("Task report · MR:", en)
+        self.assertEqual(self.b.audit_summary("结论：做完了 SILENT-1", kind="done"), "做完了 SILENT-1")
+        self.assertEqual(self.b.audit_summary("结论：没定验证命令，服务没复核", kind="done"), "没定验证命令，服务没复核")
+        self.assertEqual(self.b.audit_summary("", kind="done"), self.t.tr("receipt.no_detail"))
+
+    def test_mr_url_extracted_for_github_gitlab_codeup_without_cjk_punctuation(self):
+        """GitHub/GitLab/Codeup 的合并请求链接都认，尾随中英文标点剥干净，找不到返回空串。"""
+        g = self.b.brief_receipt.__globals__
+        self.assertNotIn("_extract_mr_url", g["__all__"])
+        extract = g["_extract_mr_url"]
+        cases = [
+            ("见 https://github.com/example/proj/pull/83。后面", "https://github.com/example/proj/pull/83"),
+            ("（https://github.com/example/proj/pulls/12）", "https://github.com/example/proj/pulls/12"),
+            ("https://gitlab.example.test/team/proj/-/merge_requests/42）；", "https://gitlab.example.test/team/proj/-/merge_requests/42"),
+            ("https://codeup.example.test/team/proj/change_requests/7，", "https://codeup.example.test/team/proj/change_requests/7"),
+            ("https://codeup.example.test/team/proj/changeRequests/8.", "https://codeup.example.test/team/proj/changeRequests/8"),
+            ("https://codeup.example.test/team/proj/changes/9!?", "https://codeup.example.test/team/proj/changes/9"),
+            ("没有链接", ""),
+        ]
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(extract(text), want)
+        self.assertEqual(extract(""), "")
+        self.assertEqual(extract(None), "")
+
+    def test_actionable_note_keeps_clean_and_hooks_while_dropping_internal_notes(self):
+        """服务注只留要人动手的告警（/task clean、clone 钩子、服务代交提交号），剔除内部交接失败/隐私权限噪声段。"""
+        g = self.b.brief_receipt.__globals__
+        self.assertNotIn("_actionable_note", g["__all__"])
+        act = g["_actionable_note"]
+        note = "\n\n".join([
+            "交回时工作树里还有没提交的改动，服务代交没成：git 提交没成。改动还在工作树 /tmp/example 里，没进任务分支；不要直接清理。要取出，处理好原因后请主人发 /task clean proj#83 存档后清，服务会先存成存档提交再删工作树。",
+            "这次先试了 Pi，没跑完：超时。服务已自动换 ZCode 接手，这一轮还是没成。",
+            "（有路径被隐私规则拦下（不是权限范围），工具：Bash）",
+            "（有些操作被权限拦下了：Read、Bash）",
+            "this run first tried Pi, which did not finish: timeout. The service automatically handed it to ZCode, and this round still did not succeed.",
+            "(some operations were blocked by permissions: Bash)",
+            "成员没提交的改动服务已代为提交（提交 abc1234）。",
+            "这次任务是在独立 clone 里提交的，主仓库本地配置的提交钩子（pre-commit）没有在 clone 里执行；合并前请在主仓库复核或手工跑一遍这些检查。",
+        ])
+        out = act(note)
+        for keep in ("/task clean proj#83", "提交 abc1234", "提交钩子（pre-commit）"):
+            self.assertIn(keep, out)
+        for drop in ("这次先试了", "服务已自动换", "隐私规则", "权限拦下", "this run first tried", "some operations were blocked", "接手"):
+            self.assertNotIn(drop, out)
+        self.assertEqual(act(""), "")
+        self.assertEqual(act(None), "")
+        t = self.delivery(title="失败带注")
+        self.finish_event(t, "failed", "结论：BLOCKED（测试挂了 NOTE-1）", note=note)
+        rec = next(r for r in self.t.dl.load(self.me) if r.get("direct") and "NOTE-1" in r["text"])
+        self.assertIn("/task clean proj#83", rec.get("note") or "")
+        self.assertNotIn("这次先试了", rec.get("note") or "")
+
+
+class HumanEventChannelDecouplingTest(Base):
+    def test_system_webhook_and_schedule_done_are_silent_but_explicit_send_and_failed_deliver(self):
+        """系统 webhook/定时完成静默（记决策与抄送、/task 可查全文）；显式 send 照送不重复；失败/中断发精简回执；下级→上级收件箱仍完整送达。"""
+        silent_kind = self.t.plabel("decision", "system_task_silent")
+        t = self.delivery(title="定时完成", schedule="proj#S1")
+        self.t.update(t["id"], requester={"channel": "feishu", "id": "schedule", "name": "定时任务", "owner": False})
+        t = self.t.load(t["id"]); ref = self.t.ref(t)
+        self.e.sent.clear()
+        self.finish_event(t, "done", "结论：做完了 SCHED-DONE-1\n\n多屏细节不该发出去")
+        self.assertFalse(self.sent_texts("SCHED-DONE-1"), self.e.sent)
+        rows = [d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == ref]
+        self.assertTrue(rows, self.e.decisions())
+        self.assertEqual((rows[-1].get("why"), rows[-1].get("member")), ("done", "Max"))
+        cc = [r for r in self.b.cc_rows() if r["who"] == "Max" and r["dir"] == "→" + silent_kind]
+        self.assertTrue(cc, self.b.cc_rows())
+        self.assertIn(self.t.tr("receipt.cc_silent", ref=ref), cc[-1]["text"])
+        detail = self.b.task_command(self.e.ev(f"/task info {ref}"))
+        self.assertIn("SCHED-DONE-1", detail)
+
+        w = self.delivery(title="事件完成", initiator=self.t.system_initiator("webhook", ref="hook-1"))
+        refw = self.t.ref(w)
+        self.e.sent.clear()
+        self.finish_event(w, "done", "结论：做完了 HOOK-DONE-1")
+        self.assertFalse(self.sent_texts("HOOK-DONE-1"), self.e.sent)
+        self.assertTrue([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == refw])
+
+        e = self.delivery(title="显式完成")
+        self.assertTrue(self.cmd(e, "send", "--to", "主人", "--kind", "完成", "--text", "显式交付 SEND-OK-1")["ok"])
+        self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([x for x in self.dms() if "SEND-OK-1" in x]), 1, self.dms())
+        self.finish_event(e, "done", "显式交付 SEND-OK-1")
+        self.assertEqual(len([x for x in self.dms() if "SEND-OK-1" in x]), 1, self.dms())
+        self.assertTrue([d for d in self.e.decisions() if d.get("kind") == self.t.plabel("decision", "explicit_direct_skip") and d.get("task") == self.t.ref(e)])
+
+        f = self.delivery(title="失败回执")
+        reff = self.t.ref(f)
+        raw = "结论：BLOCKED（任务交回：卡住了）\n\n它按失败交回，从 Pi 换 ZCode 接手。\n\n做了什么\n- 把登录页改到一半\n\n证据：logs/a.log"
+        self.e.sent.clear()
+        self.finish_event(f, "failed", raw)
+        fail_msgs = [x for x in self.dms() if reff in x]
+        self.assertEqual(len(fail_msgs), 1, self.dms())
+        self.assertLessEqual(len(fail_msgs[0].splitlines()), 3, fail_msgs[0])
+        self.assertIn("失败", fail_msgs[0]); self.assertIn("/task " + reff, fail_msgs[0])
+        for bad in ("它按失败交回", "证据：", "做了什么"):
+            self.assertNotIn(bad, fail_msgs[0])
+
+        l = self.e.task(title="中断回执", status="lost")
+        refl = self.t.ref(l)
+        self.e.sent.clear()
+        self.relay(l, "lost", "后台进程没了 LOST-RECEIPT-1", result=None)
+        lost_msgs = self.sent_texts(refl)
+        self.assertEqual(len(lost_msgs), 1, self.e.sent)
+        self.assertLessEqual(len(lost_msgs[0].splitlines()), 3, lost_msgs[0])
+        self.assertIn("LOST-RECEIPT-1", lost_msgs[0]); self.assertIn("/task " + refl, lost_msgs[0])
+
+        self.member("Bob", parent="Max")
+        mt = self.e.task(member="Max", thing="成员-Max", title="主对话", status="running")
+        self.t.update(mt["id"], chat=True)
+        mt = self.t.load(mt["id"])
+        bt = self.delivery(who="Bob", title="下级交付")
+        self.e.sent.clear()
+        full = "结论：没定验证命令，服务没复核\n\n它按失败交回，从 Pi 换 ZCode 接手。\n\n做了什么\n- 把下级页面改好了 SUB-FULL-1\n\n证据：logs/b.log"
+        self.finish_event(bt, "done", full)
+        got = [x for x in self.t.inbox_items(mt["id"]) if "SUB-FULL-1" in x["text"]]
+        self.assertEqual(len(got), 1, self.t.inbox_items(mt["id"]))
+        self.assertIn("证据：logs/b.log", got[0]["text"]); self.assertIn("做了什么", got[0]["text"])
+        self.assertFalse(self.sent_texts("SUB-FULL-1"), self.e.sent)
+
+    def test_human_delivery_explicit_send_suppresses_done_but_midturn_note_and_failed_do_not(self):
+        """真人交付：显式 send 完成抑制收尾重复；中途留言/问题不吞收尾精简回执；未显式 send 发 1–2 行回执；失败/中断永不抑制。"""
+        t = self.delivery(title="显式完成交付")
+        self.assertTrue(self.cmd(t, "send", "--to", "主人", "--kind", "完成", "--text", "显式完成 EXPLICIT-OK-1")["ok"])
+        self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([x for x in self.dms() if "EXPLICIT-OK-1" in x]), 1, self.dms())
+        self.finish_event(t, "done", "显式完成 EXPLICIT-OK-1")
+        self.assertEqual(len([x for x in self.dms() if "EXPLICIT-OK-1" in x]), 1, self.dms())
+        self.assertEqual(len([r for r in self.t.dl.load(self.me) if r.get("direct") and "EXPLICIT-OK-1" in r["text"]]), 1)
+        self.assertTrue([d for d in self.e.decisions() if d.get("kind") == self.t.plabel("decision", "explicit_direct_skip") and d.get("task") == self.t.ref(t)])
+
+        m = self.delivery(title="中途留言")
+        self.assertTrue(self.cmd(m, "send", "--to", "主人", "--kind", "留言", "--text", "中途留言 MID-NOTE-1")["ok"])
+        self.assertTrue(self.cmd(m, "send", "--to", "主人", "--kind", "问题", "--text", "中途问题 ASK-MID-1")["ok"])
+        self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([x for x in self.dms() if "MID-NOTE-1" in x]), 1, self.dms())
+        self.assertEqual(len([x for x in self.dms() if "ASK-MID-1" in x]), 1, self.dms())
+        self.e.sent.clear()
+        self.finish_event(m, "done", "收尾总结 FINAL-MID-1")
+        final = [x for x in self.dms() if "FINAL-MID-1" in x]
+        self.assertEqual(len(final), 1, self.dms())
+        self.assertLessEqual(len(final[0].splitlines()), 3, final[0])
+        self.assertIn("/task " + self.t.ref(m), final[0])
+        self.assertNotIn("【Max", final[0])
+        rec = next(r for r in self.t.dl.load(self.me) if r.get("direct") and "FINAL-MID-1" in r["text"])
+        self.assertTrue(rec.get("svc"))
+
+        f = self.delivery(title="失败不被吞")
+        self.assertTrue(self.cmd(f, "send", "--to", "主人", "--kind", "完成", "--text", "先报完成 SENT-DONE-3")["ok"])
+        self.b.delivery_tick(); self.e.drain()
+        self.assertEqual(len([x for x in self.dms() if "SENT-DONE-3" in x]), 1, self.dms())
+        self.e.sent.clear()
+        self.finish_event(f, "failed", "结论：BLOCKED（测试挂了 FAIL-NEVER-3）")
+        fail = [x for x in self.dms() if "FAIL-NEVER-3" in x]
+        self.assertEqual(len(fail), 1, self.dms())
+        self.assertLessEqual(len(fail[0].splitlines()), 3, fail[0])
+        self.assertIn("/task " + self.t.ref(f), fail[0]); self.assertNotIn("【Max", fail[0])
+        frec = next(r for r in self.t.dl.load(self.me) if r.get("direct") and "FAIL-NEVER-3" in r["text"])
+        self.assertTrue(frec.get("svc"))
+        action, text, reason = self.b.human_event_action(f, {"kind": "lost", "text": "中断了 LOST-NEVER-3"}, member_display="Max", recs=self.t.dl.load(self.me))
+        self.assertEqual(action, "brief"); self.assertIn("LOST-NEVER-3", text); self.assertIn("/task " + self.t.ref(f), text)
+
+    def test_human_chat_round_stays_verbatim_and_failed_chat_shows_task_detail(self):
+        """真人 chat=True 完成保持原样直达；chat=True 在 failed/lost 时 /task 展示 delivery_detail_lines。"""
+        t = self.running()
+        self.e.sent.clear()
+        self.finish_event(t, "done", "对话答复 CHAT-VERBATIM-1", note="服务注 CHAT-NOTE-1")
+        dm = [x for x in self.dms() if "CHAT-VERBATIM-1" in x]
+        self.assertEqual(len(dm), 1, self.dms())
+        self.assertTrue(dm[0].startswith("【Max · 宣发经理】\n对话答复 CHAT-VERBATIM-1"), dm[0])
+        self.assertIn("服务注：服务注 CHAT-NOTE-1", dm[0])
+        rec = next(r for r in self.t.dl.load(self.me) if r.get("direct") and "CHAT-VERBATIM-1" in r["text"])
+        self.assertFalse(rec.get("svc"))
+
+        x = self.e.task(member="Max", thing="成员-Max", title="对话失败", status="running")
+        self.t.update(x["id"], chat=True)
+        body = "结论：BLOCKED（对话卡住 CHAT-FAIL-1）\n\n任务最后的回复：\n完整对话正文 CHAT-BODY-1"
+        self.t.update(x["id"], status="failed")
+        self.t.event(x["id"], "failed", body, body=body, note="")
+        detail = self.b.task_command(self.e.ev(f"/task info {self.t.ref(x)}"))
+        self.assertIn(self.t.tr("task.delivery.head"), detail)
+        self.assertIn("CHAT-FAIL-1", detail); self.assertIn("CHAT-BODY-1", detail)
+        self.assertIn(self.t.tr("task.unmet.head"), detail)
+
+        y = self.e.task(member="Max", thing="成员-Max", title="对话中断", status="running")
+        self.t.update(y["id"], chat=True)
+        self.t.update(y["id"], status="lost")
+        self.t.event(y["id"], "lost", "后台进程没了 CHAT-LOST-1", body="后台进程没了 CHAT-LOST-1", note="")
+        detail2 = self.b.task_command(self.e.ev(f"/task info {self.t.ref(y)}"))
+        self.assertIn("CHAT-LOST-1", detail2)
+
+        z = self.e.task(member="Max", thing="成员-Max", title="对话完成", status="done")
+        self.t.update(z["id"], chat=True)
+        detail3 = self.b.task_command(self.e.ev(f"/task info {self.t.ref(z)}"))
+        self.assertNotIn(self.t.tr("task.delivery.head"), detail3)
+
+    def test_task_relay_fallback_and_relay_off_use_human_event_action(self):
+        """task_relay 主控失败/静默兜底与 bridge_watch RELAY_ON=False 都按 human_event_action：系统 done 静默、交付 done/failed 精简回执、群聊带 @ 与群继续提示；主控显式 reply 照常送出。"""
+        s = self.e.task(title="系统兜底", status="running", schedule="proj#S9")
+        ref = self.t.ref(s)
+        self.e.sent.clear()
+        self.relay(s, "done", "结论：做完了 RELAY-SYS-1", result=None)
+        self.assertFalse(self.sent_texts("RELAY-SYS-1"), self.e.sent)
+        self.assertTrue([d for d in self.e.decisions() if d.get("kind") == self.t.plabel("decision", "system_task_silent") and d.get("task") == ref and d.get("why") == "done"])
+        self.assertEqual(self.t.load(s["id"])["posted"], 1)
+
+        d = self.e.task(title="交付兜底完成", status="running")
+        refd = self.t.ref(d)
+        self.e.sent.clear()
+        raw = "结论：没定验证命令，服务没复核\n\n它按失败交回，从 Pi 换 ZCode 接手。\n\n做了什么\n- 把接口补好了 RELAY-DONE-1\n\n证据：logs/d.log"
+        self.relay(d, "done", raw, result=self.b.AMB_SILENT)
+        msgs = self.sent_texts(refd)
+        self.assertEqual(len(msgs), 1, self.e.sent)
+        self.assertLessEqual(len(msgs[0].splitlines()), 3, msgs[0])
+        self.assertIn("RELAY-DONE-1", msgs[0]); self.assertIn("/task " + refd, msgs[0])
+        self.assertNotIn("没定验证命令", msgs[0]); self.assertNotIn("做了什么", msgs[0])
+
+        f = self.e.task(title="交付兜底失败", status="running")
+        reff = self.t.ref(f)
+        self.e.sent.clear()
+        self.relay(f, "failed", "结论：BLOCKED（任务交回：卡住了）\n\n它按失败交回，从 Pi 换 ZCode 接手。\n\n做了什么\n- 做到一半 RELAY-FAIL-1\n\n证据：logs/f.log", result=None)
+        msgs = self.sent_texts(reff)
+        self.assertEqual(len(msgs), 1, self.e.sent)
+        self.assertLessEqual(len(msgs[0].splitlines()), 3, msgs[0])
+        self.assertIn("RELAY-FAIL-1", msgs[0]); self.assertIn("/task " + reff, msgs[0]); self.assertIn("失败", msgs[0])
+
+        g = self.e.task(title="群里失败", status="running", origin={"channel": "feishu", "chat_id": "oc_g", "chat_type": "group", "message_id": "om_grp", "key": "grp:oc_g"})
+        refg = self.t.ref(g)
+        self.t.inbox_add(g["id"], "主人", True, "群里还有一条没办", kind="指令")
+        self.e.sent.clear()
+        self.relay(g, "failed", "结论：BLOCKED（测试挂了 GROUP-FAIL-1）", result=None)
+        msgs = self.sent_texts(refg)
+        self.assertEqual(len(msgs), 1, self.e.sent)
+        self.assertIn("<at ", msgs[0]); self.assertIn("在群里回复", msgs[0]); self.assertIn("GROUP-FAIL-1", msgs[0])
+        self.assertLessEqual(len(msgs[0].splitlines()), 3, msgs[0])
+
+        r = self.e.task(title="主控显式回复", status="running")
+        refr = self.t.ref(r)
+        self.e.sent.clear()
+        self.relay(r, "done", "结论：做完了 RAW-IGNORED-1", result="主控显式回复 REPLY-OK-1")
+        msgs = self.sent_texts(refr)
+        self.assertEqual(len(msgs), 1, self.e.sent)
+        self.assertIn("REPLY-OK-1", msgs[0]); self.assertNotIn("RAW-IGNORED-1", msgs[0])
+
+        orig_on = self.b.RELAY_ON
+        self.b.RELAY_ON = False
+        try:
+            ws = self.delivery(title="看门狗系统完成", schedule="proj#S3")
+            refws = self.t.ref(ws)
+            self.t.event(ws["id"], "done", "结论：做完了 WATCH-SYS-1")
+            self.e.sent.clear(); self.e.tick()
+            self.assertFalse(self.sent_texts("WATCH-SYS-1"), self.e.sent)
+            self.assertTrue([d for d in self.e.decisions() if d.get("kind") == self.t.plabel("decision", "system_task_silent") and d.get("task") == refws])
+            self.assertEqual(self.t.load(ws["id"])["posted"], 1)
+
+            wd = self.delivery(title="看门狗交付完成")
+            refwd = self.t.ref(wd)
+            self.t.event(wd["id"], "done", "做完了 WATCH-DONE-1")
+            self.e.sent.clear(); self.e.tick()
+            msgs = self.sent_texts(refwd)
+            self.assertEqual(len(msgs), 1, self.e.sent)
+            self.assertLessEqual(len(msgs[0].splitlines()), 3, msgs[0])
+            self.assertIn("WATCH-DONE-1", msgs[0]); self.assertIn("/task " + refwd, msgs[0])
+
+            wg = self.e.task(title="看门狗群里失败", status="running", origin={"channel": "feishu", "chat_id": "oc_g", "chat_type": "group", "message_id": "om_wg", "key": "grp:oc_g"})
+            refwg = self.t.ref(wg)
+            self.t.inbox_add(wg["id"], "主人", True, "群里未读指令", kind="指令")
+            self.t.event(wg["id"], "failed", "结论：BLOCKED（测试挂了 WATCH-GROUP-FAIL-1）")
+            self.e.sent.clear(); self.e.tick()
+            msgs = self.sent_texts(refwg)
+            self.assertEqual(len(msgs), 1, self.e.sent)
+            self.assertIn("<at ", msgs[0]); self.assertIn("在群里回复", msgs[0]); self.assertIn("WATCH-GROUP-FAIL-1", msgs[0])
+            self.assertLessEqual(len(msgs[0].splitlines()), 3, msgs[0])
+        finally:
+            self.b.RELAY_ON = orig_on
+
+
+if __name__ == "__main__":
+    unittest.main()

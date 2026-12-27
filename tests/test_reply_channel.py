@@ -647,10 +647,14 @@ class ReplyChannelTest(TT.Base):
         self.assertIn("ANSWER-EXPLICIT-一", self.e.out())
         self.assertNotIn("尾音不该发", self.e.out())
         self.e.sent.clear()
-        relay("done", "DONE-FALLBACK-BODY", result_text="FREE-DONE-TEXT")
+        t_done = relay("done", "DONE-FALLBACK-BODY", result_text="FREE-DONE-TEXT")
         self.assertIn("DONE-FALLBACK-BODY", self.e.out())
         self.assertNotIn("FREE-DONE-TEXT", self.e.out())
         self.assertNotIn("[不回]", self.e.out())
+        done_msgs = [c for a, mid, c in self.e.sent if "DONE-FALLBACK-BODY" in str(c)]
+        self.assertEqual(len(done_msgs), 1, self.e.sent)
+        self.assertIn("任务回报", done_msgs[0]); self.assertIn(f"/task {self.t.ref(t_done)}", done_msgs[0])
+        self.assertLessEqual(len(done_msgs[0].splitlines()), 3, done_msgs[0])
 
     def test_cancel_then_same_thread_delivery_no_stream_leak(self):
         """取消人消息轮后，同一 worker 线程紧接着跑内部投递轮：TL.reply_stream is None，绝不串推到旧卡片。"""
