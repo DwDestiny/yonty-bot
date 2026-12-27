@@ -7,7 +7,7 @@ Output: board_snapshot(ph, params) -> {bootId, seq, generatedAt, range, summary,
 Pos:    sibling of proto_handlers.py, registered as bot.board.snapshot and bot.tasks.list. Read-only: old tasks without a
         structured mr field get a lazy URL parse from their last done event and are never rewritten.
 """
-import datetime, json, os, re, sys, time
+import json, os, re, sys, time
 
 try:
     from . import proto_wire as _pw
@@ -61,8 +61,8 @@ def _clean_str(value, limit=500, redact=()):
     return text[:limit]
 
 def _iso(ts=None):
-    try: dt = datetime.datetime.fromtimestamp(float(time.time() if ts is None else ts), datetime.timezone.utc)
-    except (TypeError, ValueError, OSError): dt = datetime.datetime.now(datetime.timezone.utc)
+    tmod = _pw._load_tz()
+    dt = tmod.at(time.time() if ts is None else float(ts), {"timezone": tmod.UTC})
     return dt.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (dt.microsecond // 1000)
 
 def _number(value):
