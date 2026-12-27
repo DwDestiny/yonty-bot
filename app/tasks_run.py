@@ -633,13 +633,15 @@ def accept_note(t):
 
 
 def verify_line(t):
-    if tk.is_system_task(t):
-        return tk.tr("tasks.verify_line_system", handback=ops.usage('handback', tk.TASKS_CMD), send=ops.usage('send', tk.TASKS_CMD), ask=ops.usage('ask', tk.TASKS_CMD))
     if tk.is_chat_task(t):   # 对话轮不是交付：不教交回规矩（会和“答复写在最后一条回复里”打架，6.10.1），只留卡住、提问时的出路
-        return tk.tr("tasks.verify_line_chat", handback=ops.usage('handback', tk.TASKS_CMD), ask=ops.usage('ask', tk.TASKS_CMD))
-    hb = T('- 交回：每轮结束前运行 `{0}`。做成了 done，前置没满足、卡住了 blocked，做不成 failed，一轮只算最后一次。命令的输出是回执，ok 为 true 才算交上了。\n', ops.usage('handback', tk.TASKS_CMD))
-    if not t.get("verify"): return (hb + T('- 派活时没定验证命令：按仓库自己的测试验，结果写进总结。不交回结局，服务没法判断做没做成，会按没做成算，等它的任务不开工。'))
-    return (hb + T('- 验证命令：{0}。结束前自己先跑通。你交回 done 后，服务会在工作树里再跑一遍，没过会把输出退回给你返工（最多 {1} 次），再不过就按失败交回。', t['verify'], tk.T['verify_retries']))
+        base = tk.tr("tasks.verify_line_chat", handback=ops.usage('handback', tk.TASKS_CMD), ask=ops.usage('ask', tk.TASKS_CMD))
+    else:
+        hb = T('- 交回：每轮结束前运行 `{0}`。做成了 done，前置没满足、卡住了 blocked，做不成 failed，一轮只算最后一次。命令的输出是回执，ok 为 true 才算交上了。\n', ops.usage('handback', tk.TASKS_CMD))
+        if not t.get("verify"): base = (hb + T('- 派活时没定验证命令：按仓库自己的测试验，结果写进总结。不交回结局，服务没法判断做没做成，会按没做成算，等它的任务不开工。'))
+        else: base = (hb + T('- 验证命令：{0}。结束前自己先跑通。你交回 done 后，服务会在工作树里再跑一遍，没过会把输出退回给你返工（最多 {1} 次），再不过就按失败交回。', t['verify'], tk.T['verify_retries']))
+    if tk.is_system_task(t):
+        base += "\n" + tk.tr("tasks.verify_line_system", send=ops.usage('send', tk.TASKS_CMD), ask=ops.usage('ask', tk.TASKS_CMD))
+    return base
 
 
 def _load_wfpath():

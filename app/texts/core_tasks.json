@@ -800,8 +800,8 @@
     "en": "note"
   },
   "tasks.verify_line_system": {
-    "zh": "- 自动触发任务：结束前照常用 `{handback}` 交回，正常完成默认静默留档，不发打扰消息；真要主人知晓或拍板才显式运行 `{send}` 或 `{ask}`。",
-    "en": "- Automated task: finish with `{handback}` as usual; normal completion stays silent in the audit log without messaging the owner. Only run `{send}` or `{ask}` explicitly when the owner truly needs to know or decide."
+    "zh": "- 自动触发任务：交回记录留作内部审计，正常完成默认静默不打扰主人；确需主人知晓或拍板时显式运行 `{send}` 或 `{ask}`。",
+    "en": "- Automated task: handback records stay in the internal audit log and normal completion is silent by default; only run `{send}` or `{ask}` explicitly when the owner needs to know or decide."
   },
   "receipt.no_detail": {
     "zh": "已完成，详见任务记录。",

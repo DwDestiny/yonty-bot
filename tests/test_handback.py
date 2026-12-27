@@ -476,8 +476,8 @@ class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
                 self.assertNotIn('agy 没登录', ev[-1]['text'])
 
     def test_verify_line_system_includes_handback_send_and_ask_in_both_languages(self):
-        """中英双语下系统任务 verify_line 同时渲染 handback/send/ask 命令用法，所有 receipt.* 模板带参数可渲染。"""
-        def check(e, phrase):
+        """中英双语下系统任务 verify_line 在基础交付/对话行后追加静默外发提示，保留验证命令与复跑返工说明，所有 receipt.* 模板带参数可渲染。"""
+        def check(e, phrase, no_verify_phrase, rework_phrase):
             tk = e.t
             x = e.task(schedule='proj#S1', owner=False)
             line = tk.verify_line(tk.load(x['id']))
@@ -486,6 +486,16 @@ class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
             for token in ('{handback}', '{send}', '{ask}'):
                 self.assertNotIn(token, line)
             self.assertIn(phrase, line)
+            self.assertIn(no_verify_phrase, line)
+            # 带验证命令的系统任务：验证命令和复跑返工说明不能被静默行顶掉
+            v = e.task(schedule='proj#S2', owner=False, verify='pytest -q')
+            vline = tk.verify_line(tk.load(v['id']))
+            self.assertIn('pytest -q', vline)
+            self.assertIn(rework_phrase, vline)
+            for op in ('handback', 'send', 'ask'):
+                self.assertIn(tk.ops.usage(op, tk.TASKS_CMD), vline)
+            self.assertIn(phrase, vline)
+            self.assertNotIn(no_verify_phrase, vline)
             keys = sorted(k for k in tk.i18n.TEXT if k.startswith('receipt.'))
             self.assertTrue(keys)
             for key in keys:
@@ -493,9 +503,9 @@ class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
                     out = tk.i18n.tr(lang, key, ref='proj#1', url='https://example.test/mr/1', who='Max', summary='做完了')
                     self.assertTrue(out)
                     self.assertNotIn('{', out)
-        check(self.e, '自动触发任务')
+        check(self.e, '自动触发任务', '派活时没定验证命令', '再跑一遍')
         en = AF.Inst(self, cfg_patch=lambda c: c.update(language='en'))
-        check(en, 'Automated task')
+        check(en, 'Automated task', 'no verify command was set at dispatch', 'runs it again in the worktree')
 
     def test_is_system_task_and_ext_webhook_four_timings(self):
         tk = self.e.t
