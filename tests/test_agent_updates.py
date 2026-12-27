@@ -1224,6 +1224,16 @@ class NotTestedSemanticsTest(Base):
         text_en = self.told[-1]
         self.assertIn('This run could not be completed', text_en); self.assertNotIn('这次没测完', text_en); self.assertNotIn('/agents issue', text_en)
 
+    def test_drill_unknown_version_head_uses_unknown_key(self):
+        self.au.installed = lambda name, conf: ''
+        text_zh = self.au.drill('devin', self.conf, lang='zh')
+        self.assertNotIn(' ? ', text_zh); self.assertIn('版本未知', text_zh)
+        text_en = self.au.drill('devin', self.conf, lang='en')
+        self.assertNotIn(' ? ', text_en); self.assertIn('version unknown', text_en)
+        self.au.installed = lambda name, conf: '3000.16.16'
+        text = self.au.drill('devin', self.conf, lang='zh')
+        self.assertIn('3000.16.16', text); self.assertNotIn('版本未知', text)
+
     def test_drill_not_done_is_not_a_failure_and_real_failure_still_is(self):
         self.use_fake_claude()
         text = self.au.drill('claude', self.conf, {'version': '5.3.0'}, self.decide)

@@ -1419,7 +1419,10 @@ def drill(name, agents_conf, meta=None, decide=None, lang="zh"):
     real_fail = next((x for x in steps if x["ok"] is False), None)
     not_done = next((x for x in steps if x["ok"] is None), None)
     record(name, v, v, real_fail is None and not_done is None, steps, "drill")
-    text = tr("agents.drill.head", lang, label=label(name), v=v or "?") + "\n" + "\n".join(step_lines(steps, lang))
+    if v:
+        text = tr("agents.drill.head", lang, label=label(name), v=v) + "\n" + "\n".join(step_lines(steps, lang))
+    else:
+        text = tr("agents.drill.head_unknown", lang, label=label(name)) + "\n" + "\n".join(step_lines(steps, lang))
     if real_fail:
         note(name, fail=fail_row(real_fail, v, **{"from": v}))
         if decide: decide(tr("agents.decide.drill_failed", lang), agent=name, why=f"{real_fail['step']}，{real_fail['detail']}"[:200])

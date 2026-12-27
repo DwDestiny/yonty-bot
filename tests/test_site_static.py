@@ -153,6 +153,12 @@ class SiteStaticTest(unittest.TestCase):
                 self.assertIsNone(pattern.search(low), f'{rel} 还留着预览脚手架或占位文字：{name}')
             self.assertLessEqual(len(text.splitlines()), MAX_LINES, f'{rel} 超过 {MAX_LINES} 行：拆文件或精简，页面文件和新源码一个上限')
 
+    def test_video_recovered_clears_film_status(self):
+        text = read_text(ROOT / 'site/js/app.js')
+        m = re.search(r'function videoRecovered\(\)\s*\{.*?\n  \}', text, re.S)
+        self.assertIsNotNone(m, 'site/js/app.js 找不到 videoRecovered()')
+        self.assertIn('setFilmStatus("")', m.group(0), 'videoRecovered() 恢复时必须调用 setFilmStatus("") 清除损坏态文字')
+
     def test_english_pages_zero_cjk(self):
         for rel in ENGLISH_PAGES:
             text = read_text(ROOT / rel)
