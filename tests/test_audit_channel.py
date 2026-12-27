@@ -118,6 +118,8 @@ class AuditSummaryAndBriefReceiptTest(Base):
         self.assertIn("Task report · MR:", en)
         self.assertEqual(self.b.audit_summary("结论：做完了 SILENT-1", kind="done"), "做完了 SILENT-1")
         self.assertEqual(self.b.audit_summary("结论：没定验证命令，服务没复核", kind="done"), "没定验证命令，服务没复核")
+        self.assertEqual(self.b.audit_summary("## 完成报告\n已修复登录页按钮对齐", kind="done"), "已修复登录页按钮对齐")
+        self.assertEqual(self.b.audit_summary("## 完成报告", kind="done"), "完成报告")
         self.assertEqual(self.b.audit_summary("", kind="done"), self.t.tr("receipt.no_detail"))
 
     def test_mr_url_extracted_for_github_gitlab_codeup_without_cjk_punctuation(self):
@@ -204,6 +206,48 @@ class HumanEventChannelDecouplingTest(Base):
         self.finish_event(w, "done", "结论：做完了 HOOK-DONE-1")
         self.assertFalse(self.sent_texts("HOOK-DONE-1"), self.e.sent)
         self.assertTrue([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == refw])
+
+        # 人类来源任务被 watch_fire 唤醒（带 ext_owner_turn + wh: 事件）：
+        # 无真人指令介入的唤醒轮静默；本轮有真人指令介入（n > wh_n）后按真人轮正常回精简回执
+        wh = self.t._mod("webhook")
+        h = self.delivery(title="事件唤醒人类任务", status="done")
+        refh = self.t.ref(h)
+        turn = (h.get("turn") or 0) + 1
+        ww = wh.add(self.t.ROOT, "proj", "gh", h["id"], "", "看看", "主人")
+        self.b.watch_fire(ww, "gh", {"delivery": "d-wake-human-silent"}, b'{"text": "hi @me"}')
+        hw = self.t.load(h["id"])
+        self.assertEqual((hw["status"], hw.get("ext_owner_turn")), ("approved", turn), hw)
+        self.assertTrue(self.t.is_system_task(hw))
+        self.assertFalse(self.t.is_system_origin(hw))
+        self.t.update(h["id"], status="running", turn=turn)
+        hw = self.t.load(h["id"])
+        self.assertEqual(self.b.human_event_action(hw, {"kind": "done", "text": "结论：做完了 WAKE-SILENT-1", "body": "结论：做完了 WAKE-SILENT-1"}),
+                         ("silent", "", "system_task_silent"))
+        self.e.sent.clear()
+        self.finish_event(self.t.load(h["id"]), "done", "结论：做完了 WAKE-SILENT-1")
+        self.assertFalse(self.sent_texts("WAKE-SILENT-1"), self.e.sent)
+        self.assertTrue([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == refh])
+
+        h2 = self.delivery(title="事件唤醒后人类介入", status="done")
+        refh2 = self.t.ref(h2)
+        turn2 = (h2.get("turn") or 0) + 1
+        ww2 = wh.add(self.t.ROOT, "proj", "gh", h2["id"], "", "看看", "主人")
+        self.b.watch_fire(ww2, "gh", {"delivery": "d-wake-human-brief"}, b'{"text": "hi @me"}')
+        self.t.inbox_add(h2["id"], "主人", True, "本轮真人插话", kind="指令")
+        h2w = self.t.load(h2["id"])
+        self.assertFalse(self.t.is_system_task(h2w))
+        self.t.update(h2["id"], status="running", turn=turn2)
+        h2w = self.t.load(h2["id"])
+        action, brief_text, _ = self.b.human_event_action(h2w, {"kind": "done", "text": "结论：做完了 WAKE-BRIEF-2", "body": "结论：做完了 WAKE-BRIEF-2"})
+        self.assertEqual(action, "brief")
+        self.assertIn("WAKE-BRIEF-2", brief_text)
+        self.e.sent.clear()
+        self.finish_event(self.t.load(h2["id"]), "done", "结论：做完了 WAKE-BRIEF-2")
+        brief = [x for x in self.dms() if "WAKE-BRIEF-2" in x]
+        self.assertEqual(len(brief), 1, self.dms())
+        self.assertLessEqual(len(brief[0].splitlines()), 3, brief[0])
+        self.assertIn("/task " + refh2, brief[0])
+        self.assertFalse([d for d in self.e.decisions() if d.get("kind") == silent_kind and d.get("task") == refh2])
 
         e = self.delivery(title="显式完成")
         self.assertTrue(self.cmd(e, "send", "--to", "主人", "--kind", "完成", "--text", "显式交付 SEND-OK-1")["ok"])

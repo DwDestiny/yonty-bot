@@ -430,29 +430,34 @@ def _empty_fail_shell(rest, fail_words):
 
 
 def audit_summary(text, kind="done", max_chars=160):
-    """把多屏审计原文压成一行摘要：跳过证据行、跨智能体交接行和纯章节标题；门禁壳/空失败壳后面有实质行时跳过它。"""
+    """把多屏审计原文压成一行摘要：跳过证据行、跨智能体交接行和纯章节标题；门禁壳/空失败壳后面有实质行时跳过它；纯 markdown 标题行后面还有实质行时跳过它。"""
     clean = MARK_RE.sub("", text or "")
-    lines = [_clean_audit_line(x) for x in clean.splitlines()]
-    lines = [x for x in lines if x]
+    rows = []
+    for raw in clean.splitlines():
+        x = _clean_audit_line(raw)
+        if x: rows.append((raw.strip(), x))
     ev_alt = tasks.i18n.audit_shell_alt("evidence")
     ho_alt = tasks.i18n.audit_shell_alt("handover")
     sec_alt = tasks.i18n.audit_shell_alt("section")
     head_alt = tasks.i18n.audit_shell_alt("head")
     gate_alt = tasks.i18n.audit_shell_alt("gate_shell")
     cands = []
-    for x in lines:
+    for raw, x in rows:
         if re.match(r"(?:" + ev_alt + r")", x, re.I): continue
         if re.search(ho_alt, x, re.I): continue
         core = re.sub(r"[:：]\s*$", "", x).strip()
         if re.fullmatch(r"(?:" + sec_alt + r")", core, re.I): continue
-        cands.append(x)
+        cands.append((raw, x))
     fail_words = {w.lower() for w in tasks.i18n.audit_shell("fail_empty")}
-    for i, x in enumerate(cands):
+    is_md_head = lambda raw: bool(re.match(r"^#{1,6}\s+\S", raw or ""))
+    for i, (raw, x) in enumerate(cands):
+        later = bool(cands[i + 1:])
         m = re.match(r"(?:" + head_alt + r")\s*", x, re.I)
         if not m:
+            if is_md_head(raw) and any(not is_md_head(r) for r, _ in cands[i + 1:]):
+                continue
             return _cut_summary(x, max_chars)
         rest = x[m.end():].strip()
-        later = bool(cands[i + 1:])
         if rest and kind == "done" and re.match(r"(?:" + gate_alt + r")", rest, re.I) and later:
             continue
         if rest and kind in ("failed", "lost") and _empty_fail_shell(rest, fail_words) and later:
