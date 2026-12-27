@@ -527,15 +527,16 @@ def brief_receipt(t, e, member_display="", with_at=False):
 
 
 def human_event_action(t, e, member_display="", with_at=False, recs=None):
-    """外发层唯一裁决器：返回 (silent|verbatim|brief, 文本, 静默原因)。系统完成静默、显式直达完成跳过、真人对话轮原样、其余精简回执。"""
-    sys_task = tasks.is_system_task(t)
+    """外发层唯一裁决器：返回 (silent|verbatim|brief, 文本, 静默原因)。仅系统发起的任务完成静默、显式直达完成跳过、真人对话轮原样、其余精简回执。"""
+    sys_origin = tasks.is_system_origin(t)
+    ext_wh = tasks.is_ext_webhook_turn(t, include_fetched=True)
     chat = tasks.is_chat_task(t)
     kind = e.get("kind")
-    if sys_task and kind == "done":
+    if sys_origin and kind == "done":
         return ("silent", "", "system_task_silent")
     if kind == "done" and tasks.dl.has_explicit_direct(tasks._me(), t, kinds=("完成",), recs=recs):
         return ("silent", "", "explicit_direct_skip")
-    if chat and not sys_task:
+    if chat and not sys_origin and not ext_wh:
         return ("verbatim", "", "")
     return ("brief", br.brief_receipt(t, e, member_display=member_display, with_at=with_at), "")
 
