@@ -6,11 +6,13 @@ Input:  bridge 模块（br：ROOT、channels、tasks、OWNER_NAME、META）；pr
 Output: state/proto.sock 上的 bot.* 应答与 ycp/event 事件；聊天历史只经 handlers.append_history 一条写盘路径；
         proto_start(br)/proto_stop(br)/attach_stdio(br, in_fd, out_fd) 三个入口
 Pos:    与 proto_wire.py、proto_handlers.py 同层的服务端装配。只被 bridge 的接线调用（PROTO、run_standalone_proto），
-        不反向导入 bridge；出站事件只有 record_outbound/record_inbound 和各 emit_* 一处组装。
+        不反向导入 bridge；出站事件只有 record_outbound/record_inbound 和各 emit_* 一处组装；appliedOps/uiPrompt/mr
+        的脱敏复用 proto_board.sanitize_applied_ops/sanitize_ui_prompt/sanitize_mr。
 """
 
 import importlib.util
 import logging
+import re
 import os
 import socket
 import stat
@@ -39,7 +41,16 @@ def _load(name):
     return mod
 
 
-_wire, _handlers = _load("proto_wire"), _load("proto_handlers")
+_wire, _handlers, _board = _load("proto_wire"), _load("proto_handlers"), _load("proto_board")
+_CAPABILITIES = {"bot": True, "board": True, "subscriptions": "ycp/subscribe"}
+_SECRET_RE = re.compile(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*(?:(?:bearer|basic)\s+)?|bearer\s+)\S+", re.I)
+_SECRET_TOKEN_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|glpat-[A-Za-z0-9_-]{12,})\b")
+
+
+def _clean(value, limit=500):
+    if value is None: return ""
+    text = str(value); text = _SECRET_RE.sub(r"\1***", text); text = _SECRET_TOKEN_RE.sub("***", text)
+    return "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)[:limit]
 
 
 def _ref(raw):
@@ -114,8 +125,10 @@ class ProtoServer:
                                          source_channel=channel, external_ref=ext, aborted=aborted)
         except Exception: log.exception("proto history write failed")
 
-    def record_outbound(self, channel, target, text, turn_id, msg_seq, external_ref=None, aborted=False, in_reply_to=""):
-        """一条已发出去的回复：按 (assistant, turnId, msgSeq) 去重，写一条历史，再发 bot.message.final。"""
+    def record_outbound(self, channel, target, text, turn_id, msg_seq, external_ref=None, aborted=False, in_reply_to="",
+                        applied_ops=None, ui_prompt=None, **extra):
+        """一条已发出去的回复：按 (assistant, turnId, msgSeq) 去重，写一条历史，再发 bot.message.final。
+        appliedOps/uiPrompt 只透传脱敏后的字段，明文密钥不进入事件。"""
         text = str(text or "")
         if self._dedupe("assistant", turn_id, msg_seq): return None
         mid = self._message_id(channel, turn_id, msg_seq)
@@ -126,6 +139,10 @@ class ProtoServer:
         if aborted: data["aborted"] = True
         if in_reply_to: data["inReplyToTurnId"] = str(in_reply_to)
         if ext is not None: data["externalRef"] = ext
+        ops = _board.sanitize_applied_ops(applied_ops if applied_ops is not None else extra.get("appliedOps"))
+        if ops is not None: data["appliedOps"] = ops
+        ui = _board.sanitize_ui_prompt(ui_prompt if ui_prompt is not None else extra.get("uiPrompt"))
+        if ui is not None: data["uiPrompt"] = ui
         self.hub.publish("bot.message.final", data)
         return mid
 
@@ -173,6 +190,10 @@ class ProtoServer:
                     "sourceChannel": channel, "role": "assistant", "text": str(ev.get("text") or "")}
             if ev.get("aborted"): data["aborted"] = True
             if ext is not None: data["externalRef"] = ext
+            ops = _board.sanitize_applied_ops(ev.get("appliedOps") if "appliedOps" in ev else ev.get("applied_ops"))
+            if ops is not None: data["appliedOps"] = ops
+            ui = _board.sanitize_ui_prompt(ev.get("uiPrompt") if "uiPrompt" in ev else ev.get("ui_prompt"))
+            if ui is not None: data["uiPrompt"] = ui
             self.hub.publish(typ, data)
             return True
         return False
@@ -221,6 +242,10 @@ class ProtoServer:
         data = {"taskId": p.get("taskId"), "ref": p.get("ref"), "project": p.get("project"), "status": p.get("status")}
         for key in ("eventKind", "summary"):
             if p.get(key) not in (None, ""): data[key] = p.get(key)
+        for key in ("title", "memberId", "waitWhy"):
+            if p.get(key) not in (None, ""): data[key] = _clean(p.get(key), 500)
+        mr = _board.sanitize_mr(p.get("mr"))
+        if mr is not None: data["mr"] = mr
         ext = _ref(p.get("externalRef"))
         if ext is not None: data["externalRef"] = ext
         return self.hub.publish("bot.task.progress", data)
@@ -349,7 +374,7 @@ class ProtoServer:
         def closed():
             with self._cond: self._clients.pop(key, None)
         session = _wire.ClientSession(conn.makefile("rb"), conn.sendall, conn.close, self.hub, self.dispatch,
-                                      self._server_info(), {"bot": True, "subscriptions": "ycp/subscribe"}, on_close=closed)
+                                      self._server_info(), dict(_CAPABILITIES), on_close=closed)
         with self._cond:
             if key in self._clients and not getattr(session, "_finished", False):
                 self._clients[key] = (conn, session)
@@ -446,7 +471,7 @@ def attach_stdio(br, in_fd, out_fd):
             except OSError as exc: log.debug("proto stdio already closed: %s", exc)
 
     session = _wire.ClientSession(reader, write_fn, close_fn, server.hub, server.dispatch,
-                                  server._server_info(), {"bot": True, "subscriptions": "ycp/subscribe"},
+                                  server._server_info(), dict(_CAPABILITIES),
                                   on_close=done.set)
     try: done.wait()
     finally:
