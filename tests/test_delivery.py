@@ -768,6 +768,7 @@ class OutboxReplyBoundaryTest(V2Base):
             f.write(json.dumps({'op': 'send', 'to': '上级', 'kind': '完成', 'text': '完成类', 'rid': 'c' * 32}, ensure_ascii=False) + '\n')
         self.assertTrue(self.t.outbox_has_pending_reply(t['id']))
         self.assertFalse(os.path.exists(os.path.join(d, 'outbox.off')), '只读探测绝不改 outbox.off')
+        self.assertTrue([x for x in self.e.decisions() if x.get('kind') == '发件箱坏行' and x.get('task') == t['id'] and x.get('why')])
 
 
 if __name__ == '__main__':

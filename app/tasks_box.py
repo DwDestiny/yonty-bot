@@ -911,7 +911,7 @@ def outbox_drain(tid, slow=None, budget=None):
 
 
 def outbox_has_pending_reply(tid):
-    """纯只读：发件箱里有没有还没办的 reply 或 send 完成（只看不办、不改 outbox.off 和任何状态文件）。解析坏行跳过。"""
+    """纯只读：发件箱里有没有还没办的 reply 或 send 完成（只看不办、不改 outbox.off）。坏行记决策日志后跳过。"""
     d = tk.tdir(tid)
     off_p = os.path.join(d, "outbox.off")
     off = 0
@@ -922,11 +922,12 @@ def outbox_has_pending_reply(tid):
     done = outbox.handled(d)
     for line, _pos in rows:
         try: r = outbox.parse(line)
-        except ValueError: continue
-        rid = r.get("rid")
-        if rid and rid in done: continue
-        if r.get("op") == "reply" or (r.get("op") == "send" and dl._canon_cat(r.get("kind") or "") == "完成"):
-            return True
+        except ValueError as e: tk.decide(T('发件箱坏行'), task=tid, why=str(e)[:200])
+        else:
+            rid = r.get("rid")
+            if rid and rid in done: continue
+            if r.get("op") == "reply" or (r.get("op") == "send" and dl._canon_cat(r.get("kind") or "") == "完成"):
+                return True
     return False
 
 
