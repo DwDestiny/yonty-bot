@@ -2042,6 +2042,25 @@ class DocsTest(Base):
                 if m.group(2) not in ops[m.group(1)]['args']['do'].get('choices', ()): bad.append(f'{f.name}: {m.group(0)}')
         self.assertEqual(bad, [])
 
+    def test_docs_send_target_and_kind_use_real_vocabulary(self):
+        """说明里 tasks.py send 的 --to/--kind 只能写词表认得的字面量：写错英文或用了别的词，这里就失败。"""
+        delivery = self.t._mod('delivery')
+        placeholder = {'目标', '类别', '分类', '成员名', '短名', 'Max'}
+        seen = {'to': [], 'kind': []}
+        bad = []
+        for f in (p for p in TB.repo_files('app/docs-agent') if p.suffix == '.md'):
+            text = f.read_text(encoding='utf-8')
+            for m in re.finditer(r"\b(?:tasks\.py\s+)?send\b((?:\s+--[a-z-]+(?:\s+(?!--)[^\s\x60]+)?)*)", text):
+                for flag, val in re.findall(r"--(to|kind)\s+([^\s\x60]+)", m.group(1)):
+                    val = val.rstrip('.,;:)）')
+                    if not val or val.startswith(('<', '=')) or '#' in val or val in placeholder: continue
+                    seen[flag].append(val)
+                    canon = delivery._canon_target(val) if flag == 'to' else delivery._canon_cat(val)
+                    if not canon: bad.append(f'{f.name}: --{flag} {val}')
+        self.assertGreaterEqual(len(set(seen['to'])), 4, seen['to'])
+        self.assertGreaterEqual(len(set(seen['kind'])), 2, seen['kind'])
+        self.assertEqual(bad, [])
+
 
 class MigrateTest(Base):
     def test_running_schedules_become_members_once(self):
