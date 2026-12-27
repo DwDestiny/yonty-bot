@@ -2061,6 +2061,16 @@ class DocsTest(Base):
         self.assertGreaterEqual(len(set(seen['kind'])), 2, seen['kind'])
         self.assertEqual(bad, [])
 
+    def test_docs_agent_reply_and_chat_write_guard_6_12(self):
+        """6.12.0 口径：中英智能体参考都写明 tasks.py reply 统一对人发话、模型最后回复与 handback 归内部审计、对话轮 FCB_CHAT=1 写仓护栏。"""
+        for lead, ctrl in (('项目负责人参考.md', '主控.md'), ('en/项目负责人参考.md', 'en/主控.md')):
+            for name in (lead, ctrl):
+                text = (ROOT / 'app' / 'docs-agent' / name).read_text(encoding='utf-8')
+                self.assertIn('tasks.py reply', text, name)
+            text = (ROOT / 'app' / 'docs-agent' / lead).read_text(encoding='utf-8')
+            for phrase in ('FCB_CHAT=1', '_tmp/', 'handback'):
+                self.assertIn(phrase, text, lead)
+
 
 class MigrateTest(Base):
     def test_running_schedules_become_members_once(self):
