@@ -64,7 +64,7 @@ Since 4.0 the owner became a named **member** and a job became a **line** (versi
 
 `from`/`to` can be a person, coordinator, owner or helper. Owners do not talk to each other directly; cross-job messages go into the other's dossier; owner-coordinator messages go through storage. Delivery supports categories, deduplication, rate limits and length limits. See `delivery` in [config.md](../config.md) (Chinese) and section 2 of [tasks.md](tasks.md).
 
-### Separating internal task audit from user-facing messages
+### Separating internal task audit from user-facing messages (since 6.11.0)
 
 The audit surface and the user-facing communication surface are kept apart:
 

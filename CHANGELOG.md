@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.10.1 · 2026-12-25 · 维护：Yonty Bot contributors
+> 6.11.0 · 2026-12-27 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,27 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.11.0] - 2026-12-27
+
+这一版把内部任务审计（`tasks.py handback`、`events.jsonl`、`/task`、`/task info`、收件箱）与对人通信面解耦：webhook 发起的自动化任务正常 `done` 默认静默、定时任务与其他非对话交付发 1–2 行精简服务回执、失败/中断永不跳过；并补齐 Wave 1 底层数据与通道解耦（系统起源判定、信箱隔离、显式直达与防伪校验）。升级不用等任务跑完，没有人工步骤。
+
+### 新增
+- 审计与对人通信解耦（PR `#421`，`app/bridge_relay.py`、`app/bridge_commands.py`、`app/delivery.py`、`tests/test_audit_channel.py`）：新增 `audit_summary` / `_extract_mr_url` / `_actionable_note` / `brief_receipt` / `human_event_action` 并接入 `member_say` 与 `task_relay`；`bridge_commands.py` 补齐 `delivery_detail_lines(t, full=...)` 使 `/task info` 返回全文且对 failed/lost 对话轮展示审计详情；webhook 触发自动化任务 `done` 默认对主人私聊静默（`decisions.jsonl` 记 `系统任务静默`、抄送记静默注、`/task <编号>` 查摘要、`/task info <编号>` 查未截断全文），显式 `tasks.py send`/`ask` 原样送达，失败/中断发 1–3 行精简告警；定时任务（`schedule`）不静默（直接投递完成发 1–2 行精简回执，下级定时汇报进空闲负责人收件箱照旧唤醒负责人对话轮原样汇报）；人工异步交付（`chat=False`）与被 webhook 唤醒的人工任务已显式 `send --kind 完成` 不重复补发，未显式回报或主控未接管（含 `bridge_watch.py` `not RELAY_ON` 路径）统一发 1–2 行精简回执 并附 `任务回报 · 详情：/task <编号>`（有 MR 时带合并请求链接），下级交直属上级成员收件箱保留完整审计；
+- 显式直达与防伪（PR `#420`，`app/delivery.py`）：新增显式直达 `via="direct_send"` + `from.turn` + `_mac_ok` 防伪校验与 `has_explicit_direct`，对话轮剥离 `handover_note` 并在拉收件箱前清除 `ext_owner_turn`，`tasks_run.py` 保留 `verify` 字段；`app/tasks_run.py`、`app/tasks_team.py`；
+- 精简回执/系统静默双语键（PR `#420`，`app/i18n.py`、`app/texts/core_tasks.json`）。
+
+### 变更
+- 底层数据与通道解耦（PR `#420`，`app/tasks_tree_ops.py`、`app/members_mailbox.py`）：拆分 `is_system_origin`（webhook/定时等自动化起源）与 `is_system_task`（含被 webhook 唤醒的人工任务临时降权）；`members_mailbox.py` 30 分钟复用隔离改按 `is_system_origin` 判定并锁显式 `task=Y`、放行下级留言；
+- 未知版本提示（PR `#419`，`app/bridge_commands.py` 或相关）：`/agents drill` 与 `/agents issue` 未知版本改用双语「版本未知 / version unknown」（不再显示裸 `?`）；
+- `site/js/app.js` `videoRecovered()` 在减少动效开启时恢复 `ui.still` 暂停提示并解除播放/字幕按钮禁用（PR `#419`）。
+
+### 修复
+- 6.10.1 巡园尾账（PR `#419`）：补齐 `docs/guide.md` 6.10.1 记录与 `features/{README,ctl-tooling}.md` 终态描述；
+- 同步 6 份 `app/docs-agent/` 中英文参考、`docs/{,en/}architecture.md` 与 4 份功能地图新口径，并在 `tests/test_members.py` 的 `DocsTest` 补齐 `tasks.py send --to/--kind` i18n 词表防回退测试（PR `#422`）。
+
+### 升级说明
+升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。老实例升级后：webhook 自动任务正常完成改为默认静默、人工异步未显式汇报改为 1–2 行精简回执，`/task info <编号>` 可查全文。
 
 ## [6.10.1] - 2026-12-25
 
