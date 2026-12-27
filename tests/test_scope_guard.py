@@ -555,6 +555,110 @@ class InstanceProtectedWriteTest(ScopeGuardFixture):
                 self.assertEqual(self.raw(tool, args)[0], 2)
         self.assertEqual(self.raw("MultiEdit", {"file_path": str(self.repo / "a.txt"), "edits": []}, private="1")[0], 0)
 
+class ChatWriteGuardTest(ScopeGuardFixture):
+    """对话轮（FCB_CHAT=1）结构化写仓护栏：五家 harness 的默认范围和带范围成员都只许写工作树 _tmp/；读、服务通道命令和对话轮外的写入照常。"""
+
+    def raw(self, tool, args, scope="exec", harness="", chat="1", private="0", cwd=None):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home), "LANG": "C.UTF-8", "FCB_OWNER": "1",
+               "FCB_PRIVATE": private, "FCB_CONFIG": str(self.config), "YB_HOOK_LOG": str(self.hook_log)}
+        if scope: env["FCB_SCOPE"] = self.scope[scope]
+        if harness: env["YB_HARNESS"] = harness
+        if chat is not None: env["FCB_CHAT"] = chat
+        data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": str(cwd or self.repo)}
+        r = subprocess.run([sys.executable, str(self.inst / "hooks" / "scope_guard.py")], input=json.dumps(data),
+                           capture_output=True, text=True, env=env, cwd=str(cwd or self.repo), timeout=40)
+        return r.returncode, r.stdout + r.stderr
+
+    def readonly_scope(self):
+        if "chatreadonly" not in self.scope:
+            p = self.work / "scopes" / "chatreadonly.json"
+            obj = json.loads(Path(self.scope["exec"]).read_text(encoding="utf-8"))
+            obj["caps"] = ["fs.read.file", "fs.search.content", "fs.search.path"]
+            obj["tools"] = ["Read", "Grep", "Glob"]
+            p.write_text(json.dumps(obj), encoding="utf-8")
+            self.scope["chatreadonly"] = str(p)
+        return "chatreadonly"
+
+    def test_chat_turn_structured_write_guard_blocks_repo_paths_across_all_harnesses(self):
+        """FCB_CHAT=1：绝对/相对路径、../ 穿越、_tmp2、_tmp 本身、_tmp/软链逃逸在五家 harness 的默认范围和带范围成员都 exit 2；
+        中英文提示准确且绝不含 grant --read；写工作树 _tmp/ 草稿、FCB_CHAT 未设或 0 时写仓库、对话轮读仓库照常。"""
+        wt = self.repo
+        (wt / "_tmp" / "sub").mkdir(parents=True, exist_ok=True)
+        (wt / "_tmp2").mkdir(exist_ok=True)
+        link = wt / "_tmp" / "esc.md"
+        if not link.is_symlink(): os.symlink(str(self.home / "outside.md"), link)
+        bad = [str(wt / "a.txt"), str(wt / "new.md"), "a.txt", str(wt / "_tmp2" / "x"),
+               str(wt / "_tmp" / ".." / "a.txt"), str(link), str(wt / "_tmp")]
+        for harness in ("", "zcode", "agy", "devin", "pi"):
+            for scope in ("exec", "default"):
+                for p in bad:
+                    with self.subTest(harness=harness, scope=scope, path=p):
+                        rc, out = self.raw("Write", {"file_path": p, "content": "x"}, scope=scope, harness=harness, chat="1")
+                        self.assertEqual(rc, 2, out[-400:])
+                        self.assertIn("对话轮不能提交、推送或建合并请求", out)
+                        self.assertIn("tasks.py dispatch", out); self.assertIn("tasks.py reply", out)
+                        self.assertNotIn("grant --read", out)
+        for tool, ti in (("Edit", {"file_path": str(wt / "a.txt"), "old_string": "a", "new_string": "b"}),
+                         ("MultiEdit", {"file_path": str(wt / "a.txt"), "edits": []}),
+                         ("NotebookEdit", {"notebook_path": str(wt / "nb.ipynb"), "new_source": "x"})):
+            with self.subTest(tool=tool):
+                rc, out = self.raw(tool, ti, scope=None, chat="1")
+                self.assertEqual(rc, 2, out[-300:]); self.assertIn("对话轮", out); self.assertNotIn("grant --read", out)
+        rc, out = self.raw("Write", {}, chat="1")
+        self.assertEqual(rc, 2, "写工具没带目标路径时 FCB_CHAT 也要失败关闭：" + out[-300:])
+        for harness in ("", "zcode", "agy", "devin", "pi"):
+            for p in (str(wt / "_tmp" / "draft.md"), "_tmp/sub/note.md"):
+                with self.subTest(harness=harness, ok_path=p):
+                    rc, out = self.raw("Write", {"file_path": p, "content": "x"}, scope="exec", harness=harness, chat="1")
+                    self.assertEqual(rc, 0, out[-400:])
+        for harness in ("", "zcode", "agy", "devin", "pi"):
+            for chat in (None, "0"):
+                with self.subTest(harness=harness, chat=chat):
+                    self.assertEqual(self.raw("Write", {"file_path": str(wt / "a.txt"), "content": "x"}, scope="exec", harness=harness, chat=chat)[0], 0)
+                    self.assertEqual(self.raw("Edit", {"file_path": str(wt / "a.txt"), "old_string": "a", "new_string": "b"}, scope="exec", harness=harness, chat=chat)[0], 0)
+        for tool, args in (("Read", {"file_path": str(wt / "a.txt")}), ("Grep", {"pattern": "K", "path": str(wt)}),
+                           ("Glob", {"pattern": "*.txt", "path": str(wt)})):
+            with self.subTest(read_tool=tool):
+                self.assertEqual(self.raw(tool, args, scope="exec", chat="1")[0], 0)
+        self.assertEqual(self.raw("LS", {"path": str(wt)}, scope=None, chat="1")[0], 0)
+        saved = self.config.read_bytes()
+        try:
+            cfg = json.loads(saved); cfg["language"] = "en"
+            self.config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            rc, out = self.raw("Write", {"file_path": str(wt / "a.txt"), "content": "x"}, chat="1")
+        finally:
+            self.config.write_bytes(saved)
+        self.assertEqual(rc, 2, out[-400:])
+        self.assertIn("Chat turns cannot commit, push or create merge requests", out)
+        self.assertIn("tasks.py dispatch", out); self.assertIn("tasks.py reply", out)
+        self.assertNotIn("grant --read", out)
+
+    def test_chat_turn_allows_tmp_drafts_reply_and_owner_rules_chat_ws(self):
+        """FCB_CHAT=1 的对话轮：_tmp 四种写法照常；reply 在没 Bash 范围也经 CTRL_OPS 放行（单行与 heredoc）；
+        主人私聊（FCB_CHAT 未设）改守则、实例 _tmp、chat-ws 和工作区照常。"""
+        wt, inst = self.repo, self.inst
+        (wt / "_tmp" / "sub").mkdir(parents=True, exist_ok=True)
+        for tool, ti in (("Write", {"file_path": str(wt / "_tmp" / "draft.md"), "content": "x"}),
+                         ("Edit", {"file_path": str(wt / "_tmp" / "sub" / "note.md"), "old_string": "a", "new_string": "b"}),
+                         ("MultiEdit", {"file_path": str(wt / "_tmp" / "draft.md"), "edits": []}),
+                         ("NotebookEdit", {"notebook_path": str(wt / "_tmp" / "sub" / "nb.ipynb"), "new_source": "x"})):
+            with self.subTest(tool=tool): self.assertEqual(self.raw(tool, ti, scope=None, chat="1")[0], 0)
+        tp, ro = str(inst / "tasks.py"), self.readonly_scope()
+        for cmd in (f"python3 {tp} reply --text hi", f"python3 {tp} reply <<'EOF'\nhi\nEOF",
+                    f"python3 {tp} handover --task proj#1", f"python3 {tp} handback --verdict done"):
+            with self.subTest(cmd=cmd):
+                rc, out = self.raw("Bash", {"command": cmd}, scope=ro, chat="1")
+                self.assertEqual(rc, 0, "没 Bash 范围的成员经 CTRL_OPS 放行：" + out[-300:])
+        for harness in ("", "agy"):
+            with self.subTest(harness=harness):
+                self.assertEqual(self.raw("Bash", {"command": f"python3 {tp} reply --text hi"}, scope=ro, harness=harness, chat="1")[0], 0)
+                self.assertEqual(self.raw("Bash", {"command": f"python3 {tp} dispatch --title x"}, scope="exec", harness=harness, chat="1")[0], 0)
+        for args in ({"file_path": str(inst / "rules.md"), "content": "x"}, {"file_path": str(inst / "_tmp" / "x.txt"), "content": "x"},
+                     {"file_path": str(inst / "chat-ws" / "x.txt"), "content": "x"}, {"file_path": str(wt / "ws.txt"), "content": "x"}):
+            with self.subTest(owner_private=args["file_path"]):
+                self.assertEqual(self.raw("Write", args, scope=None, private="1", chat=None)[0], 0)
+
+
 class ScopedShellGitBypassTest(ScopeGuardDenyExtraTest):
     """带范围成员只给 Bash(git:*) 时，git 的自身执行口子和绕着叫 git 的写法都不能放行（secfix A/B）。"""
 

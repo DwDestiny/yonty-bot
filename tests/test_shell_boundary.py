@@ -333,6 +333,46 @@ class Rewrite(Base):
         self.assertTrue(ok, "没有 Bash 时 handback 服务通道仍放行：" + out)
         self.assertNotIn("bwrap", cmd, "服务通道不改写")
 
+    def test_scoped_act_is_service_allowed_while_file_flags_heredoc_and_chains_stay_guarded(self):
+        """T01b（v6.12.0）：带读边界和 Bash 的 agy/Devin 成员，单条纯参数 tasks.py act 带 SERVICE_MARK 不送进 bwrap；
+        act 的 --file/--spec/--register（含 = 写法）、heredoc、拼接照旧入箱或被拒；无 Bash 权限成员跑 act 被拒；grant --file 照常。"""
+        tasks_py = os.path.realpath(str(self.e.inst / "tasks.py"))
+        allowed = [
+            f"python3 {shlex.quote(tasks_py)} act note --text hello",
+            f"python3 {shlex.quote(tasks_py)} grant --do read --id g1 --file /tmp/x",
+        ]
+        guarded = [
+            f"python3 {shlex.quote(tasks_py)} act --register foo",
+            f"python3 {shlex.quote(tasks_py)} act --file /tmp/x",
+            f"python3 {shlex.quote(tasks_py)} act --spec /tmp/x",
+            f"python3 {shlex.quote(tasks_py)} act --register=foo",
+            f"python3 {shlex.quote(tasks_py)} act --file=/tmp/x",
+            f"python3 {shlex.quote(tasks_py)} act --spec=/tmp/x",
+            f"python3 {shlex.quote(tasks_py)} act note <<'EOF'\nhi\nEOF",
+            f"python3 {shlex.quote(tasks_py)} act note --text hi && id",
+        ]
+        for agent in ("agy", "devin"):
+            with self.subTest(agent=agent):
+                task, _shared = self.shell_task("T01act" + agent, agent=agent)
+                env = self.hook_env(task, self.t.shell_box(task))
+                self.assertTrue(env.get("YB_SHELL_BOX", "").startswith("/usr/bin/bwrap"), env.get("YB_SHELL_BOX", "没有改写箱"))
+                run = (lambda cmd: self.agy_shell(task, cmd, env)) if agent == "agy" else (lambda cmd: self.devin_shell(cmd, env))
+                for cmd in allowed:
+                    with self.subTest(cmd=cmd):
+                        ok, rewritten, out = run(cmd)
+                        self.assertTrue(ok, "act 纯参数调用要放行：" + out)
+                        self.assertNotIn("bwrap", rewritten, "act 服务命令不送进 bwrap：" + rewritten)
+                for cmd in guarded:
+                    with self.subTest(cmd=cmd):
+                        ok, rewritten, out = run(cmd)
+                        self.assertTrue((not ok) or rewritten.startswith(env["YB_SHELL_BOX"]),
+                                        "act 文件参数/heredoc/拼接仍要入箱或被拒：" + out + " | " + rewritten)
+        no_bash, _shared = self.shell_task("T01act无Bash", agent="agy", tools="Read")
+        env = self.hook_env(no_bash)
+        ok, cmd, out = self.agy_shell(no_bash, f"python3 {shlex.quote(tasks_py)} act note --text hello", env)
+        self.assertFalse(ok, "没有 Bash 的只读成员跑 act 要被能力白名单拒绝：" + out)
+        self.assertNotIn("yb-service-control", out)
+
 
 class AcpPrecheck(Base):
     """句 4、5：agy 配 ACP 时的 shell 边界失败关闭。"""
