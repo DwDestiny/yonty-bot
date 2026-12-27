@@ -6,7 +6,8 @@ Input:  bridge 模块（br：ROOT、channels、tasks、OWNER_NAME、META）；pr
 Output: state/proto.sock 上的 bot.* 应答与 ycp/event 事件；聊天历史只经 handlers.append_history 一条写盘路径；
         proto_start(br)/proto_stop(br)/attach_stdio(br, in_fd, out_fd) 三个入口
 Pos:    与 proto_wire.py、proto_handlers.py 同层的服务端装配。只被 bridge 的接线调用（PROTO、run_standalone_proto），
-        不反向导入 bridge；出站事件只有 record_outbound/record_inbound 和各 emit_* 一处组装。
+        不反向导入 bridge；出站事件只有 record_outbound/record_inbound 和各 emit_* 一处组装；appliedOps/uiPrompt/mr
+        的脱敏复用 proto_board.sanitize_applied_ops/sanitize_ui_prompt/sanitize_mr。
 """
 
 import importlib.util
@@ -40,85 +41,16 @@ def _load(name):
     return mod
 
 
-_wire, _handlers = _load("proto_wire"), _load("proto_handlers")
+_wire, _handlers, _board = _load("proto_wire"), _load("proto_handlers"), _load("proto_board")
 _CAPABILITIES = {"bot": True, "board": True, "subscriptions": "ycp/subscribe"}
 _SECRET_RE = re.compile(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*(?:(?:bearer|basic)\s+)?|bearer\s+)\S+", re.I)
 _SECRET_TOKEN_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|glpat-[A-Za-z0-9_-]{12,})\b")
-_DANGER_KEYS = {"value", "secret", "secrets", "token", "password", "passwd", "apikey", "appsecret", "clientsecret",
-                "privatekey", "plaintext", "credential", "credentials", "encryptkey"}
-
-
-def _danger_key(k, v=None):
-    low = str(k or "").lower()
-    if low in _DANGER_KEYS: return not (low == "secret" and isinstance(v, bool))
-    return any(x in low for x in ("secret", "token", "password", "passwd", "credential", "privatekey", "plaintext", "apikey"))
-_MR_STATES = ("draft", "open", "merged", "closed")
 
 
 def _clean(value, limit=500):
     if value is None: return ""
     text = str(value); text = _SECRET_RE.sub(r"\1***", text); text = _SECRET_TOKEN_RE.sub("***", text)
     return "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)[:limit]
-
-
-def _clean_url(url):
-    text = str(url or "").strip().rstrip(".,;)]}")
-    if not re.match(r"^https?://", text, re.I): return ""
-    text = text.split("?", 1)[0].split("#", 1)[0]
-    return re.sub(r"^(https?://)[^/@\s]+@", r"\1", text, flags=re.I)[:1000]
-
-
-def _number(value):
-    if isinstance(value, bool) or value is None: return None
-    if isinstance(value, int): return value if value >= 0 else None
-    if isinstance(value, str) and value.strip().isdigit(): return int(value.strip())
-    return None
-
-
-def _sanitize_mr(raw):
-    if not isinstance(raw, dict): return None
-    state = raw.get("state") if raw.get("state") in _MR_STATES else "draft"
-    return {"url": _clean_url(raw.get("url")), "number": _number(raw.get("number")),
-            "platform": _clean(raw.get("platform"), 60), "state": state,
-            "branch": _clean(raw.get("branch"), 200), "target": _clean(raw.get("target"), 200)}
-
-
-def _sanitize_ops(raw):
-    if not isinstance(raw, list): return None
-    out = []
-    for item in raw[:50]:
-        if not isinstance(item, dict): continue
-        row = {"op": _clean(item.get("op"), 100), "summary": _clean(item.get("summary"), 500),
-               "reversible": bool(item.get("reversible"))}
-        undo = item.get("undoHint")
-        if isinstance(undo, str) and undo.strip(): row["undoHint"] = _clean(undo, 300)
-        out.append(row)
-    return out
-
-
-def _sanitize_ui(raw):
-    if not isinstance(raw, dict): return None
-    out = {}
-    for k, v in list(raw.items())[:40]:
-        if not isinstance(k, str) or _danger_key(k, v): continue
-        if k == "fields":
-            if not isinstance(v, list): continue
-            fields = []
-            for item in v[:100]:
-                if isinstance(item, str): fields.append(_clean(item, 200))
-                elif isinstance(item, dict):
-                    row = {}
-                    for fk, fv in list(item.items())[:30]:
-                        if not isinstance(fk, str) or _danger_key(fk, fv): continue
-                        if isinstance(fv, str): row[fk] = _clean(fv, 200)
-                        elif fv is None or isinstance(fv, (bool, int, float)): row[fk] = fv
-                    fields.append(row)
-            out["fields"] = fields
-        elif isinstance(v, str): out[k] = _clean(v, 500)
-        elif v is None or isinstance(v, (bool, int, float)): out[k] = v
-        elif isinstance(v, list) and len(v) <= 50 and all(isinstance(x, (str, int, float, bool)) for x in v):
-            out[k] = [_clean(x, 200) if isinstance(x, str) else x for x in v]
-    return out or None
 
 
 def _ref(raw):
@@ -207,9 +139,9 @@ class ProtoServer:
         if aborted: data["aborted"] = True
         if in_reply_to: data["inReplyToTurnId"] = str(in_reply_to)
         if ext is not None: data["externalRef"] = ext
-        ops = _sanitize_ops(applied_ops if applied_ops is not None else extra.get("appliedOps"))
+        ops = _board.sanitize_applied_ops(applied_ops if applied_ops is not None else extra.get("appliedOps"))
         if ops is not None: data["appliedOps"] = ops
-        ui = _sanitize_ui(ui_prompt if ui_prompt is not None else extra.get("uiPrompt"))
+        ui = _board.sanitize_ui_prompt(ui_prompt if ui_prompt is not None else extra.get("uiPrompt"))
         if ui is not None: data["uiPrompt"] = ui
         self.hub.publish("bot.message.final", data)
         return mid
@@ -258,9 +190,9 @@ class ProtoServer:
                     "sourceChannel": channel, "role": "assistant", "text": str(ev.get("text") or "")}
             if ev.get("aborted"): data["aborted"] = True
             if ext is not None: data["externalRef"] = ext
-            ops = _sanitize_ops(ev.get("appliedOps") if "appliedOps" in ev else ev.get("applied_ops"))
+            ops = _board.sanitize_applied_ops(ev.get("appliedOps") if "appliedOps" in ev else ev.get("applied_ops"))
             if ops is not None: data["appliedOps"] = ops
-            ui = _sanitize_ui(ev.get("uiPrompt") if "uiPrompt" in ev else ev.get("ui_prompt"))
+            ui = _board.sanitize_ui_prompt(ev.get("uiPrompt") if "uiPrompt" in ev else ev.get("ui_prompt"))
             if ui is not None: data["uiPrompt"] = ui
             self.hub.publish(typ, data)
             return True
@@ -312,7 +244,7 @@ class ProtoServer:
             if p.get(key) not in (None, ""): data[key] = p.get(key)
         for key in ("title", "memberId", "waitWhy"):
             if p.get(key) not in (None, ""): data[key] = _clean(p.get(key), 500)
-        mr = _sanitize_mr(p.get("mr"))
+        mr = _board.sanitize_mr(p.get("mr"))
         if mr is not None: data["mr"] = mr
         ext = _ref(p.get("externalRef"))
         if ext is not None: data["externalRef"] = ext
