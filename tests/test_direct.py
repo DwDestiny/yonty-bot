@@ -327,6 +327,24 @@ class ChatTurnNoShipTest(DirectBase):
         self.assertEqual(self.t.run_env(t).get('FCB_CHAT'), '1')
         self.assertIsNone(self.t.run_env(dict(t, chat=False)).get('FCB_CHAT'))
 
+    def test_chat_turn_write_guard_blocks_repo_and_allows_worktree_tmp_drafts(self):
+        """对话轮的真实环境（run_env 带 FCB_CHAT=1）：private_guard 和 scope_guard 都挡住写仓库文件，工作树 _tmp/ 草稿照常。"""
+        t = self.chat_task()
+        self.assertEqual(self.t.run_env(t).get('FCB_CHAT'), '1')
+        wt = str(self.e.repo); os.makedirs(os.path.join(wt, '_tmp'), exist_ok=True)
+        env = self.e.clean_env(FCB_CHAT='1', FCB_OWNER='1')
+        for hook in ('private_guard.py', 'scope_guard.py'):
+            for p in (os.path.join(wt, 'a.txt'), os.path.join(wt, '_tmp', '..', 'a.txt'), os.path.join(wt, '_tmp2', 'x')):
+                data = {'hook_event_name': 'PreToolUse', 'tool_name': 'Write', 'tool_input': {'file_path': p, 'content': 'x'}, 'cwd': wt}
+                r = subprocess.run([sys.executable, str(self.e.inst / 'hooks' / hook)], input=json.dumps(data),
+                                   capture_output=True, text=True, env=env, cwd=wt)
+                self.assertEqual(r.returncode, 2, hook + ' ' + p + '：' + r.stderr[-300:])
+                self.assertIn('对话轮', r.stderr); self.assertNotIn('grant --read', r.stderr)
+            data = {'hook_event_name': 'PreToolUse', 'tool_name': 'Write', 'tool_input': {'file_path': os.path.join(wt, '_tmp', 'draft.md'), 'content': 'x'}, 'cwd': wt}
+            r = subprocess.run([sys.executable, str(self.e.inst / 'hooks' / hook)], input=json.dumps(data),
+                               capture_output=True, text=True, env=env, cwd=wt)
+            self.assertEqual(r.returncode, 0, hook + ' _tmp 草稿：' + r.stderr[-300:])
+
     def test_git_pre_push_hook_refuses_in_chat_turn(self):
         hook = self.e.inst / 'hooks' / 'git' / 'pre-push'
         self.assertTrue(hook.exists())

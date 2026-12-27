@@ -1,7 +1,7 @@
 """wfpath 拆出的写入目标部件：识别 Bash 和 python -c 会写到/删到/改到的目标，收集工作流 skill 根。
 
 Input:  wf（门面全局名字代理）；命令文字、cwd、home、实例配置和 projects.json
-Output:  shell_write_targets / workflow_skill_roots 及写保护辅助；wfpath.py 按 __all__ 绑回门面
+Output:  shell_write_targets / workflow_skill_roots 及写保护辅助、chat_write_allowed（对话轮只能写工作树 _tmp/）；wfpath.py 按 __all__ 绑回门面
 Pos:    wfpath.py 拆出来的一块。只放代码不放状态：用到门面/别的部件的名字一律经 wf.X 现取
 """
 
@@ -13,7 +13,7 @@ def T(zh, *args):
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
 wf: object   # wfpath.py 加载本模块前放进来，用到时现取
-__all__ = ['workflow_skill_roots', '_chat_ws_protected', '_instance_core_protected', '_py_static_value', '_py_write_targets', 'shell_write_targets']
+__all__ = ['workflow_skill_roots', '_chat_ws_protected', '_instance_core_protected', '_py_static_value', '_py_write_targets', 'shell_write_targets', 'chat_write_allowed']
 
 def workflow_skill_roots(cfg, inst):
     """实例和各项目配置的工作流 skill 根（写保护用）：相对路径按实例目录解释；内置/特殊名字不产生文件根。
@@ -62,6 +62,21 @@ def _instance_core_protected(ri, p):
     b = os.path.basename(p)
     if b == ".env" or b.startswith(".env."): return True
     return wf._chat_ws_protected(ri, p)
+
+def chat_write_allowed(path, worktree):
+    """对话轮（FCB_CHAT=1）的结构化写仓护栏：只许写工作树 _tmp/ 目录里的文件（不是 _tmp 本身，也不是 _tmp2/、.. 穿越或指到外面的软链落点）。
+    失败关闭：path 或 worktree 不是非空字符串、含 NUL，_tmp 自己是指向工作树外的软链，或解析结果不在 _tmp/ 里，一律 False；
+    意外异常不在这里吞掉，由钩子进程的 hook_failclosed.install() 兜底以退出码 2 失败关闭。"""
+    if not isinstance(path, str) or not path or not isinstance(worktree, str) or not worktree: return False
+    if "\0" in path or "\0" in worktree: return False
+    wt = os.path.expanduser(worktree)
+    p = os.path.expanduser(path)
+    full = p if os.path.isabs(p) else os.path.join(wt, p)
+    rw = os.path.realpath(wt)
+    scratch_dir = os.path.join(rw, "_tmp")
+    scratch_real = os.path.realpath(scratch_dir)
+    if scratch_real != scratch_dir and not scratch_real.startswith(rw + os.sep): return False
+    return os.path.realpath(full).startswith(scratch_real + os.sep)
 
 def _py_static_value(node, home, cwd, local):
     import ast

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse 钩子：除了“主人私聊”，挡住私密资料的读取，并让知识库全库搜索自动跳过私密目录。
 
-Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_PRIVATE（1 = 主人本人私聊）、FCB_CONFIG
+Input:  Claude Code 的 PreToolUse JSON（stdin）；环境变量 FCB_PRIVATE（1 = 主人本人私聊）、FCB_CHAT（1 = 对话轮，结构化写只许工作树 _tmp/）、FCB_CONFIG
 Output: 命中时 exit 2，stderr 写原因；改写搜索命令时输出 updatedInput；否则 exit 0
 Pos:    飞书机器人实例的硬限制，由 claude-settings.json 引用
 配置（config.json 的 private）:
@@ -135,6 +135,14 @@ if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
             sys.stderr.write(T('机器人红线：工作流 skill 只能主人在终端里改，被拦了不要绕路。\n'))
             sys.exit(2)
 
+if os.environ.get("FCB_CHAT") == "1" and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+    raw_fp = str(ti.get("file_path") or ti.get("notebook_path") or "")
+    cwd = data.get("cwd") or os.getcwd()
+    if not wfpath.chat_write_allowed(raw_fp, cwd):
+        safe_fp = "".join(c if c.isprintable() else "?" for c in raw_fp)[:200]
+        sys.stderr.write(REDLINE_PREFIX + wfpath.tr_cfg("scope.chat_write_blocked", full, path=safe_fp) + "\n")
+        sys.exit(2)
+
 if PRIVATE:
     sys.exit(0)
 
@@ -151,7 +159,7 @@ if bad_private:
 # 任务编号不加引号写成 短名#N 也认（bash 里只有词首的 # 是注释）。判法的细节都在 wfpath.control_cmd。
 # 不是通道命令的普通命令，下面按路径规则判时（wfpath.private_hit）也先剥掉行末 heredoc 的正文，只判命令本身：哪些正文能当文字只有一份判法（wfpath.cut_heredocs），
 # 跟 app/hooks/ 下别的看 Bash 命令行的护栏（经 hook_failclosed.heredoc_free）、agy 的配置目录护栏共用，五家一致。
-TASK_CMDS = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help")
+TASK_CMDS = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help", "reply")
 
 
 def is_task_cmd(cmd, cwd):
