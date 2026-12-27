@@ -548,12 +548,10 @@ def _mr_parse_url(url):
     ps = getattr(tk, "platforms", None)
     if ps is not None:
         for name in getattr(ps, "PLATFORMS", ()):
-            try: link = ps.get(name).parse_mr_url(clean)
-            except Exception: link = None
+            link = ps.get(name).parse_mr_url(clean)
             if link is not None:
                 return str(getattr(getattr(link, "repo", None), "platform", "") or name), _mr_number(getattr(link, "number", None))
-        try: detected = ps.detect(clean)
-        except Exception: detected = None
+        detected = ps.detect(clean)
         if detected is not None: return str(detected.platform or detected.name), None
     m = re.search(r"/pull/(\d{1,10})(?:[/?#]|$)", clean, re.I)
     if m: return "github", int(m.group(1))

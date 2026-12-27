@@ -123,12 +123,10 @@ def _parse_mr_url(tk, url):
     ps = getattr(tk, "platforms", None)
     if ps is not None:
         for name in getattr(ps, "PLATFORMS", ()):
-            try: link = ps.get(name).parse_mr_url(clean)
-            except Exception: link = None
+            link = ps.get(name).parse_mr_url(clean)
             if link is not None:
                 return str(getattr(getattr(link, "repo", None), "platform", "") or name), _number(getattr(link, "number", None))
-        try: detected = ps.detect(clean)
-        except Exception: detected = None
+        detected = ps.detect(clean)
         if detected is not None: return str(detected.platform or detected.name), None
     m = re.search(r"/pull/(\d{1,10})(?:[/?#]|$)", clean, re.I)
     if m: return "github", int(m.group(1))
@@ -151,8 +149,7 @@ def _extract_mr_url(tk, text):
 def _lazy_mr(tk, t):
     tid = t.get("id")
     if tid is None: return None
-    try: evs = tk.events(tid)
-    except Exception: return None
+    evs = tk.events(tid)
     done = next((e for e in reversed(evs) if isinstance(e, dict) and e.get("kind") == "done"), None)
     if not done: return None
     text = "\n".join(str(done.get(k) or "") for k in ("text", "body", "note"))
@@ -167,10 +164,7 @@ def _skip_task(tk, t):
     if t.get("schedule") or t.get("superseded_by") or t.get("cancelled_from") or t.get("cleaned"): return True
     for name in ("is_chat_task", "is_need_root"):
         fn = getattr(tk, name, None)
-        if callable(fn):
-            try:
-                if fn(t): return True
-            except Exception: pass
+        if callable(fn) and fn(t): return True
     return False
 
 def _column(status):
@@ -181,8 +175,7 @@ def _column(status):
     return ""
 
 def _pending_by_task(tasks_mod, tk):
-    try: data = tasks_mod._mod("perms").load(tk)
-    except Exception: return {}
+    data = tasks_mod._mod("perms").load(tk)
     out = {}
     for x in data.get("reqs") or []:
         if not isinstance(x, dict) or x.get("status") != "pending": continue
@@ -201,9 +194,7 @@ def _pending_by_task(tasks_mod, tk):
     return out
 
 def _member(mb, tk, member_id):
-    if not member_id: return None
-    try: return mb.get(tk, member_id)
-    except Exception: return None
+    return mb.get(tk, member_id) if member_id else None
 
 def _project_names(mb, tk, entries, considered):
     names = {}
@@ -212,8 +203,7 @@ def _project_names(mb, tk, entries, considered):
         name = entry.get("name") if isinstance(entry.get("name"), str) and entry.get("name").strip() else pid
         names[pid] = name
     for t in considered:
-        try: c = mb.container_of_task(tk, t)
-        except Exception: c = ""
+        c = mb.container_of_task(tk, t)
         if c and c not in names: names[c] = c
     return names
 
@@ -226,8 +216,7 @@ def _task_item(tk, tasks_mod, t, names, pending, now):
     if aid and col not in ("queued", "done_recent"): col = "waiting_human"
     if not col: return None
     mb = tasks_mod.members
-    try: project_id = mb.container_of_task(tk, t) or str(t.get("project") or "")
-    except Exception: project_id = str(t.get("project") or "")
+    project_id = mb.container_of_task(tk, t) or str(t.get("project") or "")
     member_id = str(t.get("member") or "")
     rec = _member(mb, tk, member_id) if member_id else None
     assignee = mb.display(rec) if rec else member_id
@@ -239,27 +228,22 @@ def _task_item(tk, tasks_mod, t, names, pending, now):
         wait_why = fn(t.get("wait_why")) if callable(fn) else str(t.get("wait_why"))
     elif status == "waiting":
         fn = getattr(tk, "gate_text", None)
-        if callable(fn):
-            try: wait_why = fn(t) or ""
-            except Exception: wait_why = ""
+        if callable(fn): wait_why = fn(t) or ""
         if not wait_why and t.get("wait_why"):
             fn2 = getattr(tk, "disp_wait_why", None)
             wait_why = fn2(t.get("wait_why")) if callable(fn2) else str(t.get("wait_why"))
         if not wait_why and isinstance(t.get("hold"), dict): wait_why = str(t["hold"].get("why") or "")
     labels = getattr(tk, "LABEL", None)
     stage = str((labels.get(status) if isinstance(labels, dict) else "") or status)
-    try: ref = tk.ref(t)
-    except Exception: ref = f"{t.get('project') or 'task'}#{t.get('num') or t.get('id') or ''}"
+    ref = tk.ref(t)
     raw_mr = t.get("mr")
     mr = sanitize_mr(raw_mr) if isinstance(raw_mr, dict) else _lazy_mr(tk, t)
     if isinstance(mr, dict): mr = sanitize_mr(mr)
     redact = (getattr(tk, "ROOT", ""), getattr(tk, "TASK_ROOT", ""), os.path.expanduser("~"), t.get("repo"), t.get("worktree"))
     updated = t.get("updated") or t.get("finished") or t.get("created") or 0
-    try: start = float(t.get("launched") or t.get("created") or updated or now)
-    except (TypeError, ValueError): start = now
+    start = float(t.get("launched") or t.get("created") or updated or now)
     end_raw = t.get("finished") or (updated if status in _TERMINAL else now)
-    try: end = float(end_raw or now)
-    except (TypeError, ValueError): end = now
+    end = float(end_raw or now)
     return {"taskId": tid, "ref": ref, "projectId": project_id, "projectName": names.get(project_id, project_id),
             "title": _clean_str(t.get("title"), 300, redact), "status": status, "column": col,
             "stageLabel": _clean_str(stage, 100, redact), "memberId": member_id,
@@ -271,26 +255,20 @@ def _task_item(tk, tasks_mod, t, names, pending, now):
 
 def _end_ts(t):
     for key in ("finished", "updated", "created"):
-        try:
-            val = float(t.get(key) or 0)
-            if val > 0: return val
-        except (TypeError, ValueError): pass
+        val = t.get(key)
+        if isinstance(val, bool) or not isinstance(val, (int, float)): continue
+        if val > 0: return float(val)
     return 0.0
 
 def _consider(ph, project):
     tasks_mod, tk = ph._tasks(), ph._tk(); mb = tasks_mod.members
-    try: all_tasks = list(tasks_mod.all_tasks())
-    except Exception: all_tasks = []
-    target = ""
-    if project:
-        try: target = mb.container_of_name(tk, project)
-        except Exception: target = project
+    all_tasks = list(tasks_mod.all_tasks())
+    target = mb.container_of_name(tk, project) if project else ""
     out = []
     for t in all_tasks:
         if _skip_task(tk, t): continue
         if project:
-            try: c = mb.container_of_task(tk, t)
-            except Exception: c = str(t.get("project") or "")
+            c = mb.container_of_task(tk, t)
             if c != target and str(t.get("project") or "") != project: continue
         out.append(t)
     return tasks_mod, tk, mb, out
@@ -304,14 +282,12 @@ def board_snapshot(ph, params=None, cancel_event=None):
     if rng not in _RANGES: raise _err(-32602, "range must be 24h, 7d or 30d", "INVALID_PARAMS")
     boot_id, seq = ph.hub.snapshot_anchor(); now = time.time(); window = _RANGES[rng]
     tasks_mod, tk, mb, considered = _consider(ph, project)
-    try: entries = mb.pload(tk)
-    except Exception: entries = {}
+    entries = mb.pload(tk)
     if not isinstance(entries, dict): entries = {}
     names = _project_names(mb, tk, entries, considered)
     pids = set(entries) | {n for n in names}
     if project:
-        try: target = mb.container_of_name(tk, project)
-        except Exception: target = project
+        target = mb.container_of_name(tk, project)
         containers = {mb.container_of_task(tk, t) for t in considered}
         pids = {p for p in pids if p == target or p == project or p in containers}
     pending = _pending_by_task(tasks_mod, tk)
@@ -346,10 +322,7 @@ def board_snapshot(ph, params=None, cancel_event=None):
     projects = []
     for pid in sorted(pids):
         entry = entries.get(pid) if isinstance(entries.get(pid), dict) else {}
-        lead = None
-        if callable(getattr(mb, "lead_of", None)):
-            try: lead = mb.lead_of(tk, pid)
-            except Exception: lead = None
+        lead = mb.lead_of(tk, pid)
         lead_id = lead_display = lead_harness = lead_model = None
         if isinstance(lead, dict):
             lead_id = lead.get("name") or None
@@ -386,8 +359,7 @@ def tasks_list(ph, params=None, cancel_event=None):
     tasks_mod, tk, mb, considered = _consider(ph, project)
     if status is not None: considered = [t for t in considered if str(t.get("status") or "") == status]
     considered.sort(key=lambda t: int(t.get("id") or 0), reverse=True)
-    try: entries = mb.pload(tk)
-    except Exception: entries = {}
+    entries = mb.pload(tk)
     if not isinstance(entries, dict): entries = {}
     names = _project_names(mb, tk, entries, considered)
     pending = _pending_by_task(tasks_mod, tk); now = time.time()

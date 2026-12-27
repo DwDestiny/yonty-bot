@@ -142,7 +142,8 @@ def agent_publish(t, text):
             cur = tk.load(t["id"]) if t.get("id") is not None else None
             if rec and isinstance(cur, dict) and cur and not isinstance(cur.get("mr"), dict):
                 tk.update(t["id"], mr=rec)
-        except Exception: pass
+        except Exception as e:
+            logging.getLogger("bridge").warning("merge request record not saved after publish for task %s: %s", t.get("id"), type(e).__name__)
         return T('服务已推送分支并建草稿合并请求：') + out
     except (SystemExit, Exception) as e:
         why = str(e) if isinstance(e, SystemExit) else str(e)[-400:]   # 拦下的原因（哪一类、在哪一处、怎么改）整句给，不截

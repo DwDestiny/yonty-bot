@@ -30,10 +30,7 @@ except ImportError:
 try:
     from . import proto_board as _pb
 except ImportError:
-    try: _pb = _load_sibling("proto_board", "board_snapshot")
-    except (ImportError, OSError):
-        try: import app.proto_board as _pb
-        except Exception: _pb = None
+    _pb = _load_sibling("proto_board", "board_snapshot")
 log = logging.getLogger("bridge")
 __all__ = ["ProtoHandlers", "dispatch", "append_history", "external_ref_of", "sanitize_external_ref"]
 _K_DISPLAY = "displayName"; _REF_KEYS = ("source", "turnId", "botTaskId", "chatId")
@@ -415,9 +412,8 @@ class ProtoHandlers:
         return {"ok": bool(res.get("ok")), "error": res.get("error", ""), "approval": res.get("approval"), "message": res.get("message", "")}
     def channels_list(self, params=None, cancel_event=None): return _pc.channels_list(self, params, cancel_event)
     def channels_configure(self, params=None, cancel_event=None): return _pc.channels_configure(self, params, cancel_event)
-    def board_snapshot(self, params=None, cancel_event=None): return _pb.board_snapshot(self, params, cancel_event) if _pb else self._board_unavailable()
-    def tasks_list(self, params=None, cancel_event=None): return _pb.tasks_list(self, params, cancel_event) if _pb else self._board_unavailable()
-    def _board_unavailable(self): raise _err(-32603, "board model is unavailable", "INTERNAL_ERROR")
+    def board_snapshot(self, params=None, cancel_event=None): return _pb.board_snapshot(self, params, cancel_event)
+    def tasks_list(self, params=None, cancel_event=None): return _pb.tasks_list(self, params, cancel_event)
     def agents_discover(self, params=None, cancel_event=None):
         params = params if isinstance(params, dict) else {}; refresh = params.get("refresh") is True
         tasks, tk = self._tasks(), self._tk(); agents = tasks.agents
