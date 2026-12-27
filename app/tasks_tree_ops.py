@@ -136,7 +136,14 @@ def agent_publish(t, text):
     if tk.part(t): return T('服务已推送分支 {0}。', b)
     try:
         tg = t.get("target") or ("" if t.get("base_branch") else t["base"].split("/", 1)[1] if (t.get("base") or "").startswith("origin/") else "")   # 写了开工基准没写目标：合并请求指向默认分支
-        return T('服务已推送分支并建草稿合并请求：') + tk.create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else []), auto=True).strip()
+        out = tk.create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else []), auto=True, task=t).strip()
+        try:
+            rec = tk.mr_record_from_text(out, b, tg)
+            cur = tk.load(t["id"]) if t.get("id") is not None else None
+            if rec and isinstance(cur, dict) and cur and not isinstance(cur.get("mr"), dict):
+                tk.update(t["id"], mr=rec)
+        except Exception: pass
+        return T('服务已推送分支并建草稿合并请求：') + out
     except (SystemExit, Exception) as e:
         why = str(e) if isinstance(e, SystemExit) else str(e)[-400:]   # 拦下的原因（哪一类、在哪一处、怎么改）整句给，不截
         # 拦的是源分支名：分支名里就带着实例的私人信息，回执前缀不带原分支名（事件、给主人的回报用的都是这句）

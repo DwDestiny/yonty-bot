@@ -17,7 +17,7 @@ import hashlib, json, logging, os, re, shlex, subprocess, sys, time
 tk: object   # tasks.py 加载本模块前放进来
 agents, fsio, gate = tk.agents, tk.fsio, tk.gate   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "mr_scan_wire", "push_scan_wire", "_mr_scan_reqs", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
+__all__ = ["guard_check", "Verdict", "take_ctl", "run_verify", "_gate_once", "SECRET", "watch_turn", "overdue_open", "gate_text", "merged_why", "cleanup", "mr_cmd", "create_mr", "mr_record_from_text", "mr_scan_wire", "push_scan_wire", "_mr_scan_reqs", "gh_visibility", "refresh_visibility", "gh_slug", "svc_turn", "recent_errors", "diag_text"]
 
 
 def guard_check(cmd, t):
@@ -522,12 +522,86 @@ def _private_names():
     return d
 
 
-def create_mr(argv, owner=False, auto=False):
+_MR_URL_RE = re.compile(r"https?://[^\s<>'\"()\[\]]+")
+_MR_STATES = ("draft", "open", "merged", "closed")
+
+
+def _mr_clean_url(url):
+    text = str(url or "").strip().rstrip(".,;，。；）)]}")
+    if not re.match(r"^https?://", text, re.I): return ""
+    text = text.split("?", 1)[0].split("#", 1)[0]
+    text = re.sub(r"^(https?://)[^/@\s]+@", r"\1", text, flags=re.I)
+    return text[:1000]
+
+
+def _mr_number(value):
+    if isinstance(value, bool) or value is None: return None
+    if isinstance(value, int): return value if value >= 0 else None
+    if isinstance(value, str) and value.strip().isdigit(): return int(value.strip())
+    return None
+
+
+def _mr_parse_url(url):
+    """(platform, number) of a merge-request URL through the registered platform adapters."""
+    clean = _mr_clean_url(url)
+    if not clean: return "", None
+    ps = getattr(tk, "platforms", None)
+    if ps is not None:
+        for name in getattr(ps, "PLATFORMS", ()):
+            try: link = ps.get(name).parse_mr_url(clean)
+            except Exception: link = None
+            if link is not None:
+                return str(getattr(getattr(link, "repo", None), "platform", "") or name), _mr_number(getattr(link, "number", None))
+        try: detected = ps.detect(clean)
+        except Exception: detected = None
+        if detected is not None: return str(getattr(detected, "platform", "") or getattr(detected, "name", "")), None
+    m = re.search(r"/pull/(\d{1,10})(?:[/?#]|$)", clean, re.I)
+    if m: return "github", int(m.group(1))
+    m = re.search(r"/(?:change_requests|changeRequests|merge_requests|change)/(\d{1,10})(?:[/?#]|$)", clean)
+    if m: return "codeup", int(m.group(1))
+    return "", None
+
+
+def _mr_record_from_parts(url, number, platform, branch, target, state="draft"):
+    clean = _mr_clean_url(url)
+    plat = str(platform or "")
+    if clean and (not plat or number is None):
+        parsed_plat, parsed_num = _mr_parse_url(clean)
+        plat = plat or parsed_plat
+        if number is None: number = parsed_num
+    state = state if state in _MR_STATES else "draft"
+    return {"url": clean, "number": _mr_number(number), "platform": plat, "state": state,
+            "branch": str(branch or ""), "target": str(target or "")}
+
+
+def _mr_record(platform, res, branch, target):
+    url = getattr(res, "url", "") or ""
+    if not _mr_clean_url(url):
+        m = _MR_URL_RE.search(str(getattr(res, "text", "") or ""))
+        if m: url = m.group(0)
+    number = getattr(res, "number", None)
+    name = getattr(res, "platform", "") or getattr(platform, "name", "") or ""
+    target = getattr(res, "target", "") or target or ""
+    state = "draft" if getattr(res, "draft", True) else "open"
+    return _mr_record_from_parts(url, number, name, getattr(res, "source", "") or branch, target, state)
+
+
+def mr_record_from_text(text, branch, target=""):
+    """Structured merge-request record parsed from a receipt text; empty dict when no URL is found."""
+    m = _MR_URL_RE.search(str(text or ""))
+    if not m: return {}
+    url = m.group(0)
+    platform, number = _mr_parse_url(url)
+    return _mr_record_from_parts(url, number, platform, branch, target, "draft")
+
+
+def create_mr(argv, owner=False, auto=False, task=None):
     """建草稿合并请求，返回给人看的文字，建不成抛 SystemExit。owner：主人私聊触发、服务自己执行（[服务命令] mr），不限 bot/ 分支；
     命令行来的一律 False。auto：服务替成员收尾自动建（tasks.agent_publish、云端收尾 tasks_cloud._cloud_poll），标题或正文里的私人信息换成通用写法再建，
     回执里说明换过；命令行、主人私聊让主控建的照旧拦下让人改。
     发请求、起 gh 都由平台对象做（app/platforms）：这里只认远端地址的形状、挑平台、把进程执行器和配置交给它。
-    公开仓库的在建之前先扫标题（连源分支、目标分支名）和正文里的私人信息（_mr_scan）：这是建合并请求唯一的入口，每条路都经过它。"""
+    公开仓库的在建之前先扫标题（连源分支、目标分支名）和正文里的私人信息（_mr_scan）：这是建合并请求唯一的入口，每条路都经过它。
+    task 是已知的任务记录（agent_publish 传入）；没传时按工作树或仓库加分支找，建成了把结构化 mr 原子写回 task.json。"""
     import argparse
     ap = argparse.ArgumentParser(prog="tasks.py mr", description=T('在当前 git 工作树里，为当前分支建草稿合并请求'))
     ap.add_argument("--title", required=True); ap.add_argument("--body-file"); ap.add_argument("--body", default="")
@@ -537,10 +611,11 @@ def create_mr(argv, owner=False, auto=False):
     a = ap.parse_args(argv)
     body, cwd = open(tk.X(a.body_file)).read() if a.body_file else a.body, os.path.realpath(tk.X(a.repo))
     ct = next((x for x in tk.all_tasks() if x.get("clone") and tk._under(cwd, [tk._rp(x["worktree"])])), None)
-    task = ct or next((x for x in tk.all_tasks() if x.get("worktree") and tk._under(cwd, [tk._rp(x["worktree"])])), None)
+    if task is None: task = ct or next((x for x in tk.all_tasks() if x.get("worktree") and tk._under(cwd, [tk._rp(x["worktree"])])), None)
     if ct: cwd = ct["repo"]; a.branch = a.branch or ct["branch"]   # 定时运行的 clone 里不跑 git，到主仓库里用拉回来的分支
     branch = a.branch or tk.git(cwd, "branch", "--show-current").stdout.strip()
     if not branch: sys.exit(T('当前不在分支上'))
+    if task is None: task = next((x for x in tk.all_tasks() if x.get("branch") == branch and x.get("repo") and tk._rp(x.get("repo")) == tk._rp(cwd)), None)
     if next((x for x in tk.all_tasks() if tk.is_chat_task(x) and x.get("branch") == branch), None):
         sys.exit(T('这个分支属于对话的一轮（跟人说话，不是交付），不建合并请求。要交付改动，请主人派一个任务。'))   # 5.0：服务端硬拦，不只写在提示词里
     if not owner and not branch.startswith("bot/"):
@@ -561,7 +636,11 @@ def create_mr(argv, owner=False, auto=False):
     cfg = _plat_cfg(project)
     token, _source = _mr_token(platform, project, cfg)
     kw = {"token": token} if token else {}
-    text = platform.create_mr(url, branch, a.target, title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=cfg, **kw).text
+    res = platform.create_mr(url, branch, a.target, title, body, draft=True, run=subprocess.run, cwd=cwd, cfg=cfg, **kw)
+    text = res.text
+    if task is not None and task.get("id") is not None and tk.load(task["id"]):
+        try: tk.update(task["id"], mr=_mr_record(platform, res, branch, a.target))
+        except Exception: logging.getLogger("bridge").warning("merge request record not saved for task %s", task.get("id"), exc_info=True)
     return text + ("\n" + T('标题或正文里的私人信息（{0}）已换成通用写法。', T('、').join(fixed)) if fixed else "")
 
 
