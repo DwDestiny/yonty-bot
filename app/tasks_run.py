@@ -657,7 +657,7 @@ def _load_wfpath():
 
 
 wfpath = _load_wfpath()
-HOOK_CTRL = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help")   # 跟 hooks/private_guard.py 的 TASK_CMDS 一致，测试核对
+HOOK_CTRL = ("grant", "progress", "ask", "handback", "docs", "board", "handover", "send", "instruct", "task", "inbox", "help", "reply")   # 跟 hooks/private_guard.py 的 TASK_CMDS 一致，测试核对
 
 
 def hook_ctrl(): return HOOK_CTRL   # 测试拿它跟钩子里放行的通道命令名单逐个核对

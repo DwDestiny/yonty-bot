@@ -176,6 +176,107 @@ class WorkflowGuardTest(unittest.TestCase):
                                    capture_output=True, text=True, env=self.e.clean_env(FCB_PRIVATE=priv), cwd=str(self.e.work))
                 self.assertEqual(r.returncode, 2, r.stderr)
 
+    def chat_hook(self, tool, ti, cwd=None, **env):
+        cwd = cwd or self.e.work
+        inp = json.dumps({'tool_name': tool, 'tool_input': ti, 'cwd': str(cwd)})
+        return subprocess.run([sys.executable, str(self.e.inst / 'hooks' / 'private_guard.py')], input=inp,
+                              capture_output=True, text=True, env=self.e.clean_env(**env), cwd=str(cwd))
+
+    def test_chat_write_allowed_guard_only_worktree_tmp_and_fails_closed(self):
+        """wfpath.chat_write_allowed：只认工作树 _tmp/ 里的文件；_tmp 本身、_tmp2、.. 穿越、软链逃逸、_tmp 是指向工作树外的软链、
+        非字符串/空串/NUL 一律 False。"""
+        wc = self.t.wfpath.chat_write_allowed
+        wt = self.e.work / 'chat-wt'
+        (wt / '_tmp' / 'sub').mkdir(parents=True, exist_ok=True)
+        (wt / 'real_tmp').mkdir()
+        for p in (str(wt / '_tmp' / 'draft.md'), '_tmp/draft.md', str(wt / '_tmp' / 'sub' / 'note.md')):
+            with self.subTest(ok=p): self.assertTrue(wc(p, str(wt)), p)
+        os.symlink(str(self.e.home / 'escaped.md'), wt / '_tmp' / 'esc.md')
+        bad = ['', ' ', None, 123, str(wt / '_tmp'), str(wt / '_tmp' / '..' / 'a.txt'), str(wt / '_tmp2' / 'x'),
+               str(wt / 'a.txt'), 'a.txt', '../a.txt', str(wt / '_tmp' / 'esc.md'), str(wt / '_tmp') + '/../a.txt']
+        for p in bad:
+            with self.subTest(bad=p): self.assertFalse(wc(p, str(wt)), p)
+        for p, w in (('_tmp/x', ''), ('_tmp/x', None), ('a\0b', str(wt)), ('_tmp/x', str(wt) + '\0'), ('_tmp/x', 7)):
+            with self.subTest(nul=(p, w)): self.assertFalse(wc(p, w))
+        wto = self.e.work / 'chat-wt-out'
+        (wto / 'real').mkdir(parents=True)
+        os.symlink(str(self.e.home), wto / '_tmp')
+        self.assertFalse(wc(str(wto / '_tmp' / 'x'), str(wto)), '_tmp 指向工作树外要拒绝')
+        wti = self.e.work / 'chat-wt-in'
+        (wti / 'real_tmp').mkdir(parents=True)
+        os.symlink(str(wti / 'real_tmp'), wti / '_tmp')
+        self.assertTrue(wc(str(wti / '_tmp' / 'x'), str(wti)), '_tmp 指向工作树内的目录照常')
+        self.assertFalse(wc(str(wti / '_tmp' / '..' / 'x'), str(wti)), '从 _tmp 软链目录里 .. 出去要拒绝')
+
+    def test_chat_turn_structured_write_guard_blocks_repo_and_allows_tmp_drafts(self):
+        """FCB_CHAT=1 结构化写：仓库、_tmp2、.. 穿越、软链逃逸和 _tmp 本身在 private_guard 都 exit 2，中英文提示准确且没有 grant --read；
+        工作树 _tmp/ 的草稿照常；FCB_CHAT 没设或 0 时仓库照常写；Read/Grep/Glob/LS 读仓库不受影响。"""
+        wt, inst, pj = self.e.repo, self.e.inst, self.e.repo
+        (wt / '_tmp' / 'sub').mkdir(parents=True, exist_ok=True)
+        os.symlink(str(self.e.home / 'outside.md'), wt / '_tmp' / 'esc.md')
+        chat = dict(FCB_CHAT='1', FCB_PRIVATE='0')
+        bad = [str(wt / 'a.txt'), 'a.txt', str(wt / '_tmp2' / 'x'), str(wt / '_tmp' / '..' / 'a.txt'), str(wt / '_tmp' / 'esc.md'), str(wt / '_tmp')]
+        for p in bad:
+            with self.subTest(path=p):
+                r = self.chat_hook('Write', {'file_path': p, 'content': 'x'}, wt, **chat)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn('对话轮不能提交、推送或建合并请求', r.stderr)
+                self.assertIn('tasks.py dispatch', r.stderr); self.assertIn('tasks.py reply', r.stderr)
+                self.assertNotIn('grant --read', r.stderr); self.assertNotIn('私密资料只在主人私聊里能碰', r.stderr)
+        for tool, ti in (('Edit', {'file_path': str(wt / 'a.txt'), 'old_string': 'a', 'new_string': 'b'}),
+                         ('MultiEdit', {'file_path': str(wt / 'a.txt'), 'edits': []}),
+                         ('NotebookEdit', {'notebook_path': str(wt / 'nb.ipynb'), 'new_source': 'x'})):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.chat_hook(tool, ti, wt, **chat).returncode, 2)
+        for tool, ti in (('Write', {'file_path': str(wt / '_tmp' / 'draft.md'), 'content': 'x'}),
+                         ('Edit', {'file_path': str(wt / '_tmp' / 'draft.md'), 'old_string': 'a', 'new_string': 'b'}),
+                         ('MultiEdit', {'file_path': str(wt / '_tmp' / 'draft.md'), 'edits': []}),
+                         ('NotebookEdit', {'notebook_path': str(wt / '_tmp' / 'sub' / 'nb.ipynb'), 'new_source': 'x'}),
+                         ('Write', {'file_path': '_tmp/sub/note.md', 'content': 'x'})):
+            with self.subTest(ok_tool=tool, ok_ti=ti):
+                r = self.chat_hook(tool, ti, wt, **chat)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        for flag in (None, '0'):
+            env = {'FCB_PRIVATE': '0'}
+            if flag is not None: env['FCB_CHAT'] = flag
+            for tool, ti in (('Write', {'file_path': str(wt / 'a.txt'), 'content': 'x'}),
+                             ('Edit', {'file_path': str(wt / 'a.txt'), 'old_string': 'a', 'new_string': 'b'}),
+                             ('MultiEdit', {'file_path': str(wt / 'a.txt'), 'edits': []}),
+                             ('NotebookEdit', {'notebook_path': str(wt / 'n.ipynb'), 'new_source': 'x'})):
+                with self.subTest(flag=flag, tool=tool):
+                    self.assertEqual(self.chat_hook(tool, ti, wt, **env).returncode, 0)
+        for tool, ti in (('Write', {'file_path': str(inst / 'rules.md'), 'content': 'x'}),
+                         ('Write', {'file_path': str(inst / '_tmp' / 'x.txt'), 'content': 'x'}),
+                         ('Write', {'file_path': str(inst / 'chat-ws' / 'x.txt'), 'content': 'x'}),
+                         ('Write', {'file_path': str(wt / 'ws.txt'), 'content': 'x'})):
+            with self.subTest(owner_private=tool, path=ti['file_path']):
+                r = self.chat_hook(tool, ti, wt, FCB_PRIVATE='1')
+                self.assertEqual(r.returncode, 0, r.stderr)
+        for tool, ti in (('Read', {'file_path': str(wt / 'a.txt')}), ('Grep', {'pattern': 'x', 'path': str(wt)}),
+                         ('Glob', {'pattern': '*.md', 'path': str(wt)}), ('LS', {'path': str(wt)})):
+            with self.subTest(read_tool=tool):
+                self.assertEqual(self.chat_hook(tool, ti, wt, **chat).returncode, 0)
+        saved = (inst / 'config.json').read_bytes()
+        try:
+            cfg = json.loads(saved); cfg['language'] = 'en'
+            (inst / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+            r = self.chat_hook('Write', {'file_path': str(wt / 'a.txt'), 'content': 'x'}, wt, **chat)
+        finally:
+            (inst / 'config.json').write_bytes(saved)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('Chat turns cannot commit, push or create merge requests', r.stderr)
+        self.assertIn('tasks.py dispatch', r.stderr); self.assertIn('tasks.py reply', r.stderr)
+        self.assertNotIn('grant --read', r.stderr)
+
+    def test_reply_is_allowed_as_task_command_even_with_private_path_text(self):
+        """tasks.py reply 进 TASK_CMDS：正文里提到私密路径也按通道命令放行，单行和 heredoc 都认。"""
+        tp, sec = str(self.e.inst / 'tasks.py'), str(self.e.home / 'notes' / 'secret' / 'a.md')
+        for cmd in (f'python3 {tp} reply --text "读 {sec} 失败"',
+                    f"python3 {tp} reply <<'EOF'\n读 {sec} 失败\nEOF"):
+            with self.subTest(cmd=cmd):
+                r = self.e.bash('private_guard.py', cmd, FCB_PRIVATE='0')
+                self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_empty_search_roots_mean_no_full_text_search_rule(self):
         """search_roots 为空就是没配全库搜索：搜索命令不被改写，Grep 也不按全库搜索拦。"""
         cfgp = self.e.inst / 'config.json'
