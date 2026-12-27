@@ -141,7 +141,7 @@ class AuditSummaryAndBriefReceiptTest(Base):
         self.assertEqual(extract(None), "")
 
     def test_actionable_note_keeps_clean_and_hooks_while_dropping_internal_notes(self):
-        """服务注只留要人动手的告警（/task clean、clone 钩子、服务代交提交号），剔除内部交接失败/隐私权限噪声段。"""
+        """服务注保留要人动手的告警（/task clean、clone 钩子、服务代交提交号）和权限/隐私拦截提示，只剔除跨智能体交接失败内部注。"""
         g = self.b.brief_receipt.__globals__
         self.assertNotIn("_actionable_note", g["__all__"])
         act = g["_actionable_note"]
@@ -156,16 +156,26 @@ class AuditSummaryAndBriefReceiptTest(Base):
             "这次任务是在独立 clone 里提交的，主仓库本地配置的提交钩子（pre-commit）没有在 clone 里执行；合并前请在主仓库复核或手工跑一遍这些检查。",
         ])
         out = act(note)
-        for keep in ("/task clean proj#83", "提交 abc1234", "提交钩子（pre-commit）"):
+        for keep in ("/task clean proj#83", "提交 abc1234", "提交钩子（pre-commit）",
+                     "（有路径被隐私规则拦下（不是权限范围），工具：Bash）",
+                     "（有些操作被权限拦下了：Read、Bash）",
+                     "(some operations were blocked by permissions: Bash)"):
             self.assertIn(keep, out)
-        for drop in ("这次先试了", "服务已自动换", "隐私规则", "权限拦下", "this run first tried", "some operations were blocked", "接手"):
+        for drop in ("这次先试了", "服务已自动换", "this run first tried", "接手"):
             self.assertNotIn(drop, out)
+        for lang in ("zh", "en"):
+            hf = self.t.i18n.tr(lang, "tasks.handover_fail_event", why="原因", old="Antigravity", new="Devin")
+            dp = self.t.i18n.tr(lang, "tasks.denied_private", tools="Bash")
+            self.assertEqual(act(hf), "", hf)
+            self.assertEqual(act(dp), dp)
         self.assertEqual(act(""), "")
         self.assertEqual(act(None), "")
         t = self.delivery(title="失败带注")
         self.finish_event(t, "failed", "结论：BLOCKED（测试挂了 NOTE-1）", note=note)
         rec = next(r for r in self.t.dl.load(self.me) if r.get("direct") and "NOTE-1" in r["text"])
         self.assertIn("/task clean proj#83", rec.get("note") or "")
+        self.assertIn("隐私规则", rec.get("note") or "")
+        self.assertIn("权限拦下", rec.get("note") or "")
         self.assertNotIn("这次先试了", rec.get("note") or "")
 
 
