@@ -227,7 +227,8 @@ AUDIT_SHELL = {
     "evidence": ["证据：", "evidence:", "Evidence:"],
     "handover": ["它按失败交回", "it handed back as failed", "验证没过、它修不了", "verification failed and it could not fix it", "; handing over from ", "接手。", "这次先试了", "this run first tried", "服务已自动换", "The service automatically handed it to"],
     "section": ["做了什么", "怎么验证的", "分支和合并请求", "还剩什么", "任务最后的总结", "任务最后的回复", "云端的报告", "What changed", "What was done", "Verification", "How it was verified", "Branch & MR", "Branch and MR", "Remaining", "The task's final summary", "The task's final reply", "Cloud report"],
-    "note_internal": ["这次先试了", "this run first tried", "有路径被隐私规则拦下", "A path was blocked by the privacy rules", "有些操作被权限拦下了", "some operations were blocked by permissions"],
+    "note_internal": ["这次先试了", "this run first tried"],
+    "gate_shell": ["PASS（", "PASS (", "没定验证命令", "no verify command was set", "云端做完", "cloud finished", "只读角色", "read-only role"],
 }
 
 def audit_shell(key):

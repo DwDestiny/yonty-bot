@@ -660,7 +660,7 @@ class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
         hit = lambda text, *keys: bool(re.search(alt(*keys), text, re.I))
         self.assertNotIn('AUDIT_SHELL', mod.PROTOCOL_ALIASES)
         for ns in mod.PROTOCOL_ALIASES: self.assertNotIn('AUDIT_SHELL', mod.PROTOCOL_ALIASES[ns])
-        self.assertEqual(set(mod.AUDIT_SHELL), {'head', 'fail_empty', 'evidence', 'handover', 'section', 'note_internal'})
+        self.assertEqual(set(mod.AUDIT_SHELL), {'head', 'fail_empty', 'evidence', 'handover', 'section', 'note_internal', 'gate_shell'})
         for text in (tk.HB_HEAD['blocked'], tk.HB_HEAD['failed'],
                      'Conclusion: BLOCKED (task handback: stuck)', 'Conclusion: FAIL (task handback: cannot be done)',
                      'Outcome: BLOCKED (no activity)'):
@@ -678,7 +678,8 @@ class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
             dp = mod.tr(lang, 'tasks.denied_private', tools='Bash')
             self.assertTrue(hit(he, 'handover'), he)
             self.assertTrue(hit(hf, 'handover'), hf)
-            self.assertTrue(hit(dp, 'note_internal'), dp)
+            self.assertTrue(hit(hf, 'note_internal'), hf)
+            self.assertFalse(hit(dp, 'note_internal'), dp)
         for word in ('做了什么', '怎么验证的', '分支和合并请求', '还剩什么', '任务最后的总结', '任务最后的回复', '云端的报告',
                      'What changed', 'What was done', 'Verification', 'How it was verified', 'Branch & MR', 'Branch and MR',
                      'Remaining', "The task's final summary", "The task's final reply", 'Cloud report'):

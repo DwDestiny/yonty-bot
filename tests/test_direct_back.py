@@ -97,11 +97,17 @@ class ReturnPathsTest(Base):
         self.assertTrue(self.cmd(t, 'send', '--to', '主人', '--kind', '方向', '--text', '定价要不要降？\n  我倾向不降 SEND-1')['ok'])
         self.b.delivery_tick(); self.e.drain()
         self.finish(t, 'question', '用 A 还是 B？ ASK-1')
-        t2 = self.running(); self.finish(t2, 'failed', '结论：BLOCKED（测试挂了 FAIL-1）')
-        for key in ('SEND-1', 'ASK-1', 'FAIL-1'):
+        t2 = self.e.task(member='Max', thing='成员-Max', title='交付失败', status='running'); self.finish(t2, 'failed', '结论：BLOCKED（测试挂了 FAIL-1）')
+        for key in ('SEND-1', 'ASK-1'):
             dm = [x for x in self.dms() if key in x]
             self.assertEqual(len(dm), 1, key)
             self.assertTrue(dm[0].startswith('【Max · 宣发经理】\n'), dm[0])
+        fail = [x for x in self.dms() if 'FAIL-1' in x]
+        self.assertEqual(len(fail), 1, fail)
+        self.assertFalse(fail[0].startswith('【Max · 宣发经理】\n'), fail[0])
+        self.assertIn('Max · 宣发经理', fail[0]); self.assertIn('/task', fail[0])
+        fail_rec = next(r for r in self.t.dl.load(self.me) if r.get('direct') and 'FAIL-1' in r['text'])
+        self.assertTrue(fail_rec.get('svc'), fail_rec)
         self.assertIn('定价要不要降？\n  我倾向不降 SEND-1', [x for x in self.dms() if 'SEND-1' in x][0], '换行、缩进一个字不改')
         self.assertEqual(len(self.e.streams), n0, '主控没被起')
         recs = {r['text']: r for r in self.t.dl.load(self.me) if r.get('direct')}
