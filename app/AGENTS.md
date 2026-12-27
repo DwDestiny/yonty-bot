@@ -91,8 +91,9 @@
 |`permcaps.py`|能力词表、工具映射、路径名单拆拼|
 |`present.py`|回执展示地基|
 |`proto.py`|proto.sock 常驻协议服务端与会话接线|
-|`proto_handlers.py`|11 个 bot.* 方法、历史、结构化审批|
+|`proto_handlers.py`|13 个 bot.* 方法、看板与任务清单、历史、结构化审批|
 |`proto_channels.py`|渠道列举、配置、密文校验与凭据回滚|
+|`proto_board.py`|看板快照、任务清单读模型与事件脱敏助手|
 |`proto_wire.py`|YCP v1 纯标准库传输、事件内核|
 |`psecrets.py`|项目密钥存储、指纹、迁移检查|
 |`resources.py`|按资源放行|

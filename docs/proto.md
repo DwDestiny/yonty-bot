@@ -23,7 +23,7 @@
 传输是每条一行 UTF-8 JSON-RPC 2.0 帧，单帧硬上限 8 MiB（不含换行）。连接建立后服务先发 `ycp/ready` 通知，再按以下顺序建会话：
 
 1. **`ycp/ready`**（服务端通知）：`{"method":"ycp/ready","params":{"bootId":"..."}}`，给出本次启动标识。
-2. **`initialize`**（请求）：`{"protocolVersion":"1.0","clientInfo":{"name":"...","version":"..."}}`。主版本必须是 `1`（`1.x` 向下兼容）；其它版本回 `-32001 UNSUPPORTED_VERSION`。成功后响应含 `protocolVersion:"1.0"`、`bootId`、`domains:["bot"]`、`serverInfo:{name,version}`、`capabilities:{"bot":true,"subscriptions":"ycp/subscribe"}`、`deprecations:[]`。`initialize` 之前发来的普通请求回 `-32007 NOT_INITIALIZED`。
+2. **`initialize`**（请求）：`{"protocolVersion":"1.0","clientInfo":{"name":"...","version":"..."}}`。主版本必须是 `1`（`1.x` 向下兼容）；其它版本回 `-32001 UNSUPPORTED_VERSION`。成功后响应含 `protocolVersion:"1.0"`、`bootId`、`domains:["bot"]`、`serverInfo:{name,version}`、`capabilities:{"bot":true,"board":true,"subscriptions":"ycp/subscribe"}`、`deprecations:[]`。`initialize` 之前发来的普通请求回 `-32007 NOT_INITIALIZED`。
 3. **`ycp/subscribe`**（请求）：`{"bootId":"...","sinceSeq":N,"types":["bot.*"]}`，三个参数都可省。`types` 为空或省略收全部；支持精确事件名和尾缀 `*` 通配（如 `bot.*`）。响应 `{"subscribed":true,"bootId":"...","currentSeq":N,"resyncRequired":false}`，随后先按序重放 `seq > sinceSeq` 的历史事件，再无缝接上实时事件（订阅登记与重放锚点在同一把锁内完成，中间没有空窗）。`bootId` 不一致、`sinceSeq` 非负整数之外的值、超过当前 `seq` 或已早于环缓最早一条时，响应标 `resyncRequired:true` 且不重放，客户端需要重新取快照再订阅。
 4. **`bot.snapshot`**：取 `bootId`、`seq`、状态、渠道、成员和待定审批的锚点快照。客户端记录 `snapshot.seq`（以及 `snapshot.bootId`）：**丢弃 `seq <= snapshot.seq` 的订阅事件**，只处理 `seq > snapshot.seq` 且 `bootId` 相同的事件；`bootId` 变了或收到 `resyncRequired`/`ycp.stream.resync_required` 就重新取快照并重新订阅。这就是无损切流：重放与实时之间不丢事件，靠序号去重也不会重复应用旧事件。
 5. **`ycp/ping`**（请求）：`{}` → `{"pong":true,"bootId":"...","seq":N,"ts":"2026-12-22T08:00:00.123Z"}`。
@@ -52,14 +52,14 @@
 | `-32007` | `NOT_INITIALIZED` | 未完成 `initialize` 就调用业务或订阅方法 |
 | `-32800` | `CANCELLED` | 请求被取消 |
 
-## 4. 11 个 `bot.*` 方法
+## 4. 13 个 `bot.*` 方法
 
 | 方法 | 参数 | 结果与要点 |
 |---|---|---|
 | `bot.snapshot` | `{}` | `{bootId, seq, status, channels, coordinator, members, pendingApprovals, resources}`；`bootId/seq` 是原子快照锚点 |
 | `bot.status` | `{}` | `{instanceId, version, channels, memberCount, activeTaskCount, resources}`；`instanceId` 只给实例目录 basename，不含路径 |
 | `bot.members.list` | `{project?}` | `{coordinator, members:[{id, displayName, role, project, line, harness, model, status, pendingCount}]}`；`project` 过滤项目 |
-| `bot.chat.send` | `{target, text, clientMsgId, mentions?, externalRef?}` | 返回 `{turnId, accepted:true, routedTo}`。`target` 为 `coordinator`、`member:<id>` 或 `project:<id>`（后两者解析到在岗成员/项目负责人）；文本不能为空；`clientMsgId` 必填且幂等：同键同参返回缓存结果，同键不同参回 `-32003`，派发失败不落幂等窗也不写“已接受”历史，同键可安全重试。`mentions` 可省；`externalRef` 只留白名单标量键 `source`、`turnId`、`botTaskId`、`chatId`（每值最多 200 字，其余键丢弃），并串到用户历史、增量/final 事件和 `bot.chat.history` |
+| `bot.chat.send` | `{target, text, clientMsgId, mentions?, externalRef?}` | 返回 `{turnId, accepted:true, routedTo}`。`target` 为 `coordinator`、`member:<id>` 或 `project:<id>`（后者解析到项目负责人）；文本不能为空；`clientMsgId` 必填且幂等：同键同参返回缓存结果，同键不同参回 `-32003`，派发失败不落幂等窗也不写“已接受”历史，同键可安全重试。`mentions` 可省；`externalRef` 只留白名单标量键 `source`、`turnId`、`botTaskId`、`chatId`（每值最多 200 字，其余键丢弃），并串到用户历史、增量/final 事件和 `bot.chat.history`。已登记项目 `project:<id>` 暂无活跃 `lead` 时平滑路由给主控：回执保留规范 `routedTo:"project:<id>"` 并加 `routedVia:"coordinator_fallback"`，事件写 `proto_target:"coordinator"` 和 `proto_project`，历史仍记 `project:<id>`；未登记项目仍回 `-32002 NOT_FOUND`；`member:<id>` 仍要求成员存在且活跃 |
 | `bot.chat.history` | `{target, limit?, cursor?}` | `limit` 默认 50、范围 1..200；`cursor` 为上一页 `nextCursor`。返回 `{messages, nextCursor, hasMore}`，按 `hid` 单调分页；单条文本最多 64 KiB（超了标 `truncated:true`）；磁盘历史超 4 MiB 自动原子压缩；游标早于最早保留记录回 `-32002`（`resourceType:"cursor", expired:true`） |
 | `bot.chat.cancel` | `{turnId}` | 返回 `{cancelled:bool}`；撤掉排队中或标记在跑的轮次并记撤回，取消在 bridge 锁外执行 |
 | `bot.approvals.list` | `{status?}` | `status` 为 `pending`（缺省，含待定与已过期）或 `all`（再含被顶替记录）；返回 `{approvals:[脱敏记录]}`，不含卡片 nonce，`decision` 统一用 `allow_once`/`allow_always`/`deny` |
@@ -67,6 +67,8 @@
 | `bot.channels.list` | `{}` | `{channels:[{name, status, config, ...}]}`；`status` 含 `connected`/`transport` 等，`config` 经渠道 `public_config()` 脱敏（密钥键、路径键、容器值不给） |
 | `bot.channels.configure` | `{channel, patch}` | 返回 `{ok:true, channel, status, config, secretsConfigured, fingerprints, secretFingerprints, restartRequired}`。非密钥配置原子写入 `config.json`，密钥写进 `psecrets`（作用域 `_channel_<渠道名>`）并只回配置名和指纹；不合法的补丁在写盘前拒绝，失败时回滚凭据文件与密钥；成功后广播 `bot.channel.status_changed` |
 | `bot.agents.discover` | `{refresh?}` | `{agents:[{id, displayName, harness, harnessId, model, loginState, available, status, models, blockReason?}]}`；`loginState` 为 `logged_in`/`not_logged_in`/`blocked`/`unknown`；被策略禁用的一家固定为 `status:"blocked"`、`blockReason:"policy_blocked"`、`loginState:"blocked"`、`available:false`、`models:[]`；`refresh:true` 会同步重查模型清单 |
+| `bot.board.snapshot` | `{project?, range?}` | `range` 为 `24h`/`7d`/`30d`（默认 `7d`），非法参数回 `-32602`。返回 `{bootId, seq, generatedAt, range, summary, projects, columns, mergedDeliveries}`：`summary` 含 `runningCount`、`openPrCount`、`waitingHumanCount`、`mergedInRangeCount`、`mergedPrsCount`、`doneTasksCount`；`projects` 基于已登记项目与任务归属容器归组（空项目也列出），每项含 `projectId`、`name`、`leadMemberId`、`leadDisplayName`、`leadHarness`、`leadModel`、`runningCount`、`openPrCount`、`waitingHumanCount`、`totalCount`；`columns` 分 `queued`（pending/approved）、`running`、`waiting_human`、`done_recent`（终态且落在 range 内，忽略 `superseded_by`、`cancelled_from` 和已清理旧尝试）。每个 `BoardTaskItem` 含 `taskId`、`ref`、`projectId`、`projectName`、`title`、`status`、`column`、`stageLabel`、`memberId`、`assigneeName`、`harness`、`model`、`branch`、`waitWhy`、`updatedAt`、`elapsedSec`、`mr`、`pendingApprovalId`（匹配待审批单时填 ID，否则 `null`），无子任务时不虚构子任务字段；`mr` 是 `{url, number, platform, state, branch, target}` 或 `null`，老任务没有 `mr` 字段时只从末条 `done` 事件文本懒解析 URL 兜底、不改写任务文件；返回全脱敏（无私有路径、无密钥），只读不写状态 |
+| `bot.tasks.list` | `{project?, status?, limit?}` | 返回 `{tasks:[BoardTaskItem, ...], total}`；`project` 按项目容器过滤，`status` 按任务状态过滤（未知状态回 `-32602`），`limit` 范围 1..200、默认 50，非法参数回 `-32602 INVALID_PARAMS`；按任务号从新到旧截断，`total` 是截断前匹配总数 |
 
 ## 5. 8 类事件
 
@@ -75,10 +77,10 @@
 | 事件 `type` | `data` 字段 | 说明 |
 |---|---|---|
 | `bot.message.delta` | `turnId`, `msgSeq`, `target`, `sourceChannel`, `mode`, 可选 `delta`/`text`/`externalRef` | 助手流式增量。`mode:"append"` 带 `delta`（文本只变长时只发新增部分）；`mode:"replace"` 带 `text`（改写整段替换，不叠字）。`push` 空串、重复文本或静默标记不发射 |
-| `bot.message.final` | `turnId`, `msgSeq`, `messageId`, `target`, `sourceChannel`, `role`, `text`, 可选 `aborted`/`inReplyToTurnId`/`externalRef` | 一条完整消息。用户入站固定 `msgSeq:0`，助手回复从 `msgSeq:1` 起；`messageId` 形如 `<channel>_<turnId>_<msgSeq>`。按 `(role, turnId, msgSeq)` 幂等去重；历史只走同一条 `append_history` 写盘。6.8.0 静默轮规则：没推过任何内容就收尾时零事件；已经推过再静默/撤稿时先发 `mode:"replace", text:""` 的 delta，再发 `aborted:true, text:""` 的 final，客户端清掉半截话 |
+| `bot.message.final` | `turnId`, `msgSeq`, `messageId`, `target`, `sourceChannel`, `role`, `text`, 可选 `aborted`/`inReplyToTurnId`/`externalRef`/`appliedOps`/`uiPrompt` | 一条完整消息。用户入站固定 `msgSeq:0`，助手回复从 `msgSeq:1` 起；`messageId` 形如 `<channel>_<turnId>_<msgSeq>`。按 `(role, turnId, msgSeq)` 幂等去重；历史只走同一条 `append_history` 写盘。6.8.0 静默轮规则：没推过任何内容就收尾时零事件；已经推过再静默/撤稿时先发 `mode:"replace", text:""` 的 delta，再发 `aborted:true, text:""` 的 final，客户端清掉半截话。`appliedOps` 是 `[{op, summary, reversible, undoHint?}]`（只留白名单字段），`uiPrompt` 如 `{kind:"secret_form", channel, title, fields}`，两者都脱敏透传、严禁明文密钥 |
 | `bot.approval.requested` | `approval` | 新权限请求的脱敏快照（无 nonce）；与 IM 卡片/文字请求同源，同一请求只广播一次 |
 | `bot.approval.resolved` | `approval` | 审批落定（允许一次、总是允许、拒绝、超时过期或补批）后的脱敏记录；决定同时更新 IM 卡片/回执并广播本事件 |
-| `bot.task.progress` | `taskId`, `ref`, `project`, `status`, 可选 `eventKind`/`summary`/`externalRef` | 任务状态推进或阶段摘要 |
+| `bot.task.progress` | `taskId`, `ref`, `project`, `status`, 可选 `eventKind`/`summary`/`externalRef`/`title`/`memberId`/`waitWhy`/`mr` | 任务状态推进或阶段摘要；`mr` 为脱敏后的 `{url, number, platform, state, branch, target}` |
 | `bot.member.updated` | `memberId`, `action`, 可选 `member` | 成员新增、改属性或退场 |
 | `bot.channel.status_changed` | `channel`, `enabled`, `connected`, 可选 `restartRequired` | 渠道配置或连接状态变化；`restartRequired:true` 时客户端应提示重启服务 |
 | `ycp.stream.resync_required` | `reason`, `bootId`, `currentSeq` | 订阅积压溢出（`backpressure`）或事件过大/不能编码时要求重新同步；收到后按第 2 节重新订阅并取快照 |
@@ -94,6 +96,7 @@
 
 - **审批双通道同步**：一份权限请求同时走两条展示通道——原有 IM 私聊的卡片/文字，以及协议事件 `bot.approval.requested`；无论主人在 IM 里回 `/allow`/`/always`/`/deny`，还是客户端调 `bot.approvals.decide`，都落到同一个 `perm_decide_structured`。决定后当场更新 IM 卡片或文字回执，并广播 `bot.approval.resolved`；超时自动拒绝、过期后补批也走同一条广播。批准记录与事件里都不出现卡片 nonce。
 - **配置脱敏与 `psecrets` 零回显**：`bot.channels.list` 的 `config` 只给安全标量和“配没配”的布尔，容器、凭据路径和所有密钥键都不给；`bot.channels.configure` 的补丁里密钥键（以及 `secrets` 子对象）先校验、再存进 `psecrets`（`_channel_<渠道名>`），响应只回 `secretsConfigured` 与 `fingerprints`/`secretFingerprints`，明文密钥不出现在回执、事件或日志里。校验不过或写盘失败时不写任何状态并还原旧凭据/密钥；`app` 渠道只接受 `enabled`、`owner_id`、`stream_reply`（另可写密钥键走 `psecrets`），其它键回 `-32602`。
+- **对话自配置回执**：对话轮可带可逆小配置的 `appliedOps`（`op`、`summary`、`reversible`、可选 `undoHint`）和涉密渠道配置的 `uiPrompt`（如 `kind:"secret_form"`、`channel`、`title`、`fields`），经 `bot.message.final` 脱敏透传；密钥明文不进入事件。
 - **纯标准库参考客户端**：`scripts/proto_client_example.py`（仅 Python 标准库，<=80 行）依次走 `ycp/ready` → `initialize` → `ycp/subscribe` → `bot.snapshot` → `bot.status` → `ycp/ping` → `ycp/shutdown`，输出一行脱敏 JSON 摘要（密钥键和家目录/绝对路径片段换成 `<redacted>`，保留 `ycp/ready` 是否收到），握手失败打印错误并退出 1：
   ```bash
   python3 scripts/proto_client_example.py --socket /path/to/instance/state/proto.sock
