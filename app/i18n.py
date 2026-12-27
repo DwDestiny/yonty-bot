@@ -223,7 +223,6 @@ PROTOCOL_ALIASES = {
 
 AUDIT_SHELL = {
     "head": ["结论：", "Conclusion:", "Outcome:"],
-    "done_shell": ["任务交回：已按要求完成", "task handback: completed as requested", "任务交回：已完成", "task handback: completed"],
     "fail_empty": ["任务交回：卡住了", "task handback: stuck", "任务交回：做不成", "task handback: cannot be done"],
     "evidence": ["证据：", "evidence:", "Evidence:"],
     "handover": ["它按失败交回", "it handed back as failed", "验证没过、它修不了", "verification failed and it could not fix it", "; handing over from ", "接手。", "这次先试了", "this run first tried", "服务已自动换", "The service automatically handed it to"],

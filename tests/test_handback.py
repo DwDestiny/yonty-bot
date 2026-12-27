@@ -660,6 +660,7 @@ class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
         hit = lambda text, *keys: bool(re.search(alt(*keys), text, re.I))
         self.assertNotIn('AUDIT_SHELL', mod.PROTOCOL_ALIASES)
         for ns in mod.PROTOCOL_ALIASES: self.assertNotIn('AUDIT_SHELL', mod.PROTOCOL_ALIASES[ns])
+        self.assertEqual(set(mod.AUDIT_SHELL), {'head', 'fail_empty', 'evidence', 'handover', 'section', 'note_internal'})
         for text in (tk.HB_HEAD['blocked'], tk.HB_HEAD['failed'],
                      'Conclusion: BLOCKED (task handback: stuck)', 'Conclusion: FAIL (task handback: cannot be done)',
                      'Outcome: BLOCKED (no activity)'):
@@ -668,8 +669,6 @@ class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
             self.assertIn(word, mod.audit_shell('head'))
         for text in ('任务交回：卡住了', 'task handback: stuck', '任务交回：做不成', 'task handback: cannot be done'):
             self.assertTrue(hit(text, 'fail_empty'), text)
-        for text in ('任务交回：已按要求完成', 'task handback: completed as requested', '任务交回：已完成', 'task handback: completed'):
-            self.assertTrue(hit(text, 'done_shell'), text)
         for text in ('证据：logs/a.log', 'evidence: logs/a.log', 'Evidence: logs/a.log'):
             self.assertTrue(hit(text, 'evidence'), text)
         self.assertIn('证据：', mod.audit_shell('evidence')); self.assertIn('evidence:', mod.audit_shell('evidence'))
