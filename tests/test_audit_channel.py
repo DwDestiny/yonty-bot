@@ -323,6 +323,19 @@ class HumanEventChannelDecouplingTest(Base):
         detail3 = self.b.task_command(self.e.ev(f"/task info {self.t.ref(z)}"))
         self.assertNotIn(self.t.tr("task.delivery.head"), detail3)
 
+        w = self.e.task(member="Max", thing="成员-Max", title="对话长回报", status="running")
+        self.t.update(w["id"], chat=True)
+        long_body = "结论：BLOCKED（对话长回报 CHAT-LONG-1）\n" + "正文" * 1300 + "\nTAIL-2500-MARKER"
+        self.assertGreater(len(long_body), 2500)
+        self.t.update(w["id"], status="failed")
+        self.t.event(w["id"], "failed", long_body, body=long_body, note="")
+        short = self.b.task_detail(self.t.load(w["id"]), True, full=False)
+        full = self.b.task_detail(self.t.load(w["id"]), True, full=True)
+        self.assertIn("CHAT-LONG-1", short)
+        self.assertNotIn("TAIL-2500-MARKER", short)
+        self.assertIn("TAIL-2500-MARKER", full)
+        self.assertIn("TAIL-2500-MARKER", self.b.task_command(self.e.ev(f"/task info {self.t.ref(w)}")))
+
     def test_task_relay_fallback_and_relay_off_use_human_event_action(self):
         """task_relay 主控失败/静默兜底与 bridge_watch RELAY_ON=False 都按 human_event_action：系统 done 静默、交付 done/failed 精简回执、群聊带 @ 与群继续提示；主控显式 reply 照常送出。"""
         s = self.e.task(title="系统兜底", status="running", schedule="proj#S9")

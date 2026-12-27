@@ -703,15 +703,15 @@ def _unmet_lines(t, ev):
     return out[:8]
 
 
-def delivery_detail_lines(t):
-    """/task 固定的两栏：交付结果和没达成的项。还在跑、没回报过的也写明没有，让人不用猜详情是不是漏了。"""
+def delivery_detail_lines(t, full=False):
+    """/task 固定的两栏：交付结果和没达成的项。full（/task info）给完整审计正文，/task 只给 1200 字精简摘要。还在跑、没回报过的也写明没有，让人不用猜详情是不是漏了。"""
     ev = _final_report_event(t)
     result = (((ev or {}).get("body") or (ev or {}).get("text") or "").strip())
     sep = "" if tasks.LANG == "zh" else " "
     lines = []
     if result:
         lines.append(tasks.tr("task.delivery.head"))
-        lines += tasks.cut(result, 1200).splitlines()
+        lines += (result if full else tasks.cut(result, 1200)).splitlines()
     else:
         lines.append(tasks.tr("task.delivery.head") + sep + tasks.tr("task.delivery.none"))
     unmet = _unmet_lines(t, ev)
@@ -730,7 +730,7 @@ def task_detail(t, owner, full=False, private=False, ev=None):
     st = tasks.tr("chat.active") if tasks.is_chat_task(t) else (tasks.LABEL.get(t["status"]) or tasks.present.status_word("task", t["status"], tasks.LANG))
     if t["status"] == "approved" and t.get("wait_why"): st += tasks.tr("task.wait_why", why=tasks.disp_wait_why(t["wait_why"]))
     lines = ([tasks.tr("chat.not_delivery")] if tasks.is_chat_task(t) else []) + [f"{n} {tasks.node_title(t)}", st + (tasks.tr("task.elapsed", age=br.age_text(t)) if t.get("started") and t["status"] in tasks.ACTIVE else "")]   # 标题和 /tree、/tasks 同一个来源：没起标题的说“没起标题的需求 / 工作”，不留尾空格
-    if not tasks.is_chat_task(t) or t.get("status") in ("failed", "lost"): lines += delivery_detail_lines(t)
+    if not tasks.is_chat_task(t) or t.get("status") in ("failed", "lost"): lines += delivery_detail_lines(t, full=full)
     if t.get("superseded_by"): lines.append(tasks.tr("tree.superseded.by", ref=tasks.tref(t["superseded_by"])))   # 旧尝试只留一行：被谁顶替
     if t.get("redo_of"): lines.append(tasks.tr("tree.redo.from", ref=tasks.tref(t["redo_of"])))
     if (t.get("prior") or {}).get("head"): lines.append(tasks.tr("tree.prior.head", ref=t["prior"]["ref"], head=t["prior"]["head"]))
