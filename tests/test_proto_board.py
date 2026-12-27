@@ -297,5 +297,8 @@ class TestProtoBoard(unittest.TestCase):
                                   'params': {'protocolVersion': '1.0', 'clientInfo': {'name': 'board-test', 'version': '1'}}}) + '\n').encode())
         init = json.loads(rf.readline().decode('utf-8'))['result']
         self.assertEqual({'bot': True, 'board': True, 'subscriptions': 'ycp/subscribe'}, init['capabilities'])
-        sock.sendall((json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'ycp/shutdown', 'params': {}}) + '\n').encode())
+        sock.sendall((json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'bot.board.snapshot', 'params': {}}) + '\n').encode())
+        board = json.loads(rf.readline().decode('utf-8'))['result']
+        self.assertEqual({'bootId', 'seq', 'generatedAt', 'range', 'summary', 'projects', 'columns', 'mergedDeliveries'}, set(board))
+        sock.sendall((json.dumps({'jsonrpc': '2.0', 'id': 3, 'method': 'ycp/shutdown', 'params': {}}) + '\n').encode())
         self.assertEqual({'ok': True}, json.loads(rf.readline().decode('utf-8'))['result'])

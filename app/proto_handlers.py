@@ -31,7 +31,9 @@ try:
     from . import proto_board as _pb
 except ImportError:
     try: _pb = _load_sibling("proto_board", "board_snapshot")
-    except (ImportError, OSError): _pb = None
+    except (ImportError, OSError):
+        try: import app.proto_board as _pb
+        except Exception: _pb = None
 log = logging.getLogger("bridge")
 __all__ = ["ProtoHandlers", "dispatch", "append_history", "external_ref_of", "sanitize_external_ref"]
 _K_DISPLAY = "displayName"; _REF_KEYS = ("source", "turnId", "botTaskId", "chatId")
@@ -194,7 +196,6 @@ class ProtoHandlers:
         name = str(getattr(self.br, "NAME", "") or getattr(self._tasks(), "SLUG", "") or "coordinator")
         return {"id": "coordinator", _K_DISPLAY: name, "role": "coordinator", "project": "", "line": "",
                 "harness": self._coordinator_harness(self._tk()), "model": "", "status": "active", "pendingCount": 0}
-
     def _resolve_target(self, target):
         if not isinstance(target, str) or not target: raise _err(-32602, "target must be coordinator, member:<id> or project:<id>", "INVALID_PARAMS")
         tk, mb = self._tk(), self._tasks().members
@@ -269,7 +270,6 @@ class ProtoHandlers:
         return {"instanceId": inst, "version": version, "channels": chs,
                 "memberCount": sum(1 for _, rec in rows if rec.get("status") == "active"),
                 "activeTaskCount": active, "resources": resources}
-
     def members_list(self, params=None, cancel_event=None):
         params = params if isinstance(params, dict) else {}; project = params.get("project")
         if project is not None and not isinstance(project, str): raise _err(-32602, "project must be a string", "INVALID_PARAMS")

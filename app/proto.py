@@ -46,6 +46,12 @@ _SECRET_RE = re.compile(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]
 _SECRET_TOKEN_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|glpat-[A-Za-z0-9_-]{12,})\b")
 _DANGER_KEYS = {"value", "secret", "secrets", "token", "password", "passwd", "apikey", "appsecret", "clientsecret",
                 "privatekey", "plaintext", "credential", "credentials", "encryptkey"}
+
+
+def _danger_key(k, v=None):
+    low = str(k or "").lower()
+    if low in _DANGER_KEYS: return not (low == "secret" and isinstance(v, bool))
+    return any(x in low for x in ("secret", "token", "password", "passwd", "credential", "privatekey", "plaintext", "apikey"))
 _MR_STATES = ("draft", "open", "merged", "closed")
 
 
@@ -94,7 +100,7 @@ def _sanitize_ui(raw):
     if not isinstance(raw, dict): return None
     out = {}
     for k, v in list(raw.items())[:40]:
-        if not isinstance(k, str) or k.lower() in _DANGER_KEYS: continue
+        if not isinstance(k, str) or _danger_key(k, v): continue
         if k == "fields":
             if not isinstance(v, list): continue
             fields = []
@@ -103,7 +109,7 @@ def _sanitize_ui(raw):
                 elif isinstance(item, dict):
                     row = {}
                     for fk, fv in list(item.items())[:30]:
-                        if not isinstance(fk, str) or fk.lower() in _DANGER_KEYS: continue
+                        if not isinstance(fk, str) or _danger_key(fk, fv): continue
                         if isinstance(fv, str): row[fk] = _clean(fv, 200)
                         elif fv is None or isinstance(fv, (bool, int, float)): row[fk] = fv
                     fields.append(row)

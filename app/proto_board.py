@@ -31,9 +31,13 @@ _SECRET_RE = re.compile(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]
 _SECRET_TOKEN_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|glpat-[A-Za-z0-9_-]{12,})\b")
 _DANGER_KEYS = {"value", "secret", "secrets", "token", "password", "passwd", "apikey", "appsecret", "clientsecret",
                 "privatekey", "plaintext", "credential", "credentials", "encryptkey"}
+
+
+def _danger_key(k, v=None):
+    low = str(k or "").lower()
+    return (not (low == "secret" and isinstance(v, bool))) if low in _DANGER_KEYS else any(x in low for x in ("secret", "token", "password", "passwd", "credential", "privatekey", "plaintext", "apikey"))
 _URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+")
 _PATH_RE = re.compile(r"(?<![\w:])(?:/home/[^/\s\"'<>]+|/Users/[^/\s\"'<>]+)(?:/[^\s\"'<>]*)?")
-
 def _err(code, message, data_code, data=None):
     extra = dict(data) if isinstance(data, dict) else {}; extra.setdefault("code", data_code)
     return _pw.YcpError(code, message, data_code, extra)
@@ -93,7 +97,7 @@ def sanitize_ui_prompt(raw):
     if not isinstance(raw, dict): return None
     out = {}
     for k, v in list(raw.items())[:40]:
-        if not isinstance(k, str) or k.lower() in _DANGER_KEYS: continue
+        if not isinstance(k, str) or _danger_key(k, v): continue
         if k == "fields":
             if not isinstance(v, list): continue
             fields = []
@@ -102,7 +106,7 @@ def sanitize_ui_prompt(raw):
                 elif isinstance(item, dict):
                     row = {}
                     for fk, fv in list(item.items())[:30]:
-                        if not isinstance(fk, str) or fk.lower() in _DANGER_KEYS: continue
+                        if not isinstance(fk, str) or _danger_key(fk, fv): continue
                         if isinstance(fv, str): row[fk] = _clean_str(fv, 200)
                         elif fv is None or isinstance(fv, (bool, int, float)): row[fk] = fv
                     fields.append(row)

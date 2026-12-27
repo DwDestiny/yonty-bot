@@ -136,7 +136,7 @@ def agent_publish(t, text):
     if tk.part(t): return T('服务已推送分支 {0}。', b)
     try:
         tg = t.get("target") or ("" if t.get("base_branch") else t["base"].split("/", 1)[1] if (t.get("base") or "").startswith("origin/") else "")   # 写了开工基准没写目标：合并请求指向默认分支
-        out = tk.create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else []), auto=True, task=t).strip()
+        out = tk.create_mr(["--title", t["title"], "--body", text[:4000], "--repo", repo, "--branch", b] + (["--target", tg] if tg else []), auto=True).strip()
         try:
             rec = tk.mr_record_from_text(out, b, tg)
             cur = tk.load(t["id"]) if t.get("id") is not None else None
