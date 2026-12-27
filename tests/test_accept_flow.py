@@ -507,7 +507,7 @@ class Inst:
         while self.lead_script and self.lead_task():
             t = self.lead_task()
             self.last_lead = self.as_lead(self.lead_script.pop(0))
-            self.t.update(t['id'], status='done', posted=99)   # 这一轮交完话就结束（真任务是交回 handback）；占着并行名额会让别的任务排队
+            self.t.update(t['id'], status='done', posted=len(self.t.events(t['id'])))   # 这一轮交完话就结束（真任务是交回 handback）；占着并行名额会让别的任务排队。游标只跳过这一轮已有的事件：写死 99 会把同一件对话轮退回排队再唤醒后写的 lost/failed/done 也一并吞掉
             self.b.task_tick()   # 负责人这一轮收尾后的第一拍只清场（它做完的收尾、资源快照），下面测试自己的 tick 才放得出新任务
 
     def out(self):
@@ -547,7 +547,9 @@ class Inst:
                 + (f"资源: {estimate}\n" if estimate else '') + extra + "任务书:\n照做")
         lt = self.lead_task()
         head, outs = self.as_lead(body)   # 5.0：主控不派任务，派活是主负责人在自己任务里交的命令
-        if not lt: self.t.update(self.lead_task()['id'], status='done', posted=99)   # 它这一轮交完话就结束，不占并行名额和内存
+        if not lt:   # 它这一轮交完话就结束，不占并行名额和内存；游标只跳过这一轮已有的事件（同 lead_step）
+            cur = self.lead_task()
+            self.t.update(cur['id'], status='done', posted=len(self.t.events(cur['id'])))
         return '\n'.join(o.get('ok') or o.get('err') or '' for o in outs)
 
     def by_title(self, title):
