@@ -286,17 +286,18 @@ def op_cli(name, argv):
         return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     if "task" not in o["who"]: return out(False, T('服务没在跑，没收下。'))
     t = tk.box_task()
+    if name == "reply" and not t: return out(False, T('服务没在跑，没收下。'))   # reply 只由在线 bridge 或沙箱发件箱办；离线落盘会写出 to="上级" 的死记录
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
         a2 = tk.outbox.request(tk.tdir(t["id"]), dict(req, op=name), float(tk.T.get("outbox_wait_s", 60)))
         if a2 is None: return out(False, tk.ops._otr("ops.outbox_wait"))
         return out(bool(a2.get("ok")), a2.get("msg") or "", **extra(a2))
     me = tk.whoami()
-    if name in ("send", "reply") and me:   # bridge 不在：本地认（任务单元或兜底），不带主人身份，跟原来的 send 一样
+    if name == "send" and me:   # bridge 不在：本地认（任务单元或兜底），不带主人身份，跟原来的 send 一样
         if not str(req.get("text") or "").strip(): return out(False, T('要说的话是空的：从标准输入交，或写 --text'))
         try:
-            to_s, kind, rp = (("上级", "完成", None) if name == "reply" else (req.get("to", ""), req.get("kind", ""), req.get("reply")))
-            to = tk._to_ok(tk.load(me["task"]), to_s) if me["type"] == "schedule" else None
-            return out(True, tk.dl.submit(tk._me(), me, to or to_s, kind, req.get("text", ""), None, None if rp is None else rp in (True, "是"), {"via": "cli"}))
+            to = tk._to_ok(tk.load(me["task"]), req.get("to", "")) if me["type"] == "schedule" else None
+            rp = req.get("reply")
+            return out(True, tk.dl.submit(tk._me(), me, to or req.get("to", ""), req.get("kind", ""), req.get("text", ""), None, None if rp is None else rp in (True, "是"), {"via": "cli"}))
         except ValueError as e: return out(False, str(e))
     if not me or me.get("type") not in ("task", "schedule"): return out(False, T('认不出调用方：tasks.py {0} 只在任务里用，环境变量不算数。', name))
     if name == "skillhub": return tk.print_wire(tk.skillhub.wire(tk._me(), req, {"write": False, "caller": me.get("ref") or "task"}))
