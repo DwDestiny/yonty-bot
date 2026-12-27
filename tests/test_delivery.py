@@ -708,6 +708,39 @@ class ReplyChannelDeliveryTest(V2Base):
         self.assertFalse([x for x in self.t.dl.load(self.tk) if x.get('to') == {'to': '上级'}])
         self.assertFalse((self.t.load(t['id']) or {}).get('reply_sent'))
 
+    def test_reply_ident_no_member_rejected_without_dead_record(self):
+        self.start_ident()
+        t = self.e.task(title='无成员 reply 任务', status='running')
+        self.t.update(t['id'], turn=2)
+        self.assertFalse(self.t.load(t['id']).get('member'))
+        self.e.b.grant(os.getpid(), {'task': t['id']})
+        before = len(self.t.dl.load(self.tk))
+        r = self.e.cli('reply', '--text', '无成员回复 NOMEMBER-1')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        payload = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertFalse(payload['ok'])
+        self.assertIn('目标 上级 只有成员的任务能写', payload.get('error', ''))
+        recs = self.t.dl.load(self.tk)
+        self.assertEqual(len(recs), before, '无成员任务 reply 绝不新增投递记录')
+        self.assertFalse([x for x in recs if x.get('to') == {'to': '上级'}])
+        self.assertFalse((self.t.load(t['id']) or {}).get('reply_sent'))
+
+    def test_reply_ident_retired_member_rejected_without_dead_record(self):
+        self.start_ident()
+        t = self.member_task(turn=2)
+        TB.edit_member(self.t, self.lead, status='retired')
+        self.e.b.grant(os.getpid(), {'task': t['id']})
+        before = len(self.t.dl.load(self.tk))
+        r = self.e.cli('reply', '--text', '退场成员回复 RETIREDMEMBER-1')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        payload = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertFalse(payload['ok'])
+        self.assertIn('目标 上级 只有成员的任务能写', payload.get('error', ''))
+        recs = self.t.dl.load(self.tk)
+        self.assertEqual(len(recs), before, '退场成员任务 reply 绝不新增投递记录')
+        self.assertFalse([x for x in recs if x.get('to') == {'to': '上级'}])
+        self.assertFalse((self.t.load(t['id']) or {}).get('reply_sent'))
+
     def test_sandbox_reply_goes_to_outbox_until_bridge_consumes(self):
         dl, tmod = self.t.dl, self.t
         t = self.member_task(turn=6)

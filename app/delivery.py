@@ -324,6 +324,8 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
         return f"{late}\n{r}" if r is not None else late
     if not (tg["to"] == "聊天" and kind == "进展"):   # 5.0：成员任务往上交（主人、派活人、主控、上级）：原样，不走下面的改投、截断、去重、排队
         if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "", reply_op=reply_op)) is not None: return r
+    if tg["to"] == UPPER:
+        raise ValueError(T('目标 上级 只有成员的任务能写；别的往上交写 主控、主人'))
     if tg["to"] == MEMBER and sender["type"] == "ctrl": raise ValueError(T('主控不直接给成员写话：用 handoff --to 成员名，主人这条消息的原话送过去，要补背景写在标准输入里（不超过 300 字）'))
     if tg["to"] == MEMBER and not member_task(tk, sender)[0]: raise ValueError(T('目标 成员 名字 只有成员的任务能写；别的往上交写 主控、主人'))
     notes = []
@@ -339,6 +341,7 @@ def submit(tk, sender, to_s, kind, text, hop=None, need_reply=None, extra=None, 
         if member_task(tk, sender)[0]:   # 成员的任务：往上交，不叫醒主控
             reroute("上级", T('聊天只收进展，{0}交给上级', disp_cat(kind)))
             if (r := upper_gate(tk, sender, tg, kind, text, sender.get("label"), (extra or {}).get("idem") or "", reply_op=reply_op)) is not None: return "".join(n + T('；') for n in notes) + r
+            if tg["to"] == UPPER: raise ValueError(T('目标 上级 只有成员的任务能写；别的往上交写 主控、主人'))
         else: reroute("主控", T('聊天只收进展，{0}交给主控', disp_cat(kind)))
     nh, now = hop + 1, time.time()   # 服务给每次投递的跳数自动加一：人发的消息触发的那一轮是 0
     lim_h = c["max_hops"]

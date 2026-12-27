@@ -910,7 +910,7 @@ def outbox_drain(tid, slow=None, budget=None):
 
 
 def outbox_has_pending_reply(tid):
-    """纯只读：发件箱里有没有还没办的 reply 或 send 完成（只看不办、不改 outbox.off）。坏行记决策日志后跳过。"""
+    """只读探测（不改 outbox.off 及任务状态；坏行记决策日志后跳过）：发件箱里有没有还没办的 reply 或 send 完成（只看不办）。"""
     d = tk.tdir(tid)
     off_p = os.path.join(d, "outbox.off")
     off = 0
