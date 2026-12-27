@@ -554,7 +554,7 @@ def _mr_parse_url(url):
                 return str(getattr(getattr(link, "repo", None), "platform", "") or name), _mr_number(getattr(link, "number", None))
         try: detected = ps.detect(clean)
         except Exception: detected = None
-        if detected is not None: return str(getattr(detected, "platform", "") or getattr(detected, "name", "")), None
+        if detected is not None: return str(detected.platform or detected.name), None
     m = re.search(r"/pull/(\d{1,10})(?:[/?#]|$)", clean, re.I)
     if m: return "github", int(m.group(1))
     m = re.search(r"/(?:change_requests|changeRequests|merge_requests|change)/(\d{1,10})(?:[/?#]|$)", clean)
@@ -580,7 +580,7 @@ def _mr_record(platform, res, branch, target):
         m = _MR_URL_RE.search(str(getattr(res, "text", "") or ""))
         if m: url = m.group(0)
     number = getattr(res, "number", None)
-    name = getattr(res, "platform", "") or getattr(platform, "name", "") or ""
+    name = getattr(res, "platform", "") or platform.name or ""
     target = getattr(res, "target", "") or target or ""
     state = "draft" if getattr(res, "draft", True) else "open"
     return _mr_record_from_parts(url, number, name, getattr(res, "source", "") or branch, target, state)

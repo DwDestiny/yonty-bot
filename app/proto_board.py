@@ -129,7 +129,7 @@ def _parse_mr_url(tk, url):
                 return str(getattr(getattr(link, "repo", None), "platform", "") or name), _number(getattr(link, "number", None))
         try: detected = ps.detect(clean)
         except Exception: detected = None
-        if detected is not None: return str(getattr(detected, "platform", "") or getattr(detected, "name", "")), None
+        if detected is not None: return str(detected.platform or detected.name), None
     m = re.search(r"/pull/(\d{1,10})(?:[/?#]|$)", clean, re.I)
     if m: return "github", int(m.group(1))
     m = re.search(r"/(?:change_requests|changeRequests|merge_requests|change)/(\d{1,10})(?:[/?#]|$)", clean)
@@ -230,8 +230,7 @@ def _task_item(tk, tasks_mod, t, names, pending, now):
     except Exception: project_id = str(t.get("project") or "")
     member_id = str(t.get("member") or "")
     rec = _member(mb, tk, member_id) if member_id else None
-    try: assignee = mb.display(rec) if rec and callable(getattr(mb, "display", None)) else member_id
-    except Exception: assignee = member_id
+    assignee = mb.display(rec) if rec else member_id
     harness = str(t.get("agent") or (rec or {}).get("agent") or "claude")
     model = str(t.get("model") or (rec or {}).get("model") or "")
     wait_why = ""
@@ -354,8 +353,7 @@ def board_snapshot(ph, params=None, cancel_event=None):
         lead_id = lead_display = lead_harness = lead_model = None
         if isinstance(lead, dict):
             lead_id = lead.get("name") or None
-            try: lead_display = mb.display(lead) if callable(getattr(mb, "display", None)) else lead_id
-            except Exception: lead_display = lead_id
+            lead_display = mb.display(lead)
             lead_harness = lead.get("agent") or "claude"; lead_model = lead.get("model") or ""
         st = stats.get(pid) or {"runningCount": 0, "openPrCount": 0, "waitingHumanCount": 0, "totalCount": 0}
         projects.append({"projectId": pid, "name": names.get(pid, pid), "leadMemberId": lead_id,
