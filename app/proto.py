@@ -11,6 +11,7 @@ Pos:    与 proto_wire.py、proto_handlers.py 同层的服务端装配。只被 
 
 import importlib.util
 import logging
+import re
 import os
 import socket
 import stat
@@ -40,6 +41,78 @@ def _load(name):
 
 
 _wire, _handlers = _load("proto_wire"), _load("proto_handlers")
+_CAPABILITIES = {"bot": True, "board": True, "subscriptions": "ycp/subscribe"}
+_SECRET_RE = re.compile(r"((?:token|key|secret|passw(?:or)?d|authorization)[\w-]*\s*[=:]\s*(?:(?:bearer|basic)\s+)?|bearer\s+)\S+", re.I)
+_SECRET_TOKEN_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|glpat-[A-Za-z0-9_-]{12,})\b")
+_DANGER_KEYS = {"value", "secret", "secrets", "token", "password", "passwd", "apikey", "appsecret", "clientsecret",
+                "privatekey", "plaintext", "credential", "credentials", "encryptkey"}
+_MR_STATES = ("draft", "open", "merged", "closed")
+
+
+def _clean(value, limit=500):
+    if value is None: return ""
+    text = str(value); text = _SECRET_RE.sub(r"\1***", text); text = _SECRET_TOKEN_RE.sub("***", text)
+    return "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)[:limit]
+
+
+def _clean_url(url):
+    text = str(url or "").strip().rstrip(".,;)]}")
+    if not re.match(r"^https?://", text, re.I): return ""
+    text = text.split("?", 1)[0].split("#", 1)[0]
+    return re.sub(r"^(https?://)[^/@\s]+@", r"\1", text, flags=re.I)[:1000]
+
+
+def _number(value):
+    if isinstance(value, bool) or value is None: return None
+    if isinstance(value, int): return value if value >= 0 else None
+    if isinstance(value, str) and value.strip().isdigit(): return int(value.strip())
+    return None
+
+
+def _sanitize_mr(raw):
+    if not isinstance(raw, dict): return None
+    state = raw.get("state") if raw.get("state") in _MR_STATES else "draft"
+    return {"url": _clean_url(raw.get("url")), "number": _number(raw.get("number")),
+            "platform": _clean(raw.get("platform"), 60), "state": state,
+            "branch": _clean(raw.get("branch"), 200), "target": _clean(raw.get("target"), 200)}
+
+
+def _sanitize_ops(raw):
+    if not isinstance(raw, list): return None
+    out = []
+    for item in raw[:50]:
+        if not isinstance(item, dict): continue
+        row = {"op": _clean(item.get("op"), 100), "summary": _clean(item.get("summary"), 500),
+               "reversible": bool(item.get("reversible"))}
+        undo = item.get("undoHint")
+        if isinstance(undo, str) and undo.strip(): row["undoHint"] = _clean(undo, 300)
+        out.append(row)
+    return out
+
+
+def _sanitize_ui(raw):
+    if not isinstance(raw, dict): return None
+    out = {}
+    for k, v in list(raw.items())[:40]:
+        if not isinstance(k, str) or k.lower() in _DANGER_KEYS: continue
+        if k == "fields":
+            if not isinstance(v, list): continue
+            fields = []
+            for item in v[:100]:
+                if isinstance(item, str): fields.append(_clean(item, 200))
+                elif isinstance(item, dict):
+                    row = {}
+                    for fk, fv in list(item.items())[:30]:
+                        if not isinstance(fk, str) or fk.lower() in _DANGER_KEYS: continue
+                        if isinstance(fv, str): row[fk] = _clean(fv, 200)
+                        elif fv is None or isinstance(fv, (bool, int, float)): row[fk] = fv
+                    fields.append(row)
+            out["fields"] = fields
+        elif isinstance(v, str): out[k] = _clean(v, 500)
+        elif v is None or isinstance(v, (bool, int, float)): out[k] = v
+        elif isinstance(v, list) and len(v) <= 50 and all(isinstance(x, (str, int, float, bool)) for x in v):
+            out[k] = [_clean(x, 200) if isinstance(x, str) else x for x in v]
+    return out or None
 
 
 def _ref(raw):
@@ -114,8 +187,10 @@ class ProtoServer:
                                          source_channel=channel, external_ref=ext, aborted=aborted)
         except Exception: log.exception("proto history write failed")
 
-    def record_outbound(self, channel, target, text, turn_id, msg_seq, external_ref=None, aborted=False, in_reply_to=""):
-        """一条已发出去的回复：按 (assistant, turnId, msgSeq) 去重，写一条历史，再发 bot.message.final。"""
+    def record_outbound(self, channel, target, text, turn_id, msg_seq, external_ref=None, aborted=False, in_reply_to="",
+                        applied_ops=None, ui_prompt=None, **extra):
+        """一条已发出去的回复：按 (assistant, turnId, msgSeq) 去重，写一条历史，再发 bot.message.final。
+        appliedOps/uiPrompt 只透传脱敏后的字段，明文密钥不进入事件。"""
         text = str(text or "")
         if self._dedupe("assistant", turn_id, msg_seq): return None
         mid = self._message_id(channel, turn_id, msg_seq)
@@ -126,6 +201,10 @@ class ProtoServer:
         if aborted: data["aborted"] = True
         if in_reply_to: data["inReplyToTurnId"] = str(in_reply_to)
         if ext is not None: data["externalRef"] = ext
+        ops = _sanitize_ops(applied_ops if applied_ops is not None else extra.get("appliedOps"))
+        if ops is not None: data["appliedOps"] = ops
+        ui = _sanitize_ui(ui_prompt if ui_prompt is not None else extra.get("uiPrompt"))
+        if ui is not None: data["uiPrompt"] = ui
         self.hub.publish("bot.message.final", data)
         return mid
 
@@ -173,6 +252,10 @@ class ProtoServer:
                     "sourceChannel": channel, "role": "assistant", "text": str(ev.get("text") or "")}
             if ev.get("aborted"): data["aborted"] = True
             if ext is not None: data["externalRef"] = ext
+            ops = _sanitize_ops(ev.get("appliedOps") if "appliedOps" in ev else ev.get("applied_ops"))
+            if ops is not None: data["appliedOps"] = ops
+            ui = _sanitize_ui(ev.get("uiPrompt") if "uiPrompt" in ev else ev.get("ui_prompt"))
+            if ui is not None: data["uiPrompt"] = ui
             self.hub.publish(typ, data)
             return True
         return False
@@ -221,6 +304,10 @@ class ProtoServer:
         data = {"taskId": p.get("taskId"), "ref": p.get("ref"), "project": p.get("project"), "status": p.get("status")}
         for key in ("eventKind", "summary"):
             if p.get(key) not in (None, ""): data[key] = p.get(key)
+        for key in ("title", "memberId", "waitWhy"):
+            if p.get(key) not in (None, ""): data[key] = _clean(p.get(key), 500)
+        mr = _sanitize_mr(p.get("mr"))
+        if mr is not None: data["mr"] = mr
         ext = _ref(p.get("externalRef"))
         if ext is not None: data["externalRef"] = ext
         return self.hub.publish("bot.task.progress", data)
@@ -349,7 +436,7 @@ class ProtoServer:
         def closed():
             with self._cond: self._clients.pop(key, None)
         session = _wire.ClientSession(conn.makefile("rb"), conn.sendall, conn.close, self.hub, self.dispatch,
-                                      self._server_info(), {"bot": True, "subscriptions": "ycp/subscribe"}, on_close=closed)
+                                      self._server_info(), dict(_CAPABILITIES), on_close=closed)
         with self._cond:
             if key in self._clients and not getattr(session, "_finished", False):
                 self._clients[key] = (conn, session)
@@ -446,7 +533,7 @@ def attach_stdio(br, in_fd, out_fd):
             except OSError as exc: log.debug("proto stdio already closed: %s", exc)
 
     session = _wire.ClientSession(reader, write_fn, close_fn, server.hub, server.dispatch,
-                                  server._server_info(), {"bot": True, "subscriptions": "ycp/subscribe"},
+                                  server._server_info(), dict(_CAPABILITIES),
                                   on_close=done.set)
     try: done.wait()
     finally:

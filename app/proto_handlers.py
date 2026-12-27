@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YCP v1 bot.* 方法：快照、状态、成员、聊天收发/历史/取消、审批、智能体发现；渠道配置已拆入 proto_channels.py。
+"""YCP v1 bot.* 方法：快照、状态、成员、聊天收发/历史/取消、审批、智能体发现、看板与任务清单；渠道配置已拆入 proto_channels.py，看板读模型在 proto_board.py。
 
 Input:  bridge 模块（br：tasks/channels/perms/PROTO/lock/ROOT/CFG）、proto_wire.EventHub（快照锚点）、请求 params 表
 Output: dispatch(method, params, cancel_event) → 各 bot.* 的 JSON 结果；state/proto-idem.json（幂等窗，只存参数摘要与轻量回执）和
@@ -27,6 +27,11 @@ try:
     from . import proto_channels as _pc
 except ImportError:
     _pc = _load_sibling("proto_channels", "__name__")
+try:
+    from . import proto_board as _pb
+except ImportError:
+    try: _pb = _load_sibling("proto_board", "board_snapshot")
+    except (ImportError, OSError): _pb = None
 log = logging.getLogger("bridge")
 __all__ = ["ProtoHandlers", "dispatch", "append_history", "external_ref_of", "sanitize_external_ref"]
 _K_DISPLAY = "displayName"; _REF_KEYS = ("source", "turnId", "botTaskId", "chatId")
@@ -185,7 +190,6 @@ class ProtoHandlers:
             df = t.agents.default_for(tk, "ctrl_chat")
             ag = str((df or {}).get("agent") or "") if (df or {}).get("ok") else ""
         return ag or "claude"
-
     def _coordinator(self):
         name = str(getattr(self.br, "NAME", "") or getattr(self._tasks(), "SLUG", "") or "coordinator")
         return {"id": "coordinator", _K_DISPLAY: name, "role": "coordinator", "project": "", "line": "",
@@ -207,12 +211,11 @@ class ProtoHandlers:
             entries = mb.pload(tk); proj = mb.container_of_name(tk, pid)
             if pid not in entries and proj not in entries: raise _err(-32002, "project not found", "NOT_FOUND", {"resourceType": "project"})
             proj = proj if proj in entries else pid; lead = mb.lead_of(tk, proj)
-            if not lead: raise _err(-32002, "project has no active lead", "NOT_FOUND", {"resourceType": "project"})
+            if not lead: return "project:" + proj, None, self._coordinator_harness(tk), None
             mkey = mb.resolve(tk, mb.display(lead)) or ""
             if not mkey: raise _err(-32002, "project lead not resolvable", "NOT_FOUND", {"resourceType": "member"})
             return "project:" + proj, mkey, str(lead.get("agent") or "claude"), lead
         raise _err(-32602, "target must be coordinator, member:<id> or project:<id>", "INVALID_PARAMS")
-
     def _history_target(self, target):
         if target == "coordinator": return "coordinator"
         if target.startswith("member:"):
@@ -226,7 +229,6 @@ class ProtoHandlers:
             mb, tk = self._tasks().members, self._tk()
             return "project:" + (mb.container_of_name(tk, pid) or pid)
         return target
-
     def _blocked_or_raise(self, harness, rec=None):
         if self._tasks().agents.is_blocked_harness(harness, self._tk(), rec if isinstance(rec, dict) else None):
             raise _err(-32004, "harness blocked by local policy", "POLICY_BLOCKED",
@@ -243,7 +245,6 @@ class ProtoHandlers:
                 s = str(x.get("subject") or "")
                 if s: counts[s] = counts.get(s, 0) + 1
         return counts
-
     def snapshot(self, params=None, cancel_event=None):
         boot_id, seq = self.hub.snapshot_anchor()
         status = self.status({}, cancel_event)
@@ -295,7 +296,7 @@ class ProtoHandlers:
         raw_ext = params.get("externalRef")
         if raw_ext is not None and not isinstance(raw_ext, dict): raise _err(-32602, "externalRef must be an object", "INVALID_PARAMS")
         ext = sanitize_external_ref(raw_ext) if raw_ext is not None else None
-        canon, mkey, harness, rec = self._resolve_target(target); self._blocked_or_raise(harness, rec)
+        canon, mkey, harness, rec = self._resolve_target(target); fallback = target.startswith("project:") and mkey is None; self._blocked_or_raise(harness, rec)
         digest_src = json.dumps({"target": canon, "text": text, "mentions": mentions, "externalRef": ext}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()
         with self._cond:
@@ -306,7 +307,7 @@ class ProtoHandlers:
                     raise _err(-32003, "clientMsgId already used with different parameters", "CONFLICT", {"clientMsgId": client_id})
                 return dict(got.get("result") or {})
             self._inflight.add(client_id)
-        turn_id = "turn_" + uuid.uuid4().hex[:12]; result = {"turnId": turn_id, "accepted": True, "routedTo": canon}
+        turn_id = "turn_" + uuid.uuid4().hex[:12]; result = {"turnId": turn_id, "accepted": True, "routedTo": canon, **({"routedVia": "coordinator_fallback"} if fallback else {})}
         cfg = getattr(self.br, "CFG", None) or {}
         app_cfg = ((cfg.get("channels") or {}).get("app") or {}) if isinstance(cfg, dict) else {}
         ev = {"channel": "app", "sender_type": "user", "chat_type": "p2p", "sender_id": str(app_cfg.get("owner_id") or "app_owner"),
@@ -318,8 +319,9 @@ class ProtoHandlers:
             with self._cond:
                 _EXT_REFS[turn_id] = dict(ext)
                 while len(_EXT_REFS) > 1000: _EXT_REFS.pop(next(iter(_EXT_REFS)), None)
-        if target == "coordinator": ev["proto_target"] = "coordinator"
+        if target == "coordinator" or fallback: ev["proto_target"] = "coordinator"
         else: ev["proto_member"] = mkey
+        if fallback: ev["proto_project"] = canon.split(":", 1)[1]
         try: res = self.br.dispatch(ev)
         except Exception as exc:
             with self._cond: self._inflight.discard(client_id); _EXT_REFS.pop(turn_id, None); self._cond.notify_all()
@@ -411,10 +413,11 @@ class ProtoHandlers:
             if res.get("error") == "not_found": raise _err(-32002, "approval not found", "NOT_FOUND", {"resourceType": "approval", "approvalId": aid})
             if res.get("error") == "conflict": raise _err(-32003, res.get("message") or "approval already decided", "CONFLICT", {"resourceType": "approval", "approvalId": aid})
         return {"ok": bool(res.get("ok")), "error": res.get("error", ""), "approval": res.get("approval"), "message": res.get("message", "")}
-
     def channels_list(self, params=None, cancel_event=None): return _pc.channels_list(self, params, cancel_event)
     def channels_configure(self, params=None, cancel_event=None): return _pc.channels_configure(self, params, cancel_event)
-
+    def board_snapshot(self, params=None, cancel_event=None): return _pb.board_snapshot(self, params, cancel_event) if _pb else self._board_unavailable()
+    def tasks_list(self, params=None, cancel_event=None): return _pb.tasks_list(self, params, cancel_event) if _pb else self._board_unavailable()
+    def _board_unavailable(self): raise _err(-32603, "board model is unavailable", "INTERNAL_ERROR")
     def agents_discover(self, params=None, cancel_event=None):
         params = params if isinstance(params, dict) else {}; refresh = params.get("refresh") is True
         tasks, tk = self._tasks(), self._tk(); agents = tasks.agents
@@ -444,15 +447,14 @@ class ProtoHandlers:
                  "bot.chat.send": self.chat_send, "bot.chat.history": self.chat_history, "bot.chat.cancel": self.chat_cancel,
                  "bot.approvals.list": self.approvals_list, "bot.approvals.decide": self.approvals_decide,
                  "bot.channels.list": self.channels_list, "bot.channels.configure": self.channels_configure,
+                 "bot.board.snapshot": self.board_snapshot, "bot.tasks.list": self.tasks_list,
                  "bot.agents.discover": self.agents_discover}
         fn = table.get(method)
         if fn is None: raise _pw.YcpError(-32601, f"method not found: {method}", "METHOD_NOT_FOUND")
         return fn(params if isinstance(params, dict) else {}, cancel_event)
-
 def dispatch(method, params, cancel_event=None):
     if _DEFAULT is None: raise RuntimeError("ProtoHandlers is not initialized")
     return _DEFAULT.dispatch(method, params, cancel_event)
-
 def append_history(target, role, text, turn_id="", msg_seq=0, message_id="", source_channel="app", external_ref=None, aborted=False):
     if _DEFAULT is None: raise RuntimeError("ProtoHandlers is not initialized")
     return _DEFAULT.append_history(target, role, text, turn_id=turn_id, msg_seq=msg_seq, message_id=message_id, source_channel=source_channel, external_ref=external_ref, aborted=aborted)
