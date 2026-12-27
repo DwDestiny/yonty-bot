@@ -498,6 +498,12 @@ class ExplicitDirectSendTest(unittest.TestCase):
         rec = self.rec_for('EXPLICIT-VIA-1')
         self.assertEqual(rec.get('via'), dl.DIRECT_SEND_VIA)
         self.assertTrue(dl.has_explicit_direct(tk, t, kinds=('完成',)))
+        # 篡改签名字段的伪造记录不得抑制完成回执
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成',), recs=[dict(rec, sig='0' * 64)]))
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成',), recs=[dict(rec, via='cli')]))
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成',), recs=[dict(rec, **{'from': dict(rec['from'], turn=99)})]))
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成',), recs=[dict(rec, text='改过')]))
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成', '留言'), recs=[dict(rec, kind='留言')]))
         # via=""（ask 或自动 member_say 的写法）：direct 不写 via
         t2 = self.work(turn=1)
         dl.direct(tk, t2, '完成', 'NO-VIA-1')

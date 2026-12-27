@@ -616,6 +616,8 @@ def has_explicit_direct(tk, t, kinds=("完成",), recs=None):
     for x in (rows or []):
         if not x.get("direct"):
             continue
+        if KEY and not _mac_ok(x):
+            continue
         if x.get("svc"):
             continue
         if x.get("status") == "dropped":
