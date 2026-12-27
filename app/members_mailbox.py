@@ -200,7 +200,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     def _accept(x):
         if in_group and not tk.same_group_task(x, g_ch, g_cid, pool=all_ts, by_id=by_id): return False
         is_explicit = task is not None and x.get("id") == task
-        if not is_explicit and kind == tk.INSTRUCTION_KIND and (initiator.get("type") in tk.SYSTEM_INITIATOR_TYPES) != tk.is_system_task(x):
+        if not is_explicit and kind == tk.INSTRUCTION_KIND and (initiator.get("type") in tk.SYSTEM_INITIATOR_TYPES) != tk.is_system_origin(x):
             return False
         return kind != tk.INSTRUCTION_KIND or tk.round_open_to(x, initiator, pool=all_ts, by_id=by_id)
 
@@ -275,7 +275,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     now = time.time()
     recent = [x for x in all_ts if x.get("member") == name and tk.is_chat_task(x) and x["status"] in ("done", "failed", "lost")
               and now - (x.get("updated") or x.get("created") or 0) < mb.CHAT_REUSE_S and _accept(x)
-              and ((x.get("id") == task) if task is not None else ((initiator.get("type") in tk.SYSTEM_INITIATOR_TYPES) == tk.is_system_task(x)))]
+              and ((x.get("id") == task) if task is not None else ((initiator.get("type") in tk.SYSTEM_INITIATOR_TYPES) == tk.is_system_origin(x)))]
     if recent and not force_new and (kind == "指令" if wake is None else wake):   # --need new 明确要新根：不接着刚做完的对话轮（不然新根建了却是空的，话记到了旧根上）   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
         keep, body, notes = _with_files(x)

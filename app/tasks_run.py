@@ -634,7 +634,7 @@ def accept_note(t):
 
 def verify_line(t):
     if tk.is_system_task(t):
-        return tk.tr("tasks.verify_line_system", handback=ops.usage('handback', tk.TASKS_CMD))
+        return tk.tr("tasks.verify_line_system", handback=ops.usage('handback', tk.TASKS_CMD), send=ops.usage('send', tk.TASKS_CMD), ask=ops.usage('ask', tk.TASKS_CMD))
     if tk.is_chat_task(t):   # 对话轮不是交付：不教交回规矩（会和“答复写在最后一条回复里”打架，6.10.1），只留卡住、提问时的出路
         return tk.tr("tasks.verify_line_chat", handback=ops.usage('handback', tk.TASKS_CMD), ask=ops.usage('ask', tk.TASKS_CMD))
     hb = T('- 交回：每轮结束前运行 `{0}`。做成了 done，前置没满足、卡住了 blocked，做不成 failed，一轮只算最后一次。命令的输出是回执，ok 为 true 才算交上了。\n', ops.usage('handback', tk.TASKS_CMD))
@@ -1452,7 +1452,7 @@ def _run(tid):
                                         else:
                                             handback_commit_failed(T('git 提交没成'), st_r if st_r.returncode else head_r)
                 readonly = "Edit" in (tk.roles().get(t.get("role") or "", {}).get("deny") or [])
-                if tk.is_chat_task(t):   # 对话轮：最后一条回复就是给派活人的答复，原样交；不贴“没定验证命令”，也不跑验证闸门
+                if tk.is_chat_task(t):   # 对话轮：最后一条回复就是给派活人的答复，原样交；不贴“没定验证命令”，也不跑验证闸门。v6.11.0 审计与对人通信解耦：交接记录仍留档案与事件，对话轮答复保持干净（不把内部跨智能体交接链 handover_note 混入给派活人的答复正文）
                     pass
                 elif readonly and t.get("verify") and not tk.committed(t):   # 只读角色不改代码，验证命令只会在基线上跑，基线已知挂的测试会让闸门一挂到底
                     text = T('结论：只读角色，服务没跑验证闸门（{0}）\n\n{1}', t['verify'], text)

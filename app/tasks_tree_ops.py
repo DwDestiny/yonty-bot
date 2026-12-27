@@ -18,7 +18,7 @@ import importlib.util, types
 
 tk: object   # tasks.py 加载本模块前放进来
 
-__all__ = ['SYSTEM_INITIATOR_TYPES', 'WH_IDEM_PREFIX', 'is_human_instruction', 'is_ext_webhook_turn', 'is_system_task', 'REDO_DO', 'REASSIGN_DO', 'hand_over', '_handover_wip_commit', 'agent_publish', '_prior_of', '_carried_adds', 'REDO_COPY', '_redo_check',
+__all__ = ['SYSTEM_INITIATOR_TYPES', 'WH_IDEM_PREFIX', 'is_human_instruction', 'is_ext_webhook_turn', 'is_system_origin', 'is_system_task', 'REDO_DO', 'REASSIGN_DO', 'hand_over', '_handover_wip_commit', 'agent_publish', '_prior_of', '_carried_adds', 'REDO_COPY', '_redo_check',
     'redo_checks', 'redo_node', 'redo_returns', 'redo_tier_note', 'redo_root', 'mark_origin_moved_from', '_origin_row', '_nodes_under',
     '_service_note', '_fire_under_root', 'need_move', 'words_attributed', '_void_inbox_origin', 'need_undo', 'need_void', 'tree_full_text',
     'need_command', 'tree_command']
@@ -492,11 +492,10 @@ def is_ext_webhook_turn(t, include_fetched=False):
     return not any(tk.is_human_instruction(x) and (int(x.get("n") or 0) > wh_n or not x.get("fetched")) for x in items)
 
 
-def is_system_task(t):
+def is_system_origin(t):
+    """任务本身是否由系统（定时/webhook）发起且未被真人指令介入。供信箱路由隔离，保证人派出的任务被外部事件唤醒时仍归属人类路由。"""
     if not isinstance(t, dict):
         return False
-    if tk.is_ext_webhook_turn(t, include_fetched=True):
-        return True
     ini = tk.clean_initiator(t.get("initiator"))
     if ini:
         base_sys = bool(t.get("schedule")) or (ini.get("type") in tk.SYSTEM_INITIATOR_TYPES)
@@ -507,3 +506,12 @@ def is_system_task(t):
     if t.get("id") and any(tk.is_human_instruction(x) for x in tk.inbox_items(t["id"])):
         return False
     return True
+
+
+def is_system_task(t):
+    """本轮是否为系统自动静默轮（外部事件唤醒轮，或系统发起且未被人介入）。"""
+    if not isinstance(t, dict):
+        return False
+    if tk.is_ext_webhook_turn(t, include_fetched=True):
+        return True
+    return tk.is_system_origin(t)

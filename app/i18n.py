@@ -222,13 +222,13 @@ PROTOCOL_ALIASES = {
 
 
 AUDIT_SHELL = {
-    "head": ["head", "HEAD", "头", "审计头"],
-    "done_shell": ["done", "shell", "完成壳", "完成外壳"],
-    "fail_empty": ["fail", "empty", "失败空", "空失败"],
-    "evidence": ["evidence", "证据"],
-    "handover": ["handover", "交接"],
-    "section": ["section", "段落", "章节"],
-    "note_internal": ["note", "internal", "内部注", "服务注"],
+    "head": ["结论：", "Conclusion:", "Outcome:"],
+    "done_shell": ["任务交回：已按要求完成", "task handback: completed as requested", "任务交回：已完成", "task handback: completed"],
+    "fail_empty": ["任务交回：卡住了", "task handback: stuck", "任务交回：做不成", "task handback: cannot be done"],
+    "evidence": ["证据：", "evidence:", "Evidence:"],
+    "handover": ["它按失败交回", "it handed back as failed", "验证没过、它修不了", "verification failed and it could not fix it", "; handing over from ", "接手。", "这次先试了", "this run first tried", "服务已自动换", "The service automatically handed it to"],
+    "section": ["做了什么", "怎么验证的", "分支和合并请求", "还剩什么", "任务最后的总结", "任务最后的回复", "云端的报告", "What changed", "What was done", "Verification", "How it was verified", "Branch & MR", "Branch and MR", "Remaining", "The task's final summary", "The task's final reply", "Cloud report"],
+    "note_internal": ["这次先试了", "this run first tried", "有路径被隐私规则拦下", "A path was blocked by the privacy rules", "有些操作被权限拦下了", "some operations were blocked by permissions"],
 }
 
 def audit_shell(key):

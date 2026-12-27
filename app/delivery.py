@@ -34,7 +34,7 @@ KEY = None   # bridge 进程启动时生成，只在它内存里：它写的投�
 USED = set()   # 已经了结的签名（bridge 内存里）：状态不在签名里，了结的记录改回 new 再送不带主人身份
 
 
-DIRECT_SEND_VIA = "direct_send"  # rec["via"] 三类值：cli / grant / direct_send
+DIRECT_SEND_VIA = "direct_send"  # rec["via"] 四类值：cli / grant / perm / direct_send
 
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("delivery") or {}))
 
@@ -50,14 +50,22 @@ def _mac(rec):
     return hmac.new(KEY, body.encode(), hashlib.sha256).hexdigest()
 
 
+def _mac_ok(rec):
+    """签名和 MAC 字段对得上（只核 MAC，不查已用终态签名）：via、from.turn 等签名字段被改过返回 False。"""
+    if not KEY or not isinstance(rec, dict): return False
+    sig = rec.get("sig")
+    if not isinstance(sig, str) or not sig: return False
+    expect = _mac(rec)
+    if not expect: return False
+    return hmac.compare_digest(sig.encode("utf-8"), expect.encode("utf-8"))
+
+
 def signed(rec):
     """这条记录是本进程（bridge）写的，没被改过，也不是送完又改回来的。"""
     if not KEY or not isinstance(rec, dict): return False
     sig = rec.get("sig")
     if not isinstance(sig, str) or not sig or sig in USED: return False
-    expect = _mac(rec)
-    if not expect: return False
-    return hmac.compare_digest(sig.encode("utf-8"), expect.encode("utf-8"))
+    return _mac_ok(rec)
 
 
 def vouched_owner(rec):
@@ -599,6 +607,9 @@ def digest_take(tk):
 
 
 def has_explicit_direct(tk, t, kinds=("完成",), recs=None):
+    """本轮是否已经显式直达完成：供 Wave 2 bridge_relay.human_event_action 判定本轮是否已显式直达完成。
+    只认 via=DIRECT_SEND_VIA 的 direct 记录：本轮（from.turn == t.turn）、非服务催办（svc）、未 dropped、
+    类别在 kinds 里、且不早于 handover.at。传 recs 时直接用已加载记录，不再读盘。"""
     rows = load(tk) if recs is None else recs
     turn = int(t.get("turn") or 0)
     ho_at = float((t.get("handover") or {}).get("at") or 0)
