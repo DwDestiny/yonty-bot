@@ -729,6 +729,18 @@ class RollTest(Base):
         self.assertEqual(self.au.live('agy')['bin'], first, '换回上一版的目录')
         self.assertFalse(self.au.state()['history'][-1]['ok'])
 
+    def test_version_read_back_unreadable_says_version_unknown(self):
+        """换上以后在用的那条路读不出版本号（空串）：回报和自测那一步都写“版本未知”，不留 ? 占位（有具体版本号的原句见上一条）。"""
+        self.new['agy'] = '1.6.0'; self.assertTrue(self.roll('agy')[0]); first = self.au.live('agy')['bin']
+        self.new['agy'] = '1.7.0'; self.au.check(self.conf, self.decide)
+        real = self.au.installed
+        def installed(name, conf): return '' if name == 'agy' and self.au.live('agy').get('v') == '1.7.0' else real(name, conf)
+        self.au.installed = installed
+        ok, text = self.roll('agy')
+        self.assertFalse(ok); self.assertIn('Antigravity 换上 1.7.0 以后，在用的那条路读出来的是 版本未知，已换回 1.6.0', text); self.assertNotIn('?', text)
+        self.assertIn('读出来是 版本未知，不是 1.7.0', str(self.au.state()['history'][-1]))
+        self.assertEqual(self.au.live('agy')['bin'], first, '换回上一版的目录')
+
     def claude_apply(self, new):
         """假的 updates.apply，跟真的同一套约定：pre 回了原因就不换；pre 过了以后 gate 抛 Hold（这一刻不能换）返回 (False, 原因)；tested=True 不带 pre、不再装不再测。记下每次的调用。"""
         self.calls = []
@@ -1223,6 +1235,16 @@ class NotTestedSemanticsTest(Base):
         self.assertTrue(self.au.after_upgrade(self.conf, '5.3.0', lambda t: self.told.append(t) or True, self.decide, lang='en'))
         text_en = self.told[-1]
         self.assertIn('This run could not be completed', text_en); self.assertNotIn('这次没测完', text_en); self.assertNotIn('/agents issue', text_en)
+
+    def test_drill_unknown_version_head_uses_unknown_key(self):
+        self.au.installed = lambda name, conf: ''
+        text_zh = self.au.drill('devin', self.conf, lang='zh')
+        self.assertNotIn(' ? ', text_zh); self.assertIn('版本未知', text_zh)
+        text_en = self.au.drill('devin', self.conf, lang='en')
+        self.assertNotIn(' ? ', text_en); self.assertIn('version unknown', text_en)
+        self.au.installed = lambda name, conf: '3000.16.16'
+        text = self.au.drill('devin', self.conf, lang='zh')
+        self.assertIn('3000.16.16', text); self.assertNotIn('版本未知', text)
 
     def test_drill_not_done_is_not_a_failure_and_real_failure_still_is(self):
         self.use_fake_claude()
@@ -1922,6 +1944,19 @@ class IssueDraftTest(Base):
         raw = 'pi: ' + self.sensitive + ' SECRET-RAW-OUTPUT-TAIL'
         self.au.run = lambda cmd, timeout=60, cwd=None: (1, raw) if cmd[1:] == ['--version'] and any(os.path.realpath(pp) == cmd[0] for _, pp, _ in self.extra) else real(cmd, timeout, cwd)
 
+    def test_issue_text_unknown_version_shows_unknown_words(self):
+        """记录里的版本号读不出（v、from 都是空串）：草稿抬头和“从哪版到哪版”写“版本未知”，不留 ?、不出双空格；有具体版本号时一字不变。"""
+        fail = {'v': '', 'from': '', 'step': '版本号', 'public': '没过'}; meta = {'version': '5.3.0'}
+        text_zh = self.au.issue_text('pi', fail, meta, lang='zh')
+        self.assertIn('# Pi 版本未知 的适配自测没过', text_zh); self.assertIn('| 版本未知 → 版本未知 |', text_zh)
+        self.assertNotIn('?', text_zh); self.assertNotIn('  ', text_zh); self.assertIn('版本未知', text_zh)
+        text_en = self.au.issue_text('pi', fail, meta, lang='en')
+        self.assertIn('# Pi version unknown failed the compatibility self-test', text_en); self.assertIn('| version unknown → version unknown |', text_en)
+        self.assertNotIn('?', text_en); self.assertNotIn('  ', text_en); self.assertIn('version unknown', text_en)
+        known = {'v': '1.8.0', 'from': '1.7.0', 'step': '版本号', 'public': '没过'}
+        self.assertIn('# Pi 1.8.0 的适配自测没过', self.au.issue_text('pi', known, meta, lang='zh')); self.assertIn('| 1.7.0 → 1.8.0 |', self.au.issue_text('pi', known, meta, lang='zh'))
+        self.assertNotIn('版本未知', self.au.issue_text('pi', known, meta, lang='zh')); self.assertNotIn('version unknown', self.au.issue_text('pi', known, meta, lang='en'))
+
     def test_raw_output_in_a_version_step_never_reaches_the_draft(self):
         """版本号读不出来是没测成（ok=None），不算没过：原文只留在本机历史步骤说明里，不写 fail、没有议题草稿可写。"""
         self.new['pi'] = '1.8.0'; self.failing_version()
@@ -1982,7 +2017,7 @@ class IssueDraftTest(Base):
         self.au.record('pi', self.sensitive, self.sensitive, False, [{"detail": self.sensitive}])
         body = self.assert_clean()
         self.assertIn('| 说明 | 这一步的说明带着程序输出的原文，不进议题；本机发 /agents drill pi 能重看。 |', body)
-        self.au.note('pi', fail={"v": "1.8.0", "step": "--help", "detail": "x", "public": ["不是字符串"], "ts": time.time()}); self.assert_clean(versions='| ? → 1.8.0 |')
+        self.au.note('pi', fail={"v": "1.8.0", "step": "--help", "detail": "x", "public": ["不是字符串"], "ts": time.time()}); self.assert_clean(versions='| 版本未知 → 1.8.0 |')
 
     def test_scrub_is_the_last_line_of_defence_for_each_private_kind(self):
         """兜底和模式包的议题草稿共用 app/scrub.py 那一份（批 B 合进来以后不再各写一套）：同一类私人信息换出同一个记号；密钥类的串遮到行尾；

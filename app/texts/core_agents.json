@@ -695,6 +695,10 @@
     "zh": "{label} {v} 的适配自测没过",
     "en": "{label} {v} failed the compatibility self-test"
   },
+  "agents.version_unknown": {
+    "zh": "版本未知",
+    "en": "version unknown"
+  },
   "agents.issue.head": {
     "zh": "项 | 值",
     "en": "Item | Value"
@@ -766,6 +770,10 @@
   "agents.drill.head": {
     "zh": "{label} {v} 的适配自测（演练：不装、不换、不改记录）：",
     "en": "{label} {v} compatibility self-test (drill: nothing installed, switched or recorded):"
+  },
+  "agents.drill.head_unknown": {
+    "zh": "{label}（版本未知）的适配自测（演练：不装、不换、不改记录）：",
+    "en": "{label} (version unknown) compatibility self-test (drill: nothing installed, switched or recorded):"
   },
   "agents.drill.ok": {
     "zh": "· {step}：过",

@@ -72,7 +72,7 @@ R=$(printf '%s' "$START" | python3 -c "import json,sys; print(json.load(sys.stdi
 - `ctlscene-1-member.json`：`ok: true`，`msg` 以「成员 宁宁 建好了」开头
 - `ctlscene-2-member-refused.json`：`ok: false`、`msg` 写「已经有叫 宁宁 的在岗成员」；回执里没有 `error` 键，照样算失败
 - `ctlscene-3-fire.json`：`ok: true`，`task.member` 是 宁宁、`task.status` 是 `approved`
-- `ctlscene-4-wait.json`：`settled: true`、`active` 是空；`tasks` 里这件活最后的状态和 `ctlscene-5-state.json` 的 `tasks[]` 对得上。假模式下 `fire → wait` 落定的终态是 `lost`（假成员只回一句「收到」不交回，这是假模式的正常结果，不是工具坏了）；要看真交回的 `done` 得用 `--agents real`
+- `ctlscene-4-wait.json`：`settled: true`、`active` 是空；`tasks` 里这件活最后的状态和 `ctlscene-5-state.json` 的 `tasks[]` 对得上。假模式下 `fire → wait` 落定的终态是 `lost`（假成员只回一句「收到」不交回，也没有 `run-task` 推进，巡检按进程退出、没写结果记为 `lost`，这是假模式的正常结果，不是工具坏了）；要看真交回的 `done` 得用 `--agents real`
 - `ctlrestart-1-restart.json`：`old_pid` 和 `new_pid` 不同，`pid_exited`、`same_instance` 都是 `true`，`restart_count` 加一；`ctlrestart-2-doctor.json` 里「进程在」写的是新 pid
 - `ctlevent-1-message.json` 的回执和 `say` 一样带 `messages`（私聊文字会被主控应答），`entry_result.status` 是 `queued`，但事件先过了渠道入口：开录制时实例 `state/event-shapes.jsonl` 里多一条对应形状（脱敏后的占位，不是原文；`ctlevent-2-group.json` 是同事在群里 @ 的形状）
 - `ctlevent-3-card.json`：`entry_result.status` 是 `handled`（卡片回调在入口当场办完）
@@ -85,7 +85,7 @@ real 模式起不来的样子：PATH 上解析不到真 claude（没装 Claude C
 
 - `say` 和 `event` 都能让 bot 回话，但 `say` 走假 IM 直投，不录形状、不过渠道入口的 @ 判定和卡片协议；验渠道层必须用 `event`，验业务对话用 `say` 就够。
 - 判成败看 `ok`：`ctl member` 被产品层拒了，回执是 `ok: false` 加 `msg`，没有 `error` 键，退出码是 1。
-- `wait` 超时返回 `settled: false` 不是工具坏了：是有任务没跑完，`active` 里是谁卡着，再用 `tasks`、`state` 看。反过来 `settled: true` 也只说明没有 approved/running 的任务了，不是任务成了：假模式下 `fire` 起的活经拍子跑完是 `lost`（假成员只回一句「收到」，不交回），要看真交回得用 `--agents real`。
+- `wait` 超时返回 `settled: false` 不是工具坏了：是有任务没跑完，`active` 里是谁卡着，再用 `tasks`、`state` 看。反过来 `settled: true` 也只说明没有 approved/running 的任务了，不是任务成了：假模式下 `fire` 起的活经拍子跑完是 `lost`（假成员只回一句「收到」，不交回，也没有 `run-task` 推进，巡检按进程退出、没写结果记为 `lost`），要看真交回得用 `--agents real`。
 - `restart` 不重读 `--cfg`：`--cfg` 只在 `start` 时合进实例的 `config.json`；要换配置，改实例目录（start 回执的 `instance`）里的 `config.json` 再 `restart`。
 - 对已经收掉的运行目录再 `stop`，回的是 `ok: false` 加「已经收过尾，不用再 stop」：实例已经收了，不用再收。
 - 实例被强杀（`kill -9`）后 `stop` 按 `server.json` 里的 pid 核对身份（启动时间和命令行，pid 被别的进程占了就当已退出、不误杀），收掉临时实例目录和运行目录，回执 `note` 写「服务已经不在，按目录收的」，收干净退出码 0；服务被 `kill -STOP` 卡住（ping 超时）时先 SIGTERM 等 5 秒再 SIGKILL，然后按同一路径收。
