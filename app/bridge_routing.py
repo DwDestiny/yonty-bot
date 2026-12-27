@@ -91,7 +91,7 @@ def watch_fire(w, name, info, body):
         if not m or m.get("status") != "active":
             wh.set_status(br.ROOT, w["ref"], "stopped")
             br.owner_dm(br.channels.owner_default(), T('盯着的工作 {0}（{1}）来了事件，但成员 {2} 已经不在岗，先停了这条。', w['ref'], name, tasks.members.name_of(tasks._me(), w['member']))); return
-        idem = f"wh:{info['delivery']}:{w['id']}"
+        idem = f"{tasks.WH_IDEM_PREFIX}{info['delivery']}:{w['id']}"
         if any(x.get("idem") == idem for x in tasks.all_tasks()): return
         if m.get("template") == "评审":   # 9.2：GitHub 的合并请求事件交给评审模块挑（草稿、机器人、不在评的动作跳过，新推送只评增量）
             if tasks._mod("review").fire(tasks._me(), w, m, name, info, body, idem, alert=lambda x: br.owner_dm(br.channels.owner_default(), x)): wh.fired(br.ROOT, w["id"])
@@ -115,7 +115,7 @@ def watch_fire(w, name, info, body):
         wh.set_status(br.ROOT, w["ref"], "stopped")
         br.owner_dm(br.channels.owner_default(), T('盯着的工作 {0}（{1}）来了事件，但接它的任务{2}，先停了这条。要接着盯，换个任务重挂。', w['ref'], name, T('没了') if not t else T('已经') + tasks.ended_label(t['status'])))
         return
-    idem = f"wh:{info['delivery']}:{w['id']}"
+    idem = f"{tasks.WH_IDEM_PREFIX}{info['delivery']}:{w['id']}"
     if tasks.inbox_seen(t["id"], idem): return
     # 外部事件只在被它唤醒的这一轮压掉主人身份：任务上记下目标轮次，run_env 只对那一轮把 FCB_OWNER 设成 0；
     # requester.owner 保持原样，后续主人再触发时仍是主人身份（私聊附件、cleanup 等权限不受影响）。
@@ -123,7 +123,8 @@ def watch_fire(w, name, info, body):
     if t["status"] in ("done", "failed", "lost", "waiting"):
         t = tasks.update(t["id"], status="approved", ext_owner_turn=(t.get("turn") or 0) + 1)
     elif t["status"] == "approved":
-        t = tasks.update(t["id"], _touch=False, ext_owner_turn=(t.get("turn") or 0) + 1)
+        if not any(tasks.is_human_instruction(x) and not x.get("fetched") for x in tasks.inbox_items(t["id"])):
+            t = tasks.update(t["id"], _touch=False, ext_owner_turn=(t.get("turn") or 0) + 1)
     wh.fired(br.ROOT, w["id"])
     tasks.decide(T('外部事件交给任务'), task=tasks.ref(t), why=T('{0}：{1} 投递 {2}', w['ref'], name, info['delivery']))
 

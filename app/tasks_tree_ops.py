@@ -18,7 +18,7 @@ import importlib.util, types
 
 tk: object   # tasks.py 加载本模块前放进来
 
-__all__ = ['REDO_DO', 'REASSIGN_DO', 'hand_over', '_handover_wip_commit', 'agent_publish', '_prior_of', '_carried_adds', 'REDO_COPY', '_redo_check',
+__all__ = ['SYSTEM_INITIATOR_TYPES', 'WH_IDEM_PREFIX', 'is_human_instruction', 'is_ext_webhook_turn', 'is_system_origin', 'is_system_task', 'REDO_DO', 'REASSIGN_DO', 'hand_over', '_handover_wip_commit', 'agent_publish', '_prior_of', '_carried_adds', 'REDO_COPY', '_redo_check',
     'redo_checks', 'redo_node', 'redo_returns', 'redo_tier_note', 'redo_root', 'mark_origin_moved_from', '_origin_row', '_nodes_under',
     '_service_note', '_fire_under_root', 'need_move', 'words_attributed', '_void_inbox_origin', 'need_undo', 'need_void', 'tree_full_text',
     'need_command', 'tree_command']
@@ -463,3 +463,54 @@ def tree_command(req, task=None, pool=None, by_id=None, node_filter=None, entry_
     """tasks.py tree 的服务端实现：一棵树一节点一行。pool/by_id/node_filter/entry_filter 同 need_command。"""
     root, err = tk.tree_target(str(req.get("task") or ""), task, pool, by_id)
     return (True, tk.tree_text(root, pool=pool, node_filter=node_filter, entry_filter=entry_filter)) if root else (False, err)
+
+
+SYSTEM_INITIATOR_TYPES = ("schedule", "webhook")
+WH_IDEM_PREFIX = "wh:"
+
+
+def is_human_instruction(item):
+    return (isinstance(item, dict) and item.get("kind") == tk.INSTRUCTION_KIND
+            and not item.get("proxy")
+            and (bool(item.get("owner")) or tk.clean_initiator(item.get("initiator")).get("type") == "human"))
+
+
+def is_ext_webhook_turn(t, include_fetched=False):
+    et = (t or {}).get("ext_owner_turn")
+    if et is None:
+        return False
+    statuses = ("running", "done", "failed", "lost") if include_fetched else ("running",)
+    here = (t.get("turn") or 0) + (0 if t.get("status") in statuses else 1)
+    if et != here:
+        return False
+    if not t.get("id"):
+        return True
+    items = tk.inbox_items(t["id"])
+    if not include_fetched:
+        return not any(tk.is_human_instruction(x) and not x.get("fetched") for x in items)
+    wh_n = max((int(x.get("n") or 0) for x in items if str(x.get("idem") or "").startswith(tk.WH_IDEM_PREFIX)), default=0)
+    return not any(tk.is_human_instruction(x) and (int(x.get("n") or 0) > wh_n or not x.get("fetched")) for x in items)
+
+
+def is_system_origin(t):
+    """任务本身是否由系统（定时/webhook）发起且未被真人指令介入。供信箱路由隔离，保证人派出的任务被外部事件唤醒时仍归属人类路由。"""
+    if not isinstance(t, dict):
+        return False
+    ini = tk.clean_initiator(t.get("initiator"))
+    if not ini and not tk.is_chat_task(t):
+        ini = tk.clean_initiator(tk._requester_initiator(t))
+    base_sys = bool(t.get("schedule")) or (ini.get("type") in tk.SYSTEM_INITIATOR_TYPES)
+    if not base_sys:
+        return False
+    if t.get("id") and any(tk.is_human_instruction(x) for x in tk.inbox_items(t["id"])):
+        return False
+    return True
+
+
+def is_system_task(t):
+    """本轮是否为系统自动静默轮（外部事件唤醒轮，或系统发起且未被人介入）。"""
+    if not isinstance(t, dict):
+        return False
+    if tk.is_ext_webhook_turn(t, include_fetched=True):
+        return True
+    return tk.is_system_origin(t)

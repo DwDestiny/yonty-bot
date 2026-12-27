@@ -460,5 +460,104 @@ class DeliverySignatureTest(unittest.TestCase):
         self.assertFalse(self.dl.signed(self.dl.find(self.tk, rec['id'])), 'answered 改回 new 也不能重放')
 
 
+class ExplicitDirectSendTest(unittest.TestCase):
+    """msg611-core Wave 1 原语：显式直达记录带 turn/via 且受 MAC 保护；has_explicit_direct 按本轮和条件判定。"""
+
+    def setUp(self):
+        self.e = Inst(self); self.tk = self.e.t._me(); self.dl = self.e.t.dl; self.t = self.e.t
+        self.lead = self.t.members.lead_of(self.tk, 'proj')['name']
+
+    def work(self, turn=3, **kw):
+        x = self.e.task(member=self.lead, thing='成员-' + self.lead, status='running')
+        self.t.update(x['id'], turn=turn, **kw)
+        return self.t.load(x['id'])
+
+    def rec_for(self, text):
+        return [r for r in self.dl.load(self.tk) if r.get('text') == text][-1]
+
+    def test_direct_records_turn_and_via_and_mac_detects_tampering(self):
+        t = self.work(turn=3)
+        r = self.dl.direct(self.tk, t, '完成', 'DIRECT-TURN-VIA', via=self.dl.DIRECT_SEND_VIA)
+        self.assertIsNotNone(r)
+        rec = self.rec_for('DIRECT-TURN-VIA')
+        self.assertEqual(rec['from']['turn'], 3)
+        self.assertEqual(rec.get('via'), self.dl.DIRECT_SEND_VIA)
+        self.assertNotIn('task', rec['from'])
+        self.assertTrue(rec.get('direct'))
+        self.assertTrue(self.dl._mac_ok(rec))
+        self.assertFalse(self.dl._mac_ok(dict(rec, via='cli')))
+        self.assertFalse(self.dl._mac_ok(dict(rec, **{'from': dict(rec['from'], turn=99)})))
+        self.assertFalse(self.dl.signed(dict(rec, via='cli')))
+
+    def test_has_explicit_direct_respects_via_turn_kind_handover_dropped_and_recs(self):
+        tk, dl = self.tk, self.dl
+        t = self.work(turn=4)
+        sender = dl.task_sender(tk, t)
+        out = dl.upper_gate(tk, sender, {'to': '上级'}, '完成', 'EXPLICIT-VIA-1', '负责人', 'idem-explicit-1')
+        self.assertIsNotNone(out)
+        rec = self.rec_for('EXPLICIT-VIA-1')
+        self.assertEqual(rec.get('via'), dl.DIRECT_SEND_VIA)
+        self.assertTrue(dl.has_explicit_direct(tk, t, kinds=('完成',)))
+        # 篡改签名字段的伪造记录不得抑制完成回执
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成',), recs=[dict(rec, sig='0' * 64)]))
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成',), recs=[dict(rec, via='cli')]))
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成',), recs=[dict(rec, **{'from': dict(rec['from'], turn=99)})]))
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成',), recs=[dict(rec, text='改过')]))
+        self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('完成', '留言'), recs=[dict(rec, kind='留言')]))
+        # via=""（ask 或自动 member_say 的写法）：direct 不写 via
+        t2 = self.work(turn=1)
+        dl.direct(tk, t2, '完成', 'NO-VIA-1')
+        r2 = self.rec_for('NO-VIA-1')
+        self.assertFalse(r2.get('via'))
+        self.assertFalse(dl.has_explicit_direct(tk, t2, kinds=('完成',)))
+        self.assertFalse(dl.has_explicit_direct(tk, t2, kinds=('完成',), recs=[r2]))
+        # 中途留言/问题/节点（即使 via=direct_send）不算完成
+        t3 = self.work(turn=1)
+        for kind in ('留言', '问题', '节点'):
+            dl.direct(tk, t3, kind, f'KIND-{kind}', via=dl.DIRECT_SEND_VIA)
+            r = self.rec_for(f'KIND-{kind}')
+            self.assertEqual(r.get('via'), dl.DIRECT_SEND_VIA)
+            self.assertFalse(dl.has_explicit_direct(tk, t3, kinds=('完成',), recs=[r]))
+        self.assertFalse(dl.has_explicit_direct(tk, t3, kinds=('完成',)))
+        # 旧 turn 的记录不算本轮
+        t4 = self.work(turn=2)
+        dl.direct(tk, t4, '完成', 'OLD-TURN-1', via=dl.DIRECT_SEND_VIA)
+        r4 = self.rec_for('OLD-TURN-1')
+        self.assertEqual(r4['from']['turn'], 2)
+        self.t.update(t4['id'], turn=3)
+        t4 = self.t.load(t4['id'])
+        self.assertFalse(dl.has_explicit_direct(tk, t4, kinds=('完成',)))
+        self.assertFalse(dl.has_explicit_direct(tk, t4, kinds=('完成',), recs=[r4]))
+        # status="dropped" 不算
+        t5 = self.work(turn=1)
+        dl.direct(tk, t5, '完成', 'DROPPED-1', via=dl.DIRECT_SEND_VIA)
+        r5 = self.rec_for('DROPPED-1')
+        dl.update(tk, r5['id'], status='dropped')
+        r5 = self.rec_for('DROPPED-1')
+        self.assertEqual(r5['status'], 'dropped')
+        self.assertFalse(dl.has_explicit_direct(tk, t5, kinds=('完成',)))
+        self.assertFalse(dl.has_explicit_direct(tk, t5, kinds=('完成',), recs=[r5]))
+        # ts < handover.at 不算
+        t6 = self.work(turn=1, handover={'from': 'agy', 'to': 'claude', 'at': time.time() + 1000, 'why': 'x'})
+        dl.direct(tk, t6, '完成', 'BEFORE-HANDOVER-1', via=dl.DIRECT_SEND_VIA)
+        r6 = self.rec_for('BEFORE-HANDOVER-1')
+        self.assertLess(r6['ts'], t6['handover']['at'])
+        self.assertFalse(dl.has_explicit_direct(tk, t6, kinds=('完成',)))
+        self.assertFalse(dl.has_explicit_direct(tk, t6, kinds=('完成',), recs=[r6]))
+        # 传已加载 recs 时不重复读盘且判定一致
+        recs = dl.load(tk)
+        orig = dl.load
+        def boom(*_a, **_k):
+            raise AssertionError('传了 recs 不应再读盘')
+        dl.load = boom
+        try:
+            self.assertTrue(dl.has_explicit_direct(tk, t, kinds=('完成',), recs=recs))
+            self.assertFalse(dl.has_explicit_direct(tk, t, kinds=('问题',), recs=recs))
+            self.assertFalse(dl.has_explicit_direct(tk, t2, kinds=('完成',), recs=recs))
+            self.assertFalse(dl.has_explicit_direct(tk, t4, kinds=('完成',), recs=recs))
+        finally:
+            dl.load = orig
+
+
 if __name__ == '__main__':
     unittest.main()

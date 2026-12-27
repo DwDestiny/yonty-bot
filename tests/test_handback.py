@@ -425,5 +425,267 @@ class HandbackEndTest(unittest.TestCase):
         self.assertFalse(t.thing_busy(t.load(pends[0]['id'])))
 
 
+class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
+    """msg611-core Wave 1 核心原语：系统来源/系统轮区分、信箱隔离、系统任务提示词与审计外壳词。"""
+
+    def setUp(self):
+        self.e = AF.Inst(self)
+        (self.e.bin / 'claude').write_text(FAKE)
+        self.e.fake_state.mkdir(parents=True, exist_ok=True)
+
+    def prompt(self, n=0):
+        return json.loads((self.e.fake_state / f'call{n}.json').read_text())['prompt']
+
+    def add_member(self, name):
+        tk, me = self.e.t, self.e.t._me()
+        ctx = {'by': '主控', 'project': '', 'write': True, 'notify': lambda s: None,
+               'creator': {'owner': True, 'private': True, 'name': '小王',
+                           'origin': {'channel': 'feishu', 'key': 'p2p:oc_p', 'chat_type': 'p2p'}}}
+        ok, msg = tk.members.command(me, 'member', dict(do='add', name=name, repo=str(self.e.repo), intro='测试成员', objective='把活做好'), ctx)
+        self.assertTrue(ok, msg)
+        return tk.members.resolve(me, name)
+
+    def test_chat_reply_strips_handover_note_while_delivery_round_keeps_it(self):
+        """对话轮答复不带内部交接链；交付轮照旧保留 handover_note。"""
+        tk = self.e.t
+        real_agent_of = tk.agent_of
+        class Wrapped:
+            def __init__(self, a):
+                self._a = a; self.builtin = False; self.label = 'Devin'
+            def __getattr__(self, name):
+                return getattr(self._a, name)
+        tk.agent_of = lambda t: Wrapped(real_agent_of(t))
+        self.addCleanup(setattr, tk, 'agent_of', real_agent_of)
+        handover = {'from': 'agy', 'to': 'claude', 'why': 'agy 没登录', 'at': 1}
+        note = '从 Antigravity 换 Devin 接手'
+        for chat, reply, summary, expect_note in ((True, '对话答复', '对话完成', False), (False, '交付答复', '交付完成', True)):
+            for f in self.e.fake_state.glob('call*.json'): f.unlink()
+            (self.e.fake_state / 'plan.json').write_text(json.dumps(
+                [{'cli': [HB('done', summary)], 'text': reply}], ensure_ascii=False), encoding='utf-8')
+            x = self.e.task(tried_agents=['agy', 'claude'], agent_why='agy 没登录', handover=handover)
+            if chat: tk.update(x['id'], chat=True)
+            tk.run(x['id'])
+            t, ev = tk.load(x['id']), tk.events(x['id'])
+            self.assertEqual(t['status'], 'done', ev)
+            self.assertIn(summary, ev[-1]['text'])
+            if expect_note:
+                self.assertIn(note, ev[-1]['text'])
+            else:
+                self.assertIn(reply, ev[-1]['text'])
+                self.assertNotIn(note, ev[-1]['text'])
+                self.assertNotIn('agy 没登录', ev[-1]['text'])
+
+    def test_verify_line_system_includes_handback_send_and_ask_in_both_languages(self):
+        """中英双语下系统任务 verify_line 在基础交付/对话行后追加静默外发提示，保留验证命令与复跑返工说明，所有 receipt.* 模板带参数可渲染。"""
+        def check(e, phrase, no_verify_phrase, rework_phrase):
+            tk = e.t
+            x = e.task(schedule='proj#S1', owner=False)
+            line = tk.verify_line(tk.load(x['id']))
+            for op in ('handback', 'send', 'ask'):
+                self.assertIn(tk.ops.usage(op, tk.TASKS_CMD), line)
+            for token in ('{handback}', '{send}', '{ask}'):
+                self.assertNotIn(token, line)
+            self.assertIn(phrase, line)
+            self.assertIn(no_verify_phrase, line)
+            # 带验证命令的系统任务：验证命令和复跑返工说明不能被静默行顶掉
+            v = e.task(schedule='proj#S2', owner=False, verify='pytest -q')
+            vline = tk.verify_line(tk.load(v['id']))
+            self.assertIn('pytest -q', vline)
+            self.assertIn(rework_phrase, vline)
+            for op in ('handback', 'send', 'ask'):
+                self.assertIn(tk.ops.usage(op, tk.TASKS_CMD), vline)
+            self.assertIn(phrase, vline)
+            self.assertNotIn(no_verify_phrase, vline)
+            keys = sorted(k for k in tk.i18n.TEXT if k.startswith('receipt.'))
+            self.assertTrue(keys)
+            for key in keys:
+                for lang in ('zh', 'en'):
+                    out = tk.i18n.tr(lang, key, ref='proj#1', url='https://example.test/mr/1', who='Max', summary='做完了')
+                    self.assertTrue(out)
+                    self.assertNotIn('{', out)
+        check(self.e, '自动触发任务', '派活时没定验证命令', '再跑一遍')
+        en = AF.Inst(self, cfg_patch=lambda c: c.update(language='en'))
+        check(en, 'Automated task', 'no verify command was set at dispatch', 'runs it again in the worktree')
+
+    def test_is_system_task_and_ext_webhook_four_timings(self):
+        tk = self.e.t
+        wh = tk._mod('webhook')
+        # (a) approved 任务已有未取真人指令：watch_fire 不写 ext_owner_turn
+        a = self.e.task(status='approved', owner=True)
+        tk.inbox_add(a['id'], '主人', True, '真人先说的', kind='指令')
+        wa = wh.add(tk.ROOT, 'proj', 'gh', a['id'], '', '看看', '主人')
+        self.e.b.watch_fire(wa, 'gh', {'delivery': 'd-a'}, b'{"text": "hi @me"}')
+        a2 = tk.load(a['id'])
+        self.assertEqual(a2['status'], 'approved')
+        self.assertIsNone(a2.get('ext_owner_turn'))
+        self.assertTrue(any(str(x.get('idem') or '').startswith(tk.WH_IDEM_PREFIX) for x in tk.inbox_items(a['id'])))
+        # (b) 先写 ext_owner_turn，开跑前又来真人指令：_run 在 inbox_take 前清成 None
+        b = self.e.task(status='approved', owner=True)
+        tk.update(b['id'], turn=1, ext_owner_turn=2)
+        tk.update(b['id'], status='running', turn=2)
+        tk.inbox_add(b['id'], '主人', True, '开跑前插话', kind='指令')
+        seen = []
+        real_take = tk.inbox_take
+        def spy(tid):
+            seen.append(tk.load(tid).get('ext_owner_turn'))
+            return real_take(tid)
+        tk.inbox_take = spy
+        try:
+            (self.e.fake_state / 'plan.json').write_text(json.dumps(
+                [{'cli': [HB('done', '完成')], 'text': '好了'}], ensure_ascii=False), encoding='utf-8')
+            tk.run(b['id'])
+        finally:
+            tk.inbox_take = real_take
+        self.assertTrue(seen)
+        self.assertTrue(all(x is None for x in seen), seen)
+        self.assertIn('开跑前插话', self.prompt(0))
+        self.assertIsNone(tk.load(b['id']).get('ext_owner_turn'))
+        # (c) 跑中主人插话 n > wh_n：is_ext_webhook_turn(include_fetched=True) 为 False
+        c = self.e.task(status='running', owner=True)
+        tk.update(c['id'], turn=1, ext_owner_turn=1)
+        tk.inbox_add(c['id'], '外部事件', False, 'webhook 事件', kind='留言', idem=f"{tk.WH_IDEM_PREFIX}d-c:1")
+        c1 = tk.load(c['id'])
+        self.assertTrue(tk.is_ext_webhook_turn(c1, include_fetched=True))
+        self.assertTrue(tk.is_system_task(c1))
+        tk.inbox_add(c['id'], '主人', True, '跑中插话', kind='指令')
+        c2 = tk.load(c['id'])
+        self.assertFalse(tk.is_ext_webhook_turn(c2, include_fetched=True))
+        self.assertFalse(tk.is_ext_webhook_turn(c2, include_fetched=False))
+        self.assertFalse(tk.is_system_task(c2))
+        # (d) 纯 webhook 轮为 True（任务本身仍是人类来源）
+        d = self.e.task(status='running', owner=True)
+        tk.update(d['id'], turn=1, ext_owner_turn=1)
+        tk.inbox_add(d['id'], '外部事件', False, '纯事件', kind='留言', idem=f"{tk.WH_IDEM_PREFIX}d-d:1")
+        d1 = tk.load(d['id'])
+        self.assertTrue(tk.is_ext_webhook_turn(d1, include_fetched=True))
+        self.assertTrue(tk.is_system_task(d1))
+        self.assertFalse(tk.is_system_origin(d1))
+        # schedule、老 requester.id == trigger、chat=True+human、真人指令介入
+        sched = self.e.task(status='running', schedule='proj#S1', owner=False)
+        self.assertTrue(tk.is_system_origin(tk.load(sched['id'])))
+        self.assertTrue(tk.is_system_task(tk.load(sched['id'])))
+        legacy = self.e.task(status='running', owner=False,
+                             requester={'channel': 'feishu', 'id': 'trigger', 'name': '触发器', 'owner': False})
+        self.assertTrue(tk.is_system_origin(tk.load(legacy['id'])))
+        self.assertTrue(tk.is_system_task(tk.load(legacy['id'])))
+        human = self.e.task(status='running', owner=True)
+        tk.update(human['id'], chat=True,
+                  initiator=tk.human_initiator(channel='feishu', id=AF.OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p'))
+        self.assertFalse(tk.is_system_origin(tk.load(human['id'])))
+        self.assertFalse(tk.is_system_task(tk.load(human['id'])))
+        intervened = self.e.task(status='running', schedule='proj#S2', owner=False)
+        self.assertTrue(tk.is_system_origin(tk.load(intervened['id'])))
+        tk.inbox_add(intervened['id'], '主人', True, '真人介入', kind='指令')
+        self.assertFalse(tk.is_system_origin(tk.load(intervened['id'])))
+        self.assertFalse(tk.is_system_task(tk.load(intervened['id'])))
+
+    def test_mailbox_isolates_system_origin_while_keeping_webhook_woken_human_task_open(self):
+        tk = self.e.t
+        seq = [0]
+        def sys_info():
+            seq[0] += 1
+            return {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'key': 'p2p:oc_p',
+                    'message_id': f'om_sys_{seq[0]}', 'sender_id': '', 'sender_name': '外部事件', 'owner': False,
+                    'initiator': tk.system_initiator('webhook', ref='w1', name='外部事件'), 'files': []}
+        def texts(x): return [i['text'] for i in tk.inbox_items(x['id'])]
+        # 纯系统来源任务与真人任务在 _accept（live）和 recent（30 分钟窗口）双向隔离
+        m = self.add_member('甲')
+        h = self.e.task(member=m, thing='成员-' + m, status='running', owner=True,
+                        initiator=tk.human_initiator(channel='feishu', id=AF.OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p'))
+        s = self.e.task(member=m, thing='成员-' + m, status='running', owner=False, schedule='proj#S1',
+                        initiator=tk.system_initiator('schedule', ref='proj#S1'))
+        tk.update(h['id'], chat=True); tk.update(s['id'], chat=True)
+        ev = self.e.ev('主人给甲的第一句')
+        st, hit, msg = tk.members.deliver(tk, m, ev['content'], self.e.b.member_info(ev))
+        self.assertEqual((st, hit['id']), ('inbox', h['id']), msg)
+        self.assertIn('主人给甲的第一句', texts(h)); self.assertNotIn('主人给甲的第一句', texts(s))
+        st, hit, msg = tk.members.deliver(tk, m, '系统给甲的第一句', sys_info())
+        self.assertEqual((st, hit['id']), ('inbox', s['id']), msg)
+        self.assertIn('系统给甲的第一句', texts(s)); self.assertNotIn('系统给甲的第一句', texts(h))
+        tk.update(h['id'], status='done'); tk.update(s['id'], status='done')
+        ev = self.e.ev('主人接着甲说')
+        st, hit, msg = tk.members.deliver(tk, m, ev['content'], self.e.b.member_info(ev))
+        self.assertEqual((st, hit['id']), ('resumed', h['id']), msg)
+        self.assertIn('主人接着甲说', texts(h))
+        st, hit, msg = tk.members.deliver(tk, m, '系统接着甲说', sys_info())
+        self.assertEqual((st, hit['id']), ('resumed', s['id']), msg)
+        self.assertIn('系统接着甲说', texts(s))
+        # 显式 task=Y 不被更新系统轮 X 截胡
+        m = self.add_member('乙')
+        y = self.e.task(member=m, thing='成员-' + m, status='running', owner=True,
+                        initiator=tk.human_initiator(channel='feishu', id=AF.OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p'))
+        x = self.e.task(member=m, thing='成员-' + m, status='running', owner=False, schedule='proj#S2',
+                        initiator=tk.system_initiator('schedule', ref='proj#S2'))
+        tk.update(y['id'], chat=True); tk.update(x['id'], chat=True)
+        tk.update(y['id'], _touch=False, updated=time.time() - 60)
+        tk.update(x['id'], _touch=False, updated=time.time())
+        ev = self.e.ev('主人点名给乙')
+        st, hit, msg = tk.members.deliver(tk, m, ev['content'], self.e.b.member_info(ev), task=y['id'])
+        self.assertEqual((st, hit['id']), ('inbox', y['id']), msg)
+        self.assertIn('主人点名给乙', texts(y)); self.assertNotIn('主人点名给乙', texts(x))
+        # 下级留言仍进正在对话的上级任务
+        m = self.add_member('丙')
+        u = self.e.task(member=m, thing='成员-' + m, status='running', owner=True,
+                        initiator=tk.human_initiator(channel='feishu', id=AF.OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p'))
+        tk.update(u['id'], chat=True)
+        note_ev = {'channel': 'feishu', 'chat_id': 'oc_p', 'chat_type': 'p2p', 'key': 'p2p:oc_p',
+                   'message_id': 'om_sub_note_1', 'sender_id': 'member:小乙', 'sender_name': '小乙', 'owner': False, 'files': []}
+        st, hit, msg = tk.members.deliver(tk, m, '下级交上来的留言', note_ev, kind='留言')
+        self.assertEqual((st, hit['id']), ('inbox', u['id']), msg)
+        got = [i for i in tk.inbox_items(u['id']) if i['text'] == '下级交上来的留言']
+        self.assertEqual(len(got), 1); self.assertEqual(got[0]['kind'], '留言')
+        # 人类发起任务被 watch_fire 唤醒（带 ext_owner_turn）后，主人未点名下一句仍进原任务收件箱，不另开新任务
+        m = self.add_member('丁')
+        h = self.e.task(member=m, thing='成员-' + m, status='done', owner=True,
+                        initiator=tk.human_initiator(channel='feishu', id=AF.OWNER, name='小王', owner=True, chat_type='p2p', chat_id='oc_p'))
+        tk.update(h['id'], chat=True, turn=1)
+        wh = tk._mod('webhook')
+        w = wh.add(tk.ROOT, 'proj', 'gh', h['id'], '', '看看', '主人')
+        self.e.b.watch_fire(w, 'gh', {'delivery': 'd-wake-human'}, b'{"text": "hi @me"}')
+        cur = tk.load(h['id'])
+        self.assertEqual((cur['status'], cur.get('ext_owner_turn')), ('approved', 2), cur)
+        self.assertTrue(tk.is_system_task(cur))
+        self.assertFalse(tk.is_system_origin(cur))
+        before = len(tk.all_tasks())
+        ev = self.e.ev('主人未点名的下一句')
+        st, hit, msg = tk.members.deliver(tk, m, ev['content'], self.e.b.member_info(ev))
+        self.assertEqual((st, hit['id']), ('inbox', h['id']), msg)
+        self.assertEqual(len(tk.all_tasks()), before)
+        self.assertIn('主人未点名的下一句', texts(h))
+
+    def test_audit_shell_alt_covers_zh_and_en_and_matches_real_handback_headers(self):
+        import re
+        tk = self.e.t; mod = tk.i18n
+        alt = mod.audit_shell_alt
+        hit = lambda text, *keys: bool(re.search(alt(*keys), text, re.I))
+        self.assertNotIn('AUDIT_SHELL', mod.PROTOCOL_ALIASES)
+        for ns in mod.PROTOCOL_ALIASES: self.assertNotIn('AUDIT_SHELL', mod.PROTOCOL_ALIASES[ns])
+        self.assertEqual(set(mod.AUDIT_SHELL), {'head', 'fail_empty', 'evidence', 'handover', 'section', 'note_internal'})
+        for text in (tk.HB_HEAD['blocked'], tk.HB_HEAD['failed'],
+                     'Conclusion: BLOCKED (task handback: stuck)', 'Conclusion: FAIL (task handback: cannot be done)',
+                     'Outcome: BLOCKED (no activity)'):
+            self.assertTrue(hit(text, 'head'), text)
+        for word in ('结论：', 'Conclusion:', 'Outcome:'):
+            self.assertIn(word, mod.audit_shell('head'))
+        for text in ('任务交回：卡住了', 'task handback: stuck', '任务交回：做不成', 'task handback: cannot be done'):
+            self.assertTrue(hit(text, 'fail_empty'), text)
+        for text in ('证据：logs/a.log', 'evidence: logs/a.log', 'Evidence: logs/a.log'):
+            self.assertTrue(hit(text, 'evidence'), text)
+        self.assertIn('证据：', mod.audit_shell('evidence')); self.assertIn('evidence:', mod.audit_shell('evidence'))
+        for lang in ('zh', 'en'):
+            he = mod.tr(lang, 'tasks.handover_event', why='原因', old='Antigravity', new='Devin')
+            hf = mod.tr(lang, 'tasks.handover_fail_event', why='原因', old='Antigravity', new='Devin')
+            dp = mod.tr(lang, 'tasks.denied_private', tools='Bash')
+            self.assertTrue(hit(he, 'handover'), he)
+            self.assertTrue(hit(hf, 'handover'), hf)
+            self.assertTrue(hit(dp, 'note_internal'), dp)
+        for word in ('做了什么', '怎么验证的', '分支和合并请求', '还剩什么', '任务最后的总结', '任务最后的回复', '云端的报告',
+                     'What changed', 'What was done', 'Verification', 'How it was verified', 'Branch & MR', 'Branch and MR',
+                     'Remaining', "The task's final summary", "The task's final reply", 'Cloud report'):
+            self.assertTrue(hit(word, 'section'), word)
+        self.assertTrue(hit('这次先试了 Antigravity，没跑完：原因。服务已自动换 Devin 接手，这一轮还是没成。', 'handover', 'note_internal'))
+        self.assertTrue(hit('this run first tried Antigravity, which did not finish: reason. The service automatically handed it to Devin, and this round still did not succeed.', 'handover', 'note_internal'))
+
+
 if __name__ == '__main__':
     unittest.main()

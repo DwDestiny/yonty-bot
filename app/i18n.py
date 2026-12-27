@@ -186,7 +186,7 @@ PROTOCOL_ALIASES = {
     "decision": {
         "perm_request": {"zh": ["权限请求"], "en": ["permission request"], "legacy": []}, "perm_request_updated": {"zh": ["权限请求换新版"], "en": ["permission request replaced"], "legacy": []}, "perm_request_withdrawn": {"zh": ["权限请求作废"], "en": ["permission request withdrawn"], "legacy": []}, "perm_rule_skipped": {"zh": ["权限规则不套用"], "en": ["permission rule not applied"], "legacy": []}, "perm_fingerprint_changed": {"zh": ["内容指纹变了"], "en": ["content fingerprint changed"], "legacy": []}, "perm_fingerprint_mismatch": {"zh": ["权限内容指纹不一致"], "en": ["permission content fingerprint mismatch"], "legacy": []},
         "perm_outcome_uncertain": {"zh": ["权限请求结果不确定"], "en": ["permission outcome uncertain"], "legacy": []}, "schedule_keyed_approved": {"zh": ["定时按键更新批准"], "en": ["keyed schedule update approved"], "legacy": []}, "schedule_scope_refresh_failed": {"zh": ["定时范围重算失败"], "en": ["schedule scope refresh failed"], "legacy": []}, "schedule_perm_read_failed": {"zh": ["定时权限请求读失败"], "en": ["schedule permission request read failed"], "legacy": []}, "legacy_scope_refused": {"zh": ["旧范围冻结拒绝"], "en": ["legacy scope freeze refused"], "legacy": []},
-        "switch_refused": {"zh": ["换智能体被拒"], "en": ["agent switch refused"], "legacy": []}, "scope_refreeze_failed": {"zh": ["交接时冻结范围失败"], "en": ["scope re-freeze failed at handover"], "legacy": []}, "inbox_rescue": {"zh": ["收件箱转移"], "en": ["inbox rescue"], "legacy": []}, "review_member_retired": {"zh": ["评审没起：成员已退场"], "en": ["review not started: member retired"], "legacy": []}
+        "switch_refused": {"zh": ["换智能体被拒"], "en": ["agent switch refused"], "legacy": []}, "scope_refreeze_failed": {"zh": ["交接时冻结范围失败"], "en": ["scope re-freeze failed at handover"], "legacy": []}, "inbox_rescue": {"zh": ["收件箱转移"], "en": ["inbox rescue"], "legacy": []}, "review_member_retired": {"zh": ["评审没起：成员已退场"], "en": ["review not started: member retired"], "legacy": []}, "system_task_silent": {"zh": ["系统任务静默"], "en": ["system task silent"], "legacy": []}, "explicit_direct_skip": {"zh": ["显式直达跳过"], "en": ["explicit direct skip"], "legacy": []}
     },
     # 方括号标记词、任务书小标题、角色名：英文实例里英文智能体照英文说明书写英文，中文照旧认。认出来的都归一成中文存盘词；
     # 给人看、给智能体看的写法是 en.json 里的英文（[dispatch]、[ack i1]、[doubt i1 reason]、[withdraw plan]……），这里的第一条英文要跟它一字不差
@@ -220,6 +220,24 @@ PROTOCOL_ALIASES = {
     },
 }
 
+
+AUDIT_SHELL = {
+    "head": ["结论：", "Conclusion:", "Outcome:"],
+    "fail_empty": ["任务交回：卡住了", "task handback: stuck", "任务交回：做不成", "task handback: cannot be done"],
+    "evidence": ["证据：", "evidence:", "Evidence:"],
+    "handover": ["它按失败交回", "it handed back as failed", "验证没过、它修不了", "verification failed and it could not fix it", "; handing over from ", "接手。", "这次先试了", "this run first tried", "服务已自动换", "The service automatically handed it to"],
+    "section": ["做了什么", "怎么验证的", "分支和合并请求", "还剩什么", "任务最后的总结", "任务最后的回复", "云端的报告", "What changed", "What was done", "Verification", "How it was verified", "Branch & MR", "Branch and MR", "Remaining", "The task's final summary", "The task's final reply", "Cloud report"],
+    "note_internal": ["这次先试了", "this run first tried", "有路径被隐私规则拦下", "A path was blocked by the privacy rules", "有些操作被权限拦下了", "some operations were blocked by permissions"],
+}
+
+def audit_shell(key):
+    return list(AUDIT_SHELL.get(key, []))
+
+def audit_shell_alt(*keys):
+    words = []
+    for k in keys:
+        words.extend(AUDIT_SHELL.get(k, []))
+    return "|".join(re.escape(w) for w in sorted(dict.fromkeys(words), key=lambda w: (-len(w), w)))
 
 def _fields(text):
     return {part[1].split(".", 1)[0].split("[", 1)[0] for part in string.Formatter().parse(text) if part[1] is not None}

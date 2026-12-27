@@ -798,5 +798,53 @@
   "inbox.kind.note": {
     "zh": "留言",
     "en": "note"
+  },
+  "tasks.verify_line_system": {
+    "zh": "- 自动触发任务：交回记录留作内部审计，正常完成默认静默不打扰主人；确需主人知晓或拍板时显式运行 `{send}` 或 `{ask}`。",
+    "en": "- Automated task: handback records stay in the internal audit log and normal completion is silent by default; only run `{send}` or `{ask}` explicitly when the owner needs to know or decide."
+  },
+  "receipt.no_detail": {
+    "zh": "已完成，详见任务记录。",
+    "en": "Completed; see the task record for details."
+  },
+  "receipt.cc_silent": {
+    "zh": "静默收尾（{ref}）",
+    "en": "silent finish ({ref})"
+  },
+  "receipt.done_member": {
+    "zh": "{who} 已完成 {ref}：{summary}",
+    "en": "{who} completed {ref}: {summary}"
+  },
+  "receipt.done_plain": {
+    "zh": "{ref} 已完成：{summary}",
+    "en": "{ref} completed: {summary}"
+  },
+  "receipt.failed_member": {
+    "zh": "{who} 执行 {ref} 失败：{summary}",
+    "en": "{who} failed on {ref}: {summary}"
+  },
+  "receipt.failed_plain": {
+    "zh": "{ref} 失败：{summary}",
+    "en": "{ref} failed: {summary}"
+  },
+  "receipt.lost_plain": {
+    "zh": "{ref} 中断：{summary}",
+    "en": "{ref} interrupted: {summary}"
+  },
+  "receipt.detail_line": {
+    "zh": "详情：/task {ref}",
+    "en": "Details: /task {ref}"
+  },
+  "receipt.detail_line_mr": {
+    "zh": "合并请求：{url} · 详情：/task {ref}",
+    "en": "MR: {url} · Details: /task {ref}"
+  },
+  "receipt.resume_line": {
+    "zh": "（未读指令待续跑，回复 {ref} 继续）",
+    "en": "(Unread instructions pending; reply {ref} to continue)"
+  },
+  "receipt.resume_line_group": {
+    "zh": "（未读指令待续跑，在群里回复 {ref} 继续）",
+    "en": "(Unread instructions pending; reply {ref} in the group to continue)"
   }
 }
