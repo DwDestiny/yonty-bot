@@ -474,17 +474,10 @@ def _extract_mr_url(text):
 
 
 def _actionable_note(note_text):
-    """只保留需要人动手处理的服务注，剔除内部交接失败/隐私权限拦截噪声段；无剩余返回空串。"""
+    """服务注只清理首尾空白和重复空行，不自封外层“服务注”：失败交接链、隐私/权限拦截、/task clean 与 clone 钩子都是给主人排障的关键信息，全部保留。"""
     s = (note_text or "").strip()
     if not s: return ""
-    noise = tasks.i18n.audit_shell_alt("note_internal")
-    keep = []
-    for part in re.split(r"\n\s*\n", s):
-        part = part.strip()
-        if not part: continue
-        if noise and re.search(noise, part, re.I): continue
-        keep.append(part)
-    return "\n".join(keep).strip()
+    return re.sub(r"\n{3,}", "\n\n", s)
 
 
 def _handover_prefix(t):

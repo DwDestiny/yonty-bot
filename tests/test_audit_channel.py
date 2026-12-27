@@ -145,16 +145,18 @@ class AuditSummaryAndBriefReceiptTest(Base):
         self.assertEqual(extract(None), "")
 
     def test_actionable_note_keeps_clean_and_hooks_while_dropping_internal_notes(self):
-        """服务注保留要人动手的告警（/task clean、clone 钩子、服务代交提交号）和权限/隐私拦截提示，只剔除跨智能体交接失败内部注。"""
+        """服务注保留要人动手的告警（/task clean、clone 钩子、服务代交提交号）、权限/隐私拦截与失败交接链，只清理首尾空白和重复空行；done 正文里的 handover_note 仍由 audit_summary 彻底剔除。"""
         g = self.b.brief_receipt.__globals__
         self.assertNotIn("_actionable_note", g["__all__"])
         act = g["_actionable_note"]
+        hf_zh = self.t.i18n.tr("zh", "tasks.handover_fail_event", why="原因", old="Antigravity", new="Devin")
+        hf_en = self.t.i18n.tr("en", "tasks.handover_fail_event", why="原因", old="Antigravity", new="Devin")
         note = "\n\n".join([
             "交回时工作树里还有没提交的改动，服务代交没成：git 提交没成。改动还在工作树 /tmp/example 里，没进任务分支；不要直接清理。要取出，处理好原因后请主人发 /task clean proj#83 存档后清，服务会先存成存档提交再删工作树。",
-            "这次先试了 Pi，没跑完：超时。服务已自动换 ZCode 接手，这一轮还是没成。",
+            hf_zh,
             "（有路径被隐私规则拦下（不是权限范围），工具：Bash）",
             "（有些操作被权限拦下了：Read、Bash）",
-            "this run first tried Pi, which did not finish: timeout. The service automatically handed it to ZCode, and this round still did not succeed.",
+            hf_en,
             "(some operations were blocked by permissions: Bash)",
             "成员没提交的改动服务已代为提交（提交 abc1234）。",
             "这次任务是在独立 clone 里提交的，主仓库本地配置的提交钩子（pre-commit）没有在 clone 里执行；合并前请在主仓库复核或手工跑一遍这些检查。",
@@ -163,24 +165,38 @@ class AuditSummaryAndBriefReceiptTest(Base):
         for keep in ("/task clean proj#83", "提交 abc1234", "提交钩子（pre-commit）",
                      "（有路径被隐私规则拦下（不是权限范围），工具：Bash）",
                      "（有些操作被权限拦下了：Read、Bash）",
-                     "(some operations were blocked by permissions: Bash)"):
+                     "(some operations were blocked by permissions: Bash)",
+                     "这次先试了 Antigravity", "服务已自动换 Devin 接手", hf_zh, hf_en):
             self.assertIn(keep, out)
-        for drop in ("这次先试了", "服务已自动换", "this run first tried", "接手"):
-            self.assertNotIn(drop, out)
+        self.assertEqual(act("\n\n" + note.replace("\n\n", "\n\n\n\n") + "  \n"), out, "只清理首尾空白和重复空行")
         for lang in ("zh", "en"):
             hf = self.t.i18n.tr(lang, "tasks.handover_fail_event", why="原因", old="Antigravity", new="Devin")
             dp = self.t.i18n.tr(lang, "tasks.denied_private", tools="Bash")
-            self.assertEqual(act(hf), "", hf)
+            self.assertEqual(act(hf), hf, hf)
             self.assertEqual(act(dp), dp)
         self.assertEqual(act(""), "")
         self.assertEqual(act(None), "")
         t = self.delivery(title="失败带注")
         self.finish_event(t, "failed", "结论：BLOCKED（测试挂了 NOTE-1）", note=note)
         rec = next(r for r in self.t.dl.load(self.me) if r.get("direct") and "NOTE-1" in r["text"])
-        self.assertIn("/task clean proj#83", rec.get("note") or "")
-        self.assertIn("隐私规则", rec.get("note") or "")
-        self.assertIn("权限拦下", rec.get("note") or "")
-        self.assertNotIn("这次先试了", rec.get("note") or "")
+        kept = rec.get("note") or ""
+        self.assertIn("/task clean proj#83", kept)
+        self.assertIn("隐私规则", kept)
+        self.assertIn("权限拦下", kept)
+        self.assertIn("这次先试了 Antigravity", kept)
+        self.assertIn("服务已自动换 Devin 接手", kept)
+        self.assertNotIn("服务注：", kept, "note 字段不自封，消费方统一包一层")
+        card = [x for x in self.dms() if "NOTE-1" in x]
+        self.assertEqual(len(card), 1, self.dms())
+        self.assertEqual(card[0].count("服务注"), 1, "服务注只包一层")
+        # done 正文里的 handover_note 仍由 audit_summary 彻底剔除（中英都查）
+        for lang, why in (("zh", "原因"), ("en", "reason")):
+            he = self.t.i18n.tr(lang, "tasks.handover_event", why=why, old="Antigravity", new="Devin")
+            body = "结论：没定验证命令，服务没复核\n\n" + he + "\n\n任务最后的总结：\n把登录页改好 DONE-NOTE-" + lang
+            summary = self.b.audit_summary(body, kind="done")
+            self.assertIn("把登录页改好 DONE-NOTE-" + lang, summary)
+            for bad in ("Antigravity", "Devin", why):
+                self.assertNotIn(bad, summary)
 
 
 class HumanEventChannelDecouplingTest(Base):
