@@ -68,9 +68,13 @@ Since 4.0 the owner became a named **member** and a job became a **line** (versi
 
 The audit surface and the user-facing communication surface are kept apart:
 
-- **Audit surface**: `tasks.py handback` → `events.jsonl`, `/task <number>`, subordinate→superior inbox, coordinator `relay_prompt`. Internal audit record retained for service replay, history and diagnostics.
-- **User-facing surface**: coordinator streaming/`reply`, real-person chat rounds (`chat=True`, handoff chain stripped), explicit `send`/`ask`, 1–2 line concise fallback receipts for asynchronous delivery, system-triggered tasks silent by default, and 30-minute chat-round isolation.
-- Automated background tasks (webhook/scheduled) are silent on normal `done`; real-person asynchronous delivery tasks without an explicit `send` get only a 1–2 line concise receipt plus `/task <number>`.
+- **Audit surface**: `tasks.py handback` → `events.jsonl`, `/task <number>` (summary), `/task info <number>` (full text), subordinate→superior inbox (kept in full), coordinator `relay_prompt`. Internal audit records retained for service replay, history and diagnostics, no longer sprayed on screen to the owner.
+- **User-facing surface**: coordinator streaming/`reply`, real-person chat rounds (`chat=True`, last reply delivered verbatim without concatenating the cross-agent `handover_note` chain), explicit `send`/`ask`, 1–2 line concise service receipts, silent/concise decisions for system-triggered tasks, and bidirectional 30-minute session-reuse isolation between system-triggered rounds and human chat rounds (an explicit quoted reply to a system `ask` is allowed).
+- **Automated tasks initiated by a webhook** (not intervened on by a human instruction): normal `done` is silent by default (decision log and copies; summary in `/task <number>`, full text in `/task info <number>`); when the owner truly needs to know or decide, use an explicit `send`/`ask`; failure/interruption always sends a 1–2 line concise alert.
+- **Scheduled tasks** (`schedule`): normal `done` is not silent: a direct delivery round sends a 1–2 line concise service receipt (after an explicit `send --kind done` it is not repeated); a subordinate's scheduled report still goes in full to the superior's inbox and the woken lead's conversation round reports it verbatim to the owner; failure/interruption always sends a 1–2 line concise alert.
+- **Real-person asynchronous delivery tasks and existing tasks woken by a webhook**: without an explicit `send --kind done` the service sends only a 1–2 line concise service receipt (with optional merge-request link and `/task <number>`); an explicit `send --to owner --kind done` suppresses the duplicate closing receipt; failure/interruption is never skipped (permission/privacy blocks and the cross-agent handover failure service note are retained).
+- **Coordinator fallback and `RELAY_ON=False`**: without an explicit `tasks.py reply`, both go through `human_event_action` (webhook `done` silent; other non-chat deliveries send a 1–2 line concise service receipt, no longer dumping the raw `handback` on screen).
+- **Failed/interrupted chat rounds**: when `chat=True` is `failed`/`lost`, `/task <number>` and `/task info <number>` also show the audit detail.
 
 ## 4. Routing: split context by identity and scenario
 
