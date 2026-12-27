@@ -12,7 +12,7 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import json, re, shlex, time
+import json, re, shlex, time, uuid
 
 br: object   # bridge.py 加载本模块前放进来
 tasks, team = br.tasks, br.team   # bridge 里一次绑好、不再换的模块
@@ -374,7 +374,7 @@ def relay_speaker(t, owner):
 
 # ---------- 5.0 回程：成员的话原样往上交，主控只收抄送 ----------
 CC_KEEP = 20
-MARK_RE = re.compile(r"[ \t]*\[(?:" + br.tasks.i18n.alt("mark", "ack", "doubt") + r")\s*i\d+[^\]]*\][ \t]*", re.I)   # 给服务看的标记（[ack i1]、[doubt i1 reason]，中文照认），不发给人
+MARK_RE = tasks.dl.ACK_MARK_RE   # 给服务看的标记（[ack i1]、[doubt i1 reason]，中文照认），不发给人；正则只在 delivery 一处定义
 
 
 def cc_note(name, direction, text):
@@ -431,7 +431,7 @@ def _empty_fail_shell(rest, fail_words):
 
 def audit_summary(text, kind="done", max_chars=160):
     """把多屏审计原文压成一行摘要：跳过证据行、跨智能体交接行和纯章节标题；门禁壳/空失败壳后面有实质行时跳过它；纯 markdown 标题行后面还有实质行时跳过它。"""
-    clean = MARK_RE.sub("", text or "")
+    clean = tasks.dl.strip_ack_marks(text or "")
     rows = []
     for raw in clean.splitlines():
         x = _clean_audit_line(raw)
@@ -533,6 +533,8 @@ def human_event_action(t, e, member_display="", with_at=False, recs=None):
     if kind == "done" and tasks.dl.has_explicit_direct(tasks._me(), t, kinds=("完成",), recs=recs):
         return ("silent", "", "explicit_direct_skip")
     if chat and not is_wh_origin and not ext_wh:
+        if kind == "done" and e.get("unspoken"):
+            return ("brief", br.brief_receipt(t, e, member_display=member_display, with_at=with_at), "")
         return ("verbatim", "", "")
     return ("brief", br.brief_receipt(t, e, member_display=member_display, with_at=with_at), "")
 
@@ -554,11 +556,14 @@ def member_say(t, e, idx):
     m = M.get(tk, name) if name else None
     if not m or m.get("status") != "active" or e["kind"] not in MEMBER_KINDS: return False
     if m.get("temp") and not ((t.get("dispatched_by") or {}).get("member")): return False   # 临时成员只是替一次性的直接派活执行：回报照原会话走；成员内部再派出去的才往上交
+    if e["kind"] == "done" and tasks.outbox_has_pending_reply(t["id"]):
+        tasks.outbox_drain(t["id"], slow=lambda fn: tasks.agents.bg_start("yb-bg-outbox-act-" + uuid.uuid4().hex[:8], fn), budget=1)
+        t = tasks.load(t["id"]) or t
     ref, idem = tasks.ref(t), f"t{t['id']}e{idx}"
     subject = tasks.report_subject(t) if e["kind"] == "done" else t
     sref, stitle = tasks.ref(subject), tasks.node_title(subject)
     own = e["kind"] in ("done", "failed", "question") and "body" in e
-    body = re.sub(r"\n{3,}", "\n\n", MARK_RE.sub("", e["body"] if own else e["text"])).strip() or e["text"].strip()
+    body = tasks.dl.strip_ack_marks(e["body"] if own else e["text"]) or e["text"].strip()
     note = (" ".join(x for x in [(e.get("note") or "").strip().replace("\n", " "), f"{sref} {tasks.LABEL.get(subject['status'], subject['status'])}" + ((T('：') + stitle) if e["kind"] == "done" else "") + (T('，分支 {0}', subject['branch']) if e["kind"] == "done" and subject.get("branch") and not tasks.is_chat_task(subject) else "")] if x)) if own else ""
     if e["kind"] == "failed" and (unread := tasks.inbox_unread_note(t)): note = " ".join(x for x in [note, unread] if x)
     if not own: body = f"{ref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('：') + body   # 服务自己的催办和提醒（规格 12.2）：不署成员的名，上级是主人就用服务的口吻写明是谁的哪个任务
@@ -583,6 +588,12 @@ def member_say(t, e, idx):
         r = tasks.dl.direct(tk, t, kind, body if own else T('服务提醒：{0} 的任务 {1}', M.display(m), body), note, idem, svc=not own)
         if r is None: return False
         return True   # 抄送账在 direct_out 真发出去之后才记（规格 12.8）
+    if e["kind"] == "done":
+        rs = t.get("reply_sent") if isinstance(t.get("reply_sent"), dict) else None
+        if rs and int(rs.get("turn", -1)) == int(t.get("turn") or 0) and float(rs.get("at") or 0) >= float((t.get("handover") or {}).get("at") or 0):
+            tasks.decide(tasks.plabel("decision", "explicit_direct_skip"), task=ref, member=name, why=e["kind"])
+            br.cc_note(M.display(m), "→" + tasks.plabel("decision", "explicit_direct_skip"), tasks.tr("receipt.cc_silent", ref=ref))
+            return True
     if (M.get(tk, dest) or {}).get("status") != "active": return False
     st, t2, msg = M.deliver(tk, dest, body + (T('\n（服务注：{0}）', note) if note else ""), {"sender_name": M.display(m), "owner": False, "initiator": tasks.inherited_initiator(t)}, kind="留言", who=(M.display(m) + T('（') + f"{sref} {br.RELAY_HEAD.get(e['kind'], e['kind'])}" + T('）') if own else T('服务（{0} 的 {1}）', M.display(m), ref)), wake=True, idem=idem,
                             src={"ref": sref, **({"about": {"task": subject["id"], "kind": "done"}} if e["kind"] == "done" else {})})

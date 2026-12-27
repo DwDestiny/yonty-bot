@@ -39,7 +39,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_ro_mounts", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
+__all__ = ["_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_ro_mounts", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "outbox_has_pending_reply", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -782,6 +782,15 @@ def _outbox_do(t, r):
         receipt = dl.submit(tk._me(), me, to if to is not None else r.get("to", ""), r.get("kind", ""), r.get("text", ""), None, None if rp is None else rp in (True, "是"),
                             {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
         return receipt + (f"\n{note}" if note else "")
+    if op == "reply":
+        text = str(r.get("text") or "").strip()
+        if not text: raise ValueError(T('要说的话是空的：从标准输入交，或写 --text'))
+        to = tk._to_ok(t, "上级")
+        note = tk._to_note(t) if to else ""
+        receipt = dl.submit(tk._me(), me, to if to is not None else "上级", "完成", text, None, None,
+                            {"via": "cli", **({"idem": "ob-" + r["rid"]} if r.get("rid") else {})})
+        tk.update(t["id"], _touch=False, reply_sent={"turn": int(t.get("turn") or 0), "at": time.time()})
+        return receipt + (f"\n{note}" if note else "")
     if op == "agents":
         req = {k: v for k, v in body.items() if k != "op"}
         err = tk.ops.check(op, req)
@@ -872,6 +881,10 @@ def outbox_drain(tid, slow=None, budget=None):
                     rid, act = r.get("rid"), r.get("op") == "act"
                     slowop = _slow_outbox_row(r)
                     if rid and rid in done: continue
+                    if r.get("op") in ("reply", "send") and not dl.KEY:
+                        stop = True
+                        n -= 1
+                        break
                     if slowop and not tk._acting(tid, 1): stop = True; break
                     if rid: done.add(rid)
                     if rid and act:
@@ -895,6 +908,24 @@ def outbox_drain(tid, slow=None, budget=None):
     finally:
         for fn in later: fn()   # 锁放了再跑
     return n
+
+
+def outbox_has_pending_reply(tid):
+    """纯只读：发件箱里有没有还没办的 reply 或 send 完成（只看不办、不改 outbox.off 和任何状态文件）。解析坏行跳过。"""
+    d = tk.tdir(tid)
+    try:
+        with open(os.path.join(d, "outbox.off")) as f: off = int(f.read() or 0)
+    except (OSError, ValueError): off = 0
+    rows, _end = outbox.tail(os.path.join(d, "outbox.jsonl"), off)
+    done = outbox.handled(d)
+    for line, _pos in rows:
+        try: r = outbox.parse(line)
+        except ValueError: continue
+        rid = r.get("rid")
+        if rid and rid in done: continue
+        if r.get("op") == "reply" or (r.get("op") == "send" and dl._canon_cat(r.get("kind") or "") == "完成"):
+            return True
+    return False
 
 
 def _acting(tid, d):

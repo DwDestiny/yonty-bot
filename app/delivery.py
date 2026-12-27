@@ -164,6 +164,21 @@ def _canon_cat(word):
     return _canon_word("deliver_cat", word)
 
 
+def _ack_alt():
+    mod = _i18n_c()
+    if mod: return mod.alt("mark", "ack", "doubt")
+    return "|".join((bytes.fromhex("e694b6e588b0").decode(), bytes.fromhex("e5ad98e79691").decode(), "ack", "doubt"))   # i18n 不在旁边时的回退：收到 / 存疑 / ack / doubt
+
+
+ACK_MARK_RE = re.compile(r"[ \t]*`?[ \t]*\[(?:" + _ack_alt() + r")\s*i\d+[^\]]*\][ \t]*`?[ \t]*", re.I)   # 内部确认标记的唯一真源（含可选反引号包裹）
+
+
+def strip_ack_marks(text):
+    """去掉内部确认标记（[收到 i1]、[存疑 i1 理由]、[ack i1]、[doubt i1 …]），折叠连续空行并去首尾空白。"""
+    clean = ACK_MARK_RE.sub("", text or "")
+    return re.sub(r"\n{3,}", "\n\n", clean).strip()
+
+
 def _disp(ns, zh_word):
     """机器词（目标、类别）给人看：按实例语言取协议词表的显示写法；词表没有的原样。"""
     mod = _i18n_c()
@@ -231,6 +246,9 @@ def direct(tk, t, kind, text, note="", idem="", svc=False, via=""):
     svc：服务自己的催办和提醒（规格 12.2）：正文是服务的话，发的时候不署成员的名，写明是哪个成员的哪个任务；不算成员的发言，不占 10 分钟 10 条的额度。
     没有 bridge 签名（命令行里调的）返回 None，调用方按老办法办。"""
     if not KEY: return None
+    if not svc:
+        clean = strip_ack_marks(text)
+        text = clean or (text or "").strip()
     name, r = t["member"], t["requester"]   # name 是成员的键：from.member、ref 记键（引用回复、按编号找都按键），label 写名字
     sender = {"type": "member", "ref": name, "member": name, "tid": t["id"], "label": tk.members.name_of(tk._me(), name), "owner": False, "hop": 0, "turn": int(t.get("turn") or 0), "key": origin_key(t, tk), "project": t.get("project")}
     with lock(tk):

@@ -4,6 +4,11 @@ Input:  test_accept_flow.Inst 生成的临时实例
 Output: unittest 结果
 Pos:    tests/ 下按功能放的测试（#87）
 """
+import contextlib
+import io
+import json
+import socket
+import subprocess
 import sys
 import os
 import time
@@ -557,6 +562,212 @@ class ExplicitDirectSendTest(unittest.TestCase):
             self.assertFalse(dl.has_explicit_direct(tk, t4, kinds=('完成',), recs=recs))
         finally:
             dl.load = orig
+
+
+
+
+class AckMarkStripTest(V2Base):
+    """内部确认标记唯一真源：ACK_MARK_RE / strip_ack_marks 剥中英文、反引号包裹，折叠空行；direct 只在非 svc 时剥离。"""
+
+    def setUp(self):
+        super().setUp()
+        self.t = self.e.t
+
+    def test_strip_ack_marks_handles_backticks_case_newlines_and_direct_keeps_svc(self):
+        dl, t, tk = self.t.dl, self.t, self.t._me()
+        cases = [
+            ("[收到 i1]\n正文", "正文"),
+            ("前文 [存疑 i2 理由] 后文", "前文后文"),
+            ("前文 `[收到 i1]` 后文", "前文后文"),
+            ("前文 `[ACK i3]` 后文", "前文后文"),
+            ("前文 [Doubt i4 reason]\n\n\n\n尾", "前文\n\n尾"),
+            ("  `[收到 i1]`  ", ""),
+            (None, ""),
+        ]
+        for raw, want in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(dl.strip_ack_marks(raw), want)
+        self.assertIs(self.e.b.human_event_action.__globals__['MARK_RE'], dl.ACK_MARK_RE)
+        lead = self.t.members.lead_of(tk, 'proj')['name']
+        task = self.e.task(member=lead, thing='成员-' + lead, title='剥离标记', status='running', turn=3)
+        dl.direct(tk, task, '完成', '正文 MARK-1 `[收到 i1]`\n\n\n\n尾巴', via=dl.DIRECT_SEND_VIA)
+        rec = [r for r in dl.load(tk) if r.get('text') == '正文 MARK-1\n\n尾巴'][-1]
+        self.assertEqual(rec['text'], '正文 MARK-1\n\n尾巴')
+        self.assertFalse(rec.get('svc'))
+        self.assertTrue(dl._mac_ok(rec))
+        dl.direct(tk, task, '完成', '服务回执 SVC-MARK `[收到 i1]`', svc=True)
+        svc = [r for r in dl.load(tk) if r.get('svc') and 'SVC-MARK' in r.get('text', '')][-1]
+        self.assertIn('`[收到 i1]`', svc['text'], '服务自己的回执不按成员正文剥离')
+
+
+class ReplyChannelDeliveryTest(V2Base):
+    """任务态 tasks.py reply：ident.sock、outbox（bridge 消费）、离线兜底三条路都落 direct；空正文提前拒收。"""
+
+    def setUp(self):
+        super().setUp()
+        self.t = self.e.t
+        self.lead = self.t.members.lead_of(self.tk, 'proj')['name']
+
+    def member_task(self, turn=2, **kw):
+        kw.setdefault('member', self.lead)
+        kw.setdefault('thing', '成员-' + self.lead)
+        kw.setdefault('title', 'reply 任务')
+        kw.setdefault('status', 'running')
+        t = self.e.task(**kw)
+        self.t.update(t['id'], turn=turn)
+        return self.t.load(t['id'])
+
+    def start_ident(self):
+        srv = self.e.b.ident_start()
+        self.addCleanup(lambda: (srv.shutdown(socket.SHUT_RDWR) if sys.platform.startswith('linux') else None, srv.close()))
+        self.addCleanup(self.e.b.ungrant, os.getpid())
+        return srv
+
+    def direct_recs(self, marker):
+        return [r for r in self.t.dl.load(self.tk) if r.get('direct') and marker in r.get('text', '')]
+
+    def test_reply_via_ident_sock_outbox_and_offline_all_land_direct(self):
+        dl, tk, tmod = self.t.dl, self.tk, self.t
+        # 1) ident.sock：真 CLI 子进程，bridge 认来访进程为任务
+        self.start_ident()
+        t1 = self.member_task(turn=3)
+        self.e.b.grant(os.getpid(), {'task': t1['id']})
+        r = self.e.cli('reply', '--text', '成员回复 IDENT-1 `[收到 i1]`')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads(r.stdout.strip().splitlines()[-1])['ok'])
+        rec = self.direct_recs('IDENT-1')[-1]
+        self.assertEqual(rec['text'], '成员回复 IDENT-1')
+        self.assertEqual(rec.get('via'), dl.DIRECT_SEND_VIA)
+        self.assertFalse(rec.get('svc'))
+        self.assertEqual(rec['from'].get('member'), self.lead)
+        self.assertEqual(rec['from'].get('turn'), 3)
+        self.assertEqual(tmod.load(t1['id'])['reply_sent']['turn'], 3)
+
+        # 2) outbox：bridge 进程（dl.KEY 有值）消费箱里的 reply 行
+        t2 = self.member_task(turn=4)
+        d2 = tmod.tdir(t2['id'])
+        with open(os.path.join(d2, 'outbox.jsonl'), 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'op': 'reply', 'text': '成员回复 OUTBOX-1 `[收到 i1]`', 'rid': 'a' * 32}, ensure_ascii=False) + '\n')
+        self.assertTrue(tmod.outbox_has_pending_reply(t2['id']))
+        self.assertEqual(tmod.outbox_drain(t2['id']), 1)
+        rec2 = self.direct_recs('OUTBOX-1')[-1]
+        self.assertEqual(rec2['text'], '成员回复 OUTBOX-1')
+        self.assertEqual(rec2.get('via'), dl.DIRECT_SEND_VIA)
+        self.assertFalse(rec2.get('svc'))
+        self.assertEqual(rec2['from'].get('member'), self.lead)
+        self.assertEqual(tmod.load(t2['id'])['reply_sent']['turn'], 4)
+
+        # 3) 离线兜底：bridge 不在、同进程认身份（dl.KEY 仍在，落 direct）
+        t3 = self.member_task(turn=5)
+        orig_ask, orig_who = tmod.ask_bridge, tmod.whoami
+        tmod.ask_bridge = lambda req, timeout=30: None
+        tmod.whoami = lambda: dict(dl.task_sender(tk, tmod.load(t3['id'])), owner=False)
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = tmod.op_cli('reply', ['--text', '成员回复 OFFLINE-1 `[收到 i1]`'])
+        finally:
+            tmod.ask_bridge, tmod.whoami = orig_ask, orig_who
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertTrue(json.loads(buf.getvalue().strip().splitlines()[-1])['ok'])
+        rec3 = self.direct_recs('OFFLINE-1')[-1]
+        self.assertEqual(rec3['text'], '成员回复 OFFLINE-1')
+        self.assertEqual(rec3.get('via'), dl.DIRECT_SEND_VIA)
+        self.assertFalse(rec3.get('svc'))
+        self.assertEqual(rec3['from'].get('member'), self.lead)
+        self.assertEqual(rec3['from'].get('turn'), 5)
+
+    def test_reply_empty_text_rejected_before_any_transport(self):
+        t1 = self.member_task(turn=1)
+        # 离线（bridge 不在）
+        r = self.e.cli('reply', '--text', '   ', FCB_TASK_ID=str(t1['id']))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('要说的话是空的：从标准输入交，或写 --text', r.stdout)
+        self.assertFalse(self.direct_recs('EMPTY'))
+        # ident.sock 在也先拒收
+        self.start_ident()
+        self.e.b.grant(os.getpid(), {'task': t1['id']})
+        r2 = self.e.cli('reply', '--text', '', FCB_TASK_ID=str(t1['id']))
+        self.assertEqual(r2.returncode, 1, r2.stdout + r2.stderr)
+        self.assertIn('要说的话是空的：从标准输入交，或写 --text', r2.stdout)
+        # 沙箱 outbox 路径也不写行
+        d = self.t.tdir(t1['id'])
+        outbox_file = os.path.join(d, 'outbox.jsonl')
+        orig_ask, orig_box = self.t.ask_bridge, self.t.box_task
+        self.t.ask_bridge = lambda req, timeout=30: None
+        self.t.box_task = lambda: self.t.load(t1['id'])
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = self.t.op_cli('reply', ['--text', ' \t '])
+        finally:
+            self.t.ask_bridge, self.t.box_task = orig_ask, orig_box
+        self.assertEqual(rc, 1, buf.getvalue())
+        self.assertIn('要说的话是空的：从标准输入交，或写 --text', buf.getvalue())
+        self.assertFalse(os.path.exists(outbox_file))
+
+
+class OutboxReplyBoundaryTest(V2Base):
+    """outbox_drain 严守 dl.KEY 边界：runner 停在待 bridge 消费的 reply/send 行前、不计 n、不动 off；bridge 消费落 direct。"""
+
+    def setUp(self):
+        super().setUp()
+        self.t = self.e.t
+        self.lead = self.t.members.lead_of(self.tk, 'proj')['name']
+
+    def make_task(self, title):
+        t = self.e.task(member=self.lead, thing='成员-' + self.lead, title=title, status='running')
+        self.t.update(t['id'], turn=6)
+        return self.t.load(t['id'])
+
+    def write_rows(self, tid, rows):
+        d = self.t.tdir(tid)
+        with open(os.path.join(d, 'outbox.jsonl'), 'a', encoding='utf-8') as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + '\n')
+        return d
+
+    def test_runner_stops_before_reply_and_send_without_counting_or_advancing_off(self):
+        for op, extra, marker in (
+            ('reply', {'text': '箱里回复 KEY-REPLY-1 `[收到 i1]`'}, 'KEY-REPLY-1'),
+            ('send', {'to': '上级', 'kind': '完成', 'text': '箱里完成 KEY-SEND-1'}, 'KEY-SEND-1'),
+        ):
+            with self.subTest(op=op):
+                t = self.make_task('边界-' + op)
+                d = self.write_rows(t['id'], [dict({'op': op, 'rid': ('a' if op == 'reply' else 'b') * 32}, **extra)])
+                old_key = self.t.dl.KEY
+                try:
+                    self.t.dl.KEY = None   # runner 进程
+                    self.assertTrue(self.t.outbox_has_pending_reply(t['id']))
+                    self.assertEqual(self.t.outbox_drain(t['id']), 0)
+                    self.assertEqual(self.t.outbox_drain(t['id']), 0, '重复调用也不自旋')
+                    self.assertFalse(os.path.exists(os.path.join(d, 'outbox.off')))
+                    self.assertFalse((self.t.load(t['id']) or {}).get('reply_sent'))
+                    self.assertFalse([r for r in self.t.dl.load(self.tk) if r.get('direct') and marker in r.get('text', '')])
+                finally:
+                    self.t.dl.KEY = old_key
+                self.assertEqual(self.t.outbox_drain(t['id']), 1)
+                rec = [r for r in self.t.dl.load(self.tk) if r.get('direct') and marker in r.get('text', '')][-1]
+                self.assertEqual(rec['text'], '箱里完成 KEY-SEND-1' if op == 'send' else '箱里回复 KEY-REPLY-1')
+                self.assertEqual(rec.get('via'), self.t.dl.DIRECT_SEND_VIA)
+                self.assertFalse(rec.get('svc'))
+                self.assertEqual(rec['from'].get('member'), self.lead)
+                if op == 'reply':
+                    self.assertEqual(self.t.load(t['id'])['reply_sent']['turn'], 6)
+                self.assertFalse(self.t.outbox_has_pending_reply(t['id']))
+
+    def test_pending_probe_only_counts_unhandled_reply_and_done_send_and_skips_bad_lines(self):
+        t = self.make_task('待办探测')
+        d = self.t.tdir(t['id'])
+        with open(os.path.join(d, 'outbox.jsonl'), 'a', encoding='utf-8') as f:
+            f.write('{坏行\n')
+            f.write(json.dumps({'op': 'send', 'to': '上级', 'kind': '留言', 'text': '只是留言', 'rid': 'b' * 32}, ensure_ascii=False) + '\n')
+        self.assertFalse(self.t.outbox_has_pending_reply(t['id']))
+        self.assertFalse(os.path.exists(os.path.join(d, 'outbox.off')))
+        with open(os.path.join(d, 'outbox.jsonl'), 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'op': 'send', 'to': '上级', 'kind': '完成', 'text': '完成类', 'rid': 'c' * 32}, ensure_ascii=False) + '\n')
+        self.assertTrue(self.t.outbox_has_pending_reply(t['id']))
+        self.assertFalse(os.path.exists(os.path.join(d, 'outbox.off')), '只读探测绝不改 outbox.off')
 
 
 if __name__ == '__main__':

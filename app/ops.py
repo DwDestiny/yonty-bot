@@ -402,8 +402,8 @@ OPS = {
         "help": T('只用于兼容的非对话轮（任务回报、投递这类没人在等你说话的轮次）。真人发来的消息禁跑 quiet：跑完直接结束即可，不用留空。'),
     },
     "reply": {
-        "who": ("chat",), "stdin": T('要发给人的回复正文'), "args": {},
-        "help": T('显式交出这一轮要发给人的最终回复正文（支持 --text 单行或标准输入多行）。交了以后这一轮收尾按这条发，后续再吐出的文字不会覆盖或重复发。'),
+        "who": ("chat", "task"), "stdin": T('要发给人的回复正文'), "args": {},
+        "help": T('显式交出这一轮要发给人的最终回复正文（支持 --text 单行或标准输入多行）：主控聊天交给主人，成员任务交给上级。交了以后这一轮收尾按这条发，后续再吐出的文字不会覆盖或重复发。'),
     },
 }
 
@@ -458,7 +458,7 @@ def check(name, req):
         if a.get("list") and v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)): return T('--{0} 要是一组文字', k)
         if not a.get("list") and v is not None and not isinstance(v, str): return T('--{0} 要是文字', k)
         if isinstance(v, str) and ("\n" in v or "\r" in v): return T('--{0} 只能写一行，多行的内容从标准输入交', k)
-    extra = set(req) - set(o["args"]) - {"op", "text"}
+    extra = set(req) - set(o["args"]) - {"op", "text", "rid"}
     if extra: return T('{0} 不认识这些字段：{1}', name, T('、').join(sorted(extra)))
     return ""
 

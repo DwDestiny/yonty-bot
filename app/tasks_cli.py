@@ -238,6 +238,8 @@ def op_cli(name, argv):
         req["text"] = tk.stdin_text()
     err = tk.ops.check(name, req)
     if err: return out(False, err, tk.ops.usage(name))
+    if name == "reply" and not str(req.get("text") or "").strip():
+        return out(False, T('要说的话是空的：从标准输入交，或写 --text'))
     if name == "diag" and req.get("errors"):
         if tk.box_task() or tk.upgrade_in_sandbox() or os.environ.get("FCB_TASK_ID"):
             return out(False, T('诊断只在{0}私聊里由主控用。', tk.OWNER_NAME))
@@ -289,12 +291,12 @@ def op_cli(name, argv):
         if a2 is None: return out(False, tk.ops._otr("ops.outbox_wait"))
         return out(bool(a2.get("ok")), a2.get("msg") or "", **extra(a2))
     me = tk.whoami()
-    if name == "send" and me:   # bridge 不在：本地认（任务单元或兜底），不带主人身份，跟原来的 send 一样
+    if name in ("send", "reply") and me:   # bridge 不在：本地认（任务单元或兜底），不带主人身份，跟原来的 send 一样
         if not str(req.get("text") or "").strip(): return out(False, T('要说的话是空的：从标准输入交，或写 --text'))
         try:
-            to = tk._to_ok(tk.load(me["task"]), req.get("to", "")) if me["type"] == "schedule" else None
-            rp = req.get("reply")
-            return out(True, tk.dl.submit(tk._me(), me, to or req.get("to", ""), req.get("kind", ""), req.get("text", ""), None, None if rp is None else rp in (True, "是"), {"via": "cli"}))
+            to_s, kind, rp = (("上级", "完成", None) if name == "reply" else (req.get("to", ""), req.get("kind", ""), req.get("reply")))
+            to = tk._to_ok(tk.load(me["task"]), to_s) if me["type"] == "schedule" else None
+            return out(True, tk.dl.submit(tk._me(), me, to or to_s, kind, req.get("text", ""), None, None if rp is None else rp in (True, "是"), {"via": "cli"}))
         except ValueError as e: return out(False, str(e))
     if not me or me.get("type") not in ("task", "schedule"): return out(False, T('认不出调用方：tasks.py {0} 只在任务里用，环境变量不算数。', name))
     if name == "skillhub": return tk.print_wire(tk.skillhub.wire(tk._me(), req, {"write": False, "caller": me.get("ref") or "task"}))

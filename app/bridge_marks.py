@@ -1094,8 +1094,21 @@ def ident_serve(conn, probe=None):
             ok, msg = br.box_quiet(pid, probe)
             out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "reply":
-            ok, msg = br.box_reply(pid, str(req.get("text") or ""), probe)
-            out = {"ok": msg} if ok else {"err": msg}
+            if pid and br.box_of(pid, probe):   # 主控收件格：100% 保持原样
+                ok, msg = br.box_reply(pid, str(req.get("text") or ""), probe)
+                out = {"ok": msg} if ok else {"err": msg}
+            elif me and me.get("type") in ("task", "schedule"):   # 成员任务：按完成直交上级，不传 rid
+                text = str(req.get("text") or "").strip()
+                if not text: out = {"err": T('要说的话是空的：从标准输入交，或写 --text')}
+                else:
+                    out = br.send_now(me, {"to": "上级", "kind": "完成", "text": text})
+                    if "ok" in out and tasks.dl.KEY:
+                        tid = int(me["task"])
+                        t = tasks.load(tid)
+                        tasks.update(tid, _touch=False, reply_sent={"turn": int((t or {}).get("turn") or 0), "at": time.time()})
+            else:
+                ok, msg = br.box_reply(pid, str(req.get("text") or ""), probe)
+                out = {"ok": msg} if ok else {"err": msg}
         elif req.get("op") == "grant": out = br.grant_now(pid, me, req, probe)
         elif req.get("op") == "upgrade":
             if not probe or probe.get("pid") != pid: probe = br.upgrade_probe(pid)
