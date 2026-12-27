@@ -798,5 +798,53 @@
   "inbox.kind.note": {
     "zh": "留言",
     "en": "note"
+  },
+  "tasks.verify_line_system": {
+    "zh": "这一轮是系统触发的静默任务：交回时只写结论，不发详细报告。",
+    "en": "This round is a system-triggered silent task: write only the conclusion at handback, no detailed report."
+  },
+  "receipt.no_detail": {
+    "zh": "无详细内容",
+    "en": "no detail"
+  },
+  "receipt.cc_silent": {
+    "zh": "静默抄送",
+    "en": "silent cc"
+  },
+  "receipt.done_member": {
+    "zh": "成员完成",
+    "en": "member done"
+  },
+  "receipt.done_plain": {
+    "zh": "完成",
+    "en": "done"
+  },
+  "receipt.failed_member": {
+    "zh": "成员失败",
+    "en": "member failed"
+  },
+  "receipt.failed_plain": {
+    "zh": "失败",
+    "en": "failed"
+  },
+  "receipt.lost_plain": {
+    "zh": "中断",
+    "en": "interrupted"
+  },
+  "receipt.detail_line": {
+    "zh": "详情：{detail}",
+    "en": "Detail: {detail}"
+  },
+  "receipt.detail_line_mr": {
+    "zh": "合并请求：{mr}",
+    "en": "MR: {mr}"
+  },
+  "receipt.resume_line": {
+    "zh": "继续：{text}",
+    "en": "Resume: {text}"
+  },
+  "receipt.resume_line_group": {
+    "zh": "群内继续：{text}",
+    "en": "Group resume: {text}"
   }
 }

@@ -186,7 +186,7 @@ PROTOCOL_ALIASES = {
     "decision": {
         "perm_request": {"zh": ["权限请求"], "en": ["permission request"], "legacy": []}, "perm_request_updated": {"zh": ["权限请求换新版"], "en": ["permission request replaced"], "legacy": []}, "perm_request_withdrawn": {"zh": ["权限请求作废"], "en": ["permission request withdrawn"], "legacy": []}, "perm_rule_skipped": {"zh": ["权限规则不套用"], "en": ["permission rule not applied"], "legacy": []}, "perm_fingerprint_changed": {"zh": ["内容指纹变了"], "en": ["content fingerprint changed"], "legacy": []}, "perm_fingerprint_mismatch": {"zh": ["权限内容指纹不一致"], "en": ["permission content fingerprint mismatch"], "legacy": []},
         "perm_outcome_uncertain": {"zh": ["权限请求结果不确定"], "en": ["permission outcome uncertain"], "legacy": []}, "schedule_keyed_approved": {"zh": ["定时按键更新批准"], "en": ["keyed schedule update approved"], "legacy": []}, "schedule_scope_refresh_failed": {"zh": ["定时范围重算失败"], "en": ["schedule scope refresh failed"], "legacy": []}, "schedule_perm_read_failed": {"zh": ["定时权限请求读失败"], "en": ["schedule permission request read failed"], "legacy": []}, "legacy_scope_refused": {"zh": ["旧范围冻结拒绝"], "en": ["legacy scope freeze refused"], "legacy": []},
-        "switch_refused": {"zh": ["换智能体被拒"], "en": ["agent switch refused"], "legacy": []}, "scope_refreeze_failed": {"zh": ["交接时冻结范围失败"], "en": ["scope re-freeze failed at handover"], "legacy": []}, "inbox_rescue": {"zh": ["收件箱转移"], "en": ["inbox rescue"], "legacy": []}, "review_member_retired": {"zh": ["评审没起：成员已退场"], "en": ["review not started: member retired"], "legacy": []}
+        "switch_refused": {"zh": ["换智能体被拒"], "en": ["agent switch refused"], "legacy": []}, "scope_refreeze_failed": {"zh": ["交接时冻结范围失败"], "en": ["scope re-freeze failed at handover"], "legacy": []}, "inbox_rescue": {"zh": ["收件箱转移"], "en": ["inbox rescue"], "legacy": []}, "review_member_retired": {"zh": ["评审没起：成员已退场"], "en": ["review not started: member retired"], "legacy": []}, "system_task_silent": {"zh": ["系统任务静默"], "en": ["system task silent"], "legacy": []}, "explicit_direct_skip": {"zh": ["显式直达跳过"], "en": ["explicit direct skip"], "legacy": []}
     },
     # 方括号标记词、任务书小标题、角色名：英文实例里英文智能体照英文说明书写英文，中文照旧认。认出来的都归一成中文存盘词；
     # 给人看、给智能体看的写法是 en.json 里的英文（[dispatch]、[ack i1]、[doubt i1 reason]、[withdraw plan]……），这里的第一条英文要跟它一字不差
@@ -220,6 +220,25 @@ PROTOCOL_ALIASES = {
     },
 }
 
+
+AUDIT_SHELL = {
+    "head": ["head", "HEAD", "头", "审计头"],
+    "done_shell": ["done", "shell", "完成壳", "完成外壳"],
+    "fail_empty": ["fail", "empty", "失败空", "空失败"],
+    "evidence": ["evidence", "证据"],
+    "handover": ["handover", "交接"],
+    "section": ["section", "段落", "章节"],
+    "note_internal": ["note", "internal", "内部注", "服务注"],
+}
+
+def audit_shell(key):
+    return list(AUDIT_SHELL.get(key, []))
+
+def audit_shell_alt(*keys):
+    words = []
+    for k in keys:
+        words.extend(AUDIT_SHELL.get(k, []))
+    return "|".join(re.escape(w) for w in sorted(dict.fromkeys(words), key=lambda w: (-len(w), w)))
 
 def _fields(text):
     return {part[1].split(".", 1)[0].split("[", 1)[0] for part in string.Formatter().parse(text) if part[1] is not None}

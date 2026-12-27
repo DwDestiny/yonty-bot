@@ -633,6 +633,8 @@ def accept_note(t):
 
 
 def verify_line(t):
+    if tk.is_system_task(t):
+        return tk.tr("tasks.verify_line_system", handback=ops.usage('handback', tk.TASKS_CMD))
     if tk.is_chat_task(t):   # 对话轮不是交付：不教交回规矩（会和“答复写在最后一条回复里”打架，6.10.1），只留卡住、提问时的出路
         return tk.tr("tasks.verify_line_chat", handback=ops.usage('handback', tk.TASKS_CMD), ask=ops.usage('ask', tk.TASKS_CMD))
     hb = T('- 交回：每轮结束前运行 `{0}`。做成了 done，前置没满足、卡住了 blocked，做不成 failed，一轮只算最后一次。命令的输出是回执，ok 为 true 才算交上了。\n', ops.usage('handback', tk.TASKS_CMD))
@@ -818,13 +820,8 @@ def run_env(t):
     """任务这一轮的环境：钩子按它判断。定时任务的一次运行按同事权限跑，范围文件交给钩子和沙箱（方案 6.6）。"""
     o = tk.origin_place(t.get("origin"), t)
     owner = bool((t.get("requester") or {}).get("owner"))
-    et = t.get("ext_owner_turn")   # 外部事件只压掉它唤醒的那一轮的主人身份；任务本身的 requester.owner 不动
-    if owner and et is not None:
-        here = (t.get("turn") or 0) + (0 if t.get("status") == "running" else 1)
-        if et == here:
-            # 同一轮里已有主人亲自写的指令（未取）就以主人身份跑：外部事件只是材料，不能把同轮主人触发降权
-            if not any(x.get("owner") and not x.get("fetched") for x in tk.inbox_items(t["id"])):
-                owner = False
+    if owner and tk.is_ext_webhook_turn(t, include_fetched=False):
+        owner = False
     env = tk.hook_env(owner, False, o.get("chat_id", ""), o.get("channel") or tk.DEFAULT_CHANNEL, t["id"])
     if tk.agent_of(t).boxed: env.update(tk.agent_of(t).env(tk._me(), t))
     if tk.agent_of(t).name != "claude": env["YB_HARNESS"] = tk.agent_of(t).name   # 钩子按这家的原生工具映射表判；Claude 不写，保持默认成员原行为
@@ -1144,6 +1141,8 @@ def _run(tid):
             sp = os.path.join(tk.tdir(tid), "scope.json"); fsio.write(sp, json.dumps(tk.BOX_SPEC))
             # 种类由服务当场写明，box_scope 记着这份只为搭沙箱：不然没有 scope_kind 的任务会被当成升级前的旧权限范围冻结
             t = tk.update(tid, scope=sp, scope_kind="task", scope_member=t.get("member") or "", box_scope=True)
+        if t.get("ext_owner_turn") == (t.get("turn") or 0) and not tk.is_ext_webhook_turn(t, include_fetched=False):
+            t = tk.update(tid, _touch=False, ext_owner_turn=None)
         saved = t.get("next_prompt")
         if saved and os.path.isdir(t["worktree"]):   # 上次正要跑下一段时额度不够停下的：原样接着
             (prompt, resume, fork), items = saved, tk.inbox_take(tid)
@@ -1454,8 +1453,7 @@ def _run(tid):
                                             handback_commit_failed(T('git 提交没成'), st_r if st_r.returncode else head_r)
                 readonly = "Edit" in (tk.roles().get(t.get("role") or "", {}).get("deny") or [])
                 if tk.is_chat_task(t):   # 对话轮：最后一条回复就是给派活人的答复，原样交；不贴“没定验证命令”，也不跑验证闸门
-                    hand = handover_note(tk.load(tid))
-                    if hand: text = hand + text
+                    pass
                 elif readonly and t.get("verify") and not tk.committed(t):   # 只读角色不改代码，验证命令只会在基线上跑，基线已知挂的测试会让闸门一挂到底
                     text = T('结论：只读角色，服务没跑验证闸门（{0}）\n\n{1}', t['verify'], text)
                 elif t.get("verify"):   # 验证闸门：服务自己跑派活时定的命令，任务说“做完了”不算数

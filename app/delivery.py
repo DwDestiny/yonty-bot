@@ -34,6 +34,8 @@ KEY = None   # bridge 进程启动时生成，只在它内存里：它写的投�
 USED = set()   # 已经了结的签名（bridge 内存里）：状态不在签名里，了结的记录改回 new 再送不带主人身份
 
 
+DIRECT_SEND_VIA = "direct_send"  # rec["via"] 三类值：cli / grant / direct_send
+
 def conf(cfg): return dict(DEFAULTS, **(cfg.get("delivery") or {}))
 
 
@@ -215,20 +217,21 @@ def member_task(tk, sender):
     return (t, m) if m and m.get("status") == "active" else (None, None)
 
 
-def direct(tk, t, kind, text, note="", idem="", svc=False):
+def direct(tk, t, kind, text, note="", idem="", svc=False, via=""):
     """5.0：成员的话原样直达主人（或派活的聊天）：登记一条 direct 记录，bridge 签名，delivery_tick 照原文发。
     不改投、不截断、不去重、不合并。from 放成员不放任务（任务结束了也能引用回复）。正文是成员交回或 send 的正文，note 是服务自己的话，另起一行小字。
     svc：服务自己的催办和提醒（规格 12.2）：正文是服务的话，发的时候不署成员的名，写明是哪个成员的哪个任务；不算成员的发言，不占 10 分钟 10 条的额度。
     没有 bridge 签名（命令行里调的）返回 None，调用方按老办法办。"""
     if not KEY: return None
     name, r = t["member"], t["requester"]   # name 是成员的键：from.member、ref 记键（引用回复、按编号找都按键），label 写名字
-    sender = {"type": "member", "ref": name, "member": name, "tid": t["id"], "label": tk.members.name_of(tk._me(), name), "owner": False, "hop": 0, "key": origin_key(t, tk), "project": t.get("project")}
+    sender = {"type": "member", "ref": name, "member": name, "tid": t["id"], "label": tk.members.name_of(tk._me(), name), "owner": False, "hop": 0, "turn": int(t.get("turn") or 0), "key": origin_key(t, tk), "project": t.get("project")}
     with lock(tk):
         recs = load(tk)
         if idem and any(x.get("idem") == idem for x in recs): return T('这条已经送过，不再送。')
         rec = {"id": _next_id(tk, recs), "ts": time.time(), "from": sender, "to": {"to": "主人"}, "kind": kind, "text": text, "full": text, "hop": 1,
                "need": kind in ("问题", "授权", "花钱", "方向"), "status": "new", "direct": True, "note": note or "", "idem": idem, **({"svc": True} if svc else {}),
-               **({} if r.get("owner") else {"asker": {"id": r.get("id"), "channel": r.get("channel")}})}
+               **({} if r.get("owner") else {"asker": {"id": r.get("id"), "channel": r.get("channel")}}),
+               **({"via": via} if via else {})}
         rec["sig"] = _mac(rec)
         recs.append(rec); save(tk, recs)
     return T('已交给主人，下一拍原样发出。')
@@ -241,7 +244,7 @@ def upper_gate(tk, sender, tg, kind, text, label, idem):
     M = tk.members
     dest = tg["name"] if tg["to"] == MEMBER else M.dest_of(tk._me(), m)   # tg["name"] 在 submit 里已经换成键
     if dest == M.OWNER_PARENT:
-        r = direct(tk, t, kind, text, idem=idem)
+        r = direct(tk, t, kind, text, idem=idem, via=DIRECT_SEND_VIA)
         if r is None: return None
         if (m.get("perms") or {}).get("to") == "主人" and (lead := M.lead_of(tk._me(), m.get("project") or "", m.get("repo") or "")) and lead["name"] != m["name"]:
             M.deliver(tk._me(), lead["name"], T('{0} 直接发给主人了：{1}', M.display(m), text[:80]), {"sender_name": M.display(m), "owner": False, "initiator": tk.inherited_initiator(t)}, kind="留言", who=M.display(m), idem=f"cc-{idem}" if idem else "")
@@ -593,3 +596,29 @@ def digest_take(tk):
         limits_save(tk, st)
     return out
 
+
+
+def has_explicit_direct(tk, t, kinds=("完成",), recs=None):
+    rows = load(tk) if recs is None else recs
+    turn = int(t.get("turn") or 0)
+    ho_at = float((t.get("handover") or {}).get("at") or 0)
+    for x in (rows or []):
+        if not x.get("direct"):
+            continue
+        if x.get("svc"):
+            continue
+        if x.get("status") == "dropped":
+            continue
+        if x.get("via") != DIRECT_SEND_VIA:
+            continue
+        fr = x.get("from") or {}
+        if fr.get("tid") != t["id"]:
+            continue
+        if int(fr.get("turn", -1)) != turn:
+            continue
+        if x.get("kind") not in kinds:
+            continue
+        if ho_at > 0 and float(x.get("ts") or 0) < ho_at:
+            continue
+        return True
+    return False

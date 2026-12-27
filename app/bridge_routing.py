@@ -123,7 +123,8 @@ def watch_fire(w, name, info, body):
     if t["status"] in ("done", "failed", "lost", "waiting"):
         t = tasks.update(t["id"], status="approved", ext_owner_turn=(t.get("turn") or 0) + 1)
     elif t["status"] == "approved":
-        t = tasks.update(t["id"], _touch=False, ext_owner_turn=(t.get("turn") or 0) + 1)
+        if not any(tasks.is_human_instruction(x) and not x.get("fetched") for x in tasks.inbox_items(t["id"])):
+            t = tasks.update(t["id"], _touch=False, ext_owner_turn=(t.get("turn") or 0) + 1)
     wh.fired(br.ROOT, w["id"])
     tasks.decide(T('外部事件交给任务'), task=tasks.ref(t), why=T('{0}：{1} 投递 {2}', w['ref'], name, info['delivery']))
 
