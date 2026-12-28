@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.12.0 · 2026-12-28 · 维护：Yonty Bot contributors
+> 6.13.0 · 2026-12-28 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,25 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.13.0] - 2026-12-28
+
+这一版解决常驻成员（含项目负责人）多轮对话失忆与 `_tmp/` 草稿丢失问题——引入按安全桶物理隔离的持久对话工作区、同根对话 30 分钟复用与单次记 `oN`、会话头三分支分桶隔离与私聊 `/new` 按桶持锁翻篇、持久工作区换家/额度切家保护，并修复 GitHub `commit_ci` 超 100 分片分页漏查；升级不用等任务跑完，没有人工步骤。
+
+### 新增
+- 常驻成员分桶持久对话工作区与全生命周期保护（PR `#433`，`app/tasks_box.py`、`app/tasks_lifecycle.py`、`app/tasks_cloud.py`、`app/tasks_finish.py`、`app/tasks_run.py`、`app/tasks_sandbox.py`、`app/agents_agy_cls.py`、`app/texts/en.json`、`tests/test_fix692_agy_cwd.py`）：按安全桶（`owner-p2p`/`p2p-<h12>`/`grp-<h12>`/`sys`，空桶 fail-closed）分配深度=1 持久目录 `chat-<repo>-<member>-<bucket>`（detached `HEAD`），新对话轮自动复用目录并保留 `_tmp/` 草稿，使 `agy` 等同 `cwd` 约束智能体可跨任务续接；`make_worktree` 全程持文件锁且零新增 `spawn`，按盘上形态强制 clone 走无凭据最小探针 `bwrap` 沙箱（不挂 `~/.claude` 与 `~/.claude.json`），形态切换保护 `_tmp/` 外未跟踪文件；`agy__manifest` 仅持久工作区用共享清单；`tasks_run` 续轮缺目录自愈并跳过持久 clone 收尾空 `clone_fetch`；`cleanup`/`agent_unbox`/`archive_wip`/`remove_worktree` 保护活跃共享任务、仅回拉登记的 `bot/` 存档分支且回拉失败完整回滚。
+- 会话头三分支分桶隔离与私聊 `/new` 按发送者安全桶翻篇（PR `#435`，`app/tasks_team.py`、`app/tasks_cost.py`、`app/members_mailbox.py`、`app/bridge_turns.py`、`tests/test_tasktree.py`、`tests/test_members.py`、`tests/test_direct.py`、`tests/test_handback.py`）：新增 `_head_loc(t)` 与 `_member_sib_ref(m)`（覆盖无 `line` 常驻成员），对齐 `sibling_head`/`sibling_save`/`sibling_fork`/`sibling_drop`/`heads_due`/`after_compact`/`reset_chat_head*` 共 7 处入口；对话头落 `chat_heads[bucket][model]`，非 `owner-p2p` 工作头落 `heads[model@bucket]`，空桶与跨引擎 fail-closed；私聊 `/new` 按发送者清对应桶并持同一 `.lock` 记 `chat_reset_at`，防止运行中旧任务收尾复活旧头；`member_busy` 对共享同一持久工作区的 `running` 任务不论先后互斥、不阻断 `waiting`。
+
+### 变更
+- 常驻成员同根对话复用与单次记 `oN`（PR `#435`，`app/members_mailbox.py`）：`deliver` 处理 `handoff --need <已有根>` 且该根无活节点时，30 分钟内复用同根同桶且未清理/未停工/未重做的最近对话轮（`resumed`），`append_need_origin` 统一只写一次不重复记 `oN`；保留主人私聊插话在办群任务的既有约定（同桶 `owner-p2p` 优先，已结束群任务严禁跨桶复用），`--need new` 仍强制新开。
+- 持久对话工作区跨智能体交接与额度切家保护（PR `#434`，`app/tasks_quota.py`、`app/tasks_tree_ops.py`、`app/tasks_cloud.py`、`tests/test_fix692_agy_cwd.py`）：`to_agent` 与 `hand_over` 原位保留持久共享目录与 `_tmp/`（不 `worktree move`、不拆工作区、保持真实盘上 `clone` 标记），回退读 git 摘要按盘上形态强制 clone 走探针沙箱；发生非 clone ↔ clone 形态切换且 `_tmp/` 外有改动时先存档到主仓，存档或沙箱失败拒绝切换；`archive_wip(t, locked=True)` 在 `hand_over` 任务锁内改走 `tk._update_now` 消除 Linux `flock` 自死锁。
+
+### 修复
+- GitHub `commit_ci` 超 100 分片分页漏查（PR `#431`，`app/platforms/github.py`、`tests/test_platforms.py`）：`/check-runs` 按需翻页合并（`page=2..10`）、`total = max(total, page_total)`、`id` 去重、命中失败即短路，异常/空页/未满最新总数一律 fail-closed 返 `unknown`，避免超过 100 片 CI 时误退回本机全量单测。
+- 双语架构/成员/任务文档与功能地图同步 6.13.0 口径（PR `#432`，`docs/{,en/}{architecture,members,tasks}.md`、`.agents/skills/verify-yonty-bot/features/{talk,members,dispatch-report}.md`）。
+
+### 升级说明
+升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。
 
 ## [6.12.0] - 2026-12-28
 
