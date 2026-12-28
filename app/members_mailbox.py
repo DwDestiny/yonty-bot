@@ -205,8 +205,13 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         if not is_explicit and kind == tk.INSTRUCTION_KIND and (initiator.get("type") in tk.SYSTEM_INITIATOR_TYPES) != tk.is_system_origin(x):
             return False
         if not is_explicit and kind == tk.INSTRUCTION_KIND and tk.is_chat_task(x):
-            if not cur_bucket or tk.chat_bucket_of(x) != cur_bucket: return False
-            if reset_at and (x.get("created") or 0) <= reset_at: return False
+            if not cur_bucket: return False
+            xb = tk.chat_bucket_of(x)
+            if xb != cur_bucket:
+                # 主人私聊可以往正在办的群聊任务里插话（round_open_to 的既有约定）；结束的群任务绝不复用进别的桶
+                if not (owner and not in_group and x.get("status") in tk.ACTIVE): return False
+            elif reset_at and (x.get("created") or 0) <= reset_at:
+                return False
         return kind != tk.INSTRUCTION_KIND or tk.round_open_to(x, initiator, pool=all_ts, by_id=by_id)
 
     def _with_files(x):   # x：附件要记进去的那件任务（在跑的、接着的）；新起的按这一条消息的来源。附件按任务的来源登记，带不带由那件任务自己定，不看这条消息从哪个会话来
@@ -252,11 +257,23 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
             root_appended = True
             live = [x for x in all_ts if x.get("member") == name and x["status"] in tk.ACTIVE and not tk.is_held(x) and (x.get("tree") or {}).get("root") == root["id"] and _accept(x)]
             if live: force_new, prefer = False, max(live, key=lambda x: x.get("updated") or x.get("created") or 0)["id"]   # 约定 2.3 第 4 条：根下有活节点就进它的收件箱并叫醒，不另起一轮
-    t = None if force_new else mb._chat_target(tk, name, task or prefer, accept=_accept, pool=all_ts)
+    if force_new:
+        t = None
+    else:
+        # 主人私聊同时有在办 owner-p2p 与在办群任务时先落自己的桶；找不到同桶再退回 _accept（兼容插话在办群任务）
+        pick = _accept
+        if owner and not in_group and task is None and prefer is None:
+            pick = lambda x: _accept(x) and (not tk.is_chat_task(x) or tk.chat_bucket_of(x) == cur_bucket)
+        t = mb._chat_target(tk, name, task or prefer, accept=pick, pool=all_ts)
+        if t is None and pick is not _accept:
+            t = mb._chat_target(tk, name, task or prefer, accept=_accept, pool=all_ts)
 
     def _on_root(x):   # 约定 2.8 的 G 行：话直接交给成员，就是记到它当前所在的根。原话进根的 need.origin（只在根上存一份），回执末尾写记到了哪
         r0 = tk.root_task(x, all_ts, by_id)
-        if not (owner and kind == tk.INSTRUCTION_KIND and task is None and r0 and tk.is_need_root(r0)): return None, None, ""
+        if not (owner and kind == tk.INSTRUCTION_KIND and task is None and r0 and tk.is_need_root(r0)):
+            if root_appended and root is not None:
+                return {"ref": f"{tk.ref(root)} o{len((root.get('need') or {}).get('origin') or [])}"}, root, ""
+            return None, None, ""
         if root_appended:
             r0 = root
         else:

@@ -198,6 +198,36 @@ class RouteTest(DirectBase):
             for b in ('owner-p2p', 'p2p-other'): self.assertIn(b, h, '非主人 /new 不碰 owner-p2p 或别人的桶')
         self.assertIn('grp-abc', state('Max')[0])
 
+    def test_owner_dm_prefers_active_owner_bucket_and_never_resumes_done_group_chat(self):
+        """主人私聊直达：同时在办群任务与在办 owner-p2p 时先落 owner-p2p；群任务 done 后绝不复用该群任务（新起一轮落在 owner-p2p 桶）。"""
+        def ev(text, mid, chat, chat_type):
+            e = self.e.ev(text, chat=chat, chat_type=chat_type); e['message_id'] = mid; return e
+        def send(name, text, mid, chat, chat_type):
+            return self.M.deliver(self.me, name, text, self.b.member_info(ev(text, mid, chat, chat_type)))
+        # 1) 同时在办的群任务 + owner-p2p：主人私聊落自己的 owner-p2p，不串进群任务
+        st, own, msg = send('Max', '主人私聊开工', 'om_p1', 'oc_p', 'p2p')
+        self.assertEqual(st, 'fired', msg)
+        self.assertEqual(self.t.chat_bucket_of(own), 'owner-p2p')
+        st, g, msg = send('Max', '群里开工', 'om_g1', 'oc_g', 'group')
+        self.assertEqual(st, 'fired', msg)
+        self.t.update(g['id'], status='running'); self.t.update(own['id'], status='running')
+        self.t.update(g['id'], _touch=False, updated=time.time() + 50)   # 群任务动得更近：没有同桶优先就会误选它
+        st, hit, msg = send('Max', '接着私聊说', 'om_p2', 'oc_p', 'p2p')
+        self.assertEqual((st, hit['id']), ('inbox', own['id']), msg)
+        self.assertNotIn('接着私聊说', [x['text'] for x in self.t.inbox_items(g['id'])])
+        # 2) 群任务 done 后：主人私聊绝不复用它，新起一轮落在 owner-p2p 桶
+        self.member('Bob', parent='Max')
+        st, bg, msg = send('Bob', '群里开工', 'om_g2', 'oc_g', 'group')
+        self.assertEqual(st, 'fired', msg)
+        self.t.update(bg['id'], status='running'); self.t.update(bg['id'], status='done', finished=time.time())
+        st, fresh, msg = send('Bob', '群任务结束后再说', 'om_p3', 'oc_p', 'p2p')
+        self.assertEqual(st, 'fired', msg)
+        self.assertNotEqual(fresh['id'], bg['id'])
+        self.assertEqual(self.t.chat_bucket_of(fresh), 'owner-p2p')
+        self.assertTrue(os.path.basename(fresh.get('worktree') or '').endswith('owner-p2p'), fresh.get('worktree'))
+        self.assertEqual(self.t.load(bg['id'])['status'], 'done')
+        self.assertNotIn('群任务结束后再说', [x['text'] for x in self.t.inbox_items(bg['id'])])
+
     def test_first_private_message_gets_service_welcome_once(self):
         """第一次私聊：服务直接发固定欢迎（不起模型），状态记下后第二句不再发；第一句仍照常进主控。欢迎不替主人猜仓库路径。"""
         state = self.e.inst / WELCOME
