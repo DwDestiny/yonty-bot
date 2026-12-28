@@ -60,6 +60,8 @@ IDs are per project: `short#N`, with the branch `bot/<short>-<N>-<date>`. The sh
 
 On first start after upgrade, old global task numbers are migrated automatically; old branches and worktrees are not renamed.
 
+Since 6.13.0, the GitHub CI check for the upgrade target commit supports on-demand `check-runs` paging (`page=2..10`) with merged and deduplicated results; with more than 100 shards it still identifies `ci-ok` on page 2. Any paging error, partial results or an incomplete fetch fails closed as `unknown` and never guesses green.
+
 ### 2.4 Operations commands (3.25)
 
 `handoff`, `instruct`, `task`, `drop-plan`, `stop`, `resume`, `plan`, `dispatch`, `schedule`, `board`, `handover`, `send`, `batch` share one operation schema validated by the service. `diag` and `cleanup` run immediately. See the Chinese reference section 2.4 for all fields and flags.
@@ -68,9 +70,15 @@ On first start after upgrade, old global task numbers are migrated automatically
 
 `tasks.py cleanup` removes worktrees and merged branches of finished tasks; it refuses to delete a worktree with uncommitted changes and reports the first files. `/task clean short#N` keeps the branch; `/task clean short#N 存档后清` (`archive` in English instances) commits all worktree changes (including untracked files, symlinks stored as symlinks, ignored files skipped) to the task branch before deleting the worktree.
 
+Since 6.13.0, persistent chat worktrees are protected by a shared lock: automatic `cleanup` refuses a resident member's persistent worktree, and `/task clean short#N` refuses to delete an active shared chat task. `/task clean short#N archive` (the English form of `存档后清`) first safely creates an archive branch and pulls it back to the main repository for a persistent worktree (including clone sandboxes); deleting the clone only checks the explicitly recorded `bot/` archive branch and never touches the main repository's default branch. Changing agents (`hand_over` / `to_agent`) keeps the shared directory and `_tmp/`.
+
 ### 2.6 Explicit user-facing replies and chat-turn write guard (6.12.0)
 
 `tasks.py reply` is the unified explicit speak-to-people instruction for the coordinator and all member tasks (`chat=True` and `chat=False`); it carries only conclusions, suggestions and items awaiting a decision (direct to the owner, or to the superior's inbox for subordinates). The model's final natural-language output and `handback` stay internal audit only (`/task short#N` summary, `/task info short#N` full text, including `done` chat rounds). Person-facing chat rounds that do not explicitly call `reply`/`send`/`ask` get one automatic reminder in the same turn (`reply_nudge`); if still not explicit the second time, they downgrade to a 1–2 line concise receipt (`unspoken`, no multi-screen process log). Chat rounds use a lightweight prompt; with `FCB_CHAT=1`, structured write tools directly modifying repository files (outside the worktree `_tmp/`) are hard-blocked and guided to `tasks.py dispatch`, while reading the repository and writing `_tmp/` temporary drafts stay allowed. Repository changes land through a dispatched delivery task, then `tasks.py reply` tells the user.
+
+### 2.7 Chat continuity and shared worktrees (6.13.0)
+
+Since 6.13.0, a coordinator `tasks.py handoff --need <existing-root>` reuses the chat task directly when the root has no active node and an uncleaned chat task exists in the same bucket within 30 minutes; a follow-up on the same root records only one `oN` in the root's original-word chain. `--need new` still explicitly opens a new chat task; `/talk` and direct-address without `--need` keep the original 30-minute reuse rule. Resident member chat rounds use a bucket persistent worktree `chat-<repo>-<member>-<bucket>` that keeps `_tmp/`; see section 5 of [members.md](members.md).
 
 ## 3. Permissions
 

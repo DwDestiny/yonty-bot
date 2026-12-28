@@ -187,6 +187,12 @@
 - **`tasks.py act` 严边界放行**：`scope_guard.SERVICE_OPS` 对 `act` 按严边界放行（保留前置权限链，只放行单条纯参数动作，禁 heredoc 与 `--file`/`--spec`/`--register`，不进 `CTRL_OPS`/`TASK_CMDS`）；带 `Bash` 的 `agy`/`Devin` 成员可经 `SERVICE_MARK` 在箱外执行，`grant --file` 不受影响。
 - **防误拦正例**：普通交付轮读写改仓、主人私聊主控流式回复与改守则、对话轮读仓库与写工作树 `_tmp/` 草稿、带 `Bash` 的 `agy`/`Devin` 成员跑纯参数 `tasks.py act` 与 `grant --file` 都照常可用。
 
+### 会话分层与工作树边界（6.13.0 起）
+
+- **分桶持久对话工作区**：常驻成员（含项目主负责人）的对话轮（`chat=True`）按安全桶（`owner-p2p`、`p2p-<h12>`、`grp-<h12>`、`sys`）复用 `TASK_ROOT` 下的直接子目录 `chat-<repo>-<member>-<bucket>`（detached `HEAD`），保留 `_tmp/` 草稿，供 `agy` 等受同 `cwd` 约束的智能体跨任务续接；普通交付任务（`chat=False`）和临时成员仍用各自独立的 `TASK_ROOT/<tid>` 与 `bot/` 分支。`owner-p2p` 与各群桶物理隔离，持久工作区受共享锁保护（在岗成员拒绝自动 `cleanup`，存档清理先安全建归档分支并只核对显式记录的 `bot/` 归档分支）。
+- **会话头按桶与模型隔离**：`_head_loc` 把对话会话头放 `chat_heads[bucket][model]`、工作会话头放 `heads[model@bucket]`，不同桶互不读写，空桶 fail-closed 按新开处理；私聊 `/new` 只清发送者对应的安全桶（主人在成员绑定应用或 `/talk` 里清该成员 `owner-p2p`，在主控私聊清全部在岗成员 `owner-p2p`，非主人只清本人 `p2p-<h12>`），运行中的旧任务收尾不得写回已翻篇的桶。
+- **同工作区互斥不变量**：同一持久工作区只对处于 `running` 的任务互斥（同桶同时只跑一个），不阻断 `waiting`（等答复）的任务；`tasks.py handoff --need <已有根>` 在同根无活跃节点且 30 分钟内存在未清理同桶对话任务时复用该任务，同根追问只记一次 `oN`，`--need new` 仍明确新开。
+
 ## 4. 路由：按身份和场景拆上下文
 
 实测（2026-11-21，haiku，同一句输入，单次调用的固定开头）：

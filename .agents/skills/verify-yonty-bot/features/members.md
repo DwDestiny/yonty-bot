@@ -5,6 +5,7 @@
 
 ## 子功能
 
+- 对话持久工作区与共享保护（6.13.0 起）：对话轮（`chat=True`）按安全桶（`owner-p2p`、`p2p-<h12>`、`grp-<h12>`、`sys`）使用 `TASK_ROOT` 直接子目录 `chat-<repo>-<member>-<bucket>`（detached `HEAD`）并保留 `_tmp/`，普通交付任务（`chat=False`）与临时成员仍走独立 `TASK_ROOT/<tid>` 和 `bot/` 分支，`agy__manifest` 按工作区分流；`_head_loc` 把会话头分到 `chat_heads[bucket][model]` 与 `heads[model@bucket]` 跨桶隔离，空桶 fail-closed，同工作区只对 `running` 互斥、不阻断 `waiting`；`cleanup` / `archive_wip` / `remove_worktree` / `hand_over` / `to_agent` 守共享保护：在岗成员持久工作区拒绝自动 `cleanup`，`/task clean 短名#N 存档后清`（`archive`）在持久工作区（含 clone 沙箱）先安全建 `bot/` 归档分支并拉回主仓，删 clone 只核对显式记录的 `bot/` 归档分支、不碰主仓默认分支，换智能体保留共享目录与 `_tmp/`
 - `tasks.py member --do add`：建成员，写名字、介绍、行为目标、项目、Agent、模型、权限和上级
 - 单文件项目密钥存储 `state/project-secrets/<项目短名>/secrets.json`（目录 `0700`、文件 `0600`、脱敏指纹 `sha256`、坏文件失败关闭；更新持 `projects.json` 跨进程锁原子换入，`psecrets.py` 纳进实例锁定代码清单、`claude-settings.json` 等实例文件写保护）；`state/project-secrets` 根目录是软链接、非目录、权限过宽或属主不符时全入口失败关闭（只停坏项目、不回退主机令牌），`/status` 的 `project-secrets` 健康体检列出根目录或项目密钥文件损坏的项目、原因和修法（含 `chmod 700` / `chown`，零明文值）
 - 读边界失败关闭与沙箱放行：带范围成员的 shell 命令超过 40000 字节、解析异常、待判读路径超过 256 条溢出时一律按拒绝处理并给申请指引；`ls` / `find` / `tree` 的路径参数（含 `--color`、`--hyperlink` 等吞词选项和 shell `$PWD` 展开）纳入读边界判定；经软链接读实例私密路径拦下；纯文本 `$(cat <<'EOF')` 放行，执行型 `$(python3 <<'EOF')` 拦下；`agy` / `Devin` 定时任务与已放行的纯 `tasks.py` 服务子命令免入 `--tmpfs <inst>` 沙箱
