@@ -1284,7 +1284,7 @@ def make_worktree(t):
                         box_bad = False
                         if disk_clone:
                             fr = tk.clone_git(t_box, "fetch", "--quiet", "--no-tags", repo, "+refs/remotes/origin/*:refs/remotes/origin/*", result=True)
-                            if fr is None or fr.returncode != 0: box_bad = True
+                            if fr is None: box_bad = True
                         cur_r = _chat_git(disk_clone, t, wt, "rev-parse", "--verify", "HEAD")
                         st_r = _chat_git(disk_clone, t, wt, "status", "--porcelain", "--untracked-files=no")
                         cur_sha = cur_r.stdout.strip() if cur_r is not None and cur_r.returncode == 0 else ""
