@@ -1,6 +1,6 @@
 # Yonty Bot 功能地图
 
-> 1.6.0 · 2026-12-27 · 维护：Yonty Bot contributors
+> 6.13.0 · 2026-12-28 · 维护：Yonty Bot contributors
 
 索引，也是全面回归时从上到下走的顺序。每份功能文件四节：子功能、怎么到这里、用 ctl 怎么操作、容易看错的地方。每份功能文件（除本索引）标题下有一行 `<!-- covers: 主题, … -->`，声明这份地图负责的命令、配置键和子系统主题锚点；主题跨文件不重复，`tests/test_featmap_ratchet.py` 按它和“## 子功能”对账 CHANGELOG 未发布条目。操作工具 `ctl` 在 skill 目录里，用法见 [../SKILL.md](../SKILL.md)；所有命令都在仓库根目录跑，写完整路径，证据放 `_tmp/verify/evidence/`（不进仓库）。
 
