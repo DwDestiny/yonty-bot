@@ -185,11 +185,14 @@ def to_agent(tid, name="zcode"):
     if not persistent:
         new_scope, scope_why, fid = tk.refreeze_scope(t, name, "quota")   # 换家不清范围（P1b MR5）：按成员重新冻结同一份，冻结不了就不挪
         if scope_why: return tk.switch_refused(t, "CAPABILITY_MISSING", tk.tr("tasks.handover_scope_failed", why=scope_why), name)
-    kv = dict(agent=name, model=conf.get("model"), effort=conf.get("effort", "high"), agent_back={"model": t.get("model"), "effort": t.get("effort")},
-              moved=(False if persistent else tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + b).returncode == 0), session_id=str(uuid.uuid4()), session_started=False, forked_from="", cost_base=-(t.get("cost") or 0),
-              takeover=takeover, handover_wip=wip, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), verify_round=0, next_prompt=None, quota_hold=None, wait_why="", auto_model=True, agent_auto=True)   # 额度不够系统挪过去的：接不了时 may_switch_agent 许换；wip 提交的短哈希记在任务上
-    if persistent: kv["clone"] = disk_clone if os.path.isdir(wt) else bool(t.get("clone"))
-    tk.update(tid, **kv)
+    tk.update(tid, agent=name, model=conf.get("model"), effort=conf.get("effort", "high"),
+              agent_back={"model": t.get("model"), "effort": t.get("effort")},
+              moved=(False if persistent else tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + b).returncode == 0),
+              session_id=str(uuid.uuid4()), session_started=False, forked_from="", cost_base=-(t.get("cost") or 0),
+              takeover=takeover, handover_wip=wip,
+              **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}),
+              **({"clone": disk_clone if os.path.isdir(wt) else bool(t.get("clone"))} if persistent else {}),
+              verify_round=0, next_prompt=None, quota_hold=None, wait_why="", auto_model=True, agent_auto=True)   # 额度不够系统挪过去的：接不了时 may_switch_agent 许换；wip 提交的短哈希记在任务上
     tk.decide(T('换智能体接手'), task=tk.ref(t), why=T('Claude 额度不够，主人要换'))
     return ""
 
