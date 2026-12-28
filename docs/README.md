@@ -41,7 +41,7 @@
 | 文档 | 一句话 |
 |---|---|
 | [config.md](config.md) | `config.json` 的全部字段，以及常驻提示词（`prompts/`）、`state/runtime.json`、依赖清单 `app/deps.json`、Agent 程序的版本和更新 |
-| [proto.md](proto.md) | 开放控制协议 `yonty-bot proto`（YCP v1）：进程模型与 Attach/`--standalone`、生命周期与无损切流、错误码、11 个 `bot.*` 方法、8 类事件、策略护栏、审批双通道、脱敏配置和参考客户端（[English](en/proto.md)） |
+| [proto.md](proto.md) | 开放控制协议 `yonty-bot proto`（YCP v1）：进程模型与 Attach/`--standalone`、生命周期与无损切流、错误码、13 个 `bot.*` 方法、8 类事件、策略护栏、审批双通道、脱敏配置和参考客户端（[English](en/proto.md)） |
 | [comparison.md](comparison.md) | 与同类项目的维度对照、适合谁、不覆盖什么（[English](en/comparison.md)） |
 | [releasing.md](releasing.md) | 发版流程和发布说明的写法 |
 | [ci.md](ci.md) | CI 怎么跑：每次必跑全量，测试分片在 GitHub 自带机器并行跑，外加页面检查和外部合并请求验法 |

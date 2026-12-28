@@ -276,6 +276,8 @@
           { name: "bot.channels.list", desc: "Channels with status and redacted config; secrets are never echoed." },
           { name: "bot.channels.configure", desc: "Patch channel config atomically; secrets go to the secrets store, fingerprints only." },
           { name: "bot.agents.discover", desc: "Discover coding-agent CLIs: harness, model, login state and policy block." },
+          { name: "bot.board.snapshot", desc: "Atomic task board snapshot; projects without a lead fall back to coordinator_fallback." },
+          { name: "bot.tasks.list", desc: "Task list with appliedOps and uiPrompt summary fields." },
         ],
         events: [
           { name: "bot.message.delta", desc: "Streaming reply delta: append adds text, replace rewrites it." },
@@ -559,6 +561,8 @@
           { name: "bot.channels.list", desc: "渠道清单与脱敏配置；密钥零回显。" },
           { name: "bot.channels.configure", desc: "原子修改渠道配置；密钥进密钥库，只回指纹。" },
           { name: "bot.agents.discover", desc: "发现可用的编程智能体 CLI：适配器、模型、登录状态和策略阻断。" },
+          { name: "bot.board.snapshot", desc: "任务看板原子快照；无主负责人空项目走 coordinator_fallback。" },
+          { name: "bot.tasks.list", desc: "任务列表，回执含 appliedOps 与 uiPrompt 摘要。" },
         ],
         events: [
           { name: "bot.message.delta", desc: "流式回复增量：append 追加，replace 整段改写。" },
