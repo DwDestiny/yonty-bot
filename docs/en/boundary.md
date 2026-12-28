@@ -2,7 +2,7 @@
 
 [中文](../boundary.md) | [English](boundary.md)
 
-> 6.12.0 · 2026-12-28 · Maintained by: Yonty Bot contributors
+> 6.13.0 · 2026-12-28 · Maintained by: Yonty Bot contributors
 
 This English version summarizes the [Chinese reference](../boundary.md). Hooks, config keys and environment variables are unchanged.
 

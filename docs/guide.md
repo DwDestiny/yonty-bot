@@ -182,7 +182,7 @@ python3 scripts/demo.py --auto --fast   # 非交互跑完四个场景，输出�
 
 > 下面 3.x 的条目是当时的做法。项目经理会话、`dismiss`、`not-mine`、`team.strict` 5.0 已取消，函数名和路径以现在的代码为准。
 
-- 6.13.0（2026-12-28）按 CHANGELOG 6.13.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：常驻成员按安全桶分桶持久对话工作区（chat-<repo>-<member>-<bucket>，复用目录保留 _tmp/ 草稿，clone 走无凭据最小探针 bwrap 沙箱）、同根对话 30 分钟复用与单次记 oN、会话头三分支分桶隔离与私聊 /new 按发送者桶持锁翻篇、持久工作区换家/额度切家保护与持锁存档修复，以及 GitHub commit_ci 超 100 分片分页修复；
+- 6.13.0（2026-12-28）按 CHANGELOG 6.13.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：常驻成员按安全桶分桶持久对话工作区（chat-<repo>-<member>-<bucket>，复用目录保留 _tmp/ 草稿，clone 走无凭据最小探针 bwrap 沙箱）、同根对话 30 分钟复用与单次记 oN、会话头三分支分桶隔离与私聊 /new 按发送者桶持锁翻篇、持久工作区换家/额度切家保护与持锁存档修复，GitHub commit_ci 超 100 分片分页修复，以及 PR `#438` 遗留缺 `chat_type` 群来源任务按 `grp-<h12>` 分桶隔离与防主人私聊跨桶复用已结束历史群任务；
 - 6.12.0（2026-12-28）按 CHANGELOG 6.12.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：统一成员 `tasks.py reply` 显式发话、同轮 `reply_nudge`/`unspoken` 精简降级、`FCB_CHAT=1` 写仓护栏、`tasks.py act` 沙箱放行，以及 YCP v1 13 个 `bot.*` 看板/列表/MR 落盘与对话自配置回执；
 - 6.11.0（2026-12-27）按 CHANGELOG 6.11.0，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：把内部任务审计与对人通信面解耦——webhook 自动任务正常 done 默认静默、定时任务与其他非对话交付发 1–2 行精简服务回执、失败/中断永不跳过，审计详情见 `/task info <编号>`；Wave 1 底层数据与通道解耦（系统起源判定、信箱隔离、显式直达与防伪校验）；
 - 6.10.1（2026-12-25）按 CHANGELOG 6.10.1，没有人工步骤，不用等任务跑完（UPGRADE.json 的 wait_below 仍是 5.4.0）：紧急修复成员对话轮（chat=True）完整回复被交回摘要覆盖吞掉、误贴代码交付结论头与服务注附虚拟分支三处线上交互问题——对话轮免强制 handback、不吞实质答复且不误套交付外壳，纯对话轮的服务注隐藏虚拟分支名；

@@ -26,6 +26,7 @@
 
 ### 修复
 - GitHub `commit_ci` 超 100 分片分页漏查（PR `#431`，`app/platforms/github.py`、`tests/test_platforms.py`）：`/check-runs` 按需翻页合并（`page=2..10`）、`total = max(total, page_total)`、`id` 去重、命中失败即短路，异常/空页/未满最新总数一律 fail-closed 返 `unknown`，避免超过 100 片 CI 时误退回本机全量单测。
+- 遗留缺 `chat_type` 群来源任务分桶隔离与防跨桶复用（PR `#438`，`app/tasks_box.py`、`tests/test_fix692_agy_cwd.py`）：`chat_bucket_of` 对 6.13.0 之前写入、缺少或异常 `chat_type` 的群来源任务做零副作用归一化并归入 `grp-<h12>`（兼容 `wecom:grp:...` 与旧群键，缺群号时 fail-closed 返回空串），不再误归入 `owner-p2p`，防止主人私聊跨桶复用已结束历史群任务。
 - 双语架构/成员/任务文档与功能地图同步 6.13.0 口径（PR `#432`，`docs/{,en/}{architecture,members,tasks}.md`、`.agents/skills/verify-yonty-bot/features/{talk,members,dispatch-report}.md`）。
 
 ### 升级说明
