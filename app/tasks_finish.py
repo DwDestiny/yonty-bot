@@ -289,6 +289,14 @@ def cleanup(t):
     if not b.startswith("bot/"): return False, T('{0} 的分支 {1} 不是 bot/ 开头的，不删', n, b or T('（没有）'))
     wt, root = os.path.realpath(t.get("worktree") or ""), os.path.realpath(tk.TASK_ROOT)
     if t.get("worktree") and not wt.startswith(root + os.sep): return False, T('{0} 的工作树不在 {1} 下，不删', n, tk.present.short_path(tk.TASK_ROOT))   # 路径给人看的短写
+    if tk.is_persistent_chat_worktree(t):
+        m = tk.members.get(tk._me(), t.get("member") or "")
+        if m and m.get("status") == "active":
+            return False, T('{0} 是常驻成员 {1} 的持久对话工作区，{1} 还在岗，不能自动清理', n, m.get("name") or t.get("member") or "")
+        sharers = [x for x in tk.all_tasks() if x.get("id") != t.get("id") and x.get("worktree") and x.get("status") in tk.ACTIVE + ("pending",)
+                   and os.path.realpath(x.get("worktree") or "") == wt]
+        if sharers:
+            return False, T('{0} 的工作区和还没做完的任务 {1} 共用，不能自动清理：先等它们做完', n, T('、').join(tk.ref(x) for x in sharers))
     tm = tk._mod_team()
     if t.get("plan") and not t.get("schedule") and tm.plan_open(tk._me(), t.get("project"), t["plan"]):
         return False, T('方案“{0}”还开着，{1} 以后可能还要接着做（返修、发版），这个版本收尾后再清', t['plan'], n)

@@ -2750,5 +2750,20 @@
   "--- 按守则“任务回报”一节处理：能自己收尾的先办，再对派活人汇报 ---": "--- Follow the \"Task report\" section of the rules: finish what you can yourself first, then report to whoever assigned the task ---",
   "显式交出这一轮要发给人的最终回复正文（支持 --text 单行或标准输入多行）：主控聊天交给主人，成员任务交给上级。交了以后这一轮收尾按这条发，后续再吐出的文字不会覆盖或重复发。": "Explicitly hand in the final reply text to send to the person for this turn (supports a single line with --text or multiple lines on standard input): the main control chat sends it to the owner, and a member task sends it to its superior. Once handed in, this turn will send this text at the end; any text emitted afterwards will not overwrite it or be sent again.",
   "对话轮未显式调用 reply，自动退回提醒一次": "Chat turn did not call reply explicitly; automatically sent back with a reminder once",
-  "这一轮是跟人说话（对话），不是交付：不提交、不推送、不建合并请求（服务也会拦）；对人说的话用 reply 提交": "This round is a conversation with a person, not a delivery: do not commit, push, or create a pull request (the service blocks these too); send what you want to say to the person with reply"
+  "这一轮是跟人说话（对话），不是交付：不提交、不推送、不建合并请求（服务也会拦）；对人说的话用 reply 提交": "This round is a conversation with a person, not a delivery: do not commit, push, or create a pull request (the service blocks these too); send what you want to say to the person with reply",
+  "git 切存档分支没成": "git could not switch to the archive branch",
+  "{0} 是常驻成员 {1} 的持久对话工作区，{1} 还在岗，不能自动清理": "{0} is the persistent chat workspace of resident member {1}; {1} is still active, so it cannot be cleaned up automatically",
+  "{0} 的工作区和还没做完的任务 {1} 共用，不能自动清理：先等它们做完": "The workspace of {0} is shared with unfinished tasks {1}, so it cannot be cleaned up automatically: wait for them to finish first",
+  "存档提交拉回主仓库没成：{0}": "The archive commit could not be pulled back into the main repository: {0}",
+  "常驻对话工作区形态不对且不干净，降级为独立工作区": "The persistent chat workspace has the wrong shape and is not clean; falling back to an independent workspace",
+  "常驻对话工作区没刷新 HEAD：checkout 没成": "Persistent chat workspace did not refresh HEAD: checkout failed",
+  "常驻对话工作区没刷新 HEAD：有没提交的改动": "Persistent chat workspace did not refresh HEAD: there are uncommitted changes",
+  "常驻对话工作区没刷新 HEAD：沙箱不可用": "Persistent chat workspace did not refresh HEAD: sandbox unavailable",
+  "常驻对话工作区没刷新 HEAD：沙箱不可用或读不到状态": "Persistent chat workspace did not refresh HEAD: sandbox unavailable or status unreadable",
+  "常驻对话工作区的 agy 配置文件读不了": "Could not read the agy config file in the persistent chat workspace",
+  "常驻对话工作区的 agy 配置清单读不了": "Could not read the agy config manifest of the persistent chat workspace",
+  "形态不匹配，或有没提交的改动、沙箱不可用": "Shape mismatch, uncommitted changes, or sandbox unavailable",
+  "旧的工作区删不掉": "The old workspace could not be removed",
+  "这个常驻对话工作区还有没做完的任务在用（{0}），先等它们做完再删": "This persistent chat workspace is still in use by unfinished tasks ({0}); wait for them to finish before deleting it",
+  "这个常驻对话工作区还有没做完的任务在用（{0}），先等它们做完再存档": "This persistent chat workspace is still in use by unfinished tasks ({0}); wait for them to finish before archiving"
 }

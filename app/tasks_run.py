@@ -1186,6 +1186,12 @@ def _run(tid):
             if early: prompt += "\n\n" + tk.format_inbox(early)
             if box := tk.mail_prompt(tk.load(tid), mail): prompt += "\n\n" + box   # 成员闲着时收到的留言：下次开工带上（规格 12.10）
         else:
+            if not os.path.isdir(t["worktree"]): base = tk.make_worktree(t); t = tk.update(tid, _touch=False, base=base)
+            if problems := tk.git_config_block(t):
+                fail_git_config(tid, problems, t)
+                return
+            rows, alerts = tk.skillhub.prepare_worktree(tk._me(), t["worktree"], tk.members.container_of_task(tk._me(), t))
+            skillhub_notices(tid, alerts)
             items = tk.inbox_take(tid)
             prompt, resume = (tk.format_inbox(items) if items else T('[追加指令] 继续，把没做完的做完。')), True
             if box := tk.mail_prompt(t, mail): prompt += "\n\n" + box
@@ -1270,8 +1276,9 @@ def _run(tid):
             if t.get("scope") and (ag.boxed or not tk.default_scope(t)):   # 默认范围在 Claude 下不算带范围：工作树不是独立 clone，不用拉分支
                 end = time.time() + 20   # 收尾：没办完的 bridge 接着办
                 while time.time() < end and tk.outbox_drain(tid, budget=2): pass
-                why = tk.clone_fetch(tk.load(tid))
-                if why: tk.decide(T('定时运行的分支没拉回主仓库'), task=tid, branch=t["branch"], why=why)
+                if not tk.is_persistent_chat_worktree(t):
+                    why = tk.clone_fetch(tk.load(tid))
+                    if why: tk.decide(T('定时运行的分支没拉回主仓库'), task=tid, branch=t["branch"], why=why)
             if final is not None: tk.mail_seen(t, mail)
             if final is None:
                 del mail[:]   # 这一轮没出结果：留言不算带到，下次开工再带（宁可重复一次，不丢）

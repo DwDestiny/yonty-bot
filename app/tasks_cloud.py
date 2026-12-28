@@ -226,6 +226,7 @@ def remove_worktree(t):
         if r.returncode:
             dirty = _status_in(t["worktree"] + ".claude")
             return False, T('换人前留下的那一份里还有没提交的改动（{0}）', tk.uncommitted_text(dirty)) if dirty else T('换人前留下的那一份删不掉：') + tk.git_why(t, r.stderr)
+    if tk.is_persistent_chat_worktree(t): return _remove_persistent_chat_worktree(t)
     if not os.path.isdir(t.get("worktree") or ""): return True, T('工作区已经清过了')   # 不再去叫 git 删一个不在的目录
     if t.get("clone"):
         # 独立的 clone：先把分支拉回主仓库，再删目录（不在它里面跑 git）。它是仓库根，走 fsio.rmdir_tree_under：只删 TASK_ROOT 的下一级
@@ -242,6 +243,44 @@ def remove_worktree(t):
     if not r.returncode: return True, ""
     dirty = tk.uncommitted(t)   # git 因为没提交的改动拒删：回一句人话、列文件，不回它的原话（这个入口没有 --force）
     return False, T('工作区里有没提交的改动（{0}）', tk.uncommitted_text(dirty)) if dirty else tk.git_why(t, r.stderr or r.stdout)
+
+
+def _remove_persistent_chat_worktree(t):
+    """常驻成员持久对话工作区的删除：锁内检活跃共享任务；clone 只拉回各任务记下的 bot/ 存档分支，不枚举 refs/heads、不碰默认分支；
+    删后清 agy 清单并把同工作区的终态共享任务标 cleaned。"""
+    wt = t.get("worktree") or ""
+    with tk._Lock(tk.persistent_chat_lock_path(wt)):
+        real = os.path.realpath(wt)
+        sharers = [x for x in tk.all_tasks() if x.get("worktree") and os.path.realpath(x["worktree"]) == real]
+        active = [x for x in sharers if x.get("status") in tk.ACTIVE + ("pending",)]
+        if active:
+            return False, T('这个常驻对话工作区还有没做完的任务在用（{0}），先等它们做完再删', T('、').join(tk.ref(x) for x in active))
+        existed = os.path.isdir(wt)
+        if existed:
+            if t.get("clone"):
+                dirty, why = tk.clone_uncommitted(t)
+                if why: return False, T('没问出这个独立 clone 里有没有没提交的改动，先不删：') + why
+                if dirty: return False, T('工作区里有没提交的改动（{0}）', tk.uncommitted_text(dirty))
+                branches = sorted({x.get("archive_branch") for x in sharers + [t] if isinstance(x.get("archive_branch"), str) and x.get("archive_branch").startswith("bot/")})
+                for ab in branches:
+                    if tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + ab).returncode != 0:
+                        why = tk.clone_fetch(dict(t, branch=ab))
+                        if why: return False, T('分支没拉回主仓库，先不删：') + tk.git_why(t, why)
+                fsio.rmdir_tree_under(wt, tk.TASK_ROOT, "task clone")
+                if os.path.isdir(wt): return False, T('目录删不掉')
+            else:
+                fsio.rmdir_under(os.path.join(tk.TASK_ROOT, "gates", str(t["id"])), tk.TASK_ROOT, "verification gate directory")
+                r = tk.git(t["repo"], "worktree", "remove", wt)
+                if r.returncode:
+                    dirty = tk.uncommitted(t)
+                    return False, T('工作区里有没提交的改动（{0}）', tk.uncommitted_text(dirty)) if dirty else tk.git_why(t, r.stderr or r.stdout)
+        manifest = tk.persistent_chat_agy_manifest(wt)
+        if os.path.lexists(manifest): os.unlink(manifest)
+        now = time.time()
+        for x in sharers:
+            if x.get("status") in tk.ENDED:
+                tk.update(x["id"], _touch=False, cleaned=now)
+        return (True, T('工作区已经清过了')) if not existed else (True, "")
 
 
 def _status_in(d):
@@ -351,6 +390,103 @@ def sentence_body(text):
     return (text or '').rstrip().rstrip('。.!！?？')
 
 
+def _archive_persistent_chat(t, b):
+    """常驻成员持久对话工作区的存档提交：锁内拒绝活跃共享任务；clone 的 git 全部走沙箱；成功后 clone 立即把存档分支拉回主仓。"""
+    wt = t["worktree"]
+    with tk._Lock(tk.persistent_chat_lock_path(wt)):
+        real = os.path.realpath(wt)
+        sharers = [x for x in tk.all_tasks() if x["id"] != t["id"] and x.get("worktree") and x.get("status") in tk.ACTIVE + ("pending",)
+                   and os.path.realpath(x["worktree"]) == real]
+        if sharers:
+            return "", T('这个常驻对话工作区还有没做完的任务在用（{0}），先等它们做完再存档', T('、').join(tk.ref(x) for x in sharers))
+        clone = bool(t.get("clone"))
+        st = _pchat_git(clone, t, wt, "status", "--porcelain")
+        if st is None: return "", tk.box_why(t)
+        if st.returncode: return _pchat_fail(t, T('git 问工作区状态没成'), st)
+        if not st.stdout.strip(): return "", ""
+        orig_r = _pchat_git(clone, t, wt, "rev-parse", "HEAD")
+        if orig_r is None: return "", tk.box_why(t)
+        if orig_r.returncode: return _pchat_fail(t, T('git 问分支头没成'), orig_r)
+        orig_sha = orig_r.stdout.strip()
+        seed = b if b.startswith("bot/") else "bot/" + (b or f"chat-{t['id']}")
+        ts, arch_b, i = int(time.time()), seed, 0
+        while True:
+            main_has = tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + arch_b).returncode == 0
+            if not main_has:
+                wr = _pchat_git(clone, t, wt, "rev-parse", "--verify", "--quiet", "refs/heads/" + arch_b)
+                if wr is None: return "", tk.box_why(t)
+                wt_has = wr.returncode == 0
+            else: wt_has = False
+            if not main_has and not wt_has: break
+            i += 1
+            arch_b = f"{seed}-{ts}" if i == 1 else f"{seed}-{ts}-{i}"
+        co = _pchat_git(clone, t, wt, "checkout", "-q", "-b", arch_b)
+        if co is None: return "", tk.box_why(t)
+        if co.returncode: return _pchat_fail(t, T('git 切存档分支没成'), co)
+        ar = _pchat_git(clone, t, wt, "add", "-A")
+        if ar is None: return "", tk.box_why(t)
+        if ar.returncode:
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return _pchat_fail(t, T('git 没加成'), ar)
+        d = _pchat_git(clone, t, wt, "diff", "--cached", "--raw")
+        if d is None:
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return "", tk.box_why(t)
+        if d.returncode:
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return _pchat_fail(t, T('git 看暂存改动没成'), d)
+        emb = _embedded(d.stdout)
+        if emb:
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return "", _archive_why(emb)
+        q = _pchat_git(clone, t, wt, "diff", "--cached", "--quiet")
+        if q is None:
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return "", tk.box_why(t)
+        if q.returncode == 0:
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return "", ""
+        cr = _pchat_git(clone, t, wt, *ARCHIVE_IDENT, "commit", "-q", "-m", T('清理前存档：{0} 没提交的改动', tk.ref(t)))
+        if cr is None:
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return "", tk.box_why(t)
+        if cr.returncode:
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return _pchat_fail(t, T('git 提交没成'), cr)
+        sr = _pchat_git(clone, t, wt, "rev-parse", "--short", "HEAD")
+        if sr is None:
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return "", tk.box_why(t)
+        if sr.returncode or not sr.stdout.strip():
+            _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+            return _pchat_fail(t, T('git 问分支头没成'), sr) if sr.returncode else ("", T('存档提交没成'))
+        short_sha = sr.stdout.strip()
+        if clone:
+            why = tk.clone_fetch(dict(t, branch=arch_b))
+            if why:
+                _pchat_rollback(clone, t, wt, orig_sha, arch_b)
+                return "", T('存档提交拉回主仓库没成：{0}', tk.git_why(t, why))
+        tk.update(t["id"], _touch=False, branch=arch_b, archive_branch=arch_b)
+        t["branch"] = arch_b
+        t["archive_branch"] = arch_b
+        return short_sha, ""
+
+
+def _pchat_git(clone, t, wt, *a):
+    return tk.clone_git(dict(t, clone=True), *a, result=True) if clone else tk.git(wt, *a)
+
+
+def _pchat_fail(t, step, r):
+    if r is None: return "", T('{0}：{1}', step, tk.box_why(t))
+    return "", tk.git_step_why(t, step, r.stderr or r.stdout)
+
+
+def _pchat_rollback(clone, t, wt, orig_sha, arch_b):
+    _pchat_git(clone, t, wt, "reset", "--mixed", orig_sha)
+    _pchat_git(clone, t, wt, "checkout", "-q", "--detach", orig_sha)
+    _pchat_git(clone, t, wt, "branch", "-D", arch_b)
+
+
 def archive_wip(t):
     """/task clean 存档后清的第一步：工作区里所有改动（含没跟踪的文件；软链按软链自己存，不跟进去）提交成任务分支上的一个存档提交；
     被忽略的文件（.gitignore 里的，常是凭据）不存，本来也不挡删。没有要存的就不提交。
@@ -360,6 +496,7 @@ def archive_wip(t):
     if not b: return "", T('这件还没开工，没有工作区可存档')   # 需求根这类不开会话的：记录里没有分支、没有工作区，没什么可存
     wt = t.get("worktree") or ""
     if not os.path.isdir(wt): return "", ""   # 没有东西可存：后面按普通清理回答“已经清过了”
+    if tk.is_persistent_chat_worktree(t): return _archive_persistent_chat(t, b)
     if t.get("clone"): return _archive_clone(t, b)
     if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return "", T('工作树不在任务分支上（可能停在变基中途）')
     r = tk.git(wt, "add", "-A")
