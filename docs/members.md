@@ -120,7 +120,7 @@ python3 tasks.py member --do set --name Max --feishu-app 无    # 解绑
 
 6.13.0 起，常驻成员的对话轮（`chat=True`）按安全桶（`owner-p2p`、`p2p-<h12>`、`grp-<h12>`、`sys`）分配持久对话工作区 `chat-<repo>-<member>-<bucket>`：它是 `TASK_ROOT` 的直接子目录，检出在 detached `HEAD` 上；新对话轮自动复用同一目录并保留 `_tmp/` 草稿，`agy` 等受同一 `cwd` 约束的智能体因此能跨任务续接同一段会话。普通交付任务（`chat=False`）和临时成员仍各自走独立的 `TASK_ROOT/<tid>` 和 `bot/` 分支。
 
-对话会话头与工作会话头、以及不同安全桶之间彻底隔离：对话头按 `chat_heads[bucket][model]` 存，工作会话头按 `heads[model@bucket]` 存，空桶一律 fail-closed 按新开处理。同一个持久工作区只对处于 `running` 的任务互斥（同一桶同时只跑一个），不阻断 `waiting`（等答复）的任务。
+对话会话头与工作会话头、以及不同安全桶之间彻底隔离：对话头按 `chat_heads[bucket][model]` 存；非对话工作会话头对普通工作任务与 `owner-p2p` 成员任务继续按 `heads[model]` 存，其他非空安全桶的成员/系统工作任务按 `heads[model@bucket]` 存，空桶一律 fail-closed 按新开处理。同一个持久工作区只对处于 `running` 的任务互斥（同一桶同时只跑一个），不阻断 `waiting`（等答复）的任务。
 
 私聊 `/new` 按发送者的安全桶翻篇：主人在这名成员绑定的应用里或 `/talk` 会话里发 `/new`，只清该成员的 `owner-p2p` 对话桶；主人在主控私聊里发 `/new`，清全部在岗成员的 `owner-p2p` 对话桶；非主人在私聊里发 `/new`，只清本人的 `p2p-<h12>` 桶。`owner-p2p` 与各群桶物理隔离；翻篇时仍在运行的旧任务收尾后不会把会话头写回已翻篇的桶。
 
