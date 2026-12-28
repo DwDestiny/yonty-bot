@@ -2,9 +2,9 @@
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文 (README.zh-CN.md)</a></p>
 
-> 6.12.0 · 2026-12-28 · MIT · **English** | [简体中文](README.zh-CN.md)
+> 6.13.0 · 2026-12-28 · MIT · **English** | [简体中文](README.zh-CN.md)
 
-**Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes.
+**Give coding agents work from a Feishu/Lark or WeCom group chat.** The coordinator only coordinates. Each project has one lead member, which gives each job to one lead agent, and the lead does the whole job on its own branch in the background. It works with Claude Code, Antigravity (agy), Devin and others. The service re-runs your verify command and reports PASS only if the command passes. Standing members keep a persistent, bucket-isolated chat workspace, so multi-turn conversations continue across turns and `_tmp/` drafts survive.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/DwDestiny/yonty-bot/ci.yml?branch=main&label=CI)](https://github.com/DwDestiny/yonty-bot/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/DwDestiny/yonty-bot?label=release)](https://github.com/DwDestiny/yonty-bot/releases)
