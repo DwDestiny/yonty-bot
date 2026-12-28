@@ -214,14 +214,17 @@ class ChatReplyDeliveryTest(unittest.TestCase):
         self.assertEqual(t['status'], 'done', ev); self.assertEqual(len(list(e.fake_state.glob('call*.json'))), 1)
         self.assertEqual(ev[-1]['kind'], 'done'); self.assertEqual(ev[-1]['text'], LONG_REPLY)
         p = json.loads((e.fake_state / 'call0.json').read_text())['prompt']
-        self.assertIn(guide, p); self.assertIn(e.t.ops.usage('handback', e.t.TASKS_CMD), p); self.assertIn(e.t.ops.usage('ask', e.t.TASKS_CMD), p)
+        self.assertIn(guide, p); self.assertIn(e.t.verify_line(t), p); self.assertIn(e.t.ops.usage('handback', e.t.TASKS_CMD), p); self.assertIn(e.t.ops.usage('ask', e.t.TASKS_CMD), p)
         self.assertIn(e.t.ops.usage('reply', e.t.TASKS_CMD), p); self.assertIn(e.t.ops.usage('dispatch', e.t.TASKS_CMD), p)
+        prefix = f'[长任务 {e.t.ref(t)}] {t["title"]}' if e.t.LANG == 'zh' else f'[Task {e.t.ref(t)}] {t["title"]}'
+        self.assertTrue(p.startswith(prefix), p[:200])
         ctx = e.t.need_context_block(e.t.load(x['id']))
         self.assertTrue(ctx); self.assertIn(ctx, p)
         self.assertIn(att.name, p); self.assertIn('材料' if e.t.LANG == 'zh' else 'material', p.lower())
-        for bad in ('[长任务', '只改这个工作树', '最后一条回复是给派活人看的总结：做了什么、怎么验证的、分支和合并请求链接、还剩什么'):
-            self.assertNotIn(bad, p)
-        for bad in ('[long task', 'Change only this worktree',
+        for bad in (t['worktree'], '只改这个工作树', t['branch'],
+                    '最后一条回复是给派活人看的总结：做了什么、怎么验证的、分支和合并请求链接、还剩什么'):
+            self.assertTrue(bad); self.assertNotIn(bad, p)
+        for bad in ('Change only this worktree',
                     'Your final reply is the summary for the assigner: what was done, how it was verified, branch and pull request link, and what remains'):
             self.assertNotIn(bad, p)
         for bad in ('$', '美元', 'USD', 'dollar'):
