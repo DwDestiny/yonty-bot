@@ -247,8 +247,8 @@
               <tr><td data-label="Method"><code>bot.channels.list</code></td><td data-label="Key parameters"><code>{}</code></td><td data-label="Purpose">Returns public config scalars only, stripping secrets, paths, and container values.</td></tr>
               <tr><td data-label="Method"><code>bot.channels.configure</code></td><td data-label="Key parameters"><code>{channel, patch}</code></td><td data-label="Purpose">Atomically updates non-secret config and stores secrets in <code>psecrets</code> (zero echo).</td></tr>
               <tr><td data-label="Method"><code>bot.agents.discover</code></td><td data-label="Key parameters"><code>{refresh?}</code></td><td data-label="Purpose">Reports login state, models, and local <code>policy_blocked</code> guard status.</td></tr>
-              <tr><td data-label="Method"><code>bot.board.snapshot</code></td><td data-label="Key parameters"><code>{}</code></td><td data-label="Purpose">Atomic task board snapshot; projects without a lead fall back to <code>coordinator_fallback</code>.</td></tr>
-              <tr><td data-label="Method"><code>bot.tasks.list</code></td><td data-label="Key parameters"><code>{}</code></td><td data-label="Purpose">Task list with <code>appliedOps</code> and <code>uiPrompt</code> summary fields.</td></tr>
+              <tr><td data-label="Method"><code>bot.board.snapshot</code></td><td data-label="Key parameters"><code>{project?, range?}</code></td><td data-label="Purpose">Atomic, sanitized task board snapshot grouped by project and status; empty projects are listed too, with <code>leadMemberId</code> <code>null</code> when there is no lead.</td></tr>
+              <tr><td data-label="Method"><code>bot.tasks.list</code></td><td data-label="Key parameters"><code>{project?, status?, limit?}</code></td><td data-label="Purpose">Task list filtered by project/status with limit paging; returns <code>{tasks, total}</code>.</td></tr>
             </tbody>
           </table>
         </div>
