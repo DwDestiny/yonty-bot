@@ -19,10 +19,11 @@ def T(zh, *args):
     if m is None: p = os.path.join(d, "tr.py"); s = importlib.util.spec_from_file_location(k, p) if os.path.isfile(p) else None; m = importlib.util.module_from_spec(s) if s else False; s and s.loader.exec_module(m); sys.modules[k] = m
     return m.T(zh, *args) if m else zh.format(*args) if args else zh
 
-import base64, importlib.util, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
+import base64, contextlib, hashlib, importlib.util, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
 
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, outbox, res = tk.dl, tk.fsio, tk.outbox, tk.res   # tasks 里一次绑好、不再换的模块
+STATE = os.path.join(tk.ROOT, "state")   # 实例状态目录；tasks.py 原来没有这个全局名，拆出的模块经 tk.STATE 取
 
 
 def _load_wfpath():
@@ -39,7 +40,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_ro_mounts", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "outbox_has_pending_reply", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
+__all__ = ["STATE", "_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_ro_mounts", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "outbox_has_pending_reply", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "chat_bucket_of", "is_persistent_chat_worktree", "persistent_chat_worktree_path", "persistent_chat_lock_path", "persistent_chat_agy_manifest", "persistent_clone_box_task", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -595,10 +596,13 @@ def sandbox(t, inst=True):
     投递、动作、设备租约、收件箱回执都写进发件箱，服务在箱外按范围校验后执行。私密路径和凭据最后盖。
     不是定时任务返回 []；要沙箱却做不到返回 None，原因在 box_why(t)。
     沙箱开不开看范围种类，不只看有没有范围文件（P1b MR3）：默认成员的默认范围没有成员级读边界，在 Claude 下不套 bwrap（跟没有范围时一样）；
-    别家的智能体本来就在沙箱里跑，带着默认范围照样搭。inst=False 是钩子改写 shell 进的箱（shell_box）：不放实例目录。"""
-    if not t.get("scope"): return []
-    if not tk.agent_of(t).boxed and tk.default_scope(t): return []
-    try: return tk._sandbox(t, inst)
+    别家的智能体本来就在沙箱里跑，带着默认范围照样搭。带 _git_probe_sandbox 的副本（盘上是 clone 的持久对话工作区经 persistent_clone_box_task）
+    跳过范围早退，直接走最小探针沙箱（不挂 Claude 凭据和实例状态），搭不成返回 None（失败关闭）。
+    带 _force_sandbox 的副本同样不受早退限制。inst=False 是钩子改写 shell 进的箱（shell_box）：不放实例目录。"""
+    if not t.get("_git_probe_sandbox"):
+        if not t.get("scope"): return []
+        if not t.get("_force_sandbox") and not tk.agent_of(t).boxed and tk.default_scope(t): return []
+    try: return tk._sandbox(t, False if t.get("_git_probe_sandbox") else inst)
     except (RuntimeError, OSError, ValueError) as e:
         tk.BOX_WHY[t["id"]] = str(e); return None
 
@@ -621,6 +625,28 @@ def shell_box(t):
 def _sandbox(t, inst=True):
     bw = shutil.which("bwrap")
     if not bw: raise RuntimeError(T('本机没有 bwrap（apt install bubblewrap）'))
+    path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    if t.get("_git_probe_sandbox"):   # 持久 clone 的 git 探针：最小沙箱，不挂 Claude 凭据、实例状态和任务文件
+        home = tk._rp("~")
+        hidden = [d for d in (home, tk._rp("/tmp"), "/run/user") if os.path.isdir(d)]
+        wt, repo = tk._rp(t["worktree"]), tk._rp(t["repo"])
+        runtime_roots, runtime_links = tk._tool_runtime_scan(path)
+        chain, blocked = tk._keep_public(path + tk._pkg_roots(path) + runtime_roots)
+        runtime_links, lost = tk._keep_links(runtime_links)
+        broad = {os.path.realpath(x) for x in ("/", "/home", "/tmp", "/var", "/etc", home, tk._rp("/tmp"))}
+        ro = [p for p in dict.fromkeys([repo] + chain) if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
+        ro, extra_links = tk._ro_mounts(ro)
+        ro = [p for p in ro if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
+        if extra_links:
+            extra_links, lost_more = tk._keep_links(extra_links)
+            runtime_links.update(extra_links); lost = list(lost) + list(lost_more)
+        keep, cover = tk._fit(ro + [wt], [repo, wt], ())
+        if blocked or lost: tk._tell_private_tools(t, blocked + lost, path)
+        ro = [p for p in keep if p in ro]
+        link_args = tk._tool_runtime_link_args(runtime_links, ro + ["/usr"])
+        a = tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in ro), []) + ["--tmpfs", tk.ROOT]
+        if tk._under(repo, [tk._rp(tk.ROOT)]): a += ["--ro-bind", repo, repo]
+        return a + ["--bind", wt, wt] + link_args + cover + ["--setenv", "YB_IN_BOX", "1", "--remount-ro", tk.ROOT]
     try:
         with open(t["scope"]) as f: sc = json.load(f)
     except (OSError, ValueError): raise RuntimeError(T('范围文件读不了')) from None
@@ -628,7 +654,6 @@ def _sandbox(t, inst=True):
     hidden = [d for d in (home, tk._rp("/tmp"), "/run/user") if os.path.isdir(d)]
     reads = tk._scope_reads(sc)
     wt, repo = tk._rp(t["worktree"]), tk._rp(t["repo"])
-    path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     ag = tk.agent_of(t)
     cls = [] if ag.boxed else [os.path.dirname(os.path.realpath(os.path.join(d, "claude"))) for d in path if os.path.exists(os.path.join(d, "claude"))]
     extra = [tk._rp(x) for x in tk.T.get("sandbox_read") or []]   # 实例配置里额外只读放回的（装在家目录里的 MCP 服务器、工具链）
@@ -1164,31 +1189,208 @@ def start_ref(repo, base_branch="", target="", fetch=True):
     return "", T('目标分支 {0} 远端没有：写对分支名，或者用 --base 指定从哪个分支开工', tg)
 
 
+def chat_bucket_of(t):
+    """常驻成员对话轮的安全桶：系统来源/定时 sys；群聊 grp-<hash>（缺聊天号 fail-closed 空串）；
+    主人私聊 owner-p2p；非主人私聊 p2p-<hash>（全缺标识 fail-closed 空串）。"""
+    if tk.is_system_origin(t) or (t or {}).get("schedule"): return "sys"
+    orig = (t or {}).get("origin") or {}
+    req = (t or {}).get("requester") or {}
+    ch = str(orig.get("channel") or req.get("channel") or tk.DEFAULT_CHANNEL)
+    if orig.get("chat_type") == "group":
+        cid = orig.get("chat_id") or tk.origin_chat_id(orig)
+        return f"grp-{hashlib.sha256(f'{ch}:{cid}'.encode()).hexdigest()[:12]}" if cid else ""
+    if tk.by_owner(t): return "owner-p2p"
+    ini = (t or {}).get("initiator") or {}
+    pid = next((x for x in (orig.get("sender_id"), req.get("id"), ini.get("id"), orig.get("chat_id")) if isinstance(x, str) and x), "")
+    return f"p2p-{hashlib.sha256(f'{ch}:{pid}'.encode()).hexdigest()[:12]}" if pid else ""
+
+
+def is_persistent_chat_worktree(t):
+    """常驻成员对话轮的持久工作区：路径最后一段是 chat- 开头；老任务 TASK_ROOT/<tid> 原地兼容。"""
+    return os.path.basename(str((t or {}).get("worktree") or "")).startswith("chat-")
+
+
+def persistent_chat_worktree_path(repo, member_key, bucket):
+    """按仓库、成员键、安全桶算持久对话工作区路径：TASK_ROOT 的深度=1 直接子目录。"""
+    repo_real = os.path.realpath(tk.X(repo))
+    repo_h8 = hashlib.sha256(repo_real.encode()).hexdigest()[:8]
+    mem_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(member_key or "")).strip("_")[:16] or "m"
+    mem_h6 = hashlib.sha256(str(member_key or "").encode()).hexdigest()[:6]
+    return os.path.join(tk.TASK_ROOT, f"chat-{repo_h8}-{mem_slug}_{mem_h6}-{bucket}")
+
+
+def persistent_chat_lock_path(wt):
+    """持久对话工作区互斥锁：state/chat-worktrees/<工作区名>.lock，统一经 tk._Lock（flock）。"""
+    return os.path.join(tk.STATE, "chat-worktrees", f"{os.path.basename(wt)}.lock")
+
+
+def persistent_chat_agy_manifest(wt):
+    """持久对话工作区的 agy 配置清单：state/chat-worktrees/<工作区名>.agy-agents.json。"""
+    return os.path.join(tk.STATE, "chat-worktrees", f"{os.path.basename(wt)}.agy-agents.json")
+
+
+def persistent_clone_box_task(t):
+    """盘上是 clone 的常驻对话工作区用的任务副本：标记 _git_probe_sandbox，强制走最小探针 bwrap 沙箱
+    （默认范围 Claude、未开工任务也不退回宿主机 git；不挂 Claude 凭据和实例状态）。不改原任务记录，不写盘。"""
+    return dict(t, clone=True, _git_probe_sandbox=True)
+
+
+def _unlink_quiet(path):
+    if os.path.lexists(path): os.unlink(path)
+
+
+def _chat_manifest_read(path):
+    if not os.path.isfile(path) or os.path.islink(path): return {}
+    try:
+        with open(path, encoding="utf-8") as f: data = json.load(f)
+    except (OSError, ValueError) as e:
+        tk.decide(T('常驻对话工作区的 agy 配置清单读不了'), path=path, why=f"{type(e).__name__}: {e}")
+        return {"_error": f"{type(e).__name__}: {e}"}
+    return data if isinstance(data, dict) else {"_error": "not an object"}
+
+
+def _chat_file_sha(path):
+    if not os.path.isfile(path) or os.path.islink(path): return "not-file"
+    try:
+        with open(path, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
+    except OSError as e:
+        tk.decide(T('常驻对话工作区的 agy 配置文件读不了'), path=path, why=f"{type(e).__name__}: {e}")
+        return "error:" + type(e).__name__
+
+
+def _chat_git(clone, t, wt, *a):
+    """持久工作区内的 git：盘上是 clone 时一律经 persistent_clone_box_task 在沙箱里跑（失败返回 None），非 clone 走宿主机 tk.git。"""
+    return tk.clone_git(tk.persistent_clone_box_task(t), *a, result=True) if clone else tk.git(wt, *a)
+
+
+def _chat_status_paths(raw):
+    """git status --porcelain -z 的输出 → 全部改动/未跟踪路径，改名、复制的下一条原路径也收进来。"""
+    out, rows, i = [], raw.split("\0"), 0
+    while i < len(rows):
+        row = rows[i]; i += 1
+        if len(row) < 4: continue
+        out.append(row[3:])
+        if row[0] in "RC" or row[1] in "RC":
+            if i < len(rows) and rows[i]: out.append(rows[i])
+            i += 1
+    return out
+
+
 def make_worktree(t):
-    """按 start_ref 定的起点切出任务分支；起点找不到就报错。"""
+    """按 start_ref 定的起点切出任务分支；起点找不到就报错。持久对话工作区在锁内按安全桶复用，只在首次开工安全刷新 HEAD。"""
     wt, repo = t["worktree"], t["repo"]
-    if os.path.isdir(wt): return t.get("base", "")
-    os.makedirs(os.path.dirname(wt), exist_ok=True)
-    base, err = tk.start_ref(repo, t.get("base_branch") or "", t.get("target") or "")
-    if err and t.get("moved"): base = t.get("base") or "HEAD"   # 换人接手从任务分支接着做，起点分支后来删了也不碍事
-    elif err: raise RuntimeError(T('建工作树失败：') + err)
-    if t.get("schedule") or (t.get("scope") and not tk.default_scope(t)) or tk.agent_of(t).boxed:   # 带范围的（定时运行、带权限的成员、别家 Agent）用独立 clone：沙箱里主仓库的 .git 是只读的；默认范围不算
-        if t.get("moved"): base = t.get("base") or base   # 换人接手：从任务分支接着做，不从主干重来
-        sha = tk.git(repo, "rev-parse", "--verify", "--quiet", ("refs/heads/" + t["branch"] if t.get("moved") else base) + "^{commit}").stdout.strip()
-        r = subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", repo, wt], capture_output=True, text=True)
-        if r.returncode == 0: r = tk.git(wt, "checkout", "-q", "-b", t["branch"], sha)
-        if r.returncode != 0:
-            tk.fsio.rmdir_tree_under(wt, tk.TASK_ROOT, "half-built task clone")   # 建了一半的目录可能已经是仓库根：只删 TASK_ROOT 的下一级
-            raise RuntimeError(worktree_failed(r.stderr))
-        # 远端分支和地址照主仓库的样子摆好（这时里面还没跑过任何任务）
-        tk.git(wt, "fetch", "-q", "--no-tags", repo, "+refs/remotes/origin/*:refs/remotes/origin/*")
-        url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()
-        if url: tk.git(wt, "remote", "set-url", "origin", url)
-        tk.update(t["id"], _touch=False, clone=True, base_sha=sha)
+    persistent = tk.is_persistent_chat_worktree(t)
+    lock = tk._Lock(tk.persistent_chat_lock_path(wt)) if persistent else contextlib.nullcontext()
+    with lock:
+        if not persistent and os.path.isdir(wt): return t.get("base", "")
+        os.makedirs(os.path.dirname(wt), exist_ok=True)
+        base, err = tk.start_ref(repo, t.get("base_branch") or "", t.get("target") or "")
+        if err and t.get("moved"): base = t.get("base") or "HEAD"   # 换人接手从任务分支接着做，起点分支后来删了也不碍事
+        elif err: raise RuntimeError(T('建工作树失败：') + err)
+        target_sha, stash = "", ""
+        if persistent:
+            target_sha = tk.git(repo, "rev-parse", "--verify", "--quiet", base + "^{commit}").stdout.strip()
+            if os.path.isdir(wt):
+                disk_clone = os.path.isdir(os.path.join(wt, ".git"))
+                need_clone = bool(t.get("schedule") or (t.get("scope") and not tk.default_scope(t)) or tk.agent_of(t).boxed)
+                t_box = tk.persistent_clone_box_task(t) if disk_clone else t
+                if disk_clone != need_clone:
+                    st = _chat_git(disk_clone, t, wt, "status", "--porcelain", "-z")
+                    paths = _chat_status_paths(st.stdout) if st is not None and st.returncode == 0 else None
+                    clean = paths is not None and all(p == "_tmp" or p.startswith("_tmp/") for p in paths)
+                    if clean:
+                        wip_dir = os.path.join(wt, "_tmp")
+                        if os.path.isdir(wip_dir):
+                            stash = wt + f".tmp-stash-{os.getpid()}"
+                            os.replace(wip_dir, stash)
+                        if disk_clone:
+                            removed = fsio.rmdir_tree_under(wt, tk.TASK_ROOT, "task clone")
+                        else:
+                            rr = tk.git(repo, "worktree", "remove", "--force", wt)
+                            removed = rr.returncode == 0
+                            if not removed:
+                                removed = fsio.rmdir_tree_under(wt, tk.TASK_ROOT, "task clone")
+                                tk.git(repo, "worktree", "prune")
+                        if not removed:
+                            if stash and os.path.isdir(stash): os.replace(stash, wip_dir)
+                            raise RuntimeError(T('建工作树失败：') + T('旧的工作区删不掉'))
+                        _unlink_quiet(tk.persistent_chat_agy_manifest(wt))
+                    else:
+                        new_wt = os.path.join(tk.TASK_ROOT, str(t["id"]))
+                        t = tk.update(t["id"], _touch=False, worktree=new_wt)
+                        tk.decide(T('常驻对话工作区形态不对且不干净，降级为独立工作区'), task=tk.ref(t), worktree=wt,
+                                  why=T('形态不匹配，或有没提交的改动、沙箱不可用'))
+                        persistent, wt = False, new_wt
+                        if os.path.isdir(wt): return t.get("base", "")
+                else:
+                    final_sha = t.get("base_sha") or ""
+                    if not t.get("session_started"):
+                        box_bad = False
+                        if disk_clone:
+                            fr = tk.clone_git(t_box, "fetch", "--quiet", "--no-tags", repo, "+refs/remotes/origin/*:refs/remotes/origin/*", result=True)
+                            if fr is None: box_bad = True
+                        cur_r = _chat_git(disk_clone, t, wt, "rev-parse", "--verify", "HEAD")
+                        st_r = _chat_git(disk_clone, t, wt, "status", "--porcelain", "--untracked-files=no")
+                        cur_sha = cur_r.stdout.strip() if cur_r is not None and cur_r.returncode == 0 else ""
+                        if box_bad or cur_r is None or st_r is None or cur_r.returncode != 0 or st_r.returncode != 0:
+                            final_sha = cur_sha or final_sha
+                            tk.decide(T('常驻对话工作区没刷新 HEAD：沙箱不可用或读不到状态'), task=tk.ref(t), worktree=wt)
+                        elif st_r.stdout.strip():
+                            final_sha = cur_sha or final_sha
+                            tk.decide(T('常驻对话工作区没刷新 HEAD：有没提交的改动'), task=tk.ref(t), worktree=wt)
+                        else:
+                            final_sha = cur_sha or final_sha
+                            if target_sha and cur_sha and cur_sha != target_sha:
+                                mine = _chat_manifest_read(tk.persistent_chat_agy_manifest(wt))
+                                bad = False
+                                for rel in (".agents/hooks.json", ".agents/rules/yonty-bot.md"):
+                                    val = mine.get(rel) if isinstance(mine, dict) else None
+                                    if not isinstance(val, str) or val.startswith("symlink:"): continue
+                                    p = os.path.join(wt, rel)
+                                    if not os.path.isfile(p) or os.path.islink(p): continue
+                                    if _chat_file_sha(p) != val: continue
+                                    tr = _chat_git(disk_clone, t, wt, "ls-files", "--error-unmatch", rel)
+                                    if tr is None: bad = True; break
+                                    if tr.returncode != 0: os.unlink(p)
+                                if not bad:
+                                    co = _chat_git(disk_clone, t, wt, "checkout", "-q", "--detach", target_sha)
+                                    if co is None:
+                                        bad = True
+                                    elif co.returncode == 0:
+                                        final_sha = target_sha
+                                        _unlink_quiet(tk.persistent_chat_agy_manifest(wt))
+                                    else:
+                                        tk.decide(T('常驻对话工作区没刷新 HEAD：checkout 没成'), task=tk.ref(t), worktree=wt)
+                                if bad:
+                                    tk.decide(T('常驻对话工作区没刷新 HEAD：沙箱不可用'), task=tk.ref(t), worktree=wt)
+                    tk.update(t["id"], _touch=False, clone=disk_clone, base_sha=final_sha)
+                    return base
+        need_clone = bool(t.get("schedule") or (t.get("scope") and not tk.default_scope(t)) or tk.agent_of(t).boxed)   # 带范围的（定时运行、带权限的成员、别家 Agent）用独立 clone：沙箱里主仓库的 .git 是只读的；默认范围不算
+        if need_clone:
+            if t.get("moved"): base = t.get("base") or base   # 换人接手：从任务分支接着做，不从主干重来
+            sha = tk.git(repo, "rev-parse", "--verify", "--quiet", ("refs/heads/" + t["branch"] if t.get("moved") else base) + "^{commit}").stdout.strip()
+            clone_sha = target_sha if persistent else sha
+            r = subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", repo, wt], capture_output=True, text=True)
+            if r.returncode == 0:
+                r = tk.git(wt, "checkout", "-q", "--detach", clone_sha) if persistent else tk.git(wt, "checkout", "-q", "-b", t["branch"], sha)
+            if r.returncode != 0:
+                fsio.rmdir_tree_under(wt, tk.TASK_ROOT, "half-built task clone")   # 建了一半的目录可能已经是仓库根：只删 TASK_ROOT 的下一级
+                raise RuntimeError(worktree_failed(r.stderr))
+            # 远端分支和地址照主仓库的样子摆好（这时里面还没跑过任何任务）
+            tk.git(wt, "fetch", "-q", "--no-tags", repo, "+refs/remotes/origin/*:refs/remotes/origin/*")
+            url = tk.git(repo, "remote", "get-url", "origin").stdout.strip()
+            if url: tk.git(wt, "remote", "set-url", "origin", url)
+            if persistent and stash and os.path.isdir(stash): os.replace(stash, os.path.join(wt, "_tmp"))
+            tk.update(t["id"], _touch=False, clone=True, base_sha=clone_sha)
+            return base
+        if persistent: tk.git(repo, "worktree", "prune")   # 清掉指向已删除目录的失效登记，免得 add 报 missing but already registered worktree
+        r = tk.git(repo, "worktree", "add", "--quiet", *(["--detach"] if persistent else ["-b", t["branch"]]), wt, base)
+        if r.returncode != 0: raise RuntimeError(worktree_failed(r.stderr))
+        if persistent:
+            if not os.path.isdir(wt): raise RuntimeError(worktree_failed(r.stderr))
+            if stash and os.path.isdir(stash): os.replace(stash, os.path.join(wt, "_tmp"))
+            tk.update(t["id"], _touch=False, clone=False, base_sha=target_sha)
         return base
-    r = tk.git(repo, "worktree", "add", "--quiet", "-b", t["branch"], wt, base)
-    if r.returncode != 0: raise RuntimeError(worktree_failed(r.stderr))
-    return base
 
 
 _LFS_MISSING = re.compile(r"git-lfs:\s*(?:command not found|not found|No such file)|command not found:\s*git-lfs|cannot run git-lfs|'lfs' is not a git command")

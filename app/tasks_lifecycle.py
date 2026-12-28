@@ -211,6 +211,11 @@ def create(**fields):
             fields.update(project=proj, num=num, created=time.time(), posted=0, turn=0)
             if fields.get("kind") != tk.NEED_KIND:   # 需求根只存需求：不开会话、不建分支和工作树（MR1 句 17）
                 fields.update(session_id=str(uuid.uuid4()), branch=f"bot/{proj}-{num}-{tk.tz.strftime('%m%d', tk.CFG)}", worktree=os.path.join(tk.TASK_ROOT, str(n)))
+                if tk.is_chat_task(fields) and fields.get("member") and fields.get("repo"):
+                    m = tk.members.get(tk._me(), fields["member"])
+                    if isinstance(m, dict) and m.get("status") == "active" and not m.get("temp"):
+                        bucket = tk.chat_bucket_of(fields)
+                        if bucket: fields["worktree"] = tk.persistent_chat_worktree_path(fields["repo"], m["name"], bucket)
             if fields.get("member") and not fields.get("scope"):   # 带权限的成员：哪个入口进来都按成员的范围文件跑（4.0）
                 mm = tk.members; m = mm.get(tk._me(), fields["member"])
                 if mm.scoped(m): fields.update(scope=mm.scope_file(tk._me(), m), scope_kind="member")

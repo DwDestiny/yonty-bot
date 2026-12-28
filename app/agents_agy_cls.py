@@ -261,7 +261,9 @@ def agy_probe_models(self):
 
 def agy_hook_log(self, tk, t): return os.path.join(tk.tdir(t["id"]), "agy-hooks.log")
 
-def agy__manifest(self, tk, t): return os.path.join(tk.tdir(t["id"]), "agy-agents.json")
+def agy__manifest(self, tk, t):
+    if tk.is_persistent_chat_worktree(t): return tk.persistent_chat_agy_manifest(t["worktree"])
+    return os.path.join(tk.tdir(t["id"]), "agy-agents.json")
 
 def agy__files(self, tk, wt, allow=True):
     """工作树里 agy 会认的配置目录下的全部文件 {相对路径: sha256 或 symlink:目标}；有不合规软链接返回 None。

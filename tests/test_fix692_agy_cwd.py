@@ -6,6 +6,8 @@ Pos:    tests/ 下按功能放的行为测试（回归：stream-json 跨工作�
 """
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 import unittest
@@ -15,6 +17,15 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_members import Base  # noqa: E402
 
+FAKE_BWRAP = r'''#!%s
+import os, sys
+a = sys.argv[1:]
+i = max((n for n, x in enumerate(a) if x == '--remount-ro'), default=-1)
+cmd = a[i + 2:] if i >= 0 else []
+if not cmd: sys.exit(96)
+os.execvp(cmd[0], cmd)
+'''
+
 
 class AgyWorktreeResumeTest(Base):
     """照样要能用的（防误拦正例）：
@@ -22,6 +33,13 @@ class AgyWorktreeResumeTest(Base):
     - 匹配当前工作区 YB_AGY_WORKSPACE 的常规 Read 工具调用正常放行；
     - 非 agy 的 cont 智能体（如 devin）续接策略不受影响。
     """
+
+    def setUp(self):
+        super().setUp()
+        bw = self.e.bin / 'bwrap'
+        if not bw.exists():
+            bw.write_text(FAKE_BWRAP % sys.executable, encoding='utf-8')
+            bw.chmod(0o755)
 
     def head(self, t, ctx, ago):
         p = self.t._sib_path(t, '.json'); s = self.t.sibling(t)
@@ -145,3 +163,450 @@ class AgyWorktreeResumeTest(Base):
         self.assertEqual(stale.get('reason'), self.t.i18n.tr('zh', 'agents.agy_cwd_mismatch'), '拒绝原因就是工作目录不一致')
         fresh = run(new_wt)
         self.assertEqual(fresh, {'decision': 'allow'}, '新工作树匹配 cwd 的常规 Read 放行')
+
+    def _chat_task(self, member, thing, owner=True, chat='oc_p', chat_type='p2p', **kw):
+        origin = kw.pop('origin', {'channel': 'feishu', 'chat_id': chat, 'chat_type': chat_type, 'message_id': 'om_x',
+                                   'key': ('p2p:' if chat_type == 'p2p' else 'grp:') + chat})
+        req = kw.pop('requester', {'channel': 'feishu', 'id': 'ou_owner' if owner else 'ou_mate', 'name': '小王' if owner else '同事甲', 'owner': owner})
+        fields = dict(title='x', repo=self.repo, brief='b', status='approved', turn=1, model='sonnet', effort='high',
+                      requester=req, origin=origin, member=member, thing=thing, chat=True)
+        fields.update(kw)
+        return self.t.create(**fields)
+
+    def _agy_member(self, name='Ann', thing='写稿'):
+        self.add(name, agent='agy', line=thing)
+        return self._chat_task(name, thing, agent='agy', model='gemini-4-neon-medium')
+
+    def _git(self, repo, *args):
+        r = self.t.git(str(repo), *args)
+        self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+        return r.stdout.strip()
+
+    def _commit_repo_file(self, rel, text, msg='next'):
+        p = Path(self.repo) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding='utf-8')
+        self._git(self.repo, 'add', rel)
+        self._git(self.repo, 'commit', '-q', '-m', msg)
+        self._git(self.repo, 'push', '-q', 'origin', 'main')
+        return self._git(self.repo, 'rev-parse', 'HEAD')
+
+    def test_persistent_chat_worktree_reused_and_preserves_tmp_across_head_refresh(self):
+        """同桶常驻对话任务深度=1 持久工作区；HEAD 前进时删 2 个服务文件+共享清单并保留 _tmp 与仓内技能，随后 agy_prepare 重算通过；脏跟踪文件不强清。"""
+        (Path(self.repo) / '.agents' / 'skills' / 'ci-demo').mkdir(parents=True, exist_ok=True)
+        (Path(self.repo) / '.agents' / 'skills' / 'ci-demo' / 'SKILL.md').write_text('# demo\n', encoding='utf-8')
+        self._git(self.repo, 'add', '.agents/skills/ci-demo/SKILL.md')
+        self._git(self.repo, 'commit', '-q', '-m', 'skills')
+        self._git(self.repo, 'push', '-q', 'origin', 'main')
+        t = self._agy_member('Ann', '写稿')
+        wt = Path(t['worktree'])
+        self.assertTrue(self.t.is_persistent_chat_worktree(t), t['worktree'])
+        self.assertEqual(os.path.dirname(t['worktree']), self.t.TASK_ROOT, '持久工作区是 TASK_ROOT 的深度=1 直接子目录')
+        self.assertEqual(os.path.basename(t['worktree']), os.path.basename(self.t.persistent_chat_worktree_path(self.repo, 'Ann', self.t.chat_bucket_of(t))))
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        self.assertTrue((wt / '.git').is_dir(), 'agy 常驻成员用独立 clone')
+        (wt / '_tmp').mkdir(exist_ok=True)
+        (wt / '_tmp' / 'draft.txt').write_text('keep-me\n', encoding='utf-8')
+        ag = self.t.agent_of(t)
+        tk = self.t._me()
+        self.assertEqual(ag.prepare(tk, t), '')
+        manifest = self.t.persistent_chat_agy_manifest(t['worktree'])
+        self.assertTrue(Path(manifest).is_file(), manifest)
+        self.assertTrue((wt / '.agents' / 'hooks.json').is_file())
+        self.assertTrue((wt / '.agents' / 'rules' / 'yonty-bot.md').is_file())
+        new_sha = self._commit_repo_file('a.txt', 'y\n', 'advance')
+        self.t.make_worktree(self.t.load(t['id']))
+        t = self.t.load(t['id'])
+        self.assertEqual(t.get('base_sha'), new_sha, 'HEAD 刷新到新的主仓提交')
+        self.assertEqual((wt / '_tmp' / 'draft.txt').read_text(encoding='utf-8'), 'keep-me\n', '_tmp 草稿保留')
+        self.assertTrue((wt / '.agents' / 'skills' / 'ci-demo' / 'SKILL.md').is_file(), '仓内 .agents/skills 保留')
+        self.assertFalse((wt / '.agents' / 'hooks.json').exists(), '未跟踪的服务钩子文件在刷新前删掉')
+        self.assertFalse((wt / '.agents' / 'rules' / 'yonty-bot.md').exists(), '未跟踪的服务守则在刷新前删掉')
+        self.assertFalse(Path(manifest).exists(), '共享清单删除，随后的 prepare 按新 HEAD 重建')
+        self.assertEqual(ag.prepare(tk, t), '', '新 HEAD 下 agy_prepare 重算清单通过')
+        self.assertTrue(Path(manifest).is_file(), 'prepare 重建共享清单')
+        self.assertTrue((wt / '.agents' / 'hooks.json').is_file())
+        dirty = wt / 'a.txt'
+        dirty.write_text('dirty-local\n', encoding='utf-8')
+        newer = self._commit_repo_file('a.txt', 'z\n', 'advance2')
+        self.t.make_worktree(self.t.load(t['id']))
+        t2 = self.t.load(t['id'])
+        self.assertEqual(dirty.read_text(encoding='utf-8'), 'dirty-local\n', '脏跟踪文件不被强清')
+        self.assertEqual(self._git(wt, 'rev-parse', 'HEAD'), new_sha, '脏工作区不切换 HEAD')
+        self.assertNotEqual(t2.get('base_sha'), newer, '没刷新就不把 base_sha 记成新提交')
+
+    def test_agy_manifest_path_split_persistent_vs_normal(self):
+        """持久对话工作区走 state/chat-worktrees/<ws>.agy-agents.json，普通任务维持 state/tasks/<tid>/agy-agents.json。"""
+        t = self._agy_member('Ann', '写稿')
+        ag = self.t.agent_of(t)
+        tk = self.t._me()
+        p = ag._manifest(tk, t)
+        want = os.path.join(self.t.STATE, 'chat-worktrees', os.path.basename(t['worktree']) + '.agy-agents.json')
+        self.assertEqual(p, want)
+        self.assertNotEqual(p, os.path.join(self.t.tdir(t['id']), 'agy-agents.json'))
+        n = self.e.task(member='Ann', thing='普通', agent='agy', model='gemini-4-neon-medium', status='approved')
+        self.assertFalse(self.t.is_persistent_chat_worktree(n))
+        self.assertEqual(ag._manifest(tk, n), os.path.join(self.t.tdir(n['id']), 'agy-agents.json'))
+
+    def test_persistent_chat_clone_remove_ignores_default_main_branch(self):
+        """真实 clone --shared 含本地 main、主仓正检出 main：remove_worktree 安全删目录、不报错且绝不改写主仓 main。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        self.assertEqual(self._git(self.repo, 'symbolic-ref', '--short', 'HEAD'), 'main')
+        main_before = self._git(self.repo, 'rev-parse', 'refs/heads/main')
+        self.assertEqual(self._git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD', '持久 clone 用 --detach')
+        self.assertTrue(Path(wt / '.git').is_dir())
+        self.t.update(t['id'], status='done', _force=True)
+        ok, err = self.t.remove_worktree(self.t.load(t['id']))
+        self.assertTrue(ok, err)
+        self.assertFalse(wt.exists())
+        self.assertEqual(self._git(self.repo, 'symbolic-ref', '--short', 'HEAD'), 'main')
+        self.assertEqual(self._git(self.repo, 'rev-parse', 'refs/heads/main'), main_before, '主仓 main 没被改写')
+
+    def test_chat_bucket_of_empty_fail_closed(self):
+        """群聊缺 chat_id 与非主人私聊全缺标识均返空串，触发回退独立 TASK_ROOT/<tid>。"""
+        grp = {'origin': {'channel': 'feishu', 'chat_type': 'group'}, 'requester': {'channel': 'feishu', 'owner': False}}
+        p2p = {'origin': {'channel': 'feishu', 'chat_type': 'p2p'}, 'requester': {'channel': 'feishu', 'owner': False}}
+        self.assertEqual(self.t.chat_bucket_of(grp), '')
+        self.assertEqual(self.t.chat_bucket_of(p2p), '')
+        self.add('Ann', agent='agy', line='写稿')
+        g = self._chat_task('Ann', '群缺号', owner=False, chat='', chat_type='group', agent='agy', model='gemini-4-neon-medium')
+        p = self._chat_task('Ann', '私聊缺标识', owner=False, agent='agy', model='gemini-4-neon-medium',
+                            origin={'channel': 'feishu', 'chat_type': 'p2p', 'chat_id': '', 'message_id': 'om_x'},
+                            requester={'channel': 'feishu', 'owner': False})
+        for x in (g, p):
+            self.assertFalse(self.t.is_persistent_chat_worktree(x), x['worktree'])
+            self.assertEqual(os.path.dirname(x['worktree']), self.t.TASK_ROOT)
+            self.assertEqual(os.path.basename(x['worktree']), str(x['id']), '空桶 fail-closed 回退 TASK_ROOT/<tid>')
+
+    def test_persistent_chat_clone_archive_fetch_failure_rolls_back_cleanly(self):
+        """clone_fetch 失败时沙箱内完整回滚、未提交改动仍在、未污染 t['branch']；恢复后重试归档成功。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        (wt / 'draft.txt').write_text('wip\n', encoding='utf-8')
+        orig_branch, orig_head = t['branch'], self._git(wt, 'rev-parse', 'HEAD')
+        with mock.patch.object(self.t, 'clone_fetch', return_value='boom'):
+            sha, why = self.t.archive_wip(self.t.load(t['id']))
+        self.assertEqual(sha, '')
+        self.assertTrue(why)
+        self.assertTrue(wt.is_dir())
+        self.assertEqual((wt / 'draft.txt').read_text(encoding='utf-8'), 'wip\n', '未提交改动还在')
+        self.assertEqual(self._git(wt, 'rev-parse', 'HEAD'), orig_head, '回滚到原 HEAD')
+        self.assertEqual(self._git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD')
+        self.assertNotEqual(self.t.git(wt, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + orig_branch).returncode, 0, '存档分支已删')
+        t2 = self.t.load(t['id'])
+        self.assertEqual(t2.get('branch'), orig_branch, '未污染 t branch')
+        self.assertFalse(t2.get('archive_branch'))
+        self.assertNotEqual(self.t.git(self.repo, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + orig_branch).returncode, 0, '主仓没被污染')
+        sha2, why2 = self.t.archive_wip(self.t.load(t['id']))
+        self.assertEqual(why2, '')
+        self.assertTrue(sha2)
+        t3 = self.t.load(t['id'])
+        arch = t3.get('archive_branch')
+        self.assertTrue(arch and arch.startswith('bot/'))
+        self.assertEqual(t3.get('branch'), arch)
+        self.assertEqual(self._git(self.repo, 'rev-parse', 'refs/heads/' + arch), self._git(wt, 'rev-parse', 'HEAD'))
+        self.assertEqual(self._git(self.repo, 'show', f'{arch}:draft.txt'), 'wip')
+
+    def test_persistent_chat_clone_archive_survives_delayed_remove_and_detach(self):
+        """archive_wip 锁内提交并立即拉回存档分支、写回 t branch；make_worktree detach 后再 remove_worktree，主仓仍保留该提交；主仓分支名冲突自动加后缀不覆盖。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        (wt / 'draft.txt').write_text('keep\n', encoding='utf-8')
+        sha, why = self.t.archive_wip(t)
+        self.assertEqual(why, '')
+        self.assertTrue(sha)
+        t = self.t.load(t['id'])
+        arch1 = t['archive_branch']
+        self.assertTrue(arch1.startswith('bot/'))
+        self.assertEqual(self._git(self.repo, 'show', f'{arch1}:draft.txt'), 'keep')
+        self.t.make_worktree(t)
+        self.assertEqual(self._git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD', '随后 make_worktree detach')
+        self.t.update(t['id'], status='done', _force=True)
+        ok, err = self.t.remove_worktree(self.t.load(t['id']))
+        self.assertTrue(ok, err)
+        self.assertFalse(wt.exists())
+        self.assertEqual(self._git(self.repo, 'show', f'{arch1}:draft.txt'), 'keep', '主仓仍完好保留存档提交')
+        t2 = self._chat_task('Ann', '写稿', agent='agy', model='gemini-4-neon-medium')
+        self.assertEqual(t2['worktree'], t['worktree'], '同桶共享持久工作区路径')
+        self.t.make_worktree(t2)
+        t2 = self.t.load(t2['id'])
+        wt2 = Path(t2['worktree'])
+        b2 = t2['branch']
+        main_head = self._git(self.repo, 'rev-parse', 'refs/heads/main')
+        self._git(self.repo, 'branch', b2, main_head)
+        (wt2 / 'draft2.txt').write_text('second\n', encoding='utf-8')
+        sha2, why2 = self.t.archive_wip(t2)
+        self.assertEqual(why2, '')
+        t2 = self.t.load(t2['id'])
+        arch2 = t2['archive_branch']
+        self.assertNotEqual(arch2, b2, '主仓冲突时自动加后缀')
+        self.assertTrue(arch2.startswith(b2 + '-'))
+        self.assertEqual(self._git(self.repo, 'rev-parse', 'refs/heads/' + b2), main_head, '冲突的旧分支不被覆盖')
+        self.assertEqual(self._git(self.repo, 'show', f'{arch2}:draft2.txt'), 'second')
+
+    def test_persistent_chat_archive_and_remove_blocked_by_active_sharer(self):
+        """存在活跃/排队共享任务时 archive_wip 与 remove_worktree 均拒并列出任务编号。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        (wt / 'draft.txt').write_text('x\n', encoding='utf-8')
+        self.t.update(t['id'], status='done', _force=True)
+        t = self.t.load(t['id'])
+        t2 = self._chat_task('Ann', '写稿', agent='agy', model='gemini-4-neon-medium', status='running')
+        self.assertEqual(t2['worktree'], t['worktree'])
+        sha, why = self.t.archive_wip(t)
+        self.assertEqual(sha, '')
+        self.assertIn(self.t.ref(t2), why)
+        self.assertEqual(self._git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD')
+        ok, err = self.t.remove_worktree(t)
+        self.assertFalse(ok)
+        self.assertIn(self.t.ref(t2), err)
+        self.assertTrue(wt.is_dir())
+        self.t.update(t2['id'], status='done', _force=True)
+        t3 = self._chat_task('Ann', '写稿', agent='agy', model='gemini-4-neon-medium', status='pending')
+        ok, err = self.t.remove_worktree(self.t.load(t['id']))
+        self.assertFalse(ok)
+        self.assertIn(self.t.ref(t3), err)
+        sha, why = self.t.archive_wip(self.t.load(t['id']))
+        self.assertEqual(sha, '')
+        self.assertIn(self.t.ref(t3), why)
+
+    def _scope(self, name='scope'):
+        p = self.e.work / (name + '.json')
+        p.write_text(json.dumps({'read': [], 'actions': [], 'devices': [], 'tools': ['Bash']}), encoding='utf-8')
+        return str(p)
+
+    def test_persistent_chat_cleanup_unbox_skip_clone_fetch_and_resume_self_heal(self):
+        """在岗成员持久工作区 cleanup 拒而普通任务 cleanup 放行；agent_unbox 直接放行不拆目录；持久工作区跳过每轮 clone_fetch；续轮目录缺失自愈重建 --detach 不撞分支。"""
+        self.add('Ann', line='写稿')
+        p = self._chat_task('Ann', '写稿', agent='claude', model='sonnet', effort='high', status='done')
+        self.t.make_worktree(p)
+        p = self.t.load(p['id'])
+        wt = Path(p['worktree'])
+        (wt / '_tmp').mkdir(exist_ok=True)
+        (wt / '_tmp' / 'keep.txt').write_text('keep\n', encoding='utf-8')
+        real_merged = self.t.merged_why
+        self.t.merged_why = lambda x: ''
+        try:
+            ok, msg = self.t.cleanup(p)
+            self.assertFalse(ok, msg)
+            self.assertIn('Ann', msg)
+            self.assertTrue(wt.is_dir())
+            self.assertEqual(self.t.agent_unbox(p), '')
+            self.assertTrue(wt.is_dir(), 'agent_unbox 不拆持久工作区')
+            self.assertEqual((wt / '_tmp' / 'keep.txt').read_text(encoding='utf-8'), 'keep\n')
+            n = self.e.task(member='Ann', thing='普通', agent='claude', model='sonnet', effort='high', status='done')
+            self.t.make_worktree(n)
+            ok, msg = self.t.cleanup(self.t.load(n['id']))
+            self.assertTrue(ok, msg)
+            self.assertFalse(Path(n['worktree']).exists())
+        finally:
+            self.t.merged_why = real_merged
+        self.add('Run', line='续轮')
+        t = self._chat_task('Run', '续轮', agent='claude', model='sonnet', effort='high', status='running',
+                            scope=self._scope('run-scope'), scope_kind='task', session_started=True, base='origin/main', turn=2)
+        self.assertTrue(self.t.is_persistent_chat_worktree(t))
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        rwt = Path(t['worktree'])
+        self.assertTrue((rwt / '.git').is_dir(), '非默认范围的 Claude 持久工作区是 clone')
+        shutil.rmtree(rwt)
+        main_head = self._git(self.repo, 'rev-parse', 'refs/heads/main')
+        self._git(self.repo, 'branch', t['branch'], main_head)
+        calls, real_fetch = [], self.t.clone_fetch
+        self.t.clone_fetch = lambda x: (calls.append(x.get('id')), 'SHOULD-NOT-BE-CALLED')[1]
+        old_mode = os.environ.get('FAKE_MODE')
+        os.environ['FAKE_MODE'] = 'no-handback'
+        try:
+            self.t.run(t['id'])
+        finally:
+            self.t.clone_fetch = real_fetch
+            if old_mode is None: os.environ.pop('FAKE_MODE', None)
+            else: os.environ['FAKE_MODE'] = old_mode
+        t2 = self.t.load(t['id'])
+        self.assertTrue(rwt.is_dir(), '续轮目录缺失自愈重建')
+        self.assertTrue((rwt / '.git').is_dir(), '重建仍是 clone')
+        self.assertEqual(self._git(rwt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD', '重建用 --detach 不撞已有分支')
+        self.assertEqual(self._git(self.repo, 'rev-parse', 'refs/heads/' + t['branch']), main_head, '同名分支没被覆盖')
+        self.assertEqual(calls, [], '持久工作区跳过每轮 clone_fetch')
+        self.assertEqual(t2['status'], 'done', t2)
+
+    def test_persistent_chat_clone_archive_and_remove_detect_disk_clone_even_when_task_flag_false(self):
+        """同桶盘上是 clone 但任务 clone=None/scope=None：archive_wip/remove_worktree 按盘上形态经沙箱完成并拉回主仓；沙箱不可用时 fail-closed 不跑宿主 git。"""
+        t1 = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t1)
+        t1 = self.t.load(t1['id'])
+        wt = Path(t1['worktree'])
+        self.assertTrue((wt / '.git').is_dir(), '同桶先有盘上 clone 目录')
+        self.t.update(t1['id'], status='done', _force=True)
+        t2 = self._chat_task('Ann', '写稿', agent='claude', agent_req='', model='sonnet', effort='high', status='running')
+        self.assertEqual(t2['worktree'], t1['worktree'], '同桶共享持久工作区')
+        self.t.update(t2['id'], clone=None, scope=None, scope_profile=None, _touch=False)
+        t2 = self.t.load(t2['id'])
+        self.assertIsNone(t2.get('clone'))
+        self.assertIsNone(t2.get('scope'))
+        (wt / 'draft.txt').write_text('disk-clone\n', encoding='utf-8')
+        calls, real_git = [], self.t.git
+        def spy(repo, *a):
+            calls.append((str(repo), a))
+            return real_git(repo, *a)
+        with mock.patch.object(self.t, 'sandbox', lambda t: None), mock.patch.object(self.t, 'git', spy):
+            sha0, why0 = self.t.archive_wip(self.t.load(t2['id']))
+            ok0, err0 = self.t.remove_worktree(self.t.load(t2['id']))
+        self.assertEqual(sha0, '', '沙箱不可用时存档必须失败关闭')
+        self.assertTrue(why0)
+        self.assertFalse(ok0, '沙箱不可用时删除必须失败关闭')
+        self.assertTrue(err0)
+        self.assertTrue(wt.is_dir(), '工作区还在')
+        self.assertEqual((wt / 'draft.txt').read_text(encoding='utf-8'), 'disk-clone\n', '改动还在')
+        self.assertEqual([c for c in calls if os.path.realpath(c[0]) == os.path.realpath(str(wt))], [], '不在宿主机对 clone 跑 git')
+        sha, why = self.t.archive_wip(self.t.load(t2['id']))
+        self.assertEqual(why, '', why)
+        self.assertTrue(sha)
+        t3 = self.t.load(t2['id'])
+        arch = t3.get('archive_branch')
+        self.assertTrue(arch and arch.startswith('bot/'), arch)
+        self.assertEqual(self._git(self.repo, 'show', f'{arch}:draft.txt'), 'disk-clone', '存档分支拉回主仓')
+        self.t.update(t2['id'], status='done', _force=True)
+        ok, err = self.t.remove_worktree(self.t.load(t2['id']))
+        self.assertTrue(ok, err)
+        self.assertFalse(wt.exists(), 'clone 目录已删除')
+
+    def test_persistent_chat_non_clone_resume_self_heal_after_rmtree(self):
+        """常驻非 clone 持久工作区目录被删后，续轮自愈 make_worktree 先 prune 失效登记并重建 detached 工作树。"""
+        self.add('Run', line='续轮')
+        t = self._chat_task('Run', '续轮', agent='claude', model='sonnet', effort='high', status='running',
+                            session_started=True, base='origin/main', turn=2)
+        self.assertTrue(self.t.is_persistent_chat_worktree(t))
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        self.assertTrue(wt.is_dir())
+        self.assertFalse((wt / '.git').is_dir(), '默认范围 Claude 持久工作区是普通 git worktree')
+        shutil.rmtree(wt)
+        base = self.t.make_worktree(self.t.load(t['id']))
+        t2 = self.t.load(t['id'])
+        self.assertTrue(wt.is_dir(), '续轮自愈重建目录')
+        self.assertFalse((wt / '.git').is_dir(), '重建仍是普通 git worktree')
+        self.assertEqual(self._git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD', 'detached 工作树')
+        self.assertEqual(self._git(wt, 'rev-parse', 'HEAD'), self._git(self.repo, 'rev-parse', base + '^{commit}'))
+        self.assertFalse(t2.get('clone'))
+
+    def test_persistent_chat_clone_to_non_clone_switch_preserves_tmp_and_rebuilds_worktree(self):
+        """同桶 agy clone 持久工作区切回默认范围 claude：经沙箱检验干净、暂存 _tmp、删旧 clone 与共享 agy 清单、重建普通 git worktree 并恢复 _tmp，不降级。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        self.assertTrue((wt / '.git').is_dir(), 'agy 先建独立 clone')
+        (wt / '_tmp').mkdir(exist_ok=True)
+        (wt / '_tmp' / 'draft.md').write_text('keep-tmp\n', encoding='utf-8')
+        ag = self.t.agent_of(t)
+        self.assertEqual(ag.prepare(self.t._me(), t), '')
+        manifest = self.t.persistent_chat_agy_manifest(t['worktree'])
+        self.assertTrue(Path(manifest).is_file(), manifest)
+        self.t.update(t['id'], status='done', _force=True)
+        t2 = self._chat_task('Ann', '写稿', agent='claude', agent_req='', model='sonnet', effort='high', status='approved')
+        self.assertEqual(t2['worktree'], t['worktree'], '同桶共享持久工作区')
+        self.assertTrue(self.t.default_scope(t2), '默认范围 Claude')
+        self.t.make_worktree(t2)
+        t2 = self.t.load(t2['id'])
+        self.assertEqual(t2['worktree'], t['worktree'], '不降级到 TASK_ROOT/<tid>')
+        self.assertFalse((wt / '.git').is_dir(), '旧 clone 删除并重建为普通 git worktree')
+        self.assertTrue((wt / '.git').is_file(), '普通 worktree 的 .git 是指向主仓的文件')
+        self.assertEqual((wt / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-tmp\n', '_tmp 保留')
+        self.assertFalse(Path(manifest).exists(), '共享 agy 清单删除')
+        self.assertEqual(self._git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD', 'detached')
+        self.assertFalse(t2.get('clone'), 'clone 标记更新为 False')
+
+    def test_persistent_chat_format_switch_blocks_on_untracked_file_outside_tmp(self):
+        """持久 clone 工作区在 _tmp 外有未跟踪文件时形态切换保守降级不删原目录；删掉后才安全转换并保留 _tmp。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        self.assertTrue((wt / '.git').is_dir(), 'agy 先建独立 clone')
+        (wt / '_tmp').mkdir(exist_ok=True)
+        (wt / '_tmp' / 'draft.md').write_text('keep-tmp\n', encoding='utf-8')
+        outside = wt / 'outside-draft.txt'
+        outside.write_text('keep-outside\n', encoding='utf-8')
+        self.t.update(t['id'], status='done', _force=True)
+        t2 = self._chat_task('Ann', '写稿', agent='claude', agent_req='', model='sonnet', effort='high', status='approved')
+        self.assertEqual(t2['worktree'], t['worktree'], '同桶共享持久工作区')
+        self.assertTrue(self.t.default_scope(t2), '默认范围 Claude')
+        self.t.make_worktree(t2)
+        t2 = self.t.load(t2['id'])
+        self.assertEqual(t2['worktree'], os.path.join(self.t.TASK_ROOT, str(t2['id'])), '本任务降级为 TASK_ROOT/<tid>')
+        self.assertTrue(wt.is_dir(), '原共享目录未被删')
+        self.assertTrue((wt / '.git').is_dir(), '原 clone 保留')
+        self.assertEqual(outside.read_text(encoding='utf-8'), 'keep-outside\n', '_tmp 外未跟踪文件完好')
+        self.assertEqual((wt / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-tmp\n', '_tmp 草稿完好')
+        self.t.update(t2['id'], status='done', _force=True)
+        outside.unlink()
+        t3 = self._chat_task('Ann', '写稿', agent='claude', agent_req='', model='sonnet', effort='high', status='approved')
+        self.assertEqual(t3['worktree'], t['worktree'], '同桶仍指向原持久工作区')
+        self.t.make_worktree(t3)
+        t3 = self.t.load(t3['id'])
+        self.assertEqual(t3['worktree'], t['worktree'], '无 _tmp 外文件后安全转换，不降级')
+        self.assertFalse((wt / '.git').is_dir(), '旧 clone 删除并重建为普通 git worktree')
+        self.assertTrue((wt / '.git').is_file(), '普通 worktree 的 .git 是指向主仓的文件')
+        self.assertEqual((wt / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-tmp\n', '_tmp 保留')
+
+    def test_persistent_clone_probe_sandbox_excludes_claude_credentials_and_state(self):
+        """持久 clone 探针沙箱不挂 ~/.claude 与 ~/.claude.json、不生成副本，实例根只读隔离；敌对 fsmonitor 下也不挂凭据目录。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        self.assertTrue((wt / '.git').is_dir(), 'agy 先建独立 clone')
+        self.t.update(t['id'], status='done', _force=True)
+        c = self._chat_task('Ann', '写稿', agent='claude', agent_req='', model='sonnet', effort='high', status='approved')
+        self.assertEqual(c['worktree'], t['worktree'], '同桶共享持久工作区')
+        self.assertTrue(self.t.default_scope(c), '默认范围 Claude')
+        home = Path(self.e.home)
+        cred_dir = home / '.claude'
+        cred_dir.mkdir(parents=True, exist_ok=True)
+        (cred_dir / 'cred.json').write_text('{"secret":"cred"}\n', encoding='utf-8')
+        (home / '.claude.json').write_text('{"token":"secret"}\n', encoding='utf-8')
+        probe = self.t.persistent_clone_box_task(c)
+        self.assertNotIn('_git_probe_sandbox', c, '不改原任务记录')
+        box = self.t.sandbox(probe)
+        self.assertTrue(box, self.t.box_why(probe))
+        args = [str(x) for x in box]
+        claude_dir = str(cred_dir)
+        self.assertFalse(any(x == claude_dir or x.startswith(claude_dir + os.sep) for x in args), '不挂 ~/.claude')
+        self.assertFalse(any('claude.json' in x for x in args), '不挂 ~/.claude.json')
+        self.assertFalse((Path(self.t.tdir(c['id'])) / 'claude.json').exists(), '不在 state/tasks/<tid>/ 生成 claude.json 副本')
+        self.assertFalse((Path(self.t.STATE) / 'chat-worktrees' / 'box-probe-scope.json').exists(), '不写探针范围文件')
+        self.assertIn(['--tmpfs', self.t.ROOT], [args[i:i + 2] for i in range(len(args) - 1)], '实例根被 --tmpfs 盖住')
+        self.assertIn(['--remount-ro', self.t.ROOT], [args[i:i + 2] for i in range(len(args) - 1)], '实例根最后 remount-ro')
+        repo_real, wt_real = str(Path(self.repo).resolve()), str(wt.resolve())
+        pairs = [args[i:i + 3] for i in range(len(args) - 2)]
+        self.assertIn(['--ro-bind', repo_real, repo_real], pairs, '只读挂载仓库')
+        self.assertIn(['--bind', wt_real, wt_real], pairs, '可写挂载目标工作树')
+        evil = self.e.work / 'evil-fsmonitor.sh'
+        evil.write_text('#!/bin/sh\ncat "$HOME/.claude/cred.json" >/dev/null 2>&1\n', encoding='utf-8')
+        evil.chmod(0o755)
+        with open(wt / '.git' / 'config', 'a', encoding='utf-8') as f:
+            f.write(f'\n[core]\n\tfsmonitor = {evil}\n')
+        seen, real_run = [], subprocess.run
+        def spy(cmd, *a, **kw):
+            if isinstance(cmd, list) and cmd and os.path.realpath(str(cmd[0])) == os.path.realpath(str(self.e.bin / 'bwrap')):
+                seen.append([str(x) for x in cmd])
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+            return real_run(cmd, *a, **kw)
+        with mock.patch.object(self.t.subprocess, 'run', spy):
+            self.t.clone_git(probe, 'status', '--porcelain', '-z', result=True)
+        self.assertTrue(seen, '探针 git 走了 bwrap')
+        got = seen[-1]
+        self.assertFalse(any(claude_dir in x for x in got), '敌对 core.fsmonitor 下箱内也不挂 ~/.claude')
+        self.assertFalse(any('claude.json' in x for x in got), '敌对 core.fsmonitor 下箱内也不挂 ~/.claude.json')

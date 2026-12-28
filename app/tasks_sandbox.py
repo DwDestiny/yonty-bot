@@ -26,6 +26,8 @@ __all__ = ['agent_unbox', 'BOX_SCOPE', 'BOX_SPEC', 'is_box_spec', '_legacy_freez
 
 def agent_unbox(t):
     """沙箱里的 clone 换成主仓库的正常工作树。在 clone 上跑 git 只在沙箱里跑；本来就是普通工作树时只在原地把 wip 存好。成功返回空。"""
+    check = getattr(tk, "is_persistent_chat_worktree", None)
+    if (check(t) if callable(check) else os.path.basename(str((t or {}).get("worktree") or "")).startswith("chat-")): return ""   # 常驻成员的持久共享工作区：换家留原共享目录，不拆不搬
     wt, repo = t["worktree"], t["repo"]
     if t.get("session_started") and not t.get("clone"):
         return tk._handover_wip_commit(t, lambda *a: tk.git(wt, *a))
