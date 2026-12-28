@@ -78,6 +78,7 @@ class TaskTreeTest(TD.DirectBase):
         self.assertEqual(root['title'], '登录改成手机号')
         self.t.update(first['id'], status='running')
         self.t.update(first['id'], status='done', finished=time.time())
+        self.t.update(first['id'], _force=True, _touch=False, updated=time.time() - 7200)
         self.turns([('转了', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '背景')])])
         self.say('验证码改用阿里云的')
         nodes = self.mine()
@@ -94,6 +95,7 @@ class TaskTreeTest(TD.DirectBase):
         self.assertEqual(root['title'], '')
         self.t.update(first['id'], status='running')
         self.t.update(first['id'], status='done', finished=time.time())
+        self.t.update(first['id'], _force=True, _touch=False, updated=time.time() - 7200)
         self.turns([('转了', [(['handoff', '--to', 'Max', '--need', self.t.ref(root)], '背景')])])
         self.say('第二件事')
         nodes = self.mine()
@@ -878,7 +880,7 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.say('把登录改成手机号')
         node = self.mine()[0]; root = self._root_of(node)
         self.t.update(node['id'], status='running')
-        self.t.update(node['id'], status='done', finished=time.time())
+        self._done_long_ago(node)
         self.e.sent.clear()
         k = len(self.e.streams)
         self.turns([('我想先挂到那件活上', [(['handoff', '--to', 'Max', '--need', self.t.ref(node)], '')]),
@@ -896,6 +898,50 @@ class TaskTreeMR3Test(TD.DirectBase):
         self.assertEqual(len(new), 1, '改对后用起的这件工作节点')
         self.assertEqual(new[0]['title'], root['title'], '新节点继承需求根标题')
         self.assertFalse(new[0].get('untitled'), '有标题的根下不再登记无标题')
+
+    def test_handoff_existing_need_reuses_same_root_chat_and_appends_origin_once(self):
+        """--need 挂已有根：根下没有活节点时复用同根最近的对话轮，原话只记一次（没有消息号也不重复追加）。"""
+        self.turns([('转了', [(['handoff', '--to', 'Max', '--title', '登录改成手机号'], '背景')])])
+        self.say('把登录改成手机号')
+        first = self.mine()[0]; root = self._root_of(first)
+        self.t.update(first['id'], status='running')
+        self.t.update(first['id'], status='done', finished=time.time())
+        ev = self.e.ev('验证码改用阿里云的'); ev['message_id'] = ''
+        info = self.b.member_info(ev)
+        self.assertFalse(info.get('message_id'))
+        st, t2, msg = self.t.members.deliver(self.t._me(), 'Max', '验证码改用阿里云的', info, handoff=True, need=self.t.ref(root))
+        self.assertEqual((st, t2['id']), ('resumed', first['id']), msg)
+        self.assertEqual(len(self.mine()), 1, '同根最近的对话轮复用，不另起工作节点')
+        origin = self.t.load(root['id'])['need']['origin']
+        self.assertEqual([x['text'] for x in origin], ['把登录改成手机号', '验证码改用阿里云的'], '原话只追加一条')
+        got = [x for x in self.t.inbox_items(first['id']) if x['kind'] == '指令' and x['text'] == '验证码改用阿里云的']
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0]['src'].endswith(' o2'), got[0]['src'])
+
+    def test_recent_reuse_skips_cleaned_and_respects_root_none(self):
+        """recent 复用跳过 cleaned/held/superseded；不传 --need（root None）照旧复用同桶最近一轮，不改成新建。"""
+        me = self.t._me()
+        root = self.t.create_need_root(self.repo, '登录改成手机号', '把登录改成手机号', {'message_id': 'om_root'})
+        x0 = self.e.task(member='Max', thing=self.M.thing_of(self.M.get(self.me, 'Max')), status='running', tree={'parent': root['id']})
+        self.t.update(x0['id'], chat=True, status='done', finished=time.time())
+        n0 = len(self.t.all_tasks())
+        info = self.b.member_info(self.e.ev('Max：接着聊'))
+        st, t, msg = self.t.members.deliver(me, 'Max', '接着聊', info)
+        self.assertEqual((st, t['id']), ('resumed', x0['id']), msg)
+        self.assertEqual(len(self.t.all_tasks()), n0, 'root None 仍复用最近一轮，不新建根或任务')
+        self.assertIn('接着聊', [x['text'] for x in self.t.load(root['id'])['need']['origin']])
+        for i, flag in enumerate(('cleaned', 'held', 'superseded_by')):
+            with self.subTest(flag=flag):
+                name = f'Skip{i}'
+                self.member(name)
+                old = self.e.task(member=name, thing=self.M.thing_of(self.M.get(me, name)), status='running')
+                self.t.update(old['id'], chat=True, status='done', finished=time.time())
+                self.t.update(old['id'], _force=True, _touch=False, **{flag: True if flag == 'held' else 'yes'})
+                info = self.b.member_info(self.e.ev(f'{name}：新话'))
+                st, t, msg = self.t.members.deliver(me, name, '新话', info)
+                self.assertEqual(st, 'fired', msg)
+                self.assertNotEqual(t['id'], old['id'])
+                self.assertFalse([x for x in self.t.inbox_items(old['id']) if x['text'] == '新话'], '被跳过的任务不收这句')
 
     def test_controller_handoff_receipt_names_the_member_without_the_root(self):
         """约定 4.5 第 18 句（主幕僚裁定，MR3 作者第一轮后 2）：待归属的话经主控 handoff --need 办成以后，主人回复末尾多一行“已交给 Max”，不带“记到 短名#R oN”。"""

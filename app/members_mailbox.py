@@ -191,6 +191,8 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
                                        chat_type=ev.get("chat_type") or "", chat_id=ev.get("chat_id") or "", key=ev.get("key") or "", message_id=ev.get("message_id") or "")
     if not initiator and (not sid or synthetic) and kind != tk.INSTRUCTION_KIND:
         initiator = tk.system_initiator("service")   # 回报、服务留言这类叫醒不是真人发起；有链可继承时调用方已在 ev.initiator 里带来
+    cur_bucket = tk.chat_bucket_of({"origin": origin, "requester": req, "initiator": initiator, "schedule": None})
+    reset_at = tk.chat_reset_at(m, cur_bucket) if cur_bucket else 0
     all_ts = tk.all_tasks()
     by_id = {x.get("id"): x for x in all_ts if isinstance(x, dict)}
     in_group = ev.get("chat_type") == "group"
@@ -202,6 +204,9 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         is_explicit = task is not None and x.get("id") == task
         if not is_explicit and kind == tk.INSTRUCTION_KIND and (initiator.get("type") in tk.SYSTEM_INITIATOR_TYPES) != tk.is_system_origin(x):
             return False
+        if not is_explicit and kind == tk.INSTRUCTION_KIND and tk.is_chat_task(x):
+            if not cur_bucket or tk.chat_bucket_of(x) != cur_bucket: return False
+            if reset_at and (x.get("created") or 0) <= reset_at: return False
         return kind != tk.INSTRUCTION_KIND or tk.round_open_to(x, initiator, pool=all_ts, by_id=by_id)
 
     def _with_files(x):   # x：附件要记进去的那件任务（在跑的、接着的）；新起的按这一条消息的来源。附件按任务的来源登记，带不带由那件任务自己定，不看这条消息从哪个会话来
@@ -231,6 +236,7 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         tk.decide(tk.tr("member.decide.direct_question"), member=name, why=tk.tr("member.direct.question_why"))
         return "answered", hit, tk.member_progress_text(name, hit)
     root = None
+    root_appended = False
     force_new = bool(need and (owner or handoff or need == "new"))   # 非主人经主控转来的原话也进需求链：挂哪件根照样认 --need；need=new 是调用方定下的新根（服务兜底），群聊里既没有主人身份也不是 handoff，照样建新根、不进成员在办的那一轮
     if force_new:
         if need == "new":
@@ -241,7 +247,9 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         else:
             root, why = tk.need_root_ref(need, m.get("repo") or "", pool=need_pool)
             if not root: return "unusable", None, why
-            tk.append_need_origin(root, text, origin, idem, initiator=initiator)
+            root = tk.append_need_origin(root, text, origin, idem, initiator=initiator) or root
+            by_id[root["id"]] = root
+            root_appended = True
             live = [x for x in all_ts if x.get("member") == name and x["status"] in tk.ACTIVE and not tk.is_held(x) and (x.get("tree") or {}).get("root") == root["id"] and _accept(x)]
             if live: force_new, prefer = False, max(live, key=lambda x: x.get("updated") or x.get("created") or 0)["id"]   # 约定 2.3 第 4 条：根下有活节点就进它的收件箱并叫醒，不另起一轮
     t = None if force_new else mb._chat_target(tk, name, task or prefer, accept=_accept, pool=all_ts)
@@ -249,7 +257,10 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
     def _on_root(x):   # 约定 2.8 的 G 行：话直接交给成员，就是记到它当前所在的根。原话进根的 need.origin（只在根上存一份），回执末尾写记到了哪
         r0 = tk.root_task(x, all_ts, by_id)
         if not (owner and kind == tk.INSTRUCTION_KIND and task is None and r0 and tk.is_need_root(r0)): return None, None, ""
-        r0 = tk.append_need_origin(r0, text, origin, idem, initiator=initiator) or r0
+        if root_appended:
+            r0 = root
+        else:
+            r0 = tk.append_need_origin(r0, text, origin, idem, initiator=initiator) or r0
         k = len((r0.get("need") or {}).get("origin") or [])
         said = tk.tr("tree.recorded", ref=tk.ref(r0), n=k)
         if meta is not None and said:
@@ -274,9 +285,12 @@ def deliver(tk, name, text, ev, kind="指令", who="", task=None, idem="", wake=
         return "inbox", tk.load(t["id"]), msg + (("\n" + note) if note else "") + said0
     now = time.time()
     recent = [x for x in all_ts if x.get("member") == name and tk.is_chat_task(x) and x["status"] in ("done", "failed", "lost")
+              and not x.get("cleaned") and not tk.is_held(x) and not x.get("superseded_by")
               and now - (x.get("updated") or x.get("created") or 0) < mb.CHAT_REUSE_S and _accept(x)
               and ((x.get("id") == task) if task is not None else ((initiator.get("type") in tk.SYSTEM_INITIATOR_TYPES) == tk.is_system_origin(x)))]
-    if recent and not force_new and (kind == "指令" if wake is None else wake):   # --need new 明确要新根：不接着刚做完的对话轮（不然新根建了却是空的，话记到了旧根上）   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
+    if root is not None and need != "new":
+        recent = [x for x in recent if (x.get("tree") or {}).get("root") == root["id"]]
+    if recent and (not force_new or (root is not None and need != "new")) and (kind == "指令" if wake is None else wake):   # --need new 明确要新根：不接着刚做完的对话轮（不然新根建了却是空的，话记到了旧根上）   # 已有根下没有活节点：只复用同根最近的对话轮，不挂到别的根上   # 只有叫得醒的话才接着做完的对话任务；不叫醒的留言不挂在旧任务上（规格 12.10），走下面的留言箱
         x = max(recent, key=lambda x: x.get("updated") or x.get("created") or 0)
         keep, body, notes = _with_files(x)
         hit = mb._owner_intent_intercept(tk, x, name, who, owner, text, body, kind, idem)
@@ -350,36 +364,32 @@ def lead_member(tk, t):
 
 def heads_due(tk, now=None):
     """成员线上该趁热压缩的会话头（Claude）：空闲快到缓存过期（warm_min 前 6 分钟内）、上下文超过 cold_ctx、
-    这个头的任务做完了、这条线没有在跑的活、这段空闲还没压过。返回任务号列表。"""
+    这个头的任务做完了、这条线没有在跑的活、这段空闲还没压过。扫描工作会话头和 owner-p2p 对话头，按任务号去重。返回任务号列表。"""
     now, out = now or time.time(), []
     busy = {(x.get("member")) for x in tk.live_tasks() if x.get("member") and x["status"] in ("approved", "running", "waiting")}
+    seen = set()
     for m in mb.live(tk):
-        if (m.get("agent") or "claude") != "claude" or m.get("session") == "新开" or not m.get("line") or m["name"] in busy: continue
+        if (m.get("agent") or "claude") != "claude" or m.get("session") == "新开" or m["name"] in busy: continue
         p = mb.policy(tk, "claude", m)
         if not p.get("warm_compact") or not p.get("warm_min"): continue
-        s = tk.sibling({"repo": m["repo"], "thing": m["line"]})
-        for h in (s.get("heads") or {}).values():
+        ref = tk._member_sib_ref(m)
+        if not ref: continue
+        s = tk.sibling(ref)
+        heads = list((s.get("heads") or {}).values()) + list(((s.get("chat_heads") or {}).get("owner-p2p") or {}).values())
+        for h in heads:
             idle = now - (h.get("last_used") or now)
             if (h.get("compacted") or 0) >= (h.get("last_used") or 0) or (h.get("ctx") or 0) <= (p.get("cold_ctx") or 0): continue
             if not (max(1, p["warm_min"] - 6) * 60 <= idle < p["warm_min"] * 60): continue
             t = tk.load(h["task"]) if str(h.get("task") or "").isdigit() else None
-            if t and t.get("status") == "done" and t.get("session_id") == h.get("head") and not t.get("compacting"): out.append(t["id"])
+            if t and t.get("status") == "done" and t.get("session_id") == h.get("head") and not t.get("compacting") and t["id"] not in seen:
+                seen.add(t["id"]); out.append(t["id"])
     return out
 
 def after_compact(tk, t, ok):
-    """会话头压完：档案里这个头记成刚用过（缓存是新写的）、上下文按压缩后的估计（守则加摘要约 3 万），这段空闲不再压。"""
+    """会话头压完：经 sibling_head_compact 按 _head_loc(t) 更新（缓存是新写的）、上下文按压缩后的估计（守则加摘要约 3 万），这段空闲不再压；更新到了才记决策。"""
     if not t: return
-    p = tk._sib_path(t, ".json")
-    with tk._Lock(os.path.join(os.path.dirname(p), ".lock")):
-        s = tk.sibling(t); hs = s.get("heads") or {}
-        h = hs.get(t.get("model") or "")
-        if not h or h.get("head") != t.get("session_id"): return
-        now = time.time()
-        h.update(compacted=now, **({"ctx": min(h.get("ctx") or 0, 30000), "last_used": now} if ok else {}))
-        s["heads"] = hs
-        if s.get("head") == h["head"] and ok: s.update(ctx=h["ctx"], last_used=now)
-        tk._sib_write(p, s)
-    tk.decide(T('成员会话趁热压缩'), member=t.get("member") or "", task=tk.ref(t), ok=ok)
+    if tk.sibling_head_compact(t, ok):
+        tk.decide(T('成员会话趁热压缩'), member=t.get("member") or "", task=tk.ref(t), ok=ok)
 
 def fire_coord(tk, m, text, ref):
     """“协调”模板成员身上的触发器（老实例留下的）：5.0 起没有项目经理会话，改投项目主负责人成员（写进它的收件箱，它闲着就起一轮）。返回 None。"""
