@@ -610,3 +610,147 @@ class AgyWorktreeResumeTest(Base):
         got = seen[-1]
         self.assertFalse(any(claude_dir in x for x in got), '敌对 core.fsmonitor 下箱内也不挂 ~/.claude')
         self.assertFalse(any('claude.json' in x for x in got), '敌对 core.fsmonitor 下箱内也不挂 ~/.claude.json')
+
+    def test_hand_over_persistent_chat_clone_preserves_workspace_and_uses_clone_git(self):
+        """持久对话 clone 工作区 hand_over：不拆工作区、保留 _tmp，回退摘要走沙箱 clone_git，clone 保持 True。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        self.assertTrue((wt / '.git').is_dir(), 'agy 持久对话工作区是 clone')
+        (wt / '_tmp').mkdir(exist_ok=True)
+        (wt / '_tmp' / 'draft.md').write_text('keep-hand-over\n', encoding='utf-8')
+        real_git, host_on_wt = self.t.git, []
+        def spy_git(repo, *a):
+            if os.path.realpath(str(repo)) == os.path.realpath(str(wt)): host_on_wt.append((str(repo), a))
+            return real_git(repo, *a)
+        real_clone, clone_calls = self.t.clone_git, []
+        def spy_clone(task, *a, **kw):
+            clone_calls.append((task, a))
+            return real_clone(task, *a, **kw)
+        with mock.patch.object(self.t, 'git', spy_git), mock.patch.object(self.t, 'clone_git', spy_clone):
+            prompt = self.t.hand_over(t['id'], '模型请求超了', '', '', ask=False)
+        t2 = self.t.load(t['id'])
+        self.assertTrue(prompt)
+        self.assertEqual(host_on_wt, [], 'clone 上绝不在宿主机跑 tk.git')
+        self.assertTrue(any('log' in a for _, a in clone_calls), clone_calls)
+        self.assertTrue(any('diff' in a for _, a in clone_calls), clone_calls)
+        self.assertTrue(all(task.get('_git_probe_sandbox') for task, _ in clone_calls), '回退摘要走 persistent_clone_box_task 探针沙箱')
+        self.assertEqual(t2['worktree'], t['worktree'], '共享工作区路径不变')
+        self.assertFalse(Path(str(wt) + '.claude').exists(), '不挪到 .claude')
+        self.assertTrue((wt / '.git').is_dir(), '工作区仍是 clone')
+        self.assertEqual((wt / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-hand-over\n', '_tmp 草稿保留')
+        self.assertTrue(t2.get('clone'), '持久 clone 的 clone 标记保持 True')
+
+    def test_to_agent_persistent_chat_preserves_tmp_and_archives_dirty_before_clone_switch(self):
+        """持久对话工作区 to_agent：脏改动先存档并记 arch_b/短哈希、不 move 工作树；仅 _tmp 不存档；clone 摘要走沙箱；存档失败拒绝且不改任务。"""
+        self.t.T['agents']['zcode'] = {'cmd': ['/bin/true'], 'repos': [str(self.e.repo)], 'model': 'GLM-5.4'}
+        old_ready = self.t.agents.ZCode.ready
+        self.t.agents.ZCode.ready = lambda s: True
+        self.addCleanup(setattr, self.t.agents.ZCode, 'ready', old_ready)
+
+        def new_claude(member):
+            self.add(member, line='写稿')
+            x = self._chat_task(member, '写稿', agent='claude', model='sonnet', effort='high', status='approved')
+            self.assertTrue(self.t.is_persistent_chat_worktree(x))
+            self.t.update(x['id'], session_started=True)
+            self.t.make_worktree(self.t.load(x['id']))
+            return self.t.load(x['id'])
+
+        # 1) 非 clone 脏工作区：_tmp 外改动先归档到主仓 arch_b，takeover/handover_wip 准确，再转 clone 保留 _tmp
+        t = new_claude('Ann')
+        wt = Path(t['worktree'])
+        self.assertFalse((wt / '.git').is_dir(), '默认范围 Claude 初始是非 clone')
+        (wt / '_tmp').mkdir(exist_ok=True)
+        (wt / '_tmp' / 'draft.md').write_text('keep-tmp\n', encoding='utf-8')
+        (wt / 'outside.txt').write_text('dirty-outside\n', encoding='utf-8')
+        res = self.t.to_agent(t['id'], 'zcode')
+        self.assertEqual(res, '', res)
+        t2 = self.t.load(t['id'])
+        self.assertEqual(t2['worktree'], t['worktree'], '共享工作区路径保留')
+        self.assertFalse(Path(str(wt) + '.claude').exists(), '不调用 worktree move')
+        self.assertEqual((wt / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-tmp\n', '_tmp 草稿保留')
+        arch, wip = t2.get('archive_branch') or '', t2.get('handover_wip') or ''
+        self.assertTrue(arch.startswith('bot/'), t2)
+        self.assertEqual(t2.get('branch'), arch, 'branch 写回真实存档分支')
+        self.assertRegex(wip, r'^[0-9a-f]{7,}$')
+        self.assertEqual(self._git(self.repo, 'show', f'{arch}:outside.txt'), 'dirty-outside', '改动已拉到主仓存档分支')
+        self.assertTrue(self._git(self.repo, 'rev-parse', f'{arch}^{{commit}}').startswith(wip))
+        takeover = t2.get('takeover') or ''
+        self.assertIn(arch, takeover)
+        self.assertIn(wip, takeover)
+        self.t.make_worktree(self.t.load(t['id']))
+        t3 = self.t.load(t['id'])
+        self.assertEqual(t3['worktree'], t['worktree'])
+        self.assertTrue((wt / '.git').is_dir(), 'make_worktree 安全转为 clone')
+        self.assertTrue(t3.get('clone'))
+        self.assertEqual((wt / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-tmp\n', '转 clone 后 _tmp 完好')
+
+        # 2) 仅 _tmp：不产生多余存档分支，草稿完好，随后也能安全转 clone
+        b = new_claude('Ben')
+        wtb = Path(b['worktree'])
+        (wtb / '_tmp').mkdir(exist_ok=True)
+        (wtb / '_tmp' / 'draft.md').write_text('tmp-only\n', encoding='utf-8')
+        branches0 = set(self._git(self.repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/').splitlines())
+        resb = self.t.to_agent(b['id'], 'zcode')
+        self.assertEqual(resb, '', resb)
+        b2 = self.t.load(b['id'])
+        self.assertFalse(b2.get('archive_branch'), '仅有 _tmp 不建存档')
+        self.assertEqual(b2.get('handover_wip') or '', '')
+        self.assertEqual(b2.get('branch'), b['branch'])
+        branches1 = set(self._git(self.repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/').splitlines())
+        self.assertEqual(branches1 - branches0, set(), '没有多余存档分支')
+        self.assertEqual((wtb / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'tmp-only\n')
+        self.t.make_worktree(self.t.load(b['id']))
+        self.assertTrue((wtb / '.git').is_dir(), '仅 _tmp 也能安全转 clone')
+        self.assertEqual((wtb / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'tmp-only\n')
+
+        # 3) 持久 clone：读摘要走沙箱 clone_git，不在宿主机 wt 上跑 tk.git，clone 保持 True
+        self.add('Cid', line='写稿')
+        seed = self._chat_task('Cid', '写稿', agent='agy', model='gemini-4-neon-medium', status='done')
+        self.t.make_worktree(seed)
+        seed = self.t.load(seed['id'])
+        wtc = Path(seed['worktree'])
+        self.assertTrue((wtc / '.git').is_dir(), '先由 agy 建好持久 clone')
+        c = self._chat_task('Cid', '写稿', agent='claude', model='sonnet', effort='high', status='approved', session_started=True)
+        self.assertEqual(c['worktree'], seed['worktree'], '同桶共享持久 clone 工作区')
+        (wtc / '_tmp').mkdir(exist_ok=True)
+        (wtc / '_tmp' / 'draft.md').write_text('clone-tmp\n', encoding='utf-8')
+        real_git, host_on_wt = self.t.git, []
+        def spy_git(repo, *a):
+            if os.path.realpath(str(repo)) == os.path.realpath(str(wtc)): host_on_wt.append((str(repo), a))
+            return real_git(repo, *a)
+        real_clone, clone_calls = self.t.clone_git, []
+        def spy_clone(task, *a, **kw):
+            clone_calls.append((task, a))
+            return real_clone(task, *a, **kw)
+        with mock.patch.object(self.t, 'git', spy_git), mock.patch.object(self.t, 'clone_git', spy_clone):
+            resc = self.t.to_agent(c['id'], 'zcode')
+        c2 = self.t.load(c['id'])
+        self.assertEqual(resc, '', resc)
+        self.assertEqual(host_on_wt, [], 'clone 上绝不跑宿主机 tk.git')
+        self.assertTrue(any('log' in a for _, a in clone_calls), clone_calls)
+        self.assertTrue(any('diff' in a for _, a in clone_calls), clone_calls)
+        self.assertTrue(all(task.get('_git_probe_sandbox') for task, _ in clone_calls), '摘要走探针沙箱副本')
+        self.assertTrue(c2.get('clone'), 'clone 保持 True')
+        self.assertTrue((wtc / '.git').is_dir())
+        self.assertEqual((wtc / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'clone-tmp\n')
+
+        # 4) archive_wip 失败：失败关闭拒绝切换，任务状态与工作区都不改
+        d = new_claude('Dee')
+        wtd = Path(d['worktree'])
+        (wtd / '_tmp').mkdir(exist_ok=True)
+        (wtd / '_tmp' / 'draft.md').write_text('keep-tmp\n', encoding='utf-8')
+        (wtd / 'dirty.txt').write_text('keep-dirty\n', encoding='utf-8')
+        before = self.t.load(d['id'])
+        with mock.patch.object(self.t, 'archive_wip', return_value=('', '存档失败啦')):
+            resd = self.t.to_agent(d['id'], 'zcode')
+        self.assertTrue(resd.startswith('没提交的改动存不下来：'), resd)
+        self.assertIn('存档失败啦', resd)
+        after = self.t.load(d['id'])
+        for k in ('agent', 'status', 'branch', 'worktree'):
+            self.assertEqual(after.get(k), before.get(k), k)
+        self.assertEqual(after.get('handover_wip'), before.get('handover_wip'))
+        self.assertFalse(after.get('archive_branch'))
+        self.assertEqual((wtd / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-tmp\n')
+        self.assertEqual((wtd / 'dirty.txt').read_text(encoding='utf-8'), 'keep-dirty\n')

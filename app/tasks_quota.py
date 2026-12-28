@@ -108,9 +108,22 @@ def quota_park(tid, **kv):
     except tk.InvalidTransition: return None
 
 
+def _status_paths(raw):
+    out, rows, i = [], raw.split("\0"), 0
+    while i < len(rows):
+        row = rows[i]; i += 1
+        if len(row) < 4: continue
+        out.append(row[3:])
+        if row[0] in "RC" or row[1] in "RC":
+            if i < len(rows) and rows[i]: out.append(rows[i])
+            i += 1
+    return out
+
+
 def to_agent(tid, name="zcode"):
     """额度不够时换另一个智能体接着干（Claude → ZCode）。摘要不叫 Claude 写，用 git 记录和待办补。返回没换成的原因，空串是换好了。
-    原来的工作树挪到旁边留着（没进 Git 的产物不丢），新智能体从分支上另开一份。"""
+    原来的工作树挪到旁边留着（没进 Git 的产物不丢），新智能体从分支上另开一份。
+    常驻成员的持久对话工作区不挪不拆：先重冻范围，按盘上形态读摘要；形态要切换且 _tmp 外有改动时先存档到主仓，失败就拒绝切换。"""
     t = tk.load(tid)
     if block := tk.may_switch_agent(t, name):   # 不许换：原因码记在任务上，也跟着回执给主人（P1b MR5，只取 SWITCH_REASONS）
         return tk.switch_refused(t, "EXPLICIT_AGENT", block, name)
@@ -121,30 +134,62 @@ def to_agent(tid, name="zcode"):
         tk.stop(t)
         if tk.alive(t): return T('上一轮还没停下来，过一会儿再换')
     wt, b, note, wip = t["worktree"], t["branch"], "", ""
-    if os.path.isdir(wt + ".claude"): return T('已经换过一次')
-    if os.path.isdir(wt):
-        if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return T('工作树不在任务分支上（可能停在变基中途）')
-        tk.git(wt, "add", "-A")
-        if tk.git(wt, "diff", "--cached", "--quiet").returncode:
-            r = tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-qm", T('wip：换人前的存档'))
-            if r.returncode: return T('没提交的改动存不下来：') + (r.stderr or r.stdout).strip()[-150:]
-            wip = tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip()
-        base = t.get("base") or "HEAD"
-        note = tk.cut(tk.git(wt, "log", "--oneline", f"{base}..HEAD").stdout + tk.git(wt, "diff", "--stat", f"{base}...HEAD").stdout, 2500)
-        r = tk.git(wt, "checkout", "-q", "--detach")
-        if r.returncode == 0: r = tk.git(t["repo"], "worktree", "move", wt, wt + ".claude")
-        if r.returncode:
-            tk.git(wt, "checkout", "-q", b); return T('工作树挪不开：') + r.stderr.strip()[-150:]
+    persistent = tk.is_persistent_chat_worktree(t)
+    new_scope = scope_why = fid = ""
+    disk_clone = False
+    if persistent:
+        new_scope, scope_why, fid = tk.refreeze_scope(t, name, "quota")
+        if scope_why: return tk.switch_refused(t, "CAPABILITY_MISSING", tk.tr("tasks.handover_scope_failed", why=scope_why), name)
+        disk_clone = os.path.isdir(os.path.join(wt, ".git"))
+        probe = dict(t, agent=name, **({"scope": new_scope} if new_scope else {}))
+        need_clone = bool(probe.get("schedule") or (probe.get("scope") and not tk.default_scope(probe)) or tk.agent_of(probe).boxed)
+        if os.path.isdir(wt):
+            base = t.get("base") or "HEAD"
+            t_box = tk.persistent_clone_box_task(t) if disk_clone else t
+            if disk_clone:
+                note = tk.cut(tk.clone_git(t_box, "log", "--oneline", f"{base}..HEAD") + tk.clone_git(t_box, "diff", "--stat", f"{base}...HEAD"), 2500)
+            else:
+                note = tk.cut(tk.git(wt, "log", "--oneline", f"{base}..HEAD").stdout + tk.git(wt, "diff", "--stat", f"{base}...HEAD").stdout, 2500)
+            if disk_clone != need_clone:
+                if disk_clone:
+                    st = tk.clone_git(t_box, "status", "--porcelain", "-z", result=True)
+                    if st is None: return T('没提交的改动存不下来：') + tk.box_why(t_box)
+                    if st.returncode: return T('没提交的改动存不下来：') + (st.stderr or st.stdout).strip()[-150:]
+                else:
+                    st = tk.git(wt, "status", "--porcelain", "-z")
+                    if st.returncode: return T('没提交的改动存不下来：') + (st.stderr or st.stdout).strip()[-150:]
+                if any(not (p == "_tmp" or p.startswith("_tmp/")) for p in _status_paths(st.stdout)):
+                    wip, arch_why = tk.archive_wip(t)
+                    if arch_why: return T('没提交的改动存不下来：') + arch_why
+                    b = t.get("branch") or b
+    else:
+        if os.path.isdir(wt + ".claude"): return T('已经换过一次')
+        if os.path.isdir(wt):
+            if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return T('工作树不在任务分支上（可能停在变基中途）')
+            tk.git(wt, "add", "-A")
+            if tk.git(wt, "diff", "--cached", "--quiet").returncode:
+                r = tk.git(wt, "-c", "user.name=yonty-bot", "-c", "user.email=yonty-bot@localhost", "commit", "-qm", T('wip：换人前的存档'))
+                if r.returncode: return T('没提交的改动存不下来：') + (r.stderr or r.stdout).strip()[-150:]
+                wip = tk.git(wt, "rev-parse", "--short", "HEAD").stdout.strip()
+            base = t.get("base") or "HEAD"
+            note = tk.cut(tk.git(wt, "log", "--oneline", f"{base}..HEAD").stdout + tk.git(wt, "diff", "--stat", f"{base}...HEAD").stdout, 2500)
+            r = tk.git(wt, "checkout", "-q", "--detach")
+            if r.returncode == 0: r = tk.git(t["repo"], "worktree", "move", wt, wt + ".claude")
+            if r.returncode:
+                tk.git(wt, "checkout", "-q", b); return T('工作树挪不开：') + r.stderr.strip()[-150:]
     got = [x for x in tk.inbox_items(tid) if x.get("kind", "指令") == "指令"]
     old, conf = tk.agent_of(t).label, tk.agents.profile(tk._me(), name, probe=False).get("conf") or {}
     wip_text = (T('它没提交的改动存成任务分支 {0} 上的 wip 提交 {1}。', b, wip) if wip else "")
     takeover = (T('\n[换人接手] 这个任务先由 {0}（{1}）做，额度用完了，现在换你接着做。已有的提交都在分支上。', old, t.get('model')) + wip_text + T('先看 git log、git diff 再动手。\n') + (T('之前收到过的指令，编号 {0}，开工前逐条用 inbox 命令重新取一遍。\n', T('、').join('i%d' % x['n'] for x in got)) if got else "")
                 + T('待办清单：') + T('；').join(f"{x.get('content')}（{x.get('status')}）" for x in t.get("todos") or []) + T('\n分支上的改动：\n{0}\n', note)) if t.get("session_started") else t.get("takeover", "")
-    new_scope, scope_why, fid = tk.refreeze_scope(t, name, "quota")   # 换家不清范围（P1b MR5）：按成员重新冻结同一份，冻结不了就不挪
-    if scope_why: return tk.switch_refused(t, "CAPABILITY_MISSING", tk.tr("tasks.handover_scope_failed", why=scope_why), name)
-    tk.update(tid, agent=name, model=conf.get("model"), effort=conf.get("effort", "high"), agent_back={"model": t.get("model"), "effort": t.get("effort")},
-           moved=tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + b).returncode == 0, session_id=str(uuid.uuid4()), session_started=False, forked_from="", cost_base=-(t.get("cost") or 0),
-           takeover=takeover, handover_wip=wip, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), verify_round=0, next_prompt=None, quota_hold=None, wait_why="", auto_model=True, agent_auto=True)   # 额度不够系统挪过去的：接不了时 may_switch_agent 许换；wip 提交的短哈希记在任务上
+    if not persistent:
+        new_scope, scope_why, fid = tk.refreeze_scope(t, name, "quota")   # 换家不清范围（P1b MR5）：按成员重新冻结同一份，冻结不了就不挪
+        if scope_why: return tk.switch_refused(t, "CAPABILITY_MISSING", tk.tr("tasks.handover_scope_failed", why=scope_why), name)
+    kv = dict(agent=name, model=conf.get("model"), effort=conf.get("effort", "high"), agent_back={"model": t.get("model"), "effort": t.get("effort")},
+              moved=(False if persistent else tk.git(t["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + b).returncode == 0), session_id=str(uuid.uuid4()), session_started=False, forked_from="", cost_base=-(t.get("cost") or 0),
+              takeover=takeover, handover_wip=wip, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), verify_round=0, next_prompt=None, quota_hold=None, wait_why="", auto_model=True, agent_auto=True)   # 额度不够系统挪过去的：接不了时 may_switch_agent 许换；wip 提交的短哈希记在任务上
+    if persistent: kv["clone"] = disk_clone if os.path.isdir(wt) else bool(t.get("clone"))
+    tk.update(tid, **kv)
     tk.decide(T('换智能体接手'), task=tk.ref(t), why=T('Claude 额度不够，主人要换'))
     return ""
 
