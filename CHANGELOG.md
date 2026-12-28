@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.11.0 · 2026-12-27 · 维护：Yonty Bot contributors
+> 6.12.0 · 2026-12-28 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,22 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.12.0] - 2026-12-28
+
+这一版统一成员显式对人发话与对话轮边界，并新增 YCP v1 看板/任务列表接口、MR 落盘与对话自配置回执；升级不用等任务跑完，没有人工步骤。
+
+### 新增
+- 统一成员显式对人发话（PR `#424`、`#426`、`#427`、`#428`，`app/tasks_run.py`、`app/delivery.py`、`app/bridge_relay.py`、`app/bridge_commands.py`、`app/ops.py`、`app/tasks_box.py`、`app/tasks_cli.py`、`app/hooks/private_guard.py`、`app/hooks/scope_guard.py`、`app/wfpath.py`、`app/wfpath_writes.py`、`app/i18n.py`、`app/texts/core_tasks.json`、`app/texts/en.json`）：成员所有轮次（`chat=True` 与 `chat=False`）统一经 `tasks.py reply` 显式对人发话，模型 stdout 与 `handback` 永久留在内部审计，`/task` 与 `/task info` 同步向 `done` 对话轮开放；
+- `outbox_drain` 严守 `dl.KEY` 边界（PR `#427`，`app/delivery.py`、`app/bridge_relay.py`、`app/bridge_marks.py`、`app/tasks_box.py`）：runner 不越界消费 `reply`/`send`，bridge 确认投递成功后再写 `reply_sent`；`member_say` 先判上级仍在位再做 `reply_sent` 去重；离线无服务与非成员/已退场成员调用 `reply`/`send --to 上级` 明确拒收、不写死记录；
+- 轻量对话轮提示词与同轮退回提醒（PR `#428`，`app/tasks_run.py`、`app/texts/core_tasks.json`、`app/texts/en.json`）：新增轻量 `chat_first_prompt`（保留 `[长任务 ref]` 与 `这是后台任务` 契约头，剥离工作树路径/分支/四段式汇报外壳）；成员轮未调用 `tasks.py reply` 时自动发 1 次同轮 `reply_nudge`，仍未发话则置 `unspoken=True` 降级为 1–2 行 `brief_receipt` + `/task <编号>`；对话轮非 `_tmp/` 脏文件提示仅写内部 `events.jsonl`，不混入 `add_note()` 与私聊正文；
+- 对话轮结构化写仓护栏（PR `#426`，`app/hooks/private_guard.py`、`app/hooks/scope_guard.py`、`app/tasks_run.py`、`app/wfpath.py`、`app/wfpath_writes.py`、`app/i18n.py`）：对话轮（`FCB_CHAT=1`）结构化写工具只放行 `<工作树>/_tmp/`，改仓库文件直接硬拦（exit 2，指引改走 `tasks.py dispatch` 与 `tasks.py reply`，不附 `grant --read`）；`tasks.py reply` 入沙箱放行白名单；`tasks.py act` 纳入 `SERVICE_OPS` 安全拆箱（拒绝 `--file`/`--spec`/`--register` 与 heredoc，保留 `grant --file` 且不混入 `CTRL_OPS`/`TASK_CMDS`/`HOOK_CTRL`）。
+- YCP v1 看板与任务列表（PR `#425`，`app/proto.py`、`app/proto_board.py`、`app/proto_handlers.py`、`app/tasks_finish.py`、`app/tasks_tree_ops.py`、`docs/proto.md`、`docs/en/proto.md`、`scripts/scaffold_manifest.py`）：YCP v1 `bot.*` RPC 由 11 个扩至 13 个，新增只读 `bot.board.snapshot`（脱敏看板汇总、项目分组、四列状态与待审批关联）与 `bot.tasks.list`（按项目/状态筛选与分页）；
+- 合并请求结果自动落盘（PR `#425`，`app/tasks_finish.py`、`app/tasks_tree_ops.py`）：建合并请求结果自动写入 `task.json` 的结构化 `mr` 字段（支持从 URL 回填编号）；
+- 主控兜底路由与自配置回执（PR `#425`，`app/proto_handlers.py`）：`bot.chat.send` 指向无主负责人的空项目时平滑兜底路由至主控（`routedVia:"coordinator_fallback"`）；`bot.message.final` 支持脱敏透传对话自配置回执 `appliedOps` 与 `uiPrompt`；`proto_board.py` 登记进 `scripts/scaffold_manifest.py`。
+
+### 升级说明
+升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。
 
 ## [6.11.0] - 2026-12-27
 
