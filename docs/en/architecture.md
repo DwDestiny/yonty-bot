@@ -2,7 +2,7 @@
 
 [中文](../architecture.md) | [English](architecture.md)
 
-> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
+> 6.13.0 · 2026-12-28 · Maintained by: Yonty Bot contributors
 
 This page answers four questions: how the code is layered, how the team is organized (one job, one owner), how agents report and track progress, and how prompts, hooks and decisions are split by route. This English version summarizes the [Chinese reference](../architecture.md); commands and config keys are unchanged.
 
@@ -88,7 +88,7 @@ The audit surface and the user-facing communication surface are kept apart:
 ### Conversation layering and worktree boundaries (since 6.13.0)
 
 - **Bucketed persistent chat worktrees**: chat rounds (`chat=True`) of resident members (including the project lead) reuse the direct `TASK_ROOT` subdirectory `chat-<repo>-<member>-<bucket>` (detached `HEAD`) per security bucket (`owner-p2p`, `p2p-<h12>`, `grp-<h12>`, `sys`) and keep `_tmp/` drafts, so `agy` and other agents constrained to the same `cwd` continue across tasks. Ordinary delivery tasks (`chat=False`) and temporary members still use their own `TASK_ROOT/<tid>` and `bot/` branch. `owner-p2p` is physically isolated from group buckets, and persistent worktrees are protected by a shared lock (resident members' worktrees are refused by automatic `cleanup`; archive cleanup safely creates an archive branch and only checks the explicitly recorded `bot/` archive branch).
-- **Session heads isolated by bucket and model**: `_head_loc` stores chat heads in `chat_heads[bucket][model]` and work heads in `heads[model@bucket]`; buckets do not read or write each other, and an empty bucket fails closed as a new session. Private `/new` clears only the sender's security bucket (in a member's bound app or inside `/talk` it clears that member's `owner-p2p`; in the main bot private chat it clears every active member's `owner-p2p`; for a non-owner it clears only their own `p2p-<h12>`), and a task still running at reset time must not write its head back into the reset bucket.
+- **Session heads isolated by bucket and model**: `_head_loc` stores chat heads in `chat_heads[bucket][model]`, keeps work heads for ordinary tasks and `owner-p2p` member tasks in `heads[model]`, and stores other non-empty security-bucket member/system work heads in `heads[model@bucket]`; buckets do not read or write each other, and an empty bucket fails closed as a new session. Private `/new` clears only the sender's security bucket (in a member's bound app or inside `/talk` it clears that member's `owner-p2p`; in the main bot private chat it clears every active member's `owner-p2p`; for a non-owner it clears only their own `p2p-<h12>`), and a task still running at reset time must not write its head back into the reset bucket.
 - **Same-worktree mutex invariant**: a persistent worktree excludes only `running` tasks (one at a time per bucket) and does not block a `waiting` task. `tasks.py handoff --need <existing-root>` reuses a chat task when the root has no active node and an uncleaned same-bucket chat task exists within 30 minutes; a same-root follow-up records only one `oN`, and `--need new` still opens a new chat task.
 
 ## 4. Routing: split context by identity and scenario

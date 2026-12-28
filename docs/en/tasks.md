@@ -2,7 +2,7 @@
 
 [中文](../tasks.md) | [English](tasks.md)
 
-> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
+> 6.13.0 · 2026-12-28 · Maintained by: Yonty Bot contributors
 
 When work is big (more than ten minutes, many files), the coordinator does not do it in the chat session. The coordinator talks with the user and hands work off to the project lead via `tasks.py handoff`; it does not dispatch worker tasks itself. The project lead breaks down the work and dispatches background tasks: the task runs in its own worktree and branch, and start, progress, questions and results go back to the owning chat. This English version summarizes the [Chinese reference](../tasks.md); commands, flags and config keys are unchanged.
 
