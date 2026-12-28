@@ -394,7 +394,7 @@ def sentence_body(text):
     return (text or '').rstrip().rstrip('。.!！?？')
 
 
-def _archive_persistent_chat(t, b):
+def _archive_persistent_chat(t, b, locked=False):
     """常驻成员持久对话工作区的存档提交：锁内拒绝活跃共享任务；按盘上 .git 是不是目录判 clone，clone 的 git 全部经 persistent_clone_box_task
     在沙箱里跑（沙箱不可用即失败关闭），成功后 clone 立即把存档分支拉回主仓。"""
     wt = t["worktree"]
@@ -472,7 +472,7 @@ def _archive_persistent_chat(t, b):
             if why:
                 _pchat_rollback(disk_clone, t_box, wt, orig_sha, arch_b)
                 return "", T('存档提交拉回主仓库没成：{0}', tk.git_why(t, why))
-        tk.update(t["id"], _touch=False, branch=arch_b, archive_branch=arch_b)
+        (tk._update_now if locked else tk.update)(t["id"], _touch=False, branch=arch_b, archive_branch=arch_b)
         t["branch"] = arch_b
         t["archive_branch"] = arch_b
         return short_sha, ""
@@ -494,7 +494,7 @@ def _pchat_rollback(clone, t, wt, orig_sha, arch_b):
     _pchat_git(clone, t, wt, "branch", "-D", arch_b)
 
 
-def archive_wip(t):
+def archive_wip(t, locked=False):
     """/task clean 存档后清的第一步：工作区里所有改动（含没跟踪的文件；软链按软链自己存，不跟进去）提交成任务分支上的一个存档提交；
     被忽略的文件（.gitignore 里的，常是凭据）不存，本来也不挡删。没有要存的就不提交。
     返回 (存档提交的短哈希, 没存成的原因)，原因不空时调用方不删工作区。嵌着的 git 仓库存不进去：不存，刚才加进暂存区的撤回来。
@@ -503,7 +503,7 @@ def archive_wip(t):
     if not b: return "", T('这件还没开工，没有工作区可存档')   # 需求根这类不开会话的：记录里没有分支、没有工作区，没什么可存
     wt = t.get("worktree") or ""
     if not os.path.isdir(wt): return "", ""   # 没有东西可存：后面按普通清理回答“已经清过了”
-    if tk.is_persistent_chat_worktree(t): return _archive_persistent_chat(t, b)
+    if tk.is_persistent_chat_worktree(t): return _archive_persistent_chat(t, b, locked=locked)
     if t.get("clone"): return _archive_clone(t, b)
     if tk.git(wt, "symbolic-ref", "--short", "HEAD").stdout.strip() != b: return "", T('工作树不在任务分支上（可能停在变基中途）')
     r = tk.git(wt, "add", "-A")

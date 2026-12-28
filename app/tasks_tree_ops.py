@@ -28,6 +28,17 @@ REDO_DO = tk.i18n.tr("zh", "tree.do.redo")            # task --do 的两个新�
 
 REASSIGN_DO = tk.i18n.tr("zh", "tree.do.reassign")
 
+def _status_paths(raw):
+    out, rows, i = [], raw.split("\0"), 0
+    while i < len(rows):
+        row = rows[i]; i += 1
+        if len(row) < 4: continue
+        out.append(row[3:])
+        if row[0] in "RC" or row[1] in "RC":
+            if i < len(rows) and rows[i]: out.append(rows[i])
+            i += 1
+    return out
+
 def hand_over(tid, why, out, text, ask=True, out_kind=""):
     """换智能体：读当前智能体和试过的、选下一家、记下来、改任务，连同工作树拆建都在任务锁里一次做完。
     并发的第二次看到刚刚已经交接，按幂等返回同一份接手提示，不再拆第二次工作树。
@@ -44,8 +55,13 @@ def hand_over(tid, why, out, text, ask=True, out_kind=""):
         box = tk.sandbox(first)
         if box: note = tk.agents.summary(tk._me(), first, box, dict(tk.run_env(first), **tk.agent_of(first).env(tk._me(), first)))
     if not note:
-        base = first.get("base") or "HEAD"
-        note = T('（它没能写摘要，下面是服务按 git 记录补的）\n') + tk.cut(tk.git(first["worktree"], "log", "--oneline", f"{base}..HEAD").stdout + tk.git(first["worktree"], "diff", "--stat", f"{base}...HEAD").stdout, 2500) \
+        base, wt0 = first.get("base") or "HEAD", first.get("worktree") or ""
+        disk0 = bool(wt0) and os.path.isdir(os.path.join(wt0, ".git"))
+        if disk0:
+            t_box0 = tk.persistent_clone_box_task(first) if tk.is_persistent_chat_worktree(first) else first
+            log0 = tk.clone_git(t_box0, "log", "--oneline", f"{base}..HEAD") + tk.clone_git(t_box0, "diff", "--stat", f"{base}...HEAD")
+        else: log0 = (tk.git(wt0, "log", "--oneline", f"{base}..HEAD").stdout + tk.git(wt0, "diff", "--stat", f"{base}...HEAD").stdout) if wt0 else ""
+        note = T('（它没能写摘要，下面是服务按 git 记录补的）\n') + tk.cut(log0, 2500) \
                + T('待办清单：') + T('；').join(f"{x.get('content')}（{x.get('status')}）" for x in first.get("todos") or []) + T('\n它最后写的：\n{0}', text[-1500:])
     got = [x for x in tk.inbox_items(tid) if x.get("kind", "指令") == "指令"]
     with tk._Lock(os.path.join(tk.tdir(tid), ".lock")):
@@ -73,6 +89,25 @@ def hand_over(tid, why, out, text, ask=True, out_kind=""):
         if scope_why:
             tk.decide(tk.plabel("decision", "scope_refreeze_failed"), task=tk.ref(t), to=nxt, why=scope_why[:300])
             raise RuntimeError(tk.tr("tasks.handover_scope_failed", why=scope_why) + why)
+        persistent = tk.is_persistent_chat_worktree(t)
+        if persistent:
+            wt = t.get("worktree") or ""
+            disk_clone = bool(wt) and os.path.isdir(os.path.join(wt, ".git"))
+            probe = dict(t, agent=nxt, **({"scope": new_scope} if new_scope else {}))
+            need_clone = bool(probe.get("schedule") or (probe.get("scope") and not tk.default_scope(probe)) or tk.agent_of(probe).boxed)
+            if os.path.isdir(wt) and disk_clone != need_clone:
+                if disk_clone:
+                    t_box = tk.persistent_clone_box_task(t)
+                    st = tk.clone_git(t_box, "status", "--porcelain", "-z", result=True)
+                    err_msg = tk.box_why(t_box) if st is None else (tk.git_step_why(t_box, T('git 问工作区状态没成'), st.stderr or st.stdout) if st.returncode else "")
+                else:
+                    st = tk.git(wt, "status", "--porcelain", "-z")
+                    err_msg = tk.git_step_why(t, T('git 问工作区状态没成'), st.stderr or st.stdout) if st.returncode else ""
+                if err_msg: raise RuntimeError(T('换人没成：{0}。{1}', tk.sentence_body(err_msg), why))
+                if any(not (p == "_tmp" or p.startswith("_tmp/")) for p in _status_paths(st.stdout)):
+                    wip, arch_why = tk.archive_wip(t, locked=True)
+                    if arch_why: raise RuntimeError(T('换人没成：{0}。{1}', tk.sentence_body(arch_why), why))
+                    t["handover_wip"] = wip
         err = tk.agent_unbox(t)   # 已是这次交接的执行者：现在才拆建工作树；失败时任务还没改，下一次能原样重试
         if err: raise RuntimeError(T('换人没成：{0}。{1}', tk.sentence_body(err), why))
         cls, old = tk.agents.AGENTS.get(nxt), tk.agent_of(t).label
@@ -89,7 +124,7 @@ def hand_over(tid, why, out, text, ask=True, out_kind=""):
         else: kw = {"budget": float(tk.T["budget_default"]), "budget_why": tk.tr("budget.basis.default")}
         outcome = out_kind or ("switched" if ask else "infra")   # 机器结果由调用方按字段给，不从给人看的原因文字里认
         t = tk._update_now(tid, agent=nxt, agent_req="", agent_out=t.get("agent_out") or outcome, agent_why=why,
-                   auto_model=builtin, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), clone=False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
+                   auto_model=builtin, **({"scope": new_scope, "scope_freeze": fid} if new_scope else {}), clone=(disk_clone if os.path.isdir(wt) else bool(t.get("clone"))) if persistent else False, verify_round=0, session_id=str(uuid.uuid4()), tried_agents=tried,
                    session_started=False, forked_from="", cost_base=-(t.get("cost") or 0), takeover=takeover, handover_wip=wip,   # wip 提交的短哈希记在任务上：主人用 /task 看得到旧改动在哪
                    handover={"from": cur, "to": nxt, "at": time.time(), "why": why[:200]}, **back, **kw)
     tk._note_takeover(t, why)
