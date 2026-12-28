@@ -118,6 +118,12 @@ python3 tasks.py member --do set --name Max --feishu-app 无    # 解绑
 | Devin | 同一段会话续接（`session/load`），接着时模型、思考档、速度分开设回要的。上一个任务没收完不接半截的会话。 |
 | Pi、ZCode | 只留配置口子，这一版不续接。 |
 
+6.13.0 起，常驻成员的对话轮（`chat=True`）按安全桶（`owner-p2p`、`p2p-<h12>`、`grp-<h12>`、`sys`）分配持久对话工作区 `chat-<repo>-<member>-<bucket>`：它是 `TASK_ROOT` 的直接子目录，检出在 detached `HEAD` 上；新对话轮自动复用同一目录并保留 `_tmp/` 草稿，`agy` 等受同一 `cwd` 约束的智能体因此能跨任务续接同一段会话。普通交付任务（`chat=False`）和临时成员仍各自走独立的 `TASK_ROOT/<tid>` 和 `bot/` 分支。
+
+对话会话头与工作会话头、以及不同安全桶之间彻底隔离：对话头按 `chat_heads[bucket][model]` 存，工作会话头按 `heads[model@bucket]` 存，空桶一律 fail-closed 按新开处理。同一个持久工作区只对处于 `running` 的任务互斥（同一桶同时只跑一个），不阻断 `waiting`（等答复）的任务。
+
+私聊 `/new` 按发送者的安全桶翻篇：主人在这名成员绑定的应用里或 `/talk` 会话里发 `/new`，只清该成员的 `owner-p2p` 对话桶；主人在主控私聊里发 `/new`，清全部在岗成员的 `owner-p2p` 对话桶；非主人在私聊里发 `/new`，只清本人的 `p2p-<h12>` 桶。`owner-p2p` 与各群桶物理隔离；翻篇时仍在运行的旧任务收尾后不会把会话头写回已翻篇的桶。
+
 Devin 成员可以开云端会话（默认关，`tasks.py member --do set --name X --cloud on`，平台、档、显卡用 `--cloud-platform`、`--cloud-version`、`--cloud-gpu`，仓库用 `--cloud-repos` 收窄）：只有主人在配置 `tasks.agents.devin.cloud.repos` 里列了的 GitHub 仓库才上云，别的、路径在 `private.paths` 里的仓库、带范围的任务、定时运行一律本机跑；云端不过本机的钩子，实例的读写范围管不到它；按套餐额度计，不是免费的；做完分支拉回本机复验。只由主人这条链设，成员不能给自己或下级开。成员档案里写明它在云端跑、在哪个平台（靠总开关 `tasks.agents.devin.cloud.on` 打开的也写；仓库不在上云名单里、在私密路径或实例目录里的成员，评审成员和带范围的成员，任务本机跑，不写）。云端会话每个任务新开，不接成员以前的会话。细节见 [config.md](config.md)“Devin 云端会话”。
 
 “评审”模板配 Devin（`--template 评审 --agent devin`，模型默认免费的 `swe-2-1-max`）就是 PR 自动评审员：本机跑 Devin 官方的只读评审智能体，由 GitHub 的合并请求事件触发，评审意见经登记的动作贴到合并请求上。搭法见 [webhook.md](webhook.md) 第 8 节。评审或定时触发器因为智能体被关掉、模型失效开不了工时，服务会私聊主人说明真实原因；同一原因一小时内不重复提醒。
