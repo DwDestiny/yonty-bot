@@ -105,7 +105,7 @@ def hand_over(tid, why, out, text, ask=True, out_kind=""):
                     err_msg = tk.git_step_why(t, T('git 问工作区状态没成'), st.stderr or st.stdout) if st.returncode else ""
                 if err_msg: raise RuntimeError(T('换人没成：{0}。{1}', tk.sentence_body(err_msg), why))
                 if any(not (p == "_tmp" or p.startswith("_tmp/")) for p in _status_paths(st.stdout)):
-                    wip, arch_why = tk.archive_wip(t)
+                    wip, arch_why = tk.archive_wip(t, locked=True)
                     if arch_why: raise RuntimeError(T('换人没成：{0}。{1}', tk.sentence_body(arch_why), why))
                     t["handover_wip"] = wip
         err = tk.agent_unbox(t)   # 已是这次交接的执行者：现在才拆建工作树；失败时任务还没改，下一次能原样重试
