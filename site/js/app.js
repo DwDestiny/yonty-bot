@@ -513,7 +513,7 @@
   var initialEngine = engineTabs.filter(function (b) { return b.classList.contains("is-active") || b.getAttribute("aria-selected") === "true"; })[0];
   if (initialEngine) renderEngine(initialEngine.getAttribute("data-engine"));
 
-  /* ---------- YCP v1：11 方法 / 8 事件抽屉 ---------- */
+  /* ---------- YCP v1：13 方法 / 8 事件抽屉 ---------- */
   var protoToggle = one("[data-proto-toggle]"), protoCatalog = byId("proto-catalog");
   if (protoToggle && protoCatalog) {
     // 展开态以 DOM 实际 hidden 为准，首屏先对齐一次，回执里的 aria-expanded 不是猜的
@@ -527,7 +527,7 @@
     });
   }
 
-  // 页面自己写了 11 方法 / 8 事件就保留；没写就按数据层补，说明放 title
+  // 页面自己写了 13 方法 / 8 事件就保留；没写就按数据层补，说明放 title
   function renderChips(sel, items, eventStyle) {
     var box = one(sel);
     if (!box || box.children.length || !items) return;
