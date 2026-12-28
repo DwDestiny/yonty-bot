@@ -2,7 +2,7 @@
 
 Input:  test_accept_flow.Inst 临时实例（纯 app 渠道、假 Claude/假命令）、app/proto_handlers.py、app/bridge_perms.py
 Output: unittest 结果
-Pos:    tests/ 下的行为测试（#385）。不连 IM、不调真 Claude；覆盖 11 个 bot.* 的正反例、幂等窗、历史截断压缩、
+Pos:    tests/ 下的行为测试（#385）。不连 IM、不调真 Claude；覆盖 13 个 bot.* 的正反例、幂等窗、历史截断压缩、
         结构化审批经真实 bridge_perms.perm_decide_structured 与 PROTO 广播、渠道配置零明文回显。
 """
 import json, os, stat, sys, threading, time, unittest
