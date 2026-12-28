@@ -33,7 +33,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "Yonty Bot",
-    "softwareVersion": "6.11.0",
+    "softwareVersion": "6.12.0",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux",
     "inLanguage": "zh-CN",
@@ -55,7 +55,7 @@
       { "@type": "Question", "name": "支持哪些聊天渠道和编程智能体？", "acceptedAnswer": { "@type": "Answer", "text": "同时支持飞书/Lark 和企业微信。支持 Claude Code、Antigravity（agy）、Devin、Pi 和 ZCode；暂不支持 Slack、Telegram 和 Codex。" } },
       { "@type": "Question", "name": "同事在群里派活怎么把关？", "acceptedAnswer": { "@type": "Answer", "text": "身份只看飞书或企业微信给的发送人 ID，消息里自称不算数。同事问代码当场回答；同事要改代码必须写任务书等你批准，默认 24 小时没批作废，批了之后也只按同事权限运行。" } },
       { "@type": "Question", "name": "需要自己的订阅和 Linux 服务器吗？", "acceptedAnswer": { "@type": "Answer", "text": "需要。Yonty Bot 免费且采用 MIT 许可，但驱动的是你本机已登录的官方 CLI，消耗你自己的账号额度。推荐带 systemd 的 Linux 服务器（Debian 12/13、Ubuntu 22.04/24.04、Rocky Linux 9、Fedora 最新），不支持 Windows 和 Alpine。" } },
-      { "@type": "Question", "name": "有网页后台或开放控制协议吗？", "acceptedAnswer": { "@type": "Answer", "text": "没有内置网页管理后台，日常操作都在聊天里完成。外部桌面、Web 或 IDE 客户端可以通过 yonty-bot proto 走 YCP v1 接入（state/proto.sock 权限 0600，11 个 bot.* 方法和 8 类事件）。" } }
+      { "@type": "Question", "name": "有网页后台或开放控制协议吗？", "acceptedAnswer": { "@type": "Answer", "text": "没有内置网页管理后台，日常操作都在聊天里完成。外部桌面、Web 或 IDE 客户端可以通过 yonty-bot proto 走 YCP v1 接入（state/proto.sock 权限 0600，13 个 bot.* 方法和 8 类事件）。" } }
     ]
   }
   </script>
@@ -68,7 +68,7 @@
       <a class="brand" href="./" aria-label="Yonty Bot 首页">
         <span class="brand__mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3.2 3.5L8 8.4L12.8 3.5M8 8.4V12.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="3.2" cy="3.5" r="1.5" fill="var(--accent-warm)"/><circle cx="12.8" cy="3.5" r="1.5" fill="var(--accent-pass)"/></svg></span>
         <span class="brand__name">Yonty Bot</span>
-        <span class="brand__ver">v6.11.0</span>
+        <span class="brand__ver">v6.12.0</span>
       </a>
 
       <nav class="topbar__nav" aria-label="主导航">
@@ -154,7 +154,7 @@
           <div class="metric-item"><div class="metric-item__value">6.9 ms</div><div class="metric-item__label">进程内护栏耗时（由约 281 ms 降下）</div></div>
           <div class="metric-item"><div class="metric-item__value">5 家引擎</div><div class="metric-item__label">Claude Code、agy、Devin、Pi、ZCode</div></div>
           <div class="metric-item"><div class="metric-item__value">2 次返工</div><div class="metric-item__label">复跑失败自动退回，再不过报 BLOCKED</div></div>
-          <div class="metric-item"><div class="metric-item__value">YCP v1</div><div class="metric-item__label">11 个 bot.* 方法与 8 类事件</div></div>
+          <div class="metric-item"><div class="metric-item__value">YCP v1</div><div class="metric-item__label">13 个 bot.* 方法与 8 类事件</div></div>
         </div>
       </div>
     </section>
@@ -414,9 +414,9 @@
               <div class="spec-chip"><div class="spec-chip__k">单帧硬上限</div><div class="spec-chip__v">8 MiB / 行 NDJSON</div></div>
               <div class="spec-chip"><div class="spec-chip__k">事件环形缓冲</div><div class="spec-chip__v">2,048 条 / 16 MiB</div></div>
             </div>
-            <button class="btn btn--secondary btn--sm" type="button" data-proto-toggle aria-expanded="false" aria-controls="proto-catalog">展开 11 个 bot.* 方法与 8 类事件</button>
+            <button class="btn btn--secondary btn--sm" type="button" data-proto-toggle aria-expanded="false" aria-controls="proto-catalog">展开 13 个 bot.* 方法与 8 类事件</button>
             <div id="proto-catalog" hidden style="margin-top: var(--space-5)">
-              <div class="kv-item__label">11 个 bot.* RPC 方法</div>
+              <div class="kv-item__label">13 个 bot.* RPC 方法</div>
               <div class="token-cloud">
                 <span class="token-chip">bot.snapshot</span>
                 <span class="token-chip">bot.status</span>
@@ -429,6 +429,8 @@
                 <span class="token-chip">bot.channels.list</span>
                 <span class="token-chip">bot.channels.configure</span>
                 <span class="token-chip">bot.agents.discover</span>
+                <span class="token-chip">bot.board.snapshot</span>
+                <span class="token-chip">bot.tasks.list</span>
               </div>
               <div class="kv-item__label" style="margin-top: var(--space-4)">8 类实时事件</div>
               <div class="token-cloud">
@@ -493,7 +495,7 @@
           </details>
           <details class="faq-item">
             <summary>有网页后台或开放控制协议吗？</summary>
-            <div class="faq-item__body">没有内置网页管理后台，日常操作都在聊天里完成。外部桌面、Web 或 IDE 客户端可以通过 <code>yonty-bot proto</code> 走 YCP v1 接入（<code>state/proto.sock</code> 权限 <code>0600</code>，11 个 <code>bot.*</code> 方法和 8 类事件）。</div>
+            <div class="faq-item__body">没有内置网页管理后台，日常操作都在聊天里完成。外部桌面、Web 或 IDE 客户端可以通过 <code>yonty-bot proto</code> 走 YCP v1 接入（<code>state/proto.sock</code> 权限 <code>0600</code>，13 个 <code>bot.*</code> 方法和 8 类事件）。</div>
           </details>
         </div>
       </div>
@@ -507,7 +509,7 @@
           <a class="brand" href="./">
             <span class="brand__mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3.2 3.5L8 8.4L12.8 3.5M8 8.4V12.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="3.2" cy="3.5" r="1.5" fill="var(--accent-warm)"/><circle cx="12.8" cy="3.5" r="1.5" fill="var(--accent-pass)"/></svg></span>
             <span class="brand__name">Yonty Bot</span>
-            <span class="brand__ver">v6.11.0</span>
+            <span class="brand__ver">v6.12.0</span>
           </a>
           <p class="footer__note">面向飞书/Lark 与企业微信的自托管 AI 研发协作桥接服务。独立开源项目，与字节跳动、腾讯及 Anthropic 无关。</p>
         </div>
@@ -523,7 +525,7 @@
       </div>
 
       <div class="footer__bottom">
-        <span>代码采用 MIT 许可 &middot; v6.11.0 &middot; 工作室插画由 AI 生成（不在 MIT 许可范围内）。</span>
+        <span>代码采用 MIT 许可 &middot; v6.12.0 &middot; 工作室插画由 AI 生成（不在 MIT 许可范围内）。</span>
       </div>
     </div>
   </footer>

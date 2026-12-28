@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Docs &amp; Architecture Hub — Yonty Bot</title>
-  <meta name="description" content="English reference hub for Yonty Bot v6.11.0: all 14 English guides covering quickstart, setup, WeCom, Feishu menus, architecture, tasks, members, schedules, security boundaries, FAQ, comparison, and YCP v1 proto.">
+  <meta name="description" content="English reference hub for Yonty Bot v6.12.0: all 14 English guides covering quickstart, setup, WeCom, Feishu menus, architecture, tasks, members, schedules, security boundaries, FAQ, comparison, and YCP v1 proto.">
   <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
   <link rel="canonical" href="https://dwdestiny.github.io/yonty-bot/docs/">
   <link rel="alternate" hreflang="en" href="https://dwdestiny.github.io/yonty-bot/docs/">
@@ -13,12 +13,12 @@
   <meta property="og:url" content="https://dwdestiny.github.io/yonty-bot/docs/">
   <meta property="og:site_name" content="Yonty Bot">
   <meta property="og:title" content="Docs &amp; Architecture Hub — Yonty Bot">
-  <meta property="og:description" content="All 14 English guides, 11 YCP v1 bot.* RPC methods, and the verified Linux CI support matrix for Yonty Bot v6.11.0.">
+  <meta property="og:description" content="All 14 English guides, 13 YCP v1 bot.* RPC methods, and the verified Linux CI support matrix for Yonty Bot v6.12.0.">
   <meta property="og:image" content="https://dwdestiny.github.io/yonty-bot/assets/social-preview.png">
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Docs &amp; Architecture Hub — Yonty Bot">
-  <meta name="twitter:description" content="All 14 English guides, YCP v1 RPC reference, and Linux platform matrix for Yonty Bot v6.11.0.">
+  <meta name="twitter:description" content="All 14 English guides, YCP v1 RPC reference, and Linux platform matrix for Yonty Bot v6.12.0.">
   <meta name="twitter:image" content="https://dwdestiny.github.io/yonty-bot/assets/social-preview.png">
   <meta name="twitter:image:alt" content="Yonty Bot documentation and architecture hub preview">
   <link rel="stylesheet" href="../css/tokens.css">
@@ -39,7 +39,7 @@
           </svg>
         </span>
         <span class="brand__name">Yonty Bot</span>
-        <span class="brand__ver">v6.11.0</span>
+        <span class="brand__ver">v6.12.0</span>
       </a>
 
       <nav class="topbar__nav" aria-label="Primary">
@@ -211,7 +211,7 @@
           <a class="doc-card" data-doc-category="proto" href="https://github.com/DwDestiny/yonty-bot/blob/main/docs/en/proto.md" target="_blank" rel="noopener noreferrer">
             <span class="badge badge--warm" style="align-self:flex-start">Protocol</span>
             <h2 class="doc-card__title">YCP v1 Open Control Protocol</h2>
-            <p class="doc-card__desc">Attach mode, standalone safety checks, 11 bot.* RPC methods, 8 live event types, error codes, and stdlib reference client.</p>
+            <p class="doc-card__desc">Attach mode, standalone safety checks, 13 bot.* RPC methods, 8 live event types, error codes, and stdlib reference client.</p>
             <span class="doc-card__path">docs/en/proto.md</span>
           </a>
         </div>
@@ -223,7 +223,7 @@
 
         <div class="section-header" id="proto-methods" style="margin-top: var(--space-12); margin-bottom: var(--space-6);">
           <div class="eyebrow">YCP v1 Reference</div>
-          <h2 class="section-title" style="font-size: 1.65rem;">11 <code>bot.*</code> RPC Methods</h2>
+          <h2 class="section-title" style="font-size: 1.65rem;">13 <code>bot.*</code> RPC Methods</h2>
         </div>
 
         <div class="data-table-wrap" style="margin-bottom: var(--space-12);">
@@ -247,6 +247,8 @@
               <tr><td data-label="Method"><code>bot.channels.list</code></td><td data-label="Key parameters"><code>{}</code></td><td data-label="Purpose">Returns public config scalars only, stripping secrets, paths, and container values.</td></tr>
               <tr><td data-label="Method"><code>bot.channels.configure</code></td><td data-label="Key parameters"><code>{channel, patch}</code></td><td data-label="Purpose">Atomically updates non-secret config and stores secrets in <code>psecrets</code> (zero echo).</td></tr>
               <tr><td data-label="Method"><code>bot.agents.discover</code></td><td data-label="Key parameters"><code>{refresh?}</code></td><td data-label="Purpose">Reports login state, models, and local <code>policy_blocked</code> guard status.</td></tr>
+              <tr><td data-label="Method"><code>bot.board.snapshot</code></td><td data-label="Key parameters"><code>{project?, range?}</code></td><td data-label="Purpose">Atomic, sanitized task board snapshot grouped by project and status; empty projects are listed too, with <code>leadMemberId</code> <code>null</code> when there is no lead.</td></tr>
+              <tr><td data-label="Method"><code>bot.tasks.list</code></td><td data-label="Key parameters"><code>{project?, status?, limit?}</code></td><td data-label="Purpose">Task list filtered by project/status with limit paging; returns <code>{tasks, total}</code>.</td></tr>
             </tbody>
           </table>
         </div>
@@ -291,7 +293,7 @@
               </svg>
             </span>
             <span class="brand__name">Yonty Bot</span>
-            <span class="brand__ver">v6.11.0</span>
+            <span class="brand__ver">v6.12.0</span>
           </a>
           <p class="footer__note">English documentation hub covering all 14 guides under docs/en/, YCP v1 RPC reference, and CI Linux support targets.</p>
         </div>
@@ -303,7 +305,7 @@
         </nav>
       </div>
       <div class="footer__bottom">
-        <span>Code licensed under MIT &middot; v6.11.0 &middot; English documentation hub.</span>
+        <span>Code licensed under MIT &middot; v6.12.0 &middot; English documentation hub.</span>
       </div>
     </div>
   </footer>

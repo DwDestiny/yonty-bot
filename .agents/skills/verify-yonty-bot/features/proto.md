@@ -1,6 +1,6 @@
 # 开放控制协议 yonty-bot proto
 
-> 1.5.0 · 2026-12-22 · 维护：Yonty Bot contributors
+> 1.6.0 · 2026-12-28 · 维护：Yonty Bot contributors
 <!-- covers: proto, ycp, app_channel, blocked_harnesses -->
 
 ## 子功能
@@ -9,7 +9,7 @@
 - `channels.app.enabled`：原生 `app` 渠道开关（缺省 `false`，`owner_id` 缺省 `app_owner`、`stream_reply` 缺省 `true`）；纯 app 实例由 `--standalone` 的内存渠道兜底启用，未绑定协议发布器时单向投递返回未送达并告警，不误报已送达
 - `agents.blocked`、兼容写法 `tasks.agents.blocked` 和环境变量 `YCP_BLOCKED_HARNESSES`：本机 CLI 策略护栏名单（列表或逗号分隔字符串，不区分大小写，别名/程序名/软链自身名/realpath 名都核对）；命中后不探测版本、不查模型、不读登录态、不起子进程。`yonty-bot doctor` 不绑定具体实例，只读取环境变量 `YCP_BLOCKED_HARNESSES` 并标 blocked/policy（已禁用（策略））；实例内命令与接口（`bot.agents.discover`、`bot.chat.send`、`/agents`、`/agents use` 与任务派发）合并生效 `YCP_BLOCKED_HARNESSES`、`agents.blocked` 与 `tasks.agents.blocked`：`bot.agents.discover` 标 `policy_blocked`，`bot.chat.send` 回 `-32004 POLICY_BLOCKED`（`exitCode:126`）
 - 生命周期与无损切流：`ycp/ready` → `initialize`（只收 `1.x`）→ `ycp/subscribe`（`bootId`/`sinceSeq`/`types`，支持尾缀 `*`）→ `bot.snapshot`（记 `bootId`/`seq`）→ 丢弃 `seq <= snapshot.seq` 的事件 → `ycp/ping` → `ycp/shutdown` 或 `ycp/exit`；`$/cancelRequest` 取消在飞请求；重放与实时无空窗，`resyncRequired`/`ycp.stream.resync_required` 时重取快照再订阅
-- 11 个 `bot.*` 方法：`bot.snapshot`（原子快照）、`bot.status`（实例状态）、`bot.members.list`（成员/主控）、`bot.chat.send`（`coordinator`/`member:<id>`/`project:<id>` 路由，`clientMsgId` 幂等与冲突 `-32003`，`externalRef` 白名单 `source`/`turnId`/`botTaskId`/`chatId`）、`bot.chat.history`（`hid` 单调分页、64 KiB 截断、4 MiB 压缩、游标过期 `-32002`）、`bot.chat.cancel`（撤排队/在跑轮次）、`bot.approvals.list`（`pending`/`all` 脱敏）、`bot.approvals.decide`（`allow_once`/`allow_always`/`deny`）、`bot.channels.list`（脱敏配置）、`bot.channels.configure`（原子写配置与密钥、零明文回显）、`bot.agents.discover`（可选 `refresh`）
+- 13 个 `bot.*` 方法：`bot.snapshot`（原子快照）、`bot.status`（实例状态）、`bot.members.list`（成员/主控）、`bot.chat.send`（`coordinator`/`member:<id>`/`project:<id>` 路由，`clientMsgId` 幂等与冲突 `-32003`，`externalRef` 白名单 `source`/`turnId`/`botTaskId`/`chatId`）、`bot.chat.history`（`hid` 单调分页、64 KiB 截断、4 MiB 压缩、游标过期 `-32002`）、`bot.chat.cancel`（撤排队/在跑轮次）、`bot.approvals.list`（`pending`/`all` 脱敏）、`bot.approvals.decide`（`allow_once`/`allow_always`/`deny`）、`bot.channels.list`（脱敏配置）、`bot.channels.configure`（原子写配置与密钥、零明文回显）、`bot.agents.discover`（可选 `refresh`）、`bot.board.snapshot`（任务看板原子快照，按项目与状态汇总，空项目也列出、无 lead 时 `leadMemberId` 为 `null`）、`bot.tasks.list`（按项目/状态筛选分页的任务列表，返回 `{tasks, total}`）
 - 8 类事件：`bot.message.delta`、`bot.message.final`、`bot.approval.requested`、`bot.approval.resolved`、`bot.task.progress`、`bot.member.updated`、`bot.channel.status_changed`、`ycp.stream.resync_required`；公共信封 `{bootId, seq, ts, type, data}`，用户入站固定 `msgSeq:0`、助手从 `1` 起，按 `(role, turnId, msgSeq)` 去重
 - 流式 `append`/`replace` 增量：助手文本只变长时 `mode:"append"` 只发新增 `delta`，改写整段时 `mode:"replace"` 发完整 `text`；空串、重复文本和静默标记不发射；6.8.0 静默轮没推过就零事件，推过再撤回则发 `replace` 空文本增量 + `aborted:true` 的 final 清屏；队列背压先合并增量再转 `resync_required`
 - 审批双通道同步：一份权限请求同时出现在 IM 私聊卡片/文字与 `bot.approval.requested`，无论在 IM 回 `/allow`/`/always`/`/deny` 还是调 `bot.approvals.decide`，都走同一个 `perm_decide_structured`，落定后更新 IM 卡片/回执并广播 `bot.approval.resolved`；超时拒绝、过期补批同样广播；记录和事件不含卡片 nonce

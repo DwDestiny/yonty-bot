@@ -2,7 +2,7 @@
 
 [中文](../boundary.md) | [English](boundary.md)
 
-> 6.6.0 · 2026-12-20 · Maintained by: Yonty Bot contributors
+> 6.12.0 · 2026-12-28 · Maintained by: Yonty Bot contributors
 
 This English version summarizes the [Chinese reference](../boundary.md). Hooks, config keys and environment variables are unchanged.
 
@@ -43,7 +43,7 @@ The bridge sets environment variables for each call; hooks read them:
 | `FCB_PRIVATE` | 1 = owner's own direct message (only here are private materials open) |
 | `FCB_CHAT_ID` | Current chat ID |
 | `FCB_CHANNEL` | `feishu` or `wecom` |
-| `FCB_CHAT` | 1 = chat turn (member woken by direct owner words); git push/PR creation is blocked for chat turns |
+| `FCB_CHAT` | 1 = chat turn (member woken by direct owner words); git push/PR creation is blocked for chat turns. Since 6.12.0 structured write tools only allow `<worktree>/_tmp/`, edits to repo files are hard-blocked (exit 2). |
 | `FCB_SCHEDULE` | Scheduled-run ID, only in scheduled runs |
 | `FCB_SCOPE` | Scope file `state/schedules/<id>/scope.json`; `scope_guard` checks tool scope, `private_guard` opens private paths in read scope, `mcp_guard` opens MCP servers in MCP scope |
 
@@ -74,6 +74,7 @@ Execution methods:
 - Claude members run in the service sandbox in independent clones; they can read only the project, worktree and approved paths.
 - Pi and ZCode members run their whole process in the service bwrap sandbox.
 - agy and Devin members stay outside the sandbox for their own login directory; with a scope, each shell command is rewritten into a bwrap based on the scope, and structured tools pass the instance hook.
+- Since 6.12.0, `tasks.py reply` is allowed for speaking to people, and `tasks.py act` only does safe argument unboxing (rejects `--file`/`--spec`/`--register` and heredocs), preventing file contents or registration actions from being smuggled in.
 - Credentials and private paths are always blocked.
 - A qualified shell in scope tools (such as `Bash(git:*)`) is a **prefix restriction against mistakes, not a security boundary**; the security boundary is the sandbox.
 - Switching agents keeps the scope: during handoff the same scope is frozen again inside the task lock; if the member retired or scope cannot be read/written, handoff fails and work does not start. Refusal reason codes come from a fixed set (`EXPLICIT_AGENT`, `AGENT_NOT_INSTALLED`, ...).
