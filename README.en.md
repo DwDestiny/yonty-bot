@@ -1,10 +1,10 @@
 # Yonty Bot
 
-> 6.12.0 · 2026-12-28 · MIT · English is now the default in [README.md](README.md) · [简体中文](README.zh-CN.md)
+> 6.13.0 · 2026-12-28 · MIT · English is now the default in [README.md](README.md) · [简体中文](README.zh-CN.md)
 
 **This file is kept for compatibility with old links.** The full English-first homepage, screenshots, comparison table and installation paths moved to [README.md](README.md). The Chinese homepage is [README.zh-CN.md](README.zh-CN.md).
 
-**Give coding agents work from a Feishu/Lark or WeCom group chat.** A coordinator only coordinates; each project has one standing project lead member; each job goes to one worker that finishes on its own branch in the background. The service re-runs your verify command and reports PASS only when it passes. It works with Claude Code, Antigravity (agy), Devin, Pi and ZCode.
+**Give coding agents work from a Feishu/Lark or WeCom group chat.** A coordinator only coordinates; each project has one standing project lead member; each job goes to one worker that finishes on its own branch in the background. The service re-runs your verify command and reports PASS only when it passes. It works with Claude Code, Antigravity (agy), Devin, Pi and ZCode. Standing members keep a persistent, bucket-isolated chat workspace, so multi-turn conversations continue across turns and `_tmp/` drafts survive.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/DwDestiny/yonty-bot/ci.yml?branch=main&label=CI)](https://github.com/DwDestiny/yonty-bot/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/DwDestiny/yonty-bot?label=release)](https://github.com/DwDestiny/yonty-bot/releases)
