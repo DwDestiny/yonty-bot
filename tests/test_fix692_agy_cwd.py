@@ -642,6 +642,57 @@ class AgyWorktreeResumeTest(Base):
         self.assertEqual((wt / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-hand-over\n', '_tmp 草稿保留')
         self.assertTrue(t2.get('clone'), '持久 clone 的 clone 标记保持 True')
 
+        # 持久对话非 clone（claude）脏工作区：锁内真跑 archive_wip 不死锁，存档后切 boxed 智能体为 clone 且 _tmp 草稿完好
+        def new_claude(member):
+            self.add(member, line='写稿')
+            x = self._chat_task(member, '写稿', agent='claude', model='sonnet', effort='high', status='approved')
+            self.assertTrue(self.t.is_persistent_chat_worktree(x))
+            self.t.update(x['id'], session_started=True)
+            self.t.make_worktree(self.t.load(x['id']))
+            return self.t.load(x['id'])
+
+        c = new_claude('Cleo')
+        wtc = Path(c['worktree'])
+        self.assertFalse((wtc / '.git').is_dir(), '默认范围 Claude 初始是非 clone')
+        (wtc / '_tmp').mkdir(exist_ok=True)
+        (wtc / '_tmp' / 'draft.md').write_text('keep-handover-tmp\n', encoding='utf-8')
+        (wtc / 'outside.txt').write_text('dirty-outside\n', encoding='utf-8')
+        prompt2 = self.t.hand_over(c['id'], '模型请求超了', '', '', ask=False)
+        c2 = self.t.load(c['id'])
+        self.assertTrue(prompt2)
+        self.assertTrue(self.t.agent_of(c2).boxed, '切到沙箱里的 boxed 智能体')
+        self.assertEqual(c2['worktree'], c['worktree'], '共享工作区路径不变')
+        arch, wip = c2.get('archive_branch') or '', c2.get('handover_wip') or ''
+        self.assertTrue(arch.startswith('bot/'), c2)
+        self.assertEqual(c2.get('branch'), arch, 'branch 写回真实存档分支')
+        self.assertRegex(wip, r'^[0-9a-f]{7,}$')
+        self.assertEqual(self._git(self.repo, 'show', f'{arch}:outside.txt'), 'dirty-outside', '主仓存档分支含脏文件')
+        self.assertTrue(self._git(self.repo, 'rev-parse', f'{arch}^{{commit}}').startswith(wip))
+        takeover2 = c2.get('takeover') or ''
+        self.assertIn(arch, takeover2)
+        self.assertIn(wip, takeover2)
+        self.t.make_worktree(c2)
+        c3 = self.t.load(c['id'])
+        self.assertEqual(c3['worktree'], c['worktree'], '共享工作区路径保留')
+        self.assertTrue((wtc / '.git').is_dir(), 'make_worktree 安全转为 clone')
+        self.assertTrue(c3.get('clone'))
+        self.assertEqual((wtc / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-handover-tmp\n', '转 clone 后 _tmp 草稿完好')
+
+        # archive_wip 返回错误：hand_over 抛 RuntimeError 且不改任务 agent
+        d = new_claude('Fay')
+        wtd = Path(d['worktree'])
+        self.assertFalse((wtd / '.git').is_dir(), '默认范围 Claude 初始是非 clone')
+        (wtd / 'dirty.txt').write_text('keep-dirty\n', encoding='utf-8')
+        before = self.t.load(d['id'])
+        with mock.patch.object(self.t, 'archive_wip', return_value=('', '存档失败啦')):
+            with self.assertRaises(RuntimeError) as cm:
+                self.t.hand_over(d['id'], '模型请求超了', '', '', ask=False)
+        self.assertIn('存档失败啦', str(cm.exception))
+        after = self.t.load(d['id'])
+        self.assertEqual(after.get('agent'), before.get('agent'), '存档失败不改任务 agent')
+        self.assertEqual(after.get('branch'), before.get('branch'))
+        self.assertEqual((wtd / 'dirty.txt').read_text(encoding='utf-8'), 'keep-dirty\n')
+
     def test_to_agent_persistent_chat_preserves_tmp_and_archives_dirty_before_clone_switch(self):
         """持久对话工作区 to_agent：脏改动先存档并记 arch_b/短哈希、不 move 工作树；仅 _tmp 不存档；clone 摘要走沙箱；存档失败拒绝且不改任务。"""
         self.t.T['agents']['zcode'] = {'cmd': ['/bin/true'], 'repos': [str(self.e.repo)], 'model': 'GLM-5.4'}
