@@ -40,7 +40,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["STATE", "_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_ro_mounts", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "outbox_has_pending_reply", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "chat_bucket_of", "is_persistent_chat_worktree", "persistent_chat_worktree_path", "persistent_chat_lock_path", "persistent_chat_agy_manifest", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
+__all__ = ["STATE", "_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_ro_mounts", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "outbox_has_pending_reply", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "chat_bucket_of", "is_persistent_chat_worktree", "persistent_chat_worktree_path", "persistent_chat_lock_path", "persistent_chat_agy_manifest", "persistent_clone_box_task", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -596,9 +596,10 @@ def sandbox(t, inst=True):
     投递、动作、设备租约、收件箱回执都写进发件箱，服务在箱外按范围校验后执行。私密路径和凭据最后盖。
     不是定时任务返回 []；要沙箱却做不到返回 None，原因在 box_why(t)。
     沙箱开不开看范围种类，不只看有没有范围文件（P1b MR3）：默认成员的默认范围没有成员级读边界，在 Claude 下不套 bwrap（跟没有范围时一样）；
-    别家的智能体本来就在沙箱里跑，带着默认范围照样搭。inst=False 是钩子改写 shell 进的箱（shell_box）：不放实例目录。"""
+    别家的智能体本来就在沙箱里跑，带着默认范围照样搭。带 _force_sandbox 的副本（盘上是 clone 的持久对话工作区经 persistent_clone_box_task）
+    不受这条限制，一定搭真箱，搭不成返回 None（失败关闭）。inst=False 是钩子改写 shell 进的箱（shell_box）：不放实例目录。"""
     if not t.get("scope"): return []
-    if not tk.agent_of(t).boxed and tk.default_scope(t): return []
+    if not t.get("_force_sandbox") and not tk.agent_of(t).boxed and tk.default_scope(t): return []
     try: return tk._sandbox(t, inst)
     except (RuntimeError, OSError, ValueError) as e:
         tk.BOX_WHY[t["id"]] = str(e); return None
@@ -1205,6 +1206,17 @@ def persistent_chat_agy_manifest(wt):
     return os.path.join(tk.STATE, "chat-worktrees", f"{os.path.basename(wt)}.agy-agents.json")
 
 
+def persistent_clone_box_task(t):
+    """盘上是 clone 的常驻对话工作区用的任务副本：缺范围就原子写一份共享只读探针范围（state/chat-worktrees/box-probe-scope.json），
+    强制走真实 bwrap 沙箱（默认范围 Claude、未开工任务也不退回宿主机 git）。不改原任务记录。"""
+    if not t.get("scope"):
+        sp = os.path.join(tk.STATE, "chat-worktrees", "box-probe-scope.json")
+        os.makedirs(os.path.dirname(sp), exist_ok=True)
+        fsio.write(sp, json.dumps(tk.BOX_SPEC))
+        return dict(t, clone=True, scope=sp, box_scope=True, _force_sandbox=True)
+    return dict(t, clone=True, scope=t.get("scope"), _force_sandbox=True)
+
+
 def _unlink_quiet(path):
     if os.path.lexists(path): os.unlink(path)
 
@@ -1229,8 +1241,8 @@ def _chat_file_sha(path):
 
 
 def _chat_git(clone, t, wt, *a):
-    """持久工作区内的 git：clone 一律在沙箱里跑（失败返回 None），非 clone 走宿主机 tk.git。"""
-    return tk.clone_git(dict(t, clone=True), *a, result=True) if clone else tk.git(wt, *a)
+    """持久工作区内的 git：盘上是 clone 时一律经 persistent_clone_box_task 在沙箱里跑（失败返回 None），非 clone 走宿主机 tk.git。"""
+    return tk.clone_git(tk.persistent_clone_box_task(t), *a, result=True) if clone else tk.git(wt, *a)
 
 
 def make_worktree(t):
@@ -1250,7 +1262,7 @@ def make_worktree(t):
             if os.path.isdir(wt):
                 disk_clone = os.path.isdir(os.path.join(wt, ".git"))
                 need_clone = bool(t.get("schedule") or (t.get("scope") and not tk.default_scope(t)) or tk.agent_of(t).boxed)
-                t_box = dict(t, clone=True)
+                t_box = tk.persistent_clone_box_task(t) if disk_clone else t
                 if disk_clone != need_clone:
                     st = _chat_git(disk_clone, t, wt, "status", "--porcelain", "--untracked-files=no")
                     clean = st is not None and st.returncode == 0 and not st.stdout.strip()
@@ -1339,9 +1351,11 @@ def make_worktree(t):
             if persistent and stash and os.path.isdir(stash): os.replace(stash, os.path.join(wt, "_tmp"))
             tk.update(t["id"], _touch=False, clone=True, base_sha=clone_sha)
             return base
+        if persistent: tk.git(repo, "worktree", "prune")   # 清掉指向已删除目录的失效登记，免得 add 报 missing but already registered worktree
         r = tk.git(repo, "worktree", "add", "--quiet", *(["--detach"] if persistent else ["-b", t["branch"]]), wt, base)
         if r.returncode != 0: raise RuntimeError(worktree_failed(r.stderr))
         if persistent:
+            if not os.path.isdir(wt): raise RuntimeError(worktree_failed(r.stderr))
             if stash and os.path.isdir(stash): os.replace(stash, os.path.join(wt, "_tmp"))
             tk.update(t["id"], _touch=False, clone=False, base_sha=target_sha)
         return base
