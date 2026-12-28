@@ -4,6 +4,7 @@ Input:  test_accept_flow.Inst 生成的临时实例（假 Claude、假 IM；夹�
 Output: unittest 结果
 Pos:    tests/ 下按功能放的行为测试（回归：stream-json 跨工作树复用旧会话，agy 钩子按 cwd 核对把工具调用全拦）
 """
+import hashlib
 import json
 import os
 import shutil
@@ -281,6 +282,44 @@ class AgyWorktreeResumeTest(Base):
             self.assertFalse(self.t.is_persistent_chat_worktree(x), x['worktree'])
             self.assertEqual(os.path.dirname(x['worktree']), self.t.TASK_ROOT)
             self.assertEqual(os.path.basename(x['worktree']), str(x['id']), '空桶 fail-closed 回退 TASK_ROOT/<tid>')
+
+    def test_chat_bucket_of_legacy_missing_chat_type_group_isolated_from_owner_p2p(self):
+        """遗留缺 chat_type 的群来源（键、带渠道前缀旧键、仅群号、空/脏类型）即使派活人是主人也判群桶，不落 owner-p2p，不记决策；
+        脏类型缺群号 fail-closed；主人私聊 deliver 绝不复用 30 分钟窗内已结束的遗留群任务。"""
+        self.add('Ann', agent='agy', line='写稿')
+        n0 = len(self.e.decisions())
+        cases = [
+            ('grp key+chat', {'channel': 'feishu', 'key': 'grp:oc_g_leg', 'chat_id': 'oc_g_leg'}, 'feishu:oc_g_leg'),
+            ('legacy channel key', {'key': 'wecom:grp:wr_1'}, 'wecom:wr_1'),
+            ('chat id only', {'chat_id': 'oc_g_only'}, 'feishu:oc_g_only'),
+            ('empty chat_type', {'channel': 'feishu', 'chat_type': '', 'chat_id': 'oc_g_empty'}, 'feishu:oc_g_empty'),
+            ('unknown chat_type', {'channel': 'feishu', 'chat_type': 'unknown', 'chat_id': 'oc_g_unknown'}, 'feishu:oc_g_unknown'),
+        ]
+        for label, origin, ch_cid in cases:
+            with self.subTest(case=label):
+                bucket = self.t.chat_bucket_of({'origin': origin, 'requester': {'channel': 'feishu', 'owner': True}, 'initiator': None, 'schedule': None})
+                self.assertEqual(bucket, 'grp-' + hashlib.sha256(ch_cid.encode()).hexdigest()[:12])
+                self.assertNotEqual(bucket, 'owner-p2p')
+        self.assertEqual(self.t.chat_bucket_of({'origin': {'channel': 'feishu', 'chat_type': 'unknown'}, 'requester': {'channel': 'feishu', 'owner': True}}), '')
+        self.assertEqual(len(self.e.decisions()), n0, 'chat_bucket_of 纯函数不写 decisions.jsonl')
+        self.assertEqual(self.t.chat_bucket_of({'origin': {}, 'requester': {'owner': True}}), 'owner-p2p')
+        self.assertEqual(self.t.chat_bucket_of({'origin': {'channel': 'feishu', 'chat_type': 'p2p', 'chat_id': 'oc_p'}, 'requester': {'owner': True}}), 'owner-p2p')
+        mate = self.t.chat_bucket_of({'origin': {'channel': 'feishu', 'chat_type': 'p2p', 'key': 'p2p:oc_m', 'chat_id': 'oc_m', 'sender_id': 'ou_mate'}, 'requester': {'channel': 'feishu', 'owner': False, 'id': 'ou_mate'}})
+        self.assertTrue(mate.startswith('p2p-'), mate)
+        self.assertEqual(self.t.chat_bucket_of({'origin': {'channel': 'feishu', 'chat_type': 'group', 'chat_id': 'oc_g'}, 'requester': {'owner': True}}),
+                         'grp-' + hashlib.sha256(b'feishu:oc_g').hexdigest()[:12])
+        self.assertEqual(self.t.chat_bucket_of({'origin': {}, 'requester': {'owner': False}}), '')
+        self.assertEqual(len(self.e.decisions()), n0, 'chat_bucket_of 正例也不写 decisions.jsonl')
+        old = self._chat_task('Ann', '写稿', owner=True, chat='oc_g_leg', chat_type='group', agent='agy', model='gemini-4-neon-medium')
+        self.t.update(old['id'], _force=True, _touch=False, status='done', finished=time.time(), updated=time.time(),
+                      origin={'key': 'grp:oc_g_leg', 'chat_id': 'oc_g_leg'},
+                      requester={'channel': 'feishu', 'id': 'ou_owner', 'name': '小王', 'owner': True})
+        ev = self.e.ev('主人私聊新话题', chat='oc_p', chat_type='p2p')
+        st, fresh, msg = self.M.deliver(self.me, 'Ann', '主人私聊新话题', self.b.member_info(ev))
+        self.assertEqual(st, 'fired', msg)
+        self.assertNotEqual(fresh['id'], old['id'])
+        self.assertEqual(self.t.chat_bucket_of(fresh), 'owner-p2p')
+        self.assertEqual(self.t.load(old['id'])['status'], 'done', '遗留群任务没被复用')
 
     def test_persistent_chat_clone_archive_fetch_failure_rolls_back_cleanly(self):
         """clone_fetch 失败时沙箱内完整回滚、未提交改动仍在、未污染 t['branch']；恢复后重试归档成功。"""
