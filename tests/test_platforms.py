@@ -154,6 +154,95 @@ class RegistryTest(unittest.TestCase):
         def broken(url): raise OSError('offline')
         self.assertEqual(p.commit_ci(ref, sha, '1.2.0', broken)['state'], 'unknown')
 
+    def test_github_commit_ci_paginates_second_page_green_and_red(self):
+        """check-runs 超过 100 条时按需翻页合并：第 2 页补上 ci-ok 才绿，失败短路红，满页缺总数 fail-closed。"""
+        p = platforms.get('github'); ref = p.parse_remote('https://github.com/a/b.git'); sha = 'd' * 40
+        def run_row(i, conclusion='success'):
+            return {'id': i, 'name': f'job-{i}', 'status': 'completed', 'conclusion': conclusion}
+        def fetcher(pages, urls):
+            def fetch(url):
+                urls.append(url)
+                if url.endswith('/status'): return {'state': 'success'}
+                if '/check-runs' in url:
+                    page = int(url.split('&page=')[1]) if '&page=' in url else 1
+                    return pages[page]
+                raise AssertionError(url)
+            return fetch
+        page1 = [run_row(i) for i in range(1, 101)]
+        page2 = [run_row(i) for i in range(101, 107)] + [run_row(100)]
+        page2[-1]['name'] = 'ci-ok'
+        urls = []
+        got = p.commit_ci(ref, sha, '', fetcher({1: {'total_count': 106, 'check_runs': page1}, 2: {'total_count': 106, 'check_runs': page2}}, urls))
+        self.assertEqual(got['state'], 'green')
+        self.assertTrue(urls[0].endswith('/commits/' + sha + '/check-runs?per_page=100'))
+        self.assertEqual(len(urls), 3)
+        red_pages = {1: {'total_count': 106, 'check_runs': page1}, 2: {'total_count': 106, 'check_runs': [run_row(i) for i in range(101, 107)]}}
+        red_pages[2]['check_runs'][-1]['conclusion'] = 'timed_out'
+        urls = []
+        got = p.commit_ci(ref, sha, '', fetcher(red_pages, urls))
+        self.assertEqual((got['state'], got['source']), ('red', 'ci'))
+        self.assertEqual([u for u in urls if u.endswith('/status')], [])
+        fail_pages = {1: {'total_count': 106, 'check_runs': page1}, 2: {'total_count': 106, 'check_runs': [run_row(i) for i in range(101, 107)]}}
+        fail_pages[2]['check_runs'][0]['conclusion'] = 'failure'
+        self.assertEqual(p.commit_ci(ref, sha, '', fetcher(fail_pages, []))['state'], 'red')
+        missing_total = [run_row(i) for i in range(1, 101)]
+        missing_total[0]['name'] = 'ci-ok'
+        urls = []
+        def fetch_no_page2(url):
+            urls.append(url)
+            if url.endswith('/status'): return {'state': 'success'}
+            if url.endswith('/check-runs?per_page=100'): return {'check_runs': missing_total}
+            raise AssertionError('unexpected pagination: ' + url)
+        got = p.commit_ci(ref, sha, '', fetch_no_page2)
+        self.assertEqual(got['state'], 'unknown')
+        self.assertIn('check-runs incomplete', got['detail'])
+        self.assertFalse(any('&page=' in u for u in urls))
+
+    def test_github_commit_ci_pagination_total_drift_and_error_fail_closed(self):
+        """翻页中途 total_count 变大要继续翻到齐全；某一页出错、空页或超过 10 页没收齐都 fail-closed。"""
+        p = platforms.get('github'); ref = p.parse_remote('https://github.com/a/b.git'); sha = 'e' * 40
+        def run_row(i):
+            return {'id': i, 'name': 'ci-ok' if i == 101 else f'job-{i}', 'status': 'completed', 'conclusion': 'success'}
+        def fetcher(pages, fail=None, urls=None):
+            def fetch(url):
+                if urls is not None: urls.append(url)
+                if url.endswith('/status'): return {'state': 'success'}
+                if '/check-runs' in url:
+                    page = int(url.split('&page=')[1]) if '&page=' in url else 1
+                    if fail == page: raise OSError('offline')
+                    return pages.get(page)
+                raise AssertionError(url)
+            return fetch
+        page1 = [run_row(i) for i in range(1, 101)]
+        drifted = {1: {'total_count': 101, 'check_runs': page1},
+                   2: {'total_count': 107, 'check_runs': [run_row(i) for i in range(101, 107)]},
+                   3: {'total_count': 107, 'check_runs': [run_row(107)]}}
+        urls = []
+        got = p.commit_ci(ref, sha, '', fetcher(drifted, urls=urls))
+        self.assertEqual(got['state'], 'green')
+        self.assertEqual(len([u for u in urls if '/check-runs' in u]), 3)
+        short = {1: {'total_count': 101, 'check_runs': page1},
+                 2: {'total_count': 107, 'check_runs': [run_row(i) for i in range(101, 107)]},
+                 3: {'total_count': 107, 'check_runs': [run_row(101)]}}
+        got = p.commit_ci(ref, sha, '', fetcher(short))
+        self.assertEqual(got['state'], 'unknown')
+        self.assertIn('page 4', got['detail'])
+        got = p.commit_ci(ref, sha, '', fetcher({1: {'total_count': 101, 'check_runs': page1}}, fail=2))
+        self.assertEqual(got['state'], 'unknown')
+        self.assertIn('page 2', got['detail'])
+        self.assertIn('OSError', got['detail'])
+        got = p.commit_ci(ref, sha, '', fetcher({1: {'total_count': 101, 'check_runs': page1},
+                                                2: {'total_count': 101, 'check_runs': []}}))
+        self.assertEqual(got['state'], 'unknown')
+        self.assertIn('page 2', got['detail'])
+        many = {1: {'total_count': 1200, 'check_runs': page1}}
+        for page in range(2, 11):
+            base = (page - 1) * 100
+            many[page] = {'total_count': 1200, 'check_runs': [run_row(base + i) for i in range(1, 101)]}
+        got = p.commit_ci(ref, sha, '', fetcher(many))
+        self.assertEqual(got['state'], 'unknown')
+        self.assertIn('check-runs incomplete', got['detail'])
+
     def test_https_remote_with_username_is_github(self):
         """https://user:token@github.com/<o>/<r>：带用户名、令牌的也是 GitHub，归一后的地址里不带它们。"""
         r = self.assert_network_github('https://u:tok@github.com/a/b.git')

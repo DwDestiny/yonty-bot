@@ -196,23 +196,63 @@ class GitHubPlatform(Platform):
                     rel = api("/releases/tags/" + urllib.parse.quote(tag["name"], safe=""))
                     if isinstance(rel, dict) and rel.get("tag_name") == tag["name"] and not rel.get("draft") and not rel.get("prerelease"): return {"state": "green", "detail": "release " + tag["name"], "source": "release"}
                 except Exception as e: errors.append("release: " + type(e).__name__)
+        bad_conclusions = ("failure", "cancelled", "timed_out", "action_required", "stale")
+        checks, err = None, ""
         try: checks = api("/commits/" + sha + "/check-runs?per_page=100")
-        except Exception as e: checks, errors = None, errors + ["check-runs: " + type(e).__name__]
-        runs = (checks or {}).get("check_runs") if isinstance(checks, dict) else []
-        runs = [x for x in runs if isinstance(x, dict)] if isinstance(runs, list) else []
-        bad = [x for x in runs if x.get("conclusion") in ("failure", "cancelled", "timed_out", "action_required", "stale")]
+        except Exception as e: err = "check-runs: " + type(e).__name__
+        complete = not err
+        if err: errors.append(err)
+        if not err and not (isinstance(checks, dict) and isinstance(checks.get("check_runs"), list)):
+            errors.append("check-runs: bad reply"); complete = False; checks = None
+        page1_runs = [x for x in (checks.get("check_runs") if isinstance(checks, dict) and isinstance(checks.get("check_runs"), list) else []) if isinstance(x, dict)]
+        bad = [x for x in page1_runs if x.get("conclusion") in bad_conclusions]
         if bad: return {"state": "red", "detail": "check-run " + (bad[0].get("name") or "") + " " + (bad[0].get("conclusion") or ""), "source": "ci"}
+        raw_total = checks.get("total_count") if isinstance(checks, dict) else None
+        if isinstance(raw_total, int) and not isinstance(raw_total, bool):
+            total = raw_total
+        else:
+            total = len(page1_runs)
+            if len(page1_runs) >= 100:
+                complete = False
+                errors.append("check-runs incomplete")
+        seen = {}
+        for idx, x in enumerate(page1_runs):
+            seen[("id", x["id"]) if x.get("id") is not None else ("pos", 1, idx)] = x
+        if complete and page1_runs and len(seen) < total:
+            for page in range(2, 11):
+                more, err = None, ""
+                try: more = api("/commits/" + sha + "/check-runs?per_page=100&page=" + str(page))
+                except Exception as e: err = "check-runs page " + str(page) + ": " + type(e).__name__
+                if err:
+                    errors.append(err); complete = False; break
+                if not isinstance(more, dict) or not isinstance(more.get("check_runs"), list):
+                    errors.append("check-runs page " + str(page) + ": bad reply"); complete = False; break
+                more_runs = [x for x in more.get("check_runs") if isinstance(x, dict)]
+                if not more_runs:
+                    errors.append("check-runs page " + str(page) + ": empty"); complete = False; break
+                page_total = more.get("total_count")
+                if isinstance(page_total, int) and not isinstance(page_total, bool):
+                    total = max(total, page_total)
+                page_bad = []
+                for idx, x in enumerate(more_runs):
+                    seen[("id", x["id"]) if x.get("id") is not None else ("pos", page, idx)] = x
+                    if x.get("conclusion") in bad_conclusions: page_bad.append(x)
+                if page_bad: return {"state": "red", "detail": "check-run " + (page_bad[0].get("name") or "") + " " + (page_bad[0].get("conclusion") or ""), "source": "ci"}
+                if len(seen) >= total: break
+            else:
+                complete = False
+                errors.append("check-runs incomplete")
+        runs = list(seen.values())
         try: combined = api("/commits/" + sha + "/status")
         except Exception as e: combined, errors = None, errors + ["status: " + type(e).__name__]
         state = (combined or {}).get("state") if isinstance(combined, dict) else ""
         if state in ("failure", "error"): return {"state": "red", "detail": "commit status " + state, "source": "ci"}
-        total = (checks or {}).get("total_count", len(runs)) if isinstance(checks, dict) else 0
         statuses = (combined or {}).get("statuses") if isinstance(combined, dict) else []
         legacy_done = not statuses or state == "success"
         required = str(required_check or DEFAULT_CI_CHECK)
         required_ok = any(x.get("name") == required and x.get("status") == "completed" and x.get("conclusion") == "success" for x in runs)
         all_success = bool(runs) and all(x.get("status") == "completed" and x.get("conclusion") == "success" for x in runs)
-        if runs and total == len(runs) and legacy_done and all_success and required_ok:
+        if complete and total > 0 and runs and len(runs) >= total and legacy_done and all_success and required_ok:
             return {"state": "green", "detail": required + " success", "source": "ci"}
         why = "; ".join(errors) or (required + " not successful" if runs else required + " check run missing")
         return {"state": "unknown", "detail": why, "source": "none"}
