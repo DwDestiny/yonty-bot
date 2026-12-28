@@ -596,11 +596,13 @@ def sandbox(t, inst=True):
     投递、动作、设备租约、收件箱回执都写进发件箱，服务在箱外按范围校验后执行。私密路径和凭据最后盖。
     不是定时任务返回 []；要沙箱却做不到返回 None，原因在 box_why(t)。
     沙箱开不开看范围种类，不只看有没有范围文件（P1b MR3）：默认成员的默认范围没有成员级读边界，在 Claude 下不套 bwrap（跟没有范围时一样）；
-    别家的智能体本来就在沙箱里跑，带着默认范围照样搭。带 _force_sandbox 的副本（盘上是 clone 的持久对话工作区经 persistent_clone_box_task）
-    不受这条限制，一定搭真箱，搭不成返回 None（失败关闭）。inst=False 是钩子改写 shell 进的箱（shell_box）：不放实例目录。"""
-    if not t.get("scope"): return []
-    if not t.get("_force_sandbox") and not tk.agent_of(t).boxed and tk.default_scope(t): return []
-    try: return tk._sandbox(t, inst)
+    别家的智能体本来就在沙箱里跑，带着默认范围照样搭。带 _git_probe_sandbox 的副本（盘上是 clone 的持久对话工作区经 persistent_clone_box_task）
+    跳过范围早退，直接走最小探针沙箱（不挂 Claude 凭据和实例状态），搭不成返回 None（失败关闭）。
+    带 _force_sandbox 的副本同样不受早退限制。inst=False 是钩子改写 shell 进的箱（shell_box）：不放实例目录。"""
+    if not t.get("_git_probe_sandbox"):
+        if not t.get("scope"): return []
+        if not t.get("_force_sandbox") and not tk.agent_of(t).boxed and tk.default_scope(t): return []
+    try: return tk._sandbox(t, False if t.get("_git_probe_sandbox") else inst)
     except (RuntimeError, OSError, ValueError) as e:
         tk.BOX_WHY[t["id"]] = str(e); return None
 
@@ -623,6 +625,28 @@ def shell_box(t):
 def _sandbox(t, inst=True):
     bw = shutil.which("bwrap")
     if not bw: raise RuntimeError(T('本机没有 bwrap（apt install bubblewrap）'))
+    path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    if t.get("_git_probe_sandbox"):   # 持久 clone 的 git 探针：最小沙箱，不挂 Claude 凭据、实例状态和任务文件
+        home = tk._rp("~")
+        hidden = [d for d in (home, tk._rp("/tmp"), "/run/user") if os.path.isdir(d)]
+        wt, repo = tk._rp(t["worktree"]), tk._rp(t["repo"])
+        runtime_roots, runtime_links = tk._tool_runtime_scan(path)
+        chain, blocked = tk._keep_public(path + tk._pkg_roots(path) + runtime_roots)
+        runtime_links, lost = tk._keep_links(runtime_links)
+        broad = {os.path.realpath(x) for x in ("/", "/home", "/tmp", "/var", "/etc", home, tk._rp("/tmp"))}
+        ro = [p for p in dict.fromkeys([repo] + chain) if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
+        ro, extra_links = tk._ro_mounts(ro)
+        ro = [p for p in ro if os.path.exists(p) and not tk._under(p, ["/usr"]) and p not in broad]
+        if extra_links:
+            extra_links, lost_more = tk._keep_links(extra_links)
+            runtime_links.update(extra_links); lost = list(lost) + list(lost_more)
+        keep, cover = tk._fit(ro + [wt], [repo, wt], ())
+        if blocked or lost: tk._tell_private_tools(t, blocked + lost, path)
+        ro = [p for p in keep if p in ro]
+        link_args = tk._tool_runtime_link_args(runtime_links, ro + ["/usr"])
+        a = tk._box_base(bw, hidden) + sum((["--ro-bind", p, p] for p in ro), []) + ["--tmpfs", tk.ROOT]
+        if tk._under(repo, [tk._rp(tk.ROOT)]): a += ["--ro-bind", repo, repo]
+        return a + ["--bind", wt, wt] + link_args + cover + ["--setenv", "YB_IN_BOX", "1", "--remount-ro", tk.ROOT]
     try:
         with open(t["scope"]) as f: sc = json.load(f)
     except (OSError, ValueError): raise RuntimeError(T('范围文件读不了')) from None
@@ -630,7 +654,6 @@ def _sandbox(t, inst=True):
     hidden = [d for d in (home, tk._rp("/tmp"), "/run/user") if os.path.isdir(d)]
     reads = tk._scope_reads(sc)
     wt, repo = tk._rp(t["worktree"]), tk._rp(t["repo"])
-    path = [tk._rp(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     ag = tk.agent_of(t)
     cls = [] if ag.boxed else [os.path.dirname(os.path.realpath(os.path.join(d, "claude"))) for d in path if os.path.exists(os.path.join(d, "claude"))]
     extra = [tk._rp(x) for x in tk.T.get("sandbox_read") or []]   # 实例配置里额外只读放回的（装在家目录里的 MCP 服务器、工具链）
@@ -1207,14 +1230,9 @@ def persistent_chat_agy_manifest(wt):
 
 
 def persistent_clone_box_task(t):
-    """盘上是 clone 的常驻对话工作区用的任务副本：缺范围就原子写一份共享只读探针范围（state/chat-worktrees/box-probe-scope.json），
-    强制走真实 bwrap 沙箱（默认范围 Claude、未开工任务也不退回宿主机 git）。不改原任务记录。"""
-    if not t.get("scope"):
-        sp = os.path.join(tk.STATE, "chat-worktrees", "box-probe-scope.json")
-        os.makedirs(os.path.dirname(sp), exist_ok=True)
-        fsio.write(sp, json.dumps(tk.BOX_SPEC))
-        return dict(t, clone=True, scope=sp, box_scope=True, _force_sandbox=True)
-    return dict(t, clone=True, scope=t.get("scope"), _force_sandbox=True)
+    """盘上是 clone 的常驻对话工作区用的任务副本：标记 _git_probe_sandbox，强制走最小探针 bwrap 沙箱
+    （默认范围 Claude、未开工任务也不退回宿主机 git；不挂 Claude 凭据和实例状态）。不改原任务记录，不写盘。"""
+    return dict(t, clone=True, _git_probe_sandbox=True)
 
 
 def _unlink_quiet(path):
@@ -1245,6 +1263,19 @@ def _chat_git(clone, t, wt, *a):
     return tk.clone_git(tk.persistent_clone_box_task(t), *a, result=True) if clone else tk.git(wt, *a)
 
 
+def _chat_status_paths(raw):
+    """git status --porcelain -z 的输出 → 全部改动/未跟踪路径，改名、复制的下一条原路径也收进来。"""
+    out, rows, i = [], raw.split("\0"), 0
+    while i < len(rows):
+        row = rows[i]; i += 1
+        if len(row) < 4: continue
+        out.append(row[3:])
+        if row[0] in "RC" or row[1] in "RC":
+            if i < len(rows) and rows[i]: out.append(rows[i])
+            i += 1
+    return out
+
+
 def make_worktree(t):
     """按 start_ref 定的起点切出任务分支；起点找不到就报错。持久对话工作区在锁内按安全桶复用，只在首次开工安全刷新 HEAD。"""
     wt, repo = t["worktree"], t["repo"]
@@ -1264,8 +1295,9 @@ def make_worktree(t):
                 need_clone = bool(t.get("schedule") or (t.get("scope") and not tk.default_scope(t)) or tk.agent_of(t).boxed)
                 t_box = tk.persistent_clone_box_task(t) if disk_clone else t
                 if disk_clone != need_clone:
-                    st = _chat_git(disk_clone, t, wt, "status", "--porcelain", "--untracked-files=no")
-                    clean = st is not None and st.returncode == 0 and not st.stdout.strip()
+                    st = _chat_git(disk_clone, t, wt, "status", "--porcelain", "-z")
+                    paths = _chat_status_paths(st.stdout) if st is not None and st.returncode == 0 else None
+                    clean = paths is not None and all(p == "_tmp" or p.startswith("_tmp/") for p in paths)
                     if clean:
                         wip_dir = os.path.join(wt, "_tmp")
                         if os.path.isdir(wip_dir):

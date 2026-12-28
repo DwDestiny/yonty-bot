@@ -7,6 +7,7 @@ Pos:    tests/ 下按功能放的行为测试（回归：stream-json 跨工作�
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import unittest
@@ -526,3 +527,86 @@ class AgyWorktreeResumeTest(Base):
         self.assertFalse(Path(manifest).exists(), '共享 agy 清单删除')
         self.assertEqual(self._git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD', 'detached')
         self.assertFalse(t2.get('clone'), 'clone 标记更新为 False')
+
+    def test_persistent_chat_format_switch_blocks_on_untracked_file_outside_tmp(self):
+        """持久 clone 工作区在 _tmp 外有未跟踪文件时形态切换保守降级不删原目录；删掉后才安全转换并保留 _tmp。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        self.assertTrue((wt / '.git').is_dir(), 'agy 先建独立 clone')
+        (wt / '_tmp').mkdir(exist_ok=True)
+        (wt / '_tmp' / 'draft.md').write_text('keep-tmp\n', encoding='utf-8')
+        outside = wt / 'outside-draft.txt'
+        outside.write_text('keep-outside\n', encoding='utf-8')
+        self.t.update(t['id'], status='done', _force=True)
+        t2 = self._chat_task('Ann', '写稿', agent='claude', agent_req='', model='sonnet', effort='high', status='approved')
+        self.assertEqual(t2['worktree'], t['worktree'], '同桶共享持久工作区')
+        self.assertTrue(self.t.default_scope(t2), '默认范围 Claude')
+        self.t.make_worktree(t2)
+        t2 = self.t.load(t2['id'])
+        self.assertEqual(t2['worktree'], os.path.join(self.t.TASK_ROOT, str(t2['id'])), '本任务降级为 TASK_ROOT/<tid>')
+        self.assertTrue(wt.is_dir(), '原共享目录未被删')
+        self.assertTrue((wt / '.git').is_dir(), '原 clone 保留')
+        self.assertEqual(outside.read_text(encoding='utf-8'), 'keep-outside\n', '_tmp 外未跟踪文件完好')
+        self.assertEqual((wt / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-tmp\n', '_tmp 草稿完好')
+        self.t.update(t2['id'], status='done', _force=True)
+        outside.unlink()
+        t3 = self._chat_task('Ann', '写稿', agent='claude', agent_req='', model='sonnet', effort='high', status='approved')
+        self.assertEqual(t3['worktree'], t['worktree'], '同桶仍指向原持久工作区')
+        self.t.make_worktree(t3)
+        t3 = self.t.load(t3['id'])
+        self.assertEqual(t3['worktree'], t['worktree'], '无 _tmp 外文件后安全转换，不降级')
+        self.assertFalse((wt / '.git').is_dir(), '旧 clone 删除并重建为普通 git worktree')
+        self.assertTrue((wt / '.git').is_file(), '普通 worktree 的 .git 是指向主仓的文件')
+        self.assertEqual((wt / '_tmp' / 'draft.md').read_text(encoding='utf-8'), 'keep-tmp\n', '_tmp 保留')
+
+    def test_persistent_clone_probe_sandbox_excludes_claude_credentials_and_state(self):
+        """持久 clone 探针沙箱不挂 ~/.claude 与 ~/.claude.json、不生成副本，实例根只读隔离；敌对 fsmonitor 下也不挂凭据目录。"""
+        t = self._agy_member('Ann', '写稿')
+        self.t.make_worktree(t)
+        t = self.t.load(t['id'])
+        wt = Path(t['worktree'])
+        self.assertTrue((wt / '.git').is_dir(), 'agy 先建独立 clone')
+        self.t.update(t['id'], status='done', _force=True)
+        c = self._chat_task('Ann', '写稿', agent='claude', agent_req='', model='sonnet', effort='high', status='approved')
+        self.assertEqual(c['worktree'], t['worktree'], '同桶共享持久工作区')
+        self.assertTrue(self.t.default_scope(c), '默认范围 Claude')
+        home = Path(self.e.home)
+        cred_dir = home / '.claude'
+        cred_dir.mkdir(parents=True, exist_ok=True)
+        (cred_dir / 'cred.json').write_text('{"secret":"cred"}\n', encoding='utf-8')
+        (home / '.claude.json').write_text('{"token":"secret"}\n', encoding='utf-8')
+        probe = self.t.persistent_clone_box_task(c)
+        self.assertNotIn('_git_probe_sandbox', c, '不改原任务记录')
+        box = self.t.sandbox(probe)
+        self.assertTrue(box, self.t.box_why(probe))
+        args = [str(x) for x in box]
+        claude_dir = str(cred_dir)
+        self.assertFalse(any(x == claude_dir or x.startswith(claude_dir + os.sep) for x in args), '不挂 ~/.claude')
+        self.assertFalse(any('claude.json' in x for x in args), '不挂 ~/.claude.json')
+        self.assertFalse((Path(self.t.tdir(c['id'])) / 'claude.json').exists(), '不在 state/tasks/<tid>/ 生成 claude.json 副本')
+        self.assertFalse((Path(self.t.STATE) / 'chat-worktrees' / 'box-probe-scope.json').exists(), '不写探针范围文件')
+        self.assertIn(['--tmpfs', self.t.ROOT], [args[i:i + 2] for i in range(len(args) - 1)], '实例根被 --tmpfs 盖住')
+        self.assertIn(['--remount-ro', self.t.ROOT], [args[i:i + 2] for i in range(len(args) - 1)], '实例根最后 remount-ro')
+        repo_real, wt_real = str(Path(self.repo).resolve()), str(wt.resolve())
+        pairs = [args[i:i + 3] for i in range(len(args) - 2)]
+        self.assertIn(['--ro-bind', repo_real, repo_real], pairs, '只读挂载仓库')
+        self.assertIn(['--bind', wt_real, wt_real], pairs, '可写挂载目标工作树')
+        evil = self.e.work / 'evil-fsmonitor.sh'
+        evil.write_text('#!/bin/sh\ncat "$HOME/.claude/cred.json" >/dev/null 2>&1\n', encoding='utf-8')
+        evil.chmod(0o755)
+        with open(wt / '.git' / 'config', 'a', encoding='utf-8') as f:
+            f.write(f'\n[core]\n\tfsmonitor = {evil}\n')
+        seen, real_run = [], subprocess.run
+        def spy(cmd, *a, **kw):
+            if isinstance(cmd, list) and cmd and os.path.realpath(str(cmd[0])) == os.path.realpath(str(self.e.bin / 'bwrap')):
+                seen.append([str(x) for x in cmd])
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+            return real_run(cmd, *a, **kw)
+        with mock.patch.object(self.t.subprocess, 'run', spy):
+            self.t.clone_git(probe, 'status', '--porcelain', '-z', result=True)
+        self.assertTrue(seen, '探针 git 走了 bwrap')
+        got = seen[-1]
+        self.assertFalse(any(claude_dir in x for x in got), '敌对 core.fsmonitor 下箱内也不挂 ~/.claude')
+        self.assertFalse(any('claude.json' in x for x in got), '敌对 core.fsmonitor 下箱内也不挂 ~/.claude.json')
