@@ -221,9 +221,10 @@ class ChatReplyDeliveryTest(unittest.TestCase):
         ctx = e.t.need_context_block(e.t.load(x['id']))
         self.assertTrue(ctx); self.assertIn(ctx, p)
         self.assertIn(att.name, p); self.assertIn('材料' if e.t.LANG == 'zh' else 'material', p.lower())
+        body = '\n'.join(line for line in p.splitlines() if not line.startswith(('[附件]', '[Attachments]')))   # 附件行按服务约定带工作树里的材料路径
         for bad in (t['worktree'], '只改这个工作树', t['branch'],
                     '最后一条回复是给派活人看的总结：做了什么、怎么验证的、分支和合并请求链接、还剩什么'):
-            self.assertTrue(bad); self.assertNotIn(bad, p)
+            self.assertTrue(bad); self.assertNotIn(bad, body)
         for bad in ('Change only this worktree',
                     'Your final reply is the summary for the assigner: what was done, how it was verified, branch and pull request link, and what remains'):
             self.assertNotIn(bad, p)
