@@ -603,6 +603,23 @@ class HandbackEndTest(unittest.TestCase):
         self.assertFalse(t.thing_busy(t.load(pends[0]['id'])))
 
 
+    def test_member_busy_same_worktree_running_mutex_allows_waiting(self):
+        """同一持久工作区有在跑的任务时互斥（不看开工先后），等答复的 waiting 不阻断；无工作区保持只挡更早开工的运行任务。"""
+        t = self.e.t
+        cand = {'id': 20, 'member': '小满', 'chat': True, 'status': 'approved', 'created': 20, 'worktree': '/tmp/yb-wt-a'}
+        def other(created, status='running', member='小满', worktree='/tmp/yb-wt-a'):
+            return {'id': created, 'member': member, 'chat': True, 'status': status, 'created': created, 'worktree': worktree}
+        self.assertTrue(t.member_busy(cand, [other(21)]), '同工作区更新开工的在跑任务也挡')
+        self.assertFalse(t.member_busy(cand, [other(21, status='waiting')]), '同工作区的 waiting 不阻断')
+        self.assertFalse(t.member_busy(cand, [other(21, worktree='/tmp/yb-wt-b')]), '不同工作区且更晚开工的不挡')
+        self.assertTrue(t.member_busy(cand, [other(15, worktree='/tmp/yb-wt-b')]), '不同工作区仍按更早开工挡')
+        self.assertFalse(t.member_busy(cand, [other(21, member='别人')]), '别的成员不挡')
+        self.assertFalse(t.member_busy(cand, [{'id': 22, 'member': '小满', 'chat': True, 'status': 'running', 'created': 20}]),
+                         '两边没有工作区时保持 created < mine：同 created 不挡')
+        self.assertTrue(t.member_busy(cand, [{'id': 22, 'member': '小满', 'chat': True, 'status': 'running', 'created': 15}]),
+                        '两边没有工作区时更早开工的照旧挡')
+
+
 class SystemTaskAndMailboxIsolationTest(unittest.TestCase):
     """msg611-core Wave 1 核心原语：系统来源/系统轮区分、信箱隔离、系统任务提示词与审计外壳词。"""
 

@@ -17,7 +17,7 @@ import json, os, re, shlex, time
 tk: object   # tasks.py 加载本模块前放进来
 dl, fsio, ops = tk.dl, tk.fsio, tk.ops   # tasks 里一次绑好、不再换的模块
 
-__all__ = ["roles", "role_of", "role_names", "role_label", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "history_wire", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "shell_command_text", "verify_claims_marked", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff"]
+__all__ = ["roles", "role_of", "role_names", "role_label", "by_owner", "thing_name", "sibling_key", "_sib_path", "sibling", "sibling_notes", "parse_handoff", "_sib_write", "_conv_path", "sibling_save", "history_wire", "record_text", "things_of", "resolve_thing", "thing_busy", "member_busy", "verify_outside", "norm_verify", "shell_command_text", "verify_claims_marked", "task_op", "handover_take", "handback_take", "handback_text", "_flat", "old_marks", "old_nudge", "hb_nudge", "all_siblings", "sibling_fork", "sibling_head", "committed", "role_check", "_change_src", "changes", "change_diff", "_head_loc", "_member_sib_ref", "chat_reset_at", "reset_chat_head", "reset_chat_head_for_bucket", "sibling_drop_head", "sibling_head_compact"]
 
 
 def roles():
@@ -131,6 +131,122 @@ def _sib_write(p, s):
     fsio.write_json(p, s, 1)
 
 
+def _member_sib_ref(m):
+    """成员档案对应的那件事档案引用：常驻成员没有 line 时归到「成员-键」，和 fire 建任务用同一个名字。"""
+    if not isinstance(m, dict) or not m.get("repo"): return None
+    return {"repo": m["repo"], "thing": m.get("line") or tk.members.thing_of(m)}
+
+
+def _head_loc(t):
+    """任务会话头落在档案的哪个槽位：(怎么存, 桶, 键)。空桶 fail-closed 返回 None。
+    对话轮存 chat_heads[bucket][model]；非对话无成员、非系统/定时的普通工作存档 heads[model] 并更新顶层；
+    有成员或系统/定时的非对话任务：owner-p2p 仍存 heads[model] 并更新顶层，其他非空桶存 heads[model@bucket]，不动顶层。"""
+    model = (t or {}).get("model") or ""
+    if tk.is_chat_task(t):
+        bucket = tk.chat_bucket_of(t)
+        return ("chat", bucket, model) if bucket else None
+    sysish = bool((t or {}).get("schedule")) or tk.is_system_origin(t)
+    if not (t or {}).get("member") and not sysish:
+        return ("work", "", model)
+    bucket = tk.chat_bucket_of(t)
+    if not bucket: return None
+    if bucket == "owner-p2p": return ("work", "owner-p2p", model)
+    return ("work", bucket, f"{model}@{bucket}")
+
+
+def chat_reset_at(m, bucket):
+    """成员某个对话桶上次翻篇的时间；空桶、没有成员档案或没有仓库返回 0。"""
+    if not bucket: return 0
+    ref = tk._member_sib_ref(m)
+    if not ref: return 0
+    return (tk.sibling(ref).get("chat_reset_at") or {}).get(bucket) or 0
+
+
+def reset_chat_head(member_key, bucket):
+    """把成员的某个对话桶翻篇：删掉该桶的全部对话头并记下翻篇时间；空桶直接返回 False。"""
+    if not bucket: return False
+    m = tk.members.get(tk._me(), member_key)
+    ref = tk._member_sib_ref(m)
+    if not ref: return False
+    p = tk._sib_path(ref, ".json")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with tk._Lock(os.path.join(os.path.dirname(p), ".lock")):
+        s = tk.sibling(ref)
+        proj, _ = tk.sibling_key(ref)
+        s.setdefault("project", proj)
+        s.setdefault("thing", tk.canon_thing(ref["thing"]))
+        if isinstance(s.get("chat_heads"), dict): s["chat_heads"].pop(bucket, None)
+        s.setdefault("chat_reset_at", {})[bucket] = time.time()
+        tk._sib_write(p, s)
+    return True
+
+
+def reset_chat_head_for_bucket(bucket):
+    """给所有在岗成员翻同一个对话桶；空桶直接返回 False。"""
+    if not bucket: return False
+    for m in tk.members.live(tk._me()):
+        tk.reset_chat_head(m["name"], bucket)
+    return True
+
+
+def sibling_drop_head(t, model):
+    """按 _head_loc(t) 精确删掉一个会话头（换模型接手不再分叉）；只清对应槽位，work 的顶层 head 匹配时才清空。"""
+    p = tk._sib_path(t, ".json")
+    if not os.path.exists(p): return
+    loc = tk._head_loc(dict(t, model=model))
+    if not loc: return
+    kind, bucket, key = loc
+    with tk._Lock(os.path.join(os.path.dirname(p), ".lock")):
+        s = tk.sibling(t)
+        if kind == "chat":
+            chs = s.get("chat_heads") or {}
+            b = chs.get(bucket) or {}
+            h = b.get(key) or {}
+            if h.get("head") != t.get("session_id"): return
+            b.pop(key, None)
+            if b: chs[bucket] = b
+            else: chs.pop(bucket, None)
+            s["chat_heads"] = chs
+        else:
+            hs = s.get("heads") or {}
+            h = hs.get(key) or {}
+            if h.get("head") != t.get("session_id"): return
+            hs.pop(key, None)
+            s["heads"] = hs
+            if bucket in ("", "owner-p2p") and s.get("head") == h["head"]: s["head"] = ""
+        tk._sib_write(p, s)
+
+
+def sibling_head_compact(t, ok):
+    """趁热压缩后按 _head_loc(t) 更新这个会话头；找不到对应头返回 False。"""
+    loc = tk._head_loc(t)
+    if not loc: return False
+    kind, bucket, key = loc
+    p = tk._sib_path(t, ".json")
+    with tk._Lock(os.path.join(os.path.dirname(p), ".lock")):
+        s = tk.sibling(t)
+        if kind == "chat":
+            hs = ((s.get("chat_heads") or {}).get(bucket) or {})
+            h = hs.get(key)
+        else:
+            hs = s.get("heads") or {}
+            h = hs.get(key)
+        if not h or h.get("head") != t.get("session_id"): return False
+        now = time.time()
+        h.update(compacted=now, **({"ctx": min(h.get("ctx") or 0, 30000), "last_used": now} if ok else {}))
+        if kind == "chat":
+            chs = s.get("chat_heads") or {}
+            b = chs.get(bucket) or {}
+            b[key] = h
+            chs[bucket] = b
+            s["chat_heads"] = chs
+        else:
+            s["heads"] = hs
+            if bucket in ("", "owner-p2p") and s.get("head") == h["head"] and ok: s.update(ctx=h["ctx"], last_used=now)
+        tk._sib_write(p, s)
+    return True
+
+
 def _conv_path(t):
     proj, _ = tk.sibling_key(t)
     return os.path.join(tk.TEAM, proj, '_约定.md')
@@ -148,12 +264,28 @@ def sibling_save(t, ctx, notes, total=0):
         s.update(project=proj, thing=tk.canon_thing(t.get("thing") or tk.MAIN_THING), tasks=done,
                  goal=s.get("goal") or t.get("title", ""), updated=time.time())
         ag = tk.agent_of(t)
-        if (ag.fork or getattr(ag, "cont", False)) and tk.roles().get(t.get("role") or "", {}).get("resume", True):   # 会话头按模型分（缓存按模型分），换模型的活不挤掉原来的头
-            heads = s.get("heads") or {}
-            old_head = heads.get(t.get("model") or "") or {}
-            residue = (int(old_head.get("residue") or 0) if t.get("forked_from") else 0) + int(t.get("ctx_head") or 0)
-            heads[t.get("model") or ""] = {"head": t["session_id"], "ctx": ctx, "last_used": time.time(), "total": total, "task": t["id"], "residue": residue}
-            s.update(heads=heads, head=t["session_id"], ctx=ctx, model=t.get("model") or "", last_used=time.time())
+        if (ag.fork or getattr(ag, "cont", False)) and tk.roles().get(t.get("role") or "", {}).get("resume", True):   # 会话头按模型和桶分，换模型的活不挤掉原来的头
+            loc = tk._head_loc(t)
+            if loc:
+                kind, bucket, key = loc
+                if kind == "chat":
+                    reset_at = (s.get("chat_reset_at") or {}).get(bucket)
+                    if not (reset_at and (t.get("created") or 0) <= reset_at):
+                        chs = s.get("chat_heads") or {}
+                        b = chs.get(bucket) or {}
+                        old_head = b.get(key) or {}
+                        residue = (int(old_head.get("residue") or 0) if t.get("forked_from") else 0) + int(t.get("ctx_head") or 0)
+                        b[key] = {"head": t["session_id"], "ctx": ctx, "last_used": time.time(), "total": total, "task": t["id"], "residue": residue}
+                        chs[bucket] = b
+                        s["chat_heads"] = chs
+                else:
+                    heads = s.get("heads") or {}
+                    old_head = heads.get(key) or {}
+                    residue = (int(old_head.get("residue") or 0) if t.get("forked_from") else 0) + int(t.get("ctx_head") or 0)
+                    heads[key] = {"head": t["session_id"], "ctx": ctx, "last_used": time.time(), "total": total, "task": t["id"], "residue": residue}
+                    s["heads"] = heads
+                    if bucket in ("", "owner-p2p"):
+                        s.update(head=t["session_id"], ctx=ctx, model=t.get("model") or "", last_used=time.time())
         for key in ("now", "todo"):
             if h.get(key): s[key] = tk.cut("\n".join(h[key]), 1500)
         if h.get("decisions"):
@@ -239,13 +371,17 @@ def thing_busy(t, pool=None):
 
 def member_busy(t, pool=None):
     """handoff --need new 在成员忙着时另起的工作节点，等这个成员空下来。成员忙只算它名下在跑的任务；
-    等答复、排队的不算。真正新起的一轮一定晚于占着名额的那件活（别的直达会进在跑任务的收件箱，不另起一轮），
-    所以只被更早的在跑任务挡住；比它晚开工的不挡它。thing_busy 只管同一仓库同一件事；方案派出去的后台活不在这一层互相串行。"""
+    等答复、排队的不算。同一个持久对话工作区（realpath 相同）有在跑的任务时一律占着，不看开工时间；
+    没有工作区（老任务）沿用「只被更早的在跑任务挡住」；比它晚开工的不挡它。thing_busy 只管同一仓库同一件事；方案派出去的后台活不在这一层互相串行。"""
     if not t.get("member") or not t.get("chat"): return False
     mine = t.get("created") or t.get("id") or 0
+    tw = t.get("worktree") or ""
     for x in tk.all_tasks() if pool is None else pool:
         if x["id"] == t["id"] or x.get("member") != t.get("member"): continue
-        if x.get("status") == "running" and (x.get("created") or x.get("id") or 0) < mine: return True
+        if x.get("status") != "running": continue
+        xw = x.get("worktree") or ""
+        if tw and xw and os.path.realpath(tw) == os.path.realpath(xw): return True
+        if (x.get("created") or x.get("id") or 0) < mine: return True
     return False
 
 
@@ -511,8 +647,20 @@ def sibling_fork(t):
     residue_budget = int(tk.tree_conf().get("session_residue_chars") or 0)
     if residue_budget and int(h.get("residue") or 0) >= residue_budget: return ""   # 同一段会话里历次提示头累计到顶：下一件新开，不接着这段会话（任务树 MR4）
 
+    last = tk.load(h["task"]) if str(h.get("task") or "").isdigit() else None
+    strict = bool(t.get("member")) or bool(t.get("schedule")) or tk.is_system_origin(t) or tk.is_chat_task(t)
+    if strict:
+        tb = tk.chat_bucket_of(t)
+        if not tb: return ""
+        if h.get("task") and last is None: return ""
+        if last is not None:
+            if tk.chat_bucket_of(last) != tb: return ""
+            if tk.is_chat_task(t):
+                m = tk.members.get(tk._me(), t.get("member")) if t.get("member") else None
+                reset_at = tk.chat_reset_at(m, tb) if m else 0
+                if reset_at and (last.get("created") or 0) <= reset_at: return ""
+    if last is not None and tk.agent_of(last).name != ag.name: return ""
     if not ag.fork:   # 续接同一段对话：上一个用它的任务必须收完（同一件事同时只有一个在跑，thing_busy 管）
-        last = tk.load(h["task"]) if str(h.get("task") or "").isdigit() else None
         if not (last and last["id"] != t["id"] and last.get("status") == "done"): return ""
         if ag.name == "agy":
             lw, tw = (last.get("worktree") or ""), (t.get("worktree") or "")
@@ -528,9 +676,14 @@ def sibling_fork(t):
 
 
 def sibling_head(t):
-    """这件事在这个模型上的会话头。"""
+    """这件事在这个模型、这个桶上的会话头；空桶 fail-closed 返回空。"""
+    loc = tk._head_loc(t)
+    if not loc: return {}
+    kind, bucket, key = loc
     s = tk.sibling(t)
-    return (s.get("heads") or {}).get(t.get("model") or "") or {}
+    if kind == "chat":
+        return ((s.get("chat_heads") or {}).get(bucket) or {}).get(key) or {}
+    return (s.get("heads") or {}).get(key) or {}
 
 
 def committed(t):

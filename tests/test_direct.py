@@ -118,6 +118,116 @@ class RouteTest(DirectBase):
         self.assertIsNone(self.b.talk_get('p2p:oc_p'), '成员退场，对话中作废')
 
 
+    def test_new_during_running_chat_task_locked_no_resurrection_or_reuse(self):
+        """运行中的旧对话轮遇到 /new：旧任务收尾不把头写回已翻篇的桶，之后也不会被 recent 复用，新任务的头不被盖掉。"""
+        self.say('Max：旧话题')
+        old = self.mine()[0]
+        old_loaded = self.t.update(old['id'], status='running', session_id='old-session')
+        m = self.M.get(self.me, 'Max')
+        self.t.sibling_save(old_loaded, 100, '现状：旧轮第一段', total=1)
+        loc = self.t._head_loc(old_loaded)
+        self.assertEqual(loc[:2], ('chat', 'owner-p2p'), loc)
+        s = self.t.sibling(self.t._member_sib_ref(m))
+        self.assertEqual(s['chat_heads']['owner-p2p'][loc[2]]['head'], 'old-session')
+        self.say('/new')
+        reset_at = self.t.chat_reset_at(m, 'owner-p2p')
+        self.assertGreater(reset_at, 0)
+        s = self.t.sibling(self.t._member_sib_ref(m))
+        self.assertFalse((s.get('chat_heads') or {}).get('owner-p2p'), '/new 删掉 owner-p2p 对话头')
+        self.assertNotIn('新话题', [x['text'] for x in self.t.inbox_items(old['id'])])
+        self.say('Max：新话题')
+        new = [x for x in self.mine() if x['id'] != old['id']][-1]
+        self.assertNotIn('新话题', [x['text'] for x in self.t.inbox_items(old['id'])], '旧任务被 reset_at 挡在复用之外')
+        self.assertEqual(len(self.mine()), 2)
+        new_loaded = self.t.update(new['id'], status='running', session_id='new-session')
+        self.t.sibling_save(new_loaded, 300, '现状：新轮')
+        old_loaded = self.t.update(old['id'], status='done', finished=time.time())
+        old_loaded = self.t.update(old['id'], _force=True, _touch=False, updated=time.time() + 50)
+        self.t.sibling_save(old_loaded, 200, '现状：旧轮收尾\n决定：旧决定还在\n其他：旧笔记')
+        s = self.t.sibling(self.t._member_sib_ref(m))
+        nloc = self.t._head_loc(new_loaded)
+        self.assertEqual(s['chat_heads']['owner-p2p'][nloc[2]]['head'], 'new-session', '旧任务收尾不写回、不盖掉新头')
+        self.assertEqual(s.get('now'), '旧轮收尾')
+        with open(self.t._sib_path(old_loaded, '.md'), encoding='utf-8') as f: notes = f.read()
+        self.assertIn('旧笔记', notes)
+        self.assertTrue(any(d['text'] == '旧决定还在' for d in s.get('decisions') or []), '笔记和决定照旧保留')
+        self.t.update(new['id'], status='done', finished=time.time())
+        self.say('Max：再来一句')
+        self.assertIn('再来一句', [x['text'] for x in self.t.inbox_items(new['id'])])
+        self.assertNotIn('再来一句', [x['text'] for x in self.t.inbox_items(old['id'])], '即便旧任务 updated 更新，也因 created <= reset_at 不被复用')
+        self.assertEqual(len(self.mine()), 2)
+
+    def test_owner_coord_new_and_mate_p2p_new_bucket_isolation(self):
+        """主人主控私聊 /new 清全部在岗成员的 owner-p2p；/talk 里只清该成员；非主人私聊 /new 只清本人 p2p 桶。"""
+        self.member('Ann')
+        def seed(groups):
+            for name, buckets in groups.items():
+                m = self.M.get(self.me, name)
+                ref = self.t._member_sib_ref(m)
+                p = self.t._sib_path(ref, '.json')
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                self.t._sib_write(p, {'project': self.t.sibling_key(ref)[0], 'thing': ref['thing'],
+                    'chat_heads': {b: {'sonnet': {'head': 'h-' + b, 'ctx': 10, 'last_used': time.time(), 'task': 1}} for b in buckets}})
+        def state(name):
+            s = self.t.sibling(self.t._member_sib_ref(self.M.get(self.me, name)))
+            return s.get('chat_heads') or {}, s.get('chat_reset_at') or {}
+        probe = self.e.ev('/new', sender=A.MATE, chat='oc_mate', chat_type='p2p')
+        mate_bucket = self.t.chat_bucket_of({'origin': probe, 'requester': {'channel': probe.get('channel') or self.t.DEFAULT_CHANNEL, 'id': probe.get('sender_id') or '', 'owner': False}, 'initiator': None, 'schedule': None})
+        self.assertTrue(mate_bucket.startswith('p2p-'), mate_bucket)
+        seed({'Max': ['owner-p2p', 'sys', 'grp-abc', mate_bucket, 'p2p-other'], 'Ann': ['owner-p2p', 'grp-abc']})
+        self.say('/new')
+        self.assertIn('翻篇', self.said())
+        for name in ('Max', 'Ann'):
+            h, r = state(name)
+            self.assertNotIn('owner-p2p', h)
+            self.assertGreater(r.get('owner-p2p') or 0, 0)
+        h, _ = state('Max')
+        for b in ('sys', 'grp-abc', mate_bucket, 'p2p-other'): self.assertIn(b, h, '主控 /new 只清 owner-p2p')
+        seed({'Max': ['owner-p2p', 'grp-abc'], 'Ann': ['owner-p2p']})
+        self.say('/talk Max')
+        self.say('/new')
+        hm, _ = state('Max'); ha, _ = state('Ann')
+        self.assertNotIn('owner-p2p', hm); self.assertIn('grp-abc', hm)
+        self.assertIn('owner-p2p', ha, '/talk 里只清对话中的成员')
+        seed({'Max': ['owner-p2p', 'grp-abc', mate_bucket, 'p2p-other'], 'Ann': ['owner-p2p', mate_bucket, 'p2p-other']})
+        self.say('/new', sender=A.MATE, chat='oc_mate', chat_type='p2p')
+        for name in ('Max', 'Ann'):
+            h, r = state(name)
+            self.assertNotIn(mate_bucket, h)
+            self.assertGreater(r.get(mate_bucket) or 0, 0)
+            for b in ('owner-p2p', 'p2p-other'): self.assertIn(b, h, '非主人 /new 不碰 owner-p2p 或别人的桶')
+        self.assertIn('grp-abc', state('Max')[0])
+
+    def test_owner_dm_prefers_active_owner_bucket_and_never_resumes_done_group_chat(self):
+        """主人私聊直达：同时在办群任务与在办 owner-p2p 时先落 owner-p2p；群任务 done 后绝不复用该群任务（新起一轮落在 owner-p2p 桶）。"""
+        def ev(text, mid, chat, chat_type):
+            e = self.e.ev(text, chat=chat, chat_type=chat_type); e['message_id'] = mid; return e
+        def send(name, text, mid, chat, chat_type):
+            return self.M.deliver(self.me, name, text, self.b.member_info(ev(text, mid, chat, chat_type)))
+        # 1) 同时在办的群任务 + owner-p2p：主人私聊落自己的 owner-p2p，不串进群任务
+        st, own, msg = send('Max', '主人私聊开工', 'om_p1', 'oc_p', 'p2p')
+        self.assertEqual(st, 'fired', msg)
+        self.assertEqual(self.t.chat_bucket_of(own), 'owner-p2p')
+        st, g, msg = send('Max', '群里开工', 'om_g1', 'oc_g', 'group')
+        self.assertEqual(st, 'fired', msg)
+        self.t.update(g['id'], status='running'); self.t.update(own['id'], status='running')
+        self.t.update(g['id'], _touch=False, updated=time.time() + 50)   # 群任务动得更近：没有同桶优先就会误选它
+        st, hit, msg = send('Max', '接着私聊说', 'om_p2', 'oc_p', 'p2p')
+        self.assertEqual((st, hit['id']), ('inbox', own['id']), msg)
+        self.assertNotIn('接着私聊说', [x['text'] for x in self.t.inbox_items(g['id'])])
+        # 2) 群任务 done 后：主人私聊绝不复用它，新起一轮落在 owner-p2p 桶
+        self.member('Bob', parent='Max')
+        st, bg, msg = send('Bob', '群里开工', 'om_g2', 'oc_g', 'group')
+        self.assertEqual(st, 'fired', msg)
+        self.t.update(bg['id'], status='running'); self.t.update(bg['id'], status='done', finished=time.time())
+        st, fresh, msg = send('Bob', '群任务结束后再说', 'om_p3', 'oc_p', 'p2p')
+        self.assertEqual(st, 'fired', msg)
+        self.assertNotEqual(fresh['id'], bg['id'])
+        self.assertEqual(self.t.chat_bucket_of(fresh), 'owner-p2p')
+        self.assertTrue(os.path.basename(fresh.get('worktree') or '').endswith('owner-p2p'), fresh.get('worktree'))
+        self.assertEqual(self.t.load(bg['id'])['status'], 'done')
+        self.assertNotIn('群任务结束后再说', [x['text'] for x in self.t.inbox_items(bg['id'])])
+
     def test_first_private_message_gets_service_welcome_once(self):
         """第一次私聊：服务直接发固定欢迎（不起模型），状态记下后第二句不再发；第一句仍照常进主控。欢迎不替主人猜仓库路径。"""
         state = self.e.inst / WELCOME

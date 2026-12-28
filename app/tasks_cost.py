@@ -223,14 +223,7 @@ def craft_of(v):
 
 def sibling_drop(t, model):
     """验证没过、换了人的会话不再拿来分叉。"""
-    p = tk._sib_path(t, ".json")
-    if not os.path.exists(p): return
-    with tk._Lock(os.path.join(os.path.dirname(p), ".lock")):
-        s = tk.sibling(t); h = (s.get("heads") or {}).get(model) or {}
-        if h.get("head") != t.get("session_id"): return
-        s["heads"].pop(model)
-        if s.get("head") == h["head"]: s["head"] = ""
-        tk.fsio.write_json(p, s, 1)
+    tk.sibling_drop_head(t, model)
 
 def _escalation_budget(t, up, why, cost=0):
     """换高一档时的预算：人明确写过的不动，否则至少抬到升档预算那一档的底（xhigh 再乘系数）。escalate 接手旧会话的传已经花掉的 cost；重做的新节点没花过。"""

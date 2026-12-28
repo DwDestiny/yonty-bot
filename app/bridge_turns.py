@@ -1139,6 +1139,14 @@ def handle(ev):
     if ev.get("chat_type") == "p2p" and text in br.NEW_CMDS:
         br.keep_close(key, "the chat started a new session")
         with br.lock: br.sessions.pop(key, None); br.save(br.SESS_FILE, br.sessions)
+        if br.TASKS_ON:
+            if br.is_owner(ev):
+                mkey = br.feishu_bound_member(ev) or br.talk_get(key)
+                if mkey: tasks.reset_chat_head(mkey, "owner-p2p")
+                else: tasks.reset_chat_head_for_bucket("owner-p2p")
+            else:
+                bucket = tasks.chat_bucket_of({"origin": ev, "requester": {"channel": ev.get("channel") or tasks.DEFAULT_CHANNEL, "id": ev.get("sender_id") or "", "owner": False}, "initiator": None, "schedule": None})
+                if bucket.startswith("p2p-"): tasks.reset_chat_head_for_bucket(bucket)
         br.reply(ev, _voice_line("new_chat", T('好，翻篇了，新话题请讲。')), False); return
     try: sr = br.service_command(ev)
     except Exception:
