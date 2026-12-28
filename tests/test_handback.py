@@ -8,6 +8,7 @@ import json, os, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_accept_flow as AF
 import test_team as TT
+import bases as TB
 import time
 from pathlib import Path
 from test_accept_flow import Inst  # noqa: E402
@@ -157,35 +158,212 @@ class ChatReplyDeliveryTest(unittest.TestCase):
         self.e = AF.Inst(self)
         (self.e.bin / 'claude').write_text(FAKE)
         self.e.fake_state.mkdir(parents=True, exist_ok=True)
+        self.serve_ident(self.e)
+
+    def serve_ident(self, e):
+        srv = e.b.ident_start()
+        self.addCleanup(srv.close)
+        self.addCleanup(e.b.ungrant, os.getpid())
+
+    def run_on(self, e, x):
+        e.b.grant(os.getpid(), {'task': x['id']})
+        try: e.t.run(x['id'])
+        finally: e.b.ungrant(os.getpid())
 
     def run_plan(self, plan, chat=True, **kw):
         (self.e.fake_state / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False))
         x = self.e.task(**kw)
         if chat: self.e.t.update(x['id'], chat=True)   # 夹具的 chat 是聊天号：对话轮标记建完再打
-        self.e.t.run(x['id'])
+        self.run_on(self.e, x)
+        return self.e.t.load(x['id']), self.e.t.events(x['id'])
+
+    def lead_task(self, e=None, **kw):
+        e = e or self.e
+        tk = e.t
+        lead = tk.members.lead_of(tk._me(), 'proj')['name']
+        kw.setdefault('thing', '对话测试')
+        x = e.task(member=lead, **kw)
+        tk.update(x['id'], chat=True)
+        return tk.load(x['id'])
+
+    def run_chat_plan(self, plan, e=None, **kw):
+        e = e or self.e
+        (e.fake_state / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False))
+        x = self.lead_task(e, **kw)
+        self.run_on(e, x)
+        return e.t.load(x['id']), e.t.events(x['id'])
+
+    def run_existing(self, plan, x):
+        (self.e.fake_state / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False))
+        self.run_on(self.e, x)
         return self.e.t.load(x['id']), self.e.t.events(x['id'])
 
     def calls(self): return len(list(self.e.fake_state.glob('call*.json')))
     def prompt(self, n): return json.loads((self.e.fake_state / f'call{n}.json').read_text())['prompt']
 
     def check_as_is(self, e, guide, delivery):
-        """对话轮不跑 handback、直接写答复：只调一次模型，事件正文就是答复；提示词教的是对话轮的规矩（guide），不教交付的（delivery）。"""
+        """对话轮不跑 handback、直接写答复：只调一次模型，事件正文就是答复；提示词是轻量对话轮模板（教 reply/dispatch，不教交付规矩），带附件和原件包上下文。"""
         (e.bin / 'claude').write_text(FAKE); e.fake_state.mkdir(parents=True, exist_ok=True)
+        root = e.t.create_need_root(str(e.repo), '对话需求', 'NEED-CTX-原话', {'message_id': 'om_need_ctx'})
+        att = e.inst / 'inbox' / 'note.txt'; att.parent.mkdir(parents=True, exist_ok=True); att.write_text('ATTACH', encoding='utf-8')
         (e.fake_state / 'plan.json').write_text(json.dumps([{'text': LONG_REPLY}], ensure_ascii=False))
-        x = e.task(); e.t.update(x['id'], chat=True); e.t.run(x['id'])
+        x = e.task(tree={'parent': root['id'], 'root': root['id']}, attachments=[str(att)])
+        e.t.update(x['id'], chat=True)
+        self.run_on(e, x)
         t, ev = e.t.load(x['id']), e.t.events(x['id'])
         self.assertEqual(t['status'], 'done', ev); self.assertEqual(len(list(e.fake_state.glob('call*.json'))), 1)
         self.assertEqual(ev[-1]['kind'], 'done'); self.assertEqual(ev[-1]['text'], LONG_REPLY)
         p = json.loads((e.fake_state / 'call0.json').read_text())['prompt']
-        self.assertIn(guide, p); self.assertIn(e.t.ops.usage('handback', e.t.TASKS_CMD), p); self.assertIn(e.t.ops.usage('ask', e.t.TASKS_CMD), p)
+        self.assertIn(guide, p); self.assertIn(e.t.verify_line(t), p); self.assertIn(e.t.ops.usage('handback', e.t.TASKS_CMD), p); self.assertIn(e.t.ops.usage('ask', e.t.TASKS_CMD), p)
+        self.assertIn(e.t.ops.usage('reply', e.t.TASKS_CMD), p); self.assertIn(e.t.ops.usage('dispatch', e.t.TASKS_CMD), p)
+        prefix = f'[长任务 {e.t.ref(t)}] {t["title"]}' if e.t.LANG == 'zh' else f'[Task {e.t.ref(t)}] {t["title"]}'
+        self.assertTrue(p.startswith(prefix), p[:200])
+        ctx = e.t.need_context_block(e.t.load(x['id']))
+        self.assertTrue(ctx); self.assertIn(ctx, p)
+        self.assertIn(att.name, p); self.assertIn('材料' if e.t.LANG == 'zh' else 'material', p.lower())
+        body = '\n'.join(line for line in p.splitlines() if not line.startswith(('[附件]', '[Attachments]')))   # 附件行按服务约定带工作树里的材料路径
+        for bad in (t['worktree'], '只改这个工作树', t['branch'],
+                    '最后一条回复是给派活人看的总结：做了什么、怎么验证的、分支和合并请求链接、还剩什么'):
+            self.assertTrue(bad); self.assertNotIn(bad, body)
+        for bad in ('Change only this worktree',
+                    'Your final reply is the summary for the assigner: what was done, how it was verified, branch and pull request link, and what remains'):
+            self.assertNotIn(bad, p)
+        for bad in ('$', '美元', 'USD', 'dollar'):
+            self.assertNotIn(bad, p)
         self.assertNotIn(delivery, p)
         return ev
 
     def test_chat_reply_without_handback_is_delivered_as_is_in_both_languages(self):
-        ev = self.check_as_is(self.e, '对话轮不用跑 handback', '派活时没定验证命令')
+        ev = self.check_as_is(self.e, '对话轮（不是交付）：要对用户说的话必须通过', '派活时没定验证命令')
         self.assertNotIn(NO_VERIFY, ev[-1]['text']); self.assertNotIn('结论：BLOCKED', ev[-1]['text'])
         en = AF.Inst(self, cfg_patch=lambda c: c.update(language='en'))   # 英文实例：同一条规矩用英文再核一次
-        self.check_as_is(en, 'Chat round — no handback needed', 'no verify command was set at dispatch')
+        self.check_as_is(en, 'Chat round (not a delivery): everything you want to say to the user must be sent explicitly', 'no verify command was set at dispatch')
+
+    def test_human_lead_chat_explicit_reply_is_clean_and_keeps_internal_audit(self):
+        audit = '[收到 i1]\n内部审计全文 AUDIT-FULL-1\n命令过程细节'
+        t, ev = self.run_chat_plan([{'cli': [{'args': ['reply'], 'stdin': '给用户的干净结论 CLEAN-REPLY-1'}], 'text': audit}], title='显式回复')
+        self.assertEqual(self.calls(), 1)
+        self.assertEqual(t['status'], 'done', ev)
+        self.assertFalse(ev[-1].get('unspoken'))
+        self.assertIn('AUDIT-FULL-1', ev[-1]['text'])
+        tk = self.e.t
+        self.assertTrue(tk.dl.has_explicit_direct(tk._me(), t, kinds=('完成',)))
+        recs = [r for r in tk.dl.load(tk._me()) if r.get('direct') and 'CLEAN-REPLY-1' in r['text']]
+        self.assertEqual(len(recs), 1); self.assertEqual(recs[0]['text'], '给用户的干净结论 CLEAN-REPLY-1')
+        self.assertNotIn('AUDIT-FULL-1', recs[0]['text'])
+        self.assertIn('AUDIT-FULL-1', str(self.e.b.task_command(self.e.ev('/task info ' + tk.ref(t)))))
+        self.assertTrue(self.e.b.member_say(t, ev[-1], len(ev) - 1))
+        self.assertFalse([r for r in tk.dl.load(tk._me()) if r.get('direct') and 'AUDIT-FULL-1' in r.get('text', '')])
+        self.assertTrue([d for d in self.e.decisions() if d.get('kind') == tk.plabel('decision', 'explicit_direct_skip')])
+
+    def test_human_lead_chat_missing_reply_gets_one_nudge_then_clean_reply(self):
+        for lang in ('zh', 'en'):
+            with self.subTest(lang=lang):
+                e = self.e if lang == 'zh' else AF.Inst(self, cfg_patch=lambda c: c.update(language='en'))
+                if e is not self.e:
+                    (e.bin / 'claude').write_text(FAKE); e.fake_state.mkdir(parents=True, exist_ok=True)
+                    self.serve_ident(e)
+                nudge = e.t.tr('tasks.reply_nudge', reply=e.t.ops.usage('reply', e.t.TASKS_CMD))
+                for bad in ('$', '美元', 'USD', 'dollar'):
+                    self.assertNotIn(bad, nudge)
+                plan = [{'text': '第一轮内部审计 AUDIT-NUDGE-1'},
+                        {'cli': [{'args': ['reply'], 'stdin': '给用户的干净结论 NUDGE-REPLY-1'}], 'text': '第二轮内部审计 AUDIT-NUDGE-2'}]
+                t, ev = self.run_chat_plan(plan, e=e, title='退回提醒 ' + lang)
+                calls = sorted(e.fake_state.glob('call*.json'), key=lambda p: int(p.stem[4:]))
+                self.assertEqual(len(calls), 2, ev)
+                p1 = json.loads(calls[1].read_text())['prompt']
+                self.assertIn(nudge, p1)
+                for bad in ('$', '美元', 'USD', 'dollar'):
+                    self.assertNotIn(bad, p1)
+                self.assertTrue([d for d in e.decisions() if d.get('kind') == e.t.i18n.T('回执退回') and d.get('task') == t['id']])
+                self.assertEqual(t['status'], 'done', ev); self.assertFalse(ev[-1].get('unspoken'))
+                self.assertTrue(e.t.dl.has_explicit_direct(e.t._me(), t, kinds=('完成',)))
+                recs = [r for r in e.t.dl.load(e.t._me()) if r.get('direct') and 'NUDGE-REPLY-1' in r.get('text', '')]
+                self.assertEqual(len(recs), 1); self.assertEqual(recs[0]['text'], '给用户的干净结论 NUDGE-REPLY-1')
+
+    def test_human_lead_chat_without_reply_twice_marks_unspoken_and_degrades_to_brief(self):
+        long_text = '方案对比：\n' + '\n'.join(f'{i}. 方案{i}：细节 LONG-DETAIL-1' for i in range(1, 9))
+        t, ev = self.run_chat_plan([{'text': long_text}], title='两轮未回复')
+        self.assertEqual(self.calls(), 2)
+        self.assertEqual(t['status'], 'done', ev)
+        self.assertTrue(ev[-1].get('unspoken'))
+        tk = self.e.t
+        action, brief, reason = self.e.b.human_event_action(t, ev[-1], member_display='负责人')
+        self.assertEqual((action, reason), ('brief', ''))
+        self.assertTrue(self.e.b.member_say(t, ev[-1], len(ev) - 1))
+        recs = [r for r in tk.dl.load(tk._me()) if r.get('direct') and r.get('svc')]
+        self.assertTrue(recs, tk.dl.load(tk._me()))
+        got = recs[-1]['text']
+        self.assertLessEqual(len(got.splitlines()), 3, got)
+        self.assertIn('/task ' + tk.ref(t), got)
+        self.assertNotIn('LONG-DETAIL-1', got)
+        self.assertNotIn('方案 8'.replace(' ', ''), got)
+
+    def test_human_lead_chat_pending_outbox_reply_skips_nudge_and_bridge_dedups(self):
+        t = self.lead_task(title='发件箱待消费')
+        d = self.e.t.tdir(t['id'])
+        with open(os.path.join(d, 'outbox.jsonl'), 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'op': 'reply', 'text': '发件箱里的干净回复 OUTBOX-REPLY-1', 'rid': 'b' * 32}, ensure_ascii=False) + '\n')
+        self.assertTrue(self.e.t.outbox_has_pending_reply(t['id']))
+        self.assertFalse(os.path.exists(os.path.join(d, 'outbox.off')))
+        t2, ev = self.run_existing([{'text': '原始施工日志 OUTBOX-RAW-1'}], t)
+        self.assertEqual(self.calls(), 1)
+        self.assertEqual(t2['status'], 'done', ev)
+        self.assertTrue(ev[-1].get('unspoken'))
+        self.assertFalse(os.path.exists(os.path.join(d, 'outbox.off')), '只读探测不改 outbox.off')
+        self.assertTrue(self.e.b.member_say(t2, ev[-1], len(ev) - 1))
+        self.assertFalse(self.e.t.outbox_has_pending_reply(t2['id']))
+        recs = [r for r in self.e.t.dl.load(self.e.t._me()) if r.get('direct') and 'OUTBOX-REPLY-1' in r.get('text', '')]
+        self.assertEqual(len(recs), 1)
+        self.assertFalse([r for r in self.e.t.dl.load(self.e.t._me()) if r.get('direct') and 'OUTBOX-RAW-1' in r.get('text', '')])
+        self.assertTrue([x for x in self.e.decisions() if x.get('kind') == self.e.t.plabel('decision', 'explicit_direct_skip')])
+
+    def test_non_human_or_unowned_chat_rounds_do_not_nudge_or_mark_unspoken(self):
+        t, ev = self.run_plan([{'text': LONG_REPLY}], chat=True)
+        self.assertEqual(self.calls(), 1); self.assertEqual(t['status'], 'done', ev); self.assertFalse(ev[-1].get('unspoken'))
+        lead = self.e.t.members.lead_of(self.e.t._me(), 'proj')['name']
+        for kind, kw in (('schedule', {'schedule': 'proj#S1', 'owner': False}),
+                         ('webhook', {'owner': True, 'initiator': self.e.t.system_initiator('webhook', ref='w1', name='外部事件')})):
+            with self.subTest(kind=kind):
+                n0 = self.calls()
+                x = self.e.task(member=lead, thing='系统对话 ' + kind, **kw)
+                self.e.t.update(x['id'], chat=True, **({'turn': 1, 'ext_owner_turn': 1} if kind == 'webhook' else {}))
+                t, ev = self.run_existing([{'text': LONG_REPLY}], self.e.t.load(x['id']))
+                self.assertEqual(self.calls() - n0, 1, ev)
+                self.assertEqual(t['status'], 'done', ev); self.assertFalse(ev[-1].get('unspoken'))
+        # 退场成员：不按面向人的直属对话轮处理，不触发退回提醒、不标 unspoken
+        n1 = self.calls()
+        x = self.e.task(member=lead, thing='退场对话')
+        self.e.t.update(x['id'], chat=True)
+        TB.edit_member(self.e.t, lead, status='retired')
+        orig_gone = self.e.t.scope_owner_gone
+        self.e.t.scope_owner_gone = lambda t: ''   # 隔离出收尾判定：退场成员即使走到收尾也不当在岗直属对话轮
+        self.addCleanup(setattr, self.e.t, 'scope_owner_gone', orig_gone)
+        t, ev = self.run_existing([{'text': LONG_REPLY}], self.e.t.load(x['id']))
+        self.assertEqual(self.calls() - n1, 1, ev)
+        self.assertEqual(t['status'], 'done', ev); self.assertFalse(ev[-1].get('unspoken'))
+        self.assertFalse([d for d in self.e.decisions() if d.get('kind') == self.e.t.i18n.T('回执退回') and d.get('task') == x['id']])
+
+    def test_chat_dirty_files_go_to_internal_audit_only_and_tmp_drafts_are_ignored(self):
+        x = self.e.task(title='脏文件')
+        wt = x['worktree']; base = self.e.t.make_worktree(x)
+        self.e.t.update(x['id'], chat=True, base=base, session_started=True)
+        (Path(wt) / 'dirty.txt').write_text('x', encoding='utf-8')
+        (Path(wt) / '_tmp').mkdir(exist_ok=True)
+        (Path(wt) / '_tmp' / 'draft.md').write_text('x', encoding='utf-8')
+        t, ev = self.run_existing([{'text': '内部审计'}], self.e.t.load(x['id']))
+        self.assertEqual(t['status'], 'done', ev)
+        self.assertIn('dirty.txt', ev[-1]['text']); self.assertIn('对话轮未提交', ev[-1]['text']); self.assertIn(wt, ev[-1]['text'])
+        self.assertNotIn('draft.md', ev[-1]['text'])
+        self.assertNotIn('对话轮未提交', ev[-1].get('note') or '')
+        self.assertIn('dirty.txt', self.e.t.git(wt, 'status', '--porcelain').stdout)
+        y = self.e.task(title='只有草稿'); wt2 = y['worktree']; base2 = self.e.t.make_worktree(y)
+        self.e.t.update(y['id'], chat=True, base=base2, session_started=True)
+        (Path(wt2) / '_tmp').mkdir(exist_ok=True)
+        (Path(wt2) / '_tmp' / 'draft2.md').write_text('x', encoding='utf-8')
+        t2, ev2 = self.run_existing([{'text': '内部审计'}], self.e.t.load(y['id']))
+        self.assertEqual(t2['status'], 'done', ev2)
+        self.assertNotIn('对话轮未提交', ev2[-1]['text']); self.assertNotIn('draft2.md', ev2[-1]['text'])
 
     def test_chat_handback_summary_does_not_swallow_the_final_reply(self):
         plan = [{'cli': [HB('done', '等你定 4 件事，详见本轮答复')], 'text': '[收到 i1]\n' + LONG_REPLY}]
