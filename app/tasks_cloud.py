@@ -406,7 +406,6 @@ def _archive_persistent_chat(t, b):
             return "", T('这个常驻对话工作区还有没做完的任务在用（{0}），先等它们做完再存档', T('、').join(tk.ref(x) for x in sharers))
         disk_clone = os.path.isdir(os.path.join(wt, ".git"))
         t_box = tk.persistent_clone_box_task(t) if disk_clone else t
-        if disk_clone and not tk.sandbox(t_box): return "", tk.box_why(t_box)
         st = _pchat_git(disk_clone, t_box, wt, "status", "--porcelain")
         if st is None: return "", tk.box_why(t_box)
         if st.returncode: return _pchat_fail(t_box, T('git 问工作区状态没成'), st)
