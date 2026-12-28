@@ -1191,13 +1191,32 @@ def start_ref(repo, base_branch="", target="", fetch=True):
 
 def chat_bucket_of(t):
     """常驻成员对话轮的安全桶：系统来源/定时 sys；群聊 grp-<hash>（缺聊天号 fail-closed 空串）；
-    主人私聊 owner-p2p；非主人私聊 p2p-<hash>（全缺标识 fail-closed 空串）。"""
+    主人私聊 owner-p2p；非主人私聊 p2p-<hash>（全缺标识 fail-closed 空串）。纯函数：不落盘、不记决策。"""
     if tk.is_system_origin(t) or (t or {}).get("schedule"): return "sys"
     orig = (t or {}).get("origin") or {}
     req = (t or {}).get("requester") or {}
-    ch = str(orig.get("channel") or req.get("channel") or tk.DEFAULT_CHANNEL)
-    if orig.get("chat_type") == "group":
-        cid = orig.get("chat_id") or tk.origin_chat_id(orig)
+    key = orig.get("key") or ""
+    key_channel, ps = tk._key_parts(key)
+    raw_ps = key.split(":") if key else []
+    if len(raw_ps) > 2 and raw_ps[0] not in ("p2p", "grp") and raw_ps[1] in ("p2p", "grp") and (not ps or ps[0] not in ("p2p", "grp")):
+        key_channel, ps = raw_ps[0], raw_ps[1:]   # 旧键用渠道名当前缀（如 wecom:grp:...）：按键里的 p2p/grp 分段归一
+    key_type = {"p2p": "p2p", "grp": "group"}.get(ps[0] if ps else "", "")
+    raw_ct = orig.get("chat_type")
+    if raw_ct in ("p2p", "group"):
+        ct = raw_ct
+    elif raw_ct is not None:
+        ct = key_type or "group"   # 空串或认不出的脏类型：照 origin_place 归成键里的类型，否则保守按群，不往宽处猜 p2p
+    elif key_type:
+        ct = key_type
+    elif orig.get("chat_id"):
+        home_cid = (tk.owner_home() or {}).get("chat_id") or ""
+        ct = "p2p" if (home_cid and orig.get("chat_id") == home_cid) else "group"
+    else:
+        ct = ""
+    ch = str(orig.get("channel") or (key_channel if key else "") or req.get("channel") or tk.DEFAULT_CHANNEL)
+    if ct == "group":
+        key_cid = ps[1] if len(ps) > 1 and ps[0] in ("p2p", "grp") else ""
+        cid = orig.get("chat_id") or tk.origin_chat_id(orig) or key_cid
         return f"grp-{hashlib.sha256(f'{ch}:{cid}'.encode()).hexdigest()[:12]}" if cid else ""
     if tk.by_owner(t): return "owner-p2p"
     ini = (t or {}).get("initiator") or {}
