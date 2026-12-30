@@ -26,7 +26,9 @@ def _connect(args):
         proc = subprocess.Popen(shlex.split(args.cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         return proc.stdout, proc.stdin, proc
     path = args.socket or os.path.join(os.environ.get("YONTY_BOT_INSTANCE", "."), "state", "proto.sock")
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); sock.settimeout(args.timeout); sock.connect(path)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); sock.settimeout(args.timeout)
+    try: sock.connect(path)
+    except OSError as e: sock.close(); raise SystemExit(f"proto: cannot connect to {path}: {e}")
     stream = sock.makefile("rwb")
     return stream, stream, sock
 
