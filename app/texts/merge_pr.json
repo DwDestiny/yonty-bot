@@ -1,0 +1,190 @@
+{
+  "ops.merge.help": {
+    "zh": "受控合并已打开的合并请求：成员在任务里申请，主控在主人私聊里可当场调用；服务检查成员权限、任务链、仓库和规则，通过后直接合并，或发主人审批卡。需要时带 --pr、--repo、--method、--delete-branch、--why。",
+    "en": "Merge an open merge request through the controlled channel: members request it from a task, and the coordinator can call it directly in the owner's direct message; the service checks member permissions, task chain, repository, and rules, then merges directly or sends the owner an approval card. Use --pr, --repo, --method, --delete-branch, and --why as needed."
+  },
+  "ops.merge.arg.pr": {
+    "zh": "合并请求编号或链接",
+    "en": "Merge request number or URL"
+  },
+  "ops.merge.arg.repo": {
+    "zh": "仓库路径（项目里有多个仓库时写）",
+    "en": "Repository path (required when the project has more than one repository)"
+  },
+  "ops.merge.arg.method": {
+    "zh": "合并方式：merge、squash 或 rebase，不写按平台默认",
+    "en": "Merge method: merge, squash, or rebase; the platform default is used when omitted"
+  },
+  "ops.merge.arg.delete_branch": {
+    "zh": "合并后删掉源分支",
+    "en": "Delete the source branch after merging"
+  },
+  "ops.merge.arg.why": {
+    "zh": "为什么合并（审批卡上给主人看）",
+    "en": "Why the merge is needed (shown to the owner on the approval card)"
+  },
+  "ops.merge.out.pid": {
+    "zh": "审批请求编号",
+    "en": "Approval request number"
+  },
+  "ops.merge.out.status": {
+    "zh": "合并状态：merged 已合并、pending 等主人批准、reused 复用已有请求、denied 没批",
+    "en": "Merge status: merged, pending for owner approval, reused, or denied"
+  },
+  "ops.merge.out.url": {
+    "zh": "合并请求链接",
+    "en": "Merge request URL"
+  },
+  "merge.err.ctrl_only": {
+    "zh": "认不出调用方或轮次：直接合并仅限主人私聊里的主控；在岗项目负责人或开线成员请在自己的任务中通过审批通道发起 `tasks.py merge`。",
+    "en": "The caller or turn is not recognized: direct merges are limited to the coordinator in the owner's direct message; an active project lead or a member with an open line should run `tasks.py merge` from their own task through the approval channel."
+  },
+  "merge.err.owner_p2p_only": {
+    "zh": "这个合并请求只能在主人私聊里提出；群聊或同事私聊不发审批卡。",
+    "en": "This merge request can only be raised in the owner's direct message; no approval card is sent in groups or colleagues' direct messages."
+  },
+  "merge.err.not_member": {
+    "zh": "调用方不是在岗成员，不能发起合并。",
+    "en": "The caller is not an active member and cannot request a merge."
+  },
+  "merge.err.chain_denied": {
+    "zh": "任务链不满足合并条件：只有主人私聊这条链派出的任务可以申请。",
+    "en": "The task chain does not meet the merge conditions: only tasks dispatched along the owner's direct-message chain can request a merge."
+  },
+  "merge.err.unread_inbox": {
+    "zh": "收件箱里还有没取的条目：{items}；先取完再合并。",
+    "en": "The inbox still has unread items: {items}; handle them before merging."
+  },
+  "merge.err.bad_pr": {
+    "zh": "--pr 要是合并请求编号或链接。",
+    "en": "The --pr value must be a merge request number or URL."
+  },
+  "merge.err.repo_required": {
+    "zh": "项目里绑了多个仓库，请用 --repo 指明仓库路径。",
+    "en": "The project has more than one repository; specify one with --repo."
+  },
+  "merge.err.repo_outside": {
+    "zh": "仓库不在项目 {project} 已登记的仓库里，不能合并。",
+    "en": "The repository is not among those registered for project {project}, so it cannot be merged."
+  },
+  "merge.err.platform_disabled": {
+    "zh": "平台 {platform} 没有启用，不能合并。",
+    "en": "Platform {platform} is not enabled, so the merge cannot proceed."
+  },
+  "merge.err.not_open": {
+    "zh": "合并请求 {url} 当前状态是 {state}，不是打开状态，不能合并。",
+    "en": "Merge request {url} is currently {state}, not open, so it cannot be merged."
+  },
+  "merge.err.already_merged_turn": {
+    "zh": "这一轮已经合并过 {url}，不重复合并。",
+    "en": "This turn already merged {url}, so it will not be merged again."
+  },
+  "merge.err.head_changed": {
+    "zh": "合并请求 {url} 的源提交在检查后变了，请重新核对后再合并。",
+    "en": "The source commit of merge request {url} changed after the check; review it again before merging."
+  },
+  "merge.err.target_changed": {
+    "zh": "合并请求 {url} 的目标分支在检查后变了，请重新核对后再合并。",
+    "en": "The target branch of merge request {url} changed after the check; review it again before merging."
+  },
+  "merge.err.draft_locked": {
+    "zh": "合并请求 {url} 是草稿或已锁定（{detail}），不能合并。",
+    "en": "Merge request {url} is a draft or locked ({detail}), so it cannot be merged."
+  },
+  "merge.err.conflict": {
+    "zh": "合并请求 {url} 有冲突或检查未通过（{detail}），不能合并。",
+    "en": "Merge request {url} has conflicts or failed checks ({detail}), so it cannot be merged."
+  },
+  "merge.err.gate_blocked": {
+    "zh": "合并请求 {url} 被闸门拦下（{detail}），不能合并。",
+    "en": "Merge request {url} was blocked by a gate ({detail}), so it cannot be merged."
+  },
+  "merge.err.auth": {
+    "zh": "平台认证或合并权限不够（{detail}），请检查服务所在机器的凭据。",
+    "en": "Platform authentication or merge permission failed ({detail}); check the credentials on the machine running the service."
+  },
+  "merge.err.no_tool": {
+    "zh": "服务所在机器找不到可用的平台命令行工具，不能合并。",
+    "en": "No usable platform command-line tool was found on the machine running the service, so the merge cannot proceed."
+  },
+  "merge.err.network": {
+    "zh": "连接平台失败或超时（{detail}），稍后再试。",
+    "en": "Connecting to the platform failed or timed out ({detail}); try again later."
+  },
+  "merge.err.uncertain": {
+    "zh": "合并请求 {url} 的合并结果不确定，请先到平台确认状态，不要直接重试。",
+    "en": "The merge result for merge request {url} is uncertain; check its state on the platform first and do not retry blindly."
+  },
+  "merge.err.unknown": {
+    "zh": "合并失败：{detail}",
+    "en": "The merge failed: {detail}"
+  },
+  "merge.err.unsent": {
+    "zh": "审批请求发不到主人，没有合并，也没有创建请求。",
+    "en": "The approval request could not be sent to the owner, so nothing was merged and no request was created."
+  },
+  "merge.err.member_lost": {
+    "zh": "发起合并的成员已经不在岗，请求作废。",
+    "en": "The member who requested the merge is no longer active, so the request is void."
+  },
+  "merge.perm.title": {
+    "zh": "合并请求 #{number}（{repo}）：{who} 请求合并",
+    "en": "Merge request #{number} in {repo}: merge requested by {who}"
+  },
+  "merge.perm.line_pr": {
+    "zh": "合并请求：{title} {url}",
+    "en": "Merge request: {title} {url}"
+  },
+  "merge.perm.line_branches": {
+    "zh": "分支：{source} → {target}，提交 {sha}，方式 {method}",
+    "en": "Branches: {source} → {target}, commit {sha}, method {method}"
+  },
+  "merge.perm.line_delete": {
+    "zh": "合并后删源分支：{delete}",
+    "en": "Delete source branch after merge: {delete}"
+  },
+  "merge.perm.line_why": {
+    "zh": "理由：{why}",
+    "en": "Reason: {why}"
+  },
+  "merge.perm.line_always_warn": {
+    "zh": "注意：选“总是允许”会授权 {who} 在后续主人私聊发起的任务里自动合并 {repo} 仓库的任意合并请求（不限源分支和目标分支），随时可用 /perms revoke 收回。",
+    "en": "Warning: choosing “Always allow” authorizes {who} to automatically merge any merge request in repository {repo} in later tasks started by the owner in direct messages (regardless of source or target branch); revoke it at any time with /perms revoke."
+  },
+  "merge.ok.merged": {
+    "zh": "已按 {method} 合并：{url}",
+    "en": "Merged with {method}: {url}"
+  },
+  "merge.ok.auto_merged": {
+    "zh": "已按 {method} 自动合并：{url}（请求 {pid}）",
+    "en": "Auto-merged with {method}: {url} (request {pid})"
+  },
+  "merge.ok.pending": {
+    "zh": "合并请求 {url} 在等主人批准，审批请求 {pid} 已发出；批准后服务自动合并，结果会进任务收件箱。",
+    "en": "Merge request {url} is waiting for owner approval; approval request {pid} has been sent. After approval the service merges automatically and puts the result in the task inbox."
+  },
+  "merge.ok.reused": {
+    "zh": "合并请求 {url} 已有审批请求 {pid} 在等主人批准，没有重复发卡。",
+    "en": "Merge request {url} already has approval request {pid} waiting for the owner; no duplicate card was sent."
+  },
+  "merge.ok.denied": {
+    "zh": "主人没有批准合并 {url}：{reason}",
+    "en": "The owner did not approve merging {url}: {reason}"
+  },
+  "merge.inbox.merged": {
+    "zh": "审批请求 {pid} 已批准，合并请求 {url} 已合并。",
+    "en": "Approval request {pid} was approved and merge request {url} has been merged."
+  },
+  "merge.inbox.denied": {
+    "zh": "审批请求 {pid} 没批，合并请求 {url} 没合并：{reason}",
+    "en": "Approval request {pid} was not approved, so merge request {url} was not merged: {reason}"
+  },
+  "merge.inbox.failed": {
+    "zh": "审批请求 {pid} 已批准，但合并 {url} 失败：{reason}",
+    "en": "Approval request {pid} was approved, but merging {url} failed: {reason}"
+  },
+  "merge.outbox_late": {
+    "zh": "合并回执晚到（状态 {state}）：{msg}",
+    "en": "The merge receipt arrived late (state {state}): {msg}"
+  }
+}
