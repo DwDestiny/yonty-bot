@@ -88,7 +88,7 @@ def _platforms(tk):
         except Exception as e: _warn("_platforms", e); yield cls()
 
 
-def _platform_named(tk, name): return next((p for p in _platforms(tk) if getattr(p, "name", "") == name), None)
+def _platform_named(tk, name): return next((p for p in _platforms(tk) if p.name == name), None)
 
 
 def _can_merge(tk, p):
@@ -96,7 +96,7 @@ def _can_merge(tk, p):
     ok = False
     try: ok = bool(p.enabled(tk.CFG)) and bool(getattr(getattr(p, "caps", None), "merge_request_merge", False))
     except Exception as e: _warn("_can_merge", e)
-    if not ok: raise _bad(tk, "merge.err.platform_disabled", platform=getattr(p, "name", "") or "?")
+    if not ok: raise _bad(tk, "merge.err.platform_disabled", platform=p.name or "?")
 
 
 def _mrlink(tk, ref, number, url=""):
