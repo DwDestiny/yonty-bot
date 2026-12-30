@@ -36,8 +36,8 @@
     "en": "Merge request URL"
   },
   "merge.err.ctrl_only": {
-    "zh": "只有主控能调 merge，成员任务里不能直接调。",
-    "en": "Only the coordinator can call merge; member tasks cannot call it directly."
+    "zh": "认不出调用方或轮次：直接合并仅限主人私聊里的主控；在岗项目负责人或开线成员请在自己的任务中通过审批通道发起 `tasks.py merge`。",
+    "en": "The caller or turn is not recognized: direct merges are limited to the coordinator in the owner's direct message; an active project lead or a member with an open line should run `tasks.py merge` from their own task through the approval channel."
   },
   "merge.err.owner_p2p_only": {
     "zh": "这个合并请求只能在主人私聊里提出；群聊或同事私聊不发审批卡。",
