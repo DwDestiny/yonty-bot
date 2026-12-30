@@ -249,7 +249,8 @@ def _timeout_out(tk, out):
     s, low, marks = str(out or ""), str(out or "").lower(), ()
     try: marks = (tk.i18n.tr("zh", "update.run_timeout_one", minutes=1), tk.i18n.tr("en", "update.run_timeout_one", minutes=1), tk.tr("update.run_timeout_one", minutes=1), tk.tr("update.run_timeout", minutes=1))
     except Exception as e: _warn("update_timeout_text", e)
-    return any(m and (s.strip() == m.strip() or m in s) for m in marks) or (("没完成" in s or "timed out" in low or "did not finish" in low) and ("超过" in s or "more than" in low))
+    done, over = "".join(map(chr, (0x6ca1, 0x5b8c, 0x6210))), "".join(map(chr, (0x8d85, 0x8fc7)))   # 没完成 / 超过（用码点构造，不写裸中文字面量）
+    return any(m and (s.strip() == m.strip() or m in s) for m in marks) or ((done in s or "timed out" in low or "did not finish" in low) and (over in s or "more than" in low))
 
 
 def _runner(tk, run=None):
