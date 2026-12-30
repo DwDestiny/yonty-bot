@@ -65,7 +65,8 @@ class FakePlatform:
     def __init__(self):
         self.calls, self.states, self.head, self.target, self.last = [], {}, "a" * 40, "main", ""   # states: 每个合并请求各自的状态，缺省 open
         self.info_why, self.info_why_after, self.merge_why, self.state_after_timeout = "", "", "", None
-        self.enabled_flag = True
+        self.enabled_flag, self.probe_run = True, False   # probe_run: 照真平台那样经注入的执行器起程序（run 是 None 就起不了）
+        self.run_calls = []
 
     def enabled(self, cfg): return self.enabled_flag
 
@@ -73,10 +74,15 @@ class FakePlatform:
         m = re.match(r"^https://" + re.escape(HOST) + r"/([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url or "")
         return RepoRef(self.name, HOST, m.group(1), m.group(1).split("/")[-1]) if m else None
 
-    def parse_mr_url(self, url):
-        m = re.match(r"^https://" + re.escape(HOST) + r"(?::443)?/([\w.-]+/[\w.-]+)/pull/(\d+)/?$", url or "")
+    def parse_mr_url(self, url):   # 照真平台的正则抄：host 后面直接是 /，不认端口
+        m = re.match(r"^https://" + re.escape(HOST) + r"/([\w.-]+/[\w.-]+)/pull/(\d+)/?$", url or "")
         ref = self.parse_remote("https://" + HOST + "/" + m.group(1)) if m else None
         return MRLink(ref, m.group(2), url) if ref else None
+
+    def _run(self, run, link):
+        if not self.probe_run: return
+        if run is None: raise MrMergeError("no_tool", "no runner injected")
+        self.run_calls.append(run(["gh", "api", "info", link.number], capture_output=True, text=True))
 
     def _info(self, link, state):
         return types.SimpleNamespace(platform=self.name, repo=link.repo, number=link.number, title="标题",
@@ -90,12 +96,15 @@ class FakePlatform:
         if after_merge and self.info_why_after: raise MrMergeError(self.info_why_after, "plat recheck")
         if after_merge and self.merge_why == "timeout" and self.state_after_timeout is not None:
             return self._info(link, self.state_after_timeout)   # 超时后的自查看到的
+        self._run(run, link)
         return self._info(link, self.states.get(link.number, "open"))
 
     def merge_mr(self, link, head_sha=None, target=None, method="", delete_branch=False, run=None, cfg=None, token=""):
         self.calls.append(("merge_mr", link.number, head_sha, target, method, delete_branch, token))
         self.last = "merge"
+        if method not in ("merge", "squash", "rebase"): raise MrMergeError("bad_reply", f"bad method {method!r}")   # 照真平台：空串、别的写法都不收
         if self.merge_why: raise MrMergeError(self.merge_why, "plat said no")
+        self._run(run, link)
         self.states[link.number] = "merged"
         return {"ok": True}
 
@@ -105,6 +114,7 @@ class FakePerms:
 
     def __init__(self):
         self.reqs, self.finished, self.asked, self.seq, self.mode = {}, [], [], 0, "pending"   # mode: pending / auto / reuse / 被顶替旧单的列表
+        self.auto_sup = []   # auto 路径同样作废掉的同 (ref, subject) 旧单（ask_mergepr 第三项）
 
     def ask_mergepr(self, tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=None, by="", channel=""):
         self.asked.append({"kind": kind, "title": title, "lines": list(lines), "exec": exec_, "subject": subject, "key": key,
@@ -114,7 +124,7 @@ class FakePerms:
         if self.mode == "reuse": return "reuse", "p7", []
         if self.mode == "auto":   # 已原子写成 executing，等核心模块执行后 finish_auto_exec
             self.reqs[pid] = {"id": pid, "status": "executing", "exec": exec_, "to": to, "subject": subject, "key": key}
-            return "auto", {"rule": {"pid": "p0"}, "pid": pid}, []
+            return "auto", {"rule": {"pid": "p0"}, "pid": pid}, list(self.auto_sup)
         self.reqs[pid] = {"id": pid, "status": "pending", "exec": exec_, "to": to, "subject": subject, "key": key}
         return "pending", pid, list(self.mode)
 
@@ -302,6 +312,12 @@ class ParsePr(Base):
             with self.assertRaises(ValueError, msg=bad): MP.parse_pr_arg(self.tk, bad, project_repos=MP._project_repos_map(self.tk, "shop"))
         self.assertEqual(MP.parse_pr_arg(self.tk, f"https://{HOST}:443/org/shop/pull/20", project_repos=MP._project_repos_map(self.tk, "shop"))[1].number, "20")
 
+    def test_explicit_default_port_443_is_stripped_before_platform_parse(self):
+        platform, link = MP.parse_pr_arg(self.tk, f"https://{HOST}:443/org/shop/pull/20")
+        self.assertEqual((link.number, link.url), ("20", self.url))   # 假平台的正则跟真平台一样不认端口：去掉 :443 才解析得出，地址也不带端口
+        for bad in (f"https://{HOST}:8443/org/shop/pull/20", f"https://{HOST}:80/org/shop/pull/20"):
+            with self.assertRaises(ValueError, msg=bad): MP.parse_pr_arg(self.tk, bad)
+
     def test_ctrl_number_without_repo_is_rejected_and_outside_repo(self):
         with self.assertRaisesRegex(ValueError, "--repo"): MP.parse_pr_arg(self.tk, "20")
         with self.assertRaisesRegex(ValueError, "shop"): MP._resolve_pr(self.tk, "20", repo=self.tmp.name, project_repos=MP._project_repos_map(self.tk, "shop"), project="shop")
@@ -355,9 +371,32 @@ class RequestFromTask(Base):
         self.perms.mode = "auto"
         r = self.run_req()
         self.assertEqual((r["status"], r["pid"]), ("merged", "p1"))
-        self.assertEqual(self.perms.finished, [("p1", "allowed", I18N.tr("zh", "merge.ok.merged", method="default", url=self.url))])
+        self.assertEqual(self.perms.finished, [("p1", "allowed", I18N.tr("zh", "merge.ok.merged", method="merge", url=self.url))])   # 没写 --method：真按 merge 合的，回执也说 merge
         self.assertEqual(self.perms.reqs["p1"]["status"], "allowed")
         self.assertEqual(self.tk.sent, [])
+
+    def test_auto_notifies_superseded_old_cards(self):
+        self.perms.mode, self.perms.auto_sup = "auto", ["p3"]
+        r = self.run_req()
+        self.assertEqual((r["status"], self.tk.notified), ("merged", [["p3"]]))   # 自动放行也作废了同内容的旧单：照样灰卡、广播
+        def boom(sup): raise RuntimeError("im down")
+        self.tk.notified, self.perms.auto_sup, self.platform.states["20"] = [], ["p4"], "open"
+        r = MP.request_from_task(self.tk, self.lead, self.t, self.req(self.url), supersede_notify=boom)
+        self.assertEqual((r["status"], self.perms.finished[-1][1]), ("merged", "allowed"))   # 通知发不出去不影响合并
+        self.tk.notified.clear()
+        self.platform.states["20"] = "open"
+        self.assertEqual(MP.request_from_task(self.tk, self.lead, self.t, self.req(self.url))["status"], "merged")   # 没给通知函数也照合
+
+    def test_omitted_method_is_merge_and_bad_method_rejected(self):
+        r = self.run_req()
+        self.assertEqual(r["status"], "pending")
+        spec, merge_calls = self.perms.asked[0]["exec"]["spec"], [c for c in self.platform.calls if c[0] == "merge_mr"]
+        self.assertEqual((spec["method"], merge_calls), ("merge", []))   # 进指纹的是 merge，空串不进审批单
+        self.assertEqual(self.run_req(method=" Merge ")["status"], "pending")
+        self.assertEqual(self.perms.asked[-1]["exec"]["spec"]["method"], "merge")
+        for bad in ("garbage", "merg", "force"):
+            self.assertIn(f"--method {bad}", self.run_req(method=bad)["err"])
+        self.assertEqual(len(self.perms.asked), 2)   # 写错 --method 的没走到审批
 
     def test_auto_head_changed_superseded_and_timeout_selfcheck(self):
         self.perms.mode = "auto"
@@ -390,6 +429,71 @@ class MergeFromCtrl(Base):
         self.platform.enabled_flag = False
         self.assertIn("fakehub", MP.merge_from_ctrl(self.tk, {"pr": f"https://{HOST}/org/shop/pull/23"})["err"])
 
+    def test_omitted_method_is_merge_in_platform_call_and_logs(self):
+        self.assertEqual(MP.merge_from_ctrl(self.tk, {"pr": self.url})["status"], "merged")
+        self.assertEqual([c[4] for c in self.platform.calls if c[0] == "merge_mr"], ["merge"])
+        self.assertEqual([(k, kv["method"]) for k, kv in self.tk.decisions], [("merge_pr_ctrl_start", "merge"), ("merge_pr_ctrl", "merge")])
+        self.assertEqual(MP.merge_from_ctrl(self.tk, {"pr": "21", "repo": self.shop, "method": "REBASE"})["status"], "merged")
+        self.assertEqual([c[4] for c in self.platform.calls if c[0] == "merge_mr"], ["merge", "rebase"])
+        self.assertIn("--method nope", MP.merge_from_ctrl(self.tk, {"pr": "22", "repo": self.shop, "method": "nope"})["err"])
+        self.assertEqual(len(self.tk.decisions), 4)   # 写错 --method 的没写决策日志、没合并
+
+
+class Runner(Base):
+    """_runner：平台层执行器的来源。真环境里 tasks 导出的 _fetch_gh_run 优先；没导出就退回登记过的 updates.run（程序名先锁成绝对路径）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.platform.probe_run = True
+        self.updates = types.SimpleNamespace(calls=[])
+        self.updates.run = lambda cmd, **kw: (self.updates.calls.append((cmd, kw)) or (0, "ok"))
+        self.tk._mod = lambda name: self.perms if name == "perms" else (self.updates if name == "updates" else None)
+        self.tk.ROOT = self.shop
+        self.tk.agents = types.SimpleNamespace(_which_secure=self.which)
+        self.which_calls = []
+        self.exe = "/usr/bin/gh"
+
+    def which(self, prog):
+        self.which_calls.append(prog)
+        return self.exe
+
+    def test_explicit_run_then_fetch_gh_run_win(self):
+        mine, theirs = lambda cmd, **kw: "mine", lambda cmd, **kw: "theirs"
+        self.assertIs(MP._runner(self.tk, mine), mine)
+        self.tk._fetch_gh_run = theirs
+        self.assertIs(MP._runner(self.tk), theirs)
+        self.assertIs(MP._runner(self.tk, None), theirs)
+        self.assertEqual((self.which_calls, self.updates.calls), ([], []))
+
+    def test_falls_back_to_updates_run_with_absolute_path(self):
+        run = MP._runner(self.tk)
+        self.assertTrue(callable(run))
+        r = run(["gh", "pr", "view", "20", "--repo", "org/shop"], capture_output=True, text=True, timeout=5)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "ok", ""))
+        self.assertEqual(self.which_calls, ["gh"])
+        cmd, kw = self.updates.calls[0]
+        self.assertEqual(cmd, [self.exe, "pr", "view", "20", "--repo", "org/shop"])
+        self.assertEqual((kw["timeout"], kw["cwd"], kw["env"]["GIT_TERMINAL_PROMPT"]), (60, self.shop, "0"))
+
+    def test_default_path_runs_end_to_end_without_fetch_gh_run(self):
+        r = MP.merge_from_ctrl(self.tk, {"pr": self.url})
+        self.assertEqual(r["status"], "merged", r)
+        self.assertEqual(self.tk.decisions[-1][1]["method"], "merge")
+        self.assertEqual([c[0][0] for c in self.updates.calls], [self.exe] * 3)   # 快照、合并前复核、合并：三次平台调用都经退回的执行器，没把 None 交给平台
+
+    def test_no_tool_when_program_not_found_or_nothing_registered(self):
+        self.exe = ""
+        with self.assertRaises(MP.MrFailed) as cm: MP._runner(self.tk)(["gh", "x"])
+        self.assertEqual(cm.exception.why, "no_tool")
+        self.exe, self.tk.agents = "/usr/bin/gh", None
+        with self.assertRaises(MP.MrFailed) as cm: MP._runner(self.tk)(["gh", "x"])
+        self.assertEqual(cm.exception.why, "no_tool")
+        self.tk.agents, self.tk._mod = types.SimpleNamespace(_which_secure=self.which), lambda name: self.perms if name == "perms" else None
+        with self.assertRaises(MP.MrFailed) as cm: MP._runner(self.tk)(["gh", "x"])
+        self.assertEqual(cm.exception.why, "no_tool")
+        self.exe, self.tk._mod = "", lambda name: self.perms if name == "perms" else self.updates
+        self.assertIn(I18N.tr("zh", "merge.err.no_tool"), MP.merge_from_ctrl(self.tk, {"pr": self.url})["err"])   # 到入口是 no_tool 的回执，不是 bad_reply
+
 
 class ExecuteApproved(Base):
     def x(self, **spec):
@@ -402,7 +506,19 @@ class ExecuteApproved(Base):
         self.assertEqual((reply, note), (I18N.tr("zh", "merge.ok.denied", url=self.url, reason="主人拒绝"), I18N.tr("zh", "merge.inbox.denied", pid="p9", url=self.url, reason="主人拒绝")))
         self.t["status"] = "done"
         reply, note = MP.execute_approved(self.tk, self.x(), True, "主人允许一次")
-        self.assertEqual((reply, note), (I18N.tr("zh", "merge.ok.merged", method="default", url=self.url), I18N.tr("zh", "merge.inbox.merged", pid="p9", url=self.url)))
+        self.assertEqual((reply, note), (I18N.tr("zh", "merge.ok.merged", method="merge", url=self.url), I18N.tr("zh", "merge.inbox.merged", pid="p9", url=self.url)))
+
+    def test_old_empty_spec_method_merges_as_merge_and_bad_reply_is_unknown(self):
+        reply, _ = MP.execute_approved(self.tk, self.x(method=""), True, "主人允许一次")   # 6.13 老单存的是空串（那时交给平台默认）
+        self.assertEqual(([c[4] for c in self.platform.calls if c[0] == "merge_mr"], reply), (["merge"], I18N.tr("zh", "merge.ok.merged", method="merge", url=self.url)))
+        self.platform.states["20"] = "open"
+        reply, _ = MP.execute_approved(self.tk, self.x(method="squash"), True, "主人允许一次")
+        self.assertEqual([c[4] for c in self.platform.calls if c[0] == "merge_mr"], ["merge", "squash"])
+        self.platform.states["20"] = "open"
+        self.platform.merge_why = "bad_reply"
+        reply, _ = MP.execute_approved(self.tk, self.x(), True, "主人允许一次")
+        self.assertEqual(reply, {"failed": True, "final": True, "msg": I18N.tr("zh", "merge.err.unknown", url=self.url, detail="plat said no", state="")})   # 回话不对：按未知错误终态，不冒充网络超时
+        self.assertNotEqual(MP.WHY_KEY["bad_reply"], "merge.err.network")
 
     def test_head_changed_superseded_lost_member_failed_final(self):
         self.platform.head = "b" * 40
@@ -427,7 +543,7 @@ class ExecuteApproved(Base):
     def test_timeout_selfcheck_merged_still_open_or_uncertain(self):
         self.platform.merge_why, self.platform.state_after_timeout = "timeout", "merged"
         reply, _ = MP.execute_approved(self.tk, self.x(), True, "主人允许一次")
-        self.assertEqual(reply, I18N.tr("zh", "merge.ok.merged", method="default", url=self.url))
+        self.assertEqual(reply, I18N.tr("zh", "merge.ok.merged", method="merge", url=self.url))
         self.platform.last, self.platform.state_after_timeout = "", "open"   # 每次执行从干净的一轮开始
         with self.assertRaises(ValueError) as cm: MP.execute_approved(self.tk, self.x(), True, "主人允许一次")
         self.assertTrue(cm.exception.perm_public)

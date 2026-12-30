@@ -4,14 +4,11 @@ Input:  tk（tasks 模块，函数第一个参数传 _me()）、成员 m、任�
 Output: 资格判定 member_has_open_line / member_can_merge / task_chain_ok；纯只读的规则判定 rule_auto_ok；--pr/--repo 解析 parse_pr_arg；三个业务入口
         request_from_task（成员申请）、merge_from_ctrl（主控直办）、execute_approved（主人批了以后执行，perms.decide 的执行器转到这里）
 Pos:    app/ 下独立合并模块。平台细节只经 tk.platforms 的多态接口（caps、enabled、parse_mr_url、parse_remote、mr_info、merge_mr），不写平台名；审批只经 tk._mod("perms") 的
-        ask_mergepr / finish_auto_exec。不起子进程、不加锁、不写收件箱、不写实例状态（只写决策日志）；绝不对任务沙箱的 worktree 跑 git：仓库地址只从项目受控主仓问 origin（经 tk.git）。
-        任何一步出错都按“不能合并”处理：判定 False，入口 {"err": …}。
+        ask_mergepr / finish_auto_exec。自己不起子进程（平台层要的执行器由调用方给，或退回 tasks 导出的 _fetch_gh_run、登记过的 updates.run）、不加锁、不写收件箱、不写实例状态（只写决策日志）；
+        绝不对任务沙箱的 worktree 跑 git：仓库地址只从项目受控主仓问 origin（经 tk.git）。任何一步出错都按“不能合并”处理：判定 False，入口 {"err": …}。
 """
 
-import os
-import re
-import sys
-import time
+import os, re, sys, time, types
 import urllib.parse
 
 METHODS = ("merge", "squash", "rebase")
@@ -21,7 +18,7 @@ NUMBER = re.compile(r"^\d{1,10}$")   # 纯编号：只认 1 到 10 位数字，#
 TRUTHY, FALSY = ("1", "true", "yes", "y", "on"), ("0", "false", "no", "n", "off", "")
 WHY_KEY = {"not_open": "merge.err.not_open", "head_changed": "merge.err.head_changed", "target_changed": "merge.err.target_changed",   # 平台原因码 → 文案键
            "draft_locked": "merge.err.draft_locked", "conflict": "merge.err.conflict", "gate_blocked": "merge.err.gate_blocked", "auth": "merge.err.auth",
-           "no_token": "merge.err.auth", "no_tool": "merge.err.no_tool", "timeout": "merge.err.network", "offline": "merge.err.network", "bad_reply": "merge.err.network"}
+           "no_token": "merge.err.auth", "no_tool": "merge.err.no_tool", "timeout": "merge.err.network", "offline": "merge.err.network", "bad_reply": "merge.err.unknown"}   # bad_reply 是回话不对，不是网络
 NEED = {"merge.err.not_open": ("url", "state"), "merge.err.head_changed": ("url",), "merge.err.target_changed": ("url",), "merge.err.uncertain": ("url",),   # 其余带 url 和 detail
         "merge.err.auth": ("detail",), "merge.err.network": ("detail",), "merge.err.unknown": ("detail",)}
 KNOWN_WHY = set(WHY_KEY) | {"not_found", "unsupported", "unknown"}   # 平台层约定的原因码；proxy_* 也是 network；别的一律当 unknown（超时类的异常当 timeout）
@@ -67,10 +64,10 @@ def _yesno(tk, flag):
 
 
 def _method(tk, raw):
-    """--method：不写是空串（平台默认）；写了只认 METHODS 里的，别的报错不猜。"""
+    """--method：不写或空白按 merge（绝不把空串交给平台层）；写了只认 METHODS 里的（大小写、首尾空白不计），别的报错不猜。"""
     text = str(raw or "").strip().lower()
     if text and text not in METHODS: raise ValueError(tk.tr("merge.err.unknown", detail=f"--method {raw}"))
-    return text
+    return text or "merge"
 
 
 def _flag(tk, raw, name):
@@ -84,8 +81,7 @@ def _flag(tk, raw, name):
 
 def _platforms(tk):
     """登记表里的平台对象（tk.platforms.PLATFORMS 的值是类就经登记表取实例）。"""
-    ps = getattr(tk, "platforms", None)
-    for name, cls in (getattr(ps, "PLATFORMS", None) or {}).items():
+    for name, cls in (getattr(getattr(tk, "platforms", None), "PLATFORMS", None) or {}).items():
         if not isinstance(cls, type): yield cls; continue
         try: yield ps.get(name)
         except Exception: yield cls()
@@ -175,33 +171,29 @@ def _project_repos_map(tk, proj, m=None):
 
 def _pick_main(tk, repo, repos):
     """--repo 的写法落到受控主仓表里的一条：主仓目录、host/path、path 或 path 的尾巴都对得上；表里没有返回 None。"""
-    text = str(repo or "").strip()
-    if not text: return None
+    if not (text := str(repo or "").strip()): return None
     low, real = text.lower().rstrip("/"), os.path.realpath(os.path.expanduser(text))
     return next((key for key, (main, ref) in repos.items() if real == os.path.realpath(main) or low in (f"{ref.host.lower()}/{ref.path.lower()}", ref.path.lower())
                  or ref.path.lower().endswith("/" + low)), None)
 
 
 def _validate_pr_url(tk, raw):
-    """合并请求链接 → (平台对象, MRLink)：只收 https、不带用户名密码、不写非默认端口的地址，再交给各平台的 parse_mr_url。"""
-    text = str(raw or "").strip()
-    if "://" not in text: raise _bad(tk)
+    """合并请求链接 → (平台对象, MRLink)：只收 https、不带用户名密码、不写非默认端口的地址；显式写了默认端口 :443 的先去掉再交各平台的 parse_mr_url（它们的正则不认端口）。"""
+    if "://" not in (text := str(raw or "").strip()): raise _bad(tk)
     try:
         u = urllib.parse.urlsplit(text)
         if u.scheme != "https" or u.username is not None or u.password is not None or u.port not in (None, 443) or not u.hostname: raise _bad(tk)
-    except ValueError:   # 地址写坏了（端口不是数字、方括号不配对）
-        raise _bad(tk)
+    except ValueError: raise _bad(tk)   # 地址写坏了（端口不是数字、方括号不配对）
+    if u.port == 443: text = urllib.parse.urlunsplit((u.scheme, u.netloc.rsplit(":", 1)[0], u.path, u.query, u.fragment))
     for p in _platforms(tk):
         fn = getattr(p, "parse_mr_url", None)
-        link = fn(text) if callable(fn) else None
-        if link: return p, link
+        if link := (fn(text) if callable(fn) else None): return p, link
     raise _bad(tk)
 
 
 def _pick_repo(tk, repo, project_repos, default_repo, project):
     """纯编号时的仓库：先按 --repo，没写用成员任务缺省的主仓；都没有报 repo_required。返回 (主仓目录, RepoRef)。主控给的（没带项目主仓表）：仓库在登记项目里就按项目主仓表认，不猜。"""
-    pick = str(repo or "").strip() or str(default_repo or "").strip()
-    if not pick: raise _bad(tk, "merge.err.repo_required")
+    if not (pick := str(repo or "").strip() or str(default_repo or "").strip()): raise _bad(tk, "merge.err.repo_required")
     if project_repos is None:
         c = tk.members.container_of_repo(tk, pick)
         project_repos, project = _project_repos_map(tk, c), project or c
@@ -259,8 +251,18 @@ def _project_token(tk, platform_obj, proj):
 
 
 def _runner(tk, run=None):
-    """平台层起程序用的执行器：调用方给了就用，没给用 tasks 的 _fetch_gh_run（起不了由平台报 no_tool）。"""
-    return run if run else getattr(tk, "_fetch_gh_run", None)
+    """平台层起程序用的执行器，绝不返回 None：调用方给的 → tasks 导出的 _fetch_gh_run → 退回登记过的 updates.run（程序名先经 agents._which_secure 锁成绝对路径，不按名字找）。
+    一样都没有、或查不到程序：调到时抛 no_tool（平台层拿到 None 只会误报 bad_reply）。"""
+    for fn in (run, getattr(tk, "_fetch_gh_run", None)):
+        if callable(fn): return fn
+    upd = getattr(tk, "_mod", lambda *_: None)("updates")
+    which = getattr(getattr(tk, "agents", None), "_which_secure", None) if callable(getattr(upd, "run", None)) else None
+    def _run(cmd, timeout=60, **_):
+        exe = which(cmd[0]) if callable(which) else None
+        if not exe: raise MrFailed("no_tool", msg=_msg(tk, "no_tool"))   # _call 对 MrFailed 原样抛：回执在这里就备好
+        rc, out = upd.run([exe, *cmd[1:]], timeout=60, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), cwd=getattr(tk, "ROOT", None) or None)
+        return types.SimpleNamespace(returncode=rc, stdout=out, stderr="")
+    return _run
 
 
 def _info(tk, platform, link, run, token):
@@ -296,7 +298,7 @@ def rule_auto_ok(tk, exec_, subject, to, key) -> bool:
 def _perform_merge(tk, platform, link, spec, run, token):
     """真合并：先取实时快照核对（开着、头和目标分支跟申请时一样），再调平台的 merge_mr；超时后只读自查一次。返回 {"status", "msg", "url", "method"}：
     status 是 merged、平台原因码（timeout 是超时后自查仍开着）或 uncertain（自查也失败）。"""
-    url, method = spec.get("url") or getattr(link, "url", "") or "", spec.get("method") or ""
+    url, method = spec.get("url") or getattr(link, "url", "") or "", _method(tk, spec.get("method"))   # 老单存的是空串：照 merge
     try:
         info, url = _info(tk, platform, link, run, token)
         state = str(getattr(info, "state", "") or "")
@@ -313,22 +315,21 @@ def _perform_merge(tk, platform, link, spec, run, token):
         if after is None: return {"status": "uncertain", "msg": tk.tr("merge.err.uncertain", url=url), "url": url, "method": method}
         if after == "open": return {"status": "timeout", "msg": e.msg, "url": url, "method": method}
         if after != "merged": return {"status": "not_open", "msg": tk.tr("merge.err.not_open", url=url, state=after), "url": url, "method": method}
-    return {"status": "merged", "msg": tk.tr("merge.ok.merged", method=method or "default", url=url), "url": url, "method": method}
+    return {"status": "merged", "msg": tk.tr("merge.ok.merged", method=method, url=url), "url": url, "method": method}
 
 
 def _spec_of(tk, m, ref, link, info, method, delete, container):
     """审批请求要办的内容（进指纹）：仓库、编号、分支、头提交、方式；不带任务号和理由（同一合并请求换任务、换理由还是同一份内容）。"""
     return {"platform": ref.platform, "host": ref.host, "path": ref.path, "slug": ref.slug, "number": str(link.number),
             "url": getattr(info, "url", "") or getattr(link, "url", ""), "source": getattr(info, "source", ""), "target": getattr(info, "target", ""),
-            "head_sha": str(getattr(info, "head_sha", "") or ""), "method": method, "delete_branch": bool(delete),
-            "member": m["name"], "project": container, "who": tk.members.display(m)}
+            "head_sha": str(getattr(info, "head_sha", "") or ""), "method": method, "delete_branch": bool(delete), "member": m["name"], "project": container, "who": tk.members.display(m)}
 
 
 def _card(tk, m, ref, link, info, method, delete, why):
     """审批卡的标题和各行：合并请求、分支和提交、删不删源分支、理由，最后一行明示“总是允许”的边界（这个仓库的任意合并请求）。"""
     who, repo, get = tk.members.display(m), f"{ref.host}/{ref.path}", lambda k: str(getattr(info, k, "") or "")
     lines = [tk.tr("merge.perm.line_pr", title=get("title"), url=get("url")),
-             tk.tr("merge.perm.line_branches", source=get("source"), target=get("target"), sha=get("head_sha")[:12], method=method or "default"),
+             tk.tr("merge.perm.line_branches", source=get("source"), target=get("target"), sha=get("head_sha")[:12], method=method),
              tk.tr("merge.perm.line_delete", delete=_yesno(tk, delete))]
     if why: lines.append(tk.tr("merge.perm.line_why", why=str(why)[:500]))   # 理由只上卡片，不进指纹
     return tk.tr("merge.perm.title", number=str(link.number), repo=repo, who=who), lines + [tk.tr("merge.perm.line_always_warn", who=who, repo=repo)]
@@ -343,7 +344,7 @@ def _deny(tk, P, pid, why):
 
 def request_from_task(tk, m, t, req, rid="", run=None, send_perm=None, supersede_notify=None) -> dict:
     """成员在任务里申请合并：核资格、任务链、未取指令、仓库、平台，取实时快照后走审批（ask_mergepr）。有规则自动放行就当场合并并收口（finish_auto_exec）；已有同内容的单就复用；
-    新单先通知被顶替的旧单，再发审批卡，发不出去新单作废（denied）。"""
+    被顶替的旧单先通知（灰卡、广播；自动放行和等批准两条路一样），再发审批卡，发不出去新单作废（denied）。"""
     req = req if isinstance(req, dict) else {}
     try:
         if not member_can_merge(tk, m): return {"err": tk.tr("merge.err.not_member")}
@@ -370,18 +371,18 @@ def request_from_task(tk, m, t, req, rid="", run=None, send_perm=None, supersede
         return {"err": e.msg}
     except ValueError as e:
         return {"err": str(e)}
+    if (sup := (rest[0] if rest else [])) and callable(supersede_notify):   # 被顶替的旧单（pending 和 auto 两条路 ask_mergepr 都已写成 superseded）：灰卡、广播；发不发得出去不影响新单
+        try: supersede_notify(sup)
+        except Exception: pass
     if st == "auto":
         pid = payload.get("pid") if isinstance(payload, dict) else payload
         r = _perform_merge(tk, platform, link, spec, run, token)
         final = "allowed" if r["status"] == "merged" else "superseded" if r["status"] in SUPERSEDED else "uncertain" if r["status"] == "uncertain" else "failed"
         P.finish_auto_exec(tk, pid, final, r["msg"])
-        if r["status"] == "merged": return {"ok": tk.tr("merge.ok.auto_merged", method=r["method"] or "default", url=r["url"], pid=pid), "status": "merged", "pid": pid, "url": r["url"]}
+        if r["status"] == "merged": return {"ok": tk.tr("merge.ok.auto_merged", method=r["method"], url=r["url"], pid=pid), "status": "merged", "pid": pid, "url": r["url"]}
         return {"err": r["msg"], "status": r["status"], "pid": pid, "url": r["url"]}
     if st == "reuse": return {"ok": tk.tr("merge.ok.reused", pid=payload, url=url), "status": "pending", "pid": payload, "url": url}
-    pid, sup = payload, rest[0] if rest else []
-    if sup and callable(supersede_notify):
-        try: supersede_notify(sup)
-        except Exception: pass   # 顶替通知发不发得出去不影响新单；旧单的状态已由 ask_mergepr 写成 superseded
+    pid = payload
     try: sent = bool(send_perm(P.get(tk, pid))) if callable(send_perm) else False
     except Exception: sent = False
     if not sent:
@@ -439,7 +440,7 @@ def execute_approved(tk, x, yes, why, run=None) -> tuple:
     except ValueError as e:
         r = {"status": "auth", "msg": str(e), "url": url}   # 凭据库坏了之类：照平台凭据类处理，退回 pending 让主人修好再批
     st = r["status"]
-    if st == "merged": return tk.tr("merge.ok.merged", method=r["method"] or "default", url=r["url"]), tk.tr("merge.inbox.merged", pid=pid, url=r["url"])
+    if st == "merged": return tk.tr("merge.ok.merged", method=r["method"], url=r["url"]), tk.tr("merge.inbox.merged", pid=pid, url=r["url"])
     note = tk.tr("merge.inbox.failed", pid=pid, url=url, reason=r["msg"])
     if st in SUPERSEDED: return {"superseded": True, "msg": r["msg"]}, note
     if st == "uncertain": return {"uncertain": True, "msg": r["msg"]}, note
