@@ -1,8 +1,9 @@
 """GitHub 适配器：远端地址、gh CLI 形状、pull_request 事件和云端克隆地址。
 
 Input:  GitHub 远端 URL、合并请求参数、webhook 的 pull_request payload；进程执行器由调用方注入
-Output: RepoRef、MergeRequest、ReviewEvent、动作模板和只读 CI 命令能力
+Output: RepoRef、MergeRequest、MRInfo（合并请求此刻的样子）、ReviewEvent、动作模板和只读 CI 命令能力
 Pos:    app/platforms/ 的平台适配器。建合并请求、查合并状态由 tasks_finish 走这里（MR-C2）；评审、云端克隆的调用处还没换。
+        查合并请求的实时样子（mr_info）和合并（merge_mr：头提交、目标分支双重校验，草稿先转正）由受控合并通道走这里（6.14.0）。
         这里不自己按 PATH 找 gh：命令由这里拼，进程由调用方给的执行器起
 """
 
@@ -12,7 +13,7 @@ import json
 import re
 import urllib.parse
 
-from .base import Caps, DEFAULT_CI_CHECK, MRLink, MergeRequest, MrLookupError, Platform, RepoRef, ReviewEvent, is_local, tr
+from .base import Caps, DEFAULT_CI_CHECK, MRInfo, MRLink, MergeRequest, MrLookupError, MrMergeError, Platform, RepoRef, ReviewEvent, is_local, tr
 
 # GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
 REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
@@ -26,6 +27,17 @@ _GH_WHY = ((r"\b40[13]\b|auth login|not logged in|authentication|bad credentials
            (r"\b404\b|not found|could not resolve to (?:an? )?pull ?request|no pull requests? found|does not exist", "missing"),
            (r"no such host|could not resolve host|dial tcp|connection refused|network is unreachable|i/o timeout|timed? ?out|tls handshake|error connecting|unexpected eof|\bEOF\b", "offline"))
 
+# gh 合并失败时回话里的字样 → 合并的原因码，先说中的先算：头提交变了（--match-head-commit 对不上；409 也是它）、有冲突、
+# 被审查/状态检查/分支保护拦下、还是草稿、没登录没权限、等超时、网络不通。认不出的归 unknown：回执照实说合不了，不猜
+_GH_MERGE_WHY = ((r"head branch was modified|does not match", "head_changed"),
+                 (r"merge conflict|not mergeable|\bdirty\b|conflicting", "conflict"),
+                 (r"\b409\b", "head_changed"),
+                 (r"\breview\b|required status|branch protection|protected branch|\bchecks?\b|\bpolicy\b", "gate_blocked"),
+                 (r"\bdraft\b", "draft_locked"),
+                 (r"i/o timeout|timed? ?out", "timeout"))
+# 查合并请求的原因码（gh_why）→ 合并这边同一件事的原因码
+_LOOKUP_TO_MERGE = {"missing": "not_found", "no_access": "auth"}
+
 
 BODY_ARG_MAX = 100 * 1024   # 正文不超过这么多字节时还给 gh 的 --body 参数；过了改走 --body-file -
 
@@ -36,13 +48,21 @@ def gh_why(text):
     return next((why for pattern, why in _GH_WHY if re.search(pattern, text, re.I)), "unknown")
 
 
+def gh_merge_why(text):
+    """gh 合并失败的回话是哪一种原因；认不出是 unknown。没列入的按查合并请求的认法（gh_why）换算。"""
+    text = str(text or "")
+    hit = next((why for pattern, why in _GH_MERGE_WHY if re.search(pattern, text, re.I)), "")
+    return hit or _LOOKUP_TO_MERGE.get(gh_why(text), gh_why(text))
+
+
 class GitHubPlatform(Platform):
     name = "github"
     host = "github.com"
     label = "GitHub"
     caps = Caps(merge_request_create=True, merge_request_status=True, review_events=True,
                 review_comment=True, ci_status=True, cloud_clone=True, draft_mr=True,
-                parse_mr_url=True, mr_refs=True, repo_visibility=True, mr_body_max_chars=65536)
+                parse_mr_url=True, mr_refs=True, repo_visibility=True, mr_body_max_chars=65536,
+                merge_request_merge=True)
 
     def parse_remote(self, url):
         text = str(url or "").strip()
@@ -80,6 +100,63 @@ class GitHubPlatform(Platform):
         source, target = str(data.get("headRefName") or ""), str(data.get("baseRefName") or "")
         if not source or not target: raise MrLookupError("bad_reply", out)
         return source, target
+
+    @staticmethod
+    def _gh(run, cmd):
+        """经注入的执行器起一次 gh（合并这条路用）。执行器没给、起不了 gh 是 no_tool；执行器报的查不了（MrLookupError：找不到 gh、等超时）
+        换成合并这边的原因码；等超时是 timeout。平台层照旧不按 PATH 找程序。"""
+        if run is None: raise MrMergeError("no_tool")
+        try: return run(cmd, capture_output=True, text=True)
+        except MrLookupError as e: raise MrMergeError(_LOOKUP_TO_MERGE.get(e.why, e.why), e.detail) from None
+        except TimeoutError as e: raise MrMergeError("timeout") from None
+        except OSError as e: raise MrMergeError("no_tool") from None
+
+    @staticmethod
+    def _gh_out(r):
+        return ((getattr(r, "stderr", "") or "") + (getattr(r, "stdout", "") or "")).strip()
+
+    def mr_info(self, link, run=None, cfg=None, api=None, token=None):
+        """经 gh pr view 取合并请求此刻的样子（MRInfo）：状态、是不是草稿、源分支和它的实时提交、目标分支。
+        查不到时抛 MrMergeError：按 gh 的回话认原因（找不到、没登录没权限、网络不通、等超时、起不了 gh），gh 原话带上，调用方脱敏后给人看。
+        状态不是 open / merged / closed 之一，或者开着却缺头提交、源分支、目标分支：回话不可信，bad_reply。"""
+        if isinstance(link, str): link = self.parse_mr_url(link)
+        if not isinstance(link, MRLink) or link.repo.platform != self.name: raise ValueError("not a GitHub merge-request link")
+        r = self._gh(run, ["gh", "pr", "view", str(link.number), "--repo", link.repo.slug, "--json", "number,title,state,isDraft,headRefName,headRefOid,baseRefName,url"])
+        out = self._gh_out(r)
+        if getattr(r, "returncode", 1): raise MrMergeError(_LOOKUP_TO_MERGE.get(gh_why(out), gh_why(out)), out)
+        try: data = json.loads(getattr(r, "stdout", "") or "")
+        except ValueError as e: raise MrMergeError("bad_reply", out) from e
+        if not isinstance(data, dict): raise MrMergeError("bad_reply", out)
+        state = str(data.get("state") or "").strip().lower()
+        if state not in ("open", "merged", "closed"): raise MrMergeError("bad_reply", out)
+        source, target, head = str(data.get("headRefName") or ""), str(data.get("baseRefName") or ""), str(data.get("headRefOid") or "")
+        if state == "open" and not (head and source and target): raise MrMergeError("bad_reply", out)
+        return MRInfo(platform=self.name, repo=link.repo, number=str(link.number), url=str(data.get("url") or "") or link.url,
+                      title=str(data.get("title") or ""), state=state, draft=bool(data.get("isDraft")),
+                      source=source, target=target, head_sha=head, raw=data)
+
+    def merge_mr(self, link, head_sha="", target="", method="merge", delete_branch=False, run=None, cfg=None, api=None, token=None):
+        """合并没有变过的合并请求。调用方核对过的 head_sha（源提交）和 target（目标分支）必须给：少了、method 不是 merge / squash / rebase 都是 bad_reply。
+        合以前先 mr_info 再查一遍（gh 的 --match-head-commit 只认头提交、不认目标分支，所以目标分支在这里比）：不是打开状态、头提交变了、目标分支变了
+        各抛 not_open / head_changed / target_changed，一步都不合。草稿先 gh pr ready 再合；绝不带 --admin、--auto：审查、门禁、分支保护由平台把关，
+        拦下了就按回话认原因（head_changed / conflict / gate_blocked / draft_locked / auth / timeout / offline），认不出是 unknown。"""
+        head_sha, target = str(head_sha or "").strip(), str(target or "").strip()
+        if method not in ("merge", "squash", "rebase") or not head_sha or not target:
+            raise MrMergeError("bad_reply", "merging needs a head commit, a target branch and a method of merge, squash or rebase")
+        cur = self.mr_info(link, run=run, cfg=cfg)
+        if cur.state != "open": raise MrMergeError("not_open", state=cur.state)
+        if cur.head_sha.strip().lower() != head_sha.lower(): raise MrMergeError("head_changed", f"expected {head_sha[:12]}, platform has {cur.head_sha[:12]}")
+        if cur.target != target: raise MrMergeError("target_changed", f"expected {target}, platform has {cur.target}")
+        if cur.draft:
+            r = self._gh(run, ["gh", "pr", "ready", cur.number, "--repo", cur.repo.slug])
+            out = self._gh_out(r)
+            if getattr(r, "returncode", 1): raise MrMergeError("draft_locked" if re.search(r"\bdraft\b", out, re.I) else _LOOKUP_TO_MERGE.get(gh_why(out), gh_why(out)), out)
+        cmd = ["gh", "pr", "merge", cur.number, "--repo", cur.repo.slug, f"--{method}", "--match-head-commit", cur.head_sha]
+        if delete_branch: cmd.append("--delete-branch")
+        r = self._gh(run, cmd)
+        out = self._gh_out(r)
+        if getattr(r, "returncode", 1): raise MrMergeError(gh_merge_why(out), out)
+        return {"ok": True, "url": cur.url, "number": cur.number, "head_sha": cur.head_sha, "target": target, "method": method, "delete_branch": bool(delete_branch)}
 
     def mr_command(self, source, target, title, body, draft=True):
         """建草稿合并请求的 gh 参数形状。执行器不在这里找，避免平台层经 PATH 起程序。
