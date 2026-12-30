@@ -40,7 +40,9 @@ def _warn(where, e): logging.getLogger("bridge").warning("merge_pr %s failed: %s
 
 def _msg(tk, why, url="", detail="", state=""):
     key = WHY_KEY.get(why) or ("merge.err.network" if why.startswith("proxy_") else "merge.err.unknown")
-    kw = {"url": url, "detail": str(detail or "")[-300:] or why, "state": state or why}
+    detail = str(detail or "")[-300:]
+    if not detail and why == "timeout": detail = tk.tr("merge.err.timeout_detail")   # 平台没给原话：括号里用本地话说明，不把英文原因码填进去
+    kw = {"url": url, "detail": detail or why, "state": state or why}
     return tk.tr(key, **{k: kw[k] for k in NEED.get(key, ("url", "detail"))})
 
 
@@ -246,11 +248,14 @@ def _project_token(tk, platform_obj, proj):
 
 
 def _timeout_out(tk, out):
-    s, low, marks = str(out or ""), str(out or "").lower(), ()
-    try: marks = (tk.i18n.tr("zh", "update.run_timeout_one", minutes=1), tk.i18n.tr("en", "update.run_timeout_one", minutes=1), tk.tr("update.run_timeout_one", minutes=1), tk.tr("update.run_timeout", minutes=1))
-    except Exception as e: _warn("update_timeout_text", e)
-    done, over = "".join(map(chr, (0x6ca1, 0x5b8c, 0x6210))), "".join(map(chr, (0x8d85, 0x8fc7)))   # 没完成 / 超过（用码点构造，不写裸中文字面量）
-    return any(m and (s.strip() == m.strip() or m in s) for m in marks) or ((done in s or "timed out" in low or "did not finish" in low) and (over in s or "more than" in low))
+    """updates.run 的输出是不是“操作超过 N 分钟没完成”那一类：中英文模板去掉分钟数，前后两段都对得上就认（几分钟都认）；另认英文的 timed out / did not finish。"""
+    low, heads = str(out or "").strip().lower(), []
+    for lang in getattr(tk.i18n, "LANGS", ("zh", "en")):
+        try:   # 带占位符的模板拆成分钟数前后两段；单数模板没有占位符，整句当一段
+            parts = tk.i18n.tr(lang, "update.run_timeout", minutes="\0").lower().split("\0")
+            heads.append((parts[0].strip(), parts[1].strip(), tk.i18n.tr(lang, "update.run_timeout_one").strip().lower()))
+        except Exception as e: _warn("update_timeout_text", e)
+    return any(low == one or (low.startswith(head) and low.endswith(tail)) for head, tail, one in heads) or "timed out" in low or "did not finish" in low
 
 
 def _runner(tk, run=None):

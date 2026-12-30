@@ -522,6 +522,31 @@ class Runner(Base):
         self.assertEqual(self.tk.decisions[-1][1]["status"], "uncertain")
 
 
+class Receipt(Base):
+    """给人看的回执：超时没带平台原话时括号里是本地话；合并回执以句号收尾（/always 回执后面还要接话）。"""
+
+    def test_timeout_without_platform_detail_never_shows_bare_english_code(self):
+        def boom(): raise TimeoutError("boom")   # 只知道是超时，平台没给原话
+        with self.assertRaises(MP.MrFailed) as cm: MP._call(self.tk, self.url, boom)
+        self.assertEqual((cm.exception.why, cm.exception.msg), ("timeout", I18N.tr("zh", "merge.err.network", detail=I18N.tr("zh", "merge.err.timeout_detail"))))
+        self.assertNotIn("（timeout）", cm.exception.msg)
+        self.assertNotRegex(I18N.tr("en", "merge.err.network", detail=I18N.tr("en", "merge.err.timeout_detail")), r"[㐀-䶿一-鿿]")   # 英文实例不混中文
+        self.assertEqual(MP._msg(self.tk, "timeout", detail="plat said slow"), I18N.tr("zh", "merge.err.network", detail="plat said slow"))   # 平台给了原话照用原话
+
+    def test_merged_receipts_end_with_full_stop_in_both_languages(self):
+        for lang in ("zh", "en"):
+            text = I18N.tr(lang, "merge.ok.merged", method="squash", url=self.url)
+            self.assertTrue(text.endswith({"zh": "。", "en": "."}[lang]) and self.url in text, text)
+        r = MP.merge_from_ctrl(self.tk, {"pr": self.url, "method": "squash"})
+        self.assertEqual(r.get("ok"), I18N.tr("zh", "merge.ok.merged", method="squash", url=self.url))   # 主控直办的回执就是这句
+
+    def test_timeout_texts_match_any_minute_count_but_not_other_failures(self):
+        for text in (I18N.tr("zh", "update.run_timeout", minutes=2), I18N.tr("en", "update.run_timeout", minutes=5), "git: operation timed out and took more than 1 minute"):
+            self.assertTrue(MP._timeout_out(self.tk, text), text)
+        for text in ("fatal: authentication failed", "remote: Operation exceeded quota", "", None):
+            self.assertFalse(MP._timeout_out(self.tk, text), text)
+
+
 class ExecuteApproved(Base):
     def x(self, **spec):
         s = {"platform": "fakehub", "host": HOST, "path": "org/shop", "number": "20", "url": self.url, "target": "main", "head_sha": "a" * 40,
